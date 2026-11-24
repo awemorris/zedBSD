@@ -582,7 +582,7 @@
  source_set("test_support") {
 --- /dev/null
 +++ b/services/device/time_zone_monitor/time_zone_monitor_zedbsd.cc
-@@ -0,0 +1,20 @@
+@@ -0,0 +1,30 @@
 +// Copyright 2026 The Chromium Authors and zedBSD Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -596,10 +596,20 @@
 +
 +namespace device {
 +
++namespace {
++
++class TimeZoneMonitorZedBSD : public TimeZoneMonitor {
++ public:
++  TimeZoneMonitorZedBSD() = default;
++  ~TimeZoneMonitorZedBSD() override = default;
++};
++
++}  // namespace
++
 +// static
 +std::unique_ptr<TimeZoneMonitor> TimeZoneMonitor::Create(
 +    scoped_refptr<base::SequencedTaskRunner> file_task_runner) {
-+  return nullptr;
++  return std::make_unique<TimeZoneMonitorZedBSD>();
 +}
 +
 +}  // namespace device
