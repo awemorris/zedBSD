@@ -33,6 +33,24 @@
  platform_list_cc_file = "$target_gen_dir/platform_list.cc"
  platform_list_h_file = "$target_gen_dir/platform_list.h"
  platform_list_txt_file = "$target_gen_dir/platform_list.txt"
+--- a/ui/ozone/platform/headless/headless_surface_factory.cc
++++ b/ui/ozone/platform/headless/headless_surface_factory.cc
+@@ -231,9 +231,15 @@
+ 
+ std::vector<gl::GLImplementationParts>
+ HeadlessSurfaceFactory::GetAllowedGLImplementations() {
++#if BUILDFLAG(IS_ZEDBSD)
++  return std::vector<gl::GLImplementationParts>{
++      gl::GLImplementationParts(gl::kGLImplementationStubGL),
++  };
++#else
+   return std::vector<gl::GLImplementationParts>{
+       gl::GLImplementationParts(gl::kGLImplementationEGLANGLE),
+   };
++#endif
+ }
+ 
+ GLOzone* HeadlessSurfaceFactory::GetGLOzone(
 --- /dev/null
 +++ b/ui/ozone/platform/keiland/BUILD.gn
 @@ -0,0 +1,65 @@
