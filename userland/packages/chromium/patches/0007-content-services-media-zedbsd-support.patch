@@ -443,6 +443,17 @@
    if (is_android) {
      sources += [ "gpu_info_collector_android.cc" ]
    }
+--- a/gpu/config/gpu_control_list.cc
++++ b/gpu/config/gpu_control_list.cc
+@@ -822,7 +822,7 @@
+   return kOsAndroid;
+ #elif BUILDFLAG(IS_FUCHSIA)
+   return kOsFuchsia;
+-#elif BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_OPENBSD)
++#elif BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_OPENBSD) || BUILDFLAG(IS_ZEDBSD)
+   return kOsLinux;
+ #elif BUILDFLAG(IS_MAC)
+   return kOsMacosx;
 --- a/gpu/config/gpu_test_config.cc
 +++ b/gpu/config/gpu_test_config.cc
 @@ -27,7 +27,7 @@
