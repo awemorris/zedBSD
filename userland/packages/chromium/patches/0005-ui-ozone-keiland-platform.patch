@@ -41,7 +41,7 @@
  HeadlessSurfaceFactory::GetAllowedGLImplementations() {
 +#if BUILDFLAG(IS_ZEDBSD)
 +  return std::vector<gl::GLImplementationParts>{
-+      gl::GLImplementationParts(gl::kGLImplementationStubGL),
++      gl::GLImplementationParts(gl::kGLImplementationDisabled),
 +  };
 +#else
    return std::vector<gl::GLImplementationParts>{
