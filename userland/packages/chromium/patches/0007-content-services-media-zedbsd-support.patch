@@ -656,6 +656,41 @@
  
    # Screen AI library is not available for browser tests on ChromeOS. Tast tests
    # cover library's OCR functionality on ChromeOS.
+--- a/skia/BUILD.gn
++++ b/skia/BUILD.gn
+@@ -433,6 +433,10 @@
+       sources += skia_ports_fontmgr_custom_sources
+       sources += skia_ports_fontmgr_empty_sources
+       public += skia_ports_fontmgr_empty_public
++      if (is_zedbsd) {
++        public += skia_ports_fontmgr_directory_public
++        sources += skia_ports_fontmgr_directory_sources
++      }
+     }
+     sources += skia_ports_typeface_proxy_sources
+     sources += skia_ports_typeface_fontations_sources
+--- a/skia/ext/font_utils.cc
++++ b/skia/ext/font_utils.cc
+@@ -53,6 +53,10 @@
+ #include "third_party/skia/include/ports/SkFontMgr_empty.h"
+ #endif
+ 
++#if BUILDFLAG(IS_ZEDBSD)
++#include "third_party/skia/include/ports/SkFontMgr_directory.h"
++#endif
++
+ #include <mutex>
+ 
+ namespace {
+@@ -100,6 +104,8 @@
+                                SkFontScanner_Make_Fontations());
+ #elif BUILDFLAG(IS_WIN)
+   return SkFontMgr_New_DirectWrite();
++#elif BUILDFLAG(IS_ZEDBSD)
++  return SkFontMgr_New_Custom_Directory("/usr/share/fonts");
+ #elif defined(SK_FONTMGR_FREETYPE_EMPTY_AVAILABLE)
+   return SkFontMgr_New_Custom_Empty();
+ #else
 --- a/v8/BUILD.gn
 +++ b/v8/BUILD.gn
 @@ -1150,6 +1150,7 @@
