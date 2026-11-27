@@ -402,12 +402,19 @@
 +#endif  // UI_OZONE_PLATFORM_KEILAND_KEILAND_EVENT_READER_H_
 --- /dev/null
 +++ b/ui/ozone/platform/keiland/keiland_screen.cc
-@@ -0,0 +1,69 @@
+@@ -0,0 +1,166 @@
 +// Copyright 2026 The Chromium Authors and zedBSD Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
 +
 +#include "ui/ozone/platform/keiland/keiland_screen.h"
++
++#include <stdlib.h>
++#include <string.h>
++#include <wayland-client.h>
++
++#include <algorithm>
++#include <string>
 +
 +#include "ui/display/display.h"
 +#include "ui/gfx/geometry/rect.h"
@@ -417,14 +424,104 @@
 +namespace {
 +
 +constexpr int64_t kDisplayId = 1;
-+constexpr int kScreenWidth = 3840;
-+constexpr int kScreenHeight = 2160;
++constexpr int kDefaultScreenWidth = 1920;
++constexpr int kDefaultScreenHeight = 1080;
++
++struct OutputProbe {
++  wl_output* output = nullptr;
++  int width = 0;
++  int height = 0;
++};
++
++void OnOutputGeometry(void* data,
++                      wl_output* output,
++                      int32_t x,
++                      int32_t y,
++                      int32_t physical_width,
++                      int32_t physical_height,
++                      int32_t subpixel,
++                      const char* make,
++                      const char* model,
++                      int32_t transform) {}
++
++void OnOutputMode(void* data,
++                  wl_output* output,
++                  uint32_t flags,
++                  int32_t width,
++                  int32_t height,
++                  int32_t refresh) {
++  auto* probe = static_cast<OutputProbe*>(data);
++  if ((flags & WL_OUTPUT_MODE_CURRENT) || probe->width == 0) {
++    if (width > 0 && height > 0) {
++      probe->width = width;
++      probe->height = height;
++    }
++  }
++}
++
++void OnOutputDone(void* data, wl_output* output) {}
++void OnOutputScale(void* data, wl_output* output, int32_t factor) {}
++
++const wl_output_listener kOutputListener = {
++    OnOutputGeometry,
++    OnOutputMode,
++    OnOutputDone,
++    OnOutputScale,
++};
++
++void OnRegistryGlobal(void* data,
++                      wl_registry* registry,
++                      uint32_t name,
++                      const char* interface,
++                      uint32_t version) {
++  auto* probe = static_cast<OutputProbe*>(data);
++  if (strcmp(interface, wl_output_interface.name) == 0 && !probe->output) {
++    probe->output = static_cast<wl_output*>(wl_registry_bind(
++        registry, name, &wl_output_interface, std::min(version, 2U)));
++    if (probe->output) {
++      wl_output_add_listener(probe->output, &kOutputListener, probe);
++    }
++  }
++}
++
++void OnRegistryGlobalRemove(void* data, wl_registry* registry, uint32_t name) {}
++
++const wl_registry_listener kRegistryListener = {
++    OnRegistryGlobal,
++    OnRegistryGlobalRemove,
++};
++
++gfx::Size QueryWaylandOutputSize() {
++  const char* env_display = getenv("WAYLAND_DISPLAY");
++  std::string display_name =
++      (env_display && env_display[0]) ? env_display : "/tmp/wayland-0";
++  wl_display* display = wl_display_connect(display_name.c_str());
++  if (!display) {
++    return gfx::Size(kDefaultScreenWidth, kDefaultScreenHeight);
++  }
++  OutputProbe probe;
++  wl_registry* registry = wl_display_get_registry(display);
++  if (registry) {
++    wl_registry_add_listener(registry, &kRegistryListener, &probe);
++    wl_display_roundtrip(display);
++    if (probe.output) {
++      wl_display_roundtrip(display);
++      wl_output_destroy(probe.output);
++    }
++    wl_registry_destroy(registry);
++  }
++  wl_display_disconnect(display);
++  if (probe.width > 0 && probe.height > 0) {
++    return gfx::Size(probe.width, probe.height);
++  }
++  return gfx::Size(kDefaultScreenWidth, kDefaultScreenHeight);
++}
 +
 +}  // namespace
 +
 +KeilandScreen::KeilandScreen() {
-+  display::Display display(kDisplayId,
-+                           gfx::Rect(0, 0, kScreenWidth, kScreenHeight));
++  const gfx::Size size = QueryWaylandOutputSize();
++  display::Display display(kDisplayId, gfx::Rect(0, 0, size.width(), size.height()));
 +  display.set_device_scale_factor(1.0f);
 +  display_list_.AddDisplay(display, display::DisplayList::Type::PRIMARY);
 +}
@@ -699,7 +796,7 @@
 +#endif  // UI_OZONE_PLATFORM_KEILAND_KEILAND_SURFACE_FACTORY_H_
 --- /dev/null
 +++ b/ui/ozone/platform/keiland/keiland_window.cc
-@@ -0,0 +1,1020 @@
+@@ -0,0 +1,1031 @@
 +// Copyright 2026 The Chromium Authors and zedBSD Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -1165,9 +1262,13 @@
 +    return false;
 +  }
 +  wl_subsurface_set_desync(wl_subsurface_);
-+  wl_subsurface_set_position(wl_subsurface_,
-+                             bounds_.x() - parent_->bounds_.x(),
-+                             bounds_.y() - parent_->bounds_.y());
++  const int max_x = std::max(0, parent_->bounds_.width() - bounds_.width());
++  const int max_y = std::max(0, parent_->bounds_.height() - bounds_.height());
++  const int rel_x = std::clamp(bounds_.x() - parent_->bounds_.x(), 0, max_x);
++  const int rel_y = std::clamp(bounds_.y() - parent_->bounds_.y(), 0, max_y);
++  bounds_.set_origin(gfx::Point(parent_->bounds_.x() + rel_x,
++                                parent_->bounds_.y() + rel_y));
++  wl_subsurface_set_position(wl_subsurface_, rel_x, rel_y);
 +  wl_surface_commit(sub_surface_);
 +  wl_surface_commit(kl_window_surface(parent_->window_));
 +  wl_display_flush(display_);
@@ -1239,6 +1340,7 @@
 +  MouseEvent event(type, pointer_, pointer_,
 +                   base::TimeTicks() + base::Microseconds(time_us),
 +                   flags, changed);
++  event.SetClickCount(1);
 +  delegate_->DispatchEvent(&event);
 +}
 +
@@ -1466,6 +1568,7 @@
 +  }
 +  // A press's and a release's click count are counted by MouseEvent.
 +  MouseEvent event(type, pointer_, pointer_, EventTime(input), flags, changed);
++  event.SetClickCount(1);
 +  delegate_->DispatchEvent(&event);
 +}
 +
@@ -1612,15 +1715,20 @@
 +
 +void KeilandWindow::SetBoundsInPixels(const gfx::Rect& bounds) {
 +  if (parent_) {
-+    const bool origin_changed = bounds.origin() != bounds_.origin();
-+    if (bounds == bounds_) {
++    const int max_x = std::max(0, parent_->bounds_.width() - bounds.width());
++    const int max_y = std::max(0, parent_->bounds_.height() - bounds.height());
++    const int rel_x = std::clamp(bounds.x() - parent_->bounds_.x(), 0, max_x);
++    const int rel_y = std::clamp(bounds.y() - parent_->bounds_.y(), 0, max_y);
++    gfx::Rect clamped = bounds;
++    clamped.set_origin(gfx::Point(parent_->bounds_.x() + rel_x,
++                                  parent_->bounds_.y() + rel_y));
++    const bool origin_changed = clamped.origin() != bounds_.origin();
++    if (clamped == bounds_) {
 +      return;
 +    }
-+    bounds_ = bounds;
++    bounds_ = clamped;
 +    if (wl_subsurface_ && parent_->window_) {
-+      wl_subsurface_set_position(wl_subsurface_,
-+                                 bounds_.x() - parent_->bounds_.x(),
-+                                 bounds_.y() - parent_->bounds_.y());
++      wl_subsurface_set_position(wl_subsurface_, rel_x, rel_y);
 +      wl_surface_commit(kl_window_surface(parent_->window_));
 +      Flush();
 +    }
