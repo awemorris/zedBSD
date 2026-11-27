@@ -402,7 +402,7 @@
 +#endif  // UI_OZONE_PLATFORM_KEILAND_KEILAND_EVENT_READER_H_
 --- /dev/null
 +++ b/ui/ozone/platform/keiland/keiland_screen.cc
-@@ -0,0 +1,166 @@
+@@ -0,0 +1,176 @@
 +// Copyright 2026 The Chromium Authors and zedBSD Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -426,6 +426,11 @@
 +constexpr int64_t kDisplayId = 1;
 +constexpr int kDefaultScreenWidth = 1920;
 +constexpr int kDefaultScreenHeight = 1080;
++
++gfx::Point& CursorPointStorage() {
++  static gfx::Point point;
++  return point;
++}
 +
 +struct OutputProbe {
 +  wl_output* output = nullptr;
@@ -541,8 +546,13 @@
 +  return GetPrimaryDisplay();
 +}
 +
++// static
++void KeilandScreen::UpdateCursorScreenPoint(const gfx::Point& point) {
++  CursorPointStorage() = point;
++}
++
 +gfx::Point KeilandScreen::GetCursorScreenPoint() const {
-+  return gfx::Point();
++  return CursorPointStorage();
 +}
 +
 +gfx::AcceleratedWidget KeilandScreen::GetAcceleratedWidgetAtScreenPoint(
@@ -571,7 +581,7 @@
 +}  // namespace ui
 --- /dev/null
 +++ b/ui/ozone/platform/keiland/keiland_screen.h
-@@ -0,0 +1,47 @@
+@@ -0,0 +1,49 @@
 +// Copyright 2026 The Chromium Authors and zedBSD Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -612,6 +622,8 @@
 +  void AddObserver(display::DisplayObserver* observer) override;
 +  void RemoveObserver(display::DisplayObserver* observer) override;
 +
++  static void UpdateCursorScreenPoint(const gfx::Point& point);
++
 + private:
 +  display::DisplayList display_list_;
 +};
@@ -621,7 +633,7 @@
 +#endif  // UI_OZONE_PLATFORM_KEILAND_KEILAND_SCREEN_H_
 --- /dev/null
 +++ b/ui/ozone/platform/keiland/keiland_surface_factory.cc
-@@ -0,0 +1,121 @@
+@@ -0,0 +1,126 @@
 +// Copyright 2026 The Chromium Authors and zedBSD Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -665,6 +677,9 @@
 +
 +  // SurfaceOzoneCanvas:
 +  void ResizeCanvas(const gfx::Size& viewport_size, float scale) override {
++    if (viewport_size.IsEmpty()) {
++      return;
++    }
 +    size_ = viewport_size;
 +    SkSurfaceProps props = skia::LegacyDisplayGlobals::GetSkSurfaceProps();
 +    // libkeiland's frames are premultiplied 0xAARRGGBB words: BGRA in
@@ -675,7 +690,9 @@
 +        &props);
 +  }
 +
-+  SkCanvas* GetCanvas() override { return surface_->getCanvas(); }
++  SkCanvas* GetCanvas() override {
++    return surface_ ? surface_->getCanvas() : nullptr;
++  }
 +
 +  void PresentCanvas(const gfx::Rect& damage) override {
 +    SkPixmap pixmap;
@@ -796,7 +813,7 @@
 +#endif  // UI_OZONE_PLATFORM_KEILAND_KEILAND_SURFACE_FACTORY_H_
 --- /dev/null
 +++ b/ui/ozone/platform/keiland/keiland_window.cc
-@@ -0,0 +1,1031 @@
+@@ -0,0 +1,1038 @@
 +// Copyright 2026 The Chromium Authors and zedBSD Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -832,7 +849,9 @@
 +#include "ui/events/keycodes/dom/dom_key.h"
 +#include "ui/events/keycodes/dom/keycode_converter.h"
 +#include "ui/events/keycodes/keyboard_code_conversion.h"
++#include "ui/gfx/geometry/point_conversions.h"
 +#include "ui/ozone/platform/keiland/keiland_event_reader.h"
++#include "ui/ozone/platform/keiland/keiland_screen.h"
 +#include "ui/ozone/platform/keiland/keiland_window_manager.h"
 +#include "ui/platform_window/platform_window_init_properties.h"
 +
@@ -1540,6 +1559,7 @@
 +void KeilandWindow::HandleMotion(const kl_window_event& input) {
 +  pointer_ = gfx::PointF(static_cast<float>(input.x),
 +                         static_cast<float>(input.y));
++  KeilandScreen::UpdateCursorScreenPoint(gfx::ToRoundedPoint(pointer_));
 +  const EventType type = button_flags_ ? EventType::kMouseDragged
 +                                       : EventType::kMouseMoved;
 +  MouseEvent event(type, pointer_, pointer_, EventTime(input),
@@ -1554,6 +1574,7 @@
 +  }
 +  pointer_ = gfx::PointF(static_cast<float>(input.x),
 +                         static_cast<float>(input.y));
++  KeilandScreen::UpdateCursorScreenPoint(gfx::ToRoundedPoint(pointer_));
 +  EventType type;
 +  if (input.pressed) {
 +    button_flags_ |= changed;
@@ -1616,6 +1637,9 @@
 +  uint32_t width = 0;
 +  uint32_t height = 0;
 +  kl_window_size(window_, &width, &height);
++  if (width == 0 || height == 0) {
++    return;
++  }
 +  const gfx::Rect bounds(0, 0, static_cast<int>(width),
 +                         static_cast<int>(height));
 +
@@ -1639,7 +1663,7 @@
 +
 +void KeilandWindow::PresentFrame(const gfx::Size& size,
 +                                 const std::vector<uint32_t>& pixels) {
-+  if (!presents_frames_) {
++  if (!presents_frames_ || size.IsEmpty()) {
 +    return;
 +  }
 +  if (parent_) {
