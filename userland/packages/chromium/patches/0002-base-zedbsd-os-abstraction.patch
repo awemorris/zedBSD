@@ -86,18 +86,22 @@
      sources += [ "synchronization/cancelable_event_posix.cc" ]
    }
  
-@@ -2440,6 +2467,10 @@
+@@ -2440,6 +2467,14 @@
      }
    }
  
 +  if (is_zedbsd) {
++    sources += [
++      "nix/mime_util_xdg.cc",
++      "nix/mime_util_xdg.h",
++    ]
 +    deps += [ "//base/third_party/xdg_user_dirs" ]
 +  }
 +
    if (use_blink) {
      sources += [
        "files/file_path_watcher.cc",
-@@ -4487,7 +4518,7 @@
+@@ -4487,7 +4522,7 @@
        "posix/file_descriptor_shuffle_unittest.cc",
        "posix/unix_domain_socket_unittest.cc",
      ]
@@ -106,7 +110,7 @@
        sources += [
          "profiler/stack_base_address_posix_unittest.cc",
          "profiler/stack_copier_signal_unittest.cc",
-@@ -4591,7 +4622,8 @@
+@@ -4591,7 +4626,8 @@
      sources += [ "debug/allocation_trace_unittest.cc" ]
    }
  
@@ -914,6 +918,28 @@
      }
    }
  
+--- a/base/process/kill.h
++++ b/base/process/kill.h
+@@ -125,7 +125,7 @@
+ BASE_EXPORT TerminationStatus
+ GetKnownDeadTerminationStatus(ProcessHandle handle, int* exit_code);
+ 
+-#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_ZEDBSD)
+ // Spawns a thread to wait asynchronously for the child |process| to exit
+ // and then reaps it.
+ BASE_EXPORT void EnsureProcessGetsReaped(Process process);
+--- a/base/process/kill_posix.cc
++++ b/base/process/kill_posix.cc
+@@ -169,7 +169,7 @@
+       0, MakeSelfDeleting<BackgroundReaper>(std::move(process), Seconds(2)));
+ }
+ 
+-#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_ZEDBSD)
+ void EnsureProcessGetsReaped(Process process) {
+   DCHECK(!process.is_current());
+ 
 --- a/base/process/launch_posix.cc
 +++ b/base/process/launch_posix.cc
 @@ -14,7 +14,9 @@
@@ -1137,7 +1163,7 @@
  static const rlim_t kSystemDefaultMaxFds = 256;
 --- /dev/null
 +++ b/base/process/process_metrics_zedbsd.cc
-@@ -0,0 +1,90 @@
+@@ -0,0 +1,102 @@
 +// Copyright 2026 zedBSD Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -1212,6 +1238,18 @@
 +base::expected<ProcessMemoryInfo, ProcessUsageError>
 +ProcessMetrics::GetMemoryInfo() const {
 +  return base::unexpected(ProcessUsageError::kSystemError);
++}
++
++int ProcessMetrics::GetOpenFdCount() const {
++  return 0;
++}
++
++int ProcessMetrics::GetOpenFdSoftLimit() const {
++  return 1024;
++}
++
++size_t GetSystemCommitCharge() {
++  return 0;
 +}
 +
 +// static

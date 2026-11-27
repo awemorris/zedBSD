@@ -161,7 +161,7 @@
 +#endif  // UI_OZONE_PLATFORM_KEILAND_CLIENT_NATIVE_PIXMAP_FACTORY_KEILAND_H_
 --- /dev/null
 +++ b/ui/ozone/platform/keiland/keiland_event_reader.cc
-@@ -0,0 +1,153 @@
+@@ -0,0 +1,157 @@
 +// Copyright 2026 The Chromium Authors and zedBSD Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -191,8 +191,7 @@
 +      dispatch_(std::move(dispatch)),
 +      broken_(std::move(broken)),
 +      done_(base::WaitableEvent::ResetPolicy::AUTOMATIC,
-+            base::WaitableEvent::InitialState::NOT_SIGNALED),
-+      thread_("KeilandEventReader") {}
++            base::WaitableEvent::InitialState::NOT_SIGNALED) {}
 +
 +KeilandEventReader::~KeilandEventReader() {
 +  StopReading();
@@ -207,14 +206,17 @@
 +    fcntl(fd, F_SETFD, FD_CLOEXEC);
 +    fcntl(fd, F_SETFL, O_NONBLOCK);
 +  }
-+  if (!thread_.Start()) {
++  if (pthread_create(
++          &thread_, nullptr,
++          [](void* arg) -> void* {
++            static_cast<KeilandEventReader*>(arg)->Read();
++            return nullptr;
++          },
++          this) != 0) {
 +    StopReading();
 +    return false;
 +  }
-+  // The thread's one task: the loop runs until StopReading wakes it.
-+  thread_.task_runner()->PostTask(
-+      FROM_HERE,
-+      base::BindOnce(&KeilandEventReader::Read, base::Unretained(this)));
++  thread_started_ = true;
 +  return true;
 +}
 +
@@ -229,8 +231,10 @@
 +    (void)HANDLE_EINTR(write(wake_[1], &byte, 1));
 +  }
 +  done_.Signal();
-+  // base::Thread may be joined on the window's thread.
-+  thread_.Stop();
++  if (thread_started_) {
++    pthread_join(thread_, nullptr);
++    thread_started_ = false;
++  }
 +  for (int& fd : wake_) {
 +    if (fd >= 0) {
 +      close(fd);
@@ -317,7 +321,7 @@
 +}  // namespace ui
 --- /dev/null
 +++ b/ui/ozone/platform/keiland/keiland_event_reader.h
-@@ -0,0 +1,76 @@
+@@ -0,0 +1,78 @@
 +// Copyright 2026 The Chromium Authors and zedBSD Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -325,13 +329,14 @@
 +#ifndef UI_OZONE_PLATFORM_KEILAND_KEILAND_EVENT_READER_H_
 +#define UI_OZONE_PLATFORM_KEILAND_KEILAND_EVENT_READER_H_
 +
++#include <pthread.h>
++
 +#include <atomic>
 +
 +#include "base/functional/callback.h"
 +#include "base/memory/raw_ptr.h"
 +#include "base/synchronization/waitable_event.h"
 +#include "base/task/single_thread_task_runner.h"
-+#include "base/threading/thread.h"
 +
 +struct wl_display;
 +
@@ -388,7 +393,8 @@
 +  base::WaitableEvent done_;
 +  std::atomic<bool> stopping_{false};
 +  int wake_[2] = {-1, -1};
-+  base::Thread thread_;
++  pthread_t thread_{};
++  bool thread_started_ = false;
 +};
 +
 +}  // namespace ui
@@ -693,18 +699,24 @@
 +#endif  // UI_OZONE_PLATFORM_KEILAND_KEILAND_SURFACE_FACTORY_H_
 --- /dev/null
 +++ b/ui/ozone/platform/keiland/keiland_window.cc
-@@ -0,0 +1,530 @@
+@@ -0,0 +1,1020 @@
 +// Copyright 2026 The Chromium Authors and zedBSD Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
 +
 +#include "ui/ozone/platform/keiland/keiland_window.h"
 +
++#include <fcntl.h>
 +#include <keiland/keiland_key.h>
 +#include <keiland/keiland_window.h>
++#include <stdio.h>
++#include <string.h>
++#include <sys/mman.h>
++#include <unistd.h>
 +#include <wayland-client.h>
 +
-+#include <string.h>
++#include <algorithm>
++#include <atomic>
 +
 +#include "base/command_line.h"
 +#include "base/functional/bind.h"
@@ -805,6 +817,35 @@
 +    const PlatformWindowInitProperties& properties) {
 +  const bool presents_frames = UsesSoftwareFrames();
 +
++  if (properties.type != PlatformWindowType::kWindow) {
++    KeilandWindow* parent = nullptr;
++    if (properties.parent_widget != gfx::kNullAcceleratedWidget) {
++      parent = manager->GetWindow(properties.parent_widget);
++    }
++    if (!parent) {
++      parent = manager->GetFirstToplevelWindow();
++    }
++    if (parent) {
++      KeilandWindow* toplevel = parent->toplevel_parent();
++      if (toplevel && toplevel->wl_compositor_ && toplevel->wl_subcompositor_ &&
++          toplevel->wl_shm_) {
++        gfx::Rect bounds = properties.bounds;
++        if (bounds.width() <= 0) {
++          bounds.set_width(100);
++        }
++        if (bounds.height() <= 0) {
++          bounds.set_height(100);
++        }
++        auto result = base::WrapUnique(new KeilandWindow(
++            delegate, manager, toplevel, bounds, presents_frames));
++        if (!result->InitializeSubsurface()) {
++          return nullptr;
++        }
++        return result;
++      }
++    }
++  }
++
 +  const char* env_display = getenv("WAYLAND_DISPLAY");
 +  std::string display_name =
 +      (env_display && env_display[0]) ? env_display : "/tmp/wayland-0";
@@ -852,8 +893,39 @@
 +  bounds_ = gfx::Rect(0, 0, static_cast<int>(width), static_cast<int>(height));
 +}
 +
++KeilandWindow::KeilandWindow(PlatformWindowDelegate* delegate,
++                             KeilandWindowManager* manager,
++                             KeilandWindow* parent,
++                             const gfx::Rect& bounds,
++                             bool presents_frames)
++    : delegate_(delegate),
++      manager_(manager),
++      parent_(parent),
++      display_(parent->display_.get()),
++      presents_frames_(presents_frames),
++      bounds_(bounds) {}
++
 +KeilandWindow::~KeilandWindow() {
 +  repeat_timer_.Stop();
++  if (parent_) {
++    parent_->RemoveSubsurfaceChild(this);
++    DestroyShmBuffer();
++    if (widget_ != gfx::kNullAcceleratedWidget) {
++      manager_->RemoveWindow(widget_);
++    }
++    if (wl_subsurface_) {
++      wl_subsurface_destroy(wl_subsurface_.ExtractAsDangling());
++    }
++    if (sub_surface_) {
++      wl_surface_destroy(sub_surface_.ExtractAsDangling());
++    }
++    if (parent_->window_) {
++      wl_surface_commit(kl_window_surface(parent_->window_));
++      wl_display_flush(display_);
++    }
++    return;
++  }
++
 +  if (reader_) {
 +    reader_->StopReading();
 +    reader_.reset();
@@ -861,10 +933,208 @@
 +  if (widget_ != gfx::kNullAcceleratedWidget) {
 +    manager_->RemoveWindow(widget_);
 +  }
-+  kl_window_close(window_);
++  if (wl_pointer_) {
++    wl_pointer_destroy(wl_pointer_.ExtractAsDangling());
++  }
++  if (wl_seat_) {
++    wl_seat_destroy(wl_seat_.ExtractAsDangling());
++  }
++  if (wl_shm_) {
++    wl_shm_destroy(wl_shm_.ExtractAsDangling());
++  }
++  if (wl_subcompositor_) {
++    wl_subcompositor_destroy(wl_subcompositor_.ExtractAsDangling());
++  }
++  if (wl_compositor_) {
++    wl_compositor_destroy(wl_compositor_.ExtractAsDangling());
++  }
++  if (wl_registry_) {
++    wl_registry_destroy(wl_registry_.ExtractAsDangling());
++  }
++  if (window_) {
++    kl_window_close(window_.ExtractAsDangling());
++  }
++}
++
++struct KeilandWaylandCallbacks {
++  static int WaylandButtonToKl(uint32_t button) {
++    switch (button) {
++      case 0x110:  // BTN_LEFT
++        return KL_BUTTON_LEFT;
++      case 0x111:  // BTN_RIGHT
++        return KL_BUTTON_RIGHT;
++      case 0x112:  // BTN_MIDDLE
++        return KL_BUTTON_MIDDLE;
++      default:
++        return 0;
++    }
++  }
++
++  static void OnSubPointerEnter(void* data,
++                                wl_pointer* pointer,
++                                uint32_t serial,
++                                wl_surface* surface,
++                                wl_fixed_t sx,
++                                wl_fixed_t sy) {
++    auto* self = static_cast<KeilandWindow*>(data);
++    self->OnSubsurfacePointerLeave();
++    if (!surface) {
++      return;
++    }
++    for (KeilandWindow* child : self->subsurface_children_) {
++      if (child->wayland_surface() == surface) {
++        self->pointer_child_ = child;
++        child->OnSubsurfacePointerEnter(wl_fixed_to_double(sx),
++                                        wl_fixed_to_double(sy));
++        break;
++      }
++    }
++  }
++
++  static void OnSubPointerLeave(void* data,
++                                wl_pointer* pointer,
++                                uint32_t serial,
++                                wl_surface* surface) {
++    auto* self = static_cast<KeilandWindow*>(data);
++    if (self->pointer_child_ &&
++        self->pointer_child_->wayland_surface() == surface) {
++      self->OnSubsurfacePointerLeave();
++    }
++  }
++
++  static void OnSubPointerMotion(void* data,
++                                 wl_pointer* pointer,
++                                 uint32_t time,
++                                 wl_fixed_t sx,
++                                 wl_fixed_t sy) {
++    auto* self = static_cast<KeilandWindow*>(data);
++    if (self->pointer_child_) {
++      self->pointer_child_->OnSubsurfacePointerMotion(
++          static_cast<uint64_t>(time) * 1000ULL, wl_fixed_to_double(sx),
++          wl_fixed_to_double(sy));
++    }
++  }
++
++  static void OnSubPointerButton(void* data,
++                                 wl_pointer* pointer,
++                                 uint32_t serial,
++                                 uint32_t time,
++                                 uint32_t button,
++                                 uint32_t state) {
++    auto* self = static_cast<KeilandWindow*>(data);
++    if (self->pointer_child_) {
++      const int kl_btn = WaylandButtonToKl(button);
++      if (kl_btn) {
++        self->pointer_child_->OnSubsurfacePointerButton(
++            static_cast<uint64_t>(time) * 1000ULL,
++            static_cast<uint32_t>(kl_btn),
++            state == WL_POINTER_BUTTON_STATE_PRESSED);
++      }
++    }
++  }
++
++  static void OnSubPointerAxis(void* data,
++                               wl_pointer* pointer,
++                               uint32_t time,
++                               uint32_t axis,
++                               wl_fixed_t value) {
++    auto* self = static_cast<KeilandWindow*>(data);
++    if (self->pointer_child_) {
++      const double v = wl_fixed_to_double(value);
++      const double dx = (axis == WL_POINTER_AXIS_HORIZONTAL_SCROLL) ? v : 0.0;
++      const double dy = (axis == WL_POINTER_AXIS_VERTICAL_SCROLL) ? v : 0.0;
++      self->pointer_child_->OnSubsurfacePointerAxis(
++          static_cast<uint64_t>(time) * 1000ULL, dx, dy);
++    }
++  }
++
++  static void OnSubPointerFrame(void* data, wl_pointer* pointer) {}
++  static void OnSubPointerAxisSource(void* data,
++                                     wl_pointer* pointer,
++                                     uint32_t source) {}
++  static void OnSubPointerAxisStop(void* data,
++                                   wl_pointer* pointer,
++                                   uint32_t time,
++                                   uint32_t axis) {}
++  static void OnSubPointerAxisDiscrete(void* data,
++                                       wl_pointer* pointer,
++                                       uint32_t axis,
++                                       int32_t discrete) {}
++
++  static constexpr wl_pointer_listener kSubPointerListener = {
++      OnSubPointerEnter,      OnSubPointerLeave,      OnSubPointerMotion,
++      OnSubPointerButton,     OnSubPointerAxis,       OnSubPointerFrame,
++      OnSubPointerAxisSource, OnSubPointerAxisStop,   OnSubPointerAxisDiscrete,
++  };
++
++  static void OnSeatCapabilities(void* data, wl_seat* seat, uint32_t caps) {
++    auto* self = static_cast<KeilandWindow*>(data);
++    if ((caps & WL_SEAT_CAPABILITY_POINTER) && !self->wl_pointer_) {
++      self->wl_pointer_ = wl_seat_get_pointer(seat);
++      if (self->wl_pointer_) {
++        wl_pointer_add_listener(self->wl_pointer_, &kSubPointerListener, self);
++      }
++    }
++  }
++
++  static void OnSeatName(void* data, wl_seat* seat, const char* name) {}
++
++  static constexpr wl_seat_listener kSeatListener = {
++      OnSeatCapabilities,
++      OnSeatName,
++  };
++
++  static void OnRegistryGlobal(void* data,
++                               wl_registry* registry,
++                               uint32_t name,
++                               const char* interface,
++                               uint32_t version) {
++    auto* self = static_cast<KeilandWindow*>(data);
++    if (strcmp(interface, wl_compositor_interface.name) == 0) {
++      self->wl_compositor_ = static_cast<wl_compositor*>(
++          wl_registry_bind(registry, name, &wl_compositor_interface,
++                           std::min(version, 4U)));
++    } else if (strcmp(interface, wl_subcompositor_interface.name) == 0) {
++      self->wl_subcompositor_ = static_cast<wl_subcompositor*>(
++          wl_registry_bind(registry, name, &wl_subcompositor_interface, 1U));
++    } else if (strcmp(interface, wl_shm_interface.name) == 0) {
++      self->wl_shm_ = static_cast<wl_shm*>(
++          wl_registry_bind(registry, name, &wl_shm_interface, 1U));
++    } else if (strcmp(interface, wl_seat_interface.name) == 0) {
++      self->wl_seat_ = static_cast<wl_seat*>(
++          wl_registry_bind(registry, name, &wl_seat_interface,
++                           std::min(version, 5U)));
++      if (self->wl_seat_) {
++        wl_seat_add_listener(self->wl_seat_, &kSeatListener, self);
++      }
++    }
++  }
++
++  static void OnRegistryGlobalRemove(void* data,
++                                     wl_registry* registry,
++                                     uint32_t name) {}
++
++  static constexpr wl_registry_listener kRegistryListener = {
++      OnRegistryGlobal,
++      OnRegistryGlobalRemove,
++  };
++};
++
++void KeilandWindow::BindWaylandGlobals() {
++  wl_registry_ = wl_display_get_registry(display_);
++  if (!wl_registry_) {
++    return;
++  }
++  wl_registry_add_listener(wl_registry_,
++                           &KeilandWaylandCallbacks::kRegistryListener, this);
++  wl_display_roundtrip(display_);
++  if (wl_seat_) {
++    wl_display_roundtrip(display_);
++  }
 +}
 +
 +bool KeilandWindow::Initialize() {
++  BindWaylandGlobals();
 +  widget_ = manager_->AddWindow(this, display_, kl_window_surface(window_));
 +
 +  reader_ = std::make_unique<KeilandEventReader>(
@@ -879,6 +1149,182 @@
 +  }
 +
 +  delegate_->OnAcceleratedWidgetAvailable(widget_);
++  return true;
++}
++
++bool KeilandWindow::InitializeSubsurface() {
++  sub_surface_ = wl_compositor_create_surface(parent_->wl_compositor_);
++  if (!sub_surface_) {
++    return false;
++  }
++  wl_subsurface_ = wl_subcompositor_get_subsurface(
++      parent_->wl_subcompositor_, sub_surface_,
++      kl_window_surface(parent_->window_));
++  if (!wl_subsurface_) {
++    wl_surface_destroy(sub_surface_.ExtractAsDangling());
++    return false;
++  }
++  wl_subsurface_set_desync(wl_subsurface_);
++  wl_subsurface_set_position(wl_subsurface_,
++                             bounds_.x() - parent_->bounds_.x(),
++                             bounds_.y() - parent_->bounds_.y());
++  wl_surface_commit(sub_surface_);
++  wl_surface_commit(kl_window_surface(parent_->window_));
++  wl_display_flush(display_);
++
++  parent_->AddSubsurfaceChild(this);
++  widget_ = manager_->AddWindow(this, display_, sub_surface_);
++  delegate_->OnAcceleratedWidgetAvailable(widget_);
++  return true;
++}
++
++void KeilandWindow::AddSubsurfaceChild(KeilandWindow* child) {
++  subsurface_children_.push_back(child);
++}
++
++void KeilandWindow::RemoveSubsurfaceChild(KeilandWindow* child) {
++  if (pointer_child_ == child) {
++    pointer_child_ = nullptr;
++  }
++  std::erase(subsurface_children_, child);
++}
++
++void KeilandWindow::OnSubsurfacePointerEnter(double x, double y) {
++  pointer_ = gfx::PointF(static_cast<float>(x), static_cast<float>(y));
++  MouseEvent event(EventType::kMouseEntered, pointer_, pointer_,
++                   EventTimeForNow(), button_flags_, 0);
++  delegate_->DispatchEvent(&event);
++}
++
++void KeilandWindow::OnSubsurfacePointerLeave() {
++  if (!pointer_child_) {
++    return;
++  }
++  KeilandWindow* child = pointer_child_.ExtractAsDangling();
++  MouseEvent event(EventType::kMouseExited, child->pointer_, child->pointer_,
++                   EventTimeForNow(), child->button_flags_, 0);
++  child->delegate_->DispatchEvent(&event);
++}
++
++void KeilandWindow::OnSubsurfacePointerMotion(uint64_t time_us,
++                                              double x,
++                                              double y) {
++  pointer_ = gfx::PointF(static_cast<float>(x), static_cast<float>(y));
++  const EventType type = button_flags_ ? EventType::kMouseDragged
++                                       : EventType::kMouseMoved;
++  MouseEvent event(type, pointer_, pointer_,
++                   base::TimeTicks() + base::Microseconds(time_us),
++                   button_flags_, 0);
++  delegate_->DispatchEvent(&event);
++}
++
++void KeilandWindow::OnSubsurfacePointerButton(uint64_t time_us,
++                                              uint32_t button,
++                                              bool pressed) {
++  const int changed = ButtonFlag(button);
++  if (!changed) {
++    return;
++  }
++  EventType type;
++  if (pressed) {
++    button_flags_ |= changed;
++    type = EventType::kMousePressed;
++  } else {
++    type = EventType::kMouseReleased;
++  }
++  const int flags = button_flags_;
++  if (!pressed) {
++    button_flags_ &= ~changed;
++  }
++  MouseEvent event(type, pointer_, pointer_,
++                   base::TimeTicks() + base::Microseconds(time_us),
++                   flags, changed);
++  delegate_->DispatchEvent(&event);
++}
++
++void KeilandWindow::OnSubsurfacePointerAxis(uint64_t time_us,
++                                            double dx,
++                                            double dy) {
++  const gfx::Vector2d offset(static_cast<int>(-dx), static_cast<int>(-dy));
++  if (offset.IsZero()) {
++    return;
++  }
++  MouseWheelEvent event(offset, pointer_, pointer_,
++                        base::TimeTicks() + base::Microseconds(time_us),
++                        button_flags_, 0);
++  delegate_->DispatchEvent(&event);
++}
++
++void KeilandWindow::DestroyShmBuffer() {
++  if (shm_buffer_) {
++    wl_buffer_destroy(shm_buffer_.ExtractAsDangling());
++  }
++  if (shm_pool_) {
++    wl_shm_pool_destroy(shm_pool_.ExtractAsDangling());
++  }
++  if (shm_data_) {
++    munmap(shm_data_, shm_bytes_);
++    shm_data_ = nullptr;
++    shm_bytes_ = 0;
++  }
++  if (shm_fd_ >= 0) {
++    close(shm_fd_);
++    shm_fd_ = -1;
++  }
++  shm_size_ = gfx::Size();
++}
++
++bool KeilandWindow::EnsureShmBuffer(const gfx::Size& size) {
++  if (shm_buffer_ && shm_size_ == size) {
++    return true;
++  }
++  DestroyShmBuffer();
++  if (size.width() <= 0 || size.height() <= 0 || !parent_ || !parent_->wl_shm_) {
++    return false;
++  }
++  const size_t stride = static_cast<size_t>(size.width()) * 4U;
++  const size_t bytes = stride * static_cast<size_t>(size.height());
++
++  static std::atomic<uint32_t> next_id{1};
++  char name[64];
++  snprintf(name, sizeof(name), "/keiland-sub-%d-%u", getpid(),
++           next_id.fetch_add(1));
++  int fd = shm_open(name, O_RDWR | O_CREAT | O_EXCL, 0600);
++  if (fd < 0) {
++    return false;
++  }
++  shm_unlink(name);
++  if (ftruncate(fd, static_cast<off_t>(bytes)) != 0) {
++    close(fd);
++    return false;
++  }
++  void* data = mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
++  if (data == MAP_FAILED) {
++    close(fd);
++    return false;
++  }
++  wl_shm_pool* pool =
++      wl_shm_create_pool(parent_->wl_shm_, fd, static_cast<int32_t>(bytes));
++  if (!pool) {
++    munmap(data, bytes);
++    close(fd);
++    return false;
++  }
++  wl_buffer* buffer = wl_shm_pool_create_buffer(
++      pool, 0, size.width(), size.height(), static_cast<int32_t>(stride),
++      WL_SHM_FORMAT_ARGB8888);
++  if (!buffer) {
++    wl_shm_pool_destroy(pool);
++    munmap(data, bytes);
++    close(fd);
++    return false;
++  }
++  shm_fd_ = fd;
++  shm_data_ = data;
++  shm_bytes_ = bytes;
++  shm_pool_ = pool;
++  shm_buffer_ = buffer;
++  shm_size_ = size;
 +  return true;
 +}
 +
@@ -1093,6 +1539,22 @@
 +  if (!presents_frames_) {
 +    return;
 +  }
++  if (parent_) {
++    if (!visible_ || size.width() <= 0 || size.height() <= 0 ||
++        pixels.size() < static_cast<size_t>(size.GetArea())) {
++      return;
++    }
++    if (!EnsureShmBuffer(size)) {
++      return;
++    }
++    memcpy(shm_data_, pixels.data(),
++           static_cast<size_t>(size.GetArea()) * sizeof(uint32_t));
++    wl_surface_attach(sub_surface_, shm_buffer_, 0, 0);
++    wl_surface_damage(sub_surface_, 0, 0, size.width(), size.height());
++    wl_surface_commit(sub_surface_);
++    Flush();
++    return;
++  }
 +  uint32_t width = 0;
 +  uint32_t height = 0;
 +  if (kl_window_present_resize(window_, &width, &height) != 0) {
@@ -1120,10 +1582,22 @@
 +
 +void KeilandWindow::Show(bool inactive) {
 +  visible_ = true;
++  if (parent_ && sub_surface_ && shm_buffer_) {
++    wl_surface_attach(sub_surface_, shm_buffer_, 0, 0);
++    wl_surface_damage(sub_surface_, 0, 0, shm_size_.width(),
++                      shm_size_.height());
++    wl_surface_commit(sub_surface_);
++    Flush();
++  }
 +}
 +
 +void KeilandWindow::Hide() {
 +  visible_ = false;
++  if (parent_ && sub_surface_) {
++    wl_surface_attach(sub_surface_, nullptr, 0, 0);
++    wl_surface_commit(sub_surface_);
++    Flush();
++  }
 +}
 +
 +void KeilandWindow::Close() {
@@ -1137,6 +1611,22 @@
 +void KeilandWindow::PrepareForShutdown() {}
 +
 +void KeilandWindow::SetBoundsInPixels(const gfx::Rect& bounds) {
++  if (parent_) {
++    const bool origin_changed = bounds.origin() != bounds_.origin();
++    if (bounds == bounds_) {
++      return;
++    }
++    bounds_ = bounds;
++    if (wl_subsurface_ && parent_->window_) {
++      wl_subsurface_set_position(wl_subsurface_,
++                                 bounds_.x() - parent_->bounds_.x(),
++                                 bounds_.y() - parent_->bounds_.y());
++      wl_surface_commit(kl_window_surface(parent_->window_));
++      Flush();
++    }
++    delegate_->OnBoundsChanged({origin_changed});
++    return;
++  }
 +  // The compositor chooses the window's place and size; a size asked for
 +  // here is not passed on yet.
 +  if (bounds.size() == bounds_.size()) {
@@ -1158,6 +1648,9 @@
 +}
 +
 +void KeilandWindow::SetTitle(const std::u16string& title) {
++  if (!window_) {
++    return;
++  }
 +  kl_window_set_title(window_, base::UTF16ToUTF8(title).c_str());
 +  Flush();
 +}
@@ -1171,6 +1664,9 @@
 +}
 +
 +void KeilandWindow::SetFullscreen(bool fullscreen, int64_t target_display_id) {
++  if (!window_) {
++    return;
++  }
 +  kl_window_set_fullscreen(window_, fullscreen ? 1 : 0);
 +  Flush();
 +}
@@ -1200,8 +1696,8 @@
 +void KeilandWindow::SetUseNativeFrame(bool use_native_frame) {}
 +
 +bool KeilandWindow::ShouldUseNativeFrame() const {
-+  // The compositor draws the titlebar of a libkeiland window.
-+  return true;
++  // The compositor draws the titlebar of a libkeiland toplevel window.
++  return !parent_;
 +}
 +
 +void KeilandWindow::SetCursor(scoped_refptr<PlatformCursor> cursor) {}
@@ -1226,7 +1722,7 @@
 +}  // namespace ui
 --- /dev/null
 +++ b/ui/ozone/platform/keiland/keiland_window.h
-@@ -0,0 +1,141 @@
+@@ -0,0 +1,194 @@
 +// Copyright 2026 The Chromium Authors and zedBSD Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -1250,12 +1746,23 @@
 +
 +struct kl_window;
 +struct kl_window_event;
++struct wl_buffer;
++struct wl_compositor;
 +struct wl_display;
++struct wl_pointer;
++struct wl_registry;
++struct wl_seat;
++struct wl_shm;
++struct wl_shm_pool;
++struct wl_subcompositor;
++struct wl_subsurface;
++struct wl_surface;
 +
 +namespace ui {
 +
 +class KeilandEventReader;
 +class KeilandWindowManager;
++struct KeilandWaylandCallbacks;
 +struct PlatformWindowInitProperties;
 +
 +// A toplevel window of the Keiland desktop: a libkeiland window
@@ -1313,15 +1820,36 @@
 +  void PresentFrame(const gfx::Size& size, const std::vector<uint32_t>& pixels);
 +
 +  gfx::AcceleratedWidget widget() const { return widget_; }
++  bool is_subsurface() const { return parent_ != nullptr; }
++  KeilandWindow* toplevel_parent() { return parent_ ? parent_->toplevel_parent() : this; }
++  wl_surface* wayland_surface() const { return sub_surface_ ? sub_surface_.get() : nullptr; }
++
++  void AddSubsurfaceChild(KeilandWindow* child);
++  void RemoveSubsurfaceChild(KeilandWindow* child);
++  void OnSubsurfacePointerEnter(double x, double y);
++  void OnSubsurfacePointerLeave();
++  void OnSubsurfacePointerMotion(uint64_t time_us, double x, double y);
++  void OnSubsurfacePointerButton(uint64_t time_us, uint32_t button, bool pressed);
++  void OnSubsurfacePointerAxis(uint64_t time_us, double dx, double dy);
 +
 + private:
++  friend struct KeilandWaylandCallbacks;
 +  KeilandWindow(PlatformWindowDelegate* delegate,
 +                KeilandWindowManager* manager,
 +                kl_window* window,
 +                bool presents_frames);
++  KeilandWindow(PlatformWindowDelegate* delegate,
++                KeilandWindowManager* manager,
++                KeilandWindow* parent,
++                const gfx::Rect& bounds,
++                bool presents_frames);
 +
 +  // Starts the connection's reader; false when it cannot be started.
 +  bool Initialize();
++  bool InitializeSubsurface();
++  void BindWaylandGlobals();
++  void DestroyShmBuffer();
++  bool EnsureShmBuffer(const gfx::Size& size);
 +
 +  // Runs the compositor's events the reader found, and the key repeat.
 +  void Dispatch();
@@ -1344,11 +1872,32 @@
 +
 +  raw_ptr<PlatformWindowDelegate> delegate_;
 +  raw_ptr<KeilandWindowManager> manager_;
-+  raw_ptr<kl_window> window_;
-+  raw_ptr<wl_display> display_;
++  raw_ptr<kl_window> window_ = nullptr;
++  raw_ptr<KeilandWindow> parent_ = nullptr;
++  raw_ptr<wl_display> display_ = nullptr;
 +  const bool presents_frames_;
 +  std::unique_ptr<KeilandEventReader> reader_;
 +  base::OneShotTimer repeat_timer_;
++
++  // Wayland globals on the toplevel window's display.
++  raw_ptr<wl_registry> wl_registry_ = nullptr;
++  raw_ptr<wl_compositor> wl_compositor_ = nullptr;
++  raw_ptr<wl_subcompositor> wl_subcompositor_ = nullptr;
++  raw_ptr<wl_shm> wl_shm_ = nullptr;
++  raw_ptr<wl_seat> wl_seat_ = nullptr;
++  raw_ptr<wl_pointer> wl_pointer_ = nullptr;
++  std::vector<KeilandWindow*> subsurface_children_;
++  raw_ptr<KeilandWindow> pointer_child_ = nullptr;
++
++  // Subsurface state (when parent_ != nullptr).
++  raw_ptr<wl_surface> sub_surface_ = nullptr;
++  raw_ptr<wl_subsurface> wl_subsurface_ = nullptr;
++  raw_ptr<wl_shm_pool> shm_pool_ = nullptr;
++  raw_ptr<wl_buffer> shm_buffer_ = nullptr;
++  int shm_fd_ = -1;
++  void* shm_data_ = nullptr;
++  size_t shm_bytes_ = 0;
++  gfx::Size shm_size_;
 +
 +  gfx::AcceleratedWidget widget_ = gfx::kNullAcceleratedWidget;
 +  gfx::Rect bounds_;
@@ -1370,7 +1919,7 @@
 +#endif  // UI_OZONE_PLATFORM_KEILAND_KEILAND_WINDOW_H_
 --- /dev/null
 +++ b/ui/ozone/platform/keiland/keiland_window_manager.cc
-@@ -0,0 +1,77 @@
+@@ -0,0 +1,88 @@
 +// Copyright 2026 The Chromium Authors and zedBSD Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -1414,6 +1963,17 @@
 +  return it == windows_.end() ? nullptr : it->second.window.get();
 +}
 +
++KeilandWindow* KeilandWindowManager::GetFirstToplevelWindow() {
++  DCHECK(task_runner_->BelongsToCurrentThread());
++  base::AutoLock hold(lock_);
++  for (const auto& [widget, entry] : windows_) {
++    if (entry.window && !entry.window->is_subsurface()) {
++      return entry.window.get();
++    }
++  }
++  return nullptr;
++}
++
 +bool KeilandWindowManager::GetSurface(gfx::AcceleratedWidget widget,
 +                                      wl_display** display,
 +                                      wl_surface** surface) {
@@ -1450,7 +2010,7 @@
 +}  // namespace ui
 --- /dev/null
 +++ b/ui/ozone/platform/keiland/keiland_window_manager.h
-@@ -0,0 +1,78 @@
+@@ -0,0 +1,79 @@
 +// Copyright 2026 The Chromium Authors and zedBSD Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -1495,6 +2055,7 @@
 +                                   wl_surface* surface);
 +  void RemoveWindow(gfx::AcceleratedWidget widget);
 +  KeilandWindow* GetWindow(gfx::AcceleratedWidget widget);
++  KeilandWindow* GetFirstToplevelWindow();
 +
 +  // On any thread: the window's connection and surface, false when the
 +  // widget is not a window of this process.
