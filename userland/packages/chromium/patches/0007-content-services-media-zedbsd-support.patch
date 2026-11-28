@@ -523,6 +523,76 @@
    if (use_ozone) {
      deps += [ "//ui/ozone" ]
      sources += [
+--- a/gpu/ipc/service/gpu_init.cc
++++ b/gpu/ipc/service/gpu_init.cc
+@@ -1119,7 +1119,9 @@
+                                            gpu_info_, command_line)) {
+       LOG(FATAL) << "All gr_context_type fallbacks exhausted";
+     }
+-    DisableInProcessGpuVulkan(&gpu_feature_info_, &gpu_preferences_);
++  #if !BUILDFLAG(IS_ZEDBSD)
++  DisableInProcessGpuVulkan(&gpu_feature_info_, &gpu_preferences_);
++#endif
+     DisableInProcessGpuGraphite(gpu_feature_info_, gpu_preferences_);
+   }
+ 
+@@ -1274,7 +1276,23 @@
+                                          gpu_info_, command_line)) {
+     LOG(FATAL) << "All gr_context_type fallbacks exhausted";
+   }
++#if !BUILDFLAG(IS_ZEDBSD)
+   DisableInProcessGpuVulkan(&gpu_feature_info_, &gpu_preferences_);
++#else
++  if (gpu_preferences_.use_vulkan == VulkanImplementationName::kNative ||
++      gpu_preferences_.use_vulkan == VulkanImplementationName::kForcedNative) {
++    gpu_feature_info_.status_values[GPU_FEATURE_TYPE_VULKAN] =
++        kGpuFeatureStatusEnabled;
++    gpu_preferences_.gr_context_type = GrContextType::kVulkan;
++    if (!InitializeVulkan()) {
++      LOG(ERROR) << "zedBSD in-process Vulkan initialization failed";
++      gpu_preferences_.use_vulkan = VulkanImplementationName::kNone;
++      gpu_feature_info_.status_values[GPU_FEATURE_TYPE_VULKAN] =
++          kGpuFeatureStatusDisabled;
++      gpu_preferences_.gr_context_type = GrContextType::kGL;
++    }
++  }
++#endif
+ #endif  // BUILDFLAG(IS_ANDROID)
+ 
+   InitializeDawnProcs();
+--- a/gpu/ipc/service/gpu_init_2.cc
++++ b/gpu/ipc/service/gpu_init_2.cc
+@@ -534,7 +534,9 @@
+                                            gpu_info_, command_line)) {
+       LOG(FATAL) << "All gr_context_type fallbacks exhausted";
+     }
+-    DisableInProcessGpuVulkan(&gpu_feature_info_, &gpu_preferences_);
++  #if !BUILDFLAG(IS_ZEDBSD)
++  DisableInProcessGpuVulkan(&gpu_feature_info_, &gpu_preferences_);
++#endif
+     DisableInProcessGpuGraphite(gpu_feature_info_, gpu_preferences_);
+   }
+ 
+@@ -634,7 +636,19 @@
+                                          gpu_info_, command_line)) {
+     LOG(FATAL) << "All gr_context_type fallbacks exhausted";
+   }
++#if !BUILDFLAG(IS_ZEDBSD)
+   DisableInProcessGpuVulkan(&gpu_feature_info_, &gpu_preferences_);
++#else
++  if (gpu_preferences_.use_vulkan == VulkanImplementationName::kNative ||
++      gpu_preferences_.use_vulkan == VulkanImplementationName::kForcedNative) {
++    gpu_feature_info_.status_values[GPU_FEATURE_TYPE_VULKAN] =
++        kGpuFeatureStatusEnabled;
++    gpu_preferences_.gr_context_type = GrContextType::kVulkan;
++    if (!InitializeVulkanIfNeeded()) {
++      LOG(ERROR) << "zedBSD in-process Vulkan initialization failed";
++    }
++  }
++#endif
+ #endif  // BUILDFLAG(IS_ANDROID)
+ 
+   InitializeDawnProcs();
 --- a/media/audio/BUILD.gn
 +++ b/media/audio/BUILD.gn
 @@ -290,7 +290,7 @@

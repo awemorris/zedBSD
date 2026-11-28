@@ -633,7 +633,7 @@
 +#endif  // UI_OZONE_PLATFORM_KEILAND_KEILAND_SCREEN_H_
 --- /dev/null
 +++ b/ui/ozone/platform/keiland/keiland_surface_factory.cc
-@@ -0,0 +1,131 @@
+@@ -0,0 +1,132 @@
 +// Copyright 2026 The Chromium Authors and zedBSD Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -734,8 +734,9 @@
 +
 +std::vector<gl::GLImplementationParts>
 +KeilandSurfaceFactory::GetAllowedGLImplementations() {
-+  // No GL: the GPU draws with Vulkan.
-+  return {};
++  // Stub GL satisfies Chromium's GPU-thread GL initialization while
++  // rendering and compositing run on Vulkan.
++  return {gl::GLImplementationParts(gl::kGLImplementationStubGL)};
 +}
 +
 +GLOzone* KeilandSurfaceFactory::GetGLOzone(
@@ -2437,7 +2438,7 @@
 +#endif  // UI_OZONE_PLATFORM_KEILAND_OZONE_PLATFORM_KEILAND_H_
 --- /dev/null
 +++ b/ui/ozone/platform/keiland/vulkan_implementation_keiland.cc
-@@ -0,0 +1,165 @@
+@@ -0,0 +1,167 @@
 +// Copyright 2026 The Chromium Authors and zedBSD Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -2494,6 +2495,10 @@
 +    required_extensions.push_back(VK_KHR_SURFACE_EXTENSION_NAME);
 +    required_extensions.push_back(VK_KHR_WAYLAND_SURFACE_EXTENSION_NAME);
 +  }
++  required_extensions.push_back(
++      VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME);
++  required_extensions.push_back(
++      VK_KHR_EXTERNAL_MEMORY_CAPABILITIES_EXTENSION_NAME);
 +  return vulkan_instance_.Initialize(base::FilePath("libvulkan.so"),
 +                                     required_extensions, {});
 +}
@@ -2561,8 +2566,6 @@
 +  return {
 +      VK_KHR_EXTERNAL_MEMORY_EXTENSION_NAME,
 +      VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME,
-+      VK_KHR_EXTERNAL_SEMAPHORE_EXTENSION_NAME,
-+      VK_KHR_EXTERNAL_SEMAPHORE_FD_EXTENSION_NAME,
 +      VK_KHR_INCREMENTAL_PRESENT_EXTENSION_NAME,
 +  };
 +}

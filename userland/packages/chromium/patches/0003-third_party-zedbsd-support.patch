@@ -9993,6 +9993,47 @@
      "//third_party/rust/chromium_crates_io/vendor/libc-v0_2/src/vxworks/aarch64.rs",
      "//third_party/rust/chromium_crates_io/vendor/libc-v0_2/src/vxworks/arm.rs",
      "//third_party/rust/chromium_crates_io/vendor/libc-v0_2/src/vxworks/mod.rs",
+--- a/third_party/skia/src/ports/SkFontMgr_custom.cpp
++++ b/third_party/skia/src/ports/SkFontMgr_custom.cpp
+@@ -135,7 +135,11 @@
+ 
+     // Try to pick a default font.
+     static constexpr auto defaultNames = std::to_array<const char*>({
++#if defined(__ZEDBSD__)
++            "Droid Sans Fallback", "Droid Sans", "Arial", "Verdana", "Times New Roman", "DejaVu Serif", nullptr,
++#else
+             "Arial", "Verdana", "Times New Roman", "Droid Sans", "DejaVu Serif", nullptr,
++#endif
+     });
+     for (size_t i = 0; i < std::size(defaultNames); ++i) {
+         sk_sp<SkFontStyleSet> set(this->onMatchFamily(defaultNames[i]));
+@@ -189,10 +193,24 @@
+ }
+ 
+ sk_sp<SkTypeface> SkFontMgr_Custom::onMatchFamilyStyleCharacter(
+-    const char familyName[], const SkFontStyle&,
++    const char familyName[], const SkFontStyle& style,
+     const char* bcp47[], int bcp47Count,
+-    SkUnichar) const
++    SkUnichar character) const
+ {
++#if defined(__ZEDBSD__)
++    for (int i = 0; i < fFamilies.size(); ++i) {
++        sk_sp<SkTypeface> tf(fFamilies[i]->matchStyle(style));
++        if (tf && tf->unicharToGlyph(character) != 0) {
++            return tf;
++        }
++        for (int j = 0; j < fFamilies[i]->fStyles.size(); ++j) {
++            const sk_sp<SkTypeface>& candidate = fFamilies[i]->fStyles[j];
++            if (candidate && candidate->unicharToGlyph(character) != 0) {
++                return candidate;
++            }
++        }
++    }
++#endif
+     return nullptr;
+ }
+ 
 --- a/third_party/sqlite/dev/sqlite3_shim.c
 +++ b/third_party/sqlite/dev/sqlite3_shim.c
 @@ -9,6 +9,10 @@

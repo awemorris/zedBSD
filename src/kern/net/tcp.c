@@ -8323,7 +8323,19 @@ tcp_recvfrom(
 	 * back for the next read.
 	 */
 	copied = 0;
-	dequeue_flags = flags;
+	dequeue_flags = flags & ~MSG_PEEK;
+	if ((flags & MSG_PEEK) != 0) {
+		error = socket_dequeue_packet(socket, dequeue_flags, &packet);
+		if (error != 0)
+			return -error;
+		take = packet->length;
+		if (take > length)
+			take = length;
+		if (take != 0)
+			kern_memcpy(buffer, packet->data, take);
+		(void)socket_requeue_packet_front(socket, packet);
+		return (ssize_t)take;
+	}
 	for (;;) {
 		/* The next packet; past the first, only one already queued. */
 		error = socket_dequeue_packet(socket, dequeue_flags, &packet);
