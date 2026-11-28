@@ -813,7 +813,7 @@
 +#endif  // UI_OZONE_PLATFORM_KEILAND_KEILAND_SURFACE_FACTORY_H_
 --- /dev/null
 +++ b/ui/ozone/platform/keiland/keiland_window.cc
-@@ -0,0 +1,1038 @@
+@@ -0,0 +1,1042 @@
 +// Copyright 2026 The Chromium Authors and zedBSD Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -1787,12 +1787,16 @@
 +  Flush();
 +}
 +
-+void KeilandWindow::SetCapture() {}
++void KeilandWindow::SetCapture() {
++  has_capture_ = true;
++}
 +
-+void KeilandWindow::ReleaseCapture() {}
++void KeilandWindow::ReleaseCapture() {
++  has_capture_ = false;
++}
 +
 +bool KeilandWindow::HasCapture() const {
-+  return false;
++  return has_capture_;
 +}
 +
 +void KeilandWindow::SetFullscreen(bool fullscreen, int64_t target_display_id) {
@@ -1854,7 +1858,7 @@
 +}  // namespace ui
 --- /dev/null
 +++ b/ui/ozone/platform/keiland/keiland_window.h
-@@ -0,0 +1,194 @@
+@@ -0,0 +1,195 @@
 +// Copyright 2026 The Chromium Authors and zedBSD Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -2037,6 +2041,7 @@
 +  bool visible_ = false;
 +  bool active_ = false;
 +  bool fullscreen_ = false;
++  bool has_capture_ = false;
 +  PlatformWindowState window_state_ = PlatformWindowState::kNormal;
 +
 +  // The pointer's place and the buttons held.
