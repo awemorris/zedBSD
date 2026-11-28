@@ -1197,7 +1197,7 @@
  
  #include "src/common/code-memory-access-inl.h"
  #include "src/objects/instruction-stream-inl.h"
-@@ -18,6 +26,60 @@
+@@ -18,6 +26,94 @@
  
  ThreadIsolation::TrustedData ThreadIsolation::trusted_data_;
  
@@ -1217,20 +1217,39 @@
 +  const bool want_exec = (prot & PROT_EXEC) != 0;
 +
 +  if (want_write && !want_exec) {
++    Address run_start = 0;
++    size_t run_size = 0;
 +    for (Address page = start; page < end; page += kPage) {
 +      uint32_t& count = (*write_counts)[page];
 +      if (count == 0) {
-+        if (mprotect(reinterpret_cast<void*>(page), kPage, prot) != 0) {
-+          FATAL("ZedBsdSetCodePermissions: mprotect(%p, %zu, %d) failed: errno=%d",
-+                reinterpret_cast<void*>(page), kPage, prot, errno);
++        if (run_size == 0) {
++          run_start = page;
++          run_size = kPage;
++        } else if (run_start + run_size == page) {
++          run_size += kPage;
++        } else {
++          if (mprotect(reinterpret_cast<void*>(run_start), run_size, prot) != 0) {
++            FATAL("ZedBsdSetCodePermissions: mprotect(%p, %zu, %d) failed: errno=%d",
++                  reinterpret_cast<void*>(run_start), run_size, prot, errno);
++          }
++          run_start = page;
++          run_size = kPage;
 +        }
 +      }
 +      ++count;
++    }
++    if (run_size > 0) {
++      if (mprotect(reinterpret_cast<void*>(run_start), run_size, prot) != 0) {
++        FATAL("ZedBsdSetCodePermissions: mprotect(%p, %zu, %d) failed: errno=%d",
++              reinterpret_cast<void*>(run_start), run_size, prot, errno);
++      }
 +    }
 +    return;
 +  }
 +
 +  if (want_exec && !want_write) {
++    Address run_start = 0;
++    size_t run_size = 0;
 +    for (Address page = start; page < end; page += kPage) {
 +      auto it = write_counts->find(page);
 +      if (it != write_counts->end()) {
@@ -1240,9 +1259,24 @@
 +        }
 +        write_counts->erase(it);
 +      }
-+      if (mprotect(reinterpret_cast<void*>(page), kPage, prot) != 0) {
++      if (run_size == 0) {
++        run_start = page;
++        run_size = kPage;
++      } else if (run_start + run_size == page) {
++        run_size += kPage;
++      } else {
++        if (mprotect(reinterpret_cast<void*>(run_start), run_size, prot) != 0) {
++          FATAL("ZedBsdSetCodePermissions: mprotect(%p, %zu, %d) failed: errno=%d",
++                reinterpret_cast<void*>(run_start), run_size, prot, errno);
++        }
++        run_start = page;
++        run_size = kPage;
++      }
++    }
++    if (run_size > 0) {
++      if (mprotect(reinterpret_cast<void*>(run_start), run_size, prot) != 0) {
 +        FATAL("ZedBsdSetCodePermissions: mprotect(%p, %zu, %d) failed: errno=%d",
-+              reinterpret_cast<void*>(page), kPage, prot, errno);
++              reinterpret_cast<void*>(run_start), run_size, prot, errno);
 +      }
 +    }
 +    return;

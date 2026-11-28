@@ -22,7 +22,7 @@
 #include <uapi/errno.h>
 #include <hal/hal.h>
 
-#define USYNC_BUCKETS 32U
+#define USYNC_BUCKETS 4096U
 
 struct usync_bucket {
 	struct spinlock lock;
@@ -192,11 +192,15 @@ usync_bucket_for(
 	uintptr_t key_object,
 	uintptr_t key_offset)
 {
-	uintptr_t key;
+	uint64_t key;
 
 	/* Mixes the object identity with the word offset. */
-	key = (key_object >> 4) ^ (key_offset >> 2);
+	key = ((uint64_t)key_object * 0x9e3779b97f4a7c15ULL) ^
+	    ((uint64_t)key_offset * 0xbf58476d1ce4e5b9ULL);
+	key ^= key >> 30;
+	key *= 0xbf58476d1ce4e5b9ULL;
+	key ^= key >> 27;
 
 	/* Reports the bucket. */
-	return &buckets[key % USYNC_BUCKETS];
+	return &buckets[key & (USYNC_BUCKETS - 1U)];
 }
