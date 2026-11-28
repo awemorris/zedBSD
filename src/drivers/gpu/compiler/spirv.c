@@ -181,6 +181,8 @@
 #define OP_MATRIX_TIMES_MATRIX 146U
 #define OP_OUTER_PRODUCT 147U
 #define OP_DOT 148U
+#define OP_ANY 154U
+#define OP_ALL 155U
 #define OP_LOGICAL_EQUAL 164U
 #define OP_LOGICAL_NOT_EQUAL 165U
 #define OP_LOGICAL_OR 166U
@@ -4044,6 +4046,8 @@ drv_gpu_spirv_lower(
 		 */
 		return 0;
 
+	case OP_ANY:
+	case OP_ALL:
 	case OP_LOGICAL_AND:
 	case OP_LOGICAL_OR:
 	case OP_LOGICAL_NOT:
@@ -11868,6 +11872,32 @@ drv_gpu_spirv_lower_logical(
 	uint32_t right_count;
 	uint32_t components;
 	uint32_t index;
+
+	/* OpAny and OpAll reduce a Boolean vector to a scalar Boolean. */
+	if (opcode == OP_ANY || opcode == OP_ALL) {
+		uint32_t acc;
+
+		if (count != 4U)
+			return EINVAL;
+		left_count = drv_gpu_spirv_operand(parser, word[3], left);
+		components = drv_gpu_spirv_bool_components(parser, word[1]);
+		if (components != 1U || left_count == 0U || left_count > 4U) {
+			return drv_gpu_spirv_refuse(
+			    parser,
+			    opcode,
+			    offset,
+			    "OpAny/OpAll on non-Boolean operands");
+		}
+		record = drv_gpu_spirv_result(parser, word[2], word[1], 1U, 0);
+		if (record == NULL)
+			return EINVAL;
+		op = (opcode == OP_ANY) ? DRV_GPU_IR_OR : DRV_GPU_IR_AND;
+		acc = left[0];
+		for (index = 1U; index < left_count; index++)
+			acc = drv_gpu_spirv_emit_value(parser, op, acc, left[index]);
+		record->comp[0] = acc;
+		return 0;
+	}
 
 	/* A not carries one operand, the others two. */
 	if (opcode == OP_LOGICAL_NOT && count != 4U)
