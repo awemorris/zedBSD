@@ -633,7 +633,7 @@
 +#endif  // UI_OZONE_PLATFORM_KEILAND_KEILAND_SCREEN_H_
 --- /dev/null
 +++ b/ui/ozone/platform/keiland/keiland_surface_factory.cc
-@@ -0,0 +1,126 @@
+@@ -0,0 +1,131 @@
 +// Copyright 2026 The Chromium Authors and zedBSD Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -701,10 +701,15 @@
 +    }
 +    const size_t width = static_cast<size_t>(size_.width());
 +    const size_t height = static_cast<size_t>(size_.height());
-+    std::vector<uint32_t> pixels(width * height);
-+    for (size_t row = 0; row < height; row++) {
-+      memcpy(&pixels[row * width], pixmap.addr32(0, static_cast<int>(row)),
-+             width * sizeof(uint32_t));
++    std::vector<uint32_t> pixels = manager_->AcquirePixelBuffer(width * height);
++    const size_t row_bytes = width * sizeof(uint32_t);
++    if (pixmap.rowBytes() == row_bytes) {
++      memcpy(pixels.data(), pixmap.addr32(0, 0), height * row_bytes);
++    } else {
++      for (size_t row = 0; row < height; row++) {
++        memcpy(&pixels[row * width], pixmap.addr32(0, static_cast<int>(row)),
++               row_bytes);
++      }
 +    }
 +    manager_->PresentFrame(widget_, size_, std::move(pixels));
 +  }
@@ -2056,7 +2061,7 @@
 +#endif  // UI_OZONE_PLATFORM_KEILAND_KEILAND_WINDOW_H_
 --- /dev/null
 +++ b/ui/ozone/platform/keiland/keiland_window_manager.cc
-@@ -0,0 +1,88 @@
+@@ -0,0 +1,113 @@
 +// Copyright 2026 The Chromium Authors and zedBSD Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -2124,6 +2129,30 @@
 +  return true;
 +}
 +
++std::vector<uint32_t> KeilandWindowManager::AcquirePixelBuffer(
++    size_t pixel_count) {
++  std::vector<uint32_t> buffer;
++  {
++    base::AutoLock hold(lock_);
++    if (!free_pixel_buffers_.empty()) {
++      buffer = std::move(free_pixel_buffers_.back());
++      free_pixel_buffers_.pop_back();
++    }
++  }
++  if (buffer.size() != pixel_count) {
++    buffer.resize(pixel_count);
++  }
++  return buffer;
++}
++
++void KeilandWindowManager::ReleasePixelBuffer(std::vector<uint32_t> pixels) {
++  constexpr size_t kMaxPooledBuffers = 4;
++  base::AutoLock hold(lock_);
++  if (free_pixel_buffers_.size() < kMaxPooledBuffers && !pixels.empty()) {
++    free_pixel_buffers_.push_back(std::move(pixels));
++  }
++}
++
 +void KeilandWindowManager::PresentFrame(gfx::AcceleratedWidget widget,
 +                                        const gfx::Size& size,
 +                                        std::vector<uint32_t> pixels) {
@@ -2142,12 +2171,13 @@
 +  if (window) {
 +    window->PresentFrame(size, pixels);
 +  }
++  ReleasePixelBuffer(std::move(pixels));
 +}
 +
 +}  // namespace ui
 --- /dev/null
 +++ b/ui/ozone/platform/keiland/keiland_window_manager.h
-@@ -0,0 +1,79 @@
+@@ -0,0 +1,85 @@
 +// Copyright 2026 The Chromium Authors and zedBSD Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -2200,6 +2230,10 @@
 +                  wl_display** display,
 +                  wl_surface** surface);
 +
++  // On any thread: acquires a reusable pixel buffer of `pixel_count` words
++  // for PresentFrame(), avoiding per-frame large allocations and page faults.
++  std::vector<uint32_t> AcquirePixelBuffer(size_t pixel_count);
++
 +  // On any thread: shows a CPU frame (premultiplied 0xAARRGGBB words, as
 +  // many a row as the size is wide) in the widget's window, on the window's
 +  // thread.
@@ -2217,10 +2251,12 @@
 +  void PresentOnWindowThread(gfx::AcceleratedWidget widget,
 +                             const gfx::Size& size,
 +                             std::vector<uint32_t> pixels);
++  void ReleasePixelBuffer(std::vector<uint32_t> pixels);
 +
 +  scoped_refptr<base::SingleThreadTaskRunner> task_runner_;
 +  base::Lock lock_;
 +  std::map<gfx::AcceleratedWidget, Entry> windows_ GUARDED_BY(lock_);
++  std::vector<std::vector<uint32_t>> free_pixel_buffers_ GUARDED_BY(lock_);
 +  gfx::AcceleratedWidget next_widget_ = 1;
 +};
 +
