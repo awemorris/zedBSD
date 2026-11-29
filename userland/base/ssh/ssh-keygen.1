@@ -1,0 +1,66 @@
+.TH SSH-KEYGEN 1
+.SH NAME
+ssh-keygen \- generate and inspect SSH keys
+.SH SYNOPSIS
+\fBssh\-keygen\fR [\fB\-q\fR] [\fB\-t\fR \fBed25519\fR] [\fB\-f\fR \fIfile\fR] [\fB\-N\fR \fIpassphrase\fR] [\fB\-C\fR \fIcomment\fR]
+.br
+\fBssh\-keygen\fR [\fB\-q\fR] \fB\-l\fR [\fB\-f\fR \fIfile\fR]
+.br
+\fBssh\-keygen\fR \fB\-y\fR [\fB\-f\fR \fIfile\fR]
+.br
+\fBssh\-keygen\fR [\fB\-q\fR] \fB\-A\fR [\fB\-f\fR \fIprefix\fR]
+.br
+\fBssh\-keygen\fR [\fB\-q\fR] \fB\-R\fR \fIhost\fR [\fB\-f\fR \fIknown_hosts\fR]
+.SH DESCRIPTION
+Make a key pair (only the type \fBed25519\fR is supported), show the fingerprint of a key, print the public key of a private key, make the host keys of the system, or remove a host from a \fBknown_hosts\fR file.
+.SH OPTIONS
+.TP
+\fB\-t\fR \fBed25519\fR
+The type of key to make.
+.TP
+\fB\-f\fR \fIfile\fR
+The file of the key (or the prefix, with \fB\-A\fR, or the \fBknown_hosts\fR file, with \fB\-R\fR).
+.TP
+\fB\-N\fR \fIpassphrase\fR
+The passphrase of the new private key.
+.TP
+\fB\-C\fR \fIcomment\fR
+The comment of the key.
+.TP
+\fB\-l\fR
+Show the fingerprint of the key.
+.TP
+\fB\-y\fR
+Read the private key and write its public key.
+.TP
+\fB\-A\fR
+Make any host keys that do not exist.
+.TP
+\fB\-R\fR \fIhost\fR
+Remove the keys of \fIhost\fR from the \fBknown_hosts\fR file.
+.TP
+\fB\-q\fR
+Quiet mode.
+.SH FILES
+.TP
+~/.ssh/id_ed25519
+The default private key.
+.SH EXIT STATUS
+0 on success, nonzero on an error.
+.SH EXAMPLES
+Make a key without a passphrase:
+.RS
+.EX
+ssh\-keygen \-t ed25519 \-N ''
+.EE
+.RE
+.PP
+Make the host keys:
+.RS
+.EX
+ssh\-keygen \-A
+.EE
+.RE
+.SH SEE ALSO
+.BR ssh (1),
+.BR sshd (8)

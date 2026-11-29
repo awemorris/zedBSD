@@ -1,0 +1,88 @@
+.TH SSH 1
+.SH NAME
+ssh \- secure shell client
+.SH SYNOPSIS
+\fBssh\fR [\fB\-gNnqTtv\fR] [\fB\-F\fR \fIconfigfile\fR] [\fB\-i\fR \fIidentity_file\fR] [\fB\-L\fR [\fIbind_address\fR:]\fIport\fR:\fIhost\fR:\fIhostport\fR] [\fB\-l\fR \fIlogin_name\fR] [\fB\-o\fR \fIoption\fR] [\fB\-p\fR \fIport\fR] [\fB\-R\fR [\fIbind_address\fR:]\fIport\fR:\fIhost\fR:\fIhostport\fR] \fIdestination\fR [\fIcommand\fR [\fIargument\fR...]]
+.SH DESCRIPTION
+Log in to \fIdestination\fR over the SSH protocol and run a shell there, or run \fIcommand\fR. The default identity is \fB~/.ssh/id_ed25519\fR.
+.PP
+The configuration is read from \fB~/.ssh/config\fR and the system file \fB/etc/ssh/ssh_config\fR; with \fB\-F\fR the given file is read.
+.SH OPTIONS
+.TP
+\fB\-F\fR \fIconfigfile\fR
+Use this configuration file; a missing file is an error.
+.TP
+\fB\-i\fR \fIidentity_file\fR
+The private key to authenticate with.
+.TP
+\fB\-l\fR \fIlogin_name\fR
+The user to log in as.
+.TP
+\fB\-p\fR \fIport\fR
+The port to connect to.
+.TP
+\fB\-o\fR \fIoption\fR
+Give an option in the form of a line of the configuration file.
+.TP
+\fB\-L\fR [\fIbind_address\fR:]\fIport\fR:\fIhost\fR:\fIhostport\fR
+Forward a local port to \fIhost\fR:\fIhostport\fR through the connection.
+.TP
+\fB\-R\fR [\fIbind_address\fR:]\fIport\fR:\fIhost\fR:\fIhostport\fR
+Forward a remote port to a host on the local side.
+.TP
+\fB\-g\fR
+Allow remote hosts to use forwarded local ports.
+.TP
+\fB\-N\fR
+Do not run a command; only forward ports.
+.TP
+\fB\-n\fR
+Read standard input from \fB/dev/null\fR.
+.TP
+\fB\-T\fR
+Do not allocate a pseudo\-terminal.
+.TP
+\fB\-t\fR
+Force a pseudo\-terminal.
+.TP
+\fB\-q\fR
+Quiet mode.
+.TP
+\fB\-v\fR
+Verbose; may be repeated.
+.SH FILES
+.TP
+~/.ssh/config
+The user's configuration.
+.TP
+/etc/ssh/ssh_config
+The system configuration.
+.TP
+~/.ssh/id_ed25519
+The default identity.
+.TP
+~/.ssh/known_hosts
+The host keys the user has accepted.
+.TP
+/etc/ssh/ssh_known_hosts
+The host keys known to the system.
+.SH EXIT STATUS
+The exit status of the remote command; nonzero if an error occurred.
+.SH EXAMPLES
+Run a command on another machine:
+.RS
+.EX
+ssh alice@host.example.org uptime
+.EE
+.RE
+.PP
+Forward a local port:
+.RS
+.EX
+ssh \-N \-L 8080:localhost:80 host.example.org
+.EE
+.RE
+.SH SEE ALSO
+.BR ssh-keygen (1),
+.BR sshd (8),
+.BR sftp-server (8)
