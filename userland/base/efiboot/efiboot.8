@@ -1,0 +1,52 @@
+.TH EFIBOOT 8
+.SH NAME
+efiboot \- list and edit the UEFI boot entries
+.SH SYNOPSIS
+\fBefiboot\fR \fBlist\fR
+.br
+\fBefiboot\fR \fBcreate\fR [\fB\-l\fR \fIlabel\fR] [\fB\-n\fR] \fIdisk\fR \fIpartition\fR \fIloader\fR
+.br
+\fBefiboot\fR \fBdelete\fR \fIXXXX\fR
+.br
+\fBefiboot\fR \fBorder\fR \fIXXXX\fR[\fB,\fR\fIXXXX\fR...]
+.br
+\fBefiboot\fR \fBnext\fR \fIXXXX\fR
+.br
+\fBefiboot\fR \fBprune\fR [\fB\-l\fR \fIlabel\fR]
+.SH DESCRIPTION
+Read and write the firmware's boot variables through \fB/dev/system\fR: the entries \fBBoot\fR\fIXXXX\fR (each one a load option), \fBBootOrder\fR, \fBBootNext\fR and \fBBootCurrent\fR. A new entry points at a loader on a GPT partition by a short\-form hard\-drive device path, which the firmware expands to the disk that holds the partition. An entry whose partition is on no disk any more, left behind by an earlier installation, can be removed by its label with \fBprune\fR.
+.SH OPTIONS
+.TP
+\fBlist\fR
+List the entries and the boot order.
+.TP
+\fBcreate\fR [\fB\-l\fR \fIlabel\fR] [\fB\-n\fR] \fIdisk\fR \fIpartition\fR \fIloader\fR
+Add an entry for \fIloader\fR on \fIpartition\fR of \fIdisk\fR; \fIpartition\fR is the number of the partition in the GPT, counted from one. \fB\-l\fR gives the label, and \fB\-n\fR also makes the new entry the one booted next.
+.TP
+\fBdelete\fR \fIXXXX\fR
+Delete the entry with this four\-digit hexadecimal number.
+.TP
+\fBorder\fR \fIXXXX\fR[\fB,\fR\fIXXXX\fR...]
+Set the boot order.
+.TP
+\fBnext\fR \fIXXXX\fR
+Boot this entry once, at the next boot.
+.TP
+\fBprune\fR [\fB\-l\fR \fIlabel\fR]
+Remove entries, with this label, whose partition no longer exists.
+.SH FILES
+.TP
+/dev/system
+The access to the firmware variables.
+.SH EXIT STATUS
+0 on success, nonzero on an error.
+.SH EXAMPLES
+List the entries:
+.RS
+.EX
+efiboot list
+.EE
+.RE
+.SH SEE ALSO
+.BR diskpart (8),
+.BR mount (8)

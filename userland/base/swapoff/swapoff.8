@@ -1,0 +1,31 @@
+.TH SWAPOFF 8
+.SH NAME
+swapoff \- disable swap areas
+.SH SYNOPSIS
+\fBswapoff\fR [\fB\-\-\fR] \fIpath\fR...
+.SH DESCRIPTION
+Stop using each swap file or partition \fIpath\fR for paging, through \fB/dev/system\fR.
+.SH FILES
+.TP
+/dev/system
+The kernel control device.
+.SH EXIT STATUS
+.TP
+0
+Every area was disabled.
+.TP
+1
+An area could not be disabled.
+.TP
+2
+The usage was wrong.
+.SH EXAMPLES
+Disable a swap file:
+.RS
+.EX
+swapoff /swapfile
+.EE
+.RE
+.SH SEE ALSO
+.BR swapon (8),
+.BR mkswap (8)

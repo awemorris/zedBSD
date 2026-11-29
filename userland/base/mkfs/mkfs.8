@@ -1,0 +1,60 @@
+.TH MKFS 8
+.SH NAME
+mkfs \- make a file system
+.SH SYNOPSIS
+\fBmkfs\fR \fB\-t\fR \fBufs\fR [\fB\-\-profile=journal\-snapshot\fR] [\fB\-\-verify\-pristine\fR] [\fB\-\-journal\-size=\fR\fIMiB\fR] \fIfile\fR
+.br
+\fBmkfs\fR \fB\-t\fR \fBufs\fR \fB\-\-profile=native\fR \fIdevice\fR
+.br
+\fBmkfs\fR \fB\-t\fR \fBfat32\fR \fIdevice\fR
+.br
+\fBmkfs\fR \fB\-t\fR {\fBfat32\fR|\fBufs\fR \fB\-\-profile=native\fR} [\fB\-\-sector\-size=\fR{\fB512\fR|\fB4096\fR}] \fB\-\-check\-size\fR \fIbytes\fR
+.SH DESCRIPTION
+Format a file system. The type must be given with \fB\-t\fR.
+.PP
+With \fB\-t ufs\fR, initialize the maintained UFS format in an existing regular file \fIfile\fR. It must be exclusively reserved by the format reservation of the kernel while it is written. With \fB\-\-profile=native\fR a block device is formatted instead, and with \fB\-t fat32\fR a FAT32 file system is made on a physical disk or direct partition with 512\-byte logical sectors; the FAT file system of this system mounts 512\-byte sectors only.
+.PP
+For a device, \fBmkfs\fR writes a warning that the contents will be destroyed and requires the exact phrase \fBFORMAT\fR \fIname\fR\fB:\fR\fIregistration\fR followed by a newline; cancelling makes no writes. There is no force option. A failure after writing has started may leave a partly formatted medium. Unallocated data is not erased.
+.PP
+With \fB\-\-check\-size\fR, inspect only whether a capacity of \fIbytes\fR can hold the format, without touching any file or device.
+.SH OPTIONS
+.TP
+\fB\-\-profile=journal\-snapshot\fR
+Make a UFS file with the journal and snapshot features.
+.TP
+\fB\-\-profile=native\fR
+Format a block device with the native UFS profile.
+.TP
+\fB\-\-journal\-size=\fR\fIMiB\fR
+The size of the journal; a value out of range is refused.
+.TP
+\fB\-\-verify\-pristine\fR
+Only read the file back and check that it holds a fresh format.
+.TP
+\fB\-\-sector\-size=\fR\fIn\fR
+With \fB\-\-check\-size\fR, the logical sector size (512 or 4096).
+.TP
+\fB\-\-check\-size\fR \fIbytes\fR
+Check a capacity.
+.SH EXIT STATUS
+.TP
+0
+Success.
+.TP
+2
+The usage was wrong, or an option is unsupported or repeated.
+.TP
+other
+The format or check failed.
+.SH EXAMPLES
+Format a disk image file:
+.RS
+.EX
+mkfs \-t ufs disk.img
+.EE
+.RE
+.SH SEE ALSO
+.BR fsck (8),
+.BR mount (8),
+.BR diskpart (8),
+.BR mkswap (8)

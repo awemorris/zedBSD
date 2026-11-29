@@ -1,0 +1,54 @@
+.TH DISKPART 8
+.SH NAME
+diskpart \- list and edit disk partition tables
+.SH SYNOPSIS
+\fBdiskpart\fR [\fBlist\fR | \fBshow\fR \fIdisk\fR | \fBreload\fR \fIdisk\fR | \fBhelp\fR]
+.br
+\fBdiskpart\fR \fB\-\-machine\fR [\fBlist\fR | \fBshow\fR \fIdisk\fR]
+.br
+\fBdiskpart\fR \fBadd\fR \fIdisk\fR \fIslot\fR \fIstart\fR \fIcount\fR \fItype\fR [\fIpartuuid\fR [\fIname\fR]]
+.br
+\fBdiskpart\fR \fBdelete\fR \fIdisk\fR \fIslot\fR
+.br
+\fBdiskpart\fR \fBinit\fR \fIdisk\fR \fIdiskuuid\fR [\fIstart\fR \fIcount\fR \fItype\fR \fIpartuuid\fR \fIname\fR]...
+.br
+\fBdiskpart\fR \fBbatch\fR \fIdisk\fR \fIoperation\fR...
+.SH DESCRIPTION
+List the disks and partitions, and edit the GPT or primary MBR partition table of a disk. \fIdisk\fR is a disk device name, with or without the \fB/dev/\fR prefix. A \fIslot\fR is one\-based; \fIstart\fR and \fIcount\fR are in decimal logical sectors. A \fItype\fR is a GPT type GUID (the \fIpartuuid\fR is then required) or a hexadecimal primary\-MBR type.
+.PP
+Editing needs interactive confirmation of the identity of the device; there is no force mode. \fBadd\fR and \fBdelete\fR need an existing GPT or primary MBR that matches; no partition is formatted, resized or moved. \fBinit\fR replaces the whole partition map of the disk with a GPT (at most 16 groups), reserves the disk until it is closed, and requires the exact phrase \fBERASE\fR and the device identity. GPT writes need 128\-byte entries, 92\-byte headers and at most 16 active slots. An extended MBR is shown as a container; chains of extended boot records are not supported.
+.PP
+A mounted partition, even unchanged or read\-only, prevents the whole\-disk \fBreload\fR. Success of the write and success of the reload differ; a busy disk requires a reboot.
+.SH OPTIONS
+.TP
+\fBlist\fR
+List the disks (the default).
+.TP
+\fBshow\fR \fIdisk\fR
+Show the partition table of the disk.
+.TP
+\fBreload\fR \fIdisk\fR
+Ask the kernel to reread the partition table.
+.TP
+\fBadd\fR, \fBdelete\fR, \fBinit\fR
+Edit as described above.
+.TP
+\fBbatch\fR \fIdisk\fR \fIoperation\fR...
+Do several operations in one write. An \fIoperation\fR is \fBadd\fR \fIslot\fR \fIstart\fR \fIcount\fR \fItype\fR \fIpartuuid\fR \fIname\fR, \fBdelete\fR \fIslot\fR, or, for GPT only, \fBset\fR \fIslot\fR \fItype\fR \fIpartuuid\fR \fIname\fR \fIattributes\fR.
+.TP
+\fB\-\-machine\fR
+Write records of numeric fields and kernel device and GUID tokens only, for programs.
+.SH EXIT STATUS
+0 on success, nonzero on an error.
+.SH EXAMPLES
+Show the disks:
+.RS
+.EX
+diskpart list
+.EE
+.RE
+.SH SEE ALSO
+.BR mkfs (8),
+.BR mount (8),
+.BR blkid (8),
+.BR efiboot (8)
