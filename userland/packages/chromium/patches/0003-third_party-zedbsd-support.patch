@@ -20,6 +20,22 @@
  // We disable format checker under vscode intellisense compilation.
  // See https://github.com/microsoft/vscode-cpptools/issues/3683 for
  // more details.
+--- a/third_party/angle/gni/angle.gni
++++ b/third_party/angle/gni/angle.gni
+@@ -237,11 +237,11 @@
+       ((is_win && !angle_is_winuwp) ||
+        ((is_linux || is_chromeos) &&
+         (angle_use_x11 || angle_use_wayland || angle_use_vulkan_display)) ||
+-       is_android || is_fuchsia || is_mac)
++       is_android || is_fuchsia || is_mac || is_zedbsd)
+ 
+   # When set to true, ANGLE will not use VK_KHR_surface and VK_KHR_swapchain
+   # extensions. Content can be rendered only off-screen.
+-  angle_use_vulkan_null_display = build_with_chromium && is_fuchsia
++  angle_use_vulkan_null_display = build_with_chromium && (is_fuchsia || is_zedbsd)
+ 
+   # Disable null backend to save space for official build.
+   angle_enable_null = !is_official_build
 --- a/third_party/angle/src/common/platform.h
 +++ b/third_party/angle/src/common/platform.h
 @@ -25,7 +25,7 @@
@@ -33,7 +49,18 @@
  #    error Unsupported platform.
 --- a/third_party/angle/src/common/system_utils_posix.cpp
 +++ b/third_party/angle/src/common/system_utils_posix.cpp
-@@ -532,4 +532,11 @@
+@@ -21,6 +21,10 @@
+ #include <string.h>
+ #include <sys/mman.h>
+ #include <sys/stat.h>
++#if defined(__ZEDBSD__)
++#    include <limits.h>
++#    include <sys/sysctl.h>
++#endif
+ #include <sys/types.h>
+ #include <sys/wait.h>
+ #include <unistd.h>
+@@ -532,4 +536,31 @@
  
      return kb;
  }
@@ -43,8 +70,58 @@
 +{
 +    pthread_setname_np(pthread_self(), name);
 +}
++
++std::string GetExecutablePath()
++{
++    // kern.proc.pathname of the calling process, as base::PathProviderPosix.
++    const int name[] = {CTL_KERN, KERN_PROC, KERN_PROC_PATHNAME, -1};
++    char path[PATH_MAX];
++    size_t length = sizeof(path);
++    if (sysctl(name, 4, path, &length, nullptr, 0) != 0 || length <= 1)
++    {
++        return "";
++    }
++    return std::string(path, strnlen(path, length));
++}
++
++double GetCurrentSystemTime()
++{
++    struct timespec ts;
++    clock_gettime(CLOCK_MONOTONIC, &ts);
++    return static_cast<double>(ts.tv_sec) + static_cast<double>(ts.tv_nsec) * 1e-9;
++}
 +#endif
  }  // namespace angle
+--- a/third_party/angle/src/common/vulkan/BUILD.gn
++++ b/third_party/angle/src/common/vulkan/BUILD.gn
+@@ -10,7 +10,7 @@
+ }
+ 
+ declare_args() {
+-  angle_use_custom_libvulkan = !is_android && !is_fuchsia
++  angle_use_custom_libvulkan = !is_android && !is_fuchsia && !is_zedbsd
+ 
+   # On real CrOS devices, we should use the system Vulkan loader. On the
+   # ChromeOS-for-Linux build, we should use the built libvulkan because the
+@@ -123,7 +123,7 @@
+       if (!angle_use_vulkan_null_display) {
+         public_deps += [ "//third_party/fuchsia-sdk/sdk/pkg/vulkan_layers:VkLayer_image_pipe_swapchain" ]
+       }
+-    } else if (!is_android) {
++    } else if (!is_android && !is_zedbsd) {
+       if (angle_shared_libvulkan) {
+         data_deps = [ "$angle_vulkan_loader_dir:libvulkan" ]
+       } else {
+@@ -138,6 +138,9 @@
+       ":angle_vulkan_entry_points",
+       ":angle_vulkan_icd",
+     ]
++    if (is_zedbsd) {
++      libs = [ "vulkan" ]
++    }
+   }
+ 
+   if (angle_enable_vulkan_validation_layers) {
 --- /dev/null
 +++ b/third_party/angle/src/gpu_info_util/SystemInfo_zedbsd.cpp
 @@ -0,0 +1,19 @@
@@ -67,6 +144,87 @@
 +}
 +
 +}  // namespace angle
+--- a/third_party/angle/src/libANGLE/renderer/vulkan/vk_renderer.cpp
++++ b/third_party/angle/src/libANGLE/renderer/vulkan/vk_renderer.cpp
+@@ -2649,6 +2649,22 @@
+                                                       : UseVulkanSwapchain::No;
+     ANGLE_TRY(enableInstanceExtensions(context, mEnabledInstanceLayerNames, wsiExtension,
+                                        useVulkanSwapchain, canLoadDebugUtils));
++#if defined(__ZEDBSD__)
++    const char *kZedBsdInstanceExts[] = {
++        VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME,
++        VK_KHR_EXTERNAL_MEMORY_CAPABILITIES_EXTENSION_NAME,
++        VK_KHR_EXTERNAL_FENCE_CAPABILITIES_EXTENSION_NAME,
++    };
++    for (const char *ext : kZedBsdInstanceExts)
++    {
++        if (std::find_if(mEnabledInstanceExtensions.begin(), mEnabledInstanceExtensions.end(),
++                         [ext](const char *e) { return strcmp(e, ext) == 0; }) ==
++            mEnabledInstanceExtensions.end())
++        {
++            mEnabledInstanceExtensions.push_back(ext);
++        }
++    }
++#endif
+ 
+     const std::string appName = angle::GetExecutableName();
+ 
+@@ -4038,10 +4054,12 @@
+         mEnabledDeviceExtensions.push_back(VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
+     }
+ 
++#if !defined(ANGLE_USE_VULKAN_NULL_DISPLAY)
+     if (mFeatures.supportsIncrementalPresent.enabled)
+     {
+         mEnabledDeviceExtensions.push_back(VK_KHR_INCREMENTAL_PRESENT_EXTENSION_NAME);
+     }
++#endif
+ 
+ #if defined(ANGLE_PLATFORM_ANDROID)
+     if (mFeatures.supportsAndroidHardwareBuffer.enabled)
+@@ -4056,6 +4074,20 @@
+ 
+     if (mFeatures.supportsExternalMemoryFd.enabled)
+     {
++#if defined(__ZEDBSD__)
++        if (ExtensionFound(VK_KHR_EXTERNAL_MEMORY_EXTENSION_NAME, deviceExtensionNames))
++        {
++            mEnabledDeviceExtensions.push_back(VK_KHR_EXTERNAL_MEMORY_EXTENSION_NAME);
++        }
++        if (ExtensionFound(VK_KHR_GET_MEMORY_REQUIREMENTS_2_EXTENSION_NAME, deviceExtensionNames))
++        {
++            mEnabledDeviceExtensions.push_back(VK_KHR_GET_MEMORY_REQUIREMENTS_2_EXTENSION_NAME);
++        }
++        if (ExtensionFound(VK_KHR_DEDICATED_ALLOCATION_EXTENSION_NAME, deviceExtensionNames))
++        {
++            mEnabledDeviceExtensions.push_back(VK_KHR_DEDICATED_ALLOCATION_EXTENSION_NAME);
++        }
++#endif
+         mEnabledDeviceExtensions.push_back(VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME);
+     }
+ 
+@@ -5493,13 +5525,21 @@
+     //
+     // - VK_KHR_image_format_list
+     //
++#if !defined(__ZEDBSD__)
+     if (!mFeatures.supportsImageFormatList.enabled)
+     {
+         WARN() << "Vulkan device does not meet ANGLE's minimum requirements";
+         WARN() << "  Missing VK_KHR_image_format_list";
+         maxVersion = LimitVersionTo(maxVersion, {0, 0});
+     }
++#endif
+ 
++#if defined(__ZEDBSD__)
++    if (maxVersion < gl::Version(3, 0))
++    {
++        maxVersion = gl::Version(3, 0);
++    }
++#endif
+     return maxVersion;
+ }
+ 
 --- a/third_party/angle/src/libGLESv2.gni
 +++ b/third_party/angle/src/libGLESv2.gni
 @@ -133,6 +133,10 @@
