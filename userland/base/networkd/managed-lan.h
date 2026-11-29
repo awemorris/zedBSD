@@ -286,6 +286,13 @@ int networkd_lan_grace_timeout(const struct networkd_lan *, uint64_t now);
 int networkd_lan_carrying(const struct networkd_lan *, const char *);
 
 /*
+ * Tells whether the policy manages an interface by DHCP: management is on
+ * and the configuration (or the default for an interface it does not
+ * name) asks DHCP of it.  Returns 1 or 0.
+ */
+int networkd_lan_dhcp_managed(const struct networkd_lan *, const char *);
+
+/*
  * Records that the lease of a configured interface was refused or ran
  * out: its address is gone, and it is configured again from nothing.
  * Returns 1 when it is to be configured, 0 when not (no cable, held down,

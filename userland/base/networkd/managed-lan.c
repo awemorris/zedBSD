@@ -531,6 +531,35 @@ networkd_lan_carrying(
 	return 0;
 }
 
+/* Tells whether the policy manages an interface by DHCP. */
+int
+networkd_lan_dhcp_managed(
+	const struct networkd_lan *lan,
+	const char *name)
+{
+	const struct networkd_lan_policy *policy;
+	int valid;
+
+	/* Nothing is managed while the policy is off. */
+	if (lan == NULL || !lan->enabled)
+		return 0;
+
+	/* Rejects a name that could not be an interface. */
+	valid = name_valid(name);
+	if (!valid)
+		return 0;
+
+	/* The configuration's word for it, or the default's. */
+	policy = policy_for(lan, name);
+	if (policy == NULL)
+		return 0;
+	if (policy->mode != NETWORKD_LAN_MODE_DHCP)
+		return 0;
+
+	/* Succeeded: the policy asks DHCP of it. */
+	return 1;
+}
+
 /*
  * Records that the lease of a configured interface was refused or ran out,
  * so that it is configured again from nothing.

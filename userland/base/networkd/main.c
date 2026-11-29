@@ -2595,25 +2595,15 @@ static int
 lease4_is_wired(
 	const char *name)
 {
-	size_t index;
-	int differs;
+	int managed;
 
-	/* Nothing is managed while the policy is off. */
-	if (!managed_lan.enabled)
+	/* The policy's word, its default for an interface it does not name included. */
+	managed = networkd_lan_dhcp_managed(&managed_lan, name);
+	if (!managed)
 		return 0;
 
-	/* The configuration's word for the interface. */
-	for (index = 0U; index < managed_lan.policy_count; index++) {
-		differs = strcmp(managed_lan.policy[index].interface, name);
-		if (differs != 0)
-			continue;
-		if (managed_lan.policy[index].mode != NETWORKD_LAN_MODE_DHCP)
-			return 0;
-		return 1;
-	}
-
-	/* An interface the configuration does not name. */
-	return 0;
+	/* Succeeded: the lease is the wired policy's. */
+	return 1;
 }
 
 /*

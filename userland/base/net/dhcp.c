@@ -264,8 +264,12 @@ dhcp_parse(
 		offset += size;
 	}
 
-	/* Handles the lease condition. */
-	if (lease->message_type == 0 || lease->address == 0)
+	/* A message without a type is not DHCP. */
+	if (lease->message_type == 0)
+		return -1;
+
+	/* A NAK offers no address (RFC 2131 table 3: yiaddr 0); every other answer names one. */
+	if (lease->address == 0 && lease->message_type != DHCP_NAK)
 		return -1;
 
 	/* Handles the lease condition. */
