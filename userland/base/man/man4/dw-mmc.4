@@ -1,0 +1,155 @@
+.TH DW-MMC 4
+.SH NAME
+dw-mmc \- DesignWare mobile storage host controller with an SD card (VisionFive 2)
+.SH SYNOPSIS
+.nf
+/dev/mmcblk0        /dev/mmcblk0p\fIN\fP
+.fi
+.PP
+The driver is always part of the kernel on the VisionFive 2.
+It has no configuration option.
+.SH DESCRIPTION
+The
+.B dw-mmc
+driver runs a Synopsys DesignWare mobile storage host controller, with one SD
+memory card in its slot, and publishes the card as a disk.
+On the VisionFive 2 (the StarFive JH7110) it serves the SD card slot, which is
+the controller SDIO1, with its registers at 0x16020000.
+The driver speaks the protocol of SD memory cards only; it sends no command
+that is specific to eMMC.
+The kernel attaches no other controller of the JH7110, so no eMMC disk is
+published.
+.PP
+The slot is found in the device tree as the enabled node compatible with
+.B starfive,jh7110-mmc
+whose registers are at 0x16020000.
+Before it hands the controller to the driver, the platform code applies the pin
+group of the node, switches on the bus clock
+.RB ( biu )
+and the card interface clock
+.RB ( ciu ),
+sets the rate that the tree assigns to the latter, and releases the reset of the
+controller.
+The FIFO depth, the bus width, the highest clock and the card detect pin
+.RB ( cd-gpios )
+come from the properties of the node.
+When the tree names a card detect pin and the pin reads that no card is in, the
+attach fails with
+.B ENODEV
+and no disk is published.
+.PP
+The driver moves the data through the FIFO of the controller by programmed I/O
+and polls the raw interrupt status; it uses no DMA and takes no interrupt.
+The data of a run is moved with preemption off, because a FIFO that is left
+full stops the card clock in the middle of a block and the data then fails its
+CRC.
+.PP
+The card is brought up once, when the kernel attaches the controller during the
+boot.
+The driver resets the card and asks for its interface condition and operating
+conditions at 400 kHz, reads its identity and size (CID and CSD), selects it,
+runs the clock at the default speed (25 MHz, or the nearest lower rate that the
+card interface clock divides to), widens the bus to four lines
+when the slot and the card allow it, and moves to high speed when the slot
+allows it and the card supports the switch function.
+The kernel holds the card clock of this slot to 25 MHz at most.
+The source gives the reason that the processor did not empty the FIFO fast
+enough for a 4-bit bus at a higher rate in measurements on the board.
+.PP
+The card is published as the disk
+.BR mmcblk0 ,
+with 512-byte blocks and the size that its CSD gives.
+It is marked removable.
+The partitions are named as in
+.BR disk (4):
+.BR mmcblk0p1 ,
+.BR mmcblk0p2 .
+On this platform the kernel reads both the GPT and the MBR partition tables.
+A request is moved by one single-block or multiple-block command per run of up
+to 128 blocks (64 KiB), the controller ending a multiple-block run itself.
+A flush has nothing to do, since a write is complete when the card has
+programmed it.
+Other requests than reads, writes and flushes are refused with
+.BR EOPNOTSUPP ,
+and so is every control request that the disk layer of
+.BR disk (4)
+does not answer itself.
+When the loader read no initial ramdisk, the SD card is the boot device.
+.PP
+The driver recovers from errors in steps.
+A run has up to five tries, with the card brought back to the transfer state
+between the tries.
+A run of several blocks that never moves is moved again one block at a time,
+each block with its own tries.
+A block that fails every try is tried at half the card clock, repeatedly, until
+it moves or the clock would fall below 5 MHz.
+A card that cannot be brought back to the transfer state in three attempts is
+taken as gone: the driver marks it failed, and every later request fails with
+.BR EIO .
+.PP
+When a read at a clock above the default speed fails with a data CRC, a
+missing start bit or a missing end bit, the driver first reads the failed run
+at each of the 32 sample phases of the controller and sets the phase to the
+middle of the longest stretch of phases that read it; if none does, it moves the
+clock down to the default speed.
+Because the card clock of the VisionFive 2 does not go above 25 MHz, these two
+steps are not reached there.
+.SH DIAGNOSTICS
+.TP
+.B vf2-mmc: sample phase %u
+.TP
+.B vf2-mmc: sample phase %u, sysreg %x field %x
+.TP
+.B vf2-mmc: sample phase %u, sysreg unreadable (%d)
+The sample phase that the firmware left in the controller, and the field of
+the system control block that the node names.
+.TP
+.B visionfive2: SD card is mmcblk0
+.TP
+.B visionfive2: no SD card disk (%d)
+.TP
+.B visionfive2: SD card slot not brought up: SoC blocks unavailable
+The card was published as a disk, the attach failed with this error number
+(an empty slot gives
+.BR ENODEV ),
+or the clocks and resets that the slot needs could not be brought up.
+.TP
+.B dw-mmc: controller %u unusable (%d)
+.TP
+.B dw-mmc: card in slot %u unusable (%d, status %x)
+.TP
+.B dw-mmc: disk for slot %u unavailable (%d)
+The attach failed at the controller set-up, at the start of the card or at the
+publication of the disk.
+.TP
+.B dw-mmc: mmcblkN controller version %x, FIFO %u x %u bytes, ciu %llu Hz
+.TP
+.B dw-mmc: mmcblkN SDSC|SDHC|SDXC card %s, manufacturer %02x, OEM %s, revision %u.%u, serial %08x
+.TP
+.B dw-mmc: mmcblkN %llu blocks of 512 bytes (%llu MiB)
+.TP
+.B dw-mmc: mmcblkN bus %u-bit, %llu Hz, default speed|high speed
+The controller and the card, logged when the disk is published.
+.TP
+.B dw-mmc: %s of %u blocks at %llu failed (%d, status %x), try %u (errors %llu)
+A run failed.
+.TP
+.B dw-mmc: %s of %u blocks at %llu moved a block at a time (errors %llu, split runs %llu)
+.TP
+.B dw-mmc: a block failed every try, card clock down to %llu Hz (errors %llu)
+.TP
+.B dw-mmc: data errors at high speed, card clock down to %llu Hz
+.TP
+.B dw-mmc: sample phase %u (phases %u-%u read)
+.TP
+.B dw-mmc: no sample phase reads at %llu Hz
+The recovery steps described above.
+.TP
+.B dw-mmc: the card did not come back %s (%d, status %x); it is taken as gone
+The card could not be brought back to the transfer state; every later request
+fails.
+.SH SEE ALSO
+.BR disk (4),
+.BR ramdisk (4),
+.BR sdhci (4),
+.BR vf2-ethernet (4)

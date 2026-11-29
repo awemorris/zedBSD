@@ -1,0 +1,182 @@
+.TH SERIAL-CONSOLE 4
+.SH NAME
+serial-console \- the console on a serial line
+.SH SYNOPSIS
+.nf
+CONFIG_PCAT_SERIAL_MIRROR=y    (x86_64 and i386)
+CONFIG_RPI4_SERIAL_CONSOLE=y   (Raspberry Pi 4)
+CONFIG_RPI5_SERIAL_CONSOLE=y   (Raspberry Pi 5)
+.fi
+.PP
+The VisionFive 2 and the PowerPC Mac platforms have no option for it.
+Their code is always part of the kernel, and what it does is described below.
+The serial console has no device node of its own: it is the serial side of
+.B /dev/console
+and of the virtual terminals
+.B /dev/ttyv0
+to
+.BR /dev/ttyv3 ,
+which
+.BR console (4)
+describes.
+.SH DESCRIPTION
+On a platform with a serial console the kernel sends the bytes that the
+console writes to a serial line as well as to the screen, and types what
+arrives on the line into the console.
+The screen and the keyboard go on working beside it.
+Bytes from the line are delivered to the virtual terminal that is shown at that
+moment, as keyboard input is, and go through the line discipline of
+.BR tty (4):
+echo, line editing and signals are the terminal's.
+The kernel's own log messages are written to the line in the same way.
+The control characters and escape sequences that
+.BR console (4)
+describes are sent to the line unchanged, so the other end should be a
+terminal that understands them.
+.PP
+A carriage return that arrives is changed to a newline, and the delete byte
+(0x7f) is changed to backspace, because the line discipline expects a newline
+for the end of a line and a backspace for erasing.
+On output a newline is sent as a carriage return and a newline; on the x86
+platforms the carriage return is added only when the stream does not already
+carry one.
+.PP
+Every wait for the transmitter is bounded.
+A byte that the transmitter does not take in time is dropped, so a line with
+nothing connected, or a device that is absent, does not stop the kernel.
+.SS x86_64 and i386
+The console is repeated on the first serial port of a PC, COM1, at I/O port
+0x3f8, and input is taken from it by the interrupt 4.
+The driver sets the port to 115200 baud, 8 data bits, no parity and one stop
+bit, with the FIFO enabled, the first time it sends a byte.
+The port and the interrupt are fixed in the driver; no other port is looked
+for.
+If no port is there, the line status register reads as all ones or all zeros,
+and output is dropped; input is not started when the status reads all ones.
+.PP
+The driver is part of every x86_64 and i386 kernel, but it does something only
+when the kernel is built with
+.BR CONFIG_PCAT_SERIAL_MIRROR=y ,
+which is off by default.
+In a kernel built without it the console never touches the port.
+.PP
+The bytes are taken from the text console of the screen, so what the kernel
+prints before that console is published is not repeated on the port.
+Input is started when the platform starts its input devices.
+Bytes that arrive before that are discarded rather than queued, and the
+receive FIFO is emptied when input starts, so that the first byte the console
+reads is the first one typed after that.
+At most 64 bytes are taken in one interrupt.
+If the interrupt cannot be registered, the port stays output only.
+.SS Raspberry Pi 4 and Raspberry Pi 5
+The line is a PL011 UART.
+On the Raspberry Pi 4 it is the UART that the firmware routes to GPIO 14 and
+15.
+On the Raspberry Pi 5 it is the UART of the three-pin debug connector.
+.PP
+The UART is used only when the kernel is built with
+.B CONFIG_RPI4_SERIAL_CONSOLE=y
+or
+.BR CONFIG_RPI5_SERIAL_CONSOLE=y
+for the board; both are off by default.
+Without the option the kernel does not touch the UART and the console is the
+screen alone.
+On the Raspberry Pi 4 the same UART is the one of the on-board Bluetooth
+controller, so a kernel with the serial console does not drive Bluetooth.
+.PP
+With the option, the early console of the kernel, which prints the first
+messages of the boot, programs the UART for 115200 baud, 8 data bits and no
+parity, with the FIFO on.
+On the Raspberry Pi 4 the divisor assumes a 48 MHz UART clock, which the
+.B config.txt
+that the build puts on the boot partition sets.
+On the Raspberry Pi 5 the divisor assumes a 9.216 MHz clock, and a UART that the
+firmware has already started keeps the firmware's rate and framing.
+The console that is published later uses the UART as it is and sets no rate of
+its own.
+.PP
+Input is read by a kernel thread that looks at the receive FIFO every 10
+milliseconds and takes up to 64 bytes each time; the UART raises no interrupt.
+If the UART's registers cannot be mapped, there is no serial output or input.
+Without a usable screen, the console is the serial line alone.
+.SS VisionFive 2
+The line is the UART that the firmware names in the device tree by the
+.B stdout-path
+property of the
+.B /chosen
+node (or
+.BR linux,stdout-path ),
+either as a path or as an alias.
+The node must not be marked disabled and must be compatible with
+.BR ns16550a ,
+.B ns16550
+or
+.BR snps,dw-apb-uart .
+The last is the Synopsys DesignWare UART, which has an extra busy-detect
+interrupt that the driver clears.
+The distance between the registers and the width of an access come from the
+.B reg-shift
+and
+.B reg-io-width
+properties, and the interrupt from
+.BR interrupts .
+.PP
+The kernel does not set the speed or the framing of the line: it leaves the
+divisor and the line control register as the firmware set them.
+Output is by polling with interrupts off, so it can be used from an interrupt
+and in a fatal stop.
+Input is by the receive interrupt of the UART, which the driver drains, up to
+64 bytes at a time.
+USB keyboards type into the same console.
+.PP
+The console is drawn on the screen that the loader left and also written to
+the UART.
+When a graphics driver takes the screen over, the console is no longer drawn on
+the screen and the serial line carries on.
+When the device tree names no usable UART, the console is on the screen alone.
+.SS PowerPC Mac (macppc32 and macppc64)
+These platforms have no serial console: the kernel has no driver for a serial
+port on them, and the console is the screen and the keyboard.
+The serial console code is part of the kernel for its simple teletype
+mode only.
+The kernel uses that mode when the firmware's screen is not available to the
+text console, which is when the boot gave no screen or the screen cannot be
+drawn on.
+The console then gives its characters to the early console of the hardware
+layer.
+In this mode the console reports a grid of 80 columns and 24 rows and a cursor
+that is always at the top left and shown, and a write at a given position is
+dropped.
+.SH DIAGNOSTICS
+The x86 serial mirror logs nothing.
+.TP
+.B visionfive2: console UART at %llx
+The UART of the console was found and mapped at this physical address.
+.TP
+.B visionfive2: no console UART (%d)
+The device tree names no UART that the driver can use; the console is on the
+screen alone.
+.TP
+.B visionfive2: serial input unavailable (%d)
+The receive interrupt of the UART could not be started; the line is output
+only.
+.TP
+.B visionfive2: framebuffer not mapped (%d)
+.TP
+.B console: firmware framebuffer not mapped (%d)
+The screen that the loader or the firmware left could not be mapped, on the
+VisionFive 2 and the Raspberry Pi respectively; the console is on the serial
+line alone.
+.TP
+.B graphics: firmware framebuffer not offered (%d)
+The screen could not be offered to
+.BR graphics (4).
+.TP
+.B mac99: %u-bit screen not mapped (%d); the console stays a teletype
+The firmware's screen could not be drawn on, and the console stays on the
+early console of the hardware layer.
+.SH SEE ALSO
+.BR console (4),
+.BR tty (4),
+.BR graphics (4),
+.BR rpi4-bt (4)

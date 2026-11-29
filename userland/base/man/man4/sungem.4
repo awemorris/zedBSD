@@ -1,0 +1,199 @@
+.TH SUNGEM 4
+.SH NAME
+sungem \- Apple GMAC and Sun GEM Ethernet controllers
+.SH SYNOPSIS
+.nf
+interface gem\fIN\fP
+.fi
+.PP
+The driver is part of every kernel of the macppc32 and macppc64 platforms.
+It has no configuration option.
+It needs the network core,
+.BR net (4),
+and the Ethernet layer,
+.BR ethernet (4).
+There are no device nodes.
+.SH DESCRIPTION
+The driver serves the GMAC, the Gigabit Ethernet controller that is built into
+the system controllers of the PowerPC Macintosh (UniNorth, Pangea, Intrepid, K2
+and Shasta), and the GEM controller of Sun, which has the same programming
+interface.
+The controller is a PCI function, and the driver binds the vendor and device
+numbers 0x106b:0x0021, 0x0024, 0x0032, 0x004c, 0x0051 and 0x006b (Apple), and
+0x108e:0x2bad (Sun).
+The driver is registered at boot by the board code of the platform, which gives
+it two things that the controller does not hold itself: its Ethernet address and
+the reset of its PHY.
+.PP
+At most two controllers are taken.
+Each becomes a network interface, named
+.B gem0
+for the first controller that the bus enumeration finds and
+.B gem1
+for the second.
+A third is refused with
+.BR ENOSPC .
+.SS Address
+The Ethernet address is the
+.B local-mac-address
+that the firmware's device tree gives the node of the controller, which the
+hardware layer hands to the kernel.
+When the firmware gives none for the controller, the driver uses the address that
+is in the controller's address registers.
+An address that is all zeros or has the multicast bit set is refused, and the
+controller is not published.
+.SS PHY and link
+The PHY is on the management interface of the controller.
+First the driver pulses the reset line of the PHY, which is a GPIO of the I/O
+controller of the board, and resets the PHY through its control register, up to
+three times, until the PHY answers.
+Then it looks for the PHY at the address 0, where an Apple board has it, and if
+none answers there, at the addresses 1 to 31, and takes the first that does.
+A Broadcom BCM5201 or BCM5221 has its isolation cleared, as these PHYs cannot be
+reached otherwise, and its own interrupts turned off.
+The PHY is reset to its defaults and started on autonegotiation with every mode
+that it has; there is no way to force a speed or a duplex.
+.PP
+The driver reads the state of the link at most every 250 milliseconds, while the
+interface is open.
+The speed is 10, 100 or 1000 megabits a second, whichever is the fastest that
+both ends advertise, with full duplex before half duplex; a PHY that is still
+negotiating, or has no common mode, counts as a link that is down.
+The speed is kept in the interface's record, and the carrier of the interface follows the link: it is on while
+the interface is open and the link is up.
+The pause frames of the MAC are off.
+.SS Interface
+The interface has the broadcast and multicast flags.
+The MTU is 1500 and cannot be changed.
+A frame to send must be at least 14 bytes (the header) and at most 1514 bytes
+long, or the send fails with
+.BR EMSGSIZE ;
+a shorter frame than 60 bytes is padded with zeros to 60.
+A send on an interface that is closed or whose link is down fails with
+.BR ENETDOWN ,
+and one when the transmit ring of 128 descriptors (127 usable) is full with
+.BR ENOBUFS .
+The frames are copied into buffers that the driver owns; no checksum offload is
+used.
+.PP
+The receive filter accepts the frames for the address of the interface,
+broadcast frames, and every multicast group: the hash table of the MAC is set to
+all ones, so the multicast groups that a program joins are not filtered by the
+driver.
+Promiscuous mode is not provided.
+A received frame that has a bad checksum, is shorter than the Ethernet header
+or longer than 1518 bytes, is dropped and counted as a receive error.
+A frame that cannot be given a packet buffer is dropped and counted.
+There are 128 receive descriptors with 2048-byte buffers.
+.PP
+The controller raises its interrupt through the PCI interrupt line, which is
+taken at the start.
+When no interrupt can be had, the interface is served by polling alone.
+A thread of the driver, started the first time the interface is opened, also
+looks at the controller every 20 milliseconds while it is open, for the link,
+for a receiver that has to be restarted, and for the frames of a controller
+without an interrupt.
+A receiver that loses its framing or overflows is reset by the driver and
+counted as an error.
+.PP
+When the interface is opened the controller is reset and started with fresh
+rings; opening it again changes nothing.
+When it is closed both engines are stopped and reset, and the carrier is
+withdrawn.
+.SH DIAGNOSTICS
+.TP
+.BI "sungem: " gemN " ready MAC " xx:xx:xx:xx:xx:xx
+The interface was published.
+The text
+.B " (polled)"
+follows when the controller has no interrupt.
+.TP
+.BI "sungem: " gemN " PHY " a " id " xxxxxxxx
+The PHY at the address
+.I a
+has the given identifier (the two identification registers, in hexadecimal).
+.TP
+.BI "sungem: " gemN " RX/TX enabled"
+The interface was opened.
+.TP
+.BI "sungem: " gemN " link up " s " Mbps full duplex"
+The link came up (or changed) at the speed
+.I s
+in full duplex.
+.TP
+.BI "sungem: " gemN " link up " s " Mbps half duplex"
+The same, in half duplex.
+.TP
+.BI "sungem: " gemN " link down"
+The link went down.
+.TP
+.BI "sungem: " gemN " initialization failed at " stage " (" error )
+The attachment stopped.
+.I stage
+is one of
+.BR registers ,
+.BR "Ethernet address" ,
+.BR PHY ,
+.BR "DMA buffers"
+and
+.BR interface .
+The unit is not given back.
+.TP
+.BI "sungem: " gemN " has no Ethernet address from the firmware"
+The address is empty or a multicast address.
+.TP
+.BI "sungem: " gemN " has no PHY (" error )
+No PHY answered on the management interface.
+.TP
+.BI "sungem: " gemN " PHY does not answer after its reset"
+The reset line was pulsed three times and the PHY still read all ones; the search
+for a PHY goes on.
+.TP
+.BI "sungem: " gemN " PHY status failed (" error )
+The PHY could not be read; the link is taken as down until it can be read again.
+.TP
+.BI "sungem: " gemN " has no interrupt (" error "); it is polled"
+The controller has no interrupt line to take.
+.TP
+.BI "sungem: " gemN " interrupt unavailable (" error "); it is polled"
+The interrupt could not be connected.
+.TP
+.BI "sungem: " gemN " " part " did not reset (" error )
+A part of the controller did not leave its reset within its time.
+.I part
+is empty for the whole controller, or
+.B "receive engine"
+or
+.BR "receive MAC" .
+.TP
+.BI "sungem: " gemN " " part " did not stop (" error )
+A part of the controller did not stop within its time when it was told to.
+.I part
+is
+.BR "receive DMA" ,
+.BR "transmit DMA" ,
+.B "receive MAC"
+or
+.BR "transmit MAC" .
+.TP
+.BI "sungem: " gemN " bus error, status " s ", PCI error " e
+The controller reported a bus or parity error; logged once.
+.TP
+.BI "sungem: " gemN " periodic service unavailable (" error )
+The thread of the driver could not be created.
+.TP
+.B sungem: no unit left
+A third controller was found.
+.TP
+.BI "mac99: Ethernet PHY reset line unavailable (" error )
+The I/O controller's GPIO register could not be mapped.
+.TP
+.BI "mac99: Ethernet driver unavailable (" error )
+The driver could not register itself with the PCI bus.
+.SH SEE ALSO
+.BR net (4),
+.BR ethernet (4),
+.BR pci (4),
+.BR ifconfig (8),
+.BR networkd (8),
+.BR dhcpc (8)

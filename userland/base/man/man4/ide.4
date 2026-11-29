@@ -1,0 +1,89 @@
+.TH IDE 4
+.SH NAME
+ide \- ATA disks of the PC/AT, transferred by programmed I/O
+.SH SYNOPSIS
+.nf
+/dev/sd\fIX\fP    /dev/sd\fIX\fP\fIN\fP
+.fi
+.PP
+The driver is part of every kernel of the x86_64 and i386 platforms.
+The x86_64 kernel is also the kernel of
+.BR intelmid64 .
+.SH DESCRIPTION
+The driver serves the ATA disks that sit on the two legacy IDE channels of a PC.
+It does not use PCI, DMA or interrupts: it finds the disks at fixed I/O
+ports and moves every sector through the data port with the processor.
+It is for old machines and for emulators that offer an IDE controller; the disks
+of a SATA controller are served by
+.BR ahci (4).
+.PP
+The driver looks at four positions once, when the platform lists its boot
+devices during boot: the master and the slave of the primary channel (ports
+0x1f0 and 0x3f6), and the master and the slave of the secondary channel (ports
+0x170 and 0x376).
+The four positions are the BIOS drives 0x80 to 0x83, in that order, and a disk
+there is offered to the boot code as a boot device by that number.
+The channels are not looked for by PCI, and a controller whose channels are not
+at these ports is not found.
+.PP
+A position is used when it answers the identify command with an ATA disk
+that can be addressed by logical block address and reports a capacity that is not
+0.
+A device with another signature, such as a CD-ROM drive, is not used.
+Each disk has 512-byte blocks, and is registered with the disk layer under the
+next free
+.BI sd X
+name, for example
+.B sda
+for the first, as described in
+.BR disk (4).
+The names are taken from one series that
+.BR ahci (4)
+and the other drivers of such disks share.
+The disk layer lists the disks of this driver as IDE disks in the
+.B hw.diskstats
+sysctl.
+.PP
+The capacity is taken from the 28-bit sector count of the identify data, and the
+addressing is 28 bits too, so a disk is used up to 2^28 sectors, 128 GiB; a
+request beyond that fails with
+.BR EINVAL .
+A request is cut into commands of at most 255 sectors.
+Both channels have a lock, so one command at a time runs on a channel, which the
+master and the slave of a channel share.
+A command waits for the disk by polling its status register a fixed number of
+times; it fails with
+.B EIO
+when the disk reports an error or does not answer in that time.
+A flush request sends the flush cache command.
+Any other request fails with
+.BR EOPNOTSUPP .
+.PP
+The driver also tells the disk layer the geometry that the disk reports in
+the identify data (cylinders, heads and sectors per track).
+.SH FILES
+.TP
+.BI /dev/sd X
+A disk.
+.TP
+.BI /dev/sd X N
+A partition.
+.SH DIAGNOSTICS
+.TP
+.BI "ata: " name " blocks=" n " CHS=" c / h / s
+A disk was found and registered under the name, with its number of blocks and
+the geometry that it reports.
+.TP
+.BI "ata: " name " op=" op " lba=" lba " count=" n " error=" e " status=" s
+A request failed.
+.I op
+is the number of the operation, the block, the number of blocks, the error
+number, and the status register of the disk as two hexadecimal digits.
+.SH BUGS
+The disks are limited to 128 GiB.
+The driver does not use DMA, does not use the interrupts of the disks, and does
+not use ATAPI devices, so an optical drive is not available.
+A disk plugged in after the boot is not seen.
+.SH SEE ALSO
+.BR disk (4),
+.BR ahci (4)

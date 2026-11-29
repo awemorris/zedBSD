@@ -97,6 +97,11 @@ KERN_SOURCES += \
 	src/drivers/isa/ps2-8042.c \
 	src/drivers/isa/ne2000.c \
 	src/drivers/ethernet/dp8390.c
+# The manual pages (man4/NAME.4) of the drivers above.
+KERN_MANPAGES += ide cpu-x86 serial-console ps2 ne2000
+# A driver this file takes in on its own may also be in a block of mk/kernel.mk,
+# so each page is named once.
+KERN_MANPAGES := $(sort $(KERN_MANPAGES))
 
 VMUNIX_OBJS := \
 	$(patsubst %.c,$(BUILD)/%.o,$(KERN_SOURCES)) \

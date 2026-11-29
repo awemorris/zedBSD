@@ -101,6 +101,11 @@ KERN_SOURCES += \
 	src/drivers/platform/visionfive2/vf2-pwmdac.c \
 	src/drivers/platform/visionfive2/vf2-pcie.c \
 	src/drivers/pci/pci-plda.c
+# The manual pages (man4/NAME.4) of the drivers above.
+KERN_MANPAGES += ramdisk serial-console graphics-bootlfb dw-mmc vf2-audio
+# A driver this file takes in on its own may also be in a block of mk/kernel.mk,
+# so each page is named once.
+KERN_MANPAGES := $(sort $(KERN_MANPAGES))
 
 VMUNIX_OBJS := \
 	$(sort $(patsubst %.c,$(BUILD)/%.o,$(KERN_SOURCES))) \

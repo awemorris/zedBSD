@@ -1,0 +1,217 @@
+.TH RP1 4
+.SH NAME
+rp1 \- Raspberry Pi 5 RP1 I/O controller (USB host, GPIO and interrupts)
+.SH SYNOPSIS
+The driver is always part of the kernel on the Raspberry Pi 5.
+It has no configuration option and no device node.
+The USB controllers behind it need
+.BR CONFIG_DRIVER_PCI_XHCI=y ,
+which the Raspberry Pi 5 platform has on.
+.SH DESCRIPTION
+The Raspberry Pi 5 has most of its peripherals in the RP1 chip, a separate I/O
+controller that is connected to the main chip by a PCI Express link of four
+lanes.
+The kernel code of this page makes RP1 reachable and drives three of its
+parts: the USB host controllers, the pins of the GPIO block, and the interrupts
+of the peripherals.
+The Ethernet port of RP1 has its own page,
+.BR rpi5-ethernet (4).
+.SS Finding RP1
+The kernel finds RP1 in the device tree that the firmware passes: the
+.B rp1
+node, the bus of its peripherals, below the PCI Express root complex.
+The boot firmware must keep the PCI Express link up; the
+.B config.txt
+that the build puts on the boot partition has
+.B pciex4_reset=0
+for this.
+If the link is down, the kernel logs that and boots without RP1: no USB ports
+of RP1, no Ethernet and no RP1 GPIO.
+.PP
+The kernel then sets up the root complex as an enumeration would, from the
+device tree: it numbers the root port's bus if the firmware left it
+unnumbered, opens the memory window of the root port, programs the outbound
+windows from the
+.B ranges
+of the tree, places the two base address registers of RP1 (the MSI-X table and
+the window of the peripherals) where the tree puts them when the firmware left
+them elsewhere, and programs the inbound windows from
+.BR dma-ranges ,
+because the DMA and the interrupt messages of RP1 go through them.
+It checks that the device at the root port has the identity of RP1 (vendor
+0x1de4, product 0x0001), and turns on its memory decoding and bus mastering.
+The drivers of the peripherals use the addresses in the
+.B rp1
+node, which the kernel translates to CPU addresses, and the DMA window of RP1
+for the memory that the peripherals master.
+.SS USB
+RP1 has two USB 3 host controllers, DesignWare cores whose xHCI registers start
+at their base.
+The kernel finds the nodes of the tree that are compatible with
+.B snps,dwc3
+and not disabled and that are host controllers, takes at most two, and checks
+that each answers with a core identity.
+It then sets the port capability of the core to host mode, sets the interface
+width and turnaround time of its USB 2.0 PHY, and connects the VBUS pins that
+the pin groups
+.RB ( pinctrl-0 )
+of the node name, so that the power switch of the ports follows the controller.
+.PP
+The kernel shows each controller to the PCI core as a function of a root bus
+that exists only for this purpose: the configuration space of the function is
+kept in memory, its class is xHCI (0x0c0330), and its one base address register
+is the registers of the controller.
+The driver
+.BR xhci (4)
+then binds to it like to any xHCI controller, and registers the controller with
+.BR usb (4)
+as a bus.
+Before that, when the xHCI driver is configured, the kernel registers the USB
+core and the class drivers that the configuration selects, so that they find their devices as the controllers are
+enumerated: the bulk-only storage and USB Attached SCSI drivers
+.RB ( usb-storage (4),
+.BR usb-uasp (4)),
+the network drivers
+.RB ( usb-ncm (4),
+.BR usb-ecm (4)),
+the video class driver
+.RB ( usb-uvc (4)),
+the keyboard and mouse driver
+.RB ( usb-hid (4))
+and the hub driver
+.RB ( usb-hub (4)).
+Each is part of the kernel only if its configuration option is on: the options
+of the storage, NCM, ECM, UVC, HID and hub drivers.
+The Raspberry Pi 5 platform has all of them on by default except NCM and ECM.
+.PP
+The interrupt of a controller is a pin of this root bus.
+The kernel serves it from the RP1 interrupt of the controller, and also from a
+kernel thread that looks at every controller every 2 milliseconds, or every 50
+milliseconds when every controller got its RP1 interrupt, so that an edge that
+arrived while the pin was masked is not lost.
+After the interrupts are enabled, each controller looks at its root ports.
+.SS GPIO
+RP1 has 54 pins, in three banks (pins 0 to 27, 28 to 33, and 34 to 53).
+The kernel maps the GPIO block of the tree (compatible
+.BR raspberrypi,rp1-gpio )
+and offers the drivers of the platform three operations on a pin: connect it to
+one of its peripheral functions (selector 0 to 8) with the pad's input and
+output enabled, set the pull of its pad (none, down or up), and make it a GPIO
+output at a level.
+The kernel uses this to connect the VBUS pins of the USB controllers, to pulse
+the PHY reset line of the Ethernet port when the tree names one, and to set up the pin of the fan
+connector for
+.BR rpi5-fan (4).
+There is no device node for the pins.
+.SS Interrupts
+Each peripheral interrupt of RP1 is one of its MSI-X vectors; the kernel uses
+the first 61 of them at most.
+The kernel writes the table of RP1 so that the vector sends its message to the
+MIP, the MSI receiver of the main chip, which turns the message into an edge on
+one of its GIC lines.
+To route a vector, the kernel takes a free MIP line, points the table entry of
+the vector at it, enables the vector in RP1 and unmasks the line in the GIC.
+A level interrupt of RP1 is acknowledged to RP1 after the handler has run.
+The handler runs in interrupt context.
+At the start, the kernel directs every MIP line to the host rather than to the
+VideoCore and makes the lines edge triggered.
+If every line is in use, routing a vector fails with
+.BR ENOSPC ;
+the USB service then relies on its polling thread.
+.SH DIAGNOSTICS
+.TP
+.B rp1: no RP1 in the device tree
+.TP
+.B rp1: unusable ranges (%d)
+.TP
+.B rp1: root complex registers unavailable (%d)
+.TP
+.B rp1: PCIe link down (status %08x); config.txt needs pciex4_reset=0
+RP1 cannot be used; the platform boots without it.
+.TP
+.B rp1: PCIe link up (status %08x), bus %u device 0 is %08x
+The link is up and the identity read at the root port.
+.TP
+.B rp1: bus %u device 0 is %08x, not RP1
+The device behind the root port is not RP1.
+.TP
+.B rp1: no outbound window (%d)
+.TP
+.B rp1: unusable dma-ranges (%d)
+.TP
+.B rp1: no DMA window for the peripherals (%d)
+The window that the root complex needs could not be set from the tree.
+.TP
+.B rp1: bus %u, MSI-X table at PCI %llx, peripherals at PCI %llx (%llx bytes), DMA offset %llx
+RP1 is ready.
+.TP
+.B rp1: BAR %u was at PCI %08x; now at PCI %llx (%llx bytes)
+.TP
+.B rp1: outbound window %u was PCI %08x MiB %08x high %08x; now PCI %llx at CPU %llx (%llx bytes)
+.TP
+.B rp1: inbound window %u was %08x/%08x, now %08x/%08x
+The kernel changed what the firmware left.
+.TP
+.B rp1: no MSI receiver (%d)
+.TP
+.B rp1: no MSI-X table (%d)
+.TP
+.B rp1: vector configuration unavailable (%d)
+The interrupt path of RP1 could not be set up.
+.TP
+.B rp1: interrupts through the MIP at %llx, lines %u-%u, %u vectors
+The interrupt path is ready.
+.TP
+.B rp1: vector %u (level|edge) on line %d
+A vector was routed to a GIC line.
+.TP
+.B rp1: no GPIO block in the device tree
+.TP
+.B rp1: GPIO block %u unavailable (%d)
+The GPIO block could not be mapped.
+.TP
+.B rp1-usb: DWC3 %08x at %llx in host mode
+A USB controller was found and set to host mode.
+.TP
+.B rp1-usb: no USB controller in the device tree
+.TP
+.B rp1-usb: no DWC3 at %llx (identity %08x)
+.TP
+.B rp1-usb: controller %u unavailable (%d)
+.TP
+.B rp1-usb: bus not published (%d)
+A controller was not found, not answering, or could not be shown to the PCI
+core.
+.TP
+.B rp1-usb: VBUS pin %u not connected (%d)
+.TP
+.B rp1-usb: controller %u has no interrupt (%d)
+.TP
+.B rp1-usb: controller %u interrupt not routed (%d)
+.TP
+.B rp1-usb: polling %u controllers every %u ms
+.TP
+.B rp1-usb: polling unavailable (%d)
+.TP
+.B rp1-usb: no controllers to start
+Steps of the start of the USB service.
+.TP
+.B usb: core initialization failed (%d)
+.TP
+.B usb: xHCI PCI driver registration failed (%d)
+The USB core or a class driver could not be registered, as the message names;
+the boot goes on without it.
+.TP
+.B rpi5: RP1 unavailable (%d)
+.TP
+.B rpi5: USB unavailable (%d)
+.TP
+.B rpi5: Ethernet unavailable (%d)
+The platform started without RP1, without the USB controllers, or without the
+Ethernet port, with this error number.
+.SH SEE ALSO
+.BR xhci (4),
+.BR usb (4),
+.BR rpi5-ethernet (4),
+.BR rpi5-fan (4),
+.BR rpi5-wifi (4)

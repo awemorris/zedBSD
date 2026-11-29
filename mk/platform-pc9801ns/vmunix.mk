@@ -83,6 +83,8 @@ KERN_SOURCES += \
 	src/drivers/platform/pc98/pc98-keyboard.c \
 	src/drivers/disklabel/mbr.c \
 	src/drivers/disklabel/pc98.c
+# The manual pages (man4/NAME.4) of the drivers above.
+KERN_MANPAGES += pc98-ide pc98-keyboard pc98-busmouse
 
 # The LGY98 driver's NIC core.
 ifneq ($(filter y,$(CONFIG_DRIVER_LGY98)),)
