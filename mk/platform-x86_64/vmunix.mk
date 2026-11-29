@@ -105,12 +105,15 @@ KERN_SOURCES += \
 	src/drivers/pci/pci-window.c \
 	src/drivers/isa/ps2-8042.c \
 	src/drivers/platform/pcat/serial-mirror.c
+# The manual pages (man4/NAME.4) of the drivers above.
+KERN_MANPAGES += uefi-variables ide intel-tco cpu-x86 ps2 serial-console
 
 ifneq ($(filter y,$(CONFIG_DRIVER_ACPI_SDHCI)),)
 KERN_CPPFLAGS += -DCONFIG_DRIVER_ACPI_SDHCI=1
 KERN_SOURCES += \
 	src/drivers/mmc/sdhci.c \
 	src/drivers/mmc/sdhci-acpi.c
+KERN_MANPAGES += sdhci
 endif
 
 ifneq ($(filter y,$(CONFIG_DRIVER_NE2000)),)
