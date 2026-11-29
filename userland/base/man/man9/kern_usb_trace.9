@@ -1,0 +1,52 @@
+.TH KERN_USB_TRACE 9
+.SH NAME
+kern_usb_trace \- which USB transfers the kernel log describes
+.SH SYNOPSIS
+.nf
+.B #include <kern/sysctl.h>
+.PP
+.B uint64_t kern_usb_trace(void);
+.fi
+.SH DESCRIPTION
+.B kern_usb_trace
+returns the bits that the superuser last set in the leaf
+.B hw.usb.trace
+of the table that
+.BR kern_sysctl (9)
+serves.
+The bits say which USB transfers the drivers describe in the kernel log.
+The value is 0 from the boot, which describes none.
+Today one bit is defined,
+.BR HW_USB_TRACE_STORAGE ,
+in
+.IR <uapi/sysctl.h> :
+for each mass storage command the driver writes a line with the time that each
+of its stages took.
+.PP
+A driver reads the value at each transfer and does not cache it, because the
+superuser may change it at any time.
+The function reads it with the ordering that makes a value that has been set
+visible to every processor.
+It may be called from any context and does not sleep.
+.PP
+A driver tests the bit that applies to it:
+.PP
+.RS
+.nf
+.EX
+#include <kern/sysctl.h>
+#include <uapi/sysctl.h>
+
+static int
+trace_storage(void)
+{
+	return (kern_usb_trace() & HW_USB_TRACE_STORAGE) != 0;
+}
+.EE
+.fi
+.RE
+.SH RETURN VALUES
+The bits.
+.SH SEE ALSO
+.BR kern_sysctl (9),
+.BR kern_logf (9)

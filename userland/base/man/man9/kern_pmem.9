@@ -1,0 +1,239 @@
+.TH KERN_PMEM 9
+.SH NAME
+kern_pmem, kern_pmem_alloc, kern_pmem_alloc_limited, kern_pmem_free, kern_pmem_to_kernel, kern_pmem_map_uncached, kern_pmem_unmap_uncached \- physical memory for drivers
+.SH SYNOPSIS
+.nf
+.B #include <kern/pmem.h>
+.PP
+.B typedef uintptr_t kern_physaddr_t;
+.PP
+.B struct kern_pmem {
+.B "    kern_physaddr_t paddr;"
+.B "    size_t size;"
+.B };
+.PP
+.BI "int kern_pmem_alloc(size_t " size ", size_t " alignment ", struct kern_pmem *" run ");"
+.BI "int kern_pmem_alloc_limited(size_t " size ", size_t " alignment ", uint64_t " max_address ,
+.BI "    size_t " boundary ", struct kern_pmem *" run ");"
+.BI "int kern_pmem_free(struct kern_pmem *" run ");"
+.BI "void *kern_pmem_to_kernel(kern_physaddr_t " address ");"
+.BI "int kern_pmem_map_uncached(const struct kern_pmem *" run ", void **" mapped ");"
+.BI "int kern_pmem_unmap_uncached(void *" mapped ", size_t " size ");"
+.fi
+.SH DESCRIPTION
+These functions give a driver physical RAM that it can hand to a device (a
+ring of descriptors, a buffer for DMA) and the address with which the
+processor reaches it.
+They forward to the physical memory allocator of the HAL
+.RB ( hal_pmem (9)),
+which a driver does not call directly.
+.PP
+The kernel does not include the C library's headers, and a driver does not
+either: where this page mentions copying or clearing the memory, a driver
+uses
+.BR kern_memcpy (9)
+and
+.BR kern_memset (9)
+from
+.BR kcrt (9).
+.SS Errors
+The functions that return
+.I int
+return 0 on success and a positive error number from
+.I <uapi/errno.h>
+on failure.
+They translate the status of the HAL as follows: an invalid argument becomes
+.BR EINVAL ,
+no memory
+.BR ENOMEM ,
+a busy resource
+.BR EBUSY ,
+an operation that the port does not have
+.BR ENOTSUP ,
+and any other status
+.BR EIO .
+.SS A run
+A
+.I run
+is a physical range that the caller owns.
+.B paddr
+is its address and
+.B size
+is the size that was asked for.
+The release needs the same size as the allocation, so the structure keeps
+both together; a driver that holds a run for a while keeps the whole
+structure.
+.SS Allocating and releasing
+.TP
+.B kern_pmem_alloc
+Allocates a run of at least
+.I size
+bytes, in whole pages, at an address that is a multiple of
+.IR alignment .
+An alignment of 0 means one page; otherwise it is a power of two that is not
+smaller than a page.
+On success
+.I run
+holds the address and
+.I size
+as it was given.
+The range is not mapped for the driver and its contents are not specified:
+the driver clears what it needs to be zero.
+.TP
+.B kern_pmem_alloc_limited
+Does the same, for memory that a device can reach.
+.I max_address
+is the highest physical address that the device can name; the whole run lies
+at or below it.
+.IR boundary ,
+when it is not 0, is a power-of-two size of block that the run must not
+cross, for engines whose transfer counter does not carry into the upper
+address bits.
+A request larger than
+.I boundary
+cannot be satisfied.
+.TP
+.B kern_pmem_free
+Releases the run and empties the structure
+.RB ( paddr
+and
+.B size
+become 0).
+A run whose
+.B size
+is 0 is accepted and does nothing, so the cleanup code of a driver may release
+a run whose allocation failed.
+A null
+.I run
+gives
+.BR EINVAL .
+.PP
+The allocation functions and
+.B kern_pmem_free
+only take a lock of the allocator with interrupts disabled, and they may be
+called from interrupt context.
+Memory that a driver wants to keep for its whole life is usually allocated
+while the driver attaches.
+.SS Reaching the memory
+.TP
+.B kern_pmem_to_kernel
+Returns the kernel address of the physical RAM address
+.IR address .
+RAM is mapped in the kernel half of every address space at a fixed offset,
+so this is only an address calculation: it never fails for RAM that the
+kernel manages and returns a null pointer for any other address, such as the
+address of a device.
+Device memory is mapped with
+.BR kern_device_map (9).
+The returned address is for ordinary cached access by the processor.
+.TP
+.B kern_pmem_map_uncached
+Maps the run a second time, without caching, and stores the new address in
+.IR *mapped .
+It is for memory that a device uses and that does not look at the processor's
+caches.
+The run must start at a page boundary and be a whole number of pages.
+Before it returns, the HAL writes back and discards the cached lines of the
+range.
+While the uncached mapping exists the driver must not touch the run through
+its address from
+.BR kern_pmem_to_kernel ,
+and it uses only plain loads and stores through the new address.
+.TP
+.B kern_pmem_unmap_uncached
+Removes a mapping made by
+.BR kern_pmem_map_uncached .
+.I mapped
+and
+.I size
+are the address returned and the size of the run.
+Afterwards the memory is reached only through the direct map.
+.PP
+The two uncached functions exist only in kernels for platforms that have
+devices that do not snoop the caches.
+A driver that may be built for other platforms declares them weak and tests
+for their presence before it uses them:
+.PP
+.RS
+.nf
+.EX
+extern int kern_pmem_map_uncached(const struct kern_pmem *run,
+    void **mapped) __attribute__((weak));
+extern int kern_pmem_unmap_uncached(void *mapped, size_t size)
+    __attribute__((weak));
+
+if (kern_pmem_map_uncached == NULL ||
+    kern_pmem_unmap_uncached == NULL)
+	/* use the cached view and clean or invalidate the caches */
+.EE
+.fi
+.RE
+.PP
+When the platform has the functions but not an uncached view of RAM, the call
+returns
+.BR ENOTSUP .
+Where the functions are absent a driver uses the ordinary view of the RAM.
+.SH RETURN VALUES
+All the functions that return
+.I int
+return 0 on success and an error number otherwise.
+.B kern_pmem_to_kernel
+returns the kernel address, or a null pointer.
+.SH ERRORS
+.TP
+.B EINVAL
+A required pointer is null; the size is 0 or too large; the alignment or the
+boundary is not acceptable; or, for
+.BR kern_pmem_map_uncached ,
+the run is not page aligned or is not managed RAM.
+.TP
+.B ENOMEM
+No block that satisfies the request is free, or (for the uncached view) the
+window for it or a page table for it is used up.
+.TP
+.B ENOTSUP
+The platform has no uncached view of RAM.
+.TP
+.B EIO
+The HAL reported another failure, for example that a page of the range that
+.B kern_pmem_free
+was asked to release is not allocated.
+.SH EXAMPLES
+A driver allocates one page that a device at the bottom 4 GiB reads, clears
+it, and releases it:
+.PP
+.RS
+.nf
+.EX
+#include <kern/pmem.h>
+#include <kern/kcrt.h>
+
+static int
+make_ring(struct kern_pmem *run)
+{
+	void *address;
+	int error;
+
+	error = kern_pmem_alloc_limited(4096, 0, 0xffffffffULL, 0, run);
+	if (error != 0)
+		return error;
+
+	address = kern_pmem_to_kernel(run->paddr);
+	kern_memset(address, 0, run->size);
+	return 0;
+}
+
+static void
+free_ring(struct kern_pmem *run)
+{
+	(void)kern_pmem_free(run);
+}
+.EE
+.fi
+.RE
+.SH SEE ALSO
+.BR kern_device_map (9),
+.BR kern_memstat (9),
+.BR kcrt (9),
+.BR hal_pmem (9),
+.BR hal_pmem_map_uncached (9)

@@ -1,0 +1,166 @@
+.TH WAITQ 9
+.SH NAME
+waitq, waitq_init, waitq_sequence, waitq_sleep, waitq_wake_one, waitq_wake_all \- wait queues
+.SH SYNOPSIS
+.nf
+.B #include <kern/waitq.h>
+.PP
+.B #define WAITQ_INTERRUPTIBLE 0x0001U
+.B #define WAITQ_CANCELABLE 0x0002U
+.PP
+.BI "void waitq_init(struct wait_queue *" queue ", const char *" name ");"
+.BI "uint64_t waitq_sequence(const struct wait_queue *" queue ");"
+.BI "int waitq_sleep(struct wait_queue *" queue ", struct spinlock *" condition_lock ", uint64_t " observed ", uint64_t " deadline ", unsigned " flags ");"
+.BI "void waitq_wake_one(struct wait_queue *" queue ");"
+.BI "void waitq_wake_all(struct wait_queue *" queue ");"
+.fi
+.SH DESCRIPTION
+A wait queue lets a thread sleep until some condition holds and lets another
+thread or an interrupt handler wake it.
+A queue holds the list of the threads that sleep on it and a
+.I sequence
+number that every wakeup advances.
+The sequence number is what keeps a wakeup from being lost between the moment
+a thread decides to sleep and the moment it sleeps.
+.PP
+The queue itself has no lock.
+The condition is protected by a spin lock (see
+.BR spinlock (9)),
+the
+.I condition lock
+of the queue, which the sleeper passes to
+.BR waitq_sleep .
+Every thread that changes the condition, and every call of
+.B waitq_wake_one
+or
+.B waitq_wake_all
+on that queue, holds the same lock, so the list of sleepers is not changed by
+two CPUs at once.
+A thread takes the lock with
+.BR spin_lock_irqsave (9).
+.PP
+A thread that waits for a condition does this, with the lock held:
+.RS
+.IP 1. 3
+look at the condition; if it holds, go on;
+.IP 2.
+read the sequence number of the queue with
+.BR waitq_sequence ;
+.IP 3.
+call
+.BR waitq_sleep
+with that number;
+.IP 4.
+when it returns, with the lock held again, start over at 1.
+.RE
+.PP
+A thread that makes the condition true changes it under the same lock and
+calls
+.B waitq_wake_all
+or
+.BR waitq_wake_one .
+.SS Functions
+.TP
+.B waitq_init
+Makes
+.I queue
+empty, with the first sequence number.
+.I name
+is a string that stays valid as long as the queue is used, for the
+queue's debugging name.
+.TP
+.B waitq_sequence
+Returns the current sequence number of the queue.
+.TP
+.B waitq_sleep
+Sleeps on
+.I queue
+until a wakeup, an interrupt of the wait, or the deadline.
+The caller holds
+.IR condition_lock ,
+taken with interrupts disabled, and gives the sequence number it read as
+.IR observed .
+The lock is released while the thread sleeps and held again when the function
+returns, whatever the result.
+It is called by a thread, never from an interrupt handler.
+.IP
+.I deadline
+is an absolute time in ticks of
+.BR sched_ticks (9);
+zero waits without a limit.
+.I flags
+is 0, or
+.B WAITQ_INTERRUPTIBLE
+to let a pending signal, a stop request or a request to end the thread end
+the wait, possibly with
+.B WAITQ_CANCELABLE
+as well, which in addition lets a pending request to cancel the thread
+end it.
+.B WAITQ_CANCELABLE
+needs
+.BR WAITQ_INTERRUPTIBLE .
+.IP
+The function returns a positive error number or 0:
+.RS
+.TP
+.B 0
+The thread was woken, or woke for no reason that it can tell; the sequence
+number has moved, or the deadline has not been reached.
+The caller looks at its condition again.
+.TP
+.B EAGAIN
+A wakeup came after the caller read the sequence number, so the thread did
+not sleep.
+.TP
+.B EINTR
+An interruptible wait was ended by a signal, a stop request, a request to
+cancel the thread, or a request to end it.
+.TP
+.B ETIMEDOUT
+The deadline passed.
+.TP
+.B EINVAL
+The queue or the lock is null, there is no current thread, or the flags are
+unknown.
+.TP
+.B EBUSY
+The thread is already on a queue.
+.RE
+.TP
+.B waitq_wake_one
+Advances the sequence number and wakes the thread that has waited longest.
+The sequence number advances even if nobody sleeps, so a thread that read the
+old number refuses to sleep.
+A null queue is ignored.
+It never sleeps, and may be called from an interrupt handler if the lock is
+taken as above.
+.TP
+.B waitq_wake_all
+Advances the sequence number and wakes every thread on the queue, in the order
+they came.
+.SH EXAMPLES
+.RS
+.nf
+.EX
+/* The waiter. */
+irq = spin_lock_irqsave(&device->lock);
+while (!device->ready) {
+	observed = waitq_sequence(&device->queue);
+	(void)waitq_sleep(&device->queue, &device->lock, observed, 0, 0);
+}
+spin_unlock_irqrestore(&device->lock, irq);
+
+/* The interrupt handler. */
+irq = spin_lock_irqsave(&device->lock);
+device->ready = 1;
+waitq_wake_all(&device->queue);
+spin_unlock_irqrestore(&device->lock, irq);
+.EE
+.fi
+.RE
+.SH SEE ALSO
+.BR spinlock (9),
+.BR mutex (9),
+.BR sched_sleep (9),
+.BR kern_thread_block (9),
+.BR clock (9)

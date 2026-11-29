@@ -1,0 +1,174 @@
+.TH KERN_IRQ_MSI 9
+.SH NAME
+kern_irq_msi, kern_irq_register_msi, kern_irq_unregister_msi, kern_irq_alloc_msi, kern_irq_attach_msi, kern_irq_detach_msi_sync, kern_irq_free_msi \- message-signalled interrupts
+.SH SYNOPSIS
+.nf
+.B #include <kern/irq.h>
+.PP
+.BI "int kern_irq_register_msi(const char *" source ", kern_irq_handler_t " handler ,
+.BI "    void *" argument ", int *" mapped_irq ", uint64_t *" mapped_address ,
+.BI "    uint32_t *" mapped_event ");"
+.BI "int kern_irq_unregister_msi(int " mapped_irq ");"
+.BI "int kern_irq_alloc_msi(const char *" source ", int *" mapped_irq ,
+.BI "    uint64_t *" mapped_address ", uint32_t *" mapped_event ");"
+.BI "int kern_irq_attach_msi(int " mapped_irq ", kern_irq_handler_t " handler ,
+.BI "    void *" argument ");"
+.BI "int kern_irq_detach_msi_sync(int " mapped_irq ", kern_irq_handler_t " handler ,
+.BI "    void *" argument ");"
+.BI "int kern_irq_free_msi(int " mapped_irq ");"
+.fi
+.SH DESCRIPTION
+A device that signals interrupts with messages (PCI MSI) writes a value to an
+address instead of raising a line.
+These functions allocate an interrupt vector for such a device, tell the
+driver the address and the value that the device must write, and install the
+handler.
+A driver programs the address and value into the MSI capability of its device
+and enables MSI there; none of these functions touches the device.
+The vector has a logical IRQ number
+.RI ( mapped_irq ),
+which is also the number that the functions of
+.BR kern_irq_set_mode (9)
+and
+.BR kern_irq_mask (9)
+take.
+The handler has the type
+.B kern_irq_handler_t
+and obeys the rules in
+.BR kern_irq (9):
+it runs in interrupt context, does not sleep and ends the interrupt with
+.BR kern_irq_send_eoi .
+.PP
+Only the x86_64 port provides message-signalled vectors.
+On arm64 and riscv64 every function here returns
+.BR ENOTSUP .
+.SS Arguments
+.TP
+.I source
+Names the device that sends the messages, in the canonical form
+.BR "PCI SSSS:BB:DD.F" :
+the word
+.BR PCI ,
+a blank, the segment in four hexadecimal digits, the bus in two, the device in
+two, a dot, and the function in one digit.
+Hexadecimal digits are lower case.
+.TP
+.I mapped_irq
+Receives the logical IRQ number of the vector (64 and above on x86_64).
+It must not be null.
+.TP
+.I mapped_address
+Receives the address of the message, the address that the device writes to.
+It is the destination in the processor's interrupt controller, not an
+address of RAM and not an address that DMA translation applies to.
+A null pointer is accepted by these functions, and then the address is not
+reported.
+.TP
+.I mapped_event
+Receives the data of the message, the value that the device writes.
+It must not be null.
+.SS Registering in one step
+.TP
+.B kern_irq_register_msi
+Allocates a vector and installs
+.I handler
+with
+.IR argument ,
+in one call.
+The three output values are stored only after the handler is installed.
+.TP
+.B kern_irq_unregister_msi
+Removes the handler that
+.B kern_irq_register_msi
+installed and releases the vector.
+It waits until deliveries that are in progress on any processor have
+finished.
+It cannot be called from the handler itself.
+.SS Allocating first and attaching later
+Some drivers program the message into the device before the state that the
+handler uses exists.
+For them the vector is allocated first.
+.TP
+.B kern_irq_alloc_msi
+Reserves a vector and its routing and reports the message address and data.
+It has no handler: a message that arrives meanwhile is acknowledged and
+dropped by the kernel.
+.TP
+.B kern_irq_attach_msi
+Installs
+.I handler
+for the vector.
+The handler's
+.I argument
+must be fully initialized before the call.
+.TP
+.B kern_irq_detach_msi_sync
+Removes the handler, which must be given with the same
+.I argument
+that was attached; the vector stays allocated.
+When it returns, the handler will not be called again and no call that had
+started on any processor is still running, so the caller may free the
+argument.
+It waits for the execution of the handler only, not for work or timers that
+the handler queued.
+It may sleep: it is called from a context where sleeping is allowed, never
+from interrupt context and never from the handler that is detached.
+.TP
+.B kern_irq_free_msi
+Releases the vector.
+The handler must have been detached, and the driver must already have
+stopped the device from sending messages: detaching the handler does not
+stop the device.
+.PP
+A typical sequence for a driver is:
+.PP
+.RS
+.nf
+.EX
+kern_irq_alloc_msi(source, &irq, &address, &event);
+/* program address and event into the device; keep MSI disabled */
+kern_irq_attach_msi(irq, handler, state);
+/* enable MSI in the device; the handler runs */
+/* disable MSI in the device: no more messages */
+kern_irq_detach_msi_sync(irq, handler, state);
+kern_irq_free_msi(irq);
+.EE
+.fi
+.RE
+.SH RETURN VALUES
+All the functions return 0 on success and a positive error number otherwise.
+The status of the HAL is translated as described in
+.BR kern_irq (9).
+.SH ERRORS
+.TP
+.B EINVAL
+.I source
+is null or not in the canonical form; a required output pointer is null;
+.I handler
+is null; or
+.I mapped_irq
+is not a live vector of this kind, or the handler or argument given to
+.B kern_irq_detach_msi_sync
+is not the one that is attached.
+.TP
+.B ENOMEM
+No vector is free.
+.TP
+.B EBUSY
+.B kern_irq_attach_msi
+was called for a vector that is not allocated, is being removed or already has
+a handler;
+.B kern_irq_free_msi
+was called while a handler is still attached or a delivery is in progress;
+.B kern_irq_unregister_msi
+or
+.B kern_irq_detach_msi_sync
+was called from the handler that is being removed.
+.TP
+.B ENOTSUP
+The platform has no message-signalled vectors of this kind (arm64 and riscv64:
+always).
+.SH SEE ALSO
+.BR kern_irq (9),
+.BR kern_irq_set_mode (9),
+.BR hal_irq_register_msi (9)

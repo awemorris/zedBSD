@@ -1,0 +1,427 @@
+.TH CDEV 9
+.SH NAME
+cdev, cdev_register, cdev_register_managed, cdev_unregister \- character devices and their nodes in /dev
+.SH SYNOPSIS
+.nf
+.B #include <kern/cdev.h>
+.PP
+.B typedef void (*cdev_finalizer_t)(void *);
+.PP
+.B struct cdev_ops {
+.B "    int (*open)(struct file *);"
+.B "    int (*close)(struct file *);"
+.B "    ssize_t (*read)(struct file *, void *, size_t);"
+.B "    ssize_t (*write)(struct file *, const void *, size_t);"
+.B "    int (*ioctl)(struct file *, unsigned long, uintptr_t);"
+.B "    int (*poll)(struct file *, short, short *);"
+.B "    off_t (*seek)(struct file *, off_t, int);"
+.B "    int (*mmap)(struct file *, off_t, size_t, uint32_t,"
+.B "        struct vm_device_mapping **);"
+.B "    unsigned flags;"
+.B };
+.PP
+.B #define CDEV_READ_NEVER_WAITS 0x0001U
+.PP
+.B struct cdev {
+.B "    struct cdev *registry_next;"
+.B "    char name[32];"
+.B "    dev_t rdev;"
+.B "    const struct cdev_ops *ops;"
+.B "    void *data;"
+.B "    cdev_finalizer_t finalizer;"
+.B "    refcount_t refs;"
+.B "    uint64_t generation;"
+.B "    atomic_uint_t published;"
+.B };
+.PP
+.BI "int cdev_register(const char *" name ", dev_t " rdev ", const struct cdev_ops *" ops ,
+.BI "    void *" data ");"
+.BI "int cdev_register_managed(const char *" name ", dev_t " rdev ,
+.BI "    const struct cdev_ops *" ops ", void *" data ", cdev_finalizer_t " finalizer ,
+.BI "    struct cdev **" result ");"
+.BI "int cdev_unregister(struct cdev *" device ");"
+.fi
+.SH DESCRIPTION
+A character device is a device that a program reaches through a file in
+.IR /dev :
+it opens the file and reads, writes, controls and maps the device.
+A driver makes the device by publishing a
+.I name
+together with a table of operations (a
+.BR "struct cdev_ops" ),
+a device number and a pointer to the driver's data.
+The kernel makes the file
+.I /dev/name
+appear at once, and it removes the file when the driver unregisters the
+device.
+.PP
+Driver code does not include the headers of the C library.
+Where an operation needs to copy or compare memory or format text it uses
+.BR kcrt (9);
+memory is allocated with
+.BR kern_malloc (9),
+and the log is written with
+.BR kern_logf (9).
+.SS Errors
+The registration functions return 0 on success and a positive error number
+from
+.I <uapi/errno.h>
+on failure.
+The operations of the table do not all use the same convention; see below.
+.SS The generation
+A published device is a
+.I generation
+of a name: an object that never changes after it is published and that is
+counted by references.
+The registry holds one reference while the device is published.
+A program that has the device open holds one through the node it opened.
+.B cdev_register_managed
+gives the caller one too.
+The generation lasts until the last reference is dropped, even after the
+device was unregistered and its name is free again, so a program that has the
+device open can go on using it while the driver removes it.
+When the last reference is dropped, the
+.I finalizer
+runs once with the
+.I data
+pointer, and the generation is freed.
+.PP
+The kernel stores the pointers
+.I ops
+and
+.I data
+and does not copy what they point to.
+The table of operations must stay valid until the finalizer has run, so it
+is normally a static constant.
+The data are owned by the driver; the finalizer is where it frees them.
+.SS The name and the device number
+.I name
+is the name of the file in
+.IR /dev .
+It has at least 1 and at most 31 characters and contains no slash.
+Two published devices do not have the same name.
+A few families of names are placed in a subdirectory of
+.I /dev
+(the event nodes of the input devices in
+.IR /dev/input ,
+the backlights in
+.IR /dev/backlight );
+every other name is a file directly in
+.IR /dev .
+The node is owned by the superuser and is by default readable and writable by
+everyone; the nodes of some devices, whose names the kernel knows, are more
+restricted.
+The owner and the mode can be changed with the
+.B chown
+and
+.B chmod
+system calls, and the change is remembered for the device number.
+.PP
+.I rdev
+is the device number that the node reports as its
+.IR st_rdev ,
+and the key under which the kernel remembers the owner and mode that were
+set for the node.
+The kernel does not interpret it.
+A driver gives each of its nodes a value of its own: the devices of the kernel
+use a class number in the upper 16 bits and the number of the unit in the
+lower 16 bits, for example 0x00010003 for
+.IR /dev/null .
+.SS Registering
+.TP
+.B cdev_register
+Publishes a device that lives as long as the kernel runs.
+It has no finalizer, returns no pointer and the data are never released.
+The device can be removed only by
+.BR cdev_find_ref (9)
+followed by
+.BR cdev_unregister ;
+drivers of devices that never go away use it.
+.TP
+.B cdev_register_managed
+Publishes a device and gives the caller a counted reference in
+.IR *result .
+.I finalizer
+may be null.
+The caller keeps the reference as long as it needs the pointer, to unregister
+the device later, and drops it with
+.BR cdev_release (9).
+A call that fails stores a null pointer in
+.IR *result ,
+does not use
+.I data
+and does not call the finalizer: the data stay with the caller, who
+frees them.
+.TP
+.B cdev_unregister
+Removes the device
+.I device
+(the pointer that
+.B cdev_register_managed
+gave) from the registry.
+The name is free at once and the node is gone from
+.IR /dev .
+The registry drops its reference; the finalizer runs when the last reference
+is dropped, which may be later if the device is open or the caller still holds
+its own reference.
+The caller drops its own reference with
+.BR cdev_release (9).
+Only the exact generation is removed: a later device of the same name is not.
+.PP
+All three are called in thread context, for example from the attach code of a
+driver.
+.SS The operations
+Every member of the table may be a null pointer; the kernel then does the
+default that is named for it.
+The operations run in thread context on behalf of the program that made the
+system call, and may sleep.
+Each receives the
+.B struct file
+of the open: its
+.B f_data
+member is set to the device's
+.I data
+before
+.B open
+is called, and a driver may replace it in
+.B open
+by the state of this open and free that state in
+.BR close .
+.TP
+.B open
+Called when a program opens the node.
+It returns 0 or a positive error number.
+Without it the open succeeds.
+.TP
+.B close
+Called when the last reference to the open file is dropped.
+It returns 0 or a positive error number.
+Without it nothing happens.
+.TP
+.B read
+Called to read at most
+.I size
+bytes into
+.IR buffer .
+.I buffer
+is kernel memory: the kernel copies the result to the program, and the
+operation does not call
+.BR copyout (9)
+for it.
+It returns the number of bytes that it stored, 0 at the end of the data, or a
+negative error number.
+The read system call completes after the first call of the operation that
+transfers bytes, so a device returns what it has and not more.
+A device that has no data yet decides for itself whether to sleep until some
+arrives; it looks at the status flags of the file, which include
+.BR O_NONBLOCK ,
+to decide.
+Without the operation a read fails with
+.BR EOPNOTSUPP .
+.TP
+.B write
+The same for writing at most
+.I size
+bytes from
+.IR buffer .
+It returns the number of bytes accepted or a negative error number; without
+the operation a write fails with
+.BR EOPNOTSUPP .
+.TP
+.B ioctl
+Called for a control request.
+.I request
+is the request code and
+.I argument
+the value that the program passed, an integer or the address of a structure
+in the program's memory; the operation reads and writes that memory with
+.BR copyin (9)
+and
+.BR copyout (9).
+It returns 0 or a positive error number.
+Without the operation the request fails with
+.BR EOPNOTSUPP .
+.TP
+.B poll
+Called to ask which of the conditions in
+.I events
+hold.
+The operation stores the conditions that hold in
+.I *revents
+and returns 0 or a positive error number.
+It names every object whose change can alter its answer with
+.BR poll_wait_object (9),
+and the code that changes it announces the change with
+.BR poll_notify_object (9).
+Without the operation the device is never ready:
+.I *revents
+is 0.
+.TP
+.B seek
+Called to move the position of the file.
+It receives the new offset and the origin
+.I whence
+and returns the new position or a negative error number.
+Without the operation the seek fails with
+.BR ESPIPE ,
+which is right for a terminal or a stream.
+A device whose content does not depend on the position supplies the
+operation, so that a program that asks where it is gets an answer and not an
+error.
+.TP
+.B mmap
+Called to map the device into a program.
+On success it stores in
+.I *result
+one retained device view,
+.BR "struct vm_device_mapping" ,
+and returns 0; the caller releases that reference.
+Without the operation the call fails with
+.BR EOPNOTSUPP .
+.TP
+.B flags
+.B CDEV_READ_NEVER_WAITS
+says that a read never waits for data (the zero, null and random devices).
+The read system call then keeps calling the operation until the request is
+filled (or a signal arrives), instead of returning after the first successful
+call.
+.SS Error conventions
+The operations that return
+.I int
+(open, close, ioctl, poll) return 0 or a
+.I positive
+error number.
+The operations that return a size or an offset (read, write, seek) return a
+count or position that is not negative, or a
+.I negative
+error number.
+A driver converts a number from the functions of the kernel, which return
+positive numbers, by negating it where the operation wants a negative one.
+.SH RETURN VALUES
+The three functions return 0 on success and a positive error number
+otherwise.
+.SH ERRORS
+.TP
+.B EINVAL
+.I name
+is null, empty or has 32 or more characters, or contains a slash;
+.I ops
+is null;
+.I result
+is null (for
+.BR cdev_register_managed );
+or
+.I device
+is null (for
+.BR cdev_unregister ).
+.TP
+.B ENOMEM
+The generation could not be allocated.
+.TP
+.B EEXIST
+A device of that name is published.
+.TP
+.B EOVERFLOW
+The registry's counters cannot grow: the number of published devices or the
+generation number.
+.TP
+.B ENOENT
+.B cdev_unregister
+was given a device that is no longer published (it was unregistered already,
+or never was).
+.SH EXAMPLES
+A driver publishes a device with state that is allocated at attach time,
+and removes it at detach time.
+The finalizer frees the state after the last user is gone.
+.PP
+.RS
+.nf
+.EX
+#include <kern/cdev.h>
+#include <kern/file.h>
+#include <kern/kmem.h>
+#include <kern/kcrt.h>
+#include <uapi/errno.h>
+
+struct unit {
+	struct cdev *node;
+	unsigned counter;
+};
+
+static ssize_t
+unit_read(struct file *file, void *buffer, size_t size)
+{
+	struct unit *unit = file->f_data;
+	char text[16];
+	int length;
+
+	length = kern_snprintf(text, sizeof(text), "%u\en",
+	    unit->counter++);
+	if (length < 0)
+		return -EIO;
+	if ((size_t)length > size)
+		length = (int)size;
+	kern_memcpy(buffer, text, (size_t)length);
+	return length;
+}
+
+static const struct cdev_ops unit_ops = {
+	.read = unit_read,
+};
+
+static void
+unit_release(void *data)
+{
+	kern_free(data);
+}
+
+static int
+unit_attach(void)
+{
+	struct unit *unit;
+	int error;
+
+	unit = kern_calloc(1, sizeof(*unit));
+	if (unit == NULL)
+		return ENOMEM;
+
+	error = cdev_register_managed("unit0", 0x00ff0000U, &unit_ops,
+	    unit, unit_release, &unit->node);
+	if (error != 0) {
+		kern_free(unit);
+		return error;
+	}
+	return 0;
+}
+
+static void
+unit_detach(struct unit *unit)
+{
+	struct cdev *node = unit->node;
+
+	(void)cdev_unregister(node);
+	cdev_release(node);
+}
+.EE
+.fi
+.RE
+.PP
+In
+.B unit_detach
+the reference that
+.B cdev_register_managed
+gave is dropped by
+.BR cdev_release ,
+and the finalizer frees the unit once any open of the device has been closed.
+The
+.B unit
+must not be used after
+.BR unit_detach .
+.SH SEE ALSO
+.BR cdev_find_ref (9),
+.BR cdev_snapshot (9),
+.BR copyin (9),
+.BR kcrt (9),
+.BR kern_logf (9),
+.BR kern_malloc (9),
+.BR poll_notify_object (9)

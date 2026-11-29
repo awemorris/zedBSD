@@ -1,0 +1,233 @@
+.TH KERN_IRQ 9
+.SH NAME
+kern_irq, kern_irq_register, kern_irq_unregister, kern_irq_mask, kern_irq_unmask, kern_irq_send_eoi, kern_irq_disable, kern_irq_enable \- interrupt handlers and interrupt control
+.SH SYNOPSIS
+.nf
+.B #include <kern/irq.h>
+.PP
+.B typedef uintptr_t kern_irq_ack_t;
+.B #define KERN_IRQ_ACK_NONE ((kern_irq_ack_t)0)
+.B typedef void (*kern_irq_handler_t)(int irq, kern_irq_ack_t acknowledge,
+.B "    void *argument);"
+.PP
+.BI "int kern_irq_register(int " irq ", kern_irq_handler_t " handler ", void *" argument ");"
+.BI "int kern_irq_unregister(int " irq ", kern_irq_handler_t " handler ", void *" argument ");"
+.BI "void kern_irq_mask(int " irq ");"
+.BI "void kern_irq_unmask(int " irq ");"
+.BI "void kern_irq_send_eoi(kern_irq_ack_t " acknowledge ");"
+.B bool kern_irq_disable(void);
+.B void kern_irq_enable(void);
+.fi
+.SH DESCRIPTION
+A driver receives the interrupts of its device by installing a handler for
+the line the device uses.
+A driver reaches the interrupt controller only through these functions and
+never through the HAL; each forwards to the function of
+.BR hal_irq (9)
+and
+.BR hal_irq_register (9)
+with the same meaning.
+Interrupts that a device signals with messages are served by
+.BR kern_irq_msi (9);
+the trigger mode and the wake-up of a line by
+.BR kern_irq_set_mode (9).
+.SS Lines
+A line is named by an
+.I IRQ number
+.RI ( int ).
+The numbers belong to the port, as described in
+.BR hal_irq (9):
+on x86_64 1 to 15 are the ISA interrupts and 16 to 63 the inputs of the I/O
+APIC, on arm64 the number is the interrupt ID of the interrupt controller, and
+on riscv64 the source number of the PLIC.
+The driver takes the number from the description of the device (its device tree
+or the firmware's tables).
+.SS The handler
+A handler has the type
+.BR kern_irq_handler_t .
+It is called with the number of the line, an acknowledgement token and the
+argument that was given when it was registered.
+.PP
+A handler runs in interrupt context on the processor that took the
+interrupt.
+It must not sleep and must not call anything that may sleep.
+Data that it shares with code that is not an interrupt handler is protected by
+a spin lock that the other code takes with
+.B spin_lock_irqsave
+(see
+.BR spinlock (9)).
+It must end the interrupt by calling
+.B kern_irq_send_eoi
+with the token it was given before it returns.
+The kernel stops the system if a handler gives the token twice, gives a
+different one, gives
+.BR KERN_IRQ_ACK_NONE ,
+or (on x86_64) returns without ending the interrupt.
+.PP
+The token is opaque: a driver stores nothing in it and does not look at its
+value.
+.SS Functions
+.TP
+.B kern_irq_register
+Installs
+.I handler
+for the line
+.IR irq ;
+it will be called with
+.IR argument .
+.I handler
+must not be null.
+The registration does not unmask the line on x86_64 and riscv64, and the
+drivers in the tree unmask the line explicitly with
+.B kern_irq_unmask
+when the handler and everything it uses are ready.
+On x86_64 a line has one handler: registering a second returns
+.BR EBUSY .
+On arm64 and riscv64 a second registration replaces the first.
+.TP
+.B kern_irq_unregister
+Removes the handler of
+.IR irq .
+.I handler
+and
+.I argument
+must be the pair that was registered.
+On x86_64 the line is masked and the call waits until every delivery that is
+in progress, on any processor, has finished, so the caller may free the
+handler's data when it returns; it cannot be called from the handler of
+the line itself.
+On arm64 the registration is cleared at once and a delivery that is running on
+another processor is not waited for.
+.TP
+.B kern_irq_mask
+Stops the delivery of the line.
+.TP
+.B kern_irq_unmask
+Resumes the delivery of the line.
+.PP
+The masking functions take the IRQ number as given in
+.BR hal_irq (9),
+where the behaviour of a number that does not exist is described: on x86_64 it
+is ignored, on arm64 and riscv64 it stops the system.
+.TP
+.B kern_irq_send_eoi
+Ends the interrupt that the calling processor is serving, at the interrupt
+controller.
+It is called by the handler with the token it received.
+.TP
+.B kern_irq_disable
+Disables interrupts on the calling processor and returns true if they were
+enabled before the call.
+.TP
+.B kern_irq_enable
+Enables interrupts on the calling processor.
+.PP
+Neither of the last two counts nesting.
+Code that must leave the state as it found it keeps the value that
+.B kern_irq_disable
+returned and calls
+.B kern_irq_enable
+only if it was true.
+They protect code only against interrupts on the same processor; data that
+other processors use is protected with a lock.
+Drivers use
+.B spin_lock_irqsave
+for this and seldom need these two directly.
+.SS Errors
+.B kern_irq_register
+and
+.B kern_irq_unregister
+return 0 on success and a positive error number otherwise.
+The functions of this header translate the status of the HAL as follows: an
+invalid argument becomes
+.BR EINVAL ,
+a busy resource or a wrong state
+.BR EBUSY ,
+no memory
+.BR ENOMEM ,
+an operation that the interrupt controller or the port does not have
+.BR ENOTSUP ,
+and any other status
+.BR EIO .
+.SH RETURN VALUES
+.B kern_irq_register
+and
+.B kern_irq_unregister
+return 0 on success.
+.B kern_irq_disable
+returns true if interrupts were enabled before.
+The other functions return nothing.
+.SH ERRORS
+.TP
+.B EINVAL
+.I handler
+is null, the line number is out of range (on x86_64 also 0, the scheduling
+tick, which cannot be registered), or, for
+.BR kern_irq_unregister ,
+the handler or argument is not the pair that is installed.
+.TP
+.B EBUSY
+x86_64: for
+.BR kern_irq_register ,
+the line already has a handler or its removal has not finished; for
+.BR kern_irq_unregister ,
+the caller is the line's own handler or a task owns the line.
+.SH EXAMPLES
+A driver installs the handler of its device at attach time and removes it at
+detach.
+The handler reads and clears the device's interrupt status and ends the
+interrupt.
+.PP
+.RS
+.nf
+.EX
+#include <kern/device-io.h>
+#include <kern/irq.h>
+
+struct unit {
+	volatile void *registers;
+	int irq;
+};
+
+static void
+unit_interrupt(int irq, kern_irq_ack_t acknowledge, void *argument)
+{
+	struct unit *unit = argument;
+	uint32_t status;
+
+	(void)irq;
+	status = kern_mmio_read32((const volatile char *)unit->registers
+	    + 0x10);
+	kern_mmio_write32((volatile char *)unit->registers + 0x10, status);
+	/* ... record what happened; do not sleep ... */
+	kern_irq_send_eoi(acknowledge);
+}
+
+static int
+unit_start(struct unit *unit)
+{
+	int error;
+
+	error = kern_irq_register(unit->irq, unit_interrupt, unit);
+	if (error != 0)
+		return error;
+	kern_irq_unmask(unit->irq);
+	return 0;
+}
+
+static void
+unit_stop(struct unit *unit)
+{
+	kern_irq_mask(unit->irq);
+	(void)kern_irq_unregister(unit->irq, unit_interrupt, unit);
+}
+.EE
+.fi
+.RE
+.SH SEE ALSO
+.BR kern_irq_msi (9),
+.BR kern_irq_set_mode (9),
+.BR kern_mmio (9),
+.BR spinlock (9),
+.BR hal_irq (9),
+.BR hal_irq_register (9)

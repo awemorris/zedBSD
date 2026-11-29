@@ -1,0 +1,160 @@
+.TH SPINLOCK 9
+.SH NAME
+spinlock, spin_init, spin_lock, spin_trylock, spin_unlock, spin_lock_irqsave, spin_unlock_irqrestore, lock_cpus_start \- spin locks
+.SH SYNOPSIS
+.nf
+.B #include <kern/lock.h>
+.PP
+.BI "void spin_init(struct spinlock *" lock ", enum lock_rank " rank ", const char *" name ");"
+.BI "unsigned long spin_lock_irqsave(struct spinlock *" lock ");"
+.BI "void spin_unlock_irqrestore(struct spinlock *" lock ", unsigned long " enabled ");"
+.BI "void spin_lock(struct spinlock *" lock ");"
+.BI "int spin_trylock(struct spinlock *" lock ");"
+.BI "void spin_unlock(struct spinlock *" lock ");"
+.B void lock_cpus_start(void);
+.fi
+.SH DESCRIPTION
+A spin lock gives one CPU at a time the right to use data that interrupt
+handlers or other CPUs also use.
+A CPU that finds the lock held spins until it is released.
+A spin lock is therefore for short pieces of code that do not sleep.
+Code that may take long, or that has to sleep while it keeps others out, uses
+a mutex (see
+.BR mutex (9)).
+.PP
+A lock is a
+.B struct spinlock
+that is initialized once with
+.B spin_init
+before its first use.
+A lock records the CPU that holds it.
+Taking a lock that the calling CPU already holds, and releasing a lock that
+is not held or is held by another CPU, are programming errors that the
+functions detect: they stop the kernel with a trap instead of deadlocking.
+.PP
+While a spin lock is held the code must not sleep and must not call anything
+that may sleep or give up the CPU, such as
+.BR mutex_lock (9),
+.BR waitq_sleep (9),
+.BR sched_yield (9)
+or
+.BR kern_usleep_range (9).
+There is one exception: the condition lock that is handed to
+.B waitq_sleep
+or to the
+.B sched_sleep_locked
+functions is released by them while the thread sleeps, and held again when
+they return.
+Memory can be allocated with
+.BR kern_malloc (9)
+with a lock held.
+.SS Lock ranks
+Every lock has a rank, an
+.B enum lock_rank
+value, and a name, which is given to
+.BR spin_init .
+The rank says where the lock stands in the order of the kernel's locks:
+a lock may be taken while holding locks of a lower rank and not while
+holding locks of a higher one.
+The ranks run from the lowest, for the process tree
+.RB ( LOCK_RANK_PROCESS_TREE ),
+through the file, inode, virtual memory, socket and network locks, to the
+scheduler
+.RB ( LOCK_RANK_SCHEDULER )
+and, highest, the kernel log
+.RB ( LOCK_RANK_KLOG ),
+which may be taken while holding any other lock.
+The lock functions record the rank and do not check the order at the time
+a lock is taken.
+The locks of device drivers use
+.BR LOCK_RANK_DEVICE ,
+and a disk driver's locks for the block I/O path use
+.BR LOCK_RANK_DISK .
+.SS Functions
+.TP
+.B spin_init
+Makes
+.I lock
+unlocked, with the given
+.I rank
+and
+.IR name .
+.I name
+must remain valid as long as the lock is used; a string constant is the
+usual choice.
+.TP
+.B spin_lock_irqsave
+Disables interrupts on the calling CPU, takes
+.IR lock ,
+and returns a value that records whether interrupts were enabled before the
+call.
+It is the way a thread takes a lock, and the way anyone takes a lock that an
+interrupt handler also takes.
+.TP
+.B spin_unlock_irqrestore
+Releases
+.I lock
+and enables interrupts again if
+.I enabled
+is not zero.
+Pass it the value that the matching
+.B spin_lock_irqsave
+returned.
+.TP
+.B spin_lock
+Takes
+.I lock
+without disabling interrupts or preemption, spinning until it is free.
+Use it only where interrupts are already disabled, such as inside an
+interrupt handler, or while another spin lock is held with
+.BR spin_lock_irqsave ,
+and release it with
+.BR spin_unlock .
+A thread that takes a lock with interrupts enabled can be preempted by the
+clock tick and continue on another CPU, where releasing the lock traps.
+While only the boot CPU runs, a kernel built with
+.B KERN_LOCK_DEBUG
+also traps if the lock is taken or released with interrupts enabled.
+.TP
+.B spin_trylock
+Takes
+.I lock
+if it is free, under the same conditions as
+.BR spin_lock ,
+and returns 1; if the lock is held by another CPU it returns 0 at once.
+.TP
+.B spin_unlock
+Releases
+.IR lock ,
+which the calling CPU holds.
+It does not change the interrupt state.
+.TP
+.B lock_cpus_start
+Called by the kernel on the boot CPU before the other CPUs are started.
+Until then the locks use plain memory accesses, since nothing else can reach
+them; from then on they use atomic accesses.
+A driver does not call it.
+.SH EXAMPLES
+.RS
+.nf
+.EX
+struct counter {
+	struct spinlock lock;
+	unsigned value;
+};
+
+unsigned long irq;
+
+spin_init(&counter.lock, LOCK_RANK_DEVICE, "example counter");
+
+irq = spin_lock_irqsave(&counter.lock);
+counter.value++;
+spin_unlock_irqrestore(&counter.lock, irq);
+.EE
+.fi
+.RE
+.SH SEE ALSO
+.BR mutex (9),
+.BR waitq (9),
+.BR atomic (9),
+.BR sched (9)

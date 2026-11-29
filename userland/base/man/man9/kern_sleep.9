@@ -1,0 +1,114 @@
+.TH KERN_SLEEP 9
+.SH NAME
+kern_sleep, kern_sleep_supported, kern_sleep_s0idle, kern_sleep_idle, kern_sleep_note_wake \- sleeping the whole system to idle
+.SH SYNOPSIS
+.nf
+.B #include <kern/sleep.h>
+.PP
+.B #define KERN_SLEEP_WAKE_NONE 0U
+.B #define KERN_SLEEP_WAKE_POWER_BUTTON 1U
+.B #define KERN_SLEEP_WAKE_LID 2U
+.B #define KERN_SLEEP_WAKE_KEYBOARD 3U
+.B #define KERN_SLEEP_WAKE_USB 4U
+.B #define KERN_SLEEP_WAKE_AC 5U
+.B #define KERN_SLEEP_WAKE_TIMER 6U
+.B #define KERN_SLEEP_WAKE_SPURIOUS 7U
+.B #define KERN_SLEEP_WAKE_OTHER 8U
+.B #define KERN_SLEEP_NOTE_BATTERY 100U
+.B #define KERN_SLEEP_DEVICE_MAX 48U
+.PP
+.B struct kern_sleep_outcome {
+.B "	int result;"
+.B "	int resume_result;"
+.B "	unsigned wake;"
+.B "	char device[KERN_SLEEP_DEVICE_MAX];"
+.B };
+.PP
+.B int kern_sleep_supported(void);
+.BI "void kern_sleep_s0idle(struct kern_sleep_outcome *" outcome ");"
+.BI "void kern_sleep_idle(kern_cpu_id_t " cpu ");"
+.BI "void kern_sleep_note_wake(unsigned " reason ");"
+.fi
+.SH DESCRIPTION
+On a machine whose firmware declares low-power idle, the kernel can put the
+whole system to sleep to idle (the state called S0 idle): the user processes
+are frozen, the devices are suspended, the platform is told to lower itself,
+and the CPUs idle with their tick stopped until an event wakes the system.
+Then everything is undone in the reverse order.
+.PP
+The sleep is run by one thread, the coordinator, which is the thread that
+handles the request to sleep.
+It does the work, then sets the system's sleep state to
+.I enter
+and sleeps.
+The idle loop of each CPU, which calls
+.BR kern_sleep_idle ,
+finds that state and suspends its CPU to idle.
+The first CPU that an interrupt brings back changes the state to
+.IR wake ,
+and wakes the coordinator, which brings the other CPUs back and works out
+why the system woke.
+A wake with no cause that can be found is
+.I spurious
+and the CPUs are put back to sleep, up to ten times in a row.
+.TP
+.B kern_sleep_supported
+Returns 1 if the machine can sleep to idle, and otherwise 0: the HAL must
+have an idle state that is safe to suspend in, the firmware must declare
+low-power idle and have its LPS0 device present, and the parts of the
+PCI and ACPI drivers that suspend and resume devices and note the events must
+be built in.
+It touches nothing.
+.TP
+.B kern_sleep_s0idle
+Runs one sleep to idle and reports in
+.I *outcome
+what happened.
+The caller has checked
+.BR kern_sleep_supported ,
+holds the one sleep that may be under way, and calls from a thread that may
+sleep for a long time.
+.IP
+.I result
+is 0 if the system entered the sleep, and otherwise a positive error number
+(for example
+.B EBUSY
+when an emergency stop of the machine began, or the error of the device that
+refused to suspend, in which case the steps already done are undone).
+.I resume_result
+is the first error of the devices' resume, or 0.
+.I wake
+says what woke the system, one of the
+.B KERN_SLEEP_WAKE_
+values: the power button, the lid, a keyboard, a USB device, the AC adapter,
+a timer, a spurious wake that went on past the limit, or something else.
+.I device
+names the device that refused to suspend, as a string of at most
+.B KERN_SLEEP_DEVICE_MAX
+bytes, or is empty.
+.TP
+.B kern_sleep_idle
+Called by the idle loop of CPU
+.IR cpu ,
+in place of the plain halt, with interrupts disabled.
+While a sleep to idle is entering, the CPU suspends to idle; otherwise it halts
+as usual.
+A driver does not call it.
+.TP
+.B kern_sleep_note_wake
+Called by a driver's event handler, such as the power button's or the lid's,
+while a sleep is under way, to say what woke the system.
+.I reason
+is one of the
+.B KERN_SLEEP_WAKE_
+values, and the first reason noted in a sleep is the one kept.
+.B KERN_SLEEP_NOTE_BATTERY
+is not a reason: it notes that the battery reported news, which the embedded
+controller raises on the same event as a key press and which does not wake the
+system by itself.
+A call outside a sleep is ignored.
+.SH SEE ALSO
+.BR sched (9),
+.BR waitq (9),
+.BR clock (9),
+.BR kern_logf (9)

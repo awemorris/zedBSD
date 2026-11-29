@@ -1,0 +1,134 @@
+.TH KERN_MS_TO_TICKS 9
+.SH NAME
+kern_ms_to_ticks, kern_us_to_ticks, kern_ns_to_ticks, kern_ticks_to_ms, kern_ticks_to_us, kern_ticks_to_ns, kern_ticks_to_rate, kern_ticks_to_timespec, kern_clock_resolution_ns, kern_clock_tick_rate, kern_duration_to_ticks_ceil, kern_deadline_after, kern_deadline_remaining \- convert between times and ticks, and compute deadlines
+.SH SYNOPSIS
+.nf
+.B #include <kern/clock.h>
+.PP
+.BI "uint64_t kern_ms_to_ticks(uint64_t " milliseconds ");"
+.BI "uint64_t kern_us_to_ticks(uint64_t " microseconds ");"
+.BI "uint64_t kern_ns_to_ticks(uint64_t " nanoseconds ");"
+.BI "uint64_t kern_ticks_to_ms(uint64_t " ticks ");"
+.BI "uint64_t kern_ticks_to_us(uint64_t " ticks ");"
+.BI "uint64_t kern_ticks_to_ns(uint64_t " ticks ");"
+.BI "uint64_t kern_ticks_to_rate(uint64_t " ticks ", uint64_t " rate ");"
+.BI "void kern_ticks_to_timespec(uint64_t " ticks ", struct timespec *" result ");"
+.B uint64_t kern_clock_resolution_ns(void);
+.B uint32_t kern_clock_tick_rate(void);
+.BI "int kern_duration_to_ticks_ceil(const struct timespec *" duration ", uint64_t *" ticks ");"
+.BI "int kern_deadline_after(uint64_t " now ", uint64_t " delta ", uint64_t *" deadline ");"
+.BI "uint64_t kern_deadline_remaining(uint64_t " now ", uint64_t " deadline ");"
+.fi
+.SH DESCRIPTION
+The kernel counts time in ticks, and every deadline is a tick count (see
+.BR clock (9)).
+How long a tick is belongs to the clock alone.
+At present it is one millisecond, but no other code may assume a length or a
+rate of a tick, or multiply or divide by one of its own: a time is written in
+its own unit and turned into ticks, and back, with these functions.
+.PP
+Conversions round in the direction that keeps a promise.
+A conversion to ticks, used for a wait, rounds up, so that the wait never ends
+early and a time above zero is never zero ticks.
+A conversion from ticks, used for a report, rounds down, so that it never
+claims more time than has passed.
+A value too large to express in the result is replaced by the largest value,
+.BR UINT64_MAX .
+These functions do not sleep, take no lock and may be called from any
+context.
+.TP
+.B kern_ms_to_ticks, kern_us_to_ticks, kern_ns_to_ticks
+Return the number of ticks that cover the given time in milliseconds,
+microseconds or nanoseconds, rounded up.
+Zero gives zero.
+.TP
+.B kern_ticks_to_ms, kern_ticks_to_us, kern_ticks_to_ns
+Return the time in milliseconds, microseconds or nanoseconds that the given
+ticks amount to, rounded down.
+.TP
+.B kern_ticks_to_rate
+Returns the count the ticks amount to at another fixed rate, in counts per
+second, rounded down.
+It is for handing a time to an interface whose unit is fixed whatever the tick
+is.
+.I rate
+is at most one billion.
+.TP
+.B kern_ticks_to_timespec
+Stores the time that
+.I ticks
+amount to in
+.IR *result ,
+rounded down to a nanosecond.
+.TP
+.B kern_clock_resolution_ns
+Returns, in nanoseconds and rounded up, how long a deadline may pass before a
+busy CPU notices it: the longer of one tick and the timer interrupt period of
+the calling CPU.
+Ask each time; do not keep the value.
+.TP
+.B kern_clock_tick_rate
+Returns the number of ticks in a second.
+Only code whose interface states its unit as a rate, or whose arithmetic has
+to stay in whole ticks, asks for it; a time is converted with the functions
+above.
+It is not the rate of the timer interrupt.
+Ask each time; do not keep the value.
+.TP
+.B kern_duration_to_ticks_ceil
+Converts the duration at
+.I duration
+to ticks, rounded up, and stores them at
+.IR *ticks .
+Returns 0; or
+.B EINVAL
+if
+.I duration
+is null, negative or not normalized (its nanoseconds are not from 0 to
+999999999), or
+.I ticks
+is null; or
+.B EOVERFLOW
+if the result does not fit.
+.TP
+.B kern_deadline_after
+Stores
+.I now
+plus
+.I delta
+at
+.IR *deadline .
+Returns 0; or
+.B EINVAL
+if
+.I deadline
+is null; or
+.B EOVERFLOW
+if the sum does not fit.
+.TP
+.B kern_deadline_remaining
+Returns the ticks that remain from
+.I now
+until
+.IR deadline ,
+or 0 if
+.I deadline
+has been reached.
+.SH EXAMPLES
+A wait of 50 milliseconds, as a deadline for
+.BR waitq_sleep (9):
+.PP
+.RS
+.nf
+.EX
+uint64_t deadline;
+
+deadline = clock_ticks_ceil() + kern_ms_to_ticks(50);
+.EE
+.fi
+.RE
+.SH SEE ALSO
+.BR clock (9),
+.BR kern_timespec_add (9),
+.BR waitq (9),
+.BR sched (9)

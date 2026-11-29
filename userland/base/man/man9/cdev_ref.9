@@ -1,0 +1,97 @@
+.TH CDEV_REF 9
+.SH NAME
+cdev_ref, cdev_release, cdev_find_ref, cdev_is_published, cdev_generation \- references to character devices
+.SH SYNOPSIS
+.nf
+.B #include <kern/cdev.h>
+.PP
+.BI "void cdev_ref(struct cdev *" device ");"
+.BI "void cdev_release(struct cdev *" device ");"
+.BI "struct cdev *cdev_find_ref(const char *" name ");"
+.BI "int cdev_is_published(const struct cdev *" device ");"
+.BI "uint64_t cdev_generation(const struct cdev *" device ");"
+.fi
+.SH DESCRIPTION
+A character device (see
+.BR cdev (9))
+is an object that is counted by references and that never changes after it is
+published.
+These functions hold, drop and look up the references and ask a device for its
+state.
+They may be called from thread context; none of them sleeps for long.
+.TP
+.B cdev_ref
+Takes one more reference to
+.IR device .
+A null pointer is ignored.
+.TP
+.B cdev_release
+Drops one reference.
+When it was the last one, the finalizer that was given to
+.BR cdev_register_managed (9)
+runs, once, with the device's data pointer, and the device is freed.
+A null pointer is ignored.
+Every reference that a function gave the caller is dropped with it: the one
+that
+.B cdev_register_managed
+stores, the one that
+.B cdev_find_ref
+returns, and the ones that
+.BR cdev_snapshot (9)
+returns.
+.TP
+.B cdev_find_ref
+Returns the device that is published under
+.I name
+with one reference for the caller, or a null pointer when no device has that
+name or
+.I name
+is null.
+A device that was removed before the call has no current entry; the name may
+already belong to a newer device.
+.TP
+.B cdev_is_published
+Returns 1 when the device is still in the registry, and 0 when it was
+unregistered, when the registry was cleared, and for a null pointer.
+It reports the state at the moment of the call.
+.TP
+.B cdev_generation
+Returns the identifier that the device was given when it was published: it is
+different for every publication, also for two devices of the same name one
+after the other, and does not change.
+It returns 0 for a null pointer.
+.SH RETURN VALUES
+.B cdev_find_ref
+returns a device or a null pointer.
+.B cdev_is_published
+returns 1 or 0.
+.B cdev_generation
+returns the identifier.
+The others return nothing.
+.SH EXAMPLES
+Removing a device that was registered with
+.BR cdev_register (9),
+which gave no pointer:
+.PP
+.RS
+.nf
+.EX
+#include <kern/cdev.h>
+
+static void
+remove_device(const char *name)
+{
+	struct cdev *device;
+
+	device = cdev_find_ref(name);
+	if (device == NULL)
+		return;
+	(void)cdev_unregister(device);
+	cdev_release(device);
+}
+.EE
+.fi
+.RE
+.SH SEE ALSO
+.BR cdev (9),
+.BR cdev_snapshot (9)

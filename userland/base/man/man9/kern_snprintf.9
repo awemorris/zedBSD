@@ -1,0 +1,181 @@
+.TH KERN_SNPRINTF 9
+.SH NAME
+kern_snprintf, kern_vsnprintf \- format text into a buffer in the kernel
+.SH SYNOPSIS
+.nf
+.B #include <kern/kcrt.h>
+.B #include <stdarg.h>
+.PP
+.BI "int kern_snprintf(char *" buffer ", size_t " capacity ", const char *" format ", ...);"
+.BI "int kern_vsnprintf(char *" buffer ", size_t " capacity ", const char *" format ", va_list " arguments ");"
+.fi
+.SH DESCRIPTION
+These are the formatting functions of the kernel C runtime
+(see
+.BR kcrt (9)).
+They work like
+.BR snprintf (3)
+and
+.BR vsnprintf (3),
+but they understand only a subset of the conversions.
+They write at most
+.I capacity
+bytes into
+.IR buffer ,
+including the terminating null byte.
+When
+.I capacity
+is not zero the text is always terminated, and it is cut short if it does not
+fit; when it is zero, nothing is written and
+.I buffer
+may be a null pointer.
+A null
+.I format
+produces the empty text.
+.PP
+They return the length the whole text would have had, not counting the
+terminating null byte, whether or not it fitted.
+A caller finds out that the text was cut by comparing the result with
+.IR capacity :
+the text is whole only if the result is smaller than
+.IR capacity .
+The result is \-1 if the length does not fit in an
+.BR int .
+There is no other error.
+.PP
+They take no lock and allocate nothing, and may be called from any context,
+including an interrupt handler.
+.SS Conversions
+.TP
+.B %d, %i
+A signed integer in decimal.
+.TP
+.B %u
+An unsigned integer in decimal.
+.TP
+.B %x, %X
+An unsigned integer in hexadecimal, with lower-case or upper-case digits.
+.TP
+.B %c
+One character, given as an
+.BR int .
+.TP
+.B %s
+A string.
+A null pointer prints as
+.BR (null) .
+.TP
+.B %p
+A pointer, as
+.B 0x
+followed by every hexadecimal digit of the pointer value (16 digits on a
+64-bit machine, 8 on a 32-bit one), so a null pointer prints as
+.B 0x0000000000000000
+on a 64-bit machine.
+.TP
+.B %%
+A percent sign.
+.PP
+These flags and widths are understood:
+.TP
+.B 0
+Pads a number with zeros up to the field width, after the sign and the prefix.
+Without it, numbers, characters and strings are padded with spaces on the
+left.
+.TP
+.B #
+With
+.B x
+or
+.BR X ,
+puts
+.B 0x
+or
+.B 0X
+before a value that is not zero.
+.TP
+.I width
+A decimal field width.
+A width above 4096 is taken as 4096.
+.PP
+The length modifiers
+.BR hh ,
+.BR h ,
+.BR l ,
+.B ll
+and
+.B z
+may precede
+.BR d ,
+.BR i ,
+.BR u ,
+.B x
+and
+.BR X .
+.B hh
+and
+.B h
+narrow the value as C does.
+A length modifier before
+.BR c ,
+.B s
+or
+.B p
+is not understood.
+.SS Conversions that are not converted
+Anything else is not converted.
+This covers a precision, a width or precision given as
+.BR * ,
+the flags
+.BR \- ,
+.B +
+and a space, the length modifiers
+.BR j ,
+.B t
+and
+.BR L ,
+a length modifier on
+.BR c ,
+.B s
+or
+.BR p ,
+and the conversions
+.BR o ,
+.BR n ,
+.BR e ,
+.BR f ,
+.BR g ,
+.B a
+and any unknown character.
+The output then shows a percent sign and the conversion character in place of
+the whole specification, for example
+.B %d
+for
+.BR %\-5d .
+Its arguments are still taken from the argument list as C takes them, so the
+arguments that follow stay in step.
+The exception is the floating-point conversions: the kernel is built without
+floating-point registers, so a
+.B double
+argument is never fetched and no kernel format may use one.
+.PP
+The compiler checks the arguments against the full
+.BR printf
+rules, so it accepts a format that these functions will show unconverted.
+.SH EXAMPLES
+.RS
+.nf
+.EX
+char name[16];
+int length;
+
+length = kern_snprintf(name, sizeof(name), "disk%u", unit);
+if (length < 0 || (size_t)length >= sizeof(name))
+	return ENAMETOOLONG;
+.EE
+.fi
+.RE
+.SH SEE ALSO
+.BR kcrt (9),
+.BR kern_logf (9),
+.BR kern_strlen (9)

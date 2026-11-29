@@ -1,0 +1,194 @@
+.TH COPYIN 9
+.SH NAME
+copyin, copyout, copyinstr, user_range_check \- copy data between the kernel and a program
+.SH SYNOPSIS
+.nf
+.B #include <kern/uaccess.h>
+.PP
+.BI "int copyin(uintptr_t " source ", void *" destination ", size_t " size ");"
+.BI "int copyout(const void *" source ", uintptr_t " destination ", size_t " size ");"
+.BI "int copyinstr(uintptr_t " source ", char *" destination ", size_t " capacity ,
+.BI "    size_t *" length ");"
+.BI "int user_range_check(uintptr_t " address ", size_t " size ", uint32_t " prot ");"
+.fi
+.SH DESCRIPTION
+A program passes the kernel addresses in its own address space: the argument
+of an
+.B ioctl
+request, a buffer, a string.
+The kernel does not use such an address as a pointer.
+It copies the data between the program's memory and kernel memory with these
+functions, which check that the program has the memory mapped and has the
+needed access, and which fail instead of faulting.
+A user address is a
+.B uintptr_t
+and a kernel address is a pointer.
+.PP
+The functions work in the address space of the process of the calling thread,
+so they are called in thread context on behalf of that process: from an
+operation of a device (see
+.BR cdev (9))
+or from a system call.
+They may sleep, because they bring the pages in, and they are not called with
+a spin lock held or from an interrupt handler.
+In a thread that has no process, such as a kernel thread, they fail with
+.BR EFAULT .
+.PP
+The kernel does not include the headers of the C library.
+Within the kernel the functions of
+.BR kcrt (9)
+are used for copying between kernel buffers.
+.SS Errors
+The functions return 0 on success and a positive error number on failure.
+.TP
+.B copyin
+Copies
+.I size
+bytes from the program's memory at
+.I source
+to the kernel memory at
+.IR destination .
+The source range is checked for readability before any page of it is brought
+in.
+A
+.I size
+of 0 succeeds and does nothing.
+.TP
+.B copyout
+Copies
+.I size
+bytes from the kernel memory at
+.I source
+to the program's memory at
+.IR destination .
+The destination range is checked for writability before any page is brought
+in or written, and the copy is made only when every page has been secured.
+A
+.I size
+of 0 succeeds and does nothing.
+.TP
+.B copyinstr
+Copies a string that ends with a NUL byte from the program's memory at
+.I source
+to
+.IR destination ,
+which holds
+.I capacity
+bytes.
+The string is read a page at a time, so a string that ends before an unmapped
+page is copied successfully.
+On success the NUL byte is copied too and
+.I *length
+is the length of the string with the NUL; a null
+.I length
+is accepted.
+When there is no NUL within
+.I capacity
+bytes,
+.I destination
+is terminated anyway (its last byte is set to 0) and
+.B ENAMETOOLONG
+is returned.
+.TP
+.B user_range_check
+Checks that the program has
+.I size
+bytes from
+.I address
+mapped with the access
+.IR prot ,
+the OR of
+.B KERN_PROT_READ
+and
+.B KERN_PROT_WRITE
+(see
+.BR kern_device_map (9)),
+without copying or touching the memory.
+It returns 0 if the whole range is covered by mappings that allow the access.
+The answer is true only at the moment of the call: the program, or another
+thread of it, may change its mappings afterwards, so the check is not a
+substitute for
+.B copyin
+and
+.BR copyout ,
+which check for themselves.
+.SH RETURN VALUES
+0 on success; otherwise a positive error number.
+.SH ERRORS
+.TP
+.B EFAULT
+The range is not in the program's address space, is not entirely mapped, does
+not allow the access, or the process has no address space; or, for
+.BR copyin ,
+.I destination
+is null while
+.I size
+is not 0, and for
+.BR copyout ,
+.I source
+is null while
+.I size
+is not 0.
+.TP
+.B EINVAL
+.B copyinstr :
+.I destination
+is null or
+.I capacity
+is 0.
+.TP
+.B ENAMETOOLONG
+.BR copyinstr :
+no NUL within
+.I capacity
+bytes.
+.TP
+.B EOVERFLOW
+.BR copyinstr :
+the address of a following page cannot be represented (the string runs past the
+end of the address range).
+.PP
+A failure of the memory system while a page is brought in is returned as it
+occurs.
+.SH EXAMPLES
+The handler of an
+.B ioctl
+request that takes a structure, changes it and returns it:
+.PP
+.RS
+.nf
+.EX
+#include <kern/file.h>
+#include <kern/uaccess.h>
+#include <uapi/errno.h>
+
+struct request {
+	uint32_t value;
+	uint32_t result;
+};
+
+static int
+unit_ioctl(struct file *file, unsigned long command, uintptr_t argument)
+{
+	struct request request;
+	int error;
+
+	(void)file;
+	if (command != 0x1234)
+		return EOPNOTSUPP;
+
+	error = copyin(argument, &request, sizeof(request));
+	if (error != 0)
+		return error;
+
+	request.result = request.value * 2;
+	return copyout(&request, argument, sizeof(request));
+}
+.EE
+.fi
+.RE
+.SH SEE ALSO
+.BR cdev (9),
+.BR kcrt (9),
+.BR uaccess_pin (9),
+.BR user_address_add (9)

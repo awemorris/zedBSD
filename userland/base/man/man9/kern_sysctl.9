@@ -1,0 +1,155 @@
+.TH KERN_SYSCTL 9
+.SH NAME
+kern_sysctl, sysctl_init \- the kernel's table of system parameters
+.SH SYNOPSIS
+.nf
+.B #include <kern/sysctl.h>
+.PP
+.BI "int kern_sysctl(const int *" name ", unsigned " namelen ", void *" oldp ,
+.BI "    size_t *" oldlenp ", const void *" newp ", size_t " newlen ", int " superuser ");"
+.B void sysctl_init(void);
+.fi
+.SH DESCRIPTION
+The kernel offers its parameters and statistics to programs as a table of
+leaves, each named by a path of integers (the
+.IR "object identifier" )
+and by a dotted name such as
+.BR hw.ncpu .
+Programs read and write it with the
+.BR sysctl (2)
+system call; the leaves are described in
+.BR sysctl (7).
+This page describes the kernel's side.
+.PP
+The table is fixed: the kernel does not have a function by which a driver adds
+a leaf of its own.
+What a driver can do is supply the data of a leaf that exists, through the
+functions that are named in
+.BR kern_gpu_attach_begin (9),
+.BR kern_gpu_start_ops_set (9),
+.BR kern_gpu_telemetry_register (9)
+and
+.BR kern_usb_trace (9).
+.TP
+.B kern_sysctl
+Reads or writes the leaf
+.IR name ,
+an array of
+.I namelen
+integers (at most
+.BR CTL_MAXNAME ).
+The system call that a program makes copies its arguments into kernel memory
+and calls this function; all the pointers here are kernel pointers.
+.I superuser
+is not zero when the caller is the superuser.
+.IP
+A read follows the usual protocol.
+If
+.I oldp
+is null, the size of the value is stored in
+.I *oldlenp
+and nothing is copied.
+Otherwise
+.I *oldlenp
+is the capacity of the buffer at
+.IR oldp ;
+the value is copied if it fits, and the size of the value is stored in
+.IR *oldlenp .
+When the buffer is too small, the size that is needed is stored and
+.B ENOMEM
+is returned.
+.IP
+A write gives the new value in
+.I newp
+and its size in
+.IR newlen .
+Only the superuser may write, and a value must have the exact size that the
+leaf takes.
+Most leaves are read-only.
+.IP
+Names are also translated in the table: the object identifier
+.RB { CTL_SYSCTL ,
+.BR CTL_SYSCTL_NAME2OID }
+turns a dotted name (given in
+.IR newp )
+into an identifier, and
+.B CTL_SYSCTL_OIDNAME
+turns an identifier into a name, and
+.B CTL_SYSCTL_NEXT
+returns the next leaf after a given identifier, to list the table.
+.TP
+.B sysctl_init
+Initializes the locks of the table (for the host name and the list of GPU
+telemetry).
+The kernel calls it once during its start; a driver does not.
+.SS Leaves of the table
+The leaves include, among others, the number of processors
+.RB ( hw.ncpu ,
+.BR hw.ncpuonline ),
+the memory statistics
+.RB ( hw.memory.stats ),
+the per-processor times
+.RB ( hw.cputimes ),
+the disk statistics
+.RB ( hw.diskstats ),
+the GPU leaves (see the pages named above:
+.BR hw.gpu.attaching ,
+.BR hw.gpu.start ,
+.BR hw.gputelemetry ,
+.BR hw.gpu.powervr.stages ),
+.BR hw.usb.trace ,
+the message buffer of the kernel log
+.RB ( kern.msgbuf ,
+.BR kern.msgbuf_size ,
+.BR kern.msgbuf_dropped ),
+the host name
+.RB ( kern.hostname ,
+which the superuser may change; it is the only kernel leaf that can be
+written), the parameters of the boot
+.RB ( kern.boot.* ),
+the statistics and settings of the TCP stack
+.RB ( net.tcpstats ,
+.BR net.tcp.congestion ),
+and the settings and statistics of the buffer cache, the write-back, the
+read-ahead and the cache memory
+.RB ( vfs.* ).
+.SH RETURN VALUES
+.B kern_sysctl
+returns 0 on success and a positive error number otherwise.
+.SH ERRORS
+.TP
+.B EINVAL
+.I name
+is null, empty or longer than
+.BR CTL_MAXNAME ;
+a write has a value of the wrong size or a value that is not allowed; or
+.I oldlenp
+is null while
+.I oldp
+is not.
+.TP
+.B EPERM
+A write to a leaf that is read-only, or a write by a caller that is not the
+superuser.
+.TP
+.B ENOENT
+There is no such leaf, or the leaf has nothing to report (for example the text
+of a GPU driver that is not present).
+.TP
+.B ENOMEM
+The buffer is too small; the size that is needed is in
+.IR *oldlenp .
+.TP
+.B ENODEV
+A write to
+.B hw.gpu.start
+when no driver holds a device.
+.PP
+A leaf can also return the error of the part of the kernel that serves it.
+.SH SEE ALSO
+.BR kern_gpu_attach_begin (9),
+.BR kern_gpu_start_ops_set (9),
+.BR kern_gpu_telemetry_register (9),
+.BR kern_usb_trace (9),
+.BR sysctl (2),
+.BR sysctl (7)

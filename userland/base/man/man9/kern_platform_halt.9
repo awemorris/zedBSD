@@ -1,0 +1,88 @@
+.TH KERN_PLATFORM_HALT 9
+.SH NAME
+kern_platform_halt, kern_platform_reboot, kern_platform_poweroff, kern_platform_poweroff_emergency \- stop the machine
+.SH SYNOPSIS
+.nf
+.B #include <kern/platform.h>
+.PP
+.B void kern_platform_halt(void) __attribute__((noreturn));
+.B void kern_platform_reboot(void) __attribute__((noreturn));
+.B int kern_platform_poweroff(void);
+.B int kern_platform_poweroff_emergency(void) __attribute__((weak));
+.fi
+.SH DESCRIPTION
+These functions end the run of the kernel.
+Each platform defines them, as described in
+.BR kern_platform (9).
+The orderly shutdown (the file systems written out, the devices stopped) is
+done before any of them is called; they do not do it.
+.TP
+.B kern_platform_halt
+Halts the machine permanently: every processor is stopped.
+It does not return.
+.TP
+.B kern_platform_reboot
+Asks for a reset of the machine, through the firmware or the hardware's reset
+register.
+The PC platform tries, in turn, the reset register that the ACPI tables name,
+the reset control register of the chipset and the keyboard controller; it
+halts when none of them resets the machine.
+The virtual boards and the Raspberry Pi 4 pass the request to the HAL
+.RB ( hal_reset (9))
+and halt if it returns.
+It does not return.
+.TP
+.B kern_platform_poweroff
+Turns the power of the machine off.
+It returns only when the platform could not: the error is
+.B EOPNOTSUPP
+(the same as
+.BR ENOTSUP )
+when the platform has no way to cut its power, or the error that the attempt
+reported.
+The PC platform uses the ACPI soft-off state and reports
+.B ENODEV
+when the firmware has no ACPI or no soft-off state, and
+.B ETIMEDOUT
+when the write had no effect.
+The caller then halts instead.
+.TP
+.B kern_platform_poweroff_emergency
+Turns the power off at once, for the thermal emergency: it is like
+.B kern_platform_poweroff
+but it does not ask the firmware to prepare first, because that may run code
+that waits on the very hardware that is overheating.
+It returns only when the platform could not, as
+.B kern_platform_poweroff
+does.
+It is optional: it is declared weak, and a platform whose power-off asks
+nothing of the firmware does not define it.
+A caller tests the address and uses
+.B kern_platform_poweroff
+when it is null.
+.PP
+A driver that offers a way to shut down the machine, such as the system device
+or the thermal protection, calls these after the shutdown preparation, in
+thread context.
+.SH RETURN VALUES
+.B kern_platform_halt
+and
+.B kern_platform_reboot
+do not return.
+.B kern_platform_poweroff
+and
+.B kern_platform_poweroff_emergency
+return a positive error number when the power could not be turned off.
+.SH ERRORS
+.TP
+.B EOPNOTSUPP
+The platform cannot turn its power off.
+.TP
+.B ENODEV
+PC platform: no ACPI, or no soft-off state.
+.TP
+.B ETIMEDOUT
+PC platform: the request had no effect.
+.SH SEE ALSO
+.BR kern_platform (9),
+.BR hal_halt (9)

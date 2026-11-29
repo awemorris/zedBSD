@@ -1,0 +1,109 @@
+.TH CDEV_SNAPSHOT 9
+.SH NAME
+cdev_snapshot, cdev_snapshot_alloc, cdev_count, cdev_reset, cdev_file_read_never_waits \- the registry of character devices as a whole
+.SH SYNOPSIS
+.nf
+.B #include <kern/cdev.h>
+.PP
+.BI "unsigned cdev_snapshot(struct cdev **" snapshot ", unsigned " capacity ");"
+.BI "int cdev_snapshot_alloc(struct cdev ***" result ", unsigned *" count_out ");"
+.B unsigned cdev_count(void);
+.B void cdev_reset(void);
+.BI "int cdev_file_read_never_waits(struct file *" file ");"
+.PP
+.B extern const struct file_ops cdev_file_ops;
+.fi
+.SH DESCRIPTION
+The registry keeps the published character devices (see
+.BR cdev (9))
+in the order in which they were published.
+These functions look at the registry as a whole.
+.TP
+.B cdev_snapshot
+Stores in
+.I snapshot
+up to
+.I capacity
+of the published devices, in the order of publication, takes one reference to
+each (see
+.BR cdev_ref (9)),
+and returns how many it stored.
+It returns 0 when
+.I snapshot
+is null or
+.I capacity
+is 0.
+The caller drops the references with
+.BR cdev_release (9).
+If more devices are published than the array holds, the first ones are
+returned.
+.TP
+.B cdev_snapshot_alloc
+Allocates an array that holds all the published devices, fills it as
+.B cdev_snapshot
+does, stores the array in
+.I *result
+and the number of entries in
+.IR *count_out .
+The copy is taken in one piece: no device is published or removed while it is
+made.
+The caller releases each device with
+.BR cdev_release (9)
+and frees the array with
+.BR kern_free (9).
+When no device is published it succeeds with a null array and a count of 0.
+.TP
+.B cdev_count
+Returns the number of published devices.
+.TP
+.B cdev_reset
+Unpublishes every device.
+The registry drops its references; devices that are open or are held by
+others stay usable until those references are dropped.
+The kernel's boot does not call it.
+The generation numbers of the devices that follow are not reused.
+.TP
+.B cdev_file_read_never_waits
+Returns 1 when
+.I file
+is an open of a character device whose operation table has the flag
+.B CDEV_READ_NEVER_WAITS
+and 0 for any other file, including a null pointer.
+The system call layer uses it to decide how to fill a long read.
+.PP
+.B cdev_file_ops
+is the table of file operations that the file system for
+.I /dev
+gives to every character device node; it forwards each operation to the
+table of the device, with the defaults that
+.BR cdev (9)
+describes for the operations that the device left out.
+Drivers do not use it.
+.SH RETURN VALUES
+.B cdev_snapshot
+and
+.B cdev_count
+return a number of devices.
+.B cdev_snapshot_alloc
+returns 0 on success and a positive error number otherwise.
+.B cdev_file_read_never_waits
+returns 1 or 0.
+.B cdev_reset
+returns nothing.
+.SH ERRORS
+.TP
+.B EINVAL
+.I result
+or
+.I count_out
+is null.
+.TP
+.B ENOMEM
+The array could not be allocated.
+.TP
+.B EOVERFLOW
+The array would be larger than the allocator can represent.
+.SH SEE ALSO
+.BR cdev (9),
+.BR cdev_ref (9),
+.BR kern_malloc (9)

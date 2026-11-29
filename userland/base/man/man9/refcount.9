@@ -1,0 +1,80 @@
+.TH REFCOUNT 9
+.SH NAME
+refcount, refcount_init, refcount_load, refcount_tryget, refcount_get, refcount_put, refcount_put_not_last \- reference counts
+.SH SYNOPSIS
+.nf
+.B #include <kern/atomic.h>
+.PP
+.B typedef struct { unsigned value; } refcount_t;
+.PP
+.BI "void refcount_init(refcount_t *" count ", unsigned " value ");"
+.BI "unsigned refcount_load(const refcount_t *" count ");"
+.BI "int refcount_tryget(refcount_t *" count ");"
+.BI "void refcount_get(refcount_t *" count ");"
+.BI "int refcount_put(refcount_t *" count ");"
+.BI "unsigned refcount_put_not_last(refcount_t *" count ");"
+.fi
+.SH DESCRIPTION
+A
+.B refcount_t
+counts the holders of an object, so that the object is freed when the last
+holder lets go.
+The functions are atomic (see
+.BR atomic (9)),
+and use no lock.
+A count that reaches zero is final: no function takes a new reference to an
+object whose count is zero, or one whose count is at the largest value.
+.TP
+.B refcount_init
+Sets the count to
+.IR value ,
+usually 1, which is the creator's reference.
+.TP
+.B refcount_load
+Returns the count now.
+It is for tests and reports, since the value may change at once.
+.TP
+.B refcount_tryget
+Takes a reference if the object is still alive.
+Returns 1 if it did, and 0, with the count unchanged, if the count is zero or
+at the largest value.
+Use it where an object may be going away, such as one found in a table
+that its last holder is about to remove.
+.TP
+.B refcount_get
+Takes a reference to an object that the caller knows is alive, because it
+holds a reference or a lock that keeps one.
+If the count is zero or at the largest value, the kernel stops with a trap.
+.TP
+.B refcount_put
+Drops a reference.
+Returns 1 if it was the last one, in which case the caller frees the object,
+and 0 otherwise.
+A drop with the count at zero stops the kernel with a trap.
+After a return of 1 all the stores of the earlier holders are visible to the
+caller.
+.TP
+.B refcount_put_not_last
+Drops a reference of a caller, for an object that keeps one permanent
+reference of its own (a registry or a cache).
+If only the permanent reference remains (the count is 1 or less), nothing is
+dropped and the function returns 0; otherwise it drops one and returns the new
+count.
+.SH EXAMPLES
+.RS
+.nf
+.EX
+refcount_init(&object->refs, 1);
+
+/* A second holder. */
+refcount_get(&object->refs);
+
+/* Each holder, when done. */
+if (refcount_put(&object->refs))
+	kern_free(object);
+.EE
+.fi
+.RE
+.SH SEE ALSO
+.BR atomic (9),
+.BR kern_malloc (9)

@@ -1,0 +1,160 @@
+.TH CLOCK 9
+.SH NAME
+clock, kern_clock_init, clock_ticks, clock_ticks_ceil, clock_milliseconds, clock_realtime, kern_clock_gettime, kern_clock_getres, kern_clock_settime, kern_clock_realtime_synchronized, kern_rtc_read_counter, kern_usleep_range \- read the kernel's clocks
+.SH SYNOPSIS
+.nf
+.B #include <kern/clock.h>
+.PP
+.B uint64_t clock_ticks(void);
+.B uint64_t clock_ticks_ceil(void);
+.BI "uint64_t clock_milliseconds(void *" context ");"
+.BI "void clock_realtime(time_t *" seconds ", long *" nanoseconds ");"
+.BI "int kern_clock_gettime(clockid_t " clock ", struct timespec *" result ");"
+.BI "int kern_clock_getres(clockid_t " clock ", struct timespec *" result ");"
+.BI "int kern_clock_settime(clockid_t " clock ", const struct timespec *" requested ", const struct ucred *" cred ");"
+.B int kern_clock_realtime_synchronized(void);
+.BI "bool kern_rtc_read_counter(uint64_t *" counter ", uint64_t *" frequency_hz ");"
+.BI "void kern_usleep_range(unsigned " min_us ", unsigned " max_us ");"
+.B void kern_clock_init(void);
+.fi
+.SH DESCRIPTION
+The kernel has two clocks.
+The monotonic clock counts the time since the kernel started and never goes
+backward.
+The realtime clock is the monotonic clock plus an offset, which the kernel
+sets from the machine's real-time clock when it starts and which
+.B kern_clock_settime
+can change.
+.PP
+Inside the kernel, time is counted in
+.IR ticks :
+.B clock_ticks
+and every deadline are tick counts.
+A tick is a unit of time, not a timer interrupt; the rate of the timer
+interrupts changes as CPUs idle.
+Code does not assume how long a tick is: it turns a time into ticks and back
+with the functions of
+.BR kern_ms_to_ticks (9),
+and calls
+.BR sched_ticks (9)
+or
+.B clock_ticks
+for the time now.
+.PP
+The functions below do not sleep, except
+.BR kern_usleep_range ,
+and need no lock.
+Those that can fail return 0 or a positive error number.
+.TP
+.B clock_ticks
+Returns the monotonic time in ticks, rounded down.
+.BR sched_ticks (9)
+returns the same value.
+.TP
+.B clock_ticks_ceil
+Returns the monotonic time in ticks, rounded up to the next whole tick when
+it is between two.
+A wait that must not end early, such as a sleep for a duration, adds the
+duration to this value to get its deadline; a deadline made from
+.B clock_ticks
+could fall due up to a tick early.
+.TP
+.B clock_milliseconds
+Returns the monotonic time in milliseconds, rounded down.
+.I context
+is not used; the function has this form so that it can be handed to code that
+takes a clock callback.
+.TP
+.B clock_realtime
+Stores the realtime clock in
+.IR *seconds
+(seconds since 1970-01-01 00:00:00 UTC) and
+.IR *nanoseconds .
+Either pointer may be null.
+.TP
+.B kern_clock_gettime
+Reads the clock
+.IR clock ,
+which is
+.B CLOCK_MONOTONIC
+or
+.BR CLOCK_REALTIME ,
+into
+.IR result .
+Returns 0, or
+.B EINVAL
+for another clock or a null
+.IR result ,
+or
+.B EOVERFLOW
+if the realtime value does not fit.
+The time comes from the machine's counter when there is one, so it is
+finer than a tick.
+.TP
+.B kern_clock_getres
+Stores the resolution of the clock
+.I clock
+in
+.IR result ,
+which may be null if only the check is wanted.
+Returns 0, or
+.B EINVAL
+for a clock other than the two above.
+.TP
+.B kern_clock_settime
+Sets the realtime clock to
+.IR requested ,
+which is a valid time (non-negative seconds, and nanoseconds from 0 to
+999999999).
+Only the realtime clock can be set, and only by a caller whose credential
+.I cred
+is that of the superuser.
+Returns 0; or
+.B EINVAL
+for another clock or an invalid time;
+.B EPERM
+for another caller;
+.B EOVERFLOW
+if the new offset cannot be represented.
+After a change the kernel wakes the threads that wait for an absolute time
+of the realtime clock, and has the timers that follow it looked at again.
+.TP
+.B kern_clock_realtime_synchronized
+Returns nonzero if the realtime clock was set from the machine's real-time
+clock or by
+.BR kern_clock_settime ,
+and 0 if it still shows the time it began with.
+.TP
+.B kern_rtc_read_counter
+Reads the monotonic counter of the machine into
+.I *counter
+and its frequency in hertz into
+.IR *frequency_hz ,
+and returns true.
+It returns false when the machine has no such counter.
+The counter's origin is not defined; only differences between two readings
+mean anything.
+.TP
+.B kern_usleep_range
+Sleeps the calling thread for at least
+.I min_us
+microseconds, measured on the counter of
+.BR kern_rtc_read_counter ,
+and gives the CPU to other threads meanwhile.
+The wake-up happens on a tick, so
+.I max_us
+only advises: the sleep may be longer than that.
+It is called by a thread, with no spin lock held, and it returns
+immediately on a machine without the counter.
+.TP
+.B kern_clock_init
+Called once by the kernel as it starts, before any other of these functions.
+It sets the realtime clock from the real-time clock if the machine can be
+read; otherwise the realtime clock starts at 2026-01-01 00:00:00 UTC and
+stays unsynchronized until it is set.
+A driver does not call it.
+.SH SEE ALSO
+.BR kern_ms_to_ticks (9),
+.BR kern_timespec_add (9),
+.BR sched (9),
+.BR waitq (9)
