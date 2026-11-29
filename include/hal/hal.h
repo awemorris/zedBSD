@@ -865,10 +865,12 @@ hal_space_prot(
  *
  * space is a user space, never HAL_SPACE_SYS, and every page of the range
  * must be mapped.  attr is the OR of HAL_SPACE_* and names at least one of
- * HAL_SPACE_READ, HAL_SPACE_WRITE and HAL_SPACE_EXEC; arm64 and riscv64
- * refuse HAL_SPACE_WRITE together with HAL_SPACE_EXEC.  flags may be NULL
- * when the caller wants no report.  The accessed and dirty state is not
- * cleared; hal_space_clear_flags() clears it.  x86_64 reports the hardware
+ * HAL_SPACE_READ, HAL_SPACE_WRITE and HAL_SPACE_EXEC.  HAL_SPACE_WRITE
+ * together with HAL_SPACE_EXEC is accepted on managed RAM, as by
+ * hal_space_map(): which user memory may be writable and executable at
+ * once is the kernel's decision.  flags may be NULL when the caller wants
+ * no report.  The accessed and dirty state is not cleared;
+ * hal_space_clear_flags() clears it.  x86_64 reports the hardware
  * accessed and dirty bits.  arm64 and riscv64 do not read them: a mapped
  * page counts as accessed, and a page counts as dirty while it is, or has
  * been since it was last cleaned, writable.

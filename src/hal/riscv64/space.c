@@ -2114,9 +2114,9 @@ valid_user(
 }
 
 /*
- * Checks a user mapping's attributes: some access, never written and
- * executed at once, and no cache behaviour or device class the tables
- * cannot express on this port.
+ * Checks a user mapping's attributes: some access, and no cache behaviour
+ * or device class the tables cannot express on this port.  Writable and
+ * executable at once is allowed; the kernel decides where.
  */
 static int
 valid_attributes(
@@ -2126,10 +2126,6 @@ valid_attributes(
 
 	/* A mapping must allow some access. */
 	if ((attr & (HAL_SPACE_READ | HAL_SPACE_WRITE | HAL_SPACE_EXEC)) == 0)
-		return HAL_ERR_INVALID;
-
-	/* A page is never both writable and executable. */
-	if ((attr & HAL_SPACE_WRITE) != 0 && (attr & HAL_SPACE_EXEC) != 0)
 		return HAL_ERR_INVALID;
 
 	/* The cache behaviour of memory is the platform's, and device pages are not offered to users. */

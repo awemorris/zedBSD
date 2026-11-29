@@ -209,6 +209,13 @@ enum syscall_number {
 	KERN_SYS_mlock = 171,
 	KERN_SYS_munlock = 172,
 	KERN_SYS_mincore = 173,
+
+	/*
+	 * Makes code a program wrote visible to instruction fetch on every
+	 * hart (riscv_flush_icache on Linux, cachectl.h).  Only riscv64 has
+	 * it; elsewhere it fails with ENOSYS.
+	 */
+	KERN_SYS_riscv_flush_icache = 174,
 };
 
 #endif
