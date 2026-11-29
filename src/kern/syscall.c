@@ -56,6 +56,7 @@
 
 #include <uapi/dirent.h>
 #include <uapi/atomic.h>
+#include <uapi/cachectl.h>
 #include <uapi/fcntl.h>
 #include <uapi/rename.h>
 #include <uapi/resource.h>
@@ -4198,6 +4199,34 @@ sys_mincore_call(
 
 	return 0;
 }
+
+#if defined(__riscv)
+
+/*
+ * Handles riscv_flush_icache(2): makes the instructions the process wrote
+ * visible to instruction fetch on every hart.  The range is only a hint, as
+ * on Linux; the whole instruction stream is synchronized.  The local flag
+ * asks for less and gets the same.
+ */
+static intptr_t
+sys_riscv_flush_icache_call(
+	const uintptr_t args[6])
+{
+	size_t size;
+
+	/* Refuses a flag this kernel does not define. */
+	if ((args[2] & ~SYS_RISCV_FLUSH_ICACHE_ALL) != 0)
+		return -EINVAL;
+
+	/* Every hart, even for an empty range. */
+	size = 1;
+	if (args[1] > args[0])
+		size = args[1] - args[0];
+	hal_icache_invalidate_range(args[0], size);
+	return 0;
+}
+
+#endif
 
 /* Handles brk(2). */
 static intptr_t
@@ -10549,6 +10578,11 @@ syscall_dispatch_body(
 	case KERN_SYS_mincore:
 		result = sys_mincore_call(args);
 		break;
+#if defined(__riscv)
+	case KERN_SYS_riscv_flush_icache:
+		result = sys_riscv_flush_icache_call(args);
+		break;
+#endif
 
 	/* Changes the mode and the ownership of a file. */
 	case KERN_SYS_chmod:

@@ -40,9 +40,10 @@
 /*
  * Why a spool entry was or was not read.
  *
- * Anyone may make a file in the spools, so the daemon reads an entry only
- * when its owner is the user the entry's name says the job belongs to and
- * nobody else can have written it.
+ * Only root may write the spools, but a spool that was once open to
+ * everyone, or a file root copied in, may still hold anyone's file, so the
+ * daemon reads an entry only when its owner is the user the entry's name
+ * says the job belongs to and nobody else can have written it.
  */
 enum spool_verdict {
 	SPOOL_TRUSTED,
@@ -89,6 +90,7 @@ static size_t refused_count;
 static struct refused_table refused_next[CRON_REFUSED_MAX];
 static size_t refused_next_count;
 
+static void spool_prepare(const char *path);
 static void run_periodic(time_t current);
 static void run_crontab(FILE *stream, uid_t uid, const struct tm *now);
 static int field_matches(const char *field, int value);
@@ -114,13 +116,18 @@ main(
 
 	(void)signal(SIGTERM, stop);
 	(void)signal(SIGINT, stop);
-	(void)mkdir("/var/spool", 0755);
-	(void)mkdir(CRON_SPOOL, 01777);
-	(void)mkdir(AT_SPOOL, 01777);
-	(void)mkdir(OUTPUT_SPOOL, 0700);
 
 	/* Names the daemon in what it logs about the spools. */
 	openlog("cron", LOG_PID, LOG_CRON);
+
+	/*
+	 * Makes the spools the daemon's own and private, whatever an older
+	 * system or the file creation mask left them as.
+	 */
+	(void)mkdir("/var/spool", 0755);
+	spool_prepare(CRON_SPOOL);
+	spool_prepare(AT_SPOOL);
+	(void)mkdir(OUTPUT_SPOOL, 0700);
 
 	/* Continue while the operation condition remains true. */
 	last_minute = (time_t)-1;
@@ -138,6 +145,59 @@ main(
 
 	/* Reports successful completion. */
 	return 0;
+}
+
+/*
+ * Makes a spool, or puts it right: a directory owned by the daemon's user
+ * and group with mode 0700, so that only crontab and at, which are
+ * set-user-ID root, put files in it.  A link in the spool's place is not
+ * followed; it is reported and the spool is left to the administrator.
+ */
+static void
+spool_prepare(
+	const char *path)
+{
+	struct stat status;
+	uid_t owner;
+	gid_t group;
+	int descriptor;
+	int error;
+
+	/* Makes the spool when it is missing. */
+	(void)mkdir(path, 0700);
+
+	/* Opens the spool itself, not a link put in its place. */
+	descriptor = open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+	if (descriptor < 0) {
+		syslog(LOG_WARNING, "cannot open the spool %s: %s", path, strerror(errno));
+		return;
+	}
+
+	/* Examines what was opened. */
+	error = fstat(descriptor, &status);
+	if (error != 0) {
+		syslog(LOG_WARNING, "cannot examine the spool %s: %s", path, strerror(errno));
+		(void)close(descriptor);
+		return;
+	}
+
+	/* Gives the spool to the daemon's user and group. */
+	owner = geteuid();
+	group = getegid();
+	if (status.st_uid != owner || status.st_gid != group) {
+		error = fchown(descriptor, owner, group);
+		if (error != 0)
+			syslog(LOG_WARNING, "cannot change the owner of the spool %s: %s", path, strerror(errno));
+	}
+
+	/* Closes the spool to everyone else. */
+	if ((status.st_mode & 07777) != 0700) {
+		error = fchmod(descriptor, 0700);
+		if (error != 0)
+			syslog(LOG_WARNING, "cannot change the mode of the spool %s: %s", path, strerror(errno));
+	}
+
+	(void)close(descriptor);
 }
 
 /* Runs this minute's jobs from every cron table its user owns. */

@@ -303,7 +303,14 @@ wlc_wire_read(
 	message.msg_iovlen = 1;
 	message.msg_control = ancillary.bytes;
 	message.msg_controllen = sizeof(ancillary.bytes);
-	received = recvmsg(display->fd, &message, MSG_DONTWAIT | MSG_CMSG_CLOEXEC);
+	/*
+	 * A signal that interrupts the receive is retried, as a write is: the
+	 * connection is sound, and a caller that took the failure for a lost
+	 * connection would end it (a Vulkan surface reports itself lost).
+	 */
+	do {
+		received = recvmsg(display->fd, &message, MSG_DONTWAIT | MSG_CMSG_CLOEXEC);
+	} while (received < 0 && errno == EINTR);
 	if (received < 0) {
 		/* Another prepared queue may already have consumed this readiness. */
 		if (errno == EAGAIN || errno == EWOULDBLOCK)
