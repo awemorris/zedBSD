@@ -1,0 +1,129 @@
+.TH NVME 4
+.SH NAME
+nvme \- NVM Express controller driver
+.SH SYNOPSIS
+.nf
+CONFIG_DRIVER_PCI_NVME=y
+/dev/nvme\fIC\fPn\fIN\fP    /dev/nvme\fIC\fPn\fIN\fPp\fIM\fP
+.fi
+.PP
+The driver needs
+.BR pci (4).
+.SH DESCRIPTION
+The
+.B nvme
+driver attaches to NVM Express controllers on the PCI Express bus.
+It matches every function whose class code says mass storage, non-volatile
+memory, NVM Express, whatever the vendor and device.
+Each controller is given the number
+.IR C ,
+counting from 0 in the order of the attach attempts, so that a controller that
+fails to attach leaves its number unused.
+.PP
+The driver supports one namespace on a controller.
+It lists the active namespaces of the controller and registers that one as a
+disk named
+.BI nvme C n N
+where
+.I N
+is the namespace identifier, for example
+.BR nvme0n1 .
+The partitions of the disk are named
+.BI nvme C n N p M
+as described in
+.BR disk (4).
+.PP
+A controller is left unused when
+.IP \(bu 3
+the controller has no active namespace or has more than one;
+.IP \(bu 3
+the namespace has a size of zero, a capacity that is zero or larger than its
+size, or a format that the controller does not list;
+.IP \(bu 3
+the format of the namespace has metadata per block, or the format places the
+metadata in the data buffer;
+.IP \(bu 3
+the block size is below 512 bytes or above 4096 bytes; or
+.IP \(bu 3
+the largest transfer that the controller accepts is smaller than one block.
+.PP
+Except for the last case, a line with the reasons is written to the kernel log.
+.PP
+The driver uses one I/O queue.
+A transfer that is not in physical pages the controller can reach goes through a
+bounce buffer; on a platform where the controller's DMA is coherent and its page size
+equals the kernel's, the pages of the transfer are used directly.
+When the I/O queue fails, the requests in progress fail with an error and the driver
+resets the controller and makes the queue again; if that fails, the disk is unavailable.
+.PP
+When the controller asks for a host memory buffer, the driver gives it as much
+as the memory allows, up to 64 MiB, in chunks of at most 16 MiB; if the buffer
+cannot be given, a line is logged and the drive works without it.
+.PP
+The driver supports the S0 idle suspend and resume of the PCI core.
+The controller is stopped on suspend, and on resume it is enabled again with new queues;
+if the resume fails, the disk is unavailable.
+.PP
+Autonomous power state transitions (APST) let the controller move to its low
+power states by itself when idle.
+They are off unless asked for with the boot parameter; the controller keeps the setting
+that the firmware gave it otherwise.
+.SH IOCTLS
+The driver has no requests of its own.
+A node answers the requests of
+.BR disk (4).
+.SH FILES
+.TP
+.BI /dev/nvme CnN
+The namespace.
+Mode 0600, owner root, group 0.
+.TP
+.BI /dev/nvme CnN p M
+A partition.
+Mode 0600, owner root, group 0.
+.SH BOOT PARAMETERS
+.TP
+.B nvme.apst=on
+Program the autonomous power state transitions of the controller, if it has
+them, from its non-operational power states.
+When the controller does not have them, a line is logged and nothing is set.
+.SH SYSCTL
+.TP
+.B hw.diskstats
+The namespace is listed as an NVMe disk.
+.SH DIAGNOSTICS
+.TP
+.BI "nvme: PCI controller " address " version=" v " queue=" depth " ..."
+A controller attached.
+.TP
+.BI "nvme: /dev/" name " namespace=" N " blocks=" high : low " block-size=" size " writable max-transfer=" blocks
+The namespace was registered as a disk; the number of blocks is shown as two
+words of hexadecimal, and the largest transfer is in blocks.
+.TP
+.BI "nvme: attach failed at " stage " (" error ")"
+The controller could not be set up.
+.TP
+.BI "nvme: unsupported active namespace set (" reasons ")"
+.TP
+.BI "nvme: unsupported namespace " N " (" reasons ")"
+The controller or namespace was refused for one of the reasons above.
+.TP
+.BI "nvme: host memory buffer " ...
+The host memory buffer was given, or refused or not taken back.
+.TP
+.BI "nvme: autonomous power state transitions " ...
+The result of
+.BR nvme.apst=on .
+.TP
+.BI "nvme: I/O recovery failed (" error "); disk unavailable, ..."
+The I/O queue could not be made again after a command timed out.
+.SH BUGS
+Only the first and only active namespace of a controller is used.
+Namespaces with metadata and block sizes outside 512 to 4096 bytes are not
+supported.
+.SH SEE ALSO
+.BR disk (4),
+.BR pci (4),
+.BR ahci (4),
+.BR vmd (4),
+.BR devfs (4)

@@ -1,0 +1,86 @@
+.TH USB-HID 4
+.SH NAME
+usb-hid \- USB keyboards, mice, pens, touch screens and other HID devices
+.SH SYNOPSIS
+.nf
+CONFIG_DRIVER_USB_HID=y
+/dev/input/event\fIN\fP
+/dev/input/hidraw\fIN\fP
+.fi
+.PP
+The driver needs the USB core,
+.BR usb (4),
+and uses the input code of
+.BR hid (4).
+.SH DESCRIPTION
+The
+.B usb-hid
+driver takes every USB interface of class 3 (Human Interface Device) that has a
+report descriptor and exactly one interrupt IN endpoint.
+A table of vendors and products is not kept: every device is driven from its
+report descriptor.
+.PP
+The driver reads the report descriptor of the interface, and gives it to the
+HID code, which makes the event devices that the descriptor declares and turns
+the reports that the device sends into events; see
+.BR hid (4)
+for the event devices and what they report.
+Keyboards, mice, pointing devices, pens, touch screens and touch pads work this
+way.
+.PP
+A digitizer that has a Device Mode is put in the mode in which it reports
+fingers: the touch screen mode, or the touch pad mode, in place of the single
+touch mouse that a screen of this kind starts as.
+A mouse or tablet interface that sits beside a touch screen on the same device is
+the screen's mouse emulation and is not published.
+.PP
+Two kinds of interface are not turned into event devices.
+An interface of the FIDO Alliance usage page 0xf1d0 with the CTAPHID usage, which
+is how a security key talks to a program, is published as the raw device
+.BI /dev/input/hidraw N
+and its reports are not interpreted; output reports go out on the interrupt OUT
+endpoint, or as a SET_REPORT request when there is none, and a write waits at
+most five seconds for the device.
+An interface that has only vendor defined usages is read and its reports are
+thrown away.
+.PP
+The input reports are taken by a thread of the driver.
+.SH BOOT PARAMETERS
+.TP
+.B usbhid.dump=1
+Write the report descriptor of every HID interface, and its first 300 reports,
+in hexadecimal to the log.
+This is for finding why a device does not work as it should.
+The parameter is looked for in the boot command line.
+.SH FILES
+.TP
+.BI /dev/input/event N
+Mode 0640, owner root, group 0.
+.TP
+.BI /dev/input/hidraw N
+Mode 0600, owner root, group 0.
+.SH DIAGNOSTICS
+.TP
+.BI "usb-hid: event device usb" b " device=" a " interface=" i " endpoint=" ee " report-bytes=" n
+An interface was taken and its devices were published.
+.TP
+.BI "usb-hid: drained vendor interface usb" b " device=" a " interface=" i " endpoint=" ee " report-bytes=" n
+A vendor defined interface is being read and its reports dropped.
+.TP
+.BI "usb-hid: usb" b " device " a " interface " i " device-mode=" m " report=" r " bytes=" n " error=" e
+The Device Mode of a digitizer was set.
+.TP
+.BI "usb-hid-diag: usb" b " device " a " interface " i " attach error=" e " stage=" stage
+An interface could not be taken, and at which step.
+.TP
+.BI "usb-hid-diag: usb" b " device " a " interface " i " refused error=" e " stage=" describe|parse " ..."
+The report descriptor was refused; the descriptor is also logged in
+hexadecimal, and for the stage parse the line says at which item the parser
+stopped.
+.SH BUGS
+The driver sends no output report to a keyboard, so the lamps of Caps Lock and
+the like are not lit.
+An interface with more than one interrupt IN endpoint is not taken.
+.SH SEE ALSO
+.BR hid (4),
+.BR usb (4)

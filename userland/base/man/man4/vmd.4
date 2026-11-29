@@ -1,0 +1,100 @@
+.TH VMD 4
+.SH NAME
+vmd \- Intel Volume Management Device driver
+.SH SYNOPSIS
+.nf
+CONFIG_DRIVER_PCI_VMD=y
+.fi
+.PP
+The driver needs
+.BR pci (4).
+It has no device node.
+.SH DESCRIPTION
+When the firmware sets the storage mode of an Intel machine to RAID, the
+chipset hides the PCI Express root ports of its NVMe drives behind a Volume
+Management Device (VMD), a PCI function through which the configuration space
+of those ports is reached.
+Without a driver for it, the drives cannot be seen.
+The
+.B vmd
+driver binds to the VMD, numbers the buses behind it, places the base address
+registers of the functions behind it in the memory windows of the VMD, and
+presents the buses to the PCI core as a root bus of their own.
+Drivers such as
+.BR nvme (4)
+then attach to the functions on that bus as on any other, and the disks appear
+under
+.BR disk (4).
+.PP
+The functions behind a VMD are listed with the other PCI functions (see
+.BR pci (4)),
+with a segment number of their own: the first VMD uses segment 0xffff, and a
+further VMD counts down from it.
+The driver handles up to four VMD functions.
+.PP
+The messages of the interrupts of the functions behind the VMD are caught by
+the VMD, which raises one of its own MSI-X vectors.
+The driver takes one vector for all of them and runs the handler of the
+function that sent the message.
+.PP
+The driver binds to the Alder Lake client VMD, vendor 0x8086 and device 0x467f.
+It does not support a VMD that a hypervisor emulates, and refuses it.
+A VMD is never detached while the machine runs: the buses behind it stay until
+power off.
+.PP
+When the machine goes to S0 idle (see
+.BR pci (4)),
+the functions behind the VMD are stopped first, the configuration of their root
+ports is saved, and the VMD goes to the D3hot power state; the steps are
+reversed on resume, and the driver checks that the buses and windows are where
+they were.
+A VMD without the No_Soft_Reset property stays in D0.
+.SH BOOT PARAMETERS
+These parameters stop the driver at an early stage, to find what is wrong on a
+machine that does not boot.
+When several are present, the first of the list takes effect.
+.TP
+.B pci.vmd=off
+Do not touch the VMD.
+.TP
+.B pci.vmd=read
+Read what the firmware left behind the VMD and log it; do nothing more.
+.TP
+.B pci.vmd=noscan
+Arrange the buses and take the vector, but do not publish the buses, so that no
+function behind the VMD is attached.
+.PP
+Without any of them the driver does all of its work.
+.SH DIAGNOSTICS
+.TP
+.BI "vmd: attaching (stage " n )
+The driver starts.
+The stage is 1 for
+.BR pci.vmd=read ,
+2 for
+.B pci.vmd=noscan
+and 3 for no parameter.
+.TP
+.BI "vmd: disabled by " parameter
+The driver was turned off.
+.TP
+.BI "vmd: stopped after reading (" parameter )
+.TP
+.BI "vmd: " segment ": no bus published (" parameter )
+The driver stopped at the stage that the parameter names.
+.TP
+.B "vmd: an emulated VMD (SHDW) is not supported"
+The VMD is emulated by a hypervisor.
+.TP
+.BI "vmd: buses cannot be arranged (" error )
+.TP
+.BI "vmd: root bus cannot be created (" error )
+.TP
+.BI "vmd: " segment ": scan failed (" error )
+A step of the attach failed.
+.SH BUGS
+Only the Alder Lake client VMD is supported.
+.SH SEE ALSO
+.BR pci (4),
+.BR nvme (4),
+.BR disk (4)

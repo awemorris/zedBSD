@@ -1,0 +1,97 @@
+.TH FD 4
+.SH NAME
+fd, stdin, stdout, stderr \- the file descriptors of a process as files
+.SH SYNOPSIS
+.nf
+/dev/fd/\fIN\fP
+/dev/stdin
+/dev/stdout
+/dev/stderr
+.fi
+.PP
+These names are part of every kernel.
+They have no configuration option.
+.SH DESCRIPTION
+Opening
+.BI /dev/fd/ N
+gives the same result as
+.BR dup (2)
+of descriptor
+.I N
+of the calling process.
+The new descriptor and
+.I N
+share one open file description, so they share the file position, the status
+flags set with
+.BR fcntl (2)
+and the locks of the description.
+A read on one advances the position of the other.
+The file is not opened again, which is why this works for a pipe, a socket or a
+file that has been deleted, and why it cannot fail on permission for a
+descriptor that was handed down by a more privileged process.
+.PP
+The access mode requested in the
+.BR open (2)
+cannot be wider than the mode of
+.IR N .
+A request to read from a descriptor open only for writing, or to write to one
+open only for reading, fails with
+.BR EACCES .
+A number that the process does not hold fails with
+.BR EBADF .
+.PP
+.BR /dev/stdin ,
+.B /dev/stdout
+and
+.B /dev/stderr
+are links to
+.BR /dev/fd/0 ,
+.B /dev/fd/1
+and
+.BR /dev/fd/2 .
+.PP
+Each process sees only its own descriptors in
+.BR /dev/fd .
+Listing the directory shows the descriptors that the caller holds, and a
+lookup of a number that the caller does not hold fails with
+.BR ENOENT .
+The number may have at most four digits and must be below the limit of open
+descriptors of the kernel.
+.PP
+Each node is a symbolic link.
+.BR lstat (2)
+and
+.BR readlink (2)
+see the link, whose target is the path of the file that the descriptor holds
+when one can be found, and otherwise a text such as
+.BR pipe:[12] ,
+.B socket:[12]
+or
+.BR file:[12] ,
+with the inode number, which no lookup resolves.
+The permission bits of the link show how the descriptor was opened: the owner's
+read bit if it is open for reading, the write bit if it is open for writing, and
+search.
+.BR stat (2)
+of a node reports on the file that the descriptor holds, not on the node.
+.PP
+A request to open with
+.B O_DIRECT
+fails with
+.B EINVAL
+when the descriptor was not opened with it.
+.SH FILES
+.TP
+.BI /dev/fd/ N
+The descriptor
+.I N
+of the caller.
+The directory mode is 0555.
+.TP
+.B /dev/stdin /dev/stdout /dev/stderr
+Links to descriptors 0, 1 and 2, mode 0777.
+.SH SEE ALSO
+.BR devfs (4),
+.BR dup (2),
+.BR open (2),
+.BR sh (1)

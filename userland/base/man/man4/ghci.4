@@ -1,0 +1,96 @@
+.TH GHCI 4
+.SH NAME
+ghci \- generic driver for GPUs with a GHCI register interface
+.SH SYNOPSIS
+.B CONFIG_DRIVER_PCI_GHCI=y
+.PP
+Depends on
+.B CONFIG_DRIVER_GPU
+and
+.BR CONFIG_DRIVER_PCI .
+.PP
+.nf
+/dev/gpu\fIN\fP
+.fi
+.SH DESCRIPTION
+The driver controls PCI Express graphics cards that follow the GPU Host
+Controller Interface (GHCI), a register interface for a GPU that is not
+specific to one vendor.
+It binds
+.IP \(bu 3
+the Xilinx KC705 endpoint (vendor 0x10ee, device 0x7024) and the Amaterrace
+board (vendor 0x5441, device 0x4748), whatever class they report, and
+.IP \(bu 3
+any function of class 3D controller (03h, subclass 02h) or other display
+controller (03h, subclass 80h).
+.PP
+The class match is the weakest one, so the driver of a vendor for the same
+function is preferred.
+A function is kept only when the first register of BAR0 holds the GHCI magic
+number and the version is 1.0 (any minor version); otherwise it is left alone
+and the log says so.
+BAR0 holds the register window and the optional BAR2 a window onto the
+memory of the GPU.
+.PP
+The driver resets the GPU, starts its command processor and, if there is one,
+its display, has the command processor write the GPU's capability block, and
+registers the device.
+The node
+.BI /dev/gpu N
+is described in
+.BR gpu (4).
+The name that
+.B GPU_GET_INFO
+returns for the driver is
+.BI ghci: vendor : device
+with the PCI numbers in hexadecimal digits, which
+.BR ghcictl (1)
+uses to find the nodes.
+.PP
+The node is a display when the GPU has one.
+With a shader unit and the GSI1 shader instruction set it is also a renderer
+for the Vulkan command stream of the user space library; without them the log
+says
+.B display only
+and the node has no Vulkan.
+Whether the sessions of the GPU are kept apart in its address space depends on
+the GPU, and the log says which isolation it has.
+.PP
+The GPU raises its interrupts as a message (MSI-X or MSI) or on the INTx pin.
+A board that offers no interrupt is polled.
+On a bus whose DMA does not snoop the processor's caches the driver reaches
+host memory through uncached views.
+.PP
+There is no ioctl of the driver's own.
+.SH FILES
+.TP
+.BI /dev/gpu N
+Mode 0660, group 44.
+.PP
+The driver reads no firmware file.
+.SH DIAGNOSTICS
+.TP
+.B ghci: %s: GHCI %u.%u, %s
+The device runs;
+.B interrupt
+or
+.B polled
+says how its events reach the driver.
+.TP
+.B ghci: %04x:%04x: not GHCI 1.0 (magic %08x, version %08x)
+The function is not a GHCI GPU of this version and is not driven.
+.TP
+.B ghci: %s: no shader unit or no GSI1; display only
+.TP
+.B ghci: BAR2 not claimed (%d); no local window
+.TP
+.B ghci: host memory reached uncached (bus DMA %s)
+.SH BUGS
+The memory of the GPU is not offered to programs yet: every resource and blob
+is host memory.
+A session can hold up to 4096 resources of at most 256 MiB each.
+.SH SEE ALSO
+.BR gpu (4),
+.BR pci (4),
+.BR ghcictl (1),
+.BR gpu (8)

@@ -1,0 +1,84 @@
+.TH RPI5-FAN 4
+.SH NAME
+rpi5-fan \- Raspberry Pi 5 processor temperature and fan
+.SH SYNOPSIS
+.nf
+CONFIG_DRIVER_RPI5_FAN=y
+.fi
+.PP
+The driver needs the thermal core,
+.BR thermal (4).
+It has no device node of its own; the sensor, the fan and the receiver appear
+in
+.BR /dev/thermal .
+.SH DESCRIPTION
+The Raspberry Pi 5 reports the temperature of its processor through the
+monitor of the BCM2712, and has a four-pin connector for a fan on the board.
+This driver reads the temperature, turns the fan on and off, and gives both to
+the thermal core.
+.PP
+The temperature is read as a code and turned into thousandths of a degree with the
+slope and the offset that the device tree gives for its
+.B cpu-thermal
+zone.
+The fan is driven by channel 3 of the second PWM block of the RP1 chip, on its
+GPIO 45, and its speed is read back from a register of the same block.
+Without RP1 there is no temperature and no fan, and the driver does nothing.
+.PP
+The driver reads the temperature every polling period, which it takes from the
+zone's
+.B polling-delay
+(limited to 250 ms to 5 seconds; 1 second without one), gives the reading to the
+thermal core, and sets the level of the fan from the active trip points and the
+cooling maps of the zone, as the Linux driver for a PWM fan does with the same
+device tree.
+A temperature that cannot be read runs the fan at its highest level.
+.PP
+The thermal core sees three things:
+.TP
+The sensor
+.B bcm2712 cpu-thermal
+is a thermal zone that follows the processors, with the critical level of the
+zone.
+.TP
+The fan
+.B rpi5-fan
+has its speed and level readable, and takes a boost.
+.TP
+The receiver
+.B rpi5-fan
+carries out the strategy by choosing the set of trip points of the fan.
+.PP
+A boost is a level that the fan does not run below; the fan turns at the higher
+of the level of the trip points and the boost.
+The firmware strategy leaves the trip points of the device tree as they are.
+A
+.B MANUAL
+strategy whose noise axis is 67 or more brings every active trip point 5
+degrees lower, so that the fan turns sooner; every other strategy keeps the
+trip points of the tree.
+No strategy sets a trip point above the tree's, so the fan never turns slower
+than the tree asks for.
+.SH DIAGNOSTICS
+.TP
+.BI "rpi5-fan: " t " mC (status " s "), fan level " l " of " n " (duty " d " of " r ", channel " c "), " k " trips"
+The fan and the temperature were found, and the fan's first level.
+The line ends with
+.B " from the device tree"
+or
+.BR " built in" .
+.TP
+.BI "rpi5-fan: " t " mC (status " s "), no fan"
+The temperature was found and the fan was not.
+.TP
+.B "rpi5-fan: no RP1; no fan or temperature"
+.TP
+.BI "rpi5-fan: no fan (" error )
+.TP
+.BI "rpi5-fan: no temperature sensor (" error )
+The part that is named was not found.
+.TP
+.BI "rpi5-fan: strategy " n ", trips " d " mC below the tree's"
+A strategy was carried out.
+.SH SEE ALSO
+.BR thermal (4)

@@ -1,0 +1,204 @@
+.TH GRAPHICS 4
+.SH NAME
+graphics, graphics\-bootlfb, graphics\-pcat, graphics\-pc98 \- the 2D graphics device
+.SH SYNOPSIS
+.B CONFIG_DRIVER_GRAPHICS=y
+.PP
+and one of the drivers that draw:
+.PP
+.nf
+CONFIG_DRIVER_GRAPHICS_BOOTLFB=y    (graphics\-bootlfb)
+CONFIG_DRIVER_GRAPHICS_PCAT=y       (graphics\-pcat)
+CONFIG_DRIVER_GRAPHICS_PC98=y       (graphics\-pc98)
+.fi
+.PP
+.nf
+/dev/graphics
+.fi
+.SH DESCRIPTION
+The graphics device lets one program at a time draw on the screen without a GPU
+driver: it fills rectangles, draws lines, copies images and reads the glyphs of
+the console font.
+It is used by programs that run on boards that have only a boot framebuffer or
+a legacy display, for example an X server.
+Desktop programs that use a GPU use the nodes of
+.BR gpu (4)
+instead.
+.PP
+The device exists in three variants, selected by the kernel configuration; the
+requests and the rules for opening are the same in all of them and only the
+hardware behind them differs.
+A kernel is built with one of them.
+.TP
+.B graphics\-bootlfb
+Draws on the linear framebuffer that the loader or the firmware left, in the
+mode that the firmware set.
+The same driver draws the text console on it.
+Without a framebuffer there is no
+.BR /dev/graphics .
+.TP
+.B graphics\-pcat
+For PC/AT machines.
+Draws on the boot framebuffer when the loader passed one.
+Otherwise it uses a PCI Cirrus Logic adapter, and without one the VGA hardware
+in a 16 color planar mode.
+It also draws the text console and a splash while the system boots.
+.TP
+.B graphics\-pc98
+For NEC PC-98 machines.
+Uses a PC-98 Cirrus adapter in 640 by 480, and otherwise the graphic display
+controller (GDC) in a 16 color mode of 640 by 400.
+Its glyphs include JIS X 0208 characters.
+.PP
+The kernel config option
+.B CONFIG_DRIVER_GRAPHICS
+makes the kernel register the device.
+The variants of PC/AT and PC-98 always create the node, and an open fails with
+.B ENODEV
+when the hardware could not be set up; the variant for the boot framebuffer
+creates it only when a framebuffer was found.
+Without
+.B CONFIG_DRIVER_GRAPHICS
+the boot framebuffer driver draws only the text console and there is no node.
+.PP
+Only one open at a time is allowed: another open fails with
+.BR EBUSY .
+A request from a descriptor that is not the one open fails with
+.BR EBADF .
+Closing it leaves the graphics mode and brings the text console back.
+.PP
+A program asks for a mode with
+.B KERN_GRAPHICS_ENTER
+before it draws.
+The text console is stopped while the mode is entered.
+Until then only
+.BR KERN_GRAPHICS_GET_CAPS ,
+.B KERN_GRAPHICS_GET_MODES
+and
+.B KERN_GRAPHICS_ENTER
+work, and every other request fails with
+.BR ENXIO .
+.PP
+Once a GPU driver has shown its first image on the screen, the console and the
+device have left the display for good: every open and request fails with
+.BR ENODEV .
+.PP
+A color in a request is the number
+.IR 0x00RRGGBB .
+Where the hardware has fewer colors the color is mapped: the 8 bit mode of the
+PC/AT Cirrus takes 3 bits of red, 3 of green and 2 of blue, the PC/AT 16 color
+mode the nearest color of the 16, and an indexed boot framebuffer the nearest
+entry of its color table.
+.SH IOCTLS
+All requests use the group
+.BR 'g'
+and the structures of
+.IR <uapi/graphics.h> .
+Unknown requests fail with
+.BR EOPNOTSUPP .
+Any of the drawing requests fails with
+.B EINVAL
+for a rectangle or point that is outside the entered mode, and with
+.B EIO
+when the hardware does not draw.
+.TP
+.B KERN_GRAPHICS_GET_CAPS
+Return the capability bits (fill, line, pattern, the blits from 8 bit indexed,
+24 bit color and 1 bit data, flush and glyph) and the largest width and height
+of the modes.
+.TP
+.B KERN_GRAPHICS_GET_MODES
+List up to 16 modes as width, height, bits per pixel and stride; the reply gives
+the full count.
+A boot framebuffer lists the one mode that it has.
+Otherwise PC/AT lists 640x480 at 24 bits, 640x480 at 8 bits and 640x480 at
+4 bits, and PC-98 lists 640x480 at 24 bits, 640x480 at 8 bits and 640x400 at
+4 bits.
+.TP
+.B KERN_GRAPHICS_ENTER
+Enter graphics mode.
+The caller names a preferred width and height (both or neither, at most
+16384) and bits per pixel (0, 4, 8, 24 or 32); the reply is the mode that was
+entered, with its stride and capabilities.
+A boot framebuffer mode is whatever the firmware set and the preference is
+ignored.
+The Cirrus adapters use 24 bits when it is preferred and 8 bits otherwise.
+A second enter fails with
+.BR EINVAL ,
+and a failure of the hardware with
+.BR ENODEV .
+.TP
+.B KERN_GRAPHICS_GET_MODE
+Return the mode that is entered.
+.TP
+.B KERN_GRAPHICS_FILL_RECT, KERN_GRAPHICS_PATTERN_FILL
+Fill a rectangle with a color, or set only the pixels that an 8 by 8 pattern (a
+64 bit number) has set.
+.TP
+.B KERN_GRAPHICS_DRAW_LINE
+Draw a line between two points.
+.TP
+.B KERN_GRAPHICS_BLIT, KERN_GRAPHICS_BLIT_PATTERN
+Draw an image of pixels given by address, row stride and format:
+.B KERN_GRAPHICS_FORMAT_INDEX8
+(one palette index per pixel; the palette has up to 256 colors),
+.B KERN_GRAPHICS_FORMAT_RGB24
+(three bytes red, green, blue) or
+.B KERN_GRAPHICS_FORMAT_MONO1
+(one bit per pixel, the high bit first, with a foreground and a background
+color).
+The pattern form leaves the pixels untouched where the pattern is not set.
+A stride shorter than a row, an unknown format or a bad palette fails with
+.BR EINVAL .
+.TP
+.B KERN_GRAPHICS_FLUSH
+Make the drawing visible: with up to 32 rectangles, or with none for the whole
+screen.
+.TP
+.B KERN_GRAPHICS_GET_GLYPH
+Return the bitmap of one character of the built-in 8 by 16 font (a code point
+beyond ASCII returns a question mark on the boot framebuffer and PC/AT
+variants), with its width, height, stride and advance, in a buffer of at least
+32 bytes.
+The PC-98 variant returns JIS X 0208 characters 16 pixels wide and the rest 8
+wide.
+A character that is not available fails with
+.BR EINVAL .
+.SH FILES
+.TP
+.B /dev/graphics
+Mode 0666.
+.SH DIAGNOSTICS
+.TP
+.B graphics: boot framebuffer %ux%ux32 stride=%u
+.TP
+.B graphics: PC/AT Cirrus %ux%ux%u stride=%u
+.TP
+.B graphics: PC/AT VGA fallback %ux%ux4 planar
+One of these is printed by the PC/AT variant when a program enters graphics
+mode; it tells which hardware was chosen.
+.TP
+.B graphics: PCI Cirrus absent; VGA fallback ready
+The PC/AT variant found no Cirrus adapter.
+.TP
+.B graphics: PC-98 driver unavailable
+The PC-98 variant could not be prepared.
+.SH BUGS
+.B /dev/graphics
+has the same device number (0x00010001) as
+.BR /dev/ptmx
+of
+.BR pty (4).
+The owner and mode recorded by
+.BR chown (1)
+and
+.BR chmod (1)
+are kept by device number, so on a kernel that has both devices a change made
+to one is seen on the other, and
+.BR stat (2)
+gives both the same device number.
+.SH SEE ALSO
+.BR gpu (4),
+.BR console (4),
+.BR pty (4),
+.BR devfs (4)

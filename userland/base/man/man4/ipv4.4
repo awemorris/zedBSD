@@ -1,0 +1,256 @@
+.TH IPV4 4
+.SH NAME
+ipv4 \- the IPv4 protocol stack: TCP, UDP, ICMP, routes and interface ioctls
+.SH SYNOPSIS
+.B CONFIG_KERN_NET_IPV4=y
+.PP
+.nf
+\fBsocket(AF_INET, SOCK_STREAM, 0)\fP
+\fBsocket(AF_INET, SOCK_DGRAM, 0)\fP
+\fBsocket(AF_INET, SOCK_RAW, IPPROTO_ICMP)\fP
+.fi
+.PP
+This stack needs the network core,
+.BR net (4).
+There are no device nodes.
+.SH DESCRIPTION
+The IPv4 stack sends and receives IPv4 packets for the network interfaces.
+It contains IPv4 itself, ICMP, UDP, TCP and a table of IPv4 routes.
+The socket calls described in
+.BR socket (2)
+reach it through the family
+.BR AF_INET .
+The same code serves the family
+.B AF_INET6
+when the kernel has the IPv6 stack; see
+.BR ipv6 (4).
+The code that answers the interface and route
+.BR ioctl (2)
+requests below is also part of this stack, so these requests are available
+for IPv6 sockets and Wi-Fi interfaces as well.
+.SS Sockets
+.TP
+.B SOCK_STREAM
+TCP.
+The protocol argument is 0 or
+.BR IPPROTO_TCP .
+The listen backlog is at most 16.
+TCP uses selective acknowledgements and window scaling.
+Congestion control is Reno or CUBIC; a new connection starts with CUBIC unless
+.B net.tcp.congestion
+has set another.
+.TP
+.B SOCK_DGRAM
+UDP.
+.TP
+.B SOCK_RAW
+ICMP only.
+The protocol argument is 0 or
+.BR IPPROTO_ICMP ;
+any other fails with
+.BR EPROTONOSUPPORT .
+Raw sockets can be made only by the superuser.
+.SS Socket options
+.TP
+.B SO_BINDTODEVICE
+Takes the NUL-terminated name of an interface and makes the socket use only
+that interface.
+An empty name removes the binding, and a name that no interface has fails with
+.BR ENODEV .
+.TP
+.B SO_BROADCAST
+For UDP sockets: allows sending to a broadcast address.
+.TP
+.BR IP_TOS ", " IP_RECVTOS
+At level
+.BR IPPROTO_IP ;
+the type of service byte of the packets sent, and the request to receive the
+byte of each received datagram as a control message.
+The low eight bits of the value are used.
+A TCP socket always keeps the ECN bits of the byte clear.
+.TP
+.BR TCP_NODELAY ", " TCP_MAXUNACKTIME
+At level
+.BR IPPROTO_TCP .
+.B TCP_MAXUNACKTIME
+is a number of seconds; when sent data makes no progress for that time the
+connection is reset.
+0, the default, turns it off.
+.TP
+.B TCP_CONGESTION
+The name of the congestion control, "reno" or "cubic".
+Another name fails with
+.BR ESRCH .
+.TP
+.BR TCP_KEEPIDLE ", " TCP_KEEPINTVL ", " TCP_KEEPCNT
+The idle time in seconds before the first keep-alive probe, the seconds
+between probes and the number of unanswered probes after which the connection
+is dropped; used when
+.B SO_KEEPALIVE
+is set.
+Each value is from 1 to 2147483.
+.PP
+The options of the socket level that all sockets share are in
+.BR net (4).
+.SH IOCTLS
+These requests are made on any socket of the family
+.BR AF_INET .
+The argument is a pointer to a
+.IR "struct ifreq" ,
+as defined in
+.IR <uapi/netif.h> ,
+unless another structure is named.
+The requests that only read are open to every user; the requests that change
+anything need the superuser, and fail with
+.B EPERM
+for others.
+.TP
+.B SIOCGIFCONF
+Lists the interfaces in a
+.IR "struct ifconf" ,
+one
+.I struct ifreq
+with the name and index for each interface.
+The length
+.I ifc_len
+must be a multiple of the size of a
+.IR "struct ifreq" ,
+else the request fails with
+.BR EINVAL .
+With no buffer, or a length of 0, the length needed is returned.
+With a buffer that is too short, as many interfaces as fit are returned.
+.TP
+.BR SIOCGIFNAME ", " SIOCGIFINDEX
+Convert between the interface number (\fIifr_ifindex\fP) and the name.
+.TP
+.BR SIOCGIFFLAGS ", " SIOCSIFFLAGS
+Read or set the flags.
+The flags that appear are
+.BR IFF_UP ,
+.BR IFF_BROADCAST ,
+.BR IFF_LOOPBACK ,
+.B IFF_RUNNING
+and
+.BR IFF_MULTICAST .
+Setting changes only
+.BR IFF_UP :
+setting it opens the interface, and clearing it closes the interface.
+.TP
+.B SIOCGIFHWADDR
+The hardware address.
+.TP
+.BR SIOCGIFMTU ", " SIOCSIFMTU
+Read or set the MTU.
+A value of 0 sets the default of the driver.
+A value below 1280 or above the largest that the driver allows fails with
+.BR EINVAL .
+It fails with
+.B EBUSY
+while the interface is being opened or closed, and with
+.B ENODEV
+when the interface is going away.
+.TP
+.B SIOCGIFSTATS
+Returns in
+.I ifr_data
+the counters of packets, bytes, errors and dropped packets in each direction,
+the MTU and the link speed in Mbit/s.
+.TP
+.BR SIOCGIFADDR ", " SIOCSIFADDR
+Read or set the IPv4 address.
+.TP
+.BR SIOCGIFNETMASK ", " SIOCSIFNETMASK
+Read or set the netmask.
+.TP
+.BR SIOCGIFBRDADDR ", " SIOCSIFBRDADDR
+Read or set the broadcast address.
+When the address and the netmask are set and the broadcast address is not,
+the broadcast address is made from them.
+.PP
+Setting an address, a netmask or a broadcast address replaces the route of the
+network that is directly connected.
+A request that sets one of these takes a
+.I sockaddr_in
+of the family
+.BR AF_INET ;
+another family fails with
+.BR EAFNOSUPPORT .
+A request on an interface that has no IPv4 setting fails with
+.BR ENODEV .
+.TP
+.B SIOCADDRT
+.TP
+.B SIOCDELRT
+.TP
+.B SIOCGRTENTRY
+Add, delete and read a route, with a
+.I struct rtentry
+of
+.IR <uapi/route.h> .
+The destination, the gateway and the netmask are
+.I sockaddr_in
+values.
+The flags of an added route must include
+.BR RTF_UP ,
+and may include
+.BR RTF_GATEWAY ,
+.BR RTF_HOST ,
+.BR RTF_STATIC ,
+.B RTF_DYNAMIC
+and
+.BR RTF_CONNECTED ;
+.B RTF_GATEWAY
+is set exactly when the gateway is not 0, and a host route has the netmask
+255.255.255.255.
+The netmask must be a run of one bits followed by zeros.
+When
+.I rt_ifindex
+is 0 the interface that reaches the gateway is used, and
+.B ENETUNREACH
+is returned when there is none.
+A delete names the route by its destination and netmask, and by the interface
+when it is not 0; a delete matching no route fails with
+.BR ENOENT ,
+and one matching several with
+.BR EBUSY .
+.PP
+All requests fail with
+.B EFAULT
+when the argument is 0, and with
+.B EOPNOTSUPP
+for a request that this stack does not know.
+.PP
+The requests for Wi-Fi interfaces are described in
+.BR wifi (4)
+and those for IPv6 in
+.BR ipv6 (4).
+.SH SYSCTL
+.TP
+.B net.tcpstats
+Read only.
+Lists each TCP socket with its state and counters, in the structures defined
+in
+.IR <uapi/sysctl.h> .
+Sockets of both IPv4 and IPv6 are included.
+.TP
+.B net.tcp.congestion
+The congestion control that new TCP sockets start with, as a string:
+.B reno
+or
+.BR cubic .
+Only the superuser can set it; an unknown name fails with
+.BR ESRCH ,
+and an empty one with
+.BR EINVAL .
+.SH BUGS
+The IPv4 route table holds at most 16 routes.
+The kernel has no options to join an IP multicast group.
+.SH SEE ALSO
+.BR net (4),
+.BR ipv6 (4),
+.BR ethernet (4),
+.BR wifi (4),
+.BR ifconfig (8),
+.BR route (8),
+.BR networkd (8),
+.BR dhcpc (8)

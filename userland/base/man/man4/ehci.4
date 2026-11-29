@@ -1,0 +1,72 @@
+.TH EHCI 4
+.SH NAME
+ehci \- USB 2.0 EHCI host controllers
+.SH SYNOPSIS
+.nf
+CONFIG_DRIVER_PCI_EHCI=y
+.fi
+.PP
+The driver needs the USB core,
+.BR usb (4),
+and the PCI bus.
+It has no device node.
+.SH DESCRIPTION
+The
+.B ehci
+driver runs the USB host controllers that follow the Enhanced Host Controller
+Interface and sit on the PCI bus: the functions of PCI class 0x0c0320, whatever
+their vendor and device.
+It serves devices that run at high speed (480 Mbit/s).
+The controller registers with
+.BR usb (4)
+as a bus.
+.PP
+An EHCI controller has no way to talk to a low or full speed device.
+Such devices are served by the companion controllers that the EHCI controller
+announces in its registers, which are
+.BR uhci (4)
+or
+.BR ohci (4)
+controllers.
+When a device that is not high speed is connected to a port of the EHCI
+controller, the driver hands the port over to the companion controller, and the
+device is served there.
+If the controller announces no companion, a device that is not high speed on one
+of its ports cannot be used.
+.PP
+The driver does not do split transactions.
+A device that runs at low or full speed behind a high speed hub is therefore not
+served by this driver: a request for a device that is not at high speed is
+refused with
+.BR ENOTSUP .
+Isochronous endpoints are refused in the same way.
+For an interrupt endpoint the driver accepts an interval of up to 14 (in the
+exponent form of the USB descriptors) and refuses a longer one with
+.BR ENOTSUP .
+.PP
+A thread of the driver looks at the root ports to tell the USB core about a
+device that came or went.
+.SH DIAGNOSTICS
+.TP
+.BI "ehci: PCI controller, ports=" n " version=" x
+A controller was started.
+.TP
+.BI "ehci: attach failed at stage '" stage "' (error " error )
+The controller could not be started.
+.TP
+.BI "ehci: " stage "; controller quarantined"
+A fatal error was found at the named stage, and the controller was taken out of
+use.
+.TP
+.B ehci: invalid IRQ status; controller quarantined
+The controller's registers could no longer be read.
+.SH BUGS
+There are no isochronous transfers, so
+.BR usb-audio (4)
+cannot play or record on a device behind this controller.
+Devices that are not high speed and sit behind a high speed hub are not served.
+.SH SEE ALSO
+.BR usb (4),
+.BR uhci (4),
+.BR ohci (4),
+.BR xhci (4)

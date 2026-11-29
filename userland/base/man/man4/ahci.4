@@ -1,0 +1,117 @@
+.TH AHCI 4
+.SH NAME
+ahci \- SATA AHCI host controller driver
+.SH SYNOPSIS
+.nf
+CONFIG_DRIVER_PCI_AHCI=y
+/dev/sd\fIX\fP    /dev/sd\fIX\fP\fIN\fP
+.fi
+.PP
+The driver needs
+.BR pci (4).
+.SH DESCRIPTION
+The
+.B ahci
+driver attaches to SATA host controllers that follow the Advanced Host
+Controller Interface.
+It matches every PCI function of class SATA, AHCI 1.0, and also a list of Intel
+controllers that the firmware has put into RAID mode (class RAID, vendor Intel,
+and a listed device number), which keep the AHCI register block of the SATA
+controller.
+.PP
+Each port that has a link is examined.
+A port is used when it holds an ATA disk.
+Ports with another kind of device (ATAPI, a port multiplier or an enclosure
+management bridge) are not used, and a line is logged.
+The driver identifies the disk and registers it with the disk layer under the
+next free
+.BI sd X
+name, for example
+.B sda
+for the first, as described in
+.BR disk (4).
+The disks of every controller share the one series of names, in the order they
+are found.
+.PP
+A disk is refused, and a line is logged with the reasons, when it does not
+support 48-bit addressing, reports no capacity, or has a logical sector size
+that is not a power of two between 512 bytes and 64 KiB.
+The disk layer opens only the disks with a sector size of 512 or 4096 bytes.
+.PP
+The driver issues one command at a time on each port.
+The commands are the 48-bit DMA read and write, the cache flush and the
+identify.
+Data moves through a bounce buffer of 64 KiB for each port, so a request is at most
+that large.
+A command is given 30 seconds.
+A request that times out or meets a link fault is run again, up to twice more; a
+port that cannot be brought back is taken out of service, and its requests
+fail.
+The write cache of the disk is flushed when the last descriptor of the node is
+closed, at shutdown, and before the machine enters S0 idle; on resume the
+links of the ports are reset.
+.PP
+The controller uses MSI when it has it and the interrupt line otherwise.
+.PP
+When the controller is a function of an Intel chipset in RAID mode, NVMe drives
+that the chipset has moved behind it are not visible.
+The driver reads the chipset's remapping registers and, when a drive is
+hidden, logs how many; the drives are reached when the firmware's SATA mode is
+set to AHCI.
+.SH IOCTLS
+The driver has no requests of its own that a program can make beyond those
+of
+.BR disk (4).
+.SH FILES
+.TP
+.BI /dev/sd X
+A disk.
+Mode 0600, owner root, group 0.
+.TP
+.BI /dev/sd X N
+A partition.
+Mode 0600, owner root, group 0.
+.SH SYSCTL
+.TP
+.B hw.diskstats
+The disks are listed as ATA (kind IDE) disks.
+.SH DIAGNOSTICS
+In the lines of the driver
+.I n
+is the number of the controller, counting from 0, and
+.I p
+the number of the port.
+.TP
+.BI "ahci" n ": PCI " address " class=" c " version=" v " cap=" c " ports=" mask " slots=" s " " irq
+A controller attached.
+.TP
+.BI "ahci" n ": port " p ": " model " sectors=" high : low " sector-size=" size " [write-cache]"
+A disk was identified.
+.TP
+.BI "ahci" n ": port " p ": /dev/" name
+The disk was registered under the name.
+.TP
+.BI "ahci" n ": port " p ": signature " sig " not supported"
+The device on the port is not an ATA disk.
+.TP
+.BI "ahci" n ": port " p ": " model " not supported (" reasons ")"
+The disk was refused.
+.TP
+.BI "ahci: Intel RST hides " k " NVMe drive(s); switch the firmware's SATA mode to AHCI to reach them"
+The chipset is in RAID mode and hides NVMe drives.
+.TP
+.BI "ahci: attach failed at " stage " (" error ")"
+The controller could not be set up.
+.TP
+.BI "ahci" n ": port " p ": recovery failed; port out of service"
+A failed command could not be recovered from.
+.SH BUGS
+The driver does not use native command queueing or TRIM, does not manage the
+power of the SATA links, does not handle the hot-plug of disks, and does not
+use ATAPI devices.
+.SH SEE ALSO
+.BR disk (4),
+.BR pci (4),
+.BR nvme (4),
+.BR vmd (4),
+.BR devfs (4)

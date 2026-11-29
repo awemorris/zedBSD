@@ -1,0 +1,115 @@
+.TH PCI 4
+.SH NAME
+pci \- PCI and PCI Express bus support
+.SH SYNOPSIS
+.nf
+CONFIG_DRIVER_PCI=y
+.fi
+.PP
+The bus core has no device node of its own.
+The functions it finds are listed through
+.BR /dev/system .
+.SH DESCRIPTION
+The PCI core finds the functions on the PCI and PCI Express buses of the
+machine and attaches the drivers that match them.
+It is the base of every driver for a device on those buses, such as
+.BR nvme (4),
+.BR ahci (4),
+.BR vmd (4)
+and
+.BR lpss-i2c (4).
+.PP
+The host bridge that gives access to configuration space is supplied by the
+platform; the core is the same on every platform that has PCI.
+The core scans each bus for the functions that answer at the 32 device
+numbers, follows every PCI-to-PCI bridge to the bus behind it, and keeps a record of
+each function: its address (segment, bus, device, function), vendor and
+product, subsystem identifiers and class code.
+It sizes the base address registers of each function.
+On a PC with ACPI, a memory BAR that the firmware left without an address is
+given one from the windows that the host bridge describes, and a function that
+waits for such an address is attached afterwards.
+.PP
+Each driver gives the core a table of the vendor, product, subsystem or class
+codes that it supports.
+When the table of a driver matches a function, the driver is bound to the
+function; a driver may also be written for a whole class, as
+.B nvme
+is.
+A driver asks the core for the interrupts of its function.
+Among the kinds that the driver allows, the core tries MSI-X first, then MSI,
+then the interrupt line.
+While a message interrupt is in use, the core sets the function's INTx disable
+bit.
+.PP
+When the machine enters the S0 idle state, the
+core stops every bound function: the driver of the function is asked to suspend, the
+configuration of the function is saved, and the function is put into the D3hot power
+state.
+The saved configuration includes the PCI Express link control and the
+L1 PM substates, and the Active State Power Management setting is written
+back after the substates.
+The functions behind a bridge are suspended before the bridge.
+A function without a driver is left alone, except that the configuration is saved and
+restored for a bridge above a function that has a driver, whose bus numbers and windows may
+be lost.
+If any function fails to suspend, those already suspended are resumed again and the machine
+does not enter the idle state.
+A bound driver that has no suspend operation prevents the idle state in the
+same way.
+On resume the steps run in the reverse order.
+A driver that reports that its function lost its state is detached and attached again.
+.PP
+The list of the functions is read with the
+.B KERN_SYSTEM_GET_PCI_DEVICE
+request of
+.BR system (4).
+.SH IOCTLS
+The request is made on
+.BR /dev/system ;
+see
+.BR system (4).
+.TP
+.B KERN_SYSTEM_GET_PCI_DEVICE
+Describe the function at an index in a
+.IR "struct system_pci_device_info" .
+The caller sets the
+.I index
+field, counting up from 0; the functions are in the same order every time the
+request is made.
+The structure returns the segment, bus, device and function numbers, the
+revision, base class, subclass, programming interface and header type, the
+vendor and product, the subsystem vendor and product, and the name of the bound driver
+(empty when none is bound).
+The request fails with
+.B ENOENT
+when there is no function at the index, and with the error of the copy when the
+structure cannot be read or written.
+The
+.B lspci
+command lists the functions in this way.
+.SH FILES
+.TP
+.B /dev/system
+Mode 0666.
+.SH DIAGNOSTICS
+After the functions are attached the kernel lists them, once when the PCI
+functions are first attached and, on a machine with ACPI, again after the functions that
+waited for an address are attached:
+.TP
+.BI "pci: " ssss : bb : dd . f " " vvvv : pppp " class " cccccc " driver=" name
+One function, with the segment, bus, device and function numbers, the vendor and
+product, and the class code in hexadecimal.
+The driver is shown when one is bound.
+.TP
+.BI "pci: " address " BAR" n " size " size " not taken (" error "): ..."
+A driver asked to resize a base address register (through the Resizable BAR
+capability) and the hardware did not take the new size; the old size is given
+back.
+.TP
+.BI "pci: service publication failed (" error "), detach retained (" error ")"
+A driver attached to its function but the subsystem that uses it could not be
+published, and the cleanup of the function failed, so the driver stays bound.
+.SH BUGS
+The core does not handle the hot-plug of PCI functions: the functions are the
+ones found when the buses were scanned.

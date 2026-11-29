@@ -1,0 +1,308 @@
+.TH TTY 4
+.SH NAME
+tty \- the controlling terminal and the terminal interface
+.SH SYNOPSIS
+.nf
+/dev/tty
+.fi
+.PP
+The terminal interface is part of every kernel.
+It has no configuration option.
+.SH DESCRIPTION
+.B /dev/tty
+is the controlling terminal of the process that opens it.
+Every operation on the descriptor reaches whichever terminal is the
+controlling terminal of the calling process at that moment, so a process
+that gives up its terminal, or gets another, is followed by its
+.B /dev/tty
+descriptors.
+Opening
+.B /dev/tty
+fails with
+.B ENXIO
+when the process has no controlling terminal; after a terminal has been
+given up, reads, writes and ioctl requests on an already open descriptor
+fail with
+.B ENXIO
+too.
+.PP
+The rest of this page describes the interface that every terminal has: the
+virtual terminals of
+.BR console (4)
+and the slave side of
+.BR pty (4).
+.SS Sessions and job control
+A session leader that opens the slave of a pseudo terminal without
+.BR O_NOCTTY ,
+or that makes the
+.B TIOCSCTTY
+request on a terminal, makes that terminal its controlling terminal.
+A terminal belongs to one session at a time, and one that another session holds
+cannot be claimed (\fBEPERM\fP).
+The terminal has a foreground process group.
+A process of the session that is not in that group is a background process.
+.PP
+A background process that reads from its controlling terminal is sent
+.BR SIGTTIN ;
+one that writes to it is sent
+.B SIGTTOU
+if the
+.B TOSTOP
+flag is set, and one that changes the terminal's settings, flushes it or
+controls its flow with an ioctl request is always sent
+.BR SIGTTOU .
+By default the signal stops the process.
+If the signal is caught, it is sent and the operation fails with
+.BR EINTR .
+If the signal is ignored or blocked, a read fails with
+.B EIO
+and a write or an ioctl request goes on.
+If the process group is orphaned, the operation fails with
+.BR EIO .
+.PP
+The characters of
+.B VINTR
+(default control-C),
+.B VQUIT
+(control-\e) and
+.B VSUSP
+(control-Z) send
+.BR SIGINT ,
+.B SIGQUIT
+and
+.B SIGTSTP
+to the foreground process group when
+.B ISIG
+is set; they are not queued for reading unless
+.B ISIG
+is off.
+Unless
+.B NOFLSH
+is set, the input queue is discarded when a signal character arrives.
+.SS Canonical mode
+When
+.B ICANON
+is set, input is gathered into lines.
+A line is ended by a newline,
+.B VEOL
+or
+.B VEOF
+and can be read once it is ended.
+A line holds at most 256 bytes; further characters of an unfinished line are
+dropped.
+A read returns one line at most, or part of one if the buffer is smaller.
+.B VEOF
+at the start of a line makes a read return 0.
+Up to eight finished lines are kept.
+The editing characters are
+.B VERASE
+(default backspace, 8),
+.B VKILL
+(control-U),
+.B VWERASE
+(control-W, with
+.BR IEXTEN ),
+.B VREPRINT
+(control-R, with
+.BR IEXTEN )
+and
+.B VLNEXT
+(control-V, with
+.BR IEXTEN ),
+which quotes the next character.
+.SS Noncanonical mode
+When
+.B ICANON
+is not set, a byte is available as it arrives, and up to 512 bytes are kept.
+A read returns as the
+.B VMIN
+and
+.B VTIME
+values say: with
+.B VMIN
+above 0 it waits for that many bytes (at most the size of the buffer), and
+.B VTIME
+above 0 is the time in tenths of a second between bytes after the first;
+with
+.B VMIN
+0 and
+.B VTIME
+above 0 it waits that long for a first byte and returns 0 if none came;
+with both 0 it returns at once.
+.PP
+A non-blocking descriptor never waits: a read with no data fails with
+.BR EAGAIN .
+.SS Flags that have effect
+Input:
+.BR ICRNL ,
+.BR INLCR ,
+.B IGNCR
+and
+.B ISTRIP
+are applied to every byte; with
+.B IXON
+the characters
+.B VSTOP
+(control-S) and
+.B VSTART
+(control-Q) stop and start output.
+Output:
+.B OPOST
+with
+.B ONLCR
+writes a newline as a carriage return and a newline.
+Local:
+.BR ISIG ,
+.BR ICANON ,
+.BR IEXTEN ,
+.BR NOFLSH ,
+.B TOSTOP
+and the echo flags
+.BR ECHO ,
+.BR ECHOE ,
+.BR ECHOK ,
+.BR ECHONL
+and
+.BR ECHOCTL .
+Control:
+.B CS8
+must be set;
+.BR CREAD ,
+.B CLOCAL
+and the other control, delay and fill flags are stored and returned and have
+no further effect, since a terminal here has no wire.
+The remaining input flags
+.RB ( IGNBRK ,
+.BR BRKINT ,
+.BR IGNPAR ,
+.BR PARMRK ,
+.BR INPCK ,
+.BR IXOFF
+and
+.BR IXANY )
+likewise have no effect.
+.PP
+The initial settings are
+.B ICRNL
+and
+.B IXON
+for input,
+.B OPOST
+and
+.B ONLCR
+for output,
+.BR CREAD ,
+.B CS8
+and
+.B CLOCAL
+for control, and
+.BR ECHO ,
+.BR ECHOE ,
+.BR ECHOK ,
+.BR ECHOCTL ,
+.BR ICANON ,
+.B IEXTEN
+and
+.B ISIG
+as local flags, with
+.B VMIN
+1,
+.B VTIME
+0 and both speeds 9600.
+.SH IOCTLS
+The requests are defined in
+.IR <uapi/termios.h> .
+.TP
+.B TCGETS
+Return the settings in a
+.IR "struct termios" .
+.TP
+.B TCSETS
+Set the settings now.
+.TP
+.B TCSETSW
+Set the settings after the output has been written.
+.TP
+.B TCSETSF
+Set the settings after the output has been written, discarding input that has
+not been read.
+.IP
+Each of the three fails with
+.B EINVAL
+if
+.B CS8
+is not set in
+.I c_cflag
+or if a speed is not one of 0, 50, 75, 110, 134, 150, 200, 300, 600, 1200,
+1800, 2400, 4800, 9600, 19200 or 38400.
+.TP
+.B TIOCGWINSZ
+Return the window size in a
+.IR "struct winsize" .
+A virtual terminal starts with the size of the console;
+a pseudo terminal starts with zeros.
+.TP
+.B TIOCSWINSZ
+Set the window size.
+When it changes, the foreground process group is sent
+.BR SIGWINCH .
+.TP
+.B "TIOCGPGRP, TIOCGSID"
+Return the foreground process group, or the session, of the terminal.
+Fail with
+.B ENOTTY
+if the terminal is not the controlling terminal of the caller.
+.TP
+.B TIOCSPGRP
+Set the foreground process group, which must be a group of the caller's
+session.
+Fails with
+.B ENOTTY
+if the terminal is not the caller's controlling terminal and with
+.B EPERM
+if the group is not in the session.
+.TP
+.B TIOCSCTTY
+Make the terminal the caller's controlling terminal.
+Only a session leader may; others get
+.BR EPERM .
+.TP
+.B TIOCNOTTY
+Give up the controlling terminal (\fBENOTTY\fP if it is not one).
+.TP
+.B TIOCFLUSH
+Discard the input queue (\fBTCIFLUSH\fP), the output queue (\fBTCOFLUSH\fP)
+or both (\fBTCIOFLUSH\fP), as the integer argument says.
+.TP
+.B TCXONC
+Suspend output (\fBTCOOFF\fP), resume it (\fBTCOON\fP), or send the
+\fBVSTOP\fP (\fBTCIOFF\fP) or \fBVSTART\fP (\fBTCION\fP) character.
+.TP
+.B TIOCDRAIN
+Wait until the output has been written.
+.TP
+.B TCSBRK
+Wait until the output has been written.
+A negative duration fails with
+.BR EINVAL .
+A terminal has no line on which to send a break, so none is sent.
+.PP
+.B TIOCGPTN
+and
+.B TIOCSPTLCK
+are requests of the master of a pseudo terminal; see
+.BR pty (4).
+Any other request fails with
+.BR EOPNOTSUPP .
+.SH FILES
+.TP
+.B /dev/tty
+Mode 0666.
+.SH BUGS
+The input flags listed above as having no effect are stored but not acted on,
+and a break condition is never produced.
+.SH SEE ALSO
+.BR console (4),
+.BR pty (4),
+.BR ioctl (2),
+.BR setsid (2)

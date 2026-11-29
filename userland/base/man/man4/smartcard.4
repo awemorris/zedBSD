@@ -1,0 +1,156 @@
+.TH SMARTCARD 4
+.SH NAME
+smartcard \- smart card slots
+.SH SYNOPSIS
+.nf
+CONFIG_DRIVER_SMARTCARD=y
+/dev/smartcard\fIN\fP
+.fi
+.PP
+The class is built when either
+.B CONFIG_DRIVER_SMARTCARD
+or
+.B CONFIG_DRIVER_USB_CCID
+is set.
+Its only source of slots is
+.BR usb-ccid (4).
+.SH DESCRIPTION
+Every slot of a smart card reader is a node
+.BI /dev/smartcard N
+that a program uses to see whether a card is in the slot, to power it and to
+exchange APDUs with it.
+The number
+.I N
+is the lowest that is free, and at most 16 slots exist at a time.
+The reader's driver provides the slots; the commands go to the card through the
+reader, which frames them as the card needs.
+The exchange is by whole APDUs (the units of ISO 7816-4); the kernel does not
+provide a character or TPDU level.
+.PP
+Any number of opens can read the state of the slot and the events of cards that
+come and go.
+Only one open at a time may use the card.
+.B CCID_POWER_ON
+below gives the open a claim of the slot, powers the card and returns its
+answer to reset; the open that holds the claim alone may send APDUs.
+The claim and the power end with
+.B CCID_POWER_OFF
+or with the last close of the file that holds them, which also powers the
+card off.
+.PP
+.BR read (2)
+returns
+.I "struct ccid_event"
+records, whole ones only: a buffer smaller than one record fails with
+.BR EINVAL .
+A read waits for a record unless the file is
+.BR O_NONBLOCK ,
+when it fails with
+.BR EAGAIN ;
+a signal ends the wait with
+.BR EINTR .
+After the slot is gone and the queue is empty a read fails with
+.BR ENODEV .
+An open keeps at most 16 records and drops the oldest when it is full.
+.BR poll (2)
+reports
+.B POLLIN
+while a record waits and
+.B POLLHUP
+when the slot is gone.
+.PP
+When a card comes or goes the kernel also posts a change on
+.BR /dev/system ;
+see
+.BR system (4).
+.PP
+The request numbers and the structures belong to zedBSD; they are not the
+interface of PC/SC.
+.SH IOCTLS
+The requests are defined in
+.I <uapi/ccid.h>
+and use the group character
+.BR S .
+An unknown request fails with
+.BR ENOTTY ,
+and any request on a slot that is gone fails with
+.BR ENODEV .
+.TP
+.B CCID_GET_INFO
+Return a
+.I "struct ccid_info"
+that describes the slot: the vendor, product and version of the reader, its
+interface number, the slot number and the number of slots of the reader, the
+feature bits and the largest message of the CCID class descriptor, the longest
+command and the longest answer that the slot takes, flags, and the name of the
+reader.
+The flag
+.B CCID_INFO_EXTENDED_APDU
+says that the reader takes extended APDUs, and
+.B CCID_INFO_CLAIMED
+that this open holds the claim of the slot.
+.TP
+.B CCID_GET_STATUS
+Return a
+.I "struct ccid_status"
+with the state of the slot,
+.B CCID_CARD_ABSENT
+(0),
+.B CCID_CARD_PRESENT
+(1) or
+.B CCID_CARD_POWERED
+(2), the answer to reset of a powered card with its size (at most 33 bytes),
+and a count that grows at every insertion and removal.
+.TP
+.B CCID_POWER_ON
+Take the claim of the slot for this open, power the card and return a
+.I "struct ccid_status"
+with the answer to reset.
+It fails with
+.B EBUSY
+when another open holds the claim, and with
+.B ENXIO
+when there is no card.
+When the claim was taken by this request and the card could not be powered, the
+claim is given back.
+.TP
+.B CCID_POWER_OFF
+Power the card off and give the claim up.
+It fails with
+.B EPERM
+when this open does not hold the claim.
+.TP
+.B CCID_TRANSMIT
+Send a command APDU and receive the answer, with a
+.I "struct ccid_transmit"
+that holds the address and the size of the command, the address and the capacity
+of the answer, and a timeout in milliseconds.
+The timeout is 30000 when it is given as 0 and is cut to 120000.
+The kernel stores the size of the answer, which includes its status word.
+The command must be at least 4 bytes and at most the slot's longest command,
+and the capacity of the answer at least 2, or the request fails with
+.BR EINVAL ;
+a capacity beyond the slot's longest answer is cut to it.
+An APDU is at most 65544 bytes.
+The request fails with
+.B EPERM
+when this open does not hold the claim, and with
+.B ENXIO
+when the card is not powered, or has gone since it was powered.
+.SH FILES
+.TP
+.BI /dev/smartcard N
+Mode 0600, owner root, group 0.
+The session manager of the desktop gives the nodes to the user who owns the seat.
+.SH DIAGNOSTICS
+.TP
+.BI "smartcard: /dev/smartcard" N ": " name " slot " s " of " n
+A slot was published.
+.SH BUGS
+The exchange is by APDU only.
+At most 16 slots exist at a time.
+.SH SEE ALSO
+.BR usb-ccid (4),
+.BR usb (4),
+.BR system (4),
+.BR devfs (4)

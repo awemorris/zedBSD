@@ -1,0 +1,72 @@
+.TH RPI5-HDMI-AUDIO 4
+.SH NAME
+rpi5-hdmi-audio \- the HDMI sound of the Raspberry Pi 5
+.SH SYNOPSIS
+.nf
+CONFIG_DRIVER_RPI5_HDMI_AUDIO=y
+/dev/dsp\fIN\fP
+/dev/mixer\fIN\fP
+.fi
+.PP
+The driver needs the sound framework,
+.BR audio (4).
+.SH DESCRIPTION
+The
+.B rpi5-hdmi-audio
+driver plays sound through the HDMI ports of the Raspberry Pi 5.
+It does not set a port up.
+The firmware has brought up the port that the monitor is on before the kernel
+starts, and the driver uses what the firmware left: it reads the state of the
+port, and it writes only the audio FIFO of the port, the audio InfoFrame in the
+packet memory, the gate of the port's audio clock and a DMA channel of its own.
+.PP
+The driver looks at the ports once, while the system starts.
+The first port that is out of reset, has its clocks running, sends HDMI (not
+DVI) and sees a monitor becomes the one sound device.
+If no port qualifies, there is no sound device.
+A monitor connected later does not create one.
+The ports are described by the device tree
+.RB ( brcm,bcm2712-hdmi0 ,
+.BR brcm,bcm2712-hdmi1 ,
+and the display and clock blocks around them).
+.PP
+The device plays sound only, in one format: two channels of 16-bit samples at
+48000 a second.
+It has no hardware volume, so
+.B KERN_AUDIO_SET_VOLUME
+fails with
+.BR ENOTSUP .
+.PP
+While a stream runs, a kernel thread looks at the port every 10 ms.
+It checks that the port still takes sound, and writes again what the firmware
+may have changed.
+When the port stops taking sound, for instance because the monitor was
+unplugged, the thread stops the DMA and lets the stream advance by the clock,
+dropping the sound, so that a program that writes or drains does not stall.
+The sound is carried by the DMA again when the port takes sound again.
+.SH FILES
+.TP
+.B "/dev/dspN, /dev/mixerN"
+The sound device; modes and requests are described in
+.BR audio (4).
+.SH DIAGNOSTICS
+Lines that start with
+.B "rpi5-hdmi-audio: probe"
+record the registers that the driver read while it looked for a port.
+.TP
+.BI "rpi5-hdmi-audio: hdmi" p " stepping " s " dreq " d " (tree agrees " 0|1 ") dma channel " c " irq " i " tmds " hz " Hz; 48 kHz 16-bit stereo"
+Port
+.I p
+is published as the sound device.
+.TP
+.B rpi5-hdmi-audio: no HDMI port takes sound; no audio device
+No port qualified.
+.TP
+.BI "rpi5-hdmi-audio: hdmi" p " not offered (" error )
+The chosen port could not be set up as a sound device.
+.SH BUGS
+There is no recording and no hardware volume, and the format is fixed.
+The device exists only if a monitor was connected when the system started.
+.SH SEE ALSO
+.BR audio (4),
+.BR audiod (8)

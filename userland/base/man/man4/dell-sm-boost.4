@@ -1,0 +1,99 @@
+.TH DELL-SM-BOOST 4
+.SH NAME
+dell-sm-boost \- thermal control of Dell laptops through ACPI WMI
+.SH SYNOPSIS
+.nf
+CONFIG_DRIVER_DELL_SMM_BOOST=y
+.fi
+.PP
+The driver needs the thermal core,
+.BR thermal (4),
+and
+.BR acpi (4).
+It has no device node of its own; its fans and its receiver appear in
+.BR /dev/thermal .
+.SH DESCRIPTION
+On a Dell laptop the embedded controller runs the fans by itself.
+This driver lets the thermal core (see
+.BR thermal (4))
+read the speed of the fans, choose the BIOS thermal mode, and raise a fan above the level that the
+controller chose.
+All of it goes through the firmware's own code, the methods of the ACPI WMI
+blocks (see
+.BR acpi (4));
+the driver does not touch any port or memory of the machine by itself.
+Only the thermal mode call and the fan calls make the firmware enter System
+Management Mode.
+.PP
+The driver attaches when the machine has the WMI descriptor of Dell's firmware, a data block that starts with
+the text
+.BR "DELL WMI" .
+Another machine, or one whose descriptor is not Dell's, is left alone.
+The pieces of the interface are probed when the kernel starts, and a piece that
+failed is probed again once a second, three times at most.
+.TP
+The receiver
+A receiver named
+.B dell-wmi
+carries out the strategy of the thermal core by choosing the BIOS thermal mode,
+which is one of Optimized, Cool, Quiet and Performance.
+.RS
+.nf
+PERFORMANCE strategy         Performance
+BALANCED strategy            Optimized
+POWERSAVE strategy           Cool
+MANUAL, little noise allowed Quiet
+MANUAL, much noise and speed Performance
+MANUAL, anything between     Optimized
+FIRMWARE                     nothing is written
+.fi
+.RE
+.TP
+The fans
+The fans that the firmware lists are registered as
+.BR dell-fan0 ,
+.BR dell-fan1 ,
+and so on, up to four, with their speed in revolutions per minute.
+.TP
+The boost
+A fan can be raised with
+.B KERN_THERMAL_SET_BOOST
+(see
+.BR thermal (4)).
+The level is 0, 1 or 2 (a larger one fails with
+.BR EINVAL ),
+and a boost to a level is a state that the fan does not run below: when the fan
+already runs at or above it, nothing is written.
+The calls that enter the SMM are at least a second apart.
+A boost of 0 sets the fan back to the state it had before the first raise.
+A fan whose state cannot be read, or does not read back as set, or whose speed
+shows that the firmware put it back, is boosted no more, and a raise of it fails with
+.BR EOPNOTSUPP .
+.SH DIAGNOSTICS
+.TP
+.BI "dell: thermal mode " name
+The BIOS thermal mode that was read at start.
+.TP
+.BI "dell: " n " fans, fan 0 at " r " rpm"
+The fans were registered.
+.TP
+.B "dell: the WMI descriptor is not Dell's"
+.TP
+.BI "dell: the thermal core refused the receiver (error " e )
+The attach stopped.
+.TP
+.B "dell: thermal mode not known"
+The firmware gave no thermal mode that the driver knows.
+.TP
+.BI "dell: gave up probing " pieces " after " n " retries"
+.TP
+.BI "dell: DDV version " v " is not known, the fans are not read"
+.TP
+.BI "acpi: the Dell thermal provider did not attach (error " e )
+The provider is not available.
+.SH BUGS
+The calls of the driver were taken from the firmware of one model, the
+Latitude 5330; whether other Dell models answer the same way is not known.
+.SH SEE ALSO
+.BR thermal (4),
+.BR acpi (4)

@@ -1,0 +1,79 @@
+.TH RPI5-ETHERNET 4
+.SH NAME
+rpi5-ethernet \- Raspberry Pi 5 on-board Ethernet (RP1 Cadence GEM)
+.SH SYNOPSIS
+.B CONFIG_DRIVER_RPI5_ETHERNET=y
+.PP
+The driver needs the network core,
+.BR net (4),
+and the Ethernet layer,
+.BR ethernet (4).
+There are no device nodes.
+.SH DESCRIPTION
+The driver supports the gigabit Ethernet port of the Raspberry Pi 5.
+The port is a Cadence GEM controller inside the RP1 I/O chip, with the board's
+BCM54213PE PHY on the MDIO bus of the controller.
+The kernel finds the controller in the device tree of the RP1 chip, by the
+compatible string
+.BR cdns,macb ,
+and the PHY by the reference in the controller's node.
+A controller that the tree marks as disabled is left alone.
+The interface mode of the PHY must be
+.BR rgmii-id ;
+another mode is refused.
+.PP
+Before it uses the controller, the driver makes sure that the clocks of the
+controller are running.
+The descriptors of the controller are 64-bit, because the DMA addresses of the
+RP1 chip are above 4 GiB.
+No checksum offloading is used.
+.PP
+The network interface is named
+.BR en0 .
+Its hardware address is the one that the firmware put in the device tree; when
+there is none, it is the address that the firmware left in the filters of the
+controller.
+If neither exists, the interface is not published.
+The MTU is 1500 and cannot be raised.
+.PP
+The carrier follows the state of the PHY.
+The log of this driver uses the prefix
+.BR gem: .
+.SH DIAGNOSTICS
+.TP
+.B gem: no Ethernet controller in the device tree
+.TP
+.B gem: PHY mode %s not supported
+The controller was not found, or its interface mode is not
+.BR rgmii-id .
+.TP
+.B gem: revision %08x, queues %04x, MDIO divider %u
+The controller was reset and examined.
+.TP
+.B gem: PHY %u id %08x
+The PHY at the given address answered with this identifier.
+.TP
+.B gem: no PHY answered
+.TP
+.B gem: no Ethernet address from the firmware
+The set-up stopped; no interface is made.
+.TP
+.B gem: initialization failed at %s (%d)
+The set-up stopped at the named stage with the error number.
+.TP
+.B gem: enN ready MAC xx:xx:xx:xx:xx:xx
+The interface was published.
+.TP
+.B gem: enN RX/TX enabled
+The interface was opened.
+.TP
+.B gem: enN link up %u Mbps full|half duplex
+.TP
+.B gem: enN link down
+The link changed.
+.SH SEE ALSO
+.BR net (4),
+.BR ethernet (4),
+.BR ifconfig (8),
+.BR networkd (8),
+.BR dhcpc (8)

@@ -1,0 +1,90 @@
+.TH USB-UVC 4
+.SH NAME
+usb-uvc \- USB video class camera driver
+.SH SYNOPSIS
+.B CONFIG_DRIVER_USB_UVC=y
+.PP
+Depends on
+.B CONFIG_DRIVER_USB
+and
+.BR CONFIG_DRIVER_CAMERA .
+.PP
+.nf
+/dev/cam\fIN\fP
+.fi
+.SH DESCRIPTION
+The driver controls cameras that follow the USB video class, such as webcams.
+It binds to the VideoControl interface of the camera (interface class 0x0E,
+subclass 0x01), reads its descriptors, and registers the camera with the
+camera layer as a node
+.BI /dev/cam N
+described in
+.BR camera (4).
+The driver has no node or request of its own.
+.PP
+The driver offers the formats of the camera that it knows:
+.IP \(bu 3
+uncompressed formats that the camera names as YUYV, UYVY or NV12, and
+.IP \(bu 3
+MJPEG.
+.PP
+Other formats of the camera, such as H.264, are not offered, and a camera that
+has none of the formats above is not registered.
+The driver keeps up to 8 formats, 32 frame sizes of each and 32 intervals for
+each size.
+.PP
+Only the first streaming interface that the VideoControl interface names is
+used.
+The video is moved by a bulk endpoint when the streaming interface has one at
+its alternate setting 0; otherwise the camera has isochronous alternate
+settings and the driver takes the smallest one that the host controller
+accepts and whose capacity holds the payload that the format and interval need.
+When no alternate setting fits, starting the stream or setting the format fails
+with
+.BR ENOSPC .
+A camera with no video endpoint is not registered.
+.PP
+The driver offers these controls, when the camera has them: brightness,
+contrast, hue, saturation, sharpness, gamma, white balance (also automatic),
+backlight compensation, gain, power line frequency, exposure time (also
+automatic), focus (also automatic) and zoom.
+.PP
+The driver writes every frame into the buffers with the CPU; a camera that sends
+a frame that is damaged or short is counted in
+.B CAM_GET_COUNTERS
+and flagged in the metadata of the frame.
+A stream is stopped only by the camera layer: at
+.BR CAM_STREAM_OFF ,
+when the owner closes the node, or when the camera is unplugged.
+If the transfers stop finishing altogether, or the camera is disconnected, the
+stream faults; if only frames fail to come for long, the driver counts it as
+no signal and goes on.
+.SH FILES
+.TP
+.BI /dev/cam N
+Mode 0600.
+.SH DIAGNOSTICS
+.TP
+.B usb-uvc: %s: no format offered
+The camera has no format the driver offers.
+.TP
+.B usb-uvc: %s: no video endpoint
+The camera has neither a bulk nor an isochronous endpoint to move video.
+.TP
+.B usb-uvc: %s: no streaming interface
+The VideoControl descriptor names no streaming interface.
+.TP
+.B usb-uvc: %s: VideoControl descriptor %u too short (%u bytes)
+The descriptor of the camera is damaged.
+.TP
+.B usb-uvc: %s: no alternate for payload %u (host accepts up to %u)
+No alternate setting of the streaming interface can carry the payload that the
+format and interval need; the request fails with
+.BR ENOSPC .
+.PP
+In these lines
+.B %s
+is the bus number and the port of the camera.
+.SH SEE ALSO
+.BR camera (4),
+.BR usb (4)

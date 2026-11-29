@@ -1,0 +1,106 @@
+.TH RPI4-BT 4
+.SH NAME
+rpi4-bt \- the onboard Bluetooth of the Raspberry Pi 4
+.SH SYNOPSIS
+.nf
+CONFIG_DRIVER_RPI4_BT=y
+/dev/bluetooth\fIN\fP
+.fi
+.PP
+The driver needs the Bluetooth class,
+.BR bt (4),
+which makes the node.
+.SH DESCRIPTION
+The
+.B rpi4-bt
+driver is the transport of the Bluetooth controller that is soldered on the
+Raspberry Pi 4 (a Broadcom BCM43455).
+The controller is connected to the PL011 UART (UART0) of the board, and the
+driver carries its HCI packets in the H4 form over it.
+.PP
+The driver finds the controller in the device tree: a node with the
+compatible string
+.B brcm,bcm43438-bt
+under an enabled
+.B arm,pl011
+UART.
+A device tree that disables Bluetooth (the
+.B disable-bt
+setting of the firmware) leaves no such node and no controller appears.
+The registers, the interrupt, the pull of the pins, the address that the board
+gives the controller and the highest speed of the line come from the tree.
+The driver then sets up the controller: it puts GPIO 30 to 33 on UART0 (TXD,
+RXD, CTS, RTS), sets the UART to 115200 baud with hardware flow control, and
+pulses the power pin of the controller (BT_ON) so that it starts.
+The controller is registered with
+.BR bt (4)
+as a controller on a UART bus.
+.PP
+The driver does not load the firmware of the controller.
+The program
+.BR bluetoothd (8)
+does it, through the node, and may then raise the speed of the line with
+.BR BT_IOC_SET_SPEED ;
+the highest speed is the speed of the UART clock divided by 16 or the speed that
+the device tree gives, whichever is less.
+.PP
+After every reset, power-up and change of speed the driver drops what arrives
+for a short time, and then looks for the answer to the last command to learn
+where a packet begins.
+When later the line loses step (a byte that no controller sends, a receive
+error or a packet cut short), the driver resets the controller by itself and
+queues the reset notice of
+.BR bt (4)
+for the program.
+If it has to do so more than three times in a minute, it stops the controller
+until the program resets it.
+A controller that holds the line for two seconds while a packet is being sent
+is reset too.
+.PP
+The controller does not appear on the emulated Raspberry Pi 4 of QEMU, which has
+no Bluetooth chip, and not on a kernel that was built with
+.B CONFIG_RPI4_SERIAL_CONSOLE=y
+because the PL011 is then the serial console.
+.SH FILES
+.TP
+.BI /dev/bluetooth N
+Mode 0600, owner root, group 0; see
+.BR bt (4).
+.SH DIAGNOSTICS
+.TP
+.BI "rpi4-bt: PL011 at " address ", irq " i ", clock " hz " Hz, speed up to " baud " baud"
+The controller was found.
+.TP
+.BI "rpi4-bt: controller ready after about " ms " ms"
+The controller was powered and its clear to send line rose.
+.TP
+.BI "rpi4-bt: line at " baud " baud"
+The speed of the line was set.
+.TP
+.BI "rpi4-bt: in step, " n " bytes passed over"
+The driver found the start of the packets again.
+.TP
+.BI "rpi4-bt: " why "; controller reset"
+The driver reset the controller on its own.
+.TP
+.BI "rpi4-bt: " why "; too many resets, controller stopped until reset"
+The driver stopped the controller after too many resets.
+.TP
+.B rpi4-bt: the PL011 is the serial console; Bluetooth is off
+This build keeps the UART for the console.
+.TP
+.B "rpi4-bt: no onboard Bluetooth on QEMU's raspi4b"
+The machine is the emulation of QEMU.
+.TP
+.BI "rpi4-bt: no enabled Bluetooth node on the PL011 (" error )
+The device tree has no enabled controller under an enabled PL011.
+.TP
+.BI "rpi4-bt: controller did not come up (" error )
+The controller did not answer after it was powered.
+.SH BUGS
+There is no Bluetooth on the Raspberry Pi 4 when the PL011 is the serial
+console.
+.SH SEE ALSO
+.BR bt (4),
+.BR rpi5-bt (4),
+.BR bluetoothd (8)

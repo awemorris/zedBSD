@@ -1,0 +1,157 @@
+.TH DISK 4
+.SH NAME
+disk \- disks and partitions as block device nodes
+.SH SYNOPSIS
+.nf
+/dev/sd\fIX\fP        /dev/sd\fIX\fP\fIN\fP
+/dev/nvme\fIC\fPn\fIN\fP    /dev/nvme\fIC\fPn\fIN\fPp\fIM\fP
+.fi
+.PP
+The disk layer is part of every kernel.
+The drivers that register disks, such as
+.BR ahci (4),
+.BR nvme (4),
+.BR ramdisk (4)
+and
+.BR usb-storage (4),
+are chosen in the kernel configuration.
+.SH DESCRIPTION
+Every disk that a driver registers, and every partition found on it, appears as
+a block device node in
+.BR /dev .
+A node is made when it is looked up, from the kernel's list of disks; a name in
+.B /dev
+that is not a device, directory or other node and that names a disk gives a
+block device node.
+.PP
+The disk naming follows the driver:
+.TP
+.BI sd X
+The SATA, USB mass storage, USB attached SCSI and the ATA
+disks of the drivers that use this scheme.
+.I X
+is a letter or letters in the order a, b, ..., z, aa, ab, ...; the first name
+not used by another disk is taken.
+.TP
+.BI nvme C n N
+An NVMe namespace, where
+.I C
+is the controller number and
+.I N
+the namespace number.
+.PP
+Disks of other drivers have the names that those drivers give; see their
+pages.
+.PP
+A partition of a disk is named from its parent: the number of the partition,
+counted from 1, is added to the name, with a
+.B p
+between when the parent's name ends in a digit.
+The disk
+.B sda
+has the partitions
+.BR sda1 ,
+.B sda2
+and so on, and
+.B nvme0n1
+has
+.BR nvme0n1p1 .
+The partition table formats that the kernel reads depend on the platform.
+The kernel holds at most 80 disks and partitions together (32 on a kernel built
+for a machine with very little memory).
+.PP
+A node can be read and written by byte:
+.BR read (2),
+.BR write (2),
+.BR pread (2)
+and
+.BR pwrite (2)
+need not be aligned to sectors or be a multiple of a sector, and the kernel does
+the transfers in whole sectors.
+Only disks with a sector size of 512 or 4096 bytes can be opened; others fail
+with
+.BR EOPNOTSUPP .
+A read that runs past the end of the disk is shortened, and a read that starts
+at or after the end returns 0.
+A write that would run past the end fails with
+.BR ENOSPC ,
+and one to a read-only disk fails with
+.BR EROFS .
+When the last descriptor of a node opened for writing is closed, the kernel
+writes the cached data of the disk out.
+.BR fsync (2)
+writes it out at once.
+.SH IOCTLS
+The requests are defined in
+.I <uapi/block.h>
+and
+.IR <uapi/blkid.h> .
+.TP
+.B BLKGETINFO
+Return a
+.I "struct kern_block_info"
+(version, device number, parent device number for a partition, flags, sector
+size, number of sectors, offset in the parent, and name).
+The flags are
+.B KERN_BLOCK_READ_ONLY ,
+.B KERN_BLOCK_REMOVABLE ,
+.B KERN_BLOCK_PARTITION
+and
+.BR KERN_BLOCK_FILE_BACKED .
+.TP
+.B BLKGETIDENTITY
+Return a
+.I "struct block_identity"
+with the file system type, UUID, label, and the UUID and label of the partition,
+as far as the kernel found them; the
+.I flags
+field says which of the texts are set.
+.TP
+.B BLKREREADPART
+Read the partition table of a whole disk again.
+Only root may ask; others get
+.BR EPERM .
+The argument must be 0, or the request fails with
+.BR EINVAL .
+.TP
+.B BLKRESERVE
+Reserve the disk or partition for this open file, given a
+.I "struct kern_block_info"
+that must equal what
+.B BLKGETINFO
+returns now, so that no other open, mount or other user of the disk or of the
+partitions that overlap it is allowed until the file is closed.
+Only root may ask.
+The descriptor must be open for reading and writing
+.RB ( EBADF
+otherwise).
+A request when the file is already reserved fails with
+.BR EBUSY ,
+one whose information is out of date with
+.BR ESTALE ,
+one for a read-only disk with
+.BR EROFS ,
+and one for a file-backed disk with
+.BR EOPNOTSUPP .
+While a file holds a reservation its reads and writes bypass the cache.
+.PP
+Other requests are passed to the disk's driver.
+.SH FILES
+.TP
+.BI /dev/sd X ", " /dev/nvme CnN
+Mode 0600, owner root, group 0.
+.SH SYSCTL
+.TP
+.B hw.diskstats
+The work done by each physical whole disk, since the boot.
+Read only.
+.SH SEE ALSO
+.BR devfs (4),
+.BR ahci (4),
+.BR nvme (4),
+.BR diskpart (8),
+.BR blkid (8),
+.BR mount (8),
+.BR fsck (8),
+.BR mkfs (8),
+.BR volumed (8)

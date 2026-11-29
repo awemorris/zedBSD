@@ -1,0 +1,70 @@
+.TH RPI4-AUDIO 4
+.SH NAME
+rpi4-audio \- the headphone jack of the Raspberry Pi 4
+.SH SYNOPSIS
+.nf
+CONFIG_DRIVER_RPI4_AUDIO=y
+/dev/dsp\fIN\fP
+/dev/mixer\fIN\fP
+.fi
+.PP
+The driver needs the sound framework,
+.BR audio (4).
+.SH DESCRIPTION
+The
+.B rpi4-audio
+driver plays sound on the headphone jack of the Raspberry Pi 4.
+The jack is driven by the second PWM block (PWM1) on GPIO 40 and 41.
+The driver takes the addresses of the GPIO block, the PWM, the clock manager and
+the DMA controller from the device tree
+.RB ( brcm,bcm2711-gpio ,
+.BR brcm,bcm2835-pwm ,
+.B brcm,bcm2711-cprman
+and
+.BR brcm,bcm2835-dma );
+the DMA channel is chosen from the channel mask that the device tree gives.
+.PP
+The PWM plays one value for each sample.
+A DMA channel feeds the PWM, and the driver converts the 16-bit samples of the
+sound ring into the values that the PWM takes, at each interrupt of the DMA, for
+the fragment that the DMA has just entered and the one after it.
+.PP
+The device plays two channels at 48000 or 44100 samples a second, in 16-bit
+signed little-endian samples.
+It can only play: there is no recording direction.
+It has no hardware volume, so
+.B KERN_AUDIO_SET_VOLUME
+fails with
+.BR ENOTSUP ;
+the sound daemon
+.BR audiod (8)
+scales the samples.
+.PP
+The device does not appear on the emulated Raspberry Pi 4 board of QEMU, which
+has no PWM1, nor when the device tree has no jack.
+.SH FILES
+.TP
+.B "/dev/dspN, /dev/mixerN"
+The sound device; modes and requests are described in
+.BR audio (4).
+.SH DIAGNOSTICS
+.TP
+.BI "rpi4-audio: PWM1 at " address ", DMA channel " c ", irq " i ", clock " hz " Hz"
+The jack was found and published.
+.TP
+.B rpi4-audio: emulated board without PWM1; no headphone jack
+The machine is QEMU's emulation.
+.TP
+.BI "rpi4-audio: no headphone jack in the device tree (" error )
+The device tree does not describe the blocks that the jack needs.
+.TP
+.BI "rpi4-audio: headphone jack unavailable (" error )
+The blocks were found but could not be set up.
+.TP
+.BI "rpi4-audio: DMA error, CS " xxxxxxxx " debug " xxxxxxxx
+The DMA controller reported an error while playing.
+.SH BUGS
+There is no recording and no hardware volume.
+.SH SEE ALSO
+.BR audio (4),
+.BR audiod (8)

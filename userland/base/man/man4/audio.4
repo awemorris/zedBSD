@@ -1,0 +1,307 @@
+.TH AUDIO 4
+.SH NAME
+audio, dsp, mixer \- the sound device framework and its /dev/dsp and /dev/mixer nodes
+.SH SYNOPSIS
+.nf
+CONFIG_DRIVER_AUDIO=y
+/dev/dsp\fIN\fP
+/dev/mixer\fIN\fP
+.fi
+.PP
+The framework has no hardware of its own.
+The sound drivers
+.BR hda (4),
+.BR usb-audio (4),
+.BR rpi4-audio (4),
+.BR rpi5-hdmi-audio (4)
+and
+.BR vf2-audio (4)
+register with it, and each driver that is built and finds its hardware makes one
+pair of nodes.
+.SH DESCRIPTION
+Every sound function that a driver registers appears as two device nodes.
+.BI /dev/dsp N
+carries the sound itself, played or recorded by
+.BR write (2)
+and
+.BR read (2).
+.BI /dev/mixer N
+reads and sets the volume.
+The number
+.I N
+is the lowest one that no other sound device uses; the first device to register
+is number 0.
+.PP
+The kernel does not mix and does not convert.
+A stream has the format that the hardware takes, and only a format that the
+hardware lists is accepted.
+A program that wants several sources at once, or a rate or sample size that the
+hardware does not have, does the mixing and the conversion itself; the sound
+daemon
+.BR audiod (8)
+does so for the programs of the system.
+.SS The stream node
+A
+.BI /dev/dsp N
+can be open once at a time.
+A second open fails with
+.BR EBUSY .
+The access mode chooses the directions:
+.B O_WRONLY
+plays,
+.B O_RDONLY
+records, and
+.B O_RDWR
+takes every direction that the hardware has, so that on a device that can only
+play it gives playback.
+Asking for a direction that the hardware does not have fails with
+.BR ENODEV .
+Any other access mode fails with
+.BR EINVAL .
+.PP
+Every open starts with the first format of the driver's list.
+A format is a
+.I "struct audio_format"
+of four 32-bit fields:
+.IR format ,
+.IR channels ,
+.I rate
+(in hertz) and
+.I reserved
+(which must be 0).
+The sample encodings are
+.B KERN_AUDIO_FORMAT_S16_LE
+(1),
+.B KERN_AUDIO_FORMAT_S32_LE
+(2),
+.B KERN_AUDIO_FORMAT_S24_3LE
+(3),
+.B KERN_AUDIO_FORMAT_S24_LE
+(4) and
+.B KERN_AUDIO_FORMAT_U8
+(5).
+Both directions of an open share one format.
+.PP
+Sound passes through a ring of 8 fragments of 4096 bytes, which is about
+170 ms for 48000 samples a second of two 16-bit channels.
+A
+.BR write (2)
+or
+.BR read (2)
+must be a whole number of frames (a frame is one sample of every channel), or
+it fails with
+.BR EINVAL .
+A write waits for room in the ring, and a read waits for data.
+On a descriptor that is
+.B O_NONBLOCK
+they fail with
+.B EAGAIN
+when nothing could be moved.
+A signal ends a wait with
+.BR EINTR ;
+what had been moved is returned instead if there was any.
+Playback starts when the ring is half full, or at a drain or the final close.
+Recording starts at the first read.
+.BR poll (2)
+reports
+.B POLLOUT
+when a fragment of room is free and
+.B POLLIN
+when a fragment of recorded sound is waiting.
+.PP
+When the last descriptor closes, written sound is played out for at most two
+seconds, and then the stream is stopped, so that broken hardware does not hold
+the node busy.
+.SS Mapped streams
+A program that wants to fill the ring itself maps it with
+.BR mmap (2)
+at offset 0.
+As in OSS,
+.B PROT_WRITE
+maps the playback ring, and
+.B PROT_READ
+alone maps the recording ring.
+The length must be a whole number of pages and at most the
+.I mmap_bytes
+that
+.B KERN_AUDIO_GET_CAPS
+reports.
+A device opened
+.B O_WRONLY
+cannot be mapped, so playback is mapped from an
+.B O_RDWR
+open.
+A direction is mapped before any
+.BR read (2)
+or
+.BR write (2)
+has moved it; once it is mapped, read and write of that direction fail with
+.BR EBUSY .
+A mapped direction does not run until
+.B KERN_AUDIO_SET_TRIGGER
+starts it.
+.SS The volume node
+.BI /dev/mixer N
+can be open any number of times.
+It holds nothing between requests.
+.SH IOCTLS
+The requests are defined in
+.IR <uapi/audio.h> ,
+and use the group character
+.BR A .
+An unknown request fails with
+.BR ENOTTY .
+.SS On /dev/dspN
+.TP
+.B KERN_AUDIO_GET_FORMAT
+Return the format in effect in a
+.IR "struct audio_format" .
+.TP
+.B KERN_AUDIO_SET_FORMAT
+Set the format.
+It takes effect when the stream next starts.
+The format must be exactly one that the hardware lists, or the request fails
+with
+.B EINVAL
+and the format that stays in effect is stored in the argument.
+It fails with
+.B EBUSY
+while a direction is running or playback holds written data.
+.TP
+.B KERN_AUDIO_GET_BUFFER
+Return a
+.I "struct audio_buffer_info"
+with the fragment size (4096), the number of fragments (8) and the bytes in
+one frame of the current format.
+.TP
+.B "KERN_AUDIO_GET_OSPACE, KERN_AUDIO_GET_ISPACE"
+Return a
+.I "struct audio_space"
+for playback or for recording: the free fragments and bytes of the ring for
+playback, or the bytes waiting for recording, with the fragment size, the bytes
+moved by the hardware since the open, and the numbers of underruns and
+overruns.
+They fail with
+.B EBADF
+when the open does not have that direction.
+.TP
+.B KERN_AUDIO_DRAIN
+Wait until what was written has been played, and then stop playback.
+It fails with
+.B EBADF
+without playback, with
+.B EBUSY
+for a mapped playback ring, with
+.B EINTR
+when a signal comes (playback goes on), and with
+.B EIO
+when the hardware did not finish in time.
+.TP
+.B KERN_AUDIO_FLUSH
+Stop both directions of the open and throw away what is in flight.
+Recording starts again at the next read.
+.TP
+.B KERN_AUDIO_GET_DELAY
+Return in a
+.I uint32_t
+the bytes written but not yet played.
+The delay of the hardware itself is not included.
+It fails with
+.B EBADF
+without playback.
+.TP
+.B KERN_AUDIO_GET_CAPS
+Return a
+.I "struct audio_caps"
+for mapping.
+The capability bits are
+.B KERN_AUDIO_CAP_MMAP
+and
+.BR KERN_AUDIO_CAP_TRIGGER ,
+the mapping size
+.I mmap_bytes
+is 32768 and
+.I mmap_lead_bytes
+is 0.
+.TP
+.B "KERN_AUDIO_GET_OPTR, KERN_AUDIO_GET_IPTR"
+Return a
+.I "struct audio_mmap_position"
+for a mapped playback or recording ring: the bytes moved since the trigger, the
+fragments completed since the previous such request, and the offset of the
+hardware in the mapping.
+They fail with
+.B EBADF
+when the open does not have that direction and with
+.B EINVAL
+when it is not mapped.
+.TP
+.B KERN_AUDIO_SET_TRIGGER
+Start or stop mapped directions.
+The argument is a
+.I uint32_t
+of bits:
+.B KERN_AUDIO_TRIGGER_OUTPUT
+(1) runs playback and
+.B KERN_AUDIO_TRIGGER_INPUT
+(2) runs recording.
+A mapped direction whose bit is clear is stopped.
+It fails with
+.B EINVAL
+for another bit, or for a bit whose direction is not open and mapped.
+.SS On /dev/mixerN
+.TP
+.B KERN_AUDIO_GET_VOLUME
+Return a
+.I "struct audio_volume"
+with
+.I left
+and
+.I right
+in percent (0 to 100), a
+.I muted
+flag, and
+.I reserved
+which is 0.
+A device without a volume control reports 100, 100 and not muted.
+.TP
+.B KERN_AUDIO_SET_VOLUME
+Set the volume.
+It fails with
+.B EBADF
+when the node was opened
+.BR O_RDONLY ,
+with
+.B EINVAL
+when a level is above 100,
+.I muted
+is above 1 or
+.I reserved
+is not 0, and with
+.B ENOTSUP
+when the hardware has no volume control that the kernel can set.
+.SH FILES
+.TP
+.BI /dev/dsp N
+Mode 0666, owner root, group 0.
+.TP
+.BI /dev/mixer N
+Mode 0666, owner root, group 0.
+.SH DIAGNOSTICS
+The framework writes no messages of its own.
+The drivers write theirs; see their pages.
+.SH BUGS
+A device is shared only through a program such as
+.BR audiod (8):
+the stream node admits one open.
+The format is one for both directions.
+.B KERN_AUDIO_CAP_MMAP_COPY
+is defined but is never reported, so a mapping is always the ring itself.
+.SH SEE ALSO
+.BR hda (4),
+.BR usb-audio (4),
+.BR rpi4-audio (4),
+.BR rpi5-hdmi-audio (4),
+.BR vf2-audio (4),
+.BR devfs (4),
+.BR audiod (8)

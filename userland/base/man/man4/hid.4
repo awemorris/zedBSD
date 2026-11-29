@@ -1,0 +1,284 @@
+.TH HID 4
+.SH NAME
+hid \- input event devices, HID report handling and raw HID devices
+.SH SYNOPSIS
+.nf
+CONFIG_DRIVER_HID=y
+/dev/input/event\fIN\fP
+/dev/input/hidraw\fIN\fP
+.fi
+.PP
+This is the common part of the input drivers.
+It has no hardware of its own.
+The transports that feed it are
+.BR usb-hid (4),
+.BR i2c-hid (4)
+and
+.BR input-bridge (4).
+.SH DESCRIPTION
+The input layer gives every keyboard, pointer, pen and touch device of the
+system a node
+.BI /dev/input/event N
+that a program reads to receive its events, in the form that Linux's evdev
+uses.
+The same layer serves the devices that do not speak HID, such as the PS/2
+keyboard and mouse of a PC, the keyboard and bus mouse of a PC-98 and the
+keyboard and mouse of a Power Macintosh.
+.PP
+The part for HID, the Human Interface Device standard, reads the report
+descriptor of a device, makes the event devices that the descriptor declares and
+turns every input report into events.
+A device that is not an input device but is to be used directly, such as a FIDO
+security key, is published as a raw HID node
+.BI /dev/input/hidraw N
+instead.
+.SS Event devices
+At most 32 event devices exist at a time.
+The number
+.I N
+is the lowest that is free.
+When a device is published, the kernel logs it and tells the desktop through the
+events of
+.BR system (4).
+.PP
+The node can be opened for reading any number of times.
+Each open has its own place in the stream of events, so that every program sees
+every event that arrives after it opened.
+Opening it
+.B O_WRONLY
+fails with
+.BR EACCES .
+The node cannot be written: events are not injected through it.
+.PP
+.BR read (2)
+returns whole
+.I "struct input_event"
+records, as many as fit, oldest first.
+A buffer smaller than one record fails with
+.BR EINVAL .
+The read waits for an event unless the descriptor is
+.BR O_NONBLOCK ,
+when it fails with
+.BR EAGAIN ;
+a signal ends the wait with
+.BR EINTR .
+When the device has been removed and nothing is left, the read returns 0.
+.BR poll (2)
+reports
+.B POLLIN
+while an event waits, and
+.B POLLHUP
+when the device is gone.
+.PP
+The kernel keeps the last 256 events of a device.
+A program that falls behind further than that first receives an
+.B EV_SYN
+event with the code
+.B SYN_DROPPED
+and then continues with the oldest event that is still kept.
+It can read the present state of the keys with
+.BR EVIOCGKEY .
+.PP
+A program may take a device for itself with
+.BR EVIOCGRAB .
+While one open holds it, the other opens receive nothing, and when the grab ends
+they continue with the events that come afterwards.
+The grab also ends when the holder closes the node.
+.SS HID devices
+A report goes to one of three places.
+A touch screen or touch pad has an event device of its own, in addition to the
+event device of the interface, that speaks the multitouch protocol B of
+evdev: the fingers have slots, tracking identifiers and positions, and a touch
+pad also reports how many fingers touch and its buttons.
+A pen goes through a state machine that gives the tool (pen or eraser), the
+contact and the pressure in the order that evdev readers expect.
+Every other report is a set of held keys, buttons and values.
+The keys of every report identifier are kept apart and then joined, so that a
+key held by one report is not released by another report that does not mention
+it; only keys whose joined state changed are reported.
+A relative axis that did not move is not reported.
+Each report that told anything ends with
+.BR SYN_REPORT .
+.PP
+The mouse that a touch screen emulates, and the mouse part of a touch pad, are
+not published; the fingers are.
+An event device that would declare no event of its own is not created.
+.SS Raw HID devices
+.BI /dev/input/hidraw N
+gives a program the reports of a device as the device sends them.
+The reports are those of Linux's hidraw, so a program reads and writes the same
+bytes on both.
+At most 16 raw devices exist at a time, numbered from the lowest free number.
+.PP
+.BR read (2)
+returns one input report.
+For a device that numbers its reports, the first byte is the report identifier.
+A buffer shorter than the report gets its first bytes.
+The read waits unless the descriptor is
+.BR O_NONBLOCK ,
+when it fails with
+.BR EAGAIN .
+Every open has its own queue of 64 reports and drops the oldest when it is full,
+so that two programs each see every report.
+After the device is gone, a read that finds the queue empty fails with
+.BR ENODEV .
+.PP
+.BR write (2)
+sends one output report: the first byte is the report identifier, and 0 for a
+device that does not number its reports (that byte is not sent then).
+The write must hold more than the identifier and at most the device's largest
+output report plus the identifier, or it fails with
+.BR EINVAL .
+It returns when the device has taken the report.
+It fails with
+.B EBUSY
+while another open has grabbed the device, and with
+.B ENODEV
+when the device is gone.
+.BR poll (2)
+reports
+.B POLLIN
+while a report waits,
+.B POLLOUT
+always, and
+.B POLLHUP
+when the device is gone.
+.SH IOCTLS
+.SS On /dev/input/eventN
+The requests are defined in
+.I <uapi/input.h>
+and use the group character
+.BR E .
+.TP
+.B EVIOCGVERSION
+Return the protocol version as an
+.IR int .
+.TP
+.B EVIOCGID
+Return a
+.I "struct input_id"
+with the bus, vendor, product and version of the device.
+.TP
+.B "EVIOCGNAME(len), EVIOCGPHYS(len), EVIOCGUNIQ(len)"
+Copy the name, the physical location and the unique identifier of the device
+into a buffer of
+.I len
+bytes, cut off to fit.
+The buffer must not be empty.
+.TP
+.B EVIOCGPROP(len)
+Copy the property bits of the device (pointer, direct, button pad) into a
+buffer of
+.I len
+bytes.
+.TP
+.B EVIOCGKEY(len)
+Copy the bitmap of the keys and buttons that are held now.
+.TP
+.B EVIOCGBIT(type, len)
+Copy the bitmap of the events of a type that the device can produce.
+With type 0 it gives the event types themselves.
+A type that the device does not have fails with
+.BR ENOTTY .
+.TP
+.B EVIOCGABS(axis)
+Return a
+.I "struct input_absinfo"
+with the value, range, fuzz, flat and resolution of an absolute axis.
+An axis that the device does not have fails with
+.BR ENOTTY .
+.TP
+.B EVIOCGRAB
+Take the device (argument nonzero) or give it back (0).
+Taking it while another open holds it fails with
+.BR EBUSY ,
+and giving back what this open does not hold fails with
+.BR EINVAL .
+.PP
+Every other request fails with
+.BR ENOTTY ,
+including the key repeat requests
+.B EVIOCGREP
+and
+.BR EVIOCSREP ,
+and the LED request
+.BR EVIOCGLED ,
+which are declared in the header but not provided.
+.SS On /dev/input/hidrawN
+The requests are defined in
+.I <uapi/hidraw.h>
+and use the group character
+.BR H .
+.TP
+.B HIDRAW_GET_INFO
+Return a
+.I "struct hidraw_info"
+with the bus (3 for USB, 6 for a virtual device), vendor, product, version,
+interface number, usage page and usage of the top collection, the sizes of the
+largest input and output report without the identifier, and flags.
+The flag
+.B HIDRAW_INFO_NUMBERED
+says that the device numbers its reports.
+.TP
+.B HIDRAW_GET_DESCRIPTOR
+Return a
+.I "struct hidraw_descriptor"
+with the report descriptor as the device gave it, up to 4096 bytes.
+.TP
+.B "HIDRAW_GET_NAME, HIDRAW_GET_PHYS"
+Return a
+.I "struct hidraw_text"
+of 64 bytes with the name of the product or the physical location of the
+device, such as
+.BR usb1/port2/device3/interface1 .
+.TP
+.B HIDRAW_GRAB
+Take the device for this open (argument nonzero) or give it back (0).
+While an open holds it, the other opens receive no report and their writes fail
+with
+.BR EBUSY ;
+a second grab fails with
+.BR EBUSY .
+The holder's last close gives it back.
+.PP
+An unknown request fails with
+.BR ENOTTY ,
+and any request on a device that is gone fails with
+.BR ENODEV .
+.SH FILES
+.TP
+.BI /dev/input/event N
+Mode 0640, owner root, group 0.
+.TP
+.BI /dev/input/hidraw N
+Mode 0600, owner root, group 0.
+.PP
+The session manager of the desktop hands the nodes over to the user who owns the
+seat.
+.SH DIAGNOSTICS
+.TP
+.BI "input: /dev/input/event" N ": " name
+An event device was published.
+.TP
+.BI "hidraw: /dev/input/hidraw" N ": " name " usage=" pppp : uuuu
+A raw device was published, with the usage page and usage of its top collection.
+.TP
+.BI "hid-input: " place " main device " outcome ": keys " k ", rel " r ", abs " a ", other " o
+What the main event device of an interface declares, and whether it was
+published, held until its first key or pen report, or dropped.
+.TP
+.BI "hid-input: " place " touch " screen|pad ": " n " slots"
+The touch device of an interface.
+.TP
+.BI "hid-input: " place " is a touch screen's mouse emulation; it is not published"
+An interface that is the mouse emulation of a touch screen gets no event device.
+.SH BUGS
+The key repeat and LED requests of evdev are not provided.
+Events cannot be written to an event device.
+No more than 32 event devices and 16 raw devices exist at a time.
+.SH SEE ALSO
+.BR usb-hid (4),
+.BR i2c-hid (4),
+.BR input-bridge (4),
+.BR system (4),
+.BR devfs (4)

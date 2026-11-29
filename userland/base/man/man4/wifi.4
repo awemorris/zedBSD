@@ -1,0 +1,182 @@
+.TH WIFI 4
+.SH NAME
+wifi \- the Wi-Fi station core and its ioctl interface
+.SH SYNOPSIS
+.B CONFIG_KERN_NET_WIFI=y
+.PP
+.nf
+#include <uapi/wlan.h>
+.fi
+.PP
+There are no device nodes.
+The Wi-Fi interfaces are named
+.BR wlan0 ,
+.BR wlan1 ,
+and so on, by the radio drivers; see
+.BR ax211 (4),
+.BR rtl8822bu (4),
+.BR rpi4-wifi (4)
+and
+.BR rpi5-wifi (4).
+.SH DESCRIPTION
+The Wi-Fi core is the part that every Wi-Fi driver shares.
+A radio driver registers a network interface with it, and the core works as
+the station: it scans for networks, joins one, keeps the connection and
+converts between the frames of IEEE 802.11 and the Ethernet frames that the
+rest of the network stack uses; see
+.BR ethernet (4).
+.PP
+The radios come in two kinds:
+.TP
+SoftMAC
+The radio only transmits and receives 802.11 frames.
+The core builds the management frames, runs the WPA2 four-way handshake and
+the group key handshake with CCMP, and installs the keys in the driver.
+The key is derived from the passphrase by the method that IEEE 802.11 fixes
+(PBKDF2 with SHA-1).
+.TP
+FullMAC
+The firmware of the radio connects and runs the supplicant itself.
+The core derives the key from the passphrase, gives it to the firmware and
+follows the firmware's events.
+.PP
+Both kinds connect only to a network that offers WPA2 with a pre-shared key
+and CCMP.
+A network that offers WPA (version 1), TKIP only, 802.1X or SAE, or that
+requires protected management frames, is not chosen; a scan lists such
+networks, but a request to connect to one fails.
+A network without encryption cannot be joined, because a passphrase of at
+least 8 characters is required.
+.PP
+A program, normally
+.BR wifi (8)
+or
+.BR networkd (8),
+controls the station with the ioctl requests below.
+The interface must first be brought up (the flag
+.B IFF_UP
+set with
+.B SIOCSIFFLAGS
+as in
+.BR ipv4 (4));
+a scan or a connection request on an interface that is down fails with
+.BR ENETDOWN .
+After the connection is made the interface carries traffic like any other
+interface.
+.SS States
+The state of the station is one of
+.BR WLAN_STATE_DOWN ,
+.BR WLAN_STATE_IDLE ,
+.BR WLAN_STATE_SCANNING ,
+.BR WLAN_STATE_AUTHENTICATING ,
+.BR WLAN_STATE_ASSOCIATING ,
+.BR WLAN_STATE_FOUR_WAY ,
+.BR WLAN_STATE_CONNECTED ,
+.BR WLAN_STATE_DISCONNECTING ,
+.B WLAN_STATE_FAILED
+and
+.BR WLAN_STATE_REMOVED .
+.SH IOCTLS
+The requests are made on any
+.B AF_INET
+or
+.B AF_INET6
+socket.
+Every argument starts with the interface name (a NUL-terminated string),
+the version of the interface
+.RB ( 2 ,
+the value of
+.BR WLAN_ABI_VERSION )
+and the size of the structure.
+Requests that read are open to every user:
+.BR SIOCGWLANSCAN ,
+.B SIOCGWLANBSS
+and
+.BR SIOCGWLANSTATUS .
+The others need the superuser and fail with
+.B EPERM
+for others.
+.PP
+Errors common to all requests:
+.B EINVAL
+for a request number, size, version, name or reserved field that is not
+correct,
+.B EFAULT
+for an argument of 0,
+.B ENODEV
+when the interface does not exist or is going away, and
+.B EOPNOTSUPP
+when the interface is not a Wi-Fi interface.
+.TP
+.B SIOCSWLANSCAN
+Starts or stops a scan, by the action
+.B WLAN_SCAN_START
+or
+.B WLAN_SCAN_STOP
+of a
+.IR "struct wlan_scan_request" .
+A start while a scan runs does nothing.
+It fails with
+.B EBUSY
+while a connection is being made or exists.
+The request returns the generation number and the state of the scan.
+.TP
+.B SIOCGWLANSCAN
+Returns the state of the scan (idle, running, complete, cancelled or failed),
+the generation of the results that can be read, and the number of results.
+.TP
+.B SIOCGWLANBSS
+Returns the network of the given index from the results of a scan, in a
+.IR "struct wlan_bss_record" :
+the SSID, the BSSID, the channel and frequency, the signal level in dBm, the
+beacon interval, the age of the record, and
+.B WLAN_SECURITY_*
+bits that describe the security the network offers.
+There are at most 64 results.
+.TP
+.B SIOCSWLANCONNECT
+Joins the network with the given SSID, with the passphrase given in a
+.IR "struct wlan_connect_request" .
+The SSID is at most 32 bytes and the passphrase is 8 to 63 bytes; other
+lengths fail with
+.BR EINVAL .
+The network is chosen from the results of the last scan; of the networks
+with the same SSID that are supported, the one with the strongest signal is
+chosen.
+When no result matches, the request fails with
+.BR ENOENT ;
+so a scan has to precede the connection.
+It fails with
+.B EBUSY
+while a scan or another connection is in progress.
+The request starts the connection and returns; the progress is read with
+.BR SIOCGWLANSTATUS .
+A connection that is not finished in 30 seconds fails.
+The kernel does not return the passphrase to the caller.
+.TP
+.B SIOCSWLANDISCONNECT
+Ends the connection and any scan, and leaves the interface up and idle.
+.TP
+.B SIOCGWLANSTATUS
+Returns the state of the station, the last error, the signal level, the BSSID,
+channel and frequency of the network, the security, and whether the station is
+authenticated, associated and has a key.
+.PP
+The structures are in
+.IR <uapi/wlan.h> .
+.SH BUGS
+A scan covers at most 51 channels.
+.PP
+Access point mode and monitor mode are not supported.
+.PP
+Only WPA2-PSK with CCMP can be used; see above.
+.SH SEE ALSO
+.BR net (4),
+.BR ethernet (4),
+.BR ax211 (4),
+.BR rtl8822bu (4),
+.BR rpi4-wifi (4),
+.BR rpi5-wifi (4),
+.BR wifi (8),
+.BR networkd (8),
+.BR ifconfig (8)

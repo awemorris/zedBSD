@@ -1,0 +1,69 @@
+.TH LPSS-GPIO 4
+.SH NAME
+lpss-gpio \- Intel chipset GPIO pads used as interrupt lines
+.SH SYNOPSIS
+.nf
+CONFIG_DRIVER_PCI_LPSS_GPIO=y
+.fi
+.PP
+The driver has no device node.
+.SH DESCRIPTION
+The chipsets of Intel PCs have a controller of general purpose input and output
+(GPIO) pads.
+Firmware wires some devices to a pad: a touch pad, for example, signals that it
+has data by pulling a pad low, and the firmware describes this with an ACPI
+resource of the kind
+.B GpioInt
+that names the GPIO controller and a pin number.
+This driver finds such a pad and gives its owner the level of the pad and,
+where the controller allows, an interrupt.
+There is no general GPIO interface for programs; the only user is
+.BR i2c-hid (4).
+.PP
+The driver has no table of pads of its own.
+The firmware's namespace (see
+.BR acpi (4))
+holds a table of the pad groups of the chipset, with the offset of each
+group's configuration registers, and the base address of the chipset's
+sideband space; the address of a pad's configuration register is worked out
+from them.
+The address is checked against the memory ranges that the controller's
+resources list before it is mapped, and a pad that lies outside them is refused.
+.PP
+The interrupt of a pad is supported for the controllers whose ACPI identifier is
+INTC1055 or INT34C5, which have the register layout of the Tiger Lake LP
+family.
+A controller of another family is refused an interrupt, and the user has to
+look at the level of its pad instead.
+When the interrupt is used, the driver takes the interrupt line of the
+controller, turns off the interrupts of all the pad groups that the firmware
+might have left on, and turns on the one of the pad.
+The handler turns the interrupt of the pad off when it fires, and the pad's
+user turns it on again after it has read the device, so that a level that
+stays asserted does not fire again at once.
+A line that fires 200 times in a row with no pad to explain it is given up, and
+the users watch their pads again.
+.SH DIAGNOSTICS
+.TP
+.BI "intel-gpio: pin " n " interrupts through irq " irq
+A pad was given an interrupt.
+.TP
+.BI "intel-gpio: pin " n "'s configuration " address " is outside " controller
+The address worked out for the pad is not in the controller's memory.
+.TP
+.BI "intel-gpio: irq " irq " not taken (" error )
+The interrupt line could not be taken.
+.TP
+.BI "intel-gpio: irq " irq " fired for no pad " n " times in a row; given up"
+The line is not used any more.
+.TP
+.BI "intel-gpio: " name " cannot be read (" error "); only the driver's pads are watched"
+The firmware's table of groups or the base of the sideband space is not
+available.
+.SH BUGS
+The driver finds only the pads that an ACPI resource names.
+The interrupt works only on the Tiger Lake LP register layout.
+.SH SEE ALSO
+.BR i2c-hid (4),
+.BR lpss-i2c (4),
+.BR acpi (4)

@@ -1,0 +1,94 @@
+.TH RPI4-GPU 4
+.SH NAME
+rpi4-gpu \- Raspberry Pi 4 graphics driver
+.SH SYNOPSIS
+.B CONFIG_DRIVER_RPI4_GPU=y
+.PP
+Depends on
+.BR CONFIG_DRIVER_GPU .
+.PP
+.nf
+/dev/gpu\fIN\fP
+.fi
+.SH DESCRIPTION
+The driver controls the graphics of the Raspberry Pi 4 (BCM2711): the V3D 4.2
+engine, which draws, and the hardware video scaler (HVS) with its HDMI timing
+generators, which show the picture.
+It is found from the device tree that the firmware hands over.
+The driver does not read a firmware file; it asks the VideoCore firmware for
+the clock of the engine through the mailbox.
+.PP
+It makes up to two nodes
+.BI /dev/gpu N
+described in
+.BR gpu (4):
+.IP \(bu 3
+a display node, made when the display is found and the firmware's output is
+read.
+It has one output named
+.B BCM2711 HDMI\fIn\fP,
+the one the firmware lit at boot, in the mode the firmware chose.
+Other modes cannot be set: validating a different size or refresh fails with
+.BR ENOTSUP .
+The output has a cursor plane and overlay planes, and takes frames as blobs or as
+storage resources of at most 32 MiB.
+.IP \(bu 3
+a render node, made when the engine is powered and ready.
+It takes the Vulkan command streams of the user space library, resources of
+at most 256 MiB, and shared allocations.
+.PP
+The display node is registered before the render node, so it gets the lower
+number when both are made.
+Either part can be missing without stopping the other or the boot; a board
+that has neither is not attached.
+.PP
+There is no ioctl of the driver's own.
+.SH BOOT PARAMETERS
+The parameters are read from the boot line as whole words.
+.TP
+.B rpi4gpu.off=1
+The driver does not attach.
+The same word keeps the Raspberry Pi 5 driver away
+(see
+.BR rpi5\-gpu (4)).
+.TP
+.B v3d.tfu=0
+Textures are converted by the CPU, never by the texture formatting unit.
+.TP
+.B v3d.videostats=1
+While video is decoded, log the cost of the decoding every two seconds.
+.SH SYSCTL
+.TP
+.B hw.gputelemetry
+Lists the engine under the driver name
+.BR v3d .
+.PP
+The driver does not count itself in
+.BR hw.gpu.attaching .
+.SH FILES
+.TP
+.BI /dev/gpu N
+Mode 0660, group 44.
+.SH DIAGNOSTICS
+.TP
+.B rpi4gpu: off by boot parameter
+.TP
+.B rpi4gpu: display not started (%d)
+The display could not be started from the firmware's output; there is no
+display node.
+.TP
+.B v3d: no v3d node: no engine
+The device tree names no engine; there is no render node.
+.TP
+.B v3d: power not ready (%d)
+.TP
+.B v3d: engine not ready (%d)
+The engine could not be powered or started.
+.SH BUGS
+The display is the single HDMI output that the firmware lit, in its mode;
+no other output or mode is offered.
+.SH SEE ALSO
+.BR gpu (4),
+.BR rpi5\-gpu (4),
+.BR gpu (8),
+.BR displayctl (1)

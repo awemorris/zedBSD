@@ -1,0 +1,105 @@
+.TH RPI4-WIFI 4
+.SH NAME
+rpi4-wifi \- Raspberry Pi 4 on-board Wi-Fi (BCM43455 on SDIO)
+.SH SYNOPSIS
+.B CONFIG_DRIVER_RPI4_WIFI=y
+.PP
+The driver needs the network core,
+.BR net (4),
+the Ethernet layer,
+.BR ethernet (4),
+and the Wi-Fi core,
+.BR wifi (4).
+There are no device nodes.
+.SH DESCRIPTION
+The driver supports the Wi-Fi chip of the Raspberry Pi 4, a Broadcom BCM43455
+that is connected to the SD controller of the board through SDIO.
+The kernel finds the chip in the device tree by the compatible string
+.B brcm,bcm4329-fmac
+and its controller by
+.B brcm,bcm2835-mmc
+or
+.BR brcm,bcm2835-sdhci .
+.PP
+The chip is a FullMAC chip: its own firmware does the association and the WPA2
+handshakes, and the Wi-Fi core follows the connection from the events of the
+firmware; see
+.BR wifi (4)
+for the ioctl requests and the limits of the connection.
+.PP
+The start of the driver does not delay the boot.
+At boot the driver only reads the device tree and starts a thread.
+The thread waits for the root file system (up to 300 seconds) and reads the
+firmware files from it.
+If the firmware package is not installed, the thread ends without touching
+the hardware, and there is no Wi-Fi.
+Otherwise it sets up the SDIO host, powers the chip through its WL_ON line,
+learns the identity of the chip and publishes a network interface named
+.BR wlan0 ,
+.BR wlan1 ,
+and so on, taking the first free name.
+The hardware address is the one that the chip holds; a chip without an address
+is not published.
+The MTU is 1500.
+.PP
+The chip is started again each time the interface is opened (the flag
+.B IFF_UP
+set with
+.BR ifconfig (8)
+or
+.BR wifi (8)),
+and its radio is turned off and its power is cut when the interface is closed.
+At every start the driver loads the regulatory data, sets the country to the
+world-wide default
+.BR XX ,
+and turns off roaming and power saving.
+The country cannot be changed.
+When the bus to the chip fails the driver restarts the chip.
+.PP
+The channels that a scan covers are the channels that the firmware reports as
+valid for the country
+.BR XX .
+.SH FILES
+The three files of the firmware package, which the driver accepts only with
+the exact sizes below:
+.TP
+.B /lib/firmware/cypress/cyfmac43455-sdio-minimal.bin
+The firmware, 548728 bytes.
+.TP
+.B /lib/firmware/cypress/cyfmac43455-sdio.clm_blob
+The regulatory data, 2676 bytes.
+.TP
+.B /lib/firmware/brcm/brcmfmac43455-sdio.txt
+The board settings (NVRAM), 2074 bytes.
+.SH DIAGNOSTICS
+.TP
+.B rpi4-wifi: package bcm43455-firmware not installed; no onboard Wi-Fi
+The firmware files are missing.
+.TP
+.B rpi4-wifi: no root file system after %u s
+The root file system did not appear in time; no interface is made.
+.TP
+.B rpi4-wifi: EMMC clock %u Hz
+The clock of the SD controller, as given by the firmware of the board.
+.TP
+.B rpi4-wifi: onboard Wi-Fi not published (%d)
+The set-up failed with this error number.
+.TP
+.B bcm43455: firmware file %s
+The firmware file was read.
+.TP
+.B bcm43455: published as %s
+The interface was made.
+.TP
+.B bcm43455: restarting the chip after a bus failure (%d)
+.TP
+.B bcm43455: restart failed (%d); cycle Wi-Fi to retry
+The chip was restarted after a failure, and the restart did not succeed.
+The interface has to be closed and opened again.
+.SH SEE ALSO
+.BR wifi (4),
+.BR rpi5-wifi (4),
+.BR net (4),
+.BR ethernet (4),
+.BR wifi (8),
+.BR networkd (8)
