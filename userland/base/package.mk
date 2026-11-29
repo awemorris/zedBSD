@@ -645,8 +645,8 @@ STANDALONE_MAN_PAGES = $(filter-out $(STANDALONE_MAN_DROPPED),\
 STANDALONE_MAN_ROOT = $(STANDALONE_BUILD_DIR)/usr/share/man
 STANDALONE_INSTALL_MANDIR = $(if $(filter /,$(PREFIX)),/usr/share/man,$(patsubst %/,%,$(PREFIX))/share/man)
 
-.PHONY: standalone-man standalone-install-man
-standalone-man:
+.PHONY: standalone-manpages standalone-install-manpages
+standalone-manpages:
 	$(Q)set -e; for page in $(STANDALONE_MAN_PAGES); do \
 		name=$${page##*/}; section=$${name##*.}; \
 		dest="$(STANDALONE_MAN_ROOT)/man$$section/$$name"; \
@@ -656,15 +656,15 @@ standalone-man:
 		chmod 0644 "$$dest"; \
 		printf '  %-7s %s\n' MAN "/usr/share/man/man$$section/$$name"; \
 	done
-build: standalone-man
+build: standalone-manpages
 
-standalone-install-man: standalone-man
+standalone-install-manpages: standalone-manpages
 	$(Q)set -e; for page in $(STANDALONE_MAN_PAGES); do \
 		name=$${page##*/}; section=$${name##*.}; \
 		$(INSTALL) -d "$(DESTDIR)$(STANDALONE_INSTALL_MANDIR)/man$$section"; \
 		$(INSTALL) -m 0644 "$$page" "$(DESTDIR)$(STANDALONE_INSTALL_MANDIR)/man$$section/$$name"; \
 	done
-install: standalone-install-man
+install: standalone-install-manpages
 
 #
 # The record of the programs this package puts in the single program,
