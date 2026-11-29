@@ -469,10 +469,11 @@ vmspace_check_locked(
 	if (vm == NULL || !vmspace_user_range_valid(address, size))
 		return EFAULT;
 
-	/* Walks the sorted regions, refusing any gap. */
+	/* Walks the sorted regions from the one at the address, refusing any gap. */
 	current = address;
 	end = address + size;
-	for (region = vm->regions; region != NULL && current < end;
+	for (region = vmspace_region_from(vm, address);
+	     region != NULL && current < end;
 	     region = region->next) {
 		region_end = region->start + region->size;
 		if (current < region->start)
@@ -701,15 +702,10 @@ copy_backing(
 		vm_metadata_enter();
 		mutex_lock(&vm->lock);
 
-		/* The region that holds the address: the regions are sorted and do not overlap. */
-		for (region = vm->regions; region != NULL; region = region->next) {
-			if (user_address < region->start) {
-				region = NULL;
-				break;
-			}
-			if (user_address - region->start < region->size)
-				break;
-		}
+		/* The region that holds the address, if one does. */
+		region = vmspace_region_from(vm, user_address);
+		if (region != NULL && user_address < region->start)
+			region = NULL;
 
 		/* The whole range in it with the access, and its page ready, then pinned. */
 		entry = NULL;

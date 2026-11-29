@@ -211,6 +211,16 @@ struct vm_region {
 	size_t page_index_retry;
 	size_t page_count;
 	struct vm_region *next;
+
+	/*
+	 * The region's place in its address space's index of regions by
+	 * start address (struct vmspace's region_index), an AVL tree kept
+	 * with the sorted list above so that finding the region of an address
+	 * does not walk the list.  The VM lock protects it with the list.
+	 */
+	struct vm_region *index_left;
+	struct vm_region *index_right;
+	unsigned index_height;
 };
 
 /*
@@ -244,7 +254,13 @@ struct vmspace {
 	 */
 	int forking;
 
+	/*
+	 * The regions, sorted by start address and never overlapping, and the
+	 * root of their index by the same order (struct vm_region's
+	 * index_left): every region on the list is in the index.
+	 */
 	struct vm_region *regions;
+	struct vm_region *region_index;
 	uintptr_t entry;
 	uintptr_t brk_start;
 	uintptr_t brk_current;

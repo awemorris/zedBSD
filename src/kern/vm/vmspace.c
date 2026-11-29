@@ -403,6 +403,7 @@ vmspace_destroy(
 		 * backings and the page records are freed after it, as unmap
 		 * does.  The space is not unmapped page by page: it goes whole.
 		 */
+		vmspace_region_index_remove(vm, region);
 		vm->regions = region->next;
 		for (page = region->pages;
 		     page != NULL;

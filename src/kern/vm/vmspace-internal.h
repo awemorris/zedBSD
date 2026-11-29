@@ -79,13 +79,17 @@ int vmspace_device_fault(struct vmspace *vm, struct vm_region *region, struct vm
 
 /*
  * Defined in vmspace-region.c, part of the region list of an address
- * space: range checks, insertion and lookup, the per-region page index,
- * and the search for free ranges.
+ * space and its index: range checks, insertion and lookup, the per-region
+ * page index, and the search for free ranges.
  */
 int vmspace_range_valid(uintptr_t start, size_t size);
 int vmspace_overlaps(struct vmspace *vm, uintptr_t start, size_t size);
 void vmspace_insert_region(struct vmspace *vm, struct vm_region *region);
 struct vm_region *vmspace_find_region_locked(struct vmspace *vm, uintptr_t address, size_t size);
+struct vm_region *vmspace_region_from(struct vmspace *vm, uintptr_t address);
+struct vm_region **vmspace_region_link(struct vmspace *vm, uintptr_t address);
+void vmspace_region_index_add(struct vmspace *vm, struct vm_region *region);
+void vmspace_region_index_remove(struct vmspace *vm, struct vm_region *region);
 struct vm_page *vmspace_find_page(struct vm_region *region, uintptr_t address);
 void vmspace_region_page_index_insert(struct vm_region *region, struct vm_page *page);
 void vmspace_region_page_index_remove(struct vm_region *region, struct vm_page *page);
