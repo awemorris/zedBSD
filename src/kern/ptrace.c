@@ -292,9 +292,9 @@ trace_write(
 	max_prot = region->max_prot;
 
 	/*
-	 * Raises the permission only where the mapping allows it.  Not every
-	 * machine lets a page be writable and executable at once (AArch64
-	 * refuses it), so text is writable and not executable for the copy.
+	 * Raises the permission only where the mapping allows it.  A page is
+	 * writable and executable at once only in a just-in-time compiler's
+	 * region, so text is writable and not executable for the copy.
 	 */
 	if ((prot & HAL_SPACE_WRITE) == 0) {
 		if ((max_prot & HAL_SPACE_WRITE) == 0)
