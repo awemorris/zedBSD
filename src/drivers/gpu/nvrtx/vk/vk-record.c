@@ -1413,26 +1413,22 @@ record_barrier(
 	/* The memory barriers. */
 	(void)drv_i915_wire_read_u32(reader);
 	count = drv_i915_wire_read_u64(reader);
-	if (reader->error != 0 || count > NVRTX_VK_REGIONS_MAX)
-		return EINVAL;
-	for (index = 0U; index < count; index++)
+	for (index = 0U; reader->error == 0 && index < count; index++)
 		i915_vkc_dec_VkMemoryBarrier(reader, &session->arena, &memory);
 
 	/* The buffer barriers. */
 	(void)drv_i915_wire_read_u32(reader);
 	count = drv_i915_wire_read_u64(reader);
-	if (reader->error != 0 || count > NVRTX_VK_REGIONS_MAX)
-		return EINVAL;
-	for (index = 0U; index < count; index++)
+	for (index = 0U; reader->error == 0 && index < count; index++)
 		i915_vkc_dec_VkBufferMemoryBarrier(reader, &session->arena, &buffer);
 
 	/* The image barriers. */
 	(void)drv_i915_wire_read_u32(reader);
 	count = drv_i915_wire_read_u64(reader);
-	if (reader->error != 0 || count > NVRTX_VK_REGIONS_MAX)
-		return EINVAL;
-	for (index = 0U; index < count; index++)
+	for (index = 0U; reader->error == 0 && index < count; index++)
 		i915_vkc_dec_VkImageMemoryBarrier(reader, &session->arena, &image);
+
+	/* Refuses a stream that ended inside the barriers. */
 	if (reader->error != 0)
 		return EINVAL;
 
