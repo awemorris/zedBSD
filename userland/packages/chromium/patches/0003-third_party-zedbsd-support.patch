@@ -146,7 +146,22 @@
 +}  // namespace angle
 --- a/third_party/angle/src/libANGLE/renderer/vulkan/vk_renderer.cpp
 +++ b/third_party/angle/src/libANGLE/renderer/vulkan/vk_renderer.cpp
-@@ -2649,6 +2649,22 @@
+@@ -2644,11 +2644,37 @@
+         ANGLE_VK_TRY(context, VK_ERROR_INCOMPATIBLE_DRIVER);
+     }
+ 
++#if defined(__ZEDBSD__)
++    // The display is off-screen (the null display), but Chromium shares this
++    // instance and device (VulkanFromANGLE) and presents its compositor's
++    // frames to a Keiland (Wayland) surface through them: the instance needs
++    // VK_KHR_surface and VK_KHR_wayland_surface, the device VK_KHR_swapchain.
++    if (wsiExtension == nullptr)
++    {
++        wsiExtension = "VK_KHR_wayland_surface";
++    }
++#endif
+     const UseVulkanSwapchain useVulkanSwapchain = wsiExtension != nullptr || wsiLayer != nullptr
+                                                       ? UseVulkanSwapchain::Yes
                                                        : UseVulkanSwapchain::No;
      ANGLE_TRY(enableInstanceExtensions(context, mEnabledInstanceLayerNames, wsiExtension,
                                         useVulkanSwapchain, canLoadDebugUtils));
@@ -169,7 +184,7 @@
  
      const std::string appName = angle::GetExecutableName();
  
-@@ -4038,10 +4054,12 @@
+@@ -4038,10 +4064,12 @@
          mEnabledDeviceExtensions.push_back(VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
      }
  
@@ -182,7 +197,7 @@
  
  #if defined(ANGLE_PLATFORM_ANDROID)
      if (mFeatures.supportsAndroidHardwareBuffer.enabled)
-@@ -4056,6 +4074,20 @@
+@@ -4056,6 +4084,20 @@
  
      if (mFeatures.supportsExternalMemoryFd.enabled)
      {
@@ -203,7 +218,7 @@
          mEnabledDeviceExtensions.push_back(VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME);
      }
  
-@@ -5493,13 +5525,21 @@
+@@ -5493,13 +5535,21 @@
      //
      // - VK_KHR_image_format_list
      //
