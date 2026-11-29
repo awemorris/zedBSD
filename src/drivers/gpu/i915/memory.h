@@ -81,8 +81,24 @@ struct i915_ppgtt;
 /* The page every session object and session page-table page is made of. */
 #define I915_PAGE_BYTES			4096U
 
-/* The largest contiguous session object handed to a session. */
-#define I915_MAX_RESOURCE_BYTES		(16U * 1024U * 1024U)
+/*
+ * The largest contiguous session object handed to a session, which is also
+ * the largest Vulkan memory allocation the executor reports
+ * (maxMemoryAllocationSize, which Vulkan 1.1 requires to be 2^30 at least;
+ * a web browser's renderer asks for images of 32 and 64 MiB).  An object is
+ * one physically contiguous run, so a request that fragmented memory cannot
+ * meet fails with ENOSPC (out of device memory to Vulkan) and nothing else.
+ */
+#define I915_MAX_RESOURCE_BYTES		(1024U * 1024U * 1024U)
+
+/*
+ * The size of the one memory heap the executor reports.  The GPU shares the
+ * system's memory and no total is enforced: it is a budget for applications
+ * that size their caches by it, at least as large as one allocation.
+ */
+#define I915_VK_HEAP_BYTES		(1024ULL * 1024ULL * 1024ULL)
+
+_Static_assert(I915_VK_HEAP_BYTES >= I915_MAX_RESOURCE_BYTES, "the heap must hold the largest allocation");
 
 /* The highest physical address the GPU reaches: every supported platform addresses 39 bits of DMA space. */
 #define I915_DMA_MAX_ADDRESS		((1ULL << 39) - 1ULL)

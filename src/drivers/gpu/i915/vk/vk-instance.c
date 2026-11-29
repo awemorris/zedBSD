@@ -25,6 +25,7 @@
 #include <kern/kcrt.h>
 
 #include "../i915.h"
+#include "../memory.h"
 
 #include <uapi/errno.h>
 #include <stdint.h>
@@ -431,8 +432,8 @@ i915_instance_identity_reply(
  * i915_execute_views); a geometry shader runs in each view as any other
  * stage does, and there is no tessellation.  Instances are numbered as
  * without multiview, so the instance index is the hardware's.  A set holds
- * I915_GFX_MAX_SET_DESCRIPTORS descriptors; an allocation may take the
- * whole heap.
+ * I915_GFX_MAX_SET_DESCRIPTORS descriptors; an allocation is at most one
+ * session object (I915_MAX_RESOURCE_BYTES).
  */
 static void
 i915_instance_core11(
@@ -447,9 +448,9 @@ i915_instance_core11(
 	core11->multiview_limits.maxMultiviewViewCount = I915_GFX_MAX_VIEWS;
 	core11->multiview_limits.maxMultiviewInstanceIndex = (1U << 27) - 1U;
 
-	/* The descriptors of one set and the largest allocation (the heap's size). */
+	/* The descriptors of one set and the largest allocation (one session object). */
 	core11->maintenance3.maxPerSetDescriptors = I915_GFX_MAX_SET_DESCRIPTORS;
-	core11->maintenance3.maxMemoryAllocationSize = 1024ULL * 1024ULL * 1024ULL;
+	core11->maintenance3.maxMemoryAllocationSize = I915_MAX_RESOURCE_BYTES;
 }
 
 /* Fills the device's Vulkan 1.2 answers: those every executor starts from, under its name. */
@@ -858,9 +859,9 @@ i915_instance_memory_properties(
 		VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
 	memory->memoryTypes[0].heapIndex = 0U;
 
-	/* Describes one heap.  XXX: its size is a budget, not a measurement. */
+	/* Describes one heap of the budget the GPU's share of the system's memory is given. */
 	memory->memoryHeapCount = 1U;
-	memory->memoryHeaps[0].size = 1024ULL * 1024ULL * 1024ULL;
+	memory->memoryHeaps[0].size = I915_VK_HEAP_BYTES;
 	memory->memoryHeaps[0].flags = VK_MEMORY_HEAP_DEVICE_LOCAL_BIT;
 
 	/* Replies the present word and the record. */
