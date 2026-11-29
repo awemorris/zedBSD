@@ -1,0 +1,192 @@
+.TH HAL_IRQ 9
+.SH NAME
+hal_irq, hal_irq_disable, hal_irq_enable, hal_irq_mask, hal_irq_unmask, hal_irq_set_affinity, hal_irq_get_affinity, hal_irq_set_mode \- control interrupts
+.SH SYNOPSIS
+.nf
+.B #include <hal/hal.h>
+.PP
+.B #define HAL_IRQ_ACK_NONE ((hal_irq_ack_t)0)
+.B #define HAL_IRQ_TRIGGER_EDGE 0
+.B #define HAL_IRQ_TRIGGER_LEVEL 1
+.B #define HAL_IRQ_POLARITY_HIGH 0
+.B #define HAL_IRQ_POLARITY_LOW 1
+.B typedef uintptr_t hal_irq_ack_t;
+.B typedef void (*hal_irq_handler_t)(int irq, hal_irq_ack_t acknowledge, void *argument);
+.PP
+.B bool hal_irq_disable(void);
+.B void hal_irq_enable(void);
+.BI "void hal_irq_mask(int " irq_num ");"
+.BI "void hal_irq_unmask(int " irq_num ");"
+.BI "int hal_irq_set_affinity(int " irq ", const struct hal_cpu_mask *" requested ");"
+.BI "int hal_irq_get_affinity(int " irq ", struct hal_cpu_mask *" requested ", struct hal_cpu_mask *" effective ");"
+.BI "int hal_irq_set_mode(int " irq ", int " trigger ", int " polarity ");"
+.fi
+.SH DESCRIPTION
+.SS Interrupts on the calling CPU
+.TP
+.B hal_irq_disable
+Disables interrupts on the calling processor and returns true if they were
+enabled before the call.
+.TP
+.B hal_irq_enable
+Enables interrupts on the calling processor.
+.PP
+Neither counts nesting.
+Code that must leave the state as it found it keeps the value of
+.B hal_irq_disable
+and enables interrupts again only if it was true:
+.PP
+.RS
+.nf
+.EX
+bool enabled;
+
+enabled = hal_irq_disable();
+/* ... code that must not be interrupted ... */
+if (enabled)
+	hal_irq_enable();
+.EE
+.fi
+.RE
+.SS Interrupt lines
+A line is named by an
+.I IRQ number
+.RI ( int ).
+The meaning of the numbers belongs to the port:
+.TP
+x86_64
+Numbers 1 to 15 are the ISA interrupt numbers and are routed to the
+I/O APIC input that the firmware's tables give them; numbers 16 to 63 are
+I/O APIC inputs by their global system interrupt number (level triggered,
+active low until changed).
+Number 0 is the scheduling tick of the processor; it cannot be masked,
+registered or routed.
+Numbers from 64 up name message-signalled interrupt vectors, which
+.BR hal_irq_register_msi (9)
+hands out.
+.TP
+arm64
+The interrupt ID of the GIC, 0 to 1019.
+The processor's scheduling tick (ID 30) and the notifications between
+processors are handled inside the HAL.
+.TP
+riscv64
+The source number of the PLIC, 1 to the number of sources of the controller
+(at most 1023).
+.PP
+A line that has a handler is served by
+.BR hal_irq_register (9).
+A handler is called with the number, an
+.I acknowledge
+token which it must give to
+.BR hal_irq_send_eoi (9),
+and its argument.
+.SS Masking
+.TP
+.B hal_irq_mask
+Masks the line, so that it is not delivered.
+.TP
+.B hal_irq_unmask
+Unmasks the line.
+.PP
+.BR hal_irq_register (9)
+does not unmask a line: on x86_64 and riscv64 the line stays masked until
+.BR hal_irq_unmask .
+On x86_64 a call with 0 or with a number that is out of range does nothing.
+On arm64 and riscv64 a number that is out of range is a programming error
+and stops the system with
+.BR HAL_FATAL .
+On riscv64 masking sets the priority of the source to zero and unmasking
+sets it to one.
+While
+.BR hal_irq_suspend (9)
+is in effect these two act as that page describes.
+.SS Affinity
+.TP
+.B hal_irq_set_affinity
+Asks that the line be delivered to a processor of the set
+.IR requested .
+A line is delivered to one processor.
+.IP
+On x86_64 the line is routed to the lowest-numbered processor of the set
+that is up, while the line is masked, and the mask state is restored.
+The set is remembered as asked.
+On arm64 and riscv64 every line is delivered to the boot processor; the
+request is only recorded, and it must include processor 0.
+.TP
+.B hal_irq_get_affinity
+Stores in
+.I *requested
+the set last asked for and in
+.I *effective
+the set of processors that actually take the line (one).
+On x86_64 both pointers are required; on arm64 and riscv64 either may be
+null.
+On arm64 and riscv64
+.I *effective
+is always processor 0.
+.SS Trigger mode
+.TP
+.B hal_irq_set_mode
+Sets how the line signals an interrupt.
+.I trigger
+is
+.B HAL_IRQ_TRIGGER_EDGE
+or
+.BR HAL_IRQ_TRIGGER_LEVEL ,
+and
+.I polarity
+is
+.B HAL_IRQ_POLARITY_HIGH
+or
+.BR HAL_IRQ_POLARITY_LOW .
+The line must be masked while its configuration changes; on x86_64 the HAL
+masks it for the change and restores the mask state.
+.SH RETURN VALUES
+.B hal_irq_disable
+returns the previous state as described above.
+.B hal_irq_set_affinity ,
+.B hal_irq_get_affinity
+and
+.B hal_irq_set_mode
+return
+.B HAL_OK
+on success.
+.SH ERRORS
+.TP
+.B HAL_ERR_INVALID
+The number is out of range (on x86_64 also 0), a required pointer is null,
+the trigger or polarity is not one of the two values, or a set given
+to
+.B hal_irq_set_affinity
+has no usable processor (on x86_64 none of its processors is up; on arm64
+and riscv64 processor 0 is not in it).
+.TP
+.B HAL_ERR_UNSUPPORTED
+The controller cannot represent the request.
+On x86_64 an affinity or a mode of a message-signalled vector (its
+destination is fixed when it is allocated) or an affinity that the routing
+cannot be programmed for.
+On arm64 only active-high lines are accepted; on riscv64 only level
+triggered, active-high lines, which is all the PLIC has.
+.TP
+.B HAL_ERR_BUSY
+x86_64: the line is being delivered, or its handler is being removed.
+arm64:
+.B hal_irq_set_mode
+was called for a line that is not masked.
+.PP
+On arm64
+.B hal_irq_set_mode
+also returns
+.B HAL_ERR_INVALID
+for a number that the controller does not implement, and
+.B HAL_ERR_UNSUPPORTED
+for a private line (number below 32) whose fixed configuration is not the
+one asked for.
+.SH SEE ALSO
+.BR hal (9),
+.BR hal_cpu (9),
+.BR hal_irq_register (9),
+.BR hal_irq_register_msi (9),
+.BR hal_irq_suspend (9)

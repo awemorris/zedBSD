@@ -1,0 +1,109 @@
+.TH HAL_CPU 9
+.SH NAME
+hal_cpu, hal_cpu_count, hal_cpu_current, hal_cpu_ready_mask, hal_cpu_mask_zero, hal_cpu_mask_fill, hal_cpu_mask_set, hal_cpu_mask_clear, hal_cpu_mask_test \- the processors of the machine and CPU masks
+.SH SYNOPSIS
+.nf
+.B #include <hal/hal.h>
+.PP
+.B #define HAL_CPU_MAX 512U
+.B #define HAL_CPU_MASK_WORDS ((HAL_CPU_MAX + 63U) / 64U)
+.B typedef uint32_t hal_cpu_id_t;
+.B struct hal_cpu_mask { uint64_t bits[HAL_CPU_MASK_WORDS]; };
+.PP
+.B unsigned hal_cpu_count(void);
+.B hal_cpu_id_t hal_cpu_current(void);
+.BI "void hal_cpu_ready_mask(struct hal_cpu_mask *" result ");"
+.PP
+.BI "static inline void hal_cpu_mask_zero(struct hal_cpu_mask *" mask ");"
+.BI "static inline void hal_cpu_mask_fill(struct hal_cpu_mask *" mask ");"
+.BI "static inline void hal_cpu_mask_set(struct hal_cpu_mask *" mask ", hal_cpu_id_t " cpu ");"
+.BI "static inline void hal_cpu_mask_clear(struct hal_cpu_mask *" mask ", hal_cpu_id_t " cpu ");"
+.BI "static inline int hal_cpu_mask_test(const struct hal_cpu_mask *" mask ", hal_cpu_id_t " cpu ");"
+.fi
+.SH DESCRIPTION
+A processor (a core or a hardware thread that runs kernel code) is named
+by a small integer, its logical CPU number
+.RI ( hal_cpu_id_t ).
+The numbers are dense, from 0 up to one less than
+.BR hal_cpu_count ().
+The boot processor is CPU 0.
+At most
+.B HAL_CPU_MAX
+processors are supported.
+.TP
+.B hal_cpu_count
+Returns the number of processors the kernel schedules on.
+The value is fixed once the system has booted.
+A HAL for a machine with one processor returns 1.
+The processors other than CPU 0 are not running until
+.BR hal_cpu_start_others (9)
+has brought them up.
+.TP
+.B hal_cpu_current
+Returns the number of the processor the caller is running on.
+If interrupts are enabled the caller can be moved to another processor
+at any moment after the call returns, so the number is a stable
+answer only to a caller that has disabled interrupts or whose task cannot
+migrate.
+.TP
+.B hal_cpu_ready_mask
+Copies into
+.I *result
+the set of processors that are up.
+The boot processor is always in it.
+A secondary processor enters the set when its bring-up in the HAL is
+complete, just before it enters
+.BR kernel_secondary_entry (9),
+and never leaves it; a processor stopped by
+.BR hal_cpu_park (9)
+stays in it.
+A null
+.I result
+is ignored.
+The words are read with acquire loads, pairing with the release stores of
+the processors that publish themselves.
+.SS CPU masks
+.I struct hal_cpu_mask
+is a bit set with one bit per possible processor: bit
+.I cpu
+is bit
+.IR "cpu % 64"
+of word
+.IR "cpu / 64" .
+The helper functions are defined in the header.
+They are not atomic.
+.TP
+.B hal_cpu_mask_zero
+Clears every bit.
+.TP
+.B hal_cpu_mask_fill
+Sets every bit of every word, including bits for processors that do not
+exist.
+.TP
+.B hal_cpu_mask_set
+Sets the bit of
+.IR cpu .
+A number of
+.B HAL_CPU_MAX
+or more is ignored.
+.TP
+.B hal_cpu_mask_clear
+Clears the bit of
+.IR cpu .
+A number of
+.B HAL_CPU_MAX
+or more is ignored.
+.TP
+.B hal_cpu_mask_test
+Returns nonzero if the bit of
+.I cpu
+is set and 0 if it is clear; a number of
+.B HAL_CPU_MAX
+or more gives 0.
+.SH SEE ALSO
+.BR hal (9),
+.BR hal_cpu_start_others (9),
+.BR hal_cpu_notify (9),
+.BR hal_cpu_idle (9),
+.BR hal_cpu_park (9),
+.BR hal_irq (9)

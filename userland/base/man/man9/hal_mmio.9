@@ -1,0 +1,56 @@
+.TH HAL_MMIO 9
+.SH NAME
+hal_mmio, hal_mmio_read8, hal_mmio_read16, hal_mmio_read32, hal_mmio_read64, hal_mmio_write8, hal_mmio_write16, hal_mmio_write32, hal_mmio_write64 \- access memory-mapped device registers
+.SH SYNOPSIS
+.nf
+.B #include <hal/hal.h>
+.PP
+.BI "uint8_t hal_mmio_read8(const volatile void *" addr ");"
+.BI "uint16_t hal_mmio_read16(const volatile void *" addr ");"
+.BI "uint32_t hal_mmio_read32(const volatile void *" addr ");"
+.BI "uint64_t hal_mmio_read64(const volatile void *" addr ");"
+.BI "void hal_mmio_write8(volatile void *" addr ", uint8_t " value ");"
+.BI "void hal_mmio_write16(volatile void *" addr ", uint16_t " value ");"
+.BI "void hal_mmio_write32(volatile void *" addr ", uint32_t " value ");"
+.BI "void hal_mmio_write64(volatile void *" addr ", uint64_t " value ");"
+.fi
+.SH DESCRIPTION
+A device register is read or written with one access of exactly the width
+of the function, to the kernel address
+.I addr
+that was obtained by mapping the device
+.RB ( hal_space_map_device (9)),
+and with the ordering that the HAL guarantees for I/O: a driver need not add
+barriers around the access.
+Each call makes one access.
+The functions do not check
+.IR addr ;
+an address that is not mapped, or is not aligned to the width, is a fault.
+.TP
+.BR hal_mmio_read8 ,
+.BR hal_mmio_read16 ,
+.BR hal_mmio_read32 ,
+.B hal_mmio_read64
+Read one register of 8, 16, 32 or 64 bits and return its value.
+An I/O read barrier follows the read, so that later reads happen after it.
+.TP
+.BR hal_mmio_write8 ,
+.BR hal_mmio_write16 ,
+.BR hal_mmio_write32 ,
+.B hal_mmio_write64
+Write
+.I value
+to one register of 8, 16, 32 or 64 bits.
+.PP
+Where the barrier is placed differs by port.
+On x86_64 and arm64 a write is followed by an I/O write barrier, so the
+write is published before a later device write can pass it.
+On riscv64 a write is preceded by
+.BR "fence w,o" ,
+which keeps earlier stores before it, and a read is followed by
+.BR "fence i,ir" .
+.SH SEE ALSO
+.BR hal (9),
+.BR hal_mb (9),
+.BR hal_space_map_device (9),
+.BR hal_io (9)

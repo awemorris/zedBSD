@@ -1,0 +1,77 @@
+.TH HAL_CPU_START_OTHERS 9
+.SH NAME
+hal_cpu_start_others \- start the secondary processors
+.SH SYNOPSIS
+.nf
+.B #include <hal/hal.h>
+.PP
+.B int hal_cpu_start_others(void);
+.fi
+.SH DESCRIPTION
+At boot only the boot processor runs the kernel.
+.B hal_cpu_start_others
+starts every other processor counted by
+.BR hal_cpu_count (9)
+and waits until each is up.
+.PP
+The kernel calls it once, on the boot processor, after it has prepared
+its scheduler for the other processors.
+The processors are started one at a time, in the order of their CPU numbers.
+Each secondary processor, inside the HAL:
+.IP \(bu 3
+sets up its own HAL state (its per-CPU record, its translation tables,
+its interrupt controller interface);
+.IP \(bu 3
+wraps its own context as its initial task with
+.BR hal_task_create_for_init_context (9);
+.IP \(bu 3
+starts its scheduling tick;
+.IP \(bu 3
+appears in
+.BR hal_cpu_ready_mask (9);
+.IP \(bu 3
+enters
+.BR kernel_secondary_entry (9),
+which does not return.
+.PP
+On a HAL for a machine with one processor the function does nothing and
+returns
+.BR HAL_OK .
+.SH RETURN VALUES
+.B HAL_OK
+when every processor counted by
+.BR hal_cpu_count (9)
+is up.
+Otherwise the error of the first processor that could not be started;
+the processors after it are not started.
+.SH ERRORS
+The x86_64 port returns:
+.TP
+.B HAL_ERR_NOMEM
+The start-up code or the processor's boot stack could not be allocated.
+.TP
+.B HAL_ERR_IO
+The INIT or start-up message could not be sent to the processor.
+.TP
+.B HAL_ERR_UNSUPPORTED
+The processor reported itself in a form the HAL does not accept: its local
+interrupt controller was refused, or its tick could not be started.
+.TP
+.B HAL_ERR_TIMEOUT
+The processor did not report ready within the HAL's wait.
+.PP
+The arm64 and riscv64 ports return the error of the allocation of the
+processor's boot stack
+.RB ( HAL_ERR_NOMEM ).
+A processor that the board or the firmware cannot start, or that does not
+come up within the wait, is not reported by an error: the HAL prints a
+message and stops the system with
+.BR HAL_FATAL .
+.SH NOTES
+On x86_64, once every processor is up, the HAL permits
+.BR hal_cpu_panic_all (9)
+to stop the other processors with a non-maskable interrupt.
+.SH SEE ALSO
+.BR hal_cpu (9),
+.BR hal_cpu_notify (9),
+.BR kernel_entry (9)

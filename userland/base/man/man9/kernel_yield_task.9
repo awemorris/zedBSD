@@ -1,0 +1,48 @@
+.TH KERNEL_YIELD_TASK 9
+.SH NAME
+kernel_yield_task, kernel_wait_task, kernel_notify_task \- yield, wait and wake for tasks
+.SH SYNOPSIS
+.nf
+.B #include <hal/hal.h>
+.PP
+.B void kernel_yield_task(void);
+.B void kernel_wait_task(void);
+.BI "void kernel_notify_task(hal_task_t " task ");"
+.fi
+.SH DESCRIPTION
+The kernel defines these three functions as the scheduler's side of the
+HAL's wait and wake protocol.
+The HAL calls them; they take the scheduler's decision whether a task runs.
+.TP
+.B kernel_yield_task
+Yields the processor while the calling task stays runnable.
+.TP
+.B kernel_wait_task
+The wait half of the protocol.
+Puts the calling task to sleep until it is notified.
+A notification that arrived before the call (the scheduler retains it) makes
+the call return at once.
+It must be called by a task that is not the idle task, on the processor it
+belongs to; otherwise the kernel stops the system.
+.TP
+.B kernel_notify_task
+The notify half.
+Wakes
+.I task
+from
+.BR kernel_wait_task ,
+or, if the task is not waiting, remembers the notification for its next wait.
+A null task, or a task that has no thread, is ignored.
+It may be called from interrupt context.
+.PP
+The x86_64 port uses them for a task that waits for an interrupt line: the
+task calls
+.B kernel_wait_task
+and the interrupt handler of the line calls
+.B kernel_notify_task
+for it.
+The arm64 and riscv64 ports described here do not use them.
+.SH SEE ALSO
+.BR hal_task (9),
+.BR hal_irq_register (9),
+.BR kernel_entry (9)

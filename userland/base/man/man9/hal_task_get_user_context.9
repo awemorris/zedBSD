@@ -1,0 +1,34 @@
+.TH HAL_TASK_GET_USER_CONTEXT 9
+.SH NAME
+hal_task_get_user_stack, hal_task_get_user_context \- read the user context of the running task
+.SH SYNOPSIS
+.nf
+.B #include <hal/hal.h>
+.PP
+.B uintptr_t hal_task_get_user_stack(void);
+.BI "int hal_task_get_user_context(uintptr_t *" pc ", uintptr_t *" stack_pointer ", intptr_t *" return_value ");"
+.fi
+.SH DESCRIPTION
+When a task enters the kernel from user mode (a system call, a fault or an
+interrupt), the HAL keeps the user registers as the task's active
+return-to-user frame until the return.
+These functions read from that frame.
+.TP
+.B hal_task_get_user_stack
+Returns the user stack pointer of the active frame, or 0 when the current
+task has no frame that returns to user mode.
+.TP
+.B hal_task_get_user_context
+Stores the user program counter in
+.IR *pc ,
+the user stack pointer in
+.I *stack_pointer
+and the system call return register in
+.IR *return_value .
+Any of the three pointers may be null, and that value is then not stored.
+Returns 0, or \-1 when the current task has no frame that returns to user
+mode.
+.SH SEE ALSO
+.BR hal_task (9),
+.BR hal_task_signal_enter (9),
+.BR hal_task_get_user_gpregs (9)

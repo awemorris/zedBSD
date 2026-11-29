@@ -1,0 +1,250 @@
+.TH HAL 9
+.SH NAME
+hal \- the interface between the kernel and the machine
+.SH SYNOPSIS
+.nf
+.B #include <hal/hal.h>
+.fi
+.SH DESCRIPTION
+The HAL (hardware abstraction layer) is the set of functions through which
+the kernel uses the processor, the interrupt controller, the timers, the
+physical memory and the page tables of the machine it runs on.
+It also names a few functions that the kernel provides and the HAL calls.
+The HAL implements no scheduling policy, no process or thread model and
+no file system.
+It offers operations on
+.I tasks
+(execution contexts) and
+.I spaces
+(address spaces), and the kernel builds processes and threads from them.
+.PP
+There is one implementation of the HAL for each combination of processor
+architecture and board.
+The implementations are in
+.I src/hal/<arch>/
+in the source tree, and the kernel is linked with exactly one of them.
+The declarations are in
+.IR include/hal/hal.h .
+The pages of this section describe the contract of the declarations and
+say where the x86_64, arm64 and riscv64 implementations differ.
+.PP
+Besides
+.IR hal/hal.h ,
+the interface uses these headers:
+.TP
+.I hal/types.h
+The types
+.I hal_physaddr_t
+(a physical address, the same type as
+.IR paddr_t )
+and the standard types and
+.IR bool .
+.TP
+.I hal/arch.h
+Selects the header of the architecture, which defines the
+architecture's constants: the layout of the signal frame head,
+the register sets
+.I struct hal_gpregs
+(integer registers),
+.I struct hal_fpregs
+(floating-point registers) and
+.I struct hal_vregs
+(vector registers) used by the debugging functions, and the limits of the
+hardware debug points (the
+.B HAL_DEBUG_
+macros).
+.TP
+.I hal/atomic.h
+The contract of the atomic operations the HAL provides to the kernel.
+.SS Error codes
+Most functions that return
+.I int
+return one of the values of
+.IR "enum hal_error" :
+.TP
+.B HAL_OK
+0.
+The operation was done.
+.TP
+.B HAL_ERR_INVALID
+An argument is not acceptable: a null pointer where one is required, an
+unaligned or out-of-range address, a number that names nothing, or a
+handler that is not the one installed.
+.TP
+.B HAL_ERR_UNSUPPORTED
+This machine or this port cannot do what was asked.
+Nothing was changed.
+.TP
+.B HAL_ERR_BUSY
+The object is in use or an operation on it is in progress, for example
+a line that already has a handler, or a task that is running.
+.TP
+.B HAL_ERR_NOMEM
+The HAL could not get the memory it needs, or a fixed resource such as
+the message-signalled interrupt vectors ran out.
+.TP
+.B HAL_ERR_TIMEOUT
+A wait for the hardware ended without the hardware answering.
+.TP
+.B HAL_ERR_STATE
+The object exists but is in the wrong state for the call: a CPU that is
+not online, a space that is being destroyed, a suspension that is, or is not,
+in effect.
+.TP
+.B HAL_ERR_IO
+The hardware refused or could not carry out a command.
+.PP
+Not every function uses every code; each page lists the codes of its
+functions.
+A few functions return other values: the task functions that return
+.B \-1
+or a
+.I bool
+or a null pointer, as their pages say.
+.SS The parts of the interface
+.TP
+.BR hal_strlen (9)
+The C runtime of the HAL: string and memory routines,
+.BR hal_assert (9)
+and the console functions
+.BR hal_putc (9).
+They are for the HAL and the early part of the kernel only.
+.TP
+.BR hal_cpu (9)
+The processors: how many there are, which one the caller runs on, which
+ones are up, and the CPU masks.
+.BR hal_cpu_start_others (9)
+brings up the secondary processors,
+.BR hal_cpu_notify (9)
+interrupts another processor,
+.BR hal_cpu_idle (9)
+idles one, and
+.BR hal_cpu_park (9)
+stops one for good.
+.TP
+.BR hal_irq (9)
+Enabling and disabling interrupts on the calling CPU, masking lines,
+affinity and trigger mode.
+.BR hal_irq_register (9)
+installs handlers,
+.BR hal_irq_register_msi (9)
+allocates message-signalled interrupts, and
+.BR hal_irq_suspend (9)
+holds the interrupts for a system sleep.
+.TP
+.BR hal_rtc (9)
+The scheduling tick rate, the wall-clock time and the monotonic counter.
+.TP
+.BR hal_pmem (9)
+The physical memory allocator, the translation of a physical address to a
+kernel address, and the uncached view of RAM
+.RB ( hal_pmem_map_uncached (9)).
+.TP
+.BR hal_space (9)
+Address spaces: creating, destroying and selecting them, mapping and
+unmapping pages
+.RB ( hal_space_map (9)),
+changing protections
+.RB ( hal_space_prot (9)),
+flushing translations
+.RB ( hal_space_flush_tlb (9))
+and mapping device memory into the kernel
+.RB ( hal_space_map_device (9)).
+.TP
+.BR hal_task (9)
+Tasks: creating and destroying them, switching between them
+.RB ( hal_task_context_switch (9)),
+duplicating and replacing the running one for
+.IR fork (2)
+and
+.IR execve (2)
+.RB ( hal_task_fork_current (9)),
+signals
+.RB ( hal_task_signal_enter (9)),
+and the debugging operations
+.RB ( hal_task_get_user_gpregs (9),
+.BR hal_task_set_single_step (9)).
+.TP
+.BR hal_mb (9)
+Memory barriers.
+.TP
+.BR hal_cache (9)
+Cache maintenance and the instruction stream.
+.TP
+.BR hal_mmio (9)
+Device registers in memory.
+.TP
+.BR hal_io (9)
+I/O ports.
+.TP
+.BR hal_get_arch_handoff (9)
+The boot information the HAL keeps for the kernel.
+.TP
+.BR hal_reset (9)
+Reset, power off and the stop after a panic.
+.TP
+.BR hal_entropy_fill (9)
+Random bytes from the machine.
+.TP
+.BR hal_get_memstat (9)
+Memory statistics.
+.SS Functions of the kernel that the HAL calls
+The HAL calls these; the kernel defines them.
+.TP
+.BR kernel_entry (9)
+Entry of the boot CPU and of each secondary CPU.
+.TP
+.BR kernel_timer_handler (9)
+The scheduling tick and the notification between CPUs.
+.TP
+.BR kernel_syscall_handler (9)
+System calls and the return to user mode.
+.TP
+.BR kernel_user_fault_handler (9)
+Faults and traps.
+.TP
+.BR kernel_yield_task (9)
+Yield, wait and notify for tasks.
+.TP
+.BR kernel_alloc (9)
+The allocator the HAL uses once the kernel has started.
+.TP
+.BR hal_putc (9)
+describes the variable
+.IR kernel_putc ,
+through which the kernel takes over the console.
+.SS Order of events at start-up
+The boot loader enters the HAL of the machine, which sets up the boot CPU,
+the physical memory allocator, the interrupt controller and the tick and
+then calls
+.BR kernel_entry (9)
+on the boot CPU.
+Until then the HAL uses its own early console and does not call
+.BR kernel_alloc (9).
+The kernel wraps the boot CPU's context as a task with
+.BR hal_task_create_for_init_context (9)
+and, after it has prepared its scheduler, calls
+.BR hal_cpu_start_others (9).
+Each secondary CPU is brought up inside the HAL and enters
+.BR kernel_secondary_entry (9),
+which does not return.
+The kernel enables interrupts with
+.BR hal_irq_enable (9)
+before it starts its boot worker.
+.SS The C runtime
+.BR HAL_ASSERT ,
+.BR HAL_FATAL ,
+.BR hal_printf (9)
+and the string routines of
+.BR hal_strlen (9)
+are for use in the HAL and in the earliest part of the kernel only.
+The kernel proper and the drivers use the kernel's own C library.
+.SH SEE ALSO
+.BR hal_strlen (9),
+.BR hal_cpu (9),
+.BR hal_irq (9),
+.BR hal_rtc (9),
+.BR hal_pmem (9),
+.BR hal_space (9),
+.BR hal_task (9),
+.BR kernel_entry (9)

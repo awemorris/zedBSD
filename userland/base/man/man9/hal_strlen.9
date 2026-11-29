@@ -1,0 +1,78 @@
+.TH HAL_STRLEN 9
+.SH NAME
+hal_strlen, hal_memset, hal_memset16, hal_memset32, hal_memcpy \- string and memory routines of the HAL
+.SH SYNOPSIS
+.nf
+.B #include <hal/hal.h>
+.PP
+.BI "int hal_strlen(const char *" s ");"
+.BI "void *hal_memset(void *" s ", int " c ", size_t " n ");"
+.BI "void *hal_memset16(uint16_t *" s ", uint16_t " c ", size_t " n ");"
+.BI "void *hal_memset32(uint32_t *" s ", uint32_t " c ", size_t " n ");"
+.BI "void *hal_memcpy(void *" dest ", const void *" src ", size_t " n ");"
+.fi
+.SH DESCRIPTION
+These routines exist so that the HAL, and the kernel before its own
+C library is usable, can measure, fill and copy memory.
+Code outside the HAL and the earliest start-up of the kernel uses the
+kernel's C library instead.
+None of them checks its pointers; a null or invalid pointer is a fault.
+.TP
+.B hal_strlen
+Counts the bytes of the string
+.I s
+before its terminating null byte and returns the count.
+.TP
+.B hal_memset
+Stores the byte
+.RI ( "(uint8_t)c" )
+into each of the
+.I n
+bytes starting at
+.IR s .
+.TP
+.B hal_memset16
+Stores the 16-bit value
+.I c
+into
+.I n
+consecutive 16-bit objects starting at
+.IR s .
+.I n
+is a count of objects, not of bytes.
+.TP
+.B hal_memset32
+Stores the 32-bit value
+.I c
+into
+.I n
+consecutive 32-bit objects starting at
+.IR s .
+.I n
+is a count of objects.
+.TP
+.B hal_memcpy
+Copies
+.I n
+bytes from
+.I src
+to
+.IR dest .
+The two areas must not overlap.
+.SH RETURN VALUES
+.B hal_strlen
+returns the length.
+The other routines return their first argument.
+There are no error returns.
+.SH NOTES
+The x86_64 port fills and copies with the string instructions
+.RB ( "rep stosb" ,
+.BR "rep stosw" ,
+.BR "rep stosl"
+and
+.BR "rep movsb" ).
+The arm64 and riscv64 ports use plain loops.
+.SH SEE ALSO
+.BR hal (9),
+.BR hal_putc (9),
+.BR hal_assert (9)

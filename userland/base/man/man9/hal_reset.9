@@ -1,0 +1,65 @@
+.TH HAL_RESET 9
+.SH NAME
+hal_reset, hal_poweroff, hal_panic \- restart, power off and halt the machine
+.SH SYNOPSIS
+.nf
+.B #include <hal/hal.h>
+.PP
+.B void hal_reset(void);
+.B void hal_poweroff(void);
+.B void hal_panic(void);
+.fi
+.SH DESCRIPTION
+.TP
+.B hal_reset
+Resets the whole system for a reboot.
+.TP
+.B hal_poweroff
+Powers the system off.
+.TP
+.B hal_panic
+Halts the calling processor for a kernel panic.
+The panic has been reported already; nothing wakes the processor into the
+kernel again.
+.PP
+None of them returns when it works.
+If the machine has no way to do what was asked (a board with no power
+switch, firmware without a reset call) the processor is left halted with
+interrupts disabled and the call does not return either.
+The platform layer of the kernel calls
+.B hal_reset
+and
+.B hal_poweroff
+for a reboot and for a power off, and halts with
+.BR hal_halt (9)
+as a safeguard in case a call returns.
+.SS Implementations
+.TP
+arm64
+On the Raspberry Pi 4 the reset starts the power manager's watchdog and asks
+for a full reset; the board has no power switch the kernel can reach, so
+.B hal_poweroff
+halts the processor with interrupts off.
+On the Raspberry Pi 5 and on the S905X5M boards both go through the firmware
+(PSCI SYSTEM_RESET and SYSTEM_OFF).
+.B hal_panic
+masks interrupts, tells the stall watch that the silence is intended, and
+waits for ever.
+.TP
+riscv64
+.B hal_reset
+asks the firmware for a cold reset, and
+.B hal_poweroff
+for a shutdown, through the SBI; the processor halts when the firmware has
+none.
+.B hal_panic
+halts the hart with interrupts masked.
+.TP
+x86_64
+The x86_64 HAL does not define these functions.
+The PC platform code of the kernel does not call them: it resets and powers off
+the machine by its own means.
+.SH SEE ALSO
+.BR hal (9),
+.BR hal_cpu_idle (9),
+.BR hal_cpu_park (9)

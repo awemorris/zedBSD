@@ -1,0 +1,181 @@
+.TH HAL_IRQ_REGISTER_MSI 9
+.SH NAME
+hal_irq_register_msi, hal_irq_unregister_msi, hal_irq_alloc_msi, hal_irq_attach_msi, hal_irq_detach_msi_sync, hal_irq_free_msi \- message-signalled interrupts
+.SH SYNOPSIS
+.nf
+.B #include <hal/hal.h>
+.PP
+.BI "int hal_irq_register_msi(const char *" source ", hal_irq_handler_t " handler ", void *" handler_arg ,
+.BI "    int *" mapped_irq ", paddr_t *" mapped_addr ", uint32_t *" mapped_event ");"
+.BI "int hal_irq_unregister_msi(int " mapped_irq ");"
+.BI "int hal_irq_alloc_msi(const char *" source ", int *" mapped_irq ", paddr_t *" mapped_addr ,
+.BI "    uint32_t *" mapped_event ");"
+.BI "int hal_irq_attach_msi(int " mapped_irq ", hal_irq_handler_t " handler ", void *" handler_arg ");"
+.BI "int hal_irq_detach_msi_sync(int " mapped_irq ", hal_irq_handler_t " handler ", void *" handler_arg ");"
+.BI "int hal_irq_free_msi(int " mapped_irq ");"
+.fi
+.SH DESCRIPTION
+A device that signals interrupts with messages (PCI MSI) writes a
+value to an address instead of raising a line.
+These functions allocate such an interrupt vector in the HAL, give the
+driver the address and value to program into the device, and install the
+handler.
+A vector has a logical IRQ number
+.RI ( mapped_irq ),
+which also names it to
+.BR hal_irq_set_wake (9).
+.PP
+Only the x86_64 port implements them.
+On arm64 and riscv64 every one of these functions returns
+.BR HAL_ERR_UNSUPPORTED .
+.SS Arguments
+.TP
+.I source
+The identity of the device that sends the messages, as a string of the
+canonical form
+.B PCI SSSS:BB:DD.F
+(sixteen characters): the word
+.B PCI
+and a blank, the segment in four hexadecimal digits, the bus in two, the
+device (0 to 1f) in two, a dot, and the function (0 to 7) in one digit.
+Hexadecimal digits are lower case.
+.TP
+.I mapped_irq
+Receives the logical IRQ number of the vector (64 and above on x86_64).
+.TP
+.I mapped_addr
+Receives the address of the message, the address the device must write to.
+It is the destination address in the processor's interrupt controller, not
+an address of RAM, and not an address for DMA translation.
+On x86_64 it is the local APIC message address (0xfee00000 with the APIC
+number of processor 0 in bits 12 and up): every message goes to the boot
+processor.
+.TP
+.I mapped_event
+Receives the data of the message.
+On x86_64 it is the interrupt vector number.
+.PP
+The caller programs
+.I mapped_addr
+and
+.I mapped_event
+into the MSI capability of the device and enables MSI there.
+None of the functions here writes to the device.
+.SS Functions
+.TP
+.B hal_irq_register_msi
+Allocates a vector and installs
+.I handler
+in one step.
+The vector is not masked.
+.TP
+.B hal_irq_unregister_msi
+Removes the handler installed by
+.B hal_irq_register_msi
+and releases the vector.
+It waits until deliveries in progress on any processor have finished; it
+cannot be called from the handler itself.
+.TP
+.B hal_irq_alloc_msi
+Allocates the vector, the routing and the message without attaching a
+handler.
+Until it returns
+.B HAL_OK
+it publishes nothing usable to the caller.
+An interrupt that arrives while no handler is attached is masked and
+acknowledged by the HAL and never dispatched.
+.TP
+.B hal_irq_attach_msi
+Attaches
+.I handler
+to a vector from
+.BR hal_irq_alloc_msi .
+The handler and its argument must be completely initialized before the call.
+.TP
+.B hal_irq_detach_msi_sync
+Detaches the driver's handler from the vector, which stays allocated.
+When it returns
+.B HAL_OK
+the handler will not be called again and any call that had started on any
+processor has finished, so the caller may free the handler's state.
+The call waits for the execution of the handler only, not for work or
+timers that the handler queued.
+It must be called from a context that may sleep, never from interrupt
+context and never from the handler being detached.
+.TP
+.B hal_irq_free_msi
+Frees a vector allocated by
+.BR hal_irq_alloc_msi .
+The handler must have been detached, and the caller must already have stopped
+the device from sending messages (detaching the handler does not stop the
+device).
+The HAL synchronizes with the remaining vector, routing and pending work
+before the vector may be used again.
+.PP
+The handler is called as described for
+.BR hal_irq_register (9)
+and must call
+.BR hal_irq_send_eoi (9).
+.SH RETURN VALUES
+All return
+.B HAL_OK
+on success.
+.SH ERRORS
+.TP
+.B HAL_ERR_INVALID
+For the functions that take
+.IR source :
+.I source
+is null or is not in the canonical form; the output pointers
+.RI ( mapped_irq ,
+.IR mapped_addr ,
+.IR mapped_event )
+are null; or, for
+.BR hal_irq_register_msi ,
+.I handler
+is null.
+For the others:
+.I mapped_irq
+is not a live vector of this kind, or, for
+.BR hal_irq_detach_msi_sync ,
+the handler or argument is not the one attached, or
+.I handler
+is null for
+.BR hal_irq_attach_msi .
+.TP
+.B HAL_ERR_NOMEM
+There is no free vector.
+.TP
+.B HAL_ERR_STATE
+.BR hal_irq_attach_msi :
+the vector is not allocated, is being removed, or already has a handler.
+.BR hal_irq_free_msi :
+a handler is still attached or a delivery is still in progress.
+.TP
+.B HAL_ERR_BUSY
+.BR hal_irq_unregister_msi
+and
+.BR hal_irq_detach_msi_sync :
+the caller is the handler being removed.
+.TP
+.B HAL_ERR_UNSUPPORTED
+arm64 and riscv64: always.
+.SS A typical sequence
+.RS
+.nf
+.EX
+hal_irq_alloc_msi(source, &irq, &addr, &event);
+/* program addr and event into the device, keep MSI disabled */
+hal_irq_attach_msi(irq, handler, state);
+/* enable MSI in the device */
+/* the device sends messages; handler runs */
+/* disable MSI in the device: it sends no more messages */
+hal_irq_detach_msi_sync(irq, handler, state);
+hal_irq_free_msi(irq);
+.EE
+.fi
+.RE
+.SH SEE ALSO
+.BR hal_irq (9),
+.BR hal_irq_register (9),
+.BR hal_irq_suspend (9)

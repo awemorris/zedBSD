@@ -1,0 +1,124 @@
+.TH HAL_IRQ_REGISTER 9
+.SH NAME
+hal_irq_register, hal_irq_unregister, hal_irq_send_eoi \- install an interrupt handler and end an interrupt
+.SH SYNOPSIS
+.nf
+.B #include <hal/hal.h>
+.PP
+.BI "int hal_irq_register(int " irq_num ", hal_irq_handler_t " func ", void *" arg ");"
+.BI "int hal_irq_unregister(int " irq_num ", hal_irq_handler_t " func ", void *" arg ");"
+.BI "void hal_irq_send_eoi(hal_irq_ack_t " acknowledge ");"
+.fi
+.SH DESCRIPTION
+.TP
+.B hal_irq_register
+Installs
+.I func
+as the handler of the line
+.IR irq_num ,
+with
+.I arg
+as the argument it receives.
+The line has the number described in
+.BR hal_irq (9).
+.I func
+must not be null.
+Registering does not unmask the line; unmask it with
+.BR hal_irq_unmask (9)
+when the handler and its data are ready.
+.TP
+.B hal_irq_unregister
+Removes the handler of
+.IR irq_num .
+.I func
+and
+.I arg
+must be the pair that was installed; a call with another pair removes
+nothing and fails.
+.TP
+.B hal_irq_send_eoi
+Ends the interrupt that the calling processor is serving, at the interrupt
+controller.
+.I acknowledge
+is the token that the HAL passed to the handler (or to the kernel function
+.BR kernel_timer_handler (9)
+or
+.BR kernel_cpu_notify_handler (9)).
+.SS The handler
+The handler has the type
+.IP
+.B void (*hal_irq_handler_t)(int irq, hal_irq_ack_t acknowledge, void *argument)
+.PP
+It is called in interrupt context on the processor that took the
+interrupt, with the line number, the acknowledge token and the argument of
+the registration.
+It must not sleep.
+.PP
+The handler must end the interrupt by calling
+.B hal_irq_send_eoi
+with its token before it returns.
+The HAL checks the token: a token that is
+.BR HAL_IRQ_ACK_NONE ,
+is not the one the processor is serving, or is given twice stops the system
+with
+.BR HAL_FATAL ;
+on x86_64 a handler that returns without having ended its interrupt
+does too.
+On arm64 and riscv64 a processor holds one acknowledgement at a time: an
+interrupt taken while the previous one has not been ended stops the system
+too.
+An interrupt that has no handler is ended by the HAL itself: on x86_64
+the line is masked; on arm64 a message is printed; on riscv64 the source is
+masked and a message is printed.
+.SS Removing a handler
+A handler is removed while the line may still be signalled, so the HAL
+makes sure that the handler is not called again.
+On x86_64
+.B hal_irq_unregister
+masks the line and then waits until every delivery in progress, on any
+processor, has finished, so the caller may free the handler's data when it
+returns.
+It cannot be called from the handler of the line itself, and it fails if a
+task owns the line.
+On arm64 the handler and its argument are cleared at once, without waiting for
+a delivery that is running on another processor.
+On riscv64 the source is masked and disabled first.
+.SH RETURN VALUES
+.B hal_irq_register
+and
+.B hal_irq_unregister
+return
+.B HAL_OK
+on success.
+.SH ERRORS
+.TP
+.B HAL_ERR_INVALID
+.I func
+is null; the line number is out of range (on x86_64 also 0, which is the
+scheduling tick); or, for
+.BR hal_irq_unregister ,
+the installed handler or argument is not the pair given.
+.TP
+.B HAL_ERR_BUSY
+x86_64 only.
+For
+.BR hal_irq_register :
+the line already has a handler, or its removal has not finished.
+For
+.BR hal_irq_unregister :
+the caller is the line's own handler, or a task owns the line.
+.PP
+The arm64 and riscv64 ports do not refuse a second registration; the new
+pair replaces the old.
+.SH BUGS
+On riscv64
+.B hal_irq_unregister
+masks and disables the source before it compares the pair, so a call that
+returns
+.B HAL_ERR_INVALID
+for a mismatch has nevertheless stopped the source.
+.SH SEE ALSO
+.BR hal (9),
+.BR hal_irq (9),
+.BR hal_irq_register_msi (9),
+.BR kernel_timer_handler (9)

@@ -1,0 +1,86 @@
+.TH HAL_TASK_FORK_CURRENT 9
+.SH NAME
+hal_task_fork_current, hal_task_exec_current, hal_task_exec_validate \- duplicate and replace the running user task
+.SH SYNOPSIS
+.nf
+.B #include <hal/hal.h>
+.PP
+.BI "hal_task_t hal_task_fork_current(hal_space_t " child_space ", intptr_t " child_syscall_result ");"
+.BI "int hal_task_exec_current(hal_space_t " new_space ", uintptr_t " entry ", uintptr_t " user_stack_pointer ");"
+.BI "int hal_task_exec_validate(hal_space_t " new_space ", uintptr_t " entry ", uintptr_t " user_stack_pointer ");"
+.fi
+.SH DESCRIPTION
+These three functions are for the system calls that duplicate a process and
+that replace its program.
+They duplicate or replace the active return-to-user context, and are valid
+only while the current task is handling a system call from user mode (the
+HAL keeps the user registers of the call as the
+.I frame
+that the return to user mode will restore).
+.TP
+.B hal_task_fork_current
+Creates a child task that returns to user mode where the current task
+will, for
+.IR fork (2).
+The child runs in
+.IR child_space ,
+which must be a user space.
+It gets a copy of the current task's user registers with
+.I child_syscall_result
+in the system call's return register, a copy of its floating-point state
+and the same thread-local-storage base.
+The child does not run until the kernel switches to it with
+.BR hal_task_context_switch (9);
+the current task is not changed.
+The child is created as by
+.BR hal_task_create (9)
+and is on the same processor as that function would put it.
+.IP
+Returns the child, or a null pointer when there is no current task or no
+user frame, when
+.I child_space
+is
+.BR HAL_SPACE_SYS ,
+or when the task cannot be created.
+.TP
+.B hal_task_exec_current
+Replaces the current task's user program, for
+.IR execve (2).
+The return to user mode enters
+.I entry
+with
+.I user_stack_pointer
+as its stack and every other user register cleared, in
+.IR new_space ,
+which becomes the task's space and is selected on this processor.
+The thread-local-storage base is reset to 0, the floating-point state to its
+initial value, and the saved signal contexts of
+.BR hal_task_signal_enter (9)
+are dropped.
+The old space is neither changed nor destroyed; that is left to the caller.
+.IP
+Returns 0, or \-1 without changing anything when
+.B hal_task_exec_validate
+refuses the same arguments.
+.TP
+.B hal_task_exec_validate
+Checks, without changing anything, that
+.B hal_task_exec_current
+would accept these arguments.
+The kernel calls it before the point after which an exec cannot be undone,
+so that
+.B hal_task_exec_current
+cannot fail afterwards.
+It requires a current task with a user frame, a
+.I new_space
+other than
+.BR HAL_SPACE_SYS ,
+and a nonzero
+.I entry
+and
+.IR user_stack_pointer .
+Returns 0 when they are accepted, or \-1.
+.SH SEE ALSO
+.BR hal_task (9),
+.BR hal_task_signal_enter (9),
+.BR hal_space (9)
