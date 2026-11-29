@@ -1,0 +1,192 @@
+.TH WAIT 2
+.SH NAME
+wait, waitpid, wait4, waitid \- wait for a child process to change state
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <sys/wait.h>
+.PP
+.BI "pid_t wait(int *" status );
+.BI "pid_t waitpid(pid_t " pid ", int *" status ", int " options );
+.BI "pid_t wait4(pid_t " pid ", int *" status ", int " options ", struct rusage *" rusage );
+.BI "int waitid(idtype_t " idtype ", id_t " id ", siginfo_t *" infop ", int " options );
+.fi
+.SH DESCRIPTION
+These calls wait for a child of the calling process to exit, or to stop or
+continue, and report its state.
+.PP
+.B wait
+is
+.B waitpid
+with
+.I pid
+\-1 and
+.I options
+0.
+.PP
+.I pid
+selects the children for
+.BR waitpid
+and
+.BR wait4 :
+a positive value is that process, \-1 is any child, 0 is any child in the
+process group of the caller, and a value below \-1 is any child in the
+process group whose number is its absolute value.
+.PP
+.I options
+for
+.B waitpid
+and
+.B wait4
+is 0 or an OR of
+.B WNOHANG
+(return at once if no child has a state to report),
+.B WUNTRACED
+(also report stopped children) and
+.B WCONTINUED
+(also report continued children).
+Any other bit is an error.
+If
+.I status
+is not NULL, it receives the status of the child.
+.PP
+.B wait4
+also stores the resource use of the child in
+.I rusage
+when that is not NULL.
+Only
+.I ru_utime
+and
+.I ru_stime
+are filled in; the other fields are 0.
+.PP
+.B waitid
+selects with
+.I idtype
+and
+.IR id :
+.B P_ALL
+(any child),
+.B P_PID
+(the child
+.IR id )
+or
+.B P_PGID
+(children of the process group
+.IR id ;
+0 is the group of the caller).
+.I options
+must contain at least one of
+.BR WEXITED ,
+.B WSTOPPED
+and
+.BR WCONTINUED ,
+and may contain
+.B WNOHANG
+and
+.BR WNOWAIT
+(leave the child waitable).
+.I infop
+must not be NULL.
+On success it has
+.IR si_signo
+(set to
+.BR SIGCHLD ),
+.IR si_pid ,
+.IR si_uid ,
+.I si_code
+(one of
+.BR CLD_EXITED ,
+.BR CLD_KILLED ,
+.BR CLD_STOPPED ,
+.BR CLD_CONTINUED )
+and
+.IR si_status .
+With
+.B WNOHANG
+and no child to report, 0 is returned and
+.I infop
+is zeroed.
+.PP
+A child that is stopped under the control of a tracer is reported to the
+tracer even without
+.BR WUNTRACED .
+The status of a continued child is 0xffff.
+A child that was reaped automatically, because the parent ignores
+.B SIGCHLD
+or has set
+.BR SA_NOCLDWAIT ,
+is not reported.
+.SH RETURN VALUE
+.BR wait ,
+.B waitpid
+and
+.B wait4
+return the process ID of the child whose state was reported.
+With
+.B WNOHANG
+and no child to report they return 0.
+.B waitid
+returns 0 on success.
+On failure \-1 is returned and
+.I errno
+is set.
+.SH ERRORS
+.TP
+.B ECHILD
+There is no child matching the selection.
+.TP
+.B EFAULT
+.IR status ,
+.I rusage
+or
+.I infop
+cannot be written.
+When
+.I status
+cannot be written the child is not reaped.
+.TP
+.B EINTR
+The wait was interrupted by a signal.
+.TP
+.B EINVAL
+.I options
+has an unknown bit, or none of the event bits for
+.BR waitid ;
+.I pid
+is the smallest integer; or
+.I infop
+is NULL, or
+.I idtype
+or
+.I id
+is invalid.
+.TP
+.B EPERM
+The process is in a sandbox that does not allow the call.
+By default the process is killed with
+.B SIGKILL
+instead.
+.SH STANDARDS
+POSIX.1-2008 for
+.BR wait ,
+.BR waitpid
+and
+.BR waitid .
+.B wait4
+is a BSD extension.
+.SH NOTES
+.B wait3
+is not provided.
+.PP
+.BR waitpid ,
+.B wait4
+and
+.B waitid
+are cancellation points.
+.SH SEE ALSO
+.BR fork (2),
+.BR _exit (2),
+.BR kill (2),
+.BR sigaction (2)

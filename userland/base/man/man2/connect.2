@@ -1,0 +1,92 @@
+.TH CONNECT 2
+.SH NAME
+connect \- initiate a connection on a socket
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <sys/socket.h>
+.PP
+.BI "int connect(int " fd ", const struct sockaddr *" address ", socklen_t " length );
+.fi
+.SH DESCRIPTION
+.B connect
+connects the socket
+.I fd
+to the peer whose address is
+.IR address ,
+of
+.I length
+bytes.
+.PP
+For a stream socket this starts a connection.
+If the descriptor is non-blocking, the call returns at once with
+.B EINPROGRESS
+and the connection completes later.
+.PP
+For
+.BR AF_UNIX ,
+.I address
+names a socket in the file system; the caller needs write permission on
+it, and a socket must be listening there.
+The pid, effective user ID and effective group ID of the connecting
+process are recorded and can be read by the peer with the
+.B SO_PEERCRED
+socket option.
+.SH RETURN VALUE
+On success, 0 is returned.
+On failure, \-1 is returned and
+.I errno
+is set.
+.SH ERRORS
+.TP
+.B EADDRINUSE
+For TCP, a connection with the same four addresses and ports already exists.
+.TP
+.B EADDRNOTAVAIL
+For TCP, the destination address is the unspecified address or the port is 0.
+.TP
+.B EAGAIN
+.RB ( AF_UNIX )
+The descriptor is non-blocking and the backlog of the listener is full.
+.TP
+.B EALREADY
+A connection is already in progress.
+.TP
+.B EBADF
+.I fd
+is not an open descriptor or is not a socket.
+.TP
+.B ECONNREFUSED
+.RB ( AF_UNIX )
+Nothing is listening at the address, or the type does not match.
+.TP
+.B EINPROGRESS
+The socket is non-blocking and the connection was started.
+.TP
+.B EINVAL
+.I length
+is out of range, or the family or the length does not fit the socket.
+.TP
+.B EISCONN
+The socket is already connected.
+.TP
+.B ENOTSOCK
+.RB ( AF_UNIX )
+The path is not a socket.
+.TP
+.B EOPNOTSUPP
+The socket type does not support
+.BR connect ,
+for example
+.BR AF_PACKET .
+.PP
+The protocol layers can return further errors.
+.SH STANDARDS
+POSIX.1-2008.
+.SH SEE ALSO
+.BR socket (2),
+.BR bind (2),
+.BR listen (2),
+.BR accept (2),
+.BR getsockopt (2)

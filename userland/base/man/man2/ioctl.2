@@ -1,0 +1,139 @@
+.TH IOCTL 2
+.SH NAME
+ioctl, posix_devctl \- control a device or file
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <sys/ioctl.h>
+.PP
+.BI "int ioctl(int " fd ", unsigned long " request ", ...);"
+.PP
+.B #include <devctl.h>
+.PP
+.BI "int posix_devctl(int " fd ", int " command ", void *restrict " data ,
+.BI "                 size_t " size ", int *restrict " information );
+.fi
+.SH DESCRIPTION
+.B ioctl
+performs the device-specific operation
+.I request
+on the file referred to by
+.IR fd .
+The third argument, when the request uses one, is an integer or a pointer
+to data whose meaning depends on the request.
+.PP
+A request number is built from the direction of the data, a group character,
+a number, and the size of the data.
+The macros
+.BR _IO ,
+.BR _IOR ,
+.B _IOW
+and
+.B _IOWR
+in
+.I <sys/ioctl.h>
+make them.
+The library reads the third argument only when the size field of the
+request is not 0, or for a few network interface and routing requests
+such as
+.BR SIOCGIFNAME ,
+.B SIOCADDRT
+and
+.BR SIOCDELRT .
+For any other request it passes 0.
+.PP
+.B FIONBIO
+is handled by the kernel itself: it turns the
+.B O_NONBLOCK
+flag of the open file on or off.
+.PP
+.B posix_devctl
+is the POSIX interface to the same mechanism.
+.I command
+is used as the request number,
+.I data
+points to
+.I size
+bytes of data, and
+.I size
+must be at most 0x1fff and at least the size that
+.I command
+specifies.
+If
+.I information
+is not NULL, the value 0 is stored in it on success.
+.PP
+The requests that each device understands are described in the pages of
+section 4.
+.SH RETURN VALUE
+.B ioctl
+returns 0 on success.
+On failure it returns \-1 and sets
+.IR errno .
+.PP
+.B posix_devctl
+returns 0 on success.
+On failure it returns the error number itself, and does not change
+.IR errno .
+.SH ERRORS
+.TP
+.B EBADF
+.I fd
+is not an open descriptor.
+.TP
+.B EFAULT
+The argument of
+.B FIONBIO
+cannot be read.
+.TP
+.B EINVAL
+.RB ( posix_devctl )
+.I size
+is greater than 0x1fff, or smaller than the size
+.I command
+specifies.
+.TP
+.B ENOTTY
+.I fd
+is a kernel handle that is not a file.
+.RB ( posix_devctl
+also returns this where
+.B ioctl
+returns
+.BR EOPNOTSUPP .)
+.TP
+.B EOPNOTSUPP
+.RB ( ioctl )
+The file does not implement
+.BR ioctl .
+.PP
+The driver or file system behind
+.I fd
+can return other errors.
+.SH STANDARDS
+.B ioctl
+follows BSD practice; POSIX defines it only for STREAMS.
+.B posix_devctl
+is from POSIX.1-2024.
+.SH NOTES
+.B ioctl
+returns
+.B EOPNOTSUPP
+for a file without an ioctl operation, where traditional systems
+return
+.BR ENOTTY .
+.B posix_devctl
+returns
+.B ENOTTY
+for the same case.
+.PP
+Because backends have no way to return a value other than 0, the
+.I information
+value of
+.B posix_devctl
+is always 0 on success.
+.SH SEE ALSO
+.BR fcntl (2),
+.BR open (2),
+.BR termios (4)

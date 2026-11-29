@@ -1,0 +1,68 @@
+.TH CLOSE 2
+.SH NAME
+close, posix_close \- close a file descriptor
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <unistd.h>
+.PP
+.BI "int close(int " fd );
+.BI "int posix_close(int " fd ", int " flag );
+.fi
+.SH DESCRIPTION
+.B close
+closes the descriptor
+.IR fd ,
+so that it no longer refers to a file and can be reused.
+Any record locks the process holds on the file are released
+when the last reference to the open file description goes away.
+If other descriptors still refer to the same open file description, only
+the reference count is lowered.
+.PP
+.B posix_close
+is the same as
+.B close
+when
+.I flag
+is 0.
+.SH RETURN VALUE
+On success, 0 is returned.
+On failure, \-1 is returned and
+.I errno
+is set.
+.SH ERRORS
+.TP
+.B EBADF
+.I fd
+is not an open descriptor.
+.TP
+.B EINPROGRESS
+The call was interrupted by a signal.
+The descriptor has nevertheless been closed.
+(This is the value reported in place of
+.BR EINTR .)
+.TP
+.B EINVAL
+.B posix_close
+was called with a nonzero
+.IR flag ;
+the descriptor is closed first.
+.PP
+The close operation of the underlying file or socket can return other
+errors; they are passed back unchanged.
+.SH STANDARDS
+POSIX.1-2008.
+.B posix_close
+is from POSIX.1-2024.
+.SH NOTES
+The descriptor is removed from the descriptor table before the file is
+released.
+The descriptor is therefore closed even when
+.B close
+fails, and must not be used again.
+.SH SEE ALSO
+.BR open (2),
+.BR dup (2),
+.BR closefrom (2),
+.BR fcntl (2)

@@ -1,0 +1,133 @@
+.TH EXECVE 2
+.SH NAME
+execve, fexecve \- execute a program
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <unistd.h>
+.PP
+.BI "int execve(const char *" path ", char *const " argv "[], char *const " envp []);
+.BI "int fexecve(int " fd ", char *const " argv "[], char *const " envp []);
+.fi
+.SH DESCRIPTION
+.B execve
+replaces the program of the calling process with the program in the file
+.IR path .
+.I argv
+is a NULL-terminated array of arguments and must have at least one element.
+.I envp
+is a NULL-terminated array of environment strings; it may be a NULL pointer,
+which is taken as an empty environment.
+.PP
+.B fexecve
+does the same for the file referred to by the open descriptor
+.IR fd .
+The access mode with which
+.I fd
+was opened is not examined; the execute permission of the file is.
+.PP
+A file that begins with
+.B #!
+is a script: its interpreter is run with the script as an argument.
+Up to 4 levels of interpreters are followed, and the line may be up to 256
+bytes long.
+.B fexecve
+cannot run a script.
+.PP
+The new program is started with only the calling thread; the other threads
+of the process are ended first.
+Descriptors with the close-on-exec flag are closed.
+Interval timers are stopped.
+Signal actions that were caught are reset to the default, and ignored
+signals remain ignored.
+If the file has the set-user-ID or set-group-ID bit, the process's
+credentials change accordingly, unless the process is being traced or the
+file system was mounted with
+.BR MOUNT_NOSUID .
+A traced process stops with
+.B SIGTRAP
+before the first instruction of the new program.
+.PP
+The arguments and the environment strings together may take up at most
+16 KiB.
+.SH RETURN VALUE
+On success,
+.B execve
+does not return.
+On failure, \-1 is returned and
+.I errno
+is set.
+.SH ERRORS
+.TP
+.B E2BIG
+The arguments and environment are too large, or have too many elements,
+or a
+.B #!
+line is longer than 256 bytes.
+.TP
+.B EACCES
+The file is not a regular file, or it is not executable by the caller, or
+it (or an interpreter) is on a file system mounted with
+.BR MOUNT_NOEXEC .
+.TP
+.B EBADF
+.RB ( fexecve )
+.I fd
+is not an open file.
+.TP
+.B EBUSY
+Another thread of the process is already executing a program.
+.TP
+.B EFAULT
+.I argv
+is NULL, or an argument, environment or path string is outside the
+accessible address space.
+.TP
+.B EINTR
+Another thread caused the process to exit while the program was being
+loaded.
+.TP
+.B EINVAL
+.I argv
+has no elements, or the new image could not be entered.
+.TP
+.B ELOOP
+Interpreters were nested more than 4 deep, or an interpreter loops.
+.TP
+.B ENAMETOOLONG
+.I path
+or the interpreter path is too long.
+.TP
+.B ENOEXEC
+The
+.B #!
+line is badly formed, or
+.RB ( fexecve )
+the file is a script.
+.TP
+.B ENOMEM
+Memory for the new address space could not be allocated.
+.TP
+.B EPERM
+The process is in a sandbox that does not allow
+.BR execve .
+By default the process is instead killed with
+.BR SIGKILL .
+.PP
+Errors from resolving
+.I path
+and from the loader for the executable format can also occur.
+.SH STANDARDS
+POSIX.1-2008.
+.SH NOTES
+The functions
+.BR execl ,
+.BR execv ,
+.BR execvp
+and the others of that family are in the C library; see
+.BR exec (3).
+.SH SEE ALSO
+.BR fork (2),
+.BR exec (3),
+.BR wait (2)

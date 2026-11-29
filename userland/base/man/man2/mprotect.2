@@ -1,0 +1,98 @@
+.TH MPROTECT 2
+.SH NAME
+mprotect \- set protection of a memory region
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <sys/mman.h>
+.PP
+.BI "int mprotect(void *" addr ", size_t " len ", int " prot );
+.fi
+.SH DESCRIPTION
+.B mprotect
+changes the protection of the pages that contain the range of
+.I len
+bytes starting at
+.IR addr .
+.I addr
+must be a multiple of the page size.
+.I len
+is rounded up to a whole number of pages and must not be 0.
+.PP
+.I prot
+is
+.B PROT_NONE
+or a bitwise OR of
+.BR PROT_READ ,
+.B PROT_WRITE
+and
+.BR PROT_EXEC .
+Any other bit is an error.
+.PP
+The whole range must be covered by mappings.
+A mapping is split at the ends of the range when needed.
+If the change fails part way, the pages already changed are restored.
+.SH RETURN VALUE
+On success, 0 is returned.
+On failure, \-1 is returned and
+.I errno
+is set.
+.SH ERRORS
+.TP
+.B EACCES
+.I prot
+asks for more than the mapping was allowed when it was created, for
+example
+.B PROT_WRITE
+on a shared mapping of a file opened read-only.
+.TP
+.B EACCES
+.I prot
+contains both
+.B PROT_WRITE
+and
+.B PROT_EXEC
+and the mapping was not created with
+.BR MAP_JIT .
+.TP
+.B EACCES
+The range includes a stack, guard or heap region, whose protection
+cannot be changed.
+.TP
+.B EINVAL
+.I prot
+has an unknown bit, or
+.I len
+is 0 or too large, or
+.I addr
+is not page aligned or the range is outside user space.
+.TP
+.B EINVAL
+Part of the range is not mapped.
+(POSIX specifies
+.B ENOMEM
+for this case.)
+.TP
+.B EINVAL
+The page protection could not be changed; the original protection was
+restored.
+.TP
+.B ENOMEM
+Reserving memory for a mapping that becomes writable failed.
+.TP
+.B EOVERFLOW
+The size of the commit reservation overflowed.
+.SH STANDARDS
+POSIX.1-2008.
+.SH NOTES
+A private mapping that becomes writable is charged against the
+commit limit at that point.
+.PP
+Writable and executable are mutually exclusive (W^X).
+Only memory obtained with
+.B MAP_JIT
+may be both at once.
+.SH SEE ALSO
+.BR mmap (2),
+.BR munmap (2)

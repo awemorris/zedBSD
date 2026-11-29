@@ -1,0 +1,117 @@
+.TH SIGACTION 2
+.SH NAME
+sigaction \- examine and change a signal action
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <signal.h>
+.PP
+.BI "int sigaction(int " sig ", const struct sigaction *" act ,
+.BI "              struct sigaction *" oldact );
+.fi
+.SH DESCRIPTION
+.B sigaction
+changes or reads the action taken by the process when the signal
+.I sig
+is delivered.
+.I sig
+may be any signal from 1 to
+.BR SIGRTMAX ,
+except
+.B SIGKILL
+and
+.BR SIGSTOP ,
+whose action cannot be changed.
+.PP
+If
+.I act
+is not NULL, it gives the new action.
+If
+.I oldact
+is not NULL, the previous action is stored there.
+If
+.I act
+is NULL, the action is only read.
+.PP
+The action is the handler (a function,
+.BR SIG_DFL
+or
+.BR SIG_IGN ),
+the set of signals blocked while the handler runs, and a set of flags.
+The flags accepted in
+.I sa_flags
+are:
+.TP
+.B SA_SIGINFO
+The handler takes three arguments, with a
+.I siginfo_t
+and a context.
+.TP
+.B SA_RESTART
+Restart a system call interrupted by the signal.
+.TP
+.B SA_NODEFER
+Do not block the signal while its handler runs.
+.TP
+.B SA_RESETHAND
+Reset the action to the default on entry to the handler.
+.TP
+.B SA_ONSTACK
+Run the handler on the alternate signal stack.
+.TP
+.B SA_NOCLDSTOP
+For
+.B SIGCHLD
+only: do not signal when a child stops or continues.
+.TP
+.B SA_NOCLDWAIT
+For
+.B SIGCHLD
+only: children that exit are reaped automatically.
+.PP
+When the new action ignores the signal, a signal of that kind that is
+pending is discarded.
+.SH RETURN VALUE
+On success, 0 is returned.
+On failure, \-1 is returned and
+.I errno
+is set.
+.SH ERRORS
+.TP
+.B EFAULT
+.I act
+cannot be read, or
+.I oldact
+cannot be written.
+.TP
+.B EINVAL
+.I sig
+is not valid; it is
+.B SIGKILL
+or
+.B SIGSTOP
+and
+.I act
+is not NULL;
+.I sa_flags
+has an unknown bit;
+.B SA_NOCLDSTOP
+or
+.B SA_NOCLDWAIT
+is used for a signal other than
+.BR SIGCHLD ;
+or the handler address is outside user space.
+.SH STANDARDS
+POSIX.1-2008.
+.SH NOTES
+The signal number just above
+.B SIGRTMAX
+is used by the library (for example, to wake a thread for
+.BR SIGEV_THREAD )
+and cannot be set by a program.
+.SH SEE ALSO
+.BR kill (2),
+.BR sigprocmask (2),
+.BR sigaltstack (2),
+.BR signal (3)
