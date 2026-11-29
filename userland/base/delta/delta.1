@@ -1,0 +1,52 @@
+.TH DELTA 1
+.SH NAME
+delta \- record changes of an SCCS file as a new delta
+.SH SYNOPSIS
+\fBdelta\fR [\fB\-y\fR \fIcomment\fR] \fIs.file\fR
+.SH DESCRIPTION
+The programs \fBadmin\fR, \fBget\fR, \fBdelta\fR, \fBprs\fR, \fBval\fR, \fBwhat\fR, \fBsact\fR, \fBunget\fR, \fBrmdel\fR and \fBsccs\fR are one program; it does the work that the name it was started under chooses. This page is for \fBdelta\fR: it adds the working file as a new delta of \fIs.file\fR. The file must have been taken with \fBget \-e\fR by the same user (the one in the pending edit file \fBp.\fR\fIname\fR); the new delta gets the identifier that file records. When the delta is made, the pending edit file and the working file are removed and the new identifier is written to standard output.
+.SH OPTIONS
+.TP
+\fB\-y\fR \fIcomment\fR
+The comment of the delta (an empty one by default).
+.SH ENVIRONMENT
+.TP
+LOGNAME
+The user name recorded in a delta and in a pending edit. If it is unset or empty, the numeric user ID is used.
+.SH FILES
+.TP
+\fBs.\fR\fIname\fR
+The history file of \fIname\fR: every delta of it, with its identifier, time, user and comment. It is written read\-only (mode 0444) and replaced as a whole by a new file; while it is being replaced a lock file \fBz.\fR\fIname\fR exists next to it.
+.TP
+\fBp.\fR\fIname\fR
+The pending edit of \fIname\fR, made by \fBget \-e\fR: the identifier edited from, the identifier the next \fBdelta\fR will make, and the user.
+.TP
+\fIname\fR
+The working file, made by \fBget\fR and removed by \fBdelta\fR and \fBunget\fR.
+.SH EXIT STATUS
+.TP
+0
+Success.
+.TP
+1
+An error, for example there is no pending edit or it belongs to another user.
+.TP
+2
+The usage was wrong.
+.SH EXAMPLES
+Record a change:
+.RS
+.EX
+delta \-y "fix the loop" s.main.c
+.EE
+.RE
+.SH SEE ALSO
+.BR admin (1),
+.BR get (1),
+.BR prs (1),
+.BR val (1),
+.BR what (1),
+.BR sact (1),
+.BR unget (1),
+.BR rmdel (1),
+.BR sccs (1)

@@ -1,0 +1,36 @@
+.TH IPCRM 1
+.SH NAME
+ipcrm \- remove System V IPC objects
+.SH SYNOPSIS
+\fBipcrm\fR [\fB\-q\fR \fImsgid\fR] [\fB\-m\fR \fIshmid\fR] [\fB\-s\fR \fIsemid\fR] [\fB\-Q\fR \fImsgkey\fR] [\fB\-M\fR \fIshmkey\fR] [\fB\-S\fR \fIsemkey\fR] ...
+.SH DESCRIPTION
+Remove System V inter\-process communication objects: a message queue, a shared memory segment or a semaphore set. Each option names one object and may be given more than once; at least one is required. A lower\-case option names the object by its identifier, an upper\-case option by its key. A number may be decimal, octal (leading 0) or hexadecimal (leading \fB0x\fR).
+.SH OPTIONS
+.TP
+\fB\-q\fR \fImsgid\fR, \fB\-Q\fR \fImsgkey\fR
+Remove a message queue, by identifier or by key.
+.TP
+\fB\-m\fR \fIshmid\fR, \fB\-M\fR \fIshmkey\fR
+Remove a shared memory segment.
+.TP
+\fB\-s\fR \fIsemid\fR, \fB\-S\fR \fIsemkey\fR
+Remove a semaphore set.
+.SH EXIT STATUS
+.TP
+0
+All the objects were removed.
+.TP
+1
+At least one object could not be found or removed, or its number was not valid. The others are still removed.
+.TP
+2
+The usage was wrong.
+.SH EXAMPLES
+Remove a shared memory segment:
+.RS
+.EX
+ipcrm \-m 3
+.EE
+.RE
+.SH SEE ALSO
+.BR ipcs (1)

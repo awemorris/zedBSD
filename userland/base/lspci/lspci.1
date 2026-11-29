@@ -1,0 +1,41 @@
+.TH LSPCI 1
+.SH NAME
+lspci \- list the PCI devices
+.SH SYNOPSIS
+\fBlspci\fR [\fB\-Dkv\fR]
+.SH DESCRIPTION
+Write one line for each PCI function the kernel found, sorted by address, in the numeric form: the bus, device and function as \fBbb:dd.f\fR, the class and subclass as four hexadecimal digits and a colon, the vendor and device IDs as \fBvvvv:dddd\fR, then \fB(rev xx)\fR if the revision is not 0 and \fB(prog\-if xx)\fR if the programming interface is not 0. There is no table of vendor and device names; the numbers are what the hardware reports. The information is read from \fB/dev/system\fR.
+.SH OPTIONS
+.TP
+\fB\-D\fR
+Always write the PCI segment (domain) before the bus. Without it the segment is written only when it is not 0.
+.TP
+\fB\-k\fR
+Write the name of the driver bound to each function, on a line after it.
+.TP
+\fB\-v\fR
+Also write the subsystem vendor and device IDs and the header type.
+.SH FILES
+.TP
+/dev/system
+The device through which the kernel reports its devices.
+.SH EXIT STATUS
+.TP
+0
+Success.
+.TP
+1
+The device could not be read.
+.TP
+2
+The usage was wrong.
+.SH EXAMPLES
+List the devices with their drivers:
+.RS
+.EX
+lspci \-k
+.EE
+.RE
+.SH SEE ALSO
+.BR lsusb (1),
+.BR dmesg (8)

@@ -1,0 +1,47 @@
+.TH LOCALEDEF 1
+.SH NAME
+localedef \- define a locale
+.SH SYNOPSIS
+\fBlocaledef\fR [\fB\-cv\fR] [\fB\-f\fR \fIcharmap\fR] [\fB\-i\fR \fIsourcefile\fR] \fIname\fR
+.SH DESCRIPTION
+Compile the definition of a locale from the source in \fIsourcefile\fR (or standard input if it is omitted or \fB\-\fR), and write the compiled locale to the file \fIname\fR. The file is written under a temporary name and renamed, so a locale in use is replaced whole. A locale is looked up by a program (with \fBsetlocale\fR) as \fIname\fR in the directories of \fBLOCPATH\fR, or else as \fB/usr/share/locale/\fR\fIname\fR\fB/locale.zloc\fR; a name that contains a slash is taken as a path. Give \fIname\fR accordingly to make the locale available.
+.PP
+The values start as the defaults of the \fBC\fR locale, or of \fBC.UTF\-8\fR if the character map is UTF\-8; the source then overrides them.
+.SH OPTIONS
+.TP
+\fB\-c\fR
+Write the locale even if the source has warnings.
+.TP
+\fB\-v\fR
+Accepted and ignored.
+.TP
+\fB\-f\fR \fIcharmap\fR
+A file with a character map. Only its \fB\fIcode_set_name\fB\fR line is read, and the name must be \fBUTF\-8\fR (or \fBUTF8\fR) or \fBUS\-ASCII\fR (or \fBASCII\fR); any other is refused. The default is \fBUS\-ASCII\fR (the \fBC\fR defaults).
+.TP
+\fB\-i\fR \fIsourcefile\fR
+The locale source (default standard input).
+.SH SOURCE FORMAT
+The source is lines of a keyword and its value, in the categories \fBLC_CTYPE\fR, \fBLC_NUMERIC\fR, \fBLC_TIME\fR, \fBLC_COLLATE\fR, \fBLC_MONETARY\fR and \fBLC_MESSAGES\fR. A category starts with its name on a line of its own and ends with \fBEND\fR and its name; each category may appear once. Inside a category, \fBcopy "C"\fR (or \fB"POSIX"\fR, \fB"C.UTF\-8"\fR) takes the values of a built\-in locale for that category. A line \fBcomment_char\fR followed by one character, before the first category, changes the comment character from \fB#\fR. Values are written in double quotes and may contain the escapes \fB\en\fR and \fB\et\fR, and in a UTF\-8 locale \fB\fIUxxxx\fB\fR and \fB\ex\fR forms. \fBabday\fR, \fBday\fR, \fBabmon\fR, \fBmon\fR and \fBam_pm\fR take their values in one line separated by semicolons (7, 7, 12, 12 and 2 values); \fBgrouping\fR and \fBmon_grouping\fR take numbers separated by semicolons. The keywords are the ones that \fBlocale \-k\fR writes. A keyword given twice, or one that is not known, is an error that names the line.
+.SH FILES
+.TP
+/usr/share/locale
+The directory of installed locales.
+.SH EXIT STATUS
+.TP
+0
+The locale was written.
+.TP
+1
+An error in the source, the character map or the output.
+.TP
+2
+The usage was wrong.
+.SH EXAMPLES
+Compile a locale from a source and a UTF\-8 map:
+.RS
+.EX
+localedef \-f UTF\-8.charmap \-i ja_JP /usr/share/locale/ja_JP.UTF\-8/locale.zloc
+.EE
+.RE
+.SH SEE ALSO
+.BR locale (1)

@@ -1,0 +1,57 @@
+.TH ADMIN 1
+.SH NAME
+admin \- create an SCCS history file
+.SH SYNOPSIS
+\fBadmin\fR [\fB\-n\fR] [\fB\-i\fR \fIfile\fR] [\fB\-r\fR \fIsid\fR] [\fB\-y\fR \fIcomment\fR] \fIs.file\fR
+.SH DESCRIPTION
+The programs \fBadmin\fR, \fBget\fR, \fBdelta\fR, \fBprs\fR, \fBval\fR, \fBwhat\fR, \fBsact\fR, \fBunget\fR, \fBrmdel\fR and \fBsccs\fR are one program; it does the work that the name it was started under chooses. This page is for \fBadmin\fR: it creates the history file \fIs.file\fR with one delta. It does not change a history file that exists; it refuses to run if \fIs.file\fR already exists.
+.PP
+The delta holds the text of the file named by \fB\-i\fR, or an empty text if there is none. A text that contains the byte 0x01, or that is longer than 16 MiB, is refused.
+.SH OPTIONS
+.TP
+\fB\-i\fR \fIfile\fR
+Use the text of \fIfile\fR as the first delta.
+.TP
+\fB\-n\fR
+Create a new history file. This is always what \fBadmin\fR does; the option is accepted for compatibility.
+.TP
+\fB\-r\fR \fIsid\fR
+The identifier of the first delta (default \fB1.1\fR). It is two or four numbers separated by dots, each 1 to 9999.
+.TP
+\fB\-y\fR \fIcomment\fR
+The comment of the delta (default \fBdate and time created\fR).
+.SH ENVIRONMENT
+.TP
+LOGNAME
+The user name recorded in a delta and in a pending edit. If it is unset or empty, the numeric user ID is used.
+.SH FILES
+.TP
+\fBs.\fR\fIname\fR
+The history file of \fIname\fR: every delta of it, with its identifier, time, user and comment. It is written read\-only (mode 0444) and replaced as a whole by a new file; while it is being replaced a lock file \fBz.\fR\fIname\fR exists next to it.
+.SH EXIT STATUS
+.TP
+0
+Success.
+.TP
+1
+An error, for example \fIs.file\fR exists or \fIfile\fR could not be read.
+.TP
+2
+The usage was wrong or \fIsid\fR is not valid.
+.SH EXAMPLES
+Put a file under SCCS:
+.RS
+.EX
+admin \-i main.c s.main.c
+.EE
+.RE
+.SH SEE ALSO
+.BR get (1),
+.BR delta (1),
+.BR prs (1),
+.BR val (1),
+.BR what (1),
+.BR sact (1),
+.BR unget (1),
+.BR rmdel (1),
+.BR sccs (1)

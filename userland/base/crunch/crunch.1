@@ -1,0 +1,37 @@
+.TH CRUNCH 1
+.SH NAME
+crunch \- run one of the programs built into a single program
+.SH SYNOPSIS
+\fBcrunch\fR [\fIname\fR [\fIargument\fR...]]
+.br
+\fIname\fR [\fIargument\fR...]
+.SH DESCRIPTION
+\fBcrunch\fR is one file that holds several commands. Each of those commands is a link to \fBcrunch\fR; the one that runs is chosen by the last component of the name the file was started under, and a leading \fB\-\fR (the mark of a login shell) is not part of the name.
+.PP
+Started as \fBcrunch\fR, the first argument names the program to run and the rest are its arguments; with no argument, \fBcrunch\fR writes the names of its programs, one per line, to standard output. The program named runs with its own name as its \fBargv[0]\fR, and its exit status is the status of the process.
+.SH NOTES
+Which commands are inside \fBcrunch\fR depends on the system configuration: the build links the programs of the packages the configuration names into it. Run \fBcrunch\fR with no argument to see the programs of the system at hand; a command that is not among them is a separate file.
+.SH EXIT STATUS
+.TP
+0
+The program's own status; \fBcrunch\fR itself with no argument writes the list and exits with 0.
+.TP
+127
+The name is not a program of this file (the list is written to standard error), or no name was given at all.
+.SH EXAMPLES
+List the programs:
+.RS
+.EX
+crunch
+.EE
+.RE
+.PP
+Run one by name:
+.RS
+.EX
+crunch cat /etc/hostname
+.EE
+.RE
+.SH SEE ALSO
+.BR sh (1),
+.BR ls (1)

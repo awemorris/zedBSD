@@ -1,0 +1,69 @@
+.TH GET 1
+.SH NAME
+get \- retrieve a version of an SCCS file
+.SH SYNOPSIS
+\fBget\fR [\fB\-ekps\fR] [\fB\-r\fR \fIsid\fR] \fIs.file\fR
+.SH DESCRIPTION
+The programs \fBadmin\fR, \fBget\fR, \fBdelta\fR, \fBprs\fR, \fBval\fR, \fBwhat\fR, \fBsact\fR, \fBunget\fR, \fBrmdel\fR and \fBsccs\fR are one program; it does the work that the name it was started under chooses. This page is for \fBget\fR: it writes one delta of the history file \fIs.file\fR into the working file, which has the name of \fIs.file\fR without the \fBs.\fR. With no \fB\-r\fR the newest delta is taken. Unless \fB\-e\fR or \fB\-k\fR is given, the keywords \fB%M%\fR (the name of the working file), \fB%I%\fR (the identifier) and \fB%W%\fR (\fB@(#)\fR followed by the name, a tab and the identifier) in the text are replaced. The working file is created with mode 0644, replacing one that exists.
+.PP
+The identifier of the delta taken is written to standard error unless \fB\-s\fR is given.
+.SH OPTIONS
+.TP
+\fB\-e\fR
+Take the file to edit: write the working file without replacing keywords, and create the pending edit file \fBp.\fR\fIname\fR, which records the next identifier. If the pending edit file exists, \fBget\fR fails. The next identifier is the taken one with its last number increased, or, when the taken delta is not the newest, a new branch (\fBR.L.1.1\fR). It cannot be used with \fB\-p\fR.
+.TP
+\fB\-k\fR
+Do not replace the keywords.
+.TP
+\fB\-p\fR
+Write the text to standard output instead of the working file.
+.TP
+\fB\-r\fR \fIsid\fR
+The identifier of the delta to take.
+.TP
+\fB\-s\fR
+Do not write the identifier.
+.SH FILES
+.TP
+\fBs.\fR\fIname\fR
+The history file of \fIname\fR: every delta of it, with its identifier, time, user and comment. It is written read\-only (mode 0444) and replaced as a whole by a new file; while it is being replaced a lock file \fBz.\fR\fIname\fR exists next to it.
+.TP
+\fBp.\fR\fIname\fR
+The pending edit of \fIname\fR, made by \fBget \-e\fR: the identifier edited from, the identifier the next \fBdelta\fR will make, and the user.
+.TP
+\fIname\fR
+The working file, made by \fBget\fR and removed by \fBdelta\fR and \fBunget\fR.
+.SH EXIT STATUS
+.TP
+0
+Success.
+.TP
+1
+An error, for example there is no such delta or the pending edit file exists.
+.TP
+2
+The usage was wrong.
+.SH EXAMPLES
+Take a file to edit it:
+.RS
+.EX
+get \-e s.main.c
+.EE
+.RE
+.PP
+Print the text of delta 1.2:
+.RS
+.EX
+get \-p \-s \-r 1.2 s.main.c
+.EE
+.RE
+.SH SEE ALSO
+.BR admin (1),
+.BR delta (1),
+.BR prs (1),
+.BR val (1),
+.BR what (1),
+.BR sact (1),
+.BR unget (1),
+.BR rmdel (1),
+.BR sccs (1)

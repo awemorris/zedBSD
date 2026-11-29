@@ -1,0 +1,41 @@
+.TH PRS 1
+.SH NAME
+prs \- print the data of a delta of an SCCS file
+.SH SYNOPSIS
+\fBprs\fR [\fB\-d\fR \fIformat\fR] [\fB\-r\fR \fIsid\fR] \fIs.file\fR
+.SH DESCRIPTION
+The programs \fBadmin\fR, \fBget\fR, \fBdelta\fR, \fBprs\fR, \fBval\fR, \fBwhat\fR, \fBsact\fR, \fBunget\fR, \fBrmdel\fR and \fBsccs\fR are one program; it does the work that the name it was started under chooses. This page is for \fBprs\fR: it writes one line for a delta of \fIs.file\fR, the newest if there is no \fB\-r\fR. In \fIformat\fR a data keyword written between colons is replaced by the data of the delta; other characters are written as they are, and a newline is added.
+.SH OPTIONS
+.TP
+\fB\-d\fR \fIformat\fR
+The format (default \fB:I:\et:D:\et:P:\et:C:\fR, which is written with tabs between the fields). The keywords are \fB:I:\fR (identifier), \fB:D:\fR (time, \fBYYYY/MM/DD hh:mm:ss\fR), \fB:P:\fR (user) and \fB:C:\fR (comment). Another word between colons is written as it is.
+.TP
+\fB\-r\fR \fIsid\fR
+The identifier of the delta.
+.SH EXIT STATUS
+.TP
+0
+Success.
+.TP
+1
+An error, for example there is no such delta.
+.TP
+2
+The usage was wrong.
+.SH EXAMPLES
+Print who made the newest delta:
+.RS
+.EX
+prs \-d ":P:" s.main.c
+.EE
+.RE
+.SH SEE ALSO
+.BR admin (1),
+.BR get (1),
+.BR delta (1),
+.BR val (1),
+.BR what (1),
+.BR sact (1),
+.BR unget (1),
+.BR rmdel (1),
+.BR sccs (1)
