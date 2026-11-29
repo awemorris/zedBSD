@@ -32,10 +32,6 @@ CONFIG_DRIVER_GRAPHICS            := y
 CONFIG_DRIVER_GRAPHICS_BOOTLFB    := y
 CONFIG_DRIVER_GPU                 := y
 CONFIG_DRIVER_RPI4_GPU            := y
-CONFIG_GPU_JOB_RESERVATION_MS     := 10000
-CONFIG_GPU_JOB_EXECUTION_MS       := 60000
-CONFIG_GPU_JOB_STOP_MS            := 10000
-CONFIG_GPU_CONTROL_MS             := 10000
 CONFIG_DRIVER_AUDIO               := y
 CONFIG_DRIVER_RPI4_AUDIO          := y
 CONFIG_DRIVER_HID                 := y
@@ -58,6 +54,11 @@ CONFIG_DRIVER_RPI4_BT             := y
 CONFIG_DRIVER_CAMERA              := y
 CONFIG_DRIVER_I2C                 := y
 CONFIG_DRIVER_GPIO                := y
+
+CONFIG_GPU_JOB_RESERVATION_MS     := 10000
+CONFIG_GPU_JOB_EXECUTION_MS       := 60000
+CONFIG_GPU_JOB_STOP_MS            := 10000
+CONFIG_GPU_CONTROL_MS             := 10000
 
 CONFIG_USERLAND_PROGRAMS          += \
 	account-admin \
