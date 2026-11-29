@@ -1,0 +1,40 @@
+.TH BC 1
+.SH NAME
+bc \- arbitrary\-precision calculator
+.SH SYNOPSIS
+\fBbc\fR [\fB\-l\fR] [\fIfile\fR...]
+.SH DESCRIPTION
+Read each \fIfile\fR, or standard input if none is given or the name is \fB\-\fR, and evaluate the statements. A statement is an expression, which is evaluated and its value written, or an assignment, separated by newlines or semicolons. Expressions are made of numbers, variables, parentheses and the operators \fB+\fR, \fB\-\fR, \fB*\fR, \fB/\fR, \fB%\fR and \fB^\fR, and assignments with \fB=\fR.
+.PP
+The special variables \fBscale\fR (the number of digits after the decimal point), \fBibase\fR (the input base) and \fBobase\fR (the output base) are available. The numbers have arbitrary precision.
+.SH OPTIONS
+.TP
+\fB\-l\fR
+The standard math library is not implemented; using \fB\-l\fR is an error.
+.SH EXIT STATUS
+.TP
+0
+Success.
+.TP
+1
+A file could not be read.
+.TP
+2
+The usage was invalid.
+.SH EXAMPLES
+Divide with 20 digits:
+.RS
+.EX
+echo 'scale=20; 1/3' | bc
+.EE
+.RE
+.PP
+Convert to hexadecimal:
+.RS
+.EX
+echo 'obase=16; 255' | bc
+.EE
+.RE
+.SH SEE ALSO
+.BR expr (1),
+.BR awk (1)

@@ -1,0 +1,35 @@
+.TH LESS 1
+.SH NAME
+less \- display files a screen at a time
+.SH SYNOPSIS
+\fBless\fR [\fB\-N\fR] [\fB+\fR\fIline\fR] [\fIfile\fR...]
+.SH DESCRIPTION
+Display each \fIfile\fR, or standard input, on the terminal a screen at a time. If standard output is not a terminal, the files are copied unchanged. With no operands and a terminal as standard input, the command fails with \fBmissing file operand\fR. A file of \fB\-\fR is standard input; text read from a pipe is held up to 256 KiB.
+.PP
+Keys: \fBspace\fR forward a screen, \fBb\fR back a screen, \fBj\fR and \fBReturn\fR forward a line, \fBk\fR back a line, \fBg\fR the top, \fBG\fR the bottom, \fBh\fR and \fBl\fR scroll sideways by 8 columns, \fB/\fR search for text, \fBq\fR quit. In addition \fBf\fR and Ctrl\-F go forward a screen, and Ctrl\-B goes back a screen.
+.SH OPTIONS
+.TP
+\fB\-N\fR
+Write a line number before each line.
+.TP
+\fB+\fR\fIline\fR
+Start at this line.
+.SH EXIT STATUS
+.TP
+0
+Success.
+.TP
+1
+A file could not be read, or no file was given.
+.SH EXAMPLES
+Read a log with line numbers:
+.RS
+.EX
+less \-N /var/log/messages
+.EE
+.RE
+.SH SEE ALSO
+.BR more (1),
+.BR cat (1),
+.BR head (1),
+.BR tail (1)

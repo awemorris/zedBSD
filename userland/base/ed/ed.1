@@ -1,0 +1,34 @@
+.TH ED 1
+.SH NAME
+ed \- line\-oriented text editor
+.SH SYNOPSIS
+\fBed\fR [\fB\-s\fR] [\fB\-p\fR \fIstring\fR] [\fIfile\fR]
+.SH DESCRIPTION
+Edit a file with line\-oriented commands read from standard input. If \fIfile\fR is given, it is read into the buffer first. The commands implemented are: \fBa\fR append, \fBi\fR insert, \fBc\fR change, \fBd\fR delete, \fBp\fR print, \fBn\fR print with line numbers, \fB=\fR print the line number, \fBs\fR substitute, \fBg\fR and \fBv\fR run commands on the lines that match or do not match a regular expression, \fBu\fR undo, \fBr\fR read a file into the buffer, \fBw\fR write the buffer to a file, \fBf\fR show or set the default file name, \fBH\fR turn the writing of error messages on or off, \fBh\fR is accepted, and \fBq\fR and \fBQ\fR quit (\fBQ\fR without checking for unwritten changes).
+.SH OPTIONS
+.TP
+\fB\-p\fR \fIstring\fR
+Use \fIstring\fR as the prompt.
+.TP
+\fB\-s\fR
+Accepted; it changes nothing.
+.SH EXIT STATUS
+.TP
+0
+Success.
+.TP
+1
+The initial file could not be read.
+.TP
+2
+The usage was invalid.
+.SH EXAMPLES
+Make an edit by a script:
+.RS
+.EX
+printf '1s/old/new/\enw\enq\en' | ed file.txt
+.EE
+.RE
+.SH SEE ALSO
+.BR sed (1),
+.BR vi (1)

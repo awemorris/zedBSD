@@ -1,0 +1,95 @@
+.TH SED 1
+.SH NAME
+sed \- stream editor
+.SH SYNOPSIS
+\fBsed\fR [\fB\-nErsuz\fR] [\fB\-i\fR[\fIsuffix\fR]] [\fB\-l\fR \fIlength\fR] \fIscript\fR [\fIfile\fR...]
+.br
+\fBsed\fR [\fB\-nErsuz\fR] [\fB\-i\fR[\fIsuffix\fR]] [\fB\-l\fR \fIlength\fR] [\fB\-e\fR \fIscript\fR]... [\fB\-f\fR \fIfile\fR]... [\fIfile\fR...]
+.SH DESCRIPTION
+Read the files, or standard input, one line at a time into the pattern space, run the script on each line, and write the pattern space unless \fB\-n\fR is given. The pieces of the script given with \fB\-e\fR and \fB\-f\fR are joined with newlines in the order given, so that the text of \fBa\fR, \fBi\fR or \fBc\fR may continue into the next piece. Options may follow operands, unless POSIXLY_CORRECT is set.
+.PP
+A command is read as [\fIaddress\fR[\fB,\fR\fIaddress\fR]][\fB!\fR]\fIname\fR[\fIarguments\fR]. Commands are separated by newlines or semicolons. The text of \fBa\fR, \fBi\fR and \fBc\fR, the file of \fBr\fR and \fBw\fR, and a label run to the end of their line. A regular expression is written between delimiters; an empty regular expression stands for the last one used. The escapes \fB\e\ea\fR, \fB\e\ef\fR, \fB\e\en\fR, \fB\e\er\fR, \fB\e\et\fR, \fB\e\ev\fR, \fB\e\ed\fR\fINNN\fR, \fB\e\eo\fR\fINNN\fR, \fB\e\ex\fR\fIHH\fR and \fB\e\ec\fR\fIX\fR stand for the byte they name in regular expressions, replacements, the strings of \fBy\fR, and the text of \fBa\fR, \fBi\fR and \fBc\fR.
+.PP
+The line number runs on across the files, and \fB$\fR is the last line of the last file. A line that ends without a newline (the last line of a file lacking one) is written without it. Text queued by \fBa\fR and \fBr\fR is written at the end of the cycle, or when \fBn\fR or \fBN\fR reads the next line.
+.SH OPTIONS
+.TP
+\fB\-n\fR, \fB\-\-quiet\fR, \fB\-\-silent\fR
+Do not write the pattern space at the end of the cycle.
+.TP
+\fB\-e\fR \fIscript\fR, \fB\-\-expression=\fR\fIscript\fR
+Add the script.
+.TP
+\fB\-f\fR \fIfile\fR, \fB\-\-file=\fR\fIfile\fR
+Add the script in \fIfile\fR.
+.TP
+\fB\-E\fR, \fB\-r\fR, \fB\-\-regexp\-extended\fR
+Use extended regular expressions.
+.TP
+\fB\-i\fR[\fIsuffix\fR], \fB\-\-in\-place\fR[\fB=\fR\fIsuffix\fR]
+Edit the files in place: the output of each file goes to a temporary file beside it, which replaces the file when its last line is done. With a suffix, the original is kept under that name. Implies \fB\-s\fR.
+.TP
+\fB\-s\fR, \fB\-\-separate\fR
+Treat each file as a stream of its own: \fB$\fR is the last line of each file, and the line number and ranges start again.
+.TP
+\fB\-z\fR, \fB\-\-null\-data\fR
+Lines end with a NUL byte instead of a newline.
+.TP
+\fB\-l\fR \fIlength\fR, \fB\-\-line\-length=\fR\fIlength\fR
+The wrap length of the \fBl\fR command.
+.TP
+\fB\-u\fR, \fB\-\-unbuffered\fR
+Flush the output often.
+.TP
+\fB\-\-posix\fR
+Restrict to POSIX behaviour.
+.TP
+\fB\-\-follow\-symlinks\fR
+With \fB\-i\fR, follow symbolic links.
+.TP
+\fB\-\-sandbox\fR
+Refuse the commands that read or write files or run commands.
+.TP
+\fB\-\-debug\fR
+Accepted.
+.SH COMMANDS
+\fB{\fR and \fB}\fR group commands; \fB=\fR writes the line number; \fBa\fR, \fBi\fR, \fBc\fR append, insert and change text; \fBb\fR, \fBt\fR, \fBT\fR branch to a label (\fB:\fR\fIlabel\fR defines one); \fBd\fR, \fBD\fR delete the pattern space or its first line; \fBe\fR runs a command; \fBF\fR writes the file name; \fBg\fR, \fBG\fR, \fBh\fR, \fBH\fR, \fBx\fR copy, append and exchange the pattern and hold spaces; \fBl\fR writes the pattern space in an unambiguous form; \fBn\fR, \fBN\fR read the next line; \fBp\fR, \fBP\fR write the pattern space or its first line; \fBq\fR, \fBQ\fR quit, with an optional exit status; \fBr\fR, \fBR\fR read a file or a line of a file; \fBs\fR substitutes; \fBv\fR is accepted; \fBw\fR, \fBW\fR write the pattern space or its first line to a file; \fBy\fR transliterates; \fBz\fR empties the pattern space; and \fB#\fR starts a comment.
+.SH ENVIRONMENT
+.TP
+POSIXLY_CORRECT
+If set, options after the first operand are operands.
+.SH EXIT STATUS
+.TP
+0
+Success.
+.TP
+1
+The usage or script was invalid, or a file could not be read.
+.TP
+4
+An input could not be edited in place.
+.SH EXAMPLES
+Replace text in a stream:
+.RS
+.EX
+sed 's/old/new/g' file.txt
+.EE
+.RE
+.PP
+Edit files in place, keeping a backup:
+.RS
+.EX
+sed \-i.bak 's/foo/bar/' *.c
+.EE
+.RE
+.PP
+Print lines 3 to 5:
+.RS
+.EX
+sed \-n '3,5p' file.txt
+.EE
+.RE
+.SH SEE ALSO
+.BR awk (1),
+.BR grep (1),
+.BR ed (1),
+.BR tr (1)
