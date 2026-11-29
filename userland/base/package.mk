@@ -629,8 +629,19 @@ build: patch
 # directory are taken the same way.  A page is copied only when it differs
 # from the copy in the build.
 #
+# The pages of man4/ describe drivers, and a driver is in the kernel only
+# when the configuration takes it in: the top-level build passes the names
+# of the ones it takes in KERN_MANPAGES (mk/kernel.mk), and only the pages
+# man4/NAME.4 with such a NAME are taken (none at all when the list is
+# empty).  A package made on its own is told nothing of the kernel
+# (KERN_MANPAGES is undefined), and takes every page of man4/.
+#
 MAN_DIRS ?=
-STANDALONE_MAN_PAGES = $(sort $(wildcard *.[1-9] $(addsuffix /*.[1-9],$(MAN_DIRS))))
+STANDALONE_MAN_DRIVER_PAGES = $(addprefix man4/,$(addsuffix .4,$(KERN_MANPAGES)))
+STANDALONE_MAN_DROPPED = $(if $(filter undefined,$(origin KERN_MANPAGES)),,\
+	$(filter-out $(STANDALONE_MAN_DRIVER_PAGES),$(wildcard man4/*.4)))
+STANDALONE_MAN_PAGES = $(filter-out $(STANDALONE_MAN_DROPPED),\
+	$(sort $(wildcard *.[1-9] $(addsuffix /*.[1-9],$(MAN_DIRS)))))
 STANDALONE_MAN_ROOT = $(STANDALONE_BUILD_DIR)/usr/share/man
 STANDALONE_INSTALL_MANDIR = $(if $(filter /,$(PREFIX)),/usr/share/man,$(patsubst %/,%,$(PREFIX))/share/man)
 
