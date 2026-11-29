@@ -1,0 +1,56 @@
+.TH KERN_PREEMPT_DISABLE 9
+.SH NAME
+kern_preempt_disable, kern_preempt_enable, kern_cpu_current, kern_cpu_count, sched_test_preempt_count \- preemption and CPU numbers
+.SH SYNOPSIS
+.nf
+.B #include <kern/sched.h>
+.PP
+.B void kern_preempt_disable(void);
+.B void kern_preempt_enable(void);
+.B unsigned kern_cpu_current(void);
+.B unsigned kern_cpu_count(void);
+.B unsigned sched_test_preempt_count(void);
+.fi
+.SH DESCRIPTION
+A thread can be taken off its CPU at the end of its quantum, or when a
+more urgent thread is woken, and can then continue on another CPU.
+These functions let code keep the thread on one CPU for a time, and find out
+which one it is.
+.TP
+.B kern_preempt_disable
+Disables preemption on the calling CPU.
+While it is disabled, the scheduler's tick does not switch threads on this
+CPU; it notes that a switch is due.
+It does not disable interrupts, and interrupt handlers still run.
+Calls nest.
+.TP
+.B kern_preempt_enable
+Ends one level of
+.BR kern_preempt_disable .
+When the last level ends, a switch that was put off runs at once:
+the thread whose quantum ended goes to the back of its queue, or a thread
+that asked to run first runs first.
+.PP
+The count of levels belongs to the CPU, not to the thread, so a thread enables
+preemption on the CPU on which it disabled it, and does not sleep between the
+two.
+.TP
+.B kern_cpu_current
+Returns the number of the CPU on which the caller runs.
+The number can be relied on only while the caller cannot move to another CPU:
+with preemption or interrupts disabled, or in an interrupt handler.
+.TP
+.B kern_cpu_count
+Returns the number of CPUs the kernel runs on.
+CPUs are numbered from 0 to the count minus one.
+The count does not change once the other CPUs have joined the scheduler.
+It may be called from any context, and takes no lock.
+.TP
+.B sched_test_preempt_count
+Returns the depth of the nesting of
+.B kern_preempt_disable
+on the calling CPU.
+It exists for tests.
+.SH SEE ALSO
+.BR sched (9),
+.BR spinlock (9)

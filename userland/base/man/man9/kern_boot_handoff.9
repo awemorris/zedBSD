@@ -1,0 +1,139 @@
+.TH KERN_BOOT_HANDOFF 9
+.SH NAME
+kern_boot_handoff, kern_console_early_putc, kern_boot_framebuffer \- what the loader left, and the early console
+.SH SYNOPSIS
+.nf
+.B #include <kern/platform.h>
+.PP
+.B struct kern_boot_framebuffer {
+.B "    uint64_t physical_base;"
+.B "    uint64_t size;"
+.B "    uint32_t width;"
+.B "    uint32_t height;"
+.B "    uint32_t pitch;"
+.B "    uint32_t format;"
+.B };
+.PP
+.BI "void *kern_boot_handoff(const char *" name ");"
+.BI "void kern_console_early_putc(int " character ");"
+.BI "int kern_boot_framebuffer(const char *" prefix ,
+.BI "    struct kern_boot_framebuffer *" framebuffer ");"
+.fi
+.SH DESCRIPTION
+The boot loader and the firmware pass information about the machine to the
+kernel.
+A driver reads what it needs by name with these functions and does not call
+the HAL.
+.TP
+.B kern_boot_handoff
+Returns a pointer to the object that the platform keeps under
+.IR name ,
+or a null pointer if the name does not exist on this machine or the object is not
+available.
+The object belongs to the platform: the driver reads it and does not free it
+or change it.
+The type of the object depends on the name.
+For example,
+.B boot.command-line
+is a NUL-terminated string, the kernel command line, and the values that
+describe a framebuffer or an ACPI table are 64-bit words.
+The names that exist on each port are listed in
+.BR hal_get_arch_handoff (9),
+which
+.B kern_boot_handoff
+forwards to.
+.TP
+.B kern_console_early_putc
+Writes one character to the early console.
+Before the kernel's console exists this is the platform's own early console,
+the firmware's or a serial line; once the kernel console is published the
+character is shown there instead.
+It is for output that must appear before the log can be read.
+Normal messages are written with
+.BR kern_logf (9).
+.TP
+.B kern_boot_framebuffer
+Reads the framebuffer that the firmware or the loader left on, as the platform
+handed it over under a name prefix such as
+.BR pcat.framebuffer .
+The platform names each value
+.IB prefix .phys ,
+.IB prefix .size ,
+.IB prefix .width ,
+.IB prefix .height ,
+.IB prefix .pitch
+and
+.IB prefix .format ;
+they are all present or all absent.
+The function reads the six values and fills
+.I *framebuffer
+with a copy that the caller owns; nothing in it points into the platform.
+.B physical_base
+and
+.B size
+are the physical address and the size of the window, for
+.BR kern_device_map (9);
+.B width
+and
+.B height
+are in pixels;
+.B pitch
+is the distance from one row to the next, and
+.B format
+the code of the pixel format, in the unit and the code that the platform's
+description of the names gives.
+When the call fails, the record is left cleared.
+The whole name,
+.IB prefix . value
+with its terminator, must fit in 64 bytes.
+.SH RETURN VALUES
+.B kern_boot_handoff
+returns the object or a null pointer.
+.B kern_boot_framebuffer
+returns 0 with the record filled in, or a positive error number.
+.B kern_console_early_putc
+returns nothing.
+.SH ERRORS
+.B kern_boot_framebuffer
+fails with:
+.TP
+.B ENOENT
+The platform handed over no framebuffer under that prefix (one of the six
+values is missing).
+.TP
+.B EINVAL
+.I prefix
+or
+.I framebuffer
+is null, the name is too long, or a value does not fit in the record: the
+width, height, pitch or format is larger than 32 bits.
+.SH EXAMPLES
+Finding the screen the firmware left on, and mapping it for drawing:
+.PP
+.RS
+.nf
+.EX
+#include <kern/pmem.h>
+#include <kern/platform.h>
+
+static int
+map_boot_screen(struct kern_boot_framebuffer *screen, void **pixels)
+{
+	int error;
+
+	error = kern_boot_framebuffer("pcat.framebuffer", screen);
+	if (error != 0)
+		return error;
+
+	return kern_device_map(screen->physical_base, screen->size,
+	    KERN_DEVICE_WRITECOMBINE, pixels);
+}
+.EE
+.fi
+.RE
+.SH SEE ALSO
+.BR kern_boot (9),
+.BR kern_device_map (9),
+.BR kern_logf (9),
+.BR kern_platform (9),
+.BR hal_get_arch_handoff (9)

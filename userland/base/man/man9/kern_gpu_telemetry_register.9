@@ -1,0 +1,98 @@
+.TH KERN_GPU_TELEMETRY_REGISTER 9
+.SH NAME
+kern_gpu_telemetry_register \- list a GPU in the telemetry of the sysctl table
+.SH SYNOPSIS
+.nf
+.B #include <kern/sysctl.h>
+.PP
+.B struct gpu_telemetry_entry;
+.B typedef int (*kern_gpu_telemetry_read_t)(void *context,
+.B "    struct gpu_telemetry_entry *entry);"
+.PP
+.BI "int kern_gpu_telemetry_register(const char *" driver ,
+.BI "    kern_gpu_telemetry_read_t " read ", void *" context ");"
+.fi
+.SH DESCRIPTION
+The read-only leaf
+.B hw.gputelemetry
+of the table that
+.BR kern_sysctl (9)
+serves reports the work of each GPU as its driver keeps it: a header, and one
+entry for each GPU that is listed.
+A driver lists its GPU with
+.BR kern_gpu_telemetry_register .
+.PP
+.I driver
+is the name of the driver, which the entry shows; at most 15 characters are
+kept.
+.I read
+is the function that the kernel calls each time the leaf is read.
+It receives
+.I context
+and an entry whose driver name is filled and whose other fields are zero.
+The function fills the fields that its driver keeps and sets their bits in the
+.B valid
+member (the bits are the
+.B GPU_TELEMETRY_
+values of
+.IR <uapi/sysctl.h> ,
+which also defines the layout of the entry and of the header).
+It returns 0, or a positive error number to leave this GPU out of the result.
+It is called in the thread of the program that reads the leaf.
+.PP
+.I context
+must stay valid for the life of the kernel, because the list is never emptied.
+Listing the same
+.I context
+again does nothing and succeeds.
+At most 8 GPUs can be listed.
+.PP
+The leaf's value is the header followed by the entries of the listed GPUs
+whose
+.I read
+succeeded; a buffer that is too small gets
+.B ENOMEM
+and the length that is needed.
+.SH RETURN VALUES
+0 on success; otherwise a positive error number.
+.SH ERRORS
+.TP
+.B EINVAL
+.I driver
+or
+.I read
+is null.
+.TP
+.B ENOSPC
+The list is full.
+.SH EXAMPLES
+.PP
+.RS
+.nf
+.EX
+#include <kern/sysctl.h>
+
+struct unit {
+	int dummy;
+};
+
+static int
+unit_telemetry(void *context, struct gpu_telemetry_entry *entry)
+{
+	(void)context;
+	(void)entry;
+	/* set the fields the driver keeps and their bits in entry->valid */
+	return 0;
+}
+
+static void
+unit_publish(struct unit *unit)
+{
+	(void)kern_gpu_telemetry_register("unit", unit_telemetry, unit);
+}
+.EE
+.fi
+.RE
+.SH SEE ALSO
+.BR kern_sysctl (9),
+.BR kern_gpu_attach_begin (9)

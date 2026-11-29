@@ -1,0 +1,111 @@
+.TH DRV_PCI_DEVICE_FIND_CAPABILITY 9
+.SH NAME
+drv_pci_device_find_capability, drv_pci_device_find_extended_capability \- find a capability of a PCI function
+.SH SYNOPSIS
+.nf
+.B #include <drivers/pci/pci.h>
+.PP
+.BI "int drv_pci_device_find_capability(struct drv_pci_device *" device ,
+.BI "    uint8_t " id ", unsigned *" offset ");"
+.BI "int drv_pci_device_find_extended_capability(struct drv_pci_device *" device ,
+.BI "    uint16_t " id ", unsigned " start ", unsigned *" offset ");"
+.fi
+.SH DESCRIPTION
+A capability is an optional block of registers of a function with a
+defined layout, such as power management, MSI, MSI-X or the PCI Express
+registers.
+The capabilities of a function are chained in a list in its configuration
+space.
+These functions search the list for the capability with a given identifier
+and store the byte offset of its first register in the configuration space in
+.IR *offset ;
+the registers are then reached with
+.BR drv_pci_device_config_read32 (9)
+and its relatives at
+.I *offset
+plus the offset of the register within the capability.
+Errors are reported as described in
+.BR pci (9).
+.PP
+.B drv_pci_device_find_capability
+searches the ordinary list.
+It starts at the pointer in offset 0x34, provided that the capability-list
+bit (bit 4) of the status register is set; it follows the chain through
+the next-pointer in the second byte of each capability, takes the low two
+bits of each pointer as zero, and ends at a pointer below 0x40.
+It examines at most 48 entries.
+.I id
+is the capability identifier (for example 0x01 for power management, 0x05 for
+MSI, 0x10 for PCI Express and 0x11 for MSI-X).
+.PP
+.B drv_pci_device_find_extended_capability
+searches the list of extended capabilities of a PCI Express function, which
+starts at offset 0x100.
+.I id
+is the 16-bit identifier of the extended capability (0x15 is Resizable BAR,
+0x18 is Latency Tolerance Reporting).
+The search begins at the header at offset
+.IR start ;
+0 means the beginning of the list at 0x100.
+A nonzero
+.I start
+must be a multiple of 4 and not below 0x100.
+Each header holds the identifier in its low 16 bits and the offset of the next
+header in bits 31 to 20.
+.SH RETURN VALUES
+Both functions return 0 and store the offset on success, and otherwise:
+.TP
+.B EINVAL
+.I device
+or
+.I offset
+is null, or, for the extended search,
+.I start
+is not a multiple of 4 or is between 1 and 0xff.
+.TP
+.B ENOENT
+The capability is not there: the function has no capability list or the status
+read failed (ordinary search), the list ends without the identifier, or the
+first header reads as all zeros or all ones (extended search).
+.TP
+.B EIO
+A configuration read failed, or the list is not well formed: a pointer that
+does not lead forward in the extended list, or a list that does not end after
+the number of steps that the space can hold.
+.TP
+.B ENOTSUP
+(extended search only) The bus of the function declares a configuration space
+smaller than 4096 bytes, so it has no extended capabilities.
+.SH EXAMPLES
+Find the MSI-X capability and read how many table entries the function has.
+.PP
+.RS
+.nf
+.EX
+#include <drivers/pci/pci.h>
+
+int
+msix_entries(struct drv_pci_device *device, unsigned *entries)
+{
+	unsigned capability;
+	uint16_t control;
+	int error;
+
+	error = drv_pci_device_find_capability(device, 0x11, &capability);
+	if (error != 0)
+		return error;
+	error = drv_pci_device_config_read16(device, capability + 2,
+	    &control);
+	if (error != 0)
+		return error;
+	*entries = (control & 0x7ffU) + 1;
+	return 0;
+}
+.EE
+.fi
+.RE
+.SH SEE ALSO
+.BR pci (9),
+.BR drv_pci_device_config_read32 (9),
+.BR drv_pci_device_map_bar (9),
+.BR drv_pci_device_allocate_irqs (9)

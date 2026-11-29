@@ -1,0 +1,109 @@
+.TH DRV_PCI_DUMP 9
+.SH NAME
+drv_pci_dump, drv_pci_system_describe \- list the PCI functions in the kernel log and for /dev/system
+.SH SYNOPSIS
+.nf
+.B #include <drivers/pci/pci.h>
+.PP
+.B void drv_pci_dump(void);
+.BI "int drv_pci_system_describe(uint32_t " index ", struct system_pci_device_info *" info ");"
+.fi
+.SH DESCRIPTION
+.B drv_pci_dump
+writes one line to the kernel log for each function the core knows, in the
+form
+.RS
+.PP
+.nf
+pci: ssss:bb:dd.f vvvv:pppp class cccccc driver=name
+.fi
+.RE
+.PP
+where
+.I ssss:bb:dd.f
+is the address (segment, bus, device, function),
+.I vvvv:pppp
+the vendor and product identifiers, and
+.I cccccc
+the class code, all in hexadecimal except the function number, which is decimal.
+The
+.B driver=
+part, with the name of the bound driver, is present only for a function that
+has one.
+It is a debugging aid.
+.PP
+.B drv_pci_system_describe
+fills in the structure
+.I info
+for the function at position
+.I index
+of the enumeration of
+.BR drv_pci_foreach_device (9),
+which is what the system device
+.I /dev/system
+reports to the programs that ask for the PCI devices one position at a time
+with the request
+.BR KERN_SYSTEM_GET_PCI_DEVICE .
+The order does not change while the machine runs, so a caller that counts
+up from 0 sees every function exactly once.
+The structure is cleared first and then filled in:
+.I index
+is the position, the address is in
+.IR segment ,
+.IR bus ,
+.I device
+and
+.IR function ,
+and the identity is in
+.IR revision ,
+.IR base_class ,
+.IR subclass ,
+.IR programming_interface ,
+.IR header_type ,
+.IR vendor ,
+.IR product ,
+.I subvendor
+and
+.IR subproduct .
+.I driver
+holds the name of the bound driver, cut to 31 characters and terminated, or is
+empty for a function without a driver.
+The function returns 0, or
+.B ENOENT
+when
+.I index
+is past the last function.
+Errors are reported as described in
+.BR pci (9).
+.SH EXAMPLES
+List the vendor and product of every function in the order of enumeration.
+.PP
+.RS
+.nf
+.EX
+#include <drivers/pci/pci.h>
+#include <uapi/system.h>
+#include <kern/klog.h>
+
+void
+list_functions(void)
+{
+	struct system_pci_device_info info;
+	uint32_t index;
+
+	for (index = 0; drv_pci_system_describe(index, &info) == 0; index++)
+		kern_logf("%u: %04x:%04x\en", (unsigned)index,
+		    (unsigned)info.vendor, (unsigned)info.product);
+}
+.EE
+.fi
+.RE
+.SH SEE ALSO
+.BR pci (9),
+.BR drv_pci_init (9),
+.BR drv_pci_device_vendor (9),
+.BR kern_logf (9)
+.SH BUGS
+.B drv_pci_dump
+lists only the functions on root buses; the functions behind bridges are
+not in its output.

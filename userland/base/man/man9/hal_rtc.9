@@ -1,0 +1,91 @@
+.TH HAL_RTC 9
+.SH NAME
+hal_rtc, hal_rtc_get_tick_hz, hal_rtc_set_tick_hz, hal_rtc_read_epoch_time, hal_rtc_read_counter \- scheduling tick, wall-clock time and monotonic counter
+.SH SYNOPSIS
+.nf
+.B #include <hal/hal.h>
+.PP
+.B uint32_t hal_rtc_get_tick_hz(void);
+.BI "uint32_t hal_rtc_set_tick_hz(uint32_t " hz ");"
+.BI "bool hal_rtc_read_epoch_time(uint64_t *" unix_seconds ");"
+.BI "bool hal_rtc_read_counter(uint64_t *" counter ", uint64_t *" freq_hz ");"
+.fi
+.SH DESCRIPTION
+The HAL supplies the kernel with a periodic tick on every processor, the
+current calendar time, and a counter.
+It offers no other timers.
+.SS The scheduling tick
+Each processor receives its own periodic interrupt, the
+.IR tick ,
+and the HAL passes it to
+.BR kernel_timer_handler (9).
+The fastest tick is 1000 Hz, which is also the rate before anything changes it;
+the slowest is 10 Hz.
+The period of a tick is a whole number of periods of the fastest tick
+(from 1 to 100), so the possible rates are 1000 divided by a whole number
+and rounded down.
+The rate is a property of the calling processor.
+.TP
+.B hal_rtc_get_tick_hz
+Returns the tick rate of the calling processor, in hertz.
+.TP
+.B hal_rtc_set_tick_hz
+Sets the tick rate of the calling processor to the nearest available to
+.I hz
+(0 gives the slowest, a value above 1000 the fastest) and returns the rate
+that was chosen.
+This is not a guarantee that the tick is delivered at that rate and at
+once; the HAL tries to deliver it at about that rate.
+Where the timer already runs, the tick that was armed is moved at once to the
+next multiple of the new period, so a fast tick is not left over after
+a slowdown and a slow one is not waited for after a speedup.
+The kernel uses the call to slow the tick of an idle processor.
+.PP
+Both functions turn interrupts off for a moment while they read or change the
+processor's record, and may be called with interrupts on or off.
+.SS Time
+.TP
+.B hal_rtc_read_epoch_time
+Reads the wall-clock time as a whole number of seconds since the Unix epoch
+into
+.I *unix_seconds
+and returns true.
+It returns false if the machine has no clock the HAL can read, or the
+clock's contents are not valid.
+The x86_64 port reads the CMOS clock of the PC.
+The arm64 and riscv64 ports have no clock they read and always return false.
+.TP
+.B hal_rtc_read_counter
+Reads a monotonic counter that runs at a fixed frequency.
+.I *counter
+receives the value and
+.I *freq_hz
+the frequency in hertz.
+The epoch of the counter is not specified; only the difference between two
+samples means anything.
+.IP
+On false neither output is changed.
+On true the frequency is not zero and does not change while the system is
+up, and the successive reads are linearizable: a later read never returns a
+value smaller than that of an earlier successful read, including a read on
+another processor.
+The counter keeps its frequency through every idle state the HAL enters on
+any processor,
+.BR hal_cpu_idle (9)
+and
+.BR hal_cpu_idle_suspend (9)
+included: a HAL that cannot promise this for a state does not enter it.
+The kernel brings its tick count forward from this counter after a system
+sleep.
+.IP
+On x86_64 the counter is the time-stamp counter, after the HAL has checked at
+boot that it is usable and consistent across the processors; the call returns
+false when it is not.
+On arm64 it is the generic timer's physical count and on riscv64 the
+.B time
+counter; both give false for a null pointer or before the timer has been set
+up.
+.SH SEE ALSO
+.BR hal (9),
+.BR hal_cpu_idle (9),
+.BR kernel_timer_handler (9)

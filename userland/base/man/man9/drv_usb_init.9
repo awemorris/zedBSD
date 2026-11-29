@@ -1,0 +1,75 @@
+.TH DRV_USB_INIT 9
+.SH NAME
+drv_usb_init, drv_usb_shutdown, drv_usb_dump \- start, stop and list the USB stack
+.SH SYNOPSIS
+.nf
+.B #include <drivers/usb/usb.h>
+.PP
+.B int drv_usb_init(void);
+.B void drv_usb_shutdown(void);
+.B void drv_usb_dump(void);
+.fi
+.SH DESCRIPTION
+.B drv_usb_init
+brings the USB core into service.
+It starts with no buses and no registered class drivers, and prepares the
+queue on which threads wait for synchronous transfers.
+The platform code calls it once, before any host controller driver registers a
+controller and before any class driver registers.
+Until it has run,
+.BR drv_usb_hcd_register (9)
+and
+.BR drv_usb_driver_register (9)
+fail with
+.BR EINVAL .
+.PP
+.B drv_usb_shutdown
+takes every registered bus out of service, for a halt or a reboot.
+For each bus it
+.IP 1. 3
+closes the admission of new transfers and starts the disconnection of every
+device;
+.IP 2. 3
+stops each bound class driver: through its
+.I quiesce
+function if it has one (the binding is kept), otherwise through its
+.I detach
+function with
+.B DRV_USB_DETACH_FORCE
+and
+.B DRV_USB_DETACH_QUIET
+set;
+.IP 3. 3
+quiesces each device in the controller, then the controller itself through
+its
+.I quiesce
+operation; and
+.IP 4. 3
+calls the controller's
+.I stop
+operation, unless a class driver or device could not be stopped and its
+resources were therefore kept.
+.PP
+A controller whose quiesce fails is logged, left as it is, and skipped; a later
+call to
+.B drv_usb_shutdown
+tries it again.
+Every bus is tried once per call.
+The buses stay on the list; they are not unregistered.
+The call returns when every bus has been tried.
+It must be called from a thread that may yield the processor.
+.PP
+.B drv_usb_dump
+writes one line per bus to the kernel log, giving the bus number, the
+name of its controller and the number of its root ports.
+It lists no devices.
+.SH RETURN VALUES
+.B drv_usb_init
+returns 0, or
+.B EALREADY
+if it already ran; the second call changes nothing.
+.SH SEE ALSO
+.BR usb (9),
+.BR drv_usb_hcd_register (9),
+.BR drv_usb_driver_register (9),
+.BR kern_logf (9)

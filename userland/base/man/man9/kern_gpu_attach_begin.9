@@ -1,0 +1,75 @@
+.TH KERN_GPU_ATTACH_BEGIN 9
+.SH NAME
+kern_gpu_attach_begin, kern_gpu_attach_end \- count GPU devices that are still attaching
+.SH SYNOPSIS
+.nf
+.B #include <kern/sysctl.h>
+.PP
+.B void kern_gpu_attach_begin(void);
+.B void kern_gpu_attach_end(void);
+.fi
+.SH DESCRIPTION
+The kernel keeps a count of the GPU devices whose driver has attached them but
+has not yet published the node of the device in
+.I /dev
+or given up.
+The count is the value of the leaf
+.B hw.gpu.attaching
+(a 32-bit number, read-only; see
+.BR kern_sysctl (9)).
+The graphical login waits for
+.I /dev/gpu0
+only while the count is not zero, so that a machine without a GPU falls back
+to the console at once, and a machine whose driver is still starting its device
+is waited for.
+.TP
+.B kern_gpu_attach_begin
+Adds one to the count.
+A driver that finishes the bring-up of its device after the attach, for
+example on a worker thread, calls it when it has attached the device, before
+it starts the bring-up.
+.TP
+.B kern_gpu_attach_end
+Takes one off the count.
+The driver calls it when the node is published, or when it has given up and
+will not publish one.
+Each call matches one
+.BR kern_gpu_attach_begin .
+A call without a matching begin leaves the count at zero; the count never goes
+below zero.
+.PP
+Both functions note the event in the boot log
+.RB ( kern_log_boot_step (9)).
+They may be called from any thread and need no lock; the count is changed by
+atomic operations.
+.SH RETURN VALUES
+Neither function returns a value.
+.SH EXAMPLES
+A driver whose device comes up on a worker thread counts it while it waits:
+.PP
+.RS
+.nf
+.EX
+#include <kern/sysctl.h>
+
+static void
+device_attached(void)
+{
+	kern_gpu_attach_begin();
+	/* start the worker thread that brings the device up */
+}
+
+static void
+device_finished(int published)
+{
+	/* the node is published, or published is 0 and never will be */
+	(void)published;
+	kern_gpu_attach_end();
+}
+.EE
+.fi
+.RE
+.SH SEE ALSO
+.BR kern_sysctl (9),
+.BR kern_gpu_start_ops_set (9),
+.BR kern_logf (9)

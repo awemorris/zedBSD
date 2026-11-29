@@ -1,0 +1,140 @@
+.TH DRV_USB_HUB_ATTACH_PORTS 9
+.SH NAME
+drv_usb_hub_attach_ports, drv_usb_hub_changed \- a hub class driver gives the core its ports
+.SH SYNOPSIS
+.nf
+.B #include <drivers/usb/usb.h>
+.PP
+.B struct drv_usb_hub_ops {
+.B "    int (*port_status)(void *context, unsigned port, uint32_t *status);"
+.B "    int (*clear_feature)(void *context, unsigned port, uint16_t feature);"
+.B "    int (*port_reset)(void *context, unsigned port);"
+.B };
+.PP
+.BI "int drv_usb_hub_attach_ports(struct drv_usb_device *" hub ,
+.BI "    const struct drv_usb_hub_ops *" ops ", void *" context ,
+.BI "    unsigned " port_count ", unsigned " multi_tt ,
+.BI "    unsigned " think_time ");"
+.BI "int drv_usb_hub_changed(struct drv_usb_device *" hub ");"
+.fi
+.SH DESCRIPTION
+The core knows the root ports of a bus through its controller driver.
+The ports of a hub further down are known only to the hub's class driver,
+which talks to the hub with hub class requests.
+The class driver therefore gives the core three functions that do these
+requests, and the core does the rest: it reads the ports, resets them, and
+enumerates and destroys the devices below the hub as they come and go.
+.SS The operations
+Each takes the
+.I context
+that was given to
+.B drv_usb_hub_attach_ports
+and a port number, from 1 to the number of ports.
+They are called by the core with its lock on the tree held, from the thread
+that called
+.B drv_usb_hub_attach_ports
+or
+.BR drv_usb_hub_changed ,
+and they must not call those two functions or any other function that takes the
+lock.
+They may wait for control transfers on the hub, as the transfers go through the
+hub device's own control endpoint
+.RB ( drv_usb_control (9)).
+.TP
+.I port_status
+Stores in
+.I *status
+the status of the port as the GET_STATUS hub class request returns it:
+.I wPortStatus
+in the low 16 bits and
+.I wPortChange
+in the high 16.
+Bit 0 of the status is connection and bit 1 is enable; bits 16 to 20 of the
+whole word are the change bits for connection, enable, suspend, over\-current
+and reset.
+.TP
+.I clear_feature
+Clears one port feature; the core uses it to acknowledge the change bits (the
+features numbered 16 to 20), so that the hub reports the next change.
+.TP
+.I port_reset
+Resets the port and returns once the port is enabled or the reset has failed.
+.PP
+All three are required.
+.SS drv_usb_hub_attach_ports
+Declares the ports of
+.IR hub ,
+a device whose class driver has attached.
+.I port_count
+is the number of its downstream ports (1 to 255).
+.I multi_tt
+says whether its transaction translators are one per port, and
+.I think_time
+is their think time, 0 to 3 in units of 8 full\-speed bit times; both are for
+the controller, which is told with the
+.I hub_configure
+operation
+.RB ( drv_usb_hcd_register (9))
+before any device below the hub is addressed.
+.PP
+When it has succeeded the core has read every port and enumerated whatever is
+connected.
+It keeps
+.I ops
+and
+.I context
+until the hub device is destroyed, so both must stay valid; the core destroys
+the devices below a hub before it detaches the hub's own driver.
+.PP
+The call only tries to take the core's lock on the tree.
+It fails with
+.B EBUSY
+when the core is busy, possibly destroying this hub, and the caller then
+retries later from its own thread.
+It fails with
+.B ENODEV
+when the hub is going away: the bus is stopping, the hub is no longer linked
+in the tree, or it is being disconnected or quarantined.
+It must not be called from the driver's attach or detach function.
+Other failures are
+.B EINVAL
+for a
+.B NULL
+hub, a missing operation or a port count of 0 or above 255,
+.B EALREADY
+when the ports of the hub are already attached,
+.B ENOTSUP
+when the hub is too deep below the root (a hub may sit at most five tiers
+below it; the ports of a deeper hub are not used),
+.B ENOMEM
+when memory is short, and the error of the controller's
+.I hub_configure
+operation, which is returned as it is.
+.SS drv_usb_hub_changed
+Tells the core that the hub has reported a change on its ports.
+It reads every port again, acknowledges the changes, destroys the devices
+whose connection has gone or been replaced, and resets and enumerates the new
+ones.
+It has the same
+.BR EBUSY ,
+.B ENODEV
+and
+.B EINVAL
+results, and the same restriction on where it may be called.
+If the ports of the hub have not been attached, it does nothing and returns 0.
+.PP
+A hub driver typically reads the hub's descriptor and powers the ports in
+its attach function, then runs a thread that waits for the hub's status change
+endpoint and calls
+.B drv_usb_hub_attach_ports
+and
+.B drv_usb_hub_changed
+from there, trying again a little later after
+.BR EBUSY .
+.SH RETURN VALUES
+0 on success, else an error number as above.
+.SH SEE ALSO
+.BR usb (9),
+.BR drv_usb_hcd_register (9),
+.BR drv_usb_driver_register (9),
+.BR drv_usb_control (9)

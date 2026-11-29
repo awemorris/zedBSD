@@ -1,0 +1,87 @@
+.TH SCHED_SLEEP 9
+.SH NAME
+sched_sleep, sched_sleep_locked, sched_sleep_locked_interruptible, sched_sleep_locked_notify \- put the calling thread to sleep
+.SH SYNOPSIS
+.nf
+.B #include <kern/sched.h>
+.PP
+.BI "void sched_sleep(uint64_t " timeout_tick ");"
+.BI "void sched_sleep_locked(uint64_t " timeout_tick ", struct spinlock *" condition_lock ");"
+.BI "int sched_sleep_locked_interruptible(uint64_t " timeout_tick ", struct spinlock *" condition_lock ", uint64_t " observed_generation ");"
+.BI "void sched_sleep_locked_notify(uint64_t " timeout_tick ", struct spinlock *" condition_lock ", void (*" notify ")(void *), void *" argument ");"
+.fi
+.SH DESCRIPTION
+These functions are the lowest level of sleeping in the kernel: they mark the
+calling thread as sleeping, optionally with a deadline, and run another thread
+until the sleeper is woken by
+.BR sched_wakeup (9)
+or the deadline passes.
+Code that waits for a condition uses
+.BR waitq_sleep (9),
+which is built on them and which does not lose a wakeup.
+.PP
+.I timeout_tick
+is an absolute time in ticks of
+.BR sched_ticks (9),
+not a duration; zero means no deadline.
+A thread with a deadline is woken when the clock reaches it.
+The functions are called by a thread, on its own CPU, never by the idle
+thread of a CPU (which would stop the kernel) and never from an interrupt
+handler.
+Each restores the caller's interrupt state when it returns.
+.PP
+A thread that is woken before it has gone to sleep is not kept as woken; with
+.B sched_sleep
+the caller itself has to make sure that no wakeup is lost, which is why the
+functions that take a condition lock exist.
+.TP
+.B sched_sleep
+Marks the calling thread as sleeping until
+.I timeout_tick
+and runs another thread.
+It returns when the thread is woken, or when the deadline has passed.
+.TP
+.B sched_sleep_locked
+Does the same while holding
+.IR condition_lock ,
+a spin lock that the caller took with interrupts disabled
+(see
+.BR spinlock (9)).
+The thread is marked as sleeping before the lock is released, so a thread that
+changes the condition under the lock and then wakes the sleeper cannot wake it
+too early.
+The lock is released for the time of the sleep and is held again when the
+function returns.
+.TP
+.B sched_sleep_locked_interruptible
+Does the same as
+.BR sched_sleep_locked ,
+but refuses to sleep if an interrupt (see
+.BR sched_interrupt (9))
+reached the thread after the caller read its interrupt generation.
+The caller passes the generation it read before it decided to sleep as
+.IR observed_generation .
+Returns 1, without sleeping, if a newer interrupt came; returns 0 after a
+completed sleep.
+The condition lock is held in both cases.
+.TP
+.B sched_sleep_locked_notify
+Does the same as
+.BR sched_sleep_locked ,
+and in addition calls
+.I notify
+with
+.I argument
+once the thread is marked as sleeping and before the CPU runs another
+thread.
+The function lets an outside observer be told that the thread sleeps; it
+must not wake the current thread, block, or take a lock that is ordered
+before
+.IR condition_lock .
+.I argument
+is borrowed for the call and must not be kept.
+.SH SEE ALSO
+.BR sched (9),
+.BR waitq (9),
+.BR spinlock (9),
+.BR clock (9)

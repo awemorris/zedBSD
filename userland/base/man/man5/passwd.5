@@ -1,0 +1,106 @@
+.TH PASSWD 5
+.SH NAME
+passwd \- the account database
+.SH DESCRIPTION
+The file
+.I /etc/passwd
+lists the accounts of the system, one account to a line.
+It is read by the account functions of the C library
+.RB ( getpwnam (3),
+.BR getpwuid (3),
+.BR getpwent (3)
+and the functions beside them),
+and written by
+.BR account\-admin (8).
+.PP
+Each line has seven fields separated by colons:
+.PP
+.RS
+.EX
+name:password:uid:gid:gecos:directory:shell
+.EE
+.RE
+.TP
+.I name
+The login name of the account.
+.TP
+.I password
+Read and returned as the
+.I pw_passwd
+member, but the check made by
+.BR login (1)
+uses
+.I /etc/shadow
+(see
+.BR shadow (5)).
+The field in the supplied file is
+.BR x .
+.TP
+.I uid
+The numeric user ID, in decimal.
+.TP
+.I gid
+The numeric ID of the primary group, in decimal.
+.TP
+.I gecos
+Free text about the account, usually the full name.
+.TP
+.I directory
+The home directory.
+.TP
+.I shell
+The program started for a login.
+.PP
+The
+.I uid
+and
+.I gid
+fields must be a decimal number that fits in an unsigned 32-bit integer.
+A line is skipped when a number is empty, holds anything but digits,
+or is too large.
+.SS Syntax
+A line that begins with
+.B #
+and an empty line are skipped.
+The
+.B #
+counts only in the first column; after a space it is an ordinary character.
+A carriage return at the end of a line is dropped from the last field.
+.PP
+A line with more or fewer than seven fields is skipped.
+A line is read with a buffer of 1024 bytes.
+The buffer the caller of a lookup function supplies must hold the whole line;
+when it does not, the function fails with
+.BR ERANGE .
+.PP
+Lookups read the file from the top each time and stop at the first line
+that matches.
+When the file cannot be opened, a lookup fails with the error of
+.BR fopen (3).
+.SH FILES
+.TP
+.I /etc/passwd
+The account database, mode 0644.
+.TP
+.I /etc/shadow
+The password hashes.
+.TP
+.I /etc/group
+The groups.
+.SH EXAMPLES
+.PP
+.RS
+.EX
+root:x:0:0:System Administrator:/root:/bin/sh
+user:x:1000:1000:User:/home/user:/bin/sh
+.EE
+.RE
+.SH SEE ALSO
+.BR group (5),
+.BR shadow (5),
+.BR getpwnam (3),
+.BR login (1)
+.SH BUGS
+The network manager reads the file with a reader of its own, which rejects
+the whole file when one line is malformed, where the C library skips the
+line.

@@ -1,0 +1,145 @@
+.TH CATALOG 5
+.SH NAME
+catalog \- the compiled message catalog
+.SH DESCRIPTION
+A message catalog is a binary file that holds the texts of the messages of a
+program for one language, each text named by a set number and a message
+number.
+.BR gencat (1)
+writes it from a text file of messages, and
+.BR catopen (3)
+and
+.BR catgets (3)
+read it.
+.SS Where the file is
+.BR catopen (3)
+takes the file from its first argument,
+.IR name .
+When
+.I name
+holds a slash, it is the path of the file.
+Otherwise the file is looked for through the list of patterns in the
+environment variable
+.BR NLSPATH ,
+separated by colons, and in
+.I /usr/share/nls/%L/%N.cat:/usr/share/nls/%N/%L
+when
+.B NLSPATH
+is not set.
+The first file that can be opened and is valid is used.
+An empty element of the list means
+.I name
+itself as a path.
+In a pattern these are replaced:
+.TP
+.B %N
+The name given to
+.BR catopen (3).
+.TP
+.B %L
+The locale name.
+It is the current
+.B LC_MESSAGES
+locale when
+.BR catopen (3)
+is called with the flag
+.BR NL_CAT_LOCALE ,
+and the value of the environment variable
+.B LANG
+otherwise; when it is empty or not set, it is
+.BR C .
+.TP
+.B %l
+The language, the part of the locale before an underscore or a dot.
+.TP
+.B %t
+The territory, the part between the underscore and the dot.
+.TP
+.B %c
+The character set, the part after the dot.
+.TP
+.B %%
+A percent sign.
+.PP
+A call that finds no file fails with the error
+.BR ENOENT .
+.SS Format
+All numbers are 32 bit unsigned integers in big endian order, whatever the
+machine is.
+The file has three parts:
+.PP
+.RS
+.EX
+header (28 bytes)
+entry table (16 bytes for each entry)
+strings
+.EE
+.RE
+.PP
+The header is:
+.TP
+.B 0
+8 bytes: the characters
+.B ZMCAT01
+and a NUL byte.
+.TP
+.B 8
+The version, 1.
+.TP
+.B 12
+The size of the header, 28.
+.TP
+.B 16
+The number of entries.
+.TP
+.B 20
+The offset of the entry table, from the start of the file.
+.TP
+.B 24
+The offset of the strings.
+It may not be less than the end of the entry table.
+.PP
+Each entry has four numbers:
+.TP
+.B 0
+The set number, 1 or more.
+.TP
+.B 4
+The message number, 1 or more.
+.TP
+.B 8
+The offset in the file of the text, which may not be below the offset of the
+strings.
+.TP
+.B 12
+The length of the text in bytes.
+The text is followed by a NUL byte, which is not counted.
+.PP
+The entries are sorted by set number and, within a set, by message number, and
+no pair of numbers is repeated.
+.BR catgets (3)
+finds a message by a binary search of the table.
+.PP
+A file that is larger than 4294967295 bytes, or that does not follow this
+format, makes
+.BR catopen (3)
+fail with the error
+.BR EINVAL .
+.PP
+.BR catgets (3)
+returns its last argument, which is the default text, when the set and message
+numbers are not in the file, and then sets
+.B errno
+to
+.BR ENOMSG .
+.SH FILES
+.TP
+.I /usr/share/nls/%L/%N.cat, /usr/share/nls/%N/%L
+The places looked in when
+.B NLSPATH
+is not set.
+.SH SEE ALSO
+.BR gencat (1),
+.BR catopen (3),
+.BR catgets (3),
+.BR locale.zloc (5)

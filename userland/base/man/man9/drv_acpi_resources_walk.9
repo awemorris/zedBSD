@@ -1,0 +1,184 @@
+.TH DRV_ACPI_RESOURCES_WALK 9
+.SH NAME
+drv_acpi_resources_walk, drv_acpi_pci_root_resources_walk, drv_acpi_system_resources_walk \- walk the resources that ACPI gives a device
+.SH SYNOPSIS
+.nf
+.B #include <drivers/acpi/acpi.h>
+.PP
+.B "typedef int (*drv_acpi_resource_visitor_t)("
+.B "    const struct drv_acpi_resource *resource, void *argument);"
+.PP
+.BI "int drv_acpi_resources_walk(struct drv_acpi_node *" device ,
+.BI "    const char *" method ", drv_acpi_resource_visitor_t " visitor ,
+.BI "    void *" argument ");"
+.BI "int drv_acpi_pci_root_resources_walk(uint16_t " segment ", uint8_t " bus ,
+.BI "    drv_acpi_resource_visitor_t " visitor ", void *" argument ");"
+.BI "int drv_acpi_system_resources_walk(drv_acpi_resource_visitor_t " visitor ,
+.BI "    void *" argument ");"
+.fi
+.SH DESCRIPTION
+A device in the ACPI namespace says which I/O ports, memory ranges and
+interrupts it uses in a resource template: a buffer, returned by its
+_CRS method, made of descriptors of different kinds.
+Decoding it by hand is tedious, so these functions decode it and call a
+visitor for each resource.
+The structure that describes one resource,
+.BR "struct drv_acpi_resource" ,
+and the meaning of its fields are in
+.BR acpi (9).
+.PP
+The visitor is called once for each resource, in the order of the template.
+The structure is built for the call and is not kept: the visitor copies what
+it needs.
+The visitor returns 0 to go on.
+Any other value stops the walk, and the function that walks returns that
+value.
+A visitor that stops the walk to report a result returns a negative value,
+which cannot be mistaken for the error numbers that the walk functions
+report themselves (the positive values of
+.IR <uapi/errno.h> ).
+.PP
+All three functions evaluate AML, so they may sleep and are called from
+thread context only.
+.SS drv_acpi_resources_walk
+Walks the template that the object
+.I method
+of
+.I device
+gives.
+.I method
+is a name relative to
+.IR device ;
+when it is
+.BR NULL ,
+the walk uses
+.BR _CRS ;
+a driver that wants the possible settings may ask for
+.B _PRS.
+.I device
+and
+.I visitor
+must not be
+.BR NULL .
+.PP
+The visitor sees:
+.IP \(bu 3
+each I/O range (kind
+.BR DRV_ACPI_RESOURCE_IO ),
+from the I/O port and the fixed I/O port descriptors, and from the address
+space descriptors of the I/O type;
+.IP \(bu 3
+each memory range (kind
+.BR DRV_ACPI_RESOURCE_MEMORY ),
+from the 24-bit, 32-bit and fixed 32-bit memory descriptors and from the
+address space descriptors of the memory type;
+.IP \(bu 3
+each interrupt (kind
+.BR DRV_ACPI_RESOURCE_IRQ ),
+one call for each interrupt number that an IRQ descriptor's mask or an
+extended interrupt descriptor lists;
+.IP \(bu 3
+each I2C serial bus connection (kind
+.BR DRV_ACPI_RESOURCE_I2C )
+and each GPIO interrupt connection (kind
+.BR DRV_ACPI_RESOURCE_GPIO_INT ).
+.PP
+Descriptors that hold none of these (DMA, vendor-defined, the start and end
+of dependent functions, an address space descriptor of the bus number type, a
+GPIO connection that is not an interrupt, a serial bus other than I2C) are
+passed over.
+.PP
+It returns 0 after the last resource.
+It returns the visitor's value when the visitor stopped the walk;
+.B EINVAL
+when
+.I device
+or
+.I visitor
+is
+.BR NULL ,
+or the object is not a buffer;
+.B EIO
+for a template whose descriptors run past its end, or a descriptor that is too
+short for its kind; and the errors of
+.BR drv_acpi_evaluate (9)
+when the object cannot be evaluated (for instance
+.B ENOENT
+when the device has no such object).
+.SS drv_acpi_pci_root_resources_walk
+Walks the _CRS of the PCI host bridge of a segment and bus.
+The host bridge is the device of the namespace whose hardware identifier is
+PNP0A03 or PNP0A08 and whose _SEG and _BBN, taken as 0 when it has none, are
+.I segment
+and
+.IR bus .
+The windows it lists are the address ranges that its bus forwards to the
+devices.
+The function is for placing a BAR that the firmware left unassigned.
+.PP
+It returns
+.B ENOENT
+when the namespace has no such bridge,
+.B EINVAL
+when
+.I visitor
+is
+.BR NULL ,
+and otherwise what
+.B drv_acpi_resources_walk
+returns for the bridge's _CRS.
+.SS drv_acpi_system_resources_walk
+Walks the _CRS of every motherboard resource device, those with the
+hardware identifier PNP0C01 or PNP0C02, that is in use: a device is in use
+unless its _STA reports it neither present nor functioning, and a device
+whose _STA cannot be read is in use.
+Those devices list the ranges that the chipset decodes itself, which no BAR
+may take.
+At most 32 such devices are read.
+.PP
+A device whose _CRS cannot be read is passed over.
+A visitor that wants to stop the whole walk returns a negative value, and the
+function returns it; a positive value from the visitor ends the walk of
+the current device only.
+It returns 0 when every device was walked, and
+.B EINVAL
+when
+.I visitor
+is
+.BR NULL .
+.SH EXAMPLES
+Finding the first memory range of a device:
+.PP
+.RS
+.EX
+struct window {
+        uint64_t base;
+        uint64_t length;
+        int found;
+};
+
+static int
+visit(const struct drv_acpi_resource *resource, void *argument)
+{
+        struct window *window = argument;
+
+        if (resource->kind != DRV_ACPI_RESOURCE_MEMORY ||
+            resource->length == 0)
+                return 0;
+        window->base = resource->base;
+        window->length = resource->length;
+        window->found = 1;
+        return -1;      /* stop: the walk returns -1 */
+}
+
+struct window window = { 0, 0, 0 };
+
+(void)drv_acpi_resources_walk(node, NULL, visit, &window);
+if (!window.found)
+        return ENODEV;
+.EE
+.RE
+.SH SEE ALSO
+.BR acpi (9),
+.BR drv_acpi_evaluate (9),
+.BR drv_acpi_lookup (9)

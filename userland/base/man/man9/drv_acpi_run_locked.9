@@ -1,0 +1,79 @@
+.TH DRV_ACPI_RUN_LOCKED 9
+.SH NAME
+drv_acpi_run_locked \- run code with an ACPI AML mutex held
+.SH SYNOPSIS
+.nf
+.B #include <drivers/acpi/acpi.h>
+.PP
+.B "typedef int (*drv_acpi_locked_work_t)(void *argument);"
+.PP
+.BI "int drv_acpi_run_locked(const char *" mutex_path ,
+.BI "    drv_acpi_locked_work_t " work ", void *" argument ");"
+.fi
+.SH DESCRIPTION
+Some firmware protects a device with an AML mutex, a Mutex object that its
+methods acquire around their accesses.
+A driver that reaches the same device by another way, for instance through
+an operation region it accesses itself, must not do so while firmware's AML is
+in the middle of an access.
+.B drv_acpi_run_locked
+runs a function of the driver while it holds that mutex, as AML would, so
+that AML which acquires the same mutex waits until the work is done.
+.PP
+.I mutex_path
+is the path of the mutex, such as
+.BR \eECMU ,
+looked up from the root of the namespace.
+The function enters the interpreter, finds the mutex, acquires it for the
+entry, waiting for as long as AML holds it, and calls
+.PP
+.RS
+.EX
+work(argument)
+.EE
+.RE
+.PP
+then releases the mutex and leaves the interpreter.
+The work runs in the calling thread with the interpreter held.
+It may evaluate AML (those evaluations join the entry) and those may acquire
+the mutex again.
+.PP
+It returns 0 when the work returned 0 and the mutex was released.
+It returns
+.B EINVAL
+when
+.I mutex_path
+or
+.I work
+is
+.BR NULL ,
+or the name is not a mutex; the errors of
+.BR drv_acpi_lookup (9)
+when the mutex is not found; the error of acquiring the mutex (for instance
+.B EDEADLK
+when the calling thread holds an AML mutex of a higher synchronization
+level); the value that
+.I work
+returned when it returned an error; and otherwise the error of releasing the
+mutex.
+The work is not called when an error is returned before it.
+It may sleep, and so is called from thread context only.
+.SH EXAMPLES
+.PP
+.RS
+.EX
+static int
+read_mailbox(void *argument)
+{
+        struct mydev *dev = argument;
+
+        return mydev_read(dev);
+}
+
+error = drv_acpi_run_locked("\e\eECMU", read_mailbox, dev);
+.EE
+.RE
+.SH SEE ALSO
+.BR acpi (9),
+.BR drv_acpi_evaluate (9),
+.BR drv_acpi_lookup (9)

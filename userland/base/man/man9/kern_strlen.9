@@ -1,0 +1,136 @@
+.TH KERN_STRLEN 9
+.SH NAME
+kern_strlen, kern_strnlen, kern_strcmp, kern_strncmp, kern_strcpy, kern_strncpy, kern_strcat, kern_strchr, kern_strrchr, kern_strstr \- string functions of the kernel
+.SH SYNOPSIS
+.nf
+.B #include <kern/kcrt.h>
+.PP
+.BI "size_t kern_strlen(const char *" string ");"
+.BI "size_t kern_strnlen(const char *" string ", size_t " maximum ");"
+.BI "int kern_strcmp(const char *" left ", const char *" right ");"
+.BI "int kern_strncmp(const char *" left ", const char *" right ", size_t " count ");"
+.BI "char *kern_strcpy(char *" destination ", const char *" source ");"
+.BI "char *kern_strncpy(char *" destination ", const char *" source ", size_t " count ");"
+.BI "char *kern_strcat(char *" destination ", const char *" source ");"
+.BI "char *kern_strchr(const char *" string ", int " character ");"
+.BI "char *kern_strrchr(const char *" string ", int " character ");"
+.BI "char *kern_strstr(const char *" haystack ", const char *" needle ");"
+.fi
+.SH DESCRIPTION
+These are the string functions of the kernel C runtime
+(see
+.BR kcrt (9)).
+They do what the C functions of the same names without the
+.B kern_
+prefix do, with
+.B kern_strnlen
+added.
+None of them checks its pointers or the size of a destination, and none
+returns an error: a null pointer, a string that is not terminated, or a
+destination that is too small is a fault or a memory overwrite.
+They take no lock, allocate nothing, and may be called from any context,
+including an interrupt handler.
+To copy a string into a buffer of known size, use
+.BR kern_snprintf (9)
+with the format
+.BR %s ,
+or
+.B kern_strncpy
+and terminate the result yourself.
+.TP
+.B kern_strlen
+Returns the number of bytes of
+.I string
+before its terminating null byte.
+.TP
+.B kern_strnlen
+Returns the number of bytes of
+.I string
+before its terminating null byte, looking at no more than
+.I maximum
+bytes.
+The result is
+.I maximum
+when no terminator is found in that many bytes.
+.TP
+.B kern_strcmp
+Compares two strings as strings of unsigned bytes.
+It returns the difference of the first pair of bytes that differ, as
+.IR left
+minus
+.IR right :
+negative, zero or positive according as
+.I left
+sorts before, equal to or after
+.IR right .
+Only the sign of the value is meaningful to a caller.
+.TP
+.B kern_strncmp
+Does the same, but looks at no more than
+.I count
+bytes, and returns zero if the first
+.I count
+bytes are equal or both strings end there.
+.TP
+.B kern_strcpy
+Copies
+.IR source ,
+with its terminating null byte, to
+.IR destination ,
+and returns
+.IR destination .
+The two must not overlap.
+.TP
+.B kern_strncpy
+Copies at most
+.I count
+bytes of
+.I source
+to
+.IR destination ,
+fills the rest of the
+.I count
+bytes with null bytes, and returns
+.IR destination .
+As in C, the result is not terminated if
+.I source
+is
+.I count
+bytes long or longer.
+.TP
+.B kern_strcat
+Appends
+.IR source ,
+with its terminating null byte, after the end of the string at
+.IR destination ,
+and returns
+.IR destination .
+.TP
+.B kern_strchr
+Returns a pointer to the first byte of
+.I string
+equal to
+.I character
+(converted to
+.BR char ),
+or a null pointer if there is none.
+The terminating null byte is part of the string, so a search for zero finds
+it.
+.TP
+.B kern_strrchr
+Does the same for the last such byte.
+.TP
+.B kern_strstr
+Returns a pointer to the first place in
+.I haystack
+where the whole string
+.I needle
+occurs, or a null pointer if it does not.
+An empty
+.I needle
+matches at the start of
+.IR haystack .
+.SH SEE ALSO
+.BR kcrt (9),
+.BR kern_memcpy (9),
+.BR kern_snprintf (9)

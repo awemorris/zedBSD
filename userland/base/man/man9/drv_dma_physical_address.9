@@ -1,0 +1,71 @@
+.TH DRV_DMA_PHYSICAL_ADDRESS 9
+.SH NAME
+drv_dma_physical_address \- the bus address of memory whose physical address is known
+.SH SYNOPSIS
+.nf
+.B #include <drivers/generic/dma.h>
+.PP
+.BI "int drv_dma_physical_address(struct drv_dma_device *" device ,
+.BI "    uint64_t " paddr ", size_t " size ", unsigned " device_address_bits ,
+.BI "    uint64_t *" bus_address ");"
+.fi
+.SH DESCRIPTION
+.B drv_dma_physical_address
+gives a driver the bus address at which a device sees a range of memory that
+the driver owns and whose physical address it knows, for instance a page of
+the buffer cache, so that the device can read or write it with no copy.
+The driver keeps the memory until the device has finished with it.
+.PP
+The call serves only a DMA device that is coherent (see
+.BR drv_dma (9)),
+because it does no cache maintenance, and only for a range that the device
+can reach directly.
+Otherwise it fails, and the driver moves the data through a buffer from
+.BR drv_dma_alloc_coherent (9)
+instead.
+The function takes the spin lock of the DMA device for its bookkeeping and
+does not sleep.
+.PP
+The range of
+.I size
+bytes at the physical address
+.I paddr
+must meet all of these rules:
+.IP \(bu 3
+it is not empty and not larger than the maximum segment size of the device,
+and it does not wrap around the end of the address space;
+.IP \(bu 3
+it does not end above the physical limit of the device, when it has one;
+.IP \(bu 3
+its last byte, plus the bus offset of the device, fits within the width of
+the address;
+.IP \(bu 3
+it does not cross a multiple of the segment boundary of the device, when it
+has one.
+.PP
+The width of the address is
+.I device_address_bits
+when that is not 0: the width that the hardware itself takes, for instance
+64 for the page entries of an NVMe controller; when it is 0 the width of the
+DMA device is used.
+A width of more than 64 bits is refused.
+The bus offset, the physical limit and the segment boundary of the DMA
+device always apply.
+.SS Return values
+It returns 0 and stores the bus address in
+.I bus_address
+(the physical address plus the bus offset).
+Otherwise it returns a positive error number from
+.IR <uapi/errno.h> :
+.B EINVAL
+for a null
+.I device
+or
+.IR bus_address ,
+a device that is not coherent, and a range that breaks a rule above; and
+.B EBUSY
+when the device is being destroyed.
+.SH SEE ALSO
+.BR drv_dma (9),
+.BR drv_dma_alloc_coherent (9),
+.BR drv_dma_map (9)

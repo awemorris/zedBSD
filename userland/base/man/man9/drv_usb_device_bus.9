@@ -1,0 +1,86 @@
+.TH DRV_USB_DEVICE_BUS 9
+.SH NAME
+drv_usb_device_bus, drv_usb_device_parent, drv_usb_device_address, drv_usb_device_port, drv_usb_device_speed, drv_usb_device_state, drv_usb_device_descriptor \- identity, place and state of a device
+.SH SYNOPSIS
+.nf
+.B #include <drivers/usb/usb.h>
+.PP
+.BI "struct drv_usb_bus *drv_usb_device_bus(const struct drv_usb_device *" d ");"
+.BI "struct drv_usb_device *drv_usb_device_parent(const struct drv_usb_device *" d ");"
+.BI "unsigned drv_usb_device_address(const struct drv_usb_device *" d ");"
+.BI "unsigned drv_usb_device_port(const struct drv_usb_device *" d ");"
+.BI "enum drv_usb_speed drv_usb_device_speed(const struct drv_usb_device *" d ");"
+.BI "enum drv_usb_device_state drv_usb_device_state(const struct drv_usb_device *" d ");"
+.BI "const struct drv_usb_device_descriptor *drv_usb_device_descriptor("
+.BI "    const struct drv_usb_device *" d ");"
+.fi
+.SH DESCRIPTION
+These functions read what the core knows about a device.
+They take no lock and do not sleep.
+A class driver may call them for the device of its interface
+(see
+.BR drv_usb_interface_device (9)).
+.TP
+.B drv_usb_device_bus
+The bus the device is on, or
+.B NULL
+for a
+.B NULL
+device.
+.TP
+.B drv_usb_device_parent
+The hub the device hangs from.
+It is
+.B NULL
+for the root hub of a bus, and for a
+.B NULL
+device.
+.TP
+.B drv_usb_device_address
+The address on the bus, 1 to 127; 0 for a root hub, a device that has not been
+addressed yet, and a
+.B NULL
+device.
+.TP
+.B drv_usb_device_port
+The number of the port of the parent hub that the device is connected to
+(numbered from 1; for a device of a root hub, the root port); 0 for a root
+hub and for a
+.B NULL
+device.
+.TP
+.B drv_usb_device_speed
+The speed it was enumerated at (see
+.BR usb (9));
+.B DRV_USB_SPEED_UNKNOWN
+for a
+.B NULL
+device.
+It is taken from the status of the port at enumeration.
+.TP
+.B drv_usb_device_state
+The state in its life: for example
+.B DRV_USB_STATE_DEFAULT
+before it has an address,
+.B DRV_USB_STATE_ADDRESS
+with an address and no configuration, and
+.B DRV_USB_STATE_CONFIGURED
+with a configuration selected; it is
+.B DRV_USB_STATE_NOT_ATTACHED
+for a
+.B NULL
+device.
+.TP
+.B drv_usb_device_descriptor
+The device descriptor that was read from the device, in the form of
+.BR usb (9);
+.B NULL
+for a
+.B NULL
+device.
+The pointer is valid as long as the device is.
+.SH SEE ALSO
+.BR usb (9),
+.BR drv_usb_foreach_bus (9),
+.BR drv_usb_device_reset (9),
+.BR drv_usb_interface_device (9)

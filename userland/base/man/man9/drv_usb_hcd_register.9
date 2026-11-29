@@ -1,0 +1,395 @@
+.TH DRV_USB_HCD_REGISTER 9
+.SH NAME
+drv_usb_hcd_register, drv_usb_hcd_unregister, drv_usb_hcd_root_hub_changed, drv_usb_hcd_complete \- host controller drivers
+.SH SYNOPSIS
+.nf
+.B #include <drivers/usb/usb.h>
+.PP
+.BI "int drv_usb_hcd_register(struct drv_usb_hcd *" hcd ,
+.BI "    struct drv_usb_bus **" result ");"
+.BI "int drv_usb_hcd_unregister(struct drv_usb_hcd *" hcd ");"
+.BI "int drv_usb_hcd_root_hub_changed(struct drv_usb_hcd *" hcd ");"
+.BI "void drv_usb_hcd_complete(struct drv_usb_hcd *" hcd ,
+.BI "    struct drv_usb_urb *" urb ", enum drv_usb_urb_status " status ,
+.BI "    size_t " actual ");"
+.fi
+.SH DESCRIPTION
+A host controller driver (HCD) describes its controller with a
+.I struct drv_usb_hcd
+and registers it.
+The core makes a bus of it, with a root hub as device 0, and from then on
+enumerates devices, binds class drivers and sends it transfers.
+The HCD owns everything specific to the hardware: scheduling, the root hub
+and its ports, the DMA memory of the controller.
+The core owns the objects described in
+.BR usb (9).
+.SS struct drv_usb_hcd
+.TP
+.I name
+A non\-NULL string; it appears in the kernel log.
+.TP
+.I ops
+The table of operations below.
+.TP
+.I dma
+The DMA device
+.RB ( drv_dma (9))
+whose limits the controller observes.
+A class driver reads it through
+.BR drv_usb_device_dma (9).
+.TP
+.I root_port_count
+The number of root ports, numbered from 1.
+.TP
+.I capabilities
+The sum of the
+.B DRV_USB_HCD_CAP_
+bits that the controller has (below).
+.TP
+.I private_data
+Six words for the HCD's own use.
+.SS Capabilities
+.TP
+.B DRV_USB_HCD_CAP_CONCURRENT_URBS
+The controller accepts one active URB per endpoint; without it, one
+for the whole controller.
+.TP
+.B DRV_USB_HCD_CAP_TRANSFER_RESERVE
+The controller can reserve request and DMA storage while a URB is idle, so
+that submitting the URB allocates nothing.
+Requires
+.I urb_reserve
+and
+.IR urb_unreserve ;
+see
+.BR drv_usb_urb_reserve_transfer (9).
+.TP
+.B DRV_USB_HCD_CAP_SHARED_STAGING
+The reserved storage also serves as the core's staging buffer for a
+synchronous transfer.
+Requires
+.I urb_reserve_buffer
+and
+.BR DRV_USB_HCD_CAP_TRANSFER_RESERVE .
+.TP
+.B DRV_USB_HCD_CAP_BULK_STREAMS
+The controller has configured stream rings, completion and a checked cancel
+for them.
+Requires
+.I endpoint_streams
+and
+.IR endpoint_enable .
+.TP
+.B DRV_USB_HCD_CAP_QUEUED_BULK
+The controller keeps several URBs of one bulk endpoint on the bus at once, up
+to the endpoint's queue depth
+.RB ( drv_usb_endpoint_set_queue_depth (9)).
+.PP
+A class driver reads these bits with
+.BR drv_usb_device_hcd_capabilities (9).
+.SS The operations
+.I struct drv_usb_hcd_ops
+has the following members.
+Each is called with the HCD that owns it as first argument.
+.TP
+.I start
+Starts the controller.
+Required.
+Called by
+.B drv_usb_hcd_register
+before the bus is linked; if it fails, the registration fails with its error.
+.TP
+.I quiesce
+Optional.
+A checked stop of the controller's DMA and workers, called before
+.I stop
+(by unregistering and by
+.BR drv_usb_shutdown (9)).
+If it fails, the bus and every resource of the HCD stay, so that the driver can
+retry or stay quarantined.
+.TP
+.I stop
+Releases the controller's resources after
+.IR quiesce ,
+or, for a controller with no
+.IR quiesce ,
+stops it without a check.
+Required.
+.TP
+.I device_enable
+Optional.
+Prepares the controller for a new device on its port, at the default address
+(0), before the first request is sent to it.
+.TP
+.I device_set_address
+Optional.
+Gives the device its bus address (the third argument).
+Without it the core sends the standard SET_ADDRESS request itself.
+.TP
+.I device_quiesce
+Optional.
+A checked barrier against the DMA of one device.
+If it fails the core keeps the device and every HCD resource of it,
+quarantined, for a later retry.
+.TP
+.I device_disable
+Releases the controller's resources for a device, after
+.IR device_quiesce ,
+or, where there is none, unchecked.
+.TP
+.I urb_enqueue
+Takes a URB for transfer.
+Returning 0 accepts it: the HCD owns the URB and must call
+.B drv_usb_hcd_complete
+for it exactly once; the completion may be called before
+.I urb_enqueue
+returns, and the accepted enqueue still returns 0.
+A nonzero return refuses the URB: the core keeps it and the HCD must not
+complete it.
+Required.
+.TP
+.I urb_dequeue
+Withdraws an accepted URB.
+Returning 0 retires the HCD's request, and the core publishes the end of the
+URB (status
+.BR DRV_USB_URB_CANCELLED );
+the HCD must not complete it afterwards.
+A nonzero return leaves the request in place under the normal completion rule.
+For an endpoint with a queue depth above one, a dequeue retires every URB
+queued there: the HCD completes the others itself
+.RB ( DRV_USB_URB_CANCELLED ,
+or
+.B DRV_USB_URB_DISCONNECTED
+in a teardown), and the core publishes the one asked for after them.
+Required.
+.TP
+.I endpoint_streams
+Configures the stream contexts of a bulk endpoint of a SuperSpeed device for
+stream identifiers up to the given maximum.
+The HCD sets the last argument to nonzero once it has changed the
+controller's state; if it then fails, the core quarantines the device, because
+it can no longer tell what state the device is in.
+Required with
+.BR DRV_USB_HCD_CAP_BULK_STREAMS .
+.TP
+.IR endpoint_enable ", " endpoint_disable
+Program the controller for an endpoint when it becomes part of the active
+setting, and take it out again.
+Both are given, or both are left out by a controller whose schedule needs no
+per\-endpoint programming.
+A failed enable must leave the endpoint disabled and without resources of the
+HCD; the core undoes only endpoints whose enable succeeded.
+A failed disable means the endpoint and its resources stay enabled and
+reachable by the old setting; the core relies on a checked disable to switch
+alternate settings and configurations safely.
+.TP
+.I endpoint_reset
+Resets the host side (ring and data toggle) of an endpoint, after the core has
+cleared the halt on the device.
+Required.
+.TP
+.I frame_number
+The current frame number.
+The core does not call it.
+.TP
+.I root_hub_status
+The root hub's status change report.
+The core does not call it.
+.TP
+.I root_hub_control
+Carries out a hub class request for the root hub: the setup packet, a buffer, its
+size, and a place for the number of bytes moved.
+The core uses it for GET_STATUS of a port (request type 0xA3, the port number
+in
+.IR index ,
+a 4\-byte result with the status in the low 16 bits and the changes in the
+high 16), CLEAR_FEATURE to acknowledge changes (request type 0x23), and, on a
+controller that gives no
+.IR root_port_reset ,
+SET_FEATURE and CLEAR_FEATURE to reset a port.
+Ports are numbered from 1.
+Without this operation the core never looks at the root ports.
+.TP
+.I root_port_reset
+Optional.
+Resets a root port and returns once the port is enabled at a usable link
+state.
+Without it the core resets a port with hub class requests through
+.I root_hub_control
+and fixed delays.
+.TP
+.IR urb_reserve ", " urb_unreserve
+Optional, and only both or neither.
+.I urb_reserve
+reserves storage for a transfer of up to the given size for a URB that is idle
+and returns an opaque reservation; the core owns it until the last reference
+to the URB goes, then returns it with
+.IR urb_unreserve .
+.TP
+.I urb_reserve_buffer
+Required with
+.BR DRV_USB_HCD_CAP_SHARED_STAGING ,
+and only then.
+Returns the CPU address and the size of the buffer of a reservation.
+The core borrows it and never frees it.
+.TP
+.I hub_configure
+Optional.
+Tells the controller that a device is a hub with a given number of
+downstream ports, whether it has one transaction translator per port, and
+its think time (0 to 3, in units of 8 full\-speed bit times), so that the
+controller can reach the devices below it.
+The core calls it before any of them is enumerated.
+.SS Registration
+.B drv_usb_hcd_register
+checks the HCD, allocates the bus with its port table and root hub device, calls
+.IR start ,
+links the bus into the list, and stores it in
+.IR *result .
+The registration does not look at the ports.
+When the controller sees a change on a root port (or has finished starting),
+the HCD calls
+.B drv_usb_hcd_root_hub_changed
+from a thread; that is what enumerates the devices.
+.PP
+.B drv_usb_hcd_register
+fails with
+.B EINVAL
+when the core is not initialized;
+when
+.IR hcd ,
+its
+.IR name ,
+its
+.I ops
+or
+.I result
+is
+.BR NULL ;
+when
+.IR start ,
+.IR stop ,
+.IR urb_enqueue ,
+.I urb_dequeue
+or
+.I endpoint_reset
+is missing; when only one of
+.IR endpoint_enable
+and
+.I endpoint_disable
+or only one of
+.I urb_reserve
+and
+.I urb_unreserve
+is present;
+when
+.I capabilities
+holds a bit that is not listed above, or a capability whose required operation
+is missing, or
+.I urb_reserve_buffer
+is present without
+.BR DRV_USB_HCD_CAP_SHARED_STAGING
+(or the reverse),
+or
+.B DRV_USB_HCD_CAP_TRANSFER_RESERVE
+does not agree with the presence of
+.IR urb_reserve .
+It fails with
+.B EOVERFLOW
+when
+.I root_port_count
+is the largest unsigned value, with
+.B ENOMEM
+when memory is short, and with the error of
+.I start
+when that fails.
+.SS Port changes
+.B drv_usb_hcd_root_hub_changed
+reads the status of each root port through
+.IR root_hub_control ,
+acknowledges its change bits, and compares it with what it saw last.
+A device whose port has disconnected, changed its connection or been disabled
+is destroyed.
+A connected port that has no device is reset and enumerated: the device is
+addressed, its descriptors are read, the configuration with the best match
+among the registered class drivers is selected
+.RB ( drv_usb_device_set_configuration (9)),
+and each of its interfaces is offered to the class drivers
+.RB ( drv_usb_interface_probe (9)).
+A reset or enumeration that fails with
+.B ETIMEDOUT
+or
+.B EIO
+is tried up to three times in all.
+.PP
+The function returns 0.
+It returns nonzero when a port still holds a device that could not be torn
+down completely (a class driver did not yet release it): no further port
+change will come for it, so the caller calls the function again after a while.
+If the bus is going away, or the controller has no
+.IR root_hub_control ,
+it does nothing and returns 0.
+The function waits for transfers, so it is called from a thread, never from an
+interrupt handler.
+.SS Completion
+.B drv_usb_hcd_complete
+ends a URB that
+.I urb_enqueue
+accepted: it records
+.I status
+and the number of bytes
+.I actual
+that moved (at most the URB's length), wakes the threads that wait for URBs,
+runs the URB's callback if it has one, and drops the HCD's hold on the URB.
+It must be called exactly once for each accepted enqueue, with
+.B DRV_USB_URB_COMPLETE
+or one of the failure statuses of
+.BR usb (9).
+Once it returns the HCD does not touch the URB again, since the class driver may
+free it from its callback.
+It may be called from the controller's interrupt handler.
+If the URB has already ended (a cancel got there first), only the HCD's hold is dropped and the status is left as it is.
+.B DRV_USB_URB_STALL
+also marks a bulk or interrupt endpoint as halted until
+.BR drv_usb_endpoint_clear_halt (9)
+succeeds.
+.SS Unregistering
+.B drv_usb_hcd_unregister
+removes the bus of
+.IR hcd .
+It closes admission, calls
+.I quiesce
+(if any), then
+.IR stop ,
+and frees the bus and its root hub.
+After success the bus pointer from registration is invalid.
+.SH RETURN VALUES
+.B drv_usb_hcd_register
+and
+.B drv_usb_hcd_unregister
+return 0 on success.
+.B drv_usb_hcd_unregister
+fails with
+.B EINVAL
+for a
+.B NULL
+argument;
+.B ENOENT
+when the controller is not registered;
+.B EBUSY
+while a device is still on the bus, another unregistration or shutdown has
+claimed the bus, or the root hub still has a transfer;
+.B EALREADY
+when the root hub is already being finalized;
+and with the error of
+.I quiesce
+when that fails (the bus is kept).
+.PP
+.B drv_usb_hcd_root_hub_changed
+returns 0 or nonzero as described.
+.SH SEE ALSO
+.BR usb (9),
+.BR drv_usb_device_hcd_data (9),
+.BR drv_usb_urb_submit (9),
+.BR drv_usb_hub_attach_ports (9),
+.BR drv_dma (9)

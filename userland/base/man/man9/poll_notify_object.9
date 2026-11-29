@@ -1,0 +1,126 @@
+.TH POLL_NOTIFY_OBJECT 9
+.SH NAME
+poll_notify_object, poll_notify, poll_wait_object \- readiness of devices for poll
+.SH SYNOPSIS
+.nf
+.B #include <kern/poll.h>
+.PP
+.BI "void poll_wait_object(const void *" object ");"
+.BI "void poll_notify_object(const void *" object ");"
+.B void poll_notify(void);
+.fi
+.SH DESCRIPTION
+A program waits for several files at once with the
+.B poll
+system call: it names the descriptors and the conditions it is interested in
+(readable, writable, an error), and the call returns when one of them holds.
+For a character device (see
+.BR cdev (9))
+the kernel asks the
+.B poll
+operation of the device which of the conditions hold.
+These functions let the driver tell the kernel what to wait for, and when to
+look again.
+.PP
+The kernel's side is a channel of events.
+A poll that has to wait does this: it notes the count of changes, asks every
+descriptor, and sleeps only if the count has not changed in the meantime, so a
+change that happens while the descriptors are being asked is never lost.
+When it wakes it asks again.
+.PP
+The conditions are the
+.B POLL
+values of
+.IR <uapi/poll.h> :
+.BR POLLIN ,
+.BR POLLOUT ,
+.BR POLLERR ,
+.BR POLLHUP
+and the others.
+.SS In the poll operation of the device
+.TP
+.B poll_wait_object
+Names an object whose change can alter the answer that the operation gives.
+The operation calls it for every object that its answer reads, before it reads
+them.
+An
+.I object
+is any address that is unique to the thing that changes, usually the pointer
+to the device's own state; the kernel only compares addresses and does not
+look at what they point to.
+A null pointer says that the descriptor depends on no object that can change.
+The call does nothing when it is not made during the scan of a poll.
+.IP
+The poll then sleeps until a change of one of the objects it was given, and
+not on every change in the system.
+If an operation names no object at all, the poll follows every change, and so
+does a poll that names more than 32 objects; these wake up more often than
+needed.
+.SS Where the state changes
+.TP
+.B poll_notify_object
+Tells the kernel that the readiness of
+.I object
+changed.
+The polls that follow that object, and the polls that follow every change,
+wake up and ask again.
+A driver calls it after it has changed the state that its
+.B poll
+operation reads: when data arrive, when room is made in a buffer, when the
+device goes away.
+.TP
+.B poll_notify
+Wakes every poll, after a change that names no object.
+Prefer
+.BR poll_notify_object .
+.PP
+Both functions take the spin lock of the event channel, with interrupts
+disabled, and do not sleep.
+The lock ranks above the locks of devices, so they may be called with a
+driver's spin lock held (see
+.BR spinlock (9)),
+though the drivers of the kernel call them after the lock is released.
+A call before the channel exists is ignored.
+.SH RETURN VALUES
+None of the functions returns a value.
+.SH EXAMPLES
+The device sets a flag and notifies when data are ready; its
+.B poll
+operation reports it.
+.PP
+.RS
+.nf
+.EX
+#include <kern/cdev.h>
+#include <kern/file.h>
+#include <kern/poll.h>
+
+struct unit {
+	volatile int ready;
+};
+
+static int
+unit_poll(struct file *file, short events, short *revents)
+{
+	struct unit *unit = file->f_data;
+
+	poll_wait_object(unit);
+	*revents = 0;
+	if (unit->ready)
+		*revents = events & (POLLIN | POLLRDNORM);
+	return 0;
+}
+
+static void
+unit_data_arrived(struct unit *unit)
+{
+	unit->ready = 1;
+	poll_notify_object(unit);
+}
+.EE
+.fi
+.RE
+.SH SEE ALSO
+.BR cdev (9),
+.BR kern_poll_wait (9),
+.BR spinlock (9)

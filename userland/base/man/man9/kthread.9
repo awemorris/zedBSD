@@ -1,0 +1,154 @@
+.TH KTHREAD 9
+.SH NAME
+kthread, kthread_create, thread_start, thread_exit, thread_wait, thread_ref, thread_release, thread_current \- kernel threads
+.SH SYNOPSIS
+.nf
+.B #include <kern/thread.h>
+.PP
+.BI "int kthread_create(void (*" entry ")(void *), void *" arg ", int " priority ", struct thread **" result ");"
+.BI "void thread_start(struct thread *" thread ");"
+.BI "void thread_exit(int " status ") __attribute__((noreturn));"
+.BI "int thread_wait(struct thread *" thread ", int *" status ");"
+.BI "void thread_ref(struct thread *" thread ");"
+.BI "void thread_release(struct thread *" thread ");"
+.B struct thread *thread_current(void);
+.B #define curthread (thread_current())
+.fi
+.SH DESCRIPTION
+A kernel thread is a thread of the kernel itself, with no user address space.
+A driver uses one for work that has to sleep or to take a long time: the
+worker of a device that is waited on, a watchdog, a stream.
+.PP
+A thread is a
+.BR "struct thread" .
+It lives from its creation until the last reference to it is dropped; the
+creator holds one reference.
+Functions that can fail return 0 or a positive error number.
+.TP
+.B kthread_create
+Creates a kernel thread that will run
+.IR entry ( arg )
+at priority
+.IR priority ,
+which is from
+.B SCHED_PRIOR_HIGH
+(0) to
+.B SCHED_PRIOR_LOW
+(15) (see
+.BR sched (9)),
+and stores it at
+.IR *result .
+The thread does not run until
+.B thread_start
+is called.
+When
+.I entry
+returns the thread ends, as if it had called
+.B thread_exit
+with 0.
+Returns 0; or
+.B EINVAL
+if
+.I entry
+or
+.I result
+is null or
+.I priority
+is out of range;
+.B ENOMEM
+if there is no memory;
+.B EAGAIN
+if no thread number is free; or an error of the scheduler's placement of the
+thread (see
+.BR sched_prepare_thread (9)).
+The new thread belongs to the kernel process.
+.TP
+.B thread_start
+Makes a thread that
+.B kthread_create
+made runnable.
+It is ignored if the thread is null or has already been started.
+.TP
+.B thread_exit
+Ends the calling thread, which does not return.
+.I status
+is kept for a thread that waits for it.
+The thread becomes a zombie, the state
+.BR THREAD_ZOMBIE ,
+in which it stays until it is reaped with
+.BR thread_wait .
+.TP
+.B thread_wait
+Reaps the zombie
+.IR thread :
+it takes the exit status, stores it at
+.I *status
+if
+.I status
+is not null, frees the thread's task and thread number, and drops the
+creator's reference.
+The memory of the thread is freed with the last reference, so the caller must
+not use
+.I thread
+afterwards unless it holds a reference of its own.
+The function does not sleep and does not wait for the thread to end.
+It returns 0; or
+.B EINVAL
+if
+.I thread
+is null or the calling thread; or
+.B EBUSY
+if the thread is not yet a zombie, or someone already reaped it.
+Exactly one caller reaps a thread.
+.IP
+A driver that has to wait for the thread to end first makes the thread tell
+it: the usual ways are a flag under a lock with a wait queue (see
+.BR waitq (9)),
+or looking at the thread's
+.I state
+member with
+.BR atomic_raw_load_acquire (9)
+until it is
+.BR THREAD_ZOMBIE .
+.TP
+.B thread_ref
+Takes another reference on a thread.
+A null thread is ignored.
+.TP
+.B thread_release
+Drops a reference.
+Dropping the last reference of a thread that has not been reaped (one that
+is not in the dead state) stops the kernel.
+A null thread is ignored.
+.TP
+.B thread_current
+Returns the thread that runs on the calling CPU, or a null pointer before the
+first thread exists.
+.B curthread
+is the same call.
+.SH EXAMPLES
+A driver starts a worker and later stops it:
+.PP
+.RS
+.nf
+.EX
+struct thread *worker;
+int error;
+
+error = kthread_create(device_worker, device, SCHED_PRIORITY_DEFAULT,
+    &worker);
+if (error != 0)
+	return error;
+thread_start(worker);
+
+/* ... ask the worker to stop with a flag under a lock, wake it, wait
+   until its state is THREAD_ZOMBIE, then reap it: */
+error = thread_wait(worker, NULL);
+.EE
+.fi
+.RE
+.SH SEE ALSO
+.BR thread_create (9),
+.BR kern_thread_block (9),
+.BR sched (9),
+.BR waitq (9)

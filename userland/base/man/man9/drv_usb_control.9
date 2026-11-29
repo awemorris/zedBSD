@@ -1,0 +1,151 @@
+.TH DRV_USB_CONTROL 9
+.SH NAME
+drv_usb_control, drv_usb_bulk, drv_usb_interrupt \- synchronous transfers
+.SH SYNOPSIS
+.nf
+.B #include <drivers/usb/usb.h>
+.PP
+.BI "int drv_usb_control(struct drv_usb_device *" d ", uint8_t " rt ", uint8_t " r ,
+.BI "    uint16_t " v ", uint16_t " i ", void *" b ", size_t " n ,
+.BI "    unsigned " t ", size_t *" a ");"
+.BI "int drv_usb_bulk(struct drv_usb_device *" d ", struct drv_usb_endpoint *" e ,
+.BI "    void *" b ", size_t " n ", unsigned " t ", size_t *" a ");"
+.BI "int drv_usb_interrupt(struct drv_usb_device *" d ", struct drv_usb_endpoint *" e ,
+.BI "    void *" b ", size_t " n ", unsigned " t ", size_t *" a ");"
+.fi
+.SH DESCRIPTION
+These functions make one transfer, wait for it to end, and free it, for the
+class driver that needs no more than that.
+They are built on the URB calls of
+.BR drv_usb_urb_alloc (9),
+.BR drv_usb_urb_setup (9)
+and
+.BR drv_usb_urb_submit (9).
+A caller that needs a callback, several transfers at once, isochronous
+transfers or flags uses those calls instead.
+.PP
+They sleep.
+Call them only from a thread, never from an interrupt handler, a URB
+callback or with a spin lock held.
+.PP
+The arguments:
+.TP
+.I d
+The device.
+.TP
+.I rt, r, v, i
+(control only) The fields
+.IR request_type ,
+.IR request ,
+.I value
+and
+.I index
+of the setup packet.
+Bit 7 of
+.I rt
+(see
+.BR usb (9))
+gives the direction of the data stage.
+.TP
+.I e
+(bulk and interrupt) The endpoint, of the matching type.
+Its address gives the direction.
+.TP
+.I b, n
+The data buffer and its size in bytes;
+.I n
+may be 0.
+For an output transfer the data is copied to a buffer of the core's before the
+transfer starts; for an input transfer it is copied to
+.I b
+when the transfer has ended, including after a failure that moved some data.
+For control,
+.I n
+must not exceed 65535.
+.TP
+.I t
+A time limit in milliseconds, 0 for none.
+For a control transfer it bounds the wait for the control endpoint of the
+device, which one transfer at a time uses, and then separately the transfer.
+When the time passes, the core cancels the transfer.
+.TP
+.I a
+Receives the number of bytes that moved, even on failure.
+May be
+.BR NULL .
+.PP
+The URB of a bulk or interrupt transfer is set up with no flags.
+.SH RETURN VALUES
+0 when the transfer ended normally.
+Otherwise:
+.TP
+.B EINVAL
+.I d
+is
+.BR NULL ;
+for control,
+.I n
+is above 65535;
+for bulk and interrupt,
+.I e
+is
+.B NULL
+or not an endpoint of that type.
+.TP
+.B ETIMEDOUT
+The time limit passed, for the control endpoint or the transfer.
+.TP
+.B EPIPE
+The endpoint answered with a stall, or (bulk and interrupt) it was already
+halted and the call was refused; see
+.BR drv_usb_endpoint_clear_halt (9).
+.TP
+.B ENODEV
+The device was disconnected or quarantined.
+.TP
+.B EBUSY
+The core is stopping its buses, or the interface or endpoint is being
+reconfigured and so closed to transfers for the moment.
+.TP
+.B ENOMEM
+Memory for the transfer could not be had, or no transfer could be made: for
+bulk and interrupt, this is also the result when the device is being
+disconnected or the endpoint is not part of the device's active configuration.
+.TP
+.B EIO
+The transfer failed in another way, or was cancelled.
+.PP
+The errors of
+.BR drv_usb_urb_submit (9)
+may also be returned.
+.SH EXAMPLES
+Read the first 18 bytes of the device descriptor of a device:
+.PP
+.RS
+.nf
+.EX
+#include <drivers/usb/usb.h>
+#include <uapi/errno.h>
+
+int
+read_device_descriptor(struct drv_usb_device *device,
+    struct drv_usb_device_descriptor *out)
+{
+	size_t actual;
+	int error;
+
+	error = drv_usb_control(device,
+	    DRV_USB_DIR_IN | DRV_USB_REQUEST_STANDARD | DRV_USB_RECIP_DEVICE,
+	    6 /* GET_DESCRIPTOR */, DRV_USB_DESCRIPTOR_DEVICE << 8, 0,
+	    out, sizeof(*out), 1000, &actual);
+	if (error == 0 && actual != sizeof(*out))
+		error = EIO;
+	return error;
+}
+.EE
+.fi
+.RE
+.SH SEE ALSO
+.BR usb (9),
+.BR drv_usb_urb_alloc (9),
+.BR drv_usb_urb_submit (9)

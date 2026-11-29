@@ -1,0 +1,840 @@
+.TH SYSCTL 7
+.SH NAME
+sysctl \- the variables of the kernel that programs read and set
+.SH SYNOPSIS
+.nf
+.B #include <sys/sysctl.h>
+.sp
+.BI "int sysctl(const int *" name ", unsigned int " namelen ", void *" oldp ,
+.BI "    size_t *" oldlenp ", const void *" newp ", size_t " newlen );
+.BI "int sysctlbyname(const char *" name ", void *" oldp ", size_t *" oldlenp ,
+.BI "    const void *" newp ", size_t " newlen );
+.fi
+.SH DESCRIPTION
+The kernel keeps a small, fixed set of variables that tell a program about the
+machine and the running system, and a few that a privileged program can
+change.
+Each variable has a dotted name such as
+.B hw.ncpu
+and a number list that names it to the kernel, called its MIB (management
+information base).
+This page lists the variables, the type and meaning of each value and who may
+write it.
+.SS Calling the kernel
+A call reads the old value, sets a new one, or both:
+.IP \(bu 3
+.I oldp
+points to the buffer that receives the old value and
+.I oldlenp
+to its size.
+The kernel stores the size of the value in
+.IR *oldlenp .
+.IP \(bu 3
+.I newp
+and
+.I newlen
+give the new value.
+Pass
+.I newp
+as a null pointer and
+.I newlen
+as 0 to only read.
+.PP
+.BR sysctlbyname ()
+takes the dotted name and
+.BR sysctl ()
+the MIB, an array of
+.I namelen
+integers, at most 8.
+.BR sysctlbyname ()
+first turns the name into the MIB, with the call described under
+.BR "The meta variables" ,
+and then calls
+.BR sysctl ().
+Both return 0, or \-1 with
+.I errno
+set.
+.PP
+To find out how large a value is, pass a null
+.I oldp
+and a pointer to a size in
+.IR oldlenp :
+the size needed is stored and nothing is copied.
+When
+.I oldp
+is not null and the buffer is too small, the call fails with
+.B ENOMEM
+and still stores the size needed, so a program can ask again.
+The values that grow, such as the lists of CPUs, disks, TCP sockets and the
+kernel message buffer, are read this way.
+A call that passes
+.I oldp
+without
+.I oldlenp
+fails with
+.BR EINVAL .
+.PP
+Limits of the interface: a new value of more than 512 bytes fails with
+.BR EINVAL ,
+and an old value buffer of more than 1 MiB fails with
+.BR ENOMEM .
+A
+.I newlen
+without
+.I newp
+fails with
+.BR EINVAL .
+.SS Who may write
+A variable that is not described as writable fails a write with
+.BR EPERM ,
+whoever the caller is.
+Where the description says
+.IR "the superuser" ,
+the caller needs an effective user ID of 0; another caller gets
+.BR EPERM .
+Reading needs no privilege, but a few values hold less for a caller that is not
+the superuser (see
+.BR net.tcpstats ).
+A name or MIB the kernel does not have fails with
+.BR ENOENT .
+.SS The meta variables
+The MIB starting with 0 does not name a value; it is the kernel's way to move
+between names and MIBs.
+Each of these takes its input in
+.I newp
+and
+.IR newlen ,
+and gives its answer as the old value.
+.TP
+.B { 0, 1 }
+Name to MIB.
+The input is the dotted name with its terminating NUL, at most 64 bytes with
+the NUL.
+The answer is the MIB, an array of integers.
+.BR EINVAL
+for an input that is not a terminated name of that length;
+.B ENOENT
+for a name the kernel does not have.
+.TP
+.B { 0, 3 }
+MIB to name.
+The input is the MIB, an array of at most 8 integers; the answer is the
+dotted name with its NUL.
+.BR ENOENT
+for a MIB that names no variable in the list below.
+.TP
+.B { 0, 2 }
+The next variable.
+The input is a MIB, or nothing; the answer is the smallest MIB of the list below
+that is greater than the input, comparing the integers one after another and
+counting a shorter MIB as smaller than a longer one with the same start.
+With no input the answer is the first variable.
+After the last one the call fails with
+.BR ENOENT .
+Calling it again with each answer lists every variable that has a name.
+.PP
+The integers in the first position are:
+.B CTL_SYSCTL
+(0, the meta variables),
+.B CTL_HW
+(1),
+.B CTL_KERN
+(2),
+.B CTL_VFS
+(3) and
+.B CTL_NET
+(4).
+The numbers of the second and later positions are the macros of
+.IR <uapi/sysctl.h> ,
+which
+.I <sys/sysctl.h>
+includes.
+.SS The layout of a structure value
+A value that is a structure whose layout is public is of one of two kinds.
+Several of them (the lists of CPUs, disks, GPUs and TCP sockets) start with a
+header that holds
+.IR version ,
+.I struct_size
+(the size of the header),
+.I element_size
+(the size of one entry after it) and
+.I count
+(the number of entries), and then have
+.I count
+entries of
+.I element_size
+bytes each.
+A program checks that
+.I version
+is the one it was built for and that the sizes agree with its own before it
+reads the entries, and finds entry
+.I n
+at
+.I struct_size
+plus
+.I n
+times
+.I element_size
+bytes.
+A later version may add fields at the end of an entry or of the header, which
+is why the sizes are stored.
+All the fields have a fixed width, so the layout is the same for 32-bit and
+64-bit programs.
+The other structures hold a
+.I version
+field or a length that a program checks the same way.
+.SH THE VARIABLES
+In each heading the name is followed by the type of the value.
+.SS Processors and memory
+.TP
+.BR hw.ncpu ", " hw.ncpuonline " (unsigned 32-bit integer, read-only)"
+The number of CPUs the kernel runs on.
+Both names give the same number, the CPU count that the hardware layer of the
+kernel reports.
+.TP
+.BR hw.memory.stats " (structure, read-only)"
+The physical memory of the machine and how the kernel uses it.
+The fields of
+.I struct memory_stats
+(the field
+.I version
+is 2) are all 32-bit or 64-bit:
+.RS
+.IP \(bu 3
+The memory map the loader gave the kernel:
+.I boot_ranges_valid
+(0 when the map is not available, and the fields that follow are then
+meaningless),
+.I boot_range_count
+(the number of ranges),
+.I boot_usable_bytes
+(the usable bytes in them),
+.I boot_highest_end
+(the highest address that any range ends at),
+.I boot_usable_highest_end
+(the same for the usable ranges) and
+.I boot_reclaim_bytes
+(boot memory that the kernel took back).
+.I boot_memory_source
+tells where the map came from, in numbers the platform chooses.
+.IP \(bu 3
+The kernel's own accounting:
+.I direct_mapped_bytes
+(the memory in the kernel's direct mapping),
+.I allocator_initial_bytes
+(what the page allocator started with),
+.I physical_managed_bytes
+(all the memory the allocator manages),
+.I physical_reserved_bytes
+(of it, the part that is reserved),
+.I physical_allocated_bytes
+(what is in use) and
+.I physical_free_bytes
+(what is free).
+.IP \(bu 3
+Measurements of the allocator itself:
+.I allocator_metadata_bytes
+(the memory its bookkeeping takes),
+.I allocator_scan_words
+(the words it scanned in all), the largest scan of one request,
+.I allocator_max_extent_scan_words
+and the longest time the allocator kept interrupts off,
+.I allocator_max_irqoff_cycles
+(in processor cycles).
+.RE
+.TP
+.BR hw.cputimes " (structure, read-only)"
+How long each CPU has spent on each kind of work since the system started,
+in clock ticks.
+The value is a header (version 1) with the extra field
+.I hz
+(ticks in a second), followed by one entry for each CPU in the order of the
+CPU numbers.
+An entry has four 64-bit counts:
+.I user
+(a thread running in user mode),
+.I system
+(a thread in the kernel or a kernel thread),
+.I idle
+(the CPU's idle thread) and
+.I other
+(between two threads).
+An interrupt or a page fault that stopped a user thread counts as that
+thread's user time.
+A CPU that is not running has all four counts at 0.
+.SS Disks, files and caches
+.TP
+.BR hw.diskstats " (structure, read-only)"
+The work of each whole physical disk since it appeared.
+The value is a header (version 1) with the extra field
+.IR generation ,
+which changes whenever a disk appears or goes, followed by one entry for each
+disk in the order they appeared.
+Partitions, loop disks and a file system's own disks are not listed; a
+partition's work is counted in its disk.
+An entry holds the disk's
+.I name
+(32 bytes),
+.I kind
+(1 other, 2 NVMe, 3 USB mass storage, 4 USB attached SCSI, 5 IDE, 6 SD or
+MMC, 7 SCSI),
+.I flags
+(bit 0 read-only, bit 1 removable),
+.I id
+(never reused while the system runs, a disk that is plugged in again gets
+another),
+.I generation
+(the generation in which it appeared), the completed requests and bytes of
+reads and writes (\fIread_ops\fR, \fIwrite_ops\fR, \fIread_bytes\fR,
+\fIwrite_bytes\fR), the sums of the time from submitting a request to its
+completion (\fIread_ns\fR and \fIwrite_ns\fR, in nanoseconds), the time the
+disk had a request outstanding (\fIbusy_ns\fR) and the requests outstanding
+now (\fIinflight\fR).
+Only reads and writes are counted, not cache flushes.
+.TP
+.BR vfs.bufcache.max_bytes " (unsigned 64-bit integer)"
+The most memory in bytes the buffer cache may use.
+The superuser may write a new limit.
+The new limit must be a multiple of the page size, at least 1 MiB and at most
+half of the physical memory, else the write fails with
+.BR EINVAL ;
+the cache is shrunk to fit, and when it cannot be shrunk enough the old limit
+stays and the call fails with
+.BR EBUSY .
+The old value is delivered before the new one is applied, so a call whose
+.I oldp
+buffer is too small fails with
+.B ENOMEM
+and changes nothing.
+The size of the value in
+.I newlen
+must be 8 bytes.
+.TP
+.BR vfs.bufcache.current_bytes ", " vfs.bufcache.dirty_bytes " (unsigned 64-bit integer, read-only)"
+The bytes the buffer cache holds now, and the bytes of them that have not been
+written to the disk yet.
+.TP
+.BR vfs.bufcache.stats " (structure, read-only)"
+The counters of the buffer cache, as
+.I struct bufcache_stats
+of 64-bit fields:
+.IR max_bytes ,
+.IR current_bytes ,
+.I data_bytes
+and
+.I metadata_bytes
+(the part of the cache that holds file data and file system metadata),
+.IR dirty_bytes ,
+.I buffers
+(the number of buffers),
+.I hits
+and
+.I misses
+(requests found in the cache or not),
+.I read_bios
+and
+.I write_bios
+(requests sent to the disk),
+.IR evictions ,
+.I waits
+(times a request found a buffer busy and waited for it),
+.I writeback_errors
+(failed writes of dirty buffers),
+.I capacity_failures
+(requests for room in the cache that did not fit under the limit) and
+.I physical_failures
+(requests for memory that the physical memory allocator could not give).
+The structure has no version field; its size is the size of these 15 fields.
+.TP
+.BR vfs.cache_memory.stats " (structure, read-only)"
+How the memory that the file caches share is owned, as
+.I struct cache_memory_stats
+(version 1,
+.IR <uapi/cache-memory.h> ):
+.I managed_bytes
+(all the memory under the policy),
+.I free_bytes
+(what is free of it),
+.I reserve_bytes
+(what is kept back),
+.I target_bytes
+(the most that the caches may own),
+.I pending_target_bytes
+(a new target that is being applied),
+.I resident_bytes
+and
+.I pending_bytes
+(the caches' memory now, and what they have claimed and not yet taken),
+.I refusals
+(requests refused for lack of room),
+.I reclaimed_bytes
+(what was taken back from the caches),
+.I initialized
+and
+.I resizing
+(flags), and in
+.I usage
+one entry of
+.I resident_bytes
+and
+.I pending_bytes
+for each of the seven users of the memory: file data, file metadata, buffer
+data, buffer metadata, the I/O pool, DMA and the worker threads.
+.TP
+.BR vfs.cache_memory.target_bytes " (unsigned 64-bit integer)"
+The most memory in bytes that the caches may own together.
+The superuser may write a new target, of 8 bytes, a multiple of the page size
+and no larger than the managed memory less the reserve, else
+.BR EINVAL ;
+clean cache memory is released until the caches fit, and when that cannot be
+done the call fails with
+.B EBUSY
+and the target stays.
+As for
+.BR vfs.bufcache.max_bytes ,
+the old value is delivered first.
+.TP
+.BR vfs.io.stats " (structure, read-only)"
+Cumulative counts of the I/O paths, as
+.I struct io_stats
+(version 10,
+.IR <uapi/io-stats.h> ):
+the fields
+.I version
+and
+.I count
+(the number of events), then
+.I count
+pairs of
+.I calls
+and
+.I bytes
+(both 64-bit), indexed by the numbers of
+.IR "enum io_stat_event" .
+The events cover reads and writes at the system call, buffer, driver and
+completion levels, the loop and USB paths, the DMA allocations, the file
+systems' own reads and writes and their allocation steps, the page cache and
+the xHCI controller.
+The numbers of the events are never renumbered, new ones are added at the end,
+so a program checks that
+.I count
+is the number it was built with.
+The counts only grow; there is no way to reset them, and a snapshot is not
+taken atomically across the events.
+.TP
+.BR vfs.readahead.stats " (structure, read-only)"
+What read-ahead did, as
+.I struct readahead_report
+(version 1,
+.IR <uapi/readahead.h> ):
+the 64-bit counts
+.IR requested_bytes ,
+.IR started_bytes ,
+.IR published_bytes ,
+.I confirmed_useful_bytes
+(exact for reading forward, a lower bound otherwise),
+.I retired_uncredited_bytes
+(an upper bound on the bytes that were never used),
+.I discarded_fill_bytes
+(which include work cancelled before it reached the disk),
+.IR errors ,
+.I queue_refusals
+and
+.IR memory_bytes ,
+and the 32-bit
+.IR version ,
+.IR jobs ,
+.I running
+and
+.IR demand .
+The counts only grow, and there is no way to reset them.
+.TP
+.BR vfs.writeback.stats " (structure, read-only)"
+The state of the background writing of dirty data.
+The value is a
+.I struct writeback_report
+(version 1,
+.IR <uapi/writeback.h> )
+of a header of counters (such as
+.IR dirty ,
+.IR passes ,
+.IR errors ,
+.I workers
+and
+.IR last_error )
+followed by room for 64 mounts, each with its mount path, the name of the
+physical disk it lies on, the counters of that disk and a state (1 live, 2
+paused);
+.I count
+in the header says how many of the 64 are in use.
+The value always has the full size.
+.TP
+.BR vfs.writeback.control " (structure, write-only, superuser)"
+Turns the background writing of one mounted file system on or off.
+The new value is a
+.I struct writeback_control
+of 4 + 4 + 256 bytes:
+.I version
+(1),
+.I enabled
+(1 on, 0 off) and
+.IR path ,
+the NUL-terminated absolute path of the mount.
+The call must not ask for an old value;
+.I oldp
+and
+.I oldlenp
+must be null, else
+.BR EINVAL .
+A read fails with
+.BR EOPNOTSUPP ,
+a caller who is not the superuser with
+.BR EPERM ,
+a wrong version, size, an
+.I enabled
+other than 0 and 1 or a
+.I path
+that does not start with
+.B /
+or has no NUL with
+.BR EINVAL ,
+and a path that is no mount with
+.BR ENOENT .
+.SS The kernel
+.TP
+.BR kern.hostname " (string)"
+The name of the host, with its terminating NUL on a read.
+The superuser may write a new name of 1 to 64 bytes, given without a NUL; a
+name with a NUL, a slash, a space, a tab or a newline fails with
+.BR EINVAL ,
+and so does one of 0 or more than 64 bytes.
+The name is
+.B zedbsd
+until it is set.
+A call that writes a name receives the new name in
+.IR oldp .
+.BR gethostname (2)
+reads this variable and
+.BR sethostname (2)
+writes it.
+.TP
+.BR kern.msgbuf " (text, read-only)"
+The kernel's message buffer (what
+.BR dmesg (8)
+shows), as it is now.
+The size is that of the text and changes as messages are added, so a
+reader that sizes the buffer first may find that the text has grown and the
+call fails with
+.BR ENOMEM ;
+it then asks again with the size stored.
+.TP
+.BR kern.msgbuf_size " (unsigned 64-bit integer, read-only)"
+The capacity of the message buffer in bytes.
+.TP
+.BR kern.msgbuf_dropped " (unsigned 64-bit integer, read-only)"
+How many bytes of messages have been lost since the system started because
+the buffer was full.
+.TP
+.BR kern.boot.login ", " kern.boot.kmsg " (string, read-only)"
+The values of the boot parameters
+.B login=
+and
+.B kmsg=
+(see
+.BR boot (7)):
+.B graphical
+or
+.B console
+for the first, and
+.B quiet
+or
+.B console
+for the second.
+The string is empty when the boot did not give the parameter.
+.TP
+.BR kern.boot.firmware_partition ", " kern.boot.config_partition " (string, read-only)"
+The partitions that the loader recorded as the firmware partition and as the
+configuration partition, each as
+.BI PARTUUID= uuid
+for a GPT partition.
+The text is
+.B unavailable
+when the loader did not record it or the partition was not GPT.
+.TP
+.BR kern.boot.config_matches " (unsigned 64-bit integer, read-only)"
+How many volumes matched the loader's search for the boot configuration; 0
+when the loader did not record it.
+.TP
+.BR kern.boot.root_image " (structure, read-only)"
+Whether the root file system is a disk image that the kernel reads through a
+loop device under an overlay, and which file it is.
+The value is a
+.I struct root_image_info
+(version 1): the 32-bit
+.I version
+and
+.IR flags ,
+and the 64-bit numbers of the loop device (\fIloop_device\fR), of the device
+(\fIbacking_device\fR) and the inode (\fIbacking_inode\fR) of the file that
+holds the image and its size in bytes (\fIbacking_bytes\fR).
+The flags are 1 (the root is an overlay), 2 (the image is mounted),
+4 (the lower file system is read-only) and 8 (the loop device is read-only).
+A root that is not an image reads with all the flags and numbers 0.
+.TP
+.BR kern.desktop_balancer " (structure, read-only)"
+What the thread balancer that places threads of the desktop saw and did,
+as
+.I struct desktop_balancer_info
+(version 1).
+A kernel built without the balancer answers
+.BR ENOENT .
+The fields tell whether the balancer is built and running and whether the CPUs
+are of two kinds (\fIflags\fR), what the person at the machine is doing
+(\fIstate\fR: 0 away, 1 quiet, 2 active), the number and the time of its
+looks at the threads, how many threads each rule took at the last look
+(\fIrule_threads\fR, indexed by rule: a thread with a negative nice value, one
+with a positive nice value, one that computes without system calls, one whose
+process puts images on a display, one whose process uses a GPU, one with a
+terminal, and the rest), the scheduler's counts of the hints it was given, the
+moves it made and refused, and one entry for each of at most 64 CPUs
+(\fIcpus\fR, counted by \fIcpu_count\fR): the kind of the CPU (any, fast,
+efficient), whether it may be used, its speed with the other thread of its core
+idle and busy (0 to 1000) and the core it is on.
+A program checks
+.I version
+and
+.IR struct_size ;
+a later version only adds fields at the end.
+.TP
+.BR "{ CTL_KERN, KERN_PROC, KERN_PROC_PATHNAME, pid }" " (string, read-only)"
+The path of the executable of a process, with the NUL.
+These two variables have no dotted name and are not in the list that the meta
+variables give, so they are reached by the MIB only, with
+.BR sysctl ().
+The
+.I pid
+must be that of the calling process, or \-1 for it, else the call fails with
+.BR ESRCH ;
+.B ENOENT
+for a process with no path.
+.TP
+.BR "{ CTL_KERN, KERN_PROC, KERN_PROC_STACK, pid }" " (structure, read-only)"
+The stack of the main thread of the calling process (the same
+.I pid
+rule), as a
+.I struct kern_proc_stack
+of three 64-bit numbers:
+.I stack_bottom
+and
+.I stack_top
+(the lowest and the highest address of the stack) and
+.I guard_size
+(the size of the guard area below the bottom).
+The C library uses it for the stack of the main thread in
+.BR pthread_getattr_np (3).
+.SS Devices and drivers
+.TP
+.BR hw.gpu.attaching " (unsigned 32-bit integer, read-only)"
+How many GPU devices a driver has attached but has not yet published a
+node (\fI/dev/gpuN\fR) for, or has given up on.
+The graphical login waits for the first node only while this is not 0.
+.TP
+.BR hw.gpu.start " (unsigned 64-bit integer)"
+How many GPU devices a driver holds back until the superuser asks for them to
+start (the i915 driver with the boot parameter
+.BR i915.start=manual ,
+and the V3D of the Raspberry Pi 5 unless the boot parameter
+.B rpi5gpu.start=boot
+is given).
+The superuser starts them by writing the 64-bit value 1; any other value or
+size fails with
+.BR EINVAL ,
+and
+.B ENODEV
+means that no driver holds a device.
+The call then reads the number that are still held.
+.TP
+.BR hw.gputelemetry " (structure, read-only)"
+The work of each GPU as its driver counts it, for the drivers that keep such
+counts (not the virtual GPU and a few others).
+The value is a header (version 2), followed by one entry for each GPU in the order the drivers
+listed them, at most 8.
+An entry holds the 16-byte
+.I driver
+name and
+.I valid
+(bits of the fields the driver filled: 1 busy time, 2 current frequency,
+4 requested frequency, 8 frequency range, 0x10 objects, 0x20 sleep time,
+0x40 awake holds), then
+.I time_ns
+(the driver's clock when it was read),
+.I busy_ns
+(the time any engine ran a request, so the change of
+.I busy_ns
+over that of
+.I time_ns
+is the use of the GPU),
+.I objects_bytes
+and
+.I objects_limit
+(the memory held by the GPU's objects and its limit), the frequencies in MHz
+.IR cur_mhz ,
+.I req_mhz
+(the one last requested),
+.I min_mhz
+and
+.IR max_mhz ,
+.I sleep_ns
+(the time spent in the deep idle state, the i915's RC6),
+.I awake_holds
+(the power domains held awake) and
+.I awake_wakes
+(the times a domain was woken).
+A field that the driver did not fill is 0.
+A GPU whose driver fails to read it when the value is read is left out of that
+read, and the length stored is that of the entries given.
+.TP
+.BR hw.gpu.powervr.stages " (string, read-only)"
+How far the PowerVR driver has come since the boot: one word
+.IB stage = state
+for each stage, separated by spaces, where the state is
+.BR ok ,
+.B \-
+(not reached) or
+.BI fail: reason
+(for example
+.BR "firmware=ok render\-node=ok compute=\-" ).
+At most 256 bytes with the NUL.
+The call fails with
+.B ENOENT
+in a kernel without the driver.
+.TP
+.BR hw.usb.trace " (unsigned 64-bit integer)"
+Which USB transfers the drivers describe in the kernel log, as bits.
+The bit 1 writes a line
+.B usb\-storage\-trace:
+for each mass storage command, with the time each of its stages took.
+0, the default, describes none.
+The superuser may write it, as 8 bytes.
+.SS The network
+.TP
+.BR net.tcp.congestion " (string)"
+The name of the congestion control with which a new TCP socket starts,
+.B reno
+or
+.BR cubic .
+A read gives the name with its NUL.
+The superuser sets another by writing its name (the NUL is not needed);
+an empty name fails with
+.B EINVAL
+and a name the kernel does not have with
+.BR ESRCH .
+A socket that already exists keeps its own.
+.TP
+.BR net.tcpstats " (structure, read-only)"
+The state of every TCP socket and what it has done since it was created, to
+follow a transfer over time.
+The value is a header (version 2) followed by one entry for each socket.
+The header has the usual four fields, and also the packets of the network
+stack's pool (the standard packets: the number of them, how many are taken,
+the most that were ever taken and the allocations that found none), the time
+of the reading in milliseconds since the boot, and the same counts for the
+pool's jumbo packets together with how many are reserved for the receive of
+the drivers.
+An entry holds the address family (4 or 6), the state of the connection (0
+closed, 1 listen, 2 SYN sent, 3 SYN received, 4 established, 5 FIN wait 1,
+6 FIN wait 2, 7 close wait, 8 last ACK, 9 time wait, 10 closing), the local
+and remote address (16 bytes each; an IPv4 address is in the first 4, in
+network order) and port, the windows, the sizes of the segments and the
+queues, the congestion window and threshold, the round-trip time and the
+retransmission timeout, and a large set of 64-bit counts of segments and bytes
+sent, resent and received, of acknowledgements, windows and out-of-order
+segments.
+.I features
+says which of the fields that depend on a part of TCP are kept; a field whose
+bit is clear is 0 and means that it is not kept.
+The three sequence numbers
+.IR send_unacknowledged ,
+.I send_next
+and
+.I receive_next
+are given only to the superuser (the bit
+.B TCP_STATS_HAVE_SEQUENCE
+is then set in
+.IR features )
+and are 0 for another caller.
+.SH EXAMPLES
+Read the number of CPUs:
+.PP
+.RS
+.EX
+#include <sys/sysctl.h>
+#include <stdint.h>
+#include <stdio.h>
+
+int
+main(void)
+{
+	uint32_t ncpu;
+	size_t size = sizeof(ncpu);
+
+	if (sysctlbyname("hw.ncpu", &ncpu, &size, NULL, 0) != 0)
+		return 1;
+	printf("%u\en", (unsigned)ncpu);
+	return 0;
+}
+.EE
+.RE
+.PP
+Read a value whose size is not fixed by asking for its size first:
+.PP
+.RS
+.EX
+size_t size = 0;
+char *text;
+
+if (sysctlbyname("kern.msgbuf", NULL, &size, NULL, 0) != 0)
+	return 1;
+text = malloc(size + 1024);
+size += 1024;
+if (sysctlbyname("kern.msgbuf", text, &size, NULL, 0) != 0)
+	return 1;
+.EE
+.RE
+.PP
+Set the host name (the superuser, without the NUL):
+.PP
+.RS
+.EX
+sysctlbyname("kern.hostname", NULL, NULL, "tower", 5);
+.EE
+.RE
+.SH SEE ALSO
+.BR sysctl (8),
+.BR sysctl (2),
+.BR sysctlbyname (2),
+.BR dmesg (8),
+.BR boot (7),
+.BR gethostname (2),
+.BR sethostname (2)
+.SH BUGS
+The limit of a host name is 64 bytes in this interface, while
+.B HOST_NAME_MAX
+in
+.I <limits.h>
+is 255.
+.PP
+The two variables
+.B kern.proc.pathname
+and
+.B kern.proc.stack
+are not found by name, and
+.BR sysctlbyname ()
+fails with
+.B ENOENT
+for them.
+.PP
+.B hw.ncpu
+and
+.B hw.ncpuonline
+give the same number.

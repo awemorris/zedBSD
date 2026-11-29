@@ -1,0 +1,128 @@
+.TH KERN_MALLOC 9
+.SH NAME
+kern_malloc, kern_calloc, kern_free, kern_memory_get_stats \- kernel memory allocation
+.SH SYNOPSIS
+.nf
+.B #include <kern/kmem.h>
+.PP
+.BI "void *kern_malloc(size_t " size ");"
+.BI "void *kern_calloc(size_t " count ", size_t " size ");"
+.BI "void kern_free(void *" pointer ");"
+.PP
+.B struct kern_memory_stats {
+.B "	size_t heap_fixed;"
+.B "	size_t heap_current;"
+.B "	size_t heap_peak;"
+.B "	size_t heap_largest_free;"
+.B "	size_t heap_largest_failed;"
+.B "	size_t image_bytes;"
+.B };
+.PP
+.BI "void kern_memory_get_stats(struct kern_memory_stats *" stats ");"
+.fi
+.SH DESCRIPTION
+These functions allocate and free memory for the kernel and its drivers.
+The kernel has no
+.BR malloc (3);
+the C library is not linked into it (see
+.BR kcrt (9)).
+.PP
+A failure to allocate is reported by a null pointer: there is no other
+error value.
+Memory is not cleared by
+.BR kern_malloc .
+A block is aligned to 16 bytes.
+The allocator does not sleep; it takes only spin locks, with interrupts
+disabled, so it can be called with a lock held.
+.TP
+.B kern_malloc
+Returns a block of at least
+.I size
+bytes, or a null pointer if the memory could not be found.
+A request for zero bytes returns a valid, smallest block.
+.IP
+A request smaller than two pages is served from a fixed heap that is
+reserved at start-up (4 MiB on amd64, 256 KiB on a machine built for small
+memory, 512 KiB on the others).
+When the fixed heap cannot serve it, or when the request is two pages or
+larger, the block is taken from whole physical pages, with a small hidden
+header in front of it that records it for
+.BR kern_free .
+A large block is therefore rounded up to whole pages, and it can fail when
+physical memory is short or fragmented even if the fixed heap has room.
+.TP
+.B kern_calloc
+Returns a block for an array of
+.I count
+elements of
+.I size
+bytes each, with every byte set to zero, or a null pointer if the memory
+could not be found or if
+.I count
+times
+.I size
+does not fit in a
+.BR size_t .
+.TP
+.B kern_free
+Releases a block that
+.BR kern_malloc
+or
+.B kern_calloc
+returned.
+A null
+.I pointer
+is ignored.
+A pointer that is neither inside the fixed heap nor the start of a block
+taken from pages is a fatal error: the kernel prints the address and the
+address the call came from, and stops.
+.TP
+.B kern_memory_get_stats
+Fills in
+.I stats
+with a sample of the fixed heap, taken at one moment, and of the kernel
+image.
+A null
+.I stats
+is ignored.
+The numbers in the structure are in bytes.
+.RS
+.TP
+.I heap_fixed
+The size of the fixed heap.
+.TP
+.I heap_current
+The bytes of the fixed heap now handed out, counted as the sizes requested.
+Blocks taken from whole pages are not counted.
+.TP
+.I heap_peak
+The highest value
+.I heap_current
+has had.
+.TP
+.I heap_largest_free
+The largest request the fixed heap could serve now.
+.TP
+.I heap_largest_failed
+The largest request the fixed heap has ever failed to serve (zero if none).
+.TP
+.I image_bytes
+The size of the kernel image in memory.
+.RE
+.SH EXAMPLES
+.RS
+.nf
+.EX
+struct device_state *state;
+
+state = kern_calloc(1, sizeof(*state));
+if (state == NULL)
+	return ENOMEM;
+/* ... */
+kern_free(state);
+.EE
+.fi
+.RE
+.SH SEE ALSO
+.BR kcrt (9),
+.BR kern_memcpy (9)

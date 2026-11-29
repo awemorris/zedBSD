@@ -1,0 +1,114 @@
+.TH SANDBOX 7
+.SH NAME
+sandbox \- processes that run with a small set of system calls
+.SH DESCRIPTION
+A program can start a child that runs in a sandbox from its first
+instruction, with
+.BR sandbox_spawn (2).
+The sandbox is meant for code that handles data from outside the system, such
+as the decoders that make previews and thumbnails.
+.SS What the child has
+.IP \(bu 3
+A new address space, holding the static program image that was named.
+.IP \(bu 3
+Only the files that the request hands over: at most 16, each the parent's
+descriptor given a number from 0 to 15 in the child.
+.IP \(bu 3
+No root directory and no current directory.
+.IP \(bu 3
+The credentials of the caller, without the set-user-ID and set-group-ID
+bits of the image.
+.IP \(bu 3
+Default signal handling.
+.IP \(bu 3
+The smaller of the limits of the parent and those of the request, for the
+address space, the size of a written file and the processor time.
+.SS The system calls it may make
+The set is a list of what is allowed.
+A call that is not named in it is refused, so a call added to the kernel later
+is refused in a sandbox until the list is changed.
+.PP
+The base set holds:
+.IP \(bu 3
+ending the process or a thread:
+.BR _exit (2)
+and the thread exit;
+.IP \(bu 3
+the files the process holds:
+.BR read (2),
+.BR write (2),
+.BR pread (2),
+.BR pwrite (2),
+.BR readv (2),
+.BR writev (2),
+.BR lseek (2),
+.BR fstat (2)
+and
+.BR close (2),
+which cannot make a new descriptor;
+.IP \(bu 3
+memory:
+.BR mmap (2),
+.BR munmap (2),
+.BR mprotect (2)
+and
+.BR brk (2);
+.IP \(bu 3
+the time:
+.BR clock_gettime (2),
+.BR clock_getres (2)
+and
+.BR nanosleep (2);
+.IP \(bu 3
+.BR sched_yield (2),
+.BR getpid (2),
+.BR getrlimit (2),
+.BR sigaction (2),
+.BR sigprocmask (2),
+the return from a signal handler, the thread's own identity and signals,
+the user-space synchronisation and atomic calls, and
+.BR getentropy (3).
+.PP
+The allow bit
+.B SANDBOX_ALLOW_THREADS
+adds the calls that create, join, detach and cancel threads.
+.PP
+The memory calls are narrowed.
+.BR mmap (2)
+accepts only anonymous private memory, with no file and no execute
+permission, and
+.BR mprotect (2)
+never makes memory executable.
+.PP
+A question that the C library's start-up asks, whether file descriptor 1 is
+a terminal, is answered
+.B ENOTTY
+without reaching the file.
+.SS A call outside the set
+The call ends the process with the signal
+.BR SIGKILL .
+The kernel logs the first few such calls of a process.
+When the request carries the flag
+.BR SANDBOX_SPAWN_DENY_ERRNO ,
+which exists for tests, the call returns
+.B EPERM
+instead and the process goes on.
+.PP
+A sandboxed process cannot start another: a call of
+.BR sandbox_spawn (2)
+from it fails with
+.BR EPERM .
+.SS The request
+The request grows by versions and is identified by its size.
+A kernel that knows a larger request than it is given takes the smaller one,
+if it is at least as large as the first version; a kernel that knows a
+smaller request than it is given takes it only when the bytes it does not
+know are all zero, and fails with
+.B E2BIG
+otherwise.
+A flag or an allow bit that the kernel does not know fails with
+.BR EINVAL ,
+so that no child runs in a weaker sandbox than was asked.
+.SH SEE ALSO
+.BR sandbox_spawn (2),
+.BR mmap (2)

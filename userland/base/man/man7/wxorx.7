@@ -1,0 +1,92 @@
+.TH WXORX 7
+.SH NAME
+wxorx \- writable or executable memory, and MAP_JIT
+.SH DESCRIPTION
+In the address space of a program a page may be writable or executable, but
+not both at once.
+One kind of memory is the exception: a mapping made with
+.BR MAP_JIT ,
+which is meant for a just-in-time compiler that writes code and then runs
+it.
+.PP
+The rule is kept by the system calls that make or change a mapping and by
+the program loader.
+.SS Mappings
+.BR mmap (2)
+refuses a protection that has both
+.B PROT_WRITE
+and
+.BR PROT_EXEC ,
+failing with
+.BR EACCES ,
+unless
+.B MAP_JIT
+is given.
+A protection that has any bit other than
+.BR PROT_READ ,
+.B PROT_WRITE
+and
+.B PROT_EXEC
+fails with
+.BR EINVAL .
+.PP
+A mapping of a character device must be shared, and may not be executable.
+.SS MAP_JIT
+.B MAP_JIT
+has the value 0x0800, the same name and value as on macOS.
+It must be given together with
+.B MAP_ANONYMOUS
+and
+.BR MAP_PRIVATE ;
+otherwise the call fails with
+.BR EINVAL .
+A flag that
+.BR mmap (2)
+does not know fails with
+.BR EOPNOTSUPP .
+A file mapping or a shared mapping cannot be a
+.B MAP_JIT
+mapping.
+.PP
+Such a mapping is placed in the same way as any other, honouring
+.B MAP_FIXED
+and
+.BR MAP_FIXED_NOREPLACE .
+The system remembers that the region is a JIT region, and does not merge it
+with regions of another kind.
+.PP
+.BR mprotect (2)
+accepts
+.B PROT_WRITE
+together with
+.B PROT_EXEC
+only for ranges that are wholly in JIT regions.
+A range that touches a region that is not a JIT region fails with
+.BR EACCES .
+.BR mprotect (2)
+also fails with
+.B EACCES
+when the range includes a region that cannot be changed, or when the
+protection asks for more than the region was allowed when it was made, and
+with
+.B EINVAL
+when the range is not wholly mapped.
+.PP
+A compiler that follows the usual order of work makes the mapping readable
+and writable, writes the code, and then makes it readable and executable with
+.BR mprotect (2).
+It may also keep the mapping writable and executable at once.
+There is no call that switches the write permission of a thread, as there is
+in macOS.
+.SS Programs
+.BR execve (2)
+refuses a program with a loadable segment that is both writable and
+executable, failing with
+.BR ENOEXEC .
+It also refuses a program whose stack is marked executable.
+On the sparcv9 architecture a one-page segment holding the procedure
+linkage table is the one exception.
+.SH SEE ALSO
+.BR mmap (2),
+.BR mprotect (2),
+.BR execve (2)

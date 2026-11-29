@@ -1,0 +1,83 @@
+.TH HAL_CPU_NOTIFY 9
+.SH NAME
+hal_cpu_notify, hal_cpu_notify_mask \- interrupt other processors
+.SH SYNOPSIS
+.nf
+.B #include <hal/hal.h>
+.PP
+.BI "int hal_cpu_notify(hal_cpu_id_t " cpu ");"
+.BI "int hal_cpu_notify_mask(const struct hal_cpu_mask *" targets ");"
+.fi
+.SH DESCRIPTION
+These functions interrupt another processor so that it looks for work.
+On the processor that receives the interrupt the kernel's
+.BR kernel_cpu_notify_handler (9)
+runs.
+The scheduler uses them to tell a processor that a task is runnable on it.
+.PP
+A notification that returns
+.B HAL_OK
+reaches the online processor whatever it is doing.
+It ends the wait of
+.BR hal_cpu_idle (9)
+and of
+.BR hal_cpu_idle_suspend (9),
+whichever state the latter entered, and it is delivered while
+.BR hal_irq_suspend (9)
+holds the other interrupt sources masked.
+The kernel relies on this to bring every processor back from a system
+sleep, so no other HAL operation masks it.
+.TP
+.B hal_cpu_notify
+Notifies the processor
+.IR cpu .
+.TP
+.B hal_cpu_notify_mask
+Notifies every processor in the set
+.IR targets ,
+as
+.B hal_cpu_notify
+does for one.
+Every processor of the set is checked before any is notified:
+when an error is returned none was notified.
+.SH RETURN VALUES
+.B HAL_OK
+if the notification was sent.
+.SH ERRORS
+.TP
+.B HAL_ERR_INVALID
+.I cpu
+does not exist (it is not below
+.BR hal_cpu_count (9)).
+For
+.BR hal_cpu_notify_mask :
+.I targets
+is null or names a processor that does not exist.
+On the arm64 and riscv64 ports an empty set is also refused with this
+error; on x86_64 an empty set returns
+.B HAL_OK
+and sends nothing.
+.TP
+.B HAL_ERR_STATE
+The processor exists but is not online (it has not been started, or its
+start-up failed).
+On arm64 and riscv64
+.B hal_cpu_notify_mask
+reports an offline processor of the set with this error; on x86_64 it
+reports it with
+.BR HAL_ERR_INVALID .
+.TP
+.B HAL_ERR_UNSUPPORTED
+The machine has no way to interrupt another processor.
+This is what a HAL for a machine with one processor returns for CPU 0; for
+any other number, or for a set that names anything else,
+it returns
+.BR HAL_ERR_INVALID .
+.PP
+On the riscv64 port an error from the firmware's interprocessor interrupt
+call is returned as it is, and when it occurs in the middle of a set the
+processors before it have already been notified.
+.SH SEE ALSO
+.BR hal_cpu (9),
+.BR hal_cpu_idle (9),
+.BR kernel_timer_handler (9)

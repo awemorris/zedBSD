@@ -1,0 +1,850 @@
+.TH DRV_GPU_REGISTER 9
+.SH NAME
+drv_gpu_register, drv_gpu_unregister, drv_gpu_retain, drv_gpu_release \- register a GPU driver with the GPU core
+.SH SYNOPSIS
+.nf
+.B #include <drivers/gpu/gpu.h>
+.PP
+.B #define DRV_GPU_INTERFACE_VERSION 10U
+.B #define DRV_GPU_MAPPING_DEVICE 1U
+.B #define DRV_GPU_MAPPING_UNCACHED_RAM 2U
+.B #define DRV_GPU_MAPPING_WRITE_COMBINE 4U
+.PP
+.B struct drv_gpu_device;
+.B struct drv_gpu_completion;
+.PP
+.B struct drv_gpu_ops {
+.B "    uint32_t version, size, capabilities, reserved;"
+.B "    int (*open)(void *, void **);"
+.B "    void (*close)(void *, void *);"
+.B "    int (*get_info)(void *, void *, struct gpu_info *);"
+.B "    int (*resource_create)(void *, void *,"
+.B "        const struct gpu_resource_create *, void **);"
+.B "    void (*resource_destroy)(void *, void *, void *);"
+.B "    int (*get_capset)(void *, void *, struct gpu_capset *);"
+.B "    int (*blob_create)(void *, void *, const struct gpu_blob_create *,"
+.B "        void **, uint32_t *);"
+.B "    int (*resource_read)(void *, void *, void *, uint64_t, void *, uint32_t);"
+.B "    int (*resource_write)(void *, void *, void *, uint64_t,"
+.B "        const void *, uint32_t);"
+.B "    int (*command)(void *, void *, const void *, uint32_t);"
+.B "    int (*present)(void *, void *, void *, const struct gpu_present *);"
+.B "    int (*resource_map)(void *, void *, void *, struct drv_gpu_mapping *);"
+.B "    int (*blob_create_placed)(void *, void *,"
+.B "        const struct gpu_blob_create_placed *, void **, uint32_t *);"
+.B "    const struct drv_gpu_display_ops *display;"
+.B "    const struct drv_gpu_share_ops *share;"
+.B "    const struct drv_gpu_command_ops *commands;"
+.B "    const struct drv_gpu_scanout_ops *scanout;"
+.B "    const struct drv_gpu_job_ops *jobs;"
+.B "    const struct drv_gpu_recovery_ops *recovery;"
+.B "    const struct drv_gpu_layout_ops *layouts;"
+.B "    const struct drv_gpu_service_ops *service;"
+.B };
+.PP
+.B struct drv_gpu_mapping {
+.B "    uint64_t physical;"
+.B "    void *address;"
+.B "    uint64_t bytes;"
+.B "    uint32_t attributes;"
+.B };
+.PP
+.B struct drv_gpu_command_ops {
+.B "    int (*submit)(void *, void *, const void *, uint32_t, uint32_t,"
+.B "        uint32_t, struct drv_gpu_completion *);"
+.B "    void (*drain)(void *, void *);"
+.B };
+.PP
+.B struct drv_gpu_job_ops {
+.B "    int (*reserve)(void *, void *, uint32_t, struct drv_gpu_completion *,"
+.B "        void **);"
+.B "    int (*commit)(void *, void *, void *, struct drv_gpu_completion *);"
+.B "    int (*cancel)(void *, void *, void *, struct drv_gpu_completion *,"
+.B "        unsigned);"
+.B "    int (*capacity)(void *, void *, uint32_t, unsigned *);"
+.B "    int (*command)(void *, void *, const void *, uint32_t, uint32_t *);"
+.B };
+.PP
+.B struct drv_gpu_recovery_ops {
+.B "    int (*stop_begin)(void *, void *, int);"
+.B "    int (*stop_poll)(void *, void *);"
+.B "    void (*fault)(void *, int);"
+.B "    int (*reset)(void *);"
+.B "    int (*isolate)(void *, void *);"
+.B };
+.PP
+.B struct drv_gpu_report {
+.B "    uint32_t kind, argument;"
+.B "    uint64_t offset;"
+.B "    void *buffer;"
+.B "    uint32_t capacity, bytes;"
+.B "    uint64_t total;"
+.B };
+.PP
+.B struct drv_gpu_service_ops {
+.B "    int (*reset)(void *);"
+.B "    int (*diagnose)(void *, struct drv_gpu_report *);"
+.B };
+.PP
+.B struct drv_gpu_share_ops {
+.B "    int (*export_resource)(void *, void *, void *,"
+.B "        const struct gpu_image_descriptor *, void **);"
+.B "    void (*release)(void *, void *);"
+.B "    int (*import_resource)(void *, void *, void *, uint32_t, void **,"
+.B "        uint32_t *);"
+.B "    int (*get_scanout_backing)(void *, void *,"
+.B "        struct drv_gpu_scanout_backing *);"
+.B "    int (*get_allocation_backing)(void *, void *,"
+.B "        struct drv_gpu_scanout_backing *);"
+.B };
+.PP
+.B struct drv_gpu_scanout_ops {
+.B "    int (*query_device)(void *, void *, struct gpu_device_info *);"
+.B "    int (*constraints)(void *, void *, struct gpu_scanout_constraints *);"
+.B "    int (*import_image)(void *, void *, const struct gpu_image_descriptor *,"
+.B "        const struct drv_gpu_scanout_backing *, void **);"
+.B };
+.PP
+.B struct drv_gpu_layout_ops {
+.B "    int (*image_layout)(void *, const struct gpu_image_descriptor *,"
+.B "        uint64_t *);"
+.B "    int (*image_layouts)(void *, void *, struct gpu_image_layouts *);"
+.B };
+.PP
+.BI "int drv_gpu_register(const struct drv_gpu_ops *" ops ", void *" private_data ,
+.BI "    struct drv_gpu_device **" result ");"
+.BI "int drv_gpu_unregister(struct drv_gpu_device *" device ");"
+.BI "void drv_gpu_retain(struct drv_gpu_device *" device ");"
+.BI "void drv_gpu_release(struct drv_gpu_device *" device ");"
+.fi
+.SH DESCRIPTION
+A GPU driver does not publish a device node itself.
+It describes what its hardware can do in a table of operations, hands the
+table to the GPU core with
+.BR drv_gpu_register ,
+and the core makes the node
+.IR /dev/gpuN ,
+checks the requests of the programs that open it (the interface that
+.BR gpu (4)
+describes), and calls the driver's operations with requests that it has
+already checked.
+The core also keeps what is common to all GPUs: the table of handles of each
+open, the limits per open, the fences, the notification of completions, the
+supervision of the time that jobs may take, and the loss of a device.
+The driver implements the hardware, and tells the core of the events that
+the core cannot see, with the calls described in
+.BR drv_gpu_complete (9)
+and
+.BR drv_gpu_display_changed (9).
+.PP
+The registration is made when the hardware is initialized and ready to be
+opened: the node exists as soon as the function returns.
+A driver may register several devices, each with its own call and its own
+node, even with the same table of operations.
+.SS Errors
+Functions that return
+.I int
+return 0 on success and a positive error number from
+.I <uapi/errno.h>
+on failure.
+Every operation of the driver that returns
+.I int
+does the same; the number is passed to the program that made the request,
+unless this page says that the core checks it.
+.SS Registering
+.TP
+.B drv_gpu_register
+Registers a device that uses the operations
+.I ops
+and passes
+.I private_data
+to each of them as the first argument.
+The core takes no copy: both
+.I ops
+and
+.I private_data
+must stay valid until
+.B drv_gpu_unregister
+has succeeded, and the tables that
+.I ops
+points to also.
+The core numbers the device with the lowest number that no device uses, and
+publishes
+.BI /dev/gpu N
+at once.
+On success the handle is stored in
+.IR result ;
+the driver keeps it for the unregistration, and the core owns the object.
+On any failure
+.I result
+is set to a null pointer and neither
+.I ops
+nor
+.I private_data
+is used further.
+.IP
+The function is called from a thread.
+It returns:
+.RS
+.TP
+.B EINVAL
+A null
+.I result
+or
+.IR ops ;
+a
+.B size
+that is not the size of the structure or a
+.B reserved
+that is not 0;
+or a table that does not follow the rules under
+.BR Rules ;
+.TP
+.B EOPNOTSUPP
+A
+.B version
+other than
+.BR DRV_GPU_INTERFACE_VERSION ,
+or a capability bit that the core does not know;
+.TP
+.B EBUSY
+Another registration or unregistration is in progress; the call can be
+repeated;
+.TP
+.BR ENOMEM ", " EOVERFLOW
+Memory is short, or the numbers of the devices are used up;
+.TP
+.I other
+The error of the creation of the node or of the internal locks.
+.RE
+.TP
+.B drv_gpu_unregister
+Withdraws the device and releases the registration.
+The first call takes the device offline: from then on every new open and
+every request on an open file fails with
+.BR ENODEV ,
+the driver's
+.B recovery
+.B fault
+operation (when it has one) is called with
+.BR ENODEV ,
+the device is reported lost to its open files, and the node is removed from
+the file system.
+When open files or exported allocations remain, the function returns
+.BR EBUSY ;
+it does not free anything, and the driver keeps its state and calls again
+later, until it returns 0.
+Files that were open before the unregistration can only be closed; the
+close calls the driver's operations as usual.
+On success the handle is consumed, and the driver may free
+.I private_data
+and the operations.
+A null
+.I device
+gives
+.BR EINVAL ;
+a handle that is not registered,
+.BR ENOENT ;
+and a registration or unregistration in progress,
+.BR EBUSY .
+The function also passes on the errors of the end of the supervision threads
+and of the removal of the node.
+.TP
+.B drv_gpu_retain
+Takes one more reference to the wrapper that the handle stands for.
+It is for code that must keep the handle after the unregistration, for
+instance an interrupt handler that reports events with the handle.
+The caller must already hold a reference or the lock of whoever publishes the
+handle.
+The reference keeps the wrapper in memory; it does not keep the backend alive
+and does not prevent the unregistration.
+A null
+.I device
+is ignored.
+.TP
+.B drv_gpu_release
+Drops a reference taken by
+.BR drv_gpu_retain .
+It calls no operation of the driver.
+A null
+.I device
+is ignored.
+.SS The table of operations
+.B version
+must be
+.BR DRV_GPU_INTERFACE_VERSION ,
+.B size
+must be the size of the structure, and
+.B reserved
+must be 0.
+.B capabilities
+is a set of the bits
+.BR GPU_CAP_ \&*
+of
+.IR <uapi/gpu.h> :
+the things that the device does.
+The core reports the capabilities to the programs (the operation of
+.B get_info
+may report fewer, not more), and the capabilities and the operations must
+match.
+Besides these, the core itself adds three capabilities in the report that
+a driver never registers: that of the image layouts, when the device has
+.BR layouts ,
+and those of the submission of a job in one call and of the retirement of
+jobs in batches, when it has jobs.
+.PP
+The core calls no operation under one of its spin locks.
+Operations on different opens may run at the same time.
+For one open, the ordinary requests run one at a time; the snapshots of
+completions and of events do not wait for them and may run together with any
+operation.
+Every buffer that the core passes to an operation is a copy in kernel memory
+that the core has checked.
+An operation that fails must undo what it did.
+The first argument of every operation is
+.IR private_data ;
+the second, where there is one, is the
+.I session
+that
+.B open
+returned.
+The operations are called from threads, not from interrupt handlers.
+.SS Rules
+.B drv_gpu_register
+refuses a table that does not follow these rules:
+.IP \(bu 3
+.BR open ,
+.B close
+and
+.B get_info
+are always present.
+.IP \(bu 3
+.B resource_create
+is present exactly when
+.B GPU_CAP_RESOURCE
+is set;
+.B blob_create
+exactly when
+.BR GPU_CAP_BLOB ;
+.B blob_create_placed
+only with
+.BR GPU_CAP_BLOB ;
+.B get_capset
+exactly when
+.BR GPU_CAP_CAPSET ;
+.B resource_read
+and
+.B resource_write
+(both) exactly when
+.BR GPU_CAP_TRANSFER ;
+.B command
+exactly when
+.BR GPU_CAP_COMMAND ;
+.B present
+exactly when
+.BR GPU_CAP_PRESENT .
+.IP \(bu 3
+.B resource_destroy
+is present when
+.B GPU_CAP_RESOURCE
+or
+.B GPU_CAP_BLOB
+is set or the
+.B scanout
+table has
+.BR import_image ,
+and only then.
+.IP \(bu 3
+.B resource_map
+is present exactly when
+.B GPU_CAP_MAPPING
+is set, and the device has
+.B GPU_CAP_RESOURCE
+or
+.BR GPU_CAP_BLOB .
+.IP \(bu 3
+.B commands
+is present exactly when
+.B GPU_CAP_NOTIFICATION
+is set, and has both
+.B submit
+and
+.BR drain .
+.IP \(bu 3
+With
+.B GPU_CAP_JOB
+the device has
+.BR GPU_CAP_NOTIFICATION ,
+a
+.B jobs
+table with
+.BR reserve ,
+.B commit
+and
+.BR cancel ,
+and a
+.B recovery
+table with
+.BR fault ;
+without it,
+.B jobs
+is null.
+.B GPU_CAP_JOB_CAPACITY
+needs
+.BR jobs\->capacity .
+.IP \(bu 3
+A
+.B recovery
+table has
+.BR fault .
+It has
+.B stop_begin
+and
+.B stop_poll
+both or neither, and
+.B isolate
+only with
+.BR stop_begin .
+.IP \(bu 3
+A
+.B service
+table has
+.B reset
+or
+.BR diagnose .
+.IP \(bu 3
+.B GPU_CAP_DISPLAY
+needs a
+.B display
+table with
+.BR query ,
+.BR mode ,
+.BR claim ,
+.BR release ,
+.B present
+and
+.BR wait ,
+and either
+.B GPU_CAP_RESOURCE
+or a
+.B scanout
+table with
+.BR import_image .
+A
+.B display
+table without
+.B GPU_CAP_DISPLAY
+is refused.
+The further rules of that table are in
+.BR drv_gpu_display_changed (9).
+.IP \(bu 3
+.B GPU_CAP_SHARE
+or
+.B GPU_CAP_ALLOCATION_SHARE
+needs
+.B GPU_CAP_BLOB
+and a
+.B share
+table with
+.BR export_resource ,
+.B release
+and
+.BR import_resource ;
+without them the table is null.
+.IP \(bu 3
+A
+.B scanout
+table has
+.BR query_device ;
+its
+.B import_image
+needs
+.B GPU_CAP_DISPLAY
+and
+.BR constraints .
+.IP \(bu 3
+A
+.B layouts
+table has both of its operations.
+.PP
+The bits that
+.B drv_gpu_register
+accepts are
+.BR GPU_CAP_RESOURCE ,
+.BR GPU_CAP_CAPSET ,
+.BR GPU_CAP_BLOB ,
+.BR GPU_CAP_TRANSFER ,
+.BR GPU_CAP_COMMAND ,
+.BR GPU_CAP_PRESENT ,
+.BR GPU_CAP_MAPPING ,
+.BR GPU_CAP_DISPLAY ,
+.BR GPU_CAP_SHARE ,
+.BR GPU_CAP_NOTIFICATION ,
+.BR GPU_CAP_ALLOCATION_SHARE ,
+.BR GPU_CAP_FENCE ,
+.BR GPU_CAP_DISPLAY_EVENTS ,
+.BR GPU_CAP_DISPLAY_CONTROL ,
+.BR GPU_CAP_JOB ,
+.B GPU_CAP_JOB_CAPACITY
+and
+.BR GPU_CAP_HOST_BLOB ;
+.B GPU_CAP_FENCE
+and
+.B GPU_CAP_HOST_BLOB
+need no table.
+.SS Operations of a session
+.TP
+.B open
+Opens a context of the device for a program and stores a pointer, which
+identifies it, in the second argument.
+Called when
+.I /dev/gpuN
+is opened.
+When the device has failed and is still in use, the open of the superuser
+gets no session and does not reach this operation.
+On failure it must undo its own work.
+.TP
+.B close
+Ends the session.
+It cannot fail, and it must have finished with the session's state before it
+returns.
+The core has destroyed every resource of the session and drained the
+callbacks before it calls it.
+.TP
+.B get_info
+Fills a
+.B struct gpu_info
+(the core has set it to zero):
+.BR max_resources ,
+.B max_resource_bytes
+and the
+.BR driver_name ,
+and the capabilities that this open can use.
+.TP
+.B resource_create
+Allocates a storage resource of the size and handle in the request and
+stores the backend's object in the last argument.
+The core has checked the size (not 0), the usage and the flags.
+The object must not be null: a success with a null object is an
+.B EIO
+error and nothing is kept.
+.TP
+.B resource_destroy
+Releases any object that the session created: a resource, a blob or an
+imported image.
+It cannot fail and must have finished with the object before it returns.
+.TP
+.B get_capset
+Fills the capability set of the request, whose identity and
+.B capacity
+the core has set: the data and the number of bytes, not more than the
+capacity (a larger count is an
+.B EIO
+error).
+.TP
+.B blob_create
+Allocates a blob as the request says, and stores the object and its
+non-zero identifier for the renderer
+.RB ( resource_id )
+in the last two arguments.
+A null object or a zero identifier is an
+.B EIO
+error; the object is then destroyed.
+A request that asks for sharing, with a device that has no sharing, does
+not reach the operation.
+.TP
+.B blob_create_placed
+Optional.
+It is called instead of
+.B blob_create
+for a request with conditions on where and how the backing lies (the
+structure
+.B gpu_blob_create_placed
+of
+.IR <uapi/gpu\-scanout.h> ).
+It must check the conditions of the actual allocation: if it cannot satisfy
+all of them, it must undo its allocations and return
+.BR ENOTSUP .
+A renderer's identifiers, addresses of a window or the flags asked for do
+not prove the placement, the contiguity or the coherence of the memory.
+.TP
+.B resource_read, resource_write
+Copy bytes between a kernel buffer and the object, from the offset of the
+request.
+The core has checked the range against the size of the resource and the
+size of the buffer (at most
+.BR GPU_COPY_MAX ).
+The copy is done when the operation returns.
+.TP
+.B command
+Receives a stream of commands of the renderer: a kernel copy that is valid
+only during the call, of at least 4 bytes and a multiple of 4.
+Return means that the stream was received, not that it has been executed.
+.TP
+.B present
+Shows a storage resource (the argument after the session; the core has
+checked the image against its size) as the request says.
+The backend arbitrates the use of the display.
+.TP
+.B resource_map
+Fills a
+.B struct drv_gpu_mapping
+that describes a view of the whole resource for the processor:
+.B physical
+and
+.B address
+(the kernel address) of its beginning, both aligned to a page,
+.B bytes
+(at least the size of the resource, a whole number of pages) and
+.BR attributes .
+The attributes are 0 for ordinary memory,
+.B DRV_GPU_MAPPING_DEVICE
+for the memory of a device (registers or a window),
+.B DRV_GPU_MAPPING_UNCACHED_RAM
+for ordinary memory that is mapped without a cache, or
+.B DRV_GPU_MAPPING_DEVICE
+together with
+.B DRV_GPU_MAPPING_WRITE_COMBINE
+for a device window that the program may write with write combining.
+The view must stay unchanged for as long as the resource exists, and the
+core holds the resource and the open file during every mapping.
+The core answers
+.B EIO
+for a view that is not valid.
+.SS The command table
+.TP
+.B submit
+Receives a stream with the flags and the timeline of the request, and
+takes over the completion: it keeps the pointer until it ends the request
+with
+.BR drv_gpu_complete (9),
+exactly once.
+A failure keeps no completion.
+.TP
+.B drain
+Called at the close of a session, before its resources are destroyed.
+It does not return until every accepted completion of the session has been
+finished, including the one for which uncertain DMA stays held back.
+.SS The job table
+A job is native work that the core supervises: it has a deadline for its
+producer to submit it and one for its execution.
+.TP
+.B reserve
+Called before the program submits the work.
+The backend keeps the completion and the storage for the job, and stores a
+token in the last argument; a failure keeps nothing.
+.TP
+.B commit
+Puts the reserved job to work, with the token and the completion, without
+allocating.
+.TP
+.B cancel
+Withdraws the reservation.
+With the last argument 0 it removes the callback before it returns
+success; with 1 (a fault) it ends uncertain work with an error and only
+keeps the uncertain callback, and the core then publishes the loss of the
+session.
+Each action verifies both the token and the completion.
+After a proven stop the core cancels every reservation that was not
+published, with 0.
+.TP
+.B capacity
+Reports in the last argument how much of the queue of the domain (the
+argument before it) can be reserved at the moment.
+It does not sleep.
+Needed with
+.BR GPU_CAP_JOB_CAPACITY .
+.TP
+.B command
+Optional.
+Runs a native stream at once on the calling thread, between the reservation
+and the commitment or cancellation by the core, and sets the outcome in
+the last argument:
+.B GPU_JOB_SUBMIT_COMMITTED
+when the stream ran queue operations and all were accepted,
+.B GPU_JOB_SUBMIT_CANCELED
+when no work of the stream reached the GPU,
+.B GPU_JOB_SUBMIT_FAULTED
+when some may have and not all was accepted, and
+.B GPU_JOB_SUBMIT_DEFERRED
+when nothing ran because it cannot run the stream now.
+It returns 0 or the error of the stream, with the outcome canceled or
+faulted, and never
+.BR EAGAIN .
+.SS The recovery table
+The recovery operations keep an uncertain resource until the hardware has
+really stopped using it.
+.TP
+.B stop_begin, stop_poll
+Neither blocks to wait for the hardware.
+The core calls
+.B stop_begin
+for a context that may have reached the GPU or still holds a callback of the
+backend; the last argument is the error that caused it.
+.B stop_poll
+returns
+.B EAGAIN
+while the stop is pending, and 0 only when native access has stopped and
+every posted descriptor and callback of the session is finished (a
+reservation that was not published may remain).
+Another error asks for the fault of the whole device.
+.TP
+.B fault
+Required when the table exists.
+It is idempotent.
+It stops new publication to the hardware and arranges that every destroy
+and close keeps the memory for DMA whose use is uncertain, before the device
+is reported lost.
+It cannot free memory or claim that the hardware has stopped; the drain of
+callbacks stays a separate step.
+.TP
+.B reset
+Resets the hardware and brings it up again, at the request of the
+superuser, when the driver has no
+.B service
+reset; only after every earlier owner is gone.
+It returns 0 only after the hardware has been reinitialized and checked.
+.TP
+.B isolate
+Optional.
+Quarantines one context whose stop could not be confirmed: it ends every
+callback of that context with an error, keeps its descriptors and
+allocations owned by the device until a checked reset, and refuses further
+traffic from it, while the other contexts go on.
+After a success the core still calls
+.B resource_destroy
+and
+.B close
+for the session, and the backend retires them without touching the hardware.
+When it fails or is absent, the failure becomes the fault of the device.
+.SS The service table
+The services are used by the superuser and by the tools of the driver,
+outside the rendering.
+A device without one answers its request with
+.BR ENOTSUP .
+.TP
+.B reset
+Resets the hardware and brings it up again, at the request of the
+superuser, with the contract of the recovery reset: the core calls it only
+when no session exists, and opens a new one for the asking open afterwards.
+It returns 0 only after the hardware has been reinitialized and checked.
+It is preferred to the recovery reset.
+The core also calls it, when every open has closed and nothing of the device
+is shared, for the first new open of a failed device.
+.TP
+.B diagnose
+Fills one piece of a report of the driver.
+In the
+.B struct drv_gpu_report
+the core gives the
+.B kind
+and the
+.B argument
+that the caller named, the
+.B offset
+where the piece starts in the report, and a kernel
+.B buffer
+of
+.B capacity
+bytes (null when the capacity is 0: only the total is wanted).
+The driver stores in
+.B bytes
+the number of bytes it filled (at most the capacity) and in
+.B total
+the length of the whole report.
+The core calls it piece by piece into its own buffer and copies each piece to
+the caller, so the driver never touches the caller's memory and may take its
+locks.
+A kind that acts (instead of reading) acts only for the piece at offset 0
+and answers in that piece.
+The core has already checked that the caller may use a kind that is for the
+superuser.
+The operation runs without a session, on a failed device and during a reset,
+together with any other operation; the driver keeps its reads away from the
+hardware that a reset has taken.
+.SS Sharing, scanout and layouts
+.TP
+.B share\->export_resource
+Makes a shareable reference to the resource (the third argument) and stores
+it in the last argument; the resource stays valid in the session.
+The image argument, when it is not null, asks for the contract of an image
+(linear rows, or a layout that
+.B layouts
+accepted); null asks for sharing of the allocation only, which a device
+offers only with
+.BR GPU_CAP_ALLOCATION_SHARE .
+An allocation that was exported with one description is refused with
+.B EINVAL
+when it is exported again with another.
+.TP
+.B share\->release
+Gives up an exported reference.
+It cannot fail.
+The core keeps the device registered until every exported reference is gone.
+.TP
+.B share\->import_resource
+Imports an exported reference into a session as a new resource that the
+session owns (it is released by
+.BR resource_destroy ),
+and gives its identifier for the renderer.
+The flags are those of the import request; for
+.B GPU_IMPORT_SCANOUT
+the backend may refuse
+.B ENOTSUP
+an allocation that its display cannot scan out.
+A failure transfers no ownership.
+.TP
+.B share\->get_scanout_backing, share\->get_allocation_backing
+Optional.
+Fill a
+.B struct drv_gpu_scanout_backing
+with the physical pages of an exported image or of an allocation-only export,
+for another driver; the pages are borrowed for as long as the exported
+reference lives.
+The core refuses a view with no pages, a page size that is not a power of
+two, or an extent larger than the pages with
+.BR EIO .
+.TP
+.B scanout\->query_device
+Fills the information about the device for the pairing of a display-only
+device with a renderer: its roles, and a companion if it has one.
+.TP
+.B scanout\->constraints
+Fills what a display needs of an image for the generation of a display that
+the request names.
+.TP
+.B scanout\->import_image
+Imports an image of another device from the borrowed physical pages
+(a
+.B struct drv_gpu_scanout_backing
+whose flags tell whether the pages are coherent, memory of a device,
+contiguous or uncached) after checking the format, offset, pitch, bounds,
+cache attributes, placement and DMA reachability against the real pages.
+It returns an owned object that
+.B resource_destroy
+retires; the renderer identifier of the resource is 0.
+A driver that cannot see the physical pages returns
+.BR ENOTSUP .
+.TP
+.B layouts\->image_layout
+Checks the description of an image whose layout is not linear rows, without
+the device's locks and without touching the hardware, and gives the number of
+bytes, from its offset, that the image takes; it returns
+.B EOPNOTSUPP
+for a layout or variant that the device neither writes nor reads.
+The core then checks that the bytes lie within the allocation.
+.TP
+.B layouts\->image_layouts
+Fills the list of the layouts that the device supports, fastest first, each
+with every use that the request names; the core has checked the inputs and
+cleared the outputs, and it checks the answer.
+A layout other than linear rows in the list must be one that
+.B image_layout
+accepts.
+.SH SEE ALSO
+.BR gpu (4),
+.BR drv_gpu_complete (9),
+.BR drv_gpu_display_changed (9),
+.BR drv_gpu_ioctl_timing_report (9),
+.BR cdev (9),
+.BR drv_dma (9)

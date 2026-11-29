@@ -1,0 +1,168 @@
+.TH DRV_PCI_ID_MATCH 9
+.SH NAME
+drv_pci_id_match, drv_pci_driver_find_id, drv_pci_driver_match \- match PCI functions against the identifier table of a driver
+.SH SYNOPSIS
+.nf
+.B #include <drivers/pci/pci.h>
+.PP
+.B #define DRV_PCI_ANY_ID ((uint16_t)0xffffU)
+.PP
+.B struct drv_pci_id {
+.B "    uint16_t vendor;"
+.B "    uint16_t device;"
+.B "    uint16_t subvendor;"
+.B "    uint16_t subdevice;"
+.B "    uint32_t class_code;"
+.B "    uint32_t class_mask;"
+.B "    uintptr_t driver_data;"
+.B };
+.PP
+.B enum drv_pci_match {
+.B "    DRV_PCI_MATCH_NONE = 0,"
+.B "    DRV_PCI_MATCH_CLASS = 10,"
+.B "    DRV_PCI_MATCH_GENERIC = 20,"
+.B "    DRV_PCI_MATCH_VENDOR = 30,"
+.B "    DRV_PCI_MATCH_EXACT = 40"
+.B };
+.PP
+.BI "int drv_pci_id_match(const struct drv_pci_id *" id ,
+.BI "    const struct drv_pci_device *" device ");"
+.BI "const struct drv_pci_id *drv_pci_driver_find_id("
+.BI "    const struct drv_pci_driver *" driver ,
+.BI "    const struct drv_pci_device *" device ");"
+.BI "int drv_pci_driver_match(struct drv_pci_driver *" driver ,
+.BI "    struct drv_pci_device *" device ,
+.BI "    const struct drv_pci_id **" out ");"
+.fi
+.SH DESCRIPTION
+A driver lists the functions it supports in a table of
+.B struct drv_pci_id
+entries, the
+.I ids
+and
+.I id_count
+members of its
+.B struct drv_pci_driver
+(see
+.BR drv_pci_driver_register (9)).
+These functions are what the core uses to decide whether a driver can take a
+function, and a driver may call them too.
+Errors are reported as described in
+.BR pci (9).
+.SS The table entry
+An entry matches a function when all of the following hold.
+.IP \(bu 3
+.I vendor
+is
+.B DRV_PCI_ANY_ID
+or equals the vendor identifier of the function.
+.IP \(bu 3
+.I device
+is
+.B DRV_PCI_ANY_ID
+or equals the product identifier.
+.IP \(bu 3
+.I subvendor
+is
+.B DRV_PCI_ANY_ID
+or equals the subsystem vendor identifier.
+.IP \(bu 3
+.I subdevice
+is
+.B DRV_PCI_ANY_ID
+or equals the subsystem product identifier.
+.IP \(bu 3
+The class of the function and
+.I class_code
+are equal in the bits that are set in
+.IR class_mask .
+.PP
+The class is the 24-bit value the function declares: the base class in
+bits 23 to 16, the subclass in bits 15 to 8 and the programming interface in
+bits 7 to 0.
+A
+.I class_mask
+of 0 leaves the class out of the comparison; 0xffffff compares all of it.
+The subsystem identifiers of a function whose header type is not 0, such as a
+bridge, are 0.
+.PP
+.I driver_data
+is not compared.
+The core passes the entry that matched to the driver's
+.I attach
+function, which uses
+.I driver_data
+to tell the variants of a chip apart.
+.SS Scores
+When several drivers match a function the core chooses by score: the driver
+with the highest score is attached; if scores are equal the driver registered
+first is attached.
+The score of a driver is the value its
+.I match
+function returns for the function and the matching entry, or, when it has no
+such function, a value the core takes from the entry as described in
+.BR drv_pci_driver_register (9).
+The values of
+.B enum drv_pci_match
+are there to be returned: a driver that specifically supports a function
+returns a larger one than a driver of a whole class, so that the specific
+driver wins.
+A score of 0 or less means that the driver does not take the function.
+.SS The functions
+.B drv_pci_id_match
+returns 1 when the entry
+.I id
+matches
+.IR device ,
+and 0 when it does not or when either pointer is null.
+.PP
+.B drv_pci_driver_find_id
+returns the first entry in the table of
+.I driver
+that matches
+.IR device ,
+in table order, or a null pointer when none does or when
+.I driver
+is null.
+Where a table has a specific entry and a general one, the specific one has to
+come first.
+.PP
+.B drv_pci_driver_match
+returns the score of
+.I driver
+for
+.IR device :
+.B DRV_PCI_MATCH_NONE
+when no entry matches, otherwise the score described above.
+When the score is greater than 0 and
+.I out
+is not null, the matching entry is stored in
+.IR *out .
+.SH EXAMPLES
+Two entries of one table: an exact function, and any function of the class
+"NVM Express" (base class 0x01, subclass 0x08, programming interface 0x02).
+The exact entry is first so that
+.B drv_pci_driver_find_id
+finds it for that function.
+.PP
+.RS
+.nf
+.EX
+#include <drivers/pci/pci.h>
+
+static const struct drv_pci_id ids[] = {
+	{ .vendor = 0x144d, .device = 0xa808,
+	  .subvendor = DRV_PCI_ANY_ID, .subdevice = DRV_PCI_ANY_ID,
+	  .driver_data = 1 },
+	{ .vendor = DRV_PCI_ANY_ID, .device = DRV_PCI_ANY_ID,
+	  .subvendor = DRV_PCI_ANY_ID, .subdevice = DRV_PCI_ANY_ID,
+	  .class_code = 0x010802, .class_mask = 0xffffff },
+};
+.EE
+.fi
+.RE
+.SH SEE ALSO
+.BR pci (9),
+.BR drv_pci_driver_register (9),
+.BR drv_pci_device_probe (9),
+.BR drv_pci_device_vendor (9)

@@ -1,0 +1,148 @@
+.TH HAL_SPACE_MAP 9
+.SH NAME
+hal_space_map, hal_space_unmap \- map and unmap pages of a user space
+.SH SYNOPSIS
+.nf
+.B #include <hal/hal.h>
+.PP
+.BI "int hal_space_map(hal_space_t " space ", void *" vaddr ", hal_physaddr_t " paddr ", size_t " size ,
+.BI "    uint32_t " attr ");"
+.BI "int hal_space_unmap(hal_space_t " space ", void *" vaddr ", size_t " size ");"
+.fi
+.SH DESCRIPTION
+.TP
+.B hal_space_map
+Maps
+.I size
+bytes of physical memory starting at
+.I paddr
+to the virtual address
+.I vaddr
+in the user space
+.IR space ,
+with the access and cache attributes
+.IR attr ,
+and completes any TLB synchronization the mapping requires before it
+returns.
+.I vaddr ,
+.I paddr
+and
+.I size
+must be multiples of the page size, the range must lie in the user range
+reported by
+.BR hal_space_get_user_range (9)
+(so the page at address 0 cannot be mapped), and no page of the virtual
+range may be mapped already.
+.I attr
+must include at least one of
+.BR HAL_SPACE_READ ,
+.B HAL_SPACE_WRITE
+and
+.BR HAL_SPACE_EXEC .
+The arm64 and riscv64 ports refuse
+.B HAL_SPACE_WRITE
+together with
+.BR HAL_SPACE_EXEC .
+.IP
+Ordinary user mappings require managed RAM.
+The HAL does not take ownership of the pages: the caller keeps the
+backing until the pages are unmapped.
+The mapping is made as a whole: if a page table cannot be allocated, what was
+mapped by the call is removed again.
+.IP
+.B HAL_SPACE_DEVICE
+explicitly requests pages of caller-authorized device memory; the port must
+reject execution of them and a cached alias of RAM.
+Protection changes preserve this classification and the cache policy.
+The x86_64 port accepts device pages outside RAM, mapped uncached (or
+write-combining when
+.B HAL_SPACE_WC
+is also given); it refuses execution, refuses a combination of
+.B HAL_SPACE_WC
+and
+.BR HAL_SPACE_NOCACHE ,
+and returns
+.B HAL_ERR_UNSUPPORTED
+for
+.BR HAL_SPACE_WRITETHRU ,
+and for
+.B HAL_SPACE_WC
+without
+.BR HAL_SPACE_DEVICE .
+The riscv64 port offers no device pages to users:
+.BR HAL_SPACE_DEVICE ,
+.B HAL_SPACE_WC
+and
+.B HAL_SPACE_WRITETHRU
+return
+.BR HAL_ERR_UNSUPPORTED ;
+.B HAL_SPACE_NOCACHE
+works only on a board that has an uncached alias of its RAM and never with
+.BR HAL_SPACE_EXEC .
+The arm64 port maps only addresses below the end of RAM; there
+.B HAL_SPACE_DEVICE
+and
+.B HAL_SPACE_NOCACHE
+select uncached attributes for RAM that a device reads without snooping the
+caches.
+.IP
+On x86_64
+.B hal_space_map
+with
+.B HAL_SPACE_SYS
+as the space maps firmware pages into the window reserved for the
+firmware's runtime services; there
+.I attr
+may carry only the access bits and
+.BR HAL_SPACE_NOCACHE ,
+and the pages stay mapped for the life of the system.
+.TP
+.B hal_space_unmap
+Removes the mappings of
+.I size
+bytes from
+.I vaddr
+in
+.IR space ,
+and completes the TLB synchronization: when it returns, no processor uses a
+translation of those addresses.
+Pages in the range that are not mapped are skipped.
+A
+.I size
+of 0 does nothing and returns
+.B HAL_OK
+at once.
+The pages themselves are not freed.
+On x86_64 the page tables that become empty are freed only when the range is
+at least as large as the span of one leaf table (2 MiB); a smaller unmap
+leaves them for the next large unmap or for
+.BR hal_space_destroy (9).
+.SH RETURN VALUES
+.B HAL_OK
+on success.
+.SH ERRORS
+.TP
+.B HAL_ERR_INVALID
+.I space
+is null (except on x86_64 as described above); the range is not
+page aligned, is empty, or is not inside the user range; the physical range
+is not acceptable memory (not RAM, or beyond the physical address width,
+or, for device pages, RAM); no access attribute was given; or, for
+.BR hal_space_map ,
+a page of the virtual range is already mapped.
+.TP
+.B HAL_ERR_UNSUPPORTED
+The attributes cannot be represented, as described above.
+.TP
+.B HAL_ERR_NOMEM
+.BR hal_space_map :
+a page table could not be allocated.
+Nothing remains mapped from this call.
+.TP
+.B HAL_ERR_STATE
+The space is not live or is being destroyed.
+.SH SEE ALSO
+.BR hal_space (9),
+.BR hal_space_prot (9),
+.BR hal_space_flush_tlb (9),
+.BR hal_pmem (9)

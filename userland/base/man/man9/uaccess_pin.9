@@ -1,0 +1,177 @@
+.TH UACCESS_PIN 9
+.SH NAME
+uaccess_pin, uaccess_pin_vmspace, uaccess_unpin, copyin_pinned, copyout_pinned \- pin a range of a program's memory
+.SH SYNOPSIS
+.nf
+.B #include <kern/uaccess.h>
+.PP
+.B #define UACCESS_PIN_INLINE_PAGES 2U
+.PP
+.B struct uaccess_pin;
+.PP
+.BI "int uaccess_pin(uintptr_t " address ", size_t " size ", uint32_t " prot ,
+.BI "    struct uaccess_pin *" pin ");"
+.BI "int uaccess_pin_vmspace(struct vmspace *" vm ", uintptr_t " address ,
+.BI "    size_t " size ", uint32_t " prot ", struct uaccess_pin *" pin ");"
+.BI "void uaccess_unpin(struct uaccess_pin *" pin ");"
+.BI "int copyin_pinned(const struct uaccess_pin *" pin ", size_t " offset ,
+.BI "    void *" destination ", size_t " size ");"
+.BI "int copyout_pinned(const struct uaccess_pin *" pin ", size_t " offset ,
+.BI "    const void *" source ", size_t " size ");"
+.fi
+.SH DESCRIPTION
+A
+.I pin
+fixes the pages behind a range of a program's memory.
+The kernel uses it when an operation cannot be undone once it has begun
+(for example a transfer that consumes data) and so must be sure beforehand that
+the copy between the kernel and the program will succeed: after a pin is made,
+a later copy cannot fault, and it still reaches the same pages if the program
+unmaps or replaces the range meanwhile.
+The pin holds references to the pages and keeps their storage in memory.
+For everything else
+.BR copyin (9)
+and
+.BR copyout (9)
+are used.
+.PP
+A pin belongs to the thread that made it, and it must not outlive the system
+call, or the operation of a device, in which it was made.
+The caller keeps the
+.B struct uaccess_pin
+(its members are not for the caller to use), makes the pin, copies with it any
+number of times, and releases it with
+.BR uaccess_unpin .
+A pin that covers at most
+.B UACCESS_PIN_INLINE_PAGES
+pages (a buffer of 4096 bytes that crosses one page boundary) keeps its
+records inside the structure and allocates nothing; a larger one allocates an
+array.
+A pin is never copied.
+.PP
+Like
+.BR copyin ,
+the functions work in thread context and may sleep.
+.TP
+.B uaccess_pin
+Pins the
+.I size
+bytes from
+.I address
+in the address space of the calling process.
+.I prot
+is the access that the program must allow and for which the pin is then valid:
+.B KERN_PROT_READ
+if the kernel will read the memory (with
+.BR copyin_pinned ),
+.B KERN_PROT_WRITE
+if it will write it, or both.
+A
+.I size
+of 0 succeeds and leaves the pin inactive.
+.TP
+.B uaccess_pin_vmspace
+The same, for the address space
+.I vm
+that the caller names instead of that of the calling process.
+.I vm
+must be a live address space; a null or a dying one gives
+.BR EFAULT .
+.TP
+.B uaccess_unpin
+Releases the pages and clears the structure.
+A null or inactive pin is ignored.
+.TP
+.B copyin_pinned
+Copies
+.I size
+bytes from the pinned range, starting
+.I offset
+bytes into it, to the kernel memory at
+.IR destination .
+The pin must allow reading.
+A
+.I size
+of 0 succeeds.
+.TP
+.B copyout_pinned
+Copies
+.I size
+bytes from the kernel memory at
+.I source
+to the pinned range, starting
+.I offset
+bytes into it.
+The pin must allow writing.
+A
+.I size
+of 0 succeeds.
+.SH RETURN VALUES
+The functions that return
+.I int
+return 0 on success and a positive error number otherwise.
+.SH ERRORS
+.TP
+.B EINVAL
+.I pin
+is null (for
+.BR uaccess_pin_vmspace );
+or
+.I destination
+or
+.I source
+is null while
+.I size
+is not 0.
+.TP
+.B EFAULT
+The range is not entirely mapped in the address space, does not allow the
+access, or cannot be pinned; for the copies, the pin is not active, does not
+allow the access that is asked for, or the range
+.I offset
+and
+.I size
+is not inside the pinned range.
+.TP
+.B ENOMEM
+The records of the pin could not be allocated, or the pages could not be
+brought in.
+.PP
+When the pages of a device are copied, an error of the device is returned as
+it is.
+.SH EXAMPLES
+Pinning a buffer, copying into it in two steps and releasing it:
+.PP
+.RS
+.nf
+.EX
+#include <kern/pmem.h>
+#include <kern/uaccess.h>
+
+static int
+fill_user_buffer(uintptr_t address, const void *first, size_t first_size,
+    const void *second, size_t second_size)
+{
+	struct uaccess_pin pin;
+	int error;
+
+	error = uaccess_pin(address, first_size + second_size,
+	    KERN_PROT_WRITE, &pin);
+	if (error != 0)
+		return error;
+
+	error = copyout_pinned(&pin, 0, first, first_size);
+	if (error == 0)
+		error = copyout_pinned(&pin, first_size, second,
+		    second_size);
+
+	uaccess_unpin(&pin);
+	return error;
+}
+.EE
+.fi
+.RE
+.SH SEE ALSO
+.BR copyin (9),
+.BR user_address_add (9),
+.BR cdev (9)

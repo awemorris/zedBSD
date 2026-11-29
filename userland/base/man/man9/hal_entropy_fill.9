@@ -1,0 +1,54 @@
+.TH HAL_ENTROPY_FILL 9
+.SH NAME
+hal_entropy_fill \- fill a buffer with random bytes from the machine
+.SH SYNOPSIS
+.nf
+.B #include <hal/hal.h>
+.PP
+.BI "bool hal_entropy_fill(void *" buffer ", size_t " size ");"
+.fi
+.SH DESCRIPTION
+.B hal_entropy_fill
+fills the
+.I size
+bytes at
+.I buffer
+from a cryptographic entropy source of the platform.
+It is the kernel's way to seed its random number generator.
+A port that has no such source returns false.
+When the function returns false the contents of the buffer are
+unspecified.
+.SS Sources
+.TP
+x86_64
+The processor's random number instruction (RDRAND), tried up to ten times
+for each 64-bit word.
+Returns false if the processor does not have the instruction or the
+instruction does not deliver.
+.TP
+arm64
+In this order: the architectural random number register (the RNDR
+instruction of ARMv8.5, when the processor has it), the Broadcom RNG200 block
+of the Raspberry Pi boards that have it mapped (restarted once after a
+health failure), and a one-time seed that the firmware put in the device
+tree.
+The device-tree seed is used once only and only if it holds at least
+.I size
+bytes.
+.TP
+riscv64
+In this order: the
+.B seed
+register of the Zkr extension on a boot hart that has the extension, the
+true random number generator of the VisionFive 2 board, and the one-time
+seed that the firmware put in the device tree.
+.SH RETURN VALUES
+True when the buffer was filled completely, false otherwise.
+On arm64 and riscv64 a
+.I size
+of 0 returns true, and a null
+.I buffer
+with a nonzero size returns false.
+.SH SEE ALSO
+.BR hal (9),
+.BR hal_rtc (9)

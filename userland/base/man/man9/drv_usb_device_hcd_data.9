@@ -1,0 +1,126 @@
+.TH DRV_USB_DEVICE_HCD_DATA 9
+.SH NAME
+drv_usb_device_hcd_data, drv_usb_device_set_hcd_data, drv_usb_endpoint_hcd_data, drv_usb_endpoint_set_hcd_data, drv_usb_urb_hcd_data, drv_usb_urb_set_hcd_data, drv_usb_urb_transfer_reservation, drv_usb_device_hcd_capabilities, drv_usb_device_hcd_urb_count, drv_usb_device_is_tearing_down, drv_usb_device_dma \- what a host controller driver keeps for a device
+.SH SYNOPSIS
+.nf
+.B #include <drivers/usb/usb.h>
+.PP
+.BI "uintptr_t drv_usb_device_hcd_data(const struct drv_usb_device *" d ,
+.BI "    unsigned " n ");"
+.BI "int drv_usb_device_set_hcd_data(struct drv_usb_device *" d ,
+.BI "    unsigned " n ", uintptr_t " value ");"
+.BI "uintptr_t drv_usb_endpoint_hcd_data(const struct drv_usb_endpoint *" e ,
+.BI "    unsigned " n ");"
+.BI "int drv_usb_endpoint_set_hcd_data(struct drv_usb_endpoint *" e ,
+.BI "    unsigned " n ", uintptr_t " value ");"
+.BI "void *drv_usb_urb_hcd_data(const struct drv_usb_urb *" u ");"
+.BI "int drv_usb_urb_set_hcd_data(struct drv_usb_urb *" u ", void *" d ");"
+.BI "void *drv_usb_urb_transfer_reservation(const struct drv_usb_urb *" urb ");"
+.BI "unsigned drv_usb_device_hcd_capabilities(const struct drv_usb_device *" d ");"
+.BI "unsigned drv_usb_device_hcd_urb_count(const struct drv_usb_device *" d ");"
+.BI "int drv_usb_device_is_tearing_down(const struct drv_usb_device *" d ");"
+.BI "struct drv_dma_device *drv_usb_device_dma(struct drv_usb_device *" d ");"
+.fi
+.SH DESCRIPTION
+A host controller driver (see
+.BR drv_usb_hcd_register (9))
+needs a place to keep its own state for each device, endpoint and transfer
+that the core makes, and some facts about the device that only the core
+knows.
+These calls give it that.
+.SS Private words
+Each device has four words, each endpoint four words and each URB one word,
+for the HCD's use.
+The core sets all of them to 0 when it makes the object and never looks at
+them.
+They hold a number or a pointer; they do not own anything: the object's
+lifetime is the core's, not that of the value.
+.PP
+.B drv_usb_device_set_hcd_data
+and
+.B drv_usb_endpoint_set_hcd_data
+store
+.I value
+in word
+.IR n ,
+which is 0 to 3.
+.B drv_usb_urb_set_hcd_data
+stores the pointer in the URB's single word.
+.PP
+.B drv_usb_device_hcd_data
+and
+.B drv_usb_endpoint_hcd_data
+return word
+.IR n ,
+or 0 if the object is
+.B NULL
+or
+.I n
+is 4 or more.
+.B drv_usb_urb_hcd_data
+returns the URB's word, or
+.B NULL
+for a
+.B NULL
+URB.
+The device words are stored and loaded with release and acquire ordering, so
+they may be shared between threads and the controller's interrupt handler;
+the endpoint and URB words have no ordering of their own.
+.SS The transfer reservation
+.B drv_usb_urb_transfer_reservation
+returns the opaque value that the HCD's
+.I urb_reserve
+operation returned for the URB, or
+.B NULL
+if no reservation was made (see
+.BR drv_usb_urb_reserve_transfer (9)).
+It may be used only while the caller holds the URB, that is, between accepting
+it in
+.I urb_enqueue
+and completing it.
+.SS Facts about a device
+.B drv_usb_device_hcd_capabilities
+returns the
+.B DRV_USB_HCD_CAP_
+bits of the controller that serves the device, or 0.
+Class drivers use it, in place of reading the controller's name, operations
+or private data, to learn whether the controller accepts concurrent URBs and the
+like.
+.PP
+.B drv_usb_device_hcd_urb_count
+returns how many URBs the controller holds for the device: accepted by
+.I urb_enqueue
+and not yet released, which includes a URB the controller dequeued and the core has
+not yet ended.
+A controller's teardown waits for it to reach 0.
+.PP
+.B drv_usb_device_is_tearing_down
+returns nonzero when the device is being disconnected or finalized.
+Then the core accepts no new URB, and a controller must not restart an
+endpoint that the teardown cancelled just to release its retired request.
+The device object stays alive for as long as the controller holds an accepted
+URB, so the controller may call it from its completion path.
+.PP
+.B drv_usb_device_dma
+returns the DMA device
+.RB ( drv_dma (9))
+of the controller of the bus the device is on, or
+.B NULL
+for a
+.B NULL
+device.
+A class driver uses it to allocate and map the memory it gives to the
+controller in a transfer.
+.SH RETURN VALUES
+The setters return 0, or
+.B EINVAL
+when the object is
+.B NULL
+or
+.I n
+is 4 or more.
+.SH SEE ALSO
+.BR usb (9),
+.BR drv_usb_hcd_register (9),
+.BR drv_usb_urb_alloc (9),
+.BR drv_dma (9)

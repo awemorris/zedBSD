@@ -1,0 +1,177 @@
+.TH PASSKEY 5
+.SH NAME
+passkey \- the PINs and security keys of the accounts
+.SH DESCRIPTION
+The file
+.I /etc/passkey
+holds the sign-in credentials of an account other than its password:
+a numeric PIN, the public keys of security keys (FIDO2), and the choice of
+which methods the account signs in with.
+The password itself is in
+.I /etc/shadow
+(see
+.BR shadow (5)).
+.PP
+The file is read and written by
+.BR passkey (8),
+which runs as the superuser and does one thing for each request that the
+session manager sends it, and by the helper that handles security keys.
+The account tool
+.BR account\-admin (8)
+gives a new account its first PIN and removes the lines of an account that
+is deleted.
+The file is not meant to be edited by hand.
+.PP
+It is owned by the superuser and has mode 0600.
+When
+.BR passkey (8)
+needs to read secrets from it and finds that its owner is not the superuser,
+or that the group or others have any permission on it, it refuses with an
+error.
+A file that does not exist is read as an empty file.
+The file may be at most 65536 bytes.
+.SS Lines
+The first line is a header:
+.PP
+.RS
+.EX
+# zedBSD passkey 1
+.EE
+.RE
+.PP
+The number is the version of the file.
+A file with no header, and an empty file, are of version 1.
+A file of a newer version than the program knows is read but is not written.
+.PP
+Every other line has colon separated fields.
+The first two are the account's
+.I name
+and numeric
+.IR uid ,
+and the third is the
+.I kind
+of the line.
+A line belongs to an account only when both its name and its user ID are
+those of the account, so a line left behind by a deleted account does not
+pass to a new account that takes the same name or number.
+.PP
+When the file is written again, the header is written afresh, an empty line
+is dropped, and every other line is kept as it was, including comments, lines
+of another kind and lines that cannot be read.
+.SS PIN
+.PP
+.RS
+.EX
+name:uid:pin:hash
+.EE
+.RE
+.PP
+.I hash
+is the SHA-512 crypt hash of the PIN, in the form of the password hash of
+.BR shadow (5).
+A PIN is 4 to 6 decimal digits.
+An account has at most one PIN line.
+.SS Security key
+.PP
+.RS
+.EX
+name:uid:fido2:id:key:count:rp:label:date
+.EE
+.RE
+.PP
+There must be exactly nine fields.
+.TP
+.I id
+The credential identifier, in base64.
+.TP
+.I key
+The public key, in the COSE format, in base64.
+.TP
+.I count
+The signature counter last seen, in decimal, up to 4294967295.
+.TP
+.I rp
+The relying party.
+A line whose relying party is not
+.B zedbsd.login
+is not used.
+.TP
+.I label
+A name for the key, 1 to 32 characters, with no control character and no
+colon.
+.TP
+.I date
+The day the key was registered, as
+.IB year \- month \- day
+in numbers.
+.PP
+An account may register at most five keys.
+.SS Options
+.PP
+.RS
+.EX
+name:uid:options:methods=list:key-pin=0|1:key-touch=0|1
+.EE
+.RE
+.PP
+The three settings may be given in any order but each must be given once,
+and nothing may follow them.
+.TP
+.BI methods= list
+The ways the account may sign in, as a comma separated list of the words
+.BR password ,
+.B pin
+and
+.BR fido2 .
+A word may not repeat and the list may not be empty.
+.TP
+.BI key\-pin= flag
+1 when a security key asks for its PIN, 0 when not.
+.TP
+.BI key\-touch= flag
+1 when a security key must be touched, 0 when not.
+The value 0 is allowed only when
+.B key\-pin
+is 0.
+.PP
+When an account has no options line, has more than one, or has one that
+cannot be read, the defaults hold:
+.B methods=password,pin,fido2
+with both
+.B key\-pin
+and
+.B key\-touch
+set to 1.
+.PP
+The screens that ask for a sign-in offer and accept only the methods of the
+account's list that the account has set up.
+When the list names neither the password nor a security key, the password is
+accepted too, because a PIN alone cannot be the first sign-in after the
+system starts.
+The console login,
+.BR su (1),
+.BR sudo (8)
+and
+.BR sshd (8)
+do not consult this file and take the password.
+.SH FILES
+.TP
+.I /etc/passkey
+The file.
+.TP
+.I /etc/shadow
+The passwords.
+.SH EXAMPLES
+.PP
+.RS
+.EX
+# zedBSD passkey 1
+user:1000:pin:$6$kQ7vR2mW9xLp4tZa$...
+user:1000:options:methods=password,pin:key-pin=1:key-touch=1
+.EE
+.RE
+.SH SEE ALSO
+.BR passwd (5),
+.BR shadow (5),
+.BR passkey (8),
+.BR account\-admin (8)

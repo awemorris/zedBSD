@@ -1,0 +1,140 @@
+.TH ATOMIC 9
+.SH NAME
+atomic, atomic_try_acquire_zero, atomic_raw_try_acquire_zero, atomic_raw_load_acquire, atomic_raw_load_relaxed, atomic_raw_store_release, atomic_raw_store_relaxed, atomic_raw_fetch_add_relaxed, atomic_raw_fetch_add_release, atomic_raw_fetch_or_release, atomic_raw_compare_exchange, atomic_load_acquire, atomic_store_release, atomic_fetch_add_relaxed, atomic_compare_exchange, atomic_u64_load_acquire, atomic_u64_store_release, atomic_u64_fetch_add_relaxed, atomic_u64_fetch_add_release, atomic_u64_fetch_or_release, atomic_u64_compare_exchange, atomic_int_load_acquire, atomic_int_load_relaxed, atomic_int_store_release, atomic_int_store_relaxed, atomic_spin_hint, atomic_acquire_fence \- atomic operations
+.SH SYNOPSIS
+.nf
+.B #include <kern/atomic.h>
+.PP
+.B typedef struct { unsigned value; } atomic_uint_t;
+.PP
+.BI "int atomic_try_acquire_zero(atomic_uint_t *" value ");"
+.BI "unsigned atomic_load_acquire(const atomic_uint_t *" value ");"
+.BI "void atomic_store_release(atomic_uint_t *" value ", unsigned " next ");"
+.BI "unsigned atomic_fetch_add_relaxed(atomic_uint_t *" value ", unsigned " add ");"
+.BI "int atomic_compare_exchange(atomic_uint_t *" value ", unsigned *" expected ", unsigned " desired ");"
+.PP
+.BI "int atomic_raw_try_acquire_zero(volatile unsigned *" value ");"
+.BI "unsigned atomic_raw_load_acquire(const volatile unsigned *" value ");"
+.BI "unsigned atomic_raw_load_relaxed(const volatile unsigned *" value ");"
+.BI "void atomic_raw_store_release(volatile unsigned *" value ", unsigned " next ");"
+.BI "void atomic_raw_store_relaxed(volatile unsigned *" value ", unsigned " next ");"
+.BI "unsigned atomic_raw_fetch_add_relaxed(volatile unsigned *" value ", unsigned " add ");"
+.BI "unsigned atomic_raw_fetch_add_release(volatile unsigned *" value ", unsigned " add ");"
+.BI "unsigned atomic_raw_fetch_or_release(volatile unsigned *" value ", unsigned " bits ");"
+.BI "int atomic_raw_compare_exchange(volatile unsigned *" value ", unsigned *" expected ", unsigned " desired ");"
+.PP
+.BI "uint64_t atomic_u64_load_acquire(const volatile uint64_t *" value ");"
+.BI "void atomic_u64_store_release(volatile uint64_t *" value ", uint64_t " next ");"
+.BI "uint64_t atomic_u64_fetch_add_relaxed(volatile uint64_t *" value ", uint64_t " add ");"
+.BI "uint64_t atomic_u64_fetch_add_release(volatile uint64_t *" value ", uint64_t " add ");"
+.BI "uint64_t atomic_u64_fetch_or_release(volatile uint64_t *" value ", uint64_t " bits ");"
+.BI "int atomic_u64_compare_exchange(volatile uint64_t *" value ", uint64_t *" expected ", uint64_t " desired ");"
+.PP
+.BI "int atomic_int_load_acquire(const volatile int *" value ");"
+.BI "int atomic_int_load_relaxed(const volatile int *" value ");"
+.BI "void atomic_int_store_release(volatile int *" value ", int " next ");"
+.BI "void atomic_int_store_relaxed(volatile int *" value ", int " next ");"
+.PP
+.B void atomic_spin_hint(void);
+.B void atomic_acquire_fence(void);
+.fi
+.SH DESCRIPTION
+These are the atomic operations that the kernel and its drivers use for data
+that more than one CPU, or a CPU and an interrupt handler, reach without a
+lock.
+They are static inline functions; the kernel does not use the compiler's
+atomic built-in functions or a library of atomics, and code outside the HAL
+does not see the HAL's own atomic names.
+How an operation is carried out depends on the machine.
+A machine with native atomic instructions uses them.
+A machine without them carries each operation out in a short region that the
+HAL serializes against every CPU, which costs more.
+The code that calls the functions below is the same on both.
+.PP
+A word that is changed with these functions is read and written only with them
+once another CPU or an interrupt handler can reach it; a plain access is not
+atomic with respect to them on a machine of the second kind.
+.SS Names
+A function name tells the type and the operation, and the memory ordering.
+.TP
+.B atomic_*
+Work on an
+.BR atomic_uint_t ,
+a structure that holds one unsigned integer.
+.TP
+.B atomic_raw_*
+Work on a plain
+.B volatile unsigned
+word, for words that are part of a structure of another kind.
+.TP
+.B atomic_u64_*
+Work on a
+.BR "volatile uint64_t" .
+.TP
+.B atomic_int_*
+Work on a
+.BR "volatile int" .
+.PP
+The operation is a load, a store, a fetch-and-add, a fetch-and-or or a
+compare-and-exchange.
+A load or fetch with
+.B acquire
+in its name orders the loads and stores that follow it after it.
+A store or fetch with
+.B release
+orders the loads and stores before it ahead of it.
+.B relaxed
+means no ordering is given, only atomicity.
+Pair a store with
+.B release
+and the load that reads it with
+.B acquire
+to hand data from one CPU to another.
+A fetch operation returns the value the word had before it.
+.SS Functions
+.TP
+.B atomic_try_acquire_zero, atomic_raw_try_acquire_zero
+If the word holds zero, store one into it, with acquire ordering, and return
+nonzero.
+If it holds anything else, change nothing and return zero.
+It is the way to claim something that is free when the word is zero, such as a
+gate or a lock word.
+.TP
+.B *_compare_exchange
+If the word equals
+.IR *expected ,
+store
+.I desired
+into it and return nonzero.
+Otherwise store the value the word has into
+.I *expected
+and return zero.
+The ordering is acquire and release.
+The operation does not fail for no reason.
+.TP
+.B atomic_spin_hint
+Tells the processor that the caller is in a spin loop, so that it may rest
+for a step.
+It is also a barrier against the compiler.
+.TP
+.B atomic_acquire_fence
+Orders earlier loads against everything that follows it.
+.SH EXAMPLES
+A gate that lets one thread at a time in, and refuses the others:
+.PP
+.RS
+.nf
+.EX
+static atomic_uint_t gate;
+
+if (!atomic_try_acquire_zero(&gate))
+	return EBUSY;
+/* ... the work ... */
+atomic_store_release(&gate, 0);
+.EE
+.fi
+.RE
+.SH SEE ALSO
+.BR refcount (9),
+.BR spinlock (9),
+.BR hal_mb (9)

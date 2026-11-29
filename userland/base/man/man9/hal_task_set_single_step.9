@@ -1,0 +1,155 @@
+.TH HAL_TASK_SET_SINGLE_STEP 9
+.SH NAME
+hal_task_set_single_step, hal_task_get_single_step, hal_task_set_debug_points, hal_task_get_debug_points \- single-step and hardware debug points of a task
+.SH SYNOPSIS
+.nf
+.B #include <hal/hal.h>
+.PP
+.B enum hal_debug_kind {
+.B "    HAL_DEBUG_KIND_EXECUTE, HAL_DEBUG_KIND_WRITE,"
+.B "    HAL_DEBUG_KIND_READ, HAL_DEBUG_KIND_ACCESS"
+.B };
+.B struct hal_debug_point { uintptr_t address; unsigned length; unsigned kind; };
+.PP
+.BI "int hal_task_set_single_step(hal_task_t " task ", int " enable ");"
+.BI "int hal_task_get_single_step(hal_task_t " task ", int *" enable ");"
+.BI "int hal_task_set_debug_points(hal_task_t " task ", const struct hal_debug_point *" points ,
+.BI "    unsigned " count ");"
+.BI "int hal_task_get_debug_points(hal_task_t " task ", struct hal_debug_point *" points ,
+.BI "    unsigned " capacity ", unsigned *" count ");"
+.fi
+.SH DESCRIPTION
+These are the debugger's controls over a task.
+They are properties of the task and not of the call that resumes it, because
+a debugger steps one thread while the others run.
+.TP
+.B hal_task_set_single_step
+Asks (if
+.I enable
+is nonzero) that the task execute one instruction after it next returns to
+user mode and then trap; the trap is reported to
+.BR kernel_user_fault_handler (9)
+as
+.BR HAL_TRAP_CAUSE_SINGLE_STEP .
+A zero
+.I enable
+cancels the request.
+An architecture with no step facility of its own arranges the same observable
+behaviour by other means, because where the next instruction ends is
+something only the architecture knows.
+.TP
+.B hal_task_get_single_step
+Stores in
+.I *enable
+whether the task has been asked to step.
+.TP
+.B hal_task_set_debug_points
+Gives the task the complete set of hardware debug points it is to run with:
+.I count
+entries of
+.IR points ,
+which replace whatever the task had.
+The whole set is given at once, because architectures divide their debug
+registers differently: one shares four registers between instruction and
+data points, another keeps separate banks for the two, and the interface
+leaves the architecture to say whether the set as a whole fits.
+.IP
+A point is an
+.I address
+and a
+.IR kind :
+.B HAL_DEBUG_KIND_EXECUTE
+(the instruction at the address),
+.B HAL_DEBUG_KIND_WRITE
+(a store into the range),
+.B HAL_DEBUG_KIND_READ
+(a load) or
+.B HAL_DEBUG_KIND_ACCESS
+(either).
+A
+.I length
+of 1 is what an execute point uses; a data point covers
+.I length
+bytes from the address.
+When a point matches, the task traps and
+.BR kernel_user_fault_handler (9)
+gets the cause
+.B HAL_TRAP_CAUSE_DEBUG_POINT
+with a trap mode that says whether the point matched an instruction, a load
+or a store, and the address that matched.
+.IP
+What may be asked is settled before the call by the macros that the
+architecture's header defines:
+.B HAL_DEBUG_POINT_MAX
+(how many points there can be),
+.B HAL_DEBUG_LENGTH_MAX
+(the longest data point),
+.B HAL_DEBUG_HAS_SINGLE_STEP
+and
+.BR HAL_DEBUG_KIND_EXECUTE_OK ,
+.BR HAL_DEBUG_KIND_WRITE_OK ,
+.B HAL_DEBUG_KIND_READ_OK
+and
+.BR HAL_DEBUG_KIND_ACCESS_OK
+(which kinds exist).
+A failure of the call means that the particular combination does not fit.
+.TP
+.B hal_task_get_debug_points
+Copies the task's points into
+.IR points ,
+which has room for
+.I capacity
+entries, and stores their number in
+.IR *count .
+It fails when
+.I capacity
+is smaller than the number of points.
+.SS Differences between the ports
+.TP
+x86_64
+Four debug registers are shared between execute and data points, so at most
+four points (a set of five never fits).
+An execute point has length 1; a data point has length 1, 2, 4 or 8 and an
+address that is a multiple of its length.
+There is no way to watch for a load alone:
+.B HAL_DEBUG_KIND_READ
+is refused.
+Single-stepping needs the task to have a user frame.
+.TP
+arm64
+Up to eight points: instruction points and data points have banks of their
+own, up to four of each, and a processor may have fewer, which is decided
+when a set is given.
+An instruction point has length 1 and an address that is a multiple of 4.
+All four kinds are available.
+.TP
+riscv64
+No single-step and no debug point can be given to a task:
+.B hal_task_set_single_step
+with a nonzero
+.I enable
+and
+.B hal_task_set_debug_points
+with a nonzero
+.I count
+return
+.BR HAL_ERR_UNSUPPORTED .
+.B hal_task_get_single_step
+stores 0 and the set of points is always empty.
+.SH RETURN VALUES
+All return 0 on success.
+.SH ERRORS
+On x86_64 and arm64 every failure returns \-1: a null task or pointer, a
+task with no user frame for the single-step functions, a count above
+.BR HAL_DEBUG_POINT_MAX ,
+a point or a set that does not fit, or a
+.I capacity
+that is too small.
+On riscv64 the failures are
+.B HAL_ERR_INVALID
+(a null task or pointer) and
+.BR HAL_ERR_UNSUPPORTED .
+.SH SEE ALSO
+.BR hal_task (9),
+.BR hal_task_get_user_gpregs (9),
+.BR kernel_user_fault_handler (9)

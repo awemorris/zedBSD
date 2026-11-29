@@ -1,0 +1,201 @@
+.TH DRV_PCI_DEVICE_SAVE_STATE 9
+.SH NAME
+drv_pci_device_save_state, drv_pci_device_restore_state, drv_pci_device_discard_state, drv_pci_device_set_power_state, drv_pci_device_set_wake, drv_pci_device_keep_d0 \- save the configuration of a PCI function and control its power
+.SH SYNOPSIS
+.nf
+.B #include <drivers/pci/pci.h>
+.PP
+.B #define DRV_PCI_D0 0U
+.B #define DRV_PCI_D3_HOT 3U
+.B #define DRV_PCI_SAVED_PCIE 6U
+.PP
+.B struct drv_pci_saved_state {
+.B "    uint32_t header[16];"
+.B "    uint32_t msi[6];"
+.B "    uint32_t pcie[DRV_PCI_SAVED_PCIE];"
+.B "    uint32_t ltr;"
+.B "    uint32_t l1ss[2];"
+.B "    uint32_t *msix_table;"
+.B "    unsigned msix_entries;"
+.B "    uint16_t msix_control;"
+.B "    uint16_t msi_offset;"
+.B "    uint16_t msix_offset;"
+.B "    uint16_t pcie_offset;"
+.B "    uint16_t pcie_flags;"
+.B "    uint16_t ltr_offset;"
+.B "    uint16_t l1ss_offset;"
+.B "    uint8_t saved;"
+.B };
+.PP
+.BI "int drv_pci_device_save_state(struct drv_pci_device *" device ,
+.BI "    struct drv_pci_saved_state *" state ");"
+.BI "int drv_pci_device_restore_state(struct drv_pci_device *" device ,
+.BI "    struct drv_pci_saved_state *" state ");"
+.BI "void drv_pci_device_discard_state(struct drv_pci_saved_state *" state ");"
+.BI "int drv_pci_device_set_power_state(struct drv_pci_device *" device ,
+.BI "    unsigned " state ");"
+.BI "int drv_pci_device_set_wake(struct drv_pci_device *" device ", bool " wake ");"
+.BI "int drv_pci_device_keep_d0(struct drv_pci_device *" device ", bool " keep ");"
+.fi
+.SH DESCRIPTION
+A PCI function can be put in a low-power state, D3hot, through its power
+management capability.
+A function whose capability does not say it keeps its state across the
+transition (No_Soft_Reset) loses its configuration there, so the
+configuration is saved before the function goes to D3hot and written back
+after it has returned to D0.
+The core does this for every bound function when the machine sleeps (see
+.BR drv_pci_suspend_all (9)),
+and a driver can use the same functions for a function it powers down by
+itself.
+Errors are reported as described in
+.BR pci (9).
+.SS Saving and restoring
+.B drv_pci_device_save_state
+clears
+.I *state
+and stores in it the configuration of
+.IR device :
+the first 64 bytes of the configuration space (the header), the registers of
+the MSI capability, the PCI Express control registers (device, link,
+device 2, link 2, slot and root; the slot and root controls only on a port
+that has them), the latencies of Latency Tolerance Reporting, the controls of
+L1 PM Substates, and a copy of the whole MSI-X table with its control
+register.
+The offset of each capability is kept with the registers; an offset of 0 means
+that the function does not have the capability.
+.I saved
+is set when the save has succeeded.
+.PP
+The copy of the MSI-X table is allocated; it is freed by
+.B drv_pci_device_restore_state
+or
+.BR drv_pci_device_discard_state ,
+so one of the two must follow every successful save.
+.B drv_pci_device_save_state
+returns 0, or
+.B EINVAL
+when an argument is null,
+.B EIO
+when a register cannot be read,
+.B ENOMEM
+when the copy of the MSI-X table cannot be allocated, or the error of
+.BR drv_pci_device_map_msix_table (9).
+When it fails,
+.I saved
+stays 0 and no memory is held.
+.PP
+.B drv_pci_device_restore_state
+writes a saved configuration back, after the function is in D0 again, and
+frees the copy of the table.
+The PCI Express controls come first (the link control without active state
+power management until the L1 PM Substates are back), then LTR and the L1 PM
+Substates, then the dwords of the header from the last one down to dword 3 (the
+identifiers and the class are read-only), then the command register alone, then
+MSI, and then the MSI-X table with the function
+masked, followed by the control register with its saved enable bit.
+It goes on after a failed write and reports the first failure when it is
+done:
+.B EIO
+for a write of the header or of the command register (the writes of the
+capabilities are not checked),
+.B EINVAL
+when an argument is null or the state holds no saved configuration, and the
+error of
+.BR drv_pci_device_map_msix_table (9)
+when the table cannot be mapped.
+The state is discarded either way (the table copy freed,
+.I saved
+cleared).
+.PP
+.B drv_pci_device_discard_state
+frees the copy of the table of a state without writing anything back, and
+clears
+.IR saved .
+It does nothing for a null
+.IR state .
+.SS Power state
+.B drv_pci_device_set_power_state
+sets the power state of
+.I device
+to
+.B DRV_PCI_D0
+(fully on) or
+.B DRV_PCI_D3_HOT
+through the power management capability, waits 10 milliseconds, and reads the
+state back.
+It returns 0 when the function is in the state, also when it was before the
+call.
+It returns
+.B EINVAL
+when
+.I device
+is null or
+.I state
+is another value,
+.B EIO
+when a register cannot be accessed or the function did not reach the state,
+and the error of
+.BR drv_pci_device_find_capability (9)
+(in particular
+.BR ENOENT )
+when the function has no power management capability.
+The function sleeps; it is for thread context.
+.SS From the suspend function
+.B drv_pci_device_set_wake
+and
+.B drv_pci_device_keep_d0
+are called from the
+.I suspend
+function of a driver (see
+.BR drv_pci_driver_register (9))
+and say something about the function that is being suspended.
+.PP
+.B drv_pci_device_set_wake
+with
+.I wake
+true asks that the function be able to wake the machine: after the driver's
+suspend returns, the core sets PME_En in the power management capability
+and has the platform arm its side of the wake; the resume disarms both.
+With
+.I wake
+false the request is withdrawn.
+.PP
+.B drv_pci_device_keep_d0
+with
+.I keep
+true asks that the function stay in D0 while the machine is in the sleep
+state: its configuration is still saved and restored, but neither the function
+nor the platform is powered down.
+With
+.I keep
+false the request is withdrawn.
+.PP
+Both return 0, or
+.B EINVAL
+when they are called outside the suspend of a function or for a function
+other than the one that is being suspended.
+.SH EXAMPLES
+A driver whose function can wake the machine asks for it in its
+.I suspend
+function.
+.PP
+.RS
+.nf
+.EX
+#include <drivers/pci/pci.h>
+
+static int
+unit_suspend(struct drv_pci_device *device)
+{
+	/* ... stop the hardware, arrange for its wake event ... */
+	return drv_pci_device_set_wake(device, true);
+}
+.EE
+.fi
+.RE
+.SH SEE ALSO
+.BR pci (9),
+.BR drv_pci_suspend_all (9),
+.BR drv_pci_device_find_capability (9),
+.BR drv_pci_device_map_bar (9)

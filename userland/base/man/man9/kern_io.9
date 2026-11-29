@@ -1,0 +1,78 @@
+.TH KERN_IO 9
+.SH NAME
+kern_io, kern_io_in8, kern_io_in16, kern_io_in32, kern_io_out8, kern_io_out16, kern_io_out32 \- access device I/O ports
+.SH SYNOPSIS
+.nf
+.B #include <kern/device-io.h>
+.PP
+.BI "uint8_t kern_io_in8(uint16_t " port ");"
+.BI "uint16_t kern_io_in16(uint16_t " port ");"
+.BI "uint32_t kern_io_in32(uint16_t " port ");"
+.BI "void kern_io_out8(uint16_t " port ", uint8_t " value ");"
+.BI "void kern_io_out16(uint16_t " port ", uint16_t " value ");"
+.BI "void kern_io_out32(uint16_t " port ", uint32_t " value ");"
+.fi
+.SH DESCRIPTION
+The PC architecture has an address space for devices that is separate from
+memory, the I/O ports, reached with special instructions.
+These functions read and write a port.
+Each forwards to the function of the same width in
+.BR hal_io (9);
+a driver uses these names and never calls the HAL.
+.TP
+.BR kern_io_in8 ,
+.BR kern_io_in16 ,
+.B kern_io_in32
+Read 1, 2 or 4 bytes from
+.I port
+and return them.
+.TP
+.BR kern_io_out8 ,
+.BR kern_io_out16 ,
+.B kern_io_out32
+Write the 1, 2 or 4 bytes of
+.I value
+to
+.IR port .
+.PP
+A port number has 16 bits.
+The calls make one access each and do not report errors.
+.SS Ports exist on x86 only
+Only the x86 ports of the HAL have I/O ports.
+On the arm64 and riscv64 ports every one of these functions stops the system
+with
+.B HAL_FATAL
+and does not return.
+A driver that uses ports therefore belongs only on a platform that has them.
+Devices on other platforms are reached with
+.BR kern_mmio (9).
+.SH RETURN VALUES
+The
+.B kern_io_in
+functions return the value that was read.
+The
+.B kern_io_out
+functions return nothing.
+No function reports an error.
+.SH EXAMPLES
+Reading the value of an 8-bit register that is reached through an index
+port and a data port, as on several PC devices:
+.PP
+.RS
+.nf
+.EX
+#include <kern/device-io.h>
+
+static uint8_t
+read_indexed(uint16_t base, uint8_t index)
+{
+	kern_io_out8(base, index);
+	return kern_io_in8(base + 1);
+}
+.EE
+.fi
+.RE
+.SH SEE ALSO
+.BR kern_io_barrier (9),
+.BR kern_mmio (9),
+.BR hal_io (9)

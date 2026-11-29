@@ -1,0 +1,104 @@
+.TH HAL_PMEM 9
+.SH NAME
+hal_pmem, hal_pmem_get_total_size, hal_pmem_alloc, hal_pmem_alloc_limited, hal_pmem_free, hal_pmem_to_kernel \- the physical memory allocator
+.SH SYNOPSIS
+.nf
+.B #include <hal/hal.h>
+.PP
+.B size_t hal_pmem_get_total_size(void);
+.BI "int hal_pmem_alloc(size_t " req_size ", size_t " req_align ", hal_physaddr_t *" block ");"
+.BI "int hal_pmem_alloc_limited(size_t " req_size ", size_t " req_align ", hal_physaddr_t " max_paddr ,
+.BI "    size_t " boundary ", hal_physaddr_t *" block ");"
+.BI "int hal_pmem_free(hal_physaddr_t *" block ", size_t " size ");"
+.BI "void *hal_pmem_to_kernel(hal_physaddr_t " paddr ");"
+.fi
+.SH DESCRIPTION
+The HAL owns the physical RAM of the machine and hands it out in blocks of
+whole pages (4096 bytes).
+A machine may divide its RAM into regions, such as the memory below 16 MB or
+below 4 GB that some devices can reach; the HAL knows the regions.
+.B hal_pmem_alloc
+allocates a block and does not map it to a virtual address.
+RAM is mapped, writable, in the kernel half of the address space at a fixed
+offset (the
+.I direct map ),
+and
+.B hal_pmem_to_kernel
+turns a block address into the address to use.
+.TP
+.B hal_pmem_get_total_size
+Returns the size in bytes of the RAM the allocator manages.
+.TP
+.B hal_pmem_alloc
+Allocates a block of at least
+.I req_size
+bytes, rounded up to a whole number of pages, whose address is a multiple
+of
+.IR req_align .
+An alignment of 0 means one page; otherwise it must be a power of two that is
+not below one page.
+The address of the block is stored in
+.IR *block .
+.TP
+.B hal_pmem_alloc_limited
+Allocates a block that a device can reach.
+.I max_paddr
+is the highest physical address the device can address: the whole block lies
+at or below it.
+.I boundary ,
+when it is not zero, is a power-of-two size of block that the returned range
+must not cross, for engines whose transfer counter does not carry into the
+upper address bits.
+A request larger than
+.I boundary
+cannot be satisfied.
+.TP
+.B hal_pmem_free
+Returns a block.
+.I size
+must be the size that was requested for the matching allocation, which the
+HAL rounds up as it did then; a smaller size frees only the first pages
+and splits the block, so the rest stays allocated.
+On success
+.I *block
+is set to 0, which makes a second free of the same variable visible.
+.TP
+.B hal_pmem_to_kernel
+Translates a physical RAM address to its address in the direct map.
+It is a pure address translation and never fails for managed RAM.
+Device memory is not direct-mapped; map it with
+.BR hal_space_map_device (9).
+Returns null for an address outside managed RAM.
+.SH RETURN VALUES
+The three functions that return
+.I int
+return
+.B HAL_OK
+on success.
+.SH ERRORS
+.TP
+.B HAL_ERR_INVALID
+.I block
+is null, the size is 0 or too large to round up, the alignment is not
+acceptable, or the boundary is not a power of two.
+For
+.BR hal_pmem_free :
+the address is not page aligned or does not lie in managed RAM.
+.TP
+.B HAL_ERR_NOMEM
+No block that satisfies the request is free.
+.TP
+.B HAL_ERR_STATE
+.BR hal_pmem_free :
+a page of the range is not allocated, or is reserved by the HAL.
+.SH NOTES
+The functions take a lock of the allocator with interrupts off and may be
+called from interrupt context.
+The x86_64 port keeps recently freed single pages on a stack, from which
+.B hal_pmem_alloc
+serves a request for one page with no alignment beyond a page.
+.SH SEE ALSO
+.BR hal (9),
+.BR hal_pmem_map_uncached (9),
+.BR hal_space_map_device (9),
+.BR hal_get_memstat (9)

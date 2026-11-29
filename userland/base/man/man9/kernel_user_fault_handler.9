@@ -1,0 +1,107 @@
+.TH KERNEL_USER_FAULT_HANDLER 9
+.SH NAME
+kernel_user_fault_handler, kernel_sys_fault_handler \- faults and traps
+.SH SYNOPSIS
+.nf
+.B #include <hal/hal.h>
+.PP
+.B enum hal_trap_cause {
+.B "    HAL_TRAP_CAUSE_PAGE_FAULT, HAL_TRAP_CAUSE_ILLEGAL_INSN,"
+.B "    HAL_TRAP_CAUSE_BREAKPOINT, HAL_TRAP_CAUSE_ALIGNMENT,"
+.B "    HAL_TRAP_CAUSE_MACHINE_CHECK, HAL_TRAP_CAUSE_ARITHMETIC,"
+.B "    HAL_TRAP_CAUSE_PROTECTION, HAL_TRAP_CAUSE_SINGLE_STEP,"
+.B "    HAL_TRAP_CAUSE_DEBUG_POINT, HAL_TRAP_CAUSE_OTHER"
+.B };
+.B "enum hal_trap_mode { HAL_TRAP_MODE_READ, HAL_TRAP_MODE_WRITE, HAL_TRAP_MODE_EXEC, HAL_TRAP_MODE_NONE };"
+.B "enum hal_trap_ret { HAL_TRAP_RET_SUCCESS, HAL_TRAP_RET_FAILED };"
+.PP
+.BI "int kernel_user_fault_handler(enum hal_trap_cause " cause ", enum hal_trap_mode " mode ,
+.BI "    uintptr_t " pc ", uintptr_t " address ", uintptr_t " vector ", uintptr_t " error_code ");"
+.BI "int kernel_sys_fault_handler(enum hal_trap_cause " cause ", enum hal_trap_mode " mode ,
+.BI "    uintptr_t " pc ", uintptr_t " address ", uintptr_t " vector ", uintptr_t " error_code ");"
+.fi
+.SH DESCRIPTION
+The kernel defines these two functions for the HAL to call when the processor
+takes a synchronous exception that is not a system call: a page fault, an
+illegal instruction, a breakpoint, an alignment fault, an arithmetic error,
+and the traps of the debugger.
+The HAL turns the processor's own description of the exception into the
+arguments:
+.TP
+.I cause
+One of
+.BR "enum hal_trap_cause" .
+.B HAL_TRAP_CAUSE_SINGLE_STEP
+is the trap of a task that was asked to execute one instruction
+.RB ( hal_task_set_single_step (9)).
+.B HAL_TRAP_CAUSE_DEBUG_POINT
+says that a hardware debug point matched
+.RB ( hal_task_set_debug_points (9));
+the mode then says whether it matched an instruction, a load or a store and
+.I address
+is the one that matched; which register held it is the architecture's
+business and is not reported.
+.TP
+.I mode
+How the faulting access was made: read, write, execute, or none for an
+exception that is not an access.
+.TP
+.I pc
+The program counter of the faulting instruction.
+.TP
+.I address
+The address of the access of a page fault or alignment fault; for a debug
+point, the matching address; otherwise 0 or an unspecified value.
+.TP
+.I vector, error_code
+The architecture's raw numbers, for the kernel's records: on x86_64 the
+exception vector and the error code; on arm64 the exception class and the
+syndrome register; on riscv64 the cause and the trap value.
+.PP
+The functions return
+.B HAL_TRAP_RET_SUCCESS
+when the exception was handled and
+.B HAL_TRAP_RET_FAILED
+when it was not.
+.TP
+.B kernel_user_fault_handler
+A fault in user mode.
+A user frame is active, and local interrupts are masked on entry and on a
+normal return.
+The kernel owns the accounting of faults and any interruptible window in
+which it resolves one.
+On
+.B HAL_TRAP_RET_SUCCESS
+the HAL goes through
+.BR kernel_user_return_handler (9)
+and returns to user mode, which retries the instruction (or, when the kernel
+has made the task enter a signal handler, runs the handler).
+.B HAL_TRAP_RET_FAILED
+leaves the HAL no way to continue: it stops the system with
+.BR HAL_FATAL .
+.IP
+The kernel's function offers a page fault to the address space of the
+process, which can resolve it and retry; every other fault, and a page fault
+that is not resolved, is delivered to the faulting thread as a signal
+(for example SIGSEGV for a bad address and SIGTRAP for the traps of the
+debugger), and counts as handled.
+It returns
+.B HAL_TRAP_RET_FAILED
+only for a fault outside any process or when the signal cannot be sent.
+.TP
+.B kernel_sys_fault_handler
+A fault in the kernel itself.
+No user frame is published and the HAL keeps its own saved frame.
+.B HAL_TRAP_RET_SUCCESS
+resumes the interrupted kernel code.
+.B HAL_TRAP_RET_FAILED
+leaves the register diagnostics and the stop to the HAL, which prints them and
+stops the system.
+The kernel's function always returns
+.BR HAL_TRAP_RET_FAILED ,
+after it has recorded the fault in its log and has taken back the console, so
+that the stop is readable.
+.SH SEE ALSO
+.BR hal_task (9),
+.BR hal_task_set_single_step (9),
+.BR kernel_syscall_handler (9)

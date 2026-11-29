@@ -1,0 +1,142 @@
+.TH DRV_ACPI_EVENTS_INIT 9
+.SH NAME
+drv_acpi_events_init, drv_acpi_sci_irq, drv_acpi_sci_interrupt, drv_acpi_events_process \- the ACPI system control interrupt and its events
+.SH SYNOPSIS
+.nf
+.B #include <drivers/acpi/acpi.h>
+.PP
+.BI "int drv_acpi_events_init(const uint8_t *" fadt ", size_t " length ");"
+.B "unsigned drv_acpi_sci_irq(void);"
+.B "bool drv_acpi_sci_interrupt(void);"
+.B "void drv_acpi_events_process(void);"
+.fi
+.SH DESCRIPTION
+An ACPI platform signals events to the operating system through one
+interrupt, the SCI (system control interrupt).
+The events are of two kinds.
+A fixed event is a bit of the PM1 event registers, such as the power button
+or the sleep button.
+A general-purpose event, a GPE, is a bit in the GPE register blocks; firmware
+handles it with a control method named _Lxx (level triggered) or _Exx
+(edge triggered), where xx is the number of the GPE in hexadecimal, or a
+driver handles it with a C function.
+.PP
+The kernel handles the interrupt in two parts.
+The interrupt handler calls
+.BR drv_acpi_sci_interrupt ,
+which only reads the status registers, masks the events that fired and
+records them.
+A kernel thread, the event thread, then calls
+.BR drv_acpi_events_process ,
+which runs the handlers and the AML methods, clears the status of each event
+and unmasks it again.
+The kernel starts the thread, takes the interrupt that
+.B drv_acpi_sci_irq
+reports and calls these functions; a driver does not call them, and
+instead installs handlers with
+.BR drv_acpi_fixed_event_install (9).
+.SS drv_acpi_events_init
+Prepares the event hardware.
+.I fadt
+is the FADT, the fixed ACPI description table, and
+.I length
+its length in bytes; both come from the table finder (see
+.BR drv_acpi_attach (9)).
+It
+.IP \(bu 3
+reads the registers' places from the FADT;
+.IP \(bu 3
+reads the S5 soft-off state from \e_S5 and the reset register, for
+.BR drv_acpi_poweroff (9)
+and
+.BR drv_acpi_reset_machine (9);
+.IP \(bu 3
+switches the platform into ACPI mode, by writing the enable value to the SMI
+command port, when the platform is not in it yet, and waits for the switch
+(up to about 300 milliseconds);
+.IP \(bu 3
+masks and clears every fixed event and every GPE, and enables the Global Lock
+event;
+.IP \(bu 3
+finds the GPEs that some device's _PRW names, which only wake the system,
+and the GPEs that have an _Lxx or _Exx method;
+.IP \(bu 3
+enables the GPEs that have a method and are not only for waking the system
+(a GPE that is also named by a _PRW is kept masked at runtime; see
+.BR drv_acpi_gpe_runtime_enable (9)).
+.PP
+The GPEs of the two blocks are numbered from 0 for the first block and
+from the FADT's GPE1_BASE for the second; the interpreter keeps only the
+numbers below 256.
+It returns 0, or
+.B EINVAL
+when
+.I fadt
+is
+.B NULL
+or shorter than the 116 bytes of the first FADT revision,
+.B ENOTSUP
+for a hardware-reduced platform, which has no fixed events and no GPE blocks,
+.B ENODEV
+when the FADT gives no PM1a event block of at least 4 bytes, or no PM1a
+control block,
+.B ETIMEDOUT
+when the platform does not enter ACPI mode, or the error of a port access.
+The soft-off and reset information is read before these failures, so
+.BR drv_acpi_poweroff (9)
+and
+.BR drv_acpi_reset_machine (9)
+work on a platform where this function returns
+.B ENOTSUP
+or
+.BR ENODEV .
+.PP
+It must be called after the tables are loaded, once, and before
+the SCI is taken.
+.SS drv_acpi_sci_irq
+Returns the interrupt number that the SCI arrives on, from the FADT's SCI_INT
+field.
+It returns 0 before
+.B drv_acpi_events_init
+has read the FADT.
+.SS drv_acpi_sci_interrupt
+Called from the SCI's interrupt handler.
+It reads PM1_STS and PM1_EN and each GPE block's status, masks and records
+every event that fired and that is enabled, and returns true when anything is
+pending for
+.BR drv_acpi_events_process ,
+false otherwise.
+It touches hardware registers only: it runs no AML and calls no driver
+handler, takes the spin lock that the event code shares, and may be called
+in interrupt context.
+It returns false before
+.B drv_acpi_events_init
+has finished.
+During a sleep (see
+.BR drv_acpi_events_sleep_begin (9))
+it also keeps the first GPE that fired.
+.SS drv_acpi_events_process
+Called from the event thread after
+.B drv_acpi_sci_interrupt
+reported work.
+It takes everything that was recorded, and handles it:
+.IP \(bu 3
+each fixed event that fired: its status is cleared, its handler is called
+(if one was installed), and the event is enabled again;
+.IP \(bu 3
+each GPE that fired: an edge-triggered GPE has its status cleared first, and
+a level-triggered one after its handler; the GPE's driver handler is called,
+or its method is evaluated (a failed method is written to the kernel log),
+or, when it has neither, the GPE stays masked from then on; the GPE is
+then unmasked again if it should be enabled (at runtime, or armed during a
+sleep).
+.PP
+The handlers run in the event thread and may evaluate AML.
+The thread runs one handler at a time, so a handler stays short.
+The function is called from the event thread only.
+.SH SEE ALSO
+.BR acpi (9),
+.BR drv_acpi_attach (9),
+.BR drv_acpi_fixed_event_install (9),
+.BR drv_acpi_events_sleep_begin (9),
+.BR drv_acpi_poweroff (9)

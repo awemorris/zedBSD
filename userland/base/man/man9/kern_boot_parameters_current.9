@@ -1,0 +1,66 @@
+.TH KERN_BOOT_PARAMETERS_CURRENT 9
+.SH NAME
+kern_boot_parameters_current, kern_boot_parameters_initialize, kern_boot_parameters_source_present \- the boot parameters of the running system
+.SH SYNOPSIS
+.nf
+.B #include <kern/boot.h>
+.PP
+.BI "int kern_boot_parameters_initialize(const char *" input ,
+.BI "    size_t " input_capacity ");"
+.BI "const struct kern_boot_parameters *kern_boot_parameters_current(void);"
+.BI "int kern_boot_parameters_source_present(void);"
+.fi
+.SH DESCRIPTION
+The kernel parses the boot parameters once, early in start-up, and keeps the
+result for the whole run.
+These functions set and read that record.
+It is an ordinary
+.B struct kern_boot_parameters
+that the readers described in
+.BR kern_boot_parameters (9)
+accept.
+.PP
+The functions take no lock and do not sleep.
+The record is written only by
+.BR kern_boot_parameters_initialize ,
+which the kernel calls once at start-up; a driver does not call it.
+After a successful call the record is not changed, so any context may read
+it.
+.SS Errors
+.B kern_boot_parameters_initialize
+returns 0 on success and a positive error number from
+.I <uapi/errno.h>
+on failure; the error numbers are those of
+.BR kern_boot_parameters_parse ,
+described in
+.BR kern_boot_parameters (9).
+.TP
+.B kern_boot_parameters_initialize
+Parses
+.I input
+as
+.B kern_boot_parameters_parse
+does, into the record of the system, and remembers whether the parse
+succeeded and whether an input was given at all.
+After a failure the record is not valid and the next two functions report
+it so.
+When the kernel gets an error here at start-up, it logs the error and goes
+idle without starting the system.
+.TP
+.B kern_boot_parameters_current
+Returns a pointer to the record, or a null pointer while there is no valid
+record: before the call to
+.B kern_boot_parameters_initialize
+or after it failed.
+The pointer stays valid for the whole run.
+.TP
+.B kern_boot_parameters_source_present
+Returns 1 when the record is valid and was parsed from a real string, and 0
+otherwise.
+A string that is present but empty gives 1.
+Parameters that were not supplied at all, which the kernel parses as a null
+input with a capacity of zero, give 0.
+.SH SEE ALSO
+.BR kern_boot_parameters (9),
+.BR kern_boot_handoff (9),
+.BR zedbsd.cfg (5)

@@ -1,0 +1,107 @@
+.TH HAL_IRQ_SUSPEND 9
+.SH NAME
+hal_irq_set_wake, hal_irq_suspend, hal_irq_resume \- hold the interrupts for a system sleep
+.SH SYNOPSIS
+.nf
+.B #include <hal/hal.h>
+.PP
+.BI "int hal_irq_set_wake(int " irq ", bool " enable ");"
+.B int hal_irq_suspend(void);
+.B int hal_irq_resume(void);
+.fi
+.SH DESCRIPTION
+During a system sleep (suspend to idle) the kernel masks the interrupt
+sources that are not needed to wake the system.
+.TP
+.B hal_irq_set_wake
+Arms (if
+.I enable
+is true) or disarms an IRQ as a wake source.
+An armed IRQ stays delivered while
+.B hal_irq_suspend
+holds the other sources masked.
+The setting is kept until it is changed, outlives any number of
+suspensions, and changes nothing while the system runs.
+The kernel arms the IRQs of the devices that may wake the system (the ACPI
+system control interrupt, the line of a wake device) and no other.
+The IRQ's own mask
+.RB ( hal_irq_mask (9))
+is separate: an armed IRQ that the kernel keeps masked does not wake the
+system.
+.I irq
+is a numbered or a message-signalled IRQ.
+.TP
+.B hal_irq_suspend
+Masks every interrupt source that the HAL routes system-wide, except the
+IRQs armed by
+.BR hal_irq_set_wake ,
+until
+.BR hal_irq_resume .
+It covers the numbered and the message-signalled IRQs, registered or not.
+It leaves alone the sources local to a processor (each processor's tick and
+private sources, which
+.BR hal_cpu_idle_suspend (9)
+quiets on its own processor) and the notifications between processors
+.RB ( hal_cpu_notify (9)
+and the HAL's own cross-processor operations), which stay delivered.
+.IP
+An armed IRQ that arrives meanwhile is dispatched to its handler as it is
+at run time, on the processor it is routed to; nothing is held back for
+later, so its handler must be one that can run while its device is
+suspended.
+A masked IRQ that arrives anyway (a message that a device still sends) is
+acknowledged and dropped.
+While the suspension lasts,
+.BR hal_irq_mask (9)
+and
+.BR hal_irq_unmask (9)
+of a masked IRQ change only what
+.B hal_irq_resume
+puts back; of an armed IRQ they act at once.
+Only one suspension is held at a time.
+.TP
+.B hal_irq_resume
+Puts back the state of every source
+.B hal_irq_suspend
+changed: each IRQ is delivered or masked as the kernel last asked.
+.SH RETURN VALUES
+.B HAL_OK
+on success.
+On an error nothing was changed.
+.SH ERRORS
+.TP
+.B HAL_ERR_INVALID
+.BR hal_irq_set_wake :
+.I irq
+does not exist (on x86_64 also IRQ 0, the tick of the processor).
+.TP
+.B HAL_ERR_STATE
+.BR hal_irq_set_wake :
+a suspension is in effect.
+.BR hal_irq_suspend :
+the sources are already suspended.
+.BR hal_irq_resume :
+they were not suspended.
+.TP
+.B HAL_ERR_UNSUPPORTED
+.BR hal_irq_set_wake ,
+.BR hal_irq_suspend :
+the platform cannot do it, either because the controller cannot keep one
+IRQ delivered while the others are masked or because the port has no
+suspend state.
+.PP
+Of the ports described here only x86_64 implements the functions.
+On arm64 and riscv64
+.B hal_irq_set_wake
+and
+.B hal_irq_suspend
+return
+.B HAL_ERR_UNSUPPORTED
+and
+.B hal_irq_resume
+returns
+.BR HAL_ERR_STATE .
+.SH SEE ALSO
+.BR hal_irq (9),
+.BR hal_cpu_idle (9),
+.BR hal_cpu_notify (9)

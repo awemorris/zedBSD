@@ -1,0 +1,114 @@
+.TH KERN_IRQ_SET_MODE 9
+.SH NAME
+kern_irq_set_mode, kern_irq_set_wake \- set the trigger mode of a line and arm it as a wake source
+.SH SYNOPSIS
+.nf
+.B #include <kern/irq.h>
+.PP
+.B #define KERN_IRQ_TRIGGER_EDGE 0U
+.B #define KERN_IRQ_TRIGGER_LEVEL 1U
+.B #define KERN_IRQ_POLARITY_HIGH 0U
+.B #define KERN_IRQ_POLARITY_LOW 1U
+.PP
+.BI "int kern_irq_set_mode(int " irq ", unsigned " trigger ", unsigned " polarity ");"
+.BI "int kern_irq_set_wake(int " irq ", int " enable ");"
+.fi
+.SH DESCRIPTION
+.TP
+.B kern_irq_set_mode
+Sets how the line
+.I irq
+signals an interrupt.
+.I trigger
+is
+.B KERN_IRQ_TRIGGER_EDGE
+or
+.BR KERN_IRQ_TRIGGER_LEVEL ,
+and
+.I polarity
+is
+.B KERN_IRQ_POLARITY_HIGH
+or
+.BR KERN_IRQ_POLARITY_LOW .
+A driver gives the values that the description of the device, such as the
+resources of its ACPI entry or its device tree node, names.
+Any other value of
+.I trigger
+or
+.I polarity
+gives
+.BR EINVAL .
+On x86_64 the line is masked while its configuration changes and its mask
+state is kept; on arm64 the line must already be masked, or the call fails.
+A driver normally masks the line and sets the mode before it registers the
+handler and unmasks the line (see
+.BR kern_irq (9)).
+.TP
+.B kern_irq_set_wake
+Arms the line as a wake source of a system sleep if
+.I enable
+is not zero, and disarms it if it is zero.
+During a system sleep (suspend to idle) the kernel holds the interrupt sources
+that are not needed to wake the system masked; an armed line stays delivered.
+Its handler then runs while the devices may be suspended, so it must only
+record what happened and must not touch a device that is in a low-power state.
+The setting is kept until it is changed.
+The line's own mask is separate: an armed line that the kernel keeps masked does
+not wake the system.
+.PP
+The kernel arms only the lines of the devices that may wake the system, such
+as the system control interrupt of ACPI, which is armed when its handler is
+installed.
+.I irq
+is a numbered line or a message-signalled vector
+.RB ( kern_irq_msi (9)).
+.SH RETURN VALUES
+Both functions return 0 on success and a positive error number otherwise.
+On an error from
+.B kern_irq_set_wake
+nothing was changed.
+.SH ERRORS
+.TP
+.B EINVAL
+The trigger or the polarity is not one of the two values; the line does not
+exist (on x86_64 also 0); or the HAL refuses the number.
+.TP
+.B EBUSY
+.B kern_irq_set_mode
+x86_64: the line is being delivered or its handler is being removed; arm64:
+the line is not masked.
+.B kern_irq_set_wake
+a system sleep is in effect.
+.TP
+.B ENOTSUP
+The interrupt controller or the port cannot represent the request: on x86_64
+a message-signalled vector has a fixed mode; on arm64 only active-high lines
+are accepted, and on riscv64 only level-triggered, active-high lines, which is
+all that the PLIC has; and
+.B kern_irq_set_wake
+is available on x86_64 only.
+.SH EXAMPLES
+Setting the mode of a level-triggered, active-high line before the handler
+is installed (the mask is dealt with as in
+.BR kern_irq (9)):
+.PP
+.RS
+.nf
+.EX
+#include <kern/irq.h>
+
+static int
+prepare_line(int irq)
+{
+	kern_irq_mask(irq);
+	return kern_irq_set_mode(irq, KERN_IRQ_TRIGGER_LEVEL,
+	    KERN_IRQ_POLARITY_HIGH);
+}
+.EE
+.fi
+.RE
+.SH SEE ALSO
+.BR kern_irq (9),
+.BR kern_irq_msi (9),
+.BR hal_irq (9),
+.BR hal_irq_suspend (9)

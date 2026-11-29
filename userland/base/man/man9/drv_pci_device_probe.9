@@ -1,0 +1,148 @@
+.TH DRV_PCI_DEVICE_PROBE 9
+.SH NAME
+drv_pci_device_probe, drv_pci_device_detach, drv_pci_device_reprobe, drv_pci_device_probe_deferred, drv_pci_probe_deferred \- attach and detach the driver of a PCI function
+.SH SYNOPSIS
+.nf
+.B #include <drivers/pci/pci.h>
+.PP
+.BI "int drv_pci_device_probe(struct drv_pci_device *" device ");"
+.BI "int drv_pci_device_detach(struct drv_pci_device *" device ", unsigned " flags ");"
+.BI "int drv_pci_device_reprobe(struct drv_pci_device *" device ");"
+.BI "bool drv_pci_device_probe_deferred(const struct drv_pci_device *" device ");"
+.B int drv_pci_probe_deferred(void);
+.fi
+.SH DESCRIPTION
+These functions bind a driver to a PCI function and unbind it.
+The core calls them itself: a scan probes each function it finds, registering
+a driver probes the functions that have no driver, and resuming from a sleep
+state reprobes a function that lost its state.
+A driver or a host bridge driver calls them to change a binding by hand.
+Errors are reported as described in
+.BR pci (9).
+.PP
+The core serializes probe, detach and the publication of a service for one
+function.
+While one of them runs on a function, a second one returns
+.BR EBUSY .
+.SS Probe
+.B drv_pci_device_probe
+chooses a driver for
+.I device
+and attaches it.
+It asks each registered driver for its score (see
+.BR drv_pci_id_match (9)),
+in the order of registration, and picks the highest score, the first
+registered driver winning a tie.
+It then calls the
+.I attach
+function of that driver with the function and the matching table entry.
+If
+.I attach
+returns 0 the function is bound to the driver.
+If the driver staged a service with
+.BR drv_pci_device_set_service (9),
+the core then calls the
+.I publish
+function of the service; if that fails the core detaches the driver again
+(see below) and returns the error of
+.IR publish ;
+if that detach fails too, the function stays bound and a later
+.B drv_pci_device_detach
+can finish it.
+.PP
+The function returns 0 when the driver and its service are both attached, and
+otherwise:
+.TP
+.B EINVAL
+.I device
+is null.
+.TP
+.B EBUSY
+Another probe or detach of the function is running, or the function already
+has a driver.
+.TP
+.B ENODEV
+No driver matches the function.
+A driver registered later is offered the function by
+.BR drv_pci_driver_register (9).
+.TP
+.B EAGAIN
+The function waits for its host to assign a memory BAR (see below).
+.PP
+Any other value is the error returned by
+.I attach
+or
+.IR publish .
+.SS Detach
+.B drv_pci_device_detach
+undoes a probe.
+If the driver staged a service and it was published, the core first calls
+its
+.I unpublish
+function.
+It then calls the driver's
+.I detach
+function with
+.IR flags ,
+which the core passes on unchanged
+.RB ( DRV_PCI_DETACH_FORCE
+and
+.B DRV_PCI_DETACH_QUIET
+are defined for the driver's use; see
+.BR drv_pci_driver_register (9)).
+When both succeed the core forgets the driver, the driver's data pointer and
+the service, and the function can be offered to a driver again.
+If either fails, the error is returned, the function stays bound and nothing
+that was kept is forgotten, so the detach may be tried again.
+The function returns
+.B EINVAL
+when
+.I device
+is null or the function has no driver, and
+.B EBUSY
+when another probe or detach of the function is running.
+.SS Reprobe
+.B drv_pci_device_reprobe
+detaches the driver of the function, if any, with the flags 0, and probes the
+function again.
+It returns the error of the detach when that fails, and otherwise the result
+of the probe.
+The core uses it when the
+.I resume
+function of a driver returns
+.BR ESTALE .
+.SS Deferred probes
+Some platforms leave the memory BARs of functions without an address, which
+the core sees as a BAR with a size and the address 0.
+A host bridge that can place them itself sets
+.I defer_unassigned
+in its operations table (see
+.BR drv_pci_bus_create_root (9)).
+Until
+.B drv_pci_probe_deferred
+is called, a probe of a function on such a root bus that has a driver to
+attach and a memory BAR with the address 0 does nothing but record that the
+function waits, and returns
+.BR EAGAIN .
+.PP
+.B drv_pci_device_probe_deferred
+returns true when
+.I device
+is waiting in that way, and false when it is not or when it is null.
+.PP
+.B drv_pci_probe_deferred
+ends the waiting on every root bus: later probes attach functions as they are,
+and each function that waited is probed.
+The host calls it when it has given the waiting BARs what addresses it could.
+A function whose BAR is still without an address is probed too; its driver
+reports that it cannot map the BAR.
+The function always returns 0.
+.SH SEE ALSO
+.BR pci (9),
+.BR drv_pci_driver_register (9),
+.BR drv_pci_id_match (9),
+.BR drv_pci_device_set_service (9),
+.BR drv_pci_bus_create_root (9)
+.SH BUGS
+.B drv_pci_probe_deferred
+looks only at the functions on root buses.

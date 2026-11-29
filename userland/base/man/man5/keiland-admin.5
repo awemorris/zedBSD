@@ -1,0 +1,218 @@
+.TH KEILAND-ADMIN 5
+.SH NAME
+keiland-admin \- the definitions of the administrator actions of the desktop
+.SH DESCRIPTION
+An administrator action is a program that a person at the desktop may run as
+the superuser, after the person has allowed it in a dialog of the desktop.
+Each action is defined by one file in the directory
+.IR /etc/keiland/admin.d ,
+and the name of the file is the name of the action.
+A program asks for an action with
+.BR klsudo (1).
+The session manager reads the definition, checks the request against it, has
+the compositor ask the person, and then starts the program.
+.PP
+A definition says which program is run, which sets of arguments are allowed,
+the texts of the dialog, and who is asked and how.
+A request is accepted only when it names an action that has a definition and
+the arguments it gives are one of the allowed sets exactly.
+There are no patterns.
+.SS Name of the action
+The name is 1 to 32 characters, from lowercase letters, digits and dashes,
+and does not begin with a dash.
+A name with a dot, a capital letter or any other character is not the name
+of an action.
+.SS Syntax
+A definition is a text file of at most 4096 bytes.
+Each line is one item:
+.PP
+.RS
+.EX
+key value
+.EE
+.RE
+.PP
+The key and the value are separated by blanks or tabs, and blanks at the
+beginning and the end of the line are removed.
+An empty line, and a line whose first non-blank character is
+.BR # ,
+are skipped.
+A key is up to 24 characters and a value up to 400 bytes.
+A control character in the file, other than a tab, makes the definition
+invalid; a carriage return is one.
+.PP
+A line with a key that is not known, a key given twice, a value that is too long or a
+word that is not allowed makes the whole definition invalid, so that a mistake
+never makes a definition looser.
+The keys that may be given more than once are
+.BR argv ,
+and
+.B title
+and
+.B message
+once for each language.
+An invalid definition is not an action, and a request for it is refused as
+not found.
+.PP
+The program must be defined, with at least one set of arguments, and with a
+title and a message that have no language.
+.SS Keys
+.TP
+.BI program " path"
+The program that runs as the superuser.
+The path is absolute and shorter than 256 bytes.
+Each of its components is made of letters, digits and the characters
+.BR . ,
+.BR _ ,
+.B +
+and
+.BR \- ,
+and none is empty,
+.B .
+or
+.BR .. .
+.TP
+.BI argv " word ..."
+One set of arguments the program may be given, in order.
+A set has up to 8 words, each of up to 64 bytes, and no more than 256 bytes
+when they are joined by single spaces.
+A word is made of letters, digits and the characters
+.BR . ,
+.BR _ ,
+.BR / ,
+.BR : ,
+.BR = ,
+.BR @ ,
+.BR + ,
+the comma and
+.BR \- .
+A line
+.B argv
+with no word is the set with no argument.
+The key may be given up to 16 times, once for each allowed set.
+.TP
+.B title\fR[\fB.\fIlanguage\fR]\fI text
+The title of the dialog.
+It is 1 to 80 bytes of UTF-8 text with no control character.
+The line
+.B title
+gives the text that is used when no text is given for the language of the
+desktop.
+.TP
+.B message\fR[\fB.\fIlanguage\fR]\fI text
+What the dialog says will happen.
+The form is that of the title, with up to 400 bytes.
+.PP
+.I language
+is two or three lowercase letters, which may be followed by a dash and 2 to 8
+letters or digits, as in
+.B ja
+or
+.BR zh\-CN .
+At most eight languages may be given besides the one without a language, and
+each only once.
+The dialog uses the text whose language is that of the desktop, language and
+region if there is one, then the language alone, then the text with no
+language.
+.TP
+.BI wheel " method"
+How the superuser and the members of the group
+.B wheel
+are asked:
+.B consent
+asks them to allow the action,
+.B password
+asks for their password, and
+.B refuse
+does not let them run it.
+The default is
+.BR consent .
+.TP
+.BI others " method"
+How any other user is asked:
+.B admin\-password
+asks for the password of an administrator, and
+.B refuse
+does not let them run it.
+The default is
+.BR refuse .
+.TP
+.BI keep " time"
+How long an allowance is kept, so that a later request for the same action does
+not ask again:
+.B none
+keeps nothing,
+.B client
+keeps it while the program that asked is connected to the desktop, and a number
+of 1 to 300 gives seconds.
+The default is
+.BR none .
+.TP
+.BI streams " stream ..."
+Which streams the program may be given, from
+.BR input ,
+.B output
+and
+.BR error ,
+each at most once and at least one.
+The input is always given to the program, to be its means of being stopped,
+whatever is listed.
+The default is
+.BR "input output" .
+.TP
+.BI display " value"
+.B wayland
+for a program that is a desktop program: the compositor lends it a connection
+of its own, which it receives as
+.BR WAYLAND_SOCKET .
+.B none
+for any other program.
+The default is
+.BR none .
+.SS Trust
+The directory, the definition and the program are opened from the root of the
+file system, one directory at a time, without following a symbolic link.
+Every directory on the way, the definition and the program must be owned by
+the superuser and must not be writable by the group or by others, or the
+action is refused.
+The program must be executable by its owner.
+.PP
+The program is opened when the request is made, and that file is the one run,
+so it is the program the person is shown.
+.SH FILES
+.TP
+.I /etc/keiland/admin.d/action
+The definition of the action
+.IR action .
+.SH EXAMPLES
+The definition of the installer:
+.PP
+.RS
+.EX
+program /bin/installer
+argv
+title Install zedBSD
+message The installer will run as the administrator and can write the disks.
+wheel consent
+others refuse
+streams input output error
+display wayland
+.EE
+.RE
+.SH SEE ALSO
+.BR klsudo (1),
+.BR sessiond (8)
+.SH BUGS
+The methods
+.B password
+for
+.B wheel
+and
+.B admin\-password
+for
+.B others
+are accepted in a definition, but the session manager does not implement them:
+a request that needs one is refused.
+Only
+.B consent
+lets an action run.

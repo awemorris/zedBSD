@@ -1,0 +1,229 @@
+.TH SCHED 9
+.SH NAME
+sched, sched_init, sched_prepare_thread, sched_add, sched_unlink, sched_wakeup, sched_awake_from_sleep, sched_interrupt, sched_switch, sched_yield, sched_preempt_point, sched_notify_task, sched_ticks, sched_has_runnable, sched_cpu_time, sched_set_cpu, sched_nice_priority, sched_set_process_priority \- the scheduler
+.SH SYNOPSIS
+.nf
+.B #include <kern/sched.h>
+.PP
+.B #define SCHED_PRIOR_LEVELS 16
+.B #define SCHED_PRIOR_HIGH 0
+.B #define SCHED_PRIOR_LOW 15
+.B #define SCHED_PRIORITY_DEFAULT 8
+.B #define SCHED_QUANTUM_MS 10U
+.PP
+.B void sched_init(void);
+.BI "int sched_prepare_thread(struct thread *" thread ");"
+.BI "void sched_add(struct thread *" thread ");"
+.BI "void sched_unlink(struct thread *" thread ");"
+.BI "void sched_wakeup(struct thread *" thread ");"
+.BI "void sched_awake_from_sleep(struct thread *" thread ");"
+.BI "void sched_interrupt(struct thread *" thread ");"
+.B void sched_switch(void);
+.B void sched_yield(void);
+.B void sched_preempt_point(void);
+.BI "void sched_notify_task(kern_task_handle_t " task ");"
+.B uint64_t sched_ticks(void);
+.B int sched_has_runnable(void);
+.BI "int sched_cpu_time(kern_cpu_id_t " cpu ", struct sched_cpu_time *" time ");"
+.BI "int sched_set_cpu(struct thread *" thread ", kern_cpu_id_t " cpu ", enum sched_cpu_affinity " affinity ");"
+.BI "int sched_nice_priority(int " nice_value ");"
+.BI "void sched_set_process_priority(struct process *" process ", int " priority ");"
+.fi
+.SH DESCRIPTION
+The scheduler decides which thread runs on which CPU.
+Each CPU has its own queues of runnable threads and a queue of sleeping threads
+that have a deadline; the CPU's queues are guarded by a lock of the CPU.
+A thread has a priority from
+.B SCHED_PRIOR_HIGH
+(0, runs first) to
+.B SCHED_PRIOR_LOW
+(15), and a thread gets the CPU for a quantum of
+.B SCHED_QUANTUM_MS
+milliseconds before another thread of its priority gets a turn.
+The user default is
+.BR SCHED_PRIORITY_DEFAULT .
+.PP
+A thread is a free thread, which any idle CPU may take from the queue of a
+busy one, or a bound thread, which stays on its CPU.
+Every thread is free until
+.B sched_set_cpu
+binds it.
+.PP
+Most code does not call these functions directly.
+A driver creates a thread with
+.BR kthread_create (9),
+sleeps and wakes with
+.BR waitq (9)
+or
+.BR mutex (9),
+and reads the time with
+.BR clock_ticks (9).
+The functions of this page are for the kernel's own thread, wait and
+process code, and for the rare driver that has to place a thread or change a
+priority.
+Those that report an error return 0 or a positive error number.
+.SS Thread life
+.TP
+.B sched_init
+Starts the scheduler on the boot CPU, with the boot thread as its idle thread.
+The kernel calls it once, early in the start-up; a driver does not.
+.TP
+.B sched_prepare_thread
+Chooses a CPU for a new thread, near its creator when that CPU has no queued
+work, otherwise a CPU that is idle, and moves the thread's task there.
+Returns 0;
+.B EINVAL
+if the thread is null, has no task or is not new;
+.B EAGAIN
+if no CPU can take it;
+.B ENOMEM
+if the move ran out of memory;
+.B EBUSY
+if the move failed in another way.
+.BR thread_create (9)
+and
+.BR kthread_create (9)
+call it.
+.TP
+.B sched_add
+Makes a new or sleeping thread runnable on its CPU and asks the CPU to
+reschedule.
+The thread must not be on a queue, and must have a valid CPU and priority;
+anything else stops the kernel.
+.BR thread_start (9)
+is the usual way to start a new thread.
+.TP
+.B sched_unlink
+Takes a thread off the queue of its CPU that it is on.
+A null thread is ignored.
+.SS Giving up the CPU
+These are called by a thread, not from an interrupt handler, with no spin
+lock held.
+.TP
+.B sched_yield
+Puts the calling thread at the back of the queue of its priority and runs the
+next runnable thread of the CPU.
+If no other thread is runnable it returns at once.
+.TP
+.B sched_switch
+Runs the next runnable thread without putting the calling thread on a queue.
+If nothing else is runnable and the caller is still running it keeps the CPU.
+It is for the idle loop of a CPU.
+A thread that wants to sleep uses the functions of
+.BR sched_sleep (9).
+.TP
+.B sched_preempt_point
+Runs a thread that a wakeup asked to run before the current one, if there
+is one and preemption is not disabled (see
+.BR kern_preempt_disable (9)).
+It is called where a thread can give up the CPU without harm, such as on the
+way back to user mode.
+.SS Waking
+These take a lock of the CPU the thread is on, with interrupts disabled, and
+never sleep.
+They may be called from any context.
+.TP
+.B sched_wakeup
+Wakes a sleeping thread: it becomes runnable and the CPU that runs it is notified.
+A thread that is not sleeping is left alone, and so is a null thread.
+A wakeup that arrives while the thread is moving to another CPU is remembered
+and applied on the new CPU.
+A wakeup that comes before a thread has gone to sleep is therefore not kept;
+that is what the wait queues of
+.BR waitq (9)
+and the sleep functions that take a condition lock are for.
+.TP
+.B sched_awake_from_sleep
+Does the same as
+.BR sched_wakeup .
+.TP
+.B sched_interrupt
+Makes a thread notice a signal or another request soon.
+A sleeping thread is woken; a running thread on another CPU is notified so
+that it reaches a point on its way back to user mode at which it looks.
+The interruptible waits of
+.BR waitq_sleep (9)
+see an interrupt that arrives just before they sleep.
+.TP
+.B sched_notify_task
+Wakes the thread of the HAL task
+.I task
+from a wait that
+.BR kern_thread_block (9)
+began, or, if the thread is not waiting, remembers the notification for the
+next wait.
+It is the function behind
+.BR kern_thread_wakeup (9).
+A null task, or one without a thread, is ignored.
+.SS Reading the state
+.TP
+.B sched_ticks
+Returns the monotonic time in ticks; the same as
+.BR clock_ticks (9).
+Deadlines of the sleep functions are values of this clock.
+.TP
+.B sched_has_runnable
+Returns 1 if a thread is queued as runnable on the calling CPU, and 0
+otherwise.
+.TP
+.B sched_cpu_time
+Stores the ticks that CPU
+.I cpu
+has spent in user mode
+.RI ( user ),
+in the kernel or a kernel thread
+.RI ( system ),
+in its idle thread
+.RI ( idle ),
+and between threads
+.RI ( other )
+into
+.IR *time .
+A CPU that never came up reads all zero.
+Returns 0, or
+.B ENOENT
+for a CPU the scheduler does not have.
+.SS Placement and priority
+.TP
+.B sched_set_cpu
+Moves a thread that is not running to CPU
+.IR cpu ,
+and sets whether it stays there:
+.I affinity
+is
+.B SCHED_CPU_BOUND
+to keep it on the CPU until the next call, or
+.B SCHED_CPU_FREE
+to let it move again.
+A thread that is already on the CPU only has its affinity set.
+Returns 0;
+.B EINVAL
+for a null thread, a thread that is running, finished or without a task, an
+offline CPU or an unknown affinity;
+.B EBUSY
+while the thread is moving or when the move was refused as busy;
+.B EIO
+if the move failed otherwise.
+After a failure the thread's CPU and affinity are as they were.
+.TP
+.B sched_nice_priority
+Returns the priority level for a nice value, from \-20 to 20: a negative value
+gives one level above the user default (7), 0 gives the default (8), 1 to 9
+give 9, and 10 or more give 10.
+.TP
+.B sched_set_process_priority
+Gives every thread of
+.I process
+the priority
+.IR priority ,
+which is brought into the range 0 to 15.
+A runnable thread moves to the queue of the new level, and the CPU is asked to
+reschedule if the thread now outranks the one that runs.
+A null process is ignored.
+.SH SEE ALSO
+.BR sched_sleep (9),
+.BR kern_preempt_disable (9),
+.BR sched_perf_counter (9),
+.BR kthread (9),
+.BR waitq (9),
+.BR clock (9)

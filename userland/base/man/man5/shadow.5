@@ -1,0 +1,175 @@
+.TH SHADOW 5
+.SH NAME
+shadow \- the password database
+.SH DESCRIPTION
+The file
+.I /etc/shadow
+holds the password hash of each account, one account to a line.
+It is kept apart from
+.I /etc/passwd
+(see
+.BR passwd (5))
+because it is readable by
+.B root
+only, while
+.I /etc/passwd
+is readable by everyone.
+.PP
+The file is read by
+.BR getspnam (3)
+and
+.BR getspnam_r (3)
+of the C library, and through them by
+.BR login (1),
+by the secure shell daemon, by the programs that check a security key
+and by the desktop session manager.
+It is written by
+.BR passwd (1)
+and by
+.BR account\-admin (8).
+.PP
+Each line has nine fields separated by colons:
+.PP
+.RS
+.EX
+name:hash:lastchg:min:max:warn:inactive:expire:flag
+.EE
+.RE
+.TP
+.I name
+The login name; it matches the name in
+.I /etc/passwd
+and in the request of a lookup.
+.TP
+.I hash
+The password hash, described below.
+.TP
+.I lastchg
+The day of the last change of the password, counted in days since
+1 January 1970.
+.TP
+.I min, max, warn, inactive
+The ageing limits in days: the least time between changes, the greatest
+time a password stays valid, the days of warning before it expires, and the
+days after expiry in which it is still accepted.
+These fields are read and returned to the caller, but none of the programs
+that ship with the system acts on them.
+.TP
+.I expire
+The day, counted as
+.IR lastchg ,
+on which the account expires.
+.TP
+.I flag
+Reserved; read and returned to the caller.
+.PP
+A number field is a decimal number.
+An empty field is returned as \-1 (as all bits set for
+.IR flag ).
+A field that is not a decimal number is also returned as \-1.
+.SS The hash field
+The hash is made by
+.BR crypt (3).
+Only the form
+.B $6$
+is understood, which is SHA\-512:
+.PP
+.RS
+.EX
+$6$salt$digest
+$6$rounds=N$salt$digest
+.EE
+.RE
+.PP
+Without
+.B rounds=
+the hash is made with 5000 rounds.
+A given round count is raised to 1000 if it is smaller and lowered to
+999999999 if it is larger.
+The hashes written by
+.BR passwd (1)
+and
+.BR account\-admin (8)
+carry
+.BR rounds=65536 .
+A hash that does not begin with
+.B $6$
+never matches a password.
+.PP
+Two special forms stand in place of a hash:
+.TP
+.B "! or *"
+A field that begins with one of these characters locks the account.
+.BR login (1)
+accepts no password for it, and the desktop session manager does not log
+it in automatically.
+.BR usermod (8)
+locks an account by putting
+.B !
+in front of its hash, and unlocks it by taking that
+.B !
+off.
+The system accounts of the supplied file carry a bare
+.BR * .
+.TP
+(empty)
+The account has no password.
+.BR login (1)
+accepts an empty password for it, and nothing else.
+The automatic login of the session manager does not treat an empty field
+as a lock.
+.PP
+The automatic login of the session manager and the programs that check a
+security key also refuse an account whose
+.I expire
+is greater than zero and not later than today.
+.BR login (1)
+looks at the hash only.
+.SS Syntax
+A line that begins with
+.B #
+and an empty line are skipped.
+A carriage return at the end of a line is dropped from the last field.
+A line is read with a buffer of 1024 bytes.
+.PP
+A line with more or fewer than nine fields is skipped.
+A lookup stops at the first line whose name matches.
+The file is read from the top at each lookup.
+.PP
+The buffer the caller of a lookup function supplies must hold the whole line;
+when it does not, the function fails with
+.BR ERANGE .
+When the file cannot be opened, the lookup fails with the error of
+.BR fopen (3).
+.SH FILES
+.TP
+.I /etc/shadow
+The password database, mode 0400.
+.TP
+.I /etc/shadow.lock
+The lock taken while the file is rewritten.
+.TP
+.I /etc/passwd
+The accounts.
+.SH EXAMPLES
+.PP
+.RS
+.EX
+root:$6$rounds=65536$Qm1x8Jn3$...:20400:0:99999:7:::
+_greeter:*:0:0:99999:7:::
+.EE
+.RE
+.SH SEE ALSO
+.BR passwd (5),
+.BR group (5),
+.BR login (1),
+.BR passwd (1),
+.BR crypt (3),
+.BR getspnam (3),
+.BR account\-admin (8),
+.BR usermod (8)
+.SH BUGS
+The ageing fields are kept but not enforced:
+.BR login (1)
+does not refuse a password that is older than
+.IR max .

@@ -1,0 +1,82 @@
+.TH HAL_PMEM_MAP_UNCACHED 9
+.SH NAME
+hal_pmem_map_uncached, hal_pmem_unmap_uncached \- map RAM a second time, without caching
+.SH SYNOPSIS
+.nf
+.B #include <hal/hal.h>
+.PP
+.BI "int hal_pmem_map_uncached(hal_physaddr_t " paddr ", size_t " size ", void **" vaddr ");"
+.BI "int hal_pmem_unmap_uncached(void *" vaddr ", size_t " size ");"
+.fi
+.SH DESCRIPTION
+Some devices read and write RAM without looking at the CPU caches.
+For memory that such a device uses, the kernel needs a second view of
+the RAM that bypasses the caches, so that its stores reach the device and
+the device's stores reach the kernel.
+.TP
+.B hal_pmem_map_uncached
+Maps the managed RAM from
+.I paddr
+for
+.I size
+bytes into kernel space a second time, without caching, and stores the new
+address in
+.IR *vaddr .
+.I paddr
+and
+.I size
+must be multiples of the page size, and the range must be managed RAM that
+the caller owns.
+Before returning the new address the HAL writes back and discards every cached
+line of the range, so that no dirty line of the direct map can later
+overwrite what the device or the uncached mapping stored.
+While the uncached mapping exists the caller must not touch the range
+through its direct-map address.
+.TP
+.B hal_pmem_unmap_uncached
+Removes a mapping made by
+.BR hal_pmem_map_uncached .
+.I vaddr
+and
+.I size
+describe the range to remove.
+Afterwards the range is reachable through the direct map only, and the HAL
+discards its cached lines so that the direct map reads what is in RAM.
+.PP
+A port whose devices snoop the caches need not provide these functions, and
+the kernel calls them only where such devices exist.
+.SH RETURN VALUES
+.B HAL_OK
+on success.
+.SH ERRORS
+.TP
+.B HAL_ERR_UNSUPPORTED
+The port has no uncached view.
+The x86_64 port always returns this.
+The riscv64 port returns it on a board that has no uncached alias of its RAM.
+.TP
+.B HAL_ERR_INVALID
+.I vaddr
+is null, the range is empty or not page aligned, or it is not managed RAM.
+For
+.BR hal_pmem_unmap_uncached :
+the range is not inside a view made by
+.BR hal_pmem_map_uncached ,
+or on arm64 has a hole in it.
+.TP
+.B HAL_ERR_NOMEM
+arm64:
+the window for views or a page table for it is used up.
+.SH NOTES
+On arm64 the view is Normal non-cacheable memory that is never executable,
+in a window of the kernel half of its own.
+On riscv64 the view is the board's uncached alias of the RAM (a fixed
+offset from the RAM's address, which only some boards have), made reachable
+page by page in the device window of the kernel.
+It is uncached memory and not ordinary memory: use plain loads and
+stores on it, never the atomic memory operations or load-reserved
+and store-conditional instructions.
+.SH SEE ALSO
+.BR hal_pmem (9),
+.BR hal_cache (9),
+.BR hal_space_map_device (9)

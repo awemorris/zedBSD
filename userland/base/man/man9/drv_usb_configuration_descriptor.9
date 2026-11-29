@@ -1,0 +1,126 @@
+.TH DRV_USB_CONFIGURATION_DESCRIPTOR 9
+.SH NAME
+drv_usb_configuration_descriptor, drv_usb_device_configuration_count, drv_usb_device_configuration, drv_usb_device_active_configuration, drv_usb_configuration_raw_descriptors, drv_usb_configuration_interface_count, drv_usb_configuration_interface, drv_usb_configuration_find_interface, drv_usb_configuration_iad_count, drv_usb_configuration_iad \- the configurations of a device
+.SH SYNOPSIS
+.nf
+.B #include <drivers/usb/usb.h>
+.PP
+.BI "unsigned drv_usb_device_configuration_count(const struct drv_usb_device *" d ");"
+.BI "struct drv_usb_configuration *drv_usb_device_configuration("
+.BI "    struct drv_usb_device *" d ", unsigned " i ");"
+.BI "struct drv_usb_configuration *drv_usb_device_active_configuration("
+.BI "    struct drv_usb_device *" d ");"
+.BI "const struct drv_usb_configuration_descriptor *"
+.BI "    drv_usb_configuration_descriptor(const struct drv_usb_configuration *" c ");"
+.BI "const void *drv_usb_configuration_raw_descriptors("
+.BI "    const struct drv_usb_configuration *" c ", size_t *" length ");"
+.BI "unsigned drv_usb_configuration_interface_count("
+.BI "    const struct drv_usb_configuration *" c ");"
+.BI "struct drv_usb_interface *drv_usb_configuration_interface("
+.BI "    struct drv_usb_configuration *" c ", unsigned " index ");"
+.BI "struct drv_usb_interface *drv_usb_configuration_find_interface("
+.BI "    struct drv_usb_configuration *" c ", unsigned " interface_number ");"
+.BI "unsigned drv_usb_configuration_iad_count("
+.BI "    const struct drv_usb_configuration *" c ");"
+.BI "const struct drv_usb_interface_association_descriptor *"
+.BI "    drv_usb_configuration_iad(const struct drv_usb_configuration *" c ,
+.BI "    unsigned " index ");"
+.fi
+.SH DESCRIPTION
+During enumeration the core reads every configuration of a device and
+parses its descriptors.
+These functions give access to the result.
+They take no lock and do not sleep.
+Only one configuration is active at a time
+.RB ( drv_usb_device_set_configuration (9)),
+but the others can be inspected; this is how the core, and a class driver's
+.I match
+function, judge them.
+An interface or endpoint of a configuration that is not active cannot carry
+transfers.
+.SS The configurations of a device
+.B drv_usb_device_configuration_count
+returns how many configurations the device has (1 to 8; 0 for a
+.B NULL
+device).
+.B drv_usb_device_configuration
+returns the one at position
+.I i
+(counted from 0, in the order of the device's descriptors), or
+.B NULL
+if
+.I i
+is out of range.
+.B drv_usb_device_active_configuration
+returns the selected configuration, or
+.B NULL
+if there is none.
+.PP
+.B drv_usb_configuration_descriptor
+returns the configuration descriptor (a
+.IR "struct drv_usb_configuration_descriptor" ;
+see
+.BR usb (9)).
+Its
+.I configuration_value
+is the number to give
+.BR drv_usb_device_set_configuration (9).
+.PP
+.B drv_usb_configuration_raw_descriptors
+returns the bytes the device gave for this configuration: its
+configuration descriptor and everything after it, as many as its
+.I total_length
+says.
+The number of bytes is stored in
+.IR *length .
+They are as they were on the wire, so the multi\-byte fields are
+little\-endian.
+.I length
+may be
+.BR NULL .
+The function returns
+.B NULL
+and stores 0 for a
+.B NULL
+configuration.
+A driver that needs a class descriptor that the typed accessors do not give
+walks these bytes, or uses
+.BR drv_usb_host_interface_extra (9).
+.SS Interfaces
+.B drv_usb_configuration_interface_count
+is the number of interfaces of the configuration, and
+.B drv_usb_configuration_interface
+returns the one at position
+.I index
+(from 0, in the order they first appear in the descriptors), or
+.B NULL
+past the end.
+.B drv_usb_configuration_find_interface
+returns the interface whose number is
+.IR interface_number ,
+or
+.B NULL
+if there is none.
+.PP
+An interface association descriptor groups consecutive interfaces that make
+up one function (for example the control and data interfaces of a camera).
+.B drv_usb_configuration_iad_count
+tells how many the configuration has (at most 32) and
+.B drv_usb_configuration_iad
+returns the one at position
+.IR index ,
+or
+.B NULL
+past the end.
+.SH RETURN VALUES
+As above.
+The accessors that take a count return 0, and those that return a pointer
+return
+.BR NULL ,
+when the object given is
+.BR NULL .
+.SH SEE ALSO
+.BR usb (9),
+.BR drv_usb_device_reset (9),
+.BR drv_usb_interface_device (9),
+.BR drv_usb_host_interface_descriptor (9)

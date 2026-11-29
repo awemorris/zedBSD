@@ -1,0 +1,143 @@
+.TH DRV_ACPI_ATTACH 9
+.SH NAME
+drv_acpi_attach, drv_acpi_initialize_namespace, drv_acpi_load_table, drv_acpi_initialize_objects, drv_acpi_initialize_devices, drv_acpi_reset \- start the ACPI interpreter and load firmware tables
+.SH SYNOPSIS
+.nf
+.B #include <drivers/acpi/acpi.h>
+.PP
+.B "int drv_acpi_attach(void);"
+.B "int drv_acpi_initialize_namespace(void);"
+.BI "int drv_acpi_load_table(const void *" table ", size_t " length ");"
+.B "int drv_acpi_initialize_objects(void);"
+.B "void drv_acpi_initialize_devices(void);"
+.B "void drv_acpi_reset(void);"
+.fi
+.SH DESCRIPTION
+These functions build the ACPI namespace from the tables that the firmware
+supplies.
+A driver does not call them: the platform code of the kernel calls
+.BR drv_acpi_attach ()
+once while it starts the platform, and everything else in this page is a step of it that
+is also made available for tests and for platform code that loads tables by
+other means.
+The conventions of the interface (errors, context, paths, objects) are in
+.BR acpi (9).
+.SS drv_acpi_attach
+.B drv_acpi_attach
+does the whole start-up in this order.
+It takes the address of the RSDP, the root pointer of the ACPI tables, from
+the boot handoff of the kernel (the entry named
+.BR acpi.rsdp ),
+creates the lock that serializes the interpreter, finds the tables the RSDP
+lists, installs the address space handlers of system memory, system I/O and
+PCI configuration space, and loads the DSDT and then every SSDT and PSDT
+that the firmware lists.
+Then it
+.IP \(bu 3
+prepares the objects of the loaded tables
+.RB ( drv_acpi_initialize_objects );
+.IP \(bu 3
+starts the embedded controller that the ECDT describes, when there is one
+(see
+.BR drv_acpi_ec_attach (9));
+.IP \(bu 3
+tells the firmware which address spaces have handlers
+.RB ( drv_acpi_region_connect_all ,
+see
+.BR drv_acpi_region_install (9));
+.IP \(bu 3
+initializes the devices
+.RB ( drv_acpi_initialize_devices );
+.IP \(bu 3
+starts the events: the event hardware, the thread that handles events, the
+SCI interrupt, the power and sleep buttons, and the sharing of the FACS
+Global Lock with the firmware (see
+.BR drv_acpi_events_init (9)
+and
+.BR drv_acpi_global_lock_attach (9));
+.IP \(bu 3
+attaches the embedded controller, the power devices, the thermal sensors
+(in a kernel built with the thermal core), the LPS0 device and the power of
+PCI functions (see
+.BR drv_acpi_ec_attach (9),
+.BR drv_acpi_power_attach (9)
+and
+.BR drv_acpi_lps0_attach (9)).
+.PP
+It returns 0 once the DSDT has loaded, even when a later step failed: the
+failure of a step after the DSDT is written to the kernel log and the
+start-up goes on, because the rest of the namespace stays usable.
+It returns
+.B ENODEV
+when the platform gives no RSDP, in which case ACPI stays off, and any
+other error from the steps before the DSDT is loaded (the lock, the table
+finder, the address space handlers, the DSDT).
+When the DSDT fails to load, the function still puts the machine in ACPI
+mode and takes the SCI, so that the power button reaches the system as an
+event, and then returns the error.
+.PP
+It must be called once, from thread context.
+It does not return before every table is loaded and every device's _STA
+and _INI have run, which may take some time because firmware's code runs.
+.SS drv_acpi_initialize_namespace
+Creates the namespace with its predefined names (the root and \e_GPE, \e_PR_,
+\e_SB_, \e_SI_, \e_TZ_, \e_REV, \e_OS_ and \e_GL_) and the method \e_OSI the
+first time it is called, and does nothing on later calls.
+It returns 0, or the error of allocation or of creating the names.
+.B drv_acpi_load_table
+calls it, so most callers never need to.
+.SS drv_acpi_load_table
+Loads one definition block, a DSDT or an SSDT, into the namespace and runs
+its top-level code.
+.I table
+is the whole table including its 36-byte header, and
+.I length
+is its length in bytes, which must equal the length the header declares;
+otherwise the function returns
+.BR EINVAL .
+A wrong checksum is logged and tolerated.
+The interpreter makes its own copy, so
+.I table
+need not stay valid after the call.
+The DSDT sets the width of an AML integer for every table (32 bits when its
+revision is below 2, 64 bits otherwise), so it must be loaded before the
+other tables.
+.PP
+It returns 0, or
+.B ENOMEM
+when memory runs out, or the error of the AML of the table.
+A table whose code fails part way stays loaded: the names it made before
+the failure stay in the namespace.
+.SS drv_acpi_initialize_objects
+Prepares the objects of the loaded tables, once all of them are in.
+It evaluates the place of every operation region and resolves the names in
+packages that were defined after the package, as firmware expects.
+It runs inside one entry into the interpreter.
+It returns 0, or the error that stopped the preparation.
+It is called once, after all tables are loaded.
+.SS drv_acpi_initialize_devices
+Initializes the devices the way ACPI 6.5 section 6.5.1 describes.
+It runs \e_INI and \e_SB_._INI, when they exist, and then walks the devices,
+processors and thermal zones, parents before children.
+A node whose _STA says it is present runs its _INI, and its children are
+initialized; a node whose _STA says only that it is functioning has its
+children initialized without running its _INI; a node that is neither is
+skipped with everything below it.
+A failure of an _INI is written to the kernel log and does not stop the
+walk.
+The function returns nothing.
+It runs inside one entry into the interpreter.
+.SS drv_acpi_reset
+Forgets every table, the whole namespace and every address space handler,
+and sets the integer width back to 64 bits, so that the interpreter can be
+started over.
+The host tests use it to run each case from an empty interpreter; it is not
+a way to reload tables in a running kernel, because every node and object
+pointer that a driver or a callback holds becomes invalid and the handlers
+that were installed are gone.
+.SH SEE ALSO
+.BR acpi (9),
+.BR drv_acpi_table_lookup (9),
+.BR drv_acpi_region_install (9),
+.BR drv_acpi_events_init (9),
+.BR drv_acpi_ec_attach (9)

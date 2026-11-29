@@ -1,0 +1,38 @@
+.TH KERNEL_ALLOC 9
+.SH NAME
+kernel_alloc, kernel_free \- the allocator the HAL uses once the kernel is running
+.SH SYNOPSIS
+.nf
+.B #include <hal/hal.h>
+.PP
+.BI "void *kernel_alloc(size_t " size ");"
+.BI "void kernel_free(void *" p ");"
+.fi
+.SH DESCRIPTION
+The HAL needs memory for records of its own: tasks and their kernel stacks,
+address spaces and their bookkeeping.
+It gets it from the kernel through these two functions, which the kernel
+defines and the HAL calls directly (no function is registered).
+.TP
+.B kernel_alloc
+Allocates
+.I size
+bytes from the kernel heap and returns the address, or a null pointer if it
+cannot.
+It is called only after the HAL has entered
+.BR kernel_entry (9):
+before that the HAL does not use it.
+.TP
+.B kernel_free
+Returns to the kernel heap memory that
+.B kernel_alloc
+gave.
+.PP
+Memory for page tables and for the HAL's block-sized needs does not come from
+here but from
+.BR hal_pmem_alloc (9).
+.SH SEE ALSO
+.BR hal (9),
+.BR hal_pmem (9),
+.BR hal_task (9),
+.BR kernel_entry (9)

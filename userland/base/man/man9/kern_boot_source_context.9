@@ -1,0 +1,302 @@
+.TH KERN_BOOT_SOURCE_CONTEXT 9
+.SH NAME
+kern_boot_source_context, kern_boot_source_context_init, kern_boot_source_context_mount, kern_boot_source_lookup, kern_boot_source_retain_slot, kern_boot_source_retain_configured, kern_boot_source_publish_runtime, kern_boot_source_runtime_lookup, kern_boot_source_find_disk, kern_boot_source_promote_root, kern_boot_source_release_unused, kern_boot_source_context_destroy \- the boot volumes of the system
+.SH SYNOPSIS
+.nf
+.B #include <kern/boot.h>
+.PP
+.B struct kern_boot_source_context;
+.PP
+.B enum kern_boot_source_failure_stage {
+.B "    KERN_BOOT_SOURCE_FAILURE_NONE = 0, KERN_BOOT_SOURCE_FAILURE_SELECTOR,"
+.B "    KERN_BOOT_SOURCE_FAILURE_RESOLVE, KERN_BOOT_SOURCE_FAILURE_PARTITION,"
+.B "    KERN_BOOT_SOURCE_FAILURE_DUPLICATE, KERN_BOOT_SOURCE_FAILURE_FILESYSTEM,"
+.B "    KERN_BOOT_SOURCE_FAILURE_MOUNT"
+.B };
+.PP
+.BI "void kern_boot_source_context_init(struct kern_boot_source_context *" context ");"
+.BI "int kern_boot_source_context_mount(struct kern_boot_source_context *" context ,
+.BI "    const struct kern_boot_parameters *" parameters ,
+.BI "    struct disk *" loader_origin ", const char *" loader_origin_selector ");"
+.BI "int kern_boot_source_lookup(struct kern_boot_source_context *" context ,
+.BI "    const char *" text ", unsigned *" slot_out ", struct path *" path_out ");"
+.BI "int kern_boot_source_retain_slot(struct kern_boot_source_context *" context ,
+.BI "    unsigned " slot ");"
+.BI "int kern_boot_source_retain_configured("
+.BI "    struct kern_boot_source_context *" context ");"
+.BI "int kern_boot_source_publish_runtime("
+.BI "    struct kern_boot_source_context *" context ");"
+.BI "int kern_boot_source_runtime_lookup(struct kern_boot_source_context *" context ,
+.BI "    const char *" text ", struct path *" path_out ");"
+.BI "int kern_boot_source_find_disk(const struct kern_boot_source_context *" context ,
+.BI "    const struct disk *" disk ", unsigned *" slot_out ");"
+.BI "int kern_boot_source_promote_root(struct kern_boot_source_context *" context ,
+.BI "    unsigned " slot ", struct mount **" root_out ");"
+.BI "int kern_boot_source_release_unused("
+.BI "    struct kern_boot_source_context *" context ");"
+.BI "int kern_boot_source_context_destroy("
+.BI "    struct kern_boot_source_context *" context ");"
+.fi
+.SH DESCRIPTION
+The boot parameters
+.BR boot0 " to " boot3
+name up to four FAT volumes, the boot volumes (see
+.BR zedbsd.cfg (5)).
+A
+.I context
+holds the four mounts of those volumes that the kernel makes while it is
+starting, before the namespace of the system exists, and resolves the
+references
+.BI boot n : path
+(see
+.BR kern_boot_source_selector_validate (9))
+into files on them.
+The kernel has one context for the system.
+These functions belong to the start-up code of the file system, which calls
+them one after another from a single thread; a driver does not use them.
+They are described here for the code that does.
+.PP
+The functions that mount, unmount or look a path up do I/O and may sleep, so
+they are called only from a thread, with no spin lock held.
+The others only read and change the context.
+None of them locks the context: the caller allows no two calls on the same
+context at the same time.
+.SS Errors
+Functions that return
+.I int
+return 0 on success and a positive error number from
+.I <uapi/errno.h>
+on failure.
+Where a function passes on the error of a lower layer (a mount, a lookup, an
+unmount), the page says so, and the number is that layer's.
+.SS A context
+Each of the four slots is empty, or is mounted from a boot volume.
+A mounted slot has a state that moves one way:
+.RS
+.IP "mounted" 12
+The volume is mounted privately: it is not part of the namespace, and
+only the functions of this page reach it.
+.IP "retained" 12
+The slot will outlive the choice of the root.
+.IP "promoted" 12
+The slot's mount has become the root mount of the namespace; the context
+keeps only a borrowed reference to it.
+.RE
+.PP
+A context is published once, near the end of the file system's start-up.
+From then on the context is immutable and has the lifetime of the system.
+.PP
+When a mount fails, the context records which slot failed, in
+.B failure_slot
+and the step in
+.BR failure_stage ,
+and the error number of the clean-up that follows it in
+.BR cleanup_error ;
+the stage's name is given by
+.BR kern_boot_source_failure_stage_name (9).
+.SS Functions
+.TP
+.B kern_boot_source_context_init
+Sets a context to empty.
+A null pointer is ignored.
+It must be done once before the others, and not on a context that holds
+mounts.
+.TP
+.B kern_boot_source_context_mount
+Mounts every volume that
+.I parameters
+names with
+.B boot0
+to
+.BR boot3 .
+For each slot the selector is checked
+.RB ( kern_boot_source_selector_validate (9))
+and resolved to a disk, which must be a partition, must differ from the
+disk of every earlier slot and must hold a FAT16 or FAT32 file system.
+The volume is then mounted privately.
+Slot 0 has a fallback: when
+.B boot0
+is not given, the volume the loader started from is used, named by
+.I loader_origin_selector
+if that is not null, or else given by the disk
+.IR loader_origin ;
+without either, the slot fails with the stage
+.BR KERN_BOOT_SOURCE_FAILURE_RESOLVE
+and
+.BR ENXIO .
+A slot other than 0 that is not named stays empty.
+.IP
+On success the function returns 0.
+When a slot fails, the function records the slot and the stage, unmounts
+every slot that it had mounted (by
+.BR kern_boot_source_context_destroy ),
+and returns the error of the step: the error of the selector check, of the
+resolution of the selector to a disk,
+.B EINVAL
+for a disk that is not a partition,
+.B EEXIST
+for a disk that an earlier slot already uses,
+.B EOPNOTSUPP
+or the error of the probe for a volume with no supported FAT file system, or
+the error of the mount.
+.B EINVAL
+is also returned for a null
+.I context
+or
+.IR parameters ,
+and
+.B EBUSY
+for a context that is published or already holds a mount; in these two cases
+nothing is changed.
+.IP
+A kernel built without FAT does not mount anything: the function logs a line
+for each slot that is named, and returns 0.
+Whoever reads a file through a reference of such a slot later gets the error
+of the lookup.
+.TP
+.B kern_boot_source_lookup
+Finds the file of a reference
+.BI boot n : path
+in the slot's private mount, and stores it in
+.IR path_out ,
+which is set to empty first.
+When
+.I slot_out
+is not null it receives the slot's number.
+It returns
+.B EINVAL
+for a null
+.I context
+or
+.IR path_out ,
+the errors of
+.BR kern_boot_source_reference_parse (9)
+for a reference that is not well formed,
+.B ENOENT
+for a slot that is not mounted privately (a slot that was never mounted, or
+was promoted), and the error of the lookup, such as
+.BR ENOENT ,
+for a path that is not found.
+On success the path holds a reference to the file, which the caller
+releases with the release function of the paths of the file system.
+.TP
+.B kern_boot_source_retain_slot
+Marks a mounted slot as one the system keeps after the root is chosen.
+It returns
+.B EINVAL
+for a null
+.I context
+or a
+.I slot
+of 4 or more, and
+.B ENOENT
+for a slot that is not mounted privately.
+.TP
+.B kern_boot_source_retain_configured
+Retains every slot that was mounted.
+It returns
+.B EINVAL
+for a null or published
+.I context
+and for a mounted slot that is not completely set up; in the second case no
+slot is retained.
+.TP
+.B kern_boot_source_release_unused
+Unmounts every slot that has a private mount and was not retained, in the
+order from slot 3 down to slot 0, and clears it.
+It tries every slot, and returns 0 or the first error of an unmount
+(that slot then stays as it was); a null
+.I context
+gives
+.BR EINVAL .
+Slots that were promoted have no private mount and are not touched.
+.TP
+.B kern_boot_source_find_disk
+Finds the slot that was mounted from the disk
+.IR disk ,
+comparing the device numbers, and stores it in
+.IR slot_out .
+It returns
+.B ENOENT
+when no slot uses the disk and
+.B EINVAL
+for a null argument.
+.TP
+.B kern_boot_source_promote_root
+Turns the private mount of
+.I slot
+into the root mount of the namespace and stores the mount in
+.IR root_out .
+The slot is retained and marked promoted; its private mount is gone, and
+only the borrowed reference stays, which later runtime lookups use.
+It returns
+.B EINVAL
+for a null
+.I context
+or a
+.I slot
+of 4 or more,
+.B ENOENT
+for a slot that is not mounted privately, and the error of the promotion.
+.TP
+.B kern_boot_source_publish_runtime
+Makes the retained slots the resolver of the running system.
+Every configured slot must be retained and have its mount and disk; otherwise,
+and also for a null
+.I context
+or one that is already published, the function returns
+.B EINVAL
+and changes nothing.
+After a success the context cannot be changed:
+.BR kern_boot_source_context_mount
+and
+.B kern_boot_source_context_destroy
+return
+.BR EBUSY .
+.TP
+.B kern_boot_source_runtime_lookup
+Like
+.BR kern_boot_source_lookup ,
+but through the published resolver: for a published context, and for a slot
+that is retained, including a promoted one.
+It returns
+.B ENXIO
+for a context that is not published,
+.B ENOENT
+for a slot that is not retained, and the other errors of
+.BR kern_boot_source_lookup .
+This is what the system uses for a reference
+.BI boot n : path
+at run time.
+.TP
+.B kern_boot_source_context_destroy
+Unmounts every private mount of an unpublished context, from slot 3 to slot
+0, retained or not, and clears the slots that were unmounted.
+It tries every slot and returns 0 or the first error of an unmount; the
+slots whose unmount failed stay mounted.
+It returns
+.B EINVAL
+for a null
+.I context
+and
+.B EBUSY
+for a published one.
+.SH EXAMPLES
+The order in which the start-up code of the file system uses them:
+.PP
+.RS
+.EX
+kern_boot_source_context_init(&sources);
+error = kern_boot_source_context_mount(&sources, parameters,
+    loader_disk, loader_selector);
+/* ... lookups of boot0: files for the overlay and swap sources ... */
+error = kern_boot_source_retain_configured(&sources);
+/* ... choose and mount the root ... */
+error = kern_boot_source_publish_runtime(&sources);
+.EE
+.RE
+.SH SEE ALSO
+.BR zedbsd.cfg (5),
+.BR kern_boot_parameters (9),
+.BR kern_boot_source_selector_validate (9),
+.BR kern_boot_provenance_set (9)

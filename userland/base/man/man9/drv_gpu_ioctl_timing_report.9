@@ -1,0 +1,39 @@
+.TH DRV_GPU_IOCTL_TIMING_REPORT 9
+.SH NAME
+drv_gpu_ioctl_timing_report \- report the timing of the GPU requests
+.SH SYNOPSIS
+.nf
+.B #include <drivers/gpu/gpu.h>
+.PP
+.BI "void drv_gpu_ioctl_timing_report(void);"
+.fi
+.SH DESCRIPTION
+.B drv_gpu_ioctl_timing_report
+is a tool for measuring a GPU driver.
+When the kernel is built with the macro
+.B GPU_IOCTL_TIMING
+set to 1, the GPU core measures, for each thread of a program, how long each
+request to the GPU takes in the kernel and how long the program works
+between two consecutive requests.
+The function writes the totals to the kernel log
+.RB ( kern_logf (9))
+and sets them to zero for the next period.
+In a kernel built without the macro, which is the usual one, the function
+does nothing.
+.PP
+A driver calls it from a timing thread of its own, at the interval it
+chooses.
+It takes only a spin lock of the measurement, and it returns nothing.
+.PP
+The log gets one line for each of the pairs of requests of one thread that
+took the most time, the longest first.
+A line names the process and the thread, the pair of requests (each as a request
+number and a code of the transport of the renderer), how many times the
+pair occurred, the mean time of the program between the two requests
+(without the periods in which it was idle) with the longest, and the mean
+time in the kernel of the second request with the longest, all in
+microseconds.
+Nothing is written when nothing was measured since the last call.
+.SH SEE ALSO
+.BR drv_gpu_register (9),
+.BR kern_logf (9)

@@ -1,0 +1,73 @@
+.TH DRV_ACPI_TABLE_LOOKUP 9
+.SH NAME
+drv_acpi_table_lookup \- find a firmware ACPI table by its signature
+.SH SYNOPSIS
+.nf
+.B #include <drivers/acpi/acpi.h>
+.PP
+.BI "int drv_acpi_table_lookup(const char *" signature ,
+.BI "    const uint8_t **" data ", size_t *" length ");"
+.fi
+.SH DESCRIPTION
+.B drv_acpi_table_lookup
+gives a driver the bytes of a table that the firmware lists in the root
+table of ACPI (the XSDT or the RSDT), such as the MCFG, the FADT, the ECDT or
+a table that only one vendor's driver understands.
+It is the way for a driver to read a table that the interpreter does not
+load itself.
+.PP
+.I signature
+is the four-character signature of the table, a string such as
+.BR MCFG ;
+a signature shorter than four characters matches a table whose signature
+is the text padded with spaces.
+The first table in the list of the root table whose signature matches is
+reported; the OEM identifiers are not compared.
+.PP
+On success the function stores the address of the table's first byte, its
+header included, in
+.IR data ,
+and the table's length in bytes, as the table's own header declares it, in
+.IR length .
+Both pointers must be valid.
+The bytes are the kernel's copy of the table.
+They stay valid for as long as the system runs, so the caller reads them in
+place and never writes or frees them.
+The same table is returned for every call.
+The first call that asks for a table reads it from the firmware's memory.
+.PP
+The function takes the interpreter lock for the time of the lookup, so it
+may be called from thread context only.
+.SH RETURN VALUES
+It returns 0 on success.
+It returns
+.B ENODEV
+when the tables have not been found yet, or the platform has none.
+It returns
+.B ENOENT
+when no table in the list has the signature.
+It returns
+.B ENOMEM
+when it cannot allocate the copy, or the error of the read of the firmware's
+memory when that fails.
+On failure
+.I data
+and
+.I length
+are not changed.
+.SH EXAMPLES
+Finding the MCFG:
+.PP
+.RS
+.EX
+const uint8_t *mcfg;
+size_t mcfg_length;
+
+if (drv_acpi_table_lookup("MCFG", &mcfg, &mcfg_length) != 0)
+        return ENODEV;
+/* mcfg and mcfg_length name the table, its header included. */
+.EE
+.RE
+.SH SEE ALSO
+.BR acpi (9),
+.BR drv_acpi_attach (9)

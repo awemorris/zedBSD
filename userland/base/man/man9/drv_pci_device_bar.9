@@ -1,0 +1,198 @@
+.TH DRV_PCI_DEVICE_BAR 9
+.SH NAME
+drv_pci_device_bar, drv_pci_device_bar_count, drv_pci_device_assign_bar, drv_pci_device_resize_bar, drv_pci_device_claim_bar, drv_pci_device_release_bar \- describe, assign, resize and claim the base address registers of a PCI function
+.SH SYNOPSIS
+.nf
+.B #include <drivers/pci/pci.h>
+.PP
+.B enum drv_pci_bar_type {
+.B "    DRV_PCI_BAR_NONE,"
+.B "    DRV_PCI_BAR_IO,"
+.B "    DRV_PCI_BAR_MEMORY32,"
+.B "    DRV_PCI_BAR_MEMORY64"
+.B };
+.PP
+.B struct drv_pci_bar {
+.B "    unsigned index;"
+.B "    enum drv_pci_bar_type type;"
+.B "    uint64_t bus_address;"
+.B "    uint64_t size;"
+.B "    bool prefetchable;"
+.B };
+.PP
+.BI "unsigned drv_pci_device_bar_count(const struct drv_pci_device *" device ");"
+.BI "int drv_pci_device_bar(const struct drv_pci_device *" device ", unsigned " index ,
+.BI "    struct drv_pci_bar *" bar ");"
+.BI "int drv_pci_device_assign_bar(struct drv_pci_device *" device ", unsigned " index ,
+.BI "    uint64_t " address ");"
+.BI "int drv_pci_device_resize_bar(struct drv_pci_device *" device ", unsigned " index ,
+.BI "    uint64_t " size ");"
+.BI "int drv_pci_device_claim_bar(struct drv_pci_device *" device ", unsigned " index ");"
+.BI "void drv_pci_device_release_bar(struct drv_pci_device *" device ", unsigned " index ");"
+.fi
+.SH DESCRIPTION
+A function reaches its registers and memory through base address registers
+(BARs).
+Each BAR holds the address on the bus at which the function answers for a
+range of I/O or memory space, and tells by its low bits what kind of range
+it is.
+The core sizes the BARs of a function when it finds it, and keeps the result
+for the life of the function.
+Errors are reported as described in
+.BR pci (9).
+.SS Describing
+.B drv_pci_device_bar_count
+returns the number of BAR slots of the function: 6 for an ordinary function
+and 2 for a PCI-to-PCI bridge; it returns 0 for a null
+.IR device .
+.PP
+.B drv_pci_device_bar
+copies the description of BAR
+.I index
+into
+.IR *bar .
+.I type
+is
+.B DRV_PCI_BAR_IO
+for a range of the I/O space,
+.B DRV_PCI_BAR_MEMORY32
+and
+.B DRV_PCI_BAR_MEMORY64
+for a range of memory addressed with 32 or 64 bits, and
+.B DRV_PCI_BAR_NONE
+for a slot without a range.
+.I bus_address
+is the address in the BAR; the value 0 means that the firmware did not assign
+the range.
+.I size
+is the length of the range in bytes, and 0 when the BAR could not be sized.
+.I prefetchable
+is set for a memory range that may be prefetched.
+.I index
+is the number of the BAR.
+A 64-bit BAR takes two slots; the description is in the first, and the second
+is reported as
+.BR DRV_PCI_BAR_NONE .
+.PP
+The function returns
+.B EINVAL
+when an argument is null or
+.I index
+is not below the count, and
+.B ENOENT
+when the slot has no range, in which case
+.I *bar
+is still filled in.
+.PP
+Note that
+.I bus_address
+is an address on the bus, which may differ from the physical address the
+processor uses; the physical address is in the mapping returned by
+.BR drv_pci_device_map_bar (9).
+.SS Assigning and resizing
+.B drv_pci_device_assign_bar
+programs BAR
+.I index
+with the bus address
+.IR address .
+The address must be a multiple of the size of the BAR and, for a BAR that is
+not 64-bit, the whole range must lie below 4 GiB.
+The function turns I/O decoding, memory decoding and bus mastering off, writes
+the BAR, reads it back, and then writes the command register back as it was.
+Afterwards the description returned by
+.B drv_pci_device_bar
+holds the new address.
+.PP
+If the transaction fails, the old BAR is written back when that is possible,
+and I/O decoding, memory decoding and bus mastering are left
+.I off
+on purpose, so that a half-written address is never decoded and never used
+for DMA; the caller then retries or detaches, and enables the function again
+when it wants it.
+.PP
+It returns
+.B EINVAL
+when the arguments are null or out of range, when the slot has no range, when
+the size is 0 or not a power of two, when
+.I address
+is not a multiple of the size or the range does not fit as described, or when
+a 64-bit BAR is in the last slot,
+.B EIO
+when the BAR or the command register does not read back as written, and the
+error of a failed configuration access.
+.PP
+.B drv_pci_device_resize_bar
+gives a memory BAR the size
+.IR size ,
+keeping its address, with the Resizable BAR capability of the function.
+The BAR must have an address (not 0), must not be claimed, and the address
+must be a multiple of
+.IR size ;
+.I size
+is a power of two of at least 1 MiB, and the capability must offer it.
+Memory decoding and bus mastering are off while the size changes, and the
+command register is put back as it was whether the call succeeds or not.
+On failure the old size is written back.
+After a success the description returned by
+.B drv_pci_device_bar
+shows the new size.
+.PP
+It returns
+.B EINVAL
+for the arguments that violate the rules above (including a BAR that is
+not a memory BAR, and a 32-bit BAR whose range would not fit under 4 GiB),
+.B EBUSY
+when the BAR is claimed,
+.B ENOTSUP
+when the function has no Resizable BAR capability, the capability does not
+list the BAR, or the size is not offered, and
+.B EIO
+when the new size or the address does not read back.
+.SS Claiming
+A claim records that a driver uses a BAR.
+It does not touch the hardware.
+.B drv_pci_device_claim_bar
+marks BAR
+.I index
+as claimed and returns 0; it returns
+.B EBUSY
+when the BAR is claimed already and
+.B EINVAL
+for a null device or an index that is out of range.
+.B drv_pci_device_release_bar
+removes the mark; it does nothing for a null device or an index out of range.
+A BAR must be claimed before it can be mapped with
+.BR drv_pci_device_map_bar (9),
+and it must be released after the mapping has been given back.
+.SH EXAMPLES
+Give BAR 2 of a function an address when the firmware left it unassigned.
+.PP
+.RS
+.nf
+.EX
+#include <drivers/pci/pci.h>
+#include <uapi/errno.h>
+
+int
+place_bar(struct drv_pci_device *device, uint64_t address)
+{
+	struct drv_pci_bar bar;
+	int error;
+
+	error = drv_pci_device_bar(device, 2, &bar);
+	if (error != 0)
+		return error;
+	if (bar.bus_address != 0)
+		return 0;
+	if (bar.size == 0)
+		return EINVAL;
+	return drv_pci_device_assign_bar(device, 2, address);
+}
+.EE
+.fi
+.RE
+.SH SEE ALSO
+.BR pci (9),
+.BR drv_pci_device_map_bar (9),
+.BR drv_pci_device_enable (9),
+.BR drv_pci_device_find_capability (9)
