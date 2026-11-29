@@ -1,0 +1,66 @@
+.TH GETDATE 3
+.SH NAME
+getdate \- convert a user format date and time
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <time.h>
+.PP
+.BI "struct tm *getdate(const char *" string );
+.fi
+.PP
+.B extern int getdate_err;
+.SH DESCRIPTION
+.B getdate
+converts the text in
+.I string
+to a broken-down time by trying a list of templates.
+The templates are in the file named by the environment variable
+.BR DATEMSK ,
+one
+.BR strptime (3)
+format per line, up to 255 characters each.
+They are tried in order, and the first that matches all of
+.I string
+(only trailing white space may remain) and that
+.BR mktime (3)
+accepts is used.
+.PP
+The structure starts as the current local time, so the fields that the
+template does not set keep the current values.
+.SH RETURN VALUE
+On success, a pointer to a statically allocated structure that is overwritten
+by the next call.
+On failure, a null pointer is returned and the variable
+.B getdate_err
+is set; it is the only error report, and
+.I errno
+is not set.
+The values are:
+.TP
+.B 1
+.B DATEMSK
+is not set or is empty.
+.TP
+.B 2
+The file cannot be opened.
+.TP
+.B 4
+A read error.
+.TP
+.B 5
+Closing the file failed.
+.TP
+.B 7
+No template matches.
+.SH STANDARDS
+XSI extension of POSIX.1-2008, removed later.
+.SH NOTES
+The values 3, 6 and 8 that the standard defines for
+.B getdate_err
+are not used.
+The function is not thread-safe.
+.SH SEE ALSO
+.BR ctime (3),
+.BR strptime (3)

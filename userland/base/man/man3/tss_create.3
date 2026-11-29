@@ -1,0 +1,62 @@
+.TH TSS_CREATE 3
+.SH NAME
+tss_create, tss_delete, tss_get, tss_set \- thread-specific storage
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <threads.h>
+.PP
+.BI "int tss_create(tss_t *" key ", tss_dtor_t " destructor );
+.BI "void tss_delete(tss_t " key );
+.BI "void *tss_get(tss_t " key );
+.BI "int tss_set(tss_t " key ", void *" value );
+.fi
+.SH DESCRIPTION
+These functions are the interface of the C11 thread header to the thread-specific data of
+.BR pthread_key_create (3).
+.B tss_t
+is
+.BR pthread_key_t .
+.PP
+.B tss_create
+allocates a key whose destructor is
+.IR destructor ;
+the destructors are called up to
+.B TSS_DTOR_ITERATIONS
+(4) times when a thread terminates.
+.B tss_delete
+frees the key; it calls no destructor and does not clear the stored values.
+.B tss_set
+stores
+.I value
+for the calling thread, and
+.B tss_get
+returns it, or NULL if
+.I key
+is out of range.
+.SH RETURN VALUE
+.B tss_create
+and
+.B tss_set
+return
+.B thrd_success
+on success.
+.B tss_create
+returns
+.B thrd_nomem
+when all 32 keys of the process are in use, and
+.B thrd_error
+for other failures.
+.B tss_set
+returns
+.B thrd_error
+if the key has not been allocated.
+The numbering of the status values is described in
+.BR cnd_init (3).
+.B tss_delete
+returns no value.
+.SH STANDARDS
+C11.
+.SH SEE ALSO
+.BR pthread_key_create (3)

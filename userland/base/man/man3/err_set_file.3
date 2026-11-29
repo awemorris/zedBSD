@@ -1,0 +1,45 @@
+.TH ERR_SET_FILE 3
+.SH NAME
+err_set_file, err_set_exit \- set the output stream and the exit hook of err
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <err.h>
+.PP
+.BI "void err_set_file(void *" file );
+.BI "void err_set_exit(void (*" hook ")(int));"
+.fi
+.SH DESCRIPTION
+.B err_set_file
+sets the stream to which the functions of
+.BR err (3)
+write their messages.
+.I file
+is a
+.BR "FILE *" .
+If it is
+.BR NULL ,
+the messages go to the standard error stream again.
+.PP
+.B err_set_exit
+sets a function that the
+.BR err (3)
+functions that exit the process (as opposed to the
+.B warn
+functions) call, with the exit status as argument, just before they call
+.BR exit (3).
+If the hook returns,
+.B exit
+is called as usual.
+.SH RETURN VALUE
+These functions return no value and do not set
+.BR errno .
+.SH STANDARDS
+Both functions are extensions from NetBSD, where they have the same names.
+.SH NOTES
+The settings are held in static variables with no locking, so they should be
+changed before other threads use
+.BR err (3).
+.SH SEE ALSO
+.BR err (3)

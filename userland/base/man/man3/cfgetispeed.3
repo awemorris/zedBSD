@@ -1,0 +1,78 @@
+.TH CFGETISPEED 3
+.SH NAME
+cfgetispeed, cfgetospeed, cfsetispeed, cfsetospeed \- get and set terminal baud rates
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <termios.h>
+.PP
+.BI "speed_t cfgetispeed(const struct termios *" termios );
+.BI "speed_t cfgetospeed(const struct termios *" termios );
+.BI "int cfsetispeed(struct termios *" termios ", speed_t " speed );
+.BI "int cfsetospeed(struct termios *" termios ", speed_t " speed );
+.fi
+.SH DESCRIPTION
+.B cfgetispeed
+and
+.B cfgetospeed
+return the input and output speed stored in
+.IR termios .
+They return 0 if
+.I termios
+is a null pointer.
+.PP
+.B cfsetispeed
+and
+.B cfsetospeed
+store
+.I speed
+as the input or output speed.
+If
+.B cfsetispeed
+is given
+.BR B0 ,
+the input speed is set to the current output speed.
+.B cfsetospeed
+with
+.B B0
+sets the output speed to 0.
+These functions change only the structure; the terminal is changed by a following call to
+.BR tcsetattr (3).
+.SH RETURN VALUE
+.B cfgetispeed
+and
+.B cfgetospeed
+return the speed.
+.B cfsetispeed
+and
+.B cfsetospeed
+return 0 on success and \-1 on failure.
+.SH ERRORS
+.TP
+.B EINVAL
+.I termios
+is a null pointer, or
+.I speed
+is not
+.BR B0 ,
+.BR B9600 ,
+.B B19200
+or
+.BR B38400 .
+.SH STANDARDS
+POSIX.1-2008.
+.SH NOTES
+A speed constant is the baud rate itself, for example
+.B B9600
+is 9600.
+Although
+.B termios.h
+defines further constants from
+.B B50
+to
+.BR B38400 ,
+the set functions accept only the four speeds listed above; the others fail with
+.BR EINVAL .
+.SH SEE ALSO
+.BR tcgetattr (3)

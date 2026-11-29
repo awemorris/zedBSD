@@ -1,0 +1,77 @@
+.TH PTHREAD_CONDATTR_INIT 3
+.SH NAME
+pthread_condattr_init, pthread_condattr_destroy, pthread_condattr_setpshared, pthread_condattr_setclock, pthread_condattr_getclock \- condition variable attribute objects
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <pthread.h>
+.PP
+.BI "int pthread_condattr_init(pthread_condattr_t *" attr );
+.BI "int pthread_condattr_destroy(pthread_condattr_t *" attr );
+.BI "int pthread_condattr_setpshared(pthread_condattr_t *" attr ", int " pshared );
+.BI "int pthread_condattr_setclock(pthread_condattr_t *" attr ", clockid_t " clock );
+.BI "int pthread_condattr_getclock(const pthread_condattr_t *" attr ", clockid_t *" clock );
+.fi
+.SH DESCRIPTION
+A condition variable attribute object is passed to
+.BR pthread_cond_init (3).
+.PP
+.B pthread_condattr_init
+sets the clock to
+.B CLOCK_REALTIME
+and the process-sharing attribute to
+.BR PTHREAD_PROCESS_PRIVATE .
+.B pthread_condattr_destroy
+does nothing except check that
+.I attr
+is not NULL.
+.PP
+.B pthread_condattr_setclock
+selects the clock on which
+.BR pthread_cond_timedwait (3)
+measures its time limit.
+Only
+.B CLOCK_REALTIME
+and
+.B CLOCK_MONOTONIC
+are accepted.
+.B pthread_condattr_getclock
+returns the stored clock.
+.PP
+.B pthread_condattr_setpshared
+accepts
+.B PTHREAD_PROCESS_PRIVATE
+and
+.BR PTHREAD_PROCESS_SHARED .
+A shared condition variable works between processes only if it is placed in memory mapped shared.
+.SH RETURN VALUE
+All functions return 0 on success and an error number on failure.
+They do not set
+.IR errno .
+.SH ERRORS
+.TP
+.B EINVAL
+.I attr
+or an output pointer is NULL.
+.TP
+.B EINVAL
+.RB ( pthread_condattr_setclock )
+.I clock
+is neither
+.B CLOCK_REALTIME
+nor
+.BR CLOCK_MONOTONIC .
+.TP
+.B EINVAL
+.RB ( pthread_condattr_setpshared )
+.I pshared
+is neither of the two values.
+.SH STANDARDS
+POSIX.1-2008.
+.SH NOTES
+.B pthread_condattr_getpshared
+is not provided.
+.SH SEE ALSO
+.BR pthread_cond_init (3),
+.BR pthread_cond_wait (3)

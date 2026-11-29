@@ -1,0 +1,101 @@
+.TH READPASSPHRASE 3
+.SH NAME
+readpassphrase \- read a passphrase from the terminal
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <readpassphrase.h>
+.PP
+.BI "char *readpassphrase(const char *" prompt ", char *" buffer ", size_t " size ", int " flags );
+.fi
+.SH DESCRIPTION
+.B readpassphrase
+writes
+.I prompt
+(which may be a null pointer) and reads a line of input, with echo turned off, into
+.I buffer
+of
+.I size
+bytes.
+Reading stops at a newline, a carriage return or end of file; the line terminator is not stored, input beyond
+.IR size \-1
+bytes is discarded, and the result is NUL-terminated.
+.PP
+Unless
+.B RPP_STDIN
+is given, input and prompt use
+.IR /dev/tty ,
+opened for reading and writing; if it cannot be opened, standard input and standard error are used instead.
+.I flags
+is a combination of:
+.TP
+.B RPP_ECHO_OFF
+Turn echo off (the default, value 0).
+.TP
+.B RPP_ECHO_ON
+Leave echo on.
+.TP
+.B RPP_REQUIRE_TTY
+Fail with
+.B ENOTTY
+if no terminal can be opened, rather than falling back to standard input.
+.TP
+.B RPP_FORCELOWER
+Convert the input to lower case.
+.TP
+.B RPP_FORCEUPPER
+Convert the input to upper case.
+.TP
+.B RPP_SEVENBIT
+Strip the eighth bit of each character.
+.TP
+.B RPP_STDIN
+Use standard input and standard error instead of
+.IR /dev/tty .
+.PP
+While reading, the signals
+.BR SIGALRM ,
+.BR SIGHUP ,
+.BR SIGINT ,
+.BR SIGPIPE ,
+.BR SIGQUIT ,
+.BR SIGTERM ,
+.B SIGTSTP
+.BR SIGTTIN
+and
+.B SIGTTOU
+are caught.
+Afterwards the terminal settings and the signal actions are restored, and if a signal was caught it is raised again and the call fails with
+.BR EINTR .
+Input is read one byte at a time.
+.SH RETURN VALUE
+.I buffer
+on success.
+On failure a null pointer, and
+.I buffer
+is cleared.
+.SH ERRORS
+.TP
+.B EINVAL
+.I buffer
+is a null pointer or
+.I size
+is 0.
+.TP
+.B ENOTTY
+.B RPP_REQUIRE_TTY
+was given and the terminal could not be opened, or its attributes could not be read.
+.TP
+.B EINTR
+A caught signal arrived while reading.
+.PP
+Other errors are those of
+.BR read (2).
+.SH STANDARDS
+An OpenBSD extension; not in POSIX.
+.SH NOTES
+Failure to write the prompt is ignored.
+.SH SEE ALSO
+.BR tcgetattr (3),
+.BR crypt (3)

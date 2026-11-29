@@ -1,0 +1,248 @@
+.TH DLOPEN 3
+.SH NAME
+dlopen, dlsym, dlvsym, dlclose, dlerror, dladdr \- dynamic loading of shared objects
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <dlfcn.h>
+.PP
+.BI "void *dlopen(const char *" path ", int " flags );
+.BI "void *dlsym(void *" handle ", const char *" name );
+.BI "void *dlvsym(void *" handle ", const char *" name ", const char *" version );
+.BI "int dlclose(void *" handle );
+.B "char *dlerror(void);"
+.BI "int dladdr(const void *" address ", Dl_info *" information );
+.fi
+.SH DESCRIPTION
+These functions give a running program access to the dynamic loader.
+Errors of
+.BR dlopen ,
+.BR dlsym ,
+.B dlvsym
+and
+.B dlclose
+are not reported through
+.BR errno ;
+they are recorded as a text that
+.B dlerror
+returns.
+.PP
+.B dlopen
+loads the shared object named by
+.I path
+and returns a handle for it.
+If
+.I path
+is
+.BR NULL ,
+the handle of the main program is returned.
+A name without a slash, such as
+.BR libx.so ,
+is searched for in the following places, in this order: the
+.B DT_RUNPATH
+of the requesting object (or its
+.B DT_RPATH
+if there is no runpath; a direct call of
+.B dlopen
+has no requesting object), the directories of the environment variable
+.B LD_LIBRARY_PATH
+separated by colons (ignored for programs running with
+.BR AT_SECURE ),
+.IR /lib ,
+and
+.IR /usr/lib .
+.B $ORIGIN
+in a runpath is expanded.
+The files
+.I /etc/ld.so.conf
+and
+.I /etc/ld.so.cache
+are not read.
+A path that contains a slash is opened as it is.
+An object that is already loaded (the same path, or for a name without a slash
+the same file name) is shared.
+A new object is checked, mapped and relocated, and its constructors are run.
+.PP
+.I flags
+must contain exactly one of
+.B RTLD_LAZY
+and
+.BR RTLD_NOW ,
+and may in addition contain any of the following, ORed:
+.TP
+.B RTLD_GLOBAL
+Make the symbols of the object available to objects loaded later.
+.TP
+.B RTLD_LOCAL
+The default, with the value 0.
+.TP
+.B RTLD_NODELETE
+The object is not unloaded by
+.BR dlclose .
+.TP
+.B RTLD_NOLOAD
+Do not load the object; succeed only if it is already loaded.
+.PP
+.B dlsym
+returns the address of the symbol
+.I name
+from the object
+.IR handle ,
+including the objects it depends on.
+If
+.I handle
+is
+.B RTLD_DEFAULT
+or the handle of the main program, the global scope is searched.
+A symbol whose value is
+.B NULL
+is told from a failure by checking
+.BR dlerror .
+.PP
+.B dlvsym
+is like
+.B dlsym
+but selects the symbol version
+.IR version ,
+which must not be
+.B NULL
+or empty.
+.PP
+.B dlclose
+drops one reference to
+.IR handle ;
+when the last one is gone the object is unloaded, unless it was opened with
+.BR RTLD_NODELETE .
+.PP
+.B dlerror
+returns the text of the last failure and clears it, so a second call returns
+.BR NULL .
+The text is kept per thread where a thread control block is available.
+The texts are fixed English strings such as
+.IR "shared object not found" ,
+.IR "invalid dynamic-loader handle" ,
+.I "symbol not found"
+and
+.IR "invalid dlopen flags" .
+.PP
+.B dladdr
+finds the loaded object that contains
+.I address
+and fills the structure
+.IR *information :
+.I dli_fname
+and
+.I dli_fbase
+describe the object, and
+.I dli_sname
+and
+.I dli_saddr
+the symbol with the greatest address not above
+.I address
+among its data, function and untyped symbols.
+The size of the symbol is not considered.
+If no symbol is found, the two symbol members are
+.BR NULL .
+.SH RETURN VALUE
+.B dlopen
+returns a handle, or
+.B NULL
+on failure.
+.B dlsym
+and
+.B dlvsym
+return the address of the symbol, or
+.B NULL
+on failure.
+.B dlclose
+returns 0 on success and \-1 on failure.
+.B dlerror
+returns the text of the last error, or
+.B NULL
+if there has been none since the last call.
+.B dladdr
+returns 1 if
+.I address
+belongs to a loaded object and
+.I information
+is not
+.BR NULL ,
+and 0 otherwise.
+.SH ERRORS
+None of these functions sets
+.BR errno .
+The following texts are returned by
+.BR dlerror :
+.TP
+.I "invalid dlopen flags"
+.I flags
+has an unknown bit, or does not contain exactly one of
+.B RTLD_LAZY
+and
+.BR RTLD_NOW .
+.TP
+.I "invalid shared-object path"
+.I path
+is empty or too long.
+.TP
+.I "shared object not loaded"
+.B RTLD_NOLOAD
+was given for an object that is not loaded.
+.TP
+.I "shared object not found"
+The file could not be opened.
+.TP
+.I "invalid shared object"
+The file is not an acceptable ELF object.
+.TP
+.I "invalid dynamic-loader handle"
+.I handle
+is not valid.
+.TP
+.I "invalid symbol name"
+.I name
+is
+.BR NULL ,
+empty or reserved by the loader.
+.TP
+.I "invalid symbol version"
+.I version
+is
+.B NULL
+or empty.
+.TP
+.I "symbol not found"
+The symbol is not defined in the searched objects.
+.SH STANDARDS
+.BR dlopen ,
+.BR dlsym ,
+.B dlclose
+and
+.B dlerror
+conform to POSIX.1-2008.
+.B dladdr
+is in POSIX.1-2024 and a BSD and GNU extension before that.
+.B dlvsym
+is a GNU extension.
+.SH NOTES
+A statically linked program has no dynamic loader.
+In it,
+.BR dlopen ,
+.B dlsym
+and
+.B dlvsym
+return
+.BR NULL ,
+.B dlclose
+returns \-1, and
+.B dladdr
+returns 0; the first
+.B dlerror
+afterwards returns
+.IR "dynamic loading is unavailable" .
+.PP
+.B RTLD_NEXT
+is not defined.
+.SH SEE ALSO
+.BR dl_iterate_phdr (3)

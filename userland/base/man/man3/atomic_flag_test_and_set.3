@@ -1,0 +1,39 @@
+.TH ATOMIC_FLAG_TEST_AND_SET 3
+.SH NAME
+atomic_flag_test_and_set, atomic_flag_test_and_set_explicit, atomic_flag_clear, atomic_flag_clear_explicit \- atomic flag operations
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <stdatomic.h>
+.PP
+.BI "#define atomic_flag_test_and_set(" object ")"
+.BI "#define atomic_flag_test_and_set_explicit(" object ", " order ")"
+.BI "#define atomic_flag_clear(" object ")"
+.BI "#define atomic_flag_clear_explicit(" object ", " order ")"
+.B atomic_flag flag = ATOMIC_FLAG_INIT;
+.fi
+.SH DESCRIPTION
+An
+.B atomic_flag
+is a structure holding one atomic boolean; it is initialized clear with
+.BR ATOMIC_FLAG_INIT .
+.I object
+points to an
+.BR atomic_flag .
+.PP
+.B atomic_flag_test_and_set
+sets the flag and returns its previous value.
+.B atomic_flag_clear
+clears the flag.
+The
+.B _explicit
+forms take the memory order
+.I order
+as an additional argument; the other forms use
+.BR memory_order_seq_cst .
+.SH STANDARDS
+C11.
+.SH SEE ALSO
+.BR atomic_exchange (3),
+.BR atomic_init (3)

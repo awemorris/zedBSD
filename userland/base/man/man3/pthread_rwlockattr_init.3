@@ -1,0 +1,52 @@
+.TH PTHREAD_RWLOCKATTR_INIT 3
+.SH NAME
+pthread_rwlockattr_init, pthread_rwlockattr_destroy, pthread_rwlockattr_setpshared \- read-write lock attribute objects
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <pthread.h>
+.PP
+.BI "int pthread_rwlockattr_init(pthread_rwlockattr_t *" attr );
+.BI "int pthread_rwlockattr_destroy(pthread_rwlockattr_t *" attr );
+.BI "int pthread_rwlockattr_setpshared(pthread_rwlockattr_t *" attr ", int " pshared );
+.fi
+.SH DESCRIPTION
+A read-write lock attribute object is passed to
+.BR pthread_rwlock_init (3).
+.PP
+.B pthread_rwlockattr_init
+sets the process-sharing attribute to
+.BR PTHREAD_PROCESS_PRIVATE .
+.B pthread_rwlockattr_destroy
+does nothing except check that
+.I attr
+is not NULL.
+.PP
+.B pthread_rwlockattr_setpshared
+accepts
+.B PTHREAD_PROCESS_PRIVATE
+and
+.BR PTHREAD_PROCESS_SHARED .
+A shared lock works between processes only if it is placed in memory mapped shared.
+.SH RETURN VALUE
+All functions return 0 on success and an error number on failure.
+They do not set
+.IR errno .
+.SH ERRORS
+.TP
+.B EINVAL
+.I attr
+is NULL.
+.TP
+.B EINVAL
+.RB ( pthread_rwlockattr_setpshared )
+.I pshared
+is neither of the two values.
+.SH STANDARDS
+POSIX.1-2008.
+.SH NOTES
+.B pthread_rwlockattr_getpshared
+is not provided.
+.SH SEE ALSO
+.BR pthread_rwlock_init (3)

@@ -1,0 +1,37 @@
+.TH PTHREAD_SETCONCURRENCY 3
+.SH NAME
+pthread_setconcurrency, pthread_getconcurrency \- set and get the concurrency level
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <pthread.h>
+.PP
+.BI "int pthread_setconcurrency(int " level );
+.BI "int pthread_getconcurrency(void);"
+.fi
+.SH DESCRIPTION
+.B pthread_setconcurrency
+records
+.I level
+as the desired concurrency level.
+.B pthread_getconcurrency
+returns the recorded value, which is 0 until a level has been set.
+The value is only recorded; it has no effect on scheduling.
+.SH RETURN VALUE
+.B pthread_setconcurrency
+returns 0 on success and an error number on failure.
+.B pthread_getconcurrency
+returns the recorded level.
+Neither sets
+.IR errno .
+.SH ERRORS
+.TP
+.B EINVAL
+.RB ( pthread_setconcurrency )
+.I level
+is negative.
+.SH STANDARDS
+POSIX.1-2008 (XSI extension).
+.SH SEE ALSO
+.BR pthread_create (3)

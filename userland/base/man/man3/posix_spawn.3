@@ -1,0 +1,176 @@
+.TH POSIX_SPAWN 3
+.SH NAME
+posix_spawn, posix_spawnp \- spawn a process
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <spawn.h>
+.PP
+.BI "int posix_spawn(pid_t *" pid ", const char *" path ", const posix_spawn_file_actions_t *" file_actions ", const posix_spawnattr_t *" attrp ", char *const " argv "[], char *const " envp []);
+.BI "int posix_spawnp(pid_t *" pid ", const char *" file ", const posix_spawn_file_actions_t *" file_actions ", const posix_spawnattr_t *" attrp ", char *const " argv "[], char *const " envp []);
+.fi
+.SH DESCRIPTION
+.B posix_spawn
+creates a new process that runs the program in the file
+.IR path ,
+and stores its process ID in the variable that
+.I pid
+points to.
+The call combines what a program usually does between
+.BR fork (2)
+and
+.BR execve (2).
+.I argv
+and
+.I envp
+are the argument and environment vectors of the new program, as for
+.BR execve (2);
+if
+.I envp
+is a null pointer the environment of the caller is used.
+.PP
+Before the new program starts, the child applies
+.IR attrp ,
+if it is not null, and then
+.IR file_actions ,
+if it is not null.
+Both are described in
+.BR posix_spawnattr_init (3)
+and
+.BR posix_spawn_file_actions_init (3).
+The order in the child is: the effective user and group IDs are reset
+.RB ( POSIX_SPAWN_RESETIDS ),
+a new session is created
+.RB ( POSIX_SPAWN_SETSID ),
+the process group is set
+.RB ( POSIX_SPAWN_SETPGROUP ),
+the signal mask is set
+.RB ( POSIX_SPAWN_SETSIGMASK ),
+the signals in the default set are reset to their default action
+.RB ( POSIX_SPAWN_SETSIGDEF ),
+and then the file actions run in the order they were added.
+Without
+.B POSIX_SPAWN_SETSIGMASK
+the child keeps the signal mask of the caller.
+Handlers that the caller installed are never run in the child: the signals for
+which the caller has installed a handler are returned to their default action.
+.PP
+.B posix_spawnp
+is the same, except that when
+.I file
+contains no slash it is searched for in the directories of the
+.B PATH
+variable.
+.B PATH
+is taken from
+.I envp
+(from the environment of the caller if
+.I envp
+is null); if it is not set there, the list
+.B /bin:/usr/bin
+is used.
+An empty
+.I file
+fails with
+.BR ENOENT .
+A directory whose path with the file name would exceed
+.B PATH_MAX
+is skipped.
+The search continues after
+.BR ENOENT ,
+.B ENOTDIR
+and
+.BR EACCES ,
+and stops at the first other error.
+.PP
+.B posix_spawn
+returns after the child has either started the new program or failed.
+On most architectures the child runs in the address space of the caller on a
+separate 24-KiB stack until the program is executed, so the calling thread is
+suspended during that time; on the others, and if the kernel does not provide
+this, the child is created with
+.BR fork (2).
+.SH RETURN VALUE
+On success the functions return 0 and store the process ID of the child in
+.IR *pid .
+On failure they return an error number; they do not set
+.IR errno .
+Errors that arise in the child while it applies the attributes and file
+actions or executes the program are returned in the same way, and no process
+remains.
+.SH ERRORS
+.TP
+.B EINVAL
+.IR pid ,
+.I path
+(or
+.IR file )
+or
+.I argv
+is a null pointer; or the kind of a file action is unknown.
+.TP
+.B ENOENT
+For
+.BR posix_spawnp ,
+.I file
+is empty or is not found in any directory of
+.BR PATH .
+.TP
+.B EACCES
+For
+.BR posix_spawnp ,
+a directory refused access during the search and the file was not found.
+.PP
+The error numbers of
+.BR fork (2),
+.BR pipe (2),
+.BR execve (2)
+and of the calls that the attributes and file actions stand for
+.RB ( close (2),
+.BR dup2 (2),
+.BR open (2),
+.BR chdir (2),
+.BR fchdir (2),
+.BR setpgid (2),
+.BR setsid (2),
+.BR sigaction (2),
+.BR sigprocmask (2),
+.BR tcsetpgrp (3))
+can also be returned.
+.B EIO
+is returned if the child fails without reporting a reason.
+.SH STANDARDS
+POSIX.1-2008.
+.SH NOTES
+A script whose interpreter is unknown
+.RB ( ENOEXEC )
+is not run by a shell, unlike with
+.BR execvp (3).
+.PP
+A failure in a file action or an attribute is reported in the return value of
+.BR posix_spawn ;
+the child does not exit with status 127.
+.PP
+.B POSIX_SPAWN_SETSCHEDPARAM
+and
+.B POSIX_SPAWN_SETSCHEDULER
+are not supported.
+.PP
+.B posix_spawnp
+searches the
+.B PATH
+of
+.IR envp ,
+not the
+.B PATH
+of the calling process, when
+.I envp
+is not null.
+.SH SEE ALSO
+.BR execve (2),
+.BR fork (2),
+.BR vfork (2),
+.BR posix_spawn_file_actions_init (3),
+.BR posix_spawnattr_init (3),
+.BR exec (3)

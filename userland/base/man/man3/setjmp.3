@@ -1,0 +1,122 @@
+.TH SETJMP 3
+.SH NAME
+setjmp, sigsetjmp, longjmp, siglongjmp, _longjmp \- non-local jumps
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <setjmp.h>
+.PP
+.BI "#define setjmp(" env )
+.BI "#define sigsetjmp(" env ", " savemask )
+.PP
+.BI "void longjmp(jmp_buf " env ", int " val );
+.BI "void siglongjmp(sigjmp_buf " env ", int " val );
+.BI "void _longjmp(jmp_buf " env ", int " val );
+.fi
+.SH DESCRIPTION
+These functions save a point of execution and return to it later from a
+function called further down, without returning through the intermediate
+calls.
+.PP
+.B setjmp
+and
+.B sigsetjmp
+are macros.
+Each saves the state of the caller in
+.I env
+and returns 0.
+When
+.B longjmp
+or
+.B siglongjmp
+is later called with the same
+.IR env ,
+execution continues as if the
+.B setjmp
+or
+.B sigsetjmp
+call returned a second time, this time with the value
+.IR val ,
+or with 1 if
+.I val
+is 0.
+.PP
+.B sigsetjmp
+also records the signal mask when
+.I savemask
+is not zero.
+The mask is read with
+.BR sigprocmask (2)
+and stored in the
+.B sigjmp_buf
+together with a flag.
+.PP
+.B longjmp
+restores the saved registers and the stack pointer.
+It does not touch the signal mask.
+.B siglongjmp
+restores the signal mask first, but only if
+.B sigsetjmp
+was called with a non-zero
+.IR savemask ,
+and then jumps as
+.B longjmp
+does.
+It ignores a failure of
+.BR sigprocmask (2).
+.PP
+.B _longjmp
+is another name for
+.BR longjmp ;
+it is declared, together with the macro
+.BR _setjmp ,
+only when the legacy interfaces of the header are visible.
+.PP
+Only the registers that a function must preserve across calls, the stack
+pointer and the return address are saved.
+Functions registered with
+.BR pthread_cleanup_push (3)
+and C++ destructors are not run by the jump.
+.SH RETURN VALUE
+.B setjmp
+and
+.B sigsetjmp
+return 0 when called directly, and a non-zero value when they return because
+of a jump.
+.B longjmp
+and
+.B siglongjmp
+do not return.
+None of these sets
+.IR errno .
+.SH STANDARDS
+.B setjmp
+and
+.B longjmp
+are specified by C99 and POSIX.1-2008.
+.B sigsetjmp
+and
+.B siglongjmp
+are specified by POSIX.1-2008.
+.B _longjmp
+is a BSD compatibility name.
+.SH NOTES
+.B setjmp
+does not save the signal mask.
+Calling
+.B longjmp
+after the function that called
+.B setjmp
+has returned is undefined; the library does not detect it.
+.PP
+The size of
+.B jmp_buf
+depends on the architecture: 21 words on aarch64, 26 words on riscv and arm,
+and a small block of 5 words and an
+.B int
+on the others.
+.SH SEE ALSO
+.BR sigaction (2),
+.BR sigprocmask (2),
+.BR signal (3)

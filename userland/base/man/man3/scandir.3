@@ -1,0 +1,87 @@
+.TH SCANDIR 3
+.SH NAME
+scandir, alphasort \- scan a directory
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <dirent.h>
+.PP
+.BI "int scandir(const char *" path ", struct dirent ***" result ,
+.BI "            int (*" filter ")(const struct dirent *),"
+.BI "            int (*" compare ")(const struct dirent **, const struct dirent **));"
+.BI "int alphasort(const struct dirent **" a ", const struct dirent **" b );
+.fi
+.SH DESCRIPTION
+.B scandir
+reads the whole directory
+.I path
+and stores a newly allocated array of pointers to copies of its entries in
+.IR *result .
+If
+.I filter
+is not
+.BR NULL ,
+only the entries for which it returns a non-zero value are kept.
+If
+.I compare
+is not
+.BR NULL ,
+the array is sorted with it; otherwise the entries stay in directory order.
+The array and each entry in it are obtained with
+.BR malloc (3)
+and must be released by the caller with
+.BR free (3).
+.PP
+.B alphasort
+compares the
+.I d_name
+members of two entries with
+.BR strcoll (3).
+It is meant to be passed as
+.I compare
+to
+.BR scandir .
+It does not check its arguments for
+.BR NULL .
+.SH RETURN VALUE
+.B scandir
+returns the number of entries stored, which may be 0, or \-1 on failure.
+When it fails, the entries gathered so far are released.
+.PP
+.B alphasort
+returns a negative value, 0 or a positive value, as
+.B strcoll
+does.
+It does not set
+.BR errno .
+.SH ERRORS
+.TP
+.B EINVAL
+.I path
+or
+.I result
+is
+.BR NULL .
+.TP
+.B ENOMEM
+Memory allocation failed.
+.TP
+.B EOVERFLOW
+The size of the result array overflowed.
+.PP
+.B scandir
+also fails with the errors of
+.BR opendir (3),
+.BR readdir (3)
+and
+.BR closedir (3).
+.SH STANDARDS
+POSIX.1-2024.
+.SH NOTES
+The sorting is an insertion sort, so the time grows with the square of the
+number of entries.
+.SH SEE ALSO
+.BR opendir (3),
+.BR readdir (3),
+.BR strcoll (3)

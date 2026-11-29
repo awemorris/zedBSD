@@ -1,0 +1,44 @@
+.TH CLOCK 3
+.SH NAME
+clock \- processor time used by the program
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <time.h>
+.PP
+.BI "clock_t clock(void);"
+.fi
+.SH DESCRIPTION
+.B clock
+returns the processor time that the calling process has used, the user time
+and the system time added together.
+To get seconds, divide the value by
+.BR CLOCKS_PER_SEC ,
+which is 1000000.
+The time of terminated child processes is not included.
+.SH RETURN VALUE
+The processor time, or
+.RB ( clock_t )\-1
+if it cannot be obtained.
+.SH ERRORS
+.TP
+.B EOVERFLOW
+The result does not fit in a
+.BR clock_t .
+.PP
+If the system call that reads the times fails,
+.B \-1
+is returned and
+.I errno
+is not set by the function itself.
+.SH STANDARDS
+C99, POSIX.1-2008.
+.SH NOTES
+The kernel counts processor time in units of 1/100 second, so the value is a
+multiple of 10000.
+.SH SEE ALSO
+.BR times (2),
+.BR getrusage (2),
+.BR clock_gettime (2),
+.BR time (3)

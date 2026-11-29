@@ -1,0 +1,108 @@
+.TH ICONV 3
+.SH NAME
+iconv \- convert text between character sets
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <iconv.h>
+.PP
+.BI "size_t iconv(iconv_t " cd ", char **restrict " inbuf ", size_t *restrict " inbytesleft ,
+.BI "             char **restrict " outbuf ", size_t *restrict " outbytesleft );
+.fi
+.SH DESCRIPTION
+.B iconv
+converts the text at
+.I *inbuf
+(of
+.I *inbytesleft
+bytes) from the source character set of the conversion descriptor
+.I cd
+to its destination character set, storing the result at
+.I *outbuf
+(with room for
+.I *outbytesleft
+bytes).
+The descriptor comes from
+.BR iconv_open (3).
+.PP
+The text is converted one character at a time.
+The conversion stops when the input is used up, when a character cannot be
+converted, or when the next character does not fit in the output.
+On return
+.IR *inbuf ,
+.IR *inbytesleft ,
+.I *outbuf
+and
+.I *outbytesleft
+are advanced past what has been converted, also when the call fails.
+.PP
+Input in UTF-8 is checked strictly: overlong forms, surrogates and values
+above U+10FFFF are errors.
+A character that the destination character set cannot represent is handled
+according to the suffix of the destination name given to
+.BR iconv_open :
+with
+.B //TRANSLIT
+it is replaced by a question mark, with
+.B //IGNORE
+it is dropped, and with neither the conversion stops with an error.
+.PP
+If
+.I inbuf
+or
+.I *inbuf
+is
+.BR NULL ,
+the call writes nothing and returns 0, since the converters keep no shift
+state.
+.SH RETURN VALUE
+On success
+.B iconv
+returns the number of irreversible conversions performed, that is replacements
+by
+.BR //TRANSLIT ,
+characters dropped by
+.BR //IGNORE ,
+and invalid input skipped.
+On failure it returns
+.RB (size_t)\-1 .
+.SH ERRORS
+.TP
+.B E2BIG
+The next converted character does not fit in the output buffer.
+.TP
+.B EBADF
+.I cd
+is
+.B NULL
+or
+.RB (iconv_t)\-1 .
+.TP
+.B EILSEQ
+The input is invalid, or contains a character that cannot be represented in
+the destination character set and neither
+.B //TRANSLIT
+nor
+.B //IGNORE
+was given.
+.TP
+.B EINVAL
+One of
+.IR inbytesleft ,
+.IR outbuf ,
+.I *outbuf
+or
+.I outbytesleft
+is
+.BR NULL ,
+or the input ends in the middle of a character.
+.SH STANDARDS
+POSIX.1-2008.
+.SH NOTES
+Only UTF-8 and ASCII are supported as character sets.
+.B //TRANSLIT
+always substitutes a single question mark; it does not find a similar
+character.
+.SH SEE ALSO
+.BR iconv_open (3)

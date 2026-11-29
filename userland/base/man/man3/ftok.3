@@ -1,0 +1,40 @@
+.TH FTOK 3
+.SH NAME
+ftok \- make a System V IPC key from a file
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <sys/ipc.h>
+.PP
+.BI "key_t ftok(const char *" path ", int " id );
+.fi
+.SH DESCRIPTION
+.B ftok
+obtains the status of the file
+.I path
+with
+.BR stat (2)
+and builds a key from it:
+the low 8 bits of
+.I id
+become the top 8 bits of the key, the low 8 bits of the device number the next 8 bits, and the low 16 bits of the inode number the low 16 bits.
+.PP
+Different files can therefore map to the same key.
+.I id
+may be 0.
+.SH RETURN VALUE
+The function returns the key on success and
+.B (key_t)\-1
+on failure.
+.SH ERRORS
+The function fails with the errors of
+.BR stat (2).
+.SH STANDARDS
+POSIX.1-2008 (XSI).
+.SH NOTES
+When bit 7 of the low 8 bits of
+.I id
+is set, shifting it into the top byte overflows the signed key; this is undefined behavior in C.
+.SH SEE ALSO
+.BR stat (2)

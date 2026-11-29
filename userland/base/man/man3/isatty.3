@@ -1,0 +1,42 @@
+.TH ISATTY 3
+.SH NAME
+isatty \- test whether a file descriptor refers to a terminal
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <unistd.h>
+.PP
+.BI "int isatty(int " fd );
+.fi
+.SH DESCRIPTION
+.B isatty
+tests whether
+.I fd
+is an open descriptor for a terminal.
+The test is that
+.BR tcgetattr (3)
+succeeds on it.
+The console, virtual terminals and pseudo-terminals all take part in it.
+.SH RETURN VALUE
+1 if
+.I fd
+refers to a terminal, and 0 if not, with
+.I errno
+set to indicate the error.
+.SH ERRORS
+.TP
+.B EBADF
+.I fd
+is not open.
+.TP
+.B ENOTTY
+.I fd
+does not refer to a terminal, or the terminal request failed for another
+reason.
+.SH STANDARDS
+POSIX.1-2008.
+.SH SEE ALSO
+.BR ioctl (2),
+.BR tcgetattr (3),
+.BR ttyname (3)

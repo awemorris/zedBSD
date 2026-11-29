@@ -1,0 +1,90 @@
+.TH MQ_SEND 3
+.SH NAME
+mq_send, mq_timedsend \- send a message to a message queue
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <mqueue.h>
+.PP
+.BI "int mq_send(mqd_t " mqdes ", const char *" msg_ptr ", size_t " msg_len ,
+.BI "                   unsigned " msg_prio );
+.BI "int mq_timedsend(mqd_t " mqdes ", const char *" msg_ptr ", size_t " msg_len ,
+.BI "                   unsigned " msg_prio ", const struct timespec *" abstime );
+.fi
+.SH DESCRIPTION
+.B mq_send
+adds the message of
+.I msg_len
+bytes at
+.I msg_ptr
+to the queue
+.IR mqdes ,
+which must be open for writing.
+Messages are kept in the order of decreasing priority
+.IR msg_prio ,
+messages of the same priority in order of arrival.
+.I msg_len
+may be 0 and must not exceed the message size of the queue.
+.PP
+If the queue is full, the call blocks until there is room, or fails with
+.B EAGAIN
+if the descriptor is in non-blocking mode.
+.B mq_timedsend
+blocks at most until the absolute time
+.IR abstime ,
+measured on the
+.B CLOCK_REALTIME
+clock.
+.PP
+If the queue was empty and a process has registered a signal notification with
+.BR mq_notify (3),
+the signal is sent as the message is added and the registration is removed.
+.PP
+Both functions are cancellation points.
+A queue holds at most 16 messages of at most 256 bytes.
+.SH RETURN VALUE
+The functions return 0 on success and \-1 on failure, in which case
+.I errno
+is set.
+.SH ERRORS
+.TP
+.B EBADF
+.I mqdes
+is not a valid descriptor or was opened read-only.
+.TP
+.B EINVAL
+.I msg_ptr
+is NULL, or
+.I msg_prio
+is
+.B MQ_PRIO_MAX
+(32) or more.
+.TP
+.B EMSGSIZE
+.I msg_len
+is larger than the message size of the queue.
+.TP
+.B EAGAIN
+The queue is full and the descriptor is non-blocking.
+.TP
+.B EINVAL
+.RB ( mq_timedsend )
+The nanoseconds field of
+.I abstime
+is out of range.
+.TP
+.B ETIMEDOUT
+.RB ( mq_timedsend )
+The time limit has passed.
+.TP
+.B EINTR
+A signal interrupted the wait.
+.PP
+Lower layers may return other errors.
+.SH STANDARDS
+POSIX.1-2008 (Message Passing option).
+.SH SEE ALSO
+.BR mq_receive (3),
+.BR mq_open (3),
+.BR mq_notify (3)

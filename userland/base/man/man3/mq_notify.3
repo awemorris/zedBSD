@@ -1,0 +1,79 @@
+.TH MQ_NOTIFY 3
+.SH NAME
+mq_notify \- register for notification of message arrival
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <mqueue.h>
+.PP
+.BI "int mq_notify(mqd_t " mqdes ", const struct sigevent *" notification );
+.fi
+.SH DESCRIPTION
+.B mq_notify
+registers the calling process to be notified when a message arrives at the queue
+.IR mqdes .
+The notification is a signal sent with
+.BR sigqueue (2)
+to the registered process; the
+.I sigev_notify
+member of
+.I notification
+must be
+.B SIGEV_SIGNAL
+(with a signal number from 1 to
+.BR SIGRTMAX )
+or
+.BR SIGEV_NONE .
+.PP
+If
+.I notification
+is NULL, the registration of the calling process is removed.
+.PP
+A queue has at most one registration.
+It is used once: when a message is added to an empty queue by
+.BR mq_send (3),
+the signal is sent and the registration is removed.
+If the queue is not empty when the registration is made, the signal is sent at once and no registration is left.
+.SH RETURN VALUE
+The function returns 0 on success and \-1 on failure, in which case
+.I errno
+is set.
+.SH ERRORS
+.TP
+.B EBADF
+.I mqdes
+is not a valid descriptor.
+.TP
+.B ENOTSUP
+.I sigev_notify
+is neither
+.B SIGEV_SIGNAL
+nor
+.BR SIGEV_NONE ;
+in particular
+.B SIGEV_THREAD
+is not supported.
+.TP
+.B EINVAL
+.B SIGEV_SIGNAL
+was requested with a signal number below 1 or above
+.BR SIGRTMAX .
+.TP
+.B EBUSY
+Another process that still exists is already registered.
+.PP
+When the signal is sent at once, the errors of
+.BR sigqueue (2)
+may also be returned.
+.SH STANDARDS
+POSIX.1-2008 (Message Passing option).
+.SH NOTES
+Registering while the queue is not empty sends the notification immediately.
+A thread blocked in
+.BR mq_receive (3)
+does not take precedence: a notification is sent whenever a message is added to an empty queue.
+.SH SEE ALSO
+.BR mq_open (3),
+.BR mq_send (3),
+.BR mq_receive (3)

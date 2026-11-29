@@ -1,0 +1,83 @@
+.TH TCDRAIN 3
+.SH NAME
+tcdrain, tcflow, tcflush, tcsendbreak \- terminal line control
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <termios.h>
+.PP
+.BI "int tcdrain(int " descriptor );
+.BI "int tcflow(int " descriptor ", int " action );
+.BI "int tcflush(int " descriptor ", int " queue );
+.BI "int tcsendbreak(int " descriptor ", int " duration );
+.fi
+.SH DESCRIPTION
+All four functions operate on the terminal open on
+.IR descriptor ,
+by means of an
+.BR ioctl (2)
+request.
+.PP
+.B tcdrain
+waits until all output written to the terminal has been transmitted.
+.PP
+.B tcflow
+suspends or resumes transmission or reception according to
+.IR action :
+.B TCOOFF
+suspends output,
+.B TCOON
+resumes it,
+.B TCIOFF
+sends a STOP character and
+.B TCION
+sends a START character.
+.PP
+.B tcflush
+discards data that has not been transmitted or read, according to
+.IR queue :
+.B TCIFLUSH
+unread input,
+.B TCOFLUSH
+unsent output, or
+.B TCIOFLUSH
+both.
+.PP
+.B tcsendbreak
+requests a break condition; the meaning of
+.IR duration ,
+which must not be negative, is left to the terminal driver.
+.SH RETURN VALUE
+0 on success, \-1 on failure.
+.SH ERRORS
+.TP
+.B EINVAL
+.B tcflow:
+.I action
+is not one of the four values.
+.B tcflush:
+.I queue
+is not one of the three values.
+.B tcsendbreak:
+.I duration
+is negative.
+The terminal driver may also return
+.B EINVAL
+for a bad value.
+.TP
+.B ENOTTY
+.I descriptor
+does not refer to a terminal.
+.TP
+.B EBADF
+.I descriptor
+is not an open descriptor.
+.PP
+The terminal driver may return other errors, such as
+.BR EIO .
+.SH STANDARDS
+POSIX.1-2008.
+.SH SEE ALSO
+.BR tcgetattr (3),
+.BR ioctl (2)

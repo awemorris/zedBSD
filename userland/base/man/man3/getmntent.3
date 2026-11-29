@@ -1,0 +1,174 @@
+.TH GETMNTENT 3
+.SH NAME
+setmntent, getmntent, addmntent, endmntent, hasmntopt \- read the table of mounted file systems
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <mntent.h>
+.PP
+.BI "FILE *setmntent(const char *" path ", const char *" mode );
+.BI "struct mntent *getmntent(FILE *" stream );
+.BI "int addmntent(FILE *" stream ", const struct mntent *" entry );
+.BI "int endmntent(FILE *" stream );
+.BI "char *hasmntopt(const struct mntent *" entry ", const char *" option );
+.fi
+.SH DESCRIPTION
+The mount table is read as a stream of lines in the format of
+.IR /etc/fstab :
+the fields file system, mount point, type, options, dump frequency and pass
+number, separated by blanks or tabs.
+.PP
+.B setmntent
+opens the table.
+If
+.I path
+is
+.B /etc/mtab
+(the macro
+.BR MOUNTED )
+or
+.IR /proc/mounts ,
+it returns a stream that describes the file systems that are mounted at the
+moment.
+The stream is built from the kernel's mount table, and
+.I mode
+is ignored.
+The text is written to a temporary file in
+.IR /tmp ,
+which is removed immediately; each line has the form
+.IR "source target type options 0 0" ,
+where the options are
+.B ro
+or
+.BR rw ,
+and
+.B nosuid
+and
+.B bind
+if they apply.
+For any other
+.IR path ,
+the result is that of
+.BR fopen (3)
+with
+.IR path
+and
+.IR mode .
+.PP
+.B getmntent
+reads the next line of
+.I stream
+and returns it in a
+.B struct mntent
+with the members
+.IR mnt_fsname ,
+.IR mnt_dir ,
+.IR mnt_type ,
+.IR mnt_opts ,
+.I mnt_freq
+and
+.IR mnt_passno .
+Empty lines and lines that start with a number sign are skipped; a number sign
+elsewhere ends the line.
+Fields that are missing are empty strings, and the numbers are 0.
+Octal escapes such as
+.B \e040
+in the first four fields are converted back to characters.
+The structure is in static memory and is overwritten by the next call.
+.PP
+.B addmntent
+does not write anything.
+.PP
+.B endmntent
+closes
+.I stream
+if it is not
+.BR NULL .
+.PP
+.B hasmntopt
+looks in the options of
+.I entry
+(separated by commas) for the word
+.IR option ,
+or for a word that starts with
+.I option
+followed by an equals sign.
+Case is significant.
+.SH RETURN VALUE
+.B setmntent
+returns the stream, or
+.B NULL
+on failure.
+.B getmntent
+returns a pointer to the entry, or
+.B NULL
+at the end of the file or on a read error.
+.B addmntent
+always returns 1.
+.B endmntent
+always returns 1, whether or not closing succeeded.
+.B hasmntopt
+returns a pointer to the matching word in
+.IR mnt_opts ,
+or
+.B NULL
+if there is none; it does not set
+.BR errno .
+.SH ERRORS
+.TP
+.B EINVAL
+.I path
+or
+.I mode
+is
+.B NULL
+for
+.BR setmntent ,
+or
+.I stream
+is
+.B NULL
+for
+.BR getmntent .
+.TP
+.B EROFS
+.B addmntent
+always fails with this error.
+.TP
+.B ENOMEM
+.B setmntent
+could not allocate memory.
+.PP
+.B setmntent
+also fails with the errors of opening
+.IR /dev/system ,
+of the request for the mount table, and of creating, writing and reading the
+temporary file; it fails if
+.I /tmp
+cannot be written to.
+For other paths the errors are those of
+.BR fopen (3).
+.SH STANDARDS
+These functions are extensions found in BSD systems and in GNU libc.
+They are not in POSIX.
+.SH NOTES
+The table of the current mounts cannot be changed through these functions, and
+.I /etc/mtab
+and
+.I /proc/mounts
+are not real files.
+Options other than
+.BR ro ,
+.BR rw ,
+.B nosuid
+and
+.B bind
+are not shown, and the dump frequency and pass number are always 0.
+There is a limit on the number of mounts that are listed; further ones are cut
+off.
+.PP
+.B getmntent
+is not thread-safe and there is no reentrant version.
+.SH SEE ALSO
+.BR fopen (3)

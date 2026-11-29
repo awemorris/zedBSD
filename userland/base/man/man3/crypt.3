@@ -1,0 +1,81 @@
+.TH CRYPT 3
+.SH NAME
+crypt \- password hashing
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <crypt.h>
+.PP
+.BI "char *crypt(const char *" password ", const char *" setting );
+.fi
+.SH DESCRIPTION
+.B crypt
+hashes
+.I password
+with the SHA-512 based scheme.
+.I setting
+has the form
+.IR $6$[rounds=N$]salt[$...] .
+Of the salt, at most 16 characters are used.
+.I N
+is limited to the range 1000 to 999999999; the default is 5000 rounds.
+The result is
+.IR $6$[rounds=N$]salt$ ,
+where
+.I rounds=N$
+appears only if it was in
+.IR setting ,
+followed by 86 characters of the hash in the alphabet
+.BR ./0\-9A\-Za\-z .
+The result of a previous call can therefore be passed as
+.I setting
+to check a password.
+.PP
+The result is in a static buffer of 192 bytes.
+.SH RETURN VALUE
+The hashed string, or a null pointer on failure.
+.SH ERRORS
+.TP
+.B EINVAL
+.I password
+or
+.I setting
+is a null pointer, or
+.I setting
+does not begin with
+.IR $6$ ,
+or
+.I rounds=
+is not followed by a number ended with
+.BR $ .
+.TP
+.B E2BIG
+.I password
+is longer than 4096 bytes.
+.TP
+.B ENOMEM
+Memory allocation for the computation failed.
+.SH STANDARDS
+Not in POSIX as implemented here; the algorithm follows the published SHA-crypt specification.
+.SH NOTES
+Only the
+.I $6$
+scheme is supported.
+The traditional DES, MD5
+.RI ( $1$ ),
+SHA-256
+.RI ( $5$ )
+and bcrypt
+.RI ( $2$ )
+schemes are not.
+The function is declared in both
+.I <crypt.h>
+and
+.IR <unistd.h> .
+The library does not verify passwords itself; the hash field of
+.I /etc/shadow
+has this format and the caller compares.
+.SH SEE ALSO
+.BR getspnam (3),
+.BR readpassphrase (3)

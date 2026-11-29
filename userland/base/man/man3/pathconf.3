@@ -1,0 +1,86 @@
+.TH PATHCONF 3
+.SH NAME
+pathconf, fpathconf \- get configuration values for files
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <unistd.h>
+.PP
+.BI "long pathconf(const char *" path ", int " name );
+.BI "long fpathconf(int " fd ", int " name );
+.fi
+.SH DESCRIPTION
+.B pathconf
+returns the value of a limit or option for the file named by
+.IR path ;
+.B fpathconf
+does the same for the open descriptor
+.IR fd .
+Both only check that the file can be examined with
+.BR stat (2)
+or
+.BR fstat (2),
+then give the value of
+.IR name .
+The values are the same for every file and file system:
+.TP
+.B _PC_LINK_MAX
+32767.
+.TP
+.B _PC_MAX_CANON
+255.
+.TP
+.B _PC_MAX_INPUT
+255.
+.TP
+.B _PC_NAME_MAX
+.BR NAME_MAX .
+.TP
+.B _PC_PATH_MAX
+.BR PATH_MAX .
+.TP
+.B _PC_PIPE_BUF
+512.
+.TP
+.B _PC_CHOWN_RESTRICTED
+1.
+.TP
+.B _PC_NO_TRUNC
+1.
+.TP
+.B _PC_VDISABLE
+0xff.
+.TP
+.B _PC_TEXTDOMAIN_MAX
+.BR TEXTDOMAIN_MAX .
+.SH RETURN VALUE
+The value, or \-1 on failure, with
+.I errno
+set.
+.SH ERRORS
+.TP
+.B EINVAL
+.I name
+is not one of the names above, or
+.B pathconf
+was given a null
+.IR path .
+.PP
+Errors of
+.BR stat (2)
+or
+.BR fstat (2),
+such as
+.B ENOENT
+and
+.BR EBADF ,
+are returned as well.
+.SH STANDARDS
+POSIX.1-2008.
+.SH NOTES
+The values do not reflect the differences between file systems.
+.SH SEE ALSO
+.BR fstat (2),
+.BR stat (2),
+.BR sysconf (3)

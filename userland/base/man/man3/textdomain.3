@@ -1,0 +1,114 @@
+.TH TEXTDOMAIN 3
+.SH NAME
+textdomain, bindtextdomain, bind_textdomain_codeset \- set the message domain and its catalog location
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <libintl.h>
+.PP
+.BI "char *textdomain(const char *" domainname );
+.BI "char *bindtextdomain(const char *" domainname ", const char *" dirname );
+.BI "char *bind_textdomain_codeset(const char *" domainname ", const char *" codeset );
+.fi
+.SH DESCRIPTION
+.B textdomain
+sets the current message domain, which
+.BR gettext (3)
+uses when it is not given a domain explicitly.
+If
+.I domainname
+is
+.BR NULL ,
+the current domain is returned unchanged.
+If it is the empty string, the domain is reset to
+.IR messages ,
+which is also the initial domain.
+The existence of the domain is not checked.
+.PP
+.B bindtextdomain
+sets the directory
+.I dirname
+in which the catalogs of the domain
+.I domainname
+are looked for.
+If
+.I dirname
+is
+.BR NULL ,
+the current setting for the domain is returned, or
+.I /usr/share/locale
+if none has been set.
+The directory is not checked for existence and not converted to an absolute
+path.
+At most 16 domains can be bound.
+.PP
+.B bind_textdomain_codeset
+sets the character set name
+.I codeset
+for the domain
+.IR domainname .
+If
+.I codeset
+is
+.BR NULL ,
+the current setting is returned.
+The name is only stored; it is not used for converting translations.
+.SH RETURN VALUE
+.B textdomain
+returns the current domain name, in a static buffer.
+.B bindtextdomain
+returns the directory in effect after the call, and
+.B bind_textdomain_codeset
+the character set in effect, or
+.B NULL
+if none is set.
+All three return
+.B NULL
+on failure.
+.B bindtextdomain
+and
+.B bind_textdomain_codeset
+also return
+.B NULL
+without setting
+.B errno
+if
+.I domainname
+is
+.B NULL
+or empty.
+.PP
+The returned strings are in buffers inside the library, and may be overwritten
+by a later call.
+.SH ERRORS
+.TP
+.B EINVAL
+A domain name is longer than 255 characters, or for
+.BR bind_textdomain_codeset
+the character set name is 64 characters or longer.
+.TP
+.B ENAMETOOLONG
+.B bindtextdomain
+was given a
+.I dirname
+longer than
+.BR PATH_MAX .
+.TP
+.B ENOMEM
+.B bindtextdomain
+or
+.B bind_textdomain_codeset
+has no room for another domain (16 are the limit).
+.SH STANDARDS
+GNU gettext.
+.SH NOTES
+The current domain is protected by a lock, but the buffer returned by
+.B textdomain
+is not safe to use while another thread may change the domain.
+.B bindtextdomain
+and
+.B bind_textdomain_codeset
+are cancellation points.
+.SH SEE ALSO
+.BR gettext (3)

@@ -1,0 +1,86 @@
+.TH DN_EXPAND 3
+.SH NAME
+dn_expand, dn_comp, dn_skipname \- domain name encoding in DNS messages
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <resolv.h>
+.PP
+.BI "int dn_expand(const unsigned char *" message ", const unsigned char *" end ,
+.BI "              const unsigned char *" at ", char *" out ", int " size );
+.BI "int dn_comp(const char *" name ", unsigned char *" out ", int " size ,
+.BI "            unsigned char **" pointers ", unsigned char **" last );
+.BI "int dn_skipname(const unsigned char *" at ", const unsigned char *" end );
+.fi
+.SH DESCRIPTION
+.B dn_expand
+converts the encoded domain name at
+.I at
+in the DNS message
+.I message
+ending at
+.I end
+into a dotted name stored in
+.I out
+of
+.I size
+bytes.
+Compression pointers are followed, but only pointers that point before the current position are accepted, and following too many of them fails.
+The result is NUL-terminated; the root name gives an empty string.
+.PP
+.B dn_comp
+encodes the dotted
+.I name
+into
+.I out
+of
+.I size
+bytes as a sequence of length-prefixed labels ended by a zero byte.
+A trailing dot is accepted and adds nothing.
+.I pointers
+and
+.I last
+are ignored: no compression pointers are produced.
+.PP
+.B dn_skipname
+returns the number of bytes occupied by the encoded name at
+.IR at ,
+stopping at the terminating zero byte or after a compression pointer (2 bytes), without checking the contents of the name.
+.SH RETURN VALUE
+.B dn_expand
+returns the number of bytes the name occupied at its original position (a compression pointer counts as 2 bytes and what it points to is not included).
+.B dn_comp
+returns the number of bytes written.
+.B dn_skipname
+returns the number of bytes the name occupies.
+All return \-1 on failure and none sets
+.IR errno .
+.PP
+.B dn_expand
+fails when an argument is a null pointer,
+.I size
+is not positive, the name runs past
+.IR end ,
+a pointer does not point backwards, a length byte is invalid, or the result does not fit.
+.B dn_comp
+fails when
+.I name
+or
+.I out
+is a null pointer,
+.I size
+is not positive, a label is empty (as in
+.IR a..b ),
+a label is longer than
+.BR NS_MAXLABEL ,
+or the output does not fit.
+.B dn_skipname
+fails when it reaches
+.I end
+or finds a length byte whose top two bits are 01 or 10.
+.SH STANDARDS
+These routines come from the BSD resolver library and are not in POSIX.
+.SH SEE ALSO
+.BR ns_get16 (3),
+.BR res_init (3)

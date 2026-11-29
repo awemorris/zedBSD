@@ -1,0 +1,69 @@
+.TH STDARG 3
+.SH NAME
+stdarg, va_start, va_arg, va_copy, va_end \- variable argument lists
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <stdarg.h>
+.PP
+.BI "#define va_start(" ap ", " last )
+.BI "#define va_arg(" ap ", " type )
+.BI "#define va_copy(" dst ", " src )
+.BI "#define va_end(" ap )
+.fi
+.SH DESCRIPTION
+A function that takes a variable number of arguments, declared with
+.B ...
+after its last named parameter, reads the extra arguments with these macros.
+The argument list has the type
+.BR va_list .
+All four are defined with the corresponding compiler built-ins
+.RB ( __builtin_va_start ,
+and so on).
+.TP
+.B va_start
+Initializes
+.I ap
+to point to the first extra argument.
+.I last
+is the last named parameter of the function.
+It must be called before any of the others.
+.TP
+.B va_arg
+Returns the next argument, taking it to be of type
+.IR type ,
+and advances
+.IR ap .
+The behavior is undefined if there is no next argument, or if
+.I type
+is not compatible with the type that was passed.
+.TP
+.B va_copy
+Makes
+.I dst
+a copy of the list
+.I src
+in its current state, so a list may be traversed twice.
+.TP
+.B va_end
+Cleans up
+.IR ap ;
+every
+.B va_start
+and
+.B va_copy
+needs a matching
+.B va_end
+in the same function.
+.PP
+The form of
+.B va_start
+that has only the argument
+.I ap
+(C23) is not defined by the header.
+.SH STANDARDS
+C99, POSIX.1-2008.
+.SH SEE ALSO
+.BR printf (3),
+.BR offsetof (3)

@@ -1,0 +1,180 @@
+.TH RES_INIT 3
+.SH NAME
+res_init, res_query, res_search, res_querydomain, res_mkquery, res_send \- DNS resolver routines
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <resolv.h>
+.PP
+.BI "int res_init(void);"
+.BI "int res_query(const char *" name ", int " class_value ", int " type ,
+.BI "              unsigned char *" answer ", int " size );
+.BI "int res_search(const char *" name ", int " class_value ", int " type ,
+.BI "               unsigned char *" answer ", int " size );
+.BI "int res_querydomain(const char *" name ", const char *" domain ,
+.BI "                    int " class_value ", int " type ,
+.BI "                    unsigned char *" answer ", int " size );
+.BI "int res_mkquery(int " operation ", const char *" name ", int " class_value ,
+.BI "               int " type ", const unsigned char *" data ", int " data_length ,
+.BI "               const unsigned char *" existing ", unsigned char *" buffer ,
+.BI "               int " size );
+.BI "int res_send(const unsigned char *" query ", int " query_length ,
+.BI "             unsigned char *" answer ", int " size );
+.fi
+.SH DESCRIPTION
+These functions build, send and receive DNS messages using the global resolver state
+.BR _res .
+.PP
+.B res_init
+clears
+.BR _res
+and sets the defaults: a retransmission timeout of 2 seconds, 2 retries, one dot required before a name is tried as absolute, the options
+.BR RES_RECURSE ,
+.B RES_DEFNAMES
+and
+.BR RES_DNSRCH ,
+and a query ID taken from the process ID.
+The IPv4
+.RI \(lq "nameserver ADDR" \(rq
+lines of
+.I /etc/resolv.conf
+(at most 3, port 53) become the name server list; if there is none, 127.0.0.1 is used.
+.B #
+starts a comment.
+.PP
+.B res_mkquery
+builds a query message in
+.I buffer
+of
+.I size
+bytes (at least 18 bytes), initializing the resolver first if necessary.
+Only the operation
+.B QUERY
+is accepted.
+The header requests recursion when
+.B RES_RECURSE
+is set, and the message carries one question.
+.I data
+,
+.I data_length
+and
+.I existing
+are not used.
+.PP
+.B res_send
+sends the query to the name servers in order, by UDP, up to
+.I retry
+times per server, with a receive timeout of
+.I retrans
+seconds.
+A reply is accepted only if it comes from the server's address and port and carries the query's ID.
+If the reply has the truncation bit set and
+.B RES_IGNTC
+is not set, the query is repeated over TCP; with
+.B RES_USEVC
+TCP is used from the start.
+.PP
+.B res_query
+initializes the resolver if necessary, builds a query for
+.IR name ,
+.I class_value
+and
+.IR type ,
+sends it with
+.BR res_send ,
+and examines the response code and the number of answers.
+.PP
+.B res_querydomain
+queries
+.I name
+alone if
+.I domain
+is a null pointer, and otherwise
+.IR name . domain .
+The two are joined with a dot whether or not
+.I name
+already ends in one.
+.PP
+.B res_search
+queries
+.I name
+first if it has at least
+.I ndots
+(1) dots or ends in a dot.
+If that fails and
+.B RES_DNSRCH
+is set, it tries the name with each domain of the search list, and, if the name has fewer dots than
+.IR ndots ,
+finally the name alone.
+.SH RETURN VALUE
+.B res_init
+always returns 0.
+.BR res_mkquery ,
+.BR res_query ,
+.B res_querydomain
+and
+.B res_search
+return the length of the query or answer, or \-1 on failure.
+.B res_send
+returns the length of the answer, or \-1 if every server failed.
+.PP
+These functions do not set
+.IR errno .
+On failure
+.BR res_query ,
+.B res_querydomain
+and
+.B res_search
+set
+.I h_errno
+as follows:
+.TP
+.B HOST_NOT_FOUND
+The response code was NXDOMAIN (for
+.BR res_search ,
+also the result when no earlier attempt left a value).
+.TP
+.B NO_DATA
+The response code was NOERROR but there were no answers.
+.TP
+.B TRY_AGAIN
+No server answered, or the response code was SERVFAIL.
+.TP
+.B NO_RECOVERY
+The query could not be built, the response was too short, or the response code was another error;
+also a null
+.I name
+(and for
+.BR res_querydomain ,
+a joined name that is too long).
+.SH STANDARDS
+These routines come from the BSD resolver library and are not in POSIX.
+.SH NOTES
+The resolver state is global, so these functions are not thread safe.
+.PP
+Only IPv4 name servers are used.
+The
+.BR search ,
+.B domain
+and
+.B options
+lines of
+.I /etc/resolv.conf
+are not read, so the search list is always empty and
+.B res_search
+in practice queries only the name itself.
+Only the operation
+.B QUERY
+is supported, with no additional sections, and no EDNS0 or DNSSEC data is added.
+.PP
+.B res_send
+needs to create a socket; if that fails it returns \-1 at once.
+A TCP answer larger than
+.I size
+is a failure.
+.SH SEE ALSO
+.BR dn_expand (3),
+.BR getaddrinfo (3),
+.BR getrrsetbyname (3),
+.BR ns_get16 (3)

@@ -1,0 +1,56 @@
+.TH HOWMANY 3
+.SH NAME
+howmany, roundup, rounddown, powerof2 \- integer rounding macros
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <sys/param.h>
+.PP
+.BI "#define howmany(" x ", " y )
+.BI "#define roundup(" x ", " y )
+.BI "#define rounddown(" x ", " y )
+.BI "#define powerof2(" x )
+.fi
+.SH DESCRIPTION
+.TP
+.B howmany
+The number of units of size
+.I y
+needed to hold
+.IR x ,
+which is
+.I x
+divided by
+.IR y ,
+rounded up:
+.BR "(((x) + ((y) \- 1)) / (y))" .
+The sum
+.RI x + y \- 1
+may overflow.
+.TP
+.B roundup
+.I x
+rounded up to a multiple of
+.IR y :
+.BR "(howmany(x, y) * (y))" .
+.TP
+.B rounddown
+.I x
+rounded down to a multiple of
+.IR y :
+.BR "(((x) / (y)) * (y))" .
+.TP
+.B powerof2
+True if
+.I x
+is a power of two:
+.BR "((((x) \- 1) & (x)) == 0)" .
+It is also true for 0, which is not tested for.
+.PP
+The arguments may be evaluated more than once.
+.SH STANDARDS
+These macros are an extension from BSD systems.
+They are not in POSIX or C.
+.SH SEE ALSO
+.BR min (3)

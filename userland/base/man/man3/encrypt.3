@@ -1,0 +1,38 @@
+.TH ENCRYPT 3
+.SH NAME
+encrypt \- encrypt or decrypt a 64-bit block with DES
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <unistd.h>
+.PP
+.BI "void encrypt(char " block "[64], int " edflag );
+.fi
+.SH DESCRIPTION
+.B encrypt
+encrypts or decrypts one block of 64 bits with the DES algorithm and the key
+that was set by the most recent call to
+.BR setkey (3).
+.I block
+is an array of 64 characters, each of which stands for one bit and is 0 or
+non-zero.
+The result replaces the contents of the array.
+If
+.I edflag
+is 0, the block is encrypted; otherwise it is decrypted.
+.SH RETURN VALUE
+The function returns no value and sets no
+.IR errno .
+.SH STANDARDS
+POSIX.1-2008 (XSI), marked obsolescent later.
+.SH NOTES
+The key schedule is held in static storage, so the function is not
+thread-safe.
+If
+.BR setkey (3)
+has not been called, the schedule is all zeros and the result is not a
+meaningful encryption.
+.SH SEE ALSO
+.BR setkey (3),
+.BR crypt (3)

@@ -1,0 +1,81 @@
+.TH CONFSTR 3
+.SH NAME
+confstr \- get configuration-dependent string values
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <unistd.h>
+.PP
+.BI "size_t confstr(int " name ", char *" buf ", size_t " len );
+.fi
+.SH DESCRIPTION
+.B confstr
+copies the string value named by
+.I name
+into the buffer
+.I buf
+of
+.I len
+bytes.
+If the value does not fit, it is cut off, and the last byte copied is always a
+null byte.
+Nothing is copied if
+.I buf
+is a null pointer or
+.I len
+is 0.
+.PP
+The names that have a value are:
+.TP
+.B _CS_PATH
+.BR /bin:/usr/bin .
+.TP
+.B _CS_POSIX_V8_WIDTH_RESTRICTED_ENVS
+.B POSIX_V8_LP64_OFF64
+on a 64-bit system and
+.B POSIX_V8_ILP32_OFF32
+otherwise.
+.TP
+.B _CS_V8_ENV
+the empty string.
+.TP
+.BR _CS_POSIX_V8_THREADS_CFLAGS ", " _CS_POSIX_V8_THREADS_LDFLAGS
+the empty string.
+.TP
+.B _CS_POSIX_V8_\fImodel\fP_CFLAGS\fR, \fB_CS_POSIX_V8_\fImodel\fP_LDFLAGS\fR, \fB_CS_POSIX_V8_\fImodel\fP_LIBS
+the empty string, where
+.I model
+is each of
+.BR ILP32_OFF32 ,
+.BR ILP32_OFFBIG ,
+.B LP64_OFF64
+and
+.BR LPBIG_OFFBIG .
+.SH RETURN VALUE
+The size of the whole value, including the null byte, which may be greater
+than
+.IR len ,
+in which case the string in
+.I buf
+is truncated.
+If
+.I name
+has no value, 0 is returned and
+.I errno
+is set.
+.SH ERRORS
+.TP
+.B EINVAL
+.I name
+has no value.
+.SH STANDARDS
+POSIX.1-2008; the
+.B _CS_POSIX_V8_
+names belong to a later edition of POSIX.
+.SH NOTES
+All other names fail with
+.BR EINVAL .
+.SH SEE ALSO
+.BR execvp (3),
+.BR sysconf (3)

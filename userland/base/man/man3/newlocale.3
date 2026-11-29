@@ -1,0 +1,163 @@
+.TH NEWLOCALE 3
+.SH NAME
+newlocale, duplocale, freelocale, uselocale \- create, copy, free and use locale objects
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <locale.h>
+.PP
+.BI "locale_t newlocale(int " mask ", const char *" name ", locale_t " base );
+.BI "locale_t duplocale(locale_t " locale );
+.BI "void freelocale(locale_t " locale );
+.BI "locale_t uselocale(locale_t " locale );
+.fi
+.SH DESCRIPTION
+A locale object
+.RB ( locale_t )
+holds a locale for each of the categories.
+.PP
+.B newlocale
+returns a locale object for the locale
+.I name
+(see
+.BR setlocale (3)
+for the names).
+.I mask
+is an OR of
+.BR LC_CTYPE_MASK ,
+.BR LC_NUMERIC_MASK ,
+.BR LC_TIME_MASK ,
+.BR LC_COLLATE_MASK ,
+.B LC_MONETARY_MASK
+and
+.BR LC_MESSAGES_MASK ,
+or
+.BR LC_ALL_MASK ,
+and selects the categories taken from
+.IR name .
+The other categories are taken from
+.IR base ,
+or from the
+.B C
+locale if
+.I base
+is
+.BR NULL .
+With a
+.I mask
+of 0, the result is
+.I base
+(or the
+.B C
+locale);
+with
+.BR LC_ALL_MASK ,
+it is the locale found for
+.I name
+itself, a static object that need not be freed.
+In the other cases a new object is allocated.
+.I base
+is neither freed nor changed; the caller frees it separately.
+.PP
+.B duplocale
+returns a new object that is a copy of
+.IR locale ;
+for
+.B LC_GLOBAL_LOCALE
+the copy has the locales currently set with
+.BR setlocale (3)
+and is named
+.IR global .
+The copy is shallow; the locale records are shared.
+.PP
+.B freelocale
+frees a locale object that was allocated by
+.B newlocale
+or
+.BR duplocale .
+It does nothing for
+.BR NULL ,
+for
+.BR LC_GLOBAL_LOCALE ,
+and for the static objects.
+Whether the object is in use by
+.B uselocale
+is not checked.
+.PP
+.B uselocale
+sets the locale of the calling thread to
+.I locale
+and returns the previous one.
+.B LC_GLOBAL_LOCALE
+makes the thread use the global locale again.
+If
+.I locale
+is
+.BR NULL ,
+the locale is only queried.
+.SH RETURN VALUE
+.B newlocale
+and
+.B duplocale
+return the new locale object, or
+.B NULL
+on failure.
+.B uselocale
+returns the previous locale of the thread, or
+.B LC_GLOBAL_LOCALE
+if the thread had none, and
+.B NULL
+on failure.
+.B freelocale
+returns no value.
+.SH ERRORS
+.TP
+.B EINVAL
+For
+.BR newlocale :
+.I mask
+is negative or has bits other than the six category masks,
+.I name
+is
+.BR NULL ,
+or
+.I base
+is
+.BR LC_GLOBAL_LOCALE .
+For
+.BR duplocale :
+.I locale
+is
+.BR NULL .
+.TP
+.B ENOENT
+.B newlocale
+cannot resolve
+.IR name .
+.TP
+.B ENOMEM
+Memory allocation failed.
+.TP
+.B ENOSYS
+.B uselocale
+was called with a locale other than
+.B NULL
+or
+.B LC_GLOBAL_LOCALE
+in a program linked without thread support.
+.SH STANDARDS
+POSIX.1-2008.
+.SH NOTES
+In a program linked without thread support,
+.B uselocale
+can only query the locale and switch to
+.BR LC_GLOBAL_LOCALE ;
+a switch to another locale fails.
+The pointer passed to
+.B uselocale
+is not validated.
+.SH SEE ALSO
+.BR setlocale (3),
+.BR localeconv (3),
+.BR nl_langinfo (3)
