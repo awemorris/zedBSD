@@ -1,0 +1,109 @@
+.TH DRV_USB_ENDPOINT_CLEAR_HALT 9
+.SH NAME
+drv_usb_endpoint_clear_halt, drv_usb_endpoint_configure_streams, drv_usb_endpoint_set_queue_depth, drv_usb_endpoint_queue_depth \- halts, streams and queueing of a bulk or interrupt endpoint
+.SH SYNOPSIS
+.nf
+.B #include <drivers/usb/usb.h>
+.PP
+.BI "int drv_usb_endpoint_clear_halt(struct drv_usb_endpoint *" endpoint ");"
+.BI "int drv_usb_endpoint_configure_streams(struct drv_usb_endpoint *" endpoint ,
+.BI "    unsigned " maximum_stream_id ");"
+.BI "int drv_usb_endpoint_set_queue_depth(struct drv_usb_endpoint *" endpoint ,
+.BI "    unsigned " depth ", unsigned *" granted ");"
+.BI "unsigned drv_usb_endpoint_queue_depth(const struct drv_usb_endpoint *" endpoint ");"
+.fi
+.SH DESCRIPTION
+.SS Halts
+When a transfer on a bulk or interrupt endpoint ends with a stall
+.RB ( DRV_USB_URB_STALL ),
+the core marks the endpoint as halted.
+While it is halted,
+.BR drv_usb_urb_submit (9)
+and the synchronous calls refuse transfers for it with
+.BR EPIPE .
+.B drv_usb_endpoint_clear_halt
+recovers: it sends the standard CLEAR_FEATURE(ENDPOINT_HALT) request to the
+device, resets the host side of the endpoint (its ring and data toggle) in the
+controller, and then marks the endpoint as no longer halted.
+.PP
+It must be called by the class driver that is bound to the interface of the
+endpoint, from a thread that may wait.
+The endpoint must be a bulk or interrupt endpoint and not endpoint number 0,
+or the call fails with
+.BR EINVAL .
+No URB may be outstanding on the interface (a URB counts until the controller has
+released it): the driver cancels and drains them first.
+The call fails with
+.B ENODEV
+when the device is being disconnected, is quarantined or the core is stopping
+the bus, when the endpoint is not part of the active configuration or the active
+alternate setting, or when no driver is bound to its interface.
+It fails with
+.B EBUSY
+when the gates it needs cannot be taken at once, when a URB is outstanding on
+the interface, or when the control endpoint is in use.
+It fails with the error of the request: a stall of the device
+.RB ( EPIPE )
+is returned and leaves the device usable, any other failure quarantines the
+device.
+A failure of the controller's endpoint reset also quarantines it.
+.SS Streams
+A SuperSpeed bulk endpoint that announces streams can carry several
+independent transfers distinguished by a stream identifier.
+.B drv_usb_endpoint_configure_streams
+asks the controller to set up stream contexts for identifiers up to
+.IR maximum_stream_id ,
+which must be at least 1 and less than 2 raised to the
+.I MaxStreams
+that the endpoint's companion descriptor announces (and at most 65535).
+Transfers on a stream are then described with
+.BR drv_usb_urb_setup_stream (9).
+.PP
+The call has the same conditions, and the same errors, as
+.BR drv_usb_endpoint_clear_halt ,
+and in addition fails with
+.B EINVAL
+for the wrong endpoint (not bulk, the device is not SuperSpeed, no companion
+descriptor, the companion announces no streams) or an identifier that is too
+large, and with
+.B EOPNOTSUPP
+when the controller does not have
+.BR DRV_USB_HCD_CAP_BULK_STREAMS .
+.SS Queue depth
+By default a controller keeps one URB of an endpoint on the bus at a time.
+A class driver may ask a bulk endpoint to keep several.
+.B drv_usb_endpoint_set_queue_depth
+requests a depth of
+.I depth
+(1 to
+.BR DRV_USB_ENDPOINT_QUEUE_MAX ,
+which is 4) and stores the depth in effect in
+.IR *granted :
+the depth requested if the controller has
+.BR DRV_USB_HCD_CAP_QUEUED_BULK ,
+and 1 if it has not.
+The controller completes the URBs in submission order; a stall or other halt of
+one ends those behind it, and cancelling one cancels all of them (see
+.BR drv_usb_hcd_register (9)).
+The depth returns to 1 when the driver of the interface is detached.
+The call fails with
+.B EINVAL
+for a
+.B NULL
+endpoint or
+.IR granted ,
+an endpoint that is not bulk or has no interface, or a depth of 0 or above 4.
+.PP
+.B drv_usb_endpoint_queue_depth
+returns the depth: 1 for a
+.B NULL
+endpoint or one for which none was set.
+.SH RETURN VALUES
+The calls that return
+.I int
+return 0 on success and an error number as above.
+.SH SEE ALSO
+.BR usb (9),
+.BR drv_usb_interface_endpoint (9),
+.BR drv_usb_urb_submit (9),
+.BR drv_usb_urb_setup (9)

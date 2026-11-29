@@ -1,0 +1,91 @@
+.TH DRV_USB_HOST_INTERFACE_DESCRIPTOR 9
+.SH NAME
+drv_usb_host_interface_descriptor, drv_usb_host_interface_endpoint_count, drv_usb_host_interface_endpoint, drv_usb_host_interface_extra_count, drv_usb_host_interface_extra \- one alternate setting of an interface
+.SH SYNOPSIS
+.nf
+.B #include <drivers/usb/usb.h>
+.PP
+.BI "const struct drv_usb_interface_descriptor *drv_usb_host_interface_descriptor("
+.BI "    const struct drv_usb_host_interface *" h ");"
+.BI "unsigned drv_usb_host_interface_endpoint_count("
+.BI "    const struct drv_usb_host_interface *" h ");"
+.BI "struct drv_usb_endpoint *drv_usb_host_interface_endpoint("
+.BI "    const struct drv_usb_host_interface *" h ", unsigned " index ");"
+.BI "unsigned drv_usb_host_interface_extra_count("
+.BI "    const struct drv_usb_host_interface *" h ");"
+.BI "int drv_usb_host_interface_extra(const struct drv_usb_host_interface *" h ,
+.BI "    unsigned " index ", const void **" descriptor ", size_t *" length ");"
+.fi
+.SH DESCRIPTION
+A
+.I struct drv_usb_host_interface
+is one alternate setting of an interface, as the device described it.
+The pointers come from
+.BR drv_usb_interface_active_alternate (9),
+.BR drv_usb_interface_alternate (9)
+and
+.BR drv_usb_interface_find_alternate (9).
+The setting need not be the active one, so a class driver can look at every
+setting, for instance to choose the one with the endpoint of the packet size
+it wants, before it calls
+.BR drv_usb_interface_set_alternate (9).
+The accessors take no lock and do not sleep.
+.PP
+.B drv_usb_host_interface_descriptor
+returns the interface descriptor of the setting.
+.B drv_usb_host_interface_endpoint_count
+returns how many endpoints it has, and
+.B drv_usb_host_interface_endpoint
+returns the endpoint at position
+.I index
+(from 0, in the order of the descriptors), or
+.B NULL
+past the end.
+A
+.B NULL
+setting gives
+.B NULL
+or 0 in each.
+.PP
+The endpoints of a setting that is not active can be described but not used for
+transfers.
+.SS Class descriptors
+The descriptors that follow an interface descriptor, other than the
+endpoint descriptors, the SuperSpeed endpoint companion descriptors and the
+interface association descriptors (which have their own accessors), are
+kept as bytes, in their original order.
+These are the class\-specific descriptors, such as the functional descriptors
+of a communication class device.
+.PP
+.B drv_usb_host_interface_extra_count
+returns how many there are.
+.B drv_usb_host_interface_extra
+stores in
+.I *descriptor
+a pointer to the bytes of the one at position
+.I index
+(from 0) and in
+.I *length
+its length in bytes, and returns 0.
+The bytes are those the device sent: the first is the length, the second the
+descriptor type, and multi\-byte fields are little\-endian.
+The pointer is valid as long as the configuration is, and the bytes
+must not be changed.
+.B drv_usb_host_interface_extra
+fails with
+.B EINVAL
+if any of
+.IR h ,
+.I descriptor
+and
+.I length
+is
+.BR NULL ,
+and with
+.B ENOENT
+if there is no such descriptor.
+.SH SEE ALSO
+.BR usb (9),
+.BR drv_usb_interface_device (9),
+.BR drv_usb_interface_endpoint (9),
+.BR drv_usb_configuration_descriptor (9)

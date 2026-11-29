@@ -1,0 +1,114 @@
+.TH DRV_USB_INTERFACE_CLAIM 9
+.SH NAME
+drv_usb_interface_claim, drv_usb_interface_release, drv_usb_interface_claimed_by, drv_usb_interface_driver, drv_usb_interface_driver_data, drv_usb_interface_set_driver_data \- which driver holds an interface
+.SH SYNOPSIS
+.nf
+.B #include <drivers/usb/usb.h>
+.PP
+.BI "int drv_usb_interface_claim(struct drv_usb_interface *" owner ,
+.BI "    struct drv_usb_interface *" target ");"
+.BI "int drv_usb_interface_release(struct drv_usb_interface *" owner ,
+.BI "    struct drv_usb_interface *" target ");"
+.BI "struct drv_usb_interface *drv_usb_interface_claimed_by("
+.BI "    const struct drv_usb_interface *" i ");"
+.BI "struct drv_usb_driver *drv_usb_interface_driver("
+.BI "    const struct drv_usb_interface *" i ");"
+.BI "void *drv_usb_interface_driver_data(const struct drv_usb_interface *" i ");"
+.BI "int drv_usb_interface_set_driver_data(struct drv_usb_interface *" i ,
+.BI "    void *" d ");"
+.fi
+.SH DESCRIPTION
+A class driver binds to one interface.
+Some functions use more than one interface of a device: a network adapter's
+control and data interfaces, an audio device's control and streaming
+interfaces.
+The driver that matched the main interface can then claim the others, so that
+no other driver is offered them.
+.SS Claiming
+.B drv_usb_interface_claim
+makes the interface
+.I owner
+the holder of
+.IR target .
+Both must be interfaces of the same configuration of one device, and they must
+differ.
+The call is made by the driver of
+.I owner
+while it attaches or when it is bound; the claim lasts until it is released, or
+until
+.IR owner 's
+driver is detached, when every claim that the owner holds is dropped.
+.PP
+A claimed interface is never probed for a driver.
+The call fails with
+.B EBUSY
+if
+.I target
+already has a driver, is claimed by some interface, is being probed, or has a URB
+outstanding (a URB counts until the controller has released it).
+It fails with
+.B EPERM
+if
+.I owner
+is neither being probed nor bound, with
+.B EINVAL
+for a
+.B NULL
+argument, equal interfaces, interfaces of different devices or configurations,
+or when the configuration of
+.I owner
+is not the active one, and with
+.B ENODEV
+when the device is quarantined or being disconnected.
+.PP
+.B drv_usb_interface_release
+undoes it.
+It fails with
+.B EPERM
+if
+.I owner
+does not hold
+.I target
+or is no longer bound, with
+.B EINVAL
+for a
+.B NULL
+argument or interfaces of different devices, and with
+.B EBUSY
+if a URB is outstanding on
+.IR target .
+.PP
+.B drv_usb_interface_claimed_by
+returns the interface that holds
+.IR i ,
+or
+.B NULL
+if nobody does.
+.SS The driver of an interface
+.B drv_usb_interface_driver
+returns the
+.I struct drv_usb_driver
+bound to the interface, or
+.B NULL
+when there is none.
+A claimed interface has no driver of its own.
+.PP
+.B drv_usb_interface_set_driver_data
+stores a pointer in the interface for the driver, and
+.B drv_usb_interface_driver_data
+returns it, or
+.B NULL
+if none was stored.
+The core never looks at it.
+A driver typically stores its state structure in its attach function and
+frees it in its detach function; the pointer is cleared (to
+.BR NULL )
+when the driver is detached.
+.SH RETURN VALUES
+The calls that return
+.I int
+return 0 on success and an error number as above.
+.SH SEE ALSO
+.BR usb (9),
+.BR drv_usb_driver_register (9),
+.BR drv_usb_interface_device (9)

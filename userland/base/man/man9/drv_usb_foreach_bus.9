@@ -1,0 +1,111 @@
+.TH DRV_USB_FOREACH_BUS 9
+.SH NAME
+drv_usb_foreach_bus, drv_usb_foreach_device, drv_usb_bus_foreach_device, drv_usb_device_foreach_interface, drv_usb_find_device, drv_usb_system_describe, drv_usb_bus_number, drv_usb_bus_hcd, drv_usb_bus_root_hub \- walk the buses, devices and interfaces
+.SH SYNOPSIS
+.nf
+.B #include <drivers/usb/usb.h>
+.PP
+.B typedef int (*drv_usb_bus_iterator_t)(struct drv_usb_bus *, void *);
+.B typedef int (*drv_usb_device_iterator_t)(struct drv_usb_device *, void *);
+.B typedef int (*drv_usb_interface_iterator_t)(struct drv_usb_interface *, void *);
+.PP
+.BI "int drv_usb_foreach_bus(drv_usb_bus_iterator_t " fn ", void *" argument ");"
+.BI "int drv_usb_foreach_device(drv_usb_device_iterator_t " fn ", void *" a ");"
+.BI "int drv_usb_bus_foreach_device(struct drv_usb_bus *" b ,
+.BI "    drv_usb_device_iterator_t " fn ", void *" a ");"
+.BI "int drv_usb_device_foreach_interface(struct drv_usb_device *" d ,
+.BI "    drv_usb_interface_iterator_t " fn ", void *" a ");"
+.BI "struct drv_usb_device *drv_usb_find_device(unsigned " bus ,
+.BI "    unsigned " address ");"
+.BI "int drv_usb_system_describe(uint32_t " index ,
+.BI "    struct system_usb_device_info *" info ");"
+.BI "unsigned drv_usb_bus_number(const struct drv_usb_bus *" b ");"
+.BI "struct drv_usb_hcd *drv_usb_bus_hcd(const struct drv_usb_bus *" b ");"
+.BI "struct drv_usb_device *drv_usb_bus_root_hub(const struct drv_usb_bus *" b ");"
+.fi
+.SH DESCRIPTION
+The core keeps the buses in a list, and each bus holds the list of its
+devices and the root hub device.
+These functions visit them.
+.SS Walking
+Each walker calls
+.I fn
+once for every object, with the object and the value
+.I a
+that the caller gave.
+If
+.I fn
+returns anything but 0 the walk stops, and the walker returns that value;
+a walker that gets to the end returns 0.
+A walker given a
+.B NULL
+.I fn
+(or, for the per\-bus and per\-device walkers, a
+.B NULL
+bus or device) returns
+.BR EINVAL .
+.TP
+.B drv_usb_foreach_bus
+visits the buses, the newest registered first.
+.TP
+.B drv_usb_foreach_device
+visits the devices of every bus, bus by bus, by calling
+.BR drv_usb_bus_foreach_device .
+.TP
+.B drv_usb_bus_foreach_device
+visits the root hub of the bus, and then every other device of it.
+.TP
+.B drv_usb_device_foreach_interface
+visits the interfaces of the device's active configuration; none if no
+configuration is selected.
+.PP
+None of these takes the lock that guards the tree.
+A walk made while a device is being plugged or removed may see the tree
+change, so it is for callers that know the tree is stable, or that
+tolerate it.
+.SS Finding
+.B drv_usb_find_device
+returns the device at the given address on the bus of the given number, or
+.B NULL
+if there is none.
+Address 0 names the root hub of the bus.
+It takes no lock either.
+.PP
+.B drv_usb_system_describe
+fills
+.I info
+(a
+.I struct system_usb_device_info
+of
+.IR <uapi/system.h> ,
+the record that the system device reports to user programs) for the device
+at position
+.I index
+in a walk that visits each bus's root hub and then its devices, and returns 0.
+It returns
+.B ENOENT
+for a position past the last device.
+Unlike the walkers, it holds the tree's lock while it looks and copies, and
+keeps nothing afterwards; a device plugged between two calls may shift the
+positions after it.
+It must be called from a thread that may yield the processor.
+.SS Buses
+.B drv_usb_bus_number
+returns the number of the bus; the first bus registered is 0.
+.B drv_usb_bus_hcd
+returns the
+.I struct drv_usb_hcd
+that registered the bus.
+.B drv_usb_bus_root_hub
+returns its root hub device.
+Each returns 0 or
+.B NULL
+for a
+.B NULL
+bus.
+.SH RETURN VALUES
+See above.
+.SH SEE ALSO
+.BR usb (9),
+.BR drv_usb_device_bus (9),
+.BR drv_usb_hcd_register (9)

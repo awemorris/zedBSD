@@ -1,0 +1,363 @@
+.TH USB 9
+.SH NAME
+usb \- the USB host stack as drivers see it
+.SH SYNOPSIS
+.nf
+.B #include <drivers/usb/usb.h>
+.fi
+.SH DESCRIPTION
+The USB host stack is a core that drives the bus and three kinds of code
+that use it.
+.IP \(bu 3
+The
+.I core
+enumerates devices, parses their descriptors, gives them addresses, binds
+class drivers to interfaces, applies timeouts, and delivers the completion
+of transfers.
+.IP \(bu 3
+A
+.I host controller driver
+(HCD) programs one controller (UHCI, OHCI, EHCI or xHCI), schedules the
+transfers it is given, and operates the root hub.
+It registers with
+.BR drv_usb_hcd_register (9).
+.IP \(bu 3
+A
+.I class driver
+serves one interface of a device: a hub, mass storage, a keyboard, a network
+adapter.
+It registers with
+.BR drv_usb_driver_register (9).
+.PP
+Objects that belong to the controller's hardware (UHCI transfer descriptors,
+xHCI rings and the like) stay inside the HCD; the interface below never
+shows them.
+.PP
+A class driver and an HCD are kernel code and do not link the C library; they
+use
+.BR kcrt (9).
+.SS Error numbers
+Every function that returns
+.I int
+returns 0 on success and a positive error number from
+.I <uapi/errno.h>
+on failure, unless its page says otherwise.
+The same numbers recur with the same meaning:
+.TP
+.B EINVAL
+An argument is missing or out of range, the object is of the wrong kind
+(a bulk call on an interrupt endpoint), or the core is not initialized.
+.TP
+.B ENODEV
+The device is being disconnected, is quarantined after a failed
+recovery, or is no longer part of the active configuration.
+.TP
+.B EBUSY
+A gate that the core only tries is held by someone else.
+The core never sleeps for these gates; the caller retries, from a context
+that may wait.
+.TP
+.B ENOMEM
+Memory could not be allocated, or, for the synchronous transfer calls, no
+transfer could be made (see
+.BR drv_usb_control (9)).
+.TP
+.B EPIPE
+The endpoint stalled, or is halted and has not been cleared with
+.BR drv_usb_endpoint_clear_halt (9).
+.TP
+.B ETIMEDOUT
+A transfer or a wait ran out of time.
+.P
+Functions that return a pointer return
+.B NULL
+for a missing object, and an accessor given a
+.B NULL
+object returns 0 (or
+.BR DRV_USB_SPEED_UNKNOWN ,
+.BR DRV_USB_STATE_NOT_ATTACHED ,
+.BR DRV_USB_STATE_ATTACHED ,
+.BR DRV_USB_STATE_POWERED ,
+.BR DRV_USB_STATE_DEFAULT ,
+.BR DRV_USB_STATE_ADDRESS ,
+.B DRV_USB_STATE_CONFIGURED
+or
+.BR DRV_USB_STATE_SUSPENDED .
+A device is
+.B DRV_USB_STATE_ADDRESS
+once it has an address and no configuration is selected, and
+.B DRV_USB_STATE_CONFIGURED
+when one is.
+.PP
+.I enum drv_usb_transfer_type
+is
+.BR DRV_USB_TRANSFER_CONTROL ,
+.BR DRV_USB_TRANSFER_ISOCHRONOUS ,
+.B DRV_USB_TRANSFER_BULK
+or
+.BR DRV_USB_TRANSFER_INTERRUPT .
+.PP
+.I enum drv_usb_urb_status
+is
+.BR DRV_USB_URB_IDLE
+(not submitted),
+.B DRV_USB_URB_PENDING
+(submitted and not finished),
+.B DRV_USB_URB_COMPLETE
+(finished normally),
+.BR DRV_USB_URB_CANCELLED ,
+.B DRV_USB_URB_STALL
+(the endpoint answered STALL),
+.BR DRV_USB_URB_TIMEOUT ,
+.B DRV_USB_URB_DISCONNECTED
+(the device went away) and
+.B DRV_USB_URB_IO_ERROR
+(any other failure).
+.SS Descriptors
+The structures
+.IR "struct drv_usb_device_descriptor" ,
+.IR "struct drv_usb_configuration_descriptor" ,
+.IR "struct drv_usb_interface_descriptor" ,
+.IR "struct drv_usb_interface_association_descriptor" ,
+.I struct drv_usb_endpoint_descriptor
+and
+.I struct drv_usb_superspeed_endpoint_companion_descriptor
+are packed copies of the descriptors in the USB specification, with
+descriptive field names (for example
+.IR vendor ,
+.IR product ,
+.IR interface_class ,
+.IR maximum_packet_size ).
+The multi\-byte fields of these copies are in the host byte order.
+The raw descriptor bytes that the core also keeps (see
+.BR drv_usb_configuration_descriptor (9))
+stay as they were on the wire.
+The values
+.B DRV_USB_DESCRIPTOR_DEVICE
+(1),
+.B _CONFIGURATION
+(2),
+.B _STRING
+(3),
+.B _INTERFACE
+(4),
+.B _ENDPOINT
+(5),
+.B _INTERFACE_ASSOCIATION
+(11),
+.B _BOS
+(15) and
+.B _SUPERSPEED_ENDPOINT_COMPANION
+(48) name the descriptor types.
+.PP
+.I struct drv_usb_control_request
+is the 8\-byte setup packet of a control transfer:
+.IR request_type ,
+.IR request ,
+.IR value ,
+.I index
+and
+.IR length .
+The bits of
+.I request_type
+are built from the direction
+.RB ( DRV_USB_DIR_OUT
+0x00,
+.B DRV_USB_DIR_IN
+0x80), the type
+.RB ( DRV_USB_REQUEST_STANDARD
+0x00,
+.B DRV_USB_REQUEST_CLASS
+0x20,
+.B DRV_USB_REQUEST_VENDOR
+0x40) and the recipient
+.RB ( DRV_USB_RECIP_DEVICE
+0,
+.B DRV_USB_RECIP_INTERFACE
+1,
+.B DRV_USB_RECIP_ENDPOINT
+2,
+.B DRV_USB_RECIP_OTHER
+3).
+.SS Limits
+Enumeration of a device fails with
+.B EINVAL
+when the device reports no configuration or more than
+.B DRV_USB_MAX_CONFIGURATIONS
+(8); a configuration has more than
+.B DRV_USB_MAX_INTERFACES
+(32) interfaces; an interface descriptor announces more than
+.B DRV_USB_MAX_ENDPOINTS
+(32) endpoints; an interface has more than
+.B DRV_USB_MAX_ALTERNATES
+(32) alternate settings or repeats an alternate setting number; or a
+configuration has more than
+.B DRV_USB_MAX_IADS
+(32) interface association descriptors.
+Bus addresses run from 1 to
+.B DRV_USB_MAX_ADDRESS
+(127).
+.SS Matching an interface to a driver
+.I struct drv_usb_id
+is a pattern.
+.I match_flags
+is the sum of the
+.B DRV_USB_ID_
+bits that say which of the other fields must equal the device or the
+interface:
+.B DRV_USB_ID_VENDOR
+.RI ( vendor ),
+.B DRV_USB_ID_PRODUCT
+.RI ( product ),
+.B DRV_USB_ID_RELEASE_RANGE
+(the device release lies between
+.I release_minimum
+and
+.IR release_maximum ),
+.B DRV_USB_ID_DEVICE_CLASS
+.RI ( device_class ),
+.B DRV_USB_ID_DEVICE_SUBCLASS
+.RI ( device_subclass ),
+.B DRV_USB_ID_DEVICE_PROTOCOL
+.RI ( device_protocol ),
+.B DRV_USB_ID_IF_CLASS
+.RI ( interface_class ),
+.B DRV_USB_ID_IF_SUBCLASS
+.RI ( interface_subclass ),
+.B DRV_USB_ID_IF_PROTOCOL
+.RI ( interface_protocol )
+and
+.B DRV_USB_ID_IF_NUMBER
+.RI ( interface_number ).
+A field whose flag is clear is ignored.
+.I driver_data
+is a word that the driver keeps for itself, delivered back to it as part of
+the matching pattern.
+(The constants
+.B DRV_USB_ANY_ID
+and
+.B DRV_USB_ANY_CLASS
+are defined; matching does not look at them.)
+See
+.BR drv_usb_driver_register (9).
+.SS Transfers
+A transfer is a URB.
+It is allocated for a device and an endpoint
+.RB ( drv_usb_urb_alloc (9)),
+described
+.RB ( drv_usb_urb_setup (9)),
+submitted, and ends with one terminal status
+.RB ( drv_usb_urb_submit (9)).
+The flags of a transfer, passed to the setup calls, are
+.B DRV_USB_URB_SHORT_OK
+(a short input is not an error),
+.B DRV_USB_URB_ZERO_PACKET
+(an output whose length is a multiple of the packet size is followed by an
+empty packet),
+.B DRV_USB_URB_NO_DMA_MAP
+and
+.B DRV_USB_URB_ISO_ASAP
+(declared; the core does not act on them),
+and
+.B DRV_USB_URB_RECLAIM_SAFE
+(a request to a controller that has a reserve for it, see
+.BR drv_usb_urb_alloc (9)).
+For the common cases there are synchronous calls that make, run and free a
+transfer themselves
+.RB ( drv_usb_control (9)).
+.SS Quarantine
+When a change to the configuration, an alternate setting, the endpoints of
+a device or the device itself (a reset) fails after the device has been
+told, so that the core can no longer know the state the device is in, the core
+quarantines the device.
+It writes a line to the kernel log and closes the submission of transfers for
+good: every later
+.BR drv_usb_urb_submit (9)
+for the device fails with
+.BR ENODEV ,
+and the calls that change its configuration fail with
+.B ENODEV
+or
+.BR EBUSY .
+The device stays so until it is unplugged.
+.SS Contexts
+The accessors that only read an object
+.RB ( drv_usb_device_address (9),
+.BR drv_usb_endpoint_type (9)
+and so on) take no lock and may be called from any context, if the object is
+live.
+The calls that wait (the synchronous transfers, device and interface
+selection, the enumeration functions that take the tree's lock) must be
+called from a thread that may yield the processor.
+The completion function of a URB may run in the controller's interrupt
+handler, a controller worker, or the thread that cancels the URB, so it does
+not sleep; see
+.BR drv_usb_urb_submit (9).
+.SS Page index
+.TP
+.BR drv_usb_init (9)
+Starting and stopping the stack.
+.TP
+.BR drv_usb_hcd_register (9)
+Host controller drivers.
+.TP
+.BR drv_usb_device_hcd_data (9)
+What a host controller driver reads and keeps for a device, endpoint and URB.
+.TP
+.BR drv_usb_foreach_bus (9)
+Walking the buses, devices and interfaces.
+.TP
+.BR drv_usb_device_bus (9)
+Identity, topology, speed and state of a device.
+.TP
+.BR drv_usb_device_reset (9)
+Reset, configuration selection and strings.
+.TP
+.BR drv_usb_configuration_descriptor (9)
+Configurations.
+.TP
+.BR drv_usb_interface_device (9)
+Interfaces and alternate settings.
+.TP
+.BR drv_usb_interface_claim (9)
+Claiming interfaces and a driver's private data.
+.TP
+.BR drv_usb_host_interface_descriptor (9)
+One alternate setting.
+.TP
+.BR drv_usb_interface_endpoint (9)
+Endpoints.
+.TP
+.BR drv_usb_endpoint_clear_halt (9)
+Halt, streams and queue depth of an endpoint.
+.TP
+.BR drv_usb_urb_alloc (9)
+Making and freeing URBs.
+.TP
+.BR drv_usb_urb_setup (9)
+Describing a URB.
+.TP
+.BR drv_usb_urb_submit (9)
+Submitting, cancelling and waiting.
+.TP
+.BR drv_usb_urb_status (9)
+Reading a URB.
+.TP
+.BR drv_usb_urb_iso_count (9)
+Isochronous packets.
+.TP
+.BR drv_usb_urb_trace_read (9)
+Timing of transfers.
+.TP
+.BR drv_usb_control (9)
+Synchronous transfers.
+.TP
+.BR drv_usb_hub_attach_ports (9)
+Hub class drivers.
+.TP
+.BR drv_usb_driver_register (9)
+Class drivers.
+.SH SEE ALSO
+.BR drv_dma (9),
+.BR kcrt (9),
+.BR kern_usb_trace (9)

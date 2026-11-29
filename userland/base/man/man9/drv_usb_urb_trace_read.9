@@ -1,0 +1,79 @@
+.TH DRV_USB_URB_TRACE_READ 9
+.SH NAME
+drv_usb_urb_trace_read, drv_usb_urb_trace_event, drv_usb_trace_enabled, drv_usb_trace_now_ns \- timing of USB transfers
+.SH SYNOPSIS
+.nf
+.B #include <drivers/usb/usb.h>
+.PP
+.B struct drv_usb_urb_trace {
+.B "    uint64_t submitted_ns;"
+.B "    uint64_t event_ns;"
+.B "    uint64_t completed_ns;"
+.B };
+.PP
+.BI "int drv_usb_trace_enabled(uint64_t " bits ");"
+.B uint64_t drv_usb_trace_now_ns(void);
+.BI "void drv_usb_urb_trace_event(struct drv_usb_urb *" u ");"
+.BI "void drv_usb_urb_trace_read(const struct drv_usb_urb *" u ,
+.BI "    struct drv_usb_urb_trace *" trace ");"
+.fi
+.SH DESCRIPTION
+While the superuser has set any bit of the variable
+.B hw.usb.trace
+(see
+.BR kern_usb_trace (9)),
+the core stamps each URB it submits with three times, in nanoseconds of the
+monotonic clock:
+.TP
+.I submitted_ns
+when the URB was handed to the host controller;
+.TP
+.I event_ns
+when the controller reported it finished, if the controller's driver says so
+with
+.BR drv_usb_urb_trace_event ;
+0 otherwise;
+.TP
+.I completed_ns
+when the core published its end through
+.BR drv_usb_hcd_complete (9);
+0 for a URB that ended in another way.
+.PP
+All three are 0 for a URB submitted while no bit was set.
+The times are those of the URB's last submission.
+.PP
+.B drv_usb_trace_enabled
+returns 1 if the variable has any of the given
+.B HW_USB_TRACE_
+bits (see
+.IR <uapi/sysctl.h> )
+set, and 0 if not.
+A class driver tests the bit that applies to it, and writes its log lines
+only then.
+.PP
+.B drv_usb_trace_now_ns
+returns the monotonic counter in nanoseconds, the clock of the three times.
+A machine that has no counter gives the scheduler's ticks converted to
+nanoseconds.
+.PP
+.B drv_usb_urb_trace_event
+is for a host controller driver, which calls it when it takes the transfer's
+completion event, before it calls
+.BR drv_usb_hcd_complete (9).
+Only the first call for a transfer counts; for a URB submitted without tracing
+it does nothing; a
+.B NULL
+URB is ignored.
+.PP
+.B drv_usb_urb_trace_read
+copies the three times of the URB's last submission into
+.IR *trace ,
+for a class driver that logs them after the transfer has ended.
+Neither argument may be
+.BR NULL .
+.PP
+None of them takes a lock or sleeps.
+.SH SEE ALSO
+.BR usb (9),
+.BR kern_usb_trace (9),
+.BR drv_usb_urb_submit (9)

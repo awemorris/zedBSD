@@ -1,0 +1,222 @@
+.TH DRV_USB_URB_SUBMIT 9
+.SH NAME
+drv_usb_urb_submit, drv_usb_urb_cancel, drv_usb_urb_wait, drv_usb_urb_wait_reusable, drv_usb_urb_drain, drv_usb_urb_retired \- start a transfer, stop it, and wait for it
+.SH SYNOPSIS
+.nf
+.B #include <drivers/usb/usb.h>
+.PP
+.BI "int drv_usb_urb_submit(struct drv_usb_urb *" u ");"
+.BI "int drv_usb_urb_cancel(struct drv_usb_urb *" u ");"
+.BI "int drv_usb_urb_wait(struct drv_usb_urb *" u ");"
+.BI "int drv_usb_urb_wait_reusable(struct drv_usb_urb *" u ");"
+.BI "int drv_usb_urb_drain(struct drv_usb_urb *" u ", unsigned " timeout_ms ");"
+.BI "int drv_usb_urb_retired(const struct drv_usb_urb *" u ");"
+.fi
+.SH DESCRIPTION
+.SS The life of a URB
+A URB that has been set up
+.RB ( drv_usb_urb_setup (9))
+is idle.
+.B drv_usb_urb_submit
+hands it to the host controller, and it is then pending.
+It ends exactly once, in one of the terminal statuses of
+.BR usb (9):
+the controller completes it
+.RB ( drv_usb_hcd_complete (9)),
+or a cancel ends it with
+.BR DRV_USB_URB_CANCELLED ,
+or a wait that ran out of time ends it with
+.BR DRV_USB_URB_TIMEOUT .
+When it ends, the status and the count of bytes are published, the threads
+that wait for URBs are woken, and the URB's callback, if it has one, is
+called.
+.PP
+The controller keeps its hold on the URB a little longer than that: it lets go
+of it after the callback has returned.
+The URB may be set up and submitted again only after that, and so may the
+interface's alternate setting and configuration be changed, and the device be
+reset.
+.B drv_usb_urb_retired
+and
+.B drv_usb_urb_drain
+tell when it has.
+In particular a callback cannot submit its own URB again (the call fails with
+.BR EBUSY ),
+and a callback must not drain its own URB.
+.SS drv_usb_urb_submit
+The call does not wait for the transfer.
+The core's part of the call never sleeps, so it
+may be called from a callback of another URB, including one that runs in the
+controller's interrupt handler, but not from the callback of an isochronous URB
+(see
+.BR drv_usb_urb_iso_count (9)).
+.PP
+If it returns 0 the URB belongs to the controller until it ends.
+The caller's buffer must then stay in place, and the caller must not change
+the URB.
+If it returns an error the URB is idle again, the callback is not called, and
+nothing has happened to the device.
+The errors are:
+.TP
+.B EINVAL
+The URB is
+.BR NULL ,
+or is already pending, or the endpoint is not part of the device's
+configuration.
+.TP
+.B EBUSY
+The controller still holds the URB; the core is stopping the bus; the interface
+is being reconfigured (its gate is closed); or, for the control endpoint, the
+control endpoint is in use by another transfer.
+.TP
+.B ENODEV
+The device is being disconnected or is quarantined; the configuration or
+alternate setting of the endpoint is no longer the active one; or the driver
+of the interface is being detached.
+.TP
+.B EPIPE
+The endpoint is halted; see
+.BR drv_usb_endpoint_clear_halt (9).
+.PP
+The error of the controller's
+.I urb_enqueue
+operation is also returned as it is.
+.SS drv_usb_urb_cancel
+Asks the controller to give up a pending URB.
+On success the URB ends with
+.BR DRV_USB_URB_CANCELLED ,
+its callback has been called, in the thread that called
+.BR drv_usb_urb_cancel ,
+before the call returns, and the call returns 0.
+It fails with
+.B EINVAL
+for a
+.B NULL
+URB or one that is not pending.
+It returns
+.B EALREADY
+when the transfer ended by another path in the meantime; the URB is then
+terminal, and its callback has been called or is being called by that path.
+It returns the error of the controller's
+.I urb_dequeue
+operation if that fails, and the URB stays pending under the normal rules.
+.PP
+For an isochronous endpoint, and for an endpoint with a queue depth above one,
+cancelling one URB cancels every URB queued on the endpoint; see
+.BR drv_usb_urb_iso_count (9)
+and
+.BR drv_usb_endpoint_clear_halt (9).
+.SS drv_usb_urb_wait
+Sleeps until the URB has ended and returns its result as an error number:
+.TP
+.B 0
+.BR DRV_USB_URB_COMPLETE .
+.TP
+.B ETIMEDOUT
+.BR DRV_USB_URB_TIMEOUT .
+.TP
+.B EPIPE
+.BR DRV_USB_URB_STALL .
+.TP
+.B ENODEV
+.BR DRV_USB_URB_DISCONNECTED .
+.TP
+.B EIO
+.BR DRV_USB_URB_CANCELLED ,
+.B DRV_USB_URB_IO_ERROR
+and
+.BR DRV_USB_URB_IDLE ,
+the last meaning the URB was never submitted or its submission failed.
+.PP
+If the URB was set up with a time limit and it passes, the call cancels the URB
+itself and finishes it with
+.BR DRV_USB_URB_TIMEOUT .
+If that cancel does not succeed at once (the controller is busy, or the URB has
+just ended by another path), it tries again for up to a second; if the URB is
+still pending then it returns
+.B ETIMEDOUT
+with the URB still pending.
+Any other error of the cancel is returned.
+It returns
+.B EINVAL
+for a
+.B NULL
+URB.
+.B drv_usb_urb_wait
+returns when the URB has ended, which is not when the controller has let go
+of it.
+.SS drv_usb_urb_wait_reusable
+For a synchronous URB: one set up without a callback, normally with a
+staging buffer from
+.BR drv_usb_urb_reserve_sync (9).
+It fails with
+.B EINVAL
+for a
+.B NULL
+URB or one that has a callback.
+It waits as
+.BR drv_usb_urb_wait ,
+cancels the URB if it is still pending, and then drains it for up to a second.
+The result is the error of the wait; if that is 0, it is
+.B ETIMEDOUT
+if the controller still has not released the URB.
+When the controller has released it, the data of an input transfer is copied
+from the staging buffer to the buffer the caller gave, and the URB can be set
+up again.
+If the controller has not, the caller's buffer is never touched afterwards, and
+setup of the URB fails with
+.B EBUSY
+until the controller has let go.
+A URB that has data and no staging buffer is drained for as long as it takes
+instead.
+.SS drv_usb_urb_drain
+Waits, without cancelling anything, until the URB is terminal and the
+controller has released it, and returns 0.
+.I timeout_ms
+is the time limit in milliseconds; 0 waits for as long as it takes.
+When the time passes it returns
+.BR ETIMEDOUT ,
+and the caller keeps the whole URB, its buffer and its callback, and may try
+again.
+It returns
+.B EINVAL
+for a
+.B NULL
+URB.
+It waits by yielding the processor repeatedly, so a thread of higher than the
+default priority that expects a long wait polls
+.B drv_usb_urb_retired
+and sleeps between its looks instead.
+.SS drv_usb_urb_retired
+Returns 1 if
+.B drv_usb_urb_drain
+would return 0 now (the URB is terminal and the controller has released it),
+else 0.
+It does not wait, and
+.I u
+must not be
+.BR NULL .
+.SH EXAMPLES
+A driver that stops its input URB before it detaches:
+.PP
+.RS
+.nf
+.EX
+static void
+stop_input(struct drv_usb_urb *urb)
+{
+	if (drv_usb_urb_status(urb) == DRV_USB_URB_PENDING)
+		(void)drv_usb_urb_cancel(urb);
+	(void)drv_usb_urb_drain(urb, 0);
+	drv_usb_urb_free(urb);
+}
+.EE
+.fi
+.RE
+.SH SEE ALSO
+.BR usb (9),
+.BR drv_usb_urb_alloc (9),
+.BR drv_usb_urb_setup (9),
+.BR drv_usb_urb_status (9),
+.BR drv_usb_hcd_register (9),
+.BR drv_usb_control (9)
