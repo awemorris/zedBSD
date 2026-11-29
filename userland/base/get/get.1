@@ -4,7 +4,7 @@ get \- retrieve a version of an SCCS file
 .SH SYNOPSIS
 \fBget\fR [\fB\-ekps\fR] [\fB\-r\fR \fIsid\fR] \fIs.file\fR
 .SH DESCRIPTION
-The programs \fBadmin\fR, \fBget\fR, \fBdelta\fR, \fBprs\fR, \fBval\fR, \fBwhat\fR, \fBsact\fR, \fBunget\fR, \fBrmdel\fR and \fBsccs\fR are one program; it does the work that the name it was started under chooses. This page is for \fBget\fR: it writes one delta of the history file \fIs.file\fR into the working file, which has the name of \fIs.file\fR without the \fBs.\fR. With no \fB\-r\fR the newest delta is taken. Unless \fB\-e\fR or \fB\-k\fR is given, the keywords \fB%M%\fR (the name of the working file), \fB%I%\fR (the identifier) and \fB%W%\fR (\fB@(#)\fR followed by the name, a tab and the identifier) in the text are replaced. The working file is created with mode 0644, replacing one that exists.
+The programs \fBadmin\fR, \fBget\fR, \fBdelta\fR, \fBprs\fR, \fBval\fR, \fBwhat\fR, \fBsact\fR, \fBunget\fR, \fBrmdel\fR and \fBsccs\fR are one program; it does the work that the name it was started under chooses. This page is for \fBget\fR: it writes one delta of the history file \fIs.file\fR into the working file, which has the name of \fIs.file\fR with the prefix \fBs.\fR taken off. With no \fB\-r\fR the newest delta is taken. Unless \fB\-e\fR or \fB\-k\fR is given, the keywords \fB%M%\fR (the name of the working file), \fB%I%\fR (the identifier) and \fB%W%\fR (\fB@(#)\fR followed by the name, a tab and the identifier) in the text are replaced. The working file is created with mode 0644, replacing one that exists.
 .PP
 The identifier of the delta taken is written to standard error unless \fB\-s\fR is given.
 .SH OPTIONS
