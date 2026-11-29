@@ -1,0 +1,61 @@
+.TH UHCI 4
+.SH NAME
+uhci \- USB 1.1 UHCI host controllers
+.SH SYNOPSIS
+.nf
+CONFIG_DRIVER_PCI_UHCI=y
+.fi
+.PP
+The driver needs the USB core,
+.BR usb (4),
+and the PCI bus.
+It has no device node.
+.SH DESCRIPTION
+The
+.B uhci
+driver runs the USB host controllers that follow the Universal Host Controller
+Interface and sit on the PCI bus: the functions of PCI class 0x0c0300, whatever
+their vendor and device.
+It serves low speed (1.5 Mbit/s) and full speed (12 Mbit/s) devices, through the
+two root ports that the interface has.
+The controller registers with
+.BR usb (4)
+as a bus.
+.PP
+A UHCI controller can be the companion of a high speed controller: a port of
+an
+.BR ehci (4)
+controller that holds a device that is not high speed is handed over to the
+companion controller, and the device is then served by it.
+.PP
+The controller works through a frame list of queue heads and transfer
+descriptors in memory, and a thread of the driver looks at the root ports every
+100 ms to tell the USB core about a device that came or went.
+.PP
+A request for an isochronous endpoint, for a bulk endpoint of a low speed
+device, or for a device of a speed other than low or full, is refused with
+.BR ENOTSUP .
+.SH DIAGNOSTICS
+.TP
+.BI "uhci: PCI controller at I/O " port ", ports=" n
+A controller was started.
+.TP
+.BI "uhci: attach failed at " stage " (" error "), cleanup failed (" error2 "); controller quarantined"
+The controller could not be started and could not be released either, so it is
+left out of use.
+.TP
+.BI "uhci: fatal IRQ status " xxxx "; controller quarantined"
+The controller reported a fatal error and was stopped.
+.TP
+.BI "uhci: start failed (" error "), checked DMA stop failed (" error2 "); schedule retained"
+The controller failed to start and could not be stopped cleanly either.
+.SH BUGS
+There are no isochronous transfers, so
+.BR usb-audio (4)
+cannot play or record on a device behind this controller.
+Bulk transfers of low speed devices are not supported.
+.SH SEE ALSO
+.BR usb (4),
+.BR ohci (4),
+.BR ehci (4),
+.BR xhci (4)

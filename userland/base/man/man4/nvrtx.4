@@ -1,0 +1,185 @@
+.TH NVRTX 4
+.SH NAME
+nvrtx \- NVIDIA RTX graphics driver
+.SH SYNOPSIS
+.B CONFIG_DRIVER_PCI_NVRTX=y
+.PP
+Depends on
+.B CONFIG_DRIVER_GPU
+and
+.BR CONFIG_DRIVER_PCI .
+.PP
+.nf
+/dev/gpu\fIN\fP
+.fi
+.SH DESCRIPTION
+The driver controls NVIDIA graphics cards of the Turing, Ampere and Ada
+generations (GeForce GTX 16, RTX 20, RTX 30 and RTX 40) by way of the GSP, the
+processor on the card that runs NVIDIA's own firmware.
+It matches every PCI function of vendor 0x10de and class display; the audio,
+USB and USB-C functions of a card are not touched.
+The chip is not chosen by the device ID but read from the card's identity
+register: cards before Turing and virtual functions of a divided card are left
+alone, and a chip of a newer generation or one that the driver has no entry for
+is left to the firmware.
+.PP
+At boot the driver
+.IP \(bu 3
+reads the chip identity and records where the firmware's picture is,
+.IP \(bu 3
+once the root file system holds the firmware files, starts the GSP,
+.IP \(bu 3
+takes over the display head that the firmware lit, so that the text console
+carries on without a break, and
+.IP \(bu 3
+keeps the GPU running as a node
+.BI /dev/gpu N
+described in
+.BR gpu (4).
+.PP
+The node is a display and, by default, a renderer for the Vulkan command stream
+of the user space library; with
+.B nvrtx.video=1
+it also has the card's video decoder and encoder.
+It has no ioctl of its own.
+.PP
+Nothing is shown anywhere but on the head that the firmware lit, and the driver
+gives it the sink's preferred timing from the EDID (the timing the head already
+has when there is no EDID).
+The driver's own scan-out takes images of linear rows and, unless
+.B nvrtx.disp.bl=0
+is given, blocks in the card's own layout.
+.PP
+Only the Turing RTX 20 cards (TU102, TU104 and TU106) have been seen working
+on real hardware; the other families start the same way but the driver marks
+them as not yet seen working in its log lines.
+.PP
+When the GSP cannot be started, or a stage fails part way, the driver gives the
+function back to the firmware where it can, so that the firmware's picture stays.
+At shutdown the driver stops the GSP so that the next boot starts clean.
+.SH BOOT PARAMETERS
+The parameters are read from the boot line when the card is found, as whole
+words.
+.TP
+.B nvrtx.off=1, nvrtx=off
+The driver does not touch any card.
+.TP
+.B nvrtx.gsp=0
+Leave every card to the firmware.
+.B nvrtx.gsp=1
+starts the GSP also where the firmware's picture is not on the card or cannot
+be kept.
+.TP
+.B nvrtx.disp=0
+Stop after reading the display, without taking over the head.
+.TP
+.B nvrtx.disp.bl=0
+The display takes images of linear rows only; images in the card's own layout
+are copied.
+.TP
+.B nvrtx.vk=0
+The node is a display only and not a renderer.
+.TP
+.B nvrtx.resident=0
+Stop the GSP after the takeover instead of keeping the node.
+.TP
+.B nvrtx.video=1
+Make the video decoder's channel available (without it the node decodes no
+video).
+.TP
+.B nvrtx.boost=1
+Hold the GPU at its highest performance state.
+.TP
+.BI nvrtx.stop= stage
+Stop before the named stage and every later one.
+Stage names are those in the driver's log lines, for example
+.BR display ,
+.BR takeover ,
+.BR work-channel ,
+.BR nvdec-channel ,
+.BR nvenc-channel .
+.PP
+Other words, such as
+.BR nvrtx.disp.test=1 ,
+.BR nvrtx.disp.own=1 ,
+.BR nvrtx.gr=1 ,
+.BR nvrtx.compute=1 ,
+.BR nvrtx.draw=1 ,
+.BR nvrtx.work=1 ,
+.BR nvrtx.nvenc.test=1 ,
+.BR nvrtx.hevc.dxva=1 ,
+.BR nvrtx.hevc.trace=1 ,
+.BR nvrtx.clear.fault=1 ,
+.BR nvrtx.clear.cpu=1 ,
+.BR nvrtx.vk.perf=1 ,
+.BR nvrtx.channels=0 ,
+.B nvrtx.kill=0
+and
+.BI nvrtx.fail= point
+are for testing and analysis of the driver and are not described here.
+.SH SYSCTL
+.TP
+.B hw.gpu.attaching
+The card counts itself until its node is published.
+.PP
+The driver reports no
+.B hw.gputelemetry
+entry.
+.SH FILES
+.TP
+.BI /dev/gpu N
+Mode 0660, group 44.
+.TP
+.BI /lib/firmware/nvidia/ path
+The firmware, in the version 570.144.
+For Turing RTX 20 cards:
+.BR tu102/gsp/gsp\-570.144.bin ,
+.BR tu102/gsp/bootloader\-570.144.bin ,
+.BR tu102/gsp/booter_load\-570.144.bin ,
+.B tu102/gsp/booter_unload\-570.144.bin
+and
+.BR tu102/acr/bl.bin .
+GeForce GTX 16 cards use the same files, except that the two booters come from
+.BR tu116/gsp/ .
+Ampere cards use the files of the same four names in
+.BR ga102/gsp/ .
+Ada cards use the GSP image of
+.B ga102/gsp/
+and the bootloader and the two booters in
+.BR ad102/gsp/ .
+.SH DIAGNOSTICS
+The driver prints its progress as lines that begin with
+.BR "nvrtx: " ,
+for example:
+.TP
+.B nvrtx: identify begin %04x:%04x at %02x:%02x.%u
+The card was found.
+.TP
+.B nvrtx: identify fail: no memory window
+The card has no usable register window.
+.TP
+.B nvrtx: console no firmware framebuffer
+The firmware left no picture on the card.
+.TP
+.B nvrtx: takeover off (nvrtx.disp=0); stopping after display-client
+The boot parameter
+.B nvrtx.disp=0
+was given.
+.TP
+.B nvrtx: layout fail: %s not read (%d); no firmware package?
+A firmware file named is missing or unreadable.
+.SH BUGS
+The driver scans out an image only on the head that the firmware lit; an
+output the firmware did not light stays dark.
+.PP
+Resolving a multisampled depth attachment handles only the first layer of the
+views, so a multiview or layered render pass resolves layer 0 only.
+.PP
+Only the Turing RTX 20 family has been seen working on real hardware (see
+DESCRIPTION).
+.PP
+A kept card refuses a system suspend.
+.SH SEE ALSO
+.BR gpu (4),
+.BR pci (4),
+.BR gpu (8)

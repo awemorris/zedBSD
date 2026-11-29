@@ -1,0 +1,185 @@
+.TH I915 4
+.SH NAME
+i915 \- Intel integrated graphics driver
+.SH SYNOPSIS
+.B CONFIG_DRIVER_PCI_I915=y
+.PP
+Depends on
+.B CONFIG_DRIVER_GPU
+and
+.BR CONFIG_DRIVER_PCI .
+.PP
+.nf
+/dev/gpu\fIN\fP
+/dev/backlight/backlight\fIN\fP
+.fi
+.SH DESCRIPTION
+The driver controls the graphics unit of Intel processors, that is the PCI
+devices of vendor 0x8086 that belong to these generations:
+.IP \(bu 3
+Skylake, Kaby Lake, Coffee Lake and Comet Lake (generation 9),
+.IP \(bu 3
+Ice Lake (generation 11),
+.IP \(bu 3
+Tiger Lake, Rocket Lake, Alder Lake and Raptor Lake (generation 12).
+.PP
+A device whose number is in the driver's lists but whose display the driver
+has no description for is not started; the log says so.
+.PP
+Each device registers one node
+.BI /dev/gpu N
+described in
+.BR gpu (4).
+The node accepts the Vulkan command streams of the user space library, jobs,
+fences and shared resources, and, when the GPU has video engines, H.264 and
+H.265 video decoding and H.264 encoding.
+It has no ioctl of its own.
+Command streams run on the render engine, one request at a time; a
+request on the copy engine is not carried out and fails with
+.BR ENOTSUP .
+.PP
+The display of a device is the one the firmware started.
+The driver takes over the firmware's output: the built-in panel, an HDMI
+display, or a DisplayPort display on a Type-C port, and it lights nothing else.
+If the firmware lit no output, the node uses the built-in panel.
+When the firmware's output is not one the driver can light, the node has no
+output and the firmware's picture stays on the screen.
+The driver loads the display microcontroller firmware (see FILES) and runs the
+display without it when the file is not there.
+.PP
+A node starts after the kernel is ready.
+The graphical login waits for nodes that are on their way (see
+.B hw.gpu.attaching
+in
+.BR gpu (4)).
+With the boot parameter
+.B i915.start=manual
+the devices are held instead until root writes 1 to
+.BR hw.gpu.start .
+.PP
+A panel with a light registers a backlight device
+.BI /dev/backlight/backlight N
+with the provider name
+.BR i915 ;
+see
+.BR gpu (4)
+for its requests.
+.PP
+A generation 9 device stays fully powered while the system sleeps, so that its
+display keeps its state; the light of the panel and the external displays are
+off then.
+A suspend that cannot keep it so is refused.
+.SH BOOT PARAMETERS
+.TP
+.BI i915.start= auto | manual
+.B auto
+(the default) starts the devices once the kernel is ready.
+.B manual
+holds them until root writes 1 to the sysctl
+.BR hw.gpu.start .
+.TP
+.BI i915.gen9= on | off
+Whether the generation 9 devices are driven;
+.B on
+is the default and
+.B off
+leaves such a device to the firmware, so that the firmware's picture stays.
+.TP
+.BI i915.debug= off | display | video | display,video
+.B display
+logs the display path in detail.
+The words with
+.B video
+are accepted and change nothing: the video engines are offered in any case.
+.TP
+.BI display.mode= WxH [ @R ]
+The size, and optionally the refresh in hertz, of the mode for an HDMI display
+or a DisplayPort display on a Type-C port that the firmware lit.
+The mode is taken from the detailed timings of the display's EDID.
+When no timing fits, or the value cannot be read, the node has no output.
+.TP
+.BI display= auto | hdmi | edp | panel
+Accepted and ignored: the driver lights the firmware's output only and logs a
+line saying so.
+.SH SYSCTL
+.TP
+.B hw.gpu.attaching
+The device counts itself until its node is published.
+.TP
+.B hw.gpu.start
+Starts the devices held by
+.BR i915.start=manual .
+.TP
+.B hw.gputelemetry
+Lists the GPU under the driver name
+.BR i915 ,
+with the busy time of the engines, the frequencies, the time the GPU spent in
+its power-saving sleep state and the held power domains.
+.PP
+See
+.BR gpu (4).
+.SH FILES
+.TP
+.BI /dev/gpu N
+Mode 0660, group 44.
+.TP
+.BI /dev/backlight/backlight N
+Mode 0644.
+.TP
+.BI /lib/firmware/i915/ file
+The firmware of the display microcontroller (DMC), chosen by the platform:
+.B icl_dmc_ver1_09.bin
+(Ice Lake),
+.B tgl_dmc_ver2_12.bin
+(Tiger Lake),
+.B rkl_dmc_ver2_03.bin
+(Rocket Lake),
+.B adls_dmc_ver2_01.bin
+(Alder Lake-S and Raptor Lake-S) and
+.B adlp_dmc.bin
+(Alder Lake-P class).
+For Alder Lake-P
+.B adlp_dmc_ver2_16.bin
+is used when
+.B adlp_dmc.bin
+is missing.
+The file names of the platforms not listed here, among them the generation 9
+devices, are not part of this page.
+.SH DIAGNOSTICS
+.TP
+.B i915: device 8086:%04x rev %02x attached
+A device of the given product number was found.
+.TP
+.B i915: device 8086:%04x registered; the start waits for kernel readiness
+The device starts by itself once the kernel is ready.
+.TP
+.B i915: device 8086:%04x registered; held for root's start (sysctl hw.gpu.start=1)
+The device waits for root.
+.TP
+.B i915: i915.start=manual: %u device(s) held; root starts them with: sysctl hw.gpu.start=1
+Printed when the devices are held.
+.TP
+.B i915: device 8086:%04x is %s; not taken (i915.gen9=off on the boot line)
+A generation 9 device was left to the firmware.
+.TP
+.B i915: display device: 8086:%04x is in no version table; not started
+The device is of a product the driver has no description of.
+.TP
+.B i915: registered native GPU node (storage, native streams, jobs)
+The node is published.
+.TP
+.B i915: display output: display=%s ignored: the driver lights the firmware's output only (GPU scanout rule)
+The boot parameter
+.B display=
+was given.
+.SH BUGS
+Requests to reset the engines or the whole GPU of a published node are not
+carried out and fail with
+.BR ENOTSUP ,
+except the reset of the video engine; the driver logs that the path is not
+implemented.
+.SH SEE ALSO
+.BR gpu (4),
+.BR pci (4),
+.BR gpu (8),
+.BR displayctl (1)

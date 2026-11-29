@@ -1,0 +1,86 @@
+.TH USB-BT 4
+.SH NAME
+usb-bt \- USB Bluetooth controllers
+.SH SYNOPSIS
+.nf
+CONFIG_DRIVER_USB_BT=y
+/dev/bluetooth\fIN\fP
+.fi
+.PP
+The driver needs the USB core,
+.BR usb (4),
+and the Bluetooth class,
+.BR bt (4),
+which makes the node.
+.SH DESCRIPTION
+The
+.B usb-bt
+driver is the USB transport of the Bluetooth controllers.
+It takes the interface that has the device class 0xe0, subclass 0x01 and
+protocol 0x01 (wireless controller, Bluetooth) and that has an interrupt IN, a
+bulk IN and a bulk OUT endpoint, and registers the controller with
+.BR bt (4).
+The driver keeps no table of vendors and loads no firmware; a controller that
+needs firmware gets it from the program
+.BR bluetoothd (8)
+through the node.
+.PP
+A command is sent as a class request on the default control pipe, and an ACL
+packet on bulk OUT.
+Events come on the interrupt IN endpoint and ACL packets on bulk IN.
+While the Intel bootloader's path is on (see
+.B BT_IOC_SET_BOOTLOADER
+in
+.BR bt (4)),
+the secure send commands go on bulk OUT and bulk IN carries the events.
+.PP
+Each IN pipe has one transfer at a time.
+When the program does not read, a packet that cannot be given to
+.BR bt (4)
+is kept and the pipe's transfer is not submitted again until it is taken, so the
+controller holds what it has, and nothing is dropped.
+A transfer that stalls or fails leaves its endpoint halted; the driver clears
+the halt and submits the transfer again, until the same pipe has failed 8 times
+in a row, when the pipe stops.
+.PP
+Many controllers have a second interface of the same class, which has only
+isochronous endpoints and carries SCO sound.
+The driver claims it, and it stays at the alternate setting 0 until a program
+selects the SCO links with
+.BR BT_IOC_SET_SCO ;
+the driver then selects the alternate setting that the links need and runs a
+thread that moves the sound through the isochronous endpoints.
+The isochronous transfers need a host controller that carries them, which
+means
+.BR xhci (4).
+A controller without this interface has no SCO.
+.PP
+.B BT_IOC_RESET
+resets the USB device in place, and starts the transfers again afterwards.
+.SH FILES
+.TP
+.BI /dev/bluetooth N
+Mode 0600, owner root, group 0; see
+.BR bt (4).
+.SH DIAGNOSTICS
+.TP
+.BI "usb-bt: " name " at " place ": events " n " bytes a transfer"
+A controller was taken.
+.TP
+.BI "usb-bt: " name ": SCO interface " i " alternate " a " endpoints " ...
+One line for each alternate setting of the interface for SCO, with the address,
+packet size and interval of each of its endpoints.
+.TP
+.BI "usb-bt: " name ": no SCO interface"
+The controller has no interface for SCO.
+.TP
+.BI "usb-bt: " name ": the " pipe " pipe went on after a transfer error (" n " in a row)"
+A transfer failed and was started again.
+.TP
+.BI "usb-bt: " name ": the " pipe " pipe stopped at " stage " (" error )
+The pipe failed too many times and stopped.
+.SH SEE ALSO
+.BR bt (4),
+.BR usb (4),
+.BR xhci (4),
+.BR bluetoothd (8)

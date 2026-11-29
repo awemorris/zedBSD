@@ -1,0 +1,241 @@
+.TH AMDRDNA 4
+.SH NAME
+amdrdna \- AMD RDNA graphics driver
+.SH SYNOPSIS
+.B CONFIG_DRIVER_PCI_AMDRDNA=y
+.PP
+Depends on
+.B CONFIG_DRIVER_GPU
+and
+.BR CONFIG_DRIVER_PCI .
+.PP
+.nf
+/dev/gpu\fIN\fP
+.fi
+.SH DESCRIPTION
+The driver controls AMD discrete graphics cards of the RDNA architecture.
+It looks at every PCI function of vendor 0x1002 and class display and decides
+from the device ID and the card's own table of hardware blocks.
+Only cards of the first generation (RDNA 1, the chips
+.BR navi10 ,
+.B navi12
+and
+.BR navi14 )
+that the firmware has started are driven.
+The device IDs of the second and third generation (Navi 21 to 24 and Navi 31 to
+33) are recognized, named in the log, and left to the firmware, together with
+every function that is not an RDNA card.
+.PP
+The driver brings a card up in stages and logs each as
+.B amdrdna: <stage> begin
+followed by
+.B ok
+and what it read, or
+.B fail
+and the reason:
+.IP A0 8
+find and identify the card,
+.IP A1 8
+read what the firmware put on the display,
+.IP A1v 8
+read the video BIOS,
+.IP A2 8
+set up the memory shared by the card and the driver,
+.IP A3t 8
+memory training, when the board asks for it,
+.IP A3 8
+turn on the interrupt ring and load the firmware through the security
+processor,
+.IP A4 8
+the power management unit, the fan and the temperature watch,
+.IP A5 8
+start and check the command processor, the copy engine and the video engine,
+.IP A5s 8
+address spaces for the sessions, and the registration of the GPU device
+(unless the driver takes over the display, in which case A8 registers it),
+.IP "A6 to A8" 8
+take over the display the firmware lit, its cursor, and register the GPU
+device with its display,
+.IP A9 8
+the first draws of the Vulkan executor on the card; the last stage that the
+boot runs by default.
+.PP
+The stages A5c and A10 to A13 (queue reset notice, display sink, re-lighting
+the firmware's HDMI or DVI output, a test mode set on it, and a test of a
+monitor going away and coming back) run only when
+.B amdrdna.auto=
+names them.
+.PP
+A stage that fails ends the bring-up; no stage runs again after a failure.
+A card whose bring-up reaches the registration is counted in
+.B hw.gpu.attaching
+until its node
+.BI /dev/gpu N
+is published, so that the graphical login waits for the display.
+By default the node is a display and a renderer for the Vulkan command stream
+of the user space library, and uses the card's video engine.
+See
+.BR gpu (4)
+for its requests.
+.PP
+A kept card refuses a system suspend, unless its stage A1 failed and nothing ran
+on it.
+.PP
+The driver can drive the fan at a fixed duty and faults the card when its
+temperature goes past a limit; see the boot parameters.
+.SH IOCTLS
+Nothing besides the requests of
+.BR gpu (4)
+is accepted on the node, but the driver answers two of its requests itself.
+.TP
+.B GPU_DEVICE_RESET
+Resets the card, once the GPU layer has no other open of it left, and
+checks it.
+.TP
+.B GPU_DIAGNOSE
+Reads one of these reports, whose structures are in the header
+.IR <uapi/amdrdna.h> ,
+version 2:
+.RS
+.nf
+1  AMDRDNA_DIAGNOSE_STATUS    struct amdrdna_status
+2  AMDRDNA_DIAGNOSE_VBIOS     the video BIOS image
+3  AMDRDNA_DIAGNOSE_DISPLAY   struct amdrdna_display_state
+\fBroot:\fP
+   AMDRDNA_DIAGNOSE_SCREEN    struct amdrdna_screen, then the picture
+   AMDRDNA_DIAGNOSE_HOTPLUG   struct amdrdna_hotplug
+.fi
+.RE
+.IP
+The status gives the last stage done, a mask of flags (the card was posted by
+the firmware, the secure OS is alive, resizable BAR, interrupts are on, the
+card is faulted and others) and what each stage read, such as how memory
+training ended, the fan mode and speed, the temperatures, and the engines
+that run.
+The video BIOS image is read by offset and fails with
+.B ENOENT
+before stage A1v has read it; the display report fails with
+.B ENOENT
+before stage A1 has found the firmware's display.
+The screen report is a copy of what is shown, and the hotplug report makes
+the driver act as if the monitor went away or came, as the argument says.
+A kind that the driver does not have fails with
+.BR ENOTSUP .
+.SH BOOT PARAMETERS
+The parameters are read from the boot line when the card is found, as whole
+words, or for numbers as
+.IB word = n \fR.
+.TP
+.B amdrdna.off=1
+The driver does not touch any card.
+.TP
+.BI amdrdna.auto= stage
+The stages up to the named one, among
+.BR A1v ,
+.BR A9 ,
+.B A13
+and so on, run at boot without being asked.
+The default is
+.BR A9 .
+.TP
+.B amdrdna.train=0
+Skip memory training (stage A3t).
+.TP
+.B amdrdna.train.blank=0
+Do not blank the firmware's picture while memory training runs.
+.TP
+.BI amdrdna.fan.duty= n
+The fan's fixed duty in percent; 50 by default.
+.TP
+.BI amdrdna.temp.max= n
+The temperature in degrees Celsius past which the driver faults the card;
+95 by default.
+.TP
+.B amdrdna.kiq=0
+Run the graphics ring by its registers, without the scheduler's queue and the
+compute queues.
+.TP
+.B amdrdna.disp.own=0
+Stages A6 to A8 pass and the firmware keeps its display.
+.TP
+.B amdrdna.vk=0
+The node renders nothing.
+.TP
+.BI amdrdna.disp.test= n
+Stages A6 and A7 hold their test picture and cursor for
+.I n
+seconds (at most 60).
+.PP
+The driver reads more words that tune it, among them
+.BR amdrdna.bar.grow ,
+.BR amdrdna.reset ,
+.BR amdrdna.vk.ngg ,
+.BR amdrdna.vk.timing ,
+.BR amdrdna.vcn ,
+.B amdrdna.vcn.doorbell
+and the words beginning with
+.BR amdrdna.smu. ;
+they are not described here.
+.SH SYSCTL
+.TP
+.B hw.gpu.attaching
+Counts the card while its bring-up has not yet published the node.
+.PP
+The driver reports no
+.B hw.gputelemetry
+entry.
+.SH FILES
+.TP
+.BI /dev/gpu N
+Mode 0660, group 44.
+.TP
+.BI /lib/firmware/amdgpu/ chip _ part .bin
+The firmware of the card.
+.I chip
+is the chip name (for example
+.BR navi10 )
+and
+.I part
+is one of
+.BR sos ,
+.BR asd ,
+.BR smc ,
+.BR sdma ,
+.BR sdma1 ,
+.BR ce ,
+.BR pfp ,
+.BR me ,
+.BR mec ,
+.BR mec2
+and
+.BR rlc ;
+the video engine reads
+.IB chip _vcn.bin \fR.
+.SH DIAGNOSTICS
+.TP
+.B amdrdna: A0 begin %04x:%04x rev %02x sub %04x:%04x at %02x:%02x.%u
+Stage A0 looks at the function with the given identity and PCI address.
+.TP
+.B amdrdna: A0 stop: %04x is not an RDNA GPU
+The device ID is not one of the driver's list.
+.TP
+.B amdrdna: A0 stop: %s (%s) is recognized but not supported yet
+The card is of a later generation and stays with the firmware.
+.TP
+.B amdrdna: A6 skip: the display stays the firmware's (amdrdna.disp.own=0)
+The boot parameter
+.B amdrdna.disp.own=0
+was given.
+.SH BUGS
+Cards of RDNA 2 and RDNA 3 are not driven.
+.PP
+In the Vulkan executor, a query that is not available when
+.B vkCmdCopyQueryPoolResults
+runs is not waited for, even with
+.BR VK_QUERY_RESULT_WAIT_BIT ,
+and the four input attachments a stage may have share the limit of 16 sampled
+images.
+.SH SEE ALSO
+.BR gpu (4),
+.BR pci (4),
+.BR gpu (8)

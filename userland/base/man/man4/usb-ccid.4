@@ -1,0 +1,66 @@
+.TH USB-CCID 4
+.SH NAME
+usb-ccid \- USB smart card readers (CCID)
+.SH SYNOPSIS
+.nf
+CONFIG_DRIVER_USB_CCID=y
+/dev/smartcard\fIN\fP
+.fi
+.PP
+The driver needs the USB core,
+.BR usb (4).
+Building it also builds the smart card class,
+.BR smartcard (4),
+which makes the nodes.
+.SH DESCRIPTION
+The
+.B usb-ccid
+driver runs readers that follow the USB Chip Card Interface Device class: the
+interfaces of class 0x0b.
+It takes a reader that has a bulk IN and a bulk OUT endpoint and that exchanges
+whole APDUs (the reader's feature bits say short or extended APDU level).
+A reader that works at the level of characters or TPDUs is not taken.
+The reader frames the APDUs for the card itself.
+.PP
+Each slot of the reader, up to four, becomes a node
+.BI /dev/smartcard N
+of
+.BR smartcard (4),
+which tells how a program uses a card.
+A reader for contactless cards shows such a card as a powered card, and the
+driver treats it like any other card.
+.PP
+The driver sends one command to the reader at a time, for all the slots:
+a command is put on bulk OUT with a sequence number, and the driver reads bulk
+IN until the answer with that number comes.
+An answer that asks for more time is waited for, but not past the deadline of
+the command; at the deadline the command is aborted at the reader.
+An answer that the reader sends in several parts is put together.
+.PP
+A thread of the driver asks the reader about the state of each slot every 500 ms,
+and tells
+.BR smartcard (4)
+when a card has come or gone.
+.PP
+When a card is powered, a reader that selects the voltage by itself chooses it;
+for another reader the driver tries 1.8 V, 3 V and 5 V in that order until the
+card answers.
+.SH FILES
+.TP
+.BI /dev/smartcard N
+One for each slot; see
+.BR smartcard (4).
+.SH DIAGNOSTICS
+.TP
+.BI "usb-ccid: " name ": " n " slot(s), " short|extended " APDUs, messages of " b " bytes"
+A reader was taken.
+.TP
+.BI "usb-ccid: reader's longest message " b " is too short"
+The reader cannot take a message that is long enough for a short APDU, and is
+not used.
+.SH BUGS
+At most four slots of a reader are used.
+Readers that exchange characters or TPDUs are not supported.
+.SH SEE ALSO
+.BR smartcard (4),
+.BR usb (4)

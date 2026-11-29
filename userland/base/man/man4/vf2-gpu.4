@@ -1,0 +1,161 @@
+.TH VF2-GPU 4
+.SH NAME
+vf2-gpu \- VisionFive 2 graphics and video decoder driver
+.SH SYNOPSIS
+.B CONFIG_DRIVER_VF2_GPU_VPU=y
+.PP
+Depends on
+.BR CONFIG_DRIVER_GPU .
+.PP
+.nf
+/dev/gpu\fIN\fP
+.fi
+.SH DESCRIPTION
+The driver controls the graphics of the StarFive VisionFive 2 (JH7110): the
+Imagination PowerVR BXE-4-32 core, which draws, the VeriSilicon DC8200 display
+controller with its HDMI transmitter, which shows the picture, and the
+Chips&Media WAVE511 video decoder.
+The board's part of the driver turns the power domains on, starts the clocks and
+releases the resets of the PowerVR core and of the decoder.
+.PP
+It makes two nodes
+.BI /dev/gpu N
+described in
+.BR gpu (4):
+.IP \(bu 3
+a display node, made first, so that it takes the lower number.
+It has one output and one mode, the size of its screen at 60 Hz.
+The screen is the loader's framebuffer when that holds the DC8200's mode;
+otherwise the driver allocates a buffer and fills it with colour bars.
+Checking a size larger than the screen fails with
+.BR EINVAL .
+The mode of the DC8200 itself is chosen at boot (see BOOT PARAMETERS).
+.IP \(bu 3
+a render node, made after the core's firmware runs.
+It takes the Vulkan command streams of the user space library.
+The WAVE511 decoder is the video engine of this node, for H.264 and H.265;
+a decoder that does not start leaves the node without video.
+.PP
+The core is kept only when its identity is the BXE-4-32 whose firmware the
+system carries; any other core is powered down.
+The firmware is read from the root file system once it is mounted, so the render
+node comes after the mount.
+Until then the GPU is counted in
+.B hw.gpu.attaching
+(see
+.BR gpu (4)),
+so that the graphical login waits for it.
+.PP
+There is no ioctl of the driver's own.
+.SH BOOT PARAMETERS
+.TP
+.BI display.mode= WxH [ @R ]
+The mode the DC8200 sets for the HDMI output.
+The modes known are 640x480, 800x600, 1024x768, 1280x720 and 1920x1080, all at
+60 Hz.
+Without the word the output runs at 1920x1080.
+A value that cannot be read, or a mode that is not in the list, gives the default
+mode and a log line.
+.TP
+.BI dc8200.zerocopy= test | off
+.B test
+(the default when the word is absent) lets the display scan the buffers of the
+render node directly.
+.B off
+copies every frame.
+.SH SYSCTL
+.TP
+.B hw.gpu.attaching
+Counts the GPU until the render node is published or the bring-up gives up.
+.TP
+.B hw.gpu.powervr.stages
+Read only text, one word
+.IB stage = state
+for each stage separated by spaces, naming how far the driver came:
+.BR firmware ,
+.BR render\-node ,
+.BR compute ,
+.BR ta ,
+.BR 3d ,
+.B transfer
+and
+.BR present .
+The state is
+.B ok
+or
+.B \-
+(not reached) or
+.BI fail: reason \fR.
+The reasons are
+.BR error ,
+.BR enoent ,
+.BR timeout ,
+.BR "bad image" ,
+.BR ebusy ,
+.BR coherency ,
+.BR fault ,
+.BR "spirv subset" ,
+.BR "free list" ,
+.BR format ,
+.BR import ,
+.BR stride ,
+.B claim
+and
+.BR reset .
+.TP
+.B hw.gputelemetry
+Lists the core under the driver name
+.BR powervr .
+.SH FILES
+.TP
+.BI /dev/gpu N
+Mode 0660, group 44.
+.TP
+.B /lib/firmware/powervr/rogue_36.50.54.182_v1.fw
+The firmware of the core.
+.TP
+.B /lib/firmware/wave511/chagall.bin
+The firmware of the video decoder.
+.SH DIAGNOSTICS
+.TP
+.B powervr: BXE %u.%u.%u.%u at %llu Hz, ALIAS OK
+The core was recognized.
+A line with
+.B ALIAS MISMATCH
+or
+.B ALIAS UNAVAILABLE
+means that the uncached view of memory is not the memory the firmware needs;
+the core then stays idle.
+.TP
+.B powervr: unknown core %u.%u.%u.%u; powered down
+The core is not the BXE-4-32.
+.TP
+.B powervr: firmware %u.%u build %u running, health check ok, %u interrupts, %u replies
+The firmware runs.
+.TP
+.B powervr: firmware %s failed (%d); powered down
+The named step of bringing the firmware up failed.
+.TP
+.B vf2-gpu: no power management unit (%d)
+The board's power management unit could not be mapped; the core is not brought up.
+.TP
+.B vf2-vpu: video decoder is the render node's engine
+The decoder runs and is used for video decoding.
+.TP
+.B vf2-vpu: video decoder unavailable
+The decoder did not start; the board goes on without video.
+.TP
+.B dc8200: display.mode= unreadable (%d); default mode
+The value of the boot parameter could not be read.
+.SH BUGS
+Only one output exists, with one mode; the mode of the HDMI output is chosen
+by the boot parameter and not at run time.
+.PP
+In the Vulkan executor, a query that is not available when
+.B vkCmdCopyQueryPoolResults
+runs is not waited for, even with
+.BR VK_QUERY_RESULT_WAIT_BIT .
+.SH SEE ALSO
+.BR gpu (4),
+.BR gpu (8),
+.BR displayctl (1)

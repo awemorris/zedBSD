@@ -1,0 +1,97 @@
+.TH XHCI 4
+.SH NAME
+xhci \- USB 3 xHCI host controllers
+.SH SYNOPSIS
+.nf
+CONFIG_DRIVER_PCI_XHCI=y
+.fi
+.PP
+The driver needs the USB core,
+.BR usb (4),
+and the PCI bus.
+It has no device node.
+.SH DESCRIPTION
+The
+.B xhci
+driver runs the USB host controllers that follow the Extensible Host Controller
+Interface.
+They serve every speed from low to SuperSpeed, so one xHCI controller carries
+all the devices of its ports, and no companion controller is needed.
+The controller registers with
+.BR usb (4)
+as a bus.
+.PP
+The driver binds every PCI function of class 0x0c0330 (serial bus, USB, xHCI),
+whatever its vendor and device.
+It also binds four Intel functions regardless of their class: the identifiers
+8086:119e, 8086:119d, 8086:0f37 and 8086:22b7.
+Their xHCI is part of a Synopsys DesignWare USB 3 core that can be a host or a
+device; the driver puts the core into host mode when it starts the controller
+and again after a resume.
+Other DesignWare cores that are reached as xHCI controllers, such as the one in
+the RP1 chip of the Raspberry Pi 5, are put into host mode by the code of their
+platform and not by this driver.
+.PP
+The driver sets up the command and event rings and the transfer rings, resets
+and enumerates the root ports, and carries control, bulk, interrupt and
+isochronous transfers.
+Of the four host controller drivers it is the only one that carries
+isochronous transfers, which
+.BR usb-audio (4)
+needs.
+Bulk streams are used when the controller offers them, as
+.BR usb-uasp (4)
+does.
+The interrupt moderation interval of the controller is 40 microseconds.
+.PP
+The controller takes part in the suspend and resume of the machine.
+Before a suspend the driver stops the controller; a controller that is carrying
+an isochronous stream refuses the suspend with
+.BR EBUSY .
+On resume the driver restores the saved state, and if the controller did not keep
+it, resets the controller and enumerates its devices again.
+.PP
+A controller that cannot be released after a failure during attach is
+quarantined: it is kept but not used.
+.SH DIAGNOSTICS
+.TP
+.BI "xhci: PCI controller, version=" v " ports=" p " slots=" s " irq=" i " " MSI|MSI-X|INTx
+A controller was started.
+.TP
+.BI "xhci: controller start failed at " stage " (" error )
+The controller did not start at the named step.
+.TP
+.BI "xhci: attach failed at " stage " (" error )
+The controller could not be set up at the named step.
+.TP
+.BI "xhci: attach quarantined at " stage " (" error "); controller ownership retained"
+The controller could not be set up and could not be released either; it is kept
+but not used.
+.TP
+.BI "xhci: port " p " reset timed out portsc=" xxxxxxxx
+A port did not finish its reset.
+.TP
+.BI "xhci: timeout USBSTS=" xxxxxxxx " CRCR=" xxxxxxxx : xxxxxxxx " ..."
+A command or transfer did not complete in time; the line shows the state of the
+controller.
+.TP
+.B "xhci: suspended, xhci: resumed"
+The controller went through a suspend and resume.
+.TP
+.B "xhci: resumed after a reset"
+The saved state did not come back after a resume; the controller was reset and
+its devices are enumerated again.
+.TP
+.BI "xhci: DWC3 host mode active: GCTL=" xxxxxxxx " (mode=" m )
+A DesignWare core was put into host mode.
+.SH BUGS
+A hub class request to the root hub of the controller that is not one of those
+the driver knows fails with
+.BR ENOTSUP .
+.SH SEE ALSO
+.BR usb (4),
+.BR ehci (4),
+.BR uhci (4),
+.BR ohci (4),
+.BR usb-uasp (4),
+.BR usb-audio (4)
