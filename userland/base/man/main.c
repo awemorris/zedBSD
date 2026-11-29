@@ -98,6 +98,7 @@ static int find_page(const struct man_path *path, const char *section, const cha
 static int page_root(const char *page, char *root, size_t root_size);
 static FILE *open_page(const char *page, const char *root);
 static int read_link(FILE *stream, char *target, size_t target_size);
+static int link_stays_inside(const char *target);
 static int show_pages(const struct man_path *path, const char *section, char **names, int count);
 static int show_page(FILE *output, const char *page, const char *root, const struct man_format_options *options);
 static int write_paths(const struct man_path *path, const char *section, char **names, int count);
@@ -412,8 +413,9 @@ page_root(
 /*
  * Opens a page, following a page whose first line is .so to the page it
  * names.  The name is relative to the root, the directory of MANPATH the
- * first page lies under, unless it starts with a slash.  Returns the
- * stream at the start of the page's text, or NULL with errno set.
+ * first page lies under; a name that starts with a slash or has a ".."
+ * component is refused, so a link cannot lead out of the manual.  Returns
+ * the stream at the start of the page's text, or NULL with errno set.
  */
 static FILE *
 open_page(
@@ -427,6 +429,7 @@ open_page(
 	int linked;
 	int length;
 	int rewound;
+	int inside;
 
 	/* Follows the links, a bounded number of times. */
 	snprintf(current, sizeof(current), "%s", page);
@@ -448,12 +451,15 @@ open_page(
 		}
 		fclose(stream);
 
-		/* The page linked to, under the root unless its path is absolute. */
-		if (target[0] == '/') {
-			length = snprintf(current, sizeof(current), "%s", target);
-		} else {
-			length = snprintf(current, sizeof(current), "%s/%s", root, target);
+		/* A link may only name a page under the root. */
+		inside = link_stays_inside(target);
+		if (!inside) {
+			errno = EINVAL;
+			return NULL;
 		}
+
+		/* The page linked to, under the root. */
+		length = snprintf(current, sizeof(current), "%s/%s", root, target);
 		if (length < 0 || (size_t)length >= sizeof(current)) {
 			errno = ENAMETOOLONG;
 			return NULL;
@@ -510,6 +516,40 @@ read_link(
 	/* Succeeded: target names the page linked to. */
 	snprintf(target, target_size, "%s", name);
 	return 0;
+}
+
+/*
+ * Tells whether the target of a .so link stays under the root: it is
+ * relative and has no ".." component.  Returns 1 or 0.
+ */
+static int
+link_stays_inside(
+	const char *target)
+{
+	const char *component;
+
+	/* An absolute path leaves the root. */
+	if (target[0] == '/')
+		return 0;
+
+	/* Looks at each component between the slashes. */
+	component = target;
+	while (*component != '\0') {
+		/* A ".." component climbs out of the directory it is in. */
+		if (component[0] == '.' && component[1] == '.') {
+			if (component[2] == '/' || component[2] == '\0')
+				return 0;
+		}
+
+		/* Moves past the component and its slash. */
+		while (*component != '\0' && *component != '/')
+			component++;
+		while (*component == '/')
+			component++;
+	}
+
+	/* The target stays under the root. */
+	return 1;
 }
 
 /*

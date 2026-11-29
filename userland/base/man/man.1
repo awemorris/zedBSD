@@ -46,10 +46,14 @@ itself; no separate formatter is run.
 Text is filled to the width of the page and indented as the macros ask.
 A page whose first line is
 .B .so
-followed by a path shows the page that path names instead;
-a relative path is taken from the directory of
+followed by a path shows the page that path names instead.
+The path is taken from the directory of
 .B MANPATH
-the first page was found in.
+the first page was found in, as in
+.BR ".so man3/printf.3" ;
+a path that starts with a slash or has a
+.B ..
+component is refused, and at most eight links are followed in a row.
 .PP
 When standard output is a terminal, the pages are sent through the pager
 named by
@@ -69,6 +73,9 @@ links are left out, since the pages they lead to are listed.
 .TP
 .B \-w
 Write the path of each page found, one per line, instead of the page.
+For a page that is a
+.B .so
+link, the path of the link itself is written, not of the page it leads to.
 .SH ENVIRONMENT
 .TP
 .B MANPATH
