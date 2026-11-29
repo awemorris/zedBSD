@@ -77,7 +77,7 @@ static int resource_layout(struct nvrtx_vk_session *session, struct i915_wire_re
 static int resource_create_view(struct nvrtx_vk_session *session, struct i915_wire_reader *reader, struct i915_wire_writer *reply);
 static uint32_t resource_swizzle(VkComponentSwizzle swizzle, uint32_t identity);
 static int resource_view_video(const VkImageViewCreateInfo *info, uint32_t *plane);
-static int resource_view_depth(const VkImageViewCreateInfo *info, const struct nvrtx_vk_image *picture, uint32_t *layer_count);
+static int resource_view_depth(const VkImageViewCreateInfo *info, const struct nvrtx_vk_image *picture, uint32_t *layer_count, bool *stencil_only);
 static int resource_view_layers(const VkImageViewCreateInfo *info, const struct nvrtx_vk_image *picture, uint32_t *layer_count);
 static uint32_t resource_view_plane(const VkImageViewCreateInfo *info);
 static int resource_create_sampler(struct nvrtx_vk_session *session, struct i915_wire_reader *reader, struct i915_wire_writer *reply);
@@ -1102,6 +1102,7 @@ resource_create_view(
 	uint32_t plane;
 	uint32_t layer_count;
 	bool colour;
+	bool stencil_only;
 	int error;
 
 	/* The create info behind the device and its presence word. */
@@ -1127,6 +1128,7 @@ resource_create_view(
 	colour = nvrtx_vk_format_colour(info.format);
 	plane = 0U;
 	layer_count = 1U;
+	stencil_only = false;
 	if (picture == NULL) {
 		error = EINVAL;
 	} else if (info.subresourceRange.baseMipLevel >= picture->levels) {
@@ -1134,7 +1136,7 @@ resource_create_view(
 	} else if (picture->video) {
 		error = resource_view_video(&info, &plane);
 	} else if (picture->depth) {
-		error = resource_view_depth(&info, picture, &layer_count);
+		error = resource_view_depth(&info, picture, &layer_count, &stencil_only);
 	} else if (!colour) {
 		error = ENOTSUP;
 	} else if (nvrtx_vk_format_bytes(info.format) != nvrtx_vk_format_bytes(picture->format)) {
@@ -1170,6 +1172,7 @@ resource_create_view(
 		view->swizzle[2] = resource_swizzle(info.components.b, VK_COMPONENT_SWIZZLE_B);
 		view->swizzle[3] = resource_swizzle(info.components.a, VK_COMPONENT_SWIZZLE_A);
 		view->plane = plane;
+		view->stencil_only = stencil_only;
 	}
 
 	/* Publishes the view and answers. */
@@ -1207,21 +1210,36 @@ resource_view_video(
 
 /*
  * Checks a view of a depth image and reports the layers it sees: in the
- * image's own format, of its depth (with its stencil as an attachment's),
- * the layers its type takes (resource_view_layers()).  ENOTSUP for another
- * format or a view of the stencil alone (sampling a stencil is not done).
+ * image's own format, of its depth (with its stencil as an attachment's)
+ * or of the stencil alone of an image that has one (an attachment for
+ * stencil tests, never sampled: stencil_only is set), the layers its type
+ * takes (resource_view_layers()).  ENOTSUP for another format or a view of
+ * neither aspect.
  */
 static int
 resource_view_depth(
 	const VkImageViewCreateInfo *info,
 	const struct nvrtx_vk_image *picture,
-	uint32_t *layer_count)
+	uint32_t *layer_count,
+	bool *stencil_only)
 {
-	/* The image's format, its depth aspect among those seen. */
+	/* The image's format. */
+	*stencil_only = false;
 	if (info->format != picture->format)
 		return ENOTSUP;
-	if ((info->subresourceRange.aspectMask & VK_IMAGE_ASPECT_DEPTH_BIT) == 0U)
-		return ENOTSUP;
+
+	/*
+	 * Its depth aspect among those seen, or its stencil alone, which is
+	 * the view a renderer that only tests the stencil makes (the image
+	 * is the same depth target either way).
+	 */
+	if ((info->subresourceRange.aspectMask & VK_IMAGE_ASPECT_DEPTH_BIT) == 0U) {
+		if ((info->subresourceRange.aspectMask & VK_IMAGE_ASPECT_STENCIL_BIT) == 0U)
+			return ENOTSUP;
+		if (!picture->stencil)
+			return ENOTSUP;
+		*stencil_only = true;
+	}
 
 	/* Succeeded when its layers are the image's. */
 	return resource_view_layers(info, picture, layer_count);
