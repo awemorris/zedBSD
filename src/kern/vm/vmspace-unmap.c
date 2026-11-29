@@ -1455,6 +1455,11 @@ vmspace_protect_locked(
 			return EACCES;
 		if ((prot & ~region->max_prot) != 0)
 			return EACCES;
+		/* Writable and executable at once only in a just-in-time compiler's region (MAP_JIT). */
+		if ((prot & (HAL_SPACE_WRITE | HAL_SPACE_EXEC)) ==
+		    (HAL_SPACE_WRITE | HAL_SPACE_EXEC) &&
+		    (region->flags & VM_REGION_JIT) == 0)
+			return EACCES;
 		covered = region->start + region->size;
 		if (covered > end)
 			covered = end;

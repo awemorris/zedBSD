@@ -1,0 +1,40 @@
+.TH DF 1
+.SH NAME
+df \- report free disk space
+.SH SYNOPSIS
+\fBdf\fR [\fB\-k\fR] [\fB\-P\fR|\fB\-t\fR] [\fIfile\fR...]
+.SH DESCRIPTION
+Write the space of file systems. Without operands there is a line for every mounted file system, in the order of the kernel's mount table; with operands, one for the file system each \fIfile\fR is on, or that a mounted device special file holds. Figures are in 512\-byte units, or 1024\-byte units with \fB\-k\fR.
+.PP
+Each line gives the file system, the total in blocks, the space used, the space available, the capacity (used over used plus available, rounded up) and the mount point. The name is the device (\fB/dev/...\fR) for a file system on one, else its source or type. The output is always in the format of \fB\-P\fR.
+.SH OPTIONS
+.TP
+\fB\-k\fR
+Use 1024\-byte units.
+.TP
+\fB\-P\fR
+Write in the portable format (the only format).
+.TP
+\fB\-t\fR
+Include the total space; accepted, and changes nothing because the total is always written.
+.SH FILES
+.TP
+/dev/system
+Read for the table of mounts.
+.SH EXIT STATUS
+.TP
+0
+Success.
+.TP
+1
+A file system could not be reported.
+.SH EXAMPLES
+Show free space in kilobytes:
+.RS
+.EX
+df \-k
+.EE
+.RE
+.SH SEE ALSO
+.BR du (1),
+.BR mount (8)

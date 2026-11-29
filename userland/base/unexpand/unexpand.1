@@ -1,0 +1,25 @@
+.TH UNEXPAND 1
+.SH NAME
+unexpand \- convert spaces to tabs
+.SH SYNOPSIS
+\fBunexpand\fR [\fB\-a\fR|\fB\-t\fR \fItablist\fR] [\fIfile\fR...]
+.SH DESCRIPTION
+Copy the files to standard output, rewriting the blanks (spaces and tabs) at the start of each line with as many tabs as reach the tab stops they cover, and spaces for the rest. Columns are counted as in \fBexpand\fR.
+.SH OPTIONS
+.TP
+\fB\-a\fR
+Convert every run of blanks in a line, not just leading ones. A single space just before a tab stop stays a space.
+.TP
+\fB\-t\fR \fItablist\fR
+Set the tab stops as \fBexpand \-t\fR does; this implies \fB\-a\fR. Blanks past the last stop of a list are left as they are.
+.SH EXIT STATUS
+0 on success, nonzero on an error.
+.SH EXAMPLES
+Turn leading spaces into tabs:
+.RS
+.EX
+unexpand main.c
+.EE
+.RE
+.SH SEE ALSO
+.BR expand (1)

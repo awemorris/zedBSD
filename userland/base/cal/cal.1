@@ -1,0 +1,18 @@
+.TH CAL 1
+.SH NAME
+cal \- print a calendar
+.SH SYNOPSIS
+\fBcal\fR [[\fImonth\fR] \fIyear\fR]
+.SH DESCRIPTION
+Print a calendar. With no operands, print the current month. With one operand, a \fIyear\fR from 1 to 9999, print every month of that year. With two, a \fImonth\fR from 1 to 12 and a \fIyear\fR, print that month.
+.SH EXIT STATUS
+0 on success, 1 on an invalid operand or if the current date cannot be determined.
+.SH EXAMPLES
+Print December 2026:
+.RS
+.EX
+cal 12 2026
+.EE
+.RE
+.SH SEE ALSO
+.BR date (1)

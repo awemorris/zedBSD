@@ -11,6 +11,9 @@ include mk/config.mk
 include mk/platform-$(PLATFORM)/defaults.mk
 include $(ZEDBSD_CONFIGMK)
 
+# Import KERN_MANPAGES
+include mk/kernel.mk
+
 ifeq ($(strip $(CONFIG_USERLAND_PROGRAMS)),)
 CONFIG_USERLAND_PROGRAMS := $(USERLAND_PROGRAMS)
 endif
@@ -56,8 +59,13 @@ PROGRAM_STAMPS := $(foreach d,$(PROGRAM_DIRS),$(BUILD)/packages/$(notdir $(patsu
 # absolute: a nested make runs in its package's directory, where a BUILD=
 # given on the command line as a relative path would name a directory in
 # the source tree.
-SUBMAKE_CONFIG := PLATFORM="$(PLATFORM)" STANDALONE_CONFIG="$(ZEDBSD_CONFIGMK)" BUILD="$(abspath $(BUILD))" \
-	STANDALONE_STATIC="$(CONFIG_USERLAND_STATIC)" STANDALONE_SINGLEBINARY="$(strip $(CONFIG_USERLAND_SINGLEBINARY))"
+SUBMAKE_CONFIG := \
+	PLATFORM="$(PLATFORM)" \
+	STANDALONE_CONFIG="$(ZEDBSD_CONFIGMK)" \
+	BUILD="$(abspath $(BUILD))" \
+	STANDALONE_STATIC="$(CONFIG_USERLAND_STATIC)" \
+	STANDALONE_SINGLEBINARY="$(strip $(CONFIG_USERLAND_SINGLEBINARY))" \
+	KERN_MANPAGES="$(KERN_MANPAGES)"
 
 # What a package built from an upstream release (userland/packages/) is told
 # besides: the programs this build selects, the platform's defaults among

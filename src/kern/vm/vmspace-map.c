@@ -665,6 +665,83 @@ vmspace_find_free_range(
 }
 
 /*
+ * Maps anonymous private memory for a just-in-time compiler: at a free range
+ * near the address (VM_DEVICE_PLACE_HINT), at the address on a free range
+ * (VM_DEVICE_PLACE_NOREPLACE, EEXIST when it is in use) or in place of what
+ * is there (VM_DEVICE_PLACE_FIXED).  The region is marked VM_REGION_JIT
+ * before it is published, so its protection may be writable and executable
+ * from the start; the region never merges with one of another kind.
+ */
+int
+vmspace_map_jit(
+	struct vmspace *vm,
+	uintptr_t address,
+	size_t size,
+	uint32_t prot,
+	int placement,
+	uintptr_t *mapped)
+{
+	struct vm_region *prepared;
+	struct vm_region *region;
+	uintptr_t start;
+	size_t rounded;
+	size_t commit_size;
+	int error;
+
+	if (vm == NULL || vm == &kernel_vmspace || mapped == NULL || size == 0)
+		return EINVAL;
+	rounded = (size + PAGE_SIZE - 1U) & ~(size_t)(PAGE_SIZE - 1U);
+
+	/* In place of what is there: the region is prepared whole, then replaces the range. */
+	if (placement == VM_DEVICE_PLACE_FIXED) {
+		commit_size = 0;
+		if (prot != 0)
+			commit_size = rounded;
+		prepared = NULL;
+		error = prepare_region(address, rounded, prot, VM_BACKING_ANON, NULL, 0, address, 0, VM_REGION_JIT,
+		    commit_size, &prepared);
+		if (error != 0)
+			return error;
+		error = vmspace_replace_prepared(vm, prepared, NULL);
+		if (error != 0) {
+			discard_prepared_region(prepared);
+			return error;
+		}
+		*mapped = address;
+		return 0;
+	}
+	if (placement != VM_DEVICE_PLACE_HINT && placement != VM_DEVICE_PLACE_NOREPLACE)
+		return EINVAL;
+
+	/* On a free range, the region marked under the same locks that publish it. */
+	vm_metadata_enter();
+	mutex_lock(&vm->lock);
+	region = NULL;
+	if (placement == VM_DEVICE_PLACE_NOREPLACE) {
+		start = address;
+		error = vmspace_map_anon_fixed_noreplace_locked(vm, start, rounded, prot, &region);
+	} else {
+		error = vmspace_find_free_range_locked(vm, address, rounded, PAGE_SIZE, &start);
+		if (error == 0)
+			error = vmspace_map_anon_locked(vm, start, rounded, prot, &region);
+	}
+	if (error == 0) {
+		region->flags |= VM_REGION_JIT;
+		vmspace_generation_advance_locked(vm);
+	}
+	mutex_unlock(&vm->lock);
+	vm_metadata_leave();
+
+	/* Reports the failure. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the region starts at start. */
+	*mapped = start;
+	return 0;
+}
+
+/*
  * Maps anonymous memory at a free address near a hint.
  */
 int

@@ -1,0 +1,30 @@
+.TH TTY 1
+.SH NAME
+tty \- write the terminal name of standard input
+.SH SYNOPSIS
+\fBtty\fR [\fB\-s\fR]
+.SH DESCRIPTION
+Write the pathname of the terminal open on standard input, or \fBnot a tty\fR.
+.SH OPTIONS
+.TP
+\fB\-s\fR
+Write nothing; only set the exit status.
+.SH EXIT STATUS
+.TP
+0
+Standard input is a terminal.
+.TP
+1
+Standard input is not a terminal.
+.TP
+2
+The command line was invalid.
+.SH EXAMPLES
+Test for a terminal in a script:
+.RS
+.EX
+tty \-s || echo not interactive
+.EE
+.RE
+.SH SEE ALSO
+.BR stty (1)

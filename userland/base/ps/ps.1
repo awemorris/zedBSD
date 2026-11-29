@@ -1,0 +1,71 @@
+.TH PS 1
+.SH NAME
+ps \- report process status
+.SH SYNOPSIS
+\fBps\fR [\fB\-aAdefl\fR] [\fB\-g\fR \fIgrouplist\fR] [\fB\-G\fR \fIgrouplist\fR] [\fB\-n\fR \fInamelist\fR] [\fB\-o\fR \fIformat\fR]... [\fB\-p\fR \fIproclist\fR] [\fB\-u\fR \fIuserlist\fR] [\fB\-U\fR \fIuserlist\fR]
+.SH DESCRIPTION
+Take a snapshot of the processes from the kernel (\fB/dev/system\fR) and write one line for each one the options select, in the columns of the format. Without selection options, the processes of the calling user in the caller's session are written. Each column is as wide as its heading and its widest value; numbers are right aligned, text left aligned, and the last column is not padded.
+.PP
+What the kernel does not give is written as \fB\-\fR: the share of the CPU (\fBpcpu\fR) and the elapsed time (\fBetime\fR), since no start time is kept. The real user and group are the effective ones. The terminal is \fBtty\fR for a process that has a controlling terminal and \fB?\fR otherwise.
+.SH OPTIONS
+.TP
+\fB\-A\fR, \fB\-e\fR
+Select every process.
+.TP
+\fB\-a\fR
+Select every process with a controlling terminal except session leaders.
+.TP
+\fB\-d\fR
+Select every process except session leaders.
+.TP
+\fB\-p\fR \fIproclist\fR
+Select the processes with these process IDs.
+.TP
+\fB\-g\fR \fIgrouplist\fR
+Select processes in these process groups.
+.TP
+\fB\-u\fR \fIuserlist\fR
+Select processes of these effective users (names or IDs).
+.TP
+\fB\-U\fR \fIuserlist\fR
+Select processes of these real users.
+.TP
+\fB\-G\fR \fIgrouplist\fR
+Select processes of these real groups.
+.TP
+\fB\-f\fR
+Full format: user, PID, parent PID, terminal, time and arguments.
+.TP
+\fB\-l\fR
+Long format: state, user ID, PID, parent PID, priority, nice value, size, terminal, time and command. With \fB\-f\fR the arguments are shown.
+.TP
+\fB\-o\fR \fIformat\fR
+A list of columns to write, which replaces the default format. The names are \fBruser\fR, \fBuser\fR, \fBrgroup\fR, \fBgroup\fR, \fBpid\fR, \fBppid\fR, \fBpgid\fR, \fBsid\fR, \fBuid\fR, \fBgid\fR, \fBpcpu\fR, \fBvsz\fR, \fBnice\fR (\fBni\fR), \fBpri\fR, \fBetime\fR, \fBtime\fR, \fBtty\fR, \fBcomm\fR, \fBargs\fR (\fBcommand\fR) and \fBstate\fR (\fBstat\fR). May be repeated.
+.TP
+\fB\-n\fR \fInamelist\fR
+Accepted; the system's own name list is always used.
+.SH FILES
+.TP
+/dev/system
+The source of the process information.
+.SH EXIT STATUS
+0 on success, nonzero on an error or an invalid option.
+.SH EXAMPLES
+Every process in full format:
+.RS
+.EX
+ps \-ef
+.EE
+.RE
+.PP
+Process IDs and command names:
+.RS
+.EX
+ps \-A \-o pid \-o comm
+.EE
+.RE
+.SH SEE ALSO
+.BR top (1),
+.BR kill (1),
+.BR pkill (1),
+.BR renice (1)

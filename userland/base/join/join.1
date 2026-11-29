@@ -1,0 +1,44 @@
+.TH JOIN 1
+.SH NAME
+join \- join the lines of two files on a common field
+.SH SYNOPSIS
+\fBjoin\fR [\fB\-a\fR \fIfile_number\fR|\fB\-v\fR \fIfile_number\fR] [\fB\-e\fR \fIstring\fR] [\fB\-o\fR \fIlist\fR] [\fB\-t\fR \fIchar\fR] [\fB\-1\fR \fIfield\fR] [\fB\-2\fR \fIfield\fR] \fIfile1\fR \fIfile2\fR
+.SH DESCRIPTION
+Both files must be sorted on their join field, field 1 by default. Each pair of lines with equal join fields gives one output line: the join field, then the other fields of the line of \fIfile1\fR, then those of \fIfile2\fR. Every line of a group of equal keys in one file pairs with every line of the group in the other. A \fB\-\fR names standard input for one of the files.
+.PP
+Without \fB\-t\fR fields are separated by blanks, leading blanks are ignored and the output fields are separated by a space; with \fB\-t\fR the character separates fields in input and output alike.
+.SH OPTIONS
+.TP
+\fB\-1\fR \fIfield\fR
+The join field of \fIfile1\fR.
+.TP
+\fB\-2\fR \fIfield\fR
+The join field of \fIfile2\fR.
+.TP
+\fB\-a\fR \fIfile_number\fR
+Also write the lines of that file (1 or 2) that pair with nothing.
+.TP
+\fB\-v\fR \fIfile_number\fR
+Write only the lines of that file that pair with nothing.
+.TP
+\fB\-e\fR \fIstring\fR
+Use \fIstring\fR for missing fields in the output list.
+.TP
+\fB\-o\fR \fIlist\fR
+The fields to write: \fB0\fR is the join field and \fB1.n\fR and \fB2.n\fR are the fields of each file.
+.TP
+\fB\-t\fR \fIchar\fR
+The field separator.
+.SH EXIT STATUS
+0 on success, nonzero on an error.
+.SH EXAMPLES
+Join two sorted files on the first field:
+.RS
+.EX
+join users.txt groups.txt
+.EE
+.RE
+.SH SEE ALSO
+.BR paste (1),
+.BR sort (1),
+.BR comm (1)

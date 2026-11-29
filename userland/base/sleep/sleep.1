@@ -1,0 +1,18 @@
+.TH SLEEP 1
+.SH NAME
+sleep \- suspend execution for an interval
+.SH SYNOPSIS
+\fBsleep\fR \fIseconds\fR
+.SH DESCRIPTION
+Suspend execution for \fIseconds\fR, a non\-negative number. A fraction after a point (\fBsleep 0.1\fR) is accepted; digits beyond nanoseconds are dropped.
+.SH EXIT STATUS
+0 after the interval; 1 if the argument is not a valid time.
+.SH EXAMPLES
+Wait half a second:
+.RS
+.EX
+sleep 0.5
+.EE
+.RE
+.SH SEE ALSO
+.BR timeout (1)

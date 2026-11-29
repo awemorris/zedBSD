@@ -1,0 +1,63 @@
+.TH DIFF 1
+.SH NAME
+diff \- compare two files
+.SH SYNOPSIS
+\fBdiff\fR [\fB\-c\fR|\fB\-e\fR|\fB\-f\fR|\fB\-u\fR|\fB\-C\fR \fIn\fR|\fB\-U\fR \fIn\fR] [\fB\-brq\fR] \fIfile1\fR \fIfile2\fR
+.SH DESCRIPTION
+Compare the two files line by line and write the lines that differ, in the normal form (\fBNaM\fR, \fBNdM\fR, \fBNcM\fR with \fB\fI\fR and \fB\fR\fR lines) by default. A \fB\-\fR names standard input.
+.PP
+When the operands are directories the files of the same name are compared, \fBOnly in\fR names the others, and subdirectories are compared with \fB\-r\fR and otherwise reported as \fBCommon subdirectories\fR; each pair of differing files is introduced by a line naming the command. If one operand is a directory and the other a file, the file is compared with the file of the same name in the directory. Files that are not text are reported as differing, without their lines.
+.SH OPTIONS
+.TP
+\fB\-c\fR, \fB\-C\fR \fIn\fR
+A context diff, with \fIn\fR lines of context (3 by default).
+.TP
+\fB\-u\fR, \fB\-U\fR \fIn\fR
+A unified diff, with \fIn\fR lines of context.
+.TP
+\fB\-e\fR
+An \fBed\fR script that turns the first file into the second.
+.TP
+\fB\-f\fR
+The same commands as \fB\-e\fR, in forward order.
+.TP
+\fB\-b\fR
+Compare lines with runs of blanks treated as equal.
+.TP
+\fB\-r\fR
+Compare subdirectories recursively.
+.TP
+\fB\-q\fR
+Report only whether the files differ.
+.TP
+\fB\-\-metadata\fR
+Also compare owners, modes, times and hard links.
+.SH EXIT STATUS
+.TP
+0
+The files are the same.
+.TP
+1
+The files differ.
+.TP
+2
+An error occurred.
+.SH EXAMPLES
+Make a unified diff of two versions:
+.RS
+.EX
+diff \-u old.c new.c
+.EE
+.RE
+.PP
+Compare two directory trees:
+.RS
+.EX
+diff \-r dir1 dir2
+.EE
+.RE
+.SH SEE ALSO
+.BR cmp (1),
+.BR patch (1),
+.BR comm (1),
+.BR ed (1)

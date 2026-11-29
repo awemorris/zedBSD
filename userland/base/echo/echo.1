@@ -1,0 +1,37 @@
+.TH ECHO 1
+.SH NAME
+echo \- write arguments to standard output
+.SH SYNOPSIS
+\fBecho\fR [\fB\-neE\fR] [\fIstring\fR...]
+.SH DESCRIPTION
+Write the operands, separated by spaces, followed by a newline. The shell's own \fBecho\fR builtin and this command share one implementation, so they behave alike.
+.PP
+The operands are interpreted as the XSI \fBecho\fR does: backslash escape sequences are processed.
+.SH OPTIONS
+.TP
+\fB\-n\fR
+Do not write the trailing newline.
+.TP
+\fB\-e\fR
+Interpret backslash escapes (they are interpreted by default).
+.TP
+\fB\-E\fR
+Write the operands as they are, without interpreting escapes.
+.SH NOTES
+The options are leading words made only of the letters \fBn\fR, \fBe\fR and \fBE\fR. When the environment variable POSIXLY_CORRECT is set, only \fB\-n\fR is an option.
+.SH ENVIRONMENT
+.TP
+POSIXLY_CORRECT
+If set, only \fB\-n\fR is treated as an option.
+.SH EXIT STATUS
+0 on success.
+.SH EXAMPLES
+Write a line without a newline:
+.RS
+.EX
+echo \-n "login: "
+.EE
+.RE
+.SH SEE ALSO
+.BR printf (1),
+.BR sh (1)

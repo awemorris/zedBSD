@@ -1,0 +1,56 @@
+.TH TIMEOUT 1
+.SH NAME
+timeout \- run a command with a time limit
+.SH SYNOPSIS
+\fBtimeout\fR [\fB\-fp\fR] [\fB\-k\fR \fItime\fR] [\fB\-s\fR \fIsignal_name\fR] \fIduration\fR \fIutility\fR [\fIargument\fR...]
+.SH DESCRIPTION
+Run \fIutility\fR and send it a signal if it is still running after \fIduration\fR. A \fIduration\fR is a number, with an optional fraction, followed by an optional suffix: \fBs\fR seconds (the default), \fBm\fR minutes, \fBh\fR hours or \fBd\fR days. A duration of 0 sets no limit.
+.PP
+Signals that \fBtimeout\fR itself receives (\fBSIGHUP\fR, \fBSIGINT\fR, \fBSIGQUIT\fR, \fBSIGABRT\fR, \fBSIGPIPE\fR, \fBSIGTERM\fR, \fBSIGUSR1\fR, \fBSIGUSR2\fR, \fBSIGXCPU\fR, \fBSIGXFSZ\fR) are passed on to the utility. Unless \fB\-f\fR is given the utility runs in a process group of its own.
+.SH OPTIONS
+.TP
+\fB\-s\fR \fIsignal_name\fR
+The signal to send when the time is up.
+.TP
+\fB\-k\fR \fItime\fR
+Send \fBSIGKILL\fR if the utility is still running this long after the first signal.
+.TP
+\fB\-f\fR, \fB\-\-foreground\fR
+Do not put the utility in a new process group; this keeps interactive utilities in the terminal's foreground group.
+.TP
+\fB\-p\fR
+Exit with the utility's own status even when the time limit was reached.
+.SH EXIT STATUS
+.TP
+124
+The time limit was reached (unless \fB\-p\fR was given).
+.TP
+125
+\fBtimeout\fR itself failed, or the command line was invalid.
+.TP
+126
+The utility was found but could not be run.
+.TP
+127
+The utility could not be found.
+.TP
+other
+The exit status of the utility.
+.SH EXAMPLES
+Give a download ten seconds:
+.RS
+.EX
+timeout 10 fetch http://example.org/
+.EE
+.RE
+.PP
+Stop a job with SIGKILL after a grace period:
+.RS
+.EX
+timeout \-k 5 60 ./long\-job
+.EE
+.RE
+.SH SEE ALSO
+.BR kill (1),
+.BR sleep (1),
+.BR time (1)

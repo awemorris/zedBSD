@@ -3,6 +3,11 @@
 #
 # SPDX-License-Identifier: Zlib
 
+# Read once: the top-level build includes this through vmunix.mk and again
+# through userland.mk (which takes KERN_MANPAGES from it).
+ifndef ZEDBSD_KERNEL_MK_INCLUDED
+ZEDBSD_KERNEL_MK_INCLUDED := 1
+
 #
 # Base Kernel Sources
 #
@@ -111,6 +116,8 @@ KERN_SOURCES := \
 	src/drivers/generic/system-device.c \
 	src/drivers/generic/dma.c
 
+KERN_MANPAGES := null zero full random console tty pty system fd disk devfs tmpfs
+
 #
 # Optional Frameworks & Drivers
 #
@@ -121,6 +128,7 @@ KERN_CPPFLAGS += -DCONFIG_DRIVER_PCI=1
 KERN_SOURCES += \
 	src/drivers/pci/pci.c \
 	src/drivers/pci/pci-power.c
+KERN_MANPAGES += pci
 endif
 
 # [NVMe driver]
@@ -128,6 +136,7 @@ ifneq ($(filter y,$(CONFIG_DRIVER_PCI_NVME)),)
 KERN_CPPFLAGS += -DCONFIG_DRIVER_PCI_NVME=1
 KERN_SOURCES += \
 	src/drivers/pci/pci-nvme.c
+KERN_MANPAGES += nvme
 endif
 
 # [SATA AHCI driver]
@@ -135,6 +144,7 @@ ifneq ($(filter y,$(CONFIG_DRIVER_PCI_AHCI)),)
 KERN_CPPFLAGS += -DCONFIG_DRIVER_PCI_AHCI=1
 KERN_SOURCES += \
 	src/drivers/pci/pci-ahci.c
+KERN_MANPAGES += ahci
 endif
 
 # [Intel VMD driver]
@@ -143,6 +153,7 @@ KERN_CPPFLAGS += -DCONFIG_DRIVER_PCI_VMD=1
 KERN_SOURCES += \
 	src/drivers/pci/pci-vmd.c \
 	src/drivers/pci/pci-vmd-plan.c
+KERN_MANPAGES += vmd
 endif
 
 # [Loopback Disk driver]
@@ -150,6 +161,7 @@ ifneq ($(filter y,$(CONFIG_DRIVER_LOOP)),)
 KERN_CPPFLAGS += -DCONFIG_DRIVER_LOOP=1
 KERN_SOURCES += \
 	src/drivers/generic/loop.c
+KERN_MANPAGES += loop
 endif
 
 # [RAM Disk driver]
@@ -157,6 +169,7 @@ ifneq ($(filter y,$(CONFIG_DRIVER_RAMDISK)),)
 KERN_CPPFLAGS += -DCONFIG_DRIVER_RAMDISK=1
 KERN_SOURCES += \
 	src/drivers/generic/ramdisk.c
+KERN_MANPAGES += ramdisk
 endif
 
 # [UFS]
@@ -164,6 +177,7 @@ ifneq ($(filter y,$(CONFIG_DRIVER_FS_UFS)),)
 KERN_CPPFLAGS += -DCONFIG_DRIVER_FS_UFS=1
 KERN_SOURCES += \
 	src/drivers/fs/ufs.c
+KERN_MANPAGES += ufs
 endif
 
 # [FAT]
@@ -171,6 +185,7 @@ ifneq ($(filter y,$(CONFIG_DRIVER_FS_FAT)),)
 KERN_CPPFLAGS += -DCONFIG_DRIVER_FS_FAT=1
 KERN_SOURCES += \
 	src/drivers/fs/fat.c
+KERN_MANPAGES += fat
 endif
 
 # [OverlayFS]
@@ -178,6 +193,7 @@ ifneq ($(filter y,$(CONFIG_DRIVER_FS_OVERLAYFS)),)
 KERN_CPPFLAGS += -DCONFIG_DRIVER_FS_OVERLAYFS=1
 KERN_SOURCES += \
 	src/drivers/fs/overlayfs.c
+KERN_MANPAGES += overlayfs
 endif
 
 # [Network Stack]
@@ -193,6 +209,7 @@ KERN_SOURCES += \
 	src/kern/net/net-device.c \
 	src/kern/net/checksum.c \
 	src/kern/net/route-socket.c
+KERN_MANPAGES += net
 endif
 
 # [IPv4 Stack]
@@ -206,6 +223,7 @@ KERN_SOURCES += \
 	src/kern/net/udp.c \
 	src/kern/net/tcp.c \
 	src/kern/net/tcp-cubic.c
+KERN_MANPAGES += ipv4
 endif
 
 # [IPv6 Stack]
@@ -222,6 +240,7 @@ KERN_SOURCES += \
 	src/kern/net/icmp6.c \
 	src/kern/net/nd6.c \
 	src/kern/net/mld6.c
+KERN_MANPAGES += ipv6
 endif
 
 # [Ethernet Stack]
@@ -230,6 +249,7 @@ KERN_CPPFLAGS += -DCONFIG_KERN_NET_ETHERNET=1
 KERN_SOURCES += \
 	src/kern/net/arp.c \
 	src/kern/net/ethernet.c
+KERN_MANPAGES += ethernet
 endif
 
 # [WiFi Stack]
@@ -243,6 +263,7 @@ KERN_SOURCES += \
 	src/kern/net/wifi/wlan-fullmac.c \
 	src/kern/net/wifi/wlan-l2.c \
 	src/kern/net/wifi/wlan.c
+KERN_MANPAGES += wifi
 endif
 
 # [USB CDC driver]
@@ -250,6 +271,7 @@ ifneq ($(filter y,$(CONFIG_DRIVER_USB_CDC) $(CONFIG_DRIVER_USB_CDC_NCM) $(CONFIG
 KERN_CPPFLAGS += -DCONFIG_DRIVER_USB_CDC=1
 KERN_SOURCES += \
 	src/drivers/usb/usb-cdc-notification.c
+KERN_MANPAGES += usb-cdc
 endif
 
 # [USB CDC NCM Ethernet driver]
@@ -258,6 +280,7 @@ KERN_CPPFLAGS += -DCONFIG_DRIVER_USB_CDC_NCM=1
 KERN_SOURCES += \
 	src/drivers/usb/usb-cdc-ncm.c \
 	src/drivers/usb/usb-cdc-ncm-net.c
+KERN_MANPAGES += usb-ncm
 endif
 
 # [USB CDC ECM Ethernet driver]
@@ -265,6 +288,7 @@ ifneq ($(filter y,$(CONFIG_DRIVER_USB_CDC_ECM)),)
 KERN_CPPFLAGS += -DCONFIG_DRIVER_USB_CDC_ECM=1
 KERN_SOURCES += \
 	src/drivers/usb/usb-cdc-ecm.c
+KERN_MANPAGES += usb-ecm
 endif
 
 # [Realtek RTL8125 PCIe Ethernet driver]
@@ -273,6 +297,7 @@ KERN_CPPFLAGS += \
 	-DCONFIG_DRIVER_PCI_RTL8125=1
 KERN_SOURCES += \
 	src/drivers/ethernet/rtl8125.c
+KERN_MANPAGES += rtl8125
 endif
 
 # [Realtek RTL8156/8157 USB Ethernet vendor mode driver]
@@ -282,6 +307,7 @@ KERN_CPPFLAGS += \
 KERN_SOURCES += \
 	src/drivers/usb/usb-rtl815x.c \
 	src/drivers/usb/usb-rtl815x-frame.c
+KERN_MANPAGES += rtl815x
 endif
 
 # [RPi4 Ethernet driver]
@@ -292,6 +318,7 @@ KERN_SOURCES += \
 	src/drivers/ethernet/cadence-gem.c \
 	src/drivers/ethernet/mii-phy.c \
 	src/drivers/ethernet/bcm54213pe.c
+KERN_MANPAGES += rpi4-ethernet
 endif
 
 # [RPi5 Ethernet driver]
@@ -301,6 +328,7 @@ KERN_SOURCES += \
 	src/drivers/ethernet/cadence-gem.c \
 	src/drivers/ethernet/mii-phy.c \
 	src/drivers/ethernet/bcm54213pe.c
+KERN_MANPAGES += rpi5-ethernet
 endif
 
 # [Vision Five 2 Ethernet driver]
@@ -311,6 +339,7 @@ KERN_SOURCES += \
 	src/drivers/ethernet/dw-eqos.c \
 	src/drivers/ethernet/mii-phy.c \
 	src/drivers/ethernet/yt8531.c
+KERN_MANPAGES += vf2-ethernet
 endif
 
 # [PC/AT NE2000-compatible ISA Ethernet driver]
@@ -318,6 +347,7 @@ ifneq ($(filter y,$(CONFIG_DRIVER_NE2000)),)
 KERN_CPPFLAGS += -DCONFIG_DRIVER_NE2000=1
 KERN_SOURCES += \
 	src/drivers/isa/ne2000.c
+KERN_MANPAGES += ne2000
 endif
 
 # [PC-98 LGY98 C-BUS Ethernet driver]
@@ -325,6 +355,7 @@ ifneq ($(filter y,$(CONFIG_DRIVER_LGY98)),)
 KERN_CPPFLAGS += -DCONFIG_DRIVER_LGY98=1
 KERN_SOURCES += \
 	src/drivers/platform/pc98/pc98-lgy98.c
+KERN_MANPAGES += lgy98
 endif
 
 # [Intel AX211 PCIe WiFi driver]
@@ -353,6 +384,7 @@ KERN_SOURCES += \
 	src/drivers/wifi/intel-ax211/intel-ax211-transport.c \
 	src/drivers/wifi/intel-ax211/intel-ax211-tx-ring.c \
 	src/drivers/wifi/intel-ax211/intel-ax211-tx.c
+KERN_MANPAGES += ax211
 endif
 
 # [Realtek RTL8822BU USB WiFi driver]
@@ -362,6 +394,7 @@ KERN_SOURCES += \
 	src/drivers/usb/usb-rtl8822bu.c \
 	src/drivers/wifi/rtl8822b/rtl8822b.c \
 	src/drivers/wifi/rtl8822b/rtl8822b-security.c
+KERN_MANPAGES += rtl8822bu
 endif
 
 # [RPi4 WiFi driver]
@@ -382,6 +415,7 @@ KERN_SOURCES += \
 	src/drivers/wifi/bcm43455/bcm43455-radio.c \
 	src/drivers/wifi/bcm43455/bcm43455-sdpcm.c \
 	src/drivers/wifi/bcm43455/bcm43455-station.c
+KERN_MANPAGES += rpi4-wifi
 endif
 
 # [RPi5 WiFi driver]
@@ -399,6 +433,7 @@ KERN_SOURCES += \
 	src/drivers/wifi/bcm43455/bcm43455-radio.c \
 	src/drivers/wifi/bcm43455/bcm43455-sdpcm.c \
 	src/drivers/wifi/bcm43455/bcm43455-station.c
+KERN_MANPAGES += rpi5-wifi
 endif
 
 # [GPU Core]
@@ -421,6 +456,7 @@ KERN_CPPFLAGS += \
 	-DCONFIG_GPU_JOB_EXECUTION_MS=$(CONFIG_GPU_JOB_EXECUTION_MS) \
 	-DCONFIG_GPU_JOB_STOP_MS=$(CONFIG_GPU_JOB_STOP_MS) \
 	-DCONFIG_GPU_CONTROL_MS=$(CONFIG_GPU_CONTROL_MS)
+KERN_MANPAGES += gpu
 endif
 
 # [Legacy 2D Graphics Core]
@@ -430,6 +466,7 @@ ifneq ($(filter y,$(CONFIG_DRIVER_GRAPHICS)),)
 KERN_CPPFLAGS += -DCONFIG_DRIVER_GRAPHICS=1 -DCONFIG_DRIVER_GRAPHICS_DEVICE=1
 KERN_SOURCES += \
 	src/drivers/platform/pcat/graphics/vgafont.c
+KERN_MANPAGES += graphics
 endif
 
 # [Intel i915 GPU Driver]
@@ -558,6 +595,7 @@ KERN_SOURCES += \
 	src/drivers/gpu/i915/vk/vk-video-h265.c \
 	src/drivers/gpu/i915/vk/vk-video-hcp.c \
 	src/drivers/gpu/i915/vk/vk.c
+KERN_MANPAGES += i915
 endif
 
 # [NVIDIA RTX GPU Driver]
@@ -642,6 +680,7 @@ KERN_SOURCES += \
 	src/drivers/gpu/nvrtx/vk/vk-video.c \
 	src/drivers/gpu/nvrtx/vk/vk-video-h264.c \
 	src/drivers/gpu/nvrtx/vk/vk-video-h265.c
+KERN_MANPAGES += nvrtx
 endif
 
 # [AMD RDNA GPU driver]
@@ -730,6 +769,7 @@ KERN_SOURCES += \
 	src/drivers/gpu/amdrdna/vk/vk-float.c \
 	src/drivers/gpu/amdrdna/vcn.c \
 	src/drivers/gpu/amdrdna/vcn-format.c
+KERN_MANPAGES += amdrdna
 endif
 
 # [RPi4 VideoCore VI GPU driver]
@@ -817,6 +857,7 @@ KERN_SOURCES += \
 	src/drivers/gpu/videocore/vk/vulkan-transfer.c \
 	src/drivers/gpu/videocore/vk/vulkan-native-image.c \
 	src/drivers/gpu/videocore/vk/vulkan-video.c
+KERN_MANPAGES += rpi4-gpu
 endif
 
 # [RPi5 VideoCore VII GPU driver]
@@ -899,6 +940,7 @@ KERN_SOURCES += \
 	src/drivers/gpu/videocore/vk/vulkan-native-image.c \
 	src/drivers/gpu/videocore/vk/vulkan-video-hevc.c \
 	src/drivers/gpu/videocore/vk/vulkan-video-hevc-slice.c
+KERN_MANPAGES += rpi5-gpu
 endif
 
 # [Vision Five 2 Imagination PowerVR GPU and VPU driver]
@@ -978,6 +1020,7 @@ KERN_SOURCES += \
 	src/drivers/vpu/vpu-h264-ps.c \
 	src/drivers/vpu/vpu-h265-ps.c \
 	src/drivers/vpu/vpu-slots.c
+KERN_MANPAGES += vf2-gpu
 endif
 
 # [GHCI GPU driver]
@@ -1025,6 +1068,7 @@ KERN_SOURCES += \
 	src/drivers/gpu/ghci/vk/vk-pass.c \
 	src/drivers/gpu/ghci/vk/vk-execute.c \
 	src/drivers/gpu/ghci/vk/vk-meta.c
+KERN_MANPAGES += ghci
 endif
 
 # [Venus GPU Driver]
@@ -1035,6 +1079,7 @@ KERN_SOURCES += \
 	src/drivers/gpu/venus/venus.c \
 	src/drivers/gpu/venus/display.c \
 	src/drivers/gpu/venus/share.c
+KERN_MANPAGES += venus
 endif
 
 # [Boot Linear Framebuffer driver]
@@ -1044,6 +1089,7 @@ KERN_SOURCES += \
 	src/drivers/generic/graphics-device.c \
 	src/drivers/generic/boot-fb.c \
 	src/drivers/generic/fb-text.c
+KERN_MANPAGES += graphics-bootlfb
 endif
 
 # [PC/AT VGA driver]
@@ -1055,6 +1101,7 @@ KERN_SOURCES += \
 	src/drivers/platform/pcat/graphics/font.c \
 	src/drivers/platform/pcat/graphics/text.c \
 	src/drivers/platform/pcat/graphics/splash.c
+KERN_MANPAGES += graphics-pcat
 endif
 
 # [PC-98 GDC driver]
@@ -1069,6 +1116,7 @@ KERN_SOURCES += \
 	src/drivers/platform/pc98/graphics/display-cirrus.c \
 	src/drivers/platform/pc98/graphics/display-glyph.c \
 	src/drivers/platform/pc98/graphics/jisx0208.c
+KERN_MANPAGES += graphics-pc98
 endif
 
 # [Audio Core]
@@ -1076,6 +1124,7 @@ ifneq ($(filter y,$(CONFIG_DRIVER_AUDIO)),)
 KERN_CPPFLAGS += -DCONFIG_DRIVER_AUDIO=1
 KERN_SOURCES += \
 	src/drivers/audio/audio.c
+KERN_MANPAGES += audio
 endif
 
 # [Intel HD Audio driver]
@@ -1083,6 +1132,7 @@ ifneq ($(filter y,$(CONFIG_DRIVER_PCI_HDA)),)
 KERN_CPPFLAGS += -DCONFIG_DRIVER_PCI_HDA=1
 KERN_SOURCES += \
 	src/drivers/pci/pci-hda.c
+KERN_MANPAGES += hda
 endif
 
 # [RPi4 PWM Audio driver]
@@ -1091,6 +1141,7 @@ KERN_CPPFLAGS += -DCONFIG_DRIVER_RPI4_AUDIO=1
 KERN_SOURCES += \
 	src/drivers/platform/rpi4/rpi4-audio.c \
 	src/drivers/platform/rpi4/rpi4-audio-ring.c
+KERN_MANPAGES += rpi4-audio
 endif
 
 # [RPi5 HDMI Audio driver]
@@ -1099,6 +1150,7 @@ KERN_CPPFLAGS += -DCONFIG_DRIVER_RPI5_HDMI_AUDIO=1
 KERN_SOURCES += \
 	src/drivers/platform/rpi5/rpi5-hdmi-audio.c \
 	src/drivers/platform/rpi5/rpi5-hdmi-audio-wire.c
+KERN_MANPAGES += rpi5-hdmi-audio
 endif
 
 # [Vision Five 2 Audio driver]
@@ -1106,6 +1158,7 @@ ifneq ($(filter y,$(CONFIG_DRIVER_VF2_AUDIO)),)
 KERN_CPPFLAGS += -DCONFIG_DRIVER_VF2_AUDIO=1
 KERN_SOURCES += \
 	src/drivers/platform/visionfive2/vf2-pwmdac.c
+KERN_MANPAGES += vf2-audio
 endif
 
 # [Generic HID driver]
@@ -1119,6 +1172,7 @@ KERN_SOURCES += \
 	src/drivers/generic/hid-touch.c \
 	src/drivers/generic/hidraw.c \
 	src/drivers/generic/hidraw-describe.c
+KERN_MANPAGES += hid
 endif
 
 # [USB Core]
@@ -1126,6 +1180,7 @@ ifneq ($(filter y,$(CONFIG_DRIVER_USB)),)
 KERN_CPPFLAGS += -DCONFIG_DRIVER_USB=1
 KERN_SOURCES += \
 	src/drivers/usb/usb.c
+KERN_MANPAGES += usb
 endif
 
 # [USB 1.1 OHCI driver]
@@ -1134,6 +1189,7 @@ KERN_CPPFLAGS += -DCONFIG_DRIVER_PCI_OHCI=1
 KERN_SOURCES += \
 	src/drivers/pci/pci-ohci.c \
 	src/drivers/pci/pci-ohci-td.c
+KERN_MANPAGES += ohci
 endif
 
 # [USB 1.1 UHCI driver]
@@ -1141,6 +1197,7 @@ ifneq ($(filter y,$(CONFIG_DRIVER_PCI_UHCI)),)
 KERN_CPPFLAGS += -DCONFIG_DRIVER_PCI_UHCI=1
 KERN_SOURCES += \
 	src/drivers/pci/pci-uhci.c
+KERN_MANPAGES += uhci
 endif
 
 # [USB 2.0 EHCI driver]
@@ -1148,6 +1205,7 @@ ifneq ($(filter y,$(CONFIG_DRIVER_PCI_EHCI)),)
 KERN_CPPFLAGS += -DCONFIG_DRIVER_PCI_EHCI=1
 KERN_SOURCES += \
 	src/drivers/pci/pci-ehci.c
+KERN_MANPAGES += ehci
 endif
 
 # [USB 3.0 XHCI driver]
@@ -1156,6 +1214,7 @@ KERN_CPPFLAGS += -DCONFIG_DRIVER_PCI_XHCI=1
 KERN_SOURCES += \
 	src/drivers/pci/pci-xhci.c \
 	src/drivers/pci/pci-xhci-isoch.c
+KERN_MANPAGES += xhci
 endif
 
 # [USB-C USCI driver]
@@ -1166,6 +1225,7 @@ KERN_SOURCES += \
 	src/drivers/typec/typec.c \
 	src/drivers/typec/ucsi-acpi.c \
 	src/drivers/typec/ucsi.c
+KERN_MANPAGES += typec
 endif
 
 # [USB Hub driver]
@@ -1173,6 +1233,7 @@ ifneq ($(filter y,$(CONFIG_DRIVER_USB_HUB)),)
 KERN_CPPFLAGS += -DCONFIG_DRIVER_USB_HUB=1
 KERN_SOURCES += \
 	src/drivers/usb/usb-hub.c
+KERN_MANPAGES += usb-hub
 endif
 
 # [USB Human Interface Device (HID) driver]
@@ -1180,6 +1241,7 @@ ifneq ($(filter y,$(CONFIG_DRIVER_USB_HID)),)
 KERN_CPPFLAGS += -DCONFIG_DRIVER_USB_HID=1
 KERN_SOURCES += \
 	src/drivers/usb/usb-hid.c
+KERN_MANPAGES += usb-hid
 endif
 
 # [USB Mass Storage Device (MSD) driver]
@@ -1187,6 +1249,7 @@ ifneq ($(filter y,$(CONFIG_DRIVER_USB_STORAGE)),)
 KERN_CPPFLAGS += -DCONFIG_DRIVER_USB_STORAGE=1
 KERN_SOURCES += \
 	src/drivers/usb/usb-storage.c
+KERN_MANPAGES += usb-storage
 endif
 
 # [USB Attached SCSI Protocol (UASP) driver]
@@ -1196,6 +1259,7 @@ KERN_SOURCES += \
 	src/drivers/usb/usb-uas.c \
 	src/drivers/usb/usb-uas-transport.c \
 	src/drivers/usb/usb-uas-disk.c
+KERN_MANPAGES += usb-uasp
 endif
 
 # [USB Chip Card Interface Device (CCID) driver]
@@ -1204,6 +1268,7 @@ KERN_CPPFLAGS += -DCONFIG_DRIVER_USB_CCID=1
 KERN_SOURCES += \
 	src/drivers/usb/usb-ccid.c \
 	src/drivers/usb/usb-ccid-proto.c
+KERN_MANPAGES += usb-ccid
 endif
 
 # [USB Bluetooth driver]
@@ -1211,6 +1276,7 @@ ifneq ($(filter y,$(CONFIG_DRIVER_USB_BT)),)
 KERN_CPPFLAGS += -DCONFIG_DRIVER_USB_BT=1
 KERN_SOURCES += \
 	src/drivers/usb/usb-bt.c
+KERN_MANPAGES += usb-bt
 endif
 
 # [USB Video Class (UVC) driver]
@@ -1221,6 +1287,7 @@ KERN_SOURCES += \
 	src/drivers/usb/usb-uvc-desc.c \
 	src/drivers/usb/usb-uvc-stream.c \
 	src/drivers/usb/usb-uvc-payload.c
+KERN_MANPAGES += usb-uvc
 endif
 
 # [USB Audio Class (UAC) driver]
@@ -1231,6 +1298,7 @@ KERN_SOURCES += \
 	src/drivers/usb/usb-audio-desc.c \
 	src/drivers/usb/usb-audio-pcm.c \
 	src/drivers/usb/usb-audio-stream.c
+KERN_MANPAGES += usb-audio
 endif
 
 # [Generic Bluetooth HCI]
@@ -1239,6 +1307,7 @@ KERN_CPPFLAGS += -DCONFIG_DRIVER_BT=1
 KERN_SOURCES += \
 	src/drivers/generic/bt-hci.c \
 	src/drivers/generic/bt-hci-proto.c
+KERN_MANPAGES += bt
 endif
 
 # [Bluetooth Input Bridge] (/dev/input/bridge)
@@ -1247,6 +1316,7 @@ KERN_CPPFLAGS += -DCONFIG_DRIVER_INPUT_BRIDGE=1 -DCONFIG_INPUT_BRIDGE=1
 KERN_SOURCES += \
 	src/drivers/generic/input-bridge.c \
 	src/drivers/generic/input-bridge-setup.c
+KERN_MANPAGES += input-bridge
 endif
 
 # [RPi4 Bluetooth driver]
@@ -1255,6 +1325,7 @@ KERN_CPPFLAGS += -DCONFIG_DRIVER_RPI4_BT=1
 KERN_SOURCES += \
 	src/drivers/platform/rpi4/rpi4-bt.c \
 	src/drivers/platform/rpi-common/rpi-bt-link.c
+KERN_MANPAGES += rpi4-bt
 endif
 
 # [RPi5 Onboard Bluetooth]
@@ -1263,6 +1334,7 @@ KERN_CPPFLAGS += -DCONFIG_DRIVER_RPI5_BT=1
 KERN_SOURCES += \
 	src/drivers/platform/rpi5/rpi5-bt.c \
 	src/drivers/platform/rpi-common/rpi-bt-link.c
+KERN_MANPAGES += rpi5-bt
 endif
 
 # [Kernel Thermal core]
@@ -1277,6 +1349,7 @@ ifneq ($(filter y,$(CONFIG_DRIVER_ACPI)),)
 KERN_SOURCES += \
 	src/drivers/acpi/acpi-thermal.c
 endif
+KERN_MANPAGES += thermal
 endif
 
 # [Desktop Thread Balancer]
@@ -1286,6 +1359,7 @@ KERN_SOURCES += \
 	src/kern/desktop-balancer.c \
 	src/kern/desktop-balancer-policy.c \
 	src/kern/sched-hint.c
+KERN_MANPAGES += desktop-balancer
 endif
 
 # [Smart Card driver] (/dev/smartcard)
@@ -1293,6 +1367,7 @@ ifneq ($(filter y,$(CONFIG_DRIVER_SMARTCARD) $(CONFIG_DRIVER_USB_CCID)),)
 KERN_CPPFLAGS += -DCONFIG_DRIVER_SMARTCARD=1
 KERN_SOURCES += \
 	src/drivers/generic/smartcard.c
+KERN_MANPAGES += smartcard
 endif
 
 # [x86 Power Control driver]
@@ -1303,6 +1378,7 @@ KERN_SOURCES += \
 	src/drivers/platform/pcat/cpu-x86/cpux86-pstate.c \
 	src/drivers/platform/pcat/cpu-x86/cpux86-power.c \
 	src/drivers/platform/pcat/cpu-x86/cpu-x86-control.c
+KERN_MANPAGES += x86-power-control
 endif
 
 # [RPi5 processor temperature] 
@@ -1310,6 +1386,7 @@ ifneq ($(filter y,$(CONFIG_DRIVER_RPI5_FAN)),)
 KERN_CPPFLAGS += -DCONFIG_DRIVER_RPI5_FAN=1
 KERN_SOURCES += \
 	src/drivers/platform/rpi5/rpi5-fan.c
+KERN_MANPAGES += rpi5-fan
 endif
 
 # [Camera Core (/dev/camN)]
@@ -1317,6 +1394,7 @@ ifneq ($(filter y,$(CONFIG_DRIVER_CAMERA)),)
 KERN_CPPFLAGS += -DCONFIG_DRIVER_CAMERA=1
 KERN_SOURCES += \
 	src/drivers/camera/cam.c
+KERN_MANPAGES += camera
 endif
 
 # [ACPI Core]
@@ -1349,6 +1427,7 @@ KERN_SOURCES += \
 	src/drivers/acpi/aml-sync.c \
 	src/drivers/acpi/aml-table.c \
 	src/drivers/acpi/aml-thread.c
+KERN_MANPAGES += acpi
 endif
 
 # [I2C Generic Driver]
@@ -1356,6 +1435,7 @@ ifneq ($(filter y,$(CONFIG_DRIVER_I2C)),)
 KERN_CPPFLAGS += -DCONFIG_DRIVER_I2C=1
 KERN_SOURCES += \
 	src/drivers/i2c/i2c.c
+KERN_MANPAGES += i2c
 endif
 
 # [GPIO Generic Driver]
@@ -1363,6 +1443,7 @@ endif
 ifneq ($(filter y,$(CONFIG_DRIVER_GPIO)),)
 KERN_CPPFLAGS += -DCONFIG_DRIVER_GPIO=1
 KERN_SOURCES +=
+KERN_MANPAGES += gpio
 endif
 
 # [Intel LPSS I2C / AMD I2C driver] (Synopsis DesignWare I2C)
@@ -1370,6 +1451,7 @@ ifneq ($(filter y,$(CONFIG_DRIVER_PCI_LPSS_I2C)),)
 KERN_CPPFLAGS += -DCONFIG_DRIVER_PCI_LPSS_I2C=1
 KERN_SOURCES += \
 	src/drivers/i2c/lpss-i2c.c
+KERN_MANPAGES += lpss-i2c
 endif
 
 # [Intel LPSS GPIO driver]
@@ -1377,6 +1459,7 @@ ifneq ($(filter y,$(CONFIG_DRIVER_PCI_LPSS_GPIO)),)
 KERN_CPPFLAGS += -DCONFIG_DRIVER_PCI_LPSS_GPIO=1
 KERN_SOURCES += \
 	src/drivers/gpio/intel-gpio.c
+KERN_MANPAGES += lpss-gpio
 endif
 
 # [AMD GPIO driver]
@@ -1384,6 +1467,7 @@ endif
 ifneq ($(filter y,$(CONFIG_DRIVER_PCI_AMD_GPIO)),)
 KERN_CPPFLAGS += -DCONFIG_DRIVER_PCI_AMD_GPIO=1
 KERN_SOURCES +=
+KERN_MANPAGES += amd-gpio
 endif
 
 # [I2C-HID driver]
@@ -1391,6 +1475,7 @@ ifneq ($(filter y,$(CONFIG_DRIVER_I2C_HID)),)
 KERN_CPPFLAGS += -DCONFIG_DRIVER_I2C_HID=1
 KERN_SOURCES += \
 	src/drivers/i2c/i2c-hid.c
+KERN_MANPAGES += i2c-hid
 endif
 
 # [Dell SMM performance boost]
@@ -1399,6 +1484,7 @@ KERN_CPPFLAGS += -DCONFIG_DRIVER_DELL_SMM_BOOST=1
 KERN_SOURCES += \
 	src/drivers/acpi/acpi-dell-codec.c \
 	src/drivers/acpi/acpi-dell.c
+KERN_MANPAGES += dell-sm-boost
 endif
 
 #
@@ -1415,3 +1501,5 @@ KERN_CPPFLAGS += -DCONFIG_BUF_CACHE_KIB=$(if $(strip $(CONFIG_BUF_CACHE_KIB)),$(
 
 # Test build
 include mk/test-kernel.mk
+
+endif

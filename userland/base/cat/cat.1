@@ -1,0 +1,63 @@
+.TH CAT 1
+.SH NAME
+cat \- concatenate files and write them to standard output
+.SH SYNOPSIS
+.B cat
+.RB [ \-u ]
+.RI [ file ...]
+.SH DESCRIPTION
+.B cat
+reads each
+.I file
+in the order given and writes its contents to standard output.
+A
+.I file
+of
+.B \-
+means standard input.
+With no
+.I file
+operand,
+.B cat
+copies standard input.
+.PP
+Output is never held back: each block that is read is written at once.
+.SH OPTIONS
+.TP
+.B \-u
+Request unbuffered output.
+This is accepted for compatibility and changes nothing,
+since output is always unbuffered.
+.SH EXIT STATUS
+.TP
+.B 0
+Every file was copied.
+.TP
+.B 1
+A file could not be opened or read, a write failed,
+or the command line was invalid.
+After a file that cannot be read,
+.B cat
+reports it on standard error and goes on with the remaining files.
+A failed write ends the command at once.
+.SH EXAMPLES
+Print a file:
+.PP
+.RS
+.EX
+cat /etc/hostname
+.EE
+.RE
+.PP
+Join two files into a third, reading the second from a pipe:
+.PP
+.RS
+.EX
+dmesg | cat part1 \- > all
+.EE
+.RE
+.SH SEE ALSO
+.BR head (1),
+.BR tail (1),
+.BR tac (1),
+.BR more (1)

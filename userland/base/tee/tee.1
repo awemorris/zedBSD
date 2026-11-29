@@ -1,0 +1,25 @@
+.TH TEE 1
+.SH NAME
+tee \- copy standard input to files and standard output
+.SH SYNOPSIS
+\fBtee\fR [\fB\-ai\fR] [\fIfile\fR...]
+.SH DESCRIPTION
+Copy standard input to standard output and to each \fIfile\fR.
+.SH OPTIONS
+.TP
+\fB\-a\fR, \fB\-\-append\fR
+Append to the files instead of overwriting them.
+.TP
+\fB\-i\fR, \fB\-\-ignore\-interrupts\fR
+Ignore the interrupt signal.
+.SH EXIT STATUS
+0 on success, nonzero if a file could not be written.
+.SH EXAMPLES
+Save and show a build log:
+.RS
+.EX
+make 2>&1 | tee build.log
+.EE
+.RE
+.SH SEE ALSO
+.BR cat (1)
