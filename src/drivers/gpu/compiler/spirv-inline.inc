@@ -20,21 +20,41 @@
  * arguments.  Its Function-storage variables move to the entry function's
  * first block, where SPIR-V keeps every variable; one with an initializer
  * moves without it, and a store of the initializer takes its place.  A
- * function returns once, as its last instruction, and the call's result is
- * an OpCopyObject of what it returns.  A body of one block is spliced into
- * the calling block.  A body of several blocks splits the calling block: it
- * ends with a branch to the body's first block, and the instructions after
- * the call continue the body's last block, so the phis that named the
- * calling block as a parent name that last block instead.
+ * function that returns once, as its last instruction, gives the call's
+ * result as an OpCopyObject of what it returns.  A body of one block is
+ * spliced into the calling block.  A body of several blocks splits the
+ * calling block: it ends with a branch to the body's first block, and the
+ * instructions after the call continue the body's last block, so the phis
+ * that named the calling block as a parent name that last block instead.
+ *
+ * A function that returns before its end has its returns rewritten into
+ * branches, as spirv-opt's merge-return pass does: the body is wrapped in a
+ * switch construct of the default target alone, each return stores what it
+ * returns in a new Function variable and branches to the construct's merge
+ * block, where the variable is loaded as the call's result.  A return
+ * inside a loop cannot leave the loop but through its merge block (which
+ * the parser runs for every channel that entered the loop), so it also sets
+ * a new Boolean variable and breaks out of the innermost loop; the merge
+ * block of each loop a return left then sends the channels whose flag is
+ * set on to the next loop's merge block out, or to the construct's.  The
+ * entry function's returns are rewritten the same way when one is inside a
+ * loop, its construct's merge block ending with the one return left; the
+ * parser lowers its other returns as they are.  The types and constants the
+ * rewriting needs are the module's own, or are declared after the module's
+ * other declarations.  A return inside a switch construct branches out of
+ * it directly: not a structured exit SPIR-V's validation accepts, but an
+ * edge out of the constructs around it, which the parser lowers as any
+ * other.
  *
  * What is refused (ENOTSUP, with the call as the diagnostic): recursion, a
- * function that returns more than once or other than at its end, a
- * declaration without a body, and a body of several blocks called from a
- * loop's header or continue target (whose labels the loop's structure
- * names).  Decorations of the dropped functions' ids are not carried to the
- * new ids, but for NoContraction: the only one this parser interprets on a
- * function-local id, it is written again for each new id of a decorated
- * result.
+ * declaration without a body, a body of several blocks called from a loop's
+ * header or continue target (whose labels the loop's structure names), a
+ * return inside a loop whose merge block heads another loop, and loops
+ * nested deeper than the parser follows in a function whose returns are
+ * rewritten.  Decorations of the dropped functions' ids are not carried to
+ * the new ids, but for NoContraction: the only one this parser interprets
+ * on a function-local id, it is written again for each new id of a
+ * decorated result.
  */
 
 /* The opcodes only the inlining reads. */
@@ -55,6 +75,9 @@
 /* The most functions and parameters of one function the inlining takes. */
 #define INLINE_MAX_FUNCTIONS 64U
 #define INLINE_MAX_PARAMETERS 32U
+
+/* The most loops nested around a return the inlining rewrites (the parser's MAX_LOOP_DEPTH). */
+#define INLINE_MAX_LOOP_DEPTH 8U
 
 /* Where an instruction's result id is: none, word 1 (a label), word 2. */
 #define INLINE_RESULT_NONE 0U
@@ -90,10 +113,51 @@ struct drv_gpu_spirv_function {
 	struct drv_gpu_spirv_words variables;
 	struct drv_gpu_spirv_words blocks;
 
-	/* The id OpReturnValue returns (0 for OpReturn), the label of the last block, the blocks' count. */
+	/* The id the call's result copies (0 for none), the label of the last block, the blocks' count. */
 	uint32_t result;
 	uint32_t last_label;
 	uint32_t labels;
+};
+
+/*
+ * How one function's returns become branches to the merge block of a
+ * construct around its body (see the comment at the top), and the walk's
+ * open loops.
+ */
+struct drv_gpu_spirv_returns {
+	/*
+	 * Whether a return is not the function's last instruction, whether one
+	 * is inside a loop or inside loops nested too deep, and whether one
+	 * returns a value.
+	 */
+	int early;
+	int in_loop;
+	int too_deep;
+	int has_value;
+
+	/* Whether the returns are rewritten. */
+	int rewrite;
+
+	/* The new labels of the construct's header and of its merge block. */
+	uint32_t header;
+	uint32_t merge;
+
+	/* The variable of the returned value (0 without one) and the value's type. */
+	uint32_t value;
+	uint32_t value_type;
+
+	/*
+	 * The variable that is true once a return left the loops (0 without a
+	 * return inside a loop), the Boolean type and its true constant.
+	 */
+	uint32_t flag;
+	uint32_t bool_type;
+	uint32_t true_constant;
+
+	/* The open loops, innermost last: each one's merge block and whether a return left it. */
+	uint32_t loop_merge[INLINE_MAX_LOOP_DEPTH];
+	int loop_left[INLINE_MAX_LOOP_DEPTH];
+	uint32_t loop_count;
 };
 
 /* The state of one module's inlining. */
@@ -127,6 +191,9 @@ struct drv_gpu_spirv_inliner {
 	uint8_t *no_contraction;
 	uint32_t annotations_end;
 
+	/* The types and constants the rewritten returns declare, after the module's. */
+	struct drv_gpu_spirv_words declarations;
+
 	/* The refused call, for the caller's diagnostic. */
 	struct drv_gpu_compile_diagnostic diag;
 };
@@ -134,6 +201,14 @@ struct drv_gpu_spirv_inliner {
 static int drv_gpu_spirv_inline(const uint32_t *words, size_t word_count, uint32_t **out, size_t *out_count, struct drv_gpu_compile_diagnostic *diagnostic);
 static int drv_gpu_spirv_inline_scan(struct drv_gpu_spirv_inliner *inliner);
 static int drv_gpu_spirv_inline_expand(struct drv_gpu_spirv_inliner *inliner, struct drv_gpu_spirv_function *function);
+static void drv_gpu_spirv_inline_survey(const uint32_t *code, uint32_t begin, uint32_t end, struct drv_gpu_spirv_returns *returns);
+static int drv_gpu_spirv_inline_open(struct drv_gpu_spirv_inliner *inliner, struct drv_gpu_spirv_function *function, struct drv_gpu_spirv_returns *returns, int is_entry);
+static int drv_gpu_spirv_inline_return(struct drv_gpu_spirv_function *function, struct drv_gpu_spirv_returns *returns, const uint32_t *word, uint32_t count);
+static int drv_gpu_spirv_inline_loop_exit(struct drv_gpu_spirv_inliner *inliner, struct drv_gpu_spirv_function *function, struct drv_gpu_spirv_returns *returns, const struct drv_gpu_spirv_words *loop_blocks, uint32_t offset, uint32_t *current);
+static int drv_gpu_spirv_inline_close(struct drv_gpu_spirv_inliner *inliner, struct drv_gpu_spirv_function *function, const struct drv_gpu_spirv_returns *returns, int is_entry, uint32_t *current);
+static int drv_gpu_spirv_inline_declare(struct drv_gpu_spirv_inliner *inliner, uint32_t *word, uint32_t count, uint32_t place, uint32_t *id);
+static uint32_t drv_gpu_spirv_inline_lookup(const struct drv_gpu_spirv_inliner *inliner, const uint32_t *word, uint32_t count, uint32_t place);
+static int drv_gpu_spirv_inline_new_id(struct drv_gpu_spirv_inliner *inliner, uint32_t *id);
 static int drv_gpu_spirv_inline_splice(struct drv_gpu_spirv_inliner *inliner, struct drv_gpu_spirv_function *caller, const struct drv_gpu_spirv_function *callee, const uint32_t *call, uint32_t count, uint32_t *current);
 static int drv_gpu_spirv_inline_copy(struct drv_gpu_spirv_inliner *inliner, struct drv_gpu_spirv_words *destination, const uint32_t *word, uint32_t count);
 static int drv_gpu_spirv_inline_define(struct drv_gpu_spirv_inliner *inliner, const struct drv_gpu_spirv_words *list);
@@ -153,8 +228,10 @@ static void drv_gpu_spirv_inline_release(struct drv_gpu_spirv_inliner *inliner);
 
 /*
  * Rewrites a module of several functions into one whose entry function has
- * every call inlined; *out is NULL (and nothing is allocated) for a module
- * of one function or a header the parse refuses itself.
+ * every call inlined, and a module of one function with a return inside a
+ * loop into one whose returns are branches; *out is NULL (and nothing is
+ * allocated) for any other module of one function or a header the parse
+ * refuses itself.
  */
 static int
 drv_gpu_spirv_inline(
@@ -167,11 +244,14 @@ drv_gpu_spirv_inline(
 	int error;
 	struct drv_gpu_spirv_inliner inliner;
 	struct drv_gpu_spirv_function *entry;
+	struct drv_gpu_spirv_returns returns;
 	uint32_t offset;
 	uint32_t count;
 	uint32_t functions;
+	uint32_t first;
+	uint32_t last;
 
-	/* Nothing is rewritten unless the module has several functions. */
+	/* Nothing is rewritten unless the module needs it. */
 	*out = NULL;
 	*out_count = 0U;
 
@@ -184,21 +264,39 @@ drv_gpu_spirv_inline(
 	    words[3] > SPIRV_MAX_BOUND)
 		return 0;
 
-	/* Counts the functions; a malformed length is left to the parse. */
+	/*
+	 * Counts the functions, noting where the first begins and ends; a
+	 * malformed length is left to the parse.
+	 */
 	functions = 0U;
+	first = 0U;
+	last = 0U;
 	offset = SPIRV_HEADER_WORDS;
 	while (offset < word_count) {
 		count = words[offset] >> 16;
 		if (count == 0U || offset + count > word_count)
 			return 0;
-		if ((words[offset] & 0xFFFFU) == OP_FUNCTION)
+		if ((words[offset] & 0xFFFFU) == OP_FUNCTION) {
+			if (functions == 0U)
+				first = offset;
 			functions++;
+		}
+		if ((words[offset] & 0xFFFFU) == OP_FUNCTION_END && last == 0U)
+			last = offset;
 		offset += count;
 	}
 
-	/* A module of one function is parsed as it is. */
-	if (functions < 2U)
+	/* A module without a function is the parse's to refuse. */
+	if (functions == 0U || last <= first)
 		return 0;
+
+	/* A module of one function is parsed as it is, unless it returns inside a loop. */
+	if (functions == 1U) {
+		kern_memset(&returns, 0, sizeof(returns));
+		drv_gpu_spirv_inline_survey(words, first, last, &returns);
+		if (returns.in_loop == 0)
+			return 0;
+	}
 
 	/* Prepares the inlining's state and the table of new ids. */
 	kern_memset(&inliner, 0, sizeof(inliner));
@@ -353,7 +451,8 @@ drv_gpu_spirv_inline_scan(
 
 /*
  * Expands one function: its variables and blocks, with each call replaced
- * by the called function's expanded body.
+ * by the called function's expanded body, and its returns rewritten into
+ * branches where they must be.
  */
 static int
 drv_gpu_spirv_inline_expand(
@@ -365,6 +464,7 @@ drv_gpu_spirv_inline_expand(
 	struct drv_gpu_spirv_function *callee;
 	struct drv_gpu_spirv_words loop_blocks;
 	struct drv_gpu_spirv_words fixes;
+	struct drv_gpu_spirv_returns returns;
 	uint32_t store[3];
 	uint32_t pair[2];
 	uint32_t offset;
@@ -373,6 +473,7 @@ drv_gpu_spirv_inline_expand(
 	uint32_t original;
 	uint32_t current;
 	uint32_t index;
+	uint32_t original_labels;
 	int is_entry;
 	int in_loop_block;
 
@@ -408,11 +509,34 @@ drv_gpu_spirv_inline_expand(
 	}
 
 	/*
+	 * A called function's returns become branches when one is before its
+	 * end, the entry function's when one is inside a loop (the parser
+	 * lowers its others).
+	 */
+	kern_memset(&returns, 0, sizeof(returns));
+	drv_gpu_spirv_inline_survey(inliner->code, function->body, function->end, &returns);
+	if (is_entry == 0 && returns.early != 0)
+		returns.rewrite = 1;
+	if (is_entry != 0 && returns.in_loop != 0)
+		returns.rewrite = 1;
+
+	/* Loops nested deeper than the parser follows are refused before any is rewritten. */
+	if (error == 0 && returns.rewrite != 0 && returns.too_deep != 0) {
+		/* Records the refusal in the caller's diagnostic. */
+		error = drv_gpu_spirv_inline_refuse(inliner, function->begin, "loops nested deeper than the parser follows");
+	}
+
+	/* The construct around the body opens before the body's first block. */
+	if (error == 0 && returns.rewrite != 0)
+		error = drv_gpu_spirv_inline_open(inliner, function, &returns, is_entry);
+
+	/*
 	 * Copies the body, moving the first block's variables out, splicing
-	 * each call and taking the return.
+	 * each call and taking the returns.
 	 */
 	original = 0U;
 	current = 0U;
+	original_labels = 0U;
 	offset = function->body;
 	while (offset < function->end && error == 0) {
 		word = inliner->code + offset;
@@ -427,14 +551,19 @@ drv_gpu_spirv_inline_expand(
 			}
 			original = word[1];
 			current = word[1];
+			original_labels++;
 			function->labels++;
 			error = drv_gpu_spirv_inline_push(&function->blocks, word, count);
+
+			/* The merge block of a loop a return left sends the returned channels on. */
+			if (error == 0 && returns.rewrite != 0)
+				error = drv_gpu_spirv_inline_loop_exit(inliner, function, &returns, &loop_blocks, offset, &current);
 			offset += count;
 			continue;
 		}
 
 		/* The first block's variables move out; an initializer becomes a store. */
-		if (opcode == OP_VARIABLE && function->labels == 1U && count >= 4U) {
+		if (opcode == OP_VARIABLE && original_labels == 1U && count >= 4U) {
 			error = drv_gpu_spirv_inline_push(&function->variables, word, 4U);
 			if (error == 0 && count > 4U) {
 				store[0] = (3U << 16) | OP_STORE;
@@ -482,20 +611,36 @@ drv_gpu_spirv_inline_expand(
 			continue;
 		}
 
+		/* A rewritten return stores what it returns and branches out. */
+		if ((opcode == OP_RETURN || opcode == OP_RETURN_VALUE) && returns.rewrite != 0) {
+			error = drv_gpu_spirv_inline_return(function, &returns, word, count);
+			offset += count;
+			continue;
+		}
+
 		/*
-		 * A called function returns once, at its end; the entry function's
-		 * returns stay.
+		 * Any other called function returns once, at its end (the survey
+		 * found no other return); the entry function's returns stay.
 		 */
 		if ((opcode == OP_RETURN || opcode == OP_RETURN_VALUE) && is_entry == 0) {
 			if (offset + count != function->end) {
-				/* Records the refusal in the caller's diagnostic. */
-				error = drv_gpu_spirv_inline_refuse(inliner, offset, "a function that returns before its end");
+				error = EINVAL;
 				break;
 			}
 			if (opcode == OP_RETURN_VALUE && count >= 2U)
 				function->result = word[1];
 			offset += count;
 			continue;
+		}
+
+		/* A loop a rewritten return may leave opens (the survey bounded the nesting). */
+		if (opcode == OP_LOOP_MERGE &&
+		    returns.rewrite != 0 &&
+		    returns.loop_count < INLINE_MAX_LOOP_DEPTH &&
+		    count >= 3U) {
+			returns.loop_merge[returns.loop_count] = word[1];
+			returns.loop_left[returns.loop_count] = 0;
+			returns.loop_count++;
 		}
 
 		/* A block a call split ends under its last part's label; its successors' phis follow. */
@@ -511,6 +656,10 @@ drv_gpu_spirv_inline_expand(
 		error = drv_gpu_spirv_inline_push(&function->blocks, word, count);
 		offset += count;
 	}
+
+	/* The returns' construct closes after the body's last block. */
+	if (error == 0 && returns.rewrite != 0)
+		error = drv_gpu_spirv_inline_close(inliner, function, &returns, is_entry, &current);
 
 	/* The phis naming a split block name its last part. */
 	if (error == 0)
@@ -529,6 +678,538 @@ drv_gpu_spirv_inline_expand(
 	/* Succeeded: the function is expanded and its last block named. */
 	function->last_label = current;
 	function->state = 2;
+	return 0;
+}
+
+/*
+ * Surveys a function's returns between two offsets: whether one is not its
+ * last instruction, whether one is inside a loop (between a header's
+ * OpLoopMerge and its merge block, in the structured order of the body),
+ * and whether one returns a value.  Loops nested deeper than the parser
+ * follows mark every finding, so the function is refused, not misread.
+ */
+static void
+drv_gpu_spirv_inline_survey(
+	const uint32_t *code,
+	uint32_t begin,
+	uint32_t end,
+	struct drv_gpu_spirv_returns *returns)
+{
+	const uint32_t *word;
+	uint32_t merge[INLINE_MAX_LOOP_DEPTH];
+	uint32_t depth;
+	uint32_t offset;
+	uint32_t count;
+	uint32_t opcode;
+
+	/* Walks the function's instructions, following its open loops. */
+	depth = 0U;
+	offset = begin;
+	while (offset < end) {
+		word = code + offset;
+		count = word[0] >> 16;
+		opcode = word[0] & 0xFFFFU;
+
+		/* The innermost loop closes at its merge block. */
+		if (opcode == OP_LABEL &&
+		    count >= 2U &&
+		    depth != 0U &&
+		    merge[depth - 1U] == word[1])
+			depth--;
+
+		/* A loop opens at its header's OpLoopMerge; one too deep marks everything. */
+		if (opcode == OP_LOOP_MERGE && count >= 3U) {
+			if (depth >= INLINE_MAX_LOOP_DEPTH) {
+				returns->too_deep = 1;
+				returns->early = 1;
+				returns->in_loop = 1;
+				return;
+			}
+			merge[depth] = word[1];
+			depth++;
+		}
+
+		/* Notes where each return is and whether it returns a value. */
+		if (opcode == OP_RETURN || opcode == OP_RETURN_VALUE) {
+			if (offset + count != end)
+				returns->early = 1;
+			if (depth != 0U)
+				returns->in_loop = 1;
+			if (opcode == OP_RETURN_VALUE)
+				returns->has_value = 1;
+		}
+
+		/* Advances to the next instruction. */
+		offset += count;
+	}
+
+	/* Succeeded: the returns are surveyed. */
+	return;
+}
+
+/*
+ * Opens the construct the rewritten returns leave: the variables of the
+ * returned value and of the flag, and a header block that clears the flag
+ * and opens a switch construct of the default target alone, the body's
+ * first block, whose merge block every return reaches.
+ */
+static int
+drv_gpu_spirv_inline_open(
+	struct drv_gpu_spirv_inliner *inliner,
+	struct drv_gpu_spirv_function *function,
+	struct drv_gpu_spirv_returns *returns,
+	int is_entry)
+{
+	int error;
+	uint32_t declaration[4];
+	uint32_t instruction[4];
+	uint32_t int_type;
+	uint32_t selector;
+	uint32_t pointer;
+	uint32_t null_value;
+	uint32_t false_constant;
+
+	/* The construct's two new blocks. */
+	error = drv_gpu_spirv_inline_new_id(inliner, &returns->header);
+	if (error == 0)
+		error = drv_gpu_spirv_inline_new_id(inliner, &returns->merge);
+	if (error != 0)
+		return error;
+
+	/* The switch's selector: a 32-bit integer type of either signedness, signed first. */
+	declaration[0] = (4U << 16) | OP_TYPE_INT;
+	declaration[1] = 0U;
+	declaration[2] = 32U;
+	declaration[3] = 1U;
+	int_type = drv_gpu_spirv_inline_lookup(inliner, declaration, 4U, 1U);
+	declaration[3] = 0U;
+	error = 0;
+	if (int_type == 0U)
+		error = drv_gpu_spirv_inline_declare(inliner, declaration, 4U, 1U, &int_type);
+	if (error != 0)
+		return error;
+
+	/* Its zero, which only the default target takes. */
+	declaration[0] = (4U << 16) | OP_CONSTANT;
+	declaration[1] = int_type;
+	declaration[2] = 0U;
+	declaration[3] = 0U;
+	error = drv_gpu_spirv_inline_declare(inliner, declaration, 4U, 2U, &selector);
+	if (error != 0)
+		return error;
+
+	/* A called function's returned value goes through a variable of its result type. */
+	if (is_entry == 0 && returns->has_value != 0) {
+		returns->value_type = inliner->code[function->begin + 1U];
+		declaration[0] = (4U << 16) | OP_TYPE_POINTER;
+		declaration[1] = 0U;
+		declaration[2] = SC_FUNCTION;
+		declaration[3] = returns->value_type;
+		error = drv_gpu_spirv_inline_declare(inliner, declaration, 4U, 1U, &pointer);
+		if (error == 0)
+			error = drv_gpu_spirv_inline_new_id(inliner, &returns->value);
+		if (error != 0)
+			return error;
+		instruction[0] = (4U << 16) | OP_VARIABLE;
+		instruction[1] = pointer;
+		instruction[2] = returns->value;
+		instruction[3] = SC_FUNCTION;
+		error = drv_gpu_spirv_inline_push(&function->variables, instruction, 4U);
+		if (error != 0)
+			return error;
+	}
+
+	/* The header block opens; the flag and the value it sets follow. */
+	instruction[0] = (2U << 16) | OP_LABEL;
+	instruction[1] = returns->header;
+	error = drv_gpu_spirv_inline_push(&function->blocks, instruction, 2U);
+	if (error != 0)
+		return error;
+	function->labels++;
+
+	/*
+	 * A return inside a loop sets a Boolean variable, false from the
+	 * header on; the returned value starts as the zero of its type, so
+	 * that both hold a value before any loop and the loops carry them.
+	 */
+	if (returns->in_loop != 0) {
+		declaration[0] = (2U << 16) | OP_TYPE_BOOL;
+		declaration[1] = 0U;
+		error = drv_gpu_spirv_inline_declare(inliner, declaration, 2U, 1U, &returns->bool_type);
+		if (error != 0)
+			return error;
+		declaration[0] = (3U << 16) | OP_CONSTANT_TRUE;
+		declaration[1] = returns->bool_type;
+		declaration[2] = 0U;
+		error = drv_gpu_spirv_inline_declare(inliner, declaration, 3U, 2U, &returns->true_constant);
+		if (error != 0)
+			return error;
+		declaration[0] = (3U << 16) | OP_CONSTANT_FALSE;
+		error = drv_gpu_spirv_inline_declare(inliner, declaration, 3U, 2U, &false_constant);
+		if (error != 0)
+			return error;
+		declaration[0] = (4U << 16) | OP_TYPE_POINTER;
+		declaration[1] = 0U;
+		declaration[2] = SC_FUNCTION;
+		declaration[3] = returns->bool_type;
+		error = drv_gpu_spirv_inline_declare(inliner, declaration, 4U, 1U, &pointer);
+		if (error == 0)
+			error = drv_gpu_spirv_inline_new_id(inliner, &returns->flag);
+		if (error != 0)
+			return error;
+		instruction[0] = (4U << 16) | OP_VARIABLE;
+		instruction[1] = pointer;
+		instruction[2] = returns->flag;
+		instruction[3] = SC_FUNCTION;
+		error = drv_gpu_spirv_inline_push(&function->variables, instruction, 4U);
+		if (error != 0)
+			return error;
+		instruction[0] = (3U << 16) | OP_STORE;
+		instruction[1] = returns->flag;
+		instruction[2] = false_constant;
+		error = drv_gpu_spirv_inline_push(&function->blocks, instruction, 3U);
+		if (error != 0)
+			return error;
+	}
+
+	/* The returned value's zero, which no channel reads unless no return set it. */
+	if (returns->in_loop != 0 && returns->value != 0U) {
+		declaration[0] = (3U << 16) | OP_CONSTANT_NULL;
+		declaration[1] = returns->value_type;
+		declaration[2] = 0U;
+		error = drv_gpu_spirv_inline_declare(inliner, declaration, 3U, 2U, &null_value);
+		if (error != 0)
+			return error;
+		instruction[0] = (3U << 16) | OP_STORE;
+		instruction[1] = returns->value;
+		instruction[2] = null_value;
+		error = drv_gpu_spirv_inline_push(&function->blocks, instruction, 3U);
+		if (error != 0)
+			return error;
+	}
+
+	/* The switch construct whose one target is the body's first block. */
+	instruction[0] = (3U << 16) | OP_SELECTION_MERGE;
+	instruction[1] = returns->merge;
+	instruction[2] = 0U;
+	error = drv_gpu_spirv_inline_push(&function->blocks, instruction, 3U);
+	if (error != 0)
+		return error;
+	instruction[0] = (3U << 16) | OP_SWITCH;
+	instruction[1] = selector;
+	instruction[2] = inliner->code[function->body + 1U];
+	error = drv_gpu_spirv_inline_push(&function->blocks, instruction, 3U);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the body follows in the construct. */
+	return 0;
+}
+
+/*
+ * Rewrites a return: it stores what it returns and branches to the
+ * construct's merge block, or, inside a loop, sets the flag and breaks out
+ * of the innermost loop, which a return has now left.
+ */
+static int
+drv_gpu_spirv_inline_return(
+	struct drv_gpu_spirv_function *function,
+	struct drv_gpu_spirv_returns *returns,
+	const uint32_t *word,
+	uint32_t count)
+{
+	int error;
+	uint32_t instruction[3];
+
+	/* The returned value is stored for the construct's merge block. */
+	if ((word[0] & 0xFFFFU) == OP_RETURN_VALUE && returns->value != 0U) {
+		if (count < 2U)
+			return EINVAL;
+		instruction[0] = (3U << 16) | OP_STORE;
+		instruction[1] = returns->value;
+		instruction[2] = word[1];
+		error = drv_gpu_spirv_inline_push(&function->blocks, instruction, 3U);
+		if (error != 0)
+			return error;
+	}
+
+	/* Outside the loops the return reaches the merge block directly. */
+	if (returns->loop_count == 0U) {
+		instruction[0] = (2U << 16) | OP_BRANCH;
+		instruction[1] = returns->merge;
+		error = drv_gpu_spirv_inline_push(&function->blocks, instruction, 2U);
+		if (error != 0)
+			return error;
+
+		/* Succeeded: the return is a branch. */
+		return 0;
+	}
+
+	/* Inside a loop it sets the flag and breaks. */
+	instruction[0] = (3U << 16) | OP_STORE;
+	instruction[1] = returns->flag;
+	instruction[2] = returns->true_constant;
+	error = drv_gpu_spirv_inline_push(&function->blocks, instruction, 3U);
+	if (error != 0)
+		return error;
+	instruction[0] = (2U << 16) | OP_BRANCH;
+	instruction[1] = returns->loop_merge[returns->loop_count - 1U];
+	error = drv_gpu_spirv_inline_push(&function->blocks, instruction, 2U);
+	if (error != 0)
+		return error;
+
+	/* The innermost loop's merge block must send the returned channels on. */
+	returns->loop_left[returns->loop_count - 1U] = 1;
+
+	/* Succeeded: the return is a break with the flag set. */
+	return 0;
+}
+
+/*
+ * At a block's label (just copied) that is the innermost loop's merge
+ * block, closes the loop; if a return left it, the block first branches
+ * the channels whose flag is set to the next loop's merge block out (which
+ * a return has then left too) or to the construct's, and the block's own
+ * instructions continue under a new label, which becomes `*current`.
+ */
+static int
+drv_gpu_spirv_inline_loop_exit(
+	struct drv_gpu_spirv_inliner *inliner,
+	struct drv_gpu_spirv_function *function,
+	struct drv_gpu_spirv_returns *returns,
+	const struct drv_gpu_spirv_words *loop_blocks,
+	uint32_t offset,
+	uint32_t *current)
+{
+	int error;
+	uint32_t instruction[4];
+	uint32_t label;
+	uint32_t flag;
+	uint32_t rest;
+	uint32_t outer;
+	uint32_t index;
+
+	/* Only the innermost loop's merge block closes it. */
+	label = inliner->code[offset + 1U];
+	if (returns->loop_count == 0U || returns->loop_merge[returns->loop_count - 1U] != label)
+		return 0;
+
+	/* The loop closes; the next one out is the innermost. */
+	returns->loop_count--;
+
+	/* A loop no return left keeps its merge block as it is. */
+	if (returns->loop_left[returns->loop_count] == 0)
+		return 0;
+
+	/* A merge block that heads a loop is named by that loop's back edge, and cannot move. */
+	for (index = 0U; index + 1U < loop_blocks->count; index += 2U) {
+		if (loop_blocks->word[index] == label) {
+			/* Records the refusal in the caller's diagnostic. */
+			error = drv_gpu_spirv_inline_refuse(inliner, offset, "a return inside a loop whose merge block heads another loop");
+			return error;
+		}
+	}
+
+	/* The returned channels go on to the next loop's merge block out, or to the construct's. */
+	outer = returns->merge;
+	if (returns->loop_count != 0U) {
+		outer = returns->loop_merge[returns->loop_count - 1U];
+		returns->loop_left[returns->loop_count - 1U] = 1;
+	}
+
+	/* The flag decides between going on and the block's own instructions. */
+	error = drv_gpu_spirv_inline_new_id(inliner, &flag);
+	if (error == 0)
+		error = drv_gpu_spirv_inline_new_id(inliner, &rest);
+	if (error != 0)
+		return error;
+	instruction[0] = (4U << 16) | OP_LOAD;
+	instruction[1] = returns->bool_type;
+	instruction[2] = flag;
+	instruction[3] = returns->flag;
+	error = drv_gpu_spirv_inline_push(&function->blocks, instruction, 4U);
+	if (error != 0)
+		return error;
+	instruction[0] = (4U << 16) | OP_BRANCH_CONDITIONAL;
+	instruction[1] = flag;
+	instruction[2] = outer;
+	instruction[3] = rest;
+	error = drv_gpu_spirv_inline_push(&function->blocks, instruction, 4U);
+	if (error != 0)
+		return error;
+
+	/* The block's own instructions continue under the new label. */
+	instruction[0] = (2U << 16) | OP_LABEL;
+	instruction[1] = rest;
+	error = drv_gpu_spirv_inline_push(&function->blocks, instruction, 2U);
+	if (error != 0)
+		return error;
+	function->labels++;
+	*current = rest;
+
+	/* Succeeded: the returned channels leave the loop's merge block first. */
+	return 0;
+}
+
+/*
+ * Closes the construct after the body's last block: its merge block loads
+ * the returned value, the call's result, or, in the entry function, is
+ * where the one return left is.
+ */
+static int
+drv_gpu_spirv_inline_close(
+	struct drv_gpu_spirv_inliner *inliner,
+	struct drv_gpu_spirv_function *function,
+	const struct drv_gpu_spirv_returns *returns,
+	int is_entry,
+	uint32_t *current)
+{
+	int error;
+	uint32_t instruction[4];
+	uint32_t loaded;
+
+	/* The merge block opens. */
+	instruction[0] = (2U << 16) | OP_LABEL;
+	instruction[1] = returns->merge;
+	error = drv_gpu_spirv_inline_push(&function->blocks, instruction, 2U);
+	if (error != 0)
+		return error;
+	function->labels++;
+	*current = returns->merge;
+
+	/* A called function's returned value is what the call's result copies. */
+	if (returns->value != 0U) {
+		error = drv_gpu_spirv_inline_new_id(inliner, &loaded);
+		if (error != 0)
+			return error;
+		instruction[0] = (4U << 16) | OP_LOAD;
+		instruction[1] = returns->value_type;
+		instruction[2] = loaded;
+		instruction[3] = returns->value;
+		error = drv_gpu_spirv_inline_push(&function->blocks, instruction, 4U);
+		if (error != 0)
+			return error;
+		function->result = loaded;
+	}
+
+	/* The entry function returns from the merge block. */
+	if (is_entry != 0) {
+		instruction[0] = (1U << 16) | OP_RETURN;
+		error = drv_gpu_spirv_inline_push(&function->blocks, instruction, 1U);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: the caller continues in the merge block. */
+	return 0;
+}
+
+/*
+ * Finds the module-level declaration with the words of `word` but its
+ * result id (at `place`), among the module's and those the inlining added,
+ * or adds one with a new id; *id is its result.
+ */
+static int
+drv_gpu_spirv_inline_declare(
+	struct drv_gpu_spirv_inliner *inliner,
+	uint32_t *word,
+	uint32_t count,
+	uint32_t place,
+	uint32_t *id)
+{
+	int error;
+
+	/* A declaration the module or an earlier rewrite has is reused. */
+	*id = drv_gpu_spirv_inline_lookup(inliner, word, count, place);
+	if (*id != 0U)
+		return 0;
+
+	/* Otherwise one is added after the module's declarations. */
+	error = drv_gpu_spirv_inline_new_id(inliner, id);
+	if (error != 0)
+		return error;
+	word[place] = *id;
+	error = drv_gpu_spirv_inline_push(&inliner->declarations, word, count);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: *id is the new declaration's. */
+	return 0;
+}
+
+/*
+ * Returns the result id of a module-level declaration (before the first
+ * function, or added by the inlining) with the words of `word` but its
+ * result id (at `place`), or 0.
+ */
+static uint32_t
+drv_gpu_spirv_inline_lookup(
+	const struct drv_gpu_spirv_inliner *inliner,
+	const uint32_t *word,
+	uint32_t count,
+	uint32_t place)
+{
+	const uint32_t *candidate;
+	const uint32_t *list;
+	uint32_t end;
+	uint32_t offset;
+	uint32_t length;
+	uint32_t index;
+	uint32_t pass;
+	int same;
+
+	/* Looks among the module's declarations, then among the added ones. */
+	for (pass = 0U; pass < 2U; pass++) {
+		list = inliner->code;
+		offset = SPIRV_HEADER_WORDS;
+		end = inliner->functions[0].begin;
+		if (pass == 1U) {
+			list = inliner->declarations.word;
+			offset = 0U;
+			end = inliner->declarations.count;
+		}
+		while (offset < end) {
+			candidate = list + offset;
+			length = candidate[0] >> 16;
+
+			/* The same instruction, operand for operand, but the result. */
+			same = 0;
+			if (candidate[0] == word[0]) {
+				same = 1;
+				for (index = 1U; index < count; index++) {
+					if (index != place && candidate[index] != word[index])
+						same = 0;
+				}
+			}
+
+			/* Succeeded: the declaration exists. */
+			if (same != 0)
+				return candidate[place];
+
+			/* Advances to the next declaration. */
+			offset += length;
+		}
+	}
+
+	/* No such declaration. */
+	return 0U;
+}
+
+/* Takes the next new id, refusing a module that would pass the parser's bound. */
+static int
+drv_gpu_spirv_inline_new_id(
+	struct drv_gpu_spirv_inliner *inliner,
+	uint32_t *id)
+{
+	/* The new ids end at the largest bound the parser accepts. */
+	if (inliner->next_id >= SPIRV_MAX_BOUND) {
+		/* Records the refusal in the caller's diagnostic. */
+		return drv_gpu_spirv_inline_refuse(inliner, 0U, "more ids than a module may have after inlining");
+	}
+
+	/* Succeeded: the id is the caller's. */
+	*id = inliner->next_id;
+	inliner->next_id++;
 	return 0;
 }
 
@@ -737,8 +1418,9 @@ drv_gpu_spirv_inline_fix_phis(
 
 /*
  * Writes the rewritten module: the module-level instructions as they are
- * (but the names and decorations of the dropped functions' ids), the entry
- * function with its variables first, and no other function.
+ * (but the names and decorations of the dropped functions' ids) and the
+ * declarations the rewritten returns added, the entry function with its
+ * variables first, and no other function.
  */
 static int
 drv_gpu_spirv_inline_assemble(
@@ -773,6 +1455,13 @@ drv_gpu_spirv_inline_assemble(
 		/* After the last decoration, the NoContraction of each new id of a decorated result. */
 		if (offset == inliner->annotations_end) {
 			error = drv_gpu_spirv_inline_decorate(inliner, &module);
+			if (error != 0)
+				break;
+		}
+
+		/* The declarations the rewritten returns need follow the module's, before the first function. */
+		if (offset == inliner->functions[0].begin && inliner->declarations.count != 0U) {
+			error = drv_gpu_spirv_inline_push(&module, inliner->declarations.word, inliner->declarations.count);
 			if (error != 0)
 				break;
 		}
@@ -1138,6 +1827,10 @@ drv_gpu_spirv_inline_release(
 		}
 		kern_free(inliner->functions);
 	}
+
+	/* Releases the added declarations. */
+	if (inliner->declarations.word != NULL)
+		kern_free(inliner->declarations.word);
 
 	/* Releases the id table. */
 	if (inliner->map != NULL)
