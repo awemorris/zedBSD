@@ -12,10 +12,11 @@
  * buffer view its buffer, a descriptor set its views, samplers, buffers and
  * buffer views, a framebuffer its views, and a command buffer's recorded
  * operations their buffers, images, sets, pipelines, passes, framebuffers
- * and query pools.  Vulkan has the application destroy an object only
- * after what names it, but an application that does not must not leave
- * the kernel reading a freed record: before an object is freed, what names
- * it lets go of it.  A view whose image is destroyed keeps no image and is
+ * and query pools.  Vulkan lets an application destroy an object that a
+ * set, a framebuffer or a command buffer not pending still names (the
+ * holder becomes invalid), and the kernel must not read a freed record
+ * through such a holder: before an object is freed, what names it lets go
+ * of it.  A view whose image is destroyed keeps no image and is
  * let go of as if it were destroyed too; a command buffer that recorded the
  * object loses its operations and is not run (vk-forget.c, vk-command.c).
  */

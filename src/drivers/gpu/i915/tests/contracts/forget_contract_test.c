@@ -9,11 +9,11 @@
  * The executor's object lifetime contract, checked on the host.
  *
  * Runs vk/vk-forget.c, vk/vk-object.c and vk/vk-descriptor.c's pool
- * free with objects that name each other, destroyed against the Vulkan
- * rules before what names them: an image before its views (and the set and
- * the framebuffer that name a view of it), a view, a buffer before its
- * buffer view and set, a buffer view, a sampler, and the objects command
- * buffers recorded.  Every holder lets go of the object first, so that no
+ * free with objects that name each other, destroyed before what names
+ * them (which Vulkan allows; the holders become invalid): an image before
+ * its views (and the set and the framebuffer that name a view of it), a
+ * view, a buffer before its buffer view and set, a buffer view, a sampler,
+ * and the objects command buffers recorded.  Every holder lets go of the object first, so that no
  * pointer to a freed record is left; a view without its image is unknown
  * to a later lookup; each recorded operation's objects are found.  The
  * command buffers are stand-ins (a list of operations each) behind
@@ -152,7 +152,7 @@ forget_check_image(
 	contract_check(set->slots[1].view == other_view && framebuffer->views[1] == other_view && other_view->image == other_image,
 		       "the other image's view, and what names it, stay");
 	contract_check(drv_i915_gfx_view_lookup(session, 111U) == NULL, "the view without its image is unknown to a lookup");
-	contract_check(host_render_log_lines == 2U, "the destroy and the later lookup are logged");
+	contract_check(host_render_log_lines == 1U, "only the later lookup is logged, not the destroy");
 
 	/* The rest goes. */
 	forget_destroy(session, I915_VK_OBJ_IMAGE_VIEW, 111U, view);
