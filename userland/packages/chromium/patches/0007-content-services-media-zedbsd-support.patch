@@ -595,7 +595,7 @@
    InitializeDawnProcs();
 --- a/media/audio/BUILD.gn
 +++ b/media/audio/BUILD.gn
-@@ -290,7 +290,7 @@
+@@ -290,10 +290,20 @@
      deps += [ "//media/base/android:media_jni_headers" ]
    }
  
@@ -604,6 +604,436 @@
      sources += [ "linux/audio_manager_linux.cc" ]
    }
  
++  if (is_zedbsd) {
++    sources += [
++      "zedbsd/audio_manager_zedbsd.cc",
++      "zedbsd/audio_manager_zedbsd.h",
++      "zedbsd/keiland_audio_output.cc",
++      "zedbsd/keiland_audio_output.h",
++    ]
++    libs += [ "keiland" ]
++  }
++
+   if (use_alsa) {
+     libs += [ "asound" ]
+     sources += [
+--- a/media/audio/linux/audio_manager_linux.cc
++++ b/media/audio/linux/audio_manager_linux.cc
+@@ -15,6 +15,10 @@
+ #include "media/audio/alsa/audio_manager_alsa.h"
+ #endif
+ 
++#if BUILDFLAG(IS_ZEDBSD)
++#include "media/audio/zedbsd/audio_manager_zedbsd.h"
++#endif
++
+ #if BUILDFLAG(USE_CRAS)
+ #include "media/audio/cras/audio_manager_cras.h"
+ #endif
+@@ -57,6 +61,9 @@
+ #if defined(USE_ALSA)
+   return std::make_unique<AudioManagerAlsa>(std::move(audio_thread),
+                                             audio_log_factory);
++#elif BUILDFLAG(IS_ZEDBSD)
++  return std::make_unique<AudioManagerZedBsd>(std::move(audio_thread),
++                                              audio_log_factory);
+ #else
+   return std::make_unique<FakeAudioManager>(std::move(audio_thread),
+                                             audio_log_factory);
+--- /dev/null
++++ b/media/audio/zedbsd/audio_manager_zedbsd.cc
+@@ -0,0 +1,95 @@
++// Copyright 2026 The Chromium Authors and zedBSD Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "media/audio/zedbsd/audio_manager_zedbsd.h"
++
++#include <algorithm>
++#include <utility>
++
++#include "media/audio/fake_audio_input_stream.h"
++#include "media/audio/zedbsd/keiland_audio_output.h"
++#include "media/base/audio_parameters.h"
++#include "media/base/channel_layout.h"
++
++namespace media {
++
++namespace {
++
++constexpr int kDefaultSampleRate = 48000;
++constexpr int kDefaultOutputBufferSize = 1024;
++constexpr int kDefaultInputBufferSize = 1024;
++
++}  // namespace
++
++AudioManagerZedBsd::AudioManagerZedBsd(
++    std::unique_ptr<AudioThread> audio_thread,
++    AudioLogFactory* audio_log_factory)
++    : AudioManagerBase(std::move(audio_thread), audio_log_factory) {}
++
++AudioManagerZedBsd::~AudioManagerZedBsd() = default;
++
++bool AudioManagerZedBsd::HasAudioOutputDevices() {
++  return true;
++}
++
++bool AudioManagerZedBsd::HasAudioInputDevices() {
++  return false;
++}
++
++const std::string_view AudioManagerZedBsd::GetName() {
++  return "zedBSD";
++}
++
++AudioOutputStream* AudioManagerZedBsd::MakeLinearOutputStream(
++    const AudioParameters& params,
++    const LogCallback& log_callback) {
++  return new KeilandAudioOutputStream(this, params);
++}
++
++AudioOutputStream* AudioManagerZedBsd::MakeLowLatencyOutputStream(
++    const AudioParameters& params,
++    const std::string& device_id,
++    const LogCallback& log_callback) {
++  return new KeilandAudioOutputStream(this, params);
++}
++
++AudioInputStream* AudioManagerZedBsd::MakeLinearInputStream(
++    const AudioParameters& params,
++    const std::string& device_id,
++    const LogCallback& log_callback) {
++  return FakeAudioInputStream::MakeFakeStream(this, params);
++}
++
++AudioInputStream* AudioManagerZedBsd::MakeLowLatencyInputStream(
++    const AudioParameters& params,
++    const std::string& device_id,
++    const LogCallback& log_callback) {
++  return FakeAudioInputStream::MakeFakeStream(this, params);
++}
++
++AudioParameters AudioManagerZedBsd::GetPreferredOutputStreamParameters(
++    const std::string& output_device_id,
++    const AudioParameters& input_params) {
++  ChannelLayoutConfig channel_layout_config = ChannelLayoutConfig::Stereo();
++  int sample_rate = kDefaultSampleRate;
++  int buffer_size = kDefaultOutputBufferSize;
++  if (input_params.IsValid()) {
++    sample_rate = std::clamp(input_params.sample_rate(), 8000, 192000);
++    if (input_params.channels() == 1) {
++      channel_layout_config = ChannelLayoutConfig::Mono();
++    }
++    buffer_size = std::clamp(input_params.frames_per_buffer(), 256, 4096);
++  }
++  return AudioParameters(AudioParameters::AUDIO_PCM_LOW_LATENCY,
++                         channel_layout_config, sample_rate, buffer_size);
++}
++
++AudioParameters AudioManagerZedBsd::GetInputStreamParameters(
++    const std::string& device_id) {
++  return AudioParameters(AudioParameters::AUDIO_PCM_LOW_LATENCY,
++                         ChannelLayoutConfig::Stereo(), kDefaultSampleRate,
++                         kDefaultInputBufferSize);
++}
++
++}  // namespace media
+--- /dev/null
++++ b/media/audio/zedbsd/audio_manager_zedbsd.h
+@@ -0,0 +1,58 @@
++// Copyright 2026 The Chromium Authors and zedBSD Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef MEDIA_AUDIO_ZEDBSD_AUDIO_MANAGER_ZEDBSD_H_
++#define MEDIA_AUDIO_ZEDBSD_AUDIO_MANAGER_ZEDBSD_H_
++
++#include <memory>
++#include <string>
++#include <string_view>
++
++#include "media/audio/audio_manager_base.h"
++
++namespace media {
++
++class MEDIA_EXPORT AudioManagerZedBsd : public AudioManagerBase {
++ public:
++  AudioManagerZedBsd(std::unique_ptr<AudioThread> audio_thread,
++                     AudioLogFactory* audio_log_factory);
++
++  AudioManagerZedBsd(const AudioManagerZedBsd&) = delete;
++  AudioManagerZedBsd& operator=(const AudioManagerZedBsd&) = delete;
++
++  ~AudioManagerZedBsd() override;
++
++  // AudioManager implementation.
++  bool HasAudioOutputDevices() override;
++  bool HasAudioInputDevices() override;
++  const std::string_view GetName() override;
++
++  // AudioManagerBase implementation.
++  AudioOutputStream* MakeLinearOutputStream(
++      const AudioParameters& params,
++      const LogCallback& log_callback) override;
++  AudioOutputStream* MakeLowLatencyOutputStream(
++      const AudioParameters& params,
++      const std::string& device_id,
++      const LogCallback& log_callback) override;
++  AudioInputStream* MakeLinearInputStream(
++      const AudioParameters& params,
++      const std::string& device_id,
++      const LogCallback& log_callback) override;
++  AudioInputStream* MakeLowLatencyInputStream(
++      const AudioParameters& params,
++      const std::string& device_id,
++      const LogCallback& log_callback) override;
++  AudioParameters GetInputStreamParameters(
++      const std::string& device_id) override;
++
++ protected:
++  AudioParameters GetPreferredOutputStreamParameters(
++      const std::string& output_device_id,
++      const AudioParameters& input_params) override;
++};
++
++}  // namespace media
++
++#endif  // MEDIA_AUDIO_ZEDBSD_AUDIO_MANAGER_ZEDBSD_H_
+--- /dev/null
++++ b/media/audio/zedbsd/keiland_audio_output.cc
+@@ -0,0 +1,166 @@
++// Copyright 2026 The Chromium Authors and zedBSD Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "media/audio/zedbsd/keiland_audio_output.h"
++
++#include <keiland/keiland_audio.h>
++
++#include <algorithm>
++#include <cerrno>
++
++#include "base/containers/span.h"
++#include "base/logging.h"
++#include "base/time/time.h"
++#include "media/audio/audio_manager_base.h"
++#include "media/base/audio_bus.h"
++#include "media/base/audio_sample_types.h"
++
++namespace media {
++
++KeilandAudioOutputStream::KeilandAudioOutputStream(
++    AudioManagerBase* manager,
++    const AudioParameters& params)
++    : manager_(manager),
++      params_(params),
++      audio_bus_(AudioBus::Create(params)),
++      pcm_buffer_(static_cast<size_t>(params.frames_per_buffer()) *
++                  std::clamp(params.channels(), 1, 2)) {}
++
++KeilandAudioOutputStream::~KeilandAudioOutputStream() {
++  DCHECK(!thread_running_);
++  DCHECK(!stream_);
++}
++
++bool KeilandAudioOutputStream::Open() {
++  if (stream_) {
++    return true;
++  }
++  struct kl_audio_format fmt = {};
++  fmt.format = KL_AUDIO_FORMAT_S16_LE;
++  fmt.channels = static_cast<unsigned>(std::clamp(params_.channels(), 1, 2));
++  fmt.rate = static_cast<unsigned>(std::clamp(params_.sample_rate(), 8000, 192000));
++  fmt.buffer_frames = 0;
++  fmt.period_frames = 0;
++
++  struct kl_audio_stream* raw_stream = nullptr;
++  int err = kl_audio_stream_open(&fmt, &raw_stream);
++  if (err != 0 || !raw_stream) {
++    LOG(ERROR) << "kl_audio_stream_open failed: err=" << err
++               << " rate=" << fmt.rate << " ch=" << fmt.channels;
++    return false;
++  }
++  stream_ = raw_stream;
++  return true;
++}
++
++void KeilandAudioOutputStream::Start(AudioSourceCallback* callback) {
++  if (!stream_ || !callback) {
++    return;
++  }
++  if (thread_running_) {
++    return;
++  }
++  callback_ = callback;
++  stop_requested_.store(false, std::memory_order_relaxed);
++  int err = kl_audio_stream_start(stream_.get());
++  if (err != 0 && err != EPIPE) {
++    LOG(WARNING) << "kl_audio_stream_start returned " << err;
++  }
++  if (!base::PlatformThread::CreateWithType(0, this, &thread_handle_,
++                                            base::ThreadType::kRealtimeAudio)) {
++    LOG(ERROR) << "Failed to create Keiland audio thread";
++    callback_ = nullptr;
++    return;
++  }
++  thread_running_ = true;
++}
++
++void KeilandAudioOutputStream::Stop() {
++  if (thread_running_) {
++    stop_requested_.store(true, std::memory_order_release);
++    base::PlatformThread::Join(thread_handle_);
++    thread_running_ = false;
++  }
++  if (stream_) {
++    kl_audio_stream_stop(stream_.get());
++  }
++  callback_ = nullptr;
++}
++
++void KeilandAudioOutputStream::SetVolume(double volume) {
++  volume_.store(std::clamp(volume, 0.0, 1.0), std::memory_order_relaxed);
++}
++
++void KeilandAudioOutputStream::GetVolume(double* volume) {
++  if (volume) {
++    *volume = volume_.load(std::memory_order_relaxed);
++  }
++}
++
++void KeilandAudioOutputStream::Flush() {
++  if (stream_) {
++    kl_audio_stream_flush(stream_.get());
++  }
++}
++
++void KeilandAudioOutputStream::Close() {
++  Stop();
++  if (stream_) {
++    kl_audio_stream_close(stream_.ExtractAsDangling());
++  }
++  manager_->ReleaseOutputStream(this);
++}
++
++void KeilandAudioOutputStream::ThreadMain() {
++  base::PlatformThread::SetName("KeilandAudioOut");
++  const size_t channels = static_cast<size_t>(std::clamp(params_.channels(), 1, 2));
++  const size_t max_frames = static_cast<size_t>(params_.frames_per_buffer());
++  const unsigned capacity = kl_audio_stream_capacity(stream_.get());
++
++  while (!stop_requested_.load(std::memory_order_acquire)) {
++    unsigned events = 0;
++    kl_audio_stream_dispatch(stream_.get(), &events);
++
++    uint64_t written = kl_audio_stream_written(stream_.get());
++    uint64_t consumed = kl_audio_stream_consumed(stream_.get());
++    uint64_t buffered = written > consumed ? (written - consumed) : 0;
++
++    if (capacity > 0 && buffered + max_frames > capacity) {
++      base::PlatformThread::Sleep(base::Milliseconds(5));
++      continue;
++    }
++
++    base::TimeDelta delay = base::Seconds(
++        static_cast<double>(buffered) / params_.sample_rate());
++    int frames = callback_->OnMoreData(delay, base::TimeTicks::Now(), {},
++                                       audio_bus_.get());
++    if (frames <= 0) {
++      base::PlatformThread::Sleep(base::Milliseconds(5));
++      continue;
++    }
++
++    size_t frames_to_write = std::min(static_cast<size_t>(frames), max_frames);
++    double vol = volume_.load(std::memory_order_relaxed);
++    if (vol < 0.999) {
++      audio_bus_->Scale(static_cast<float>(vol));
++    }
++    audio_bus_->ToInterleaved<SignedInt16SampleTypeTraits>(
++        base::span(pcm_buffer_).first(frames_to_write * channels));
++
++    size_t offset = 0;
++    while (offset < frames_to_write &&
++           !stop_requested_.load(std::memory_order_acquire)) {
++      size_t n = kl_audio_stream_write(
++          stream_.get(), pcm_buffer_.data() + offset * channels,
++          frames_to_write - offset);
++      if (n == 0) {
++        base::PlatformThread::Sleep(base::Milliseconds(4));
++      } else {
++        offset += n;
++      }
++    }
++  }
++}
++
++}  // namespace media
+--- /dev/null
++++ b/media/audio/zedbsd/keiland_audio_output.h
+@@ -0,0 +1,63 @@
++// Copyright 2026 The Chromium Authors and zedBSD Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef MEDIA_AUDIO_ZEDBSD_KEILAND_AUDIO_OUTPUT_H_
++#define MEDIA_AUDIO_ZEDBSD_KEILAND_AUDIO_OUTPUT_H_
++
++#include <atomic>
++#include <cstdint>
++#include <memory>
++#include <vector>
++
++#include "base/memory/raw_ptr.h"
++#include "base/threading/platform_thread.h"
++#include "media/audio/audio_io.h"
++#include "media/base/audio_parameters.h"
++
++struct kl_audio_stream;
++
++namespace media {
++
++class AudioBus;
++class AudioManagerBase;
++
++class KeilandAudioOutputStream : public AudioOutputStream,
++                                 public base::PlatformThread::Delegate {
++ public:
++  KeilandAudioOutputStream(AudioManagerBase* manager,
++                           const AudioParameters& params);
++
++  KeilandAudioOutputStream(const KeilandAudioOutputStream&) = delete;
++  KeilandAudioOutputStream& operator=(const KeilandAudioOutputStream&) = delete;
++
++  ~KeilandAudioOutputStream() override;
++
++  // AudioOutputStream implementation.
++  bool Open() override;
++  void Start(AudioSourceCallback* callback) override;
++  void Stop() override;
++  void SetVolume(double volume) override;
++  void GetVolume(double* volume) override;
++  void Close() override;
++  void Flush() override;
++
++  // base::PlatformThread::Delegate implementation.
++  void ThreadMain() override;
++
++ private:
++  const raw_ptr<AudioManagerBase> manager_;
++  const AudioParameters params_;
++  raw_ptr<kl_audio_stream> stream_ = nullptr;
++  raw_ptr<AudioSourceCallback> callback_ = nullptr;
++  std::unique_ptr<AudioBus> audio_bus_;
++  std::vector<int16_t> pcm_buffer_;
++  base::PlatformThreadHandle thread_handle_;
++  bool thread_running_ = false;
++  std::atomic<bool> stop_requested_{false};
++  std::atomic<double> volume_{1.0};
++};
++
++}  // namespace media
++
++#endif  // MEDIA_AUDIO_ZEDBSD_KEILAND_AUDIO_OUTPUT_H_
 --- a/media/capture/video/fake_video_capture_device_factory.cc
 +++ b/media/capture/video/fake_video_capture_device_factory.cc
 @@ -232,7 +232,7 @@
@@ -626,6 +1056,392 @@
  } else {
    assert(false, "unsupported_platform")
  }
+--- a/media/filters/BUILD.gn
++++ b/media/filters/BUILD.gn
+@@ -234,6 +234,13 @@
+       ]
+     }
+ 
++    if (is_zedbsd) {
++      sources += [
++        "zedbsd_vulkan_video_decoder.cc",
++        "zedbsd_vulkan_video_decoder.h",
++      ]
++    }
++
+     if (is_android) {
+       sources += [
+         "android/video_frame_extractor.cc",
+--- /dev/null
++++ b/media/filters/zedbsd_vulkan_video_decoder.cc
+@@ -0,0 +1,305 @@
++// Copyright 2026 The Chromium Authors and zedBSD Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "media/filters/zedbsd_vulkan_video_decoder.h"
++
++#include <dlfcn.h>
++#include <cerrno>
++#include <cstdint>
++#include <cstring>
++#include <utility>
++
++#include "base/logging.h"
++#include "base/time/time.h"
++#include "media/base/decoder_buffer.h"
++#include "media/base/media_log.h"
++#include "media/base/video_frame.h"
++
++namespace media {
++
++namespace {
++
++constexpr unsigned kMediaTrackVideo = 1U;
++constexpr unsigned kMediaCodecH264 = 1U;
++constexpr unsigned kMediaCodecHevc = 2U;
++constexpr unsigned kMediaCodecNameMax = 32U;
++
++struct ZbMediaTrack {
++  unsigned kind;
++  unsigned codec;
++  char codec_name[kMediaCodecNameMax];
++  uint32_t width;
++  uint32_t height;
++  uint32_t sample_rate;
++  uint32_t channels;
++  const unsigned char* private_data;
++  size_t private_size;
++  int64_t duration_us;
++  uint64_t packet_count;
++  uint64_t dropped_count;
++  int64_t end_us;
++  uint32_t aspect_num;
++  uint32_t aspect_den;
++  unsigned colour_matrix;
++  int colour_present;
++  int full_range;
++  int decode_order_times;
++};
++
++struct ZbMediaPacket {
++  unsigned track;
++  int64_t pts_us;
++  int64_t dts_us;
++  int keyframe;
++  const unsigned char* data;
++  size_t size;
++};
++
++struct media_frame;
++
++struct LibMediaApi {
++  bool loaded = false;
++  int (*codec_load)(void) = nullptr;
++  int (*decoder_open)(const ZbMediaTrack*, struct media_decoder**) = nullptr;
++  const char* (*decoder_backend)(const struct media_decoder*) = nullptr;
++  int (*decoder_send)(struct media_decoder*, const ZbMediaPacket*) = nullptr;
++  int (*decoder_receive)(struct media_decoder*, int64_t*) = nullptr;
++  struct media_frame* (*decoder_picture)(struct media_decoder*) = nullptr;
++  void (*decoder_flush)(struct media_decoder*) = nullptr;
++  void (*decoder_close)(struct media_decoder*) = nullptr;
++  void (*frame_free)(struct media_frame**) = nullptr;
++  void (*frame_size)(const struct media_frame*, int*, int*) = nullptr;
++  int (*frame_scale)(const struct media_frame*,
++                     struct media_scaler**,
++                     uint32_t*,
++                     size_t,
++                     int,
++                     int) = nullptr;
++  void (*scaler_free)(struct media_scaler*) = nullptr;
++};
++
++const LibMediaApi* GetLibMedia() {
++  static LibMediaApi* api = []() -> LibMediaApi* {
++    auto* a = new LibMediaApi();
++    void* h = dlopen("/lib/libmedia.so", RTLD_NOW | RTLD_LOCAL);
++    if (!h) {
++      LOG(WARNING) << "dlopen(/lib/libmedia.so) failed: " << dlerror();
++      return a;
++    }
++    a->codec_load = reinterpret_cast<decltype(a->codec_load)>(
++        dlsym(h, "media_codec_load"));
++    a->decoder_open = reinterpret_cast<decltype(a->decoder_open)>(
++        dlsym(h, "media_decoder_open"));
++    a->decoder_backend = reinterpret_cast<decltype(a->decoder_backend)>(
++        dlsym(h, "media_decoder_backend"));
++    a->decoder_send = reinterpret_cast<decltype(a->decoder_send)>(
++        dlsym(h, "media_decoder_send"));
++    a->decoder_receive = reinterpret_cast<decltype(a->decoder_receive)>(
++        dlsym(h, "media_decoder_receive"));
++    a->decoder_picture = reinterpret_cast<decltype(a->decoder_picture)>(
++        dlsym(h, "media_decoder_picture"));
++    a->decoder_flush = reinterpret_cast<decltype(a->decoder_flush)>(
++        dlsym(h, "media_decoder_flush"));
++    a->decoder_close = reinterpret_cast<decltype(a->decoder_close)>(
++        dlsym(h, "media_decoder_close"));
++    a->frame_free = reinterpret_cast<decltype(a->frame_free)>(
++        dlsym(h, "media_frame_free"));
++    a->frame_size = reinterpret_cast<decltype(a->frame_size)>(
++        dlsym(h, "media_frame_size"));
++    a->frame_scale = reinterpret_cast<decltype(a->frame_scale)>(
++        dlsym(h, "media_frame_scale"));
++    a->scaler_free = reinterpret_cast<decltype(a->scaler_free)>(
++        dlsym(h, "media_scaler_free"));
++    a->loaded = a->codec_load && a->decoder_open && a->decoder_send &&
++                a->decoder_receive && a->decoder_picture && a->decoder_flush &&
++                a->decoder_close && a->frame_free && a->frame_size &&
++                a->frame_scale && a->scaler_free;
++    if (a->loaded) {
++      a->codec_load();
++    }
++    return a;
++  }();
++  return api;
++}
++
++}  // namespace
++
++ZedBsdVulkanVideoDecoder::ZedBsdVulkanVideoDecoder(
++    std::unique_ptr<MediaLog> media_log)
++    : media_log_(std::move(media_log)) {
++  DETACH_FROM_SEQUENCE(sequence_checker_);
++}
++
++ZedBsdVulkanVideoDecoder::~ZedBsdVulkanVideoDecoder() {
++  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++  ReleaseResources();
++}
++
++VideoDecoderType ZedBsdVulkanVideoDecoder::GetDecoderType() const {
++  return VideoDecoderType::kVaapi;
++}
++
++bool ZedBsdVulkanVideoDecoder::IsPlatformDecoder() const {
++  return true;
++}
++
++void ZedBsdVulkanVideoDecoder::ReleaseResources() {
++  const LibMediaApi* api = GetLibMedia();
++  if (scaler_ && api->scaler_free) {
++    api->scaler_free(scaler_);
++    scaler_ = nullptr;
++  }
++  if (decoder_ && api->decoder_close) {
++    api->decoder_close(decoder_);
++    decoder_ = nullptr;
++  }
++}
++
++void ZedBsdVulkanVideoDecoder::Initialize(const VideoDecoderConfig& config,
++                                          bool low_delay,
++                                          CdmContext* cdm_context,
++                                          InitCB init_cb,
++                                          const OutputCB& output_cb,
++                                          const WaitingCB& waiting_cb) {
++  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++  ReleaseResources();
++
++  if (config.is_encrypted()) {
++    std::move(init_cb).Run(DecoderStatus::Codes::kUnsupportedEncryptionMode);
++    return;
++  }
++
++  unsigned media_codec = 0;
++  if (config.codec() == VideoCodec::kH264) {
++    media_codec = kMediaCodecH264;
++  } else if (config.codec() == VideoCodec::kHEVC) {
++    media_codec = kMediaCodecHevc;
++  } else {
++    std::move(init_cb).Run(DecoderStatus::Codes::kUnsupportedCodec);
++    return;
++  }
++
++  const LibMediaApi* api = GetLibMedia();
++  if (!api->loaded) {
++    std::move(init_cb).Run(DecoderStatus::Codes::kFailedToCreateDecoder);
++    return;
++  }
++
++  ZbMediaTrack track = {};
++  track.kind = kMediaTrackVideo;
++  track.codec = media_codec;
++  track.width = static_cast<uint32_t>(config.coded_size().width());
++  track.height = static_cast<uint32_t>(config.coded_size().height());
++  if (!config.extra_data().empty()) {
++    track.private_data = config.extra_data().data();
++    track.private_size = config.extra_data().size();
++  }
++
++  struct media_decoder* dec = nullptr;
++  int err = api->decoder_open(&track, &dec);
++  if (err != 0 || !dec) {
++    LOG(WARNING) << "libmedia media_decoder_open failed: err=" << err
++                 << " codec=" << media_codec;
++    std::move(init_cb).Run(DecoderStatus::Codes::kUnsupportedConfig);
++    return;
++  }
++
++  decoder_ = dec;
++  config_ = config;
++  output_cb_ = output_cb;
++  LOG(INFO) << "ZedBsdVulkanVideoDecoder initialized: backend="
++            << (api->decoder_backend ? api->decoder_backend(decoder_) : "unknown")
++            << " size=" << config.coded_size().ToString();
++  std::move(init_cb).Run(DecoderStatus::Codes::kOk);
++}
++
++void ZedBsdVulkanVideoDecoder::Decode(scoped_refptr<DecoderBuffer> buffer,
++                                      DecodeCB decode_cb) {
++  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++  if (!decoder_) {
++    std::move(decode_cb).Run(DecoderStatus::Codes::kNotInitialized);
++    return;
++  }
++
++  const LibMediaApi* api = GetLibMedia();
++  ZbMediaPacket pkt = {};
++  const ZbMediaPacket* pkt_ptr = nullptr;
++  if (!buffer->end_of_stream()) {
++    base::span<const uint8_t> span(*buffer);
++    pkt.data = span.data();
++    pkt.size = span.size();
++    pkt.pts_us = buffer->timestamp().InMicroseconds();
++    pkt.dts_us = pkt.pts_us;
++    pkt.keyframe = buffer->is_key_frame() ? 1 : 0;
++    pkt_ptr = &pkt;
++  }
++
++  auto drain_pictures = [&]() -> bool {
++    int64_t time_us = 0;
++    int rcv = 0;
++    while ((rcv = api->decoder_receive(decoder_, &time_us)) > 0) {
++      struct media_frame* frame = api->decoder_picture(decoder_);
++      if (!frame) {
++        continue;
++      }
++      int w = 0;
++      int h = 0;
++      api->frame_size(frame, &w, &h);
++      if (w > 0 && h > 0) {
++        gfx::Size size(w, h);
++        scoped_refptr<VideoFrame> vf = VideoFrame::CreateFrame(
++            PIXEL_FORMAT_ARGB, size, gfx::Rect(size), config_.natural_size(),
++            base::Microseconds(time_us));
++        if (vf) {
++          int serr = api->frame_scale(
++              frame, &scaler_,
++              reinterpret_cast<uint32_t*>(
++                  vf->writable_data(VideoFrame::Plane::kARGB)),
++              static_cast<size_t>(vf->stride(VideoFrame::Plane::kARGB)), w, h);
++          if (serr == 0) {
++            output_cb_.Run(std::move(vf));
++          }
++        }
++      }
++      api->frame_free(&frame);
++    }
++    if (rcv < 0) {
++      LOG(WARNING) << "libmedia media_decoder_receive failed: err=" << rcv;
++      return false;
++    }
++    return true;
++  };
++
++  int err = api->decoder_send(decoder_, pkt_ptr);
++  if (err == EAGAIN) {
++    if (!drain_pictures()) {
++      std::move(decode_cb).Run(DecoderStatus::Codes::kFailed);
++      return;
++    }
++    err = api->decoder_send(decoder_, pkt_ptr);
++  }
++  if (err != 0) {
++    LOG(WARNING) << "libmedia media_decoder_send failed: err=" << err;
++    std::move(decode_cb).Run(DecoderStatus::Codes::kFailed);
++    return;
++  }
++
++  if (!drain_pictures()) {
++    std::move(decode_cb).Run(DecoderStatus::Codes::kFailed);
++    return;
++  }
++
++  std::move(decode_cb).Run(DecoderStatus::Codes::kOk);
++}
++
++void ZedBsdVulkanVideoDecoder::Reset(base::OnceClosure closure) {
++  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++  const LibMediaApi* api = GetLibMedia();
++  if (decoder_ && api->decoder_flush) {
++    api->decoder_flush(decoder_);
++  }
++  std::move(closure).Run();
++}
++
++}  // namespace media
+--- /dev/null
++++ b/media/filters/zedbsd_vulkan_video_decoder.h
+@@ -0,0 +1,59 @@
++// Copyright 2026 The Chromium Authors and zedBSD Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef MEDIA_FILTERS_ZEDBSD_VULKAN_VIDEO_DECODER_H_
++#define MEDIA_FILTERS_ZEDBSD_VULKAN_VIDEO_DECODER_H_
++
++#include <memory>
++
++#include "base/functional/callback.h"
++#include "base/sequence_checker.h"
++#include "media/base/media_export.h"
++#include "media/base/video_decoder.h"
++#include "media/base/video_decoder_config.h"
++#include "media/base/video_frame.h"
++
++struct media_decoder;
++struct media_scaler;
++
++namespace media {
++
++class MediaLog;
++
++class MEDIA_EXPORT ZedBsdVulkanVideoDecoder : public VideoDecoder {
++ public:
++  explicit ZedBsdVulkanVideoDecoder(std::unique_ptr<MediaLog> media_log);
++
++  ZedBsdVulkanVideoDecoder(const ZedBsdVulkanVideoDecoder&) = delete;
++  ZedBsdVulkanVideoDecoder& operator=(const ZedBsdVulkanVideoDecoder&) = delete;
++
++  ~ZedBsdVulkanVideoDecoder() override;
++
++  // VideoDecoder implementation.
++  VideoDecoderType GetDecoderType() const override;
++  bool IsPlatformDecoder() const override;
++  void Initialize(const VideoDecoderConfig& config,
++                  bool low_delay,
++                  CdmContext* cdm_context,
++                  InitCB init_cb,
++                  const OutputCB& output_cb,
++                  const WaitingCB& waiting_cb) override;
++  void Decode(scoped_refptr<DecoderBuffer> buffer, DecodeCB decode_cb) override;
++  void Reset(base::OnceClosure closure) override;
++
++ private:
++  void ReleaseResources();
++
++  SEQUENCE_CHECKER(sequence_checker_);
++
++  const std::unique_ptr<MediaLog> media_log_;
++  VideoDecoderConfig config_;
++  OutputCB output_cb_;
++  struct media_decoder* decoder_ = nullptr;
++  struct media_scaler* scaler_ = nullptr;
++};
++
++}  // namespace media
++
++#endif  // MEDIA_FILTERS_ZEDBSD_VULKAN_VIDEO_DECODER_H_
 --- a/media/media_options.gni
 +++ b/media/media_options.gni
 @@ -131,7 +131,8 @@
@@ -638,6 +1454,31 @@
  }
  
  # Use another declare_args() to allow dependence on args defined above.
+--- a/media/renderers/default_decoder_factory.cc
++++ b/media/renderers/default_decoder_factory.cc
+@@ -40,6 +40,10 @@
+ #include "media/filters/ffmpeg_video_decoder.h"
+ #endif
+ 
++#if BUILDFLAG(IS_ZEDBSD)
++#include "media/filters/zedbsd_vulkan_video_decoder.h"
++#endif
++
+ #if BUILDFLAG(ENABLE_LIBVPX)
+ #include "media/filters/vpx_video_decoder.h"
+ #endif
+@@ -154,6 +158,11 @@
+       std::make_unique<OffloadingDav1dVideoDecoder>(media_log->Clone()));
+ #endif
+ 
++#if BUILDFLAG(IS_ZEDBSD)
++  video_decoders->push_back(
++      std::make_unique<ZedBsdVulkanVideoDecoder>(media_log->Clone()));
++#endif
++
+ #if BUILDFLAG(ENABLE_FFMPEG_VIDEO_DECODERS)
+   video_decoders->push_back(
+       std::make_unique<FFmpegVideoDecoder>(media_log->Clone()));
 --- a/media/webrtc/helpers.cc
 +++ b/media/webrtc/helpers.cc
 @@ -68,12 +68,12 @@
