@@ -53,7 +53,9 @@
  * typed surface message of its own), and the size of a uniform texel
  * buffer (textureSize of a samplerBuffer): the sampler's resinfo of level
  * 0 on its SURFTYPE_BUFFER surface, whose first value is the element
- * count.
+ * count, and modules of several functions (the calls inlined before the
+ * parse, as a generator that does not inline them leaves them: Skia's
+ * SkSL keeps its helper functions with pointer parameters).
  *
  * Procedure referenced: Mesa 26.2.6
  * src/intel/compiler/brw/brw_nir_lower_texture.c (the size of a buffer
@@ -63,7 +65,8 @@
 #define I915_SHADER_SPIRV_FEATURES	(DRV_GPU_SPIRV_FEATURE_FRAG_DEPTH | DRV_GPU_SPIRV_FEATURE_SAMPLE_MASK | \
 					 DRV_GPU_SPIRV_FEATURE_QUERY_LOD | DRV_GPU_SPIRV_FEATURE_GEOMETRY_INVOCATIONS | \
 					 DRV_GPU_SPIRV_FEATURE_GEOMETRY_POINT_SIZE | DRV_GPU_SPIRV_FEATURE_LOWER_STORAGE_IMAGES | \
-					 DRV_GPU_SPIRV_FEATURE_TEXEL_BUFFER_SIZE | DRV_GPU_SPIRV_FEATURE_LOWER_INPUT_ATTACHMENTS)
+					 DRV_GPU_SPIRV_FEATURE_TEXEL_BUFFER_SIZE | DRV_GPU_SPIRV_FEATURE_LOWER_INPUT_ATTACHMENTS | \
+					 DRV_GPU_SPIRV_FEATURE_INLINE_CALLS)
 
 /*
  * The arrays of descriptors the compiler lowers: each element is a sampled
