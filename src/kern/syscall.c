@@ -217,7 +217,7 @@ static intptr_t sys_chroot_call(const uintptr_t args[6]);
 static intptr_t sys_flock_call(const uintptr_t args[6]);
 static intptr_t sys_setproctitle_call(const uintptr_t args[6]);
 static intptr_t sys_getcwd_call(const uintptr_t args[6]);
-static int vm_prot(int prot, uint32_t *result);
+static int vm_prot(int prot, int jit, uint32_t *result);
 static intptr_t sys_mmap_call(const uintptr_t args[6]);
 static intptr_t sys_munmap_call(const uintptr_t args[6]);
 static intptr_t sys_mprotect_call(const uintptr_t args[6]);
@@ -3778,10 +3778,16 @@ sys_getcwd_call(
 	return (intptr_t)args[0];
 }
 
-/* Converts mmap protection bits into HAL space protection. */
+/*
+ * Converts mmap protection bits into HAL space protection.  Writable and
+ * executable at once is refused unless jit says the protection is for a
+ * just-in-time compiler's memory (MAP_JIT; mprotect(2) leaves the check to
+ * the regions it changes).
+ */
 static int
 vm_prot(
 	int prot,
+	int jit,
 	uint32_t *result)
 {
 	uint32_t value;
@@ -3792,7 +3798,7 @@ vm_prot(
 		return EINVAL;
 
 	/* Refuses a mapping that is both writable and executable. */
-	if ((prot & (PROT_WRITE | PROT_EXEC)) == (PROT_WRITE | PROT_EXEC))
+	if (!jit && (prot & (PROT_WRITE | PROT_EXEC)) == (PROT_WRITE | PROT_EXEC))
 		return EACCES;
 
 	/* Translates the protection into the space flags. */
@@ -3816,6 +3822,7 @@ sys_mmap_call(
 	struct vm_device_mapping *device_mapping;
 	int access_mode;
 	int device_placement;
+	int placement;
 	uintptr_t mapped;
 	uint32_t prot;
 	size_t data_size;
@@ -3841,8 +3848,12 @@ sys_mmap_call(
 	 * is accepted and changes nothing.
 	 */
 	if ((args[3] & ~(MAP_PRIVATE | MAP_SHARED | MAP_ANONYMOUS |
-	    MAP_FIXED | MAP_FIXED_NOREPLACE | MAP_NORESERVE)) != 0)
+	    MAP_FIXED | MAP_FIXED_NOREPLACE | MAP_NORESERVE | MAP_JIT)) != 0)
 		return -EOPNOTSUPP;
+	/* A just-in-time compiler's memory is anonymous and private (as on macOS). */
+	if ((args[3] & MAP_JIT) != 0 &&
+	    (args[3] & (MAP_ANONYMOUS | MAP_PRIVATE)) != (MAP_ANONYMOUS | MAP_PRIVATE))
+		return -EINVAL;
 	fixed = (args[3] & MAP_FIXED) != 0;
 	if (fixed && (args[3] & MAP_FIXED_NOREPLACE) != 0)
 		return -EINVAL;
@@ -3889,7 +3900,7 @@ sys_mmap_call(
 			/* Retains a temporary mapping reference before VM insertion. */
 			device_mapping = NULL;
 			size = (args[1] + SYSCALL_PAGE_MASK) & ~SYSCALL_PAGE_MASK;
-			error = vm_prot((int)args[2], &prot);
+			error = vm_prot((int)args[2], 0, &prot);
 			if (error == 0) {
 				/* Acquires a resource hold before the VM can publish its physical view. */
 				error = file->f_ops->mmap(
@@ -3957,8 +3968,24 @@ sys_mmap_call(
 			data_size = args[1];
 	}
 
+	/* A just-in-time compiler's memory: its own region kind, where the flags place it. */
+	if ((args[3] & MAP_JIT) != 0) {
+		error = vm_prot((int)args[2], 1, &prot);
+		if (error == 0) {
+			placement = VM_DEVICE_PLACE_HINT;
+			if (fixed)
+				placement = VM_DEVICE_PLACE_FIXED;
+			else if ((args[3] & MAP_FIXED_NOREPLACE) != 0)
+				placement = VM_DEVICE_PLACE_NOREPLACE;
+			error = vmspace_map_jit(process->vmspace, args[0], args[1], prot, placement, &mapped);
+		}
+		if (error != 0)
+			return -error;
+		return (intptr_t)mapped;
+	}
+
 	/* Picks the mapping primitive for the flag combination. */
-	error = vm_prot((int)args[2], &prot);
+	error = vm_prot((int)args[2], 0, &prot);
 	if (error == 0 && fixed && file != NULL) {
 		size = (args[1] + SYSCALL_PAGE_MASK) &
 		    ~SYSCALL_PAGE_MASK;
@@ -4046,9 +4073,13 @@ sys_mprotect_call(
 	uint32_t prot;
 	int error;
 
-	/* Translates the protection and checks the length. */
+	/*
+	 * Translates the protection and checks the length; writable and
+	 * executable at once is left to the regions (only a MAP_JIT one
+	 * takes it).
+	 */
 	process = current_process();
-	error = vm_prot((int)args[2], &prot);
+	error = vm_prot((int)args[2], 1, &prot);
 	if (error == 0 && (args[1] == 0 ||
 	    args[1] > SIZE_MAX - SYSCALL_PAGE_MASK))
 		error = EINVAL;
