@@ -1388,36 +1388,38 @@ hal_space_prot_query(
 	 * Collects A/D updates made through old remote translations before
 	 * those CPUs acknowledged the shootdown.
 	 */
-	for (offset = 0; offset < size; offset += PAGE_SIZE) {
-		leaf = walk_leaf(space, address + offset, 0, NULL);
+	if (flags != NULL) {
+		for (offset = 0; offset < size; offset += PAGE_SIZE) {
+			leaf = walk_leaf(space, address + offset, 0, NULL);
 
-		/* Detects an unexpected page-table topology change. */
-		if (leaf == NULL) {
-			space_lock_leave(space, enabled);
-			space_op_leave(space);
-			return HAL_ERR_STATE;
+			/* Detects an unexpected page-table topology change. */
+			if (leaf == NULL) {
+				space_lock_leave(space, enabled);
+				space_op_leave(space);
+				return HAL_ERR_STATE;
+			}
+
+			/* Reads the replacement leaf after remote acknowledgement. */
+			entry = __atomic_load_n(leaf, __ATOMIC_ACQUIRE);
+
+			/* Detects an unexpectedly absent replacement leaf. */
+			if (!(entry & AMD64_PTE_PRESENT)) {
+				space_lock_leave(space, enabled);
+				space_op_leave(space);
+				return HAL_ERR_STATE;
+			}
+
+			/* Records that the replacement leaf remains present. */
+			observed |= HAL_SPACE_PAGE_PRESENT;
+
+			/* Records an access observed after the shootdown. */
+			if (entry & AMD64_PTE_ACCESSED)
+				observed |= HAL_SPACE_PAGE_ACCESSED;
+
+			/* Records a write observed after the shootdown. */
+			if (entry & AMD64_PTE_DIRTY)
+				observed |= HAL_SPACE_PAGE_DIRTY;
 		}
-
-		/* Reads the replacement leaf after remote acknowledgement. */
-		entry = __atomic_load_n(leaf, __ATOMIC_ACQUIRE);
-
-		/* Detects an unexpectedly absent replacement leaf. */
-		if (!(entry & AMD64_PTE_PRESENT)) {
-			space_lock_leave(space, enabled);
-			space_op_leave(space);
-			return HAL_ERR_STATE;
-		}
-
-		/* Records that the replacement leaf remains present. */
-		observed |= HAL_SPACE_PAGE_PRESENT;
-
-		/* Records an access observed after the shootdown. */
-		if (entry & AMD64_PTE_ACCESSED)
-			observed |= HAL_SPACE_PAGE_ACCESSED;
-
-		/* Records a write observed after the shootdown. */
-		if (entry & AMD64_PTE_DIRTY)
-			observed |= HAL_SPACE_PAGE_DIRTY;
 	}
 
 	/* Releases mapping and lifetime serialization. */
