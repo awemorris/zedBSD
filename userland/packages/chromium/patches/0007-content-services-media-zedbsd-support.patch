@@ -1345,7 +1345,7 @@
 +      api->frame_size(frame, &w, &h);
 +      if (w > 0 && h > 0) {
 +        gfx::Size size(w, h);
-+        scoped_refptr<VideoFrame> vf = VideoFrame::CreateFrame(
++        scoped_refptr<VideoFrame> vf = frame_pool_.CreateFrame(
 +            PIXEL_FORMAT_ARGB, size, gfx::Rect(size), config_.natural_size(),
 +            base::Microseconds(time_us));
 +        if (vf) {
@@ -1402,7 +1402,7 @@
 +}  // namespace media
 --- /dev/null
 +++ b/media/filters/zedbsd_vulkan_video_decoder.h
-@@ -0,0 +1,59 @@
+@@ -0,0 +1,61 @@
 +// Copyright 2026 The Chromium Authors and zedBSD Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -1418,6 +1418,7 @@
 +#include "media/base/video_decoder.h"
 +#include "media/base/video_decoder_config.h"
 +#include "media/base/video_frame.h"
++#include "media/base/video_frame_pool.h"
 +
 +struct media_decoder;
 +struct media_scaler;
@@ -1455,6 +1456,7 @@
 +  const std::unique_ptr<MediaLog> media_log_;
 +  VideoDecoderConfig config_;
 +  OutputCB output_cb_;
++  VideoFramePool frame_pool_;
 +  struct media_decoder* decoder_ = nullptr;
 +  struct media_scaler* scaler_ = nullptr;
 +};

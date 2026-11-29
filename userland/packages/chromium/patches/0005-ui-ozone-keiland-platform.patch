@@ -819,7 +819,7 @@
 +#endif  // UI_OZONE_PLATFORM_KEILAND_KEILAND_SURFACE_FACTORY_H_
 --- /dev/null
 +++ b/ui/ozone/platform/keiland/keiland_window.cc
-@@ -0,0 +1,1042 @@
+@@ -0,0 +1,1046 @@
 +// Copyright 2026 The Chromium Authors and zedBSD Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -1462,7 +1462,6 @@
 +    OnConnectionBroken();
 +    return;
 +  }
-+  kl_window_repeat(window_, kl_clock_us());
 +
 +  // The reader may read on while the input is handed on: the delegate's
 +  // callbacks may even destroy the window.
@@ -1470,7 +1469,12 @@
 +  if (!DeliverQueued()) {
 +    return;
 +  }
-+  ScheduleRepeat();
++  const int wait_ms = kl_window_repeat_wait(window_, kl_clock_us());
++  if (wait_ms < 0) {
++    repeat_timer_.Stop();
++  } else if (!repeat_timer_.IsRunning()) {
++    ScheduleRepeat();
++  }
 +  Flush();
 +}
 +
