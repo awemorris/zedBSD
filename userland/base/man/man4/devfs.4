@@ -1,0 +1,132 @@
+.TH DEVFS 4
+.SH NAME
+devfs \- the device file system mounted on /dev
+.SH SYNOPSIS
+.nf
+mount -t devfs \fIdirectory\fP
+.fi
+.PP
+This file system is part of every kernel.
+It has no configuration option.
+.SH DESCRIPTION
+.B devfs
+shows the devices of the running kernel as files.
+The kernel mounts it on
+.B /dev
+at boot.
+There is nothing stored: the directory is made from the list of registered
+devices each time it is opened, so a device that a driver registers appears
+and one that it removes goes away.
+.PP
+Entries are of these kinds:
+.TP
+Character devices
+Every device that a driver registers by name, such as
+.BR null (4),
+.BR console (4)
+and the graphics, audio and input devices described in the other pages of this
+section.
+.TP
+Block devices
+Every disk and partition of the disk layer, named as
+.BR disk (4)
+describes.
+A disk is hidden if a character device has the same name.
+Mode 0600, owner root.
+.TP
+Pseudo terminals
+.BI /dev/pts/ N
+for the pairs in use; see
+.BR pty (4).
+.TP
+Descriptors
+.B /dev/fd
+and the three links
+.BR /dev/stdin ,
+.B /dev/stdout
+and
+.BR /dev/stderr ;
+see
+.BR fd (4).
+.PP
+The root contains also the directories
+.BR shm ,
+.BR pts ,
+.BR input ,
+.B backlight
+and
+.BR fd .
+They have mode 0555.
+.B /dev/shm
+has another file system mounted on it, see
+.BR tmpfs (4).
+.B /dev/input
+holds the input event devices
+.BI event N
+and the raw HID devices
+.BI hidraw N
+and the node
+.BR bridge ;
+.B /dev/backlight
+holds the backlight devices
+.BI backlight N .
+A device named
+.BR event* ,
+.BR hidraw* ,
+.B bridge
+or
+.B backlight*
+is found in its directory and not in the root.
+.PP
+The file system accepts no new files, directories or links and no deletion.
+The only change it takes is to the owner and mode of a character device and of a
+pseudo terminal slave, with
+.BR chown (2)
+and
+.BR chmod (2);
+other changes, and a change to a block device or a directory, fail with
+.BR EOPNOTSUPP .
+The change of a character device is kept by device number and applies to
+every later lookup of it until the system restarts; at most 32 devices can have
+a change recorded at once, and a further one fails with
+.BR ENOSPC .
+.SS Modes of device nodes
+The mode and group of a character device are chosen by its name.
+A name that begins with one of the words below is taken to be of that kind.
+.PP
+.RS
+.nf
+\fBevent\fP\fIN\fP                          0640, group 0
+\fBbacklight\fP\fIN\fP                      0644, group 0
+\fBhidraw\fP\fIN\fP, \fBsmartcard\fP\fIN\fP,
+\fBbluetooth\fP\fIN\fP, \fBcam\fP\fIN\fP      0600, group 0
+\fBbridge\fP, \fBinput-inject\fP,
+\fBthermal-inject\fP, \fBfpga0\fP, \fBacpi\fP    0600, group 0
+\fBthermal\fP                            0664, group 45
+\fBgpu\fP\fIN\fP                            0660, group 44
+all other devices                    0666, group 0
+.fi
+.RE
+.SH FILES
+.TP
+.B /dev
+Mounted by the kernel at boot.
+.SH BUGS
+The prefixes
+.BR event ,
+.BR hidraw ,
+.BR smartcard ,
+.BR bluetooth ,
+.B cam
+and
+.B gpu
+select the mode and group by the start of the name alone, so any device whose
+name starts so is given that mode.
+.SH SEE ALSO
+.BR disk (4),
+.BR fd (4),
+.BR pty (4),
+.BR tmpfs (4),
+.BR null (4),
+.BR console (4),
+.BR mount (8)

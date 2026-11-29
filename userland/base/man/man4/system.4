@@ -1,0 +1,225 @@
+.TH SYSTEM 4
+.SH NAME
+system \- the system control and information device
+.SH SYNOPSIS
+.nf
+/dev/system
+.fi
+.PP
+This device is part of every kernel.
+It has no configuration option.
+.SH DESCRIPTION
+.B /dev/system
+is the way programs ask the kernel about the machine and a few ways to change
+it.
+It answers ioctl requests that describe the boot devices, memory, the process
+table, the PCI and USB devices, the mounted file systems, the power state and
+the use of a file or a mount.
+It also controls swap space, the power state and the firmware's variables, and
+delivers system events.
+The device has no data to read or write except the events described below.
+.PP
+Each request is made with
+.BR ioctl (2)
+on a descriptor opened on
+.BR /dev/system ;
+the structures are defined in
+.I <uapi/system.h>
+and
+.IR <uapi/mountinfo.h> .
+A request that the device does not know fails with
+.BR EOPNOTSUPP .
+.SH IOCTLS
+.SS Information (any user)
+.TP
+.B KERN_SYSTEM_GET_INFO
+Return the BIOS identifier of the boot device, the number of boot devices and
+the number of partitions, in a
+.IR "struct system_info" .
+.TP
+.B KERN_SYSTEM_GET_DEVICE
+Describe one boot device, found by its index in a
+.IR "struct system_device_info" .
+Fails with
+.B ENOENT
+when there is no device at the index.
+.TP
+.B KERN_SYSTEM_GET_VMSTAT
+Return the memory, heap, virtual memory and swap statistics of the kernel in a
+.IR "struct vm_statistics" .
+.TP
+.B KERN_SYSTEM_GET_RESOURCES
+Return the number of live kernel objects of each kind (processes, threads,
+open files, pipes, mounts, inodes, name cache entries, virtual memory objects,
+pages, swap slots, disks, sockets, packets and network devices) in a
+.IR "struct system_resource_info" .
+.TP
+.B KERN_SYSTEM_GET_PROCESS
+Describe the first process whose identifier is the given
+.I pid
+or higher, in a
+.IR "struct process_info" ;
+the caller walks the table by asking again with a larger identifier.
+Fails with
+.B ENOENT
+when there is no such process.
+For a process of another user, the command name reads as empty and
+.I has_controlling_terminal
+as 0 to a caller that is not root.
+.TP
+.B KERN_SYSTEM_GET_PROCESS_ARGUMENTS
+Return the command line of one process: the arguments exec gave it after the
+program name, or the title that it set for itself, cut to 255 bytes.
+Fails with
+.B ENOENT
+when there is no such process.
+A process of another user answers an empty line to a caller that is not root.
+.TP
+.B KERN_SYSTEM_GET_FILE_USAGE
+Find the next process that uses a path or a mount, and say how: as its current
+directory, root directory, executable, open file, memory mapping or socket.
+.TP
+.B KERN_SYSTEM_GET_MOUNTS
+Return the table of mounted file systems in a
+.IR "struct kern_mount_query" ,
+with the entries following it.
+When the capacity is too small the request fails with
+.B ENOSPC
+and sets the count needed.
+.TP
+.B KERN_SYSTEM_GET_PCI_DEVICE
+Describe the PCI function at an index, with its identification and the name of
+the driver bound to it, in a
+.IR "struct system_pci_device_info" .
+Fails with
+.B ENOENT
+at and after the end of the list, and on a machine without PCI.
+.TP
+.B KERN_SYSTEM_GET_USB_DEVICE
+Describe the USB device at an index, including root hubs, in a
+.IR "struct system_usb_device_info" .
+Fails with
+.B ENOENT
+at and after the end of the list, and on a machine without USB.
+.TP
+.B KERN_SYSTEM_GET_SWAP_SOURCE
+Describe one swap source in a
+.IR "struct system_swap_source_info" .
+.TP
+.B KERN_SYSTEM_GET_POWER
+Return which parts of the power state are known (lid, AC adapter, battery),
+their state and whether the machine can sleep, in a
+.IR "struct system_power_info" .
+Parts that the machine does not describe read as zero.
+.TP
+.B KERN_SYSTEM_DROP_CACHES
+Discard every idle object in the page cache.
+.SS Events (any user)
+.TP
+.B KERN_SYSTEM_EVENT_SUBSCRIBE
+Choose the classes of events that this open will read, from the power and
+sleep buttons, the lid, the AC adapter, the battery, disks, input devices,
+network interfaces, USB devices and cameras, in a
+.IR "struct system_event_subscription" .
+.PP
+After a subscription, a read returns whole 128-byte
+.I "struct system_event"
+records.
+A read with a buffer smaller than one record, and a read on an open that has
+not subscribed, fail with
+.BR EINVAL .
+A read waits for an event unless the descriptor is non-blocking, in which case
+it fails with
+.BR EAGAIN ,
+and
+.BR poll (2)
+reports the descriptor readable while an event is waiting.
+Each open keeps 64 events; if more arrive, the oldest are dropped and the next
+read starts with an overflow event whose value is the number lost.
+.SS Root only
+.TP
+.B "KERN_SYSTEM_SWAP_ADD, KERN_SYSTEM_SWAP_REMOVE"
+Add or remove a swap source named in a
+.IR "struct system_swap_control" .
+Fail with
+.B EPERM
+for a caller that is not root.
+.TP
+.B KERN_SYSTEM_SLEEP
+Sleep to idle (mode
+.BR KERN_SYSTEM_SLEEP_S0IDLE )
+or suspend and resume every device (mode
+.BR KERN_SYSTEM_SLEEP_DEVICES ),
+in a
+.IR "struct system_sleep_request" .
+The request fails only when no attempt was made:
+.B EPERM
+for a caller that is not root,
+.B EBUSY
+while a sleep is under way,
+.B EINVAL
+for an unknown mode or a field that should be zero, and
+.B EOPNOTSUPP
+when the platform cannot sleep that way.
+Otherwise it succeeds and the result field says what happened.
+.TP
+.B KERN_SYSTEM_SHOW_CONSOLE
+Give the screen back to the text console; see
+.BR console (4).
+.TP
+.B "KERN_SYSTEM_FIRMWARE_VARIABLE_GET, KERN_SYSTEM_FIRMWARE_VARIABLE_SET, KERN_SYSTEM_FIRMWARE_VARIABLE_NEXT"
+Read, write or delete, and walk the variables of the firmware's store, such as
+the UEFI boot entries, with a
+.IR "struct system_firmware_variable" .
+A value larger than the buffer fails with
+.B ERANGE
+and sets the size needed; a variable that does not exist, and the end of the
+walk, fail with
+.BR ENOENT .
+A platform whose firmware has no store that the kernel can reach fails
+with
+.BR EOPNOTSUPP .
+.SS Init only
+.TP
+.B "KERN_SYSTEM_HALT, KERN_SYSTEM_POWEROFF, KERN_SYSTEM_REBOOT"
+Prepare the shutdown (write out the file systems and stop the devices), then
+halt, turn the power off or restart.
+Only the process with identifier 1 may ask; any other caller gets
+.BR EPERM .
+A halt and a restart do not return.
+A power-off returns
+.B EOPNOTSUPP
+if the platform cannot cut its own power.
+While the system is cooling down from a thermal emergency, every one of these
+becomes a power-off.
+.SH FILES
+.TP
+.B /dev/system
+Mode 0666.
+.SH DIAGNOSTICS
+.TP
+.B system: the halt was not taken: the shutdown preparation failed (error N)
+The preparation for a halt, power-off or reboot returned an error, which is
+returned to init; the word is
+.B power-off
+or
+.B reboot
+for those requests.
+.TP
+.B system: thermal emergency: turning the power off instead
+A halt or restart was asked during a thermal emergency.
+.SH BUGS
+A request number that the device does not know fails with
+.B EOPNOTSUPP
+and not with
+.BR ENOTTY .
+.SH SEE ALSO
+.BR ioctl (2),
+.BR console (4),
+.BR halt (8),
+.BR reboot (8),
+.BR poweroff (8),
+.BR swapon (8),
+.BR efiboot (8),
+.BR ps (1),
+.BR df (1)
