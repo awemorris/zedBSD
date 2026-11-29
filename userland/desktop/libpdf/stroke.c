@@ -6,20 +6,21 @@
  */
 
 /*
- * The stroker of libpdf's reader: the area a stroked path covers, made into
- * a path to fill, so that a program only has to fill (design-pdf.md
- * section 4.1).
+ * The stroker of libpdf's reader: the area a stroked path covers,
+ * made into a path to fill, so that a program only has to fill.
  *
- * The path is flattened into polylines, dashed when the style has a dash
- * pattern, and each polyline becomes a set of small closed polygons: a
- * rectangle for each segment, a wedge for each join (round, miter or
- * bevel) and a shape for each cap (round or square).  Every polygon is
- * turned to the same orientation, so that the nonzero fill of all of them
- * is their union: overlaps are covered once, and a stroke with alpha does
- * not darken where its pieces meet.
+ * The path is flattened into polylines, dashed when the style has a
+ * dash pattern, and each polyline becomes a set of small closed
+ * polygons: a rectangle for each segment, a wedge for each join
+ * (round, miter or bevel) and a shape for each cap (round or square).
+ * Every polygon is turned to the same orientation, so that the
+ * nonzero fill of all of them is their union: overlaps are covered
+ * once, and a stroke with alpha does not darken where its pieces
+ * meet.
  *
- * The work is in the path's own (user) space; the caller transforms the
- * result, so a stroke under a non-uniform scale is shaped as PDF defines.
+ * The work is in the path's own (user) space; the caller transforms
+ * the result, so a stroke under a non-uniform scale is shaped as PDF
+ * defines.
  */
 
 #include <errno.h>

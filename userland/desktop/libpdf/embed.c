@@ -6,15 +6,15 @@
  */
 
 /*
- * The replacement fonts a document embeds (ws175-p005, plan/ws175/
- * phase001/design.md section 4.2): each font its edited lines use, once a
- * document, as a Type0 font in Identity-H over a CIDFontType2 whose CIDs
- * are the font's glyph numbers (CIDToGIDMap /Identity), its widths (/W)
- * for the glyphs used, its descriptor (from the font's head, hhea, OS/2
- * and post), its program the subset that draws those glyphs (subset.c;
- * the whole font when its fsType forbids subsetting), named with a tag of
- * six capitals from the glyphs used, and a ToUnicode CMap (each glyph's
- * first character), the program and the CMap compressed.
+ * The replacement fonts a document embeds: each font its edited lines
+ * use, once a document, as a Type0 font in Identity-H over a
+ * CIDFontType2 whose CIDs are the font's glyph numbers (CIDToGIDMap
+ * /Identity), its widths (/W) for the glyphs used, its descriptor
+ * (from the font's head, hhea, OS/2 and post), its program the subset
+ * that draws those glyphs (subset.c; the whole font when its fsType
+ * forbids subsetting), named with a tag of six capitals from the
+ * glyphs used, and a ToUnicode CMap (each glyph's first character),
+ * the program and the CMap compressed.
  *
  * The writer reads a font's file the first time a glyph of it is used,
  * and lays the fonts out after the images (pdf_writer_font_layout).

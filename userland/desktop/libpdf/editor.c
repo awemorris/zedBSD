@@ -6,29 +6,26 @@
  */
 
 /*
- * The editor of a page's objects (ws175-p002 and p003, plan/ws175/
- * phase001/design.md section 3): the page's content scanned once by the
- * interpreter (content.c, pdf_content_scan), the images and graphics of
- * its top level offered by index, by key and by the point they cover, and
- * the changes to them -- deleted, moved and sized, an image put in place
- * of one, new images inserted -- from which the page's new content is
- * built (section 3.4), drawn for the preview, and written by an update.
+ * The editor of a page's objects: the page's content scanned once by
+ * the interpreter (content.c, pdf_content_scan), the images and
+ * graphics of its top level offered by index, by key and by the point
+ * they cover, and the changes to them -- deleted, moved and sized, an
+ * image put in place of one, new images inserted -- from which the
+ * page's new content is built (section 3.4), drawn for the preview,
+ * and written by an update.
  *
- * An editor keeps the page's decoded content, which the objects' bytes are
- * ranges of, the scan's records (where q and Q are unbalanced, the page's
- * matrix), each object's change, the inserted objects after the page's
- * own, and the images it was given (their bytes copied).  The preview draws
- * the images through stream objects of its own arena on the page's
- * resources merged by a shallow copy (design.md [N5]: the page's fonts stay
- * the document's objects; the reader keeps no image by its object, so the
- * preview's objects may go with the editor, [H5] concerns the fonts of
- * p005).
+ * An editor keeps the page's decoded content, which the objects'
+ * bytes are ranges of, the scan's records (where q and Q are
+ * unbalanced, the page's matrix), each object's change, the inserted
+ * objects after the page's own, and the images it was given (their
+ * bytes copied).  The preview draws the images through stream objects
+ * of its own arena on the page's resources merged by a shallow copy
  *
- * ws175-p006: the images may also be PNG rows taken as they are
- * (intake.c), turned by their EXIF orientation, and named by Notes' id,
- * which an update writes as their private key, shares among its pages,
- * and by which pdf_page_editor_read_image reads them back; the samples
- * and masks the update writes are compressed.
+ * The images may also be PNG rows taken as they are (intake.c),
+ * turned by their EXIF orientation, and named by Notes' id, which an
+ * update writes as their private key, shares among its pages, and by
+ * which pdf_page_editor_read_image reads them back; the samples and
+ * masks the update writes are compressed.
  */
 
 #include <errno.h>
@@ -52,36 +49,35 @@
 /* No object (hidden from the preview), no image. */
 #define EDITOR_NONE		((size_t)-1)
 
-/* The largest side of an image given, the writer's, and the most pixels (design.md section 5.1). */
+/* The largest side of an image given, the writer's, and the most pixels. */
 #define EDITOR_IMAGE_SIDE_MAX	16384U
 #define EDITOR_IMAGE_PIXELS_MAX	((size_t)64 * 1024 * 1024)
 
 /* The largest side of a blank editor's page, in points (Notes' own largest). */
 #define EDITOR_BLANK_SIDE_MAX	100000.0
 
-/* An inserted text's line height and its baseline under a line's top, in sizes (ws175-p005). */
+/* An inserted text's line height and its baseline under a line's top, in sizes. */
 #define EDITOR_TEXT_LEADING	1.2
 #define EDITOR_TEXT_ASCENT	0.8
 
-/* The size of new words as ws175-p004 gave them, before their size and colour. */
+/* The size of new words, before their size and colour. */
 #define EDITOR_TEXT_SIZE_P004	offsetof(struct pdf_edit_text, font_size)
 
-/* The size of a source as ws175-p003 gave it, before its orientation and id. */
+/* The size of a source, before its orientation and id. */
 #define EDITOR_SOURCE_SIZE_P003	offsetof(struct pdf_image_source, orientation)
 
 /* The prefix of the preview's names of the images (its own resources, never written). */
 #define EDITOR_PREVIEW_PREFIX	"ZedPreviewIm"
 
-/* The prefix of the preview's names of the replacement fonts (ws175-p005; the font's file follows). */
+/* The prefix of the preview's names of the replacement fonts (the font's file follows). */
 #define EDITOR_PREVIEW_FONT_PREFIX	"ZedPreviewF"
 
 /*
- * One image the editor was given: its bytes (a JPEG's as they are, a PNG's
- * compressed rows (rows), or RGB samples with an alpha mask when some
- * pixel is not opaque), its size and components, its EXIF orientation,
- * Notes' id and the digest of its bytes (ws175-p006), and the stream
- * object the preview draws it through (made the first time, in the
- * editor's arena; its bytes stay the editor's, design.md [N4]).
+ * One image the editor was given: its bytes (a JPEG's as they are, a
+ * PNG's compressed rows (rows), or RGB samples with an alpha mask
+ * when some pixel is not opaque), its size and components, its EXIF
+ * orientation, Notes' id and the digest of its bytes, and the stream
+ * object the preview draws it through
  */
 struct editor_image {
 	unsigned char *data;
@@ -99,22 +95,22 @@ struct editor_image {
 };
 
 /*
- * One object's change: its state, its placement (the shown space's map
- * from where it was to where it goes), the image put in its place (or
- * inserted), and for an inserted object the map of an image's unit square
- * onto the shown space.  A line of text given new words (ws175-p004) has
- * them (text, UTF-8) and their codes in its font (codes, code_length
- * bytes), the editor's copies; ws175-p005: or their glyphs in the
- * replacement fonts (glyphs, glyph_count).  An inserted text (is_text)
- * has its size in points, its colour, and its box (width, height; the box's
- * top left at its square's origin, y downward).
+ * One object's change: its state, its placement (the shown space's
+ * map from where it was to where it goes), the image put in its place
+ * (or inserted), and for an inserted object the map of an image's
+ * unit square onto the shown space.  A line of text given new words
+ * has them (text, UTF-8) and their codes in its font (codes,
+ * code_length bytes), the editor's copies; or their glyphs in the
+ * replacement fonts (glyphs, glyph_count).  An inserted text
+ * (is_text) has its size in points, its colour, and its box (width,
+ * height; the box's top left at its square's origin, y downward).
  */
 
 /*
- * One glyph of new words in a replacement font (ws175-p005): its font's
- * file, its number, its character; an inserted text's also its line,
- * where on it it starts (points from the box's left), and whether it is
- * not drawn (the space a line breaks at).
+ * One glyph of new words in a replacement font: its font's file, its
+ * number, its character; an inserted text's also its line, where on
+ * it it starts (points from the box's left), and whether it is not
+ * drawn (the space a line breaks at).
  */
 struct editor_glyph {
 	unsigned file;
@@ -142,8 +138,8 @@ struct editor_change {
 };
 
 /*
- * One replacement of the page's content (ws175-p004): length bytes from
- * offset replaced by count bytes of the replacements' text from from.
+ * One replacement of the page's content: length bytes from offset
+ * replaced by count bytes of the replacements' text from from.
  */
 struct editor_patch {
 	size_t offset;
@@ -161,10 +157,10 @@ struct editor_patches {
 };
 
 /*
- * One line of text of the page (ws175-p002b, design.md section 3.1): its
- * shown strings (first and count in the scan's), its flags
- * (PDF_EDIT_OBJECT_*), its corners, its characters in UTF-8 (in the
- * editor's arena), its font's name and its size as shown.
+ * One line of text of the page: its shown strings (first and count in
+ * the scan's), its flags (PDF_EDIT_OBJECT_*), its corners, its
+ * characters in UTF-8 (in the editor's arena), its font's name and
+ * its size as shown.
  */
 struct editor_line {
 	size_t first;
@@ -177,12 +173,12 @@ struct editor_line {
 };
 
 /*
- * One page's editor: the document and the page, the decoded content, the
- * scan of it, the page's PDF_EDIT_PAGE_* state, the changes of the
- * objects -- the page's images and graphics, then its lines of text, then
- * the inserted ones --, the lines, the images given, and the arena of the
- * preview's objects and the lines' text.  A blank editor (ws175-p007) owns
- * its document, one empty page made for it.
+ * One page's editor: the document and the page, the decoded content,
+ * the scan of it, the page's PDF_EDIT_PAGE_* state, the changes of
+ * the objects -- the page's images and graphics, then its lines of
+ * text, then the inserted ones --, the lines, the images given, and
+ * the arena of the preview's objects and the lines' text.  A blank
+ * editor owns its document, one empty page made for it.
  */
 struct pdf_page_editor {
 	struct pdf_document *document;
@@ -284,7 +280,7 @@ pdf_page_editor_open(
 		return error;
 	}
 
-	/* A stream that was not read keeps the page from being edited (design.md [M5]). */
+	/* A stream that was not read keeps the page from being edited. */
 	if ((read_flags & PDF_DISPLAY_SKIPPED) != 0U)
 		opened->status |= PDF_EDIT_PAGE_SKIPPED;
 	if ((read_flags & PDF_DISPLAY_LIMITED) != 0U)
@@ -357,11 +353,11 @@ pdf_page_editor_close(
 }
 
 /*
- * Opens a blank editor (ws175-p007, design.md [N2]): the editor of an
- * empty page of a size (points), without objects of its own, for the
- * images inserted on a page of Notes' own (a new page, or one whose
- * content is Notes' strokes), which pdf_writer_draw_page_editor draws.
- * Returns 0, EINVAL for a size that is not a page's, or ENOMEM.
+ * Opens a blank editor: the editor of an empty page of a size
+ * (points), without objects of its own, for the images inserted on a
+ * page of Notes' own (a new page, or one whose content is Notes'
+ * strokes), which pdf_writer_draw_page_editor draws.  Returns 0,
+ * EINVAL for a size that is not a page's, or ENOMEM.
  */
 int
 pdf_page_editor_blank(
@@ -551,7 +547,7 @@ pdf_page_editor_key(
 	if (editor == NULL || key == NULL)
 		return EINVAL;
 
-	/* A line of text: its first shown string's bytes and their fingerprint (design.md [H3]). */
+	/* A line of text: its first shown string's bytes and their fingerprint. */
 	if (index >= editor->scan.count && index < editor->scan.count + editor->line_count) {
 		show = &editor->scan.shows[editor->lines[index - editor->scan.count].first];
 		if (show->length > 0xffffffffUL)
@@ -657,7 +653,7 @@ pdf_page_editor_hit(
 	if (editor == NULL || index == NULL)
 		return EINVAL;
 
-	/* The visible objects first; an invisible line (an OCR layer) only where nothing else is (design.md [M9]). */
+	/* The visible objects first; an invisible line (an OCR layer) only where nothing else is. */
 	for (pass = 0; pass < 2; pass++) {
 		/* The object drawn last whose corners hold the point. */
 		best = EDITOR_NONE;
@@ -731,7 +727,7 @@ pdf_page_editor_delete(
 {
 	int error;
 
-	/* An object of a page that can be edited (a line of text too, ws175-p004). */
+	/* An object of a page that can be edited (a line of text too). */
 	error = editor_writable(editor, index);
 	if (error != 0)
 		return error;
@@ -743,10 +739,10 @@ pdf_page_editor_delete(
 
 /*
  * Moves and sizes an object: transform is the affine map of the shown
- * space (a point p goes to p times it, design.md [M1]) from where the page
- * (or the insertion) draws the object to where it goes.  A placement that
- * cannot be undone (no area) is refused.  Returns 0, EINVAL, ENOENT, or
- * EPERM.
+ * space (a point p goes to p times it) from where the page (or the
+ * insertion) draws the object to where it goes.  A placement that
+ * cannot be undone (no area) is refused.  Returns 0, EINVAL, ENOENT,
+ * or EPERM.
  */
 int
 pdf_page_editor_place(
@@ -760,7 +756,7 @@ pdf_page_editor_place(
 	size_t item;
 	int error;
 
-	/* An object of a page that can be edited (a line of text but an invisible one, ws175-p004, design.md [M9]), and a placement. */
+	/* An object of a page that can be edited (a line of text but an invisible one), and a placement. */
 	error = editor_writable(editor, index);
 	if (error != 0)
 		return error;
@@ -798,11 +794,11 @@ pdf_page_editor_place(
 }
 
 /*
- * Puts an image in an object's place (an image or a graphic of the page,
- * or an inserted image): the image fills the object's corners where they
- * are now, its own proportions kept, centred.  Returns 0, EINVAL for an
- * image that cannot be taken (a JPEG of four components, design.md [M15]),
- * ENOENT, EPERM, or ENOMEM.
+ * Puts an image in an object's place (an image or a graphic of the
+ * page, or an inserted image): the image fills the object's corners
+ * where they are now, its own proportions kept, centred.  Returns 0,
+ * EINVAL for an image that cannot be taken (a JPEG of four
+ * components), ENOENT, EPERM, or ENOMEM.
  */
 int
 pdf_page_editor_set_image(
@@ -884,13 +880,13 @@ pdf_page_editor_insert_image(
 }
 
 /*
- * Inserts a text over the page's objects (ws175-p005, design.md section
- * 3.6): text->utf8 (a break starts a line) in the replacement font asked
- * for (ORIGINAL is Sans; a character a font lacks drawn by the fallbacks),
- * text->font_size points high, in text->red, green and blue, its lines
- * wrapped at text->box_width points (0: not wrapped).  placement maps the
- * box's space (points, its top left the origin, y downward) onto the
- * shown space.  The new object comes after every other; *result says
+ * Inserts a text over the page's objects: text->utf8 (a break starts
+ * a line) in the replacement font asked for (ORIGINAL is Sans; a
+ * character a font lacks drawn by the fallbacks), text->font_size
+ * points high, in text->red, green and blue, its lines wrapped at
+ * text->box_width points (0: not wrapped).  placement maps the box's
+ * space (points, its top left the origin, y downward) onto the shown
+ * space.  The new object comes after every other; *result says
  * REPLACED (and MISSING).  Returns 0, EINVAL, EPERM, ENOTSUP (no
  * replacement font installed), or ENOMEM.
  */
@@ -1042,20 +1038,20 @@ pdf_page_editor_render(
 }
 
 /*
- * Builds the page's new content (design.md section 3.4): the page's own
- * within a level of its own, each changed object's bytes replaced (a
- * deleted or hidden one by nothing, a placed one wrapped in its own level
- * with its placement in the space in force, M = C_rec times S times
- * C_rec's inverse; one given an image drawn as that image fitted into its
+ * Builds the page's new content: the page's own within a level of its
+ * own, each changed object's bytes replaced (a deleted or hidden one
+ * by nothing, a placed one wrapped in its own level with its
+ * placement in the space in force, M = C_rec times S times C_rec's
+ * inverse; one given an image drawn as that image fitted into its
  * corners), the Q without a q left out, the text object and the q the
- * content left open closed; then the inserted images.  ws175-p004: a text
- * object with a changed line is normalized (its moves of the text
- * position left out, a TD's leading kept as TL, each shown string after
- * its own Tm, ' and " as Tj) and the line's strings moved (Tm' = Tm times
- * C_rec times S times C_rec's inverse), left out, or the first showing
- * its new words.  The replacements are gathered first and written in the
- * content's order.  An image is named prefix and names[its index].
- * Returns 0, EINVAL, or ENOMEM.
+ * content left open closed; then the inserted images.  A text object
+ * with a changed line is normalized (its moves of the text position
+ * left out, a TD's leading kept as TL, each shown string after its
+ * own Tm, ' and " as Tj) and the line's strings moved (Tm' = Tm times
+ * C_rec times S times C_rec's inverse), left out, or the first
+ * showing its new words.  The replacements are gathered first and
+ * written in the content's order.  An image is named prefix and
+ * names[its index].  Returns 0, EINVAL, or ENOMEM.
  */
 int
 pdf_editor_content(
@@ -1225,12 +1221,11 @@ editor_patch_objects(
 }
 
 /*
- * Gathers the replacements of the text objects that hold a changed (or
- * hidden) line (ws175-p004): each move of the text position left out (a
- * TD's leading kept as TL, design.md [H1]), each shown string written
- * after its own Tm and as Tj (' and "; a " keeps its spacing as Tw and Tc),
- * a changed line's strings moved, left out, or its first showing its new
- * words.
+ * Gathers the replacements of the text objects that hold a changed
+ * (or hidden) line: each move of the text position left out (a TD's
+ * leading kept as TL), each shown string written after its own Tm and
+ * as Tj (' and "; a " keeps its spacing as Tw and Tc), a changed
+ * line's strings moved, left out, or its first showing its new words.
  */
 static int
 editor_patch_text(
@@ -1303,7 +1298,7 @@ editor_patch_text(
 		error = editor_patch_add(patches, move->offset, move->length, from);
 	}
 
-	/* The marked content around a line with new words or deleted: its BDC without /ActualText (design.md [M10][N15]). */
+	/* The marked content around a line with new words or deleted: its BDC without /ActualText. */
 	for (at = 0; at < editor->scan.mark_count && error == 0; at++) {
 		stale = 0;
 		for (index = 0; index < editor->line_count && !stale; index++) {
@@ -1417,7 +1412,7 @@ editor_write_show(
 	/* Its operator. */
 	pdf_buffer_append(out, "Tm ", 3);
 
-	/* The line's new words in a replacement font (ws175-p005). */
+	/* The line's new words in a replacement font. */
 	if (change != NULL && change->glyphs != NULL) {
 		editor_write_glyphs(change, show, font_prefix, out);
 		return 0;
@@ -1448,10 +1443,10 @@ editor_write_show(
 
 /*
  * Writes a BDC whose properties (inline, or named in the page's
- * /Properties) have /ActualText without it (design.md [M10][N15]): its tag
- * as it was, its properties inline without the key (a named dictionary
- * that holds a reference is left as it is), BDC.  *replaced says whether
- * it wrote one.  Returns 0 or ENOMEM.
+ * /Properties) have /ActualText without it: its tag as it was, its
+ * properties inline without the key (a named dictionary that holds a
+ * reference is left as it is), BDC.  *replaced says whether it wrote
+ * one.  Returns 0 or ENOMEM.
  */
 static int
 editor_write_mark(
@@ -1689,15 +1684,15 @@ editor_patches_free(
 }
 
 /*
- * Lists the editor's page in an update with its changes (the editor's new
- * content, its images the document's from now), and opens it for drawing
- * over it, as pdf_writer_begin_page_over draws (the page as shown).  The
- * editor must be of the update's document, its page the next to list and
- * editable.  An image of Notes (its id) the update has already written
- * for another page is that page's (the same bytes; another image of the
- * same id is EINVAL); the others are compressed when that is shorter
- * (ws175-p006, design.md [H6] and [M6]).  Returns 0, EINVAL, EPERM,
- * ENOMEM, ENOSPC, or the failure of the page.
+ * Lists the editor's page in an update with its changes (the editor's
+ * new content, its images the document's from now), and opens it for
+ * drawing over it, as pdf_writer_begin_page_over draws (the page as
+ * shown).  The editor must be of the update's document, its page the
+ * next to list and editable.  An image of Notes (its id) the update
+ * has already written for another page is that page's (the same
+ * bytes; another image of the same id is EINVAL); the others are
+ * compressed when that is shorter.  Returns 0, EINVAL, EPERM, ENOMEM,
+ * ENOSPC, or the failure of the page.
  */
 int
 pdf_writer_begin_page_edited(
@@ -1748,7 +1743,7 @@ pdf_writer_begin_page_edited(
 		}
 	}
 
-	/* The replacement fonts' glyphs the new words use, the document's (ws175-p005). */
+	/* The replacement fonts' glyphs the new words use, the document's. */
 	error = editor_use_glyphs(writer, editor);
 	if (error != 0) {
 		free(names);
@@ -1832,12 +1827,12 @@ pdf_page_editor_read_image(
 }
 
 /*
- * Draws a blank editor's inserted images on the writer's open page, under
- * what is drawn on it next (ws175-p007, design.md [N2]): a page Notes made
- * or replaces, whose drawing is in the page's shown space.  The images
- * become the document's as pdf_writer_begin_page_edited makes them (an
- * image of Notes shared by its id).  Returns 0, EINVAL (not a blank
- * editor, no open page), ENOMEM, or ENOSPC.
+ * Draws a blank editor's inserted images on the writer's open page,
+ * under what is drawn on it next: a page Notes made or replaces,
+ * whose drawing is in the page's shown space.  The images become the
+ * document's as pdf_writer_begin_page_edited makes them (an image of
+ * Notes shared by its id).  Returns 0, EINVAL (not a blank editor, no
+ * open page), ENOMEM, or ENOSPC.
  */
 int
 pdf_writer_draw_page_editor(
@@ -1861,7 +1856,7 @@ pdf_writer_draw_page_editor(
 	(void)snprintf(prefix, sizeof(prefix), "%sIm", writer->name_prefix);
 	(void)snprintf(font_prefix, sizeof(font_prefix), "%sF", writer->name_prefix);
 
-	/* The replacement fonts' glyphs the inserted texts use, the document's (ws175-p005). */
+	/* The replacement fonts' glyphs the inserted texts use, the document's. */
 	error = editor_use_glyphs(writer, editor);
 	if (error != 0)
 		return error;
@@ -1875,7 +1870,7 @@ pdf_writer_draw_page_editor(
 		if (change->state == EDITOR_PLACED)
 			editor_multiply(change->square, change->placement, square);
 
-		/* A text, in the shown space (ws175-p005). */
+		/* A text, in the shown space. */
 		if (change->is_text) {
 			error = editor_draw_text(editor, change, square, identity, font_prefix, content);
 			if (error != 0)
@@ -1903,22 +1898,22 @@ pdf_writer_draw_page_editor(
 }
 
 /*
- * Gives a line of text new words (ws175-p004, p005; design.md section
- * 3.4): in its own font when the font is asked for and can write them --
- * each character a code of the font (its characters read backward) whose
- * glyph the font's embedded program draws (design.md [L5]: an outline,
- * but for white space) --, otherwise in a replacement font (the one asked
- * for, Sans when the line's own could not), each character a font lacks
- * drawn by the fallbacks (JetBrains Mono, then Droid Sans Fallback), one
- * no font has left out.  The line's other strings go; its first shows the
- * words where it starts, in its state (colour and spacing, design.md
- * [M3]), a replacement font chosen around them and the line's own font
- * chosen again after them (the plan's change of 2026-10-06: the text
- * object is not split).  *result says ORIGINAL, or REPLACED (and MISSING).
- * Returns 0, EINVAL (not a line, words that are not UTF-8 or that break
- * the line), ENOTSUP (no replacement font is installed: NEEDS_FONT, or the
- * line's font has a name too long to choose again), EPERM (an invisible
- * line, a page that cannot be edited), or ENOMEM.
+ * Gives a line of text new words: in its own font when the font is
+ * asked for and can write them -- each character a code of the font
+ * (its characters read backward) whose glyph the font's embedded
+ * program draws (an outline, but for white space) --, otherwise in a
+ * replacement font (the one asked for, Sans when the line's own could
+ * not), each character a font lacks drawn by the fallbacks (JetBrains
+ * Mono, then Droid Sans Fallback), one no font has left out.  The
+ * line's other strings go; its first shows the words where it starts,
+ * in its state (colour and spacing), a replacement font chosen around
+ * them and the line's own font chosen again after them (the plan's
+ * change of 2026-10-06: the text object is not split).  *result says
+ * ORIGINAL, or REPLACED (and MISSING).  Returns 0, EINVAL (not a
+ * line, words that are not UTF-8 or that break the line), ENOTSUP (no
+ * replacement font is installed: NEEDS_FONT, or the line's font has a
+ * name too long to choose again), EPERM (an invisible line, a page
+ * that cannot be edited), or ENOMEM.
  */
 int
 pdf_page_editor_set_text(
@@ -1942,7 +1937,7 @@ pdf_page_editor_set_text(
 	int missing;
 	int error;
 
-	/* New words (a caller of ws175-p004's size has no size or colour), a result. */
+	/* New words (a caller of size has no size or colour), a result. */
 	if (text == NULL || result == NULL || text->size < EDITOR_TEXT_SIZE_P004 || text->utf8 == NULL)
 		return EINVAL;
 	memset(&given, 0, sizeof(given));
@@ -2647,14 +2642,13 @@ editor_writable(
 }
 
 /*
- * Gathers the page's shown strings into lines (design.md section 3.1): a
- * string joins the line before it when it is of the same text object, or
- * of the next one with nothing drawn and no graphics state changed between
- * (design.md [M9][N16]), in the same font, size and visibility, the same
- * direction and baseline (within a quarter of the size), and starts within
- * three sizes of where the line ends.  The strings of a text object that
- * clips (rendering modes 4 to 7, design.md [H2]) and empty ones are left
- * out.  Returns 0 or ENOMEM.
+ * Gathers the page's shown strings into lines: a string joins the
+ * line before it when it is of the same text object, or of the next
+ * one with nothing drawn and no graphics state changed between, in
+ * the same font, size and visibility, the same direction and baseline
+ * (within a quarter of the size), and starts within three sizes of
+ * where the line ends.  The strings of a text object that clips and
+ * empty ones are left out.  Returns 0 or ENOMEM.
  */
 static int
 editor_lines(
@@ -2685,7 +2679,7 @@ editor_lines(
 			joins = editor_joins(&editor->scan.shows[line->first + line->count - 1U], show);
 		}
 
-		/* The line grows by it (and by an empty string between, ws175-p004: its strings are a range). */
+		/* The line grows by it (and by an empty string between, its strings are a range). */
 		if (joins) {
 			line->count = at - line->first + 1U;
 			continue;
@@ -2951,13 +2945,13 @@ editor_grow(
 }
 
 /*
- * Takes an image given: a JPEG of one or three components (its bytes as
- * they are), 8-bit RGBA (split into RGB samples and, when some pixel is
- * not opaque, an alpha mask), a PNG whose rows are taken as they are, or
- * such rows read back (ws175-p006), with its orientation and id, and the
- * digest by which an update shares it.  Returns 0, EINVAL, E2BIG past the
- * largest side or the most pixels, ENOTSUP for a PNG of another kind, or
- * ENOMEM.
+ * Takes an image given: a JPEG of one or three components (its bytes
+ * as they are), 8-bit RGBA (split into RGB samples and, when some
+ * pixel is not opaque, an alpha mask), a PNG whose rows are taken as
+ * they are, or such rows read back, with its orientation and id, and
+ * the digest by which an update shares it.  Returns 0, EINVAL, E2BIG
+ * past the largest side or the most pixels, ENOTSUP for a PNG of
+ * another kind, or ENOMEM.
  */
 static int
 editor_take_image(
@@ -3012,7 +3006,7 @@ editor_take_image(
 		return E2BIG;
 	}
 
-	/* A JPEG: Gray or RGB, its bytes as they are (CMYK is refused, design.md [M15]). */
+	/* A JPEG: Gray or RGB, its bytes as they are (CMYK is refused). */
 	if (given.kind == PDF_IMAGE_SOURCE_JPEG) {
 		if (given.components != 1 && given.components != 3)
 			return EINVAL;
@@ -3122,7 +3116,7 @@ editor_quad(
 	double placed[8];
 	int fitted;
 
-	/* An inserted image: its square where its placement takes it; an inserted text: its box (ws175-p005). */
+	/* An inserted image: its square where its placement takes it; an inserted text: its box. */
 	change = &editor->changes[index];
 	if (change->inserted) {
 		memcpy(square, change->square, sizeof(square));
@@ -3146,7 +3140,7 @@ editor_quad(
 		return;
 	}
 
-	/* A line of text: its corners, where its placement takes them (ws175-p004). */
+	/* A line of text: its corners, where its placement takes them. */
 	if (index >= editor->scan.count) {
 		memcpy(quad, editor->lines[index - editor->scan.count].quad, 8U * sizeof(double));
 		if (change->state == EDITOR_PLACED) {
@@ -3234,11 +3228,11 @@ editor_fit(
 }
 
 /*
- * Appends the drawing of an image named prefix and name, its unit square
- * as shown mapped by square onto the shown space, where the matrix in
- * force is ctm: q M cm /Name Do Q with M = O times square times ctm's
- * inverse, O the map of the image's samples onto it as shown (its EXIF
- * orientation, ws175-p006).  Returns 0 or EINVAL.
+ * Appends the drawing of an image named prefix and name, its unit
+ * square as shown mapped by square onto the shown space, where the
+ * matrix in force is ctm: q M cm /Name Do Q with M = O times square
+ * times ctm's inverse, O the map of the image's samples onto it as
+ * shown (its EXIF orientation).  Returns 0 or EINVAL.
  */
 static int
 editor_draw_image(
@@ -3295,10 +3289,9 @@ editor_draw_image(
 }
 
 /*
- * Makes the preview's resources: the page's, by a shallow copy (the values
- * stay the document's objects, design.md [N5]), with the editor's images
- * added to its XObject dictionary under the preview's names.  Returns 0
- * or ENOMEM.
+ * Makes the preview's resources: the page's, by a shallow copy, with
+ * the editor's images added to its XObject dictionary under the
+ * preview's names.  Returns 0 or ENOMEM.
  */
 static int
 editor_preview_resources(
@@ -3340,7 +3333,7 @@ editor_preview_resources(
 			own_xobjects = NULL;
 	}
 
-	/* The page's fonts, when replacement fonts are added to them (ws175-p005). */
+	/* The page's fonts, when replacement fonts are added to them. */
 	used = editor_fonts_used(editor);
 	own_fonts = NULL;
 	if (own != NULL && used != 0U) {
@@ -3400,7 +3393,7 @@ editor_preview_resources(
 			return error;
 	}
 
-	/* The page's fonts and the replacement fonts under the preview's names (ws175-p005). */
+	/* The page's fonts and the replacement fonts under the preview's names. */
 	if (used != 0U) {
 		fcapacity = PDF_EDIT_FILES;
 		if (own_fonts != NULL)
@@ -3480,7 +3473,7 @@ editor_preview_image(
 	if (error != 0)
 		return NULL;
 
-	/* A PNG's rows: Flate with the PNG predictor (ws175-p006). */
+	/* A PNG's rows: Flate with the PNG predictor. */
 	if (image->rows) {
 		parameters = editor_dictionary(arena, 4);
 		if (parameters == NULL)
@@ -3975,7 +3968,7 @@ editor_invert(
 	return 0;
 }
 
-/* Appends a number with nine decimals (design.md [L4]: four would show in a small scale of a large page). */
+/* Appends a number with nine decimals (four would show in a small scale of a large page). */
 static void
 editor_number(
 	struct pdf_buffer *buffer,
@@ -4086,13 +4079,13 @@ editor_inside(
 }
 
 /*
- * Reads a page's text (ws128-p004): the characters of the editor's lines
- * in their order, each with its glyph's corners, a space between two
- * strings of a line apart by more than a fifth of the size (its corners
- * the gap), and LINE_END on each line's last character; then the text the
+ * Reads a page's text: the characters of the editor's lines in their
+ * order, each with its glyph's corners, a space between two strings
+ * of a line apart by more than a fifth of the size (its corners the
+ * gap), and LINE_END on each line's last character; then the text the
  * form XObjects the page draws show, in the order shown, in lines of
- * their own (ws177-p040).  Returns 0, EINVAL, ENOMEM, or the failure of
- * reading the page.
+ * their own.  Returns 0, EINVAL, ENOMEM, or the failure of reading
+ * the page.
  */
 int
 pdf_page_text_open(
@@ -4214,10 +4207,10 @@ pdf_page_text_close(
 }
 
 /*
- * Adds the text the page's forms show (ws177-p040) after what the page's
- * text holds: a line ends before each character the scan says starts one,
- * and a space (its corners the gap) stands before each it says is apart.
- * The text has room for each character and a space before it.
+ * Adds the text the page's forms show after what the page's text
+ * holds: a line ends before each character the scan says starts one,
+ * and a space (its corners the gap) stands before each it says is
+ * apart.  The text has room for each character and a space before it.
  */
 static void
 editor_form_text(

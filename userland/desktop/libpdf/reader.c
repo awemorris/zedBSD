@@ -8,25 +8,26 @@
 /*
  * The PDF reader of libpdf.
  *
- * It reads the documents libpdf's writer produces (plan/ws079/design-pdf.md
- * sections 1 to 3) and, from stage 2, those of other programs: classic
- * cross-reference tables and cross-reference streams (with hybrid files'
- * /XRefStm), older sections through /Prev, indirect objects found through
- * them, directly or inside object streams, the page tree, the attached
- * edit data and the page content streams.  A file whose cross-references
- * cannot be read is repaired by finding its objects in its bytes.
- * An encrypted document (stage 3) is read through the standard security
- * handler with the empty user password (crypt.c): the strings of each
- * object loaded from the file and the data of each stream are decrypted;
- * one that needs a password is EACCES, and pdf_document_encrypted() tells
- * encryption apart.  It also gives an update (update.c) the parts of the
- * document a new revision refers to: the trailer, the catalog, the pages'
- * references and the revisions' sections.
+ * It reads the documents libpdf's writer produces and those of other
+ * programs: classic cross-reference tables and cross-reference
+ * streams (with hybrid files' /XRefStm), older sections through
+ * /Prev, indirect objects found through them, directly or inside
+ * object streams, the page tree, the attached edit data and the page
+ * content streams.  A file whose cross-references cannot be read is
+ * repaired by finding its objects in its bytes.  An encrypted
+ * document (stage 3) is read through the standard security handler
+ * with the empty user password (crypt.c): the strings of each object
+ * loaded from the file and the data of each stream are decrypted; one
+ * that needs a password is EACCES, and pdf_document_encrypted() tells
+ * encryption apart.  It also gives an update (update.c) the parts of
+ * the document a new revision refers to: the trailer, the catalog,
+ * the pages' references and the revisions' sections.
  *
- * The file is not trusted.  The whole file is held in memory, every offset
- * and length read from it is checked against its size, objects are loaded
- * once and a loop of objects that need each other is refused, and the page
- * and name trees are walked at most once per node and to a bounded depth.
+ * The file is not trusted.  The whole file is held in memory, every
+ * offset and length read from it is checked against its size, objects
+ * are loaded once and a loop of objects that need each other is
+ * refused, and the page and name trees are walked at most once per
+ * node and to a bounded depth.
  */
 
 #include <errno.h>
@@ -504,13 +505,13 @@ pdf_document_page_box(
 /*
  * Computes the SHA-256 of a page's content.
  *
- * The content is the page's content streams, decoded and joined in the
- * order /Contents lists them; a page without content hashes no bytes.
- * Notes compares it with the hash its edit data recorded to learn whether
- * another program changed the page.  A stream without a filter is hashed
- * as it is; one compressed with Flate alone (ws216-p002, as the writer
- * compresses Notes' pages) is decoded first, up to 64 MiB; any other
- * filter is ENOTSUP.
+ * The content is the page's content streams, decoded and joined in
+ * the order /Contents lists them; a page without content hashes no
+ * bytes.  Notes compares it with the hash its edit data recorded to
+ * learn whether another program changed the page.  A stream without a
+ * filter is hashed as it is; one compressed with Flate alone (as the
+ * writer compresses Notes' pages) is decoded first, up to 64 MiB; any
+ * other filter is ENOTSUP.
  */
 int
 pdf_document_page_content_hash(
@@ -953,7 +954,7 @@ pdf_reader_set_font_cache(
 
 /*
  * Reports the replacement fonts the editors of a document draw with
- * (replace.c, ws175-p005; NULL until made).
+ * (replace.c).
  */
 struct pdf_edit_fonts *
 pdf_reader_edit_fonts(
@@ -1061,8 +1062,8 @@ pdf_reader_page_reference(
 }
 
 /*
- * Reports a page's boxes and rotation, its own or those it inherits from
- * the page tree (ws175-p009: a clean copy writes them on the page); one it
+ * Reports a page's boxes and rotation, its own or those it inherits
+ * from the page tree (a clean copy writes them on the page); one it
  * has nowhere is NULL.
  */
 int

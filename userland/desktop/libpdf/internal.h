@@ -6,9 +6,10 @@
  */
 
 /*
- * libpdf's private declarations for the reader: the objects a document is
- * made of, the arena they live in, and the lexer and parser that object.c
- * provides to reader.c.  None of these leave the library (exports.map).
+ * libpdf's private declarations for the reader: the objects a
+ * document is made of, the arena they live in, and the lexer and
+ * parser that object.c provides to reader.c.  None of these leave the
+ * library (exports.map).
  */
 
 #ifndef LIBPDF_INTERNAL_H
@@ -17,10 +18,10 @@
 #include <stddef.h>
 #include <stdint.h>
 
-/* The deepest nesting of arrays and dictionaries, and of page and name trees (design-pdf.md section 4.3). */
+/* The deepest nesting of arrays and dictionaries, and of page and name trees. */
 #define PDF_READER_DEPTH_MAX 32
 
-/* The most bytes the objects of one document may take, the decode limit of design-pdf.md section 4.3. */
+/* The most bytes the objects of one document may take. */
 #define PDF_READER_ARENA_MAX ((size_t)256 * 1024 * 1024)
 
 /* The longest name, twice what the PDF reference's implementation limits allow. */
@@ -136,7 +137,7 @@ struct pdf_token {
 	size_t length;
 };
 
-/* The most bytes one stream may decode to, the decode limit of design-pdf.md section 4.3. */
+/* The most bytes one stream may decode to. */
 #define PDF_FILTER_OUTPUT_MAX ((size_t)256 * 1024 * 1024)
 
 /* The longest side of an image, in samples. */
@@ -273,14 +274,14 @@ struct pdf_font_cache;
 /*
  * What one character code of a shown string draws.
  *
- * width is the horizontal displacement in ems of the font size (a vertical
- * font's glyph moves by vertical_advance instead, from the origin
- * origin_x, origin_y).  When drawable, the outline (verbs and points) is in
- * ems with y upward, and transform (a b c d) maps it into text space before
- * the font size: it narrows or leans a substitute.  bold is the width, in
- * ems, of the stroke that thickens a substitute standing in for a bold
- * face.  missing says the code draws the font's missing glyph (glyph 0,
- * ws175-p010).
+ * width is the horizontal displacement in ems of the font size (a
+ * vertical font's glyph moves by vertical_advance instead, from the
+ * origin origin_x, origin_y).  When drawable, the outline (verbs and
+ * points) is in ems with y upward, and transform (a b c d) maps it
+ * into text space before the font size: it narrows or leans a
+ * substitute.  bold is the width, in ems, of the stroke that thickens
+ * a substitute standing in for a bold face.  missing says the code
+ * draws the font's missing glyph.
  */
 struct pdf_glyph {
 	double width;
@@ -353,16 +354,16 @@ int pdf_shading_image(struct pdf_document *document, struct pdf_object *object, 
 void pdf_reader_set_font_cache(struct pdf_document *document, struct pdf_font_cache *cache, void (*release)(struct pdf_font_cache *cache));
 
 /*
- * One object of a page's content the editor can change (ws175-p002, the
- * scan of design.md section 3.1): an image (an image XObject's Do, or an
- * inline image) or a graphic (a form XObject's Do) at the content's top
- * level.  offset and length are its bytes in the page's decoded content
- * (the streams joined as the interpreter reads them), from its first
- * operand to the end of its operator (an inline image from BI to EI); ctm
- * is the matrix in force (user space to the shown space, C_rec), quad the
- * corners it covers in the shown space (the image's top left, top right,
- * bottom right and bottom left; a form's box the same way), width and
- * height an image's samples, clipped whether a clip was in force, and
+ * One object of a page's content the editor can change: an image (an
+ * image XObject's Do, or an inline image) or a graphic (a form
+ * XObject's Do) at the content's top level.  offset and length are
+ * its bytes in the page's decoded content (the streams joined as the
+ * interpreter reads them), from its first operand to the end of its
+ * operator (an inline image from BI to EI); ctm is the matrix in
+ * force (user space to the shown space, C_rec), quad the corners it
+ * covers in the shown space (the image's top left, top right, bottom
+ * right and bottom left; a form's box the same way), width and height
+ * an image's samples, clipped whether a clip was in force, and
  * fingerprint the first bytes of the SHA-256 of its bytes.
  */
 struct pdf_scan_object {
@@ -378,28 +379,28 @@ struct pdf_scan_object {
 };
 
 /*
- * One shown string of a page's top level (ws175-p002b, design.md section
- * 3.1): the operator's bytes (first operand to the operator: Tj, TJ, ' or
- * "), the text object it is in (its BT's number on the page), the text
- * matrix before its first glyph (after the line move of ' and ") and after
- * its last, the matrix in force, the font and the text state, the fill
- * colour when it is RGB, gray or CMYK (fill_known), the characters it
- * stands for (characters_from and characters_count in the scan's
- * characters), the corners of its glyphs' line (from a descent of 0.2 to an
- * ascent of 0.8 of the size), how many operators that draw or change the
+ * One shown string of a page's top level: the operator's bytes (first
+ * operand to the operator: Tj, TJ, ' or "), the text object it is in
+ * (its BT's number on the page), the text matrix before its first
+ * glyph (after the line move of ' and ") and after its last, the
+ * matrix in force, the font and the text state, the fill colour when
+ * it is RGB, gray or CMYK (fill_known), the characters it stands for
+ * (characters_from and characters_count in the scan's characters),
+ * the corners of its glyphs' line (from a descent of 0.2 to an ascent
+ * of 0.8 of the size), how many operators that draw or change the
  * graphics state came since the shown string before it (the lines of
  * adjacent text objects join only without any, [M9][N16]), the marked
- * content opened since its text object began (marked_depth, design.md
- * [M10]), and its flags (SCAN_SHOW_*).
+ * content opened since its text object began (marked_depth), and its
+ * flags (SCAN_SHOW_*).
  */
 #define PDF_SCAN_SHOW_UNKNOWN	0x1U
 #define PDF_SCAN_SHOW_TYPE3	0x2U
 #define PDF_SCAN_SHOW_VERTICAL	0x4U
 
-/* The longest font name of the resources a shown string keeps (ws175-p005). */
+/* The longest font name of the resources a shown string keeps. */
 #define PDF_SCAN_FONT_NAME_MAX	64
 
-/* The operator of a shown string (ws175-p004): Tj, TJ, ' or ". */
+/* The operator of a shown string: Tj, TJ, ' or ". */
 #define PDF_SCAN_SHOW_TJ	0U
 #define PDF_SCAN_SHOW_ARRAY	1U
 #define PDF_SCAN_SHOW_NEXT	2U
@@ -434,8 +435,8 @@ struct pdf_scan_show {
 };
 
 /*
- * One text object of a page's top level (ws175-p004): the offset of its BT
- * and the end of its ET (ended: there is one) in the decoded content.
+ * One text object of a page's top level: the offset of its BT and the
+ * end of its ET (ended: there is one) in the decoded content.
  */
 struct pdf_scan_block {
 	size_t begin;
@@ -444,9 +445,9 @@ struct pdf_scan_block {
 };
 
 /*
- * One operator that moves the text position inside a text object of the
- * page's top level (Td, TD, T* or Tm; ws175-p004, design.md section 3.4):
- * its bytes, its text object, and for TD the leading it sets (sets_leading).
+ * One operator that moves the text position inside a text object of
+ * the page's top level (Td, TD, T* or Tm): its bytes, its text
+ * object, and for TD the leading it sets (sets_leading).
  */
 struct pdf_scan_move {
 	size_t offset;
@@ -457,9 +458,9 @@ struct pdf_scan_move {
 };
 
 /*
- * One marked content of the page's top level opened by BDC (ws175-p004,
- * design.md [M10]): the BDC's bytes (its tag, its properties and the
- * operator) and the end of its EMC (0: not closed).
+ * One marked content of the page's top level opened by BDC: the BDC's
+ * bytes (its tag, its properties and the operator) and the end of its
+ * EMC (0: not closed).
  */
 struct pdf_scan_mark {
 	size_t offset;
@@ -468,20 +469,21 @@ struct pdf_scan_mark {
 };
 
 /*
- * What the scan of a page's content found: its objects in the order of the
- * content, the q left open at its end, the Q that had no q to restore
- * (their offsets; each is one byte, "Q"), whether the content ended inside
- * a text object (BT without its ET), whether objects were left out (past
- * the limit of q's nesting, or after the content stopped), and the
- * page's matrix from its user space to the shown space (B, the matrix in
- * force where the content starts).  ws128-p004: each character's corners
- * in the shown space (character_quads, eight numbers a character: its
- * code's glyph from the descent to the ascent, the characters of one code
- * sharing them), for the page's text.  ws177-p040: the characters shown
- * inside the form XObjects the page draws (not inside a Type 3 glyph),
- * apart from the page's own, which the editor does not read: their corners
- * as character_quads', and what stands before each (form_breaks:
- * PDF_SCAN_FORM_*), decided as each is noted.
+ * What the scan of a page's content found: its objects in the order
+ * of the content, the q left open at its end, the Q that had no q to
+ * restore (their offsets; each is one byte, "Q"), whether the content
+ * ended inside a text object (BT without its ET), whether objects
+ * were left out (past the limit of q's nesting, or after the content
+ * stopped), and the page's matrix from its user space to the shown
+ * space (B, the matrix in force where the content starts).  Each
+ * character's corners in the shown space (character_quads, eight
+ * numbers a character: its code's glyph from the descent to the
+ * ascent, the characters of one code sharing them), for the page's
+ * text.  The characters shown inside the form XObjects the page draws
+ * (not inside a Type 3 glyph), apart from the page's own, which the
+ * editor does not read: their corners as character_quads', and what
+ * stands before each (form_breaks: PDF_SCAN_FORM_*), decided as each
+ * is noted.
  */
 #define PDF_SCAN_FORM_SAME	0U
 #define PDF_SCAN_FORM_SPACE	1U
@@ -534,7 +536,7 @@ int pdf_content_scan(struct pdf_document *document, size_t index, struct pdf_sca
 void pdf_scan_free(struct pdf_scan *scan);
 int pdf_content_render(struct pdf_document *document, size_t index, const unsigned char *content, size_t size, struct pdf_object *resources, struct pdf_display_list **list);
 
-/* A font's /ToUnicode CMap (tounicode.c, ws175-p002b): which characters each code stands for. */
+/* A font's /ToUnicode CMap (tounicode.c): which characters each code stands for. */
 struct pdf_tounicode;
 int pdf_tounicode_parse(const unsigned char *data, size_t size, struct pdf_tounicode **map);
 int pdf_tounicode_lookup(const struct pdf_tounicode *map, unsigned code, unsigned length, uint32_t *characters, size_t capacity, size_t *count);
@@ -542,19 +544,16 @@ int pdf_tounicode_reverse(const struct pdf_tounicode *map, uint32_t character, u
 void pdf_tounicode_free(struct pdf_tounicode *map);
 
 /*
- * The replacement fonts the editor writes new words in (replace.c,
- * ws175-p005, design.md section 4.1 as updated 2026-10-06): the desktop's
- * Mahora Regular (Sans) and Mahora Mono (Mono), and for the characters a
- * font lacks its fallbacks JetBrains Mono, then Droid Sans Fallback (CJK).
- * A document keeps them (their faces and the preview's font objects) until
- * it closes, design.md [H5].
+ * The replacement fonts the editor writes new words in replace.c.
  */
 #define PDF_EDIT_FILE_SANS		0U
 #define PDF_EDIT_FILE_MONO		1U
 #define PDF_EDIT_FILE_FALLBACK_MONO	2U
 #define PDF_EDIT_FILE_FALLBACK		3U
 #define PDF_EDIT_FILES			4U
+
 struct pdf_edit_fonts;
+
 struct pdf_edit_fonts *pdf_reader_edit_fonts(struct pdf_document *document);
 void pdf_reader_set_edit_fonts(struct pdf_document *document, struct pdf_edit_fonts *fonts, void (*release)(struct pdf_edit_fonts *fonts));
 int pdf_edit_fonts_of(struct pdf_document *document, struct pdf_edit_fonts **fonts);
@@ -565,7 +564,7 @@ int pdf_edit_font_object(struct pdf_edit_fonts *fonts, unsigned file, struct pdf
 int pdf_edit_font_read(unsigned file, unsigned char **data, size_t *size);
 const char *pdf_edit_font_name(unsigned file);
 
-/* The subset of a TrueType font a document embeds, and the font's embedding permission (subset.c, ws175-p005). */
+/* The subset of a TrueType font a document embeds, and the font's embedding permission (subset.c). */
 int pdf_truetype_subset(const unsigned char *data, size_t size, const unsigned char *used, size_t glyph_count, unsigned char **out, size_t *out_size);
 int pdf_truetype_permission(const unsigned char *data, size_t size, int *allowed, int *whole);
 struct pdf_truetype_metrics {
@@ -581,7 +580,7 @@ struct pdf_truetype_metrics {
 int pdf_truetype_metrics(const unsigned char *data, size_t size, struct pdf_truetype_metrics *metrics);
 int pdf_truetype_advance(const unsigned char *data, size_t size, unsigned glyph, unsigned *advance);
 
-/* A PNG whose compressed rows a PDF image takes as they are, and the check of such rows (intake.c, ws175-p006). */
+/* A PNG whose compressed rows a PDF image takes as they are, and the check of such rows (intake.c). */
 int pdf_png_rows(const unsigned char *png, size_t size, size_t *width, size_t *height, int *components, unsigned char **rows, size_t *length);
 int pdf_png_check_rows(const unsigned char *rows, size_t length, size_t width, size_t height, int components);
 

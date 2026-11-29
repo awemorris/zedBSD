@@ -317,4 +317,5 @@ CONFIG_USERLAND_PROGRAMS          += \
 	noto-color-emoji \
 	ca-certificates \
 	mview \
-	zgears
+	zgears \
+	chromium

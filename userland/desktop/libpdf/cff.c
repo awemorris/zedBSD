@@ -6,22 +6,23 @@
  */
 
 /*
- * The Compact Font Format programs of libpdf's reader (stage 3 of
- * design-pdf.md): an embedded /FontFile3 of subtype Type1C or
- * CIDFontType0C (and the CFF table of an OpenType font), read as Adobe
- * Technical Notes #5176 (CFF) and #5177 (Type 2 charstrings) describe.
+ * The Compact Font Format programs of libpdf's reader: an
+ * embedded/FontFile3 of subtype Type1C or CIDFontType0C (and the CFF
+ * table of an OpenType font), read as Adobe Technical Notes #5176
+ * (CFF) and #5177 (Type 2 charstrings) describe.
  *
- * The first font of the program is read: its Top DICT, the CharStrings
- * INDEX, the charset (glyph names, or the CIDs of a CID-keyed font), the
- * program's own encoding, the private DICT with its local subroutines,
- * and for a CID-keyed font the FDArray and FDSelect that give each glyph
- * its private DICT and matrix.  A glyph's Type 2 charstring runs through
- * every drawing operator, the flex operators and the arithmetic ones; the
- * hints are counted only to skip hintmask's bytes.
+ * The first font of the program is read: its Top DICT, the
+ * CharStrings INDEX, the charset (glyph names, or the CIDs of a
+ * CID-keyed font), the program's own encoding, the private DICT with
+ * its local subroutines, and for a CID-keyed font the FDArray and
+ * FDSelect that give each glyph its private DICT and matrix.  A
+ * glyph's Type 2 charstring runs through every drawing operator, the
+ * flex operators and the arithmetic ones; the hints are counted only
+ * to skip hintmask's bytes.
  *
- * The program is not trusted: every offset and count is checked against
- * the program's size, and the stack, the call depth and the operators
- * run are bounded.
+ * The program is not trusted: every offset and count is checked
+ * against the program's size, and the stack, the call depth and the
+ * operators run are bounded.
  */
 
 #include <errno.h>
@@ -40,8 +41,8 @@
 #define CFF_REAL_MAX 64
 
 /*
- * One INDEX: count objects whose bytes lie between offsets that are one
- * based from the byte before the data.
+ * One INDEX: count objects whose bytes lie between offsets that are
+ * one based from the byte before the data.
  */
 struct cff_index {
 	const unsigned char *offsets;
@@ -52,8 +53,9 @@ struct cff_index {
 };
 
 /*
- * What the reader takes from a Top DICT, a font DICT or a private DICT
- * (each kind uses its own fields; -1 is an offset the DICT did not give).
+ * What the reader takes from a Top DICT, a font DICT or a private
+ * DICT (each kind uses its own fields; -1 is an offset the DICT did
+ * not give).
  */
 struct cff_dict {
 	long charset;
@@ -73,9 +75,9 @@ struct cff_dict {
 };
 
 /*
- * A glyph's charstring while it runs: the argument stack, the transient
- * array, the pen, the width, the stems counted for hintmask, and the
- * operators run so far.
+ * A glyph's charstring while it runs: the argument stack, the
+ * transient array, the pen, the width, the stems counted for
+ * hintmask, and the operators run so far.
  */
 struct cff_run {
 	struct pdf_charstrings *font;
@@ -132,8 +134,8 @@ static long subr_bias(size_t count);
 
 /*
  * Reads a CFF font program: its first font's glyphs, names or CIDs,
- * encoding and private DICTs.  The program points into data, which the
- * caller keeps as long as the program.
+ * encoding and private DICTs.  The program points into data, which
+ * the caller keeps as long as the program.
  */
 int
 pdf_cff_open(
@@ -309,8 +311,8 @@ pdf_cff_open(
 }
 
 /*
- * Runs a glyph's charstring into the path; *width is its advance in glyph
- * space.
+ * Runs a glyph's charstring into the path; *width is its advance in
+ * glyph space.
  */
 void
 pdf_cff_run(
@@ -515,8 +517,8 @@ read_dict(
 }
 
 /*
- * Applies one DICT operator (an escaped one is 1200 plus its second byte)
- * to the fields the reader keeps.
+ * Applies one DICT operator (an escaped one is 1200 plus its second
+ * byte) to the fields the reader keeps.
  */
 static void
 apply_operator(
@@ -745,8 +747,9 @@ read_private(
 }
 
 /*
- * Reads the charset into each glyph's SID (or CID): one of the predefined
- * charsets by its number, or a charset of format 0, 1 or 2 at an offset.
+ * Reads the charset into each glyph's SID (or CID): one of the
+ * predefined charsets by its number, or a charset of format 0, 1 or 2
+ * at an offset.
  */
 static int
 read_charset(
@@ -1060,8 +1063,9 @@ glyph_of_sid(
 }
 
 /*
- * Reads a CID-keyed font's FDArray (its font DICTs, each with a private
- * DICT and perhaps a matrix) and its FDSelect (each glyph's font DICT).
+ * Reads a CID-keyed font's FDArray (its font DICTs, each with a
+ * private DICT and perhaps a matrix) and its FDSelect (each glyph's
+ * font DICT).
  */
 static int
 read_cid_fonts(
@@ -1219,8 +1223,8 @@ read_u16(
 }
 
 /*
- * Runs a charstring or a subroutine: numbers go on the stack, operators
- * take them.  Damage ends the glyph where it stands.
+ * Runs a charstring or a subroutine: numbers go on the stack,
+ * operators take them.  Damage ends the glyph where it stands.
  */
 static void
 run_charstring(
@@ -1502,8 +1506,8 @@ run_escape(
 }
 
 /*
- * Runs an arithmetic operator on the top of the stack.  Reports 1 when it
- * ran, 0 for another operator or missing operands.
+ * Runs an arithmetic operator on the top of the stack.  Reports 1
+ * when it ran, 0 for another operator or missing operands.
  */
 static int
 run_arithmetic(
@@ -1715,8 +1719,8 @@ run_stack_operator(
 
 /*
  * Takes the width from the bottom of the stack when the first
- * stack-clearing operator has one more argument than it takes (extra is
- * how many it takes; hstem-like operators take pairs).
+ * stack-clearing operator has one more argument than it takes (extra
+ * is how many it takes; hstem-like operators take pairs).
  */
 static void
 take_width(

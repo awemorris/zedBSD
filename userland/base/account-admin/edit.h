@@ -6,14 +6,14 @@
  */
 
 /*
- * account-admin's pure part (ws089-p026, ws196-p002; docs/architecture/
- * security.md, "Account administration"): the request read from standard
- * input in either of its two forms (Settings', and root's for useradd,
- * usermod and userdel), the rules of names and values, the count of the
+ * account-admin's pure part (docs/architecture/security.md, "Account
+ * administration"): the request read from standard input in either of
+ * its two forms (Settings', and root's for useradd, usermod and
+ * userdel), the rules of names and values, the count of the
  * administrators who can log in, the choice of a new user ID, and the
- * edits of the texts of /etc/passwd, /etc/group and /etc/shadow.  Nothing
- * here touches a file, so the host tests run it alone; main.c reads the
- * files under the lock, checks, edits and writes.
+ * edits of the texts of /etc/passwd, /etc/group and /etc/shadow.
+ * Nothing here touches a file, so the host tests run it alone; main.c
+ * reads the files under the lock, checks, edits and writes.
  */
 
 #ifndef ACCOUNT_ADMIN_EDIT_H
@@ -40,9 +40,9 @@
 #define ADMIN_HASH_FIELD_MAX	255U
 
 /*
- * The operations: Settings' six, which a caller who is not root asks for
- * with its password, then root's three (ws196-p002), which only a caller
- * whose real user ID is 0 asks for, without a password.
+ * The operations: Settings' six, which a caller who is not root asks
+ * for with its password, then root's three, which only a caller whose
+ * real user ID is 0 asks for, without a password.
  */
 enum admin_operation {
 	ADMIN_ADD,
@@ -96,10 +96,10 @@ enum admin_reason {
  * replaced by a NUL).
  *
  * Settings' form gives the caller's password, the operation, and its
- * arguments (the name; the display name or keep-home/remove-home, the new
- * password, or the group; the new password of an addition; admin or
- * user).  The system language's one argument (ws158-p004: "en" or "ja",
- * the language of the login screen) is held as the name.
+ * arguments (the name; the display name or keep-home/remove-home, the
+ * new password, or the group; the new password of an addition; admin
+ * or user).  The system language's one argument: "en" or "ja", the
+ * language of the login screen) is held as the name.
  *
  * Root's form has no password: the name, and what its keys gave -- the
  * display name (comment), the shell, the user ID (-1 when none was

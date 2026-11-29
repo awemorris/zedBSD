@@ -28,8 +28,8 @@
 #define PDF_WRITER_SAVED_MAX 16
 
 /*
- * The grains a document may carry (ws216-p002), the largest side of one,
- * and the most colour images and tiling patterns they may be painted in.
+ * The grains a document may carry, the largest side of one, and the
+ * most colour images and tiling patterns they may be painted in.
  */
 #define PDF_WRITER_GRAIN_MAX 8
 #define PDF_WRITER_GRAIN_SIDE_MAX 1024
@@ -59,7 +59,7 @@
 #define PDF_WRITER_PLACE_OVERLAY 2
 #define PDF_WRITER_PLACE_REPLACE 3
 
-/* An update's page whose own content the editor changed (ws175-p003): its new content, then the drawing over it. */
+/* An update's page whose own content the editor changed: its new content, then the drawing over it. */
 #define PDF_WRITER_PLACE_EDIT 4
 
 /*
@@ -88,7 +88,7 @@ struct pdf_buffer {
  * that saves the graphics state before the page's own content (OVERLAY on
  * a page that has content).  An EDIT page keeps the editor's new content of
  * the page in edited, written before the page's drawing, compressed when
- * edited_flate is set (ws175-p006, design.md [H6]).  shown is the matrix
+ * edited_flate is set.  shown is the matrix
  * from the page as its drawing sees it (the top left the origin, y
  * downward) to the page's own space, which a grain's pattern on the page
  * is placed by (ws216-p002).

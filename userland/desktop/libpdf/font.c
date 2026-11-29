@@ -6,31 +6,33 @@
  */
 
 /*
- * The fonts of libpdf's reader (stage 2 of design-pdf.md): which glyph a
- * character code of a shown string draws, how far it moves the text
- * position, and the glyph's outline.
+ * The fonts of libpdf's reader: which glyph a character code of a
+ * shown string draws, how far it moves the text position, and the
+ * glyph's outline.
  *
  * An embedded TrueType program (/FontFile2, or an OpenType /FontFile3
- * with TrueType outlines) is read through libtruetype: a simple font's
- * codes reach its glyphs through the font's encoding (StandardEncoding,
- * WinAnsiEncoding or MacRomanEncoding and /Differences) and its character
- * maps, a composite font's (Type0 with a CIDFontType2 and the Identity-H
- * or Identity-V encoding) through /CIDToGIDMap.  From stage 3 an embedded
- * Type 1 program (/FontFile, type1.c) or CFF program (/FontFile3 of
- * subtype Type1C, CIDFontType0C or OpenType, cff.c) is read too: a simple
- * font's codes reach its glyphs by the names /Differences gives, the
- * base encoding's characters matched to the glyphs' names, or the
+ * with TrueType outlines) is read through libtruetype: a simple
+ * font's codes reach its glyphs through the font's encoding
+ * (StandardEncoding, WinAnsiEncoding or MacRomanEncoding and
+ * /Differences) and its character maps, a composite font's (Type0
+ * with a CIDFontType2 and the Identity-H or Identity-V encoding)
+ * through /CIDToGIDMap.  From stage 3 an embedded Type 1 program
+ * (/FontFile, type1.c) or CFF program (/FontFile3 of subtype Type1C,
+ * CIDFontType0C or OpenType, cff.c) is read too: a simple font's
+ * codes reach its glyphs by the names /Differences gives, the base
+ * encoding's characters matched to the glyphs' names, or the
  * program's own encoding; a CIDFontType0's CIDs through the program's
  * charset.  A font without an embedded program, the standard 14 among
  * them, is drawn with a system font of the same kind (sans, serif or
- * monospace, bold and italic by its name and flags) reached through the
- * encoding's Unicode values, while the positions still come from the
- * font's /Widths, so that the layout stays the document's; so is a
- * program the reader cannot read.  A Type 3 font's glyphs are content streams
- * (/CharProcs, by the names its /Differences gives) that the content
- * interpreter runs through pdf_font_type3_glyph(); a composite font the
- * reader cannot map only moves the text position.  A font drawn other than
- * as the document means marks the display list PDF_DISPLAY_SKIPPED.
+ * monospace, bold and italic by its name and flags) reached through
+ * the encoding's Unicode values, while the positions still come from
+ * the font's /Widths, so that the layout stays the document's; so is
+ * a program the reader cannot read.  A Type 3 font's glyphs are
+ * content streams (/CharProcs, by the names its /Differences gives)
+ * that the content interpreter runs through pdf_font_type3_glyph(); a
+ * composite font the reader cannot map only moves the text position.
+ * A font drawn other than as the document means marks the display
+ * list PDF_DISPLAY_SKIPPED.
  *
  * Each document keeps its fonts, the substitute font files it read, and
  * per font the outlines of the glyphs drawn so far, until it is closed.
@@ -59,17 +61,17 @@
 #endif
 
 /*
- * Whether substitute font files are read at all: 0 in a program that may
- * open no file (keiland-preview in its sandbox, ws168-p003), which then
- * draws no font the document does not embed.
+ * Whether substitute font files are read at all: 0 in a program that
+ * may open no file (keiland-preview in its sandbox), which then draws
+ * no font the document does not embed.
  */
 #ifndef PDF_FONT_FILES
 #define PDF_FONT_FILES 1
 #endif
 
 /*
- * The file beside the substitutes that draws the letters and signs they
- * lack (ws090-p020): the desktop's monospaced fallback.
+ * The file beside the substitutes that draws the letters and signs
+ * they lack: the desktop's monospaced fallback.
  */
 #define PDF_FONT_COMPANION "keiland-fallback-mono.ttf"
 
@@ -146,7 +148,7 @@ struct font_file {
 
 /*
  * A substitute font a program holds in memory, under the name of the file
- * it stands for (ws177-p010).
+ * it stands for.
  */
 struct font_memory {
 	char name[32];
@@ -242,11 +244,11 @@ struct pdf_font_cache {
 };
 
 /*
- * The substitute fonts the program gave in memory, in the order given,
- * and how many.  The program fills the table once, before it opens a
- * document (keiland-preview, which opens no file, ws177-p010); the
- * documents only read it.  The bytes are the program's and outlive every
- * document.
+ * The substitute fonts the program gave in memory, in the order
+ * given, and how many.  The program fills the table once, before it
+ * opens a document (keiland-preview, which opens no file); the
+ * documents only read it.  The bytes are the program's and outlive
+ * every document.
  */
 static struct font_memory font_memory[FONT_MEMORY_MAX];
 static size_t font_memory_count;
@@ -404,12 +406,12 @@ pdf_font_cache_free(
 }
 
 /*
- * Gives the library a substitute font held in memory, under the name of
- * the file it stands for ("keiland.ttf", "keiland-bold.ttf",
- * "keiland-mono.ttf"): a font a document does not embed is drawn with it
- * before any file of that name is looked for.  For a program that opens
- * no file (keiland-preview, ws177-p010).  It is called before a document
- * is opened, from one thread; the bytes stay the caller's and must live
+ * Gives the library a substitute font held in memory, under the name
+ * of the file it stands for ("keiland.ttf", "keiland-bold.ttf",
+ * "keiland-mono.ttf"): a font a document does not embed is drawn with
+ * it before any file of that name is looked for.  For a program that
+ * opens no file (keiland-preview).  It is called before a document is
+ * opened, from one thread; the bytes stay the caller's and must live
  * while documents are open.
  *
  * Returns 0, EINVAL for an empty or too long name or no bytes, or ENOSPC
@@ -462,7 +464,7 @@ pdf_font_status(
 
 /*
  * Tells whether a font is a Type 3 font, whose glyphs are procedures
- * (ws175-p002b: its text is not changed).
+ * (its text is not changed).
  */
 int
 pdf_font_type3(
@@ -528,13 +530,13 @@ pdf_font_next_code(
 }
 
 /*
- * Finds the characters one code of a shown string stands for (ws175-p002b,
- * design.md section 3.2; PDF 1.7 section 9.10.2): the font's /ToUnicode
- * CMap, else a simple font's encoding and /Differences, else a composite
- * font's embedded TrueType program's character map read backward (its
- * CID's glyph), else U+FFFD.  single_byte is the code's length as
- * pdf_font_next_code gave it.  Up to capacity characters; count is how
- * many (one at least).  Returns 0, EINVAL, or ENOMEM.
+ * Finds the characters one code of a shown string stands for (PDF 1.7
+ * section 9.10.2): the font's /ToUnicode CMap, else a simple font's
+ * encoding and /Differences, else a composite font's embedded
+ * TrueType program's character map read backward (its CID's glyph),
+ * else U+FFFD.  single_byte is the code's length as
+ * pdf_font_next_code gave it.  Up to capacity characters; count is
+ * how many (one at least).  Returns 0, EINVAL, or ENOMEM.
  */
 int
 pdf_font_unicode(
@@ -604,12 +606,12 @@ pdf_font_unicode(
 }
 
 /*
- * Finds a code of a font that stands for one character (ws175-p004,
- * design.md section 3.4): pdf_font_unicode's sources read backward -- the
- * /ToUnicode CMap, a simple font's 256 codes, a composite font's TrueType
- * program's character map (its glyph's CID) -- the code checked forward.
- * *length is its bytes (1, or 2 for a composite font).  Returns 0, EINVAL,
- * ENOENT when the font has none, or ENOMEM.
+ * Finds a code of a font that stands for one character
+ * (pdf_font_unicode's sources read backward -- the /ToUnicode CMap, a
+ * simple font's 256 codes, a composite font's TrueType program's
+ * character map (its glyph's CID) -- the code checked forward.
+ * *length is its bytes (1, or 2 for a composite font).  Returns 0,
+ * EINVAL, ENOENT when the font has none, or ENOMEM.
  */
 int
 pdf_font_code(
@@ -715,9 +717,7 @@ pdf_font_code(
 }
 
 /*
- * Tells whether a font draws with its own embedded program (not a
- * substitute, design.md section 3.4: a line of a font that is not
- * embedded is written with a replacement font).
+ * Tells whether a font draws with its own embedded program.
  */
 int
 pdf_font_embedded(
@@ -776,7 +776,7 @@ pdf_font_glyph(
 		width = font->code_widths[code & 0xFF];
 	}
 
-	/* A font that gave no width uses the face's advance; glyph 0 is the missing glyph (ws175-p010: not the character's). */
+	/* A font that gave no width uses the face's advance; glyph 0 is the missing glyph (not the character's). */
 	if (width < 0.0)
 		width = face_advance(font, glyph_index);
 	glyph->width = width;
@@ -1083,7 +1083,7 @@ load_simple(
 		read_encoding(document, dictionary, symbolic, NULL, unicode);
 	}
 
-	/* The codes' characters are kept for the text the editor reads (ws175-p002b). */
+	/* The codes' characters are kept for the text the editor reads. */
 	memcpy(font->code_unicode, unicode, sizeof(font->code_unicode));
 	font->has_code_unicode = 1;
 
@@ -1659,7 +1659,7 @@ open_substitute(
 	file->next = cache->files;
 	cache->files = file;
 
-	/* Takes a font the program gave in memory under the name (ws177-p010). */
+	/* Takes a font the program gave in memory under the name. */
 	for (index = 0; index < font_memory_count; index++) {
 		difference = strcmp(font_memory[index].name, name);
 		if (difference != 0)
@@ -1693,7 +1693,7 @@ open_substitute(
 		return 0;
 	}
 
-	/* Its companion, the system's monospaced fallback, for the letters and signs it lacks (ws090-p020: Mahora is ASCII). */
+	/* Its companion, the system's monospaced fallback, for the letters and signs it lacks. */
 	snprintf(path, sizeof(path), "%s/%s", PDF_FONT_DIRECTORY, PDF_FONT_COMPANION);
 	(void)truetype_open_companions(file->face, NULL, path);
 

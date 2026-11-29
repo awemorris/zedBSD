@@ -6,12 +6,11 @@
  */
 
 /*
- * The standard security handler of libpdf's reader (stage 3 of
- * design-pdf.md): the decryption of an encrypted document with its user
- * password or its owner password.  Most documents that only restrict
- * printing or copying have an empty user password, which is what the
- * reader tries when it is given none (ws079-p015 added the passwords a
- * person types).
+ * The standard security handler of libpdf's reader: the decryption of
+ * an encrypted document with its user password or its owner password.
+ * Most documents that only restrict printing or copying have an empty
+ * user password, which is what the reader tries when it is given none
+ * (added the passwords a person types).
  *
  * Revisions 2 to 4 (RC4 of 40 to 128 bits, and AES-128 through a crypt
  * filter) derive the file key from the padded user password, /O, /P and

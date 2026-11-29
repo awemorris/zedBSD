@@ -10053,3 +10053,96 @@
  /* In darwin and perhaps other BSD variants off_t is a 64 bit value, hence no need for specific 64 bit functions */
  #define FOPEN_FUNC(filename, mode) fopen(filename, mode)
  #define FTELLO_FUNC(stream) ftello(stream)
+--- a/third_party/rust-toolchain/lib/rustlib/src/rust/library/std/build.rs
++++ b/third_party/rust-toolchain/lib/rustlib/src/rust/library/std/build.rs
+@@ -23,6 +23,7 @@
+         || target_os == "dragonfly"
+         || target_os == "openbsd"
+         || target_os == "freebsd"
++        || target_os == "zedbsd"
+         || target_os == "solaris"
+         || target_os == "illumos"
+         || target_os == "macos"
+--- a/third_party/skia/src/ports/SkFontMgr_custom.cpp
++++ b/third_party/skia/src/ports/SkFontMgr_custom.cpp
+@@ -135,7 +135,11 @@
+ 
+     // Try to pick a default font.
+     static constexpr auto defaultNames = std::to_array<const char*>({
++#if defined(__ZEDBSD__)
++            "Droid Sans Fallback", "Droid Sans", "Arial", "Verdana", "Times New Roman", "DejaVu Serif", nullptr,
++#else
+             "Arial", "Verdana", "Times New Roman", "Droid Sans", "DejaVu Serif", nullptr,
++#endif
+     });
+     for (size_t i = 0; i < std::size(defaultNames); ++i) {
+         sk_sp<SkFontStyleSet> set(this->onMatchFamily(defaultNames[i]));
+@@ -189,11 +193,42 @@
+ }
+ 
+ sk_sp<SkTypeface> SkFontMgr_Custom::onMatchFamilyStyleCharacter(
+-    const char familyName[], const SkFontStyle&,
++    const char familyName[], const SkFontStyle& style,
+     const char* bcp47[], int bcp47Count,
+-    SkUnichar) const
++    SkUnichar character) const
+ {
++#if defined(__ZEDBSD__)
++    if (fDefaultFamily) {
++        sk_sp<SkTypeface> tf(fDefaultFamily->matchStyle(style));
++        if (tf && tf->unicharToGlyph(character) != 0) {
++            return tf;
++        }
++        for (int j = 0; j < fDefaultFamily->count(); ++j) {
++            sk_sp<SkTypeface> candidate(fDefaultFamily->createTypeface(j));
++            if (candidate && candidate->unicharToGlyph(character) != 0) {
++                return candidate;
++            }
++        }
++    }
++    for (int i = 0; i < fFamilies.size(); ++i) {
++        if (fFamilies[i].get() == fDefaultFamily.get()) {
++            continue;
++        }
++        sk_sp<SkTypeface> tf(fFamilies[i]->matchStyle(style));
++        if (tf && tf->unicharToGlyph(character) != 0) {
++            return tf;
++        }
++        for (int j = 0; j < fFamilies[i]->fStyles.size(); ++j) {
++            const sk_sp<SkTypeface>& candidate = fFamilies[i]->fStyles[j];
++            if (candidate && candidate->unicharToGlyph(character) != 0) {
++                return candidate;
++            }
++        }
++    }
++#endif
+     return nullptr;
+ }
+ 
+ sk_sp<SkTypeface> SkFontMgr_Custom::onMakeFromData(sk_sp<SkData> data, int ttcIndex) const {
+--- a/third_party/angle/BUILD.gn
++++ b/third_party/angle/BUILD.gn
+@@ -742,6 +742,10 @@
+     sources += libangle_gpu_info_util_fuchsia_sources
+     deps += [ "$angle_root/src/common/vulkan:angle_vulkan_entry_points" ]
+   }
++
++  if (is_zedbsd) {
++    sources += [ "src/gpu_info_util/SystemInfo_zedbsd.cpp" ]
++  }
+ 
+   if (is_win) {
+     sources += libangle_gpu_info_util_win_sources
+--- a/third_party/skia/src/ports/SkFontMgr_custom_directory.cpp
++++ b/third_party/skia/src/ports/SkFontMgr_custom_directory.cpp
+@@ -88,6 +88,11 @@
+                         continue;
+                     }
++#if defined(__ZEDBSD__)
++                    if (realname.startsWith("Mahora")) {
++                        continue;
++                    }
++#endif
+ 
+                     SkFontStyleSet_Custom* addTo = find_family(*families, realname.c_str());
+                     if (nullptr == addTo) {

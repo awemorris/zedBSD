@@ -1520,3 +1520,40 @@
  
    verbose_print(f"Harvesting class hierarchy from "
                  f"{os.path.relpath(driver_path, v8_root)} ({flags_source})...")
+--- a/gpu/config/BUILD.gn
++++ b/gpu/config/BUILD.gn
+@@ -199,7 +199,8 @@
+   if (is_linux || is_chromeos) {
+     sources += [ "gpu_info_collector_linux.cc" ]
+   }
+-  if (is_linux || is_chromeos || is_apple || is_fuchsia || is_android) {
++  if (is_linux || is_chromeos || is_apple || is_fuchsia || is_android ||
++      is_zedbsd) {
+     deps += [ "//third_party/angle:angle_gpu_info_util" ]
+   }
+   if (use_ozone) {
+--- a/content/browser/BUILD.gn
++++ b/content/browser/BUILD.gn
+@@ -2660,6 +2660,13 @@
+       "posix_file_descriptor_info_impl.h",
+     ]
+   }
++
++  if (is_zedbsd) {
++    sources += [
++      "child_process_launcher_helper_zedbsd.cc",
++      "speech/tts_fuchsia.cc",
++    ]
++  }
+ 
+   # Watching the local file system via the File System Access API is not
+   # supported on Android or Fuchsia. Local file system access is not supported
+@@ -3477,7 +3484,7 @@
+   # NOTE: Fuchsia depends on this class, but probably shouldn't, as it doesn't
+   # support extensions.
+   if (is_win || is_apple || is_linux || is_chromeos || is_desktop_android ||
+-      is_fuchsia) {
++      is_fuchsia || is_zedbsd) {
+     sources += [
+       "service_worker/service_worker_usb_delegate_observer.cc",
+       "service_worker/service_worker_usb_delegate_observer.h",

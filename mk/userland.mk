@@ -31,6 +31,7 @@ ALL_PROGRAM_MAKEFILES := $(sort \
 	$(wildcard userland/base/*/*/Makefile) \
 	$(wildcard userland/desktop/*/Makefile) \
 	$(wildcard userland/desktop/*/*/Makefile) \
+	$(wildcard userland/packages/*/Makefile) \
 	$(wildcard userland/packages/*/*/Makefile) \
 	$(wildcard userland/x11/*/Makefile) \
 	$(wildcard userland/tests/*/Makefile))
@@ -239,3 +240,4 @@ $(BUILD)/packages/cairo/.stamp:         $(BUILD)/packages/pixman/.stamp $(BUILD)
 $(BUILD)/packages/pango/.stamp:         $(BUILD)/packages/glib/.stamp $(BUILD)/packages/fribidi/.stamp $(BUILD)/packages/harfbuzz/.stamp $(BUILD)/packages/fontconfig/.stamp $(BUILD)/packages/freetype/.stamp $(BUILD)/packages/cairo/.stamp
 $(BUILD)/packages/libxkbcommon/.stamp:  $(BUILD)/packages/xkeyboard-config/.stamp
 $(BUILD)/packages/gtk4/.stamp:          $(BUILD)/packages/glib/.stamp $(BUILD)/packages/cairo/.stamp $(BUILD)/packages/pango/.stamp $(BUILD)/packages/harfbuzz/.stamp $(BUILD)/packages/fribidi/.stamp $(BUILD)/packages/fontconfig/.stamp $(BUILD)/packages/freetype/.stamp $(BUILD)/packages/gdk-pixbuf/.stamp $(BUILD)/packages/libpng/.stamp $(BUILD)/packages/libtiff/.stamp $(BUILD)/packages/libjpeg-turbo/.stamp $(BUILD)/packages/libepoxy/.stamp $(BUILD)/packages/libxkbcommon/.stamp $(BUILD)/packages/graphene/.stamp $(BUILD)/packages/libwayland/.stamp $(BUILD)/packages/wayland-protocols/.stamp
+$(BUILD)/packages/chromium/.stamp:      $(BUILD)/packages/libkeiland/.stamp $(BUILD)/packages/libwayland/.stamp

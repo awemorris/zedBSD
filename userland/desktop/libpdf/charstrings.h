@@ -6,12 +6,12 @@
  */
 
 /*
- * The private declarations of libpdf's charstring fonts (stage 3 of
- * design-pdf.md): the font programs whose glyphs are charstrings, a Type 1
- * program (/FontFile, cff.c's sibling type1.c) and a Compact Font Format
- * program (/FontFile3 Type1C and CIDFontType0C, cff.c), read into one
- * shape that charstrings.c answers from and that the two interpreters
- * draw with.  font.c sees only the functions of internal.h.
+ * The private declarations of libpdf's charstring fonts: the font
+ * programs whose glyphs are charstrings, a Type 1 program (/FontFile,
+ * cff.c's sibling type1.c) and a Compact Font Format program
+ * (/FontFile3 Type1C and CIDFontType0C, cff.c), read into one shape
+ * that charstrings.c answers from and that the two interpreters draw
+ * with.  font.c sees only the functions of internal.h.
  */
 
 #ifndef LIBPDF_CHARSTRINGS_H

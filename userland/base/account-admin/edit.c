@@ -6,14 +6,15 @@
  */
 
 /*
- * account-admin's pure part (ws089-p026; edit.h).
+ * account-admin's pure part.
  *
  * The account files are lines of fields split by ':' (passwd: name,
- * password, user ID, group ID, display name, home, shell; group: name,
- * password, group ID, members split by ','; shadow: name, hash and the
- * ageing fields).  An edit copies the text into an output buffer line by
- * line, changing only the lines it is about; every other byte is kept.
- * The output always ends with a line end when it is not empty.
+ * password, user ID, group ID, display name, home, shell; group:
+ * name, password, group ID, members split by ','; shadow: name, hash
+ * and the ageing fields).  An edit copies the text into an output
+ * buffer line by line, changing only the lines it is about; every
+ * other byte is kept.  The output always ends with a line end when it
+ * is not empty.
  */
 
 #include "edit.h"
@@ -97,7 +98,7 @@ static const unsigned edit_keys_taken[EDIT_OPERATIONS - EDIT_SETTINGS_OPERATIONS
 	(1U << EDIT_KEY_NAME) | (1U << EDIT_KEY_HOME) | (1U << EDIT_KEY_FORCE)
 };
 
-/* The languages the login screen may be in (ws158-p004; the compositor's language.c knows them). */
+/* The languages the login screen may be in; the compositor's language.c knows them). */
 static const char *const edit_languages[] = { "en", "ja" };
 
 /* The words of the reasons, in their order (ADMIN_OK's is "ok"). */

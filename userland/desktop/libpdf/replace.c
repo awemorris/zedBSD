@@ -6,22 +6,18 @@
  */
 
 /*
- * The replacement fonts of the editor (ws175-p005, plan/ws175/phase001/
- * design.md section 4.1, the fonts as the user chose them on 2026-10-06):
- * the desktop's Mahora Regular (Sans) and Mahora Mono (Mono), and the two
- * fallbacks that draw what a font lacks, JetBrains Mono and then Droid Sans
- * Fallback (which is also the font of Japanese, CJK).  They are the files
- * the desktop installs in PDF_FONT_DIRECTORY.
+ * The replacement fonts of the editor.  They are the files the desktop
+ * installs in PDF_FONT_DIRECTORY.
  *
- * A document keeps them for its editors (pdf_edit_fonts_of): each file's
- * bytes, its face (libtruetype: the characters' glyphs and their advances)
- * and the font objects the preview draws it through -- a Type0 font of the
- * whole file, its glyphs named by their numbers (Identity-H, CIDToGIDMap
- * /Identity) and its widths the face's own (/DW -1) -- in an arena of
- * their own, freed when the document closes: the font cache knows a font
- * by its dictionary, so a preview's font must live as long as the
- * document (design.md [H5]).  A writer reads a file again for itself
- * (pdf_edit_font_read), to embed its subset.
+ * A document keeps them for its editors (pdf_edit_fonts_of): each
+ * file's bytes, its face (libtruetype: the characters' glyphs and
+ * their advances) and the font objects the preview draws it through
+ * -- a Type0 font of the whole file, its glyphs named by their
+ * numbers (Identity-H, CIDToGIDMap /Identity) and its widths the
+ * face's own (/DW -1) -- in an arena of their own, freed when the
+ * document closes: the font cache knows a font by its dictionary, so
+ * a preview's font must live as long as the document.  A writer reads
+ * a file again for itself (pdf_edit_font_read), to embed its subset.
  */
 
 #include <errno.h>

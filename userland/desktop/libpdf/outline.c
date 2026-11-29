@@ -11,7 +11,7 @@
  * A stroke whose width follows the pen's pressure cannot be drawn with a PDF
  * line width, which is constant along a path.  Notes therefore fills an
  * outline, and it fills the same polygon on the screen, so the page and the
- * saved PDF have the same shape (plan/ws079/design-pdf.md section 1).
+ * saved PDF have the same shape.
  *
  * The samples are first joined by a centripetal Catmull-Rom spline, which
  * passes through every sample without the loops and cusps of the uniform

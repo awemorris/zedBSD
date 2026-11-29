@@ -6,19 +6,8 @@
  */
 
 /*
- * The image XObjects of libpdf's reader: an image stream decoded into RGBA
- * pixels for the display list.
- *
- * Stage 1 of design-pdf.md reads the images Notes writes and the common
- * cases around them: JPEG (DCTDecode, through libjpeg-compat), and samples
- * of 1, 2, 4, 8 or 16 bits in DeviceGray, DeviceRGB, DeviceCMYK, their
- * calibrated and ICC-based forms, and Indexed, possibly Flate-compressed;
- * a soft mask (/SMask) gives the alpha, and a stencil mask (/ImageMask) is
- * painted in the fill colour.  Anything else reports ENOTSUP and the page
- * leaves the image out.
- *
- * The stream is not trusted: the size is bounded, the sample count is
- * checked against overflow, and missing samples read as zero.
+ * The image XObjects of libpdf's reader: an image stream decoded into
+ * RGBA pixels for the display list.
  */
 
 #include <errno.h>

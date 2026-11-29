@@ -6,19 +6,18 @@
  */
 
 /*
- * The PNG files the editor takes as they are (ws175-p006, plan/ws175/
- * phase001/design.md section 5.1 and [L6]): an 8-bit Gray or RGB PNG
- * without alpha, palette, transparency (tRNS) or interlace keeps its
- * compressed rows -- its IDAT chunks joined --, which a PDF image reads
- * through FlateDecode with the PNG predictor (Predictor 15), since a PNG's
- * row filters are the predictor's.  Every other PNG the caller decodes to
- * RGBA itself (ENOTSUP).
+ * The PNG files the editor takes as they are : an 8-bit Gray or RGB
+ * PNG without alpha, palette, transparency (tRNS) or interlace keeps
+ * its compressed rows -- its IDAT chunks joined --, which a PDF image
+ * reads through FlateDecode with the PNG predictor (Predictor 15),
+ * since a PNG's row filters are the predictor's.  Every other PNG the
+ * caller decodes to RGBA itself (ENOTSUP).
  *
- * The file is not trusted: before its rows go into a PDF, each chunk's CRC
- * is checked, and the rows are inflated once to check that there are as
- * many as the header says, each of its length with a known filter, and
- * nothing after them.  The colour chunks (iCCP, gAMA, cHRM, sRGB) are left
- * out (design.md section 9).
+ * The file is not trusted: before its rows go into a PDF, each
+ * chunk's CRC is checked, and the rows are inflated once to check
+ * that there are as many as the header says, each of its length with
+ * a known filter, and nothing after them.  The colour chunks (iCCP,
+ * gAMA, cHRM, sRGB) are left out.
  */
 
 #include <errno.h>

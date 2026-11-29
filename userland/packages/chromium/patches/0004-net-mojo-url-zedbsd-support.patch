@@ -289,3 +289,16 @@
    // Identifies different components.
    enum ComponentType {
      SCHEME,
+--- a/net/BUILD.gn
++++ b/net/BUILD.gn
+@@ -1497,6 +1497,10 @@
+     ]
+   }
+ 
++  if (is_zedbsd) {
++    sources += [ "base/platform_mime_util_linux.cc" ]
++  }
++
+   if (is_mac) {
+     sources += [
+       "base/network_notification_thread_mac.cc",

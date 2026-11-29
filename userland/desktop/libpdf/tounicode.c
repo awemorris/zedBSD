@@ -6,19 +6,18 @@
  */
 
 /*
- * A font's /ToUnicode CMap (ws175-p002b, plan/ws175/phase001/design.md
- * section 3.2; PDF 1.7 section 9.10.3): which characters each code of the
- * font's strings stands for.  The CMap's beginbfchar and beginbfrange
- * sections are read (a range's destination may be one string, whose last
- * unit counts up across the range, or an array of strings), each
- * destination a UTF-16BE string of one or more characters (a ligature
- * stands for several).  The code space and the source codes keep their
- * byte lengths, so a 1-byte and a 2-byte code of the same value differ.
- * usecmap is not read.
+ * A font's /ToUnicode CMap (PDF 1.7 section 9.10.3): which characters
+ * each code of the font's strings stands for.  The CMap's beginbfchar
+ * and beginbfrange sections are read (a range's destination may be
+ * one string, whose last unit counts up across the range, or an array
+ * of strings), each destination a UTF-16BE string of one or more
+ * characters (a ligature stands for several).  The code space and the
+ * source codes keep their byte lengths, so a 1-byte and a 2-byte code
+ * of the same value differ.  usecmap is not read.
  *
  * The CMap is not trusted: the entries and the characters of one
- * destination are bounded, and a malformed section ends the reading (what
- * was read before stays).
+ * destination are bounded, and a malformed section ends the reading
+ * (what was read before stays).
  */
 
 #include <errno.h>
@@ -181,11 +180,11 @@ pdf_tounicode_lookup(
 }
 
 /*
- * Finds a code that stands for one character, the CMap read backward
- * (ws175-p004): a code of an entry whose destination is that one
- * character (a range of one string counts up its last character, a range
- * of an array has each code's own), checked forward so that a later entry
- * that overrides it is not taken.  Returns 0 with the code and its byte
+ * Finds a code that stands for one character, the CMap read backward:
+ * a code of an entry whose destination is that one character (a range
+ * of one string counts up its last character, a range of an array has
+ * each code's own), checked forward so that a later entry that
+ * overrides it is not taken.  Returns 0 with the code and its byte
  * length, EINVAL, or ENOENT when the map has none.
  */
 int
