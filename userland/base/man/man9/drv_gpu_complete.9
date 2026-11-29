@@ -1,0 +1,119 @@
+.TH DRV_GPU_COMPLETE 9
+.SH NAME
+drv_gpu_complete, drv_gpu_report_error, drv_gpu_report_session_error, drv_gpu_capacity_changed \- what a GPU driver tells the GPU core
+.SH SYNOPSIS
+.nf
+.B #include <drivers/gpu/gpu.h>
+.PP
+.BI "void drv_gpu_complete(struct drv_gpu_completion *" completion ", int " error ");"
+.BI "void drv_gpu_report_error(struct drv_gpu_device *" device ", int " error ");"
+.BI "void drv_gpu_report_session_error(struct drv_gpu_device *" device ,
+.BI "    void *" session ", int " error ");"
+.BI "void drv_gpu_capacity_changed(struct drv_gpu_device *" device ");"
+.fi
+.SH DESCRIPTION
+The GPU core (see
+.BR drv_gpu_register (9))
+calls the operations of a driver, but it cannot know when the hardware
+finishes work, when the hardware is lost, or when room becomes free.
+A driver tells it with these calls.
+None of them returns a value; a call that does not apply (a null pointer, a
+session that does not exist) does nothing.
+.PP
+.I device
+is the handle that
+.B drv_gpu_register
+returned, or the wrapper that
+.B drv_gpu_retain
+keeps.
+.I session
+is the pointer that the driver's
+.B open
+operation stored for an open, which the core also passes to each operation.
+.SS Functions
+.TP
+.B drv_gpu_complete
+Ends one request that the driver accepted.
+The core hands the driver a
+.I completion
+with every command stream that
+.B submit
+accepts and with every job that
+.B reserve
+accepts (see
+.BR drv_gpu_register (9)).
+The driver keeps the pointer until the hardware has finished the work and
+then calls this function exactly once for it, from an interrupt handler or
+from a thread.
+A request that the driver refuses (the operation returned an error) retains
+no completion, and is not ended with this call.
+After the call the driver must not use the pointer again; the core may free
+the record.
+.IP
+.I error
+is 0 when the work succeeded, and an error number from
+.I <uapi/errno.h>
+when it did not.
+The first result of a completion is the one that counts: a later call does
+not change it, a timeout of the core's supervision is not turned into a
+success, and the call still releases the driver's hold on the completion.
+For a job that was reserved and never committed, a success is recorded as
+.BR EIO ,
+because a job that has not been admitted cannot have run.
+The core records the result for the notification of the open, wakes whoever
+waits for the completion, and signals the fences that are
+bound to the request; for an ordinary command stream a fence is signaled
+only with an error (the receipt of a stream does not show that it has run),
+and for a supervised job also with success.
+.TP
+.B drv_gpu_report_error
+Tells the core that the whole device is lost, or that it is healthy again.
+With a nonzero
+.I error
+the core records the error for every open of the device, refuses new
+requests, wakes everyone who waits, signals the fences with the error and
+lets pollers see the loss.
+Each new report is distinct, even when its number equals the previous one.
+Before the report the driver must have stopped publishing new work to the
+hardware and arranged that every destroy and close of a resource keeps the
+memory that the hardware may still use; after the report the core may begin
+to tear the opens down logically, while the drain of the callbacks and the
+checked reset of the hardware are separate steps.
+The report does not ask the hardware to stop: for a loss that is confined to
+one open and unconfirmed, use
+.BR drv_gpu_report_session_error .
+.IP
+An
+.I error
+of 0 clears the failure.
+It is reserved for the recovery of a device after a checked reset, with
+no older owner of the hardware left.
+.TP
+.B drv_gpu_report_session_error
+Tells the core that one open of the device is lost, without failing the other
+opens.
+.I session
+must be the pointer of the open that
+.B open
+stored.
+The open then refuses new requests with
+.IR error ,
+its waiters and pollers see the loss, and the fences bound to it signal
+the same error.
+An
+.I error
+of 0, a null device and a session that the device does not know are ignored.
+The call records a loss in the core's view only: it does not say that the
+hardware has stopped using the memory of the open, and the driver keeps it
+until it knows.
+.TP
+.B drv_gpu_capacity_changed
+Tells the core that the driver has really released room that requests can use
+(a job slot, a resource), so that the callers who sleep until room is
+free recheck.
+The driver calls it after it has dropped its own lock on the resource that it
+released; it does not call it with such a lock held.
+.SH SEE ALSO
+.BR gpu (4),
+.BR drv_gpu_register (9),
+.BR drv_gpu_display_changed (9)

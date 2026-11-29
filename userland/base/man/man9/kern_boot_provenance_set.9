@@ -1,0 +1,132 @@
+.TH KERN_BOOT_PROVENANCE_SET 9
+.SH NAME
+kern_boot_provenance_set, kern_boot_source_selector, kern_boot_config_matches \- the partitions the loader started from
+.SH SYNOPSIS
+.nf
+.B #include <kern/boot.h>
+.PP
+.B struct kern_boot_partition_identity {
+.B "    uint32_t scheme;"
+.B "    uint32_t index;"
+.B "    uint64_t first_lba;"
+.B "    uint64_t block_count;"
+.B "    uint8_t signature[16];"
+.B };
+.PP
+.B struct kern_boot_provenance {
+.B "    uint32_t version;"
+.B "    uint32_t config_matches;"
+.B "    struct kern_boot_partition_identity firmware;"
+.B "    struct kern_boot_partition_identity configuration;"
+.B };
+.PP
+.BI "int kern_boot_provenance_set(const struct kern_boot_provenance *" record ");"
+.BI "const char *kern_boot_source_selector(unsigned " configuration ");"
+.BI "uint64_t kern_boot_config_matches(void);"
+.fi
+.SH DESCRIPTION
+The UEFI loader of the PC platform tells the kernel which partition the
+firmware started it from and which partition held the boot configuration
+file (see
+.BR zedbsd.cfg (5)).
+These functions keep that information, which is independent of the boot
+parameters, and give it back as device selectors.
+.PP
+The platform code that reads the loader's hand-off calls
+.B kern_boot_provenance_set
+once, before the memory that holds the hand-off is reused; the kernel copies
+what it needs.
+The other two functions only read the copy.
+They take no lock and do not sleep; they can be called from any context
+once the set call has returned.
+.SS Errors
+.B kern_boot_provenance_set
+returns 0 on success and a positive error number from
+.I <uapi/errno.h>
+on failure.
+The two readers cannot fail.
+.SS The record
+.B version
+must be 1, and
+.B config_matches
+must be from 1 to 128: it is the number of volumes on which the loader found
+the configuration file.
+Each of the two identities,
+.B firmware
+(the partition the firmware started the loader from) and
+.B configuration
+(the partition that holds the configuration file), must have an
+.B index
+other than 0, a
+.B block_count
+other than 0, and a range
+.RB ( first_lba
+plus
+.BR block_count )
+that does not wrap around.
+Its
+.B scheme
+must be
+.B KERN_PARTITION_SCHEME_GPT
+(4) or
+.B KERN_PARTITION_SCHEME_MBR
+(1).
+The other schemes
+.RB ( KERN_PARTITION_SCHEME_LBA ,
+.BR _SUN ,
+.BR _X68K
+and
+.BR _APM )
+are refused.
+For GPT the 16 bytes of
+.B signature
+are the partition's unique identifier as stored on the disk and must not be
+all zero.
+.SS Functions
+.TP
+.B kern_boot_provenance_set
+Replaces the kept information with
+.IR record .
+The previous copy is erased first, so a call that fails leaves nothing kept.
+A null
+.I record
+erases the copy and succeeds.
+It returns
+.B EINVAL
+for a version, count, index, block count, range, scheme or signature that
+does not follow the rules above.
+.TP
+.B kern_boot_source_selector
+Returns the selector of the partition that the firmware started the
+loader from, or, when
+.I configuration
+is not zero, of the partition that held the configuration file.
+A GPT partition is named
+.BI PARTUUID= guid
+with the identifier in the usual text form of 36 characters in lower case.
+It has the form of the selectors of the boot parameters.
+When the partition is on an MBR disk, which has no such identifier, or when
+nothing was set, the result is the string
+.BR unavailable .
+The string is kept by the kernel for the whole run; the caller does not free
+it.
+It is not the value of the parameter
+.BR boot0 ,
+which the configuration may override.
+.TP
+.B kern_boot_config_matches
+Returns the
+.B config_matches
+count that was set, or 0 when nothing was set.
+.PP
+The two selectors and the count are available to programs as the values
+.BR kern.boot.firmware_partition ,
+.B kern.boot.config_partition
+and
+.B kern.boot.config_matches
+of
+.BR sysctl (7).
+.SH SEE ALSO
+.BR zedbsd.cfg (5),
+.BR kern_boot_parameters (9),
+.BR kern_boot_handoff (9)

@@ -1,0 +1,162 @@
+.TH DRV_DMA_VECTOR_CREATE 9
+.SH NAME
+drv_dma_vector_create, drv_dma_vector_free, drv_dma_vector_address, drv_dma_vector_count, drv_dma_vector_segment \- DMA staging memory in segments
+.SH SYNOPSIS
+.nf
+.B #include <drivers/generic/dma.h>
+.PP
+.B #define DRV_DMA_VECTOR_MAX_SEGMENTS 32U
+.B #define DRV_DMA_VECTOR_MAX_SIZE (64U * 1024U)
+.PP
+.B struct drv_dma_vector;
+.PP
+.B struct drv_dma_segment {
+.B "    uint64_t address;"
+.B "    size_t length;"
+.B };
+.PP
+.BI "int drv_dma_vector_create(struct drv_dma_device *" device ", size_t " size ,
+.BI "    struct drv_dma_vector **" result ");"
+.BI "int drv_dma_vector_free(struct drv_dma_vector *" vector ");"
+.BI "void *drv_dma_vector_address(const struct drv_dma_vector *" vector ");"
+.BI "unsigned drv_dma_vector_count(const struct drv_dma_vector *" vector ");"
+.BI "int drv_dma_vector_segment(const struct drv_dma_vector *" vector ,
+.BI "    unsigned " index ", struct drv_dma_segment *" segment ");"
+.fi
+.SH DESCRIPTION
+A vector is a block of coherent memory (see
+.BR drv_dma_alloc_coherent (9))
+that is described to a device as a list of segments.
+The processor sees one contiguous area, through
+.BR drv_dma_vector_address ,
+and fills it; the hardware gets the segments, each a bus address with a
+length that obeys the maximum segment size and the segment boundary of the
+DMA device.
+Contiguous pieces that obey the limits are joined into one segment.
+A driver uses a vector for the staging of a transfer, to copy the data
+between a caller's buffer and the device.
+It is never the caller's own memory, and it is not meant for a buffer that
+is reused: the owner is made for one transfer and freed after it.
+.PP
+The processor must not write to the memory while the device is using it, and
+the driver keeps the vector until the hardware has finished with it: the
+segments and the address that the queries report are valid only as long as
+the vector exists.
+A vector counts as a live use of the DMA device, so the device cannot be
+destroyed (see
+.BR drv_dma (9))
+before the vector is freed.
+.PP
+The functions may be called under the conditions of
+.BR drv_dma (9):
+they take only the spin lock of the DMA device for its bookkeeping, and
+may overlap with the calls of other threads and interrupt handlers on the
+same device.
+.SS Errors
+Functions that return
+.I int
+return 0 on success and a positive error number from
+.I <uapi/errno.h>
+on failure.
+The queries
+.B drv_dma_vector_address
+and
+.B drv_dma_vector_count
+return a null pointer and 0 for a null vector.
+.SS Functions
+.TP
+.B drv_dma_vector_create
+Makes a vector of
+.I size
+bytes for
+.IR device ,
+and stores it in
+.IR result ,
+which is set to null at the start of the call.
+The memory is one coherent allocation aligned for the page size of the
+architecture, so it also satisfies the limits of the device.
+.I size
+is from 1 to
+.B DRV_DMA_VECTOR_MAX_SIZE
+(65536) and, as for
+.BR drv_dma_alloc_coherent ,
+not more than the maximum segment size of the device.
+The segments are at most
+.B DRV_DMA_VECTOR_MAX_SEGMENTS
+(32).
+.IP
+It returns
+.B EINVAL
+for a null
+.IR result ,
+a null device, or a size that is 0 or too large;
+.B EBUSY
+when the device is being destroyed;
+.B ENOMEM
+when no memory can be found;
+.B EOVERFLOW
+when a segment does not fit in the device's address width;
+.B E2BIG
+when more than 32 segments would be needed;
+and the other errors of
+.BR drv_dma_alloc_coherent (9)
+for the memory.
+.TP
+.B drv_dma_vector_free
+Frees the vector and its memory.
+When the memory cannot be returned at this time, the function returns
+.B EBUSY
+and the vector stays valid: the caller keeps the same pointer and calls
+again later.
+A null vector gives
+.BR EINVAL .
+It is allowed while the device is being destroyed.
+The caller has stopped the hardware first.
+.TP
+.B drv_dma_vector_address
+Returns the processor's address of the first byte of the vector.
+The area has the whole size that was asked for.
+.TP
+.B drv_dma_vector_count
+Returns the number of segments.
+.TP
+.B drv_dma_vector_segment
+Stores the segment
+.I index
+(from 0 to the count minus one) in
+.IR segment :
+its
+.B address
+is the bus address, and its
+.B length
+is in bytes.
+The segments follow one another in the order of the memory, and their
+lengths add up to the size.
+It returns
+.B EINVAL
+for a null argument or an index that is not less than the count.
+.SH EXAMPLES
+.PP
+.RS
+.EX
+struct drv_dma_vector *vector;
+struct drv_dma_segment segment;
+unsigned index;
+
+if (drv_dma_vector_create(dma, length, &vector) != 0)
+        return ENOMEM;
+kern_memcpy(drv_dma_vector_address(vector), data, length);
+for (index = 0; index < drv_dma_vector_count(vector); index++) {
+        drv_dma_vector_segment(vector, index, &segment);
+        /* put segment.address and segment.length in descriptor index */
+}
+/* ... after the device finished ... */
+if (drv_dma_vector_free(vector) == EBUSY)
+        /* keep the pointer and free it again later */;
+.EE
+.RE
+.SH SEE ALSO
+.BR drv_dma (9),
+.BR drv_dma_alloc_coherent (9),
+.BR drv_dma_map (9),
+.BR kcrt (9)

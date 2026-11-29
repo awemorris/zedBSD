@@ -1,0 +1,162 @@
+.TH DRV_DMA_ALLOC_COHERENT 9
+.SH NAME
+drv_dma_alloc_coherent, drv_dma_free_coherent, drv_dma_buffer_physical \- coherent memory for DMA
+.SH SYNOPSIS
+.nf
+.B #include <drivers/generic/dma.h>
+.PP
+.B struct drv_dma_buffer {
+.B "    void *address;"
+.B "    uint64_t device_address;"
+.B "    size_t size;"
+.B "    uintptr_t private_data[2];"
+.B };
+.PP
+.BI "int drv_dma_alloc_coherent(struct drv_dma_device *" device ", size_t " size ,
+.BI "    size_t " alignment ", struct drv_dma_buffer *" buffer ");"
+.BI "void drv_dma_free_coherent(struct drv_dma_device *" device ,
+.BI "    struct drv_dma_buffer *" buffer ");"
+.BI "uint64_t drv_dma_buffer_physical(const struct drv_dma_buffer *" buffer ");"
+.fi
+.SH DESCRIPTION
+These functions give a driver memory that the processor and a device both
+see without any cache maintenance: the rings of descriptors and the buffers
+of a controller.
+The memory is taken from the physical memory that the device can reach (its
+width of addresses, its physical limit and its segment boundary, see
+.BR drv_dma (9)),
+and the driver gets two views of it: the address
+.B address
+by which the processor reads and writes, and the bus address
+.B device_address
+that it writes into the registers or descriptors of the hardware.
+For a device that snoops the caches
+.RB ( coherent
+set in its constraints) the processor's view is the direct map of memory.
+For a device that does not, it is a separate uncached mapping, and the
+memory is rounded up to whole pages; that needs a mapping facility that
+the architecture may not have.
+The call makes no promise about the contents of the memory.
+.PP
+The calls on one DMA device may overlap, and the device serializes them with
+a spin lock held only for its own bookkeeping; the memory allocators are not
+called while it is held.
+.SS Errors
+.B drv_dma_alloc_coherent
+returns 0 on success and a positive error number from
+.I <uapi/errno.h>
+on failure.
+.B drv_dma_free_coherent
+returns nothing; see below how to tell whether it freed.
+.SS The buffer
+.TP
+.B address
+The processor's address of the first byte of the memory.
+.TP
+.B device_address
+The bus address of the first byte, for the device.
+It is the physical address plus the bus offset of the DMA device.
+.TP
+.B size
+The number of bytes asked for.
+.TP
+.B private_data
+Two words that belong to the DMA device.
+The driver must not change them.
+.PP
+The structure belongs to the caller, who keeps it as long as the memory is
+in use: the memory is freed by passing the same structure.
+.SS Functions
+.TP
+.B drv_dma_alloc_coherent
+Allocates
+.I size
+bytes for
+.IR device ,
+and fills
+.IR buffer .
+The bus address of the memory is aligned to
+.IR alignment ,
+and to the smallest page size of the architecture when that is larger.
+The whole of the memory lies within the device's reach, and the
+.I size
+bytes do not cross a
+.B segment_boundary
+of the device.
+.I size
+may not be 0 or larger than
+.B max_segment_size
+of the device.
+.IP
+It returns
+.B EINVAL
+for a null argument, a
+.I size
+of 0 or more than
+.BR max_segment_size ,
+or an
+.I alignment
+that the bus offset of the device does not keep;
+.B EBUSY
+when the device is being destroyed;
+.B EOVERFLOW
+when a size for a device that is not coherent cannot be rounded up to whole
+pages;
+.B ENOMEM
+when no memory of the required kind is available or the accounting of the
+memory for DMA refuses it;
+.B ENOTSUP
+when the device does not snoop the caches and the architecture has no uncached
+mapping for memory; and the error of the uncached mapping when that fails.
+On failure
+.I buffer
+is not changed.
+.TP
+.B drv_dma_free_coherent
+Returns the memory of the buffer to the system and clears the structure
+.IR buffer .
+It does nothing for a null
+.I device
+or
+.IR buffer ,
+for a buffer that is not allocated, or for a buffer that the device does not
+know.
+It is allowed while the device is being destroyed.
+When the memory cannot be returned at that time (the removal of the uncached
+mapping was refused), the memory stays with the device and
+.I buffer
+is not changed; the caller checks
+.B buffer\->address
+after the call and, if it is not null, frees the buffer again later.
+The caller must have stopped the device's access to the memory first.
+.TP
+.B drv_dma_buffer_physical
+Returns the physical address of the processor for the memory of an allocated
+buffer, which differs from
+.B device_address
+by the bus offset of the DMA device, or 0 for a null or unallocated buffer.
+.SH EXAMPLES
+A ring that the device and the processor share:
+.PP
+.RS
+.EX
+struct drv_dma_buffer ring;
+int error;
+
+error = drv_dma_alloc_coherent(dma, 4096, 4096, &ring);
+if (error != 0)
+        return error;
+kern_memset(ring.address, 0, 4096);
+kern_mmio_write32((volatile char *)registers + RING_BASE,
+    (uint32_t)ring.device_address);
+/* ... later, after the device was stopped ... */
+drv_dma_free_coherent(dma, &ring);
+.EE
+.RE
+.SH SEE ALSO
+.BR drv_dma (9),
+.BR drv_dma_vector_create (9),
+.BR drv_dma_map (9),
+.BR kern_pmem (9),
+.BR kern_mmio (9),
+.BR kcrt (9)

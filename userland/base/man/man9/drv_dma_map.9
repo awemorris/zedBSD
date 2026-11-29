@@ -1,0 +1,148 @@
+.TH DRV_DMA_MAP 9
+.SH NAME
+drv_dma_map, drv_dma_unmap, drv_dma_mapping_segment_count, drv_dma_mapping_segment, drv_dma_sync_for_cpu, drv_dma_sync_for_device \- the bus address of memory for a transfer
+.SH SYNOPSIS
+.nf
+.B #include <drivers/generic/dma.h>
+.PP
+.B enum drv_dma_direction {
+.B "    DRV_DMA_TO_DEVICE,"
+.B "    DRV_DMA_FROM_DEVICE,"
+.B "    DRV_DMA_BIDIRECTIONAL"
+.B };
+.PP
+.B struct drv_dma_mapping;
+.PP
+.B struct drv_dma_segment {
+.B "    uint64_t address;"
+.B "    size_t length;"
+.B };
+.PP
+.BI "int drv_dma_map(struct drv_dma_device *" device ", void *" address ,
+.BI "    size_t " size ", enum drv_dma_direction " direction ,
+.BI "    struct drv_dma_mapping **" result ");"
+.BI "void drv_dma_unmap(struct drv_dma_device *" device ,
+.BI "    struct drv_dma_mapping *" mapping ");"
+.BI "unsigned drv_dma_mapping_segment_count(const struct drv_dma_mapping *" mapping ");"
+.BI "int drv_dma_mapping_segment(const struct drv_dma_mapping *" mapping ,
+.BI "    unsigned " index ", struct drv_dma_segment *" segment ");"
+.BI "void drv_dma_sync_for_cpu(struct drv_dma_device *" device ,
+.BI "    struct drv_dma_mapping *" mapping ");"
+.BI "void drv_dma_sync_for_device(struct drv_dma_device *" device ,
+.BI "    struct drv_dma_mapping *" mapping ");"
+.fi
+.SH DESCRIPTION
+A mapping tells a driver at which bus addresses the device sees a range of
+memory that the driver addresses through a pointer.
+The driver maps the range for one transfer, reads the segments of the mapping
+into the descriptors of the hardware, and unmaps it when the transfer has
+ended.
+.PP
+This implementation has no I/O memory management unit and does no copying
+through bounce memory, so a range can be mapped only if it already lies in
+memory that the DMA device itself allocated: the payload of a coherent buffer
+(see
+.BR drv_dma_alloc_coherent (9)).
+The range must be within one such buffer.
+Any other range is refused, and the driver then copies the data into a
+buffer of its own that comes from the device.
+A mapping has exactly one segment.
+.PP
+The functions take the spin lock of the DMA device only for its bookkeeping
+and do not sleep.
+.SS Errors
+Functions that return
+.I int
+return 0 on success and a positive error number from
+.I <uapi/errno.h>
+on failure.
+.SS Functions
+.TP
+.B drv_dma_map
+Maps the
+.I size
+bytes at
+.I address
+for
+.IR device ,
+for a transfer in the given
+.IR direction ,
+and stores the mapping in
+.IR result .
+The mapping is a small object that the caller releases with
+.BR drv_dma_unmap .
+It returns
+.B EINVAL
+for a null argument, a size of 0 or larger than the maximum segment size of
+the device, or a direction other than the three of the enumeration;
+.B EBUSY
+when the device is being destroyed;
+.B ENOMEM
+when the object cannot be allocated;
+and
+.B ENOTSUP
+when the range is not wholly inside one coherent buffer of the device.
+The direction does not change the result.
+.TP
+.B drv_dma_unmap
+Releases a mapping.
+A null
+.I mapping
+is ignored, and
+.I device
+is not used.
+The device does not count its mappings, so the driver unmaps all of them
+before it destroys the device.
+.TP
+.B drv_dma_mapping_segment_count
+Returns the number of segments of a mapping: 1, or 0 for a null mapping.
+.TP
+.B drv_dma_mapping_segment
+Stores segment
+.I index
+of the mapping in
+.IR segment :
+the bus address of the first byte, which is the
+.B device_address
+of the buffer plus the offset of the range inside it, and the length, which
+is the size that was mapped.
+Only
+.I index
+0 exists; any other index, and a null argument, return
+.BR EINVAL .
+.TP
+.B drv_dma_sync_for_cpu
+Gives the processor the data that the device wrote to a mapped range:
+a driver calls it after the device has finished writing and before the
+processor reads.
+.TP
+.B drv_dma_sync_for_device
+Gives the device the data that the processor wrote: a driver calls it after
+the processor has finished writing and before it starts the device.
+.PP
+The memory of a coherent buffer needs no cache maintenance, so here both
+sync functions do nothing; the driver still calls them so that it is correct
+where they do work.
+They check nothing, and accept null arguments.
+.SH EXAMPLES
+.PP
+.RS
+.EX
+struct drv_dma_mapping *mapping;
+struct drv_dma_segment segment;
+
+error = drv_dma_map(dma, buffer.address, length, DRV_DMA_TO_DEVICE,
+    &mapping);
+if (error != 0)
+        return error;
+drv_dma_sync_for_device(dma, mapping);
+drv_dma_mapping_segment(mapping, 0, &segment);
+/* hand segment.address and segment.length to the hardware */
+/* ... after the transfer ended ... */
+drv_dma_unmap(dma, mapping);
+.EE
+.RE
+.SH SEE ALSO
+.BR drv_dma (9),
+.BR drv_dma_alloc_coherent (9),
+.BR drv_dma_physical_address (9)

@@ -1,0 +1,155 @@
+.TH DRV_DMA 9
+.SH NAME
+drv_dma, drv_dma_device_create, drv_dma_device_create_window, drv_dma_device_destroy, drv_dma_device_address_bits, drv_dma_device_max_segment_size, drv_dma_device_is_coherent \- DMA devices
+.SH SYNOPSIS
+.nf
+.B #include <drivers/generic/dma.h>
+.PP
+.B struct drv_dma_device;
+.PP
+.B struct drv_dma_constraints {
+.B "    unsigned address_bits;"
+.B "    size_t max_segment_size;"
+.B "    uint64_t segment_boundary;"
+.B "    int coherent;"
+.B };
+.PP
+.BI "int drv_dma_device_create(const struct drv_dma_constraints *" constraints ,
+.BI "    struct drv_dma_device **" result ");"
+.BI "int drv_dma_device_create_window(const struct drv_dma_constraints *" constraints ,
+.BI "    uint64_t " bus_offset ", uint64_t " physical_limit ,
+.BI "    struct drv_dma_device **" result ");"
+.BI "int drv_dma_device_destroy(struct drv_dma_device *" device ");"
+.BI "unsigned drv_dma_device_address_bits(const struct drv_dma_device *" device ");"
+.BI "size_t drv_dma_device_max_segment_size(const struct drv_dma_device *" device ");"
+.BI "int drv_dma_device_is_coherent(const struct drv_dma_device *" device ");"
+.fi
+.SH DESCRIPTION
+A driver that lets a device read and write memory by itself (DMA) describes
+what the device can address and then takes memory from a
+.I DMA device
+that is made for it.
+The DMA device carries the limits of the bus, allocates coherent memory
+that satisfies them
+.RB ( drv_dma_alloc_coherent (9)),
+describes it to the hardware as bus addresses, and checks buffers that the
+driver already has
+.RB ( drv_dma_map (9)).
+A DMA device is normally shared by every device on one bus.
+This implementation has no I/O memory management unit: a bus address is a
+physical address of the processor, plus a fixed offset for a bus that sees
+memory at another place.
+.PP
+Calls on one DMA device may come at the same time from several threads and
+from interrupt handlers.
+The device keeps its bookkeeping under a spin lock that it holds only for
+that, and it never calls the memory allocators while it holds it.
+.PP
+The kernel does not link the C library; a driver uses
+.BR kcrt (9)
+and, for memory, the pages of this section.
+.SS Errors
+Functions that return
+.I int
+return 0 on success and a positive error number from
+.I <uapi/errno.h>
+on failure.
+.SS The constraints
+.TP
+.B address_bits
+How many low bits of a bus address the device can use, 1 to 64.
+.TP
+.B max_segment_size
+The largest number of bytes of one buffer or one segment, not 0.
+Allocations and mappings larger than it are refused.
+.TP
+.B segment_boundary
+A power of two that no segment may cross, so that a counter of the device
+that cannot carry over is safe, or 0 for none.
+When it is not 0,
+.B max_segment_size
+must not be larger than it.
+.TP
+.B coherent
+Not 0 when the device's accesses see the caches of the processor.
+For a device that does not, coherent memory is given as uncached memory.
+A driver that reads the tree of a board gets the answer from
+.BR drv_fdt_dma_coherent (9).
+.SS Functions
+.TP
+.B drv_dma_device_create
+Makes a DMA device for the given constraints and stores it in
+.IR result .
+The bus address of memory is its physical address.
+It returns
+.B EINVAL
+for a null argument or constraints that break the rules above, and
+.B ENOMEM
+when the memory for the device is not available.
+.TP
+.B drv_dma_device_create_window
+Like
+.BR drv_dma_device_create ,
+for a bus that sees physical memory at a different address: the bus address
+of memory is its physical address plus
+.IR bus_offset .
+.I bus_offset
+must itself be inside the width of
+.B address_bits
+and, when
+.B segment_boundary
+is not 0, a multiple of it, so that adding it does not change where the
+segments fall on the boundaries.
+.I physical_limit
+is the largest physical address that the device's memory may use, inclusive;
+0 means no limit beyond the address width.
+The offset and the limit cannot be changed later.
+It returns the same errors as
+.BR drv_dma_device_create ,
+and
+.B EINVAL
+for an offset or a constraint that does not fit.
+.TP
+.B drv_dma_device_destroy
+Stops the use of a DMA device and frees it.
+A device that still has a coherent allocation, a vector (see
+.BR drv_dma_vector_create (9))
+or a call in progress is not freed: the function returns
+.BR EBUSY ,
+and from then on the device accepts no new allocation, vector or mapping
+(they return
+.BR EBUSY );
+only the freeing of what is still live is accepted.
+The caller frees it, and calls
+.B drv_dma_device_destroy
+again.
+Mappings are not counted by the device: they must be unmapped before the
+destroy.
+After a success the pointer is invalid, and the owner must make sure that no
+new call can start with it.
+A null
+.I device
+gives
+.BR EINVAL .
+.TP
+.B drv_dma_device_address_bits
+Returns the
+.B address_bits
+of the device, or 0 for a null device or one that is being destroyed.
+.TP
+.B drv_dma_device_max_segment_size
+Returns the
+.B max_segment_size
+of the device, or 0 in the same cases.
+.TP
+.B drv_dma_device_is_coherent
+Returns the
+.B coherent
+value that was given, or 0 in the same cases.
+.SH SEE ALSO
+.BR drv_dma_alloc_coherent (9),
+.BR drv_dma_vector_create (9),
+.BR drv_dma_map (9),
+.BR drv_dma_physical_address (9),
+.BR drv_fdt (9),
+.BR kern_pmem (9)
