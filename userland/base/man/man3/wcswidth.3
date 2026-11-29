@@ -1,0 +1,65 @@
+.TH WCSWIDTH 3
+.SH NAME
+wcswidth, wcwidth \- number of terminal columns of a wide character or string
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <wchar.h>
+.PP
+.BI "int wcwidth(wchar_t " wc );
+.BI "int wcswidth(const wchar_t *" string ", size_t " count );
+.fi
+.SH DESCRIPTION
+.B wcwidth
+returns the number of terminal columns that the wide character
+.I wc
+occupies.
+The values are:
+.TP
+0
+for the null character and for the combining characters in U+0300\-U+036F,
+U+1AB0\-U+1AFF, U+1DC0\-U+1DFF, U+20D0\-U+20FF, U+FE00\-U+FE0F and
+U+FE20\-U+FE2F;
+.TP
+\-1
+for a value that is not a Unicode scalar value, for control characters
+(below 0x20 and 0x7f\-0x9f);
+.TP
+2
+for the Hangul Jamo U+1100\-U+115F, U+2329\-U+232A, U+2E80\-U+A4CF,
+U+AC00\-U+D7A3, U+F900\-U+FAFF, U+FE10\-U+FE6F, U+FF01\-U+FF60,
+U+FFE0\-U+FFE6, U+1F300\-U+1FAFF and U+20000\-U+3FFFD;
+.TP
+1
+for all other characters.
+.PP
+If the environment variable
+.B ZEDBSD_AMBIGUOUS_WIDE
+is set to exactly
+.BR 1 ,
+the characters of ambiguous width (from U+00A1 upward) are counted as 2.
+.PP
+The ranges match the terminal of zedBSD and are a coarse approximation of
+the East Asian Width property of Unicode.
+The result does not depend on the locale.
+.PP
+.B wcswidth
+adds up the widths of at most
+.I count
+wide characters of
+.IR string ,
+stopping at the terminating null wide character.
+.SH RETURN VALUE
+.B wcwidth
+returns 0, 1 or 2, or \-1 if the character cannot be printed.
+.B wcswidth
+returns the total number of columns, or \-1 if one of the characters
+cannot be printed.
+The functions do not set
+.IR errno .
+.SH STANDARDS
+POSIX.1-2008 (XSI).
+.SH SEE ALSO
+.BR iswprint (3),
+.BR wcslen (3)

@@ -1,0 +1,56 @@
+.TH KERNEL_ENTRY 9
+.SH NAME
+kernel_entry, kernel_secondary_entry \- where the HAL enters the kernel
+.SH SYNOPSIS
+.nf
+.B #include <hal/hal.h>
+.PP
+.BI "void kernel_entry(const void *" handoff ");"
+.BI "void kernel_secondary_entry(hal_cpu_id_t " cpu ");"
+.fi
+.SH DESCRIPTION
+These functions are defined by the kernel and called by the HAL.
+.TP
+.B kernel_entry
+The entry of the boot processor.
+The HAL calls it once, when the HAL has finished its own set-up: the memory
+allocator, the translation tables, the interrupt controller, the tick, and the
+early console are ready.
+.I handoff
+is the boot handoff structure that the HAL built from what the boot loader
+passed (a kernel structure that starts with a magic number, a version and a
+size); the kernel refuses one that is missing, foreign or truncated by stopping
+the system.
+.IP
+The kernel brings up its subsystems in dependency order, wraps the boot
+processor's context as a task with
+.BR hal_task_create_for_init_context (9),
+starts the secondary processors with
+.BR hal_cpu_start_others (9),
+checks that each takes a notification
+.RB ( hal_cpu_notify (9)),
+enables interrupts with
+.BR hal_irq_enable (9),
+and starts a worker for the discovery of devices before it idles.
+.B kernel_entry
+does not return; if it does, the HAL stops the system with
+.BR HAL_FATAL .
+.TP
+.B kernel_secondary_entry
+The entry of a secondary processor.
+The HAL calls it on each processor started by
+.BR hal_cpu_start_others (9),
+after it has brought the processor up (its own HAL state, an initial task, the
+tick, and its place in
+.BR hal_cpu_ready_mask (9)).
+.I cpu
+is the processor's number; it must not be 0 and must be the number
+.BR hal_cpu_current (9)
+returns, or the kernel stops the system.
+The kernel joins the processor to its thread system and its scheduler.
+The function does not return.
+.SH SEE ALSO
+.BR hal (9),
+.BR hal_cpu_start_others (9),
+.BR hal_task (9),
+.BR hal_get_arch_handoff (9)

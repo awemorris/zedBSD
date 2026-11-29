@@ -1,0 +1,71 @@
+.TH SCHED_PERF_COUNTER 9
+.SH NAME
+sched_perf_counter, sched_perf_enabled, sched_perf_counts_to_us, sched_perf_identify, sched_wake_latency_report \- the scheduler's latency diagnostics
+.SH SYNOPSIS
+.nf
+.B #include <kern/sched.h>
+.PP
+.B struct sched_perf_thread {
+.B "	int pid;"
+.B "	int tid;"
+.B "	char name[16];"
+.B };
+.PP
+.B extern int sched_perf_active;
+.B int sched_perf_enabled(void);
+.B uint64_t sched_perf_counter(void);
+.BI "uint64_t sched_perf_counts_to_us(uint64_t " counts ");"
+.BI "void sched_perf_identify(const struct thread *" thread ", struct sched_perf_thread *" who ");"
+.B void sched_wake_latency_report(void);
+.fi
+.SH DESCRIPTION
+The kernel can measure how long threads wait to run, and report slow waits.
+The measurement is switched on by the boot parameter
+.BR kern.perf=1 ;
+the scheduler reads it once, when it starts, before any other thread runs.
+It needs the platform's counter (see
+.BR kern_rtc_read_counter ,
+.BR clock (9)).
+When it is off, every measured path runs unchanged.
+.TP
+.B sched_perf_enabled
+Returns the value of
+.BR sched_perf_active ,
+nonzero when the diagnostics are on.
+The value does not change after start-up.
+.TP
+.B sched_perf_counter
+Returns the counter the diagnostics measure with, or 0 on a machine without
+one (the diagnostics are never on then).
+.TP
+.B sched_perf_counts_to_us
+Converts a difference of two readings of
+.B sched_perf_counter
+to microseconds.
+Whole seconds and the rest are scaled apart, so a long difference does not
+overflow.
+It returns 0 when the diagnostics are not on.
+.TP
+.B sched_perf_identify
+Names
+.I thread
+for a line of the diagnostics: stores its thread number in
+.IR who->tid ,
+its process number in
+.IR who->pid ,
+and the first 15 bytes of its process's command, terminated, in
+.IR who->name .
+A kernel thread belongs to process 0.
+A null thread, or one without a process, leaves the number that is missing as
+\-1.
+.TP
+.B sched_wake_latency_report
+Logs how long woken threads waited before they ran, in classes of time and
+for wakeups on the same and on another CPU, and then clears the counts.
+This function exists only in a kernel built with the macro
+.B SCHED_WAKE_LATENCY
+set to a nonzero value.
+.SH SEE ALSO
+.BR sched (9),
+.BR clock (9),
+.BR kern_logf (9)

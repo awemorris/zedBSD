@@ -1,0 +1,89 @@
+.TH WCSCAT 3
+.SH NAME
+wcscat, wcsncat, wcslcat \- concatenate wide-character strings
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <wchar.h>
+.PP
+.BI "wchar_t *wcscat(wchar_t *" destination ", const wchar_t *" source );
+.BI "wchar_t *wcsncat(wchar_t *" destination ", const wchar_t *" source ", size_t " count );
+.BI "size_t wcslcat(wchar_t *" destination ", const wchar_t *" source ", size_t " size );
+.fi
+.SH DESCRIPTION
+These functions are the wide-character counterparts of
+.BR strcat (3),
+.BR strncat (3)
+and
+.BR strlcat (3).
+.PP
+.B wcscat
+appends
+.I source
+to the end of
+.I destination
+and writes a terminating null wide character.
+.PP
+.B wcsncat
+appends at most
+.I count
+wide characters of
+.I source
+and always writes a terminating null wide character, so
+.I destination
+needs room for its length plus
+.I count
++ 1 wide characters.
+.PP
+.B wcslcat
+appends
+.I source
+to
+.I destination
+but never writes beyond
+.I size
+wide characters in total, and terminates the result.
+If
+.I destination
+is not terminated within its first
+.I size
+wide characters, it writes nothing.
+.PP
+.B wcscat
+and
+.B wcsncat
+do not check the size of
+.IR destination .
+The areas must not overlap.
+.SH RETURN VALUE
+.B wcscat
+and
+.B wcsncat
+return
+.IR destination .
+.B wcslcat
+returns the total length it tried to create: the length of
+.I destination
+(or
+.I size
+if it is not terminated within
+.I size
+characters) plus the length of
+.IR source .
+A value of
+.I size
+or more means that the result was truncated.
+The functions do not set
+.IR errno .
+.SH STANDARDS
+.B wcscat
+and
+.B wcsncat
+conform to ISO C (Amendment 1) and POSIX.1-2008.
+.B wcslcat
+is a BSD extension that comes from OpenBSD.
+.SH SEE ALSO
+.BR wcscpy (3),
+.BR wcslen (3),
+.BR strcat (3)

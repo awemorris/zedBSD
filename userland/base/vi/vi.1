@@ -1,0 +1,32 @@
+.TH VI 1
+.SH NAME
+vi \- screen\-oriented text editor
+.SH SYNOPSIS
+\fBvi\fR [\fB+\fR\fIline\fR | \fB+\fR] [\fIfile\fR]
+.SH DESCRIPTION
+Edit \fIfile\fR on the terminal. If no file is given the editor starts with one empty line. It opens with the cursor on \fIline\fR, or, for a lone \fB+\fR, on the last line. Standard input and output must be a terminal that can move the cursor, as \fBTERM\fR describes; otherwise the editor refuses to start. A file larger than 64 MiB or longer than 4194304 lines is refused before anything is read. Up to 1000 changes can be taken back by \fBu\fR.
+.PP
+The editor starts in command mode.
+.SH COMMAND MODE
+Movement: \fBh\fR, \fBj\fR, \fBk\fR, \fBl\fR, space, \fB0\fR, \fB^\fR, \fB$\fR, \fB+\fR, \fB\-\fR, \fBw\fR, \fBW\fR, \fBe\fR, \fBE\fR, \fBb\fR, \fBB\fR, \fBgg\fR, \fBG\fR, \fBH\fR, \fBM\fR, \fBL\fR, \fBf\fR, \fBF\fR, \fBt\fR, \fBT\fR with \fB;\fR and \fB,\fR to repeat, and \fB/\fR, \fB?\fR, \fBn\fR and \fBN\fR to search. Control\-F and Control\-B move by screens.
+.PP
+Change text: \fBi\fR, \fBa\fR, \fBI\fR, \fBA\fR, \fBo\fR and \fBO\fR start inserting; \fBd\fR, \fBc\fR and \fBy\fR take a movement, and \fBD\fR, \fBC\fR, \fBS\fR, \fBY\fR, \fBs\fR, \fBx\fR and \fBX\fR work on the current position or line; \fBr\fR replaces a character, \fBJ\fR joins lines, \fB~\fR changes case, \fBp\fR and \fBP\fR put text back, \fBu\fR undoes and \fB.\fR repeats the last change. A count may precede a command.
+.PP
+\fB:\fR starts an ex command: \fBw\fR write, \fBq\fR quit, \fBwq\fR and \fBx\fR write and quit, \fBe\fR edit another file and \fBf\fR show or set the file name. A \fB!\fR after a command forces it, as in \fBq!\fR. \fBZZ\fR writes and quits and \fBZQ\fR quits without writing. Control\-Z suspends the editor. Escape returns to command mode from insert mode.
+.SH ENVIRONMENT
+.TP
+TERM
+The terminal type; it must be able to move the cursor.
+.SH EXIT STATUS
+0 on success, 1 if the terminal cannot be used or the file cannot be read.
+.SH EXAMPLES
+Edit a file at line 20:
+.RS
+.EX
+vi +20 main.c
+.EE
+.RE
+.SH SEE ALSO
+.BR ed (1),
+.BR sed (1),
+.BR less (1)

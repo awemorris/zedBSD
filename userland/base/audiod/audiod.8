@@ -1,0 +1,14 @@
+.TH AUDIOD 8
+.SH NAME
+audiod \- the sound mixing daemon
+.SH SYNOPSIS
+\fBaudiod\fR
+.SH DESCRIPTION
+\fBaudiod\fR mixes the sound of its clients and hands out what the sound device records. It is one thread with one poll loop over the listening socket, each client and the sound device. Sound is exchanged with clients in shared memory; the socket carries the control messages.
+.PP
+On the sound device it mixes straight into the mapped ring, a little ahead of the device's position, when the device has the OSS mmap interface; otherwise it writes a period at a time and keeps a few periods queued. Without any device the streams still move, one period per period of time, into nothing. Streams whose sample rate differs from the device's are converted by an adaptive rate converter, a windowed\-sinc filter whose cutoff lies between 0.425 and 0.5 of the lower rate, with the conversion ratio corrected by a controller that follows the clock difference.
+.PP
+The service is started by \fBinit\fR when it is enabled in \fB/etc/rc.conf\fR.
+.SH SEE ALSO
+.BR init (8),
+.BR service (8)

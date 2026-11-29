@@ -1,0 +1,89 @@
+.TH FECLEAREXCEPT 3
+.SH NAME
+feclearexcept, feraiseexcept, fetestexcept, fegetexceptflag, fesetexceptflag \- floating-point exception flags
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <fenv.h>
+.PP
+.BI "int feclearexcept(int " excepts );
+.BI "int feraiseexcept(int " excepts );
+.BI "int fetestexcept(int " excepts );
+.BI "int fegetexceptflag(fexcept_t *" flagp ", int " excepts );
+.BI "int fesetexceptflag(const fexcept_t *" flagp ", int " excepts );
+.fi
+.SH DESCRIPTION
+These functions access the floating-point exception flags.
+.I excepts
+is a bitwise OR of the exception macros
+.BR FE_INVALID ,
+.BR FE_DIVBYZERO ,
+.BR FE_OVERFLOW ,
+.B FE_UNDERFLOW
+and
+.BR FE_INEXACT ;
+.B FE_ALL_EXCEPT
+is the OR of all five (the value 0x1f).
+.TP
+.B feclearexcept
+clears the flags selected by
+.IR excepts .
+.TP
+.B feraiseexcept
+sets the flags selected by
+.IR excepts .
+It only sets the flags: no signal is sent and nothing traps.
+.TP
+.B fetestexcept
+returns the OR of those flags among
+.I excepts
+that are set.
+.TP
+.B fegetexceptflag
+stores the state of the flags selected by
+.I excepts
+in the object pointed to by
+.IR flagp .
+.TP
+.B fesetexceptflag
+sets the flags selected by
+.I excepts
+to the state saved in the object pointed to by
+.IR flagp .
+It does not raise an exception, it only stores the flags.
+.SH RETURN VALUE
+.B fetestexcept
+returns the flags that are set, which is 0 if none is set.
+If
+.I excepts
+contains a bit that is not one of the five, the result is 0.
+.PP
+The other functions return 0 on success, and \-1 if
+.I excepts
+contains a bit that is not one of the five, or if
+.I flagp
+is NULL (for
+.B fegetexceptflag
+and
+.BR fesetexceptflag ).
+.PP
+The functions do not set
+.IR errno .
+.SH STANDARDS
+C99, POSIX.1-2008.
+.SH NOTES
+The flags are kept by the library in software, not read from or written to
+the floating-point unit, and they are separate for each thread.
+Only the functions of the math library and
+.B feraiseexcept
+set them; what the hardware computes does not appear in them.
+The math functions set the matching flag whenever they report an error.
+.PP
+.B fexcept_t
+is an
+.IR "unsigned int" .
+.SH SEE ALSO
+.BR fegetenv (3),
+.BR fegetround (3),
+.BR sin (3)

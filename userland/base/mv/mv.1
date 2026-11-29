@@ -1,0 +1,57 @@
+.TH MV 1
+.SH NAME
+mv \- move files
+.SH SYNOPSIS
+\fBmv\fR [\fB\-if\fR] \fIsource_file\fR \fItarget_file\fR
+.br
+\fBmv\fR [\fB\-if\fR] \fIsource_file\fR... \fItarget_dir\fR
+.SH DESCRIPTION
+Rename each source to the target pathname, or into the target directory under its own last component. An existing destination is asked about when \fB\-i\fR is given, or when it cannot be written and standard input is a terminal, unless \fB\-f\fR is given; the last of \fB\-i\fR and \fB\-f\fR wins. When the destination is on another file system the source is copied with its owner, permission bits, times and symbolic links, as by \fBcp \-pRP\fR, and then removed.
+.SH OPTIONS
+.TP
+\fB\-i\fR
+Ask before replacing an existing destination.
+.TP
+\fB\-f\fR
+Replace without asking.
+.TP
+\fB\-n\fR, \fB\-\-no\-clobber\fR, \fB\-\-update=none\fR
+Keep existing destinations.
+.TP
+\fB\-\-update=none\-fail\fR
+Refuse existing destinations with an error.
+.TP
+\fB\-u\fR, \fB\-\-update\fR[\fB=older\fR]
+Keep a destination that is not older than the source.
+.TP
+\fB\-\-update=all\fR
+Replace as usual.
+.TP
+\fB\-T\fR, \fB\-\-no\-target\-directory\fR
+The target is always a pathname.
+.TP
+\fB\-t\fR \fIdirectory\fR
+Move the sources into \fIdirectory\fR.
+.TP
+\fB\-v\fR
+Write each move.
+.TP
+\fB\-\-strip\-trailing\-slashes\fR
+Remove trailing slashes from the sources.
+.SH ENVIRONMENT
+.TP
+POSIXLY_CORRECT
+If set, options after the first operand are operands.
+.SH EXIT STATUS
+0 on success, nonzero on an error.
+.SH EXAMPLES
+Rename a file:
+.RS
+.EX
+mv draft.txt final.txt
+.EE
+.RE
+.SH SEE ALSO
+.BR cp (1),
+.BR rm (1),
+.BR ln (1)

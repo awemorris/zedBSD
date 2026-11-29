@@ -1,0 +1,149 @@
+.TH KERN_LOGF 9
+.SH NAME
+kern_logf, kern_log_init, kern_log_write, kern_log_snapshot, kern_log_capacity, kern_log_set_quiet, kern_log_quiet, kern_log_record_fatal, kern_log_boot_step \- the kernel log
+.SH SYNOPSIS
+.nf
+.B #include <kern/klog.h>
+.PP
+.BI "void kern_logf(const char *" format ", ...);"
+.BI "void kern_log_write(const char *" bytes ", size_t " length ");"
+.BI "size_t kern_log_snapshot(char *" buffer ", size_t " capacity ", uint64_t *" dropped ");"
+.B size_t kern_log_capacity(void);
+.BI "void kern_log_set_quiet(int " quiet ");"
+.B int kern_log_quiet(void);
+.BI "void kern_log_boot_step(const char *" step ");"
+.BI "void kern_log_record_fatal(const char *" text ");"
+.B void kern_log_init(void);
+.fi
+.SH DESCRIPTION
+The kernel log is where the kernel and its drivers report what they do.
+Drivers write to it with
+.BR kern_logf ;
+a user program reads it with the
+.B dmesg
+command.
+A record is a run of bytes; the log does not add a newline, so the caller
+ends each line with
+.BR \en .
+.PP
+Every record is kept in a ring buffer in memory.
+When the ring is full the oldest bytes are discarded to make room, and the
+log counts how many bytes were discarded.
+Every record is also written to the platform's debug port, and to the
+console, unless the log is quiet (see below).
+A record is written to the consoles whole: records of two CPUs do not mix.
+A CPU that is already writing a record when another record comes (from an
+interrupt handler, or from a diagnostic inside the output) writes the new
+one at once, and a record that has waited a long time for another CPU's
+record to finish is written anyway, so that a CPU that stopped in the middle
+of one cannot stop all output.
+.PP
+The functions take only spin locks, with interrupts disabled, and never
+sleep, so they may be called from any context, including an interrupt
+handler and with any lock held.
+They return no value that reports an error.
+.TP
+.B kern_logf
+Formats a record with
+.BR kern_vsnprintf (9)
+and logs it.
+Only the subset of the conversions described on
+.BR kern_snprintf (9)
+may be used, and no floating-point conversion.
+The text is formatted in a buffer of 512 bytes, so a record longer than 511
+bytes is cut.
+A null
+.I format
+logs nothing.
+.TP
+.B kern_log_write
+Logs the
+.I length
+bytes at
+.I bytes
+as one record.
+A null pointer or a length of zero logs nothing.
+The bytes are taken as they are, with no formatting.
+.TP
+.B kern_log_boot_step
+Logs one line of the form
+.RS
+.nf
+.EX
+boot: at N ms: step
+.EE
+.fi
+.RE
+.IP
+where
+.I N
+is the time since the kernel's clock started, in milliseconds, so that a
+reader of the log can see where a boot spends its time.
+The line is logged whether the log is quiet or not.
+Before the clock runs,
+.I N
+is 0.
+.TP
+.B kern_log_snapshot
+Copies the bytes the ring holds, oldest first, into
+.I buffer
+and returns how many bytes it holds.
+The copy is made only if
+.I capacity
+is at least that number; otherwise nothing is copied and the return value
+tells the size that is needed.
+A caller can therefore ask for the size first with a null
+.I buffer
+and a
+.I capacity
+of zero.
+If
+.I dropped
+is not null, the number of bytes discarded since the log began is stored at
+it.
+.TP
+.B kern_log_capacity
+Returns the size of the ring in bytes: 512 KiB on amd64, 256 KiB on the
+Raspberry Pi 4 and 5, and 32 KiB on all other machines.
+.TP
+.B kern_log_set_quiet, kern_log_quiet
+.B kern_log_set_quiet
+makes the log quiet when
+.I quiet
+is not zero and loud again when it is zero, and
+.B kern_log_quiet
+returns nonzero while it is quiet.
+While the log is quiet, records go to the ring and to the debug port but not to
+the console, and the console shows only a progress indication that the boot
+goes on.
+The kernel makes the log quiet at the start of the boot when the boot
+parameter
+.B kmsg=quiet
+is given, and makes it loud again when the console is revealed: when a
+process reads from it, and on a fatal stop.
+.TP
+.B kern_log_record_fatal
+Appends the text of a fatal stop to the ring and writes it nowhere else.
+It is for the stop code, which prints the text itself, and is called with
+interrupts disabled on the way to the stop.
+The ring's lock is taken unless the calling CPU already holds it (when the
+stop began inside a record), in which case the text is written without it,
+or another CPU holds it for too long, in which case the text is also written
+without it.
+A driver does not call it.
+.TP
+.B kern_log_init
+Makes the log empty.
+The kernel calls it once, at the start of the boot, before any record is
+written; a driver does not call it.
+.SH EXAMPLES
+.RS
+.nf
+.EX
+kern_logf("example: %s: reset failed (error %d)\en", name, error);
+.EE
+.fi
+.RE
+.SH SEE ALSO
+.BR kcrt (9),
+.BR kern_snprintf (9)

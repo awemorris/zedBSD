@@ -52,11 +52,12 @@ instead of aliasing generations.
 ## Initial ioctl and policy subset
 
 The operational subset is `EVIOCGVERSION`, `EVIOCGID`, `EVIOCGNAME`,
-`EVIOCGPHYS`, `EVIOCGUNIQ`, `EVIOCGBIT`, `EVIOCGKEY`, `EVIOCGABS`, and
-`EVIOCGRAB`. `EVIOCGABS` succeeds only for an axis registered by that device;
-the current built-in relative pointers register no absolute axes. Repeat
-get/set, properties, and current LED state remain reserved in the header but
-are not operational. Unsupported requests return `ENOTTY` without changing
+`EVIOCGPHYS`, `EVIOCGUNIQ`, `EVIOCGPROP`, `EVIOCGBIT`, `EVIOCGKEY`,
+`EVIOCGABS`, and `EVIOCGRAB`. `EVIOCGPROP` returns the `INPUT_PROP_*` bits the
+device's driver declared. `EVIOCGABS` succeeds only for an axis registered by
+that device; the current built-in relative pointers register no absolute
+axes. Repeat get/set (`EVIOCGREP`, `EVIOCSREP`) and current LED state
+(`EVIOCGLED`) are declared in the header but have no handler. Unsupported requests return `ENOTTY` without changing
 caller memory.
 
 Capability and key-state buffers use the caller architecture's native
@@ -71,7 +72,7 @@ exact output-direction encoding.
 A grab excludes delivery to other evdev file readers but does not disable the
 kernel console path. On release, non-grabbing readers resume at the current
 queue position rather than receiving records produced during the grab.
-Writing/injecting events is not supported. Device-node permissions are an
+Writing events to an evdev node is not supported. Device-node permissions are an
 installation policy; the kernel does not infer trust from an event-device
 number.
 
@@ -108,7 +109,7 @@ character-only arm64 or sparcv9 console is registered as a momentary source:
 each character that maps to a public key code publishes press, synthetic
 release, and `SYN_REPORT` in one bounded report, so `EVIOCGKEY` cannot retain a
 fabricated held key. Truthful platform declarations are in the
-[PC/AT](../../src/hal/amd64/bsp-pcat/cons.c),
+[PC/AT](../../src/hal/x86_64/bsp-pcat/cons.c),
 [PC-98](../../src/hal/i386/bsp-pc98/cons.c),
 [arm64](../../src/hal/arm64/cons.c), and
 [sparcv9](../../src/hal/sparcv9/bsp-sun4u/console.c) HAL sources. The X68000
@@ -161,7 +162,7 @@ subscriber](../../src/drivers/generic/console.c).
 | Timestamp selection | Clock selection facilities exist | Native evdev behavior | Fixed `CLOCK_MONOTONIC` initially |
 | Grab effect | Linux evdev exclusive delivery | FreeBSD evdev-compatible behavior | Other evdev readers excluded; console broker remains active |
 | Code catalog | Broad Linux catalog | Tracks Linux codes closely | Frozen keyboard/pointer subset only |
-| Event injection | Separate uinput facility | Separate uinput facility | Not provided |
+| Event injection | Separate uinput facility | Separate uinput facility | No uinput. A root-only node `/dev/input/bridge` (kernels with `CONFIG_DRIVER_INPUT_BRIDGE`) makes HID devices from a report descriptor and their reports, as the Bluetooth daemon does; a root-only `/dev/input-inject` makes a test pen, touch screen, touch pad, mouse or keyboard, only in test kernels (`CONFIG_INPUT_TEST_INJECT`) |
 | Hotplug node generation | Dynamic event nodes | Dynamic event nodes | Immediate unpublish; stale generation reserved through final fd close, then number reuse permitted |
 
 The Linux UAPI and event semantics are maintained in the [Linux input

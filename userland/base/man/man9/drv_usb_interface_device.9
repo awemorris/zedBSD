@@ -1,0 +1,124 @@
+.TH DRV_USB_INTERFACE_DEVICE 9
+.SH NAME
+drv_usb_interface_device, drv_usb_interface_descriptor, drv_usb_interface_number, drv_usb_interface_alternate_count, drv_usb_interface_active_alternate, drv_usb_interface_alternate, drv_usb_interface_find_alternate, drv_usb_interface_set_alternate \- an interface and its alternate settings
+.SH SYNOPSIS
+.nf
+.B #include <drivers/usb/usb.h>
+.PP
+.BI "struct drv_usb_device *drv_usb_interface_device("
+.BI "    const struct drv_usb_interface *" i ");"
+.BI "const struct drv_usb_interface_descriptor *drv_usb_interface_descriptor("
+.BI "    const struct drv_usb_interface *" i ");"
+.BI "unsigned drv_usb_interface_number(const struct drv_usb_interface *" i ");"
+.BI "unsigned drv_usb_interface_alternate_count("
+.BI "    const struct drv_usb_interface *" i ");"
+.BI "const struct drv_usb_host_interface *drv_usb_interface_active_alternate("
+.BI "    const struct drv_usb_interface *" i ");"
+.BI "const struct drv_usb_host_interface *drv_usb_interface_alternate("
+.BI "    const struct drv_usb_interface *" i ", unsigned " index ");"
+.BI "const struct drv_usb_host_interface *drv_usb_interface_find_alternate("
+.BI "    const struct drv_usb_interface *" i ", unsigned " alternate_setting ");"
+.BI "int drv_usb_interface_set_alternate(struct drv_usb_interface *" i ,
+.BI "    unsigned " alternate_setting ");"
+.fi
+.SH DESCRIPTION
+An interface is one function of a device inside a configuration.
+It has one or more alternate settings, which differ in their endpoints and
+their use of bandwidth; exactly one is active while the configuration is.
+Each alternate setting is a
+.I struct drv_usb_host_interface
+(see
+.BR drv_usb_host_interface_descriptor (9)).
+A class driver is bound to an interface, and the core hands it the pointer of
+the interface in its attach function.
+.PP
+The accessors take no lock and do not sleep.
+.TP
+.B drv_usb_interface_device
+The device the interface belongs to;
+.B NULL
+for a
+.B NULL
+interface.
+.TP
+.B drv_usb_interface_descriptor
+The interface descriptor of the active alternate setting;
+.B NULL
+if there is none.
+.TP
+.B drv_usb_interface_number
+The interface number (the same for all alternate settings), taken from the
+first alternate setting; 0 for a
+.B NULL
+interface.
+.TP
+.B drv_usb_interface_alternate_count
+The number of alternate settings (at most 32).
+.TP
+.B drv_usb_interface_active_alternate
+The active alternate setting, or
+.B NULL
+if there is none or the device is quarantined (see
+.BR usb (9)).
+.TP
+.B drv_usb_interface_alternate
+The alternate setting at position
+.I index
+in the order of the descriptors, from 0;
+.B NULL
+past the end.
+.TP
+.B drv_usb_interface_find_alternate
+The alternate setting whose number (the
+.I alternate_setting
+field of its descriptor) is
+.IR alternate_setting ,
+or
+.B NULL
+if there is none.
+.SS Changing the setting
+.B drv_usb_interface_set_alternate
+makes the alternate setting numbered
+.I alternate_setting
+the active one.
+It sends SET_INTERFACE to the device, replaces the endpoints of the old setting
+with those of the new one in the controller, and resets the host side state of
+the new endpoints.
+It must be called from a thread that may wait and not from a URB callback.
+Pointers to the endpoints of the old setting do not describe active endpoints
+afterwards; the driver fetches them again with
+.BR drv_usb_interface_endpoint (9).
+.PP
+No URB may be outstanding on the interface (a URB counts until the controller has
+released it; see
+.BR drv_usb_urb_drain (9)):
+the driver cancels and drains its URBs first, and submits again afterwards.
+Asking for the setting that is already active succeeds and does nothing.
+.PP
+The call fails with
+.BR EINVAL
+for a
+.B NULL
+interface,
+.B ENOENT
+for a setting number the interface does not have,
+.B ENODEV
+when the interface does not belong to the device's active configuration,
+.B EBUSY
+when the device is being disconnected or is quarantined, when the gates it
+needs cannot be taken at once, when a URB is outstanding on the interface, or
+when the control endpoint is in use.
+If the device answers the request with a stall
+.RB ( EPIPE ),
+the old setting is restored in the controller and the error is returned.
+Any other failure after the request was sent quarantines the device, because
+the state of the device can no longer be known.
+.SH RETURN VALUES
+The setter returns 0 or an error number; the others return the values given
+above.
+.SH SEE ALSO
+.BR usb (9),
+.BR drv_usb_configuration_descriptor (9),
+.BR drv_usb_host_interface_descriptor (9),
+.BR drv_usb_interface_endpoint (9),
+.BR drv_usb_interface_claim (9)

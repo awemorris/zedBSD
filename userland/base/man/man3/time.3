@@ -1,0 +1,58 @@
+.TH TIME 3
+.SH NAME
+time, timespec_get \- get the time
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <time.h>
+.PP
+.BI "time_t time(time_t *" result );
+.BI "int timespec_get(struct timespec *" ts ", int " base );
+.fi
+.SH DESCRIPTION
+.B time
+returns the current time of the
+.B CLOCK_REALTIME
+clock, in seconds since 1970-01-01 00:00:00 UTC.
+If
+.I result
+is not a null pointer, the value is stored there as well.
+.PP
+.B timespec_get
+stores the current time in
+.IR ts .
+The only
+.I base
+that is supported is
+.BR TIME_UTC ,
+which gives the time of
+.B CLOCK_REALTIME
+with nanosecond fields.
+.SH RETURN VALUE
+.B time
+returns the time, or
+.RB ( time_t )\-1
+if the clock cannot be read; in that case
+.I *result
+also receives \-1.
+.B errno
+is left as the clock call has set it.
+.PP
+.B timespec_get
+returns
+.I base
+on success and 0 on failure, or if
+.I base
+is not
+.BR TIME_UTC .
+.SH STANDARDS
+.B time
+is specified by C99 and POSIX.1-2008.
+.B timespec_get
+is specified by C11.
+.SH SEE ALSO
+.BR clock_gettime (2),
+.BR gettimeofday (2),
+.BR ctime (3),
+.BR difftime (3)

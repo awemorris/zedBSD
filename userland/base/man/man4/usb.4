@@ -1,0 +1,152 @@
+.TH USB 4
+.SH NAME
+usb \- the USB host core
+.SH SYNOPSIS
+.nf
+CONFIG_DRIVER_USB=y
+.fi
+.PP
+The core has no device node.
+It needs a host controller driver to have any bus:
+.BR ohci (4),
+.BR uhci (4),
+.BR ehci (4)
+or
+.BR xhci (4).
+It needs class drivers to use what is plugged in, such as
+.BR usb-hub (4),
+.BR usb-hid (4),
+.BR usb-storage (4),
+.BR usb-uasp (4),
+.BR usb-ccid (4),
+.BR usb-bt (4)
+and
+.BR usb-audio (4).
+.SH DESCRIPTION
+The USB core sits between the host controller drivers and the class drivers.
+Each host controller registers as a bus, which the kernel numbers
+.BR usb0 ,
+.BR usb1 ,
+and so on, and the core then does the work that is common to all of them.
+.PP
+When a device is connected to a root port, the core resets the port and
+enumerates the device: it reads its descriptors, gives it an address and
+selects a configuration.
+If a step times out or fails on the wire, the port is reset and enumerated
+again, up to three times in all.
+A device that has several configurations gets the one in which an interface can
+be taken by a registered class driver; when no configuration can be driven,
+the first one is selected.
+.PP
+For every interface of the active configuration the core then asks the class
+drivers whether they can drive it, and attaches a driver that matches.
+An interface that no driver matches stays unused.
+When the device is removed, the drivers are detached and the device is
+forgotten.
+.PP
+A hub is a device like another: the class driver
+.BR usb-hub (4)
+reads the hub and reports the changes of its ports, and the core enumerates the
+devices below it in the same way as on a root port.
+A hub that would be the fifth tier below the root ports or deeper (a device on a
+root port is the first tier) is not used, and the devices below it are not
+found.
+.PP
+When a step that the core needs for the device fails and cannot be undone,
+such as the selection of a configuration or of an alternate setting, or a reset,
+the device is quarantined: the core accepts no more transfers for it.
+.PP
+The core gives the class drivers the means to submit a transfer, wait for it or
+be called back when it completes, and cancel it.
+.SS Looking at the bus
+There is no node for the bus.
+The list of the devices that are connected is read from
+.BR /dev/system ,
+with the request
+.B KERN_SYSTEM_GET_USB_DEVICE
+described in
+.BR system (4):
+the index 0, 1, 2 and so on gives one device after another, root hubs
+included, until the request fails with
+.BR ENOENT .
+Each entry has the bus, the address, the speed, the port path from the root hub
+down, the device descriptor's fields and the names of the drivers that are bound
+to its interfaces.
+The command
+.B lsusb
+prints it.
+When a device is added or removed, the kernel also posts a USB event on the same
+node, with the bus and address, the port, the vendor and product numbers and
+the class of the device.
+.SH SYSCTL
+.TP
+.B hw.usb.trace
+A 64-bit number of bits that choose which transfers the kernel describes in its
+log.
+The bit
+.B HW_USB_TRACE_STORAGE
+(1) makes
+.BR usb-storage (4)
+write a line for each command with the times of its stages.
+The default is 0.
+Only the superuser can set it, and others fail with
+.BR EPERM .
+A value to set must be exactly 8 bytes long, or the request fails with
+.BR EINVAL .
+.SH DIAGNOSTICS
+.TP
+.BI "usb" b ": " name ", " n " root ports"
+A host controller was registered as bus
+.IR b .
+.TP
+.BI "usb" b ": device " a " port " p " " vvvv : pppp " class " cc " configuration=" c " configured"
+A device was enumerated and its configuration set.
+A trailing text
+.I "(no supported configuration; first selected)"
+says that no driver could use any configuration.
+.TP
+.BI "usb" b ": device " a " interface " i " class " cc / ss / pp " driver=" name
+A class driver took the interface.
+The class, subclass and protocol are in hexadecimal.
+.TP
+.BI "usb" b ": device " a " interface " i " class " cc / ss / pp " no-driver"
+No driver matched the interface.
+.TP
+.BI "usb" b ": device " a " interface " i " class " cc / ss / pp " driver=" name " attach-failed error=" e
+A driver matched the interface but its attach failed.
+.TP
+.BI "usb" b ": device " a " port " p " disconnected"
+A device was removed.
+.TP
+.BI "usb" b ": hub " a ", " n " ports"
+A hub was set up with
+.I n
+ports.
+.TP
+.BI "usb" b ": hub " a " is too deep; its ports are not used"
+The hub is at the fifth tier or deeper.
+.TP
+.BI "usb" b ": port " p " enumeration failed (" error ")"
+A device on a root port could not be enumerated, after retrying.
+.TP
+.BI "usb" b ": device " a " " step " failed (" error "); quarantined"
+A recovery step failed and the device was put out of use.
+.SH BUGS
+Isochronous transfers, which
+.BR usb-audio (4)
+needs, are supported by
+.BR xhci (4)
+only; the other host controller drivers refuse them.
+.SH SEE ALSO
+.BR xhci (4),
+.BR ehci (4),
+.BR uhci (4),
+.BR ohci (4),
+.BR usb-hub (4),
+.BR usb-hid (4),
+.BR usb-storage (4),
+.BR usb-uasp (4),
+.BR usb-ccid (4),
+.BR usb-bt (4),
+.BR usb-audio (4),
+.BR system (4)

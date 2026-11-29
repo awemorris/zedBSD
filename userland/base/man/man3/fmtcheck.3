@@ -1,0 +1,42 @@
+.TH FMTCHECK 3
+.SH NAME
+fmtcheck \- check that a format string is compatible with another
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <stdio.h>
+.PP
+.BI "const char *fmtcheck(const char *" user ", const char *" safe );
+.fi
+.SH DESCRIPTION
+.B fmtcheck
+compares the conversion specifications of two
+.BR printf (3)
+format strings, in order.
+It returns
+.I user
+if both have the same conversions in the same order, and
+.I safe
+otherwise, or if either is a null pointer.
+.PP
+Only the conversion characters (any of
+.BR diouxXfFeEgGaAcspn )
+are compared.
+Flags, widths and length modifiers are not, so
+.B %d
+and
+.B %ld
+or
+.B %5d
+count as compatible.
+.B %%
+is skipped as a pair.
+.SH RETURN VALUE
+One of the two strings; the result is never a null pointer unless
+.I safe
+is.
+.SH STANDARDS
+A BSD extension.
+.SH SEE ALSO
+.BR printf (3)

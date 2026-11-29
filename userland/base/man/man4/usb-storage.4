@@ -1,0 +1,112 @@
+.TH USB-STORAGE 4
+.SH NAME
+usb-storage \- USB mass storage devices (bulk-only transport)
+.SH SYNOPSIS
+.nf
+CONFIG_DRIVER_USB_STORAGE=y
+/dev/sd\fIX\fP
+/dev/sd\fIX\fP\fIN\fP
+.fi
+.PP
+The driver needs the USB core,
+.BR usb (4).
+.SH DESCRIPTION
+The
+.B usb-storage
+driver runs USB flash drives, card readers and other disks that use the USB mass
+storage class with the SCSI command set and the bulk-only transport: the
+interfaces of class 8, subclass 6 and protocol 0x50.
+Disks that use the USB Attached SCSI protocol are run by
+.BR usb-uasp (4).
+Floppy drives and devices of other transports are not taken.
+.PP
+The driver asks the device how many logical units it has and looks at them from
+number 0 for the first that holds a medium.
+A card reader that has one logical unit for each slot is thus found whichever
+slot holds the card.
+The driver uses only that unit.
+It then reads the capacity and the settings of the write cache of the device.
+.PP
+A disk is published as a block device named
+.BI sd X
+and its partitions as described in
+.BR disk (4),
+which also tells how the names are chosen and how the nodes are used.
+The disk is marked removable.
+.PP
+The disk can be written only when the driver knows how to make a write
+permanent.
+That is so when the write cache of the device is off, or when the device accepts
+the SCSI command SYNCHRONIZE CACHE, or, if it does not accept it, when the
+device reports a write cache that supports the forced unit access bit on writes.
+When none of this holds, or the medium is write protected, the disk is
+published read-only.
+.PP
+A thread of the driver asks the device once a second whether the medium is
+still there.
+When a medium is removed, the disk and its partitions are withdrawn.
+When a medium is inserted, such as a card in an empty card reader, the disk is
+published, and the partition table is read.
+A card reader that has no medium when it is connected is taken without a disk.
+.SH SYSCTL
+.TP
+.B hw.usb.trace
+When the bit
+.B HW_USB_TRACE_STORAGE
+(1) is set, as described in
+.BR usb (4),
+the driver logs a line for each read or write command with the times that its
+stages took.
+.SH FILES
+.TP
+.BI /dev/sd X
+Block device, mode 0600, owner root, group 0.
+.SH DIAGNOSTICS
+.TP
+.BI "usb-storage: sd" X " blocks=" n " block-size=" b " cache=" c " dpofua=" yes|no " flush=" policy " [read-only]"
+A disk was published.
+.I c
+is
+.BR write-back ,
+.B disabled
+or
+.BR unknown ;
+.I policy
+is
+.BR sync-cache ,
+.BR write-through ,
+.B fua
+or
+.BR unsafe/unknown .
+.TP
+.BI "usb-storage: " n " LUNs; probing each for a medium"
+The device reports more than one logical unit.
+.TP
+.BI "usb-storage: LUN " n " of " m " has a medium"
+The logical unit that the driver uses.
+.TP
+.BI "usb-storage: LUN " n " not ready error=" e " sense=" k/a/q
+A unit could not be used.
+.TP
+.B usb-storage: LUN 0 has no medium; reader attached without a disk
+The device is taken, and its disk will appear when a medium is inserted.
+.TP
+.BI "usb-storage: sd" X " op=" oo " lba=" l " blocks=" n " error=" e " sense=" k/a/q
+A read or write command failed.
+.TP
+.BI "usb-storage: BOT CSW error=" e " actual=" n " status=" s " ..."
+The status of a command could not be read, or was bad.
+.TP
+.BI "usb-storage: BOT phase-error residue=" n
+The device reported a phase error.
+.TP
+.BI "usb-storage-trace: sd" X " op=" oo " lba=" l " blocks=" n " error=" e " ..."
+A traced command; see
+.BR usb (4).
+.SH BUGS
+Only one logical unit is used for a device.
+The SCSI command set that the driver uses is minimal.
+.SH SEE ALSO
+.BR disk (4),
+.BR usb (4),
+.BR usb-uasp (4)

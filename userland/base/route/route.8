@@ -1,0 +1,52 @@
+.TH ROUTE 8
+.SH NAME
+route \- show and change the routing table
+.SH SYNOPSIS
+\fBroute\fR [\fBshow\fR]
+.br
+\fBroute\fR {\fBadd\fR|\fBdelete\fR} \fBdefault\fR \fIgateway\fR [\fB\-ifp\fR \fIinterface\fR]
+.br
+\fBroute\fR {\fBadd\fR|\fBdelete\fR} \fB\-net\fR \fInetwork\fR/\fIprefix\fR [\fIgateway\fR | \fB\-interface\fR \fIinterface\fR]
+.br
+\fBroute\fR {\fBadd\fR|\fBdelete\fR} \fB\-host\fR \fIhost\fR [\fIgateway\fR]
+.br
+\fBroute\fR \fB\-6\fR [\fBshow\fR]
+.br
+\fBroute\fR \fB\-6\fR {\fBadd\fR|\fBdelete\fR} {\fBdefault\fR | \fIprefix\fR/\fIlength\fR} [\fIgateway\fR] [\fB\-ifp\fR \fIinterface\fR]
+.SH DESCRIPTION
+Show the IPv4 routing table, or add or delete a route in it. With \fB\-6\fR, the same for IPv6. A route is for the default destination, a network with its prefix length, or a single host. The gateway is the next hop; instead of a gateway, \fB\-interface\fR names the interface a network is reached through, and \fB\-ifp\fR names the interface that a route with a gateway uses.
+.PP
+The command is used by \fBnetworkd\fR.
+.SH OPTIONS
+.TP
+\fBshow\fR
+Write the routing table (the default). With \fB\-n\fR, \fBroute \-n show\fR, the entries are written numerically.
+.SH EXIT STATUS
+.TP
+0
+Success.
+.TP
+1
+The request failed.
+.TP
+2
+The usage was wrong.
+.SH EXAMPLES
+Set the default route:
+.RS
+.EX
+route add default 192.0.2.1
+.EE
+.RE
+.PP
+Show the IPv6 table:
+.RS
+.EX
+route \-6 show
+.EE
+.RE
+.SH SEE ALSO
+.BR ifconfig (8),
+.BR networkd (8),
+.BR net (8),
+.BR ping (1)

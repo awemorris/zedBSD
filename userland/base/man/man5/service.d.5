@@ -1,0 +1,234 @@
+.TH SERVICE.D 5
+.SH NAME
+service.d \- the definitions of the system services
+.SH DESCRIPTION
+Each file in the directory
+.I /etc/service.d
+defines one service that
+.BR init (8)
+can start.
+The name of the file is the name of the service.
+A definition says what to run and in what order; whether the service is
+started at all is decided by
+.IR /etc/rc.conf
+(see
+.BR rc.conf (5)).
+.PP
+.BR init (8)
+reads the directory once, when the system starts.
+.BR service (8)
+reads the same files to list and describe the services.
+.PP
+The name of a service begins with a letter or a digit and holds letters,
+digits,
+.B _
+and
+.BR \- ,
+up to 63 characters.
+A file whose name begins with a dot, or whose name is not a valid service
+name, is not a definition.
+At most 32 services are loaded.
+A file that is not a valid definition is reported with the message
+.RB \(lq "invalid service definition" \(rq
+and left out.
+.SS Syntax
+A definition is a list of lines of the form
+.IB key = value
+and nothing else.
+.PP
+An empty line, and a line whose first character other than a space is
+.BR # ,
+are skipped.
+A line may hold up to 1022 bytes.
+Spaces around the key and around the value are cut off.
+.PP
+A key is made like a service name.
+A value may be put in single or double quotes, which are removed; the
+quote that encloses a value may not occur in it.
+A value that is not in quotes may not contain
+.BR # ,
+.B ;
+or a backquote.
+So a comment cannot follow a value.
+.PP
+A line without an
+.B =
+or with a bad key or value makes the whole definition invalid: no key of the
+file can then be read.
+A key that is not listed below is ignored.
+A key that appears twice is not read, as if it were absent; for
+.BR command ,
+.B after
+and
+.B requires
+that makes the definition invalid.
+.SS Keys
+.TP
+.BI command= path
+The program to run.
+Required.
+It must be an absolute path and shorter than 256 bytes.
+The program is started with this path as its own name
+.RI ( argv[0] ).
+.TP
+.BI arguments= list
+The arguments of the program, separated by spaces or tabs, in fewer than
+512 bytes.
+There is no quoting; an argument cannot hold a space.
+At most 14 arguments are taken.
+.TP
+.BI type= kind
+How the program is run.
+.B daemon
+(the default) is a program that stays;
+.BR init (8)
+takes the service as running once it has started the program.
+.B oneshot
+is a program that does its work and exits;
+.BR init (8)
+waits for it, and the service is complete when the program exits with the
+status 0 and failed otherwise.
+.B respawn
+is accepted and is treated as
+.BR daemon ;
+whether the program is started again is decided by
+.BR restart .
+Any other value makes the definition invalid.
+.TP
+.BI after= names
+A list of services, separated by commas, that are to be settled before this
+one starts.
+A service is settled when it is running, complete, failed, or skipped.
+A service that is not enabled is not waited for.
+When a name has no definition, this service is skipped.
+.TP
+.BI requires= names
+A list of services, separated by commas, that must be up.
+This service starts when each of them is running or complete.
+When one is missing, not enabled, failed or skipped, this service is
+skipped.
+.PP
+The lists of
+.B after
+and
+.B requires
+hold valid service names without repeats and are each shorter than 256 bytes;
+together they name at most 32 services.
+A service that cannot start because of a cycle in these lists is marked
+failed and reported.
+.TP
+.BI replaces= name
+This service stands in for another one: while this service is enabled, the
+named one is not started.
+When this service ends and is not started again, the named service is
+started then.
+.TP
+.BI restart= policy
+When the program ends:
+.B always
+starts it again,
+.B on-failure
+starts it again unless it exited with the status 0, and
+.B no
+does not.
+A service is started again after a pause of one second, and at most five
+times; after that it is left stopped.
+Any other value is taken as
+.BR no
+by
+.BR init (8)
+and refused by
+.BR service (8).
+.TP
+.BI notify\-fd3= on|off
+With
+.BR on ,
+.BR init (8)
+opens a pipe to the program as the file descriptor 3, and names it in the
+environment variable
+.BR KERN_NOTIFY_FD .
+The program writes the line
+.B READY
+to it when it is ready, and the service is taken as running then.
+A program that exits first, writes anything else, or does not answer in time
+fails the service.
+Any other value makes the definition invalid, and so does
+.B on
+for a
+.B oneshot
+service.
+.TP
+.BI notify\-timeout= seconds
+How long
+.BR init (8)
+waits for the readiness line: from 1 to 300 seconds; the default is 10.
+.TP
+.BI late= yes|no
+Marks a service that the login does not need at once.
+Unless the kernel messages are sent to the console, the system starts the
+services without this mark first and the marked ones after them, and they
+do not hold the others back.
+.TP
+.BI desktop= yes|no
+Marks the service that shows the desktop.
+While it runs, the system starts the services marked
+.B late
+only when the desktop has taken the display, when it is not running, or
+after 30 seconds.
+.TP
+.BI required= yes|no
+Read, but no program acts on it.
+.PP
+For the keys
+.BR late ,
+.B desktop
+and
+.BR required ,
+the values
+.BR YES ,
+.BR yes ,
+.B 1
+and
+.B true
+are true, and anything else is false.
+.SH FILES
+.TP
+.I /etc/service.d/\fIname\fP
+The definition of the service
+.IR name .
+.TP
+.I /etc/rc.conf
+Says which services are enabled.
+.SH EXAMPLES
+A program that signals when it is ready, restarted when it fails:
+.PP
+.RS
+.EX
+# /etc/service.d/networkd
+type=daemon
+command=/sbin/networkd
+after=syslogd
+notify-fd3=on
+notify-timeout=10
+restart=on-failure
+late=yes
+.EE
+.RE
+.PP
+A task that runs once at start-up:
+.PP
+.RS
+.EX
+type=oneshot
+command=/bin/sh
+arguments=/usr/libexec/make-homes
+after=syslogd
+.EE
+.RE
+.SH SEE ALSO
+.BR rc.conf (5),
+.BR init (8),
+.BR service (8),
+.BR service (7)
+.SH BUGS
+A comment cannot follow a value on the same line.

@@ -1,0 +1,41 @@
+.TH INIT 8
+.SH NAME
+init \- the first process and service manager
+.SH SYNOPSIS
+\fBinit\fR
+.SH DESCRIPTION
+\fBinit\fR is the first process of the system. It takes no operands. It starts the services, supervises them, serves requests to start and stop them, and carries out shutdown, reboot and power\-off.
+.PP
+It reads the enabled state of the services from \fB/etc/rc.conf\fR and the definition of each service from the file of its name in \fB/etc/service.d/\fR. The services are started in the order that their dependencies give, pass after pass. A boot that puts the login first starts the services that are not marked late in a first round, so that the graphical login or the console \fBgetty\fR does not wait for, for example, the network, and starts the late ones in a second round; a debug boot starts all of them in one round in the order of their dependencies alone.
+.PP
+\fBinit\fR listens on a control socket, which \fBservice\fR, \fBshutdown\fR, \fBreboot\fR, \fBhalt\fR and \fBpoweroff\fR use to send requests. The socket is also served while a one\-shot service runs.
+.PP
+When the system is shut down, each service is stopped with \fBSIGTERM\fR, then, after a grace period, with \fBSIGKILL\fR, and then the processes that no service owns are stopped in the same way; a process stuck in the kernel is left behind so that the shutdown still reaches the final \fBsync\fR. The final action is retried when the kernel refuses it (as it does while volumes cannot be written out), and the machine is never reset or halted with the data unwritten. If a root file system could only be mounted read\-only, \fBinit\fR runs \fBfsck \-y\fR on it and reboots after a repair.
+.PP
+When the kernel reports with \fBSIGUSR2\fR that the machine overheats, the shutdown becomes a power\-off with a short grace of two seconds after \fBSIGTERM\fR and two after \fBSIGKILL\fR, and no later request changes that. \fBSIGHUP\fR, \fBSIGINT\fR and \fBSIGTERM\fR are handled by \fBinit\fR itself. The timeline of the boot is written to \fB/var/log/init.log\fR.
+.SH SERVICE DEFINITIONS
+A file in \fB/etc/service.d/\fR is a list of \fBname=value\fR lines. The keys are \fBcommand\fR (an absolute path; required), \fBarguments\fR, \fBtype\fR (\fBdaemon\fR, the default, \fBoneshot\fR or \fBrespawn\fR), \fBafter\fR and \fBrequires\fR (lists of other services), \fBrequired\fR (\fByes\fR or \fBno\fR), \fBlate\fR (\fByes\fR for a service that the login does not need at once), \fBdesktop\fR (\fByes\fR for the service that shows the desktop, which the late ones wait for), \fBrestart\fR (\fBno\fR, \fBalways\fR or \fBon\-failure\fR), \fBreplaces\fR (a service that this one stands in for), \fBnotify\-fd3\fR (\fBon\fR or \fBoff\fR; not for one\-shot services) and \fBnotify\-timeout\fR (1 to 300 seconds).
+.SH RC.CONF
+.PP
+\fB/etc/rc.conf\fR is a YAML file with \fBversion\fR, \fBhostname\fR and a \fBservices\fR map; each service has \fBenabled\fR (\fBtrue\fR or \fBfalse\fR), \fBoptional\fR (\fBtrue\fR for a service whose package may be absent, so that the absence is not reported), and \fBsettings\fR.
+.SH FILES
+.TP
+/etc/rc.conf
+The configuration of the boot: host name and enabled services.
+.TP
+/etc/service.d/
+The definitions of the services.
+.TP
+/var/log/init.log
+The timeline of the boot.
+.TP
+/var/log/thermal\-emergency
+A note that a thermal emergency was reported.
+.SH EXIT STATUS
+\fBinit\fR does not exit.
+.SH SEE ALSO
+.BR service (8),
+.BR shutdown (8),
+.BR getty (8),
+.BR syslogd (8),
+.BR fsck (8)

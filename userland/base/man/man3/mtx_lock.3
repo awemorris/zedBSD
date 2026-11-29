@@ -1,0 +1,69 @@
+.TH MTX_LOCK 3
+.SH NAME
+mtx_lock, mtx_trylock, mtx_timedlock, mtx_unlock \- lock and unlock a mutex
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <threads.h>
+.PP
+.BI "int mtx_lock(mtx_t *" mutex );
+.BI "int mtx_trylock(mtx_t *" mutex );
+.BI "int mtx_timedlock(mtx_t *" mutex ", const struct timespec *" abstime );
+.BI "int mtx_unlock(mtx_t *" mutex );
+.fi
+.SH DESCRIPTION
+.B mtx_lock
+locks
+.IR mutex ,
+waiting if it is held by another thread.
+.B mtx_trylock
+locks it if it is free and otherwise returns
+.B thrd_busy
+at once.
+.B mtx_timedlock
+waits until the absolute time
+.IR abstime ,
+measured on the
+.B CLOCK_REALTIME
+clock, and returns
+.B thrd_timedout
+if the time passes.
+.B mtx_unlock
+releases the mutex.
+.PP
+These functions call
+.BR pthread_mutex_lock (3),
+.BR pthread_mutex_trylock (3),
+.BR pthread_mutex_timedlock (3)
+and
+.BR pthread_mutex_unlock (3)
+and convert the result; the numbering of the status values is described in
+.BR cnd_init (3).
+.SH RETURN VALUE
+The functions return
+.B thrd_success
+on success and
+.B thrd_error
+on other failures.
+They do not set
+.IR errno .
+.SH NOTES
+.B mtx_lock
+on a plain mutex that the caller already holds is not detected and the thread sleeps forever;
+.B mtx_trylock
+returns
+.B thrd_busy
+in that case.
+A
+.B mtx_unlock
+by a thread that does not hold the mutex returns
+.BR thrd_error .
+.B mtx_timedlock
+is accepted for mutexes that were not created with
+.BR mtx_timed .
+.SH STANDARDS
+C11.
+.SH SEE ALSO
+.BR mtx_init (3),
+.BR pthread_mutex_lock (3)

@@ -1,0 +1,207 @@
+.TH STRFTIME 3
+.SH NAME
+strftime, strftime_l \- format date and time
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <time.h>
+.PP
+.BI "size_t strftime(char *__restrict " buf ", size_t " maxsize ", const char *__restrict " format ", const struct tm *__restrict " tm );
+.BI "size_t strftime_l(char *__restrict " buf ", size_t " maxsize ", const char *__restrict " format ", const struct tm *__restrict " tm ", locale_t " locale );
+.fi
+.SH DESCRIPTION
+.B strftime
+formats the broken-down time
+.I tm
+under the control of
+.I format
+and writes the result, with a final null byte, in the array
+.I buf
+of
+.I maxsize
+bytes.
+Characters of
+.I format
+other than a percent sign are copied; a percent sign starts a conversion
+specification, which is replaced as follows.
+.B strftime
+calls
+.BR tzset (3)
+first, so that
+.B %Z
+and
+.B %z
+use the current value of the
+.B TZ
+environment variable.
+.PP
+.B strftime_l
+is the same, but takes a locale; the argument is ignored.
+.PP
+An
+.B E
+or
+.B O
+modifier after the percent sign is skipped, and the specification is handled
+as if the modifier was not there.
+The supported conversions are:
+.TP
+.B %%
+A percent sign.
+.TP
+.B %a
+The abbreviated weekday name (Sun to Sat).
+.TP
+.B %A
+The full weekday name.
+.TP
+.BR %b ", " %h
+The abbreviated month name (Jan to Dec).
+.TP
+.B %B
+The full month name.
+.TP
+.B %c
+The date and time, as
+.BR "%a %b %e %T %Y" .
+.TP
+.B %C
+The century, the year divided by 100, in two digits.
+.TP
+.B %d
+The day of the month, 01 to 31.
+.TP
+.B %D
+The date as
+.BR %m/%d/%y .
+.TP
+.B %e
+The day of the month, 1 to 31, padded with a space.
+.TP
+.B %F
+The date as
+.BR %Y\-%m\-%d .
+.TP
+.B %g
+The last two digits of the ISO 8601 week-based year.
+.TP
+.B %G
+The ISO 8601 week-based year, in four digits.
+.TP
+.B %H
+The hour on the 24-hour clock, 00 to 23.
+.TP
+.B %I
+The hour on the 12-hour clock, 01 to 12.
+.TP
+.B %j
+The day of the year, 001 to 366.
+.TP
+.B %m
+The month, 01 to 12.
+.TP
+.B %M
+The minute, 00 to 59.
+.TP
+.B %n
+A newline.
+.TP
+.B %p
+.B AM
+or
+.BR PM .
+.TP
+.B %r
+The time on the 12-hour clock, as
+.BR "%I:%M:%S %p" .
+.TP
+.B %R
+The time as
+.BR %H:%M .
+.TP
+.B %S
+The second, 00 to 60.
+.TP
+.B %t
+A tab.
+.TP
+.BR %T ", " %X
+The time as
+.BR %H:%M:%S .
+.TP
+.B %u
+The weekday, 1 to 7, with Monday as 1.
+.TP
+.B %U
+The week of the year, 00 to 53, with Sunday as the first day of the week.
+.TP
+.B %V
+The ISO 8601 week number, 01 to 53.
+.TP
+.B %w
+The weekday, 0 to 6, with Sunday as 0.
+.TP
+.B %W
+The week of the year, 00 to 53, with Monday as the first day of the week.
+.TP
+.B %x
+The date as
+.BR %m/%d/%y .
+.TP
+.B %y
+The year without the century, 00 to 99.
+.TP
+.B %Y
+The year, in four digits.
+.TP
+.B %z
+The offset from UTC as
+.BR +hhmm " or " \-hhmm ,
+taken from the time zone, using the daylight saving offset if
+.I tm_isdst
+is greater than 0.
+.TP
+.B %Z
+The name of the time zone,
+.I tzname[0]
+or, if
+.I tm_isdst
+is greater than 0,
+.IR tzname[1] .
+.SH RETURN VALUE
+The number of characters written, not counting the final null byte.
+If the result, with its null byte, does not fit in
+.I maxsize
+bytes, or if a specification is not supported, a weekday or month is out of
+range, or an argument is a null pointer, 0 is returned and the contents of the
+array are undefined.
+.I errno
+is not set.
+.SH STANDARDS
+.B strftime
+is specified by C99 and POSIX.1-2008;
+.B strftime_l
+by POSIX.1-2008.
+.SH NOTES
+The names of the weekdays and months are always in English, and the format of
+.BR %c ,
+.B %x
+and
+.B %X
+does not depend on the locale.
+.PP
+The conversions
+.BR %s ,
+.BR %k ,
+.BR %l ,
+.B %P
+and the modifiers
+.B E
+and
+.B O
+as conversions of their own are not supported and make the function return 0.
+.SH SEE ALSO
+.BR ctime (3),
+.BR strptime (3),
+.BR tzset (3)

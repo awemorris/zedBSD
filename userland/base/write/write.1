@@ -1,0 +1,27 @@
+.TH WRITE 1
+.SH NAME
+write \- send a message to another user
+.SH SYNOPSIS
+\fBwrite\fR \fIuser\fR [\fIterminal\fR]
+.SH DESCRIPTION
+Read standard input and write it to a terminal of \fIuser\fR, preceded by the line \fBMessage from\fR \fIsender\fR\fB@\fR\fIhost\fR \fBon\fR \fIline\fR \fBat\fR \fItime\fR \fB...\fR and followed by \fBEOF\fR. The terminal is found in the user accounting database; if the user has several, name one with \fIterminal\fR (with or without the \fB/dev/\fR prefix). Only a terminal owned by the recipient that has group write permission (see \fBmesg\fR) is used.
+.SH EXIT STATUS
+.TP
+0
+The message was sent.
+.TP
+1
+The user is unknown, has no writable terminal, or the write failed.
+.TP
+2
+The usage was wrong.
+.SH EXAMPLES
+Send a short message:
+.RS
+.EX
+echo "lunch?" | write alice
+.EE
+.RE
+.SH SEE ALSO
+.BR mesg (1),
+.BR who (1)

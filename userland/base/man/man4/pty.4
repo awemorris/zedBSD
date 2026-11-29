@@ -1,0 +1,140 @@
+.TH PTY 4
+.SH NAME
+pty, ptmx \- pseudo terminals
+.SH SYNOPSIS
+.nf
+/dev/ptmx
+/dev/pts/\fIN\fP
+.fi
+.PP
+Pseudo terminals are part of every kernel.
+They have no configuration option.
+.SH DESCRIPTION
+A pseudo terminal is a pair of devices.
+A program such as a terminal emulator or
+.BR sshd (8)
+holds the master side and a program run for the user holds the slave side, which
+behaves as the terminal described in
+.BR tty (4).
+What the program on the master side writes is the input of the slave, passed
+through the line discipline of the slave, and what the slave writes can be read
+from the master.
+.PP
+Opening
+.B /dev/ptmx
+allocates a free pair and returns its master side; each open gives a new pair.
+The pair stays locked at first.
+.B TIOCGPTN
+returns its number
+.IR N ,
+and
+.B TIOCSPTLCK
+with a value of 0 unlocks it, after which
+.BI /dev/pts/ N
+can be opened for the slave side.
+Opening a locked slave fails with
+.BR EACCES ,
+and opening one whose pair is not in use fails with
+.BR ENXIO .
+The libc functions
+.BR posix_openpt (3),
+.BR grantpt (3),
+.BR unlockpt (3)
+and
+.BR ptsname (3)
+do these steps.
+.PP
+The slave belongs to the real user of the process that opened the master, with
+group 0 and mode 0620.
+A program running as root, such as a login server, may hand the slave on with
+.BR chown (1)
+and
+.BR chmod (1);
+the owner and mode of the slave are read again at each lookup.
+.PP
+A pseudo terminal has no window size until the master sets one with
+.BR TIOCSWINSZ .
+Its settings start as the defaults listed in
+.BR tty (4).
+When the slave is opened by a session leader without
+.BR O_NOCTTY ,
+it becomes that process's controlling terminal.
+.PP
+The number of pairs is limited to 64 on a 64-bit kernel, 16 on a 32-bit
+kernel and 4 on a kernel built for a machine with very little memory.
+Opening
+.B /dev/ptmx
+when all are in use fails with
+.BR ENOSPC .
+.SS Master side
+A read returns what the slave has written, waiting for it unless the descriptor
+is non-blocking, when it fails with
+.BR EAGAIN ;
+a newline written by the slave is returned as a carriage return and a newline
+while
+.B OPOST
+and
+.B ONLCR
+are set.
+Once the slave has been opened and closed again, a read returns 0 when no data
+is left.
+A write puts the bytes through the slave's line discipline, with echo going
+back to the master's read side; it fails with
+.B EIO
+after the slave has been closed.
+.PP
+The master accepts every request of
+.BR tty (4)
+on behalf of the slave, and in addition:
+.TP
+.B TIOCGPTN
+Return the number of the slave in an unsigned integer.
+.TP
+.B TIOCSPTLCK
+Lock (nonzero) or unlock (zero) the slave against opening.
+.PP
+When the master is closed, the slave is hung up: its session loses it as a
+controlling terminal and the foreground process group is sent
+.B SIGHUP
+and then
+.BR SIGCONT .
+After that, a read on the slave returns 0 and a write fails with
+.BR EIO .
+When the last descriptor of the slave is also closed, the pair is released and
+can be taken again.
+.SH IOCTLS
+See
+.BR tty (4)
+for the requests that both sides accept, and the list above for the two that
+only the master does.
+.SH FILES
+.TP
+.B /dev/ptmx
+Mode 0666.
+.TP
+.BI /dev/pts/ N
+Mode 0620 at first, owned by the user who opened the master.
+The directory
+.B /dev/pts
+lists only the pairs in use.
+.SH BUGS
+.B /dev/ptmx
+has the same device number (0x00010001) as the graphics device of
+.BR graphics (4).
+The owner and mode recorded by
+.BR chown (1)
+and
+.BR chmod (1)
+are kept by device number, so on a kernel that has both devices a change made
+to one is seen on the other, and
+.BR stat (2)
+gives both the same device number.
+.PP
+The slave's group is always 0, not a group for terminals, so the 0620 mode lets
+members of group 0 write to it.
+.SH SEE ALSO
+.BR tty (4),
+.BR console (4),
+.BR posix_openpt (3),
+.BR sshd (8),
+.BR terminal (1)

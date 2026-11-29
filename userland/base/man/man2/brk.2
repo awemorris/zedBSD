@@ -1,0 +1,91 @@
+.TH BRK 2
+.SH NAME
+brk, sbrk \- change the end of the data segment
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <unistd.h>
+.PP
+.BI "int brk(void *" address );
+.BI "void *sbrk(intptr_t " increment );
+.fi
+.SH DESCRIPTION
+Each process has a break, the end of an area of memory that starts at a
+fixed address for the process.
+.B brk
+sets the break to
+.IR address .
+.B sbrk
+moves the break by
+.I increment
+bytes; a negative value shrinks the area and 0 only reports the current
+break.
+.PP
+When the area shrinks, the pages are released and their memory commitment
+is returned.
+The total size of the data segment, including the statically allocated
+data, is limited by
+.BR RLIMIT_DATA ,
+and the address space by
+.BR RLIMIT_AS .
+.PP
+The library keeps its own record of the current break in a static
+variable.
+This record is not protected by a lock, so
+.B sbrk
+is not thread-safe.
+It also gets out of step if the break is moved by anything other than
+.B brk
+and
+.BR sbrk .
+.SH RETURN VALUE
+.B brk
+returns 0 on success.
+On failure, \-1 is returned and
+.I errno
+is set.
+.PP
+.B sbrk
+returns the break as it was before the call.
+On failure,
+.B (void *)\-1
+is returned and
+.I errno
+is set.
+.SH ERRORS
+.TP
+.B EINVAL
+.I address
+for
+.B brk
+is NULL, or the process has no address space, or the start of the break
+area is not known.
+.TP
+.B ENOMEM
+The new break is below the start of the area or at or above the upper
+limit of the area; or the data size would exceed
+.BR RLIMIT_DATA ;
+or the address space would exceed
+.BR RLIMIT_AS ;
+or the area would overlap another mapping;
+or the memory commitment could not be reserved.
+For
+.BR sbrk ,
+the computation overflows or the new break would be below 0.
+.SH STANDARDS
+.B brk
+and
+.B sbrk
+are historical BSD interfaces that were marked legacy in older versions
+of POSIX and are no longer in the standard.
+.SH NOTES
+The break area cannot be unmapped, protected or replaced with
+.BR munmap (2),
+.BR mprotect (2)
+or
+.BR MAP_FIXED .
+.SH SEE ALSO
+.BR mmap (2),
+.BR munmap (2),
+.BR getrlimit (2)

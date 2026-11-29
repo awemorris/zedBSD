@@ -1,0 +1,52 @@
+.TH A64L 3
+.SH NAME
+a64l, l64a \- convert between a long integer and a base-64 string
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <stdlib.h>
+.PP
+.BI "long a64l(const char *" text );
+.BI "char *l64a(long " value );
+.fi
+.SH DESCRIPTION
+The digits are six bits each, least significant first, and are written with the characters
+.BR . ,
+.BR / ,
+.B 0
+to
+.BR 9 ,
+.B A
+to
+.BR Z ,
+and
+.B a
+to
+.BR z ,
+in this order for the values 0 to 63.
+.PP
+.B a64l
+converts at most six characters of
+.I text
+to a number.
+It stops at the first character that is not one of the sixty-four.
+A null
+.I text
+gives 0.
+.PP
+.B l64a
+converts
+.I value
+to a string of at most six characters, from the lowest bits up, and stops when the rest of the value is 0.
+The string for 0 is empty.
+The result is in a static buffer, which is private to each thread where the system supports thread-local storage.
+.SH RETURN VALUE
+.B a64l
+returns the number; errors are not detected.
+.B l64a
+returns a pointer to the string.
+.SH STANDARDS
+POSIX.1-2008 (XSI).
+.SH SEE ALSO
+.BR strtol (3)

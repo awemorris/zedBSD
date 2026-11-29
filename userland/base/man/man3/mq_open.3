@@ -1,0 +1,158 @@
+.TH MQ_OPEN 3
+.SH NAME
+mq_open, mq_close, mq_unlink \- open, close and remove a message queue
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <mqueue.h>
+.PP
+.BI "mqd_t mq_open(const char *" name ", int " oflag ", ...);"
+.BI "int mq_close(mqd_t " mqdes );
+.BI "int mq_unlink(const char *" name );
+.fi
+.SH DESCRIPTION
+A message queue is implemented in the C library, not in the kernel: it is the file
+.B /dev/shm/mq.name
+mapped shared, so processes that open the same name share the queue.
+A message queue descriptor is a file descriptor.
+.PP
+.B mq_open
+opens the queue
+.IR name .
+.I name
+consists of a leading slash and one more component without slashes, such as
+.BR /name .
+.I oflag
+contains one of
+.BR O_RDONLY ,
+.B O_WRONLY
+or
+.BR O_RDWR ,
+and may contain
+.BR O_CREAT ,
+.BR O_EXCL ,
+.B O_NONBLOCK
+and
+.BR O_CLOEXEC .
+No other bit is accepted.
+.PP
+If
+.B O_CREAT
+is given, two more arguments are read: a
+.I mode
+of type
+.B mode_t
+and a pointer
+.I attr
+to a
+.IR "struct mq_attr" .
+The queue is created if it does not exist; with
+.B O_EXCL
+the call fails if it exists.
+If
+.I attr
+is NULL, a queue of 10 messages of 256 bytes is created.
+Otherwise
+.I mq_maxmsg
+must be from 1 to 16 and
+.I mq_msgsize
+from 1 to 256;
+.I mq_flags
+is ignored.
+For an existing queue,
+.I mode
+and
+.I attr
+are not used.
+.PP
+.B mq_close
+closes the descriptor.
+If the process has registered a notification on the queue with
+.BR mq_notify (3),
+the registration is removed.
+.PP
+.B mq_unlink
+removes the name of the queue.
+Descriptors that are already open continue to work.
+.PP
+At most 16 message queue descriptors can be open in a process at a time.
+Messages have a priority from 0 to
+.BR MQ_PRIO_MAX \-1
+(31).
+The O_NONBLOCK setting belongs to the descriptor of the process and is not inherited by other processes through
+.BR fork (2)
+or
+.BR execve (2).
+.SH RETURN VALUE
+.B mq_open
+returns the message queue descriptor on success and
+.B (mqd_t)\-1
+on failure.
+.B mq_close
+and
+.B mq_unlink
+return 0 on success and \-1 on failure.
+.I errno
+is set on failure.
+.SH ERRORS
+.TP
+.B EINVAL
+.RB ( mq_open )
+.I oflag
+contains a bit that is not listed above.
+.TP
+.B EINVAL
+.RB ( mq_open ,
+.BR mq_unlink )
+.I name
+is NULL, does not start with a slash, is only a slash, or contains a slash after the first character.
+.TP
+.B ENAMETOOLONG
+The name is too long.
+.TP
+.B EINVAL
+.RB ( mq_open )
+.B O_CREAT
+was given and
+.I attr
+is outside the limits above.
+.TP
+.B EMFILE
+.RB ( mq_open )
+The process already has 16 message queue descriptors.
+.TP
+.B EBADF
+.RB ( mq_close )
+.I mqdes
+is not a descriptor returned by
+.BR mq_open .
+.PP
+Errors of the underlying file operations
+.RB ( open (2),
+.BR ftruncate (2),
+.BR mmap (2),
+.BR close (2)
+and
+.BR unlink (2))
+are returned as well, for example
+.BR ENOENT ,
+.B EEXIST
+and
+.BR EACCES .
+.SH STANDARDS
+POSIX.1-2008 (Message Passing option).
+.SH NOTES
+The queue lives as a file under
+.B /dev/shm
+and stays until it is unlinked.
+A descriptor closed with
+.BR close (2)
+instead of
+.B mq_close
+remains in the library's table.
+.SH SEE ALSO
+.BR mq_send (3),
+.BR mq_receive (3),
+.BR mq_getattr (3),
+.BR mq_notify (3)

@@ -1,0 +1,83 @@
+.TH VFORK 2
+.SH NAME
+vfork \- create a child process that shares the address space of its parent
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <unistd.h>
+.PP
+.B pid_t vfork(void);
+.fi
+.SH DESCRIPTION
+.B vfork
+creates a child process like
+.BR fork (2),
+but the child borrows the address space of the parent instead of copying
+it.
+The parent thread sleeps, and cannot be interrupted, until the child calls
+.BR execve (2)
+or terminates.
+The descriptor table is copied as it is by
+.BR fork (2).
+.PP
+Because the memory is shared, what the child changes in it is seen by the
+parent after the child has called
+.BR execve (2)
+or
+.BR _exit (2).
+The library's
+.BR posix_spawn (3)
+is built on this call and runs the child on a separate stack.
+.PP
+On x86_64 the library function is a short assembly routine that enters
+the kernel directly and saves the return address in a register, so that the
+parent can return even if the child has overwritten the stack.
+On every other architecture
+.B vfork
+is a C function that calls
+.BR fork (2).
+.SH RETURN VALUE
+On success, the process ID of the child is returned in the parent, after the
+child has called
+.BR execve (2)
+or has terminated, and 0 is returned in the child.
+On failure, \-1 is returned, no child is created, and
+.I errno
+is set.
+.SH ERRORS
+The errors are those of
+.BR fork (2),
+except that no error arises from copying the address space:
+.TP
+.B EAGAIN
+The task of the process could not be duplicated.
+.TP
+.B EINVAL
+The caller is not an ordinary process, or it has no address space or
+descriptor table.
+.TP
+.B ENOMEM
+Memory for the new process or its descriptor table could not be allocated.
+.TP
+.B EPERM
+The process is in a sandbox.
+By default the process is instead killed with
+.BR SIGKILL .
+.SH STANDARDS
+BSD.
+.SH NOTES
+When the parent returns, the child may already have been reclaimed
+automatically if the action of
+.B SIGCHLD
+in the parent is
+.B SIG_IGN
+or the flag
+.B SA_NOCLDWAIT
+is set.
+.SH SEE ALSO
+.BR execve (2),
+.BR fork (2),
+.BR _exit (2),
+.BR wait (2),
+.BR posix_spawn (3)

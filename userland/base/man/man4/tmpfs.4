@@ -1,0 +1,71 @@
+.TH TMPFS 4
+.SH NAME
+tmpfs \- memory file system
+.SH SYNOPSIS
+.nf
+mount -t tmpfs \fIdirectory\fP
+.fi
+.PP
+This file system is part of every kernel.
+It has no configuration option.
+.SH DESCRIPTION
+.B tmpfs
+is a file system whose files and directories live in memory.
+The directory entries, the names and targets of symbolic links, and the extended
+attributes are kept in kernel memory, and the data of a regular file is kept in
+whole pages of physical memory.
+Pages are taken as the files are written, so an empty file system uses almost
+nothing.
+Nothing is written to a disk, and the contents are gone when the file system is
+unmounted or the machine stops.
+.PP
+The kernel mounts it at boot on
+.BR /tmp ,
+on
+.B /run
+and on
+.BR /dev/shm ,
+the last of which is also made visible as
+.BR /shm .
+Directories that the root file system does not have are created for the
+mounts when the root file system allows it.
+A new mount of the same type may be made anywhere.
+.PP
+Each mount has two limits.
+One is the number of bytes of file data: half of the physical memory of the
+machine, but at least 32 MiB.
+The other is the number of nodes (files, directories and links): a share of the
+kernel's inode cache that all tmpfs mounts hold together, and at least 1024.
+Once either limit is reached, creating a file or writing past the limit fails with
+.BR ENOSPC .
+The pages are also counted against the memory commit limit of the system, and a
+write that cannot get a page fails with
+.BR ENOMEM .
+.PP
+The file system supports regular files, directories, symbolic links, hard
+links, device nodes, rename, truncation and extended attributes.
+Reading a part of a file that was never written, a hole, gives zeros.
+The root of a new mount is world-writable with the sticky bit set (mode 01777).
+.PP
+The file system has no options of its own.
+.SH FILES
+.TP
+.B /tmp
+Mounted at boot.
+.TP
+.B /run
+Mounted at boot.
+.TP
+.B /dev/shm
+Mounted at boot, also reached as
+.BR /shm .
+Used for POSIX shared memory by
+.BR shm_open (2).
+.SH BUGS
+The byte limit cannot be changed by a mount option.
+.SH SEE ALSO
+.BR mount (8),
+.BR umount (8),
+.BR df (1),
+.BR shm_open (2),
+.BR devfs (4)

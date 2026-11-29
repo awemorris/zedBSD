@@ -1,0 +1,130 @@
+.TH DRV_PCI_INIT 9
+.SH NAME
+drv_pci_init, drv_pci_shutdown, drv_pci_scan_all, drv_pci_foreach_bus, drv_pci_foreach_device \- start, shut down and enumerate the PCI core
+.SH SYNOPSIS
+.nf
+.B #include <drivers/pci/pci.h>
+.PP
+.B typedef int (*drv_pci_bus_iterator_t)(struct drv_pci_bus *, void *);
+.B typedef int (*drv_pci_device_iterator_t)(struct drv_pci_device *, void *);
+.PP
+.B int drv_pci_init(void);
+.B void drv_pci_shutdown(void);
+.B int drv_pci_scan_all(void);
+.BI "int drv_pci_foreach_bus(drv_pci_bus_iterator_t " fn ", void *" arg ");"
+.BI "int drv_pci_foreach_device(drv_pci_device_iterator_t " fn ", void *" arg ");"
+.fi
+.SH DESCRIPTION
+These functions start the PCI core, take it down at the end, and walk what it
+has found.
+Errors are reported as described in
+.BR pci (9).
+.PP
+.B drv_pci_init
+brings the core into service.
+It makes the list of root buses, the list of drivers and the table of shared
+interrupt pins empty.
+Nothing else of the interface works before it has been called:
+.BR drv_pci_bus_create_root (9)
+and
+.BR drv_pci_driver_register (9)
+return
+.B EINVAL
+until then.
+It returns 0 the first time and
+.B EALREADY
+when it has already been called, which a caller that may run it twice can
+ignore.
+.PP
+.B drv_pci_shutdown
+is called when the machine is about to be reset or halted.
+For every function that has a bound driver with a
+.I shutdown
+function it calls that function once, so that the driver can stop its
+hardware.
+The walk visits a bridge's own function before the functions behind it
+and never stops early; a function without a driver, or whose driver has no
+.I shutdown
+function, is left as it is.
+It does not detach anything, and it does not put the core out of service.
+.PP
+.B drv_pci_scan_all
+scans every root bus and every bus below it, in the order in which the root
+buses are listed (the one created last first), with
+.BR drv_pci_bus_scan_tree (9).
+Each new function is offered to the registered drivers during the scan.
+The scan stops at the first error and returns it.
+.PP
+.B drv_pci_foreach_bus
+calls
+.I fn
+with each root bus and
+.IR arg .
+Only the root buses are visited; the buses behind bridges are reached through
+.BR drv_pci_device_subordinate_bus (9).
+.PP
+.B drv_pci_foreach_device
+calls
+.I fn
+with every function on every root bus and on every bus below it.
+A function is visited before the functions on the bus behind it, if it is a
+bridge.
+Within a bus the function found last is visited first.
+The order does not change while the machine runs.
+.PP
+For both iterators the walk stops at the first call of
+.I fn
+that returns nonzero, and the iterator returns that value.
+If
+.I fn
+returns 0 for every call the iterator returns 0.
+Both return
+.B EINVAL
+when
+.I fn
+is null.
+.SH RETURN VALUES
+.B drv_pci_init
+returns 0 or
+.BR EALREADY .
+.B drv_pci_scan_all
+returns 0 or the error of the first bus whose scan failed (see
+.BR drv_pci_bus_scan (9)).
+The iterators return 0, the nonzero value returned by
+.IR fn ,
+or
+.BR EINVAL .
+.SH EXAMPLES
+Count the functions of the machine that have a bound driver.
+.PP
+.RS
+.nf
+.EX
+#include <drivers/pci/pci.h>
+
+static int
+count_bound(struct drv_pci_device *device, void *argument)
+{
+	unsigned *count = argument;
+
+	if (drv_pci_device_driver(device) != NULL)
+		(*count)++;
+	return 0;
+}
+
+unsigned
+bound_functions(void)
+{
+	unsigned count = 0;
+
+	(void)drv_pci_foreach_device(count_bound, &count);
+	return count;
+}
+.EE
+.fi
+.RE
+.SH SEE ALSO
+.BR pci (9),
+.BR drv_pci_bus_create_root (9),
+.BR drv_pci_device_bus (9),
+.BR drv_pci_dump (9)

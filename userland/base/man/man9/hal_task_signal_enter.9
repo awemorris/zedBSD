@@ -1,0 +1,86 @@
+.TH HAL_TASK_SIGNAL_ENTER 9
+.SH NAME
+hal_task_signal_enter, hal_task_signal_return \- enter and leave a signal handler
+.SH SYNOPSIS
+.nf
+.B #include <hal/hal.h>
+.PP
+.BI "int hal_task_signal_enter(uintptr_t " handler ", uintptr_t " stack ", int " signo ,
+.BI "    uintptr_t " siginfo ", uintptr_t " ucontext ", uintptr_t " restorer ,
+.BI "    uint32_t " token ");"
+.BI "int hal_task_signal_return(uint32_t " token ", intptr_t *" return_value ");"
+.B #define HAL_SIGNAL_NEST_MAX 8
+.fi
+.SH DESCRIPTION
+The kernel delivers a signal to a user task by making the task's return to
+user mode enter the signal handler.
+The kernel builds the signal frame on the user's stack itself; the HAL saves
+the interrupted registers and switches the return to the handler.
+Both functions are valid only while the current task has an active
+return-to-user frame: for
+.B hal_task_signal_enter
+a system call, a fault or an interrupt from user mode, and for
+.B hal_task_signal_return
+the system call by which a handler returns.
+.TP
+.B hal_task_signal_enter
+Saves the interrupted user registers and floating-point state in the task
+under
+.IR token ,
+for up to
+.B HAL_SIGNAL_NEST_MAX
+nested handlers, and rewrites the frame so that the return to user mode
+calls
+.IR handler "(signo, siginfo, ucontext)"
+on the stack whose top is
+.IR stack ,
+where the kernel has already written the signal frame.
+The arguments go in the first three argument registers of the architecture's
+calling convention.
+On arm64 and riscv64
+.I restorer
+becomes the handler's return address register; on x86_64 the handler returns
+through the restorer address that the kernel stored at
+.IR stack ,
+and
+.I restorer
+is not used.
+The layout of the head of the signal frame, which the HAL and the kernel
+share, is defined by the macros
+.B HAL_TASK_SIGNAL_FRAME_*
+and
+.B HAL_TASK_SIGNAL_RESTORER_*
+of the architecture's header.
+.IP
+Returns 0, or \-1 without changing anything when there is no user frame, the
+nesting is full, or
+.IR handler ,
+.I stack
+or
+.I token
+is 0.
+.TP
+.B hal_task_signal_return
+Restores the user context that the innermost signal handler interrupted.
+.I token
+must be the one given to the innermost
+.BR hal_task_signal_enter .
+The saved user registers and floating-point state replace the active frame,
+so the return to user mode resumes the interrupted code, and
+.I *return_value
+receives the restored system call return register, so that the system call
+can return that value and leave the register as it was.
+.IP
+Returns 0, or \-1 without changing anything when there is no user frame,
+.I return_value
+is null, no handler is active, or
+.I token
+is 0 or is not the innermost handler's.
+.PP
+.BR hal_task_exec_current (9)
+drops the saved contexts.
+.SH SEE ALSO
+.BR hal_task (9),
+.BR hal_task_fork_current (9),
+.BR hal_task_get_user_context (9),
+.BR kernel_syscall_handler (9)

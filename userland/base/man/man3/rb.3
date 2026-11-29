@@ -1,0 +1,200 @@
+.TH RB 3
+.SH NAME
+RB_HEAD, RB_INITIALIZER, RB_ENTRY, RB_PROTOTYPE, RB_GENERATE, RB_INIT, RB_EMPTY, RB_ROOT, RB_LEFT, RB_RIGHT, RB_PARENT, RB_COLOR, RB_INSERT, RB_REMOVE, RB_FIND, RB_NFIND, RB_NEXT, RB_PREV, RB_MIN, RB_MAX, RB_FOREACH, RB_FOREACH_SAFE, RB_FOREACH_REVERSE, RB_FOREACH_REVERSE_SAFE \- red-black tree macros
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <sys/tree.h>
+.PP
+.BI "#define RB_HEAD(" name ", " type )
+.BI "#define RB_INITIALIZER(" root )
+.BI "#define RB_ENTRY(" type )
+.BI "#define RB_PROTOTYPE(" name ", " type ", " field ", " cmp )
+.BI "#define RB_GENERATE(" name ", " type ", " field ", " cmp )
+.BI "#define RB_INIT(" head )
+.BI "#define RB_EMPTY(" head )
+.BI "#define RB_ROOT(" head )
+.BI "#define RB_LEFT(" elm ", " field )
+.BI "#define RB_RIGHT(" elm ", " field )
+.BI "#define RB_PARENT(" elm ", " field )
+.BI "#define RB_COLOR(" elm ", " field )
+.BI "#define RB_INSERT(" name ", " head ", " elm )
+.BI "#define RB_REMOVE(" name ", " head ", " elm )
+.BI "#define RB_FIND(" name ", " head ", " elm )
+.BI "#define RB_NFIND(" name ", " head ", " elm )
+.BI "#define RB_NEXT(" name ", " head ", " elm )
+.BI "#define RB_PREV(" name ", " head ", " elm )
+.BI "#define RB_MIN(" name ", " head )
+.BI "#define RB_MAX(" name ", " head )
+.BI "#define RB_FOREACH(" var ", " name ", " head )
+.BI "#define RB_FOREACH_SAFE(" var ", " name ", " head ", " tmp )
+.BI "#define RB_FOREACH_REVERSE(" var ", " name ", " head )
+.BI "#define RB_FOREACH_REVERSE_SAFE(" var ", " name ", " head ", " tmp )
+.fi
+.SH DESCRIPTION
+These macros build a red-black tree: a binary search tree of records ordered
+by a comparison function.
+Every record has a color, red or black, and the tree keeps the rules that every
+path from a record to the leaves has the same number of black records and that
+no red record has a red child.
+They bound the longest path to twice the shortest, so each operation takes
+time proportional to the logarithm of the number of records.
+.PP
+The records are structures of the caller that contain a link declared with
+.BR RB_ENTRY .
+The link holds pointers to the left child, the right child and the parent, and
+the color.
+.PP
+The operations are functions that are defined for one tree type by
+.BR RB_GENERATE ,
+once in one translation unit, and named after
+.IR name .
+.BR RB_PROTOTYPE
+declares the same functions, and is used in a header or before the use.
+Both macros take the same arguments:
+.I name
+is the name of the head structure declared by
+.BR RB_HEAD ;
+.I type
+is the structure of the records;
+.I field
+is the name of the link in the record;
+.I cmp
+is the name of a function (or an expression usable as one) that takes two
+pointers to records and returns a value less than, equal to, or greater than 0
+if the first sorts before, equal to, or after the second.
+The functions have external linkage, and there is no form with static linkage.
+.TP
+.BI RB_HEAD( name ", " type )
+Declares the structure type
+.BI "struct " name
+for the head of a tree of records of
+.BI "struct " type .
+The head holds a pointer to the root.
+.TP
+.BI RB_INITIALIZER( root )
+Expands to an initializer for an empty tree; the argument is the head.
+.TP
+.BI RB_ENTRY( type )
+Declares an anonymous structure for the link inside a record of
+.BI "struct " type .
+.TP
+.BI RB_INIT( head )
+Makes the tree empty.
+A tree must be initialized before use.
+.TP
+.BI RB_EMPTY( head )
+Is true if the tree has no record.
+.TP
+.BI RB_ROOT( head )
+Is the root record, or NULL.
+.TP
+.BI RB_LEFT( elm ", " field ) ,
+.BI RB_RIGHT( elm ", " field ) ,
+.BI RB_PARENT( elm ", " field )
+Are the left child, the right child and the parent of
+.IR elm ,
+each possibly NULL.
+.TP
+.BI RB_COLOR( elm ", " field )
+Is the color of
+.IR elm :
+.B RB_BLACK
+(0) or
+.B RB_RED
+(1).
+.TP
+.BI RB_INSERT( name ", " head ", " elm )
+Inserts
+.I elm
+and restores the rules of the tree.
+If a record that compares equal is already in the tree, nothing is inserted
+and that record is returned.
+Otherwise it returns NULL.
+.TP
+.BI RB_REMOVE( name ", " head ", " elm )
+Removes
+.I elm
+from the tree, restores the rules, and returns
+.IR elm .
+.I elm
+must be in the tree.
+.TP
+.BI RB_FIND( name ", " head ", " elm )
+Returns the record that compares equal to
+.IR elm ,
+or NULL.
+.TP
+.BI RB_NFIND( name ", " head ", " elm )
+Returns the smallest record that is not less than
+.IR elm ,
+or NULL if there is none.
+.TP
+.BI RB_NEXT( name ", " head ", " elm )
+Returns the record that follows
+.I elm
+in order, or NULL for the last.
+.I head
+is not used.
+.TP
+.BI RB_PREV( name ", " head ", " elm )
+Returns the record that precedes
+.I elm
+in order, or NULL for the first.
+.I head
+is not used.
+.TP
+.BI RB_MIN( name ", " head ) ,
+.BI RB_MAX( name ", " head )
+Return the smallest and the largest record, or NULL if the tree is empty.
+.TP
+.BI RB_FOREACH( var ", " name ", " head )
+A
+.B for
+statement that sets
+.I var
+to each record in ascending order.
+.TP
+.BI RB_FOREACH_SAFE( var ", " name ", " head ", " tmp )
+The same, but the next record is saved in
+.I tmp
+before the body runs, so the body may remove and free
+.IR var .
+.TP
+.BI RB_FOREACH_REVERSE( var ", " name ", " head )
+The same in descending order.
+.TP
+.BI RB_FOREACH_REVERSE_SAFE( var ", " name ", " head ", " tmp )
+The same in descending order, with the previous record saved in
+.IR tmp .
+.PP
+The functions defined by
+.B RB_GENERATE
+are
+.IB name _RB_INSERT ,
+.IB name _RB_REMOVE ,
+.IB name _RB_FIND ,
+.IB name _RB_NFIND ,
+.IB name _RB_NEXT ,
+.IB name _RB_PREV ,
+.IB name _RB_MINMAX ,
+and the helpers
+.IB name _RB_INSERT_COLOR
+and
+.IB name _RB_REMOVE_COLOR .
+The macros above call them.
+.PP
+Arguments may be evaluated more than once.
+The record that is looked for in
+.BR RB_FIND
+and
+.BR RB_NFIND
+is a record of the tree type, in which only the fields that
+.I cmp
+reads need to be set.
+.SH STANDARDS
+These macros are an extension of BSD systems and are not in POSIX or ISO C.
+.SH SEE ALSO
+.BR splay (3),
+.BR tsearch (3)

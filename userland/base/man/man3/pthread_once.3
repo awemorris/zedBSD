@@ -1,0 +1,47 @@
+.TH PTHREAD_ONCE 3
+.SH NAME
+pthread_once \- execute a function once
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <pthread.h>
+.PP
+.BI "int pthread_once(pthread_once_t *" once_control ", void (*" init_routine ")(void));"
+.B pthread_once_t once_control = PTHREAD_ONCE_INIT;
+.fi
+.SH DESCRIPTION
+.B pthread_once
+calls
+.I init_routine
+the first time it is called with a given
+.IR once_control ,
+which must be initialized with
+.BR PTHREAD_ONCE_INIT .
+Threads that call it while the routine is running wait until it has finished.
+Later calls return at once without calling the routine.
+.SH RETURN VALUE
+The function returns 0 on success and an error number on failure.
+It does not set
+.IR errno .
+.SH ERRORS
+.TP
+.B EINVAL
+.I once_control
+or
+.I init_routine
+is NULL.
+.SH STANDARDS
+POSIX.1-2008.
+.SH NOTES
+If
+.I init_routine
+leaves through
+.BR pthread_exit (3)
+or a cancellation, the control object stays in the running state and other threads calling
+.B pthread_once
+wait forever.
+The control object is not reinitialized in the child of a
+.BR fork (2).
+.SH SEE ALSO
+.BR call_once (3)

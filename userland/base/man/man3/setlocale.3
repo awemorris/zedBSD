@@ -1,0 +1,119 @@
+.TH SETLOCALE 3
+.SH NAME
+setlocale, getlocalename_l \- set and query the program's locale
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <locale.h>
+.PP
+.BI "char *setlocale(int " category ", const char *" locale );
+.BI "const char *getlocalename_l(int " category ", locale_t " locale );
+.fi
+.SH DESCRIPTION
+.B setlocale
+sets or queries the locale of the program for the
+.IR category ,
+which is one of
+.BR LC_CTYPE ,
+.BR LC_NUMERIC ,
+.BR LC_TIME ,
+.BR LC_COLLATE ,
+.BR LC_MONETARY ,
+.B LC_MESSAGES
+or
+.BR LC_ALL .
+.PP
+If
+.I locale
+is
+.BR NULL ,
+only the current name is returned.
+For
+.BR LC_ALL ,
+if the six categories have the same locale, that name is returned; if not,
+the name is the six names of the categories separated by slashes.
+Such a composite name is accepted by
+.B setlocale
+for
+.BR LC_ALL .
+.PP
+If
+.I locale
+is the empty string, the name is taken from the environment variable
+.BR LC_ALL ,
+and if that is not set from
+.BR LANG ,
+and if that is not set the locale is
+.BR C .
+The variables of the individual categories, such as
+.BR LC_CTYPE ,
+are not read.
+.PP
+The locales that exist are the built-in ones:
+.B C
+and
+.B POSIX
+(ASCII) and
+.BR C.UTF-8 ,
+.B C.utf8
+and
+.B UTF-8
+(UTF-8), and the locales read from locale files whose character set is UTF-8
+or US-ASCII.
+At most 16 named locales, and 16 cached locale records, can be in use.
+.PP
+.B getlocalename_l
+returns the name of the locale of the given category in the locale object
+.IR locale ,
+or, with
+.BR LC_ALL ,
+the name of the object as a whole.
+If
+.I locale
+is
+.BR LC_GLOBAL_LOCALE ,
+the names are those set with
+.BR setlocale .
+.SH RETURN VALUE
+.B setlocale
+returns the name of the locale now in effect for the category, in a static
+buffer, or
+.B NULL
+on failure.
+.B getlocalename_l
+returns the name, which stays valid as long as the locale object, or
+.B NULL
+on failure.
+.SH ERRORS
+.TP
+.B EINVAL
+.I category
+is out of range, or for
+.B getlocalename_l
+.I locale
+is
+.BR NULL .
+.TP
+.B ENOENT
+.B setlocale
+cannot resolve the name: it is unknown, the file is missing or malformed, the
+character set is not UTF-8 or US-ASCII, or the cache is full.
+.SH STANDARDS
+.B setlocale
+conforms to C89 and POSIX.1-2008.
+.B getlocalename_l
+is in POSIX.1-2024.
+.SH NOTES
+The buffer returned by
+.B setlocale
+is not safe to use in several threads and is overwritten by the next call.
+Changes of the locale are serialized by a lock.
+.PP
+The name of a locale object made by
+.BR newlocale (3)
+with a partial mask is the name that was passed to it.
+.SH SEE ALSO
+.BR newlocale (3),
+.BR localeconv (3),
+.BR nl_langinfo (3)

@@ -1,0 +1,116 @@
+.TH CPU-X86 4
+.SH NAME
+cpu-x86 \- description of Intel processors, and their cores, to the scheduler
+.SH SYNOPSIS
+The driver is part of every kernel of the x86_64 and i386 platforms.
+The x86_64 kernel is also the kernel of
+.BR intelmid64 .
+It has no device node.
+The part that controls the performance of the processors is a separate option,
+described in
+.BR x86-power-control (4).
+.SH DESCRIPTION
+The driver reads, with the CPUID instruction on each processor, where the
+processor sits in the machine and what kind of core it is, and tells the
+scheduler.
+Reading CPUID cannot fault, so this works also in a virtual machine, and it needs
+no model-specific register.
+.PP
+Only Intel processors are served: the leaves are decoded by the rules of
+Intel's manual.
+On another make the driver does nothing and the scheduler keeps placing by
+the number of the CPU.
+.PP
+Each CPU reads its own place as it starts: its x2APIC identifier, from leaf 1FH
+when the processor has it, from leaf 0BH otherwise, and from the initial APIC
+identifier of leaf 01H when it has neither; and, where the processor says that it
+is hybrid, the kind of its core from leaf 1AH.
+From these the driver forms, for the scheduler, a table of places:
+.TP
+Cores
+The CPUs whose identifiers agree above the field of the threads are the hardware
+threads of one core.
+The scheduler learns, for each CPU, the next CPU of its core.
+.TP
+Rank
+On a hybrid processor an efficient core (an Atom core) ranks below the others,
+which are the fastest.
+.PP
+A processor whose topology cannot be read leaves the scheduler to place by the
+CPU number.
+.PP
+.PP
+A kernel built with both
+.B CONFIG_KERN_THERMAL
+and
+.B CONFIG_DRIVER_X86_POWER_CONTROL
+goes further: the driver registers itself with the CPU performance framework of
+the kernel as the provider of the description of the CPUs.
+For each CPU it then gives the package, die, core, thread and module (the group
+of cores that share the second-level cache) that the CPU sits in, and the kind of
+its core (performance, efficiency or unknown); it also keeps the thermal and
+power features, the row of the hardware feedback table and the MWAIT states
+of the CPU, from leaves 06H and 05H.
+The model-specific registers are read only in such a kernel, and never under a
+hypervisor; see
+.BR x86-power-control (4).
+Without those options only the table of places for the scheduler is made.
+.SH BOOT PARAMETERS
+.TP
+.B cpuperf=off
+Leave the CPUs to the default description: the driver does nothing and the
+scheduler places by the number of the CPU.
+The parameter takes the word
+.B on
+or
+.BR off ;
+on is the default.
+.TP
+.B cpuperf.hwp=off
+Do not turn on hardware-controlled performance states (HWP).
+It is read only by a kernel built with
+.B CONFIG_KERN_THERMAL
+and
+.BR CONFIG_DRIVER_X86_POWER_CONTROL ;
+see
+.BR x86-power-control (4).
+.PP
+The parameters are given in the boot configuration; see
+.BR zedbsd.cfg (5).
+.SH DIAGNOSTICS
+.TP
+.B cpu-x86: turned off by cpuperf=off; the CPUs keep the default description
+.TP
+.B cpu-x86: not an Intel processor; the CPUs keep the default description
+.TP
+.BI "cpu-x86: the processor reports no identity (" e )
+.TP
+.BI "cpu-x86: no memory for " n " CPUs"
+The driver does nothing, for the reason given.
+.TP
+.BI "cpu-x86: " n " CPUs in " c " cores for the scheduler"
+The table of places was handed to the scheduler.
+.PP
+A kernel built with
+.B CONFIG_KERN_THERMAL
+and
+.B CONFIG_DRIVER_X86_POWER_CONTROL
+logs also the following lines; the other parts of the driver log their own,
+which are described in
+.BR x86-power-control (4).
+.TP
+.BI "cpu-x86: family " ff "H model " mm "H, " n " CPUs described[, hybrid]"
+The processor was identified and the provider was registered.
+.TP
+.B cpu-x86: running under a hypervisor; the model-specific registers are left alone
+The driver does not read or write the model-specific registers.
+.TP
+.BI "cpu-x86: the performance framework refused the provider (" e )
+The framework did not take the driver; the error number is given.
+.SH BUGS
+The scheduler's table is made from what the CPUs read as they start; a CPU that
+read nothing is taken for a core of its own.
+.SH SEE ALSO
+.BR x86-power-control (4),
+.BR thermal (4),
+.BR zedbsd.cfg (5)

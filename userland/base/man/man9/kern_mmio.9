@@ -1,0 +1,112 @@
+.TH KERN_MMIO 9
+.SH NAME
+kern_mmio, kern_mmio_read8, kern_mmio_read16, kern_mmio_read32, kern_mmio_read64, kern_mmio_write8, kern_mmio_write16, kern_mmio_write32, kern_mmio_write64 \- access memory-mapped device registers
+.SH SYNOPSIS
+.nf
+.B #include <kern/device-io.h>
+.PP
+.BI "uint8_t kern_mmio_read8(const volatile void *" address ");"
+.BI "uint16_t kern_mmio_read16(const volatile void *" address ");"
+.BI "uint32_t kern_mmio_read32(const volatile void *" address ");"
+.BI "uint64_t kern_mmio_read64(const volatile void *" address ");"
+.BI "void kern_mmio_write8(volatile void *" address ", uint8_t " value ");"
+.BI "void kern_mmio_write16(volatile void *" address ", uint16_t " value ");"
+.BI "void kern_mmio_write32(volatile void *" address ", uint32_t " value ");"
+.BI "void kern_mmio_write64(volatile void *" address ", uint64_t " value ");"
+.fi
+.SH DESCRIPTION
+Many devices are controlled through registers that appear in the physical
+address space.
+A driver reaches them through a kernel address that it obtains from
+.BR kern_device_map (9),
+and reads and writes them with these functions instead of with ordinary
+loads and stores.
+A driver never calls the HAL for this: each function forwards to the
+accessor of the same width in
+.BR hal_mmio (9),
+and a driver uses these names so that it is independent of the port.
+.PP
+Each call makes one access of exactly the width in its name.
+The functions are not atomic with respect to other accesses and they do not
+lock; a driver whose registers are shared between a handler and other code
+protects them itself, for example with
+.BR spinlock (9).
+.TP
+.BR kern_mmio_read8 ,
+.BR kern_mmio_read16 ,
+.BR kern_mmio_read32 ,
+.B kern_mmio_read64
+Read the register at
+.I address
+and return its value.
+.TP
+.BR kern_mmio_write8 ,
+.BR kern_mmio_write16 ,
+.BR kern_mmio_write32 ,
+.B kern_mmio_write64
+Write
+.I value
+to the register at
+.IR address .
+.SS Address and alignment
+.I address
+must lie in a mapping that the kernel made, such as the one returned by
+.BR kern_device_map (9),
+and must be aligned to the width of the access.
+The functions do not check it: an address that is not mapped, or is not
+aligned, causes a processor fault.
+Use the width that the device's documentation gives the register.
+A 64-bit access to a device that only takes two 32-bit accesses is a
+different bus transaction and may not work.
+.SS Ordering
+The accessors carry the ordering that the HAL gives them, so a driver does
+not add a barrier around a single register access.
+How the ordering is built differs between ports; see
+.BR hal_mmio (9).
+When the driver needs a particular order between a register access and an
+access to ordinary memory that the device also sees, such as a descriptor ring
+in RAM before the doorbell write, it uses the barriers of
+.BR kern_io_barrier (9).
+.SH RETURN VALUES
+The read functions return the value that was read.
+The write functions return nothing.
+No function reports an error.
+.SH EXAMPLES
+A driver reads a status register and starts a transfer.
+The register offsets are those of an imaginary device.
+.PP
+.RS
+.nf
+.EX
+#include <kern/device-io.h>
+#include <kern/pmem.h>
+
+#define STATUS	0x04U
+#define CONTROL	0x08U
+#define BUSY	0x01U
+#define START	0x01U
+
+static int
+start_transfer(uint64_t base)
+{
+	void *registers;
+	int error;
+
+	error = kern_device_map(base, 0x1000, KERN_DEVICE_UNCACHED,
+	    &registers);
+	if (error != 0)
+		return error;
+
+	if ((kern_mmio_read32((char *)registers + STATUS) & BUSY) == 0)
+		kern_mmio_write32((char *)registers + CONTROL, START);
+
+	return kern_device_unmap(registers, 0x1000);
+}
+.EE
+.fi
+.RE
+.SH SEE ALSO
+.BR kern_device_map (9),
+.BR kern_io (9),
+.BR kern_io_barrier (9),
+.BR hal_mmio (9)

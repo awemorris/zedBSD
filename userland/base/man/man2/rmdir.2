@@ -1,0 +1,98 @@
+.TH RMDIR 2
+.SH NAME
+rmdir \- remove a directory
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <unistd.h>
+.PP
+.BI "int rmdir(const char *" path );
+.fi
+.SH DESCRIPTION
+.B rmdir
+removes the directory
+.IR path ,
+which must be empty.
+The caller needs write and search permission on the parent directory.
+If the parent directory has the sticky bit, the caller must be the superuser,
+the owner of the parent directory, or the owner of the directory.
+.PP
+.B unlinkat
+with the flag
+.B AT_REMOVEDIR
+does the same relative to a directory descriptor (see
+.BR unlink (2)).
+.SH RETURN VALUE
+On success, 0 is returned.
+On failure, \-1 is returned and
+.I errno
+is set.
+.SH ERRORS
+.TP
+.B EACCES
+Write or search permission is denied for the parent directory, or search
+permission for a directory on the path.
+.TP
+.B EBUSY
+The directory is a mount point, or it is the root file system, a swap file or a
+loop device file.
+.TP
+.B EFAULT
+.I path
+is outside the accessible address space.
+.TP
+.B EINVAL
+The last component of
+.I path
+is
+.B .
+or
+.BR .. .
+The process has no working directory or credentials.
+.TP
+.B ELOOP
+More than 40 symbolic links were met while resolving
+.IR path .
+.TP
+.B ENAMETOOLONG
+.I path
+does not fit in 256 bytes including the terminating null byte, or a component
+is longer than 255 bytes.
+.TP
+.B ENOENT
+The directory does not exist, or a component of
+.I path
+does not exist, or
+.I path
+is empty.
+.TP
+.B ENOTDIR
+The file is not a directory, or a component of
+.I path
+other than the last is not a directory.
+.TP
+.B ENOTEMPTY
+The directory is not empty (reported by the memory file system; other file
+systems may report it in their own way).
+.TP
+.B EOPNOTSUPP
+The file system does not support removing directories.
+.TP
+.B EPERM
+The parent directory has the sticky bit and the caller may not remove the
+directory.
+.TP
+.B EROFS
+The file system is mounted read-only.
+.PP
+The file system can return further errors.
+.SH STANDARDS
+POSIX.1-2008.
+.SH NOTES
+.I path
+is limited to 256 bytes including the terminating null byte, and one component
+to 255 bytes.
+.SH SEE ALSO
+.BR mkdir (2),
+.BR unlink (2)

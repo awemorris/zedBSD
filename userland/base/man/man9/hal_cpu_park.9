@@ -1,0 +1,55 @@
+.TH HAL_CPU_PARK 9
+.SH NAME
+hal_cpu_park, hal_cpu_panic_all \- stop processors for good
+.SH SYNOPSIS
+.nf
+.B #include <hal/hal.h>
+.PP
+.B _Noreturn void hal_cpu_park(void);
+.B _Noreturn void hal_cpu_panic_all(void);
+.fi
+.SH DESCRIPTION
+.TP
+.B hal_cpu_park
+Stops the calling processor for good.
+Interrupts are disabled and the processor halts in a loop that never
+returns; nothing brings it back into the kernel.
+A parked processor stays in
+.BR hal_cpu_ready_mask (9).
+.IP
+On x86_64 the processor's local APIC timer is stopped first.
+On arm64 the stall watch is told that the processor's silence is intended.
+On riscv64 the supervisor interrupt enables (software, timer and external)
+are cleared as well, so that no interrupt wakes it.
+.IP
+A processor that receives the stop request of
+.B hal_cpu_panic_all
+parks itself this way.
+.TP
+.B hal_cpu_panic_all
+Stops every processor after a panic, or to halt the machine.
+Every other processor that is up is sent a stop request and parks itself as
+.B hal_cpu_park
+does; the calling processor then halts with interrupts disabled, without
+waiting for the others.
+.IP
+How the request reaches the others depends on the port.
+On x86_64 it is a non-maskable interrupt, which a processor takes even with
+interrupts disabled, but it is sent only once
+.BR hal_cpu_start_others (9)
+has succeeded; before that only the calling processor stops.
+On arm64 (a software-generated interrupt of the interrupt controller) and
+riscv64 (an interprocessor interrupt through the firmware) the request is an
+ordinary interrupt, so a processor that runs with interrupts disabled
+continues to run until it enables them.
+On a HAL for a machine with one processor
+.B hal_cpu_panic_all
+is
+.BR hal_cpu_park .
+.PP
+Neither function returns.
+.SH SEE ALSO
+.BR hal_cpu (9),
+.BR hal_cpu_idle (9),
+.BR hal_reset (9),
+.BR hal_assert (9)

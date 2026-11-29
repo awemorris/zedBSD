@@ -1,0 +1,40 @@
+.TH AT 1
+.SH NAME
+at \- run commands at a later time
+.SH SYNOPSIS
+\fBat\fR [\fB\-f\fR \fIfile\fR] \fItime\fR
+.br
+\fBat\fR \fB\-l\fR
+.br
+\fBat\fR \fB\-r\fR \fIjob\fR...
+.SH DESCRIPTION
+Read commands from standard input, or from \fIfile\fR, and queue them to run once at \fItime\fR. \fBcron\fR runs the job when it is due. The job is kept in \fB/var/spool/at\fR.
+.PP
+A \fItime\fR is \fBHH:MM\fR (today, or tomorrow if that time has passed), \fBnow\fR, or \fBnow + \fR\fIn\fR\fB minutes\fR or \fBnow + \fR\fIn\fR\fB hours\fR.
+.SH OPTIONS
+.TP
+\fB\-f\fR \fIfile\fR
+Read the commands from \fIfile\fR.
+.TP
+\fB\-l\fR
+List the queued jobs.
+.TP
+\fB\-r\fR \fIjob\fR...
+Remove jobs. Only the jobs of the calling user can be removed.
+.SH FILES
+.TP
+/var/spool/at/
+The queued jobs.
+.SH EXIT STATUS
+0 on success, nonzero on an error.
+.SH EXAMPLES
+Run a command in an hour:
+.RS
+.EX
+echo '/bin/sync' | at now + 1 hours
+.EE
+.RE
+.SH SEE ALSO
+.BR batch (1),
+.BR cron (8),
+.BR crontab (1)

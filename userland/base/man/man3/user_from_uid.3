@@ -1,0 +1,48 @@
+.TH USER_FROM_UID 3
+.SH NAME
+user_from_uid, group_from_gid \- map user and group IDs to names
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <pwd.h>
+.PP
+.BI "const char *user_from_uid(uid_t " uid ", int " nouser );
+.PP
+.B #include <grp.h>
+.PP
+.BI "const char *group_from_gid(gid_t " gid ", int " nogroup );
+.fi
+.SH DESCRIPTION
+.B user_from_uid
+returns the name of the user with ID
+.I uid
+as found by
+.BR getpwuid (3).
+If there is no such user and
+.I nouser
+is 0, the ID is returned as a decimal string in a static buffer of 24 bytes; if
+.I nouser
+is not 0, a null pointer is returned.
+.PP
+.B group_from_gid
+does the same for a group, using
+.BR getgrgid (3)
+and the argument
+.IR nogroup .
+.PP
+The returned string is in static storage, so the functions are not thread safe.
+.SH RETURN VALUE
+The name, the decimal string, or a null pointer as described above.
+The functions do not set
+.IR errno ,
+but an error left by
+.B getpwuid
+or
+.B getgrgid
+may remain.
+.SH STANDARDS
+BSD extensions, from OpenBSD; not in POSIX.
+.SH SEE ALSO
+.BR getpwnam (3),
+.BR getgrnam (3)

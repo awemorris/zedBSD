@@ -1,0 +1,69 @@
+.TH LOCKF 3
+.SH NAME
+lockf \- record locking on files
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <unistd.h>
+.PP
+.BI "int lockf(int " fd ", int " cmd ", off_t " len );
+.fi
+.SH DESCRIPTION
+.B lockf
+locks or unlocks a region of the file open on
+.IR fd .
+The region starts at the current file offset and covers
+.I len
+bytes.
+It is a front end to
+.BR fcntl (2)
+record locks, using a
+.B struct flock
+with
+.I l_whence
+of
+.BR SEEK_CUR .
+.I cmd
+is one of:
+.TP
+.B F_LOCK
+Take an exclusive lock, waiting until it can be had
+.RB ( F_SETLKW ).
+.TP
+.B F_TLOCK
+Take an exclusive lock, failing at once if it cannot be had
+.RB ( F_SETLK ).
+.TP
+.B F_ULOCK
+Release the lock
+.RB ( F_SETLK ).
+.TP
+.B F_TEST
+Test whether the region is locked by another process
+.RB ( F_GETLK );
+nothing is locked.
+.SH RETURN VALUE
+0 on success and \-1 on failure, with
+.I errno
+set.
+.SH ERRORS
+.TP
+.B EINVAL
+.I cmd
+is not one of the four values.
+.TP
+.B EACCES
+With
+.BR F_TEST ,
+another process holds a lock on the region.
+.PP
+Other errors, such as
+.BR EBADF ,
+are those of
+.BR fcntl (2).
+.SH STANDARDS
+POSIX.1-2008 (XSI).
+.SH SEE ALSO
+.BR fcntl (2),
+.BR flock (2)

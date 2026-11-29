@@ -1,0 +1,67 @@
+.TH MSYNC 2
+.SH NAME
+msync \- write a mapped file region back to its file
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <sys/mman.h>
+.PP
+.BI "int msync(void *" addr ", size_t " len ", int " flags );
+.fi
+.SH DESCRIPTION
+.B msync
+writes the pages of the range of
+.I len
+bytes at
+.I addr
+back to the file that they map.
+.I addr
+must be page aligned and
+.I len
+is rounded up to whole pages and must not be 0.
+.PP
+.I flags
+must contain exactly one of
+.B MS_ASYNC
+and
+.BR MS_SYNC ,
+and may also contain
+.BR MS_INVALIDATE .
+.PP
+Only regions that map a file with
+.B MAP_SHARED
+are written back; private and anonymous regions are left alone.
+.B MS_INVALIDATE
+advances the generation of the address space, so that later page faults
+look the pages up again.
+.SH RETURN VALUE
+On success, 0 is returned.
+On failure, \-1 is returned and
+.I errno
+is set.
+.SH ERRORS
+.TP
+.B EINVAL
+.I len
+is 0 or too large;
+.I addr
+is not page aligned; the process has no address space; or
+.I flags
+contains an unknown bit, both of
+.B MS_ASYNC
+and
+.BR MS_SYNC ,
+or neither.
+.TP
+.B ENOMEM
+The range contains an address that is not mapped.
+.PP
+Errors from writing the pages back, such as I/O errors, can also be
+returned.
+.SH STANDARDS
+POSIX.1-2008.
+.SH SEE ALSO
+.BR mmap (2),
+.BR munmap (2),
+.BR fsync (2)

@@ -1,0 +1,85 @@
+.TH USB-AUDIO 4
+.SH NAME
+usb-audio \- USB Audio Class devices
+.SH SYNOPSIS
+.nf
+CONFIG_DRIVER_USB_AUDIO=y
+/dev/dsp\fIN\fP
+/dev/mixer\fIN\fP
+.fi
+.PP
+The driver needs the USB core,
+.BR usb (4),
+and the sound framework,
+.BR audio (4).
+.SH DESCRIPTION
+The
+.B usb-audio
+driver runs USB sound devices that follow the USB Audio Class, version 1.0 or
+2.0: headsets, speakers, microphones and sound cards.
+It takes the AudioControl interface (class 1, subclass 1) of the device and,
+with it, the AudioStreaming interfaces that belong to it.
+It tells the two versions apart by the protocol of the AudioControl interface:
+the protocol 0x20 is version 2.0, and any other is read as version 1.0.
+MIDI streaming interfaces are not taken.
+.PP
+The driver reads the topology of the device (its terminals, its Feature Unit and,
+in version 2.0, its clock source) and, for each alternate setting of the
+streaming interfaces, the format that it carries and the rates.
+A device that has a playback and a recording interface becomes one sound device
+for
+.BR audio (4),
+with both directions.
+The formats that the sound device lists are the combinations of the sample size
+and the number of channels (one or two) that an alternate setting offers, with
+every rate that it gives, or, for a device that gives a range of rates, those of
+48000, 44100, 96000, 32000 and 16000 samples a second that lie in the range.
+The sample encodings are 8-bit unsigned, 16-bit and 32-bit signed, and 24-bit
+signed in 3 or 4 bytes, all little-endian.
+At most 32 formats are listed.
+A device with no supported format is not used.
+.PP
+The sound goes to and from the device in isochronous transfers placed straight in
+the sound ring.
+The driver sets the size of each packet to follow the rate that was asked for,
+and when the device has a feedback endpoint it follows the rate that the
+device reports.
+Isochronous transfers are carried by
+.BR xhci (4)
+only, so a device behind another host controller is found but its sound does not
+flow.
+.PP
+The volume and the mute switch of the primary Feature Unit of the device are set
+through
+.BI /dev/mixer N
+as percent of the range that the device reports.
+A device without such a control accepts the request and remembers the values,
+which
+.B KERN_AUDIO_GET_VOLUME
+then returns, but changes nothing.
+.SH FILES
+.TP
+.B "/dev/dspN, /dev/mixerN"
+The sound device; modes and requests are described in
+.BR audio (4).
+.SH DIAGNOSTICS
+.TP
+.BI "usb-audio: " b - p ": " name " (UAC " v ".0, playback=" x ", capture=" y ", formats=" n )
+A device was taken; the first word is the bus and the port of the device.
+.TP
+.BI "usb-audio: " b - p ": no supported PCM formats"
+The device lists no format that the driver can carry.
+.TP
+.BI "usb-audio: " b - p ": start " IN|OUT " alt=" a " ep=" ee " ..."
+A direction started, with the alternate setting and the endpoint that it uses.
+.TP
+.BI "usb-audio: " b - p ": urb " n " ended status=" s
+A transfer ended with an error.
+.SH BUGS
+UAC 3.0 and MIDI are not supported; a version 3.0 device is read as version 1.0.
+Only sample formats of one or two channels with integer samples are used.
+.SH SEE ALSO
+.BR audio (4),
+.BR usb (4),
+.BR xhci (4),
+.BR audiod (8)

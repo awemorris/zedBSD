@@ -1,0 +1,797 @@
+.TH GPU 4
+.SH NAME
+gpu \- GPU device nodes and their common ioctl interface
+.SH SYNOPSIS
+.B CONFIG_DRIVER_GPU=y
+.PP
+.nf
+/dev/gpu\fIN\fP
+/dev/backlight/backlight\fIN\fP
+.fi
+.PP
+The kernel configuration values
+.BR CONFIG_GPU_JOB_RESERVATION_MS ,
+.BR CONFIG_GPU_JOB_EXECUTION_MS ,
+.B CONFIG_GPU_JOB_STOP_MS
+and
+.B CONFIG_GPU_CONTROL_MS
+set time limits in milliseconds (see
+.B GPU_JOB_POLICY
+below).
+.SH DESCRIPTION
+The GPU layer gives every graphics processor or display controller that a
+driver registers one device node,
+.BI /dev/gpu N \fR.
+Which hardware is driven depends on the drivers chosen in the kernel
+configuration:
+.BR i915 (4),
+.BR nvrtx (4),
+.BR amdrdna (4),
+.BR rpi4\-gpu (4),
+.BR rpi5\-gpu (4),
+.BR vf2\-gpu (4),
+.BR ghci (4)
+and
+.BR venus (4).
+The layer itself has no hardware.
+It checks who may open a node, keeps the resources, mappings, submissions,
+fences and display leases of each open, and passes the work to the driver.
+.PP
+Each registered device takes the lowest unused number
+.IR N ,
+starting with 0.
+One piece of hardware can register more than one node: the Raspberry Pi and
+VisionFive 2 drivers register a display node and a render node.
+.B GPU_DEVICE_QUERY
+tells which role a node has.
+.PP
+Everything except the driver specific behavior is common.
+The command
+.BR gpu (8)
+lists the nodes and shows what each reports, and
+.BR displayctl (1)
+changes display modes through the desktop session.
+.SS Opening a node
+A node is owned by root with group 44 (the
+.B video
+group of
+.BR /etc/group )
+and mode 0660 until the graphical login gives it to the user of the seat.
+An open is allowed for root, for the user the node belongs to, and for a
+member of the node's group when the mode gives the group both read and write;
+any other open fails with
+.B EACCES
+and the kernel logs the refusal.
+The owner and mode that
+.BR chown (1)
+and
+.BR chmod (1)
+set are kept by device number.
+.PP
+The access mode of the open matters later.
+Requests that create or change something (resources, blobs, submissions,
+exports and imports, job reservations, display claims and presents) need a
+writable open, and requests that read it back, map it, wait for work or list
+displays need a readable open; a request whose right is missing fails with
+.BR EACCES .
+Rights are fixed when the node is opened.
+.PP
+Everything an open creates (resources, fences, job reservations) belongs to
+that open and is destroyed when it is closed.
+A handle from one open means nothing to another, and neither does a lease.
+A job reservation that was never committed is withdrawn at the close.
+Opens of a node whose device was withdrawn fail with
+.BR ENODEV .
+When the driver has marked the device failed, an open by anyone but root fails
+with
+.BR EIO ,
+while root gets an open that accepts only
+.BR GPU_DIAGNOSE ,
+.B GPU_DEVICE_RESET
+and the close, so that it can read the driver's report and reset the device.
+If a failed device is not used by any open and its driver can reset it, the
+kernel resets it when it is next opened.
+An open that arrives while a reset runs waits for the reset.
+.SS Requests and structures
+All requests use the ioctl group
+.BR 'G' .
+Every structure begins with the two fields
+.I version
+and
+.IR size .
+The version is 1 and the size is the size of the structure in bytes; a request
+with another value fails with
+.BR EINVAL ,
+and so does a request whose fields that must be zero are not.
+Fields named
+.I reserved
+are zero in a request.
+A request that the open's driver does not offer fails with
+.BR EOPNOTSUPP ,
+and so does a request number that is not listed below.
+What a driver offers is reported by
+.BR GPU_GET_INFO ,
+which carries bits for the capabilities of the node:
+.PP
+.RS
+.nf
+GPU_CAP_RESOURCE           1  resources
+GPU_CAP_CAPSET             2  capability sets
+GPU_CAP_BLOB               4  blobs
+GPU_CAP_TRANSFER           8  reading and writing resources
+GPU_CAP_COMMAND           16  command streams
+GPU_CAP_PRESENT           32  GPU_PRESENT
+GPU_CAP_MAPPING           64  mapping resources
+GPU_CAP_DISPLAY          128  displays
+GPU_CAP_SHARE            256  sharing resources
+GPU_CAP_NOTIFICATION     512  completion notification
+GPU_CAP_ALLOCATION_SHARE 1024 sharing allocations
+GPU_CAP_FENCE           2048  fences
+GPU_CAP_DISPLAY_EVENTS  4096  display change events
+GPU_CAP_JOB             8192  job reservations
+GPU_CAP_JOB_CAPACITY   16384  GPU_JOB_CAPACITY
+GPU_CAP_DISPLAY_CONTROL 32768 display power and refresh
+GPU_CAP_HOST_BLOB      65536  GPU_BLOB_HOST
+GPU_CAP_IMAGE_LAYOUTS 131072  the driver names its image layouts
+GPU_CAP_JOB_SUBMIT    262144  GPU_JOB_SUBMIT
+GPU_CAP_JOB_RETIRE    524288  GPU_JOB_RETIRE
+.fi
+.RE
+.PP
+A mapping needs the node's read right.
+Resources are mapped with
+.BR mmap (2)
+on the node's descriptor after
+.B GPU_RESOURCE_MAP
+returned the offset to use; the offset and length must be whole pages,
+and the protection cannot exceed the rights of the open (a read-only open
+cannot map for writing).
+.BR poll (2)
+on the descriptor reports
+.B POLLIN
+while a submission of the open has completed and not been consumed,
+.B POLLPRI
+when display events have not been acknowledged, and
+.B POLLERR
+when the open or the device has failed.
+A device that is gone reports
+.B POLLERR
+and
+.BR POLLHUP .
+.SH IOCTLS
+In the tables, the first number is the request number inside the group
+.BR 'G' ;
+numbers 47, 48 and 51 to 53 are not used.
+.SS Information, resources and blobs
+.PP
+.RS
+.nf
+ 0  GPU_GET_INFO           struct gpu_info
+ 1  GPU_RESOURCE_CREATE    struct gpu_resource_create
+ 2  GPU_RESOURCE_DESTROY   struct gpu_resource_destroy
+ 3  GPU_GET_CAPSET         struct gpu_capset
+ 4  GPU_BLOB_CREATE        struct gpu_blob_create
+ 5  GPU_RESOURCE_READ      struct gpu_transfer
+ 6  GPU_RESOURCE_WRITE     struct gpu_transfer
+ 9  GPU_RESOURCE_MAP       struct gpu_resource_map
+30  GPU_DEVICE_QUERY       struct gpu_device_info
+33  GPU_BLOB_CREATE_PLACED struct gpu_blob_create_placed
+46  GPU_IMAGE_LAYOUTS      struct gpu_image_layouts
+.fi
+.RE
+.TP
+.B GPU_GET_INFO
+Return the capability bits, the largest number of resources and the largest
+resource size the node allows, and the name of the driver (up to 32 bytes,
+always terminated).
+The capability bits are those the driver registered; a driver can report fewer
+for a particular device.
+.TP
+.B GPU_RESOURCE_CREATE
+Create a storage resource of
+.I bytes
+with
+.IR usage ,
+which is
+.B GPU_RESOURCE_USAGE_STORAGE
+(1), and return its
+.IR handle .
+It needs a writable open.
+.TP
+.B GPU_RESOURCE_DESTROY
+Release a resource.
+A handle that is stale or belongs to another open names nothing.
+.TP
+.B GPU_GET_CAPSET
+Return the driver's capability set number
+.I capset_id
+in an inline buffer of at most 256 bytes.
+.TP
+.B GPU_BLOB_CREATE
+Create a blob, a driver allocation that can be mapped and shared according
+to
+.IR flags :
+.B GPU_BLOB_MAPPABLE
+(1),
+.B GPU_BLOB_SHAREABLE
+(2),
+.B GPU_BLOB_CROSS_DEVICE
+(4) and
+.B GPU_BLOB_HOST
+(8).
+.B GPU_BLOB_HOST
+asks for memory that only the CPU and the kernel's decoder touch, which a
+driver with
+.B GPU_CAP_HOST_BLOB
+may back with cached memory; for any other node the kernel clears the flag
+before the driver sees it, and the reply no longer has it.
+.TP
+.B GPU_BLOB_CREATE_PLACED
+Create a blob with conditions on its backing: bits of
+.B GPU_PLACEMENT_DMA32
+(1),
+.B GPU_PLACEMENT_CONTIGUOUS
+(2) and
+.B GPU_PLACEMENT_COHERENT
+(4), a highest DMA address and an alignment.
+A driver that cannot meet them fails with
+.BR ENOTSUP ;
+the request never hands back a blob that fails a condition.
+.TP
+.B GPU_RESOURCE_READ, GPU_RESOURCE_WRITE
+Copy up to 65536 bytes from or to a resource, at
+.I offset
+into the memory at
+.IR address .
+Reading needs a readable open and writing a writable open.
+.TP
+.B GPU_RESOURCE_MAP
+Return the
+.BR mmap (2)
+offset and length of a resource.
+.TP
+.B GPU_DEVICE_QUERY
+Return a stable identity of the node, the identity of its preferred companion
+(0 when none), and its roles:
+.B GPU_DEVICE_RENDER
+(1),
+.B GPU_DEVICE_DISPLAY
+(2), or both.
+.TP
+.B GPU_IMAGE_LAYOUTS
+List, fastest first, the memory layouts the device offers for an image of a
+given format and size (up to 16), each with its uses
+.RB ( GPU_LAYOUT_RENDER ,
+.BR GPU_LAYOUT_SAMPLE ,
+.B GPU_LAYOUT_SCANOUT
+and
+.BR GPU_LAYOUT_SHARE ).
+A device that names no layouts answers linear rows.
+The pixel formats are
+.B GPU_PIXEL_BGRA8888
+(1) and
+.B GPU_PIXEL_RGBA8888
+(2).
+.SS Command streams and jobs
+.PP
+.RS
+.nf
+ 7  GPU_COMMAND            struct gpu_command
+ 8  GPU_PRESENT            struct gpu_present
+12  GPU_COMMAND_SUBMIT     struct gpu_command_submit
+13  GPU_COMMAND_WAIT       struct gpu_command_wait
+22  GPU_COMMAND_SUBMIT_SYNC struct gpu_command_submit_sync
+34  GPU_JOB_RESERVE        struct gpu_job_reserve
+35  GPU_JOB_COMMIT         struct gpu_job_action
+36  GPU_JOB_CANCEL         struct gpu_job_action
+37  GPU_JOB_CAPACITY       struct gpu_job_capacity
+38  GPU_JOB_POLICY         struct gpu_job_policy
+49  GPU_JOB_SUBMIT         struct gpu_job_submit
+50  GPU_JOB_RETIRE         struct gpu_job_retire
+56  GPU_DEVICE_RESET       struct gpu_device_reset
+57  GPU_DIAGNOSE           struct gpu_diagnose
+.fi
+.RE
+.TP
+.B GPU_COMMAND
+Send a command stream (up to 65536 bytes at
+.IR address )
+to the driver; the stream is the driver's own format and a receipt does not
+say that the work has finished.
+.TP
+.B GPU_PRESENT
+Show a whole image of packed four-byte pixels, taken from a storage resource,
+on the display.
+.TP
+.B GPU_COMMAND_SUBMIT
+Hand a command stream over without waiting and get a
+.I sequence
+that names the submission.
+The sequence of a refused submission names no work.
+An open can have 64 submissions outstanding.
+.TP
+.B GPU_COMMAND_WAIT
+Observe the completion of a sequence: with a
+.I timeout_ns
+of 0 only observe, with the largest 64-bit value wait until completion or a
+signal.
+.B GPU_WAIT_CONSUME
+(1) retires the record once its output was copied.
+.I status
+is 0 or a positive errno of the transport.
+A sequence that names nothing fails with
+.BR ENOENT .
+.TP
+.B GPU_COMMAND_SUBMIT_SYNC
+A submission that waits for a fence before it is published and signals a fence
+afterwards; fences that are not wanted are given as descriptor \-1 and
+generation 0.
+.TP
+.B GPU_JOB_RESERVE, GPU_JOB_COMMIT, GPU_JOB_CANCEL
+A job is a submission whose storage and capacity are reserved before the driver
+is told of the work.
+.B GPU_JOB_RESERVE
+returns a sequence and starts a time limit;
+.B GPU_JOB_COMMIT
+follows a native submission that succeeded; and
+.B GPU_JOB_CANCEL
+withdraws a reservation when nothing was accepted, or, with
+.B GPU_JOB_CANCEL_FAULT
+(1) in
+.IR flags ,
+reports that work of uncertain state reached the device.
+.TP
+.B GPU_JOB_CAPACITY
+Observe the room for job reservations: with flag
+.B GPU_JOB_CAPACITY_QUERY
+(1) the current change sequence returns at once, otherwise the call waits
+until that sequence changes or room exists.
+.TP
+.B GPU_JOB_POLICY
+Return the supervision limits in nanoseconds: the time a reservation may stay
+uncommitted (kernel configuration
+.BR CONFIG_GPU_JOB_RESERVATION_MS ,
+10 s by default), the time accepted work may run
+.RB ( CONFIG_GPU_JOB_EXECUTION_MS ,
+60 s) and the time the kernel waits for work to stop
+.RB ( CONFIG_GPU_JOB_STOP_MS ,
+10 s).
+A client cannot extend them.
+.TP
+.B GPU_JOB_SUBMIT
+Reserve, run a command stream at once on the caller's thread, and commit or
+cancel in one call.
+The call fails with an errno when nothing ran; otherwise
+.I outcome
+is
+.B GPU_JOB_SUBMIT_COMMITTED
+(1), the stream ran and every queue operation was accepted;
+.B GPU_JOB_SUBMIT_CANCELED
+(2), no work reached the GPU;
+.B GPU_JOB_SUBMIT_FAULTED
+(3), work may have reached the GPU, which makes the open lost; or
+.B GPU_JOB_SUBMIT_DEFERRED
+(4), the driver could not run the stream now and nothing ran.
+.TP
+.B GPU_JOB_RETIRE
+Consume the records of up to 64 named job sequences that have ended; each
+entry returns as retired, pending or missing.
+.TP
+.B GPU_DEVICE_RESET
+Reset the device and set it up again; root only
+.RB ( EPERM
+otherwise).
+Every other open of the device is told that the device was lost: its requests
+fail with
+.B ECANCELED
+and a poll shows
+.BR POLLERR .
+The reset waits until they close, for
+.I wait_ms
+milliseconds, or 10000 when it is 0 (at most 600000).
+The open that asks must hold nothing on the device.
+The request fails with
+.B ENOTSUP
+when the driver cannot reset, with
+.B EBUSY
+while another reset runs or when the asking open holds resources, fences,
+display claims or has sent commands, and with
+.B EINVAL
+for a malformed request.
+Otherwise it returns 0 and
+.I result
+is the reset's own result (0 when the device runs again,
+.B ETIMEDOUT
+when the other opens did not close in time and the device stays failed), with
+the milliseconds the driver took, the number of resets since the device was
+registered and the number of opens told of the loss.
+.TP
+.B GPU_DIAGNOSE
+Read a report of the driver, such as its state, a firmware image or a picture
+of the screen.
+The driver numbers its reports
+.RI ( kind ),
+and its own page says which exist, so the driver name from
+.B GPU_GET_INFO
+is checked first.
+A kind with the bit
+.B GPU_DIAGNOSE_ROOT
+(0x80000000) is for root only
+.RB ( EPERM
+otherwise).
+The report is read like a file, from
+.I offset
+into the buffer at
+.I address
+of
+.I capacity
+bytes; the reply gives the bytes copied and the whole length of the report,
+and a capacity of 0 asks only for the length.
+It fails with
+.B ENOTSUP
+when the driver has no reports or not this kind, and answers also for a device
+that failed.
+.SS Sharing and fences
+.PP
+.RS
+.nf
+10  GPU_RESOURCE_EXPORT    struct gpu_resource_export
+11  GPU_RESOURCE_IMPORT    struct gpu_resource_import
+14  GPU_ALLOCATION_EXPORT  struct gpu_allocation_export
+15  GPU_ALLOCATION_IMPORT  struct gpu_allocation_import
+16  GPU_FENCE_CREATE       struct gpu_fence_create
+17  GPU_FENCE_QUERY        struct gpu_fence_state
+18  GPU_FENCE_WAIT         struct gpu_fence_state
+19  GPU_FENCE_RESET        struct gpu_fence_state
+20  GPU_FENCE_SIGNAL       struct gpu_fence_state
+21  GPU_FENCE_BIND         struct gpu_fence_bind
+.fi
+.RE
+.TP
+.B GPU_RESOURCE_EXPORT, GPU_RESOURCE_IMPORT
+Turn a resource into a capability held by a file descriptor and back, so
+that it can be passed to another open of the node, also in another process,
+by a descriptor that is passed along.
+Export and import need a writable open.
+An export carries the description of an image (size, format, stride, layout)
+and the device identity; an import returns a handle and the stored
+description.
+With
+.B GPU_IMPORT_SCANOUT
+(1) an import is checked for use on a display and returns resource number 0.
+The descriptor flags
+.B GPU_HANDLE_CLOEXEC
+(1) and
+.B GPU_HANDLE_CLOFORK
+(2) apply to the new descriptor.
+.TP
+.B GPU_ALLOCATION_EXPORT, GPU_ALLOCATION_IMPORT
+The same for an allocation with a description of up to 128 bytes of metadata
+that belongs to the libraries that exchange it; the kernel does not read it.
+.TP
+.B GPU_FENCE_CREATE
+Create a fence as a file descriptor, starting at generation 1 and optionally
+signaled.
+.TP
+.B GPU_FENCE_QUERY, GPU_FENCE_WAIT, GPU_FENCE_RESET, GPU_FENCE_SIGNAL
+Observe, wait for, reset or signal one generation of a fence.
+A fence's state is pending (0), signaled (1) or error (2).
+A query with generation 0 returns the current generation and state; the other
+requests need the exact generation, and a reset returns the next one.
+.TP
+.B GPU_FENCE_BIND
+Make the open the owner of pending work for a fence until it signals, is
+rolled back with
+.B GPU_FENCE_BIND_RELEASE
+(1), or the open closes.
+.SS Displays
+.PP
+.RS
+.nf
+24  GPU_DISPLAY_QUERY      struct gpu_display_info
+25  GPU_DISPLAY_MODE       struct gpu_display_mode
+26  GPU_DISPLAY_CLAIM      struct gpu_display_claim
+27  GPU_DISPLAY_RELEASE    struct gpu_display_release
+28  GPU_DISPLAY_PRESENT    struct gpu_display_present
+29  GPU_DISPLAY_WAIT       struct gpu_display_wait
+23  GPU_DISPLAY_PRESENT_SYNC struct gpu_display_present_sync
+31  GPU_DISPLAY_CONSTRAINTS struct gpu_scanout_constraints
+32  GPU_DISPLAY_EVENTS     struct gpu_display_events
+39  GPU_DISPLAY_POWER      struct gpu_display_power
+40  GPU_DISPLAY_REFRESH    struct gpu_display_refresh
+41  GPU_DISPLAY_CURSOR_SET  struct gpu_display_cursor_image
+42  GPU_DISPLAY_CURSOR_MOVE struct gpu_display_cursor_move
+43  GPU_DISPLAY_CURSOR_HIDE struct gpu_display_cursor_hide
+44  GPU_DISPLAY_COMMIT     struct gpu_display_commit
+45  GPU_DISPLAY_OVERLAY_INFO struct gpu_display_overlay_info
+54  GPU_DISPLAY_FENCE      struct gpu_display_fence
+55  GPU_DISPLAY_FENCE_CANCEL struct gpu_display_fence_cancel
+58  GPU_DISPLAY_EDID       struct gpu_display_edid
+.fi
+.RE
+.PP
+A display node lists its outputs.
+Each output has a display ID that is not zero and stays the same, and a
+generation that changes when its state changes; most requests name both and
+fail with
+.B ESTALE
+for an old generation, with
+.B ENXIO
+for an output that is not connected, and with
+.B EBUSY
+when the lease they name belongs to another open.
+Queries and mode listing need a readable open, and everything that changes an
+output (claim, release, present, power and the cursor requests) needs a
+writable open.
+.TP
+.B GPU_DISPLAY_QUERY
+Return one output by index, or, with the index
+.B GPU_DISPLAY_COUNT_ONLY
+(0xffffffff), their count.
+An entry has the ID, the generation, the name, the current, preferred and
+largest size, the size in millimetres, the refresh in millihertz, the number
+of planes, the pixel formats
+.RB ( GPU_DISPLAY_FORMAT_BGRA8888
+and
+.BR GPU_DISPLAY_FORMAT_RGBA8888 )
+and flags.
+The flags tell whether the output is connected, active, whether its modes are
+limited, whether it has a cursor plane, overlays, a rotation by 180 degrees,
+power control and a refresh counter, and others.
+An output that is connected but cannot be lit because too many outputs are
+shown already is marked limited, and claiming it fails with
+.BR ENOSPC .
+.TP
+.B GPU_DISPLAY_MODE
+List the modes of an output by index, or check a mode: with
+.B GPU_DISPLAY_MODE_VALIDATE
+(1) a width, height and refresh in millihertz are checked without changing the
+output, and a refresh of 0 returns the driver's preferred rate for that size.
+.TP
+.B GPU_DISPLAY_CLAIM
+Take an output's plane exclusively and get a lease number, which belongs to
+the open.
+While an open holds a lease the keyboard is not the text console's, and the
+boot's progress display stops.
+.TP
+.B GPU_DISPLAY_RELEASE
+Give a lease back.
+.TP
+.B GPU_DISPLAY_PRESENT
+Show a whole frame, taken from a storage resource, on the leased output, or
+with
+.B GPU_DISPLAY_PRESENT_BLOB
+a blob that the output then keeps until a later frame or the end of the
+lease, with
+.B GPU_DISPLAY_PRESENT_FIFO
+for queued frames, and with
+.B GPU_DISPLAY_PRESENT_ROTATE_180
+turned by 180 degrees (it fails with
+.B EOPNOTSUPP
+when the output cannot).
+.TP
+.B GPU_DISPLAY_WAIT
+Wait until a presented frame, or commit, with a sequence number has been
+taken up by the output, for at most
+.I timeout_ns
+(a call waits for at most a second on some drivers).
+It fails with
+.B EAGAIN
+when the time is 0 and the frame is not taken up,
+.B ETIMEDOUT
+when the time ran out,
+.B EINTR
+on a signal and
+.B EBUSY
+when the lease is not the open's.
+.TP
+.B GPU_DISPLAY_PRESENT_SYNC
+A present that waits for a fence before it touches the hardware and signals a
+fence afterwards.
+.TP
+.B GPU_DISPLAY_CONSTRAINTS
+Return the limits for an image shown on an output: pixel formats, stride and
+offset alignment, and the placement and highest DMA address, with flags that
+say whether an image can be shared with the display
+.RB ( GPU_SCANOUT_SHARED ),
+come from another device
+.RB ( GPU_SCANOUT_FOREIGN ),
+or must be copied
+.RB ( GPU_SCANOUT_COPY ).
+.TP
+.B GPU_DISPLAY_EVENTS
+Observe the changes of the topology of the outputs.
+A first call returns a sequence number, and a call with the flag
+.B GPU_DISPLAY_EVENT_ACK
+(1) and an earlier sequence acknowledges it.
+A new open starts with a change pending, so that it first reads the full list
+of outputs.
+.TP
+.B GPU_DISPLAY_POWER
+Power a leased output on, off or into suspend
+.RB ( GPU_DISPLAY_POWER_ON ,
+.BR GPU_DISPLAY_POWER_OFF ,
+.BR GPU_DISPLAY_POWER_SUSPEND ),
+if the output has power control; it fails with
+.B EOPNOTSUPP
+otherwise.
+The end of the lease powers the output on again.
+.TP
+.B GPU_DISPLAY_REFRESH
+Wait for the next refresh boundary of an output after a cursor value, for at
+most a second, and return its count and time; no lease is needed.
+An output that does not scan out makes no boundary and the call fails with
+.BR ETIMEDOUT .
+.TP
+.B GPU_DISPLAY_CURSOR_SET, GPU_DISPLAY_CURSOR_MOVE, GPU_DISPLAY_CURSOR_HIDE
+Set the image of the cursor plane (1 to 64 pixels wide and high, premultiplied
+alpha, BGRA or RGBA), place it, or hide it, at the next refresh boundary.
+They need a lease on the output and fail with
+.B EOPNOTSUPP
+when the driver has no cursor.
+.TP
+.B GPU_DISPLAY_COMMIT
+Change several planes of a leased output in one step: the primary plane and up
+to four overlays.
+A plane's state has a serial number, and a state that is not newer than the
+last one recorded is dropped and reported so; the others are still applied.
+With
+.B GPU_DISPLAY_COMMIT_WAIT
+(1) the call returns when the new state has been adopted.
+It fails with
+.B ENOSPC
+when the planes would exceed the output's bandwidth or the overlay limits, and
+with
+.B ETIMEDOUT
+when adoption did not come, after which the images stay borrowed by the output
+and later commits of the lease fail with
+.B EBUSY
+until the lease is released.
+.TP
+.B GPU_DISPLAY_OVERLAY_INFO
+Return the size limits, scaling abilities and formats of an overlay plane for
+the output's current mode.
+.TP
+.B GPU_DISPLAY_FENCE, GPU_DISPLAY_FENCE_CANCEL
+Register a fence that the kernel signals on the next topology change
+.RB ( GPU_DISPLAY_FENCE_HOTPLUG )
+or the next refresh boundary of an output
+.RB ( GPU_DISPLAY_FENCE_REFRESH ),
+or withdraw one.
+A fence is signaled with
+.B ENODEV
+when the device fails or the open closes.
+An open can hold 16 unsignaled registrations
+.RB ( ENOSPC
+beyond that).
+.TP
+.B GPU_DISPLAY_EDID
+Return the EDID the output's sink sent, in whole blocks of 128 bytes up to
+512 bytes, with the length the driver holds in
+.IR total ;
+the length is 0 when there is none.
+The bytes come from the sink and are checked by the caller before use.
+It fails with
+.B EOPNOTSUPP
+when the driver keeps no EDID.
+.SS Text console and first frame
+When a request that shows an image
+.RB ( GPU_PRESENT ,
+.BR GPU_DISPLAY_PRESENT ,
+.B GPU_DISPLAY_PRESENT_SYNC
+or
+.BR GPU_DISPLAY_COMMIT )
+is accepted by the driver for the first time since boot, the kernel text
+console stops drawing on the boot framebuffer and gives up its mappings of it
+for good; later text reaches only the serial line and the kernel log.
+.SH SYSCTL
+.TP
+.B hw.gpu.attaching
+Read only; the number of GPUs that attached but have not yet published their
+node, which the graphical login may wait for (only some drivers count
+themselves).
+.TP
+.B hw.gpu.start
+Reading gives the number of devices a driver is holding stopped; writing 1,
+root only, starts them.
+Other values fail with
+.BR EINVAL ,
+a write by a user other than root with
+.BR EPERM ,
+and a write when no driver holds devices with
+.BR ENODEV .
+.TP
+.B hw.gputelemetry
+Read only; a header followed by one entry for each GPU whose driver reports
+telemetry.
+An entry has the driver name, a mask of the fields filled in, the driver's time,
+the time any engine was busy, the memory used by objects and its limit, the
+frequencies in MHz (current, requested, minimum, maximum), the time the GPU
+slept, and how many power domains are held awake.
+A buffer that is too small fails with
+.B ENOMEM
+and the length needed.
+.SH FILES
+.TP
+.BI /dev/gpu N
+Mode 0660, group 44 (video), owned by root until a graphical login changes it.
+.TP
+.BI /dev/backlight/backlight N
+Mode 0644.
+.SS Backlight devices
+A driver for a panel with a light registers a backlight device; the numbers
+start at 0 and take the lowest free one.
+The device is owned by root and everyone may read it.
+Three requests of the group
+.B 'L'
+work on it:
+.TP
+.B BACKLIGHTGETSTATUS
+Return the brightness as a percentage, from 0 (the lowest light, not off) to
+100.
+No fixed levels are listed (the number of levels is 0 and every percentage is
+accepted).
+.TP
+.B BACKLIGHTUPDATESTATUS
+Set the brightness.
+The file must be open for writing
+.RB ( EBADF
+otherwise), and a value above 100 fails with
+.BR EINVAL .
+.TP
+.B BACKLIGHTGETINFO
+Return the name of the provider (for example
+.BR i915 )
+and what it lights, a panel or a keyboard.
+.PP
+All three can fail with
+.B EBUSY
+while the provider cannot reach the light, with
+.B ENXIO
+once the provider is gone and with
+.B EIO
+for an error of the driver.
+Only
+.BR i915 (4)
+registers a backlight.
+.SH DIAGNOSTICS
+.TP
+.B gpu: open refused: uid %u is neither root, the device's owner nor in its group
+An open by a user the rules do not admit.
+.TP
+.B gpu: gpu%u reset after a failure (%d) as nothing used it: result %d, %u ms
+The kernel reset a failed device by itself because no open used it.
+.TP
+.B gpu: close withdrew %u uncommitted job reservation(s)
+An open closed while it held job reservations that were never committed.
+.TP
+.B gpu: the text console could not leave the boot framebuffer (%d)
+After the first image was shown by a driver, the text console failed to give
+up the boot framebuffer; the image is still shown.
+.SH BUGS
+Which requests a driver accepts differs; for the same request one driver can
+fail with an errno that another driver does not use, for example in
+.BR GPU_DISPLAY_WAIT .
+.PP
+Of the sysctls above, drivers do not all take part: only some count
+themselves in
+.BR hw.gpu.attaching ,
+hold devices for
+.BR hw.gpu.start ,
+or report to
+.BR hw.gputelemetry ;
+the driver pages say which.
+.SH SEE ALSO
+.BR graphics (4),
+.BR i915 (4),
+.BR nvrtx (4),
+.BR amdrdna (4),
+.BR rpi4\-gpu (4),
+.BR rpi5\-gpu (4),
+.BR vf2\-gpu (4),
+.BR ghci (4),
+.BR venus (4),
+.BR devfs (4),
+.BR gpu (8),
+.BR displayctl (1),
+.BR ghcictl (1)

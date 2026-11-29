@@ -1,0 +1,40 @@
+.TH SWAPON 8
+.SH NAME
+swapon \- enable swap areas
+.SH SYNOPSIS
+\fBswapon\fR [\fB\-\-\fR] \fIpath\fR...
+.br
+\fBswapon\fR \fB\-a\fR
+.SH DESCRIPTION
+Enable each swap file or partition \fIpath\fR for paging, through \fB/dev/system\fR. With \fB\-a\fR, enable the entries of type \fBswap\fR in \fB/etc/fstab\fR. In \fBfstab\fR the options \fBnoauto\fR (skip the entry), \fBnofail\fR (do not report a failure), \fBdefaults\fR and \fBsw\fR are understood.
+.SH OPTIONS
+.TP
+\fB\-a\fR
+Enable all the swap entries of \fB/etc/fstab\fR.
+.SH FILES
+.TP
+/etc/fstab
+The table of file systems and swap areas.
+.TP
+/dev/system
+The kernel control device.
+.SH EXIT STATUS
+.TP
+0
+Every area was enabled.
+.TP
+1
+An area could not be enabled.
+.TP
+2
+The usage was wrong.
+.SH EXAMPLES
+Enable a swap file:
+.RS
+.EX
+swapon /swapfile
+.EE
+.RE
+.SH SEE ALSO
+.BR swapoff (8),
+.BR mkswap (8)

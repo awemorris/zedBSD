@@ -1,0 +1,131 @@
+.TH DRV_PCI_DEVICE_ENABLE 9
+.SH NAME
+drv_pci_device_enable, drv_pci_device_disable, drv_pci_device_enable_io, drv_pci_device_enable_memory, drv_pci_device_set_bus_master, drv_pci_device_save_enable_state, drv_pci_device_restore_enable_state \- control the command register of a PCI function
+.SH SYNOPSIS
+.nf
+.B #include <drivers/pci/pci.h>
+.PP
+.B struct drv_pci_enable_state {
+.B "    uintptr_t private_data[2];"
+.B };
+.PP
+.BI "int drv_pci_device_enable(struct drv_pci_device *" device ");"
+.BI "void drv_pci_device_disable(struct drv_pci_device *" device ");"
+.BI "int drv_pci_device_enable_io(struct drv_pci_device *" device ");"
+.BI "int drv_pci_device_enable_memory(struct drv_pci_device *" device ");"
+.BI "int drv_pci_device_set_bus_master(struct drv_pci_device *" device ", bool " on ");"
+.BI "int drv_pci_device_save_enable_state(struct drv_pci_device *" device ,
+.BI "    struct drv_pci_enable_state *" state ");"
+.BI "int drv_pci_device_restore_enable_state(struct drv_pci_device *" device ,
+.BI "    struct drv_pci_enable_state *" state ");"
+.fi
+.SH DESCRIPTION
+The command register of a function (offset 4 of its configuration space)
+decides whether the function answers on the I/O address space (bit 0), answers
+on the memory address space (bit 1) and may start transfers on the bus itself
+(bus mastering, bit 2), which it needs for DMA.
+A function that is found by a scan has the bits as the firmware left them.
+These functions change the bits and leave all the other bits of the register
+as they are; each change reads the register, modifies it and writes it back.
+Errors are reported as described in
+.BR pci (9).
+.SS Counted enable
+.B drv_pci_device_enable
+turns on both I/O and memory decoding the first time it is called for a
+function, and counts further calls without changing the register.
+.B drv_pci_device_disable
+counts one call down, and when the count reaches 0 it turns off I/O decoding,
+memory decoding and bus mastering.
+It does nothing when the count is already 0.
+The count lets several users of one function share the enable.
+.B drv_pci_device_enable
+returns 0, or
+.B EINVAL
+when
+.I device
+is null, or the error of the configuration access; when the access fails the
+call is not counted.
+.SS Direct control
+.B drv_pci_device_enable_io
+and
+.B drv_pci_device_enable_memory
+turn on I/O decoding or memory decoding, one bit each, without counting and
+without a way back other than writing the register.
+.B drv_pci_device_set_bus_master
+turns bus mastering on if
+.I on
+is true and off if it is false.
+They return 0, or
+.B EINVAL
+when
+.I device
+is null, or the error of the configuration access.
+.PP
+A driver that has to decode memory before it can touch its registers calls
+.B drv_pci_device_enable_memory
+after it has mapped the BAR, and turns bus mastering on last, when the buffers
+the function may write to are ready.
+.SS Saving and restoring the enable bits
+A driver that has to leave the function as it found it at detach saves the
+state of the three bits first.
+.B drv_pci_device_save_enable_state
+reads the register and keeps the I/O, memory and bus-master bits in
+.IR *state ,
+which must be zeroed before the first save.
+It returns
+.B EBUSY
+when
+.I state
+already holds a saved state, and
+.B EINVAL
+for a null argument.
+.PP
+.B drv_pci_device_restore_enable_state
+puts the three bits back: it reads the register, replaces the three bits and
+leaves the others, writes it, and reads it back to check.
+It returns
+.B EIO
+when the bits read back differ.
+When the call fails the state is kept so that it can be tried again; when it
+succeeds the state is cleared.
+A state that was never saved is restored by doing nothing and returning 0.
+It returns
+.B EINVAL
+for a null argument.
+.PP
+The pair is a lease for the attach and the detach of one driver: tokens must
+not overlap on a function, and a function whose enable state is saved and
+restored in this way should not also be enabled and disabled with
+.B drv_pci_device_enable
+and
+.BR drv_pci_device_disable .
+.SH EXAMPLES
+Turn the function off while its registers are being reprogrammed, and put it
+back as it was.
+.PP
+.RS
+.nf
+.EX
+#include <drivers/pci/pci.h>
+
+int
+reprogram(struct drv_pci_device *device)
+{
+	struct drv_pci_enable_state state = { { 0, 0 } };
+	int error;
+
+	error = drv_pci_device_save_enable_state(device, &state);
+	if (error != 0)
+		return error;
+	(void)drv_pci_device_set_bus_master(device, false);
+	/* ... change the function ... */
+	return drv_pci_device_restore_enable_state(device, &state);
+}
+.EE
+.fi
+.RE
+.SH SEE ALSO
+.BR pci (9),
+.BR drv_pci_device_config_read32 (9),
+.BR drv_pci_device_bar (9),
+.BR drv_pci_device_map_bar (9)

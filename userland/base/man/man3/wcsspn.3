@@ -1,0 +1,47 @@
+.TH WCSSPN 3
+.SH NAME
+wcsspn, wcscspn, wcspbrk \- search a wide-character string for a set of characters
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <wchar.h>
+.PP
+.BI "size_t wcsspn(const wchar_t *" string ", const wchar_t *" accept );
+.BI "size_t wcscspn(const wchar_t *" string ", const wchar_t *" reject );
+.BI "wchar_t *wcspbrk(const wchar_t *" string ", const wchar_t *" accept );
+.fi
+.SH DESCRIPTION
+.B wcsspn
+counts the wide characters at the start of
+.I string
+that all occur in
+.IR accept .
+.B wcscspn
+counts those at the start that do not occur in
+.IR reject .
+.B wcspbrk
+finds the first wide character of
+.I string
+that occurs in
+.IR accept .
+.PP
+Each character is looked up with
+.BR wcschr (3),
+so the time is proportional to the product of the lengths.
+.SH RETURN VALUE
+.B wcsspn
+and
+.B wcscspn
+return the length of the initial part described above.
+.B wcspbrk
+returns a pointer to the character found, or a null pointer if none of
+the characters occurs.
+The functions do not set
+.IR errno .
+.SH STANDARDS
+ISO C (Amendment 1) and POSIX.1-2008.
+.SH SEE ALSO
+.BR strspn (3),
+.BR wcschr (3),
+.BR wcstok (3)

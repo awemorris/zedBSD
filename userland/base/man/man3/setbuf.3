@@ -1,0 +1,134 @@
+.TH SETBUF 3
+.SH NAME
+setbuf, setbuffer, setlinebuf, setvbuf \- set the buffering of a stream
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <stdio.h>
+.PP
+.BI "void setbuf(FILE *" stream ", char *" buffer );
+.BI "void setbuffer(FILE *" stream ", char *" buffer ", int " size );
+.BI "int setlinebuf(FILE *" stream );
+.BI "int setvbuf(FILE *" stream ", char *" buffer ", int " mode ", size_t " size );
+.fi
+.SH DESCRIPTION
+.B setvbuf
+sets the buffering mode of
+.I stream
+to
+.IR mode ,
+which is one of:
+.TP
+.B _IOFBF
+Fully buffered.
+.TP
+.B _IOLBF
+Line buffered.
+.TP
+.B _IONBF
+Not buffered; no buffer is used and
+.I buffer
+and
+.I size
+are ignored.
+.PP
+For the other modes,
+.I buffer
+and
+.I size
+give the buffer to use.
+If
+.I buffer
+is a null pointer and
+.I size
+is 0, a buffer of
+.B BUFSIZ
+bytes is allocated with
+.BR malloc (3).
+.PP
+.B setbuf
+calls
+.B setvbuf
+with
+.B _IOFBF
+and a size of
+.B BUFSIZ
+if
+.I buffer
+is not a null pointer, and with
+.B _IONBF
+otherwise.
+.B setbuffer
+does the same with the given
+.IR size .
+.B setlinebuf
+calls
+.B setvbuf
+with a null buffer, mode
+.B _IOLBF
+and a size of
+.BR BUFSIZ .
+.B setbuf
+and
+.B setbuffer
+do not check that
+.I buffer
+is as large as the size they assume.
+.SH RETURN VALUE
+.B setvbuf
+and
+.B setlinebuf
+return 0 on success and \-1 on failure.
+.B setbuf
+and
+.B setbuffer
+return no value and discard the result of
+.BR setvbuf .
+.SH ERRORS
+.TP
+.B EINVAL
+.I stream
+is a null pointer, or
+.I mode
+is not one of the three values, or
+.I mode
+is not
+.B _IONBF
+and
+.I size
+is 0 while
+.I buffer
+is not a null pointer.
+.TP
+.B EBUSY
+Input or output has already been done on the stream.
+.TP
+.B ENOMEM
+A buffer could not be allocated.
+.SH STANDARDS
+.B setbuf
+and
+.B setvbuf
+are C89.
+.B setbuffer
+and
+.B setlinebuf
+are BSD extensions.
+.SH NOTES
+The buffering can be changed only before the first input or output on the stream; after that the call fails with
+.BR EBUSY ,
+and
+.B setbuf
+and
+.B setbuffer
+silently have no effect.
+.PP
+.B setlinebuf
+returns an
+.IR int ,
+where BSD systems have it return nothing.
+.SH SEE ALSO
+.BR fflush (3),
+.BR fopen (3),
+.BR fwrite (3)

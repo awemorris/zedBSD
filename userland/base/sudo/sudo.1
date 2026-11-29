@@ -1,0 +1,53 @@
+.TH SUDO 1
+.SH NAME
+sudo \- run a command as another user
+.SH SYNOPSIS
+\fBsudo\fR [\fB\-S\fR] [\fB\-u\fR \fIuser\fR] \fIcommand\fR [\fIargument\fR...]
+.br
+\fBsudo\fR [\fB\-S\fR] [\fB\-u\fR \fIuser\fR] \fB\-s\fR
+.br
+\fBsudo\fR [\fB\-S\fR] [\fB\-u\fR \fIuser\fR] \fB\-i\fR
+.SH DESCRIPTION
+Run \fIcommand\fR as \fIuser\fR, \fBroot\fR by default. The rule is fixed and there is no sudoers file: \fBroot\fR, and the members of the group \fBwheel\fR (by name, as their primary group or listed in it), may run any command as any user; nobody else may. A member gives the member's own password, read from the terminal (three tries) or, with \fB\-S\fR, from standard input. Nothing is remembered; every run asks again. A refusal costs two seconds. Every run and refusal is written to the system log (facility \fBauth\fR) with the terminal, the user and the command.
+.PP
+The command runs with the target's groups, group ID and user ID, and with a new environment made of the caller's terminal and locale variables, the target's \fBHOME\fR, \fBSHELL\fR, \fBUSER\fR and \fBLOGNAME\fR, a safe \fBPATH\fR, and \fBSUDO_USER\fR, \fBSUDO_UID\fR, \fBSUDO_GID\fR and \fBSUDO_COMMAND\fR. A command without a slash is searched for in the safe \fBPATH\fR, never in the caller's.
+.PP
+The program runs with the set\-user\-ID bit.
+.SH OPTIONS
+.TP
+\fB\-u\fR \fIuser\fR
+Run as \fIuser\fR.
+.TP
+\fB\-s\fR
+Run the target's shell.
+.TP
+\fB\-i\fR
+Run the target's login shell, in its home directory.
+.TP
+\fB\-S\fR
+Read the password from standard input.
+.SH ENVIRONMENT
+.TP
+SUDO_USER, SUDO_UID, SUDO_GID, SUDO_COMMAND
+Set for the command: who asked, and what.
+.SH EXIT STATUS
+.TP
+1
+\fBsudo\fR refused or failed.
+.TP
+2
+The usage was wrong.
+.TP
+other
+The exit status of the command.
+.SH EXAMPLES
+Edit a protected file:
+.RS
+.EX
+sudo vi /etc/hosts
+.EE
+.RE
+.SH SEE ALSO
+.BR su (1),
+.BR login (1),
+.BR id (1)

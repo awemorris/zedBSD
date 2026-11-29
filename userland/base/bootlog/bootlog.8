@@ -1,0 +1,17 @@
+.TH BOOTLOG 8
+.SH NAME
+bootlog \- keep the kernel log of each boot on the boot partition
+.SH SYNOPSIS
+\fBbootlog\fR
+.SH DESCRIPTION
+A service for machines, such as the Raspberry Pi 4, whose root file system may become read\-only or whose network may not come up, leaving no log to read. \fBbootlog\fR keeps the kernel log of each boot in a file of the boot partition's FAT file system, \fB/boot/boot0/log/boot\-\fR\fINNNNNN\fR\fB.txt\fR, which the state of the root does not touch and which any computer can read from the card. Each boot gets one file, numbered one past the newest file an earlier boot left, and only the newest few are kept. It does nothing if \fB/boot/boot0\fR is not a FAT volume.
+.PP
+Writes are few, to spare the card and to leave the FAT little to lose in a power cut: one when the service starts, one at each of a few times after the boot, one when the kernel log mentions a failure it looks for (with at least ten seconds between two such writes), one when the log is about to drop text not yet kept, and one when the system stops, at most forty\-eight before the stop. Each write appends only the text not kept before, and is made durable at once, so that a power cut takes at most the stretch being written.
+.SH FILES
+.TP
+/boot/boot0/log/
+The log files.
+.SH SEE ALSO
+.BR dmesg (8),
+.BR syslogd (8),
+.BR init (8)

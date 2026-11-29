@@ -1,0 +1,90 @@
+.TH WIFEXITED 3
+.SH NAME
+WIFEXITED, WEXITSTATUS, WIFSIGNALED, WTERMSIG, WIFSTOPPED, WSTOPSIG, WIFCONTINUED, WCOREDUMP \- examine the status of a child process
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <sys/wait.h>
+.PP
+.BI "#define WIFEXITED(" status )
+.BI "#define WEXITSTATUS(" status )
+.BI "#define WIFSIGNALED(" status )
+.BI "#define WTERMSIG(" status )
+.BI "#define WIFSTOPPED(" status )
+.BI "#define WSTOPSIG(" status )
+.BI "#define WIFCONTINUED(" status )
+.BI "#define WCOREDUMP(" status )
+.fi
+.SH DESCRIPTION
+These macros take the integer
+.I status
+that
+.BR wait (2),
+.BR waitpid (2)
+and
+.BR wait4 (2)
+store, and tell what happened to the child.
+They have no side effects but evaluate
+.I status
+more than once.
+.TP
+.B WIFEXITED
+Is true if the child ended normally by calling
+.BR exit (3)
+or
+.BR _exit (2),
+or by returning from
+.BR main .
+The low 7 bits of
+.I status
+are 0.
+.TP
+.B WEXITSTATUS
+The low 8 bits of the exit status of the child.
+It is meaningful only if
+.B WIFEXITED
+is true.
+.TP
+.B WIFSIGNALED
+Is true if the child was terminated by a signal.
+.TP
+.B WTERMSIG
+The number of the signal that terminated the child.
+It is meaningful only if
+.B WIFSIGNALED
+is true.
+.TP
+.B WIFSTOPPED
+Is true if the child is stopped; the low 8 bits of
+.I status
+are 0x7f.
+.TP
+.B WSTOPSIG
+The number of the signal that stopped the child, meaningful only if
+.B WIFSTOPPED
+is true.
+.TP
+.B WIFCONTINUED
+Is true if the child continued after a stop; the whole of
+.I status
+is 0xffff.
+.TP
+.B WCOREDUMP
+Is true if the status has the core image bit (0x80).
+.SH NOTES
+zedBSD does not write core images, the kernel never sets the bit, and
+.B WCOREDUMP
+is always false.
+.PP
+The value of
+.I status
+encodes the exit status in bits 8 to 15 and the signal in the low 7 bits.
+.SH STANDARDS
+POSIX.1-2008 defines all of these macros except
+.BR WCOREDUMP ,
+which is an extension that BSD and Linux have as well.
+.SH SEE ALSO
+.BR wait (2),
+.BR kill (2),
+.BR sigaction (2)

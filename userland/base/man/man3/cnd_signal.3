@@ -1,0 +1,38 @@
+.TH CND_SIGNAL 3
+.SH NAME
+cnd_signal, cnd_broadcast \- wake threads waiting on a condition variable
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <threads.h>
+.PP
+.BI "int cnd_signal(cnd_t *" cond );
+.BI "int cnd_broadcast(cnd_t *" cond );
+.fi
+.SH DESCRIPTION
+.B cnd_signal
+wakes a thread waiting on
+.IR cond ,
+and
+.B cnd_broadcast
+wakes all threads waiting on it.
+If no thread is waiting, the call has no effect.
+.SH RETURN VALUE
+Both functions return
+.B thrd_success
+on success and
+.B thrd_error
+on failure, for example if
+.I cond
+is NULL.
+They do not set
+.IR errno .
+The numbering of the status values is described in
+.BR cnd_init (3).
+.SH STANDARDS
+C11.
+.SH SEE ALSO
+.BR cnd_init (3),
+.BR cnd_wait (3),
+.BR pthread_cond_signal (3)

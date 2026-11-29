@@ -80,9 +80,9 @@ From an application to the compositor:
 | Layer | What it is | Who uses it | Stability |
 | --- | --- | --- | --- |
 | Applications | Programs with windows: Files, Settings, Terminal, Notes, the browser and others, plus X11 programs through the X server | The user | — |
-| [libkeiland](../../userland/desktop/include/keiland/keiland.h) | The public C library of the desktop | Applications | **Stable public API** (`KEILAND_VERSION`) |
+| [libkeiland](../../userland/desktop/include/keiland/keiland.h) | The public C library of the desktop | Applications | **Stable public API** (`KL_VERSION`) |
 | Standard Wayland and Vulkan | Core Wayland, `xdg-shell` and other standard protocols; Vulkan for drawing | Applications | Upstream standards |
-| Keiland's own Wayland extensions | `keiland_*_v1` protocols spoken between libkeiland and the compositor | libkeiland only | **Internal**; may change at any time |
+| Keiland's own Wayland extensions | `kl_*_v1` protocols (and `xdg_menu_manager_v1`) spoken between libkeiland and the compositor | libkeiland only | **Internal**; may change at any time |
 | Keiland compositor | The Wayland compositor: windows, input, system bar, on-screen keyboard, input method host | — | — |
 | [libkeiland-backend](../../userland/desktop/libkeiland-backend/keiland-backend.h) | Everything in the compositor that differs between operating systems | The compositor only | Internal, compile-time interface |
 | Operating system | zedBSD, Linux, FreeBSD, or Windows: kernel, GPU driver, network and sound services | The backend | — |
@@ -124,9 +124,9 @@ libkeiland API it serves keeps its meaning.
 
 [libkeiland](../../userland/desktop/include/keiland/keiland.h) is the one interface an
 application uses to reach anything Keiland offers beyond standard Wayland and
-Vulkan. Its API is public and stable. `KEILAND_VERSION` (21 at the time of
-writing) increases when calls are added, and `keiland_version()` reports the
-version of the library actually loaded, so a program can detect an older
+Vulkan. Its API is public and stable. `KL_VERSION` (114 at the time of
+writing, in `<keiland/keiland_version.h>`) increases when calls are added, and
+`kl_version()` reports the version of the library actually loaded, so a program can detect an older
 library.
 
 The API covers the UI and also settings of the whole system. Its families
@@ -134,12 +134,12 @@ include:
 
 | Family | Examples |
 | --- | --- |
-| Window UI | System Menu (`keiland_menu_*`), titlebar presentation (`keiland_titlebar_*`, including sheets), context menus, glass panels, the desktop surface, window operations |
+| Window UI | System Menu (`kl_menu_*`), titlebar presentation (`kl_titlebar_*`, including sheets), context menus, glass panels, the desktop surface, window operations |
 | Appearance | The desktop's appearance, light or dark (`kl_theme_*`): the colours of the current theme, and a notice to redraw when the user changes it, carried by `kl_theme_v1` |
-| Touch | The touch motion, the scroller and the gestures (`keiland_motion_*`, `keiland_scroller_*`, `keiland_gesture_*`), so that a finger feels the same in every program |
+| Touch | The touch motion, the scroller and the gestures (`kl_motion_*`, `kl_scroller_*`, `kl_gesture_*`), so that a finger feels the same in every program |
 | Input | The keyboard inset of the on-screen keyboard, editing operations |
 | Widgets | The widgets' input (`kl_ui_*`): each frame records the parts that take input. A change of the widget under the pointer names only the widget lit when the last frame was drawn and the one lit now, however many the pointer crossed in between; with the application's own changes (`kl_ui_damage`) they are taken as a few parts of the window to draw and show (`kl_ui_take_frame`, `kl_window_present_parts`). A part that draws the same with the pointer on it, such as a picture a press drags, is recorded with `kl_ui_hit_still` and asks for no drawing |
-| System | The network, including Wi-Fi control, saved keys, links and DNS (`keiland_network_*`); the sound output's volume and mute (`keiland_audio_*`); the desktop's preferences; recent files |
+| System | The network, including Wi-Fi control, saved keys, links and DNS (`kl_system_network_*`); the sound output's devices, volume and mute (`kl_system_audio_*`) and audio streams (`kl_audio_*`); the desktop's settings (`kl_settings_*`); recent files (`kl_recent_*`) |
 
 A call is handled in one of two places, and the application does not need to
 know which:
@@ -325,5 +325,5 @@ socket.
 - [Graphics and Wayland architecture](graphics-and-wayland.md): GPU capability handles, WSI, and `/bin/wayland` modes
 - [Session management and graphical login](session-management.md): `sessiond`, greeter, and console fallback
 - [Audio architecture and sound subsystem](audio.md): `audiod`, shared memory rings, and `libpulse`
-- [Keiland on Linux](../../userland/desktop/LINUX.md) and
+- [Keiland on Linux](../../userland/desktop/README.linux.md) and
   [on FreeBSD](../../userland/desktop/README.freebsd.md): build and launch

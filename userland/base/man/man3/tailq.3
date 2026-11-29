@@ -1,0 +1,170 @@
+.TH TAILQ 3
+.SH NAME
+TAILQ_HEAD, TAILQ_HEAD_INITIALIZER, TAILQ_ENTRY, TAILQ_FIRST, TAILQ_END, TAILQ_EMPTY, TAILQ_NEXT, TAILQ_LAST, TAILQ_PREV, TAILQ_INIT, TAILQ_FOREACH, TAILQ_FOREACH_SAFE, TAILQ_FOREACH_REVERSE, TAILQ_FOREACH_REVERSE_SAFE, TAILQ_INSERT_HEAD, TAILQ_INSERT_TAIL, TAILQ_INSERT_AFTER, TAILQ_INSERT_BEFORE, TAILQ_REMOVE, TAILQ_REPLACE, TAILQ_CONCAT \- tail queue macros
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <sys/queue.h>
+.PP
+.BI "#define TAILQ_HEAD(" name ", " type )
+.BI "#define TAILQ_HEAD_INITIALIZER(" head )
+.BI "#define TAILQ_ENTRY(" type )
+.BI "#define TAILQ_FIRST(" head )
+.BI "#define TAILQ_END(" head )
+.BI "#define TAILQ_EMPTY(" head )
+.BI "#define TAILQ_NEXT(" elm ", " field )
+.BI "#define TAILQ_LAST(" head ", " headname )
+.BI "#define TAILQ_PREV(" elm ", " headname ", " field )
+.BI "#define TAILQ_INIT(" head )
+.BI "#define TAILQ_FOREACH(" var ", " head ", " field )
+.BI "#define TAILQ_FOREACH_SAFE(" var ", " head ", " field ", " tmp )
+.BI "#define TAILQ_FOREACH_REVERSE(" var ", " head ", " headname ", " field )
+.BI "#define TAILQ_FOREACH_REVERSE_SAFE(" var ", " head ", " headname ", " field ", " tmp )
+.BI "#define TAILQ_INSERT_HEAD(" head ", " elm ", " field )
+.BI "#define TAILQ_INSERT_TAIL(" head ", " elm ", " field )
+.BI "#define TAILQ_INSERT_AFTER(" head ", " listelm ", " elm ", " field )
+.BI "#define TAILQ_INSERT_BEFORE(" listelm ", " elm ", " field )
+.BI "#define TAILQ_REMOVE(" head ", " elm ", " field )
+.BI "#define TAILQ_REPLACE(" head ", " elm ", " elm2 ", " field )
+.BI "#define TAILQ_CONCAT(" head1 ", " head2 ", " field )
+.fi
+.SH DESCRIPTION
+These macros build a tail queue: a doubly-linked list whose head also
+remembers the end, so that records can be added and removed at both ends and
+in the middle in a fixed time, and the queue can be walked in both directions.
+The records of the queue are structures of the caller that contain a link
+declared with
+.BR TAILQ_ENTRY .
+A link holds a pointer to the next record and the address of the pointer
+that points at the record itself.
+.TP
+.BI TAILQ_HEAD( name ", " type )
+Declares the structure type
+.BI "struct " name
+for the head of a queue of records of
+.BI "struct " type .
+The head holds a pointer to the first record and the address of the pointer
+that ends the queue.
+.I headname
+in the other macros is this
+.IR name .
+.TP
+.BI TAILQ_HEAD_INITIALIZER( head )
+Expands to an initializer for an empty queue.
+.TP
+.BI TAILQ_ENTRY( type )
+Declares an anonymous structure for the link inside a record of
+.BI "struct " type .
+The link is a member of the record, named by the
+.I field
+arguments of the other macros.
+.TP
+.BI TAILQ_FIRST( head )
+Is the first record, or NULL.
+.TP
+.BI TAILQ_END( head )
+Is NULL, the value that ends a walk over the queue.
+.TP
+.BI TAILQ_EMPTY( head )
+Is true if the queue has no record.
+.TP
+.BI TAILQ_NEXT( elm ", " field )
+Is the record that follows
+.IR elm ,
+or NULL.
+.TP
+.BI TAILQ_LAST( head ", " headname )
+Is the last record.
+It is found by reading the end address stored in the head as if it were a
+head of the type
+.BI "struct " headname ,
+so the link and the head must have the layout the macros declare.
+.TP
+.BI TAILQ_PREV( elm ", " headname ", " field )
+Is the record before
+.IR elm .
+For the first record the result is NULL.
+.TP
+.BI TAILQ_INIT( head )
+Makes the queue empty.
+A queue must be initialized before use.
+.TP
+.BI TAILQ_FOREACH( var ", " head ", " field )
+A
+.B for
+statement that sets
+.I var
+to each record in turn, from the first to the last.
+.TP
+.BI TAILQ_FOREACH_SAFE( var ", " head ", " field ", " tmp )
+The same, but the next record is saved in
+.I tmp
+before the body runs, so the body may remove
+.IR var .
+.TP
+.BI TAILQ_FOREACH_REVERSE( var ", " head ", " headname ", " field )
+The same from the last record to the first.
+.TP
+.BI TAILQ_FOREACH_REVERSE_SAFE( var ", " head ", " headname ", " field ", " tmp )
+The same, with the previous record saved in
+.I tmp
+before the body runs.
+.TP
+.BI TAILQ_INSERT_HEAD( head ", " elm ", " field )
+Inserts
+.I elm
+at the head of the queue.
+.TP
+.BI TAILQ_INSERT_TAIL( head ", " elm ", " field )
+Appends
+.I elm
+at the end of the queue.
+.TP
+.BI TAILQ_INSERT_AFTER( head ", " listelm ", " elm ", " field )
+Inserts
+.I elm
+after the record
+.I listelm
+that is in the queue.
+.TP
+.BI TAILQ_INSERT_BEFORE( listelm ", " elm ", " field )
+Inserts
+.I elm
+before the record
+.IR listelm .
+The head is not needed.
+.TP
+.BI TAILQ_REMOVE( head ", " elm ", " field )
+Removes
+.I elm
+from the queue.
+The links of the removed record are not changed.
+.TP
+.BI TAILQ_REPLACE( head ", " elm ", " elm2 ", " field )
+Puts the record
+.I elm2
+in the place of the record
+.I elm
+that is in the queue.
+.TP
+.BI TAILQ_CONCAT( head1 ", " head2 ", " field )
+Appends all records of the queue
+.I head2
+to the queue
+.I head1
+in a fixed time, and makes
+.I head2
+empty.
+Nothing is done if
+.I head2
+is empty.
+.PP
+The macros do not check their arguments.
+Arguments may be evaluated more than once.
+.SH STANDARDS
+These macros are an extension of BSD systems and are not in POSIX or ISO C.
+.SH SEE ALSO
+.BR slist (3),
+.BR list (3),
+.BR simpleq (3)

@@ -1,0 +1,103 @@
+.TH GETPRIORITY 2
+.SH NAME
+getpriority, setpriority \- get or set the scheduling priority
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <sys/resource.h>
+.PP
+.BI "int getpriority(int " which ", id_t " who );
+.BI "int setpriority(int " which ", id_t " who ", int " prio );
+.fi
+.SH DESCRIPTION
+These calls read or set the nice value of a group of processes.
+The nice value is between \-20 and 20; a lower value means a higher
+priority.
+.PP
+.I which
+selects what
+.I who
+is:
+.TP
+.B PRIO_PROCESS
+a process ID,
+.TP
+.B PRIO_PGRP
+a process group ID,
+.TP
+.B PRIO_USER
+a user ID, compared with the effective user ID of each process.
+.PP
+A
+.I who
+of 0 stands for the calling process, its process group or its effective
+user ID.
+.PP
+.B getpriority
+returns the lowest nice value among the selected processes.
+.PP
+.B setpriority
+sets the nice value of every selected process to
+.IR prio .
+A value below \-20 is set to \-20 and a value above 20 is set to 20; this is
+not an error.
+.PP
+The nice value is turned into a scheduler priority in coarse steps: a
+negative value gives one level above the default, 1 to 9 one level below, 10
+or more two levels below, and 0 the default.
+In a kernel built with the desktop balancer option, the value is recorded and
+not passed to the scheduler.
+.SH RETURN VALUE
+On success,
+.B getpriority
+returns the nice value, from \-20 to 20, and
+.B setpriority
+returns 0.
+On failure, \-1 is returned and
+.I errno
+is set.
+.PP
+Because \-1 is also a valid nice value, the library does not clear
+.I errno
+for the caller; to detect an error of
+.BR getpriority ,
+set
+.I errno
+to 0 before the call and test it afterwards.
+.SH ERRORS
+.TP
+.B EINVAL
+.I which
+is not one of the values above.
+.TP
+.B ESRCH
+No process matches
+.I which
+and
+.IR who .
+.TP
+.B EPERM
+For
+.BR setpriority ,
+the effective user ID of the caller is neither 0 nor equal to the effective
+user ID of a selected process, or the caller is not a superuser and the call
+lowers the value.
+The processes for which the change is permitted are changed before the error
+is reported.
+.SH STANDARDS
+POSIX.1-2008 (XSI).
+.SH NOTES
+.B getpriority
+does not check permissions; any process can be read.
+The permission to change a process is decided by the effective user ID only;
+the real user ID is not looked at.
+.PP
+Neither call is in the set of calls permitted in a sandbox; the process is
+killed with
+.B SIGKILL
+or, if the sandbox was created with the error flag, the call fails with
+.BR EPERM .
+.SH SEE ALSO
+.BR getrlimit (2),
+.BR nice (3)

@@ -1,0 +1,137 @@
+.TH PTHREAD_MUTEX_LOCK 3
+.SH NAME
+pthread_mutex_lock, pthread_mutex_trylock, pthread_mutex_timedlock, pthread_mutex_clocklock, pthread_mutex_unlock \- lock and unlock a mutex
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <pthread.h>
+.PP
+.BI "int pthread_mutex_lock(pthread_mutex_t *" mutex );
+.BI "int pthread_mutex_trylock(pthread_mutex_t *" mutex );
+.BI "int pthread_mutex_timedlock(pthread_mutex_t *" mutex ,
+.BI "                   const struct timespec *" abstime );
+.BI "int pthread_mutex_clocklock(pthread_mutex_t *" mutex ", clockid_t " clock ,
+.BI "                   const struct timespec *" abstime );
+.BI "int pthread_mutex_unlock(pthread_mutex_t *" mutex );
+.fi
+.SH DESCRIPTION
+.B pthread_mutex_lock
+locks
+.IR mutex .
+If the mutex is held by another thread, the caller waits until it is released.
+The waiting begins with a short spin (100 iterations by default; the environment variable
+.B LIBC_LOCK_SPIN
+changes the count) and then sleeps in the kernel.
+.PP
+.B pthread_mutex_trylock
+locks the mutex if it is free and otherwise returns at once with
+.BR EBUSY .
+.PP
+.B pthread_mutex_timedlock
+is like
+.B pthread_mutex_lock
+but gives up when the absolute time
+.I abstime
+has passed, measured on the
+.B CLOCK_REALTIME
+clock.
+.B pthread_mutex_clocklock
+does the same with the clock given by
+.IR clock ,
+which must be
+.B CLOCK_REALTIME
+or
+.BR CLOCK_MONOTONIC .
+If
+.I abstime
+is NULL the wait has no time limit.
+.PP
+.B pthread_mutex_unlock
+releases the mutex and wakes one waiting thread, if any.
+.PP
+The behavior when the calling thread already holds the mutex depends on its type:
+.TP
+.B PTHREAD_MUTEX_NORMAL
+.B pthread_mutex_lock
+is not detected and the thread sleeps forever.
+.B pthread_mutex_trylock
+returns
+.BR EBUSY .
+The timed variants wait until the time limit passes.
+.TP
+.B PTHREAD_MUTEX_ERRORCHECK
+The call fails with
+.BR EDEADLK .
+.TP
+.B PTHREAD_MUTEX_RECURSIVE
+The lock count is incremented, without an upper limit; each unlock decrements it, and the mutex is released when it reaches 0.
+.PP
+None of these functions is a cancellation point.
+.SH RETURN VALUE
+All functions return 0 on success and an error number on failure.
+They do not set
+.IR errno .
+.SH ERRORS
+.TP
+.B EINVAL
+.RB ( pthread_mutex_lock ,
+.BR pthread_mutex_trylock ,
+.BR pthread_mutex_timedlock ,
+.BR pthread_mutex_clocklock )
+.I mutex
+is NULL.
+.TP
+.B EINVAL
+.RB ( pthread_mutex_clocklock )
+.I clock
+is not
+.B CLOCK_REALTIME
+or
+.BR CLOCK_MONOTONIC ,
+or
+.I abstime
+is not a valid time.
+.TP
+.B EDEADLK
+.RB ( pthread_mutex_lock ,
+.BR pthread_mutex_trylock )
+The mutex is of type
+.B PTHREAD_MUTEX_ERRORCHECK
+and the caller already holds it.
+.TP
+.B EBUSY
+.RB ( pthread_mutex_trylock )
+The mutex is held by another thread, or it is a normal mutex held by the caller.
+.TP
+.B ETIMEDOUT
+.RB ( pthread_mutex_timedlock ,
+.BR pthread_mutex_clocklock )
+The time limit passed before the mutex could be locked.
+.TP
+.B EPERM
+.RB ( pthread_mutex_unlock )
+.I mutex
+is NULL, is not locked, or is not held by the calling thread.
+.PP
+The timed functions may also return errors of the kernel's wait service that are not listed here.
+.SH STANDARDS
+.BR pthread_mutex_lock ,
+.BR pthread_mutex_trylock ,
+.B pthread_mutex_timedlock
+and
+.B pthread_mutex_unlock
+conform to POSIX.1-2008.
+.B pthread_mutex_clocklock
+is specified by POSIX.1-2024.
+.SH NOTES
+The ownership check of
+.B pthread_mutex_unlock
+applies to every mutex type, including normal ones.
+.PP
+Robust mutexes, priority inheritance and priority ceilings are not implemented.
+.SH SEE ALSO
+.BR pthread_mutex_init (3),
+.BR pthread_mutexattr_init (3),
+.BR pthread_cond_wait (3),
+.BR mtx_lock (3)

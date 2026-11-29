@@ -1,0 +1,122 @@
+.TH SEM_OPEN 3
+.SH NAME
+sem_open, sem_close, sem_unlink \- named semaphores
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <semaphore.h>
+.PP
+.BI "sem_t *sem_open(const char *" name ", int " oflag ", ...);"
+.BI "int sem_close(sem_t *" sem );
+.BI "int sem_unlink(const char *" name );
+.fi
+.SH DESCRIPTION
+.B sem_open
+opens the named semaphore
+.I name
+and returns its address.
+.I name
+consists of a leading slash and one more component without slashes, such as
+.BR /name ;
+the semaphore is the file
+.B /dev/shm/sem.name
+mapped shared, so a semaphore opened by several processes is the same one.
+.PP
+If
+.I oflag
+contains
+.BR O_CREAT ,
+two more arguments are read: a
+.I mode
+of type
+.B mode_t
+and an initial
+.I value
+of type
+.BR "unsigned int" ,
+which must not exceed
+.BR SEM_VALUE_MAX .
+The semaphore is created if it does not exist.
+With
+.B O_EXCL
+the call fails if it already exists.
+Without
+.B O_CREAT
+the extra arguments are not used, and
+.B O_EXCL
+has no meaning.
+An existing file must hold an initialized semaphore.
+.PP
+.B sem_close
+unmaps the semaphore.
+It does not count references and does not check that
+.I sem
+was returned by
+.BR sem_open ;
+any address is unmapped.
+It does not remove the name.
+.PP
+.B sem_unlink
+removes the name of the semaphore.
+Processes that already have it open keep using it.
+.SH RETURN VALUE
+.B sem_open
+returns the address of the semaphore on success and
+.B SEM_FAILED
+on failure.
+.B sem_close
+and
+.B sem_unlink
+return 0 on success and \-1 on failure.
+.I errno
+is set on failure.
+.SH ERRORS
+.TP
+.B EINVAL
+.I name
+is NULL, does not start with a slash, is only a slash, or contains a slash after the first character
+.RB ( sem_unlink
+and
+.BR sem_open ).
+.TP
+.B ENAMETOOLONG
+The name is too long.
+.TP
+.B EINVAL
+.RB ( sem_open )
+.B O_CREAT
+was given and
+.I value
+exceeds
+.BR SEM_VALUE_MAX ,
+or an existing file does not hold an initialized semaphore.
+.TP
+.B EINVAL
+.RB ( sem_close )
+.I sem
+is NULL or
+.BR SEM_FAILED .
+.PP
+Errors of the underlying file operations
+.RB ( open (2),
+.BR ftruncate (2),
+.BR mmap (2),
+.BR munmap (2)
+and
+.BR unlink (2))
+are returned as well, for example
+.BR ENOENT ,
+.B EEXIST
+and
+.BR EACCES .
+.SH STANDARDS
+POSIX.1-2008.
+.SH NOTES
+A process that opens a semaphore while another process is still creating it may get
+.BR EINVAL ,
+because the semaphore is not initialized yet.
+.SH SEE ALSO
+.BR sem_init (3),
+.BR sem_wait (3),
+.BR sem_post (3)

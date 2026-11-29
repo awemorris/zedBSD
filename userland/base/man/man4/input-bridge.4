@@ -1,0 +1,126 @@
+.TH INPUT-BRIDGE 4
+.SH NAME
+input-bridge \- HID input devices made by a program
+.SH SYNOPSIS
+.nf
+CONFIG_DRIVER_INPUT_BRIDGE=y
+/dev/input/bridge
+.fi
+.PP
+The driver uses the input code of
+.BR hid (4).
+.SH DESCRIPTION
+The node
+.B /dev/input/bridge
+lets a program make input devices from a HID report descriptor, as a USB device
+makes them, and feed them with input reports.
+The devices appear as
+.BI /dev/input/event N
+(see
+.BR hid (4)),
+and a program that reads them cannot tell them from a USB device with the same
+descriptor.
+The main user is the Bluetooth daemon
+.BR bluetoothd (8),
+which makes the devices of the Bluetooth keyboards and mice that it connects.
+The node does not depend on Bluetooth otherwise.
+.PP
+Only root can open the node; any other user fails with
+.BR EPERM ,
+whatever the mode of the node.
+Up to 6 opens can exist at a time, a seventh fails with
+.BR EBUSY .
+Each open makes one device.
+.PP
+The first
+.BR write (2)
+of an open declares the device.
+It must be one
+.I "struct input_bridge_setup"
+of exactly its size (4324 bytes), defined in
+.IR <uapi/input-bridge.h> :
+.RS
+.nf
+magic, version     INPUT_BRIDGE_MAGIC (0x74686968), 1
+bus                BUS_BLUETOOTH or BUS_VIRTUAL
+vendor, product, release
+descriptor_size    1 to 4096
+name, physical_path, unique_id   texts of 63 bytes and a NUL
+descriptor         the report descriptor
+.fi
+.RE
+.PP
+The reserved words must be 0, and each text must end with a NUL within its
+field.
+An empty name lets the kernel name the device after what it is, for instance
+.BR "Bluetooth HID keyboard" .
+The physical path says where the device is, and the unique identifier stays the
+same across reconnections.
+A setup that is malformed fails with
+.BR EINVAL .
+A descriptor of the FIDO usage page, which belongs to a security key and is not an
+input device, fails with
+.BR ENXIO .
+Other errors are those of the descriptor parser, for instance
+.BR EINVAL ,
+.BR E2BIG ,
+.BR ENOMEM
+or
+.BR EOPNOTSUPP ,
+.B ENODEV
+when the descriptor declares no input device, and
+.B ENOSPC
+when no more event devices can be made.
+After a refusal the open can declare again.
+.PP
+Every later
+.BR write (2)
+is one input report as the device sends it, with the report identifier first if
+the descriptor numbers its reports, and at most 512 bytes.
+A report that is empty, or longer than 512 bytes, or shorter than its identifier
+declares, fails with
+.BR EINVAL ,
+and so does a report written before the setup.
+A report that the layout of the descriptor cannot decode is counted and dropped,
+and the write still returns its size.
+.PP
+When the file is closed, the devices go and every key and button that they held
+is released, so that a program that ends leaves no key pressed.
+.PP
+.BR read (2)
+always fails with
+.BR EAGAIN :
+no output report (such as a keyboard's lamps) is passed back.
+.BR poll (2)
+says that the node is writable and never readable.
+.SH IOCTLS
+The request is defined in
+.I <uapi/input-bridge.h>
+and uses the group character
+.BR h .
+.TP
+.B INPUT_BRIDGE_GET_DEVICE
+Return a
+.I "struct input_bridge_device"
+with what the open made: the numbers of the
+.BI /dev/input/event N
+nodes of the main device and of the touch device (\-1 for none, also before
+the setup), the number of reports that were dropped, the flag
+.B INPUT_BRIDGE_FLAG_REPORT_IDS
+when the descriptor numbers its reports, and the length of its longest input
+report in bytes, with the identifier.
+.PP
+Any other request fails with
+.BR ENOTTY .
+.SH FILES
+.TP
+.B /dev/input/bridge
+Mode 0600, owner root, group 0.
+.SH DIAGNOSTICS
+.TP
+.BI "input-bridge: " place ": event=" n " touch=" t " bus=" b " name=" name
+A device was made; the event numbers are \-1 for none.
+.SH SEE ALSO
+.BR hid (4),
+.BR bt (4),
+.BR bluetoothd (8)

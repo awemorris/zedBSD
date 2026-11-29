@@ -1,0 +1,29 @@
+.TH SETKEY 3
+.SH NAME
+setkey \- set the key for DES block encryption
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <stdlib.h>
+.PP
+.BI "void setkey(const char " key "[64]);"
+.fi
+.SH DESCRIPTION
+.B setkey
+sets the 64-bit key for the DES block encryption done by
+.BR encrypt (3).
+.I key
+is an array of 64 bytes, each of which is 0 or 1 and stands for one bit of the key.
+From it the function builds the sixteen round keys, which it keeps in static storage.
+.SH RETURN VALUE
+None.
+.SH STANDARDS
+POSIX.1-2008 (XSI); removed in POSIX.1-2024.
+.SH NOTES
+The round keys are in static storage, so the function and
+.BR encrypt (3)
+are not safe for use by several threads at once.
+.SH SEE ALSO
+.BR encrypt (3),
+.BR crypt (3)

@@ -1,0 +1,64 @@
+.TH PATCH 1
+.SH NAME
+patch \- apply changes to files
+.SH SYNOPSIS
+\fBpatch\fR [\fB\-blNR\fR] [\fB\-c\fR | \fB\-e\fR | \fB\-n\fR | \fB\-u\fR] [\fB\-d\fR \fIdir\fR] [\fB\-D\fR \fIdefine\fR] [\fB\-i\fR \fIpatchfile\fR] [\fB\-o\fR \fIoutfile\fR] [\fB\-p\fR \fInum\fR] [\fB\-r\fR \fIrejectfile\fR] [\fIfile\fR [\fIpatchfile\fR]]
+.SH DESCRIPTION
+Read a patch, the output of \fBdiff\fR, from standard input or from \fIpatchfile\fR, and apply its changes to files. The patch is read as normal, context, unified or \fBed\fR differences, and each file in it is patched in turn. The file is the \fIfile\fR operand, or else the first that exists of the names in the headers of the patch and in its \fBIndex:\fR line, with the leading components of \fB\-p\fR taken off (without \fB\-p\fR, all but the last). A patch that makes a file from nothing names a new file. The file is replaced by the patched one; the old one is kept as \fIfile\fR\fB.orig\fR with \fB\-b\fR, or, with \fB\-o\fR, the result is written to the end of \fIoutfile\fR and the file is not changed.
+.PP
+A hunk that cannot be applied is written, as it was in the patch, to \fIfile\fR\fB.rej\fR (or \fIrejectfile\fR) and \fBHunk #\fR\fIn\fR\fB FAILED\fR is written to standard error; the other hunks are applied.
+.SH OPTIONS
+.TP
+\fB\-b\fR
+Keep the original of each patched file as \fIfile\fR\fB.orig\fR.
+.TP
+\fB\-c\fR, \fB\-e\fR, \fB\-n\fR, \fB\-u\fR
+Read the patch only as context, \fBed\fR, normal or unified differences.
+.TP
+\fB\-d\fR \fIdir\fR
+Change to \fIdir\fR first.
+.TP
+\fB\-D\fR \fIdefine\fR
+Mark the changes with \fB#ifdef\fR \fIdefine\fR, keeping both versions.
+.TP
+\fB\-i\fR \fIpatchfile\fR
+Read the patch from this file.
+.TP
+\fB\-l\fR
+Match lines with the white space folded.
+.TP
+\fB\-N\fR
+Skip a hunk that appears to be applied already, instead of taking it as a reversal.
+.TP
+\fB\-o\fR \fIoutfile\fR
+Write the patched files to \fIoutfile\fR.
+.TP
+\fB\-p\fR \fInum\fR
+Take off this many leading components of the names in the patch.
+.TP
+\fB\-r\fR \fIrejectfile\fR
+Write the rejected hunks to this file.
+.TP
+\fB\-R\fR
+Apply the patch in reverse.
+.SH EXIT STATUS
+.TP
+0
+Every hunk was applied.
+.TP
+1
+Some hunks were not applied.
+.TP
+2
+Trouble: the patch is malformed or a file could not be read or written.
+.SH EXAMPLES
+Apply a patch to the files of a tree:
+.RS
+.EX
+patch \-p1 < fix.diff
+.EE
+.RE
+.SH SEE ALSO
+.BR diff (1),
+.BR cmp (1),
+.BR ed (1)

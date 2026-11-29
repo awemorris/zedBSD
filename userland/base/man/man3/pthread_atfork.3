@@ -1,0 +1,36 @@
+.TH PTHREAD_ATFORK 3
+.SH NAME
+pthread_atfork \- register fork handlers
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <pthread.h>
+.PP
+.BI "int pthread_atfork(void (*" prepare ")(void), void (*" parent ")(void), void (*" child ")(void));"
+.fi
+.SH DESCRIPTION
+.B pthread_atfork
+registers three handlers to be called around
+.BR fork (2).
+.I prepare
+is called in the parent before the process is duplicated, in the reverse order of registration.
+.I parent
+is called in the parent after the fork, and
+.I child
+in the child, both in the order of registration.
+Any of the three may be NULL; if all three are NULL, nothing is registered and the call succeeds.
+.SH RETURN VALUE
+The function returns 0 on success and an error number on failure.
+It does not set
+.IR errno .
+.SH ERRORS
+.TP
+.B ENOMEM
+The table of registered handlers is full.
+.SH STANDARDS
+POSIX.1-2008.
+.SH NOTES
+At most 16 sets of handlers can be registered, and a registration cannot be removed.
+.SH SEE ALSO
+.BR fork (2)

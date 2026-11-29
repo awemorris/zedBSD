@@ -1,0 +1,55 @@
+.TH GETDTABLESIZE 2
+.SH NAME
+getdtablesize, getdtablecount \- descriptor table size and use
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <unistd.h>
+.PP
+.B int getdtablesize(void);
+.B int getdtablecount(void);
+.fi
+.SH DESCRIPTION
+.B getdtablesize
+returns the limit on the number of file descriptors of the process: the value
+of
+.B sysconf(_SC_OPEN_MAX)
+that reflects the soft
+.B RLIMIT_NOFILE
+limit.
+.PP
+.B getdtablecount
+returns the number of descriptors that are open in the process.
+It tests every number from 0 to the limit with
+.BR fcntl (2)
+.RB ( F_GETFD )
+and counts the successes; it therefore makes as many calls as the limit.
+If the limit is not known the value 1024 is used.
+The result can be wrong if other threads open or close descriptors while the
+count is made.
+.SH RETURN VALUE
+.B getdtablesize
+returns the limit, or 0 if it cannot be determined or does not fit in an
+.IR int .
+.PP
+.B getdtablecount
+returns the number of open descriptors.
+.SH ERRORS
+These functions do not set
+.IR errno .
+The value of
+.I errno
+after
+.B getdtablecount
+is not meaningful, because the probes of closed numbers fail with
+.BR EBADF .
+.SH STANDARDS
+.B getdtablesize
+is a BSD function that was in SUSv2 and is no longer in POSIX.
+.B getdtablecount
+is from OpenBSD.
+.SH SEE ALSO
+.BR fcntl (2),
+.BR getrlimit (2),
+.BR dup (2)

@@ -1,0 +1,120 @@
+.TH NET 8
+.SH NAME
+net \- configure the network
+.SH SYNOPSIS
+\fBnet\fR
+.br
+\fBnet\fR \fBhelp\fR
+.br
+\fBnet\fR \fBshow\fR [\fIinterface\fR]
+.br
+\fBnet\fR \fBwatch\fR
+.br
+\fBnet\fR {\fBup\fR|\fBdown\fR} \fIinterface\fR
+.br
+\fBnet\fR \fBdhcp\fR \fIinterface\fR [\fB\-\-timeout=\fR\fIseconds\fR]
+.br
+\fBnet\fR \fBstatic\fR \fIinterface\fR \fBipv4\fR \fIaddress\fR \fBnetmask\fR \fImask\fR
+.br
+\fBnet\fR \fBdefaultroute\fR \fIgateway\fR
+.br
+\fBnet\fR \fBdns\fR \fIaddress\fR...
+.br
+\fBnet\fR \fBwifi\fR {\fBadd\fR|\fBmodify\fR|\fBdelete\fR} \fISSID\fR [\fB\-\-password\fR \fIpassphrase\fR] [\fB\-\-auto\fR {\fByes\fR|\fBno\fR}]
+.br
+\fBnet\fR \fBwifi\fR {\fBenable\fR|\fBdisable\fR|\fBlist\fR|\fBdisconnect\fR}
+.br
+\fBnet\fR \fBwifi\fR \fBconnect\fR \fISSID\fR
+.br
+\fBnet\fR \fBwifi\fR \fBsession\fR {\fBopen\fR|\fBclose\fR} [\fIaccount\fR]
+.br
+\fBnet\fR \fBlan\fR {\fBenable\fR|\fBdisable\fR}
+.br
+\fBnet\fR \fBlan\fR \fBset\fR \fIinterface\fR \fBdhcp\fR [\fB\-\-dns\fR \fIA\fR[\fB,\fR\fIB\fR]]
+.br
+\fBnet\fR \fBlan\fR \fBset\fR \fIinterface\fR \fBstatic\fR \fIaddress\fR \fInetmask\fR [\fIrouter\fR] [\fB\-\-dns\fR \fIA\fR[\fB,\fR\fIB\fR]]
+.br
+\fBnet\fR \fBstartup\fR
+.SH DESCRIPTION
+The front end to \fBnetworkd\fR. It sends the request to the daemon over its control socket and writes the answer. With no operands it enters an interactive console. The configuration is kept in \fB/etc/net.conf\fR, which \fBnet\fR owns.
+.SH OPTIONS
+.TP
+\fBshow\fR [\fIinterface\fR]
+Show the state of \fBnetworkd\fR.
+.TP
+\fBwatch\fR
+Write the state each time it changes.
+.TP
+\fBup\fR, \fBdown\fR \fIinterface\fR
+Bring a link up or down.
+.TP
+\fBdhcp\fR \fIinterface\fR
+Acquire an IPv4 lease.
+.TP
+\fBstatic\fR \fIinterface\fR \fBipv4\fR \fIaddress\fR \fBnetmask\fR \fImask\fR
+Configure a static IPv4 address.
+.TP
+\fBdefaultroute\fR \fIgateway\fR
+Set the default IPv4 route.
+.TP
+\fBdns\fR \fIaddress\fR...
+Replace the name servers of the resolver.
+.TP
+\fBwifi add\fR \fISSID\fR
+Save a WPA2 network in the store of the calling account (the system's for root). Without \fB\-\-password\fR the passphrase is read from standard input, without echo on a terminal. \fB\-\-auto\fR (default \fByes\fR) says whether it is joined automatically.
+.TP
+\fBwifi modify\fR \fISSID\fR
+Change a saved network; \fB\-\-password \-\fR reads the passphrase from standard input.
+.TP
+\fBwifi delete\fR \fISSID\fR
+Forget a saved network.
+.TP
+\fBwifi enable\fR, \fBdisable\fR
+Enable or disable managed Wi\-Fi; association then runs in the background. Use \fBwifi list\fR to see the state of the connection.
+.TP
+\fBwifi list\fR
+Show the managed Wi\-Fi state.
+.TP
+\fBwifi connect\fR \fISSID\fR, \fBwifi disconnect\fR
+Connect a saved network, or disconnect.
+.TP
+\fBwifi session open\fR|\fBclose\fR [\fIaccount\fR]
+Tell \fBnetworkd\fR that a login session of the account (the caller unless root) opened or closed; the saved networks of an account are joined only while a session is open.
+.TP
+\fBlan enable\fR, \fBdisable\fR
+Start or stop managing the wired interfaces.
+.TP
+\fBlan set\fR \fIinterface\fR ...
+Configure a wired interface, with DHCP or a static address, and keep it in \fBnet.conf\fR. Members of the \fBnetwork\fR group may do this as well as the superuser.
+.TP
+\fBstartup\fR
+Bring the network up, as a boot does.
+.SH FILES
+.TP
+/etc/net.conf
+The network configuration.
+.TP
+/run/networkd.sock
+The control socket of \fBnetworkd\fR.
+.SH EXIT STATUS
+0 on success, nonzero if the request failed or was rejected.
+.SH EXAMPLES
+Show the state:
+.RS
+.EX
+net show
+.EE
+.RE
+.PP
+Use DHCP on an interface:
+.RS
+.EX
+net dhcp en0
+.EE
+.RE
+.SH SEE ALSO
+.BR networkd (8),
+.BR ifconfig (8),
+.BR route (8),
+.BR dhcpc (8),
+.BR wifi (8)

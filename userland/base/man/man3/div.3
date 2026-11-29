@@ -1,0 +1,43 @@
+.TH DIV 3
+.SH NAME
+div, ldiv, lldiv \- integer division with quotient and remainder
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <stdlib.h>
+.PP
+.BI "div_t div(int " numerator ", int " denominator );
+.BI "ldiv_t ldiv(long " numerator ", long " denominator );
+.BI "lldiv_t lldiv(long long " numerator ", long long " denominator );
+.fi
+.SH DESCRIPTION
+These functions divide
+.I numerator
+by
+.I denominator
+and return the quotient in the member
+.I quot
+and the remainder in the member
+.I rem
+of a structure.
+The quotient is truncated toward zero.
+.SH RETURN VALUE
+A
+.IR div_t ,
+.I ldiv_t
+or
+.IR lldiv_t .
+.SH NOTES
+A
+.I denominator
+of 0, and the division of the smallest value by \-1, are not checked; the behavior is that of the machine division, which may trap.
+.SH STANDARDS
+.B div
+and
+.B ldiv
+are C89.
+.B lldiv
+is C99.
+.SH SEE ALSO
+.BR abs (3)

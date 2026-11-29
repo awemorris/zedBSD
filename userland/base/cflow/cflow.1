@@ -1,0 +1,42 @@
+.TH CFLOW 1
+.SH NAME
+cflow \- write the call graph of C programs
+.SH SYNOPSIS
+\fBcflow\fR [\fB\-r\fR] [\fB\-d\fR \fIdepth\fR] [\fB\-D\fR \fIname\fR[=\fIvalue\fR]] [\fB\-I\fR \fIdir\fR] [\fB\-U\fR \fIname\fR] [\fIfile\fR...]
+.SH DESCRIPTION
+Read the C source of each \fIfile\fR, or standard input if there is none, and write the call graph of the functions in it as an indented tree. Each line is a function name followed by \fB<\fR\fIfile\fR\fB:\fR\fIline\fR\fB>\fR where it is defined, or \fB\fI\fB\fR if it is not defined in the input. The functions it calls follow below, indented by four spaces for each level. The roots of the trees are the functions that are defined and that no function calls; then the called functions that call nothing are written as roots too. A function that is already being written higher up in the same tree is marked \fB[recursive]\fR and not expanded again.
+.PP
+The source is read by a C tokenizer built into \fBcflow\fR; no preprocessor is run. A call is a function name followed by an opening parenthesis in a function body.
+.SH OPTIONS
+.TP
+\fB\-d\fR \fIdepth\fR
+Stop the tree at this depth (1 to 1024; default 64).
+.TP
+\fB\-r\fR
+Write the reverse graph: each function is followed by the functions that call it.
+.TP
+\fB\-D\fR \fIname\fR[=\fIvalue\fR], \fB\-I\fR \fIdir\fR, \fB\-U\fR \fIname\fR
+Accepted for compatibility and ignored, since directives are not run by a preprocessor.
+.TP
+\fB\-i\fR \fB_\fR, \fB\-i\fR \fBx\fR
+Accepted and ignored. Any other argument to \fB\-i\fR is a usage error.
+.SH EXIT STATUS
+.TP
+0
+Success.
+.TP
+1
+A file could not be read.
+.TP
+2
+The usage was wrong.
+.SH EXAMPLES
+Show who calls whom in a program:
+.RS
+.EX
+cflow main.c util.c
+.EE
+.RE
+.SH SEE ALSO
+.BR cxref (1),
+.BR nm (1)

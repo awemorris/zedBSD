@@ -1,0 +1,55 @@
+.TH FUNOPEN 3
+.SH NAME
+funopen \- open a stream with caller-supplied I/O functions
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <stdio.h>
+.PP
+.BI "FILE *funopen(const void *" cookie ", int (*" readfn ")(void *, char *, int), int (*" writefn ")(void *, const char *, int), fpos_t (*" seekfn ")(void *, fpos_t, int), int (*" closefn ")(void *));"
+.fi
+.SH DESCRIPTION
+.B funopen
+creates a fully buffered stream whose input, output, positioning and closing are done by the four functions.
+Each of them is called with
+.I cookie
+as its first argument.
+.TP
+.I readfn
+Reads data into a buffer.
+.TP
+.I writefn
+Writes data from a buffer.
+.TP
+.I seekfn
+Positions the stream; its return value is used as the new offset.
+.TP
+.I closefn
+Called by
+.BR fclose (3).
+.PP
+The stream can be read if
+.I readfn
+is not a null pointer, and written if
+.I writefn
+is not a null pointer.
+.SH RETURN VALUE
+On success a stream is returned.
+On failure a null pointer is returned.
+.SH ERRORS
+.TP
+.B EINVAL
+Both
+.I readfn
+and
+.I writefn
+are null pointers.
+.PP
+A failure to allocate the stream does not set
+.IR errno .
+.SH STANDARDS
+A BSD extension.
+.SH SEE ALSO
+.BR fopen (3),
+.BR fclose (3)

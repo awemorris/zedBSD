@@ -1,0 +1,40 @@
+.TH KERN_THREAD_BLOCK 9
+.SH NAME
+kern_thread_block, kern_thread_wakeup \- block the calling thread until it is woken
+.SH SYNOPSIS
+.nf
+.B #include <kern/thread.h>
+.PP
+.B void kern_thread_block(void);
+.BI "void kern_thread_wakeup(struct thread *" thread ");"
+.fi
+.SH DESCRIPTION
+This pair is the simplest way for a kernel thread to wait for another
+context, such as an interrupt handler, to tell it that something happened.
+.TP
+.B kern_thread_block
+Puts the calling thread to sleep, with no deadline, until
+.B kern_thread_wakeup
+is called for it.
+If a wakeup was delivered before the call, and not used yet, the thread does
+not sleep and the call returns at once.
+The notification is a flag: several wakeups before one block have the effect
+of one.
+The pair has no lost-wakeup race, and needs no condition lock held across the
+hand-over.
+The caller checks its own condition when the call returns, since the call
+returns once per notification, not once per event.
+It is called by a thread, with no spin lock held, never by the idle thread
+of a CPU.
+.TP
+.B kern_thread_wakeup
+Wakes
+.IR thread ,
+or leaves a notification for its next
+.BR kern_thread_block .
+It may be called from an interrupt handler, and never sleeps.
+A null thread, or a thread that has no task yet, is ignored.
+.SH SEE ALSO
+.BR kthread (9),
+.BR waitq (9),
+.BR sched (9)

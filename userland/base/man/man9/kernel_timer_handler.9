@@ -1,0 +1,52 @@
+.TH KERNEL_TIMER_HANDLER 9
+.SH NAME
+kernel_timer_handler, kernel_cpu_notify_handler \- the tick and the notification between processors
+.SH SYNOPSIS
+.nf
+.B #include <hal/hal.h>
+.PP
+.BI "void kernel_timer_handler(hal_cpu_id_t " cpu ", hal_irq_ack_t " acknowledge ");"
+.BI "void kernel_cpu_notify_handler(hal_cpu_id_t " cpu ", hal_irq_ack_t " acknowledge ");"
+.fi
+.SH DESCRIPTION
+The kernel defines these two functions for the HAL to call from its interrupt
+code.
+Both are called in interrupt context on the processor that took the
+interrupt, with
+.I cpu
+the number of that processor and
+.I acknowledge
+the token of the interrupt.
+They must not sleep.
+Each must end the interrupt by calling
+.BR hal_irq_send_eoi (9)
+with
+.IR acknowledge ;
+the kernel's own versions do so first.
+.TP
+.B kernel_timer_handler
+Called for each scheduling tick of a processor: the periodic interrupt
+whose rate is read and set by
+.BR hal_rtc_get_tick_hz (9)
+and
+.BR hal_rtc_set_tick_hz (9).
+The HAL has done its own accounting of the tick, and on arm64 and riscv64 has
+armed the next one, before the call.
+The kernel keeps its time, runs its timers and the scheduler's clock work
+from it.
+.TP
+.B kernel_cpu_notify_handler
+Called on a processor that received
+.BR hal_cpu_notify (9)
+or
+.BR hal_cpu_notify_mask (9).
+The kernel looks for work for the scheduler on that processor.
+.PP
+On riscv64 the interrupts of the tick and of the notification do not come
+through an interrupt controller that has to be told they are over; their
+token ends nothing at a controller, but must still be given to
+.BR hal_irq_send_eoi (9).
+.SH SEE ALSO
+.BR hal_rtc (9),
+.BR hal_cpu_notify (9),
+.BR hal_irq_register (9)

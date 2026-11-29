@@ -1,0 +1,100 @@
+.TH ATOMIC_INIT 3
+.SH NAME
+atomic_init, ATOMIC_VAR_INIT, KERN_ATOMIC_TYPE \- atomic object types and initialization
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <stdatomic.h>
+.PP
+.BI "#define atomic_init(" object ", " desired ")"
+.BI "#define ATOMIC_VAR_INIT(" value ")"
+.BI "#define KERN_ATOMIC_TYPE(" name ", " type ")"
+.fi
+.SH DESCRIPTION
+.B <stdatomic.h>
+provides the C11 atomic operations on objects declared with the
+.B _Atomic
+qualifier.
+The operations are macros that expand to the compiler's C11 atomic built-ins.
+.PP
+.B atomic_init
+initializes the atomic object pointed to by
+.I object
+with
+.IR desired .
+The store is relaxed and is not atomic with respect to other threads, so it must not race with other accesses to the object.
+.PP
+.B ATOMIC_VAR_INIT
+expands to its argument in parentheses.
+It can be used in the initializer of an atomic variable.
+.PP
+The header defines the atomic types
+.BR atomic_bool ,
+.BR atomic_char ,
+.BR atomic_schar ,
+.BR atomic_uchar ,
+.BR atomic_short ,
+.BR atomic_ushort ,
+.BR atomic_int ,
+.BR atomic_uint ,
+.BR atomic_long ,
+.BR atomic_ulong ,
+.BR atomic_llong ,
+.BR atomic_ullong ,
+.BR atomic_char16_t ,
+.BR atomic_char32_t ,
+.BR atomic_wchar_t ,
+the types
+.BR atomic_int_least8_t ,
+.BR atomic_int_fast8_t ,
+.BR atomic_intptr_t ,
+.BR atomic_size_t ,
+.BR atomic_ptrdiff_t ,
+.B atomic_intmax_t
+and the like for the other sizes of the least-width and fast-width integer types and their unsigned forms,
+and
+.B atomic_flag
+(see
+.BR atomic_flag_test_and_set (3)).
+.PP
+The memory orders are the enumerators of
+.BR "enum memory_order" :
+.BR memory_order_relaxed ,
+.BR memory_order_consume ,
+.BR memory_order_acquire ,
+.BR memory_order_release ,
+.B memory_order_acq_rel
+and
+.BR memory_order_seq_cst .
+The macros
+.BR ATOMIC_BOOL_LOCK_FREE ,
+.BR ATOMIC_CHAR_LOCK_FREE ,
+.BR ATOMIC_CHAR16_T_LOCK_FREE ,
+.BR ATOMIC_CHAR32_T_LOCK_FREE ,
+.BR ATOMIC_WCHAR_T_LOCK_FREE ,
+.BR ATOMIC_SHORT_LOCK_FREE ,
+.BR ATOMIC_INT_LOCK_FREE ,
+.BR ATOMIC_LONG_LOCK_FREE ,
+.B ATOMIC_LLONG_LOCK_FREE
+and
+.B ATOMIC_POINTER_LOCK_FREE
+report whether the operations on the type are lock-free.
+.PP
+.B KERN_ATOMIC_TYPE
+is used inside the header to define the atomic type names, as
+.BI "typedef _Atomic(" type ") " name ,
+and is undefined at the end of the header.
+It is not meant to be used by programs.
+.SH STANDARDS
+C11.
+.B ATOMIC_VAR_INIT
+is deprecated in C17 and removed in C23.
+.B KERN_ATOMIC_TYPE
+is internal to zedBSD.
+.SH SEE ALSO
+.BR atomic_load (3),
+.BR atomic_exchange (3),
+.BR atomic_fetch_add (3),
+.BR atomic_flag_test_and_set (3),
+.BR atomic_thread_fence (3)

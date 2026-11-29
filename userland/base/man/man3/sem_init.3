@@ -1,0 +1,62 @@
+.TH SEM_INIT 3
+.SH NAME
+sem_init, sem_destroy \- initialize and destroy an unnamed semaphore
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <semaphore.h>
+.PP
+.BI "int sem_init(sem_t *" sem ", int " pshared ", unsigned " value );
+.BI "int sem_destroy(sem_t *" sem );
+.fi
+.SH DESCRIPTION
+.B sem_init
+initializes the semaphore
+.I sem
+with the initial value
+.IR value .
+If
+.I pshared
+is not 0, the semaphore can be used by several processes, provided it is placed in memory mapped shared;
+if it is 0, it is private to the process.
+.PP
+.B sem_destroy
+destroys the semaphore.
+Operations on a destroyed semaphore fail with
+.BR EINVAL .
+The function does not check whether
+.I sem
+was obtained from
+.BR sem_open (3).
+.SH RETURN VALUE
+Both functions return 0 on success and \-1 on failure, in which case
+.I errno
+is set.
+.SH ERRORS
+.TP
+.B EINVAL
+.I sem
+is NULL.
+.TP
+.B EINVAL
+.RB ( sem_init )
+.I value
+is greater than
+.B SEM_VALUE_MAX
+(2147483647).
+.TP
+.B EINVAL
+.RB ( sem_destroy )
+.I sem
+is not an initialized semaphore.
+.TP
+.B EBUSY
+.RB ( sem_destroy )
+Threads are waiting on the semaphore.
+.SH STANDARDS
+POSIX.1-2008.
+.SH SEE ALSO
+.BR sem_wait (3),
+.BR sem_post (3),
+.BR sem_open (3)

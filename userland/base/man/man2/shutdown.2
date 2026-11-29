@@ -1,0 +1,65 @@
+.TH SHUTDOWN 2
+.SH NAME
+shutdown \- shut down part of a full-duplex connection
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <sys/socket.h>
+.PP
+.BI "int shutdown(int " descriptor ", int " how );
+.fi
+.SH DESCRIPTION
+.B shutdown
+closes the reading side, the writing side or both sides of the connection on
+the socket
+.IR descriptor .
+.I how
+is one of
+.BR SHUT_RD ,
+.B SHUT_WR
+and
+.BR SHUT_RDWR .
+.PP
+For a TCP socket the reading side is closed by setting a flag, and
+closing the writing side sends a FIN to the peer.
+.SH RETURN VALUE
+On success, 0 is returned.
+On failure, \-1 is returned and
+.I errno
+is set.
+.SH ERRORS
+.TP
+.B EBADF
+.I descriptor
+is not an open descriptor or is not a socket.
+.TP
+.B EINVAL
+.I how
+is not one of the three values.
+.TP
+.B ENOTCONN
+For TCP, the writing side is to be closed and the socket is not connected.
+.TP
+.B EOPNOTSUPP
+The socket does not support
+.BR shutdown .
+.PP
+Lower layers can return further errors.
+.SH STANDARDS
+POSIX.1-2008.
+.SH NOTES
+Only TCP and
+.B AF_UNIX
+sockets support
+.BR shutdown ;
+for UDP, ICMP,
+.B AF_PACKET
+and
+.B AF_ROUTE
+sockets it fails with
+.BR EOPNOTSUPP .
+.SH SEE ALSO
+.BR socket (2),
+.BR close (2),
+.BR connect (2)

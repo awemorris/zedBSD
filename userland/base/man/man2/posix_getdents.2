@@ -1,0 +1,114 @@
+.TH POSIX_GETDENTS 2
+.SH NAME
+posix_getdents \- read directory entries into a buffer
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <dirent.h>
+.PP
+.BI "ssize_t posix_getdents(int " fd ", void *" buffer ", size_t " size ", int " flags );
+.fi
+.SH DESCRIPTION
+.B posix_getdents
+reads entries of the directory referred to by
+.I fd
+into
+.IR buffer ,
+which is
+.I size
+bytes long, and returns the number of bytes stored.
+The directory position of the descriptor advances past the entries read.
+.PP
+The buffer is filled with a sequence of variable-length records of type
+.IR "struct posix_dent" :
+.PP
+.nf
+.RS
+ino_t d_ino;
+reclen_t d_reclen;
+unsigned char d_type;
+char d_name[];
+.RE
+.fi
+.PP
+.I d_ino
+is the inode number,
+.I d_reclen
+the length of the whole record, which is padded so that the next record is
+properly aligned,
+.I d_type
+one of the
+.B DT_
+constants of
+.I <dirent.h>
+(for example
+.BR DT_REG ,
+.BR DT_DIR ,
+.BR DT_LNK ,
+.BR DT_UNKNOWN ),
+and
+.I d_name
+the NUL-terminated name, at most 255 bytes long.
+.I buffer
+must be aligned for
+.IR "struct posix_dent" .
+.PP
+.I flags
+must be 0.
+.PP
+The call fills the buffer until the space left is smaller than the largest
+possible record.
+If the buffer is smaller than that to begin with, the call tries to store a
+single entry.
+The names of file systems mounted directly below the directory are returned
+first, and the entries they hide are skipped.
+.SH RETURN VALUE
+On success, the number of bytes stored in
+.I buffer
+is returned.
+0 means the end of the directory.
+On failure \-1 is returned and
+.I errno
+is set.
+If an error occurs after some entries have been stored, the number of bytes
+already stored is returned instead of \-1.
+.SH ERRORS
+.TP
+.B EBADF
+.I fd
+is not an open descriptor.
+.TP
+.B EFAULT
+.I buffer
+is NULL while
+.I size
+is not 0, is not suitably aligned, or cannot be written.
+.TP
+.B EINVAL
+.I flags
+is not 0, or the next entry does not fit in the remaining space of the
+buffer.
+.TP
+.B ENOTDIR
+.I fd
+does not refer to a directory.
+.TP
+.B EOPNOTSUPP
+The file system cannot list directories.
+.PP
+The file system can return other errors.
+.SH STANDARDS
+POSIX.1-2024.
+.SH NOTES
+When the first entry does not fit in the buffer, the call fails with
+.BR EINVAL ,
+but the directory position has already moved past that entry, and the entry is
+not returned by a later call.
+.PP
+.BR readdir (3)
+reads directories by the same mechanism.
+.SH SEE ALSO
+.BR open (2),
+.BR read (2),
+.BR lseek (2)

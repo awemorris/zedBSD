@@ -1,0 +1,33 @@
+.TH PERROR 3
+.SH NAME
+perror \- write a system error message
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <stdio.h>
+.PP
+.BI "void perror(const char *" string );
+.fi
+.SH DESCRIPTION
+.B perror
+writes a line to the standard error stream that describes the current value of
+.IR errno .
+If
+.I string
+is not a null pointer and not empty, the line is
+.IR string ,
+a colon, a space, the message of
+.BR strerror (3),
+and a newline.
+Otherwise it is the message and a newline.
+The value of
+.I errno
+is saved first, so the message is the one that was current when the call was made.
+The standard error stream is not buffered, so the text appears at once.
+.SH STANDARDS
+C89.
+.SH SEE ALSO
+.BR strerror (3),
+.BR fprintf (3),
+.BR err (3)

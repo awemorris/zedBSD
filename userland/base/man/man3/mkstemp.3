@@ -1,0 +1,104 @@
+.TH MKSTEMP 3
+.SH NAME
+mkstemp, mkstemps, mkostemp, mkostemps, mkdtemp \- create a unique temporary file or directory
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <stdlib.h>
+.PP
+.BI "int mkstemp(char *" template );
+.BI "int mkstemps(char *" template ", int " suffixlen );
+.BI "int mkostemp(char *" template ", int " flags );
+.BI "int mkostemps(char *" template ", int " suffixlen ", int " flags );
+.BI "char *mkdtemp(char *" template );
+.fi
+.SH DESCRIPTION
+These functions create a file or directory whose name is made from
+.IR template ,
+a modifiable string.
+The six characters
+.B XXXXXX
+before the last
+.I suffixlen
+characters of
+.I template
+(none for the functions without that argument) are replaced with random letters and digits, and the result is created.
+The name is tried again with new random characters, up to
+.B TMP_MAX
+times, as long as it already exists.
+The characters come from
+.BR arc4random (3).
+.PP
+.BR mkstemp ,
+.BR mkstemps ,
+.B mkostemp
+and
+.B mkostemps
+create a regular file with the permission bits 0600, opened for reading and writing with
+.BR O_CREAT | O_EXCL ,
+and return the descriptor.
+.I flags
+can add
+.BR O_APPEND ,
+.B O_CLOEXEC
+or
+.BR O_SYNC ;
+any other bit is an error.
+.B mkstemps
+has no
+.I flags
+argument and cannot set
+.BR O_CLOEXEC .
+.PP
+.B mkdtemp
+creates a directory with the permission bits 0700 and returns
+.IR template .
+.SH RETURN VALUE
+The functions that open a file return the descriptor, or \-1 on failure.
+.B mkdtemp
+returns
+.IR template ,
+or a null pointer on failure.
+On failure
+.I template
+may have been modified.
+.SH ERRORS
+.TP
+.B EINVAL
+.I template
+is a null pointer, is shorter than
+.B XXXXXX
+plus the suffix, does not have
+.B XXXXXX
+at that position,
+.I suffixlen
+is negative, or
+.I flags
+has an unsupported bit.
+.TP
+.B EEXIST
+No unused name was found in
+.B TMP_MAX
+tries.
+.PP
+The errors of
+.BR open (2)
+and
+.BR mkdir (2)
+are passed through.
+.SH STANDARDS
+.B mkstemp
+and
+.B mkdtemp
+are POSIX.1-2008.
+.B mkostemp
+is in POSIX.1-2024.
+.B mkstemps
+and
+.B mkostemps
+are BSD and GNU extensions.
+.SH SEE ALSO
+.BR tmpnam (3),
+.BR open (2),
+.BR mkdir (2)

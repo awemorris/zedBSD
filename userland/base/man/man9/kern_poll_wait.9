@@ -1,0 +1,113 @@
+.TH KERN_POLL_WAIT 9
+.SH NAME
+kern_poll_wait, file_poll, poll_init, poll_slot_key \- the kernel's side of poll
+.SH SYNOPSIS
+.nf
+.B #include <kern/poll.h>
+.PP
+.B void poll_init(void);
+.BI "int file_poll(struct file *" file ", short " events ", short *" revents ");"
+.BI "int kern_poll_wait(struct process *" process ", struct pollfd *" fds ", nfds_t " count ,
+.BI "    uint64_t " deadline ", int " immediate ", int *" ready ");"
+.BI "const void *poll_slot_key(const struct filedesc *" table ", int " descriptor ");"
+.fi
+.SH DESCRIPTION
+These functions are the kernel's side of the
+.B poll
+system call.
+A driver does not call them: it supplies the
+.B poll
+operation of its device and announces changes with the functions of
+.BR poll_notify_object (9).
+.TP
+.B poll_init
+Initializes the channel of poll events.
+The kernel calls it once during its start, before any poll.
+.TP
+.B file_poll
+Stores in
+.I *revents
+the conditions of
+.I events
+that hold for one open file.
+A file whose type has a poll operation answers by itself.
+For the others the answer comes from the kind of file and the mode in which it
+was opened: a regular file and a block device are always ready for the reads
+and the writes that the open mode permits, a directory is ready for reads, and
+a block device that has gone away reports
+.B POLLERR
+and
+.BR POLLHUP .
+A character device without a poll operation is never ready.
+Returns 0, or the error that the operation reports.
+.TP
+.B kern_poll_wait
+Waits until at least one of the
+.I count
+descriptors in the array
+.I fds
+of the process
+.I process
+is ready or the time ends.
+The
+.B revents
+member of each entry is set; a descriptor that is not open gets
+.BR POLLNVAL ,
+a descriptor of a file whose poll operation failed gets
+.BR POLLERR ,
+and an entry with a negative descriptor is skipped.
+.I *ready
+receives the number of entries that have conditions to report.
+.IP
+.I deadline
+is a time in scheduler ticks, or 0 for none.
+When
+.I immediate
+is not zero the descriptors are asked once and the call returns without
+waiting.
+Otherwise the call sleeps and asks again after each change of an object that
+the descriptors follow, until one is ready, the deadline has passed
+(the descriptors are asked once more then, and the call returns 0 with
+.I *ready
+as it finds it) or a signal arrives.
+.TP
+.B poll_slot_key
+Returns the value by which the table of the process and the number of a
+descriptor are named to the channel, so that a descriptor that is closed or
+reused wakes a poll that waits for it.
+It is an odd number, so it never equals the address of an object, and two
+descriptors may share a value, which only wakes a poll more often than
+necessary.
+.SH RETURN VALUES
+.B file_poll
+and
+.B kern_poll_wait
+return 0 on success and a positive error number otherwise.
+.B poll_init
+returns nothing and
+.B poll_slot_key
+returns the key.
+.SH ERRORS
+.TP
+.B EINVAL
+.I file
+or
+.I revents
+is null (for
+.BR file_poll );
+.IR process ,
+its descriptor table,
+.I fds
+or
+.I ready
+is null, or
+.I count
+is more than the number of descriptors a process can have open (for
+.BR kern_poll_wait ).
+.TP
+.B EINTR
+.B kern_poll_wait :
+a signal that is not blocked arrived.
+.SH SEE ALSO
+.BR cdev (9),
+.BR poll_notify_object (9)

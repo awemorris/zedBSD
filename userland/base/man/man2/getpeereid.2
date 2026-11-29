@@ -1,0 +1,50 @@
+.TH GETPEEREID 2
+.SH NAME
+getpeereid \- get the credentials of the peer of a connected socket
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <unistd.h>
+.PP
+.BI "int getpeereid(int " socket ", uid_t *" euid ", gid_t *" egid );
+.fi
+.SH DESCRIPTION
+.B getpeereid
+stores in
+.I *euid
+and
+.I *egid
+the effective user ID and effective group ID that the process at the other end
+of the connected local (AF_UNIX) stream socket
+.I socket
+had when it connected.
+Either pointer may be NULL, in which case that value is not stored.
+.PP
+The function reads the
+.B SO_PEERCRED
+option of the socket with
+.BR getsockopt (2).
+.SH RETURN VALUE
+On success, 0 is returned.
+On failure, \-1 is returned and
+.I errno
+is set.
+.SH ERRORS
+.TP
+.B EINVAL
+The credential record returned by the socket has an unexpected size.
+.PP
+Errors of
+.BR getsockopt (2)
+are also returned, among them
+.B ENOPROTOOPT
+if the socket is not a local stream socket and
+.B ENOTCONN
+if it is not connected.
+.SH STANDARDS
+A BSD extension.
+.SH SEE ALSO
+.BR getsockopt (2),
+.BR socket (2),
+.BR connect (2)

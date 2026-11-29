@@ -1,0 +1,23 @@
+.TH UUDECODE 1
+.SH NAME
+uudecode \- decode a binary file
+.SH SYNOPSIS
+\fBuudecode\fR [\fB\-o\fR \fIoutput\fR] [\fIfile\fR]
+.SH DESCRIPTION
+Read \fIfile\fR, or standard input, which was made by \fBuuencode\fR, and write the file that it names, or \fIoutput\fR if \fB\-o\fR is given.
+.SH OPTIONS
+.TP
+\fB\-o\fR \fIoutput\fR
+Write the decoded data to \fIoutput\fR.
+.SH EXIT STATUS
+0 on success, nonzero on an error.
+.SH EXAMPLES
+Decode a file:
+.RS
+.EX
+uudecode data.uu
+.EE
+.RE
+.SH SEE ALSO
+.BR uuencode (1),
+.BR base64 (1)

@@ -1,0 +1,249 @@
+.TH MAC99-FAN 4
+.SH NAME
+mac99-fan \- fan controllers of the PowerBook G4 and iBook G4
+.SH SYNOPSIS
+.PP
+The driver is part of every kernel of the macppc32 and macppc64 platforms.
+It has no configuration option and no device node.
+It starts only on a machine whose firmware describes a fan controller.
+The temperatures and the fans are shown by the thermal core,
+.BR thermal (4),
+which the platforms enable by default; without it the driver still sets the
+controller up, and the log is all that is shown.
+.SH DESCRIPTION
+The PowerBook G4 and the iBook G4 are cooled by a fan controller chip on the I2C
+bus of the system controller.
+The chip measures the temperatures and runs the fans by its own automatic
+control.
+The driver does not take that control over: it checks the chip, logs what it
+holds, makes the chip's control start the fans no later than the driver's own
+temperatures, and then only reads.
+The fans therefore keep being run by the chip if the kernel stops.
+.PP
+Three drivers work together:
+.TP
+the fan driver
+Finds the chip by what the firmware's device tree says, identifies it, sets it
+up, logs it, and publishes the temperatures and fans to the thermal core.
+.TP
+the chip drivers
+One for the ADT7460 and ADT7467 of Analog Devices, which is on the PowerBook G4
+and the iBook G4, and one for the ADM1030, which is on the 12-inch PowerBook G4.
+.TP
+the I2C controller driver
+Drives the I2C controller of the Mac, the Apple controller that is called
+keywest, and registers one of its channels as a bus with the I2C framework (see
+.BR lpss-i2c (4)
+for the framework).
+.PP
+The firmware names the chip, the registers of the controller, the channel that
+the chip is on, the bus address of the chip, and the rate of the bus.
+A machine whose firmware names no chip, for example a desktop machine, has no fan
+controller: the driver logs that and does nothing.
+A chip of the ADT family is also left alone when the firmware's parameters of
+the sensors are of a version that the driver does not know.
+The chip is then identified by the ids that it holds; one that is not the chip the
+firmware named, or whose company is not Analog Devices, is left alone.
+.SS The I2C controller
+The controller makes a whole transfer by itself, and the driver follows its
+events by polling its event register, as it raises no interrupt.
+Only one controller is attached, and a second attach fails with
+.BR ENOSPC .
+The bus rate is 100 kHz or 50 kHz when the firmware names that rate, and 25 kHz
+otherwise.
+A transfer is a write of one or more bytes (the first of them the register
+number when more than one), a read alone, or a write of one byte followed by a
+read; a transfer of another shape fails with
+.BR EINVAL .
+Addresses have seven bits.
+A transfer fails with
+.B ENXIO
+when no device acknowledges the address, with
+.B ETIMEDOUT
+when the controller raises no event in 50 milliseconds, and with
+.B EIO
+for another error.
+.SS ADT7460 and ADT7467
+The chip has a local temperature and two remote diodes.
+The ADT7460 drives two fans and the ADT7467 one.
+The ADT7467 gives temperatures in two's complement or offset by 64; the driver
+reads which of the two it uses.
+A diode that is open or shorted reads as no temperature.
+.PP
+The set-up lowers some limits and widens some choices, so that each write can only
+make a fan turn faster:
+.IP \(bu 3
+The limit at which a channel runs its fans at full speed (THERM) is lowered to 80
+degrees Celsius for the local channel, 65 for the first remote channel and 80 for
+the second, when it is higher.
+.IP \(bu 3
+The temperature from which a channel starts the fans (TMIN) is lowered to 70
+degrees for the local channel, 50 for the first remote channel and 70 for the
+second, when it is higher.
+.IP \(bu 3
+A fan whose control is off, or follows only one channel or the local and the
+second remote channel, is set to follow all three channels.
+A fan at full speed, a fan that already follows all three, and one under manual
+control are left as they are.
+.PP
+The driver never writes a duty cycle, never turns a fan off and never takes a fan
+from the chip's control.
+It sets nothing up when the chip is not monitoring, when its limits are locked,
+when a temperature reads as no temperature or is outside 0 to 120 degrees
+Celsius, or when the chip does not answer.
+Each register that is written is read back; a register that does not keep what
+was written ends the set-up.
+.SS ADM1030
+The chip has a local temperature and one remote diode, and drives one fan.
+The set-up lowers the temperature from which each channel starts the fan to 68
+degrees for the local channel and 48 for the remote one (in steps of 4 degrees,
+as the chip has them), keeping the range, when it is higher; and makes a fan that
+follows only the remote channel follow the faster of the two.
+It sets nothing up when the fan is under software control, when the chip is not
+monitoring, when a temperature is outside 0 to 120 degrees Celsius, or when the
+chip does not answer, and a register that does not keep what was written ends the
+set-up.
+The status registers are not read.
+.SS Thermal core
+The driver publishes to
+.BR thermal (4)
+the temperatures as sensors of kind
+.B KERN_THERMAL_KIND_DEVICE
+without a passive or a critical level:
+.TP
+.BR adt746x-local ", " adt746x-remote1 ", " adt746x-remote2
+The three temperatures of an ADT7460 or ADT7467.
+.TP
+.BR adm1030-local ", " adm1030-remote
+The two temperatures of an ADM1030.
+.PP
+and the fans:
+.TP
+.BR adt746x-fan1 ", " adt746x-fan2
+The fans of an ADT7460 (the first only on an ADT7467).
+Each reports its speed in revolutions per minute and the duty cycle that the chip
+drives it with now, as a level of 0 to 255.
+.TP
+.B adm1030-fan
+The fan of an ADM1030.
+It reports its speed only.
+.PP
+A thread of the driver reads the temperatures every five seconds and gives them
+to the core; a temperature that the chip cannot give is marked invalid.
+The fans are read when the core asks.
+The maximum speed of a fan is not known, and a fan cannot be boosted: the driver
+registers no receiver, so the strategy of
+.BR thermal (4)
+does not change what the fans do.
+.SS Command line
+Two words on the command line of the firmware change what the driver does.
+A word counts only when it stands by itself, between spaces.
+.TP
+.B mac99.fan=off
+The fan controller is left alone: it is not even read, and nothing is published.
+.TP
+.B mac99.fan=read
+The driver reads the chip and logs it, and publishes the temperatures and fans, but
+writes nothing.
+.SH DIAGNOSTICS
+The lines begin with
+.BR mac99-fan: .
+.TP
+.B the firmware names no fan controller
+The machine has none.
+.TP
+.BI "sensor parameters version " n " not known; the fan controller is left alone"
+The firmware's description of the sensors is of a version that the driver does
+not understand.
+.TP
+.BI "I2C controller at " address " unavailable (" error )
+The I2C controller could not be attached.
+.TP
+.BI "no chip the firmware named at I2C " address " channel " c " address " aa " (" error "); left alone"
+The chip did not answer or is not the one the firmware named.
+The same for the ADM1030 reads
+.BI "no ADM1030 at I2C " address " channel " c " address " aa " (" error "); left alone" .
+.TP
+.IB name " rev " rr " at I2C " address " channel " c " address " aa ", " form " temperatures"
+The chip was found.
+.I name
+is
+.B ADT7460
+or
+.BR ADT7467 ,
+.I rr
+is its revision, and
+.I form
+is
+.B two's complement
+or
+.BR offset-64 .
+For an ADM1030 the line ends after the address.
+.TP
+.BI "the firmware's sensor places: " list
+The names of the places of the sensors, in the firmware's order, separated by
+commas.
+.TP
+.IB when ": config " cc " temp " l / r1 / r2 " start " l / r1 / r2 " full " l / r1 / r2
+The settings of the chip.
+.I when
+is
+.B before
+for the settings before the set-up and
+.B after
+for those after it, which are logged only when the set-up wrote something.
+The line gives the configuration register, the three temperatures in degrees
+Celsius (local, remote 1, remote 2), and the start and full-speed limits.
+A line for each fan follows, with its behaviour register, duty cycle, minimum
+duty cycle and speed in revolutions per minute.
+The ADM1030 has its own formats, with the two channels and the registers of its
+fan.
+.TP
+.BI "reading only, by the command line; nothing written"
+The word
+.B mac99.fan=read
+was given.
+.TP
+.IB outcome ", " n " registers written"
+How the set-up ended.
+.I outcome
+is
+.BR "set up" ,
+or
+.B left alone
+with the reason
+.RB ( "monitoring is off" ,
+.BR "the limits are locked" ,
+.BR "the fan is under software control" ,
+.B "a temperature is not one a running machine has"
+or
+.BR "the chip did not answer" ),
+or
+.B "stopped: a register did not keep what was written"
+.TP
+.BI "register " rr " " before " -> " after
+A register that the set-up wrote, with its old and its new value, in hexadecimal.
+.TP
+.BI "the set-up stopped (" error )
+The set-up failed with this error.
+.TP
+.BI "temperature " name " not published (" error )
+.TP
+.BI "fan " name " not published (" error )
+The thermal core refused a sensor or a fan.
+.TP
+.BI "the temperatures' thread did not start (" error )
+The thread that gives the temperatures to the core could not be created.
+.PP
+The platform logs
+.B mac99: fan controller left alone by the command line
+when
+.B mac99.fan=off
+was given, and
+.BI "mac99: fan controller unavailable (" error )
+when the driver failed for another reason than that the machine has no fan
+controller.
+.SH SEE ALSO
+.BR thermal (4),
+.BR lpss-i2c (4),
+.BR thermal (8)

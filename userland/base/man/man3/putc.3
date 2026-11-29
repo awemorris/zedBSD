@@ -1,0 +1,87 @@
+.TH PUTC 3
+.SH NAME
+fputc, putc, putchar, putc_unlocked, putchar_unlocked, fputs, puts \- write a character or string to a stream
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <stdio.h>
+.PP
+.BI "int fputc(int " character ", FILE *" stream );
+.BI "int putc(int " character ", FILE *" stream );
+.BI "int putchar(int " character );
+.BI "int putc_unlocked(int " character ", FILE *" stream );
+.BI "int putchar_unlocked(int " character );
+.BI "int fputs(const char *" string ", FILE *" stream );
+.BI "int puts(const char *" string );
+.fi
+.SH DESCRIPTION
+.BR fputc ,
+.B putc
+and
+.B putchar
+write
+.IR character ,
+converted to an
+.IR "unsigned char" ,
+to
+.I stream
+or, for
+.BR putchar ,
+to the standard output stream.
+All are functions, not macros, so the arguments are evaluated once.
+.PP
+.B putc_unlocked
+and
+.B putchar_unlocked
+do the same as
+.B putc
+and
+.BR putchar .
+They do not skip the stream's lock, which is recursive, so they are correct whether or not the caller holds it with
+.BR flockfile (3).
+.PP
+.B fputs
+writes the string, without its terminating null byte and without a newline, to
+.IR stream .
+.B puts
+writes the string followed by a newline to the standard output stream, holding its lock while it does.
+.SH RETURN VALUE
+.BR fputc ,
+.BR putc ,
+.B putchar
+and the unlocked forms return the character written, or
+.B EOF
+on error.
+.B fputs
+and
+.B puts
+return 0 on success and
+.B EOF
+on error.
+.SH ERRORS
+The errors of
+.BR fwrite (3)
+are passed through:
+.B EINVAL
+for a null
+.IR stream ,
+and the errors of
+.BR write (2).
+.SH STANDARDS
+C89.
+.BR putc_unlocked
+and
+.B putchar_unlocked
+are POSIX.1-2001.
+.SH NOTES
+.B fputs
+and
+.B puts
+do not check for a null
+.IR string .
+.SH SEE ALSO
+.BR getc (3),
+.BR fwrite (3),
+.BR printf (3),
+.BR flockfile (3)

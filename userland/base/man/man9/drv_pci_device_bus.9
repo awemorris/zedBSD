@@ -1,0 +1,104 @@
+.TH DRV_PCI_DEVICE_BUS 9
+.SH NAME
+drv_pci_device_bus, drv_pci_device_subordinate_bus, drv_pci_device_upstream, drv_pci_bus_segment, drv_pci_bus_number, drv_pci_bus_parent, drv_pci_bus_bridge, drv_pci_bus_foreach_device \- the topology of PCI buses and functions
+.SH SYNOPSIS
+.nf
+.B #include <drivers/pci/pci.h>
+.PP
+.BI "struct drv_pci_bus *drv_pci_device_bus(const struct drv_pci_device *" device ");"
+.BI "struct drv_pci_bus *drv_pci_device_subordinate_bus("
+.BI "    const struct drv_pci_device *" device ");"
+.BI "struct drv_pci_device *drv_pci_device_upstream("
+.BI "    const struct drv_pci_device *" device ");"
+.BI "uint16_t drv_pci_bus_segment(const struct drv_pci_bus *" bus ");"
+.BI "uint8_t drv_pci_bus_number(const struct drv_pci_bus *" bus ");"
+.BI "struct drv_pci_bus *drv_pci_bus_parent(const struct drv_pci_bus *" bus ");"
+.BI "struct drv_pci_device *drv_pci_bus_bridge(const struct drv_pci_bus *" bus ");"
+.BI "int drv_pci_bus_foreach_device(struct drv_pci_bus *" bus ,
+.BI "    drv_pci_device_iterator_t " fn ", void *" arg ");"
+.fi
+.SH DESCRIPTION
+The buses and functions form a tree.
+A root bus is at the top and has no parent; a bridge function on a bus has a
+secondary bus behind it, whose parent is the bus of the bridge.
+These functions walk that tree.
+They read what the core recorded and do not touch the hardware.
+.PP
+.B drv_pci_device_bus
+returns the bus a function is on, and
+.B drv_pci_device_subordinate_bus
+returns the bus behind a bridge function, or a null pointer for a function
+that is not a bridge or whose secondary bus the core did not create.
+.PP
+.B drv_pci_device_upstream
+returns the function directly above
+.IR device :
+the bridge of its bus if the bus is a secondary bus; otherwise the function
+that presents the root bus (see
+.BR drv_pci_bus_set_host_function (9)),
+if there is one; otherwise a null pointer.
+A function on a root bus of the platform's own host bridge has nothing above
+it.
+Repeating the call walks up to the top; the power code uses it to order
+suspends.
+.PP
+.B drv_pci_bus_segment
+and
+.B drv_pci_bus_number
+return the PCI segment and the bus number of a bus.
+.B drv_pci_bus_parent
+returns the bus a secondary bus hangs from and
+.B drv_pci_bus_bridge
+returns the bridge function in front of it; both return a null pointer for a
+root bus.
+.PP
+.B drv_pci_bus_foreach_device
+calls
+.I fn
+with each function on
+.I bus
+itself and
+.IR arg ,
+without descending into the buses behind bridges (use
+.BR drv_pci_foreach_device (9)
+for the whole tree).
+The walk stops at the first call that returns nonzero and the function returns
+that value; it returns 0 when the walk is complete and
+.B EINVAL
+when
+.I bus
+or
+.I fn
+is null.
+.PP
+Where an argument is a null pointer the functions that return a pointer return
+a null pointer, and
+.B drv_pci_bus_segment
+and
+.B drv_pci_bus_number
+return 0.
+.SH EXAMPLES
+Find the root bus a function is below.
+.PP
+.RS
+.nf
+.EX
+#include <drivers/pci/pci.h>
+
+struct drv_pci_bus *
+root_of(struct drv_pci_device *device)
+{
+	struct drv_pci_bus *bus = drv_pci_device_bus(device);
+
+	while (bus != NULL && drv_pci_bus_parent(bus) != NULL)
+		bus = drv_pci_bus_parent(bus);
+	return bus;
+}
+.EE
+.fi
+.RE
+.SH SEE ALSO
+.BR pci (9),
+.BR drv_pci_init (9),
+.BR drv_pci_bus_create_root (9),
+.BR drv_pci_find_device (9)

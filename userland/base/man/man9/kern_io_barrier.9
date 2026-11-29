@@ -1,0 +1,88 @@
+.TH KERN_IO_BARRIER 9
+.SH NAME
+kern_io_barrier, kern_io_read_barrier, kern_io_write_barrier, kern_compiler_barrier \- order device accesses
+.SH SYNOPSIS
+.nf
+.B #include <kern/device-io.h>
+.PP
+.B void kern_io_barrier(void);
+.B void kern_io_read_barrier(void);
+.B void kern_io_write_barrier(void);
+.B void kern_compiler_barrier(void);
+.fi
+.SH DESCRIPTION
+A processor and the compiler may change the order of memory accesses.
+For ordinary memory the order matters only between CPUs that share data; for
+a device it matters between the CPU and the device, which sees accesses in
+the order in which they leave the CPU.
+A driver that must have one access done before another puts a barrier
+between them.
+.TP
+.B kern_io_barrier
+Every read and write before the call is ordered before every read and write
+after it, for memory and for device registers.
+.TP
+.B kern_io_read_barrier
+Every read before the call is ordered before every read after it.
+.TP
+.B kern_io_write_barrier
+Every write before the call is ordered before every write after it.
+.TP
+.B kern_compiler_barrier
+Stops the compiler from moving memory accesses across the call.
+It generates no instruction and has no effect on the processor.
+.PP
+The first three also stop the compiler.
+Each function forwards to the function of
+.BR hal_mb (9)
+that has the matching name (the
+.B hal_io_
+barriers and
+.BR hal_compiler_barrier ),
+so a driver stays independent of the port.
+.PP
+The register accessors of
+.BR kern_mmio (9)
+already contain the ordering they need, so a barrier is not required around
+one register access.
+The barriers are for the order between a register and ordinary memory that the
+device reads or writes, such as the write of a descriptor into a ring in RAM
+before the write that tells the device to look at it
+(a write barrier), or a read of a status register before the read of data it
+announces (a read barrier).
+.PP
+The barriers do not sleep and take no lock.
+.SH RETURN VALUES
+None of the functions returns a value or reports an error.
+.SH EXAMPLES
+Publishing a descriptor to a device before ringing its doorbell:
+.PP
+.RS
+.nf
+.EX
+#include <kern/device-io.h>
+
+struct descriptor {
+	uint64_t address;
+	uint32_t length;
+	uint32_t flags;
+};
+
+static void
+submit(volatile struct descriptor *ring, unsigned slot,
+    volatile void *doorbell, uint64_t address, uint32_t length)
+{
+	ring[slot].address = address;
+	ring[slot].length = length;
+	kern_io_write_barrier();
+	ring[slot].flags = 1;
+	kern_io_write_barrier();
+	kern_mmio_write32(doorbell, slot);
+}
+.EE
+.fi
+.RE
+.SH SEE ALSO
+.BR kern_io (9),
+.BR kern_mmio (9),
+.BR hal_mb (9)

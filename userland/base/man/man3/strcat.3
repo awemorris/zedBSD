@@ -1,0 +1,98 @@
+.TH STRCAT 3
+.SH NAME
+strcat, strncat, strlcat \- concatenate strings
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <string.h>
+.PP
+.BI "char *strcat(char *" destination ", const char *" source );
+.BI "char *strncat(char *" destination ", const char *" source ", size_t " count );
+.BI "size_t strlcat(char *" destination ", const char *" source ", size_t " size );
+.fi
+.SH DESCRIPTION
+.B strcat
+appends the string
+.I source
+to the end of the string
+.IR destination ,
+overwriting the terminating NUL byte of
+.IR destination ,
+and writes a new NUL byte after the result.
+.PP
+.B strncat
+does the same but appends at most
+.I count
+bytes of
+.IR source .
+It always writes a terminating NUL byte, so
+.I destination
+needs room for
+.I count
++ 1 bytes beyond its current string.
+.PP
+.B strlcat
+appends
+.I source
+to
+.I destination
+but never writes beyond
+.I size
+bytes in total.
+It measures the existing string in
+.I destination
+by looking at no more than
+.I size
+bytes, then copies as much of
+.I source
+as fits and terminates the result with a NUL byte.
+If
+.I destination
+has no NUL byte within its first
+.I size
+bytes, nothing is appended.
+.PP
+.B strcat
+and
+.B strncat
+do not check the size of
+.IR destination ,
+so the result can overflow it.
+The areas must not overlap.
+.SH RETURN VALUE
+.B strcat
+and
+.B strncat
+return
+.IR destination .
+.PP
+.B strlcat
+returns the length that the result would have if nothing were cut:
+the length of
+.I destination
+(or
+.IR size ,
+if
+.I destination
+is not terminated within
+.I size
+bytes) plus the length of
+.IR source .
+If the return value is
+.I size
+or more, the string was truncated.
+.PP
+None of these functions sets
+.IR errno .
+.SH STANDARDS
+.B strcat
+and
+.B strncat
+conform to ISO C.
+.B strlcat
+is a BSD extension that comes from OpenBSD.
+.SH SEE ALSO
+.BR strcpy (3),
+.BR strlen (3),
+.BR wcscat (3)

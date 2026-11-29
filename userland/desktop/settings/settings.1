@@ -1,0 +1,53 @@
+.TH SETTINGS 1
+.SH NAME
+settings \- settings of the desktop
+.SH SYNOPSIS
+\fBsettings\fR [\fB\-\-display=\fR\fIname\fR] [\fB\-\-font=\fR\fIpath\fR] [\fB\-\-fallback\-font=\fR\fIpath\fR] [\fB\-\-width=\fR\fIn\fR] [\fB\-\-height=\fR\fIn\fR] [\fB\-\-timeout\-s=\fR\fIn\fR] [\fB\-\-welcome\fR] [\fIpage\fR]
+.SH DESCRIPTION
+\fBsettings\fR is the application where the settings of the desktop and of the computer are changed. It opens on Home, an overview, or on \fIpage\fR. The pages are in groups: Connectivity (Wi\-Fi, Ethernet, Bluetooth, VPN, Network), Personalization (Appearance, Wallpaper, Notifications, Sound, Display, Languages), Devices (Storage, Power, Keyboard, Mouse, Touchpad, Printers, Sharing, Remote Desktop) and System (Users, Security Keys, Updates, About). A search finds a page by its words. Changes that need the administrator are asked for in a dialog of the compositor (see \fBklsudo\fR).
+.PP
+On the pages one can, for example, join a wireless network, set an address, pair a Bluetooth device, choose the dark, light or glass appearance and the wallpaper, set the volume, arrange the displays and set their resolution, scale and rotation, choose the input method and the language, see how the disks are used and empty the Trash, set the sleep and the lock of the screen, set the key repeat and the speed of the pointer, add printers, turn on the login over SSH (\fBsshd\fR) and the remote desktop (\fBrdpd\fR), add and change users and their passwords, PINs and security keys, and see the version of the system.
+.PP
+\fBsettings\fR runs once for each user: a second start hands \fIpage\fR to the one that runs, which opens the page and brings its window to the front, and the second ends with \fBZSETTINGS DONE reason=handed\-over\fR. The outcome is written as one line to standard error: \fBZSETTINGS DONE\fR with the reason, or \fBZSETTINGS FAILED\fR; \fBZSETTINGS READY\fR says that the first frame is shown. These lines are for tests.
+.SH OPTIONS
+.TP
+\fB\-\-display=\fR\fIname\fR
+The compositor's socket to connect to.
+.TP
+\fB\-\-font=\fR\fIpath\fR, \fB\-\-fallback\-font=\fR\fIpath\fR
+The fonts (default \fB/usr/share/fonts/keiland.ttf\fR and \fBkeiland\-fallback.ttf\fR).
+.TP
+\fB\-\-width=\fR\fIn\fR, \fB\-\-height=\fR\fIn\fR
+The size of the window (default 1180x800).
+.TP
+\fB\-\-welcome\fR
+Open on the welcome that leads through the first settings (network, look, languages, keys); it ends by opening \fBfiles\fR.
+.TP
+\fB\-\-timeout\-s=\fR\fIn\fR
+Close the window after this many seconds, as if it were closed. It is for tests.
+.SH OPERANDS
+.TP
+\fIpage\fR
+The page to open: \fBhome\fR, \fBwifi\fR, \fBethernet\fR, \fBbluetooth\fR, \fBnetwork\fR, \fBappearance\fR, \fBwallpaper\fR, \fBnotifications\fR, \fBsound\fR, \fBdisplay\fR, \fBlanguages\fR, \fBstorage\fR, \fBpower\fR, \fBkeyboard\fR, \fBmouse\fR, \fBtouchpad\fR, \fBprinters\fR, \fBsharing\fR, \fBremote\-desktop\fR, \fBusers\fR, \fBsecurity\-keys\fR and \fBabout\fR (\fBvpn\fR and \fBupdates\fR are listed, and say that they come in a later version of the system).
+.SH EXIT STATUS
+.TP
+0
+The window was closed, or the request was handed over.
+.TP
+1
+The application could not be started.
+.TP
+2
+The usage was wrong.
+.SH EXAMPLES
+Open the display settings:
+.RS
+.EX
+settings display
+.EE
+.RE
+.SH SEE ALSO
+.BR displayctl (1),
+.BR klsudo (1),
+.BR rdpd (8),
+.BR sessiond (8)

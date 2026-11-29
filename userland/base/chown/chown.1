@@ -1,0 +1,40 @@
+.TH CHOWN 1
+.SH NAME
+chown \- change file owner and group
+.SH SYNOPSIS
+\fBchown\fR [\fB\-h\fR] \fIowner\fR[\fB:\fR\fIgroup\fR] \fIfile\fR...
+.br
+\fBchown\fR \fB\-R\fR [\fB\-H\fR|\fB\-L\fR|\fB\-P\fR] \fIowner\fR[\fB:\fR\fIgroup\fR] \fIfile\fR...
+.SH DESCRIPTION
+Change the owner and group of each \fIfile\fR. The \fIowner\fR and \fIgroup\fR are names or numeric IDs. The owner may be left out (\fB:\fR\fIgroup\fR changes the group only), and \fBowner:\fR with nothing after the colon also gives the owner's login group.
+.PP
+Without \fB\-R\fR, a file operand that is a symbolic link changes the file it refers to, or with \fB\-h\fR the link itself. With \fB\-R\fR a directory and everything below it change; a symbolic link that is not followed is changed itself. \fB\-H\fR, \fB\-L\fR and \fB\-P\fR say which links are followed: those named as operands, all of them, or none (the default).
+.SH OPTIONS
+.TP
+\fB\-R\fR
+Change directories and what they contain.
+.TP
+\fB\-h\fR
+Change a symbolic link itself.
+.TP
+\fB\-H\fR
+With \fB\-R\fR, follow symbolic links named on the command line.
+.TP
+\fB\-L\fR
+With \fB\-R\fR, follow all symbolic links.
+.TP
+\fB\-P\fR
+With \fB\-R\fR, follow none (the default).
+.SH EXIT STATUS
+0 on success, nonzero on an error.
+.SH EXAMPLES
+Give a file to a user and group:
+.RS
+.EX
+chown alice:staff report.txt
+.EE
+.RE
+.SH SEE ALSO
+.BR chgrp (1),
+.BR chmod (1),
+.BR ls (1)

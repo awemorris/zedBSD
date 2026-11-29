@@ -1,0 +1,51 @@
+.TH USERADD 8
+.SH NAME
+useradd \- add a user account
+.SH SYNOPSIS
+\fBuseradd\fR [\fB\-c\fR \fIcomment\fR] [\fB\-g\fR \fIgroup\fR] [\fB\-G\fR \fIgroup\fR[\fB,\fR\fIgroup\fR]] [\fB\-m\fR | \fB\-M\fR] [\fB\-s\fR \fIshell\fR] [\fB\-u\fR \fIuid\fR] \fIname\fR
+.SH DESCRIPTION
+Add the user \fIname\fR. For the superuser only. The request is passed to \fBaccount\-admin\fR, which makes the account with a private group and a locked password (set it with \fBpasswd\fR \fIname\fR), and, unless \fB\-M\fR is given, the home directory \fB/home/\fR\fIname\fR filled from \fB/etc/skel\fR.
+.SH OPTIONS
+.TP
+\fB\-c\fR \fIcomment\fR
+The comment (display name) of the account.
+.TP
+\fB\-g\fR \fIgroup\fR
+The primary group.
+.TP
+\fB\-G\fR \fIgroup\fR[\fB,\fR\fIgroup\fR]
+Supplementary groups.
+.TP
+\fB\-m\fR
+Make the home directory (the default).
+.TP
+\fB\-M\fR
+Do not make the home directory.
+.TP
+\fB\-s\fR \fIshell\fR
+The login shell.
+.TP
+\fB\-u\fR \fIuid\fR
+The user ID.
+.SH FILES
+.TP
+/etc/passwd, /etc/shadow, /etc/group
+The account files.
+.TP
+/etc/skel
+Files copied into a new home directory.
+.SH EXIT STATUS
+0 on success, nonzero if the account could not be added or the usage was wrong.
+.SH EXAMPLES
+Add a user in the wheel group:
+.RS
+.EX
+useradd \-G wheel \-s /bin/sh alice
+passwd alice
+.EE
+.RE
+.SH SEE ALSO
+.BR usermod (8),
+.BR userdel (8),
+.BR passwd (1),
+.BR account-admin (8)

@@ -1,0 +1,295 @@
+.TH GETADDRINFO 3
+.SH NAME
+getaddrinfo, freeaddrinfo, gai_strerror, getnameinfo \- network address and service translation
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <netdb.h>
+.PP
+.BI "int getaddrinfo(const char *" node ", const char *" service ,
+.BI "                const struct addrinfo *" hints ", struct addrinfo **" output );
+.BI "void freeaddrinfo(struct addrinfo *" info );
+.BI "const char *gai_strerror(int " error );
+.BI "int getnameinfo(const struct sockaddr *" address ", socklen_t " length ,
+.BI "                char *" host ", socklen_t " host_length ,
+.BI "                char *" service ", socklen_t " service_length ", int " flags );
+.fi
+.SH DESCRIPTION
+.B getaddrinfo
+translates a host name and a service name into a list of socket addresses.
+.I node
+is a host name or a numeric address and may be a null pointer;
+.I service
+is a service name or a decimal port number and may be a null pointer.
+.I hints
+may be a null pointer; only its
+.IR ai_flags ,
+.IR ai_family ,
+.I ai_socktype
+and
+.I ai_protocol
+members are examined.
+The list is stored in
+.IR output .
+.PP
+The accepted
+.I ai_flags
+bits are
+.BR AI_PASSIVE ,
+.BR AI_CANONNAME ,
+.BR AI_NUMERICHOST ,
+.BR AI_NUMERICSERV ,
+.BR AI_ALL ,
+.B AI_ADDRCONFIG
+and
+.BR AI_V4MAPPED ;
+any other bit fails with
+.BR EAI_BADFLAGS .
+.I ai_family
+may be
+.BR AF_UNSPEC ,
+.B AF_INET
+or
+.BR AF_INET6 ,
+and
+.I ai_socktype
+may be 0,
+.BR SOCK_DGRAM ,
+.B SOCK_STREAM
+or
+.BR SOCK_RAW .
+.PP
+.I service
+is parsed first.
+A decimal number is used as the port; anything else is looked up by name in
+.IR /etc/services .
+If
+.I node
+is a null pointer, the result is the loopback address, or the wildcard address when
+.B AI_PASSIVE
+is set.
+If
+.I node
+is a numeric address (an IPv4 address, or an IPv6 address that may carry a
+.RI \(lq %zone \(rq
+suffix), that address is used.
+Otherwise the name is looked up in
+.I /etc/hosts
+and then through the name servers.
+With
+.B AI_ADDRCONFIG
+only the address families that are reachable are kept; when both families remain, IPv6 is placed first or last by a simplified form of the RFC 6724 rules.
+.PP
+One
+.B struct addrinfo
+is allocated for each address found.
+The
+.I ai_socktype
+and
+.I ai_protocol
+members of every entry are copied from
+.IR hints ,
+and
+.I ai_canonname
+is set in the first entry only.
+.PP
+.B freeaddrinfo
+releases a list returned by
+.BR getaddrinfo ,
+including the address and canonical name of each entry.
+A null pointer is ignored.
+.PP
+.B gai_strerror
+returns a fixed English description of a
+.B getaddrinfo
+or
+.B getnameinfo
+error code.
+It does not use locale or message catalogs and does not set
+.IR errno .
+.PP
+.B getnameinfo
+translates the socket address
+.I address
+of
+.I length
+bytes, a
+.B struct sockaddr_in
+or a
+.BR "struct sockaddr_in6" ,
+into a host name and a service name.
+Either output buffer may be a null pointer or have size 0, in which case that part is not produced.
+.I flags
+may contain
+.BR NI_NUMERICHOST ,
+.BR NI_NUMERICSERV ,
+.BR NI_NAMEREQD ,
+.BR NI_NOFQDN ,
+.B NI_DGRAM
+and
+.BR NI_NUMERICSCOPE ;
+any other bit fails with
+.BR EAI_BADFLAGS .
+Unless
+.B NI_NUMERICSERV
+is set, the service is looked up in
+.I /etc/services
+by port (protocol
+.B udp
+with
+.BR NI_DGRAM ,
+otherwise
+.BR tcp );
+if no name is found the decimal port is returned.
+Unless
+.B NI_NUMERICHOST
+is set, the host is looked up by a PTR query for the
+.I in-addr.arpa
+or
+.I ip6.arpa
+name; with
+.B NI_NOFQDN
+only the first label is returned.
+If no name is found, the numeric address is returned (a link-local IPv6 address gets its interface name or number after a
+.RB \(lq % \(rq),
+unless
+.B NI_NAMEREQD
+is set.
+.SH RETURN VALUE
+.B getaddrinfo
+and
+.B getnameinfo
+return 0 on success and one of the
+.B EAI_*
+codes on failure;
+.I errno
+is not used for the result.
+.B freeaddrinfo
+returns nothing.
+.B gai_strerror
+returns a pointer to a static string.
+.SH ERRORS
+.TP
+.B EAI_BADFLAGS
+An unknown bit in
+.I ai_flags
+or
+.IR flags .
+.TP
+.B EAI_FAMILY
+.B getaddrinfo:
+.I ai_family
+is not supported.
+.B getnameinfo:
+.I address
+is a null pointer, is not
+.B AF_INET
+or
+.BR AF_INET6 ,
+or
+.I length
+is too short.
+.TP
+.B EAI_SOCKTYPE
+.I ai_socktype
+is not supported.
+.TP
+.B EAI_SERVICE
+.I service
+is a name that is not in
+.IR /etc/services ,
+or a number larger than 65535.
+.TP
+.B EAI_NONAME
+.I node
+was not found, or no address was obtained.
+.TP
+.B EAI_ADDRFAMILY
+The family of a numeric
+.I node
+does not match
+.IR ai_family .
+.TP
+.B EAI_AGAIN
+.I /etc/resolv.conf
+is missing or names no usable server, or no server answered.
+.TP
+.B EAI_FAIL
+.I output
+is a null pointer, or the name server reported a failure.
+.TP
+.B EAI_MEMORY
+Memory allocation failed.
+.TP
+.B EAI_SYSTEM
+A socket for the name server could not be created
+.RB ( getaddrinfo ),
+or the numeric conversion failed
+.RB ( getnameinfo ).
+.TP
+.B EAI_OVERFLOW
+.B getnameinfo:
+.I host
+or
+.I service
+is too small for the result.
+.PP
+With
+.BR NI_NAMEREQD ,
+.B getnameinfo
+can also return
+.BR EAI_NONAME ,
+.B EAI_AGAIN
+and
+.B EAI_FAIL
+when the name cannot be resolved.
+.SH STANDARDS
+POSIX.1-2008.
+.SH NOTES
+.B getaddrinfo
+returns a single entry for an address even when
+.I ai_socktype
+is 0; it does not add one entry per socket type.
+At most 16 addresses are returned (8 IPv4 and 8 IPv6).
+CNAME records are followed up to 8 levels.
+.PP
+The name servers are the first 3
+.RI \(lq "nameserver ADDR" \(rq
+lines of
+.IR /etc/resolv.conf ;
+an IPv6 address may carry an interface suffix such as
+.IR fe80::1%ue0 .
+Lines beginning with
+.BR search ,
+.B domain
+and
+.B options
+are ignored, and
+.B #
+starts a comment.
+Queries use port 53, UDP first (two attempts with a 2 second receive timeout), then TCP.
+.I /etc/hosts
+holds lines of the form
+.IR "ADDRESS NAME [ALIAS...]" ,
+compared without regard to case.
+.I /etc/services
+holds lines of the form
+.IR "NAME PORT/PROTO [ALIAS...]" .
+.I /etc/nsswitch.conf
+is not read: the hosts file is always consulted before the name servers.
+.PP
+.B EAI_ADDRFAMILY
+has no text of its own in
+.BR gai_strerror ;
+it, like any unknown code, yields the string
+.RI \(lq "resolver error" \(rq.
+.B getnameinfo
+does not consult
+.I /etc/hosts
+for reverse lookups.
+.SH SEE ALSO
+.BR gethostbyname (3),
+.BR getservbyname (3),
+.BR inet_pton (3),
+.BR res_init (3)

@@ -1,0 +1,123 @@
+.TH POSIX_SPAWNATTR_INIT 3
+.SH NAME
+posix_spawnattr_init, posix_spawnattr_destroy, posix_spawnattr_getflags, posix_spawnattr_setflags, posix_spawnattr_getpgroup, posix_spawnattr_setpgroup, posix_spawnattr_getsigdefault, posix_spawnattr_setsigdefault, posix_spawnattr_getsigmask, posix_spawnattr_setsigmask \- spawn attributes for posix_spawn
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <spawn.h>
+.PP
+.BI "int posix_spawnattr_init(posix_spawnattr_t *" attr );
+.BI "int posix_spawnattr_destroy(posix_spawnattr_t *" attr );
+.BI "int posix_spawnattr_getflags(const posix_spawnattr_t *" attr ", short *" flags );
+.BI "int posix_spawnattr_setflags(posix_spawnattr_t *" attr ", short " flags );
+.BI "int posix_spawnattr_getpgroup(const posix_spawnattr_t *" attr ", pid_t *" pgroup );
+.BI "int posix_spawnattr_setpgroup(posix_spawnattr_t *" attr ", pid_t " pgroup );
+.BI "int posix_spawnattr_getsigdefault(const posix_spawnattr_t *" attr ", sigset_t *" sigdefault );
+.BI "int posix_spawnattr_setsigdefault(posix_spawnattr_t *" attr ", const sigset_t *" sigdefault );
+.BI "int posix_spawnattr_getsigmask(const posix_spawnattr_t *" attr ", sigset_t *" sigmask );
+.BI "int posix_spawnattr_setsigmask(posix_spawnattr_t *" attr ", const sigset_t *" sigmask );
+.fi
+.SH DESCRIPTION
+A spawn attributes object holds properties that
+.BR posix_spawn (3)
+gives to the new process.
+.PP
+.B posix_spawnattr_init
+initializes the object
+.I attr
+with no flags, process group 0 and empty signal sets.
+.B posix_spawnattr_destroy
+clears it again.
+Neither allocates memory.
+.PP
+.B posix_spawnattr_setflags
+stores
+.IR flags ,
+the bitwise OR of the following values, and
+.B posix_spawnattr_getflags
+reads them back:
+.TP
+.B POSIX_SPAWN_RESETIDS
+The child sets its effective group ID to its real group ID and its effective
+user ID to its real user ID.
+.TP
+.B POSIX_SPAWN_SETPGROUP
+The child calls
+.BR setpgid (2)
+with 0 and the process group stored in the object.
+If that group is 0, the child gets a new group with its own process ID.
+.TP
+.B POSIX_SPAWN_SETSIGDEF
+Each signal in the default signal set is given its default action in the
+child.
+.TP
+.B POSIX_SPAWN_SETSIGMASK
+The signal mask of the child is set to the signal mask stored in the object.
+.TP
+.B POSIX_SPAWN_SETSID
+The child starts a new session with
+.BR setsid (2).
+.PP
+.B posix_spawnattr_setpgroup
+stores the process group, which must not be negative, and
+.B posix_spawnattr_getpgroup
+reads it.
+.PP
+.B posix_spawnattr_setsigdefault
+and
+.B posix_spawnattr_setsigmask
+store a signal set, and the
+.B get
+functions copy it out.
+Only the public signals, 1 to
+.BR SIGRTMAX ,
+are kept.
+The sets have an effect only with the matching flag; without
+.B POSIX_SPAWN_SETSIGMASK
+the child keeps the signal mask of the caller.
+.PP
+The order in which the child applies the attributes is given in
+.BR posix_spawn (3).
+.SH RETURN VALUE
+All functions return 0 on success and an error number on failure.
+They do not set
+.IR errno .
+.SH ERRORS
+.TP
+.B EINVAL
+A pointer argument is null.
+For
+.BR posix_spawnattr_setflags ,
+.I flags
+has a bit other than the five above.
+For
+.BR posix_spawnattr_setpgroup ,
+.I pgroup
+is negative.
+.SH STANDARDS
+POSIX.1-2008, except that
+.B POSIX_SPAWN_SETSID
+is specified by POSIX.1-2024.
+.SH NOTES
+.B POSIX_SPAWN_SETSCHEDPARAM
+and
+.B POSIX_SPAWN_SETSCHEDULER
+are not defined, and bits for them are rejected with
+.BR EINVAL .
+.PP
+A default set that contains
+.B SIGKILL
+or
+.BR SIGSTOP ,
+such as one made by
+.BR sigfillset (3),
+makes
+.BR posix_spawn (3)
+fail, because the action of these signals cannot be changed.
+.SH SEE ALSO
+.BR sigaction (2),
+.BR sigprocmask (2),
+.BR posix_spawn (3),
+.BR posix_spawn_file_actions_init (3),
+.BR sigemptyset (3)

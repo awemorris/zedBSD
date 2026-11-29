@@ -1,0 +1,109 @@
+.TH MBLEN 3
+.SH NAME
+mblen, mbtowc, mbtowc_l, wctomb, mbstowcs, wcstombs, MB_CUR_MAX_L \- convert between multibyte and wide characters
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <stdlib.h>
+.PP
+.BI "int mblen(const char *" string ", size_t " count );
+.BI "int mbtowc(wchar_t *" wide ", const char *" string ", size_t " count );
+.BI "int mbtowc_l(wchar_t *" wide ", const char *" string ", size_t " count ", locale_t " locale );
+.BI "int wctomb(char *" string ", wchar_t " wide );
+.BI "size_t mbstowcs(wchar_t *" destination ", const char *" source ", size_t " count );
+.BI "size_t wcstombs(char *" destination ", const wchar_t *" source ", size_t " count );
+.B #define MB_CUR_MAX_L(locale)
+.fi
+.SH DESCRIPTION
+.B mblen
+returns the number of bytes in the multibyte character at the start of
+.IR string ,
+looking at no more than
+.I count
+bytes.
+.B mbtowc
+does the same and also stores the wide character in
+.IR *wide .
+.B wctomb
+stores the multibyte form of
+.I wide
+at
+.I string
+and returns the number of bytes.
+.PP
+.B mbstowcs
+converts the string
+.I source
+to wide characters, storing at most
+.I count
+of them in
+.IR destination ,
+and
+.B wcstombs
+converts a wide string to a multibyte string, storing at most
+.I count
+bytes.
+Both start in the initial conversion state and are implemented with
+.BR mbsrtowcs (3)
+and
+.BR wcsrtombs (3).
+.PP
+.B mbtowc_l
+is
+.B mbtowc
+with a
+.I locale
+argument that is ignored.
+.PP
+.B MB_CUR_MAX_L
+expands to an expression that evaluates
+.IR locale ,
+discards it, and gives the value of
+.B MB_CUR_MAX
+as a
+.IR size_t .
+.PP
+If
+.I string
+is a null pointer,
+.BR mblen ,
+.B mbtowc
+and
+.B wctomb
+reset their internal conversion state and return 0.
+.SH RETURN VALUE
+.BR mblen
+and
+.B mbtowc
+return the number of bytes of the character, 0 for the null character, and \-1 for an invalid or incomplete sequence.
+.B wctomb
+returns the number of bytes written, or \-1 if
+.I wide
+cannot be converted.
+.B mbstowcs
+returns the number of wide characters stored, not counting the terminator, and
+.B wcstombs
+the number of bytes, or
+.B (size_t)\-1
+on an invalid sequence.
+.SH ERRORS
+.TP
+.B EILSEQ
+An invalid sequence was found; it is set by the underlying restartable conversion function.
+.SH STANDARDS
+C89 and POSIX.1-2008.
+.B mbtowc_l
+is a locale form of POSIX.1-2008.
+.SH NOTES
+.BR mblen ,
+.B mbtowc
+and
+.B wctomb
+keep their conversion state in a static variable and are not thread-safe.
+Only the C locale is supported.
+.SH SEE ALSO
+.BR mbrtowc (3),
+.BR wcrtomb (3),
+.BR mbsrtowcs (3),
+.BR wcsrtombs (3)

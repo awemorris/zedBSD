@@ -1,0 +1,37 @@
+.TH GETPID 2
+.SH NAME
+getpid, getppid \- get the process ID
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <unistd.h>
+.PP
+.B pid_t getpid(void);
+.B pid_t getppid(void);
+.fi
+.SH DESCRIPTION
+.B getpid
+returns the process ID of the calling process.
+.PP
+.B getppid
+returns the process ID of the parent of the calling process.
+When the parent has exited, the process is adopted by process 1
+(init) or, if there is none, by the kernel's own process, whose ID is 0;
+.B getppid
+then returns 0.
+.SH RETURN VALUE
+These functions always succeed.
+.SH ERRORS
+None.
+.SH STANDARDS
+POSIX.1-2008.
+.SH NOTES
+The process ID is not cached by the library; every call enters the kernel.
+.PP
+Both calls are permitted in a sandbox.
+.SH SEE ALSO
+.BR fork (2),
+.BR getpgid (2),
+.BR getsid (2),
+.BR kill (2)

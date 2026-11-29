@@ -1,0 +1,315 @@
+.TH DRV_GPU_DISPLAY_CHANGED 9
+.SH NAME
+drv_gpu_display_changed, drv_gpu_display_refreshed \- display events of a GPU driver, and its display operations
+.SH SYNOPSIS
+.nf
+.B #include <drivers/gpu/gpu.h>
+.PP
+.B #define DRV_GPU_DISPLAY_UNGATED 1U
+.B #define DRV_GPU_DISPLAY_ROTATE_180 2U
+.PP
+.B struct drv_gpu_display_ops {
+.B "    int (*query)(void *, void *, struct gpu_display_info *);"
+.B "    int (*mode)(void *, void *, struct gpu_display_mode *);"
+.B "    int (*claim)(void *, void *, struct gpu_display_claim *);"
+.B "    int (*release)(void *, void *, const struct gpu_display_release *);"
+.B "    int (*present)(void *, void *, void *, struct gpu_display_present *);"
+.B "    int (*wait)(void *, void *, struct gpu_display_wait *);"
+.B "    int (*events)(void *, void *, uint64_t *);"
+.B "    int (*power)(void *, void *, const struct gpu_display_power *);"
+.B "    int (*refresh)(void *, void *, struct gpu_display_refresh *);"
+.B "    int (*cursor_set)(void *, void *, void *,"
+.B "        const struct gpu_display_cursor_image *);"
+.B "    int (*cursor_move)(void *, void *,"
+.B "        const struct gpu_display_cursor_move *);"
+.B "    int (*cursor_hide)(void *, void *,"
+.B "        const struct gpu_display_cursor_hide *);"
+.B "    int (*adoption_wait)(void *, void *, uint64_t, uint64_t *, uint64_t *);"
+.B "    uint32_t flags;"
+.B "    int (*commit)(void *, void *, void *const *,"
+.B "        struct gpu_display_commit *);"
+.B "    int (*overlay_info)(void *, void *,"
+.B "        struct gpu_display_overlay_info *);"
+.B "    int (*refresh_arm)(void *, uint32_t, unsigned);"
+.B "    int (*edid)(void *, void *, struct gpu_display_edid *);"
+.B };
+.PP
+.BI "void drv_gpu_display_changed(struct drv_gpu_device *" device ,
+.BI "    uint64_t " sequence ");"
+.BI "unsigned drv_gpu_display_refreshed(struct drv_gpu_device *" device ,
+.BI "    uint32_t " display_id ", uint64_t " generation ", uint64_t " sequence ");"
+.fi
+.SH DESCRIPTION
+A GPU driver whose device drives displays (the capability
+.BR GPU_CAP_DISPLAY ,
+see
+.BR drv_gpu_register (9))
+points the
+.B display
+member of its table of operations to a
+.B struct drv_gpu_display_ops
+and, so that programs need not poll, tells the core of a change of the
+displays and of the refresh of an output with the two functions of this
+page.
+The table and the requests that it handles are independent of the way the
+driver renders.
+.PP
+Every operation takes the
+.I private_data
+of the registration as its first argument and, except for
+.BR refresh_arm ,
+the session of the open as its second.
+It returns 0 on success and a positive error number from
+.I <uapi/errno.h>
+on failure.
+The core hands each operation a kernel copy of the request that it has
+checked, and it resolves the storage that a presentation shows before it
+calls the driver.
+No operation is called under a spin lock of the core.
+The driver decides the leases of the displays, the timing of the frames and
+the lifetime of the images that are shown.
+.SS The operations
+.TP
+.B query
+Reports the outputs of the device and what each can do.
+.TP
+.B mode
+Enumerates the modes of an output by index, or checks a custom mode
+without selecting it.
+.TP
+.B claim, release
+Give an exclusive lease of an output's plane to an open (the lease is not
+0 and cannot be passed to another open), and end it.
+.TP
+.B present
+Shows an image (the third argument is its storage object).
+.TP
+.B wait
+Waits for the completion of a presentation.
+.PP
+The six operations above are required with
+.BR GPU_CAP_DISPLAY .
+A device that has no
+.B GPU_CAP_RESOURCE
+shows only images that it imports (the
+.B import_image
+operation of the scanout table of
+.BR drv_gpu_register (9)).
+.TP
+.B events
+For
+.BR GPU_CAP_DISPLAY_EVENTS ,
+and only for it.
+Stores the current sequence number of the topology of the displays in the
+last argument.
+It may be called from an interrupt handler: it must not sleep, allocate,
+clear events or send commands to the hardware, and it does not depend on the
+mutex of the controller, so that it works while a presentation waits.
+The open keeps the backend session even after the unregistration makes the
+device offline.
+The sequence belongs to the device, not to an open.
+It starts at 1 and never wraps; an overflow is a permanent
+.BR EOVERFLOW .
+A sequence of 0 is an
+.B EIO
+error of the driver.
+When it changes, the driver calls
+.B drv_gpu_display_changed
+with the new number, outside its own short lock, through a registration
+handle that its teardown keeps valid until the publication can no longer
+run.
+.TP
+.B power, refresh
+For
+.BR GPU_CAP_DISPLAY_CONTROL ;
+both or neither.
+.B power
+receives a checked request, a state that is on, off or suspended, with the
+reserved field 0, from an open that may write, inside the ordinary
+admission of requests.
+.B refresh
+receives a request from an open that may read, outside the admission, with
+a time-out that the core has bounded; it may sleep for that long.
+When the driver has no
+.BR refresh_arm ,
+the core calls it also from its watcher thread of the device, with a null
+session, to wait for the boundaries that end the refresh registrations.
+.TP
+.B refresh_arm
+Optional, with
+.BR GPU_CAP_DISPLAY_CONTROL .
+It lets the driver push the boundaries instead.
+The core calls
+.B refresh_arm(private_data, display_id, 1)
+from a thread, with none of its locks, after a refresh registration of an
+output is armed, and
+.B refresh_arm(private_data, display_id, 0)
+after a cancel leaves the output with none; the calls for one device do not
+overlap.
+While an output is armed, the driver calls
+.B drv_gpu_display_refreshed
+at each of its boundaries, and when that returns 0 it may stop until the
+next arming.
+An arming that returns an error refuses the registration.
+Without
+.B refresh_arm
+the core waits for the boundaries with
+.BR refresh .
+.TP
+.B cursor_set, cursor_move, cursor_hide
+Optional cursor plane (an output reports it); all three or none.
+Each receives a checked request from an open that may write, inside the
+ordinary admission, and checks the lease of that open before any effect.
+.B cursor_set
+also receives the storage object of the image, whose bounds the core has
+checked, and copies the image before it returns.
+None of them waits for the refresh boundary that shows the change.
+.TP
+.B flags, adoption_wait
+.B DRV_GPU_DISPLAY_UNGATED
+means that
+.BR present ,
+.BR wait ,
+the three cursor operations,
+.B commit
+and
+.B overlay_info
+run outside the ordinary admission of the open, at the same time as each
+other and as admitted operations of the same open.
+A resource that the core passes to them stays pinned (its destruction waits)
+only while the call runs, so the driver takes its own reference to anything
+that it keeps.
+.B present
+records the frame without waiting for the refresh boundary, and leaves the
+number of the record in the
+.B sequence
+of the request.
+The core then calls
+.B adoption_wait
+with the lease, a pointer to that number and a second pointer, holding no
+pin and no lock: the operation waits until the frame is adopted, and stores
+in the first pointer the number that the caller sees and, when the second
+pointer is not null, the highest adopted number in the second.
+The requests that wait for their dependencies (the synchronized present and
+commit) do so before any resource is looked up.
+Without the flag, a
+.B present
+waits by itself, and
+.B adoption_wait
+must be null.
+.IP
+.B DRV_GPU_DISPLAY_ROTATE_180
+means that the driver shows a primary plane turned by 180 degrees on the
+outputs whose
+.B query
+reports the turn, and refuses it with
+.B EOPNOTSUPP
+on any other output.
+Without it the core refuses the turn before the driver sees the request.
+.IP
+A flag that the core does not know is refused by the registration with
+.BR EINVAL .
+.TP
+.B commit, overlay_info
+Optional overlay planes (an output reports them); both or neither, and
+.B commit
+needs
+.BR DRV_GPU_DISPLAY_UNGATED .
+.B commit
+receives a checked request from an open that may write (flags that are
+defined, distinct planes, the primary named for the wait on the commit, every
+image named inside its storage) and an array of objects: element
+.I i
+is the pinned storage of plane
+.I i
+when that plane names an image, and null otherwise.
+It records the commit without waiting, fills the result, the sequence and the
+adopted number of each plane, and the core waits through
+.B adoption_wait
+when the request asks to wait.
+.B overlay_info
+receives a checked request from an open that may read.
+.TP
+.B edid
+Optional.
+Receives a checked request from an open that may read, inside the ordinary
+admission, with the data zeroed; copies at most
+.B GPU_DISPLAY_EDID_MAX
+bytes of the EDID that it keeps for the generation of the output, and sets
+the length (whole blocks) and the total.
+It neither reads the display nor sleeps on the hardware.
+Without it the core answers
+.BR EOPNOTSUPP .
+.SS Other rules of the table
+.B power
+and
+.B refresh
+are present exactly with
+.BR GPU_CAP_DISPLAY_CONTROL ,
+and
+.B refresh_arm
+only with it;
+.B events
+exactly with
+.BR GPU_CAP_DISPLAY_EVENTS ;
+the cursor operations are all present or all absent;
+.B commit
+and
+.B overlay_info
+are both present or both absent; and
+.B adoption_wait
+is present exactly with
+.BR DRV_GPU_DISPLAY_UNGATED .
+The registration is refused with
+.B EINVAL
+when one of these does not hold.
+.SS Functions
+.TP
+.B drv_gpu_display_changed
+The driver calls it with the new topology
+.I sequence
+after
+.B events
+reports it, in place of the wake-up of the pollers that the change would
+otherwise cause.
+The core signals every registration of the type hotplug, of every open of
+the device, whose sequence is older, and then wakes every poll.
+It takes only the registry lock of the core and the locks of the fences,
+which are safe for interrupts, so it may be called from an interrupt handler
+or a thread, but not under a lock that the
+.B events
+operation takes.
+The caller must hold a reference to
+.IR device ;
+a null
+.I device
+(before the registration or after the withdrawal) only wakes the pollers.
+.TP
+.B drv_gpu_display_refreshed
+The driver calls it, while an output is armed with
+.BR refresh_arm ,
+at a refresh boundary of the output
+.IR display_id ,
+with the generation of the output and the
+.I sequence
+(the refresh count that
+.B refresh
+reports for the boundary).
+The core signals every refresh registration of the output whose count is
+older, ends with
+.B ESTALE
+the registrations that were made for another generation of the output, and
+returns the number of registrations of the output that stay armed: when it
+is 0, the driver may stop watching the output.
+The locks and contexts are those of
+.BR drv_gpu_display_changed :
+an interrupt handler or a thread, but not under a lock that
+.B refresh
+takes.
+A null
+.I device
+has no registrations and gives 0.
+.SH SEE ALSO
+.BR gpu (4),
+.BR drv_gpu_register (9),
+.BR drv_gpu_complete (9)

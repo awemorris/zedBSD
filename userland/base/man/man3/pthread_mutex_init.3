@@ -1,0 +1,66 @@
+.TH PTHREAD_MUTEX_INIT 3
+.SH NAME
+pthread_mutex_init, pthread_mutex_destroy \- initialize and destroy a mutex
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <pthread.h>
+.PP
+.BI "int pthread_mutex_init(pthread_mutex_t *" mutex ", const pthread_mutexattr_t *" attr );
+.BI "int pthread_mutex_destroy(pthread_mutex_t *" mutex );
+.B pthread_mutex_t mutex = PTHREAD_MUTEX_INITIALIZER;
+.fi
+.SH DESCRIPTION
+.B pthread_mutex_init
+initializes
+.I mutex
+with the type, process-sharing attribute and robustness taken from
+.IR attr .
+If
+.I attr
+is NULL, the defaults are used: a normal mutex
+.RB ( PTHREAD_MUTEX_NORMAL ),
+private to the process, non-robust.
+The contents of
+.I attr
+are not checked.
+.PP
+A statically allocated mutex can be initialized with
+.BR PTHREAD_MUTEX_INITIALIZER ,
+which gives the same result as the defaults.
+.PP
+.B pthread_mutex_destroy
+destroys
+.IR mutex .
+It fails if the mutex is locked.
+It does not check for threads waiting on the mutex and releases no memory.
+.SH RETURN VALUE
+Both functions return 0 on success and an error number on failure.
+They do not set
+.IR errno .
+.SH ERRORS
+.TP
+.B EINVAL
+.I mutex
+is NULL.
+.TP
+.B EBUSY
+.RB ( pthread_mutex_destroy )
+The mutex is locked.
+.SH STANDARDS
+POSIX.1-2008.
+.SH NOTES
+The macro
+.B PTHREAD_MUTEX_DEFAULT
+is not defined; the default type has the value of
+.BR PTHREAD_MUTEX_NORMAL .
+.PP
+A mutex with the
+.B PTHREAD_PROCESS_SHARED
+attribute uses a key shared between processes for waiting and waking,
+so it must be placed in memory that is mapped shared.
+.SH SEE ALSO
+.BR pthread_mutex_lock (3),
+.BR pthread_mutexattr_init (3),
+.BR mtx_init (3)

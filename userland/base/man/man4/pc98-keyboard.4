@@ -1,0 +1,95 @@
+.TH PC98-KEYBOARD 4
+.SH NAME
+pc98-keyboard \- NEC PC-98 keyboard
+.SH SYNOPSIS
+.nf
+/dev/input/event\fIN\fP
+.fi
+.PP
+The driver is part of every kernel of the pc9821 and pc9801ns platforms.
+It has no configuration option.
+The event device is made by the input layer,
+.BR hid (4).
+.SH DESCRIPTION
+The keyboard of a PC-98 is an 8251 serial receiver at the I/O ports 0x41 (data)
+and 0x43 (status), and raises the interrupt 1.
+The mouse is a separate device on its own interrupt, and is served by
+.BR pc98-busmouse (4).
+.PP
+The driver makes one event device, with the name
+.B NEC PC-98 keyboard
+and the physical path
+.BR pc98/i8251/kbd0 .
+Its bus type is the host bus, its product number is 1 and its version 1; it has
+no vendor number.
+The device is described as in
+.BR hid (4):
+a program reads the
+.B EV_KEY
+and
+.B EV_SYN
+records of
+.BI /dev/input/event N
+as for any other keyboard.
+A key press is the event value 1 and a release the value 0, and every change is
+followed by an
+.B EV_SYN
+event with the code
+.BR SYN_REPORT .
+.PP
+A key sends one byte.
+Its low seven bits tell the position on the keyboard, and the bit 7 is set for
+the release of that position, so no state is kept between two interrupts.
+The driver takes the byte in the interrupt and acknowledges the line before the
+event is published.
+A byte that the driver does not know produces no event.
+.PP
+The layout is the Japanese one, and the keys are named by their positions.
+The following positions produce events:
+.IP \(bu 3
+the letters, the digits of the main row, and the space, enter, tab, backspace
+and escape keys;
+.IP \(bu 3
+the punctuation keys, as the codes of the keys that stand in the same place on
+an evdev keyboard:
+.BR KEY_MINUS ,
+.BR KEY_EQUAL ,
+.BR KEY_LEFTBRACE ,
+.BR KEY_RIGHTBRACE ,
+.BR KEY_SEMICOLON ,
+.BR KEY_APOSTROPHE ,
+.BR KEY_GRAVE ,
+.BR KEY_BACKSLASH ,
+.BR KEY_COMMA ,
+.B KEY_DOT
+and
+.BR KEY_SLASH ;
+.IP \(bu 3
+the cursor keys, the page up and page down keys, home, insert and delete;
+.IP \(bu 3
+the function keys F1 to F10;
+.IP \(bu 3
+the left shift, right shift, caps lock, left control and left alt keys.
+.PP
+The positions of the numeric keypad, the STOP, COPY and HELP keys, the KANA
+key, the conversion key (henkan) and the ro key are in the driver's table of
+positions, but the kernel has no key code for them and they produce no event.
+The driver makes no auto-repeat events of its own, and does not set the LEDs of
+the keyboard.
+.SH DIAGNOSTICS
+The driver logs nothing of its own.
+When the event device is made, the input layer logs
+.TP
+.BI "input: /dev/input/event" N ": NEC PC-98 keyboard"
+.PP
+If the interrupt 1 is already taken, the driver does not start and its start
+fails with
+.BR EBUSY ;
+then the mouse is started all the same, and the platform reports the first error
+as
+.TP
+.BI "vfs: initialize platform input failed (error " n )
+.SH SEE ALSO
+.BR hid (4),
+.BR pc98-busmouse (4),
+.BR system (4)

@@ -1,0 +1,120 @@
+.TH FGETWC 3
+.SH NAME
+fgetwc, getwc, getwchar, fgetws, ungetwc \- read wide characters from a stream
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <wchar.h>
+.PP
+.BI "wint_t fgetwc(FILE *" stream );
+.BI "wint_t getwc(FILE *" stream );
+.B wint_t getwchar(void);
+.BI "wchar_t *fgetws(wchar_t *" s ", int " n ", FILE *" stream );
+.BI "int ungetwc(wint_t " wc ", FILE *" stream );
+.fi
+.SH DESCRIPTION
+.B fgetwc
+reads the next multibyte character from
+.IR stream ,
+converts it to a wide character, and returns it.
+It reads a byte at a time with
+.BR fgetc (3)
+and passes each to
+.BR mbrtowc (3)
+until a character is complete.
+The conversion state is a local variable of the call, so it does not carry
+over from one call to the next.
+The first call on a stream sets its orientation to wide (see
+.BR fwide (3));
+if the stream is already byte-oriented, or
+.I stream
+is a null pointer, the function fails.
+.PP
+.B getwc
+is
+.B fgetwc
+as a function, not a macro.
+.B getwchar
+is
+.B fgetwc
+applied to the standard input.
+.PP
+.B fgetws
+reads at most
+.I n
+\- 1 wide characters into the array
+.IR s ,
+stops after a newline (which is stored), and ends the string with a null
+wide character.
+It calls
+.BR fgetwc .
+.PP
+.B ungetwc
+pushes
+.I wc
+back onto
+.I stream
+only if it is converted by
+.BR wcrtomb (3)
+to a single byte, that is, if it is an ASCII character.
+A character that needs two or more bytes cannot be pushed back.
+.B ungetwc
+does not check the orientation of the stream.
+.SH RETURN VALUE
+.B fgetwc
+returns the character read.
+At end of file, on an error, or on an invalid byte sequence it returns
+.BR WEOF .
+.B getwc
+and
+.B getwchar
+return the same.
+.PP
+.B fgetws
+returns
+.I s
+on success, and a null pointer if no character was read or if
+.I s
+is null or
+.I n
+is not positive; use
+.BR feof (3)
+and
+.BR ferror (3)
+to tell end of file from an error.
+.PP
+.B ungetwc
+returns
+.I wc
+on success and
+.B WEOF
+on failure, including when
+.I wc
+is
+.BR WEOF .
+.SH ERRORS
+.TP
+.B EILSEQ
+The bytes read are not a valid multibyte character, or end of file occurred
+in the middle of a character.
+.PP
+Errors of reading the stream are those of
+.BR fgetc (3).
+.B ungetwc
+can set
+.B EILSEQ
+when
+.I wc
+cannot be converted.
+.SH STANDARDS
+ISO C (Amendment 1) and POSIX.1-2008.
+.SH NOTES
+Byte input and output functions such as
+.BR fgetc (3)
+do not set the orientation of a stream, so wide input also works on a
+stream that has been used for bytes.
+.SH SEE ALSO
+.BR fputwc (3),
+.BR fwide (3),
+.BR mbrtowc (3)

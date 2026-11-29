@@ -1,0 +1,111 @@
+.TH TMPNAM 3
+.SH NAME
+tmpnam, tmpfile, tempnam \- create temporary file names and files
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <stdio.h>
+.PP
+.BI "char *tmpnam(char *" result );
+.BI "FILE *tmpfile(void);"
+.BI "char *tempnam(const char *" directory ", const char *" prefix );
+.fi
+.SH DESCRIPTION
+.B tmpnam
+builds a name of the form
+.BI /tmp/z pid \- counter
+where
+.I pid
+is the process ID and
+.I counter
+is a number that grows with each call.
+It writes the name to
+.IR result ,
+which must have room for
+.B L_tmpnam
+(32) bytes, or, if
+.I result
+is a null pointer, to a static buffer.
+The existence of the name is not checked.
+.PP
+.B tmpfile
+creates a name with
+.BR tmpnam ,
+opens it with mode
+.B w+
+as
+.BR fopen (3)
+does, and removes the name with
+.BR unlink (2)
+once the file is open.
+The file disappears when the stream is closed.
+.PP
+.B tempnam
+searches for a directory that the process may write to and search, trying in order the value of the environment variable
+.BR TMPDIR ,
+.IR directory ,
+.BR /tmp ,
+and the current directory.
+In the first directory that qualifies it builds a name from the directory, at most the first five characters of
+.IR prefix ,
+eight hexadecimal digits from
+.BR arc4random (3)
+and a four-digit attempt number, and returns it if no file of that name exists.
+It tries up to
+.B TMP_MAX
+names in each directory.
+A null
+.I prefix
+is taken as empty.
+The name is returned in memory from
+.BR malloc (3)
+and is released by the caller with
+.BR free (3).
+.B tempnam
+does not create the file.
+.SH RETURN VALUE
+.B tmpnam
+returns the name.
+.B tmpfile
+returns the stream, or a null pointer on failure.
+.B tempnam
+returns the name, or a null pointer if none could be made.
+.SH ERRORS
+.TP
+.B EEXIST
+.B tempnam
+found no unused name in any directory.
+.PP
+.B tmpfile
+leaves the error of
+.BR fopen (3)
+in
+.IR errno .
+.B tmpnam
+does not set
+.IR errno .
+.SH STANDARDS
+.B tmpfile
+is C89.
+.B tmpnam
+is C89; it is deprecated in C11.
+.B tempnam
+is POSIX.1-2001 and is marked obsolescent.
+.SH NOTES
+.B tmpnam
+and
+.B tempnam
+do not create the file, so another process can create a file of the same name between the call and its use.
+.B tmpfile
+has the same weakness because it does not open the file with exclusive creation.
+Use
+.BR mkstemp (3)
+instead.
+.PP
+.B tmpnam
+with a null argument uses a static buffer and a counter that are not protected against concurrent use.
+.SH SEE ALSO
+.BR mkstemp (3),
+.BR fopen (3),
+.BR unlink (2)

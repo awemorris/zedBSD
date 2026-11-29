@@ -1,0 +1,66 @@
+.TH ULIMIT 3
+.SH NAME
+ulimit \- get and set process limits
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <ulimit.h>
+.PP
+.BI "long ulimit(int " cmd ", ...);"
+.fi
+.SH DESCRIPTION
+.B ulimit
+is an old System V interface; programs should use
+.BR getrlimit (2)
+and
+.BR setrlimit (2).
+.I cmd
+is one of:
+.TP
+.B UL_GETFSIZE
+Return the file size limit, which is always
+.BR LONG_MAX .
+.TP
+.B UL_SETFSIZE
+Set the limit.
+The function reads its second argument, a
+.BR long ,
+and always fails.
+.TP
+.B UL_GETMAXBRK
+Always fails.
+.TP
+.B UL_GETOPENMAX
+Return the maximum number of open descriptors, which is the soft limit
+.B RLIMIT_NOFILE
+as given by
+.BR sysconf (3)
+.RB ( _SC_OPEN_MAX ).
+.SH RETURN VALUE
+The value that was asked for, or \-1 on failure, with
+.I errno
+set.
+.SH ERRORS
+.TP
+.B EINVAL
+.I cmd
+is
+.BR UL_GETMAXBRK ,
+or it is not a known command.
+.TP
+.B EPERM
+.I cmd
+is
+.BR UL_SETFSIZE .
+.SH STANDARDS
+POSIX.1-2008 (XSI), removed from later editions.
+.SH NOTES
+The file size limit that
+.B UL_GETFSIZE
+returns is not read from the resource limit of the process, so
+.BR setrlimit (2)
+does not change it.
+.SH SEE ALSO
+.BR getrlimit (2),
+.BR sysconf (3)

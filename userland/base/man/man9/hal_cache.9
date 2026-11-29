@@ -1,0 +1,83 @@
+.TH HAL_CACHE 9
+.SH NAME
+hal_cache, hal_icache_invalidate_range, hal_dcache_clean_range, hal_dcache_invalidate_range, hal_dcache_clean_invalidate_range, hal_sync_instruction_stream \- cache maintenance
+.SH SYNOPSIS
+.nf
+.B #include <hal/hal.h>
+.PP
+.BI "void hal_icache_invalidate_range(uintptr_t " addr ", size_t " size ");"
+.BI "void hal_dcache_clean_range(uintptr_t " addr ", size_t " size ");"
+.BI "void hal_dcache_invalidate_range(uintptr_t " addr ", size_t " size ");"
+.BI "void hal_dcache_clean_invalidate_range(uintptr_t " addr ", size_t " size ");"
+.BI "void hal_sync_instruction_stream(void *" addr ", size_t " size ");"
+.fi
+.SH DESCRIPTION
+On a machine whose devices do not look at the CPU caches, or whose
+instruction fetch does not look at the data cache, the kernel has to move
+data between the caches and memory by hand.
+These functions act on the range of
+.I size
+bytes from the kernel virtual address
+.IR addr .
+The range is rounded outward to whole cache lines.
+.SS Data cache
+.TP
+.B hal_dcache_clean_range
+Writes the dirty lines of the range back to memory.
+Use it before a device reads memory that the CPU wrote.
+.TP
+.B hal_dcache_invalidate_range
+Discards the lines of the range, so that the next read comes from memory.
+Use it after a device wrote memory that the CPU reads.
+Bytes that share a cache line with the edge of the range are not lost: the
+arm64 port, and the riscv64 board whose controller flushes (the VisionFive
+2), write a dirty line back before they discard it, so for those ports this
+call also cleans.
+.TP
+.B hal_dcache_clean_invalidate_range
+Writes the dirty lines back and discards them.
+.PP
+A port whose devices snoop the caches does nothing in these three: the
+riscv64 QEMU virtual board returns without doing anything.
+The x86_64 port does not define them; its caches are coherent with DMA, and
+the kernel's cache maintenance support is built only for the ports that
+implement them.
+.SS Instruction cache
+.TP
+.B hal_icache_invalidate_range
+Makes the range visible to instruction fetch: discards the instruction cache
+lines of the range.
+The x86_64 port does nothing: that processor keeps its instruction cache
+coherent with stores.
+On arm64 it invalidates the lines to the point of unification and
+synchronizes the instruction stream of the calling processor.
+On riscv64 it is
+.BR hal_sync_instruction_stream .
+.TP
+.B hal_sync_instruction_stream
+Makes code written through the data side visible to instruction fetch.
+On arm64 it cleans the data cache lines of the range to the point of
+unification, invalidates the instruction cache lines, and executes the
+synchronization barriers.
+On riscv64 the range is ignored: the calling hart executes
+.B fence.i
+and every other hart that is up is asked through the firmware to do the same.
+The x86_64 port does not define it.
+.PP
+On arm64 and riscv64 the HAL itself calls
+.B hal_sync_instruction_stream
+when it maps or re-protects a user page with
+.B HAL_SPACE_EXEC
+(see
+.BR hal_space_map (9)
+and
+.BR hal_space_prot (9)).
+The kernel's data cache functions
+.B kern_dcache_clean_range
+and
+.B kern_dcache_invalidate_range
+call the first two data cache functions above.
+.SH SEE ALSO
+.BR hal (9),
+.BR hal_mb (9),
+.BR hal_pmem_map_uncached (9)

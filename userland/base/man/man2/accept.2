@@ -1,0 +1,115 @@
+.TH ACCEPT 2
+.SH NAME
+accept, accept4 \- accept a connection on a socket
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <sys/socket.h>
+.PP
+.BI "int accept(int " descriptor ", struct sockaddr *" address ", socklen_t *" length );
+.BI "int accept4(int " descriptor ", struct sockaddr *" address ", socklen_t *" length ", int " flags );
+.fi
+.SH DESCRIPTION
+.B accept
+takes the first connection that is waiting on the listening socket
+.I descriptor
+(see
+.BR listen (2))
+and returns a new descriptor for it.
+If no connection is waiting, the call blocks until one arrives, unless
+.I descriptor
+is non-blocking.
+.PP
+.I address
+and
+.I length
+either are both NULL or both point to objects.
+In the second case
+.I length
+holds on input the size of the buffer at
+.I address
+and receives on output the real length of the peer address.
+The address is truncated to the size given on input.
+.PP
+.B accept4
+is the same as
+.B accept
+with
+.IR flags ,
+an OR of
+.BR SOCK_NONBLOCK ,
+.B SOCK_CLOEXEC
+and
+.BR SOCK_CLOFORK .
+.B accept
+behaves as
+.B accept4
+with
+.I flags
+equal to 0.
+Any other bit is an error.
+.PP
+The new socket does not inherit the non-blocking state of the listening
+socket; it is non-blocking only if
+.B SOCK_NONBLOCK
+is given.
+.SH RETURN VALUE
+On success, the new descriptor is returned.
+On failure, \-1 is returned and
+.I errno
+is set.
+.SH ERRORS
+.TP
+.B EAGAIN
+The socket is non-blocking and no connection is waiting.
+.TP
+.B EBADF
+.I descriptor
+is not an open descriptor or is not a socket.
+.TP
+.B EFAULT
+.I address
+or
+.I length
+cannot be written.
+In this case the new descriptor is closed again.
+.TP
+.B EINTR
+A signal arrived while waiting.
+.TP
+.B EINVAL
+.I flags
+contains an unknown bit;
+or only one of
+.I address
+and
+.I length
+is NULL;
+or the socket is not listening.
+.TP
+.B EIO
+The protocol reported success but gave no socket.
+.TP
+.B EOPNOTSUPP
+The socket does not support
+.B accept
+or is an
+.B AF_UNIX
+datagram socket.
+.PP
+Lower layers can return further errors, for example when the process has
+too many descriptors open.
+.SH STANDARDS
+.B accept
+is POSIX.1-2008.
+.B accept4
+is POSIX.1-2024; it began as a Linux and BSD extension.
+.SH NOTES
+The descriptor and the memory for the peer address are reserved before the
+call sleeps.
+.SH SEE ALSO
+.BR socket (2),
+.BR bind (2),
+.BR listen (2),
+.BR connect (2)

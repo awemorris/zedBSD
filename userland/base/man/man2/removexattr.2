@@ -1,0 +1,133 @@
+.TH REMOVEXATTR 2
+.SH NAME
+removexattr, lremovexattr, fremovexattr \- remove an extended attribute
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <sys/xattr.h>
+.PP
+.BI "int removexattr(const char *" path ", const char *" name );
+.BI "int lremovexattr(const char *" path ", const char *" name );
+.BI "int fremovexattr(int " fd ", const char *" name );
+.fi
+.SH DESCRIPTION
+These functions remove the extended attribute
+.I name
+from a file.
+.PP
+.B removexattr
+takes the file from
+.IR path ,
+following a symbolic link in the last component.
+.B lremovexattr
+does not follow it, and removes an attribute of the link itself.
+.B fremovexattr
+takes the file from the open descriptor
+.IR fd .
+.PP
+.I name
+is a string of at most 255 bytes, which must not be empty.
+It begins with a namespace:
+.TP
+.B user.
+Attributes of the file's users.
+The name needs at least one character after the prefix.
+Removing needs write permission on the file.
+.TP
+.BR system. ", " security.
+Only the superuser may use these.
+The name
+.B system.zedbsd.quota
+is refused even for the superuser.
+.PP
+A name in any other namespace, such as
+.BR trusted. ,
+fails with
+.BR EOPNOTSUPP .
+.PP
+On success the change time of the file is updated.
+.SH RETURN VALUE
+On success, 0 is returned.
+On failure, \-1 is returned and
+.I errno
+is set.
+.SH ERRORS
+.TP
+.B EACCES
+A
+.B user.
+attribute is removed without write permission on the file, or search permission
+is denied for a directory on the path.
+.TP
+.B EBADF
+.RB ( fremovexattr )
+.I fd
+is not an open descriptor, or has no file behind it.
+.TP
+.B EFAULT
+.I path
+or
+.I name
+is outside the accessible address space.
+.TP
+.B EINVAL
+.I name
+is empty.
+The process has no credentials or no working directory information.
+.TP
+.B ELOOP
+.RB ( removexattr ,
+.BR lremovexattr )
+More than 40 symbolic links were met while resolving
+.IR path .
+.TP
+.B ENAMETOOLONG
+.I name
+does not fit in 256 bytes including the terminating null byte, or
+.I path
+does not fit in 256 bytes or has a component longer than 255 bytes.
+.TP
+.B ENODATA
+The file has no attribute
+.IR name .
+.TP
+.B ENOENT
+.RB ( removexattr ,
+.BR lremovexattr )
+.I path
+is empty, or a component of it does not exist.
+.TP
+.B ENOTDIR
+.RB ( removexattr ,
+.BR lremovexattr )
+A component of
+.I path
+other than the last is not a directory.
+.TP
+.B EOPNOTSUPP
+The namespace of
+.I name
+is not supported, or the file system has no extended attributes.
+.TP
+.B EPERM
+.I name
+is in
+.B system.
+or
+.B security.
+and the caller is not the superuser.
+.TP
+.B EROFS
+The file system is mounted read-only.
+.PP
+The file system can return further errors.
+.SH STANDARDS
+Not in POSIX.
+The interface follows the Linux
+.I <sys/xattr.h>
+one.
+.SH SEE ALSO
+.BR getxattr (2),
+.BR listxattr (2),
+.BR setxattr (2)

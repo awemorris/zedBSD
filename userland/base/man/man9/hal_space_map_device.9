@@ -1,0 +1,135 @@
+.TH HAL_SPACE_MAP_DEVICE 9
+.SH NAME
+hal_space_map_device, hal_space_unmap_device \- map device memory into the kernel
+.SH SYNOPSIS
+.nf
+.B #include <hal/hal.h>
+.PP
+.BI "int hal_space_map_device(hal_physaddr_t " paddr ", size_t " size ", uint32_t " attr ", void **" vaddr ");"
+.BI "int hal_space_unmap_device(void *" vaddr ", size_t " size ");"
+.fi
+.SH DESCRIPTION
+RAM is mapped in the kernel half of every space (see
+.BR hal_pmem_to_kernel (9))
+and needs no call.
+Device memory (the registers and memory of devices, the framebuffer) is not,
+and a driver gets a kernel address for it with these functions.
+.TP
+.B hal_space_map_device
+Maps the device physical range of
+.I size
+bytes from
+.I paddr
+into the kernel and stores in
+.I *vaddr
+the address to use.
+The HAL owns the window of kernel address space that is used for device
+mappings, so the caller receives the address the HAL chose.
+.I attr
+is the OR of the
+.B HAL_SPACE_
+attributes of
+.BR hal_space (9).
+The mapping is never executable.
+.TP
+.B hal_space_unmap_device
+Ends the use of a mapping made by
+.BR hal_space_map_device .
+.I vaddr
+and
+.I size
+are the address that was returned and the size that was mapped.
+.SS Differences between the ports
+.TP
+x86_64
+.I attr
+must include
+.B HAL_SPACE_READ
+or
+.BR HAL_SPACE_WRITE ,
+must not include
+.BR HAL_SPACE_EXEC ,
+and may include only the bits of
+.BR HAL_SPACE_READ ,
+.BR HAL_SPACE_WRITE ,
+.BR HAL_SPACE_NOCACHE ,
+.BR HAL_SPACE_WRITETHRU ,
+.B HAL_SPACE_DEVICE
+and
+.BR HAL_SPACE_WC ;
+.B HAL_SPACE_WRITETHRU
+is not supported
+.RB ( HAL_ERR_UNSUPPORTED ),
+and
+.B HAL_SPACE_WC
+cannot be combined with
+.BR HAL_SPACE_NOCACHE ,
+.B HAL_SPACE_WRITETHRU
+or
+.BR HAL_SPACE_DEVICE .
+The range must lie within the physical address width of the processor.
+The legacy windows (the VGA memory and the interrupt controllers' pages) are
+fixed and permanent; other ranges get pages in a window that all processes
+share.
+Unmapping retires the translations on every processor first, and a window
+that is fixed stays.
+.TP
+arm64
+The address returned is the direct-map alias of the physical address.
+RAM is returned as it is, cached.
+A device range gets uncached, never-executable mappings of every 2 MiB
+block it touches.
+.B HAL_SPACE_EXEC
+returns
+.BR HAL_ERR_INVALID ;
+.B HAL_SPACE_WC
+returns
+.BR HAL_ERR_UNSUPPORTED .
+The blocks are shared by all drivers and permanent: unmapping only checks
+that the range is in the window and releases the caller's claim.
+.TP
+riscv64
+The device is reached at the base of the device window plus
+.IR paddr .
+RAM is returned as its direct-map address.
+.B HAL_SPACE_EXEC
+returns
+.BR HAL_ERR_INVALID ;
+.B HAL_SPACE_WC
+and
+.B HAL_SPACE_WRITETHRU
+return
+.BR HAL_ERR_UNSUPPORTED .
+The entries are permanent aliases shared by every driver of a block and
+unmapping removes nothing.
+.PP
+On arm64 and riscv64 a range that is partly RAM and partly device is refused
+with
+.BR HAL_ERR_INVALID .
+A request for exactly the range of the boot framebuffer is answered with the
+window that the early console already draws through, which passes to the
+kernel's console once it prints.
+.SH RETURN VALUES
+.B HAL_OK
+on success.
+.SH ERRORS
+.TP
+.B HAL_ERR_INVALID
+.I vaddr
+is null or
+.I size
+is 0; the range is beyond what the port can map; an attribute is not
+acceptable (see above); or, for
+.BR hal_space_unmap_device ,
+the address was not given out by
+.BR hal_space_map_device .
+.TP
+.B HAL_ERR_UNSUPPORTED
+The attributes cannot be given on this port.
+.TP
+.B HAL_ERR_NOMEM
+A page table for the mapping could not be allocated.
+.SH SEE ALSO
+.BR hal_space (9),
+.BR hal_mmio (9),
+.BR hal_pmem (9)

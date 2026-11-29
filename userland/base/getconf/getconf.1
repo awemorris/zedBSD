@@ -1,0 +1,36 @@
+.TH GETCONF 1
+.SH NAME
+getconf \- write configuration values
+.SH SYNOPSIS
+\fBgetconf\fR [\fB\-v\fR \fIspecification\fR] \fIvariable\fR [\fIpathname\fR]
+.br
+\fBgetconf\fR [\fB\-v\fR \fIspecification\fR] \fB\-a\fR [\fIpathname\fR]
+.SH DESCRIPTION
+Write the value of a system configuration variable (such as \fBPATH_MAX\fR or \fB_POSIX_VERSION\fR, in the form of \fBsysconf\fR, \fBconfstr\fR and \fBpathconf\fR). Variables that depend on a path take the \fIpathname\fR. With \fB\-a\fR, write all of them.
+.SH OPTIONS
+.TP
+\fB\-v\fR \fIspecification\fR
+Use the values of this programming environment.
+.TP
+\fB\-a\fR
+Write all variables.
+.SH EXIT STATUS
+.TP
+0
+Success.
+.TP
+1
+The variable is not known or has no value.
+.TP
+2
+The usage was wrong.
+.SH EXAMPLES
+Write the longest path:
+.RS
+.EX
+getconf PATH_MAX /
+.EE
+.RE
+.SH SEE ALSO
+.BR sysctl (8),
+.BR uname (1)

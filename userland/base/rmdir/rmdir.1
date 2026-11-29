@@ -1,0 +1,23 @@
+.TH RMDIR 1
+.SH NAME
+rmdir \- remove directories
+.SH SYNOPSIS
+\fBrmdir\fR [\fB\-p\fR] \fIdir\fR...
+.SH DESCRIPTION
+Remove each \fIdir\fR, which must be empty. With \fB\-p\fR the pathname is then cut at its last component, again and again, and each shorter pathname is removed too, as \fBrmdir a/b/c\fR, \fBrmdir a/b\fR and \fBrmdir a\fR would; the first that cannot be removed stops that operand.
+.SH OPTIONS
+.TP
+\fB\-p\fR
+Remove the parent directories too.
+.SH EXIT STATUS
+0 on success, nonzero if a directory could not be removed.
+.SH EXAMPLES
+Remove a chain of empty directories:
+.RS
+.EX
+rmdir \-p a/b/c
+.EE
+.RE
+.SH SEE ALSO
+.BR rm (1),
+.BR mkdir (1)

@@ -1,0 +1,39 @@
+.TH TIC 1
+.SH NAME
+tic \- compile terminal descriptions
+.SH SYNOPSIS
+\fBtic\fR [\fB\-o\fR \fIdirectory\fR] \fIsource\fR...
+.SH DESCRIPTION
+Read each \fIsource\fR file (or standard input for \fB\-\fR), which holds descriptions of terminals in the terminfo source form, and write the compiled description of each terminal name in them into the directory of descriptions as \fB\fIname\fB.zti\fR. The directory is made if it does not exist. The names of an entry are separated by \fB|\fR; a name with a space in it is the long name. Every name of the entry gets its own file.
+.PP
+An entry begins on a line that is not indented; the lines that follow and are indented continue it. Fields are separated by commas. \fB\fIname\fB\fR is a boolean capability, \fB\fIname\fB#\fInumber\fB\fR a number, \fB\fIname\fB=\fIstring\fB\fR a string, and \fB\fIname\fB@\fR cancels a capability (it is left out). Each file is written under a temporary name, read back to check it, and renamed. The \fBuse=\fR inheritance of other terminfo compilers is not supported: an entry that has it is refused, so an entry must be complete.
+.PP
+A description is a text file named \fB\fIname\fB.zti\fR in the directory of the terminal descriptions. Its first line is \fBZEDTERM 1\fR. The line \fBname:longname=\fR\fItext\fR gives the long name; each capability is a line \fBbool:\fR\fIname\fR\fB=0\fR or \fB1\fR, \fBnum:\fR\fIname\fR\fB=\fR\fInumber\fR or \fBstr:\fR\fIname\fR\fB=\fR\fIstring\fR. A string is written with the escapes \fB\eE\fR (escape), \fB\er\fR, \fB\en\fR, \fB\eb\fR, \fB\ea\fR and the parameter codes of terminfo strings such as \fB%p1%d\fR. Blank lines and lines that start with \fB#\fR are skipped.
+.SH OPTIONS
+.TP
+\fB\-o\fR \fIdirectory\fR
+The directory to write to (default \fB/lib/terminfo\fR).
+.SH FILES
+.TP
+/lib/terminfo/*.zti
+The default place of the compiled descriptions.
+.SH EXIT STATUS
+.TP
+0
+Success.
+.TP
+1
+An error, for example a source could not be read or an entry is not valid.
+.TP
+2
+The usage was wrong.
+.SH EXAMPLES
+Compile a description into a private directory:
+.RS
+.EX
+tic \-o $HOME/terminfo xterm\-mine.ti
+.EE
+.RE
+.SH SEE ALSO
+.BR infocmp (1),
+.BR tput (1)

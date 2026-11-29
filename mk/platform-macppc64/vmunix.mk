@@ -102,6 +102,8 @@ KERN_SOURCES += \
 	src/drivers/disklabel/gpt.c \
 	src/drivers/disklabel/pcat.c \
 	src/drivers/disklabel/mbr.c
+# The manual pages (man4/NAME.4) of the drivers above.
+KERN_MANPAGES += mac99-ata mac99-pmu sungem mac99-fan serial-console
 
 VMUNIX_OBJS := \
 	$(patsubst %.c,$(BUILD)/%.o,$(KERN_SOURCES)) \

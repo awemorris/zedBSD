@@ -1,0 +1,74 @@
+.TH FIDOCTL 1
+.SH NAME
+fidoctl \- work with a FIDO2 security key
+.SH SYNOPSIS
+\fBfidoctl\fR \fBlist\fR
+.br
+\fBfidoctl\fR [\fB\-d\fR \fInode\fR] \fBinfo\fR | \fBset\-pin\fR | \fBchange\-pin\fR
+.br
+\fBfidoctl\fR [\fB\-d\fR \fInode\fR] [\fB\-p\fR] \fBregister\fR \fIrp\fR \fIuser\fR
+.br
+\fBfidoctl\fR [\fB\-d\fR \fInode\fR] [\fB\-p\fR] [\fB\-s\fR] \fBassert\fR \fIrp\fR \fIcredential\fR
+.br
+\fBfidoctl\fR [\fB\-s\fR] \fBverify\fR \fIrp\fR \fIcredential\fR \fIkey\fR \fIclient\-data\-hash\fR \fIauth\-data\fR \fIsignature\fR
+.SH DESCRIPTION
+Show the information of a FIDO2 security key, set or change its PIN, make a credential, ask for an assertion and check one. Without \fB\-d\fR the first key listed is used, taken for this program alone while it runs; with no USB key, the first key held to an NFC reader (a smart card slot \fB/dev/smartcard\fR\fIn\fR that has a card) is used. A PIN never comes from the command line; it is read from standard input (the terminal, with the echo off if it is one). Bytes are written and read as hexadecimal. Each answer is a line \fBNAME VALUE\fR; an error is a line on standard error. A command may wait up to 30 seconds, for a touch of the key among other things.
+.SH OPTIONS
+.TP
+\fB\-d\fR \fInode\fR
+Use the key at this device node.
+.TP
+\fB\-p\fR
+Read the PIN from standard input and ask the key to verify the user.
+.TP
+\fB\-s\fR
+Ask for (or, with \fBverify\fR, accept) an assertion without the presence of the user: no touch is needed.
+.SH OPERANDS
+.TP
+\fBlist\fR
+Write the keys found (and the cards, as \fBcard\fR lines).
+.TP
+\fBinfo\fR
+Write the information of the key.
+.TP
+\fBset\-pin\fR
+Set the first PIN of the key; the new PIN is read from standard input.
+.TP
+\fBchange\-pin\fR
+Change the PIN: the current PIN, then the new one, are read from standard input.
+.TP
+\fBregister\fR \fIrp\fR \fIuser\fR
+Make a new credential for the relying party \fIrp\fR and the user \fIuser\fR; write the ID of the credential, its COSE public key and its signature count.
+.TP
+\fBassert\fR \fIrp\fR \fIcredential\fR
+Ask the key for an assertion for the credential, over a new random client data hash, and write it.
+.TP
+\fBverify\fR \fIrp\fR \fIcredential\fR \fIkey\fR \fIclient\-data\-hash\fR \fIauth\-data\fR \fIsignature\fR
+Check an assertion with the public key alone; no key is needed.
+.SH EXIT STATUS
+.TP
+0
+Success.
+.TP
+1
+An error.
+.TP
+2
+The usage was wrong.
+.SH EXAMPLES
+List the keys:
+.RS
+.EX
+fidoctl list
+.EE
+.RE
+.PP
+Make a credential with the PIN:
+.RS
+.EX
+fidoctl \-p register example.org awe
+.EE
+.RE
+.SH SEE ALSO
+.BR passkey-fido2 (8),
+.BR passkey (8)

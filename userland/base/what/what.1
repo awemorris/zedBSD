@@ -1,0 +1,34 @@
+.TH WHAT 1
+.SH NAME
+what \- show identification strings in files
+.SH SYNOPSIS
+\fBwhat\fR \fIfile\fR...
+.SH DESCRIPTION
+The programs \fBadmin\fR, \fBget\fR, \fBdelta\fR, \fBprs\fR, \fBval\fR, \fBwhat\fR, \fBsact\fR, \fBunget\fR, \fBrmdel\fR and \fBsccs\fR are one program; it does the work that the name it was started under chooses. This page is for \fBwhat\fR: it searches each \fIfile\fR for the string \fB@(#)\fR and writes what follows it, up to a newline, a \fB"\fR, a \fB>\fR or a null byte, on a line that starts with a tab. Each \fIfile\fR is read as a whole; it need not be an SCCS file, and it may be a program.
+.SH EXIT STATUS
+.TP
+0
+Success.
+.TP
+1
+At least one file could not be read.
+.TP
+2
+No file was named.
+.SH EXAMPLES
+Show the version strings of a program:
+.RS
+.EX
+what /bin/ls
+.EE
+.RE
+.SH SEE ALSO
+.BR admin (1),
+.BR get (1),
+.BR delta (1),
+.BR prs (1),
+.BR val (1),
+.BR sact (1),
+.BR unget (1),
+.BR rmdel (1),
+.BR sccs (1)

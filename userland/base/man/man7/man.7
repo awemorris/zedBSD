@@ -1,0 +1,197 @@
+.TH MAN 7
+.SH NAME
+man \- the macros and escapes of a manual page
+.SH DESCRIPTION
+A manual page is a text file written with a small set of roff macros.
+.BR man (1)
+formats the page itself; no separate formatter is run.
+This page lists what the formatter understands.
+A page that keeps to this list is formatted as intended; a request that is
+not in the list is dropped together with its arguments, and the text of the
+page still shows.
+.PP
+The page of a command or function named
+.I name
+in section
+.I N
+is kept in the file
+.IB name . N
+under a directory
+.BI man N
+of the manual path.
+.SS Lines
+A line that begins with a period or an apostrophe is a request, the name of
+a macro with its arguments.
+Any other line is text.
+Text is cut into words and filled into lines no longer than the page,
+except between
+.B .nf
+and
+.B .fi
+or between
+.B .EX
+and
+.BR .EE ,
+where each source line is one line of output.
+.PP
+The arguments of a request are separated by blanks.
+A double quote begins an argument that may hold blanks; two double quotes
+inside stand for one.
+At most nine arguments are read.
+A line that begins with
+.B .\e"
+is a comment.
+A text line that begins with a period or an apostrophe is written with
+.B \e&
+in front of it.
+.SS Structure
+.TP
+.BI .TH " name section date source manual"
+Begins the page; it comes first.
+The name and the section show in the heading and the foot of the page as
+.IB name ( section ) .
+The date and the source are shown in the foot.
+When
+.I manual
+is not given, the heading line carries the name of the manual that belongs
+to the section:
+General Commands (1), System Calls (2), Library Functions (3), Kernel
+Interfaces (4), File Formats (5), Games (6), Miscellaneous Information (7),
+System Manager's (8) and Kernel Developer's (9).
+.TP
+.BI .SH " heading"
+Begins a section.
+Without arguments the heading is the next line.
+The heading is shown in bold at the left edge, and the text of the section
+is indented.
+.TP
+.BI .SS " heading"
+Begins a subsection, a heading with a smaller indent.
+.TP
+.B .PP
+Begins a paragraph at the margin.
+.B .LP
+and
+.B .P
+mean the same.
+.TP
+.BI .TP " [indent]"
+Begins a paragraph with a hanging tag.
+The next line is the tag; the body follows it.
+The optional indent is kept for the paragraphs that follow.
+.TP
+.BI .IP " [tag [indent]]"
+Begins an indented paragraph, with the tag at the margin when one is given.
+.TP
+.BI .RS " [indent]"
+Moves the margin to the right.
+.B .RS
+may be nested.
+.TP
+.B .RE
+Takes the margin back to where the last
+.B .RS
+found it.
+.TP
+.BI .sp " [lines]"
+Leaves blank lines.
+.TP
+.B .br
+Ends the line without starting a paragraph.
+.TP
+.BR .nf ", " .fi
+Stop and start the filling of text.
+.B .EX
+and
+.B .EE
+do the same and are meant for examples; they are written between
+.B .RS
+and
+.BR .RE .
+.SS Fonts
+.TP
+.BI .B " words"
+Sets the words in bold.
+.TP
+.BI .I " words"
+Sets the words in italics; a terminal that cannot show italics underlines them.
+.TP
+.BI .SB " words"
+Sets the words in bold.
+.TP
+.BI .SM " words"
+Sets the words in the font in use.
+.PP
+Without arguments, each of these four applies to the next line of text.
+.TP
+.B ".BR, .BI, .IR, .RB, .RI, .IB"
+The words are set in the two fonts by turns and joined without a blank,
+as named: B and R, B and I, I and R, R and B, R and I, I and B.
+A page reference such as
+.BR man (1)
+is written with
+.BR .BR .
+.PP
+On a terminal, bold and italic words are marked for the pager; when the
+output is not a terminal, they are written as plain text.
+.SS Escapes
+.TP
+.B \efB, \efI, \efR, \efP
+Select bold, italic, roman, or the font before.
+.TP
+.B \e\-
+A minus sign or a hyphen that is not to be broken.
+Write it for hyphens in the names of commands and options.
+.TP
+.B \ee, \e\e
+A backslash.
+.TP
+.B \e&
+Nothing; it stops the text that follows from being read as a request, and
+separates characters.
+.TP
+.BR \e(em ", " \e(en
+A dash.
+Other special characters in the form
+.BI \e( xx
+or
+.BI \e[ name ]
+that are shown as plain text are the quotes
+.BR \e(lq ,
+.BR \e(rq ,
+.BR \e(oq ,
+.BR \e(cq
+and
+.BR \e(aq ,
+the bullet
+.BR \e(bu ,
+the bracket pair
+.BR \e(lB
+and
+.BR \e(rB ,
+and
+.BR \e(co .
+.TP
+.B \e<space>
+A space that does not break the line.
+.SS Page names and files
+The first section is NAME, with one line
+.IB name " \e\- " description
+for a page, and the names separated by commas for a page that has several.
+.BR "man \-k"
+searches this line.
+.PP
+A page may consist of the single line
+.BI ".so man" N / name . N
+when it is another name of a page.
+It is shown as the page that the line names.
+.PP
+Sections usually follow this order: SYNOPSIS, DESCRIPTION, OPTIONS,
+EXIT STATUS, ENVIRONMENT, FILES, EXAMPLES, SEE ALSO, BUGS.
+.SH FILES
+.TP
+.I /usr/share/man/man section / name . section
+The pages.
+.SH SEE ALSO
+.BR man (1),
+.BR hier (7)

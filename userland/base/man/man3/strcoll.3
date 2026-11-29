@@ -1,0 +1,77 @@
+.TH STRCOLL 3
+.SH NAME
+strcoll, strcoll_l, strxfrm, strxfrm_l \- compare and transform strings for collation
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <string.h>
+.PP
+.BI "int strcoll(const char *" left ", const char *" right );
+.BI "int strcoll_l(const char *" left ", const char *" right ", locale_t " locale );
+.BI "size_t strxfrm(char *" destination ", const char *" source ", size_t " count );
+.BI "size_t strxfrm_l(char *" destination ", const char *" source ", size_t " count ", locale_t " locale );
+.fi
+.SH DESCRIPTION
+.B strcoll
+compares two strings by the collation order of the current locale.
+In zedBSD it calls
+.BR strcmp (3):
+the order is always the order of the byte values.
+.PP
+.B strxfrm
+transforms
+.I source
+into a string that
+.BR strcmp (3)
+orders the same way as
+.B strcoll
+orders
+.IR source .
+In zedBSD the transformation is the identity.
+If
+.I destination
+is not null and
+.I count
+is not 0, it copies at most
+.I count
+\- 1 bytes of
+.I source
+and writes a terminating NUL byte.
+.PP
+.B strcoll_l
+and
+.B strxfrm_l
+take a locale argument and ignore it, calling
+.B strcoll
+and
+.BR strxfrm .
+.SH RETURN VALUE
+.B strcoll
+and
+.B strcoll_l
+return the value of
+.BR strcmp (3).
+.PP
+.B strxfrm
+and
+.B strxfrm_l
+return the length of
+.IR source .
+If the return value is
+.I count
+or more, the result was truncated.
+.PP
+No function sets
+.IR errno .
+.SH STANDARDS
+.B strcoll
+and
+.B strxfrm
+conform to ISO C.
+The
+.B _l
+forms conform to POSIX.1-2008.
+.SH SEE ALSO
+.BR strcmp (3),
+.BR wcscoll (3)

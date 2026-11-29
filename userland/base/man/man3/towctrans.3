@@ -1,0 +1,62 @@
+.TH TOWCTRANS 3
+.SH NAME
+towctrans, wctrans, towctrans_l, wctrans_l \- wide character mapping by name
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <wctype.h>
+.PP
+.BI "wctrans_t wctrans(const char *" name );
+.BI "wint_t towctrans(wint_t " wc ", wctrans_t " transform );
+.BI "wctrans_t wctrans_l(const char *" name ", locale_t " locale );
+.BI "wint_t towctrans_l(wint_t " wc ", wctrans_t " transform ", locale_t " locale );
+.fi
+.SH DESCRIPTION
+.B wctrans
+looks up a character mapping by name.
+Only two names exist: "tolower", which gives 1, and "toupper", which
+gives 2.
+.PP
+.B towctrans
+applies the mapping
+.I transform
+to the wide character
+.IR wc :
+1 calls
+.BR towlower (3),
+2 calls
+.BR towupper (3).
+Any other value of
+.I transform
+is not checked and leaves
+.I wc
+unchanged.
+.PP
+The
+.B _l
+forms take a locale argument that they do not use and do not check; they
+return the value of the function without
+.BR _l .
+.SH RETURN VALUE
+.B wctrans
+returns 1 for "tolower", 2 for "toupper", and 0 for any other name or a
+null pointer.
+.B towctrans
+returns the converted character, or
+.I wc
+for an invalid
+.IR transform .
+The functions do not set
+.IR errno .
+.SH STANDARDS
+.B wctrans
+and
+.B towctrans
+conform to ISO C (Amendment 1) and POSIX.1-2008.
+The
+.B _l
+forms conform to POSIX.1-2008.
+.SH SEE ALSO
+.BR towlower (3),
+.BR wctype (3)

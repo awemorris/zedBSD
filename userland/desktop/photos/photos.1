@@ -1,0 +1,49 @@
+.TH PHOTOS 1
+.SH NAME
+photos \- photo library of the desktop
+.SH SYNOPSIS
+\fBphotos\fR [\fB\-\-width=\fR\fIn\fR] [\fB\-\-height=\fR\fIn\fR] [\fB\-\-timeout\-s=\fR\fIn\fR] [\fB\-\-import=\fR\fIpath\fR]
+.SH DESCRIPTION
+\fBphotos\fR shows the photos of the library, in \fB~/Pictures/Media\fR, as a grid of thumbnails by time, with favorites, albums and a slideshow. The File menu has Import Photo..., Import Folder..., Refresh and Quit (\fBCtrl+Q\fR); the Photo menu has Favorite, Rotate Left, Rotate Right, Add to Album..., Slideshow and Back to Photos. An import takes a photo, or all the photos of the folder, chosen in the file chooser, into the library. What the view changes (favorites, rotation, albums) is written to the library's database; the database is kept by \fBmediastorage\fR, which the compositor runs. The pictures the view wants are made in a background thread, and the thumbnails are kept in \fB$XDG_CACHE_HOME/keiland/photos\fR. What happens is logged to standard error as \fBPHOTOS\fR lines, which are for tests.
+.SH OPTIONS
+.TP
+\fB\-\-width=\fR\fIn\fR, \fB\-\-height=\fR\fIn\fR
+The size of the window (default 1040x700).
+.TP
+\fB\-\-import=\fR\fIpath\fR
+Import this photo, or the photos of this folder, before the window opens.
+.TP
+\fB\-\-timeout\-s=\fR\fIn\fR
+Close the window after this many seconds, as if it were closed. It is for tests.
+.SH ENVIRONMENT
+.TP
+HOME
+The library is \fBPictures/Media\fR in it.
+.TP
+XDG_CACHE_HOME
+The thumbnails are kept in \fBkeiland/photos\fR in it (default \fB~/.cache\fR).
+.SH FILES
+.TP
+~/Pictures/Media
+The library: the photos and the database (tab\-separated \fB.tsv\fR files by month, and the albums).
+.SH EXIT STATUS
+.TP
+0
+The window was closed.
+.TP
+1
+The application could not be started.
+.TP
+2
+The usage was wrong.
+.SH EXAMPLES
+Import a folder and show the library:
+.RS
+.EX
+photos \-\-import=$HOME/Downloads/holiday
+.EE
+.RE
+.SH SEE ALSO
+.BR mediastorage (1),
+.BR imageview (1),
+.BR files (1)

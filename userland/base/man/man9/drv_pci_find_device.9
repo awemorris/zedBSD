@@ -1,0 +1,84 @@
+.TH DRV_PCI_FIND_DEVICE 9
+.SH NAME
+drv_pci_find_device, drv_pci_find_id, drv_pci_find_class \- find PCI functions by address, identifiers or class
+.SH SYNOPSIS
+.nf
+.B #include <drivers/pci/pci.h>
+.PP
+.BI "struct drv_pci_device *drv_pci_find_device(const struct drv_pci_address *" address ");"
+.BI "struct drv_pci_device *drv_pci_find_id(uint16_t " vendor ", uint16_t " product ,
+.BI "    struct drv_pci_device *" after ");"
+.BI "struct drv_pci_device *drv_pci_find_class(uint32_t " class_code ", uint32_t " mask ,
+.BI "    struct drv_pci_device *" after ");"
+.fi
+.SH DESCRIPTION
+These functions look for a function among those the scans have found.
+They return a pointer to the function, which the core keeps for the life of
+its bus, or a null pointer when there is none.
+.PP
+.B drv_pci_find_device
+returns the function at
+.IR address ,
+looking on every root bus and on every bus behind a bridge.
+Only the segment, bus, device and function are compared.
+It returns a null pointer when
+.I address
+is null or no function has that address.
+.PP
+.B drv_pci_find_id
+returns a function whose vendor identifier is
+.I vendor
+and whose product identifier is
+.IR product ;
+there is no wildcard.
+.PP
+.B drv_pci_find_class
+returns a function whose class code agrees with
+.I class_code
+in the bits that are set in
+.IR mask ;
+a
+.I mask
+of 0xffffff compares the whole class, and 0xffff00 leaves the programming
+interface out.
+.PP
+Both searches can be repeated to visit every match.
+With a null
+.I after
+they start at the beginning; with a function that an earlier call returned
+they continue with the function that follows it.
+The order is that of the lists of the core: root buses in the order of their
+listing and, on each bus, the function found last first.
+.SH EXAMPLES
+Visit every function of the class "serial bus, USB, xHCI" (base class 0x0c,
+subclass 0x03, programming interface 0x30).
+.PP
+.RS
+.nf
+.EX
+#include <drivers/pci/pci.h>
+
+unsigned
+count_xhci(void)
+{
+	struct drv_pci_device *device = NULL;
+	unsigned count = 0;
+
+	while ((device = drv_pci_find_class(0x0c0330, 0xffffff,
+	    device)) != NULL)
+		count++;
+	return count;
+}
+.EE
+.fi
+.RE
+.SH SEE ALSO
+.BR pci (9),
+.BR drv_pci_init (9),
+.BR drv_pci_device_vendor (9)
+.SH BUGS
+.B drv_pci_find_id
+and
+.B drv_pci_find_class
+look only at the functions on root buses; a function behind a bridge is not
+found.

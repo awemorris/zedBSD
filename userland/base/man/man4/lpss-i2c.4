@@ -1,0 +1,111 @@
+.TH LPSS-I2C 4
+.SH NAME
+lpss-i2c, i2c \- I2C bus framework and the Intel LPSS I2C controllers
+.SH SYNOPSIS
+.nf
+CONFIG_DRIVER_I2C=y
+CONFIG_DRIVER_PCI_LPSS_I2C=y
+.fi
+.PP
+The framework (CONFIG_DRIVER_I2C) has no device node, and neither has
+the controller driver.
+The controller driver needs
+.BR pci (4).
+.SH DESCRIPTION
+.SS The I2C bus framework
+The framework keeps the list of the I2C buses of the machine.
+A driver for a controller registers a bus with it, with the PCI address of the
+controller and the function that makes a transfer.
+There is room for eight buses; the next registration fails with
+.BR ENOSPC .
+A bus is never removed.
+.PP
+A driver for a device on the bus (a client) finds the bus by the ACPI path of
+its controller, which the device's
+.B I2cSerialBus
+resource names.
+The framework evaluates the
+.B _ADR
+of that device and takes the bus whose controller is the PCI device and function it
+gives, on bus 0 of segment 0, where the chipset's serial I/O controllers are.
+When there is none, the search fails with
+.BR ENODEV .
+A transfer is a write followed, in the same transaction, by a read, to a 7-bit
+address at a speed that the client names; the transfers of a bus are made one
+at a time.
+The only client at present is
+.BR i2c-hid (4).
+The I2C bus of the PowerMac platform uses the same framework.
+.PP
+The framework gives nothing to programs: there is no device node and no
+request that a program can make.
+.SS The LPSS I2C controllers
+The
+.B lpss-i2c
+driver attaches to the I2C controllers of the Intel chipsets' low power
+subsystem.
+Each is a PCI function with a Synopsys DesignWare I2C core.
+The driver matches vendor 0x8086 and these device numbers:
+.TP
+Alder Lake (six controllers)
+0x51e8, 0x51e9, 0x51ea, 0x51eb, 0x51c5 and 0x51c6.
+.TP
+Tiger Lake-LP (eight controllers)
+0xa0e8, 0xa0e9, 0xa0ea, 0xa0eb, 0xa0c5, 0xa0c6, 0xa0d8 and 0xa0d9.
+.PP
+At attach the driver brings the function to the D0 power state, maps its first
+BAR, lets the core out of reset, checks that the core reports the component
+type of the DesignWare I2C core, and registers the bus.
+The controller is a master.
+Its speed is chosen for each transfer by the client: at 400 kHz or above the
+fast mode is used, and the standard mode (100 kHz) below it.
+The clock counts are made from the input clock of the chipset generation, 133
+MHz on Alder Lake and 120 MHz on Tiger Lake-LP.
+.PP
+A transfer does not use the interrupt of the controller.
+The driver puts the commands in the transmit FIFO, takes the bytes from the
+receive FIFO and sleeps for a tick when neither moved.
+A transfer is given 100 ms.
+The core is turned off between transfers.
+A transfer fails with
+.B EINVAL
+when it has no bytes to write or read or the address does not fit 7 bits, with
+.B ENXIO
+when no device acknowledges the address, with
+.B ETIMEDOUT
+when the time is up, and with
+.B EIO
+for any other abort.
+.PP
+The driver takes part in S0 idle (see
+.BR pci (4)):
+the bus is held so that a transfer under way ends and the later ones wait, the
+core is turned off, and on resume the core is started again and the bus is
+released.
+A controller is never detached.
+.SH DIAGNOSTICS
+.TP
+.BI "lpss-i2c: " bb : dd . f " ready, FIFO tx " t " rx " r ", clock " k " kHz"
+A controller is ready and its bus is registered.
+.TP
+.BI "lpss-i2c: attach failed while powering on (" error )
+.TP
+.BI "lpss-i2c: attach failed while starting the core (" error )
+.TP
+.BI "lpss-i2c: bus registration failed (" error )
+The attach stopped at that step.
+.TP
+.BI "lpss-i2c: the core did not start after the resume (" error )
+The bus of that controller fails its transfers after the resume.
+.TP
+.BI "lpss-i2c: component type " value " is not an I2C core"
+The function is not a DesignWare I2C core.
+.SH BUGS
+Only the Alder Lake and Tiger Lake-LP chipsets are matched.
+Only 7-bit addresses are used.
+Transfers are made by polling.
+.SH SEE ALSO
+.BR i2c-hid (4),
+.BR lpss-gpio (4),
+.BR acpi (4),
+.BR pci (4)

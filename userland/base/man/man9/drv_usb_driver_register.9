@@ -1,0 +1,321 @@
+.TH DRV_USB_DRIVER_REGISTER 9
+.SH NAME
+drv_usb_driver_register, drv_usb_driver_unregister, drv_usb_interface_probe, drv_usb_interface_detach, drv_usb_id_match, drv_usb_driver_find_id \- class drivers: register, match, attach and detach
+.SH SYNOPSIS
+.nf
+.B #include <drivers/usb/usb.h>
+.PP
+.B struct drv_usb_driver {
+.B "    const char *name;"
+.B "    const struct drv_usb_id *ids;"
+.B "    size_t id_count;"
+.B "    int (*match)(struct drv_usb_interface *, const struct drv_usb_id *);"
+.B "    int (*attach)(struct drv_usb_interface *, const struct drv_usb_id *);"
+.B "    int (*detach)(struct drv_usb_interface *, unsigned flags);"
+.B "    int (*suspend)(struct drv_usb_interface *);"
+.B "    int (*resume)(struct drv_usb_interface *);"
+.B "    void (*shutdown)(struct drv_usb_interface *);"
+.B "    int (*quiesce)(struct drv_usb_interface *);"
+.B "    uintptr_t private_data[4];"
+.B };
+.PP
+.BI "int drv_usb_driver_register(struct drv_usb_driver *" d ");"
+.BI "int drv_usb_driver_unregister(struct drv_usb_driver *" d ");"
+.BI "int drv_usb_interface_probe(struct drv_usb_interface *" i ");"
+.BI "int drv_usb_interface_detach(struct drv_usb_interface *" i ", unsigned " f ");"
+.BI "int drv_usb_id_match(const struct drv_usb_id *" id ,
+.BI "    const struct drv_usb_interface *" i ");"
+.BI "const struct drv_usb_id *drv_usb_driver_find_id("
+.BI "    const struct drv_usb_driver *" d ", const struct drv_usb_interface *" i ");"
+.fi
+.SH DESCRIPTION
+A class driver is a
+.I struct drv_usb_driver
+that the core offers each interface of each device.
+A driver binds to one interface of the active configuration; a device with
+several interfaces may be served by several drivers.
+A driver that needs another interface of the same device claims it
+.RB ( drv_usb_interface_claim (9)).
+.SS The driver structure
+.TP
+.I name
+A non\-NULL string, the name of the driver.
+.TP
+.I ids, id_count
+The patterns the driver can serve, as an array of
+.I struct drv_usb_id
+(see
+.BR usb (9)).
+A driver with no pattern is never offered an interface.
+.TP
+.I match
+Optional.
+Called with an interface and the first pattern of the driver that fits it,
+it returns how well the driver suits the interface: a positive score, or 0
+(or less) to decline.
+Without it, a driver that has a matching pattern scores 1.
+The match function only looks: it may run against an interface of a
+configuration that is not active, while the core decides which configuration
+to select, and several times for one interface.
+It starts no transfer and keeps nothing.
+.TP
+.I attach
+Optional (a driver without it binds with no setup).
+Called with the interface and the pattern that matched, to take the interface
+into use: it allocates the driver's state, stores it with
+.BR drv_usb_interface_set_driver_data (9),
+may claim other interfaces, selects an alternate setting, and starts
+transfers.
+It returns 0 to accept the interface, or an error number.
+.TP
+.I detach
+Optional.
+Called to take the driver away from the interface: it cancels and drains the
+driver's URBs
+.RB ( drv_usb_urb_drain (9)),
+releases whatever it published, and frees its state.
+Its second argument is a sum of the flags below.
+It returns 0 when the interface is free, and only when no URB of the interface is
+still held by the controller.
+.TP
+.I quiesce
+Optional.
+A checked stop that leaves the binding in place: it joins the driver's threads
+and finishes its callbacks, but does not destroy the objects that other parts of
+the kernel still refer to (a disk that is mounted, say).
+Used at shutdown (see
+.BR drv_usb_init (9)).
+An error means the driver is still running; the core keeps everything and
+may try again.
+.TP
+.IR suspend ", " resume ", " shutdown
+Part of the structure.
+The core does not call them.
+.TP
+.I private_data
+Four words for the driver's own use.
+.PP
+The flags of
+.I detach
+are
+.B DRV_USB_DETACH_FORCE
+(the interface is being taken away whether or not it is in use, because the
+device was removed or the system is stopping; the driver must not wait for the
+device to do anything),
+.B DRV_USB_DETACH_QUIET
+(set together with
+.B DRV_USB_DETACH_FORCE
+by the core when it tears devices down; no class driver in the kernel looks at
+it) and
+.B DRV_USB_DETACH_ATTACH_FAILED
+(the detach follows an attach that returned an error, so the driver has to undo
+a setup that may be partial).
+.SS Registration
+.B drv_usb_driver_register
+adds the driver to the list that the core searches.
+The driver structure and its pattern array must stay valid until the driver is
+unregistered and all its interfaces are detached.
+Registration does not offer interfaces that already exist to the driver; a
+driver that needs them calls
+.B drv_usb_interface_probe
+for each.
+The built\-in drivers register from the kernel's startup code, after
+.BR drv_usb_init (9).
+It fails with
+.B EINVAL
+when the core is not initialized or
+.I d
+or its name is
+.BR NULL ,
+with
+.B EEXIST
+when
+.I d
+is already registered, and with
+.B ENOMEM
+when memory is short.
+.PP
+.B drv_usb_driver_unregister
+takes the driver off the list.
+It does not detach the interfaces already bound to it: they stay bound until
+they are detached, and the driver structure must stay valid until then.
+It fails with
+.B EINVAL
+for
+.BR NULL ,
+and with
+.B ENOENT
+if the driver was not registered.
+.SS Matching
+.B drv_usb_id_match
+returns 1 if the pattern
+.I id
+fits the interface and 0 if not (also 0 if either is
+.BR NULL ).
+Every field named in the pattern's
+.I match_flags
+must equal the corresponding field of the device descriptor or of the
+descriptor of the interface's active alternate setting; for the release range,
+the device's release number must lie between
+.I release_minimum
+and
+.I release_maximum
+inclusive.
+.PP
+.B drv_usb_driver_find_id
+returns the first pattern of the driver, in array order, that fits the
+interface, or
+.B NULL
+if none does.
+.PP
+Among all registered drivers, the core uses the one with the highest score from
+its
+.IR match ;
+a driver scoring 0 or less is not chosen, and between equal scores the
+driver registered last wins.
+When it selects the configuration of a device, the core gives each
+configuration the best score of any of its interfaces and takes the highest;
+among equal scores, and when no driver matches any, it takes the first
+configuration in the order of the descriptors.
+.SS Binding
+When a device is configured, the core offers each of its interfaces in turn to
+the drivers with
+.BR drv_usb_interface_probe :
+.IP 1. 3
+The interface must belong to the active configuration of a configured device
+and have no driver, no claim and no binding under way; if not the call fails
+with
+.B ENODEV
+or
+.BR EBUSY .
+.IP 2. 3
+The core picks the driver as above.
+If there is none, the call fails with
+.BR ENODEV .
+.IP 3. 3
+It calls
+.IR attach .
+While it runs the interface is being probed, and the driver may already submit
+transfers on it.
+If
+.I attach
+returns 0 the interface is bound.
+If it returns an error, the core calls
+.I detach
+with
+.B DRV_USB_DETACH_ATTACH_FAILED
+and the call returns that error.
+.PP
+.B drv_usb_interface_probe
+returns 0 or one of these errors, or
+.B EINVAL
+for a
+.B NULL
+interface.
+It is called by the core; a driver calls it only for an interface that exists
+before the driver was registered.
+.PP
+.B drv_usb_interface_detach
+asks the core to take the driver away from interface
+.I i
+with the flags
+.IR f ;
+the core closes the interface to new transfers, waits for the threads that are
+submitting on it, and calls
+.IR detach .
+If
+.I detach
+returns an error, or if a transfer of the interface is still held by the
+controller when it returns 0, the call fails (with that error, or with
+.BR EBUSY )
+and the binding stays, to be tried again.
+On success the driver, its data, the interfaces it claimed and the queue depths
+of the endpoints are cleared.
+It fails with
+.B EINVAL
+for a
+.B NULL
+interface or one with no driver, and with
+.B EBUSY
+when a binding operation is under way.
+The core itself calls
+.I detach
+when the device is disconnected (with
+.B DRV_USB_DETACH_FORCE
+and
+.BR DRV_USB_DETACH_QUIET ),
+and again later if it failed.
+Once detaching has begun no new URB can be submitted on the interface (the
+submit fails with
+.BR ENODEV ).
+.SH EXAMPLES
+A driver for an interface of class 0xff, subclass 1:
+.PP
+.RS
+.nf
+.EX
+#include <drivers/usb/usb.h>
+#include <uapi/errno.h>
+#include <kern/kmem.h>
+
+struct sample {
+	struct drv_usb_urb *urb;
+};
+
+static int
+sample_attach(struct drv_usb_interface *interface,
+    const struct drv_usb_id *id)
+{
+	struct sample *sample;
+
+	(void)id;
+	sample = kern_malloc(sizeof(*sample));
+	if (sample == NULL)
+		return ENOMEM;
+	sample->urb = NULL;
+	return drv_usb_interface_set_driver_data(interface, sample);
+}
+
+static int
+sample_detach(struct drv_usb_interface *interface, unsigned flags)
+{
+	struct sample *sample;
+
+	(void)flags;
+	sample = drv_usb_interface_driver_data(interface);
+	if (sample != NULL && sample->urb != NULL) {
+		(void)drv_usb_urb_cancel(sample->urb);
+		(void)drv_usb_urb_drain(sample->urb, 0);
+		drv_usb_urb_free(sample->urb);
+	}
+	kern_free(sample);
+	return 0;
+}
+
+static const struct drv_usb_id sample_ids[] = {
+	{ .match_flags = DRV_USB_ID_IF_CLASS | DRV_USB_ID_IF_SUBCLASS,
+	  .interface_class = 0xff, .interface_subclass = 1 }
+};
+
+static struct drv_usb_driver sample_driver = {
+	.name = "sample",
+	.ids = sample_ids,
+	.id_count = 1,
+	.attach = sample_attach,
+	.detach = sample_detach
+};
+
+int
+sample_register(void)
+{
+	return drv_usb_driver_register(&sample_driver);
+}
+.EE
+.fi
+.RE
+.SH SEE ALSO
+.BR usb (9),
+.BR drv_usb_interface_claim (9),
+.BR drv_usb_interface_device (9),
+.BR drv_usb_init (9),
+.BR drv_usb_hub_attach_ports (9)

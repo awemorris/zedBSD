@@ -1,0 +1,73 @@
+.TH VENUS 4
+.SH NAME
+venus \- virtio GPU driver for Vulkan on a virtual machine
+.SH SYNOPSIS
+.B CONFIG_DRIVER_PCI_VENUS=y
+.PP
+Depends on
+.B CONFIG_DRIVER_GPU
+and
+.BR CONFIG_DRIVER_PCI .
+.PP
+.nf
+/dev/gpu\fIN\fP
+.fi
+.SH DESCRIPTION
+The driver controls the virtio GPU of a virtual machine (modern PCI device
+0x1af4:0x1050) and gives it to programs as a Vulkan device by way of the Venus
+protocol: the command streams of the user space Vulkan library are passed to the
+renderer of the host, which runs them on the host's GPU.
+.PP
+The device must offer the virtio features for 3D (virgl), blob resources and
+context creation, and a capability set for Venus (capset 4); otherwise the
+driver does not start, and the log says at which step.
+The driver also uses the optional EDID feature when the host offers it, to read
+the real timing of the host's display.
+.PP
+The node
+.BI /dev/gpu N
+is described in
+.BR gpu (4).
+Every open of the node has a Venus context of its own.
+The node offers resources and blobs that the host can map, sharing of
+allocations between opens, fences and job reservations.
+It has no ioctl of its own.
+.PP
+The node also has displays: the scanouts of the virtio GPU, at most 16.
+A program claims one exclusively and presents images to it; each image is
+copied to the scanout through private front and back buffers.
+The refresh of a display is a clock of the guest, not the vertical blank of the
+host's monitor; a program must not take it for a synchronization with the
+monitor.
+.PP
+A host that adds a zedBSD-specific tail to its capability set, recognized by a
+magic number, tells the driver that it completes work in strict order, and the
+driver uses this to retire failed work safely.
+With a stock host the tail is absent and the driver does not assume it.
+.PP
+The time that the driver waits for the host's answer to a control command is
+set by the kernel configuration value
+.B CONFIG_GPU_CONTROL_MS
+(10 seconds by default).
+.PP
+.SH FILES
+.TP
+.BI /dev/gpu N
+Mode 0660, group 44.
+.PP
+The driver reads no firmware file.
+.SH DIAGNOSTICS
+.TP
+.B venus: registered modern PCI Vulkan capset 4
+The node was published.
+.TP
+.B venus: attach stopped at %s: %d
+The initialization failed at the named step and no node was made.
+.TP
+.B venus: context=%u opened pid=%d
+A process opened the node and got a context.
+.SH SEE ALSO
+.BR gpu (4),
+.BR pci (4),
+.BR gpu (8),
+.BR displayctl (1)

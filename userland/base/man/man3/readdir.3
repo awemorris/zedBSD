@@ -1,0 +1,147 @@
+.TH READDIR 3
+.SH NAME
+readdir, readdir_r, rewinddir, seekdir, telldir \- read and position a directory stream
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <dirent.h>
+.PP
+.BI "struct dirent *readdir(DIR *" directory );
+.BI "int readdir_r(DIR *" directory ", struct dirent *" entry ", struct dirent **" result );
+.BI "void rewinddir(DIR *" directory );
+.BI "void seekdir(DIR *" directory ", long " location );
+.BI "long telldir(DIR *" directory );
+.fi
+.SH DESCRIPTION
+.B readdir
+returns the next entry of the directory stream
+.IR directory ,
+which was obtained from
+.BR opendir (3)
+or
+.BR fdopendir (3).
+Each call reads exactly one entry from the kernel.
+The returned structure lives inside the stream and stays valid until the next
+.B readdir
+on the same stream or until the stream is closed.
+.PP
+A
+.B struct dirent
+contains only
+.I d_ino
+(the inode number),
+.I d_type
+(the kind of the file) and
+.I d_name
+(a name of at most 255 characters, null terminated).
+It has no
+.I d_off
+or
+.I d_reclen
+member.
+Besides the usual
+.B DT_
+values, the types
+.BR DT_MQ ,
+.BR DT_SEM ,
+.B DT_SHM
+and
+.B DT_TMO
+describe message queues, semaphores, shared memory objects and timers
+exposed by the system.
+.PP
+.B readdir_r
+sets
+.B errno
+to 0, calls
+.BR readdir ,
+and copies the entry into the caller's
+.IR entry .
+.I result
+receives
+.I entry
+on success, or
+.B NULL
+at the end of the directory.
+The size of
+.I entry
+is not checked; it must be a
+.BR "struct dirent" .
+.PP
+.B rewinddir
+sets the file offset of the stream's descriptor back to 0.
+.B seekdir
+sets that offset to
+.I location
+if it is not negative.
+.B telldir
+returns the current file offset.
+The value returned by
+.B telldir
+is the byte offset of the descriptor and is meant to be passed to
+.BR seekdir .
+None of these three functions reports a failure of the underlying
+.BR lseek (2).
+.SH RETURN VALUE
+.B readdir
+returns a pointer to the next entry, or
+.B NULL
+at the end of the directory or on error.
+At the end of the directory
+.B errno
+is left unchanged; on error it is set.
+.PP
+.B readdir_r
+returns 0 on success, including at the end of the directory, and otherwise the
+error number as the return value.
+.PP
+.B rewinddir
+and
+.B seekdir
+return no value.
+.PP
+.B telldir
+returns the current position, or \-1 on failure or if the position does not
+fit in a
+.BR long .
+.SH ERRORS
+.TP
+.B EBADF
+.I directory
+is
+.BR NULL ,
+or the underlying descriptor is not valid for the operation.
+.TP
+.B EINVAL
+.B readdir_r
+was called with a
+.BR NULL
+.IR directory ,
+.I entry
+or
+.IR result .
+.PP
+.B readdir
+and
+.B readdir_r
+also return the errors of the directory reading call of the kernel.
+.SH STANDARDS
+POSIX.1-2008.
+.B readdir_r
+is marked obsolescent in POSIX.1-2024.
+.B seekdir
+and
+.B telldir
+are an XSI option.
+.SH NOTES
+Reading one entry per call makes the traversal of a directory with many
+entries slower than with a bulk reader.
+A negative
+.I location
+passed to
+.B seekdir
+is ignored.
+.SH SEE ALSO
+.BR opendir (3),
+.BR scandir (3)

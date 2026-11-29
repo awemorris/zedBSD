@@ -1,0 +1,200 @@
+.TH BT 4
+.SH NAME
+bt \- Bluetooth controllers (HCI)
+.SH SYNOPSIS
+.nf
+CONFIG_DRIVER_BT=y
+/dev/bluetooth\fIN\fP
+.fi
+.PP
+The class has no hardware of its own.
+The transports
+.BR usb-bt (4),
+.BR rpi4-bt (4)
+and
+.BR rpi5-bt (4)
+register their controllers with it.
+.SH DESCRIPTION
+Every Bluetooth controller that a transport registers appears as a node
+.BI /dev/bluetooth N
+that carries the packets of the Host Controller Interface (HCI) between the
+controller and one program.
+The number
+.I N
+is the lowest that is free; at most 16 controllers exist at a time.
+The kernel does not implement the Bluetooth protocols above the HCI.
+The program that opens the node, the Bluetooth daemon
+.BR bluetoothd (8),
+does L2CAP, pairing, service discovery, the profiles and the loading of the
+firmware of the controller.
+.PP
+The node can be open once at a time.
+A second open fails with
+.BR EBUSY .
+A controller that has gone fails with
+.BR ENODEV .
+Whatever packets were queued before an open are not seen by it.
+.PP
+Every packet is in the H4 form: one byte for the type, then the packet as the
+Bluetooth Core specification lays it out.
+The types are
+.B BT_PACKET_COMMAND
+(1),
+.B BT_PACKET_ACL
+(2),
+.B BT_PACKET_SCO
+(3) and
+.B BT_PACKET_EVENT
+(4); the type
+.B BT_PACKET_ISO
+(5) is reserved and is not carried.
+The kernel also queues a notice,
+.B BT_PACKET_NOTICE_RESET
+(0x80, one byte, no body), when the controller has been reset.
+.PP
+.BR write (2)
+sends one whole command, ACL or SCO packet.
+A packet whose length does not match its header, an ACL packet that is longer
+than the ACL data limit, or a packet of another type fails with
+.BR EINVAL .
+A command or an ACL packet returns when the controller has taken it.
+An SCO packet is only queued for the isochronous pipe of the controller, about
+36 ms of sound, and never waits: with a full queue it fails with
+.BR EAGAIN ,
+whatever the access mode, with a controller that is not streaming SCO with
+.BR ENOTCONN ,
+and with a controller that has no SCO with
+.BR EINVAL .
+.PP
+.BR read (2)
+returns one whole event, ACL or SCO packet, or a notice, in the order in which
+they came.
+A buffer smaller than the packet fails with
+.BR EMSGSIZE ,
+and the packet stays.
+The read waits for a packet unless the descriptor is
+.BR O_NONBLOCK ,
+when it fails with
+.BR EAGAIN ;
+a signal ends the wait with
+.BR EINTR .
+.BR poll (2)
+reports
+.B POLLIN
+while a packet waits,
+.B POLLOUT
+while the controller is there and
+.B POLLHUP
+when it is gone.
+.PP
+When the program does not read, the kernel stops taking events and ACL packets
+from the controller, which holds them; none of those is dropped.
+SCO packets are not held: their queue keeps about 250 ms and drops the oldest
+packet when it is full.
+.SH IOCTLS
+The requests are defined in
+.I <uapi/bluetooth.h>
+and use the group character
+.BR b .
+An unknown request fails with
+.BR ENOTTY .
+.TP
+.B BT_IOC_GET_INFO
+Return a
+.I "struct bt_info"
+that describes the controller: the USB vendor, product and version (0 for a
+UART), the bus
+.RB ( BT_BUS_USB
+1 or
+.B BT_BUS_UART
+2), flags, the ACL data limit now, the fastest speed of the UART line in baud,
+the address that the board gives the controller, the name and the place of the
+controller, such as
+.B usb1/port7/device3/interface0
+or
+.BR uart0 .
+The flags are
+.B BT_INFO_BOOTLOADER
+(the Intel bootloader's path is on),
+.B BT_INFO_SCO
+(the controller carries SCO),
+.B BT_INFO_SPEED
+(the line speed can be changed) and
+.B BT_INFO_ADDRESS
+(the board gives an address).
+.TP
+.B BT_IOC_GET_STATS
+Return a
+.I "struct bt_stats"
+with the numbers of events, ACL and SCO packets received, commands, ACL and SCO
+packets sent, the packets dropped because they were malformed, the times that
+reception stopped because the program did not read, and the SCO packets
+dropped.
+.TP
+.B BT_IOC_SET_BOOTLOADER
+With an argument of 1 (a
+.IR uint32_t )
+send the Intel secure send commands (opcode 0xfc09) on the bulk OUT pipe, and read
+the bulk IN pipe as events; 0 goes back.
+.TP
+.B BT_IOC_RESET
+Reset the controller and queue the reset notice.
+On USB the device is reset in place, which fails with
+.B ENOTSUP
+unless it is on a root port.
+On a UART the power of the controller is turned off and on, so that the
+controller runs its ROM again and the line is back at 115200 baud.
+.TP
+.B BT_IOC_SET_ACL_MAX
+Set the ACL data limit, a
+.IR uint32_t
+from 27 to 4096; the default is 1021.
+A value out of range fails with
+.BR EINVAL .
+.TP
+.B BT_IOC_SET_SCO
+Set the synchronous links that the controller streams, with a
+.IR "struct bt_sco" :
+a count of 0 to 3 links (0 stops the stream), and for each link its connection
+handle, voice setting and packet data length.
+The kernel returns the alternate setting that it chose and the size of the
+packets.
+Links of 16-bit and of 8-bit CVSD must not be mixed, and one transparent link
+(for mSBC) may be alone; anything else, a handle out of range or used twice, or
+a length of 0 fails with
+.BR EINVAL .
+A controller that has no SCO fails with
+.BR ENOTSUP ,
+and one in its bootloader with
+.BR EBUSY .
+.TP
+.B BT_IOC_SET_SPEED
+Set the speed of the host's end of the UART, in baud, after the controller was
+told to change it.
+What the line carried meanwhile is dropped.
+It fails with
+.B EINVAL
+for 0 or a speed above the controller's maximum, and with
+.B ENOTSUP
+for a controller whose line speed cannot be changed.
+.PP
+Requests that act on the controller fail with
+.B ENODEV
+when the controller has gone; the information and the statistics are still given.
+.SH FILES
+.TP
+.BI /dev/bluetooth N
+Mode 0600, owner root, group 0.
+.SH DIAGNOSTICS
+.TP
+.BI "bt-hci: /dev/bluetooth" N ": " name " " vvvv : pppp
+A controller was published.
+.SH BUGS
+ISO packets are not carried.
+Only one program can use a controller at a time.
+.SH SEE ALSO
+.BR usb-bt (4),
+.BR rpi4-bt (4),
+.BR rpi5-bt (4),
+.BR input-bridge (4),
+.BR bluetoothd (8)

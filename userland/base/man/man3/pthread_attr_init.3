@@ -1,0 +1,131 @@
+.TH PTHREAD_ATTR_INIT 3
+.SH NAME
+pthread_attr_init, pthread_attr_destroy, pthread_attr_setdetachstate, pthread_attr_getdetachstate, pthread_attr_setschedparam, pthread_attr_getschedparam, pthread_getattr_np, pthread_attr_get_np \- thread attribute objects
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <pthread.h>
+.PP
+.BI "int pthread_attr_init(pthread_attr_t *" attr );
+.BI "int pthread_attr_destroy(pthread_attr_t *" attr );
+.BI "int pthread_attr_setdetachstate(pthread_attr_t *" attr ", int " state );
+.BI "int pthread_attr_getdetachstate(const pthread_attr_t *" attr ", int *" state );
+.BI "int pthread_attr_setschedparam(pthread_attr_t *" attr ,
+.BI "                   const struct sched_param *" param );
+.BI "int pthread_attr_getschedparam(const pthread_attr_t *" attr ,
+.BI "                   struct sched_param *" param );
+.BI "int pthread_getattr_np(pthread_t " thread ", pthread_attr_t *" attr );
+.BI "int pthread_attr_get_np(pthread_t " thread ", pthread_attr_t *" attr );
+.fi
+.SH DESCRIPTION
+A thread attribute object holds the properties that
+.BR pthread_create (3)
+uses for a new thread.
+The stack-related attributes are described in
+.BR pthread_attr_setstack (3).
+.PP
+.B pthread_attr_init
+fills
+.I attr
+with the defaults: a joinable thread
+.RB ( PTHREAD_CREATE_JOINABLE ),
+a stack size of 1 MiB, a guard size of 4096 bytes and a scheduling priority of 0.
+.PP
+.B pthread_attr_destroy
+releases nothing; it only checks that
+.I attr
+is not NULL.
+The object can still be used afterwards, because it is not checked.
+.PP
+.B pthread_attr_setdetachstate
+sets the detach state to
+.B PTHREAD_CREATE_JOINABLE
+or
+.BR PTHREAD_CREATE_DETACHED .
+No other value is accepted.
+.B pthread_attr_getdetachstate
+stores the current detach state in
+.IR *state .
+.PP
+.B pthread_attr_setschedparam
+stores the scheduling parameters in
+.IR attr .
+Only a
+.I sched_priority
+of 0 is accepted.
+.B pthread_attr_getschedparam
+copies the stored parameters to
+.IR *param .
+The stored value is copied into the new thread's control block and has no effect on how it is scheduled.
+.PP
+.B pthread_getattr_np
+initializes
+.I attr
+as
+.B pthread_attr_init
+does and then fills it with the actual attributes of the running thread
+.IR thread :
+its detach state, its scheduling parameters, and the address, size and guard size of its stack.
+For the initial thread, the stack range is obtained from the kernel and the stack is reported
+as a caller-supplied one.
+For other threads, the stack address is the start of the usable stack area, after the guard area.
+.B pthread_attr_get_np
+is the same function under its BSD name.
+.SH RETURN VALUE
+All functions return 0 on success and an error number on failure.
+They do not set
+.IR errno .
+.SH ERRORS
+.TP
+.B EINVAL
+An argument that is a pointer is NULL.
+.TP
+.B EINVAL
+.RB ( pthread_attr_setdetachstate )
+.I state
+is neither
+.B PTHREAD_CREATE_JOINABLE
+nor
+.BR PTHREAD_CREATE_DETACHED .
+.TP
+.B ENOTSUP
+.RB ( pthread_attr_setschedparam )
+.I param->sched_priority
+is not 0.
+.TP
+.B ESRCH
+.RB ( pthread_getattr_np ,
+.BR pthread_attr_get_np )
+.I thread
+is not a thread of the calling process.
+.TP
+.B ENOENT
+.RB ( pthread_getattr_np ,
+.BR pthread_attr_get_np )
+The stack information of the initial thread returned by the kernel has an unexpected size or an empty range.
+.PP
+For the initial thread these two functions also return the error of the query to the kernel.
+.SH STANDARDS
+.BR pthread_attr_init ,
+.BR pthread_attr_destroy ,
+.B pthread_attr_setdetachstate
+and
+.B pthread_attr_getdetachstate
+conform to POSIX.1-2008.
+.B pthread_attr_setschedparam
+and
+.B pthread_attr_getschedparam
+belong to the Thread Execution Scheduling option of POSIX.1-2008.
+.B pthread_getattr_np
+is a GNU extension and
+.B pthread_attr_get_np
+the BSD name for it; both are the same function in zedBSD.
+.SH NOTES
+The functions for the scheduling policy, the inheritance of scheduling, and the contention scope
+(for example
+.BR pthread_attr_setschedpolicy )
+are not provided.
+.SH SEE ALSO
+.BR pthread_attr_setstack (3),
+.BR pthread_create (3)

@@ -1,0 +1,268 @@
+.TH INTRO 2
+.SH NAME
+intro \- system calls and the error numbers they return
+.SH DESCRIPTION
+A system call is a request that a program makes to the kernel.
+The system calls are described in this section, one page to a call.
+.PP
+A call that fails returns \-1 and stores the number of the error in
+.IR errno ,
+which is read by including
+.IR <errno.h> .
+The numbers below are the numbers of this system; the names are the same as
+on other systems, the numbers are not, and a program must use the names.
+.PP
+Some names are given a second name:
+.B ENOTSUP
+is
+.BR EOPNOTSUPP ,
+and
+.B EWOULDBLOCK
+is
+.BR EAGAIN .
+.SS Errors
+.TP
+.B EDOM (1)
+A numeric argument is outside the domain of the function.
+.TP
+.B ERANGE (2)
+A result is too large or too small to be represented, or a buffer is too small for the result.
+.TP
+.B EINVAL (3)
+An argument is invalid.
+.TP
+.B ENOMEM (4)
+There is not enough memory.
+.TP
+.B EIO (5)
+An input or output error occurred.
+.TP
+.B ENOENT (6)
+The file or directory named does not exist.
+.TP
+.B EINTR (7)
+The call was interrupted by a signal before it finished.
+.TP
+.B ENOSPC (8)
+There is no space left on the device.
+.TP
+.B EROFS (9)
+The file system is read-only.
+.TP
+.B EOVERFLOW (10)
+A value is too large for the type that has to hold it.
+.TP
+.B ENAMETOOLONG (11)
+A file name or a component of it is too long.
+.TP
+.B ENXIO (12)
+The device or address does not exist, or the device is not configured.
+.TP
+.B ENODEV (13)
+The device does not support the operation, or does not exist.
+.TP
+.B ENOTDIR (14)
+A component of a path is not a directory.
+.TP
+.B EISDIR (15)
+The file is a directory where another kind of file is needed.
+.TP
+.B EEXIST (16)
+The file already exists.
+.TP
+.B EBUSY (17)
+The resource is in use.
+.TP
+.B ENOTEMPTY (18)
+The directory is not empty.
+.TP
+.B EBADF (19)
+A file descriptor is not valid for the operation.
+.TP
+.B ENOSYS (20)
+The system call or function is not implemented.
+.TP
+.B EOPNOTSUPP (21)
+The operation is not supported.
+.TP
+.B ENOEXEC (22)
+The file is not in an executable format that the system can run.
+.TP
+.B EFAULT (23)
+An address passed to the system is not valid.
+.TP
+.B EAGAIN (24)
+The resource is temporarily unavailable; try again.
+.TP
+.B EACCES (25)
+Permission is denied.
+.TP
+.B ESRCH (26)
+No process or thread matches.
+.TP
+.B ECHILD (27)
+There is no child process to wait for.
+.TP
+.B E2BIG (28)
+A list of arguments or other data is too long.
+.TP
+.B ENFILE (29)
+The system holds too many open files.
+.TP
+.B EMSGSIZE (30)
+A message is too long.
+.TP
+.B ENOBUFS (31)
+There is no buffer space available.
+.TP
+.B ENETDOWN (32)
+The network is down.
+.TP
+.B ENETUNREACH (33)
+The network cannot be reached.
+.TP
+.B EPROTONOSUPPORT (34)
+The protocol is not supported.
+.TP
+.B EAFNOSUPPORT (35)
+The address family is not supported.
+.TP
+.B EADDRINUSE (36)
+The address is already in use.
+.TP
+.B EADDRNOTAVAIL (37)
+The address is not available.
+.TP
+.B EISCONN (38)
+The socket is already connected.
+.TP
+.B ENOTCONN (39)
+The socket is not connected.
+.TP
+.B ECONNREFUSED (40)
+The connection was refused.
+.TP
+.B ECONNRESET (41)
+The connection was reset by the peer.
+.TP
+.B ETIMEDOUT (42)
+The operation timed out.
+.TP
+.B EHOSTUNREACH (43)
+The host cannot be reached.
+.TP
+.B EPIPE (44)
+A write was made to a pipe or socket that no one reads.
+.TP
+.B EDESTADDRREQ (45)
+A destination address is required.
+.TP
+.B EMFILE (46)
+The process holds too many open files.
+.TP
+.B EPERM (47)
+The operation is not permitted.
+.TP
+.B EXDEV (48)
+A link would cross file systems.
+.TP
+.B ESPIPE (49)
+The file cannot seek, as a pipe cannot.
+.TP
+.B ELOOP (50)
+Too many symbolic links were met in a path.
+.TP
+.B EFBIG (51)
+The file is too large.
+.TP
+.B ENOTTY (52)
+The operation applies only to a terminal, or the request is not valid for the device.
+.TP
+.B EINPROGRESS (53)
+The operation is under way and has not finished.
+.TP
+.B EALREADY (54)
+An operation is already in progress.
+.TP
+.B ECONNABORTED (55)
+The connection was aborted.
+.TP
+.B ENOPROTOOPT (56)
+The protocol does not have the option.
+.TP
+.B EMLINK (57)
+The file has too many links.
+.TP
+.B EDEADLK (58)
+The call would deadlock.
+.TP
+.B ECANCELED (59)
+The operation was canceled.
+.TP
+.B ENOTSOCK (60)
+The descriptor is not a socket.
+.TP
+.B EILSEQ (61)
+A byte sequence is not a valid character.
+.TP
+.B ENODATA (62)
+No data is available.
+.TP
+.B EDQUOT (63)
+A disk quota is exceeded.
+.TP
+.B ENOMSG (64)
+There is no message of the wanted type.
+.TP
+.B EIDRM (65)
+The identifier was removed.
+.TP
+.B ESTALE (66)
+A file handle is stale.
+.TP
+.B EPROTO (67)
+A protocol error occurred.
+.TP
+.B EPFNOSUPPORT (68)
+The protocol family is not supported.  The system itself reports an unsupported address family with EAFNOSUPPORT.
+.TP
+.B ETXTBSY (69)
+A program file is busy: it is being run and cannot be written.
+.TP
+.B EBADMSG (70)
+A message is not valid.
+.TP
+.B EMULTIHOP (71)
+A multihop was attempted.
+.TP
+.B ENETRESET (72)
+The connection was dropped by a network reset.
+.TP
+.B ENOLCK (73)
+No locks are available.
+.TP
+.B ENOLINK (74)
+The link was severed.
+.TP
+.B ENOSR (75)
+There are no stream resources.
+.TP
+.B ENOSTR (76)
+The descriptor is not a stream.
+.TP
+.B ENOTRECOVERABLE (77)
+The state is not recoverable.
+.TP
+.B EOWNERDEAD (78)
+The owner of a lock died.
+.TP
+.B EPROTOTYPE (79)
+The type of the socket does not match the protocol.
+.TP
+.B ESOCKTNOSUPPORT (80)
+The socket type is not supported.
+.TP
+.B ETIME (81)
+A timer expired.
+.SH SEE ALSO
+.BR errno (3)

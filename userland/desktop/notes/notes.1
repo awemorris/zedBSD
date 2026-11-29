@@ -1,0 +1,45 @@
+.TH NOTES 1
+.SH NAME
+notes \- handwritten notebook and PDF annotation of the desktop
+.SH SYNOPSIS
+\fBnotes\fR [\fB\-\-fullscreen\fR] [\fB\-\-width=\fR\fIw\fR] [\fB\-\-height=\fR\fIh\fR] [\fB\-\-timeout\-s=\fR\fIn\fR] [\fIfile.pdf\fR]
+.SH DESCRIPTION
+\fBnotes\fR is a notebook of A4 pages in a window of the desktop. The pointer, and a pen where the compositor offers the tablet protocol, writes strokes with the Pen, the translucent Marker, the Brush, the Pencil or the Watercolor; Fill fills an area; Eraser erases whole strokes; Undo and Redo take changes back and make them again; pages are added and turned (\fBCtrl+N\fR adds a page after the current one: one process shows one notebook). Fingers do not write: one finger scrolls a page zoomed past the window, two fingers zoom, and a double tap zooms in or back to the whole page.
+.PP
+The Select tool edits the images and the graphics of a PDF: a press chooses the object (framed in blue, with a handle on each corner), a drag moves it, a drag of a handle sizes it (its proportions are kept; \fBShift\fR sizes the sides apart), the arrow keys move it by a point (\fBShift\fR: ten), and \fBDelete\fR deletes it. Insert Image puts an image file in the page, Replace Image puts one in place of the chosen image, and Reset puts the object back as the page has it. The Text tool puts words on the page and changes the lines of text of the PDF: a press on a line opens its words in a text box, and a press elsewhere opens a box for new words; \fBEnter\fR, \fBEsc\fR or a press outside closes the box, keeping the words as one change. Each change can be undone.
+.PP
+The notebook is saved as a PDF: when asked (\fBCtrl+S\fR, the toolbar or the menu), 5 seconds after the last change once no stroke is being drawn, and when \fBnotes\fR closes. A new notebook is saved as \fB~/Documents/Notes/note\-\fR\fIYYYYMMDD\fR\fB\-\fR\fIHHMMSS\fR\fB.pdf\fR. Every change is also written to a journal before it is shown, so a crash or a killed process loses nothing: the next start recovers the notebook from the journal of \fIfile\fR, or the most recent journal if no file is given. A \fIfile\fR is opened from the edit data its PDF carries. The PDF of another program, or a notebook whose pages another program changed, is written on: its pages are drawn under the strokes, and each save adds the strokes to the file as a new revision, leaving the old bytes as they were. An encrypted or signed PDF is left as it is and a new notebook is started. \fBCtrl+O\fR opens another PDF (the notebook shown is saved first); \fBCtrl+Shift+S\fR saves the notebook as another file, which \fBnotes\fR goes on writing; Save Clean Copy writes the saved notebook whole as a new PDF without its earlier revisions, without the resources the pages no longer use (the bytes of a deleted image go) and without the edit data, so that the copy opens in other programs with the edits as part of its pages; Open Clean Copy opens such a copy.
+.SH OPTIONS
+.TP
+\fB\-\-fullscreen\fR
+Open in full screen.
+.TP
+\fB\-\-width=\fR\fIw\fR, \fB\-\-height=\fR\fIh\fR
+The size of the window, 320 to 8192 and 240 to 8192 (default 1024x768); a value outside the range is ignored.
+.TP
+\fB\-\-timeout\-s=\fR\fIn\fR
+Close the window after this many seconds, as if it were closed. It is for tests.
+.SH FILES
+.TP
+~/Documents/Notes
+The new notebooks.
+.SH EXIT STATUS
+.TP
+0
+The window was closed.
+.TP
+1
+The notebook or the window could not be started.
+.TP
+2
+The usage was wrong.
+.SH EXAMPLES
+Write on a PDF:
+.RS
+.EX
+notes paper.pdf
+.EE
+.RE
+.SH SEE ALSO
+.BR pdfviewer (1),
+.BR files (1)

@@ -1,0 +1,71 @@
+.TH DRV_ACPI_POWEROFF 9
+.SH NAME
+drv_acpi_poweroff, drv_acpi_poweroff_emergency, drv_acpi_reset_machine \- turn the machine off or reset it through ACPI
+.SH SYNOPSIS
+.nf
+.B #include <drivers/acpi/acpi.h>
+.PP
+.B "int drv_acpi_poweroff(void);"
+.B "int drv_acpi_poweroff_emergency(void);"
+.B "int drv_acpi_reset_machine(void);"
+.fi
+.SH DESCRIPTION
+These functions use the ACPI tables to end the run of the machine: to turn
+the power off, in the S5 soft-off state, and to reset the machine.
+They are called by the platform code of the kernel when the system is halted,
+rebooted or in a thermal emergency, after the devices have been shut down; a
+driver does not call them.
+Both ways of ending the machine need information that
+.BR drv_acpi_events_init (9)
+read: the SLP_TYP values that the object \e_S5 names, the sleep control
+register of a hardware-reduced platform, and the FADT's reset register.
+.SS drv_acpi_poweroff
+Turns the power off.
+It evaluates \e_PTS with 5 as its argument, to tell the firmware that the
+transition is coming (a missing _PTS is not an error; a failing one is
+written to the kernel log and the power still goes).
+Then it takes the event lock, which keeps the event thread out and the
+interrupts off on this processor, masks every fixed event and every GPE,
+clears a stale wake status, writes the SLP_TYP values of \e_S5 into the PM1
+control registers and then writes them again with SLP_EN (a hardware-reduced
+platform writes the one byte of its sleep control register instead), and
+waits about 3 seconds for the power to go.
+.PP
+When it succeeds it does not return.
+It returns
+.B ENODEV
+when the platform gave no way to turn itself off (\e_S5 not found, no PM1
+control block, or no sleep control register in I/O space),
+.B ENOMEM
+when the argument of _PTS cannot be allocated,
+and
+.B ETIMEDOUT
+when the power stayed on; the caller halts the machine then.
+.SS drv_acpi_poweroff_emergency
+Turns the power off as
+.B drv_acpi_poweroff
+does, but without evaluating _PTS, which may run AML that waits on the
+embedded controller or on the hardware that overheats.
+It is for the thermal emergency.
+It returns what
+.B drv_acpi_poweroff
+returns.
+.SS drv_acpi_reset_machine
+Resets the machine through the FADT's reset register: it writes the FADT's
+RESET_VALUE, one byte, to the register's I/O port.
+The write normally resets the machine at once (on many machines it is a
+request to the firmware, for instance a write to the SMI command port); the
+caller waits a moment and tries the platform's other ways if it did not.
+No AML is evaluated, so the function may be called after the devices were
+shut down.
+.PP
+It returns 0 once the reset is asked for, which does not mean that the
+machine was reset.
+It returns
+.B ENODEV
+when the FADT gave no register that the driver can write (the FADT's flags
+say it has none, it is not in I/O space, or its port is 0 or above 65535),
+or the error of the port write.
+.SH SEE ALSO
+.BR acpi (9),
+.BR drv_acpi_events_init (9)

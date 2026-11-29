@@ -1,0 +1,186 @@
+.TH CONSOLE 4
+.SH NAME
+console, ttyv0, ttyv1, ttyv2, ttyv3 \- the text console and its virtual terminals
+.SH SYNOPSIS
+.nf
+/dev/console
+/dev/ttyv0 /dev/ttyv1 /dev/ttyv2 /dev/ttyv3
+.fi
+.PP
+The console is part of every kernel.
+It has no configuration option.
+.SH DESCRIPTION
+The console is the text screen of the machine together with its keyboard.
+The kernel keeps four virtual terminals on it, numbered 0 to 3.
+Each virtual terminal is a terminal in the sense of
+.BR tty (4):
+it has its own line discipline, its own terminal settings
+(see
+.BR tty (4)
+for the defaults), and its own record of what was written to it.
+Only one virtual terminal is shown at a time; terminal 0 is shown first.
+.TP
+.B /dev/ttyv0 \fR...\fP /dev/ttyv3
+The virtual terminal of that number.
+.TP
+.B /dev/console
+Always the virtual terminal 0, whichever terminal is shown.
+.PP
+Keyboard input goes to the shown terminal.
+Holding Alt together with one of the keys F1 to F4 shows the terminal
+0 to 3 and makes it the one that receives input.
+When a terminal is shown again the screen is cleared and the last
+8192 bytes written to that terminal are drawn again
+(2048 bytes on a kernel for a machine with very little memory).
+Bytes that a terminal received while it was not shown are drawn from
+that record when it is shown.
+.PP
+While a graphical display owns the screen, keyboard input is not delivered to
+any virtual terminal.
+.PP
+In noncanonical mode the cursor keys, Home, End, Insert, Delete, Page Up and
+Page Down give the sequences
+.BR ESC\ [\ A ,
+.BR B ,
+.BR C ,
+.B D
+(up, down, right, left),
+.BR ESC\ [\ H ,
+.BR ESC\ [\ F ,
+.BR ESC\ [\ 2\ ~ ,
+.BR ESC\ [\ 3\ ~ ,
+.B ESC [ 5 ~
+and
+.BR ESC\ [\ 6\ ~ .
+In canonical mode these keys give nothing.
+.SS Output
+The console draws on the text display of the platform.
+On a board that has a serial line for its console, the bytes written are also
+sent to it.
+A printable character is written at the cursor.
+At the end of a row the cursor moves to the next row, and at the last row the
+screen scrolls.
+.PP
+The console understands the following control sequences.
+Parameters are decimal numbers separated by semicolons;
+\fIn\fP defaults to 1 when it is left out.
+.TP
+\fBESC [\fP \fIrow\fP \fB;\fP \fIcolumn\fP \fBH\fP
+Move the cursor to the row and column, counted from 1.
+.TP
+\fBESC [\fP \fIrow\fP \fB;\fP \fIcolumn\fP \fBf\fP
+The same as the sequence above.
+.TP
+\fBESC [\fP \fIn\fP \fBA\fP, \fBB\fP, \fBC\fP, \fBD\fP
+Move the cursor up, down, right or left by \fIn\fP positions, stopping at the
+edge of the screen.
+.TP
+\fBESC [\fP \fIn\fP \fBG\fP
+Move to column \fIn\fP of the same row, counted from 1.
+.TP
+\fBESC [ 2 J\fP
+Clear the whole screen and put the cursor at the top left.
+Other values of the parameter do nothing.
+.TP
+\fBESC [ K\fP
+Erase from the cursor to the end of the row.
+\fBESC [ 2 K\fP erases the whole row.
+.TP
+\fBESC [\fP \fIn\fP ; ... \fBm\fP
+Set the rendition.
+0 resets it, 1 and 22 turn the bright form on and off, 7 and 27 turn the
+swap of text and background colour on and off, 30 to 37 and 40 to 47 select
+one of the eight colours for text and for the background, and 39 and 49
+restore the defaults.
+A 38 or 48 with its colour parameters is read and ignored.
+.PP
+Any other sequence is read to its end and dropped, and shows nothing.
+.SH IOCTLS
+Every virtual terminal accepts the terminal requests of
+.BR tty (4).
+.B /dev/console
+also accepts the following requests, defined in
+.IR <uapi/console.h> ,
+which act on the shown screen.
+Each fails with
+.B EINVAL
+when a row or column is out of range.
+.TP
+.B KERN_CONSOLE_GET_SIZE
+Return the number of rows and columns in a
+.IR "struct console_size" .
+.TP
+.B KERN_CONSOLE_CLEAR
+Clear the screen.
+.TP
+.B KERN_CONSOLE_CLEAR_ROW
+Blank the row named by a
+.IR "struct console_row" .
+.TP
+.B KERN_CONSOLE_CLEAR_TO_EOL
+Blank from the position named by a
+.I "struct console_position"
+to the end of its row.
+.TP
+.B KERN_CONSOLE_GET_CURSOR
+Return the row, column and visibility of the cursor in a
+.IR "struct console_cursor" .
+.TP
+.B KERN_CONSOLE_SET_CURSOR
+Move the cursor to the row and column of a
+.IR "struct console_cursor" .
+.TP
+.B KERN_CONSOLE_SHOW_CURSOR
+Show or hide the cursor according to the
+.I visible
+field of a
+.IR "struct console_cursor" .
+.TP
+.B KERN_CONSOLE_WRITE_AT
+Write a string of up to 512 bytes at a row and column with
+a given attribute byte, as described by a
+.IR "struct console_write_at" .
+.TP
+.B KERN_CONSOLE_ISATTY
+Succeeds, so that
+.BR isatty (3)
+reports a terminal.
+.SH FILES
+.TP
+.B /dev/console
+Mode 0666.
+.TP
+.B /dev/ttyv0 \fR...\fP /dev/ttyv3
+Mode 0666.
+.PP
+Ownership and mode may be changed with
+.BR chown (1)
+and
+.BR chmod (1)
+while the system runs; the change lasts until the system restarts.
+.SH BOOT PARAMETERS
+.TP
+.B kmsg=console
+Show the kernel's log messages on the console.
+.TP
+.B kmsg=quiet
+Keep the kernel's log messages off the console during the boot.
+A logo and a spinner may be shown instead until
+.B KERN_SYSTEM_SHOW_CONSOLE
+(see
+.BR system (4))
+or a program that reads the console gives the screen back.
+.SH BUGS
+.B /dev/console
+cannot be directed at another terminal than terminal 0.
+Terminal 0 is the one a program reaches through it even while terminal 2 is
+shown.
+.PP
+Only the sequences listed above are understood.
+Erase in display other than 2 and erase in row other than 0 and 2 do nothing.
+.SH SEE ALSO
+.BR tty (4),
+.BR pty (4),
+.BR system (4),
+.BR getty (8),
+.BR login (1)

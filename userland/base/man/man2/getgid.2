@@ -1,0 +1,41 @@
+.TH GETGID 2
+.SH NAME
+getgid, getegid \- get the group ID
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <unistd.h>
+.PP
+.B gid_t getgid(void);
+.B gid_t getegid(void);
+.fi
+.SH DESCRIPTION
+.B getgid
+returns the real group ID of the calling thread's credential.
+.PP
+.B getegid
+returns its effective group ID.
+.PP
+The value is read from the credential of the calling thread as it is now,
+not from a copy kept by the process.
+A change made by another thread of the process with
+.BR setgid (2)
+or a related call is seen from the next system call of the reading thread.
+.SH RETURN VALUE
+These functions always succeed in normal use and return the group ID.
+.SH ERRORS
+None.
+.SH STANDARDS
+POSIX.1-2008.
+.SH NOTES
+These calls are not in the set of calls permitted in a sandbox; the process
+is killed with
+.B SIGKILL
+or, if the sandbox was created with the error flag, the call fails with
+.BR EPERM .
+.SH SEE ALSO
+.BR getgroups (2),
+.BR getresuid (2),
+.BR getuid (2),
+.BR setuid (2)

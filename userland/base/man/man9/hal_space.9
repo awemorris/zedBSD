@@ -1,0 +1,145 @@
+.TH HAL_SPACE 9
+.SH NAME
+hal_space, hal_space_create, hal_space_destroy, hal_space_switch, hal_space_get_page_size, hal_space_get_user_range \- address spaces
+.SH SYNOPSIS
+.nf
+.B #include <hal/hal.h>
+.PP
+.B typedef void *hal_space_t;
+.B #define HAL_SPACE_SYS (NULL)
+.PP
+.B #define HAL_SPACE_NONE 0
+.B #define HAL_SPACE_READ 1
+.B #define HAL_SPACE_WRITE 2
+.B #define HAL_SPACE_EXEC 4
+.B #define HAL_SPACE_NOCACHE 8
+.B #define HAL_SPACE_WRITETHRU 16
+.B #define HAL_SPACE_DEVICE 32
+.B #define HAL_SPACE_WC 64
+.PP
+.B #define HAL_SPACE_PAGE_PRESENT 0x01U
+.B #define HAL_SPACE_PAGE_ACCESSED 0x02U
+.B #define HAL_SPACE_PAGE_DIRTY 0x04U
+.PP
+.B hal_space_t hal_space_create(void);
+.BI "void hal_space_destroy(hal_space_t " space ");"
+.BI "void hal_space_switch(hal_space_t " space ");"
+.BI "size_t hal_space_get_page_size(int " level ");"
+.BI "void hal_space_get_user_range(uintptr_t *" minimum ", uintptr_t *" limit ");"
+.fi
+.SH DESCRIPTION
+The kernel never touches page tables.
+A
+.I space
+abstracts the mapping from virtual to physical addresses.
+A space is the address space of a user process; there is one kernel space,
+the half of the address space whose most significant address bit is set, and
+every user space created by the HAL contains the same kernel half.
+.PP
+A space is named by an opaque handle
+.RI ( hal_space_t ).
+The value
+.B HAL_SPACE_SYS
+(a null handle) names the shared kernel half in the operations that act on
+the kernel mapping and, in
+.BR hal_space_switch ,
+selects the kernel half alone.
+It is not a space that can be destroyed or detached from a task.
+.PP
+The operations that change a space are in
+.BR hal_space_map (9),
+.BR hal_space_prot (9),
+.BR hal_space_flush_tlb (9)
+and
+.BR hal_space_map_device (9).
+.SS Page attributes
+The
+.I attr
+arguments are the OR of
+.TP
+.B HAL_SPACE_READ, HAL_SPACE_WRITE, HAL_SPACE_EXEC
+Access that user code is given.
+.TP
+.B HAL_SPACE_NOCACHE
+The pages are not cached.
+.TP
+.B HAL_SPACE_WRITETHRU
+The pages are cached write-through.
+.TP
+.B HAL_SPACE_DEVICE
+The pages are device memory that the caller authorizes: not RAM, never
+executable.
+.TP
+.B HAL_SPACE_WC
+A write-combining mapping.
+A request the HAL cannot honour is refused, never silently turned into
+another cache policy.
+.PP
+The flags that report the state of a page are
+.B HAL_SPACE_PAGE_PRESENT
+(it is mapped),
+.B HAL_SPACE_PAGE_ACCESSED
+and
+.BR HAL_SPACE_PAGE_DIRTY .
+.SS Functions
+.TP
+.B hal_space_create
+Creates a user space: a new top-level table whose kernel half is the
+shared kernel mapping and whose user half is empty.
+Returns the handle, or a null pointer if memory for it cannot be
+allocated.
+.TP
+.B hal_space_destroy
+Destroys a user space and frees its page tables.
+The kernel must first retire every task that owns the space and make sure
+that no processor has it selected.
+The HAL closes the hardware translation windows but never changes task
+ownership.
+It does not free the pages that were mapped into the space, which the
+kernel owns.
+A null handle is ignored.
+A handle that is not a live space, or a space that a processor still has
+selected, stops the system with
+.BR HAL_FATAL .
+.TP
+.B hal_space_switch
+Selects
+.I space
+on the calling processor.
+.B HAL_SPACE_SYS
+selects only the kernel half: no user mapping is visible.
+Selecting the space already selected does nothing.
+A handle that is not a live space stops the system with
+.BR HAL_FATAL .
+The task switch,
+.BR hal_task_context_switch (9),
+and
+.BR hal_task_exec_current (9)
+call it; the kernel itself rarely needs to.
+.TP
+.B hal_space_get_page_size
+Returns the size in bytes of a page of a translation
+.IR level :
+level 1 is the ordinary page (4096 bytes); a larger level is a large page:
+level 2 is 2 MiB on all three ports and level 3 is 1 GiB on arm64 and
+riscv64.
+A level the port does not have gives 0.
+The HAL maps user memory in ordinary pages.
+.TP
+.B hal_space_get_user_range
+Stores in
+.I *minimum
+the lowest valid address of user space (one page: the page at address 0 is
+never mapped) and in
+.I *limit
+the first address above user space.
+Either pointer may be null.
+The limit is 0x0000800000000000 on x86_64, 0x0001000000000000 on arm64 and
+0x0000004000000000 on riscv64.
+.SH SEE ALSO
+.BR hal (9),
+.BR hal_space_map (9),
+.BR hal_space_prot (9),
+.BR hal_space_flush_tlb (9),
+.BR hal_space_map_device (9),
+.BR hal_task (9)

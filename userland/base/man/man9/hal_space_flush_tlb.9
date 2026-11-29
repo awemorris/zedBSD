@@ -1,0 +1,49 @@
+.TH HAL_SPACE_FLUSH_TLB 9
+.SH NAME
+hal_space_flush_tlb, hal_space_flush_tlb_range \- flush address translations
+.SH SYNOPSIS
+.nf
+.B #include <hal/hal.h>
+.PP
+.BI "void hal_space_flush_tlb(hal_space_t " space ");"
+.BI "void hal_space_flush_tlb_range(hal_space_t " space ", void *" vaddr ", size_t " size ");"
+.fi
+.SH DESCRIPTION
+These functions discard translations that processors have cached of the page
+tables.
+The functions of
+.BR hal_space_map (9)
+and
+.BR hal_space_prot (9)
+do this themselves; the kernel calls these when it has changed a mapping
+that the HAL cannot know about, for example the kernel mapping after the
+secondary processors started.
+.TP
+.B hal_space_flush_tlb
+If
+.I space
+is
+.BR HAL_SPACE_SYS ,
+the kernel mapping, flushes the translations of the kernel half on every
+processor (a shootdown).
+If it is a user space, flushes its translations on every processor that
+currently has the space selected.
+.TP
+.B hal_space_flush_tlb_range
+The same, for the range of
+.I size
+bytes from
+.I vaddr
+only.
+A
+.I size
+of 0 does nothing.
+The arm64 and riscv64 ports flush the whole space whatever the range.
+.PP
+Neither function returns a value.
+A handle that is not a live user space stops the system with
+.BR HAL_FATAL .
+.SH SEE ALSO
+.BR hal_space (9),
+.BR hal_space_map (9),
+.BR hal_cpu_start_others (9)

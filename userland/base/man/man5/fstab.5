@@ -1,0 +1,251 @@
+.TH FSTAB 5
+.SH NAME
+fstab, mtab \- the file systems to mount at start-up, and the table of those mounted
+.SH SYNOPSIS
+.nf
+.B #include <mntent.h>
+.fi
+.SH DESCRIPTION
+The file
+.I /etc/fstab
+lists the file systems and the swap areas of the system, one to a line.
+It is read by
+.BR mount (8)
+with the option
+.BR \-a ,
+by
+.BR swapon (8)
+with the option
+.BR \-a ,
+and by programs that call
+.BR setmntent (3)
+on it.
+.BR init (8)
+runs
+.B mount \-a
+and then
+.B swapon \-a
+when the system starts, so a line of the file takes effect at boot.
+.PP
+The root file system is not mounted from this file; the kernel mounts it
+before any program runs.
+.PP
+Each line has four to six fields separated by spaces or tabs:
+.PP
+.RS
+.EX
+device  mountpoint  type  options  [dump  pass]
+.EE
+.RE
+.TP
+.I device
+What is mounted.
+A name that begins with
+.B /dev/
+has that prefix taken off and the rest is named to the kernel as the disk.
+For a swap line it is the swap file or partition, as it is.
+.TP
+.I mountpoint
+The directory to mount on.
+A line whose mount point is
+.B /
+is skipped by
+.BR mount .
+For a swap line the field is not used; write
+.BR none .
+.TP
+.I type
+The file system type, as the kernel names it, or
+.B swap
+for a swap area.
+The names
+.BR msdosfs ,
+.B vfat
+and
+.B msdos
+are taken for the kernel's
+.B fat
+file system.
+.TP
+.I options
+A list of options separated by commas.
+Write
+.B defaults
+when there is none.
+The options are listed below.
+.TP
+.I dump, pass
+Two numbers kept for the sake of other systems.
+They may be left out.
+They must be digits when given, but their values are not used.
+.PP
+The options of a file system line that
+.BR mount (8)
+accepts are:
+.RS
+.TP
+.B ro
+Mount read\-only.
+.TP
+.B nosuid
+Ignore the set\-user\-ID and set\-group\-ID bits of the files.
+.TP
+.B noexec
+Refuse to execute files from the file system.
+.TP
+.B writethru
+Write the data of the file system through to the device.
+.TP
+.B nojournal
+Mount without the journal.
+.TP
+.B rw, defaults
+Accepted; they change nothing.
+.TP
+.B nofail
+Do not treat a missing device or a missing mount point
+.RB ( ENODEV
+or
+.BR ENOENT )
+as a failure.
+.RE
+.PP
+Any other option stops that line with the message
+.RB \(lq "unsupported fstab option" \(rq.
+.PP
+The options of a swap line that
+.BR swapon (8)
+accepts are
+.BR sw
+and
+.BR defaults ,
+which change nothing,
+.B noauto
+to leave the line alone, and
+.B nofail
+for a missing device.
+A swap area that is in use already is not an error.
+Any other option stops that line.
+.SS Syntax
+A
+.B #
+at the start of a field begins a comment that runs to the end of the line.
+A
+.B #
+inside a field is an ordinary character.
+Empty lines and comment lines are skipped.
+A carriage return counts as a blank.
+.PP
+A line may hold at most 4095 bytes and may not contain a NUL byte.
+A line with fewer than four fields, with more than six, with a number field
+that is not made of digits, or with a bad escape is an error.
+.PP
+A blank or a backslash that belongs inside a field is written as a backslash
+and three octal digits, such as
+.B \e040
+for a space.
+Any other use of a backslash is an error, and so is
+.BR \e000 .
+.PP
+When a line is in error, the command reports the line number, goes on with
+the next line, and in the end exits with the status 1.
+When the file cannot be opened,
+.B mount \-a
+and
+.B swapon \-a
+report it and exit with the status 1.
+.SS /etc/mtab
+There is no file
+.IR /etc/mtab .
+The name is a convention by which a program asks for the table of the
+file systems that are mounted now, and
+.BR setmntent (3)
+keeps it for programs written to that convention.
+.PP
+.B setmntent
+called with the name
+.B /etc/mtab
+(the macro
+.BR MOUNTED )
+or with
+.B /proc/mounts
+asks the kernel for the mounted file systems, writes them in the form of
+an
+.I fstab
+file to a temporary file in
+.I /tmp
+that is removed at once, and returns the stream of it.
+The stream is read with
+.BR getmntent (3)
+and closed with
+.BR endmntent (3).
+Each mounted file system is one line, in the order of the kernel's table,
+and up to 64 are listed:
+.PP
+.RS
+.EX
+device mountpoint type options 0 0
+.EE
+.RE
+.PP
+The device is the name of the disk with
+.B /dev/
+in front, or, for a file system that has no disk, the name of its type.
+The options are
+.B ro
+or
+.BR rw ,
+followed by
+.B nosuid
+when it is set and by
+.B bind
+for a bind mount.
+The two numbers are always
+.BR 0 .
+A blank or a backslash in a name is written as a backslash and three octal
+digits, and
+.BR getmntent (3)
+turns it back.
+.PP
+The stream cannot be written:
+.BR addmntent (3)
+fails with
+.BR EROFS .
+.B setmntent
+called with the name of
+.I /etc/fstab
+or of any other path opens that file as it is.
+.PP
+.BR getmntent (3)
+reads a line with a rule of its own, simpler than the one of the commands:
+fields are separated by spaces and tabs; a line of fewer than four fields is
+returned with the missing ones empty, and dump and pass default to
+.BR 0 .
+.SH FILES
+.TP
+.I /etc/fstab
+The table of file systems and swap areas, mode 0644.
+.TP
+.I /etc/mtab
+Not a file; see above.
+.SH EXAMPLES
+.PP
+.RS
+.EX
+# device         mountpoint  type    options     dump  pass
+/dev/data0       /data       ufs     nosuid      0     2
+/swapfile        none        swap    sw          0     0
+.EE
+.RE
+.SH SEE ALSO
+.BR mount (8),
+.BR swapon (8),
+.BR init (8),
+.BR setmntent (3),
+.BR getmntent (3)
+.SH BUGS
+.B mount \-a
+and
+.BR getmntent (3)
+do not agree on a line: the first rejects a line of fewer than four fields,
+the second returns it.

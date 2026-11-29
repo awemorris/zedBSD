@@ -1,0 +1,29 @@
+.TH M4 1
+.SH NAME
+m4 \- macro processor
+.SH SYNOPSIS
+\fBm4\fR [\fB\-s\fR] [\fB\-D\fR \fIname\fR[\fB=\fR\fIvalue\fR]] [\fB\-U\fR \fIname\fR] [\fIfile\fR...]
+.SH DESCRIPTION
+Read each \fIfile\fR, or standard input, copy it to standard output, and expand the macros in it. The built\-in macros are \fBchangequote\fR, \fBdecr\fR, \fBdefine\fR, \fBdivert\fR, \fBdivnum\fR, \fBdnl\fR, \fBerrprint\fR, \fBeval\fR, \fBifdef\fR, \fBifelse\fR, \fBinclude\fR, \fBincr\fR, \fBindex\fR, \fBlen\fR, \fBshift\fR, \fBsinclude\fR, \fBsubstr\fR, \fBtranslit\fR, \fBundefine\fR and \fBundivert\fR.
+.SH OPTIONS
+.TP
+\fB\-D\fR \fIname\fR[\fB=\fR\fIvalue\fR]
+Define \fIname\fR as \fIvalue\fR, or as empty.
+.TP
+\fB\-U\fR \fIname\fR
+Undefine \fIname\fR.
+.TP
+\fB\-s\fR
+Accepted.
+.SH EXIT STATUS
+0 on success, nonzero on an error.
+.SH EXAMPLES
+Define a macro on the command line:
+.RS
+.EX
+echo 'Hello, NAME' | m4 \-D NAME=world
+.EE
+.RE
+.SH SEE ALSO
+.BR sed (1),
+.BR awk (1)

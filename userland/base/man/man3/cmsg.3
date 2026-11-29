@@ -1,0 +1,104 @@
+.TH CMSG 3
+.SH NAME
+CMSG_FIRSTHDR, CMSG_NXTHDR, CMSG_DATA, CMSG_LEN, CMSG_SPACE, CMSG_ALIGN \- access ancillary data of socket messages
+.SH SYNOPSIS
+.nf
+.B #include <sys/socket.h>
+.PP
+.B #define CMSG_FIRSTHDR(message)
+.B #define CMSG_NXTHDR(message, header)
+.B #define CMSG_DATA(c)
+.B #define CMSG_LEN(n)
+.B #define CMSG_SPACE(n)
+.B #define CMSG_ALIGN(n)
+.fi
+.SH DESCRIPTION
+The argument
+.I message
+is a pointer to a
+.BR "struct msghdr" ,
+.I header
+and
+.I c
+are pointers to a
+.BR "struct cmsghdr" ,
+and
+.I n
+is a data length in bytes.
+The macros build and walk the ancillary data (control messages) that
+.B sendmsg
+and
+.B recvmsg
+carry in the
+.I msg_control
+buffer of a
+.BR "struct msghdr" .
+.TP
+.B CMSG_FIRSTHDR
+Returns a pointer to the first
+.B struct cmsghdr
+in the control buffer of
+.IR message ,
+or a null pointer if
+.I msg_controllen
+is smaller than a
+.BR "struct cmsghdr" .
+.I message
+is evaluated once.
+.TP
+.B CMSG_NXTHDR
+Returns the header that follows
+.IR header .
+If
+.I header
+is a null pointer the first header is returned.
+It returns a null pointer if
+.I header
+lies outside the control buffer or is shorter than the fixed part, if the next header would not fit in the buffer, or if the recorded length does not fit in the rest of the buffer.
+.TP
+.B CMSG_DATA
+Returns a pointer to the data that follows the header
+.IR c ,
+after the header has been rounded up by
+.BR CMSG_ALIGN .
+.TP
+.B CMSG_LEN
+The value to store in
+.I cmsg_len
+for
+.I n
+bytes of data: the aligned header size plus
+.IR n .
+It does not include trailing padding.
+.TP
+.B CMSG_SPACE
+The space that one control message with
+.I n
+bytes of data takes in the control buffer: the aligned header plus
+.I n
+rounded up for alignment.
+.TP
+.B CMSG_ALIGN
+Rounds
+.I n
+up to a multiple of
+.BR "sizeof(size_t)" ,
+that is 4 on 32-bit and 8 on 64-bit systems.
+.PP
+.B CMSG_FIRSTHDR
+and
+.B CMSG_NXTHDR
+are implemented as inline functions that keep the macro names.
+.SH STANDARDS
+POSIX.1-2008 defines
+.BR CMSG_DATA ,
+.BR CMSG_FIRSTHDR ,
+.BR CMSG_NXTHDR ,
+.B CMSG_LEN
+and
+.BR CMSG_SPACE .
+.B CMSG_ALIGN
+is a BSD and glibc extension.
+.SH SEE ALSO
+.BR recvmsg (2),
+.BR sendmsg (2)

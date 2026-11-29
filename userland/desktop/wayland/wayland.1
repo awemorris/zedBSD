@@ -1,0 +1,97 @@
+.TH WAYLAND 1
+.SH NAME
+wayland \- the compositor of the desktop
+.SH SYNOPSIS
+\fBwayland\fR [\fIoption\fR...]
+.SH DESCRIPTION
+\fBwayland\fR is the Wayland compositor of the zedBSD desktop (Keiland). It owns the display (through the GPU driver), reads the input devices (through \fBsessiond\fR, which opens them for it), and serves the Wayland clients on a socket: it composes their windows with Vulkan in a full\-screen scene, with a glass look, and draws the desktop itself: App Home (the list of applications), the notification area, the menus and title bars of windows, the lock screen and the login greeter. Wayland clients use the interfaces \fBwl_compositor\fR, \fBwl_subcompositor\fR, \fBwl_shm\fR, \fBwl_seat\fR, \fBwl_output\fR, \fBwl_data_device_manager\fR, \fBxdg_wm_base\fR, \fBxdg_activation_v1\fR, \fBxdg_menu_manager_v1\fR, \fBzxdg_decoration_manager_v1\fR, \fBzxdg_output_manager_v1\fR, \fBzwp_text_input_manager_v3\fR, \fBzwp_tablet_manager_v2\fR and \fBzwp_primary_selection_device_manager_v1\fR, and the system's own interfaces that \fBlibkeiland\fR uses; the input method (\fBkeiland\-ime\fR) is started by the compositor and is given the interfaces only it may use. A program that is not Wayland, an X11 application, is started through \fB/usr/libexec/keiland\-x11\fR, which starts \fBxserver\fR the first time one is needed.
+.PP
+A user does not start \fBwayland\fR by hand. \fBsessiond\fR starts it twice: as the greeter (\fB\-\-greeter\fR, the login screen, as the account \fB_greeter\fR) and as the session of the user (\fB\-\-session\fR, by \fB/etc/keiland/session\fR, with \fB\-\-control\-fd\fR and \fB\-\-seat\-fd\fR given by \fBsessiond\fR). The desktop of a session starts \fBfiles \-\-desktop\fR (the folder \fB~/Desktop\fR on the desktop) and, until the Welcome of \fBsettings\fR is done, \fBsettings \-\-welcome\fR; a program that ends is started again after 2 seconds, at most four times in a minute. If the file \fB/etc/keiland/desktop\fR begins with the word \fBoff\fR, the desktop program is not started. The list of applications of App Home is read from \fB/etc/keiland/apps.conf\fR.
+.PP
+There are three roles, decided from the options: a user's desktop (the default, and with \fB\-\-session\fR), the login screen (\fB\-\-greeter\fR), and a finite test run (\fB\-\-testing\fR, with \fB\-\-timeout\fR and \fB\-\-max\-frames\fR).
+.SH OPTIONS
+.TP
+\fB\-\-socket=\fR\fIpath\fR
+The absolute path of the socket for the clients. A session sets \fB$XDG_RUNTIME_DIR/wayland\-0\fR; the programs the compositor starts find it as \fBWAYLAND_DISPLAY\fR.
+.TP
+\fB\-\-width=\fR\fIn\fR, \fB\-\-height=\fR\fIn\fR
+The size of the screen, at most 16384.
+.TP
+\fB\-\-rotate=\fR\fIdegrees\fR
+The rotation of the screen: 0, 90, 180 or 270.
+.TP
+\fB\-\-scale=\fR\fIpercent\fR
+The scale of the screen in percent, 100 to 300, in steps that make a whole number of 1/120ths.
+.TP
+\fB\-\-session\fR
+The role of a user's desktop (the default).
+.TP
+\fB\-\-greeter\fR
+The role of the login screen.
+.TP
+\fB\-\-locked\fR
+Start with the lock screen shown; it needs \fB\-\-control\-fd\fR.
+.TP
+\fB\-\-lock\-idle=\fR\fIseconds\fR
+Lock the screen after this much idle time (at most 86400).
+.TP
+\fB\-\-control\-fd=\fR\fIn\fR, \fB\-\-seat\-fd=\fR\fIn\fR, \fB\-\-auth\-fd=\fR\fIn\fR
+The descriptors given by \fBsessiond\fR: the control connection (the compositor says \fBREADY\fR on it before it takes the display from the greeter), the socket on which \fBsessiond\fR opens the input devices, and the authentication.
+.TP
+\fB\-\-glass\fR
+Use the glass look.
+.TP
+\fB\-\-font=\fR\fIpath\fR, \fB\-\-fallback\-font=\fR\fIpath\fR
+Absolute paths of the fonts.
+.TP
+\fB\-\-wallpaper=\fR\fIpath\fR
+The absolute path of the wallpaper picture.
+.TP
+\fB\-\-window\-opacity=\fR\fIpercent\fR
+The opacity of the windows, 0 to 100.
+.TP
+\fB\-\-keyboard\-blur\fR, \fB\-\-log\-frames\fR, \fB\-\-no\-layer\-cache\fR
+Options for the development of the compositor.
+.TP
+\fB\-\-headless\fR, \fB\-\-rdp\-fd=\fR\fIn\fR
+Run with no display, for the remote desktop of \fBrdpd\fR, which gives the descriptor of its connection.
+.TP
+\fB\-\-testing\fR, \fB\-\-timeout=\fR\fIseconds\fR, \fB\-\-max\-frames=\fR\fIn\fR
+A test run, which ends after the time (at most 86400 s) or the number of frames (at most 1000000). \fB\-\-timeout\fR and \fB\-\-max\-frames\fR need \fB\-\-testing\fR, which cannot be used with \fB\-\-session\fR, \fB\-\-greeter\fR, \fB\-\-control\-fd\fR or \fB\-\-lock\-idle\fR.
+.SH ENVIRONMENT
+.TP
+XDG_RUNTIME_DIR
+The folder of the socket of the screen capture, \fBkeiland\-shot.sock\fR (\fB/tmp/keiland\-shot.\fR\fIuid\fR\fB.sock\fR if it is not set).
+.TP
+HOME
+Where the settings of the desktop are kept.
+.TP
+KWL_BATCH
+If set to \fB0\fR, the small solid shapes of the glass look are drawn one by one instead of together, for comparing.
+.SH FILES
+.TP
+~/.config/keiland/desktop.conf
+The settings of the desktop as \fBkey=value\fR lines, read when the session starts and written when it ends. The write is a merge under a lock: only the settings changed in the session are put in, and every other line (a hand edit, a comment, a key not known) stays as it is.
+.TP
+/etc/keiland/apps.conf
+The list of App Home, one application on a line: \fBname|command|keywords|RRGGBB|picture\fR; an entry whose command is not installed is not shown.
+.TP
+/etc/keiland/desktop
+\fBoff\fR as the first word turns the desktop program off.
+.TP
+/etc/keiland/session
+The script that \fBsessiond\fR starts for a session.
+.SH EXIT STATUS
+.TP
+0
+The service ended normally.
+.TP
+non\-zero
+An option is not valid or the compositor could not start; the reason is written to standard error.
+.SH SEE ALSO
+.BR sessiond (8),
+.BR files (1),
+.BR settings (1),
+.BR xserver (1),
+.BR klsudo (1),
+.BR keiland-ime (8)

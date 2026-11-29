@@ -1,0 +1,49 @@
+.TH GETGRENT 3
+.SH NAME
+getgrent, setgrent, endgrent \- read the group file sequentially
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <grp.h>
+.PP
+.BI "struct group *getgrent(void);"
+.BI "void setgrent(void);"
+.BI "void endgrent(void);"
+.fi
+.SH DESCRIPTION
+.B getgrent
+returns the next entry of
+.IR /etc/group ,
+opening the file first if it is not open.
+Lines that start with
+.BR # ,
+empty lines, and lines that cannot be parsed or whose strings and member array do not fit the 2048-byte buffer are skipped.
+The format of the file is described in
+.BR getgrnam (3).
+The result is in per-thread static storage and is overwritten by the next call.
+.PP
+.B setgrent
+closes the file if it is open and opens it again, so that the next
+.B getgrent
+starts at the first entry.
+.B endgrent
+closes the file.
+.PP
+The stream and its position are shared by all threads of the process and protected by a mutex.
+.SH RETURN VALUE
+.B getgrent
+returns a pointer to the entry, or a null pointer at the end of the file or if the file cannot be opened.
+The functions do not set
+.IR errno ;
+a failure of
+.B fopen
+in
+.B setgrent
+is not reported.
+.SH STANDARDS
+POSIX.1-2008 (XSI).
+.SH SEE ALSO
+.BR getgrnam (3),
+.BR getgrouplist (3),
+.BR getpwent (3)

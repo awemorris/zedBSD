@@ -1,0 +1,108 @@
+.TH WSCANF 3
+.SH NAME
+wscanf, fwscanf, swscanf, vwscanf, vfwscanf, vswscanf \- formatted wide-character input
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <stdarg.h>
+.B #include <wchar.h>
+.PP
+.BI "int wscanf(const wchar_t *" format ", ...);"
+.BI "int fwscanf(FILE *" stream ", const wchar_t *" format ", ...);"
+.BI "int swscanf(const wchar_t *" input ", const wchar_t *" format ", ...);"
+.BI "int vwscanf(const wchar_t *" format ", va_list " ap );
+.BI "int vfwscanf(FILE *" stream ", const wchar_t *" format ", va_list " ap );
+.BI "int vswscanf(const wchar_t *" input ", const wchar_t *" format ", va_list " ap );
+.fi
+.SH DESCRIPTION
+These functions read input and convert it according to the wide-character
+string
+.IR format ,
+in the manner of the narrow
+.BR scanf (3)
+family.
+.B wscanf
+and
+.B vwscanf
+read from the standard input,
+.B fwscanf
+and
+.B vfwscanf
+from
+.IR stream ,
+and
+.B swscanf
+and
+.B vswscanf
+from the wide-character string
+.IR input .
+The
+.B v
+forms take a
+.B va_list
+instead of a variable argument list.
+.PP
+The functions are implemented on top of the narrow functions.
+The format is converted to a narrow string, in which a
+.B %c
+or
+.B %s
+conversion without an
+.B h
+or
+.B l
+modifier is changed into
+.B %lc
+or
+.BR %ls ,
+so that it stores wide characters.
+A
+.B %[
+conversion is not changed.
+For
+.B swscanf
+and
+.BR vswscanf ,
+the input string is converted to a narrow (UTF-8) string too, and
+.BR vsscanf (3)
+reads it.
+The stream functions hand the narrow format to
+.BR vfscanf (3),
+which reads the stream byte by byte.
+.SH RETURN VALUE
+The functions return what the narrow function returns: the number of
+items converted and assigned, or
+.B EOF
+if input ended before the first conversion.
+They return
+.B EOF
+if the format or the input cannot be converted to a narrow string or
+memory cannot be obtained.
+.SH ERRORS
+The failure of a conversion or of memory allocation sets the
+.I errno
+of
+.BR malloc (3)
+or
+.BR wcsrtombs (3)
+(for the latter,
+.BR EILSEQ ).
+Read errors are those of
+.BR vfscanf (3).
+.SH STANDARDS
+ISO C99 and POSIX.1-2008.
+.SH NOTES
+Widths and the
+.B %n
+conversion are counted in bytes of the narrow text, not in wide
+characters.
+A
+.B %[
+conversion stores into a narrow buffer rather than into an array of
+.BR wchar_t .
+Each call allocates memory for the converted format.
+.SH SEE ALSO
+.BR scanf (3),
+.BR wprintf (3),
+.BR fgetwc (3)

@@ -1,0 +1,77 @@
+.TH FORK 2
+.SH NAME
+fork, _Fork \- create a child process
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <unistd.h>
+.PP
+.B pid_t fork(void);
+.B pid_t _Fork(void);
+.fi
+.SH DESCRIPTION
+.B fork
+creates a new process, the child, which is a copy of the calling process.
+The child has a copy of the address space and of the descriptor table, and
+runs only the thread that called
+.BR fork .
+.PP
+The child inherits the umask, the nice value, the resource limits, the
+credentials, the working directory, the process group, the session and the
+controlling terminal.
+It also inherits the signal actions, the signal mask and the alternate
+signal stack.
+Pending signals are not inherited.
+Interval timers are not inherited.
+.PP
+.B fork
+runs the handlers registered with
+.BR pthread_atfork ,
+and holds the library's internal locks across the copy, so the child can
+continue to use the library.
+.B _Fork
+does none of this.
+It only creates the process, and after it the child may call only
+async-signal-safe functions.
+.PP
+Process IDs are assigned in increasing order from 1, skipping any that are
+in use, and wrap around at the largest value.
+.SH RETURN VALUE
+On success, the process ID of the child is returned in the parent, and 0
+is returned in the child.
+On failure, \-1 is returned, no child is created, and
+.I errno
+is set.
+.SH ERRORS
+.TP
+.B EAGAIN
+The task of the process could not be duplicated, or the address space
+could not be copied.
+.TP
+.B EINVAL
+The caller is not an ordinary process (for example the kernel's own
+process), or it has no address space or descriptor table.
+.TP
+.B ENOMEM
+Memory for the new process or its descriptor table could not be allocated.
+.TP
+.B EPERM
+The process is in a sandbox that does not allow
+.BR fork .
+By default the process is instead killed with
+.BR SIGKILL .
+.SH STANDARDS
+.B fork
+is POSIX.1-2008.
+.B _Fork
+is POSIX.1-2024.
+.SH NOTES
+There is no limit on the number of processes per user
+.RB ( RLIMIT_NPROC
+is not checked).
+.SH SEE ALSO
+.BR execve (2),
+.BR wait (2),
+.BR _exit (2),
+.BR getpid (2)

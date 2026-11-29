@@ -1,0 +1,168 @@
+.TH UFS 4
+.SH NAME
+ufs \- the UFS file system
+.SH SYNOPSIS
+.nf
+CONFIG_DRIVER_FS_UFS=y
+mount -t ufs [-o \fIoptions\fP] \fIdevice directory\fP
+.fi
+.SH DESCRIPTION
+.B ufs
+is the native disk file system of zedBSD.
+It is a file system of the 4BSD family: the volume is divided into cylinder
+groups, each with its inodes and data blocks, and files are made of blocks,
+with fragments for their tails.
+The driver supports hard and symbolic links, device nodes, extended attributes
+of the user and system name spaces, per-user and per-group quotas, a
+journal and a snapshot.
+.PP
+The format is the one of UFS2: the superblock lies at byte offset 65536 of the
+volume and carries the magic number 0x19540119, and the inodes are 256 bytes.
+A volume written in the opposite byte order is also read.
+A disk that does not hold such a superblock is not mounted
+.RB ( EOPNOTSUPP )
+and nothing is logged.
+.PP
+Two mount options matter to the driver, besides read-only:
+.B writethru
+makes every write reach the disk in order instead of being delayed in the
+cache, and
+.B nojournal
+declines the batched journal described below.
+.PP
+At every mount the driver reads the superblock and the cylinder groups and
+checks them.
+When the free totals in the superblock differ from what the cylinder groups
+say, the totals of the cylinder groups are used and a line is logged; the
+exception is a read-write mount without write caching of a volume that has no
+journal, which is refused with
+.BR EINVAL .
+A read-write mount of a disk that is read-only fails with
+.BR EROFS .
+A journal is replayed before the volume is used.
+.SS Journal
+A volume may have a journal of one of two kinds.
+.IP \(bu 3
+The tail journal is kept in sectors after the end of the file system.
+It is made by
+.B mkfs
+with the profile
+.BR journal-snapshot ,
+which also makes room for a snapshot.
+A volume that has it writes each change through the journal in order, and its
+writes are not delayed in the cache.
+.IP \(bu 3
+The batched journal is the regular file
+.B .ufs-journal
+in the root directory of the volume.
+.B mkfs
+records its size in the superblock, and the kernel makes the file when the
+volume is mounted writable, unless the mount is write-through or declines it.
+With it, the mount keeps its writes in the cache and
+logs the changes of metadata in this journal, so that a crash leaves the changes of
+the last committed transaction.
+If the journal cannot be opened or made, the volume goes on without it, and a
+line is logged.
+.PP
+Every change that spans more than one sector goes through a journal, so a
+failure leaves either the whole change or none of it.
+.SS Quotas
+Quotas are set and read with
+.BR quotactl (2)
+on a path of the volume.
+The structure
+.I "struct quota_control"
+of
+.I <uapi/quota.h>
+names a user or a group, and its commands get, set, enable, disable and sync
+the records.
+The records give soft and hard limits of blocks and inodes, the amounts used, and
+grace deadlines.
+An unprivileged caller can only get its own records, or those of a group it
+belongs to; every other request needs the superuser (error
+.BR EPERM ).
+A volume that no longer takes writes answers the commands that change something with
+.BR EROFS .
+.SS Snapshot
+A volume made with snapshot storage can have one snapshot at a time.
+The superuser controls it with
+.BR snapshotctl (2)
+on a path of the volume, with a
+.I "struct snapshot_control"
+of
+.IR <uapi/snapshot.h> :
+.TP
+.B KERN_SNAPSHOT_CREATE
+Take a snapshot.
+The writable volume is flushed first.
+The snapshot is published as a read-only disk of the same size under the name
+.BI ufssnap N
+.RB ( ufssnap0
+to
+.BR ufssnap99 ),
+which is returned in the
+.I device
+field.
+The volume has to be writable.
+.TP
+.B KERN_SNAPSHOT_DELETE
+Remove the snapshot and its disk.
+It fails with
+.B ENOENT
+when there is no snapshot.
+.TP
+.B KERN_SNAPSHOT_STATUS
+Return whether a snapshot is active
+.RB ( KERN_SNAPSHOT_F_ACTIVE ),
+how many sectors it captured and the capacity of its storage, and the name of
+its disk.
+.PP
+A request on a volume without snapshot storage fails with
+.BR EOPNOTSUPP ,
+a request with another structure size or version, or with another command, with
+.BR EINVAL .
+.SS Page reads
+For a volume without a tail journal whose block size is a multiple of the page
+size and that starts at a page boundary of its disk, the kernel reads the data of files
+directly into its page cache.
+Otherwise, and with the boot parameter below, the files are read through the
+buffer cache.
+.SH BOOT PARAMETERS
+.TP
+.B ufs.pageio=0
+Read the data of files through the buffer cache and not directly into the page
+cache.
+.SH FILES
+.TP
+.BI /dev/ufssnap N
+The disk of an active snapshot.
+Mode 0600, owner root, group 0.
+.TP
+.B .ufs-journal
+The batched journal, in the root directory of a volume.
+.SH DIAGNOSTICS
+.TP
+.BI "ufs: " disk ": the volume cannot be mounted " access ": " step " (error " e )
+The mount failed at the step that is named; the access is
+.B read-write
+or
+.BR read-only .
+.TP
+.BI "ufs: " disk ": the volume refuses writes until it is mounted again: " reason " (error " e )
+The driver met an error that leaves the volume in an uncertain state; every later
+write fails with
+.B EROFS
+until the volume is mounted again.
+.TP
+.BI "ufs: " disk ": the summary totals (...) differ from the cylinder groups' (...); the groups' are used"
+The totals in the superblock were wrong and were rebuilt.
+.TP
+.BI "ufs: " disk ": the batched journal could not be opened or made (error " e "); the volume goes on without one"
+.TP
+.BI "ufs: " disk ": the volume does not start on a page of " leaf "; its files are read through the buffer cache"
+The page reads are not used for this volume.
+.SH SEE ALSO
+.BR disk (4),
+.BR devfs (4),
+.BR fat (4),
+.BR overlayfs (4)

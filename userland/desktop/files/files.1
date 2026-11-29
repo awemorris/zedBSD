@@ -1,0 +1,71 @@
+.TH FILES 1
+.SH NAME
+files \- file manager of the desktop
+.SH SYNOPSIS
+\fBfiles\fR [\fB\-\-display=\fR\fIname\fR] [\fB\-\-font=\fR\fIpath\fR] [\fB\-\-fallback\-font=\fR\fIpath\fR] [\fB\-\-width=\fR\fIn\fR] [\fB\-\-height=\fR\fIn\fR] [\fB\-\-wallpaper=\fR\fIpath\fR] [\fB\-\-token=\fR\fIname\fR] [\fB\-\-timeout\-s=\fR\fIn\fR] [\fB\-\-desktop\fR] [\fB\-\-devices\fR] [\fIfolder\fR]
+.SH DESCRIPTION
+\fBfiles\fR is the file manager of the desktop. It opens on the home dashboard (Today: the folders of the user and the files opened last), or on \fIfolder\fR. The sidebar leads to the favorite folders and the trash; a double click opens a folder, or a file with its application. \fBSpace\fR shows a file large (Quick Look), and Get Info shows its owner and permissions, its attributes and its checksum. The view is icons or a list, with tabs and several windows. Search finds items by name, by kind (\fBkind:image\fR) or by extension (\fB.png\fR). Deleted items go to the Trash, from which they can be put back, and almost everything can be undone with Undo in the Edit menu. Drag and drop works within the window, with other applications and with the desktop. Removable and network devices are shown and can be mounted.
+.PP
+The Trash follows the freedesktop.org trash specification: \fB$XDG_DATA_HOME/Trash\fR (or \fB~/.local/share/Trash\fR) holds the files and their information, and on another file system the trash is made on it, in \fB.Trash/\fR\fIuid\fR (if the administrator made a sticky \fB.Trash\fR) or \fB.Trash\-\fR\fIuid\fR.
+.SH OPTIONS
+.TP
+\fB\-\-display=\fR\fIname\fR
+The compositor's socket to connect to.
+.TP
+\fB\-\-font=\fR\fIpath\fR, \fB\-\-fallback\-font=\fR\fIpath\fR
+The fonts (default \fB/usr/share/fonts/keiland.ttf\fR and \fBkeiland\-fallback.ttf\fR).
+.TP
+\fB\-\-width=\fR\fIn\fR, \fB\-\-height=\fR\fIn\fR
+The size of the window (default 1120x720).
+.TP
+\fB\-\-wallpaper=\fR\fIpath\fR
+A picture to show behind the window of the desktop.
+.TP
+\fB\-\-token=\fR\fIname\fR
+A name written in the lines of the log.
+.TP
+\fB\-\-desktop\fR
+Show \fB~/Desktop\fR as the desktop of the compositor (started by it; the compositor gives the program a token in \fBKEILAND_DESKTOP_TOKEN\fR).
+.TP
+\fB\-\-devices\fR
+Start on the devices (started from the media icon of the bar; new devices blink).
+.TP
+\fB\-\-timeout\-s=\fR\fIn\fR
+Close the window after this many seconds, at most 86400. It is for tests.
+.SH KEYS
+\fBCtrl+N\fR new window; \fBCtrl+T\fR and \fBCtrl+W\fR new tab and close tab; \fBCtrl+Tab\fR and \fBCtrl+Shift+Tab\fR next and previous tab; \fBCtrl+Shift+N\fR new folder; \fBCtrl+L\fR go to a location; \fBCtrl+F\fR find; \fBCtrl+C\fR, \fBX\fR and \fBV\fR copy, cut and paste; \fBCtrl+Z\fR and \fBCtrl+Shift+Z\fR undo and redo; \fBCtrl+D\fR duplicate; \fBCtrl+I\fR Get Info; \fBF2\fR rename; \fBDelete\fR move to the Trash and \fBShift+Delete\fR delete for good; \fBSpace\fR Quick Look; \fBBackspace\fR and \fBAlt+Left\fR back; \fBAlt+Right\fR forward; \fBCtrl+Up\fR the enclosing folder; \fBCtrl+1\fR and \fBCtrl+2\fR icons and list; \fBCtrl+H\fR show hidden files; \fBCtrl+Alt+P\fR show the preview.
+.SH ENVIRONMENT
+.TP
+XDG_CONFIG_HOME
+The configuration is kept in \fBfiles\fR in it (default \fB~/.config/files\fR).
+.TP
+XDG_DATA_HOME
+The place of the Trash.
+.TP
+XDG_CACHE_HOME
+The place of the thumbnail cache.
+.TP
+XDG_RUNTIME_DIR
+The folder of the clipboard of files, \fBfiles.clipboard\fR (the clipboard of Cut, Copy and Paste, shared by the windows of the program, is a file: its first line is \fBcopy\fR or \fBcut\fR, the others are paths; without it \fB/tmp/files\-\fR\fIuid\fR\fB.clipboard\fR).
+.SH EXIT STATUS
+.TP
+0
+The window was closed.
+.TP
+1
+The application could not be started.
+.TP
+2
+The usage was wrong.
+.SH EXAMPLES
+Open a folder:
+.RS
+.EX
+files ~/Documents
+.EE
+.RE
+.SH SEE ALSO
+.BR textedit (1),
+.BR imageview (1),
+.BR photos (1),
+.BR mediastorage (1)

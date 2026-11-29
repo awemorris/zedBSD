@@ -1,0 +1,101 @@
+.TH STRTOL 3
+.SH NAME
+strtol, strtoll, strtoul, strtoull \- convert a string to an integer
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <stdlib.h>
+.PP
+.BI "long strtol(const char *" string ", char **" end ", int " base );
+.BI "long long strtoll(const char *" string ", char **" end ", int " base );
+.BI "unsigned long strtoul(const char *" string ", char **" end ", int " base );
+.BI "unsigned long long strtoull(const char *" string ", char **" end ", int " base );
+.fi
+.SH DESCRIPTION
+These functions convert the initial part of
+.I string
+to an integer.
+White space is skipped first, then an optional
+.B +
+or
+.B \-
+sign is read, then the digits.
+.PP
+.I base
+is 0 or from 2 to 36.
+For bases above 10 the letters
+.B a
+to
+.B z
+in either case are digits 10 to 35.
+A prefix
+.B 0x
+or
+.B 0X
+is read when
+.I base
+is 16 or 0.
+With
+.I base
+0 and no
+.B 0x
+prefix, a leading
+.B 0
+selects base 8 and anything else base 10.
+For other bases a prefix is not read.
+.PP
+If
+.I end
+is not a null pointer, it is set to the first character that was not converted.
+If no digits were found, nothing is converted and
+.I *end
+is set to
+.IR string .
+.PP
+For
+.B strtoul
+and
+.B strtoull
+a minus sign negates the value modulo the size of the type, so that
+.B \-1
+gives the maximum value.
+.SH RETURN VALUE
+The converted value, or 0 if no conversion could be made.
+If the value does not fit in the type, the maximum value of the type is returned
+.RB ( LONG_MAX ,
+.BR LLONG_MAX ,
+.BR ULONG_MAX ,
+.BR ULLONG_MAX ),
+or the minimum for a negative value of the signed types
+.RB ( LONG_MIN ,
+.BR LLONG_MIN ).
+.SH ERRORS
+.TP
+.B EINVAL
+.I base
+is not 0 and not in the range 2 to 36.
+Nothing is converted and
+.I *end
+is set to
+.IR string .
+.TP
+.B ERANGE
+The value is out of range.
+.PP
+.I errno
+is not set to 0 when the conversion succeeds; a caller that wants to detect errors sets it to 0 first.
+.SH STANDARDS
+.B strtol
+and
+.B strtoul
+are C89.
+.B strtoll
+and
+.B strtoull
+are C99.
+.SH SEE ALSO
+.BR atoi (3),
+.BR strtod (3),
+.BR strtonum (3),
+.BR scanf (3)

@@ -1,0 +1,139 @@
+.TH CRONTAB 5
+.SH NAME
+crontab \- the schedule of a user's periodic commands
+.SH DESCRIPTION
+A crontab is a file that lists commands to run at given times.
+There is one for each user, kept in
+.I /var/spool/cron
+in a file whose name is the numeric user ID of the user.
+It is written by
+.BR crontab (1),
+which copies the file it is given, or its standard input, in place of the
+old one, and it is read by
+.BR cron (8).
+.PP
+.BR cron (8)
+looks at the directory once a minute.
+Each file whose name is a decimal number is read, and each of its lines
+whose time fields match the present minute is run as the user of that
+number.
+The time is the local time of
+.BR cron (8).
+.PP
+Each line has five time fields and a command, separated by spaces or tabs:
+.PP
+.RS
+.EX
+minute  hour  day\-of\-month  month  day\-of\-week  command
+.EE
+.RE
+.TP
+.I minute
+0 to 59.
+.TP
+.I hour
+0 to 23.
+.TP
+.I day\-of\-month
+1 to 31.
+.TP
+.I month
+1 to 12.
+.TP
+.I day\-of\-week
+0 to 6, where 0 is Sunday.
+.PP
+A time field is either a
+.B *
+or one decimal number.
+A
+.B *
+matches any value.
+A number matches only that value.
+Nothing else is understood: there are no ranges such as
+.BR 1\-5 ,
+no lists such as
+.BR 1,15 ,
+no steps such as
+.BR */5 ,
+no names of months or days, and no special words such as
+.BR @reboot .
+A field written with any of those matches nothing, and the line is never
+run.
+To run a command at several times, put a line for each.
+.PP
+A line runs when all five fields match.
+In particular, a line that gives both a day of the month and a day of the
+week runs only on the days that satisfy both.
+.PP
+The rest of the line, after the fifth field, is the command.
+It is run by
+.BR "sh \-c" ,
+as the user whose number is the name of the file, with the groups of that
+user, in the home directory of the user (or in
+.B /
+when the account has none).
+The standard input is that of
+.BR cron (8).
+The standard output and the standard error are appended to a file in
+.IR /var/spool/cron\-output ,
+named
+.BI cron. uid . line
+after the user ID and the line number of the crontab; the file has the
+mode 0600.
+No mail is sent.
+A line that gives no command is skipped.
+.PP
+The commands of a minute run one after another, and
+.BR cron (8)
+waits for each to end.
+.SS Syntax
+An empty line, and a line whose first character other than a space or a tab
+is
+.BR # ,
+are skipped.
+A
+.B #
+later in a line is not a comment; it is part of the command.
+.PP
+There are no lines that set variables, such as
+.BR PATH=/bin :
+such a line has too few time fields to match and is not run.
+.PP
+A line is read with a buffer of 2048 bytes;
+the part of a longer line beyond that is read as a line of its own.
+.BR crontab (1)
+refuses a line of more than 1022 bytes.
+.PP
+.BR crontab (1)
+does not check the lines it copies, so a mistake shows only in that the
+line does not run.
+.SH FILES
+.TP
+.I /var/spool/cron/\fIuid\fP
+The crontab of the user whose ID is
+.IR uid .
+.TP
+.I /var/spool/cron\-output/
+The output of the jobs.
+.SH EXAMPLES
+Run a command at 3:15 every morning, and another on Mondays at 8:00:
+.PP
+.RS
+.EX
+# minute hour mday month wday command
+15 3 * * * /usr/bin/true
+0  8 * * 1 /usr/bin/true
+.EE
+.RE
+.SH SEE ALSO
+.BR crontab (1),
+.BR cron (8),
+.BR at (1)
+.SH BUGS
+.BR cron (8)
+does not check who owns a file of the spool: it runs the file as the user
+whose number is its name.
+.PP
+A command that runs long delays the commands after it, and the minutes
+that pass while it runs are not looked at.

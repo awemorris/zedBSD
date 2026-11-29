@@ -1,0 +1,98 @@
+.TH KILL 2
+.SH NAME
+kill, killpg \- send a signal to a process or a process group
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <signal.h>
+.PP
+.BI "int kill(pid_t " pid ", int " sig );
+.BI "int killpg(pid_t " pgrp ", int " sig );
+.fi
+.SH DESCRIPTION
+.B kill
+sends the signal
+.I sig
+to the processes selected by
+.IR pid :
+.TP
+.I pid
+> 0
+The process whose ID is
+.IR pid .
+.TP
+.I pid
+= 0
+All processes in the process group of the sender.
+.TP
+.I pid
+= \-1
+All processes except the kernel's own process.
+.TP
+.I pid
+< \-1
+All processes in the process group whose ID is the absolute value of
+.IR pid .
+.PP
+If
+.I sig
+is 0, no signal is sent, but the existence of the process and the
+permission to signal it are checked.
+.PP
+.B killpg
+sends
+.I sig
+to the process group
+.IR pgrp .
+.PP
+The sender may signal a process if it is the superuser, or its real or
+effective user ID equals the real or saved user ID of the target, or the
+signal is
+.B SIGCONT
+and the target is in the same session.
+When several processes are selected, the call succeeds if the sender may
+signal at least one of them; failures for individual targets are ignored.
+.PP
+The signal is delivered with the code
+.BR SI_USER ,
+and carries the process ID and real user ID of the sender.
+.SH RETURN VALUE
+On success, 0 is returned.
+On failure, \-1 is returned and
+.I errno
+is set.
+.SH ERRORS
+.TP
+.B EINVAL
+.I sig
+is not a valid signal number (up to
+.BR SIGRTMAX ),
+or for
+.B killpg
+.I pgrp
+is 1 or less.
+.TP
+.B EPERM
+The sender has no permission to signal any of the selected processes.
+.TP
+.B ESRCH
+No process matches
+.IR pid ,
+or the only matches have exited.
+.SH STANDARDS
+POSIX.1-2008.
+.B killpg
+is a BSD extension.
+.SH NOTES
+The signal numbers above
+.BR SIGRTMAX
+are reserved for the library and cannot be sent.
+.PP
+.B killpg
+refuses a group of 0.
+.SH SEE ALSO
+.BR sigaction (2),
+.BR getpid (2),
+.BR getpgid (2),
+.BR wait (2)

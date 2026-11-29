@@ -1,0 +1,89 @@
+.TH RANDOM 4
+.SH NAME
+random, urandom \- sources of random bytes
+.SH SYNOPSIS
+.nf
+/dev/random
+/dev/urandom
+.fi
+.PP
+These devices are part of every kernel.
+They have no configuration option.
+.SH DESCRIPTION
+Both devices read from the one random number generator of the kernel.
+The generator keeps a secret key and gives out the output of a stream cipher
+keyed with it.
+After each request the key is replaced by part of the output that was just made,
+so that a later disclosure of the generator's state reveals nothing
+already handed out.
+The key is also replaced from an entropy pool every five minutes once the
+generator has been seeded.
+.PP
+The pool collects the platform's hardware entropy source if the platform has
+one, the time of day from the real-time clock, the value of the
+high-frequency counter, and the timing of the counter at every timer tick of
+every processor.
+The generator counts as seeded once the platform has supplied a full key,
+or once 256 timer ticks have been sampled when it has not.
+.TP
+.B /dev/random
+A read waits until the generator is seeded, then returns as many bytes as
+were asked for.
+Once the generator is seeded a read never blocks and never returns fewer
+bytes than were asked for.
+A signal that interrupts the wait ends the read with the error of the
+interruption.
+.TP
+.B /dev/urandom
+A read does not wait for the seed and returns the full length at once.
+Before the generator is seeded the bytes are not yet unpredictable.
+.PP
+A read on either device fails with
+.B EAGAIN
+if the generator has not been initialized at all, which is only so early in
+the boot that no program can be running.
+.PP
+A write to either device mixes the bytes into the pool.
+The bytes are not credited as entropy, so a write never makes
+.B /dev/random
+stop waiting.
+Every byte written is reported as taken.
+.PP
+Neither device can be mapped or answers ioctl requests;
+.BR mmap (2)
+and
+.BR ioctl (2)
+on them fail with
+.BR EOPNOTSUPP .
+.BR lseek (2)
+works as it does on
+.BR null (4)
+and has no effect on what is read.
+.SH FILES
+.TP
+.B /dev/random
+Mode 0666.
+.TP
+.B /dev/urandom
+Mode 0666.
+.SH DIAGNOSTICS
+The devices write nothing to the kernel log.
+If registering
+.B /dev/random
+or
+.B /dev/urandom
+fails at boot, the other devices of the memory family are still registered and
+no message is printed about it.
+.SH BUGS
+.B /dev/urandom
+returns bytes without checking whether the generator has been seeded,
+so a program that reads it early in the boot may get bytes that an observer
+could predict.
+.B /dev/random
+and
+.BR getentropy (2)
+wait for the seed.
+.SH SEE ALSO
+.BR null (4),
+.BR getentropy (2),
+.BR arc4random (3)

@@ -1,0 +1,38 @@
+.TH WCSTOK 3
+.SH NAME
+wcstok \- split a wide-character string into tokens
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <wchar.h>
+.PP
+.BI "wchar_t *wcstok(wchar_t *" string ", const wchar_t *" separators ", wchar_t **" state );
+.fi
+.SH DESCRIPTION
+.B wcstok
+splits a wide-character string into tokens that are separated by any of
+the characters in
+.IR separators .
+The first call passes the string; later calls pass a null pointer to
+continue from the position kept in
+.IR *state .
+Each call skips the separators at the start, returns the token, and
+overwrites the separator that follows it with a null wide character.
+.PP
+The position is kept in the caller's variable
+.IR state ,
+so the function can be used from several threads and for several strings.
+The function does not check that
+.I state
+is not null.
+.SH RETURN VALUE
+A pointer to the next token, or a null pointer if there are no more
+tokens.
+The function does not set
+.IR errno .
+.SH STANDARDS
+ISO C (Amendment 1) and POSIX.1-2008.
+.SH SEE ALSO
+.BR strtok (3),
+.BR wcsspn (3)

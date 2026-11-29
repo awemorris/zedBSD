@@ -1,0 +1,69 @@
+.TH STRSPN 3
+.SH NAME
+strspn, strcspn, strpbrk \- search a string for a set of bytes
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <string.h>
+.PP
+.BI "size_t strspn(const char *" string ", const char *" accept );
+.BI "size_t strcspn(const char *" string ", const char *" reject );
+.BI "char *strpbrk(const char *" string ", const char *" accept );
+.fi
+.SH DESCRIPTION
+.B strspn
+counts the bytes at the start of
+.I string
+that all occur in the string
+.IR accept .
+.PP
+.B strcspn
+counts the bytes at the start of
+.I string
+that do not occur in the string
+.IR reject .
+.PP
+.B strpbrk
+finds the first byte of
+.I string
+that occurs in
+.IR accept .
+.PP
+.B strcspn
+tests each byte with
+.BR strchr (3),
+so its time is proportional to the product of the lengths.
+The functions do not check their arguments; a null pointer gives undefined
+behavior.
+.SH RETURN VALUE
+.B strspn
+returns the length of the initial part of
+.I string
+made only of bytes of
+.IR accept .
+.B strcspn
+returns the length of the initial part that contains no byte of
+.IR reject ;
+if no byte of
+.I string
+is in
+.IR reject ,
+this is the length of
+.IR string .
+.PP
+.B strpbrk
+returns a pointer to the first byte found, or a null pointer if no byte
+of
+.I string
+occurs in
+.IR accept .
+.PP
+No function sets
+.IR errno .
+.SH STANDARDS
+ISO C.
+.SH SEE ALSO
+.BR strchr (3),
+.BR strtok (3),
+.BR wcsspn (3)

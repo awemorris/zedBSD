@@ -1,0 +1,132 @@
+.TH GETOPT_LONG 3
+.SH NAME
+getopt_long, getopt_long_only \- parse command-line options, including long options
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <getopt.h>
+.PP
+.BI "int getopt_long(int " argc ", char *const *" argv ", const char *" short_options ,
+.BI "                const struct option *" long_options ", int *" index_result );
+.BI "int getopt_long_only(int " argc ", char *const *" argv ", const char *" short_options ,
+.BI "                const struct option *" long_options ", int *" index_result );
+.fi
+.SH DESCRIPTION
+These functions parse the arguments of a program one option at a time.
+They accept the single-letter options of
+.BR getopt (3),
+and in addition options written out in full, as
+.BI \-\- name
+or
+.BI \-\- name = value\fR.
+.PP
+.I short_options
+is the string of option letters as for
+.BR getopt (3).
+If it starts with a colon, the return value for a missing option value is a
+colon instead of a question mark.
+.PP
+.I long_options
+is an array of
+.BR "struct option" ,
+terminated by an element whose
+.I name
+is
+.BR NULL :
+.PP
+.nf
+struct option {
+    const char *name;
+    int         has_arg;
+    int        *flag;
+    int         val;
+};
+.fi
+.PP
+.I name
+is the option name.
+.I has_arg
+is
+.B no_argument
+(0),
+.B required_argument
+(1) or
+.B optional_argument
+(2).
+If
+.I flag
+is
+.BR NULL ,
+the function returns
+.IR val ;
+otherwise it stores
+.I val
+in
+.I *flag
+and returns 0.
+.PP
+A name is matched exactly first; if there is no exact match, an abbreviation
+that selects exactly one name is accepted.
+If
+.I index_result
+is not
+.BR NULL ,
+the index of the matched element of
+.I long_options
+is stored in
+.IR *index_result .
+.PP
+The functions use the same global variables as
+.BR getopt (3):
+.IR optind ,
+.IR optarg ,
+.IR optopt ,
+.I opterr
+and
+.IR optreset .
+.PP
+The argument
+.B \-\-
+ends the options and is skipped.
+The first argument that does not start with a dash also ends the options.
+The arguments are never reordered.
+.PP
+.B getopt_long_only
+differs in that an argument that starts with a single dash is also tried as a
+long option name.
+If it matches none, it is read as a run of single-letter options.
+For
+.BR getopt_long ,
+an argument with a single dash such as
+.B \-x
+is always read as single-letter options.
+.SH RETURN VALUE
+The functions return the option letter or the
+.I val
+of the long option, 0 when
+.I flag
+was used, and \-1 when the options are exhausted.
+A question mark is returned for an unknown option, an ambiguous abbreviation,
+a missing option value or a value given to an option that takes none; a colon
+is returned instead of the question mark for a missing option value when
+.I short_options
+starts with a colon.
+.PP
+If
+.I opterr
+is not 0, a message such as
+.I "unrecognized option", "ambiguous option", "option requires an argument"
+or
+.I "option does not take an argument"
+is written to the standard error stream.
+The functions do not set
+.BR errno .
+.SH STANDARDS
+GNU extensions, also found in the BSD systems.
+They are not in POSIX.
+.SH NOTES
+Since the state is held in global variables, the functions are not
+thread-safe.
+.SH SEE ALSO
+.BR getopt (3)

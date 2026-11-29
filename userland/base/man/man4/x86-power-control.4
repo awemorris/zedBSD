@@ -1,0 +1,119 @@
+.TH X86-POWER-CONTROL 4
+.SH NAME
+x86-power-control \- Intel processor performance and energy control
+.SH SYNOPSIS
+.nf
+CONFIG_DRIVER_X86_POWER_CONTROL=y
+.fi
+.PP
+The driver needs the thermal core,
+.BR thermal (4)
+(CONFIG_KERN_THERMAL=y).
+It has no device node; what it offers is read and set through
+.BR /dev/thermal .
+.SH DESCRIPTION
+This driver is the part of the x86 processor support that reads and writes the
+model-specific registers (MSRs) of Intel processors.
+It lets the thermal core (see
+.BR thermal (4))
+see the processors and ask for their performance, and gives it the energy
+counters of the package.
+.PP
+It does four things:
+.TP
+HWP requests
+On a processor that has Hardware-controlled Performance States, the driver asks
+for a minimum, a maximum, a desired level and an energy preference for each
+domain of processors, as the thermal core requests.
+Nothing is written at boot; HWP starts with the first request.
+.TP
+Hardware feedback
+On a processor with the hardware feedback interface, the driver gives each
+package a table that the hardware fills with the performance and efficiency of
+each processor, and the thermal core reports the numbers as the
+.I available
+and
+.I efficiency
+of a processor.
+.TP
+Energy meters
+The counters of the energy used by the package, the cores, the graphics and the
+platform are registered as energy meters of the thermal core, named
+.BR package ,
+.BR cores ,
+.B graphics
+and
+.BR platform .
+No meter is offered on a machine of more than one package.
+.TP
+Idle residency
+The counters of the time the package spent in the idle states C2, C3, C6 and
+C7, and the cores in C3, C6 and C7, are what
+.B KERN_THERMAL_GET_CPU_IDLE
+and
+.B KERN_THERMAL_GET_PACKAGE_IDLE
+report.
+.PP
+A register that does not exist faults when it is read, and the kernel cannot
+recover from the fault.
+The driver therefore touches a register only when the processor says that it
+has it, or when the processor is on the driver's list of models whose registers
+are known, the Intel processors of family 06H with model numbers 97H, 9AH, B7H,
+BAH and BFH.
+The driver never touches an MSR under a hypervisor.
+Only Intel processors are served; on another make the processors keep the
+description that the kernel gives them without a driver.
+The energy register of the memory (DRAM) is not used.
+.PP
+A processor without HWP is described and not controlled.
+When the firmware already turned HWP on, it cannot be turned off before a reset,
+and the driver uses it.
+.SH BOOT PARAMETERS
+.TP
+.B cpuperf=off
+Do not use the driver: the processors keep the default description.
+.TP
+.B cpuperf.hwp=off
+Do not turn HWP on.
+It has no effect on a machine whose firmware already turned HWP on.
+.PP
+Both take the word
+.B on
+or
+.BR off ;
+any other value is refused.
+.SH IOCTLS
+The requests
+.B KERN_THERMAL_GET_CPU
+to
+.BR KERN_THERMAL_GET_PACKAGE_IDLE
+of
+.BR thermal (4)
+are served on behalf of this driver; it has no requests of its own.
+.SH DIAGNOSTICS
+.TP
+.BI "cpu-x86: family " ff "H model " mm "H: HWP " state ", feedback " state ", base " m " MHz, " n " package(s)"
+What the processors offer; each state is
+.B "on first request"
+or
+.BR off .
+.TP
+.B "cpu-x86: no HWP; the CPUs are described, not controlled"
+.TP
+.B "cpu-x86: HWP turned off by cpuperf.hwp=off; the CPUs are described, not controlled"
+.TP
+.BI "cpu-x86: IA32_PM_ENABLE reads " value "; HWP is left alone"
+The driver does not use HWP, for the reason given.
+.TP
+.B "cpu-x86: running under a hypervisor; the model-specific registers are left alone"
+.TP
+.B "cpu-x86: not an Intel processor; the CPUs keep the default description"
+.TP
+.BI "cpu-x86: " n " energy meter(s), 1/2^" k " J per count"
+The meters that were registered.
+.SH BUGS
+Processors other than the Intel models above have neither the energy meters nor the
+idle residency counters.
+.SH SEE ALSO
+.BR thermal (4),
+.BR desktop-balancer (4)

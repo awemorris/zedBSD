@@ -1,0 +1,225 @@
+.TH NET.CONF 5
+.SH NAME
+net.conf \- the saved network configuration
+.SH DESCRIPTION
+The file
+.I /etc/net.conf
+holds the network configuration that survives a restart: the interfaces
+with their addresses, the static routes, and the way the name servers are
+chosen.
+It is read by
+.BR net (8)
+when the system starts, and written by
+.BR net (8)
+when the configuration is changed.
+Writers are serialised by the lock file
+.IR /run/net.conf.lock .
+.PP
+The file is written in a subset of YAML.
+Only the forms described here are accepted.
+.SS Syntax
+A line holds up to 511 bytes.
+White space at the end of a line is removed.
+A tab is an error.
+Indentation is made of spaces, in steps of two.
+A
+.B #
+at the start of a line or after a space begins a comment that ends at the
+end of the line.
+The characters
+.BR { ,
+.BR } ,
+.BR [ ,
+.BR ] ,
+.B &
+and
+.BR * ,
+and a line that begins with
+.BR \-\-\- ,
+are errors.
+.PP
+A line is
+.IB key :
+with a block under it, or
+.IB key ": " value .
+A list entry begins with
+.B "\- "
+at the indentation of its list.
+.SS Top-level keys
+Each key may appear once.
+.TP
+.BI version: " 1"
+Required.
+.TP
+.B interfaces:
+Required.
+The interfaces, one block each, at depth 2 named by the interface
+(15 characters at most).
+At most 16 interfaces.
+.TP
+.B routes:
+A list of static routes.
+.TP
+.B dns:
+How the name servers are chosen.
+.SS Interfaces
+An interface block holds, at depth 4:
+.TP
+.BI type: " loopback|ethernet|vlan|bridge"
+Required.
+.TP
+.BI enabled: " true|false"
+Required.
+.TP
+.BI parent: " interface"
+The interface a
+.B vlan
+runs over.
+.TP
+.BI vlan\-id: " number"
+The VLAN identifier, 1 to 4094.
+A
+.B vlan
+interface needs both
+.B parent
+and
+.BR vlan\-id .
+.TP
+.BI mtu: " number"
+The maximum transfer unit, 1280 to 65535.
+.TP
+.B ipv4:
+The IPv4 settings, described below.
+.TP
+.B ipv6:
+The IPv6 settings, described below.
+.TP
+.B members:
+For a
+.BR bridge ,
+a list of interface names, one
+.BI \- " name"
+to a line.
+At most 16, without repeats.
+.PP
+Under
+.BR ipv4: :
+.TP
+.BI dhcp: " true|false"
+Whether the address is obtained by DHCP.
+.TP
+.BI dhcp\-timeout: " seconds"
+How long to wait for DHCP, 1 to 3600.
+It may be given only when
+.B dhcp
+is true.
+.TP
+.B addresses:
+A list of static addresses, at most 8.
+Each entry is
+.BI \- " address: A.B.C.D"
+followed by
+.BI prefix\-length: " N"
+at the next depth, with N from 0 to 32.
+.PP
+DHCP and static addresses cannot be given together for one interface.
+.PP
+Under
+.BR ipv6: :
+.TP
+.BI enabled: " true|false"
+Whether IPv6 is on.
+.TP
+.BI autoconf: " true|false"
+Whether stateless address autoconfiguration is used.
+.TP
+.BI stable\-address: " true|false"
+Whether a stable address is made.
+.TP
+.BI temporary: " true|false"
+Whether temporary addresses are made.
+.TP
+.BI dhcp: " auto|stateless|stateful|false"
+How DHCPv6 is used.
+.TP
+.B addresses:
+A list of static addresses, in the same form as for IPv4.
+.PP
+When the
+.B ipv6
+keys are not given, IPv6 is on with autoconfiguration, a stable address and
+a temporary address, and DHCPv6 follows the router advertisements.
+.SS Routes
+Each entry of
+.B routes:
+begins with
+.BI \- " destination: value"
+and continues at the next depth with:
+.TP
+.BI destination: " default|prefix"
+Required.
+.TP
+.BI gateway: " address"
+Required.
+An IPv6 destination needs an IPv6 gateway.
+An IPv4 destination other than
+.B default
+needs an IPv4 gateway.
+.TP
+.BI interface: " name"
+The interface to use, for a link-local IPv6 gateway.
+.PP
+At most 16 routes are kept.
+.SS Name servers
+.TP
+.BI mode: " dhcp|static|merge"
+Required.
+.TP
+.BI servers:
+A list of addresses, one
+.BI \- " address"
+to a line, at most 8, without repeats.
+It is required when the mode is
+.BR static .
+.SS Checks
+A file is refused as a whole when an interface lacks
+.B type
+or
+.BR enabled ,
+when
+.B dhcp\-timeout
+is given without DHCP, when a route lacks a destination or a gateway, when
+the interfaces depend on each other in a circle, or when a key or a value is
+not one of those above.
+.SH FILES
+.TP
+.I /etc/net.conf
+The configuration.
+.TP
+.I /run/net.conf.lock
+The lock held while the file is written.
+.SH EXAMPLES
+.PP
+.RS
+.EX
+version: 1
+
+interfaces:
+  lo0:
+    type: loopback
+    enabled: true
+    ipv4:
+      dhcp: false
+      addresses:
+        - address: 127.0.0.1
+          prefix-length: 8
+
+dns:
+  mode: dhcp
+.EE
+.RE
+.SH SEE ALSO
+.BR resolv.conf (5),
+.BR rc.conf (5),
+.BR net (8),
+.BR network (7)

@@ -1,0 +1,245 @@
+.TH DRV_PCI_DRIVER_REGISTER 9
+.SH NAME
+drv_pci_driver_register, drv_pci_driver_unregister, drv_pci_driver_name, drv_pci_driver_device_count, drv_pci_driver_foreach_device \- register a PCI driver and look at the functions it holds
+.SH SYNOPSIS
+.nf
+.B #include <drivers/pci/pci.h>
+.PP
+.B struct drv_pci_driver {
+.B "    const char *name;"
+.B "    const struct drv_pci_id *ids;"
+.B "    size_t id_count;"
+.B "    int (*match)(struct drv_pci_device *, const struct drv_pci_id *);"
+.B "    int (*attach)(struct drv_pci_device *, const struct drv_pci_id *);"
+.B "    int (*detach)(struct drv_pci_device *, unsigned);"
+.B "    void (*shutdown)(struct drv_pci_device *);"
+.B "    int (*suspend)(struct drv_pci_device *);"
+.B "    int (*resume)(struct drv_pci_device *);"
+.B "    uintptr_t private_data[4];"
+.B };
+.PP
+.B #define DRV_PCI_DETACH_FORCE (1U << 0)
+.B #define DRV_PCI_DETACH_QUIET (1U << 1)
+.PP
+.BI "int drv_pci_driver_register(struct drv_pci_driver *" driver ");"
+.BI "int drv_pci_driver_unregister(struct drv_pci_driver *" driver ");"
+.BI "const char *drv_pci_driver_name(const struct drv_pci_driver *" driver ");"
+.BI "size_t drv_pci_driver_device_count(const struct drv_pci_driver *" driver ");"
+.BI "int drv_pci_driver_foreach_device(struct drv_pci_driver *" driver ,
+.BI "    drv_pci_device_iterator_t " fn ", void *" arg ");"
+.fi
+.SH DESCRIPTION
+A PCI driver is described by a
+.B struct drv_pci_driver
+that the driver itself owns.
+The core stores a pointer to it when the driver registers and uses the
+structure for as long as the driver is registered, so the structure must
+stay valid and unchanged until
+.B drv_pci_driver_unregister
+has returned 0; a static object is the normal choice.
+Errors are reported as described in
+.BR pci (9).
+.SS The driver structure
+The fields are used in this order while a function is bound.
+.TP
+.I name
+Required.
+A string that names the driver; it appears in kernel messages, in the
+description of a function that
+.IR /dev/system
+reports, and in
+.BR drv_pci_device_name (9).
+.TP
+.IR ids ", " id_count
+The table of identifiers the driver supports and the number of its entries.
+A function is a candidate for the driver when
+.BR drv_pci_id_match (9)
+holds for one of the entries.
+A driver without entries matches nothing.
+.TP
+.I match
+Optional.
+Called with the function and the entry that matched when the core is asked
+how well the driver fits the function.
+It returns a score: 0 or less means the driver declines the function, and a
+larger value beats a smaller one when several drivers match
+(see
+.BR drv_pci_id_match (9)).
+Without the function the score is
+.BR DRV_PCI_MATCH_GENERIC ,
+except that the i386 and Intel MID builds of the kernel then score a
+match with the exact vendor and product, with only the vendor, with only a
+class, and with none of these as
+.BR DRV_PCI_MATCH_EXACT ,
+.BR DRV_PCI_MATCH_VENDOR ,
+.B DRV_PCI_MATCH_CLASS
+and
+.B DRV_PCI_MATCH_GENERIC
+respectively.
+.TP
+.I attach
+Called when the driver is chosen for a function, with the function and the
+table entry that matched (the
+.I driver_data
+member of the entry is the driver's way to tell variants apart).
+It prepares the function and returns 0, or an error number, which
+.BR drv_pci_device_probe (9)
+returns.
+On an error the function stays unbound, and
+.I attach
+must already have released everything it took.
+While
+.I attach
+runs the driver may stage a service with
+.BR drv_pci_device_set_service (9).
+If the field is null the function is bound without a call.
+.TP
+.I detach
+Called to take the driver off a bound function: with the function and the
+flags given to
+.BR drv_pci_device_detach (9),
+which are 0 when the core detaches the function for unregistering the driver
+or for attaching it again.
+The core does not interpret the flags; the values
+.B DRV_PCI_DETACH_FORCE
+and
+.B DRV_PCI_DETACH_QUIET
+are defined for drivers that distinguish a forced from an orderly detach and
+a silent one.
+.I detach
+releases the function's hardware, interrupts, mappings and claimed BARs and
+returns 0, or an error number when it cannot, in which case the function
+stays bound with all of the driver's state and the detach can be tried again.
+It is required when the driver stages a service.
+.TP
+.I shutdown
+Called once for a bound function when the machine is about to be reset or
+halted
+.RB ( drv_pci_shutdown (9)).
+It stops the hardware and does not detach.
+.TP
+.IR suspend ", " resume
+Called around a sleep state
+.RB ( drv_pci_suspend_all (9)).
+.I suspend
+stops the function and returns 0 or an error; a bound driver that has no
+.I suspend
+function makes the suspend of the machine fail.
+.I resume
+starts it again; it returns
+.B ESTALE
+when the function lost its state and must be attached afresh.
+.TP
+.I private_data
+Four words reserved for the driver; the core does not use them.
+.SS Registering
+.B drv_pci_driver_register
+adds the driver at the end of the list of drivers and then offers
+.BR drv_pci_device_probe (9)
+every function on the root buses that does not yet have a driver; the results
+of those probes are not reported.
+It returns
+.B EINVAL
+when the core has not been started, when
+.I driver
+is null or when its
+.I name
+is null,
+.B EEXIST
+when the same structure is already registered, and
+.B ENOMEM
+when the list entry cannot be allocated.
+.PP
+.B drv_pci_driver_unregister
+first detaches
+.I driver
+from every function it is bound to, with the flags 0, and then removes it from
+the list.
+It returns
+.B EBUSY
+at the first detach that fails, and the driver stays registered,
+.B ENOENT
+when the driver is not in the list, and
+.B EINVAL
+for a null pointer.
+.SS Looking at the functions of a driver
+.B drv_pci_driver_name
+returns the name, or a null pointer for a null driver.
+.B drv_pci_driver_device_count
+returns the number of functions bound to the driver.
+.B drv_pci_driver_foreach_device
+calls
+.I fn
+with each function bound to the driver and with
+.IR arg ;
+it stops at the first call that returns nonzero and returns that value, and
+returns 0 when the walk is complete.
+It returns
+.B EINVAL
+when
+.I driver
+or
+.I fn
+is null.
+.SH EXAMPLES
+See
+.BR pci (9)
+for a complete driver.
+A driver that serves two variants of a chip tells them apart in
+.I attach
+with the
+.I driver_data
+of the matching entry.
+.PP
+.RS
+.nf
+.EX
+#include <drivers/pci/pci.h>
+
+enum { VARIANT_A = 1, VARIANT_B = 2 };
+
+static const struct drv_pci_id chip_ids[] = {
+	{ .vendor = 0x1234, .device = 0x0001,
+	  .subvendor = DRV_PCI_ANY_ID, .subdevice = DRV_PCI_ANY_ID,
+	  .driver_data = VARIANT_A },
+	{ .vendor = 0x1234, .device = 0x0002,
+	  .subvendor = DRV_PCI_ANY_ID, .subdevice = DRV_PCI_ANY_ID,
+	  .driver_data = VARIANT_B },
+};
+
+static int
+chip_attach(struct drv_pci_device *device, const struct drv_pci_id *id)
+{
+	unsigned variant = (unsigned)id->driver_data;
+
+	(void)device;
+	(void)variant;
+	return 0;
+}
+
+static struct drv_pci_driver chip_driver = {
+	.name = "chip",
+	.ids = chip_ids,
+	.id_count = sizeof(chip_ids) / sizeof(chip_ids[0]),
+	.attach = chip_attach,
+};
+.EE
+.fi
+.RE
+.SH SEE ALSO
+.BR pci (9),
+.BR drv_pci_id_match (9),
+.BR drv_pci_device_probe (9),
+.BR drv_pci_device_set_service (9),
+.BR drv_pci_suspend_all (9)
+.SH BUGS
+.B drv_pci_driver_register
+and
+.BR drv_pci_driver_unregister ,
+.B drv_pci_driver_device_count
+and
+.B drv_pci_driver_foreach_device
+look only at the functions on root buses.
+A function behind a bridge is not offered to a driver that registers after the
+scan, is not detached when its driver unregisters, and is not counted or
+visited.

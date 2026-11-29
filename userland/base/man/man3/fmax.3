@@ -1,0 +1,100 @@
+.TH FMAX 3
+.SH NAME
+fmax, fmaxf, fmaxl, fmin, fminf, fminl, fdim, fdimf, fdiml \- maximum, minimum and positive difference
+.SH LIBRARY
+Math Library (libm)
+.SH SYNOPSIS
+.nf
+.B #include <math.h>
+.PP
+.BI "double fmax(double " x ", double " y );
+.BI "float fmaxf(float " x ", float " y );
+.BI "long double fmaxl(long double " x ", long double " y );
+.PP
+.BI "double fmin(double " x ", double " y );
+.BI "float fminf(float " x ", float " y );
+.BI "long double fminl(long double " x ", long double " y );
+.PP
+.BI "double fdim(double " x ", double " y );
+.BI "float fdimf(float " x ", float " y );
+.BI "long double fdiml(long double " x ", long double " y );
+.fi
+.SH DESCRIPTION
+.B fmax
+returns the larger and
+.B fmin
+the smaller of
+.I x
+and
+.IR y .
+If one argument is a NaN, the other argument is returned; if both are
+NaNs, the result is a NaN.
+When the two compare equal, the sign bit decides:
+.B fmax
+returns +0 rather than \-0, and
+.B fmin
+returns \-0 rather than +0.
+.PP
+.B fdim
+returns
+.I x
+\- y
+if
+.I x
+is greater than
+.IR y ,
+and +0 otherwise.
+If either argument is a NaN, the result is a NaN.
+.PP
+The functions with the suffix
+.B f
+take and return
+.IR float ,
+and those with the suffix
+.B l
+take and return
+.IR "long double" .
+.SH RETURN VALUE
+The maximum, the minimum or the positive difference.
+.PP
+.B fmax
+and
+.B fmin
+do not set
+.IR errno .
+If the difference of two finite arguments of
+.B fdim
+is too large for the type, the result is positive infinity and a range
+error occurs.
+.SH ERRORS
+.TP
+.B ERANGE
+.B fdim
+overflows.
+The exception flags
+.B FE_OVERFLOW
+and
+.B FE_INEXACT
+are set too.
+.PP
+Nothing changes
+.I errno
+when the call succeeds.
+.SH STANDARDS
+C99, POSIX.1-2008.
+.SH NOTES
+.BR fmaxf
+and
+.B fminf
+work on the bits of a float; they do not go through double.
+.B fdimf
+computes the difference in double and rounds it to float, and sets
+.B ERANGE
+if the rounding overflows the range of float or loses bits below its
+normal range.
+The long double functions convert the arguments to double, call the
+double function and convert the result back, so they have the precision
+of double.
+.SH SEE ALSO
+.BR fabs (3),
+.BR fpclassify (3)

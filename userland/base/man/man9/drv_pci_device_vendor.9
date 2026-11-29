@@ -1,0 +1,129 @@
+.TH DRV_PCI_DEVICE_VENDOR 9
+.SH NAME
+drv_pci_device_vendor, drv_pci_device_product, drv_pci_device_subvendor, drv_pci_device_subproduct, drv_pci_device_class, drv_pci_device_revision, drv_pci_device_header_type, drv_pci_device_is_bridge, drv_pci_device_is_multifunction, drv_pci_device_address, drv_pci_device_name \- identity of a PCI function
+.SH SYNOPSIS
+.nf
+.B #include <drivers/pci/pci.h>
+.PP
+.B struct drv_pci_address {
+.B "    uint16_t segment;"
+.B "    uint8_t bus;"
+.B "    uint8_t device;"
+.B "    uint8_t function;"
+.B };
+.PP
+.BI "uint16_t drv_pci_device_vendor(const struct drv_pci_device *" device ");"
+.BI "uint16_t drv_pci_device_product(const struct drv_pci_device *" device ");"
+.BI "uint16_t drv_pci_device_subvendor(const struct drv_pci_device *" device ");"
+.BI "uint16_t drv_pci_device_subproduct(const struct drv_pci_device *" device ");"
+.BI "uint32_t drv_pci_device_class(const struct drv_pci_device *" device ");"
+.BI "uint8_t drv_pci_device_revision(const struct drv_pci_device *" device ");"
+.BI "uint8_t drv_pci_device_header_type(const struct drv_pci_device *" device ");"
+.BI "bool drv_pci_device_is_bridge(const struct drv_pci_device *" device ");"
+.BI "bool drv_pci_device_is_multifunction(const struct drv_pci_device *" device ");"
+.BI "void drv_pci_device_address(const struct drv_pci_device *" device ,
+.BI "    struct drv_pci_address *" address ");"
+.BI "void drv_pci_device_name(struct drv_pci_device *" device ", char *" text ,
+.BI "    size_t " size ");"
+.fi
+.SH DESCRIPTION
+These functions report what the core read from a PCI function when it found
+it.
+The values are fixed after the scan: the core reads them once, and none of
+these functions touches the hardware.
+.PP
+.B drv_pci_device_vendor
+and
+.B drv_pci_device_product
+return the vendor identifier and the product (device) identifier of the
+function.
+.B drv_pci_device_subvendor
+and
+.B drv_pci_device_subproduct
+return the subsystem vendor and subsystem product identifiers; they are read
+only from a function whose header type is 0, and are 0 for any other, such as
+a bridge.
+For a null
+.I device
+these four return
+.BR DRV_PCI_ANY_ID .
+.PP
+.B drv_pci_device_class
+returns the 24-bit class code: the base class in bits 23 to 16, the subclass
+in bits 15 to 8, and the programming interface in bits 7 to 0.
+.B drv_pci_device_revision
+returns the revision identifier.
+Both return 0 for a null
+.IR device .
+.PP
+.B drv_pci_device_header_type
+returns the header type register.
+Its low seven bits give the layout of the configuration space (0 for an
+ordinary function, 1 for a PCI-to-PCI bridge) and bit 7 is set for a
+function of a multifunction device.
+It returns 0xff for a null
+.IR device .
+.PP
+.B drv_pci_device_is_bridge
+is true when the class of the function is 0x0604, a PCI-to-PCI bridge, and
+.B drv_pci_device_is_multifunction
+is true when bit 7 of the header type is set.
+Both are false for a null
+.IR device .
+.PP
+.B drv_pci_device_address
+stores the address of the function in
+.IR *address :
+the segment, the bus number, the device (slot) number and the function number.
+It does nothing when
+.I address
+is null.
+.PP
+.B drv_pci_device_name
+writes a name of the function for messages into
+.I text
+of
+.I size
+bytes: the word
+.B pci
+followed by the address as segment, bus, device and function in the form
+.IR ssss:bb:dd.f ,
+and the name of the bound driver, or
+.B \-
+when there is none.
+The text is cut to fit
+.I size
+and terminated; nothing is written when
+.I text
+is null or
+.I size
+is 0.
+.SH EXAMPLES
+.PP
+.RS
+.nf
+.EX
+#include <drivers/pci/pci.h>
+#include <kern/klog.h>
+
+static void
+show(struct drv_pci_device *device)
+{
+	char name[40];
+	uint32_t class_code = drv_pci_device_class(device);
+
+	drv_pci_device_name(device, name, sizeof(name));
+	kern_logf("%s: %04x:%04x class %02x%02x%02x%s\en", name,
+	    drv_pci_device_vendor(device), drv_pci_device_product(device),
+	    class_code >> 16, (class_code >> 8) & 0xff, class_code & 0xff,
+	    drv_pci_device_is_bridge(device) ? " (bridge)" : "");
+}
+.EE
+.fi
+.RE
+.SH SEE ALSO
+.BR pci (9),
+.BR drv_pci_id_match (9),
+.BR drv_pci_find_device (9),
+.BR drv_pci_device_bus (9),
+.BR kern_logf (9)

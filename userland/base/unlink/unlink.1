@@ -1,0 +1,12 @@
+.TH UNLINK 1
+.SH NAME
+unlink \- remove a name by calling unlink
+.SH SYNOPSIS
+\fBunlink\fR [\fB\-\-\fR] \fIfile\fR
+.SH DESCRIPTION
+Remove the name \fIfile\fR by calling \fBunlink\fR once, with no other checks. Its error, for example for a directory or a missing file, is reported as it is.
+.SH EXIT STATUS
+0 on success, nonzero on an error.
+.SH SEE ALSO
+.BR rm (1),
+.BR link (1)

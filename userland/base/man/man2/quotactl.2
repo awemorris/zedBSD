@@ -1,0 +1,177 @@
+.TH QUOTACTL 2
+.SH NAME
+quotactl \- query and control disk quotas
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <sys/quota.h>
+.PP
+.BI "int quotactl(const char *" path ", struct quota_control *" request );
+.fi
+.SH DESCRIPTION
+.B quotactl
+carries out the quota operation described by
+.I request
+on the file system that holds
+.IR path ;
+a symbolic link in the last component is followed.
+A bind mount is passed on to the mount it was made from.
+The structure is used for input and for output; on success the results are
+written back into it.
+.PP
+.I struct quota_control
+has these members:
+.TP
+.IR size ", " version
+.I size
+must be
+.IR "sizeof(struct quota_control)"
+and
+.I version
+must be
+.B KERN_QUOTA_VERSION
+(1).
+.TP
+.I command
+One of
+.B KERN_QUOTA_GET
+(1),
+.B KERN_QUOTA_SET
+(2),
+.B KERN_QUOTA_ENABLE
+(3),
+.B KERN_QUOTA_DISABLE
+(4) and
+.B KERN_QUOTA_SYNC
+(5).
+.TP
+.I type
+.B KERN_QUOTA_USER
+(0) for user quotas or
+.B KERN_QUOTA_GROUP
+(1) for group quotas.
+.TP
+.I id
+The user ID or group ID the command is about.
+.TP
+.I flags
+Output of
+.BR KERN_QUOTA_GET :
+.B KERN_QUOTA_F_ENABLED
+is set if quotas of this type are switched on.
+.TP
+.IR block_soft ", " block_hard ", " inode_soft ", " inode_hard
+The soft and hard limits on the number of file system blocks and of inodes.
+.TP
+.IR blocks ", " inodes
+The number of blocks and of inodes in use (output of
+.BR KERN_QUOTA_GET ).
+.TP
+.IR block_deadline ", " inode_deadline
+The deadlines for the soft limits on blocks and on inodes, in seconds, UTC (output of
+.BR KERN_QUOTA_GET ).
+.TP
+.I grace_seconds
+The grace period in seconds.
+.PP
+The commands do the following:
+.TP
+.B KERN_QUOTA_GET
+Reads the limits, the usage, the deadlines, the grace period and the
+.B KERN_QUOTA_F_ENABLED
+flag for
+.IR id .
+.TP
+.B KERN_QUOTA_SET
+Sets the four limits for
+.IR id ,
+and the grace period if
+.I grace_seconds
+is not 0.
+.TP
+.BR KERN_QUOTA_ENABLE ", " KERN_QUOTA_DISABLE
+Switch the quotas of
+.I type
+on or off.
+.TP
+.B KERN_QUOTA_SYNC
+Writes the quota records back to the disk.
+.PP
+Only the superuser may use any command other than
+.BR KERN_QUOTA_GET .
+Other callers may use
+.B KERN_QUOTA_GET
+only for their own user ID (the real, effective or saved user ID) or for a
+group they belong to.
+.SH RETURN VALUE
+On success, 0 is returned.
+On failure, \-1 is returned and
+.I errno
+is set.
+.SH ERRORS
+.TP
+.B EACCES
+Search permission is denied for a directory on
+.IR path .
+.TP
+.B EFAULT
+.I path
+or
+.I request
+is outside the accessible address space.
+.TP
+.B EINVAL
+.I request
+is NULL,
+.I size
+or
+.I version
+is wrong,
+.I type
+or
+.I command
+is out of range, or the process has no credentials or no working directory
+information.
+.TP
+.B ELOOP
+More than 40 symbolic links were met while resolving
+.IR path .
+.TP
+.B ENAMETOOLONG
+.I path
+does not fit in 256 bytes including the terminating null byte, or a component
+is longer than 255 bytes.
+.TP
+.B ENOENT
+.I path
+is empty, or a component of it does not exist.
+.TP
+.B ENOTDIR
+A component of
+.I path
+other than the last is not a directory.
+.TP
+.B EOPNOTSUPP
+The file system has no quotas.
+.TP
+.B EPERM
+The caller is not the superuser and the command is not
+.BR KERN_QUOTA_GET ,
+or the
+.B KERN_QUOTA_GET
+is about an ID that the caller does not own.
+.TP
+.B EROFS
+The command changes the quota configuration and the volume is no longer
+writable.
+.PP
+The file system can return further errors.
+.SH STANDARDS
+This function is specific to zedBSD.
+Its arguments (a path and one record) differ from those of the BSD and Linux
+functions of the same name.
+.SH NOTES
+Only the UFS file system supports quotas.
+.SH SEE ALSO
+.BR statvfs (2)

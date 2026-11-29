@@ -1,0 +1,85 @@
+.TH SIG2STR 3
+.SH NAME
+sig2str, str2sig \- convert between signal numbers and names
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <signal.h>
+.PP
+.BI "int sig2str(int " signal_number ", char *" name );
+.BI "int str2sig(const char *__restrict " name ", int *__restrict " signal_number );
+.fi
+.SH DESCRIPTION
+.B sig2str
+stores the name of the signal
+.I signal_number
+in
+.IR name .
+The name has no
+.B SIG
+prefix:
+.B HUP
+for
+.BR SIGHUP ,
+.B RTMIN
+for
+.BR SIGRTMIN ,
+.B RTMIN+3
+for the signal three above it.
+There is no argument for the size of
+.IR name :
+it must have room for
+.B SIG2STR_MAX
+(32) bytes.
+.PP
+.B str2sig
+converts a name to a number and stores it in
+.IR *signal_number .
+It accepts a decimal number from 1 to
+.BR SIGRTMAX ;
+a name without the
+.B SIG
+prefix, such as
+.BR INT ;
+.BR POLL ;
+.B RTMIN
+or
+.BR RTMAX ;
+and the forms
+.BI RTMIN+ n
+and
+.BI RTMAX\- n
+with a decimal offset
+.IR n .
+Names are case sensitive.
+.I name
+must not be a null pointer.
+.SH RETURN VALUE
+Both functions return 0 on success and \-1 on failure.
+They do not set
+.IR errno .
+.SH ERRORS
+.B sig2str
+fails if the number has no name, and
+.B str2sig
+fails if the name is not known.
+.SH STANDARDS
+POSIX.1-2024.
+.SH NOTES
+Some signals have no name in the table that
+.B sig2str
+uses and fail, for example
+.BR SIGSYS .
+.B SIGPOLL
+and
+.B SIGIO
+have the same number, and
+.B sig2str
+gives
+.B IO
+for it.
+.SH SEE ALSO
+.BR sigaction (2),
+.BR psignal (3),
+.BR strsignal (3)

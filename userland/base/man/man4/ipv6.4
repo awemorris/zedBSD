@@ -1,0 +1,199 @@
+.TH IPV6 4
+.SH NAME
+ipv6 \- the IPv6 protocol stack
+.SH SYNOPSIS
+.B CONFIG_KERN_NET_IPV6=y
+.PP
+.nf
+\fBsocket(AF_INET6, SOCK_STREAM, 0)\fP
+\fBsocket(AF_INET6, SOCK_DGRAM, 0)\fP
+\fBsocket(AF_INET6, SOCK_RAW, IPPROTO_ICMPV6)\fP
+.fi
+.PP
+This stack needs the IPv4 stack,
+.BR ipv4 (4),
+which carries the TCP and UDP code and the interface ioctl handler.
+There are no device nodes.
+.SH DESCRIPTION
+The IPv6 stack provides IPv6, ICMPv6, neighbour discovery with duplicate
+address detection, reassembly of fragments, the choice of the source address
+by the rules of RFC 6724, and the host side of multicast listener discovery
+(MLDv2).
+TCP and UDP over IPv6 are the same code as over IPv4.
+.PP
+The kernel is a host: it does not forward packets and does not answer router
+solicitations.
+It makes no address of its own on an interface other than
+.B ::1
+on the loopback interface.
+The program that configures the interface adds the link-local address and the
+addresses from router advertisements or DHCPv6 by the ioctl requests below;
+see
+.BR networkd (8)
+and
+.BR dhcpc (8).
+The kernel then runs the duplicate address detection of a new address, counts
+down its lifetimes, makes it deprecated when the preferred lifetime ends and
+removes it when the valid lifetime ends.
+Of a router advertisement, the kernel applies the link parameters (hop limit,
+MTU, timers) and reports the whole advertisement on
+.B AF_ROUTE
+sockets, so that the configuring program can use the prefixes, routes and DNS
+servers; see
+.BR net (4).
+.PP
+IPv6 is on for every interface by default.
+.SS Sockets
+.TP
+.B SOCK_STREAM
+TCP.
+.TP
+.B SOCK_DGRAM
+UDP.
+.TP
+.B SOCK_RAW
+ICMPv6 only.
+The protocol argument is 0 or
+.BR IPPROTO_ICMPV6 .
+Only the superuser can make it.
+.PP
+Unless
+.B IPV6_V6ONLY
+is set, a socket bound to the unspecified address also takes IPv4 peers, as
+IPv4-mapped addresses.
+.SS Socket options
+These are at level
+.BR IPPROTO_IPV6 :
+.TP
+.B IPV6_V6ONLY
+An int; 0 by default.
+It can be changed only before the socket is bound or connected, and otherwise
+fails with
+.BR EINVAL .
+.TP
+.BR IPV6_TCLASS ", " IPV6_RECVTCLASS
+The traffic class of sent packets, and the request to receive that of each
+datagram.
+.TP
+.B IPV6_RECVHOPLIMIT
+On raw ICMPv6 sockets: receive the hop limit of each message.
+.PP
+.BR SO_BINDTODEVICE
+and the options of
+.BR ipv4 (4)
+that are not specific to IPv4 also apply.
+.SH IOCTLS
+The requests are made on an
+.B AF_INET
+or
+.B AF_INET6
+socket.
+The requests that only read, SIOCGIFADDRS_IN6 and SIOCGRTENTRY_IN6, are open
+to every user.
+The others need the superuser and fail with
+.B EPERM
+for others.
+All requests fail with
+.B EFAULT
+if the argument is 0.
+.TP
+.B SIOCAIFADDR_IN6
+Adds an address to an interface, or renews the lifetimes and flags of an
+address that the interface already has.
+The argument is a
+.I struct in6_aliasreq
+of
+.IR <uapi/netif.h> :
+the interface name, the address, the prefix length, flags and the valid and
+preferred lifetimes in seconds.
+Of the flags only
+.BR IN6_IFF_TEMPORARY ,
+.BR IN6_IFF_AUTOCONF ,
+.B IN6_IFF_DHCP
+and
+.B IN6_IFF_NODAD
+are taken from the caller; the last one omits the duplicate address detection.
+A new address is tentative until the detection ends.
+It fails with
+.B EAFNOSUPPORT
+when the address is not of the family
+.BR AF_INET6 ,
+with
+.B ENODEV
+when the interface does not exist, and with
+.B EINVAL
+or
+.B ENOSPC
+when the address is not acceptable or the interface has no room.
+.TP
+.B SIOCDIFADDR_IN6
+Removes the address named in the same structure.
+.TP
+.B SIOCGIFADDRS_IN6
+Lists the addresses of the interface named at the start of a
+.IR "struct in6_ifaddrs" .
+It returns whether IPv6 is on, and for each address the prefix length, the
+flags and the seconds left of the lifetimes.
+An interface has at most 16 addresses.
+.TP
+.B SIOCSIFINET6
+Turns IPv6 on or off for the interface named in a
+.IR "struct ifreq" ;
+.I ifr_flags
+is 1 for on and 0 for off.
+When it is turned off the addresses are removed.
+.TP
+.BR SIOCADDRT_IN6 ", " SIOCDELRT_IN6
+Add and delete a route, described by a
+.I struct in6_rtentry
+of
+.IR <uapi/route.h> :
+the destination, the gateway, the prefix length (at most 128), the flags, the
+interface number, a metric and a lifetime in seconds after which the kernel
+removes the route.
+An added route needs an interface number, and fails with
+.B EINVAL
+without one and with
+.B ENODEV
+when it does not exist.
+.TP
+.B SIOCGRTENTRY_IN6
+Reads the route at the ordinal given in
+.IR rt6_index ;
+past the last it fails with
+.BR ENOENT .
+.PP
+The address flags
+.B IN6_IFF_TENTATIVE
+and
+.B IN6_IFF_DEPRECATED
+are set by the kernel.
+.SH DIAGNOSTICS
+.TP
+.B ipv6: %s: duplicate address detected
+Another host answered for an address of the interface.
+.SH BUGS
+An interface has at most 16 addresses, and the kernel at most 64 routes and 64
+neighbour entries.
+.PP
+The header
+.I <uapi/netinet.h>
+defines
+.BR IPV6_UNICAST_HOPS ,
+.BR IPV6_MULTICAST_IF ,
+.BR IPV6_MULTICAST_HOPS ,
+.BR IPV6_MULTICAST_LOOP ,
+.BR IPV6_JOIN_GROUP ,
+.BR IPV6_LEAVE_GROUP ,
+.B IPV6_RECVPKTINFO
+and
+.BR IPV6_PKTINFO ,
+but the kernel does not implement them.
+.SH SEE ALSO
+.BR net (4),
+.BR ipv4 (4),
+.BR ethernet (4),
+.BR ifconfig (8),
+.BR route (8),
+.BR networkd (8),
+.BR dhcpc (8)

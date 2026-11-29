@@ -1,0 +1,112 @@
+.TH HOSTS 5
+.SH NAME
+hosts \- the static host name database
+.SH DESCRIPTION
+The file
+.I /etc/hosts
+gives host names their addresses without asking a name server.
+It is read by
+.BR getaddrinfo (3)
+of the C library, and so by
+.BR gethostbyname (3)
+and by every program that resolves a name through them.
+.PP
+A name is resolved in this order: an address written in numbers is
+taken as it is; then
+.IR /etc/hosts ;
+then the name servers listed in
+.I /etc/resolv.conf
+(see
+.BR resolv.conf (5)).
+A name found in this file is answered without a query.
+When
+.B AI_NUMERICHOST
+is set,
+neither the file nor the name servers are consulted.
+.PP
+Each line has an address, the name of the host, and any further names:
+.PP
+.RS
+.EX
+address  canonical\-name  [alias ...]
+.EE
+.RE
+.TP
+.I address
+An IPv4 address in dotted decimal, or an IPv6 address.
+A line whose address is neither is not used.
+An IPv6 address with a zone suffix (such as
+.BR %re0 )
+is not accepted either.
+.TP
+.I canonical\-name
+The name of the host.
+It is the name reported as the canonical name of the lookup, taken from the
+first line that matches.
+.TP
+.I alias
+Any number of further names of the host.
+.PP
+A lookup matches the name it is given with the canonical name or any alias
+of a line, ignoring the case of ASCII letters.
+Every matching line adds its address to the answer, in the order of the
+file.
+.SS Syntax
+Words are separated by spaces, tabs and line ends.
+A
+.B #
+starts a comment that runs to the end of the line; it may stand anywhere in
+a line.
+A line that holds no usable address, or that does not name the host asked
+for, is skipped.
+.PP
+A line is read with a buffer of 512 bytes.
+A longer line is read in pieces of that size, each as a line of its own,
+so a line should be kept shorter.
+.SS Order of the answer
+IPv6 lines come before IPv4 lines when the family asked for is
+.B AF_UNSPEC
+or
+.BR AF_INET6 .
+For
+.B AF_INET6
+the IPv4 lines are used, as IPv4\-mapped addresses, only when
+.B AI_V4MAPPED
+is set, and then only when no IPv6 line matched or
+.B AI_ALL
+is set too.
+For
+.B AF_INET
+only the IPv4 lines are used.
+.PP
+When the file does not exist, the lookup goes on to the name servers.
+.PP
+The file is used for lookups from a name to addresses only.
+A lookup from an address to a name, such as
+.BR gethostbyaddr (3)
+and
+.BR getnameinfo (3),
+does not read it.
+.SH FILES
+.TP
+.I /etc/hosts
+The host database, mode 0644.
+.TP
+.I /etc/resolv.conf
+The name servers.
+.SH EXAMPLES
+.PP
+.RS
+.EX
+127.0.0.1	localhost
+::1		localhost
+192.0.2.10	build.example.net build
+.EE
+.RE
+.SH SEE ALSO
+.BR resolv.conf (5),
+.BR services (5),
+.BR getaddrinfo (3),
+.BR gethostbyname (3),
+.BR host (1),
+.BR nslookup (1)

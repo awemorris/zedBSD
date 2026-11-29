@@ -1,0 +1,150 @@
+.TH FTW 3
+.SH NAME
+ftw, nftw \- walk a file tree
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <ftw.h>
+.PP
+.BI "int ftw(const char *" path ", int (*" function ")(const char *, const struct stat *, int),"
+.BI "        int " descriptors );
+.BI "int nftw(const char *" path ", int (*" function ")(const char *, const struct stat *, int, struct FTW *),"
+.BI "         int " descriptors ", int " flags );
+.fi
+.SH DESCRIPTION
+.B nftw
+walks the file tree rooted at
+.I path
+and calls
+.I function
+once for each file found, including the root.
+The arguments of
+.I function
+are the path of the file (the argument
+.I path
+followed by the names below it), a pointer to a
+.B struct stat
+describing it, a type code, and a pointer to a
+.B struct FTW
+whose member
+.I base
+is the offset of the last component in the path and
+.I level
+is the depth below the root.
+.PP
+The type code is one of:
+.TP
+.B FTW_F
+A file that is not a directory or a symbolic link.
+.TP
+.B FTW_D
+A directory, reported before its entries.
+.TP
+.B FTW_DP
+A directory, reported after its entries (with
+.BR FTW_DEPTH ).
+.TP
+.B FTW_DNR
+A directory that cannot be read.
+.TP
+.B FTW_NS
+A file for which
+.BR stat (2)
+failed.
+.TP
+.B FTW_SL
+A symbolic link (with
+.BR FTW_PHYS ).
+.TP
+.B FTW_SLN
+A symbolic link that points to a nonexistent file.
+.PP
+.I flags
+is zero or the OR of:
+.TP
+.B FTW_PHYS
+Use
+.BR lstat (2)
+instead of
+.BR stat (2),
+so symbolic links are not followed.
+.TP
+.BR FTW_MOUNT ", " FTW_XDEV
+Do not enter a directory on a different device from the root; it is skipped.
+.TP
+.B FTW_DEPTH
+Report a directory after its entries.
+.TP
+.B FTW_CHDIR
+Accepted, but the process does not change its working directory.
+.PP
+.I descriptors
+must be at least 1; its value is otherwise not used.
+.PP
+If
+.I function
+returns a non-zero value the walk stops and
+.B nftw
+returns that value.
+A failure of
+.BR stat ,
+.BR lstat
+or
+.BR opendir (3)
+for a file is passed to
+.I function
+as
+.B FTW_NS
+or
+.BR FTW_DNR ;
+it is not an error of
+.BR nftw .
+.PP
+.B ftw
+is the older interface.
+It calls
+.B nftw
+with
+.I flags
+set to 0, so symbolic links are followed, and it does not pass the
+.B struct FTW
+to the callback.
+.SH RETURN VALUE
+Both functions return the non-zero value returned by
+.I function
+if it stopped the walk, 0 when the whole tree has been walked, and \-1 on
+error.
+.SH ERRORS
+.TP
+.B EINVAL
+.I path
+or
+.I function
+is
+.BR NULL ,
+.I descriptors
+is less than 1, or
+.I flags
+contains an unknown bit.
+.TP
+.B ENAMETOOLONG
+The path of a file reaches
+.BR PATH_MAX .
+.PP
+A failure of
+.BR closedir (3)
+makes
+.B nftw
+return \-1.
+.SH STANDARDS
+POSIX.1-2008 (XSI).
+.B ftw
+is marked obsolescent in POSIX.1-2024.
+.SH NOTES
+.B ftw
+keeps the callback in a thread-local variable.
+.SH SEE ALSO
+.BR stat (2),
+.BR opendir (3),
+.BR glob (3)

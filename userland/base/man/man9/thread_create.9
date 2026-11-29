@@ -1,0 +1,88 @@
+.TH THREAD_CREATE 9
+.SH NAME
+thread_create, thread_abort_new, thread_sched_retired, thread_prepare_secondaries, thread_attach_secondaries \- creation and retirement of threads
+.SH SYNOPSIS
+.nf
+.B #include <kern/thread.h>
+.PP
+.BI "int thread_create(struct process *" process ", uintptr_t " entry ", uintptr_t " user_sp ", struct thread **" result ");"
+.BI "int thread_abort_new(struct thread *" thread ");"
+.BI "void thread_sched_retired(struct thread *" thread ");"
+.BI "int thread_prepare_secondaries(unsigned " cpu_count ");"
+.B void thread_attach_secondaries(void);
+.fi
+.SH DESCRIPTION
+These functions are used by the kernel's process and scheduler code, and by
+the start-up of the secondary CPUs.
+A device driver does not call them; it creates threads with
+.BR kthread_create (9).
+Those that can fail return 0 or a positive error number.
+.TP
+.B thread_create
+Creates a thread of a user process.
+It will begin at the user address
+.I entry
+on the user stack whose top is
+.I user_sp
+once
+.BR thread_start (9)
+is called, and is stored at
+.IR *result .
+Returns 0; or
+.B EINVAL
+if
+.I process
+is null, is the kernel process or has no address space, if
+.I entry
+or
+.I user_sp
+is not a valid user address, or if
+.I result
+is null;
+.B ENOMEM
+if there is no memory;
+.B EAGAIN
+if no thread number is free;
+.B ESRCH
+if the process is no longer alive;
+.B EBUSY
+if the process is in the middle of an exec; or an error of the scheduler's
+placement (see
+.BR sched_prepare_thread (9)).
+.TP
+.B thread_abort_new
+Destroys a thread that was created and never started: it takes the thread out
+of its process, destroys its task and releases it.
+Returns 0; or
+.B EINVAL
+for a null thread, the calling thread or a thread without a process;
+.B EBUSY
+if the thread has been started;
+.B ESRCH
+if it is not in its process's list.
+.TP
+.B thread_sched_retired
+Called by the scheduler once an exiting thread has been switched away from.
+It makes the thread a zombie, which
+.BR thread_wait (9)
+can reap, wakes the threads that wait for it, tells the process, and reaps a
+detached thread.
+It stops the kernel if the thread is not exiting.
+.TP
+.B thread_prepare_secondaries
+Allocates the idle threads of the CPUs other than the boot CPU, for a
+machine with
+.I cpu_count
+CPUs.
+It returns 0 at once for one CPU, 0 if called again with the same count,
+.B EBUSY
+if called again with a different count, and
+.B ENOMEM
+if there is no memory.
+.TP
+.B thread_attach_secondaries
+Joins the idle threads of the secondary CPUs to the kernel process.
+It runs on the boot CPU, before ordinary kernel threads are visible.
+.SH SEE ALSO
+.BR kthread (9),
+.BR sched (9)

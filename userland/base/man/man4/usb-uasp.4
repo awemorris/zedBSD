@@ -1,0 +1,65 @@
+.TH USB-UASP 4
+.SH NAME
+usb-uasp \- USB Attached SCSI disks
+.SH SYNOPSIS
+.nf
+CONFIG_DRIVER_USB_UASP=y
+/dev/sd\fIX\fP
+/dev/sd\fIX\fP\fIN\fP
+.fi
+.PP
+The driver needs the USB core,
+.BR usb (4).
+Its name in the driver list and in the messages of the kernel is
+.BR usb-uas .
+.SH DESCRIPTION
+The driver runs USB disks that speak the USB Attached SCSI protocol, UASP: the
+interfaces of class 8, subclass 6 and protocol 0x62.
+UASP uses separate pipes for commands, status and data; on a SuperSpeed
+connection the status and data pipes use bulk streams.
+The bulk-only transport of
+.BR usb-storage (4)
+is another protocol, for the interfaces of protocol 0x50.
+.PP
+The driver takes the interface only when the device runs at high speed or
+SuperSpeed, and only when the descriptors of the interface name the four UASP
+pipes.
+A device at full speed is not taken.
+It uses logical unit 0.
+.PP
+The disk is published as a block device named
+.BI sd X
+and its partitions as described in
+.BR disk (4),
+which also tells how the names are chosen and how the nodes are used.
+The disk is marked removable.
+The driver reads the capacity and the write cache settings of the device before
+it publishes the disk, and the disk is read-only when the driver cannot make
+sure that a write is permanent, or when the medium is write protected; the rules
+are those of
+.BR usb-storage (4).
+The driver reads and writes with the 16-byte forms of the SCSI commands.
+.PP
+For a device that reports a removable medium, a thread of the driver looks at
+the device once a second to follow the medium.
+.SH FILES
+.TP
+.BI /dev/sd X
+Block device, mode 0600, owner root, group 0.
+.SH DIAGNOSTICS
+.TP
+.BI "usb-uas: sd" X " blocks=" n " block-size=" b " policy=" p " " high-speed|super-speed
+A disk was published.
+The policy is 0 when the driver cannot make a write permanent, and 1, 2 or 3
+when it flushes with SYNCHRONIZE CACHE, relies on a write cache that is off, or
+uses forced unit access.
+.TP
+.BI "usb-uas: attach error=" e "; owner retained for stop"
+The attach failed in a way that left the device to be stopped when it is
+detached.
+.SH BUGS
+The driver does not take full speed devices, and uses one logical unit.
+.SH SEE ALSO
+.BR disk (4),
+.BR usb (4),
+.BR usb-storage (4)

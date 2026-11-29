@@ -1,0 +1,116 @@
+.TH ISALPHA 3
+.SH NAME
+isalnum, isalpha, isblank, iscntrl, isdigit, isgraph, islower, isprint, ispunct, isspace, isupper, isxdigit, isalnum_l, isalpha_l, isblank_l, iscntrl_l, isdigit_l, isgraph_l, islower_l, isprint_l, ispunct_l, isspace_l, isupper_l, isxdigit_l \- character classification
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <ctype.h>
+.PP
+.BI "int isalnum(int " character );
+.BI "int isalpha(int " character );
+.BI "int isblank(int " character );
+.BI "int iscntrl(int " character );
+.BI "int isdigit(int " character );
+.BI "int isgraph(int " character );
+.BI "int islower(int " character );
+.BI "int isprint(int " character );
+.BI "int ispunct(int " character );
+.BI "int isspace(int " character );
+.BI "int isupper(int " character );
+.BI "int isxdigit(int " character );
+.PP
+.BI "int isalnum_l(int " character ", locale_t " locale );
+.BI "int isalpha_l(int " character ", locale_t " locale );
+.BI "int isblank_l(int " character ", locale_t " locale );
+.BI "int iscntrl_l(int " character ", locale_t " locale );
+.BI "int isdigit_l(int " character ", locale_t " locale );
+.BI "int isgraph_l(int " character ", locale_t " locale );
+.BI "int islower_l(int " character ", locale_t " locale );
+.BI "int isprint_l(int " character ", locale_t " locale );
+.BI "int ispunct_l(int " character ", locale_t " locale );
+.BI "int isspace_l(int " character ", locale_t " locale );
+.BI "int isupper_l(int " character ", locale_t " locale );
+.BI "int isxdigit_l(int " character ", locale_t " locale );
+.fi
+.SH DESCRIPTION
+Each function tests whether the character
+.I character
+belongs to a class.
+.I character
+is a value that is representable as an
+.BR "unsigned char" ,
+or
+.BR EOF .
+The functions test only ASCII; they do not look at the locale.
+Every byte from 0x80 to 0xff, including the bytes of Latin-1 and of UTF-8
+text, is in no class, and so are
+.B EOF
+and any other value outside 0 to 127.
+.PP
+The classes are:
+.TP
+.B isalnum
+a letter or a decimal digit.
+.TP
+.B isalpha
+a letter: \fBa\fP\-\fBz\fP or \fBA\fP\-\fBZ\fP.
+.TP
+.B isblank
+a space or a horizontal tab.
+.TP
+.B iscntrl
+a control character: 0x00\-0x1f or 0x7f.
+.TP
+.B isdigit
+a decimal digit: \fB0\fP\-\fB9\fP.
+.TP
+.B isgraph
+a printable character other than the space: 0x21\-0x7e.
+.TP
+.B islower
+a lower-case letter: \fBa\fP\-\fBz\fP.
+.TP
+.B isprint
+a printable character, including the space: 0x20\-0x7e.
+.TP
+.B ispunct
+a printable character that is neither the space nor a letter or digit.
+.TP
+.B isspace
+a white-space character: the space, and the tab, newline, vertical tab, form feed and carriage return (0x09\-0x0d).
+.TP
+.B isupper
+an upper-case letter: \fBA\fP\-\fBZ\fP.
+.TP
+.B isxdigit
+a hexadecimal digit: a decimal digit, \fBa\fP\-\fBf\fP or \fBA\fP\-\fBF\fP.
+.PP
+The functions are computed with comparisons; no table is consulted.
+.PP
+The
+.B _l
+forms take a locale argument that they do not use and do not check, so
+that a null or invalid
+.I locale
+does no harm.
+They return the value of the corresponding function without
+.BR _l .
+.SH RETURN VALUE
+Each function returns 1 if the character is in the class and 0 if it is
+not.
+The functions do not set
+.IR errno .
+.SH STANDARDS
+The functions without
+.B _l
+conform to ISO C and POSIX.1-2008, except that
+.B isblank
+conforms to C99.
+The
+.B _l
+forms conform to POSIX.1-2008.
+.SH SEE ALSO
+.BR isascii (3),
+.BR tolower (3),
+.BR iswalpha (3)

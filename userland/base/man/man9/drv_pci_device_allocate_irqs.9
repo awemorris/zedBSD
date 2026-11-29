@@ -1,0 +1,272 @@
+.TH DRV_PCI_DEVICE_ALLOCATE_IRQS 9
+.SH NAME
+drv_pci_device_allocate_irqs, drv_pci_device_free_irqs, drv_pci_device_establish_irq, drv_pci_device_disestablish_irq_checked, drv_pci_device_disestablish_irq \- interrupts of a PCI function: INTx, MSI and MSI-X
+.SH SYNOPSIS
+.nf
+.B #include <drivers/pci/pci.h>
+.PP
+.B #define DRV_PCI_IRQ_ALLOW_INTX (1U << 0)
+.B #define DRV_PCI_IRQ_ALLOW_MSI (1U << 1)
+.B #define DRV_PCI_IRQ_ALLOW_MSIX (1U << 2)
+.PP
+.B enum drv_pci_irq_type {
+.B "    DRV_PCI_IRQ_INTX,"
+.B "    DRV_PCI_IRQ_MSI,"
+.B "    DRV_PCI_IRQ_MSIX"
+.B };
+.PP
+.B struct drv_pci_irq {
+.B "    enum drv_pci_irq_type type;"
+.B "    unsigned index;"
+.B "    unsigned vector;"
+.B "    uintptr_t private_data[2];"
+.B };
+.PP
+.B typedef int (*drv_pci_irq_handler_t)(void *);
+.PP
+.BI "int drv_pci_device_allocate_irqs(struct drv_pci_device *" device ,
+.BI "    unsigned " flags ", unsigned " min ", unsigned " max ,
+.BI "    struct drv_pci_irq *" irqs ", unsigned *" count ");"
+.BI "void drv_pci_device_free_irqs(struct drv_pci_device *" device ,
+.BI "    struct drv_pci_irq *" irqs ", unsigned " count ");"
+.BI "int drv_pci_device_establish_irq(struct drv_pci_device *" device ,
+.BI "    const struct drv_pci_irq *" irq ", drv_pci_irq_handler_t " handler ,
+.BI "    void *" argument ", const char *" name ", void **" cookie ");"
+.BI "int drv_pci_device_disestablish_irq_checked(struct drv_pci_device *" device ,
+.BI "    void *" cookie ");"
+.BI "void drv_pci_device_disestablish_irq(struct drv_pci_device *" device ,
+.BI "    void *" cookie ");"
+.fi
+.SH DESCRIPTION
+A PCI function signals the processor in one of three ways.
+The oldest is a pin of its own, INTx, which several functions can share.
+A message-signalled interrupt (MSI) is a write the function makes to an
+address the host gives it; a function with MSI has one vector.
+MSI-X is a table of such messages, one per vector, so that a function can have
+several vectors with separate handlers.
+The driver first allocates the vectors it wants, then establishes a handler on
+each one, and takes them off again in the reverse order.
+Errors are reported as described in
+.BR pci (9).
+.SS Allocation
+.B drv_pci_device_allocate_irqs
+chooses an interrupt type and fills in the array
+.I irqs
+with the vectors it gives, whose number it stores in
+.IR *count .
+.I flags
+is a combination of
+.BR DRV_PCI_IRQ_ALLOW_MSIX ,
+.B DRV_PCI_IRQ_ALLOW_MSI
+and
+.B DRV_PCI_IRQ_ALLOW_INTX
+and names the types the driver can use.
+The types are tried in that order, MSI-X first, then MSI, then INTx, and the
+first type that can give at least
+.I min
+vectors is used.
+The driver asks for between
+.I min
+and
+.I max
+vectors;
+.I min
+is at least 1 and not above
+.IR max ,
+and
+.I irqs
+has room for
+.I max
+elements.
+A type that the function does not have, or that the host cannot give,
+makes the next one be tried.
+.PP
+MSI-X gives as many vectors as the function's table holds, up to
+.IR max ;
+vector
+.I i
+uses the table entry
+.IR i .
+MSI and INTx give exactly one vector, so they can serve only a request with
+.I min
+equal to 1.
+For INTx the vector names the interrupt line of the function; a function whose
+line register holds no usable line cannot use INTx on the PC/AT platform and
+the allocation reports
+.BR ENODEV .
+The members of the structure are the host's; the driver passes the elements
+to the functions below unchanged and reads
+.I type
+and
+.IR index .
+.PP
+The call returns 0, or
+.B EINVAL
+when an argument is null, when
+.I min
+is 0 or above
+.IR max ,
+or when the host bridge cannot allocate interrupts at all.
+When the types that the flags allow cannot give the vectors it returns the
+error that the last type tried returned,
+.B ENOTSUP
+or
+.BR ENODEV ,
+and
+.B ENOTSUP
+when the flags allow no type; any other error of the host is returned at
+once.
+.PP
+.B drv_pci_device_free_irqs
+gives the
+.I count
+vectors in
+.I irqs
+back to the host.
+A driver calls it after it has disestablished every handler, and also when it
+fails after the allocation.
+It does nothing when the host has nothing to give back (the PC/AT host
+does not).
+.SS Establishing a handler
+.B drv_pci_device_establish_irq
+connects
+.I handler
+to the vector
+.I irq
+of
+.IR device .
+The handler is called as
+.IR handler(argument)
+each time the function interrupts, in interrupt context, so it must not sleep.
+The handler returns nonzero when it found work for its function and 0 when it
+did not; the value is used only for the message interrupts of a host that
+receives its messages itself, and is otherwise ignored.
+The kernel sends the end of interrupt, not the handler.
+On an INTx line that several functions share, every handler on the line runs
+at each interrupt of the line, whichever function raised it, so a handler
+looks at the status register of its own function first.
+.PP
+On success the function stores an opaque cookie in
+.IR *cookie ;
+it is the key for taking the handler off again.
+.I name
+is accepted and not used: the source of a message interrupt is named after the
+address of the function,
+.IR "PCI ssss:bb:dd.f" ,
+in the kernel's interrupt layer.
+.PP
+For MSI the function programs the address, the data and the enable bit of the
+capability; for MSI-X it programs the table entry of the vector, keeps the
+entry masked while it does, enables MSI-X in the capability if this is the
+first vector of the function, and unmasks the entry.
+While a message interrupt is in use the core also sets the INTx Disable bit
+in the command register, so the function does not raise its pin too, unless
+the bit was set before.
+The state of the capability from before is kept and written back when the
+handler is taken off.
+MSI-X stays enabled until the last handler of the function is taken off.
+.PP
+The function returns
+.B EINVAL
+when an argument is null, the type is unknown, or, for INTx, the host bridge
+set some but not all of its pin operations;
+.B ENOMEM
+when it cannot allocate memory;
+.B EBUSY
+for an INTx line whose last handler is being taken off, which may be
+retried;
+.B ERANGE
+when the address of the message does not fit the 32-bit MSI capability of the
+function;
+.B EIO
+when a configuration access fails or the kernel's interrupt layer or the
+host refuses the vector; and an error from mapping the MSI-X table.
+.SS Taking a handler off
+.B drv_pci_device_disestablish_irq_checked
+takes the handler of the cookie off the vector and returns 0 once nobody can be
+running it any more; the cookie is invalid after that.
+The state of the capability is written back, and the INTx Disable bit that the
+establishment set is cleared.
+The last handler of an INTx line also masks the line and removes the line's
+handler from the interrupt controller or the host.
+.PP
+When it cannot finish it returns an error and leaves the cookie, the handler
+and the mappings with the caller, so that the call can be repeated:
+.B EBUSY
+means that the handler may still be running on another processor or that the
+host has not drained the line yet; the caller waits and tries again.
+.B EIO
+means that a register access or the removal failed.
+.B EINVAL
+is returned for a null cookie or a cookie that the line does not hold.
+A driver that frees the argument of the handler after the call uses this
+function and keeps the argument alive until it returns 0.
+.PP
+.B drv_pci_device_disestablish_irq
+does the same and discards the result; it is for a caller that cannot do
+anything about a failure.
+.I device
+is not used by either function.
+.SH EXAMPLES
+A driver for a function with several queues takes up to four vectors and
+establishes the same handler on each; it takes all of them off in
+reverse.
+.PP
+.RS
+.nf
+.EX
+#include <drivers/pci/pci.h>
+#include <uapi/errno.h>
+
+#define NVECTORS 4
+
+struct queues {
+	struct drv_pci_irq irq[NVECTORS];
+	void *cookie[NVECTORS];
+	unsigned count;
+};
+
+static int
+queue_interrupt(void *argument)
+{
+	struct queues *queues = argument;
+
+	(void)queues;
+	return 1;
+}
+
+static int
+queues_start(struct drv_pci_device *device, struct queues *queues)
+{
+	unsigned i;
+	int error;
+
+	error = drv_pci_device_allocate_irqs(device,
+	    DRV_PCI_IRQ_ALLOW_MSIX | DRV_PCI_IRQ_ALLOW_MSI |
+	    DRV_PCI_IRQ_ALLOW_INTX, 1, NVECTORS, queues->irq,
+	    &queues->count);
+	if (error != 0)
+		return error;
+	for (i = 0; i < queues->count; i++) {
+		error = drv_pci_device_establish_irq(device,
+		    &queues->irq[i], queue_interrupt, queues, "queue",
+		    &queues->cookie[i]);
+		if (error != 0)
+			break;
+	}
+	if (error != 0) {
+		while (i-- > 0)
+			(void)drv_pci_device_disestablish_irq_checked(device,
+			    queues->cookie[i]);
+		drv_pci_device_free_irqs(device, queues->irq, queues->count);
+	}
+	return error;
+}
+.EE
+.fi
+.RE
+.SH SEE ALSO
+.BR pci (9),
+.BR drv_pci_device_find_capability (9),
+.BR drv_pci_device_map_bar (9),
+.BR kern_irq_register_msi (9)

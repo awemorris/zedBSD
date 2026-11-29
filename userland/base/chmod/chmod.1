@@ -1,0 +1,40 @@
+.TH CHMOD 1
+.SH NAME
+chmod \- change file mode bits
+.SH SYNOPSIS
+\fBchmod\fR [\fB\-R\fR] \fImode\fR \fIfile\fR...
+.SH DESCRIPTION
+Change the mode of each \fIfile\fR. A \fImode\fR is an octal number, or a symbolic mode: comma\-separated clauses, each a list of who letters (\fBu\fR, \fBg\fR, \fBo\fR, \fBa\fR) followed by one or more actions. An action is an operator (\fB+\fR, \fB\-\fR or \fB=\fR) and either permission letters (\fBr\fR, \fBw\fR, \fBx\fR, \fBX\fR, \fBs\fR, \fBt\fR) or the letter of a class (\fBu\fR, \fBg\fR, \fBo\fR) whose current bits are copied. Without who letters an action applies to all classes but leaves the bits of the file mode creation mask alone.
+.PP
+A directory keeps its set\-user\-ID and set\-group\-ID bits unless an action names \fBs\fR or an octal mode of five or more digits is given. A \fIfile\fR that is a symbolic link changes the file it refers to. With \fB\-R\fR, a directory and everything below it change; symbolic links met inside are neither followed nor changed. A mode that starts with \fB\-\fR (as in \fBchmod \-w file\fR) is taken as the mode, not as an option.
+.SH OPTIONS
+.TP
+\fB\-R\fR
+Change directories and what they contain.
+.SH EXIT STATUS
+0 on success, nonzero if a mode could not be changed.
+.SH EXAMPLES
+Make a script executable:
+.RS
+.EX
+chmod +x run.sh
+.EE
+.RE
+.PP
+Remove write permission for others:
+.RS
+.EX
+chmod o\-w shared.txt
+.EE
+.RE
+.PP
+Set an exact mode:
+.RS
+.EX
+chmod 644 notes.txt
+.EE
+.RE
+.SH SEE ALSO
+.BR chown (1),
+.BR ls (1),
+.BR install (1)

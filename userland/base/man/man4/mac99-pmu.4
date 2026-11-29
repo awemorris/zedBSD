@@ -1,0 +1,141 @@
+.TH MAC99-PMU 4
+.SH NAME
+mac99-pmu \- keyboard and mouse of a PowerBook, on the power manager
+.SH SYNOPSIS
+.nf
+/dev/input/event\fIN\fP
+.fi
+.PP
+The driver is part of every kernel of the macppc32 and macppc64 platforms.
+It has no configuration option.
+It can be left out at boot by a word of the firmware's command line (see below).
+The event devices are made by the input layer,
+.BR hid (4).
+.SH DESCRIPTION
+The power manager (PMU) of a PowerPC Macintosh with a built-in keyboard is the
+way to the Apple Desktop Bus (ADB) on which the keyboard and the trackpad of a
+PowerBook sit.
+The driver makes two event devices for them:
+.TP
+.B Apple ADB keyboard
+Physical path
+.BR mac99/pmu/adb2 .
+The vendor number is 0x05ac (Apple), the product number 0x0002 and the version 1.
+.TP
+.B Apple ADB mouse
+Physical path
+.BR mac99/pmu/adb3 .
+The vendor number is 0x05ac, the product number 0x0003 and the version 1.
+It has the pointer property.
+This is the trackpad of a PowerBook.
+.PP
+Both devices have the bus type of the host.
+They are described as in
+.BR hid (4).
+Their addresses on the ADB are the default ones, 2 for a keyboard and 3 for a
+pointing device.
+.PP
+At the start the driver takes the registers of the power manager (the VIA that
+connects it, and the GPIO line that it pulls low when it holds something to
+report) from the firmware's description, which the machine's firmware code hands
+over to the kernel.
+A machine whose firmware describes no power manager has no ADB input, the
+driver does not start, and nothing is logged.
+The driver then sets the power manager to report only ADB data, resets the ADB
+bus so that the devices return to their default addresses (the firmware may
+have moved them), and sets the power manager to poll the keyboard and the mouse
+itself.
+A thread of the driver takes the reports: it looks at the GPIO line every 10
+milliseconds and asks the power manager for its interrupt bits and data while
+the line is low.
+It also asks every 250 milliseconds whatever the line says, so that a machine
+whose line is not where the firmware said still types.
+When no GPIO line is described, the thread asks only by that interval.
+Each request runs with the interrupts of the processor off.
+.PP
+Power-off and restart of the machine are not done by this driver but by the
+hardware layer, which talks to the power manager on its own.
+.SS Keyboard
+The keyboard sends the key position in the low seven bits of a byte and sets
+the bit 7 for a release.
+A keyboard report holds two such bytes, and the value 0xff means no key.
+The driver maps the positions to the key codes of evdev, for the letters, digits,
+punctuation, the modifier keys (left control, left meta, left alt, left and
+right shift, right alt and right control), caps lock, the cursor keys, home,
+end, page up, page down, insert, delete, the keypad including num lock, and the
+function keys F1 to F15.
+The key
+.B KEY_102ND
+is also produced, by the position 0x0a.
+A position that is not in the driver's table produces no event.
+.PP
+The power key of the keyboard (position 0x7f) produces no event.
+The caps lock key is a locking one: it sends a press when it locks and a release
+when it unlocks, and so each of its transitions is one toggle.
+The driver reports every such transition as a press followed by a release, each
+followed by
+.BR SYN_REPORT .
+.SS Mouse
+A mouse report holds two bytes.
+The bit 7 of the first byte is 0 while the button is down.
+The other seven bits of the first and the second byte are the vertical and the
+horizontal movement, each a signed number of seven bits.
+The driver reports the movement as
+.B REL_X
+and
+.BR REL_Y ,
+and the button as
+.B BTN_LEFT
+when it changed.
+A report is followed by
+.BR SYN_REPORT .
+The mouse has one button only; the trackpad's click is that button.
+There is no wheel and no second or third button.
+.SS Command line
+The word
+.B mac99.pmu=off
+on the command line of the firmware makes the kernel leave the power manager's
+keyboard and mouse alone.
+A USB keyboard still works.
+The word counts only when it stands by itself, between spaces.
+.SH DIAGNOSTICS
+.TP
+.BI "mac99-pmu: PMU at " address ", line " state "; ADB keyboard and mouse"
+The driver started.
+.I address
+is the physical address of the power manager's VIA, in hexadecimal, and
+.I state
+is
+.B watched
+when a GPIO line was found and
+.B "not found"
+when none was.
+.TP
+.BI "mac99-pmu: the PMU did not answer (" error )
+One of the three set-up commands failed with this error number (for example
+.BR ETIMEDOUT ).
+The driver still starts its thread.
+.TP
+.BI "mac99-pmu: ADB data from address " a
+The first report of a device of the ADB address
+.IR a ,
+once for each address.
+.TP
+.BI "input: /dev/input/event" N ": Apple ADB keyboard"
+The input layer made the keyboard.
+.TP
+.BI "input: /dev/input/event" N ": Apple ADB mouse"
+The input layer made the mouse.
+.TP
+.B mac99: ADB keyboard and mouse off by the command line
+The word
+.B mac99.pmu=off
+was given.
+.TP
+.BI "mac99: ADB input unavailable (" error )
+The driver could not start for another reason than that the machine has no
+power manager.
+.SH SEE ALSO
+.BR hid (4),
+.BR system (4),
+.BR devfs (4)

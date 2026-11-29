@@ -1,0 +1,85 @@
+.TH UNAME 2
+.SH NAME
+uname \- get the name and version of the system
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <sys/utsname.h>
+.PP
+.BI "int uname(struct utsname *" name );
+.fi
+.SH DESCRIPTION
+.B uname
+fills the structure pointed to by
+.I name
+with strings that describe the system:
+.TP
+.I sysname
+.B zedBSD
+.TP
+.I nodename
+The host name, as returned by
+.BR gethostname (2).
+.TP
+.I release
+The value of
+.B ZEDBSD_RELEASE
+in the file
+.IR /etc/os-release ,
+or
+.B unknown
+if the file or the variable is not found.
+.TP
+.I version
+The value of
+.B ZEDBSD_VERSION
+in that file, or
+.B zedBSD
+if not found.
+.TP
+.I machine
+The processor architecture for which the C library was built:
+.BR x86_64 ,
+.BR i386 ,
+.BR aarch64 ,
+.BR sparcv9 ,
+.BR riscv64 ,
+.BR armv7 ,
+.B powerpc64
+or
+.BR powerpc ;
+otherwise
+.BR unknown .
+.PP
+Only the first 2047 bytes of
+.I /etc/os-release
+are read.
+The other members of the structure are zeroed.
+.SH RETURN VALUE
+On success, 0 is returned.
+On failure, \-1 is returned and
+.I errno
+is set.
+.SH ERRORS
+.TP
+.B EFAULT
+.I name
+is NULL.
+.PP
+The errors of
+.BR gethostname (2)
+are also returned.
+A failure to open or read
+.I /etc/os-release
+is not an error; the default values are used.
+.SH STANDARDS
+POSIX.1-2008.
+.SH NOTES
+The machine name comes from the library and not from the kernel; the 64-bit
+ARM architecture is reported as
+.BR aarch64 .
+The release and the version come from a file, not from the kernel.
+.SH SEE ALSO
+.BR gethostname (2),
+.BR sysctl (2)

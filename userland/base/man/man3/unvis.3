@@ -1,0 +1,161 @@
+.TH UNVIS 3
+.SH NAME
+unvis, strunvis, strunvisx, strnunvis, strnunvisx \- decode visually encoded characters
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <vis.h>
+.PP
+.BI "int unvis(char *" cp ", int " c ", int *" astate ", int " flag );
+.BI "int strunvis(char *" dst ", const char *" src );
+.BI "int strunvisx(char *" dst ", const char *" src ", int " flag );
+.BI "int strnunvis(char *" dst ", size_t " dlen ", const char *" src );
+.BI "int strnunvisx(char *" dst ", size_t " dlen ", const char *" src ", int " flag );
+.fi
+.SH DESCRIPTION
+These functions decode text produced by
+.BR vis (3).
+They read the escape sequences
+.BR \e\e ,
+.BR \en ,
+.BR \er ,
+.BR \eb ,
+.BR \ea ,
+.BR \ev ,
+.BR \et ,
+.BR \ef ,
+.B \es
+(a space),
+.B \eE
+(the escape character),
+.B \e\-
+(which stands for no character),
+\e followed by one to three octal digits,
+.BI \e^ X
+and \e^?
+(control characters), and
+.BI \eM\- x
+and
+.BI \eM^ X
+(characters with the high bit set).
+Any other character after a backslash is a syntax error.
+All other characters stand for themselves.
+.PP
+.B unvis
+decodes one byte at a time, so that a sequence can be split over any number
+of calls.
+.I c
+is the next input byte and
+.I *astate
+is the state of the decoder; the caller must set it to 0 before the first
+call, and the function changes it.
+If a character is complete it is stored in
+.IR *cp .
+When all input has been given, call
+.B unvis
+once more with
+.B UNVIS_END
+in
+.I flag
+to finish an octal number that is still open;
+.I c
+is not used then.
+The other bits of
+.I flag
+are ignored.
+The state is kept only in the argument, so the function can be used by several threads
+with different states.
+.PP
+.B strunvis
+decodes the string
+.I src
+up to its terminating NUL into
+.I dst
+and ends it with a NUL.
+.I dst
+is not checked for size; the output is never longer than the input, so a buffer as large as the input is enough.
+.B strnunvis
+does the same, but
+.I dlen
+is the size of
+.IR dst :
+at most
+.I dlen
+\- 1 characters are written and the NUL.
+.B strunvisx
+and
+.B strnunvisx
+take a
+.I flag
+argument that is ignored.
+.SH RETURN VALUE
+.B unvis
+returns one of:
+.TP
+.B UNVIS_VALID
+A character is stored in
+.IR *cp .
+.TP
+.B UNVIS_VALIDPUSH
+A character is stored in
+.IR *cp ,
+and the byte
+.I c
+has not been used: give it again.
+This happens when a byte other than an octal digit ends an octal number.
+.TP
+.B UNVIS_NOCHAR
+There is no character yet; give the next byte.
+With
+.BR UNVIS_END ,
+it means that the decoder was not inside a sequence.
+.TP
+.B UNVIS_SYNBAD
+The sequence is not valid.
+The state is reset to 0.
+.TP
+.B UNVIS_ERROR
+.I cp
+or
+.I astate
+is NULL.
+.PP
+With
+.BR UNVIS_END ,
+.B unvis
+returns
+.B UNVIS_VALID
+if an octal number is open,
+.B UNVIS_NOCHAR
+if no sequence is open, and
+.B UNVIS_SYNBAD
+in any other state.
+.PP
+The string functions return the number of characters written, not counting the
+NUL.
+They return \-1 on a syntax error, if
+.I dst
+or
+.I src
+is NULL, and, for
+.B strnunvis
+and
+.BR strnunvisx ,
+if the result does not fit into
+.IR dst .
+In that case, if
+.I dlen
+is not 0, the last byte of
+.I dst
+is set to NUL.
+.PP
+None of these functions sets
+.IR errno .
+.SH STANDARDS
+These functions are an extension of BSD systems and are not in POSIX or ISO C.
+.SH NOTES
+Hexadecimal sequences and the HTTP and HTML entity styles of other systems
+are not decoded.
+.SH SEE ALSO
+.BR vis (3)
