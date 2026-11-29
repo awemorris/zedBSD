@@ -5,7 +5,15 @@
 
 include $(dir $(lastword $(MAKEFILE_LIST)))../package.mk
 
-BATCH_SOURCES := \
-	userland/base/at/main.c
+#
+# batch is the at program under another name: set-user-ID root as at is,
+# with the same allow and deny lists.
+#
 
-$(eval $(call USERLAND_PACKAGE,batch,batch,*,y,basic,$(BATCH_SOURCES),y,base,))
+BATCH_SOURCES := \
+	userland/base/at/main.c \
+	userland/base/common/allow.c
+
+BATCH_DATA := /etc/at.deny=userland/base/at/at.deny
+
+$(eval $(call USERLAND_PACKAGE,batch,batch,*,y,basic,$(BATCH_SOURCES),y,base,,,4755,program,$(BATCH_DATA),,bin))
