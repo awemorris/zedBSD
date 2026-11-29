@@ -1,0 +1,238 @@
+.TH LS 1
+.SH NAME
+ls \- list directory contents
+.SH SYNOPSIS
+.B ls
+.RB [ \-1AaCcdFfgHhikLlmNnopqRrSstux ]
+.RB [ \-T
+.IR cols ]
+.RB [ \-w
+.IR cols ]
+.RI [ file ...]
+.SH DESCRIPTION
+.B ls
+writes information about each
+.I file
+operand.
+With no operand it lists the current directory.
+Operands that are not directories (and every operand with
+.BR \-d )
+are listed first, as one sorted group.
+The contents of each directory operand follow;
+when there are several operands each directory is preceded by its name.
+Names are sorted by name unless an option chooses another order,
+and names beginning with a dot are left out unless
+.B \-a
+or
+.B \-A
+is given.
+Names are taken as UTF-8 in any locale.
+.PP
+When standard output is a terminal, names are written in columns as
+if
+.B \-C
+were given, sized to the terminal's width, control characters are shown
+as
+.BR ? ,
+and names that a shell would need quoted are quoted.
+Otherwise names are written one per line.
+.SH OPTIONS
+.SS Which names
+.TP
+.B \-a
+Include names that begin with a dot, including
+.B .
+and
+.BR .. .
+.TP
+.B \-A
+Include names that begin with a dot except
+.B .
+and
+.BR .. .
+Of
+.B \-a
+and
+.BR \-A ,
+the one given last applies.
+.TP
+.B \-d
+List a directory operand itself, not its contents.
+.TP
+.B \-R
+List subdirectories recursively.
+.TP
+.B \-L
+For a symbolic link, show the file it refers to.
+.TP
+.B \-H
+Follow symbolic links named on the command line only.
+.SS Order
+.TP
+.B \-f
+Do not sort; list in the directory's own order.
+This implies
+.BR \-a .
+.TP
+.B \-t
+Sort by time, newest first.
+.TP
+.B \-S
+Sort by size, largest first.
+Of
+.B \-t
+and
+.BR \-S ,
+the one given last applies.
+.TP
+.B \-c
+Use the time of last status change for
+.B \-t
+and for the time shown by
+.BR \-l .
+.TP
+.B \-u
+Use the time of last access in the same way.
+Without
+.B \-l
+and without
+.BR \-S ,
+.B \-c
+and
+.B \-u
+also sort by that time.
+.TP
+.B \-r
+Reverse the order.
+.SS Format
+.TP
+.B \-1
+One name per line.
+.TP
+.B \-C
+Columns, filled down the page.
+.TP
+.B \-x
+Columns, filled across the page.
+.TP
+.B \-m
+Names separated by commas, filled across the page.
+.TP
+.B \-l
+Long format: one line per file, giving mode, link count, owner, group,
+size, time and name.
+.TP
+.B \-g
+Long format without the owner.
+.TP
+.B \-o
+Long format without the group.
+.TP
+.B \-n
+Long format with numeric owner and group.
+.PP
+When several of
+.BR \-1 ,
+.BR \-C ,
+.BR \-x ,
+.BR \-m
+and the long-format options are given, the last one applies.
+.SS Decoration
+.TP
+.B \-F
+Append an indicator to names:
+.B /
+for a directory,
+.B @
+for a symbolic link,
+.B |
+for a FIFO,
+.B =
+for a socket, and
+.B *
+for a regular file that anyone may execute.
+.TP
+.B \-p
+Append a slash to directories.
+.TP
+.B \-i
+Write each file's inode number before its name.
+.TP
+.B \-s
+Write the number of blocks used by each file before its name, and a
+total before each directory's contents.
+Blocks are 512 bytes unless
+.B \-k
+is given.
+.TP
+.B \-k
+Use blocks of 1024 bytes for
+.B \-s
+and for the total of
+.BR \-l .
+.TP
+.B \-h
+Print sizes in human-readable units.
+.TP
+.B \-q
+Write
+.B ?
+in place of characters that cannot be displayed.
+.TP
+.B \-N
+Write names literally, without quoting.
+.TP
+.BI \-T " cols"
+Set the tab size used in columns.
+.TP
+.BI \-w " cols"
+Set the line width for the column and comma formats.
+The width otherwise comes from the terminal, then
+.BR COLUMNS ,
+then is 80.
+.SH ENVIRONMENT
+.TP
+.B COLUMNS
+The line width, used when no width is given with
+.B \-w
+and the terminal's width is unknown.
+.TP
+.B TABSIZE
+The tab size used in columns, unless
+.B \-T
+is given.
+.SH EXIT STATUS
+.TP
+.B 0
+Success.
+.TP
+.B 1
+An operand could not be listed, output failed, or the usage was wrong.
+.TP
+.B 2
+The value given to
+.B \-w
+or
+.B \-T
+was invalid.
+.SH EXAMPLES
+List the current directory in long format, newest first:
+.PP
+.RS
+.EX
+ls \-lt
+.EE
+.RE
+.PP
+List all files in /etc, one per line:
+.PP
+.RS
+.EX
+ls \-1a /etc
+.EE
+.RE
+.SH SEE ALSO
+.BR find (1),
+.BR stat (1),
+.BR du (1),
+.BR df (1)
