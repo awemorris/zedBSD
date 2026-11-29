@@ -815,7 +815,6 @@ static int rtl_has_poll_work(struct rtl_adapter *adapter);
 static void rtl_set_ready(struct rtl_adapter *adapter, int ready);
 static void rtl_urbs_free(struct rtl_adapter *adapter);
 static int rtl_urbs_alloc(struct rtl_adapter *adapter);
-static void rtl_urb_reserve(struct drv_usb_urb *urb, size_t length);
 static void rtl_buffers_free(struct rtl_adapter *adapter);
 static int rtl_buffers_alloc(struct rtl_adapter *adapter);
 static int rtl_net_device_create(struct rtl_adapter *adapter);
@@ -4821,13 +4820,6 @@ rtl_urbs_alloc(
 		}
 	}
 
-	/* The controller's memory for each, kept from now on. */
-	rtl_urb_reserve(adapter->interrupt_urb, adapter->interrupt_length);
-	for (index = 0; index < adapter->rx_urb_count; index++)
-		rtl_urb_reserve(adapter->rx_urbs[index], adapter->rx_block_size);
-	for (index = 0; index < adapter->tx_urb_count; index++)
-		rtl_urb_reserve(adapter->tx_urbs[index], RTL_TX_BLOCK);
-
 	/* All are off the bus. */
 	adapter->rx_idle = (1U << adapter->rx_urb_count) - 1U;
 	adapter->tx_free = (1U << adapter->tx_urb_count) - 1U;
@@ -4836,26 +4828,6 @@ rtl_urbs_alloc(
 	return 0;
 }
 
-/*
- * Reserves the host controller's request and DMA staging of a transfer
- * once, at attach: without it the controller allocates them at each
- * submission, and a submission refused for want of memory under load
- * leaves a receive transfer off the bus.  A controller without
- * reservations, or a reservation that fails, keeps that allocation at
- * each submission.
- */
-static void
-rtl_urb_reserve(
-	struct drv_usb_urb *urb,
-	size_t length)
-{
-	int error;
-
-	/* The reservation; only a failure other than "not offered" is told. */
-	error = drv_usb_urb_reserve_transfer(urb, length);
-	if (error != 0 && error != ENOTSUP && error != EOPNOTSUPP)
-		kern_logf("usb-rtl815x: transfer reservation of %u bytes failed (%d)\n", (unsigned)length, error);
-}
 
 /* Gives the buffers back. */
 static void
