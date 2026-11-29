@@ -1,0 +1,36 @@
+.TH BASE64 1
+.SH NAME
+base64 \- encode or decode Base64 data
+.SH SYNOPSIS
+\fBbase64\fR [\fB\-di\fR] [\fB\-w\fR \fIcols\fR] [\fIfile\fR]
+.SH DESCRIPTION
+Encode \fIfile\fR, or standard input if none is given or the name is \fB\-\fR, as Base64 (RFC 4648), in lines of 76 characters. With \fB\-d\fR, decode it instead, skipping newlines; a character that is not Base64 ends the decoding with an error unless \fB\-i\fR is given. \fBbase64\fR is not in POSIX.
+.SH OPTIONS
+.TP
+\fB\-d\fR, \fB\-\-decode\fR
+Decode.
+.TP
+\fB\-i\fR, \fB\-\-ignore\-garbage\fR
+When decoding, skip characters that are not Base64.
+.TP
+\fB\-w\fR \fIcols\fR, \fB\-\-wrap=\fR\fIcols\fR
+Break encoded lines after \fIcols\fR characters; 0 writes one line.
+.SH EXIT STATUS
+0 on success, nonzero on an error.
+.SH EXAMPLES
+Encode a string:
+.RS
+.EX
+echo hello | base64
+.EE
+.RE
+.PP
+Decode it:
+.RS
+.EX
+echo aGVsbG8K | base64 \-d
+.EE
+.RE
+.SH SEE ALSO
+.BR uuencode (1),
+.BR od (1)

@@ -1,0 +1,26 @@
+.TH TRUNCATE 1
+.SH NAME
+truncate \- set the size of files
+.SH SYNOPSIS
+\fBtruncate\fR [\fB\-c\fR] \fB\-s\fR \fIsize\fR \fIfile\fR...
+.SH DESCRIPTION
+Set the size of each \fIfile\fR to \fIsize\fR, making it longer with zeros or cutting it. A file that does not exist is created unless \fB\-c\fR is given.
+.SH OPTIONS
+.TP
+\fB\-s\fR \fIsize\fR
+The size, as a number of bytes, possibly with a unit.
+.TP
+\fB\-c\fR
+Do not create files that do not exist.
+.SH EXIT STATUS
+0 on success, nonzero if a file could not be changed.
+.SH EXAMPLES
+Make a sparse file of one megabyte:
+.RS
+.EX
+truncate \-s 1048576 image.bin
+.EE
+.RE
+.SH SEE ALSO
+.BR dd (1),
+.BR touch (1)

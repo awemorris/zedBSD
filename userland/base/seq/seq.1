@@ -1,0 +1,36 @@
+.TH SEQ 1
+.SH NAME
+seq \- print a sequence of numbers
+.SH SYNOPSIS
+\fBseq\fR [\fB\-w\fR] [\fB\-s\fR \fIseparator\fR] [\fB\-f\fR \fIformat\fR] [\fIfirst\fR [\fIincrement\fR]] \fIlast\fR
+.SH DESCRIPTION
+Write the numbers from \fIfirst\fR to \fIlast\fR in steps of \fIincrement\fR. \fIfirst\fR and \fIincrement\fR are 1 by default. The numbers are written with as many decimals as the operand that has the most. \fBseq\fR is not in POSIX.
+.SH OPTIONS
+.TP
+\fB\-w\fR
+Pad the numbers with zeros to the same width.
+.TP
+\fB\-s\fR \fIseparator\fR
+Put \fIseparator\fR between the numbers instead of a newline; a newline still ends the output.
+.TP
+\fB\-f\fR \fIformat\fR
+Write the numbers with a \fBprintf\fR format for a double.
+.SH EXIT STATUS
+0 on success, nonzero if the operands are invalid.
+.SH EXAMPLES
+Count to five:
+.RS
+.EX
+seq 5
+.EE
+.RE
+.PP
+Even numbers to ten:
+.RS
+.EX
+seq 2 2 10
+.EE
+.RE
+.SH SEE ALSO
+.BR expr (1),
+.BR printf (1)

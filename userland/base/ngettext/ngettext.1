@@ -1,0 +1,41 @@
+.TH NGETTEXT 1
+.SH NAME
+ngettext \- retrieve a plural text message from a catalog
+.SH SYNOPSIS
+\fBngettext\fR [\fB\-eE\fR] [\fB\-d\fR \fItextdomain\fR] [\fItextdomain\fR] \fImsgid\fR \fImsgid_plural\fR \fIn\fR
+.SH DESCRIPTION
+Write the translation of the singular \fImsgid\fR or plural \fImsgid_plural\fR form that suits the number \fIn\fR, from the message catalog of \fItextdomain\fR; if there is none, write \fImsgid\fR for 1 and \fImsgid_plural\fR otherwise.
+.SH OPTIONS
+.TP
+\fB\-d\fR \fItextdomain\fR
+The domain.
+.TP
+\fB\-e\fR
+Interpret escape sequences.
+.TP
+\fB\-E\fR
+Do not interpret them (the default).
+.SH ENVIRONMENT
+.TP
+TEXTDOMAIN
+The default domain.
+.TP
+TEXTDOMAINDIR
+The directory of the message catalogs.
+.SH EXIT STATUS
+.TP
+0
+Success.
+.TP
+2
+The usage was wrong.
+.SH EXAMPLES
+Choose the form:
+.RS
+.EX
+ngettext "one file" "%d files" 3
+.EE
+.RE
+.SH SEE ALSO
+.BR gettext (1),
+.BR msgfmt (1)

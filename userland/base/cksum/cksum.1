@@ -1,0 +1,35 @@
+.TH CKSUM 1
+.SH NAME
+cksum \- write file checksums and sizes
+.SH SYNOPSIS
+\fBcksum\fR [\fB\-a\fR \fBcrc\fR|\fBsha256\fR] [\fIfile\fR...]
+.SH DESCRIPTION
+For each \fIfile\fR, or standard input if none is given or the name is \fB\-\fR, write a checksum, the number of bytes and the file name. By default the checksum is the POSIX CRC: the 32\-bit cyclic redundancy check with the polynomial 0x04C11DB7 of the bytes followed by their count, in as few bytes as it takes, least significant first, and complemented. Standard input read without an operand has no name.
+.PP
+With \fB\-a sha256\fR, write the SHA\-256 digest in hexadecimal, two spaces and the name; a backslash is put before the digest, and the name is escaped, when the name holds a newline or a backslash.
+.SH OPTIONS
+.TP
+\fB\-a\fR \fBcrc\fR
+The POSIX CRC (the default).
+.TP
+\fB\-a\fR \fBsha256\fR
+The SHA\-256 digest.
+.SH EXIT STATUS
+0 on success, nonzero if a file could not be read.
+.SH EXAMPLES
+Checksum a file:
+.RS
+.EX
+cksum /bin/ls
+.EE
+.RE
+.PP
+SHA\-256 of a file:
+.RS
+.EX
+cksum \-a sha256 disk.img
+.EE
+.RE
+.SH SEE ALSO
+.BR cmp (1),
+.BR od (1)
