@@ -70,7 +70,20 @@ swap0= swap1= swap2= swap3=
 init=
 kmsg= login=          (Sections 7a and 7b)
 mac0=                 (Section 7e)
+display= display.mode=
+i915.start= i915.debug= i915.gen9=
+dc8200.zerocopy=      (display and GPU: Section 7g)
+cpuperf= cpuperf.hwp=
+watchdog= watchdog.stop=
+desktop_balancer=     (processor, watchdog, balancer: Section 7h;
+                       only in a kernel built with the desktop thread balancer)
 ```
+
+The words of the list are the names the common parser knows. A driver may
+also read further tokens straight from the loader's command line when it
+attaches (`fpga.no-pl-wait=` in Section 7d, `pci.vmd=` in Section 7f,
+`usbhid.dump=` in Section 7i); those are not in the parser's table and are not
+checked for a duplicate or a malformed value by it.
 
 ## 3. Block-device selectors
 
@@ -334,8 +347,7 @@ kmsg=quiet       messages go to the log buffer (dmesg, sysctl kern.msgbuf)
 
 ## 7b. The login: login=
 
-`login=` chooses how a person logs in on the machine's screen (the graphical login is the
-default).  The kernel
+`login=` chooses how a person logs in on the machine's screen.  The kernel
 only validates it and reports it as `sysctl kern.boot.login`; the graphical
 login's `sessiond` (the rc.conf service `greeter`) reads it.
 
@@ -345,25 +357,36 @@ login=console    the console's getty (also what no login= means)
 ```
 
 - Any other value is an error, as for `kmsg=`.
+- The graphical login is used only when `login=graphical` is given; without
+  `login=` the console's getty is the login.  The amd64 image's
+  `zedbsd.cfg` gives `login=graphical` by default (see below).
 - With `login=graphical`, init holds `getty_console` back (the greeter
   service says `replaces=getty_console`).  When the machine has no display
   (no `/dev/gpu0`; GPU node numbers follow the order in which drivers
-  register, see [GPU device interface](gpu.md)), no `/bin/wayland`, or the
-  greeter fails three times in a row, `sessiond` ends and init starts `getty_console` (the console is then
-  revealed by its read, Section 7a).  Serial and SSH logins are unchanged.
+  register, see [GPU device interface](gpu.md)) or no `/bin/wayland`,
+  `sessiond` ends at once.  When the greeter fails six times in a row, or
+  when failing greeters have kept the screen from the console for 90 seconds
+  counted from the first of them (two or more failures), `sessiond` ends too.
+  A greeter has failed when it ends before it reports ready, or ends with an
+  error or a signal within 20 seconds of its start.  In each case init starts
+  `getty_console` (the console is then revealed by its read, Section 7a).
+  Serial and SSH logins are unchanged.
 - On amd64 UEFI, holding Shift while the loader runs gives the kernel
   `login=console` for that one boot, whatever `zedbsd.cfg` says (Section 7c).
 
 ### The default and kernel development
 
-The amd64 native images' `zedbsd.cfg` gets `logo=logo.ppm kmsg=quiet
-login=graphical` when the build option `ZEDBSD_GRAPHICAL_BOOT` is `y` (the
-default; the build menu's "Graphical boot").  For kernel development set it to
-`n` (the messages on the console and the console login), or edit the lines on
-the image's boot FAT32 partition labelled `ZEDBSD` (`/zedbsd.cfg` there, which
-the running system shows at `/boot/boot0/zedbsd.cfg`; the ESP holds only the
-loader): remove the three tokens or write
-`kmsg=console login=console`.
+The amd64 image's `zedbsd.cfg` gets its boot tokens from three build
+options: `logo=logo.ppm` when `CONFIG_BOOT_SPLASH` is `y`, `login=graphical`
+when `CONFIG_GRAPHICAL_LOGIN` is `y`, and `kmsg=quiet` when
+`CONFIG_QUIET_BOOT` is `y`.  All three are `y` in the amd64 platform's
+defaults, so a default amd64 image boots with the logo, the quiet kernel
+messages and the graphical login; the options themselves default to `n` where
+a platform does not set them.  For kernel development set them to `n` (the
+messages on the console and the console login), or edit the lines on the
+image's boot FAT32 partition labelled `ZEDBSD` (`/zedbsd.cfg` there, which the
+running system shows at `/boot/boot0/zedbsd.cfg`; the ESP holds only the
+loader): remove the three tokens or write `kmsg=console login=console`.
 
 ## 7c. Boot keys (amd64 UEFI)
 
@@ -483,6 +506,97 @@ pci.vmd=noscan   it arranges the buses and takes its interrupt vector,
 The tokens are read as whole words of the command line, like `kmsg=quiet`,
 not through the parameter table, so `boot: ignored 1 unknown parameter` is
 also logged.
+
+## 7g. Display and GPU: display=, display.mode=, i915.*, dc8200.zerocopy=
+
+These parameters are checked by the common parser and read by the display
+and GPU drivers.  A driver that attaches before the kernel parses the line
+reads the loader's raw line itself, as noted for each name.
+
+```text
+display=auto|hdmi|edp|panel
+display.mode=WxH            or  WxH@R
+i915.start=auto|manual
+i915.debug=off|display|video|display,video
+i915.gen9=on|off
+dc8200.zerocopy=off|test
+```
+
+- `display=` is accepted with those four words.  The i915 driver, the only
+  one that reads it, no longer lets it choose the output: it lights the
+  output the firmware was scanning out (the built-in panel when the firmware
+  lit none), and logs that `display=` was ignored.
+- `display.mode=` names a display mode as width and height, with an optional
+  refresh rate in hertz after `@`.  Each number is decimal; the width and the
+  height are at most 16384 and the rate at most 1000.  Anything else is a
+  parse error.  Two drivers use it.  The i915 driver picks its HDMI mode from
+  it: a timing of the sink's EDID that matches, otherwise one of the CEA
+  modes every HDMI sink takes, otherwise a mode computed with the CVT
+  reduced-blanking formula.  Without it the i915 driver takes the EDID's
+  preferred timing, or 1280x720 when no EDID was read; it chooses once and
+  does not follow a later hotplug.  On the VisionFive 2 the DC8200 display
+  driver lights its HDMI output itself when the line names a mode, in
+  one of the five modes it knows (1920x1080 at 60 Hz when the one given
+  cannot be read or is not among them).  With no mode on the line it takes
+  over the loader's screen when the loader left one, and otherwise lights
+  1920x1080 at 60 Hz.
+- `i915.start=` is `auto` by default: the i915 devices start by themselves
+  once the kernel is ready.  `manual` holds them until root writes 1 to
+  `hw.gpu.start` (see [GPU sysctl variables](gpu-sysctl.md)).
+- `i915.debug=` takes one word or the list `display,video`.  `display` logs
+  the display path in detail.  `video` is accepted and changes nothing: the
+  video decode engine is offered to Vulkan whatever the line says.
+- `i915.gen9=` is `on` by default, which lets the i915 driver drive a Gen9
+  GPU (Skylake to Comet Lake); `off` leaves such a GPU to the firmware
+  framebuffer.  The driver reads it from the loader's line at PCI attach,
+  before the kernel parses the line.
+- `dc8200.zerocopy=` is for the VisionFive 2's display.  By default (and with
+  `test`) the display scans a program's render buffer directly when it can;
+  `off` keeps every frame copied.
+
+## 7h. Processor, watchdog and thread balancer
+
+```text
+cpuperf=on|off
+cpuperf.hwp=on|off
+watchdog=SECONDS|off
+watchdog.stop=SECONDS
+desktop_balancer=on|off
+```
+
+- `cpuperf=off` keeps the x86 processor driver from describing the CPUs and
+  controlling their performance; the CPUs keep the framework's default
+  description.  `cpuperf.hwp=off` keeps that driver from turning on Intel's
+  hardware-controlled performance states (HWP).  Both default to `on`, and the
+  driver reads them from the loader's line when it attaches.
+- `watchdog=` arms the Intel TCO watchdog of the machine's platform
+  controller hub.  Without it, or with `watchdog=off`, the driver stays off.
+  `SECONDS` is the time from the last reload of the counter to the reset, from
+  4 to 600.  A kernel thread on each CPU reloads the counter, and only once
+  every CPU's thread has run since the previous reload, so a CPU that stops
+  taking interrupts, a stopped scheduler or a panic lets the counter run out
+  and the machine is reset.  The driver logs why when it cannot arm (a
+  board strap that forbids the reset, a counter that does not count, a value
+  out of range).
+- `watchdog.stop=SECONDS` stops every CPU with its interrupts off that many
+  seconds after the watchdog is armed (at most 86400), to show that the
+  watchdog resets the machine.  It has no effect without `watchdog=`.
+- `desktop_balancer=off` keeps the desktop thread balancer, the kernel thread
+  that tells the scheduler which kind of CPU core each thread should run on,
+  from starting.  The parameter exists only in a kernel built with
+  `CONFIG_KERN_DESKTOP_BALANCER` (off unless a configuration sets it).
+
+For `watchdog=` and `watchdog.stop=` the parser checks that the value is a
+decimal number of at most six digits (and for `watchdog=` also the word
+`off`); the driver checks the range.
+
+## 7i. USB HID report dump: usbhid.dump=1
+
+`usbhid.dump=1` makes the USB HID driver write each HID interface's report
+descriptor, and the first 300 reports of each interface, to the kernel log in
+hex.  It is for finding out what an input device sends.  The driver reads the
+token from the loader's line; the common parser's name table does not hold
+it.
 
 ## 8. Valid and invalid examples
 
