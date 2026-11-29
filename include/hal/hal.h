@@ -127,7 +127,19 @@ struct hal_cpu_mask {
 };
 
 /*
- * XXX: Add explanation.
+ * Start every CPU other than the boot CPU and wait until each is up.
+ *
+ * The kernel calls this once, on the boot CPU, after it has prepared its
+ * scheduler for the other CPUs.  The CPUs are started one at a time.
+ * Each sets up its own HAL state, wraps its context as its initial task
+ * with hal_task_create_for_init_context(), starts its periodic tick,
+ * appears in hal_cpu_ready_mask(), and then enters
+ * kernel_secondary_entry(), which does not return.
+ *
+ * Returns HAL_OK when every CPU counted by hal_cpu_count() is up, or the
+ * error of the first CPU that could not be started; the CPUs after it
+ * are not started.  On a uniprocessor HAL it does nothing and returns
+ * HAL_OK.
  */
 int
 hal_cpu_start_others(void);
@@ -145,7 +157,12 @@ hal_cpu_id_t
 hal_cpu_current(void);
 
 /*
- * XXX: Add explanation.
+ * Copy the mask of the CPUs that are up into *result.
+ *
+ * The boot CPU is always in the mask.  A secondary CPU enters it once
+ * its HAL bring-up is complete, just before it enters
+ * kernel_secondary_entry(), and never leaves it; a CPU stopped by
+ * hal_cpu_park() stays in it.  A NULL result is ignored.
  */
 void
 hal_cpu_ready_mask(
@@ -179,13 +196,28 @@ hal_cpu_notify_mask(
 	const struct hal_cpu_mask *targets);
 
 /*
- * XXX: Add explanation.
+ * Stop the calling CPU for good.
+ *
+ * Interrupts are disabled and the CPU halts in a loop that never
+ * returns; nothing brings it back into the kernel.  On x86_64 and i386
+ * the CPU's local APIC timer is stopped first.  A CPU that receives the
+ * stop request of hal_cpu_panic_all() parks itself this way.
  */
 _Noreturn void
 hal_cpu_park(void);
 
 /*
- * XXX: Add explanation.
+ * Stop every CPU after a panic, or to halt the machine.
+ *
+ * Every other CPU that is up is sent a stop request and parks itself as
+ * hal_cpu_park() does; the calling CPU then halts with interrupts
+ * disabled, without waiting for the others.  On x86_64 the request is
+ * an NMI, which a CPU takes even with interrupts disabled, but it is
+ * sent only once hal_cpu_start_others() has succeeded; before that only
+ * the calling CPU stops.  On arm64 and riscv64 the request is an
+ * ordinary interrupt, so a CPU that runs with interrupts disabled runs
+ * on until it enables them.  On a uniprocessor HAL it is
+ * hal_cpu_park().
  */
 _Noreturn void
 hal_cpu_panic_all(void);
@@ -236,6 +268,15 @@ hal_cpu_idle_suspend(void);
  * XXX: Is this same to hal_cpu_idle()??
  *
  * Halt until a next interrupt.
+ *
+ * Unlike hal_cpu_idle(), it leaves the interrupt enable state as it is
+ * and dispatches nothing itself.  On x86_64 and i386 it is one hlt: with
+ * interrupts enabled the interrupt that ends it is taken on the way
+ * out, and with them disabled a maskable interrupt does not end it.  On
+ * arm64 and riscv64 it is one wfi, which ends at the latest once an
+ * interrupt is pending, even with interrupts disabled, and does not take
+ * it.  The kernel calls it in a loop with interrupts disabled to stop a
+ * CPU.
  */
 void
 hal_halt(void);
@@ -809,15 +850,33 @@ hal_space_prot(
 	uint32_t attr);
 
 /*
- * XXX: Add a single-line explanation here. Should be renamed??
  * XXX: Should be renamed to  hal_space_prot_with_query_flags() ??
+ *
+ * Change the protection of a mapped user range, as hal_space_prot() does,
+ * and report whether its pages were accessed or written.
  *
  * Atomically publish a protection change, complete every required remote TLB
  * invalidation, and then report the access/dirty state accumulated by the old
- * translations.  flags is the OR of HAL_PAGE_* for the complete range.  In
- * particular, removing HAL_SPACE_WRITE observes stores made through stale TLB
- * entries before the shootdown acknowledgement.  Callers may therefore use
+ * translations.  flags is the OR of HAL_SPACE_PAGE_* for the complete range.
+ * In particular, removing HAL_SPACE_WRITE observes stores made through stale
+ * TLB entries before the shootdown acknowledgement.  Callers may therefore use
  * this operation as the write-revoke boundary before page writeback.
+ *
+ * space is a user space, never HAL_SPACE_SYS, and every page of the range
+ * must be mapped.  attr is the OR of HAL_SPACE_* and names at least one of
+ * HAL_SPACE_READ, HAL_SPACE_WRITE and HAL_SPACE_EXEC; arm64 and riscv64
+ * refuse HAL_SPACE_WRITE together with HAL_SPACE_EXEC.  flags may be NULL
+ * when the caller wants no report.  The accessed and dirty state is not
+ * cleared; hal_space_clear_flags() clears it.  x86_64 reports the hardware
+ * accessed and dirty bits.  arm64 and riscv64 do not read them: a mapped
+ * page counts as accessed, and a page counts as dirty while it is, or has
+ * been since it was last cleaned, writable.
+ *
+ * Returns HAL_OK; HAL_ERR_INVALID for HAL_SPACE_SYS, a range outside user
+ * space, or a range with a page unmapped; HAL_ERR_INVALID or
+ * HAL_ERR_UNSUPPORTED for attr the port cannot give those pages; or
+ * HAL_ERR_STATE for a space that is not live or is being destroyed.  These
+ * errors are found before any page of the range is changed.
  */
 int
 hal_space_prot_query(
@@ -828,8 +887,19 @@ hal_space_prot_query(
 	uint32_t *flags);
 
 /*
- * XXX: Add a single-line explanation here.
  * XXX: Should be renamed to  hal_space_query_flags() ??
+ *
+ * Report whether one user page is mapped, accessed and dirty.
+ *
+ * *flags receives the OR of HAL_SPACE_PAGE_* for the page at vaddr; an
+ * unmapped page reports 0.  Nothing is changed and no TLB is invalidated.
+ * As with hal_space_prot_query(), x86_64 reports the hardware accessed
+ * and dirty bits, while arm64 and riscv64 report a mapped page as
+ * accessed and report the software dirty state.
+ *
+ * Returns HAL_OK; HAL_ERR_INVALID for HAL_SPACE_SYS, a NULL flags or an
+ * address outside user space; or HAL_ERR_STATE for a space that is not
+ * live or is being destroyed.
  */
 int
 hal_space_query(
@@ -838,7 +908,21 @@ hal_space_query(
 	uint32_t *flags);
 
 /*
- * XXX: Add a single-line explanation here. Should be renamed??
+ * XXX: Should be renamed??
+ *
+ * Clear the accessed or dirty state of one mapped user page.
+ *
+ * flags is the OR of HAL_SPACE_PAGE_ACCESSED and HAL_SPACE_PAGE_DIRTY to
+ * clear; the TLB entries for the page are then invalidated on the CPUs
+ * that may hold them.  x86_64 clears the hardware bits as asked.  arm64
+ * and riscv64 track no access, so clearing HAL_SPACE_PAGE_ACCESSED does
+ * nothing there, and they clear HAL_SPACE_PAGE_DIRTY only when the page
+ * is no longer writable, since a writable page may be written at any
+ * moment; otherwise the page stays dirty and HAL_OK is still returned.
+ *
+ * Returns HAL_OK; HAL_ERR_INVALID for HAL_SPACE_SYS, an address outside
+ * user space, flags other than those two, or an unmapped page; or
+ * HAL_ERR_STATE for a space that is not live or is being destroyed.
  */
 int
 hal_space_clear_flags(
@@ -934,11 +1018,23 @@ hal_task_context_switch(
 	hal_task_t t);
 
 /*
- * XXX: Add a single line, easy to understand explanation.
+ * Create a child task that returns to user where the current task will,
+ * for fork().
  *
  * Duplicate/replace the active return-to-user context.  These
  * operations are valid only while the current task is handling a user
  * system call.
+ *
+ * The child runs in child_space, which must be a user space.  It gets a
+ * copy of the current task's user registers with child_syscall_result in
+ * the system call return register, a copy of its floating-point state,
+ * and the same TLS base.  The child does not run until the kernel
+ * switches to it with hal_task_context_switch(); the current task is not
+ * changed.
+ *
+ * Returns the child, or NULL when there is no current task or user
+ * frame, when child_space is HAL_SPACE_SYS, or when the task cannot be
+ * created.
  */
 hal_task_t
 hal_task_fork_current(
@@ -946,7 +1042,18 @@ hal_task_fork_current(
 	intptr_t child_syscall_result);
 
 /*
- * XXX: Add a single line, easy to understand explanation.
+ * Replace the current task's user program, for execve().
+ *
+ * Valid only while the current task is handling a user system call.  The
+ * return to user enters entry with user_stack_pointer as its stack and
+ * every other user register cleared, in new_space, which becomes the
+ * task's space and is selected on this CPU.  The TLS base is reset to 0,
+ * the floating-point state to its initial value, and the saved signal
+ * contexts of hal_task_signal_enter() are dropped.  The old space is
+ * neither changed nor destroyed; that is left to the caller.
+ *
+ * Returns 0, or -1 without changing anything when
+ * hal_task_exec_validate() refuses the same arguments.
  */
 int
 hal_task_exec_current(
@@ -955,7 +1062,15 @@ hal_task_exec_current(
 	uintptr_t user_stack_pointer);
 
 /*
- * XXX: Add a single line, easy to understand explanation.
+ * Check, without changing anything, that hal_task_exec_current() would
+ * accept these arguments.
+ *
+ * The kernel calls it before the point after which an exec cannot be
+ * undone, so that hal_task_exec_current() cannot fail afterwards.  It
+ * requires a current task with a user frame, a new_space other than
+ * HAL_SPACE_SYS, and a nonzero entry and user_stack_pointer.
+ *
+ * Returns 0 when they are accepted, or -1.
  */
 int
 hal_task_exec_validate(
@@ -980,7 +1095,20 @@ hal_task_get_user_context(
 	intptr_t *return_value);
 
 /*
- * XXX: Add explanation.
+ * Make the current task's return to user enter a signal handler.
+ *
+ * Valid only while the current task has an active return-to-user frame
+ * (a system call, fault or interrupt from user mode).  The interrupted
+ * user registers and floating-point state are saved in the task under
+ * token, up to HAL_SIGNAL_NEST_MAX nested handlers, and the frame is
+ * rewritten to call handler(signo, siginfo, ucontext) on stack, where the
+ * kernel has already written the signal frame.  On arm64 and riscv64
+ * restorer becomes the handler's return address register; on x86_64 and
+ * i386 the handler returns through the restorer address the kernel
+ * stored at stack, and restorer is not used.
+ *
+ * Returns 0, or -1 without changing anything when there is no user
+ * frame, the nesting is full, or handler, stack or token is 0.
  */
 int
 hal_task_signal_enter(
@@ -993,7 +1121,19 @@ hal_task_signal_enter(
 	uint32_t token);
 
 /*
- * XXX: Add explanation.
+ * Restore the user context that the innermost signal handler interrupted.
+ *
+ * Valid only while the current task handles the system call by which a
+ * handler returns.  token must be the one given to the innermost
+ * hal_task_signal_enter().  The saved user registers and floating-point
+ * state replace the active frame, so the return to user resumes the
+ * interrupted code, and *return_value receives the restored system call
+ * return register, so that the system call can return that value and
+ * leave the register as it was.
+ *
+ * Returns 0, or -1 without changing anything when there is no user
+ * frame, return_value is NULL, no handler is active, or token is 0 or
+ * not the innermost handler's.
  */
 int
 hal_task_signal_return(
