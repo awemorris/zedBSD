@@ -1,0 +1,161 @@
+.TH RECVFROM 2
+.SH NAME
+recvfrom, recvmsg \- receive a message from a socket
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <sys/socket.h>
+.PP
+.BI "ssize_t recvfrom(int " descriptor ", void *" buffer ", size_t " length ", int " flags ,
+.BI "                 struct sockaddr *" address ", socklen_t *" address_length );
+.BI "ssize_t recvmsg(int " descriptor ", struct msghdr *" message ", int " flags );
+.fi
+.SH DESCRIPTION
+.B recvfrom
+receives up to
+.I length
+bytes from the socket
+.I descriptor
+into
+.IR buffer .
+If
+.I address
+and
+.I address_length
+are given, the address of the sender is stored there;
+.I address_length
+holds on input the size of the buffer and receives the real length of the
+address, which is truncated to the size given.
+Giving only one of the two is an error.
+A stream receive takes at most 64 KiB per call, and a receive of length 0
+on a stream socket returns 0 at once.
+.PP
+.B recvmsg
+receives into the vector
+.I msg_iov
+of
+.IR message ,
+which is filled in order.
+In
+.I msg_control
+it returns control messages:
+.B SCM_RIGHTS
+carrying up to 8 descriptors on an
+.B AF_UNIX
+socket, and, for datagrams,
+.BR SCM_TIMESTAMP ,
+.BR IP_TOS ,
+.B IPV6_TCLASS
+and
+.BR IPV6_HOPLIMIT .
+.B MSG_TRUNC
+and
+.B MSG_CTRUNC
+are reported in
+.IR msg_flags .
+The descriptors are numbered after the data and the control messages have
+been stored; with
+.B MSG_PEEK
+they are not taken out of the queue of the sender.
+.PP
+.I flags
+may contain
+.BR MSG_DONTWAIT ,
+.BR MSG_PEEK ,
+.B MSG_TRUNC
+and
+.BR MSG_WAITALL ;
+.B recvmsg
+also accepts
+.B MSG_CMSG_CLOEXEC
+and
+.BR MSG_CMSG_CLOFORK ,
+which set the matching flag on received descriptors.
+Any other bit fails with
+.BR EOPNOTSUPP .
+.PP
+With
+.B MSG_TRUNC
+a datagram returns its real length.
+.B MSG_WAITALL
+makes
+.B recvmsg
+on a stream socket other than
+.B AF_UNIX
+repeat the receive until the buffer is full or the stream ends.
+.B AF_UNIX
+stream sockets handle it themselves.
+.B recvfrom
+on a TCP socket does not wait for the whole buffer.
+.SH RETURN VALUE
+On success, the number of bytes received is returned; 0 means the end of a
+stream.
+On failure, \-1 is returned and
+.I errno
+is set.
+.SH ERRORS
+.TP
+.B EAGAIN
+The socket is non-blocking (or
+.B MSG_DONTWAIT
+was given) and no data is available, or the receive timeout
+.RB ( SO_RCVTIMEO )
+expired.
+.TP
+.B EBADF
+.I descriptor
+is not an open descriptor or is not a socket.
+.TP
+.B EFAULT
+The buffer, the address, the message structure or the descriptors cannot be
+accessed.
+.TP
+.B EINTR
+A signal arrived while waiting.
+.TP
+.B EINVAL
+Only one of
+.I address
+and
+.I address_length
+was given.
+For
+.BR recvmsg ,
+also: the message structure is malformed or too large, or
+.I message
+is NULL, or the vector is NULL with a nonzero count.
+.TP
+.B EMSGSIZE
+For
+.BR recvmsg ,
+the total length of the vector overflows.
+.TP
+.B ENOMEM
+Memory for the transfer could not be allocated.
+.TP
+.B EOPNOTSUPP
+.I flags
+contains an unsupported bit, or the socket cannot receive.
+.PP
+The protocol of the socket and lower layers can return further errors, for
+example when the process has too many descriptors open.
+.SH STANDARDS
+POSIX.1-2008.
+.B MSG_CMSG_CLOEXEC
+and
+.B MSG_CMSG_CLOFORK
+are POSIX.1-2024.
+.SH NOTES
+Out-of-band data does not exist, so
+.B MSG_OOB
+is not accepted.
+The kernel interface of
+.B recvmsg
+is a private structure built by the library; the library receives into one
+allocated buffer as large as the vector and then distributes the data.
+.SH SEE ALSO
+.BR recv (2),
+.BR sendto (2),
+.BR socket (2),
+.BR poll (2)

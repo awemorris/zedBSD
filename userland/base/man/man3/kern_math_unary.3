@@ -1,0 +1,57 @@
+.TH KERN_MATH_UNARY 3
+.SH NAME
+KERN_MATH_UNARY, KERN_MATH_BINARY \- macros that declare the three type variants of a math function
+.SH LIBRARY
+Math Library (libm)
+.SH SYNOPSIS
+.nf
+.B #include <math.h>
+.PP
+.B #define KERN_MATH_UNARY(name)
+.B #define KERN_MATH_BINARY(name)
+.fi
+.SH DESCRIPTION
+.B KERN_MATH_UNARY(name)
+expands to the three declarations
+.IP
+.nf
+double name(double);
+float namef(float);
+long double namel(long double);
+.fi
+.PP
+and
+.B KERN_MATH_BINARY(name)
+expands to the three declarations
+.IP
+.nf
+double name(double, double);
+float namef(float, float);
+long double namel(long double, long double);
+.fi
+.PP
+that is, the double function, and the functions with the suffixes
+.B f
+and
+.BR l .
+.PP
+<math.h> uses them to declare most of its functions, for example
+.B sin
+with
+.BR sinf
+and
+.BR sinl ,
+and
+.B atan2
+with
+.BR atan2f
+and
+.BR atan2l .
+.SH NOTES
+The header removes both macros with
+.B #undef
+at its end, so they are not available to programs that include it.
+They are not part of any standard.
+.SH SEE ALSO
+.BR sin (3),
+.BR asin (3)

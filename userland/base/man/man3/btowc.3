@@ -1,0 +1,70 @@
+.TH BTOWC 3
+.SH NAME
+btowc, wctob, btowc_l, wctob_l \- convert between a single byte and a wide character
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <wchar.h>
+.PP
+.BI "wint_t btowc(int " byte );
+.BI "int wctob(wint_t " wc );
+.BI "int btowc_l(int " byte ", locale_t " locale );
+.BI "int wctob_l(wint_t " wc ", locale_t " locale );
+.fi
+.SH DESCRIPTION
+.B btowc
+converts the single byte
+.I byte
+to a wide character.
+It accepts only ASCII (0 to 0x7f): the result is the same value.
+.B EOF
+and every value above 0x7f give
+.BR WEOF .
+This holds in every locale, including a UTF-8 locale, where a byte above
+0x7f is only part of a character.
+.PP
+.B wctob
+converts the wide character
+.I wc
+to a single byte.
+It accepts only values up to 0x7f and returns the same value; any other
+value gives
+.BR EOF .
+.PP
+.B btowc_l
+and
+.B wctob_l
+take a locale argument that they do not use, and return the value of
+.B btowc
+and
+.BR wctob .
+.SH RETURN VALUE
+.B btowc
+returns the wide character, or
+.B WEOF
+if the byte is not ASCII.
+.B wctob
+returns the byte, or
+.B EOF
+if the wide character is not ASCII.
+.PP
+The type of the result of
+.B btowc_l
+is
+.BR int ,
+not
+.BR wint_t ;
+.B WEOF
+becomes \-1.
+.PP
+The functions do not set
+.IR errno .
+.SH STANDARDS
+.B btowc
+and
+.B wctob
+conform to ISO C (Amendment 1) and POSIX.1-2008.
+.SH SEE ALSO
+.BR mbrtowc (3),
+.BR wcrtomb (3)

@@ -1,0 +1,36 @@
+.TH STRVERSCMP 3
+.SH NAME
+strverscmp \- compare strings holding version numbers
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <string.h>
+.PP
+.BI "int strverscmp(const char *" left ", const char *" right );
+.fi
+.SH DESCRIPTION
+.B strverscmp
+compares two strings so that numbers inside them are ordered by value.
+It advances while the bytes are equal.
+At the first difference, if both bytes are digits, it skips leading
+zeros and takes the string whose digit sequence is longer to be larger.
+Otherwise the bytes are compared as
+.BR "unsigned char" .
+When the digit sequences have the same length, the first differing digit
+decides.
+.PP
+The function does not check its arguments; a null pointer gives undefined
+behavior.
+.SH RETURN VALUE
+A negative value, zero or a positive value if
+.I left
+is smaller than, equal to or larger than
+.IR right .
+The function does not set
+.IR errno .
+.SH STANDARDS
+.B strverscmp
+is a GNU extension.
+.SH SEE ALSO
+.BR strcmp (3)

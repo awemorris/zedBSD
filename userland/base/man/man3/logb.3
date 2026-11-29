@@ -1,0 +1,95 @@
+.TH LOGB 3
+.SH NAME
+logb, logbf, logbl, ilogb, ilogbf, ilogbl \- get the binary exponent of a number
+.SH LIBRARY
+Math Library (libm)
+.SH SYNOPSIS
+.nf
+.B #include <math.h>
+.PP
+.BI "double logb(double " x );
+.BI "float logbf(float " x );
+.BI "long double logbl(long double " x );
+.PP
+.BI "int ilogb(double " x );
+.BI "int ilogbf(float " x );
+.BI "int ilogbl(long double " x );
+.fi
+.SH DESCRIPTION
+.B logb
+returns the unbiased binary exponent of
+.I x
+as a floating-point number, and
+.B ilogb
+returns it as an
+.IR int .
+The exponent is that of the normalized form of
+.IR x ,
+so a subnormal number gives the exponent it would have if the number
+were normalized.
+.PP
+The functions with the suffix
+.B f
+take
+.IR float ,
+and those with the suffix
+.B l
+take
+.IR "long double" ;
+.BR logbf ,
+.B logbl
+return the same type.
+.SH RETURN VALUE
+.B logb
+returns the exponent.
+For a zero argument it returns negative infinity and a pole error occurs;
+for an infinity it returns positive infinity; for a NaN it returns a NaN.
+.PP
+.B ilogb
+returns the exponent as an
+.IR int .
+For a zero argument it returns
+.BR FP_ILOGB0 ,
+for a NaN it returns
+.BR FP_ILOGBNAN ,
+and for an infinity it returns
+.BR INT_MAX ;
+in each of these three cases a domain error occurs.
+.B FP_ILOGB0
+and
+.B FP_ILOGBNAN
+are both equal to
+.BR INT_MIN .
+.SH ERRORS
+.TP
+.B ERANGE
+.B logb
+with a zero argument.
+.TP
+.B EDOM
+.B ilogb
+with an argument that is a zero, a NaN or an infinity.
+.PP
+The pole error sets the exception flag
+.B FE_DIVBYZERO
+and the domain error sets
+.BR FE_INVALID .
+Nothing changes
+.I errno
+when the call succeeds.
+.SH STANDARDS
+C99, POSIX.1-2008.
+.SH NOTES
+.B logbf
+and
+.B logbl
+call the double function and convert the result.
+.B ilogbf
+and
+.B ilogbl
+call
+.B ilogb
+with the argument converted to double.
+.SH SEE ALSO
+.BR frexp (3),
+.BR log (3)

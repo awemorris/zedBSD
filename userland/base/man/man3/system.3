@@ -1,0 +1,62 @@
+.TH SYSTEM 3
+.SH NAME
+system \- run a shell command
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <stdlib.h>
+.PP
+.BI "int system(const char *" command );
+.fi
+.SH DESCRIPTION
+.B system
+creates a child process with
+.BR fork (2)
+that runs
+.B /bin/sh \-c
+.I command
+and waits for it to end, retrying when the wait is interrupted by a signal.
+If the shell cannot be executed the child ends with status 127.
+The path of the shell is fixed and the environment variable
+.B PATH
+is not used.
+.PP
+If
+.I command
+is a null pointer,
+.B system
+only reports whether
+.B /bin/sh
+exists and can be executed.
+.SH RETURN VALUE
+The wait status of the child, which can be examined with the macros of
+.BR wait (2).
+\-1 if
+.BR fork (2)
+or the wait failed.
+For a null
+.I command
+the return value is 1 if the shell can be executed and 0 otherwise.
+.SH ERRORS
+The errors of
+.BR fork (2)
+and
+.BR waitpid (2)
+are left in
+.IR errno .
+.SH STANDARDS
+C89, POSIX.1-2008.
+.SH NOTES
+Unlike the POSIX specification, the function does not ignore
+.B SIGINT
+and
+.B SIGQUIT
+in the caller, and does not block
+.B SIGCHLD
+while the command runs.
+.SH SEE ALSO
+.BR popen (3),
+.BR fork (2),
+.BR waitpid (2),
+.BR execve (2)

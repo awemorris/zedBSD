@@ -1,0 +1,34 @@
+.TH WCSDUP 3
+.SH NAME
+wcsdup \- duplicate a wide-character string
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <wchar.h>
+.PP
+.BI "wchar_t *wcsdup(const wchar_t *" string );
+.fi
+.SH DESCRIPTION
+.B wcsdup
+returns a copy of
+.IR string ,
+including its terminating null wide character, in memory obtained with
+.BR malloc (3).
+The caller releases the memory with
+.BR free (3).
+.SH RETURN VALUE
+A pointer to the new string, or a null pointer if
+.BR malloc (3)
+fails, in which case
+.I errno
+is set by
+.BR malloc (3)
+(for example to
+.BR ENOMEM ).
+.SH STANDARDS
+POSIX.1-2008.
+.SH SEE ALSO
+.BR malloc (3),
+.BR wcscpy (3),
+.BR strdup (3)

@@ -1,0 +1,339 @@
+.TH PRINTF 3
+.SH NAME
+printf, fprintf, dprintf, sprintf, snprintf, asprintf, vprintf, vfprintf, vdprintf, vsprintf, vsnprintf, vasprintf, snprintf_l, asprintf_l \- formatted output
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <stdio.h>
+.PP
+.BI "int printf(const char *" format ", ...);"
+.BI "int fprintf(FILE *" stream ", const char *" format ", ...);"
+.BI "int dprintf(int " fd ", const char *" format ", ...);"
+.BI "int sprintf(char *" buffer ", const char *" format ", ...);"
+.BI "int snprintf(char *" buffer ", size_t " size ", const char *" format ", ...);"
+.BI "int asprintf(char **" result ", const char *" format ", ...);"
+.BI "int snprintf_l(char *" buffer ", size_t " size ", locale_t " locale ", const char *" format ", ...);"
+.BI "int asprintf_l(char **" result ", locale_t " locale ", const char *" format ", ...);"
+.PP
+.B #include <stdarg.h>
+.B #include <stdio.h>
+.PP
+.BI "int vprintf(const char *" format ", va_list " ap );
+.BI "int vfprintf(FILE *" stream ", const char *" format ", va_list " ap );
+.BI "int vdprintf(int " fd ", const char *" format ", va_list " ap );
+.BI "int vsprintf(char *" buffer ", const char *" format ", va_list " ap );
+.BI "int vsnprintf(char *" buffer ", size_t " size ", const char *" format ", va_list " arguments );
+.BI "int vasprintf(char **" result ", const char *" format ", va_list " ap );
+.fi
+.SH DESCRIPTION
+These functions format their arguments according to
+.I format
+and send the result to a destination.
+They differ in the destination and in how the arguments are passed.
+.TP
+.BR printf ", " vprintf
+Write to the standard output stream.
+.TP
+.BR fprintf ", " vfprintf
+Write to
+.IR stream .
+.TP
+.BR dprintf ", " vdprintf
+Write to the file descriptor
+.IR fd .
+The text is formatted completely first and then written with
+.BR write (2),
+retrying after
+.B EINTR
+and after short writes.
+The stdio buffers are not involved.
+.TP
+.BR sprintf ", " vsprintf
+Write to
+.I buffer
+and end the text with a null byte.
+The size of
+.I buffer
+is not checked.
+.TP
+.BR snprintf ", " vsnprintf
+Write at most
+.I size
+bytes to
+.IR buffer ,
+including the terminating null byte.
+When
+.I size
+is 0 nothing is written and
+.I buffer
+may be a null pointer; the text length is still computed.
+.TP
+.BR asprintf ", " vasprintf
+Allocate a buffer with
+.BR malloc (3)
+that is large enough for the text and its null byte, store its address in
+.IR *result ,
+and write the text to it.
+The caller releases it with
+.BR free (3).
+.TP
+.BR snprintf_l ", " asprintf_l
+Like
+.B snprintf
+and
+.BR asprintf ,
+with an additional
+.I locale
+argument.
+The argument is not used; output always has the form of the C locale.
+.PP
+The
+.B v
+forms take the arguments as a
+.IR va_list ;
+they do not call
+.B va_end
+on it.
+.SS Format string
+Ordinary characters are copied.
+A conversion specification starts with
+.B %
+and has the form
+.BR %[flags][width][.precision][length]conversion .
+Everything except the conversion character is optional.
+.PP
+The flags are
+.BR # ,
+.BR \- ,
+.BR + ,
+a space, and
+.BR 0 .
+The width is a decimal number or
+.BR * ,
+which takes an
+.I int
+argument; a negative value there means the
+.B \-
+flag and a positive width.
+The precision is a period followed by a decimal number or by
+.BR * ;
+a negative
+.B *
+value means no precision is given.
+.PP
+The length modifiers are
+.BR hh ,
+.BR h ,
+.BR l ,
+.BR ll ,
+.BR j ,
+.B z
+and
+.BR t .
+.B j
+is treated as
+.BR ll ,
+.B z
+and
+.B t
+take an argument of the width of
+.IR size_t .
+.B h
+and
+.B hh
+do not truncate the value: an argument is formatted as an
+.IR int .
+.PP
+The conversions are:
+.TP
+.BR d ", " i
+A signed decimal integer.
+.TP
+.BR u ", " o ", " x ", " X
+An unsigned integer in decimal, octal, or hexadecimal (lower or upper case digits).
+.TP
+.B c
+An
+.IR int ,
+converted to an unsigned character.
+.B %lc
+takes a wide character and writes its multibyte form.
+.TP
+.B s
+A string; a null pointer prints as
+.BR (null) .
+A precision limits the number of bytes read.
+.B %ls
+takes a wide string and writes it in multibyte form.
+.TP
+.B p
+A pointer as hexadecimal with a
+.B 0x
+prefix.
+A null pointer prints as
+.BR 0 .
+.TP
+.BR f ", " F ", " e ", " E ", " g ", " G
+A
+.IR double .
+The decimal digits are derived from the exact value of the number and
+rounded to the nearest, ties to even.
+An infinity prints as
+.B inf
+and a not-a-number as
+.BR nan ;
+the upper-case conversions print them in upper case.
+.TP
+.B %
+A literal percent sign.
+.PP
+Any other conversion character, such as
+.BR n ,
+.BR a ,
+.BR A ,
+.BR S ,
+.BR C ,
+.BR m ,
+or a positional argument form such as
+.BR %1$d ,
+is not supported.
+The characters
+.B %
+and the conversion character are written as they are, and no argument is consumed.
+The length modifiers
+.B L
+and
+.B q
+and the
+.B '
+flag are not recognized either.
+A format that ends in
+.B %
+ends the output at that point.
+.SH RETURN VALUE
+.BR sprintf ,
+.BR snprintf ,
+.B asprintf
+and the corresponding
+.B v
+forms return the number of characters in the formatted text, not counting the null byte.
+For
+.B snprintf
+and
+.B vsnprintf
+this is the length the full text would have, capped at
+.BR INT_MAX ,
+so a value of
+.I size
+or more means the output was cut.
+.PP
+.BR printf ,
+.BR fprintf ,
+.B vprintf
+and
+.B vfprintf
+return the number of bytes written, or
+.B EOF
+on failure.
+.B dprintf
+and
+.B vdprintf
+return the number of bytes written, or \-1 on failure.
+A failure after some bytes were written still returns \-1.
+.PP
+.B asprintf
+and
+.B vasprintf
+return \-1 on failure and set
+.I *result
+to a null pointer.
+.B snprintf
+and
+.B vsnprintf
+return \-1 when a
+.B %lc
+or
+.B %ls
+argument cannot be converted to a multibyte sequence.
+.SH ERRORS
+.TP
+.B EINVAL
+.I stream
+is a null pointer
+.RB ( fprintf ),
+or
+.I result
+is a null pointer
+.RB ( asprintf ,
+.BR vasprintf ).
+.TP
+.B EILSEQ
+A wide character given to
+.B %lc
+or
+.B %ls
+has no multibyte form.
+.TP
+.B ENOMEM
+Memory for the text could not be allocated; this applies to
+.BR printf
+and
+.B fprintf
+when the output is longer than 256 bytes.
+.PP
+Errors of
+.BR write (2),
+and of
+.BR fwrite (3)
+such as
+.B EOVERFLOW
+and
+.BR EIO ,
+are passed through.
+Other failures to allocate memory do not set
+.IR errno .
+.SH STANDARDS
+.BR printf ,
+.BR fprintf ,
+.BR sprintf ,
+.BR vprintf ,
+.B vfprintf
+and
+.B vsprintf
+are C89.
+.B snprintf
+and
+.B vsnprintf
+are C99.
+.B dprintf
+and
+.B vdprintf
+are POSIX.1-2008.
+.B asprintf
+and
+.B vasprintf
+are extensions of GNU and BSD systems that are also in POSIX.1-2024.
+.B snprintf_l
+and
+.B asprintf_l
+are BSD extensions.
+.SH NOTES
+.B printf
+and
+.B fprintf
+hold the lock of the stream for the whole call, so the output of one call is not interleaved with that of another thread.
+.PP
+.B sprintf
+and
+.B vsprintf
+accept any buffer size, so an overflow of
+.I buffer
+is not detected.
+.SH SEE ALSO
+.BR scanf (3),
+.BR fwrite (3),
+.BR putc (3),
+.BR write (2),
+.BR malloc (3),
+.BR strtod (3)

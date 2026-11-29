@@ -1,0 +1,85 @@
+.TH WMEMCPY 3
+.SH NAME
+wmemcpy, wmemmove, wmemset, wmemchr, wmemcmp \- operate on arrays of wide characters
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <wchar.h>
+.PP
+.BI "wchar_t *wmemcpy(wchar_t *" destination ", const wchar_t *" source ", size_t " count );
+.BI "wchar_t *wmemmove(wchar_t *" destination ", const wchar_t *" source ", size_t " count );
+.BI "wchar_t *wmemset(wchar_t *" destination ", wchar_t " character ", size_t " count );
+.BI "wchar_t *wmemchr(const wchar_t *" memory ", wchar_t " character ", size_t " count );
+.BI "int wmemcmp(const wchar_t *" left ", const wchar_t *" right ", size_t " count );
+.fi
+.SH DESCRIPTION
+These functions work on arrays of
+.I count
+wide characters and are the counterparts of
+.BR memcpy (3),
+.BR memmove (3),
+.BR memset (3),
+.BR memchr (3)
+and
+.BR memcmp (3).
+They do not stop at a null wide character, and do not check their
+arguments.
+.PP
+.B wmemcpy
+copies
+.I count
+wide characters; the areas must not overlap.
+.B wmemmove
+copies correctly when they overlap.
+Both call the byte functions with
+.I count
+* sizeof(wchar_t) and do not check that this product fits.
+.PP
+.B wmemset
+sets the
+.I count
+wide characters of
+.I destination
+to
+.IR character .
+.PP
+.B wmemchr
+finds the first wide character equal to
+.I character
+in the first
+.I count
+wide characters of
+.IR memory .
+.PP
+.B wmemcmp
+compares the first
+.I count
+wide characters of
+.I left
+and
+.IR right ,
+by the value of the
+.BR wchar_t ,
+independent of the locale.
+.SH RETURN VALUE
+.BR wmemcpy ,
+.B wmemmove
+and
+.B wmemset
+return
+.IR destination .
+.B wmemchr
+returns a pointer to the character found, or a null pointer.
+.B wmemcmp
+returns \-1 if the first difference makes
+.I left
+smaller, 1 if it makes it larger, and 0 if the arrays are equal.
+The functions do not set
+.IR errno .
+.SH STANDARDS
+ISO C (Amendment 1) and POSIX.1-2008.
+.SH SEE ALSO
+.BR memcpy (3),
+.BR wcscpy (3),
+.BR wcscmp (3)

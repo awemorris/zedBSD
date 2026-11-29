@@ -1,0 +1,80 @@
+.TH GETSOCKNAME 2
+.SH NAME
+getsockname, getpeername \- get the local or the remote address of a socket
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <sys/socket.h>
+.PP
+.BI "int getsockname(int " descriptor ", struct sockaddr *" address ", socklen_t *" length );
+.BI "int getpeername(int " descriptor ", struct sockaddr *" address ", socklen_t *" length );
+.fi
+.SH DESCRIPTION
+.B getsockname
+stores the local address of the socket
+.I descriptor
+in
+.IR address .
+.B getpeername
+stores the address of the peer of a connected socket.
+.PP
+.I length
+holds on input the size of the buffer at
+.I address
+and receives on output the real length of the address.
+The address is truncated to the size given on input, and
+.I length
+receives the length before the truncation.
+Neither
+.I address
+nor
+.I length
+may be NULL.
+.SH RETURN VALUE
+On success, 0 is returned.
+On failure, \-1 is returned and
+.I errno
+is set.
+.SH ERRORS
+.TP
+.B EBADF
+.I descriptor
+is not an open descriptor or is not a socket.
+.TP
+.B EFAULT
+.I length
+cannot be read, or
+.I address
+or
+.I length
+cannot be written.
+.TP
+.B EINVAL
+.I address
+or
+.I length
+is NULL.
+.TP
+.B ENOTCONN
+For
+.BR getpeername ,
+an
+.B AF_UNIX
+socket is not connected.
+.TP
+.B EOPNOTSUPP
+The socket does not support the call; this is the case for
+.B AF_PACKET
+and
+.B AF_ROUTE
+sockets.
+.PP
+The protocols can return further errors.
+.SH STANDARDS
+POSIX.1-2008.
+.SH SEE ALSO
+.BR socket (2),
+.BR bind (2),
+.BR connect (2),
+.BR accept (2)

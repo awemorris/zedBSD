@@ -1,0 +1,57 @@
+.TH MINCORE 2
+.SH NAME
+mincore \- determine which pages of a range are in memory
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <sys/mman.h>
+.PP
+.BI "int mincore(void *" addr ", size_t " len ", unsigned char *" vec );
+.fi
+.SH DESCRIPTION
+.B mincore
+reports for each page of the range of
+.I len
+bytes at
+.I addr
+whether it is in memory.
+.I addr
+must be page aligned and
+.I len
+is rounded up to whole pages; a
+.I len
+of 0 does nothing and succeeds.
+.PP
+.I vec
+points to an array with one byte per page.
+A byte is 1 if the page is in memory and 0 if not; no other bits are used.
+The range is examined in chunks of 256 pages.
+If the call fails part of the way, the part of
+.I vec
+for the chunks already examined stays written.
+.SH RETURN VALUE
+On success, 0 is returned.
+On failure, \-1 is returned and
+.I errno
+is set.
+.SH ERRORS
+.TP
+.B EFAULT
+.I vec
+is NULL or cannot be written.
+.TP
+.B EINVAL
+.I addr
+is not page aligned, or the process has no address space.
+.TP
+.B ENOMEM
+.I len
+is too large, the range lies outside the user address range, or the range
+contains an address that is not mapped.
+.SH STANDARDS
+Not in POSIX; an extension found in BSD and Linux.
+.SH SEE ALSO
+.BR mmap (2),
+.BR mlock (2),
+.BR madvise (2)

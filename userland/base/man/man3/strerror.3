@@ -1,0 +1,82 @@
+.TH STRERROR 3
+.SH NAME
+strerror, strerror_l, strerror_r \- describe an error number
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <string.h>
+.PP
+.BI "char *strerror(int " error );
+.BI "char *strerror_l(int " error ", locale_t " locale );
+.BI "int strerror_r(int " error ", char *" buffer ", size_t " size );
+.fi
+.SH DESCRIPTION
+.B strerror
+returns the text that describes the error number
+.IR error ,
+such as one of the
+.I errno
+values.
+The texts are in English; they are not translated according to the locale.
+If the number is not known, the text is
+"Unknown error"
+followed by the number in decimal.
+.PP
+.B strerror_l
+takes a locale argument and ignores it; it calls
+.BR strerror .
+.PP
+.B strerror_r
+is the thread-safe form with the interface of POSIX.
+It writes the text into
+.I buffer
+of
+.I size
+bytes.
+For an unknown number it writes the "Unknown error" text and returns
+.BR EINVAL .
+If the text does not fit, it writes
+.I size
+\- 1 bytes followed by a NUL byte and returns
+.BR ERANGE .
+.SH RETURN VALUE
+.B strerror
+and
+.B strerror_l
+return a pointer to the text.
+The caller must not modify it.
+For an unknown number the text is in a static buffer of 32 bytes that is
+shared by all calls and threads, and is overwritten by the next call.
+.PP
+.B strerror_r
+returns 0 on success.
+It returns
+.B EINVAL
+if
+.I error
+is not a known number (the text is still written), and
+.B ERANGE
+if
+.I buffer
+is a null pointer, if
+.I size
+is 0, or if the text does not fit.
+.PP
+None of the functions sets
+.IR errno ;
+.B strerror_r
+reports its errors in the return value.
+.SH STANDARDS
+.B strerror
+conforms to ISO C and POSIX.1.
+.B strerror_l
+conforms to POSIX.1-2008.
+.B strerror_r
+has the form of POSIX.1-2001 (returning an
+.BR int ),
+not the GNU form that returns a
+.BR "char *" .
+.SH SEE ALSO
+.BR perror (3),
+.BR strsignal (3)

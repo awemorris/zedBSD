@@ -1,0 +1,102 @@
+.TH NEXTAFTER 3
+.SH NAME
+nextafter, nextafterf, nextafterl, nexttoward, nexttowardf, nexttowardl \- next representable floating-point value
+.SH LIBRARY
+Math Library (libm)
+.SH SYNOPSIS
+.nf
+.B #include <math.h>
+.PP
+.BI "double nextafter(double " x ", double " y );
+.BI "float nextafterf(float " x ", float " y );
+.BI "long double nextafterl(long double " x ", long double " y );
+.PP
+.BI "double nexttoward(double " x ", long double " y );
+.BI "float nexttowardf(float " x ", long double " y );
+.BI "long double nexttowardl(long double " x ", long double " y );
+.fi
+.SH DESCRIPTION
+.B nextafter
+returns the representable value next to
+.I x
+in the direction of
+.IR y ,
+which is the next larger value if
+.I y
+is greater than
+.IR x ,
+and the next smaller value if it is less.
+If
+.I x
+equals
+.IR y ,
+.I y
+is returned.
+From a zero the result is the smallest subnormal number of the sign of
+the direction.
+.PP
+.B nexttoward
+does the same, but
+.I y
+has the type
+.I long double
+and the comparison of
+.I x
+and
+.I y
+is made in that type.
+If they are equal,
+.I y
+converted to the type of
+.I x
+is returned.
+.PP
+The functions with the suffix
+.B f
+take and return
+.IR float ,
+and those with the suffix
+.B l
+take and return
+.IR "long double" ;
+.B nexttowardf
+takes a
+.I float
+for
+.IR x .
+.SH RETURN VALUE
+The next representable value.
+If an argument is a NaN, the result is a NaN.
+.SH ERRORS
+.TP
+.B ERANGE
+The result is subnormal, zero or an infinity (an overflow to infinity
+is included).
+The exception flags
+.B FE_OVERFLOW
+or
+.B FE_UNDERFLOW
+are set together with
+.BR FE_INEXACT .
+.PP
+Nothing changes
+.I errno
+when the call succeeds.
+.SH STANDARDS
+C99, POSIX.1-2008.
+.SH NOTES
+Stepping out of a zero, or into a subnormal number, sets
+.BR ERANGE .
+.PP
+.B nextafterf
+and
+.B nexttowardf
+work on the bits of a float.
+.B nextafterl
+and
+.B nexttowardl
+convert the arguments to double and use the double function, so the step
+they take is that of a double.
+.SH SEE ALSO
+.BR frexp (3),
+.BR fpclassify (3)

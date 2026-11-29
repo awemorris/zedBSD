@@ -1,0 +1,86 @@
+.TH STRTOK 3
+.SH NAME
+strtok, strtok_r, strsep \- split a string into tokens
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <string.h>
+.PP
+.BI "char *strtok(char *" string ", const char *" delimiters );
+.BI "char *strtok_r(char *" string ", const char *" delimiters ", char **" saved );
+.BI "char *strsep(char **" stringp ", const char *" delimiters );
+.fi
+.SH DESCRIPTION
+.B strtok
+splits a string into tokens separated by any of the bytes in
+.IR delimiters .
+The first call passes the string; later calls pass a null pointer to
+continue with the same string.
+Each call skips the delimiters at the start, returns a pointer to the
+token, and overwrites the delimiter that ends the token with a NUL byte.
+Runs of delimiters count as one separator, so no empty tokens are
+returned.
+.PP
+.B strtok
+keeps the position for the next call in a static variable, which is not
+per thread.
+It must not be used from several threads, or for two strings at once.
+.PP
+.B strtok_r
+works like
+.B strtok
+but keeps the position in
+.IR *saved ,
+so it can be used from several threads and for several strings.
+A null
+.I string
+continues from
+.IR *saved .
+The function does not check that
+.I saved
+is not null.
+.PP
+.B strsep
+takes the string by reference.
+If
+.I *stringp
+is a null pointer it returns a null pointer.
+Otherwise it finds the first byte of
+.I *stringp
+that is in
+.IR delimiters ,
+replaces it with a NUL byte, sets
+.I *stringp
+to the byte after it, and returns the start of the token.
+If there is no delimiter, it sets
+.I *stringp
+to a null pointer and returns the rest of the string.
+Adjacent delimiters give empty tokens.
+.SH RETURN VALUE
+.B strtok
+and
+.B strtok_r
+return a pointer to the next token, or a null pointer if there are no more
+tokens.
+.B strsep
+returns a pointer to the token that begins at the previous
+.IR *stringp ,
+or a null pointer if
+.I stringp
+is null or
+.I *stringp
+is a null pointer.
+No function sets
+.IR errno .
+.SH STANDARDS
+.B strtok
+conforms to ISO C.
+.B strtok_r
+conforms to POSIX.1-2001.
+.B strsep
+is a BSD extension.
+.SH SEE ALSO
+.BR strchr (3),
+.BR strspn (3),
+.BR wcstok (3)

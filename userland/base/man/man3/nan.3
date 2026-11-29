@@ -1,0 +1,41 @@
+.TH NAN 3
+.SH NAME
+nan, nanf, nanl \- return a quiet NaN
+.SH LIBRARY
+Math Library (libm)
+.SH SYNOPSIS
+.nf
+.B #include <math.h>
+.PP
+.BI "double nan(const char *" tagp );
+.BI "float nanf(const char *" tagp );
+.BI "long double nanl(const char *" tagp );
+.fi
+.SH DESCRIPTION
+.B nan
+returns the default quiet NaN of type
+.IR double ,
+.B nanf
+that of type
+.IR float ,
+and
+.B nanl
+that of type
+.IR "long double" .
+.PP
+.I tagp
+is ignored: the string is not read, so it may be any pointer, and
+every call returns the same value.
+.SH RETURN VALUE
+A quiet NaN.
+The functions do not set
+.IR errno .
+.SH STANDARDS
+C99, POSIX.1-2008.
+.SH NOTES
+.B nanl
+returns the double NaN converted to
+.IR "long double" .
+.SH SEE ALSO
+.BR fpclassify (3),
+.BR fmax (3)

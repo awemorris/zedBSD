@@ -1,0 +1,150 @@
+.TH FSEEK 3
+.SH NAME
+fseek, fseeko, ftell, ftello, fgetpos, fsetpos, rewind \- reposition a stream
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <stdio.h>
+.PP
+.BI "int fseek(FILE *" stream ", long " offset ", int " whence );
+.BI "int fseeko(FILE *" stream ", off_t " offset ", int " whence );
+.BI "long ftell(FILE *" stream );
+.BI "off_t ftello(FILE *" stream );
+.BI "int fgetpos(FILE *" stream ", fpos_t *" position );
+.BI "int fsetpos(FILE *" stream ", const fpos_t *" position );
+.BI "void rewind(FILE *" stream );
+.fi
+.SH DESCRIPTION
+.B fseek
+sets the position of
+.I stream
+to
+.I offset
+relative to the start
+.RB ( SEEK_SET ),
+the current position
+.RB ( SEEK_CUR ),
+or the end of the file
+.RB ( SEEK_END ).
+If the last operation was a write, the buffer is flushed first.
+Seeking discards the buffer, the character pushed back by
+.BR ungetc (3),
+and the end-of-file indication.
+For
+.B SEEK_CUR
+the stream calculates the new position from its own idea of the position and then positions the file with
+.BR SEEK_SET .
+.PP
+.B fseeko
+is
+.B fseek
+with an
+.I off_t
+offset.
+.PP
+.B ftell
+returns the position of the stream.
+It does not call
+.BR lseek (2);
+it returns the position that the stream keeps track of.
+.B ftello
+is the same with an
+.I off_t
+result.
+.PP
+.B fgetpos
+stores the position, as returned by
+.BR ftell ,
+in
+.IR *position .
+.B fsetpos
+sets the position to
+.I *position
+as
+.B fseek
+with
+.B SEEK_SET
+does.
+The type
+.I fpos_t
+is a
+.IR long .
+Neither function checks
+.I position
+for a null pointer.
+.PP
+.B rewind
+clears the end-of-file and error indications and then calls
+.B fseek
+to position the stream at the start.
+The result of the seek is not reported.
+.SH RETURN VALUE
+.BR fseek ,
+.B fseeko
+and
+.B fsetpos
+return 0 on success and \-1 on failure.
+.B fgetpos
+returns 0, or \-1 if the position could not be obtained.
+.B ftell
+and
+.B ftello
+return the position, or \-1 on failure.
+.B rewind
+returns no value.
+.SH ERRORS
+.TP
+.B EINVAL
+.I stream
+is a null pointer, or
+.I whence
+is not one of the three values, or the position calculated for
+.B SEEK_CUR
+is out of range.
+.TP
+.B EOVERFLOW
+.B fseeko:
+.I offset
+does not fit in a
+.IR long .
+.B ftell
+and
+.BR ftello :
+the position is too large for the result type.
+.PP
+The errors of
+.BR lseek (2)
+are passed through, for example
+.B ESPIPE
+for a pipe.
+.SH STANDARDS
+.BR fseek ,
+.BR ftell ,
+.BR fgetpos ,
+.B fsetpos
+and
+.B rewind
+are C89.
+.B fseeko
+and
+.B ftello
+are POSIX.1-2001.
+.SH NOTES
+A stream created by
+.BR fdopen (3)
+counts its position from 0 whatever the offset of the descriptor is.
+.PP
+On a platform where
+.I long
+and
+.I off_t
+have the same width,
+.B fseeko
+cannot fail with
+.BR EOVERFLOW .
+.SH SEE ALSO
+.BR fopen (3),
+.BR fflush (3),
+.BR ungetc (3),
+.BR lseek (2)

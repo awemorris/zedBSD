@@ -1,0 +1,112 @@
+.TH SINH 3
+.SH NAME
+sinh, sinhf, sinhl, cosh, coshf, coshl, tanh, tanhf, tanhl \- hyperbolic functions
+.SH LIBRARY
+Math Library (libm)
+.SH SYNOPSIS
+.nf
+.B #include <math.h>
+.PP
+.BI "double sinh(double " x );
+.BI "float sinhf(float " x );
+.BI "long double sinhl(long double " x );
+.PP
+.BI "double cosh(double " x );
+.BI "float coshf(float " x );
+.BI "long double coshl(long double " x );
+.PP
+.BI "double tanh(double " x );
+.BI "float tanhf(float " x );
+.BI "long double tanhl(long double " x );
+.fi
+.SH DESCRIPTION
+.BR sinh ,
+.B cosh
+and
+.B tanh
+compute the hyperbolic sine, cosine and tangent of
+.IR x .
+The result is computed with extra precision and rounded once.
+.PP
+The functions with the suffix
+.B f
+take and return
+.IR float ,
+and those with the suffix
+.B l
+take and return
+.IR "long double" .
+.SH RETURN VALUE
+.B sinh
+returns the hyperbolic sine of
+.IR x ;
+a NaN gives a NaN, an infinity gives the infinity of the same sign,
+and a zero gives the same zero.
+.PP
+.B cosh
+returns a value that is at least 1;
+a NaN gives a NaN and either infinity gives positive infinity.
+.PP
+.B tanh
+returns a value from \-1 to 1.
+An infinity of either sign gives 1 or \-1, a NaN gives a NaN, and a zero
+gives the same zero.
+.PP
+If the result of
+.B sinh
+or
+.B cosh
+is too large for the type, the result is an infinity (with the sign of
+.I x
+for
+.BR sinh )
+and a range error occurs.
+.SH ERRORS
+.TP
+.B ERANGE
+.B sinh
+or
+.B cosh
+overflows; this happens when
+.I |x|
+is greater than 711, and in some cases for
+.I |x|
+between 40 and 711.
+.TP
+.B ERANGE
+.I x
+is a subnormal number (\fBsinh\fP and \fBtanh\fP; the result is
+.IR x ).
+.PP
+An infinite argument to
+.B sinh
+or
+.B cosh
+sets no error and returns an infinity.
+Overflow sets the exception flags
+.B FE_OVERFLOW
+and
+.BR FE_INEXACT ;
+the subnormal case sets
+.B FE_UNDERFLOW
+and
+.BR FE_INEXACT .
+Nothing changes
+.I errno
+when the call succeeds.
+.SH STANDARDS
+C99, POSIX.1-2008.
+.SH NOTES
+The float functions widen the argument to double, call the double
+function and round the result to float; if the rounding overflows the
+range of float or loses bits below its normal range,
+.B errno
+is set to
+.BR ERANGE .
+The long double functions convert the argument to double, call the double
+function and convert the result back, so they have the precision of
+double.
+.SH SEE ALSO
+.BR asinh (3),
+.BR exp (3),
+.BR sin (3)

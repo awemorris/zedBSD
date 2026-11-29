@@ -1,0 +1,51 @@
+.TH FEGETROUND 3
+.SH NAME
+fegetround, fesetround \- floating-point rounding mode
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <fenv.h>
+.PP
+.B int fegetround(void);
+.BI "int fesetround(int " round );
+.fi
+.SH DESCRIPTION
+.B fegetround
+returns the current rounding mode.
+.B fesetround
+sets it to
+.IR round .
+.PP
+The only rounding mode is round to nearest, the macro
+.B FE_TONEAREST
+(the value 0).
+The macros for the other modes (\fBFE_UPWARD\fP, \fBFE_DOWNWARD\fP and
+\fBFE_TOWARDZERO\fP) are not defined.
+.SH RETURN VALUE
+.B fegetround
+returns the rounding mode, which is always
+.BR FE_TONEAREST .
+.PP
+.B fesetround
+returns 0 on success, and \-1 if
+.I round
+is not
+.BR FE_TONEAREST ;
+the rounding mode does not change.
+.PP
+The functions do not set
+.IR errno .
+.SH STANDARDS
+C99, POSIX.1-2008.
+.SH NOTES
+The mode is kept by the library in software and is separate for each
+thread.
+.BR rint (3)
+and
+.B nearbyint
+always round to the nearest even value.
+.SH SEE ALSO
+.BR fegetenv (3),
+.BR feclearexcept (3),
+.BR rint (3)

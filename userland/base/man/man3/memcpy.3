@@ -1,0 +1,113 @@
+.TH MEMCPY 3
+.SH NAME
+memcpy, memccpy, memmove, mempcpy, bcopy \- copy bytes between memory areas
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <string.h>
+.PP
+.BI "void *memcpy(void *" destination ", const void *" source ", size_t " count );
+.BI "void *memccpy(void *" destination ", const void *" source ", int " character ", size_t " count );
+.BI "void *memmove(void *" destination ", const void *" source ", size_t " count );
+.BI "void *mempcpy(void *" destination ", const void *" source ", size_t " count );
+.PP
+.B #include <strings.h>
+.PP
+.BI "void bcopy(const void *" source ", void *" destination ", size_t " count );
+.fi
+.SH DESCRIPTION
+These functions copy
+.I count
+bytes from
+.I source
+to
+.IR destination .
+None of them checks its arguments: a null pointer or an area that is too
+small gives undefined behavior.
+.PP
+.B memcpy
+copies the bytes.
+The two areas must not overlap.
+On x86_64 it copies small blocks with overlapping loads and stores, and
+uses
+.B rep movsb
+for blocks of 2048 bytes or more on processors that support the enhanced
+form of that instruction; on other architectures it copies forward in
+aligned words.
+.PP
+.B memccpy
+copies bytes one at a time and stops after it has copied the byte
+.I character
+(compared as an
+.BR "unsigned char" )
+or after
+.I count
+bytes, whichever comes first.
+.PP
+.B mempcpy
+does what
+.B memcpy
+does but returns a different pointer.
+The areas must not overlap.
+.PP
+.B memmove
+copies correctly when the areas overlap.
+It does nothing when
+.I destination
+and
+.I source
+are equal; otherwise it copies forward or backward as the layout requires.
+.PP
+.B bcopy
+is the older form of
+.BR memmove .
+Its arguments are in the order source, destination, which is the reverse
+of
+.BR memcpy .
+The areas may overlap.
+.SH RETURN VALUE
+.B memcpy
+and
+.B memmove
+return
+.IR destination .
+.PP
+.B memccpy
+returns a pointer to the byte of
+.I destination
+that follows the copy of
+.IR character .
+If
+.I character
+was not found in the first
+.I count
+bytes, it returns a null pointer.
+.PP
+.B mempcpy
+returns
+.I destination
++
+.IR count .
+.PP
+.B bcopy
+returns nothing.
+.PP
+None of these functions sets
+.IR errno .
+.SH STANDARDS
+.B memcpy
+and
+.B memmove
+conform to ISO C.
+.B memccpy
+conforms to POSIX.1-2001 and later.
+.B mempcpy
+is a GNU extension.
+.B bcopy
+is a BSD function that was removed from POSIX in 2008.
+.SH SEE ALSO
+.BR memchr (3),
+.BR memcmp (3),
+.BR memset (3),
+.BR strcpy (3)

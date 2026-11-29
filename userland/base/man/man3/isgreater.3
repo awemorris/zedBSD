@@ -1,0 +1,65 @@
+.TH ISGREATER 3
+.SH NAME
+isgreater, isgreaterequal, isless, islessequal, islessgreater, isunordered \- compare floating-point numbers that may be unordered
+.SH LIBRARY
+Math Library (libm)
+.SH SYNOPSIS
+.nf
+.B #include <math.h>
+.PP
+.BI "#define isgreater(" x ", " y )
+.BI "#define isgreaterequal(" x ", " y )
+.BI "#define isless(" x ", " y )
+.BI "#define islessequal(" x ", " y )
+.BI "#define islessgreater(" x ", " y )
+.BI "#define isunordered(" x ", " y )
+.fi
+.SH DESCRIPTION
+These are macros.
+Two floating-point numbers are unordered if at least one of them is a NaN.
+.TP
+.B isunordered
+is nonzero if
+.I x
+and
+.I y
+are unordered.
+.TP
+.B isgreater
+is the truth value of
+.IR "x > y" ,
+.B isgreaterequal
+of
+.IR "x >= y" ,
+.B isless
+of
+.IR "x < y" ,
+.B islessequal
+of
+.IR "x <= y" ,
+and
+.B islessgreater
+of
+.IR "x != y" ,
+except that each of them is 0 if
+.I x
+and
+.I y
+are unordered.
+.SH RETURN VALUE
+The macros return a truth value as an
+.IR int .
+They do not set
+.IR errno .
+.SH STANDARDS
+C99, POSIX.1-2008.
+.SH NOTES
+.B isunordered
+evaluates each argument once.
+The other five macros are written with the comparison operator and
+.BR isunordered ,
+so each of them evaluates each argument twice; an argument with a side
+effect gives an unreliable result.
+.SH SEE ALSO
+.BR fpclassify (3),
+.BR fmax (3)

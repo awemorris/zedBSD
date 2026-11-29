@@ -1,0 +1,158 @@
+.TH GETSOCKOPT 2
+.SH NAME
+getsockopt, setsockopt \- get and set options on a socket
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <sys/socket.h>
+.PP
+.BI "int getsockopt(int " descriptor ", int " level ", int " option ", void *" value ", socklen_t *" length );
+.BI "int setsockopt(int " descriptor ", int " level ", int " option ", const void *" value ", socklen_t " length );
+.fi
+.SH DESCRIPTION
+.B getsockopt
+and
+.B setsockopt
+read and change the option
+.I option
+of the protocol level
+.I level
+of the socket
+.IR descriptor .
+.I level
+is
+.BR SOL_SOCKET ,
+.BR IPPROTO_IP ,
+.BR IPPROTO_IPV6 ,
+.B IPPROTO_TCP
+or another protocol level.
+.PP
+For
+.BR getsockopt ,
+.I value
+receives the value.
+.I length
+holds on input the size of
+.I value
+(it is limited to 128 bytes) and receives the length written.
+Neither may be NULL.
+For
+.BR setsockopt ,
+.I length
+is the size of
+.IR value ;
+it must be at most 128 bytes, and
+.I value
+must not be NULL unless the length is 0.
+An option of type int needs a length of exactly
+.IR "sizeof(int)" ,
+and a time option exactly
+.IR "sizeof(struct timeval)" .
+.SS Options at level SOL_SOCKET handled for every socket
+.B setsockopt
+and
+.B getsockopt
+accept
+.BR SO_REUSEADDR ,
+.BR SO_KEEPALIVE ,
+.BR SO_TIMESTAMP ,
+.BR SO_SNDBUF ,
+.BR SO_RCVBUF ,
+.B SO_RCVTIMEO
+and
+.BR SO_SNDTIMEO .
+The buffer sizes must lie between 2048 bytes and 1 MiB; a value outside of
+this range fails with
+.B EINVAL
+and is not rounded.
+The default is 64 KiB.
+A time must not be negative and its microsecond field must be less than
+1000000.
+.PP
+.B getsockopt
+also returns
+.BR SO_ERROR ,
+which is cleared by reading it,
+.BR SO_TYPE ,
+.BR SO_DOMAIN ,
+.B SO_PROTOCOL
+and
+.BR SO_ATMARK ,
+which is always 0 because out-of-band data does not exist.
+For
+.B AF_UNIX
+stream sockets
+.B SO_PEERCRED
+returns a
+.I "struct kern_peercred"
+of 12 bytes with the pid, the effective user ID and the effective group
+ID of the peer.
+.SS Options at level IPPROTO_TCP
+.B setsockopt
+accepts
+.BR TCP_NODELAY ,
+.BR TCP_MAXUNACKTIME ,
+.BR TCP_KEEPIDLE ,
+.BR TCP_KEEPINTVL ,
+.B TCP_KEEPCNT
+and
+.BR TCP_CONGESTION .
+.PP
+Other options are passed to the protocol of the socket.
+.SH RETURN VALUE
+On success, 0 is returned.
+On failure, \-1 is returned and
+.I errno
+is set.
+.SH ERRORS
+.TP
+.B EBADF
+.I descriptor
+is not an open descriptor or is not a socket.
+.TP
+.B EFAULT
+.I value
+or
+.I length
+cannot be accessed.
+.TP
+.B EINVAL
+.I value
+or
+.I length
+is NULL where that is not allowed; the length exceeds 128 bytes or does not
+match the option, or is too small for
+.BR getsockopt ;
+a buffer size is out of range; or a time is invalid.
+.TP
+.B ENOPROTOOPT
+The option or the level is not known to the socket layer or the protocol.
+.TP
+.B ENOTCONN
+For
+.BR SO_PEERCRED ,
+the socket is not connected.
+.PP
+The protocols can return further errors.
+.SH STANDARDS
+POSIX.1-2008.
+.BR SO_DOMAIN ,
+.B SO_PROTOCOL
+and
+.B SO_PEERCRED
+are Linux extensions;
+the type of the value of
+.B SO_PEERCRED
+is specific to zedBSD.
+.SH NOTES
+.BR SO_LINGER ,
+.B SO_OOBINLINE
+and
+.B SO_RCVLOWAT
+are not handled by the socket layer.
+.SH SEE ALSO
+.BR socket (2),
+.BR sockatmark (2),
+.BR bind (2),
+.BR connect (2)

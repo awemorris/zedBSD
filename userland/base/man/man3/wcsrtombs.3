@@ -1,0 +1,82 @@
+.TH WCSRTOMBS 3
+.SH NAME
+wcsrtombs, wcsnrtombs, wcsnrtombs_l \- convert a wide-character string to a multibyte string
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <wchar.h>
+.PP
+.BI "size_t wcsrtombs(char *" destination ", const wchar_t **" source ", size_t " count ", mbstate_t *" state );
+.BI "size_t wcsnrtombs(char *" destination ", const wchar_t **" source ", size_t " source_count ", size_t " count ", mbstate_t *" state );
+.BI "size_t wcsnrtombs_l(char *" destination ", const wchar_t **" source ", size_t " source_count ", size_t " count ", mbstate_t *" state ", locale_t " locale );
+.fi
+.SH DESCRIPTION
+.B wcsrtombs
+converts the wide-character string
+.I *source
+to multibyte characters with
+.BR wcrtomb (3)
+and stores at most
+.I count
+bytes in
+.IR destination .
+A character is written only if all its bytes fit, so the conversion stops
+before a character that does not fit.
+If
+.I destination
+is a null pointer, the function only counts and ignores
+.IR count .
+.PP
+If the conversion reaches the terminating null wide character,
+.I *source
+is set to a null pointer and, if there is room in
+.IR destination ,
+a NUL byte is written; it is not counted.
+If the conversion stops because
+.I destination
+is full,
+.I *source
+is left pointing at the first character not converted.
+On an unconvertible character,
+.I *source
+is left pointing at it.
+.PP
+.B wcsnrtombs
+is the same with an upper limit
+.I source_count
+on the number of wide characters read from
+.IR *source .
+.PP
+Both functions use a local state when
+.I state
+is a null pointer.
+.PP
+.B wcsnrtombs_l
+takes a locale argument that it does not use; the conversion uses the
+current locale.
+.SH RETURN VALUE
+The number of bytes written (or counted), not including the terminating
+NUL byte, or
+.RI (size_t)\-1
+if a character cannot be converted.
+.SH ERRORS
+.TP
+.B EINVAL
+.I source
+or
+.I *source
+is a null pointer.
+.TP
+.B EILSEQ
+A wide character cannot be converted.
+.SH STANDARDS
+.B wcsrtombs
+conforms to ISO C (Amendment 1) and POSIX.1-2008.
+.B wcsnrtombs
+conforms to POSIX.1-2008.
+.B wcsnrtombs_l
+is a BSD extension.
+.SH SEE ALSO
+.BR mbsrtowcs (3),
+.BR wcrtomb (3)

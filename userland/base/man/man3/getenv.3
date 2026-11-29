@@ -1,0 +1,123 @@
+.TH GETENV 3
+.SH NAME
+getenv, secure_getenv, setenv, unsetenv, putenv, clearenv \- environment variables
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <stdlib.h>
+.PP
+.BI "char *getenv(const char *" name );
+.BI "char *secure_getenv(const char *" name );
+.BI "int setenv(const char *" name ", const char *" value ", int " overwrite );
+.BI "int unsetenv(const char *" name );
+.BI "int putenv(char *" string );
+.BI "int clearenv(void);"
+.fi
+.SH DESCRIPTION
+.B getenv
+looks for the variable
+.I name
+in the environment and returns its value.
+A
+.I name
+that is null, empty, or contains
+.B =
+is not found.
+The value is not the string in the environment itself but a copy that the library keeps for the calling thread.
+It stays valid until the thread's next call of one of the environment functions, which replaces it.
+A call that does not find the variable also discards the previous copy.
+.PP
+.B secure_getenv
+is
+.B getenv
+except that it returns a null pointer when the process was started with elevated privileges, as the kernel reports at program start.
+.PP
+.B setenv
+sets the variable
+.I name
+to
+.IR value ,
+copying both into a new string of the form
+.IR name = value .
+If the variable already exists and
+.I overwrite
+is 0, the environment is not changed.
+.PP
+.B unsetenv
+removes all entries for
+.IR name ;
+it succeeds when there are none.
+.PP
+.B putenv
+adds the string
+.I string
+of the form
+.IR name = value
+to the environment.
+The string itself, not a copy, becomes part of the environment, so it must stay valid and changes to it change the environment.
+.PP
+.B clearenv
+removes all variables.
+It releases the strings that the library allocated; strings that
+.B putenv
+added, and an environment array that the program replaced, are not freed.
+.PP
+The environment functions take a lock, so they may be used by several threads.
+.SH RETURN VALUE
+.B getenv
+and
+.B secure_getenv
+return the value, or a null pointer if the variable is not found.
+The other functions return 0 on success and \-1 on failure, except
+.BR clearenv ,
+which always returns 0.
+.SH ERRORS
+.TP
+.B EINVAL
+.B setenv
+or
+.BR unsetenv :
+.I name
+is null, empty or contains
+.BR = ,
+or
+.I value
+is null
+.RB ( setenv ).
+.B putenv:
+.I string
+is null, empty, has no
+.BR = ,
+or starts with
+.BR = .
+.TP
+.B ENOMEM
+.B setenv
+could not allocate memory, or a length overflowed.
+.TP
+.B ENOSPC
+The environment is full
+.RB ( setenv ,
+.BR putenv ).
+.PP
+.B getenv
+does not set
+.IR errno ;
+if the copy of the value cannot be made it returns a null pointer.
+.SH STANDARDS
+.BR getenv ,
+.BR setenv ,
+.B unsetenv
+and
+.B putenv
+are POSIX.1-2008 (C89 for
+.BR getenv ).
+.B secure_getenv
+is a GNU extension.
+.B clearenv
+is a BSD and GNU extension.
+.SH NOTES
+The environment holds at most 256 entries.
+.SH SEE ALSO
+.BR execve (2)

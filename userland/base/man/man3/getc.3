@@ -1,0 +1,97 @@
+.TH GETC 3
+.SH NAME
+fgetc, getc, getchar, getc_unlocked, getchar_unlocked, ungetc \- read a character from a stream, push one back
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <stdio.h>
+.PP
+.BI "int fgetc(FILE *" stream );
+.BI "int getc(FILE *" stream );
+.BI "int getchar(void);"
+.BI "int getc_unlocked(FILE *" stream );
+.BI "int getchar_unlocked(void);"
+.BI "int ungetc(int " character ", FILE *" stream );
+.fi
+.SH DESCRIPTION
+.B fgetc
+and
+.B getc
+read the next character of
+.I stream
+and return it as an
+.I unsigned char
+converted to an
+.IR int .
+.B getchar
+reads from the standard input stream.
+All of them are functions, not macros.
+.PP
+.B getc_unlocked
+and
+.B getchar_unlocked
+do the same as
+.B getc
+and
+.BR getchar .
+They do not skip the stream's lock, which is recursive, so they are correct whether or not the caller has locked the stream with
+.BR flockfile (3).
+.PP
+.B ungetc
+pushes
+.I character
+back, converted to an
+.IR "unsigned char" ,
+so that it is the next character read.
+It clears the end-of-file indication and moves the position of the stream back by one.
+Only one character can be pushed back at a time.
+.SH RETURN VALUE
+The reading functions return the character, or
+.B EOF
+at end of file or on error;
+.BR feof (3)
+and
+.BR ferror (3)
+tell the two apart.
+.PP
+.B ungetc
+returns the pushed character, or
+.B EOF
+if
+.I character
+is
+.BR EOF ,
+if
+.I stream
+is a null pointer, if the last operation on the stream was a write, or if a character is already pushed back.
+It does not set
+.IR errno .
+.SH ERRORS
+.TP
+.B EINVAL
+.I stream
+is a null pointer.
+.PP
+The errors of
+.BR read (2)
+are passed through; a read interrupted by a signal is retried.
+.SH STANDARDS
+.BR fgetc ,
+.BR getc ,
+.B getchar
+and
+.B ungetc
+are C89.
+.B getc_unlocked
+and
+.B getchar_unlocked
+are POSIX.1-2001.
+.SH NOTES
+Pushing back a character at the start of a file does not fail; the position stays 0.
+.SH SEE ALSO
+.BR putc (3),
+.BR fgets (3),
+.BR fread (3),
+.BR flockfile (3),
+.BR ferror (3)

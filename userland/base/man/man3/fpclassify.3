@@ -1,0 +1,105 @@
+.TH FPCLASSIFY 3
+.SH NAME
+fpclassify, isfinite, isinf, isnan, isnormal, signbit \- classify a floating-point number
+.SH LIBRARY
+Math Library (libm)
+.SH SYNOPSIS
+.nf
+.B #include <math.h>
+.PP
+.BI "#define fpclassify(" x )
+.BI "#define isfinite(" x )
+.BI "#define isinf(" x )
+.BI "#define isnan(" x )
+.BI "#define isnormal(" x )
+.BI "#define signbit(" x )
+.fi
+.SH DESCRIPTION
+These are macros.
+The argument
+.I x
+may have the type
+.IR float ,
+.I double
+or
+.IR "long double" ;
+the macros choose the method from the size of
+.IR x .
+.TP
+.B fpclassify
+returns one of the constants
+.B FP_NAN
+(0),
+.B FP_INFINITE
+(1),
+.B FP_ZERO
+(2),
+.B FP_SUBNORMAL
+(3) and
+.B FP_NORMAL
+(4), which tells the class of
+.IR x .
+.TP
+.B isfinite
+is nonzero if
+.I x
+is a zero, a subnormal number or a normal number.
+.TP
+.B isinf
+is nonzero if
+.I x
+is an infinity of either sign.
+.TP
+.B isnan
+is nonzero if
+.I x
+is a NaN.
+.TP
+.B isnormal
+is nonzero if
+.I x
+is a normal number; it is zero for a zero, a subnormal number, an infinity
+and a NaN.
+.TP
+.B signbit
+returns 1 if the sign bit of
+.I x
+is set and 0 otherwise.
+It looks at the sign bit of a zero and of a NaN too, so
+.B signbit(\-0.0)
+is 1.
+.SH RETURN VALUE
+.B fpclassify
+returns the class constant.
+The other macros return a truth value as an
+.I int
+(for
+.BR signbit ,
+0 or 1).
+.PP
+The macros do not set
+.IR errno .
+.SH STANDARDS
+C99, POSIX.1-2008.
+.SH NOTES
+.I x
+is evaluated once.
+.PP
+For a
+.I float
+or a
+.I double
+argument the macros test the bits of the value in place.
+Any other size is treated as
+.IR "long double" .
+.B fpclassify
+uses a function of the library for each of the three types, which the
+header declares as
+.BR __fpclassify ,
+.B __fpclassifyf
+and
+.BR __fpclassifyl .
+.SH SEE ALSO
+.BR isgreater (3),
+.BR fabs (3),
+.BR nan (3)

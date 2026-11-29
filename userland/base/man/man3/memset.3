@@ -1,0 +1,74 @@
+.TH MEMSET 3
+.SH NAME
+memset, memset_explicit, bzero, explicit_bzero \- fill memory with a byte or zeros
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <string.h>
+.PP
+.BI "void *memset(void *" destination ", int " value ", size_t " count );
+.BI "void *memset_explicit(void *" destination ", int " value ", size_t " count );
+.PP
+.B #include <strings.h>
+.PP
+.BI "void bzero(void *" destination ", size_t " count );
+.BI "void explicit_bzero(void *" destination ", size_t " count );
+.fi
+.SH DESCRIPTION
+.B memset
+writes
+.I count
+bytes of
+.I destination
+with the value
+.I value
+converted to an
+.BR "unsigned char" .
+Apart from the unaligned ends, it writes whole aligned words.
+.PP
+.B memset_explicit
+does the same through a volatile function pointer, so that the compiler
+cannot remove the store as dead.
+It places no memory barrier; the volatile call alone keeps the stores.
+.PP
+.B bzero
+is
+.B memset
+with the value 0.
+Like
+.BR memset ,
+it can be removed by the compiler when the memory is not read afterwards.
+.PP
+.B explicit_bzero
+is
+.B memset_explicit
+with the value 0.
+Use it to erase secrets such as keys and passwords.
+.PP
+None of these functions checks its arguments; a null pointer or an area
+that is too small gives undefined behavior.
+.SH RETURN VALUE
+.B memset
+and
+.B memset_explicit
+return
+.IR destination .
+.B bzero
+and
+.B explicit_bzero
+return nothing.
+No function sets
+.IR errno .
+.SH STANDARDS
+.B memset
+conforms to ISO C.
+.B memset_explicit
+is specified by C23.
+.B bzero
+is a BSD function that was removed from POSIX in 2008.
+.B explicit_bzero
+comes from OpenBSD.
+.SH SEE ALSO
+.BR memcpy (3),
+.BR memcmp (3)

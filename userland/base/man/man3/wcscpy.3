@@ -1,0 +1,114 @@
+.TH WCSCPY 3
+.SH NAME
+wcscpy, wcsncpy, wcpcpy, wcpncpy, wcslcpy \- copy a wide-character string
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <wchar.h>
+.PP
+.BI "wchar_t *wcscpy(wchar_t *" destination ", const wchar_t *" source );
+.BI "wchar_t *wcsncpy(wchar_t *" destination ", const wchar_t *" source ", size_t " count );
+.BI "wchar_t *wcpcpy(wchar_t *" destination ", const wchar_t *" source );
+.BI "wchar_t *wcpncpy(wchar_t *" destination ", const wchar_t *" source ", size_t " count );
+.BI "size_t wcslcpy(wchar_t *" destination ", const wchar_t *" source ", size_t " size );
+.fi
+.SH DESCRIPTION
+These functions are the wide-character counterparts of
+.BR strcpy (3),
+.BR strncpy (3),
+.BR stpcpy (3),
+.BR stpncpy (3)
+and
+.BR strlcpy (3).
+.PP
+.B wcscpy
+copies the string
+.IR source ,
+including its terminating null wide character, to
+.IR destination .
+.PP
+.B wcsncpy
+copies at most
+.I count
+wide characters and pads the rest with null wide characters.
+If
+.I source
+has
+.I count
+or more characters, the result is not terminated.
+.PP
+.B wcpcpy
+is
+.B wcscpy
+but returns a different pointer.
+.B wcpncpy
+is
+.B wcsncpy
+but returns a different pointer; it copies
+.B wcsnlen(source, count)
+characters and pads up to
+.IR count .
+.PP
+.B wcslcpy
+copies at most
+.I size
+\- 1 wide characters and always writes a terminating null wide character,
+unless
+.I size
+is 0, in which case nothing is written.
+.PP
+The functions do not check the size of the destination, except that
+.BR wcsncpy ,
+.B wcpncpy
+and
+.B wcslcpy
+stop at their limit.
+The areas must not overlap.
+.SH RETURN VALUE
+.B wcscpy
+and
+.B wcsncpy
+return
+.IR destination .
+.B wcpcpy
+returns a pointer to the terminating null wide character written to
+.IR destination .
+.B wcpncpy
+returns a pointer to the end of the copied characters, that is
+.I destination
+plus the length of the string, or
+.I destination
++
+.I count
+if
+.I source
+is
+.I count
+characters or longer.
+.PP
+.B wcslcpy
+returns the length of
+.IR source ;
+a value of
+.I size
+or more means that the string was truncated.
+.PP
+The functions do not set
+.IR errno .
+.SH STANDARDS
+.B wcscpy
+and
+.B wcsncpy
+conform to ISO C (Amendment 1) and POSIX.1-2008.
+.B wcpcpy
+and
+.B wcpncpy
+conform to POSIX.1-2008.
+.B wcslcpy
+is a BSD extension that comes from OpenBSD.
+.SH SEE ALSO
+.BR wcscat (3),
+.BR wcslen (3),
+.BR wmemcpy (3),
+.BR strcpy (3)

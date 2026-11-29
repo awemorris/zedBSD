@@ -1,0 +1,146 @@
+.TH ASIN 3
+.SH NAME
+asin, asinf, asinl, acos, acosf, acosl, atan, atanf, atanl, atan2, atan2f, atan2l \- inverse trigonometric functions
+.SH LIBRARY
+Math Library (libm)
+.SH SYNOPSIS
+.nf
+.B #include <math.h>
+.PP
+.BI "double asin(double " x );
+.BI "float asinf(float " x );
+.BI "long double asinl(long double " x );
+.PP
+.BI "double acos(double " x );
+.BI "float acosf(float " x );
+.BI "long double acosl(long double " x );
+.PP
+.BI "double atan(double " x );
+.BI "float atanf(float " x );
+.BI "long double atanl(long double " x );
+.PP
+.BI "double atan2(double " y ", double " x );
+.BI "float atan2f(float " y ", float " x );
+.BI "long double atan2l(long double " y ", long double " x );
+.fi
+.SH DESCRIPTION
+.B asin
+returns the arc sine of
+.IR x ,
+.B acos
+the arc cosine, and
+.B atan
+the arc tangent.
+The results are angles in radians.
+.B atan2
+returns the angle of the point
+.RI ( x ", " y )
+measured from the positive x axis; note that the ordinate
+.I y
+is the first argument.
+The result is rounded once.
+.PP
+The functions with the suffix
+.B f
+take and return
+.IR float ,
+and those with the suffix
+.B l
+take and return
+.IR "long double" .
+.SH RETURN VALUE
+.B asin
+returns a value from \-pi/2 to pi/2,
+.B acos
+a value from 0 to pi,
+.B atan
+a value from \-pi/2 to pi/2, and
+.B atan2
+a value from \-pi to pi.
+.PP
+A NaN argument gives a NaN.
+For
+.B asin
+and
+.B atan
+a zero argument returns the zero unchanged.
+.B atan
+of an infinity returns pi/2 with the sign of the argument.
+.PP
+If
+.I |x|
+is greater than 1,
+.B asin
+and
+.B acos
+return a quiet NaN and a domain error occurs.
+.B acos
+of 1 is 0.
+.PP
+.B atan2
+follows the usual rules for zeros and infinities:
+if
+.I y
+is a zero and
+.I x
+is +0, the result is
+.IR y ;
+if
+.I x
+is \-0, the result is pi with the sign of
+.IR y .
+.SH ERRORS
+.TP
+.B EDOM
+.I |x|
+is greater than 1 (\fBasin\fP, \fBacos\fP).
+.TP
+.B ERANGE
+.I x
+is a subnormal number (\fBasin\fP and \fBatan\fP; the result is
+.IR x ).
+.TP
+.B ERANGE
+For
+.BR atan2 ,
+.I x
+is larger than
+.I y
+in magnitude by a factor of 2^60 or more and the quotient underflows to
+zero or to a subnormal number.
+.PP
+.B atan2
+never sets
+.BR EDOM ;
+.B atan2(0, 0)
+returns 0 or pi without an error.
+A domain error also sets the exception flag
+.BR FE_INVALID ,
+and a range error sets
+.B FE_UNDERFLOW
+together with
+.BR FE_INEXACT .
+Nothing changes
+.I errno
+when the call succeeds.
+.SH STANDARDS
+C99, POSIX.1-2008.
+.SH NOTES
+The float functions widen their arguments to double, call the double
+function and convert the result to float.
+For
+.BR asinf ,
+.BR atanf
+and
+.B atan2f
+the conversion also sets
+.B ERANGE
+if the result overflows the range of float or loses bits below its
+normal range.
+The long double functions convert their arguments to double, call the
+double function and convert the result back, so they have the precision
+of double.
+.SH SEE ALSO
+.BR sin (3),
+.BR asinh (3),
+.BR fetestexcept (3)

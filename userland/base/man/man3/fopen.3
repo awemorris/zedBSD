@@ -1,0 +1,147 @@
+.TH FOPEN 3
+.SH NAME
+fopen, fdopen, freopen \- open a stream
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <stdio.h>
+.PP
+.BI "FILE *fopen(const char *" path ", const char *" mode );
+.BI "FILE *fdopen(int " fd ", const char *" mode );
+.BI "FILE *freopen(const char *" path ", const char *" mode ", FILE *" stream );
+.fi
+.SH DESCRIPTION
+.B fopen
+opens the file named by
+.I path
+and associates a new stream with it.
+.PP
+The first character of
+.I mode
+selects how the file is opened:
+.TP
+.B r
+Read only.
+.TP
+.B w
+Write only; the file is created if it does not exist, and truncated if it does.
+.TP
+.B a
+Write only, every write appended to the end; the file is created if it does not exist.
+.PP
+A
+.B +
+anywhere after the first character opens the file for both reading and writing.
+A
+.B b
+is accepted and ignored.
+The letters
+.BR x ,
+.B e
+and
+.B m
+have no effect.
+A file that is created gets the permission bits 0666 modified by the process's umask.
+The new stream is fully buffered.
+.PP
+.B fdopen
+creates a stream for the open descriptor
+.IR fd .
+The first character of
+.I mode
+selects read only
+.RB ( r ),
+or write only
+.RB ( w ,
+.BR a );
+a
+.B +
+selects both.
+.B fdopen
+does not check that
+.I fd
+is open, nor that it allows the access that
+.I mode
+asks for.
+It does not truncate the file for
+.BR w ,
+does not set
+.B O_APPEND
+for
+.BR a ,
+and does not read the current offset of the descriptor: the position of the stream starts at 0.
+Closing the stream closes the descriptor.
+.PP
+.B freopen
+opens
+.I path
+with
+.I mode
+as
+.B fopen
+does, and then replaces the stream
+.I stream
+with the result: the old stream is flushed and closed and
+.I stream
+refers to the new file.
+The new file is opened before the old descriptor is closed, so the stream may have a different descriptor number afterwards.
+.I path
+must not be a null pointer; changing the mode of an open stream alone is not supported.
+If opening fails, the old stream is closed as well.
+.SH RETURN VALUE
+On success a pointer to the stream is returned; for
+.B freopen
+it is
+.IR stream .
+On failure a null pointer is returned and
+.I errno
+is set, except where noted below.
+.SH ERRORS
+.TP
+.B EINVAL
+.I mode
+is a null pointer, is empty, or does not begin with
+.BR r ,
+.B w
+or
+.BR a ;
+for
+.BR fdopen ,
+.I fd
+is negative; for
+.BR freopen ,
+.I stream
+is a null pointer.
+.TP
+.B ENOMEM
+Memory for the stream could not be allocated
+.RB ( fopen ).
+.PP
+.B fopen
+and
+.B freopen
+also fail with the errors of
+.BR open (2).
+.B fdopen
+does not set
+.I errno
+when the allocation of the stream fails.
+.SH STANDARDS
+.B fopen
+and
+.B freopen
+are C89.
+.B fdopen
+is POSIX.1-2001.
+.SH NOTES
+.B fopen
+does not enforce
+.BR FOPEN_MAX ;
+the limit is that of the descriptors of the process.
+.SH SEE ALSO
+.BR fclose (3),
+.BR fflush (3),
+.BR fseek (3),
+.BR funopen (3),
+.BR open (2)

@@ -1,0 +1,50 @@
+.TH ARC4RANDOM 3
+.SH NAME
+arc4random, arc4random_buf, arc4random_uniform \- random numbers from the system source
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <stdlib.h>
+.PP
+.BI "uint32_t arc4random(void);"
+.BI "void arc4random_buf(void *" buffer ", size_t " size );
+.BI "uint32_t arc4random_uniform(uint32_t " upper );
+.fi
+.SH DESCRIPTION
+.B arc4random
+returns a random 32-bit number.
+.B arc4random_buf
+fills
+.I buffer
+with
+.I size
+random bytes.
+.B arc4random_uniform
+returns a number that is uniformly distributed in
+.RI [0, upper ),
+without the bias that a remainder operation would add; it returns 0 if
+.I upper
+is 0 or 1.
+.PP
+The bytes come from the kernel with
+.BR getentropy (2),
+requested in blocks of 256 bytes.
+The functions cannot fail and do not set
+.IR errno .
+.SH RETURN VALUE
+The random number.
+.B arc4random_buf
+returns no value.
+.SH STANDARDS
+Extensions from OpenBSD, also found in glibc since version 2.36.
+.SH NOTES
+If
+.BR getentropy (2)
+fails, the remaining bytes are produced by a generator inside the library that is seeded from the time, the process ID and addresses, and the failure is not reported to the caller.
+This generator is protected by a spin lock.
+.SH SEE ALSO
+.BR getentropy (2),
+.BR getrandom (2),
+.BR rand (3),
+.BR random (3)

@@ -1,0 +1,61 @@
+.TH ATOI 3
+.SH NAME
+atoi, atol, atoll, atof \- convert a string to a number
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <stdlib.h>
+.PP
+.BI "int atoi(const char *" string );
+.BI "long atol(const char *" string );
+.BI "long long atoll(const char *" string );
+.BI "double atof(const char *" string );
+.fi
+.SH DESCRIPTION
+.B atoi
+is
+.B strtol
+called with a null end pointer and base 10, with the result converted to an
+.IR int .
+.B atol
+and
+.B atoll
+are
+.B strtol
+and
+.B strtoll
+with base 10, and
+.B atof
+is
+.B strtod
+with a null end pointer.
+.SH RETURN VALUE
+The converted value, or 0 if no conversion could be made.
+A value out of range gets the saturated value of
+.BR strtol ,
+which
+.B atoi
+then truncates to an
+.IR int .
+.SH ERRORS
+These functions do not report errors.
+.I errno
+is not set by them but may be left set by
+.BR strtol ,
+.B strtoll
+or
+.B strtod
+to
+.BR ERANGE .
+.SH STANDARDS
+.BR atoi ,
+.B atol
+and
+.B atof
+are C89.
+.B atoll
+is C99.
+.SH SEE ALSO
+.BR strtol (3),
+.BR strtod (3)

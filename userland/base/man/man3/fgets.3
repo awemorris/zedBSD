@@ -1,0 +1,132 @@
+.TH FGETS 3
+.SH NAME
+fgets, getline, getdelim, fgetln \- read a line from a stream
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <stdio.h>
+.PP
+.BI "char *fgets(char *" buffer ", int " size ", FILE *" stream );
+.BI "ssize_t getline(char **" lineptr ", size_t *" n ", FILE *" stream );
+.BI "ssize_t getdelim(char **" lineptr ", size_t *" n ", int " delimiter ", FILE *" stream );
+.BI "char *fgetln(FILE *" stream ", size_t *" len );
+.fi
+.SH DESCRIPTION
+.B fgets
+reads characters from
+.I stream
+into
+.I buffer
+until a newline has been read, which is kept, or until
+.I size
+\- 1 characters have been read.
+A null byte is then stored after the last character.
+The stream's lock is held while it reads.
+.PP
+.B getdelim
+reads from
+.I stream
+up to and including the character
+.IR delimiter ,
+which must be in the range 0 to 255.
+The text is stored in the buffer
+.IR *lineptr ,
+of size
+.IR *n ,
+which is enlarged with
+.BR realloc (3)
+as needed: the first allocation is 120 bytes, and the size doubles after that.
+A null byte is stored after the text.
+.B getline
+is
+.B getdelim
+with a newline as the delimiter.
+.PP
+.B fgetln
+reads a line, including the newline, and returns a pointer to it; the length is stored in
+.IR *len ,
+which may be a null pointer.
+The text is not terminated by a null byte.
+The line is held in a single static buffer that grows as needed, so the next call overwrites it and the function is not thread-safe.
+.SH RETURN VALUE
+.B fgets
+returns
+.I buffer
+if at least one character was read, and a null pointer otherwise: at end of file, on error, when
+.I buffer
+or
+.I stream
+is a null pointer, or when
+.I size
+is 1 or less.
+If an error occurs after some characters were read, those characters are kept and
+.I buffer
+is returned.
+.PP
+.B getdelim
+and
+.B getline
+return the number of bytes stored, counting the delimiter and not the null byte, or \-1 if no byte could be read.
+End of file and a read error are both reported as \-1, and the two cannot be told apart from the return value; use
+.BR ferror (3)
+and
+.BR feof (3).
+When
+.B getdelim
+fails,
+.I *lineptr
+and
+.I *n
+may have been updated.
+.PP
+.B fgetln
+returns a pointer to the line, or a null pointer if no character was read or the buffer could not be enlarged.
+.SH ERRORS
+.TP
+.B EINVAL
+.IR lineptr ,
+.I n
+or
+.I stream
+is a null pointer, or
+.I delimiter
+is outside the range 0 to 255
+.RB ( getdelim ,
+.BR getline ).
+.TP
+.B ENOMEM
+.B fgetln
+could not enlarge its buffer.
+.PP
+.B fgets
+does not set
+.I errno
+for invalid arguments.
+Allocation failures in
+.B getdelim
+set
+.I errno
+as
+.BR realloc (3)
+does.
+.SH STANDARDS
+.B fgets
+is C89.
+.B getline
+and
+.B getdelim
+are POSIX.1-2008.
+.B fgetln
+is a BSD extension.
+.SH NOTES
+.B fgets
+with a
+.I size
+of 1 returns a null pointer; it does not return an empty string.
+.SH SEE ALSO
+.BR getc (3),
+.BR fread (3),
+.BR scanf (3),
+.BR ferror (3),
+.BR malloc (3)

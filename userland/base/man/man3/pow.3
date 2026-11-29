@@ -1,0 +1,117 @@
+.TH POW 3
+.SH NAME
+pow, powf, powl \- raise a number to a power
+.SH LIBRARY
+Math Library (libm)
+.SH SYNOPSIS
+.nf
+.B #include <math.h>
+.PP
+.BI "double pow(double " x ", double " y );
+.BI "float powf(float " x ", float " y );
+.BI "long double powl(long double " x ", long double " y );
+.fi
+.SH DESCRIPTION
+.B pow
+returns
+.I x
+raised to the power
+.IR y .
+The result is computed with extra precision and rounded once;
+a power of two raised to an integer power is exact.
+.PP
+.B powf
+takes and returns
+.IR float ,
+and
+.B powl
+takes and returns
+.IR "long double" .
+.SH RETURN VALUE
+On success the function returns
+.I x
+raised to the power
+.IR y .
+.PP
+.B pow(x, +0),
+.B pow(x, \-0)
+and
+.B pow(1, y)
+return 1 even if the other argument is a NaN.
+Otherwise a NaN argument gives a NaN.
+Infinite arguments follow the usual rules of Annex F of C99.
+.PP
+If
+.I x
+is negative and
+.I y
+is a finite non-integer, a domain error occurs and the result is a quiet
+NaN.
+If
+.I x
+is a zero and
+.I y
+is negative, a pole error occurs and the result is an infinity, which has
+the sign of
+.I x
+when
+.I y
+is an odd integer.
+If the result is too large the result is an infinity, and if it is too
+small to be represented it is a zero; both are range errors.
+A negative
+.I x
+with an odd integer
+.I y
+gives a negative result.
+.SH ERRORS
+.TP
+.B EDOM
+.I x
+is negative and
+.I y
+is a finite non-integer.
+.TP
+.B ERANGE
+.I x
+is a zero and
+.I y
+is negative (pole error).
+.TP
+.B ERANGE
+The result overflows, underflows to zero, or is a subnormal and inexact.
+.PP
+A domain error sets the exception flag
+.BR FE_INVALID ,
+a pole error sets
+.BR FE_DIVBYZERO ,
+overflow sets
+.B FE_OVERFLOW
+and
+.BR FE_INEXACT ,
+and underflow sets
+.B FE_UNDERFLOW
+and
+.BR FE_INEXACT .
+Nothing changes
+.I errno
+when the call succeeds.
+.SH STANDARDS
+C99, POSIX.1-2008.
+.SH NOTES
+.B powf
+widens its arguments to double, calls
+.B pow
+and rounds the result to float; if that rounding overflows the range of
+float or loses bits below its normal range,
+.B errno
+is set to
+.BR ERANGE .
+.B powl
+converts its arguments to double, calls
+.B pow
+and converts the result back, so it has the precision of double.
+.SH SEE ALSO
+.BR exp (3),
+.BR log (3),
+.BR sqrt (3)
