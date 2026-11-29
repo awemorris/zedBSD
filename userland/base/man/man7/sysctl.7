@@ -643,9 +643,8 @@ The graphical login waits for the first node only while this is not 0.
 How many GPU devices a driver holds back until the superuser asks for them to
 start (the i915 driver with the boot parameter
 .BR i915.start=manual ,
-and the V3D of the Raspberry Pi 5 unless the boot parameter
-.B rpi5gpu.start=boot
-is given).
+and the V3D of the Raspberry Pi 5 with the boot parameter
+.BR rpi5gpu.start=hold ).
 The superuser starts them by writing the 64-bit value 1; any other value or
 size fails with
 .BR EINVAL ,

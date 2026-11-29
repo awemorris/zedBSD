@@ -9,7 +9,7 @@
  * The zedBSD GPU command protocol, version 1: the numbers of
  * the Vulkan commands in the stream libvulkan submits to a GPU node
  * (GPU_COMMAND, GPU_COMMAND_SUBMIT in uapi/gpu.h), which the native Vulkan
- * executors read (the vk/ directories of the amdrdna, bcm2711, ghci,
+ * executors read (the vk/ directories of the amdrdna, videocore, ghci,
  * i915, mali, nvrtx and powervr drivers) and a virtual machine's host
  * renders.
  *
@@ -45,12 +45,12 @@
  *
  *   libvulkan/  userland/desktop/libvulkan/, the sender;
  *   i915/       src/drivers/gpu/i915/vk/, the native i915 executor;
- *   bcm2711/    src/drivers/gpu/bcm2711/, the native V3D executor;
+ *   videocore/  src/drivers/gpu/videocore/, the native V3D executor;
  *   venus/      src/drivers/gpu/venus/, the virtual machine's driver.
  *
  * The entry "Sent by" names the libvulkan function that encodes the
  * command (and the public call that reaches it); "Decoded by" names the
- * dispatcher and the handler of the i915 and bcm2711 executors, the first
+ * dispatcher and the handler of the i915 and videocore executors, the first
  * two; the other executors' are in their own vk/ directories and are not
  * listed, and a file named here may since have been split or renamed
  * (search the handler's name).  The test client
