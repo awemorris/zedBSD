@@ -505,8 +505,15 @@ read_link(
 	while (*name == ' ' || *name == '\t')
 		name++;
 	end = name + strlen(name);
-	while (end > name && (end[-1] == '\n' || end[-1] == '\r' || end[-1] == ' ' || end[-1] == '\t'))
+	while (end > name) {
+		/* Drops the newline and the blanks after the name. */
+		if (end[-1] != '\n' &&
+		    end[-1] != '\r' &&
+		    end[-1] != ' ' &&
+		    end[-1] != '\t')
+			break;
 		end--;
+	}
 	*end = '\0';
 
 	/* A .so without a name is not a link. */
