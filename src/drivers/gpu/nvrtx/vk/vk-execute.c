@@ -3163,12 +3163,15 @@ execute_texture(
 
 	/*
 	 * The view's image, with storage, in a colour or depth format (a depth
-	 * view reads the depth) or a plane of a video image; a multisampled one
-	 * a 2D view of its colour (texelFetch of a sample).
+	 * view reads the depth, a stencil-only view is not read) or a plane of
+	 * a video image; a multisampled one a 2D view of its colour (texelFetch
+	 * of a sample).
 	 */
 	image = view->image->payload;
 	if (image->video && view->plane == 0U)
 		return EINVAL;
+	if (view->stencil_only)
+		return ENOTSUP;
 	if (image->samples > 1U && (image->depth || view->type != VK_IMAGE_VIEW_TYPE_2D))
 		return EINVAL;
 	error = nvrtx_vk_image_address(image, &va, &cpu);

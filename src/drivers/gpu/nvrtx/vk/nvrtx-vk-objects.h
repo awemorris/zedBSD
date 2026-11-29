@@ -224,6 +224,8 @@ struct nvrtx_vk_view {
 	uint32_t layer_count;
 	uint32_t swizzle[4];
 	uint32_t plane;
+	/* A view of a depth/stencil image's stencil alone: an attachment, never sampled. */
+	bool stencil_only;
 	uint64_t header_va;
 	uint32_t header[8];
 };
