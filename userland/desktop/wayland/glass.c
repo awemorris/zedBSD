@@ -3986,44 +3986,14 @@ glass_draw_mark(
 	enum glass_mark_look look,
 	float opacity)
 {
-	/*
-	 * The bar pale, its shade deeper, the leaf clearer and its shade the
-	 * deep blue of the splash, the overlap deeper still, then the white
-	 * light along the edges and the sheen.  The panes are
-	 * translucent, so the picture behind shows through as on the splash.
-	 */
-	static const float splash_colours[KL_MARK_LAYERS][4] = {
-		{ 0.663f, 0.765f, 0.965f, 0.69f },
-		{ 0.498f, 0.635f, 0.941f, 0.35f },
-		{ 0.639f, 0.847f, 0.980f, 0.67f },
-		{ 0.227f, 0.525f, 0.961f, 0.67f },
-		{ 0.184f, 0.486f, 0.953f, 0.78f },
-		{ 1.0f, 1.0f, 1.0f, 0.67f },
-		{ 1.0f, 1.0f, 1.0f, 0.24f }
-	};
-
-	/*
-	 * The same layers for the system bar (the 2026-09-28 user
-	 * decision): every pane a slightly deeper blue and nearly opaque, and
-	 * the white light and sheen fainter, so that the mark stands out on
-	 * the bar's light glass instead of fading into it.
-	 */
-	static const float bar_colours[KL_MARK_LAYERS][4] = {
-		{ 0.455f, 0.600f, 0.925f, 0.92f },
-		{ 0.290f, 0.451f, 0.878f, 0.55f },
-		{ 0.400f, 0.690f, 0.945f, 0.90f },
-		{ 0.145f, 0.408f, 0.890f, 0.90f },
-		{ 0.106f, 0.349f, 0.839f, 0.96f },
-		{ 1.0f, 1.0f, 1.0f, 0.50f },
-		{ 1.0f, 1.0f, 1.0f, 0.18f }
-	};
-	const float (*colours)[4];
 	struct glass_shape shape;
 	const struct glass_glyph *layers;
 	const struct glass_glyph *glyph;
 	struct glass_atlas *atlas;
 	struct kwl_glass *glass;
 	float quad[4];
+	uint32_t colour;
+	unsigned mark_look;
 	unsigned layer;
 
 	/* Nothing without the atlas. */
@@ -4031,10 +4001,14 @@ glass_draw_mark(
 	if (!glass->text)
 		return;
 
-	/* The colours of the look asked for. */
-	colours = splash_colours;
+	/*
+	 * The mark's colours for the look asked for: on the system bar a
+	 * little deeper and more opaque, so that the mark stands out on the
+	 * bar's light glass instead of fading into it.
+	 */
+	mark_look = KL_MARK_LOOK_GLASS;
 	if (look == GLASS_MARK_BAR)
-		colours = bar_colours;
+		mark_look = KL_MARK_LOOK_BAR;
 
 	/*
 	 * The layers rendered nearest the size: the small ones up to half
@@ -4073,8 +4047,11 @@ glass_draw_mark(
 		shape.uv[1] = (float)glyph->y / (float)atlas->height;
 		shape.uv[2] = (float)(glyph->x + glyph->width) / (float)atlas->width;
 		shape.uv[3] = (float)(glyph->y + glyph->height) / (float)atlas->height;
-		memcpy(shape.color, colours[layer], sizeof(shape.color));
-		shape.color[3] *= opacity;
+		colour = kl_mark_colour(mark_look, layer);
+		shape.color[0] = (float)((colour >> 16) & 0xffU) / 255.0f;
+		shape.color[1] = (float)((colour >> 8) & 0xffU) / 255.0f;
+		shape.color[2] = (float)(colour & 0xffU) / 255.0f;
+		shape.color[3] = (float)(colour >> 24) / 255.0f * opacity;
 		shape.set = atlas->image.set;
 		glass_shape_draw(server, command, &shape);
 	}

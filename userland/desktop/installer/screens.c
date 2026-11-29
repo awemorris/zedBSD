@@ -749,20 +749,6 @@ screen_mark(
 	unsigned pixels)
 {
 	/*
-	 * The layers' colours and opacities, the bar's first.  The table is
-	 * constant for the life of the program.
-	 */
-	static const uint32_t colours[KL_MARK_LAYERS][2] = {
-		{ 0xa9c3f6U, 175U },
-		{ 0x7fa2f0U, 90U },
-		{ 0xa3d8faU, 170U },
-		{ 0x3a86f5U, 170U },
-		{ 0x2f7cf3U, 200U },
-		{ 0xffffffU, 170U },
-		{ 0xffffffU, 60U }
-	};
-
-	/*
 	 * The layers at the size drawn last (zero before the first); another
 	 * size renders them again.  They live for the program's run.
 	 */
@@ -781,9 +767,9 @@ screen_mark(
 		layers_pixels = pixels;
 	}
 
-	/* Each layer in its colour. */
+	/* Each layer in its colour of the glass look. */
 	for (layer = 0; layer < KL_MARK_LAYERS; layer++)
-		kl_canvas_mask(&app->canvas, x, y, layers[layer], (int)pixels, (int)pixels, pixels, KL_RGBA(colours[layer][0], colours[layer][1]));
+		kl_canvas_mask(&app->canvas, x, y, layers[layer], (int)pixels, (int)pixels, pixels, kl_mark_colour(KL_MARK_LOOK_GLASS, layer));
 }
 
 /* S1: the mark, what the installer does, the warning, the network, and the probe's state. */
