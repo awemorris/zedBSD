@@ -1,0 +1,210 @@
+.TH SDHCI 4
+.SH NAME
+sdhci \- SD Host Controller with an SD memory card
+.SH SYNOPSIS
+.nf
+CONFIG_DRIVER_ACPI_SDHCI=y    (x86_64)
+/dev/mmcblk\fIU\fP        /dev/mmcblk\fIU\fPp\fIN\fP
+.fi
+.PP
+On x86_64 the driver is built only with
+.BR CONFIG_DRIVER_ACPI_SDHCI=y ,
+which needs
+.BR CONFIG_DRIVER_ACPI=y
+and is on by default for the x86_64 platform.
+On the Raspberry Pi 4 and the Raspberry Pi 5 the driver is always part of the
+kernel.
+.I U
+is the number of the controller, 0 or 1.
+.SH DESCRIPTION
+The
+.B sdhci
+driver runs a host controller that follows the SD Host Controller interface,
+with one SD memory card in its slot, and publishes the card as a disk.
+It is the driver of the SD card slot of the Raspberry Pi 4 and the Raspberry
+Pi 5, where the card is the boot disk, and of the SD host controllers that the
+ACPI tables of a PC describe.
+The driver moves the data through the buffer port of the controller by
+programmed I/O and polls the interrupt status register; it uses no DMA and
+takes no interrupt.
+The registers are reached with 32-bit accesses only.
+.PP
+The card is brought up once, when the controller is attached during the boot.
+The kernel does not watch the slot after that, so a card that is inserted later
+is not found.
+The driver resets the controller, powers the bus at 3.3 V, or at 3.0 V or 1.8 V when the capabilities register
+lists only those, and identifies the card at 400 kHz.
+It reads the size of the card from its CSD, selects the card, and raises the
+clock to the transfer clock, which is 25 MHz; none of the platforms that use
+the driver names another rate.
+It then asks the card for a bus of four data lines, and the bus stays on one
+line when the card refuses.
+A high-capacity card is addressed by block and an older one by byte.
+The card detect line, where the platform gives one, is only reported in the
+boot log; the card is initialized whatever it says.
+.PP
+The card is the disk
+.BR mmcblk0 ,
+or
+.B mmcblk1
+for the second controller, with 512-byte blocks and the size that the CSD gives
+(0xffffffff blocks when the CSD gives none).
+It is marked removable.
+A partition has the name of the disk and
+.BR p
+and its number, as in
+.BR disk (4):
+.BR mmcblk0p1 .
+A request is moved by one multiple-block command per run of up to 128 blocks
+(64 KiB), the controller ending the run itself.
+A flush has nothing to do, since a write is complete when the card has
+programmed it.
+Other requests than reads, writes and flushes, such as discards, are refused
+with
+.BR EOPNOTSUPP ,
+and so is every control request that the disk layer of
+.BR disk (4)
+does not answer itself.
+.PP
+When a run fails, the driver brings the card back to the transfer state, and
+moves the run again one block at a time, with up to three tries for each block.
+A card that cannot be brought back is initialized again.
+When that fails too, the card is marked failed and every later request fails
+with
+.BR EIO .
+.SS Raspberry Pi 4 and Raspberry Pi 5
+The platform takes the address of the controller from the boot handoff and
+attaches it at boot as unit 0.
+The firmware has switched the clocks and pins of the controller on and left the
+card powered; the kernel only maps the registers.
+On the Raspberry Pi 4 the controller is the one the handoff names; if it does
+not answer, and it is the one at 0xfe340000, the kernel tries the one at
+0xfe300000.
+On the Raspberry Pi 5 the handoff also gives the base clock of the controller,
+which the driver uses instead of the one in the capabilities register.
+The disk is the boot device of the platform, with an MBR partition table.
+.PP
+The platform also contains a dispatcher for an interrupt line that SD host
+controllers share.
+It holds at most two handlers, asks each of them whether the interrupt was its
+own, and masks the line when 100000 interrupts in a row are claimed by no
+handler, until a handler is added.
+Only the SDIO host of the on-board Wi-Fi adds itself to it (see
+.BR rpi4-wifi (4)
+and
+.BR rpi5-wifi (4));
+the SD card driver does not, since it takes no interrupt.
+.SS x86_64
+With
+.B CONFIG_DRIVER_ACPI_SDHCI=y
+the kernel walks the ACPI namespace once, after the NVMe and AHCI disks are
+found, for devices whose
+.B _HID
+or
+.B _CID
+is
+.BR PNP0D40 ,
+the EISA identifier of that name,
+.BR INT33BB ,
+.BR INT3436 ,
+.BR INT344D ,
+.B 80860F14
+or
+.BR 80860F16 .
+A device whose
+.B _STA
+says it is not present is skipped.
+The registers are the first memory resource of the
+.B _CRS
+of the device, mapped as uncached device memory.
+At most two controllers are attached, in the order of the namespace, as
+.B mmcblk0
+and
+.BR mmcblk1 .
+.PP
+The attach of an ACPI controller asks the driver to force card detection: after
+the reset the driver sets two bits (0xc0) of the host control register.
+The reason that the source gives is that the card detect of such a platform may
+be a GPIO that the driver does not read.
+An empty slot then shows as a failed initialization.
+.SH DIAGNOSTICS
+.TP
+.B sdhci: base=%p caps=%x present=%x version=%x
+A controller was found; the numbers are its physical address and the
+capabilities, present state and version registers.
+.TP
+.B sdhci: card detect says absent
+.TP
+.B sdhci: card detect failed (%d)
+The card detect line of the slot reported no card, or could not be read.
+The card is looked for anyway.
+.TP
+.B sdhci: CMD8 error=%u irq=%x
+.TP
+.B sdhci: CMD8 response=%x
+The answer of the card to the interface condition command.
+No answer is normal for a card of an older kind.
+.TP
+.B sdhci: csd structure=%u blocks=%llu
+The version of the CSD of the card and the number of blocks taken from it.
+.TP
+.B sdhci: ACMD41 error=%u irq=%x ocr=%x
+The card did not power up in two seconds.
+.TP
+.B sdhci: clock identification %u
+.TP
+.B sdhci: CMD0 %u
+.TP
+.B sdhci: CMD2 %u
+.TP
+.B sdhci: CMD3 %u
+.TP
+.B sdhci: CMD9 %u
+.TP
+.B sdhci: CMD7 %u
+.TP
+.B sdhci: clock transfer %u
+The step of the initialization that failed, with its error number.
+.TP
+.B sdhci: init error=%u status=%x present=%x
+The initialization failed and the controller was left without a disk.
+.TP
+.B sdhci: mmcblkN ready (block addressing)
+.TP
+.B sdhci: mmcblkN ready (byte addressing)
+The card is published as a disk.
+.TP
+.B sdhci: using QEMU legacy-controller fallback
+The Raspberry Pi 4 platform found the card on the controller at 0xfe300000.
+.TP
+.B sdhci: %s of block %llu failed on attempt %u: error %d, interrupt status %x, present state %x
+.TP
+.B sdhci: %s of %u blocks at block %llu failed: error %d, interrupt status %x, auto command error %x, present state %x; moving them one block at a time
+.TP
+.B sdhci: %s of block %llu succeeded on attempt %u
+A transfer failed, or succeeded after a failure.
+.TP
+.B sdhci: the card did not return to the transfer state (error %d); initializing it again
+.TP
+.B sdhci: the card could not be initialized again (error %d); failing every later transfer
+The recovery after a failed transfer.
+The second message marks the card as failed.
+.TP
+.B sdhci: op=%u lba=%llu count=%u error=%d
+A request failed.
+.TP
+.B sdhci-acpi: %s at 0x%llx attached as %s
+An ACPI controller was attached, with its path and register address.
+.TP
+.B sdhci-acpi: %s has no memory resource in _CRS
+.TP
+.B sdhci-acpi: failed to map MMIO 0x%llx for %s (error %d)
+.TP
+.B sdhci-acpi: attach failed at 0x%llx for %s (error %d)
+The controller was skipped.
+.SH SEE ALSO
+.BR disk (4),
+.BR acpi (4),
+.BR dw-mmc (4),
+.BR rpi4-wifi (4),
+.BR rpi5-wifi (4)

@@ -1,0 +1,142 @@
+.TH INTEL-TCO 4
+.SH NAME
+intel-tco \- Intel TCO watchdog timer
+.SH SYNOPSIS
+The driver is part of every kernel of the x86_64 platform, which is also the
+kernel of
+.BR intelmid64 .
+It has no device node.
+It is off unless the boot parameter
+.BI watchdog= seconds
+is given; see
+.BR zedbsd.cfg (5).
+.SH DESCRIPTION
+Some Intel chipsets have a down counter, the TCO timer, that resets the machine
+when it runs out unless software reloads it before.
+This driver uses it as a watchdog for the kernel: while the kernel is running
+well, it reloads the counter often; when the kernel stops, the counter runs
+out and the machine is reset.
+.PP
+The driver binds only two PCI functions, both of vendor Intel: the SMBus
+function of the Alder Lake-P hub (device 51A3H), where the TCO registers are
+behind the base address that the firmware has put in the function's
+configuration space, and the LPC bridge of the ICH9 (device 2918H, which QEMU
+emulates), where they are in the ACPI I/O space.
+On any other chipset the driver does not attach, whatever the boot parameter
+says.
+.SS Boot parameters
+.TP
+.BI watchdog= seconds
+Arm the watchdog so that the machine is reset
+.I seconds
+after the last reload.
+The value is a number from 4 to 600.
+The word
+.B off
+leaves the watchdog off, as if the parameter were absent.
+A value that is not a number, or is outside the range, is refused with a line in
+the log, and the watchdog stays off.
+.TP
+.BI watchdog.stop= seconds
+A test of the watchdog.
+.I seconds
+after the watchdog was armed, every CPU is stopped with its interrupts off, so
+that nothing reloads the counter and the machine must be reset by it.
+The value is a number up to 86400 (a day); a value that is not a number
+or is larger is ignored.
+It has an effect only when
+.B watchdog
+arms the watchdog.
+.PP
+The number of seconds of both has one to six decimal digits.
+.SS Operation
+The counter counts in units of about 0.6 seconds, with a count of 2 to 1023, so the
+time that is programmed is rounded up to whole counts and is limited by them.
+The hub of the 100 Series and later resets the machine shortly after the counter
+first runs out, and the driver loads it for the whole time given.
+The ICH9 resets it when the counter runs out the second time, and the
+driver loads half of the time for each run.
+.PP
+On the hub, the counter counts only while the ACPI timer runs.
+The power management controller has a switch that stops that timer; if the
+switch is set, the driver clears it when it arms the watchdog.
+Where the controller cannot be found, the counter runs only if the timer does.
+.PP
+The driver is started late in the boot, once the PCI functions and the ACPI
+namespace are attached.
+It then lets the counter reset the machine (the firmware may have forbidden
+it), loads the counter, lets it run, and watches for 1.5 seconds that the
+counter does count.
+If it does not, the driver halts it, forbids the reset again, and the watchdog
+stays off.
+The watchdog is also not armed when the board's strap forbids the reset.
+.PP
+The driver starts one kernel thread for each CPU, bound to it.
+Each thread wakes four times in the time that was given.
+When it runs it records that its CPU has run, and the thread that finds that
+every CPU has run since the last reload reloads the counter.
+A CPU that stops taking interrupts, a scheduler that stops, or a panic, which
+halts its CPU with interrupts off, therefore lets the counter run out.
+The threads never end, so once armed the watchdog cannot be turned off.
+.PP
+When the system is put to sleep to idle, the counter is halted, since no thread
+runs to reload it, and it is armed again when the system wakes.
+.SH DIAGNOSTICS
+.TP
+.BI "watchdog: armed, " n " s from the last reload to the reset (TCO at 0x" port ", count " c ", " k " CPUs)"
+The watchdog is armed.
+.TP
+.BI "watchdog: every CPU stops in " n " s, as watchdog.stop= asks"
+.TP
+.B watchdog: stopping every CPU with its interrupts off, as watchdog.stop= asks
+The test of
+.B watchdog.stop
+was set, and is carried out.
+.TP
+.B watchdog: the last reset was the TCO watchdog's
+The status of the counter says that the reset before this boot was made by it.
+.TP
+.B watchdog: watchdog= takes a number of seconds or off; not armed
+.TP
+.BI "watchdog: watchdog= takes " min " to " max " seconds; not armed"
+.TP
+.B watchdog: watchdog.stop= takes a number of seconds; ignored
+.TP
+.BI "watchdog: watchdog.stop= takes at most " max " seconds; ignored"
+A boot parameter was refused.
+.TP
+.B watchdog: the board's strap forbids the reset; not armed
+.TP
+.BI "watchdog: the reset cannot be allowed (" e "); not armed"
+.TP
+.B watchdog: the TCO counter does not count; not armed
+.TP
+.BI "watchdog: the reloading threads cannot start (" e "); not armed"
+.TP
+.B watchdog: the firmware left the TCO registers undecoded
+.TP
+.B watchdog: the firmware gave the TCO registers no base
+.TP
+.B watchdog: the firmware left the ACPI I/O space undecoded
+.TP
+.B watchdog: the firmware gave the ACPI I/O space no base
+.TP
+.B watchdog: the firmware left the chipset configuration space disabled
+The watchdog is not armed, for the reason given.
+.TP
+.BI "watchdog: the ACPI timer's switch is not found (" e "); the counter runs only if the timer does"
+.TP
+.B watchdog: the ACPI timer was stopped; it runs again for the TCO counter
+.TP
+.BI "watchdog: the reset cannot be allowed after the sleep (" e ")"
+.TP
+.BI "watchdog: PCI driver registration failed (" e ")"
+Other events of the driver.
+.SH BUGS
+Only the two chipsets above are known.
+The time between the last reload and the reset is not exact: the counter has a
+coarse unit of about 0.6 seconds.
+.SH SEE ALSO
+.BR zedbsd.cfg (5),
+.BR acpi (4),
+.BR pci (4)

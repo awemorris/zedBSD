@@ -1,0 +1,130 @@
+.TH PS2 4
+.SH NAME
+ps2 \- PS/2 keyboard and mouse of the i8042 controller
+.SH SYNOPSIS
+.nf
+/dev/input/event\fIN\fP
+.fi
+.PP
+The driver is part of every kernel of the x86_64 and i386 platforms.
+The x86_64 kernel is also the kernel of
+.BR intelmid64 .
+It needs the input layer that is described in
+.BR hid (4).
+.SH DESCRIPTION
+The driver serves the keyboard and the mouse that are connected to the i8042
+keyboard controller of a PC, or that the firmware of a laptop and the
+emulators present as such.
+Each is published as an event device of the input layer, a node
+.BI /dev/input/event N
+that a program reads to receive the events in the form of Linux's evdev, as
+described in
+.BR hid (4).
+The events are those of the device, so the programs that read the event
+devices of the USB keyboards and mice read these in the same way.
+.PP
+The controller is at the I/O ports 0x60 (data) and 0x64 (status and command),
+with the keyboard on the interrupt 1 and the mouse on the interrupt 12.
+These are fixed.
+Both devices are published once during boot, after the USB devices are
+enumerated.
+The keyboard is always published.
+The mouse is published only if one answers on the auxiliary port when the driver
+looks, once; a mouse that is plugged in later is not seen.
+The two devices are named
+.B PC/AT PS/2 keyboard
+and
+.BR "PC/AT PS/2 mouse" ,
+and have the physical locations
+.B pcat/i8042/kbd0
+and
+.BR pcat/i8042/aux0 .
+.SS Keyboard
+The driver takes the keys as scan codes of the set 1 that the controller delivers
+when its translation is on; it does not set the keyboard up itself, and it does
+not set its LEDs or its typematic rate.
+It publishes only the keys of a fixed table, and drops the others:
+.IP \(bu 3
+the letters, the digits, and the keys for the minus, equal, brackets, semicolon,
+apostrophe, grave, backslash, comma, dot and slash;
+.IP \(bu 3
+Escape, Backspace, Tab, Enter, the space bar and Caps Lock;
+.IP \(bu 3
+the left and right Shift, the left and right Control, the left and right Alt and
+the left and right Meta (the Windows keys);
+.IP \(bu 3
+F1 to F10;
+.IP \(bu 3
+the arrow keys, Home, End, Page Up, Page Down, Insert and Delete.
+.PP
+The keys that are not in the list, such as F11, F12, the numeric keypad, Num Lock,
+Scroll Lock, Print Screen and Pause, give no event.
+.PP
+A press is the event
+.B EV_KEY
+with the value 1 and a release the value 0.
+When the keyboard repeats a key that is held, the event has the value 2, as
+evdev does, so a program can repeat at its own rate.
+Each key event is followed by
+.BR SYN_REPORT .
+.SS Mouse
+The mouse is started when the first program opens its event device, and
+stopped when the last closes it.
+The open fails with
+.B ENODEV
+when the mouse does not answer.
+On the start the driver sets the defaults and asks for the richer protocols of
+a wheel mouse: after the sample rates 200, 100 and 80 a mouse of the IntelliMouse
+kind answers with the identifier 3 and sends packets of four bytes with a wheel;
+after 200, 200 and 80 one of the IntelliMouse Explorer kind answers with the
+identifier 4 and also has a second, horizontal wheel and two more buttons.
+A mouse that answers neither keeps the three-byte packets.
+The sample rate is then set to 100 per second.
+.PP
+The device declares the events
+.BR REL_X ,
+.BR REL_Y ,
+.BR REL_WHEEL ,
+.BR REL_HWHEEL ,
+and the buttons
+.BR BTN_LEFT ,
+.BR BTN_RIGHT ,
+.BR BTN_MIDDLE ,
+.B BTN_SIDE
+and
+.BR BTN_EXTRA ,
+whatever the mouse is.
+The motion is relative, with the vertical axis turned to the direction of evdev
+(positive downwards).
+A packet whose motion overflowed is dropped.
+A packet that has motion, a wheel step or a button that changed is reported, with
+only the values that changed, followed by
+.BR SYN_REPORT .
+The buttons that are still held when the last reader closes the device are
+released.
+.SH FILES
+.TP
+.BI /dev/input/event N
+The event device of the keyboard or of the mouse.
+.SH DIAGNOSTICS
+.TP
+.BI "input: /dev/input/event" N ": PC/AT PS/2 keyboard"
+.TP
+.BI "input: /dev/input/event" N ": PC/AT PS/2 mouse"
+The device was published.
+.TP
+.B i8042: no mouse on the auxiliary port
+No mouse answered, and no mouse device is published.
+.TP
+.BI "i8042: mouse id=" id " packet=" n
+The mouse was started, with the protocol that its identifier says (0, 3 or 4) and
+the size of its packets.
+.SH BUGS
+The keyboard LEDs and the typematic rate cannot be set.
+The keys outside the table above are not published.
+A mouse is not seen if it is plugged in after the boot.
+.SH SEE ALSO
+.BR hid (4),
+.BR input-bridge (4),
+.BR usb-hid (4),
+.BR system (4)
