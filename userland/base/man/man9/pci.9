@@ -1,0 +1,347 @@
+.TH PCI 9
+.SH NAME
+pci \- the PCI bus interface of kernel drivers
+.SH SYNOPSIS
+.nf
+.B #include <drivers/pci/pci.h>
+.fi
+.SH DESCRIPTION
+The PCI core finds the functions that sit on the PCI buses of the machine,
+offers each of them to the drivers that have been registered, and gives a
+bound driver the services it needs to run its hardware: access to the
+configuration space, the base address registers (BARs), the command register,
+interrupts and power.
+All of it is declared in
+.IR <drivers/pci/pci.h> .
+.PP
+Three kinds of object take part.
+None of them is a structure the caller can look into; the interface passes
+pointers to them.
+.TP
+bus (\fBstruct drv_pci_bus\fP)
+A PCI bus.
+A
+.I root
+bus is created by the driver of a host bridge and is the top of a tree.
+A
+.I secondary
+bus hangs from a bridge function and is created by the core when it finds the
+bridge.
+A bus has a segment number, a bus number and the functions found on it.
+.TP
+device (\fBstruct drv_pci_device\fP)
+One PCI function, which the interface also calls a device.
+The core creates it when a scan finds the function and keeps it for as long
+as its bus exists.
+A function has an address (segment, bus, device, function), the identifiers it
+declares (vendor, product, subsystem vendor, subsystem product, class,
+revision), its BARs, and at most one bound driver.
+.TP
+driver (\fBstruct drv_pci_driver\fP)
+The description of a driver: its name, a table of the identifiers it
+supports and the functions the core calls to attach it to a function, detach
+it, and shut it down, suspend it and resume it.
+The driver owns the structure; the core keeps a pointer to it from the time
+the driver registers until it unregisters.
+.SS Errors
+Every function of this interface that can fail returns 0 on success and a
+positive error number from
+.I <uapi/errno.h>
+on failure.
+The values that functions return for a missing or wrong argument
+.RB ( EINVAL ),
+for a missing object
+.RB ( ENOENT ),
+for an object that is in use
+.RB ( EBUSY ),
+and for a failed access to the hardware
+.RB ( EIO )
+have these meanings throughout; the other pages name the errors that are
+particular to a function.
+Functions that report a value (an identifier, a pointer) return a defined
+substitute for a null argument, which is stated on the page of the function.
+.SS How a driver is bound to a function
+A driver is bound to a function in four steps.
+.IP 1. 4
+The platform code starts the core with
+.BR drv_pci_init (9)
+and a host bridge driver makes the root buses with
+.BR drv_pci_bus_create_root (9).
+.IP 2. 4
+The driver fills in a
+.B struct drv_pci_driver
+and registers it with
+.BR drv_pci_driver_register (9).
+Drivers are normally registered before the buses are scanned, so that the
+scan binds them; a driver that registers later is offered the functions that
+have no driver yet.
+.IP 3. 4
+A scan
+.RB ( drv_pci_bus_scan (9)
+and the functions that call it) reads the identity and the BARs of each new
+function and then offers the function to the registered drivers with
+.BR drv_pci_device_probe (9).
+Each driver is asked how well it matches the function (see
+.BR drv_pci_id_match (9)).
+The driver with the highest score is chosen; of drivers with the same score
+the one registered first is chosen.
+.IP 4. 4
+The core calls the
+.I attach
+function of the chosen driver with the function and the entry of the
+driver's table that matched.
+When
+.I attach
+returns 0 the function is bound: the driver's data pointer is kept with the
+function and
+.BR drv_pci_device_driver (9)
+reports the driver.
+When it returns an error the function stays unbound, and the driver must
+have undone everything it did.
+.PP
+The driver is unbound again by
+.BR drv_pci_device_detach (9),
+which calls the driver's
+.I detach
+function.
+Unregistering a driver detaches it from its functions first.
+A bound function is also shut down by the core before the machine is reset or
+halted
+.RB ( shutdown ),
+and is suspended and resumed around a sleep state
+.RB ( suspend ,
+.IR resume ;
+see
+.BR drv_pci_suspend_all (9)).
+.PP
+A function stays attached to one driver at a time, and the core serializes the
+attach and the detach of a function: while one of them runs on a function, a
+second probe or detach of it returns
+.BR EBUSY .
+.SS Context
+Attach, detach, suspend and resume are called from thread context, and so
+are the functions that allocate memory, map registers or sleep
+.RB ( drv_pci_device_map_bar (9),
+.BR drv_pci_device_establish_irq (9),
+.BR drv_pci_device_set_power_state (9)
+and the like).
+A handler established with
+.BR drv_pci_device_establish_irq (9)
+runs in interrupt context and must not sleep.
+.SS What a driver does in attach
+The order that the drivers of the kernel follow is: claim the BARs the driver
+needs
+.RB ( drv_pci_device_claim_bar (9)),
+map them
+.RB ( drv_pci_device_map_bar (9)),
+enable memory or I/O decoding
+.RB ( drv_pci_device_enable_memory (9)),
+reset the hardware, allocate and establish the interrupts
+.RB ( drv_pci_device_allocate_irqs (9),
+.BR drv_pci_device_establish_irq (9)),
+and turn on bus mastering last
+.RB ( drv_pci_device_set_bus_master (9)).
+The driver keeps its state with
+.BR drv_pci_device_set_driver_data (9).
+Detach does the same in the reverse order: bus mastering off, interrupts
+removed, registers unmapped, BARs released.
+.SS Pages of this interface
+.TP
+.BR drv_pci_init (9)
+Start and stop the core; scan and enumerate everything.
+.TP
+.BR drv_pci_bus_create_root (9)
+Create, scan and destroy buses; the operations table of a host bridge.
+.TP
+.BR drv_pci_driver_register (9)
+Register a driver; the driver structure.
+.TP
+.BR drv_pci_id_match (9)
+The identifier table of a driver and how the core scores a match.
+.TP
+.BR drv_pci_device_probe (9)
+Attach, detach and re-attach a function; deferred probes.
+.TP
+.BR drv_pci_device_set_service (9)
+Stage the publication of a subsystem during attach.
+.TP
+.BR drv_pci_device_driver_data (9)
+The driver bound to a function, its data, and the DMA device.
+.TP
+.BR drv_pci_device_vendor (9)
+Identifiers, address and name of a function.
+.TP
+.BR drv_pci_find_device (9)
+Find a function by address, identifiers or class.
+.TP
+.BR drv_pci_device_bus (9)
+The bus of a function and the bridge of a bus.
+.TP
+.BR drv_pci_device_config_read32 (9)
+Read and write the configuration space.
+.TP
+.BR drv_pci_device_find_capability (9)
+Find a capability or an extended capability.
+.TP
+.BR drv_pci_device_enable (9)
+The command register: I/O, memory and bus mastering.
+.TP
+.BR drv_pci_device_bar (9)
+Describe, assign, resize, claim and release BARs.
+.TP
+.BR drv_pci_device_map_bar (9)
+Map a BAR or a part of it; map the MSI-X table.
+.TP
+.BR drv_pci_device_allocate_irqs (9)
+Allocate interrupt vectors and establish handlers (INTx, MSI, MSI-X).
+.TP
+.BR drv_pci_device_save_state (9)
+Save and restore the configuration; set the power state, wake and D0.
+.TP
+.BR drv_pci_suspend_all (9)
+Suspend and resume every function; the platform power operations.
+.TP
+.BR drv_pci_dump (9)
+Print the device tree; describe a function for
+.IR /dev/system .
+.SH EXAMPLES
+A driver for one fictional function.
+It claims and maps BAR 0, takes one interrupt vector from whichever of
+MSI-X, MSI and the pin the function offers, and turns on bus mastering at the
+end.
+Detach reverses the steps and may be called again if the interrupt cannot be
+removed yet.
+.PP
+.RS
+.nf
+.EX
+#include <drivers/pci/pci.h>
+#include <kern/kmem.h>
+#include <uapi/errno.h>
+
+struct unit {
+	struct drv_pci_mapping regs;
+	struct drv_pci_irq irq;
+	void *cookie;
+};
+
+static int
+unit_interrupt(void *argument)
+{
+	struct unit *unit = argument;
+
+	(void)unit;
+	return 1;
+}
+
+static int
+unit_attach(struct drv_pci_device *device, const struct drv_pci_id *id)
+{
+	struct unit *unit;
+	unsigned count;
+	int error;
+
+	(void)id;
+	unit = kern_calloc(1, sizeof(*unit));
+	if (unit == NULL)
+		return ENOMEM;
+	error = drv_pci_device_claim_bar(device, 0);
+	if (error != 0)
+		goto free_unit;
+	error = drv_pci_device_map_bar(device, 0,
+	    DRV_PCI_MAP_READ | DRV_PCI_MAP_WRITE | DRV_PCI_MAP_NOCACHE,
+	    &unit->regs);
+	if (error != 0)
+		goto release;
+	error = drv_pci_device_enable_memory(device);
+	if (error != 0)
+		goto unmap;
+	error = drv_pci_device_allocate_irqs(device,
+	    DRV_PCI_IRQ_ALLOW_MSIX | DRV_PCI_IRQ_ALLOW_MSI |
+	    DRV_PCI_IRQ_ALLOW_INTX, 1, 1, &unit->irq, &count);
+	if (error != 0)
+		goto unmap;
+	error = drv_pci_device_establish_irq(device, &unit->irq,
+	    unit_interrupt, unit, "unit", &unit->cookie);
+	if (error != 0)
+		goto free_irq;
+	error = drv_pci_device_set_bus_master(device, true);
+	if (error != 0)
+		goto remove_irq;
+	(void)drv_pci_device_set_driver_data(device, unit);
+	return 0;
+
+remove_irq:
+	while (drv_pci_device_disestablish_irq_checked(device,
+	    unit->cookie) == EBUSY)
+		continue;
+free_irq:
+	drv_pci_device_free_irqs(device, &unit->irq, count);
+unmap:
+	drv_pci_device_unmap_bar(device, &unit->regs);
+release:
+	drv_pci_device_release_bar(device, 0);
+free_unit:
+	kern_free(unit);
+	return error;
+}
+
+static int
+unit_detach(struct drv_pci_device *device, unsigned flags)
+{
+	struct unit *unit = drv_pci_device_driver_data(device);
+	int error;
+
+	(void)flags;
+	(void)drv_pci_device_set_bus_master(device, false);
+	error = drv_pci_device_disestablish_irq_checked(device,
+	    unit->cookie);
+	if (error != 0)
+		return error;
+	drv_pci_device_free_irqs(device, &unit->irq, 1);
+	drv_pci_device_unmap_bar(device, &unit->regs);
+	drv_pci_device_release_bar(device, 0);
+	kern_free(unit);
+	return 0;
+}
+
+static const struct drv_pci_id unit_ids[] = {
+	{
+		.vendor = 0x1234,
+		.device = 0x5678,
+		.subvendor = DRV_PCI_ANY_ID,
+		.subdevice = DRV_PCI_ANY_ID,
+	},
+};
+
+static struct drv_pci_driver unit_driver = {
+	.name = "unit",
+	.ids = unit_ids,
+	.id_count = sizeof(unit_ids) / sizeof(unit_ids[0]),
+	.attach = unit_attach,
+	.detach = unit_detach,
+};
+
+int
+unit_register(void)
+{
+	return drv_pci_driver_register(&unit_driver);
+}
+.EE
+.fi
+.RE
+.PP
+The
+.I class_mask
+of the table entry is 0, so the class of the function is not compared; the
+two
+.B DRV_PCI_ANY_ID
+fields leave the subsystem identifiers out of the comparison.
+.SH SEE ALSO
+.BR drv_pci_driver_register (9),
+.BR drv_pci_device_probe (9),
+.BR drv_pci_device_config_read32 (9),
+.BR drv_pci_device_map_bar (9),
+.BR drv_pci_device_allocate_irqs (9),
+.BR kern_malloc (9),
+.BR kern_irq_register_msi (9)

@@ -1,0 +1,164 @@
+.TH DRV_PCI_SUSPEND_ALL 9
+.SH NAME
+drv_pci_suspend_all, drv_pci_resume_all, drv_pci_platform_power_set \- suspend and resume the PCI functions of the machine
+.SH SYNOPSIS
+.nf
+.B #include <drivers/pci/pci.h>
+.PP
+.B struct drv_pci_platform_power {
+.B "    int (*set_state)(void *, struct drv_pci_device *, unsigned);"
+.B "    int (*wake)(void *, struct drv_pci_device *, bool);"
+.B "    void *argument;"
+.B };
+.PP
+.BI "int drv_pci_suspend_all(struct drv_pci_device **" failed ");"
+.B int drv_pci_resume_all(void);
+.BI "void drv_pci_platform_power_set(const struct drv_pci_platform_power *" power ");"
+.fi
+.SH DESCRIPTION
+When the machine goes into a sleep state that keeps memory (the state of the
+machine that is idle but not off), the PCI functions have to be stopped and
+put to sleep, and woken again afterwards.
+The kernel's sleep code calls these functions; a driver takes part through the
+.I suspend
+and
+.I resume
+functions of its
+.B struct drv_pci_driver
+(see
+.BR drv_pci_driver_register (9)).
+Errors are reported as described in
+.BR pci (9).
+.PP
+Both functions are called from the one thread that enters and leaves the sleep
+state, in thread context.
+.SS Suspend
+.B drv_pci_suspend_all
+suspends every function that has a driver, the functions deepest in the bus
+tree first, so that the functions behind a bridge go before the bridge's own
+bus.
+For each function it does the following, in this order:
+.IP 1. 4
+Calls the
+.I suspend
+function of the driver.
+A driver that does not have one cannot be suspended, and the whole suspend
+fails with
+.BR ENOTSUP .
+.IP 2. 4
+Saves the configuration of the function with
+.BR drv_pci_device_save_state (9).
+.IP 3. 4
+If the driver asked for a wake with
+.BR drv_pci_device_set_wake (9),
+sets PME_En in the function and asks the platform to arm the wake.
+.IP 4. 4
+Unless the driver asked with
+.BR drv_pci_device_keep_d0 (9)
+to stay in D0, puts the function in D3hot with
+.BR drv_pci_device_set_power_state (9)
+(a function without a power management capability stays in D0) and asks the
+platform to follow (see below).
+.PP
+A function without a driver is left alone, except for a port above a function
+that has a driver: such a port may lose its bus numbers and windows when the
+function above it sleeps, so only its configuration is saved, after the
+functions behind it have been suspended and before the function above it is.
+.PP
+When a step fails for a function, the steps already taken on it are undone,
+the functions suspended before it are resumed again in the reverse order, and
+the function that failed is stored in
+.I *failed
+(which is set to a null pointer first, and may be null itself); the sleep is
+abandoned rather than entered with a device still running.
+The function returns 0 when all of them sleep, and otherwise the error of the
+step:
+.B ENOTSUP
+for a driver without a
+.I suspend
+function,
+.B EBUSY
+when a suspend is already in effect and has not been resumed,
+.B ENOMEM
+when the list of functions cannot be allocated, or the error of the driver's
+function or of the save.
+.SS Resume
+.B drv_pci_resume_all
+undoes the suspend in the reverse order, shallowest first.
+For each function it asks the platform to give power, puts the function back in
+D0, writes the saved configuration back, disarms the wake, and calls the
+driver's
+.I resume
+function.
+A
+.I resume
+function that returns
+.B ESTALE
+tells that the function lost its state beyond what the core restored; the core
+then detaches the driver and attaches it afresh with
+.BR drv_pci_device_reprobe (9).
+Every function is resumed even when one failed.
+The function returns 0, or the first error, and
+.B EINVAL
+when no suspend is in effect.
+.SS The platform's part
+.B drv_pci_platform_power_set
+gives the core the operations of the platform that go beyond the power
+management of PCI itself; on ACPI these are the function's power
+states and power resources and its wake.
+The platform code calls it once, at start, with a pointer to a structure that
+stays valid; a null pointer means that the platform does nothing more.
+Either member may be null.
+.TP
+.I set_state
+Called with the argument of the structure, the function and the new state:
+.B DRV_PCI_D3_HOT
+after the core has put the function in D3hot, and with
+.B DRV_PCI_D0
+before the core returns it to D0.
+.TP
+.I wake
+Called with the argument, the function and a flag that arms the platform's
+wake of the function (true) or disarms it (false).
+.PP
+An operation returns 0, or
+.B ENOENT
+for a function that the platform knows nothing about, which is not a failure,
+or another error, which is.
+.SH EXAMPLES
+A platform that does not need any power operations except a wake on one
+function.
+.PP
+.RS
+.nf
+.EX
+#include <drivers/pci/pci.h>
+#include <uapi/errno.h>
+
+static int
+board_wake(void *argument, struct drv_pci_device *device, bool arm)
+{
+	(void)argument;
+	(void)arm;
+	if (drv_pci_device_vendor(device) != 0x1234)
+		return ENOENT;
+	return 0;
+}
+
+static const struct drv_pci_platform_power board_power = {
+	.wake = board_wake,
+};
+
+void
+board_power_init(void)
+{
+	drv_pci_platform_power_set(&board_power);
+}
+.EE
+.fi
+.RE
+.SH SEE ALSO
+.BR pci (9),
+.BR drv_pci_driver_register (9),
+.BR drv_pci_device_save_state (9),
+.BR drv_pci_device_probe (9)

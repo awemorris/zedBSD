@@ -1,0 +1,132 @@
+.TH DRV_PCI_DEVICE_SET_SERVICE 9
+.SH NAME
+drv_pci_device_set_service \- stage the publication of a subsystem service during PCI attach
+.SH SYNOPSIS
+.nf
+.B #include <drivers/pci/pci.h>
+.PP
+.B struct drv_pci_service_interface {
+.B "    int (*publish)(struct drv_pci_device *, void *);"
+.B "    int (*unpublish)(struct drv_pci_device *, void *);"
+.B };
+.PP
+.BI "int drv_pci_device_set_service(struct drv_pci_device *" device ,
+.BI "    const struct drv_pci_service_interface *" interface ,
+.BI "    void *" argument ");"
+.fi
+.SH DESCRIPTION
+A driver whose function becomes visible to the rest of the kernel (as a disk,
+a network interface, a sound device, a character device) separates two
+steps: bringing the hardware up, which is the driver's
+.I attach
+function, and making what it provides visible, which is a
+.I service
+that the core publishes once
+.I attach
+has succeeded and unpublishes before the hardware is torn down.
+The order guarantees that no user of the service can reach a function whose
+driver is gone.
+.PP
+.B drv_pci_device_set_service
+is called from the
+.I attach
+function of a driver to stage the service of
+.IR device .
+It stores the pointers
+.I interface
+and
+.IR argument ;
+nothing is published yet.
+Errors are reported as described in
+.BR pci (9).
+.PP
+After
+.I attach
+returns 0 the core calls
+.RI publish( device ", " argument )
+and, if that succeeds, remembers that the service is published.
+If
+.I publish
+fails, it must already have undone whatever it made visible and released the
+references it took; the core then detaches the driver, as
+.BR drv_pci_device_probe (9)
+describes, and returns the error of
+.IR publish .
+When
+.I attach
+fails, the staged service is forgotten and neither function is called.
+.PP
+When the function is detached
+.RB ( drv_pci_device_detach (9)),
+the core calls
+.RI unpublish( device ", " argument )
+first and the driver's
+.I detach
+function afterwards.
+.I unpublish
+stops new uses of the service and waits until the existing ones are done; it
+returns 0 once nothing can reach the hardware through the service any more.
+When it fails it keeps all state and returns an error, the detach fails with
+that error and may be tried again, and it must not allow new operations to
+begin that would make the teardown unbounded.
+.PP
+Neither function frees the driver's instance of the hardware, which is the
+business of the driver's
+.I detach
+function.
+The core serializes
+.I publish
+and
+.I unpublish
+with probe and detach of the function.
+.PP
+The structure
+.I interface
+is not copied, and neither is the object
+.I argument
+points to; both must stay valid until the detach has succeeded.
+.I argument
+may be null.
+.SS Errors
+.TP
+.B EINVAL
+.IR device ,
+.I interface
+or one of its two functions is null, or the driver being attached has no
+.I detach
+function: without it the hardware could not be recovered when
+.I publish
+fails.
+.TP
+.B EBUSY
+The call is not made from the
+.I attach
+function of the driver, or a service is already staged for the function.
+.SH EXAMPLES
+A driver stages the publication of a disk at the end of its attach.
+.PP
+.RS
+.nf
+.EX
+#include <drivers/pci/pci.h>
+
+int disk_publish(struct drv_pci_device *device, void *argument);
+int disk_unpublish(struct drv_pci_device *device, void *argument);
+
+static const struct drv_pci_service_interface disk_service = {
+	.publish = disk_publish,
+	.unpublish = disk_unpublish,
+};
+
+static int
+disk_stage(struct drv_pci_device *device, void *controller)
+{
+	return drv_pci_device_set_service(device, &disk_service, controller);
+}
+.EE
+.fi
+.RE
+.SH SEE ALSO
+.BR pci (9),
+.BR drv_pci_driver_register (9),
+.BR drv_pci_device_probe (9)
