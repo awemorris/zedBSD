@@ -1482,6 +1482,8 @@ vmspace_coalesce_around_locked(
 				region->data_size += next->data_size;
 			region->page_index_retry = 0;
 			(void)vmspace_region_page_index_rebuild(region, 0);
+			/* The merged region leaves the index of regions with the list. */
+			vmspace_region_index_remove(vm, next);
 			region->next = next->next;
 			if (next->file != NULL)
 				(void)file_close(next->file);
