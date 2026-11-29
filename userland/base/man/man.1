@@ -1,0 +1,144 @@
+.TH MAN 1
+.SH NAME
+man \- show the manual pages
+.SH SYNOPSIS
+.B man
+.RB [ \-w ]
+.RI [ section ]
+.IR name " ..."
+.br
+.B man \-k
+.IR keyword " ..."
+.SH DESCRIPTION
+.B man
+finds the manual page of each
+.I name
+and writes it to standard output.
+.PP
+A page is the file
+.IB dir /man section / name . section
+under one of the directories
+.I dir
+named by
+.BR MANPATH .
+When a
+.I section
+operand comes before the names, only that section is searched.
+Without one, the sections are tried in the order 1, 8, 2, 3, 4, 5, 7, 9
+and 6, and in each section the directories of
+.B MANPATH
+are tried in the order they are listed.
+The first page found is the one shown.
+A
+.I name
+that contains a slash is taken as the path of a page file itself.
+.PP
+The first operand is taken as a section only when more names follow it
+and it is a digit from 1 to 9 followed by at most three lower-case
+letters or digits, such as
+.B 3
+or
+.BR 3p .
+.PP
+The pages are written with the man macros and are formatted by
+.B man
+itself; no separate formatter is run.
+Text is filled to the width of the page and indented as the macros ask.
+A page whose first line is
+.B .so
+followed by a path shows the page that path names instead.
+The path is taken from the directory of
+.B MANPATH
+the first page was found in, as in
+.BR ".so man3/printf.3" ;
+a path that starts with a slash or has a
+.B ..
+component is refused, and at most eight links are followed in a row.
+.PP
+When standard output is a terminal, the pages are sent through the pager
+named by
+.BR PAGER ,
+and bold and underlined words are marked for the pager to show.
+Otherwise the pages are written as plain text with no marks.
+.SH OPTIONS
+.TP
+.B \-k
+Take the operands as keywords instead of names.
+For every page whose NAME section contains one of the keywords,
+write one line with the names, the section and the description.
+Case is ignored in the comparison of ASCII letters.
+Pages that are only
+.B .so
+links are left out, since the pages they lead to are listed.
+.TP
+.B \-w
+Write the path of each page found, one per line, instead of the page.
+For a page that is a
+.B .so
+link, the path of the link itself is written, not of the page it leads to.
+.SH ENVIRONMENT
+.TP
+.B MANPATH
+A list of directories separated by colons, searched for the pages.
+An empty entry is skipped.
+When it is not set or is empty,
+.I /usr/share/man
+is used.
+.TP
+.B PAGER
+The command the pages are sent to when standard output is a terminal.
+It is run by the shell.
+When it is not set or is empty,
+.B less
+is used.
+.TP
+.B COLUMNS
+The width of the page in columns.
+When it is not set or does not hold a number, the width of the terminal
+is used, or 80 columns when standard output is not a terminal.
+.SH FILES
+.TP
+.I /usr/share/man/man section / name . section
+The manual pages.
+.SH EXIT STATUS
+.TP
+.B 0
+Every page was found and written, or with
+.BR \-k ,
+at least one page matched.
+.TP
+.B 1
+A page was not found, a page could not be read, the output could not be
+written, no page matched with
+.BR \-k ,
+or the command line was invalid.
+.SH EXAMPLES
+Show the page of
+.BR ls :
+.PP
+.RS
+.EX
+man ls
+.EE
+.RE
+.PP
+Show the page of the
+.B printf
+function rather than the command:
+.PP
+.RS
+.EX
+man 3 printf
+.EE
+.RE
+.PP
+List the pages about directories:
+.PP
+.RS
+.EX
+man \-k directory
+.EE
+.RE
+.SH SEE ALSO
+.BR less (1),
+.BR more (1)
