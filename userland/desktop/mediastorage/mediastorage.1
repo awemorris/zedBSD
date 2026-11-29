@@ -1,0 +1,54 @@
+.TH MEDIASTORAGE 1
+.SH NAME
+mediastorage \- keep the metadata of the media library
+.SH SYNOPSIS
+\fBmediastorage\fR \fBlist\fR | \fBadd\fR \fIpath\fR | \fBadd\-list\fR | \fBapply\fR | \fBremove\-list\fR [\fB\-\-root=\fR\fIpath\fR] [\fB\-\-no\-notify\fR]
+.SH DESCRIPTION
+\fBmediastorage\fR owns the metadata of the photo and video library (\fB~/Pictures/Media\fR); the desktop applications read and change it through the compositor, which runs this program. Each run takes a lock on the library, does one thing, and writes the whole library to standard output as a snapshot: a first line \fB# keiland\-media 1\fR and the root, then a line for each photo (\fBP\fR, with the ID, path, hash, size, times, dimensions, favorite flag, rotation and original) and each album (\fBA\fR). The fields are separated by tabs.
+.SH OPTIONS
+.TP
+\fB\-\-root=\fR\fIpath\fR
+Use this absolute path as the folder of the library instead of \fB~/Pictures/Media\fR; it must be the last argument.
+.TP
+\fB\-\-no\-notify\fR
+Do not tell the compositor that the library changed. The compositor passes this when it runs the program itself, since it tells the watchers on its own.
+.SH OPERANDS
+.TP
+\fBlist\fR
+Write the snapshot only.
+.TP
+\fBadd\fR \fIpath\fR
+Import the photo or video at \fIpath\fR (or every one under a directory).
+.TP
+\fBadd\-list\fR
+Import the paths read from standard input, one on each line, at most 256.
+.TP
+\fBapply\fR
+Read a snapshot from standard input and apply its changes (favorites, albums and so on) to the library.
+.TP
+\fBremove\-list\fR
+Remove the photos whose paths are read from standard input, one on each line.
+.SH ENVIRONMENT
+.TP
+HOME
+Where the library is kept.
+.SH EXIT STATUS
+.TP
+0
+Success.
+.TP
+2
+The usage was wrong.
+.TP
+other
+An error number of the failed operation (for example \fBENOTSUP\fR when nothing could be imported).
+.SH EXAMPLES
+Import a photo:
+.RS
+.EX
+mediastorage add ~/Downloads/holiday.jpg > /dev/null
+.EE
+.RE
+.SH SEE ALSO
+.BR photos (1),
+.BR files (1)
