@@ -1,0 +1,33 @@
+.TH RENICE 1
+.SH NAME
+renice \- change the priority of running processes
+.SH SYNOPSIS
+\fBrenice\fR [\fB\-g\fR|\fB\-p\fR|\fB\-u\fR] \fB\-n\fR \fIincrement\fR \fIID\fR...
+.SH DESCRIPTION
+Add \fIincrement\fR to the nice value of each process, process group or user named by the \fIID\fR operands, and write the old and the new priority of each. A positive increment lowers the priority. The result is limited to the range \-20 to 20.
+.SH OPTIONS
+.TP
+\fB\-p\fR
+The IDs are process IDs (the default).
+.TP
+\fB\-g\fR
+The IDs are process group IDs.
+.TP
+\fB\-u\fR
+The IDs are user names or user IDs.
+.TP
+\fB\-n\fR \fIincrement\fR
+The amount to add; required.
+.SH EXIT STATUS
+0 if every priority was changed, nonzero if one could not be, or the usage was wrong.
+.SH EXAMPLES
+Lower the priority of a process:
+.RS
+.EX
+renice \-n 5 1234
+.EE
+.RE
+.SH SEE ALSO
+.BR nice (1),
+.BR ps (1),
+.BR top (1)

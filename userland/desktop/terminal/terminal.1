@@ -1,0 +1,133 @@
+.TH TERMINAL 1
+.SH NAME
+terminal \- terminal emulator for the desktop
+.SH SYNOPSIS
+.B terminal
+.RB [ \-\-display= \fIname ]
+.RB [ \-\-font= \fIpath ]
+.RB [ \-\-fallback\-font= \fIpath ]
+.RB [ \-\-font\-size= \fIpixels ]
+.RB [ \-\-columns= \fIn ]
+.RB [ \-\-rows= \fIn ]
+.RB [ \-\-command= \fIcommand ]
+.RB [ \-\-token= \fIname ]
+.RB [ \-\-timeout\-s= \fIn ]
+.SH DESCRIPTION
+.B terminal
+is a VT100-compatible terminal emulator that runs in a window of the
+desktop's compositor.
+Each tab runs
+.BR sh (1)
+on a pseudo-terminal, or, with
+.BR \-\-command ,
+runs that command through the shell.
+Shells are told the size of the character grid whenever the window changes
+size.
+The shell's environment has
+.B TERM
+set to
+.B xterm
+unless the setting described below changes it.
+.PP
+The terminal ends when its last shell exits or its window is closed.
+.PP
+Its menus offer, among others, New Window, New Tab, Open SFTP, Open File in
+vi, Close Tab, Close Window, Copy, Paste, Select All, Find, Find Next, Find
+Previous, zoom, and Disable Input Method, with keyboard shortcuts shown
+beside them.
+.PP
+The settings tab edits the user's SSH configuration
+.RB ( ~/.ssh/config ),
+can generate keys in
+.B ~/.ssh
+(a private key is created with mode 0600), and lists
+.BR ~/.ssh/known_hosts .
+A change to the configuration is checked before it is written.
+The tab also keeps the terminal's own settings for the next start (fonts and grid)
+and for the next tab (the shells'
+.BR TERM ),
+in the desktop's settings; options on the command line override them.
+Settings such as the theme (dark, light or high contrast), the font size
+and copy-on-select are kept in
+.BR ~/.config/keiland/terminal.conf .
+.SH OPTIONS
+.TP
+.BI \-\-display= name
+The compositor's socket to connect to.
+.TP
+.BI \-\-font= path
+The font file.
+.TP
+.BI \-\-fallback\-font= path
+The fallback font file.
+.TP
+.BI \-\-font\-size= pixels
+The font size in pixels, at least 6 and at most 96 (default 16).
+.TP
+.BI \-\-columns= n
+Columns of the window when it opens (default 90).
+.TP
+.BI \-\-rows= n
+Rows of the window when it opens (default 28).
+.TP
+.BI \-\-command= command
+Run
+.I command
+in place of an interactive shell.
+.TP
+.BI \-\-token= name
+A name for this run in the lines the terminal writes to standard output
+(default
+.BR term ).
+.TP
+.BI \-\-timeout\-s= n
+Close the terminal after at most
+.I n
+seconds; 0, the default, means no limit.
+.PP
+Every outcome of a run is written as a line on standard output beginning
+with
+.BR ZTERM ,
+for programs that drive the terminal:
+.B ZTERM DONE
+on a normal end, and
+.B ZTERM FAILED
+naming what failed otherwise.
+.SH FILES
+.TP
+.B ~/.ssh/config
+Edited from the settings tab.
+.TP
+.B ~/.config/keiland/terminal.conf
+The terminal's saved settings.
+.SH EXIT STATUS
+.TP
+.B 0
+The terminal ended normally.
+.TP
+.B 1
+It could not run.
+.TP
+.B 2
+The command line was invalid.
+.SH EXAMPLES
+Open a terminal with a larger grid:
+.PP
+.RS
+.EX
+terminal \-\-columns=120 \-\-rows=40
+.EE
+.RE
+.PP
+Run one command in a terminal window:
+.PP
+.RS
+.EX
+terminal \-\-command='top'
+.EE
+.RE
+.SH SEE ALSO
+.BR sh (1),
+.BR ssh (1),
+.BR vi (1),
+.BR textedit (1)

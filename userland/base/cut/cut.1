@@ -1,0 +1,54 @@
+.TH CUT 1
+.SH NAME
+cut \- select parts of each line
+.SH SYNOPSIS
+\fBcut\fR \fB\-b\fR \fIlist\fR [\fB\-n\fR] [\fIfile\fR...]
+.br
+\fBcut\fR \fB\-c\fR \fIlist\fR [\fIfile\fR...]
+.br
+\fBcut\fR \fB\-f\fR \fIlist\fR [\fB\-d\fR \fIdelim\fR] [\fB\-s\fR] [\fIfile\fR...]
+.SH DESCRIPTION
+Write selected parts of each line of each \fIfile\fR, or of standard input. A \fIlist\fR is positions and ranges (\fBN\fR, \fBN\-M\fR, \fB\-M\fR, \fBN\-\fR) separated by commas or blanks, counted from 1. What is selected is written in the order of the line, each part once, whatever order the list gives.
+.PP
+In the C locale a character is a byte, so \fB\-c\fR is the same as \fB\-b\fR and \fB\-n\fR changes nothing. Fields are separated by the delimiter, a tab by default, and written with it. A line without the delimiter is written whole, unless \fB\-s\fR is given.
+.SH OPTIONS
+.TP
+\fB\-b\fR \fIlist\fR
+Select bytes.
+.TP
+\fB\-c\fR \fIlist\fR
+Select characters.
+.TP
+\fB\-f\fR \fIlist\fR
+Select fields.
+.TP
+\fB\-d\fR \fIdelim\fR
+The field delimiter.
+.TP
+\fB\-s\fR
+Do not write lines that have no delimiter.
+.TP
+\fB\-n\fR
+Accepted with \fB\-b\fR; it changes nothing.
+.TP
+\fB\-\-complement\fR
+Select what the list does not.
+.TP
+\fB\-\-output\-delimiter=\fR\fIstring\fR
+Join fields (and byte ranges) with \fIstring\fR.
+.TP
+\fB\-z\fR
+Lines end with a NUL byte.
+.SH EXIT STATUS
+0 on success, nonzero on an error.
+.SH EXAMPLES
+List user names:
+.RS
+.EX
+cut \-d: \-f1 /etc/passwd
+.EE
+.RE
+.SH SEE ALSO
+.BR paste (1),
+.BR awk (1),
+.BR sort (1)

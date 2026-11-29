@@ -1,0 +1,46 @@
+.TH UNIQ 1
+.SH NAME
+uniq \- report or filter out repeated lines
+.SH SYNOPSIS
+\fBuniq\fR [\fB\-c\fR|\fB\-d\fR|\fB\-u\fR] [\fB\-iz\fR] [\fB\-f\fR \fIfields\fR] [\fB\-s\fR \fIchars\fR] [\fB\-w\fR \fIchars\fR] [\fIinput\fR [\fIoutput\fR]]
+.SH DESCRIPTION
+Read the input, compare adjacent lines, and write each group of equal lines once. The input is standard input if no \fIinput\fR is given or it is \fB\-\fR, and output goes to \fIoutput\fR if given.
+.PP
+Before comparing, \fB\-f\fR skips fields (a field is blanks followed by non\-blanks) and \fB\-s\fR skips characters.
+.SH OPTIONS
+.TP
+\fB\-c\fR
+Write the size of each group before the line, padded to 7 columns.
+.TP
+\fB\-d\fR
+Write only groups of more than one line.
+.TP
+\fB\-u\fR
+Write only groups of exactly one line.
+.TP
+\fB\-f\fR \fIfields\fR
+Skip this many fields before comparing.
+.TP
+\fB\-s\fR \fIchars\fR
+Skip this many characters before comparing.
+.TP
+\fB\-w\fR \fIchars\fR
+Compare at most this many characters.
+.TP
+\fB\-i\fR
+Ignore case.
+.TP
+\fB\-z\fR
+Lines end with a NUL byte.
+.SH EXIT STATUS
+0 on success, nonzero on an error.
+.SH EXAMPLES
+Count the distinct lines:
+.RS
+.EX
+sort log.txt | uniq \-c
+.EE
+.RE
+.SH SEE ALSO
+.BR sort (1),
+.BR comm (1)

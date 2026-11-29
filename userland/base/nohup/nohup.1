@@ -1,0 +1,31 @@
+.TH NOHUP 1
+.SH NAME
+nohup \- run a command immune to hangups
+.SH SYNOPSIS
+\fBnohup\fR \fIutility\fR [\fIargument\fR...]
+.SH DESCRIPTION
+Run \fIutility\fR with \fBSIGHUP\fR ignored. If standard output is a terminal, the output is appended to \fBnohup.out\fR in the current directory, or to \fB$HOME/nohup.out\fR if that cannot be opened, and the file used is named on standard error. If standard error is a terminal it goes where standard output goes. A terminal on standard input is replaced by \fB/dev/null\fR.
+.SH FILES
+.TP
+nohup.out
+Output of the utility when standard output is a terminal.
+.SH EXIT STATUS
+.TP
+126
+The utility was found but could not be run.
+.TP
+127
+The utility could not be found, or \fBnohup\fR itself failed.
+.TP
+other
+The exit status of the utility.
+.SH EXAMPLES
+Keep a job running after logout:
+.RS
+.EX
+nohup make all &
+.EE
+.RE
+.SH SEE ALSO
+.BR sh (1),
+.BR kill (1)

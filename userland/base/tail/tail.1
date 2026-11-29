@@ -1,0 +1,47 @@
+.TH TAIL 1
+.SH NAME
+tail \- copy the last part of files
+.SH SYNOPSIS
+\fBtail\fR [\fB\-fqvz\fR] [\fB\-c\fR \fInumber\fR|\fB\-n\fR \fInumber\fR] [\fIfile\fR...]
+.br
+\fBtail\fR \fB\-\fR\fInumber\fR | \fB+\fR\fInumber\fR [\fIfile\fR]
+.SH DESCRIPTION
+Write the last lines of each \fIfile\fR, or of standard input: ten lines by default. \fInumber\fR is the count of lines (or bytes with \fB\-c\fR) from the end; with a leading \fB+\fR it is instead the line or byte, counted from 1, at which to start. With several files each is preceded by a header \fB==> name <==\fR.
+.PP
+A \fInumber\fR may carry a unit: \fBb\fR, \fBkB\fR, \fBK\fR, \fBMB\fR, \fBM\fR and so on. Options may follow operands unless POSIXLY_CORRECT is set.
+.SH OPTIONS
+.TP
+\fB\-f\fR, \fB\-F\fR
+After copying, keep waiting and copy what is added to the last file, which must be a regular file.
+.TP
+\fB\-n\fR \fInumber\fR
+Lines.
+.TP
+\fB\-c\fR \fInumber\fR
+Bytes.
+.TP
+\fB\-q\fR
+Never write headers.
+.TP
+\fB\-v\fR
+Always write headers.
+.TP
+\fB\-z\fR
+Lines end with a NUL byte.
+.SH ENVIRONMENT
+.TP
+POSIXLY_CORRECT
+If set, options after the first operand are operands.
+.SH EXIT STATUS
+0 on success, nonzero on an error.
+.SH EXAMPLES
+Watch a log:
+.RS
+.EX
+tail \-f /var/log/messages
+.EE
+.RE
+.SH SEE ALSO
+.BR head (1),
+.BR cat (1),
+.BR tac (1)

@@ -1,0 +1,178 @@
+.TH DHCPC 8
+.SH NAME
+dhcpc \- DHCP client
+.SH SYNOPSIS
+.B dhcpc
+.RB [ \-v ]
+.RB [ \-t
+.IR seconds ]
+.RI [ interface ]
+.br
+.B dhcpc
+.RB { \-R | \-B | \-V }
+.RB [ \-l
+.IR seconds ]
+.RB [ \-k ]
+.RB [ \-v ]
+.RB [ \-t
+.IR seconds ]
+.RI [ interface ]
+.br
+.B dhcpc
+.B \-X
+.RB [ \-v ]
+.RI [ interface ]
+.br
+.B dhcpc
+.B \-6
+.RB [ \-i | \-r | \-D ]
+.RB [ \-n ]
+.RB [ \-v ]
+.RB [ \-t
+.IR seconds ]
+.RI [ interface ]
+.SH DESCRIPTION
+.B dhcpc
+configures a network interface from a DHCP server.
+It runs once and exits; it does not stay resident.
+.BR networkd (8)
+runs it to obtain a lease and again to renew or rebind the lease as its
+times come.
+.PP
+Without a mode option,
+.B dhcpc
+obtains a new IPv4 lease on
+.IR interface .
+It sets the interface's address, netmask and broadcast address, installs a
+default route, writes the name servers to
+.BR /etc/resolv.conf ,
+and records the lease in
+.BR /var/db/dhcpc/\fIinterface\fB.dhcp4 .
+If no
+.I interface
+is named, the one broadcast-capable interface is used; the command fails if
+there is none or more than one.
+.PP
+The modes
+.BR \-R ,
+.BR \-B
+and
+.BR \-V
+refresh the lease recorded for the interface; at most one of them may be
+given.
+.B \-X
+takes off what an ended lease had configured.
+.PP
+With
+.BR \-6
+the client uses DHCPv6 on the interface instead: a request over UDP to the
+All_DHCP_Relay_Agents_and_Servers address from the interface's link-local
+address, without Rapid Commit.
+A lease recorded earlier is renewed with its server, or rebound with any
+server, before a new one is solicited.
+The address taken is a /128 with the lease's lifetimes.
+.SH OPTIONS
+.TP
+.B \-v
+Report each step.
+.TP
+.BI \-t " seconds"
+Give up after this many seconds (1 to 3600; the default is 15).
+.TP
+.B \-R
+Renew the recorded lease with the server that granted it.
+.TP
+.B \-B
+Rebind the recorded lease with any server.
+.TP
+.B \-V
+Ask again for the recorded address.
+.TP
+.BI \-l " seconds"
+With
+.BR \-V ,
+the number of seconds the caller knows the lease still has.
+.TP
+.B \-k
+With a refresh mode, leave the interface to its owner: report the outcome
+but do not apply a changed configuration nor take off a lost one.
+.TP
+.B \-X
+Take off what an ended lease configured.
+.TP
+.B \-6
+Use DHCPv6.
+.TP
+.B \-i
+With
+.BR \-6 ,
+ask only for information (such as name servers), not for an address.
+.TP
+.B \-r
+With
+.BR \-6 ,
+release the lease and remove its address.
+.TP
+.B \-D
+With
+.BR \-6 ,
+decline the lease's address (another node has it) before soliciting another.
+.TP
+.B \-n
+With
+.BR \-6 ,
+do not touch
+.BR /etc/resolv.conf .
+.SH FILES
+.TP
+.B /var/db/dhcpc/\fIinterface\fB.dhcp4
+The recorded IPv4 lease.
+.TP
+.B /var/db/dhcpc/\fIinterface\fB.dhcp6
+The recorded DHCPv6 lease.
+.TP
+.B /var/db/dhcpc/duid
+The client's DHCPv6 identifier.
+.TP
+.B /etc/resolv.conf
+Name servers learned from the lease are written here.
+.SH EXIT STATUS
+.TP
+.B 0
+A lease was obtained, or a refresh extended the lease as it was.
+.TP
+.B 1
+No server answered, or an error occurred; the interface is left as it was.
+.TP
+.B 2
+The command line was invalid.
+.TP
+.B 3
+A refresh mode: the server changed the configuration (applied unless
+.BR \-k ).
+.TP
+.B 4
+A refresh mode: the lease is gone, because it was refused, ended or not
+recorded (taken off unless
+.BR \-k ).
+.SH EXAMPLES
+Obtain a lease on one interface, with a 30 second limit:
+.PP
+.RS
+.EX
+dhcpc \-t 30 en0
+.EE
+.RE
+.PP
+Renew the lease and report only the result:
+.PP
+.RS
+.EX
+dhcpc \-R \-k en0
+.EE
+.RE
+.SH SEE ALSO
+.BR ifconfig (8),
+.BR route (8),
+.BR networkd (8),
+.BR net (8)

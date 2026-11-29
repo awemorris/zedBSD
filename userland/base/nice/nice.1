@@ -1,0 +1,38 @@
+.TH NICE 1
+.SH NAME
+nice \- run a command with a changed scheduling priority
+.SH SYNOPSIS
+\fBnice\fR [\fB\-n\fR \fIincrement\fR] \fIutility\fR [\fIargument\fR...]
+.SH DESCRIPTION
+Run \fIutility\fR with its niceness raised by \fIincrement\fR, 10 if \fB\-n\fR is not given. A positive value lowers the priority. The options end at \fB\-\-\fR or at the utility.
+.SH OPTIONS
+.TP
+\fB\-n\fR \fIincrement\fR
+The amount added to the niceness.
+.SH EXIT STATUS
+.TP
+1
+The priority could not be changed.
+.TP
+2
+The command line was invalid.
+.TP
+126
+The utility was found but could not be run.
+.TP
+127
+The utility could not be found.
+.TP
+other
+The exit status of the utility.
+.SH EXAMPLES
+Run a build at low priority:
+.RS
+.EX
+nice \-n 15 make
+.EE
+.RE
+.SH SEE ALSO
+.BR renice (1),
+.BR ps (1),
+.BR top (1)

@@ -1,0 +1,37 @@
+.TH FGREP 1
+.SH NAME
+fgrep \- search files for lines that match a fixed string
+.SH SYNOPSIS
+.B fgrep
+.RI [ options ]
+.I pattern_list
+.RI [ file ...]
+.SH DESCRIPTION
+.B fgrep
+runs
+.BR grep (1)
+with the option
+.B \-F
+and the same arguments, so patterns are fixed strings.
+It exists for scripts that still use the historical name;
+.B grep \-F
+is the standard form.
+.SH OPTIONS
+See
+.BR grep (1).
+.SH EXIT STATUS
+The exit status is that of
+.BR grep (1).
+It is 2 if
+.B grep
+cannot be run.
+.SH EXAMPLES
+.PP
+.RS
+.EX
+fgrep 'hal_init' /usr/src/main.c
+.EE
+.RE
+.SH SEE ALSO
+.BR grep (1),
+.BR egrep (1)

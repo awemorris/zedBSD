@@ -1,0 +1,81 @@
+.TH XARGS 1
+.SH NAME
+xargs \- construct argument lists and run a utility
+.SH SYNOPSIS
+\fBxargs\fR [\fB\-prtx\fR] [\fB\-0\fR|\fB\-E\fR \fIeofstr\fR] [\fB\-I\fR \fIreplstr\fR|\fB\-L\fR \fInumber\fR|\fB\-n\fR \fInumber\fR] [\fB\-s\fR \fIsize\fR] [\fIutility\fR [\fIargument\fR...]]
+.SH DESCRIPTION
+Read arguments from standard input and run \fIutility\fR, \fBecho\fR if none is named, with them appended to the given arguments, as many times as the arguments need.
+.PP
+Without \fB\-0\fR arguments are separated by blanks and newlines; single quotes, double quotes and backslashes quote, and an argument equal to the \fB\-E\fR string ends the input. With \fB\-0\fR each NUL byte ends one argument and no other byte is special.
+.SH OPTIONS
+.TP
+\fB\-n\fR \fInumber\fR
+Use at most this many arguments in each run.
+.TP
+\fB\-L\fR \fInumber\fR
+Use at most this many input lines in each run.
+.TP
+\fB\-s\fR \fIsize\fR
+Limit the bytes of the command line, counted as the utility name and each argument with its terminating NUL.
+.TP
+\fB\-I\fR \fIreplstr\fR
+Run the utility once for each input line, replacing \fIreplstr\fR in the initial arguments with the line.
+.TP
+\fB\-t\fR
+Write each command line to standard error first.
+.TP
+\fB\-p\fR
+Write each command line and ask on \fB/dev/tty\fR whether to run it.
+.TP
+\fB\-r\fR
+Run nothing if the input has no argument at all.
+.TP
+\fB\-x\fR
+Exit if a command line cannot fit within the size limit.
+.TP
+\fB\-0\fR, \fB\-\-null\fR
+Arguments end with a NUL byte.
+.TP
+\fB\-E\fR \fIeofstr\fR
+The string that ends the input.
+.TP
+\fB\-d\fR \fIdelim\fR
+Separate arguments by this character (or \fB\en\fR, \fB\et\fR, \fB\e\e\fR, \fB\e0\fR, \fB\ex\fR\fIHH\fR, \fB\e\fR\fIooo\fR), with no quoting.
+.TP
+\fB\-P\fR \fIn\fR
+Run up to \fIn\fR utilities at once (0 for no limit).
+.TP
+\fB\-a\fR \fIfile\fR
+Read the arguments from \fIfile\fR, leaving standard input to the utility.
+.TP
+\fB\-o\fR
+Give the utility \fB/dev/tty\fR as its standard input.
+.SH EXIT STATUS
+.TP
+0
+Every run succeeded.
+.TP
+123
+A utility exited with a status from 1 to 254.
+.TP
+124
+A utility exited with status 255.
+.TP
+125
+A utility was killed by a signal.
+.TP
+126
+The utility was found but could not be run.
+.TP
+127
+The utility could not be found.
+.SH EXAMPLES
+Count the lines of many files:
+.RS
+.EX
+find . \-name '*.c' | xargs wc \-l
+.EE
+.RE
+.SH SEE ALSO
+.BR find (1),
+.BR sh (1)

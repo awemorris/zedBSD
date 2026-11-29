@@ -1,0 +1,280 @@
+.TH SH 1
+.SH NAME
+sh \- the command interpreter
+.SH SYNOPSIS
+.B sh
+.RB [ \-abCefhimnpsuvx ]
+.RB [ \-o
+.IR option ]
+.RB [ +o
+.IR option ]
+.I command_file
+.RI [ argument ...]
+.br
+.B sh
+.RB [ options ]
+.B \-c
+.I command_string
+.RI [ command_name
+.RI [ argument ...]]
+.br
+.B sh
+.RB [ options ]
+.B \-s
+.RI [ argument ...]
+.SH DESCRIPTION
+.B sh
+is a command interpreter for the POSIX shell command language.
+It reads commands from a script file, from the string given to
+.BR \-c ,
+from standard input, or from the terminal, and runs them.
+.PP
+With
+.B \-c
+the first operand is the command string; the next, if any, becomes
+.B $0
+and the rest become the positional parameters.
+With a
+.I command_file
+operand the commands are read from that file, and
+.B $0
+is its name.
+Without either, or with
+.BR \-s ,
+commands are read from standard input.
+.PP
+A shell that reads from a terminal on both standard input and standard
+error is interactive: it has job control (the
+.B monitor
+option), prints a prompt, offers line editing, command history and
+completion, and handles signals itself.
+.PP
+Besides the POSIX shell language the shell has arithmetic expansion,
+aliases, shell functions, the
+.B local
+and
+.B declare
+builtins, and a
+.B pipefail
+option.
+.SH OPTIONS
+Options are read from the start of the command line up to the first
+operand.
+A word starting with
+.B \-
+turns options on and a word starting with
+.B +
+turns them off.
+.B \-\-
+ends the options.
+A lone
+.B \-
+ends the options and turns off
+.B xtrace
+and
+.BR verbose .
+.PP
+At startup these are accepted in addition to the options of the
+.B set
+builtin:
+.TP
+.B \-c
+Read commands from the first operand.
+.TP
+.B \-l
+Make this a login shell.
+.TP
+.B \-s
+Read commands from standard input.
+.PP
+The options below are set at startup with
+.BI \-o " name"
+or a letter, and by the
+.B set
+builtin:
+.TP
+.BR \-a ", " allexport
+Export every variable that is assigned.
+.TP
+.BR \-b ", " notify
+Report the end of background jobs at once.
+.TP
+.BR \-C ", " noclobber
+Do not overwrite existing files with the
+.B >
+redirection.
+.TP
+.BR \-e ", " errexit
+Exit when a command fails.
+.TP
+.BR \-f ", " noglob
+Do not expand file name patterns.
+.TP
+.BR \-i ", " interactive
+The shell is interactive.
+.TP
+.BR \-m ", " monitor
+Job control is on.
+.TP
+.BR \-n ", " noexec
+Read commands but do not run them.
+.TP
+.BR \-u ", " nounset
+Treat an unset variable as an error.
+.TP
+.BR \-v ", " verbose
+Write input lines to standard error as they are read.
+.TP
+.BR \-x ", " xtrace
+Write each command to standard error as it is run, preceded by the
+value of
+.BR PS4 .
+.TP
+.B ignoreeof
+Do not exit at the end of the input of an interactive shell.
+.TP
+.B vi, emacs
+Select the editing style of the command line.
+.TP
+.B pipefail
+A pipeline fails if any command in it fails.
+.TP
+.BR \-h ", " hashall ", " \-p ", " privileged ", " nolog ", " debug
+Accepted, but they change nothing.
+.SH BUILTIN COMMANDS
+These commands are built into the shell:
+.PP
+.RS
+.nf
+\&.  :  [  alias  bg  break  builtin  cd  chdir  clear
+command  continue  declare  dirs  echo  eval  exec  exit
+export  false  fc  fg  getopts  hash  help  jobs  kill  let
+local  popd  printf  pushd  pwd  read  readonly  return
+set  shift  source  test  times  trap  true  type
+typeset  ulimit  umask  unalias  unset  wait
+.fi
+.RE
+.PP
+.BR set ,
+.BR export ,
+.BR exit ,
+.BR eval ,
+.BR exec ,
+.BR break ,
+.BR continue ,
+.BR return ,
+.BR shift ,
+.BR trap ,
+.BR unset ,
+.BR times ,
+.BR \&.
+and
+.B :
+are special builtins.
+.B help
+lists the builtins.
+.SH STARTUP
+A login shell (one started with
+.B \-l
+or whose name begins with
+.BR \- )
+reads and runs
+.B /etc/profile
+and then
+.BR $HOME/.profile ,
+if they exist.
+An interactive shell then reads the file named by the environment
+variable
+.BR ENV .
+.PP
+When variables are not set at startup the shell sets
+.B PATH
+to
+.BR /bin:/sbin:/usr/bin:/usr/sbin ,
+.B TERM
+to
+.B zed
+(interactive shells only),
+.B PS2
+to
+.BR "> " ,
+.B PS4
+to
+.BR "+ " ,
+and
+.B PS1
+to
+.B "$ "
+for a shell that is not interactive.
+.B IFS
+is always reset to space, tab and newline.
+.B OPTIND
+starts at 1, and
+.B PPID
+is the parent's process ID.
+An interactive shell without
+.B PS1
+shows the prompt
+.IB user @ host : directory $
+with the home directory written as
+.BR ~ .
+.SH ENVIRONMENT
+.TP
+.B ENV
+A file run by an interactive shell at startup.
+.TP
+.B HISTFILE
+The file where the command history is kept.
+The default is
+.BR $HOME/.sh_history ;
+an empty value keeps no file.
+.TP
+.B HISTSIZE
+The number of history lines kept (128 by default).
+.TP
+.B HOME, PATH, PS1, PS2, PS4, IFS, OPTIND, PPID, TERM
+As described above and in the POSIX shell language.
+.SH FILES
+.TP
+.B /etc/profile
+Read by a login shell.
+.TP
+.B $HOME/.profile
+Read by a login shell after
+.BR /etc/profile .
+.TP
+.B $HOME/.sh_history
+Default history file of an interactive shell.
+.SH EXIT STATUS
+The exit status of the shell is that of the last command run.
+.TP
+.B 2
+A usage error, a syntax error in a script, or a bad option.
+.TP
+.B 126
+The script file could not be opened.
+.TP
+.B 127
+The script file does not exist.
+.SH EXAMPLES
+Run a command string:
+.PP
+.RS
+.EX
+sh \-c 'echo "$1 world"' sh hello
+.EE
+.RE
+.PP
+Run a script and trace it:
+.PP
+.RS
+.EX
+sh \-x ./build.sh
+.EE
+.RE
+.SH SEE ALSO
+.BR test (1),
+.BR printf (1),
+.BR kill (1),
+.BR env (1),
+.BR login (1)

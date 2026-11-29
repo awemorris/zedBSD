@@ -1,0 +1,105 @@
+.TH NETWORKD 8
+.SH NAME
+networkd \- the network configuration daemon
+.SH SYNOPSIS
+.B networkd
+.SH DESCRIPTION
+.B networkd
+configures and supervises the machine's wired and wireless network
+interfaces.
+It takes no options.
+It is started at boot as a service by
+.BR init (8).
+.PP
+The daemon holds the network configuration in
+.B /etc/net.conf
+(edited with
+.BR net (8))
+and acts on it in the background.
+It watches the kernel's route socket for changes, such as a cable being
+plugged in or removed or a device appearing or leaving, and for IPv6 Router
+Advertisements.
+It carries out its work by running
+.BR ifconfig (8),
+.BR route (8),
+.BR dhcpc (8)
+and
+.BR wifi (8).
+.PP
+For a wired interface it applies a static IPv4 address, or obtains a lease with
+.BR dhcpc (8)
+and keeps it refreshed: renewed at the lease's first timer, rebound at the
+second, and given up at its end.
+A wired interface whose cable is out keeps its lease until the lease ends,
+so that a cable plugged in again asks for the same address.
+When several interfaces have configuration, the wired interface is
+preferred to Wi-Fi for the default route and the resolver.
+.PP
+For IPv6 it turns IPv6 on or off per interface as
+.B net.conf
+says, gives the interface a link-local address with a stable identifier,
+and from each Router Advertisement derives stable and temporary addresses
+for the advertised prefixes, the default route, and name servers
+(RDNSS) that it merges into
+.BR /etc/resolv.conf .
+.PP
+It also manages Wi-Fi: scanning, connecting and the saved networks, and
+the Wi-Fi radio's on or off state.
+It runs the Wi-Fi work in a child process and follows the machine's sleep
+and wake.
+A configuration can be applied as a confirmed commit, which is rolled back
+unless it is confirmed within a time (at most 1440 minutes).
+.SS Control socket
+Clients (in particular
+.BR net (8))
+talk to
+.B networkd
+through the socket
+.BR /run/networkd.sock ,
+which is created with mode 0660 and the group
+.B network
+(group ID 69).
+The daemon checks the credentials of the peer of every connection.
+Members of the
+.B network
+group may ask for wired and Wi-Fi changes as well as the superuser.
+.SH SIGNALS
+.TP
+.B SIGTERM, SIGINT
+Stop the daemon.
+.TP
+.B SIGHUP
+Ignored.
+.SH FILES
+.TP
+.B /etc/net.conf
+The network configuration.
+.TP
+.B /run/networkd.sock
+The control socket.
+.TP
+.B /etc/resolv.conf
+Written with the name servers of the active configuration.
+.TP
+.B /var/db/dhcpc/
+Lease records kept by
+.BR dhcpc (8).
+.TP
+.B /var/db/networkd/ipv6-secret
+The secret from which stable IPv6 identifiers are derived.
+.TP
+.B /var/db/wifi-off
+Present while Wi-Fi was last turned off by request; Wi-Fi stays off at boot
+while it is there.
+.SH EXIT STATUS
+.B networkd
+runs until it is stopped.
+It exits with status 1 if it cannot create its control socket or the route
+socket.
+.SH SEE ALSO
+.BR net (8),
+.BR ifconfig (8),
+.BR route (8),
+.BR dhcpc (8),
+.BR wifi (8),
+.BR init (8)

@@ -1,0 +1,55 @@
+.TH ID 1
+.SH NAME
+id \- write user and group identity
+.SH SYNOPSIS
+\fBid\fR [\fIuser\fR...]
+.br
+\fBid\fR \fB\-G\fR [\fB\-n\fR] [\fIuser\fR...]
+.br
+\fBid\fR \fB\-g\fR [\fB\-nr\fR] [\fIuser\fR...]
+.br
+\fBid\fR \fB\-u\fR [\fB\-nr\fR] [\fIuser\fR...]
+.SH DESCRIPTION
+Write the user and group IDs of the calling process, or, with a \fIuser\fR operand, of that user as found in the user and group databases. Each named user gets its own line.
+.PP
+The default output is
+.PP
+\fBuid=\fR\fIn\fR(\fIname\fR) \fBgid=\fR\fIn\fR(\fIname\fR) [\fBeuid=\fR...] [\fBegid=\fR...] [\fBgroups=\fR...]
+.PP
+where the effective IDs appear only when they differ from the real ones. A name that cannot be found is left out together with its parentheses. The group list starts with the real group, then the effective group when it differs, then the other supplementary groups.
+.SH OPTIONS
+.TP
+\fB\-u\fR
+Write only the effective user ID.
+.TP
+\fB\-g\fR
+Write only the effective group ID.
+.TP
+\fB\-G\fR
+Write only the group IDs: real, effective, then supplementary.
+.TP
+\fB\-r\fR
+With \fB\-u\fR or \fB\-g\fR, write the real ID instead of the effective one.
+.TP
+\fB\-n\fR
+Write the name instead of the number.
+.SH EXIT STATUS
+0 on success, nonzero if a user cannot be found or the options are invalid.
+.SH EXAMPLES
+Show the identity of the current process:
+.RS
+.EX
+id
+.EE
+.RE
+.PP
+Write the effective user name:
+.RS
+.EX
+id \-un
+.EE
+.RE
+.SH SEE ALSO
+.BR whoami (1),
+.BR logname (1),
+.BR su (1)
