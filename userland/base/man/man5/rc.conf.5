@@ -1,0 +1,170 @@
+.TH RC.CONF 5
+.SH NAME
+rc.conf \- the system start-up configuration
+.SH DESCRIPTION
+The file
+.I /etc/rc.conf
+sets the host name and says which services
+.BR init (8)
+starts.
+It is read by
+.BR init (8)
+when the system starts, by
+.BR service (8)
+when it lists or changes a service, and by the programs that take a
+setting of their own from it:
+.BR net (8),
+.BR ntpdate (8)
+and the desktop session manager.
+.PP
+The file is written in a small subset of YAML.
+Only the forms described here are accepted.
+When one line is wrong, the whole file is rejected.
+.SS Lines
+Only printable ASCII characters (0x20 to 0x7e) may appear.
+A carriage return is allowed as the very last character of a line.
+Any other control character, and every tab, is an error.
+A line may hold up to 1023 bytes.
+.PP
+Indentation is made of spaces, in steps of two, to a depth of at most six.
+An empty line, and a line whose first non-space character is
+.BR # ,
+are skipped.
+A comment cannot follow a value: a
+.B #
+in a value makes the value invalid.
+.PP
+A line is either
+.IB key :
+with a block of deeper lines under it, or
+.IB key ": " value
+with exactly one space after the colon and a value that does not begin
+with a space.
+.PP
+A value is one of:
+.IP \(bu 3
+a string in single or double quotes, which may not hold the quote that
+encloses it;
+.IP \(bu 3
+the word
+.B true
+or
+.BR false ;
+.IP \(bu 3
+a number, made of digits only;
+.IP \(bu 3
+a bare string of letters, digits and the characters
+.BR . ,
+.BR _ ,
+.BR \- ,
+.B /
+and
+.BR : .
+.SS Keys
+At depth 0 three keys are required, each once:
+.TP
+.BI version: " 1"
+The number 1.
+No other version is accepted.
+.TP
+.BI hostname: " name"
+The host name, up to 255 bytes.
+.BR init (8)
+sets it with
+.BR sethostname (2).
+.TP
+.B services:
+The services, one block each.
+.PP
+Under
+.B services:
+the key at depth 2 is the name of a service.
+A name begins with a letter or digit and holds letters, digits,
+.B _
+and
+.BR \- ,
+up to 63 characters.
+A name may appear once.
+At most 32 services may be listed.
+.PP
+Under a service, at depth 4:
+.TP
+.BI enabled: " true|false"
+Required.
+Whether
+.BR init (8)
+starts the service when its definition exists in
+.IR /etc/service.d
+(see
+.BR service.d (5)).
+A service that is not listed in this file is not started.
+.TP
+.BI optional: " true|false"
+When true,
+.BR init (8)
+says nothing if the definition of the service is missing.
+.TP
+.B settings:
+Values for the service, at depth 6 as
+.IB name ": " value .
+Each value is a string of up to 511 bytes and a service has at most four.
+Only two settings are accepted:
+.RS
+.TP
+.B servers
+For the service
+.BR ntpdate :
+the time servers, separated by spaces, tabs or commas.
+When the list is empty,
+.BR ntpdate (8)
+reports that no server is configured and fails.
+.TP
+.B wait
+For the service
+.BR networking :
+when it is
+.BR true ,
+.B yes
+or
+.BR 1 ,
+.B "net startup"
+waits until an address is configured.
+Otherwise it does not wait.
+.RE
+.SS When the file cannot be read
+.BR init (8)
+reports it and goes on.
+The host name is left unset and every service is taken as disabled.
+.SH FILES
+.TP
+.I /etc/rc.conf
+The configuration.
+.TP
+.I /etc/service.d/
+The definitions of the services.
+.SH EXAMPLES
+.PP
+.RS
+.EX
+version: 1
+hostname: zedbsd
+
+services:
+  cron:
+    enabled: true
+  networking:
+    enabled: true
+    settings:
+      wait: "false"
+  ntpdate:
+    enabled: false
+    settings:
+      servers: ""
+.EE
+.RE
+.SH SEE ALSO
+.BR service.d (5),
+.BR net.conf (5),
+.BR init (8),
+.BR service (8),
+.BR service (7)

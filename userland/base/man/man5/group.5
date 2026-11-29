@@ -1,0 +1,85 @@
+.TH GROUP 5
+.SH NAME
+group \- the group database
+.SH DESCRIPTION
+The file
+.I /etc/group
+lists the groups of the system, one group to a line.
+It is read by
+.BR getgrnam (3),
+.BR getgrgid (3),
+.BR getgrent (3)
+and
+.BR initgroups (3),
+and written by
+.BR account\-admin (8).
+.PP
+Each line has four fields separated by colons:
+.PP
+.RS
+.EX
+name:password:gid:member,member,...
+.EE
+.RE
+.TP
+.I name
+The name of the group.
+.TP
+.I password
+Not used.
+The supplied file has
+.BR x .
+.TP
+.I gid
+The numeric group ID, in decimal.
+.TP
+.I member
+The login names of the accounts that belong to the group, separated by
+commas.
+The list may be empty.
+Names are taken as they are written; no space is removed from around them.
+.SS Syntax
+A line that begins with
+.B #
+and an empty line are skipped by the lookup functions.
+.BR initgroups (3)
+does not make that test: a line such as
+.B #a:b:1:user
+is read by it as a group.
+.PP
+A line is read with a buffer of 1024 bytes.
+.PP
+.BR initgroups (3)
+sets the supplementary groups of the process to the groups that list the
+user as a member, together with the group given to it.
+At most 16 groups are held in all.
+When there are more, the call fails with
+.BR E2BIG .
+.SS The wheel group
+The group named
+.B wheel
+has a meaning to several programs.
+.BR sudo (1),
+.BR account\-admin (8)
+and the desktop session manager treat an account as an administrator when the
+.B wheel
+group is its primary group or lists its name as a member.
+.SH FILES
+.TP
+.I /etc/group
+The group database, mode 0644.
+.TP
+.I /etc/passwd
+The accounts and their primary groups.
+.SH EXAMPLES
+.PP
+.RS
+.EX
+wheel:x:0:root,user
+video:x:44:user
+.EE
+.RE
+.SH SEE ALSO
+.BR passwd (5),
+.BR getgrnam (3),
+.BR initgroups (3)

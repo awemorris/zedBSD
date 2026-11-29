@@ -1,0 +1,219 @@
+.TH ZEDBSD.CFG 5
+.SH NAME
+zedbsd.cfg \- the boot configuration file
+.SH DESCRIPTION
+The file
+.I zedbsd.cfg
+is read by the boot loader.
+It names the kernel to load and gives the boot parameters that the loader
+hands on to the kernel.
+.PP
+It is kept in the top directory of the boot volume, the FAT volume that
+holds the kernel.
+On a running system the boot volume is seen at
+.IR /boot/boot0 .
+On PC-98 the file is named
+.IR BOOTZBSD.CFG .
+.PP
+Two sets of rules are in use.
+The loaders for UEFI (x86_64 and riscv64) and for BIOS (PC/AT and PC-98)
+read the file in the way described under
+.BR "UEFI and BIOS" .
+The loader for the Macintosh 68k machines reads it in the way described
+under
+.BR "Macintosh 68k" .
+.SS UEFI and BIOS
+The file may hold up to 4096 bytes and 64 lines, each of up to 511 bytes.
+A line ends with a line feed, which may be preceded by one carriage return;
+any other carriage return is an error.
+.PP
+Every character must lie between 0x21 and 0x7e: a space and a tab cannot
+be written.
+The double quote, the single quote, the characters
+.BR # ,
+.B ;
+and
+.B \e
+are refused, so there is no way to write a comment.
+Empty lines are allowed.
+.PP
+Every other line is
+.IB name = value
+with neither part empty, split at the first
+.BR = .
+When one line is wrong, the boot stops.
+.PP
+.TP
+.BI kernel= path
+Required, once.
+The kernel file, as a path from the top of the boot volume.
+A leading
+.B /
+is removed.
+The path holds at most 255 bytes and no colon, and does not begin with
+.BR dev/ ,
+.BR UUID= ,
+.BR LABEL= ,
+.BR PARTUUID=
+or
+.BR PARTLABEL= .
+This line is not passed to the kernel.
+.PP
+All the other lines are joined with a single space into the string of boot
+parameters of the kernel, up to 3071 bytes.
+.PP
+When the file has no
+.B boot0=
+line, the loader puts
+.BI boot0=UUID= XXXX\-XXXX
+first, naming by its serial number the FAT volume the loader started from.
+.PP
+For
+.BR overlay\-root= ,
+.B overlay\-data=
+and
+.BR swap0=
+to
+.BR swap3= ,
+a value that is a path inside a boot volume, rather than a device name or a
+selector such as
+.BR UUID= ,
+is prefixed by the loader with
+.BR boot0: .
+.PP
+With UEFI only,
+.BI kernel=rootpart: path
+and
+.BI logo=rootpart: path
+name a file in the root partition, which is a UFS file system.
+The file must then hold exactly one line
+.BI rootpart=PARTUUID= guid
+that selects the partition.
+.BI logo= path
+names the picture shown while booting.
+.SS Boot parameters
+The kernel knows the following names.
+A name given twice is an error.
+A name not in the list is skipped.
+.TP
+.BR boot0 ", " boot1 ", " boot2 ", " boot3
+The boot volumes, seen at
+.IR /boot/boot0 ,
+and so on.
+.TP
+.B rootpart
+The root partition.
+.TP
+.BR overlay\-root ", " overlay\-data
+A path of a file, in the form described above.
+.TP
+.BR swap0 ", " swap1 ", " swap2 ", " swap3
+Swap areas.
+.TP
+.B init
+The first program the kernel runs.
+.TP
+.BI kmsg= "quiet|console"
+A word the kernel checks and keeps for
+.BR init (8),
+which uses it to order the services.
+.TP
+.BI login= "graphical|console"
+A word the kernel checks and keeps for the graphical login and for
+.BR init (8),
+which uses it to order the services.
+.TP
+.BI display= "auto|hdmi|edp|panel"
+Which display is used.
+.B auto
+takes the external display first and then the panel.
+.TP
+.BI display.mode= WxH
+.TP
+.BI display.mode= WxH @R
+The display mode: a width and height of 1 to 16384 pixels and an optional
+refresh rate of 1 to 1000 Hz.
+Without a rate the display chooses its own.
+.TP
+.BI i915.start= "auto|manual"
+.B auto
+starts the Intel graphics devices once the kernel is ready.
+.B manual
+holds them until root starts them with the
+.B hw.gpu.start
+setting.
+.TP
+.BI i915.debug= "off|display|video|display,video"
+.B off
+keeps the display path quiet,
+.B display
+logs it in detail,
+.B video
+offers the video decode engine, and
+.B display,video
+does both.
+.TP
+.BI i915.gen9= "on|off"
+Whether the Intel driver drives a Gen9 graphics processor (on, the
+default) or leaves it as the firmware set it.
+.TP
+.BI dc8200.zerocopy= "off|test"
+On the VisionFive 2, whether the display scans a program's render buffer
+directly (test, the default) or every frame is copied (off).
+.TP
+.BI cpuperf= "on|off"
+Whether the x86 processor performance driver is used (on, the default).
+.TP
+.BI cpuperf.hwp= "on|off"
+Whether that driver may turn hardware P-state control on (on, the
+default).
+.TP
+.BR watchdog ", " watchdog.stop
+A number of seconds of one to six digits;
+.B watchdog
+also takes
+.BR off .
+.TP
+.B mac0
+Read by the driver of the Zynq Ethernet controller.
+.TP
+.BI desktop_balancer= "on|off"
+Whether the desktop thread balancer starts (on, the default), in a kernel
+built with it.
+.SS Macintosh 68k
+The loader for the Macintosh 68k machines allows a line to end with a
+carriage return, as Mac OS writes text, or with a line feed.
+An empty line, and a line that begins with
+.BR # ,
+are skipped.
+The line
+.BI kernel= name
+names the kernel file in the top folder of the partition, of 1 to 31
+bytes; without it the file
+.B vmunix
+is used.
+Every other line is a boot parameter, and the parameters are joined with
+single spaces into a command line of up to 511 bytes.
+A line that does not fit is left out whole.
+No other check is made on the lines.
+.SH FILES
+.TP
+.I zedbsd.cfg
+In the top directory of the boot volume.
+.SH EXAMPLES
+.PP
+.RS
+.EX
+kernel=vmunix
+rootpart=PARTLABEL=zedBSD-root
+swap0=PARTLABEL=zedBSD-swap
+.EE
+.RE
+.SH SEE ALSO
+.BR boot (7),
+.BR hier (7)
+.SH BUGS
+The rules for the Macintosh 68k loader differ from those of the other
+loaders: it accepts comments and a missing
+.BR kernel= ,
+which the other loaders refuse.
