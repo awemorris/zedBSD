@@ -558,13 +558,19 @@
      DisableInProcessGpuGraphite(gpu_feature_info_, gpu_preferences_);
    }
  
-@@ -1274,7 +1276,23 @@
+@@ -1274,7 +1276,29 @@
                                           gpu_info_, command_line)) {
      LOG(FATAL) << "All gr_context_type fallbacks exhausted";
    }
 +#if !BUILDFLAG(IS_ZEDBSD)
    DisableInProcessGpuVulkan(&gpu_feature_info_, &gpu_preferences_);
 +#else
++  if (gl::GetGLImplementation() == gl::kGLImplementationStubGL) {
++    gpu_feature_info_.status_values[GPU_FEATURE_TYPE_ACCELERATED_WEBGL] =
++        kGpuFeatureStatusDisabled;
++    gpu_feature_info_.status_values[GPU_FEATURE_TYPE_ACCELERATED_WEBGL2] =
++        kGpuFeatureStatusDisabled;
++  }
 +  if (gpu_preferences_.use_vulkan == VulkanImplementationName::kNative ||
 +      gpu_preferences_.use_vulkan == VulkanImplementationName::kForcedNative) {
 +    gpu_feature_info_.status_values[GPU_FEATURE_TYPE_VULKAN] =
@@ -1058,24 +1064,24 @@
 +#endif  // MEDIA_AUDIO_ZEDBSD_KEILAND_AUDIO_OUTPUT_H_
 --- a/media/base/supported_types.cc
 +++ b/media/base/supported_types.cc
-@@ -454,9 +454,17 @@
-                  : GetSupplementalDecoderVideoProfileCache()
-                        ->IsProfileSupported(type.profile);
-     case VideoCodec::kAV1:
+@@ -443,6 +443,9 @@
+     return false;
+ #endif
+ 
 +#if BUILDFLAG(IS_ZEDBSD)
-+      return false;
++  return type.codec == VideoCodec::kH264;
 +#else
-       return IsDecoderAV1Supported(type);
+   switch (type.codec) {
+     case VideoCodec::kTheora:
+       return IsDecoderBuiltInVideoCodec(type.codec);
+@@ -467,6 +470,7 @@
+     case VideoCodec::kMPEG4:
+       return false;
+   }
 +#endif
-     case VideoCodec::kVP9:
-+#if BUILDFLAG(IS_ZEDBSD)
-+      return false;
-+#else
-       return IsDecoderVp9ProfileSupported(type);
-+#endif
-     case VideoCodec::kHEVC:
-       return IsDecoderHevcProfileSupported(type);
-     case VideoCodec::kDolbyVision:
+ }
+ 
+ bool IsDefaultDecoderSupportedAudioType(const AudioType& type) {
 --- a/media/capture/video/fake_video_capture_device_factory.cc
 +++ b/media/capture/video/fake_video_capture_device_factory.cc
 @@ -232,7 +232,7 @@
@@ -1116,7 +1122,7 @@
          "android/video_frame_extractor.cc",
 --- /dev/null
 +++ b/media/filters/zedbsd_vulkan_video_decoder.cc
-@@ -0,0 +1,305 @@
+@@ -0,0 +1,303 @@
 +// Copyright 2026 The Chromium Authors and zedBSD Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -1292,8 +1298,6 @@
 +  unsigned media_codec = 0;
 +  if (config.codec() == VideoCodec::kH264) {
 +    media_codec = kMediaCodecH264;
-+  } else if (config.codec() == VideoCodec::kHEVC) {
-+    media_codec = kMediaCodecHevc;
 +  } else {
 +    std::move(init_cb).Run(DecoderStatus::Codes::kUnsupportedCodec);
 +    return;

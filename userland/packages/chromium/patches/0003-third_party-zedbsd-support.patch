@@ -114,14 +114,13 @@
  
 --- a/third_party/blink/renderer/modules/media_capabilities/media_capabilities.cc
 +++ b/third_party/blink/renderer/modules/media_capabilities/media_capabilities.cc
-@@ -1514,6 +1514,14 @@
+@@ -1514,6 +1514,13 @@
        decoding_config->hasKeySystemConfiguration()
            ? media::EncryptionScheme::kCenc
            : media::EncryptionScheme::kUnencrypted;
 +#if BUILDFLAG(IS_ZEDBSD)
 +  if (encryption_scheme == media::EncryptionScheme::kUnencrypted &&
-+      (video_codec == media::VideoCodec::kH264 ||
-+       video_codec == media::VideoCodec::kHEVC)) {
++      video_codec == media::VideoCodec::kH264) {
 +    OnGpuFactoriesSupport(callback_id, true, video_codec);
 +    return;
 +  }

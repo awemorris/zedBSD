@@ -292,10 +292,11 @@
 #define SC_INPUT 1U
 #define SC_UNIFORM 2U
 #define SC_OUTPUT 3U
+#define SC_WORKGROUP 4U
+#define SC_PRIVATE 6U
 #define SC_FUNCTION 7U
 #define SC_PUSH_CONSTANT 9U
 #define SC_STORAGE_BUFFER 12U
-#define SC_WORKGROUP 4U
 
 /* Decorations (SPIR-V spec, section 3.20). */
 #define DEC_RELAXED_PRECISION 0U
@@ -3189,6 +3190,25 @@ drv_gpu_spirv_declare_variable(
 						     record,
 						     opcode,
 						     offset);
+		if (error != 0)
+			return error;
+	} else if (storage == SC_PRIVATE && count == 4U) {
+		unsigned components;
+
+		components = drv_gpu_spirv_aggregate_scalars(parser, record->pointee);
+		if (components == 0U) {
+			error = drv_gpu_spirv_refuse(
+			    parser,
+			    opcode,
+			    offset,
+			    "private variable that is not made of scalars");
+			return error;
+		}
+		record->ptr_kind = PTR_LOCAL;
+		record->member = -1;
+		record->component = -1;
+		record->dynamic_index = NO_VALUE;
+		error = drv_gpu_spirv_variable_slots(parser, record, components);
 		if (error != 0)
 			return error;
 	} else {

@@ -530,9 +530,35 @@ media_picture_scale(
 
 	/* Equal-size pictures use the exact nearest chroma conversion without interpolation storage. */
 	if ((uint32_t)width == picture->width && (uint32_t)height == picture->height) {
+		int32_t(*table)[256];
+		uint32_t pair_end;
+
+		table = picture_colours[picture->colour][picture->full_range != 0 ? 1 : 0];
+		pair_end = picture->width & ~1U;
 		for (y = 0; y < height; y++) {
-			for (x = 0U; x < picture->width; x++)
-				pixels[x] = picture_pixel(picture, x, (uint32_t)y);
+			const uint8_t *luma_row = picture->luma + (size_t)y * picture->pitch;
+			const uint8_t *chroma_row = picture->chroma + (size_t)((uint32_t)y / 2U) * picture->pitch;
+
+			for (x = 0U; x < pair_end; x += 2U) {
+				unsigned u = chroma_row[x];
+				unsigned v = chroma_row[x + 1U];
+				int32_t cr_r = table[1][v];
+				int32_t c_g = table[2][u] + table[3][v];
+				int32_t cb_b = table[4][u];
+				int32_t l0 = table[0][luma_row[x]];
+				int32_t l1 = table[0][luma_row[x + 1U]];
+
+				pixels[x] = 0xff000000U |
+				    (picture_clamp(l0 + cr_r) << 16U) |
+				    (picture_clamp(l0 + c_g) << 8U) |
+				    picture_clamp(l0 + cb_b);
+				pixels[x + 1U] = 0xff000000U |
+				    (picture_clamp(l1 + cr_r) << 16U) |
+				    (picture_clamp(l1 + c_g) << 8U) |
+				    picture_clamp(l1 + cb_b);
+			}
+			if (pair_end < picture->width)
+				pixels[pair_end] = picture_pixel(picture, pair_end, (uint32_t)y);
 			pixels = (uint32_t *)((uint8_t *)pixels + stride);
 		}
 
