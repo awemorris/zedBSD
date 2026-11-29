@@ -28,6 +28,7 @@ static struct networkd_lan_interface *find_by_index(struct networkd_lan *,
 						    uint32_t);
 static int name_valid(const char *);
 static int retry_wanted(const struct networkd_lan *, const struct networkd_lan_interface *);
+static enum networkd_lan_action fold_event(struct networkd_lan *lan, const struct rtm_ifinfo *event, uint64_t now, int grace);
 
 /*
  * Implements the networkd lan init operation.
@@ -131,6 +132,7 @@ networkd_lan_set_interface(
 	if (item != NULL && item->carrier) {
 		item->state = NETWORKD_LAN_PENDING;
 		item->retry_pending = 0;
+		item->failures = 0U;
 	}
 
 	/* Reports successful completion. */
@@ -327,13 +329,29 @@ networkd_lan_observe(
 	if (item->resetting)
 		return 0;
 
+	/*
+	 * An interface in the grace of a lost carrier keeps its address while
+	 * the cable is still out, and has its lease confirmed when it is back.
+	 */
+	if (item->carrier_lost_at != 0U && !carrier)
+		return 0;
+	if (item->carrier_lost_at != 0U) {
+		item->carrier_lost_at = 0U;
+		item->carrier = 1;
+		if (lan->enabled && !item->held_down)
+			item->state = NETWORKD_LAN_PENDING;
+		return 0;
+	}
+
 	/* A cable that arrived asks for the interface to be configured. */
 	if (carrier && !item->carrier && item->state == NETWORKD_LAN_IDLE)
 		item->state = NETWORKD_LAN_PENDING;
 
-	/* A cable that went leaves nothing to keep. */
-	if (!carrier && item->carrier)
+	/* A cable that went leaves nothing to keep, and the failures start again. */
+	if (!carrier && item->carrier) {
 		item->state = NETWORKD_LAN_IDLE;
+		item->failures = 0U;
+	}
 
 	/* A first sight with a cable is a cable that arrived. */
 	if (carrier && item->state == NETWORKD_LAN_IDLE && lan->enabled)
@@ -345,103 +363,224 @@ networkd_lan_observe(
 }
 
 /*
- * Implements the networkd lan event operation.
+ * Folds one route-socket event into the state, taking a configured
+ * interface down at once when its carrier goes.
  */
 enum networkd_lan_action
 networkd_lan_event(
 	struct networkd_lan *lan,
 	const struct rtm_ifinfo *event)
 {
+	enum networkd_lan_action action;
+
+	/* The event without a time, so without a grace. */
+	action = fold_event(lan, event, 0U, 0);
+
+	/* Reports what is to be done. */
+	return action;
+}
+
+/*
+ * Folds one route-socket event into the state at NOW, keeping a
+ * configured interface's address through the grace of a lost carrier.
+ */
+enum networkd_lan_action
+networkd_lan_event_at(
+	struct networkd_lan *lan,
+	const struct rtm_ifinfo *event,
+	uint64_t now)
+{
+	enum networkd_lan_action action;
+
+	/* The event at its time, with the grace the daemon set. */
+	action = fold_event(lan, event, now, 1);
+
+	/* Reports what is to be done. */
+	return action;
+}
+
+/* Sets how long a configured interface keeps its address through a loss of carrier. */
+void
+networkd_lan_set_carrier_grace(
+	struct networkd_lan *lan,
+	uint64_t grace)
+{
+	/* Ignores a missing state. */
+	if (lan == NULL)
+		return;
+	lan->carrier_grace_us = grace;
+}
+
+/*
+ * Ends the grace of one interface whose carrier has not come back by NOW,
+ * giving its name to the daemon to take it down.
+ */
+int
+networkd_lan_grace_due(
+	struct networkd_lan *lan,
+	uint64_t now,
+	char name[IFNAMSIZ])
+{
 	struct networkd_lan_interface *item;
+	size_t index;
 
-	/* Rejects what cannot be read. */
-	if (lan == NULL || event == NULL ||
-	    event->rtm_version != RTM_VERSION ||
-	    event->rtm_type != RTM_IFINFO)
-		return NETWORKD_LAN_ACTION_NONE;
+	/* Rejects a missing state. */
+	if (lan == NULL || name == NULL)
+		return 0;
 
-	/*
-	 * An overflow means events were lost, so what is held may be wrong
-	 * about any interface.  Reading them all again is the only way back
-	 * to a state that can be trusted.
-	 */
-	if ((event->rtm_flags & RTM_IFINFO_F_OVERFLOW) != 0U) {
-		lan->resnapshot_due = 1;
-		return NETWORKD_LAN_ACTION_RESNAPSHOT;
-	}
-	item = find_by_index(lan, event->rtm_ifindex);
-
-	/* An event about an interface that is not held asks for a snapshot. */
-	if (item == NULL) {
-		/* Handles an event about something that has just gone. */
-		if (event->rtm_transition == RTM_IFINFO_REMOVAL)
-			return NETWORKD_LAN_ACTION_NONE;
-		lan->resnapshot_due = 1;
-
-		/* Reports what is to be done. */
-		return NETWORKD_LAN_ACTION_RESNAPSHOT;
-	}
-
-	/* Handles a device that is gone. */
-	if (event->rtm_transition == RTM_IFINFO_REMOVAL) {
-		item->present = 0;
-		item->carrier = 0;
-		item->state = NETWORKD_LAN_IDLE;
-		networkd_lan_snapshot_end(lan);
-
-		/* Reports what is to be done. */
-		return NETWORKD_LAN_ACTION_NONE;
-	}
-
-	/*
-	 * A carrier change while a retry takes the interface down and up is
-	 * the reset's own doing.  The daemon reads the interface again when
-	 * the reset is over, which says whether the cable is still there.
-	 */
-	if (item->resetting) {
-		if (event->rtm_transition == RTM_IFINFO_CARRIER_UP)
-			return NETWORKD_LAN_ACTION_NONE;
-		if (event->rtm_transition == RTM_IFINFO_CARRIER_DOWN)
-			return NETWORKD_LAN_ACTION_NONE;
-	}
-
-	/* Handles a cable that arrived. */
-	if (event->rtm_transition == RTM_IFINFO_CARRIER_UP) {
-		item->carrier = 1;
+	/* Finds an interface whose grace has run out. */
+	for (index = 0U; index < lan->interface_count; index++) {
+		item = &lan->interfaces[index];
+		if (item->carrier_lost_at == 0U)
+			continue;
+		if (now - item->carrier_lost_at < lan->carrier_grace_us)
+			continue;
 
 		/*
-		 * An interface the administrator took down stays down: the
-		 * cable is remembered, and asks for it only once it is
-		 * brought up again (BUG-293).
+		 * The cable did not come back: the interface holds nothing any
+		 * more as far as the policy is concerned, and the daemon takes
+		 * it down as it would have when the carrier went.
 		 */
-		if (item->held_down)
-			return NETWORKD_LAN_ACTION_NONE;
-
-		/* A cable in an interface nothing was decided for asks for it. */
-		if (lan->enabled && item->state == NETWORKD_LAN_IDLE)
-			item->state = NETWORKD_LAN_PENDING;
-
-		/* Reports what is to be done. */
-		return lan->enabled ? NETWORKD_LAN_ACTION_CONFIGURE :
-		       NETWORKD_LAN_ACTION_NONE;
-	}
-
-	/* Handles a cable that went. */
-	if (event->rtm_transition == RTM_IFINFO_CARRIER_DOWN) {
-		item->carrier = 0;
-
-		/* Nothing was decided about it, so there is nothing to undo. */
-		if (item->state == NETWORKD_LAN_IDLE)
-			return NETWORKD_LAN_ACTION_NONE;
+		item->carrier_lost_at = 0U;
 		item->state = NETWORKD_LAN_IDLE;
-
-		/* Reports what is to be done. */
-		return lan->enabled ? NETWORKD_LAN_ACTION_DOWN :
-		       NETWORKD_LAN_ACTION_NONE;
+		item->failures = 0U;
+		memcpy(name, item->name, IFNAMSIZ);
+		return 1;
 	}
 
-	/* Reports that nothing is to be done. */
-	return NETWORKD_LAN_ACTION_NONE;
+	/* Reports that no grace has run out. */
+	return 0;
+}
+
+/* Reports the milliseconds until the next grace ends. */
+int
+networkd_lan_grace_timeout(
+	const struct networkd_lan *lan,
+	uint64_t now)
+{
+	const struct networkd_lan_interface *item;
+	uint64_t earliest;
+	uint64_t end;
+	uint64_t milliseconds;
+	size_t index;
+
+	/* Rejects a missing state. */
+	if (lan == NULL)
+		return -1;
+
+	/* Finds the earliest end of a grace. */
+	earliest = 0U;
+	for (index = 0U; index < lan->interface_count; index++) {
+		item = &lan->interfaces[index];
+		if (item->carrier_lost_at == 0U)
+			continue;
+		end = item->carrier_lost_at + lan->carrier_grace_us;
+		if (earliest == 0U || end < earliest)
+			earliest = end;
+	}
+
+	/* No interface is in a grace. */
+	if (earliest == 0U)
+		return -1;
+
+	/* A grace that has ended is due now. */
+	if (earliest <= now)
+		return 0;
+
+	/* Rounds up, so that the loop does not wake a moment too early. */
+	milliseconds = (earliest - now + 999ULL) / 1000ULL;
+	if (milliseconds > (uint64_t)INT_MAX)
+		return INT_MAX;
+
+	/* Reports the wait until the grace ends. */
+	return (int)milliseconds;
+}
+
+/* Tells whether an interface is configured with its cable, or within the grace of one it lost. */
+int
+networkd_lan_carrying(
+	const struct networkd_lan *lan,
+	const char *name)
+{
+	const struct networkd_lan_interface *item;
+	size_t index;
+	int differs;
+
+	/* Rejects a missing state. */
+	if (lan == NULL || name == NULL)
+		return 0;
+
+	/* Finds the interface by its name. */
+	for (index = 0U; index < lan->interface_count; index++) {
+		item = &lan->interfaces[index];
+		differs = strcmp(item->name, name);
+		if (differs != 0)
+			continue;
+
+		/* Only a configured interface carries anything. */
+		if (item->state != NETWORKD_LAN_CONFIGURED)
+			return 0;
+
+		/* Its cable is in, or went less than the grace ago. */
+		if (item->carrier || item->carrier_lost_at != 0U)
+			return 1;
+		return 0;
+	}
+
+	/* An interface the policy does not see carries nothing. */
+	return 0;
+}
+
+/*
+ * Records that the lease of a configured interface was refused or ran out,
+ * so that it is configured again from nothing.
+ */
+int
+networkd_lan_lease_lost(
+	struct networkd_lan *lan,
+	const char *name)
+{
+	struct networkd_lan_interface *item;
+	int valid;
+
+	/* Rejects a missing state. */
+	if (lan == NULL)
+		return -1;
+
+	/* Rejects a name that could not be an interface. */
+	valid = name_valid(name);
+	if (!valid)
+		return -1;
+
+	/* Finds the interface whose lease went. */
+	item = find_interface(lan, name);
+	if (item == NULL)
+		return -1;
+
+	/* One that is not configured is being configured, or is left alone. */
+	if (item->state != NETWORKD_LAN_CONFIGURED)
+		return 0;
+
+	/* Without its cable it waits for the cable; the grace ends with nothing to keep. */
+	item->carrier_lost_at = 0U;
+	if (!item->carrier) {
+		item->state = NETWORKD_LAN_IDLE;
+		return 0;
+	}
+
+	/* One the daemon does not manage now, or the administrator holds, is left without an address. */
+	if (!lan->enabled || item->held_down) {
+		item->state = NETWORKD_LAN_UNCONFIGURED;
+		return 0;
+	}
+
+	/* PENDING has the next turn configure it from nothing, not as a retry. */
+	item->state = NETWORKD_LAN_PENDING;
+	item->retry_pending = 0;
+	item->retry_at = 0U;
+
+	/* Succeeded: the interface is to be configured again. */
+	return 1;
 }
 
 /*
@@ -494,8 +633,12 @@ networkd_lan_next(
 			sizeof(work->interface) - 1U);
 		work->policy = *policy;
 
-		/* A DHCP retry resets the link before it asks (ws254). */
-		work->reset = item->retry_pending;
+		/*
+		 * A DHCP retry resets the link before it asks only once several
+		 * attempts in a row have obtained nothing.
+		 */
+		if (item->retry_pending && item->failures >= NETWORKD_LAN_RESET_FAILURES)
+			work->reset = 1;
 
 		/* Reports successful completion. */
 		return 0;
@@ -585,10 +728,17 @@ networkd_lan_configured(
 	 * interface is left without an IPv4 address (no 169.254 fallback is
 	 * given).  It is tried again when its cable moves, when the
 	 * administrator brings it up again, or, for DHCP, at the retry the
-	 * daemon plans next with networkd_lan_retry_schedule (ws254).
+	 * daemon plans next with networkd_lan_retry_schedule.
 	 */
 	item->state = obtained ? NETWORKD_LAN_CONFIGURED :
 		      NETWORKD_LAN_UNCONFIGURED;
+	item->carrier_lost_at = 0U;
+
+	/* FAILURES counts the attempts in a row that obtained nothing. */
+	if (obtained)
+		item->failures = 0U;
+	else if (item->failures < UINT_MAX)
+		item->failures++;
 
 	/* The outcome ends the retry that asked for it, and any planned one. */
 	item->retry_pending = 0;
@@ -679,8 +829,8 @@ networkd_lan_retry_due(
 			continue;
 
 		/*
-		 * PENDING with RETRY_PENDING has the next configure reset the
-		 * link before it asks DHCP again.
+		 * PENDING with RETRY_PENDING has the next configure ask DHCP
+		 * again, resetting the link first after several failures.
 		 */
 		item->state = NETWORKD_LAN_PENDING;
 		item->retry_pending = 1;
@@ -832,6 +982,7 @@ networkd_lan_down(
 	if (item == NULL)
 		return -1;
 	item->state = NETWORKD_LAN_IDLE;
+	item->carrier_lost_at = 0U;
 
 	/* A down interface cannot report its next cable; it is raised again. */
 	item->raised = 0;
@@ -880,6 +1031,8 @@ networkd_lan_hold_down(
 	item->held_down = 1;
 	item->state = NETWORKD_LAN_IDLE;
 	item->raised = 0;
+	item->carrier_lost_at = 0U;
+	item->failures = 0U;
 
 	/* A held interface is not asked again by itself. */
 	item->retry_pending = 0;
@@ -920,8 +1073,9 @@ networkd_lan_release(
 	if (item == NULL)
 		return -1;
 
-	/* HELD_DOWN cleared: the policy raises and configures it again. */
+	/* HELD_DOWN cleared: the policy raises and configures it again, counting failures afresh. */
 	item->held_down = 0;
+	item->failures = 0U;
 
 	/*
 	 * `net up' configures it as it always has, without the reset of a
@@ -1150,4 +1304,132 @@ name_valid(
 
 	/* Returns the computed result. */
 	return length != 0U && length < IFNAMSIZ;
+}
+
+/*
+ * Folds one event into the state at NOW.  With GRACE, and a grace set, a
+ * configured interface whose carrier goes keeps its address until the
+ * grace ends (networkd_lan_grace_due) or the cable comes back.
+ */
+static enum networkd_lan_action
+fold_event(
+	struct networkd_lan *lan,
+	const struct rtm_ifinfo *event,
+	uint64_t now,
+	int grace)
+{
+	struct networkd_lan_interface *item;
+
+	/* Rejects what cannot be read. */
+	if (lan == NULL || event == NULL ||
+	    event->rtm_version != RTM_VERSION ||
+	    event->rtm_type != RTM_IFINFO)
+		return NETWORKD_LAN_ACTION_NONE;
+
+	/*
+	 * An overflow means events were lost, so what is held may be wrong
+	 * about any interface.  Reading them all again is the only way back
+	 * to a state that can be trusted.
+	 */
+	if ((event->rtm_flags & RTM_IFINFO_F_OVERFLOW) != 0U) {
+		lan->resnapshot_due = 1;
+		return NETWORKD_LAN_ACTION_RESNAPSHOT;
+	}
+	item = find_by_index(lan, event->rtm_ifindex);
+
+	/* An event about an interface that is not held asks for a snapshot. */
+	if (item == NULL) {
+		/* Handles an event about something that has just gone. */
+		if (event->rtm_transition == RTM_IFINFO_REMOVAL)
+			return NETWORKD_LAN_ACTION_NONE;
+		lan->resnapshot_due = 1;
+
+		/* Reports what is to be done. */
+		return NETWORKD_LAN_ACTION_RESNAPSHOT;
+	}
+
+	/* Handles a device that is gone. */
+	if (event->rtm_transition == RTM_IFINFO_REMOVAL) {
+		item->present = 0;
+		item->carrier = 0;
+		item->carrier_lost_at = 0U;
+		item->state = NETWORKD_LAN_IDLE;
+		networkd_lan_snapshot_end(lan);
+
+		/* Reports what is to be done. */
+		return NETWORKD_LAN_ACTION_NONE;
+	}
+
+	/*
+	 * A carrier change while a retry takes the interface down and up is
+	 * the reset's own doing.  The daemon reads the interface again when
+	 * the reset is over, which says whether the cable is still there.
+	 */
+	if (item->resetting) {
+		if (event->rtm_transition == RTM_IFINFO_CARRIER_UP)
+			return NETWORKD_LAN_ACTION_NONE;
+		if (event->rtm_transition == RTM_IFINFO_CARRIER_DOWN)
+			return NETWORKD_LAN_ACTION_NONE;
+	}
+
+	/* Handles a cable that arrived. */
+	if (event->rtm_transition == RTM_IFINFO_CARRIER_UP) {
+		item->carrier = 1;
+
+		/*
+		 * A cable back within the grace has the lease the interface
+		 * kept confirmed: the configure asks for the same address.
+		 */
+		if (item->carrier_lost_at != 0U) {
+			item->carrier_lost_at = 0U;
+			if (lan->enabled && !item->held_down)
+				item->state = NETWORKD_LAN_PENDING;
+		}
+
+		/*
+		 * An interface the administrator took down stays down: the
+		 * cable is remembered, and asks for it only once it is
+		 * brought up again (BUG-293).
+		 */
+		if (item->held_down)
+			return NETWORKD_LAN_ACTION_NONE;
+
+		/* A cable in an interface nothing was decided for asks for it. */
+		if (lan->enabled && item->state == NETWORKD_LAN_IDLE)
+			item->state = NETWORKD_LAN_PENDING;
+
+		/* Reports what is to be done. */
+		return lan->enabled ? NETWORKD_LAN_ACTION_CONFIGURE :
+		       NETWORKD_LAN_ACTION_NONE;
+	}
+
+	/* Handles a cable that went. */
+	if (event->rtm_transition == RTM_IFINFO_CARRIER_DOWN) {
+		item->carrier = 0;
+
+		/* Nothing was decided about it, so there is nothing to undo. */
+		if (item->state == NETWORKD_LAN_IDLE)
+			return NETWORKD_LAN_ACTION_NONE;
+
+		/*
+		 * A configured interface keeps its address and routes through
+		 * the grace: a cable that comes straight back, or a link that
+		 * only blinked, leaves the connections over it as they were.
+		 * CARRIER_LOST_AT is never 0 while the grace runs.
+		 */
+		if (grace && lan->carrier_grace_us != 0U && lan->enabled &&
+		    item->state == NETWORKD_LAN_CONFIGURED && !item->held_down) {
+			item->carrier_lost_at = now != 0U ? now : 1U;
+			return NETWORKD_LAN_ACTION_NONE;
+		}
+		item->state = NETWORKD_LAN_IDLE;
+		item->failures = 0U;
+
+		/* Reports what is to be done. */
+		return lan->enabled ? NETWORKD_LAN_ACTION_DOWN :
+		       NETWORKD_LAN_ACTION_NONE;
+	}
+
+	/* Reports that nothing is to be done. */
+	return NETWORKD_LAN_ACTION_NONE;
 }
