@@ -112,7 +112,6 @@
 
 #define RTL_TRANSFER_TIMEOUT_MS		5000U
 #define RTL_CONTROL_TIMEOUT_MS		1000U
-#define RTL_REARM_RETRY_MAX		3U
 #define RTL_COMPLETION_KINDS		2U
 #define RTL_COMPLETION_TX		0U
 #define RTL_COMPLETION_RX		1U
@@ -467,7 +466,8 @@ struct rtl_adapter {
 	 * Under the lock: the adapter's state.  ready is set at the end of
 	 * attach and cleared at detach; opened between open and close;
 	 * closing and stopping while a stop runs; quarantined after a stop or
-	 * rearm that could not finish, which keeps the adapter down.
+	 * rearm that could not finish, which keeps the adapter down until a
+	 * stop that finishes (the interface taken down and up).
 	 */
 	unsigned ready;
 	unsigned opened;
@@ -485,12 +485,16 @@ struct rtl_adapter {
 
 	/*
 	 * Under the lock: rx_rearm asks for the idle receive transfers to go
-	 * back on, rx_rearm_active is the right to do so (one holder), and
-	 * rx_retries counts the rearms refused for want of resources.
+	 * back on, and rx_rearm_active is the right to do so (one holder).
+	 * rx_rearm_wait is set while a rearm refused for want of resources
+	 * waits for the watch, which asks again each second (a poll does not
+	 * spin on it); rx_starved, while such a refusal has been told and the
+	 * transfers are not all back on.
 	 */
 	unsigned rx_rearm;
 	unsigned rx_rearm_active;
-	unsigned rx_retries;
+	unsigned rx_rearm_wait;
+	unsigned rx_starved;
 
 	/*
 	 * Under the lock: the transmit pump's flag (one thread builds and
@@ -811,6 +815,7 @@ static int rtl_has_poll_work(struct rtl_adapter *adapter);
 static void rtl_set_ready(struct rtl_adapter *adapter, int ready);
 static void rtl_urbs_free(struct rtl_adapter *adapter);
 static int rtl_urbs_alloc(struct rtl_adapter *adapter);
+static void rtl_urb_reserve(struct drv_usb_urb *urb, size_t length);
 static void rtl_buffers_free(struct rtl_adapter *adapter);
 static int rtl_buffers_alloc(struct rtl_adapter *adapter);
 static int rtl_net_device_create(struct rtl_adapter *adapter);
@@ -3002,8 +3007,10 @@ rtl_worker(
  * Watches an open adapter, from the worker: cancels the transmit transfers
  * past their deadline (the core cancels the others queued on the endpoint
  * with them), or starts the device again when the transfers sent after
- * the last cancel timed out too; and tells the receive side quiet with the
- * link up, and heard again.  Returns whether it started the device again.
+ * the last cancel timed out too; asks a poll to put back the receive
+ * transfers that waited for resources; and tells the receive side quiet
+ * with the link up, and heard again.  Returns whether it started the
+ * device again.
  */
 static int
 rtl_watch(
@@ -3023,6 +3030,7 @@ rtl_watch(
 	unsigned timeouts;
 	int quiet_told;
 	int heard;
+	int kick;
 
 	/* The device's name is for the log; without one there is nothing to watch. */
 	device = adapter->net_device;
@@ -3058,6 +3066,8 @@ rtl_watch(
 	queued = adapter->tx_queue_count;
 	rx_bus = adapter->rx_order_count;
 	quiet = now - adapter->rx_last;
+	kick = adapter->rx_rearm_wait;
+	adapter->rx_rearm_wait = 0;
 	quiet_told = 0;
 	heard = 0;
 	if (adapter->link_up && quiet >= quiet_ticks && !adapter->rx_quiet) {
@@ -3081,6 +3091,10 @@ rtl_watch(
 	}
 	if (heard)
 		kern_logf("usb-rtl815x: %s receive heard again\n", device->name);
+
+	/* A rearm that waited for resources is tried again by a poll. */
+	if (kick)
+		net_device_schedule_poll(device);
 
 	/* Nothing timed out. */
 	if (expired == 0)
@@ -3125,7 +3139,7 @@ rtl_watch(
  * worker: stops every transfer, then resets and enables the MAC and puts
  * the transfers back on, as a close and an open would.  An interface the
  * stack closes meanwhile stays closed; one that does not start again is
- * left stopped, without a link.
+ * left stopped until the interface is taken down and up.
  */
 static void
 rtl_restart(
@@ -3170,7 +3184,6 @@ rtl_restart(
 	if (error != 0) {
 		kern_logf("usb-rtl815x: %s restart failed (%d)\n", device->name, error);
 		(void)rtl_stop(adapter);
-		(void)net_device_set_carrier(device, 0);
 		return;
 	}
 
@@ -3518,11 +3531,15 @@ rtl_stop(
 		adapter->tx_free = (1U << adapter->tx_urb_count) - 1U;
 		adapter->rx_rearm = 0;
 		adapter->rx_rearm_active = 0;
-		adapter->rx_retries = 0;
+		adapter->rx_rearm_wait = 0;
+		adapter->rx_starved = 0;
 		adapter->tx_busy = 0;
 		adapter->tx_cancelled = 0;
 		adapter->tx_timeouts = 0;
 		adapter->rx_quiet = 0;
+
+		/* Every transfer is the driver's again: a quarantine ends with the stop. */
+		adapter->quarantined = 0;
 	} else {
 		adapter->quarantined = 1;
 	}
@@ -3536,9 +3553,13 @@ rtl_stop(
 	/* Drops the frames still waiting; no transfer refers to them. */
 	rtl_tx_queue_free(adapter);
 
-	/* A stop that failed leaves the adapter without a link. */
+	/*
+	 * A stop that failed is told; the carrier stays the link's, which the
+	 * device still reports.
+	 */
 	if (error != 0 && adapter->net_device != NULL)
-		(void)net_device_set_carrier(adapter->net_device, 0);
+		kern_logf("usb-rtl815x: %s transfers did not come back (%d); quarantined\n",
+			  adapter->net_device->name, error);
 
 	/* Reports a transfer that did not come back. */
 	if (error != 0)
@@ -4332,8 +4353,10 @@ rtl_take_rx_rearm(
 
 /*
  * Puts the idle receive transfers back on, for the holder of the right.
- * A refusal for want of resources is retried a few times by later polls;
- * past that, or for any other failure, the adapter is quarantined.
+ * A refusal for want of resources (memory for the transfer, a busy
+ * controller) is not a failure of the device: the transfers wait, and the
+ * watch asks again each second until they go.  Any other failure
+ * quarantines the adapter until the interface is taken down and up.
  */
 static int
 rtl_rearm(
@@ -4343,33 +4366,46 @@ rtl_rearm(
 	int retryable;
 	int stopping;
 	int quarantine;
+	int starved;
+	int fed;
 	int retry;
 	int error;
 
 	/* Puts every receive transfer off the bus back on. */
 	error = rtl_rx_start_idle(adapter);
 
-	/* Settles the rearm: its retry count, a new request, and the right. */
+	/* Settles the rearm: a new request when it waits, and the right. */
 	irq = spin_lock_irqsave(&adapter->lock);
 
 	retryable = error == EBUSY || error == ENOMEM || error == EAGAIN || error == ENOBUFS;
 	stopping = !adapter->ready || !adapter->opened || adapter->closing || adapter->stopping;
 	quarantine = 0;
+	starved = 0;
+	fed = 0;
 	retry = 0;
 	if (adapter->rx_rearm_active == 0)
 		__builtin_trap();
 	if (error == 0) {
-		adapter->rx_retries = 0;
+		adapter->rx_rearm_wait = 0;
+		if (adapter->rx_starved) {
+			adapter->rx_starved = 0;
+			fed = 1;
+		}
 	} else if (stopping) {
 		/* A rearm racing a close is an orderly end, not a failure. */
-		adapter->rx_retries = 0;
 		error = 0;
-	} else if (retryable && adapter->rx_retries < RTL_REARM_RETRY_MAX) {
-		adapter->rx_retries++;
+	} else if (retryable) {
+		/* The transfers wait for the watch; the first refusal of a run is told. */
 		adapter->rx_rearm = 1;
+		adapter->rx_rearm_wait = 1;
+		if (!adapter->rx_starved) {
+			adapter->rx_starved = 1;
+			starved = 1;
+		}
 		retry = 1;
 	} else {
 		adapter->rx_rearm = 0;
+		adapter->rx_rearm_wait = 0;
 		adapter->quarantined = 1;
 		adapter->opened = 0;
 		quarantine = 1;
@@ -4380,13 +4416,21 @@ rtl_rearm(
 
 	spin_unlock_irqrestore(&adapter->lock, irq);
 
-	/* A quarantined adapter has no link. */
-	if (quarantine && adapter->net_device != NULL) {
-		kern_logf("usb-rtl815x: %s receive stopped (%d)\n", adapter->net_device->name, error);
-		(void)net_device_set_carrier(adapter->net_device, 0);
+	/* Tells a run of refusals and its end, and a quarantine. */
+	if (adapter->net_device != NULL) {
+		if (starved) {
+			kern_logf("usb-rtl815x: %s receive transfers wait for resources (%d)\n",
+				  adapter->net_device->name, error);
+		}
+		if (fed)
+			kern_logf("usb-rtl815x: %s receive transfers back on\n", adapter->net_device->name);
+		if (quarantine) {
+			kern_logf("usb-rtl815x: %s receive stopped (%d); down and up starts it again\n",
+				  adapter->net_device->name, error);
+		}
 	}
 
-	/* A retry is asked of a later poll. */
+	/* A retry is asked of the watch. */
 	if (retry)
 		return EAGAIN;
 
@@ -4605,7 +4649,7 @@ rtl_has_poll_work(
 		head_done = rtl_rx_head_done_locked(adapter);
 		if (head_done || adapter->tx_done != 0)
 			pending = 1;
-		else if (adapter->rx_rearm && !adapter->rx_rearm_active)
+		else if (adapter->rx_rearm && !adapter->rx_rearm_active && !adapter->rx_rearm_wait)
 			pending = 1;
 	}
 
@@ -4777,12 +4821,40 @@ rtl_urbs_alloc(
 		}
 	}
 
+	/* The controller's memory for each, kept from now on. */
+	rtl_urb_reserve(adapter->interrupt_urb, adapter->interrupt_length);
+	for (index = 0; index < adapter->rx_urb_count; index++)
+		rtl_urb_reserve(adapter->rx_urbs[index], adapter->rx_block_size);
+	for (index = 0; index < adapter->tx_urb_count; index++)
+		rtl_urb_reserve(adapter->tx_urbs[index], RTL_TX_BLOCK);
+
 	/* All are off the bus. */
 	adapter->rx_idle = (1U << adapter->rx_urb_count) - 1U;
 	adapter->tx_free = (1U << adapter->tx_urb_count) - 1U;
 
 	/* Succeeded: the transfers exist. */
 	return 0;
+}
+
+/*
+ * Reserves the host controller's request and DMA staging of a transfer
+ * once, at attach: without it the controller allocates them at each
+ * submission, and a submission refused for want of memory under load
+ * leaves a receive transfer off the bus.  A controller without
+ * reservations, or a reservation that fails, keeps that allocation at
+ * each submission.
+ */
+static void
+rtl_urb_reserve(
+	struct drv_usb_urb *urb,
+	size_t length)
+{
+	int error;
+
+	/* The reservation; only a failure other than "not offered" is told. */
+	error = drv_usb_urb_reserve_transfer(urb, length);
+	if (error != 0 && error != ENOTSUP && error != EOPNOTSUPP)
+		kern_logf("usb-rtl815x: transfer reservation of %u bytes failed (%d)\n", (unsigned)length, error);
 }
 
 /* Gives the buffers back. */
