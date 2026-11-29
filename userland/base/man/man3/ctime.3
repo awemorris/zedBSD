@@ -153,21 +153,22 @@ the result does not fit in
 .SH STANDARDS
 .BR gmtime ,
 .BR localtime ,
-.B mktime
-and
-.B ctime
-are specified by C99 and POSIX.1-2008;
+.BR mktime ,
 .B asctime
 and
 .B ctime
-are marked obsolescent by POSIX.1-2008 and later.
+are specified by C99 and POSIX.1-2008; POSIX marks
+.B asctime
+and
+.B ctime
+obsolescent.
 .BR gmtime_r ,
-.B localtime_r
+.BR localtime_r ,
+.B asctime_r
 and
 .B ctime_r
-are specified by POSIX.1-2008, and
-.B asctime_r
-too, but it is obsolescent later.
+are specified by POSIX.1-2008, the last two also being obsolescent in later
+editions.
 .B timegm
 is an extension found in BSD systems and in GNU C, and is part of C23.
 .SH NOTES

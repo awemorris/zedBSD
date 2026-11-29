@@ -1,0 +1,254 @@
+.TH DBM_OPEN 3
+.SH NAME
+dbm_open, dbm_close, dbm_fetch, dbm_store, dbm_delete, dbm_firstkey, dbm_nextkey, dbm_error, dbm_clearerr \- database functions
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <ndbm.h>
+.PP
+.BI "DBM *dbm_open(const char *" name ", int " flags ", mode_t " mode );
+.BI "void dbm_close(DBM *" db );
+.BI "datum dbm_fetch(DBM *" db ", datum " key );
+.BI "int dbm_store(DBM *" db ", datum " key ", datum " content ", int " store_mode );
+.BI "int dbm_delete(DBM *" db ", datum " key );
+.BI "datum dbm_firstkey(DBM *" db );
+.BI "datum dbm_nextkey(DBM *" db );
+.BI "int dbm_error(DBM *" db );
+.BI "int dbm_clearerr(DBM *" db );
+.fi
+.SH DESCRIPTION
+These functions keep a database of records, each made of a key and a value,
+both arbitrary byte strings.
+A key and a value are passed as a
+.BR datum ,
+a structure with the members
+.I dptr
+(a pointer to the bytes, of type
+.IR "char *" )
+and
+.I dsize
+(the length in bytes, an
+.IR int ).
+A database is identified by a
+.B DBM
+pointer.
+.PP
+.B dbm_open
+opens the database whose base name is
+.IR name .
+The records are kept in the file
+.IR name .pag,
+and the file
+.IR name .dir
+exists only as a marker.
+The database is writable if
+.I flags
+contains
+.B O_WRONLY
+or
+.BR O_RDWR ;
+otherwise it is read only.
+If it is writable and
+.I flags
+contains
+.BR O_TRUNC ,
+the existing file is not opened and a new, empty database is created
+if
+.B O_CREAT
+is also given.
+If the file cannot be opened and
+.I flags
+contains
+.BR O_CREAT ,
+an empty database is created.
+The whole file is read into memory at open time.
+A file with more than 1048576 records, or with a key or value larger than
+16 MiB, is rejected.
+.I mode
+is ignored.
+.PP
+.B dbm_close
+writes nothing; every change is already written by
+.B dbm_store
+or
+.BR dbm_delete .
+It frees all memory of the database.
+If
+.I db
+is NULL, nothing is done.
+.PP
+.B dbm_fetch
+looks up
+.I key
+and returns a
+.B datum
+that points to the value inside the database, not to a copy.
+The pointer becomes invalid after the next call of
+.BR dbm_store ,
+.BR dbm_delete ,
+or
+.BR dbm_close .
+If the key is not present, the
+.I dptr
+member of the result is NULL and
+.I dsize
+is 0.
+The search is a linear search.
+.PP
+.B dbm_store
+stores
+.I content
+under
+.IR key .
+The value is copied.
+If the key already exists and
+.I store_mode
+is
+.BR DBM_INSERT ,
+nothing is changed and 1 is returned.
+Any other value of
+.I store_mode
+(in particular
+.BR DBM_REPLACE )
+replaces the existing value.
+After each change the whole database is written to a temporary file, which is
+synchronized to disk and renamed over the
+.IR name .pag
+file.
+.PP
+.B dbm_delete
+removes the record of
+.IR key .
+The file is written again as for
+.BR dbm_store .
+.PP
+.B dbm_firstkey
+and
+.B dbm_nextkey
+walk over all keys.
+.B dbm_firstkey
+restarts the walk and returns the first key.
+.B dbm_nextkey
+returns the next key, or a
+.B datum
+with a NULL
+.I dptr
+when there are no more.
+The keys come in the order in which they were stored, not in hash order.
+The returned
+.I dptr
+points to memory inside the database.
+.PP
+.B dbm_error
+returns a nonzero value if a write to the file has failed.
+It returns 1 when
+.I db
+is NULL.
+.B dbm_clearerr
+resets the error condition.
+.SH RETURN VALUE
+.B dbm_open
+returns a pointer to the database, or NULL on failure with
+.I errno
+set.
+.PP
+.B dbm_store
+returns 0 on success, 1 if the key exists and
+.B DBM_INSERT
+was given, and \-1 on failure.
+.B dbm_delete
+returns 0 on success and \-1 if the key is not present or on failure.
+.PP
+.B dbm_fetch ,
+.B dbm_firstkey
+and
+.B dbm_nextkey
+return a
+.B datum
+with a NULL
+.I dptr
+if there is no such record.
+.PP
+.B dbm_error
+returns 0 if there is no error, and nonzero if there is.
+.B dbm_clearerr
+always returns 0.
+.SH ERRORS
+.TP
+.B EINVAL
+.I name
+is NULL for
+.BR dbm_open ;
+.I db
+is NULL for
+.BR dbm_fetch ;
+for
+.B dbm_store
+and
+.BR dbm_delete ,
+.I db
+is NULL or was opened read only; for
+.BR dbm_store ,
+a
+.I dsize
+is negative or a
+.I dptr
+is NULL while its
+.I dsize
+is not 0.
+.TP
+.B EIO
+The file read by
+.B dbm_open
+is not a database of this implementation or is damaged.
+.TP
+.B EFBIG
+The file read by
+.B dbm_open
+contains more than 1048576 records.
+.TP
+.B ENOMEM
+Memory could not be allocated.
+.PP
+.B dbm_open ,
+.B dbm_store
+and
+.B dbm_delete
+can also fail with the errors of
+.BR fopen (3),
+.BR fwrite (3),
+.BR fclose (3)
+and
+.BR rename (2).
+.B dbm_delete
+does not set
+.I errno
+when the key is not present.
+The other functions do not set
+.IR errno .
+.SH STANDARDS
+POSIX.1-2008 (XSI).
+.SH NOTES
+The file format is specific to zedBSD and is not compatible with other
+implementations of these functions.
+.PP
+.B dbm_open
+fails without a useful
+.I errno
+when
+.B O_TRUNC
+is given together with a writable mode but without
+.BR O_CREAT .
+.PP
+Deleting a record while a walk with
+.B dbm_nextkey
+is in progress restarts the walk from the first key.
+.PP
+A failure to read the file in
+.B dbm_open
+is reported through the return value only; it is not recorded in the error condition tested by
+.BR dbm_error .
+.SH SEE ALSO
+.BR fopen (3),
+.BR rename (2)

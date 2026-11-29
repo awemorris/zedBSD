@@ -1,0 +1,210 @@
+.TH REGCOMP 3
+.SH NAME
+regcomp, regexec, regerror, regfree \- regular expression matching
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <regex.h>
+.PP
+.BI "int regcomp(regex_t *__restrict " preg ", const char *__restrict " pattern ", int " cflags );
+.BI "int regexec(const regex_t *__restrict " preg ", const char *__restrict " string ", size_t " nmatch ,
+.BI "    regmatch_t *__restrict " pmatch ", int " eflags );
+.BI "size_t regerror(int " errcode ", const regex_t *__restrict " preg ", char *__restrict " errbuf ", size_t " errbuf_size );
+.BI "void regfree(regex_t *" preg );
+.fi
+.SH DESCRIPTION
+.B regcomp
+compiles the regular expression
+.I pattern
+into
+.IR preg .
+The number of parenthesized subexpressions is stored in the member
+.I re_nsub
+of
+.IR preg .
+.I cflags
+is the bitwise OR of:
+.TP
+.B REG_EXTENDED
+Use extended regular expressions instead of basic ones.
+.TP
+.B REG_ICASE
+Ignore case.
+.TP
+.B REG_NEWLINE
+Newline is an ordinary line separator: it is not matched by
+.B .
+or by a bracket expression, and
+.B ^
+and
+.B $
+match next to it.
+.TP
+.B REG_NOSUB
+Do not report match positions;
+.B regexec
+then treats
+.I nmatch
+as 0.
+.TP
+.B REG_MINIMAL
+Repetitions match as few characters as they can rather than as many.
+.PP
+.B regexec
+matches the NUL-terminated
+.I string
+against the compiled expression
+.IR preg .
+Up to
+.I nmatch
+positions are stored in the array
+.IR pmatch :
+element 0 is the whole match and the others are the subexpressions.
+A subexpression that did not take part in the match has both
+.I rm_so
+and
+.I rm_eo
+set to \-1.
+.I eflags
+is the bitwise OR of:
+.TP
+.B REG_NOTBOL
+The beginning of
+.I string
+is not the beginning of a line, so
+.B ^
+does not match there.
+.TP
+.B REG_NOTEOL
+The end of
+.I string
+is not the end of a line, so
+.B $
+does not match there.
+.TP
+.B REG_STARTEND
+Only the part of
+.I string
+from offset
+.I pmatch[0].rm_so
+up to, but not including,
+.I pmatch[0].rm_eo
+is searched.
+The positions stored are relative to the beginning of
+.IR string .
+The range is copied before matching, and the copy is treated as a
+NUL-terminated string, so a NUL byte inside the range ends it.
+.PP
+An expression that contains a back-reference is matched by a backtracking
+matcher; otherwise a parallel matcher is used.
+.PP
+.B regerror
+converts an error code returned by
+.B regcomp
+or
+.B regexec
+to a message in English.
+The message is written to
+.I errbuf
+(of size
+.IR errbuf_size ),
+truncated if needed.
+.I preg
+is not used.
+If
+.I errcode
+is not a known code, the message is "Unknown error".
+The message does not depend on the locale.
+.PP
+.B regfree
+frees the memory that
+.B regcomp
+allocated for
+.IR preg .
+It does nothing if the expression was not compiled.
+.B regcomp
+calls it itself when it fails.
+.SH RETURN VALUE
+.B regcomp
+returns 0 on success.
+On failure it returns one of these codes and frees what it allocated:
+.B REG_BADPAT
+(invalid pattern),
+.B REG_ECOLLATE
+(unknown collating element),
+.B REG_ECTYPE
+(unknown character class),
+.B REG_EESCAPE
+(trailing backslash),
+.B REG_ESUBREG
+(invalid back-reference number),
+.B REG_EBRACK
+(unbalanced brackets),
+.B REG_EPAREN
+(unbalanced parentheses),
+.B REG_EBRACE
+(unbalanced braces),
+.B REG_BADBR
+(invalid contents of braces),
+.B REG_ERANGE
+(invalid range in brackets),
+.B REG_ESPACE
+(out of memory, or the parse stack grew beyond its limit),
+.B REG_BADRPT
+(invalid repetition).
+.PP
+.B regexec
+returns 0 if there is a match,
+.B REG_NOMATCH
+if there is none, and
+.B REG_ESPACE
+if memory could not be allocated.
+With
+.BR REG_STARTEND ,
+.B REG_NOMATCH
+is also returned if the range is invalid: when
+.I nmatch
+is 0, when
+.I pmatch
+is NULL, when
+.I rm_so
+is negative, when
+.I rm_eo
+is less than
+.IR rm_so ,
+or when the range is longer than
+.IR string .
+.PP
+.B regerror
+returns the size in bytes of the message including the terminating NUL
+byte, whether or not it fitted into the buffer.
+If
+.I errbuf_size
+is 0, the buffer is not touched.
+.PP
+None of these functions sets
+.IR errno ;
+errors are reported by the return value.
+.SH STANDARDS
+POSIX.1-2008.
+.B REG_MINIMAL
+and
+.B REG_STARTEND
+are POSIX.1-2024.
+.SH NOTES
+The BSD extension flags such as
+.B REG_LITERAL
+and
+.B REG_PEND
+are not provided.
+.PP
+.B regfree
+does not reset the compiled data in
+.IR preg ,
+so calling it twice on the same
+.I preg
+frees the memory twice.
+.SH SEE ALSO
+.BR fnmatch (3),
+.BR glob (3)

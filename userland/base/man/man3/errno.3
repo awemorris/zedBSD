@@ -1,0 +1,317 @@
+.TH ERRNO 3
+.SH NAME
+errno \- the number of the last error
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <errno.h>
+.PP
+.B errno
+.fi
+.SH DESCRIPTION
+.B errno
+is a modifiable lvalue of type
+.BR int .
+A function of the library or a system call that fails stores in it a positive
+number that tells why.
+The value is meaningful only just after a call that reported a failure; a
+successful call may leave any value in it, so a program must test the return
+value of the call first.
+.PP
+Each thread has its own
+.BR errno .
+The header defines it as the value of an expression that calls a library
+function to find the variable of the calling thread.
+A program can set it to 0 before a call that has no other way to report a
+failure.
+.PP
+Some functions, such as those of the POSIX threads and timers, return the
+error number as their value instead of setting
+.BR errno ;
+their pages say so.
+.PP
+The names of the error numbers are defined in
+.IR <errno.h> .
+.BR strerror (3)
+and
+.BR perror (3)
+turn a number into a message.
+.SH ERRORS
+The error numbers of the system, in the alphabetical order of their names,
+with the value that each has in zedBSD:
+.TP
+.BR E2BIG " (28)"
+The argument list or environment is too long, or a list of arguments has too many entries.
+.TP
+.BR EACCES " (25)"
+Permission denied: the file mode, a directory in the path, or the access rights forbid the operation.
+.TP
+.BR EADDRINUSE " (36)"
+The address is already in use by another socket.
+.TP
+.BR EADDRNOTAVAIL " (37)"
+The requested address is not available on this host.
+.TP
+.BR EAFNOSUPPORT " (35)"
+The address family is not supported.
+.TP
+.BR EAGAIN " (24)"
+The resource is temporarily unavailable; a non-blocking operation would block, or a limit was reached. Try again later.
+.TP
+.BR EALREADY " (54)"
+The operation is already in progress, or has already been done.
+.TP
+.BR EBADF " (19)"
+The file descriptor is not open, or is not open for the requested use.
+.TP
+.BR EBADMSG " (70)"
+A message is invalid; some drivers return it.
+.TP
+.BR EBUSY " (17)"
+The device or resource is in use and cannot be released or changed now.
+.TP
+.BR ECANCELED " (59)"
+The operation was canceled before it completed.
+.TP
+.BR ECHILD " (27)"
+The process has no child, or none that matches the request.
+.TP
+.BR ECONNABORTED " (55)"
+A connection was aborted before it could be accepted or while it was set up.
+.TP
+.BR ECONNREFUSED " (40)"
+The peer refused the connection.
+.TP
+.BR ECONNRESET " (41)"
+The peer reset the connection.
+.TP
+.BR EDEADLK " (58)"
+The operation would deadlock: a thread tried to join itself, or the owner of an error-checking mutex locked it again.
+.TP
+.BR EDESTADDRREQ " (45)"
+The operation needs a destination address and none was given.
+.TP
+.BR EDOM " (1)"
+An argument of a mathematical function is outside its domain.
+.TP
+.BR EDQUOT " (63)"
+The disk quota of the user or group is exhausted.
+.TP
+.BR EEXIST " (16)"
+The file already exists.
+.TP
+.BR EFAULT " (23)"
+An address argument points outside the address space of the process.
+.TP
+.BR EFBIG " (51)"
+The file would grow beyond the largest size allowed.
+.TP
+.BR EHOSTUNREACH " (43)"
+There is no route to the host.
+.TP
+.BR EIDRM " (65)"
+The identifier of an IPC object was removed.
+(Defined; no function returns it.)
+.TP
+.BR EILSEQ " (61)"
+A byte sequence is not a valid multibyte or wide character, or is incomplete.
+.TP
+.BR EINPROGRESS " (53)"
+The operation is in progress and will complete later, as for a non-blocking connect.
+.TP
+.BR EINTR " (7)"
+The call was interrupted by a signal handler before it completed.
+.TP
+.BR EINVAL " (3)"
+An argument is invalid.
+.TP
+.BR EIO " (5)"
+An input or output error occurred.
+.TP
+.BR EISCONN " (38)"
+The socket is already connected.
+.TP
+.BR EISDIR " (15)"
+The file is a directory, and the operation does not apply to directories.
+.TP
+.BR ELOOP " (50)"
+Too many symbolic links were met in resolving a path, or the last one was refused.
+.TP
+.BR EMFILE " (46)"
+The process has too many files open.
+.TP
+.BR EMLINK " (57)"
+The file has too many links.
+.TP
+.BR EMSGSIZE " (30)"
+The message is too long for the protocol or the buffer.
+.TP
+.BR EMULTIHOP " (71)"
+A multihop attempt was made.
+(Defined; no function returns it.)
+.TP
+.BR ENAMETOOLONG " (11)"
+A path or a name component is too long.
+.TP
+.BR ENETDOWN " (32)"
+The network is down.
+.TP
+.BR ENETRESET " (72)"
+The network dropped the connection on reset.
+(Defined; no function returns it.)
+.TP
+.BR ENETUNREACH " (33)"
+The network is unreachable.
+.TP
+.BR ENFILE " (29)"
+The system has too many files open.
+.TP
+.BR ENOBUFS " (31)"
+There is no buffer space available.
+.TP
+.BR ENODATA " (62)"
+No data of the kind asked for is available; for extended attributes, the attribute does not exist.
+.TP
+.BR ENODEV " (13)"
+There is no such device, or the device is not available for the operation.
+.TP
+.BR ENOENT " (6)"
+The file or directory does not exist, or a path component is missing.
+.TP
+.BR ENOEXEC " (22)"
+The file is not in a format that can be executed.
+.TP
+.BR ENOLCK " (73)"
+No locks are available.
+(Defined; no function returns it.)
+.TP
+.BR ENOLINK " (74)"
+A link has been severed.
+(Defined; no function returns it.)
+.TP
+.BR ENOMEM " (4)"
+There is not enough memory.
+.TP
+.BR ENOMSG " (64)"
+There is no message of the requested type.
+.TP
+.BR ENOPROTOOPT " (56)"
+The protocol does not have the socket option.
+.TP
+.BR ENOSPC " (8)"
+There is no space left on the device.
+.TP
+.BR ENOSR " (75)"
+There are no stream resources.
+(Defined; no function returns it.)
+.TP
+.BR ENOSTR " (76)"
+The device is not a stream.
+(Defined; no function returns it.)
+.TP
+.BR ENOSYS " (20)"
+The function or system call is not implemented.
+.TP
+.BR ENOTCONN " (39)"
+The socket is not connected.
+.TP
+.BR ENOTDIR " (14)"
+A path component, or the file, is not a directory.
+.TP
+.BR ENOTEMPTY " (18)"
+The directory is not empty.
+.TP
+.BR ENOTRECOVERABLE " (77)"
+The state protected by a mutex cannot be recovered.
+(Defined; no function returns it.)
+.TP
+.BR ENOTSOCK " (60)"
+The descriptor is not a socket.
+.TP
+.BR ENOTTY " (52)"
+The file is not a terminal, or does not take the request that was made.
+.TP
+.BR ENXIO " (12)"
+There is no such device or address, or the device is gone.
+.TP
+.BR EOPNOTSUPP " (21)"
+The operation is not supported by the object, the file system or the protocol.
+.TP
+.BR EOVERFLOW " (10)"
+A value is too large for the type it has to be stored in.
+.TP
+.BR EOWNERDEAD " (78)"
+The owner of a robust mutex died.
+(Defined; no function returns it.)
+.TP
+.BR EPERM " (47)"
+The operation is not permitted: it needs privilege or ownership of the object.
+.TP
+.BR EPFNOSUPPORT " (68)"
+The protocol family is not supported.
+(Defined; no function returns it.)
+.TP
+.BR EPIPE " (44)"
+The pipe or socket has no reader, or the connection is closed. Writing also raises SIGPIPE.
+.TP
+.BR EPROTO " (67)"
+A protocol error occurred.
+.TP
+.BR EPROTONOSUPPORT " (34)"
+The protocol is not supported.
+.TP
+.BR EPROTOTYPE " (79)"
+The protocol is of the wrong type for the socket.
+(Defined; no function returns it.)
+.TP
+.BR ERANGE " (2)"
+A result is too large to be represented, or a buffer is too small for it.
+.TP
+.BR EROFS " (9)"
+The file system is read-only.
+.TP
+.BR ESOCKTNOSUPPORT " (80)"
+The socket type is not supported.
+(Defined; no function returns it.)
+.TP
+.BR ESPIPE " (49)"
+The file cannot seek, as a pipe or a device without a position.
+.TP
+.BR ESRCH " (26)"
+There is no such process, or no such thread.
+.TP
+.BR ESTALE " (66)"
+The file handle is stale.
+.TP
+.BR ETIME " (81)"
+A timer expired. (Used inside drivers only.)
+.TP
+.BR ETIMEDOUT " (42)"
+The operation timed out, as a connection that was not answered.
+.TP
+.BR ETXTBSY " (69)"
+The file is being executed, or is mapped by a program image, and cannot be opened for writing.
+.TP
+.BR EXDEV " (48)"
+A link or rename would cross file systems.
+.PP
+.B EWOULDBLOCK
+is another name for
+.BR EAGAIN ,
+and
+.B ENOTSUP
+for
+.BR EOPNOTSUPP ;
+each has the same value as the name it stands for.
+Programs that must work on other systems should not rely on the numbers.
+.SH STANDARDS
+C99 defines
+.BR EDOM ,
+.B EILSEQ
+and
+.BR ERANGE ;
+POSIX.1-2008 defines the others.
+.SH SEE ALSO
+.BR perror (3),
+.BR strerror (3)
