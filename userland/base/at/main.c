@@ -7,27 +7,64 @@
 
 /*
  * Implements the zedBSD at userland command.
+ *
+ * The spool of at jobs belongs to root and nobody else may write it, so
+ * the command is installed set-user-ID root.  It gives up root as soon as
+ * it starts and takes it back only around the reads of the allow and deny
+ * lists and the work on the caller's own jobs in the spool: making a job
+ * file, which it hands to the caller with mode 0600, and listing and
+ * removing the caller's jobs.  The commands of a new job are opened and
+ * read with the caller's own rights, before root is taken back.
  */
+
+#include "include/kern/os-name.h"
+#include "userland/base/common/allow.h"
 
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <pwd.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
-#include "include/kern/os-name.h"
 
+#ifndef AT_SPOOL
 #define AT_SPOOL "/var/spool/at"
+#endif
+#ifndef AT_ALLOW
+#define AT_ALLOW "/etc/at.allow"
+#endif
+#ifndef AT_DENY
+#define AT_DENY "/etc/at.deny"
+#endif
+
+/* The largest job the command queues, so that one user cannot fill the spool's file system. */
+#define AT_SIZE_MAX (1024 * 1024)
+
+/*
+ * The caller's user and group IDs, and the user ID the program runs with.
+ *
+ * They are read once when the command starts.  The program's own user ID is
+ * root when it is installed set-user-ID root, and the caller's otherwise.
+ */
+static uid_t caller_uid;
+static gid_t caller_gid;
+static uid_t program_uid;
 
 static const char *program_name(const char *path);
+static int privilege_drop(void);
+static int privilege_raise(void);
+static int spool_open(void);
 static int list_jobs(void);
-static int job_owned(const char *name);
+static int job_owned(int spool, const char *name);
 static int remove_jobs(int argc, char **argv, int first);
 static int parse_time(int argc, char **argv, int first, time_t *result);
-static int submit_job(FILE *input, time_t when, char queue);
+static int read_job(FILE *input, char **text, size_t *size);
+static int submit_job(const char *text, size_t size, time_t when, char queue);
+static int write_all(int descriptor, const char *text, size_t size);
 
 /*
  * Runs the at command.
@@ -37,17 +74,57 @@ main(
 	int argc,
 	char **argv)
 {
-	const char *name, *file;
+	struct passwd *account;
+	const char *name, *file, *user;
 	char queue;
 	FILE *input;
+	char *text;
+	size_t size;
 	time_t when;
 	int first, status;
+	int allowed;
+	int error;
+
+	/* Gives up the program's own rights until the spool is worked on. */
+	caller_uid = getuid();
+	caller_gid = getgid();
+	program_uid = geteuid();
+	error = privilege_drop();
+	if (error != 0) {
+		fprintf(stderr, "at: cannot give up privileges: %s\n", strerror(errno));
+		return 1;
+	}
 
 	name = program_name(argv[0]);
 	file = NULL;
 	queue = strcmp(name, "batch") == 0 ? 'b' : 'a';
 	input = stdin;
 	first = 1;
+
+	/* Names the caller, whom the allow and deny lists know by name. */
+	account = getpwuid(caller_uid);
+	user = NULL;
+	if (account != NULL)
+		user = account->pw_name;
+
+	/* Reads the allow and deny lists, which only root may be able to read. */
+	error = privilege_raise();
+	if (error != 0) {
+		fprintf(stderr, "at: cannot take back privileges: %s\n", strerror(errno));
+		return 1;
+	}
+	allowed = allow_check(AT_ALLOW, AT_DENY, caller_uid, user);
+	error = privilege_drop();
+	if (error != 0) {
+		fprintf(stderr, "at: cannot give up privileges: %s\n", strerror(errno));
+		return 1;
+	}
+
+	/* Refuses a user the lists do not let use at. */
+	if (!allowed) {
+		fprintf(stderr, "at: you are not allowed to use at\n");
+		return 1;
+	}
 
 	/* Lists the caller's jobs when requested without operands. */
 	if (first < argc && strcmp(argv[first], "-l") == 0) {
@@ -93,7 +170,7 @@ main(
 		return 2;
 	}
 
-	/* Opens the requested input file. */
+	/* Opens the requested input file with the caller's rights. */
 	if (file != NULL && (input = fopen(file, "r")) == NULL) {
 		fprintf(stderr, "at: %s: %s\n", file, strerror(errno));
 
@@ -101,8 +178,16 @@ main(
 		return 1;
 	}
 
+	/* Reads the whole job before the spool is touched. */
+	status = read_job(input, &text, &size);
+	if (input != stdin)
+		(void)fclose(input);
+	if (status != 0)
+		return status;
+
 	/* Submits the completed job. */
-	status = submit_job(input, when, queue);
+	status = submit_job(text, size, when, queue);
+	free(text);
 
 	/* Propagates a failed submission. */
 	if (status != 0)
@@ -125,29 +210,133 @@ program_name(
 	return slash != NULL ? slash + 1 : path;
 }
 
-/* Supports the list jobs operation. */
+/* Runs with the caller's rights. */
+static int
+privilege_drop(
+	void)
+{
+	int error;
+
+	/* Takes the caller's user ID as the effective one. */
+	error = seteuid(caller_uid);
+	if (error != 0)
+		return -1;
+
+	/* Succeeded: the program has the caller's rights. */
+	return 0;
+}
+
+/* Runs with the program's own rights, which the spool needs. */
+static int
+privilege_raise(
+	void)
+{
+	int error;
+
+	/* Takes the program's own user ID back as the effective one. */
+	error = seteuid(program_uid);
+	if (error != 0)
+		return -1;
+
+	/* Succeeded: the program has its own rights. */
+	return 0;
+}
+
+/*
+ * Opens the spool of at jobs, which has to be the program's own and
+ * writable by nobody else.  The caller has taken the program's rights.
+ */
+static int
+spool_open(
+	void)
+{
+	struct stat status;
+	int descriptor;
+	int error;
+
+	/* Makes the spool when it is missing, private to its owner. */
+	(void)mkdir(AT_SPOOL, 0700);
+
+	/* Opens the spool itself, not a link put in its place. */
+	descriptor = open(AT_SPOOL, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+	if (descriptor < 0) {
+		fprintf(stderr, "at: %s: %s\n", AT_SPOOL, strerror(errno));
+		return -1;
+	}
+
+	/* Examines what was opened. */
+	error = fstat(descriptor, &status);
+	if (error != 0) {
+		fprintf(stderr, "at: %s: %s\n", AT_SPOOL, strerror(errno));
+		(void)close(descriptor);
+		return -1;
+	}
+
+	/* Refuses a spool someone else could have put a job in. */
+	if (status.st_uid != program_uid || (status.st_mode & (S_IWGRP | S_IWOTH)) != 0) {
+		fprintf(stderr, "at: %s is not private to its owner\n", AT_SPOOL);
+		(void)close(descriptor);
+		return -1;
+	}
+
+	/* Succeeded: the caller works in the spool through the descriptor. */
+	return descriptor;
+}
+
+/* Lists the caller's jobs, or every job for root. */
 static int
 list_jobs(
 	void)
 {
 	DIR *directory;
 	struct dirent *entry;
+	int spool;
+	int owned;
+	int error;
 
-	directory = opendir(AT_SPOOL);
-
-	/* Handles the directory availability. */
-	if (directory == NULL)
-		return errno == ENOENT ? 0 : 1;
-
-	/* Process each directory entry. */
-	while ((entry = readdir(directory)) != NULL) {
-		/* Handles a failed job owned operation. */
-		if (entry->d_name[0] != '.' && job_owned(entry->d_name))
-			puts(entry->d_name);
+	/* Reads the spool with the program's rights. */
+	error = privilege_raise();
+	if (error != 0) {
+		fprintf(stderr, "at: cannot take back privileges: %s\n", strerror(errno));
+		return 1;
 	}
-	closedir(directory);
+	spool = spool_open();
+	directory = NULL;
+	if (spool >= 0) {
+		directory = fdopendir(spool);
+		if (directory == NULL)
+			(void)close(spool);
+	}
 
-	/* Reports successful completion. */
+	/* Names each job of the caller's; a name with a leading dot is a job being written. */
+	if (directory != NULL) {
+		for (;;) {
+			entry = readdir(directory);
+			if (entry == NULL)
+				break;
+			if (entry->d_name[0] == '.')
+				continue;
+
+			/* Names a job of the caller's. */
+			owned = job_owned(spool, entry->d_name);
+			if (owned)
+				puts(entry->d_name);
+		}
+		(void)closedir(directory);
+	}
+
+	/* Gives up the program's rights again. */
+	error = privilege_drop();
+	if (error != 0) {
+		fprintf(stderr, "at: cannot give up privileges: %s\n", strerror(errno));
+		return 1;
+	}
+
+	/* Reports a spool that could not be read. */
+	if (directory == NULL)
+		return 1;
+
+	/* Succeeded: the caller's jobs are listed. */
 	return 0;
 }
 
@@ -157,24 +346,18 @@ list_jobs(
  */
 static int
 job_owned(
+	int spool,
 	const char *name)
 {
-	char path[320];
 	struct stat status;
-	int length;
 	int error;
 
-	/* Refuses a name that would leave the spool. */
-	if (strchr(name, '/') != NULL)
-		return 0;
-
-	/* Names the entry in the spool. */
-	length = snprintf(path, sizeof(path), "%s/%s", AT_SPOOL, name);
-	if (length < 0 || length >= (int)sizeof(path))
+	/* Refuses a name that would leave the spool, or a job being written. */
+	if (strchr(name, '/') != NULL || name[0] == '.' || name[0] == '\0')
 		return 0;
 
 	/* Examines the entry itself, not what it may link to. */
-	error = lstat(path, &status);
+	error = fstatat(spool, name, &status, AT_SYMLINK_NOFOLLOW);
 	if (error != 0)
 		return 0;
 
@@ -183,38 +366,69 @@ job_owned(
 		return 0;
 
 	/* Root may see and remove every job. */
-	if (geteuid() == 0)
+	if (caller_uid == 0)
 		return 1;
 
 	/* Refuses a job of someone else's. */
-	if (status.st_uid != getuid())
+	if (status.st_uid != caller_uid)
 		return 0;
 
 	/* Succeeded: the job is the caller's. */
 	return 1;
 }
 
-/* Supports the remove jobs operation. */
+/* Removes the caller's selected jobs. */
 static int
 remove_jobs(
 	int argc,
 	char **argv,
 	int first)
 {
-	char path[320];
 	int failed, index;
+	int spool;
+	int owned;
+	int error;
 
-	/* Process each remaining command-line operand. */
+	/* Works on the spool with the program's rights. */
+	error = privilege_raise();
+	if (error != 0) {
+		fprintf(stderr, "at: cannot take back privileges: %s\n", strerror(errno));
+		return 1;
+	}
+	spool = spool_open();
+
+	/* Removes each named job that is the caller's. */
 	failed = 0;
 	for (index = first; index < argc; index++) {
-		/* Validates the command-line arguments. */
-		if (!job_owned(argv[index]) ||
-		    snprintf(path, sizeof(path), "%s/%s", AT_SPOOL,
-			     argv[index]) >= (int)sizeof(path) ||
-		    unlink(path) != 0) {
+		/* Refuses every job when the spool could not be opened. */
+		if (spool < 0) {
+			failed = 1;
+			break;
+		}
+
+		/* Refuses a job that is not the caller's. */
+		owned = job_owned(spool, argv[index]);
+		if (!owned) {
+			fprintf(stderr, "at: cannot remove %s\n", argv[index]);
+			failed = 1;
+			continue;
+		}
+
+		/* Removes the job. */
+		error = unlinkat(spool, argv[index], 0);
+		if (error != 0) {
 			fprintf(stderr, "at: cannot remove %s\n", argv[index]);
 			failed = 1;
 		}
+	}
+	if (spool >= 0)
+		(void)close(spool);
+
+	/* Gives up the program's rights again. */
+	error = privilege_drop();
+	if (error != 0) {
+		fprintf(stderr, "at: cannot give up privileges: %s\n", strerror(errno));
+		return 1;
 	}
 
 	/* Returns the computed result. */
@@ -308,51 +522,223 @@ parse_time(
 	return *result == (time_t)-1 ? -1 : 0;
 }
 
-/* Supports the submit job operation. */
+
+/*
+ * Reads a whole job into memory, refusing one larger than the command
+ * queues.  The text is the caller's to free.
+ */
+static int
+read_job(
+	FILE *input,
+	char **text,
+	size_t *size)
+{
+	char *buffer;
+	char *grown;
+	size_t used;
+	size_t count;
+	size_t capacity;
+	int failed;
+
+	/* Starts with room for a short job. */
+	capacity = 4096;
+	buffer = malloc(capacity);
+	if (buffer == NULL) {
+		fprintf(stderr, "at: out of memory\n");
+		return 1;
+	}
+
+	/* Reads until the input ends, growing the buffer as it fills. */
+	used = 0;
+	for (;;) {
+		count = fread(buffer + used, 1, capacity - used, input);
+		used += count;
+		if (used < capacity)
+			break;
+
+		/* Refuses a job larger than the command queues. */
+		if (capacity >= AT_SIZE_MAX) {
+			fprintf(stderr, "at: job too large\n");
+			free(buffer);
+			return 1;
+		}
+
+		/* Doubles the room. */
+		grown = realloc(buffer, capacity * 2);
+		if (grown == NULL) {
+			fprintf(stderr, "at: out of memory\n");
+			free(buffer);
+			return 1;
+		}
+		buffer = grown;
+		capacity *= 2;
+	}
+
+	/* Refuses an input that could not be read to its end. */
+	failed = ferror(input);
+	if (failed) {
+		fprintf(stderr, "at: cannot read the job\n");
+		free(buffer);
+		return 1;
+	}
+
+	/* Succeeded: hands the job to the caller. */
+	*text = buffer;
+	*size = used;
+	return 0;
+}
+
+/*
+ * Queues a job as the caller's: written under a name cron does not read,
+ * handed to the caller with mode 0600, and renamed to the job's name.
+ */
 static int
 submit_job(
-	FILE *input,
+	const char *text,
+	size_t size,
 	time_t when,
 	char queue)
 {
-	char path[320], buffer[1024];
+	static const char header[] = "# " ZEDBSD_OS_NAME " at job\n";
+	struct stat status;
+	char name[128], temporary[128];
+	int spool;
 	int descriptor;
-	FILE *output;
+	int length;
+	int failed;
+	int error;
 
-	(void)mkdir("/var/spool", 0755);
-	(void)mkdir(AT_SPOOL, 01777);
-
-	/* Handles a failed snprintf operation. */
-	if (snprintf(path, sizeof(path), "%s/%lld.%lu.%ld.%c", AT_SPOOL,
-		     (long long)when, (unsigned long)getuid(), (long)getpid(),
-		     queue) >= (int)sizeof(path))
-
-		/* Reports operation failure. */
+	/* Names the job and the file it is written in first. */
+	length = snprintf(name, sizeof(name), "%lld.%lu.%ld.%c", (long long)when, (unsigned long)caller_uid, (long)getpid(), queue);
+	if (length < 0 || (size_t)length >= sizeof(name))
 		return 1;
-	descriptor = open(path, O_WRONLY | O_CREAT | O_EXCL, 0600);
-
-	/* Handles a failed fdopen operation. */
-	if (descriptor < 0 || (output = fdopen(descriptor, "w")) == NULL)
+	length = snprintf(temporary, sizeof(temporary), ".%s.new", name);
+	if (length < 0 || (size_t)length >= sizeof(temporary))
 		return 1;
-	fprintf(output, "# " ZEDBSD_OS_NAME " at job\n");
 
-	/* Process input until it is exhausted. */
-	while (fgets(buffer, sizeof(buffer), input) != NULL) {
-		/* Handles the end-of-file condition. */
-		if (fputs(buffer, output) == EOF)
-			break;
-	}
-
-	/* Handles an operation failure. */
-	if (ferror(input) || ferror(output) || fflush(output) != 0 ||
-	    fsync(descriptor) != 0 || fclose(output) != 0) {
-		unlink(path);
-
-		/* Reports operation failure. */
+	/* Takes the program's rights, which the spool needs. */
+	error = privilege_raise();
+	if (error != 0) {
+		fprintf(stderr, "at: cannot take back privileges: %s\n", strerror(errno));
 		return 1;
 	}
-	printf("job %s at %lld\n", strrchr(path, '/') + 1, (long long)when);
 
-	/* Reports successful completion. */
+	/* Opens the spool. */
+	spool = spool_open();
+	if (spool < 0) {
+		(void)privilege_drop();
+		return 1;
+	}
+
+	/* Makes the new file, which nothing else has. */
+	descriptor = openat(spool, temporary, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+	if (descriptor < 0) {
+		fprintf(stderr, "at: %s/%s: %s\n", AT_SPOOL, temporary, strerror(errno));
+		(void)close(spool);
+		(void)privilege_drop();
+		return 1;
+	}
+
+	/*
+	 * Writes the job, gives the file to the caller, writable by the owner
+	 * alone as cron requires, and puts it on the disk before it is queued.
+	 */
+	failed = 0;
+	error = write_all(descriptor, header, sizeof(header) - 1);
+	if (error != 0)
+		failed = 1;
+	if (!failed) {
+		error = write_all(descriptor, text, size);
+		if (error != 0)
+			failed = 1;
+	}
+	if (!failed) {
+		error = fchown(descriptor, caller_uid, caller_gid);
+		if (error != 0)
+			failed = 1;
+	}
+	if (!failed) {
+		error = fchmod(descriptor, 0600);
+		if (error != 0)
+			failed = 1;
+	}
+	if (!failed) {
+		error = fsync(descriptor);
+		if (error != 0)
+			failed = 1;
+	}
+	if (failed)
+		fprintf(stderr, "at: %s/%s: %s\n", AT_SPOOL, temporary, strerror(errno));
+
+	/* Closes the new file, reporting a failure the writes did not. */
+	error = close(descriptor);
+	if (error != 0 && !failed) {
+		fprintf(stderr, "at: %s/%s: %s\n", AT_SPOOL, temporary, strerror(errno));
+		failed = 1;
+	}
+
+	/* Refuses to put the job in the place of one already queued under its name. */
+	if (!failed) {
+		error = fstatat(spool, name, &status, AT_SYMLINK_NOFOLLOW);
+		if (error == 0) {
+			fprintf(stderr, "at: %s/%s: %s\n", AT_SPOOL, name, strerror(EEXIST));
+			failed = 1;
+		}
+	}
+
+	/* Queues the job under its name, where cron finds it. */
+	if (!failed) {
+		error = renameat(spool, temporary, spool, name);
+		if (error != 0) {
+			fprintf(stderr, "at: %s/%s: %s\n", AT_SPOOL, name, strerror(errno));
+			failed = 1;
+		}
+	}
+
+	/* Removes the new file when it did not become the job. */
+	if (failed)
+		(void)unlinkat(spool, temporary, 0);
+	(void)close(spool);
+
+	/* Gives up the program's rights again. */
+	error = privilege_drop();
+	if (error != 0) {
+		fprintf(stderr, "at: cannot give up privileges: %s\n", strerror(errno));
+		return 1;
+	}
+
+	/* Reports a job that could not be queued. */
+	if (failed)
+		return 1;
+
+	/* Succeeded: the job is queued as the caller's. */
+	printf("job %s at %lld\n", name, (long long)when);
+	return 0;
+}
+
+/* Writes a whole buffer, however many writes it takes. */
+static int
+write_all(
+	int descriptor,
+	const char *text,
+	size_t size)
+{
+	ssize_t written;
+	size_t done;
+
+	/* Writes until everything is out, retrying an interrupted write. */
+	done = 0;
+	while (done < size) {
+		written = write(descriptor, text + done, size - done);
+		if (written < 0 && errno == EINTR)
+			continue;
+		if (written <= 0)
+			return -1;
+
+		/* Moves past what was written. */
+		done += (size_t)written;
+	}
+
+	/* Succeeded: the whole buffer is written. */
 	return 0;
 }

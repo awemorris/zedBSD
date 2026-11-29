@@ -4,7 +4,9 @@ cron \- the daemon that runs scheduled commands
 .SH SYNOPSIS
 \fBcron\fR
 .SH DESCRIPTION
-\fBcron\fR takes no operands. Each minute it reads the crontab file of each user in \fB/var/spool/cron\fR (a file named with the numeric user ID, made by \fBcrontab\fR) and runs the commands whose time matches, as that user. Once a second it also looks for jobs submitted by \fBat\fR and \fBbatch\fR in \fB/var/spool/at\fR that are due. It makes the spool directories \fB/var/spool/cron\fR and \fB/var/spool/at\fR (mode 1777) and \fB/var/spool/cron\-output\fR (mode 0700) if they are missing.
+\fBcron\fR takes no operands. Each minute it reads the crontab file of each user in \fB/var/spool/cron\fR (a file named with the numeric user ID, made by \fBcrontab\fR) and runs the commands whose time matches, as that user. Once a second it also looks for jobs submitted by \fBat\fR and \fBbatch\fR in \fB/var/spool/at\fR that are due. When it starts it makes the spool directories \fB/var/spool/cron\fR and \fB/var/spool/at\fR if they are missing and gives them its own user and group and the mode 0700, whatever they had, so that only \fBcrontab\fR and \fBat\fR, which are set-user-ID root, put files there; a symbolic link in a spool's place is not followed but logged. It makes \fB/var/spool/cron\-output\fR (mode 0700) if it is missing.
+.PP
+A crontab or a job is read only when it is a regular file with no other name, owned by the user its name gives, that its group and others cannot write. Any other entry is not run; it is logged with \fBsyslog\fR (facility \fBcron\fR), a crontab once until it changes, and a refused job is removed.
 .PP
 A line of a crontab has five time fields (minute, hour, day of month, month, day of week) followed by a command; blank lines and lines starting with \fB#\fR are ignored.
 .PP

@@ -5,7 +5,8 @@
 
 ROOTFS_DIRECTORIES := \
 	bin sbin lib etc var root home dev boot run \
-	usr/bin usr/sbin usr/libexec usr/share share var/empty etc/ssh etc/service.d etc/keiland
+	usr/bin usr/sbin usr/libexec usr/share share var/empty etc/ssh etc/service.d etc/keiland \
+	var/spool var/spool/cron var/spool/at
 
 ROOTFS_STICKY_DIRECTORIES := \
 	tmp shm
@@ -35,6 +36,13 @@ ROOTFS_ACCOUNT_FILES := \
 	--mode /etc/shadow=0400 --mode /etc/passkey=0600 --mode /etc/services=0644 \
 	--mode /etc/hosts=0644 --mode /etc/fstab=0644 --mode /etc/rc.conf=0644 \
 	--mode /etc/net.conf=0644
+
+# The spools of cron tables and at jobs belong to root alone: crontab and at
+# are set-user-ID root and write them, and cron reads them.  The image's
+# inodes are root:wheel, and the wheel group has users in it.
+ROOTFS_SPOOL_FILES := \
+	--mode /var/spool/cron=0700 \
+	--mode /var/spool/at=0700
 
 ROOTFS_SERVICE_INPUTS := \
 	$(wildcard userland/base/init/services/*) \
@@ -278,4 +286,4 @@ ROOTFS_LIBEXEC_FILES := $(wildcard $(BUILD)/usr/libexec/*)
 ROOTFS_LIBEXEC_INPUTS := $(ROOTFS_LIBEXEC_FILES)
 
 ROOTFS_INPUTS ?= $(ROOTFS_ACCOUNT_INPUTS) $(ROOTFS_SERVICE_INPUTS) $(ROOTFS_DYNAMIC_INPUTS) $(ROOTFS_BIN_INPUTS) $(ROOTFS_SBIN_INPUTS) $(ROOTFS_USR_BIN_INPUTS) $(ROOTFS_USR_SBIN_INPUTS) $(ROOTFS_LIBEXEC_INPUTS)
-ROOTFS_FILES  ?= $(ROOTFS_ACCOUNT_FILES) $(ROOTFS_SERVICE_FILES) $(ROOTFS_DYNAMIC_FILES)
+ROOTFS_FILES  ?= $(ROOTFS_ACCOUNT_FILES) $(ROOTFS_SPOOL_FILES) $(ROOTFS_SERVICE_FILES) $(ROOTFS_DYNAMIC_FILES)
