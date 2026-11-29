@@ -1,0 +1,126 @@
+.TH NETWORK 7
+.SH NAME
+network \- how the network is set up and managed
+.SH DESCRIPTION
+The network stack is part of the kernel.
+Around it there are a daemon that keeps the configuration, a command to
+change it, and a few small programs that carry out single steps.
+.SS The parts
+.TP
+.B networkd
+The daemon,
+.IR /sbin/networkd .
+.BR init (8)
+starts it as a service that is restarted if it fails.
+It keeps the state of the network and does the work by running the small
+programs below as children.
+Other programs talk to it through the socket
+.IR /run/networkd.sock .
+.TP
+.B net
+The command to look at and change the network, and to bring the network up
+at start-up.
+Without arguments it enters an interactive console.
+.TP
+.BR ifconfig ", " route ", " wifi ", " dhcpc
+The programs that networkd runs.
+They talk to the kernel through
+.BR ioctl (2)
+requests on a datagram socket: addresses and links are set by
+.BR ifconfig (8),
+routes by
+.BR route (8),
+the wireless link by
+.BR wifi (8),
+and leases are obtained by
+.BR dhcpc (8).
+What they set is not saved.
+.PP
+The desktop uses networkd as well, through the same socket.
+.SS Start-up
+At start the service
+.B networking
+runs
+.BR "net startup" ,
+which passes the policy for the wired interfaces, the default route and the
+name servers from
+.I /etc/net.conf
+to networkd, and turns on the wireless link unless the file
+.I /var/db/wifi\-off
+exists.
+When the setting
+.B wait
+of the service
+.B networking
+in
+.I /etc/rc.conf
+is true, it waits until an address is configured.
+.SS Saved configuration
+.I /etc/net.conf
+holds the configuration that survives a restart; see
+.BR net.conf (5).
+The commands of
+.BR net (8)
+that change the configuration write it.
+Writers take the lock file
+.IR /run/net.conf.lock .
+.SS Name servers
+networkd and
+.BR dhcpc (8)
+write
+.IR /etc/resolv.conf ,
+by writing a temporary file and renaming it; see
+.BR resolv.conf (5).
+.SS Wireless networks
+The keys of saved networks are kept in
+.I /etc/wifi.conf
+for the administrator, and in
+.I .wifi.conf
+in the home directory of any other account; see
+.BR wifi.conf (5).
+The saved networks of an account are used only while a login session of the
+account is open; the commands
+.B "net wifi session open"
+and
+.B "net wifi session close"
+tell networkd that it opened or closed.
+.SS IPv6
+networkd does stateless address autoconfiguration.
+Stateful addresses are obtained by running
+.B "dhcpc \-6"
+as a child.
+.SS Permissions
+Changing the wireless link and the saved configuration is allowed to root
+and to the members of the group
+.B network
+(group number 69).
+.SH FILES
+.TP
+.I /run/networkd.sock
+The socket of networkd.
+.TP
+.I /etc/net.conf
+The saved configuration.
+.TP
+.I /etc/resolv.conf
+The name servers.
+.TP
+.IR /etc/wifi.conf ", " ~/.wifi.conf
+The keys of wireless networks.
+.TP
+.I /var/db/dhcpc/
+Records of the leases.
+.TP
+.I /var/db/wifi\-off
+When it exists, the wireless link is not turned on at start-up.
+.SH SEE ALSO
+.BR net (8),
+.BR networkd (8),
+.BR ifconfig (8),
+.BR route (8),
+.BR wifi (8),
+.BR dhcpc (8),
+.BR net.conf (5),
+.BR resolv.conf (5),
+.BR wifi.conf (5),
+.BR service (7)
