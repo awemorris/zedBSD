@@ -4049,8 +4049,14 @@ i915_state_write_blend(
 	constants = pipeline->blend_constants;
 	if (pipeline->dynamic_blend_constants != 0) {
 		/* Names a draw before any vkCmdSetBlendConstants, whose constants Vulkan leaves undefined: it reads zeros. */
-		if (state->blend_constants_set == 0)
-			kern_logf("i915: vk: the pipeline's blend constants are dynamic and none were set; the draw blends with zeros\n");
+		if (state->blend_constants_set == 0) {
+			static int blend_warned;
+
+			if (!blend_warned) {
+				blend_warned = 1;
+				kern_logf("i915: vk: the pipeline's blend constants are dynamic and none were set; the draw blends with zeros\n");
+			}
+		}
 		constants = state->blend_constants;
 	}
 
