@@ -1,0 +1,164 @@
+.TH DRV_ACPI_LOOKUP 9
+.SH NAME
+drv_acpi_lookup, drv_acpi_root, drv_acpi_walk, drv_acpi_node_path, drv_acpi_node_type \- find and describe nodes of the ACPI namespace
+.SH SYNOPSIS
+.nf
+.B #include <drivers/acpi/acpi.h>
+.PP
+.B "typedef int (*drv_acpi_walk_visitor_t)("
+.B "    struct drv_acpi_node *node, unsigned depth, void *argument);"
+.PP
+.BI "int drv_acpi_lookup(struct drv_acpi_node *" scope ", const char *" path ,
+.BI "    struct drv_acpi_node **" result ");"
+.B "struct drv_acpi_node *drv_acpi_root(void);"
+.BI "int drv_acpi_walk(struct drv_acpi_node *" scope ,
+.BI "    drv_acpi_walk_visitor_t " visitor ", void *" argument ");"
+.BI "int drv_acpi_node_path(const struct drv_acpi_node *" node ", char *" buffer ,
+.BI "    size_t " size ");"
+.BI "enum drv_acpi_type drv_acpi_node_type(const struct drv_acpi_node *" node ");"
+.fi
+.SH DESCRIPTION
+The ACPI namespace is a tree of nodes.
+Each node has a four-character name, a parent, children, and the object it
+holds: a device, a method, an integer, an operation region and so on.
+A node is the opaque type
+.BR "struct drv_acpi_node" .
+A node pointer stays valid while the namespace stands.
+These functions find nodes and say what a node is; to read or call the
+object that a node holds, use
+.BR drv_acpi_evaluate (9).
+Paths, errors and the context are described in
+.BR acpi (9).
+None of these functions runs AML or takes the interpreter lock.
+.SS drv_acpi_root
+Returns the root node of the namespace, or
+.B NULL
+before the namespace has been created (before the first table is loaded).
+.SS drv_acpi_lookup
+Finds the node that a path names and stores it in
+.IR result .
+An absolute path
+.RB ( \e_SB_.PCI0 )
+starts at the root.
+A relative path starts at
+.IR scope ,
+or at the root when
+.I scope
+is
+.BR NULL ;
+.BR ^
+prefixes climb one level each.
+A relative path is not searched for toward the root: asking a device node
+for
+.B _STA
+finds the device's own _STA and nothing else.
+An empty path names the scope itself.
+A path that names an alias gives the node that the alias stands for.
+.PP
+It returns 0, or
+.B ENOENT
+when the namespace does not exist yet, a segment is not found, or the path
+climbs above the root;
+.B EINVAL
+when a segment is longer than four characters or empty (as in
+.BR a..b );
+.B ENOSPC
+when the path has more segments than the lookup can hold (64).
+.I path
+must not be
+.BR NULL .
+.I result
+is written only on success.
+.SS drv_acpi_walk
+Visits every node below
+.IR scope ,
+or below the root when
+.I scope
+is
+.BR NULL ,
+each node before its children and the children of a node in the order they
+were created.
+.I scope
+itself is not visited.
+For each node it calls
+.PP
+.RS
+.EX
+visitor(node, depth, argument)
+.EE
+.RE
+.PP
+where
+.I depth
+is 0 for the children of
+.I scope
+and grows by one for each level below.
+The visitor returns
+.IP 0 4
+to go on into the children of the node;
+.IP "a positive value" 4
+to skip the children of the node and go on with the next node;
+.IP "a negative value" 4
+to stop the walk, which then returns that value.
+.PP
+The walk returns 0 when it visited every node and the visitor did not stop
+it.
+.SS drv_acpi_node_path
+Writes the full path of
+.I node
+into
+.I buffer
+of
+.I size
+bytes, with a terminating NUL: a
+.B \e
+followed by each segment from the root down, every segment written as its
+four characters, separated by dots, for example
+.BR \e_SB_.PCI0 .
+The root is written as
+.BR \e .
+It returns 0, or
+.B ENOSPC
+when
+.I size
+is less than 2, when the path is deeper than 64 levels, or when the buffer
+is too small for the path.
+A buffer of 5 bytes for each segment of the path, plus 2, is always large
+enough.
+When it returns
+.B ENOSPC
+the buffer is not a complete path.
+.SS drv_acpi_node_type
+Returns the type of the object that
+.I node
+holds, a value of
+.BR "enum drv_acpi_type" .
+It returns
+.B DRV_ACPI_TYPE_UNINITIALIZED
+for a
+.B NULL
+node and for a node that holds no object.
+.SH EXAMPLES
+Writing the path of every device of the namespace to the kernel log:
+.PP
+.RS
+.EX
+static int
+visit(struct drv_acpi_node *node, unsigned depth, void *argument)
+{
+        char path[64];
+
+        if (drv_acpi_node_type(node) != DRV_ACPI_TYPE_DEVICE)
+                return 0;
+        if (drv_acpi_node_path(node, path, sizeof(path)) == 0)
+                kern_logf("device %s\en", path);
+        return 0;
+}
+
+drv_acpi_walk(NULL, visit, NULL);
+.EE
+.RE
+.SH SEE ALSO
+.BR acpi (9),
+.BR drv_acpi_evaluate (9),
+.BR drv_acpi_resources_walk (9)

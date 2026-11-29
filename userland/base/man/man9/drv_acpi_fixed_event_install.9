@@ -1,0 +1,132 @@
+.TH DRV_ACPI_FIXED_EVENT_INSTALL 9
+.SH NAME
+drv_acpi_fixed_event_install, drv_acpi_gpe_install, drv_acpi_gpe_runtime_enable, drv_acpi_gpe_wake_set \- handle ACPI fixed events and general-purpose events
+.SH SYNOPSIS
+.nf
+.B #include <drivers/acpi/acpi.h>
+.PP
+.B "typedef void (*drv_acpi_fixed_handler_t)("
+.B "    enum drv_acpi_fixed_event event, void *argument);"
+.B "typedef void (*drv_acpi_gpe_handler_t)("
+.B "    unsigned gpe, void *argument);"
+.PP
+.BI "int drv_acpi_fixed_event_install(enum drv_acpi_fixed_event " event ,
+.BI "    drv_acpi_fixed_handler_t " handler ", void *" argument ");"
+.BI "int drv_acpi_gpe_install(unsigned " gpe ", bool " edge ,
+.BI "    drv_acpi_gpe_handler_t " handler ", void *" argument ");"
+.BI "int drv_acpi_gpe_runtime_enable(unsigned " gpe ");"
+.BI "int drv_acpi_gpe_wake_set(unsigned " gpe ", bool " arm ");"
+.fi
+.SH DESCRIPTION
+These functions let a driver take over events that the ACPI hardware raises,
+and say which of them may wake the system.
+The two kinds of event, the SCI that carries them and the thread that
+handles them are described in
+.BR drv_acpi_events_init (9).
+Every function here needs the event hardware to be known, so it fails with
+.B EINVAL
+before
+.BR drv_acpi_events_init (9)
+has succeeded, and on a hardware-reduced platform.
+The functions change tables that the interrupt reads, under a spin lock that
+the event code shares, and may be called from thread context.
+.PP
+A handler is called from the event thread, not from the interrupt, and may
+evaluate AML.
+.SS drv_acpi_fixed_event_install
+Installs
+.I handler
+for the fixed event
+.I event
+and enables the event in PM1_EN.
+The events are the values of
+.BR "enum drv_acpi_fixed_event"
+(see
+.BR acpi (9)).
+From then on the event, when it fires, causes
+.PP
+.RS
+.EX
+handler(event, argument)
+.EE
+.RE
+.PP
+in the event thread.
+A second installation for the same event replaces the first handler.
+The kernel installs the handlers of the power button and of the sleep button
+when it starts the events.
+.PP
+It returns 0, or
+.B EINVAL
+when the events are not ready or
+.I event
+is not a bit of the PM1 registers (16 or above), and
+.B ENODEV
+for the power button or the sleep button on a platform whose FADT says the
+button is a device of the namespace and not a fixed-hardware button.
+.SS drv_acpi_gpe_install
+Installs a C handler for the GPE number
+.I gpe
+in place of any _Lxx or _Exx method, and enables the GPE.
+The event then causes
+.PP
+.RS
+.EX
+handler(gpe, argument)
+.EE
+.RE
+.PP
+in the event thread.
+.I edge
+is true for an edge-triggered GPE, whose status is cleared before the
+handler runs so that a new edge during the handler is not lost, and false for
+a level-triggered one, whose status is cleared after the handler.
+The GPE is unmasked again after each event.
+.PP
+It returns 0, or
+.B EINVAL
+when the events are not ready,
+.I gpe
+is not a GPE that the FADT's blocks have (the interpreter handles numbers
+below 256), or the number lies between the two blocks.
+.SS drv_acpi_gpe_runtime_enable
+Makes a GPE that a device's _PRW names a runtime event as well.
+By default a GPE that some _PRW names is kept masked while the system runs
+and is armed only to wake it, as a wake-only event.
+Firmware often signals a lid or a button through such a GPE as well, and its
+_Lxx or _Exx method then notifies the device; the driver of that device
+calls this function to receive the events while the system runs.
+During a sleep the GPE goes on following its wake sources (see
+.BR drv_acpi_events_sleep_begin (9))
+and becomes a runtime event again when the sleep ends.
+.PP
+It returns 0, or
+.B EINVAL
+when the events are not ready or the GPE does not exist, and
+.B ENOENT
+when no method or handler handles the GPE, because it would fire once and
+stay masked.
+.SS drv_acpi_gpe_wake_set
+Arms or disarms the GPE
+.I gpe
+as a wake source of S0 idle.
+Each source that wants the GPE to wake the system (a device whose _PRW names
+the GPE, or the embedded controller, whose queries carry the lid and the
+buttons) arms it once with
+.I arm
+true and disarms it once with
+.I arm
+false; the GPE stays armed while any source holds it.
+During a sleep a change reaches the enable register at once.
+.PP
+It returns 0, or
+.B EINVAL
+when the events are not ready, the GPE does not exist, or the GPE is
+disarmed more often than it was armed, and
+.B EOVERFLOW
+when 65535 sources have armed it already.
+.SH SEE ALSO
+.BR acpi (9),
+.BR drv_acpi_events_init (9),
+.BR drv_acpi_events_sleep_begin (9),
+.BR drv_acpi_device_power_set (9)

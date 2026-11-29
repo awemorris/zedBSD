@@ -1,0 +1,50 @@
+.TH DRV_ACPI_GLOBAL_LOCK_ATTACH 9
+.SH NAME
+drv_acpi_global_lock_attach \- share the ACPI Global Lock with the firmware
+.SH SYNOPSIS
+.nf
+.B #include <drivers/acpi/acpi.h>
+.PP
+.BI "int drv_acpi_global_lock_attach(volatile uint32_t *" word ");"
+.fi
+.SH DESCRIPTION
+The Global Lock is a lock that the operating system and the firmware share.
+Its state is two bits of a 32-bit word in the FACS, one of the firmware
+tables: one bit says the lock is owned, the other that its other side waits
+for it.
+AML takes it with the Acquire operator on the predefined mutex \e_GL_, and a
+field of an operation region that is declared with the lock rule takes it
+around each access.
+.PP
+Until
+.B drv_acpi_global_lock_attach
+is called, \e_GL_ is only an AML mutex among the threads of the operating
+system.
+After it, an Acquire of \e_GL_ also takes the lock from the firmware, waiting
+for the firmware to let it go, and a Release tells the firmware that the
+operating system let it go while the firmware waited (by setting GBL_RLS in the
+PM1 control registers).
+The firmware raises the Global Lock fixed event when it lets the lock go; the
+event is enabled by
+.BR drv_acpi_events_init (9),
+so the function is called after it.
+.PP
+.I word
+is the address of the lock's 32-bit word in the FACS, mapped for the life of
+the system.
+The interpreter changes it only with atomic exchanges, because the firmware
+changes it at the same time.
+The function stores the pointer and does nothing else; it never fails except
+for a
+.B NULL
+.IR word ,
+for which it returns
+.BR EINVAL .
+Otherwise it returns 0.
+It is called once; the start-up of the interpreter maps the FACS and calls
+it.
+It is not meant for drivers.
+.SH SEE ALSO
+.BR acpi (9),
+.BR drv_acpi_events_init (9),
+.BR drv_acpi_run_locked (9)

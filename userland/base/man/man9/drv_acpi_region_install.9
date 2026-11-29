@@ -1,0 +1,119 @@
+.TH DRV_ACPI_REGION_INSTALL 9
+.SH NAME
+drv_acpi_region_install, drv_acpi_region_connect_all \- handle the address spaces of ACPI operation regions
+.SH SYNOPSIS
+.nf
+.B #include <drivers/acpi/acpi.h>
+.PP
+.B "struct drv_acpi_region_access {"
+.B "    uint64_t address;"
+.B "    unsigned width;"
+.B "    bool write;"
+.B "    uint16_t pci_segment;"
+.B "    uint8_t pci_bus;"
+.B "    uint8_t pci_device;"
+.B "    uint8_t pci_function;"
+.B "};"
+.PP
+.B "typedef int (*drv_acpi_region_handler_t)("
+.B "    const struct drv_acpi_region_access *access,"
+.B "    uint64_t *value, void *argument);"
+.PP
+.BI "int drv_acpi_region_install(enum drv_acpi_space " space ,
+.BI "    drv_acpi_region_handler_t " handler ", void *" argument ");"
+.B "int drv_acpi_region_connect_all(void);"
+.fi
+.SH DESCRIPTION
+AML reaches hardware through operation regions: a region names a range of an
+address space, and fields declared on the region are read and written by the
+interpreter.
+The interpreter itself does not know how to touch an address space; a
+handler does, one for each space.
+The kernel installs the handlers of system memory, system I/O ports and PCI
+configuration space when it starts the interpreter, and the embedded
+controller driver installs that of the embedded controller space (see
+.BR drv_acpi_ec_attach (9)).
+A driver that serves another space, such as a bus whose devices appear as
+regions, installs a handler with
+.BR drv_acpi_region_install .
+The address spaces are the values of
+.BR "enum drv_acpi_space" ;
+see
+.BR acpi (9).
+.SS drv_acpi_region_install
+Installs
+.I handler
+as the handler of
+.IR space ,
+with
+.I argument
+passed to it on each call.
+A space has at most one handler, and the handler stays for the life of the
+system; there is no call to remove it.
+.PP
+The function enters the interpreter, so no AML uses the space while the
+handler changes.
+When the regions have already been connected with
+.BR drv_acpi_region_connect_all ,
+installing a handler tells the firmware about the space at once, as
+.B drv_acpi_region_connect_all
+does for the spaces that had a handler then.
+.PP
+It returns 0, or
+.B EINVAL
+for a space that is not one of the defined spaces
+.RB ( DRV_ACPI_SPACE_COUNT
+and above),
+.B EBUSY
+when the space already has a handler, or the error of the connection.
+.SS drv_acpi_region_connect_all
+Tells the firmware which address spaces have handlers: for every space that
+has a handler, it runs the method _REG with the space and 1 (connected)
+for each region of the space whose device has a _REG, once the tables are
+loaded.
+System memory and system I/O are always available and get no _REG.
+A failing _REG is written to the kernel log and does not fail the call.
+It is called once by the start-up of the interpreter, after the tables are
+loaded and the handlers of the kernel are installed; a later call runs the
+_REG methods again.
+It returns 0, or the error that stopped the connection.
+.SS The handler
+The interpreter calls the handler with the interpreter lock held, in the
+thread that is running the AML, once for each access that AML makes to a
+region of the space through a field.
+.PP
+.I access
+describes the access.
+.TP
+.I address
+The byte address of the access inside the space: the region's offset plus the
+field's offset.
+For PCI configuration space it is the offset inside the function's
+configuration space.
+.TP
+.I width
+The width of the access in bits: 8, 16, 32 or 64.
+.TP
+.I write
+True when the handler stores
+.I *value
+to the space, false when it reads the space and stores the result in
+.IR *value .
+.TP
+.IR pci_segment ", " pci_bus ", " pci_device ", " pci_function
+The PCI function of a PCI configuration space region, found from the
+region's device in the namespace.
+They are 0 for every other space.
+.PP
+The handler returns 0, or an error number that fails the AML that made the
+access.
+The interpreter checks that the access lies inside the region before it
+calls the handler, and fails an access that does not with
+.B EFAULT
+without calling it.
+A region of a space that has no handler fails every access with
+.BR ENODEV .
+.SH SEE ALSO
+.BR acpi (9),
+.BR drv_acpi_attach (9),
+.BR drv_acpi_ec_attach (9)

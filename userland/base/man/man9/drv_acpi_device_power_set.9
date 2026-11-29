@@ -1,0 +1,148 @@
+.TH DRV_ACPI_DEVICE_POWER_SET 9
+.SH NAME
+drv_acpi_device_power_set, drv_acpi_device_wake_enable, drv_acpi_device_wake_disable, drv_acpi_device_wake_state \- the power state and wake of an ACPI device
+.SH SYNOPSIS
+.nf
+.B #include <drivers/acpi/acpi.h>
+.PP
+.BI "int drv_acpi_device_power_set(struct drv_acpi_node *" device ,
+.BI "    enum drv_acpi_device_state " state ");"
+.BI "int drv_acpi_device_wake_enable(struct drv_acpi_node *" device ,
+.BI "    enum drv_acpi_device_state " state ");"
+.BI "int drv_acpi_device_wake_disable(struct drv_acpi_node *" device ");"
+.BI "int drv_acpi_device_wake_state(struct drv_acpi_node *" device ,
+.BI "    enum drv_acpi_device_state *" state ");"
+.fi
+.SH DESCRIPTION
+A device in the namespace says how its power is controlled.
+Its methods _PS0 to _PS3 put it in a power state; its power resources, named
+by _PR0 to _PR3, are the power rails and clocks that the state needs; its
+_PRW names the GPE with which it wakes the system and the resources that wake
+needs; its _DSW (or the older _PSW) tells it whether its wake is enabled.
+A power resource is shared between devices: it is turned on (its _ON method)
+when the first device needs it, and off (its _OFF) when the last one lets it
+go.
+These functions drive all of that for a device from its driver or from the
+power management of a bus.
+The device states are the values of
+.BR "enum drv_acpi_device_state" ,
+.BR DRV_ACPI_D0 " to " DRV_ACPI_D3_COLD ;
+see
+.BR acpi (9).
+.PP
+Each function holds the interpreter while it runs, so the table of devices and
+power resources that it keeps changes only with it held.
+A method that sleeps lets the interpreter go meanwhile; callers that change
+one device from several threads must order the calls themselves.
+They are called from thread context.
+.SS drv_acpi_device_power_set
+Puts
+.I device
+into the D-state
+.I state
+through its _PSx and the power resources that its _PRx name.
+The first call for a device records it as being in D0 holding the resources of
+_PR0, and turns on any of them that the firmware left off.
+.PP
+Toward less power, _PSx runs first, then the resources of the new state are
+taken and those of the old one let go.
+Toward more power, the new resources are taken first, so that the device has
+power when _PSx runs.
+D3cold is D3hot with no power resource held (it uses _PS3), and between the
+two only the resources change.
+A device that is already in the state does nothing.
+On a failure the device keeps its former state and resources.
+.PP
+It returns 0, or
+.B EINVAL
+when
+.I device
+is
+.B NULL
+or
+.I state
+is beyond D3cold, when D1 or D2 is asked of a device in D3 (a device leaves D3
+only for D0), or when a _PRx is not a package of references to power
+resources;
+.B ENOTSUP
+for a D-state that the device has neither a _PSx nor a _PRx for (D0, D3hot
+and D3cold every device has);
+.B ENOSPC
+when more devices or power resources than the tables hold (64 devices, 32
+resources) are followed;
+.B E2BIG
+when a _PRx names more than 8 resources;
+.B ENOMEM
+when memory runs out; or the error of a method.
+.SS drv_acpi_device_wake_enable
+Lets
+.I device
+wake the system from S0 idle.
+It reads the device's _PRW (the GPE, then the resources of the wake), takes
+the resources, tells the device the wake is enabled with
+.B _DSW
+(enable, the system state S0, and
+.I state
+as the D-state the device will be in) or, for a device without _DSW, with
+.B _PSW
+(enable), and arms the GPE with
+.BR drv_acpi_gpe_wake_set (9).
+A device without a _DSW and without a _PSW is only armed.
+Enabling a device whose wake is enabled does nothing.
+On a failure nothing stays changed.
+.PP
+It returns 0, or
+.B EINVAL
+when
+.I device
+is
+.B NULL
+or
+.I state
+is beyond D3cold, when the _PRW is not a package, or its GPE number is too
+large, and the errors of
+.BR drv_acpi_gpe_wake_set (9);
+.B ENOENT
+for a device without _PRW;
+.B ENOTSUP
+for a _PRW whose GPE is in a GPE block device, which the event code does not
+handle; and the errors of the methods.
+.SS drv_acpi_device_wake_disable
+Undoes
+.BR drv_acpi_device_wake_enable :
+the device is told with _DSW (or _PSW) that the wake is disabled, the GPE is
+disarmed and the resources of the wake are let go.
+A failure of one of these steps is written to the kernel log and the others are
+still made.
+It returns 0, or
+.B EINVAL
+when
+.I device
+is
+.B NULL
+or its wake was not enabled through
+.BR drv_acpi_device_wake_enable .
+.SS drv_acpi_device_wake_state
+Stores in
+.I *state
+the deepest D-state from which
+.I device
+can wake the system from S0 idle, from its _S0W.
+It returns 0, or
+.B ENOENT
+when the device has no _S0W, which leaves the choice to the driver;
+.B EINVAL
+when
+.I device
+or
+.I state
+is
+.BR NULL ,
+or the value of _S0W is beyond D3cold; and the errors of
+.BR drv_acpi_evaluate_integer (9).
+.SH SEE ALSO
+.BR acpi (9),
+.BR drv_acpi_fixed_event_install (9),
+.BR drv_acpi_events_sleep_begin (9),
+.BR drv_acpi_lps0_attach (9),
+.BR drv_acpi_power_attach (9)
