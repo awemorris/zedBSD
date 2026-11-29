@@ -123,6 +123,22 @@
 /* How often the worker reads the link of an open interface without one. */
 #define RTL_LINK_POLL_MS			1000U
 
+/*
+ * The watch of an open interface, which the worker runs each second.  The
+ * USB core ends an asynchronous transfer only when it completes or is
+ * cancelled, not at the timeout given to its setup, so the watch ends a
+ * transmit transfer the device has not taken in RTL_TRANSFER_TIMEOUT_MS:
+ * it cancels it, and when the transfers sent after that time out as well,
+ * it starts the device again.  It also tells a receive side that has been
+ * quiet for RTL_RX_QUIET_MS with the link up, and when it hears again.
+ *
+ * Procedure referenced: Linux 7.3 net/sched/sch_generic.c (dev_watchdog);
+ * drivers/net/usb/r8152.c (rtl8152_tx_timeout).
+ */
+#define RTL_WATCH_MS			1000U
+#define RTL_TX_TIMEOUTS_RESTART		2U
+#define RTL_RX_QUIET_MS			60000U
+
 /* The work the worker thread is asked for. */
 #define RTL_WORK_INTERRUPT		0x1U
 #define RTL_WORK_LINK			0x2U
@@ -501,6 +517,23 @@ struct rtl_adapter {
 	unsigned worker_stopping;
 	unsigned link_up;
 	unsigned interrupt_failures;
+
+	/*
+	 * Under the lock: the watch's view.  want_open is set by open and
+	 * cleared by close, so a restart does not open an interface the stack
+	 * closed meanwhile.  tx_deadline is when each transmit transfer on the
+	 * bus times out; tx_cancelled, the transfers the watch cancelled and
+	 * whose completion has not been taken; tx_timeouts, the watches in a
+	 * row that found a transfer timed out, which a completed transfer sets
+	 * back to 0.  rx_last is when a receive transfer last completed, and
+	 * rx_quiet whether the watch told the receive side quiet since.
+	 */
+	unsigned want_open;
+	uint64_t tx_deadline[RTL_TX_URBS];
+	unsigned tx_cancelled;
+	unsigned tx_timeouts;
+	uint64_t rx_last;
+	unsigned rx_quiet;
 };
 
 /*
@@ -749,6 +782,9 @@ static int rtl_nic_disable(struct rtl_adapter *adapter);
 static void rtl_link_update(struct rtl_adapter *adapter);
 static void rtl_worker(void *argument);
 static void rtl_worker_interrupt(struct rtl_adapter *adapter, int *link_check);
+static int rtl_watch(struct rtl_adapter *adapter);
+static void rtl_restart(struct rtl_adapter *adapter);
+static int rtl_start(struct rtl_adapter *adapter, struct net_device *device);
 static void rtl_request(struct rtl_adapter *adapter, unsigned work);
 static int rtl_worker_join(struct rtl_adapter *adapter);
 static void rtl_completion(struct drv_usb_urb *urb, void *argument);
@@ -2913,19 +2949,30 @@ rtl_worker(
 
 		/*
 		 * Nothing to do: an open interface without a link reads the
-		 * link again each second (should the interrupt not tell it);
-		 * otherwise the worker sleeps until asked (a request made just
-		 * before is kept).
+		 * link again each second (should the interrupt not tell it),
+		 * one with a link is watched each second; a closed one's
+		 * worker sleeps until asked (a request made just before is
+		 * kept).
 		 */
 		if (work == 0) {
 			if (opened && !adapter->link_up) {
 				rtl_sleep_ms(RTL_LINK_POLL_MS);
 				work = RTL_WORK_LINK;
+			} else if (opened) {
+				rtl_sleep_ms(RTL_WATCH_MS);
 			} else {
 				kern_thread_block();
 				continue;
 			}
 		}
+
+		/*
+		 * The transmit transfers' deadlines and the receive side's
+		 * quiet.  A restart has done the work taken above (the link
+		 * is read again, the interrupt transfer is back on).
+		 */
+		if (opened && rtl_watch(adapter))
+			continue;
 
 		/* A link interrupt: whether the link changed, and the transfer back on. */
 		link_check = (work & RTL_WORK_LINK) != 0;
@@ -2949,6 +2996,187 @@ rtl_worker(
 				kern_logf("usb-rtl815x: link interrupt not rearmed (%d)\n", error);
 		}
 	}
+}
+
+/*
+ * Watches an open adapter, from the worker: cancels the transmit transfers
+ * past their deadline (the core cancels the others queued on the endpoint
+ * with them), or starts the device again when the transfers sent after
+ * the last cancel timed out too; and tells the receive side quiet with the
+ * link up, and heard again.  Returns whether it started the device again.
+ */
+static int
+rtl_watch(
+	struct rtl_adapter *adapter)
+{
+	struct net_device *device;
+	unsigned long irq;
+	uint64_t now;
+	uint64_t quiet_ticks;
+	uint64_t quiet;
+	unsigned expired;
+	unsigned index;
+	unsigned bit;
+	unsigned idle;
+	unsigned queued;
+	unsigned rx_bus;
+	unsigned timeouts;
+	int quiet_told;
+	int heard;
+
+	/* The device's name is for the log; without one there is nothing to watch. */
+	device = adapter->net_device;
+	if (device == NULL)
+		return 0;
+
+	/* The transfers past their deadline, and the receive side's quiet, on a running adapter. */
+	now = sched_ticks();
+	quiet_ticks = kern_ms_to_ticks(RTL_RX_QUIET_MS);
+	irq = spin_lock_irqsave(&adapter->lock);
+
+	if (!adapter->ready || !adapter->opened || adapter->closing ||
+	    adapter->stopping || adapter->quarantined) {
+		spin_unlock_irqrestore(&adapter->lock, irq);
+		return 0;
+	}
+	expired = 0;
+	for (index = 0; index < adapter->tx_urb_count; index++) {
+		bit = 1U << index;
+		if (((adapter->tx_free | adapter->tx_done | adapter->tx_cancelled) & bit) != 0)
+			continue;
+		if (now >= adapter->tx_deadline[index])
+			expired |= bit;
+	}
+	timeouts = adapter->tx_timeouts;
+	if (expired != 0) {
+		adapter->tx_cancelled |= expired;
+		if (adapter->tx_timeouts != UINT_MAX)
+			adapter->tx_timeouts++;
+		timeouts = adapter->tx_timeouts;
+	}
+	idle = adapter->tx_free;
+	queued = adapter->tx_queue_count;
+	rx_bus = adapter->rx_order_count;
+	quiet = now - adapter->rx_last;
+	quiet_told = 0;
+	heard = 0;
+	if (adapter->link_up && quiet >= quiet_ticks && !adapter->rx_quiet) {
+		adapter->rx_quiet = 1;
+		quiet_told = 1;
+	} else if (adapter->rx_quiet && quiet < quiet_ticks) {
+		adapter->rx_quiet = 0;
+		heard = 1;
+	}
+
+	/* Counts the watch as a start, so a stop waits for its cancels. */
+	if (expired != 0)
+		adapter->starts_active++;
+
+	spin_unlock_irqrestore(&adapter->lock, irq);
+
+	/* Tells the receive side's quiet, and its end. */
+	if (quiet_told) {
+		kern_logf("usb-rtl815x: %s receive quiet for %u s with the link up (%u transfers on the bus)\n",
+			  device->name, RTL_RX_QUIET_MS / 1000U, rx_bus);
+	}
+	if (heard)
+		kern_logf("usb-rtl815x: %s receive heard again\n", device->name);
+
+	/* Nothing timed out. */
+	if (expired == 0)
+		return 0;
+
+	/* Tells the timeout and counts each transfer lost. */
+	kern_logf("usb-rtl815x: %s transmit timed out (transfers %x, free %x, %u frames waiting, %u receive transfers on the bus, %u in a row)\n",
+		  device->name, expired, idle, queued, rx_bus, timeouts);
+	for (index = 0; index < adapter->tx_urb_count; index++) {
+		if ((expired & (1U << index)) != 0)
+			net_device_tx_error(device);
+	}
+
+	/* The first timeouts cancel the transfers; the poll takes their completions. */
+	if (timeouts < RTL_TX_TIMEOUTS_RESTART) {
+		for (index = 0; index < adapter->tx_urb_count; index++) {
+			if ((expired & (1U << index)) != 0)
+				(void)drv_usb_urb_cancel(adapter->tx_urbs[index]);
+		}
+	}
+
+	/* The watch's start is over. */
+	irq = spin_lock_irqsave(&adapter->lock);
+
+	if (adapter->starts_active == 0)
+		__builtin_trap();
+	adapter->starts_active--;
+
+	spin_unlock_irqrestore(&adapter->lock, irq);
+
+	/* The transfers were cancelled. */
+	if (timeouts < RTL_TX_TIMEOUTS_RESTART)
+		return 0;
+
+	/* A device that still does not take what is sent is started again. */
+	rtl_restart(adapter);
+	return 1;
+}
+
+/*
+ * Starts the device of an interface the stack keeps open again, from the
+ * worker: stops every transfer, then resets and enables the MAC and puts
+ * the transfers back on, as a close and an open would.  An interface the
+ * stack closes meanwhile stays closed; one that does not start again is
+ * left stopped, without a link.
+ */
+static void
+rtl_restart(
+	struct rtl_adapter *adapter)
+{
+	struct net_device *device;
+	unsigned long irq;
+	int wanted;
+	int error;
+
+	/* Stops the transfers; a stop that could not finish quarantines the adapter. */
+	device = adapter->net_device;
+	kern_logf("usb-rtl815x: %s starting the device again\n", device->name);
+	error = rtl_stop(adapter);
+	if (error != 0) {
+		kern_logf("usb-rtl815x: %s restart stopped (%d)\n", device->name, error);
+		return;
+	}
+
+	/*
+	 * Opens it again when the stack still wants it open.  The cancelled
+	 * link interrupt asked this worker for its completion, which the stop
+	 * has waited for; the start puts the interrupt transfer on itself.
+	 */
+	irq = spin_lock_irqsave(&adapter->lock);
+
+	adapter->work &= ~RTL_WORK_INTERRUPT;
+
+	wanted = adapter->want_open && adapter->ready && !adapter->opened &&
+		 !adapter->closing && !adapter->stopping && !adapter->quarantined;
+	if (wanted)
+		adapter->opened = 1;
+
+	spin_unlock_irqrestore(&adapter->lock, irq);
+
+	/* The stack closed it meanwhile. */
+	if (!wanted)
+		return;
+
+	/* The MAC and the transfers; a start that fails leaves the adapter stopped. */
+	error = rtl_start(adapter, device);
+	if (error != 0) {
+		kern_logf("usb-rtl815x: %s restart failed (%d)\n", device->name, error);
+		(void)rtl_stop(adapter);
+		(void)net_device_set_carrier(device, 0);
+		return;
+	}
+
+	/* Reads the link again. */
+	kern_logf("usb-rtl815x: %s started again\n", device->name);
+	rtl_request(adapter, RTL_WORK_LINK);
 }
 
 /*
@@ -3099,6 +3327,7 @@ rtl_completion(
 	for (index = 0; index < adapter->rx_urb_count; index++) {
 		if (urb == adapter->rx_urbs[index]) {
 			adapter->rx_done |= 1U << index;
+			adapter->rx_last = sched_ticks();
 			poll = 1;
 		}
 	}
@@ -3109,6 +3338,8 @@ rtl_completion(
 			continue;
 		adapter->tx_done |= 1U << index;
 		poll = 1;
+		if (status == DRV_USB_URB_COMPLETE)
+			adapter->tx_timeouts = 0;
 		if (status == DRV_USB_URB_STALL || status == DRV_USB_URB_TIMEOUT ||
 		    status == DRV_USB_URB_IO_ERROR)
 			tx_error = 1;
@@ -3289,6 +3520,9 @@ rtl_stop(
 		adapter->rx_rearm_active = 0;
 		adapter->rx_retries = 0;
 		adapter->tx_busy = 0;
+		adapter->tx_cancelled = 0;
+		adapter->tx_timeouts = 0;
+		adapter->rx_quiet = 0;
 	} else {
 		adapter->quarantined = 1;
 	}
@@ -3314,34 +3548,20 @@ rtl_stop(
 	return 0;
 }
 
-/* Brings the interface up: the MAC, then the transfers. */
+/*
+ * Starts an admitted adapter: resets and enables the MAC for the
+ * interface's MTU, then puts the link interrupt and every receive
+ * transfer on.  The caller has set opened; on a failure it stops the
+ * adapter.
+ */
 static int
-rtl_open(
+rtl_start(
+	struct rtl_adapter *adapter,
 	struct net_device *device)
 {
-	struct rtl_adapter *adapter = device->driver_data;
 	unsigned long irq;
 	unsigned rearm;
 	int error;
-
-	/* Admits one open of a ready, closed adapter. */
-	irq = spin_lock_irqsave(&adapter->lock);
-
-	if (!adapter->ready || adapter->opened || adapter->closing ||
-	    adapter->stopping || adapter->quarantined) {
-		error = EBUSY;
-		if (!adapter->ready)
-			error = ENETDOWN;
-		else if (adapter->quarantined)
-			error = EIO;
-		spin_unlock_irqrestore(&adapter->lock, irq);
-		return error;
-	}
-
-	/* Marks the adapter as open. */
-	adapter->opened = 1;
-
-	spin_unlock_irqrestore(&adapter->lock, irq);
 
 	/* Resets and enables the MAC for the interface's MTU. */
 	mutex_lock(&adapter->register_lock);
@@ -3369,6 +3589,7 @@ rtl_open(
 		irq = spin_lock_irqsave(&adapter->lock);
 
 		adapter->rx_rearm_active = 1;
+		adapter->rx_last = sched_ticks();
 
 		spin_unlock_irqrestore(&adapter->lock, irq);
 
@@ -3388,9 +3609,50 @@ rtl_open(
 			net_device_schedule_poll(device);
 	}
 
-	/* Undoes an open that did not finish. */
+	/* Reports a start that did not finish. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the transfers are on the bus. */
+	return 0;
+}
+
+/* Brings the interface up: the MAC, then the transfers. */
+static int
+rtl_open(
+	struct net_device *device)
+{
+	struct rtl_adapter *adapter = device->driver_data;
+	unsigned long irq;
+	int error;
+
+	/* Admits one open of a ready, closed adapter. */
+	irq = spin_lock_irqsave(&adapter->lock);
+
+	if (!adapter->ready || adapter->opened || adapter->closing ||
+	    adapter->stopping || adapter->quarantined) {
+		error = EBUSY;
+		if (!adapter->ready)
+			error = ENETDOWN;
+		else if (adapter->quarantined)
+			error = EIO;
+		spin_unlock_irqrestore(&adapter->lock, irq);
+		return error;
+	}
+
+	/* Marks the adapter as open, and wanted open until the close. */
+	adapter->opened = 1;
+	adapter->want_open = 1;
+
+	spin_unlock_irqrestore(&adapter->lock, irq);
+
+	/* The MAC and the transfers; an open that did not finish is undone. */
+	error = rtl_start(adapter, device);
 	if (error != 0) {
 		kern_logf("usb-rtl815x: %s open failed (%d)\n", device->name, error);
+		irq = spin_lock_irqsave(&adapter->lock);
+		adapter->want_open = 0;
+		spin_unlock_irqrestore(&adapter->lock, irq);
 		(void)rtl_stop(adapter);
 		return error;
 	}
@@ -3409,6 +3671,14 @@ rtl_close(
 	struct net_device *device)
 {
 	struct rtl_adapter *adapter = device->driver_data;
+	unsigned long irq;
+
+	/* No longer wanted open: a restart of the watch does not open it again. */
+	irq = spin_lock_irqsave(&adapter->lock);
+
+	adapter->want_open = 0;
+
+	spin_unlock_irqrestore(&adapter->lock, irq);
 
 	/* Stops the transfers. */
 	(void)rtl_stop(adapter);
@@ -3659,9 +3929,10 @@ rtl_tx_pump(
 			break;
 		}
 
-		/* Takes a free transfer. */
+		/* Takes a free transfer; the watch cancels it past its deadline. */
 		index = rtl_lowest_bit(adapter->tx_free);
 		adapter->tx_free &= ~(1U << index);
+		adapter->tx_deadline[index] = sched_ticks() + kern_ms_to_ticks(RTL_TRANSFER_TIMEOUT_MS);
 
 		/* Takes the waiting frames one block may carry off the queue as one list. */
 		packets = adapter->tx_queue_head;
@@ -4200,10 +4471,12 @@ rtl_poll_tx_completion(
 			continue;
 		error = drv_usb_urb_drain(adapter->tx_urbs[index], RTL_TRANSFER_TIMEOUT_MS);
 		irq = spin_lock_irqsave(&adapter->lock);
-		if (error == 0)
+		if (error == 0) {
 			adapter->tx_free |= 1U << index;
-		else
+			adapter->tx_cancelled &= ~(1U << index);
+		} else {
 			adapter->tx_done |= 1U << index;
+		}
 		spin_unlock_irqrestore(&adapter->lock, irq);
 	}
 
