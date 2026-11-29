@@ -32,8 +32,8 @@ static void free_vm_page(struct vmspace *vm, struct vm_page *page, int unmap);
 static void detach_vm_page_for_unmap(struct vmspace *vm, struct vm_page *page);
 static void object_mapping_note_dirty(struct vm_page *page);
 static void detach_region_pages_for_unmap(struct vmspace *vm, struct vm_region *region);
-static int split_region_prepared(struct vm_region *region, uintptr_t address, struct vm_region *right);
-static int split_region(struct vm_region *region, uintptr_t address);
+static int split_region_prepared(struct vmspace *vm, struct vm_region *region, uintptr_t address, struct vm_region *right);
+static int split_region(struct vmspace *vm, struct vm_region *region, uintptr_t address);
 static void release_retired_regions(struct vm_region *retired);
 static int vmspace_set_brk_start_locked(struct vmspace *vm, uintptr_t start, uint64_t static_data_bytes);
 static int vmspace_brk_locked(struct vmspace *vm, uintptr_t requested, uintptr_t *result);
@@ -746,9 +746,9 @@ vmspace_replace_prepared(
 	vmspace_wait_faults_locked(vm);
 
 	/* Validates every overlapped region and sums the bytes removed. */
-	for (region = vm->regions; region != NULL; region = region->next) {
-		if (region->start >= end || region->start + region->size <= start)
-			continue;
+	for (region = vmspace_region_from(vm, start);
+	     region != NULL && region->start < end;
+	     region = region->next) {
 		if ((region->flags & VM_REGION_IMMUTABLE) != 0) {
 			error = EINVAL;
 			goto out_locked;
@@ -798,7 +798,7 @@ vmspace_replace_prepared(
 	/* Splits the regions that straddle either end of the range. */
 	region = vmspace_find_region_locked(vm, end - 1U, 1);
 	if (region != NULL && end < region->start + region->size) {
-		error = split_region_prepared(region, end, split_first);
+		error = split_region_prepared(vm, region, end, split_first);
 		if (error != 0)
 			goto out_locked;
 		split_first = NULL;
@@ -811,7 +811,7 @@ vmspace_replace_prepared(
 			split = split_first;
 		else
 			split = split_second;
-		error = split_region_prepared(region, start, split);
+		error = split_region_prepared(vm, region, start, split);
 		if (error != 0)
 			HAL_FATAL("prepared VM split commit failed");
 		if (split == split_first)
@@ -821,19 +821,18 @@ vmspace_replace_prepared(
 	}
 
 	/* Detaches the old mappings, unlinks the old regions, and links the new one. */
-	for (region = vm->regions; region != NULL && region->start < end;
+	for (region = vmspace_region_from(vm, start);
+	     region != NULL && region->start < end;
 	     region = region->next) {
 		if (region->start >= start)
 			detach_region_pages_for_unmap(vm, region);
 	}
 
-	for (link = &vm->regions; *link != NULL; link = &(*link)->next) {
-		if ((*link)->start >= start)
-			break;
-	}
+	link = vmspace_region_link(vm, start);
 
 	region = *link;
 	while (region != NULL && region->start < end) {
+		vmspace_region_index_remove(vm, region);
 		*link = region->next;
 		vm->mapped_virtual_bytes -= region->size;
 		region->next = retired;
@@ -985,6 +984,7 @@ detach_region_pages_for_unmap(
 /* Splits a region at an address into itself and a preallocated right half. */
 static int
 split_region_prepared(
+	struct vmspace *vm,
 	struct vm_region *region,
 	uintptr_t address,
 	struct vm_region *right)
@@ -1115,9 +1115,10 @@ split_region_prepared(
 	(void)vmspace_region_page_index_rebuild(region, 0);
 	(void)vmspace_region_page_index_rebuild(right, 0);
 
-	/* Links the right half after the left. */
+	/* Links the right half after the left, and indexes it. */
 	right->next = region->next;
 	region->next = right;
+	vmspace_region_index_add(vm, right);
 
 	return 0;
 }
@@ -1125,6 +1126,7 @@ split_region_prepared(
 /* Splits a region at an address, allocating the right half. */
 static int
 split_region(
+	struct vmspace *vm,
 	struct vm_region *region,
 	uintptr_t address)
 {
@@ -1137,7 +1139,7 @@ split_region(
 		return ENOMEM;
 
 	/* Splits the region, returning the record a failure did not take. */
-	error = split_region_prepared(region, address, right);
+	error = split_region_prepared(vm, region, address, right);
 	if (error != 0)
 		kern_free(right);
 
@@ -1248,13 +1250,12 @@ vmspace_brk_locked(
 	old_end = (vm->brk_current + PAGE_SIZE - 1U) & ~(uintptr_t)(PAGE_SIZE - 1U);
 	new_end = (requested + PAGE_SIZE - 1U) & ~(uintptr_t)(PAGE_SIZE - 1U);
 
-	/* Finds the break region, if one has been created. */
-	for (link = &vm->regions; *link != NULL; link = &(*link)->next) {
-		if (((*link)->flags & VM_REGION_BRK) != 0) {
-			region = *link;
-			break;
-		}
-	}
+	/* Finds the break region, if one has been created: it starts at the break's start. */
+	link = vmspace_region_link(vm, vm->brk_start);
+	if (*link != NULL &&
+	    (*link)->start == vm->brk_start &&
+	    ((*link)->flags & VM_REGION_BRK) != 0)
+		region = *link;
 
 	/* Growth extends or creates the break region; shrinking frees pages. */
 	if (new_end > old_end) {
@@ -1308,6 +1309,7 @@ vmspace_brk_locked(
 		region->commit_size -= difference;
 		vm->mapped_virtual_bytes -= difference;
 		if (region->size == 0) {
+			vmspace_region_index_remove(vm, region);
 			*link = region->next;
 			vmspace_region_page_index_free(region);
 			kern_free(region);
@@ -1346,9 +1348,9 @@ vmspace_unmap_locked(
 	end = start + size;
 
 	/* Validate the complete transaction before split_region mutates metadata. */
-	for (region = vm->regions; region != NULL; region = region->next) {
-		if (region->start >= end || region->start + region->size <= start)
-			continue;
+	for (region = vmspace_region_from(vm, start);
+	     region != NULL && region->start < end;
+	     region = region->next) {
 		if ((region->flags & VM_REGION_IMMUTABLE) != 0)
 			return EACCES;
 		for (page = region->pages; page != NULL; page = page->next) {
@@ -1362,7 +1364,7 @@ vmspace_unmap_locked(
 	/* Splits the region that straddles the end of the range. */
 	region = vmspace_find_region_locked(vm, end - 1U, 1);
 	if (region != NULL && end < region->start + region->size) {
-		error = split_region(region, end);
+		error = split_region(vm, region, end);
 		if (error != 0)
 			return error;
 	}
@@ -1370,7 +1372,7 @@ vmspace_unmap_locked(
 	/* Splits the region that straddles the start of the range. */
 	region = vmspace_find_region_locked(vm, start, 1);
 	if (region != NULL && start > region->start) {
-		error = split_region(region, start);
+		error = split_region(vm, region, start);
 		if (error != 0)
 			return error;
 	}
@@ -1382,19 +1384,18 @@ vmspace_unmap_locked(
 	 * violation.  Detach every old PTE/reverse map before unlinking any
 	 * region.
 	 */
-	for (region = vm->regions; region != NULL && region->start < end;
+	for (region = vmspace_region_from(vm, start);
+	     region != NULL && region->start < end;
 	     region = region->next) {
 		if (region->start >= start)
 			detach_region_pages_for_unmap(vm, region);
 	}
 
-	for (link = &vm->regions; *link != NULL; link = &(*link)->next) {
-		if ((*link)->start >= start)
-			break;
-	}
+	link = vmspace_region_link(vm, start);
 
 	region = *link;
 	while (region != NULL && region->start < end) {
+		vmspace_region_index_remove(vm, region);
 		*link = region->next;
 		vm->mapped_virtual_bytes -= region->size;
 		region->next = *retired;
@@ -1445,7 +1446,8 @@ vmspace_protect_locked(
 	/* The range must be fully mapped by mutable regions that allow prot. */
 	end = start + size;
 	covered = start;
-	for (region = vm->regions; region != NULL && covered < end;
+	for (region = vmspace_region_from(vm, start);
+	     region != NULL && covered < end;
 	     region = region->next) {
 		if (covered < region->start)
 			return EINVAL;
@@ -1471,7 +1473,7 @@ vmspace_protect_locked(
 	/* Splits the regions that straddle either end of the range. */
 	end_region = vmspace_find_region_locked(vm, end - 1U, 1);
 	if (end_region != NULL && end < end_region->start + end_region->size) {
-		error = split_region(end_region, end);
+		error = split_region(vm, end_region, end);
 		if (error != 0)
 			return error;
 	}
@@ -1479,7 +1481,7 @@ vmspace_protect_locked(
 	/* Splits the region that straddles the start of the range. */
 	region = vmspace_find_region_locked(vm, start, 1);
 	if (start > region->start) {
-		error = split_region(region, start);
+		error = split_region(vm, region, start);
 		if (error != 0)
 			return error;
 		region = region->next;

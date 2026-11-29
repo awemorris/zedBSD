@@ -8,6 +8,14 @@
 /*
  * The region list of an address space: range checks, insertion and
  * lookup, the per-region page index, and the search for free ranges.
+ *
+ * The list is sorted by start address, and an AVL tree of the same regions
+ * by start (struct vmspace's region_index) finds the region of an address in
+ * logarithmic time: a process such as a web browser has thousands of
+ * regions, and every system call that reads or writes user memory looks one
+ * up.  Whatever links a region into the list or unlinks one indexes it
+ * (vmspace_insert_region, vmspace_region_index_add) or takes it out of the
+ * index (vmspace_region_index_remove) under the same hold of the VM lock.
  */
 
 #include "kern/vmspace.h"
@@ -27,6 +35,16 @@
 #include <kern/kcrt.h>
 #include "kern/clock.h"
 #include "vmspace-internal.h"
+
+static unsigned region_index_height(const struct vm_region *region);
+static void region_index_update(struct vm_region *region);
+static struct vm_region *region_index_rotate_left(struct vm_region *region);
+static struct vm_region *region_index_rotate_right(struct vm_region *region);
+static struct vm_region *region_index_balance(struct vm_region *region);
+static struct vm_region *region_index_insert(struct vm_region *root, struct vm_region *region);
+static struct vm_region *region_index_extract_min(struct vm_region *root, struct vm_region **minimum);
+static struct vm_region *region_index_remove(struct vm_region *root, struct vm_region *region);
+static struct vm_region *region_index_before(struct vmspace *vm, uintptr_t address);
 
 /*
  * Tests whether a page-aligned range lies inside the user address range.
@@ -71,19 +89,22 @@ vmspace_overlaps(
 	struct vm_region *region;
 	uintptr_t end;
 
-	/* Looks for a region that shares any byte with the range. */
+	/*
+	 * Only the first region that ends past the start can share a byte
+	 * with the range: the regions are sorted and do not overlap, so every
+	 * later one starts after it.
+	 */
 	end = start + size;
-	for (region = vm->regions; region != NULL; region = region->next) {
-		if (start < region->start + region->size && region->start < end)
-			return 1;
-	}
+	region = vmspace_region_from(vm, start);
+	if (region != NULL && region->start < end)
+		return 1;
 
 	/* Reports a range no region touches. */
 	return 0;
 }
 
 /*
- * Links a region into the address-sorted list.
+ * Links a region into the address-sorted list and its index.
  */
 void
 vmspace_insert_region(
@@ -92,11 +113,13 @@ vmspace_insert_region(
 {
 	struct vm_region **link;
 
-	link = &vm->regions;
-	while (*link != NULL && (*link)->start < region->start)
-		link = &(*link)->next;
+	/* Links the region after the last one that starts before it. */
+	link = vmspace_region_link(vm, region->start);
 	region->next = *link;
 	*link = region;
+
+	/* Indexes it. */
+	vmspace_region_index_add(vm, region);
 }
 
 /*
@@ -114,15 +137,101 @@ vmspace_find_region_locked(
 	if (vm == NULL || size == 0 || address > UINTPTR_MAX - size)
 		return NULL;
 
-	/* Looks for the region that contains the whole range. */
-	for (region = vm->regions; region != NULL; region = region->next) {
-		if (address >= region->start &&
-		    address + size <= region->start + region->size)
-			return region;
+	/* The region the address falls in, if any, must hold the whole range. */
+	region = vmspace_region_from(vm, address);
+	if (region == NULL || address < region->start)
+		return NULL;
+	if (address + size > region->start + region->size)
+		return NULL;
+
+	/* Succeeded: the region that contains the whole range. */
+	return region;
+}
+
+/*
+ * Finds the first region of the list that ends past an address: the one
+ * that holds the address, or else the first one after it; NULL when no
+ * region ends past it.  A walk of the regions from an address starts
+ * here and follows the list.  The caller holds the VM lock.
+ */
+struct vm_region *
+vmspace_region_from(
+	struct vmspace *vm,
+	uintptr_t address)
+{
+	struct vm_region *node;
+	struct vm_region *found;
+
+	/* Descends the index, keeping the leftmost region that ends past the address. */
+	found = NULL;
+	node = vm->region_index;
+	while (node != NULL) {
+		if (address < node->start + node->size) {
+			/* This one ends past it; an earlier one may too. */
+			found = node;
+			node = node->index_left;
+		} else {
+			/* This one ends at or before it; only later ones can. */
+			node = node->index_right;
+		}
 	}
 
-	/* Reports a range no single region covers. */
-	return NULL;
+	/* Succeeded: the region, or NULL past the last one. */
+	return found;
+}
+
+/*
+ * Finds the link of the list where a region that starts at an address
+ * belongs: the next field of the last region that starts before the
+ * address, or the list head when none does.  The caller holds the VM lock.
+ */
+struct vm_region **
+vmspace_region_link(
+	struct vmspace *vm,
+	uintptr_t address)
+{
+	struct vm_region *before;
+
+	/* The last region that starts before the address. */
+	before = region_index_before(vm, address);
+	if (before == NULL)
+		return &vm->regions;
+
+	/* Succeeded: the link after it. */
+	return &before->next;
+}
+
+/*
+ * Adds a region the caller has just linked into the list to the index.
+ * The caller holds the VM lock.
+ */
+void
+vmspace_region_index_add(
+	struct vmspace *vm,
+	struct vm_region *region)
+{
+	/* A leaf, rebalanced into place. */
+	region->index_left = NULL;
+	region->index_right = NULL;
+	region->index_height = 1U;
+	vm->region_index = region_index_insert(vm->region_index, region);
+}
+
+/*
+ * Removes a region the caller unlinks from the list from the index, while
+ * its start is still the one it was indexed by.  The caller holds the VM
+ * lock.
+ */
+void
+vmspace_region_index_remove(
+	struct vmspace *vm,
+	struct vm_region *region)
+{
+	/* Takes it out and forgets its place. */
+	vm->region_index = region_index_remove(vm->region_index, region);
+	region->index_left = NULL;
+	region->index_right = NULL;
+	region->index_height = 0U;
 }
 
 /*
@@ -375,7 +484,9 @@ vmspace_find_free_range_bounded_locked(
 		if (start >= limit || size > limit - start)
 			return ENOMEM;
 
-		for (region = vm->regions; region != NULL; region = region->next) {
+		for (region = vmspace_region_from(vm, start);
+		     region != NULL;
+		     region = region->next) {
 			if (start + size <= region->start)
 				break;
 
@@ -550,4 +661,218 @@ vmspace_map_file_shared_find_locked(
 
 	/* Succeeded. */
 	return 0;
+}
+
+/* Reports the height of an index subtree, zero for an empty one. */
+static unsigned
+region_index_height(
+	const struct vm_region *region)
+{
+	/* An empty subtree. */
+	if (region == NULL)
+		return 0U;
+
+	/* Succeeded: the height kept in its root. */
+	return region->index_height;
+}
+
+/* Refreshes one index node's height after its children change. */
+static void
+region_index_update(
+	struct vm_region *region)
+{
+	unsigned left;
+	unsigned right;
+
+	/* One more than the taller child. */
+	left = region_index_height(region->index_left);
+	right = region_index_height(region->index_right);
+	if (left > right)
+		region->index_height = left + 1U;
+	else
+		region->index_height = right + 1U;
+}
+
+/* Rotates a right-heavy index subtree left; returns its new root. */
+static struct vm_region *
+region_index_rotate_left(
+	struct vm_region *region)
+{
+	struct vm_region *root;
+
+	/* The right child rises; its left subtree moves under the old root. */
+	root = region->index_right;
+	region->index_right = root->index_left;
+	root->index_left = region;
+	region_index_update(region);
+	region_index_update(root);
+
+	/* Succeeded: the subtree's new root. */
+	return root;
+}
+
+/* Rotates a left-heavy index subtree right; returns its new root. */
+static struct vm_region *
+region_index_rotate_right(
+	struct vm_region *region)
+{
+	struct vm_region *root;
+
+	/* The left child rises; its right subtree moves under the old root. */
+	root = region->index_left;
+	region->index_left = root->index_right;
+	root->index_right = region;
+	region_index_update(region);
+	region_index_update(root);
+
+	/* Succeeded: the subtree's new root. */
+	return root;
+}
+
+/* Restores the AVL height bound at one index node after an insertion or a removal below it. */
+static struct vm_region *
+region_index_balance(
+	struct vm_region *region)
+{
+	unsigned left;
+	unsigned right;
+
+	/* Measures the children before choosing a rotation. */
+	region_index_update(region);
+	left = region_index_height(region->index_left);
+	right = region_index_height(region->index_right);
+
+	if (left > right + 1U) {
+		/*
+		 * Left-heavy.  When the left child leans right (the inner
+		 * case), it is first rotated left so that one right rotation
+		 * here balances the node.
+		 */
+		if (region_index_height(region->index_left->index_right) >
+		    region_index_height(region->index_left->index_left))
+			region->index_left = region_index_rotate_left(region->index_left);
+		region = region_index_rotate_right(region);
+	} else if (right > left + 1U) {
+		/* Right-heavy, the mirror of the case above. */
+		if (region_index_height(region->index_right->index_left) >
+		    region_index_height(region->index_right->index_right))
+			region->index_right = region_index_rotate_right(region->index_right);
+		region = region_index_rotate_left(region);
+	}
+
+	/* Succeeded: the balanced subtree's root. */
+	return region;
+}
+
+/* Inserts a region into an index subtree by its start; returns the subtree's new root. */
+static struct vm_region *
+region_index_insert(
+	struct vm_region *root,
+	struct vm_region *region)
+{
+	/* An empty subtree becomes the region. */
+	if (root == NULL)
+		return region;
+
+	/* Two regions never start at one address: they would overlap. */
+	if (region->start == root->start)
+		HAL_FATAL("duplicate VM region index key");
+
+	/* Descends to the side the start falls on, then rebalances on the way back. */
+	if (region->start < root->start)
+		root->index_left = region_index_insert(root->index_left, region);
+	else
+		root->index_right = region_index_insert(root->index_right, region);
+	root = region_index_balance(root);
+
+	/* Succeeded: the subtree's new root. */
+	return root;
+}
+
+/* Takes the leftmost node out of an index subtree; returns the subtree's new root. */
+static struct vm_region *
+region_index_extract_min(
+	struct vm_region *root,
+	struct vm_region **minimum)
+{
+	/* The leftmost node leaves its right subtree in its place. */
+	if (root->index_left == NULL) {
+		*minimum = root;
+		return root->index_right;
+	}
+
+	/* Descends left, then rebalances on the way back. */
+	root->index_left = region_index_extract_min(root->index_left, minimum);
+	root = region_index_balance(root);
+
+	/* Succeeded: the subtree's new root. */
+	return root;
+}
+
+/* Removes a region from an index subtree by its start; returns the subtree's new root. */
+static struct vm_region *
+region_index_remove(
+	struct vm_region *root,
+	struct vm_region *region)
+{
+	struct vm_region *successor;
+	struct vm_region *right;
+
+	/* A region missing from the index means the list and the index diverged. */
+	if (root == NULL)
+		HAL_FATAL("missing VM region index key");
+
+	/* Finds the region by its start. */
+	if (region->start < root->start) {
+		root->index_left = region_index_remove(root->index_left, region);
+	} else if (region->start > root->start) {
+		root->index_right = region_index_remove(root->index_right, region);
+	} else {
+		/* The node of that start must be the region itself. */
+		if (root != region)
+			HAL_FATAL("VM region index identity mismatch");
+
+		/* A node with at most one child is replaced by that child. */
+		if (root->index_left == NULL)
+			return root->index_right;
+		if (root->index_right == NULL)
+			return root->index_left;
+
+		/* Otherwise its in-order successor takes its place. */
+		right = region_index_extract_min(root->index_right, &successor);
+		successor->index_left = root->index_left;
+		successor->index_right = right;
+		root = successor;
+	}
+	root = region_index_balance(root);
+
+	/* Succeeded: the subtree's new root. */
+	return root;
+}
+
+/* Finds the last region that starts before an address, or NULL; the caller holds the VM lock. */
+static struct vm_region *
+region_index_before(
+	struct vmspace *vm,
+	uintptr_t address)
+{
+	struct vm_region *node;
+	struct vm_region *found;
+
+	/* Descends the index, keeping the rightmost region that starts before the address. */
+	found = NULL;
+	node = vm->region_index;
+	while (node != NULL) {
+		if (node->start < address) {
+			/* This one starts before it; a later one may too. */
+			found = node;
+			node = node->index_right;
+		} else {
+			/* This one starts at or after it; only earlier ones can start before. */
+			node = node->index_left;
+		}
+	}
+
+	/* Succeeded: the region, or NULL before the first one. */
+	return found;
 }
