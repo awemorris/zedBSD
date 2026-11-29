@@ -118,6 +118,7 @@
 #define OP_CONSTANT_FALSE 42U
 #define OP_CONSTANT 43U
 #define OP_CONSTANT_COMPOSITE 44U
+#define OP_CONSTANT_NULL 46U
 #define OP_FUNCTION 54U
 #define OP_FUNCTION_END 56U
 #define OP_VARIABLE 59U
@@ -667,6 +668,13 @@ enum drv_gpu_spirv_id_kind {
 	ID_CONSTANT_COMPOSITE,
 
 	/*
+	 * The null constant of a matrix, array or structure type: every
+	 * scalar of the type is zero (a scalar or vector null constant is an
+	 * ID_CONSTANT of zero).
+	 */
+	ID_CONSTANT_NULL,
+
+	/*
 	 * A block label: comp[0] is the predicate of the block once it is
 	 * reached.
 	 */
@@ -1183,6 +1191,8 @@ static int drv_gpu_spirv_declare_type(struct drv_gpu_spirv_parser *parser, const
 static int drv_gpu_spirv_declare_constant(struct drv_gpu_spirv_parser *parser, const uint32_t *word, uint32_t count, uint32_t opcode, uint32_t offset);
 static int drv_gpu_spirv_declare_constant_bool(struct drv_gpu_spirv_parser *parser, const uint32_t *word, uint32_t count, uint32_t opcode);
 static int drv_gpu_spirv_declare_undef(struct drv_gpu_spirv_parser *parser, const uint32_t *word, uint32_t count, uint32_t opcode, uint32_t offset);
+static int drv_gpu_spirv_declare_constant_null(struct drv_gpu_spirv_parser *parser, const uint32_t *word, uint32_t count, uint32_t opcode, uint32_t offset);
+static int drv_gpu_spirv_null_scalars(struct drv_gpu_spirv_parser *parser, uint32_t type_id, uint32_t *scalars, uint32_t capacity, uint32_t *filled, uint32_t depth);
 static int drv_gpu_spirv_declare_constant_composite(struct drv_gpu_spirv_parser *parser, const uint32_t *word, uint32_t count, uint32_t opcode, uint32_t offset);
 static int drv_gpu_spirv_declare_variable(struct drv_gpu_spirv_parser *parser, const uint32_t *word, uint32_t count, uint32_t opcode, uint32_t offset);
 static int drv_gpu_spirv_decoration_ignored(uint32_t decoration);
@@ -2181,6 +2191,19 @@ drv_gpu_spirv_declare(
 		/* Succeeded: the undefined value reads as zero. */
 		return 0;
 
+	case OP_CONSTANT_NULL:
+		/* The zero of a type, which ANGLE's translator emits for zero vectors. */
+		error = drv_gpu_spirv_declare_constant_null(parser,
+							    word,
+							    count,
+							    opcode,
+							    offset);
+		if (error != 0)
+			return error;
+
+		/* Succeeded: every scalar of the constant reads as zero. */
+		return 0;
+
 	case OP_CONSTANT_TRUE:
 	case OP_CONSTANT_FALSE:
 		/*
@@ -2862,6 +2885,161 @@ drv_gpu_spirv_declare_undef(
 }
 
 /*
+ * Records OpConstantNull: the zero of its type (SPIR-V 1.6, 3.52.7).  A
+ * scalar or vector one is a constant of zero bits in every component, as an
+ * undefined value is; a matrix, array or structure one gives zero scalars
+ * of its members' kinds in order wherever it is read (see
+ * drv_gpu_spirv_null_scalars()).
+ */
+static int
+drv_gpu_spirv_declare_constant_null(
+	struct drv_gpu_spirv_parser *parser,
+	const uint32_t *word,
+	uint32_t count,
+	uint32_t opcode,
+	uint32_t offset)
+{
+	int error;
+	struct drv_gpu_spirv_id *record;
+	uint32_t components;
+	uint32_t scalars;
+
+	/* Resolves the constant's result id. */
+	record = NULL;
+	if (count == 3U)
+		record = drv_gpu_spirv_id(parser, word[2]);
+	if (record == NULL)
+		return EINVAL;
+
+	/* A scalar or a vector is one repeated constant of zero bits. */
+	components = drv_gpu_spirv_value_components(parser, word[1]);
+	if (components != 0U) {
+		record->kind = ID_CONSTANT;
+		record->type = word[1];
+		record->constant = 0U;
+		return 0;
+	}
+
+	/* Anything else must be a matrix, an array or a structure of scalars. */
+	scalars = drv_gpu_spirv_aggregate_scalars(parser, word[1]);
+	if (scalars == 0U) {
+		/*
+		 * Records the unsupported instruction in the caller's
+		 * diagnostic.
+		 */
+		error = drv_gpu_spirv_refuse(parser,
+					     opcode,
+					     offset,
+					     "null constant of a type not made of scalars");
+		return error;
+	}
+
+	/* Records the type; its zeros become IR where it is read. */
+	record->kind = ID_CONSTANT_NULL;
+	record->type = word[1];
+
+	/* Succeeded: the null aggregate is recorded. */
+	return 0;
+}
+
+/*
+ * Appends the zero scalars of a type -- a scalar or a vector, a matrix's
+ * columns, an array's elements or a structure's members in order -- to the
+ * `capacity` entries of `scalars` from `*filled` on, each a new CONST,
+ * ICONST or BOOL of zero bits as its scalar's kind is.
+ */
+static int
+drv_gpu_spirv_null_scalars(
+	struct drv_gpu_spirv_parser *parser,
+	uint32_t type_id,
+	uint32_t *scalars,
+	uint32_t capacity,
+	uint32_t *filled,
+	uint32_t depth)
+{
+	struct drv_gpu_shader_ir_inst *inst;
+	struct drv_gpu_spirv_id *type;
+	enum drv_gpu_shader_ir_op op;
+	uint32_t components;
+	uint32_t value;
+	uint32_t index;
+	uint32_t parts;
+	int error;
+
+	/* Refuses a type nested deeper than a type may be. */
+	if (depth > MAX_TYPE_DEPTH)
+		return ENOTSUP;
+	type = drv_gpu_spirv_id(parser, type_id);
+	if (type == NULL)
+		return EINVAL;
+
+	/* A scalar or a vector: one zero of its kind in every component. */
+	components = drv_gpu_spirv_float_components(parser, type_id);
+	op = DRV_GPU_IR_CONST;
+	if (components == 0U) {
+		components = drv_gpu_spirv_int_components(parser, type_id);
+		op = DRV_GPU_IR_ICONST;
+	}
+	if (components == 0U) {
+		components = drv_gpu_spirv_bool_components(parser, type_id);
+		op = DRV_GPU_IR_BOOL;
+	}
+	if (components != 0U) {
+		if (components > capacity - *filled)
+			return ENOTSUP;
+		value = drv_gpu_spirv_new_value(parser);
+		inst = drv_gpu_spirv_emit(parser, op, value, 0U, 0U);
+		if (inst != NULL)
+			inst->immediate = 0U;
+		for (index = 0U; index < components; index++)
+			scalars[*filled + index] = value;
+		*filled += components;
+		return 0;
+	}
+
+	/* A matrix is its columns, an array its elements: one part type, repeated. */
+	parts = 0U;
+	if (type->kind == ID_TYPE_MATRIX)
+		parts = type->count;
+	else if (type->kind == ID_TYPE_ARRAY)
+		parts = type->length;
+	if (parts != 0U) {
+		for (index = 0U; index < parts; index++) {
+			error = drv_gpu_spirv_null_scalars(parser,
+							   type->type,
+							   scalars,
+							   capacity,
+							   filled,
+							   depth + 1U);
+			if (error != 0)
+				return error;
+		}
+
+		/* Succeeded: every part is zero. */
+		return 0;
+	}
+
+	/* Anything else but a structure is not made of scalars. */
+	if (type->kind != ID_TYPE_STRUCT)
+		return ENOTSUP;
+
+	/* A structure is its members in order. */
+	for (index = 0U; index < type->count; index++) {
+		error = drv_gpu_spirv_null_scalars(parser,
+						   type->members[index].type,
+						   scalars,
+						   capacity,
+						   filled,
+						   depth + 1U);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: every member is zero. */
+	return 0;
+}
+
+/*
  * Records a composite constant: a vector of scalar constants, a matrix of
  * vector constants, or an array or a structure of constants.  Its scalars
  * are its constituents' in order, as a value's are (see
@@ -2910,7 +3088,8 @@ drv_gpu_spirv_declare_constant_composite(
 		if (constituent == NULL)
 			return EINVAL;
 		if (constituent->kind != ID_CONSTANT &&
-		    constituent->kind != ID_CONSTANT_COMPOSITE) {
+		    constituent->kind != ID_CONSTANT_COMPOSITE &&
+		    constituent->kind != ID_CONSTANT_NULL) {
 			/*
 			 * Records the unsupported instruction in the caller's
 			 * diagnostic.
@@ -5004,7 +5183,10 @@ drv_gpu_spirv_lower(
 /*
  * Lowers a local variable: not memory, a run of "currently stored" scalars
  * (none yet) -- a scalar, a vector, a matrix, or an array or a structure of
- * them, flattened (see drv_gpu_spirv_type_size()).
+ * them, flattened (see drv_gpu_spirv_type_size()).  An initializer is
+ * stored into it where it is declared: the entry function's variables are
+ * declared once an invocation, at its first block (a called function's
+ * have become stores at each call when it was inlined).
  */
 static int
 drv_gpu_spirv_lower_variable(
@@ -5018,6 +5200,7 @@ drv_gpu_spirv_lower_variable(
 	struct drv_gpu_spirv_id *record;
 	struct drv_gpu_spirv_id *type;
 	uint32_t components;
+	uint32_t store[3];
 
 	/* Resolves the variable and its pointer type. */
 	record = NULL;
@@ -5033,10 +5216,8 @@ drv_gpu_spirv_lower_variable(
 	if (type->kind != ID_TYPE_POINTER || record->kind != ID_NONE)
 		return EINVAL;
 
-	/*
-	 * A local with an initializer, or in another storage class, is refused.
-	 */
-	if (word[3] != SC_FUNCTION || count > 4U) {
+	/* A local in another storage class, or with more than an initializer, is refused. */
+	if (word[3] != SC_FUNCTION || count > 5U) {
 		/*
 		 * Records the unsupported instruction in the caller's
 		 * diagnostic.
@@ -5045,8 +5226,8 @@ drv_gpu_spirv_lower_variable(
 		    drv_gpu_spirv_refuse(parser,
 					 opcode,
 					 offset,
-					 "local variable with an initializer "
-					 "or a non-Function storage class");
+					 "local variable with a non-Function "
+					 "storage class");
 		return error;
 	}
 
@@ -5091,6 +5272,16 @@ drv_gpu_spirv_lower_variable(
 		    offset,
 		    "local variable larger than supported");
 		return error;
+	}
+
+	/* Stores the initializer, as an OpStore right after the declaration would. */
+	if (count == 5U) {
+		store[0] = (3U << 16) | OP_STORE;
+		store[1] = word[2];
+		store[2] = word[4];
+		error = drv_gpu_spirv_lower_store(parser, store, 3U, OP_STORE, offset);
+		if (error != 0)
+			return error;
 	}
 
 	/* Succeeded: the local is ready for stores. */
@@ -7029,8 +7220,9 @@ drv_gpu_spirv_store_constant_local(
 }
 
 /*
- * Appends the scalars of the constant `id` -- a scalar constant, or a
- * composite constant whose constituents are taken in order -- to the
+ * Appends the scalars of the constant `id` -- a scalar constant (an
+ * undefined or null vector's every component), a composite constant whose
+ * constituents are taken in order, or a null aggregate's zeros -- to the
  * `capacity` entries of `scalars` from `*filled` on.
  */
 static int
@@ -7075,18 +7267,34 @@ drv_gpu_spirv_flatten_constant(
 		return 0;
 	}
 
+	/* A null aggregate gives the zeros of its type. */
+	if (record->kind == ID_CONSTANT_NULL) {
+		error = drv_gpu_spirv_null_scalars(parser,
+						   record->type,
+						   scalars,
+						   capacity,
+						   filled,
+						   depth);
+		if (error != 0)
+			return error;
+
+		/* Succeeded: every zero is gathered. */
+		return 0;
+	}
+
 	/* Anything else must be a scalar constant. */
 	if (record->kind != ID_CONSTANT)
 		return ENOTSUP;
 	count = drv_gpu_spirv_operand_wide(parser, id, comp);
-	if (count != 1U || *filled >= capacity)
+	if (count == 0U || count > capacity - *filled)
 		return ENOTSUP;
 
-	/* Appends the scalar. */
-	scalars[*filled] = comp[0];
-	*filled += 1U;
+	/* Appends its scalars (several only for an undefined or null vector). */
+	for (index = 0U; index < count; index++)
+		scalars[*filled + index] = comp[index];
+	*filled += count;
 
-	/* Succeeded: the scalar is gathered. */
+	/* Succeeded: the scalars are gathered. */
 	return 0;
 }
 
@@ -17082,7 +17290,8 @@ drv_gpu_spirv_operand_type(
 	/* Only a value or a constant carries a type here. */
 	if (record->kind != ID_VALUE &&
 	    record->kind != ID_CONSTANT &&
-	    record->kind != ID_CONSTANT_COMPOSITE)
+	    record->kind != ID_CONSTANT_COMPOSITE &&
+	    record->kind != ID_CONSTANT_NULL)
 		return 0U;
 
 	/* Succeeded: the operand's type. */
@@ -17318,6 +17527,7 @@ drv_gpu_spirv_operand_wide(
 	uint32_t index;
 	uint32_t component;
 	int escaped;
+	int error;
 
 	/* Resolves the operand. */
 	record = drv_gpu_spirv_id(parser, id);
@@ -17358,6 +17568,22 @@ drv_gpu_spirv_operand_wide(
 		}
 
 		/* Succeeded: the composite constant has this many scalars. */
+		return filled;
+	}
+
+	/* A null aggregate is its type's zeros, as many as a value holds. */
+	if (record->kind == ID_CONSTANT_NULL) {
+		filled = 0U;
+		error = drv_gpu_spirv_null_scalars(parser,
+						   record->type,
+						   comp,
+						   MAX_COMPONENTS,
+						   &filled,
+						   0U);
+		if (error != 0)
+			return 0U;
+
+		/* Succeeded: the null constant has this many scalars. */
 		return filled;
 	}
 
