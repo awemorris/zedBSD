@@ -44,6 +44,7 @@
 #include "tc-port.h"
 #include "dp-ext-kern.h"
 #include "bootfb.h"
+#include "xd9-flip.h"
 #include "vbt-parse.h"
 #include <kern/kcrt.h>
 
@@ -194,9 +195,9 @@ static const struct drv_gpu_display_ops i915_display_ops = {
 	drv_i915_display_events,
 	i915_display_power,
 	i915_display_refresh,
-	NULL,
-	NULL,
-	NULL,
+	drv_i915_present_cursor_set,
+	drv_i915_present_cursor_move,
+	drv_i915_present_cursor_hide,
 	NULL,
 	0,
 	NULL,
@@ -2054,6 +2055,10 @@ i915_display_query(
 		request->flags |= GPU_DISPLAY_POWERED_OFF;
 
 	request->plane_count = 1U;
+	if (display->rctx.lcd != NULL || drv_i915_xd9_flip_has_cursor()) {
+		request->flags |= GPU_DISPLAY_HAS_CURSOR;
+		request->plane_count = 2U;
+	}
 	request->formats = GPU_DISPLAY_FORMAT_BGRA8888 | GPU_DISPLAY_FORMAT_RGBA8888;
 	request->max_frame_bytes = I915_DISPLAY_MAX_FRAME_BYTES;
 
@@ -2209,8 +2214,9 @@ i915_display_claim(
 	if (error != 0)
 		return error;
 
-	/* Only plane 0 exists. */
-	if (request->plane_index != 0U)
+	/* Plane 0 is the primary plane; plane 1 is the hardware cursor plane when ready. */
+	if (request->plane_index > 1U ||
+	    (request->plane_index == 1U && (!resident || (owner_device->display->rctx.lcd == NULL && !drv_i915_xd9_flip_has_cursor()))))
 		return EINVAL;
 
 	/*
@@ -2240,6 +2246,19 @@ i915_display_claim(
 	/* Takes the lease under its mutex. */
 	drv_i915_present_lease_init(owner_device->display);
 	mutex_lock(&rd->mutex);
+
+	if (request->plane_index == 1U) {
+		if (rd->cursor_owner != NULL) {
+			mutex_unlock(&rd->mutex);
+			return EBUSY;
+		}
+		rd->cursor_owner = session;
+		rd->cursor_lease = rd->next_lease;
+		rd->next_lease++;
+		request->lease = rd->cursor_lease;
+		mutex_unlock(&rd->mutex);
+		return 0;
+	}
 
 	/* Another session holds it. */
 	if (rd->owner != NULL) {

@@ -58,6 +58,11 @@
 #include "scanout.h"
 #include "control.h"
 #include "head.h"
+#include "xd9-flip.h"
+#include "../ggtt.h"
+#include "../intel/display-regs-xd9.h"
+
+static void i915_present_cursor_hw_hide_locked(struct i915_display *display);
 #include "hpd.h"
 #include "survey.h"
 #include <kern/kcrt.h>
@@ -582,6 +587,23 @@ drv_i915_present_display_release(
 	drv_i915_present_lease_init(owner_device->display);
 	mutex_lock(&rd->mutex);
 
+	/* Releasing the cursor plane lease hides the hardware cursor. */
+	if (rd->cursor_owner == session && rd->cursor_lease == request->lease) {
+		if (drv_i915_xd9_flip_has_cursor()) {
+			(void)drv_i915_xd9_cursor_hide(owner_device);
+		} else {
+			unsigned long irq = spin_lock_irqsave(&rd->cursor_lock);
+			rd->cursor_visible = 0;
+			if (owner_device->display->resident_up)
+				i915_present_cursor_hw_hide_locked(owner_device->display);
+			spin_unlock_irqrestore(&rd->cursor_lock, irq);
+		}
+		rd->cursor_owner = NULL;
+		rd->cursor_lease = 0U;
+		mutex_unlock(&rd->mutex);
+		return 0;
+	}
+
 	/* Only the lease holder releases it. */
 	if (rd->owner != session || rd->lease != request->lease) {
 		mutex_unlock(&rd->mutex);
@@ -615,8 +637,9 @@ drv_i915_present_lease_init(
 	if (rd->inited)
 		return;
 
-	/* The mutex, and lease numbers from 1. */
+	/* The mutex, spinlock, and lease numbers from 1. */
 	(void)mutex_init(&rd->mutex, LOCK_RANK_DEVICE, "i915-resident-display");
+	spin_init(&rd->cursor_lock, LOCK_RANK_DEVICE, "i915-resident-cursor");
 	rd->next_lease = 1U;
 	rd->inited = 1;
 }
@@ -648,12 +671,392 @@ drv_i915_present_lease_close(
 	/* Ends the session's lease under the lease mutex. */
 	mutex_lock(&rd->mutex);
 
+	if (rd->cursor_owner == session) {
+		if (drv_i915_xd9_flip_has_cursor()) {
+			(void)drv_i915_xd9_cursor_hide(device);
+		} else {
+			unsigned long irq = spin_lock_irqsave(&rd->cursor_lock);
+			rd->cursor_visible = 0;
+			if (device->display->resident_up)
+				i915_present_cursor_hw_hide_locked(device->display);
+			spin_unlock_irqrestore(&rd->cursor_lock, irq);
+		}
+		rd->cursor_owner = NULL;
+		rd->cursor_lease = 0U;
+	}
+
 	if (rd->owner == session) {
 		kern_logf("i915: resident display: the lease owner closed without releasing it\n");
 		(void)i915_present_release_locked(device);
 	}
 
 	mutex_unlock(&rd->mutex);
+}
+
+static uint32_t
+i915_present_cursor_encode_pos(
+	int32_t x,
+	int32_t y)
+{
+	uint32_t xword;
+	uint32_t yword;
+	uint32_t mag;
+
+	if (x < 0) {
+		mag = (uint32_t)(-x);
+		if (mag > 0x1fffU)
+			mag = 0x1fffU;
+		xword = I915_XD9_CURPOS_SIGN | mag;
+	} else {
+		mag = (uint32_t)x;
+		if (mag > 0x1fffU)
+			mag = 0x1fffU;
+		xword = mag;
+	}
+	if (y < 0) {
+		mag = (uint32_t)(-y);
+		if (mag > 0x1fffU)
+			mag = 0x1fffU;
+		yword = I915_XD9_CURPOS_SIGN | mag;
+	} else {
+		mag = (uint32_t)y;
+		if (mag > 0x1fffU)
+			mag = 0x1fffU;
+		yword = mag;
+	}
+	return xword | (yword << 16);
+}
+
+static void
+i915_present_cursor_hw_arm_locked(
+	struct i915_display *display)
+{
+	struct i915_resident_display *rd;
+	struct i915_xd_io io;
+	unsigned pipe;
+	uint32_t pos;
+
+	rd = &display->rd;
+	if (!display->resident_up || display->rctx.mmio == NULL)
+		return;
+	if (!rd->cursor_visible || rd->cursor_surf == 0U)
+		return;
+
+	pipe = drv_i915_display_output_pipe(&display->output);
+	if (pipe >= I915_IRQ_MAX_PIPES)
+		return;
+
+	pos = i915_present_cursor_encode_pos(rd->cursor_x, rd->cursor_y);
+	drv_i915_xd_io_init(&io, display->rctx.mmio, NULL);
+	drv_i915_xd_io_write(&io, I915_XD9_CURCNTR(pipe), I915_XD9_CURCNTR_ARGB64);
+	drv_i915_xd_io_write(&io, I915_XD9_CURPOS(pipe), pos);
+	drv_i915_xd_io_write(&io, I915_XD9_CURBASE(pipe), rd->cursor_surf);
+	(void)drv_i915_xd_io_read(&io, I915_XD9_CURBASE(pipe));
+}
+
+static void
+i915_present_cursor_hw_hide_locked(
+	struct i915_display *display)
+{
+	struct i915_xd_io io;
+	unsigned pipe;
+
+	if (display->rctx.mmio == NULL)
+		return;
+
+	pipe = drv_i915_display_output_pipe(&display->output);
+	if (pipe >= I915_IRQ_MAX_PIPES)
+		return;
+
+	drv_i915_xd_io_init(&io, display->rctx.mmio, NULL);
+	drv_i915_xd_io_write(&io, I915_XD9_CURCNTR(pipe), I915_XD9_CURCNTR_DISABLE);
+	drv_i915_xd_io_write(&io, I915_XD9_CURBASE(pipe), 0U);
+	(void)drv_i915_xd_io_read(&io, I915_XD9_CURBASE(pipe));
+}
+
+static int
+i915_present_cursor_ensure_buffers(
+	struct i915_display *display)
+{
+	struct i915_resident_display *rd;
+	struct i915_gt_mem *gm;
+	unsigned index;
+	int error;
+
+	rd = &display->rd;
+	if (rd->cursor_made[0] && rd->cursor_made[1])
+		return 0;
+
+	gm = display->rctx.gm;
+	if (gm == NULL)
+		return ENODEV;
+
+	error = drv_i915_gt_display_window_init(gm, I915_GT_DISPLAY_PAGES);
+	if (error != 0 && error != EBUSY)
+		return error;
+
+	for (index = 0U; index < 2U; index++) {
+		if (rd->cursor_made[index])
+			continue;
+		error = drv_i915_scanout_create(gm, GPU_DISPLAY_CURSOR_MAX, GPU_DISPLAY_CURSOR_MAX, I915_FOURCC_XRGB8888, I915_MOD_LINEAR, &rd->cursor_buf[index]);
+		if (error != 0)
+			return error;
+		rd->cursor_made[index] = 1;
+		error = drv_i915_scanout_pin(&rd->cursor_buf[index], "resident cursor");
+		if (error != 0)
+			return error;
+		kern_memset(rd->cursor_buf[index].cpu, 0, GPU_DISPLAY_CURSOR_MAX * GPU_DISPLAY_CURSOR_MAX * 4U);
+		drv_i915_scanout_publish(&rd->cursor_buf[index]);
+	}
+
+	return 0;
+}
+
+/*
+ * Arms or hides the hardware cursor when the resident display pipe comes up
+ * or goes down.  Called from the resident display worker without rd->mutex.
+ */
+void
+drv_i915_present_cursor_sync(
+	struct i915_display *display,
+	int up)
+{
+	struct i915_resident_display *rd;
+	unsigned long irq;
+
+	if (display == NULL)
+		return;
+
+	rd = &display->rd;
+	if (!rd->inited)
+		return;
+
+	irq = spin_lock_irqsave(&rd->cursor_lock);
+	if (up)
+		i915_present_cursor_hw_arm_locked(display);
+	else
+		i915_present_cursor_hw_hide_locked(display);
+	spin_unlock_irqrestore(&rd->cursor_lock, irq);
+}
+
+/*
+ * Sets the hardware cursor image for the cursor plane lease holder.
+ */
+int
+drv_i915_present_cursor_set(
+	void *device,
+	void *session,
+	void *object,
+	const struct gpu_display_cursor_image *request)
+{
+	struct i915_device *owner_device;
+	struct i915_display *display;
+	struct i915_resident_display *rd;
+	struct i915_gem_object *storage;
+	const uint8_t *pixels;
+	uint32_t display_id;
+	uint64_t generation;
+	int connected;
+	int error;
+
+	owner_device = device;
+	display = owner_device->display;
+	if (display == NULL)
+		return ENODEV;
+
+	storage = object;
+	if (storage == NULL || storage->run.paddr == 0U)
+		return EINVAL;
+
+	rd = &display->rd;
+	drv_i915_present_lease_init(display);
+	mutex_lock(&rd->mutex);
+
+	if (rd->cursor_owner != session || rd->cursor_lease != request->lease) {
+		mutex_unlock(&rd->mutex);
+		return EINVAL;
+	}
+
+	(void)drv_i915_display_resident_identity(display, &display_id, &generation, &connected);
+	if (request->generation != generation) {
+		mutex_unlock(&rd->mutex);
+		return ESTALE;
+	}
+	if (!connected) {
+		mutex_unlock(&rd->mutex);
+		return ENXIO;
+	}
+
+	pixels = (const uint8_t *)kern_pmem_to_kernel(storage->run.paddr) + request->offset;
+	if (drv_i915_xd9_flip_has_cursor()) {
+		error = drv_i915_xd9_cursor_set(owner_device, pixels, request);
+	} else {
+		struct i915_scanout *so;
+		uint8_t *dst;
+		const uint8_t *src;
+		uint32_t row;
+		uint32_t col;
+		uint32_t dst_stride;
+		unsigned long irq;
+
+		error = i915_present_cursor_ensure_buffers(display);
+		if (error == 0) {
+			so = &rd->cursor_buf[rd->cursor_back];
+			dst = (uint8_t *)so->cpu;
+			dst_stride = GPU_DISPLAY_CURSOR_MAX * 4U;
+
+			kern_memset(dst, 0, GPU_DISPLAY_CURSOR_MAX * dst_stride);
+			for (row = 0U; row < request->height; row++) {
+				const uint8_t *srow = pixels + (size_t)row * request->stride;
+				uint8_t *drow = dst + (size_t)row * dst_stride;
+
+				if (request->format == GPU_PIXEL_BGRA8888) {
+					kern_memcpy(drow, srow, (size_t)request->width * 4U);
+				} else {
+					for (col = 0U; col < request->width; col++) {
+						src = srow + (size_t)col * 4U;
+						drow[col * 4U + 0U] = src[2];
+						drow[col * 4U + 1U] = src[1];
+						drow[col * 4U + 2U] = src[0];
+						drow[col * 4U + 3U] = src[3];
+					}
+				}
+			}
+			drv_i915_scanout_publish(so);
+
+			irq = spin_lock_irqsave(&rd->cursor_lock);
+			rd->cursor_surf = (uint32_t)so->surf;
+			rd->cursor_has_image = 1;
+			rd->cursor_back ^= 1U;
+			i915_present_cursor_hw_arm_locked(display);
+			spin_unlock_irqrestore(&rd->cursor_lock, irq);
+		}
+	}
+
+	mutex_unlock(&rd->mutex);
+	return error;
+}
+
+/*
+ * Moves and shows the hardware cursor for the cursor plane lease holder.
+ */
+int
+drv_i915_present_cursor_move(
+	void *device,
+	void *session,
+	const struct gpu_display_cursor_move *request)
+{
+	struct i915_device *owner_device;
+	struct i915_display *display;
+	struct i915_resident_display *rd;
+	uint32_t display_id;
+	uint64_t generation;
+	int connected;
+	int error;
+
+	owner_device = device;
+	display = owner_device->display;
+	if (display == NULL)
+		return ENODEV;
+
+	rd = &display->rd;
+	drv_i915_present_lease_init(display);
+	mutex_lock(&rd->mutex);
+
+	if (rd->cursor_owner != session || rd->cursor_lease != request->lease) {
+		mutex_unlock(&rd->mutex);
+		return EINVAL;
+	}
+
+	(void)drv_i915_display_resident_identity(display, &display_id, &generation, &connected);
+	if (request->generation != generation) {
+		mutex_unlock(&rd->mutex);
+		return ESTALE;
+	}
+	if (!connected) {
+		mutex_unlock(&rd->mutex);
+		return ENXIO;
+	}
+
+	if (drv_i915_xd9_flip_has_cursor()) {
+		error = drv_i915_xd9_cursor_move(owner_device, request);
+	} else {
+		unsigned long irq;
+
+		irq = spin_lock_irqsave(&rd->cursor_lock);
+		if (!rd->cursor_has_image || rd->cursor_surf == 0U) {
+			spin_unlock_irqrestore(&rd->cursor_lock, irq);
+			mutex_unlock(&rd->mutex);
+			return EINVAL;
+		}
+		rd->cursor_visible = 1;
+		rd->cursor_x = request->x;
+		rd->cursor_y = request->y;
+		i915_present_cursor_hw_arm_locked(display);
+		spin_unlock_irqrestore(&rd->cursor_lock, irq);
+		error = 0;
+	}
+
+	mutex_unlock(&rd->mutex);
+	return error;
+}
+
+/*
+ * Hides the hardware cursor for the cursor plane lease holder.
+ */
+int
+drv_i915_present_cursor_hide(
+	void *device,
+	void *session,
+	const struct gpu_display_cursor_hide *request)
+{
+	struct i915_device *owner_device;
+	struct i915_display *display;
+	struct i915_resident_display *rd;
+	uint32_t display_id;
+	uint64_t generation;
+	int connected;
+	int error;
+
+	owner_device = device;
+	display = owner_device->display;
+	if (display == NULL)
+		return ENODEV;
+
+	rd = &display->rd;
+	drv_i915_present_lease_init(display);
+	mutex_lock(&rd->mutex);
+
+	if (rd->cursor_owner != session || rd->cursor_lease != request->lease) {
+		mutex_unlock(&rd->mutex);
+		return EINVAL;
+	}
+
+	(void)drv_i915_display_resident_identity(display, &display_id, &generation, &connected);
+	if (request->generation != generation) {
+		mutex_unlock(&rd->mutex);
+		return ESTALE;
+	}
+	if (!connected) {
+		mutex_unlock(&rd->mutex);
+		return ENXIO;
+	}
+
+	if (drv_i915_xd9_flip_has_cursor()) {
+		error = drv_i915_xd9_cursor_hide(owner_device);
+	} else {
+		unsigned long irq;
+
+		irq = spin_lock_irqsave(&rd->cursor_lock);
+		rd->cursor_visible = 0;
+		if (display->resident_up)
+			i915_present_cursor_hw_hide_locked(display);
+		spin_unlock_irqrestore(&rd->cursor_lock, irq);
+		error = 0;
+	}
+
+	mutex_unlock(&rd->mutex);
+	return error;
 }
 
 /*

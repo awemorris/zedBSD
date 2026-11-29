@@ -1405,6 +1405,99 @@ vmspace_unmap_locked(
 	return 0;
 }
 
+/* Returns nonzero when two adjacent regions can be merged without altering semantics. */
+static int
+vmspace_can_merge_regions(
+	const struct vm_region *a,
+	const struct vm_region *b)
+{
+	if (a == NULL || b == NULL)
+		return 0;
+	if (a->start + a->size != b->start)
+		return 0;
+	if (a->hold_count != 0 || b->hold_count != 0)
+		return 0;
+	if ((a->flags & VM_REGION_IMMUTABLE) != 0 ||
+	    (b->flags & VM_REGION_IMMUTABLE) != 0)
+		return 0;
+	if (a->prot != b->prot ||
+	    a->max_prot != b->max_prot ||
+	    a->flags != b->flags)
+		return 0;
+	if (a->backing != b->backing ||
+	    a->file != b->file ||
+	    a->object != b->object ||
+	    a->snapshot != b->snapshot ||
+	    a->device != b->device)
+		return 0;
+	if (!((a->data_size == 0 && b->data_size == 0) ||
+	      (a->data_start == a->start && a->data_size == a->size &&
+	       b->data_start == b->start && b->data_size == b->size)))
+		return 0;
+	if (!((a->commit_size == 0 && b->commit_size == 0) ||
+	      (a->commit_size == a->size && b->commit_size == b->size)))
+		return 0;
+	if (a->file != NULL &&
+	    a->file_offset + (off_t)a->size != b->file_offset)
+		return 0;
+	if (a->device != NULL &&
+	    a->device_offset + a->size != b->device_offset)
+		return 0;
+	return 1;
+}
+
+/* Coalesces adjacent compatible regions touching [start, end). */
+static void
+vmspace_coalesce_around_locked(
+	struct vmspace *vm,
+	uintptr_t start,
+	uintptr_t end)
+{
+	struct vm_region *region;
+	struct vm_region *next;
+	struct vm_page *page;
+	struct vm_page *tail;
+
+	for (region = vm->regions; region != NULL && region->start <= end; ) {
+		next = region->next;
+		if (next != NULL &&
+		    region->start + region->size >= start &&
+		    next->start <= end &&
+		    vmspace_can_merge_regions(region, next)) {
+			if (next->pages != NULL) {
+				tail = next->pages;
+				for (page = next->pages; page != NULL; page = page->next) {
+					page->region = region;
+					if (page->next == NULL)
+						tail = page;
+				}
+				tail->next = region->pages;
+				region->pages = next->pages;
+				next->pages = NULL;
+			}
+			region->size += next->size;
+			region->commit_size += next->commit_size;
+			if (region->data_size != 0)
+				region->data_size += next->data_size;
+			region->page_index_retry = 0;
+			(void)vmspace_region_page_index_rebuild(region, 0);
+			region->next = next->next;
+			if (next->file != NULL)
+				(void)file_close(next->file);
+			if (next->object != NULL)
+				vm_object_put(next->object);
+			if (next->snapshot != NULL)
+				file_exec_snapshot_put(next->snapshot);
+			if (next->device != NULL)
+				vm_device_put(next->device);
+			vmspace_region_page_index_free(next);
+			kern_free(next);
+			continue;
+		}
+		region = region->next;
+	}
+}
+
 /* Changes the protection of a range, rolling the HAL back on failure; the caller holds the VM locks. */
 static int
 vmspace_protect_locked(
@@ -1463,6 +1556,22 @@ vmspace_protect_locked(
 	if (covered != end)
 		return EINVAL;
 
+	/* Fast path when every covered region already has the requested protection. */
+	{
+		int unchanged = 1;
+		for (region = vm->regions; region != NULL && region->start < end;
+		     region = region->next) {
+			if (region->start + region->size <= start)
+				continue;
+			if (region->prot != prot) {
+				unchanged = 0;
+				break;
+			}
+		}
+		if (unchanged)
+			return 0;
+	}
+
 	/* Splits the regions that straddle either end of the range. */
 	end_region = vmspace_find_region_locked(vm, end - 1U, 1);
 	if (end_region != NULL && end < end_region->start + end_region->size) {
@@ -1508,9 +1617,64 @@ vmspace_protect_locked(
 			return error;
 	}
 
-	/* Applies the new protection to every resident page. */
+	/* Applies the new protection to every resident page, batching contiguous runs. */
 	for (region = first; region != NULL && region->start < end;
 	     region = region->next) {
+		if (prot != 0 && region->device == NULL &&
+		    region->size <= 64U * PAGE_SIZE && region->pages != NULL) {
+			uintptr_t addr;
+			uintptr_t reg_end = region->start + region->size;
+			uintptr_t run_start = 0;
+			size_t run_size = 0;
+			uint32_t run_prot = 0;
+
+			for (addr = region->start; addr < reg_end; addr += PAGE_SIZE) {
+				page = vmspace_find_page(region, addr);
+				if (page == NULL || !(page->flags & VM_MAPPING_MAPPED)) {
+					if (run_size != 0) {
+						hal_error = hal_space_prot(vm->space,
+						    (void *)run_start, run_size, run_prot);
+						if (hal_error != HAL_OK) {
+							failed_region = region;
+							failed_page = page;
+							goto rollback;
+						}
+						run_size = 0;
+					}
+					continue;
+				}
+				page_prot = (page->flags & VM_MAPPING_COW)
+				    ? (prot & ~HAL_SPACE_WRITE) : prot;
+				if (run_size == 0) {
+					run_start = addr;
+					run_size = PAGE_SIZE;
+					run_prot = page_prot;
+				} else if (run_start + run_size == addr && run_prot == page_prot) {
+					run_size += PAGE_SIZE;
+				} else {
+					hal_error = hal_space_prot(vm->space,
+					    (void *)run_start, run_size, run_prot);
+					if (hal_error != HAL_OK) {
+						failed_region = region;
+						failed_page = page;
+						goto rollback;
+					}
+					run_start = addr;
+					run_size = PAGE_SIZE;
+					run_prot = page_prot;
+				}
+			}
+			if (run_size != 0) {
+				hal_error = hal_space_prot(vm->space,
+				    (void *)run_start, run_size, run_prot);
+				if (hal_error != HAL_OK) {
+					failed_region = region;
+					failed_page = NULL;
+					goto rollback;
+				}
+			}
+			continue;
+		}
 		for (page = region->pages; page != NULL; page = page->next) {
 			if (page->flags & VM_MAPPING_COW)
 				page_prot = prot & ~HAL_SPACE_WRITE;
@@ -1587,6 +1751,8 @@ vmspace_protect_locked(
 		      (prot & HAL_SPACE_WRITE) != 0)))
 			region->commit_size = region->size;
 	}
+
+	vmspace_coalesce_around_locked(vm, start, end);
 
 	return 0;
 

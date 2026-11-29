@@ -2338,10 +2338,14 @@ resident_window(
 
 	/* The buffers are the GPU's to draw into from here on. */
 	display->resident_up = 1;
+	drv_i915_present_cursor_sync(display, 1);
 	kern_logf("i915: resident display: picture up (buffer A surf 0x%08x); serving presentation\n", (uint32_t)display->resident_buf[0].surf);
 
 	/* Serves until the display is to be given back. */
 	(void)display->resident_serve(display->resident_serve_ctx);
+
+	/* Hide any active hardware cursor before the pipe stops. */
+	drv_i915_present_cursor_sync(display, 0);
 
 	/* A flip armed without waiting completes before the buffers change hands (it logs a failure). */
 	(void)drv_i915_xd_picture_flip_settle(&display->xd.pictures, I915_XD_PICTURE_RESIDENT);

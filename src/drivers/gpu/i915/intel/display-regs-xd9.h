@@ -269,7 +269,12 @@
 #define I915_XD9_PLANE_N_SURF(pipe, plane)	(0x7019cU + 0x1000U * (pipe) + 0x100U * (plane))
 #define I915_XD9_PLANE_N_BUF_CFG(pipe, plane)	(0x7027cU + 0x1000U * (pipe) + 0x100U * (plane))
 #define I915_XD9_PLANE_NV12_BUF_CFG(pipe)	(0x70278U + 0x1000U * (pipe))
+#define I915_XD9_CURCNTR(pipe)			(0x70080U + 0x1000U * (pipe))
 #define I915_XD9_CURBASE(pipe)			(0x70084U + 0x1000U * (pipe))
+#define I915_XD9_CURPOS(pipe)			(0x70088U + 0x1000U * (pipe))
+#define I915_XD9_CURCNTR_DISABLE		0U
+#define I915_XD9_CURCNTR_ARGB64			0x27U
+#define I915_XD9_CURPOS_SIGN			(1U << 15)
 #define I915_XD9_CUR_WM_TRANS(pipe)		(0x70168U + 0x1000U * (pipe))
 #define I915_XD9_WM_LINETIME_MASK		0x1ffU
 

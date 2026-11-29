@@ -113,6 +113,16 @@ struct i915_xd9_flip {
 	struct i915_scanout buffer[2];
 	int made[2];
 
+	/* The two 64x64 hardware cursor buffers and their state. */
+	struct i915_scanout cursor_buffer[2];
+	int cursor_made[2];
+	unsigned cursor_back;
+	uint32_t cursor_surf;
+	int cursor_has_image;
+	int cursor_visible;
+	int32_t cursor_x;
+	int32_t cursor_y;
+
 	/* The address space that maps both buffers, and where; NULL while none does. */
 	struct i915_ppgtt *map_vm;
 	uint64_t map_va[2];
@@ -266,8 +276,9 @@ drv_i915_xd9_flip_start(
 	flip->gm = &gt->mem;
 	flip->firmware_stride = registers.plane_stride[flip->readout.pipe];
 
-	/* The display window's pages for the panel's two buffers. */
+	/* The display window's pages for the panel's two buffers and two cursor buffers. */
 	pages = drv_i915_xd9_flip_window_pages(flip->readout.stride_bytes * flip->readout.height);
+	pages += drv_i915_xd9_flip_window_pages(GPU_DISPLAY_CURSOR_MAX * GPU_DISPLAY_CURSOR_MAX * 4U);
 
 	/*
 	 * With the mode set, the window also holds two buffers of the largest
@@ -824,6 +835,22 @@ i915_xd9_flip_make_buffers(
 			return error;
 	}
 
+	/* Two 64x64 linear ARGB8888 cursor buffers in the display window. */
+	for (index = 0U; index < 2U; index++) {
+		error = drv_i915_scanout_create(flip->gm, GPU_DISPLAY_CURSOR_MAX, GPU_DISPLAY_CURSOR_MAX, I915_FOURCC_XRGB8888, I915_MOD_LINEAR, &flip->cursor_buffer[index]);
+		if (error != 0)
+			return error;
+
+		flip->cursor_made[index] = 1;
+
+		error = drv_i915_scanout_pin(&flip->cursor_buffer[index], "xd9 cursor");
+		if (error != 0)
+			return error;
+
+		kern_memset(flip->cursor_buffer[index].cpu, 0, GPU_DISPLAY_CURSOR_MAX * GPU_DISPLAY_CURSOR_MAX * 4U);
+		drv_i915_scanout_publish(&flip->cursor_buffer[index]);
+	}
+
 	/* Succeeded: both buffers have a surface address. */
 	return 0;
 }
@@ -835,6 +862,26 @@ i915_xd9_flip_free_buffers(
 {
 	unsigned index;
 	int error;
+
+	/* Cursor buffers: the GGTT range, then the backing. */
+	for (index = 0U; index < 2U; index++) {
+		if (!flip->cursor_made[index])
+			continue;
+
+		if (flip->cursor_buffer[index].state >= I915_SCANOUT_PINNED) {
+			error = drv_i915_scanout_unpin(&flip->cursor_buffer[index]);
+			if (error != 0) {
+				kern_logf("i915: xd9-flip: XXX cursor buffer %u could not be unpinned: %d; it is kept\n", index, error);
+				continue;
+			}
+		}
+
+		error = drv_i915_scanout_destroy(&flip->cursor_buffer[index]);
+		if (error != 0)
+			kern_logf("i915: xd9-flip: XXX cursor buffer %u could not be destroyed: %d\n", index, error);
+
+		flip->cursor_made[index] = 0;
+	}
 
 	/* Each buffer made: the GGTT range, then the backing. */
 	for (index = 0U; index < 2U; index++) {
@@ -1059,6 +1106,16 @@ i915_xd9_flip_restore(
 {
 	int error;
 
+	/* Hide any active hardware cursor before releasing the display. */
+	if (flip->mmio != NULL && (flip->cursor_visible || flip->cursor_has_image)) {
+		drv_i915_xd_io_write(&flip->io, I915_XD9_CURCNTR(flip->readout.pipe), I915_XD9_CURCNTR_DISABLE);
+		drv_i915_xd_io_write(&flip->io, I915_XD9_CURBASE(flip->readout.pipe), 0U);
+		(void)drv_i915_xd_io_read(&flip->io, I915_XD9_CURBASE(flip->readout.pipe));
+		flip->cursor_visible = 0;
+		flip->cursor_has_image = 0;
+		flip->cursor_surf = 0U;
+	}
+
 	/* Nothing of the driver's was ever armed since the claim. */
 	if (flip->armed == 0U)
 		return 0;
@@ -1162,5 +1219,162 @@ i915_xd9_flip_time(
 	flip->gpu_ns = 0U;
 	flip->wait_ns = 0U;
 	flip->timed = 0U;
+}
+
+/*
+ * Reports nonzero when the flip display's hardware cursor plane is ready.
+ */
+int
+drv_i915_xd9_flip_has_cursor(void)
+{
+	struct i915_xd9_flip *flip;
+
+	flip = &i915_xd9_flip_state;
+	return flip->ready && flip->cursor_made[0] && flip->cursor_made[1];
+}
+
+/*
+ * Copies a cursor image into the back 64x64 ARGB8888 cursor buffer and arms
+ * it at the next vertical blank if the cursor is currently visible.
+ */
+int
+drv_i915_xd9_cursor_set(
+	struct i915_device *device,
+	const uint8_t *pixels,
+	const struct gpu_display_cursor_image *request)
+{
+	struct i915_xd9_flip *flip;
+	struct i915_scanout *so;
+	uint8_t *dst;
+	const uint8_t *src;
+	uint32_t row;
+	uint32_t col;
+	uint32_t dst_stride;
+
+	UNUSED_PARAMETER(device);
+
+	flip = &i915_xd9_flip_state;
+	if (!flip->ready || !flip->cursor_made[0] || !flip->cursor_made[1])
+		return ENODEV;
+
+	so = &flip->cursor_buffer[flip->cursor_back];
+	dst = (uint8_t *)so->cpu;
+	dst_stride = GPU_DISPLAY_CURSOR_MAX * 4U;
+
+	/* Clear the 64x64 buffer so any padding past width/height is transparent. */
+	kern_memset(dst, 0, GPU_DISPLAY_CURSOR_MAX * dst_stride);
+
+	for (row = 0U; row < request->height; row++) {
+		const uint8_t *srow = pixels + (size_t)row * request->stride;
+		uint8_t *drow = dst + (size_t)row * dst_stride;
+
+		if (request->format == GPU_PIXEL_BGRA8888) {
+			kern_memcpy(drow, srow, (size_t)request->width * 4U);
+		} else {
+			/* Convert RGBA8888 to little-endian ARGB8888 (B, G, R, A). */
+			for (col = 0U; col < request->width; col++) {
+				src = srow + (size_t)col * 4U;
+				drow[col * 4U + 0U] = src[2];
+				drow[col * 4U + 1U] = src[1];
+				drow[col * 4U + 2U] = src[0];
+				drow[col * 4U + 3U] = src[3];
+			}
+		}
+	}
+
+	drv_i915_scanout_publish(so);
+	flip->cursor_surf = (uint32_t)so->surf;
+	flip->cursor_has_image = 1;
+	flip->cursor_back ^= 1U;
+
+	if (flip->cursor_visible) {
+		drv_i915_xd_io_write(&flip->io, I915_XD9_CURCNTR(flip->readout.pipe), I915_XD9_CURCNTR_ARGB64);
+		drv_i915_xd_io_write(&flip->io, I915_XD9_CURBASE(flip->readout.pipe), flip->cursor_surf);
+		(void)drv_i915_xd_io_read(&flip->io, I915_XD9_CURBASE(flip->readout.pipe));
+	}
+
+	return 0;
+}
+
+/*
+ * Moves and shows the hardware cursor at (x, y) in output pixels.
+ */
+int
+drv_i915_xd9_cursor_move(
+	struct i915_device *device,
+	const struct gpu_display_cursor_move *request)
+{
+	struct i915_xd9_flip *flip;
+	uint32_t xword;
+	uint32_t yword;
+	uint32_t pos;
+	int32_t x;
+	int32_t y;
+
+	UNUSED_PARAMETER(device);
+
+	flip = &i915_xd9_flip_state;
+	if (!flip->ready || !flip->cursor_made[0] || !flip->cursor_made[1])
+		return ENODEV;
+	if (!flip->cursor_has_image || flip->cursor_surf == 0U)
+		return EINVAL;
+
+	x = request->x;
+	y = request->y;
+	if (x < 0) {
+		uint32_t mag = (uint32_t)(-x);
+		if (mag > 0x1fffU)
+			mag = 0x1fffU;
+		xword = I915_XD9_CURPOS_SIGN | mag;
+	} else {
+		uint32_t mag = (uint32_t)x;
+		if (mag > 0x1fffU)
+			mag = 0x1fffU;
+		xword = mag;
+	}
+	if (y < 0) {
+		uint32_t mag = (uint32_t)(-y);
+		if (mag > 0x1fffU)
+			mag = 0x1fffU;
+		yword = I915_XD9_CURPOS_SIGN | mag;
+	} else {
+		uint32_t mag = (uint32_t)y;
+		if (mag > 0x1fffU)
+			mag = 0x1fffU;
+		yword = mag;
+	}
+	pos = xword | (yword << 16);
+
+	drv_i915_xd_io_write(&flip->io, I915_XD9_CURCNTR(flip->readout.pipe), I915_XD9_CURCNTR_ARGB64);
+	drv_i915_xd_io_write(&flip->io, I915_XD9_CURPOS(flip->readout.pipe), pos);
+	drv_i915_xd_io_write(&flip->io, I915_XD9_CURBASE(flip->readout.pipe), flip->cursor_surf);
+	(void)drv_i915_xd_io_read(&flip->io, I915_XD9_CURBASE(flip->readout.pipe));
+
+	flip->cursor_visible = 1;
+	flip->cursor_x = x;
+	flip->cursor_y = y;
+	return 0;
+}
+
+/*
+ * Hides the hardware cursor from the next vertical blank.
+ */
+int
+drv_i915_xd9_cursor_hide(
+	struct i915_device *device)
+{
+	struct i915_xd9_flip *flip;
+
+	UNUSED_PARAMETER(device);
+
+	flip = &i915_xd9_flip_state;
+	if (!flip->ready)
+		return 0;
+
+	drv_i915_xd_io_write(&flip->io, I915_XD9_CURCNTR(flip->readout.pipe), I915_XD9_CURCNTR_DISABLE);
+	drv_i915_xd_io_write(&flip->io, I915_XD9_CURBASE(flip->readout.pipe), 0U);
+	(void)drv_i915_xd_io_read(&flip->io, I915_XD9_CURBASE(flip->readout.pipe));
+	flip->cursor_visible = 0;
+	return 0;
 }
 

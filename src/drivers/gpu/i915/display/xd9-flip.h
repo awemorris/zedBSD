@@ -24,6 +24,8 @@
 
 #include <stdint.h>
 
+struct gpu_display_cursor_image;
+struct gpu_display_cursor_move;
 struct gpu_display_present;
 struct i915_device;
 struct i915_xd9_panel;
@@ -83,5 +85,17 @@ void drv_i915_xd9_flip_fini(struct i915_device *device);
 
 /* Acknowledges the flip's pipe interrupt and wakes the waiter; runs in the interrupt handler. */
 void drv_i915_xd9_flip_irq(uint32_t master_ctl);
+
+/* Reports nonzero when the flip display's hardware cursor plane is ready. */
+int drv_i915_xd9_flip_has_cursor(void);
+
+/* Copies a cursor image into the back cursor buffer and arms it if visible. */
+int drv_i915_xd9_cursor_set(struct i915_device *device, const uint8_t *pixels, const struct gpu_display_cursor_image *request);
+
+/* Moves and shows the hardware cursor at (x, y). */
+int drv_i915_xd9_cursor_move(struct i915_device *device, const struct gpu_display_cursor_move *request);
+
+/* Hides the hardware cursor. */
+int drv_i915_xd9_cursor_hide(struct i915_device *device);
 
 #endif /* DRIVERS_GPU_I915_DISPLAY_XD9_FLIP_H */
