@@ -1,0 +1,36 @@
+.TH NSLOOKUP 1
+.SH NAME
+nslookup \- query a name server
+.SH SYNOPSIS
+\fBnslookup\fR [\fB\-p\fR \fIport\fR] \fIname\fR [\fIserver\fR]
+.SH DESCRIPTION
+Ask a name server for the addresses of \fIname\fR, and write the result. If \fIname\fR is an IPv4 address, the reverse lookup is made, giving its PTR name. The \fIserver\fR is an IPv4 address, or an IPv6 address with a zone (\fB%\fR\fIzone\fR); without it the system's resolver configuration (\fB/etc/resolv.conf\fR) is used.
+.SH OPTIONS
+.TP
+\fB\-p\fR \fIport\fR
+The port of the server (53 by default).
+.SH FILES
+.TP
+/etc/resolv.conf
+The name servers used when none is named.
+.SH EXIT STATUS
+.TP
+0
+Success.
+.TP
+1
+The query failed.
+.TP
+2
+The usage was wrong.
+.SH EXAMPLES
+Ask a particular server:
+.RS
+.EX
+nslookup example.org 192.0.2.53
+.EE
+.RE
+.SH SEE ALSO
+.BR host (1),
+.BR ping (1),
+.BR dhcpc (8)
