@@ -33,6 +33,13 @@
 /* Accepted for compatibility; commitment is never lazy here. */
 #define MAP_NORESERVE 0x4000
 #define MAP_ANON MAP_ANONYMOUS
+/*
+ * A just-in-time compiler's memory (macOS's flag and value): only with
+ * MAP_ANONYMOUS | MAP_PRIVATE, and the one kind of mapping whose pages may be
+ * writable and executable at once, by mmap(2) or mprotect(2).  Every other
+ * mapping is writable or executable, never both.
+ */
+#define MAP_JIT 0x0800
 #define MAP_FAILED ((void *)-1)
 
 #define MS_ASYNC      0x0001

@@ -86,6 +86,11 @@ struct vm_device_mapping;
  * file's shared VM object.
  */
 #define VM_REGION_PRIVATE_OBJECT	0x0040U
+/*
+ * Anonymous private memory mapped with MAP_JIT: the one kind of region whose
+ * protection may be writable and executable at once.
+ */
+#define VM_REGION_JIT			0x0080U
 
 enum vm_region_backing {
 	VM_BACKING_ANON = 0,
@@ -451,6 +456,20 @@ vmspace_map_find(
 	uintptr_t hint,
 	size_t size,
 	uint32_t prot,
+	uintptr_t *mapped);
+
+/*
+ * Maps anonymous private memory for a just-in-time compiler (MAP_JIT) where
+ * placement (a VM_DEVICE_PLACE_ value) says; its protection may be writable
+ * and executable at once.
+ */
+int
+vmspace_map_jit(
+	struct vmspace *vm,
+	uintptr_t address,
+	size_t size,
+	uint32_t prot,
+	int placement,
 	uintptr_t *mapped);
 
 int
