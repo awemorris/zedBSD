@@ -43,10 +43,16 @@ services:
 ```
 
 The top-level keys are exactly `version`, `hostname`, and `services`;
-`version` must be `1`. Each service must contain one Boolean `enabled` value.
-The only service-specific setting currently accepted is
-`ntpdate.settings.servers`. Service and setting names contain at most 63
-alphanumeric, underscore, or hyphen characters.
+`version` must be `1`. Each service must contain one Boolean `enabled` value
+and may contain one Boolean `optional` value (default false). A service marked
+`optional: true` may have no definition in `/etc/service.d`; init then does not
+report the missing definition, which is how a package that is left out of an
+image is tolerated. The service-specific settings currently accepted are
+`ntpdate.settings.servers` and `networking.settings.wait`. The latter makes
+`net startup` wait, for at most 30 seconds, until an interface has an address
+the machine can be reached at; it is true when the value is `true`, `yes`, or
+`1`, and absent or any other value means no wait. Service and setting names
+contain at most 63 alphanumeric, underscore, or hyphen characters.
 
 Indentation is exactly two spaces per level. Tabs, duplicate keys, unknown
 keys, sequences, flow collections, anchors, aliases, tags, document markers,
@@ -85,7 +91,7 @@ underscore, or hyphen characters, and `command` must be an absolute path.
 
 | Key | Current meaning |
 | --- | --- |
-| `type` | `daemon`, `oneshot`, or `respawn`; default is `daemon` |
+| `type` | `daemon`, `oneshot`, or `respawn`; default is `daemon`. Init treats `respawn` exactly like `daemon`; whether a service is started again after it ends is decided by `restart` alone |
 | `command` | Absolute executable path; required |
 | `arguments` | Whitespace-separated argv fields; shell quoting is not interpreted |
 | `after` | Comma-separated ordering dependencies |
@@ -165,7 +171,7 @@ use the same clock.
 ## FD 3 readiness
 
 For `notify-fd3=on`, init gives the child an open descriptor 3 and sets
-`ZEDBSD_NOTIFY_FD=3`. The daemon must write exactly one newline-terminated
+`KERN_NOTIFY_FD=3` in its environment. The daemon must write exactly one newline-terminated
 record:
 
 ```text
