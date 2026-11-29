@@ -113,8 +113,9 @@ hal_fatal(
 /*
  * SMP
  *
- * Secondary processors are initialized inside HAL, and waiting fo
- * IPI at the moment kernel_main() called.
+ * Only the boot processor runs when kernel_main() is called.  The kernel
+ * starts the secondary processors with hal_cpu_start_others(); each one
+ * is brought up inside HAL and then enters kernel_secondary_entry().
  */
 
 #define HAL_CPU_MAX	512U
