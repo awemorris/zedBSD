@@ -10,9 +10,9 @@
  *
  * Runs a background UDP 33890 listener for Network Display ADV packets,
  * sends encrypted OFFER packets on user Connect, hosts an ephemeral
- * TLS/RDP server with librdp + libmedia H.264, reads BGRA frames from
- * the mikuterm-idd shared-memory ring (or generates standby frames if
- * the driver is not installed), and injects mouse/keyboard input via
+ * TLS/RDP server with librdp + libmedia H.264, captures frames via
+ * DXGI Desktop Duplication from Virtual Display Driver (or generates
+ * standby frames if unavailable), and injects mouse/keyboard input via
  * SendInput mapped to the virtual monitor rectangle.
  */
 
@@ -21,7 +21,6 @@
 #include "apps/mikuterm-common/mikuterm.h"
 #include "netdisp-proto.h"
 
-#include "drivers/win32/mikuterm-idd/mikuterm_idd_ipc.h"
 #include "userland/desktop/libmedia/media-encoder.h"
 #include "userland/desktop/librdp/rdp.h"
 #include "userland/desktop/mediafile/mediafile.h"
@@ -43,36 +42,6 @@
 #define EXTDISP_DEFAULT_W	1920U
 #define EXTDISP_DEFAULT_H	1080U
 #define EXTDISP_ACCEPT_MS	15000U
-
-struct extdisp_sw_create_info {
-	ULONG cbSize;
-	PCWSTR pszInstanceId;
-	LPCWSTR pszzHardwareIds;
-	LPCWSTR pszzCompatibleIds;
-	const GUID *pContainerId;
-	ULONG CapabilityFlags;
-	PCWSTR pszDeviceDescription;
-	PCWSTR pszDeviceLocation;
-	const SECURITY_DESCRIPTOR *pSecurityDescriptor;
-};
-
-typedef void (WINAPI *extdisp_sw_callback_fn)(
-	void *hSwDevice,
-	HRESULT CreateResult,
-	void *pContext,
-	PCWSTR pszDeviceInstanceId);
-
-typedef HRESULT (WINAPI *extdisp_sw_create_fn)(
-	PCWSTR pszEnumeratorName,
-	PCWSTR pszParentDeviceInstance,
-	const struct extdisp_sw_create_info *pCreateInfo,
-	ULONG cPropertyCount,
-	const void *pProperties,
-	extdisp_sw_callback_fn pCallback,
-	void *pContext,
-	void **phSwDevice);
-
-typedef VOID (WINAPI *extdisp_sw_close_fn)(void *hSwDevice);
 
 struct extdisp_peer {
 	int used;
@@ -100,13 +69,6 @@ struct extdisp_session {
 	char password[NETDISP_MAX_PASS_LEN + 1U];
 	char target_id[33];
 	char target_name[64];
-	void *sw_device;
-	HMODULE cfgmgr32;
-	extdisp_sw_close_fn sw_close;
-	HANDLE shm_handle;
-	const struct mikuterm_idd_shm_header *shm_hdr;
-	HANDLE frame_event;
-	uint32_t last_frame_seq;
 	uint8_t *y_plane;
 	uint8_t *u_plane;
 	uint8_t *v_plane;
@@ -372,8 +334,6 @@ extdisp_update_connected_status(struct extdisp_session *s)
 		mode = "recovering display";
 	else if (s->gpu != NULL)
 		mode = extdisp_gpu_mode_name(s->gpu);
-	else if (s->shm_hdr != NULL && s->shm_hdr->active != 0U)
-		mode = "virtual display active";
 	else
 		mode = "standby pattern";
 
@@ -536,106 +496,6 @@ cb_on_input_unicode(
 	SendInput(1, &inp, sizeof(inp));
 }
 
-static void WINAPI
-extdisp_sw_callback(
-	void *hSwDevice,
-	HRESULT CreateResult,
-	void *pContext,
-	PCWSTR pszDeviceInstanceId)
-{
-	(void)hSwDevice;
-	(void)pContext;
-	(void)pszDeviceInstanceId;
-	mikuterm_log("extdisp: SwDevice callback hr=0x%08lx", (unsigned long)CreateResult);
-}
-
-static void
-extdisp_try_create_sw_device(struct extdisp_session *s)
-{
-	HMODULE mod;
-	extdisp_sw_create_fn sw_create;
-	extdisp_sw_close_fn sw_close;
-	struct extdisp_sw_create_info info;
-	static const WCHAR hw_ids[] = L"Root\\MikutermIdd\0";
-	HRESULT hr;
-
-	mod = LoadLibraryExW(L"cfgmgr32.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
-	if (mod == NULL)
-		return;
-	sw_create = (extdisp_sw_create_fn)(void *)GetProcAddress(mod, "SwDeviceCreate");
-	sw_close = (extdisp_sw_close_fn)(void *)GetProcAddress(mod, "SwDeviceClose");
-	if (sw_create == NULL || sw_close == NULL) {
-		FreeLibrary(mod);
-		return;
-	}
-
-	memset(&info, 0, sizeof(info));
-	info.cbSize = sizeof(info);
-	info.pszInstanceId = MIKUTERM_IDD_INSTANCE_ID;
-	info.pszzHardwareIds = hw_ids;
-	info.pszzCompatibleIds = hw_ids;
-	info.CapabilityFlags = 0x1U | 0x2U;
-	info.pszDeviceDescription = L"mikuterm Virtual Display";
-
-	hr = sw_create(L"Root", L"HTREE\\ROOT\\0", &info, 0, NULL,
-	    extdisp_sw_callback, NULL, &s->sw_device);
-	if (FAILED(hr)) {
-		mikuterm_log("extdisp: SwDeviceCreate failed hr=0x%08lx", (unsigned long)hr);
-		s->sw_device = NULL;
-		FreeLibrary(mod);
-		return;
-	}
-	mikuterm_log("extdisp: SwDeviceCreate ok");
-	s->cfgmgr32 = mod;
-	s->sw_close = sw_close;
-}
-
-static void
-extdisp_open_driver_shm(struct extdisp_session *s, int log_fail)
-{
-	s->shm_handle = OpenFileMappingW(FILE_MAP_READ, FALSE, MIKUTERM_IDD_SHM_NAME);
-	if (s->shm_handle != NULL) {
-		s->shm_hdr = (const struct mikuterm_idd_shm_header *)MapViewOfFile(
-		    s->shm_handle, FILE_MAP_READ, 0, 0, MIKUTERM_IDD_SHM_TOTAL_SIZE);
-		if (s->shm_hdr == NULL ||
-		    s->shm_hdr->magic != MIKUTERM_IDD_SHM_MAGIC ||
-		    s->shm_hdr->version != MIKUTERM_IDD_SHM_VERSION) {
-			mikuterm_log("extdisp: driver SHM invalid hdr=%p", (const void *)s->shm_hdr);
-			if (s->shm_hdr != NULL) {
-				UnmapViewOfFile(s->shm_hdr);
-				s->shm_hdr = NULL;
-			}
-			CloseHandle(s->shm_handle);
-			s->shm_handle = NULL;
-		} else {
-			mikuterm_log("extdisp: driver SHM opened active=%u %ux%u",
-			    s->shm_hdr->active, s->shm_hdr->width, s->shm_hdr->height);
-		}
-	} else if (log_fail) {
-		mikuterm_log("extdisp: driver SHM not present err=%lu (using standby pattern)",
-		    (unsigned long)GetLastError());
-	}
-	if (s->frame_event == NULL)
-		s->frame_event = OpenEventW(SYNCHRONIZE, FALSE, MIKUTERM_IDD_EVENT_NAME);
-}
-
-static void
-extdisp_close_driver_shm(struct extdisp_session *s)
-{
-	if (s->frame_event != NULL) {
-		CloseHandle(s->frame_event);
-		s->frame_event = NULL;
-	}
-	if (s->shm_hdr != NULL) {
-		UnmapViewOfFile(s->shm_hdr);
-		s->shm_hdr = NULL;
-	}
-	if (s->shm_handle != NULL) {
-		CloseHandle(s->shm_handle);
-		s->shm_handle = NULL;
-	}
-}
-
 static void
 extdisp_session_cleanup(struct extdisp_session *s)
 {
@@ -666,16 +526,6 @@ extdisp_session_cleanup(struct extdisp_session *s)
 	if (s->listen_sock != INVALID_SOCKET) {
 		closesocket(s->listen_sock);
 		s->listen_sock = INVALID_SOCKET;
-	}
-	extdisp_close_driver_shm(s);
-	if (s->sw_device != NULL && s->sw_close != NULL) {
-		s->sw_close(s->sw_device);
-		s->sw_device = NULL;
-	}
-	if (s->cfgmgr32 != NULL) {
-		FreeLibrary(s->cfgmgr32);
-		s->cfgmgr32 = NULL;
-		s->sw_close = NULL;
 	}
 	free(s->y_plane);
 	free(s->u_plane);
@@ -822,9 +672,6 @@ extdisp_session_thread(LPVOID param)
 		extdisp_gpu_dimensions(s->gpu, &s->width, &s->height);
 		if (!extdisp_gpu_is_zero_copy(s->gpu))
 			s->bgra_buf = (uint8_t *)malloc((size_t)s->width * s->height * 4U);
-	} else {
-		extdisp_try_create_sw_device(s);
-		extdisp_open_driver_shm(s, 1);
 	}
 
 	start_ms = GetTickCount64();
@@ -931,7 +778,6 @@ extdisp_session_thread(LPVOID param)
 	{
 		int logged_gfx_ready = 0;
 		int logged_first_frame = 0;
-		ULONGLONG last_shm_retry_ms = GetTickCount64();
 
 	while (s->running && !s->stop && !extdisp.stop) {
 		fd_set rfds;
@@ -1124,31 +970,7 @@ extdisp_session_thread(LPVOID param)
 				}
 			}
 
-			if (!have_frame && s->gpu == NULL &&
-			    s->shm_hdr == NULL && (now_ms - last_shm_retry_ms) >= 1000ULL) {
-				last_shm_retry_ms = now_ms;
-				extdisp_open_driver_shm(s, 0);
-				if (s->shm_hdr != NULL && s->connected)
-					extdisp_update_connected_status(s);
-			}
-
-			if (s->gpu != NULL) {
-				/* Handled above. */
-			} else if (s->shm_hdr != NULL && s->shm_hdr->active != 0U) {
-				uint32_t seq = s->shm_hdr->frame_seq;
-				if (seq != s->last_frame_seq &&
-				    s->shm_hdr->width == s->width &&
-				    s->shm_hdr->height == s->height) {
-					uint32_t slot = s->shm_hdr->slot_index % MIKUTERM_IDD_RING_SLOTS;
-					const uint8_t *src = (const uint8_t *)s->shm_hdr +
-					    sizeof(struct mikuterm_idd_shm_header) +
-					    (size_t)slot * (size_t)MIKUTERM_IDD_SLOT_BYTES;
-					bgra_to_i420(src, s->shm_hdr->stride, s->width, s->height,
-					    s->y_plane, s->u_plane, s->v_plane);
-					s->last_frame_seq = seq;
-					have_frame = 1;
-				}
-			} else if (now_ms - last_frame_ms >= 66ULL) {
+			if (s->gpu == NULL && now_ms - last_frame_ms >= 66ULL) {
 				fill_standby_i420(s->width, s->height, s->frames_sent,
 				    s->y_plane, s->u_plane, s->v_plane);
 				have_frame = 1;
