@@ -8,12 +8,12 @@
 /*
  * Counts the writes accepted submissions make to swapchain images.
  *
- * A presentation that copies a swapchain image to the display remembers the
- * image's count at that copy; while the count stays the same, a later
- * presentation of the image may show the earlier copy instead of copying
- * again (ws141-p016 (B)).  Only transfer commands that name a destination
- * image are recorded; a swapchain used any other way is never shown without
- * a copy.
+ * A presentation that copies a swapchain image to the display
+ * remembers the image's count at that copy; while the count stays the
+ * same, a later presentation of the image may show the earlier copy
+ * instead of copying again.  Only transfer commands that name a
+ * destination image are recorded; a swapchain used any other way is
+ * never shown without a copy.
  */
 
 #include "internal.h"

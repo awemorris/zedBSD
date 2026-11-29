@@ -32,6 +32,30 @@
      } else if (is_mac) {
        enabled_features += [ "is_mac" ]
      } else if (is_win) {
+--- a/net/BUILD.gn
++++ b/net/BUILD.gn
+@@ -1772,6 +1772,10 @@
+     ]
+   }
+ 
++  if (is_zedbsd) {
++    sources += [ "base/platform_mime_util_fuchsia.cc" ]
++  }
++
+   if (enable_unix_sockets) {
+     sources += [
+       "socket/unix_domain_client_socket_posix.cc",
+@@ -3674,6 +3678,10 @@
+     ]
+   }
+ 
++  if (is_zedbsd) {
++    sources += [ "base/platform_mime_util_fuchsia.cc" ]
++  }
++
+   if (enable_unix_sockets) {
+     sources += [
+       "socket/unix_domain_client_socket_posix_unittest.cc",
 --- a/net/base/net_errors_posix.cc
 +++ b/net/base/net_errors_posix.cc
 @@ -43,7 +43,9 @@

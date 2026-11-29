@@ -208,6 +208,8 @@ static const struct wl_message system_audio_requests[] = {
 	{ "destroy", "", NULL },
 	{ "set_volume", "uuuu", system_plain_types },
 	{ "feedback", "u", system_plain_types },
+	{ "set_route", "2uuu", system_plain_types },
+	{ "set_format", "3uuuu", system_plain_types },
 };
 
 /* The events of kl_system_audio_v1. */
@@ -215,15 +217,18 @@ static const struct wl_message system_audio_events[] = {
 	{ "state", "uuuuuuu", system_plain_types },
 	{ "done", "u", system_plain_types },
 	{ "result", "uuu", system_plain_types },
+	{ "device", "2uuuss", system_plain_types },
+	{ "route", "2uu", system_plain_types },
+	{ "format", "3uuuu", system_plain_types },
 };
 
-/* kl_system_audio_v1: three requests and three events.  It lives for the program. */
+/* kl_system_audio_v1: five requests and six events (device/route since 2, format since 3).  It lives for the program. */
 const struct wl_interface kl_system_audio_v1_interface = {
 	KL_SYSTEM_AUDIO_NAME,
-	1,
-	3,
+	KL_SYSTEM_AUDIO_SINCE_FORMAT,
+	5,
 	system_audio_requests,
-	3,
+	6,
 	system_audio_events
 };
 
@@ -347,11 +352,14 @@ const struct wl_interface kl_system_monitor_v1_interface = {
 	system_monitor_events
 };
 
-/* The requests of kl_system_sharing_v1 (ws089-p025). */
+/* The requests of kl_system_sharing_v1. */
 static const struct wl_message system_sharing_requests[] = {
 	{ "destroy", "", NULL },
 	{ "set_ssh", "uu", system_plain_types },
 	{ "query", "u", system_plain_types },
+	{ "set_rdp", "uu", system_plain_types },
+	{ "query_rdp", "u", system_plain_types },
+	{ "add_rdp_user", "us", system_plain_types },
 };
 
 /* The events of kl_system_sharing_v1. */
@@ -359,15 +367,16 @@ static const struct wl_message system_sharing_events[] = {
 	{ "state", "uuuuus", system_plain_types },
 	{ "done", "u", system_plain_types },
 	{ "result", "uuu", system_plain_types },
+	{ "rdp_state", "uuuuuu", system_plain_types },
 };
 
-/* kl_system_sharing_v1, made at the manager's version (7): three requests and three events.  It lives for the program. */
+/* kl_system_sharing_v1, made at the manager's version: six requests and four events.  It lives for the program. */
 const struct wl_interface kl_system_sharing_v1_interface = {
 	KL_SYSTEM_SHARING_NAME,
 	KL_SYSTEM_SINCE_SHARING,
-	3,
+	6,
 	system_sharing_requests,
-	3,
+	4,
 	system_sharing_events
 };
 
@@ -533,6 +542,8 @@ static const struct wl_message system_displays_requests[] = {
 	{ "revert_resolution", "us", system_plain_types },
 	{ "reset_resolution", "us", system_plain_types },
 	{ "set_scale", "usu", system_plain_types },
+	{ "connect_network", "us", system_plain_types },
+	{ "disconnect_network", "us", system_plain_types },
 };
 
 /* The events of kl_system_displays_v1. */
@@ -546,23 +557,15 @@ static const struct wl_message system_displays_events[] = {
 	{ "mode", "suuuu", system_plain_types },
 	{ "resolution", "suuu", system_plain_types },
 	{ "scale", "suuuuuua", system_plain_types },
+	{ "network_display", "ssssuuuu", system_plain_types },
 };
 
-/*
- * kl_system_displays_v1, made at the manager's version (18; set_shown since
- * 19, ws113-p014; set_rotation, bind_touch, listen_touch and the events
- * rotation, rotations and touch since 34, ws217-p004; set_resolution,
- * keep_resolution, revert_resolution, reset_resolution and the events mode
- * and resolution since 36; set_scale and the event scale since 38): twelve
- * requests and nine events.  It lives
- * for the program.
- */
 const struct wl_interface kl_system_displays_v1_interface = {
 	KL_SYSTEM_DISPLAYS_NAME,
-	KL_SYSTEM_SINCE_SCALE,
-	12,
+	KL_SYSTEM_SINCE_NETWORK_DISPLAY,
+	14,
 	system_displays_requests,
-	9,
+	10,
 	system_displays_events
 };
 

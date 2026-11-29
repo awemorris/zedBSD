@@ -44,7 +44,6 @@
 #include "tc-port.h"
 #include "dp-ext-kern.h"
 #include "bootfb.h"
-#include "xd9-flip.h"
 #include "vbt-parse.h"
 #include <kern/kcrt.h>
 
@@ -870,6 +869,9 @@ drv_i915_display_stop(
 
 	/* The boot framebuffer display's staging area and view, once no address space maps them. */
 	drv_i915_bootfb_fini(device);
+
+	/* Releases the hardware cursor plane buffers once the pipes are down. */
+	drv_i915_present_cursor_fini(display);
 }
 
 /*
@@ -2047,18 +2049,14 @@ i915_display_query(
 	if (display->rd.active)
 		request->flags |= GPU_DISPLAY_ACTIVE;
 
-	/* The pipe's frames are its refresh boundaries; the panel's light is its power (not an HDMI display's). */
-	request->flags |= GPU_DISPLAY_REFRESH_COUNTER;
+	/* The pipe's frames are its refresh boundaries; the panel's light is its power (not an HDMI display's), and the cursor plane is on top. */
+	request->flags |= GPU_DISPLAY_REFRESH_COUNTER | GPU_DISPLAY_HAS_CURSOR;
 	if (display->output.kind == I915_OUTPUT_KIND_PANEL && !display->output.none)
 		request->flags |= GPU_DISPLAY_POWER_CONTROL;
 	if (display->rd.power_off)
 		request->flags |= GPU_DISPLAY_POWERED_OFF;
 
 	request->plane_count = 1U;
-	if (display->rctx.lcd != NULL || drv_i915_xd9_flip_has_cursor()) {
-		request->flags |= GPU_DISPLAY_HAS_CURSOR;
-		request->plane_count = 2U;
-	}
 	request->formats = GPU_DISPLAY_FORMAT_BGRA8888 | GPU_DISPLAY_FORMAT_RGBA8888;
 	request->max_frame_bytes = I915_DISPLAY_MAX_FRAME_BYTES;
 
@@ -2214,9 +2212,8 @@ i915_display_claim(
 	if (error != 0)
 		return error;
 
-	/* Plane 0 is the primary plane; plane 1 is the hardware cursor plane when ready. */
-	if (request->plane_index > 1U ||
-	    (request->plane_index == 1U && (!resident || (owner_device->display->rctx.lcd == NULL && !drv_i915_xd9_flip_has_cursor()))))
+	/* Only plane 0 exists. */
+	if (request->plane_index != 0U)
 		return EINVAL;
 
 	/*
@@ -2247,19 +2244,6 @@ i915_display_claim(
 	drv_i915_present_lease_init(owner_device->display);
 	mutex_lock(&rd->mutex);
 
-	if (request->plane_index == 1U) {
-		if (rd->cursor_owner != NULL) {
-			mutex_unlock(&rd->mutex);
-			return EBUSY;
-		}
-		rd->cursor_owner = session;
-		rd->cursor_lease = rd->next_lease;
-		rd->next_lease++;
-		request->lease = rd->cursor_lease;
-		mutex_unlock(&rd->mutex);
-		return 0;
-	}
-
 	/* Another session holds it. */
 	if (rd->owner != NULL) {
 		mutex_unlock(&rd->mutex);
@@ -2284,6 +2268,9 @@ i915_display_claim(
 	spin_unlock_irqrestore(&owner_device->irq_lock, irq);
 
 	mutex_unlock(&rd->mutex);
+
+	/* Mirrors the lease owner for lock-free cursor validation against primary vblank waits. */
+	drv_i915_present_cursor_claim(owner_device->display, session, request->lease);
 
 	kern_logf("i915: resident display: lease %llu claimed\n", (unsigned long long)request->lease);
 

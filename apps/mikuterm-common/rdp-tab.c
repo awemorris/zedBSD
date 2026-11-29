@@ -10,6 +10,7 @@
  */
 
 #include "rdp-tab.h"
+#include "mikuterm.h"
 
 #include "userland/desktop/librdp/rdp.h"
 
@@ -22,6 +23,7 @@
 
 /* Background colour painted around or before the remote desktop surface. */
 #define RDP_TAB_BG		0xFF181C20U
+#define RDP_TAB_LETTERBOX_BG	0xFF000000U
 
 /* Evdev pointer button codes matching libkeiland. */
 #define EVDEV_BTN_LEFT		0x110U
@@ -30,6 +32,12 @@
 
 /* Distance per wheel notch in libkeiland pointer axis units. */
 #define RDP_WHEEL_NOTCH		60.0
+
+/* Touch gesture thresholds in view pixels and microseconds. */
+#define RDP_TOUCH_DRAG_PX	8
+#define RDP_TOUCH_TWO_TAP_PX	16
+#define RDP_TOUCH_WHEEL_PX	60
+#define RDP_TOUCH_TWO_TAP_US	300000ULL
 
 static size_t rdp_conn_read(struct terminal_connection *conn, unsigned char *buf, size_t size);
 static int rdp_conn_write(struct terminal_connection *conn, const unsigned char *bytes, size_t size, size_t *written);
@@ -52,6 +60,8 @@ static void rdp_view_refuse(struct terminal_connection *conn);
 static void tab_wake_ui(struct rdp_tab *tab);
 static void tab_wake_worker(struct rdp_tab *tab);
 static void tab_queue_input(struct rdp_tab *tab, unsigned kind, uint16_t code, uint16_t flags, uint16_t x, uint16_t y);
+static void rdp_map_coords(struct rdp_tab *tab, int32_t vx, int32_t vy, uint16_t *out_px, uint16_t *out_py);
+static void rdp_handle_touch(struct rdp_tab *tab, const struct terminal_picture_event *event);
 static uint32_t decode_utf8_one(const char *s, size_t len, size_t *step);
 
 /* View operations table for RDP tabs. */
@@ -141,6 +151,21 @@ rdp_tab_attach_waker(
 }
 
 /*
+ * Marks whether this RDP tab is running in DisplaySink Target Mode.
+ */
+void
+rdp_tab_set_target_mode(
+	struct rdp_tab *tab,
+	int target_mode)
+{
+	if (tab == NULL)
+		return;
+	kl_mutex_lock(&tab->lock);
+	tab->target_mode = (target_mode != 0);
+	kl_mutex_unlock(&tab->lock);
+}
+
+/*
  * Releases one reference to tab and frees it when the last holder exits.
  */
 void
@@ -223,6 +248,7 @@ rdp_tab_end(
 	struct rdp_tab *tab,
 	const char *reason)
 {
+	mikuterm_log("rdp_tab_end: tab=%p reason=%s", (void *)tab, reason != NULL ? reason : "(null)");
 	kl_mutex_lock(&tab->lock);
 	if (reason != NULL && reason[0] != '\0') {
 		snprintf(tab->status_text, sizeof(tab->status_text), "%s",
@@ -357,6 +383,7 @@ rdp_conn_read(
 	tab = (struct rdp_tab *)conn;
 	kl_mutex_lock(&tab->lock);
 	tab->news = 0;
+	tab->posted = 0;
 	kl_mutex_unlock(&tab->lock);
 	return 0U;
 }
@@ -405,14 +432,18 @@ rdp_conn_resize(
 	return 0;
 }
 
-/* Reports non-line-mode input for a view tab. */
+/* Reports non-line-mode input for a view tab, and Target Mode when active. */
 static int
 rdp_conn_mode(
 	const struct terminal_connection *conn,
 	unsigned *mode)
 {
-	UNUSED_PARAMETER(conn);
+	const struct rdp_tab *tab;
+
+	tab = (const struct rdp_tab *)conn;
 	*mode = 0U;
+	if (tab != NULL && tab->target_mode != 0)
+		*mode |= TERMINAL_MODE_TARGET_DISPLAY;
 	return 0;
 }
 
@@ -467,6 +498,7 @@ rdp_conn_close(
 {
 	struct rdp_tab *tab;
 	tab = (struct rdp_tab *)conn;
+	mikuterm_log("rdp_conn_close: tab=%p", (void *)tab);
 	kl_mutex_lock(&tab->lock);
 	tab->closed = 1;
 	kl_mutex_unlock(&tab->lock);
@@ -474,7 +506,126 @@ rdp_conn_close(
 	rdp_tab_release(tab);
 }
 
-/* Draws the latest decoded RDP frame into pixels (0xAARRGGBB). */
+static void
+rdp_fit_rect(
+	uint32_t fb_w,
+	uint32_t fb_h,
+	uint32_t view_w,
+	uint32_t view_h,
+	uint32_t *out_x,
+	uint32_t *out_y,
+	uint32_t *out_w,
+	uint32_t *out_h)
+{
+	uint32_t dw;
+	uint32_t dh;
+	if (fb_w == 0U || fb_h == 0U || view_w == 0U || view_h == 0U) {
+		*out_x = 0U;
+		*out_y = 0U;
+		*out_w = view_w;
+		*out_h = view_h;
+		return;
+	}
+	if ((uint64_t)view_w * fb_h <= (uint64_t)view_h * fb_w) {
+		dw = view_w;
+		dh = (uint32_t)(((uint64_t)view_w * fb_h) / fb_w);
+	} else {
+		dh = view_h;
+		dw = (uint32_t)(((uint64_t)view_h * fb_w) / fb_h);
+	}
+	if (dw == 0U)
+		dw = 1U;
+	if (dh == 0U)
+		dh = 1U;
+	*out_x = (view_w - dw) / 2U;
+	*out_y = (view_h - dh) / 2U;
+	*out_w = dw;
+	*out_h = dh;
+}
+
+static void
+rdp_bilinear_scale(
+	const uint32_t *src,
+	uint32_t src_w,
+	uint32_t src_h,
+	uint32_t *dst,
+	uint32_t dst_stride,
+	uint32_t dst_w,
+	uint32_t dst_h)
+{
+	uint32_t y;
+	uint32_t x;
+	uint32_t step_x;
+	uint32_t step_y;
+	if (dst_w == src_w && dst_h == src_h) {
+		for (y = 0U; y < dst_h; y++) {
+			memcpy(dst + (size_t)y * dst_stride,
+			       src + (size_t)y * src_w,
+			       (size_t)dst_w * sizeof(*dst));
+		}
+		return;
+	}
+	step_x = dst_w > 1U ? (uint32_t)((((uint64_t)(src_w - 1U)) << 16) / (dst_w - 1U)) : 0U;
+	step_y = dst_h > 1U ? (uint32_t)((((uint64_t)(src_h - 1U)) << 16) / (dst_h - 1U)) : 0U;
+	for (y = 0U; y < dst_h; y++) {
+		uint32_t sy_fp;
+		uint32_t y0;
+		uint32_t y1;
+		uint32_t fy;
+		uint32_t inv_fy;
+		const uint32_t *row0;
+		const uint32_t *row1;
+		uint32_t *out;
+		sy_fp = y * step_y;
+		y0 = sy_fp >> 16;
+		y1 = y0 + 1U < src_h ? y0 + 1U : y0;
+		fy = (sy_fp >> 8) & 0xFFU;
+		inv_fy = 256U - fy;
+		row0 = src + (size_t)y0 * src_w;
+		row1 = src + (size_t)y1 * src_w;
+		out = dst + (size_t)y * dst_stride;
+		for (x = 0U; x < dst_w; x++) {
+			uint32_t sx_fp;
+			uint32_t x0;
+			uint32_t x1;
+			uint32_t fx;
+			uint32_t inv_fx;
+			uint32_t p00;
+			uint32_t p10;
+			uint32_t p01;
+			uint32_t p11;
+			uint32_t w00;
+			uint32_t w10;
+			uint32_t w01;
+			uint32_t w11;
+			uint32_t r;
+			uint32_t g;
+			uint32_t b;
+			sx_fp = x * step_x;
+			x0 = sx_fp >> 16;
+			x1 = x0 + 1U < src_w ? x0 + 1U : x0;
+			fx = (sx_fp >> 8) & 0xFFU;
+			inv_fx = 256U - fx;
+			p00 = row0[x0];
+			p10 = row0[x1];
+			p01 = row1[x0];
+			p11 = row1[x1];
+			w00 = inv_fx * inv_fy;
+			w10 = fx * inv_fy;
+			w01 = inv_fx * fy;
+			w11 = fx * fy;
+			r = (((p00 >> 16) & 0xFFU) * w00 + ((p10 >> 16) & 0xFFU) * w10 +
+			     ((p01 >> 16) & 0xFFU) * w01 + ((p11 >> 16) & 0xFFU) * w11) >> 16;
+			g = (((p00 >> 8) & 0xFFU) * w00 + ((p10 >> 8) & 0xFFU) * w10 +
+			     ((p01 >> 8) & 0xFFU) * w01 + ((p11 >> 8) & 0xFFU) * w11) >> 16;
+			b = ((p00 & 0xFFU) * w00 + (p10 & 0xFFU) * w10 +
+			     (p01 & 0xFFU) * w01 + (p11 & 0xFFU) * w11) >> 16;
+			out[x] = 0xFF000000U | (r << 16) | (g << 8) | b;
+		}
+	}
+}
+
+/* Draws the latest decoded RDP frame into pixels (0xAARRGGBB), smoothly scaled to fit. */
 static int
 rdp_view_draw(
 	struct terminal_connection *conn,
@@ -484,26 +635,30 @@ rdp_view_draw(
 	uint32_t height)
 {
 	struct rdp_tab *tab;
-	uint32_t y;
-	uint32_t copy_w;
-	uint32_t copy_h;
+	uint32_t dst_x;
+	uint32_t dst_y;
+	uint32_t dst_w;
+	uint32_t dst_h;
+	uint32_t bg;
 	size_t total;
 	size_t i;
 
 	UNUSED_PARAMETER(state);
 	tab = (struct rdp_tab *)conn;
 	total = (size_t)width * (size_t)height;
-	for (i = 0U; i < total; i++)
-		pixels[i] = RDP_TAB_BG;
 	kl_mutex_lock(&tab->lock);
-	if (tab->has_frame != 0 && tab->pixels != NULL) {
-		copy_w = tab->fb_width < width ? tab->fb_width : width;
-		copy_h = tab->fb_height < height ? tab->fb_height : height;
-		for (y = 0U; y < copy_h; y++) {
-			memcpy(pixels + (size_t)y * width,
-			       tab->pixels + (size_t)y * tab->fb_width,
-			       (size_t)copy_w * sizeof(*pixels));
-		}
+	bg = (tab->target_mode != 0 || tab->has_frame != 0) ? RDP_TAB_LETTERBOX_BG : RDP_TAB_BG;
+	for (i = 0U; i < total; i++)
+		pixels[i] = bg;
+	tab->view_width = width;
+	tab->view_height = height;
+	if (tab->has_frame != 0 && tab->pixels != NULL &&
+	    tab->fb_width > 0U && tab->fb_height > 0U) {
+		rdp_fit_rect(tab->fb_width, tab->fb_height, width, height,
+			     &dst_x, &dst_y, &dst_w, &dst_h);
+		rdp_bilinear_scale(tab->pixels, tab->fb_width, tab->fb_height,
+				   pixels + (size_t)dst_y * width + dst_x,
+				   width, dst_w, dst_h);
 	}
 
 	kl_mutex_unlock(&tab->lock);
@@ -567,8 +722,14 @@ rdp_view_input(
 		}
 		return;
 	}
-	px = event->x > 0 ? (uint16_t)event->x : 0U;
-	py = event->y > 0 ? (uint16_t)event->y : 0U;
+	if (event->kind == TERMINAL_PICTURE_TOUCH_DOWN ||
+	    event->kind == TERMINAL_PICTURE_TOUCH_MOVE ||
+	    event->kind == TERMINAL_PICTURE_TOUCH_UP ||
+	    event->kind == TERMINAL_PICTURE_TOUCH_CANCEL) {
+		rdp_handle_touch(tab, event);
+		return;
+	}
+	rdp_map_coords(tab, event->x, event->y, &px, &py);
 	if (event->kind == TERMINAL_PICTURE_MOTION) {
 		tab_queue_input(tab, RDP_TAB_IN_MOUSE, 0U, RDP_PTR_FLAG_MOVE,
 				px, py);
@@ -581,8 +742,11 @@ rdp_view_input(
 		else if (event->code == EVDEV_BTN_MIDDLE)
 			btn_flag = RDP_PTR_FLAG_BUTTON3;
 		if (btn_flag != 0U) {
-			if (event->pressed != 0)
+			if (event->pressed != 0) {
+				tab_queue_input(tab, RDP_TAB_IN_MOUSE, 0U,
+						RDP_PTR_FLAG_MOVE, px, py);
 				btn_flag |= RDP_PTR_FLAG_DOWN;
+			}
 			tab_queue_input(tab, RDP_TAB_IN_MOUSE, 0U, btn_flag,
 					px, py);
 		}
@@ -615,7 +779,7 @@ rdp_view_drop(
 	return 0U;
 }
 
-/* Handles tab visibility changes. */
+/* Handles tab visibility changes, hiding the host cursor over the RDP tab. */
 static void
 rdp_view_shown(
 	struct terminal_connection *conn,
@@ -623,8 +787,7 @@ rdp_view_shown(
 	int visible)
 {
 	UNUSED_PARAMETER(conn);
-	UNUSED_PARAMETER(window);
-	UNUSED_PARAMETER(visible);
+	terminal_window_set_cursor_hidden(window, visible != 0 ? 1 : 0);
 }
 
 /* Allows closing the RDP tab immediately. */
@@ -761,6 +924,226 @@ tab_queue_input(
 
 	kl_mutex_unlock(&tab->lock);
 	tab_wake_worker(tab);
+}
+
+/* Maps view coordinates to remote RDP framebuffer coordinates. */
+static void
+rdp_map_coords(
+	struct rdp_tab *tab,
+	int32_t vx,
+	int32_t vy,
+	uint16_t *out_px,
+	uint16_t *out_py)
+{
+	uint32_t fb_w;
+	uint32_t fb_h;
+	uint32_t vw;
+	uint32_t vh;
+	uint32_t dst_x;
+	uint32_t dst_y;
+	uint32_t dst_w;
+	uint32_t dst_h;
+	int32_t rx;
+	int32_t ry;
+
+	kl_mutex_lock(&tab->lock);
+	fb_w = tab->fb_width;
+	fb_h = tab->fb_height;
+	vw = tab->view_width;
+	vh = tab->view_height;
+	kl_mutex_unlock(&tab->lock);
+	if (fb_w > 0U && fb_h > 0U && vw > 0U && vh > 0U) {
+		rdp_fit_rect(fb_w, fb_h, vw, vh,
+			     &dst_x, &dst_y, &dst_w, &dst_h);
+		rx = vx - (int32_t)dst_x;
+		ry = vy - (int32_t)dst_y;
+		if (rx < 0)
+			rx = 0;
+		if (ry < 0)
+			ry = 0;
+		if ((uint32_t)rx >= dst_w)
+			rx = (int32_t)(dst_w - 1U);
+		if ((uint32_t)ry >= dst_h)
+			ry = (int32_t)(dst_h - 1U);
+		*out_px = (uint16_t)(((uint32_t)rx * fb_w) / dst_w);
+		*out_py = (uint16_t)(((uint32_t)ry * fb_h) / dst_h);
+	} else {
+		*out_px = vx > 0 ? (uint16_t)vx : 0U;
+		*out_py = vy > 0 ? (uint16_t)vy : 0U;
+	}
+}
+
+/* Converts touch contacts into RDP pointer motion, left/right clicks, and wheel scroll. */
+static void
+rdp_handle_touch(
+	struct rdp_tab *tab,
+	const struct terminal_picture_event *event)
+{
+	int slot;
+	int32_t id;
+	int32_t dx;
+	int32_t dy;
+	int32_t avg_y;
+	int notches;
+	uint16_t px;
+	uint16_t py;
+	uint16_t flags;
+	int i;
+
+	id = (int32_t)event->id;
+	if (event->kind == TERMINAL_PICTURE_TOUCH_CANCEL) {
+		if (tab->touch_pressed_left != 0) {
+			tab_queue_input(tab, RDP_TAB_IN_MOUSE, 0U,
+					RDP_PTR_FLAG_BUTTON1,
+					tab->touch_last_px, tab->touch_last_py);
+			tab->touch_pressed_left = 0;
+		}
+		tab->touch_active[0] = 0;
+		tab->touch_active[1] = 0;
+		tab->touch_two_finger = 0;
+		tab->touch_two_done = 0;
+		tab->touch_moved_far = 0;
+		tab->touch_wheel_accum_y = 0;
+		return;
+	}
+
+	if (event->kind == TERMINAL_PICTURE_TOUCH_DOWN) {
+		slot = !tab->touch_active[0] ? 0 : (!tab->touch_active[1] ? 1 : -1);
+		if (slot < 0)
+			return;
+		tab->touch_active[slot] = 1;
+		tab->touch_id[slot] = id;
+		tab->touch_start_x[slot] = event->x;
+		tab->touch_start_y[slot] = event->y;
+		tab->touch_x[slot] = event->x;
+		tab->touch_y[slot] = event->y;
+		if (tab->touch_active[0] && tab->touch_active[1]) {
+			if (tab->touch_pressed_left != 0) {
+				tab_queue_input(tab, RDP_TAB_IN_MOUSE, 0U,
+						RDP_PTR_FLAG_BUTTON1,
+						tab->touch_last_px,
+						tab->touch_last_py);
+				tab->touch_pressed_left = 0;
+			}
+			tab->touch_two_finger = 1;
+			tab->touch_two_done = 0;
+			tab->touch_moved_far = 0;
+			tab->touch_wheel_accum_y = 0;
+			tab->touch_two_start_us = kl_clock_us();
+			tab->touch_two_last_y = (tab->touch_y[0] + tab->touch_y[1]) / 2;
+		} else if (!tab->touch_two_finger) {
+			rdp_map_coords(tab, event->x, event->y, &px, &py);
+			tab->touch_last_px = px;
+			tab->touch_last_py = py;
+			tab_queue_input(tab, RDP_TAB_IN_MOUSE, 0U,
+					RDP_PTR_FLAG_MOVE, px, py);
+		}
+		return;
+	}
+
+	slot = (tab->touch_active[0] && tab->touch_id[0] == id) ? 0 :
+	       ((tab->touch_active[1] && tab->touch_id[1] == id) ? 1 : -1);
+	if (slot < 0)
+		return;
+
+	if (event->kind == TERMINAL_PICTURE_TOUCH_MOVE) {
+		tab->touch_x[slot] = event->x;
+		tab->touch_y[slot] = event->y;
+		if (tab->touch_two_finger) {
+			if (!tab->touch_active[0] || !tab->touch_active[1])
+				return;
+			for (i = 0; i < 2; i++) {
+				dx = tab->touch_x[i] - tab->touch_start_x[i];
+				dy = tab->touch_y[i] - tab->touch_start_y[i];
+				if (dx < 0)
+					dx = -dx;
+				if (dy < 0)
+					dy = -dy;
+				if (dx > RDP_TOUCH_TWO_TAP_PX || dy > RDP_TOUCH_TWO_TAP_PX)
+					tab->touch_moved_far = 1;
+			}
+			avg_y = (tab->touch_y[0] + tab->touch_y[1]) / 2;
+			tab->touch_wheel_accum_y += avg_y - tab->touch_two_last_y;
+			tab->touch_two_last_y = avg_y;
+			notches = tab->touch_wheel_accum_y / RDP_TOUCH_WHEEL_PX;
+			if (notches != 0) {
+				tab->touch_wheel_accum_y -= notches * RDP_TOUCH_WHEEL_PX;
+				tab->touch_two_done = 1;
+				for (i = 0; i < (notches < 0 ? -notches : notches); i++) {
+					flags = RDP_PTR_FLAG_WHEEL;
+					if (notches > 0)
+						flags |= (uint16_t)(120U & 0x01FFU);
+					else
+						flags |= (uint16_t)(RDP_PTR_FLAG_WHEEL_NEGATIVE | ((-120) & 0x00FFU));
+					tab_queue_input(tab, RDP_TAB_IN_MOUSE, 0U,
+							flags, tab->touch_last_px,
+							tab->touch_last_py);
+				}
+			}
+			return;
+		}
+		rdp_map_coords(tab, event->x, event->y, &px, &py);
+		if (tab->touch_pressed_left == 0) {
+			dx = event->x - tab->touch_start_x[slot];
+			dy = event->y - tab->touch_start_y[slot];
+			if (dx < 0)
+				dx = -dx;
+			if (dy < 0)
+				dy = -dy;
+			if (dx > RDP_TOUCH_DRAG_PX || dy > RDP_TOUCH_DRAG_PX) {
+				tab_queue_input(tab, RDP_TAB_IN_MOUSE, 0U,
+						RDP_PTR_FLAG_BUTTON1 | RDP_PTR_FLAG_DOWN,
+						tab->touch_last_px, tab->touch_last_py);
+				tab->touch_pressed_left = 1;
+			}
+		}
+		tab->touch_last_px = px;
+		tab->touch_last_py = py;
+		tab_queue_input(tab, RDP_TAB_IN_MOUSE, 0U,
+				RDP_PTR_FLAG_MOVE, px, py);
+		return;
+	}
+
+	if (event->kind == TERMINAL_PICTURE_TOUCH_UP) {
+		tab->touch_x[slot] = event->x;
+		tab->touch_y[slot] = event->y;
+		if (tab->touch_two_finger) {
+			uint64_t now_us = kl_clock_us();
+			if (!tab->touch_two_done && !tab->touch_moved_far &&
+			    now_us >= tab->touch_two_start_us &&
+			    (now_us - tab->touch_two_start_us) <= RDP_TOUCH_TWO_TAP_US) {
+				tab_queue_input(tab, RDP_TAB_IN_MOUSE, 0U,
+						RDP_PTR_FLAG_BUTTON2 | RDP_PTR_FLAG_DOWN,
+						tab->touch_last_px, tab->touch_last_py);
+				tab_queue_input(tab, RDP_TAB_IN_MOUSE, 0U,
+						RDP_PTR_FLAG_BUTTON2,
+						tab->touch_last_px, tab->touch_last_py);
+				tab->touch_two_done = 1;
+			}
+			tab->touch_active[slot] = 0;
+			if (!tab->touch_active[0] && !tab->touch_active[1]) {
+				tab->touch_two_finger = 0;
+				tab->touch_two_done = 0;
+				tab->touch_moved_far = 0;
+				tab->touch_wheel_accum_y = 0;
+			}
+			return;
+		}
+		rdp_map_coords(tab, event->x, event->y, &px, &py);
+		tab->touch_last_px = px;
+		tab->touch_last_py = py;
+		if (tab->touch_pressed_left == 0) {
+			tab_queue_input(tab, RDP_TAB_IN_MOUSE, 0U,
+					RDP_PTR_FLAG_MOVE, px, py);
+			tab_queue_input(tab, RDP_TAB_IN_MOUSE, 0U,
+					RDP_PTR_FLAG_BUTTON1 | RDP_PTR_FLAG_DOWN,
+					px, py);
+		}
+		tab_queue_input(tab, RDP_TAB_IN_MOUSE, 0U,
+				RDP_PTR_FLAG_BUTTON1, px, py);
+		tab->touch_pressed_left = 0;
+		tab->touch_active[slot] = 0;
+	}
 }
 
 /* Decodes one UTF-8 codepoint from s[0..len). */

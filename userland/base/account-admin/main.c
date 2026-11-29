@@ -6,45 +6,45 @@
  */
 
 /*
- * account-admin: the changes to the people's accounts (ws089-p026,
- * ws196-p002; docs/architecture/security.md, "Account administration").
+ * account-admin: the changes to the people's accounts..
  *
  *   /usr/libexec/account-admin < request
  *
- * Set-user-ID root, run by the compositor's backend for Settings and by
- * root's useradd, usermod and userdel (it is outside PATH).  The request
- * is text on standard input, one field a line (edit.h).  A caller who is
- * not root gives its password, the operation (add, remove,
- * reset-password, group-add, group-remove, system-language) and its
- * arguments; system-language (ws158-p004) sets the login screen's
- * language, /etc/keiland/language, and has no target account.  A caller
- * whose real user ID is 0 gives no password: one of root's operations
- * (user-add, user-modify, user-remove) and its keys.  Nothing comes from
- * the command line, and from the environment only root's SUDO_USER, for
- * the log.  The answer is one line on standard output, "ok" or "error
- * REASON", and the exit status is 0 or 1.
+ * Set-user-ID root, run by the compositor's backend for Settings and
+ * by root's useradd, usermod and userdel (it is outside PATH).  The
+ * request is text on standard input, one field a line (edit.h).  A
+ * caller who is not root gives its password, the operation (add,
+ * remove, reset-password, group-add, group-remove, system-language)
+ * and its arguments; system-language sets the login screen's
+ * language, /etc/keiland/language, and has no target account.  A
+ * caller whose real user ID is 0 gives no password: one of root's
+ * operations (user-add, user-modify, user-remove) and its keys.
+ * Nothing comes from the command line, and from the environment only
+ * root's SUDO_USER, for the log.  The answer is one line on standard
+ * output, "ok" or "error REASON", and the exit status is 0 or 1.
  *
- * The checks, in order: the caller (root, or a user in wheel -- otherwise
- * the password is not checked, so that the tool cannot test a
- * non-administrator's password -- whose password is right; a wrong one
- * costs two seconds); the target (no root or system account; for Settings,
- * not oneself for a removal or a wheel removal; not a user with a running
- * process for a removal, unless root forces it); the values (a new name,
- * display name, password, shell, user ID and groups by the rules).  Then
- * the three files' new texts are made in memory, and a change that would
- * leave no administrator who can log in, where there was one, is refused.
- * Only then are the files changed, under the lock of the account files:
- * the record of the last user ID given, /etc/passkey's lines of the name
- * (its PIN and security keys, ws172-p002: at an addition, so that none
- * left over is taken, a person's account then given the first PIN, 0000;
- * at a removal, so that a new account of the same name never finds them;
- * at a password's reset), then each account file
- * that changed, replaced atomically (group, passwd, shadow for an
- * addition, the reverse otherwise), every one written already put back
- * when a later one fails.  The signals that would stop the tool are held
- * meanwhile.  What may take long -- a new home with the skeleton, the
- * removal of an old home, a removed user's jobs and automatic login --
- * comes after the lock is given back.  Every request's result goes to the
+ * The checks, in order: the caller (root, or a user in wheel --
+ * otherwise the password is not checked, so that the tool cannot test
+ * a non-administrator's password -- whose password is right; a wrong
+ * one costs two seconds); the target (no root or system account; for
+ * Settings, not oneself for a removal or a wheel removal; not a user
+ * with a running process for a removal, unless root forces it); the
+ * values (a new name, display name, password, shell, user ID and
+ * groups by the rules).  Then the three files' new texts are made in
+ * memory, and a change that would leave no administrator who can log
+ * in, where there was one, is refused.  Only then are the files
+ * changed, under the lock of the account files: the record of the
+ * last user ID given, /etc/passkey's lines of the name (its PIN and
+ * security keys, at an addition, so that none left over is taken, a
+ * person's account then given the first PIN, 0000; at a removal, so
+ * that a new account of the same name never finds them; at a
+ * password's reset), then each account file that changed, replaced
+ * atomically (group, passwd, shadow for an addition, the reverse
+ * otherwise), every one written already put back when a later one
+ * fails.  The signals that would stop the tool are held meanwhile.
+ * What may take long -- a new home with the skeleton, the removal of
+ * an old home, a removed user's jobs and automatic login -- comes
+ * after the lock is given back.  Every request's result goes to the
  * system log (auth), never a password or a hash.
  */
 
@@ -89,8 +89,7 @@
 #define ADMIN_DESKTOP_GROUP	"desktop"
 
 /*
- * The system's language, the login screen's (ws158-p004; the compositor's
- * language.c reads it), and its directory.
+ * The system's language, the login screen's, and its directory.
  */
 #ifndef ADMIN_LANGUAGE_FILE
 #define ADMIN_LANGUAGE_FILE	"/etc/keiland/language"
@@ -862,9 +861,9 @@ admin_add(
 		return ADMIN_FAILED;
 
 	/*
-	 * No PIN or security key left for the name is taken (ws172-p002), and
-	 * a person's account gets the first PIN, 0000, so that it can log in
-	 * on a machine without a keyboard (a tablet).
+	 * No PIN or security key left for the name is taken, and a
+	 * person's account gets the first PIN, 0000, so that it can
+	 * log in on a machine without a keyboard (a tablet).
 	 */
 	error = admin_passkey_first(request->name, id);
 	if (error != 0)
@@ -1085,7 +1084,7 @@ admin_remove(
 			return ADMIN_BUSY;
 	}
 
-	/* Its PIN and security keys first (ws172-p002). */
+	/* Its PIN and security keys first. */
 	error = admin_passkey_forget(request->name, &changed);
 	if (error != 0)
 		return ADMIN_FAILED;
@@ -1252,7 +1251,7 @@ admin_reset(
 		return ADMIN_FAILED;
 	admin_take(files, ADMIN_FILE_SHADOW, written);
 
-	/* The user's PIN and security keys go with the old password (ws172-p002). */
+	/* The user's PIN and security keys go with the old password. */
 	error = admin_passkey_forget(request->name, &changed);
 	if (error != 0)
 		return ADMIN_FAILED;
@@ -1825,10 +1824,11 @@ admin_last_id_raise(
 }
 
 /*
- * Takes every line of a name out of /etc/passkey (its PIN and security
- * keys, whatever their user ID; ws172-p002), under the lock of the account
- * files the caller holds; changed says whether there was one.  Returns 0
- * (a missing file has none), or an errno value, said in the log.
+ * Takes every line of a name out of /etc/passkey (its PIN and
+ * security keys, whatever their user ID), under the lock of the
+ * account files the caller holds; changed says whether there was one.
+ * Returns 0 (a missing file has none), or an errno value, said in the
+ * log.
  */
 static int
 admin_passkey_forget(
@@ -2593,10 +2593,10 @@ admin_wipe(
 }
 
 /*
- * Sets the system's language, the login screen's (ws158-p004): the one
- * line of ADMIN_LANGUAGE_FILE, replaced atomically, readable by everyone.
- * The language was checked when the request was read.  Returns ADMIN_OK
- * or ADMIN_FAILED (said in the log).
+ * Sets the system's language, the login screen's: the one line of
+ * ADMIN_LANGUAGE_FILE, replaced atomically, readable by everyone.
+ * The language was checked when the request was read.  Returns
+ * ADMIN_OK or ADMIN_FAILED (said in the log).
  */
 static int
 admin_system_language(

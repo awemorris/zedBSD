@@ -6,24 +6,25 @@
  */
 
 /*
- * The subset of a TrueType font a document embeds (ws175-p005, plan/
- * ws175/phase001/design.md section 4.3): the glyphs a document uses and
- * the parts their composite glyphs draw, the other glyphs left empty.
+ * The subset of a TrueType font a document embeds: the glyphs a
+ * document uses and the parts their composite glyphs draw, the other
+ * glyphs left empty.
  *
- * The glyphs keep their numbers (the other glyphs' outlines are empty, as
- * fontTools' "retain glyph IDs" makes them), so that the shown strings
- * name glyphs by the font's own numbers (CIDs, CIDToGIDMap /Identity) and
- * do not wait for the subset; loca, made long, and hmtx keep a slot a
- * glyph, which compress to little.  The tables a PDF reader draws with are
- * kept -- head (its checkSumAdjustment again), hhea, maxp, loca, glyf,
- * hmtx, cvt, fpgm, prep (the hinting as it is), name (the copyright and
- * license records), OS/2 (fsType) and post (format 3) --, the others left
- * out: cmap (the strings name glyphs), the layout tables, the vertical
- * ones and a variable font's (the default instance stays).
+ * The glyphs keep their numbers (the other glyphs' outlines are
+ * empty, as fontTools' "retain glyph IDs" makes them), so that the
+ * shown strings name glyphs by the font's own numbers (CIDs,
+ * CIDToGIDMap /Identity) and do not wait for the subset; loca, made
+ * long, and hmtx keep a slot a glyph, which compress to little.  The
+ * tables a PDF reader draws with are kept -- head (its
+ * checkSumAdjustment again), hhea, maxp, loca, glyf, hmtx, cvt, fpgm,
+ * prep (the hinting as it is), name (the copyright and license
+ * records), OS/2 (fsType) and post (format 3) --, the others left
+ * out: cmap (the strings name glyphs), the layout tables, the
+ * vertical ones and a variable font's (the default instance stays).
  *
- * The font is not trusted: every table and glyph is checked against the
- * file's length, and a composite glyph's parts are followed to a depth of
- * 8.
+ * The font is not trusted: every table and glyph is checked against
+ * the file's length, and a composite glyph's parts are followed to a
+ * depth of 8.
  */
 
 #include <errno.h>
@@ -89,11 +90,11 @@ static void subset_put32(unsigned char *bytes, uint32_t value);
 static uint32_t subset_checksum(const unsigned char *bytes, size_t length);
 
 /*
- * Reads a TrueType font's embedding permission (its OS/2 fsType, design.md
- * section 4.4): *allowed is 0 for a font whose license restricts embedding
- * (0x0002) or allows only bitmaps (0x0200), and *whole 1 when it may not
- * be subset (0x0100).  A font without OS/2 may be embedded.  Returns 0 or
- * PDF_EFORMAT for bytes that are not a TrueType font.
+ * Reads a TrueType font's embedding permission (its OS/2 fsType)
+ * allowed is 0 for a font whose license restricts embedding (0x0002)
+ * or allows only bitmaps (0x0200), and *whole 1 when it may not be
+ * subset (0x0100).  A font without OS/2 may be embedded.  Returns 0
+ * or PDF_EFORMAT for bytes that are not a TrueType font.
  */
 int
 pdf_truetype_permission(
@@ -294,11 +295,11 @@ pdf_truetype_subset(
 }
 
 /*
- * Reads what a font descriptor says of a TrueType font (ws175-p005): its
- * em, its box (head), its ascent and descent (hhea), its capital height
- * (OS/2 version 2 and later; seven tenths of the ascent otherwise) and
- * whether it is monospaced (post), and the advance of each glyph through
- * pdf_truetype_advance.  Returns 0 or PDF_EFORMAT.
+ * Reads what a font descriptor says of a TrueType font: its em, its
+ * box (head), its ascent and descent (hhea), its capital height (OS/2
+ * version 2 and later; seven tenths of the ascent otherwise) and
+ * whether it is monospaced (post), and the advance of each glyph
+ * through pdf_truetype_advance.  Returns 0 or PDF_EFORMAT.
  */
 int
 pdf_truetype_metrics(

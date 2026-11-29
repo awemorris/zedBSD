@@ -154,6 +154,9 @@ struct system_audio_listener {
 	void (*state)(void *data, struct wl_proxy *proxy, uint32_t reachable, uint32_t device, uint32_t rate, uint32_t channels, uint32_t left, uint32_t right, uint32_t muted);
 	void (*done)(void *data, struct wl_proxy *proxy, uint32_t serial);
 	void (*result)(void *data, struct wl_proxy *proxy, uint32_t request, uint32_t applied, uint32_t saved);
+	void (*device)(void *data, struct wl_proxy *proxy, uint32_t id, uint32_t kind, uint32_t endpoint_class, const char *key, const char *name);
+	void (*route)(void *data, struct wl_proxy *proxy, uint32_t output_id, uint32_t input_id);
+	void (*format)(void *data, struct wl_proxy *proxy, uint32_t format, uint32_t channels, uint32_t rate, uint32_t active);
 };
 
 /* The listener of kl_system_power_v1's events, in their order. */
@@ -179,11 +182,12 @@ struct system_account_listener {
 	void (*methods)(void *data, struct wl_proxy *proxy, uint32_t methods);
 };
 
-/* The listener of kl_system_sharing_v1's events (ws089-p025), in their order. */
+/* The listener of kl_system_sharing_v1's events, in their order. */
 struct system_sharing_listener {
 	void (*state)(void *data, struct wl_proxy *proxy, uint32_t available, uint32_t enabled, uint32_t running, uint32_t port, uint32_t allowed, const char *fingerprint);
 	void (*done)(void *data, struct wl_proxy *proxy, uint32_t serial);
 	void (*result)(void *data, struct wl_proxy *proxy, uint32_t request, uint32_t applied, uint32_t saved);
+	void (*rdp_state)(void *data, struct wl_proxy *proxy, uint32_t available, uint32_t enabled, uint32_t running, uint32_t port, uint32_t allowed, uint32_t user_registered);
 };
 
 /* The listener of kl_system_notify_v1's events (ws156-p002), in their order. */
@@ -237,6 +241,7 @@ struct system_displays_listener {
 	void (*mode)(void *data, struct wl_proxy *proxy, const char *key, uint32_t width, uint32_t height, uint32_t refresh_mhz, uint32_t flags);
 	void (*resolution)(void *data, struct wl_proxy *proxy, const char *key, uint32_t state, uint32_t remaining_ms, uint32_t why);
 	void (*scale)(void *data, struct wl_proxy *proxy, const char *key, uint32_t current, uint32_t chosen, uint32_t recommended, uint32_t width, uint32_t height, uint32_t why, struct wl_array *offered);
+	void (*network_display)(void *data, struct wl_proxy *proxy, const char *device_id, const char *name, const char *ip, const char *fingerprint, uint32_t width, uint32_t height, uint32_t scale120, uint32_t state);
 };
 
 /* The listener of kl_system_machine_v1's events (ws188-p002), in their order. */
@@ -323,6 +328,7 @@ static void system_display_touch(void *data, struct wl_proxy *proxy, const char 
 static void system_display_mode(void *data, struct wl_proxy *proxy, const char *key, uint32_t width, uint32_t height, uint32_t refresh_mhz, uint32_t flags);
 static void system_display_resolution(void *data, struct wl_proxy *proxy, const char *key, uint32_t state, uint32_t remaining_ms, uint32_t why);
 static void system_display_scale(void *data, struct wl_proxy *proxy, const char *key, uint32_t current, uint32_t chosen, uint32_t recommended, uint32_t width, uint32_t height, uint32_t why, struct wl_array *offered);
+static void system_display_network_display(void *data, struct wl_proxy *proxy, const char *device_id, const char *name, const char *ip, const char *fingerprint, uint32_t width, uint32_t height, uint32_t scale120, uint32_t state);
 static unsigned system_scale_to_96(unsigned scale120);
 static void system_machine_parts(void *data, struct wl_proxy *proxy, uint32_t request, uint32_t what);
 static void system_machine_about(void *data, struct wl_proxy *proxy, const char *name, const char *kernel, const char *architecture, const char *processor, const char *host, uint32_t cpus);
@@ -352,6 +358,9 @@ static void system_details_done(void *data, struct wl_proxy *proxy);
 static void system_network_done(void *data, struct wl_proxy *proxy, uint32_t serial);
 static void system_audio_state(void *data, struct wl_proxy *proxy, uint32_t reachable, uint32_t device, uint32_t rate, uint32_t channels, uint32_t left, uint32_t right, uint32_t muted);
 static void system_audio_done(void *data, struct wl_proxy *proxy, uint32_t serial);
+static void system_audio_device(void *data, struct wl_proxy *proxy, uint32_t id, uint32_t kind, uint32_t endpoint_class, const char *key, const char *name);
+static void system_audio_route(void *data, struct wl_proxy *proxy, uint32_t output_id, uint32_t input_id);
+static void system_audio_format(void *data, struct wl_proxy *proxy, uint32_t format, uint32_t channels, uint32_t rate, uint32_t active);
 static void system_power_state(void *data, struct wl_proxy *proxy, uint32_t source, int32_t percent, uint32_t charging, uint32_t actions);
 static void system_power_done(void *data, struct wl_proxy *proxy, uint32_t serial);
 static void system_device(void *data, struct wl_proxy *proxy, const char *id, uint32_t kind, uint32_t state, const char *name, const char *location);
@@ -374,6 +383,7 @@ static int system_key_secret_valid(const char *secret);
 static void system_result(void *data, struct wl_proxy *proxy, uint32_t request, uint32_t applied, uint32_t saved);
 static void system_sharing_state(void *data, struct wl_proxy *proxy, uint32_t available, uint32_t enabled, uint32_t running, uint32_t port, uint32_t allowed, const char *fingerprint);
 static void system_sharing_done(void *data, struct wl_proxy *proxy, uint32_t serial);
+static void system_sharing_rdp_state(void *data, struct wl_proxy *proxy, uint32_t available, uint32_t enabled, uint32_t running, uint32_t port, uint32_t allowed, uint32_t user_registered);
 static int system_bind(struct kl_system *system);
 static struct wl_proxy *system_make(struct kl_system *system, uint32_t bit, uint32_t opcode, const struct wl_interface *interface, const void *listener);
 static void system_destroy(struct wl_proxy *proxy, uint32_t opcode);
@@ -411,7 +421,10 @@ static const struct system_network_listener system_network_listener = {
 static const struct system_audio_listener system_audio_listener = {
 	system_audio_state,
 	system_audio_done,
-	system_result
+	system_result,
+	system_audio_device,
+	system_audio_route,
+	system_audio_format
 };
 
 /* The power object's callbacks. */
@@ -440,7 +453,8 @@ static const struct system_account_listener system_account_listener = {
 static const struct system_sharing_listener system_sharing_listener = {
 	system_sharing_state,
 	system_sharing_done,
-	system_result
+	system_result,
+	system_sharing_rdp_state
 };
 
 /* The notify object's callbacks (ws156-p002). */
@@ -493,7 +507,8 @@ static const struct system_displays_listener system_displays_listener = {
 	system_display_touch,
 	system_display_mode,
 	system_display_resolution,
-	system_display_scale
+	system_display_scale,
+	system_display_network_display
 };
 
 /* The computer's object's callbacks (ws188-p002). */
@@ -2474,6 +2489,64 @@ kl_system_displays_set_rotation(
 	return 0;
 }
 
+size_t
+kl_system_displays_network_get(
+	const struct kl_system *system,
+	struct kl_network_display *displays,
+	size_t capacity)
+{
+	size_t count;
+
+	if (system == NULL)
+		return 0U;
+	count = system->view.network_display_count;
+	if (displays != NULL && capacity > 0U) {
+		size_t copy = count < capacity ? count : capacity;
+		if (copy > 0U)
+			memcpy(displays, system->view.network_displays,
+			       copy * sizeof(displays[0]));
+	}
+	return count;
+}
+
+int
+kl_system_displays_connect_network(
+	struct kl_system *system,
+	const char *device_id_hex,
+	uint32_t *request)
+{
+	uint32_t number;
+
+	if (system == NULL || device_id_hex == NULL || strlen(device_id_hex) != 32U)
+		return EINVAL;
+	if (system->displays == NULL || system->lost ||
+	    system->manager_version < KL_SYSTEM_SINCE_NETWORK_DISPLAY)
+		return ENOTSUP;
+	number = system_number(system, request);
+	wl_proxy_marshal(system->displays, KL_SYSTEM_DISPLAYS_CONNECT_NETWORK,
+			 number, device_id_hex);
+	return 0;
+}
+
+int
+kl_system_displays_disconnect_network(
+	struct kl_system *system,
+	const char *device_id_hex,
+	uint32_t *request)
+{
+	uint32_t number;
+
+	if (system == NULL || device_id_hex == NULL)
+		return EINVAL;
+	if (system->displays == NULL || system->lost ||
+	    system->manager_version < KL_SYSTEM_SINCE_NETWORK_DISPLAY)
+		return ENOTSUP;
+	number = system_number(system, request);
+	wl_proxy_marshal(system->displays, KL_SYSTEM_DISPLAYS_DISCONNECT_NETWORK,
+			 number, device_id_hex);
+	return 0;
+}
+
 /*
  * Copies the modes a display of the last snapshot offers, the larger
  * first.  Returns how many it copied.
@@ -2984,6 +3057,79 @@ kl_system_sharing_query(
 }
 
 /*
+ * Copies Remote Desktop's state.
+ */
+void
+kl_system_sharing_get_rdp_state(
+	const struct kl_system *system,
+	struct kl_rdp_state *state)
+{
+	*state = system->view.rdp;
+}
+
+/*
+ * Turns Remote Desktop on or off.
+ */
+int
+kl_system_sharing_set_rdp(
+	struct kl_system *system,
+	unsigned on,
+	uint32_t *request)
+{
+	uint32_t number;
+	uint32_t asked;
+
+	if (system->sharing == NULL || system->lost)
+		return ENOTSUP;
+
+	asked = 0U;
+	if (on != 0U)
+		asked = 1U;
+	number = system_number(system, request);
+	wl_proxy_marshal(system->sharing, KL_SYSTEM_SHARING_SET_RDP, number, asked);
+	return 0;
+}
+
+/*
+ * Reads Remote Desktop's state again.
+ */
+int
+kl_system_sharing_query_rdp(
+	struct kl_system *system,
+	uint32_t *request)
+{
+	uint32_t number;
+
+	if (system->sharing == NULL || system->lost)
+		return ENOTSUP;
+
+	number = system_number(system, request);
+	wl_proxy_marshal(system->sharing, KL_SYSTEM_SHARING_QUERY_RDP, number);
+	return 0;
+}
+
+/*
+ * Verifies password and registers/updates the session user for Remote Desktop.
+ */
+int
+kl_system_sharing_add_rdp_user(
+	struct kl_system *system,
+	const char *password,
+	uint32_t *request)
+{
+	uint32_t number;
+
+	if (password == NULL || password[0] == '\0')
+		return EINVAL;
+	if (system->sharing == NULL || system->lost)
+		return ENOTSUP;
+
+	number = system_number(system, request);
+	wl_proxy_marshal(system->sharing, KL_SYSTEM_SHARING_ADD_RDP_USER, number, password);
+	return 0;
+}
+
+/*
  * Asks for the network's details.
  */
 int
@@ -3078,6 +3224,124 @@ kl_system_audio_get_state(
 {
 	/* The state in effect. */
 	*state = system->view.audio;
+}
+
+/*
+ * Copies up to capacity audio output/input devices and returns how many were copied.
+ */
+size_t
+kl_system_audio_get_devices(
+	const struct kl_system *system,
+	struct kl_audio_device *devices,
+	size_t capacity)
+{
+	size_t count;
+
+	if (system == NULL || devices == NULL)
+		return 0U;
+	count = system->view.audio_device_count;
+	if (count > capacity)
+		count = capacity;
+	if (count > 0U)
+		memcpy(devices, system->view.audio_devices, count * sizeof(devices[0]));
+	return count;
+}
+
+/*
+ * Copies the active media output and input device IDs.
+ */
+void
+kl_system_audio_get_route(
+	const struct kl_system *system,
+	uint32_t *output_id,
+	uint32_t *input_id)
+{
+	if (output_id != NULL)
+		*output_id = system != NULL ? system->view.audio_output_id : 0U;
+	if (input_id != NULL)
+		*input_id = system != NULL ? system->view.audio_input_id : 0U;
+}
+
+/*
+ * Asks for the active media output and input devices.
+ */
+int
+kl_system_audio_set_route(
+	struct kl_system *system,
+	uint32_t output_id,
+	uint32_t input_id,
+	uint32_t *request)
+{
+	uint32_t number;
+
+	if (system->audio == NULL || system->lost ||
+	    wl_proxy_get_version(system->audio) < KL_SYSTEM_AUDIO_SINCE_DEVICES)
+		return ENOTSUP;
+
+	number = system_number(system, request);
+	wl_proxy_marshal(system->audio, KL_SYSTEM_AUDIO_SET_ROUTE, number, output_id, input_id);
+	return 0;
+}
+
+/*
+ * Copies up to capacity hardware formats supported by the active device.
+ */
+size_t
+kl_system_audio_get_formats(
+	const struct kl_system *system,
+	struct kl_audio_format_info *formats,
+	size_t capacity)
+{
+	size_t count;
+
+	if (system == NULL || formats == NULL)
+		return 0U;
+	count = system->view.audio_format_count;
+	if (count > capacity)
+		count = capacity;
+	if (count > 0U)
+		memcpy(formats, system->view.audio_formats, count * sizeof(formats[0]));
+	return count;
+}
+
+/*
+ * Copies the active hardware format.
+ */
+void
+kl_system_audio_get_format(
+	const struct kl_system *system,
+	struct kl_audio_format_info *format)
+{
+	if (format == NULL)
+		return;
+	if (system == NULL) {
+		memset(format, 0, sizeof(*format));
+		return;
+	}
+	*format = system->view.audio_format;
+}
+
+/*
+ * Asks to switch the active /dev/dspN hardware format.
+ */
+int
+kl_system_audio_set_format(
+	struct kl_system *system,
+	unsigned format,
+	unsigned channels,
+	unsigned rate,
+	uint32_t *request)
+{
+	uint32_t number;
+
+	if (system->audio == NULL || system->lost ||
+	    wl_proxy_get_version(system->audio) < KL_SYSTEM_AUDIO_SINCE_FORMAT)
+		return ENOTSUP;
+
+	number = system_number(system, request);
+	wl_proxy_marshal(system->audio, KL_SYSTEM_AUDIO_SET_FORMAT, number,
+	    (uint32_t)format, (uint32_t)channels, (uint32_t)rate);
+	return 0;
 }
 
 /*
@@ -4536,6 +4800,34 @@ system_sharing_done(
 	system_view_sharing_done(&system->view);
 }
 
+/* Keeps Remote Desktop's state until its done. */
+static void
+system_sharing_rdp_state(
+	void *data,
+	struct wl_proxy *proxy,
+	uint32_t available,
+	uint32_t enabled,
+	uint32_t running,
+	uint32_t port,
+	uint32_t allowed,
+	uint32_t user_registered)
+{
+	struct kl_system *system;
+	struct kl_rdp_state state;
+
+	UNUSED_PARAMETER(proxy);
+
+	system = data;
+	memset(&state, 0, sizeof(state));
+	state.available = available;
+	state.enabled = enabled;
+	state.running = running;
+	state.port = port;
+	state.allowed = allowed;
+	state.user_registered = user_registered;
+	system_view_rdp_state(&system->view, &state);
+}
+
 /* Adds a DNS server of the details. */
 static void
 system_dns(
@@ -4630,6 +4922,72 @@ system_audio_state(
 
 	/* Pending until the done. */
 	system_view_audio_state(&system->view, &state);
+}
+
+/* Keeps one audio device, in effect at its done. */
+static void
+system_audio_device(
+	void *data,
+	struct wl_proxy *proxy,
+	uint32_t id,
+	uint32_t kind,
+	uint32_t endpoint_class,
+	const char *key,
+	const char *name)
+{
+	struct kl_system *system;
+	struct kl_audio_device device;
+
+	UNUSED_PARAMETER(proxy);
+
+	system = data;
+	memset(&device, 0, sizeof(device));
+	device.id = id;
+	device.kind = kind;
+	device.endpoint_class = endpoint_class;
+	if (key != NULL)
+		(void)snprintf(device.key, sizeof(device.key), "%s", key);
+	if (name != NULL)
+		(void)snprintf(device.name, sizeof(device.name), "%s", name);
+	system_view_audio_device(&system->view, &device);
+}
+
+/* Keeps the active media route, in effect at its done. */
+static void
+system_audio_route(
+	void *data,
+	struct wl_proxy *proxy,
+	uint32_t output_id,
+	uint32_t input_id)
+{
+	struct kl_system *system;
+
+	UNUSED_PARAMETER(proxy);
+
+	system = data;
+	system_view_audio_route(&system->view, output_id, input_id);
+}
+
+/* Keeps one supported hardware format, in effect at its done. */
+static void
+system_audio_format(
+	void *data,
+	struct wl_proxy *proxy,
+	uint32_t format,
+	uint32_t channels,
+	uint32_t rate,
+	uint32_t active)
+{
+	struct kl_system *system;
+	struct kl_audio_format_info info;
+
+	UNUSED_PARAMETER(proxy);
+
+	system = data;
+	info.format = format;
+	info.channels = channels;
+	info.rate = rate;
+	system_view_audio_format(&system->view, &info, active);
 }
 
 /* Puts the sound's state into effect. */
@@ -6205,6 +6563,42 @@ system_display_scale(
 	/* Kept with the display. */
 	system = data;
 	system_view_display_scale(&system->view, key, &scale);
+}
+
+static void
+system_display_network_display(
+	void *data,
+	struct wl_proxy *proxy,
+	const char *device_id,
+	const char *name,
+	const char *ip,
+	const char *fingerprint,
+	uint32_t width,
+	uint32_t height,
+	uint32_t scale120,
+	uint32_t state)
+{
+	struct kl_network_display net;
+	struct kl_system *system;
+
+	UNUSED_PARAMETER(proxy);
+
+	memset(&net, 0, sizeof(net));
+	if (device_id != NULL)
+		snprintf(net.device_id, sizeof(net.device_id), "%s", device_id);
+	if (name != NULL)
+		snprintf(net.name, sizeof(net.name), "%s", name);
+	if (ip != NULL)
+		snprintf(net.ip, sizeof(net.ip), "%s", ip);
+	if (fingerprint != NULL)
+		snprintf(net.fingerprint, sizeof(net.fingerprint), "%s", fingerprint);
+	net.width = width;
+	net.height = height;
+	net.scale120 = scale120;
+	net.state = state;
+
+	system = data;
+	system_view_network_display(&system->view, &net);
 }
 
 /* Reports a scale in the compositor's 120ths in 96ths (KL_SCALE_BASE), rounded to the nearest. */

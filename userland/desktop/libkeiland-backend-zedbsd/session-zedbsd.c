@@ -1355,6 +1355,26 @@ kl_backend_session_send(
 	return error;
 }
 
+int
+kl_backend_session_extend_prepare(
+	struct kl_backend *backend)
+{
+	int descriptor;
+	static const char cmd[] = "EXTEND_PREPARE\n";
+	ssize_t written;
+
+	if (backend == NULL)
+		return EINVAL;
+	descriptor = session_descriptor(backend);
+	if (descriptor < 0 || backend->session_gone ||
+	    backend->options.greeter_descriptor >= 0)
+		return ENOTSUP;
+	written = write(descriptor, cmd, sizeof(cmd) - 1U);
+	if (written != (ssize_t)(sizeof(cmd) - 1U))
+		return errno != 0 ? errno : EIO;
+	return 0;
+}
+
 /* Returns the descriptor to sessiond: the login screen's, a session's, or -1. */
 static int
 session_descriptor(
@@ -1414,6 +1434,51 @@ session_answered(
 		return;
 	}
 
+	/* One-shot RDP extend credential response. */
+	if (strncmp(line, "EXTEND_OK ", 10U) == 0) {
+		char ext_user[64];
+		char ext_pass[64];
+		unsigned ext_port = 0U;
+		if (sscanf(line + 10U, "%63s %63s %u", ext_user, ext_pass, &ext_port) == 3 &&
+		    backend->host.extend_prepared != NULL) {
+			backend->host.extend_prepared(backend->host.data, 0,
+						      ext_user, ext_pass, ext_port);
+		} else if (backend->host.extend_prepared != NULL) {
+			backend->host.extend_prepared(backend->host.data, EPROTO,
+						      NULL, NULL, 0U);
+		}
+		memset(ext_pass, 0, sizeof(ext_pass));
+		return;
+	}
+	if (strcmp(line, "EXTEND_FAIL") == 0) {
+		if (backend->host.extend_prepared != NULL)
+			backend->host.extend_prepared(backend->host.data, EIO,
+						      NULL, NULL, 0U);
+		return;
+	}
+	if (strncmp(line, "EXTEND_ATTACH ", 14U) == 0) {
+		unsigned long w = 0UL;
+		unsigned long h = 0UL;
+		int fd = -1;
+		if (backend->admin_held_count > 0U) {
+			fd = backend->admin_held[0];
+			if (backend->admin_held_count > 1U) {
+				memmove(&backend->admin_held[0],
+					&backend->admin_held[1],
+					(backend->admin_held_count - 1U) * sizeof(int));
+			}
+			backend->admin_held_count--;
+		}
+		if (fd >= 0 && sscanf(line + 14U, "%lu %lu", &w, &h) == 2 &&
+		    backend->host.extend_attach != NULL) {
+			backend->host.extend_attach(backend->host.data, fd,
+						    (uint32_t)w, (uint32_t)h);
+		} else if (fd >= 0) {
+			(void)close(fd);
+		}
+		return;
+	}
+
 	/* QUIT: the greeter is ready; the display goes back, then the compositor ends. */
 	same = strcmp(line, "QUIT");
 	if (same == 0 && backend->options.greeter_descriptor < 0) {
@@ -1447,12 +1512,19 @@ session_answered(
 	/* What the answer says: a SERVICE request's is the state, or why not (ws089-p025). */
 	backend->session_reason[0] = '\0';
 	kind = SESSION_ANSWER_SERVICE;
-	if (backend->session_request != KL_BACKEND_SESSION_SERVICE)
+	if (backend->session_request != KL_BACKEND_SESSION_SERVICE &&
+	    backend->session_request != KL_BACKEND_SESSION_RDP_SERVICE &&
+	    backend->session_request != KL_BACKEND_SESSION_RDP_USER)
 		kind = session_kind(line);
 	error = EPROTO;
 	switch (kind) {
 	case SESSION_ANSWER_SERVICE:
-		error = kl_backend_sharing_take(backend, line);
+		if (backend->session_request == KL_BACKEND_SESSION_RDP_SERVICE)
+			error = kl_backend_sharing_take_rdp(backend, line);
+		else if (backend->session_request == KL_BACKEND_SESSION_RDP_USER)
+			error = kl_backend_sharing_take_rdp_user(backend, line);
+		else
+			error = kl_backend_sharing_take(backend, line);
 		break;
 	case SESSION_ANSWER_STYLES:
 		/* The styles a user may use now. */

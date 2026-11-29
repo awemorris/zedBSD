@@ -6,28 +6,30 @@
  */
 
 /*
- * The update of libpdf's writer: a new revision added to a document being
- * read, as Notes saves its drawing on another program's PDF
- * (plan/ws079/design-pdf.md section 3).
+ * The update of libpdf's writer: a new revision added to a document
+ * being read, as Notes saves its drawing on another program's PDF.
  *
- * The file an update saves is the document's bytes, unchanged, followed by
- * the revision: the objects the revision changes, written again under their
- * own numbers, the objects it adds, a cross-reference section that lists
- * only those, and a trailer that links the document's newest section by
- * /Prev.  Every page of the document is listed once, in order: kept as it
- * is, drawn over (the page's own content streams follow one that saves the
- * graphics state, and the new content restores it before it draws, so
- * whatever state the page's content leaves does not reach the drawing; the
+ * The file an update saves is the document's bytes, unchanged,
+ * followed by the revision: the objects the revision changes, written
+ * again under their own numbers, the objects it adds, a
+ * cross-reference section that lists only those, and a trailer that
+ * links the document's newest section by /Prev.  Every page of the
+ * document is listed once, in order: kept as it is, drawn over (the
+ * page's own content streams follow one that saves the graphics
+ * state, and the new content restores it before it draws, so whatever
+ * state the page's content leaves does not reach the drawing; the
  * page's resources gain the new ones), or drawn anew in place of the
- * page's own content.  Pages the writer adds between them go into the page
- * tree next to their neighbours.  The attached file replaces any earlier
- * one of its name in the catalog's EmbeddedFiles name tree and associated
- * files, and the information dictionary gets the date of the save.
+ * page's own content.  Pages the writer adds between them go into the
+ * page tree next to their neighbours.  The attached file replaces any
+ * earlier one of its name in the catalog's EmbeddedFiles name tree
+ * and associated files, and the information dictionary gets the date
+ * of the save.
  *
- * The new content's resources are named with the prefix "ZedBSD", so they do
- * not meet the names the page's own content uses.  Objects of the document
- * that the revision copies are written back as the reader read them:
- * references stay references and strings are written in hexadecimal.
+ * The new content's resources are named with the prefix "ZedBSD", so
+ * they do not meet the names the page's own content uses.  Objects of
+ * the document that the revision copies are written back as the
+ * reader read them: references stay references and strings are
+ * written in hexadecimal.
  */
 
 #include <errno.h>
@@ -226,7 +228,7 @@ pdf_writer_create_update(
 	if (error != 0)
 		return error;
 
-	/* Saves as a revision of the document, with names of its own for its resources (a prefix no page uses, design.md [M4]). */
+	/* Saves as a revision of the document, with names of its own for its resources (a prefix no page uses). */
 	created->base = base;
 	created->update_layout = lay_out_update;
 	choose_prefix(created);
@@ -394,7 +396,7 @@ pdf_update_begin_edited(
 		return error;
 	}
 
-	/* The new content compressed when that is shorter (ws175-p006, design.md [H6]). */
+	/* The new content compressed when that is shorter. */
 	error = pdf_writer_pack(edited->data, edited->length, &packed, &packed_size);
 	if (error != 0) {
 		free(edited->data);
@@ -2203,8 +2205,8 @@ write_entries_but(
 }
 
 /*
- * Writes a dictionary without one of its keys (ws175-p004: a marked
- * content's properties without /ActualText, design.md [M10][N15]).
+ * Writes a dictionary without one of its keys (a marked content's
+ * properties without /ActualText).
  */
 void
 pdf_writer_write_dictionary_except(
@@ -2372,7 +2374,7 @@ write_real(
 	pdf_buffer_append(file, text, (size_t)length);
 }
 
-/* Writes a name with its escapes, for the clean copy (clean.c, ws175-p009). */
+/* Writes a name with its escapes, for the clean copy (clean.c). */
 void
 pdf_writer_write_name(
 	struct pdf_buffer *file,
@@ -2383,7 +2385,7 @@ pdf_writer_write_name(
 	write_name(file, bytes, length);
 }
 
-/* Writes a real number as an update does, for the clean copy (clean.c, ws175-p009). */
+/* Writes a real number as an update does, for the clean copy (clean.c). */
 void
 pdf_writer_write_real(
 	struct pdf_buffer *file,

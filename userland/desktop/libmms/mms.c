@@ -6,10 +6,11 @@
  */
 
 /*
- * Reads MMS text/plain parts from MAP's MIME body. RFC 2045 supplies the
- * transfer encodings; RFC 2046 supplies multipart delimiters. This original
- * reader bounds headers, nesting, parts and output. It retains image/video leaves and ignores SMIL, HTML and text attachments.
- * It never falls back to displaying MIME source.
+ * Reads MMS text/plain parts from MAP's MIME body. RFC 2045 supplies
+ * the transfer encodings; RFC 2046 supplies multipart
+ * delimiters. This original reader bounds headers, nesting, parts and
+ * output. It retains image/video leaves and ignores SMIL, HTML and
+ * text attachments.  It never falls back to displaying MIME source.
  */
 
 #include "mms.h"

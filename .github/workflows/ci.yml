@@ -73,6 +73,39 @@ jobs:
           make PLATFORM="$PLATFORM" CONFIGMK="$CONFIGMK" toolchain-cached
           make PLATFORM="$PLATFORM" CONFIGMK="$CONFIGMK" toolchain
 
+      - name: Install the cached Chromium build
+        if: matrix.platform == 'x86_64' || matrix.platform == 'rpi4' || matrix.platform == 'rpi5' || matrix.platform == 'vf2'
+        run: |
+          case "$PLATFORM" in
+            x86_64) arch="x86_64" ;;
+            rpi4|rpi5) arch="arm64" ;;
+            vf2) arch="riscv64" ;;
+            *) exit 0 ;;
+          esac
+          version=$(sed -n 's/^EXT_chromium_VERSION := //p' userland/packages/chromium/Makefile | head -n 1)
+          patch_level=$(sed -n 's/^EXT_chromium_PATCH_LEVEL := //p' userland/packages/chromium/Makefile | head -n 1)
+          asset="zedbsd-chromium-${version}-${patch_level}-${arch}.tar.gz"
+          url="https://github.com/${GITHUB_REPOSITORY}/releases/download/rev-0/${asset}"
+          if curl -fsSL "$url" -o "$RUNNER_TEMP/${asset}"; then
+            work="build/packages-${arch}/chromium"
+            mkdir -p "$work/src" "$work/build" "build/distfiles"
+            tar -xzf "$RUNNER_TEMP/${asset}" -C "$work"
+            printf '%s\n' "$asset" > "$work/stage/.zedbsd-cache"
+            touch "build/distfiles/chromium-${version}.tar.xz"
+            touch "build/distfiles/.verified-chromium-${version}.tar.xz"
+            touch "$work/src/.zedbsd-source-${version}-${patch_level}"
+            touch "$work/build/args.gn"
+            touch "$work/build/.zedbsd-gn-gen"
+            touch "$work/build/.zedbsd-built"
+            touch "$work/stage/.zedbsd-staged"
+          else
+            echo "Chromium cache asset ${asset} not found in rev-0; skipping."
+            if grep -Eq '^[[:space:]]*chromium([[:space:]]|$)' "mk/platform-${PLATFORM}/defaults.mk"; then
+              echo "error: chromium is enabled for ${PLATFORM} but ${asset} could not be downloaded" >&2
+              exit 1
+            fi
+          fi
+
       - name: Accept the firmware licenses
         run: yes | make PLATFORM="$PLATFORM" CONFIGMK="$CONFIGMK" firmware-licenses
 

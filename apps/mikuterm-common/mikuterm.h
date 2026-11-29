@@ -194,6 +194,11 @@ unsigned mikuterm_passphrases_forget_all(void);
 /* The words of the line about keeping a passphrase, after the box that chooses it: how long it is kept here. */
 const char *mikuterm_passphrase_keep_text(void);
 
+/* RDP passwords kept in the system's credential store (credential.c of each system). */
+int mikuterm_rdp_password_recall(const char *host, uint16_t port, const char *user, char *password, size_t size);
+int mikuterm_rdp_password_keep(const char *host, uint16_t port, const char *user, const char *password);
+void mikuterm_rdp_password_forget(const char *host, uint16_t port, const char *user);
+
 /* The settings' tab's files and settings (page.c), and where a font named in the settings is (main.c). */
 struct terminal_page_program;
 int mikuterm_page_init(struct mikuterm_conf *conf, struct mikuterm_connector *connector, const struct terminal_page_program **program);
@@ -224,5 +229,6 @@ int mikuterm_session_open_sftp(struct terminal_connection *connection, struct te
 void mikuterm_session_detach_sftp(struct mikuterm_session *session, const struct terminal_connection *view_connection);
 struct terminal_connection *mikuterm_session_sftp_view(struct terminal_connection *connection);
 void mikuterm_session_host(const struct terminal_connection *connection, char *host, size_t size);
+void mikuterm_log(const char *format, ...);
 
 #endif

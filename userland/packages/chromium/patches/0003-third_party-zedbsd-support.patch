@@ -20,6 +20,19 @@
  // We disable format checker under vscode intellisense compilation.
  // See https://github.com/microsoft/vscode-cpptools/issues/3683 for
  // more details.
+--- a/third_party/angle/BUILD.gn
++++ b/third_party/angle/BUILD.gn
+@@ -743,6 +743,10 @@
+     deps += [ "$angle_root/src/common/vulkan:angle_vulkan_entry_points" ]
+   }
+ 
++  if (is_zedbsd) {
++    sources += [ "src/gpu_info_util/SystemInfo_zedbsd.cpp" ]
++  }
++
+   if (is_win) {
+     sources += libangle_gpu_info_util_win_sources
+     if (!angle_is_winuwp) {
 --- a/third_party/angle/gni/angle.gni
 +++ b/third_party/angle/gni/angle.gni
 @@ -237,11 +237,11 @@
@@ -33326,6 +33339,16 @@
  
  #include "perfetto/ext/base/file_utils.h"
  #include "perfetto/ext/base/thread_task_runner.h"
+--- a/third_party/rust-toolchain/lib/rustlib/src/rust/library/std/build.rs
++++ b/third_party/rust-toolchain/lib/rustlib/src/rust/library/std/build.rs
+@@ -23,6 +23,7 @@
+         || target_os == "dragonfly"
+         || target_os == "openbsd"
+         || target_os == "freebsd"
++        || target_os == "zedbsd"
+         || target_os == "solaris"
+         || target_os == "illumos"
+         || target_os == "macos"
 --- a/third_party/rust-toolchain/lib/rustlib/src/rust/library/std/src/os/mod.rs
 +++ b/third_party/rust-toolchain/lib/rustlib/src/rust/library/std/src/os/mod.rs
 @@ -145,3 +145,5 @@

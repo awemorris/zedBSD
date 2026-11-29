@@ -6,8 +6,8 @@
  */
 
 /*
- * The Type 1 font programs of libpdf's reader (stage 3 of design-pdf.md):
- * an embedded /FontFile read as Adobe Type 1 Font Format describes it.
+ * The Type 1 font programs of libpdf's reader: an embedded /FontFile
+ * read as Adobe Type 1 Font Format describes it.
  *
  * The clear text gives the font matrix and the program's own encoding.
  * The eexec part (binary or hexadecimal) is decrypted with key 55665 into

@@ -6,15 +6,16 @@
  */
 
 /*
- * Colour glyphs stored as bitmaps (ws102-p019): the CBLC table indexes,
- * for each size ("strike") the font has, where each glyph's image lies in
- * the CBDT table, and CBDT holds the images as PNG files with their
+ * Colour glyphs stored as bitmaps the CBLC table indexes, for each
+ * size ("strike") the font has, where each glyph's image lies in the
+ * CBDT table, and CBDT holds the images as PNG files with their
  * metrics.  Colour emoji fonts (Noto Color Emoji) are made this way.
  *
- * This finds a glyph's PNG and its metrics at the strike nearest the size
- * asked for; decoding and scaling the image is the caller's (it has a PNG
- * reader, this library has none).  The index formats 1 to 5 and the image
- * formats 17, 18 and 19 (PNG with small, big and shared metrics) are read.
+ * This finds a glyph's PNG and its metrics at the strike nearest the
+ * size asked for; decoding and scaling the image is the caller's (it
+ * has a PNG reader, this library has none).  The index formats 1 to 5
+ * and the image formats 17, 18 and 19 (PNG with small, big and shared
+ * metrics) are read.
  */
 
 #include "internal.h"

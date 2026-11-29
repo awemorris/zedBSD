@@ -6,36 +6,37 @@
  */
 
 /*
- * The content interpreter of libpdf's reader: a page's content streams
- * run into a display list (stage 1 of design-pdf.md).
+ * The content interpreter of libpdf's reader: a page's content
+ * streams run into a display list.
  *
- * It keeps the graphics state stack (q, Q, cm, the line style, the fill and
- * stroke colours in DeviceGray, DeviceRGB and DeviceCMYK and the spaces
- * built on them, the ExtGState's alphas and the Normal and Multiply blend
- * modes), builds paths (m l c v y h re), fills them by either rule, strokes
- * them through the stroker (stroke.c) into fills, clips (W W* n), and draws
- * image XObjects and runs form XObjects (Do), and draws inline images (BI
- * ID EI) the same way.  From stage 2 it shows text:
- * the text state (Tc Tw Tz TL Tf Tr Ts, kept by q and Q), the text and line
- * matrices of a text object (BT ET Td TD Tm T*), and the strings (Tj TJ '
- * "), whose glyph outlines (font.c) are filled, stroked, or added to a clip
- * that ET applies, by the rendering mode.  It paints the axial and radial
- * shadings (shading.c), by sh and as the colour of a shading pattern (cs
- * /Pattern and scn), as images clipped to what they fill.  ws216-p002: it
- * fills with tiling patterns of paint type 1, one tile of each drawn once
- * for the list and repeated (PDF_ITEM_PATTERN).  Uncoloured tiling
- * patterns and the other shadings are left out and the list says so
- * (PDF_DISPLAY_SKIPPED).
+ * It keeps the graphics state stack (q, Q, cm, the line style, the
+ * fill and stroke colours in DeviceGray, DeviceRGB and DeviceCMYK and
+ * the spaces built on them, the ExtGState's alphas and the Normal and
+ * Multiply blend modes), builds paths (m l c v y h re), fills them by
+ * either rule, strokes them through the stroker (stroke.c) into
+ * fills, clips (W W* n), and draws image XObjects and runs form
+ * XObjects (Do), and draws inline images (BI ID EI) the same way.
+ * From stage 2 it shows text: the text state (Tc Tw Tz TL Tf Tr Ts,
+ * kept by q and Q), the text and line matrices of a text object (BT
+ * ET Td TD Tm T*), and the strings (Tj TJ ' "), whose glyph outlines
+ * (font.c) are filled, stroked, or added to a clip that ET applies,
+ * by the rendering mode.  It paints the axial and radial shadings
+ * (shading.c), by sh and as the colour of a shading pattern (cs
+ * /Pattern and scn), as images clipped to what they fill.
+ * ws216-p002: it fills with tiling patterns of paint type 1, one tile
+ * of each drawn once for the list and repeated (PDF_ITEM_PATTERN).
+ * Uncoloured tiling patterns and the other shadings are left out and
+ * the list says so (PDF_DISPLAY_SKIPPED).
  *
- * The content is not trusted.  Operators, operands, the q nesting, the
- * clips, the forms' nesting and the list's size are bounded; a malformed
- * token ends the content (PDF_DISPLAY_DAMAGED) and a limit stops it
- * (PDF_DISPLAY_LIMITED), and in both cases what came before is drawn.
+ * The content is not trusted.  Operators, operands, the q nesting,
+ * the clips, the forms' nesting and the list's size are bounded; a
+ * malformed token ends the content (PDF_DISPLAY_DAMAGED) and a limit
+ * stops it (PDF_DISPLAY_LIMITED), and in both cases what came before
+ * is drawn.
  *
- * The same run scans a page for the editor (ws175-p002, pdf_content_scan):
- * the images and graphics at the content's top level, with their byte
- * ranges, the matrix in force and the corners they cover, and how q and Q
- * are balanced.
+ * The same run scans a page for the editor: the images and graphics
+ * at the content's top level, with their byte ranges, the matrix in
+ * force and the corners they cover, and how q and Q are balanced.
  */
 
 #include <errno.h>
@@ -66,11 +67,12 @@
 #define PDF_CONTENT_CLIPS_MAX 64
 
 /*
- * Tiling patterns (ws216-p002): how deep they may nest in each other's
- * cells, the most tiles one list keeps for reuse, the pixels a point of a
- * tile drawn from its cell's content gets, the largest side and the most
- * pixels of such a tile, the most copies of a cell along each side that
- * may reach into a tile, and the longest step a tile may have on the page.
+ * Tiling patterns: how deep they may nest in each other's cells, the
+ * most tiles one list keeps for reuse, the pixels a point of a tile
+ * drawn from its cell's content gets, the largest side and the most
+ * pixels of such a tile, the most copies of a cell along each side
+ * that may reach into a tile, and the longest step a tile may have on
+ * the page.
  */
 #define PDF_CONTENT_PATTERNS_MAX 2
 #define PDF_CONTENT_TILES_MAX 32
@@ -187,18 +189,20 @@ struct content_operand {
 /*
  * One level of the graphics state.
  *
- * The colours are RGB from 0 to 1; a colour space the interpreter cannot
- * read leaves its colour unusable (fill_usable, stroke_usable), and what
- * would be painted with it is left out.  clips counts the clips pushed on
- * the list at this level, which its Q pops.
+ * The colours are RGB from 0 to 1; a colour space the interpreter
+ * cannot read leaves its colour unusable (fill_usable,
+ * stroke_usable), and what would be painted with it is left out.
+ * clips counts the clips pushed on the list at this level, which its
+ * Q pops.
  *
- * A colour may instead be a shading pattern (fill_pattern, stroke_pattern,
- * once scn names one in the Pattern space the *_pattern_space flags mark).
+ * A colour may instead be a shading pattern (fill_pattern,
+ * stroke_pattern, once scn names one in the Pattern space the
+ * *_pattern_space flags mark).
  *
- * The text state is part of the level: the font (NULL until Tf names one
- * the reader can use) and its size, the character and word spacing, the
- * horizontal scale (1 is 100%), the leading, the rise, and the rendering
- * mode (0 to 7).
+ * The text state is part of the level: the font (NULL until Tf names
+ * one the reader can use) and its size, the character and word
+ * spacing, the horizontal scale (1 is 100%), the leading, the rise,
+ * and the rendering mode (0 to 7).
  */
 struct content_state {
 	double ctm[6];
@@ -236,11 +240,12 @@ struct content_state {
 };
 
 /*
- * One tile of a tiling pattern drawn for a list (ws216-p002): the pattern,
- * the scale and turn of the pattern space it was drawn in (the first four
- * numbers of the space's matrix), its pixels (the list's, RGBA), their
- * size, the square of one repeat in the pattern's space (cell maps the
- * unit square onto it), and whether they are smoothed when enlarged.
+ * One tile of a tiling pattern drawn for a list: the pattern, the
+ * scale and turn of the pattern space it was drawn in (the first four
+ * numbers of the space's matrix), its pixels (the list's, RGBA),
+ * their size, the square of one repeat in the pattern's space (cell
+ * maps the unit square onto it), and whether they are smoothed when
+ * enlarged.
  */
 struct content_tile {
 	struct pdf_object *pattern;
@@ -269,35 +274,37 @@ struct content_path {
 
 /*
  * One page's interpretation: the document, the list being built, the
- * memory tokens are decoded into, the graphics state stack (the level in
- * force is stack[depth]), the path, the clip waiting for the next painting
- * operator, the operands of the next operator, the counts that the limits
- * bound, and the flags the list gets.
+ * memory tokens are decoded into, the graphics state stack (the level
+ * in force is stack[depth]), the path, the clip waiting for the next
+ * painting operator, the operands of the next operator, the counts
+ * that the limits bound, and the flags the list gets.
  *
- * base_depth is the level a running form started at, below which its Q
- * does not go; ignored_saves counts q past the stack's limit, which the
- * matching Q only uncount.  scratch holds the transformed copy of a path.
+ * base_depth is the level a running form started at, below which its
+ * Q does not go; ignored_saves counts q past the stack's limit, which
+ * the matching Q only uncount.  scratch holds the transformed copy of
+ * a path.
  *
- * pattern_base is the matrix of the content stream being run (the page's,
- * or a form's), which a pattern's own matrix is relative to.  tiles are
- * the tiling patterns' tiles drawn for the list so far (ws216-p002), and
- * pattern_depth how deep in patterns' cells the run is (0 for a page).
+ * pattern_base is the matrix of the content stream being run (the
+ * page's, or a form's), which a pattern's own matrix is relative to.
+ * tiles are the tiling patterns' tiles drawn for the list so far, and
+ * pattern_depth how deep in patterns' cells the run is (0 for a
+ * page).
  *
- * A text object has its text matrix and line matrix; the glyphs of its
- * strings shown in a clipping mode gather in text_clip (in the page's
- * shown space) until ET makes them the clip.  text_resources are the
- * resources of the text operator being run, which a Type 3 glyph without
- * its own runs with.
+ * A text object has its text matrix and line matrix; the glyphs of
+ * its strings shown in a clipping mode gather in text_clip (in the
+ * page's shown space) until ET makes them the clip.  text_resources
+ * are the resources of the text operator being run, which a Type 3
+ * glyph without its own runs with.
  *
- * A scan (scan not NULL) records the page's own objects: content_level is
- * how deep content runs nest (1 for the page's, more inside a form or a
- * Type 3 glyph), scan_saves counts the page's q by their tokens, and the
- * operator being run fills scan_object (scan_pending) when it draws one.
- * ws177-p040: text_forms counts the levels of form_depth that are forms
- * (not Type 3 glyphs), so that the text shown in forms alone is noted;
- * form_serial changes as a form starts or ends, and form_noted_serial is
- * the one the last form character was noted under (a new one starts a
- * line).
+ * A scan (scan not NULL) records the page's own objects:
+ * content_level is how deep content runs nest (1 for the page's, more
+ * inside a form or a Type 3 glyph), scan_saves counts the page's q by
+ * their tokens, and the operator being run fills scan_object
+ * (scan_pending) when it draws one.  text_forms counts the levels of
+ * form_depth that are forms (not Type 3 glyphs), so that the text
+ * shown in forms alone is noted; form_serial changes as a form starts
+ * or ends, and form_noted_serial is the one the last form character
+ * was noted under (a new one starts a line).
  */
 struct content_run {
 	struct pdf_document *document;
@@ -351,8 +358,8 @@ struct content_run {
 };
 
 /*
- * One key of an inline image's dictionary: its abbreviation and the full
- * name an image XObject has for it.
+ * One key of an inline image's dictionary: its abbreviation and the
+ * full name an image XObject has for it.
  */
 struct content_inline_key {
 	const char *abbreviation;
@@ -362,8 +369,8 @@ struct content_inline_key {
 /*
  * The abbreviated keys of an inline image (PDF 1.7 table 93).
  *
- * The full names are accepted as they are; the image decoder reads only
- * the full names.
+ * The full names are accepted as they are; the image decoder reads
+ * only the full names.
  */
 static const struct content_inline_key content_inline_keys[] = {
 	{ "BPC", "BitsPerComponent" },
@@ -585,10 +592,10 @@ pdf_page_render(
 }
 
 /*
- * Scans a page's content for the editor (ws175-p002): the page runs as it
- * is drawn, and the scan gets the images and graphics of its top level and
- * how its q and Q are balanced.  content gets the decoded content (a
- * malloc'd buffer the objects' ranges are in, NULL for none) and
+ * Scans a page's content for the editor: the page runs as it is
+ * drawn, and the scan gets the images and graphics of its top level
+ * and how its q and Q are balanced.  content gets the decoded content
+ * (a malloc'd buffer the objects' ranges are in, NULL for none) and
  * read_flags the PDF_DISPLAY_* flags of reading its streams alone (a
  * stream left out or damaged, before anything ran).
  */
@@ -634,8 +641,8 @@ pdf_content_scan(
 }
 
 /*
- * Interprets a page with a content of the caller's instead of its own (the
- * editor's new content, ws175-p003), on the page's boxes, with the page's
+ * Interprets a page with a content of the caller's instead of its own
+ * (the editor's new content), on the page's boxes, with the page's
  * resources or the ones given (NULL for the page's).
  */
 int
@@ -2765,7 +2772,7 @@ set_font(
 		return;
 	state->font_size = size;
 
-	/* The font's name in the resources, as the editor writes it again (ws175-p005; a name too long is not kept). */
+	/* The font's name in the resources, as the editor writes it again (a name too long is not kept). */
 	state->font_resource_length = 0;
 	if (run->operands[run->operand_count - 2].length < sizeof(state->font_resource) && run->operands[run->operand_count - 2].bytes != NULL) {
 		state->font_resource_length = run->operands[run->operand_count - 2].length;
@@ -2972,12 +2979,12 @@ show_string(
 		return;
 	}
 
-	/* The editor's scan notes where the page's own string starts and what it says (ws175-p002b). */
+	/* The editor's scan notes where the page's own string starts and what it says. */
 	scanned = scan_here(run);
 	if (scanned)
 		scan_string(run, bytes, length);
 
-	/* The text a form shows is noted apart, for the page's text (ws177-p040). */
+	/* The text a form shows is noted apart, for the page's text. */
 	form_text = scan_form_here(run);
 
 	/* A substituted or unreadable font marks the list; a vertical one moves down. */
@@ -3041,7 +3048,7 @@ show_string(
 			advance_text(run, glyph.width * state->font_size + spacing);
 		}
 
-		/* The scan notes the code's characters, where its glyph was (ws128-p004), the page's own or a form's (ws177-p040). */
+		/* The scan notes the code's characters, where its glyph was, the page's own or a form's. */
 		if (scanned)
 			scan_code(run, code, single_byte, before);
 		if (form_text)
@@ -4484,7 +4491,7 @@ run_form(
 	run->ignored_saves = 0;
 	run->form_depth++;
 
-	/* A form's level, whose text is noted, and a new run of its text (ws177-p040). */
+	/* A form's level, whose text is noted, and a new run of its text. */
 	run->text_forms++;
 	run->form_serial++;
 
@@ -5283,7 +5290,7 @@ scan_operator(
 	if (code == OP_TEXT_SHOW || code == OP_TEXT_SHOW_ARRAY || code == OP_TEXT_NEXT_SHOW || code == OP_TEXT_SPACED_SHOW)
 		scan_show(run, code, start, end, data);
 
-	/* The text objects' BT and ET, and the operators that move the text position in them (ws175-p004). */
+	/* The text objects' BT and ET, and the operators that move the text position in them. */
 	if (code == OP_TEXT_BEGIN && scan->block_count > 0)
 		scan->blocks[scan->block_count - 1U].begin = start;
 	if (code == OP_TEXT_END && scan->block_count > 0) {
@@ -5384,7 +5391,7 @@ scan_add_stray(
  * Notes a string of the page's own shown string as it starts: the text
  * matrix before its first glyph (the first string of a TJ), and its font's
  * kind.  The characters its codes stand for are noted code by code as the
- * glyphs are shown (scan_code, ws128-p004).
+ * glyphs are shown (scan_code).
  */
 static void
 scan_string(
@@ -5418,8 +5425,8 @@ scan_string(
 /*
  * Notes the characters one code of the page's own shown string stands
  * for, and the corners of its glyph in the shown space: from the text
- * matrix before it to the one after it, from the descent to the ascent
- * (ws128-p004).  An unknown character is noted; a failure of memory fails
+ * matrix before it to the one after it, from the descent to the
+ * ascent.  An unknown character is noted; a failure of memory fails
  * the scan.
  */
 static void
@@ -5527,8 +5534,8 @@ scan_form_here(
 }
 
 /*
- * Notes the characters one code of a form's shown string stands for, with
- * the corners of its glyph and what stands before them (ws177-p040); a
+ * Notes the characters one code of a form's shown string stands for,
+ * with the corners of its glyph and what stands before them; a
  * failure of memory fails the scan.
  */
 static void
@@ -5721,7 +5728,7 @@ scan_show(
 	memcpy(show->end, run->text_matrix, sizeof(show->end));
 	memcpy(show->ctm, state->ctm, sizeof(show->ctm));
 
-	/* The state it was shown in (the font's name in the resources too, ws175-p005). */
+	/* The state it was shown in (the font's name in the resources too). */
 	show->font = state->font;
 	show->font_resource_length = state->font_resource_length;
 	memcpy(show->font_resource, state->font_resource, state->font_resource_length);
@@ -5866,9 +5873,9 @@ scan_text_operator(
 }
 
 /*
- * Notes an operator that moves the text position in a text object of the
- * page's own content (ws175-p004): its bytes, its text object, and the
- * leading a TD sets.  A failure of memory fails the scan.
+ * Notes an operator that moves the text position in a text object of
+ * the page's own content: its bytes, its text object, and the leading
+ * a TD sets.  A failure of memory fails the scan.
  */
 static void
 scan_move(
@@ -5909,9 +5916,9 @@ scan_move(
 }
 
 /*
- * Notes the marked content of the page's own content (ws175-p004): a BDC's
- * bytes as it opens (a BMC is counted, to pair the EMC), the end of its
- * EMC as it closes.  A failure of memory fails the scan.
+ * Notes the marked content of the page's own content: a BDC's bytes
+ * as it opens (a BMC is counted, to pair the EMC), the end of its EMC
+ * as it closes.  A failure of memory fails the scan.
  */
 static void
 scan_mark(

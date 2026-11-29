@@ -6,14 +6,14 @@
  */
 
 /*
- * The charstring fonts of libpdf's reader (stage 3 of design-pdf.md): what
- * font.c asks of a Type 1 or CFF program once type1.c or cff.c has read
- * it — its glyphs by name, by code of its own encoding and by CID — and
- * the outline of a glyph, run by the program's interpreter into path steps
- * in ems.
+ * The charstring fonts of libpdf's reader: what font.c asks of a Type
+ * 1 or CFF program once type1.c or cff.c has read it -- its glyphs by
+ * name, by code of its own encoding and by CID -- and the outline of
+ * a glyph, run by the program's interpreter into path steps in ems.
  *
- * The outlines are cubic, as PDF's paths are, so they go into the display
- * list without the conversion TrueType's quadratic contours need.
+ * The outlines are cubic, as PDF's paths are, so they go into the
+ * display list without the conversion TrueType's quadratic contours
+ * need.
  */
 
 #include <errno.h>

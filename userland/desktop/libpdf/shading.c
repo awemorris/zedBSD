@@ -6,18 +6,19 @@
  */
 
 /*
- * The smooth shadings of libpdf's reader (stage 2 of design-pdf.md): the
- * axial (type 2) and radial (type 3) shadings that sh paints and that a
- * shading pattern fills with.
+ * The smooth shadings of libpdf's reader: the axial (type 2) and
+ * radial (type 3) shadings that sh paints and that a shading pattern
+ * fills with.
  *
  * A shading is drawn as an image item: the colour of each pixel of a
- * region of the page is found from the shading's parameter there, through
- * a table of the shading's function sampled across its domain.  The
- * display list keeps drawing only fills, images and clips; the region is
- * clipped by whatever clip is in force (and a pattern fill by its path).
- * The functions read are the exponential (type 2), stitching (type 3)
- * and sampled (type 0) ones, on DeviceGray, DeviceRGB, DeviceCMYK and
- * the spaces built on them.  Other shadings and functions report ENOTSUP.
+ * region of the page is found from the shading's parameter there,
+ * through a table of the shading's function sampled across its
+ * domain.  The display list keeps drawing only fills, images and
+ * clips; the region is clipped by whatever clip is in force (and a
+ * pattern fill by its path).  The functions read are the exponential
+ * (type 2), stitching (type 3) and sampled (type 0) ones, on
+ * DeviceGray, DeviceRGB, DeviceCMYK and the spaces built on them.
+ * Other shadings and functions report ENOTSUP.
  */
 
 #include <errno.h>

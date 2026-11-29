@@ -265,6 +265,31 @@ rdp_app_session_copy_frame(
 	return copied;
 }
 
+/*
+ * Reports the latest decoded framebuffer dimensions.  Returns 1 if a frame is ready.
+ */
+int
+rdp_app_session_frame_size(
+	struct rdp_app_session *session,
+	uint32_t *width,
+	uint32_t *height)
+{
+	int ready = 0;
+
+	if (session == NULL)
+		return 0;
+	kl_mutex_lock(&session->lock);
+	if (session->fb != NULL && session->fb_w > 0U && session->fb_h > 0U) {
+		if (width != NULL)
+			*width = session->fb_w;
+		if (height != NULL)
+			*height = session->fb_h;
+		ready = 1;
+	}
+	kl_mutex_unlock(&session->lock);
+	return ready;
+}
+
 /* Worker thread entry point running TCP, TLS, librdp, and libmedia decode. */
 static void
 rdp_thread_entry(
@@ -532,10 +557,12 @@ session_on_avc_frame(
 	struct rdp_app_session *s;
 	struct media_packet pkt;
 	struct media_frame *frame;
+	struct media_frame *last;
 	int64_t pts;
 	size_t need;
 	uint32_t *nb;
 	uint32_t *dst;
+	int rc;
 
 	UNUSED_PARAMETER(codec_id);
 	s = (struct rdp_app_session *)user;
@@ -547,47 +574,80 @@ session_on_avc_frame(
 	pkt.size = avc->luma.data_len;
 	pkt.keyframe = 1;
 	(void)media_decoder_send(s->decoder, &pkt);
+	last = NULL;
 	pts = 0;
-	if (media_decoder_receive(s->decoder, &pts) == 0) {
+	for (;;) {
+		rc = media_decoder_receive(s->decoder, &pts);
+		if (rc <= 0)
+			break;
 		frame = media_decoder_picture(s->decoder);
 		if (frame != NULL) {
-			need = (size_t)s->width * (size_t)s->height;
-			if (need > s->scratch_cap) {
-				nb = (uint32_t *)realloc(
-					s->scratch, need * sizeof(*s->scratch));
-				if (nb != NULL) {
-					s->scratch = nb;
-					s->scratch_cap = need;
-				}
-			}
-			if (s->scratch != NULL &&
-			    media_frame_scale(frame, &s->scaler, s->scratch,
-					      (size_t)s->width * 4U,
-					      (int)s->width,
-					      (int)s->height) == 0) {
-				kl_mutex_lock(&s->lock);
-				if (s->fb == NULL || s->fb_w != s->width ||
-				    s->fb_h != s->height) {
-					dst = (uint32_t *)realloc(
-						s->fb, need * sizeof(*s->fb));
-					if (dst != NULL) {
-						s->fb = dst;
-						s->fb_w = s->width;
-						s->fb_h = s->height;
-					}
-				}
-				if (s->fb != NULL && s->fb_w == s->width &&
-				    s->fb_h == s->height) {
-					memcpy(s->fb, s->scratch,
-					       need * sizeof(*s->fb));
-				}
-
-				kl_mutex_unlock(&s->lock);
-				(void)kl_app_post(s->app, RDP_APP_POST_FRAME,
-						  NULL);
-			}
-			media_frame_free(&frame);
+			if (last != NULL)
+				media_frame_free(&last);
+			last = frame;
 		}
+	}
+	if (last == NULL) {
+		static const uint8_t aud_nal[6] = {
+			0x00U, 0x00U, 0x00U, 0x01U, 0x09U, 0xf0U
+		};
+		struct media_packet aud_pkt;
+
+		memset(&aud_pkt, 0, sizeof(aud_pkt));
+		aud_pkt.data = aud_nal;
+		aud_pkt.size = sizeof(aud_nal);
+		aud_pkt.keyframe = 0;
+		if (media_decoder_send(s->decoder, &aud_pkt) == 0) {
+			for (;;) {
+				rc = media_decoder_receive(s->decoder, &pts);
+				if (rc <= 0)
+					break;
+				frame = media_decoder_picture(s->decoder);
+				if (frame != NULL) {
+					if (last != NULL)
+						media_frame_free(&last);
+					last = frame;
+				}
+			}
+		}
+	}
+	if (last != NULL) {
+		need = (size_t)s->width * (size_t)s->height;
+		if (need > s->scratch_cap) {
+			nb = (uint32_t *)realloc(
+				s->scratch, need * sizeof(*s->scratch));
+			if (nb != NULL) {
+				s->scratch = nb;
+				s->scratch_cap = need;
+			}
+		}
+		if (s->scratch != NULL &&
+		    media_frame_scale(last, &s->scaler, s->scratch,
+				      (size_t)s->width * 4U,
+				      (int)s->width,
+				      (int)s->height) == 0) {
+			kl_mutex_lock(&s->lock);
+			if (s->fb == NULL || s->fb_w != s->width ||
+			    s->fb_h != s->height) {
+				dst = (uint32_t *)realloc(
+					s->fb, need * sizeof(*s->fb));
+				if (dst != NULL) {
+					s->fb = dst;
+					s->fb_w = s->width;
+					s->fb_h = s->height;
+				}
+			}
+			if (s->fb != NULL && s->fb_w == s->width &&
+			    s->fb_h == s->height) {
+				memcpy(s->fb, s->scratch,
+				       need * sizeof(*s->fb));
+			}
+
+			kl_mutex_unlock(&s->lock);
+			(void)kl_app_post(s->app, RDP_APP_POST_FRAME,
+					  NULL);
+		}
+		media_frame_free(&last);
 	}
 	(void)rdp_client_send_frame_ack(s->client, frame_id, 0U);
 }

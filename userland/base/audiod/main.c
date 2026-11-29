@@ -32,7 +32,7 @@
 #include <time.h>
 #include <unistd.h>
 
-#define AUDIOD_POLL_MAX		66U
+#define AUDIOD_POLL_MAX		68U
 #define AUDIOD_CLIENT_MAX	64U
 
 /* The connections kept for root and the Bluetooth daemon: others take at most the rest (ws209-p002, N23). */
@@ -127,6 +127,8 @@ main(
 	short events;
 	int device_slot;
 	int device_fd;
+	int capture_slot;
+	int capture_fd;
 	int timeout;
 	int route_timeout;
 
@@ -165,6 +167,14 @@ main(
 			fds[count].events = events;
 			clients[count++] = NULL;
 		}
+		capture_slot = -1;
+		capture_fd = audiod_device_capture_fd(&audiod_device, &events);
+		if (capture_fd >= 0) {
+			capture_slot = (int)count;
+			fds[count].fd = capture_fd;
+			fds[count].events = events;
+			clients[count++] = NULL;
+		}
 		for (client = audiod_clients; client != NULL && count < AUDIOD_POLL_MAX;
 		     client = client->next) {
 			fds[count].fd = client->fd;
@@ -185,7 +195,8 @@ main(
 
 		/* The device first, so that a client's new request sees current positions. */
 		audiod_device_service(&audiod_device,
-		    device_slot >= 0 ? fds[device_slot].revents : 0);
+		    (device_slot >= 0 ? fds[device_slot].revents : 0) |
+		    (capture_slot >= 0 ? fds[capture_slot].revents : 0));
 		if ((fds[0].revents & POLLIN) != 0)
 			accept_client();
 		for (index = 0; index < count; index++) {
@@ -340,6 +351,7 @@ handle_message(
 		struct audiod_stream_create2 create2;
 		struct audiod_volume volume;
 		struct audiod_subscribe subscribe;
+		struct audiod_format_set format_set;
 	} request;
 	uint32_t role;
 	int endpoint;
@@ -554,6 +566,60 @@ handle_message(
 		if ((client->subscribed & AUDIOD_SUBSCRIBE_VOLUME) != 0U)
 			audiod_route_send_volume(client);
 		return;
+
+	case AUDIOD_FORMAT_LIST:
+		{
+			struct audiod_format_info info;
+			uint32_t i;
+
+			if (length != sizeof(request.header)) {
+				error = EINVAL;
+				break;
+			}
+			for (i = 0U; i < audiod_device.format_count; i++) {
+				memset(&info, 0, sizeof(info));
+				info.header.type = AUDIOD_FORMAT_INFO;
+				info.header.length = sizeof(info);
+				info.header.serial = request.header.serial;
+				info.format = audiod_device.formats[i].format;
+				info.channels = audiod_device.formats[i].channels;
+				info.rate = audiod_device.formats[i].rate;
+				info.active = (info.format == audiod_device.format &&
+				    info.channels == audiod_device.channels &&
+				    info.rate == audiod_device.rate) ? 1U : 0U;
+				send_message(client, &info, sizeof(info), -1);
+			}
+			send_result(client, &request.header, 0);
+			return;
+		}
+
+	case AUDIOD_FORMAT_SET:
+		if (length != sizeof(request.format_set)) {
+			error = EINVAL;
+			break;
+		}
+		error = audiod_device_set_format(&audiod_device,
+		    request.format_set.format,
+		    request.format_set.channels,
+		    request.format_set.rate);
+		if (error == 0) {
+			struct audiod_format_info info;
+			struct audiod_client *sub;
+
+			memset(&info, 0, sizeof(info));
+			info.header.type = AUDIOD_FORMAT_INFO;
+			info.header.length = sizeof(info);
+			info.format = audiod_device.format;
+			info.channels = audiod_device.channels;
+			info.rate = audiod_device.rate;
+			info.active = 1U;
+			for (sub = audiod_clients; sub != NULL; sub = sub->next) {
+				if (sub->version >= AUDIOD_PROTOCOL_VERSION_2 &&
+				    (sub->subscribed & AUDIOD_SUBSCRIBE_ROUTES) != 0U)
+					send_message(sub, &info, sizeof(info), -1);
+			}
+		}
+		break;
 
 	default:
 		error = EINVAL;

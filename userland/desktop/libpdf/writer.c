@@ -8,12 +8,12 @@
 /*
  * The PDF writer of libpdf.
  *
- * Pages are drawn into content streams kept in memory.  Saving numbers
- * every object, writes them in order with a classic cross-reference table,
- * and stores the result in one write of the whole file.  The layout is the
- * one plan/ws079/design-pdf.md section 1 describes.  A writer made by
- * pdf_writer_create_update() lays its file out through update.c instead
- * (the types they share are in writer.h).
+ * Pages are drawn into content streams kept in memory.  Saving
+ * numbers every object, writes them in order with a classic
+ * cross-reference table, and stores the result in one write of the
+ * whole file.  A writer made by pdf_writer_create_update() lays its
+ * file out through update.c instead (the types they share are in
+ * writer.h).
  */
 
 #include <errno.h>

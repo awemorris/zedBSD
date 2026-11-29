@@ -235,6 +235,7 @@ h265vk_open(
 		probe.references = 1U;
 		error = media_vkvideo_runtime_open_h265(&probe, 0U, &runtime);
 		if (error != 0) {
+			error = h265vk_problem(error);
 			h265vk_close(decoder);
 			return error;
 		}
@@ -1046,11 +1047,15 @@ static int
 h265vk_problem(
 	int error)
 {
-	if (error == ENODEV || error == EIO)
-		return MEDIA_PROBLEM_DEVICE;
+	if (error == ENOMEM ||
+	    error == MEDIA_PROBLEM_FORMAT ||
+	    error == MEDIA_PROBLEM_DEVICE ||
+	    error == MEDIA_PROBLEM_PROFILE ||
+	    error == MEDIA_PROBLEM_BUSY)
+		return error;
 	if (error == ENOTSUP)
 		return MEDIA_PROBLEM_PROFILE;
 	if (error == EBUSY)
 		return MEDIA_PROBLEM_BUSY;
-	return error;
+	return MEDIA_PROBLEM_DEVICE;
 }

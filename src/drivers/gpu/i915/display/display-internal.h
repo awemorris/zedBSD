@@ -354,23 +354,6 @@ struct i915_resident_display {
 
 	/* Nonzero while the lease holder has the panel's light off (GPU_DISPLAY_POWER); the lease's end clears it. */
 	int power_off;
-
-	/* The session holding the cursor plane lease; NULL while free. */
-	void *cursor_owner;
-
-	/* The cursor plane lease the owner was given. */
-	uint64_t cursor_lease;
-
-	/* Hardware cursor state for the resident display path. */
-	struct spinlock cursor_lock;
-	struct i915_scanout cursor_buf[2];
-	int cursor_made[2];
-	unsigned cursor_back;
-	uint32_t cursor_surf;
-	int cursor_has_image;
-	int cursor_visible;
-	int32_t cursor_x;
-	int32_t cursor_y;
 };
 
 /*

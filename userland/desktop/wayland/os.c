@@ -47,12 +47,14 @@ kwl_os_open(
 		return error;
 	server->os_paused = (unsigned)kl_backend_seat_paused(server->backend);
 
-	/* Vulkan's inquiry opens the same primary node the seat holds. */
-	error = kl_backend_display_node(server->backend, &descriptor, &path);
-	if (error == 0) {
-		error = setenv("KEILAND_DRM_DEVICE", path, 1);
-		if (error != 0)
-			return errno;
+	/* Vulkan's inquiry opens the same primary node the seat holds (skipped in headless). */
+	if (!server->headless) {
+		error = kl_backend_display_node(server->backend, &descriptor, &path);
+		if (error == 0) {
+			error = setenv("KEILAND_DRM_DEVICE", path, 1);
+			if (error != 0)
+				return errno;
+		}
 	}
 
 	/* The system's default socket, unless the command line chose one. */

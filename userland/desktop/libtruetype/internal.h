@@ -94,7 +94,7 @@ struct truetype_face {
 	const uint8_t *cmap;
 	uint32_t cmap_size;
 
-	/* The colour bitmaps (CBLC's index and CBDT's images, ws102-p019); NULL in a face without them. */
+	/* The colour bitmaps (CBLC's index and CBDT's images); NULL in a face without them. */
 	const uint8_t *cblc;
 	uint32_t cblc_size;
 	const uint8_t *cbdt;
@@ -111,7 +111,7 @@ struct truetype_face {
 	unsigned bold;
 
 	/*
-	 * The companions (companion.c, ws090-p020): the face of the same
+	 * The companions (companion.c): the face of the same
 	 * glyphs in a bold weight, which draws them while the face is bold;
 	 * the face that draws the characters this one lacks, its glyphs
 	 * numbered after this face's own; and the file's bytes a companion

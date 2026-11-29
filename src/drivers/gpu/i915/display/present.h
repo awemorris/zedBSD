@@ -58,7 +58,10 @@ int drv_i915_present_display_release(void *device, void *session, const struct g
 int drv_i915_present_cursor_set(void *device, void *session, void *object, const struct gpu_display_cursor_image *request);
 int drv_i915_present_cursor_move(void *device, void *session, const struct gpu_display_cursor_move *request);
 int drv_i915_present_cursor_hide(void *device, void *session, const struct gpu_display_cursor_hide *request);
-void drv_i915_present_cursor_sync(struct i915_display *display, int up);
+
+/* Updates cursor lease ownership on claim and frees cursor buffers on display stop. */
+void drv_i915_present_cursor_claim(struct i915_display *display, void *session, uint64_t lease);
+void drv_i915_present_cursor_fini(struct i915_display *display);
 
 /* Leaves the window to light the resident output again for two pipes, for a second output's first frame (the worker, IRQ lock held). */
 int drv_i915_present_relight_begin(struct i915_device *device);

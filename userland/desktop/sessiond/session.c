@@ -86,6 +86,7 @@
 #include <signal.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <syslog.h>
@@ -325,7 +326,7 @@ sessiond_session_run(
 			/* A session that closed its end says nothing more, and its attempt ends. */
 			if ((entry[0].revents & (POLLHUP | POLLERR)) != 0 && (entry[0].revents & POLLIN) == 0) {
 				sessiond_exchange_stop(&exchange);
-				sessiond_admin_end();
+				sessiond_admin_end(control);
 				sessiond_sleep_forget(control);
 				(void)close(control);
 				control = -1;
@@ -358,8 +359,9 @@ sessiond_session_run(
 
 	/* The session has ended: what is left of it goes, and the record says so. */
 	sessiond_exchange_stop(&exchange);
-	sessiond_admin_end();
+	sessiond_admin_end(control);
 	sessiond_sleep_forget(control);
+	sessiond_extend_forget(control);
 	if (control >= 0)
 		(void)close(control);
 
@@ -466,7 +468,7 @@ session_request(
 	}
 
 	/* The secret line after an ADMIN PASSWORD, erased unread. */
-	match = sessiond_admin_secret(line);
+	match = sessiond_admin_secret(control, line);
 	if (match) {
 		sessiond_fds_close(&fds);
 		return 0;
@@ -483,7 +485,7 @@ session_request(
 	/* An admin action, which alone may take descriptors. */
 	match = strncmp(line, "ADMIN ", 6);
 	if (match == 0) {
-		sessiond_admin_request(line + 6, cut, &fds);
+		sessiond_admin_request(control, line + 6, cut, &fds);
 		return 0;
 	}
 
@@ -497,6 +499,13 @@ session_request(
 		return 0;
 	}
 
+	/* RDP user registration status or update. */
+	match = strncmp(line, "RDPUSER ", 8);
+	if (match == 0) {
+		sessiond_rdp_user(account, control, line + 8);
+		return 0;
+	}
+
 	/* Power Off or Restart. */
 	match = strncmp(line, "POWER ", 6);
 	if (match == 0) {
@@ -504,18 +513,39 @@ session_request(
 		return 0;
 	}
 
+	/* One-shot RDP virtual extended display credential request. */
+	match = strcmp(line, "EXTEND_PREPARE");
+	if (match == 0) {
+		char ext_user[64];
+		char ext_pass[64];
+		unsigned rdp_port = 0U;
+		char reply[192];
+		int n;
+		if (sessiond_extend_prepare(account, control, ext_user, sizeof(ext_user),
+					    ext_pass, sizeof(ext_pass), &rdp_port) == 0)
+			n = snprintf(reply, sizeof(reply), "EXTEND_OK %s %s %u\n",
+				     ext_user, ext_pass, rdp_port);
+		else
+			n = snprintf(reply, sizeof(reply), "EXTEND_FAIL\n");
+		if (n > 0)
+			(void)write(control, reply, (size_t)n);
+		memset(ext_pass, 0, sizeof(ext_pass));
+		memset(reply, 0, sizeof(reply));
+		return 0;
+	}
+
 	/* The lock screen shows, or has gone (a session started again after a crash starts with it then). */
 	match = strcmp(line, "LOCKED");
 	if (match == 0) {
 		daemon->session_locked = 1;
-		sessiond_admin_lock(1);
+		sessiond_admin_lock(control, 1);
 		sessiond_log("SESSIOND SESSION locked user=%s", account->passwd.pw_name);
 		return 0;
 	}
 	match = strcmp(line, "UNLOCKED");
 	if (match == 0) {
 		daemon->session_locked = 0;
-		sessiond_admin_lock(0);
+		sessiond_admin_lock(control, 0);
 		sessiond_log("SESSIOND SESSION unlocked user=%s", account->passwd.pw_name);
 		return 0;
 	}
@@ -758,6 +788,13 @@ session_child(
 
 	/* The system bar reaches networkd through the group its socket admits. */
 	session_network_group();
+
+	/*
+	 * Give the session compositor urgent scheduling priority so input
+	 * and frame composition are not starved by client threads; apps
+	 * spawned by the compositor reset their own nice value to 0.
+	 */
+	(void)setpriority(PRIO_PROCESS, 0, -10);
 
 	/* The user's ids, which leave root behind. */
 	error = setgid(account->passwd.pw_gid);

@@ -39,7 +39,8 @@
  * Out starts while the session still shows).
  */
 #define SESSIOND_SEAT_FD	4
-#define SESSIOND_SEAT_SOCKETS	4U
+#define SESSIOND_SEAT_SOCKETS	48U
+#define SESSIOND_RDP_SOCKET	"/run/sessiond-rdp.sock"
 
 /* The longest line of the greeter's protocol, and the longest user name. */
 #define SESSIOND_LINE_MAX	512U
@@ -178,6 +179,14 @@ void sessiond_sleep_forget(int control);
 
 /* A session's SERVICE request (service.c). */
 void sessiond_service(const struct sessiond_account *account, int control, const char *arguments);
+void sessiond_rdp_user(const struct sessiond_account *account, int control, const char *arguments);
+
+/* A session's ADMIN requests: */
+/* One-shot RDP extend credentials and attachment (seat.c). */
+int sessiond_extend_prepare(const struct sessiond_account *account, int control, char *out_user, size_t user_cap, char *out_pass, size_t pass_cap, unsigned *out_port);
+int sessiond_extend_lookup(const char *extend_user, uint8_t out_nt_hash[16]);
+int sessiond_extend_consume(const char *extend_user, uint32_t width, uint32_t height, int *out_rdp_fd);
+void sessiond_extend_forget(int control);
 
 /*
  * A session's ADMIN requests: the admin actions run as root once the
@@ -185,11 +194,11 @@ void sessiond_service(const struct sessiond_account *account, int control, const
  * session; lock follows its lock screen; tick runs out what waits.
  */
 void sessiond_admin_begin(int control, const struct sessiond_account *account, int locked);
-int sessiond_admin_secret(char *line);
-void sessiond_admin_request(const char *arguments, int cut, struct sessiond_fds *fds);
-void sessiond_admin_lock(int locked);
+int sessiond_admin_secret(int control, char *line);
+void sessiond_admin_request(int control, const char *arguments, int cut, struct sessiond_fds *fds);
+void sessiond_admin_lock(int control, int locked);
 void sessiond_admin_tick(void);
-void sessiond_admin_end(void);
+void sessiond_admin_end(int control);
 int sessiond_admin_greeter_reply(const char *arguments, char *reply, size_t size);
 
 #endif

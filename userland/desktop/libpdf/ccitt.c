@@ -6,26 +6,27 @@
  */
 
 /*
- * The CCITTFaxDecode filter of libpdf's reader (stage 3 of design-pdf.md):
- * the bilevel images of scanned pages and of some bitmap fonts, coded as in
- * ITU-T T.4 (Group 3: one-dimensional, or mixed with two-dimensional rows)
- * and T.6 (Group 4: every row two-dimensional).
+ * The CCITTFaxDecode filter of libpdf's reader: the bilevel images of
+ * scanned pages and of some bitmap fonts, coded as in ITU-T T.4
+ * (Group 3: one-dimensional, or mixed with two-dimensional rows) and
+ * T.6 (Group 4: every row two-dimensional).
  *
- * A row is decoded into its changing elements: the places where the colour
- * changes, starting from white at the left edge.  A one-dimensional row is
- * a sequence of run lengths, white and black in turn, each a Huffman code
- * of T.4.  A two-dimensional row is coded against the row above (the
- * reference row) with the pass, horizontal and vertical modes.  The row
- * then becomes one packed row of the output, 0 for black unless
- * /BlackIs1, and the reference for the next row.
+ * A row is decoded into its changing elements: the places where the
+ * colour changes, starting from white at the left edge.  A
+ * one-dimensional row is a sequence of run lengths, white and black
+ * in turn, each a Huffman code of T.4.  A two-dimensional row is
+ * coded against the row above (the reference row) with the pass,
+ * horizontal and vertical modes.  The row then becomes one packed row
+ * of the output, 0 for black unless /BlackIs1, and the reference for
+ * the next row.
  *
- * Between rows the decoder follows what readers of PDF accept: fill bits
- * and an end-of-line code, byte alignment, the one- or two-dimensional tag
- * of mixed data, and the end-of-block code.  A damaged row ends the decode,
- * keeping the rows before it, unless the data has end-of-line codes and
- * /DamagedRowsBeforeError allows more damage, in which case the decoder
- * finds the next end-of-line and goes on.  Rows /Rows asks for and the data
- * does not hold are white.
+ * Between rows the decoder follows what readers of PDF accept: fill
+ * bits and an end-of-line code, byte alignment, the one- or
+ * two-dimensional tag of mixed data, and the end-of-block code.  A
+ * damaged row ends the decode, keeping the rows before it, unless the
+ * data has end-of-line codes and /DamagedRowsBeforeError allows more
+ * damage, in which case the decoder finds the next end-of-line and
+ * goes on.  Rows /Rows asks for and the data does not hold are white.
  */
 
 #include <errno.h>
@@ -37,36 +38,40 @@
 #include "internal.h"
 
 /* The longest run-length code, and so the width of the run tables' index, in bits. */
-#define CCITT_RUN_BITS 13
-#define CCITT_RUN_TABLE (1UL << CCITT_RUN_BITS)
+#define CCITT_RUN_BITS		13
+#define CCITT_RUN_TABLE		(1UL << CCITT_RUN_BITS)
 
 /* The longest mode code (the vertical modes of three), and so the width of the mode table's index. */
-#define CCITT_MODE_BITS 7
-#define CCITT_MODE_TABLE (1UL << CCITT_MODE_BITS)
+#define CCITT_MODE_BITS		7
+#define CCITT_MODE_TABLE	(1UL << CCITT_MODE_BITS)
 
 /* The end-of-line code, eleven zeros and a one, and its length. */
-#define CCITT_EOL 0x001UL
-#define CCITT_EOL_BITS 12
+#define CCITT_EOL		0x001UL
+#define CCITT_EOL_BITS		12
 
 /* Two end-of-line codes in a row, which end a block of byte-aligned rows. */
-#define CCITT_EOL_TWICE 0x001001UL
-#define CCITT_EOL_TWICE_BITS 24
+#define CCITT_EOL_TWICE		0x001001UL
+#define CCITT_EOL_TWICE_BITS	24
 
 /* The widest row the decoder takes, the widest image side. */
-#define CCITT_COLUMNS_MAX PDF_IMAGE_SIDE_MAX
+#define CCITT_COLUMNS_MAX	PDF_IMAGE_SIDE_MAX
 
 /* The room the changes of one row take beyond one change a column. */
-#define CCITT_CHANGES_SLACK 8
+#define CCITT_CHANGES_SLACK	8
 
 /* The first size of an output whose rows are not known. */
-#define CCITT_OUTPUT_INITIAL 65536
+#define CCITT_OUTPUT_INITIAL	65536
 
 /* The colours of a run and of the element a decode stands on. */
-#define CCITT_WHITE 0
-#define CCITT_BLACK 1
+#define CCITT_WHITE		0
+#define CCITT_BLACK		1
 
 /* The smallest run that is a make-up code: shorter runs are terminating codes, which end a run. */
-#define CCITT_MAKEUP_MIN 64
+#define CCITT_MAKEUP_MIN	64
+
+/* The pass and horizontal modes' codes (T.4 table 4). */
+#define CCITT_PASS_CODE		"0001"
+#define CCITT_HORIZONTAL_CODE	"001"
 
 /*
  * The modes of a two-dimensional row's codes.
@@ -79,10 +84,10 @@ enum ccitt_mode {
 };
 
 /*
- * One code of the T.4 tables as the recommendation prints it: its bits as
- * the characters 0 and 1, and the run length (or the vertical offset) it
- * stands for.  The tables below are read once per decode into the lookup
- * tables.
+ * One code of the T.4 tables as the recommendation prints it: its
+ * bits as the characters 0 and 1, and the run length (or the vertical
+ * offset) it stands for.  The tables below are read once per decode
+ * into the lookup tables.
  */
 struct ccitt_code {
 	const char *bits;
@@ -90,9 +95,9 @@ struct ccitt_code {
 };
 
 /*
- * One entry of a run lookup table: the run length a code starting with the
- * entry's index stands for, and the code's length in bits (0: no code
- * starts so).
+ * One entry of a run lookup table: the run length a code starting
+ * with the entry's index stands for, and the code's length in bits
+ * (0: no code starts so).
  */
 struct ccitt_run_entry {
 	unsigned short run;
@@ -100,9 +105,9 @@ struct ccitt_run_entry {
 };
 
 /*
- * One entry of the mode lookup table: the mode a code starting with the
- * entry's index stands for, the vertical offset of a vertical mode, and the
- * code's length in bits (0: no mode code starts so).
+ * One entry of the mode lookup table: the mode a code starting with
+ * the entry's index stands for, the vertical offset of a vertical
+ * mode, and the code's length in bits (0: no mode code starts so).
  */
 struct ccitt_mode_entry {
 	unsigned char mode;
@@ -111,18 +116,19 @@ struct ccitt_mode_entry {
 };
 
 /*
- * The state of one decode: the parameters, the coded bits and how many are
- * read, the lookup tables, the changes of the reference row and of the row
- * being decoded, and the output rows.
+ * The state of one decode: the parameters, the coded bits and how
+ * many are read, the lookup tables, the changes of the reference row
+ * and of the row being decoded, and the output rows.
  *
- * reference holds the reference row's changes in order, without an empty
- * run, then the row's width three times, so that a search for b1 and b2
- * always ends inside it.  coding holds the changes of the row being
- * decoded; each is at least the one before it.  end_of_line is whether the
- * data has end-of-line codes (the parameter, or the first code seen), and
- * two_dimensional whether the next row of mixed data is coded
- * two-dimensionally.  The output grows by whole rows, the rows decoded
- * counted in rows_done; damaged counts the damaged rows passed over.
+ * reference holds the reference row's changes in order, without an
+ * empty run, then the row's width three times, so that a search for
+ * b1 and b2 always ends inside it.  coding holds the changes of the
+ * row being decoded; each is at least the one before it.  end_of_line
+ * is whether the data has end-of-line codes (the parameter, or the
+ * first code seen), and two_dimensional whether the next row of mixed
+ * data is coded two-dimensionally.  The output grows by whole rows,
+ * the rows decoded counted in rows_done; damaged counts the damaged
+ * rows passed over.
  */
 struct ccitt_decoder {
 	const struct pdf_ccitt_parameters *parameters;
@@ -216,10 +222,6 @@ static const struct ccitt_code ccitt_vertical_codes[] = {
 	{ "010", -1 }, { "000010", -2 }, { "0000010", -3 }
 };
 
-/* The pass and horizontal modes' codes (T.4 table 4). */
-#define CCITT_PASS_CODE "0001"
-#define CCITT_HORIZONTAL_CODE "001"
-
 static void build_run_table(struct ccitt_run_entry *table, const struct ccitt_code *codes, size_t count);
 static void build_mode_table(struct ccitt_mode_entry *table);
 static void put_mode(struct ccitt_mode_entry *table, const char *bits, enum ccitt_mode mode, int offset);
@@ -241,12 +243,12 @@ static int skip_to_end_of_line(struct ccitt_decoder *decoder);
 static int reserve_rows(struct ccitt_decoder *decoder, size_t rows);
 
 /*
- * Decodes CCITT fax data (Group 3 or Group 4) into packed rows of one bit
- * a pixel, each row starting on a byte.
+ * Decodes CCITT fax data (Group 3 or Group 4) into packed rows of one
+ * bit a pixel, each row starting on a byte.
  *
- * Returns 0 with the rows in a new buffer the caller frees, PDF_EFORMAT
- * for parameters no image can be made of or data that holds no row,
- * ENOMEM when memory or the decode limit runs out.
+ * Returns 0 with the rows in a new buffer the caller frees,
+ * PDF_EFORMAT for parameters no image can be made of or data that
+ * holds no row, ENOMEM when memory or the decode limit runs out.
  */
 int
 pdf_ccitt_decode(
@@ -362,8 +364,8 @@ pdf_ccitt_decode(
 
 /*
  * Enters the codes of a table into a lookup table indexed by the next
- * CCITT_RUN_BITS bits: every index that starts with a code's bits gives
- * that code.
+ * CCITT_RUN_BITS bits: every index that starts with a code's bits
+ * gives that code.
  */
 static void
 build_run_table(
@@ -459,8 +461,9 @@ code_value(
 }
 
 /*
- * Reports the next bits of the data (at most 24) without reading them,
- * the first the most significant; bits past the end read as zero.
+ * Reports the next bits of the data (at most 24) without reading
+ * them, the first the most significant; bits past the end read as
+ * zero.
  */
 static unsigned long
 peek_bits(
@@ -500,8 +503,8 @@ eat_bits(
 }
 
 /*
- * Decodes rows until the data, the end-of-block code or the rows asked for
- * end, or until damage the parameters do not allow.
+ * Decodes rows until the data, the end-of-block code or the rows
+ * asked for end, or until damage the parameters do not allow.
  *
  * Returns 0 (the rows decoded are in the output), or ENOMEM.
  */
@@ -571,9 +574,9 @@ decode_rows(
 }
 
 /*
- * Passes over the zero fill and the end-of-line code the data may start
- * with (which says that the data has them), and reads the first row's tag
- * of mixed data.
+ * Passes over the zero fill and the end-of-line code the data may
+ * start with (which says that the data has them), and reads the first
+ * row's tag of mixed data.
  */
 static void
 start_data(
@@ -605,10 +608,11 @@ start_data(
 }
 
 /*
- * Decodes a one-dimensional row: runs of white and black in turn, from a
- * white one, until the row's width.
+ * Decodes a one-dimensional row: runs of white and black in turn,
+ * from a white one, until the row's width.
  *
- * Returns 0, or PDF_EFORMAT for a damaged row (its changes so far kept).
+ * Returns 0, or PDF_EFORMAT for a damaged row (its changes so far
+ * kept).
  */
 static int
 decode_one_dimensional(
@@ -650,16 +654,17 @@ decode_one_dimensional(
 }
 
 /*
- * Decodes a two-dimensional row against the reference row: each mode code
- * moves a0, the element the decode stands on, along the row.
+ * Decodes a two-dimensional row against the reference row: each mode
+ * code moves a0, the element the decode stands on, along the row.
  *
- * a0 starts on an imaginary white element before the row.  The pass mode
- * moves a0 under b2 in the same colour.  The horizontal mode codes the two
- * runs from a0 as one-dimensional runs.  A vertical mode puts the next
- * change a1 at b1 moved by up to three elements, and a0 on it in the other
- * colour.
+ * a0 starts on an imaginary white element before the row.  The pass
+ * mode moves a0 under b2 in the same colour.  The horizontal mode
+ * codes the two runs from a0 as one-dimensional runs.  A vertical
+ * mode puts the next change a1 at b1 moved by up to three elements,
+ * and a0 on it in the other colour.
  *
- * Returns 0, or PDF_EFORMAT for a damaged row (its changes so far kept).
+ * Returns 0, or PDF_EFORMAT for a damaged row (its changes so far
+ * kept).
  */
 static int
 decode_two_dimensional(
@@ -759,11 +764,12 @@ decode_two_dimensional(
 }
 
 /*
- * Reads one run of a colour: make-up codes (runs of 64 and more), which
- * add up, then the terminating code (a run under 64), which ends it.
+ * Reads one run of a colour: make-up codes (runs of 64 and more),
+ * which add up, then the terminating code (a run under 64), which
+ * ends it.
  *
- * Returns 0, or PDF_EFORMAT for bits that are no code of the colour, a
- * code past the data's end, or a run far longer than any row.
+ * Returns 0, or PDF_EFORMAT for bits that are no code of the colour,
+ * a code past the data's end, or a run far longer than any row.
  */
 static int
 read_run(
@@ -813,10 +819,10 @@ read_run(
  * colour opposite a0's, and b2, the change after it.
  *
  * search is where the last search stood: a0 only moves right within a
- * row, so a change at or left of a0 is passed for good.  The reference
- * row's changes alternate from a change to black, so the colour a change
- * turns to is its index's parity; the row's width three times at the end
- * stops every search.
+ * row, so a change at or left of a0 is passed for good.  The
+ * reference row's changes alternate from a change to black, so the
+ * colour a change turns to is its index's parity; the row's width
+ * three times at the end stops every search.
  */
 static void
 find_b1_b2(
@@ -849,8 +855,8 @@ find_b1_b2(
 /*
  * Adds a change to the row being decoded.
  *
- * Returns 0, or PDF_EFORMAT for a change left of the one before it or one
- * more than a row can have.
+ * Returns 0, or PDF_EFORMAT for a change left of the one before it or
+ * one more than a row can have.
  */
 static int
 add_change(
@@ -977,9 +983,9 @@ paint_span(
 }
 
 /*
- * Makes the row just decoded the next row's reference: its changes without
- * an empty run (two equal changes) or a change at the row's end, then the
- * row's width three times.
+ * Makes the row just decoded the next row's reference: its changes
+ * without an empty run (two equal changes) or a change at the row's
+ * end, then the row's width three times.
  */
 static void
 make_reference(
@@ -1019,9 +1025,9 @@ make_reference(
  * code, the byte alignment, mixed data's tag of the next row, and the
  * end-of-block code, which finishes the decode.
  *
- * With byte alignment and no end-of-line codes, zero fill is not passed
- * over, since the last bits of a row and the first of the next may be
- * zeros that look like an end-of-line.
+ * With byte alignment and no end-of-line codes, zero fill is not
+ * passed over, since the last bits of a row and the first of the next
+ * may be zeros that look like an end-of-line.
  */
 static void
 between_rows(

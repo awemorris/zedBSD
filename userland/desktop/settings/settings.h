@@ -257,6 +257,7 @@ enum se_page_id {
 	SE_PAGE_TOUCHPAD,
 	SE_PAGE_PRINTERS,
 	SE_PAGE_SHARING,
+	SE_PAGE_REMOTE_DESKTOP,
 	SE_PAGE_USERS,
 	SE_PAGE_SECURITY_KEYS,
 	SE_PAGE_UPDATES,
@@ -570,6 +571,23 @@ struct se_sharing {
 };
 
 /*
+ * The Remote Desktop page (page-remote-desktop.c): rdpd service state,
+ * toggle request, and session user NTLM registration form.
+ */
+struct se_remote_desktop {
+	struct kl_rdp_state state;
+	int asked;
+	uint32_t request;
+	uint32_t user_request;
+	struct kl_field password;
+	int focused;
+	char message[SE_MESSAGE];
+	int message_bad;
+	char user_message[SE_MESSAGE];
+	int user_message_bad;
+};
+
+/*
  * The Display page (ws113-p006, page-display.c): the displays and the mode
  * the desktop last told, the draft the page edits (the places and the mode
  * the user arranged, apart from the desktop's until Apply), whether the
@@ -633,9 +651,19 @@ struct se_display {
 	unsigned card_seconds;
 	char resolution_message[SE_MESSAGE];
 	int resolution_bad;
+	unsigned scale_told[KL_DISPLAYS_MAX];
+	struct kl_display_scale scale[KL_DISPLAYS_MAX];
+	uint32_t scale_request;
+	char scale_message[SE_MESSAGE];
+	int scale_bad;
 	char message[SE_MESSAGE];
 	int message_bad;
 	int taken;
+	struct kl_network_display network_displays[KL_NETWORK_DISPLAYS_MAX];
+	size_t network_count;
+	int netdisp_confirm_open;
+	size_t netdisp_confirm_index;
+	uint32_t netdisp_request;
 };
 
 /* The Printers page's fields (ws145-p004): the address, the port, the path or queue; an edit's name and path or queue (ws177-p025). */
@@ -1240,6 +1268,13 @@ struct se_look {
 struct se_sound {
 	int live;
 	struct kl_audio_state state;
+	struct kl_audio_device devices[KL_AUDIO_DEVICES_MAX];
+	size_t device_count;
+	uint32_t output_id;
+	uint32_t input_id;
+	struct kl_audio_format_info formats[KL_AUDIO_FORMATS_MAX];
+	size_t format_count;
+	struct kl_audio_format_info active_format;
 	int value;
 	int muted;
 	int dragging;
@@ -1288,10 +1323,11 @@ struct se_touch_scroll {
  * One lives for the whole run.
  */
 struct se_app {
-	/* The fonts, the window's size, the time of the input being handled, and whether a new frame is due. */
+	/* The fonts, the window's size and scale, the time of the input being handled, and whether a new frame is due. */
 	struct kl_text *text;
 	int width;
 	int height;
+	unsigned scale;
 	uint64_t now;
 	int dirty;
 
@@ -1424,6 +1460,7 @@ struct se_app {
 
 	/* The Sharing page's Remote Login (ws089-p025). */
 	struct se_sharing sharing;
+	struct se_remote_desktop remote_desktop;
 	struct se_display display;
 
 	/* The Printers page (ws145-p004). */
@@ -1539,6 +1576,12 @@ int se_languages_key(struct se_app *app, const struct se_event *event);
 int se_languages_result(struct se_app *app, uint32_t request, int error);
 void se_sharing_poll(struct se_app *app);
 int se_sharing_result(struct se_app *app, uint32_t request, int error);
+int se_remote_desktop_draw(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width);
+void se_remote_desktop_press(struct se_app *app, int index);
+int se_remote_desktop_key(struct se_app *app, const struct se_event *event);
+void se_remote_desktop_poll(struct se_app *app);
+int se_remote_desktop_result(struct se_app *app, uint32_t request, int error);
+void se_remote_desktop_close(struct se_app *app);
 int se_printers_draw(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width);
 void se_printers_press(struct se_app *app, int index);
 int se_printers_key(struct se_app *app, const struct se_event *event);
@@ -1587,6 +1630,7 @@ void se_fields_close(void);
 void se_fields_begin(uint64_t now_us);
 int se_fields_end(uint64_t now_us);
 void se_fields_input(const struct se_event *event);
+void se_fields_set_scale(unsigned scale);
 struct kl_ui *se_fields_ui(void);
 int se_field_key(struct kl_field *field, const struct se_event *event);
 unsigned se_field_draw(struct se_app *app, struct kl_canvas *canvas, struct kl_field *field, const struct kl_rect *rect, const char *placeholder, unsigned kind, int focused);
@@ -1633,6 +1677,9 @@ void se_power_drag(struct se_app *app, int index, int x, unsigned phase);
 /* The sound's volume (sound.c, ws100-p005), and its page's controls (hit indices). */
 #define SE_SOUND_VOLUME		6
 #define SE_SOUND_MUTE		7
+#define SE_SOUND_OUTPUT_BASE	100
+#define SE_SOUND_INPUT_BASE	200
+#define SE_SOUND_FORMAT_BASE	300
 void se_sound_open(struct se_app *app);
 void se_sound_poll(struct se_app *app, uint64_t now);
 int se_sound_wait(const struct se_app *app);

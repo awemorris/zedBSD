@@ -23,6 +23,7 @@
 
 struct kwl_rdp {
 	int fd;
+	int wake_fd;
 	VkDevice device;
 	VkPhysicalDevice physical;
 	VkQueue queue;
@@ -43,6 +44,11 @@ struct kwl_rdp {
 	uint8_t *u_plane;
 	uint8_t *v_plane;
 	unsigned force_key;
+	unsigned refine_key;
+	unsigned need_refine;
+	unsigned pending_frame;
+	uint64_t last_send_ms;
+	uint64_t last_hash;
 	int closed;
 	uint8_t ctrl_buf[KWL_RDP_CTRL_HDR_SIZE];
 	size_t ctrl_used;
@@ -52,6 +58,7 @@ static uint32_t find_mem_type(VkPhysicalDevice physical, uint32_t filter, VkMemo
 static void rdp_destroy_targets(struct kwl_rdp *rdp);
 static int rdp_create_targets(struct kwl_rdp *rdp, uint32_t width, uint32_t height);
 static void bgra_to_i420(const uint8_t *bgra, uint32_t width, uint32_t height, uint8_t *y_out, uint8_t *u_out, uint8_t *v_out);
+static uint64_t rdp_frame_hash(const uint8_t *y, size_t y_len, const uint8_t *u, const uint8_t *v, size_t uv_len);
 static int write_all_fd(int fd, const uint8_t *buf, size_t len);
 
 static uint32_t
@@ -248,6 +255,7 @@ kwl_rdp_open(
 	if (rdp == NULL)
 		return ENOMEM;
 	rdp->fd = server->rdp_fd;
+	rdp->wake_fd = server->wake[1];
 	rdp->device = (VkDevice)device;
 	rdp->physical = (VkPhysicalDevice)physical;
 	rdp->queue = (VkQueue)queue;
@@ -388,6 +396,40 @@ bgra_to_i420(
 	}
 }
 
+static uint64_t
+rdp_frame_hash(
+	const uint8_t *y,
+	size_t y_len,
+	const uint8_t *u,
+	const uint8_t *v,
+	size_t uv_len)
+{
+	uint64_t h;
+	const uint64_t *p;
+	size_t n;
+	size_t i;
+
+	h = 14695981039346656037ULL;
+	p = (const uint64_t *)y;
+	n = y_len / sizeof(uint64_t);
+	for (i = 0U; i < n; i++) {
+		h ^= p[i];
+		h *= 1099511628211ULL;
+	}
+	p = (const uint64_t *)u;
+	n = uv_len / sizeof(uint64_t);
+	for (i = 0U; i < n; i++) {
+		h ^= p[i];
+		h *= 1099511628211ULL;
+	}
+	p = (const uint64_t *)v;
+	for (i = 0U; i < n; i++) {
+		h ^= p[i];
+		h *= 1099511628211ULL;
+	}
+	return h;
+}
+
 static int
 write_all_fd(
 	int fd,
@@ -454,6 +496,20 @@ kwl_rdp_encode_and_send(
 		return 0;
 	if (width != rdp->width || height != rdp->height)
 		return 0;
+	{
+		struct pollfd pfd;
+		pfd.fd = rdp->fd;
+		pfd.events = POLLOUT;
+		pfd.revents = 0;
+		if (poll(&pfd, 1, 0) == 0) {
+			rdp->force_key = 1U;
+			__atomic_store_n(&rdp->pending_frame, 1U, __ATOMIC_RELEASE);
+			if (rdp->wake_fd >= 0)
+				kwl_thread_wake(rdp->wake_fd);
+			return 0;
+		}
+	}
+	__atomic_store_n(&rdp->pending_frame, 0U, __ATOMIC_RELEASE);
 	vkResetFences(rdp->device, 1U, &rdp->copy_fence);
 	vkResetCommandBuffer(rdp->cmd_buf, 0U);
 	memset(&begin, 0, sizeof(begin));
@@ -485,6 +541,22 @@ kwl_rdp_encode_and_send(
 	vkCmdCopyImageToBuffer(rdp->cmd_buf, (VkImage)image,
 			       VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
 			       rdp->staging, 1U, &region);
+
+	/* Restores PRESENT_SRC_KHR so subsequent partial-damage passes can load it. */
+	memset(&barrier, 0, sizeof(barrier));
+	barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+	barrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+	barrier.newLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+	barrier.srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+	barrier.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+	barrier.image = (VkImage)image;
+	barrier.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+	barrier.subresourceRange.levelCount = 1U;
+	barrier.subresourceRange.layerCount = 1U;
+	vkCmdPipelineBarrier(rdp->cmd_buf,
+			     VK_PIPELINE_STAGE_TRANSFER_BIT,
+			     VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+			     0U, 0U, NULL, 0U, NULL, 1U, &barrier);
 	vres = vkEndCommandBuffer(rdp->cmd_buf);
 	if (vres != VK_SUCCESS)
 		return EIO;
@@ -512,6 +584,10 @@ kwl_rdp_encode_and_send(
 	if (rdp->force_key != 0U)
 		send_flags = MEDIA_ENCODE_FORCE_KEY;
 	rdp->force_key = 0U;
+	if (__atomic_exchange_n(&rdp->refine_key, 0U, __ATOMIC_ACQ_REL) != 0U) {
+		send_flags |= MEDIA_ENCODE_FORCE_KEY | MEDIA_ENCODE_HIGH_QUALITY;
+		__atomic_store_n(&rdp->need_refine, 0U, __ATOMIC_RELEASE);
+	}
 	err = media_encoder_send(rdp->encoder, &pic, (int64_t)pts_us, send_flags);
 	if (err != 0)
 		return err;
@@ -519,6 +595,23 @@ kwl_rdp_encode_and_send(
 	err = media_encoder_receive(rdp->encoder, 0U, &pkt);
 	if (err != 0 || pkt.data == NULL || pkt.size == 0U)
 		return err;
+	if ((send_flags & MEDIA_ENCODE_HIGH_QUALITY) == 0U) {
+		unsigned was_refine;
+		uint64_t h;
+		size_t y_len;
+		size_t uv_len;
+		y_len = (size_t)width * (size_t)height;
+		uv_len = y_len / 4U;
+		h = rdp_frame_hash(rdp->y_plane, y_len, rdp->u_plane, rdp->v_plane, uv_len);
+		was_refine = __atomic_load_n(&rdp->need_refine, __ATOMIC_ACQUIRE);
+		if (was_refine == 0U || h != rdp->last_hash) {
+			rdp->last_hash = h;
+			__atomic_store_n(&rdp->last_send_ms, kwl_milliseconds(), __ATOMIC_RELEASE);
+			__atomic_store_n(&rdp->need_refine, 1U, __ATOMIC_RELEASE);
+			if (was_refine == 0U && rdp->wake_fd >= 0)
+				kwl_thread_wake(rdp->wake_fd);
+		}
+	}
 	out_flags = 0U;
 	if ((pkt.flags & MEDIA_ENCODED_KEY) != 0U)
 		out_flags = KWL_RDP_FRAME_KEY;
@@ -575,6 +668,55 @@ kwl_rdp_poll(
 				rdp->force_key = 1U;
 		}
 	}
+	if (__atomic_load_n(&rdp->pending_frame, __ATOMIC_ACQUIRE) != 0U) {
+		struct pollfd pfd;
+		pfd.fd = rdp->fd;
+		pfd.events = POLLOUT;
+		pfd.revents = 0;
+		if (poll(&pfd, 1, 0) > 0) {
+			__atomic_store_n(&rdp->pending_frame, 0U, __ATOMIC_RELEASE);
+			server->dirty = 1U;
+		}
+	}
+	if (__atomic_load_n(&rdp->need_refine, __ATOMIC_ACQUIRE) != 0U) {
+		uint64_t now_ms;
+		uint64_t last_ms;
+		now_ms = kwl_milliseconds();
+		last_ms = __atomic_load_n(&rdp->last_send_ms, __ATOMIC_ACQUIRE);
+		if (now_ms >= last_ms && (now_ms - last_ms) >= 350U) {
+			__atomic_store_n(&rdp->need_refine, 0U, __ATOMIC_RELEASE);
+			__atomic_store_n(&rdp->refine_key, 1U, __ATOMIC_RELEASE);
+			server->dirty = 1U;
+		}
+	}
+}
+
+/* Returns ms until the idle high-quality refinement frame, or -1 if none pending. */
+int
+kwl_rdp_idle_timeout(
+	const struct kwl_server *server)
+{
+	const struct kwl_rdp *rdp;
+	uint64_t now_ms;
+	uint64_t last_ms;
+	uint64_t elapsed;
+	if (server == NULL || !server->headless || server->rdp == NULL)
+		return -1;
+	rdp = server->rdp;
+	if (rdp->closed)
+		return -1;
+	if (__atomic_load_n(&rdp->pending_frame, __ATOMIC_ACQUIRE) != 0U)
+		return 10;
+	if (__atomic_load_n(&rdp->need_refine, __ATOMIC_ACQUIRE) == 0U)
+		return -1;
+	now_ms = kwl_milliseconds();
+	last_ms = __atomic_load_n(&rdp->last_send_ms, __ATOMIC_ACQUIRE);
+	if (now_ms <= last_ms)
+		return 350;
+	elapsed = now_ms - last_ms;
+	if (elapsed >= 350U)
+		return 0;
+	return (int)(350U - elapsed);
 }
 
 /* Releases all headless Vulkan and encoder resources. */

@@ -6,16 +6,16 @@
  */
 
 /*
- * The encodings of libpdf's simple fonts (written by
- * plan/ws079/tests/make-encoding-tables.py; do not edit by hand).
+ * The encodings of libpdf's simple fonts.
  *
- * A simple font's one-byte codes name glyphs through an encoding: one of
- * the three base encodings of PDF, changed by a /Differences array of glyph
- * names.  The reader turns each code into a Unicode value, which the
- * font's Unicode character map, or a substitute font's, turns into a glyph.
- * The glyph names' values follow the Adobe Glyph List (BSD-3-Clause) for
- * the characters of the three encodings and of the Latin, Greek,
- * punctuation, currency, arrow and mathematical ranges.
+ * A simple font's one-byte codes name glyphs through an encoding: one
+ * of the three base encodings of PDF, changed by a /Differences array
+ * of glyph names.  The reader turns each code into a Unicode value,
+ * which the font's Unicode character map, or a substitute font's,
+ * turns into a glyph.  The glyph names' values follow the Adobe Glyph
+ * List (BSD-3-Clause) for the characters of the three encodings and
+ * of the Latin, Greek, punctuation, currency, arrow and mathematical
+ * ranges.
  */
 
 #include <stddef.h>

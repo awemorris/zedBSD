@@ -11,6 +11,9 @@ include mk/config.mk
 include mk/platform-$(PLATFORM)/defaults.mk
 include $(ZEDBSD_CONFIGMK)
 
+# Import KERN_MANPAGES
+include mk/kernel.mk
+
 ifeq ($(strip $(CONFIG_USERLAND_PROGRAMS)),)
 CONFIG_USERLAND_PROGRAMS := $(USERLAND_PROGRAMS)
 endif
@@ -31,6 +34,7 @@ ALL_PROGRAM_MAKEFILES := $(sort \
 	$(wildcard userland/base/*/*/Makefile) \
 	$(wildcard userland/desktop/*/Makefile) \
 	$(wildcard userland/desktop/*/*/Makefile) \
+	$(wildcard userland/packages/*/Makefile) \
 	$(wildcard userland/packages/*/*/Makefile) \
 	$(wildcard userland/x11/*/Makefile) \
 	$(wildcard userland/tests/*/Makefile))
@@ -55,8 +59,13 @@ PROGRAM_STAMPS := $(foreach d,$(PROGRAM_DIRS),$(BUILD)/packages/$(notdir $(patsu
 # absolute: a nested make runs in its package's directory, where a BUILD=
 # given on the command line as a relative path would name a directory in
 # the source tree.
-SUBMAKE_CONFIG := PLATFORM="$(PLATFORM)" STANDALONE_CONFIG="$(ZEDBSD_CONFIGMK)" BUILD="$(abspath $(BUILD))" \
-	STANDALONE_STATIC="$(CONFIG_USERLAND_STATIC)" STANDALONE_SINGLEBINARY="$(strip $(CONFIG_USERLAND_SINGLEBINARY))"
+SUBMAKE_CONFIG := \
+	PLATFORM="$(PLATFORM)" \
+	STANDALONE_CONFIG="$(ZEDBSD_CONFIGMK)" \
+	BUILD="$(abspath $(BUILD))" \
+	STANDALONE_STATIC="$(CONFIG_USERLAND_STATIC)" \
+	STANDALONE_SINGLEBINARY="$(strip $(CONFIG_USERLAND_SINGLEBINARY))" \
+	KERN_MANPAGES="$(KERN_MANPAGES)"
 
 # What a package built from an upstream release (userland/packages/) is told
 # besides: the programs this build selects, the platform's defaults among
@@ -169,6 +178,7 @@ $(BUILD)/packages/notes/.stamp:       $(KEILAND_COMMON_DEPS) $(BUILD)/packages/l
 $(BUILD)/packages/photos/.stamp:      $(KEILAND_COMMON_DEPS) $(BUILD)/packages/mediastorage/.stamp $(BUILD)/packages/preview/.stamp $(BUILD)/packages/libz-compat/.stamp
 $(BUILD)/packages/music/.stamp:       $(KEILAND_COMMON_DEPS) $(BUILD)/packages/libmedia/.stamp $(BUILD)/packages/libz-compat/.stamp $(BUILD)/packages/libpng-compat/.stamp $(BUILD)/packages/libjpeg-compat/.stamp $(BUILD)/packages/libgif-compat/.stamp
 $(BUILD)/packages/videoplayer/.stamp: $(KEILAND_COMMON_DEPS) $(BUILD)/packages/libmedia/.stamp
+$(BUILD)/packages/dispsink/.stamp:    $(KEILAND_COMMON_DEPS) $(BUILD)/packages/libmedia/.stamp $(BUILD)/packages/libssl-compat/.stamp $(BUILD)/packages/libcrypto-compat/.stamp
 $(BUILD)/packages/calendar/.stamp:    $(KEILAND_COMMON_DEPS)
 $(BUILD)/packages/mailer/.stamp:      $(KEILAND_COMMON_DEPS) $(BUILD)/packages/libssl-compat/.stamp $(BUILD)/packages/libcrypto-compat/.stamp
 $(BUILD)/packages/monitor/.stamp:     $(KEILAND_COMMON_DEPS)
@@ -238,3 +248,4 @@ $(BUILD)/packages/cairo/.stamp:         $(BUILD)/packages/pixman/.stamp $(BUILD)
 $(BUILD)/packages/pango/.stamp:         $(BUILD)/packages/glib/.stamp $(BUILD)/packages/fribidi/.stamp $(BUILD)/packages/harfbuzz/.stamp $(BUILD)/packages/fontconfig/.stamp $(BUILD)/packages/freetype/.stamp $(BUILD)/packages/cairo/.stamp
 $(BUILD)/packages/libxkbcommon/.stamp:  $(BUILD)/packages/xkeyboard-config/.stamp
 $(BUILD)/packages/gtk4/.stamp:          $(BUILD)/packages/glib/.stamp $(BUILD)/packages/cairo/.stamp $(BUILD)/packages/pango/.stamp $(BUILD)/packages/harfbuzz/.stamp $(BUILD)/packages/fribidi/.stamp $(BUILD)/packages/fontconfig/.stamp $(BUILD)/packages/freetype/.stamp $(BUILD)/packages/gdk-pixbuf/.stamp $(BUILD)/packages/libpng/.stamp $(BUILD)/packages/libtiff/.stamp $(BUILD)/packages/libjpeg-turbo/.stamp $(BUILD)/packages/libepoxy/.stamp $(BUILD)/packages/libxkbcommon/.stamp $(BUILD)/packages/graphene/.stamp $(BUILD)/packages/libwayland/.stamp $(BUILD)/packages/wayland-protocols/.stamp
+$(BUILD)/packages/chromium/.stamp:      $(BUILD)/packages/libkeiland/.stamp $(BUILD)/packages/libwayland/.stamp

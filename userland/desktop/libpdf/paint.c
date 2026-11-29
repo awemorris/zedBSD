@@ -6,15 +6,14 @@
  */
 
 /*
- * The writer's compressed painting (ws216-p002, plan/ws216/phase002/phase.md
- * section 2): the pages' content compressed with Flate, and the grains that
- * Notes' pencil paints with.
+ * The writer's compressed painting: the pages' content compressed
+ * with Flate, and the grains that Notes' pencil paints with.
  *
  * Both compress through libz-compat's deflate (update.c's
- * pdf_writer_pack()), which the writer itself (writer.c) does not link: a
- * program that only writes plain pages does without the compressor.  Each
- * call here gives the writer the compressor, which it then also uses for
- * the colour images of the grains' patterns.
+ * pdf_writer_pack()), which the writer itself (writer.c) does not
+ * link: a program that only writes plain pages does without the
+ * compressor.  Each call here gives the writer the compressor, which
+ * it then also uses for the colour images of the grains' patterns.
  */
 
 #include <errno.h>

@@ -60,24 +60,43 @@ struct rdp_tab {
 	uint32_t *pixels;
 	uint32_t fb_width;
 	uint32_t fb_height;
+	uint32_t view_width;
+	uint32_t view_height;
 	int has_frame;
 	int news;
 	int closed;
 	int ended;
 	int refused;
 	int resize_enabled;
+	int target_mode;
 	uint32_t wanted_width;
 	uint32_t wanted_height;
 	int wanted_resize;
 	struct rdp_tab_input inputs[RDP_TAB_INPUTS];
 	unsigned input_count;
 	double wheel_y;
+	int touch_active[2];
+	int32_t touch_id[2];
+	int32_t touch_start_x[2];
+	int32_t touch_start_y[2];
+	int32_t touch_x[2];
+	int32_t touch_y[2];
+	int touch_pressed_left;
+	int touch_two_finger;
+	int touch_two_done;
+	int touch_moved_far;
+	int32_t touch_two_last_y;
+	int32_t touch_wheel_accum_y;
+	uint64_t touch_two_start_us;
+	uint16_t touch_last_px;
+	uint16_t touch_last_py;
 };
 
 int rdp_tab_create(const char *host, uint32_t width, uint32_t height,
 		   int resize_enabled, struct kl_app *app, uint32_t post_id,
 		   struct rdp_tab **out);
 void rdp_tab_attach_waker(struct rdp_tab *tab, struct kl_socket_waker *waker);
+void rdp_tab_set_target_mode(struct rdp_tab *tab, int target_mode);
 void rdp_tab_release(struct rdp_tab *tab);
 void rdp_tab_set_status(struct rdp_tab *tab, const char *status);
 int rdp_tab_put_frame(struct rdp_tab *tab, const uint32_t *pixels,

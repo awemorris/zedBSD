@@ -130,6 +130,10 @@
 		kl_system_sharing_get_state;
 		kl_system_sharing_set_ssh;
 		kl_system_sharing_query;
+		kl_system_sharing_get_rdp_state;
+		kl_system_sharing_set_rdp;
+		kl_system_sharing_query_rdp;
+		kl_system_sharing_add_rdp_user;
 		kl_system_notify;
 		kl_system_notify_withdraw;
 		kl_system_notify_lock;
@@ -179,6 +183,9 @@
 		kl_system_displays_reset_resolution;
 		kl_system_displays_scale;
 		kl_system_displays_set_scale;
+		kl_system_displays_network_get;
+		kl_system_displays_connect_network;
+		kl_system_displays_disconnect_network;
 		kl_system_machine_query;
 		kl_system_machine_known;
 		kl_system_machine_serial;
@@ -197,7 +204,13 @@
 		kl_system_network_get_dns;
 		kl_system_network_get_saved;
 		kl_system_audio_get_state;
+		kl_system_audio_get_devices;
+		kl_system_audio_get_route;
+		kl_system_audio_get_formats;
+		kl_system_audio_get_format;
 		kl_system_audio_set_volume;
+		kl_system_audio_set_route;
+		kl_system_audio_set_format;
 		kl_system_audio_feedback;
 		kl_system_power_get_state;
 		kl_system_power_action;
@@ -478,6 +491,7 @@
 		kl_window_fullscreen;
 		kl_window_set_content_type;
 		kl_window_set_opaque;
+		kl_window_set_cursor_hidden;
 		kl_window_dispatch_fds;
 		kl_clock_us;
 		kl_window_set_menu;

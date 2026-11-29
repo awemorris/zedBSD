@@ -53,7 +53,9 @@
  * typed surface message of its own), and the size of a uniform texel
  * buffer (textureSize of a samplerBuffer): the sampler's resinfo of level
  * 0 on its SURFTYPE_BUFFER surface, whose first value is the element
- * count.
+ * count, and modules of several functions (the calls inlined before the
+ * parse, as a generator that does not inline them leaves them: Skia's
+ * SkSL keeps its helper functions with pointer parameters).
  *
  * Procedure referenced: Mesa 26.2.6
  * src/intel/compiler/brw/brw_nir_lower_texture.c (the size of a buffer

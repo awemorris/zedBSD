@@ -85,7 +85,10 @@
 #define PAGE_ID_KEY_PASTE	87U
 #define PAGE_ID_KEY_SAVE	88U
 #define PAGE_ID_KEY_PUBLIC_AREA	89U
+#define PAGE_ID_HOST_RDP_PASS	90U
 #define PAGE_ID_HOST_FIELD	96U
+#define PAGE_ID_EXTDISP_DISCONNECT	127U
+#define PAGE_ID_EXTDISP_CONNECT		128U
 
 /* The layout: the margin round the panels, the sidebar's width, a pane's padding and the gap between cards, in pixels. */
 #define PAGE_MARGIN		12
@@ -141,17 +144,30 @@
 #define PAGE_ICON_PIXELS	16
 
 /*
- * The fields of a host's form: Host, HostName, Port, User and
+ * The fields of a host's form: Host, UseRDP, HostName, Port, User and
  * RemoteCommand, then the X11 lines from PAGE_HOST_X11 (ForwardX11,
  * ForwardX11Trusted, ForwardX11Timeout, X11RootWindow, X11WindowTabify;
  * only for a program that forwards X11).  Then the most of a block's
  * other lines shown.
  */
+#ifdef __ANDROID__
 #define PAGE_HOST_FIELDS	10U
+#else
+#define PAGE_HOST_FIELDS	11U
+#endif
 #define PAGE_HOST_NAME		0U
-#define PAGE_HOST_PORT		2U
-#define PAGE_HOST_COMMAND	4U
-#define PAGE_HOST_X11		5U
+#define PAGE_HOST_USE_RDP	1U
+#define PAGE_HOST_ADDRESS	2U
+#define PAGE_HOST_PORT		3U
+#define PAGE_HOST_COMMAND	5U
+#define PAGE_HOST_X11		6U
+#define PAGE_HOST_X11_FORWARD	6U
+#define PAGE_HOST_X11_TRUSTED	7U
+#define PAGE_HOST_X11_TIMEOUT	8U
+#define PAGE_HOST_X11_ROOT	9U
+#ifndef __ANDROID__
+#define PAGE_HOST_X11_TABIFY	10U
+#endif
 #define PAGE_OTHER_LINES	40U
 
 /* The longest line of the Hosts pane's words (a host's title, a line shown), with its NUL. */
@@ -282,6 +298,8 @@ struct page_state {
 	unsigned hosts_filled;
 	struct kl_field host_fields[PAGE_HOST_FIELDS];
 	char host_filled[PAGE_HOST_FIELDS][KL_FIELD_MAX];
+	struct kl_field host_rdp_password;
+	char host_rdp_password_filled[KL_FIELD_MAX];
 	struct kl_field host_new;
 	struct kl_field identity_new;
 	struct kl_field forward_listen;
@@ -325,14 +343,17 @@ struct page_state {
 	int known_read;
 	unsigned remove_line;
 	struct page_message known_message;
+
+	/* Extended Display: last action status/error message. */
+	struct page_message extdisp_message;
 };
 
 /* The page (large: the known hosts and the host's fields; one for the run). */
 static struct page_state page;
 
 /* The panes' names and icons, in their order. */
-static const char *const page_pane_names[TERMINAL_PANES] = { "Hosts", "Appearance", "Behavior", "Keys" };
-static const enum kl_icon page_pane_icons[TERMINAL_PANES] = { KL_ICON_COMPUTER, KL_ICON_PALETTE, KL_ICON_KEYBOARD, KL_ICON_LOCK };
+static const char *const page_pane_names[TERMINAL_PANES] = { "Hosts", "Appearance", "Behavior", "Keys", "DisplaySink" };
+static const enum kl_icon page_pane_icons[TERMINAL_PANES] = { KL_ICON_COMPUTER, KL_ICON_PALETTE, KL_ICON_KEYBOARD, KL_ICON_LOCK, KL_ICON_COMPUTER };
 
 /* The themes' names and their actions, in the order of TERMINAL_THEME_*. */
 static const char *const page_theme_names[TERMINAL_THEMES] = { "Dark", "Light", "High Contrast" };
@@ -348,26 +369,40 @@ static const char *const page_appearance_labels[] = { "Text size", "Size", "Them
 static const char *const page_behavior_labels[] = { "Copy on select" };
 static const char *const page_key_labels[] = { "Name", "Comment", "Passphrase", "Again" };
 static const char *const page_host_labels[] = {
-	"Name", "Host address", "Port", "User", "Command", "Identity file", "Forward", "Listen", "Destination", "New host",
-	"Forward X11", "Trusted", "Timeout", "Root window", "Window tabs"
+	"Name", "Use RDP", "Host address", "Port", "User", "Password", "Command",
+	"Identity file", "Forward", "Listen", "Destination", "New host",
+	"Forward X11", "Trusted", "Timeout", "Root window"
+#ifndef __ANDROID__
+	, "Independent Window"
+#endif
 };
 
 /* How many of the Hosts pane's labels a program that does not forward X11 has (the X11 ones are last). */
-#define PAGE_HOST_LABELS	10U
+#define PAGE_HOST_LABELS	12U
 
 /* The keywords of a host's form, its labels and what each field shows empty, in the fields' order. */
 static const char *const page_host_keywords[PAGE_HOST_FIELDS] = {
-	"Host", "HostName", "Port", "User", "RemoteCommand",
-	"ForwardX11", "ForwardX11Trusted", "ForwardX11Timeout", "X11RootWindow", "X11WindowTabify"
+	"Host", "UseRDP", "HostName", "Port", "User", "RemoteCommand",
+	"ForwardX11", "ForwardX11Trusted", "ForwardX11Timeout", "X11RootWindow"
+#ifndef __ANDROID__
+	, "X11WindowTabify"
+#endif
 };
 static const char *const page_host_field_labels[PAGE_HOST_FIELDS] = {
-	"Name", "Host address", "Port", "User", "Command",
-	"Forward X11", "Trusted", "Timeout", "Root window", "Window tabs"
+	"Name", "Use RDP", "Host address", "Port", "User", "Command",
+	"Forward X11", "Trusted", "Timeout", "Root window"
+#ifndef __ANDROID__
+	, "Independent Window"
+#endif
 };
 static const char *const page_host_placeholders[PAGE_HOST_FIELDS] = {
-	"myserver (Host)", "myserver.example.com (HostName)", "22 (Port)", "The login name (User)", "Run instead of a shell (RemoteCommand)",
+	"myserver (Host)", "yes or no (UseRDP)", "myserver.example.com (HostName)", "22 (Port)",
+	"The login name (User)", "Run instead of a shell (RemoteCommand)",
 	"yes or no (ForwardX11)", "yes or no (ForwardX11Trusted)", "A time, as 20m (ForwardX11Timeout)",
-	"off, or a size: 1280x800 (X11RootWindow)", "yes or no (X11WindowTabify)"
+	"1280x720, or off (X11RootWindow)"
+#ifndef __ANDROID__
+	, "yes or no (X11WindowTabify)"
+#endif
 };
 
 static int page_frame(uint32_t width, uint32_t height, unsigned scale);
@@ -414,6 +449,7 @@ static int page_field_button(int top, int left, int width, const char *label, ui
 static int page_appearance(struct terminal_window *window, const struct terminal_page_state *state, int top, int left, int width);
 static int page_behavior(struct terminal_window *window, const struct terminal_page_state *state, int top, int left, int width);
 static int page_keys(struct terminal_window *window, int top, int left, int width);
+static int page_extended_display(int top, int left, int width);
 static int page_known(int top, int left, int width);
 static int page_items(unsigned pane, int top, int left, int width);
 static void page_items_read(void);
@@ -432,6 +468,8 @@ static int page_label(int top, int left, int width, const char *label, int last)
 static int page_control_width(int left, int width, int x);
 static void page_row_text(int x, int top, int right, const char *text);
 static int page_field_row(int top, int left, int width, const char *label, uint32_t id, struct kl_field *field, const char *placeholder);
+static int page_host_switch_row(int top, int left, int width, const char *label, uint32_t id, struct kl_field *field, int inverted);
+static int page_host_root_slider_row(int top, int left, int width, const char *label, uint32_t id, struct kl_field *field);
 static int page_note(int top, int left, int width, const char *text, kl_color ink);
 static int page_note_height(int width, const char *text);
 static int page_message_draw(int top, int left, int width, const struct page_message *message);
@@ -670,6 +708,9 @@ terminal_page_draw(
 	case TERMINAL_PANE_KEYS:
 		bottom = page_keys(window, top, left, inner);
 		break;
+	case TERMINAL_PANE_EXTENDED_DISPLAY:
+		bottom = page_extended_display(top, left, inner);
+		break;
 	default:
 		bottom = page_hosts(window, top, left, inner);
 		break;
@@ -706,7 +747,8 @@ terminal_page_draw(
 		if ((event.modifiers & KL_MOD_CTRL) != 0U &&
 		    (event.code == PAGE_KEY_UP ||
 		     event.code == PAGE_KEY_PAGEUP)) {
-			page_pane((page.pane + TERMINAL_PANES - 1U) % TERMINAL_PANES);
+			unsigned n = (page.program != NULL && page.program->extdisp != NULL) ? TERMINAL_PANES : (TERMINAL_PANES - 1U);
+			page_pane((page.pane + n - 1U) % n);
 			continue;
 		}
 
@@ -714,7 +756,8 @@ terminal_page_draw(
 		if ((event.modifiers & KL_MOD_CTRL) != 0U &&
 		    (event.code == PAGE_KEY_DOWN ||
 		     event.code == PAGE_KEY_PAGEDOWN)) {
-			page_pane((page.pane + 1U) % TERMINAL_PANES);
+			unsigned n = (page.program != NULL && page.program->extdisp != NULL) ? TERMINAL_PANES : (TERMINAL_PANES - 1U);
+			page_pane((page.pane + 1U) % n);
 			continue;
 		}
 
@@ -1044,6 +1087,9 @@ page_sidebar(
 
 	/* Each pane; a click shows it from its top. */
 	for (index = 0U; index < TERMINAL_PANES; index++) {
+		if (index == TERMINAL_PANE_EXTENDED_DISPLAY &&
+		    (page.program == NULL || page.program->extdisp == NULL))
+			continue;
 		item.x = sidebar->x + 8;
 		item.y = top + (int)index * PAGE_ITEM_HEIGHT;
 		item.width = sidebar->width - 16;
@@ -1263,6 +1309,8 @@ page_hosts_form(
 	if (block->kind != TERMINAL_HOSTS_BLOCK_HOST)
 		first = PAGE_HOST_NAME + 1U;
 	card.height = PAGE_CARD_SUBTITLED + (int)(PAGE_HOST_X11 - first) * PAGE_ROW + PAGE_CARD_FOOT;
+	if (page.program->rdp_password_set != NULL && block->kind == TERMINAL_HOSTS_BLOCK_HOST)
+		card.height += PAGE_ROW;
 	for (index = first; index < PAGE_HOST_X11; index++) {
 		overriding[index] = TERMINAL_HOSTS_NONE;
 		if (index != PAGE_HOST_NAME)
@@ -1288,7 +1336,20 @@ page_hosts_form(
 
 	/* Each field, and the line of another block that wins over it. */
 	for (index = first; index < PAGE_HOST_X11; index++) {
-		y = page_field_row(y, card.x, card.width, page_host_field_labels[index], PAGE_ID_HOST_FIELD + index, &page.host_fields[index], page_host_placeholders[index]);
+		if (index == PAGE_HOST_COMMAND &&
+		    page.program->rdp_password_set != NULL &&
+		    block->kind == TERMINAL_HOSTS_BLOCK_HOST) {
+			y = page_field_row(y, card.x, card.width, "Password", PAGE_ID_HOST_RDP_PASS,
+					   &page.host_rdp_password, "Saved in Windows Credential Manager");
+		}
+		if (index == PAGE_HOST_USE_RDP) {
+			y = page_host_switch_row(y, card.x, card.width, page_host_field_labels[index], PAGE_ID_HOST_FIELD + index, &page.host_fields[index], 0);
+		} else {
+			const char *placeholder = page_host_placeholders[index];
+			if (index == PAGE_HOST_PORT && strcmp(page.host_fields[PAGE_HOST_USE_RDP].text, "yes") == 0)
+				placeholder = "3389 (Port)";
+			y = page_field_row(y, card.x, card.width, page_host_field_labels[index], PAGE_ID_HOST_FIELD + index, &page.host_fields[index], placeholder);
+		}
 		if (overriding[index] == TERMINAL_HOSTS_NONE)
 			continue;
 		page_hosts_where(overriding[index], where, sizeof(where));
@@ -1530,8 +1591,13 @@ page_hosts_x11(
 
 	/* The rows, and the line that wins over each. */
 	theme = page.style.theme;
-	explained = "Root window shows the remote X screen as one window of that size; Window tabs shows each remote window in a tab. "
-	    "Off and no, each remote window is a window of its own.";
+#ifdef __ANDROID__
+	explained = "Root window shows the remote X screen as one window of that size. "
+	    "Off, each remote window opens in its own tab.";
+#else
+	explained = "Root window shows the remote X screen as one window of that size; Independent Window opens each remote window in a window of its own. "
+	    "By default, each remote window opens in a tab.";
+#endif
 	card.x = left;
 	card.y = top;
 	card.width = width;
@@ -1545,7 +1611,18 @@ page_hosts_x11(
 
 	/* Each field, and the line of another block that wins over it. */
 	for (index = PAGE_HOST_X11; index < PAGE_HOST_FIELDS; index++) {
-		y = page_field_row(y, card.x, card.width, page_host_field_labels[index], PAGE_ID_HOST_FIELD + index, &page.host_fields[index], page_host_placeholders[index]);
+		if (index == PAGE_HOST_X11_FORWARD ||
+		    index == PAGE_HOST_X11_TRUSTED) {
+			y = page_host_switch_row(y, card.x, card.width, page_host_field_labels[index], PAGE_ID_HOST_FIELD + index, &page.host_fields[index], 0);
+#ifndef __ANDROID__
+		} else if (index == PAGE_HOST_X11_TABIFY) {
+			y = page_host_switch_row(y, card.x, card.width, page_host_field_labels[index], PAGE_ID_HOST_FIELD + index, &page.host_fields[index], 1);
+#endif
+		} else if (index == PAGE_HOST_X11_ROOT) {
+			y = page_host_root_slider_row(y, card.x, card.width, page_host_field_labels[index], PAGE_ID_HOST_FIELD + index, &page.host_fields[index]);
+		} else {
+			y = page_field_row(y, card.x, card.width, page_host_field_labels[index], PAGE_ID_HOST_FIELD + index, &page.host_fields[index], page_host_placeholders[index]);
+		}
 		if (overriding[index] == TERMINAL_HOSTS_NONE)
 			continue;
 		page_hosts_where(overriding[index], where, sizeof(where));
@@ -1999,6 +2076,54 @@ page_hosts_select(
 	page_log("hosts-shown", title);
 }
 
+static void
+page_hosts_rdp_target(
+	unsigned block,
+	char *host,
+	size_t host_sz,
+	uint16_t *port,
+	char *user,
+	size_t user_sz)
+{
+	char port_str[32];
+	char use_rdp_str[16];
+	unsigned line;
+	unsigned long p;
+	char *end;
+	int use_rdp;
+
+	host[0] = '\0';
+	user[0] = '\0';
+	*port = 22U;
+	if (block == TERMINAL_HOSTS_NONE || block >= page.hosts.block_count)
+		return;
+	use_rdp = 0;
+	line = terminal_hosts_find(&page.hosts, block, "UseRDP", TERMINAL_HOSTS_NONE);
+	if (line != TERMINAL_HOSTS_NONE &&
+	    terminal_hosts_word(&page.hosts, line, 0U, use_rdp_str, sizeof(use_rdp_str)) == 0 &&
+	    strcmp(use_rdp_str, "yes") == 0) {
+		use_rdp = 1;
+	}
+	*port = use_rdp ? 3389U : 22U;
+	line = terminal_hosts_find(&page.hosts, block, "HostName", TERMINAL_HOSTS_NONE);
+	if (line != TERMINAL_HOSTS_NONE)
+		(void)terminal_hosts_word(&page.hosts, line, 0U, host, host_sz);
+	if (host[0] == '\0' && page.hosts.blocks[block].kind == TERMINAL_HOSTS_BLOCK_HOST)
+		(void)terminal_hosts_word(&page.hosts, page.hosts.blocks[block].first, 0U, host, host_sz);
+	line = terminal_hosts_find(&page.hosts, block, "User", TERMINAL_HOSTS_NONE);
+	if (line != TERMINAL_HOSTS_NONE)
+		(void)terminal_hosts_word(&page.hosts, line, 0U, user, user_sz);
+	line = terminal_hosts_find(&page.hosts, block, "Port", TERMINAL_HOSTS_NONE);
+	if (line == TERMINAL_HOSTS_NONE && use_rdp)
+		line = terminal_hosts_find(&page.hosts, block, "RDPPort", TERMINAL_HOSTS_NONE);
+	if (line != TERMINAL_HOSTS_NONE &&
+	    terminal_hosts_word(&page.hosts, line, 0U, port_str, sizeof(port_str)) == 0) {
+		p = strtoul(port_str, &end, 10);
+		if (*end == '\0' && p > 0UL && p <= 65535UL)
+			*port = (uint16_t)p;
+	}
+}
+
 /* Fills the form's fields from the block shown: the Host line's names, each keyword's first line (a word without its quotes; RemoteCommand as written). */
 static void
 page_hosts_fill(void)
@@ -2023,8 +2148,18 @@ page_hosts_fill(void)
 			line = TERMINAL_HOSTS_NONE;
 			if (index == PAGE_HOST_NAME && block->kind == TERMINAL_HOSTS_BLOCK_HOST)
 				line = block->first;
-			if (index != PAGE_HOST_NAME && block->kind != TERMINAL_HOSTS_BLOCK_MATCH)
+			if (index != PAGE_HOST_NAME && block->kind != TERMINAL_HOSTS_BLOCK_MATCH) {
 				line = terminal_hosts_find(&page.hosts, page.hosts_block, page_host_keywords[index], TERMINAL_HOSTS_NONE);
+				if (line == TERMINAL_HOSTS_NONE && index == PAGE_HOST_PORT) {
+					unsigned rdp_line = terminal_hosts_find(&page.hosts, page.hosts_block, "UseRDP", TERMINAL_HOSTS_NONE);
+					char rdp_val[16];
+					if (rdp_line != TERMINAL_HOSTS_NONE &&
+					    terminal_hosts_word(&page.hosts, rdp_line, 0U, rdp_val, sizeof(rdp_val)) == 0 &&
+					    strcmp(rdp_val, "yes") == 0) {
+						line = terminal_hosts_find(&page.hosts, page.hosts_block, "RDPPort", TERMINAL_HOSTS_NONE);
+					}
+				}
+			}
 
 			/* The Host's names and the command as written; a value of a word without its quotes. */
 			if (line != TERMINAL_HOSTS_NONE) {
@@ -2042,6 +2177,27 @@ page_hosts_fill(void)
 
 	/* The fields are the block's. */
 	page.hosts_filled = page.hosts_block;
+	kl_field_set(&page.host_rdp_password, "");
+	page.host_rdp_password_filled[0] = '\0';
+	if (page.program->rdp_password_get != NULL &&
+	    page.hosts_block != TERMINAL_HOSTS_NONE &&
+	    page.hosts.blocks[page.hosts_block].kind == TERMINAL_HOSTS_BLOCK_HOST) {
+		char rdp_host[PAGE_HOST_TEXT];
+		char rdp_user[PAGE_HOST_TEXT];
+		char rdp_pw[KL_FIELD_MAX];
+		uint16_t rdp_port;
+
+		page_hosts_rdp_target(page.hosts_block, rdp_host, sizeof(rdp_host),
+				      &rdp_port, rdp_user, sizeof(rdp_user));
+		rdp_pw[0] = '\0';
+		if (rdp_host[0] != '\0' &&
+		    page.program->rdp_password_get(page.program->data, rdp_host, rdp_port,
+						   rdp_user, rdp_pw, sizeof(rdp_pw)) == 0) {
+			kl_field_set(&page.host_rdp_password, rdp_pw);
+			(void)snprintf(page.host_rdp_password_filled,
+				       sizeof(page.host_rdp_password_filled), "%s", rdp_pw);
+		}
+	}
 }
 
 /*
@@ -2091,7 +2247,7 @@ page_hosts_apply(void)
 			error = 0;
 		} else if (index == PAGE_HOST_COMMAND) {
 			error = terminal_hosts_put_command(field, written, sizeof(written));
-		} else if (index >= PAGE_HOST_X11) {
+		} else if (index == PAGE_HOST_USE_RDP || index >= PAGE_HOST_X11) {
 			error = terminal_hosts_put_x11(page_host_keywords[index], field, written, sizeof(written), &why);
 		} else {
 			error = terminal_hosts_put_word(field, written, sizeof(written));
@@ -2201,7 +2357,7 @@ page_hosts_add_host(void)
 	page.hosts_block = block;
 	page_hosts_fill();
 	kl_field_set(&page.host_new, "");
-	kl_ui_set_focus(page.ui, PAGE_ID_HOST_FIELD + 1U, 0U);
+	kl_ui_set_focus(page.ui, PAGE_ID_HOST_FIELD + PAGE_HOST_ADDRESS, 0U);
 	(void)snprintf(text, sizeof(text), "Host %s was added at line %u. Fill in its address and the rest, then Save.", names, page.hosts.lines[page.hosts.blocks[block].first].number);
 	page_say(&page.hosts_message, 0, text);
 }
@@ -2224,6 +2380,17 @@ page_hosts_remove_host(void)
 	if (block == TERMINAL_HOSTS_NONE)
 		return;
 	page_hosts_title(block, title, sizeof(title));
+	if (page.program->rdp_password_del != NULL &&
+	    page.hosts.blocks[block].kind == TERMINAL_HOSTS_BLOCK_HOST) {
+		char rdp_host[PAGE_HOST_TEXT];
+		char rdp_user[PAGE_HOST_TEXT];
+		uint16_t rdp_port;
+
+		page_hosts_rdp_target(block, rdp_host, sizeof(rdp_host),
+				      &rdp_port, rdp_user, sizeof(rdp_user));
+		if (rdp_host[0] != '\0')
+			page.program->rdp_password_del(page.program->data, rdp_host, rdp_port, rdp_user);
+	}
 
 	/* The text without it; its form's changes go with it. */
 	error = terminal_hosts_remove_host(&page.hosts, block, &out, &size, &removed);
@@ -2391,10 +2558,38 @@ page_hosts_save(void)
 	error = page_hosts_apply();
 	if (error != 0)
 		return;
-	same = page_hosts_saved();
-	if (same) {
-		page_say(&page.hosts_message, 0, "Nothing changed.");
-		return;
+	{
+		int pw_changed = 0;
+		if (page.program->rdp_password_set != NULL &&
+		    page.hosts_block != TERMINAL_HOSTS_NONE &&
+		    page.hosts.blocks[page.hosts_block].kind == TERMINAL_HOSTS_BLOCK_HOST &&
+		    strcmp(page.host_rdp_password.text, page.host_rdp_password_filled) != 0) {
+			char rdp_host[PAGE_HOST_TEXT];
+			char rdp_user[PAGE_HOST_TEXT];
+			uint16_t rdp_port;
+
+			page_hosts_rdp_target(page.hosts_block, rdp_host, sizeof(rdp_host),
+					      &rdp_port, rdp_user, sizeof(rdp_user));
+			if (rdp_host[0] != '\0') {
+				if (page.host_rdp_password.text[0] != '\0') {
+					(void)page.program->rdp_password_set(page.program->data, rdp_host, rdp_port,
+									     rdp_user, page.host_rdp_password.text);
+				} else if (page.program->rdp_password_del != NULL) {
+					page.program->rdp_password_del(page.program->data, rdp_host, rdp_port, rdp_user);
+				}
+				(void)snprintf(page.host_rdp_password_filled,
+					       sizeof(page.host_rdp_password_filled), "%s", page.host_rdp_password.text);
+				pw_changed = 1;
+			}
+		}
+		same = page_hosts_saved();
+		if (same) {
+			if (pw_changed)
+				page_say(&page.hosts_message, 0, "Password saved.");
+			else
+				page_say(&page.hosts_message, 0, "Nothing changed.");
+			return;
+		}
 	}
 
 	/* No problem the file did not have already. */
@@ -2555,6 +2750,8 @@ page_hosts_saved(void)
 	if (page.hosts_size > 0U)
 		differs = memcmp(page.hosts_text, page.hosts_original, page.hosts_size);
 	if (differs != 0)
+		return 0;
+	if (strcmp(page.host_rdp_password.text, page.host_rdp_password_filled) != 0)
 		return 0;
 
 	/* Saved. */
@@ -3285,6 +3482,124 @@ page_keys(
 	return y;
 }
 
+/* Draws the Extended Display pane: connection status and discovered Network Displays. */
+static int
+page_extended_display(
+	int top,
+	int left,
+	int width)
+{
+	const struct kl_theme *theme;
+	const struct terminal_extdisp_ops *ops;
+	struct terminal_extdisp_device devices[TERMINAL_EXTDISP_DEVICES_MAX];
+	unsigned count;
+	unsigned i;
+	struct kl_rect card;
+	struct kl_rect control;
+	char status[128];
+	int connected;
+	int y;
+	int pressed;
+
+	theme = page.style.theme;
+	ops = (page.program != NULL) ? page.program->extdisp : NULL;
+	if (ops == NULL)
+		return top;
+
+	memset(status, 0, sizeof(status));
+	connected = 0;
+	if (ops->status != NULL)
+		(void)ops->status(page.program->extdisp_data, status, sizeof(status), &connected);
+	if (connected && strncmp(status, "Connected to ", 13) == 0 &&
+	    strncmp(page.extdisp_message.text, "Connecting to ", 14) == 0)
+		page_say(&page.extdisp_message, 0, "");
+	if (status[0] == '\0')
+		(void)snprintf(status, sizeof(status), "Listening for DisplaySink (Display Mode) on UDP 33890.");
+
+	/* Status card. */
+	card.x = left;
+	card.y = top;
+	card.width = width;
+	card.height = PAGE_CARD_SUBTITLED + page_note_height(width - 40, status) + 8 +
+	    (connected ? theme->control_height + 8 : 0) +
+	    page_note_height(width - 40, page.extdisp_message.text) + PAGE_CARD_FOOT;
+	y = page_card(&card, "DisplaySink (PC mode)", "Stream a virtual Windows monitor to a DisplaySink (Display Mode) peer on the LAN.");
+	y = page_note(y, card.x + 20, card.width - 40, status, connected ? theme->text : theme->text_secondary);
+	if (connected && ops->disconnect != NULL) {
+		control.x = card.x + 20;
+		control.y = y + 6;
+		control.width = kl_button_width(&page.style, "Disconnect");
+		control.height = theme->control_height;
+		pressed = kl_button(page.ui, &page.style, PAGE_ID_EXTDISP_DISCONNECT, &control, "Disconnect", KL_BUTTON_DANGER);
+		if (pressed) {
+			ops->disconnect(page.program->extdisp_data);
+			page_say(&page.extdisp_message, 0, "Disconnected.");
+		}
+		y = control.y + control.height + 6;
+	}
+	(void)page_message_draw(y, card.x + 20, card.width - 40, &page.extdisp_message);
+	top = card.y + card.height + PAGE_GAP;
+
+	/* Discovered DisplaySink (Display Mode) peers. */
+	count = (ops->list != NULL) ? ops->list(page.program->extdisp_data, devices, TERMINAL_EXTDISP_DEVICES_MAX) : 0U;
+	if (count == 0U) {
+		const char *empty_note = "No DisplaySink (Display Mode) peers found yet. Open DisplaySink (Display Mode) on another device or /bin/dispsink on zedBSD.";
+		card.x = left;
+		card.y = top;
+		card.width = width;
+		card.height = PAGE_CARD_SUBTITLED + page_note_height(width - 40, empty_note) + PAGE_CARD_FOOT;
+		y = page_card(&card, "Discovered DisplaySink Peers", "Waiting for Display Mode advertisements on UDP 33890");
+		(void)page_note(y, card.x + 20, card.width - 40, empty_note, theme->text_secondary);
+		return card.y + card.height;
+	}
+
+	for (i = 0U; i < count; i++) {
+		char sub[160];
+		char detail[160];
+		const char *btn_label;
+		unsigned btn_flags;
+
+		(void)snprintf(sub, sizeof(sub), "%s  (%ux%u)", devices[i].address, devices[i].width, devices[i].height);
+		(void)snprintf(detail, sizeof(detail), "Verification code: %s", devices[i].fingerprint);
+		btn_label = devices[i].connected ? "Disconnect" : "Connect";
+		btn_flags = devices[i].connected ? KL_BUTTON_DANGER : KL_BUTTON_PRIMARY;
+
+		card.x = left;
+		card.y = top;
+		card.width = width;
+		card.height = PAGE_CARD_SUBTITLED + page_note_height(width - 40, detail) + 8 +
+		    theme->control_height + PAGE_CARD_FOOT;
+		y = page_card(&card, devices[i].name[0] != '\0' ? devices[i].name : "DisplaySink (Display Mode)", sub);
+		y = page_note(y, card.x + 20, card.width - 40, detail, theme->text_secondary);
+
+		control.x = card.x + 20;
+		control.y = y + 6;
+		control.width = kl_button_width(&page.style, btn_label);
+		control.height = theme->control_height;
+		pressed = kl_button(page.ui, &page.style, PAGE_ID_EXTDISP_CONNECT + i, &control, btn_label, btn_flags);
+		if (pressed) {
+			if (devices[i].connected) {
+				if (ops->disconnect != NULL)
+					ops->disconnect(page.program->extdisp_data);
+				page_say(&page.extdisp_message, 0, "Disconnected.");
+			} else if (ops->connect != NULL) {
+				char why[PAGE_MESSAGE];
+				char msg[PAGE_MESSAGE];
+				memset(why, 0, sizeof(why));
+				if (ops->connect(page.program->extdisp_data, devices[i].device_id, why, sizeof(why)) != 0) {
+					page_say(&page.extdisp_message, 1, why[0] ? why : "Failed to connect.");
+				} else {
+					(void)snprintf(msg, sizeof(msg), "Connecting to %s...", devices[i].name);
+					page_say(&page.extdisp_message, 0, msg);
+				}
+			}
+		}
+		top = card.y + card.height + PAGE_GAP;
+	}
+
+	return top - PAGE_GAP;
+}
+
 /* Draws the card that keeps a pasted private key under the key's name: an area for its text, Paste and Save Key; reports the card's bottom. */
 static int
 page_paste_card(
@@ -3896,6 +4211,114 @@ page_field_row(
 	(void)kl_field(page.ui, &page.style, id, &control, field, placeholder);
 
 	/* Reports the edge below the row. */
+	return top + PAGE_ROW;
+}
+
+/* Draws a yes/no toggle switch row backed by a host field; reports the edge below it. */
+static int
+page_host_switch_row(
+	int top,
+	int left,
+	int width,
+	const char *label,
+	uint32_t id,
+	struct kl_field *field,
+	int inverted)
+{
+	const struct kl_theme *theme;
+	int value_x;
+	int on;
+	int changed;
+
+	theme = page.style.theme;
+	value_x = page_label(top, left, width, label, 1);
+	on = inverted ? (strcmp(field->text, "no") == 0) : (strcmp(field->text, "yes") == 0);
+	changed = kl_switch(page.ui, &page.style, id, value_x, top + (PAGE_ROW - theme->switch_height) / 2, &on, 0U);
+	page_row_text(value_x + theme->switch_width + PAGE_AFTER_GAP, top, left + width - PAGE_INSET, on ? "Yes" : "No");
+	if (changed)
+		kl_field_set(field, inverted ? (on ? "no" : "yes") : (on ? "yes" : "no"));
+	return top + PAGE_ROW;
+}
+
+/* Draws an X11RootWindow slider row (leftmost: Off, rightward: larger screen); reports the edge below it. */
+static int
+page_host_root_slider_row(
+	int top,
+	int left,
+	int width,
+	const char *label,
+	uint32_t id,
+	struct kl_field *field)
+{
+	static const char *const presets[] = {
+		"off", "800x600", "1024x768", "1280x720", "1280x800",
+		"1440x900", "1600x900", "1920x1080", "2560x1440", "3840x2160"
+	};
+	static const int preset_widths[] = {
+		0, 800, 1024, 1280, 1280, 1440, 1600, 1920, 2560, 3840
+	};
+	const unsigned count = (unsigned)(sizeof(presets) / sizeof(presets[0]));
+	const struct kl_theme *theme;
+	struct kl_rect slider;
+	const char *shown;
+	double val;
+	unsigned idx;
+	unsigned best;
+	int value_x;
+	int right;
+	int cw;
+	int w;
+	int diff;
+	int best_diff;
+
+	theme = page.style.theme;
+	value_x = page_label(top, left, width, label, 1);
+	cw = page_control_width(left, width, value_x);
+	right = left + width - PAGE_INSET;
+
+	/* Maps the current field text to the nearest preset index (0 = Off, default = 3 = 1280x720). */
+	if (field->text[0] == '\0') {
+		best = 3U;
+	} else if (strcmp(field->text, "off") == 0 || strcmp(field->text, "no") == 0) {
+		best = 0U;
+	} else {
+		w = atoi(field->text);
+		if (w <= 0) {
+			best = 3U;
+		} else {
+			best = 1U;
+			best_diff = abs(w - preset_widths[1]);
+			for (idx = 2U; idx < count; idx++) {
+				diff = abs(w - preset_widths[idx]);
+				if (diff < best_diff) {
+					best_diff = diff;
+					best = idx;
+				}
+			}
+		}
+	}
+
+	val = (double)best;
+	slider.x = value_x;
+	slider.y = top + (PAGE_ROW - theme->switch_height) / 2;
+	slider.width = cw - 96;
+	if (slider.width < 80)
+		slider.width = cw;
+	slider.height = theme->switch_height;
+	if (kl_slider(page.ui, &page.style, id, &slider, 0.0, (double)(count - 1U), 1.0, &val)) {
+		idx = (unsigned)(val + 0.5);
+		if (idx >= count)
+			idx = count - 1U;
+		kl_field_set(field, presets[idx]);
+	}
+
+	if (field->text[0] == '\0')
+		shown = presets[3];
+	else if (strcmp(field->text, "off") == 0 || strcmp(field->text, "no") == 0)
+		shown = "Off";
+	else
+		shown = field->text;
+	page_row_text(slider.x + slider.width + PAGE_AFTER_GAP, top, right, shown);
 	return top + PAGE_ROW;
 }
 

@@ -25,6 +25,7 @@
 #include "extras.h"
 #include "ime.h"
 #include "rdp-headless.h"
+#include "netdisp.h"
 
 #include <errno.h>
 #include <stdio.h>
@@ -422,6 +423,11 @@ kwl_compose_output_prepare(
 		compose->output.height = compose->mode_height;
 		compose->output.image_count = 1U;
 		compose->output.format = VK_FORMAT_B8G8R8A8_UNORM;
+		if (compose->output.images == NULL) {
+			compose->output.images = (VkImage *)calloc(1U, sizeof(VkImage));
+			if (compose->output.images == NULL)
+				return ENOMEM;
+		}
 		if (compose->pass == VK_NULL_HANDLE) {
 			compose->format = compose->output.format;
 			result = compose_pass(compose);
@@ -660,35 +666,44 @@ kwl_compose_headless_resize(
 	if (compose == NULL || !compose->headless)
 		return;
 
-	(void)kwl_compose_complete(server);
+	kwl_compose_park(server);
 	kwl_rdp_clamp_size(&width, &height);
 	new_img = VK_NULL_HANDLE;
-	if (kwl_rdp_resize(server, width, height, (void **)&new_img) != 0)
+	if (kwl_rdp_resize(server, width, height, (void **)&new_img) != 0 ||
+	    new_img == VK_NULL_HANDLE) {
+		kwl_compose_unpark(server);
 		return;
-	if (new_img == VK_NULL_HANDLE)
-		return;
-
-	if (compose->framebuffers[0] != VK_NULL_HANDLE) {
-		vkDestroyFramebuffer(compose->device, compose->framebuffers[0], NULL);
-		compose->framebuffers[0] = VK_NULL_HANDLE;
-	}
-	if (compose->views[0] != VK_NULL_HANDLE) {
-		vkDestroyImageView(compose->device, compose->views[0], NULL);
-		compose->views[0] = VK_NULL_HANDLE;
-	}
-	if (compose->rendered[0] != VK_NULL_HANDLE) {
-		vkDestroySemaphore(compose->device, compose->rendered[0], NULL);
-		compose->rendered[0] = VK_NULL_HANDLE;
 	}
 
+	compose_targets_destroy(compose);
 	compose->output.images[0] = new_img;
 	compose->output.width = width;
 	compose->output.height = height;
 	compose->mode_width = width;
 	compose->mode_height = height;
 	(void)compose_targets(compose);
+
+	/* Resets frame history and size-dependent caches for the new offscreen image. */
+	memset(compose->image_frames, 0, sizeof(compose->image_frames));
+	compose->scene.valid = 0U;
+	kwl_scene_close(&compose->scene, compose->device);
+	if (compose->pass_load != VK_NULL_HANDLE) {
+		if (kwl_scene_open(&compose->scene, compose->physical, compose->device,
+				   compose->target_width, compose->target_height) != VK_SUCCESS)
+			printf("KWL SCENE unavailable\n");
+	}
+	kwl_backdrop_destroy(compose);
+	kwl_glass_maps_destroy(compose);
+	kwl_layers_close(compose);
 	kwl_layers_open(server);
-	server->dirty = 1;
+
+	/* Fits glass, windows, arranged layouts, pointer, and notifies clients of the new output size. */
+	kwl_output_fit(server, 1U);
+	kwl_outputs_changed(server);
+	kwl_window_bounds_refresh(server);
+	kwl_input_geometry(server);
+	server->dirty = 1U;
+	kwl_compose_unpark(server);
 }
 
 /*
@@ -5888,6 +5903,10 @@ compose_op_acquire_head(
 	head = &compose->heads[slot];
 	if (!head->open)
 		return VK_ERROR_OUT_OF_DATE_KHR;
+	if (head->virtual_rdp) {
+		*image = 0U;
+		return VK_SUCCESS;
+	}
 
 	/* Its next image now, or not ready. */
 	result = vkAcquireNextImageKHR(compose->device, head->output.swapchain, 0U, head->acquired, VK_NULL_HANDLE, image);
@@ -5952,7 +5971,7 @@ compose_op_run(
 		wait_count = 1U;
 		signal_count = 1U;
 		for (index = 0U; index < KWL_HEADS; index++) {
-			if (!job->heads[index])
+			if (!job->heads[index] || compose->heads[index].virtual_rdp)
 				continue;
 			head = &compose->heads[index];
 			waits[wait_count] = head->acquired;
@@ -6013,6 +6032,7 @@ compose_op_run(
 						      compose->output.height,
 						      kwl_log_us());
 		}
+		outcome->headless = 1U;
 		outcome->present_result = VK_SUCCESS;
 		outcome->present_cycles = 0U;
 		outcome->presented_us = kwl_log_us();
@@ -6044,6 +6064,11 @@ compose_op_run(
 		if (!job->heads[index])
 			continue;
 		head = &compose->heads[index];
+		if (head->virtual_rdp) {
+			outcome->heads[index] = 1U;
+			outcome->head_results[index] = VK_SUCCESS;
+			continue;
+		}
 		memset(&present, 0, sizeof(present));
 		present.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
 		present.waitSemaphoreCount = 1U;
@@ -6065,6 +6090,17 @@ compose_op_run(
 
 	/* Lets the queue go once all the presents are made. */
 	kwl_queue_unlock(compose);
+
+	for (index = 0U; index < KWL_HEADS; index++) {
+		if (!job->heads[index])
+			continue;
+		head = &compose->heads[index];
+		if (head->virtual_rdp && head->rdp_ext != NULL) {
+			if (vkWaitForFences(compose->device, 1U, &slot->fence,
+					    VK_TRUE, UINT64_MAX) == VK_SUCCESS)
+				kwl_netdisp_copy_frame(compose, head);
+		}
+	}
 
 	/* The present's end, and the render thread's time of the job. */
 	outcome->present_cycles = kwl_cycles() - mark;

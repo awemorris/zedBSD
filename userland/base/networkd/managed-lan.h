@@ -33,10 +33,27 @@
 
 /*
  * How long a wired interface whose DHCP obtained nothing waits before it
- * is reset and asked again, in microseconds of the monotonic clock
- * (ws254, 2026-10-16 user: one minute).
+ * is asked again, in microseconds of the monotonic clock: one minute.
  */
 #define NETWORKD_LAN_DHCP_RETRY_US 60000000ULL
+
+/*
+ * How many DHCP attempts in a row must have obtained nothing before a
+ * retry takes the interface down and up first.  The first retries only
+ * ask again; a link that needs a reset to come back gets one, as the last
+ * resort of an interface that has had no address for minutes.
+ */
+#define NETWORKD_LAN_RESET_FAILURES 3U
+
+/*
+ * How long a configured wired interface keeps its address and routes
+ * through a loss of carrier, in microseconds, when networkd asks for it
+ * (networkd_lan_set_carrier_grace).  A cable that comes back within it
+ * has its lease confirmed rather than given up; one that does not is
+ * taken down as at once before, so that the network's traffic moves to
+ * another interface on the same subnet.
+ */
+#define NETWORKD_LAN_CARRIER_GRACE_US 5000000ULL
 
 /* What the configuration asks for an interface. */
 enum networkd_lan_mode {
@@ -70,8 +87,8 @@ enum networkd_lan_state {
 
 	/*
 	 * A cable is in it, configuration was tried and did not succeed.
-	 * It carries no IPv4 address.  One that asks for DHCP is reset and
-	 * asked again every minute (ws254).
+	 * It carries no IPv4 address.  One that asks for DHCP is asked again
+	 * every minute, and reset first once several attempts have failed.
 	 */
 	NETWORKD_LAN_UNCONFIGURED
 };
@@ -122,18 +139,33 @@ struct networkd_lan_interface {
 
 	/*
 	 * When DHCP is tried again, on the monotonic clock in microseconds,
-	 * for an interface whose DHCP obtained nothing (ws254).  Zero means
-	 * no retry is planned.  It is acted on only while the interface is
-	 * still unconfigured, has its cable and is not held down.
+	 * for an interface whose DHCP obtained nothing.  Zero means no retry
+	 * is planned.  It is acted on only while the interface is still
+	 * unconfigured, has its cable and is not held down.
 	 */
 	uint64_t retry_at;
 
 	/*
-	 * The pending configuration is a DHCP retry: the daemon takes the
-	 * interface down and up before asking, so that a link that needs a
-	 * reset gets one (ws254).  Cleared by the outcome of the configure.
+	 * The pending configuration is a DHCP retry.  Cleared by the outcome
+	 * of the configure.
 	 */
 	int retry_pending;
+
+	/*
+	 * How many configures in a row obtained no address.  At
+	 * NETWORKD_LAN_RESET_FAILURES a retry resets the link before it asks.
+	 * An address obtained, a cable that went, and the administrator's
+	 * word start the count again.
+	 */
+	unsigned failures;
+
+	/*
+	 * When the carrier of a configured interface went, on the monotonic
+	 * clock in microseconds, while its address is kept through the grace;
+	 * 0 when it is not in one.  The interface stays CONFIGURED and is
+	 * taken down only when the grace ends without the cable.
+	 */
+	uint64_t carrier_lost_at;
 
 	/*
 	 * The daemon is taking the interface down and up for a retry.  The
@@ -147,6 +179,13 @@ struct networkd_lan_interface {
 struct networkd_lan {
 	int enabled;
 	int resnapshot_due;
+
+	/*
+	 * How long a configured interface keeps its address through a loss
+	 * of carrier, in microseconds; 0 takes it down at once.
+	 */
+	uint64_t carrier_grace_us;
+
 	struct networkd_lan_policy policy[NETWORKD_LAN_MAX];
 	size_t policy_count;
 	struct networkd_lan_interface interfaces[NETWORKD_LAN_MAX];
@@ -159,7 +198,7 @@ struct networkd_lan_work {
 	char interface[IFNAMSIZ];
 	struct networkd_lan_policy policy;
 
-	/* A DHCP retry: take the interface down and up before configuring it. */
+	/* A DHCP retry after several failures: take the interface down and up first. */
 	int reset;
 };
 
@@ -210,6 +249,56 @@ void networkd_lan_snapshot_end(struct networkd_lan *);
 /* Folds one route-socket event into the state. */
 enum networkd_lan_action networkd_lan_event(struct networkd_lan *,
 					    const struct rtm_ifinfo *);
+
+/*
+ * Folds one route-socket event into the state at NOW (the monotonic clock
+ * in microseconds), which starts the grace of a configured interface whose
+ * carrier went, when a grace is set.
+ */
+enum networkd_lan_action networkd_lan_event_at(struct networkd_lan *,
+					       const struct rtm_ifinfo *,
+					       uint64_t now);
+
+/*
+ * Sets how long a configured interface keeps its address through a loss
+ * of carrier (0, the default, takes it down at once).
+ */
+void networkd_lan_set_carrier_grace(struct networkd_lan *, uint64_t);
+
+/*
+ * Ends the grace of one interface whose carrier has not come back by NOW:
+ * it is no longer configured, and its name is copied to NAME for the
+ * daemon to take it down.  Returns 1 when one was, 0 when none is due.
+ */
+int networkd_lan_grace_due(struct networkd_lan *, uint64_t now, char name[IFNAMSIZ]);
+
+/*
+ * Reports the milliseconds from NOW until a grace ends, 0 when one has
+ * ended already, or -1 when no interface is in one.
+ */
+int networkd_lan_grace_timeout(const struct networkd_lan *, uint64_t now);
+
+/*
+ * Tells whether an interface is configured and either has its cable or
+ * is within the grace of a carrier it lost: its lease may carry the
+ * default route.  Returns 1 or 0.
+ */
+int networkd_lan_carrying(const struct networkd_lan *, const char *);
+
+/*
+ * Tells whether the policy manages an interface by DHCP: management is on
+ * and the configuration (or the default for an interface it does not
+ * name) asks DHCP of it.  Returns 1 or 0.
+ */
+int networkd_lan_dhcp_managed(const struct networkd_lan *, const char *);
+
+/*
+ * Records that the lease of a configured interface was refused or ran
+ * out: its address is gone, and it is configured again from nothing.
+ * Returns 1 when it is to be configured, 0 when not (no cable, held down,
+ * not managed), and -1 for an interface that is not held.
+ */
+int networkd_lan_lease_lost(struct networkd_lan *, const char *);
 
 /*
  * Says what to do next, or that there is nothing.  The caller does it and

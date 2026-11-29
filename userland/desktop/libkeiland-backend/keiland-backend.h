@@ -78,6 +78,8 @@ struct kl_backend_host {
 	void (*lid_changed)(void *data, unsigned open);
 	void (*keys_changed)(void *data);
 	void (*session_admin)(void *data, struct kl_backend_admin_answer *answer);
+	void (*extend_prepared)(void *data, int error, const char *user, const char *password, unsigned port);
+	void (*extend_attach)(void *data, int rdp_fd, uint32_t width, uint32_t height);
 };
 
 /*
@@ -470,6 +472,30 @@ size_t kl_backend_network_get_saved(char (*ssids)[KL_BACKEND_NETWORK_SSID_MAX], 
  */
 struct kl_backend_audio;
 
+/* Limits and kinds of audio endpoints reported by the sound service. */
+#define KL_BACKEND_AUDIO_KEY_MAX	32U
+#define KL_BACKEND_AUDIO_NAME_MAX	32U
+#define KL_BACKEND_AUDIO_ENDPOINTS_MAX	32U
+#define KL_BACKEND_AUDIO_FORMATS_MAX	32U
+#define KL_BACKEND_AUDIO_KIND_OUTPUT	0U
+#define KL_BACKEND_AUDIO_KIND_INPUT	1U
+
+/* One audio output or input endpoint offered by the sound service. */
+struct kl_backend_audio_endpoint {
+	uint32_t id;
+	unsigned kind;
+	unsigned endpoint_class;
+	char key[KL_BACKEND_AUDIO_KEY_MAX];
+	char name[KL_BACKEND_AUDIO_NAME_MAX];
+};
+
+/* One hardware PCM format supported by the active audio device. */
+struct kl_backend_audio_format {
+	uint32_t format;
+	uint32_t channels;
+	uint32_t rate;
+};
+
 /* What the sound service last reported. */
 struct kl_backend_audio_state {
 	unsigned reachable;	/* 0 while the service cannot be reached */
@@ -479,11 +505,18 @@ struct kl_backend_audio_state {
 	unsigned left;		/* 0..100 */
 	unsigned right;		/* 0..100 */
 	unsigned muted;		/* 0 or 1 */
+	uint32_t output_id;	/* active media output endpoint id, 0 if none */
+	uint32_t input_id;	/* active media input endpoint id, 0 if none */
+	uint32_t format;	/* active hardware sample encoding (AUDIOD_FORMAT_*) */
 };
 
 /* What kl_backend_audio_update found changed. */
 #define KL_BACKEND_AUDIO_CHANGED_REACHABLE	1U	/* the service came or went */
 #define KL_BACKEND_AUDIO_CHANGED_VOLUME		2U	/* the volume or mute changed */
+#define KL_BACKEND_AUDIO_CHANGED_ENDPOINTS	4U	/* the endpoint list changed */
+#define KL_BACKEND_AUDIO_CHANGED_ROUTE		8U	/* the active media route changed */
+#define KL_BACKEND_AUDIO_CHANGED_FORMATS	16U	/* the supported format list changed */
+#define KL_BACKEND_AUDIO_CHANGED_FORMAT		32U	/* the active hardware format changed */
 
 /*
  * Starts following the volume.  Returns NULL only without memory.
@@ -529,6 +562,31 @@ int kl_backend_audio_set_volume(struct kl_backend_audio *audio, unsigned left, u
  * without it stays silent).  Returns 0, ENOTCONN, or the error of sending.
  */
 int kl_backend_audio_feedback(struct kl_backend_audio *audio);
+
+/*
+ * Copies the endpoints the sound service last reported, up to capacity.
+ */
+size_t kl_backend_audio_get_endpoints(const struct kl_backend_audio *audio,
+    struct kl_backend_audio_endpoint *endpoints, size_t capacity);
+
+/*
+ * Asks the sound service to set the active media output and input endpoints.
+ * Passing 0 for either selects the service's default for that direction.
+ */
+int kl_backend_audio_set_route(struct kl_backend_audio *audio,
+    uint32_t output_id, uint32_t input_id);
+
+/*
+ * Copies the hardware formats supported by the active device, up to capacity.
+ */
+size_t kl_backend_audio_get_formats(const struct kl_backend_audio *audio,
+    struct kl_backend_audio_format *formats, size_t capacity);
+
+/*
+ * Asks the sound service to switch the active /dev/dspN hardware format.
+ */
+int kl_backend_audio_set_format(struct kl_backend_audio *audio,
+    uint32_t format, uint32_t channels, uint32_t rate);
 
 /*
  * Tells whether the sound service runs: 1 when it does, 0 when it does
@@ -1926,6 +1984,8 @@ int kl_backend_account_administer(const char *password, const char *operation, c
 #define KL_BACKEND_SESSION_KEYOP	10U	/* kl_backend_session_key_pin, kl_backend_session_key_reset (ws199-p001) */
 #define KL_BACKEND_SESSION_REPLUG	11U	/* not an answer: the key is to be plugged in again (ws199-p001) */
 #define KL_BACKEND_SESSION_KEYOWNER	12U	/* kl_backend_session_key_owner (ws199-p001) */
+#define KL_BACKEND_SESSION_RDP_SERVICE	13U	/* rdpd service status/on/off */
+#define KL_BACKEND_SESSION_RDP_USER	14U	/* rdp user registration status/add */
 
 /*
  * The ways to log in or unlock (ws172-p002, docs/architecture/security.md
@@ -2392,6 +2452,10 @@ void kl_backend_seat_paused_done(struct kl_backend *backend);
 #define KL_BACKEND_SHARING_STATUS	0U
 #define KL_BACKEND_SHARING_ON		1U
 #define KL_BACKEND_SHARING_OFF		2U
+#define KL_BACKEND_SHARING_RDP_STATUS		3U
+#define KL_BACKEND_SHARING_RDP_ON		4U
+#define KL_BACKEND_SHARING_RDP_OFF		5U
+#define KL_BACKEND_SHARING_RDP_USER_STATUS	6U
 
 /* The longest host key fingerprint ("SHA256:" and 43 characters of base64, and its end). */
 #define KL_BACKEND_SHARING_FINGERPRINT	64U
@@ -2417,6 +2481,26 @@ int kl_backend_sharing_request(struct kl_backend *backend, unsigned action);
 
 /* Copies Remote Login's state as last answered. */
 void kl_backend_sharing_get(const struct kl_backend *backend, struct kl_backend_sharing *state);
+
+/* Remote Desktop (rdpd) state and session user registration status. */
+struct kl_backend_rdp {
+	unsigned available;
+	unsigned enabled;
+	unsigned running;
+	unsigned port;
+	unsigned allowed;
+	unsigned known;
+	unsigned user_registered;
+};
+
+/* Copies Remote Desktop's state as last answered. */
+void kl_backend_sharing_get_rdp(const struct kl_backend *backend, struct kl_backend_rdp *state);
+
+/* Verifies password and adds/updates the session user in rdpd's NTLM user store. */
+int kl_backend_sharing_rdp_add_user(struct kl_backend *backend, const char *password);
+
+/* Requests one-shot RDP extended display credentials from sessiond. */
+int kl_backend_session_extend_prepare(struct kl_backend *backend);
 
 /* The media database CLI operations offered by every desktop OS backend. */
 #define KL_BACKEND_MEDIA_LIST 1U

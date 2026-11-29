@@ -11,6 +11,7 @@
  */
 
 #include "rdp-decoder.h"
+#include "mikuterm.h"
 
 #include "userland/desktop/libmedia/media-decoder.h"
 
@@ -58,9 +59,12 @@ media_create(
 	track.codec = MEDIA_CODEC_H264;
 	error = media_decoder_open(&track, &m->dec);
 	if (error != 0) {
+		mikuterm_log("rdp-media: media_decoder_open failed error=%d", error);
 		free(m);
 		return error;
 	}
+	mikuterm_log("rdp-media: opened decoder=%s backend=%s",
+		     media_decoder_name(m->dec), media_decoder_backend(m->dec));
 
 	/* Requests fast deblocking when a software backend is active. */
 	(void)media_decoder_deblock(m->dec, MEDIA_DEBLOCK_FAST);
@@ -117,8 +121,11 @@ media_decode(
 	pkt.pts_us = 0;
 	pkt.keyframe = 1;
 	rc = media_decoder_send(m->dec, &pkt);
-	if (rc != 0)
+	if (rc != 0) {
+		mikuterm_log("rdp-media: media_decoder_send failed rc=%d len=%zu", rc, len);
 		return rc;
+	}
+	/* Drains any ready picture; if none yet, send an AUD to close the AU. */
 	last = NULL;
 	for (;;) {
 		rc = media_decoder_receive(m->dec, &pts);
@@ -127,8 +134,6 @@ media_decode(
 				media_frame_free(&last);
 			return -rc;
 		}
-
-		/* Stops draining when no more frames are ready yet. */
 		if (rc == 0)
 			break;
 		frame = media_decoder_picture(m->dec);
@@ -136,6 +141,30 @@ media_decode(
 			if (last != NULL)
 				media_frame_free(&last);
 			last = frame;
+		}
+	}
+	if (last == NULL) {
+		static const uint8_t aud_nal[6] = {
+			0x00U, 0x00U, 0x00U, 0x01U, 0x09U, 0xf0U
+		};
+		struct media_packet aud_pkt;
+		memset(&aud_pkt, 0, sizeof(aud_pkt));
+		aud_pkt.data = aud_nal;
+		aud_pkt.size = sizeof(aud_nal);
+		aud_pkt.pts_us = 0;
+		aud_pkt.keyframe = 0;
+		if (media_decoder_send(m->dec, &aud_pkt) == 0) {
+			for (;;) {
+				rc = media_decoder_receive(m->dec, &pts);
+				if (rc <= 0)
+					break;
+				frame = media_decoder_picture(m->dec);
+				if (frame != NULL) {
+					if (last != NULL)
+						media_frame_free(&last);
+					last = frame;
+				}
+			}
 		}
 	}
 
@@ -154,6 +183,8 @@ media_decode(
 				       (size_t)out_w * sizeof(uint32_t),
 				       (int)out_w, (int)out_h);
 		if (rc != 0) {
+			mikuterm_log("rdp-media: media_frame_scale failed rc=%d fw=%d fh=%d out=%ux%u",
+				     rc, fw, fh, out_w, out_h);
 			media_frame_free(&last);
 			return rc;
 		}

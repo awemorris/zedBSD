@@ -214,6 +214,9 @@ struct system_view {
 	struct kl_sharing_state sharing;
 	struct kl_sharing_state sharing_pending;
 	unsigned sharing_touched;
+	struct kl_rdp_state rdp;
+	struct kl_rdp_state rdp_pending;
+	unsigned rdp_touched;
 	unsigned changed;
 	struct system_view_result results[SYSTEM_VIEW_RESULTS];
 	unsigned result_head;
@@ -304,6 +307,10 @@ struct system_view {
 	 */
 	struct system_view_scale display_scales[KL_DISPLAYS_MAX];
 	struct system_view_scale display_scales_pending[KL_DISPLAYS_MAX];
+	struct kl_network_display network_displays[KL_NETWORK_DISPLAYS_MAX];
+	size_t network_display_count;
+	struct kl_network_display network_displays_pending[KL_NETWORK_DISPLAYS_MAX];
+	size_t network_displays_pending_count;
 	/*
 	 * What Settings reads of the computer (ws188-p002): the parts in
 	 * effect, which of them were ever answered (machine_known, the
@@ -344,6 +351,20 @@ struct system_view {
 	struct kl_bluetooth_device bluetooth_devices_pending[KL_BLUETOOTH_DEVICES_MAX];
 	size_t bluetooth_pending_count;
 	unsigned bluetooth_open;
+	struct kl_audio_device audio_devices[KL_AUDIO_DEVICES_MAX];
+	size_t audio_device_count;
+	struct kl_audio_device audio_devices_pending[KL_AUDIO_DEVICES_MAX];
+	size_t audio_devices_pending_count;
+	uint32_t audio_output_id;
+	uint32_t audio_input_id;
+	uint32_t audio_output_pending;
+	uint32_t audio_input_pending;
+	struct kl_audio_format_info audio_formats[KL_AUDIO_FORMATS_MAX];
+	size_t audio_format_count;
+	struct kl_audio_format_info audio_formats_pending[KL_AUDIO_FORMATS_MAX];
+	size_t audio_formats_pending_count;
+	struct kl_audio_format_info audio_format;
+	struct kl_audio_format_info audio_format_pending;
 };
 
 /*
@@ -436,9 +457,13 @@ void system_view_dns(struct system_view *view, const char *address);
 void system_view_saved(struct system_view *view, const char *ssid);
 void system_view_details_done(struct system_view *view);
 void system_view_audio_state(struct system_view *view, const struct kl_audio_state *state);
+void system_view_audio_device(struct system_view *view, const struct kl_audio_device *device);
+void system_view_audio_route(struct system_view *view, uint32_t output_id, uint32_t input_id);
+void system_view_audio_format(struct system_view *view, const struct kl_audio_format_info *format, unsigned active);
 void system_view_audio_done(struct system_view *view);
 void system_view_power_state(struct system_view *view, const struct kl_power_state *state);
 void system_view_sharing_state(struct system_view *view, const struct kl_sharing_state *state);
+void system_view_rdp_state(struct system_view *view, const struct kl_rdp_state *state);
 void system_view_sharing_done(struct system_view *view);
 void system_view_power_done(struct system_view *view);
 void system_view_device(struct system_view *view, const struct kl_device *device);
@@ -471,6 +496,7 @@ void system_view_print_job(struct system_view *view, const struct kl_print_job *
 void system_view_printers_done(struct system_view *view);
 void system_view_print_queued(struct system_view *view, uint32_t request, uint32_t job);
 void system_view_display(struct system_view *view, const struct kl_display *display);
+void system_view_network_display(struct system_view *view, const struct kl_network_display *netdisp);
 void system_view_displays_done(struct system_view *view, uint32_t serial, uint32_t mode);
 void system_view_display_rotation(struct system_view *view, const char *key, uint32_t rotation);
 void system_view_display_rotations(struct system_view *view, const char *key, uint32_t mask, uint32_t why);

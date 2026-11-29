@@ -14,17 +14,18 @@
  * tests, which compare it with other renderers.
  *
  * Paths are flattened into edges and filled scanline by scanline with
- * PDF_RASTER_SUBSAMPLES sub-scanlines per pixel row: each sub-scanline's
- * spans follow the fill rule exactly and are added to the row's coverage
- * with their exact horizontal extent, so edges are smoothed in both
- * directions.  Clips are coverage masks of the whole target, intersected
- * as they nest.  Images are sampled bilinearly, or averaged over the
- * pixel when they are shrunk; an image enlarged four times or more without
- * /Interpolate keeps its pixels square (the nearest one), as poppler and
- * pdf.js draw it.  Colours are blended in premultiplied form
- * by the Normal or Multiply blend mode.  A pattern's fill (ws216-p002) is
- * covered as a fill and coloured, pixel by pixel, by its repeated image,
- * sampled as an image with its edges wrapped around.
+ * PDF_RASTER_SUBSAMPLES sub-scanlines per pixel row: each
+ * sub-scanline's spans follow the fill rule exactly and are added to
+ * the row's coverage with their exact horizontal extent, so edges are
+ * smoothed in both directions.  Clips are coverage masks of the whole
+ * target, intersected as they nest.  Images are sampled bilinearly,
+ * or averaged over the pixel when they are shrunk; an image enlarged
+ * four times or more without /Interpolate keeps its pixels square
+ * (the nearest one), as poppler and pdf.js draw it.  Colours are
+ * blended in premultiplied form by the Normal or Multiply blend mode.
+ * A pattern's fill is covered as a fill and coloured, pixel by pixel,
+ * by its repeated image, sampled as an image with its edges wrapped
+ * around.
  */
 
 #include <errno.h>

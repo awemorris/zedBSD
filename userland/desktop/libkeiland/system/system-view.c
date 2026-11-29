@@ -331,8 +331,58 @@ system_view_audio_state(
 	struct system_view *view,
 	const struct kl_audio_state *state)
 {
-	/* The state, pending. */
+	/* The state, pending; also reset pending device/format lists for this batch. */
 	view->audio_pending = *state;
+	view->audio_devices_pending_count = 0U;
+	view->audio_formats_pending_count = 0U;
+	memset(&view->audio_format_pending, 0, sizeof(view->audio_format_pending));
+	view->audio_touched = 1U;
+}
+
+/*
+ * Keeps an audio device pending until its done.
+ */
+void
+system_view_audio_device(
+	struct system_view *view,
+	const struct kl_audio_device *device)
+{
+	if (view->audio_devices_pending_count < KL_AUDIO_DEVICES_MAX) {
+		view->audio_devices_pending[view->audio_devices_pending_count] = *device;
+		view->audio_devices_pending_count++;
+	}
+	view->audio_touched = 1U;
+}
+
+/*
+ * Keeps the active media route pending until its done.
+ */
+void
+system_view_audio_route(
+	struct system_view *view,
+	uint32_t output_id,
+	uint32_t input_id)
+{
+	view->audio_output_pending = output_id;
+	view->audio_input_pending = input_id;
+	view->audio_touched = 1U;
+}
+
+/*
+ * Keeps one supported hardware format pending until its done.
+ */
+void
+system_view_audio_format(
+	struct system_view *view,
+	const struct kl_audio_format_info *format,
+	unsigned active)
+{
+	if (view->audio_formats_pending_count < KL_AUDIO_FORMATS_MAX) {
+		view->audio_formats_pending[view->audio_formats_pending_count] = *format;
+		view->audio_formats_pending_count++;
+	}
+	if (active)
+		view->audio_format_pending = *format;
 	view->audio_touched = 1U;
 }
 
@@ -349,10 +399,34 @@ system_view_audio_done(
 	if (!view->audio_touched)
 		return;
 
-	/* The state, told when it changed. */
+	/* The state, devices, route, and formats, told when any changed. */
 	view->audio_touched = 0U;
-	differs = memcmp(&view->audio, &view->audio_pending, sizeof(view->audio));
+	differs = memcmp(&view->audio, &view->audio_pending, sizeof(view->audio)) != 0 ||
+	    view->audio_output_id != view->audio_output_pending ||
+	    view->audio_input_id != view->audio_input_pending ||
+	    memcmp(&view->audio_format, &view->audio_format_pending, sizeof(view->audio_format)) != 0 ||
+	    view->audio_device_count != view->audio_devices_pending_count ||
+	    (view->audio_device_count > 0U &&
+	    memcmp(view->audio_devices, view->audio_devices_pending,
+		view->audio_device_count * sizeof(view->audio_devices[0])) != 0) ||
+	    view->audio_format_count != view->audio_formats_pending_count ||
+	    (view->audio_format_count > 0U &&
+	    memcmp(view->audio_formats, view->audio_formats_pending,
+		view->audio_format_count * sizeof(view->audio_formats[0])) != 0);
 	view->audio = view->audio_pending;
+	view->audio_output_id = view->audio_output_pending;
+	view->audio_input_id = view->audio_input_pending;
+	view->audio_format = view->audio_format_pending;
+	view->audio_device_count = view->audio_devices_pending_count;
+	if (view->audio_device_count > 0U) {
+		memcpy(view->audio_devices, view->audio_devices_pending,
+		    view->audio_device_count * sizeof(view->audio_devices[0]));
+	}
+	view->audio_format_count = view->audio_formats_pending_count;
+	if (view->audio_format_count > 0U) {
+		memcpy(view->audio_formats, view->audio_formats_pending,
+		    view->audio_format_count * sizeof(view->audio_formats[0]));
+	}
 	if (differs != 0)
 		view->changed |= KL_SYSTEM_CHANGED_AUDIO;
 }
@@ -408,21 +482,34 @@ system_view_sharing_state(
  * Puts Remote Login's pending state into effect.
  */
 void
+system_view_rdp_state(
+	struct system_view *view,
+	const struct kl_rdp_state *state)
+{
+	view->rdp_pending = *state;
+	view->rdp_touched = 1U;
+}
+
+void
 system_view_sharing_done(
 	struct system_view *view)
 {
 	int differs;
 
-	/* Nothing pending. */
-	if (!view->sharing_touched)
-		return;
-
-	/* The state, told when it changed. */
-	view->sharing_touched = 0U;
-	differs = memcmp(&view->sharing, &view->sharing_pending, sizeof(view->sharing));
-	view->sharing = view->sharing_pending;
-	if (differs != 0)
-		view->changed |= KL_SYSTEM_CHANGED_SHARING;
+	if (view->sharing_touched) {
+		view->sharing_touched = 0U;
+		differs = memcmp(&view->sharing, &view->sharing_pending, sizeof(view->sharing));
+		view->sharing = view->sharing_pending;
+		if (differs != 0)
+			view->changed |= KL_SYSTEM_CHANGED_SHARING;
+	}
+	if (view->rdp_touched) {
+		view->rdp_touched = 0U;
+		differs = memcmp(&view->rdp, &view->rdp_pending, sizeof(view->rdp));
+		view->rdp = view->rdp_pending;
+		if (differs != 0)
+			view->changed |= KL_SYSTEM_CHANGED_RDP;
+	}
 }
 
 /*
@@ -1217,6 +1304,7 @@ system_view_display(
 	if (!view->displays_open) {
 		view->displays_open = 1U;
 		view->displays_pending_count = 0U;
+		view->network_displays_pending_count = 0U;
 	}
 
 	/* The display, while there is room, its angle not told yet. */
@@ -1227,6 +1315,22 @@ system_view_display(
 	memset(&view->display_resolutions_pending[view->displays_pending_count], 0, sizeof(view->display_resolutions_pending[0]));
 	memset(&view->display_scales_pending[view->displays_pending_count], 0, sizeof(view->display_scales_pending[0]));
 	view->displays_pending_count++;
+}
+
+void
+system_view_network_display(
+	struct system_view *view,
+	const struct kl_network_display *netdisp)
+{
+	if (!view->displays_open) {
+		view->displays_open = 1U;
+		view->displays_pending_count = 0U;
+		view->network_displays_pending_count = 0U;
+	}
+	if (view->network_displays_pending_count >= KL_NETWORK_DISPLAYS_MAX)
+		return;
+	view->network_displays_pending[view->network_displays_pending_count] = *netdisp;
+	view->network_displays_pending_count++;
 }
 
 /*
@@ -1487,8 +1591,10 @@ system_view_displays_done(
 	uint32_t mode)
 {
 	/* A done after nothing: no display. */
-	if (!view->displays_open)
+	if (!view->displays_open) {
 		view->displays_pending_count = 0U;
+		view->network_displays_pending_count = 0U;
+	}
 
 	/* The snapshot, as one state. */
 	view->displays_open = 0U;
@@ -1497,6 +1603,8 @@ system_view_displays_done(
 	memcpy(view->display_resolutions, view->display_resolutions_pending, view->displays_pending_count * sizeof(view->display_resolutions[0]));
 	memcpy(view->display_scales, view->display_scales_pending, view->displays_pending_count * sizeof(view->display_scales[0]));
 	view->display_count = view->displays_pending_count;
+	memcpy(view->network_displays, view->network_displays_pending, view->network_displays_pending_count * sizeof(view->network_displays[0]));
+	view->network_display_count = view->network_displays_pending_count;
 	view->displays_serial = serial;
 	view->displays_mode = mode;
 	view->changed |= KL_SYSTEM_CHANGED_DISPLAYS;

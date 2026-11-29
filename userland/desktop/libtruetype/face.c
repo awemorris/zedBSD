@@ -315,7 +315,7 @@ open_face(
 		error = find_table(face, TRUETYPE_TAG('h', 'm', 't', 'x'),
 				   &face->hmtx, &face->hmtx_size);
 
-	/* The colour bitmaps, when the face has both of their tables (ws102-p019). */
+	/* The colour bitmaps, when the face has both of their tables. */
 	if (error == 0)
 		read_color(face);
 
@@ -502,7 +502,7 @@ truetype_metrics(
 }
 
 /*
- * Finds the colour bitmaps' two tables (CBLC and CBDT, ws102-p019); a face
+ * Finds the colour bitmaps' two tables (CBLC and CBDT); a face
  * without both keeps neither.
  */
 static void

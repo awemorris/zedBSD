@@ -1,3 +1,27 @@
+--- a/content/browser/BUILD.gn
++++ b/content/browser/BUILD.gn
+@@ -2659,6 +2659,12 @@
+       "posix_file_descriptor_info_impl.cc",
+       "posix_file_descriptor_info_impl.h",
+     ]
++    if (is_zedbsd) {
++      sources += [
++        "child_process_launcher_helper_zedbsd.cc",
++        "speech/tts_fuchsia.cc",
++      ]
++    }
+   }
+ 
+   # Watching the local file system via the File System Access API is not
+@@ -3478,7 +3484,7 @@
+   # NOTE: Fuchsia depends on this class, but probably shouldn't, as it doesn't
+   # support extensions.
+   if (is_win || is_apple || is_linux || is_chromeos || is_desktop_android ||
+-      is_fuchsia) {
++      is_fuchsia || is_zedbsd) {
+     sources += [
+       "service_worker/service_worker_usb_delegate_observer.cc",
+       "service_worker/service_worker_usb_delegate_observer.h",
 --- /dev/null
 +++ b/content/browser/child_process_launcher_helper_zedbsd.cc
 @@ -0,0 +1,123 @@
@@ -503,6 +527,16 @@
    if (is_android) {
      sources += [ "gpu_info_collector_android.cc" ]
    }
+@@ -195,7 +199,8 @@
+   if (is_linux || is_chromeos) {
+     sources += [ "gpu_info_collector_linux.cc" ]
+   }
+-  if (is_linux || is_chromeos || is_apple || is_fuchsia || is_android) {
++  if (is_linux || is_chromeos || is_apple || is_fuchsia || is_android ||
++      is_zedbsd) {
+     deps += [ "//third_party/angle:angle_gpu_info_util" ]
+   }
+   if (use_ozone) {
 --- a/gpu/config/gpu_control_list.cc
 +++ b/gpu/config/gpu_control_list.cc
 @@ -822,7 +822,7 @@
@@ -1946,7 +1980,22 @@
  #include <sys/syscall.h>
  #endif
  
-@@ -938,7 +938,7 @@
+@@ -169,6 +169,14 @@
+     flags |= MAP_JIT;
+   }
+ #endif  // V8_OS_DARWIN
++#if V8_OS_ZEDBSD
++  // zedBSD never maps memory writable and executable at once, except a
++  // just-in-time compiler's memory asked for with MAP_JIT (as on macOS).
++  if (access == OS::MemoryPermission::kNoAccessWillJitLater ||
++      access == OS::MemoryPermission::kReadWriteExecute) {
++    flags |= MAP_JIT;
++  }
++#endif  // V8_OS_ZEDBSD
+   return flags;
+ }
+ 
+@@ -938,7 +946,7 @@
    return static_cast<int>(thread_self());
  #elif V8_OS_FUCHSIA
    return static_cast<int>(zx_thread_self());
@@ -2051,336 +2100,6 @@
  #elif V8_OS_POSIX
    long pages = sysconf(_SC_PHYS_PAGES);    // NOLINT(runtime/int)
    long page_size = sysconf(_SC_PAGESIZE);  // NOLINT(runtime/int)
---- a/v8/src/common/code-memory-access-inl.h
-+++ b/v8/src/common/code-memory-access-inl.h
-@@ -22,10 +22,18 @@
- #if V8_HAS_BECORE_JIT_WRITE_PROTECT
- #include <BrowserEngineCore/BEMemory.h>
- #endif
-+#if defined(V8_OS_ZEDBSD)
-+#include <sys/mman.h>
-+#endif
- 
- namespace v8 {
- namespace internal {
- 
-+#if defined(V8_OS_ZEDBSD)
-+V8_EXPORT_PRIVATE void ZedBsdSetCodePermissions(Address addr, size_t size,
-+                                                int prot);
-+#endif
-+
- RwxMemoryWriteScope::RwxMemoryWriteScope(const char* comment) {
-   if (!v8_flags.jitless || v8_flags.force_memory_protection_keys) {
-     SetWritable();
-@@ -46,6 +54,12 @@
-     write_scope_.emplace("~WritableJitAllocation");
-   }
- #endif
-+#if defined(V8_OS_ZEDBSD)
-+  if (write_scope_.has_value() || page_ref_.has_value()) {
-+    ZedBsdSetCodePermissions(address_, allocation_.Size(),
-+                             PROT_READ | PROT_EXEC);
-+  }
-+#endif
- }
- 
- WritableJitAllocation::WritableJitAllocation(
-@@ -61,6 +75,9 @@
-                       ? page_ref_->RegisterAllocation(addr, size, type)
-                       : page_ref_->LookupAllocation(addr, size, type)),
-       enforce_write_api_(enforce_write_api) {
-+#if defined(V8_OS_ZEDBSD)
-+  ZedBsdSetCodePermissions(address_, size, PROT_READ | PROT_WRITE);
-+#endif
- #ifdef DEBUG
-   if (enforce_write_api_) {
-     // Reset the write scope for debugging. We'll create fine-grained scopes in
-@@ -91,7 +108,11 @@
-     : address_(addr),
-       write_scope_("WritableJitAllocation"),
-       allocation_(size,
--                  ThreadIsolation::JitAllocationType::kInstructionStream) {}
-+                  ThreadIsolation::JitAllocationType::kInstructionStream) {
-+#if defined(V8_OS_ZEDBSD)
-+  ZedBsdSetCodePermissions(address_, size, PROT_READ | PROT_WRITE);
-+#endif
-+}
- 
- // static
- WritableJitAllocation WritableJitAllocation::ForPatchableBaselineJIT(
-@@ -134,6 +155,15 @@
-   CHECK(jump_table_pages_.value().first.Contains(
-       far_jump_table_address, far_jump_table_size,
-       ThreadIsolation::JitAllocationType::kWasmFarJumpTable));
-+#if defined(V8_OS_ZEDBSD)
-+  // Writable for the pair's lifetime; the destructor makes the same ranges
-+  // executable again.
-+  ZedBsdSetCodePermissions(writable_jump_table_.address(),
-+                           writable_jump_table_.size(), PROT_READ | PROT_WRITE);
-+  ZedBsdSetCodePermissions(writable_far_jump_table_.address(),
-+                           writable_far_jump_table_.size(),
-+                           PROT_READ | PROT_WRITE);
-+#endif
- 
- #ifdef DEBUG
-   // Reset the write scope for debugging. We'll create fine-grained scopes in
-@@ -277,11 +307,25 @@
-   memset(reinterpret_cast<void*>(address_ + offset), 0, len);
- }
- 
--WritableJitPage::~WritableJitPage() = default;
-+WritableJitPage::~WritableJitPage() {
-+#if defined(V8_OS_ZEDBSD)
-+  ZedBsdSetCodePermissions(address_, size_, PROT_READ | PROT_EXEC);
-+#endif
-+}
- 
- WritableJitPage::WritableJitPage(Address addr, size_t size)
-     : write_scope_("WritableJitPage"),
--      page_ref_(ThreadIsolation::LookupJitPage(addr, size)) {}
-+      page_ref_(ThreadIsolation::LookupJitPage(addr, size))
-+#if defined(V8_OS_ZEDBSD)
-+      ,
-+      address_(addr),
-+      size_(size)
-+#endif
-+{
-+#if defined(V8_OS_ZEDBSD)
-+  ZedBsdSetCodePermissions(address_, size_, PROT_READ | PROT_WRITE);
-+#endif
-+}
- 
- WritableJitAllocation WritableJitPage::LookupAllocationContaining(
-     Address addr) {
-@@ -296,7 +340,14 @@
-   return WritableFreeSpace(addr, size, true);
- }
- 
--WritableFreeSpace::~WritableFreeSpace() = default;
-+WritableFreeSpace::~WritableFreeSpace() {
-+#if defined(V8_OS_ZEDBSD)
-+  if (executable_) {
-+    ZedBsdSetCodePermissions(address_, static_cast<size_t>(size_),
-+                             PROT_READ | PROT_EXEC);
-+  }
-+#endif
-+}
- 
- // static
- V8_INLINE WritableFreeSpace
-@@ -306,7 +357,14 @@
- 
- V8_INLINE WritableFreeSpace::WritableFreeSpace(base::Address addr, size_t size,
-                                                bool executable)
--    : address_(addr), size_(static_cast<int>(size)), executable_(executable) {}
-+    : address_(addr), size_(static_cast<int>(size)), executable_(executable) {
-+#if defined(V8_OS_ZEDBSD)
-+  if (executable_) {
-+    ZedBsdSetCodePermissions(address_, static_cast<size_t>(size_),
-+                             PROT_READ | PROT_WRITE);
-+  }
-+#endif
-+}
- 
- template <typename T, size_t offset>
- void WritableFreeSpace::WriteHeaderSlot(Tagged<T> value,
---- a/v8/src/common/code-memory-access.cc
-+++ b/v8/src/common/code-memory-access.cc
-@@ -5,6 +5,14 @@
- #include "src/common/code-memory-access.h"
- 
- #include <optional>
-+#if defined(V8_OS_ZEDBSD)
-+#include <errno.h>
-+#include <stdio.h>
-+#include <sys/mman.h>
-+#include <unistd.h>
-+#include <unordered_map>
-+#include "src/base/platform/mutex.h"
-+#endif
- 
- #include "src/common/code-memory-access-inl.h"
- #include "src/objects/instruction-stream-inl.h"
-@@ -18,6 +26,94 @@
- 
- ThreadIsolation::TrustedData ThreadIsolation::trusted_data_;
- 
-+#if defined(V8_OS_ZEDBSD)
-+void ZedBsdSetCodePermissions(Address addr, size_t size, int prot) {
-+  if (size == 0) return;
-+  constexpr size_t kPage = 4096;
-+  Address start = addr & ~(kPage - 1);
-+  Address end = (addr + size + kPage - 1) & ~(kPage - 1);
-+
-+  static v8::base::Mutex* lock = new v8::base::Mutex();
-+  static std::unordered_map<Address, uint32_t>* write_counts =
-+      new std::unordered_map<Address, uint32_t>();
-+
-+  v8::base::MutexGuard guard(lock);
-+  const bool want_write = (prot & PROT_WRITE) != 0;
-+  const bool want_exec = (prot & PROT_EXEC) != 0;
-+
-+  if (want_write && !want_exec) {
-+    Address run_start = 0;
-+    size_t run_size = 0;
-+    for (Address page = start; page < end; page += kPage) {
-+      uint32_t& count = (*write_counts)[page];
-+      if (count == 0) {
-+        if (run_size == 0) {
-+          run_start = page;
-+          run_size = kPage;
-+        } else if (run_start + run_size == page) {
-+          run_size += kPage;
-+        } else {
-+          if (mprotect(reinterpret_cast<void*>(run_start), run_size, prot) != 0) {
-+            FATAL("ZedBsdSetCodePermissions: mprotect(%p, %zu, %d) failed: errno=%d",
-+                  reinterpret_cast<void*>(run_start), run_size, prot, errno);
-+          }
-+          run_start = page;
-+          run_size = kPage;
-+        }
-+      }
-+      ++count;
-+    }
-+    if (run_size > 0) {
-+      if (mprotect(reinterpret_cast<void*>(run_start), run_size, prot) != 0) {
-+        FATAL("ZedBsdSetCodePermissions: mprotect(%p, %zu, %d) failed: errno=%d",
-+              reinterpret_cast<void*>(run_start), run_size, prot, errno);
-+      }
-+    }
-+    return;
-+  }
-+
-+  if (want_exec && !want_write) {
-+    Address run_start = 0;
-+    size_t run_size = 0;
-+    for (Address page = start; page < end; page += kPage) {
-+      auto it = write_counts->find(page);
-+      if (it != write_counts->end()) {
-+        if (it->second > 1) {
-+          --it->second;
-+          continue;
-+        }
-+        write_counts->erase(it);
-+      }
-+      if (run_size == 0) {
-+        run_start = page;
-+        run_size = kPage;
-+      } else if (run_start + run_size == page) {
-+        run_size += kPage;
-+      } else {
-+        if (mprotect(reinterpret_cast<void*>(run_start), run_size, prot) != 0) {
-+          FATAL("ZedBsdSetCodePermissions: mprotect(%p, %zu, %d) failed: errno=%d",
-+                reinterpret_cast<void*>(run_start), run_size, prot, errno);
-+        }
-+        run_start = page;
-+        run_size = kPage;
-+      }
-+    }
-+    if (run_size > 0) {
-+      if (mprotect(reinterpret_cast<void*>(run_start), run_size, prot) != 0) {
-+        FATAL("ZedBsdSetCodePermissions: mprotect(%p, %zu, %d) failed: errno=%d",
-+              reinterpret_cast<void*>(run_start), run_size, prot, errno);
-+      }
-+    }
-+    return;
-+  }
-+
-+  if (mprotect(reinterpret_cast<void*>(start), end - start, prot) != 0) {
-+    FATAL("ZedBsdSetCodePermissions: mprotect(%p, %zu, %d) failed: errno=%d",
-+          reinterpret_cast<void*>(start), end - start, prot, errno);
-+  }
-+}
-+#endif
-+
- #if V8_HAS_PKU_JIT_WRITE_PROTECT
- 
- // static
-@@ -749,6 +845,15 @@
- }
- 
- WritableJumpTablePair::~WritableJumpTablePair() {
-+#if defined(V8_OS_ZEDBSD)
-+  if (jump_table_pages_.has_value()) {
-+    ZedBsdSetCodePermissions(writable_jump_table_.address(),
-+                             writable_jump_table_.size(), PROT_READ | PROT_EXEC);
-+    ZedBsdSetCodePermissions(writable_far_jump_table_.address(),
-+                             writable_far_jump_table_.size(),
-+                             PROT_READ | PROT_EXEC);
-+  }
-+#endif
- #ifdef DEBUG
-   if (jump_table_pages_.has_value()) {
-     // We disabled RWX write access for debugging. But we'll need it in the
---- a/v8/src/common/code-memory-access.h
-+++ b/v8/src/common/code-memory-access.h
-@@ -557,6 +557,10 @@
-  private:
-   RwxMemoryWriteScope write_scope_;
-   ThreadIsolation::JitPageReference page_ref_;
-+#if defined(V8_OS_ZEDBSD)
-+  Address address_;
-+  size_t size_;
-+#endif
- };
- 
- #ifdef V8_ENABLE_WEBASSEMBLY
---- a/v8/src/deoptimizer/x64/deoptimizer-x64.cc
-+++ b/v8/src/deoptimizer/x64/deoptimizer-x64.cc
-@@ -11,6 +11,10 @@
- #include "src/deoptimizer/deoptimizer.h"
- #include "src/execution/isolate-data.h"
- 
-+#if defined(V8_OS_ZEDBSD)
-+#include <sys/mman.h>
-+#endif
-+
- namespace v8 {
- namespace internal {
- 
-@@ -41,6 +45,11 @@
- // static
- void Deoptimizer::ZapCode(Address start, Address end, RelocIterator& it) {
-   RwxMemoryWriteScope rwx_write_scope("Patch jump to deopt trampoline");
-+#if defined(V8_OS_ZEDBSD)
-+  if (end > start) {
-+    ZedBsdSetCodePermissions(start, end - start, PROT_READ | PROT_WRITE);
-+  }
-+#endif
-   constexpr int kExtra = 32;
-   Assembler masm(
-       AssemblerOptions{},
-@@ -62,6 +71,11 @@
-     masm.int3();
-   }
-   FlushInstructionCache(start, end - start);
-+#if defined(V8_OS_ZEDBSD)
-+  if (end > start) {
-+    ZedBsdSetCodePermissions(start, end - start, PROT_READ | PROT_EXEC);
-+  }
-+#endif
- }
- 
- // static
-@@ -80,12 +94,18 @@
-   // We'll overwrite only one instruction of 5-bytes. Give enough
-   // space not to try to grow the buffer.
-   constexpr int kSize = 32;
-+#if defined(V8_OS_ZEDBSD)
-+  ZedBsdSetCodePermissions(pc, kSize, PROT_READ | PROT_WRITE);
-+#endif
-   Assembler masm(
-       AssemblerOptions{},
-       ExternalAssemblerBuffer(reinterpret_cast<uint8_t*>(pc), kSize));
-   int offset = static_cast<int>(new_pc - pc);
-   masm.jmp_rel(offset);
-   FlushInstructionCache(pc, kSize);
-+#if defined(V8_OS_ZEDBSD)
-+  ZedBsdSetCodePermissions(pc, kSize, PROT_READ | PROT_EXEC);
-+#endif
- }
- 
- Float32 RegisterValues::GetFloatRegister(unsigned n) const {
 --- a/v8/src/flags/flag-definitions.h
 +++ b/v8/src/flags/flag-definitions.h
 @@ -2661,7 +2661,11 @@
@@ -2407,114 +2126,6 @@
  DEFINE_IMPLICATION(single_threaded, single_threaded_gc)
  DEFINE_NEG_IMPLICATION(single_threaded, concurrent_recompilation)
  DEFINE_NEG_IMPLICATION(single_threaded, concurrent_builtin_generation)
---- a/v8/src/heap/code-range.cc
-+++ b/v8/src/heap/code-range.cc
-@@ -172,7 +172,11 @@
-   params.base_alignment =
-       VirtualMemoryCage::ReservationParams::kAnyBaseAlignment;
-   params.page_size = kPageSize;
-+#if defined(V8_OS_ZEDBSD)
-+  if (true) {
-+#else
-   if (v8_flags.jitless) {
-+#endif
-     params.permissions = PageAllocator::Permission::kNoAccess;
-     params.page_initialization_mode =
-         base::PageInitializationMode::kAllocatedPagesCanBeUninitialized;
---- a/v8/src/heap/memory-allocator.cc
-+++ b/v8/src/heap/memory-allocator.cc
-@@ -685,6 +685,9 @@
-   DCHECK(IsAligned(start, GetCommitPageSize()));
-   DCHECK_EQ(0, chunk_size % GetCommitPageSize());
- 
-+#if defined(V8_OS_ZEDBSD)
-+  return vm->SetPermissions(start, chunk_size, PageAllocator::kReadWrite);
-+#else
-   if (isolate_->RequiresCodeRange()) {
-     // The pages of the code range are already mapped RWX, we just need to
-     // recommit them.
-@@ -694,6 +697,7 @@
-     return vm->SetPermissions(start, chunk_size,
-                               MutablePage::GetCodeModificationPermission());
-   }
-+#endif
- }
- 
- const MemoryChunk* MemoryAllocator::LookupChunkContainingAddress(
---- a/v8/src/heap/memory-chunk-layout.h
-+++ b/v8/src/heap/memory-chunk-layout.h
-@@ -18,9 +18,17 @@
-   static constexpr intptr_t ObjectStartOffsetInCodePage() {
-     // The instruction stream data (so after the header) should be aligned to
-     // kCodeAlignment.
-+#if defined(V8_OS_ZEDBSD)
-+    // On zedBSD W^X, keep the MemoryChunk header on its own writable 4KB OS
-+    // page so toggling code pages to PROT_READ | PROT_EXEC does not strip
-+    // write permission from Chunk()->untrusted_main_thread_flags_.
-+    return RoundUp(4096 + InstructionStream::kHeaderSize, kCodeAlignment) -
-+           InstructionStream::kHeaderSize;
-+#else
-     return RoundUp(sizeof(MemoryChunk) + InstructionStream::kHeaderSize,
-                    kCodeAlignment) -
-            InstructionStream::kHeaderSize;
-+#endif
-   }
- 
-   static constexpr size_t AllocatableMemoryInCodePage() {
---- a/v8/src/heap/mutable-page.h
-+++ b/v8/src/heap/mutable-page.h
-@@ -58,8 +58,12 @@
-   };
- 
-   static PageAllocator::Permission GetCodeModificationPermission() {
-+#if defined(V8_OS_ZEDBSD)
-+    return PageAllocator::kReadWrite;
-+#else
-     return v8_flags.jitless ? PageAllocator::kReadWrite
-                             : PageAllocator::kReadWriteExecute;
-+#endif
-   }
- 
-   // Only correct if the pointer is in the first kPageSize of the MemoryChunk.
---- a/v8/src/heap/zapping.cc
-+++ b/v8/src/heap/zapping.cc
-@@ -9,17 +9,36 @@
- #include "src/heap/heap.h"
- #include "src/objects/slots-inl.h"
- 
-+#if defined(V8_OS_ZEDBSD)
-+#include <sys/mman.h>
-+#endif
-+
- namespace v8::internal::heap {
- 
- void ZapCodeBlock(Address start, int size_in_bytes) {
- #ifdef DEBUG
-   DCHECK(ShouldZapGarbage());
-+#if defined(V8_OS_ZEDBSD)
-+  constexpr size_t kPage = 4096;
-+  Address page_start = start & ~(kPage - 1);
-+  Address page_end = (start + size_in_bytes + kPage - 1) & ~(kPage - 1);
-+  if (size_in_bytes > 0) {
-+    mprotect(reinterpret_cast<void*>(page_start), page_end - page_start,
-+             PROT_READ | PROT_WRITE);
-+  }
-+#endif
-   CodePageMemoryModificationScopeForDebugging code_modification_scope(
-       BasePage::FromAddress(Isolate::Current(), start));
-   DCHECK(IsAligned(start, kIntSize));
-   for (int i = 0; i < size_in_bytes / kIntSize; i++) {
-     base::Memory<int>(start + i * kIntSize) = kCodeZapValue;
-   }
-+#if defined(V8_OS_ZEDBSD)
-+  if (size_in_bytes > 0) {
-+    mprotect(reinterpret_cast<void*>(page_start), page_end - page_start,
-+             PROT_READ | PROT_EXEC);
-+  }
-+#endif
- #endif
- }
- 
 --- a/v8/src/libsampler/sampler.cc
 +++ b/v8/src/libsampler/sampler.cc
 @@ -19,7 +19,7 @@
@@ -2559,33 +2170,6 @@
  #define USE_SIGNALS
  #endif
  
---- a/v8/src/wasm/wasm-code-manager.cc
-+++ b/v8/src/wasm/wasm-code-manager.cc
-@@ -2252,9 +2252,15 @@
- 
-   TRACE_HEAP("Setting rwx permissions for 0x%" PRIxPTR ":0x%" PRIxPTR "\n",
-              region.begin(), region.end());
-+#if defined(V8_OS_ZEDBSD)
-+  bool success = GetPageAllocator()->SetPermissions(
-+      reinterpret_cast<void*>(region.begin()), region.size(),
-+      PageAllocator::kReadWrite);
-+#else
-   bool success = GetPageAllocator()->RecommitPages(
-       reinterpret_cast<void*>(region.begin()), region.size(),
-       PageAllocator::kReadWriteExecute);
-+#endif
- 
-   if (V8_UNLIKELY(!success)) {
-     auto oom_detail = base::FormattedString{} << "region size: "
-@@ -2338,7 +2344,7 @@
-   // required for recommit.
-   // iOS cannot adjust page permissions for MAP_JIT'd pages, they are set as RWX
-   // at the start.
--#if !defined(V8_OS_WIN) && !defined(V8_OS_IOS)
-+#if !defined(V8_OS_WIN) && !defined(V8_OS_IOS) && !defined(V8_OS_ZEDBSD)
-   bool success = false;
-   if (MemoryProtectionKeysEnabled()) {
- #if V8_HAS_PKU_JIT_WRITE_PROTECT
 --- a/v8/tools/metagen/compile_flags.py
 +++ b/v8/tools/metagen/compile_flags.py
 @@ -199,9 +199,11 @@

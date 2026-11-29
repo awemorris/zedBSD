@@ -1261,7 +1261,7 @@ physical_load(
 	/*
 	 * The memory requirement queries of VK_KHR_get_memory_requirements2 and
 	 * the dedicated allocation that depends on them are answered in this
-	 * library, on every renderer (ws103-p003).
+	 * library, on every renderer.
 	 */
 	physical->supported_extensions |= VULKAN_DEVICE_MEMORY_REQUIREMENTS2 | VULKAN_DEVICE_DEDICATED_ALLOCATION;
 
@@ -1269,7 +1269,7 @@ physical_load(
 	 * Per-resource format queries determine the actual external memory
 	 * profiles.  A node with image sharing only (GPU_CAP_SHARE, the native
 	 * i915) imports the images other opens export (the Wayland WSI's
-	 * buffers) and exports nothing (ws035-p066).
+	 * buffers) and exports nothing.
 	 */
 	if (physical->object.context->capabilities & (GPU_CAP_ALLOCATION_SHARE | GPU_CAP_SHARE))
 		physical->supported_extensions |= VULKAN_DEVICE_EXTERNAL_MEMORY | VULKAN_DEVICE_EXTERNAL_MEMORY_FD;
@@ -1277,9 +1277,9 @@ physical_load(
 		physical->supported_extensions |= VULKAN_DEVICE_EXTERNAL_FENCE | VULKAN_DEVICE_EXTERNAL_FENCE_FD;
 
 	/*
-	 * VK_EXT_display_control needs the node's topology events, power and
-	 * refresh requests (ws113-p003).  A renderer whose displays live on a
-	 * separate display-only node does not offer it.
+	 * VK_EXT_display_control needs the node's topology events,
+	 * power and refresh requests.  A renderer whose displays live
+	 * on a separate display-only node does not offer it.
 	 */
 	if ((physical->object.context->capabilities & (GPU_CAP_DISPLAY | GPU_CAP_DISPLAY_EVENTS | GPU_CAP_DISPLAY_CONTROL)) ==
 	    (GPU_CAP_DISPLAY | GPU_CAP_DISPLAY_EVENTS | GPU_CAP_DISPLAY_CONTROL))

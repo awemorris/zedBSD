@@ -29,9 +29,27 @@ $(eval $(call EXTERNAL_SOURCE,chromium))
 CHROMIUM_GN := $(EXT_chromium_SRCDIR)/buildtools/linux64/gn
 CHROMIUM_LLVM := $(patsubst %/,%,$(dir $(EXTERNAL_LLVM_BIN)))
 CHROMIUM_ARGS := $(EXT_chromium_BUILDDIR)/args.gn
-CHROMIUM_TARGETS ?= content/shell:content_shell
+CHROMIUM_TARGETS ?= chrome
+CHROMIUM_GENERATED := $(EXT_chromium_BUILDDIR)/.zedbsd-gn-gen
+CHROMIUM_BUILT := $(EXT_chromium_BUILDDIR)/.zedbsd-built
+CHROMIUM_STAGE_DIR := $(EXT_chromium_STAGEDIR)/usr/lib/chromium
+CHROMIUM_STAGED := $(EXT_chromium_STAGEDIR)/.zedbsd-staged
+CHROMIUM_LICENSE := $(EXT_chromium_SRCDIR)/LICENSE
+CHROMIUM_CACHE_TAG ?= rev-0
+CHROMIUM_CACHE_REPO ?= awemorris/zedBSD
+CHROMIUM_CACHE_ASSET := zedbsd-chromium-$(EXT_chromium_VERSION)-$(EXT_chromium_PATCH_LEVEL)-$(ARCHITECTURE).tar.gz
+CHROMIUM_CACHE_URL := https://github.com/$(CHROMIUM_CACHE_REPO)/releases/download/$(CHROMIUM_CACHE_TAG)/$(CHROMIUM_CACHE_ASSET)
+CHROMIUM_CACHE_ARCHIVE := $(EXTERNAL_ROOT)/build/releases/$(CHROMIUM_CACHE_ASSET)
+CHROMIUM_CACHE_STAMP := $(EXT_chromium_STAGEDIR)/.zedbsd-cache
 
-$(CHROMIUM_ARGS): $(CHROMIUM_DIR)/args.gn.in $(EXT_chromium_SRCSTAMP)
+CHROMIUM_RUNTIME_FILES := \
+	chrome_100_percent.pak \
+	chrome_200_percent.pak \
+	icudtl.dat \
+	resources.pak \
+	snapshot_blob.bin
+
+$(CHROMIUM_ARGS): $(CHROMIUM_DIR)/args.gn.in $(EXT_chromium_SRCSTAMP) $(CHROMIUM_MAKEFILE)
 	@mkdir -p '$(EXT_chromium_BUILDDIR)'
 	sed -e 's|@LLVM@|$(CHROMIUM_LLVM)|' \
 		-e 's|@SYSROOT@|$(EXTERNAL_SYSROOT)|' \
@@ -39,11 +57,89 @@ $(CHROMIUM_ARGS): $(CHROMIUM_DIR)/args.gn.in $(EXT_chromium_SRCSTAMP)
 		'$(CHROMIUM_DIR)/args.gn.in' > '$@.tmp'
 	@mv '$@.tmp' '$@'
 
-.PHONY: chromium-gen chromium-build
-chromium-gen: $(CHROMIUM_ARGS)
+$(CHROMIUM_GENERATED): $(CHROMIUM_ARGS)
 	cd '$(EXT_chromium_SRCDIR)' && '$(CHROMIUM_GN)' gen '$(EXT_chromium_BUILDDIR)' \
-		--root-target=//content/shell:content_shell
+		--root-target=//chrome:chrome
+	@touch '$@'
 
-chromium-build: chromium-gen
+$(CHROMIUM_BUILT): $(CHROMIUM_GENERATED) | $(EXTERNAL_DYNAMIC)/libkeiland.so $(EXTERNAL_DYNAMIC)/libwayland-client.so
 	$(EXTERNAL_NINJA_PROGRAM) -C '$(EXT_chromium_BUILDDIR)' -j $(BUILD_JOBS) \
 		$(CHROMIUM_TARGETS)
+	@touch '$@'
+
+$(CHROMIUM_STAGED): $(CHROMIUM_BUILT)
+	@rm -rf '$(EXT_chromium_STAGEDIR)'
+	@mkdir -p '$(CHROMIUM_STAGE_DIR)/locales' '$(CHROMIUM_STAGE_DIR)/resources'
+	cp -p '$(EXT_chromium_BUILDDIR)/chrome' '$(CHROMIUM_STAGE_DIR)/chrome'
+	'$(EXTERNAL_LLVM_BIN)/llvm-strip' --strip-unneeded '$(CHROMIUM_STAGE_DIR)/chrome'
+	@$(PYTHON) '$(EXTERNAL_CHECK_DYNAMIC_ELF)' \
+		--machine $(ARCHITECTURE) --role application \
+		--needed libkeiland.so --needed libwayland-client.so --needed libc.so \
+		'$(CHROMIUM_STAGE_DIR)/chrome'
+	@set -e; for f in $(CHROMIUM_RUNTIME_FILES); do \
+		cp -p "$(EXT_chromium_BUILDDIR)/$$f" "$(CHROMIUM_STAGE_DIR)/$$f"; \
+	done
+	cp -p '$(EXT_chromium_BUILDDIR)/locales/en-US.pak' '$(CHROMIUM_STAGE_DIR)/locales/en-US.pak'
+	cp -a '$(EXT_chromium_BUILDDIR)/resources/.' '$(CHROMIUM_STAGE_DIR)/resources/'
+	@touch '$@'
+
+$(CHROMIUM_LICENSE): $(EXT_chromium_SRCSTAMP)
+	@test -f '$@'
+
+.PHONY: chromium chromium-gen chromium-build chromium-cached
+chromium-gen: $(CHROMIUM_GENERATED)
+	@:
+chromium-build: $(CHROMIUM_BUILT)
+	@:
+chromium-cached:
+	@set -e; \
+	if [ -f '$(CHROMIUM_STAGED)' ] && [ -f '$(CHROMIUM_LICENSE)' ] && \
+	   [ "$$(cat '$(CHROMIUM_CACHE_STAMP)' 2>/dev/null)" = '$(CHROMIUM_CACHE_ASSET)' ]; then \
+		echo "Chromium cache $(CHROMIUM_CACHE_ASSET) already installed."; \
+		exit 0; \
+	fi; \
+	mkdir -p '$(dir $(CHROMIUM_CACHE_ARCHIVE))' '$(EXT_chromium_WORKDIR)'; \
+	if [ ! -f '$(CHROMIUM_CACHE_ARCHIVE)' ]; then \
+		echo "Downloading Chromium cache $(CHROMIUM_CACHE_ASSET)..."; \
+		curl --fail --location --output '$(CHROMIUM_CACHE_ARCHIVE).tmp' '$(CHROMIUM_CACHE_URL)'; \
+		mv -f '$(CHROMIUM_CACHE_ARCHIVE).tmp' '$(CHROMIUM_CACHE_ARCHIVE)'; \
+	fi; \
+	echo "Extracting Chromium cache $(CHROMIUM_CACHE_ASSET)..."; \
+	rm -rf '$(EXT_chromium_STAGEDIR).new' '$(EXT_chromium_WORKDIR)/src/LICENSE'; \
+	tar -xzf '$(CHROMIUM_CACHE_ARCHIVE)' -C '$(EXT_chromium_WORKDIR)'; \
+	printf '%s\n' '$(CHROMIUM_CACHE_ASSET)' > '$(CHROMIUM_CACHE_STAMP)'
+
+chromium:
+	@set -e; \
+	if [ -f '$(CHROMIUM_STAGED)' ] && [ -f '$(CHROMIUM_LICENSE)' ] && \
+	   [ "$$(cat '$(CHROMIUM_CACHE_STAMP)' 2>/dev/null)" = '$(CHROMIUM_CACHE_ASSET)' ]; then \
+		exit 0; \
+	fi; \
+	if [ -z "$${ZEDBSD_CHROMIUM_NO_CACHE:-}" ] && \
+	   [ ! -f '$(CHROMIUM_BUILT)' ] && [ ! -f '$(CHROMIUM_GENERATED)' ]; then \
+		if $(MAKE) -f '$(CHROMIUM_MAKEFILE)' chromium-cached; then \
+			exit 0; \
+		fi; \
+		rm -f '$(CHROMIUM_CACHE_ARCHIVE).tmp'; \
+		echo "Chromium cache $(CHROMIUM_CACHE_ASSET) unavailable; falling back to full build."; \
+	fi; \
+	$(MAKE) -f '$(CHROMIUM_MAKEFILE)' '$(CHROMIUM_STAGED)' '$(CHROMIUM_LICENSE)'
+
+build: chromium
+
+$(eval $(call USERLAND_PACKAGE,chromium,Chromium web browser,x86_64,n,package,,y,\
+	packages,chromium,desktop/libkeiland desktop/libwayland))
+
+PACKAGE_INPUTS += $(if $(filter chromium,$(USER_PROGRAMS)),\
+	$(CHROMIUM_STAGED) $(CHROMIUM_LICENSE))
+PACKAGE_FILES += $(if $(filter chromium,$(USER_PROGRAMS)),\
+	--file /usr/lib/chromium/chrome=$(CHROMIUM_STAGE_DIR)/chrome \
+	--mode /usr/lib/chromium/chrome=0755 \
+	$(foreach f,$(CHROMIUM_RUNTIME_FILES),\
+		--file /usr/lib/chromium/$(f)=$(CHROMIUM_STAGE_DIR)/$(f) \
+		--mode /usr/lib/chromium/$(f)=0644) \
+	--subtree /usr/lib/chromium/locales=$(CHROMIUM_STAGE_DIR)/locales \
+	--subtree /usr/lib/chromium/resources=$(CHROMIUM_STAGE_DIR)/resources \
+	--file /usr/share/licenses/chromium/LICENSE=$(CHROMIUM_LICENSE))
+PACKAGE_LINKS += $(if $(filter chromium,$(USER_PROGRAMS)),\
+	$(PACKAGE_BINDIR)/chromium=/usr/lib/chromium/chrome)

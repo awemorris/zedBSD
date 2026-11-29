@@ -50,6 +50,7 @@ CONFIG_DRIVER_USB_UASP            := y
 CONFIG_DRIVER_USB_CCID            := y
 CONFIG_DRIVER_USB_BT              := y
 CONFIG_DRIVER_USB_UVC             := y
+CONFIG_DRIVER_USB_AUDIO           := y
 CONFIG_DRIVER_BT                  := y
 CONFIG_DRIVER_INPUT_BRIDGE        := y
 CONFIG_KERN_THERMAL               := n
@@ -263,6 +264,7 @@ CONFIG_USERLAND_PROGRAMS          += \
 	zcat \
 	browser \
 	calendar \
+	dispsink \
 	files \
 	imageview \
 	ime \

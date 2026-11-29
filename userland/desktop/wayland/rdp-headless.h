@@ -20,10 +20,12 @@
 extern "C" {
 #endif
 
-/* IPC message types between wayland --headless and rdpd. */
+/* IPC message types between wayland (--headless or virtual_rdp) and rdpd. */
 #define KWL_RDP_MSG_FRAME	1U
 #define KWL_RDP_MSG_RESIZE	2U
 #define KWL_RDP_MSG_FORCE_KEY	3U
+#define KWL_RDP_MSG_POINTER	4U
+#define KWL_RDP_MSG_KEY		5U
 
 /* Frame flags in KWL_RDP_MSG_FRAME header. */
 #define KWL_RDP_FRAME_KEY	1U
@@ -69,6 +71,9 @@ int kwl_rdp_encode_and_send(struct kwl_rdp *rdp, void *image, uint32_t width, ui
 
 /* Polls rdp_fd for RESIZE / FORCE_KEY control messages from rdpd. */
 void kwl_rdp_poll(struct kwl_server *server);
+
+/* Returns ms until the idle high-quality refinement frame, or -1 if none pending. */
+int kwl_rdp_idle_timeout(const struct kwl_server *server);
 
 /* Releases all headless Vulkan and encoder resources. */
 void kwl_rdp_close(struct kwl_server *server);

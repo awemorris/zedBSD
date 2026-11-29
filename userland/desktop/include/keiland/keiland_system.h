@@ -131,6 +131,7 @@ struct wl_display;
 #define KL_SYSTEM_CHANGED_BLUETOOTH	0x10000U	/* Bluetooth's state or its devices (KL_VERSION 72) */
 #define KL_SYSTEM_CHANGED_KEYS		0x20000U	/* a security key came or went, or the screen was unlocked (KL_VERSION 77) */
 #define KL_SYSTEM_CHANGED_REPLUG	0x40000U	/* a key's reset waits for the key to be plugged in again (KL_VERSION 77) */
+#define KL_SYSTEM_CHANGED_RDP		0x80000U	/* Remote Desktop's state */
 
 /*
  * The network: whether the daemon is reached, whether the machine is
@@ -392,6 +393,28 @@ int kl_system_sharing_set_ssh(struct kl_system *system, unsigned on, uint32_t *r
 
 /* Reads Remote Login's state again (KL_SYSTEM_CHANGED_SHARING follows).  Returns 0 or ENOTSUP. */
 int kl_system_sharing_query(struct kl_system *system, uint32_t *request);
+
+/* Remote Desktop (rdpd) state and session user registration status. */
+struct kl_rdp_state {
+	unsigned available;
+	unsigned enabled;
+	unsigned running;
+	unsigned port;
+	unsigned allowed;
+	unsigned user_registered;
+};
+
+/* Copies Remote Desktop's state (all zero without KL_SYSTEM_HAS_SHARING). */
+void kl_system_sharing_get_rdp_state(const struct kl_system *system, struct kl_rdp_state *state);
+
+/* Turns Remote Desktop on (on 1) or off (0), now and at every start. */
+int kl_system_sharing_set_rdp(struct kl_system *system, unsigned on, uint32_t *request);
+
+/* Reads Remote Desktop's state again (KL_SYSTEM_CHANGED_RDP follows). */
+int kl_system_sharing_query_rdp(struct kl_system *system, uint32_t *request);
+
+/* Verifies password and registers/updates the session user in rdpd's NTLM user store. */
+int kl_system_sharing_add_rdp_user(struct kl_system *system, const char *password, uint32_t *request);
 
 /*
  * KL_VERSION 49: a notification shown at the bottom of the screen and kept in
@@ -881,6 +904,26 @@ int kl_system_displays_apply(struct kl_system *system, unsigned mode, const stru
 int kl_system_displays_set_brightness(struct kl_system *system, const char *key, unsigned percent, uint32_t *request);
 int kl_system_displays_set_shown(struct kl_system *system, const char *key, unsigned shown, uint32_t *request);
 
+#define KL_NETWORK_DISPLAYS_MAX		16U
+#define KL_NETWORK_DISPLAY_IDLE		0U
+#define KL_NETWORK_DISPLAY_CONNECTING	1U
+#define KL_NETWORK_DISPLAY_CONNECTED	2U
+
+struct kl_network_display {
+	char device_id[33];
+	char name[64];
+	char ip[64];
+	char fingerprint[16];
+	uint32_t width;
+	uint32_t height;
+	uint32_t scale120;
+	unsigned state;
+};
+
+size_t kl_system_displays_network_get(const struct kl_system *system, struct kl_network_display *displays, size_t capacity);
+int kl_system_displays_connect_network(struct kl_system *system, const char *device_id_hex, uint32_t *request);
+int kl_system_displays_disconnect_network(struct kl_system *system, const char *device_id_hex, uint32_t *request);
+
 /*
  * A display's angle (KL_VERSION 93): the picture turned on the panel
  * clockwise by KL_DISPLAY_ROTATE_0, _90, _180 or _270 degrees (at 90 and 270
@@ -1200,16 +1243,71 @@ size_t kl_system_network_get_links(const struct kl_system *system, struct kl_net
 size_t kl_system_network_get_dns(const struct kl_system *system, char (*servers)[KL_NETWORK_ADDRESS_MAX], size_t capacity);
 size_t kl_system_network_get_saved(const struct kl_system *system, char (*ssids)[KL_NETWORK_SSID_MAX], size_t capacity);
 
+/* Limits and kinds of audio devices reported by the sound service. */
+#define KL_AUDIO_DEVICE_KEY_MAX		32U
+#define KL_AUDIO_DEVICE_NAME_MAX	32U
+#define KL_AUDIO_DEVICES_MAX		32U
+#define KL_AUDIO_FORMATS_MAX		32U
+#define KL_AUDIO_KIND_OUTPUT		0U
+#define KL_AUDIO_KIND_INPUT		1U
+
+/* One audio output or input device offered by the sound service. */
+struct kl_audio_device {
+	uint32_t id;
+	unsigned kind;
+	unsigned endpoint_class;
+	char key[KL_AUDIO_DEVICE_KEY_MAX];
+	char name[KL_AUDIO_DEVICE_NAME_MAX];
+};
+
+/* One hardware PCM format supported by the active audio device. */
+struct kl_audio_format_info {
+	unsigned format;
+	unsigned channels;
+	unsigned rate;
+};
+
 /*
  * Copies the sound output's state.
  */
 void kl_system_audio_get_state(const struct kl_system *system, struct kl_audio_state *state);
 
 /*
+ * Copies up to capacity audio output/input devices and returns how many were copied.
+ */
+size_t kl_system_audio_get_devices(const struct kl_system *system, struct kl_audio_device *devices, size_t capacity);
+
+/*
+ * Copies the active media output and input device IDs (0 if none).
+ */
+void kl_system_audio_get_route(const struct kl_system *system, uint32_t *output_id, uint32_t *input_id);
+
+/*
  * Asks for each channel's volume (0 to 100) and the mute.  Returns 0 when
  * asked, ENOTSUP, or EINVAL.
  */
 int kl_system_audio_set_volume(struct kl_system *system, unsigned left, unsigned right, unsigned muted, uint32_t *request);
+
+/*
+ * Asks for the active media output and input devices (0 selects the default).
+ * Returns 0 when asked, or ENOTSUP.
+ */
+int kl_system_audio_set_route(struct kl_system *system, uint32_t output_id, uint32_t input_id, uint32_t *request);
+
+/*
+ * Copies up to capacity hardware formats supported by the active device.
+ */
+size_t kl_system_audio_get_formats(const struct kl_system *system, struct kl_audio_format_info *formats, size_t capacity);
+
+/*
+ * Copies the active hardware format of the sound device.
+ */
+void kl_system_audio_get_format(const struct kl_system *system, struct kl_audio_format_info *format);
+
+/*
+ * Asks to switch the active /dev/dspN hardware format.  Returns 0 when asked, or ENOTSUP.
+ */
+int kl_system_audio_set_format(struct kl_system *system, unsigned format, unsigned channels, unsigned rate, uint32_t *request);
 
 /*
  * Asks for the short feedback sound at the device volume.  Returns 0 when

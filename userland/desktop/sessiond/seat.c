@@ -69,8 +69,10 @@
 #include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/un.h>
 #include <unistd.h>
 #include <uapi/gpu.h>
+#include <uapi/input.h>
 #include <uapi/system.h>
 
 /* The display devices sessiond looks for: /dev/gpu0 to /dev/gpu3. */
@@ -118,6 +120,9 @@
 struct seat_socket {
 	unsigned live;
 	int descriptor;
+	int rdp_only;
+	int rdp_event_index;
+	int rdp_owner_fd;
 	char line[SEAT_REQUEST_MAX];
 	size_t used;
 };
@@ -130,6 +135,7 @@ struct seat_socket {
  * sessiond's one thread uses it.
  */
 static int seat_events = -1;
+static int seat_rdp_listen = -1;
 
 /*
  * The seat sockets of the compositors sessiond started and that have not
@@ -139,6 +145,16 @@ static int seat_events = -1;
  * end closes; sessiond's one thread uses them.
  */
 static struct seat_socket seat_sockets[SESSIOND_SEAT_SOCKETS];
+
+#define SEAT_RDP_CONTROLS_MAX	16U
+
+struct rdp_control_slot {
+	int live;
+	int control;
+	struct sessiond_account account;
+};
+
+static struct rdp_control_slot seat_rdp_controls[SEAT_RDP_CONTROLS_MAX];
 
 /*
  * sessiond's end of the seat socket of the compositor that holds the seat
@@ -156,6 +172,12 @@ static void seat_socket_close(struct seat_socket *socket);
 static void seat_request(struct seat_socket *socket, const char *line);
 static int seat_node_open(const char *name, int *descriptor);
 static void seat_answer(int socket, int error, int descriptor);
+static void seat_rdp_listen_open(void);
+static void seat_rdp_accept(void);
+static void seat_rdp_control_read(struct rdp_control_slot *slot);
+static int seat_event_index(const char *name);
+static int seat_is_rdp_event(int event_index);
+static int seat_is_rdp_virtual_device(int descriptor);
 
 /*
  * Gives the displays and the backlights to a user, for that user only, and
@@ -172,10 +194,10 @@ sessiond_seat_give(
 	char path[32];
 	unsigned index;
 
-	/* Every display. */
+	/* Every display (keep video group access so headless RDP sessions can open it). */
 	for (index = 0U; index < SEAT_GPU_COUNT; index++) {
 		snprintf(path, sizeof(path), "/dev/gpu%u", index);
-		seat_set(path, uid, gid, 0600);
+		seat_set(path, uid, GPU_NODE_GROUP, SEAT_GPU_MODE);
 	}
 
 	/* Every backlight, which the session's compositor sets. */
@@ -275,6 +297,7 @@ sessiond_seat_events_open(
 	/* Succeeded: a device that comes is heard from now on. */
 	seat_events = descriptor;
 	sessiond_log("SESSIOND SEAT events subscribed classes=0x%x", (unsigned)SEAT_EVENT_CLASSES);
+	seat_rdp_listen_open();
 }
 
 /* Reports the descriptor the seat's events come on, -1 for none (the loops poll it). */
@@ -427,10 +450,30 @@ sessiond_seat_poll_fill(
 
 	/* Each live socket, readable when a request or its end comes. */
 	count = 0;
+	if (seat_rdp_listen >= 0 && count < room) {
+		entries[count].fd = seat_rdp_listen;
+		entries[count].events = POLLIN;
+		entries[count].revents = 0;
+		count++;
+	}
 	for (index = 0U; index < SESSIOND_SEAT_SOCKETS && count < room; index++) {
 		if (!seat_sockets[index].live)
 			continue;
 		entries[count].fd = seat_sockets[index].descriptor;
+		entries[count].events = POLLIN;
+		entries[count].revents = 0;
+		count++;
+		if (seat_sockets[index].rdp_only && seat_sockets[index].rdp_owner_fd >= 0 && count < room) {
+			entries[count].fd = seat_sockets[index].rdp_owner_fd;
+			entries[count].events = POLLIN;
+			entries[count].revents = 0;
+			count++;
+		}
+	}
+	for (index = 0U; index < SEAT_RDP_CONTROLS_MAX && count < room; index++) {
+		if (!seat_rdp_controls[index].live || seat_rdp_controls[index].control < 0)
+			continue;
+		entries[count].fd = seat_rdp_controls[index].control;
 		entries[count].events = POLLIN;
 		entries[count].revents = 0;
 		count++;
@@ -456,11 +499,54 @@ sessiond_seat_poll_done(
 	for (entry = 0; entry < count; entry++) {
 		if (entries[entry].revents == 0)
 			continue;
+		if (seat_rdp_listen >= 0 && entries[entry].fd == seat_rdp_listen) {
+			seat_rdp_accept();
+			continue;
+		}
 		for (index = 0U; index < SESSIOND_SEAT_SOCKETS; index++) {
-			if (!seat_sockets[index].live || seat_sockets[index].descriptor != entries[entry].fd)
+			if (!seat_sockets[index].live)
 				continue;
-			seat_socket_read(&seat_sockets[index]);
-			break;
+			if (seat_sockets[index].descriptor == entries[entry].fd) {
+				if ((entries[entry].revents & (POLLHUP | POLLERR | POLLNVAL)) != 0 &&
+				    (entries[entry].revents & POLLIN) == 0) {
+					seat_socket_close(&seat_sockets[index]);
+					break;
+				}
+				seat_socket_read(&seat_sockets[index]);
+				break;
+			}
+			if (seat_sockets[index].rdp_only && seat_sockets[index].rdp_owner_fd == entries[entry].fd) {
+				char drain[16];
+				ssize_t n;
+				if ((entries[entry].revents & (POLLHUP | POLLERR | POLLNVAL)) != 0 &&
+				    (entries[entry].revents & POLLIN) == 0) {
+					seat_socket_close(&seat_sockets[index]);
+					break;
+				}
+				n = read(seat_sockets[index].rdp_owner_fd, drain, sizeof(drain));
+				if (n <= 0 && errno != EAGAIN && errno != EINTR)
+					seat_socket_close(&seat_sockets[index]);
+				else if (n == 0)
+					seat_socket_close(&seat_sockets[index]);
+				break;
+			}
+		}
+		for (index = 0U; index < SEAT_RDP_CONTROLS_MAX; index++) {
+			if (seat_rdp_controls[index].live &&
+			    seat_rdp_controls[index].control == entries[entry].fd) {
+				if ((entries[entry].revents & (POLLHUP | POLLERR | POLLNVAL)) != 0 &&
+				    (entries[entry].revents & POLLIN) == 0) {
+					int ctrl = seat_rdp_controls[index].control;
+					sessiond_admin_end(ctrl);
+					sessiond_sleep_forget(ctrl);
+					(void)close(ctrl);
+					seat_rdp_controls[index].live = 0;
+					seat_rdp_controls[index].control = -1;
+					break;
+				}
+				seat_rdp_control_read(&seat_rdp_controls[index]);
+				break;
+			}
 		}
 	}
 }
@@ -619,8 +705,13 @@ seat_socket_close(
 	if (seat_holder == socket->descriptor)
 		seat_holder = -1;
 	(void)close(socket->descriptor);
+	if (socket->rdp_only && socket->rdp_owner_fd >= 0)
+		(void)close(socket->rdp_owner_fd);
 	socket->live = 0U;
 	socket->descriptor = -1;
+	socket->rdp_only = 0;
+	socket->rdp_event_index = -1;
+	socket->rdp_owner_fd = -1;
 	socket->used = 0U;
 }
 
@@ -645,17 +736,38 @@ seat_request(
 	/* The node's name follows the word. */
 	name = line + 5;
 
-	/* A compositor that does not hold the seat gets nothing of it. */
-	if (socket->descriptor != seat_holder) {
-		sessiond_log("SESSIOND SEAT open node=%.16s error=%d holder=0", name, EPERM);
-		seat_answer(socket->descriptor, EPERM, -1);
-		return;
+	/* RDP-isolated seat: only its assigned /dev/input/eventN is permitted. */
+	if (socket->rdp_only) {
+		int ev_idx = seat_event_index(name);
+		if (ev_idx < 0 || ev_idx != socket->rdp_event_index) {
+			seat_answer(socket->descriptor, EPERM, -1);
+			return;
+		}
+	} else {
+		/* A compositor that does not hold the seat gets nothing of it. */
+		if (socket->descriptor != seat_holder) {
+			sessiond_log("SESSIOND SEAT open node=%.16s error=%d holder=0", name, EPERM);
+			seat_answer(socket->descriptor, EPERM, -1);
+			return;
+		}
+		if (seat_is_rdp_event(seat_event_index(name))) {
+			sessiond_log("SESSIOND SEAT open node=%.16s error=%d rdp_reserved=1", name, EPERM);
+			seat_answer(socket->descriptor, EPERM, -1);
+			return;
+		}
 	}
 
 	/* The node, opened as root (it stays root's). */
 	descriptor = -1;
 	error = seat_node_open(name, &descriptor);
-	sessiond_log("SESSIOND SEAT open node=%.16s error=%d holder=1", name, error);
+	if (error == 0 && !socket->rdp_only && seat_is_rdp_virtual_device(descriptor)) {
+		(void)close(descriptor);
+		descriptor = -1;
+		error = EPERM;
+		sessiond_log("SESSIOND SEAT open node=%.16s error=%d rdp_virtual=1", name, error);
+	} else {
+		sessiond_log("SESSIOND SEAT open node=%.16s error=%d holder=1", name, error);
+	}
 
 	/* The answer, then sessiond's own copy goes. */
 	seat_answer(socket->descriptor, error, descriptor);
@@ -764,4 +876,628 @@ seat_answer(
 	sent = sendmsg(socket, &header, MSG_NOSIGNAL);
 	if (sent != (ssize_t)vector.iov_len)
 		sessiond_log("SESSIOND SEAT answer lost errno=%d", errno);
+}
+
+/* Parses N from "eventN"; returns -1 if invalid. */
+static int
+seat_event_index(
+	const char *name)
+{
+	char *end;
+	long val;
+
+	if (name == NULL || strncmp(name, "event", 5U) != 0 || name[5] < '0' || name[5] > '9')
+		return -1;
+	val = strtol(name + 5, &end, 10);
+	if (*end != '\0' || val < 0L || val > 65535L)
+		return -1;
+	return (int)val;
+}
+
+/* Returns 1 if event_index is currently reserved for an active RDP session. */
+static int
+seat_is_rdp_event(
+	int event_index)
+{
+	unsigned index;
+
+	if (event_index < 0)
+		return 0;
+	for (index = 0U; index < SESSIOND_SEAT_SOCKETS; index++) {
+		if (seat_sockets[index].live && seat_sockets[index].rdp_only &&
+		    seat_sockets[index].rdp_event_index == event_index)
+			return 1;
+	}
+	return 0;
+}
+
+/* Returns 1 if an open evdev node is an rdpd virtual HID device. */
+static int
+seat_is_rdp_virtual_device(
+	int descriptor)
+{
+	struct input_id id;
+	char dev_name[64];
+
+	if (descriptor < 0)
+		return 0;
+	memset(&id, 0, sizeof(id));
+	if (ioctl(descriptor, EVIOCGID, &id) == 0 &&
+	    id.bustype == BUS_VIRTUAL &&
+	    id.vendor == 0x1D6BU &&
+	    id.product == 0x0001U)
+		return 1;
+	memset(dev_name, 0, sizeof(dev_name));
+	if (ioctl(descriptor, EVIOCGNAME(sizeof(dev_name) - 1U), dev_name) >= 0) {
+		dev_name[sizeof(dev_name) - 1U] = '\0';
+		if (strcmp(dev_name, "zedBSD RDP Virtual Input") == 0)
+			return 1;
+	}
+	return 0;
+}
+
+/* Maximum concurrent pending one-shot RDP extend credentials. */
+#define SEAT_EXTEND_MAX		8U
+#define SEAT_EXTEND_TTL_MS	30000LL
+
+struct seat_extend_entry {
+	unsigned active;
+	uid_t uid;
+	gid_t gid;
+	int control;
+	long long expires_ms;
+	char extend_user[64];
+	uint8_t nt_hash[16];
+};
+
+static struct seat_extend_entry seat_extend_table[SEAT_EXTEND_MAX];
+static unsigned seat_extend_seq = 1U;
+
+/* Opens the root-only Unix socket on which rdpd claims isolated RDP seats. */
+static void
+seat_rdp_listen_open(
+	void)
+{
+	struct sockaddr_un addr;
+	int fd;
+
+	if (seat_rdp_listen >= 0)
+		return;
+	fd = socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+	if (fd < 0)
+		return;
+	(void)unlink(SESSIOND_RDP_SOCKET);
+	memset(&addr, 0, sizeof(addr));
+	addr.sun_family = AF_UNIX;
+	snprintf(addr.sun_path, sizeof(addr.sun_path), "%s", SESSIOND_RDP_SOCKET);
+	if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0 ||
+	    listen(fd, 8) != 0) {
+		(void)close(fd);
+		return;
+	}
+	(void)chmod(SESSIOND_RDP_SOCKET, 0600);
+	seat_rdp_listen = fd;
+}
+
+/* Accepts one RDP seat claim ("RDP_SEAT <event_index>\n") from rdpd. */
+static void
+seat_rdp_accept(
+	void)
+{
+	int client_fd;
+	char buf[64];
+	ssize_t n;
+	int ev_idx;
+	struct seat_socket *slot;
+	unsigned index;
+	int pair[2];
+	struct pollfd pfd;
+
+	client_fd = accept(seat_rdp_listen, NULL, NULL);
+	if (client_fd < 0)
+		return;
+	(void)fcntl(client_fd, F_SETFD, FD_CLOEXEC);
+	pfd.fd = client_fd;
+	pfd.events = POLLIN;
+	pfd.revents = 0;
+	if (poll(&pfd, 1, 200) <= 0) {
+		(void)close(client_fd);
+		return;
+	}
+	n = read(client_fd, buf, sizeof(buf) - 1U);
+	if (n <= 0) {
+		(void)close(client_fd);
+		return;
+	}
+	buf[n] = '\0';
+	while (n > 0 && (buf[n - 1] == '\n' || buf[n - 1] == '\r'))
+		buf[--n] = '\0';
+	if (strncmp(buf, "RDP_EXTEND_LOOKUP ", 18U) == 0) {
+		uint8_t nt_hash[16];
+		char reply[64];
+		static const char hex[] = "0123456789abcdef";
+		size_t i;
+		if (sessiond_extend_lookup(buf + 18U, nt_hash) == 0) {
+			memcpy(reply, "OK ", 3U);
+			for (i = 0U; i < 16U; i++) {
+				reply[3U + i * 2U] = hex[(nt_hash[i] >> 4) & 0x0FU];
+				reply[3U + i * 2U + 1U] = hex[nt_hash[i] & 0x0FU];
+			}
+			reply[35] = '\n';
+			(void)write(client_fd, reply, 36U);
+			memset(nt_hash, 0, sizeof(nt_hash));
+			memset(reply, 0, sizeof(reply));
+		} else {
+			seat_answer(client_fd, ENOENT, -1);
+		}
+		(void)close(client_fd);
+		return;
+	}
+	if (strncmp(buf, "RDP_EXTEND ", 11U) == 0) {
+		char ext_user[64];
+		unsigned long w = 0UL;
+		unsigned long h = 0UL;
+		int rdp_fd = -1;
+		int rc;
+		if (sscanf(buf + 11U, "%63s %lu %lu", ext_user, &w, &h) != 3) {
+			seat_answer(client_fd, EINVAL, -1);
+			(void)close(client_fd);
+			return;
+		}
+		rc = sessiond_extend_consume(ext_user, (uint32_t)w, (uint32_t)h, &rdp_fd);
+		if (rc != 0 || rdp_fd < 0) {
+			seat_answer(client_fd, rc != 0 ? rc : ENOENT, -1);
+			(void)close(client_fd);
+			return;
+		}
+		seat_answer(client_fd, 0, rdp_fd);
+		(void)close(rdp_fd);
+		(void)close(client_fd);
+		return;
+	}
+	if (strncmp(buf, "RDP_CONTROL ", 12U) == 0) {
+		char *endptr = NULL;
+		unsigned long uid_val;
+		struct rdp_control_slot *cslot;
+		struct passwd *pw_res;
+
+		errno = 0;
+		uid_val = strtoul(buf + 12U, &endptr, 10);
+		if (errno != 0 || endptr == buf + 12U || *endptr != '\0') {
+			seat_answer(client_fd, EINVAL, -1);
+			(void)close(client_fd);
+			return;
+		}
+		cslot = NULL;
+		for (index = 0U; index < SEAT_RDP_CONTROLS_MAX; index++) {
+			if (!seat_rdp_controls[index].live) {
+				cslot = &seat_rdp_controls[index];
+				break;
+			}
+		}
+		if (cslot == NULL) {
+			seat_answer(client_fd, EMFILE, -1);
+			(void)close(client_fd);
+			return;
+		}
+		memset(cslot, 0, sizeof(*cslot));
+		cslot->control = -1;
+		pw_res = NULL;
+		if (getpwuid_r((uid_t)uid_val, &cslot->account.passwd, cslot->account.buffer,
+			       sizeof(cslot->account.buffer), &pw_res) != 0 || pw_res == NULL) {
+			seat_answer(client_fd, ENOENT, -1);
+			(void)close(client_fd);
+			return;
+		}
+		if (socketpair(AF_UNIX, SOCK_STREAM, 0, pair) != 0) {
+			seat_answer(client_fd, errno, -1);
+			(void)close(client_fd);
+			return;
+		}
+		(void)fcntl(pair[0], F_SETFD, FD_CLOEXEC);
+		cslot->live = 1;
+		cslot->control = pair[0];
+		sessiond_admin_begin(pair[0], &cslot->account, 0);
+		seat_answer(client_fd, 0, pair[1]);
+		(void)close(pair[1]);
+		(void)close(client_fd);
+		sessiond_log("SESSIOND RDP control uid=%lu socket=%d", uid_val, pair[0]);
+		return;
+	}
+	if (strncmp(buf, "RDP_SEAT ", 9U) != 0) {
+		seat_answer(client_fd, EINVAL, -1);
+		(void)close(client_fd);
+		return;
+	}
+	ev_idx = (int)strtol(buf + 9U, NULL, 10);
+	if (ev_idx < 0) {
+		seat_answer(client_fd, EINVAL, -1);
+		(void)close(client_fd);
+		return;
+	}
+	slot = NULL;
+	for (index = 0U; index < SESSIOND_SEAT_SOCKETS; index++) {
+		if (!seat_sockets[index].live) {
+			slot = &seat_sockets[index];
+			break;
+		}
+	}
+	if (slot == NULL || socketpair(AF_UNIX, SOCK_STREAM, 0, pair) != 0) {
+		seat_answer(client_fd, EMFILE, -1);
+		(void)close(client_fd);
+		return;
+	}
+	(void)fcntl(pair[0], F_SETFD, FD_CLOEXEC);
+	(void)fcntl(client_fd, F_SETFL, O_NONBLOCK);
+	memset(slot, 0, sizeof(*slot));
+	slot->live = 1U;
+	slot->descriptor = pair[0];
+	slot->rdp_only = 1;
+	slot->rdp_event_index = ev_idx;
+	slot->rdp_owner_fd = client_fd;
+	seat_answer(client_fd, 0, pair[1]);
+	(void)close(pair[1]);
+	sessiond_log("SESSIOND SEAT rdp claimed event=%d socket=%d", ev_idx, pair[0]);
+}
+
+/* Handles one request line on a headless RDP compositor's control socket. */
+static void
+seat_rdp_control_read(
+	struct rdp_control_slot *slot)
+{
+	char line[SESSIOND_LINE_MAX];
+	struct sessiond_fds fds;
+	int got;
+	int cut;
+	int ctrl;
+
+	ctrl = slot->control;
+	got = sessiond_read_request(ctrl, line, sizeof(line), 500, &fds, &cut);
+	if (got <= 0) {
+		sessiond_fds_close(&fds);
+		sessiond_admin_end(ctrl);
+		sessiond_sleep_forget(ctrl);
+		(void)close(ctrl);
+		slot->live = 0;
+		slot->control = -1;
+		return;
+	}
+	if (sessiond_admin_secret(ctrl, line)) {
+		sessiond_fds_close(&fds);
+		return;
+	}
+	if (strncmp(line, "ADMIN ", 6) == 0) {
+		sessiond_admin_request(ctrl, line + 6, cut, &fds);
+		return;
+	}
+	sessiond_fds_close(&fds);
+	if (strncmp(line, "SERVICE ", 8) == 0) {
+		sessiond_service(&slot->account, ctrl, line + 8);
+		return;
+	}
+	if (strncmp(line, "RDPUSER ", 8) == 0) {
+		sessiond_rdp_user(&slot->account, ctrl, line + 8);
+		return;
+	}
+	if (strncmp(line, "POWER ", 6) == 0) {
+		sessiond_power_session(&slot->account, ctrl, line + 6);
+		return;
+	}
+	if (strcmp(line, "LOCKED") == 0) {
+		sessiond_admin_lock(ctrl, 1);
+		return;
+	}
+	if (strcmp(line, "UNLOCKED") == 0) {
+		sessiond_admin_lock(ctrl, 0);
+		return;
+	}
+	if (strcmp(line, "READY") == 0) {
+		(void)write(ctrl, "GO\n", 3U);
+		return;
+	}
+	if (strcmp(line, "LOGOUT") == 0) {
+		(void)write(ctrl, "QUIT\n", 5U);
+		return;
+	}
+	(void)write(ctrl, "ERROR\n", 6U);
+}
+
+static uint32_t
+md4_rotl(
+	uint32_t x,
+	unsigned n)
+{
+	return (x << n) | (x >> (32U - n));
+}
+
+/* Computes RFC 1320 MD4 over UTF-16LE password for NTLM NT hash. */
+static void
+seat_nt_hash(
+	const char *password,
+	uint8_t out[16])
+{
+	uint8_t msg[256];
+	size_t plen;
+	size_t byte_len;
+	size_t padded_len;
+	size_t i;
+	uint64_t bit_len;
+	uint32_t a;
+	uint32_t b;
+	uint32_t c;
+	uint32_t d;
+
+	plen = strlen(password);
+	if (plen > 110U)
+		plen = 110U;
+	byte_len = plen * 2U;
+	memset(msg, 0, sizeof(msg));
+	for (i = 0U; i < plen; i++) {
+		msg[i * 2U] = (uint8_t)password[i];
+		msg[i * 2U + 1U] = 0U;
+	}
+	msg[byte_len] = 0x80U;
+	padded_len = ((byte_len + 8U) / 64U + 1U) * 64U;
+	bit_len = (uint64_t)byte_len * 8ULL;
+	for (i = 0U; i < 8U; i++)
+		msg[padded_len - 8U + i] = (uint8_t)((bit_len >> (i * 8U)) & 0xFFU);
+
+	a = 0x67452301U;
+	b = 0xEFCDAB89U;
+	c = 0x98BADCFEU;
+	d = 0x10325476U;
+
+	for (i = 0U; i < padded_len; i += 64U) {
+		uint32_t x[16];
+		uint32_t aa = a;
+		uint32_t bb = b;
+		uint32_t cc = c;
+		uint32_t dd = d;
+		size_t j;
+		static const unsigned r1[4] = { 3U, 7U, 11U, 19U };
+		static const unsigned r2[4] = { 3U, 5U, 9U, 13U };
+		static const unsigned r3[4] = { 3U, 9U, 11U, 15U };
+		static const unsigned k3[16] = {
+			0U, 8U, 4U, 12U, 2U, 10U, 6U, 14U,
+			1U, 9U, 5U, 13U, 3U, 11U, 7U, 15U
+		};
+
+		for (j = 0U; j < 16U; j++) {
+			const uint8_t *p = msg + i + j * 4U;
+			x[j] = (uint32_t)p[0] |
+			       ((uint32_t)p[1] << 8) |
+			       ((uint32_t)p[2] << 16) |
+			       ((uint32_t)p[3] << 24);
+		}
+		for (j = 0U; j < 16U; j++) {
+			uint32_t f = (b & c) | ((~b) & d);
+			uint32_t t = md4_rotl(a + f + x[j], r1[j & 3U]);
+			a = d;
+			d = c;
+			c = b;
+			b = t;
+		}
+		for (j = 0U; j < 16U; j++) {
+			uint32_t f = (b & c) | (b & d) | (c & d);
+			uint32_t idx = (j & 3U) * 4U + (j >> 2);
+			uint32_t t = md4_rotl(a + f + x[idx] + 0x5A827999U, r2[j & 3U]);
+			a = d;
+			d = c;
+			c = b;
+			b = t;
+		}
+		for (j = 0U; j < 16U; j++) {
+			uint32_t f = b ^ c ^ d;
+			uint32_t t = md4_rotl(a + f + x[k3[j]] + 0x6ED9EBA1U, r3[j & 3U]);
+			a = d;
+			d = c;
+			c = b;
+			b = t;
+		}
+		a += aa;
+		b += bb;
+		c += cc;
+		d += dd;
+	}
+	{
+		uint32_t s[4] = { a, b, c, d };
+		for (i = 0U; i < 4U; i++) {
+			out[i * 4U] = (uint8_t)(s[i] & 0xFFU);
+			out[i * 4U + 1U] = (uint8_t)((s[i] >> 8) & 0xFFU);
+			out[i * 4U + 2U] = (uint8_t)((s[i] >> 16) & 0xFFU);
+			out[i * 4U + 3U] = (uint8_t)((s[i] >> 24) & 0xFFU);
+		}
+	}
+	memset(msg, 0, sizeof(msg));
+}
+
+static void
+seat_extend_prune(
+	long long now_ms)
+{
+	size_t i;
+
+	for (i = 0U; i < SEAT_EXTEND_MAX; i++) {
+		if (seat_extend_table[i].active &&
+		    now_ms >= seat_extend_table[i].expires_ms) {
+			memset(&seat_extend_table[i], 0,
+			       sizeof(seat_extend_table[i]));
+		}
+	}
+}
+
+int
+sessiond_extend_prepare(
+	const struct sessiond_account *account,
+	int control,
+	char *out_user,
+	size_t user_cap,
+	char *out_pass,
+	size_t pass_cap,
+	unsigned *out_port)
+{
+	static const char alphabet[] =
+		"ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789";
+	struct seat_extend_entry *slot;
+	long long now_ms;
+	uint8_t rnd[24];
+	int rfd;
+	ssize_t got;
+	size_t i;
+
+	if (account == NULL || control < 0 || out_user == NULL ||
+	    out_pass == NULL || out_port == NULL ||
+	    user_cap < 32U || pass_cap < 25U)
+		return -1;
+
+	now_ms = sessiond_milliseconds();
+	seat_extend_prune(now_ms);
+
+	slot = NULL;
+	for (i = 0U; i < SEAT_EXTEND_MAX; i++) {
+		if (!seat_extend_table[i].active) {
+			slot = &seat_extend_table[i];
+			break;
+		}
+	}
+	if (slot == NULL)
+		return -1;
+
+	rfd = open("/dev/urandom", O_RDONLY | O_CLOEXEC);
+	if (rfd < 0)
+		return -1;
+	got = read(rfd, rnd, sizeof(rnd));
+	(void)close(rfd);
+	if (got != (ssize_t)sizeof(rnd))
+		return -1;
+
+	for (i = 0U; i < sizeof(rnd); i++)
+		out_pass[i] = alphabet[rnd[i] % (sizeof(alphabet) - 1U)];
+	out_pass[sizeof(rnd)] = '\0';
+
+	memset(slot, 0, sizeof(*slot));
+	slot->active = 1U;
+	slot->uid = account->passwd.pw_uid;
+	slot->gid = account->passwd.pw_gid;
+	slot->control = control;
+	slot->expires_ms = now_ms + SEAT_EXTEND_TTL_MS;
+	snprintf(slot->extend_user, sizeof(slot->extend_user), "%s+extend%u",
+		 account->passwd.pw_name, seat_extend_seq++);
+	seat_nt_hash(out_pass, slot->nt_hash);
+	snprintf(out_user, user_cap, "%s", slot->extend_user);
+	*out_port = 3389U;
+	memset(rnd, 0, sizeof(rnd));
+	return 0;
+}
+
+int
+sessiond_extend_lookup(
+	const char *extend_user,
+	uint8_t out_nt_hash[16])
+{
+	long long now_ms;
+	size_t i;
+
+	if (extend_user == NULL || extend_user[0] == '\0')
+		return -1;
+	now_ms = sessiond_milliseconds();
+	seat_extend_prune(now_ms);
+	for (i = 0U; i < SEAT_EXTEND_MAX; i++) {
+		if (seat_extend_table[i].active &&
+		    strcmp(seat_extend_table[i].extend_user, extend_user) == 0) {
+			memcpy(out_nt_hash, seat_extend_table[i].nt_hash, 16U);
+			return 0;
+		}
+	}
+	return -1;
+}
+
+int
+sessiond_extend_consume(
+	const char *extend_user,
+	uint32_t width,
+	uint32_t height,
+	int *out_rdp_fd)
+{
+	long long now_ms;
+	struct seat_extend_entry entry;
+	int pair[2];
+	union {
+		struct cmsghdr header;
+		char space[CMSG_SPACE(sizeof(int))];
+	} control;
+	struct cmsghdr *cmsg;
+	struct msghdr msg;
+	struct iovec vec;
+	char line[64];
+	ssize_t sent;
+	size_t i;
+
+	if (extend_user == NULL || out_rdp_fd == NULL)
+		return EINVAL;
+	*out_rdp_fd = -1;
+	now_ms = sessiond_milliseconds();
+	seat_extend_prune(now_ms);
+
+	memset(&entry, 0, sizeof(entry));
+	for (i = 0U; i < SEAT_EXTEND_MAX; i++) {
+		if (seat_extend_table[i].active &&
+		    strcmp(seat_extend_table[i].extend_user, extend_user) == 0) {
+			entry = seat_extend_table[i];
+			memset(&seat_extend_table[i], 0,
+			       sizeof(seat_extend_table[i]));
+			break;
+		}
+	}
+	if (!entry.active || entry.control < 0)
+		return ENOENT;
+
+	if (socketpair(AF_UNIX, SOCK_STREAM, 0, pair) != 0)
+		return errno;
+	(void)fcntl(pair[0], F_SETFD, FD_CLOEXEC);
+	(void)fcntl(pair[1], F_SETFD, FD_CLOEXEC);
+
+	snprintf(line, sizeof(line), "EXTEND_ATTACH %u %u\n",
+		 (unsigned)width, (unsigned)height);
+	memset(&msg, 0, sizeof(msg));
+	memset(&control, 0, sizeof(control));
+	vec.iov_base = line;
+	vec.iov_len = strlen(line);
+	msg.msg_iov = &vec;
+	msg.msg_iovlen = 1;
+	msg.msg_control = control.space;
+	msg.msg_controllen = sizeof(control.space);
+	cmsg = CMSG_FIRSTHDR(&msg);
+	cmsg->cmsg_level = SOL_SOCKET;
+	cmsg->cmsg_type = SCM_RIGHTS;
+	cmsg->cmsg_len = CMSG_LEN(sizeof(int));
+	memcpy(CMSG_DATA(cmsg), &pair[0], sizeof(int));
+
+	sent = sendmsg(entry.control, &msg, MSG_NOSIGNAL);
+	(void)close(pair[0]);
+	if (sent != (ssize_t)vec.iov_len) {
+		(void)close(pair[1]);
+		return EIO;
+	}
+	*out_rdp_fd = pair[1];
+	sessiond_log("SESSIOND EXTEND attached user=%s %ux%u",
+		     extend_user, (unsigned)width, (unsigned)height);
+	return 0;
+}
+
+void
+sessiond_extend_forget(
+	int control)
+{
+	size_t i;
+
+	if (control < 0)
+		return;
+	for (i = 0U; i < SEAT_EXTEND_MAX; i++) {
+		if (seat_extend_table[i].active &&
+		    seat_extend_table[i].control == control) {
+			memset(&seat_extend_table[i], 0,
+			       sizeof(seat_extend_table[i]));
+		}
+	}
 }

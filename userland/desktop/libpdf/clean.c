@@ -6,37 +6,38 @@
  */
 
 /*
- * The clean copy of a document (ws175-p009, plan/ws175/phase001/design.md
- * D1 and [M11]): Notes' "Save Clean Copy", which writes the document as it
- * reads now into a new file without what its earlier revisions left
- * behind.
+ * The clean copy of a document: Notes' "Save Clean Copy", which
+ * writes the document as it reads now into a new file without what
+ * its earlier revisions left behind.
  *
- * The copy holds the objects the catalog and the information dictionary
- * reach, numbered again from 1: the catalog is 1, one page tree node that
- * lists every page is 2, and the pages follow in order.  Each page carries
- * the boxes, rotation and resources it inherited, so the old page tree
- * nodes are left out (a reference to one is written as the new node).  A
- * page's resources keep, of the categories its content names things in
- * (XObject, Font, ExtGState, Pattern, Shading, ColorSpace, Properties),
- * only the entries its content names: an image the editor deleted, or a
- * font the page no longer uses, is then reached by nothing and left out
- * with its stream.  A form, Type 3 font or tiling pattern the content
- * names that takes the page's resources for want of its own adds the
- * names its own content uses; one with resources of its own has them
- * kept the same way, by the names its content (a Type 3 font's glyph
- * procedures) uses (ws177-p011).  Resources whose content cannot be read
- * are kept whole.
+ * The copy holds the objects the catalog and the information
+ * dictionary reach, numbered again from 1: the catalog is 1, one page
+ * tree node that lists every page is 2, and the pages follow in
+ * order.  Each page carries the boxes, rotation and resources it
+ * inherited, so the old page tree nodes are left out (a reference to
+ * one is written as the new node).  A page's resources keep, of the
+ * categories its content names things in (XObject, Font, ExtGState,
+ * Pattern, Shading, ColorSpace, Properties), only the entries its
+ * content names: an image the editor deleted, or a font the page no
+ * longer uses, is then reached by nothing and left out with its
+ * stream.  A form, Type 3 font or tiling pattern the content names
+ * that takes the page's resources for want of its own adds the names
+ * its own content uses; one with resources of its own has them kept
+ * the same way, by the names its content (a Type 3 font's glyph
+ * procedures) uses (ws177-p011).  Resources whose content cannot be
+ * read are kept whole.
  *
  * Objects are written as the reader read them: references as the new
- * numbers, strings in hexadecimal, streams with their own encoded bytes
- * and a direct /Length.  Objects that were in object streams become
- * objects of their own; the object streams and cross-reference streams
- * are reached by nothing and go.  One attached file may be left out by
- * name: its file specification is dropped from the EmbeddedFiles name tree
- * and the catalog's /AF (Notes leaves out its edit data, so the copy opens
- * as another program's PDF, its edits part of its pages), whether it is an
- * object of its own or written in the tree or the list; the name tree's
- * /Limits are written again from the names it keeps (ws177-p011).
+ * numbers, strings in hexadecimal, streams with their own encoded
+ * bytes and a direct /Length.  Objects that were in object streams
+ * become objects of their own; the object streams and cross-reference
+ * streams are reached by nothing and go.  One attached file may be
+ * left out by name: its file specification is dropped from the
+ * EmbeddedFiles name tree and the catalog's /AF (Notes leaves out its
+ * edit data, so the copy opens as another program's PDF, its edits
+ * part of its pages), whether it is an object of its own or written
+ * in the tree or the list; the name tree's /Limits are written again
+ * from the names it keeps (ws177-p011).
  */
 
 #include <errno.h>
@@ -84,14 +85,14 @@
 /*
  * The state of one clean copy.
  *
- * numbers maps each object number of the document (below count) to its
- * number in the copy (0: none yet), and kinds tells what the copy does
- * with it (CLEAN_KIND_*).  queue holds the references of the objects
- * numbered but not yet written, in the order of their numbers; offsets
- * holds where each of the copy's objects begins in the file.  direct
- * holds the objects written in place (not referenced) that the copy
- * leaves out, and names_dropped tells that a name tree lost entries, so
- * its /Limits are written again.
+ * numbers maps each object number of the document (below count) to
+ * its number in the copy (0: none yet), and kinds tells what the copy
+ * does with it (CLEAN_KIND_*).  queue holds the references of the
+ * objects numbered but not yet written, in the order of their
+ * numbers; offsets holds where each of the copy's objects begins in
+ * the file.  direct holds the objects written in place (not
+ * referenced) that the copy leaves out, and names_dropped tells that
+ * a name tree lost entries, so its /Limits are written again.
  */
 struct clean_state {
 	struct pdf_document *document;
@@ -112,8 +113,9 @@ struct clean_state {
 
 /*
  * Where the content a resource dictionary serves is: a page's content
- * streams (page is its place), a form's or tiling pattern's own stream,
- * or a Type 3 font's glyph procedures (holder is the stream or the font).
+ * streams (page is its place), a form's or tiling pattern's own
+ * stream, or a Type 3 font's glyph procedures (holder is the stream
+ * or the font).
  */
 struct clean_source {
 	int kind;
@@ -122,9 +124,9 @@ struct clean_source {
 };
 
 /*
- * One category of a page's resources: its dictionary (NULL: the page has
- * none) and, for each of its entries, whether the page's content names it
- * (CLEAN_UNUSED, CLEAN_NAMED, CLEAN_FOLLOWED).
+ * One category of a page's resources: its dictionary (NULL: the page
+ * has none) and, for each of its entries, whether the page's content
+ * names it (CLEAN_UNUSED, CLEAN_NAMED, CLEAN_FOLLOWED).
  */
 struct clean_category {
 	const char *name;
@@ -166,13 +168,14 @@ static int clean_save_file(const struct pdf_buffer *file, const char *path);
 static void clean_free(struct clean_state *state, struct clean_category *categories);
 
 /*
- * Writes a clean copy of a document to a path (ws175-p009).
+ * Writes a clean copy of a document to a path.
  *
  * attachment names an attached file the copy leaves out (NULL: none);
- * counts, when not NULL, tells how many objects the copy has and how many
- * page resources it left out.  A signed document is refused with
- * PDF_ESIGNED and an encrypted one with EACCES, as an update refuses them.
- * Returns 0, or an errno value (the path may then hold part of a file).
+ * counts, when not NULL, tells how many objects the copy has and how
+ * many page resources it left out.  A signed document is refused with
+ * PDF_ESIGNED and an encrypted one with EACCES, as an update refuses
+ * them.  Returns 0, or an errno value (the path may then hold part of
+ * a file).
  */
 int
 pdf_document_save_clean(
@@ -274,9 +277,9 @@ pdf_document_save_clean(
 }
 
 /*
- * Makes the tables of a copy and numbers the pages: each page's object
- * takes the number of its place, so references to it (an outline's, a
- * link's) reach it.
+ * Makes the tables of a copy and numbers the pages: each page's
+ * object takes the number of its place, so references to it (an
+ * outline's, a link's) reach it.
  */
 static int
 clean_prepare(
@@ -331,9 +334,10 @@ clean_prepare(
 }
 
 /*
- * Marks the file specifications of an attached file to be left out: the
- * EmbeddedFiles name tree's entry of its name, and the catalog's /AF items
- * that name it.  A document without the file is copied whole.
+ * Marks the file specifications of an attached file to be left out:
+ * the EmbeddedFiles name tree's entry of its name, and the catalog's
+ * /AF items that name it.  A document without the file is copied
+ * whole.
  */
 static int
 clean_drop_attachment(
@@ -567,9 +571,9 @@ clean_write_tree(
 }
 
 /*
- * Writes a page: its entries as they are, its parent the copy's node, and
- * the boxes, rotation and resources it has or inherited written on it, the
- * resources but the entries its content does not name.
+ * Writes a page: its entries as they are, its parent the copy's node,
+ * and the boxes, rotation and resources it has or inherited written
+ * on it, the resources but the entries its content does not name.
  */
 static void
 clean_write_page(
@@ -633,12 +637,11 @@ clean_write_page(
 }
 
 /*
- * Writes the resources of a page, a form, a tiling pattern or a Type 3
- * font (source) as a direct dictionary: each category whose entries the
- * content names keeps only the entries named (design.md [M11]), those a
- * resource that borrows them names too (ws177-p011); the other entries are
- * written as they are.  Resources whose content cannot be read keep them
- * all.
+ * Writes the resources of a page, a form, a tiling pattern or a Type
+ * 3 font (source) as a direct dictionary: each category whose entries
+ * the content names keeps only the entries named, those a resource
+ * that borrows them names too; the other entries are written as they
+ * are.  Resources whose content cannot be read keep them all.
  */
 static void
 clean_write_resources(
@@ -750,11 +753,11 @@ clean_write_resources(
 /*
  * Marks the resource entries a content names: every name token of its
  * streams (a name in an operand, a marked content's properties or an
- * inline image's dictionary counts), which keeps a resource whenever the
- * content could use it.  The content is a page's streams, a form's or
- * pattern's stream, or a Type 3 font's glyph procedures.  Returns 0, or an
- * errno value when a stream cannot be read (PDF_EFORMAT, ENOTSUP) or
- * memory runs out (ENOMEM).
+ * inline image's dictionary counts), which keeps a resource whenever
+ * the content could use it.  The content is a page's streams, a
+ * form's or pattern's stream, or a Type 3 font's glyph procedures.
+ * Returns 0, or an errno value when a stream cannot be read
+ * (PDF_EFORMAT, ENOTSUP) or memory runs out (ENOMEM).
  */
 static int
 clean_find_used(
@@ -931,9 +934,9 @@ clean_mark_stream(
 }
 
 /*
- * Skips an inline image's data after its ID: past the white space byte
- * that follows ID, to after the first EI between white space (or at the
- * end).  Returns 0, or PDF_EFORMAT when no EI ends the data.
+ * Skips an inline image's data after its ID: past the white space
+ * byte that follows ID, to after the first EI between white space (or
+ * at the end).  Returns 0, or PDF_EFORMAT when no EI ends the data.
  */
 static int
 clean_skip_inline(
@@ -1018,12 +1021,12 @@ clean_mark_name(
 }
 
 /*
- * Follows the resources the content names that draw with the resources
- * written for want of their own (ws177-p011): a form XObject, a Type 3
- * font or a tiling pattern without /Resources.  Their content's names are
- * marked too, and the resources they name in turn, until no named entry
- * is left to follow.  Returns 0, or an errno value when one's content
- * cannot be read (the resources are then kept whole).
+ * Follows the resources the content names that draw with the
+ * resources written for want of their own: a form XObject, a Type 3
+ * font or a tiling pattern without /Resources.  Their content's names
+ * are marked too, and the resources they name in turn, until no named
+ * entry is left to follow.  Returns 0, or an errno value when one's
+ * content cannot be read (the resources are then kept whole).
  */
 static int
 clean_follow_borrowed(
@@ -1096,9 +1099,9 @@ clean_follow_borrowed(
 
 /*
  * Tells whether an object the copy writes has resources of its own to
- * keep by its content's names: a form or a tiling pattern (its stream),
- * or a Type 3 font (its glyph procedures), with a /Resources dictionary.
- * Returns 1 with the source and the resources, or 0.
+ * keep by its content's names: a form or a tiling pattern (its
+ * stream), or a Type 3 font (its glyph procedures), with a /Resources
+ * dictionary.  Returns 1 with the source and the resources, or 0.
  */
 static int
 clean_own_resources(
@@ -1210,10 +1213,10 @@ clean_write_queued(
 }
 
 /*
- * Writes the cross-reference table of the copy's objects and its trailer:
- * the size, the catalog, the information dictionary when there is one,
- * and an identifier that keeps the document's permanent one with a new
- * version.
+ * Writes the cross-reference table of the copy's objects and its
+ * trailer: the size, the catalog, the information dictionary when
+ * there is one, and an identifier that keeps the document's permanent
+ * one with a new version.
  */
 static void
 clean_write_trailer(
@@ -1255,9 +1258,10 @@ clean_write_trailer(
 }
 
 /*
- * Writes a value as the reader read it, with references numbered for the
- * copy: a reference to an object left out is dropped from an array or a
- * dictionary, and with pairs (a name tree's /Names) its key with it.
+ * Writes a value as the reader read it, with references numbered for
+ * the copy: a reference to an object left out is dropped from an
+ * array or a dictionary, and with pairs (a name tree's /Names) its
+ * key with it.
  */
 static void
 clean_write_value(
@@ -1358,8 +1362,8 @@ clean_write_value(
 }
 
 /*
- * Writes the entries of a dictionary (" /key value" each) but those of the
- * skipped keys, and those whose value is a reference left out.
+ * Writes the entries of a dictionary (" /key value" each) but those
+ * of the skipped keys, and those whose value is a reference left out.
  */
 static void
 clean_write_entries(
@@ -1414,10 +1418,10 @@ clean_write_entries(
 }
 
 /*
- * Gives the number in the copy of the object a reference names, numbering
- * it and queueing it to be written when it is met first: a page tree node
- * becomes the copy's one node, and a missing or unreadable object, or one
- * left out, has none (0).
+ * Gives the number in the copy of the object a reference names,
+ * numbering it and queueing it to be written when it is met first: a
+ * page tree node becomes the copy's one node, and a missing or
+ * unreadable object, or one left out, has none (0).
  */
 static unsigned long
 clean_number(
@@ -1494,9 +1498,9 @@ clean_is_dropped(
 }
 
 /*
- * Leaves out an object written in place (a file specification in a name
- * tree's leaf or in /AF).  Returns 0, or E2BIG when CLEAN_DIRECT_MAX are
- * left out already.
+ * Leaves out an object written in place (a file specification in a
+ * name tree's leaf or in /AF).  Returns 0, or E2BIG when
+ * CLEAN_DIRECT_MAX are left out already.
  */
 static int
 clean_drop_direct(
@@ -1516,9 +1520,10 @@ clean_drop_direct(
 }
 
 /*
- * Writes a name tree node's /Limits from the least and greatest names its
- * leaves keep; a node that keeps none has no /Limits, and a node of
- * another kind of tree (a number tree's) keeps its own as they are.
+ * Writes a name tree node's /Limits from the least and greatest names
+ * its leaves keep; a node that keeps none has no /Limits, and a node
+ * of another kind of tree (a number tree's) keeps its own as they
+ * are.
  */
 static void
 clean_write_limits(
@@ -1556,10 +1561,10 @@ clean_write_limits(
 }
 
 /*
- * Finds the least and the greatest names a name tree node keeps, in its
- * own pairs (/Names) and its kids'.  Returns 0 (low and high NULL when
- * none is kept), or -1 for a node that is not a name tree's or cannot be
- * read.
+ * Finds the least and the greatest names a name tree node keeps, in
+ * its own pairs (/Names) and its kids'.  Returns 0 (low and high NULL
+ * when none is kept), or -1 for a node that is not a name tree's or
+ * cannot be read.
  */
 static int
 clean_tree_bounds(
@@ -1673,9 +1678,9 @@ clean_string_before(
 }
 
 /*
- * Tells whether an object is a node of a page tree: /Type /Pages, or no
- * type, /Kids and /Count (a name tree's node has /Kids but no /Count; it
- * was taken for a page tree's before ws177-p011).
+ * Tells whether an object is a node of a page tree: /Type /Pages, or
+ * no type, /Kids and /Count (a name tree's node has /Kids but no
+ * /Count.
  */
 static int
 clean_is_tree_node(

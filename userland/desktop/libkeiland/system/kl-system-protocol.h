@@ -429,7 +429,7 @@
 
 /* The interfaces' names and versions. */
 #define KL_SYSTEM_MANAGER_NAME			"kl_system_manager_v1"
-#define KL_SYSTEM_MANAGER_VERSION 38U
+#define KL_SYSTEM_MANAGER_VERSION 39U
 #define KL_SYSTEM_SETTINGS_NAME			"kl_system_settings_v1"
 
 /* kl_system_manager_v1's requests and event. */
@@ -510,6 +510,9 @@
 
 /* Since when the displays have set_scale and the event scale. */
 #define KL_SYSTEM_SINCE_SCALE			38U
+
+/* Since when the displays have connect_network, disconnect_network, and network_display. */
+#define KL_SYSTEM_SINCE_NETWORK_DISPLAY		39U
 
 /* Since when the mail object tells a reader whether it is allowed (ws177-p005). */
 #define KL_SYSTEM_SINCE_MAIL_ALLOWED		20U
@@ -660,6 +663,8 @@
 #define KL_SYSTEM_DISPLAYS_REVERT_RESOLUTION	9U
 #define KL_SYSTEM_DISPLAYS_RESET_RESOLUTION	10U
 #define KL_SYSTEM_DISPLAYS_SET_SCALE		11U
+#define KL_SYSTEM_DISPLAYS_CONNECT_NETWORK	12U
+#define KL_SYSTEM_DISPLAYS_DISCONNECT_NETWORK	13U
 #define KL_SYSTEM_DISPLAYS_EVENT_OUTPUT		0U
 #define KL_SYSTEM_DISPLAYS_EVENT_DONE		1U
 #define KL_SYSTEM_DISPLAYS_EVENT_RESULT		2U
@@ -669,6 +674,7 @@
 #define KL_SYSTEM_DISPLAYS_EVENT_MODE		6U
 #define KL_SYSTEM_DISPLAYS_EVENT_RESOLUTION	7U
 #define KL_SYSTEM_DISPLAYS_EVENT_SCALE		8U
+#define KL_SYSTEM_DISPLAYS_EVENT_NETWORK_DISPLAY 9U
 #define KL_SYSTEM_DISPLAYS_EXTENDED		0U
 #define KL_SYSTEM_DISPLAYS_MIRROR		1U
 #define KL_SYSTEM_DISPLAY_INTERNAL		0x1U
@@ -981,9 +987,13 @@
 #define KL_SYSTEM_SHARING_DESTROY		0U
 #define KL_SYSTEM_SHARING_SET_SSH		1U
 #define KL_SYSTEM_SHARING_QUERY			2U
+#define KL_SYSTEM_SHARING_SET_RDP		3U
+#define KL_SYSTEM_SHARING_QUERY_RDP		4U
+#define KL_SYSTEM_SHARING_ADD_RDP_USER		5U
 #define KL_SYSTEM_SHARING_EVENT_STATE		0U
 #define KL_SYSTEM_SHARING_EVENT_DONE		1U
 #define KL_SYSTEM_SHARING_EVENT_RESULT		2U
+#define KL_SYSTEM_SHARING_EVENT_RDP_STATE	3U
 
 /* kl_system_account_v1's requests and event, and the longest password it carries (without its NUL). */
 #define KL_SYSTEM_ACCOUNT_DESTROY		0U
@@ -1066,9 +1076,16 @@
 #define KL_SYSTEM_AUDIO_DESTROY			0U
 #define KL_SYSTEM_AUDIO_SET_VOLUME		1U
 #define KL_SYSTEM_AUDIO_FEEDBACK		2U
+#define KL_SYSTEM_AUDIO_SET_ROUTE		3U
+#define KL_SYSTEM_AUDIO_SET_FORMAT		4U
 #define KL_SYSTEM_AUDIO_EVENT_STATE		0U
 #define KL_SYSTEM_AUDIO_EVENT_DONE		1U
 #define KL_SYSTEM_AUDIO_EVENT_RESULT		2U
+#define KL_SYSTEM_AUDIO_EVENT_DEVICE		3U
+#define KL_SYSTEM_AUDIO_EVENT_ROUTE		4U
+#define KL_SYSTEM_AUDIO_EVENT_FORMAT		5U
+#define KL_SYSTEM_AUDIO_SINCE_DEVICES		2U
+#define KL_SYSTEM_AUDIO_SINCE_FORMAT		3U
 
 /* kl_system_power_v1's requests and events, and its actions (the backend's KL_BACKEND_POWER_* values). */
 #define KL_SYSTEM_POWER_DESTROY			0U

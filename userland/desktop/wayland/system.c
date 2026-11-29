@@ -246,6 +246,10 @@ struct system_state {
 	struct system_details details_read;
 	unsigned power_reading;
 	struct kl_backend_audio_state audio;
+	struct kl_backend_audio_endpoint audio_endpoints[KL_BACKEND_AUDIO_ENDPOINTS_MAX];
+	size_t audio_endpoint_count;
+	struct kl_backend_audio_format audio_formats[KL_BACKEND_AUDIO_FORMATS_MAX];
+	size_t audio_format_count;
 	unsigned audio_told;
 	struct kl_backend_power_state power;
 	unsigned power_started;
@@ -255,6 +259,7 @@ struct system_state {
 	unsigned devices_count;
 	struct system_devices_wait sharing;
 	unsigned sharing_waiting;
+	unsigned rdp_query_chain;
 	struct system_devices_wait pin;
 	unsigned pin_waiting;
 	unsigned pin_key;
@@ -289,6 +294,7 @@ static struct kwl_timer system_scan_timer;
 static int system_manager_request(struct kwl_object *manager, uint32_t opcode, const unsigned char *bytes, size_t size);
 static int system_sharing_request(struct kwl_object *object, uint32_t opcode, const unsigned char *bytes, size_t size);
 static void system_sharing_state(struct kwl_object *object);
+static void system_sharing_rdp_state(struct kwl_object *object);
 static int system_network_request(struct kwl_object *object, uint32_t opcode, const unsigned char *bytes, size_t size);
 static int system_audio_request(struct kwl_object *object, uint32_t opcode, const unsigned char *bytes, size_t size);
 static int system_power_request(struct kwl_object *object, uint32_t opcode, const unsigned char *bytes, size_t size);
@@ -605,12 +611,41 @@ kwl_system_tick(
 		system_devices_answers(server);
 
 	/* The sound as volume.c has it, told to every sound object when it changed. */
-	kwl_volume_audio_state(&audio);
-	differs = memcmp(&audio, &system_state.audio, sizeof(audio));
-	if (differs != 0 || !system_state.audio_told) {
-		system_state.audio = audio;
-		system_state.audio_told = 1U;
-		system_tell(server, KWL_SYSTEM_AUDIO, system_audio_state, KL_SYSTEM_AUDIO_EVENT_DONE);
+	{
+		struct kl_backend_audio_endpoint endpoints[KL_BACKEND_AUDIO_ENDPOINTS_MAX];
+		struct kl_backend_audio_format formats[KL_BACKEND_AUDIO_FORMATS_MAX];
+		size_t endpoint_count;
+		size_t format_count;
+		int ep_differs;
+		int fmt_differs;
+
+		kwl_volume_audio_state(&audio);
+		endpoint_count = kwl_volume_audio_endpoints(endpoints, KL_BACKEND_AUDIO_ENDPOINTS_MAX);
+		format_count = kwl_volume_audio_formats(formats, KL_BACKEND_AUDIO_FORMATS_MAX);
+		differs = memcmp(&audio, &system_state.audio, sizeof(audio));
+		ep_differs = endpoint_count != system_state.audio_endpoint_count ||
+		    (endpoint_count > 0U &&
+		    memcmp(endpoints, system_state.audio_endpoints,
+			endpoint_count * sizeof(endpoints[0])) != 0);
+		fmt_differs = format_count != system_state.audio_format_count ||
+		    (format_count > 0U &&
+		    memcmp(formats, system_state.audio_formats,
+			format_count * sizeof(formats[0])) != 0);
+		if (differs != 0 || ep_differs || fmt_differs || !system_state.audio_told) {
+			system_state.audio = audio;
+			system_state.audio_endpoint_count = endpoint_count;
+			if (endpoint_count > 0U) {
+				memcpy(system_state.audio_endpoints, endpoints,
+				    endpoint_count * sizeof(endpoints[0]));
+			}
+			system_state.audio_format_count = format_count;
+			if (format_count > 0U) {
+				memcpy(system_state.audio_formats, formats,
+				    format_count * sizeof(formats[0]));
+			}
+			system_state.audio_told = 1U;
+			system_tell(server, KWL_SYSTEM_AUDIO, system_audio_state, KL_SYSTEM_AUDIO_EVENT_DONE);
+		}
 	}
 }
 
@@ -985,6 +1020,7 @@ system_manager_request(
 	case KWL_SYSTEM_SHARING:
 		/* The state last known, then read again (its answer comes to every object). */
 		system_sharing_state(created);
+		system_sharing_rdp_state(created);
 		system_done(created, KL_SYSTEM_SHARING_EVENT_DONE);
 		(void)kl_backend_sharing_request(manager->client->server->backend, KL_BACKEND_SHARING_STATUS);
 		break;
@@ -1021,6 +1057,41 @@ kwl_system_sharing_answer(
 	system_tell(server, KWL_SYSTEM_SHARING, system_sharing_state, KL_SYSTEM_SHARING_EVENT_DONE);
 
 	/* The result of the request that waited. */
+	if (!system_state.sharing_waiting)
+		return;
+	wait = &system_state.sharing;
+	system_state.sharing_waiting = 0U;
+	for (client = server->clients; client != NULL; client = client->next) {
+		if (client->number != wait->client || client->fatal)
+			continue;
+		object = kwl_find(client, wait->object);
+		if (object == NULL || object->dead || object->kind != KWL_SYSTEM_SHARING)
+			return;
+		system_result(object, KL_SYSTEM_SHARING_EVENT_RESULT, wait->number, system_result_of(error));
+		return;
+	}
+}
+
+/*
+ * Takes sessiond's answer to a Remote Desktop service or user request.
+ */
+void
+kwl_system_sharing_rdp_answer(
+	struct kwl_server *server,
+	int error)
+{
+	struct kwl_client *client;
+	struct kwl_object *object;
+	struct system_devices_wait *wait;
+
+	if (system_state.rdp_query_chain) {
+		system_state.rdp_query_chain = 0U;
+		if (kl_backend_sharing_request(server->backend, KL_BACKEND_SHARING_RDP_USER_STATUS) == 0)
+			return;
+	}
+
+	system_tell(server, KWL_SYSTEM_SHARING, system_sharing_rdp_state, KL_SYSTEM_SHARING_EVENT_DONE);
+
 	if (!system_state.sharing_waiting)
 		return;
 	wait = &system_state.sharing;
@@ -1338,7 +1409,7 @@ kwl_system_enrolled_answer(
 	}
 }
 
-/* Carries out a request of a sharing object (ws089-p025). */
+/* Carries out a request of a sharing object. */
 static int
 system_sharing_request(
 	struct kwl_object *object,
@@ -1349,6 +1420,10 @@ system_sharing_request(
 	uint32_t number;
 	uint32_t on;
 	unsigned action;
+	char *password;
+	size_t next;
+	int is_add_user;
+	int is_rdp_query;
 	int error;
 
 	/* The object goes. */
@@ -1359,7 +1434,10 @@ system_sharing_request(
 		return 0;
 	}
 
-	/* set_ssh(number, on) or query(number). */
+	is_add_user = 0;
+	is_rdp_query = 0;
+	password = NULL;
+	action = 0U;
 	if (opcode == KL_SYSTEM_SHARING_SET_SSH && size == 8U) {
 		on = system_word(bytes, 4U);
 		action = KL_BACKEND_SHARING_OFF;
@@ -1367,6 +1445,18 @@ system_sharing_request(
 			action = KL_BACKEND_SHARING_ON;
 	} else if (opcode == KL_SYSTEM_SHARING_QUERY && size == 4U) {
 		action = KL_BACKEND_SHARING_STATUS;
+	} else if (opcode == KL_SYSTEM_SHARING_SET_RDP && size == 8U) {
+		on = system_word(bytes, 4U);
+		action = KL_BACKEND_SHARING_RDP_OFF;
+		if (on != 0U)
+			action = KL_BACKEND_SHARING_RDP_ON;
+	} else if (opcode == KL_SYSTEM_SHARING_QUERY_RDP && size == 4U) {
+		action = KL_BACKEND_SHARING_RDP_STATUS;
+		is_rdp_query = 1;
+	} else if (opcode == KL_SYSTEM_SHARING_ADD_RDP_USER) {
+		if (size < 8U || system_read_string(bytes, size, 4U, &password, &next) != 0 || next != size)
+			return EPROTO;
+		is_add_user = 1;
 	} else {
 		return EPROTO;
 	}
@@ -1376,13 +1466,23 @@ system_sharing_request(
 
 	/* One at a time: another one waiting is busy. */
 	if (system_state.sharing_waiting) {
+		if (password != NULL) {
+			memset(password, 0, strlen(password));
+			free(password);
+		}
 		system_result(object, KL_SYSTEM_SHARING_EVENT_RESULT, number, KL_SYSTEM_RESULT_BUSY);
 		return 0;
 	}
 
-	/* Asked of sessiond; the answer comes through kwl_system_sharing_answer. */
-	error = kl_backend_sharing_request(object->client->server->backend, action);
-	printf("KWL SYSTEM sharing client=%llu action=%u error=%d\n", (unsigned long long)object->client->number, action, error);
+	/* Asked of sessiond; the answer comes through kwl_system_sharing_answer or kwl_system_sharing_rdp_answer. */
+	if (is_add_user) {
+		error = kl_backend_sharing_rdp_add_user(object->client->server->backend, password);
+		memset(password, 0, strlen(password));
+		free(password);
+	} else {
+		error = kl_backend_sharing_request(object->client->server->backend, action);
+	}
+	printf("KWL SYSTEM sharing client=%llu opcode=%u error=%d\n", (unsigned long long)object->client->number, opcode, error);
 	if (error != 0) {
 		system_result(object, KL_SYSTEM_SHARING_EVENT_RESULT, number, system_result_of(error));
 		return 0;
@@ -1393,6 +1493,7 @@ system_sharing_request(
 	system_state.sharing.object = object->id;
 	system_state.sharing.number = number;
 	system_state.sharing_waiting = 1U;
+	system_state.rdp_query_chain = is_rdp_query ? 1U : 0U;
 
 	/* Succeeded: the result comes with the answer. */
 	return 0;
@@ -1418,6 +1519,26 @@ system_sharing_state(
 	offset = system_put_word(payload, offset, sharing.allowed);
 	offset = system_put_string(payload, offset, sharing.fingerprint);
 	(void)kwl_emit(object->client, object->id, KL_SYSTEM_SHARING_EVENT_STATE, payload, offset);
+}
+
+/* Tells a sharing object Remote Desktop's state (without its done). */
+static void
+system_sharing_rdp_state(
+	struct kwl_object *object)
+{
+	struct kl_backend_rdp rdp;
+	unsigned char payload[SYSTEM_EVENT_MAX];
+	size_t offset;
+
+	kl_backend_sharing_get_rdp(object->client->server->backend, &rdp);
+
+	offset = system_put_word(payload, 0U, rdp.available);
+	offset = system_put_word(payload, offset, rdp.enabled);
+	offset = system_put_word(payload, offset, rdp.running);
+	offset = system_put_word(payload, offset, rdp.port);
+	offset = system_put_word(payload, offset, rdp.allowed);
+	offset = system_put_word(payload, offset, rdp.user_registered);
+	(void)kwl_emit(object->client, object->id, KL_SYSTEM_SHARING_EVENT_RDP_STATE, payload, offset);
 }
 
 /* Carries out a request of a network object. */
@@ -1651,6 +1772,38 @@ system_audio_request(
 			return EPROTO;
 		number = system_word(bytes, 0U);
 		error = kwl_volume_feedback();
+		system_result(object, KL_SYSTEM_AUDIO_EVENT_RESULT, number, system_result_of(error));
+		return 0;
+	}
+
+	/* Set active media output and input endpoints (since version 2). */
+	if (opcode == KL_SYSTEM_AUDIO_SET_ROUTE) {
+		uint32_t output_id;
+		uint32_t input_id;
+
+		if (size != 12U)
+			return EPROTO;
+		number = system_word(bytes, 0U);
+		output_id = system_word(bytes, 4U);
+		input_id = system_word(bytes, 8U);
+		error = kwl_volume_request_route(object->client->server, output_id, input_id);
+		system_result(object, KL_SYSTEM_AUDIO_EVENT_RESULT, number, system_result_of(error));
+		return 0;
+	}
+
+	/* Set active /dev/dspN hardware format (since version 3). */
+	if (opcode == KL_SYSTEM_AUDIO_SET_FORMAT) {
+		uint32_t format;
+		uint32_t channels;
+		uint32_t rate;
+
+		if (size != 16U)
+			return EPROTO;
+		number = system_word(bytes, 0U);
+		format = system_word(bytes, 4U);
+		channels = system_word(bytes, 8U);
+		rate = system_word(bytes, 12U);
+		error = kwl_volume_request_format(object->client->server, format, channels, rate);
 		system_result(object, KL_SYSTEM_AUDIO_EVENT_RESULT, number, system_result_of(error));
 		return 0;
 	}
@@ -3605,6 +3758,53 @@ system_audio_state(
 	words[5] = state.right;
 	words[6] = state.muted;
 	(void)kwl_emit(object->client, object->id, KL_SYSTEM_AUDIO_EVENT_STATE, words, sizeof(words));
+
+	/* Version 2: emit each audio endpoint and the active media route. */
+	if (object->version >= KL_SYSTEM_AUDIO_SINCE_DEVICES) {
+		struct kl_backend_audio_endpoint endpoints[KL_BACKEND_AUDIO_ENDPOINTS_MAX];
+		unsigned char payload[SYSTEM_EVENT_MAX];
+		uint32_t route_words[2];
+		size_t count;
+		size_t index;
+		size_t offset;
+
+		count = kwl_volume_audio_endpoints(endpoints, KL_BACKEND_AUDIO_ENDPOINTS_MAX);
+		for (index = 0U; index < count; index++) {
+			offset = 0U;
+			memcpy(payload + offset, &endpoints[index].id, 4U);
+			offset += 4U;
+			memcpy(payload + offset, &endpoints[index].kind, 4U);
+			offset += 4U;
+			memcpy(payload + offset, &endpoints[index].endpoint_class, 4U);
+			offset += 4U;
+			offset = system_put_string(payload, offset, endpoints[index].key);
+			offset = system_put_string(payload, offset, endpoints[index].name);
+			(void)kwl_emit(object->client, object->id, KL_SYSTEM_AUDIO_EVENT_DEVICE, payload, offset);
+		}
+		route_words[0] = state.output_id;
+		route_words[1] = state.input_id;
+		(void)kwl_emit(object->client, object->id, KL_SYSTEM_AUDIO_EVENT_ROUTE, route_words, sizeof(route_words));
+	}
+
+	/* Version 3: emit supported hardware formats and active flag. */
+	if (object->version >= KL_SYSTEM_AUDIO_SINCE_FORMAT) {
+		struct kl_backend_audio_format formats[KL_BACKEND_AUDIO_FORMATS_MAX];
+		uint32_t fmt_words[4];
+		size_t fmt_count;
+		size_t fmt_index;
+
+		fmt_count = kwl_volume_audio_formats(formats, KL_BACKEND_AUDIO_FORMATS_MAX);
+		for (fmt_index = 0U; fmt_index < fmt_count; fmt_index++) {
+			fmt_words[0] = formats[fmt_index].format;
+			fmt_words[1] = formats[fmt_index].channels;
+			fmt_words[2] = formats[fmt_index].rate;
+			fmt_words[3] = (formats[fmt_index].format == state.format &&
+			    formats[fmt_index].channels == state.channels &&
+			    formats[fmt_index].rate == state.rate) ? 1U : 0U;
+			(void)kwl_emit(object->client, object->id, KL_SYSTEM_AUDIO_EVENT_FORMAT,
+			    fmt_words, sizeof(fmt_words));
+		}
+	}
 }
 
 /* Sends a devices object every volume: its ID, kind, state, name and where it is mounted, and (version 9) its file system and size. */
