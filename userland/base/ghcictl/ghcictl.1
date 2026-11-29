@@ -1,0 +1,21 @@
+.TH GHCICTL 1
+.SH NAME
+ghcictl \- show the status of GHCI GPU devices
+.SH SYNOPSIS
+\fBghcictl\fR [\fBlist\fR]
+.br
+\fBghcictl\fR \fBdisplay\fR
+.SH DESCRIPTION
+List every GPU node whose driver is the generic GHCI driver, with its name (\fBghci:\fR\fIPCI vendor\fR\fB:\fR\fIPCI device\fR), the capabilities the device offers, its allocation limits and, when it has a display, the display's modes. \fBdisplay\fR lists the display of the first GHCI node alone.
+.SH EXIT STATUS
+0 on success, nonzero on an error or an invalid usage.
+.SH EXAMPLES
+List the GHCI GPUs:
+.RS
+.EX
+ghcictl
+.EE
+.RE
+.SH SEE ALSO
+.BR gpu (8),
+.BR displayctl (1)

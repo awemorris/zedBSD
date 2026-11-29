@@ -1,0 +1,20 @@
+.TH DMESG 8
+.SH NAME
+dmesg \- write the kernel message buffer
+.SH SYNOPSIS
+\fBdmesg\fR
+.SH DESCRIPTION
+Write the kernel log to standard output. The command takes no options. It copies up to 1 MiB of the log, and tries again, up to four times, if the log grows while it is being copied.
+.SH EXIT STATUS
+0 on success, nonzero if the log could not be read.
+.SH EXAMPLES
+Look for a device in the boot messages:
+.RS
+.EX
+dmesg | grep \-i nvme
+.EE
+.RE
+.SH SEE ALSO
+.BR syslogd (8),
+.BR logger (1),
+.BR sysctl (8)
