@@ -1,0 +1,30 @@
+.TH PASSKEY-FIDO2 8
+.SH NAME
+passkey-fido2 \- check and manage security keys for the sign\-in of an account
+.SH SYNOPSIS
+\fB/usr/libexec/passkey\-fido2\fR < \fIrequest\fR
+.SH DESCRIPTION
+\fBpasskey\-fido2\fR is the security key (FIDO2) style of \fBpasskey\fR, which starts it with the same request on its standard input; its answer goes to the standard output of \fBpasskey\fR. It is not started by a user. It runs only as root, reads nothing from its arguments or its environment, makes the challenge, opens and claims the keys, starts a device helper, and checks the answer of the key itself: the public key is the one in the record of the account in \fB/etc/passkey\fR.
+.SH REQUEST
+One field on each line, as for \fBpasskey\fR. The operations:
+.SH OPERATIONS
+\fBauth\fR \fIname\fR \fBfido2\fR \fIkey\-pin\fR: sign in with a key (its PIN and a touch); \fBauth\-fido2\fR \fIname\fR \fBlogin\fR | \fBunlock\fR \fIkey\-pin\fR: the sign\-in or unlocking of a session, as the options of the account ask; \fBenroll\-fido2\fR \fIname\fR \fIpassword\fR \fIlabel\fR \fIkey\-pin\fR: add a key to the account; \fBremove\-fido2\fR \fIname\fR \fIpassword\fR \fIid\-or\-ref\fR: remove one of its keys; \fBkey\-info\fR \fIname\fR: what key is plugged in; \fBkey\-set\-pin\fR \fIname\fR \fInew\-pin\fR: the first PIN of the key; \fBkey\-change\-pin\fR \fIname\fR \fIkey\-pin\fR \fInew\-pin\fR; \fBkey\-reset\fR \fIname\fR \fIpassword\fR: reset the key after it is plugged in again, and remove its records; \fBkey\-owner\fR \fIname\fR or \fB\-\fR: whose key is plugged in, the account named or any account.
+.SH ANSWER
+\fBstatus touch\fR lines while the key waits for a touch (for a reset \fBstatus verified\fR once the password is right and \fBstatus replug\fR while the key is to be plugged in again), then \fBok uid=\fR\fIn\fR (with \fBid=\fR\fIid\fR after a registration, the facts of the key after \fBkey\-info\fR, and \fBremoved=\fR\fIn\fR after a reset) or \fBfail \fR\fIreason\fR. The reasons are those of \fBpasskey\fR and also \fBmany\-keys\fR, \fBmany\-owners\fR, \fBcanceled\fR, \fBdevice\fR and \fBtimeout\fR.
+.SH FILES
+.TP
+/etc/passkey
+The records of the keys.
+.SH EXIT STATUS
+.TP
+0
+\fBok\fR.
+.TP
+1
+\fBfail\fR.
+.TP
+2
+An internal error, or it was not run by root.
+.SH SEE ALSO
+.BR passkey (8),
+.BR fidoctl (1)

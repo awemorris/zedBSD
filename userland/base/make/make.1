@@ -1,0 +1,108 @@
+.TH MAKE 1
+.SH NAME
+make \- maintain files from the rules of makefiles
+.SH SYNOPSIS
+\fBmake\fR [\fB\-eiknqrRsStw\fR] [\fB\-C\fR \fIdir\fR] [\fB\-f\fR \fImakefile\fR]... [\fB\-I\fR \fIdir\fR] [\fB\-j\fR [\fIjobs\fR]] [\fIname\fR=\fIvalue\fR]... [\fItarget\fR...]
+.SH DESCRIPTION
+\fBmake\fR updates each \fItarget\fR from the rules in a makefile: a target is rebuilt when a file it depends on is newer or it does not exist. With no \fItarget\fR the first target of the first makefile (not one whose name starts with a dot) is made. The rules are those of POSIX \fBmake\fR, with the features of GNU \fBmake\fR that the makefiles of common packages use.
+.PP
+The makefile is \fBmakefile\fR, then \fBMakefile\fR, in the current directory, unless \fB\-f\fR names others (\fBGNUmakefile\fR is not read). A \fIname\fR=\fIvalue\fR operand sets a variable and overrides the makefiles. The options are also taken from the variable \fBMAKEFLAGS\fR, which a \fBmake\fR started by a recipe inherits together with the variables of the command line.
+.SH OPTIONS
+.TP
+\fB\-C\fR \fIdir\fR
+Change to \fIdir\fR before anything else. Given more than once the directories are used in turn.
+.TP
+\fB\-e\fR
+Let the variables of the environment override those in the makefiles.
+.TP
+\fB\-f\fR \fImakefile\fR
+Read this makefile (\fB\-\fR is standard input). May be given more than once.
+.TP
+\fB\-I\fR \fIdir\fR
+Search \fIdir\fR for makefiles named by \fBinclude\fR.
+.TP
+\fB\-i\fR
+Ignore errors of recipes (the same as the target \fB.IGNORE\fR).
+.TP
+\fB\-j\fR [\fIjobs\fR]
+Run this many recipes at the same time (as many as there are runnable if no number is given). Recursive \fBmake\fR commands share the jobs through a jobserver.
+.TP
+\fB\-k\fR
+Keep going with the targets that do not depend on one that failed.
+.TP
+\fB\-n\fR
+Write the recipes without running them (those of \fB$(MAKE)\fR lines are still run).
+.TP
+\fB\-q\fR
+Run nothing; exit with 1 if a target is not up to date.
+.TP
+\fB\-r\fR
+Do not use the built\-in rules.
+.TP
+\fB\-R\fR
+Do not use the built\-in variables.
+.TP
+\fB\-s\fR
+Do not write the recipes before they are run.
+.TP
+\fB\-S\fR
+Stop after a failure (cancels \fB\-k\fR, for example one inherited through \fBMAKEFLAGS\fR).
+.TP
+\fB\-t\fR
+Touch the targets instead of running their recipes.
+.TP
+\fB\-w\fR
+Write the directory on entering and leaving it.
+.SH LONG OPTIONS
+The long forms \fB\-\-silent\fR, \fB\-\-quiet\fR, \fB\-\-keep\-going\fR, \fB\-\-ignore\-errors\fR, \fB\-\-just\-print\fR, \fB\-\-dry\-run\fR, \fB\-\-recon\fR, \fB\-\-question\fR, \fB\-\-touch\fR, \fB\-\-environment\-overrides\fR, \fB\-\-no\-builtin\-rules\fR, \fB\-\-no\-builtin\-variables\fR, \fB\-\-print\-directory\fR, \fB\-\-no\-print\-directory\fR, \fB\-\-no\-keep\-going\fR and \fB\-\-stop\fR are accepted.
+.SH MAKEFILE SYNTAX
+A rule is \fBtarget...: prerequisite...\fR followed by recipe lines that start with a tab; \fB::\fR makes a double\-colon rule, and a pattern rule has a \fB%\fR in the target. A variable is set with \fB=\fR (recursive), \fB:=\fR and \fB::=\fR (immediate), \fB?=\fR (if not set), \fB+=\fR (append) and \fB!=\fR (the output of a command); \fBdefine\fR and \fBendef\fR set a multi\-line value. Other directives are \fBinclude\fR, \fB\-include\fR and \fBsinclude\fR, \fBifdef\fR, \fBifndef\fR, \fBifeq\fR, \fBifneq\fR, \fBelse\fR and \fBendif\fR, \fBexport\fR, \fBunexport\fR, \fBoverride\fR and \fBvpath\fR. A recipe line may start with \fB@\fR (do not write it), \fB\-\fR (ignore its error) or \fB+\fR (run it even with \fB\-n\fR, \fB\-q\fR and \fB\-t\fR). The automatic variables are \fB$@\fR, \fB$<\fR, \fB$^\fR, \fB$+\fR, \fB$?\fR, \fB$*\fR and \fB$|\fR (the order\-only prerequisites).
+.SH FUNCTIONS
+\fBsubst\fR, \fBpatsubst\fR, \fBstrip\fR, \fBfindstring\fR, \fBfilter\fR, \fBfilter\-out\fR, \fBsort\fR, \fBword\fR, \fBwordlist\fR, \fBwords\fR, \fBfirstword\fR, \fBlastword\fR, \fBdir\fR, \fBnotdir\fR, \fBsuffix\fR, \fBbasename\fR, \fBaddsuffix\fR, \fBaddprefix\fR, \fBjoin\fR, \fBwildcard\fR, \fBrealpath\fR, \fBabspath\fR, \fBif\fR, \fBor\fR, \fBand\fR, \fBforeach\fR, \fBcall\fR, \fBeval\fR, \fBvalue\fR, \fBorigin\fR, \fBflavor\fR, \fBshell\fR, \fBinfo\fR, \fBwarning\fR and \fBerror\fR.
+.SH SPECIAL TARGETS
+\fB.DEFAULT\fR, \fB.DELETE_ON_ERROR\fR, \fB.EXPORT_ALL_VARIABLES\fR, \fB.IGNORE\fR, \fB.INTERMEDIATE\fR, \fB.LOW_RESOLUTION_TIME\fR, \fB.NOEXPORT\fR, \fB.NOTINTERMEDIATE\fR, \fB.NOTPARALLEL\fR, \fB.ONESHELL\fR, \fB.PHONY\fR, \fB.POSIX\fR, \fB.PRECIOUS\fR, \fB.SECONDARY\fR, \fB.SILENT\fR, \fB.SUFFIXES\fR and \fB.WAIT\fR.
+.SH BUILT-IN RULES
+.PP
+The built\-in variables include \fBCC\fR (\fBcc\fR), \fBCXX\fR (\fBc++\fR), \fBAS\fR, \fBAR\fR (\fBar\fR) with \fBARFLAGS\fR (\fBrv\fR), \fBLEX\fR, \fBYACC\fR, \fBRM\fR (\fBrm \-f\fR), \fBSHELL\fR (\fB/bin/sh\fR) and \fBMAKE\fR. The built\-in suffix rules make \fB.o\fR files from \fB.c\fR, \fB.cc\fR, \fB.cpp\fR, \fB.C\fR, \fB.cxx\fR, \fB.s\fR and \fB.S\fR files, \fB.c\fR files from \fB.y\fR and \fB.l\fR files, and programs from the same sources and from \fB.sh\fR files.
+.SH ENVIRONMENT
+.TP
+MAKEFLAGS
+Options and variables to use, which \fBmake\fR also sets for the recipes it runs.
+.TP
+MAKELEVEL
+The depth of the recursion of \fBmake\fR; set by \fBmake\fR for its recipes.
+.SH EXIT STATUS
+.TP
+0
+Success.
+.TP
+1
+With \fB\-q\fR, a target is not up to date.
+.TP
+2
+An error.
+.SH EXAMPLES
+Build the default target with four jobs:
+.RS
+.EX
+make \-j4
+.EE
+.RE
+.PP
+Build a target in another directory:
+.RS
+.EX
+make \-C src all
+.EE
+.RE
+.PP
+Show what would be run:
+.RS
+.EX
+make \-n install
+.EE
+.RE
+.SH SEE ALSO
+.BR sh (1),
+.BR ar (1),
+.BR touch (1)

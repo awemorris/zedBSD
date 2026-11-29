@@ -1,0 +1,56 @@
+.TH LP 1
+.SH NAME
+lp \- send a PDF file to a printer
+.SH SYNOPSIS
+\fBlp\fR [\fB\-cms\fR] [\fB\-d\fR \fIdestination\fR] [\fB\-n\fR \fIcopies\fR] [\fB\-o\fR \fBraw\fR] [\fB\-t\fR \fItitle\fR] [\fIfile\fR...]
+.SH DESCRIPTION
+Send each \fIfile\fR, or standard input if there is none or the name is \fB\-\fR, as a print job to a print server. Only PDF files are accepted: the first five bytes of the input must be \fB%PDF\-\fR, otherwise the file is refused. The input is copied to a temporary file first, then sent to the print server with the LPD protocol (TCP port 515 unless given). The destination is written \fIhost\fR[\fB:\fR\fIport\fR]\fB/\fR\fIqueue\fR. Unless \fB\-s\fR is given, \fBlp\fR writes \fBrequest id is \fR\fIqueue\fR\fB\-\fR\fInumber\fR for each job sent.
+.SH OPTIONS
+.TP
+\fB\-c\fR
+Accepted and ignored.
+.TP
+\fB\-d\fR \fIdestination\fR
+The destination (see below for the default).
+.TP
+\fB\-m\fR
+Ask for a mail when the job has been printed.
+.TP
+\fB\-n\fR \fIcopies\fR
+The number of copies, 1 to 999 (default 1).
+.TP
+\fB\-o\fR \fBraw\fR
+Accepted. No other printer option is supported and any other is an error.
+.TP
+\fB\-s\fR
+Do not write the request ID.
+.TP
+\fB\-t\fR \fItitle\fR
+The title of the job (default the name of the file).
+.TP
+\fB\-w\fR
+Not supported: it is an error.
+.SH ENVIRONMENT
+.TP
+LPDEST
+The default destination. If it is not set, \fBPRINTER\fR is used.
+.TP
+PRINTER
+The default destination.
+.SH EXIT STATUS
+.TP
+0
+All the jobs were sent.
+.TP
+1
+An error, for example no destination is set, a file could not be read or is not a PDF file, or the server could not be reached.
+.SH EXAMPLES
+Print two copies of a PDF file:
+.RS
+.EX
+lp \-d printserver/office \-n 2 report.pdf
+.EE
+.RE
+.SH SEE ALSO
+.BR lpr (1),
+.BR pr (1)

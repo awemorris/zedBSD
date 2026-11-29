@@ -1,0 +1,43 @@
+.TH TEST 1
+.SH NAME
+test \- evaluate a conditional expression
+.SH SYNOPSIS
+\fBtest\fR [\fIexpression\fR]
+.SH DESCRIPTION
+Evaluate \fIexpression\fR and exit with 0 if it is true, 1 if it is false and 2 if it is not valid. With no operand the result is false. This is the same code as the \fBtest\fR command of the shell, which has a few differences in how it reads its arguments (see \fBsh\fR); the standalone command is for programs that run it without a shell.
+.PP
+An expression is made of primaries and these operators, from the lowest precedence: \fB\-o\fR (or), \fB\-a\fR (and), \fB!\fR (not), and parentheses \fB(\fR \fB)\fR, which a shell needs quoted. With three or four operands the POSIX rules are applied first: a binary operator in the middle of three is taken as one, and a leading \fB!\fR or an enclosing pair of parentheses is taken off.
+.SH FILE PRIMARIES
+\fB\-b\fR \fIfile\fR block special; \fB\-c\fR character special; \fB\-d\fR directory; \fB\-e\fR exists; \fB\-f\fR regular file; \fB\-g\fR set\-group\-ID; \fB\-h\fR or \fB\-L\fR symbolic link (not followed); \fB\-k\fR sticky bit; \fB\-p\fR FIFO; \fB\-r\fR readable; \fB\-s\fR size greater than zero; \fB\-S\fR socket; \fB\-u\fR set\-user\-ID; \fB\-w\fR writable; \fB\-x\fR executable (or searchable); \fB\-O\fR owned by the effective user; \fB\-G\fR group is the effective group. \fB\-r\fR, \fB\-w\fR and \fB\-x\fR are tested with the real permission check of the system. A \fIfile\fR that does not exist is false.
+.SH STRING PRIMARIES
+\fB\-n\fR \fIstring\fR the length is not zero; \fB\-z\fR \fIstring\fR the length is zero; \fIstring\fR the string is not empty; \fIs1\fR \fB=\fR \fIs2\fR or \fB==\fR equal; \fB!=\fR not equal; \fB\fI\fR and \fB\fR\fR before or after in byte order.
+.SH NUMBER AND FILE COMPARISONS
+\fIn1\fR \fB\-eq\fR \fIn2\fR, \fB\-ne\fR, \fB\-lt\fR, \fB\-le\fR, \fB\-gt\fR, \fB\-ge\fR compare integers; a word that is not an integer is an error (2). \fIf1\fR \fB\-nt\fR \fIf2\fR the first is newer (by the time of modification), \fB\-ot\fR older, \fB\-ef\fR the same file (the same inode). \fB\-t\fR \fIfd\fR a file descriptor is a terminal.
+.SH EXIT STATUS
+.TP
+0
+The expression is true.
+.TP
+1
+The expression is false, or there is no operand.
+.TP
+2
+The expression is not valid.
+.SH EXAMPLES
+Test if a file is a directory:
+.RS
+.EX
+test \-d /usr/share
+.EE
+.RE
+.PP
+Test two conditions:
+.RS
+.EX
+test \-f notes.txt \-a \-s notes.txt
+.EE
+.RE
+.SH SEE ALSO
+.BR sh (1),
+.BR expr (1),
+.BR find (1)

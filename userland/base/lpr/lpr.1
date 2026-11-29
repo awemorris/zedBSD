@@ -1,0 +1,40 @@
+.TH LPR 1
+.SH NAME
+lpr \- send a PDF file to a printer (BSD form)
+.SH SYNOPSIS
+\fBlpr\fR [\fB\-m\fR] [\fB\-P\fR \fIdestination\fR] [\fB\-#\fR \fIcopies\fR] [\fB\-J\fR \fItitle\fR] [\fIfile\fR...]
+.SH DESCRIPTION
+\fBlpr\fR is \fBlp\fR run under another name, with the options of the BSD command. It sends each \fIfile\fR, or standard input if there is none, as a print job to a print server. Only PDF files are accepted: the first five bytes of the input must be \fB%PDF\-\fR, otherwise the file is refused. The input is copied to a temporary file first, then sent to the print server with the LPD protocol (TCP port 515 unless given). The destination is written \fIhost\fR[\fB:\fR\fIport\fR]\fB/\fR\fIqueue\fR. It does not write a request ID.
+.SH OPTIONS
+.TP
+\fB\-#\fR \fIcopies\fR
+The number of copies, 1 to 999 (default 1).
+.TP
+\fB\-J\fR \fItitle\fR
+The title of the job (default the name of the file).
+.TP
+\fB\-m\fR
+Ask for a mail when the job has been printed.
+.TP
+\fB\-P\fR \fIdestination\fR
+The destination (see below for the default).
+.SH ENVIRONMENT
+.TP
+PRINTER
+The default destination.
+.SH EXIT STATUS
+.TP
+0
+All the jobs were sent.
+.TP
+1
+An error, for example no destination is set, a file could not be read or is not a PDF file, or the server could not be reached.
+.SH EXAMPLES
+Print a PDF file:
+.RS
+.EX
+lpr \-P printserver/office report.pdf
+.EE
+.RE
+.SH SEE ALSO
+.BR lp (1)

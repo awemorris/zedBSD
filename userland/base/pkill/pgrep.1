@@ -1,0 +1,84 @@
+.TH PGREP 1
+.SH NAME
+pgrep \- find processes by name and other attributes
+.SH SYNOPSIS
+\fBpgrep\fR [\fB\-acfilnoqvx\fR] [\fB\-d\fR \fIdelim\fR] [\fB\-g\fR \fIpgrp\fR] [\fB\-G\fR \fIgid\fR] [\fB\-P\fR \fIppid\fR] [\fB\-s\fR \fIsid\fR] [\fB\-u\fR \fIeuid\fR] [\fB\-U\fR \fIuid\fR] [\fIpattern\fR...]
+.SH DESCRIPTION
+Write the process ID of each process that is selected, separated by newlines. A process is selected when one of the \fIpattern\fR operands, extended regular expressions, matches its name (or with \fB\-f\fR its command line), and its value is in the list of each of the options \fB\-g\fR, \fB\-G\fR, \fB\-P\fR, \fB\-s\fR, \fB\-u\fR and \fB\-U\fR that is given. At least one pattern or list option must be given. The name of a process is the last part of the path it was run by, or the name of the program at the front of the title the process set. The command itself, and its ancestors unless \fB\-a\fR is given, are never selected, nor are processes that have ended or the kernel.
+.SH OPTIONS
+.TP
+\fB\-d\fR \fIdelim\fR
+Separate the process IDs with \fIdelim\fR instead of a newline.
+.TP
+\fB\-l\fR
+Write the name of the process, or with \fB\-f\fR its command line, after each process ID.
+.TP
+\fB\-q\fR
+Write nothing; only the exit status tells whether a process was selected.
+.TP
+\fB\-a\fR
+Include the ancestors of this process (the shell that runs the command, and so on). Without it the command itself and its ancestors are never selected.
+.TP
+\fB\-c\fR
+Write only the number of the processes selected
+.TP
+\fB\-f\fR
+Match the pattern against the full command line instead of the name of the process.
+.TP
+\fB\-g\fR \fIpgrp\fR,...
+Select only the processes in these process groups (\fB0\fR is the group of the command).
+.TP
+\fB\-G\fR \fIgid\fR,...
+Select only the processes of these groups, by name or number. The system keeps no real group; the effective group is compared.
+.TP
+\fB\-i\fR
+Ignore case in the patterns.
+.TP
+\fB\-n\fR
+Select only the newest process of those that match, which is the one with the largest process ID.
+.TP
+\fB\-o\fR
+Select only the oldest, which is the one with the smallest process ID.
+.TP
+\fB\-P\fR \fIppid\fR,...
+Select only the processes of these parents.
+.TP
+\fB\-s\fR \fIsid\fR,...
+Select only the processes in these sessions.
+.TP
+\fB\-u\fR \fIeuid\fR,...
+Select only the processes of these effective users, by name or number.
+.TP
+\fB\-U\fR \fIuid\fR,...
+Select only the processes of these users, by name or number. The system keeps no real user; the effective user is compared.
+.TP
+\fB\-v\fR
+Select the processes that do not match.
+.TP
+\fB\-x\fR
+Match only a whole name (or command line).
+.SH EXIT STATUS
+.TP
+0
+At least one process was selected.
+.TP
+1
+No process was selected.
+.TP
+2
+The usage was wrong.
+.TP
+3
+The processes could not be read.
+.SH EXAMPLES
+Write the IDs of the processes of the user awe named sshd:
+.RS
+.EX
+pgrep \-u awe sshd
+.EE
+.RE
+.SH SEE ALSO
+.BR pkill (1),
+.BR ps (1),
+.BR kill (1),
+.BR top (1)

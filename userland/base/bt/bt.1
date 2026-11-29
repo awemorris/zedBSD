@@ -1,0 +1,85 @@
+.TH BT 1
+.SH NAME
+bt \- control Bluetooth through bluetoothd
+.SH SYNOPSIS
+\fBbt\fR \fBshow\fR | \fBcheck\fR | \fBreopen\fR | \fBreset\fR | \fBdevices\fR | \fBbonds\fR | \fBagent\fR | \fBstatus\fR
+.br
+\fBbt\fR \fBscan\fR [\fIseconds\fR]
+.br
+\fBbt\fR \fBpair\fR | \fBforget\fR | \fBconnect\fR | \fBdisconnect\fR \fIaddress\fR [\fItype\fR]
+.br
+\fBbt\fR \fBpower\fR \fBon\fR | \fBoff\fR
+.SH DESCRIPTION
+Send a request to \fBbluetoothd\fR, the daemon that owns the Bluetooth controller, over its socket \fB/run/bluetoothd.sock\fR, and write the lines of its answer. After them \fBbt\fR writes one summary line that begins with \fBBT\fR (for example \fBBT SHOW state=\fR\fIword\fR, \fBBT SCAN devices=\fR\fIn\fR, \fBBT PAIR result=paired\fR or \fBerror\fR, \fBBT BONDS bonds=\fR\fIn\fR) for programs that read the result. A question the daemon asks while pairing (a number to confirm, a consent) is answered from standard input: \fBy\fR is yes, anything else, or the end of the input, is no.
+.PP
+The commands that change something (\fBscan\fR, \fBpair\fR, \fBforget\fR, \fBagent\fR, \fBconnect\fR, \fBdisconnect\fR) are for root, the user of the seat and members of \fBwheel\fR; the daemon refuses others. An \fIaddress\fR is written \fBxx:xx:xx:xx:xx:xx\fR (17 characters). The \fItype\fR is \fBbredr\fR (the default), \fBle\-public\fR or \fBle\-random\fR.
+.SH OPERANDS
+.TP
+\fBshow\fR
+The state of Bluetooth and of the controller.
+.TP
+\fBcheck\fR
+Send the controller a new command and see whether it answers, within 5 seconds.
+.TP
+\fBreopen\fR
+Close the controller and initialize it again.
+.TP
+\fBreset\fR
+Reset the controller over USB and initialize it again.
+.TP
+\fBscan\fR [\fIseconds\fR]
+Scan for devices (8 seconds unless given) and write the devices found.
+.TP
+\fBdevices\fR
+Write the devices found by the last scan.
+.TP
+\fBpair\fR \fIaddress\fR [\fItype\fR]
+Pair with a device.
+.TP
+\fBforget\fR \fIaddress\fR [\fItype\fR]
+Remove the bond of a device.
+.TP
+\fBbonds\fR
+Write the bonds.
+.TP
+\fBagent\fR
+Answer the questions of pairings, started by others, on the terminal until it is ended.
+.TP
+\fBpower\fR \fBon\fR | \fBoff\fR
+Turn Bluetooth on or off for the user.
+.TP
+\fBconnect\fR \fIaddress\fR [\fItype\fR]
+Connect a bonded HID device (a keyboard, a mouse); the result line names its input device.
+.TP
+\fBdisconnect\fR \fIaddress\fR [\fItype\fR]
+Disconnect it; it does not come back by itself until it is connected again.
+.TP
+\fBstatus\fR
+Write the HID devices and their state.
+.SH FILES
+.TP
+/run/bluetoothd.sock
+The socket of \fBbluetoothd\fR.
+.SH EXIT STATUS
+.TP
+0
+Success.
+.TP
+1
+The daemon answered \fBERROR\fR.
+.TP
+2
+There is no daemon to ask.
+.TP
+64
+The usage was wrong.
+.SH EXAMPLES
+Scan, then pair a keyboard:
+.RS
+.EX
+bt scan
+bt pair 00:1a:7d:da:71:13
+.EE
+.RE
+.SH SEE ALSO
+.BR bluetoothd (8)
