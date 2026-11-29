@@ -1034,6 +1034,26 @@
 +}  // namespace media
 +
 +#endif  // MEDIA_AUDIO_ZEDBSD_KEILAND_AUDIO_OUTPUT_H_
+--- a/media/base/supported_types.cc
++++ b/media/base/supported_types.cc
+@@ -454,9 +454,17 @@
+                  : GetSupplementalDecoderVideoProfileCache()
+                        ->IsProfileSupported(type.profile);
+     case VideoCodec::kAV1:
++#if BUILDFLAG(IS_ZEDBSD)
++      return false;
++#else
+       return IsDecoderAV1Supported(type);
++#endif
+     case VideoCodec::kVP9:
++#if BUILDFLAG(IS_ZEDBSD)
++      return false;
++#else
+       return IsDecoderVp9ProfileSupported(type);
++#endif
+     case VideoCodec::kHEVC:
+       return IsDecoderHevcProfileSupported(type);
+     case VideoCodec::kDolbyVision:
 --- a/media/capture/video/fake_video_capture_device_factory.cc
 +++ b/media/capture/video/fake_video_capture_device_factory.cc
 @@ -232,7 +232,7 @@
