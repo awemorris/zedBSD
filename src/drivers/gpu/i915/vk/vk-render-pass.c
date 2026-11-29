@@ -303,3 +303,32 @@ drv_i915_gfx_pass_color(
 	/* Succeeded: the subpass's attachment of the slot. */
 	return pass->color_attachments[slot];
 }
+
+/*
+ * Answers vkGetRenderAreaGranularity (GPU_OP_GET_RENDER_AREA_GRANULARITY):
+ * reports 1x1 pixel granularity for any render pass.
+ */
+int
+drv_i915_gfx_get_render_area_granularity(
+	struct i915_render_session *session,
+	struct i915_wire_reader *reader,
+	struct i915_wire_writer *reply)
+{
+	uint64_t present;
+
+	/* Reads the device, render pass handle and output presence marker. */
+	(void)session;
+	(void)drv_i915_wire_read_u64(reader);
+	(void)drv_i915_wire_read_u64(reader);
+	present = drv_i915_wire_read_u64(reader);
+	if (reader->error != 0)
+		return EINVAL;
+
+	/* Answers with 1x1 granularity when the caller expects an extent. */
+	drv_i915_wire_reply_u64(reply, present != 0U ? 1U : 0U);
+	if (present != 0U) {
+		drv_i915_wire_reply_u32(reply, 1U);
+		drv_i915_wire_reply_u32(reply, 1U);
+	}
+	return 0;
+}
