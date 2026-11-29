@@ -8,7 +8,7 @@ batch \- run commands when the system load allows
 .br
 \fBbatch\fR \fB\-r\fR \fIjob\fR...
 .SH DESCRIPTION
-Queue the commands read from standard input, or from \fIfile\fR, as a job in the batch queue of the same spool as \fBat\fR. The command is the same program as \fBat\fR, and takes no time operand: the job is due at once.
+Queue the commands read from standard input, or from \fIfile\fR, as a job in the batch queue of the same spool as \fBat\fR. The command is the same program as \fBat\fR, and takes no time operand: the job is due at once. It is set-user-ID root as \fBat\fR is, and \fB/etc/at.allow\fR and \fB/etc/at.deny\fR decide who may use it in the same way (see \fBat\fR(1)).
 .SH OPTIONS
 .TP
 \fB\-f\fR \fIfile\fR
@@ -22,7 +22,10 @@ Remove jobs.
 .SH FILES
 .TP
 /var/spool/at/
-The queued jobs.
+The queued jobs, owned by root with the mode 0700.
+.TP
+/etc/at.allow, /etc/at.deny
+Who may use \fBbatch\fR and \fBat\fR.
 .SH EXIT STATUS
 0 on success, nonzero on an error.
 .SH SEE ALSO

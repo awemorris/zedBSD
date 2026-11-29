@@ -5,6 +5,12 @@ crontab \- maintain a crontab file
 \fBcrontab\fR [\fB\-l\fR | \fB\-r\fR | \fIfile\fR]
 .SH DESCRIPTION
 Install, show or remove the crontab of the calling user, which \fBcron\fR reads. With a \fIfile\fR operand, or standard input if none is given, the crontab is replaced with that text. A crontab holds one job per line: five fields of time (minute, hour, day of month, month, day of week), and the command.
+.PP
+The crontab is kept in \fB/var/spool/cron\fR, which only root may write, so \fBcrontab\fR is set-user-ID root. It runs with the rights of the calling user, and takes root's only to read \fB/etc/cron.allow\fR and \fB/etc/cron.deny\fR and to make, show or remove the caller's own crontab, which it leaves owned by the caller with the mode 0600. The \fIfile\fR is opened with the caller's rights.
+.PP
+When \fB/etc/cron.allow\fR exists, only the users it names may use \fBcrontab\fR; otherwise, when \fB/etc/cron.deny\fR exists, everyone but the users it names may; when neither exists, only root may. Each file holds one user name a line. Root may whatever the files say.
+.PP
+A line of more than 1022 bytes, or a crontab of more than 262144 bytes, is refused, and the old crontab is kept.
 .SH OPTIONS
 .TP
 \fB\-l\fR
@@ -16,13 +22,19 @@ Remove the crontab.
 .TP
 /var/spool/cron/
 The directory that holds each user's crontab, as a file named with the user ID.
+.TP
+/etc/cron.allow
+The users who may use \fBcrontab\fR, when it exists.
+.TP
+/etc/cron.deny
+The users who may not, when \fB/etc/cron.allow\fR does not exist.
 .SH EXIT STATUS
 .TP
 0
 Success.
 .TP
 1
-The crontab could not be read, written or removed.
+The user may not use \fBcrontab\fR, or the crontab could not be read, written or removed.
 .TP
 2
 The usage was wrong.
@@ -34,5 +46,6 @@ echo '30 3 * * * /usr/local/bin/backup' | crontab
 .EE
 .RE
 .SH SEE ALSO
+.BR crontab (5),
 .BR cron (8),
 .BR at (1)
