@@ -1,0 +1,58 @@
+.TH OD 1
+.SH NAME
+od \- dump files in octal and other formats
+.SH SYNOPSIS
+\fBod\fR [\fB\-v\fR] [\fB\-A\fR \fIbase\fR] [\fB\-j\fR \fIskip\fR] [\fB\-N\fR \fIcount\fR] [\fB\-t\fR \fItype\fR]... [\fIfile\fR...]
+.br
+\fBod\fR [\fB\-bcdosx\fR] [\fIfile\fR...]
+.SH DESCRIPTION
+Write the contents of the files, one after another, 16 bytes to a line, once for each \fItype\fR; each line after the first is indented by the width of the address. The default type is \fBo2\fR. A line equal to the one before is replaced by a single \fB*\fR until a line differs, unless \fB\-v\fR is given. The last line is the address of the end. The fields of every type take the same total width, so that the lines of different types line up.
+.PP
+The types are \fBa\fR (named characters), \fBc\fR (characters and escapes), \fBd\fR, \fBo\fR, \fBu\fR and \fBx\fR (signed decimal, octal, unsigned decimal and hexadecimal integers of 1, 2, 4 or 8 bytes, or \fBC\fR, \fBS\fR, \fBI\fR, \fBL\fR) and \fBf\fR (floating point of 4 or 8 bytes, or \fBF\fR, \fBD\fR).
+.SH OPTIONS
+.TP
+\fB\-A\fR \fIbase\fR
+The base of the address: \fBo\fR octal, \fBd\fR decimal, \fBx\fR hexadecimal or \fBn\fR none.
+.TP
+\fB\-j\fR \fIskip\fR
+Skip this many bytes of input.
+.TP
+\fB\-N\fR \fIcount\fR
+Dump at most this many bytes.
+.TP
+\fB\-t\fR \fItype\fR
+A type of output; may be repeated.
+.TP
+\fB\-v\fR
+Write every line, without using \fB*\fR.
+.TP
+\fB\-b\fR
+Same as \fB\-t o1\fR.
+.TP
+\fB\-c\fR
+Same as \fB\-t c\fR.
+.TP
+\fB\-d\fR
+Same as \fB\-t u2\fR.
+.TP
+\fB\-o\fR
+Same as \fB\-t o2\fR.
+.TP
+\fB\-s\fR
+Same as \fB\-t d2\fR.
+.TP
+\fB\-x\fR
+Same as \fB\-t x2\fR.
+.SH EXIT STATUS
+0 on success, nonzero on an error.
+.SH EXAMPLES
+Dump bytes in hexadecimal with characters:
+.RS
+.EX
+od \-A x \-t x1 \-t c file.bin
+.EE
+.RE
+.SH SEE ALSO
+.BR strings (1),
+.BR cat (1),
+.BR dd (1)

@@ -1,0 +1,54 @@
+.TH DATE 1
+.SH NAME
+date \- write or set the date and time
+.SH SYNOPSIS
+\fBdate\fR [\fB\-u\fR] [\fB\-d\fR \fIdate\fR | \fB\-r\fR \fIfile\fR] [\fB\-R\fR | \fB\-I\fR[\fIspec\fR]] [\fB+\fR\fIformat\fR]
+.br
+\fBdate\fR [\fB\-u\fR] \fImmddhhmm\fR[[\fIcc\fR]\fIyy\fR]
+.SH DESCRIPTION
+Without an operand, write the current date and time in the default format \fB%a %b %e %H:%M:%S %Z %Y\fR. With an operand beginning with \fB+\fR, write it in that format, whose conversions are those of \fBstrftime\fR; as extensions the format also takes \fB%N\fR (nanoseconds), \fB%s\fR (seconds since the epoch) and \fB%:z\fR (the offset with a colon). The \fBE\fR and \fBO\fR modifiers are accepted and change nothing in the POSIX locale.
+.PP
+With an operand of digits, set the system clock to that local time: month, day, hour, minute, and optionally the century and year (a two\-digit year of 69 to 99 is in the 1900s). Only a privileged user may set the clock.
+.SH OPTIONS
+.TP
+\fB\-u\fR
+Use Coordinated Universal Time instead of the time zone in \fBTZ\fR.
+.TP
+\fB\-d\fR \fIdate\fR, \fB\-\-date=\fR\fIdate\fR
+Write \fIdate\fR instead of now. The date may be \fB@\fR\fIseconds\fR, an ISO date or time, \fBYYYYMMDD\fR, or relative items.
+.TP
+\fB\-r\fR \fIfile\fR, \fB\-\-reference=\fR\fIfile\fR
+Write the time the file was last modified.
+.TP
+\fB\-R\fR, \fB\-\-rfc\-email\fR
+Write the date in the format of mail messages.
+.TP
+\fB\-I\fR[\fIspec\fR], \fB\-\-iso\-8601\fR[\fB=\fR\fIspec\fR]
+Write the date in ISO 8601 format.
+.SH ENVIRONMENT
+.TP
+TZ
+The time zone.
+.TP
+POSIXLY_CORRECT
+If set, options after the first operand are operands.
+.SH EXIT STATUS
+0 on success, nonzero on an error.
+.SH EXAMPLES
+Write the date as in a file name:
+.RS
+.EX
+date +%Y%m%d\-%H%M%S
+.EE
+.RE
+.PP
+Set the clock to 14:30 on 3 December of the current year:
+.RS
+.EX
+date 12031430
+.EE
+.RE
+.SH SEE ALSO
+.BR cal (1),
+.BR ntpdate (8),
+.BR touch (1)
