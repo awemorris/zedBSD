@@ -1,0 +1,128 @@
+.TH LISTXATTR 2
+.SH NAME
+listxattr, llistxattr, flistxattr \- list the extended attributes of a file
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <sys/xattr.h>
+.PP
+.BI "ssize_t listxattr(const char *" path ", char *" list ", size_t " size );
+.BI "ssize_t llistxattr(const char *" path ", char *" list ", size_t " size );
+.BI "ssize_t flistxattr(int " fd ", char *" list ", size_t " size );
+.fi
+.SH DESCRIPTION
+These functions store the names of the extended attributes of a file in
+.IR list ,
+which has room for
+.I size
+bytes, as a series of null-terminated strings one after the other.
+.PP
+.B listxattr
+takes the file from
+.IR path ,
+following a symbolic link in the last component.
+.B llistxattr
+does not follow it, and lists the attributes of the link itself.
+.B flistxattr
+takes the file from the open descriptor
+.IR fd .
+.PP
+If
+.I size
+is 0, nothing is stored and the length the list needs is returned.
+A
+.I size
+above 65536 fails with
+.BR EINVAL .
+.PP
+The superuser sees all names.
+Any other caller sees only the names that begin with
+.BR user. ;
+the
+.B system.
+and
+.B security.
+names are left out.
+Read permission on the file is not checked.
+.SH RETURN VALUE
+On success, the number of bytes of the list is returned (when
+.I size
+is 0, the number of bytes that
+.I list
+needs).
+On failure, \-1 is returned and
+.I errno
+is set.
+.SH ERRORS
+.TP
+.B EACCES
+Search permission is denied for a directory on the path.
+.TP
+.B EBADF
+.RB ( flistxattr )
+.I fd
+is not an open descriptor, or has no file behind it.
+.TP
+.B EFAULT
+.I path
+or
+.I list
+is outside the accessible address space.
+.TP
+.B EINVAL
+.I size
+is above 65536, or
+.I size
+is not 0 and
+.I list
+is NULL.
+The process has no credentials or no working directory information.
+.TP
+.B EIO
+The list kept by the file system is damaged or changed while it was read, for a
+caller that is not the superuser.
+.TP
+.B ELOOP
+.RB ( listxattr ,
+.BR llistxattr )
+More than 40 symbolic links were met while resolving
+.IR path .
+.TP
+.B ENAMETOOLONG
+.I path
+does not fit in 256 bytes or has a component longer than 255 bytes.
+.TP
+.B ENOENT
+.RB ( listxattr ,
+.BR llistxattr )
+.I path
+is empty, or a component of it does not exist.
+.TP
+.B ENOMEM
+A kernel buffer cannot be allocated.
+.TP
+.B ENOTDIR
+.RB ( listxattr ,
+.BR llistxattr )
+A component of
+.I path
+other than the last is not a directory.
+.TP
+.B EOPNOTSUPP
+The file system has no extended attributes.
+.TP
+.B ERANGE
+The list of visible names is longer than
+.IR size .
+.PP
+The file system can return further errors.
+.SH STANDARDS
+Not in POSIX.
+The interface follows the Linux
+.I <sys/xattr.h>
+one.
+.SH SEE ALSO
+.BR getxattr (2),
+.BR removexattr (2),
+.BR setxattr (2)

@@ -1,0 +1,124 @@
+.TH SYMLINK 2
+.SH NAME
+symlink, symlinkat \- make a symbolic link
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <unistd.h>
+.PP
+.BI "int symlink(const char *" target ", const char *" path );
+.BI "int symlinkat(const char *" target ", int " dirfd ", const char *" path );
+.fi
+.SH DESCRIPTION
+.B symlink
+creates a symbolic link named
+.I path
+whose contents are the string
+.IR target .
+The string is not interpreted when the link is made; it need not name an
+existing file.
+It must be non-empty and fit in 256 bytes including the terminating null byte.
+.PP
+.B symlinkat
+resolves a relative
+.I path
+from the directory referred to by
+.I dirfd
+instead of the working directory.
+If
+.I dirfd
+is
+.BR AT_FDCWD ,
+or if
+.I path
+is absolute, it behaves like
+.BR symlink .
+.PP
+The caller needs write and search permission on the parent directory of
+.IR path .
+The mode of the new link is always 0777; the umask is not applied.
+.SH RETURN VALUE
+On success, 0 is returned.
+On failure, \-1 is returned and
+.I errno
+is set.
+.SH ERRORS
+.TP
+.B EACCES
+Write or search permission is denied for the parent directory, or search
+permission for a directory on the path.
+.TP
+.B EBADF
+.RB ( symlinkat )
+.I path
+is relative and
+.I dirfd
+is neither
+.B AT_FDCWD
+nor an open descriptor.
+.TP
+.B EEXIST
+.I path
+is covered by a mounted file system.
+.TP
+.B EFAULT
+.I target
+or
+.I path
+is outside the accessible address space.
+.TP
+.B EINVAL
+The last component of
+.I path
+is empty,
+.BR . ,
+or
+.BR .. .
+The process has no credentials or no working directory information.
+.TP
+.B ELOOP
+More than 40 symbolic links were met while resolving
+.IR path .
+.TP
+.B ENAMETOOLONG
+.I target
+or
+.I path
+does not fit in 256 bytes including the terminating null byte, or a component
+of
+.I path
+is longer than 255 bytes.
+.TP
+.B ENOENT
+.I target
+is empty, or a component of
+.I path
+does not exist.
+.TP
+.B ENOTDIR
+A component of
+.I path
+other than the last is not a directory, or the parent is not a directory.
+For
+.BR symlinkat ,
+.I path
+is relative and
+.I dirfd
+does not refer to a directory.
+.TP
+.B EOPNOTSUPP
+The file system does not support symbolic links.
+.TP
+.B EROFS
+The file system is mounted read-only.
+.PP
+The file system can return further errors, among them the error for a
+.I path
+that already exists.
+.SH STANDARDS
+POSIX.1-2008.
+.SH SEE ALSO
+.BR link (2),
+.BR readlink (2),
+.BR unlink (2)

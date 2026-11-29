@@ -1,0 +1,77 @@
+.TH SETREUID 2
+.SH NAME
+setreuid, setregid \- set the real and effective user or group IDs
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <unistd.h>
+.PP
+.BI "int setreuid(uid_t " ruid ", uid_t " euid );
+.BI "int setregid(gid_t " rgid ", gid_t " egid );
+.fi
+.SH DESCRIPTION
+.B setreuid
+sets the real user ID to
+.I ruid
+and the effective user ID to
+.IR euid .
+.B setregid
+does the same for the group IDs with
+.I rgid
+and
+.IR egid .
+An argument equal to
+.I (uid_t)\-1
+or
+.I (gid_t)\-1
+leaves that ID as it is.
+.PP
+A superuser (a process whose effective user ID is 0) may set any value.
+Another process may use for each argument that is not \-1 only a value equal
+to the current real, effective or saved ID of the same kind.
+.PP
+Only the IDs that are named are written.
+The saved user or group ID is never changed.
+.PP
+The credential belongs to the process, so a change applies to all of its
+threads; the other threads use the new credential from their next system
+call.
+When the set of the three IDs changes, the process is marked as having
+changed its identity, as it is by
+.BR setuid (2).
+.SH RETURN VALUE
+On success, 0 is returned.
+On failure, \-1 is returned and
+.I errno
+is set.
+.SH ERRORS
+.TP
+.B EBUSY
+Another thread of the process is in the middle of
+.BR execve (2).
+.TP
+.B ENOMEM
+A copy of the credential could not be made.
+.TP
+.B EPERM
+The caller is not a superuser and an argument that is not \-1 is not equal
+to the current real, effective or saved ID of the same kind; or the caller
+is the kernel's own process.
+.SH STANDARDS
+POSIX.1-2008 (XSI).
+.SH NOTES
+Unlike on some other systems, the saved ID is not made equal to the new
+effective ID when the real ID is changed.
+A process that is not a superuser may set its real ID to any of the current
+real, effective or saved IDs.
+.PP
+The calls are not in the set of calls permitted in a sandbox; the process is
+killed with
+.B SIGKILL
+or, if the sandbox was created with the error flag, the call fails with
+.BR EPERM .
+.SH SEE ALSO
+.BR getuid (2),
+.BR getresuid (2),
+.BR setuid (2)

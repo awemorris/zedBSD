@@ -1,0 +1,96 @@
+.TH SETPGID 2
+.SH NAME
+setpgid, setpgrp \- set the process group ID
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <unistd.h>
+.PP
+.BI "int setpgid(pid_t " pid ", pid_t " pgid );
+.B int setpgrp(void);
+.fi
+.SH DESCRIPTION
+.B setpgid
+moves the process
+.I pid
+into the process group
+.IR pgid .
+If
+.I pid
+is 0, the calling process is used.
+If
+.I pgid
+is 0, the process group ID of the target becomes the process ID of the
+target, which creates a new process group.
+Negative values of either argument are invalid.
+.PP
+The target must be the calling process or a child of the caller, and it
+must be in the same session as the caller.
+A process that is the leader of its session cannot be moved.
+A child that has already called
+.BR execve (2)
+cannot be moved by its parent.
+A process may be moved into an existing process group only when that group
+is in the same session.
+.PP
+After the move, the old and the new process group are examined again for
+being orphaned.
+A group that has become orphaned and contains stopped processes receives
+.B SIGHUP
+and then
+.BR SIGCONT .
+.PP
+.B setpgrp
+is equivalent to calling
+.B setpgid(0, 0)
+and returns its result.
+.SH RETURN VALUE
+On success, 0 is returned.
+On failure, \-1 is returned and
+.I errno
+is set.
+.SH ERRORS
+.TP
+.B EACCES
+The target is a child of the caller that has already called
+.BR execve (2).
+.TP
+.B EINVAL
+.I pid
+or
+.I pgid
+is negative, or the caller is the kernel's own process.
+.TP
+.B EPERM
+The target is in a different session from the caller, or is a session
+leader; or
+.I pgid
+is not the process ID of the target and no process group with that ID
+exists in the same session.
+.TP
+.B ESRCH
+There is no process with the ID
+.IR pid ,
+or it is neither the caller nor a child of the caller.
+.SH STANDARDS
+.B setpgid
+is POSIX.1-2008.
+.SH NOTES
+Whether a process group exists is decided by searching all processes of the
+same session for one whose group ID matches, whatever state they are in.
+.PP
+.B setpgrp
+returns an
+.I int
+(0 on success, \-1 on failure); it does not return the process group ID.
+.PP
+The call is not in the set of calls permitted in a sandbox; the process is
+killed with
+.B SIGKILL
+or, if the sandbox was created with the error flag, the call fails with
+.BR EPERM .
+.SH SEE ALSO
+.BR getpgrp (2),
+.BR getsid (2),
+.BR setsid (2)

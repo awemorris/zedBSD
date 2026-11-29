@@ -1,0 +1,67 @@
+.TH SIGSUSPEND 2
+.SH NAME
+sigsuspend \- wait for a signal with a temporary signal mask
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <signal.h>
+.PP
+.BI "int sigsuspend(const sigset_t *" mask );
+.fi
+.SH DESCRIPTION
+.B sigsuspend
+replaces the signal mask of the calling thread with
+.I mask
+and suspends the thread until a signal is delivered to it.
+Before the handler of that signal is entered, the original mask is restored;
+when the handler returns,
+.B sigsuspend
+returns.
+.PP
+.B SIGKILL
+and
+.B SIGSTOP
+are removed from
+.IR mask ,
+as are bits outside the range of signals.
+.I mask
+must not be NULL.
+.PP
+If the thread is stopped while it waits, it stops and then goes on waiting
+when it is continued.
+.SH RETURN VALUE
+.B sigsuspend
+always returns \-1.
+When a signal ended the wait,
+.I errno
+is
+.BR EINTR .
+.SH ERRORS
+.TP
+.B EINTR
+A signal was delivered, or the end of the thread was requested.
+.TP
+.B EFAULT
+.I mask
+cannot be read.
+.TP
+.B EINVAL
+.I mask
+is NULL.
+.SH STANDARDS
+POSIX.1-2008.
+.SH NOTES
+The signal just above
+.BR SIGRTMAX ,
+which the library keeps for its own use, keeps its present state in the
+mask used while waiting; only the signals from 1 to
+.B SIGRTMAX
+are taken from
+.IR mask .
+.SH SEE ALSO
+.BR sigprocmask (2),
+.BR sigpending (2),
+.BR sigaction (2),
+.BR sigtimedwait (2),
+.BR kill (2)

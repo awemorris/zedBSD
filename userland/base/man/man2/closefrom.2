@@ -1,0 +1,44 @@
+.TH CLOSEFROM 2
+.SH NAME
+closefrom \- close all file descriptors from a number upward
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <unistd.h>
+.PP
+.BI "int closefrom(int " lowest );
+.fi
+.SH DESCRIPTION
+.B closefrom
+closes every descriptor with a number from
+.I lowest
+up to the limit on the number of descriptors of the process, which is the
+soft
+.B RLIMIT_NOFILE
+limit, or 1024 if it is not known.
+It calls
+.BR close (2)
+for each number and ignores the results, so numbers that are not open do no
+harm.
+.SH RETURN VALUE
+On success, 0 is returned.
+On failure, \-1 is returned and
+.I errno
+is set.
+.SH ERRORS
+.TP
+.B EBADF
+.I lowest
+is negative.
+.SH STANDARDS
+A BSD extension.
+.SH NOTES
+Descriptors above the present limit are not closed, for example after the
+limit was lowered.
+After a successful call
+.I errno
+has no meaning.
+.SH SEE ALSO
+.BR close (2),
+.BR getrlimit (2)

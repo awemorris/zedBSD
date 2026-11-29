@@ -1,0 +1,174 @@
+.TH SYSCTL 2
+.SH NAME
+sysctl \- get and set kernel state
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <sys/sysctl.h>
+.PP
+.BI "int sysctl(const int *" name ", unsigned int " namelen ", void *" oldp ", size_t *" oldlenp ", const void *" newp ", size_t " newlen );
+.fi
+.SH DESCRIPTION
+.B sysctl
+reads or writes one value of the kernel, a
+.I leaf
+of a tree of names.
+A leaf is named by an array of integers, a management information base name,
+like
+.B CTL_HW
+followed by
+.BR HW_NCPU .
+.I name
+points to the array and
+.I namelen
+is the number of its elements, from 1 to
+.B CTL_MAXNAME
+(8).
+.PP
+To read, give
+.I oldp
+and
+.IR oldlenp .
+On entry
+.I *oldlenp
+is the size of the buffer
+.IR oldp ;
+on return it is the size of the value.
+If
+.I oldp
+is NULL, nothing is copied and only the size of the value is stored in
+.IR *oldlenp .
+If the buffer is too small,
+.B ENOMEM
+is returned and the size needed is still stored in
+.IR *oldlenp .
+.I oldlenp
+must not be NULL when
+.I oldp
+is given.
+At most 1 MiB can be read in one call.
+.PP
+To write, give
+.I newp
+and
+.IR newlen .
+If
+.I newp
+is NULL,
+.I newlen
+must be 0, and nothing is written.
+The new value can be at most 512 bytes, and its size must match the type of
+the leaf.
+Only the superuser may write a leaf, and most leaves cannot be written at
+all.
+.PP
+The top-level numbers are
+.B CTL_SYSCTL
+(0, the names themselves),
+.B CTL_HW
+(1),
+.B CTL_KERN
+(2),
+.B CTL_VFS
+(3) and
+.B CTL_NET
+(4).
+Under
+.B CTL_SYSCTL
+three operations translate between names and numbers:
+.B CTL_SYSCTL_NAME2OID
+(1) turns a dotted name (a string of at most 64 bytes, with its terminating
+NUL) into the integer array,
+.B CTL_SYSCTL_NEXT
+(2) gives the next leaf, and
+.B CTL_SYSCTL_OIDNAME
+(3) turns an integer array into a name.
+.SH RETURN VALUE
+On success, 0 is returned.
+On failure, \-1 is returned and
+.I errno
+is set.
+.SH ERRORS
+.TP
+.B EFAULT
+.IR name ,
+.IR oldlenp
+or
+.I newp
+cannot be read, or
+.I oldlenp
+or
+.I oldp
+cannot be written.
+.TP
+.B EINVAL
+.I name
+is NULL;
+.I namelen
+is 0 or more than 8;
+.I newlen
+is more than 512;
+.I oldp
+is given and
+.I oldlenp
+is not;
+.I newp
+is NULL and
+.I newlen
+is not 0; or the new value is not valid for the leaf.
+.TP
+.B ENOENT
+There is no leaf of that name.
+.TP
+.B ENOMEM
+.I *oldlenp
+is more than 1 MiB, memory for the output could not be allocated, or
+.I oldp
+is smaller than the value.
+.TP
+.B EPERM
+The leaf cannot be written, or the caller is not the superuser.
+.TP
+.B ESRCH
+For the leaves of
+.B kern.proc
+that give the path name or the stack of a process, the process is neither
+the caller nor \-1.
+.PP
+The code behind some leaves may return other errors.
+.SH STANDARDS
+BSD extension.
+The names and numbers of the leaves are specific to zedBSD.
+.SH NOTES
+The leaves are a fixed table in the kernel.
+Besides a few common names, many are specific to zedBSD, for example
+.BR hw.ncpu ,
+.BR hw.memory.stats ,
+.BR hw.gpu.* ,
+.BR kern.hostname ,
+.BR kern.msgbuf ,
+.BR kern.boot.* ,
+.BR net.tcpstats ,
+.BR net.tcp.congestion ,
+.B vfs.bufcache.*
+and
+.BR vfs.writeback.* .
+The leaves
+.B kern.proc.pathname
+and
+.B kern.proc.stack
+(four integers in the name) are not in the table; they cannot be found by
+name.
+.PP
+The leaves that can be written include
+.BR kern.hostname ,
+.BR hw.gpu.start ,
+.BR hw.usb.trace ,
+.BR net.tcp.congestion ,
+.BR vfs.bufcache.max_bytes ,
+.B vfs.cache_memory.target_bytes
+and
+.BR vfs.writeback.control .
+.SH SEE ALSO
+.BR sysctlbyname (2)

@@ -1,0 +1,52 @@
+.TH SETSID 2
+.SH NAME
+setsid \- create a session
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <unistd.h>
+.PP
+.B pid_t setsid(void);
+.fi
+.SH DESCRIPTION
+.B setsid
+creates a new session with the calling process as its only member and its
+leader.
+The session ID and the process group ID of the caller both become its process
+ID, so the process also becomes the leader of a new process group.
+.PP
+The new session has no controlling terminal; the process is detached from the
+terminal it had.
+The group the process came from is examined again for being orphaned, and a
+group that has become orphaned and contains stopped processes receives
+.B SIGHUP
+and then
+.BR SIGCONT .
+.SH RETURN VALUE
+On success, the ID of the new session, which is the process ID of the
+caller, is returned.
+On failure, \-1 is returned and
+.I errno
+is set.
+.SH ERRORS
+.TP
+.B EPERM
+The caller is the kernel's own process, or some process has a process group
+ID equal to the process ID of the caller (the caller already leads a group,
+or a group with that ID remains).
+.SH STANDARDS
+POSIX.1-2008.
+.SH NOTES
+The check for a process with that group ID covers all processes, whatever
+state they are in.
+.PP
+The call is not in the set of calls permitted in a sandbox; the process is
+killed with
+.B SIGKILL
+or, if the sandbox was created with the error flag, the call fails with
+.BR EPERM .
+.SH SEE ALSO
+.BR getpgrp (2),
+.BR getsid (2),
+.BR setpgid (2)

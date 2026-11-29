@@ -1,0 +1,159 @@
+.TH _UMTX_OP 2
+.SH NAME
+_umtx_op \- wait for and wake threads on a word of memory
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <sys/umtx.h>
+.PP
+.BI "int _umtx_op(void *" obj ", int " op ", unsigned long " val ", void *" uaddr ", void *" uaddr2 );
+.fi
+.SH DESCRIPTION
+.B _umtx_op
+puts the calling thread to sleep until another thread wakes it, or wakes
+sleeping threads.
+It is the basic wait and wake mechanism on which the mutexes, condition
+variables, read-write locks, barriers, semaphores and the locks inside
+the C library are built.
+.I obj
+points to a 32-bit word that is the key of the wait: threads wait on, and are
+woken through, the same address.
+The address must not be NULL and must be aligned to 4 bytes.
+.PP
+.I op
+is one of:
+.TP
+.BR UMTX_OP_WAIT ", " UMTX_OP_WAIT_UINT ", " UMTX_OP_WAIT_UINT_PRIVATE
+Sleep if the word at
+.I obj
+equals
+.I val
+(taken as 32 bits); the check and the start of the sleep are one step, so a
+wake that comes after the check is not lost.
+If the word is already different, the call returns 0 without sleeping.
+For
+.B UMTX_OP_WAIT_UINT_PRIVATE
+the key is the address in the calling process only.
+For the other two it is the memory itself, and the word must lie in a shared
+mapping of the process.
+.IP
+.I uaddr2
+is NULL for a wait without limit.
+Otherwise it points to a
+.I struct timespec
+and
+.I uaddr
+is
+.IR "sizeof(struct timespec)" ,
+for a time relative to now;
+or it points to a
+.I struct _umtx_time
+and
+.I uaddr
+is
+.IR "sizeof(struct _umtx_time)" .
+Its
+.I _timeout
+is the time, and the flag
+.B UMTX_ABSTIME
+in
+.I _flags
+makes that an absolute time on the clock
+.I _clockid
+(either
+.B CLOCK_REALTIME
+or
+.BR CLOCK_MONOTONIC );
+without the flag the time is relative.
+Any other size of
+.I uaddr
+is an error.
+.TP
+.BR UMTX_OP_WAKE ", " UMTX_OP_WAKE_PRIVATE
+Wake threads that sleep on the word at
+.IR obj .
+.I val
+is the number of threads to wake, with a value above 4294967295 taken as
+4294967295 (but see NOTES).
+.B UMTX_OP_WAKE_PRIVATE
+uses the key that
+.B UMTX_OP_WAIT_UINT_PRIVATE
+uses.
+.I uaddr
+and
+.I uaddr2
+are not used.
+.PP
+A sleeping thread may also be woken without a wake call (a spurious wake-up),
+so a caller checks the word again after it returns.
+.SH RETURN VALUE
+On success, 0 is returned.
+The number of threads that were woken is not returned.
+On failure, \-1 is returned and
+.I errno
+is set.
+.SH ERRORS
+.TP
+.B EFAULT
+The timeout or the word cannot be read.
+.TP
+.B EINTR
+A signal arrived while the thread slept, or cancellation of the thread was
+requested during a cancellable wait.
+.TP
+.B EINVAL
+.I op
+is not one of the five values;
+.I obj
+is NULL or not aligned to 4 bytes;
+.I uaddr
+is not one of the two sizes, or the clock of an absolute time is neither
+.B CLOCK_REALTIME
+nor
+.BR CLOCK_MONOTONIC ;
+the timeout is not a valid time; or a wait or wake that is not private is
+used on a word that is not in a shared mapping.
+.TP
+.B EOVERFLOW
+The timeout is too long to be counted in clock ticks.
+.TP
+.B ETIMEDOUT
+The time limit passed.
+This includes an absolute time that has already passed.
+.SH STANDARDS
+Modelled on the FreeBSD interface of the same name; only the five operations
+above are accepted, and the structure
+.I struct _umtx_time
+and the flag values are those of that interface.
+.SH NOTES
+A wait and wake of a word in memory that is not shared with another process
+must use the
+.B _PRIVATE
+forms.
+Without
+.BR PRIVATE ,
+the word must be in a
+.B MAP_SHARED
+mapping of an object, since the key is the object and the offset in it.
+.PP
+The waiting threads are spread over 32 queues by a hash of the key.
+A wake call wakes all the threads of the queue that holds the key, whatever
+the value of
+.IR val ,
+and each of them looks at its word again, so waiters on other words may
+wake spuriously.
+.PP
+A wait with a relative timeout that is interrupted by a stop of the process
+keeps its first deadline when it goes on.
+An absolute
+.B CLOCK_REALTIME
+time is reexamined when the clock is set with
+.BR clock_settime (2),
+but the deadline is converted to clock ticks of the monotonic clock when the
+wait begins.
+.SH SEE ALSO
+.BR clock_gettime (2),
+.BR nanosleep (2),
+.BR pthread_mutex_lock (3),
+.BR pthread_cond_wait (3)

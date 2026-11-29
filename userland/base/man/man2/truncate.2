@@ -1,0 +1,107 @@
+.TH TRUNCATE 2
+.SH NAME
+truncate, ftruncate \- set the length of a file
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <unistd.h>
+.PP
+.BI "int truncate(const char *" path ", off_t " length );
+.BI "int ftruncate(int " fd ", off_t " length );
+.fi
+.SH DESCRIPTION
+These calls change the length of a regular file to
+.I length
+bytes.
+If the file was longer, the extra data is discarded.
+If it was shorter, it is extended and the new part reads as zero bytes.
+.PP
+.B truncate
+names the file with
+.IR path ;
+a symbolic link as the last component is followed.
+The caller needs write permission on the file.
+.PP
+.B ftruncate
+uses the descriptor
+.IR fd ,
+which must be open for writing.
+No permission check is made, because it was made when the file was opened.
+.PP
+Only regular files can be truncated.
+.PP
+A negative
+.I length
+is an error.
+The limit on file size
+.RB ( RLIMIT_FSIZE )
+applies when the file is extended and not when it is shortened.
+When the extension would exceed it, the process also receives
+.BR SIGXFSZ .
+.SH RETURN VALUE
+On success, 0 is returned.
+On failure, \-1 is returned and
+.I errno
+is set.
+.SH ERRORS
+.TP
+.B EACCES
+.B truncate
+was refused for lack of write permission on the file, or search permission
+on a directory of
+.IR path .
+.TP
+.B EBADF
+.B ftruncate
+was given a descriptor that is not open.
+.TP
+.B EBUSY
+The file backs a swap area or a loop device.
+.TP
+.B EFAULT
+.I path
+cannot be read.
+.TP
+.B EFBIG
+The new length exceeds the limit on file size.
+.TP
+.B EINVAL
+.I length
+is negative; or the file is not a regular file or a directory; or
+.B ftruncate
+was given a descriptor that is not open for writing.
+.TP
+.B EISDIR
+.I path
+is a directory.
+.TP
+.B ELOOP
+Too many symbolic links were met in
+.IR path .
+.TP
+.B ENAMETOOLONG
+.I path
+or a component of it is too long.
+.TP
+.B ENOENT
+A component of
+.I path
+does not exist.
+.TP
+.B ENOTDIR
+A component of the path prefix is not a directory.
+.TP
+.B EROFS
+The file is on a read-only file system.
+.TP
+.B ETXTBSY
+The file is the image of a running program.
+.PP
+The file system holding the file can return further errors.
+.SH STANDARDS
+POSIX.1-2008.
+.SH SEE ALSO
+.BR open (2),
+.BR write (2),
+.BR lseek (2)

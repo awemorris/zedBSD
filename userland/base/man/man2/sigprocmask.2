@@ -1,0 +1,101 @@
+.TH SIGPROCMASK 2
+.SH NAME
+sigprocmask \- examine and change the blocked signals of the calling thread
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <signal.h>
+.PP
+.BI "int sigprocmask(int " how ", const sigset_t *" set ", sigset_t *" oldset );
+.fi
+.SH DESCRIPTION
+.B sigprocmask
+examines or changes the signal mask of the calling thread,
+the set of signals whose delivery is blocked.
+A blocked signal that is sent stays pending until it is unblocked.
+.PP
+If
+.I set
+is not NULL, the mask is changed as
+.I how
+says, and
+.I how
+must be one of:
+.TP
+.B SIG_BLOCK
+Add the signals in
+.I set
+to the mask.
+.TP
+.B SIG_UNBLOCK
+Remove the signals in
+.I set
+from the mask.
+.TP
+.B SIG_SETMASK
+Replace the mask with
+.IR set .
+.PP
+If
+.I set
+is NULL, the mask is not changed and
+.I how
+is not looked at.
+.PP
+If
+.I oldset
+is not NULL, the mask before the change is stored there.
+.PP
+.B SIGKILL
+and
+.B SIGSTOP
+cannot be blocked; they are silently left out of the mask, as are bits of
+.I set
+outside the range of signals.
+.SH RETURN VALUE
+On success, 0 is returned.
+On failure, \-1 is returned and
+.I errno
+is set.
+.SH ERRORS
+.TP
+.B EFAULT
+.I set
+cannot be read, or
+.I oldset
+cannot be written.
+.TP
+.B EINVAL
+.I set
+is not NULL and
+.I how
+is none of the three values above.
+.SH STANDARDS
+POSIX.1-2008.
+.SH NOTES
+The mask belongs to a thread.
+.B sigprocmask
+changes only the mask of the calling thread.
+.PP
+Only the signals from 1 to
+.B SIGRTMAX
+are changed.
+The signal just above
+.BR SIGRTMAX ,
+which the library keeps for its own use, is left as it is:
+.B SIG_SETMASK
+keeps its present state,
+.B SIG_BLOCK
+and
+.B SIG_UNBLOCK
+ignore it in
+.IR set ,
+and it is never reported in
+.IR oldset .
+.SH SEE ALSO
+.BR sigaction (2),
+.BR sigpending (2),
+.BR sigsuspend (2),
+.BR kill (2),
+.BR pthread_sigmask (3)

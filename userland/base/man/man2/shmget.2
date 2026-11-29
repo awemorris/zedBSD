@@ -1,0 +1,162 @@
+.TH SHMGET 2
+.SH NAME
+shmget, shmat, shmdt, shmctl \- System V shared memory
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <sys/shm.h>
+.PP
+.BI "int shmget(key_t " key ", size_t " size ", int " flags );
+.BI "void *shmat(int " id ", const void *" address ", int " flags );
+.BI "int shmdt(const void *" address );
+.BI "int shmctl(int " id ", int " command ", struct shmid_ds *" status );
+.fi
+.SH DESCRIPTION
+The System V shared memory calls are implemented in the library on top of the
+POSIX shared memory objects of
+.BR shm_open (2).
+Each segment is the object named
+.RI / sysv-shm- xxxxxxxx ,
+where
+.I xxxxxxxx
+is the segment ID in eight hexadecimal digits.
+.PP
+.B shmget
+returns the ID of the segment for
+.IR key .
+The ID is made from the low 30 bits of the key plus 1, so keys that agree in
+those bits name the same segment.
+With the key
+.B IPC_PRIVATE
+a new segment is made with a random ID; then
+.I size
+must not be 0.
+.B IPC_CREAT
+creates the segment if it does not exist, and
+.B IPC_CREAT
+together with
+.B IPC_EXCL
+fails if it exists.
+The low nine bits of
+.I flags
+are the permissions of a new segment.
+A new segment gets the size
+.IR size ;
+for an existing segment,
+.I size
+must not exceed its size.
+.PP
+.B shmat
+maps the whole segment
+.I id
+into the address space with
+.BR mmap (2)
+and returns the address.
+If
+.I address
+is not NULL, the segment is mapped at that address, without replacing an
+existing mapping; with
+.B SHM_RND
+the address is first rounded down to a multiple of
+.B SHMLBA
+(4096).
+The mapping is readable and writable, or only readable with
+.BR SHM_RDONLY .
+.PP
+.B shmdt
+removes the mapping made by
+.BR shmat ,
+whose address is
+.IR address .
+.PP
+.B shmctl
+performs
+.I command
+on segment
+.IR id :
+.TP
+.B IPC_STAT
+Fills
+.I *status
+from the object: the owner and group, mode, size, and the creation, access and
+modification times.
+.TP
+.B IPC_SET
+Does nothing and succeeds.
+.TP
+.B IPC_RMID
+Removes the name of the segment at once; existing mappings stay valid.
+.SH RETURN VALUE
+.B shmget
+returns the segment ID, and
+.B shmat
+the address of the mapping.
+.B shmdt
+and
+.B shmctl
+return 0.
+On failure,
+.B shmat
+returns
+.B (void\ *)\-1
+and the others return \-1, and
+.I errno
+is set.
+.SH ERRORS
+.TP
+.B EFAULT
+.B shmctl
+was given
+.B IPC_STAT
+and a NULL
+.IR status .
+.TP
+.B EINVAL
+.B shmget
+was given
+.B IPC_PRIVATE
+with a size of 0, or a size larger than the existing segment;
+.B shmdt
+was given an address that
+.B shmat
+did not return;
+.B shmctl
+was given an unknown command.
+.TP
+.B EMFILE
+.B shmat
+cannot record another mapping.
+.PP
+The errors of
+.BR shm_open (2),
+.BR mmap (2),
+.BR munmap (2),
+.BR ftruncate (2)
+and
+.BR fstat (2)
+are returned as well, for example
+.B ENOENT
+when the segment does not exist and
+.B EEXIST
+for
+.BR IPC_EXCL .
+.SH STANDARDS
+POSIX.1-2008 (XSI).
+.SH NOTES
+At most 64 mappings per process can be attached; the list of them is not
+protected against concurrent use by several threads.
+.PP
+There are no system limits such as a maximum segment size.
+The ID of an
+.B IPC_PRIVATE
+segment is random and may coincide with an ID derived from a key.
+.PP
+The fields for the last operator, creator process and number of attaches in
+the status are 0.
+The creator IDs equal the owner IDs.
+.SH SEE ALSO
+.BR shm_open (2),
+.BR mmap (2),
+.BR msgget (2),
+.BR semget (2)

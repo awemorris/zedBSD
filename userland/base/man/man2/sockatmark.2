@@ -1,0 +1,42 @@
+.TH SOCKATMARK 2
+.SH NAME
+sockatmark \- test whether a socket is at the out-of-band mark
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <sys/socket.h>
+.PP
+.BI "int sockatmark(int " descriptor );
+.fi
+.SH DESCRIPTION
+.B sockatmark
+returns the value of the
+.B SO_ATMARK
+option of the socket
+.IR descriptor ,
+read with
+.BR getsockopt (2).
+.SH RETURN VALUE
+1 if the socket is at the out-of-band mark, 0 if not, and \-1 on failure with
+.I errno
+set.
+.SH ERRORS
+.TP
+.B EBADF
+.I descriptor
+is not a socket.
+.PP
+Other errors are those of
+.BR getsockopt (2).
+.SH STANDARDS
+POSIX.1-2008.
+.SH NOTES
+Out-of-band data is not supported, so the option is always 0 and a successful
+call always returns 0.
+.PP
+A descriptor that is not a socket fails with
+.BR EBADF .
+.SH SEE ALSO
+.BR getsockopt (2),
+.BR socket (2)

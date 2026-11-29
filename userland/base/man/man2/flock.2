@@ -1,0 +1,94 @@
+.TH FLOCK 2
+.SH NAME
+flock \- apply or remove an advisory lock on an open file
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <sys/file.h>
+.PP
+.BI "int flock(int " fd ", int " operation );
+.fi
+.SH DESCRIPTION
+.B flock
+places or removes an advisory lock on the whole file referred to by
+.IR fd .
+.I operation
+is one of
+.TP
+.B LOCK_SH
+Place a shared lock.
+.TP
+.B LOCK_EX
+Place an exclusive lock.
+.TP
+.B LOCK_UN
+Remove the lock.
+.PP
+ORed with
+.BR LOCK_NB ,
+which makes the call fail at once instead of waiting when the lock cannot be
+granted.
+Any other value of
+.I operation
+is an error.
+.PP
+The lock belongs to the open file description.
+It is shared by descriptors made with
+.BR dup (2)
+and by
+.BR fork (2),
+and it is released when the last descriptor referring to the description is
+closed.
+The call does not look at the access mode of the descriptor; a lock can be
+placed through a descriptor opened read-only.
+.SH RETURN VALUE
+On success, 0 is returned.
+On failure, \-1 is returned and
+.I errno
+is set.
+.SH ERRORS
+.TP
+.B EAGAIN
+.B LOCK_NB
+was given and the lock conflicts with another lock.
+(The same value as
+.BR EWOULDBLOCK .)
+.TP
+.B EBADF
+.I fd
+is not open, or refers to an object without an inode, such as a pipe or a
+socket.
+.TP
+.B EINTR
+The wait was interrupted by a signal.
+.TP
+.B EINVAL
+.I operation
+is invalid.
+.TP
+.B ENOMEM
+Memory for the lock could not be allocated.
+.TP
+.B EOPNOTSUPP
+.I fd
+refers to a kernel handle rather than a file.
+.SH STANDARDS
+A BSD extension; not in POSIX.
+.SH NOTES
+.B flock
+is built on the open-file-description record locks of
+.BR fcntl (2)
+.RB ( F_OFD_SETLK
+and
+.BR F_OFD_SETLKW )
+that cover the whole file.
+Its locks therefore live in the same table as, and conflict with, record locks
+set with
+.BR fcntl (2).
+.PP
+Waiting for a lock is not checked for deadlock.
+.SH SEE ALSO
+.BR fcntl (2),
+.BR open (2),
+.BR close (2)

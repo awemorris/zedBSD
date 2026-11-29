@@ -1,0 +1,91 @@
+.TH SETUID 2
+.SH NAME
+setuid, seteuid, setgid, setegid \- set the user and group IDs
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <unistd.h>
+.PP
+.BI "int setuid(uid_t " uid );
+.BI "int seteuid(uid_t " euid );
+.BI "int setgid(gid_t " gid );
+.BI "int setegid(gid_t " egid );
+.fi
+.SH DESCRIPTION
+These calls change the user or group IDs of the credential of the calling
+process.
+A process is a superuser when its effective user ID is 0; there are no finer
+privileges.
+.PP
+.B setuid
+sets the user ID to
+.IR uid .
+For a superuser, the real, effective and saved user IDs all become
+.IR uid .
+For any other process, only the effective user ID is changed, and
+.I uid
+must be equal to the current real, effective or saved user ID.
+.PP
+.B seteuid
+sets only the effective user ID to
+.IR euid ,
+for a superuser as well.
+A process that is not a superuser may use only a value equal to the current
+real, effective or saved user ID.
+.PP
+.B setgid
+and
+.B setegid
+do the same for the group IDs.
+They are permitted for a superuser, or when the new value equals the current
+real, effective or saved group ID.
+.B setgid
+sets the real, effective and saved group IDs for a superuser and only the
+effective group ID for anyone else.
+.B setegid
+sets the effective group ID only.
+.PP
+The credential belongs to the process, so a change applies to all of its
+threads; the other threads use the new credential from their next system
+call.
+.PP
+When a call changes the set of the three user IDs or of the three group IDs,
+the process is marked as having changed its identity.
+After that, a process with the same user ID that is not a superuser may no
+longer trace it with
+.BR ptrace (2).
+The mark is inherited by the children created by
+.BR fork (2).
+.SH RETURN VALUE
+On success, 0 is returned.
+On failure, \-1 is returned and
+.I errno
+is set.
+.SH ERRORS
+.TP
+.B EBUSY
+Another thread of the process is in the middle of
+.BR execve (2).
+.TP
+.B ENOMEM
+A copy of the credential could not be made.
+.TP
+.B EPERM
+The caller is not a superuser and the new value is not equal to the current
+real, effective or saved ID of the same kind; or the caller is the kernel's
+own process.
+.SH STANDARDS
+POSIX.1-2008.
+.SH NOTES
+The calls are not in the set of calls permitted in a sandbox; the process is
+killed with
+.B SIGKILL
+or, if the sandbox was created with the error flag, the call fails with
+.BR EPERM .
+.SH SEE ALSO
+.BR getuid (2),
+.BR getgid (2),
+.BR getgroups (2),
+.BR getresuid (2),
+.BR setreuid (2)

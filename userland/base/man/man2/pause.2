@@ -1,0 +1,42 @@
+.TH PAUSE 2
+.SH NAME
+pause \- wait for a signal
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <unistd.h>
+.PP
+.B int pause(void);
+.fi
+.SH DESCRIPTION
+.B pause
+suspends the calling thread until a signal is caught whose handler returns.
+It reads the current signal mask with
+.BR sigprocmask (2)
+and then waits with
+.BR sigsuspend (2)
+using that mask.
+.SH RETURN VALUE
+.B pause
+returns only when a handler has returned; the value is \-1 and
+.I errno
+is
+.BR EINTR .
+If reading the mask fails, \-1 is returned and
+.I errno
+is set by
+.BR sigprocmask (2).
+.SH ERRORS
+.TP
+.B EINTR
+A signal was caught.
+.SH STANDARDS
+POSIX.1-2008.
+.SH NOTES
+Because the mask is read and used in two separate calls, a change to the mask
+by another part of the program between them is lost.
+.SH SEE ALSO
+.BR sigsuspend (2),
+.BR sigaction (2),
+.BR alarm (2)

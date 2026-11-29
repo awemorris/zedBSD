@@ -1,0 +1,86 @@
+.TH SEND 2
+.SH NAME
+send \- send data on a connected socket
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <sys/socket.h>
+.PP
+.BI "ssize_t send(int " descriptor ", const void *" buffer ", size_t " length ", int " flags );
+.fi
+.SH DESCRIPTION
+.B send
+sends
+.I length
+bytes from
+.I buffer
+on the socket
+.IR descriptor .
+It is the same as
+.B sendto
+with no destination address.
+.PP
+.I flags
+may contain
+.B MSG_DONTWAIT
+and
+.BR MSG_NOSIGNAL .
+Any other bit, for example
+.BR MSG_OOB ,
+.B MSG_EOR
+or
+.BR MSG_DONTROUTE ,
+fails with
+.BR EOPNOTSUPP .
+.PP
+A stream socket sends at most 64 KiB in one call and the return value says how
+much was sent.
+A datagram that is larger than the datagram limit of the socket fails with
+.BR EMSGSIZE .
+.SH RETURN VALUE
+On success, the number of bytes sent is returned.
+On failure, \-1 is returned and
+.I errno
+is set.
+.SH ERRORS
+.TP
+.B EBADF
+.I descriptor
+is not an open socket.
+.TP
+.B EDESTADDRREQ
+A UDP socket is neither connected nor given a destination.
+.TP
+.B EFAULT
+.I buffer
+cannot be read.
+.TP
+.B EMSGSIZE
+A datagram is too large.
+.TP
+.B ENOMEM
+Memory for the transfer could not be allocated.
+.TP
+.B ENOTCONN
+A TCP socket is not connected.
+.TP
+.B EOPNOTSUPP
+.I flags
+contains an unsupported bit, or the socket cannot send.
+.TP
+.B EPIPE
+A TCP connection was shut down for writing;
+.B SIGPIPE
+is also sent unless
+.B MSG_NOSIGNAL
+was given.
+.PP
+The protocol of the socket can return further errors, for example the error
+that ended a TCP connection, which is reported once.
+.SH STANDARDS
+POSIX.1-2008.
+.SH SEE ALSO
+.BR recv (2),
+.BR socket (2),
+.BR connect (2)

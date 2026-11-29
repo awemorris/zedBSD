@@ -1,0 +1,114 @@
+.TH GETITIMER 2
+.SH NAME
+getitimer, setitimer \- get and set an interval timer
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <sys/time.h>
+.PP
+.BI "int getitimer(int " which ", struct itimerval *" value );
+.BI "int setitimer(int " which ", const struct itimerval *" value ", struct itimerval *" ovalue );
+.fi
+.SH DESCRIPTION
+Each process has three interval timers, selected by
+.IR which :
+.TP
+.B ITIMER_REAL
+Counts real time and sends
+.BR SIGALRM .
+.TP
+.B ITIMER_VIRTUAL
+Counts the CPU time the process spends in user mode and sends
+.BR SIGVTALRM .
+.TP
+.B ITIMER_PROF
+Counts the CPU time the process spends in user mode and in the system and
+sends
+.BR SIGPROF .
+.PP
+A timer value is a
+.IR "struct itimerval" :
+.I it_value
+is the time left before the next expiration, and
+.I it_interval
+is the period with which the timer is reloaded after it expires.
+A period of 0 makes the timer expire once.
+.PP
+.B getitimer
+stores the present value of the timer in
+.IR value ,
+which must not be NULL.
+.PP
+.B setitimer
+sets the timer to the value pointed to by
+.IR value ,
+which must not be NULL.
+An
+.I it_value
+of 0 stops the timer.
+.I tv_sec
+must not be negative and
+.I tv_usec
+must be from 0 to 999999.
+If
+.I ovalue
+is not NULL, the previous value is stored there.
+.SH RETURN VALUE
+On success, 0 is returned.
+On failure, \-1 is returned and
+.I errno
+is set.
+.SH ERRORS
+.TP
+.B EFAULT
+.I value
+cannot be read or written, or
+.I ovalue
+cannot be written.
+When
+.B setitimer
+fails for
+.IR ovalue ,
+the timer has already taken the new value.
+.TP
+.B EINVAL
+.I which
+is not one of the three timers;
+.I value
+is NULL; or a
+.I struct timeval
+is not valid.
+.TP
+.B EOVERFLOW
+For
+.BR setitimer ,
+the time does not fit in the counter of clock ticks.
+.SH STANDARDS
+POSIX.1-2008 (XSI).
+.SH NOTES
+The timers count in clock ticks.
+Values are rounded up to a tick, and the values that are read back are
+rounded to a tick as well.
+.PP
+.B ITIMER_REAL
+counts from the moment of the call (rounded up to a tick) and is decremented
+on the tick of the first CPU.
+.B ITIMER_VIRTUAL
+and
+.B ITIMER_PROF
+are decremented by the scheduler's accounting on each tick.
+.PP
+.BR alarm (3)
+does not use
+.BR ITIMER_REAL .
+It has a timer of its own, so
+.B alarm
+and
+.B ITIMER_REAL
+are independent.
+.SH SEE ALSO
+.BR timer_create (2),
+.BR timer_settime (2),
+.BR sigaction (2),
+.BR nanosleep (2)

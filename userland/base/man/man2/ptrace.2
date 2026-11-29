@@ -1,0 +1,310 @@
+.TH PTRACE 2
+.SH NAME
+ptrace \- process trace
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <sys/ptrace.h>
+.PP
+.BI "int ptrace(int " request ", pid_t " pid ", void *" addr ", int " data );
+.fi
+.SH DESCRIPTION
+.B ptrace
+lets a process, the tracer, observe and control another process, the
+traced process.
+The meaning of
+.I addr
+and
+.I data
+depends on
+.IR request .
+.PP
+A process becomes traced when it calls
+.B PT_TRACE_ME
+or when another process attaches to it with
+.BR PT_ATTACH .
+Except for these two requests, every request needs that the caller is the
+tracer of
+.I pid
+and that the traced process is stopped.
+.SS Requests
+.TP
+.B PT_TRACE_ME
+The calling process asks to be traced by its parent.
+No credential is checked.
+.I pid
+is not used.
+.TP
+.B PT_ATTACH
+Attach to the process
+.IR pid .
+The target is sent
+.B SIGSTOP
+and the tracer takes the place of its parent.
+A superuser may attach to any process.
+Any other caller must have equal real and effective user IDs, the target's
+real, effective and saved user IDs and group IDs must all equal those of the
+caller, and the target must not have changed its identity with
+.BR setuid (2)
+or a related call.
+.TP
+.B PT_DETACH
+End the trace.
+The single-stepping of every thread is turned off and the process continues.
+.TP
+.B PT_CONTINUE
+Resume the process.
+.I data
+is the signal to deliver on resuming, from 0 to
+.BR NSIG \-1;
+0 delivers none.
+.TP
+.B PT_STEP
+Like
+.BR PT_CONTINUE ,
+but the thread executes one instruction and stops again.
+.TP
+.B PT_KILL
+Send
+.B SIGKILL
+to the process and resume it.
+.TP
+.B PT_READ_I, PT_READ_D
+Return the word at the address
+.I addr
+of the traced process.
+.TP
+.B PT_WRITE_I, PT_WRITE_D
+Write the value
+.I data
+at the address
+.I addr
+of the traced process.
+.TP
+.B PT_IO
+Move a block of memory.
+.I addr
+points to a
+.IR "struct ptrace_io_desc" ,
+whose fields are
+.I piod_op
+(the operation),
+.I piod_offs
+(the address in the traced process),
+.I piod_addr
+(the buffer in the tracer) and
+.I piod_len
+(the length, set on return to the number of bytes moved).
+The operations are
+.BR PIOD_READ_D ,
+.BR PIOD_WRITE_D ,
+.B PIOD_READ_I
+and
+.BR PIOD_WRITE_I ,
+and
+.BR PIOD_READ_AUXV ,
+which reads the auxiliary vector with
+.I piod_offs
+as an offset into it.
+One call moves at most 1 MiB, and the length must not be 0.
+.TP
+.B PT_GETREGS, PT_SETREGS
+Read or write the general registers, in a
+.I struct reg
+at
+.IR addr .
+.TP
+.B PT_GETFPREGS, PT_SETFPREGS
+Read or write the floating-point registers, in a
+.I struct fpreg
+at
+.IR addr .
+.TP
+.B PT_GETXMMREGS, PT_SETXMMREGS
+Read or write the vector registers.
+These two exist only on x86_64.
+.PP
+For the register requests,
+.I data
+is the ID of the thread; 0 means the thread for which the stop was reported.
+.TP
+.B PT_GET_THREAD_FIRST, PT_GET_THREAD_NEXT
+List the threads of the traced process, in a
+.I struct ptrace_thread_state
+at
+.IR addr .
+.TP
+.B PT_GET_PROCESS_STATE
+Report what the process was doing when it stopped, in a
+.I struct ptrace_state
+at
+.IR addr :
+the event (one of
+.BR PTRACE_STOP_SIGNAL ,
+.BR PTRACE_STOP_BREAKPOINT ,
+.BR PTRACE_STOP_STEP ,
+.B PTRACE_STOP_WATCHPOINT
+and
+.BR PTRACE_STOP_EXEC )
+and the thread.
+.TP
+.B PT_GET_SIGINFO
+Report the signal for which the stop was reported, in a
+.I struct ptrace_siginfo
+at
+.IR addr .
+.TP
+.B PT_GET_DEBUG_POINTS, PT_SET_DEBUG_POINTS
+Read or set the hardware debug points of a thread, in a
+.I struct ptrace_debug_points
+at
+.IR addr .
+A debug point is an address to watch, with a length and a kind
+.RB ( PTRACE_DEBUG_EXECUTE ,
+.BR PTRACE_DEBUG_WRITE ,
+.B PTRACE_DEBUG_READ
+or
+.BR PTRACE_DEBUG_ACCESS ).
+At most 8 points can be set.
+The set is given as a whole, and the call is refused as a whole if the
+processor cannot hold it.
+.SS Stops
+After the traced process calls
+.BR execve (2)
+successfully, it stops with the event
+.BR PTRACE_STOP_EXEC
+before the first instruction of the new image.
+A traced process ignores the set-id bits of the file it executes.
+The stop of a child that the caller traces is reported by
+.BR wait (2)
+even without
+.BR WUNTRACED .
+.SH RETURN VALUE
+On success, the call returns 0, except for
+.B PT_READ_I
+and
+.BR PT_READ_D ,
+which return the word read.
+On failure, \-1 is returned and
+.I errno
+is set.
+Because a word can be \-1, set
+.I errno
+to 0 before the call to tell the two apart.
+.SH ERRORS
+.TP
+.B EACCES
+The mapping to be written does not allow writing (its maximum protection has
+no write permission).
+.TP
+.B EBUSY
+The traced process is not stopped; or, for
+.BR PT_TRACE_ME ,
+the process is already traced or has no parent or its parent is the kernel's
+process; or, for
+.BR PT_ATTACH ,
+the target is already traced.
+.TP
+.B EFAULT
+A write by
+.BR PT_WRITE_I ,
+.B PT_WRITE_D
+or
+.B PT_IO
+has no mapping at the destination, or an address cannot be copied.
+.TP
+.B EINVAL
+The caller has no process; or
+.B PT_TRACE_ME
+is called by the kernel's process; or
+.B PT_ATTACH
+names the caller itself, the kernel's process or the caller's own tracer; or
+.I data
+of
+.B PT_CONTINUE
+or
+.B PT_STEP
+is out of range; or the processor refuses the registers to be set; or a
+.B PT_IO
+length is 0 or above 1 MiB, or its operation is unknown; or
+.I request
+is unknown.
+.TP
+.B EIO
+The registers or the debug points cannot be read.
+.TP
+.B ENOMEM
+No memory for the relay buffer of
+.BR PT_IO .
+.TP
+.B ENOSPC
+For
+.BR PT_SET_DEBUG_POINTS ,
+more points than the limit, or a set that the processor does not accept.
+.TP
+.B ENOSYS
+The architecture is neither x86_64 nor aarch64; every request fails.
+.TP
+.B ENOTSUP
+The architecture cannot set single-stepping (for
+.BR PT_STEP ).
+.TP
+.B EPERM
+.B PT_ATTACH
+was refused by the credential rule above, or the call was made in a sandbox.
+.TP
+.B ESRCH
+There is no process
+.IR pid ;
+or the caller is not its tracer; or the thread named by
+.I data
+does not exist; or the thread list has ended; or the target of
+.B PT_ATTACH
+has no parent.
+.PP
+Lower layers may return other errors.
+.SH STANDARDS
+There is no standard for this call.
+The request names follow the BSDs, but the request numbers and the layout of
+the structures are those of zedBSD.
+.SH NOTES
+The call is implemented on x86_64 and aarch64 only.
+.PP
+The library function returns an
+.IR int .
+.B PT_READ_I
+and
+.B PT_READ_D
+read a machine word in the kernel, so on a 64-bit system the upper 32 bits
+are lost, and
+.B PT_WRITE_I
+and
+.B PT_WRITE_D
+write only 4 bytes.
+Use
+.B PT_IO
+to move a whole word or more.
+.PP
+The hardware debug points are zedBSD's own interface: instead of the debug
+registers of the processor, the tracer names the addresses to watch.
+.PP
+Writing with
+.BR PT_WRITE_I ,
+.B PT_WRITE_D
+or
+.B PT_IO
+into a mapping that cannot be written, such as program text, is allowed when
+its maximum protection permits it: the mapping is made writable and not
+executable for the write and put back afterwards, so the rule that no page is
+both writable and executable is kept.
+.PP
+In a sandbox the call is not permitted; the process is killed with
+.B SIGKILL
+or, if the sandbox was created with the error flag, the call fails with
+.BR EPERM .
+.SH SEE ALSO
+.BR execve (2),
+.BR kill (2),
+.BR sigaction (2),
+.BR wait (2)

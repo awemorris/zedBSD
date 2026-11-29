@@ -1,0 +1,113 @@
+.TH SIGTIMEDWAIT 2
+.SH NAME
+sigtimedwait \- wait for a queued signal, with a time limit
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <signal.h>
+.PP
+.BI "int sigtimedwait(const sigset_t *" set ", siginfo_t *" info ", const struct timespec *" timeout );
+.fi
+.SH DESCRIPTION
+.B sigtimedwait
+waits until a signal that is in
+.I set
+is pending, takes it, and returns its number.
+The signal is removed from the pending signals and is not delivered to a
+handler.
+Normally the signals in
+.I set
+are blocked by the caller; see
+.BR sigprocmask (2).
+.PP
+If several signals of
+.I set
+are pending, the one with the smallest number is taken, and a signal sent to
+the calling thread is looked at before one sent to the process.
+.PP
+If
+.I info
+is not NULL, the information about the signal is stored there:
+.IR si_signo ,
+.IR si_errno ,
+.IR si_code ,
+.IR si_pid ,
+.IR si_uid ,
+.IR si_status ,
+.I si_addr
+and
+.IR si_value .
+.PP
+.I timeout
+is the longest time to wait.
+If it is NULL, the wait has no limit.
+If it is so short that it rounds to zero clock ticks, the call does not
+wait and only looks at the pending signals.
+The time is rounded up to the clock tick.
+.PP
+.I set
+must not be NULL.
+.B SIGKILL
+and
+.B SIGSTOP
+are removed from it, as are the signals outside 1 to
+.BR SIGRTMAX ;
+if nothing is left, the call fails.
+.PP
+While the thread waits for a signal, a signal of
+.I set
+that is sent to the process is kept for it, and another thread does not take
+it.
+If the thread is stopped during the wait, it stops and goes on waiting when
+it is continued; the time limit counts from the first call.
+.SH RETURN VALUE
+On success, the number of the signal that was taken is returned.
+On failure, \-1 is returned and
+.I errno
+is set.
+.SH ERRORS
+.TP
+.B EAGAIN
+No signal of
+.I set
+became pending before the time limit.
+.TP
+.B EFAULT
+.I set
+or
+.I timeout
+cannot be read, or
+.I info
+cannot be written.
+.TP
+.B EINTR
+A signal that is not in
+.I set
+and is not blocked was delivered, or the end of the thread was requested.
+.TP
+.B EINVAL
+.I set
+is NULL or empty, or
+.I timeout
+is not a valid time.
+.TP
+.B EOVERFLOW
+.I timeout
+is too long to be counted in clock ticks.
+.SH STANDARDS
+POSIX.1-2008 (Realtime Signals).
+.SH NOTES
+The signal just above
+.BR SIGRTMAX ,
+which the library keeps for its own use, cannot be waited for.
+.PP
+When the signal taken is the notification of a timer, the notification of
+that timer is completed.
+.SH SEE ALSO
+.BR sigprocmask (2),
+.BR sigqueue (2),
+.BR sigpending (2),
+.BR sigaction (2),
+.BR sigwait (3),
+.BR sigwaitinfo (3)

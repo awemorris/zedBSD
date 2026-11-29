@@ -1,0 +1,81 @@
+.TH MADVISE 2
+.SH NAME
+madvise, posix_madvise \- advise the system about the use of memory
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <sys/mman.h>
+.PP
+.BI "int madvise(void *" address ", size_t " length ", int " advice );
+.BI "int posix_madvise(void *" address ", size_t " length ", int " advice );
+.fi
+.SH DESCRIPTION
+.B madvise
+checks its arguments and does nothing else; the advice has no effect.
+.PP
+.I advice
+must be one of
+.BR MADV_NORMAL ,
+.BR MADV_RANDOM ,
+.BR MADV_SEQUENTIAL ,
+.BR MADV_WILLNEED ,
+.B MADV_DONTNEED
+and
+.BR MADV_FREE .
+A
+.I length
+of 0 succeeds.
+.I address
+must be a multiple of the page size.
+.PP
+.B posix_madvise
+calls
+.B madvise
+and has the same effect, using the equal-valued names
+.BR POSIX_MADV_NORMAL ,
+.BR POSIX_MADV_RANDOM ,
+.BR POSIX_MADV_SEQUENTIAL ,
+.B POSIX_MADV_WILLNEED
+and
+.BR POSIX_MADV_DONTNEED .
+It does not change
+.I errno
+and reports an error in its return value.
+.SH RETURN VALUE
+.B madvise
+returns 0 on success.
+On failure it returns \-1 and sets
+.IR errno .
+.PP
+.B posix_madvise
+returns 0 on success, and on failure the error number as its value.
+.SH ERRORS
+.TP
+.B EINVAL
+.I advice
+is not one of the values above, or
+.I address
+is not a multiple of the page size.
+.SH STANDARDS
+.B madvise
+is a BSD and Linux extension.
+.B posix_madvise
+is in POSIX.1-2008.
+.SH NOTES
+Memory is never discarded.
+.B MADV_DONTNEED
+and
+.B MADV_FREE
+(and
+.BR POSIX_MADV_DONTNEED )
+leave the contents of the pages as they are, so a later read does not see
+zeros.
+.PP
+The calls do not check that the range is mapped, so an unmapped range does not
+produce
+.BR ENOMEM .
+.SH SEE ALSO
+.BR mmap (2),
+.BR mprotect (2),
+.BR munmap (2)

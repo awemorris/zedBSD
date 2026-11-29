@@ -1,0 +1,82 @@
+.TH SIGQUEUE 2
+.SH NAME
+sigqueue \- queue a signal and a value to a process
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <signal.h>
+.PP
+.BI "int sigqueue(pid_t " pid ", int " sig ", const union sigval " value );
+.fi
+.SH DESCRIPTION
+.B sigqueue
+sends the signal
+.I sig
+to the process
+.I pid
+together with the value
+.IR value .
+The handler of a signal installed with
+.B SA_SIGINFO
+receives the value in
+.I si_value
+of its
+.IR siginfo_t ,
+with
+.I si_code
+set to
+.BR SI_QUEUE ,
+and the process id and real user id of the sender in
+.I si_pid
+and
+.IR si_uid .
+.PP
+.I pid
+must be positive; a signal cannot be queued to a process group.
+The permission rules are those of
+.BR kill (2).
+.PP
+If
+.I sig
+is 0, nothing is sent and only the existence of the process and the
+permission to signal it are checked.
+.I sig
+may be any signal from 1 to
+.BR SIGRTMAX .
+.PP
+A signal queued by
+.B sigqueue
+uses one entry of the queue of the receiving process, which holds 32 entries.
+If the receiver ignores the signal, it is discarded and the call succeeds.
+.SH RETURN VALUE
+On success, 0 is returned.
+On failure, \-1 is returned and
+.I errno
+is set.
+.SH ERRORS
+.TP
+.B EAGAIN
+The signal queue of the process is full.
+.TP
+.B EINVAL
+.I pid
+is not positive, or
+.I sig
+is not valid, or the target is the kernel process.
+.TP
+.B EPERM
+The caller may not send signals to the process.
+.TP
+.B ESRCH
+There is no such process.
+.SH STANDARDS
+POSIX.1-2008.
+.SH NOTES
+The queue limit is 32 signals for the whole process, and not for each
+signal number.
+.SH SEE ALSO
+.BR kill (2),
+.BR sigaction (2),
+.BR sigprocmask (2),
+.BR sigtimedwait (2)

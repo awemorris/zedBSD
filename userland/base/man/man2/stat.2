@@ -1,0 +1,191 @@
+.TH STAT 2
+.SH NAME
+stat, lstat, fstat, fstatat \- get file status
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <sys/stat.h>
+.PP
+.BI "int stat(const char *" path ", struct stat *" status );
+.BI "int lstat(const char *" path ", struct stat *" status );
+.BI "int fstat(int " fd ", struct stat *" status );
+.BI "int fstatat(int " dirfd ", const char *" path ", struct stat *" status ", int " flags );
+.fi
+.SH DESCRIPTION
+These functions store the attributes of a file in the structure
+.I status
+points to.
+The structure has the members
+.IR st_dev ,
+.IR st_ino ,
+.IR st_mode ,
+.IR st_nlink ,
+.IR st_uid ,
+.IR st_gid ,
+.IR st_rdev ,
+.IR st_size ,
+.IR st_atim ,
+.IR st_mtim ,
+.IR st_ctim ,
+.I st_blksize
+and
+.IR st_blocks .
+.PP
+.B stat
+describes the file named by
+.IR path .
+A symbolic link in the last component is followed.
+.PP
+.B lstat
+is the same, except that a symbolic link in the last component is not
+followed: the attributes of the link itself are returned.
+If
+.I path
+ends in a slash, the link is followed.
+.PP
+.B fstat
+describes the open file that the descriptor
+.I fd
+refers to.
+.PP
+.B fstatat
+resolves a relative
+.I path
+from the directory referred to by
+.I dirfd
+instead of the working directory.
+.I dirfd
+may be
+.BR AT_FDCWD ;
+it is not used if
+.I path
+is absolute.
+.I flags
+is 0, in which case
+.B fstatat
+behaves like
+.BR stat ,
+or
+.BR AT_SYMLINK_NOFOLLOW ,
+in which case it behaves like
+.BR lstat .
+Any other bit in
+.IR flags ,
+.B AT_EMPTY_PATH
+included, fails with
+.BR EINVAL .
+.PP
+A name below
+.B /dev/fd
+describes the file that the descriptor with that number holds, as
+.B fstat
+does; with
+.B lstat
+or
+.B AT_SYMLINK_NOFOLLOW
+it describes the name itself, as a symbolic link.
+.SH RETURN VALUE
+On success, 0 is returned.
+On failure, \-1 is returned and
+.I errno
+is set.
+.SH ERRORS
+.TP
+.B EACCES
+Search permission is denied for a directory on the path.
+.TP
+.B EBADF
+.RB ( fstat )
+.I fd
+is not an open descriptor.
+.RB ( fstatat )
+.I path
+is relative and
+.I dirfd
+is neither
+.B AT_FDCWD
+nor an open descriptor.
+.TP
+.B EFAULT
+.I path
+or
+.I status
+is outside the accessible address space.
+.TP
+.B EINVAL
+The process has no working directory information.
+For
+.BR fstatat ,
+.I flags
+contains a bit other than
+.BR AT_SYMLINK_NOFOLLOW .
+For
+.BR fstat ,
+the file has no inode and is neither a pipe nor a socket.
+.TP
+.B ELOOP
+More than 40 symbolic links were met while resolving
+.IR path .
+.TP
+.B ENAMETOOLONG
+.I path
+does not fit in 256 bytes including the terminating null byte, a component is
+longer than 255 bytes, or a symbolic link expands to a path that is too long.
+.TP
+.B ENOENT
+.I path
+is empty, a component does not exist, or a symbolic link on the way has an
+empty target.
+.TP
+.B ENOTDIR
+A component of
+.I path
+other than the last is not a directory, or
+.I path
+ends in a slash and the last component is not a directory.
+For
+.BR fstatat ,
+.I path
+is relative and
+.I dirfd
+does not refer to a directory.
+.TP
+.B EOPNOTSUPP
+.RB ( fstat )
+.I fd
+refers to a kernel handle rather than a file.
+.PP
+The file system holding the file can return further errors.
+.SH STANDARDS
+POSIX.1-2008.
+.SH NOTES
+.I path
+is limited to 256 bytes including the terminating null byte, and one component
+to 255 bytes.
+.PP
+An unnamed pipe or a socket has no inode.
+.B fstat
+reports it with mode
+.B "S_IFIFO | 0600"
+or
+.BR "S_IFSOCK | 0777" ,
+a link count of 1, a synthetic inode number, a block size of 4096,
+and the effective user and group of the caller; its size and times are 0.
+.PP
+On 32-bit ABIs
+.I struct stat
+is packed and aligned to 4 bytes.
+.PP
+.B AT_EMPTY_PATH
+is not supported: an empty
+.I path
+fails with
+.BR ENOENT .
+.SH SEE ALSO
+.BR chmod (2),
+.BR chown (2),
+.BR open (2),
+.BR readlink (2),
+.BR statvfs (2),
+.BR utimensat (2)

@@ -1,0 +1,118 @@
+.TH READLINK 2
+.SH NAME
+readlink, readlinkat \- read the contents of a symbolic link
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <unistd.h>
+.PP
+.BI "ssize_t readlink(const char *" path ", char *" buffer ", size_t " size );
+.BI "ssize_t readlinkat(int " dirfd ", const char *" path ", char *" buffer ", size_t " size );
+.fi
+.SH DESCRIPTION
+.B readlink
+stores the contents of the symbolic link
+.I path
+in
+.IR buffer ,
+which has room for
+.I size
+bytes.
+The last component of
+.I path
+is not followed.
+No terminating null byte is stored.
+At most 256 bytes are read; if the contents are longer than
+.I size
+or 256 bytes, they are cut off silently.
+.I size
+must not be 0.
+.PP
+.B readlinkat
+resolves a relative
+.I path
+from the directory referred to by
+.I dirfd
+instead of the working directory.
+If
+.I dirfd
+is
+.BR AT_FDCWD ,
+or if
+.I path
+is absolute, it behaves like
+.BR readlink .
+.PP
+A name below
+.B /dev/fd
+is a link whose contents are the path of the file that the descriptor with that
+number holds.
+.SH RETURN VALUE
+On success, the number of bytes placed in
+.I buffer
+is returned.
+On failure, \-1 is returned and
+.I errno
+is set.
+.SH ERRORS
+.TP
+.B EACCES
+Search permission is denied for a directory on the path.
+.TP
+.B EBADF
+.RB ( readlinkat )
+.I path
+is relative and
+.I dirfd
+is neither
+.B AT_FDCWD
+nor an open descriptor.
+.TP
+.B EFAULT
+.I path
+or
+.I buffer
+is outside the accessible address space.
+.TP
+.B EINVAL
+.I size
+is 0, or
+.I path
+is not a symbolic link, or the process has no working directory information.
+.TP
+.B ELOOP
+More than 40 symbolic links were met while resolving
+.IR path .
+.TP
+.B ENAMETOOLONG
+.I path
+does not fit in 256 bytes including the terminating null byte, or a component
+is longer than 255 bytes.
+.TP
+.B ENOENT
+.I path
+is empty, or a component of it does not exist.
+.TP
+.B ENOTDIR
+A component of
+.I path
+other than the last is not a directory.
+For
+.BR readlinkat ,
+.I path
+is relative and
+.I dirfd
+does not refer to a directory.
+.TP
+.B EOPNOTSUPP
+The file system does not support reading links.
+.PP
+The file system can return further errors.
+.SH STANDARDS
+POSIX.1-2008.
+.SH NOTES
+The contents of a symbolic link are cut off at 256 bytes without an error.
+.SH SEE ALSO
+.BR lstat (2),
+.BR symlink (2)

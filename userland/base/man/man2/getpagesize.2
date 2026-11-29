@@ -1,0 +1,30 @@
+.TH GETPAGESIZE 2
+.SH NAME
+getpagesize \- get the memory page size
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <unistd.h>
+.PP
+.B int getpagesize(void);
+.fi
+.SH DESCRIPTION
+.B getpagesize
+returns the size in bytes of a memory page.
+.PP
+The value is a constant fixed when the library is built, equal to the value of
+.BR sysconf(_SC_PAGESIZE) ;
+the kernel is not asked.
+If that value is not positive or does not fit in an
+.IR int ,
+4096 is returned.
+.SH RETURN VALUE
+The page size in bytes.
+The function does not fail and does not set
+.IR errno .
+.SH STANDARDS
+A BSD function that was in SUSv2 and is no longer in POSIX.
+.SH SEE ALSO
+.BR mmap (2),
+.BR madvise (2)

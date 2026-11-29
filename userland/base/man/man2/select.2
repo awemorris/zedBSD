@@ -1,0 +1,114 @@
+.TH SELECT 2
+.SH NAME
+select, pselect \- synchronous I/O multiplexing
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <sys/select.h>
+.PP
+.BI "int select(int " nfds ", fd_set *" readfds ", fd_set *" writefds ", fd_set *" exceptfds ", struct timeval *" timeout );
+.BI "int pselect(int " nfds ", fd_set *" readfds ", fd_set *" writefds ", fd_set *" exceptfds ", const struct timespec *" timeout ", const sigset_t *" mask );
+.fi
+.SH DESCRIPTION
+These calls wait until one or more descriptors in the given sets are ready, or
+until the time limit expires.
+.PP
+.I nfds
+is one more than the largest descriptor number to examine; it must be between
+0 and 1024.
+.I readfds
+is checked for descriptors ready to read,
+.I writefds
+for descriptors ready to write, and
+.I exceptfds
+for exceptional conditions.
+Any of them may be NULL.
+Only the first
+.I nfds
+bits of each set are read and written, so a shorter set may be passed when
+.I nfds
+is small.
+An
+.I fd_set
+holds 1024 descriptors.
+The sets are modified to show the descriptors that are ready; if the call
+fails they are left alone.
+Use the macros
+.BR FD_SET ,
+.BR FD_CLR ,
+.B FD_ISSET
+and
+.B FD_ZERO
+to handle them.
+.PP
+A descriptor is reported as readable when it has data to read, or end of file,
+or an error; as writable when it can be written to or has an error; and as
+exceptional when it has urgent data.
+A descriptor that is not open makes the call fail.
+.PP
+.I timeout
+is the longest time to wait.
+NULL waits without limit, and a zero interval returns at once.
+.B select
+takes a
+.IR "struct timeval" ;
+a negative field, or
+.I tv_usec
+of 1000000 or more, is an error.
+.B pselect
+takes a
+.IR "struct timespec" .
+Neither call modifies
+.IR timeout .
+.PP
+.B pselect
+also takes
+.IR mask .
+If it is not NULL, it replaces the signal mask of the calling thread for the
+duration of the call, as in
+.BR ppoll (2).
+.B SIGKILL
+and
+.B SIGSTOP
+are removed from it, and signals the library reserves for itself stay
+blocked.
+.B select
+does not change the signal mask.
+.SH RETURN VALUE
+On success, the total number of bits set in the three sets is returned;
+0 means the time ran out.
+On failure, \-1 is returned and
+.I errno
+is set.
+.SH ERRORS
+.TP
+.B EBADF
+A set contains a descriptor that is not open.
+.TP
+.B EFAULT
+A set, the time limit or the signal mask cannot be accessed.
+.TP
+.B EINTR
+The wait was interrupted by a signal.
+.TP
+.B EINVAL
+.I nfds
+is negative or larger than 1024, or the time limit is invalid.
+.TP
+.B EOVERFLOW
+The number of seconds in the time limit does not fit.
+.TP
+.B ENOMEM
+Memory for the request could not be allocated.
+.SH STANDARDS
+POSIX.1-2008.
+.SH NOTES
+Both calls are cancellation points.
+.PP
+The calls are built on the same mechanism as
+.BR poll (2).
+.SH SEE ALSO
+.BR poll (2),
+.BR read (2),
+.BR write (2)

@@ -1,0 +1,87 @@
+.TH SIGALTSTACK 2
+.SH NAME
+sigaltstack \- set and get the alternate signal stack
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <signal.h>
+.PP
+.BI "int sigaltstack(const stack_t *" ss ", stack_t *" oss );
+.fi
+.SH DESCRIPTION
+.B sigaltstack
+sets or reads the alternate signal stack of the calling thread, the stack on
+which a handler runs when it was installed with
+.B SA_ONSTACK
+(see
+.BR sigaction (2)).
+.PP
+If
+.I ss
+is not NULL, it describes the new stack.
+.I ss_flags
+must be either 0, in which case the area of
+.I ss_size
+bytes at
+.I ss_sp
+becomes the stack, or
+.BR SS_DISABLE ,
+which removes the alternate stack; its base and size then read as 0.
+Any other flag, including
+.BR SS_ONSTACK ,
+is an error.
+The size must be at least
+.B MINSIGSTKSZ
+(8192), and the whole area must be memory of the process that can be
+written.
+.PP
+If
+.I oss
+is not NULL, the previous stack is stored there.
+Its
+.I ss_flags
+has
+.B SS_ONSTACK
+set when a handler is at that moment running on the stack.
+.PP
+The stack cannot be changed, nor disabled, while a handler runs on it.
+.SH RETURN VALUE
+On success, 0 is returned.
+On failure, \-1 is returned and
+.I errno
+is set.
+.SH ERRORS
+.TP
+.B EFAULT
+.I ss
+cannot be read, or
+.I oss
+cannot be written.
+.TP
+.B EINVAL
+.I ss_flags
+is neither 0 nor
+.BR SS_DISABLE ;
+or
+.I ss_size
+is less than
+.BR MINSIGSTKSZ ;
+or the area is not memory that can be written.
+.TP
+.B EPERM
+A handler is running on the alternate stack.
+.SH STANDARDS
+POSIX.1-2008 (XSI).
+.SH NOTES
+The alternate stack belongs to a thread.
+A new thread starts with no alternate stack.
+.PP
+An area that cannot be written is reported as
+.BR EINVAL ,
+not
+.BR EFAULT .
+.SH SEE ALSO
+.BR sigaction (2),
+.BR sigprocmask (2),
+.BR kill (2)
