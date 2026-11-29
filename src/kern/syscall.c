@@ -195,6 +195,7 @@ static intptr_t sys_shutdown_call(const uintptr_t args[6]);
 static intptr_t sys_socket_name_call(const uintptr_t args[6], int peer);
 static intptr_t sys_setsockopt_call(const uintptr_t args[6]);
 static intptr_t sys_getsockopt_call(const uintptr_t args[6]);
+static void syscall_context_release(struct cwdinfo *temporary, struct file *held);
 static int syscall_context_at(struct process *process, int dirfd, struct cwdinfo *temporary, struct cwdinfo **context, struct file **held);
 static intptr_t sys_open_call(const uintptr_t args[6], int at);
 static intptr_t sys_close_call(const uintptr_t args[6]);
@@ -2741,6 +2742,26 @@ sys_getsockopt_call(
 	return result;
 }
 
+/*
+ * Gives back the root a lookup context made by syscall_context_at() holds.
+ *
+ * Only a context made for a descriptor (held is its directory's file) has
+ * one; the process's own context is left alone.  The caller closes held
+ * after this, once nothing looks a path up through the context.
+ */
+static void
+syscall_context_release(
+	struct cwdinfo *temporary,
+	struct file *held)
+{
+	/* The process's context holds nothing of the call's. */
+	if (held == NULL)
+		return;
+
+	/* The root reference the copy took. */
+	path_release(&temporary->root);
+}
+
 /* Resolves a dirfd into a lookup context, holding the directory file. */
 static int
 syscall_context_at(
@@ -2750,6 +2771,9 @@ syscall_context_at(
 	struct cwdinfo **context,
 	struct file **held)
 {
+	struct cwdinfo *source;
+	unsigned long irq;
+
 	if (process == NULL || temporary == NULL || context == NULL || held == NULL)
 		return EINVAL;
 	*held = NULL;
@@ -2768,7 +2792,28 @@ syscall_context_at(
 		return ENOTDIR;
 	}
 
-	*temporary = *process->cwdi;
+	/*
+	 * The copy has a lock of its own, never the process's lock as it
+	 * happened to be: a copy made while another thread of the process
+	 * held that lock would start out held, and the first lookup through
+	 * the copy would spin on it for good with interrupts off.  The root
+	 * is taken with a reference under the process's lock (another thread
+	 * may chroot meanwhile), which syscall_context_release() gives back;
+	 * the directory is the held file's, which its reference keeps.  The
+	 * copy lives on the caller's stack and is not a dynamically owned
+	 * record (its flags are clear).
+	 */
+	source = process->cwdi;
+	kern_memset(temporary, 0, sizeof(*temporary));
+	refcount_init(&temporary->refs, 1);
+	spin_init(&temporary->lock, LOCK_RANK_PROCESS, "cwdinfo");
+	path_init(&temporary->root);
+	irq = spin_lock_irqsave(&source->lock);
+
+	path_set(&temporary->root, source->root.p_mount, source->root.p_inode);
+
+	spin_unlock_irqrestore(&source->lock, irq);
+
 	temporary->cwd = (*held)->f_path;
 	*context = temporary;
 	return 0;
@@ -2842,6 +2887,7 @@ sys_open_call(
 		    flags & ~(O_CLOEXEC | O_CLOFORK),
 		    (mode & 07777U) & ~process->umask,
 		    &file);
+	syscall_context_release(&temporary, held);
 	if (held != NULL)
 		(void)file_close(held);
 	cred_release(credential);
@@ -5333,6 +5379,7 @@ sys_stat_path_call(
 
 	if (error == 0)
 		error = copyout(&status, status_address, sizeof(status));
+	syscall_context_release(&temporary, held);
 	if (held != NULL)
 		(void)file_close(held);
 
@@ -5658,6 +5705,7 @@ sys_mutation_common(
 			mount_vfs_transaction_leave(parent.p_mount);
 		if (other_valid)
 			path_release(&other_parent);
+		syscall_context_release(&other_temporary, other_held);
 		if (other_held != NULL)
 			(void)file_close(other_held);
 	}
@@ -5669,6 +5717,7 @@ sys_mutation_common(
 		namecache_remove(parent.p_inode, &name);
 	path_release(&parent);
 out_held:
+	syscall_context_release(&temporary, held);
 	if (held != NULL)
 		(void)file_close(held);
 	if (credential != NULL)
@@ -6437,6 +6486,7 @@ sys_resolve_path_at(
 	}
 
 	error = namei_path_flags_at(context, pathname, namei_flags, path);
+	syscall_context_release(&temporary, *held);
 	if (error != 0 && *held != NULL) {
 		(void)file_close(*held);
 		*held = NULL;
@@ -7159,6 +7209,7 @@ sys_parent_path_at(
 
 	error = namei_parent_path_at(*context, pathname, parent, name, storage);
 	if (error != 0 && *held != NULL) {
+		syscall_context_release(temporary, *held);
 		(void)file_close(*held);
 		*held = NULL;
 	}
@@ -7233,6 +7284,7 @@ sys_linkat_call(
 		mount_vfs_transaction_leave(parent.p_mount);
 	if (parent_valid)
 		path_release(&parent);
+	syscall_context_release(&temporary, new_held);
 	if (new_held != NULL)
 		(void)file_close(new_held);
 	path_release(&target);
@@ -7308,6 +7360,7 @@ sys_symlinkat_call(
 		mount_vfs_transaction_leave(parent.p_mount);
 	if (parent_valid)
 		path_release(&parent);
+	syscall_context_release(&temporary, held);
 	if (held != NULL)
 		(void)file_close(held);
 	cred_release(credential);
@@ -7629,6 +7682,7 @@ sys_mknodat_call(
 	if (parent.p_mount != NULL)
 		mount_vfs_transaction_leave(parent.p_mount);
 	path_release(&parent);
+	syscall_context_release(&temporary, held);
 	if (held != NULL)
 		(void)file_close(held);
 out_credential:
