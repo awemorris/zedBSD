@@ -11,6 +11,7 @@
  * Implements the zedBSD networkd userland command.
  */
 
+#include "userland/base/net/dhcp.h"
 #include "userland/base/net/netconf.h"
 #include "userland/base/net/netutil.h"
 #include "userland/base/net/protocol.h"
@@ -68,6 +69,18 @@
  * found it (BUG-298).
  */
 #define CHILD_STOP_US	3000000ULL
+
+/*
+ * The IPv4 leases networkd keeps refreshed: how many interfaces at once,
+ * how long one refresh of dhcpc may take and when it is killed after that,
+ * how often a running one is looked at, and how long the confirmation of
+ * a lease kept through a carrier loss may take before DHCP starts afresh.
+ */
+#define LEASE4_MAX		16U
+#define LEASE4_TIMEOUT		"10"
+#define LEASE4_RUN_US		20000000ULL
+#define LEASE4_POLL_MS		200
+#define LEASE4_VERIFY_SECONDS	4U
 
 #define NETWORKD_AUTH_LOG_MAX 512U
 #define NETWORKD_GROUP_DATABASE_MAX 8192U
@@ -261,6 +274,38 @@ static struct networkd_lan managed_lan;
  * fills a slot and lan_take_down empties it.
  */
 static struct networkd_lan_l3 lan_l3[NETWORKD_LAN_MAX];
+
+/*
+ * One interface's IPv4 lease, kept refreshed as RFC 2131 section 4.4.5
+ * asks: renewed at T1, rebound at T2, given up at its end.
+ *
+ * A slot is filled whenever dhcpc has a lease on an interface (the wired
+ * policy, `net dhcp', a configuration without the policy, a Wi-Fi join),
+ * from the record dhcpc left, and emptied when the interface is given a
+ * static address, taken down by the administrator, removed, left by its
+ * Wi-Fi connection, or loses its lease.  A wired interface whose cable is
+ * out keeps its slot until the lease ends, so that a cable back in asks
+ * for the same address.  The dhcpc that refreshes it runs as a child the
+ * loop looks at without stopping; one runs at a time.
+ */
+struct networkd_lease4 {
+	char interface[IFNAMSIZ];
+	struct dhcp_schedule schedule;
+
+	/* The refreshing dhcpc, 0 when none runs; the step it takes and when it began. */
+	pid_t child;
+	enum dhcp_step step;
+	uint64_t started;
+
+	/* The daemon stopped the child for its own DHCP: the step is taken again, not counted as unanswered. */
+	int stopped;
+};
+
+/*
+ * The leases, an empty interface name marking a free slot.  Only the event
+ * loop's thread touches them.
+ */
+static struct networkd_lease4 lease4s[LEASE4_MAX];
 
 /*
  * The watchers, and whether the network has moved since they were last told.
@@ -478,6 +523,23 @@ static void lan_take_down(const char *);
 static void lan_clear_address(const char *);
 static void lan_hold_down(const char *);
 static void lan_release(const char *);
+static struct networkd_lease4 *lease4_find(const char *name);
+static void lease4_bound(const char *name, uint64_t started);
+static void lease4_forget(const char *name);
+static void lease4_stop(struct networkd_lease4 *lease);
+static void lease4_stop_children(void);
+static int lease4_active(const struct networkd_lease4 *lease);
+static int lease4_is_wifi(const char *name);
+static int lease4_is_wired(const char *name);
+static int lease4_poll_timeout(void);
+static void lease4_run_due(void);
+static void lease4_start(struct networkd_lease4 *lease, enum dhcp_step step, uint64_t now);
+static void lease4_wait(struct networkd_lease4 *lease, uint64_t now);
+static void lease4_done(struct networkd_lease4 *lease, int code, uint64_t now);
+static void lease4_lost(const char *name);
+static void lease4_changed(const char *name);
+static void lease4_resumed(void);
+static int lan_verify_lease(const struct networkd_lan_work *work, uint64_t deadline, char diagnostic[CHILD_OUTPUT_MAX], int *keep_l3);
 static const char *lan_mode_name(enum networkd_lan_mode);
 static void lan_raise(const char *);
 static void run_lan_work(void);
@@ -614,6 +676,7 @@ static int set_interface_ipv4(int, const char *, unsigned long, uint32_t);
 static int unlink_owned_resolver(const struct networkd_managed_wlan *);
 static int run_command_until(char *const [], unsigned, uint64_t,
 	char [CHILD_OUTPUT_MAX]);
+static int run_command_status(char *const arguments[], unsigned timeout_seconds, uint64_t deadline, char diagnostic[CHILD_OUTPUT_MAX], int *exit_status);
 static void release_dhcp6(const char *interface, uint64_t deadline, char diagnostic[CHILD_OUTPUT_MAX]);
 static void clean_diagnostic(char *text);
 static int default_route_exists(void);
@@ -1661,24 +1724,34 @@ static void
 lan_configure(
 	const struct networkd_lan_work *work)
 {
+	int reset;
+	int usable;
+
 	/* Names the interface the requests that arrive meanwhile are checked against. */
 	(void)snprintf(lan_configuring, sizeof(lan_configuring), "%s",
 		       work->interface);
 	lan_configure_cancelled = 0;
 
 	/*
-	 * A DHCP retry takes the interface down first; the configure brings
-	 * it up and asks DHCP, so the link is reset before every retry
-	 * (ws254).
+	 * A DHCP retry after several failures takes the interface down first;
+	 * the configure brings it up and asks DHCP, so a link that needs a
+	 * reset gets one.  An interface that holds an address is never reset:
+	 * the connections over it would go with it.
 	 */
-	if (work->reset)
+	reset = work->reset;
+	if (reset) {
+		usable = lan_address_usable(work->interface);
+		if (usable)
+			reset = 0;
+	}
+	if (reset)
 		lan_reset_begin(work->interface);
 
 	/* Configures it. */
 	lan_configure_steps(work);
 
 	/* Ends the reset, and reads the interface again for its cable. */
-	if (work->reset)
+	if (reset)
 		lan_reset_end(work->interface);
 
 	/* Nothing is being configured any more. */
@@ -1704,9 +1777,16 @@ lan_configure_steps(
 	char mtu_text[16];
 	char *arguments[7];
 	uint64_t deadline;
+	uint64_t started;
+	struct networkd_lan_l3 *kept;
 	int obtained;
+	int verified;
+	int keep_l3;
 	int ran;
 
+	verified = 0;
+	keep_l3 = 0;
+	started = 0U;
 	deadline = netutil_monotonic_us() +
 	    (uint64_t)(work->policy.dhcp_timeout + 30U) * 1000000ULL;
 
@@ -1749,7 +1829,7 @@ lan_configure_steps(
 			return;
 		(void)networkd_lan_configured(&managed_lan, work->interface, 0);
 
-		/* A DHCP interface is asked again in a minute (ws254). */
+		/* A DHCP interface is asked again in a minute. */
 		lan_retry_plan(work);
 		notify_state_changed();
 		return;
@@ -1770,7 +1850,19 @@ lan_configure_steps(
 		arguments[5] = (char *)work->policy.netmask;
 		arguments[6] = NULL;
 		(void)run_command_until(arguments, 10U, deadline, diagnostic);
+		lease4_forget(work->interface);
 	} else {
+		/* A refresh of another lease would hold the client port. */
+		lease4_stop_children();
+
+		/* The lease the interface held, confirmed before DHCP starts afresh. */
+		verified = lan_verify_lease(work, deadline, diagnostic, &keep_l3);
+		if (lan_configure_cancelled)
+			return;
+	}
+
+	/* DHCP from nothing, when there was no lease to confirm. */
+	if (work->policy.mode != NETWORKD_LAN_MODE_STATIC && !verified) {
 		(void)snprintf(seconds, sizeof(seconds), "%u",
 			       work->policy.dhcp_timeout);
 		diagnostic[0] = '\0';
@@ -1779,6 +1871,7 @@ lan_configure_steps(
 		arguments[2] = seconds;
 		arguments[3] = (char *)work->interface;
 		arguments[4] = NULL;
+		started = netutil_monotonic_us();
 		(void)run_command_until(arguments,
 		    work->policy.dhcp_timeout + 5U, deadline, diagnostic);
 	}
@@ -1805,7 +1898,7 @@ lan_configure_steps(
 	 * else keeps it once the interface has fallen back (BUG-293).
 	 */
 	if (!obtained && work->reset) {
-		/* A retry that failed again is noted, not warned of each minute (ws254). */
+		/* A retry that failed again is noted, not warned of each minute. */
 		syslog(LOG_NOTICE, "networkd: %s: DHCP retry obtained no address: %s",
 		       work->interface, diagnostic);
 	} else if (!obtained) {
@@ -1813,7 +1906,7 @@ lan_configure_steps(
 		       work->interface, lan_mode_name(work->policy.mode),
 		       diagnostic);
 	} else if (work->reset) {
-		/* Says that the retries ended with a lease (ws254). */
+		/* Says that the retries ended with a lease. */
 		syslog(LOG_NOTICE, "networkd: %s: DHCP retry obtained an address",
 		       work->interface);
 	}
@@ -1821,25 +1914,42 @@ lan_configure_steps(
 	/* Records the outcome, which ends the retry that asked for it. */
 	(void)networkd_lan_configured(&managed_lan, work->interface, obtained);
 
-	/* A DHCP interface that obtained nothing is asked again in a minute (ws254). */
+	/* A DHCP interface that obtained nothing is asked again in a minute. */
 	if (!obtained)
 		lan_retry_plan(work);
 
-	/* Keeps a DHCP lease's route and resolver for the network preference. */
-	lan_l3_forget(work->interface, 0);
-	if (obtained && work->policy.mode == NETWORKD_LAN_MODE_DHCP)
-		lan_l3_record(work->interface);
+	/* The lease DHCP had from nothing is kept refreshed; none is kept without an address. */
+	if (obtained && started != 0U)
+		lease4_bound(work->interface, started);
+	if (!obtained)
+		lease4_forget(work->interface);
+
+	/*
+	 * Keeps a DHCP lease's route and resolver for the network preference.
+	 * A lease confirmed as it was keeps the record it had: its route may
+	 * be withdrawn for another interface now, and reading the table again
+	 * would forget it.
+	 */
+	kept = NULL;
+	if (keep_l3)
+		kept = lan_l3_find(work->interface);
+	if (kept == NULL) {
+		lan_l3_forget(work->interface, 0);
+		if (obtained && work->policy.mode == NETWORKD_LAN_MODE_DHCP)
+			lan_l3_record(work->interface);
+	}
 	apply_network_preference();
 	notify_state_changed();
 }
 
 /*
- * Takes an interface down at the start of a DHCP retry (ws254).
+ * Takes an interface down at the start of a DHCP retry that resets it.
  *
- * 2026-10-16 user: each retry is down, up, then DHCP, so that a link that
- * needs a reset gets one.  The configure that follows brings it up.  The
- * carrier changes this causes are the reset's own, and the policy is told
- * so until lan_reset_end.
+ * Once several attempts in a row have obtained no address, each retry is
+ * down, up, then DHCP, so that a link that needs a reset to come back gets
+ * one; an interface that holds an address is never reset.  The configure
+ * that follows brings it up.  The carrier changes this causes are the
+ * reset's own, and the policy is told so until lan_reset_end.
  */
 static void
 lan_reset_begin(
@@ -1873,7 +1983,7 @@ lan_reset_begin(
 }
 
 /*
- * Ends the reset of a DHCP retry (ws254).
+ * Ends the reset of a DHCP retry.
  *
  * The carrier changes the down and up caused are read while the policy
  * still knows them for the reset's own; then the interfaces are read again,
@@ -1923,8 +2033,8 @@ lan_reset_end(
 
 /*
  * Plans the next DHCP retry of an interface whose configure obtained
- * nothing (ws254).  The policy plans none for a static interface, one held
- * down, or one without a cable.
+ * nothing.  The policy plans none for a static interface, one held down,
+ * or one without a cable.
  */
 static void
 lan_retry_plan(
@@ -2054,7 +2164,8 @@ lan_hold_down(
 	if (held != 0)
 		return;
 
-	/* Gives up the address the interface held, and its subnet's route. */
+	/* Gives up the address the interface held, its lease, and its subnet's route. */
+	lease4_forget(name);
 	lan_clear_address(name);
 
 	/* Withdraws the lease's route and lets another interface carry the default. */
@@ -2268,28 +2379,693 @@ static int
 lan_l3_eligible(
 	const struct networkd_lan_l3 *record)
 {
-	size_t index;
-	int differs;
+	int carrying;
 
 	/* A lease without a router cannot carry the default route. */
 	if (!record->route_present)
 		return 0;
 
-	/* Only an interface configured with its cable in is eligible. */
-	for (index = 0U; index < managed_lan.interface_count; index++) {
-		differs = strcmp(managed_lan.interfaces[index].name,
-		    record->interface);
-		if (differs != 0)
+	/*
+	 * Only an interface configured with its cable in is eligible, or one
+	 * within the grace of a carrier it lost: its route stays until the
+	 * grace ends without the cable.
+	 */
+	carrying = networkd_lan_carrying(&managed_lan, record->interface);
+	if (!carrying)
+		return 0;
+
+	/* Succeeded: the lease may carry the default route. */
+	return 1;
+}
+
+/* Finds the IPv4 lease kept for an interface; NULL when none is. */
+static struct networkd_lease4 *
+lease4_find(
+	const char *name)
+{
+	size_t index;
+	int differs;
+
+	/* Looks through the occupied slots for the interface's name. */
+	for (index = 0U; index < LEASE4_MAX; index++) {
+		if (lease4s[index].interface[0] == '\0')
 			continue;
-		if (managed_lan.interfaces[index].state != NETWORKD_LAN_CONFIGURED)
-			return 0;
-		if (!managed_lan.interfaces[index].carrier)
-			return 0;
-		return 1;
+		differs = strcmp(lease4s[index].interface, name);
+		if (differs == 0)
+			return &lease4s[index];
 	}
 
-	/* An interface the daemon no longer sees is not eligible. */
+	/* The interface has no lease kept. */
+	return NULL;
+}
+
+/*
+ * Keeps an interface's lease refreshed from the record dhcpc left, timed
+ * from STARTED (the monotonic microsecond its transaction began), or, for
+ * 0, from the wall-clock second the record says it was had.  A lease that
+ * cannot be read is not kept.
+ */
+static void
+lease4_bound(
+	const char *name,
+	uint64_t started)
+{
+	struct networkd_lease4 *lease;
+	struct dhcp_lease recorded;
+	uint64_t obtained;
+	uint64_t now;
+	uint64_t elapsed;
+	time_t wall;
+	size_t index;
+	int failed;
+
+	/* The lease dhcpc recorded; without one there is nothing to refresh. */
+	failed = dhcp_record_read(name, &recorded, &obtained);
+	if (failed != 0) {
+		lease4_forget(name);
+		return;
+	}
+
+	/*
+	 * A lease timed by the record: its age on the wall clock, taken from
+	 * now on the monotonic one.  A clock that cannot say makes it new.
+	 */
+	now = netutil_monotonic_us();
+	if (started == 0U) {
+		started = now;
+		wall = time(NULL);
+		if (wall > 0 && (uint64_t)wall >= DHCP_CLOCK_FLOOR &&
+		    obtained != 0U && (uint64_t)wall >= obtained) {
+			elapsed = ((uint64_t)wall - obtained) * 1000000ULL;
+			started = elapsed < now ? now - elapsed : 1U;
+		}
+	}
+
+	/* The interface's slot, or a free one. */
+	lease = lease4_find(name);
+	for (index = 0U; lease == NULL && index < LEASE4_MAX; index++) {
+		if (lease4s[index].interface[0] == '\0') {
+			lease = &lease4s[index];
+			memset(lease, 0, sizeof(*lease));
+			(void)snprintf(lease->interface, sizeof(lease->interface), "%s", name);
+		}
+	}
+	if (lease == NULL) {
+		fprintf(stderr, "networkd: %s: no room to keep the DHCP lease refreshed\n", name);
+		return;
+	}
+
+	/* T1, T2 and the end from when the transaction began. */
+	dhcp_schedule_start(&lease->schedule, started, recorded.lease_time,
+			    recorded.renewal_time, recorded.rebinding_time);
+	fprintf(stderr, "networkd: %s: DHCP lease %u seconds, renewal at %u, rebinding at %u\n",
+		name, recorded.lease_time, recorded.renewal_time, recorded.rebinding_time);
+}
+
+/* Forgets an interface's lease, stopping the dhcpc that refreshes it. */
+static void
+lease4_forget(
+	const char *name)
+{
+	struct networkd_lease4 *lease;
+
+	/* Nothing is kept for an interface without a lease. */
+	lease = lease4_find(name);
+	if (lease == NULL)
+		return;
+
+	/* Its refresh ends, and the slot is free. */
+	lease4_stop(lease);
+	memset(lease, 0, sizeof(*lease));
+}
+
+/*
+ * Stops the dhcpc refreshing a lease, letting it end as at its timeout
+ * (the interface left as it was).  The step it took is due again.
+ */
+static void
+lease4_stop(
+	struct networkd_lease4 *lease)
+{
+	int status;
+
+	/* No refresh runs. */
+	if (lease->child <= 0)
+		return;
+
+	/* SIGTERM, then SIGKILL after CHILD_STOP_US, and reaped either way. */
+	(void)stop_child(lease->child, &status);
+	lease->child = 0;
+	lease->stopped = 1;
+}
+
+/*
+ * Stops every refreshing dhcpc before networkd runs dhcpc itself: two at
+ * once would both want the client port, and one of them would fail.
+ */
+static void
+lease4_stop_children(void)
+{
+	size_t index;
+
+	/* Each slot whose refresh runs. */
+	for (index = 0U; index < LEASE4_MAX; index++) {
+		if (lease4s[index].child > 0)
+			lease4_stop(&lease4s[index]);
+	}
+}
+
+/*
+ * Tells whether a lease is to be refreshed now: one of the Wi-Fi
+ * connection or of an interface the wired policy does not manage always
+ * is, a wired one only while it is configured and its cable is in (or
+ * within the grace of a carrier it lost).
+ */
+static int
+lease4_active(
+	const struct networkd_lease4 *lease)
+{
+	int wifi;
+	int wired;
+	int carrying;
+
+	/* The Wi-Fi connection's lease. */
+	wifi = lease4_is_wifi(lease->interface);
+	if (wifi)
+		return 1;
+
+	/* A lease no policy manages, such as one `net dhcp' had. */
+	wired = lease4_is_wired(lease->interface);
+	if (!wired)
+		return 1;
+
+	/* A wired one with its cable. */
+	carrying = networkd_lan_carrying(&managed_lan, lease->interface);
+	if (carrying)
+		return 1;
+
+	/* A wired one without: it waits for its cable or its end. */
 	return 0;
+}
+
+/* Tells whether an interface carries the connected Wi-Fi network, whose L3 it owns. */
+static int
+lease4_is_wifi(
+	const char *name)
+{
+	int differs;
+
+	/* No connection, or one not connected yet. */
+	if (managed_wlan.connection.interface[0] == '\0')
+		return 0;
+	if (managed_wlan.state != NETWORKD_WLAN_CONNECTED)
+		return 0;
+
+	/* The connection's interface. */
+	differs = strcmp(managed_wlan.connection.interface, name);
+	if (differs != 0)
+		return 0;
+
+	/* Succeeded: the lease is the Wi-Fi connection's. */
+	return 1;
+}
+
+/* Tells whether the wired policy manages an interface by DHCP. */
+static int
+lease4_is_wired(
+	const char *name)
+{
+	int managed;
+
+	/* The policy's word, its default for an interface it does not name included. */
+	managed = networkd_lan_dhcp_managed(&managed_lan, name);
+	if (!managed)
+		return 0;
+
+	/* Succeeded: the lease is the wired policy's. */
+	return 1;
+}
+
+/*
+ * Gives the milliseconds until a lease has a step due (or a running
+ * refresh is to be looked at), or -1 when none has.  A wired lease without
+ * its cable wakes the loop only at its end.
+ */
+static int
+lease4_poll_timeout(void)
+{
+	const struct networkd_lease4 *lease;
+	uint64_t soonest;
+	uint64_t when;
+	uint64_t now;
+	uint64_t wait;
+	size_t index;
+	int active;
+
+	/* The soonest step of any lease. */
+	soonest = 0U;
+	now = netutil_monotonic_us();
+	for (index = 0U; index < LEASE4_MAX; index++) {
+		lease = &lease4s[index];
+		if (lease->interface[0] == '\0')
+			continue;
+
+		/* A running refresh is looked at often; a waiting lease at its step or end. */
+		if (lease->child > 0) {
+			when = now + (uint64_t)LEASE4_POLL_MS * 1000ULL;
+		} else {
+			active = lease4_active(lease);
+			when = active ? dhcp_schedule_next(&lease->schedule) :
+			       lease->schedule.expire_at;
+		}
+		if (when != 0U && (soonest == 0U || when < soonest))
+			soonest = when;
+	}
+
+	/* Nothing due. */
+	if (soonest == 0U)
+		return -1;
+
+	/* Succeeded: from now, rounded up, at most a day at a time. */
+	if (soonest <= now)
+		return 0;
+	wait = (soonest - now + 999ULL) / 1000ULL;
+	if (wait > 86400000ULL)
+		wait = 86400000ULL;
+	return (int)wait;
+}
+
+/*
+ * Does the leases' work that is due: looks at the refresh that runs, and
+ * when none runs, starts the first step that is due.  A wired lease whose
+ * cable stayed out until its end is forgotten with its record.
+ */
+static void
+lease4_run_due(void)
+{
+	struct networkd_lease4 *lease;
+	enum dhcp_step step;
+	uint64_t now;
+	size_t index;
+	int running;
+	int active;
+
+	/* The refresh that runs, which may have ended. */
+	now = netutil_monotonic_us();
+	running = 0;
+	for (index = 0U; index < LEASE4_MAX; index++) {
+		lease = &lease4s[index];
+		if (lease->child > 0)
+			lease4_wait(lease, now);
+		if (lease->child > 0)
+			running = 1;
+	}
+
+	/* One refresh at a time: the next waits for it. */
+	if (running)
+		return;
+
+	/* The first lease with a step due. */
+	for (index = 0U; index < LEASE4_MAX; index++) {
+		lease = &lease4s[index];
+		if (lease->interface[0] == '\0')
+			continue;
+		step = dhcp_schedule_step(&lease->schedule, now);
+		if (step == DHCP_STEP_NONE)
+			continue;
+
+		/* A wired lease without its cable only ends, its address already off. */
+		active = lease4_active(lease);
+		if (!active && step == DHCP_STEP_EXPIRE) {
+			fprintf(stderr, "networkd: %s: DHCP lease ended while the cable was out\n",
+				lease->interface);
+			(void)dhcp_record_forget(lease->interface);
+			memset(lease, 0, sizeof(*lease));
+			continue;
+		}
+		if (!active)
+			continue;
+		lease4_start(lease, step, now);
+		return;
+	}
+}
+
+/*
+ * Starts the dhcpc that takes a lease's STEP, as a child the loop looks at
+ * (lease4_wait).  The Wi-Fi connection's lease is refreshed with -k: its
+ * L3 belongs to the connection, which is made again when the lease changes
+ * or goes, and its end retires the connection without a child.
+ */
+static void
+lease4_start(
+	struct networkd_lease4 *lease,
+	enum dhcp_step step,
+	uint64_t now)
+{
+	char *arguments[8];
+	const char *what;
+	unsigned count;
+	pid_t child;
+	int wifi;
+
+	/* The Wi-Fi connection's lease ends with the connection. */
+	wifi = lease4_is_wifi(lease->interface);
+	if (step == DHCP_STEP_EXPIRE && wifi) {
+		lease4_lost(lease->interface);
+		return;
+	}
+
+	/* dhcpc -R | -B | -V | -X [-k] -t SECONDS IF. */
+	count = 0;
+	arguments[count++] = "/sbin/dhcpc";
+	switch (step) {
+	case DHCP_STEP_RENEW:
+		arguments[count++] = "-R";
+		what = "renewing";
+		break;
+	case DHCP_STEP_REBIND:
+		arguments[count++] = "-B";
+		what = "rebinding";
+		break;
+	case DHCP_STEP_VERIFY:
+		arguments[count++] = "-V";
+		what = "confirming";
+		break;
+	default:
+		arguments[count++] = "-X";
+		what = "giving up the ended";
+		break;
+	}
+	if (wifi && step != DHCP_STEP_EXPIRE)
+		arguments[count++] = "-k";
+	arguments[count++] = "-t";
+	arguments[count++] = LEASE4_TIMEOUT;
+	arguments[count++] = lease->interface;
+	arguments[count] = NULL;
+
+	/* The child, its output networkd's. */
+	fprintf(stderr, "networkd: %s: %s DHCP lease\n", lease->interface, what);
+	child = fork();
+	if (child == 0) {
+		execv(arguments[0], arguments);
+		_exit(127);
+	}
+
+	/* No child: the step is not answered, and is tried again later. */
+	if (child < 0) {
+		fprintf(stderr, "networkd: %s: dhcpc: %s\n", lease->interface, strerror(errno));
+		lease->step = step;
+		lease4_done(lease, -1, now);
+		return;
+	}
+
+	/* Succeeded: the refresh runs. */
+	lease->child = child;
+	lease->step = step;
+	lease->started = now;
+	lease->stopped = 0;
+}
+
+/* Looks at a running refresh: one that ended is done with, one past its time is killed. */
+static void
+lease4_wait(
+	struct networkd_lease4 *lease,
+	uint64_t now)
+{
+	pid_t ended;
+	int status;
+	int code;
+
+	/* Ended? */
+	status = 0;
+	ended = waitpid(lease->child, &status, WNOHANG);
+	if (ended == 0 || (ended < 0 && errno == EINTR)) {
+		/* Still running: past its time it is killed, and reaped next time. */
+		if (now - lease->started >= LEASE4_RUN_US)
+			(void)kill(lease->child, SIGKILL);
+		return;
+	}
+
+	/* Ended (or lost): its exit status says how the step went. */
+	code = -1;
+	if (ended == lease->child && WIFEXITED(status))
+		code = WEXITSTATUS(status);
+	lease->child = 0;
+	lease4_done(lease, code, now);
+}
+
+/*
+ * Acts on how a lease's step ended: an extended lease is timed again from
+ * when its refresh began, a changed one is taken up by its owner, a lost
+ * one is given up and its interface configured again, and an unanswered
+ * one is tried again as RFC 2131 section 4.4.5 asks.
+ */
+static void
+lease4_done(
+	struct networkd_lease4 *lease,
+	int code,
+	uint64_t now)
+{
+	char name[IFNAMSIZ];
+	uint64_t started;
+
+	/* The name and the start outlive the slot, which may be freed below. */
+	memcpy(name, lease->interface, sizeof(name));
+	started = lease->started;
+
+	/* An ended lease was taken off whatever dhcpc said. */
+	if (lease->step == DHCP_STEP_EXPIRE) {
+		lease4_lost(name);
+		return;
+	}
+
+	/* Chooses what the outcome asks. */
+	switch (code) {
+	case 0:
+		/* Extended as it was: the next T1 from this refresh. */
+		lease4_bound(name, started);
+		break;
+	case DHCP_EXIT_CHANGED:
+		/* Extended with another configuration, which its owner takes up. */
+		lease4_bound(name, started);
+		lease4_changed(name);
+		break;
+	case DHCP_EXIT_LOST:
+		/* Refused, or gone from the interface. */
+		lease4_lost(name);
+		break;
+	default:
+		/* A refresh the daemon stopped is taken again; one not answered waits. */
+		if (lease->stopped) {
+			lease->stopped = 0;
+			break;
+		}
+		dhcp_schedule_unanswered(&lease->schedule, now);
+		fprintf(stderr, "networkd: %s: DHCP lease not refreshed; again in %llu seconds\n",
+			name, (unsigned long long)((lease->schedule.due - now) / 1000000ULL));
+		break;
+	}
+}
+
+/*
+ * Gives up an interface's lease: dhcpc has taken its configuration off
+ * (or, for the Wi-Fi connection, left it to the connection's retirement).
+ * A wired interface is configured again from nothing; the Wi-Fi
+ * connection is retired, and the automatic search joins again.
+ */
+static void
+lease4_lost(
+	const char *name)
+{
+	char interface[IFNAMSIZ];
+	int wifi;
+	int wired;
+	int lost;
+
+	/* The name outlives the slot. */
+	(void)snprintf(interface, sizeof(interface), "%s", name);
+	wifi = lease4_is_wifi(interface);
+	lease4_forget(interface);
+	fprintf(stderr, "networkd: %s: DHCP lease lost\n", interface);
+
+	/* The Wi-Fi connection without its lease is retired and joined again. */
+	if (wifi) {
+		(void)networkd_managed_wlan_begin_retire(&managed_wlan,
+							 NETWORKD_WLAN_AUTO_SEARCHING);
+		schedule_automatic_work(0U);
+		notify_state_changed();
+		return;
+	}
+
+	/* A wired interface gives up its route, and asks DHCP from nothing. */
+	wired = lease4_is_wired(interface);
+	if (wired) {
+		lan_l3_forget(interface, 1);
+		lost = networkd_lan_lease_lost(&managed_lan, interface);
+		if (lost == 1)
+			lan_work_due = 1;
+		apply_network_preference();
+	}
+	notify_state_changed();
+}
+
+/*
+ * Takes up a lease whose refresh changed the interface's configuration:
+ * a wired one's route and resolver are recorded again for the network
+ * preference; the Wi-Fi connection, whose dhcpc changed nothing (-k), is
+ * retired and joined again, which configures it from a new lease.
+ */
+static void
+lease4_changed(
+	const char *name)
+{
+	int wifi;
+	int wired;
+
+	/* The Wi-Fi connection is made again. */
+	wifi = lease4_is_wifi(name);
+	if (wifi) {
+		lease4_forget(name);
+		fprintf(stderr, "networkd: %s: DHCP lease changed; joining again\n", name);
+		(void)networkd_managed_wlan_begin_retire(&managed_wlan,
+							 NETWORKD_WLAN_AUTO_SEARCHING);
+		schedule_automatic_work(0U);
+		notify_state_changed();
+		return;
+	}
+
+	/* A wired lease's new route and resolver, and the preference decided again. */
+	wired = lease4_is_wired(name);
+	if (wired) {
+		lan_l3_forget(name, 0);
+		lan_l3_record(name);
+		apply_network_preference();
+	}
+	notify_state_changed();
+}
+
+/*
+ * Asks for every lease to be confirmed after the machine slept: the
+ * monotonic clock may have stood still meanwhile, so only the server (or
+ * the wall clock dhcpc reads) can say whether a lease is still valid.
+ */
+static void
+lease4_resumed(void)
+{
+	uint64_t now;
+	size_t index;
+
+	/* Each lease kept. */
+	now = netutil_monotonic_us();
+	for (index = 0U; index < LEASE4_MAX; index++) {
+		if (lease4s[index].interface[0] == '\0')
+			continue;
+		dhcp_schedule_verify(&lease4s[index].schedule, now);
+	}
+}
+
+/*
+ * Confirms the lease a wired interface held before it is configured
+ * again (INIT-REBOOT, RFC 2131 section 3.2): after its cable came back,
+ * or after a restart, when a lease is kept or recorded.  The address is
+ * kept while it is asked for, and kept on silence while the lease is still
+ * valid.  Returns 1 when the interface holds its lease, so that DHCP need
+ * not start from nothing, and 0 when it must.  KEEP_L3 is set when the
+ * interface's route and resolver are those it had.
+ */
+static int
+lan_verify_lease(
+	const struct networkd_lan_work *work,
+	uint64_t deadline,
+	char diagnostic[CHILD_OUTPUT_MAX],
+	int *keep_l3)
+{
+	struct networkd_lease4 *lease;
+	char path[DHCP_RECORD_PATH_MAX];
+	char left_text[16];
+	char seconds[16];
+	char *arguments[9];
+	uint64_t started;
+	uint32_t left;
+	unsigned count;
+	int recorded;
+	int usable;
+	int failed;
+	int code;
+
+	*keep_l3 = 0;
+
+	/* The lease kept, while it has time left. */
+	started = netutil_monotonic_us();
+	left = 0U;
+	lease = lease4_find(work->interface);
+	if (lease != NULL)
+		left = dhcp_schedule_left(&lease->schedule, started);
+	if (lease != NULL && left == 0U) {
+		lease4_forget(work->interface);
+		lease = NULL;
+	}
+
+	/* Or the lease recorded, which dhcpc times by the wall clock. */
+	recorded = 0;
+	failed = dhcp_record_path(path, sizeof(path), work->interface);
+	if (failed == 0)
+		failed = access(path, F_OK);
+	if (failed == 0)
+		recorded = 1;
+	if (lease == NULL && !recorded)
+		return 0;
+
+	/* dhcpc -V [-l LEFT] -t SECONDS IF. */
+	count = 0;
+	arguments[count++] = (char *)"/sbin/dhcpc";
+	arguments[count++] = (char *)"-V";
+	if (lease != NULL && left != DHCP_INFINITE) {
+		(void)snprintf(left_text, sizeof(left_text), "%u", left);
+		arguments[count++] = (char *)"-l";
+		arguments[count++] = left_text;
+	}
+	(void)snprintf(seconds, sizeof(seconds), "%u", LEASE4_VERIFY_SECONDS);
+	arguments[count++] = (char *)"-t";
+	arguments[count++] = seconds;
+	arguments[count++] = (char *)work->interface;
+	arguments[count] = NULL;
+	diagnostic[0] = '\0';
+	code = -1;
+	(void)run_command_status(arguments, LEASE4_VERIFY_SECONDS + 5U, deadline,
+				 diagnostic, &code);
+
+	/* A request that stopped it decides instead. */
+	if (lan_configure_cancelled)
+		return 0;
+
+	/* Chooses what the confirmation's outcome leaves. */
+	switch (code) {
+	case 0:
+		/* Confirmed as it was: the route and resolver stay as recorded. */
+		*keep_l3 = 1;
+		lease4_bound(work->interface, started);
+		return 1;
+	case DHCP_EXIT_CHANGED:
+		/* Confirmed and applied: the route and resolver are recorded again. */
+		lease4_bound(work->interface, started);
+		return 1;
+	case 1:
+		/* No answer: a lease still valid keeps the address it holds. */
+		usable = lan_address_usable(work->interface);
+		if (!usable)
+			return 0;
+		*keep_l3 = 1;
+		if (lease == NULL)
+			lease4_bound(work->interface, 0U);
+		syslog(LOG_NOTICE, "networkd: %s: lease kept unconfirmed until it is renewed",
+		       work->interface);
+		return 1;
+	default:
+		/* Refused, ended, or not to be had: DHCP from nothing. */
+		lease4_forget(work->interface);
+		return 0;
+	}
 }
 
 /*
@@ -2634,6 +3410,7 @@ run_lan_work(
 	 * decides the preference again without it.
 	 */
 	if (lan_removed_pending[0] != '\0') {
+		lease4_forget(lan_removed_pending);
 		lan_l3_forget(lan_removed_pending, 0);
 		lan_removed_pending[0] = '\0';
 		notify_state_changed();
@@ -2674,6 +3451,7 @@ process_route_event(
 {
 	struct networkd_managed_wlan_connection *connection;
 	enum networkd_managed_wlan_action action;
+	uint64_t now;
 	int flags;
 
 	/*
@@ -2686,7 +3464,8 @@ process_route_event(
 		lan_l3_removed(event->rtm_ifindex);
 
 	/* Lets the wired policy decide what the event asks of a cable. */
-	switch (networkd_lan_event(&managed_lan, event)) {
+	now = netutil_monotonic_us();
+	switch (networkd_lan_event_at(&managed_lan, event, now)) {
 	case NETWORKD_LAN_ACTION_CONFIGURE:
 	case NETWORKD_LAN_ACTION_RESNAPSHOT:
 		lan_work_due = 1;
@@ -3042,11 +3821,25 @@ event_poll_timeout(
 	if (scan >= 0 && (automatic < 0 || scan < automatic))
 		automatic = scan;
 
-	/* A wired DHCP retry that is due wakes the loop too (ws254). */
+	/* A wired DHCP retry that is due wakes the loop too. */
 	scan = -1;
 	armed = networkd_confirmed_active(&confirmed);
 	if (!armed)
 		scan = networkd_lan_retry_timeout(&managed_lan, netutil_monotonic_us());
+	if (scan >= 0 && (automatic < 0 || scan < automatic))
+		automatic = scan;
+
+	/* The end of a lost carrier's grace wakes the loop too. */
+	scan = -1;
+	if (!armed)
+		scan = networkd_lan_grace_timeout(&managed_lan, netutil_monotonic_us());
+	if (scan >= 0 && (automatic < 0 || scan < automatic))
+		automatic = scan;
+
+	/* A lease's renewal, rebinding or end, or its running refresh, wakes the loop too. */
+	scan = -1;
+	if (!armed && !sleep_state.asleep)
+		scan = lease4_poll_timeout();
 	if (scan >= 0 && (automatic < 0 || scan < automatic))
 		automatic = scan;
 	rollback = networkd_confirmed_poll_timeout(&confirmed,
@@ -3084,8 +3877,10 @@ run_due_work(
 	void)
 {
 	enum networkd_sleep_resume resume;
+	char grace_name[IFNAMSIZ];
 	int retries;
 	int armed;
+	int ended;
 	int due;
 
 	/* A sleep whose SLEEP_END never came ends by itself (ws052-p010). */
@@ -3102,7 +3897,7 @@ run_due_work(
 	}
 
 	/*
-	 * A wired interface whose DHCP retry is due is asked again (ws254).
+	 * A wired interface whose DHCP retry is due is asked again.
 	 * Not while a confirmed commit is armed: its rollback owns the wired
 	 * state until it is confirmed or rolled back.
 	 */
@@ -3111,6 +3906,18 @@ run_due_work(
 		retries = networkd_lan_retry_due(&managed_lan, netutil_monotonic_us());
 		if (retries > 0)
 			lan_work_due = 1;
+	}
+
+	/*
+	 * A cable that stayed out past its grace is taken down as at once
+	 * before: the address and its subnet's route go, so that the network's
+	 * traffic moves to another interface on the same subnet.
+	 */
+	while (!armed) {
+		ended = networkd_lan_grace_due(&managed_lan, netutil_monotonic_us(), grace_name);
+		if (!ended)
+			break;
+		lan_take_down(grace_name);
 	}
 
 	/* The wired work is done first: it is bounded and it is cheap. */
@@ -3132,6 +3939,10 @@ run_due_work(
 	/* DHCPv6's Renew, or the information again (ws130-p007). */
 	if (!networkd_confirmed_active(&confirmed))
 		networkd_ipv6_run_due();
+
+	/* The IPv4 leases' renewal, rebinding and end. */
+	if (!networkd_confirmed_active(&confirmed) && !sleep_state.asleep)
+		lease4_run_due();
 	if (!networkd_confirmed_active(&confirmed) && !sleep_state.asleep &&
 	    automatic_poll_timeout() == 0) {
 		if (managed_wlan.state == NETWORKD_WLAN_RETIRING)
@@ -3169,6 +3980,10 @@ retire_managed_connection(
 	connection = &managed_wlan.connection;
 	if (networkd_managed_wlan_begin_retire(&managed_wlan, next_state) != 0)
 		return -1;
+
+	/* The connection's lease is not refreshed any more; the retirement takes off its L3. */
+	if (connection->interface[0] != '\0')
+		lease4_forget(connection->interface);
 	if (connection->interface[0] == '\0')
 		return networkd_managed_wlan_finish_connection(&managed_wlan,
 		    next_state);
@@ -3970,6 +4785,8 @@ dispatch_request(
 			    EINVAL, "wired policy", NULL, 0U);
 			return;
 		}
+		/* A configured cable keeps its address through a short loss of carrier. */
+		networkd_lan_set_carrier_grace(&managed_lan, NETWORKD_LAN_CARRIER_GRACE_US);
 		(void)networkd_lan_enable(&managed_lan);
 		lan_work_due = 1;
 		send_response(client, request->header.request_id,
@@ -4132,6 +4949,7 @@ execute_wired_request(
 	char mtu_text[16];
 	char *arguments[16];
 	char *dns[8];
+	uint64_t started;
 	unsigned index;
 	int present;
 	int missing;
@@ -4195,6 +5013,9 @@ execute_wired_request(
 			arguments[5] = request->netmask;
 			arguments[6] = NULL;
 			result = run_command_until(arguments, 10, deadline, diagnostic);
+
+			/* A static address replaces the lease, which is not refreshed any more. */
+			lease4_forget(request->interface);
 		}
 		*error = errno;
 	} else if (request->header.opcode == NETWORKD_OP_DHCP) {
@@ -4204,10 +5025,17 @@ execute_wired_request(
 		arguments[2] = seconds;
 		arguments[3] = request->interface;
 		arguments[4] = NULL;
-		if (interface_exists(request->interface) == 0)
+		started = netutil_monotonic_us();
+		if (interface_exists(request->interface) == 0) {
+			lease4_stop_children();
 			result = run_command_until(arguments, request->timeout + 5U,
 			    deadline, diagnostic);
+		}
 		*error = errno;
+
+		/* The lease had is kept refreshed. */
+		if (result == 0)
+			lease4_bound(request->interface, started);
 
 		/*
 		 * A lease that was not obtained is logged with the stage dhcpc
@@ -6280,6 +7108,9 @@ sleep_resume(
 	size_t radio_count;
 	const char *name;
 	int result;
+
+	/* The IPv4 leases are confirmed: the clock they are timed by may have stood still. */
+	lease4_resumed();
 
 	/* What the recorded policy asks for. */
 	name = "none";
@@ -8664,6 +9495,7 @@ acquire_managed_l3(
 	char seconds[16];
 	char *arguments[5];
 	uint64_t now;
+	uint64_t started;
 	uint32_t ifindex;
 	unsigned timeout;
 	int result;
@@ -8672,6 +9504,7 @@ acquire_managed_l3(
 	memset(&before, 0, sizeof(before));
 	memset(&after, 0, sizeof(after));
 	memset(diagnostic, 0, sizeof(diagnostic));
+	started = 0U;
 	result = snapshot_interface_l3(interface, &ifindex, &before);
 	if (result == 0 && ifindex != managed_wlan.connection.ifindex) {
 		errno = ENODEV;
@@ -8696,6 +9529,8 @@ acquire_managed_l3(
 		arguments[4] = NULL;
 		fprintf(stderr, "networkd: %s: Wi-Fi authenticated; acquiring DHCP\n",
 		    interface);
+		lease4_stop_children();
+		started = netutil_monotonic_us();
 		result = run_command_until(arguments, timeout, deadline, diagnostic);
 	}
 	if (result == 0)
@@ -8712,6 +9547,10 @@ acquire_managed_l3(
 	/* A wired connection keeps the default route and resolver (B3). */
 	if (result == 0)
 		apply_network_preference();
+
+	/* The connection's lease is kept refreshed while it lasts. */
+	if (result == 0)
+		lease4_bound(interface, started);
 
 	/* On failure the retained baseline remains available to retirement. */
 	saved = errno;
@@ -9382,6 +10221,31 @@ run_command_until(
 	uint64_t deadline,
 	char diagnostic[CHILD_OUTPUT_MAX])
 {
+	int result;
+
+	/* The child, its exit status not wanted beyond success. */
+	result = run_command_status(arguments, timeout_seconds, deadline,
+				    diagnostic, NULL);
+	if (result != 0)
+		return -1;
+
+	/* Succeeded: the child exited 0. */
+	return 0;
+}
+
+/*
+ * Runs one child as run_command_until does, and gives the status it
+ * exited with in EXIT_STATUS (when not NULL): -1 when it did not exit by
+ * itself (it could not start, ran past its time, was stopped or killed).
+ */
+static int
+run_command_status(
+	char *const arguments[],
+	unsigned timeout_seconds,
+	uint64_t deadline,
+	char diagnostic[CHILD_OUTPUT_MAX],
+	int *exit_status)
+{
 	pid_t result;
 	ssize_t count;
 	char temporary[96];
@@ -9397,6 +10261,8 @@ run_command_until(
 	child_done = 0;
 	child_error = 0;
 	reaped = 0;
+	if (exit_status != NULL)
+		*exit_status = -1;
 	now = netutil_monotonic_us();
 	operation_deadline = now + (uint64_t)timeout_seconds * 1000000ULL;
 	if (deadline == 0U || deadline > operation_deadline)
@@ -9533,6 +10399,13 @@ run_command_until(
 	close(output);
 	unlink(temporary);
 	clean_diagnostic(diagnostic);
+
+	/* The status the child exited with, for a caller that tells its outcomes apart. */
+	if (exit_status != NULL) {
+		*exit_status = -1;
+		if (reaped && WIFEXITED(status))
+			*exit_status = WEXITSTATUS(status);
+	}
 
 	/* Handles the ticks condition. */
 	if (child_error != 0) {
@@ -10082,6 +10955,7 @@ lan_configure_apply(
 {
 	char *arguments[8];
 	char seconds[16];
+	uint64_t started;
 	unsigned index;
 	int result;
 	int fixed;
@@ -10100,6 +10974,7 @@ lan_configure_apply(
 		arguments[5] = request->netmask;
 		arguments[6] = NULL;
 		result = run_command_until(arguments, 10, 0U, diagnostic);
+		lease4_forget(request->interface);
 	} else {
 		(void)snprintf(seconds, sizeof(seconds), "%u", 10U);
 		arguments[0] = "/sbin/dhcpc";
@@ -10107,7 +10982,13 @@ lan_configure_apply(
 		arguments[2] = seconds;
 		arguments[3] = request->interface;
 		arguments[4] = NULL;
+		lease4_stop_children();
+		started = netutil_monotonic_us();
 		result = run_command_until(arguments, 15, 0U, diagnostic);
+
+		/* The lease had is kept refreshed. */
+		if (result == 0)
+			lease4_bound(request->interface, started);
 	}
 
 	/* An address that could not be given fails the rest. */
