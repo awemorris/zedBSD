@@ -516,6 +516,17 @@
 #define MAX_LOOP_DEPTH 8U
 #define MAX_LOOPS 64U
 
+/*
+ * The most IR instructions a shader may lower to.  A longer stream is
+ * refused before any backend sees it: every code generator's time and
+ * space grow with it, and a stream this long comes from an expansion no
+ * backend's code would hold, such as a uniform array of many elements read
+ * through an index known only at run time (every element is loaded and
+ * selected).  The shaders of the tree and of the compilers' tests lower to
+ * at most about 1300.
+ */
+#define MAX_IR_INSTRUCTIONS 16384U
+
 /* The most phis a loop header may have. */
 #define MAX_LOOP_PHIS 32U
 
@@ -3821,6 +3832,20 @@ drv_gpu_spirv_pass_body(
 						     offset);
 		if (error != 0)
 			return error;
+
+		/* Refuses a shader whose stream has grown past what a backend takes. */
+		if (parser->ir->instruction_count > MAX_IR_INSTRUCTIONS) {
+			/*
+			 * Records the unsupported instruction in the caller's
+			 * diagnostic.
+			 */
+			error = drv_gpu_spirv_refuse(parser,
+						     opcode,
+						     offset,
+						     "shader that lowers to more IR "
+						     "instructions than the parser takes");
+			return error;
+		}
 
 		/* Keeps a precise result's instructions apart for the code generator. */
 		drv_gpu_spirv_mark_no_contraction(parser, word, count, opcode, first);
