@@ -1,0 +1,27 @@
+.TH CRON 8
+.SH NAME
+cron \- the daemon that runs scheduled commands
+.SH SYNOPSIS
+\fBcron\fR
+.SH DESCRIPTION
+\fBcron\fR takes no operands. Each minute it reads the crontab file of each user in \fB/var/spool/cron\fR (a file named with the numeric user ID, made by \fBcrontab\fR) and runs the commands whose time matches, as that user. Once a second it also looks for jobs submitted by \fBat\fR and \fBbatch\fR in \fB/var/spool/at\fR that are due. It makes the spool directories \fB/var/spool/cron\fR and \fB/var/spool/at\fR (mode 1777) and \fB/var/spool/cron\-output\fR (mode 0700) if they are missing.
+.PP
+A line of a crontab has five time fields (minute, hour, day of month, month, day of week) followed by a command; blank lines and lines starting with \fB#\fR are ignored.
+.PP
+\fBSIGTERM\fR and \fBSIGINT\fR stop the daemon.
+.SH FILES
+.TP
+/var/spool/cron/
+The crontab files, named by user ID.
+.TP
+/var/spool/at/
+Jobs submitted with \fBat\fR and \fBbatch\fR.
+.TP
+/var/spool/cron\-output/
+Output of the jobs.
+.SH EXIT STATUS
+0 when stopped.
+.SH SEE ALSO
+.BR crontab (1),
+.BR at (1),
+.BR init (8)

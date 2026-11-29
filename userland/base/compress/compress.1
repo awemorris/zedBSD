@@ -1,0 +1,33 @@
+.TH COMPRESS 1
+.SH NAME
+compress \- compress data
+.SH SYNOPSIS
+\fBcompress\fR [\fB\-cfv\fR] [\fB\-b\fR \fIbits\fR] [\fIfile\fR...]
+.SH DESCRIPTION
+Compress each \fIfile\fR into a file with the same name and the suffix \fB.Z\fR, and remove the original; or, with no file operand, compress standard input to standard output. The compression is the adaptive Lempel\-Ziv\-Welch method. \fBuncompress\fR and \fBzcat\fR are the same program under other names; see their pages.
+.SH OPTIONS
+.TP
+\fB\-b\fR \fIbits\fR
+The most bits of a code, 9 to 16 (default 16).
+.TP
+\fB\-c\fR
+Write to standard output and keep the files.
+.TP
+\fB\-f\fR
+Force compression, overwriting an existing output file.
+.TP
+\fB\-v\fR
+Write the saving made for each file.
+.SH EXIT STATUS
+0 on success, nonzero on an error; 2 if the usage was wrong.
+.SH EXAMPLES
+Compress a file:
+.RS
+.EX
+compress notes.txt
+.EE
+.RE
+.SH SEE ALSO
+.BR uncompress (1),
+.BR zcat (1),
+.BR pax (1)

@@ -1,0 +1,72 @@
+.TH SERVICE 8
+.SH NAME
+service \- control the services of the system
+.SH SYNOPSIS
+\fBservice\fR \fBlist\fR
+.br
+\fBservice\fR \fBshow\fR [\fIname\fR]
+.br
+\fBservice\fR \fBstatus\fR \fIname\fR
+.br
+\fBservice\fR \fBstart\fR \fIname\fR
+.br
+\fBservice\fR \fBstop\fR \fIname\fR
+.br
+\fBservice\fR \fBrestart\fR \fIname\fR
+.br
+\fBservice\fR \fBenable\fR \fIname\fR
+.br
+\fBservice\fR \fBdisable\fR \fIname\fR
+.br
+\fBservice\fR \fBreload\fR
+.br
+\fBservice\fR
+.SH DESCRIPTION
+Show and control the services that \fBinit\fR manages, by sending requests to it. Without operands, the command reads commands, one per line, from standard input, as an interactive console.
+.SH OPTIONS
+.TP
+\fBlist\fR
+List the services.
+.TP
+\fBshow\fR [\fIname\fR]
+Show the definition of a service, or of all services.
+.TP
+\fBstatus\fR \fIname\fR
+Show the state of a service.
+.TP
+\fBstart\fR \fIname\fR
+Start a service and what it requires.
+.TP
+\fBstop\fR \fIname\fR
+Stop a service.
+.TP
+\fBrestart\fR \fIname\fR
+Stop and start a service.
+.TP
+\fBenable\fR \fIname\fR
+Enable a service in \fB/etc/rc.conf\fR, so that it starts at boot.
+.TP
+\fBdisable\fR \fIname\fR
+Disable a service in \fB/etc/rc.conf\fR.
+.TP
+\fBreload\fR
+Read the definitions and the configuration again.
+.SH FILES
+.TP
+/etc/rc.conf
+The enabled state of the services.
+.TP
+/etc/service.d/
+The definitions of the services.
+.SH EXIT STATUS
+0 on success, nonzero if the request failed or was rejected.
+.SH EXAMPLES
+Restart the log daemon:
+.RS
+.EX
+service restart syslogd
+.EE
+.RE
+.SH SEE ALSO
+.BR init (8),
+.BR syslogd (8)

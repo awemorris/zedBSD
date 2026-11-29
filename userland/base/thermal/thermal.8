@@ -1,0 +1,64 @@
+.TH THERMAL 8
+.SH NAME
+thermal \- show and control the thermal state of the machine
+.SH SYNOPSIS
+\fBthermal\fR
+.br
+\fBthermal\fR \fBsensors\fR | \fBfans\fR | \fBmeters\fR | \fBreceivers\fR
+.br
+\fBthermal\fR \fBstrategy\fR [\fBperformance\fR | \fBbalanced\fR | \fBpowersave\fR | \fBmanual\fR \fIspeed\fR \fInoise\fR \fIgating\fR]
+.br
+\fBthermal\fR \fBrestore\fR
+.br
+\fBthermal\fR \fBboost\fR \fIfan|all\fR \fIlevel\fR
+.br
+\fBthermal\fR \fBcpu\fR [\fIn\fR | \fBdomains\fR | \fBset\fR \fIdomain|all\fR [\fBmin=\fR\fIN\fR] [\fBmax=\fR\fIN\fR] [\fBdesired=\fR\fIN\fR] [\fBepp=\fR\fIN\fR]]
+.br
+\fBthermal\fR \fBcpu\fR \fBrelative\fR [\fBfrequency\fR | \fBfeedback\fR | \fBprovider\fR]
+.br
+\fBthermal\fR \fBidle\fR [\fBcpu\fR \fIn\fR | \fBpackage\fR \fIn\fR] [\fB\-i\fR \fIseconds\fR]
+.br
+\fBthermal\fR \fBpower\fR [\fB\-i\fR \fIseconds\fR]
+.br
+\fBthermal\fR \fBwatch\fR [\fBstrategy\fR | \fBboost\fR | \fBpassive\fR | \fBcritical\fR | \fBemergency\fR | \fBfan\fR | \fBcpu\fR]...
+.SH DESCRIPTION
+Show the machine's temperatures, fans, energy meters, CPUs and strategy, read from \fB/dev/thermal\fR, and let \fBroot\fR and the members of the \fBdesktop\fR group choose the strategy, raise a fan, or set the CPUs directly. The kernel takes a change only on a device that was opened for writing.
+.PP
+Every line written is one item: its kind, its number and name where it has them, then \fBkey=value\fR fields, so that a script reads it as easily as a person.
+.PP
+A chosen strategy is kept in \fB/etc/thermal.conf\fR, which the service run at boot gives back to the kernel with \fBthermal restore\fR. This command is the only writer of that file. The file belongs to root and the \fBdesktop\fR group, mode 0664, so that a member keeps a choice. A strategy that no part of the machine acts on (a virtual machine) is not a failure: it is kept, and the command says so.
+.SH FILES
+.TP
+/dev/thermal
+The kernel's thermal node.
+.TP
+/etc/thermal.conf
+The strategy last chosen.
+.SH EXIT STATUS
+.TP
+0
+The command did what it was asked.
+.TP
+1
+The kernel refused it; the reason is written on one line.
+.TP
+2
+The command is not known.
+.SH EXAMPLES
+Show the temperature sensors:
+.RS
+.EX
+thermal sensors
+.EE
+.RE
+.PP
+Choose the power saving strategy:
+.RS
+.EX
+thermal strategy powersave
+.EE
+.RE
+.SH SEE ALSO
+.BR sysctl (8),
+.BR top (1),
+.BR init (8)

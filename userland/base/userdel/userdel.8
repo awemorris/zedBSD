@@ -1,0 +1,27 @@
+.TH USERDEL 8
+.SH NAME
+userdel \- remove a user account
+.SH SYNOPSIS
+\fBuserdel\fR [\fB\-r\fR | \fB\-f\fR] \fIname\fR
+.SH DESCRIPTION
+Remove the user \fIname\fR. For the superuser only. The request is passed to \fBaccount\-admin\fR.
+.SH OPTIONS
+.TP
+\fB\-r\fR
+Also remove the home directory.
+.TP
+\fB\-f\fR
+Remove a user who still has a running process. \fB\-r\fR and \fB\-f\fR cannot be given together, because a running program could keep writing in the home directory while it is removed.
+.SH EXIT STATUS
+0 on success, nonzero if the account could not be removed or the usage was wrong.
+.SH EXAMPLES
+Remove a user and the home directory:
+.RS
+.EX
+userdel \-r alice
+.EE
+.RE
+.SH SEE ALSO
+.BR useradd (8),
+.BR usermod (8),
+.BR account-admin (8)

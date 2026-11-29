@@ -1,0 +1,50 @@
+.TH USERMOD 8
+.SH NAME
+usermod \- change a user account
+.SH SYNOPSIS
+\fBusermod\fR [\fB\-c\fR \fIcomment\fR] [\fB\-g\fR \fIgroup\fR] [\fB\-G\fR \fIgroup\fR[\fB,\fR\fIgroup\fR] [\fB\-a\fR]] [\fB\-s\fR \fIshell\fR] [\fB\-L\fR | \fB\-U\fR] \fIname\fR
+.SH DESCRIPTION
+Change the account of the user \fIname\fR. For the superuser only. The request is passed to \fBaccount\-admin\fR. The name, the user ID and the home directory are not changed by this command.
+.SH OPTIONS
+.TP
+\fB\-c\fR \fIcomment\fR
+The comment (display name).
+.TP
+\fB\-g\fR \fIgroup\fR
+The primary group.
+.TP
+\fB\-G\fR \fIgroup\fR[\fB,\fR\fIgroup\fR]
+Replace the supplementary groups with these.
+.TP
+\fB\-a\fR
+With \fB\-G\fR, add to the supplementary groups instead.
+.TP
+\fB\-s\fR \fIshell\fR
+The login shell.
+.TP
+\fB\-L\fR
+Lock the password.
+.TP
+\fB\-U\fR
+Unlock the password.
+.SH EXIT STATUS
+0 on success, nonzero on an error.
+.SH EXAMPLES
+Add a user to a group:
+.RS
+.EX
+usermod \-a \-G wheel alice
+.EE
+.RE
+.PP
+Lock an account:
+.RS
+.EX
+usermod \-L alice
+.EE
+.RE
+.SH SEE ALSO
+.BR useradd (8),
+.BR userdel (8),
+.BR passwd (1),
+.BR account-admin (8)

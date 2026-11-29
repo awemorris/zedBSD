@@ -1,0 +1,30 @@
+.TH STRINGS 1
+.SH NAME
+strings \- find printable strings in files
+.SH SYNOPSIS
+\fBstrings\fR [\fB\-a\fR] [\fB\-t\fR \fIformat\fR] [\fB\-n\fR \fInumber\fR] [\fIfile\fR...]
+.SH DESCRIPTION
+Write the printable strings of each \fIfile\fR, or of standard input, each on a line of its own. A string is a run of at least \fInumber\fR printable bytes (4 by default) of the POSIX locale, a tab counting as printable. The whole of every file is searched.
+.SH OPTIONS
+.TP
+\fB\-n\fR \fInumber\fR
+The least length of a string.
+.TP
+\fB\-t\fR \fIformat\fR
+Write the offset of the string first, in decimal (\fBd\fR), octal (\fBo\fR) or hexadecimal (\fBx\fR), right\-aligned in 7 columns.
+.TP
+\fB\-a\fR
+Accepted; it changes nothing, since the whole file is always searched.
+.SH EXIT STATUS
+0 on success, nonzero on an error.
+.SH EXAMPLES
+Find text in a program:
+.RS
+.EX
+strings \-t x /bin/ls | head
+.EE
+.RE
+.SH SEE ALSO
+.BR od (1),
+.BR file (1),
+.BR nm (1)

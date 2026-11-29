@@ -1,0 +1,27 @@
+.TH MESG 1
+.SH NAME
+mesg \- permit or deny messages to the terminal
+.SH SYNOPSIS
+\fBmesg\fR [\fBy\fR|\fBn\fR]
+.SH DESCRIPTION
+Allow or refuse other users' \fBwrite\fR messages to the terminal. The terminal is the first of standard input, standard output and standard error that is one. With \fBy\fR the terminal's group gets write permission; with \fBn\fR the write permission of the group and of others is removed. Other permission bits stay. Without an operand the state is written: \fBis y\fR or \fBis n\fR.
+.SH EXIT STATUS
+.TP
+0
+Messages are permitted.
+.TP
+1
+Messages are not permitted.
+.TP
+2
+An error occurred.
+.SH EXAMPLES
+Refuse messages:
+.RS
+.EX
+mesg n
+.EE
+.RE
+.SH SEE ALSO
+.BR write (1),
+.BR who (1)

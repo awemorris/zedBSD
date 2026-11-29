@@ -1,0 +1,34 @@
+.TH MKDIR 1
+.SH NAME
+mkdir \- make directories
+.SH SYNOPSIS
+\fBmkdir\fR [\fB\-pv\fR] [\fB\-m\fR \fImode\fR] \fIdir\fR...
+.SH DESCRIPTION
+Make each \fIdir\fR. A directory is made with mode \fBrwx\fR for all, less the file mode creation mask; \fB\-m\fR gives it exactly the mode instead, a symbolic mode counting from \fBa=rwx\fR.
+.SH OPTIONS
+.TP
+\fB\-m\fR \fImode\fR
+The mode of the new directory.
+.TP
+\fB\-p\fR
+Also make every missing parent, each with the bits of the mask and at least owner write and search permission, and accept a directory that already exists.
+.TP
+\fB\-v\fR
+Write each directory made.
+.SH ENVIRONMENT
+.TP
+POSIXLY_CORRECT
+If set, options after the first operand are operands.
+.SH EXIT STATUS
+0 on success, nonzero if a directory could not be made.
+.SH EXAMPLES
+Make a path of directories:
+.RS
+.EX
+mkdir \-p /tmp/a/b/c
+.EE
+.RE
+.SH SEE ALSO
+.BR rmdir (1),
+.BR install (1),
+.BR chmod (1)

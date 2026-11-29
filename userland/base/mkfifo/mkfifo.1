@@ -1,0 +1,23 @@
+.TH MKFIFO 1
+.SH NAME
+mkfifo \- make FIFO special files
+.SH SYNOPSIS
+\fBmkfifo\fR [\fB\-m\fR \fImode\fR] \fIfile\fR...
+.SH DESCRIPTION
+Make each \fIfile\fR a FIFO. A FIFO is made with read and write permission for all, less the file mode creation mask; \fB\-m\fR gives it exactly the mode instead, a symbolic mode counting from \fBa=rw\fR.
+.SH OPTIONS
+.TP
+\fB\-m\fR \fImode\fR
+The mode of the FIFO.
+.SH EXIT STATUS
+0 on success, nonzero if a FIFO could not be made.
+.SH EXAMPLES
+Make a FIFO:
+.RS
+.EX
+mkfifo /tmp/pipe
+.EE
+.RE
+.SH SEE ALSO
+.BR mkdir (1),
+.BR cat (1)

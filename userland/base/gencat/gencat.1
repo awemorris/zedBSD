@@ -1,0 +1,27 @@
+.TH GENCAT 1
+.SH NAME
+gencat \- generate a message catalog
+.SH SYNOPSIS
+\fBgencat\fR \fIcatfile\fR \fImsgfile\fR...
+.SH DESCRIPTION
+Read the message source files \fImsgfile\fR... and write the catalog \fIcatfile\fR for use with \fBcatgets\fR.
+.SH EXIT STATUS
+.TP
+0
+Success.
+.TP
+2
+The usage was wrong.
+.TP
+other
+An error occurred.
+.SH EXAMPLES
+Make a catalog:
+.RS
+.EX
+gencat app.cat app.msg
+.EE
+.RE
+.SH SEE ALSO
+.BR gettext (1),
+.BR msgfmt (1)

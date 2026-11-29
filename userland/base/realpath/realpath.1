@@ -1,0 +1,26 @@
+.TH REALPATH 1
+.SH NAME
+realpath \- write the resolved absolute path
+.SH SYNOPSIS
+\fBrealpath\fR [\fB\-E\fR|\fB\-e\fR] \fIfile\fR
+.SH DESCRIPTION
+Write the absolute pathname of \fIfile\fR with \fB.\fR, \fB..\fR and symbolic links resolved.
+.SH OPTIONS
+.TP
+\fB\-e\fR
+Every component must exist (the default).
+.TP
+\fB\-E\fR
+Only the last component may be missing.
+.SH EXIT STATUS
+0 on success, 1 if the path could not be resolved or the output failed, 2 if the usage was wrong.
+.SH EXAMPLES
+Resolve a relative path:
+.RS
+.EX
+realpath ../lib
+.EE
+.RE
+.SH SEE ALSO
+.BR readlink (1),
+.BR pwd (1)

@@ -1,0 +1,17 @@
+.TH BLUETOOTHD 8
+.SH NAME
+bluetoothd \- the Bluetooth daemon
+.SH SYNOPSIS
+\fBbluetoothd\fR
+.SH DESCRIPTION
+\fBbluetoothd\fR runs the host side of Bluetooth for the machine's controller: it loads the firmware where the controller needs it (Broadcom controllers take a \fB.hcd\fR file, a sequence of HCI commands), and carries the ACL data path, the Attribute Protocol, the Hands\-Free Profile (the AT lines of the audio gateway) and the Message Access Profile. It needs an account named \fB_bluetooth\fR in \fB/etc/passwd\fR; without it the daemon logs that and does not start.
+.PP
+The service is started by \fBinit\fR when it is enabled in \fB/etc/rc.conf\fR.
+.SH FILES
+.TP
+/etc/passwd
+Must have the \fB_bluetooth\fR account.
+.SH SEE ALSO
+.BR bt (1),
+.BR init (8),
+.BR service (8)

@@ -1,0 +1,53 @@
+.TH FETCH 1
+.SH NAME
+fetch \- retrieve a file by HTTP or HTTPS
+.SH SYNOPSIS
+\fBfetch\fR [\fB\-qv\fR] [\fB\-C\fR \fIcafile\fR] [\fB\-o\fR \fIfile\fR|\fB\-\fR] \fIURL\fR
+.SH DESCRIPTION
+Retrieve one file over HTTP/1.1, plain or over TLS (\fBhttps\fR), and follow redirections (at most 5 for one URL). The output goes to \fIfile\fR; if no \fB\-o\fR is given, to a file named by the last part of the URL (\fBindex.html\fR if the URL ends with a slash or has no path).
+.PP
+A TLS connection is TLS 1.2 or later. The server's certificate chain is verified against the system's roots, \fB/etc/ssl/cert.pem\fR, and against the file given with \fB\-C\fR, and the certificate's name is checked against the host of the URL; a server that does not verify is refused before the request is sent. The host name is sent with SNI unless it is an address literal.
+.SH OPTIONS
+.TP
+\fB\-o\fR \fIfile\fR
+Write to \fIfile\fR, or to standard output if it is \fB\-\fR.
+.TP
+\fB\-C\fR \fIcafile\fR
+Trust the certificate authorities in this file in addition to the system's roots.
+.TP
+\fB\-q\fR
+Do not show the URLs.
+.TP
+\fB\-v\fR
+Show the heads of the responses.
+.SH FILES
+.TP
+/etc/ssl/cert.pem
+The system's root certificates.
+.SH EXIT STATUS
+.TP
+0
+The file was retrieved.
+.TP
+1
+The retrieval failed.
+.TP
+2
+The usage was wrong.
+.SH EXAMPLES
+Download a file:
+.RS
+.EX
+fetch https://example.org/file.tar
+.EE
+.RE
+.PP
+Write to standard output:
+.RS
+.EX
+fetch \-q \-o \- http://example.org/
+.EE
+.RE
+.SH SEE ALSO
+.BR host (1),
+.BR ssh (1)

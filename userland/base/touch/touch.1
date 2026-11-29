@@ -1,0 +1,45 @@
+.TH TOUCH 1
+.SH NAME
+touch \- change file access and modification times
+.SH SYNOPSIS
+\fBtouch\fR [\fB\-acm\fR] [\fB\-r\fR \fIref_file\fR | \fB\-t\fR \fItime\fR | \fB\-d\fR \fIdate_time\fR] \fIfile\fR...
+.SH DESCRIPTION
+Set the access and modification times of each \fIfile\fR. The times are the current time, those of \fIref_file\fR (\fB\-r\fR), a local time \fB[[CC]YY]MMDDhhmm[.SS]\fR (\fB\-t\fR), or \fBYYYY\-MM\-DDThh:mm:SS[.frac][Z]\fR (\fB\-d\fR; a space may stand for the \fBT\fR, and \fBZ\fR means UTC). A file that does not exist is created unless \fB\-c\fR is given.
+.SH OPTIONS
+.TP
+\fB\-a\fR
+Change only the access time.
+.TP
+\fB\-m\fR
+Change only the modification time. If neither \fB\-a\fR nor \fB\-m\fR is given, both change.
+.TP
+\fB\-c\fR, \fB\-\-no\-create\fR
+Do not create a missing file.
+.TP
+\fB\-r\fR \fIfile\fR, \fB\-\-reference=\fR\fIfile\fR
+Use the times of \fIfile\fR.
+.TP
+\fB\-t\fR \fItime\fR
+Use this local time.
+.TP
+\fB\-d\fR \fIdate_time\fR, \fB\-\-date=\fR\fIdate_time\fR
+Use this date and time. Besides the form above, \fB@\fR\fIseconds\fR, a date without a time, and relative items are accepted.
+.TP
+\fB\-\-time=atime\fR|\fBmtime\fR
+Select which time to change.
+.SH ENVIRONMENT
+.TP
+POSIXLY_CORRECT
+If set, options after the first operand are operands.
+.SH EXIT STATUS
+0 on success, nonzero on an error.
+.SH EXAMPLES
+Create an empty file:
+.RS
+.EX
+touch new.txt
+.EE
+.RE
+.SH SEE ALSO
+.BR date (1),
+.BR ls (1)

@@ -1,0 +1,27 @@
+.TH NTPDATE 8
+.SH NAME
+ntpdate \- set the clock from the network
+.SH SYNOPSIS
+\fBntpdate\fR [\fB\-w\fR] [\fIserver\fR...]
+.SH DESCRIPTION
+Set the system clock from the first NTP server that answers. The servers are those named, or those of \fBntpdate.servers\fR in \fB/etc/rc.conf\fR. With \fB\-w\fR, when no server answers it waits for the network, trying the servers again every 10 seconds, up to 60 times in all, and reports only the outcome. A machine without a clock of its own runs it in the background at boot (the \fBnetclock\fR service).
+.SH OPTIONS
+.TP
+\fB\-w\fR
+Wait for the network.
+.SH FILES
+.TP
+/etc/rc.conf
+The \fBntpdate\fR service, with its \fBservers\fR setting.
+.SH EXIT STATUS
+0 if the clock was set, nonzero otherwise.
+.SH EXAMPLES
+Set the clock from a pool:
+.RS
+.EX
+ntpdate pool.ntp.org
+.EE
+.RE
+.SH SEE ALSO
+.BR date (1),
+.BR init (8)

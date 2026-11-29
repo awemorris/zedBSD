@@ -1,0 +1,66 @@
+.TH AR 1
+.SH NAME
+ar \- create and maintain archives
+.SH SYNOPSIS
+\fBar\fR \fB\-\fR[\fBabciuVv\fR] \fB\-\fR[\fBdmpqrstx\fR] [\fIposition\fR] \fIarchive\fR [\fIfile\fR...]
+.SH DESCRIPTION
+Create and maintain an archive of files, such as a library of object files. The first word gives the operation and its modifiers; the leading \fB\-\fR may be left out.
+.SH OPTIONS
+.TP
+\fB\-d\fR
+Delete the named files from the archive.
+.TP
+\fB\-m\fR
+Move the named files, to the end or to the \fIposition\fR named by a modifier.
+.TP
+\fB\-p\fR
+Write the named files (or all) to standard output.
+.TP
+\fB\-q\fR
+Append the files without checking for existing members.
+.TP
+\fB\-r\fR
+Replace the named members, or add the files.
+.TP
+\fB\-t\fR
+List the table of contents.
+.TP
+\fB\-x\fR
+Extract the named members (all if none is named).
+.TP
+\fB\-s\fR
+Update the archive's symbol table.
+.TP
+\fB\-a\fR, \fB\-b\fR, \fB\-i\fR
+With \fB\-m\fR or \fB\-r\fR, put the file after, before or before (same as \fB\-b\fR) the member named by \fIposition\fR.
+.TP
+\fB\-c\fR
+Do not warn when the archive is created.
+.TP
+\fB\-u\fR
+With \fB\-r\fR, replace only files newer than the member.
+.TP
+\fB\-v\fR
+Be verbose.
+.TP
+\fB\-V\fR
+Write the version.
+.SH EXIT STATUS
+0 on success, nonzero on an error.
+.SH EXAMPLES
+Make a library:
+.RS
+.EX
+ar \-rc libx.a a.o b.o
+.EE
+.RE
+.PP
+List its members:
+.RS
+.EX
+ar \-t libx.a
+.EE
+.RE
+.SH SEE ALSO
+.BR nm (1),
+.BR strings (1)

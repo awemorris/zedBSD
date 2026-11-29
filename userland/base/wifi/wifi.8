@@ -1,0 +1,54 @@
+.TH WIFI 8
+.SH NAME
+wifi \- control a wireless interface directly
+.SH SYNOPSIS
+\fBwifi\fR [\fB\-\-quiet\fR] \fIinterface\fR \fBup\fR
+.br
+\fBwifi\fR [\fB\-\-quiet\fR] \fIinterface\fR \fBdown\fR
+.br
+\fBwifi\fR [\fB\-\-quiet\fR] \fIinterface\fR \fBsearch\fR {\fBstart\fR|\fBstop\fR}
+.br
+\fBwifi\fR [\fB\-\-quiet\fR] \fIinterface\fR \fBlist\fR
+.br
+\fBwifi\fR [\fB\-\-quiet\fR] \fIinterface\fR \fBstatus\fR
+.br
+\fBwifi\fR [\fB\-\-quiet\fR] \fIinterface\fR \fBconnect\fR \fISSID\fR \fIpassphrase\fR
+.br
+\fBwifi\fR [\fB\-\-quiet\fR] \fIinterface\fR \fBdisconnect\fR
+.SH DESCRIPTION
+A direct, one\-shot control of a wireless interface through the WLAN ioctls of the kernel. \fBnetworkd\fR runs it for the managed Wi\-Fi; most users should use \fBnet wifi\fR instead, which keeps networks and applies policy.
+.SH OPTIONS
+.TP
+\fBup\fR, \fBdown\fR
+Bring the interface up or down.
+.TP
+\fBsearch start\fR, \fBsearch stop\fR
+Start or stop scanning for networks.
+.TP
+\fBlist\fR
+List the networks found.
+.TP
+\fBstatus\fR
+Show the state of the interface and the connection.
+.TP
+\fBconnect\fR \fISSID\fR \fIpassphrase\fR
+Connect to a WPA2 network. The command waits up to 30 seconds. The passphrase on the command line can be seen by other users in a process listing; prefer \fBnet wifi\fR.
+.TP
+\fBdisconnect\fR
+Disconnect (waits up to 5 seconds).
+.TP
+\fB\-\-quiet\fR
+Write nothing; only set the exit status.
+.SH EXIT STATUS
+0 on success, nonzero on an error or a usage error.
+.SH EXAMPLES
+Show the state of an interface:
+.RS
+.EX
+wifi \fIinterface\fR status
+.EE
+.RE
+.SH SEE ALSO
+.BR net (8),
+.BR networkd (8),
+.BR ifconfig (8)

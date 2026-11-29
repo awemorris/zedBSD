@@ -1,0 +1,19 @@
+.TH ZCAT 1
+.SH NAME
+zcat \- expand and write compressed data
+.SH SYNOPSIS
+\fBzcat\fR [\fIfile\fR...]
+.SH DESCRIPTION
+Expand each \fIfile\fR, or standard input, and write the result to standard output, leaving the files in place. It is \fBuncompress \-c\fR, the \fBcompress\fR program run with the name \fBzcat\fR.
+.SH EXIT STATUS
+0 on success, nonzero on an error.
+.SH EXAMPLES
+Read a compressed file:
+.RS
+.EX
+zcat notes.txt.Z | less
+.EE
+.RE
+.SH SEE ALSO
+.BR compress (1),
+.BR uncompress (1)

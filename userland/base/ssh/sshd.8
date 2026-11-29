@@ -1,0 +1,52 @@
+.TH SSHD 8
+.SH NAME
+sshd \- secure shell server
+.SH SYNOPSIS
+\fBsshd\fR [\fB\-D\fR] [\fB\-e\fR] [\fB\-t\fR] [\fB\-f\fR \fIconfig\fR]
+.SH DESCRIPTION
+Listen for SSH connections, authenticate them, and start a monitor process for every connection. The configuration is read from \fB/etc/ssh/sshd_config\fR unless \fB\-f\fR names another. The default configuration listens on port 22 of IPv4, uses the host key \fB/etc/ssh/ssh_host_ed25519_key\fR, permits password and public key authentication but not an empty password, and sets the \fBsftp\fR subsystem to \fB/usr/libexec/sftp\-server\fR. A user's keys are read from \fB.ssh/authorized_keys\fR in the home directory.
+.SH OPTIONS
+.TP
+\fB\-f\fR \fIconfig\fR
+The configuration file.
+.TP
+\fB\-t\fR
+Check the configuration and the host key and exit: 0 when both are usable, 1 with the error on standard error (\fBline N: ...\fR for the configuration).
+.TP
+\fB\-D\fR
+Accepted for the service manager; \fBsshd\fR always stays in the foreground.
+.TP
+\fB\-e\fR
+Write the log to standard error.
+.SH FILES
+.TP
+/etc/ssh/sshd_config
+The server configuration.
+.TP
+/etc/ssh/ssh_host_ed25519_key
+The host key.
+.TP
+~/.ssh/authorized_keys
+The public keys that may log in.
+.SH EXIT STATUS
+.TP
+0
+Stopped normally (or, with \fB\-t\fR, the configuration is usable).
+.TP
+1
+An error occurred.
+.TP
+2
+The usage was wrong.
+.SH EXAMPLES
+Check the configuration:
+.RS
+.EX
+sshd \-t
+.EE
+.RE
+.SH SEE ALSO
+.BR ssh (1),
+.BR ssh-keygen (1),
+.BR sftp-server (8),
+.BR service (8)

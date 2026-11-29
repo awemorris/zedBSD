@@ -1,0 +1,43 @@
+.TH LOGGER 1
+.SH NAME
+logger \- write messages to the system log
+.SH SYNOPSIS
+\fBlogger\fR [\fB\-is\fR] [\fB\-f\fR \fIfile\fR] [\fB\-p\fR \fIpriority\fR] [\fB\-t\fR \fItag\fR] [\fImessage\fR...]
+.SH DESCRIPTION
+Write a message to the system log. The message is the operands joined by spaces; with no operands, the lines of standard input, one message per line. The default priority is \fBuser.notice\fR.
+.SH OPTIONS
+.TP
+\fB\-i\fR
+Include the process ID in each message.
+.TP
+\fB\-s\fR
+Also write each message to standard error.
+.TP
+\fB\-f\fR \fIfile\fR
+Log the lines of \fIfile\fR; it cannot be combined with message operands.
+.TP
+\fB\-p\fR \fIpriority\fR
+The priority: a level (\fBemerg\fR, \fBalert\fR, \fBcrit\fR, \fBerr\fR, \fBwarning\fR, \fBnotice\fR, \fBinfo\fR, \fBdebug\fR), alone or after a facility and a dot.
+.TP
+\fB\-t\fR \fItag\fR
+The tag of each message (\fBlogger\fR by default).
+.SH EXIT STATUS
+.TP
+0
+Success.
+.TP
+1
+A file could not be read.
+.TP
+2
+The usage or priority was invalid.
+.SH EXAMPLES
+Log a note:
+.RS
+.EX
+logger \-t backup "finished"
+.EE
+.RE
+.SH SEE ALSO
+.BR syslogd (8),
+.BR dmesg (8)

@@ -1,0 +1,31 @@
+.TH CHGRP 1
+.SH NAME
+chgrp \- change file group
+.SH SYNOPSIS
+\fBchgrp\fR [\fB\-h\fR] \fIgroup\fR \fIfile\fR...
+.br
+\fBchgrp\fR \fB\-R\fR [\fB\-H\fR|\fB\-L\fR|\fB\-P\fR] \fIgroup\fR \fIfile\fR...
+.SH DESCRIPTION
+Change the group of each \fIfile\fR. The \fIgroup\fR is a group name or a numeric group ID. The traversal and the rules for symbolic links are those of \fBchown\fR.
+.SH OPTIONS
+.TP
+\fB\-R\fR
+Change directories and what they contain.
+.TP
+\fB\-h\fR
+Change a symbolic link itself.
+.TP
+\fB\-H\fR, \fB\-L\fR, \fB\-P\fR
+With \fB\-R\fR, follow symbolic links named on the command line, all of them, or none (the default).
+.SH EXIT STATUS
+0 on success, nonzero on an error.
+.SH EXAMPLES
+Change a directory tree's group:
+.RS
+.EX
+chgrp \-R staff /srv/share
+.EE
+.RE
+.SH SEE ALSO
+.BR chown (1),
+.BR chmod (1)

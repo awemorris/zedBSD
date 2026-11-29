@@ -1,0 +1,66 @@
+.TH GPU 8
+.SH NAME
+gpu \- list GPU nodes and show or control one
+.SH SYNOPSIS
+\fBgpu\fR [\fB\-\-porcelain\fR]
+.br
+\fBgpu\fR [\fB\-\-porcelain\fR] \fIGPU\fR [\fBshow\fR]
+.br
+\fBgpu\fR [\fB\-\-porcelain\fR] \fIGPU\fR \fBcaps\fR [\fB\-\-capset=\fR\fIID\fR]
+.br
+\fBgpu\fR [\fB\-\-porcelain\fR] \fIGPU\fR \fBdisplay\fR [\fBlist\fR]
+.br
+\fBgpu\fR [\fB\-\-porcelain\fR] \fIGPU\fR \fBdisplay\fR \fBmodes\fR \fIdisplay\fR
+.br
+\fBgpu\fR [\fB\-\-porcelain\fR] \fIGPU\fR \fBdisplay\fR \fBedid\fR \fIdisplay\fR [\fB\-\-raw\fR]
+.br
+\fBgpu\fR [\fB\-\-porcelain\fR] \fIGPU\fR \fBdisplay\fR \fBset\fR \fIdisplay\fR \fIwidth\fRx\fIheight\fR[@\fIhertz\fR] [\fB\-\-keep\fR] [\fB\-\-timeout=\fR\fIS\fR] [\fB\-\-session=\fR\fIsocket\fR]
+.br
+\fBgpu\fR [\fB\-\-porcelain\fR] \fIGPU\fR \fBdisplay\fR {\fBkeep\fR|\fBrevert\fR|\fBreset\fR} \fIdisplay\fR [\fB\-\-keep\fR] [\fB\-\-timeout=\fR\fIS\fR] [\fB\-\-session=\fR\fIsocket\fR]
+.br
+\fBgpu\fR [\fB\-\-porcelain\fR] \fIGPU\fR \fBvulkan\fR [\fBproperties\fR|\fBfeatures\fR|\fBlimits\fR|\fBformats\fR|\fBextensions\fR|\fBqueues\fR]
+.br
+\fBgpu\fR [\fB\-\-porcelain\fR] \fIGPU\fR \fBgl\fR [\fBes\fR|\fBdesktop\fR]
+.br
+\fBgpu\fR [\fB\-\-porcelain\fR] \fIGPU\fR \fBvideo\fR
+.br
+\fBgpu\fR [\fB\-\-porcelain\fR] \fIGPU\fR \fBreset\fR [\fB\-\-wait=\fR\fIMS\fR] [\fB\-\-yes\fR]
+.br
+\fBgpu\fR [\fB\-\-porcelain\fR] \fIGPU\fR \fBdiagnose\fR [\fBlist\fR | \fIkind\fR [\fB\-\-argument=\fR\fIN\fR] [\fB\-\-output=\fR\fIfile\fR]]
+.br
+\fBgpu\fR \fBhelp\fR
+.SH DESCRIPTION
+Without operands, list the machine's GPU nodes. With a \fIGPU\fR, written \fBgpu\fR\fIN\fR or \fB/dev/gpu\fR\fIN\fR, show one node's summary or one area of it: its capabilities, displays, Vulkan properties, GL and video support, reset and diagnostic reports. Only \fBhelp\fR may be used by users other than root. The command opens each node it reports on, and the open of a node whose device has failed may start the driver's recovery reset of that device.
+.PP
+A \fIdisplay\fR is a display's number in the list (from 1), its name, the start of its name, or \fBid=\fR\fIN\fR, the kernel's display id. Reading the displays claims nothing and shows nothing. A change of a display's mode is asked of the desktop session's compositor, never sent to the kernel from this command; see \fBdisplayctl\fR. Reading the GL version, extensions and limits of a node is not implemented in this build: it says so and fails.
+.SH OPTIONS
+.TP
+\fB\-\-porcelain\fR
+Write one record per line, as \fIkind\fR \fIkey\fR\fB=\fR\fIvalue\fR ..., after a first line \fBporcelain version=1\fR, for programs. Options may stand anywhere on the line.
+.SH EXIT STATUS
+.TP
+0
+Success.
+.TP
+1
+A request was refused or failed.
+.TP
+2
+The command was used wrongly.
+.SH EXAMPLES
+List the GPU nodes:
+.RS
+.EX
+gpu
+.EE
+.RE
+.PP
+Show the modes of the first display:
+.RS
+.EX
+gpu gpu0 display modes 1
+.EE
+.RE
+.SH SEE ALSO
+.BR displayctl (1),
+.BR ghcictl (1)

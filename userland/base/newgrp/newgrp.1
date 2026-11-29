@@ -1,0 +1,24 @@
+.TH NEWGRP 1
+.SH NAME
+newgrp \- change the group ID of the shell
+.SH SYNOPSIS
+\fBnewgrp\fR [\fB\-l\fR | \fB\-\fR] [\fIgroup\fR]
+.SH DESCRIPTION
+Start a new shell with \fIgroup\fR as the group ID, or the user's primary group if none is named. The request is refused (\fBpermission denied\fR) unless the caller is the superuser or a member of the group, or knows the group's password, which is then asked for. The shell is the user's own (\fB/bin/sh\fR if none). With \fB\-l\fR or \fB\-\fR the shell is a login shell: the working directory is the home directory, the environment is rebuilt with \fBHOME\fR, \fBUSER\fR, \fBLOGNAME\fR, \fBSHELL\fR and \fBPATH\fR, and the shell's name begins with \fB\-\fR.
+.SH OPTIONS
+.TP
+\fB\-l\fR, \fB\-\fR
+Start a login shell.
+.SH EXIT STATUS
+1 if the group is unknown, the user is not allowed to use it, or the shell could not be run; otherwise the exit status of the shell.
+.SH EXAMPLES
+Work as members of the staff group:
+.RS
+.EX
+newgrp staff
+.EE
+.RE
+.SH SEE ALSO
+.BR id (1),
+.BR su (1),
+.BR chgrp (1)

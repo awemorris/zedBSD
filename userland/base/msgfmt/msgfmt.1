@@ -1,0 +1,47 @@
+.TH MSGFMT 1
+.SH NAME
+msgfmt \- compile message catalogs
+.SH SYNOPSIS
+\fBmsgfmt\fR [\fB\-cfSv\fR] [\fB\-D\fR \fIdirectory\fR] [\fB\-o\fR \fIoutputfile\fR] \fIpathname\fR...
+.SH DESCRIPTION
+Read the message files \fIpathname\fR... (the \fB.po\fR files of the translators) and make a message catalog for \fBgettext\fR and \fBngettext\fR.
+.SH OPTIONS
+.TP
+\fB\-o\fR \fIoutputfile\fR
+The file to write.
+.TP
+\fB\-D\fR \fIdirectory\fR
+Look for the input files in this directory too.
+.TP
+\fB\-c\fR
+Check the input.
+.TP
+\fB\-f\fR
+Use the entries that are marked fuzzy.
+.TP
+\fB\-S\fR
+Strict mode.
+.TP
+\fB\-v\fR
+Verbose mode.
+.SH EXIT STATUS
+.TP
+0
+Success.
+.TP
+2
+The usage was wrong.
+.TP
+other
+An error occurred.
+.SH EXAMPLES
+Compile a catalog:
+.RS
+.EX
+msgfmt \-o app.mo app.po
+.EE
+.RE
+.SH SEE ALSO
+.BR gettext (1),
+.BR ngettext (1),
+.BR gencat (1)

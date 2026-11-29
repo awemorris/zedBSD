@@ -1,0 +1,30 @@
+.TH ACCOUNT-ADMIN 8
+.SH NAME
+account-admin \- change the accounts of the people on the system
+.SH SYNOPSIS
+\fB/usr/libexec/account\-admin\fR < \fIrequest\fR
+.SH DESCRIPTION
+The helper that changes the user accounts. It is run by the compositor's backend on behalf of Settings, and by \fBuseradd\fR, \fBusermod\fR and \fBuserdel\fR for the superuser; it is not in \fBPATH\fR. It runs with the set\-user\-ID bit. Nothing comes from the command line, and from the environment only \fBSUDO_USER\fR of the superuser, for the log.
+.PP
+The request is text on standard input, one field per line. A caller who is not the superuser gives its password, the operation (add, remove, reset\-password, group\-add, group\-remove or system\-language) and its arguments; \fBsystem\-language\fR sets the language of the login screen in \fB/etc/keiland/language\fR and has no target account. A caller whose real user ID is 0 gives no password but one of the superuser's operations (\fBuser\-add\fR, \fBuser\-modify\fR, \fBuser\-remove\fR) and its keys. The answer is one line on standard output, \fBok\fR or \fBerror\fR \fIreason\fR.
+.PP
+The checks, in order: the caller (the superuser, or a member of \fBwheel\fR whose password is right; a wrong password costs two seconds); the target (no root or system account; for Settings not oneself for a removal, and no \fBwheel\fR removal; no user with a running process for a removal unless the superuser forces it); and the values (name, display name, password, shell, user ID and groups by the rules). Then the new texts of the account files are made in memory, and a change that would leave no administrator who can log in, where there was one, is refused. Only then are the files changed, under the lock of the account files, each replaced atomically and put back if a later one fails; the signals that would stop the tool are held meanwhile. Work that may take long (a new home directory with the skeleton, the removal of an old home, a removed user's jobs and automatic login) is done after the lock is released. The result of each request is written to the system log (facility \fBauth\fR), never a password or a hash.
+.SH FILES
+.TP
+/etc/passwd, /etc/shadow, /etc/group
+The account files.
+.TP
+/etc/passkey
+Passkey data of accounts: the lines of a name are cleared at addition and removal, and at a password reset.
+.SH EXIT STATUS
+.TP
+0
+The request succeeded.
+.TP
+1
+The request failed.
+.SH SEE ALSO
+.BR useradd (8),
+.BR usermod (8),
+.BR userdel (8),
+.BR passwd (1)

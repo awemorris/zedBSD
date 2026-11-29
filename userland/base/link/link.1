@@ -1,0 +1,12 @@
+.TH LINK 1
+.SH NAME
+link \- make a hard link by calling link
+.SH SYNOPSIS
+\fBlink\fR [\fB\-\-\fR] \fIfile1\fR \fIfile2\fR
+.SH DESCRIPTION
+Make \fIfile2\fR a new name of \fIfile1\fR by calling \fBlink\fR once, with no other checks. The error of that call, if any, is reported as it is.
+.SH EXIT STATUS
+0 on success, nonzero on an error.
+.SH SEE ALSO
+.BR ln (1),
+.BR unlink (1)
