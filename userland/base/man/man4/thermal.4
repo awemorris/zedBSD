@@ -1,0 +1,315 @@
+.TH THERMAL 4
+.SH NAME
+thermal \- temperatures, fans, energy meters, processor control and the thermal strategy
+.SH SYNOPSIS
+.nf
+CONFIG_KERN_THERMAL=y
+/dev/thermal
+.fi
+.PP
+With
+.B CONFIG_DRIVER_ACPI=y
+the ACPI thermal zones are also sensors.
+The drivers
+.BR x86-power-control (4),
+.BR rpi5-fan (4)
+and
+.BR dell-sm-boost (4)
+are configured on their own and need this one.
+.SH DESCRIPTION
+The thermal core collects what the drivers of a machine know about its
+temperature and cooling, and shows it through
+.BR /dev/thermal .
+It holds four kinds of things:
+.TP
+Sensors
+Temperature readings, in thousandths of a degree Celsius, with the passive
+and the critical level when the firmware gives them.
+A sensor is a firmware thermal zone (kind
+.BR KERN_THERMAL_KIND_ZONE )
+or a device's own reading
+.RB ( KERN_THERMAL_KIND_DEVICE ).
+.TP
+Fans
+Their speed in revolutions per minute, their maximum when it is known, the level
+of the automatic control and, for a fan that can be boosted, the boost.
+.TP
+Energy meters
+Counters of energy in nanojoules, of the whole package, the cores, the
+graphics, the platform or the DRAM.
+.TP
+Receivers
+The parts of the machine that carry out the strategy.
+Each driver that can act on one (the processors, a laptop's firmware mode, a fan's
+curve) registers a receiver under a short name.
+.PP
+The processors have a framework of their own in the core, described below.
+.SS Strategy
+The strategy says how the machine trades speed, noise and power.
+It is one of:
+.TP
+.B KERN_THERMAL_STRATEGY_FIRMWARE
+The state from boot until a strategy is chosen: nothing is written and the
+settings of the firmware stay.
+It can be read but not chosen.
+.TP
+.B "KERN_THERMAL_STRATEGY_PERFORMANCE, KERN_THERMAL_STRATEGY_BALANCED, KERN_THERMAL_STRATEGY_POWERSAVE"
+Ready-made choices; what each receiver does with them is its own matter.
+.TP
+.B KERN_THERMAL_STRATEGY_MANUAL
+The strategy with three axes, each 0 to 100:
+.IR speed " (100 is the fastest),"
+.IR noise " (100 allows the loudest fans) and"
+.IR gating " (100 gates the power most finely)."
+.PP
+A change of strategy is handed to every receiver, and the caller waits for them
+for 5 seconds.
+The strategy stays in force whatever the receivers answer.
+A receiver whose machine has nothing to act on answers that the strategy does
+not apply (EOPNOTSUPP).
+The
+.B thermal
+command shows the state and chooses the strategy, and keeps the choice in
+.BR /etc/thermal.conf .
+.SS Protection
+A thread of the core watches the sensors once a second.
+.IP \(bu 3
+While a processor's sensor is above its passive level, the core lowers the
+ceiling that the receivers put on the performance of the processors in steps, and raises it
+again when the sensor is 3 degrees below the level.
+.IP \(bu 3
+The emergency begins when a firmware zone gives two readings in a row at its
+critical level, or gives no reading for 30 seconds after one that was at the
+critical level.
+A critical level below 50 degrees, or less than 5 degrees above the first
+reading of the sensor, is not trusted and is taken for none.
+.PP
+In an emergency the kernel tells init, which stops the machine and
+acknowledges with
+.BR KERN_THERMAL_EMERGENCY_ACK .
+When init does not acknowledge within ten seconds, or the power is still on two
+minutes after the signal, or init cannot be told, the kernel writes out the
+volumes and cuts the power itself; if even that fails the machine halts.
+Once begun, an emergency is not called off, even when the temperature falls;
+while it lasts a halt or a reboot is turned into a power-off, and a system
+sleep is refused.
+.SS Processors
+The core also describes the processors and passes requests to the driver of
+the processor, such as
+.BR x86-power-control (4).
+A request asks for the description of one processor, one domain (the
+processors that take one performance request together) or one package, or sets
+a direct request on a domain.
+A domain has a minimum, a maximum, a desired level and a preference between
+performance and energy, and the thermal ceiling cuts the maximum.
+The kinds of core (performance or efficiency), the topology and the delivered
+rate are given where the driver knows them.
+.SH IOCTLS
+The requests are defined in
+.I <uapi/thermal.h>
+and are made on a descriptor opened on
+.BR /dev/thermal ;
+group letter
+.BR T .
+Every structure is the same on 32-bit and 64-bit machines.
+The kernel matches the whole request number; any other value fails with
+.BR ENOTTY .
+A request that fails copies nothing out.
+A structure with a
+.I reserved
+field that is not zero is refused with
+.BR EINVAL .
+An
+.I index
+beyond the last fails with
+.BR ENOENT ;
+every request that takes an index returns the count.
+.PP
+Anyone may read.
+A request that changes something, and
+.BR KERN_THERMAL_GET_CPU_IDLE ,
+fail with
+.B EPERM
+unless the descriptor was opened for writing.
+.TP
+.B KERN_THERMAL_GET_STATUS
+Return a
+.I "struct thermal_status"
+with the counts of the sensors, fans, meters, receivers and processors, the
+strategy in force and its flags, the passive ceiling in permille, and the
+state of the emergency.
+.TP
+.B KERN_THERMAL_GET_SENSOR
+Return a
+.I "struct thermal_sensor_info"
+for the index: name, kind, flags, the reading flags
+.RB ( KERN_THERMAL_READING_VALID ,
+.BR _PASSIVE ,
+.BR _CRITICAL ,
+.B _STALE
+when no reading came for 30 seconds,
+.B _ARMED
+when the critical level stops the machine), the temperature and the levels.
+.TP
+.B KERN_THERMAL_GET_FAN
+Return a
+.I "struct thermal_fan_info"
+(name, flags, speed, maximum speed, level, level count, boost, boost count).
+.TP
+.B KERN_THERMAL_GET_METER
+Return a
+.I "struct thermal_meter_info"
+with the energy since the kernel first read the meter.
+The power over an interval is the difference of two readings over the
+difference of their times.
+.TP
+.B KERN_THERMAL_GET_STRATEGY
+Return the strategy in force, in a
+.IR "struct thermal_strategy" ,
+with its generation, the name of the firmware's present mode (for example
+.BR Optimized ),
+the number of receivers and the error of the last choice.
+.TP
+.B KERN_THERMAL_SET_STRATEGY
+Choose a strategy.
+The three axes are for
+.B KERN_THERMAL_STRATEGY_MANUAL
+only and each is 0 to 100; choosing
+.B KERN_THERMAL_STRATEGY_FIRMWARE
+fails with
+.BR EINVAL .
+The request returns
+.B EOPNOTSUPP
+when no receiver acts on a strategy here, the error of the first receiver when
+all that act on it failed, and 0 otherwise.
+The flags it returns say
+.B KERN_THERMAL_STRATEGY_PARTIAL
+(some receivers failed),
+.B KERN_THERMAL_STRATEGY_PENDING
+(the receivers had not all answered in 5 seconds),
+.B KERN_THERMAL_STRATEGY_SUPERSEDED
+(a later choice replaced this one) and
+.B KERN_THERMAL_STRATEGY_CUSTOM
+(a direct processor setting is in force).
+.TP
+.B KERN_THERMAL_GET_RECEIVER
+Return a
+.I "struct thermal_receiver_info"
+for the index: the name, the error of its last answer, the generation it last
+carried out and how long it took.
+.TP
+.B KERN_THERMAL_SET_BOOST
+Raise the lower bound on the level of a fan, given a
+.IR "struct thermal_boost" :
+the fan index or
+.B KERN_THERMAL_ALL
+(which skips the fans that cannot be boosted) and the level; 0 sets the boost back.
+The boost stays across changes of strategy.
+It fails with
+.B EINVAL
+for a level beyond the fan's boost count, with
+.B EOPNOTSUPP
+for a fan that cannot be boosted, and with
+.B ENOENT
+for no such fan.
+When the fan's driver has not answered in 5 seconds the request returns with
+.B KERN_THERMAL_BOOST_PENDING
+and the answer is seen in
+.B GET_FAN
+and in the boost event.
+.TP
+.B KERN_THERMAL_SUBSCRIBE
+Choose the events that the descriptor reads, with a mask in a
+.IR "struct thermal_subscription" .
+A mask with a bit outside the event types fails with
+.BR EINVAL ;
+the mask 0 ends the subscription.
+Sixteen opens at most may subscribe at once; one more fails with
+.BR ENOSPC .
+.TP
+.B KERN_THERMAL_EMERGENCY_ACK
+Answer an emergency.
+Only init may, and only while the emergency has been signalled
+.RB ( EPERM ,
+.B EINVAL
+otherwise).
+.TP
+.B KERN_THERMAL_GET_CPU
+Return a
+.I "struct thermal_cpu_info"
+for a processor: its place in the topology, kind of core, relative performance,
+the anchors of its performance scale, its estimated rates and its flags.
+.TP
+.B KERN_THERMAL_GET_CPU_DOMAIN
+Return a
+.I "struct thermal_cpu_domain"
+for a domain: its processors, the levels it takes, the last request and the
+ceiling.
+.TP
+.B KERN_THERMAL_SET_CPU_DOMAIN
+Set the request of a domain, or of every domain, directly, with a
+.IR "struct thermal_cpu_setting" .
+It is a diagnostic and stays until the next strategy.
+.TP
+.B "KERN_THERMAL_GET_CPU_RELATIVE, KERN_THERMAL_SET_CPU_RELATIVE"
+Read, or choose, how the relative performance of the processors is measured: by
+the highest rate, by the hardware feedback or by the driver's own table.
+.TP
+.B KERN_THERMAL_GET_CPU_IDLE
+Return the idle residency of one processor's core, in a
+.IR "struct thermal_cpu_idle" ;
+it wakes the processor, so it needs a descriptor opened for writing.
+.TP
+.B KERN_THERMAL_GET_PACKAGE_IDLE
+Return the idle residency of a package.
+.SS Events
+A descriptor that has subscribed reads whole
+.I "struct thermal_event"
+records of the chosen types: a new strategy, a boost, a sensor reaching or
+leaving the passive or critical level, an emergency, a stalled fan, a change
+of the processors, and an overflow, which comes whether chosen or not and
+says how many records were lost when the descriptor kept 64 and more arrived.
+A read of a descriptor that has not subscribed, or with a buffer smaller than a
+record, fails with
+.BR EINVAL ;
+a non-blocking read with nothing to read fails with
+.BR EAGAIN .
+The descriptor can be waited for with
+.BR poll (2).
+.SH FILES
+.TP
+.B /dev/thermal
+Mode 0664, owner root, group 45 (the desktop group).
+.TP
+.B /dev/thermal-inject
+Mode 0600.
+It exists only in a kernel built for tests (the option
+.BR CONFIG_THERMAL_TEST_INJECT ),
+and makes up sensors and receivers.
+.TP
+.B /etc/thermal.conf
+The strategy that the
+.B thermal
+command keeps; it has the mode and group of the device.
+.SH DIAGNOSTICS
+.TP
+.BI "thermal: emergency: sensor " n " at " t " mC reached its critical level; turning the power off"
+.TP
+.B "thermal: emergency power-off"
+An emergency began and the machine is being stopped.
+.TP
+.BI "thermal: passive ceiling " n " permille"
+The passive ceiling changed.
+.TP
+.BI "thermal: " name ": critical level " t " mC is too low (first reading " r " mC); taken for none"
+The sensor's critical level was not trusted.
+.TP
+.BI "cpuperf: the thermal core refused the receiver (" error )
+The processor receiver was not registered.
+.SH SEE ALSO
+.BR x86-power-control (4),
+.BR rpi5-fan (4),
+.BR dell-sm-boost (4),
+.BR acpi (4),
+.BR desktop-balancer (4),
+.BR system (4)

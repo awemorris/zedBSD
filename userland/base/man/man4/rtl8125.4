@@ -1,0 +1,62 @@
+.TH RTL8125 4
+.SH NAME
+rtl8125 \- Realtek RTL8125, RTL8126 and RTL8127 PCI Express Ethernet controllers
+.SH SYNOPSIS
+.B CONFIG_DRIVER_PCI_RTL8125=y
+.PP
+The driver needs the PCI bus driver, the network core,
+.BR net (4),
+and the Ethernet layer,
+.BR ethernet (4).
+There are no device nodes.
+.SH DESCRIPTION
+The driver supports the Realtek PCI Express Ethernet controllers of the
+RTL8125 family: the RTL8125 (2.5 Gbit/s), the RTL8126 (5 Gbit/s) and the
+RTL8127 (10 Gbit/s).
+It attaches to the PCI devices with the vendor 0x10ec and the device number
+0x8125, 0x8126 or 0x8127.
+The chip versions that it knows are the RTL8125, RTL8125B, RTL8125D, RTL8126
+and RTL8127; for a controller of another version the driver does not attach.
+.PP
+When the controller is attached, the driver takes it out of the out-of-band
+management mode of the firmware, resets it and publishes a network interface
+with the address that the chip holds.
+The interface is named
+.BR rge0 ,
+.BR rge1 ,
+and so on in the order of attachment, and at most four controllers are used.
+The PHY is set up and the link negotiation starts when the interface is
+opened (set up with
+.BR ifconfig (8)).
+Before that, the interface has no carrier.
+The carrier and the link speed follow the state of the PHY, and the speed is
+reported in Mbit/s.
+.PP
+The adapter computes the IPv4 header checksum and the TCP checksum of the
+packets that are sent.
+The MTU is fixed at 1500; jumbo frames are not supported.
+.SH DIAGNOSTICS
+.TP
+.B rtl8125: rgeN: CHIP rev %u, address xx:xx:xx:xx:xx:xx
+The controller was attached.
+The chip name is given, with
+.B ATF
+after it for the RTL8127 with an SFP+ port.
+.TP
+.B rtl8125: unknown version 0x%08x
+The version of the chip is not known; the controller is left alone.
+.TP
+.B rtl8125: rgeN link up|down %u Mbit/s [full duplex]
+The link came up, changed speed or went down.
+.TP
+.B rtl8125: rgeN PCI Express system error
+The controller reported a bus error.
+.TP
+.B rtl8125: rgeN PHY microcode version 0x%04x
+Printed when the interface is opened.
+.SH SEE ALSO
+.BR net (4),
+.BR ethernet (4),
+.BR ifconfig (8),
+.BR networkd (8),
+.BR dhcpc (8)

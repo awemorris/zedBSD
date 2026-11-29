@@ -1,0 +1,88 @@
+.TH FAT 4
+.SH NAME
+fat \- the FAT12, FAT16 and FAT32 file systems
+.SH SYNOPSIS
+.nf
+CONFIG_DRIVER_FS_FAT=y
+mount -t fat [-o \fIoptions\fP] \fIdevice directory\fP
+.fi
+.SH DESCRIPTION
+.B fat
+reads and writes the file systems of DOS and Windows that use a file
+allocation table: FAT12, FAT16 and FAT32.
+The width of the table is decided by the number of clusters of the volume, as
+the format defines, and each width has its own mount check.
+A FAT32 volume has long file names, of up to 255 UTF-16 code units, kept in the
+extra directory entries.
+A FAT12 or FAT16 volume has only the short names (8 characters, a dot and 3
+characters): a path component that does not fit a short name fails with
+.BR EINVAL .
+The exFAT format is not supported.
+.PP
+The kernel's name for the type is
+.BR fat .
+The
+.B mount
+command also takes
+.BR msdosfs ,
+.B vfat
+and
+.B msdos
+and uses
+.B fat
+for them.
+The type that
+.BR blkid (8)
+and the disk layer report for a volume (see
+.BR disk (4))
+is
+.BR vfat .
+.PP
+A short name is compared without regard to case.
+On a FAT32 volume, creating a name that differs from an existing one only in
+case fails with
+.BR EEXIST .
+.PP
+FAT keeps no owner and no permission bits.
+The file system therefore shows fixed values: every file and directory has mode
+0755 and is owned by root and group 0.
+A file with the read-only attribute loses its write bits (mode 0555).
+A mount can name another user and group that own every file, in the extended
+arguments of the
+.BR mount (2)
+call.
+.PP
+A volume can also carry a file named
+.B etc/unixmode
+in its root, which gives modes and owners to chosen paths.
+Each line has the form
+.IP
+.I path\fB:\fPmode\fB:\fPuid\fB:\fPgid
+.PP
+with a path relative to the root of the volume (no leading slash), an octal
+mode up to 07777, and decimal user and group numbers.
+Lines in any other form are skipped, the file is read up to its first 4095
+bytes, and at most 32 lines are used.
+The file is read once, when the volume is mounted.
+.PP
+Because the format has no place for them, the file system has no hard links, no
+symbolic links and no device nodes; creating a device node fails with
+.BR EINVAL .
+.BR chmod (2)
+accepts only the modes 0755 and 0555, which set and clear the read-only
+attribute, and
+.BR chown (2)
+accepts only the owner and group that are shown.
+Anything else fails with
+.BR EOPNOTSUPP .
+The file system keeps the access time as a date only.
+.PP
+A mount is read-only when asked or when the disk is read-only.
+.PP
+A regular file on a FAT volume can be the backing of a
+.BR loop (4)
+disk; the driver tells the loop driver where the file lies on the disk.
+.SH SEE ALSO
+.BR disk (4),
+.BR loop (4),
+.BR ufs (4)

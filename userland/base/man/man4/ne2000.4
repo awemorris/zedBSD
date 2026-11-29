@@ -1,0 +1,49 @@
+.TH NE2000 4
+.SH NAME
+ne2000 \- ISA NE2000-compatible Ethernet adapter
+.SH SYNOPSIS
+.B CONFIG_DRIVER_NE2000=y
+.PP
+The driver needs the network core,
+.BR net (4),
+and the Ethernet layer,
+.BR ethernet (4).
+There are no device nodes.
+.SH DESCRIPTION
+The driver supports one ISA Ethernet adapter that is compatible with the NE2000
+and has a DP8390 controller.
+The adapter must be at the I/O port 0x300 (the data port is at 0x310 and the
+reset port at 0x31f) and use the interrupt 10.
+The port and the interrupt are fixed in the driver and cannot be changed.
+.PP
+The driver looks for the adapter once, when the ISA devices are set up during
+boot, by reading the address PROM; a card whose PROM does not have the
+expected form is not accepted.
+When no adapter is found nothing is logged and no interface is made.
+.PP
+The network interface is named
+.BR ne0 ,
+and its hardware address is the one of the PROM.
+The interface is opened by the driver when it is attached, and its carrier is
+on while it is open; the driver does not follow the state of the cable.
+The MTU is 1500 and cannot be raised.
+.PP
+The controller is set to receive frames for its own address and broadcast
+frames only.
+Multicast frames are not received, and the interface does not have the
+multicast flag, so protocols that need multicast, such as the neighbour
+discovery of IPv6, do not work on it.
+.SH DIAGNOSTICS
+.TP
+.B net: ISA NE2000 at 0x300 irq 10 registered as ne0
+The adapter was found.
+.TP
+.B net: ISA NE2000 initialization failed (%d)
+An adapter was found, but the set-up failed with this error number.
+.SH SEE ALSO
+.BR net (4),
+.BR ethernet (4),
+.BR lgy98 (4),
+.BR ifconfig (8),
+.BR networkd (8),
+.BR dhcpc (8)

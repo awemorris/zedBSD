@@ -1,0 +1,114 @@
+.TH LOOP 4
+.SH NAME
+loop \- file-backed block devices
+.SH SYNOPSIS
+.nf
+CONFIG_DRIVER_LOOP=y
+/dev/loop\fIN\fP
+.fi
+.SH DESCRIPTION
+The
+.B loop
+driver presents a regular file as a disk with 512-byte sectors.
+A read or write of the disk becomes a read or write of the file at the same
+offset.
+The kernel holds at most eight loop disks, named
+.B loop0
+to
+.BR loop7 .
+.PP
+No system call or ioctl attaches or detaches a loop disk; the attachments are
+made by the kernel itself.
+When the kernel starts an overlay root file system (see
+.BR overlayfs (4)),
+it attaches the read-only root image and the read-write data image as two loop
+disks, mounts both, and stacks the overlay on them.
+On ARM64, when the boot parameters name no root and no UFS root partition is
+found, the images
+.B /rootfs.img
+(or, when it is missing,
+.BR /rootfs.rp4 )
+and
+.B /data.img
+on the boot partition are attached in the same way.
+.PP
+A file can be attached when it is a regular file whose size is more than 0 and
+a multiple of 512 bytes, and at most 2 GiB less 1 byte (a larger file fails
+with
+.BR EFBIG ).
+A file cannot be attached when it is already the backing of a loop disk or a
+swap file, when it is on an overlay file system, or, for a read-write
+attachment, when it was opened read-only or lies on a read-only mount.
+Before the attachment the dirty cached data of the file is written out.
+.PP
+A loop disk is read-only when attached read-only; writes fail with
+.BR EROFS .
+A request that would run past the end of the file fails with
+.BR EOVERFLOW ,
+and a write that the file cannot take completely fails with
+.BR ENOSPC .
+One request carries at most 128 blocks (64 KiB).
+A flush of the disk flushes the backing file.
+.PP
+The disk reports the flag
+.B KERN_BLOCK_FILE_BACKED
+in
+.BR BLKGETINFO ,
+and a reservation with
+.B BLKRESERVE
+fails with
+.B EOPNOTSUPP
+(see
+.BR disk (4)).
+.SH IOCTLS
+The driver answers no requests of its own: every request that
+.BR disk (4)
+does not handle fails with
+.BR ENOTTY .
+.SH FILES
+.TP
+.BI /dev/loop N
+Mode 0600, owner root, group 0.
+.SH SYSCTL
+.TP
+.B kern.boot.root_image
+Read only.
+Describes the image of the running root file system in a
+.IR "struct root_image_info" :
+a
+.I version
+(1), the
+.I flags
+.RB ( ROOT_IMAGE_OVERLAY
+for an overlay root,
+.B ROOT_IMAGE_MOUNTED
+if its root image is mounted,
+.B ROOT_IMAGE_READ_ONLY
+for a read-only mount and
+.B ROOT_IMAGE_LOOP_READ_ONLY
+for a read-only loop attachment), the device number of the loop disk
+.RI ( loop_device ),
+and the device number
+.RI ( backing_device ),
+inode number
+.RI ( backing_inode )
+and size in bytes
+.RI ( backing_bytes )
+of the image file.
+The flags are zero when the root file system is not an overlay.
+.SH DIAGNOSTICS
+.TP
+.BI "loop: open " path " flags=" f " failed (" error )
+The image file could not be opened.
+.TP
+.BI "loop: attach " path " mode=" mode " file-flags=" f " size=" bytes " failed (" error )
+The file could not be attached.
+.TP
+.BI "loop" N ": " operation " block=" b " count=" n " flags=" f " error=" error
+A read or write of the backing file failed or was short.
+.SH BUGS
+A loop disk cannot be attached or detached by a program.
+.SH SEE ALSO
+.BR disk (4),
+.BR overlayfs (4),
+.BR devfs (4)

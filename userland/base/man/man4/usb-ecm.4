@@ -1,0 +1,59 @@
+.TH USB-ECM 4
+.SH NAME
+usb-ecm \- USB CDC ECM Ethernet adapters
+.SH SYNOPSIS
+.nf
+\fBCONFIG_DRIVER_USB_CDC_ECM=y\fP
+\fBCONFIG_DRIVER_USB_CDC=y\fP
+.fi
+.PP
+The driver needs the USB host driver, the network core,
+.BR net (4),
+and the Ethernet layer,
+.BR ethernet (4).
+There are no device nodes.
+.SH DESCRIPTION
+The driver attaches to USB network adapters that follow the Communications
+Device Class, Ethernet Control Model (ECM).
+It matches a communications interface of class 0x02, subclass 0x06 and
+protocol 0x00 together with a data interface of class 0x0a.
+It makes a network interface named
+.BR ue0 ,
+.BR ue1 ,
+and so on, taking the first name that is free, up to
+.BR ue7 .
+The interfaces of the other USB Ethernet drivers use the same names.
+.PP
+ECM sends one Ethernet frame in each bulk transfer.
+The driver asks the adapter to pass frames for its own address, broadcast
+frames and all multicast frames.
+.PP
+The MTU of the interface starts at 1500.
+It can be raised with
+.BR ifconfig (8)
+up to the maximum segment size that the adapter reports in its descriptor
+less the 14 bytes of the Ethernet header, but not above the largest MTU that
+the kernel supports.
+.PP
+The carrier of the interface and the link speed follow the notifications of
+the adapter, as described in
+.BR usb-ncm (4).
+.PP
+An adapter that offers both an ECM and an NCM configuration is taken by the
+NCM driver; this driver is used for adapters that offer only ECM.
+.SH DIAGNOSTICS
+.TP
+.B usb-cdc-ecm: ueN link %u Mb/s
+The adapter reported a new link speed.
+.TP
+.B usb-cdc-ecm: ueN mac=... segment=%u mtu_max=%u rx_urb=%zu
+The adapter was attached.
+The line gives the hardware address, the maximum segment size, the largest MTU
+and the size of a receive transfer.
+.SH SEE ALSO
+.BR usb-ncm (4),
+.BR net (4),
+.BR ethernet (4),
+.BR ifconfig (8),
+.BR networkd (8),
+.BR dhcpc (8)

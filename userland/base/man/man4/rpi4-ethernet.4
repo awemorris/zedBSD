@@ -1,0 +1,70 @@
+.TH RPI4-ETHERNET 4
+.SH NAME
+rpi4-ethernet \- Raspberry Pi 4 on-board Ethernet (BCM2711 GENET)
+.SH SYNOPSIS
+.B CONFIG_DRIVER_RPI4_ETHERNET=y
+.PP
+The driver needs the network core,
+.BR net (4),
+and the Ethernet layer,
+.BR ethernet (4).
+There are no device nodes.
+.SH DESCRIPTION
+The driver supports the gigabit Ethernet port of the Raspberry Pi 4.
+The port is the GENET controller of the BCM2711 chip with an external
+BCM54213PE PHY.
+The kernel finds the controller in the device tree that the firmware hands
+over, by the compatible string
+.BR brcm,bcm2711-genet-v5 ,
+so it does not depend on a fixed address.
+The driver is started by the platform code of the Raspberry Pi 4 during boot.
+A controller of an unexpected revision is refused.
+.PP
+The network interface is named
+.BR en0 .
+Its hardware address is the one that the firmware put in the device tree; when
+there is none, it is the address that the controller held before the reset.
+Without either the driver does not publish the interface.
+The MTU is 1500 and cannot be raised.
+.PP
+The descriptor rings are in the SRAM of the controller, and the packet
+buffers are in an uncached area of memory; each received frame is copied into
+a packet of the network stack.
+No checksum offloading is used.
+.PP
+The controller is set to receive all frames and the exact-match filters of the
+chip are not used, so the interface also takes frames that are for other
+addresses; the Ethernet layer drops those.
+The carrier and the link follow the state of the PHY, which the driver
+reads periodically and at interrupts.
+.PP
+The log of this driver uses the prefix
+.BR genet: .
+.SH DIAGNOSTICS
+.TP
+.B genet: at %llx revision %08x irq %u
+The controller was found.
+.TP
+.B genet: PHY %u id %08x
+The PHY at the given address on the MDIO bus answered with this identifier.
+.TP
+.B genet: en0 ready MAC xx:xx:xx:xx:xx:xx
+The interface was published.
+.TP
+.B genet: initialization failed at %s (%d)
+The set-up stopped at the named stage with the error number; no interface is
+made.
+.TP
+.B genet: en0 RX/TX enabled
+The interface was opened.
+.TP
+.B genet: en0 link up %u Mbps full duplex
+.TP
+.B genet: en0 link down
+The link changed.
+.SH SEE ALSO
+.BR net (4),
+.BR ethernet (4),
+.BR ifconfig (8),
+.BR networkd (8),
+.BR dhcpc (8)

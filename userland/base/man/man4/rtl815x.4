@@ -1,0 +1,76 @@
+.TH RTL815X 4
+.SH NAME
+rtl815x \- Realtek RTL8156 and RTL8157 USB 2.5 and 5 Gbit/s Ethernet adapters
+.SH SYNOPSIS
+.B CONFIG_DRIVER_USB_RTL815X=y
+.PP
+The driver needs the USB host driver, the network core,
+.BR net (4),
+and the Ethernet layer,
+.BR ethernet (4).
+There are no device nodes.
+.SH DESCRIPTION
+The driver supports the Realtek RTL8156 (2.5 Gbit/s) and RTL8157 (5 Gbit/s)
+USB Ethernet adapters.
+It attaches to the vendor-specific interface (class and subclass 0xff) of USB
+devices with the vendor 0x0bda and the product 0x8156 or 0x8157.
+The same adapters also offer a CDC NCM configuration (see
+.BR usb-ncm (4));
+the vendor mode of this driver is preferred when the driver is in the kernel,
+because in it many frames travel in one bulk transfer, and the adapter
+computes the checksum of the TCP packets that are sent over IPv4.
+.PP
+The driver sets up the chip, sets the PHY, reads the hardware address from the
+chip and starts the link negotiation.
+If the chip has no address, a random one is used.
+The carrier and the speed of the interface follow the link of the adapter.
+.PP
+The interface is named
+.BR ue0 ,
+.BR ue1 ,
+and so on up to
+.BR ue7 ,
+by taking the first name that is free.
+The MTU starts at 1500 and can be changed with
+.BR ifconfig (8)
+from 1280 up to the largest MTU the kernel supports (9000 where the kernel has
+the packet buffers for jumbo frames, else 1500).
+.PP
+The Realtek RTL8152 and RTL8153 (1 Gbit/s and slower) are not matched by this
+driver.
+The chip versions that are driven are the RTL8156, the RTL8156B and the
+RTL8157.
+A chip of another version that has one of the two product numbers is not
+attached; the driver says so in the log and tells to boot with the parameter
+below, which leaves the adapter to the CDC NCM driver.
+.SH BOOT PARAMETERS
+.TP
+.B usb.rtl815x=off
+On the boot command line.
+The driver does not attach to any adapter, and the adapters are left to the
+CDC NCM driver.
+.SH DIAGNOSTICS
+.TP
+.B usb-rtl815x: attaching %s version 0x%04x
+An adapter was found; the chip name and the version register are given.
+.TP
+.B usb-rtl815x: chip %s (version 0x%04x) is not driven in vendor mode; boot with usb.rtl815x=off to use CDC NCM
+The chip is not one the driver supports.
+.TP
+.B usb-rtl815x: no MAC address on the chip, using a random one
+.TP
+.B usb-rtl815x: ueN link up %u Mbit/s %s-duplex
+.TP
+.B usb-rtl815x: ueN link down
+The link changed.
+.TP
+.B usb-rtl815x: ueN transmit timed out (...)
+Transfers to the adapter did not finish in time; the interface counts them as
+send errors.
+.SH SEE ALSO
+.BR usb-ncm (4),
+.BR net (4),
+.BR ethernet (4),
+.BR ifconfig (8),
+.BR networkd (8),
+.BR dhcpc (8)

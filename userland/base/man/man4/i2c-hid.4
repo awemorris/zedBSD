@@ -1,0 +1,105 @@
+.TH I2C-HID 4
+.SH NAME
+i2c-hid \- HID over I2C touch pads and touch screens
+.SH SYNOPSIS
+.nf
+CONFIG_DRIVER_I2C_HID=y
+/dev/input/event\fIN\fP
+.fi
+.PP
+The driver needs
+.BR lpss-i2c (4)
+for the bus,
+.BR acpi (4)
+to name the devices, and
+.BR lpss-gpio (4)
+for the interrupt lines.
+.SH DESCRIPTION
+The
+.B i2c-hid
+driver runs the touch pads and touch screens that are wired to an I2C bus and
+speak the HID over I2C protocol, as the touch pad of most laptops does.
+The firmware names such a device in the ACPI namespace with the identifier
+PNP0C50.
+For each one (the driver takes at most four) the driver reads
+.IP \(bu 3
+from the device's current resources, the bus (the path of its I2C controller), the
+address and the speed;
+.IP \(bu 3
+from the device's
+.B _DSM
+method, the register of the HID descriptor.
+.PP
+The driver gives each device a thread of its own.
+The thread reads the descriptors, powers the device on, resets it, waits
+100 ms for the reset, and reads the report descriptor.
+A device that reports no fingers is not published.
+A pad that is a Windows Precision Touchpad is put in its touch pad mode so that
+it reports its fingers and not the motion of a mouse.
+The fingers are published as an input event device that speaks the multitouch
+protocol B of evdev.
+The mouse part of such a pad is not published.
+.PP
+The way the thread learns that the device has data depends on how the firmware
+describes the device's interrupt:
+.IP \(bu 3
+When it is a
+.B GpioInt
+on a pad of the chipset's GPIO controller that can interrupt (see
+.BR lpss-gpio (4)),
+the thread sleeps until the pad fires, reads while the line stays asserted,
+and turns the interrupt on again.
+It also looks at the line once a second in case a firing was lost.
+.IP \(bu 3
+When it is a pad that cannot interrupt, the thread looks at the pad every 4 ms
+and reads the device while the line is asserted.
+.IP \(bu 3
+When the device has an interrupt line of the interrupt controller, the
+handler of the line wakes the thread, which reads until the device has nothing more.
+A line that fires 200 times in a row with nothing to read is given up, and the
+device is read by sampling its input.
+.IP \(bu 3
+Otherwise the thread reads the device every 6 ms while fingers move and every
+25 ms when the pad has been still for a second.
+.PP
+A device that does not start is left alone, and the PS/2 mouse of the machine,
+if there is one, stays the pointer.
+.SH FILES
+The input event device of a touch pad or screen is a node of the form
+.BI /dev/input/event N
+(see
+.BR devfs (4)).
+.TP
+.BI /dev/input/event N
+Mode 0640, owner root, group 0.
+.SH DIAGNOSTICS
+.TP
+.BI "i2c-hid: " path " " vvvv : pppp " at 0x" aa " on " bus ": " name ", " n " fingers, " b " buttons"
+A device came up and was published.
+.TP
+.BI "i2c-hid: " path " did not start (" error "); its PS/2 mouse, if any, stays"
+The device could not be brought up.
+.TP
+.BI "i2c-hid: " path " " vvvv : pppp " has no touch pad or touch screen"
+The device reports no fingers.
+.TP
+.BI "i2c-hid: " path " reads on its interrupt (" ... )
+.TP
+.BI "i2c-hid: " path " reads on its line (" ... )
+.TP
+.BI "i2c-hid: " path " samples its input (" ... )
+How the device is read; a device that is sampled is read by polling.
+.TP
+.BI "i2c-hid: " path " not taken (" error )
+The device could not be set up.
+.SH BUGS
+The controller must be one of
+.BR lpss-i2c (4):
+the driver finds the devices only when that driver is built and ACPI is
+present.
+A touch pad's mouse collection is not published.
+.SH SEE ALSO
+.BR lpss-i2c (4),
+.BR lpss-gpio (4),
+.BR acpi (4),
+.BR devfs (4)

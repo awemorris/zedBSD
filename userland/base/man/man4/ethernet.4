@@ -1,0 +1,55 @@
+.TH ETHERNET 4
+.SH NAME
+ethernet \- Ethernet framing and ARP
+.SH SYNOPSIS
+.B CONFIG_KERN_NET_ETHERNET=y
+.PP
+There are no device nodes.
+.SH DESCRIPTION
+This is the layer between the Ethernet drivers and the protocols of
+.BR ipv4 (4)
+and
+.BR ipv6 (4).
+It has no interface of its own; a driver registers its interfaces with the
+network core,
+.BR net (4),
+and the interfaces are configured with
+.BR ifconfig (8).
+.PP
+For a received frame the layer decides by the destination address whether the
+frame is for the interface itself, is a broadcast, or is a multicast.
+A frame for another unicast address is dropped.
+Any other frame is first offered to the
+.B AF_PACKET
+sockets that listen, with its Ethernet header, and the header is then removed
+and the payload is passed to the protocol registered for the type field of the
+frame.
+A frame whose type has no protocol is dropped after the packet sockets have
+seen it.
+Frames with a VLAN tag are not recognized; they are handled as a frame with an
+unknown type.
+.PP
+For a frame to send, the layer puts the header in front of the payload, using
+the hardware address of the interface as the source.
+A payload larger than the MTU of the interface is refused with
+.BR EMSGSIZE .
+.SS ARP
+Address resolution for IPv4 is done by the layer.
+It keeps a table of 16 entries that map an interface and an IPv4 address to a
+hardware address.
+An entry is learned from every ARP packet that arrives, and when the table
+is full an old entry is replaced.
+A request for an address of the interface is answered.
+A send to an address that is not in the table makes the request, repeats it up
+to 4 times at intervals of 250 ms and waits for the answer; when no answer
+comes the send fails with
+.BR EHOSTUNREACH .
+The entries of an interface are removed when the interface goes away.
+.PP
+There is no program or request that shows or changes the table.
+.SH SEE ALSO
+.BR net (4),
+.BR ipv4 (4),
+.BR ipv6 (4),
+.BR wifi (4),
+.BR ifconfig (8)

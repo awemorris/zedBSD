@@ -1,0 +1,154 @@
+.TH ACPI 4
+.SH NAME
+acpi \- Advanced Configuration and Power Interface
+.SH SYNOPSIS
+.nf
+CONFIG_DRIVER_ACPI=y
+/dev/acpi
+.fi
+.SH DESCRIPTION
+ACPI is how the firmware of a PC describes the machine and offers the
+operations that are specific to it.
+The kernel reads the ACPI tables, runs the firmware's AML code in an
+interpreter, and uses it to find devices, to learn the power state and to power
+the machine off.
+.PP
+At boot, once the PCI functions are attached, the kernel takes the address of the
+RSDP from the platform.
+When the platform gives none, ACPI is off.
+Otherwise the kernel lists the tables, loads the DSDT and the SSDTs into the
+namespace, installs the handlers of the address spaces that AML uses
+(system memory, I/O ports and PCI configuration space),
+runs the
+.B _REG ,
+.B _STA
+and
+.B _INI
+methods, and starts the system control interrupt (SCI) with its events, the
+fixed events of the power and sleep buttons, and the sharing of the Global Lock
+with the firmware.
+It then attaches:
+.TP
+The embedded controller
+The device with the identifier PNP0C09.
+Its queries (the lid, buttons, battery and thermal events of a laptop) are
+run when its event arrives.
+.TP
+The power devices
+The lid (PNP0C0D), the AC adapter (ACPI0003), the batteries (PNP0C0A) and the
+power and sleep buttons that the firmware reports through AML (PNP0C0C,
+PNP0C0E).
+Their changes are posted as system events, and the state is available to
+programs through
+.BR system (4)
+(the power and the event requests).
+A press of the fixed power button is logged and posted as a power event, and wakes the
+system from S0 idle.
+.TP
+The PCI root bridges
+The devices PNP0A03 and PNP0A08 give the windows of address space that
+a PCI base address register may take, and the resource devices PNP0C01 and
+PNP0C02 give the ranges that none may take.
+The kernel uses them to give an address to the memory BARs that the firmware left
+without one (see
+.BR pci (4)).
+.TP
+Thermal zones
+When the kernel is built with the thermal core, the thermal zones and the devices
+that have a _TMP method are registered as temperature sensors and read again
+every five seconds (see
+.BR thermal (4)).
+.TP
+WMI
+The mapping devices (PNP0C14) are listed with their data blocks, for the
+drivers that use them, such as the Dell thermal provider (see
+.BR dell-sm-boost (4)).
+.TP
+S0 idle
+The low power idle device (INT33A1, also known as PNP0D80) is told through its
+_DSM that the displays went off and that the machine enters and leaves its low
+power idle, and the power of the devices is changed with the _PSx methods and
+the power resources (see
+.BR pci (4)).
+.PP
+The kernel turns the machine off through the ACPI soft-off (the S5 state): it
+reads the
+.B \e_S5
+object and writes the sleep type to the power management registers.
+When the firmware has no
+.BR \e_S5 ,
+there is no soft-off and a line is logged.
+.SS The /dev/acpi device
+.B /dev/acpi
+shows the namespace and the result of evaluations as text, for diagnosis.
+The device is for the superuser: its mode is 0600.
+.PP
+Each open file has its own text.
+A read returns the text from the start of the file: first, the namespace, one
+line for each node, with its path, the kind of node (Scope, Device, Thermal,
+Power, Event, Mutex, Processor, Integer, String, Buffer, Package, Method,
+Region, BufferField, Alias and the kinds of fields) and a few values, such as
+the value of an Integer, the length of a Buffer or the number of arguments of a
+Method.
+.PP
+A write to the file names an object, for example
+.RB \(lq \e_SB.PCI0._CRS \(rq.
+The kernel evaluates the object (a method is run) and replaces the text of
+the file with the result, which the reads that follow return, in the form
+.IR "path = value" ;
+a failed evaluation gives
+.IR "path = error n" .
+A value is shown as
+.B Integer
+and a number in hexadecimal, as
+.B String
+and the characters in quotes, or as
+.B Buffer
+with its length in brackets and its bytes in hexadecimal.
+The path ends at the first newline or blank at its end.
+A write of no bytes, or of 512 or more, fails with
+.BR EINVAL .
+A write evaluates what the firmware provides: the methods that it names do
+what their code does.
+.SH FILES
+.TP
+.B /dev/acpi
+Mode 0600, owner root, group 0.
+.SH DIAGNOSTICS
+.TP
+.B "acpi: the platform gives no RSDP; ACPI is off"
+.TP
+.BI "acpi: no usable tables at RSDP " address " (error " e )
+.TP
+.BI "acpi: the DSDT did not load (error " e )
+ACPI is not available; the fixed hardware events still work after a failure to
+load the DSDT.
+.TP
+.BI "acpi: the Embedded Controller did not attach (error " e )
+.TP
+.BI "acpi: the power devices did not attach (error " e )
+.TP
+.BI "acpi: the LPS0 device did not attach (error " e )
+A part that was not found or failed; the rest goes on.
+.TP
+.BI "acpi: " n " tables listed, namespace ready"
+The namespace is loaded and drivers may evaluate it.
+.TP
+.BI "acpi: SCI on IRQ " n
+The system control interrupt is in use.
+.TP
+.B "acpi: power button"
+.TP
+.B "acpi: sleep button"
+A fixed button was pressed.
+.TP
+.BI "acpi: temperature sensor " name " flags " flags " " value " mC"
+A thermal zone or a device with a temperature was listed.
+.SH SEE ALSO
+.BR system (4),
+.BR pci (4),
+.BR thermal (4),
+.BR dell-sm-boost (4),
+.BR lpss-i2c (4),
+.BR i2c-hid (4),
+.BR typec (4)
