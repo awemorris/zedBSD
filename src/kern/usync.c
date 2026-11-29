@@ -9,9 +9,13 @@
  * User-space synchronization waits.
  *
  * A wait compares one aligned user word against an expected value and
- * sleeps until a wake on the same key.  Keys are hashed into a small set of
- * buckets, each with its own lock and wait queue, so unrelated waiters
- * rarely share a queue but sharing is always safe.
+ * sleeps until a wake on the same key.  Keys are hashed into buckets, each
+ * with its own lock and wait queue, so unrelated waiters rarely share a
+ * queue but sharing is always safe.  A wake wakes every waiter of its
+ * bucket, and a waiter on another key goes back to user mode and waits
+ * again, so the buckets are many and the hash spreads the keys a process
+ * uses (words a cache line apart, in a few pages) over all of them: a web
+ * browser has hundreds of threads waiting at once.
  */
 
 #include "kern/usync.h"
@@ -22,12 +26,19 @@
 #include <uapi/errno.h>
 #include <hal/hal.h>
 
-#define USYNC_BUCKETS 32U
+/* How many buckets there are, a power of two, and its logarithm. */
+#define USYNC_BUCKETS		1024U
+#define USYNC_BUCKET_BITS	10U
+
+/* The odd 64-bit multiplier of the key's Fibonacci hash (2^64 divided by the golden ratio). */
+#define USYNC_HASH_MULTIPLIER	0x9e3779b97f4a7c15ULL
 
 struct usync_bucket {
 	struct spinlock lock;
 	struct wait_queue waiters;
 };
+
+_Static_assert(USYNC_BUCKETS == 1U << USYNC_BUCKET_BITS, "usync bucket count must be two to the bucket bits");
 
 static struct usync_bucket buckets[USYNC_BUCKETS];
 
@@ -192,11 +203,18 @@ usync_bucket_for(
 	uintptr_t key_object,
 	uintptr_t key_offset)
 {
-	uintptr_t key;
+	uint64_t key;
+	uint64_t hash;
 
-	/* Mixes the object identity with the word offset. */
-	key = (key_object >> 4) ^ (key_offset >> 2);
+	/*
+	 * Mixes the object identity with the word offset, then takes the top
+	 * bits of their product with the multiplier, which every bit of the
+	 * key reaches: the low bits of the offset of words a cache line apart
+	 * are all zero, and a bare modulus would leave most buckets unused.
+	 */
+	key = (uint64_t)(key_object >> 4) ^ ((uint64_t)key_offset >> 2);
+	hash = key * USYNC_HASH_MULTIPLIER;
 
 	/* Reports the bucket. */
-	return &buckets[key % USYNC_BUCKETS];
+	return &buckets[hash >> (64U - USYNC_BUCKET_BITS)];
 }
