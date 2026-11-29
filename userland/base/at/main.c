@@ -151,29 +151,47 @@ list_jobs(
 	return 0;
 }
 
-/* Supports the job owned operation. */
+/*
+ * Tells whether a spool entry is a job of the caller's: a regular file the
+ * caller owns, looked at without following a link, or any job for root.
+ */
 static int
 job_owned(
 	const char *name)
 {
-	int function_result;
 	char path[320];
 	struct stat status;
+	int length;
+	int error;
 
-	/* Handles a failed strchr operation. */
-	if (strchr(name, '/') != NULL ||
-	    snprintf(path, sizeof(path), "%s/%s", AT_SPOOL, name) >=
-		(int)sizeof(path) ||
-	    stat(path, &status) != 0)
-
-		/* Reports successful completion. */
+	/* Refuses a name that would leave the spool. */
+	if (strchr(name, '/') != NULL)
 		return 0;
 
-	/* Computes the function result. */
-	function_result = geteuid() == 0 || status.st_uid == getuid();
+	/* Names the entry in the spool. */
+	length = snprintf(path, sizeof(path), "%s/%s", AT_SPOOL, name);
+	if (length < 0 || length >= (int)sizeof(path))
+		return 0;
 
-	/* Returns the computed result. */
-	return function_result;
+	/* Examines the entry itself, not what it may link to. */
+	error = lstat(path, &status);
+	if (error != 0)
+		return 0;
+
+	/* Refuses a link or anything else that is not a job's file. */
+	if (!S_ISREG(status.st_mode))
+		return 0;
+
+	/* Root may see and remove every job. */
+	if (geteuid() == 0)
+		return 1;
+
+	/* Refuses a job of someone else's. */
+	if (status.st_uid != getuid())
+		return 0;
+
+	/* Succeeded: the job is the caller's. */
+	return 1;
 }
 
 /* Supports the remove jobs operation. */
