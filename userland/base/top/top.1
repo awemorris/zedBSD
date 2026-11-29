@@ -1,0 +1,44 @@
+.TH TOP 1
+.SH NAME
+top \- display the processes and the system load
+.SH SYNOPSIS
+\fBtop\fR [\fB\-b\fR] [\fB\-n\fR \fIcount\fR] [\fB\-d\fR \fIseconds\fR]
+.SH DESCRIPTION
+Show a display, redrawn at an interval, of the processes (up to 256) with their state, CPU share and memory, with a summary of process states, CPU, memory and swap. The CPU share of a process is computed from the CPU time it used between two samples; the first draw waits a quarter of a second to take its first two samples. The data comes from \fB/dev/system\fR.
+.PP
+On a terminal the display is redrawn in place. Press \fBq\fR to quit.
+.SH OPTIONS
+.TP
+\fB\-b\fR
+Batch mode: no terminal control and no keyboard input; each draw is written in turn. Use it to write to a file or a pipe.
+.TP
+\fB\-n\fR \fIcount\fR
+Draw this many times and exit.
+.TP
+\fB\-d\fR \fIseconds\fR
+The delay between draws (1 second by default).
+.SH FILES
+.TP
+/dev/system
+The source of the process and memory statistics.
+.SH EXIT STATUS
+.TP
+0
+Success.
+.TP
+1
+\fB/dev/system\fR could not be opened.
+.TP
+2
+The usage was wrong.
+.SH EXAMPLES
+Take one snapshot into a file:
+.RS
+.EX
+top \-b \-n 1 > top.txt
+.EE
+.RE
+.SH SEE ALSO
+.BR ps (1),
+.BR kill (1),
+.BR df (1)

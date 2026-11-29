@@ -1,0 +1,32 @@
+.TH HOSTNAME 1
+.SH NAME
+hostname \- show or set the host name
+.SH SYNOPSIS
+\fBhostname\fR [\fB\-s\fR]
+.br
+\fBhostname\fR \fIname\fR
+.SH DESCRIPTION
+With no operand, write the system's host name. With \fIname\fR, set the host name to it; only the superuser may do this.
+.SH OPTIONS
+.TP
+\fB\-s\fR
+Write the host name up to its first dot. It cannot be combined with a \fIname\fR to set.
+.SH EXIT STATUS
+.TP
+0
+Success.
+.TP
+1
+The name could not be read or set.
+.TP
+2
+The command line was invalid.
+.SH EXAMPLES
+Write the short host name:
+.RS
+.EX
+hostname \-s
+.EE
+.RE
+.SH SEE ALSO
+.BR uname (1)

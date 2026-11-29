@@ -1,0 +1,43 @@
+.TH WC 1
+.SH NAME
+wc \- count lines, words and bytes
+.SH SYNOPSIS
+\fBwc\fR [\fB\-c\fR|\fB\-m\fR] [\fB\-lwL\fR] [\fIfile\fR...]
+.SH DESCRIPTION
+Write the number of lines, words and bytes of each \fIfile\fR, or of standard input, followed by the file name, and a total line when there are several files. Without options the line, word and byte counts are written. The counts come in the order lines, words, characters, bytes, then the longest line.
+.PP
+A word is a run of non\-white\-space bytes. In the C locale characters are bytes. The counts are padded to a common width: the number of digits of the total size of the regular files counted, and at least 7 when one input is not a regular file such as a pipe. A single count of a single input is not padded.
+.PP
+Options may follow operands unless the environment variable POSIXLY_CORRECT is set.
+.SH OPTIONS
+.TP
+\fB\-l\fR
+Count lines.
+.TP
+\fB\-w\fR
+Count words.
+.TP
+\fB\-c\fR
+Count bytes.
+.TP
+\fB\-m\fR
+Count characters (bytes in the C locale).
+.TP
+\fB\-L\fR
+Write the width of the longest line, after the other counts. A tab moves to the next multiple of 8 and a printable byte takes one column.
+.SH ENVIRONMENT
+.TP
+POSIXLY_CORRECT
+If set, options after the first operand are operands.
+.SH EXIT STATUS
+0 on success, nonzero if a file could not be read.
+.SH EXAMPLES
+Count the lines of a file:
+.RS
+.EX
+wc \-l /etc/passwd
+.EE
+.RE
+.SH SEE ALSO
+.BR cat (1),
+.BR cut (1)

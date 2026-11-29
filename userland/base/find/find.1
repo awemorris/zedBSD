@@ -1,0 +1,48 @@
+.TH FIND 1
+.SH NAME
+find \- walk file trees and select files
+.SH SYNOPSIS
+\fBfind\fR [\fB\-H\fR|\fB\-L\fR] [\fIpath\fR...] [\fIexpression\fR]
+.SH DESCRIPTION
+Walk each \fIpath\fR, the current directory if none is given, and evaluate the \fIexpression\fR for each file found. The expression is made of primaries joined by operators; its value decides whether the actions run. If it has no action (\fB\-print\fR, \fB\-exec\fR, \fB\-ok\fR, \fB\-delete\fR, \fB\-printf\fR), \fB\-print\fR is applied to the files for which it is true.
+.PP
+\fB\-H\fR follows symbolic links named on the command line; \fB\-L\fR follows all of them. For a dangling link, the link's own information is used.
+.SH EXPRESSION
+The operators, from the highest precedence, are parentheses (written \fB\e(\fR and \fB\e)\fR in a shell), \fB!\fR or \fB\-not\fR, \fB\-a\fR or \fB\-and\fR (implied between primaries), and \fB\-o\fR or \fB\-or\fR.
+.PP
+Tests: \fB\-name\fR, \fB\-iname\fR, \fB\-path\fR, \fB\-ipath\fR, \fB\-wholename\fR, \fB\-iwholename\fR, \fB\-regex\fR, \fB\-iregex\fR (with \fB\-regextype\fR), \fB\-type\fR, \fB\-user\fR, \fB\-group\fR, \fB\-nouser\fR, \fB\-nogroup\fR, \fB\-perm\fR (octal or symbolic mode), \fB\-links\fR, \fB\-size\fR, \fB\-newer\fR, \fB\-atime\fR, \fB\-ctime\fR, \fB\-mtime\fR, \fB\-amin\fR, \fB\-cmin\fR, \fB\-mmin\fR, \fB\-empty\fR, \fB\-executable\fR, \fB\-readable\fR, \fB\-writable\fR, \fB\-true\fR and \fB\-false\fR.
+.PP
+Options and actions: \fB\-maxdepth\fR, \fB\-mindepth\fR, \fB\-depth\fR, \fB\-xdev\fR, \fB\-prune\fR, \fB\-print\fR, \fB\-printf\fR, \fB\-exec\fR \fIcommand\fR \fB{}\fR \fB;\fR and \fB\-exec\fR \fIcommand\fR \fB{}\fR \fB+\fR (which gathers the pathnames into as few invocations as the argument limit allows), \fB\-ok\fR, \fB\-delete\fR and \fB\-quit\fR.
+.SH EXIT STATUS
+.TP
+0
+Success.
+.TP
+nonzero
+An error occurred.
+.SH EXAMPLES
+Find C files below the current directory:
+.RS
+.EX
+find . \-name '*.c' \-type f
+.EE
+.RE
+.PP
+Remove empty files:
+.RS
+.EX
+find /tmp \-type f \-empty \-delete
+.EE
+.RE
+.PP
+Run a command on the matches:
+.RS
+.EX
+find . \-name '*.o' \-exec ls \-l {} +
+.EE
+.RE
+.SH SEE ALSO
+.BR xargs (1),
+.BR ls (1),
+.BR grep (1),
+.BR test (1)

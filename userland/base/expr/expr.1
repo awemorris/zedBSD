@@ -1,0 +1,40 @@
+.TH EXPR 1
+.SH NAME
+expr \- evaluate an expression
+.SH SYNOPSIS
+\fBexpr\fR \fIexpression\fR
+.SH DESCRIPTION
+Evaluate the \fIexpression\fR given as separate arguments and write the result followed by a newline. The operators, from the lowest precedence, are \fB|\fR and \fB&\fR (the first or second operand, as in a logical or and and), the comparisons \fB=\fR, \fB>\fR, \fB>=\fR, \fB<\fR, \fB<=\fR and \fB!=\fR, the arithmetic operators \fB+\fR, \fB\-\fR, \fB*\fR, \fB/\fR and \fB%\fR, and \fB:\fR (match the string on the left against a regular expression, anchored at the start). Parentheses group. Operands that are special to the shell must be quoted.
+.PP
+The keywords \fBlength\fR \fIstring\fR, \fBmatch\fR \fIstring\fR \fIregex\fR (the same as \fB:\fR), \fBsubstr\fR \fIstring\fR \fIposition\fR \fIlength\fR, \fBindex\fR \fIstring\fR \fIcharacters\fR, and \fB+\fR \fItoken\fR (the token taken as a string even when it is an operator or keyword) are taken wherever an operand may stand.
+.SH EXIT STATUS
+.TP
+0
+The result is neither null nor 0.
+.TP
+1
+The result is null or 0.
+.TP
+2
+The expression is invalid.
+.TP
+3
+An error occurred.
+.SH EXAMPLES
+Add one to a variable:
+.RS
+.EX
+n=$(expr $n + 1)
+.EE
+.RE
+.PP
+Length of a string:
+.RS
+.EX
+expr length "$name"
+.EE
+.RE
+.SH SEE ALSO
+.BR sh (1),
+.BR test (1),
+.BR bc (1)

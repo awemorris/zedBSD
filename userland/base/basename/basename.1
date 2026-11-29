@@ -1,0 +1,34 @@
+.TH BASENAME 1
+.SH NAME
+basename \- strip directory and suffix from a file name
+.SH SYNOPSIS
+\fBbasename\fR \fIstring\fR [\fIsuffix\fR]
+.br
+\fBbasename\fR \fB\-a\fR [\fB\-z\fR] \fIstring\fR...
+.br
+\fBbasename\fR \fB\-s\fR \fIsuffix\fR [\fB\-z\fR] \fIstring\fR...
+.SH DESCRIPTION
+Write \fIstring\fR to standard output with any trailing slashes and everything up to the last slash removed.
+.PP
+If \fIsuffix\fR is given and is not the whole of what is left, it is also removed.
+.SH OPTIONS
+.TP
+\fB\-a\fR
+Treat every operand as a string (no suffix operand).
+.TP
+\fB\-s\fR \fIsuffix\fR
+Remove \fIsuffix\fR from each string; implies \fB\-a\fR.
+.TP
+\fB\-z\fR
+End each output with a NUL byte instead of a newline.
+.SH EXIT STATUS
+0 on success, nonzero on error.
+.SH EXAMPLES
+Strip the directory and a suffix:
+.RS
+.EX
+basename /usr/src/main.c .c
+.EE
+.RE
+.SH SEE ALSO
+.BR dirname (1)

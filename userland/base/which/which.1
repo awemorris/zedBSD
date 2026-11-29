@@ -1,0 +1,38 @@
+.TH WHICH 1
+.SH NAME
+which \- locate a command
+.SH SYNOPSIS
+\fBwhich\fR [\fB\-as\fR] \fIname\fR...
+.SH DESCRIPTION
+Write the pathname the shell would use to run each \fIname\fR. The search is the one \fBexecvp\fR makes: the directories of \fBPATH\fR in order, taking the first regular file that the caller may execute. A name that contains a slash is not searched for; it is reported only if it names an executable file.
+.SH OPTIONS
+.TP
+\fB\-a\fR
+Report every match in \fBPATH\fR, not just the first.
+.TP
+\fB\-s\fR
+Write nothing; only set the exit status.
+.SH ENVIRONMENT
+.TP
+PATH
+The directories searched. If it is unset, \fB/bin:/usr/bin\fR is used.
+.SH EXIT STATUS
+.TP
+0
+Every name was found.
+.TP
+1
+At least one name was not found.
+.TP
+2
+The command line was invalid or output failed.
+.SH EXAMPLES
+Find where ls lives:
+.RS
+.EX
+which ls
+.EE
+.RE
+.SH SEE ALSO
+.BR sh (1),
+.BR env (1)

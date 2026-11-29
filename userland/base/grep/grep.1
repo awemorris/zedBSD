@@ -1,0 +1,272 @@
+.TH GREP 1
+.SH NAME
+grep \- search files for lines that match a pattern
+.SH SYNOPSIS
+.B grep
+.RI [ options ]
+.I pattern_list
+.RI [ file ...]
+.br
+.B grep
+.RI [ options ]
+.B \-e
+.I pattern_list
+.RB [ \-e
+.IR pattern_list ]...
+.RB [ \-f
+.IR pattern_file ]...
+.RI [ file ...]
+.SH DESCRIPTION
+.B grep
+reads each
+.I file
+(standard input if none is given, or if the name is
+.BR \- )
+and writes the lines that match any pattern.
+A
+.I pattern_list
+is one or more patterns separated by newlines.
+An empty pattern matches every line.
+.PP
+By default patterns are basic regular expressions.
+When more than one file is searched, or with
+.BR \-r ,
+each output line is preceded by the name of its file.
+Options may follow operands, unless the environment variable
+.B POSIXLY_CORRECT
+is set.
+.PP
+A file that contains a NUL byte is treated as binary:
+its matching lines are not written, and
+.B grep
+reports that the file matches.
+.SH OPTIONS
+.SS Pattern syntax
+.TP
+.B \-E
+Patterns are extended regular expressions.
+.TP
+.B \-F
+Patterns are fixed strings.
+.TP
+.B \-G
+Patterns are basic regular expressions (the default).
+.TP
+.B \-P
+Perl-compatible patterns are not supported;
+.B grep
+reports an error and exits with status 2.
+.TP
+.BI \-e " pattern_list"
+Use
+.I pattern_list
+as the patterns.
+The option may be given more than once.
+.TP
+.BI \-f " file"
+Read patterns from
+.IR file ,
+one per line.
+.TP
+.BR \-i ", " \-y
+Ignore case.
+.TP
+.B \-\-no\-ignore\-case
+Do not ignore case (the default).
+.TP
+.B \-w
+Select only lines in which the match forms a whole word.
+.TP
+.B \-x
+Select only lines that match entirely.
+.TP
+.B \-v
+Select lines that do not match.
+.SS Output
+.TP
+.B \-c
+Write only a count of selected lines for each file.
+.TP
+.B \-l
+Write only the names of files that have selected lines.
+.TP
+.B \-L
+Write only the names of files that have no selected lines.
+.TP
+.BR \-q ", " \-\-quiet ", " \-\-silent
+Write nothing; exit 0 as soon as a line is selected.
+.TP
+.B \-o
+Write only the matching parts of lines, one per line.
+.TP
+.B \-n
+Prefix each line with its line number.
+.TP
+.B \-b
+Prefix each line with its byte offset.
+.TP
+.B \-H
+Always write the file name.
+.TP
+.B \-h
+Never write the file name.
+.TP
+.B \-\-label=\fIname\fR
+Use
+.I name
+as the file name for standard input.
+.TP
+.B \-Z
+Write a NUL byte after a file name instead of the usual separator.
+.TP
+.B \-z
+Lines end with NUL instead of a newline.
+.TP
+.B \-s
+Do not report files that cannot be read.
+.TP
+.BI \-m " num"
+Stop reading a file after
+.I num
+selected lines.
+.TP
+.BI \-A " num"
+Write
+.I num
+lines of context after each selected line.
+.TP
+.BI \-B " num"
+Write
+.I num
+lines of context before each selected line.
+.TP
+.BI \-C " num"
+Write
+.I num
+lines of context before and after.
+.BI \- num
+means the same.
+.TP
+.B \-\-group\-separator=\fIstring\fR
+Separate groups of context lines with
+.IR string .
+.TP
+.B \-\-no\-group\-separator
+Do not separate groups of context lines.
+.TP
+.B \-\-line\-buffered
+Flush output after each line.
+.SS Files
+.TP
+.B \-a
+Treat binary files as text.
+.TP
+.B \-I
+Treat binary files as containing no match.
+.TP
+.B \-\-binary\-files=\fItype\fR
+.I type
+is
+.BR binary
+(the default),
+.BR text ,
+or
+.BR without\-match .
+.TP
+.B \-r
+Read each directory operand recursively, without following symbolic
+links met in the walk.
+With no file operand the current directory is searched.
+.TP
+.B \-R
+Like
+.BR \-r ,
+but follow symbolic links.
+.TP
+.BI \-d " action"
+.I action
+is
+.B recurse
+(like
+.BR \-r )
+or
+.B skip
+(pass directories over without a message).
+.TP
+.B \-\-include=\fIglob\fR
+When searching recursively, read only files whose names match
+.IR glob .
+.TP
+.B \-\-exclude=\fIglob\fR
+Skip files whose names match
+.IR glob .
+.TP
+.B \-\-exclude\-from=\fIfile\fR
+Skip files whose names match a glob listed in
+.IR file .
+.TP
+.B \-\-exclude\-dir=\fIglob\fR
+Skip directories whose names match
+.IR glob .
+.SS Other
+.TP
+.B \-\-color\fR[\fB=\fIwhen\fR]
+Accepted; colors are never written.
+.TP
+.BR \-D ", " \-U ", " \-u ", " \-J ", " \-T
+Accepted and ignored.
+.TP
+.B \-V
+Write the version and exit.
+.TP
+.B \-\-help
+Write a usage message to standard output and exit 0.
+.PP
+Most single-letter options also have a long form
+(for example
+.BR \-\-ignore\-case ,
+.BR \-\-count ,
+.BR \-\-invert\-match ,
+.BR \-\-recursive ,
+.BR \-\-regexp ,
+.BR \-\-with\-filename ).
+.SH ENVIRONMENT
+.TP
+.B POSIXLY_CORRECT
+If set, options after the first operand are treated as operands.
+.SH EXIT STATUS
+.TP
+.B 0
+A line was selected.
+.TP
+.B 1
+No line was selected.
+.TP
+.B 2
+An error occurred, such as a file that could not be read or a bad
+pattern.
+With
+.BR \-q ,
+the status is 0 whenever a line was selected, even if an error occurred.
+.SH EXAMPLES
+Find lines containing an exact string in a tree of files:
+.PP
+.RS
+.EX
+grep \-rnF 'hal_init' /usr/src
+.EE
+.RE
+.PP
+List the processes of one user, without the grep itself:
+.PP
+.RS
+.EX
+ps | grep \-v grep | grep root
+.EE
+.RE
+.SH SEE ALSO
+.BR egrep (1),
+.BR fgrep (1),
+.BR sed (1),
+.BR awk (1),
+.BR find (1)

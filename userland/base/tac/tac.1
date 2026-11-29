@@ -1,0 +1,19 @@
+.TH TAC 1
+.SH NAME
+tac \- write the lines of files in reverse order
+.SH SYNOPSIS
+\fBtac\fR [\fIfile\fR...]
+.SH DESCRIPTION
+Read each \fIfile\fR, or standard input if none is given or the name is \fB\-\fR, whole, and write its lines from the last to the first. A last line without a newline is written as it is, so that it joins the line written after it. \fBtac\fR is not in POSIX.
+.SH EXIT STATUS
+0 on success, nonzero if a file could not be read.
+.SH EXAMPLES
+Show a log, newest line first:
+.RS
+.EX
+tac /var/log/messages | head
+.EE
+.RE
+.SH SEE ALSO
+.BR cat (1),
+.BR sort (1)

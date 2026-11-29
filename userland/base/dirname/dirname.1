@@ -1,0 +1,24 @@
+.TH DIRNAME 1
+.SH NAME
+dirname \- strip the last component from a file name
+.SH SYNOPSIS
+\fBdirname\fR [\fB\-z\fR] \fIstring\fR...
+.SH DESCRIPTION
+For each \fIstring\fR, write it without its last component: trailing slashes and the last component are removed, then the slashes before it.
+.PP
+A string without a slash gives \fB.\fR, and a string of only slashes gives \fB/\fR. Several strings are accepted; each result is written on its own line.
+.SH OPTIONS
+.TP
+\fB\-z\fR
+End each result with a NUL byte instead of a newline.
+.SH EXIT STATUS
+0 on success, nonzero on a usage error.
+.SH EXAMPLES
+Directory of a path:
+.RS
+.EX
+dirname /usr/src/main.c
+.EE
+.RE
+.SH SEE ALSO
+.BR basename (1)

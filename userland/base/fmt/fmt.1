@@ -1,0 +1,30 @@
+.TH FMT 1
+.SH NAME
+fmt \- reformat text
+.SH SYNOPSIS
+\fBfmt\fR [\fB\-w\fR \fIwidth\fR] [\fIfile\fR...]
+.SH DESCRIPTION
+Read the files, or standard input, and write the text with runs of white space replaced by single spaces and lines broken so that none passes \fIwidth\fR columns. A blank line is kept, so paragraphs stay apart. The default width is 75.
+.SH OPTIONS
+.TP
+\fB\-w\fR \fIwidth\fR
+The line width, a positive number.
+.SH EXIT STATUS
+.TP
+0
+Success.
+.TP
+1
+A file could not be opened.
+.TP
+2
+The width was invalid.
+.SH EXAMPLES
+Fill a text to 60 columns:
+.RS
+.EX
+fmt \-w 60 notes.txt
+.EE
+.RE
+.SH SEE ALSO
+.BR fold (1)
