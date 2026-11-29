@@ -1,0 +1,46 @@
+.TH INSTALLER-HELPER 8
+.SH NAME
+installer-helper \- disk and download helper of the installer
+.SH SYNOPSIS
+\fBinstaller\-helper\fR \fBprobe\fR | \fBreleases\fR | \fBdownload\fR \fItag\fR | \fBsession\fR
+.SH DESCRIPTION
+\fBinstaller\-helper\fR reads and writes the disks and downloads the system for \fBinstaller\fR. It is for root alone (mode 0500, not set\-user\-ID) and refuses to run as anyone else; the installer starts it as a child, and root may start it by hand. It makes itself root in a session of its own, so that nothing sent to the process group of the installer stops it or its children halfway, and takes the lock \fB/run/installer\-helper/lock\fR; if the lock is taken it ends with 4.
+.SH OPERANDS
+.TP
+\fBprobe\fR
+Read the disks of this computer and write what they hold.
+.TP
+\fBreleases\fR
+Write the published releases of the system that are offered.
+.TP
+\fBdownload\fR \fItag\fR
+Download the system of the release \fItag\fR and check it.
+.TP
+\fBsession\fR
+Read requests from standard input and carry them out, one at a time, as the installer asks (the plan of the disk, the writing of the system). Each request ends with a line \fBDONE\fR or \fBFAIL\fR.
+.SH FILES
+.TP
+/run/installer\-helper/lock
+The lock.
+.TP
+/run/installer\-helper/target, /run/installer\-helper/esp
+The mount points used while installing.
+.SH EXIT STATUS
+.TP
+0
+Success.
+.TP
+1
+The operation failed.
+.TP
+2
+The usage was wrong.
+.TP
+3
+Refused: not run by root.
+.TP
+4
+Busy: another helper holds the lock.
+.SH SEE ALSO
+.BR installer (1),
+.BR klsudo (1)

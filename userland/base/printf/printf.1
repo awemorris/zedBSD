@@ -1,0 +1,38 @@
+.TH PRINTF 1
+.SH NAME
+printf \- write formatted output
+.SH SYNOPSIS
+\fBprintf\fR \fIformat\fR [\fIargument\fR...]
+.SH DESCRIPTION
+Write the \fIargument\fR operands to standard output as the \fIformat\fR says. This is the \fBprintf\fR of the shell as a command of its own: the same source, the same behavior. The format is used again and again while arguments are left; an argument that is missing is taken as an empty string or 0.
+.PP
+In the format, ordinary characters are written as they are, and a backslash starts an escape: \fB\ea\fR, \fB\eb\fR, \fB\ee\fR, \fB\ef\fR, \fB\en\fR, \fB\er\fR, \fB\et\fR, \fB\ev\fR, \fB\e\e\fR, \fB\e'\fR and \fB\e"\fR, or \fB\e\fR\fIddd\fR with one to three octal digits. A \fB%\fR starts a conversion, \fB%%\fR writes a \fB%\fR. A conversion is \fB%\fR[\fIflags\fR][\fIwidth\fR][\fB.\fR\fIprecision\fR]\fIconversion\fR, where a width or a precision may be \fB*\fR to take it from the next argument.
+.SH CONVERSIONS
+\fBd\fR, \fBi\fR (signed decimal), \fBo\fR, \fBu\fR, \fBx\fR, \fBX\fR (unsigned octal, decimal and hexadecimal), \fBe\fR, \fBE\fR, \fBf\fR, \fBF\fR, \fBg\fR, \fBG\fR, \fBa\fR, \fBA\fR (floating point), \fBc\fR (the first character of the argument), \fBs\fR (the argument as a string), \fBb\fR (the argument as a string, with the escapes of an echo operand expanded; \fB\ec\fR ends the output) and \fBq\fR (the argument quoted so that the shell reads it back as one word). An integer argument may be decimal, octal (leading 0) or hexadecimal (leading \fB0x\fR), or a character in quotes (\fB'a\fR is the code of a).
+.SH EXIT STATUS
+.TP
+0
+Success.
+.TP
+1
+An error, for example an argument is not a number or a conversion is not known.
+.TP
+2
+The usage was wrong.
+.SH EXAMPLES
+Write a number in hexadecimal:
+.RS
+.EX
+printf "%x\en" 255
+.EE
+.RE
+.PP
+Write a table:
+.RS
+.EX
+printf "%\-10s %5d\en" apples 3 pears 12
+.EE
+.RE
+.SH SEE ALSO
+.BR sh (1),
+.BR echo (1)

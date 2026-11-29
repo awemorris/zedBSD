@@ -1,0 +1,33 @@
+.TH INSTALLER 1
+.SH NAME
+installer \- install zedBSD on a disk
+.SH SYNOPSIS
+\fBinstaller\fR [\fB\-\-display=\fR\fIname\fR] [\fB\-\-width=\fR\fIn\fR] [\fB\-\-height=\fR\fIn\fR]
+.SH DESCRIPTION
+\fBinstaller\fR is the graphical installer: one window in which the person chooses a disk, a release of the system and the settings, and the installer writes it. It writes disks, so it runs as root: the desktop starts it through \fBklsudo\fR (the action \fBinstaller\fR, whose dialog the person answers), and an installer started as another user starts itself that way. The disks are read and written, and the system is downloaded, by the helper \fBinstaller\-helper\fR, which the installer starts as its child.
+.PP
+The text of the window is in the language of the desktop. The installer writes a log to its standard error (\fBINSTALLER READY\fR, each screen shown), which is the log of the session.
+.SH OPTIONS
+.TP
+\fB\-\-display=\fR\fIname\fR
+The Wayland display to connect to.
+.TP
+\fB\-\-width=\fR\fIn\fR, \fB\-\-height=\fR\fIn\fR
+The size of the window until the compositor gives one (default 980x700).
+.SH FILES
+.TP
+/etc/keiland/admin.d/installer
+The action definition used by \fBklsudo\fR.
+.SH EXIT STATUS
+.TP
+0
+The installer ended normally.
+.TP
+1
+An error.
+.TP
+2
+The usage was wrong.
+.SH SEE ALSO
+.BR klsudo (1),
+.BR installer-helper (8)

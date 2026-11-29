@@ -1,0 +1,51 @@
+.TH FPGAREG 8
+.SH NAME
+fpgareg \- read and write the registers of the programmable logic
+.SH SYNOPSIS
+\fBfpgareg\fR \fBread\fR \fIoffset\fR
+.br
+\fBfpgareg\fR \fBwrite\fR \fIoffset\fR \fIvalue\fR
+.br
+\fBfpgareg\fR \fBwait\fR [\fB\-\-ack\fR \fIoffset\fR] [\fItimeout_ms\fR]
+.SH DESCRIPTION
+Access the registers of the block that the programmable logic holds, through \fB/dev/fpga0\fR. Offsets and values are numbers as \fBstrtoul\fR takes them: decimal, octal (leading 0) or hexadecimal (leading \fB0x\fR), up to 32 bits. The command knows the registers of no block. Only root can open the device, and the registers can be reached only once the logic has been configured and enabled (see \fBfpgaload\fR).
+.SH OPERANDS
+.TP
+\fBread\fR \fIoffset\fR
+Write the 32\-bit register at \fIoffset\fR as \fB0x\fRxxxxxxxx.
+.TP
+\fBwrite\fR \fIoffset\fR \fIvalue\fR
+Write \fIvalue\fR to the register at \fIoffset\fR.
+.TP
+\fBwait\fR [\fB\-\-ack\fR \fIoffset\fR] [\fItimeout_ms\fR]
+Wait for an interrupt of the logic, at most \fItimeout_ms\fR milliseconds (default 1000). Then read the status register at the \fB\-\-ack\fR offset (default \fB0x18\fR, the interrupt status register of the \fBplio\fR block), write it back to it to clear the interrupt, and write one line, \fBirq count\fR \fIn\fR \fBstatus\fR \fB0x\fR\fIvalue\fR, where \fIn\fR is the number of interrupts since the last wait returned.
+.SH FILES
+.TP
+/dev/fpga0
+The device of the programmable logic.
+.SH EXIT STATUS
+.TP
+0
+Success.
+.TP
+1
+The device could not be opened or an operation failed (a wait that times out is an error: \fBETIMEDOUT\fR).
+.TP
+2
+The usage was wrong.
+.SH EXAMPLES
+Read a register:
+.RS
+.EX
+fpgareg read 0x18
+.EE
+.RE
+.PP
+Wait for an interrupt for two seconds:
+.RS
+.EX
+fpgareg wait 2000
+.EE
+.RE
+.SH SEE ALSO
+.BR fpgaload (8)

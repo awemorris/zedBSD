@@ -1,0 +1,107 @@
+.TH STTY 1
+.SH NAME
+stty \- set the options for a terminal
+.SH SYNOPSIS
+\fBstty\fR [\fB\-a\fR | \fB\-g\fR]
+.br
+\fBstty\fR \fIoperand\fR...
+.SH DESCRIPTION
+Write or change the settings of the terminal that is standard input. With no operand, or with \fB\-a\fR, write all the settings: the speed, the number of rows and columns of the window, the control characters, and the control, input, output and local modes (a mode that is off is written with a \fB\-\fR before its name). \fB\-g\fR writes the settings in a form that \fBstty\fR takes back as its one operand: numbers in hexadecimal separated by colons.
+.PP
+The operands are applied in order to a copy of the settings, which is then set together (after output has drained) and read back; a setting the terminal did not take is reported and \fBstty\fR exits with 1.
+.SH OPERANDS
+.TP
+\fImode\fR, \fB\-\fR\fImode\fR
+A mode by name, turned on, or turned off with the \fB\-\fR. Control modes: \fBparenb\fR, \fBparodd\fR, \fBhupcl\fR, \fBcstopb\fR, \fBcread\fR, \fBclocal\fR. Input modes: \fBignbrk\fR, \fBbrkint\fR, \fBignpar\fR, \fBparmrk\fR, \fBinpck\fR, \fBistrip\fR, \fBinlcr\fR, \fBigncr\fR, \fBicrnl\fR, \fBixon\fR, \fBixoff\fR, \fBixany\fR. Output modes: \fBopost\fR, \fBonlcr\fR, \fBocrnl\fR, \fBonocr\fR, \fBonlret\fR, \fBofill\fR, \fBofdel\fR. Local modes: \fBisig\fR, \fBicanon\fR, \fBiexten\fR, \fBecho\fR, \fBechoe\fR, \fBechok\fR, \fBechonl\fR, \fBnoflsh\fR, \fBtostop\fR, \fBechoctl\fR.
+.TP
+\fBcs5\fR, \fBcs6\fR, \fBcs7\fR, \fBcs8\fR
+The number of bits of a character.
+.TP
+\fBnl0\fR \fBnl1\fR, \fBcr0\fR to \fBcr3\fR, \fBtab0\fR to \fBtab3\fR, \fBbs0\fR \fBbs1\fR, \fBvt0\fR \fBvt1\fR, \fBff0\fR \fBff1\fR
+The delay of each kind of output character. These cannot be negated.
+.TP
+\fInumber\fR
+Set the input and the output speed to this many bauds (0, 50, 75, 110, 134, 150, 200, 300, 600, 1200, 1800, 2400, 4800, 9600, 19200 or 38400).
+.TP
+\fBispeed\fR \fInumber\fR, \fBospeed\fR \fInumber\fR
+Set the input or the output speed only.
+.TP
+\fIname\fR \fIchar\fR
+Set a control character: \fIname\fR is \fBintr\fR, \fBquit\fR, \fBerase\fR, \fBkill\fR, \fBeof\fR, \fBeol\fR, \fBstart\fR, \fBstop\fR, \fBsusp\fR, \fBwerase\fR, \fBlnext\fR or \fBrprnt\fR; \fIchar\fR is the character, \fB^\fR\fIX\fR for a control character, \fB^?\fR for delete, and \fB^\-\fR or \fBundef\fR for none.
+.TP
+\fBmin\fR \fInumber\fR, \fBtime\fR \fInumber\fR
+The values of \fBVMIN\fR and \fBVTIME\fR (0 to 255).
+.TP
+\fBrows\fR \fInumber\fR, \fBcols\fR \fInumber\fR, \fBcolumns\fR \fInumber\fR
+Set the size of the window of the terminal (0 to 65535).
+.TP
+\fBsize\fR
+Write the rows and the columns of the window, as \fBrows columns\fR.
+.TP
+\fBevenp\fR, \fBparity\fR
+Even parity, 7 bits: \fBparenb\fR, \fB\-parodd\fR, \fBcs7\fR.
+.TP
+\fBoddp\fR
+Odd parity, 7 bits: \fBparenb\fR, \fBparodd\fR, \fBcs7\fR.
+.TP
+\fB\-parity\fR, \fB\-evenp\fR, \fB\-oddp\fR
+No parity, 8 bits.
+.TP
+\fBraw\fR
+Turn off the input processing, the output processing (\fBopost\fR), signals, canonical input and extended functions; \fBmin\fR 1 and \fBtime\fR 0.
+.TP
+\fB\-raw\fR, \fBcooked\fR
+Turn the usual processing on again: \fBbrkint\fR, \fBignpar\fR, \fBistrip\fR, \fBicrnl\fR, \fBixon\fR, \fBopost\fR, \fBisig\fR and \fBicanon\fR.
+.TP
+\fBnl\fR, \fB\-nl\fR
+\fBnl\fR turns off \fBicrnl\fR and \fBonlcr\fR; \fB\-nl\fR turns on \fBicrnl\fR and \fBonlcr\fR and turns off \fBinlcr\fR, \fBigncr\fR, \fBocrnl\fR and \fBonlret\fR.
+.TP
+\fBek\fR
+Set \fBerase\fR to delete (\fB^?\fR) and \fBkill\fR to \fB^U\fR.
+.TP
+\fBsane\fR
+Set all the modes and the control characters to reasonable values.
+.TP
+\fBtabs\fR, \fB\-tabs\fR
+\fBtab0\fR, or \fBtab3\fR (tabs expanded to spaces).
+.TP
+\fBhup\fR, \fB\-hup\fR
+The same as \fBhupcl\fR, \fB\-hupcl\fR.
+.TP
+\fIsaved\fR
+Settings written earlier by \fBstty \-g\fR.
+.SH EXIT STATUS
+.TP
+0
+Success.
+.TP
+1
+Standard input is not a terminal, an operand is not known or not valid, or the terminal did not take all the settings.
+.TP
+2
+The usage was wrong.
+.SH EXAMPLES
+Turn the echo off for a password:
+.RS
+.EX
+stty \-echo
+.EE
+.RE
+.PP
+Save and restore the settings:
+.RS
+.EX
+saved=$(stty \-g); stty raw \-echo; stty "$saved"
+.EE
+.RE
+.PP
+Write the size of the window:
+.RS
+.EX
+stty size
+.EE
+.RE
+.SH SEE ALSO
+.BR tput (1),
+.BR tabs (1),
+.BR tty (1)

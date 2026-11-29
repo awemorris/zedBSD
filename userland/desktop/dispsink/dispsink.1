@@ -1,0 +1,38 @@
+.TH DISPSINK 1
+.SH NAME
+dispsink \- receive another computer's screen as a display (Display Sink)
+.SH SYNOPSIS
+\fBdispsink\fR [\fB\-\-width=\fR\fIw\fR] [\fB\-\-height=\fR\fIh\fR] [\fB\-\-fullscreen\fR] [\fB\-\-name=\fR\fIname\fR]
+.SH DESCRIPTION
+\fBdispsink\fR turns the screen of this computer into a display for another computer. It opens a window, announces on UDP port 33890 that it is available (a broadcast, so a host on the same network such as the Windows \fBmikuterm\fR finds it), waits for an encrypted offer from a Display Sink host, and then becomes a viewer of the RDP session with H.264 video that the host offers. The pointer is hidden after 1.5 seconds without motion.
+.SH OPTIONS
+.TP
+\fB\-\-width=\fR\fIw\fR, \fB\-\-height=\fR\fIh\fR
+The size of the window and of the display announced, 200 to 8192 (default 1920x1080); an odd value is made even.
+.TP
+\fB\-\-fullscreen\fR
+Open the window full screen.
+.TP
+\fB\-\-name=\fR\fIname\fR
+The name announced to the hosts (default the host name of this computer).
+.SH ENVIRONMENT
+.TP
+DISPSINK_ADV_HOST
+An IPv4 address that the announcement is also sent to (besides the broadcast), for a host on another network.
+.SH EXIT STATUS
+.TP
+0
+The window was closed.
+.TP
+1
+The usage was wrong, or the application could not be started.
+.SH EXAMPLES
+Open a full\-screen sink named "lounge":
+.RS
+.EX
+dispsink \-\-fullscreen \-\-name=lounge
+.EE
+.RE
+.SH SEE ALSO
+.BR rdp (1),
+.BR settings (1)

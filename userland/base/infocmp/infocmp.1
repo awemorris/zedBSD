@@ -1,0 +1,43 @@
+.TH INFOCMP 1
+.SH NAME
+infocmp \- write the description of a terminal
+.SH SYNOPSIS
+\fBinfocmp\fR [\fB\-1\fR] [\fB\-A\fR \fIdirectory\fR] [\fIterminal\fR]
+.SH DESCRIPTION
+Read the description of \fIterminal\fR (the value of \fBTERM\fR if it is omitted) and write it to standard output in the source form that \fBtic\fR reads: a line \fB\fIname\fB|\fIlong name\fB,\fR and then one line for each capability that is set, beginning with a tab. A boolean capability that is false is not written.
+.PP
+A description is a text file named \fB\fIname\fB.zti\fR in the directory of the terminal descriptions. Its first line is \fBZEDTERM 1\fR. The line \fBname:longname=\fR\fItext\fR gives the long name; each capability is a line \fBbool:\fR\fIname\fR\fB=0\fR or \fB1\fR, \fBnum:\fR\fIname\fR\fB=\fR\fInumber\fR or \fBstr:\fR\fIname\fR\fB=\fR\fIstring\fR. A string is written with the escapes \fB\eE\fR (escape), \fB\er\fR, \fB\en\fR, \fB\eb\fR, \fB\ea\fR and the parameter codes of terminfo strings such as \fB%p1%d\fR. Blank lines and lines that start with \fB#\fR are skipped.
+.SH OPTIONS
+.TP
+\fB\-A\fR \fIdirectory\fR
+Read the description from this directory instead of the one \fBTERMINFO\fR names.
+.TP
+\fB\-1\fR
+Accepted; the output always has one capability on each line.
+.SH ENVIRONMENT
+.TP
+TERM
+The terminal type, used when none is named on the command line.
+.TP
+TERMINFO
+The directory of the terminal descriptions. It is \fB/lib/terminfo\fR if it is unset or empty.
+.SH EXIT STATUS
+.TP
+0
+Success.
+.TP
+1
+The description could not be read.
+.TP
+2
+The usage was wrong, or \fBTERM\fR is not set and no terminal was named.
+.SH EXAMPLES
+Write the description of the current terminal:
+.RS
+.EX
+infocmp
+.EE
+.RE
+.SH SEE ALSO
+.BR tic (1),
+.BR tput (1)

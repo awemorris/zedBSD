@@ -1,0 +1,68 @@
+.TH NM 1
+.SH NAME
+nm \- write the symbol table of object files
+.SH SYNOPSIS
+\fBnm\fR [\fB\-ADgnoPpruv\fR] [\fB\-t\fR \fIradix\fR] [\fIfile\fR...]
+.SH DESCRIPTION
+Write the symbols of each \fIfile\fR, an ELF object file, an executable, a shared object or an archive of objects (every member is written). With no \fIfile\fR, \fBa.out\fR is read. A symbol with no name is skipped.
+.PP
+In the default form each line has the value (in 8 hexadecimal digits for a 32\-bit file and 16 for a 64\-bit one; blank for an undefined symbol), a one\-letter type and the name. When more than one file is named, and \fB\-A\fR, \fB\-o\fR and \fB\-P\fR are not given, each file (or archive member, as \fBarchive(member)\fR) is introduced by a line of its name and a colon.
+.SH OPTIONS
+.TP
+\fB\-A\fR, \fB\-o\fR
+Write the name of the file (and the member) at the start of each line.
+.TP
+\fB\-D\fR
+Read the dynamic symbol table instead of the static one.
+.TP
+\fB\-g\fR
+Write only the external (global and weak) symbols.
+.TP
+\fB\-n\fR, \fB\-v\fR
+Sort by value, then by name, instead of by name.
+.TP
+\fB\-p\fR
+Do not sort; write in the order of the table.
+.TP
+\fB\-P\fR
+Write in the portable form: name, type, value and size on a line.
+.TP
+\fB\-r\fR
+Reverse the order of the sort.
+.TP
+\fB\-t\fR \fIradix\fR
+The radix of the values and sizes: \fBd\fR (decimal), \fBo\fR (octal) or \fBx\fR (hexadecimal, the default).
+.TP
+\fB\-u\fR
+Write only the undefined symbols.
+.TP
+\fB\-l\fR
+Accepted and ignored.
+.SH EXIT STATUS
+.TP
+0
+Success.
+.TP
+1
+A file could not be read, is not an object, or has no symbols.
+.TP
+2
+The usage was wrong.
+.SH EXAMPLES
+List the global symbols of a library:
+.RS
+.EX
+nm \-g libx.a
+.EE
+.RE
+.PP
+List the undefined symbols of an object:
+.RS
+.EX
+nm \-u main.o
+.EE
+.RE
+.SH SEE ALSO
+.BR ar (1),
+.BR strings (1),
+.BR cflow (1)

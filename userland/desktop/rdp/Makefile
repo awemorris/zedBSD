@@ -3,8 +3,8 @@
 #
 # SPDX-License-Identifier: Zlib
 
-include $(dir $(lastword $(MAKEFILE_LIST)))../package.mk
 include $(dir $(lastword $(MAKEFILE_LIST)))../librdp/sources.mk
+include $(dir $(lastword $(MAKEFILE_LIST)))../package.mk
 
 RDP_SOURCES := \
 	userland/desktop/rdp/main.c \

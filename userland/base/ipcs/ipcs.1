@@ -1,0 +1,45 @@
+.TH IPCS 1
+.SH NAME
+ipcs \- report the System V IPC objects
+.SH SYNOPSIS
+\fBipcs\fR [\fB\-qms\fR]
+.SH DESCRIPTION
+Write a table of each System V inter\-process communication object that the user may see: message queues, shared memory segments and semaphore sets, with the key, the identifier, the owning user and group IDs, and the size or count. The objects are found as files in \fB/dev/shm\fR, so the list is that of this system only. Objects the user has no permission to inspect are left out. With none of \fB\-q\fR, \fB\-m\fR and \fB\-s\fR, all three kinds are written.
+.PP
+The columns are, for message queues, \fBkey msqid owner group bytes messages\fR; for shared memory, \fBkey shmid owner group bytes nattch\fR; and for semaphores, \fBkey semid owner group nsems\fR. The key is in hexadecimal.
+.SH OPTIONS
+.TP
+\fB\-q\fR
+Write the message queues.
+.TP
+\fB\-m\fR
+Write the shared memory segments.
+.TP
+\fB\-s\fR
+Write the semaphore sets.
+.TP
+\fB\-a\fR, \fB\-b\fR, \fB\-c\fR, \fB\-o\fR, \fB\-p\fR, \fB\-t\fR
+Accepted and ignored; the columns are always the same.
+.SH FILES
+.TP
+/dev/shm
+The directory in which the objects are kept.
+.SH EXIT STATUS
+.TP
+0
+Success.
+.TP
+1
+The directory could not be read or an object could not be inspected.
+.TP
+2
+The usage was wrong.
+.SH EXAMPLES
+Write the shared memory segments:
+.RS
+.EX
+ipcs \-m
+.EE
+.RE
+.SH SEE ALSO
+.BR ipcrm (1)

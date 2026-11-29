@@ -1,0 +1,45 @@
+.TH UNGET 1
+.SH NAME
+unget \- cancel the edit of an SCCS file
+.SH SYNOPSIS
+\fBunget\fR \fIs.file\fR
+.SH DESCRIPTION
+The programs \fBadmin\fR, \fBget\fR, \fBdelta\fR, \fBprs\fR, \fBval\fR, \fBwhat\fR, \fBsact\fR, \fBunget\fR, \fBrmdel\fR and \fBsccs\fR are one program; it does the work that the name it was started under chooses. This page is for \fBunget\fR: it removes the pending edit file \fBp.\fR\fIname\fR of \fIs.file\fR and then the working file, without making a delta. The pending edit must be the one of the user running \fBunget\fR.
+.SH ENVIRONMENT
+.TP
+LOGNAME
+The user name recorded in a delta and in a pending edit. If it is unset or empty, the numeric user ID is used.
+.SH FILES
+.TP
+\fBp.\fR\fIname\fR
+The pending edit of \fIname\fR, made by \fBget \-e\fR: the identifier edited from, the identifier the next \fBdelta\fR will make, and the user.
+.TP
+\fIname\fR
+The working file, made by \fBget\fR and removed by \fBdelta\fR and \fBunget\fR.
+.SH EXIT STATUS
+.TP
+0
+Success.
+.TP
+1
+There is no pending edit, or it belongs to another user.
+.TP
+2
+The usage was wrong.
+.SH EXAMPLES
+Give up an edit:
+.RS
+.EX
+unget s.main.c
+.EE
+.RE
+.SH SEE ALSO
+.BR admin (1),
+.BR get (1),
+.BR delta (1),
+.BR prs (1),
+.BR val (1),
+.BR what (1),
+.BR sact (1),
+.BR rmdel (1),
+.BR sccs (1)

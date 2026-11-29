@@ -1,0 +1,55 @@
+.TH KEILAND-PREVIEW 8
+.SH NAME
+keiland-preview \- make a small preview of a picture or a PDF document
+.SH SYNOPSIS
+\fB/usr/libexec/keiland\-preview\fR \fB\-\-width=\fR\fIn\fR \fB\-\-height=\fR\fIn\fR [\fB\-\-fit=contain\fR | \fB\-\-fit=cover\fR] [\fB\-\-stamp=\fR\fItext\fR] < \fIinput\fR > \fIoutput\fR
+.br
+\fB/usr/libexec/keiland\-preview\fR \fB\-\-info\fR < \fIinput\fR > \fIoutput\fR
+.SH DESCRIPTION
+\fBkeiland\-preview\fR is a helper of the desktop applications (\fBfiles\fR, \fBphotos\fR and others) that makes the preview of a file in a process that can do nothing but compute: the caller opens the input file as descriptor 0 and the output file as descriptor 1 (both must be regular files) and starts the program in a sandbox with no other descriptor, no path, no network and no new process. It reads the input whole (at most 96 MiB), tells its kind from its first bytes (PNG, JPEG, GIF, PPM and PGM, or the first page of a PDF), decodes it and scales it, and writes a binary PPM (P6), with the stamp as a comment \fB# \fR\fItext\fR if one is given. Nothing is written to the standard error; the exit status says what happened.
+.PP
+With \fB\-\-info\fR it reads only the first 4 MiB of the input and writes, instead of a picture, what the file is as text: its kind, the size of a picture, and the date of a JPEG.
+.SH OPTIONS
+.TP
+\fB\-\-width=\fR\fIn\fR, \fB\-\-height=\fR\fIn\fR
+The size to fit, at most 4096 each. Both are needed unless \fB\-\-info\fR is given.
+.TP
+\fB\-\-fit=contain\fR
+Fit inside the size, keeping the shape and never making the picture larger (the default).
+.TP
+\fB\-\-fit=cover\fR
+Fill the size and cut the picture to it.
+.TP
+\fB\-\-stamp=\fR\fItext\fR
+The text of the comment in the output (at most 255 bytes, one line).
+.TP
+\fB\-\-info\fR
+Write the kind of the file instead of a preview. No other option may be given with it.
+.SH EXIT STATUS
+.TP
+0
+Success.
+.TP
+1
+The input is not a kind the program reads.
+.TP
+2
+The input is of a kind but cannot be decoded.
+.TP
+3
+The input or the picture is over the limits.
+.TP
+4
+Out of memory.
+.TP
+5
+The output cannot be written.
+.TP
+64
+The arguments are wrong, or the descriptors are not regular files.
+.TP
+70
+The confinement of the system could not be entered (Linux and FreeBSD only).
+.SH SEE ALSO
+.BR files (1),
+.BR photos (1)

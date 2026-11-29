@@ -1,0 +1,38 @@
+.TH PASSKEY 8
+.SH NAME
+passkey \- check a credential or change the sign\-in data of an account
+.SH SYNOPSIS
+\fB/sbin/passkey\fR < \fIrequest\fR
+.SH DESCRIPTION
+\fBpasskey\fR is a helper of \fBsessiond\fR; it is not started by a user. It checks one credential of an account, or changes the file \fB/etc/passkey\fR, for the login and lock screens. It runs only as root (its real user ID; mode 0500, not set\-user\-ID), reads one request from standard input, does that one thing, and writes the answer to standard output. It reads nothing from its arguments or its environment; it clears its environment, turns off core dumps and sends its standard error to \fB/dev/null\fR.
+.PP
+Passwords and PINs are checked here with the library's \fBcrypt\fR only. Requests of the security key style are handed to \fBpasskey\-fido2\fR with the same request; while it runs \fBpasskey\fR ignores \fBSIGTERM\fR, \fBSIGHUP\fR and \fBSIGPIPE\fR and waits for it.
+.SH REQUEST
+A request is one field on each line, every line ended by a newline, the first line being the operation. The number of fields is fixed for each operation; there must be no control character other than the newline, and the request is at most 4096 bytes with at most 1024 bytes in a field. The operations and their fields after the operation word are:
+.SH OPERATIONS
+\fBauth\fR \fIname\fR \fIstyle\fR \fIsecret\fR: check a credential, the style being \fBpassword\fR, \fBpin\fR or \fBfido2\fR; \fBstyles\fR \fIname\fR: the styles the account can sign in with; \fBenrolled\fR \fIname\fR: the styles the account has set up; \fBenroll\-pin\fR \fIname\fR \fIpassword\fR \fIpin\fR: set the PIN (4 to 6 digits) after checking the password; \fBremove\-pin\fR \fIname\fR \fIpassword\fR; \fBset\-options\fR \fIname\fR \fIpassword\fR \fIkey\-pin\fR \fIkey\-touch\fR: whether a security key asks for its PIN and a touch; \fBset\-methods\fR \fIname\fR \fIpassword\fR \fImethods\fR: the sign\-in methods (\fBpassword\fR, \fBpin\fR, \fBfido2\fR, separated by commas).
+.PP
+The operations on a security key are done by \fBpasskey\-fido2\fR: \fBauth\-fido2\fR, \fBenroll\-fido2\fR, \fBremove\-fido2\fR, \fBkey\-info\fR, \fBkey\-set\-pin\fR, \fBkey\-change\-pin\fR, \fBkey\-reset\fR and \fBkey\-owner\fR; see its page.
+.SH ANSWER
+\fBstatus\fR lines may come first, then one line: \fBok uid=\fR\fIn\fR (with more data after it for some operations, such as \fBstyles=\fR\fIlist\fR) or \fBfail \fR\fIreason\fR. The reasons include \fBbad\-request\fR, \fBno\-such\-user\fR, \fBstyle\-off\fR (the method is turned off for the account), \fBbad\-secret\fR, \fBlocked\-account\fR, \fBnot\-enrolled\fR, \fBno\-key\fR, \fBbusy\fR and \fBinternal\fR.
+.SH FILES
+.TP
+/etc/passkey
+The records of the PINs, security keys and options of the accounts, read and written whole (at most 64 KiB). Its first line is \fB# zedBSD passkey 1\fR.
+.TP
+/usr/libexec/passkey\-fido2
+The program of the security key style.
+.SH EXIT STATUS
+.TP
+0
+\fBok\fR.
+.TP
+1
+\fBfail\fR.
+.TP
+2
+An internal error, or it was not run by root.
+.SH SEE ALSO
+.BR passkey-fido2 (8),
+.BR sessiond (8),
+.BR fidoctl (1)

@@ -1,0 +1,38 @@
+.TH LSUSB 1
+.SH NAME
+lsusb \- list the USB devices
+.SH SYNOPSIS
+\fBlsusb\fR [\fB\-tv\fR]
+.SH DESCRIPTION
+Write one line for each USB device the kernel knows, sorted by bus and address: \fBBus 001 Device 002: ID 0627:0001\fR, the vendor and product IDs in hexadecimal. A root hub is listed with device 000 and the words \fBroot hub\fR. There is no table of vendor and product names. The information is read from \fB/dev/system\fR.
+.SH OPTIONS
+.TP
+\fB\-t\fR
+Also write where the device is plugged in (the bus and the port on each hub from the root down, as \fB1\-2\-3\fR), its class, its speed (\fB1.5M\fR, \fB12M\fR, \fB480M\fR, \fB5000M\fR, \fB10000M\fR or \fBunknown\fR) and the driver bound to it.
+.TP
+\fB\-v\fR
+Also write the descriptor fields the kernel reports: the USB version and device version, the class, subclass and protocol, and the number of configurations and interfaces.
+.SH FILES
+.TP
+/dev/system
+The device through which the kernel reports its devices.
+.SH EXIT STATUS
+.TP
+0
+Success.
+.TP
+1
+The device could not be read.
+.TP
+2
+The usage was wrong.
+.SH EXAMPLES
+List the devices with their ports:
+.RS
+.EX
+lsusb \-t
+.EE
+.RE
+.SH SEE ALSO
+.BR lspci (1),
+.BR dmesg (8)

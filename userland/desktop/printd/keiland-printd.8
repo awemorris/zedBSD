@@ -1,0 +1,19 @@
+.TH KEILAND-PRINTD 8
+.SH NAME
+keiland-printd \- print daemon of the desktop
+.SH SYNOPSIS
+\fB/usr/libexec/keiland\-printd\fR
+.SH DESCRIPTION
+\fBkeiland\-printd\fR sends documents to printers over IPP and LPD. It is started by the print backend of the desktop and is not run by a user. It makes its spool, tells the backend where it is (\fBSPOOL\fR), and then reads commands from descriptor 3, one on a line, with the descriptors of the documents passed beside them:
+.PP
+\fBJOB \fR\fIjob\fR \fBipp|lpd\fR \fIhost\fR \fIport\fR \fIpath\-or\-queue\fR \fItitle\fR: print a document; \fBCANCEL \fR\fIjob\fR: stop a job; \fBNAME \fR\fIseq\fR \fIhost\fR \fIport\fR: ask an IPP printer its name; \fBBYE \fR\fIn\fR: end when \fIn\fR commands have been sent.
+.PP
+For each job it answers \fBACCEPTED\fR or \fBREJECTED\fR (after the copy into the spool), then \fBSTATE\fR lines as the job goes on, and \fBPATH\fR, \fBNAMED\fR and \fBIDLE \fR\fIn\fR (when nothing has been to do for a minute). One job is sent at a time to each printer and four in all. When descriptor 3 ends, or a line is not a command, or a \fBJOB\fR comes without its descriptor, the daemon ends at once: the jobs are stopped and the spool removed, and the backend starts another daemon.
+.SH FILES
+.TP
+descriptor 3
+The control connection of the backend.
+.SH SEE ALSO
+.BR lp (1),
+.BR lpr (1),
+.BR settings (1)

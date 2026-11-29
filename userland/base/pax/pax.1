@@ -1,0 +1,81 @@
+.TH PAX 1
+.SH NAME
+pax \- portable archive interchange
+.SH SYNOPSIS
+\fBpax\fR [\fB\-rv\fR] [\fB\-f\fR \fIarchive\fR] [\fB\-s\fR \fIreplacement\fR]... [\fIpattern\fR...]
+.br
+\fBpax\fR \fB\-w\fR [\fB\-av\fR] [\fB\-f\fR \fIarchive\fR] [\fB\-x\fR \fIformat\fR] [\fB\-p\fR \fIstring\fR] [\fB\-s\fR \fIreplacement\fR]... [\fIfile\fR...]
+.br
+\fBpax\fR \fB\-rw\fR [\fB\-v\fR] [\fB\-p\fR \fIstring\fR] [\fB\-s\fR \fIreplacement\fR]... \fIfile\fR... \fIdirectory\fR
+.SH DESCRIPTION
+\fBpax\fR reads, writes and lists archives, and copies a tree of files. The archive is in the \fBustar\fR format; a member whose name or size does not fit it is written with a \fBpax\fR extended header, and a reader also takes the long\-name headers of GNU \fBtar\fR.
+.PP
+With neither \fB\-r\fR nor \fB\-w\fR (list mode) the names of the members whose names match a \fIpattern\fR (all if there is none) are written. With \fB\-r\fR (read mode) the matching members are extracted into the current directory. With \fB\-w\fR (write mode) the \fIfile\fR operands, with the files under each directory, are written to the archive; the names are read from the operands, not from standard input. With both, each \fIfile\fR is copied into \fIdirectory\fR, as if it were written and then read.
+.SH OPTIONS
+.TP
+\fB\-r\fR
+Read an archive and extract the members that match a \fIpattern\fR. A member whose path is absolute or contains a \fB..\fR component is not extracted.
+.TP
+\fB\-w\fR
+Write the \fIfile\fR operands, and the files under each directory, as an archive.
+.TP
+\fB\-a\fR
+With \fB\-w\fR, append to an existing archive, which must be named with \fB\-f\fR and not standard output.
+.TP
+\fB\-f\fR \fIarchive\fR
+The archive (default standard input for reading, standard output for writing; \fB\-\fR also means that).
+.TP
+\fB\-x\fR \fIformat\fR
+The format to write: \fBustar\fR (the default) or \fBpax\fR.
+.TP
+\fB\-s\fR \fIreplacement\fR
+Change the names of the members with \fBed\fR\-style \fBs\fR command, \fB/\fR\fIold\fR\fB/\fR\fInew\fR\fB/\fR[\fBgp\fR]: \fIold\fR is a basic regular expression, \fBg\fR replaces every match, and the delimiter may be any character. May be given more than once.
+.TP
+\fB\-p\fR \fIstring\fR
+Keep attributes: the letter \fBp\fR keeps the permission bits, \fBm\fR the time of modification, and \fBe\fR both (and everything else the archive holds).
+.TP
+\fB\-v\fR
+Write the name of each member as it is read or written (a long listing in list mode).
+.SH EXIT STATUS
+.TP
+0
+Success.
+.TP
+1
+An error, for example a file or the archive could not be read, or a member could not be extracted.
+.TP
+2
+The usage was wrong.
+.SH EXAMPLES
+Write a directory to an archive:
+.RS
+.EX
+pax \-w \-f backup.pax project
+.EE
+.RE
+.PP
+List an archive:
+.RS
+.EX
+pax \-f backup.pax
+.EE
+.RE
+.PP
+Extract it:
+.RS
+.EX
+pax \-r \-f backup.pax
+.EE
+.RE
+.PP
+Copy a tree:
+.RS
+.EX
+pax \-rw project /mnt/copy
+.EE
+.RE
+.SH SEE ALSO
+.BR cp (1),
+.BR find (1),
+.BR compress (1),
+.BR zcat (1)

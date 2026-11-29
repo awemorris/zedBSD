@@ -1,0 +1,43 @@
+.TH FPGALOAD 8
+.SH NAME
+fpgaload \- program the programmable logic
+.SH SYNOPSIS
+\fBfpgaload\fR \fIfile.bit\fR
+.br
+\fBfpgaload\fR \fIfile.bin\fR
+.br
+\fBfpgaload\fR \fB\-\-status\fR | \fB\-\-enable\fR | \fB\-\-disable\fR
+.SH DESCRIPTION
+Write a bitstream into the programmable logic (an FPGA) through \fB/dev/fpga0\fR, or show, enable or disable the logic. A file is read whole, put in the order the configuration DMA takes, written to the device in blocks of 64 KiB and programmed; the logic is enabled by the programming. A \fB.bit\fR file is a header (the name of the design, the part, the date and the time) followed by the configuration data; a \fB.bin\fR file is the data alone. Only root can open the device. The data must contain the configuration sync word within its first 4096 bytes, and be whole 32\-bit words. When the file has been programmed, the number of bytes and the status are written.
+.PP
+\fB\-\-status\fR writes one line: \fBDONE\fR, \fBINIT\fR, \fBENABLED\fR, \fBPROGRAMMING\fR and \fBEMULATED\fR as 0 or 1, then \fBerror\fR, \fBdevcfg_status\fR and the window (\fBbase+size\fR) of the registers of the logic. \fB\-\-enable\fR enables logic that was written another way, over JTAG; \fB\-\-disable\fR disables it.
+.SH FILES
+.TP
+/dev/fpga0
+The device of the programmable logic.
+.SH EXIT STATUS
+.TP
+0
+Success.
+.TP
+1
+The device could not be opened or an operation failed, or the file is not a bitstream.
+.TP
+2
+The usage was wrong.
+.SH EXAMPLES
+Program the logic:
+.RS
+.EX
+fpgaload design.bit
+.EE
+.RE
+.PP
+Show the state:
+.RS
+.EX
+fpgaload \-\-status
+.EE
+.RE
+.SH SEE ALSO
+.BR fpgareg (8)

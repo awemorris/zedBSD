@@ -1,0 +1,51 @@
+.TH GLXTEST 1
+.SH NAME
+glxtest \- test OpenGL through GLX in an X window
+.SH SYNOPSIS
+\fBglxtest\fR [\fB\-\-size=\fR\fIwidth\fR\fBx\fR\fIheight\fR] [\fB\-\-frames=\fR\fIn\fR] [\fB\-\-delay\-ms=\fR\fIn\fR] [\fB\-\-token=\fR\fIname\fR] [\fB\-\-gl3\fR | \fB\-\-gl31\fR | \fB\-\-gl32\fR | \fB\-\-gl33\fR | \fB\-\-gl40\fR]
+.SH DESCRIPTION
+\fBglxtest\fR checks that the GLX extension of the X server and OpenGL work. It asks the server for GLX, its version and its strings, makes a window with a GL visual and a context, and draws a test scene (a strip, a texture, blending, depth and culling) in each frame, following the size of the window; the colors of the first frame are read back and checked.
+.PP
+With one of the version options the context is made with \fBglXCreateContextAttribsARB\fR for that version of OpenGL, after checking that a later version is refused and that an OpenGL 1.4 context reports its own version, and the scene is the one for that version: \fB\-\-gl3\fR is OpenGL 3.0 (and checks its forward\-compatible flag), \fB\-\-gl31\fR 3.1, \fB\-\-gl32\fR 3.2 (compatibility; a core profile is checked as well), \fB\-\-gl33\fR 3.3 (compatibility) and \fB\-\-gl40\fR 4.0 (the scene of 3.3 with the outcomes of 4.0 after it).
+.PP
+Each outcome is one line on standard output beginning with \fBGLXTEST\fR: \fBDONE\fR at a clean end, \fBSKIP\fR when the display gives an OpenGL 1.4 context but not the version asked for (its device lacks the features), and \fBFAILED\fR with what failed.
+.SH OPTIONS
+.TP
+\fB\-\-size=\fR\fIwidth\fR\fBx\fR\fIheight\fR
+The size of the window (default 640x400).
+.TP
+\fB\-\-frames=\fR\fIn\fR
+The number of frames, at most 1000000 (default 600).
+.TP
+\fB\-\-delay\-ms=\fR\fIn\fR
+The time between frames in milliseconds, at most 10000 (default 30).
+.TP
+\fB\-\-token=\fR\fIname\fR
+The name of the run written in the lines of output (default \fBglx\fR).
+.SH ENVIRONMENT
+.TP
+DISPLAY
+The X server to connect to.
+.SH EXIT STATUS
+.TP
+0
+\fBDONE\fR.
+.TP
+1
+\fBFAILED\fR.
+.TP
+2
+The usage was wrong.
+.TP
+3
+\fBSKIP\fR.
+.SH EXAMPLES
+Test an OpenGL 3.3 context for 100 frames:
+.RS
+.EX
+glxtest \-\-gl33 \-\-frames=100
+.EE
+.RE
+.SH SEE ALSO
+.BR zgears (1),
+.BR Xzed (1)

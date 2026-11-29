@@ -1,0 +1,31 @@
+.TH ZSHELL 1
+.SH NAME
+zshell \- taskbar for the Xzed X server
+.SH SYNOPSIS
+\fBzshell\fR
+.SH DESCRIPTION
+\fBzshell\fR draws a taskbar, 24 pixels high, at the bottom of the screen of the X server \fBXzed\fR. It has no options. The bar has a launcher mark at the left end, a button for each top\-level window (with the icon of the application and its name; up to 16), and a clock at the right end. The list of windows and the clock are renewed once a second.
+.PP
+A click with the left button on a button of a window hides the window if it is the one with the input focus, and otherwise shows it, raises it and gives it the focus. This is how a window hidden by the minimize button of \fBzwm\fR is shown again. The icons are small XPM files whose path the application gives to the server.
+.SH ENVIRONMENT
+.TP
+DISPLAY
+The X server to connect to.
+.SH EXIT STATUS
+.TP
+0
+The bar ended.
+.TP
+1
+The bar could not be started, for example the display could not be opened.
+.SH EXAMPLES
+Start the taskbar in a session:
+.RS
+.EX
+zshell &
+.EE
+.RE
+.SH SEE ALSO
+.BR Xzed (1),
+.BR zwm (1),
+.BR zterm (1)

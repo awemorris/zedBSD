@@ -1,0 +1,49 @@
+.TH TEXTEDIT 1
+.SH NAME
+textedit \- plain text editor of the desktop
+.SH SYNOPSIS
+\fBtextedit\fR [\fB\-\-display=\fR\fIname\fR] [\fB\-\-font=\fR\fIpath\fR] [\fB\-\-fallback\-font=\fR\fIpath\fR] [\fB\-\-ui\-font=\fR\fIpath\fR] [\fB\-\-width=\fR\fIn\fR] [\fB\-\-height=\fR\fIn\fR] [\fB\-\-timeout\-s=\fR\fIn\fR] [\fIfile\fR]
+.SH DESCRIPTION
+\fBtextedit\fR edits plain UTF\-8 text in a window of the desktop. The \fIfile\fR is opened from the command line (a path that does not exist is made by the first save) or with File > Open. The menus are File (New, Open, Open Recent, Save, Save As, Close), Edit (Undo, Redo, Cut, Copy, Paste, Select All, Find, Find Next, Find Previous), View (Line Numbers, Word Wrap, Bigger Text, Smaller Text, Actual Size) and Help, with the usual keys: \fBCtrl+N\fR, \fBCtrl+O\fR, \fBCtrl+S\fR, \fBCtrl+W\fR, \fBCtrl+Z\fR, \fBCtrl+Shift+Z\fR, \fBCtrl+X\fR, \fBCtrl+C\fR, \fBCtrl+V\fR, \fBCtrl+A\fR, \fBCtrl+G\fR and \fBCtrl+Shift+G\fR. Text can be dropped on the window. Save As starts with the folder of the document (or the home folder) and the name \fBUntitled.txt\fR for a new document.
+.PP
+The outcome is written as one line to standard error: \fBTEXTEDIT DONE\fR with the reason, or \fBTEXTEDIT FAILED\fR naming what failed; \fBTEXTEDIT READY\fR says that the first frame is shown. These lines are for tests.
+.SH OPTIONS
+.TP
+\fB\-\-display=\fR\fIname\fR
+The compositor's socket to connect to.
+.TP
+\fB\-\-font=\fR\fIpath\fR
+The font of the text (default \fB/usr/share/fonts/keiland\-mono.ttf\fR).
+.TP
+\fB\-\-fallback\-font=\fR\fIpath\fR
+The font for the characters the first lacks (default \fB/usr/share/fonts/keiland\-fallback.ttf\fR).
+.TP
+\fB\-\-ui\-font=\fR\fIpath\fR
+The font of the interface (default \fB/usr/share/fonts/keiland.ttf\fR).
+.TP
+\fB\-\-width=\fR\fIn\fR, \fB\-\-height=\fR\fIn\fR
+The size of the window, at most 8192 and at least 320 by 240 (default 900x680).
+.TP
+\fB\-\-timeout\-s=\fR\fIn\fR
+Close the window after this many seconds, at most 86400. It is for tests.
+.SH EXIT STATUS
+.TP
+0
+The window was closed.
+.TP
+1
+The application could not be started.
+.TP
+2
+The usage was wrong.
+.SH EXAMPLES
+Edit a file:
+.RS
+.EX
+textedit notes.txt
+.EE
+.RE
+.SH SEE ALSO
+.BR files (1),
+.BR vi (1),
+.BR emacs (1)

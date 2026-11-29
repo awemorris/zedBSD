@@ -1,0 +1,61 @@
+.TH LOCALE 1
+.SH NAME
+locale \- get locale\-specific information
+.SH SYNOPSIS
+\fBlocale\fR [\fB\-ck\fR] [\fIname\fR...]
+.br
+\fBlocale\fR \fB\-a\fR
+.br
+\fBlocale\fR \fB\-m\fR
+.SH DESCRIPTION
+With no operand, write the environment of the locale: \fBLANG\fR, each of the six categories \fBLC_CTYPE\fR, \fBLC_NUMERIC\fR, \fBLC_TIME\fR, \fBLC_COLLATE\fR, \fBLC_MONETARY\fR and \fBLC_MESSAGES\fR (the value of the variable if it is set, else the name of the locale in effect), and \fBLC_ALL\fR. With operands, each \fIname\fR is a category, whose keywords are all written, or a keyword, whose value is written. A value is written in double quotes; the grouping keywords are written as numbers separated by semicolons and the numeric keywords as numbers. The locale of the environment is selected first; if that fails \fBlocale\fR stops with an error.
+.PP
+The keywords of each category are those of the locale definition read by \fBlocaledef\fR: for example \fBdecimal_point\fR and \fBthousands_sep\fR (LC_NUMERIC), \fBd_fmt\fR, \fBt_fmt\fR, \fBday[0]\fR to \fBday[6]\fR and \fBmon[0]\fR to \fBmon[11]\fR (LC_TIME), \fBcurrency_symbol\fR (LC_MONETARY), \fByesexpr\fR and \fBnoexpr\fR (LC_MESSAGES), and \fBcharmap\fR (LC_CTYPE).
+.SH OPTIONS
+.TP
+\fB\-a\fR
+Write the names of the locales available: \fBC\fR, \fBC.UTF\-8\fR and \fBPOSIX\fR, and the entries of the locale directory (the one named by \fBLOCPATH\fR if it names a single directory, else \fB/usr/share/locale\fR), sorted.
+.TP
+\fB\-m\fR
+Write the names of the character maps: \fBUS\-ASCII\fR and \fBUTF\-8\fR.
+.TP
+\fB\-c\fR
+Write the name of the category before its values.
+.TP
+\fB\-k\fR
+Write the name of the keyword before each value (\fBkeyword=value\fR).
+.SH ENVIRONMENT
+.TP
+LANG, LC_ALL, LC_CTYPE, LC_NUMERIC, LC_TIME, LC_COLLATE, LC_MONETARY, LC_MESSAGES
+Choose the locale.
+.TP
+LOCPATH
+The directory searched by \fB\-a\fR, and by the programs that select a locale.
+.SH EXIT STATUS
+.TP
+0
+Success.
+.TP
+1
+The locale could not be selected, or a name is neither a category nor a keyword.
+.TP
+2
+The usage was wrong.
+.SH EXAMPLES
+Write the decimal point:
+.RS
+.EX
+locale \-k decimal_point
+.EE
+.RE
+.PP
+Write the names of the locales:
+.RS
+.EX
+locale \-a
+.EE
+.RE
+.SH SEE ALSO
+.BR localedef (1),
+.BR gettext (1),
+.BR iconv (1)

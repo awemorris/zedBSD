@@ -1,0 +1,55 @@
+.TH MONITOR 1
+.SH NAME
+monitor \- system monitor of the desktop
+.SH SYNOPSIS
+\fBmonitor\fR [\fB\-\-source=auto\fR | \fBsystem\fR | \fBsim\fR | \fBreplay:\fR\fIfile\fR] [\fB\-\-seed=\fR\fIn\fR] [\fB\-\-period\-ms=\fR\fIn\fR] [\fB\-\-fps=\fR\fIn\fR] [\fB\-\-size=\fR\fIw\fR\fBx\fR\fIh\fR] [\fB\-\-cpus=\fR\fIn\fR] [\fB\-\-gpus=\fR\fIn\fR] [\fB\-\-calm\fR] [\fB\-\-clock=fixed:\fR\fIms\fR] [\fB\-\-range=\fR\fIn\fR] [\fB\-\-timeout\-s=\fR\fIn\fR] [\fB\-\-token=\fR\fIname\fR]
+.SH DESCRIPTION
+\fBmonitor\fR shows the CPU, GPU, memory, network and disks of the machine as plates in layers, with the state of the system graded at the center, in a window of the desktop drawn with Vulkan. The samples are taken by the compositor and given to the program through \fBlibkeiland\fR. A value the system does not give (the frequency of the CPU, the use and the temperature of a virtual GPU, and so on) is shown as 0, not as a stand\-in, and the rules never grade the system by such a field. A frame is drawn only after the compositor has shown the last, so a hidden window costs nothing. The log on standard output (\fBZMON\fR lines) is what the tests read.
+.SH OPTIONS
+.TP
+\fB\-\-source=\fR\fIsource\fR
+Where the data comes from: \fBsystem\fR (the machine), \fBsim\fR (a simulation, which makes values up), \fBreplay:\fR\fIfile\fR (a recording), or \fBauto\fR (the default: the machine).
+.TP
+\fB\-\-seed=\fR\fIn\fR
+The seed of the simulation.
+.TP
+\fB\-\-period\-ms=\fR\fIn\fR
+The time between samples in milliseconds (at least 100).
+.TP
+\fB\-\-fps=\fR\fIn\fR
+The frames per second of the animation, 1 to 60.
+.TP
+\fB\-\-size=\fR\fIw\fR\fBx\fR\fIh\fR
+The size of the window (default 1200x760).
+.TP
+\fB\-\-cpus=\fR\fIn\fR, \fB\-\-gpus=\fR\fIn\fR
+The number of CPUs and GPUs of the simulation.
+.TP
+\fB\-\-calm\fR
+Make the simulation steady.
+.TP
+\fB\-\-clock=fixed:\fR\fIms\fR
+Stop the clock at \fIms\fR after playing the source up to it, so that the picture is the same every run.
+.TP
+\fB\-\-range=\fR\fIn\fR
+The time range shown, 0 to 3 (default 1).
+.TP
+\fB\-\-timeout\-s=\fR\fIn\fR
+Close the window after this many seconds.
+.TP
+\fB\-\-token=\fR\fIname\fR
+A name written in the lines of the log.
+.SH EXIT STATUS
+.TP
+0
+The window was closed.
+.TP
+1
+The application could not be started.
+.TP
+2
+The usage was wrong.
+.SH SEE ALSO
+.BR top (1),
+.BR ps (1),
+.BR displayctl (1)

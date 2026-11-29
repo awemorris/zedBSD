@@ -1,0 +1,40 @@
+.TH ZWM 1
+.SH NAME
+zwm \- window manager for the Xzed X server
+.SH SYNOPSIS
+\fBzwm\fR [\fIcommand\fR [\fIargument\fR...]]
+.SH DESCRIPTION
+\fBzwm\fR is a small window manager for the X server \fBXzed\fR. It puts a frame with a title bar around each window an application opens, and draws the background of the root window. If a \fIcommand\fR is given it is started (by \fBfork\fR and \fBexecve\fR, with the environment) after the background is drawn, so a session can start its first program with the window manager.
+.PP
+In the frame, a press of the left button on a window raises and activates it; a press on the title bar and a drag moves the window; a drag from the edge or corner of the frame resizes it (the cursor shows the edge); and the minimize button, near the right end of the title bar, hides the window (the taskbar \fBzshell\fR shows it again). The title bar also has buttons for maximizing and closing.
+.SH BACKGROUND
+The background is the picture \fB\fIdirectory\fB/\fIwidth\fBx\fIheight\fB.ppm\fR for the size of the root window; the directory is \fB/usr/share/zwm/backgrounds\fR, which holds pictures for 640x480, 800x600, 1024x768 and 1920x1080, unless \fBbackground_dir\fR in the configuration file names another. If there is no picture for the size, the XPM file named by \fBbackground\fR in the configuration file is used. If neither can be loaded a message is written to standard error.
+.SH ENVIRONMENT
+.TP
+DISPLAY
+The X server to connect to.
+.SH FILES
+.TP
+/etc/Xzed/zwm.conf
+The configuration file: lines \fBbackground_dir=\fR\fIdirectory\fR and \fBbackground=\fR\fIxpm file\fR.
+.TP
+/usr/share/zwm/backgrounds
+The pictures of the background.
+.SH EXIT STATUS
+.TP
+0
+The connection to the server ended.
+.TP
+1
+The display could not be opened.
+.SH EXAMPLES
+Start the window manager and a terminal:
+.RS
+.EX
+zwm /bin/zterm
+.EE
+.RE
+.SH SEE ALSO
+.BR Xzed (1),
+.BR zshell (1),
+.BR zterm (1)

@@ -1,0 +1,89 @@
+.TH TABS 1
+.SH NAME
+tabs \- set the tab stops of a terminal
+.SH SYNOPSIS
+\fBtabs\fR [\fB\-T\fR \fIterminal\fR] [\fB\-\fR\fIn\fR | \fB\-a\fR | \fB\-a2\fR | \fB\-c\fR | \fB\-c2\fR | \fB\-c3\fR | \fB\-f\fR | \fB\-p\fR | \fB\-s\fR | \fB\-u\fR]
+.br
+\fBtabs\fR [\fB\-T\fR \fIterminal\fR] \fIlist\fR
+.SH DESCRIPTION
+Clear the tab stops of the terminal on standard output and set new ones, by writing the capabilities \fBtbc\fR, \fBcuf\fR and \fBhts\fR of its description: the cursor is moved to each stop and a stop set there. With no operand the stops are set at every eighth column. A stop at a column past the width of the terminal is not set. The width is the value of \fBCOLUMNS\fR if it is a number, else the width of the terminal on standard output, else \fBcols\fR of its description, else 80 (at most 4096).
+.SH OPTIONS
+.TP
+\fB\-T\fR \fIterminal\fR
+The terminal type (default the value of \fBTERM\fR, or \fBvt100\fR if it is not set).
+.TP
+\fB\-0\fR to \fB\-9\fR
+Stops every \fIn\fR columns (\fB\-0\fR sets none).
+.TP
+\fB\-a\fR
+1, 10, 16, 36, 72 (assembler).
+.TP
+\fB\-a2\fR
+1, 10, 16, 40, 72 (assembler).
+.TP
+\fB\-c\fR
+1, 8, 12, 16, 20, 55 (COBOL).
+.TP
+\fB\-c2\fR
+1, 6, 10, 14, 49 (COBOL).
+.TP
+\fB\-c3\fR
+1, 6, 10, 14, 18, 22, 26, 30, 34, 38, 42, 46, 50, 54, 58, 62, 67 (COBOL).
+.TP
+\fB\-f\fR
+1, 7, 11, 15, 19, 23 (FORTRAN).
+.TP
+\fB\-p\fR
+1, 5, 9, 13 and on every four columns to 61 (PL/I).
+.TP
+\fB\-s\fR
+1, 10, 55 (SNOBOL).
+.TP
+\fB\-u\fR
+1, 12, 20, 44 (UNIVAC assembler).
+.SH OPERANDS
+.TP
+\fIlist\fR
+Columns in increasing order, separated by commas or blanks, in one operand or several. A number with a \fB+\fR before it is relative to the column before it. The first column is 1.
+.SH ENVIRONMENT
+.TP
+COLUMNS
+The width of the terminal.
+.TP
+TERM
+The terminal type.
+.TP
+TERMINFO
+The directory of the terminal descriptions (default \fB/lib/terminfo\fR).
+.SH EXIT STATUS
+.TP
+0
+Success.
+.TP
+1
+The terminal cannot be programmed for tab stops.
+.TP
+2
+The usage was wrong or the list is not in increasing order.
+.TP
+3
+The terminal is not known.
+.SH EXAMPLES
+Stops every four columns:
+.RS
+.EX
+tabs \-4
+.EE
+.RE
+.PP
+Stops at columns 9, 17 and 25:
+.RS
+.EX
+tabs 9,+8,+8
+.EE
+.RE
+.SH SEE ALSO
+.BR tput (1),
+.BR expand (1),
+.BR unexpand (1),
+.BR stty (1)

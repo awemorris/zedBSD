@@ -1,0 +1,36 @@
+.TH ICONV 1
+.SH NAME
+iconv \- convert text from one encoding to another
+.SH SYNOPSIS
+\fBiconv\fR [\fB\-f\fR \fIfromcode\fR] [\fB\-t\fR \fItocode\fR] [\fIfile\fR...]
+.SH DESCRIPTION
+Copy each \fIfile\fR, or standard input if there is none or the name is \fB\-\fR, to standard output, converting it from \fIfromcode\fR to \fItocode\fR. Only UTF\-8 is available (the names \fBUTF\-8\fR, \fButf\-8\fR, \fBUTF8\fR and \fButf8\fR), so this is a check: the input is copied and a byte sequence that is not valid UTF\-8 is an error (the lead byte and the continuation bytes are checked). Any other encoding name is refused with \fBonly UTF\-8 is available\fR.
+.PP
+The options must come before the files.
+.SH OPTIONS
+.TP
+\fB\-f\fR \fIfromcode\fR
+The encoding of the input (default \fBUTF\-8\fR).
+.TP
+\fB\-t\fR \fItocode\fR
+The encoding of the output (default \fBUTF\-8\fR).
+.SH EXIT STATUS
+.TP
+0
+Success.
+.TP
+1
+A file could not be read, the input is not valid UTF\-8, or the output failed.
+.TP
+2
+An encoding other than UTF\-8 was named.
+.SH EXAMPLES
+Check that a file is UTF\-8:
+.RS
+.EX
+iconv \-f UTF\-8 \-t UTF\-8 notes.txt > /dev/null
+.EE
+.RE
+.SH SEE ALSO
+.BR locale (1),
+.BR od (1)

@@ -1,0 +1,37 @@
+.TH RDP 1
+.SH NAME
+rdp \- remote desktop client
+.SH SYNOPSIS
+\fBrdp\fR [\fB\-\-width=\fR\fIw\fR] [\fB\-\-height=\fR\fIh\fR] [\fB\-\-domain=\fR\fIdomain\fR] [\fB\-\-password=\fR\fIpassword\fR] [[\fIdomain\fR\fB\e\fR]\fIuser\fR\fB@\fR]\fIhost\fR[\fB:\fR\fIport\fR]
+.SH DESCRIPTION
+\fBrdp\fR opens a window showing the desktop of another computer through the Remote Desktop Protocol, and sends the keyboard and pointer to it. The target is a host name or address, with an optional user (and domain) and port (default 3389); the form \fBrdp://\fR\fItarget\fR is also accepted. The title of the window is \fBRDP:\fR and the host.
+.SH OPTIONS
+.TP
+\fB\-\-width=\fR\fIw\fR
+The width of the window and of the remote screen, 320 to 7680 (default 1280). A value outside the range is ignored.
+.TP
+\fB\-\-height=\fR\fIh\fR
+The height, 200 to 4320 (default 720). A value outside the range is ignored.
+.TP
+\fB\-\-domain=\fR\fIdomain\fR
+The domain of the user.
+.TP
+\fB\-\-password=\fR\fIpassword\fR
+The password. Note that a password on the command line is visible to other users in the list of processes.
+.SH EXIT STATUS
+.TP
+0
+The window was closed.
+.TP
+1
+The usage was wrong, or the window or the session could not be started.
+.SH EXAMPLES
+Connect to a computer:
+.RS
+.EX
+rdp \-\-width=1920 \-\-height=1080 awe@desk.example:3390
+.EE
+.RE
+.SH SEE ALSO
+.BR rdpd (8),
+.BR dispsink (1)

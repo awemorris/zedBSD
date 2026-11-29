@@ -1,0 +1,46 @@
+.TH IMAGEVIEW 1
+.SH NAME
+imageview \- image viewer of the desktop
+.SH SYNOPSIS
+\fBimageview\fR [\fB\-\-display=\fR\fIname\fR] [\fB\-\-font=\fR\fIpath\fR] [\fB\-\-width=\fR\fIn\fR] [\fB\-\-height=\fR\fIn\fR] [\fB\-\-fullscreen\fR] [\fB\-\-timeout\-s=\fR\fIn\fR] [\fIfile\fR | \fIfolder\fR]
+.SH DESCRIPTION
+\fBimageview\fR shows PNG, JPEG and GIF images in a window of the desktop, decoded on the CPU and drawn with Vulkan. With a \fIfile\fR it opens it, and the other images of its folder can be gone through; with a \fIfolder\fR it goes through the images in it. File > Open (\fBCtrl+O\fR) opens another. The menus are File (Open, Open With, Move to Trash, Close, Quit), View (Fit to Window, Actual Size, Zoom In, Zoom Out, Rotate Right, Rotate Left, Play Animation, Full Screen, Slideshow), Go (Previous, Next, First and Last Image) and Help. An animated GIF plays when Play Animation is on. A touch screen is supported (pinch to zoom, swipe to go on).
+.PP
+The outcome is written as one line to standard error: \fBIMAGEVIEW DONE\fR with the reason, or \fBIMAGEVIEW FAILED\fR naming what failed; \fBIMAGEVIEW READY\fR says that the first frame is shown. These lines are for tests. \fBIMAGEVIEW SHOW\fR names each image shown.
+.SH OPTIONS
+.TP
+\fB\-\-display=\fR\fIname\fR
+The compositor's socket to connect to.
+.TP
+\fB\-\-font=\fR\fIpath\fR
+The font (default \fB/usr/share/fonts/keiland.ttf\fR).
+.TP
+\fB\-\-width=\fR\fIn\fR, \fB\-\-height=\fR\fIn\fR
+The size of the window, at most 8192 and at least 320 by 240 (default 1000x720).
+.TP
+\fB\-\-fullscreen\fR
+Open in full screen.
+.TP
+\fB\-\-timeout\-s=\fR\fIn\fR
+Close the window after this many seconds, at most 86400. It is for tests.
+.SH EXIT STATUS
+.TP
+0
+The window was closed.
+.TP
+1
+The application could not be started.
+.TP
+2
+The usage was wrong.
+.SH EXAMPLES
+Look at the pictures of a folder:
+.RS
+.EX
+imageview ~/Pictures
+.EE
+.RE
+.SH SEE ALSO
+.BR photos (1),
+.BR files (1),
+.BR pdfviewer (1)
