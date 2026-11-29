@@ -765,7 +765,7 @@ external_queue_family_chain(
 			video->videoCodecOperations = physical->queue_video_operations[family];
 		}
 
-		/* A family that decodes video reports its operations' result status (ws083-p008); the others do not. */
+		/* A family that decodes video reports its operations' result status; the others do not. */
 		if (next->sType == VK_STRUCTURE_TYPE_QUEUE_FAMILY_QUERY_RESULT_STATUS_PROPERTIES_KHR) {
 			status = (VkQueueFamilyQueryResultStatusPropertiesKHR *)next;
 			status->queryResultStatusSupport = VK_FALSE;

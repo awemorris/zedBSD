@@ -121,6 +121,8 @@ terminal_key_bytes(
 	case KEY_ESC:
 		return keys_copy("\033", bytes, size);
 	case KEY_BACKSPACE:
+		if ((modifiers & TERMINAL_MODIFIER_ALT) != 0U)
+			return keys_copy("\033\177", bytes, size);
 		return keys_copy("\177", bytes, size);
 	case KEY_TAB:
 		return keys_copy("\t", bytes, size);

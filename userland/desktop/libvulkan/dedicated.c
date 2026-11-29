@@ -6,7 +6,7 @@
  */
 
 /*
- * The check of a dedicated import of an image capability (ws103-p003).
+ * The check of a dedicated import of an image capability.
  *
  * An importer names the image it will bind to the imported memory
  * (VK_KHR_dedicated_allocation).  The kernel returned its own description of

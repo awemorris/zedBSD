@@ -57,7 +57,8 @@ enum edit_key {
 	EDIT_RIGHT,
 	EDIT_HOME,
 	EDIT_END,
-	EDIT_DELETE
+	EDIT_DELETE,
+	EDIT_KILL_WORD
 };
 
 /*
@@ -840,9 +841,15 @@ escape_key(
 	unsigned char byte;
 	ssize_t received;
 
-	/* A sequence the keys send starts with ESC [. */
+	/* Alt+Backspace (ESC DEL or ESC BS) kills the word before the cursor. */
 	received = read(STDIN_FILENO, &byte, 1);
-	if (received != 1 || byte != '[')
+	if (received != 1)
+		return EDIT_NONE;
+	if (byte == 0x7fU || byte == 0x08U)
+		return EDIT_KILL_WORD;
+
+	/* A sequence the keys send starts with ESC [. */
+	if (byte != '[')
 		return EDIT_NONE;
 
 	/* The letter or digit after the bracket names the key. */
@@ -879,6 +886,30 @@ escape_key(
 	return EDIT_DELETE;
 }
 
+/* Returns where the word before a position starts for emacs backward-kill-word. */
+static size_t
+emacs_word_backward(
+	const struct edit_line *edit,
+	size_t position)
+{
+	unsigned char ch;
+
+	/* Skip non-word characters before the cursor, then word characters. */
+	while (position > 0U) {
+		ch = (unsigned char)(*edit->text)[position - 1U];
+		if (vi_class((char)ch, 0) == 1 || ch >= 0x80U)
+			break;
+		position--;
+	}
+	while (position > 0U) {
+		ch = (unsigned char)(*edit->text)[position - 1U];
+		if (vi_class((char)ch, 0) != 1 && ch < 0x80U)
+			break;
+		position--;
+	}
+	return position;
+}
+
 /* Carries out an editing key of emacs mode; returns 0 without memory. */
 static int
 emacs_edit_key(
@@ -886,6 +917,7 @@ emacs_edit_key(
 	enum edit_key key)
 {
 	HIST_ENTRY *entry;
+	size_t start;
 	int replaced;
 
 	/* Chooses what the key does. */
@@ -904,6 +936,10 @@ emacs_edit_key(
 		break;
 	case EDIT_DELETE:
 		line_delete(edit, *edit->point, char_next(*edit->text, *edit->length, *edit->point));
+		break;
+	case EDIT_KILL_WORD:
+		start = emacs_word_backward(edit, *edit->point);
+		line_delete(edit, start, *edit->point);
 		break;
 	case EDIT_UP:
 		/* The older entry replaces the line, with the cursor at its end. */

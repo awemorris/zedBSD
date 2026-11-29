@@ -6,7 +6,7 @@
  */
 
 /*
- * libwayland-egl: the Wayland EGL window (WS068 p002).
+ * libwayland-egl: the Wayland EGL window.
  *
  * The window only remembers a surface and a size; libEGL makes the
  * swapchain for the surface and remakes it when the size changes.

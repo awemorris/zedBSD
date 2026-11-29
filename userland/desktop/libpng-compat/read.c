@@ -6,14 +6,14 @@
  */
 
 /*
- * Reading PNG with libpng's simplified API (ws071-p010, the read half of
- * ws035-p041).  The file's chunks are checked (their CRCs) and read at the
- * start; the pixels are decompressed (libz-compat), unfiltered and turned
- * into the caller's 8-bit format when the image is finished.
+ * Reading PNG with libpng's simplified API.  The file's chunks are
+ * checked (their CRCs) and read at the start; the pixels are
+ * decompressed (libz-compat), unfiltered and turned into the caller's
+ * 8-bit format when the image is finished.
  *
- * Every colour type and bit depth is read, including Adam7 interlacing.
- * 16-bit components keep their high byte.  Alpha is straight
- * (not premultiplied), as libpng gives it.
+ * Every colour type and bit depth is read, including Adam7
+ * interlacing.  16-bit components keep their high byte.  Alpha is
+ * straight (not premultiplied), as libpng gives it.
  */
 
 #include <compat/png/png.h>

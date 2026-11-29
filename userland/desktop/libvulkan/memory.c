@@ -758,7 +758,7 @@ memory_import_fd(
 	/*
 	 * An import for one named image is checked against the kernel's record of
 	 * an image capability, which an allocation capability does not have, so
-	 * only an image capability is taken for it (ws103-p004).
+	 * only an image capability is taken for it.
 	 */
 	dedicated = memory_dedicated_image(info);
 	if (dedicated != VK_NULL_HANDLE) {
@@ -866,14 +866,15 @@ memory_import_fd(
 }
 
 /*
- * Imports the allocation of an exported image capability as device memory.
- * The kernel checks the device and returns the image's description; the
- * requested memory type must be the image's and the requested size must fit
- * its allocation.  The caller binds its own image of the described layout.
- * The import must be a dedicated one (VkMemoryDedicatedAllocateInfo naming an
- * image), checked against that image, so that a description a client claims
- * cannot make the importer read the allocation as another image
- * (ws103-p003, p004), and only that image may then be bound to the memory.
+ * Imports the allocation of an exported image capability as device
+ * memory.  The kernel checks the device and returns the image's
+ * description; the requested memory type must be the image's and the
+ * requested size must fit its allocation.  The caller binds its own
+ * image of the described layout.  The import must be a dedicated one
+ * (VkMemoryDedicatedAllocateInfo naming an image), checked against
+ * that image, so that a description a client claims cannot make the
+ * importer read the allocation as another image, and only that image
+ * may then be bound to the memory.
  */
 static VkResult
 memory_import_image_fd(
@@ -1327,8 +1328,7 @@ memory_export(
 	 * No export maps a CPU view here: vkMapMemory asks for the mmap token
 	 * when the application maps the memory.  The kernel then knows which
 	 * allocations a process can write behind the GPU's back, so that one
-	 * never mapped (an optimal image, say) can keep its converted texture
-	 * (ws141-p013).
+	 * never mapped (an optimal image, say) can keep its converted texture.
 	 */
 	allocation->view_bytes = (size_t)bytes;
 	vulkan_context_unlock(context);

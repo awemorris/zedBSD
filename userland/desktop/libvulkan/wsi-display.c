@@ -41,59 +41,72 @@ struct wsi_display_connection {
 };
 
 /*
- * One overlay-plane present held back for the primary present that shows it
- * (ws214-p004): a change between shown and hidden, or a later present to a
- * plane that already has one, which then replaces it.
+ * One overlay-plane present held back for the primary present that
+ * shows it: a change between shown and hidden, or a later present to
+ * a plane that already has one, which then replaces it.
  *
- * display_overlay_mutex protects it.  A held image carries one hold, which
- * goes back when the change is replaced or dropped and passes to the plane
- * when a commit records it.
+ * display_overlay_mutex protects it.  A held image carries one hold,
+ * which goes back when the change is replaced or dropped and passes
+ * to the plane when a commit records it.
  */
 struct wsi_display_hold {
 	VkBool32 held;
+
 	/* The image's pixels are complete; only a ready change goes to the output. */
 	VkBool32 ready;
+
 	VkBool32 shown;
 	struct wsi_display_image *image;
 	VkRect2D source;
 	VkRect2D destination;
 	uint64_t serial;
+
 	/*
 	 * The first primary ticket that takes the change: the tickets given
 	 * before the first change of the hold, plus one.  A replacement keeps
 	 * it, and the deadline, of the change it replaces.
 	 */
 	uint64_t min_primary;
+
 	/* The monotonic time after which, with no primary present to take it, the change is committed alone. */
 	uint64_t deadline;
+
 	/* The serial of the chain that presented it. */
 	uint64_t owner;
+
 	/* The monotonic time the present was called, for the overlay log. */
 	uint64_t call_ns;
 };
 
 /*
- * One overlay plane of a claimed output, as this library has asked for it
- * (ws214-p004).  display_overlay_mutex protects every field.
+ * One overlay plane of a claimed output, as this library has asked
+ * for it..  display_overlay_mutex protects every field.
  */
 struct wsi_display_overlay {
 	/* The lease of the surface presenting on the plane, or NULL. */
 	struct wsi_display_lease *lease;
+
 	/* The image the output's recorded state shows, which carries one hold. */
 	struct wsi_display_image *front;
+
 	/* Images a recorded state replaced, each holding until its record is adopted. */
 	struct wsi_display_image *retiring;
 	struct wsi_display_hold hold;
+
 	/* The rectangles of the last shown present, used by a present that names none. */
 	VkRect2D source;
 	VkRect2D destination;
 	VkBool32 placed;
+
 	/* The last serial given to a present of the plane; serials restart with the claim, as the kernel's do. */
 	uint64_t serial;
+
 	/* The highest serial sent to the output: a commit with a lower one is dropped without asking. */
 	uint64_t recorded_serial;
+
 	/* Whether the plane shows once every present decided outside the hold is recorded. */
 	VkBool32 shown;
+
 	/* The chain whose held change was dropped, and what it reports from then on. */
 	uint64_t failed_owner;
 	VkResult failed_error;
@@ -114,27 +127,35 @@ struct wsi_display_plane {
 	VkBool32 completion_used;
 	uint32_t plane;
 	uint32_t references;
+
 	/* The output's mode generation the claim was made for, which every commit names. */
 	uint64_t generation;
+
 	/*
 	 * The last ticket given to a primary present (atomically, under the
 	 * swapchain mutex); a held overlay change takes this plus one as its
 	 * min_primary.
 	 */
 	_Alignas(8) uint64_t primary_issued;
+
 	/* The highest record number the output reported adopted with every lower one (display_overlay_mutex). */
 	uint64_t adopted;
+
 	/* One refresh period of the claimed mode, in nanoseconds. */
 	uint64_t refresh_ns;
+
 	/* The output's overlay planes (1 to overlay_count), zero when it has none. */
 	uint32_t overlay_count;
+
 	struct wsi_display_overlay overlays[GPU_DISPLAY_OVERLAY_MAX];
+
 	/*
 	 * The thread that commits a held change alone when no primary present
 	 * takes it in time: started with the first held change, stopped and
 	 * joined by the final release (display_overlay_mutex).
 	 */
 	pthread_t watcher;
+
 	VkBool32 watching;
 	VkBool32 watch_stop;
 };
@@ -150,15 +171,19 @@ struct wsi_display_image {
 	struct wsi_display_connection *connection;
 	struct gpu_resource_import imported;
 	uint32_t holds;
+
 	/*
 	 * An overlay plane's image (ws214-p004): its plane (1 and up, zero for
 	 * any other image) and claim.  Its holds, and the two retiring fields,
 	 * are protected by display_overlay_mutex rather than display_mutex.
 	 */
 	uint32_t overlay;
+
 	struct wsi_display_plane *claim;
+
 	/* While the image is retiring: the next retiring image and the record number whose adoption frees it. */
 	struct wsi_display_image *retire_next;
+
 	uint64_t retire_sequence;
 };
 
@@ -173,10 +198,13 @@ struct wsi_display_lease {
 	uint64_t storage_bytes;
 	struct gpu_scanout_constraints constraints;
 	uint32_t references;
+
 	/* A cursor-plane lease borrows its output's primary claim. */
 	VkBool32 cursor;
+
 	/* An overlay-plane lease borrows it too; this is its plane (1 and up), zero for any other lease. */
 	uint32_t overlay;
+
 	/*
 	 * Where the cursor was last shown, and the ticket of the present that
 	 * showed it last (zero before the first); display_cursor_mutex protects
@@ -202,20 +230,21 @@ static pthread_mutex_t display_event_mutex = PTHREAD_MUTEX_INITIALIZER;
 
 /*
  * Serializes the cursor presents of every cursor-plane lease: their
- * position, applied ticket, and the frame and sequence of their chains.
- * It is never held together with display_mutex, so a cursor is set and
- * moved while a primary present holds display_mutex for its synchronized
- * selection (ws141-p016 (B) review-B5).  A lease's other fields do not
- * change while a swapchain holds it.
+ * position, applied ticket, and the frame and sequence of their
+ * chains.  It is never held together with display_mutex, so a cursor
+ * is set and moved while a primary present holds display_mutex for
+ * its synchronized selection.  A lease's other fields do not change
+ * while a swapchain holds it.
  */
 static pthread_mutex_t display_cursor_mutex = PTHREAD_MUTEX_INITIALIZER;
 
 /*
- * Serializes every overlay plane's state, held changes and overlay image
- * holds (ws214-p004), and each overlay commit from the decision that names
- * its serial to the record, so the output records overlay states in the
- * order they were decided.  It may be taken while display_mutex is held,
- * never the other way round, and it is never held with display_cursor_mutex.
+ * Serializes every overlay plane's state, held changes and overlay
+ * image holds, and each overlay commit from the decision that names
+ * its serial to the record, so the output records overlay states in
+ * the order they were decided.  It may be taken while display_mutex
+ * is held, never the other way round, and it is never held with
+ * display_cursor_mutex.
  */
 static pthread_mutex_t display_overlay_mutex = PTHREAD_MUTEX_INITIALIZER;
 
@@ -656,7 +685,7 @@ display_capabilities(
 
 	/*
 	 * An overlay chain of two images may have both acquired at once, so a
-	 * picture is copied into both by one submission (ws214-p004).
+	 * picture is copied into both by one submission.
 	 */
 	if (surface->overlay != VK_FALSE)
 		capabilities->minImageCount = 1U;
@@ -1605,7 +1634,7 @@ display_destroy_image(
 	struct vulkan_allocator allocator;
 	int status;
 
-	/* An overlay image is first taken out of the plane, which then no longer shows it (ws214-p004). */
+	/* An overlay image is first taken out of the plane, which then no longer shows it. */
 	image = private_image;
 	if (image->overlay != 0U)
 		display_overlay_image_retire(image);
@@ -2347,7 +2376,7 @@ display_present_cursor(
 }
 
 /*
- * Gives a primary-plane present its ticket (ws214-p004).
+ * Gives a primary-plane present its ticket.
  *
  * The swapchain asks under its mutex while it reserves the present's images,
  * so tickets follow the order presents are called.  A cursor or overlay
@@ -2451,10 +2480,10 @@ display_present_primary(
  * Commits a primary image together with the held overlay changes its ticket
  * takes, then waits for the adoption as a synchronized selection does.
  *
- * A commit the output refuses for an overlay's sake (ENOSPC, EINVAL) drops
- * every taken change, whose chains are then out of date, and leaves the
- * primary unshown, so the screen keeps its earlier, complete picture
- * (ws214-p001 N10); the present itself still succeeds.
+ * A commit the output refuses for an overlay's sake (ENOSPC, EINVAL)
+ * drops every taken change, whose chains are then out of date, and
+ * leaves the primary unshown, so the screen keeps its earlier,
+ * complete picture; the present itself still succeeds.
  */
 static VkResult
 display_primary_commit(
@@ -2627,7 +2656,7 @@ display_primary_commit(
  *
  * With VK_SUCCESS (a copied-route primary) the held changes it would have
  * taken are committed alone; with an error they are dropped and their
- * chains are out of date (ws214-p001 4.4 (6)).
+ * chains are out of date.
  */
 static void
 display_primary_skip(
@@ -2676,7 +2705,7 @@ display_primary_skip(
 }
 
 /*
- * Decides how an overlay-plane present reaches the output (ws214-p004).
+ * Decides how an overlay-plane present reaches the output.
  *
  * A change between shown and hidden, judged against the plane as every
  * present decided so far leaves it, is held for the first primary present
@@ -2992,7 +3021,7 @@ display_overlay_forget(
  * overlay image a later record replaced.
  *
  * No display lock is held while the kernel waits, so primary presents and
- * other planes go on (ws214-p001 4.4 (5)).
+ * other planes go on.
  */
 static VkResult
 display_overlay_reclaim(
@@ -3619,9 +3648,9 @@ display_overlay_watch_start_locked(
 }
 
 /*
- * Commits a held change alone when no primary present takes it in time
- * (ws214-p001 4.1 rule 6): two refreshes after it was held, while no primary
- * present was called after it, the change goes with log why=expired.
+ * Commits a held change alone when no primary present takes it in
+ * time: two refreshes after it was held, while no primary present was
+ * called after it, the change goes with log why=expired.
  */
 static void *
 display_overlay_watch(

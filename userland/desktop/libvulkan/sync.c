@@ -105,7 +105,7 @@ vkCreateFence(
 	/*
 	 * An unsignaled new native fence needs no reset before its first
 	 * submission (vulkan_external_fence_prepare_locked), which spares the
-	 * WSI's per-present fences a renderer round trip (ws103-p005).
+	 * WSI's per-present fences a renderer round trip.
 	 */
 	if ((pCreateInfo->flags & VK_FENCE_CREATE_SIGNALED_BIT) == 0U)
 		sync->native_unsubmitted = VK_TRUE;

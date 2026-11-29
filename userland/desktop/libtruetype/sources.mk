@@ -1,5 +1,10 @@
+# zedBSD
+# Copyright (C) 2026 Awe Morris
+#
+# SPDX-License-Identifier: Zlib
+
 # The source list of libtruetype, read by its Makefile, Makefile.linux, Makefile.freebsd and apps/browser-win32/Makefile.
-# Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
+
 LIBTRUETYPE_SOURCES := userland/desktop/libtruetype/face.c \
 	userland/desktop/libtruetype/cmap.c userland/desktop/libtruetype/outline.c \
 	userland/desktop/libtruetype/render.c userland/desktop/libtruetype/glyph.c \

@@ -13,11 +13,12 @@
 #include "sync-internal.h"
 
 /*
- * One query pool retains the result cardinality used to preserve unavailable outputs.
+ * One query pool retains the result cardinality used to preserve
+ * unavailable outputs.
  *
- * status_only marks a video decode's result status pool (ws083-p008): its one
- * result is the VkQueryResultStatusKHR the executor wrote, and every query
- * reports it, NOT_READY (0) while unavailable.
+ * status_only marks a video decode's result status pool: its one
+ * result is the VkQueryResultStatusKHR the executor wrote, and every
+ * query reports it, NOT_READY (0) while unavailable.
  */
 struct vulkan_query_pool {
 	struct vulkan_object object;

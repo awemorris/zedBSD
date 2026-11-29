@@ -500,8 +500,7 @@ struct vulkan_image {
 	 * its memory requirements, and the layout of its first color
 	 * subresource (level 0, layer 0).  An image's answers never change, and
 	 * an importer asks them twice (itself, then libvulkan's check of a
-	 * dedicated import), which on a remote renderer is a round trip each
-	 * (ws103-p007).
+	 * dedicated import), which on a remote renderer is a round trip each.
 	 */
 	VkBool32 requirements_known;
 	VkMemoryRequirements requirements;
@@ -750,7 +749,7 @@ struct vulkan_instance_context {
  * VULKAN_ENTRY_PHYSICAL is a physical-device command of a device
  * extension (vkGetPhysicalDeviceVideoCapabilitiesKHR): instance-level, but
  * visible when a physical device supports its device extension, which no
- * instance enables (ws202, T1-529).
+ * instance enables.
  */
 enum vulkan_entry_scope {
 	VULKAN_ENTRY_GLOBAL,

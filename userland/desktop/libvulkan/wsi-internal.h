@@ -21,8 +21,10 @@
 #define VULKAN_WSI_OUTPUT_FIFO		2U
 #define VULKAN_WSI_OUTPUT_ACTIVE	4U
 #define VULKAN_WSI_OUTPUT_BLOB		8U
+
 /* The output's last plane is a cursor plane (GPU_DISPLAY_HAS_CURSOR): small, premultiplied, on top. */
 #define VULKAN_WSI_OUTPUT_CURSOR	16U
+
 /* Planes 1 to overlay_count are overlay planes (GPU_DISPLAY_HAS_OVERLAYS): premultiplied, placed and maybe scaled. */
 #define VULKAN_WSI_OUTPUT_OVERLAYS	32U
 #define VULKAN_WSI_FORMAT_RGBA		1U

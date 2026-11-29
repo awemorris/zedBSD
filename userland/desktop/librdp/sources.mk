@@ -1,5 +1,10 @@
+# zedBSD
+# Copyright (C) 2026 Awe Morris
+#
+# SPDX-License-Identifier: Zlib
+
 # The source list of librdp, shared by zedBSD Makefiles and mikuterm CMake.
-# Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
+
 LIBRDP_SOURCES := userland/desktop/librdp/tpkt.c \
 	userland/desktop/librdp/mcs.c \
 	userland/desktop/librdp/sec.c \
