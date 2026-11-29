@@ -188,14 +188,16 @@ struct nvrtx_sm75_diagnostic {
  * program's depth and sample mask outputs and its covered samples' input,
  * arrays of combined image samplers and of buffers (each element a binding
  * of the binary's lists), the level of detail query, a geometry
- * program's invocations and point size output, and the size of a uniform
- * texel buffer.
+ * program's invocations and point size output, the size of a uniform
+ * texel buffer, and modules of several functions (the calls inlined
+ * before the parse, as a generator that does not inline them leaves them:
+ * Skia's SkSL keeps its helper functions with pointer parameters).
  */
 #define NVRTX_SM75_SPIRV_FEATURES	(DRV_GPU_SPIRV_FEATURE_SAMPLE_MASK | DRV_GPU_SPIRV_FEATURE_FRAG_DEPTH | \
 					 DRV_GPU_SPIRV_FEATURE_SAMPLER_ARRAYS | DRV_GPU_SPIRV_FEATURE_BUFFER_ARRAYS | \
 					 DRV_GPU_SPIRV_FEATURE_QUERY_LOD | DRV_GPU_SPIRV_FEATURE_GEOMETRY_INVOCATIONS | \
 					 DRV_GPU_SPIRV_FEATURE_GEOMETRY_POINT_SIZE | DRV_GPU_SPIRV_FEATURE_TEXEL_BUFFER_SIZE | \
-					 DRV_GPU_SPIRV_FEATURE_LOWER_INPUT_ATTACHMENTS)
+					 DRV_GPU_SPIRV_FEATURE_LOWER_INPUT_ATTACHMENTS | DRV_GPU_SPIRV_FEATURE_INLINE_CALLS)
 
 /* Compiles a SPIR-V compute module: 0 with the program, EINVAL or ENOTSUP with a reason, or ENOMEM. */
 int nvrtx_sm75_compile(const uint32_t *words, size_t word_count, struct nvrtx_sm75_binary **binary, struct nvrtx_sm75_diagnostic *diagnostic);
