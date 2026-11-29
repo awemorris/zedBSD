@@ -1,0 +1,149 @@
+.TH PC98-IDE 4
+.SH NAME
+pc98-ide \- internal IDE disks of the NEC PC-98
+.SH SYNOPSIS
+.nf
+/dev/sd\fIX\fP    /dev/sd\fIX\fP\fIN\fP
+.fi
+.PP
+The driver is part of every kernel of the pc9821 and pc9801ns platforms.
+It has no configuration option.
+.SH DESCRIPTION
+The driver serves the ATA disks on the built-in IDE interface of a PC-98.
+It has no PCI part: it finds the disks at fixed I/O ports and moves every
+sector through the data port with the processor.
+.PP
+The built-in interface has two channels, called banks here, and each bank has a
+master and a slave.
+The two banks share one register block at the ports 0x640 to 0x64e, with the
+control registers at 0x74c and 0x74e, and the port 0x432 selects the bank that
+is in use.
+The four positions are the BIOS drives 0x80 to 0x83, in the order master and
+slave of the first bank, master and slave of the second bank.
+The driver does not look for disks by itself: it tries only the positions that
+the boot code lists as IDE drives, the one that the machine booted from first,
+and leaves the other positions alone.
+A bank is reset once before its first position is tried.
+.PP
+A position is used when it answers the identify command with an ATA disk (a
+CompactFlash device is also taken) and reports a capacity that is not 0.
+A device that identifies itself as a packet device, such as a CD-ROM drive, is
+not used.
+The capacity is the 28-bit sector count of the identify data for a disk that can
+be addressed by logical block address, and the product of the cylinders, heads
+and sectors of the identify data for one that cannot; such a disk is addressed
+by cylinder, head and sector in the geometry it reports.
+Each disk has 512-byte blocks.
+.PP
+Each disk is registered with the disk layer under the next free
+.BI sd X
+name, for example
+.B sda
+for the first, as described in
+.BR disk (4).
+Because the boot drive is tried first it gets the first name.
+The names are taken from the same series as those of the other drivers of ATA
+disks.
+The disk layer lists the disks of this driver as IDE disks in the
+.B hw.diskstats
+sysctl.
+.PP
+The partition table of a disk is chosen by what the first sector holds.
+A disk whose first sector has the characters
+.B IPL1
+at offset 4 is read as a PC-98 disk, even when the sector also ends with the
+PC/AT signature.
+Otherwise a disk whose first sector ends with the PC/AT signature is read as a
+PC/AT disk, and any other disk is read as a PC-98 disk.
+A PC-98 table is in the second sector, with entries of 32 bytes, and gives each
+partition by cylinder, head and sector; the kernel turns these into block
+numbers with the geometry that the firmware reported for the drive when the
+boot code gave one, and with the geometry of the identify data otherwise.
+The partitions are named as described in
+.BR disk (4),
+for example
+.BR sda1 .
+.PP
+A request is cut into commands of at most 255 sectors.
+The two banks share one register window, so one command at a time runs, whatever
+the bank.
+Reading a sector or writing it moves 256 words through the data port.
+A flush request sends the flush cache command when the drive says it has that
+command, and completes at once, because the writes have already completed,
+when it does not.
+Any other request fails with
+.BR EOPNOTSUPP .
+A command that the drive ends with an error, or that does not finish in about
+five seconds, fails with
+.BR EIO .
+.PP
+Both banks raise the interrupt 9.
+The reset and the identify commands of the probe are polled with the drive's
+interrupt off.
+After the probe, if at least one disk was found, the driver takes the interrupt
+and a command waits for it.
+A drive that is ready within a short look, a fraction of a millisecond, is
+taken at once; otherwise the drive's interrupt is allowed and the command
+sleeps until the drive interrupts.
+Each 250 milliseconds without an interrupt the command looks at the drive's
+status itself.
+If a command ends without an interrupt having come, the driver turns the
+interrupt off for good, logs it once, and polls every command from then on.
+.PP
+Besides the disk layer's requests the disk answers one request of its own, the
+geometry (cylinders, heads and sectors per track, the latter two as the
+firmware reported them when known); every other request fails with
+.BR EOPNOTSUPP .
+.SH FILES
+.TP
+.BI /dev/sd X ", " /dev/sd XN
+Mode 0600, owner root, group 0.
+.SH SYSCTL
+.TP
+.B hw.diskstats
+The disks of this driver are listed as IDE disks.
+.SH DIAGNOSTICS
+.TP
+.BI "ide: probe BIOS=" bb " bank=" b " drive=" d " stage=" stage " status=" ss " error=" ee " bankctl=" cc
+The position that the boot code lists as drive
+.I bb
+(in hexadecimal) did not answer, and
+.I stage
+tells how far the probe went, for example
+.BR "wait after software reset" ,
+.BR "issue IDENTIFY" ,
+.B "wait IDENTIFY DRQ"
+or
+.BR "validate IDENTIFY device type" .
+The status, error and bank registers (in hexadecimal) are those of the moment of
+the failure.
+.TP
+.BI "ide: " sdX " has no FLUSH CACHE; flushes complete with the writes"
+The drive does not have the flush cache command.
+This is expected of the drives that a PC-98 shipped with.
+.TP
+.BI "ide: IRQ 9 unavailable (" error "); commands are polled"
+The interrupt line could not be taken, and every command is polled.
+.TP
+.BI "ide: no interrupt on IRQ 9 from bank " b "; commands are polled"
+A command ended without an interrupt, and the driver went back to polling.
+.TP
+.BI "ide: " sdX " " op " LBA=" n " count=" c " bank=" b " drive=" d " stage=" stage " status=" ss " error=" ee " bankctl=" cc
+A request failed.
+.I op
+is
+.BR read ,
+.B write
+or
+.BR flush .
+.SH BUGS
+The driver sends only the commands of the 28-bit logical block address and of
+the cylinder, head and sector form; it does not check a request against the
+28-bit limit (2^28 sectors, 128 GiB), so a disk larger than that is not
+supported.
+The disks that the boot code does not list are not found, and neither is a drive
+that is attached after the boot.
+.SH SEE ALSO
+.BR disk (4),
+.BR devfs (4),
+.BR ide (4)
