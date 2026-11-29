@@ -313,7 +313,8 @@ are documented in Section 9.1.
 them off the screen and only stores them, like dmesg).
 
 ```text
-kmsg=console     the default: every message is also written on the console
+kmsg=console     the kernel's default when no kmsg= is given: every message
+                 is also written on the console
 kmsg=quiet       messages go to the log buffer (dmesg, sysctl kern.msgbuf)
                  and the platform debug port only
 ```

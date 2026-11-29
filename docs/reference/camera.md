@@ -89,7 +89,7 @@ open that is not the owner never sees `POLLIN`.
 | `0x0401` | `CAM_FORMAT_MJPEG` | One JPEG image per frame, SOI to EOI. A frame may lack its Huffman tables; the reader then uses the standard tables. Its length is `used_bytes`. |
 | `0x0402` | `CAM_FORMAT_H264` | Reserved. |
 
-The `uvc` driver delivers YUYV and MJPEG.
+The `uvc` driver delivers YUYV, UYVY, NV12 and MJPEG; a camera's uncompressed formats are recognised by the format GUIDs of the USB Video Class (YUY2, UYVY and NV12), and a format with another GUID is not offered.
 
 ## Buffers
 
