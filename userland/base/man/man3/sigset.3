@@ -1,0 +1,122 @@
+.TH SIGSET 3
+.SH NAME
+sigset, sighold, sigrelse, sigignore, sigpause \- legacy signal management
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <signal.h>
+.PP
+.BI "sighandler_t sigset(int " sig ", sighandler_t " disp );
+.BI "int sighold(int " sig );
+.BI "int sigrelse(int " sig );
+.BI "int sigignore(int " sig );
+.BI "int sigpause(int " sig );
+.fi
+.SH DESCRIPTION
+These functions are the System V style interface to signals.
+Each of them takes one signal number
+.IR sig ,
+which must be a public signal, from 1 to
+.BR SIGRTMAX .
+They are declared only when the legacy interfaces of the header are visible.
+.PP
+.B sigset
+sets the disposition of
+.I sig
+to
+.IR disp .
+If
+.I disp
+is
+.BR SIG_HOLD ,
+the signal is added to the signal mask of the calling thread and its action is
+left as it is.
+Otherwise the handler is installed with
+.BR sigaction (2)
+(with no flags) and the signal is removed from the signal mask.
+.PP
+.B sighold
+adds
+.I sig
+to the signal mask of the calling thread.
+.PP
+.B sigrelse
+removes
+.I sig
+from the signal mask of the calling thread.
+.PP
+.B sigignore
+sets the action of
+.I sig
+to
+.BR SIG_IGN .
+The signal mask is not changed.
+.PP
+.B sigpause
+removes
+.I sig
+from the current signal mask and suspends the thread until a signal is caught,
+as
+.BR sigsuspend (2)
+does.
+The previous signal mask is restored when the call returns.
+.SH RETURN VALUE
+.B sigset
+returns the previous disposition on success.
+If the signal was blocked before the call, it returns
+.BR SIG_HOLD .
+On failure it returns
+.B SIG_ERR
+and sets
+.IR errno .
+.PP
+.BR sighold ,
+.B sigrelse
+and
+.B sigignore
+return 0 on success and \-1 on failure, with
+.I errno
+set.
+.PP
+.B sigpause
+always returns \-1, with
+.I errno
+set to
+.B EINTR
+when a signal was caught.
+.SH ERRORS
+.TP
+.B EINVAL
+.I sig
+is out of range.
+For
+.B sigignore
+this includes
+.B SIGKILL
+and
+.BR SIGSTOP .
+For
+.B sigpause
+the number must be greater than 0 and less than
+.BR NSIG .
+.TP
+.B EINTR
+.B sigpause
+returned because a signal was caught and its handler returned.
+.PP
+Other errors are those of
+.BR sigaction (2)
+and
+.BR sigprocmask (2).
+.SH STANDARDS
+These are XSI functions that POSIX.1-2008 marks obsolescent or removes.
+.SH NOTES
+.B sigpause
+takes a signal number, as the System V version does, and not a mask as the
+BSD version does.
+.SH SEE ALSO
+.BR sigaction (2),
+.BR sigprocmask (2),
+.BR sigsuspend (2),
+.BR signal (3)

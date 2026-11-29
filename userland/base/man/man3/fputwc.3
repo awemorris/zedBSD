@@ -1,0 +1,77 @@
+.TH FPUTWC 3
+.SH NAME
+fputwc, putwc, putwchar, fputws \- write wide characters to a stream
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <wchar.h>
+.PP
+.BI "wint_t fputwc(wchar_t " wc ", FILE *" stream );
+.BI "wint_t putwc(wchar_t " wc ", FILE *" stream );
+.BI "wint_t putwchar(wchar_t " wc );
+.BI "int fputws(const wchar_t *" s ", FILE *" stream );
+.fi
+.SH DESCRIPTION
+.B fputwc
+converts the wide character
+.I wc
+to a multibyte character with
+.BR wcrtomb (3)
+and writes it to
+.I stream
+with
+.BR fwrite (3).
+The output is UTF-8 in a UTF-8 locale and ASCII in the C locale; there is
+no conversion to other character sets.
+The first call sets the orientation of the stream to wide (see
+.BR fwide (3));
+if the stream is already byte-oriented, or
+.I stream
+is a null pointer, the function fails.
+.PP
+.B putwc
+is
+.B fputwc
+as a function, not a macro.
+.B putwchar
+is
+.B fputwc
+applied to the standard output.
+.PP
+.B fputws
+writes each wide character of the string
+.I s
+with
+.BR fputwc ,
+not including the terminating null wide character.
+It does not append a newline.
+.SH RETURN VALUE
+.BR fputwc ,
+.B putwc
+and
+.B putwchar
+return
+.I wc
+on success and
+.B WEOF
+on failure.
+.PP
+.B fputws
+returns 0 on success and \-1 if
+.B fputwc
+fails.
+.SH ERRORS
+.TP
+.B EILSEQ
+.I wc
+cannot be converted to a multibyte character in the current locale.
+.PP
+Errors of writing the stream are those of
+.BR fwrite (3).
+.SH STANDARDS
+ISO C (Amendment 1) and POSIX.1-2008.
+.SH SEE ALSO
+.BR fgetwc (3),
+.BR fwide (3),
+.BR wcrtomb (3)

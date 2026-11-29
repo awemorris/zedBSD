@@ -1,0 +1,175 @@
+.TH SEMGET 2
+.SH NAME
+semget, semop, semctl \- System V semaphores
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <sys/sem.h>
+.PP
+.BI "int semget(key_t " key ", int " count ", int " flags );
+.BI "int semop(int " id ", struct sembuf *" operations ", size_t " count );
+.BI "int semctl(int " id ", int " number ", int " command ", ...);"
+.fi
+.SH DESCRIPTION
+The System V semaphore calls are implemented in the library on top of POSIX
+named semaphores.
+Semaphore number
+.I n
+of the set
+.I id
+is the named semaphore
+.RI / sysv-sem- xxxxxxxx - nnnn ,
+where
+.I xxxxxxxx
+is the ID of the set in hexadecimal and
+.I nnnn
+the number.
+.PP
+.B semget
+returns the ID of the set for
+.IR key ,
+derived as for
+.BR shmget (2),
+creating the semaphores 0 to
+.IR count \-1
+with initial value 0 when
+.B IPC_CREAT
+(or the key
+.BR IPC_PRIVATE )
+is used.
+.B IPC_EXCL
+makes it fail if the set exists.
+The low nine bits of
+.I flags
+are the permissions.
+.I count
+is from 0 to 256, where 0 means 1.
+When an existing set is opened,
+.I count
+is not compared with its size.
+.PP
+.B semop
+performs the
+.I count
+operations of the array
+.I operations
+one after another.
+For each operation, if
+.I sem_op
+is negative the call waits until the semaphore can be decremented by its
+absolute value (with
+.B IPC_NOWAIT
+it fails instead of waiting); if it is positive the value is added to the
+semaphore; if it is 0 the semaphore must already be 0.
+When an operation fails, the operations already completed are undone.
+.PP
+.B semctl
+performs
+.I command
+on semaphore
+.I number
+of the set
+.IR id :
+.TP
+.B GETVAL
+Returns the value.
+.TP
+.B SETVAL
+Sets the value to the fourth argument.
+.TP
+.BR GETPID ", " GETNCNT ", " GETZCNT
+Return 0.
+.TP
+.BR GETALL ", " SETALL
+Read or write the value of the one semaphore
+.IR number ,
+through the fourth argument, a pointer to an array whose first element is
+used.
+.TP
+.B IPC_STAT
+Fills the structure given as the fourth argument with the number of semaphores
+and the owner of the set.
+.TP
+.B IPC_SET
+Does nothing and succeeds.
+.TP
+.B IPC_RMID
+Removes the semaphores 0 to 255 of the set.
+.SH RETURN VALUE
+.B semget
+returns the ID of the set.
+.B semop
+returns 0.
+.B semctl
+returns the value for
+.BR GETVAL
+and 0 for the other commands.
+On failure \-1 is returned and
+.I errno
+is set.
+.SH ERRORS
+.TP
+.B EAGAIN
+An operation with
+.I sem_op
+equal to 0 found the semaphore not 0, or
+.B IPC_NOWAIT
+was given and the semaphore could not be decremented.
+.TP
+.B EFAULT
+.I operations
+is NULL while
+.I count
+is not 0, or
+.B semctl
+was given a NULL structure or array where one is required.
+.TP
+.B EINVAL
+.B semget
+was given a
+.I count
+that is negative or above 256, or
+.B semctl
+an unknown command.
+.PP
+The errors of the underlying semaphore functions are returned as well,
+for example
+.B ENOENT
+for a set that does not exist,
+.B EEXIST
+for
+.BR IPC_EXCL ,
+and
+.B EINTR
+while waiting.
+.SH STANDARDS
+POSIX.1-2008 (XSI).
+.SH NOTES
+The operations of one
+.B semop
+call are not atomic: they are done one by one and other processes can see the
+intermediate states.
+When an operation fails partway, only the completed operations are undone.
+A decrement by more than one that fails after some waits succeeded is not
+undone, so the value may be left different from before.
+.PP
+.B SEM_UNDO
+is ignored.
+An operation with
+.I sem_op
+equal to 0 does not wait for the value to become 0.
+.PP
+.B SETVAL
+and
+.B SETALL
+first take the semaphore down to 0 and then raise it, so the change is not
+atomic.
+.PP
+If the creation of a set with
+.B IPC_EXCL
+fails at a semaphore other than the first, the semaphores already created
+remain.
+.SH SEE ALSO
+.BR shmget (2),
+.BR msgget (2)

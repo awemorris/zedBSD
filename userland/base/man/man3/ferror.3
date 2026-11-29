@@ -1,0 +1,72 @@
+.TH FERROR 3
+.SH NAME
+clearerr, feof, ferror, fileno \- check and reset stream status, get the descriptor
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <stdio.h>
+.PP
+.BI "void clearerr(FILE *" stream );
+.BI "int feof(FILE *" stream );
+.BI "int ferror(FILE *" stream );
+.BI "int fileno(void *" stream );
+.fi
+.SH DESCRIPTION
+.B feof
+returns the end-of-file indication of
+.IR stream ,
+and
+.B ferror
+returns its error indication.
+.B clearerr
+clears both.
+They are functions, not macros, and they hold the stream's lock while they run.
+.PP
+.B fileno
+returns the file descriptor of
+.IR stream .
+.SH RETURN VALUE
+.B feof
+and
+.B ferror
+return 0 if the indication is not set and 1 if it is.
+.B ferror
+returns 1 when
+.I stream
+is a null pointer, and
+.B feof
+returns 0.
+.B clearerr
+does nothing for a null pointer and returns no value.
+.PP
+.B fileno
+returns the descriptor, or \-1 if
+.I stream
+is a null pointer or has no descriptor.
+It does not set
+.IR errno .
+.SH STANDARDS
+.BR clearerr ,
+.B feof
+and
+.B ferror
+are C89.
+.B fileno
+is POSIX.1-2001.
+.SH NOTES
+The argument of
+.B fileno
+is declared as
+.IR "void *" ,
+not
+.IR "FILE *" ,
+so that a program need not include
+.I <stdio.h>
+to call it.
+It is also declared in
+.IR <unistd.h> .
+.SH SEE ALSO
+.BR fopen (3),
+.BR getc (3),
+.BR fread (3)

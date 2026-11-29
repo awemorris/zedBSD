@@ -1,0 +1,120 @@
+.TH SQRT 3
+.SH NAME
+sqrt, sqrtf, sqrtl, cbrt, cbrtf, cbrtl, hypot, hypotf, hypotl \- roots and Euclidean distance
+.SH LIBRARY
+Math Library (libm)
+.SH SYNOPSIS
+.nf
+.B #include <math.h>
+.PP
+.BI "double sqrt(double " x );
+.BI "float sqrtf(float " x );
+.BI "long double sqrtl(long double " x );
+.PP
+.BI "double cbrt(double " x );
+.BI "float cbrtf(float " x );
+.BI "long double cbrtl(long double " x );
+.PP
+.BI "double hypot(double " x ", double " y );
+.BI "float hypotf(float " x ", float " y );
+.BI "long double hypotl(long double " x ", long double " y );
+.fi
+.SH DESCRIPTION
+.B sqrt
+returns the non-negative square root of
+.IR x ,
+correctly rounded.
+.B cbrt
+returns the real cube root of
+.IR x ;
+it is defined for negative
+.I x
+as well, and the cube root of a perfect cube is exact.
+.B hypot
+returns the square root of the sum of the squares of
+.I x
+and
+.IR y ,
+computed so that no intermediate overflow or underflow occurs.
+.PP
+The functions with the suffix
+.B f
+take and return
+.IR float ,
+and those with the suffix
+.B l
+take and return
+.IR "long double" .
+.SH RETURN VALUE
+.B sqrt
+of \-0 is \-0.
+If
+.I x
+is less than zero, which includes negative infinity but not \-0, a
+domain error occurs and the result is a quiet NaN.
+.PP
+.B cbrt
+of a zero, an infinity or a NaN returns the argument itself.
+.PP
+.B hypot
+returns positive infinity if either argument is an infinity, even if the
+other is a NaN, and does not set an error in that case.
+If an argument is zero, the magnitude of the other is returned.
+Otherwise a NaN argument gives a NaN.
+If the result is too large for the type, a range error occurs.
+.SH ERRORS
+.TP
+.B EDOM
+.B sqrt
+with
+.I x
+less than zero.
+.TP
+.B ERANGE
+.B hypot
+overflows.
+.PP
+.B cbrt
+does not set
+.IR errno .
+A domain error sets the exception flag
+.BR FE_INVALID ,
+and overflow sets
+.B FE_OVERFLOW
+and
+.BR FE_INEXACT .
+Nothing changes
+.I errno
+when the call succeeds.
+.SH STANDARDS
+C99, POSIX.1-2008.
+.SH NOTES
+.B sqrt
+uses the square root instruction of the processor on amd64 and arm64
+(and sets
+.B FE_INEXACT
+when the result is inexact).
+On the other architectures it computes the root with integer arithmetic;
+the result is correctly rounded as well.
+.PP
+.B sqrtf
+uses the single-precision instruction on amd64 and arm64.
+.B cbrtf
+widens its argument to double, calls
+.B cbrt
+and converts the result to float.
+.B hypotf
+does the same for
+.BR hypot ,
+and also sets
+.B ERANGE
+if the result overflows the range of float or loses bits below its
+normal range.
+.PP
+The long double functions convert their arguments to double, call the
+double function and convert the result back, so they have the precision
+of double.
+.SH SEE ALSO
+.BR exp (3),
+.BR pow (3),
+.BR fetestexcept (3)

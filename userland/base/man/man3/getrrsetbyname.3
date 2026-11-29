@@ -1,0 +1,85 @@
+.TH GETRRSETBYNAME 3
+.SH NAME
+getrrsetbyname, freerrset \- retrieve a DNS resource record set
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <netdb.h>
+.PP
+.BI "int getrrsetbyname(const char *" name ", unsigned int " rdclass ,
+.BI "                   unsigned int " rdtype ", unsigned int " flags ,
+.BI "                   struct rrsetinfo **" result );
+.BI "void freerrset(struct rrsetinfo *" set );
+.fi
+.SH DESCRIPTION
+.B getrrsetbyname
+queries the name servers, through
+.BR res_query (3),
+for the records of name
+.IR name ,
+class number
+.I rdclass
+and type number
+.IR rdtype ,
+and stores a newly allocated
+.B struct rrsetinfo
+in
+.IR result .
+The set holds the matching record data and the RRSIG and SIG records that cover the type.
+.I flags
+must be 0.
+If the answer has the authenticated-data (AD) bit set,
+.B RRSET_VALIDATED
+is set in the result.
+.PP
+.B freerrset
+releases a set returned by
+.BR getrrsetbyname ,
+including its data, signatures and name.
+A null pointer is ignored.
+.SH RETURN VALUE
+.B getrrsetbyname
+returns
+.B ERRSET_SUCCESS
+on success, otherwise one of the
+.B ERRSET_*
+codes;
+.I errno
+is not used for the result.
+.B freerrset
+returns nothing.
+.SH ERRORS
+.TP
+.B ERRSET_INVAL
+.I name
+or
+.I result
+is a null pointer, or
+.I flags
+is not 0.
+.TP
+.B ERRSET_NONAME
+The name does not exist.
+.TP
+.B ERRSET_NODATA
+The name exists but there is no matching data.
+.TP
+.B ERRSET_NOMEMORY
+Memory allocation failed.
+.TP
+.B ERRSET_FAIL
+Any other failure, including an answer that cannot be parsed.
+.SH STANDARDS
+An OpenBSD extension; not in POSIX.
+.SH NOTES
+The signatures are not verified; the AD bit of the server's answer is only copied.
+The query uses the resolver of
+.BR res_init (3)
+(IPv4 name servers read from
+.IR /etc/resolv.conf ),
+which is a separate path from the one used by
+.BR getaddrinfo (3).
+.SH SEE ALSO
+.BR getaddrinfo (3),
+.BR res_init (3)

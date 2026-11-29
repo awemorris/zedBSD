@@ -1,0 +1,52 @@
+.TH POSIX_FADVISE 2
+.SH NAME
+posix_fadvise \- advise the system about the access pattern of a file
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <fcntl.h>
+.PP
+.BI "int posix_fadvise(int " fd ", off_t " offset ", off_t " length ", int " advice );
+.fi
+.SH DESCRIPTION
+.B posix_fadvise
+checks its arguments and does nothing else; the advice has no effect.
+.PP
+.I advice
+must be a value from
+.B POSIX_FADV_NORMAL
+to
+.BR POSIX_FADV_NOREUSE .
+.I length
+must not be negative.
+.I fd
+must be open and must not refer to a FIFO or a socket.
+.I offset
+is not examined.
+.SH RETURN VALUE
+0 on success.
+On failure, the error number is returned as the value;
+.I errno
+is not changed.
+.SH ERRORS
+.TP
+.B EBADF
+.I fd
+is not an open descriptor.
+.TP
+.B EINVAL
+.I advice
+is not valid, or
+.I length
+is negative.
+.TP
+.B ESPIPE
+.I fd
+refers to a FIFO or a socket.
+.SH STANDARDS
+POSIX.1-2008.
+.SH SEE ALSO
+.BR posix_fallocate (2),
+.BR madvise (2),
+.BR read (2)

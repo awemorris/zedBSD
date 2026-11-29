@@ -1,0 +1,92 @@
+.TH CHDIR 2
+.SH NAME
+chdir, fchdir \- change the working directory
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <unistd.h>
+.PP
+.BI "int chdir(const char *" path );
+.BI "int fchdir(int " fd );
+.fi
+.SH DESCRIPTION
+.B chdir
+makes the directory named by
+.I path
+the working directory of the calling process.
+A relative
+.I path
+is resolved from the current working directory, an absolute one from the
+root directory of the process.
+A symbolic link in the last component is followed.
+.PP
+.B fchdir
+does the same for the directory that the open descriptor
+.I fd
+refers to.
+.PP
+The caller needs search permission on the new directory.
+The check uses the effective credentials of the process.
+.SH RETURN VALUE
+On success, 0 is returned.
+On failure, \-1 is returned and
+.I errno
+is set.
+.SH ERRORS
+.TP
+.B EACCES
+Search permission is denied for the new directory or for a directory on
+.IR path .
+.TP
+.B EBADF
+.RB ( fchdir )
+.I fd
+is not an open descriptor.
+.TP
+.B EFAULT
+.RB ( chdir )
+.I path
+is outside the accessible address space.
+.TP
+.B EINVAL
+The process has no working directory or root directory information.
+For
+.BR fchdir ,
+the descriptor does not refer to a location in a file system.
+.TP
+.B ELOOP
+.RB ( chdir )
+More than 40 symbolic links were met while resolving
+.IR path .
+.TP
+.B ENAMETOOLONG
+.RB ( chdir )
+.I path
+does not fit in 256 bytes including the terminating null byte, a component is
+longer than 255 bytes, or a symbolic link expands to a path that is too long.
+.TP
+.B ENOENT
+.RB ( chdir )
+.I path
+is empty, a component does not exist, or a symbolic link on the way has an
+empty target.
+.TP
+.B ENOTDIR
+The file is not a directory, or
+.RB ( chdir )
+a component of
+.I path
+other than the last is not a directory.
+.PP
+The file system holding the directory can return further errors.
+.SH STANDARDS
+POSIX.1-2008.
+.SH NOTES
+.I path
+is limited to 256 bytes including the terminating null byte, and one component
+to 255 bytes.
+.SH SEE ALSO
+.BR chroot (2),
+.BR getcwd (2),
+.BR open (2)

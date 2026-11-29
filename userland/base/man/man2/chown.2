@@ -1,0 +1,149 @@
+.TH CHOWN 2
+.SH NAME
+chown, fchown, lchown, fchownat \- change the owner and group of a file
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <unistd.h>
+.PP
+.BI "int chown(const char *" path ", uid_t " uid ", gid_t " gid );
+.BI "int fchown(int " fd ", uid_t " uid ", gid_t " gid );
+.BI "int lchown(const char *" path ", uid_t " uid ", gid_t " gid );
+.BI "int fchownat(int " dirfd ", const char *" path ", uid_t " uid ", gid_t " gid ", int " flags );
+.fi
+.SH DESCRIPTION
+These functions set the owner and the group of a file.
+An argument of
+.RI (uid_t)\-1
+for
+.I uid
+or
+.RI (gid_t)\-1
+for
+.I gid
+leaves that value unchanged.
+.PP
+.B chown
+changes the file named by
+.IR path ;
+a symbolic link in the last component is followed.
+.B lchown
+does the same, except that it does not follow a symbolic link in the last
+component, and changes the link itself.
+.B fchown
+changes the file that the open descriptor
+.I fd
+refers to.
+.PP
+.B fchownat
+resolves a relative
+.I path
+from the directory referred to by
+.I dirfd
+instead of the working directory.
+If
+.I dirfd
+is
+.BR AT_FDCWD ,
+or if
+.I path
+is absolute, the starting point is the working directory.
+.I flags
+is 0, which behaves like
+.BR chown ,
+or
+.BR AT_SYMLINK_NOFOLLOW ,
+which behaves like
+.BR lchown .
+Any other bit in
+.I flags
+fails with
+.BR EINVAL .
+.PP
+Only the superuser may change the owner, or change the owner or group of a
+file that it does not own.
+A caller that is not the superuser and owns the file may change only the group,
+and only to a group it belongs to.
+.PP
+The set-user-ID and set-group-ID bits are cleared on a successful call by a
+caller that is not the superuser, even if the owner and group do not change.
+For the superuser they are cleared when an ID is given explicitly.
+.SH RETURN VALUE
+On success, 0 is returned.
+On failure, \-1 is returned and
+.I errno
+is set.
+.SH ERRORS
+.TP
+.B EACCES
+Search permission is denied for a directory on the path.
+.TP
+.B EBADF
+.RB ( fchown )
+.I fd
+is not an open descriptor, or has no file behind it.
+.RB ( fchownat )
+.I path
+is relative and
+.I dirfd
+is neither
+.B AT_FDCWD
+nor an open descriptor.
+.TP
+.B EFAULT
+.I path
+is outside the accessible address space.
+.TP
+.B EINVAL
+The process has no credentials or no working directory information, or
+.I flags
+of
+.B fchownat
+contains a bit other than
+.BR AT_SYMLINK_NOFOLLOW .
+.TP
+.B ELOOP
+More than 40 symbolic links were met while resolving
+.IR path .
+.TP
+.B ENAMETOOLONG
+.I path
+does not fit in 256 bytes including the terminating null byte, or a component
+is longer than 255 bytes.
+.TP
+.B ENOENT
+.I path
+is empty, or a component of it does not exist.
+.TP
+.B ENOTDIR
+A component of
+.I path
+other than the last is not a directory.
+For
+.BR fchownat ,
+.I path
+is relative and
+.I dirfd
+does not refer to a directory.
+.TP
+.B EOPNOTSUPP
+The file system does not support changing attributes.
+.TP
+.B EPERM
+The caller is not the superuser and tries to change a file it does not own,
+to change the owner, or to change the group to one it does not belong to.
+.TP
+.B EROFS
+The file system is mounted read-only.
+.PP
+The file system can return further errors.
+.SH STANDARDS
+POSIX.1-2008.
+.SH NOTES
+The restriction to the superuser corresponds to
+.B _POSIX_CHOWN_RESTRICTED
+being in effect.
+.SH SEE ALSO
+.BR chmod (2),
+.BR stat (2)

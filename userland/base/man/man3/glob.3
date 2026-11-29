@@ -1,0 +1,185 @@
+.TH GLOB 3
+.SH NAME
+glob, globfree \- find pathnames matching a pattern
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <glob.h>
+.PP
+.BI "int glob(const char *" pattern ", int " flags ,
+.BI "         int (*" errfunc ")(const char *, int), glob_t *" pglob );
+.BI "void globfree(glob_t *" pglob );
+.fi
+.SH DESCRIPTION
+.B glob
+expands the shell wildcard
+.I pattern
+by reading the directories it names, and stores the matching pathnames, sorted
+unless
+.B GLOB_NOSORT
+is given, in
+.IR pglob .
+.PP
+The
+.B glob_t
+structure has these members:
+.TP
+.I gl_pathc
+The number of pathnames found.
+.TP
+.I gl_matchc
+The number of pathnames found by this call alone.
+.TP
+.I gl_offs
+The number of null slots to reserve before the first pathname, used with
+.BR GLOB_DOOFFS .
+.TP
+.I gl_flags
+The flags of the call.
+.TP
+.I gl_pathv
+The array of pathnames, followed by a null pointer.
+.TP
+.IR gl_opendir ", " gl_readdir ", " gl_closedir ", " gl_lstat ", " gl_stat
+Functions that replace the file system calls when
+.B GLOB_ALTDIRFUNC
+is given.
+.PP
+.I flags
+is zero or the OR of:
+.TP
+.B GLOB_APPEND
+Add the names to those found by a previous call.
+.TP
+.B GLOB_DOOFFS
+Reserve
+.I gl_offs
+slots at the start of
+.IR gl_pathv .
+.TP
+.B GLOB_ERR
+Stop and return
+.B GLOB_ABORTED
+when a directory cannot be read.
+.TP
+.B GLOB_MARK
+Add a slash to each name that is a directory.
+.TP
+.B GLOB_NOCHECK
+If nothing matches, return the pattern itself.
+.TP
+.B GLOB_NOSORT
+Leave the names in the order in which they were found.
+.TP
+.B GLOB_NOESCAPE
+A backslash is an ordinary character.
+.TP
+.B GLOB_ALTDIRFUNC
+Use the function members of
+.I pglob
+instead of the file system.
+.TP
+.B GLOB_BRACE
+Expand
+.BR {a,b}
+alternatives before matching.
+.TP
+.B GLOB_MAGCHAR
+Set in
+.I gl_flags
+on return if the pattern contained wildcard characters.
+.TP
+.B GLOB_NOMAGIC
+Like
+.BR GLOB_NOCHECK ,
+but only if the pattern has no wildcard characters.
+.TP
+.B GLOB_QUOTE
+Accepted; a backslash always quotes.
+.TP
+.B GLOB_TILDE
+Expand a leading
+.B ~
+or
+.BI ~ user\fR.
+.TP
+.B GLOB_LIMIT
+Refuse a result that grows without bound: more than 65536 names, more than
+262144 directory entries read, or more than 4096 brace expansions fail with
+.BR GLOB_NOSPACE .
+.PP
+If
+.I errfunc
+is not
+.BR NULL ,
+it is called with the path of a directory that could not be read and the error
+number; if it returns a non-zero value,
+.B glob
+stops with
+.BR GLOB_ABORTED .
+.PP
+.B globfree
+releases the names stored in
+.I pglob
+and sets
+.I gl_pathv
+to
+.B NULL
+and the counts to 0.
+It does nothing if
+.I pglob
+or
+.I gl_pathv
+is
+.BR NULL .
+.SH RETURN VALUE
+.B glob
+returns 0 on success, and one of the following on failure:
+.TP
+.B GLOB_NOSPACE
+(\-1) Memory ran out, a limit of
+.B GLOB_LIMIT
+was reached, or a path exceeded
+.BR PATH_MAX .
+.TP
+.B GLOB_ABORTED
+(\-2) A directory could not be read and
+.B GLOB_ERR
+or
+.I errfunc
+asked to stop.
+.TP
+.B GLOB_NOMATCH
+(\-3) Nothing matched.
+.TP
+.B GLOB_NOSYS
+(\-4) The
+.I pattern
+or
+.I pglob
+is
+.BR NULL .
+.PP
+.B glob
+reports errors by its return value, not through
+.BR errno .
+.B globfree
+returns no value.
+.SH STANDARDS
+POSIX.1-2008.
+.BR GLOB_BRACE ,
+.BR GLOB_TILDE ,
+.BR GLOB_ALTDIRFUNC ,
+.BR GLOB_LIMIT ,
+.B GLOB_NOMAGIC
+and
+.B GLOB_MAGCHAR
+are BSD extensions.
+.SH NOTES
+Path names are built in buffers of
+.B PATH_MAX
+bytes.
+.SH SEE ALSO
+.BR fnmatch (3),
+.BR opendir (3)

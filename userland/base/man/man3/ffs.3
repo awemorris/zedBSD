@@ -1,0 +1,68 @@
+.TH FFS 3
+.SH NAME
+ffs, ffsl, ffsll, fls, flsl, flsll \- find the first or last set bit
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <strings.h>
+.PP
+.BI "int ffs(int " value );
+.BI "int ffsl(long " value );
+.BI "int ffsll(long long " value );
+.BI "int fls(int " value );
+.BI "int flsl(long " value );
+.BI "int flsll(long long " value );
+.fi
+.SH DESCRIPTION
+.BR ffs ,
+.B ffsl
+and
+.B ffsll
+return the position of the least significant bit that is set in
+.IR value ,
+counting from 1 at the least significant bit.
+.PP
+.BR fls ,
+.B flsl
+and
+.B flsll
+return the position of the most significant bit that is set, counting
+from 1 at the least significant bit.
+.PP
+The
+.B l
+and
+.B ll
+forms take a
+.B long
+and a
+.BR "long long" .
+The width of a
+.B long
+depends on the platform: 32 bits on ILP32 platforms and 64 bits on LP64
+platforms.
+The value is treated as unsigned.
+.PP
+The functions examine the value one bit at a time; they do not use a
+machine instruction for it.
+.SH RETURN VALUE
+The position of the bit (from 1; at most 32 for
+.BR ffs " and " fls ,
+and at most 64 for
+.BR ffsll " and " flsll ),
+or 0 if
+.I value
+is 0.
+The functions do not set
+.IR errno .
+.SH STANDARDS
+.B ffs
+conforms to POSIX.1-2008.
+.BR ffsl " and " ffsll
+are BSD and GNU extensions.
+.BR fls ,
+.BR flsl " and " flsll
+are BSD extensions.
+.SH SEE ALSO
+.BR memchr (3)

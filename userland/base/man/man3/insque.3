@@ -1,0 +1,43 @@
+.TH INSQUE 3
+.SH NAME
+insque, remque \- insert or remove an element in a doubly linked list
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <search.h>
+.PP
+.BI "void insque(void *" element ", void *" predecessor );
+.BI "void remque(void *" element );
+.fi
+.SH DESCRIPTION
+The elements are structures whose first two members are pointers to the
+next and the previous element, in this order.
+The rest of the structure is free.
+No check is made.
+.PP
+.B insque
+inserts
+.I element
+into the list directly after
+.IR predecessor .
+If
+.I predecessor
+is NULL, both pointers of
+.I element
+are set to NULL, which starts a new list that is not circular.
+.PP
+.B remque
+joins the elements before and after
+.I element
+to each other.
+The pointers of
+.I element
+itself are not changed.
+.PP
+Neither function returns a value or sets
+.IR errno .
+.SH STANDARDS
+POSIX.1-2008 (XSI).
+.SH SEE ALSO
+.BR list (3)

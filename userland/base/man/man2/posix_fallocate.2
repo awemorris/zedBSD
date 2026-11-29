@@ -1,0 +1,88 @@
+.TH POSIX_FALLOCATE 2
+.SH NAME
+posix_fallocate \- allocate space for a file
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <fcntl.h>
+.PP
+.BI "int posix_fallocate(int " fd ", off_t " offset ", off_t " length );
+.fi
+.SH DESCRIPTION
+.B posix_fallocate
+makes sure that the range from
+.I offset
+to
+.IR offset + length
+of the regular file referred to by
+.I fd
+has storage allocated.
+.PP
+It is done in the library with ordinary calls.
+If the range lies inside the present size of the file, nothing is done.
+Otherwise the file is extended to
+.I offset
++
+.I length
+with
+.BR ftruncate (2),
+and one zero byte is written with
+.BR pwrite (2)
+at the start of each file system block of the extension and at the last byte of
+the range, so that the blocks are allocated.
+The descriptor must be open for writing.
+.SH RETURN VALUE
+0 on success.
+On failure, the error number is returned as the value;
+.I errno
+is not changed.
+.SH ERRORS
+.TP
+.B EBADF
+.I fd
+is not open.
+.TP
+.B EFBIG
+.I offset
++
+.I length
+does not fit in
+.BR off_t ,
+or the file would exceed its size limit.
+.TP
+.B EINVAL
+.I offset
+is negative or
+.I length
+is not positive.
+.TP
+.B ENODEV
+.I fd
+does not refer to a regular file.
+.TP
+.B ENOSPC
+There is not enough room on the file system.
+.TP
+.B ESPIPE
+.I fd
+refers to a FIFO or a socket.
+.PP
+Errors of
+.BR fstat (2),
+.BR ftruncate (2)
+and
+.BR pwrite (2),
+such as the failure of
+.BR ftruncate (2)
+on a descriptor not open for writing, are returned as well.
+.SH STANDARDS
+POSIX.1-2008.
+.SH NOTES
+The operation is not atomic.
+If it fails part way, the file is left extended.
+Holes inside the present size of the file are not filled.
+.SH SEE ALSO
+.BR ftruncate (2),
+.BR pwrite (2),
+.BR posix_fadvise (2)

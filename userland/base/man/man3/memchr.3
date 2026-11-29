@@ -1,0 +1,66 @@
+.TH MEMCHR 3
+.SH NAME
+memchr, memrchr, memmem \- search memory for a byte or a byte sequence
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <string.h>
+.PP
+.BI "void *memchr(const void *" memory ", int " character ", size_t " count );
+.BI "void *memrchr(const void *" memory ", int " character ", size_t " count );
+.BI "void *memmem(const void *" haystack ", size_t " haystack_length ", const void *" needle ", size_t " needle_length );
+.fi
+.SH DESCRIPTION
+.B memchr
+searches the first
+.I count
+bytes of
+.I memory
+from the start for the first byte equal to
+.IR character ,
+which is converted to an
+.BR "unsigned char" .
+.B memrchr
+searches from the end backward and finds the last such byte.
+.PP
+.B memmem
+searches the
+.I haystack_length
+bytes of
+.I haystack
+for the first occurrence of the
+.I needle_length
+bytes of
+.IR needle .
+If
+.I needle_length
+is 0 the result is
+.IR haystack ;
+if it is greater than
+.I haystack_length
+the result is a null pointer.
+The search compares every position and takes time proportional to the
+product of the two lengths.
+.PP
+The functions do not check their arguments; a null pointer or a range that
+is outside the memory gives undefined behavior.
+.SH RETURN VALUE
+Each function returns a pointer to the matching byte, or to the start of
+the match for
+.BR memmem .
+If there is no match it returns a null pointer.
+None of them sets
+.IR errno .
+.SH STANDARDS
+.B memchr
+conforms to ISO C.
+.B memrchr
+and
+.B memmem
+are GNU and BSD extensions.
+.SH SEE ALSO
+.BR memcmp (3),
+.BR memcpy (3),
+.BR strchr (3),
+.BR strstr (3)

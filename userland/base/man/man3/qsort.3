@@ -1,0 +1,92 @@
+.TH QSORT 3
+.SH NAME
+qsort, qsort_r, heapsort, mergesort \- sort an array
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <stdlib.h>
+.PP
+.BI "void qsort(void *" base ", size_t " count ", size_t " size ", int (*" compare ")(const void *, const void *));"
+.BI "void qsort_r(void *" base ", size_t " count ", size_t " size ", int (*" compare ")(const void *, const void *, void *), void *" argument );
+.BI "int heapsort(void *" base ", size_t " count ", size_t " size ", int (*" compare ")(const void *, const void *));"
+.BI "int mergesort(void *" base ", size_t " count ", size_t " size ", int (*" compare ")(const void *, const void *));"
+.fi
+.SH DESCRIPTION
+These functions sort the array
+.IR base ,
+of
+.I count
+elements of
+.I size
+bytes each, in ascending order according to
+.IR compare .
+.I compare
+is called with pointers to two elements and returns a number that is negative, 0, or positive if the first is less than, equal to, or greater than the second.
+.PP
+.B qsort_r
+passes
+.I argument
+to
+.I compare
+as a third argument.
+.PP
+.B qsort
+and
+.B qsort_r
+use an introspective quicksort that falls back to a heapsort when the recursion gets too deep.
+They sort in place, and the order of equal elements is not preserved.
+If
+.I size
+is 0 or
+.I compare
+is a null pointer they do nothing.
+.PP
+.B heapsort
+sorts in place with a heapsort.
+It needs no extra memory and takes O(n log n) time in every case.
+The order of equal elements is not preserved.
+.PP
+.B mergesort
+is stable: equal elements keep their order.
+It uses a copy of the array and so needs memory proportional to the array.
+If the memory cannot be allocated, the array is left unchanged.
+.SH RETURN VALUE
+.B qsort
+and
+.B qsort_r
+return no value.
+.B heapsort
+and
+.B mergesort
+return 0 on success and \-1 on failure.
+.SH ERRORS
+.TP
+.B EINVAL
+.I size
+is 0
+.RB ( heapsort ,
+.BR mergesort ).
+.TP
+.B ENOMEM
+.I count
+times
+.I size
+overflows, or the memory for the copy could not be allocated
+.RB ( mergesort ).
+.PP
+.B heapsort
+with a null
+.I compare
+does nothing and returns 0.
+.SH STANDARDS
+.B qsort
+is C89.
+.B qsort_r
+is POSIX.1-2024, with the argument order of that standard.
+.B heapsort
+and
+.B mergesort
+are BSD extensions.
+.SH SEE ALSO
+.BR bsearch (3)

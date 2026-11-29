@@ -1,0 +1,64 @@
+.TH MQ_GETATTR 3
+.SH NAME
+mq_getattr, mq_setattr \- get and set message queue attributes
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <mqueue.h>
+.PP
+.BI "int mq_getattr(mqd_t " mqdes ", struct mq_attr *" attr );
+.BI "int mq_setattr(mqd_t " mqdes ", const struct mq_attr *" newattr ,
+.BI "                   struct mq_attr *" oldattr );
+.fi
+.SH DESCRIPTION
+.B mq_getattr
+fills
+.I attr
+with the attributes of the queue:
+.I mq_flags
+(only
+.B O_NONBLOCK
+is reported),
+.I mq_maxmsg
+and
+.I mq_msgsize
+(the limits of the queue) and
+.I mq_curmsgs
+(the number of messages in it).
+.PP
+.B mq_setattr
+changes the flags of the descriptor.
+.I newattr->mq_flags
+must contain no bit other than
+.BR O_NONBLOCK ;
+the other members are ignored.
+If
+.I oldattr
+is not NULL, the attributes before the change are stored in it first.
+The setting belongs to the descriptor of the calling process and does not affect other descriptors of the same queue.
+.SH RETURN VALUE
+The functions return 0 on success and \-1 on failure, in which case
+.I errno
+is set.
+.SH ERRORS
+.TP
+.B EBADF
+.I mqdes
+is not a valid descriptor.
+.TP
+.B EINVAL
+The attribute pointer
+.RB ( attr
+or
+.IR newattr )
+is NULL, or
+.I newattr->mq_flags
+contains a bit other than
+.BR O_NONBLOCK .
+.SH STANDARDS
+POSIX.1-2008 (Message Passing option).
+.SH SEE ALSO
+.BR mq_open (3),
+.BR mq_send (3),
+.BR mq_receive (3)

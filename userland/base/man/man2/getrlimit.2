@@ -1,0 +1,151 @@
+.TH GETRLIMIT 2
+.SH NAME
+getrlimit, setrlimit \- get or set resource limits
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <sys/resource.h>
+.PP
+.BI "int getrlimit(int " resource ", struct rlimit *" rlp );
+.BI "int setrlimit(int " resource ", const struct rlimit *" rlp );
+.fi
+.SH DESCRIPTION
+.B getrlimit
+stores the soft limit in
+.I rlp->rlim_cur
+and the hard limit in
+.I rlp->rlim_max
+for
+.IR resource .
+.B setrlimit
+sets both from
+.IR rlp .
+.PP
+The resources are:
+.TP
+.B RLIMIT_NOFILE
+The number of open file descriptors.
+.TP
+.B RLIMIT_STACK
+The size of the stack.
+.TP
+.B RLIMIT_AS
+The size of the address space.
+.TP
+.B RLIMIT_CORE
+The size of a core file.
+.TP
+.B RLIMIT_CPU
+The processor time, in seconds.
+.TP
+.B RLIMIT_DATA
+The size of the data segment.
+.TP
+.B RLIMIT_FSIZE
+The size of a file that the process may write.
+.PP
+No other resources exist; for example there is no
+.BR RLIMIT_NPROC ,
+.B RLIMIT_RSS
+or
+.BR RLIMIT_MEMLOCK .
+The values of the constants differ from those of other systems.
+.PP
+The value
+.B RLIM_INFINITY
+means no limit.
+.B RLIM_SAVED_CUR
+and
+.B RLIM_SAVED_MAX
+are the same value.
+.PP
+A new process has these limits: for
+.B RLIMIT_NOFILE
+1024 soft and 1024 hard; for
+.B RLIMIT_STACK
+1 MiB for both; for
+.B RLIMIT_AS
+the largest size of an address space; for
+.BR RLIMIT_CPU ,
+.B RLIMIT_DATA
+and
+.B RLIMIT_FSIZE
+no limit; for
+.B RLIMIT_CORE
+0 for both.
+A child created by
+.BR fork (2)
+inherits the limits.
+.PP
+.B setrlimit
+passes the new soft value on to the place that enforces it at once: the
+descriptor table for
+.BR RLIMIT_NOFILE ,
+and the address space for
+.BR RLIMIT_AS ,
+.B RLIMIT_STACK
+and
+.BR RLIMIT_DATA .
+When the process uses more than
+.B RLIMIT_CPU
+soft seconds of processor time it receives
+.B SIGXCPU
+once a second; when it uses more than the hard value it is killed with
+.BR SIGKILL .
+Setting the limit again restarts the
+.B SIGXCPU
+clock.
+.PP
+The kernel's own ceiling for the hard limit is 1024 for
+.BR RLIMIT_NOFILE ,
+1 MiB for
+.BR RLIMIT_STACK ,
+the size of the address space for
+.BR RLIMIT_AS ,
+0 for
+.B RLIMIT_CORE
+(a core file is not written; a hard limit above 0 is refused), and no limit
+for the others.
+.SH RETURN VALUE
+On success, 0 is returned.
+On failure, \-1 is returned and
+.I errno
+is set.
+.SH ERRORS
+.TP
+.B EFAULT
+.I rlp
+is NULL or cannot be accessed.
+.TP
+.B EINVAL
+.I resource
+is not one of the values above.
+.TP
+.B EINVAL
+For
+.BR setrlimit ,
+the soft limit is greater than the hard limit, or the hard limit is above the
+kernel's ceiling.
+.TP
+.B EPERM
+For
+.BR setrlimit ,
+the effective user ID of the caller is not 0 and the call raises the hard
+limit or sets a soft limit above the current hard limit.
+.SH STANDARDS
+POSIX.1-2008 (XSI).
+.SH NOTES
+The limit values are 64-bit.
+.PP
+.B getrlimit
+is permitted in a sandbox.
+.B setrlimit
+is not; there the process is killed with
+.B SIGKILL
+or, if the sandbox was created with the error flag, the call fails with
+.BR EPERM .
+.SH SEE ALSO
+.BR fork (2),
+.BR getrusage (2),
+.BR sigaction (2)

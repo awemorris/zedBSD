@@ -1,0 +1,51 @@
+.TH WCSFTIME 3
+.SH NAME
+wcsftime \- format the date and time as a wide-character string
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <wchar.h>
+.PP
+.BI "size_t wcsftime(wchar_t *" output ", size_t " size ", const wchar_t *" format ", const struct tm *" timeptr );
+.fi
+.SH DESCRIPTION
+.B wcsftime
+formats the broken-down time
+.I timeptr
+according to the wide-character string
+.I format
+and stores at most
+.I size
+wide characters, including the terminating null wide character, in
+.IR output .
+It converts the format to a narrow string, formats it with
+.BR strftime (3)
+into a temporary buffer of
+.I size
+* 4 bytes (1 byte when
+.I size
+is 0), and converts the result back to wide characters with
+.BR mbsrtowcs (3).
+The conversions are those of
+.BR strftime (3).
+.SH RETURN VALUE
+The number of wide characters stored, not counting the terminating null
+wide character.
+If the result does not fit in
+.I size
+characters, or if any step fails, the function returns 0 and the contents
+of
+.I output
+are unspecified.
+When a conversion or memory allocation fails,
+.I errno
+is set by
+.BR malloc (3)
+or
+.BR mbsrtowcs (3).
+.SH STANDARDS
+ISO C99 and POSIX.1-2008.
+.SH SEE ALSO
+.BR strftime (3),
+.BR mbsrtowcs (3)

@@ -1,0 +1,116 @@
+.TH GETUTXENT 3
+.SH NAME
+getutxent, getutxid, getutxline, pututxline, setutxent, endutxent \- user accounting database
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <utmpx.h>
+.PP
+.BI "struct utmpx *getutxent(void);"
+.BI "struct utmpx *getutxid(const struct utmpx *" key );
+.BI "struct utmpx *getutxline(const struct utmpx *" key );
+.BI "struct utmpx *pututxline(const struct utmpx *" entry );
+.BI "void setutxent(void);"
+.BI "void endutxent(void);"
+.fi
+.SH DESCRIPTION
+These functions read and write the user accounting database
+.IR /var/run/utmp ,
+a file of fixed-size
+.B struct utmpx
+records.
+The file is not compatible with the utmp files of other systems; for instance
+.B LOGIN_PROCESS
+is 5 and
+.B INIT_PROCESS
+is 6.
+.PP
+.B getutxent
+returns the next record, opening the file for reading first if it is not open.
+.PP
+.B getutxid
+reads forward from the current position and returns the first record that matches
+.IR key :
+if either
+.I key
+or the record has the type
+.BR BOOT_TIME ,
+the types must be equal, otherwise the 8-byte
+.I ut_id
+fields must be equal.
+.PP
+.B getutxline
+reads forward from the current position and returns the first record whose type is
+.B LOGIN_PROCESS
+or
+.B USER_PROCESS
+and whose
+.I ut_line
+(up to 32 bytes) equals that of
+.IR key .
+.PP
+.B pututxline
+writes
+.IR entry .
+It opens the file for reading and writing, creating it with mode 0644 if necessary, takes an exclusive lock on the whole file, searches from the start of the file for a record with the same match rule as
+.BR getutxid ,
+and overwrites that record or, if there is none, appends the entry.
+It then flushes the file, releases the lock, and returns a pointer to a static copy of the record.
+The search always starts at the beginning, independent of the position of the read functions, which is not changed by the write.
+.PP
+.B setutxent
+resets the read position to the start of the file without reopening it.
+.B endutxent
+closes the file and resets the position.
+.PP
+The file descriptor and position are shared by all threads of the process and protected by a mutex.
+The returned records are in per-thread static storage (in a statically linked program, in storage shared by all threads) and are overwritten by the next call.
+.SH RETURN VALUE
+.BR getutxent ,
+.B getutxid
+and
+.B getutxline
+return a pointer to a record, or a null pointer at the end of the file, if the file cannot be opened (it is not created by the read functions), or on a read error.
+.B pututxline
+returns a pointer to the record written, or a null pointer on failure.
+.B setutxent
+and
+.B endutxent
+return nothing and do not set
+.IR errno .
+.SH ERRORS
+.TP
+.B EINVAL
+.I key
+(for
+.B getutxid
+and
+.BR getutxline )
+or
+.I entry
+is a null pointer.
+.TP
+.B EIO
+Only part of a record could be read.
+.PP
+Errors of
+.BR open (2),
+.BR pread (2),
+.BR pwrite (2)
+and
+.BR fcntl (2)
+are returned as they are, for example
+.BR EACCES ,
+.B EROFS
+or
+.B ENOENT
+from
+.BR pututxline .
+At the end of the file
+.I errno
+is not changed.
+.SH STANDARDS
+POSIX.1-2008 (XSI).
+.SH SEE ALSO
+.BR getlogin (3)

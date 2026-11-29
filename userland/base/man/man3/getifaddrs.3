@@ -1,0 +1,71 @@
+.TH GETIFADDRS 3
+.SH NAME
+getifaddrs, freeifaddrs \- get the addresses of network interfaces
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <ifaddrs.h>
+.PP
+.BI "int getifaddrs(struct ifaddrs **" list );
+.BI "void freeifaddrs(struct ifaddrs *" list );
+.fi
+.SH DESCRIPTION
+.B getifaddrs
+stores in
+.I list
+a linked list (by
+.IR ifa_next )
+of
+.B struct ifaddrs
+entries describing the network interfaces.
+It reads the interface list with the interface ioctls through a temporary
+.B AF_INET
+datagram socket.
+An interface whose flags cannot be read is left out.
+For each interface the list contains:
+.IP \(bu 2
+a link-level entry
+.RB ( AF_PACKET ,
+a
+.BR "struct sockaddr_l2" ),
+with the 6-byte Ethernet address if one is available and the interface is not a loopback, and the interface statistics in
+.IR ifa_data ;
+.IP \(bu 2
+an IPv4 entry with the address, the netmask and, if
+.B IFF_BROADCAST
+is set, the broadcast address; no entry is made if the address is 0;
+.IP \(bu 2
+IPv6 entries.
+.PP
+.B freeifaddrs
+releases the list.
+Each entry is one allocated block that also holds its name, address and netmask.
+A null pointer is ignored.
+.SH RETURN VALUE
+.B getifaddrs
+returns 0 on success and \-1 on failure.
+.B freeifaddrs
+returns nothing.
+.SH ERRORS
+.TP
+.B EINVAL
+.I list
+is a null pointer.
+.TP
+.B ENOMEM
+Memory allocation failed.
+.PP
+Errors of the socket and ioctl calls that
+.B getifaddrs
+makes are returned as they are.
+.SH STANDARDS
+A BSD and Linux extension; not in POSIX.
+.SH NOTES
+.I ifa_dstaddr
+points to the broadcast address, as
+.I ifa_broadaddr
+does; point-to-point destination addresses are not reported.
+.SH SEE ALSO
+.BR if_nametoindex (3),
+.BR getaddrinfo (3)

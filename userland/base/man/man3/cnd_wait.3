@@ -1,0 +1,52 @@
+.TH CND_WAIT 3
+.SH NAME
+cnd_wait, cnd_timedwait \- wait on a condition variable
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <threads.h>
+.PP
+.BI "int cnd_wait(cnd_t *" cond ", mtx_t *" mutex );
+.BI "int cnd_timedwait(cnd_t *" cond ", mtx_t *" mutex ,
+.BI "                   const struct timespec *" abstime );
+.fi
+.SH DESCRIPTION
+.B cnd_wait
+releases
+.I mutex
+and blocks the calling thread on
+.I cond
+until it is signaled; before returning it locks
+.I mutex
+again.
+.B cnd_timedwait
+does the same but also returns when the absolute time
+.IR abstime ,
+measured on the
+.B CLOCK_REALTIME
+clock, has passed.
+.PP
+Both functions are cancellation points and may return without a signal, so the caller should test its predicate in a loop.
+.SH RETURN VALUE
+Both functions return
+.B thrd_success
+on success.
+.B cnd_timedwait
+returns
+.B thrd_timedout
+if the time limit passed.
+Other failures, including a call without holding
+.IR mutex ,
+give
+.BR thrd_error ;
+the numbering of the status values is described in
+.BR cnd_init (3).
+The functions do not set
+.IR errno .
+.SH STANDARDS
+C11.
+.SH SEE ALSO
+.BR cnd_init (3),
+.BR cnd_signal (3),
+.BR pthread_cond_wait (3)

@@ -1,0 +1,129 @@
+.TH OPENDIR 3
+.SH NAME
+opendir, fdopendir, closedir, dirfd \- open, close and query a directory stream
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <dirent.h>
+.PP
+.BI "DIR *opendir(const char *" path );
+.BI "DIR *fdopendir(int " fd );
+.BI "int closedir(DIR *" directory );
+.BI "int dirfd(DIR *" directory );
+.fi
+.SH DESCRIPTION
+.B opendir
+opens the directory named by
+.I path
+and returns a directory stream, a pointer to a
+.B DIR
+object, positioned at the first entry.
+The stream is a thin wrapper around one file descriptor, opened with
+.B O_RDONLY
+and
+.BR O_DIRECTORY ;
+the descriptor is not opened with
+.BR O_CLOEXEC ,
+so it stays open across
+.BR execve (2).
+The read position of the stream is the file offset of that descriptor.
+.PP
+.B fdopendir
+makes a directory stream from the already open descriptor
+.IR fd ,
+which must refer to a directory.
+The stream takes ownership of the descriptor: it is closed by
+.BR closedir ,
+and the program should not use it afterwards except through the stream.
+The access mode and the
+.B O_DIRECTORY
+flag of the descriptor are not examined.
+.PP
+.B closedir
+closes the descriptor of the stream and releases the
+.B DIR
+object.
+The object is released even if closing the descriptor fails.
+The stream and every entry pointer obtained from it must not be used
+afterwards.
+.PP
+.B dirfd
+returns the descriptor that underlies the stream.
+Because the stream and the returned descriptor share one file offset,
+using the descriptor with
+.BR lseek (2)
+or reading it directly moves the position of the stream.
+.SH RETURN VALUE
+.B opendir
+and
+.B fdopendir
+return a pointer to the new directory stream, or
+.B NULL
+if an error occurred.
+.PP
+.B closedir
+returns 0 on success and \-1 on failure.
+.PP
+.B dirfd
+returns the descriptor, or \-1 if
+.I directory
+is
+.BR NULL .
+.SH ERRORS
+.TP
+.B EBADF
+.B closedir
+was called with a
+.B NULL
+stream, or the underlying descriptor could not be closed.
+.TP
+.B EINVAL
+.B dirfd
+was called with a
+.B NULL
+stream.
+.TP
+.B ENOMEM
+There was not enough memory for the
+.B DIR
+object.
+.TP
+.B ENOTDIR
+.B fdopendir
+was given a descriptor that does not refer to a directory.
+.PP
+.B opendir
+also fails with the errors of
+.BR open (2),
+for example
+.BR ENOENT ,
+.B ENOTDIR
+and
+.BR EACCES .
+.B fdopendir
+returns the errors of
+.BR fstat (2)
+and
+.BR fcntl (2)
+when they fail.
+When
+.I fd
+is negative,
+.B fdopendir
+returns
+.B NULL
+and
+.B errno
+is not set by it.
+.SH STANDARDS
+POSIX.1-2008.
+.SH NOTES
+The
+.B DIR
+object holds only the descriptor and the current entry.
+.SH SEE ALSO
+.BR readdir (3),
+.BR scandir (3),
+.BR open (2),
+.BR close (2)

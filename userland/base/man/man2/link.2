@@ -1,0 +1,155 @@
+.TH LINK 2
+.SH NAME
+link, linkat \- make a new name for a file
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <unistd.h>
+.PP
+.BI "int link(const char *" oldpath ", const char *" newpath );
+.BI "int linkat(int " olddirfd ", const char *" oldpath ", int " newdirfd ", const char *" newpath ", int " flags );
+.fi
+.SH DESCRIPTION
+.B link
+creates the name
+.I newpath
+as another hard link to the existing file
+.IR oldpath .
+Both names then refer to the same file.
+If
+.I oldpath
+is a symbolic link, the new name is a link to the symbolic link itself, not to
+its target.
+.PP
+.B linkat
+resolves a relative
+.I oldpath
+from the directory referred to by
+.I olddirfd
+and a relative
+.I newpath
+from the directory referred to by
+.IR newdirfd ,
+instead of the working directory.
+Either descriptor may be
+.BR AT_FDCWD ,
+and a descriptor is not used for an absolute path.
+.I flags
+is 0 or
+.BR AT_SYMLINK_FOLLOW .
+With 0, a symbolic link in the last component of
+.I oldpath
+is not followed.
+With
+.BR AT_SYMLINK_FOLLOW
+it is followed and the new name links to its target.
+Any other bit in
+.I flags
+fails with
+.BR EINVAL .
+.B link
+is
+.B linkat
+with both descriptors
+.B AT_FDCWD
+and
+.I flags
+0.
+.PP
+The caller needs write and search permission on the directory that receives
+.IR newpath .
+The old and the new name must be on the same mounted file system.
+A directory cannot be linked.
+.SH RETURN VALUE
+On success, 0 is returned.
+On failure, \-1 is returned and
+.I errno
+is set.
+.SH ERRORS
+.TP
+.B EACCES
+Write or search permission is denied for the directory that receives
+.IR newpath ,
+or search permission for a directory on either path.
+.TP
+.B EBADF
+A relative path is given with a directory descriptor that is neither
+.B AT_FDCWD
+nor an open descriptor.
+.TP
+.B EEXIST
+.I newpath
+is covered by a mounted file system.
+A
+.I newpath
+that already exists is otherwise reported by the file system.
+.TP
+.B EFAULT
+.I oldpath
+or
+.I newpath
+is outside the accessible address space.
+.TP
+.B EINVAL
+.I flags
+contains a bit other than
+.BR AT_SYMLINK_FOLLOW .
+The last component of
+.I newpath
+is empty,
+.BR . ,
+or
+.BR .. .
+The process has no credentials or no working directory information.
+.TP
+.B ELOOP
+More than 40 symbolic links were met while resolving a path.
+.TP
+.B ENAMETOOLONG
+A path does not fit in 256 bytes including the terminating null byte, or a
+component is longer than 255 bytes.
+.TP
+.B ENOENT
+A component of a path does not exist, or a path is empty.
+.TP
+.B ENOTDIR
+A component of a path other than the last is not a directory, or the parent of
+.I newpath
+is not a directory.
+For
+.BR linkat ,
+a relative path is given and the descriptor does not refer to a directory.
+.TP
+.B EOPNOTSUPP
+The file system does not support hard links.
+.TP
+.B EPERM
+.I oldpath
+is a directory.
+.TP
+.B EROFS
+The file system is mounted read-only.
+.TP
+.B EXDEV
+.I oldpath
+and
+.I newpath
+are on different mounted file systems.
+.PP
+The file system can return further errors.
+.SH STANDARDS
+POSIX.1-2008.
+.SH NOTES
+POSIX leaves it open whether
+.B link
+follows a symbolic link in the last component of
+.IR oldpath ;
+here it does not.
+.PP
+Paths are limited to 256 bytes including the terminating null byte, and one
+component to 255 bytes.
+.SH SEE ALSO
+.BR rename (2),
+.BR symlink (2),
+.BR unlink (2)

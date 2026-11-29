@@ -1,0 +1,67 @@
+.TH CND_INIT 3
+.SH NAME
+cnd_init, cnd_destroy \- initialize and destroy a condition variable
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <threads.h>
+.PP
+.BI "int cnd_init(cnd_t *" cond );
+.BI "void cnd_destroy(cnd_t *" cond );
+.fi
+.SH DESCRIPTION
+.B cnd_init
+initializes the condition variable
+.IR cond ,
+which is a
+.BR pthread_cond_t .
+The variable uses the
+.B CLOCK_REALTIME
+clock and is private to the process.
+.PP
+.B cnd_destroy
+destroys it.
+It does not check for waiting threads and discards the result of the underlying call.
+.SH RETURN VALUE
+.B cnd_init
+returns
+.B thrd_success
+on success.
+It returns
+.B thrd_error
+if
+.I cond
+is NULL.
+.B cnd_destroy
+returns no value.
+.PP
+The constants
+.BR thrd_success ,
+.BR thrd_nomem ,
+.BR thrd_timedout ,
+.B thrd_busy
+and
+.B thrd_error
+are 0 to 4 in this order.
+The functions of this header convert the error number of the underlying POSIX function: 0 gives
+.BR thrd_success ,
+.B ENOMEM
+and
+.B EAGAIN
+give
+.BR thrd_nomem ,
+.B ETIMEDOUT
+gives
+.BR thrd_timedout ,
+.B EBUSY
+gives
+.BR thrd_busy ,
+and any other error gives
+.BR thrd_error .
+.SH STANDARDS
+C11.
+.SH SEE ALSO
+.BR cnd_wait (3),
+.BR cnd_signal (3),
+.BR pthread_cond_init (3)

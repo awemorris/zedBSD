@@ -1,0 +1,58 @@
+.TH STRTONUM 3
+.SH NAME
+strtonum \- convert a string to an integer within a range
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <stdlib.h>
+.PP
+.BI "long long strtonum(const char *" string ", long long " minimum ", long long " maximum ", const char **" error );
+.fi
+.SH DESCRIPTION
+.B strtonum
+converts the decimal number in
+.I string
+with
+.BR strtoll (3)
+and checks that it lies from
+.I minimum
+to
+.IR maximum ,
+both included.
+The whole string must be the number.
+.PP
+If
+.I error
+is not a null pointer, it is set to a null pointer on success, and on failure to one of the strings
+.RB `` invalid ''
+(no number, characters after the number, or
+.I minimum
+greater than
+.IR maximum ),
+.RB `` "too small" ''
+or
+.RB `` "too large" ''.
+.SH RETURN VALUE
+The number on success, 0 on failure.
+.SH ERRORS
+.TP
+.B EINVAL
+The reason is
+.RB `` invalid ''.
+.TP
+.B ERANGE
+The reason is
+.RB `` "too small" ''
+or
+.RB `` "too large" ''.
+.SH STANDARDS
+A BSD extension.
+.SH NOTES
+A number that does not fit in a
+.I long long
+at all is reported as
+.RB `` "too small" ''
+whatever its sign.
+.SH SEE ALSO
+.BR strtol (3)

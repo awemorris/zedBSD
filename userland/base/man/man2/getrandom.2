@@ -1,0 +1,60 @@
+.TH GETRANDOM 2
+.SH NAME
+getrandom \- get random bytes
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <sys/random.h>
+.PP
+.BI "ssize_t getrandom(void *" buffer ", size_t " length ", unsigned int " flags );
+.fi
+.SH DESCRIPTION
+.B getrandom
+fills
+.I buffer
+with
+.I length
+random bytes obtained from the kernel by repeated calls to
+.BR getentropy (2).
+.PP
+.I flags
+may contain
+.BR GRND_NONBLOCK ,
+.B GRND_RANDOM
+and
+.BR GRND_INSECURE ,
+but
+.B GRND_RANDOM
+and
+.B GRND_INSECURE
+cannot be given together.
+The flags are checked but do not change what the call does.
+.SH RETURN VALUE
+On success,
+.I length
+is returned: the buffer is always filled completely.
+On failure, \-1 is returned and
+.I errno
+is set; if an error occurs part way, the bytes already stored are not
+reported.
+.SH ERRORS
+.TP
+.B EINVAL
+.I flags
+contains an unknown bit or both
+.B GRND_RANDOM
+and
+.BR GRND_INSECURE ;
+or
+.I length
+is greater than
+.BR SSIZE_MAX .
+.PP
+Errors of
+.BR getentropy (2)
+are also returned.
+.SH STANDARDS
+A Linux extension, also found in other BSD systems.
+.SH SEE ALSO
+.BR getentropy (2)

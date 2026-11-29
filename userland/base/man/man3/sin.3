@@ -1,0 +1,112 @@
+.TH SIN 3
+.SH NAME
+sin, sinf, sinl, cos, cosf, cosl, tan, tanf, tanl \- trigonometric functions
+.SH LIBRARY
+Math Library (libm)
+.SH SYNOPSIS
+.nf
+.B #include <math.h>
+.PP
+.BI "double sin(double " x );
+.BI "float sinf(float " x );
+.BI "long double sinl(long double " x );
+.PP
+.BI "double cos(double " x );
+.BI "float cosf(float " x );
+.BI "long double cosl(long double " x );
+.PP
+.BI "double tan(double " x );
+.BI "float tanf(float " x );
+.BI "long double tanl(long double " x );
+.fi
+.SH DESCRIPTION
+.BR sin ,
+.B cos
+and
+.B tan
+compute the sine, cosine and tangent of
+.IR x ,
+which is an angle in radians.
+The argument is reduced to a multiple of a quarter turn plus a remainder
+with extra precision, so large arguments are reduced correctly.
+The result is rounded once.
+.PP
+The functions with the suffix
+.B f
+take and return
+.IR float ,
+and those with the suffix
+.B l
+take and return
+.IR "long double" .
+.SH RETURN VALUE
+The functions return the sine, cosine or tangent of
+.IR x .
+.PP
+If
+.I x
+is a NaN, the result is a NaN.
+.B sin
+and
+.B tan
+of +0 or \-0 return +0 or \-0.
+.PP
+If
+.I x
+is an infinity, a domain error occurs and the result is a quiet NaN.
+.PP
+If
+.I x
+is a subnormal number,
+.B sin
+and
+.B tan
+return
+.I x
+and a range error occurs.
+.SH ERRORS
+.TP
+.B EDOM
+.I x
+is an infinity.
+.TP
+.B ERANGE
+.I x
+is a subnormal number (for
+.B sin
+and
+.B tan
+only;
+.B cos
+returns 1 for small arguments without an error).
+.PP
+On an error the software exception flags are set as well:
+.B FE_INVALID
+for a domain error, and
+.B FE_UNDERFLOW
+together with
+.B FE_INEXACT
+for the range error.
+Nothing changes
+.I errno
+when the call succeeds.
+.SH STANDARDS
+C99, POSIX.1-2008.
+.SH NOTES
+The float functions widen the argument to double, call the double
+function and convert the result to float;
+.B tanf
+also sets
+.B ERANGE
+if rounding the result to float overflows the range of float or loses
+bits below its normal range.
+The long double functions convert the argument to double, call the double
+function and convert the result back, so they have the precision of
+double.
+.PP
+The exception flags are kept in software by the library, see
+.BR fetestexcept (3).
+.SH SEE ALSO
+.BR asin (3),
+.BR sinh (3),
+.BR fetestexcept (3)

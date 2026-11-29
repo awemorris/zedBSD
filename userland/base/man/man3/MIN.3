@@ -1,0 +1,34 @@
+.TH MIN 3
+.SH NAME
+MIN, MAX \- the smaller and the larger of two values
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <sys/param.h>
+.PP
+.BI "#define MIN(" a ", " b )
+.BI "#define MAX(" a ", " b )
+.fi
+.SH DESCRIPTION
+.B MIN
+is the smaller and
+.B MAX
+the larger of
+.I a
+and
+.IR b .
+They are defined as
+.B ((a) < (b) ? (a) : (b))
+and
+.BR "((a) > (b) ? (a) : (b))" .
+If a macro of the same name is already defined, the existing definition is
+kept.
+.PP
+Each argument is evaluated twice, so an expression with side effects must not
+be passed.
+.SH STANDARDS
+These macros are an extension from BSD systems.
+They are not in POSIX or C.
+.SH SEE ALSO
+.BR howmany (3)

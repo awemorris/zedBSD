@@ -1,0 +1,107 @@
+.TH HSEARCH 3
+.SH NAME
+hsearch, hcreate, hdestroy \- hash table search routines
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <search.h>
+.PP
+.BI "int hcreate(size_t " nel );
+.BI "void hdestroy(void);"
+.BI "ENTRY *hsearch(ENTRY " item ", ACTION " action );
+.fi
+.SH DESCRIPTION
+These functions maintain one hash table of entries.
+An entry is an
+.BR ENTRY ,
+a structure with the members
+.I key
+(a
+.IR "char *" )
+and
+.I data
+(a
+.IR "void *" ).
+.PP
+.B hcreate
+creates the table.
+The table can hold at least
+.I nel
+entries; the size is
+.I nel
+times 2 rounded up to a power of 2, and is never less than 8.
+.PP
+.B hdestroy
+frees the table.
+The keys and data of the entries are not freed; they belong to the caller.
+.PP
+.B hsearch
+looks for an entry whose key is equal to
+.I item.key
+as a string.
+.I action
+is
+.B FIND
+or
+.BR ENTER .
+With
+.BR FIND ,
+the matching entry is returned, or NULL if there is none.
+With
+.BR ENTER ,
+the matching entry is returned if there is one, and its data is left
+unchanged; otherwise
+.I item
+is copied into the table as it is, without copying the key string,
+and a pointer to the new entry is returned.
+.SH RETURN VALUE
+.B hcreate
+returns nonzero on success and 0 on failure.
+.PP
+.B hsearch
+returns a pointer to the entry, or NULL if
+.B FIND
+found no entry or the call failed.
+.PP
+.B hdestroy
+returns no value.
+.SH ERRORS
+.TP
+.B EINVAL
+.B hcreate
+was called while a table already exists; or
+.B hsearch
+was called without a table, with a NULL
+.IR item.key ,
+or with an
+.I action
+other than
+.B FIND
+or
+.BR ENTER .
+.TP
+.B ENOMEM
+.I nel
+is too large, or memory for the table could not be allocated; or
+.B hsearch
+with
+.B ENTER
+found the table full.
+.PP
+.B hsearch
+with
+.B FIND
+does not set
+.I errno
+when no entry is found.
+.SH STANDARDS
+POSIX.1-2008 (XSI).
+.SH NOTES
+There is only one table for the whole process, and the functions are not
+thread safe.
+.PP
+The table uses open addressing with linear probing and does not grow.
+.SH SEE ALSO
+.BR tsearch (3),
+.BR lsearch (3)

@@ -1,0 +1,112 @@
+.TH SIGNAL 3
+.SH NAME
+signal, siginterrupt \- simplified signal handling
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <signal.h>
+.PP
+.BI "sighandler_t signal(int " sig ", sighandler_t " handler );
+.BI "int siginterrupt(int " sig ", int " flag );
+.fi
+.SH DESCRIPTION
+.B signal
+installs
+.I handler
+as the action for the signal
+.IR sig ,
+and returns the action that was in effect before.
+.I handler
+is a function taking an
+.B int
+and returning nothing (the type
+.BR sighandler_t ),
+or one of
+.B SIG_DFL
+(the default action) or
+.B SIG_IGN
+(ignore the signal).
+.PP
+.B signal
+is a thin layer over
+.BR sigaction (2).
+It installs the action with an empty signal mask to be blocked during the
+handler and with no flags at all.
+Because
+.B SA_RESTART
+is not set, a slow system call that is interrupted by the signal fails with
+.BR EINTR .
+Because
+.B SA_RESETHAND
+is not set, the handler stays installed after a signal is delivered.
+.B SA_NODEFER
+is not set either, so the kernel's default for blocking the signal while its
+handler runs applies.
+.PP
+.B siginterrupt
+changes whether a signal interrupts system calls.
+It reads the current action of
+.I sig
+with
+.BR sigaction (2).
+If
+.I flag
+is not zero, it removes
+.B SA_RESTART
+from the flags, so that the system calls are interrupted and fail with
+.BR EINTR .
+If
+.I flag
+is zero, it sets
+.BR SA_RESTART .
+It then installs the changed action.
+.PP
+.B siginterrupt
+is declared only when the legacy interfaces of the header are visible.
+.SH RETURN VALUE
+.B signal
+returns the previous action on success.
+On failure it returns
+.B SIG_ERR
+and sets
+.IR errno .
+.PP
+.B siginterrupt
+returns 0 on success and \-1 on failure, with
+.I errno
+set.
+.SH ERRORS
+.TP
+.B EINVAL
+.I sig
+is less than 1 or greater than
+.BR SIGRTMAX ,
+or it is
+.B SIGKILL
+or
+.BR SIGSTOP .
+.PP
+Other errors are those of
+.BR sigaction (2).
+.SH STANDARDS
+.B signal
+is specified by C99 and POSIX.1-2008; the behavior of the handler and of the
+flags is left to the implementation by the C standard, and POSIX.1-2008
+recommends
+.BR sigaction (2)
+instead.
+.B siginterrupt
+is an obsolescent XSI function.
+.SH NOTES
+The semantics of
+.B signal
+are those of BSD: the handler remains installed and is not reset to
+.BR SIG_DFL ,
+and interrupted system calls are not restarted.
+.SH SEE ALSO
+.BR sigaction (2),
+.BR sigprocmask (2),
+.BR kill (2),
+.BR raise (3),
+.BR sigset (3)

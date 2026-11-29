@@ -1,0 +1,78 @@
+.TH GETSERVBYNAME 3
+.SH NAME
+getservbyname, getservbyport, getservent, setservent, endservent \- service database lookup
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <netdb.h>
+.PP
+.BI "struct servent *getservbyname(const char *" name ", const char *" protocol );
+.BI "struct servent *getservbyport(int " port ", const char *" protocol );
+.BI "struct servent *getservent(void);"
+.BI "void setservent(int " keep_open );
+.BI "void endservent(void);"
+.fi
+.SH DESCRIPTION
+These functions read the service database
+.IR /etc/services .
+Each line has the form
+.IR "NAME PORT/PROTOCOL [ALIAS...]" ;
+.B #
+starts a comment that runs to the end of the line, and lines that cannot be parsed are skipped.
+A name is at most 63 characters, a protocol at most 15 characters, and a line at most 255 characters; at most 8 aliases of up to 63 characters are kept, and a line or alias that exceeds these limits is skipped.
+.I s_port
+is in network byte order.
+.PP
+.B getservbyname
+scans the file from the start and returns the first entry whose protocol equals
+.I protocol
+and whose name or one of whose aliases equals
+.IR name .
+.I protocol
+may be a null pointer, which matches every protocol.
+The comparison is case sensitive.
+.PP
+.B getservbyport
+returns the first entry whose port equals
+.I port
+(an
+.B int
+holding a port in network byte order) and whose protocol matches.
+If several names share a port, the one written first is returned.
+.PP
+.B getservent
+returns the next valid entry, opening the file first if it is not open.
+.PP
+.B setservent
+opens the file, or rewinds it if it is already open.
+A non-zero
+.I keep_open
+keeps the file open after
+.B getservbyname
+and
+.BR getservbyport ;
+otherwise those functions close it after each search.
+.B endservent
+closes the file and clears the
+.I keep_open
+setting.
+.PP
+The state is kept per thread.
+.SH RETURN VALUE
+The lookup functions return a pointer to a
+.B struct servent
+in per-thread static storage, valid until the next call in the same thread, or a null pointer if no entry matches,
+.I name
+is a null pointer, or the file cannot be opened.
+.B getservent
+returns a null pointer at the end of the file.
+The functions do not set
+.I errno
+and do not change
+.IR h_errno .
+.SH STANDARDS
+POSIX.1-2008.
+.SH SEE ALSO
+.BR getaddrinfo (3),
+.BR gethostbyname (3)

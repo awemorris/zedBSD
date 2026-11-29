@@ -1,0 +1,170 @@
+.TH PTHREAD_CREATE 3
+.SH NAME
+pthread_create, pthread_exit, pthread_join, pthread_detach, pthread_self, pthread_equal \- create, terminate and identify threads
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <pthread.h>
+.PP
+.BI "int pthread_create(pthread_t *" thread ", const pthread_attr_t *" attr ,
+.BI "                   void *(*" start_routine ")(void *), void *" arg );
+.BI "void pthread_exit(void *" value );
+.BI "int pthread_join(pthread_t " thread ", void **" value );
+.BI "int pthread_detach(pthread_t " thread );
+.BI "pthread_t pthread_self(void);"
+.BI "int pthread_equal(pthread_t " t1 ", pthread_t " t2 );
+.fi
+.SH DESCRIPTION
+.B pthread_create
+starts a new thread in the calling process.
+The new thread runs
+.IR start_routine (arg).
+If
+.I start_routine
+returns, the thread terminates as if
+.B pthread_exit
+had been called with the return value.
+The identifier of the new thread is stored in
+.IR *thread .
+.PP
+.I attr
+selects the thread attributes (see
+.BR pthread_attr_init (3)).
+If it is NULL, the defaults are used: a joinable thread with a 1 MiB stack
+and a guard area of 4096 bytes.
+Unless the attributes supply a stack
+.RB ( pthread_attr_setstack (3)),
+the stack is allocated with
+.BR mmap (2)
+and the guard area at its low end is made inaccessible.
+A stack supplied by the caller is used as it is and is never freed by the library.
+The new thread inherits the signal mask of its creator.
+.PP
+If the attributes request a detached thread,
+.B pthread_create
+calls
+.B pthread_detach
+on the new thread after creating it.
+.PP
+.B pthread_exit
+terminates the calling thread.
+It runs, last in first out, the cleanup handlers pushed with
+.BR pthread_cleanup_push (3),
+then the destructors of the thread-specific data
+.RB ( pthread_key_create (3)),
+repeating the destructor pass up to four times while values remain,
+and then terminates the thread with
+.I value
+as its exit status.
+The function does not return.
+.PP
+.B pthread_join
+waits until the thread
+.I thread
+terminates.
+If
+.I value
+is not NULL, the exit status of the thread is stored in
+.IR *value .
+The resources of the thread are released when the call succeeds.
+Only one thread can wait for a given thread at a time.
+.B pthread_join
+is a cancellation point.
+.PP
+.B pthread_detach
+marks
+.I thread
+as detached: its resources are released automatically when it terminates,
+and it can no longer be joined.
+Detaching a thread that has already terminated succeeds; its resources are
+then released later by the library.
+.PP
+.B pthread_self
+returns the identifier of the calling thread.
+.B pthread_equal
+compares two identifiers.
+.SH RETURN VALUE
+.BR pthread_create ,
+.BR pthread_join ,
+and
+.B pthread_detach
+return 0 on success and an error number on failure.
+They do not set
+.IR errno .
+.B pthread_create
+also stores the identifier in
+.IR *thread .
+.PP
+.B pthread_self
+returns the identifier of the calling thread.
+.B pthread_equal
+returns a non-zero value if
+.I t1
+and
+.I t2
+are the same thread and 0 otherwise.
+Neither function fails.
+.PP
+.B pthread_exit
+does not return.
+.SH ERRORS
+.TP
+.B EINVAL
+.RB ( pthread_create )
+.I thread
+or
+.I start_routine
+is NULL, the requested stack size is smaller than
+.BR PTHREAD_STACK_MIN ,
+or the attributes carry a caller-supplied stack that is NULL.
+.TP
+.B EAGAIN
+.RB ( pthread_create )
+The stack could not be allocated or protected, the guard size overflows,
+or memory for the thread's control block or thread-local storage was not available.
+These causes are not distinguished.
+.TP
+.B EINVAL
+.RB ( pthread_join )
+.I thread
+is detached, or another thread is already waiting for it.
+.TP
+.B EDEADLK
+.RB ( pthread_join )
+.I thread
+is the calling thread.
+.TP
+.B ESRCH
+.RB ( pthread_join )
+.I thread
+is not a thread of the calling process.
+.TP
+.B ESRCH
+.RB ( pthread_detach )
+.I thread
+is not a known thread of the calling process, or is the initial thread.
+.TP
+.B EINVAL
+.RB ( pthread_detach )
+.I thread
+is already detached.
+.PP
+.B pthread_create
+also returns the error of the underlying thread creation, and of
+.B pthread_detach
+when a detached thread was requested; in the latter case the thread is already running.
+Lower layers may return other errors.
+.SH STANDARDS
+POSIX.1-2008.
+.SH NOTES
+A thread identifier is an integer type.
+The initial thread cannot be detached.
+.PP
+A thread that is created detached is joinable for a short time between its creation and the detach.
+.SH SEE ALSO
+.BR pthread_attr_init (3),
+.BR pthread_cancel (3),
+.BR pthread_key_create (3),
+.BR pthread_cleanup_push (3),
+.BR thrd_create (3)

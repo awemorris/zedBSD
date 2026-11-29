@@ -1,0 +1,46 @@
+.TH PTHREAD_CLEANUP_PUSH 3
+.SH NAME
+pthread_cleanup_push, pthread_cleanup_pop \- push and pop thread cancellation cleanup handlers
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <pthread.h>
+.PP
+.B #define pthread_cleanup_push(routine, argument)
+.B #define pthread_cleanup_pop(execute)
+.fi
+.SH DESCRIPTION
+.B pthread_cleanup_push
+registers
+.IR routine (argument)
+as a cleanup handler of the calling thread.
+.B pthread_cleanup_pop
+removes the most recently pushed handler; if
+.I execute
+is not 0, it calls the handler as it removes it.
+Handlers that are still pushed when the thread terminates through
+.BR pthread_exit (3)
+or a cancellation are called, the last pushed first.
+.PP
+The two macros open and close a block, and must appear in pairs in the same lexical scope of the same function:
+.B pthread_cleanup_push
+expands to the beginning of a
+.B do
+statement that declares a record on the caller's stack, and
+.B pthread_cleanup_pop
+expands to its end.
+A
+.B pthread_cleanup_push
+without the matching
+.B pthread_cleanup_pop
+does not compile.
+.PP
+If
+.I routine
+is NULL, nothing is registered.
+.SH STANDARDS
+POSIX.1-2008.
+.SH SEE ALSO
+.BR pthread_exit (3),
+.BR pthread_cancel (3)

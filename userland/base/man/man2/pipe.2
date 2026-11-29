@@ -1,0 +1,101 @@
+.TH PIPE 2
+.SH NAME
+pipe, pipe2 \- create a pipe
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <unistd.h>
+.PP
+.BI "int pipe(int " fildes [2]);
+.BI "int pipe2(int " fildes "[2], int " flags );
+.fi
+.SH DESCRIPTION
+.B pipe
+creates a pipe, a one-way channel for data, and stores two file
+descriptors in
+.IR fildes :
+.I fildes[0]
+is the read end, and
+.I fildes[1]
+is the write end.
+The two descriptors are the lowest unused numbers.
+.PP
+.B pipe2
+does the same and takes
+.IR flags ,
+an OR of
+.B O_NONBLOCK
+(both ends are non-blocking),
+.B O_CLOEXEC
+and
+.B O_CLOFORK
+(set on both descriptors).
+Any other bit is an error.
+.B pipe
+is the same as
+.B pipe2
+with
+.I flags
+0.
+.PP
+A pipe holds up to 16384 bytes.
+Writes of at most 512 bytes
+.RB ( PIPE_BUF )
+are atomic.
+Writing to a pipe whose read end is closed sends
+.B SIGPIPE
+and fails with
+.BR EPIPE .
+.SH RETURN VALUE
+On success, 0 is returned.
+On failure, \-1 is returned,
+.I fildes
+is not changed, and
+.I errno
+is set.
+.SH ERRORS
+.TP
+.B EBADF
+The process has no descriptor table.
+.TP
+.B EFAULT
+.I fildes
+cannot be written.
+The two descriptors are closed again.
+.TP
+.B EINVAL
+.I flags
+contains an unknown bit.
+.TP
+.B EMFILE
+Fewer than two descriptors are free.
+.TP
+.B ENFILE
+The system-wide table of open files is full.
+.TP
+.B ENOMEM
+Memory for the pipe could not be allocated.
+.SH STANDARDS
+.B pipe
+is POSIX.1-2008.
+.B pipe2
+and
+.B O_CLOFORK
+are POSIX.1-2024.
+.SH NOTES
+A pipe has no inode.
+.BR fstat (2)
+reports the type of a FIFO with mode 0600.
+.PP
+.BR pread (2)
+and
+.BR pwrite (2)
+on a pipe fail with
+.BR EOPNOTSUPP .
+.SH SEE ALSO
+.BR read (2),
+.BR write (2),
+.BR poll (2),
+.BR mkfifo (2),
+.BR fcntl (2)

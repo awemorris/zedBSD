@@ -1,0 +1,91 @@
+.TH SHA1 3
+.SH NAME
+SHA1Init, SHA1Update, SHA1Final, SHA1End, SHA1Data \- SHA-1 message digest
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <sha1.h>
+.PP
+.BI "void SHA1Init(SHA1_CTX *" context );
+.BI "void SHA1Update(SHA1_CTX *" context ", const uint8_t *" data ", size_t " length );
+.BI "void SHA1Final(uint8_t " digest "[SHA1_DIGEST_LENGTH], SHA1_CTX *" context );
+.BI "char *SHA1End(SHA1_CTX *" context ", char *" out );
+.BI "char *SHA1Data(const uint8_t *" data ", size_t " length ", char *" out );
+.fi
+.SH DESCRIPTION
+These functions compute the SHA-1 digest of FIPS 180-4, a value of
+.B SHA1_DIGEST_LENGTH
+(20) bytes.
+.PP
+.B SHA1Init
+prepares the context
+.I context
+for a new digest.
+.B SHA1Update
+adds
+.I length
+bytes at
+.I data
+to the digest; it can be called any number of times.
+The data is processed in blocks of 64 bytes.
+.PP
+.B SHA1Final
+finishes the digest and writes the 20 bytes to
+.IR digest .
+It then clears the context, so
+.B SHA1Init
+is needed before the context is used again.
+.PP
+.B SHA1End
+finishes the digest as
+.B SHA1Final
+does and writes it to
+.I out
+as 40 lowercase hexadecimal digits followed by a null byte.
+.I out
+must have room for
+.B SHA1_DIGEST_STRING_LENGTH
+(41) bytes.
+.PP
+.B SHA1Data
+computes the digest of the single buffer
+.I data
+of
+.I length
+bytes and writes it to
+.I out
+as
+.BR SHA1End
+does.
+.SH RETURN VALUE
+.B SHA1End
+and
+.B SHA1Data
+return
+.IR out ,
+or
+.B NULL
+if
+.I out
+is
+.BR NULL .
+They never allocate memory.
+The other functions return no value.
+None of the functions sets
+.BR errno .
+.SH STANDARDS
+FIPS 180-4.
+The interface is that of the BSD
+.I <sha1.h>
+header.
+.SH NOTES
+SHA-1 no longer resists collisions well.
+.B SHA1End
+clears the context even if
+.I out
+is
+.BR NULL .
+.SH SEE ALSO
+.BR md5 (3),
+.BR sha2 (3)

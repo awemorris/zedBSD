@@ -1,0 +1,80 @@
+.TH IN6_IS_ADDR_UNSPECIFIED 3
+.SH NAME
+IN6_IS_ADDR_UNSPECIFIED, IN6_IS_ADDR_LOOPBACK, IN6_IS_ADDR_MULTICAST, IN6_IS_ADDR_LINKLOCAL, IN6_IS_ADDR_SITELOCAL, IN6_IS_ADDR_V4MAPPED, IN6_IS_ADDR_V4COMPAT, IN6_IS_ADDR_MC_NODELOCAL, IN6_IS_ADDR_MC_LINKLOCAL, IN6_IS_ADDR_MC_SITELOCAL, IN6_IS_ADDR_MC_ORGLOCAL, IN6_IS_ADDR_MC_GLOBAL \- classify IPv6 addresses
+.SH SYNOPSIS
+.nf
+.B #include <netinet/in.h>
+.PP
+.B #define IN6_IS_ADDR_UNSPECIFIED(a)
+.B #define IN6_IS_ADDR_LOOPBACK(a)
+.B #define IN6_IS_ADDR_MULTICAST(a)
+.B #define IN6_IS_ADDR_LINKLOCAL(a)
+.B #define IN6_IS_ADDR_SITELOCAL(a)
+.B #define IN6_IS_ADDR_V4MAPPED(a)
+.B #define IN6_IS_ADDR_V4COMPAT(a)
+.B #define IN6_IS_ADDR_MC_NODELOCAL(a)
+.B #define IN6_IS_ADDR_MC_LINKLOCAL(a)
+.B #define IN6_IS_ADDR_MC_SITELOCAL(a)
+.B #define IN6_IS_ADDR_MC_ORGLOCAL(a)
+.B #define IN6_IS_ADDR_MC_GLOBAL(a)
+.fi
+.SH DESCRIPTION
+Each macro takes a pointer
+.I a
+to a
+.B struct in6_addr
+and yields a true or false
+.B int
+expression that tells whether the address is of the given kind:
+.TP
+.B IN6_IS_ADDR_UNSPECIFIED
+All 16 bytes are zero
+.RI ( :: ).
+.TP
+.B IN6_IS_ADDR_LOOPBACK
+The first 15 bytes are zero and the last is 1
+.RI ( ::1 ).
+.TP
+.B IN6_IS_ADDR_MULTICAST
+The first byte is 0xff
+.RI ( ff00::/8 ).
+.TP
+.B IN6_IS_ADDR_LINKLOCAL
+.IR fe80::/10 .
+.TP
+.B IN6_IS_ADDR_SITELOCAL
+.IR fec0::/10 .
+.TP
+.B IN6_IS_ADDR_V4MAPPED
+The first 10 bytes are zero and bytes 10 and 11 are 0xff
+.RI ( ::ffff:0:0/96 ).
+.TP
+.B IN6_IS_ADDR_V4COMPAT
+The first 12 bytes are zero and the last four bytes are neither 0.0.0.0 nor 0.0.0.1
+.RI ( ::a.b.c.d ,
+excluding
+.I ::
+and
+.IR ::1 ).
+.PP
+The multicast scope macros are true for a multicast address whose scope field (the low four bits of the second byte) has the given value:
+.TP
+.B IN6_IS_ADDR_MC_NODELOCAL
+Scope 0x1.
+.TP
+.B IN6_IS_ADDR_MC_LINKLOCAL
+Scope 0x2.
+.TP
+.B IN6_IS_ADDR_MC_SITELOCAL
+Scope 0x5.
+.TP
+.B IN6_IS_ADDR_MC_ORGLOCAL
+Scope 0x8.
+.TP
+.B IN6_IS_ADDR_MC_GLOBAL
+Scope 0xe.
+.SH STANDARDS
+POSIX.1-2008.
+.SH SEE ALSO
+.BR inet_pton (3),
+.BR htonl (3)

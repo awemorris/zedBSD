@@ -1,0 +1,55 @@
+.TH DAEMON 3
+.SH NAME
+daemon \- run in the background as a daemon
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <stdlib.h>
+.PP
+.BI "int daemon(int " nochdir ", int " noclose );
+.fi
+.SH DESCRIPTION
+.B daemon
+detaches the calling process from the terminal.
+It calls
+.BR fork (2);
+the parent ends at once with
+.BR _exit (2)
+and status 0, and the child continues, calling
+.BR setsid (2)
+to become the leader of a new session.
+.PP
+If
+.I nochdir
+is 0, the child changes its working directory to
+.BR / .
+If
+.I noclose
+is 0, the child opens
+.B /dev/null
+and duplicates it onto the standard input, output and error, and closes the original descriptor if it is above 2.
+.SH RETURN VALUE
+0 in the child on success, \-1 on failure with
+.I errno
+set.
+The parent does not return.
+.SH ERRORS
+The errors of
+.BR fork (2),
+.BR setsid (2)
+and
+.BR open (2)
+are passed through.
+.SH STANDARDS
+A BSD extension, also found in glibc.
+.SH NOTES
+The process forks only once.
+Failures of
+.BR chdir (2)
+and
+.BR dup2 (2)
+are ignored.
+.SH SEE ALSO
+.BR fork (2),
+.BR setsid (2)

@@ -1,0 +1,98 @@
+.TH THRD_CREATE 3
+.SH NAME
+thrd_create, thrd_current, thrd_detach, thrd_equal, thrd_exit, thrd_join \- create, identify and terminate threads
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <threads.h>
+.PP
+.BI "int thrd_create(thrd_t *" thread ", thrd_start_t " function ", void *" argument );
+.BI "thrd_t thrd_current(void);"
+.BI "int thrd_detach(thrd_t " thread );
+.BI "int thrd_equal(thrd_t " left ", thrd_t " right );
+.BI "_Noreturn void thrd_exit(int " result );
+.BI "int thrd_join(thrd_t " thread ", int *" result );
+.fi
+.SH DESCRIPTION
+.B thrd_create
+starts a new thread that runs
+.IR function (argument)
+and stores its identifier in
+.IR *thread .
+The thread has the default attributes of
+.BR pthread_create (3):
+a stack of 1 MiB.
+When
+.I function
+returns, its return value is the exit status of the thread.
+.PP
+.B thrd_current
+returns the identifier of the calling thread, and
+.B thrd_equal
+returns non-zero if the two identifiers refer to the same thread and 0 otherwise.
+.PP
+.B thrd_detach
+detaches the thread so that its resources are released when it terminates.
+.PP
+.B thrd_exit
+terminates the calling thread with the exit status
+.IR result ,
+after running the cleanup handlers and the destructors of thread-specific data.
+It does not return.
+.PP
+.B thrd_join
+waits for the thread to terminate and, if
+.I result
+is not NULL, stores its exit status in
+.IR *result .
+It is a cancellation point.
+.PP
+.B thrd_t
+is
+.BR pthread_t .
+.SH RETURN VALUE
+.BR thrd_create ,
+.B thrd_detach
+and
+.B thrd_join
+return
+.B thrd_success
+on success.
+.B thrd_create
+returns
+.B thrd_error
+if
+.I thread
+or
+.I function
+is NULL, and
+.B thrd_nomem
+if memory could not be allocated or
+.BR pthread_create (3)
+failed with
+.BR EAGAIN .
+.B thrd_detach
+and
+.B thrd_join
+return
+.B thrd_error
+if the thread is not found, is already detached, is the initial thread (for
+.BR thrd_detach ),
+or is the caller itself (for
+.BR thrd_join ).
+The numbering of the status values is described in
+.BR cnd_init (3).
+These functions do not set
+.IR errno .
+.PP
+.B thrd_current
+and
+.B thrd_equal
+cannot fail.
+.SH STANDARDS
+C11.
+.SH SEE ALSO
+.BR pthread_create (3),
+.BR thrd_sleep (3),
+.BR cnd_init (3)

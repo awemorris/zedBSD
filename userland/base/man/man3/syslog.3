@@ -1,0 +1,132 @@
+.TH SYSLOG 3
+.SH NAME
+syslog, vsyslog, openlog, closelog, setlogmask, LOG_MASK, LOG_UPTO \- system log
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <syslog.h>
+.PP
+.BI "void openlog(const char *" ident ", int " option ", int " facility );
+.BI "void syslog(int " priority ", const char *" format ", ...);"
+.BI "void vsyslog(int " priority ", const char *" format ", va_list " arguments );
+.BI "void closelog(void);"
+.BI "int setlogmask(int " new_mask );
+.PP
+.B #define LOG_MASK(p)
+.B #define LOG_UPTO(p)
+.fi
+.SH DESCRIPTION
+.B syslog
+sends a message to the system log daemon.
+.I priority
+is a level from
+.B LOG_EMERG
+(0) to
+.B LOG_DEBUG
+(7), optionally ORed with a facility; if no facility is given, the one set by
+.B openlog
+is used.
+.I format
+and the following arguments are as for
+.BR printf (3).
+The message text is cut at 768 bytes and the whole line at 1023 bytes.
+.B vsyslog
+is the same with a
+.B va_list
+argument.
+.PP
+The line has the form
+.RI < pri "> " "Mon dd hh:mm:ss ident[pid]: text" ,
+where
+.I pid
+is present only with
+.BR LOG_PID ,
+the time is the local time, without a year, and
+.I ident
+is
+.I zedbsd
+if none has been set.
+It is sent as a datagram on a
+.B AF_UNIX
+socket to
+.IR /run/log ,
+where the system log daemon receives it.
+The send does not block: if the receiving queue is full, the call waits up to 100 milliseconds and tries once more, and otherwise discards the message and counts it.
+The next message that gets through is followed by a separate line reporting how many messages were dropped.
+.PP
+A message whose level is not selected by the log mask is discarded.
+.PP
+.B openlog
+sets the identification string
+.I ident
+(copied, so it may be freed afterwards; a null pointer keeps the previous one; at most 63 characters), the options and the facility (0 keeps the previous one; the default is
+.BR LOG_USER ).
+.I option
+is a combination of
+.BR LOG_PID ,
+.BR LOG_CONS ,
+.BR LOG_ODELAY ,
+.BR LOG_NDELAY ,
+.B LOG_NOWAIT
+and
+.BR LOG_PERROR .
+With
+.B LOG_NDELAY
+the socket is opened at once; otherwise it is opened by the first message.
+.B LOG_CONS
+writes the message to
+.I /dev/console
+if it could not be sent, and
+.B LOG_PERROR
+always also writes it to standard error.
+.B LOG_ODELAY
+and
+.B LOG_NOWAIT
+have no effect.
+.PP
+.B closelog
+closes the socket.
+The identification, options and facility are kept, and a later
+.B syslog
+opens the socket again.
+.PP
+.B setlogmask
+sets the log mask to
+.I new_mask
+and returns the previous mask.
+A
+.I new_mask
+of 0 leaves the mask unchanged.
+The default mask passes every level.
+.PP
+.B LOG_MASK
+yields the mask bit for the single level
+.IR p ,
+.B (1 << p),
+and
+.B LOG_UPTO
+the mask for the levels 0 to
+.IR p .
+The value of
+.I p
+is not checked.
+.SH RETURN VALUE
+.B setlogmask
+returns the previous mask.
+The other functions return nothing.
+.B syslog
+and
+.B vsyslog
+restore
+.I errno
+to its value before the call and discard errors silently.
+.SH STANDARDS
+POSIX.1-2008.
+.B LOG_UPTO
+is an extension that is not in POSIX.
+.SH NOTES
+The state, including the mask and the lock that serializes messages, is shared by the whole process.
+The lock is held while standard error is written and during the wait of up to 100 milliseconds, so other threads logging at the same time wait.
+.SH SEE ALSO
+.BR printf (3)

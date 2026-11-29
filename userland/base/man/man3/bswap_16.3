@@ -1,0 +1,37 @@
+.TH BSWAP_16 3
+.SH NAME
+bswap_16, bswap_32, bswap_64 \- reverse the bytes of an integer
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <byteswap.h>
+.PP
+.BI "#define bswap_16(" value )
+.BI "#define bswap_32(" value )
+.BI "#define bswap_64(" value )
+.fi
+.SH DESCRIPTION
+.BR bswap_16 ,
+.B bswap_32
+and
+.B bswap_64
+reverse the order of the bytes of a 16-, 32- or 64-bit unsigned value
+and give the result.
+Each expands to the compiler's built-in byte-swap operation, which becomes a
+single instruction where the processor has one.
+.PP
+.I value
+is evaluated once.
+.SH RETURN VALUE
+The value with its bytes reversed.
+.SH STANDARDS
+A GNU extension that is not in POSIX.
+.SH NOTES
+These are macros; the library has no function with these names.
+Portable programs should use the conversions of
+.B <endian.h>
+instead.
+.SH SEE ALSO
+.BR htobe16 (3),
+.BR be16toh (3)

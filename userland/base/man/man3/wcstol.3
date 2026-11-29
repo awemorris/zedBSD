@@ -1,0 +1,92 @@
+.TH WCSTOL 3
+.SH NAME
+wcstol, wcstoul, wcstoll, wcstoull \- convert a wide-character string to an integer
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <wchar.h>
+.PP
+.BI "long wcstol(const wchar_t *" string ", wchar_t **" end ", int " base );
+.BI "unsigned long wcstoul(const wchar_t *" string ", wchar_t **" end ", int " base );
+.BI "long long wcstoll(const wchar_t *" string ", wchar_t **" end ", int " base );
+.BI "unsigned long long wcstoull(const wchar_t *" string ", wchar_t **" end ", int " base );
+.fi
+.SH DESCRIPTION
+These functions convert the initial part of the wide-character string
+.I string
+to an integer, as
+.BR strtol (3),
+.BR strtoul (3),
+.BR strtoll (3)
+and
+.BR strtoull (3)
+do.
+If
+.I end
+is not null, it receives a pointer to the first wide character that was
+not converted.
+.PP
+The functions convert the whole string to a narrow multibyte string in
+newly allocated memory, call the narrow function, and count how many wide
+characters correspond to the part that it consumed.
+Every call copies the whole input, which is slow for a long string.
+Only ASCII digits and letters are recognized; digits of other scripts are
+not converted.
+.SH RETURN VALUE
+The converted value, or 0 if nothing could be converted.
+If the value is out of range,
+.B wcstol
+returns
+.B LONG_MIN
+or
+.BR LONG_MAX ,
+.B wcstoll
+returns
+.B LLONG_MIN
+or
+.BR LLONG_MAX ,
+.B wcstoul
+returns
+.BR ULONG_MAX ,
+and
+.B wcstoull
+returns
+.BR ULLONG_MAX .
+.SH ERRORS
+.TP
+.B ERANGE
+The value is out of range.
+.TP
+.B EINVAL
+.I base
+is not valid.
+.TP
+.B EILSEQ
+.I string
+contains a wide character that cannot be converted to a multibyte
+character.
+.TP
+.B ENOMEM
+The memory for the narrow string could not be allocated.
+.PP
+For
+.B EILSEQ
+and
+.BR ENOMEM ,
+the function returns 0 and sets
+.I *end
+to
+.IR string .
+.SH STANDARDS
+.B wcstol
+and
+.B wcstoul
+conform to ISO C (Amendment 1) and POSIX.1-2008.
+.B wcstoll
+and
+.B wcstoull
+conform to C99 and POSIX.1-2008.
+.SH SEE ALSO
+.BR strtol (3),
+.BR wcstod (3)

@@ -1,0 +1,208 @@
+.TH SANDBOX_SPAWN 2
+.SH NAME
+sandbox_spawn \- run a static program in a sandbox
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <sandbox.h>
+.PP
+.BI "pid_t sandbox_spawn(const struct sandbox_spawn *" request );
+.fi
+.SH DESCRIPTION
+.B sandbox_spawn
+creates a child process of the caller that runs a static executable in a
+sandbox from its first instruction.
+The child has a new address space, only the files that the request hands
+over, no working directory and no root directory, and an empty environment.
+Its credentials are those of the caller; the set-user-ID and set-group-ID
+bits of the executable have no effect.
+.PP
+The request is a
+.I struct sandbox_spawn
+with these fields:
+.TP
+.I size
+The size of the structure.
+It must be at least
+.B SANDBOX_SPAWN_SIZE_V1
+(64) and at most
+.B SANDBOX_SPAWN_SIZE_MAX
+(4096).
+Bytes beyond the part that the kernel knows must all be 0.
+.TP
+.I flags
+Either 0 or
+.BR SANDBOX_SPAWN_DENY_ERRNO ,
+which makes a call outside the permitted set fail with
+.B EPERM
+instead of ending the child.
+Other bits are invalid.
+.TP
+.I allow
+Kinds of calls added to the basic set.
+The only one is
+.BR SANDBOX_ALLOW_THREADS ,
+which allows creating, joining, detaching and cancelling threads.
+Other bits are invalid.
+.TP
+.I image
+A descriptor of the static ELF executable to run.
+.TP
+.I fd_count
+The number of entries in the array
+.IR fds .
+At most
+.B SANDBOX_FD_MAX
+(16).
+.TP
+.I fds
+The address of an array of
+.I struct sandbox_fd
+entries, each with a field
+.I from
+(a descriptor of the parent) and a field
+.I to
+(the number it has in the child, from 0 to 15).
+It is read only if
+.I fd_count
+is not 0.
+.TP
+.I argv
+The address of the argument vector, ended by a NULL pointer.
+It is required and must not be empty.
+.TP
+.IR memory_max ", " cpu_seconds ", " write_max
+Limits for the child on the address space (in bytes,
+.BR RLIMIT_AS ),
+on processor time (in seconds,
+.BR RLIMIT_CPU )
+and on the size of a file written (in bytes,
+.BR RLIMIT_FSIZE ).
+A value of 0 takes the limit of the parent; otherwise the smaller of the two
+applies.
+.PP
+The child's number of descriptors is limited to 16 and
+.B RLIMIT_CORE
+is 0.
+.PP
+The basic set of calls the child may make is:
+.BR _exit ,
+thread exit,
+.BR read ,
+.BR write ,
+.BR pread ,
+.BR pwrite ,
+.BR readv ,
+.BR writev ,
+.BR lseek ,
+.BR fstat ,
+.BR close ,
+.BR mmap ,
+.BR munmap ,
+.BR mprotect ,
+.BR brk ,
+.BR clock_gettime ,
+.BR clock_getres ,
+.BR nanosleep ,
+.BR sched_yield ,
+.BR getpid ,
+thread self,
+.BR getrlimit ,
+.BR sigprocmask ,
+.BR sigaction ,
+signal return, thread kill, user-space synchronization, atomic operations and
+.BR getentropy .
+.B mmap
+is allowed only for anonymous private memory that is not executable and has
+descriptor \-1, and
+.B mprotect
+may not add
+.BR PROT_EXEC .
+The
+.B TCGETS
+request of
+.BR ioctl (2)
+is not passed on but answered with
+.BR ENOTTY .
+.PP
+A call outside the set is logged (up to a fixed number of lines for each
+process) and ends the child with
+.BR SIGKILL ;
+with
+.B SANDBOX_SPAWN_DENY_ERRNO
+the call fails with
+.B EPERM
+instead.
+.PP
+Every failure that can be reported happens before the child runs.
+.SH RETURN VALUE
+On success, the process ID of the child is returned.
+On failure, \-1 is returned and
+.I errno
+is set.
+.SH ERRORS
+.TP
+.B E2BIG
+.I size
+is greater than 4096, or a byte of the part that the kernel does not know is
+not 0; or the argument strings exceed 16 KiB.
+.TP
+.B EACCES
+The image is not a regular file, is not executable, or is on a file system
+mounted with no execution.
+.TP
+.B EBADF
+.I image
+or the
+.I from
+field of an entry of
+.I fds
+is not an open descriptor.
+.TP
+.B EFAULT
+.I request
+is NULL; or
+.I fd_count
+is not 0 and
+.I fds
+is 0; or
+.I argv
+is NULL; or an address cannot be read.
+.TP
+.B EINVAL
+.I size
+is less than 64; or an unknown bit is set in
+.I flags
+or
+.IR allow ;
+or
+.I fd_count
+is greater than 16; or a number in the child is out of range or used twice;
+or
+.I argv
+is empty; or the caller has no descriptor table or working directory; or a
+reserved argument of the system call is not 0.
+.TP
+.B ENOEXEC
+The image names an interpreter (it is not static), or is a script that
+begins with
+.BR #! .
+.TP
+.B ENOMEM
+Memory could not be allocated for the copy of the request, the set of
+permitted calls, the credentials or the address space.
+.TP
+.B EPERM
+The caller is itself in a sandbox.
+.PP
+Lower layers may return other errors.
+.SH STANDARDS
+This call is specific to zedBSD.
+.SH NOTES
+The call is not permitted in a sandbox.
+.SH SEE ALSO
+.BR execve (2),
+.BR getrlimit (2),
+.BR wait (2),
+.BR posix_spawn (3)

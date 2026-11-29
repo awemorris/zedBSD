@@ -1,0 +1,49 @@
+.TH GETPWENT 3
+.SH NAME
+getpwent, setpwent, endpwent \- read the password file sequentially
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <pwd.h>
+.PP
+.BI "struct passwd *getpwent(void);"
+.BI "void setpwent(void);"
+.BI "void endpwent(void);"
+.fi
+.SH DESCRIPTION
+.B getpwent
+returns the next entry of
+.IR /etc/passwd ,
+opening the file first if it is not open.
+It skips lines that start with
+.BR # ,
+empty lines, and lines that cannot be parsed or do not fit the 2048-byte string buffer.
+The format of the file is described in
+.BR getpwnam (3).
+The result is in per-thread static storage and is overwritten by the next call.
+.PP
+.B setpwent
+closes the file if it is open and opens it again, so that the next
+.B getpwent
+starts at the first entry.
+.B endpwent
+closes the file.
+.PP
+The stream and its position are shared by all threads of the process and protected by a mutex.
+.SH RETURN VALUE
+.B getpwent
+returns a pointer to the entry, or a null pointer at the end of the file or if the file cannot be opened.
+The functions do not set
+.IR errno ;
+a failure of
+.B fopen
+in
+.B setpwent
+is not reported.
+.SH STANDARDS
+POSIX.1-2008 (XSI).
+.SH SEE ALSO
+.BR getpwnam (3),
+.BR getgrent (3),
+.BR getspent (3)

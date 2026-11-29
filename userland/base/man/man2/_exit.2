@@ -1,0 +1,81 @@
+.TH _EXIT 2
+.SH NAME
+_exit \- terminate the calling process
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <unistd.h>
+.PP
+.BI "void _exit(int " status );
+.fi
+.SH DESCRIPTION
+.B _exit
+terminates the calling process immediately.
+It does not run the functions registered with
+.BR atexit (3);
+that is the work of
+.BR exit (3).
+.PP
+Only the low 8 bits of
+.I status
+are kept; they are reported to the parent by
+.BR wait (2)
+in bits 8 to 15 of the wait status.
+.PP
+The whole process ends, not only the calling thread.
+The kernel sends
+.B SIGKILL
+to the other threads of the process and waits until all of them have
+stopped.
+The file descriptors and the working directory of the process are
+closed, interval timers are stopped, and the process is detached from its
+controlling terminal.
+.PP
+The children of the process are adopted by process 1 (init) or, when there
+is no init or it is itself exiting, by the kernel's own process.
+.PP
+When the last thread has gone, the process becomes a zombie, the parent
+receives
+.B SIGCHLD
+with a code of
+.B CLD_EXITED
+or
+.BR CLD_KILLED ,
+and a parent waiting in
+.BR wait (2)
+is woken.
+If the action of
+.B SIGCHLD
+in the parent is
+.B SIG_IGN
+or the flag
+.B SA_NOCLDWAIT
+is set, no zombie is kept and the process is reclaimed at once.
+A process created by
+.BR vfork (2)
+returns the address space it borrowed to its parent.
+.PP
+If several threads of a process call
+.B _exit
+at the same time, the first one performs the termination and records the
+status; the others only end their own thread.
+.SH RETURN VALUE
+The function does not return.
+If the system call were to return, the library stops in an endless loop.
+.SH ERRORS
+None.
+.SH STANDARDS
+POSIX.1-2008.
+.SH NOTES
+.BR _Exit (3)
+calls
+.BR _exit .
+.PP
+The call is permitted in a sandbox.
+.SH SEE ALSO
+.BR exit (3),
+.BR _Exit (3),
+.BR fork (2),
+.BR vfork (2),
+.BR wait (2)

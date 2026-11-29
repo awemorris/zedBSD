@@ -1,0 +1,98 @@
+.TH FCLOSE 3
+.SH NAME
+fclose, fflush, fpurge \- close a stream, flush a stream, discard buffered data
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <stdio.h>
+.PP
+.BI "int fclose(FILE *" stream );
+.BI "int fflush(FILE *" stream );
+.BI "int fpurge(FILE *" stream );
+.fi
+.SH DESCRIPTION
+.B fclose
+flushes
+.IR stream ,
+closes the underlying file (with
+.BR close (2),
+or with the close function given to
+.BR funopen (3)),
+and releases the stream and its buffer, if the library allocated them.
+The stream cannot be used afterwards, even when
+.B fclose
+fails.
+Cancellation is disabled while it runs.
+.PP
+.B fflush
+writes the buffered output of
+.I stream
+to the file.
+For a stream that is open for input and has read ahead,
+.B fflush
+moves the file offset back over the data that was not consumed, which needs a file that can seek.
+If
+.I stream
+is a null pointer,
+.B fflush
+flushes all open streams.
+.PP
+.B fpurge
+discards the data in the buffer of
+.I stream
+and any character pushed back with
+.BR ungetc (3),
+and clears the end-of-file and error indications.
+Output that was buffered and not yet written is lost.
+The file offset is not changed.
+.SH RETURN VALUE
+.B fclose
+returns 0, or
+.B EOF
+if flushing or closing failed.
+.B fflush
+returns 0, or
+.B EOF
+on failure; with a null pointer it returns
+.B EOF
+if flushing any one stream failed.
+.B fpurge
+returns 0, or
+.B EOF
+if
+.I stream
+is a null pointer.
+.SH ERRORS
+.TP
+.B EINVAL
+.I stream
+is a null pointer
+.RB ( fclose ,
+.BR fpurge ).
+.PP
+.B fclose
+and
+.B fflush
+also fail with the errors of
+.BR write (2),
+.BR lseek (2)
+and
+.BR close (2);
+for example
+.B ESPIPE
+when an input stream that is not seekable is flushed.
+.SH STANDARDS
+.B fclose
+and
+.B fflush
+are C89.
+.B fpurge
+is a BSD extension.
+.SH NOTES
+Flushing an input stream that cannot seek fails; this is undefined in C.
+.SH SEE ALSO
+.BR fopen (3),
+.BR setbuf (3),
+.BR fseek (3),
+.BR close (2)

@@ -1,0 +1,249 @@
+.TH OPEN 2
+.SH NAME
+open, openat, creat \- open or create a file
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <fcntl.h>
+.PP
+.BI "int open(const char *" path ", int " flags ", ...);"
+.BI "int openat(int " dirfd ", const char *" path ", int " flags ", ...);"
+.BI "int creat(const char *" path ", mode_t " mode );
+.fi
+.SH DESCRIPTION
+.B open
+opens the file named by
+.I path
+and returns the lowest-numbered unused file descriptor that refers to it.
+.B openat
+does the same, but a relative
+.I path
+is resolved from the directory referred to by
+.I dirfd
+instead of the working directory.
+If
+.I dirfd
+is
+.BR AT_FDCWD ,
+or if
+.I path
+is absolute,
+.B openat
+behaves like
+.BR open .
+.PP
+.I flags
+must contain exactly one of
+.BR O_RDONLY ,
+.B O_WRONLY
+and
+.BR O_RDWR ,
+and may contain any of the following, ORed together:
+.TP
+.B O_CREAT
+Create the file if it does not exist.
+A third argument,
+.IR mode ,
+of type
+.BR mode_t ,
+is then read; the permission bits are
+.I mode
+&
+.B 07777
+with the process's umask removed.
+Without
+.B O_CREAT
+the third argument is ignored.
+.TP
+.B O_EXCL
+With
+.BR O_CREAT ,
+fail if the file already exists.
+.B O_EXCL
+without
+.B O_CREAT
+fails with
+.BR EINVAL .
+.TP
+.B O_TRUNC
+Truncate an existing file to length 0.
+.TP
+.B O_APPEND
+Position at the end of the file before each write.
+.TP
+.B O_DIRECTORY
+Fail with
+.B ENOTDIR
+unless the file is a directory.
+.TP
+.B O_NOFOLLOW
+Fail with
+.B ELOOP
+if the last component of
+.I path
+is a symbolic link.
+.TP
+.B O_NONBLOCK
+Open in non-blocking mode.
+.TP
+.B O_NOCTTY
+Do not make a terminal opened by this call the controlling terminal.
+.TP
+.BR O_SYNC ", " O_DSYNC
+Writes to a regular file or block device complete synchronously.
+.TP
+.B O_DIRECT
+Transfer data directly between the file and the caller's buffers.
+It cannot be combined with the creation of a file, and it fails with
+.B EINVAL
+on a file that does not support it.
+.TP
+.B O_CLOEXEC
+Set the close-on-exec flag on the new descriptor.
+.TP
+.B O_CLOFORK
+Set the close-on-fork flag on the new descriptor.
+.PP
+Any other bit in
+.IR flags ,
+and the access-mode value 3, fail with
+.BR EINVAL .
+.PP
+.B creat
+is equivalent to
+.B open
+with
+.I flags
+.BR "O_WRONLY | O_CREAT | O_TRUNC" .
+.PP
+Opening a name such as
+.B /dev/fd/N
+does not create a new open file description.
+It returns a descriptor for the existing description of descriptor N, and
+asks for no more access than that description already has.
+.SH RETURN VALUE
+On success, the new file descriptor is returned.
+On failure, \-1 is returned and
+.I errno
+is set.
+.SH ERRORS
+.TP
+.B EACCES
+The permissions of the file or of a directory on the path do not allow the
+requested access, or an access check on a
+.B /dev/fd/N
+name asks for more than descriptor N has.
+.TP
+.B EBADF
+For
+.BR openat ,
+.I path
+is relative and
+.I dirfd
+is neither
+.B AT_FDCWD
+nor an open descriptor.
+.TP
+.B EEXIST
+.B O_CREAT
+and
+.B O_EXCL
+were given and the file exists, or the name to be created differs only in
+letter case from an existing name.
+.TP
+.B EFAULT
+.I path
+is outside the accessible address space.
+.TP
+.B EINVAL
+.I flags
+contains an unknown bit, an invalid access mode, or
+.B O_EXCL
+without
+.BR O_CREAT ;
+or
+.B O_DIRECT
+was used to create a file or on a file that does not support it.
+.TP
+.B EISDIR
+A directory was opened for writing.
+.TP
+.B ELOOP
+Too many symbolic links were met, or
+.B O_NOFOLLOW
+was given and the last component is a symbolic link.
+.TP
+.B EMFILE
+The process has the maximum number of descriptors open.
+.TP
+.B ENAMETOOLONG
+.I path
+or a component of it is too long.
+.TP
+.B ENFILE
+The system-wide table of open files is full.
+.TP
+.B ENOENT
+A component of
+.I path
+does not exist, or
+.I path
+is empty, or the file does not exist and
+.B O_CREAT
+was not given.
+.TP
+.B ENOMEM
+Memory for the descriptor table could not be allocated.
+.TP
+.B ENOTDIR
+A component of
+.I path
+is not a directory, or
+.I path
+is relative and
+.I dirfd
+does not refer to a directory, or
+.B O_DIRECTORY
+was given and the file is not a directory.
+.TP
+.B ETXTBSY
+The file is a running program image and was opened for writing.
+.PP
+The file system holding the file can return further errors, such as
+.BR EROFS ,
+.B ENOSPC
+and
+.BR EIO .
+.SH STANDARDS
+POSIX.1-2008.
+.B O_CLOFORK
+is from POSIX.1-2024.
+.B O_DIRECT
+is an extension.
+.SH NOTES
+The limit on descriptors is 1024 per process, and also the process's
+soft limit on open files.
+.PP
+.B O_SEARCH
+and
+.B O_EXEC
+are not defined.
+.PP
+When the file does not exist and the access mode is not
+.BR O_RDONLY ,
+or
+.BR O_CREAT ,
+.B O_TRUNC
+or
+.B O_APPEND
+is given, the parent directory is searched before
+.B ENOENT
+is returned, so a name clash is reported as
+.BR EEXIST .
+.SH SEE ALSO
+.BR close (2),
+.BR read (2),
+.BR write (2),
+.BR fcntl (2),
+.BR dup (2)

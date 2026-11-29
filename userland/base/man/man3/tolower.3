@@ -1,0 +1,67 @@
+.TH TOLOWER 3
+.SH NAME
+tolower, toupper, tolower_l, toupper_l, _tolower, _toupper \- convert the case of a character
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <ctype.h>
+.PP
+.BI "int tolower(int " character );
+.BI "int toupper(int " character );
+.BI "int tolower_l(int " character ", locale_t " locale );
+.BI "int toupper_l(int " character ", locale_t " locale );
+.BI "int _tolower(int " character );
+.BI "int _toupper(int " character );
+.fi
+.SH DESCRIPTION
+.B tolower
+returns the lower-case letter that corresponds to the upper-case letter
+.IR character ,
+and
+.B toupper
+returns the upper-case letter that corresponds to the lower-case letter
+.IR character .
+Any other value is returned unchanged, including
+.BR EOF .
+Only the ASCII letters
+\fBA\fP\-\fBZ\fP and \fBa\fP\-\fBz\fP
+are converted; characters of Latin-1 and other non-ASCII values are not
+changed, whatever the locale.
+.PP
+.B tolower_l
+and
+.B toupper_l
+take a locale argument that they do not use and do not check, and return
+the value of
+.B tolower
+and
+.BR toupper .
+.PP
+.B _tolower
+and
+.B _toupper
+add or subtract 32 without testing the argument.
+They are for use only when
+.I character
+is known to be an upper-case or a lower-case ASCII letter; for any other
+value the result is undefined.
+.SH RETURN VALUE
+The converted character or, if there is nothing to convert, the argument.
+The functions do not set
+.IR errno .
+.SH STANDARDS
+.B tolower
+and
+.B toupper
+conform to ISO C and POSIX.1-2008.
+The
+.B _l
+forms conform to POSIX.1-2008.
+.B _tolower
+and
+.B _toupper
+are XSI extensions of POSIX.
+.SH SEE ALSO
+.BR isalpha (3),
+.BR towlower (3)

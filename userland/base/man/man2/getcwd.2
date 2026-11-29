@@ -1,0 +1,77 @@
+.TH GETCWD 2
+.SH NAME
+getcwd \- get the current working directory
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <unistd.h>
+.PP
+.BI "char *getcwd(char *" buf ", size_t " size );
+.fi
+.SH DESCRIPTION
+.B getcwd
+stores the absolute path name of the current working directory in
+.IR buf ,
+which has room for
+.I size
+bytes including the terminating null byte.
+The path is built by walking from the directory to the root.
+.PP
+.I buf
+must not be NULL: there is no extension that allocates the buffer.
+.SH RETURN VALUE
+On success,
+.I buf
+is returned.
+On failure, a value that is not NULL is returned: the library converts the
+error result to the pointer
+.BR "(char *)\-1" ,
+and
+.I errno
+is set.
+A caller must test the return value against that value, or
+.IR errno ,
+and not against NULL.
+.SH ERRORS
+.TP
+.B EAGAIN
+A directory on the path changed while the path was being built, and it
+did not settle after 8 tries.
+.TP
+.B EFAULT
+.I buf
+cannot be written.
+.TP
+.B EINVAL
+The process has no working directory.
+.TP
+.B ELOOP
+The walk upward took too many steps.
+.TP
+.B ENOENT
+A directory on the path no longer has a name.
+.TP
+.B ERANGE
+The path does not fit in
+.I size
+bytes (this includes a
+.I size
+of 0), or in the internal buffer of
+.B PATH_MAX
+(256) bytes.
+.SH STANDARDS
+POSIX.1-2008.
+.SH NOTES
+A working directory whose absolute path is longer than 255 bytes cannot
+be reported.
+.PP
+POSIX specifies
+.B EINVAL
+for a
+.I size
+of 0; here the error is
+.BR ERANGE .
+.SH SEE ALSO
+.BR chdir (2),
+.BR fchdir (2)

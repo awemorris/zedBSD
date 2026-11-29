@@ -1,0 +1,106 @@
+.TH MBRTOWC 3
+.SH NAME
+mbrtowc, mbrlen, mbrtowc_l, mbrlen_l \- convert a multibyte character to a wide character
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <wchar.h>
+.PP
+.BI "size_t mbrtowc(wchar_t *" result ", const char *" bytes ", size_t " count ", mbstate_t *" state );
+.BI "size_t mbrlen(const char *" bytes ", size_t " count ", mbstate_t *" state );
+.BI "size_t mbrtowc_l(wchar_t *" result ", const char *" bytes ", size_t " count ", mbstate_t *" state ", locale_t " locale );
+.BI "size_t mbrlen_l(const char *" bytes ", size_t " count ", mbstate_t *" state ", locale_t " locale );
+.fi
+.SH DESCRIPTION
+.B mbrtowc
+examines at most
+.I count
+bytes at
+.I bytes
+and, when they hold a complete multibyte character, stores the
+corresponding wide character in
+.IR *result .
+The conversion state is kept in
+.IR state ,
+so that a character that is split between two calls can be assembled.
+If
+.I state
+is a null pointer, an internal state is used; in a program that is linked
+without the thread library, that state is a static object and the function
+is not thread-safe.
+.PP
+The supported character sets are ASCII (the C and POSIX locales) and UTF-8
+(the C.UTF-8 locale and a locale whose codeset is UTF-8).
+In the C locale one byte is examined and a byte of 0x80 or above is an
+error.
+In a UTF-8 locale the first byte gives the length of the character (1 to
+4 bytes) and the following bytes are collected in
+.IR state ;
+overlong forms, the surrogates U+D800\-U+DFFF and values above U+10FFFF
+are rejected.
+.PP
+If
+.I bytes
+is a null pointer, the function resets
+.I state
+to the initial state and returns 0; it ignores the other arguments.
+.PP
+.B mbrlen
+is
+.B mbrtowc
+with a null
+.IR result :
+it returns the length of the next character without storing it.
+.PP
+The
+.B _l
+forms take a locale argument that they do not use; the conversion uses the
+current locale.
+.SH RETURN VALUE
+The functions return:
+.TP
+1 to 4
+The number of bytes that make up the character.
+.TP
+0
+The character is the NUL character.
+.TP
+(size_t)\-2
+The
+.I count
+bytes are a valid but incomplete character.
+The partial character is kept in
+.IR state .
+This is also the result when
+.I count
+is 0.
+.TP
+(size_t)\-1
+The bytes are not a valid character.
+.I errno
+is set to
+.B EILSEQ
+and
+.I state
+is reset to the initial state.
+.SH ERRORS
+.TP
+.B EILSEQ
+The bytes do not form a valid character: in a UTF-8 locale an invalid
+first byte (0x80\-0xc1 or 0xf5 and above), a byte that is not a
+continuation byte, an overlong form, a surrogate or a value above
+U+10FFFF; in the C locale a byte of 0x80 or above.
+.SH STANDARDS
+.B mbrtowc
+and
+.B mbrlen
+conform to ISO C (Amendment 1) and POSIX.1-2008.
+The
+.B _l
+forms are BSD extensions.
+.SH SEE ALSO
+.BR btowc (3),
+.BR mbsinit (3),
+.BR mbsrtowcs (3),
+.BR wcrtomb (3)

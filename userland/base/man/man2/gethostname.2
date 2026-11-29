@@ -1,0 +1,80 @@
+.TH GETHOSTNAME 2
+.SH NAME
+gethostname, sethostname \- get or set the host name
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <unistd.h>
+.PP
+.BI "int gethostname(char *" name ", size_t " size );
+.BI "int sethostname(const char *" name ", size_t " length );
+.fi
+.SH DESCRIPTION
+.B gethostname
+stores the host name of the system, terminated by a NUL byte, in
+.IR name ,
+which is
+.I size
+bytes long.
+If the name including the terminating NUL does not fit, the call fails; the
+name is not truncated.
+.PP
+.B sethostname
+sets the host name to the
+.I length
+bytes at
+.IR name .
+Only the superuser may do it.
+The length must be from 1 to 64, and the name must not contain a NUL byte, a
+slash, a space, a tab or a newline.
+.PP
+Both calls use the
+.B kern.hostname
+leaf of
+.BR sysctl (2).
+The host name given at boot is
+.BR zedbsd .
+.SH RETURN VALUE
+On success, 0 is returned.
+On failure, \-1 is returned and
+.I errno
+is set.
+.SH ERRORS
+.TP
+.B EFAULT
+.I name
+is NULL.
+.TP
+.B EINVAL
+.B gethostname
+was given a
+.I size
+of 0.
+.B sethostname
+was given a length of 0 or more than 64, or a name with a forbidden character.
+.TP
+.B ENOMEM
+The name does not fit in the
+.I size
+bytes given to
+.BR gethostname .
+.TP
+.B EPERM
+The caller of
+.B sethostname
+is not the superuser.
+.PP
+Other errors are those of
+.BR sysctlbyname (2).
+.SH STANDARDS
+.B gethostname
+is in POSIX.1-2008.
+.B sethostname
+is a BSD extension.
+.SH NOTES
+The host name is at most 64 bytes.
+.SH SEE ALSO
+.BR sysctlbyname (2),
+.BR sysctl (2),
+.BR uname (2)

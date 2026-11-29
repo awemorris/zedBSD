@@ -1,0 +1,28 @@
+.TH STRSIGNAL 3
+.SH NAME
+strsignal \- describe a signal number
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <string.h>
+.PP
+.BI "char *strsignal(int " number );
+.fi
+.SH DESCRIPTION
+.B strsignal
+returns a text that describes the signal
+.IR number ,
+for example "Hangup" for SIGHUP and "Interrupt" for SIGINT.
+The texts are in English and are not translated according to the locale.
+For a number that has no text, the result is "Unknown signal"; the number
+is not included in it.
+.SH RETURN VALUE
+A pointer to a constant string.
+The caller must not modify it.
+The function does not set
+.IR errno .
+.SH STANDARDS
+POSIX.1-2008.
+.SH SEE ALSO
+.BR strerror (3)

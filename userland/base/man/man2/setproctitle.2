@@ -1,0 +1,44 @@
+.TH SETPROCTITLE 2
+.SH NAME
+setproctitle \- set the title of the calling process
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <stdlib.h>
+.PP
+.BI "void setproctitle(const char *" format ", ...);"
+.fi
+.SH DESCRIPTION
+.B setproctitle
+changes the title that programs such as
+.BR ps (1)
+show for the calling process.
+The new title is the name of the program as
+.BR getprogname (3)
+returns it, a colon and a space, and the text that
+.I format
+and the following arguments produce, as for
+.BR printf (3).
+.PP
+If
+.I format
+is NULL, the title the program started with is restored.
+.PP
+The whole title, with its terminating null byte, must fit in 64 bytes.
+A title that does not fit is dropped, not cut: the function returns and the
+title stays as it was.
+.PP
+A process can change only its own title.
+.SH RETURN VALUE
+The function returns no value and does not set
+.I errno
+itself.
+.SH STANDARDS
+A BSD extension.
+.SH NOTES
+The BSD form in which a
+.I format
+that begins with
+.B \-
+leaves out the program name is not supported: the name is always put first.

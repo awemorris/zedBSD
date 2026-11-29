@@ -1,0 +1,160 @@
+.TH MSGGET 2
+.SH NAME
+msgget, msgsnd, msgrcv, msgctl \- System V message queues
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <sys/msg.h>
+.PP
+.BI "int msgget(key_t " key ", int " flags );
+.BI "int msgsnd(int " id ", const void *" message ", size_t " size ", int " flags );
+.BI "ssize_t msgrcv(int " id ", void *" message ", size_t " size ", long " type ", int " flags );
+.BI "int msgctl(int " id ", int " command ", struct msqid_ds *" status );
+.fi
+.SH DESCRIPTION
+The System V message queue calls are implemented in the library on top of
+the POSIX message queues
+.BR mq_open (3)
+and related functions, and a POSIX semaphore that serializes access.
+A queue is the POSIX queue
+.RI / sysv-msg- xxxxxxxx
+and its lock the semaphore
+.RI / sysv-msgl- xxxxxxxx ,
+where
+.I xxxxxxxx
+is the queue ID in eight hexadecimal digits.
+.PP
+.B msgget
+returns the ID of the queue for
+.IR key ,
+derived as for
+.BR shmget (2).
+.B IPC_CREAT
+and
+.B IPC_EXCL
+have the usual meanings, and the low nine bits of
+.I flags
+are the permissions.
+A new queue holds at most 16 messages.
+.PP
+A message is a structure whose first member is a
+.I long
+message type, which must be positive, followed by the text.
+.B msgsnd
+puts the message with a text of
+.I size
+bytes into the queue.
+At most 248 bytes of text are allowed.
+If the queue is full, the call waits, retrying every 10 milliseconds, unless
+.B IPC_NOWAIT
+is set, in which case it fails.
+.PP
+.B msgrcv
+removes a message from the queue and copies its text, at most
+.I size
+bytes, to
+.IR message ;
+the type is stored in the first member.
+.I type
+selects the message: 0 is the first message; a positive value the first
+message of that type, or, with
+.BR MSG_EXCEPT ,
+of a type different from it; a negative value the message with the lowest type
+not above the absolute value.
+If no message qualifies the call waits, polling every 10 milliseconds, unless
+.B IPC_NOWAIT
+is set.
+If the text is longer than
+.IR size ,
+it is cut with
+.BR MSG_NOERROR ,
+and otherwise the call fails and the message stays in the queue.
+.PP
+.B msgctl
+performs
+.I command
+on the queue
+.IR id :
+.TP
+.B IPC_STAT
+Fills
+.I *status
+with the number of messages, the maximum number of bytes (the number of
+messages times the message size of the queue), and times taken from the queue
+object (change, last send and last receive).
+.TP
+.B IPC_SET
+Does nothing and succeeds.
+.TP
+.B IPC_RMID
+Removes the queue and its lock.
+.SH RETURN VALUE
+.B msgget
+returns the queue ID, and
+.B msgrcv
+the number of bytes of text copied.
+.B msgsnd
+and
+.B msgctl
+return 0.
+On failure \-1 is returned and
+.I errno
+is set.
+.SH ERRORS
+.TP
+.B E2BIG
+The text is longer than
+.I size
+and
+.B MSG_NOERROR
+was not given.
+.TP
+.B EFAULT
+.I message
+is NULL, or
+.B msgctl
+was given
+.B IPC_STAT
+and a NULL
+.IR status .
+.TP
+.B EINVAL
+.B msgsnd
+was given a type that is not positive, or
+.B msgctl
+an unknown command.
+.TP
+.B EMSGSIZE
+.B msgsnd
+was given a text larger than 248 bytes.
+.TP
+.B ENOMSG
+.B IPC_NOWAIT
+was given and no message qualifies.
+.TP
+.B EAGAIN
+.B IPC_NOWAIT
+was given to
+.B msgsnd
+and the queue is full.
+.PP
+The errors of the underlying message queue and semaphore functions are
+returned as well, for example
+.B EINTR
+while waiting.
+.SH STANDARDS
+POSIX.1-2008 (XSI).
+.B MSG_EXCEPT
+is a Linux extension.
+.SH NOTES
+Waiting is done by polling, and
+.B msgrcv
+takes every message out of the queue and puts the unselected ones back, so it
+is slow for long queues and not atomic with respect to other users of the
+underlying POSIX queue.
+.PP
+The fields for the last sender and receiver process in the status are 0.
+.SH SEE ALSO
+.BR shmget (2),
+.BR semget (2)

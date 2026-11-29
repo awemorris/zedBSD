@@ -1,0 +1,49 @@
+.TH FWIDE 3
+.SH NAME
+fwide \- set or query the orientation of a stream
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <wchar.h>
+.PP
+.BI "int fwide(FILE *" stream ", int " mode );
+.fi
+.SH DESCRIPTION
+.B fwide
+sets or queries the orientation of
+.IR stream ,
+which tells whether the stream is used for wide characters or for bytes.
+If the stream has no orientation yet and
+.I mode
+is not 0, the orientation is set: to wide if
+.I mode
+is positive and to byte if it is negative.
+If the stream already has an orientation, or
+.I mode
+is 0, it is not changed.
+The stream is locked while this is done.
+.SH RETURN VALUE
+Positive if the stream is wide-oriented, negative if it is byte-oriented
+and 0 if it has no orientation.
+If
+.I stream
+is a null pointer the result is 0.
+The function does not set
+.IR errno .
+.SH STANDARDS
+ISO C (Amendment 1) and POSIX.1-2008.
+.SH NOTES
+The functions that read and write bytes, such as
+.BR fgetc (3),
+.BR fputc (3)
+and
+.BR printf (3),
+do not set the orientation of a stream.
+Only
+.B fwide
+and the first wide input or output call set it, so wide input and output
+work on a stream that has also been used for bytes.
+.SH SEE ALSO
+.BR fgetwc (3),
+.BR fputwc (3)

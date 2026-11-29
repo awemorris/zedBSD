@@ -1,0 +1,81 @@
+.TH WCTYPE 3
+.SH NAME
+wctype, iswctype, wctype_l, iswctype_l \- wide character class lookup and test
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <wctype.h>
+.PP
+.BI "wctype_t wctype(const char *" name );
+.BI "int iswctype(wint_t " wc ", wctype_t " type );
+.BI "wctype_t wctype_l(const char *" name ", locale_t " locale );
+.BI "int iswctype_l(wint_t " wc ", wctype_t " type ", locale_t " locale );
+.fi
+.SH DESCRIPTION
+.B wctype
+looks up a character class by name and returns a value that identifies
+it.
+The names are the twelve standard classes
+.BR alpha ,
+.BR digit ,
+.BR space ,
+.BR upper ,
+.BR lower ,
+.BR xdigit ,
+.BR alnum ,
+.BR blank ,
+.BR cntrl ,
+.BR graph ,
+.B print
+and
+.BR punct ;
+they are numbered 1 to 12 in this order.
+Classes that belong to a particular locale, such as
+.BR jhira ,
+do not exist.
+The number does not depend on the locale.
+.PP
+.B iswctype
+tests whether the wide character
+.I wc
+is in the class
+.IR type ,
+which was returned by
+.BR wctype .
+It calls the corresponding function
+.BR iswalpha (3),
+.BR iswdigit (3),
+and so on.
+.PP
+The
+.B _l
+forms take a locale argument that they do not use and do not check; they
+return the value of the function without
+.BR _l .
+.SH RETURN VALUE
+.B wctype
+returns a value from 1 to 12, or 0 if
+.I name
+is a null pointer or not the name of a class.
+.PP
+.B iswctype
+returns the result of the class test, which is non-zero if the character
+is in the class.
+If
+.I type
+is 0 or is not one of the values from 1 to 12, it returns 0.
+.PP
+The functions do not set
+.IR errno .
+.SH STANDARDS
+.B wctype
+and
+.B iswctype
+conform to ISO C (Amendment 1) and POSIX.1-2008.
+The
+.B _l
+forms conform to POSIX.1-2008.
+.SH SEE ALSO
+.BR iswalpha (3),
+.BR towctrans (3)

@@ -1,0 +1,95 @@
+.TH FREAD 3
+.SH NAME
+fread, fwrite \- binary stream input and output
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <stdio.h>
+.PP
+.BI "size_t fread(void *" buffer ", size_t " size ", size_t " count ", FILE *" stream );
+.BI "size_t fwrite(const void *" buffer ", size_t " size ", size_t " count ", FILE *" stream );
+.fi
+.SH DESCRIPTION
+.B fread
+reads up to
+.I count
+elements of
+.I size
+bytes each from
+.I stream
+into
+.IR buffer .
+It first hands out data that is already in the stream's buffer, including a character pushed back with
+.BR ungetc (3),
+and calls
+.BR read (2)
+for the rest.
+A stream without buffering is read directly; otherwise the data is read into the stream's buffer.
+If the last operation on the stream was a write, the output is flushed first.
+.PP
+.B fwrite
+writes
+.I count
+elements of
+.I size
+bytes each from
+.I buffer
+to
+.IR stream .
+A stream without buffering is written directly with
+.BR write (2).
+Otherwise the data is collected in the buffer, which is flushed when it is full, or, for a line-buffered stream, when the data contains a newline.
+If the last operation on the stream was a read, the data that was read ahead is first given back by seeking.
+.PP
+Both functions hold the lock of the stream while they run, and retry a transfer that is interrupted by a signal.
+.SH RETURN VALUE
+The number of complete elements that were transferred is returned.
+It is 0 if
+.I size
+or
+.I count
+is 0.
+A short count means an error or, for
+.BR fread ,
+end of file; use
+.BR feof (3)
+and
+.BR ferror (3)
+to tell which.
+Both indications are set by the functions.
+.SH ERRORS
+.TP
+.B EINVAL
+.I stream
+is a null pointer, or
+.I buffer
+is a null pointer while
+.I size
+and
+.I count
+are not 0.
+.TP
+.B EOVERFLOW
+.I size
+times
+.I count
+does not fit in a
+.IR size_t .
+.TP
+.B ENOMEM
+The stream's buffer could not be allocated.
+.PP
+The errors of
+.BR read (2)
+and
+.BR write (2)
+are passed through.
+.SH STANDARDS
+C89.
+.SH SEE ALSO
+.BR fopen (3),
+.BR getc (3),
+.BR putc (3),
+.BR setbuf (3),
+.BR ferror (3)

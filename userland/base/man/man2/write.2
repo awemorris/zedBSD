@@ -1,0 +1,143 @@
+.TH WRITE 2
+.SH NAME
+write, pwrite, writev, pwritev \- write to a file descriptor
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <unistd.h>
+.PP
+.BI "ssize_t write(int " fd ", const void *" buf ", size_t " nbyte );
+.BI "ssize_t pwrite(int " fd ", const void *" buf ", size_t " nbyte ", off_t " offset );
+.PP
+.B #include <sys/uio.h>
+.PP
+.BI "ssize_t writev(int " fd ", const struct iovec *" iov ", int " iovcnt );
+.BI "ssize_t pwritev(int " fd ", const struct iovec *" iov ", int " iovcnt ", off_t " offset );
+.fi
+.SH DESCRIPTION
+.B write
+writes up to
+.I nbyte
+bytes from
+.I buf
+to the file referred to by
+.I fd
+and advances the file offset by the number written.
+If the descriptor was opened with
+.BR O_APPEND ,
+each write is placed at the end of the file.
+.PP
+.B pwrite
+writes at
+.I offset
+and leaves the file offset unchanged.
+.B writev
+writes the
+.I iovcnt
+buffers of
+.I iov
+in order, and
+.B pwritev
+does the same at
+.IR offset .
+.PP
+The whole source buffer is checked before any data is transferred.
+A regular file or block device opened with
+.B O_SYNC
+or
+.B O_DSYNC
+is written synchronously.
+.PP
+If the write would carry the file past the process's
+.B RLIMIT_FSIZE
+limit, it is shortened, and
+.B SIGXFSZ
+is sent to the calling thread.
+.SH RETURN VALUE
+On success, the number of bytes written is returned.
+On failure, \-1 is returned and
+.I errno
+is set.
+If an error occurs after some data was written, or the write was shortened
+by
+.BR RLIMIT_FSIZE ,
+the number of bytes already written is returned instead.
+.SH ERRORS
+.TP
+.B EBADF
+.I fd
+is not open, or is open for reading only.
+.TP
+.B EBUSY
+The file is a swap file or lies behind a loop device.
+.TP
+.B EFAULT
+A buffer is outside the accessible address space.
+.TP
+.B EFBIG
+The write would start beyond
+.BR RLIMIT_FSIZE ,
+or the end of the file would exceed the largest file offset.
+.TP
+.B EINTR
+A wait for a lock or resize of the file was interrupted by a signal.
+.TP
+.B EINVAL
+.I offset
+is negative; or
+.I iovcnt
+is negative or greater than
+.BR IOV_MAX ,
+or the sum of the buffer lengths exceeds
+.BR SSIZE_MAX .
+.TP
+.B EIO
+An I/O error occurred.
+.TP
+.B EISDIR
+.I fd
+refers to a directory.
+.TP
+.B ENOMEM
+Memory to lock the buffer could not be allocated.
+.TP
+.B EOPNOTSUPP
+The file does not support the operation, including
+.B pwrite
+on a pipe or FIFO.
+.PP
+The device or file system behind
+.I fd
+can return further errors, such as
+.BR EPIPE ,
+.B EAGAIN
+and
+.BR ENOSPC .
+Writing to a pipe with no reader sends
+.B SIGPIPE
+and fails with
+.BR EPIPE .
+.SH STANDARDS
+POSIX.1-2008.
+.B writev
+and
+.B pwritev
+are BSD extensions.
+.SH NOTES
+.B IOV_MAX
+is 16.
+.PP
+.B pwritev
+is not a system call; it is built from repeated
+.B pwrite
+calls and is not atomic.
+.PP
+.B write
+is a cancellation point.
+.SH SEE ALSO
+.BR open (2),
+.BR read (2),
+.BR lseek (2),
+.BR pipe (2),
+.BR fsync (2)

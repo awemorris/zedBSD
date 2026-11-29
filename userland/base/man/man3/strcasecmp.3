@@ -1,0 +1,76 @@
+.TH STRCASECMP 3
+.SH NAME
+strcasecmp, strncasecmp, strcasecmp_l, strncasecmp_l \- compare strings ignoring case
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <strings.h>
+.PP
+.BI "int strcasecmp(const char *" left ", const char *" right );
+.BI "int strncasecmp(const char *" left ", const char *" right ", size_t " count );
+.BI "int strcasecmp_l(const char *" left ", const char *" right ", locale_t " locale );
+.BI "int strncasecmp_l(const char *" left ", const char *" right ", size_t " count ", locale_t " locale );
+.fi
+.SH DESCRIPTION
+.B strcasecmp
+compares the strings
+.I left
+and
+.I right
+byte by byte after converting each byte, taken as an
+.BR "unsigned char" ,
+with
+.BR tolower (3).
+It stops at the first difference or at the NUL byte.
+.PP
+.B strncasecmp
+does the same but compares at most
+.I count
+bytes.
+.PP
+.B strcasecmp_l
+and
+.B strncasecmp_l
+take a locale argument and ignore it: they call
+.B strcasecmp
+and
+.BR strncasecmp .
+zedBSD has a single character classification, so no locale changes the
+result.
+.PP
+The functions do not check their arguments; a null pointer gives undefined
+behavior.
+.SH RETURN VALUE
+Each function returns 0 if the strings are equal (within
+.I count
+bytes for
+.B strncasecmp
+and
+.BR strncasecmp_l ).
+Otherwise it returns the difference of the lower-case forms of the first
+pair of bytes that differ, left minus right.
+The result is negative, zero or positive, and is not limited to \-1 and 1.
+No function sets
+.IR errno .
+.SH STANDARDS
+POSIX.1-2001 for
+.B strcasecmp
+and
+.BR strncasecmp ;
+POSIX.1-2008 for the
+.B _l
+forms.
+.SH NOTES
+Both
+.I <strings.h>
+and
+.I <string.h>
+declare
+.B strcasecmp
+and
+.BR strncasecmp .
+.SH SEE ALSO
+.BR strcmp (3),
+.BR tolower (3),
+.BR wcscasecmp (3)

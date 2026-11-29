@@ -1,0 +1,52 @@
+.TH IMAXABS 3
+.SH NAME
+imaxabs, imaxdiv \- absolute value and division of maximum-width integers
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <inttypes.h>
+.PP
+.BI "intmax_t imaxabs(intmax_t " j );
+.BI "imaxdiv_t imaxdiv(intmax_t " numer ", intmax_t " denom );
+.fi
+.SH DESCRIPTION
+.B imaxabs
+returns the absolute value of
+.IR j .
+.PP
+.B imaxdiv
+divides
+.I numer
+by
+.I denom
+and returns the quotient and the remainder together in a structure of the type
+.BR imaxdiv_t ,
+whose two members of type
+.I intmax_t
+are
+.I quot
+(the quotient, truncated toward zero) and
+.I rem
+(the remainder).
+.SH RETURN VALUE
+The functions return the absolute value or the structure.
+They do not set
+.IR errno .
+.SH STANDARDS
+C99, POSIX.1-2008.
+.SH NOTES
+The functions do not check their arguments.
+The result of
+.B imaxabs
+for the smallest value of
+.I intmax_t
+and the result of
+.B imaxdiv
+with a
+.I denom
+of 0 are undefined.
+.SH SEE ALSO
+.BR strtoimax (3),
+.BR abs (3),
+.BR div (3)

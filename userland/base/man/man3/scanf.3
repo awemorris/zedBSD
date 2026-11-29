@@ -1,0 +1,174 @@
+.TH SCANF 3
+.SH NAME
+scanf, fscanf, sscanf, vscanf, vfscanf, vsscanf \- formatted input
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <stdio.h>
+.PP
+.BI "int scanf(const char *" format ", ...);"
+.BI "int fscanf(FILE *" stream ", const char *" format ", ...);"
+.BI "int sscanf(const char *" string ", const char *" format ", ...);"
+.PP
+.B #include <stdarg.h>
+.B #include <stdio.h>
+.PP
+.BI "int vscanf(const char *" format ", va_list " ap );
+.BI "int vfscanf(FILE *" stream ", const char *" format ", va_list " ap );
+.BI "int vsscanf(const char *" string ", const char *" format ", va_list " ap );
+.fi
+.SH DESCRIPTION
+These functions read characters, interpret them according to
+.IR format ,
+and store the converted values through the pointer arguments that follow.
+.B scanf
+and
+.B vscanf
+read from the standard input stream,
+.B fscanf
+and
+.B vfscanf
+from
+.IR stream ,
+and
+.B sscanf
+and
+.B vsscanf
+from the string
+.IR string .
+The string forms read the string directly and do not use a stream.
+The stream forms hold the lock of the stream for the whole call.
+The
+.B v
+forms take the pointers as a
+.IR va_list .
+.SS Format string
+The format is a sequence of the following items.
+.IP \(bu 3
+White space matches any amount of white space in the input, including none and including newlines.
+.IP \(bu
+An ordinary character matches the same character in the input.
+.IP \(bu
+.B %%
+matches a percent sign.
+.IP \(bu
+A conversion specification has the form
+.BR %[*][width][length]conversion .
+A
+.B *
+suppresses the assignment: the input is converted but no pointer is used.
+The width is a decimal number giving the maximum number of characters to read.
+.PP
+The length modifiers are
+.BR hh ,
+.BR h ,
+.BR l ,
+.BR ll ,
+.BR j ,
+.BR z ,
+.B t
+and
+.BR L .
+.PP
+The conversions are:
+.TP
+.BR d ", " i ", " o ", " u ", " x ", " X
+Integers.
+.B %i
+chooses the base from a prefix:
+.B 0x
+for hexadecimal, a leading
+.B 0
+for octal, otherwise decimal.
+.TP
+.BR p
+A pointer value.
+.TP
+.BR a ", " A ", " e ", " E ", " f ", " F ", " g ", " G
+Floating-point numbers, all read the same way as
+.BR strtod (3)
+reads them; this includes hexadecimal forms, infinities, and not-a-numbers.
+.TP
+.B s
+A sequence of non-white-space characters; a null byte is appended.
+.TP
+.B c
+The given number of characters (default 1); no null byte is appended.
+.TP
+.B [
+A set of characters, closed by
+.BR ] .
+A leading
+.B ^
+negates the set, a range is written
+.BR a\-z ,
+and a
+.B ]
+right after the opening
+.B [
+or
+.B [^
+belongs to the set.
+A null byte is appended.
+.TP
+.B n
+Stores the number of characters read so far.
+.PP
+.BR %ls ,
+.BR %lc ,
+and
+.B %l[
+convert to wide characters.
+White space is skipped before every conversion except
+.BR c ,
+.BR [ ,
+and
+.BR n .
+.PP
+Not supported: positional arguments
+.RB ( %n$ ),
+the GNU
+.B m
+modifier that allocates the result, the
+.B q
+modifier,
+.B %S
+and
+.BR %C ,
+and the
+.B '
+flag.
+A conversion character that is not known ends the scan as a matching failure.
+.SH RETURN VALUE
+The number of items that were converted and assigned is returned.
+It is 0 when a matching failure happens before the first assignment, and the number assigned so far when it happens later.
+If the input ends or reading fails before the first assignment,
+.B EOF
+is returned.
+.SH ERRORS
+.TP
+.B EINVAL
+.I stream
+is a null pointer
+.RB ( vfscanf ,
+.BR fscanf ).
+.TP
+.BR ENOMEM ", " EILSEQ
+Internal failures while converting a very long number or a wide character set these.
+.PP
+Otherwise
+.I errno
+is not set; the functions do not check the
+.I string
+and
+.I format
+arguments for null pointers.
+.SH STANDARDS
+C99.
+.SH SEE ALSO
+.BR printf (3),
+.BR strtol (3),
+.BR strtod (3),
+.BR getc (3),
+.BR fgets (3)

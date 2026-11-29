@@ -1,0 +1,176 @@
+.TH SETXATTR 2
+.SH NAME
+setxattr, lsetxattr, fsetxattr \- set the value of an extended attribute
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <sys/xattr.h>
+.PP
+.BI "int setxattr(const char *" path ", const char *" name ", const void *" value ", size_t " size ", int " flags );
+.BI "int lsetxattr(const char *" path ", const char *" name ", const void *" value ", size_t " size ", int " flags );
+.BI "int fsetxattr(int " fd ", const char *" name ", const void *" value ", size_t " size ", int " flags );
+.fi
+.SH DESCRIPTION
+These functions set the extended attribute
+.I name
+of a file to the
+.I size
+bytes at
+.IR value .
+A
+.I size
+of 0 sets an empty value; a
+.I size
+above 65536 fails with
+.BR EINVAL .
+.PP
+.B setxattr
+takes the file from
+.IR path ,
+following a symbolic link in the last component.
+.B lsetxattr
+does not follow it, and sets an attribute of the link itself.
+.B fsetxattr
+takes the file from the open descriptor
+.IR fd .
+.PP
+.I flags
+is 0, which creates the attribute or replaces it,
+.B XATTR_CREATE
+(1), which fails if the attribute exists, or
+.B XATTR_REPLACE
+(2), which fails if it does not exist.
+Both together, and any other bit, fail with
+.BR EINVAL .
+.PP
+.I name
+is a string of at most 255 bytes, which must not be empty.
+It begins with a namespace:
+.TP
+.B user.
+Attributes of the file's users.
+The name needs at least one character after the prefix.
+Setting needs write permission on the file.
+.TP
+.BR system. ", " security.
+Only the superuser may use these.
+The name
+.B system.zedbsd.quota
+is refused even for the superuser.
+.PP
+A name in any other namespace, such as
+.BR trusted. ,
+fails with
+.BR EOPNOTSUPP .
+.PP
+On success the change time of the file is updated.
+.SH RETURN VALUE
+On success, 0 is returned.
+On failure, \-1 is returned and
+.I errno
+is set.
+.SH ERRORS
+.TP
+.B EACCES
+A
+.B user.
+attribute is set without write permission on the file, or search permission is
+denied for a directory on the path.
+.TP
+.B EBADF
+.RB ( fsetxattr )
+.I fd
+is not an open descriptor, or has no file behind it.
+.TP
+.B EEXIST
+.B XATTR_CREATE
+was given and the attribute already exists.
+.TP
+.B EFAULT
+.IR path ,
+.I name
+or
+.I value
+is outside the accessible address space.
+.TP
+.B EINVAL
+.I name
+is empty, or
+.I size
+is above 65536, or
+.I size
+is not 0 and
+.I value
+is NULL, or
+.I flags
+is not valid.
+The process has no credentials or no working directory information.
+.TP
+.B ELOOP
+.RB ( setxattr ,
+.BR lsetxattr )
+More than 40 symbolic links were met while resolving
+.IR path .
+.TP
+.B ENAMETOOLONG
+.I name
+does not fit in 256 bytes including the terminating null byte, or
+.I path
+does not fit in 256 bytes or has a component longer than 255 bytes.
+.TP
+.B ENODATA
+.B XATTR_REPLACE
+was given and the attribute does not exist.
+.TP
+.B ENOENT
+.RB ( setxattr ,
+.BR lsetxattr )
+.I path
+is empty, or a component of it does not exist.
+.TP
+.B ENOMEM
+A kernel buffer for the value cannot be allocated.
+.TP
+.B ENOTDIR
+.RB ( setxattr ,
+.BR lsetxattr )
+A component of
+.I path
+other than the last is not a directory.
+.TP
+.B EOPNOTSUPP
+The namespace of
+.I name
+is not supported, or the file system has no extended attributes.
+.TP
+.B EPERM
+.I name
+is in
+.B system.
+or
+.B security.
+and the caller is not the superuser.
+.TP
+.B EROFS
+The file system is mounted read-only.
+.PP
+The file system can return further errors, such as
+.BR ENOSPC .
+.SH STANDARDS
+Not in POSIX.
+The interface follows the Linux
+.I <sys/xattr.h>
+one.
+.SH NOTES
+The arguments
+.IR name ,
+.I value
+and
+.I size
+are checked before the file is looked up, so their errors take precedence over
+those of the path or descriptor.
+.SH SEE ALSO
+.BR getxattr (2),
+.BR listxattr (2),
+.BR removexattr (2)

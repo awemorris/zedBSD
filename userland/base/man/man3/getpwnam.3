@@ -1,0 +1,99 @@
+.TH GETPWNAM 3
+.SH NAME
+getpwnam, getpwnam_r, getpwuid, getpwuid_r \- look up a user in the password file
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <pwd.h>
+.PP
+.BI "struct passwd *getpwnam(const char *" name );
+.BI "struct passwd *getpwuid(uid_t " uid );
+.BI "int getpwnam_r(const char *" name ", struct passwd *" entry ,
+.BI "               char *" buffer ", size_t " size ", struct passwd **" result );
+.BI "int getpwuid_r(uid_t " uid ", struct passwd *" entry ,
+.BI "               char *" buffer ", size_t " size ", struct passwd **" result );
+.fi
+.SH DESCRIPTION
+These functions search
+.I /etc/passwd
+for the first entry whose user name is
+.I name
+or whose user ID is
+.IR uid .
+The file is opened and scanned from the start on every call.
+Lines that start with
+.B #
+and empty lines are skipped, and so are lines that do not have exactly seven colon-separated fields
+.RI ( name:passwd:uid:gid:gecos:dir:shell ),
+whose user or group ID is not a decimal number, or that are longer than 1023 characters.
+.PP
+.B getpwnam
+and
+.B getpwuid
+return a pointer to per-thread static storage (with a 2048-byte string buffer) that is overwritten by the next call in the same thread.
+.PP
+.B getpwnam_r
+and
+.B getpwuid_r
+store the entry in
+.I entry
+and its strings in the
+.I size
+bytes at
+.IR buffer ,
+which must be large enough for the line and its terminating NUL, and store a pointer to
+.I entry
+in
+.IR *result ,
+or a null pointer if no entry was found.
+They use no static storage and take no lock.
+.SH RETURN VALUE
+.B getpwnam
+and
+.B getpwuid
+return a pointer to the entry, or a null pointer if there is no such entry (then
+.I errno
+is not changed) or on an error (then
+.I errno
+is set).
+.PP
+.B getpwnam_r
+and
+.B getpwuid_r
+return 0 on success, also when no entry was found (then
+.I *result
+is a null pointer), and an error number on failure.
+.SH ERRORS
+.TP
+.B EINVAL
+An argument that must not be null is a null pointer
+.RB ( name ,
+.IR entry ,
+.I buffer
+or
+.IR result ).
+.TP
+.B ERANGE
+A line, with its NUL, does not fit in
+.IR size ;
+the search stops with this error.
+.TP
+.B EIO
+A read error.
+.PP
+If
+.I /etc/passwd
+cannot be opened, the error of
+.BR fopen (3)
+is returned, for example
+.B ENOENT
+or
+.BR EACCES .
+.SH STANDARDS
+POSIX.1-2008.
+.SH SEE ALSO
+.BR getpwent (3),
+.BR getgrnam (3),
+.BR getspnam (3),
+.BR user_from_uid (3)

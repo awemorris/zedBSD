@@ -1,0 +1,164 @@
+.TH GETXATTR 2
+.SH NAME
+getxattr, lgetxattr, fgetxattr \- get the value of an extended attribute
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <sys/xattr.h>
+.PP
+.BI "ssize_t getxattr(const char *" path ", const char *" name ", void *" value ", size_t " size );
+.BI "ssize_t lgetxattr(const char *" path ", const char *" name ", void *" value ", size_t " size );
+.BI "ssize_t fgetxattr(int " fd ", const char *" name ", void *" value ", size_t " size );
+.fi
+.SH DESCRIPTION
+These functions copy the value of the extended attribute
+.I name
+of a file into
+.IR value ,
+which has room for
+.I size
+bytes.
+.PP
+.B getxattr
+takes the file from
+.IR path ,
+following a symbolic link in the last component.
+.B lgetxattr
+does not follow it, and reads an attribute of the link itself.
+.B fgetxattr
+takes the file from the open descriptor
+.IR fd .
+.PP
+If
+.I size
+is 0, nothing is copied and the length of the value is returned, so that a
+caller can size its buffer.
+A
+.I size
+above 65536 fails with
+.BR EINVAL .
+.PP
+.I name
+is a string of at most 255 bytes, which must not be empty.
+It begins with a namespace:
+.TP
+.B user.
+Attributes of the file's users.
+The name needs at least one character after the prefix.
+Reading needs read permission on the file.
+.TP
+.BR system. ", " security.
+Only the superuser may use these.
+The name
+.B system.zedbsd.quota
+is refused even for the superuser.
+.PP
+A name in any other namespace, such as
+.BR trusted. ,
+fails with
+.BR EOPNOTSUPP .
+.SH RETURN VALUE
+On success, the length of the value in bytes is returned (when
+.I size
+is 0, the length that
+.I value
+needs).
+On failure, \-1 is returned and
+.I errno
+is set.
+.SH ERRORS
+.TP
+.B EACCES
+A
+.B user.
+attribute is read without read permission on the file, or search permission is
+denied for a directory on the path.
+.TP
+.B EBADF
+.RB ( fgetxattr )
+.I fd
+is not an open descriptor, or has no file behind it.
+.TP
+.B EFAULT
+.IR path ,
+.I name
+or
+.I value
+is outside the accessible address space.
+.TP
+.B EINVAL
+.I name
+is empty, or
+.I size
+is above 65536, or
+.I size
+is not 0 and
+.I value
+is NULL.
+The process has no credentials or no working directory information.
+.TP
+.B ELOOP
+.RB ( getxattr ,
+.BR lgetxattr )
+More than 40 symbolic links were met while resolving
+.IR path .
+.TP
+.B ENAMETOOLONG
+.I name
+does not fit in 256 bytes including the terminating null byte, or
+.I path
+does not fit in 256 bytes or has a component longer than 255 bytes.
+.TP
+.B ENODATA
+The file has no attribute
+.IR name .
+.TP
+.B ENOENT
+.RB ( getxattr ,
+.BR lgetxattr )
+.I path
+is empty, or a component of it does not exist.
+.TP
+.B ENOMEM
+A kernel buffer for the value cannot be allocated.
+.TP
+.B ENOTDIR
+.RB ( getxattr ,
+.BR lgetxattr )
+A component of
+.I path
+other than the last is not a directory.
+.TP
+.B EOPNOTSUPP
+The namespace of
+.I name
+is not supported, or the file system has no extended attributes.
+.TP
+.B EPERM
+.I name
+is in
+.B system.
+or
+.B security.
+and the caller is not the superuser.
+.TP
+.B ERANGE
+The value is longer than
+.IR size .
+.PP
+The file system can return further errors.
+.SH STANDARDS
+Not in POSIX.
+The interface follows the Linux
+.I <sys/xattr.h>
+one, and a missing attribute is reported as
+.B ENODATA
+rather than
+.BR ENOATTR .
+.SH NOTES
+A value is at most 65536 bytes, and a name at most 255 bytes.
+.SH SEE ALSO
+.BR listxattr (2),
+.BR removexattr (2),
+.BR setxattr (2)

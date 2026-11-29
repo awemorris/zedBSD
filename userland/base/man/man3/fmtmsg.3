@@ -1,0 +1,116 @@
+.TH FMTMSG 3
+.SH NAME
+fmtmsg \- display a message in a standard format
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <fmtmsg.h>
+.PP
+.BI "int fmtmsg(long " classification ", const char *" label ", int " severity ,
+.BI "           const char *" text ", const char *" action ", const char *" tag );
+.fi
+.SH DESCRIPTION
+.B fmtmsg
+formats a message from its parts and writes it to the standard error stream
+and/or to the system console.
+.PP
+.I classification
+selects the destinations: if it contains
+.BR MM_PRINT ,
+the message is written to the standard error stream; if it contains
+.BR MM_CONSOLE ,
+it is written to
+.IR /dev/console .
+The other classification bits
+.RB ( MM_HARD ,
+.BR MM_SOFT ,
+.BR MM_FIRM ,
+.BR MM_APPL ,
+.BR MM_UTIL ,
+.BR MM_OPSYS ,
+.BR MM_RECOVER
+and
+.BR MM_NRECOV )
+are accepted but have no effect.
+.PP
+.I severity
+is one of
+.B MM_HALT
+(shown as
+.IR HALT ),
+.B MM_ERROR
+.RI ( ERROR ),
+.B MM_WARNING
+.RI ( WARNING )
+or
+.B MM_INFO
+.RI ( INFO ).
+Any other value, including
+.BR MM_NOSEV ,
+shows no severity.
+.PP
+The message has the form
+.PP
+.nf
+label: SEVERITY: text
+TO FIX: action  tag
+.fi
+.PP
+where the parts that are
+.B NULL
+or have no name are left out together with their separators.
+The message is limited to 1023 bytes.
+.PP
+The environment variable
+.B MSGVERB
+chooses which of the parts
+.IR label ,
+.IR severity ,
+.IR text ,
+.I action
+and
+.I tag
+are shown: a part is shown if its keyword
+.RI ( label ,
+.IR severity ,
+.IR text ,
+.I action
+or
+.IR tag )
+occurs anywhere in the value of
+.BR MSGVERB .
+If the variable is not set, all parts are shown.
+The keywords are found by a substring search, not as separated words, and a
+value that contains none of them shows no part.
+.SH RETURN VALUE
+.B fmtmsg
+returns
+.B MM_OK
+(0) on success.
+If the write to the standard error stream failed it returns
+.BR MM_NOMSG ,
+and if the write to the console failed it returns
+.BR MM_NOCON ;
+the two values are ORed if both failed.
+If the message does not fit in the buffer it returns
+.BR MM_NOTOK
+(\-1).
+.SH ERRORS
+.TP
+.B EOVERFLOW
+The message is longer than 1023 bytes.
+.PP
+If a write or the opening of the console fails, the error number of that
+operation is left in
+.BR errno .
+.SH STANDARDS
+POSIX.1-2008 (XSI).
+.SH NOTES
+The environment variable
+.B SEV_LEVEL
+and the function
+.B addseverity
+are not supported.
+.SH SEE ALSO
+.BR write (2)

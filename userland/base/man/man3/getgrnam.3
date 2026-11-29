@@ -1,0 +1,96 @@
+.TH GETGRNAM 3
+.SH NAME
+getgrnam, getgrnam_r, getgrgid, getgrgid_r \- look up a group in the group file
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <grp.h>
+.PP
+.BI "struct group *getgrnam(const char *" name );
+.BI "struct group *getgrgid(gid_t " gid );
+.BI "int getgrnam_r(const char *" name ", struct group *" grp ,
+.BI "               char *" buffer ", size_t " size ", struct group **" result );
+.BI "int getgrgid_r(gid_t " gid ", struct group *" grp ,
+.BI "               char *" buffer ", size_t " size ", struct group **" result );
+.fi
+.SH DESCRIPTION
+These functions search
+.I /etc/group
+for the first entry whose group name is
+.I name
+or whose group ID is
+.IR gid .
+The file is opened and scanned from the start on every call.
+Each line has four colon-separated fields,
+.IR name:passwd:gid:member[,member...] ;
+lines that start with
+.BR # ,
+empty lines, lines with another number of fields, lines whose group ID is not a number and lines longer than 1023 characters are skipped.
+.PP
+.B getgrnam
+and
+.B getgrgid
+return a pointer to per-thread static storage (with a 2048-byte buffer) that is overwritten by the next call in the same thread.
+.PP
+.B getgrnam_r
+and
+.B getgrgid_r
+store the entry in
+.I grp
+and its strings and the array of member names in the
+.I size
+bytes at
+.IR buffer ,
+which must hold the line and one pointer for each member, and store a pointer to
+.I grp
+in
+.IR *result ,
+or a null pointer if no entry was found.
+.SH RETURN VALUE
+.B getgrnam
+and
+.B getgrgid
+return a pointer to the entry, or a null pointer if there is no such entry (then
+.I errno
+is not changed) or on an error (then
+.I errno
+is set).
+.PP
+.B getgrnam_r
+and
+.B getgrgid_r
+return 0 on success, also when no entry was found (then
+.I *result
+is a null pointer), and an error number on failure.
+.SH ERRORS
+.TP
+.B EINVAL
+An argument that must not be null is a null pointer
+.RB ( name ,
+.IR grp ,
+.I buffer
+or
+.IR result ).
+.TP
+.B ERANGE
+The line and member array do not fit in
+.IR size .
+.TP
+.B EIO
+A read error.
+.PP
+If
+.I /etc/group
+cannot be opened, the error of
+.BR fopen (3)
+is returned, for example
+.B ENOENT
+or
+.BR EACCES .
+.SH STANDARDS
+POSIX.1-2008.
+.SH SEE ALSO
+.BR getgrent (3),
+.BR getgrouplist (3),
+.BR getpwnam (3)

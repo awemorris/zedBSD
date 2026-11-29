@@ -1,0 +1,85 @@
+.TH PTHREAD_ATTR_SETSTACK 3
+.SH NAME
+pthread_attr_setstack, pthread_attr_getstack, pthread_attr_setstacksize, pthread_attr_getstacksize, pthread_attr_setguardsize, pthread_attr_getguardsize \- stack attributes of threads
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <pthread.h>
+.PP
+.BI "int pthread_attr_setstack(pthread_attr_t *" attr ", void *" stackaddr ", size_t " stacksize );
+.BI "int pthread_attr_getstack(const pthread_attr_t *" attr ", void **" stackaddr ", size_t *" stacksize );
+.BI "int pthread_attr_setstacksize(pthread_attr_t *" attr ", size_t " stacksize );
+.BI "int pthread_attr_getstacksize(const pthread_attr_t *" attr ", size_t *" stacksize );
+.BI "int pthread_attr_setguardsize(pthread_attr_t *" attr ", size_t " guardsize );
+.BI "int pthread_attr_getguardsize(const pthread_attr_t *" attr ", size_t *" guardsize );
+.fi
+.SH DESCRIPTION
+These functions set and read the stack attributes of a thread attribute object
+(see
+.BR pthread_attr_init (3)).
+The attributes take effect when the object is passed to
+.BR pthread_create (3).
+.PP
+.B pthread_attr_setstacksize
+sets the size of the stack that
+.B pthread_create
+allocates.
+The size must be at least
+.B PTHREAD_STACK_MIN
+(65536).
+The default is 1 MiB.
+No upper limit or alignment is checked; if a stack that is too large cannot be allocated,
+.B pthread_create
+fails with
+.BR EAGAIN .
+.PP
+.B pthread_attr_setguardsize
+sets the size of the guard area at the low end of the stack.
+The default is 4096 bytes.
+.B pthread_create
+rounds the value up to a multiple of 4096 and makes that area inaccessible.
+No limit is checked on the value.
+.PP
+.B pthread_attr_setstack
+supplies the stack of the thread: the memory starting at
+.I stackaddr
+with
+.I stacksize
+bytes.
+It also sets the guard size to 0, and the stack is used as it is:
+no guard area is created, its alignment and accessibility are not checked,
+and the library does not free it when the thread terminates.
+A later call of
+.B pthread_attr_setguardsize
+stores the value, but it is not used for a caller-supplied stack.
+.PP
+The
+.B get
+functions copy the stored values into their output arguments.
+If no stack was supplied with
+.BR pthread_attr_setstack ,
+.B pthread_attr_getstack
+stores a NULL address.
+.SH RETURN VALUE
+All functions return 0 on success and an error number on failure.
+They do not set
+.IR errno .
+.SH ERRORS
+.TP
+.B EINVAL
+An argument that is a pointer is NULL (for
+.BR pthread_attr_setstack ,
+.I stackaddr
+as well).
+.TP
+.B EINVAL
+.RB ( pthread_attr_setstacksize ,
+.BR pthread_attr_setstack )
+The size is smaller than
+.BR PTHREAD_STACK_MIN .
+.SH STANDARDS
+POSIX.1-2008.
+.SH SEE ALSO
+.BR pthread_attr_init (3),
+.BR pthread_create (3)

@@ -1,0 +1,71 @@
+.TH RECV 2
+.SH NAME
+recv \- receive data from a connected socket
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <sys/socket.h>
+.PP
+.BI "ssize_t recv(int " descriptor ", void *" buffer ", size_t " length ", int " flags );
+.fi
+.SH DESCRIPTION
+.B recv
+receives up to
+.I length
+bytes from the socket
+.I descriptor
+into
+.IR buffer .
+It is the same as
+.B recvfrom
+with a NULL address and address length: the address of the sender is not
+returned.
+.PP
+.I flags
+may contain
+.BR MSG_DONTWAIT ,
+.BR MSG_PEEK ,
+.B MSG_TRUNC
+and
+.BR MSG_WAITALL .
+Any other bit fails with
+.BR EOPNOTSUPP .
+.SH RETURN VALUE
+On success, the number of bytes received is returned; 0 means the end of a
+stream.
+On failure, \-1 is returned and
+.I errno
+is set.
+.SH ERRORS
+.TP
+.B EBADF
+.I descriptor
+is not an open socket.
+.TP
+.B EOPNOTSUPP
+.I flags
+contains an unsupported bit, or the socket cannot receive.
+.TP
+.B EFAULT
+.I buffer
+cannot be written.
+.TP
+.B EAGAIN
+The socket is non-blocking (or
+.B MSG_DONTWAIT
+was given) and no data is available, or the receive timeout expired.
+.TP
+.B EINTR
+The wait was interrupted by a signal.
+.TP
+.B ENOMEM
+Memory for the transfer could not be allocated.
+.PP
+The protocol of the socket can return further errors.
+.SH STANDARDS
+POSIX.1-2008.
+.SH SEE ALSO
+.BR send (2),
+.BR socket (2),
+.BR poll (2)

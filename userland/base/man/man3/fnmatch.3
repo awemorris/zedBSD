@@ -1,0 +1,107 @@
+.TH FNMATCH 3
+.SH NAME
+fnmatch \- match a file name against a pattern
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <fnmatch.h>
+.PP
+.BI "int fnmatch(const char *" pattern ", const char *" string ", int " flags );
+.fi
+.SH DESCRIPTION
+.B fnmatch
+checks whether
+.I string
+matches the shell wildcard
+.IR pattern .
+The following pattern elements are recognized:
+.TP
+.B ?
+Any one character.
+.TP
+.B *
+Any sequence of characters, including none.
+.TP
+.B [...]
+Any one of the characters listed in the brackets.
+A leading
+.B !
+or
+.B ^
+negates the list.
+A range is written as the first and the last character
+separated by a hyphen.
+Character classes such as
+.B [:alpha:]
+are allowed; the names are
+.IR alnum ,
+.IR alpha ,
+.IR blank ,
+.IR cntrl ,
+.IR digit ,
+.IR graph ,
+.IR lower ,
+.IR print ,
+.IR punct ,
+.IR space ,
+.I upper
+and
+.IR xdigit .
+A bracket that is not closed is taken as a literal
+.BR [ .
+.TP
+.B \e
+Makes the next character literal.
+.PP
+.I flags
+is zero or the OR of:
+.TP
+.B FNM_PATHNAME
+A slash in the string is matched only by a slash in the pattern, not by
+.BR ? ,
+.B *
+or a bracket.
+.TP
+.B FNM_NOESCAPE
+A backslash is an ordinary character.
+.TP
+.B FNM_PERIOD
+A period at the start of the string, or after a slash with
+.BR FNM_PATHNAME ,
+is matched only by a period in the pattern.
+.TP
+.B FNM_LEADING_DIR
+After the pattern has matched, the rest of the string may be a slash and
+anything following it.
+.TP
+.BR FNM_CASEFOLD ", " FNM_IGNORECASE
+Ignore the case of letters.
+.PP
+Bits of
+.I flags
+other than these are not checked.
+.SH RETURN VALUE
+.B fnmatch
+returns 0 if the string matches and
+.B FNM_NOMATCH
+(1) if it does not.
+It has no error return and does not set
+.BR errno .
+.SH STANDARDS
+POSIX.1-2008.
+.B FNM_LEADING_DIR
+and
+.B FNM_CASEFOLD
+are BSD and GNU extensions;
+.B FNM_IGNORECASE
+is the POSIX.1-2024 name of
+.BR FNM_CASEFOLD .
+.SH NOTES
+Characters are compared as single bytes; multibyte characters are not
+interpreted.
+With
+.BR FNM_PERIOD ,
+a period at the start of a range inside a bracket is checked as well.
+.SH SEE ALSO
+.BR glob (3)

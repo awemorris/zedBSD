@@ -1,0 +1,35 @@
+.TH DIFFTIME 3
+.SH NAME
+difftime \- difference between two calendar times
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <time.h>
+.PP
+.BI "double difftime(time_t " time1 ", time_t " time0 );
+.fi
+.SH DESCRIPTION
+.B difftime
+returns the number of seconds from
+.I time0
+to
+.IR time1 ,
+that is
+.I time1
+\- \fItime0\fP, as a
+.BR double .
+.SH RETURN VALUE
+The difference in seconds.
+The function does not set
+.IR errno .
+.SH STANDARDS
+C99, POSIX.1-2008.
+.SH NOTES
+The two values are converted to
+.B double
+before the subtraction, so a difference of times larger than 2^53 seconds is
+not exact.
+.SH SEE ALSO
+.BR time (3),
+.BR clock (3)

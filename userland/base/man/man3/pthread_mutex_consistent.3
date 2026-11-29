@@ -1,0 +1,39 @@
+.TH PTHREAD_MUTEX_CONSISTENT 3
+.SH NAME
+pthread_mutex_consistent \- mark a robust mutex consistent
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <pthread.h>
+.PP
+.BI "int pthread_mutex_consistent(pthread_mutex_t *" mutex );
+.fi
+.SH DESCRIPTION
+.B pthread_mutex_consistent
+is the function that makes a robust mutex usable again after its owner terminated.
+Robust mutexes are not implemented in zedBSD, so the function never succeeds.
+.SH RETURN VALUE
+The function always returns an error number.
+It does not set
+.IR errno .
+.SH ERRORS
+.TP
+.B EINVAL
+.I mutex
+is NULL, or is not a robust mutex.
+.TP
+.B ENOTSUP
+.I mutex
+is a robust mutex.
+.SH STANDARDS
+POSIX.1-2008.
+.SH NOTES
+.BR pthread_mutexattr_setrobust (3)
+refuses
+.BR PTHREAD_MUTEX_ROBUST ,
+so in practice the function always fails with
+.BR EINVAL .
+.SH SEE ALSO
+.BR pthread_mutexattr_init (3),
+.BR pthread_mutex_init (3)

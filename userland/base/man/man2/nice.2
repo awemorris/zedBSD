@@ -1,0 +1,49 @@
+.TH NICE 2
+.SH NAME
+nice \- change the nice value of the process
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <unistd.h>
+.PP
+.BI "int nice(int " increment );
+.fi
+.SH DESCRIPTION
+.B nice
+adds
+.I increment
+to the nice value of the calling process and returns the new value.
+The result is limited to the range \-20 to 20.
+It is the same as reading the value with
+.BR getpriority (2),
+adding, and setting with
+.BR setpriority (2)
+for
+.BR PRIO_PROCESS
+with the id 0, and reading the value again.
+.SH RETURN VALUE
+On success, the new nice value is returned.
+On failure, \-1 is returned and
+.I errno
+is set.
+Since \-1 is also a possible nice value,
+.I errno
+should be set to 0 before the call and tested after it.
+.SH ERRORS
+The errors are those of
+.BR getpriority (2)
+and
+.BR setpriority (2);
+for example a process without privilege may not lower its nice value
+.RB ( EPERM
+or
+.BR EACCES ).
+.SH STANDARDS
+POSIX.1-2008 (XSI).
+.SH NOTES
+The nice value range is \-20 to 20.
+.B NZERO
+is 20.
+.SH SEE ALSO
+.BR getpriority (2)

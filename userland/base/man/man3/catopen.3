@@ -1,0 +1,156 @@
+.TH CATOPEN 3
+.SH NAME
+catopen, catgets, catclose \- message catalog functions
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <nl_types.h>
+.PP
+.BI "nl_catd catopen(const char *" name ", int " flag );
+.BI "char *catgets(nl_catd " catalog ", int " set ", int " message ", const char *" fallback );
+.BI "int catclose(nl_catd " catalog );
+.fi
+.SH DESCRIPTION
+.B catopen
+opens the message catalog
+.I name
+and returns a catalog descriptor.
+If
+.I name
+contains a slash it is the path of the catalog.
+Otherwise the catalog is looked for in the directories given by the
+environment variable
+.BR NLSPATH ,
+a colon separated list of patterns, or if that is not set in
+.IR /usr/share/nls/%L/%N.cat
+and
+.IR /usr/share/nls/%N/%L .
+In a pattern,
+.B %N
+is replaced by
+.IR name ,
+.B %L
+by the locale name,
+.B %l
+by its language,
+.B %t
+by its territory,
+.B %c
+by its codeset, and
+.B %%
+by a percent sign; an empty pattern stands for
+.I name
+itself.
+The language, territory and codeset are the parts of the locale name before
+and after the characters
+.BR _ ,
+.B .
+and
+.BR @ ;
+a pattern is dropped if one of them is 64 bytes or more.
+.PP
+The locale name is that of the
+.B LC_MESSAGES
+category if
+.I flag
+is
+.BR NL_CAT_LOCALE ;
+for any other value of
+.I flag
+(including 0) it is the value of the environment variable
+.BR LANG .
+If it is not set or empty, it is
+.BR C .
+.PP
+The file is read into memory completely and checked.
+It must be in the catalog format of zedBSD, which starts with the magic
+.I ZMCAT01
+and has version 1, and whose entries are sorted by set and message number and
+lie within the file.
+Files that have a different format, such as the output of other systems'
+.B gencat
+programs, are not accepted.
+A file named by a path is opened without following a symbolic link.
+.PP
+.B catgets
+returns the message numbered
+.I message
+of the set numbered
+.I set
+from
+.IR catalog .
+Both numbers must be 1 or greater.
+The string is in the catalog and stays valid until
+.BR catclose .
+If the message is not found, or the catalog is invalid, the string
+.I fallback
+is returned as it is.
+.PP
+.B catclose
+closes the catalog and frees its memory.
+Closing a catalog twice is not detected.
+.SH RETURN VALUE
+.B catopen
+returns a catalog descriptor, or
+.RB (nl_catd)\-1
+on failure.
+.B catgets
+returns the message, or
+.IR fallback .
+.B catclose
+returns 0 on success and \-1 on failure.
+.SH ERRORS
+.TP
+.B EBADF
+For
+.B catclose
+and
+.BR catgets :
+.I catalog
+is
+.B NULL
+or
+.RB (nl_catd)\-1 ;
+for
+.BR catgets ,
+also
+.I set
+or
+.I message
+is 0 or negative.
+.TP
+.B EINVAL
+.B catopen
+was given a
+.I name
+that is
+.B NULL
+or empty, or the file is larger than 4 GiB, cannot be read completely, or
+has an invalid format.
+.TP
+.B ENOENT
+.B catopen
+could not open any of the candidate files named by
+.BR NLSPATH .
+.TP
+.B ENOMSG
+For
+.BR catgets :
+the set and message do not exist in the catalog.
+.PP
+When
+.B catopen
+opens a name that contains a slash,
+.B errno
+is left as the failing call of
+.BR open (2),
+.BR read (2)
+or
+.BR malloc (3)
+set it.
+.SH STANDARDS
+POSIX.1-2008 (XSI).
+.SH SEE ALSO
+.BR setlocale (3),
+.BR gettext (3)

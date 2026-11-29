@@ -1,0 +1,37 @@
+.TH REMOVE 3
+.SH NAME
+remove \- remove a file or directory
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <stdio.h>
+.PP
+.BI "int remove(const char *" path );
+.fi
+.SH DESCRIPTION
+.B remove
+calls
+.BR unlink (2)
+on
+.IR path .
+If that fails, for whatever reason, it calls
+.BR rmdir (2)
+on
+.IR path
+and returns the result of that call.
+.SH RETURN VALUE
+0 on success, \-1 on failure with
+.I errno
+set.
+.SH ERRORS
+The errors are those of
+.BR rmdir (2)
+when the removal failed; the error of the failed
+.BR unlink (2)
+call is not kept.
+.SH STANDARDS
+C89.
+.SH SEE ALSO
+.BR unlink (2),
+.BR rmdir (2)

@@ -1,0 +1,128 @@
+.TH SHA2 3
+.SH NAME
+SHA256Init, SHA256Update, SHA256Final, SHA256End, SHA256Data, SHA384Init, SHA384Update, SHA384Final, SHA384End, SHA384Data, SHA512Init, SHA512Update, SHA512Final, SHA512End, SHA512Data \- SHA-2 message digests
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <sha2.h>
+.PP
+.BI "void SHA256Init(SHA2_CTX *" context );
+.BI "void SHA256Update(SHA2_CTX *" context ", const uint8_t *" data ", size_t " length );
+.BI "void SHA256Final(uint8_t " digest "[SHA256_DIGEST_LENGTH], SHA2_CTX *" context );
+.BI "char *SHA256End(SHA2_CTX *" context ", char *" out );
+.BI "char *SHA256Data(const uint8_t *" data ", size_t " length ", char *" out );
+.PP
+.BI "void SHA384Init(SHA2_CTX *" context );
+.BI "void SHA384Update(SHA2_CTX *" context ", const uint8_t *" data ", size_t " length );
+.BI "void SHA384Final(uint8_t " digest "[SHA384_DIGEST_LENGTH], SHA2_CTX *" context );
+.BI "char *SHA384End(SHA2_CTX *" context ", char *" out );
+.BI "char *SHA384Data(const uint8_t *" data ", size_t " length ", char *" out );
+.PP
+.BI "void SHA512Init(SHA2_CTX *" context );
+.BI "void SHA512Update(SHA2_CTX *" context ", const uint8_t *" data ", size_t " length );
+.BI "void SHA512Final(uint8_t " digest "[SHA512_DIGEST_LENGTH], SHA2_CTX *" context );
+.BI "char *SHA512End(SHA2_CTX *" context ", char *" out );
+.BI "char *SHA512Data(const uint8_t *" data ", size_t " length ", char *" out );
+.fi
+.SH DESCRIPTION
+These functions compute the SHA-256, SHA-384 and SHA-512 digests of FIPS 180-4.
+The digests are 32, 48 and 64 bytes long
+.RB ( SHA256_DIGEST_LENGTH ,
+.B SHA384_DIGEST_LENGTH
+and
+.BR SHA512_DIGEST_LENGTH ).
+SHA-256 works on blocks of 64 bytes and the other two on blocks of 128 bytes.
+.PP
+The three families share one context type,
+.BR SHA2_CTX .
+A digest must be completed with the functions of the family that started it:
+.B SHA384Update
+and
+.B SHA384Final
+after
+.BR SHA384Init ,
+and so on.
+In the descriptions below
+.B SHAnnn
+stands for one of
+.BR SHA256 ,
+.B SHA384
+and
+.BR SHA512 .
+.PP
+.B SHAnnnInit
+prepares the context for a new digest.
+.B SHAnnnUpdate
+adds
+.I length
+bytes at
+.I data
+to the digest; it can be called any number of times.
+.PP
+.B SHAnnnFinal
+finishes the digest and writes its bytes to
+.IR digest ;
+if
+.I digest
+is
+.BR NULL ,
+the output is left out.
+It then clears the context, so the
+.B Init
+function is needed before the context is used again.
+.PP
+.B SHAnnnEnd
+finishes the digest as
+.B SHAnnnFinal
+does and writes it to
+.I out
+as lowercase hexadecimal digits followed by a null byte.
+.I out
+must have room for
+.B SHA256_DIGEST_STRING_LENGTH
+(65),
+.B SHA384_DIGEST_STRING_LENGTH
+(97) or
+.B SHA512_DIGEST_STRING_LENGTH
+(129) bytes.
+.PP
+.B SHAnnnData
+computes the digest of the single buffer
+.I data
+of
+.I length
+bytes and writes it to
+.I out
+as
+.B SHAnnnEnd
+does.
+.SH RETURN VALUE
+The
+.B End
+and
+.B Data
+functions return
+.IR out ,
+or
+.B NULL
+if
+.I out
+is
+.BR NULL .
+They never allocate memory.
+The other functions return no value.
+None of the functions sets
+.BR errno .
+.SH STANDARDS
+FIPS 180-4.
+The interface is that of the BSD
+.I <sha2.h>
+header.
+.SH NOTES
+The length of the input is counted in bits in a 64-bit field; for SHA-384 and
+SHA-512 the upper 64 bits are always 0, so inputs of more than 2^61 bytes
+cannot be processed.
+.SH SEE ALSO
+.BR md5 (3),
+.BR sha1 (3)

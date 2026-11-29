@@ -1,0 +1,121 @@
+.TH ASINH 3
+.SH NAME
+asinh, asinhf, asinhl, acosh, acoshf, acoshl, atanh, atanhf, atanhl \- inverse hyperbolic functions
+.SH LIBRARY
+Math Library (libm)
+.SH SYNOPSIS
+.nf
+.B #include <math.h>
+.PP
+.BI "double asinh(double " x );
+.BI "float asinhf(float " x );
+.BI "long double asinhl(long double " x );
+.PP
+.BI "double acosh(double " x );
+.BI "float acoshf(float " x );
+.BI "long double acoshl(long double " x );
+.PP
+.BI "double atanh(double " x );
+.BI "float atanhf(float " x );
+.BI "long double atanhl(long double " x );
+.fi
+.SH DESCRIPTION
+.BR asinh ,
+.B acosh
+and
+.B atanh
+compute the inverse hyperbolic sine, cosine and tangent of
+.IR x .
+The result is computed with extra precision and rounded once.
+.PP
+The functions with the suffix
+.B f
+take and return
+.IR float ,
+and those with the suffix
+.B l
+take and return
+.IR "long double" .
+.SH RETURN VALUE
+.B asinh
+returns the inverse hyperbolic sine of
+.IR x ;
+a NaN or an infinity returns the argument itself and a zero returns the
+same zero.
+.PP
+.B acosh
+returns a value that is at least 0.
+.B acosh(1)
+is 0 and
+.B acosh
+of positive infinity is positive infinity.
+If
+.I x
+is less than 1, which includes negative infinity, a domain error occurs and
+the result is a quiet NaN.
+.PP
+.B atanh
+returns the inverse hyperbolic tangent of
+.IR x .
+If
+.I |x|
+is greater than 1, a domain error occurs and the result is a quiet NaN.
+If
+.I x
+is 1 or \-1, a range error (a pole error) occurs and the result is
+positive or negative infinity.
+A zero gives the same zero.
+.PP
+A NaN argument gives a NaN for all three functions.
+.SH ERRORS
+.TP
+.B EDOM
+.B acosh
+with
+.I x
+less than 1, or
+.B atanh
+with
+.I |x|
+greater than 1.
+.TP
+.B ERANGE
+.B atanh
+with
+.I x
+equal to 1 or \-1.
+.TP
+.B ERANGE
+.I x
+is a subnormal number (\fBasinh\fP and \fBatanh\fP; the result is
+.IR x ).
+.PP
+A domain error sets the exception flag
+.BR FE_INVALID ,
+the pole sets
+.BR FE_DIVBYZERO ,
+and the subnormal case sets
+.B FE_UNDERFLOW
+and
+.BR FE_INEXACT .
+Nothing changes
+.I errno
+when the call succeeds.
+.SH STANDARDS
+C99, POSIX.1-2008.
+.SH NOTES
+The float functions widen the argument to double, call the double
+function and round the result to float.
+For
+.BR asinhf ,
+.B atanhf
+the rounding also sets
+.B ERANGE
+if it overflows the range of float or loses bits below its normal range.
+The long double functions convert the argument to double, call the double
+function and convert the result back, so they have the precision of
+double.
+.SH SEE ALSO
+.BR sinh (3),
+.BR asin (3),
+.BR log (3)

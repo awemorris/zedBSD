@@ -1,0 +1,136 @@
+.TH GETTEXT 3
+.SH NAME
+gettext, dgettext, dcgettext, ngettext, dngettext, dcngettext, gettext_l, dgettext_l, dcgettext_l, ngettext_l, dngettext_l, dcngettext_l \- translate a message
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <libintl.h>
+.PP
+.BI "char *gettext(const char *" msgid );
+.BI "char *dgettext(const char *" domainname ", const char *" msgid );
+.BI "char *dcgettext(const char *" domainname ", const char *" msgid ", int " category );
+.BI "char *ngettext(const char *" msgid1 ", const char *" msgid2 ", unsigned long int " n );
+.BI "char *dngettext(const char *" domainname ", const char *" msgid1 ", const char *" msgid2 ,
+.BI "                unsigned long int " n );
+.BI "char *dcngettext(const char *" domainname ", const char *" msgid1 ", const char *" msgid2 ,
+.BI "                 unsigned long int " n ", int " category );
+.BI "char *gettext_l(const char *" msgid ", locale_t " locale );
+.BI "char *dgettext_l(const char *" domainname ", const char *" msgid ", locale_t " locale );
+.BI "char *dcgettext_l(const char *" domainname ", const char *" msgid ", int " category ,
+.BI "                 locale_t " locale );
+.BI "char *ngettext_l(const char *" msgid1 ", const char *" msgid2 ", unsigned long int " n ,
+.BI "                locale_t " locale );
+.BI "char *dngettext_l(const char *" domainname ", const char *" msgid1 ", const char *" msgid2 ,
+.BI "                  unsigned long int " n ", locale_t " locale );
+.BI "char *dcngettext_l(const char *" domainname ", const char *" msgid1 ", const char *" msgid2 ,
+.BI "                   unsigned long int " n ", int " category ", locale_t " locale );
+.fi
+.SH DESCRIPTION
+These functions look up the translation of a message in a message catalog in
+the format of GNU gettext (a
+.I .mo
+file) and return it.
+If there is no translation, the original text is returned as given.
+.PP
+The names of the functions describe their arguments:
+.TP
+.B d
+The first argument
+.I domainname
+names the message domain, the catalog to use.
+If it is
+.B NULL
+the current domain set by
+.BR textdomain (3)
+is used.
+A domain name longer than 255 characters is treated as having no translation.
+.TP
+.B c
+The argument
+.I category
+names the locale category whose locale selects the catalog.
+.B gettext
+and the functions without
+.B c
+use
+.BR LC_MESSAGES .
+If
+.I category
+is
+.B LC_ALL
+or out of range, the message is not translated.
+.TP
+.B n
+The message has a singular form
+.I msgid1
+and a plural form
+.IR msgid2 ;
+the form is chosen with the number
+.IR n .
+.TP
+.B _l
+The functions with this suffix take a locale object
+.I locale
+instead of using the locale in effect.
+.PP
+The catalog is read from the file
+.IP
+.I directory/locale-name/LC_MESSAGES/domain.mo
+.PP
+where
+.I directory
+is the one set for the domain with
+.BR bindtextdomain (3),
+or
+.I /usr/share/locale
+if there is none, and
+.I locale-name
+is the name of the locale for the category.
+The file is looked for also when the locale is
+.BR C .
+Up to 16 catalogs are read once and cached; they are never released.
+.PP
+Without a translation, the functions for singular messages return
+.IR msgid ,
+and the functions for plural forms return
+.I msgid1
+if
+.I n
+is 1 and
+.I msgid2
+otherwise.
+.SH RETURN VALUE
+They return a pointer to the translation, which lies in the catalog, or the
+original string passed in.
+There is no error return.
+The functions do not change
+.BR errno .
+.SH STANDARDS
+These functions come from GNU gettext.
+The
+.B _l
+variants are extensions.
+.SH NOTES
+A catalog is accepted if its magic number is of either byte order and its
+major revision is 1 or lower.
+Originals are found by a linear scan of the catalog.
+For plural forms, the second form is chosen when
+.I n
+is not 1 and the first when it is 1; the
+.I Plural-Forms
+header of the catalog is not read.
+A message context
+.RI ( msgctxt )
+is not treated specially.
+A translation that is an empty string is taken as a missing translation.
+The character set set with
+.BR bind_textdomain_codeset (3)
+is kept but is not used for conversion; the translation is returned as it
+stands in the catalog.
+.PP
+The functions are cancellation points.
+.SH SEE ALSO
+.BR textdomain (3),
+.BR newlocale (3),
+.BR setlocale (3)

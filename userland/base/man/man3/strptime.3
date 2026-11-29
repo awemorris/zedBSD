@@ -1,0 +1,156 @@
+.TH STRPTIME 3
+.SH NAME
+strptime \- convert a string to broken-down time
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <time.h>
+.PP
+.BI "char *strptime(const char *__restrict " buf ", const char *__restrict " format ", struct tm *__restrict " tm );
+.fi
+.SH DESCRIPTION
+.B strptime
+reads the string
+.I buf
+under the control of
+.I format
+and stores the values it finds in the structure
+.IR tm .
+White space in
+.I format
+matches any amount of white space, including none, in the input.
+Any other character other than a percent sign must match the input.
+A percent sign starts a conversion specification, as follows.
+An
+.B E
+or
+.B O
+modifier after the percent sign is skipped.
+.TP
+.B %%
+A percent sign.
+.TP
+.BR %n ", " %t
+White space.
+.TP
+.B %Y
+The year, 0 to 9999, as up to four digits.
+.TP
+.B %C
+The century, 0 to 99.
+.TP
+.B %y
+The year without the century, 0 to 99.
+With no century given, 69 to 99 mean 1969 to 1999 and 0 to 68 mean 2000 to
+2068.
+.TP
+.B %m
+The month, 1 to 12.
+.TP
+.BR %b ", " %B ", " %h
+A month name, full or abbreviated, in English.
+.TP
+.BR %d ", " %e
+The day of the month, 1 to 31; leading spaces are skipped.
+.TP
+.B %H
+The hour, 0 to 23.
+.TP
+.B %I
+The hour on the 12-hour clock, 1 to 12.
+.TP
+.B %M
+The minute, 0 to 59.
+.TP
+.B %S
+The second, 0 to 60.
+.TP
+.B %j
+The day of the year, 1 to 366.
+.TP
+.B %w
+The weekday, 0 to 6, with Sunday as 0.
+.TP
+.B %u
+The weekday, 1 to 7, with Monday as 1.
+.TP
+.BR %a ", " %A
+A weekday name, full or abbreviated, in English.
+.TP
+.B %p
+.BR AM " or " PM ,
+in upper or lower case.
+.TP
+.B %D
+The same as
+.BR %m/%d/%y .
+.TP
+.B %F
+The same as
+.BR %Y\-%m\-%d .
+.TP
+.B %R
+The same as
+.BR %H:%M .
+.TP
+.BR %T ", " %X
+The same as
+.BR %H:%M:%S .
+.TP
+.B %r
+The same as
+.BR "%I:%M:%S %p" .
+.TP
+.B %x
+The same as
+.BR %m/%d/%y .
+.TP
+.B %c
+The same as
+.BR "%a %b %e %H:%M:%S %Y" .
+.PP
+The conversions
+.BR %U ,
+.BR %W ,
+.BR %V ,
+.BR %G ,
+.B %g
+and
+.B %z
+(a sign and four digits) and
+.B %Z
+(a run of letters) are read from the input, but their values are not stored.
+If
+.B %y
+or
+.B %C
+was given, the year is stored at the end; if
+.B %I
+was given, the hour is computed from it and from
+.B %p
+at the end.
+.SH RETURN VALUE
+A pointer to the first character of
+.I buf
+that was not consumed.
+If the input does not match, a number is out of range, or an argument is a
+null pointer, a null pointer is returned.
+.I errno
+is not set.
+.SH STANDARDS
+POSIX.1-2008.
+.SH NOTES
+The structure is not cleared first; only the fields that the format sets are
+changed, and
+.I tm_wday
+and
+.I tm_yday
+are not computed from the date.
+.PP
+The names of the months and days are English only; the locale is not
+consulted.
+.SH SEE ALSO
+.BR ctime (3),
+.BR getdate (3),
+.BR strftime (3)

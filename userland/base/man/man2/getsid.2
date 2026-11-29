@@ -1,0 +1,44 @@
+.TH GETSID 2
+.SH NAME
+getsid \- get the session ID
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <unistd.h>
+.PP
+.BI "pid_t getsid(pid_t " pid );
+.fi
+.SH DESCRIPTION
+.B getsid
+returns the session ID of the process
+.IR pid .
+If
+.I pid
+is 0, the calling process is used.
+Any process can be examined, including one in a different session.
+.SH RETURN VALUE
+On success, the session ID is returned.
+On failure, \-1 is returned and
+.I errno
+is set.
+.SH ERRORS
+.TP
+.B ESRCH
+There is no process with the ID
+.IR pid .
+.SH STANDARDS
+POSIX.1-2008.
+.SH NOTES
+A process in a different session is not refused with
+.BR EPERM .
+.PP
+The call is not in the set of calls permitted in a sandbox; the process is
+killed with
+.B SIGKILL
+or, if the sandbox was created with the error flag, the call fails with
+.BR EPERM .
+.SH SEE ALSO
+.BR getpgrp (2),
+.BR setpgid (2),
+.BR setsid (2)

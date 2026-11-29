@@ -1,0 +1,80 @@
+.TH MQ_RECEIVE 3
+.SH NAME
+mq_receive, mq_timedreceive \- receive a message from a message queue
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <mqueue.h>
+.PP
+.BI "ssize_t mq_receive(mqd_t " mqdes ", char *" msg_ptr ", size_t " msg_len ,
+.BI "                   unsigned *" msg_prio );
+.BI "ssize_t mq_timedreceive(mqd_t " mqdes ", char *" msg_ptr ", size_t " msg_len ,
+.BI "                   unsigned *" msg_prio ", const struct timespec *" abstime );
+.fi
+.SH DESCRIPTION
+.B mq_receive
+removes the oldest message of the highest priority from the queue
+.IR mqdes ,
+which must be open for reading, and copies it to
+.IR msg_ptr .
+.I msg_len
+must be at least the message size of the queue (at most 256), even if the message is shorter.
+.PP
+If the queue is empty, the call blocks until a message arrives, or fails with
+.B EAGAIN
+if the descriptor is in non-blocking mode.
+.B mq_timedreceive
+blocks at most until the absolute time
+.IR abstime ,
+measured on the
+.B CLOCK_REALTIME
+clock.
+The wait uses the time remaining at the start, so a later change of the clock is not taken into account.
+.PP
+Both functions are cancellation points.
+.SH RETURN VALUE
+On success the functions return the length of the message in bytes, and
+.IR *msg_prio
+receives its priority if
+.I msg_prio
+is not NULL.
+On failure they return \-1 and set
+.IR errno .
+.SH ERRORS
+.TP
+.B EBADF
+.I mqdes
+is not a valid descriptor or was opened write-only.
+.TP
+.B EINVAL
+.I msg_ptr
+is NULL.
+.TP
+.B EMSGSIZE
+.I msg_len
+is smaller than the message size of the queue.
+.TP
+.B EAGAIN
+The queue is empty and the descriptor is non-blocking.
+.TP
+.B EINVAL
+.RB ( mq_timedreceive )
+The nanoseconds field of
+.I abstime
+is out of range.
+.TP
+.B ETIMEDOUT
+.RB ( mq_timedreceive )
+The time limit has passed.
+.TP
+.B EINTR
+A signal interrupted the wait.
+.PP
+Lower layers may return other errors.
+.SH STANDARDS
+POSIX.1-2008 (Message Passing option).
+.SH SEE ALSO
+.BR mq_send (3),
+.BR mq_open (3),
+.BR mq_notify (3)

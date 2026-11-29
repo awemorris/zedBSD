@@ -1,0 +1,79 @@
+.TH FLOOR 3
+.SH NAME
+floor, floorf, floorl, ceil, ceilf, ceill, trunc, truncf, truncl, round, roundf, roundl \- round to an integral value
+.SH LIBRARY
+Math Library (libm)
+.SH SYNOPSIS
+.nf
+.B #include <math.h>
+.PP
+.BI "double floor(double " x );
+.BI "float floorf(float " x );
+.BI "long double floorl(long double " x );
+.PP
+.BI "double ceil(double " x );
+.BI "float ceilf(float " x );
+.BI "long double ceill(long double " x );
+.PP
+.BI "double trunc(double " x );
+.BI "float truncf(float " x );
+.BI "long double truncl(long double " x );
+.PP
+.BI "double round(double " x );
+.BI "float roundf(float " x );
+.BI "long double roundl(long double " x );
+.fi
+.SH DESCRIPTION
+These functions round
+.I x
+to an integral value and return it in the same floating-point type.
+.TP
+.B floor
+rounds toward negative infinity: the largest integral value that is not
+greater than
+.IR x .
+.TP
+.B ceil
+rounds toward positive infinity: the smallest integral value that is not
+less than
+.IR x .
+.TP
+.B trunc
+rounds toward zero.
+.TP
+.B round
+rounds to the nearest integral value; a value halfway between two
+integers is rounded away from zero.
+.PP
+The functions with the suffix
+.B f
+take and return
+.IR float ,
+and those with the suffix
+.B l
+take and return
+.IR "long double" .
+.SH RETURN VALUE
+The rounded value.
+A zero, an infinity or a NaN is returned unchanged.
+A value that is already integral is returned unchanged.
+.PP
+These functions do not set
+.IR errno .
+.SH STANDARDS
+C99, POSIX.1-2008.
+.SH NOTES
+The result does not depend on the rounding mode.
+.B round
+does not raise
+.BR FE_INEXACT .
+.PP
+The float functions widen the argument to double, call the double
+function and convert the result to float.
+The long double functions convert the argument to double, call the double
+function and convert the result back, so they have the precision of
+double.
+.SH SEE ALSO
+.BR rint (3),
+.BR fmod (3),
+.BR frexp (3)

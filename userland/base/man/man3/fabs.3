@@ -1,0 +1,57 @@
+.TH FABS 3
+.SH NAME
+fabs, fabsf, fabsl, copysign, copysignf, copysignl \- absolute value and sign copying
+.SH LIBRARY
+Math Library (libm)
+.SH SYNOPSIS
+.nf
+.B #include <math.h>
+.PP
+.BI "double fabs(double " x );
+.BI "float fabsf(float " x );
+.BI "long double fabsl(long double " x );
+.PP
+.BI "double copysign(double " x ", double " y );
+.BI "float copysignf(float " x ", float " y );
+.BI "long double copysignl(long double " x ", long double " y );
+.fi
+.SH DESCRIPTION
+.B fabs
+returns the absolute value of
+.IR x .
+.B copysign
+returns a value with the magnitude of
+.I x
+and the sign of
+.IR y .
+Both work on the sign bit, so they are exact; this holds for zeros,
+infinities and NaNs too, and
+.B copysign
+can set the sign of a NaN.
+.PP
+The functions with the suffix
+.B f
+take and return
+.IR float ,
+and those with the suffix
+.B l
+take and return
+.IR "long double" .
+.SH RETURN VALUE
+The absolute value, or the value with the copied sign.
+.PP
+These functions do not set
+.IR errno .
+.SH STANDARDS
+C99, POSIX.1-2008.
+.SH NOTES
+.BR fabsf ,
+.BR fabsl ,
+.B copysignf
+and
+.B copysignl
+are separate implementations that work on the bits of their own type;
+they do not go through double.
+.SH SEE ALSO
+.BR fpclassify (3),
+.BR fmax (3)

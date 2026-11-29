@@ -1,0 +1,46 @@
+.TH NS_GET16 3
+.SH NAME
+ns_get16, ns_get32, ns_put16, ns_put32 \- big-endian access to DNS message fields
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <resolv.h>
+.PP
+.BI "unsigned int ns_get16(const unsigned char *" source );
+.BI "unsigned long ns_get32(const unsigned char *" source );
+.BI "void ns_put16(unsigned int " value ", unsigned char *" target );
+.BI "void ns_put32(unsigned long " value ", unsigned char *" target );
+.fi
+.SH DESCRIPTION
+.B ns_get16
+reads 2 bytes in big-endian order from
+.I source
+and returns them as an unsigned value;
+.B ns_get32
+does the same for 4 bytes.
+.B ns_put16
+writes the low 16 bits of
+.I value
+to
+.I target
+in big-endian order, and
+.B ns_put32
+writes the low 32 bits as 4 bytes.
+.PP
+They are ordinary functions, not macros.
+.SH RETURN VALUE
+.B ns_get16
+and
+.B ns_get32
+return the value read.
+The put functions return nothing.
+None sets
+.IR errno .
+.SH STANDARDS
+The functions correspond to the
+.B NS_GET16
+family of the BSD resolver library and are not in POSIX.
+.SH SEE ALSO
+.BR dn_expand (3),
+.BR res_init (3)

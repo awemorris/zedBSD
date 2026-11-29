@@ -1,0 +1,136 @@
+.TH SLIST 3
+.SH NAME
+SLIST_HEAD, SLIST_HEAD_INITIALIZER, SLIST_ENTRY, SLIST_FIRST, SLIST_END, SLIST_EMPTY, SLIST_NEXT, SLIST_INIT, SLIST_FOREACH, SLIST_FOREACH_SAFE, SLIST_INSERT_HEAD, SLIST_INSERT_AFTER, SLIST_REMOVE_HEAD, SLIST_REMOVE_AFTER, SLIST_REMOVE, SLIST_CONCAT \- singly-linked list macros
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <sys/queue.h>
+.PP
+.BI "#define SLIST_HEAD(" name ", " type )
+.BI "#define SLIST_HEAD_INITIALIZER(" head )
+.BI "#define SLIST_ENTRY(" type )
+.BI "#define SLIST_FIRST(" head )
+.BI "#define SLIST_END(" head )
+.BI "#define SLIST_EMPTY(" head )
+.BI "#define SLIST_NEXT(" elm ", " field )
+.BI "#define SLIST_INIT(" head )
+.BI "#define SLIST_FOREACH(" var ", " head ", " field )
+.BI "#define SLIST_FOREACH_SAFE(" var ", " head ", " field ", " tmp )
+.BI "#define SLIST_INSERT_HEAD(" head ", " elm ", " field )
+.BI "#define SLIST_INSERT_AFTER(" listelm ", " elm ", " field )
+.BI "#define SLIST_REMOVE_HEAD(" head ", " field )
+.BI "#define SLIST_REMOVE_AFTER(" listelm ", " field )
+.BI "#define SLIST_REMOVE(" head ", " elm ", " type ", " field )
+.BI "#define SLIST_CONCAT(" head1 ", " head2 ", " type ", " field )
+.fi
+.SH DESCRIPTION
+These macros build a singly-linked list.
+The records of the list are structures of the caller that contain a link
+declared with
+.BR SLIST_ENTRY .
+A link has one pointer, to the next record, so a list cannot be walked
+backwards and removing a record in the middle needs a search.
+.TP
+.BI SLIST_HEAD( name ", " type )
+Declares the structure type
+.BI "struct " name
+for the head of a list of records of
+.BI "struct " type .
+The head holds a pointer to the first record.
+.TP
+.BI SLIST_HEAD_INITIALIZER( head )
+Expands to an initializer for a head that is a static or automatic variable;
+the list is empty.
+.TP
+.BI SLIST_ENTRY( type )
+Declares an anonymous structure for the link inside a record of
+.BI "struct " type .
+The link is a member of the record, named by the
+.I field
+arguments of the other macros.
+.TP
+.BI SLIST_FIRST( head )
+Is the first record, or NULL.
+.TP
+.BI SLIST_END( head )
+Is NULL, the value that ends a walk over the list.
+.TP
+.BI SLIST_EMPTY( head )
+Is true if the list has no record.
+.TP
+.BI SLIST_NEXT( elm ", " field )
+Is the record that follows
+.IR elm ,
+or NULL.
+.TP
+.BI SLIST_INIT( head )
+Makes the list empty.
+A list must be initialized before use.
+.TP
+.BI SLIST_FOREACH( var ", " head ", " field )
+A
+.B for
+statement that sets
+.I var
+to each record in turn, from the first to the last.
+The body must not free
+.IR var .
+.TP
+.BI SLIST_FOREACH_SAFE( var ", " head ", " field ", " tmp )
+The same, but the next record is saved in
+.I tmp
+before the body runs, so the body may remove and free
+.IR var .
+.TP
+.BI SLIST_INSERT_HEAD( head ", " elm ", " field )
+Inserts
+.I elm
+at the head of the list.
+.TP
+.BI SLIST_INSERT_AFTER( listelm ", " elm ", " field )
+Inserts
+.I elm
+after the record
+.I listelm
+that is in the list.
+The head is not needed.
+.TP
+.BI SLIST_REMOVE_HEAD( head ", " field )
+Removes the first record.
+The list must not be empty.
+.TP
+.BI SLIST_REMOVE_AFTER( listelm ", " field )
+Removes the record after
+.IR listelm .
+There must be one.
+.TP
+.BI SLIST_REMOVE( head ", " elm ", " type ", " field )
+Removes the record
+.I elm
+by searching the list from its head, which takes time proportional to the
+length of the list.
+.I type
+is the structure tag of the records.
+.TP
+.BI SLIST_CONCAT( head1 ", " head2 ", " type ", " field )
+Appends the records of the list
+.I head2
+to the list
+.IR head1 ,
+which is searched for its last record, and makes
+.I head2
+empty.
+.PP
+The macros do not check their arguments.
+The removal of a record does not change the links of the removed record.
+Arguments may be evaluated more than once.
+.SH NOTES
+.BR SLIST_REMOVE
+on a record that is not in the list reads through a NULL pointer.
+.SH STANDARDS
+These macros are an extension of BSD systems and are not in POSIX or ISO C.
+.SH SEE ALSO
+.BR list (3),
+.BR simpleq (3),
+.BR tailq (3)

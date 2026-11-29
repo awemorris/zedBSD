@@ -1,0 +1,82 @@
+.TH TIMERADD 3
+.SH NAME
+timeradd, timersub, timercmp, timerclear, timerisset \- operations on struct timeval
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <sys/time.h>
+.PP
+.BI "#define timeradd(" a ", " b ", " result )
+.BI "#define timersub(" a ", " b ", " result )
+.BI "#define timercmp(" a ", " b ", " op )
+.BI "#define timerclear(" tvp )
+.BI "#define timerisset(" tvp )
+.fi
+.SH DESCRIPTION
+These macros work on values of type
+.BR "struct timeval" ,
+which has the members
+.I tv_sec
+(seconds) and
+.I tv_usec
+(microseconds).
+The arguments are pointers to such structures.
+The macros are meant for loops that poll, and are not functions.
+.TP
+.B timeradd
+Stores the sum of
+.I a
+and
+.I b
+in
+.IR result ;
+a microsecond field of 1000000 or more is carried into the seconds.
+.TP
+.B timersub
+Stores
+.I a
+minus
+.I b
+in
+.IR result ;
+a negative microsecond field is borrowed from the seconds.
+.TP
+.B timercmp
+Compares
+.I a
+and
+.I b
+with the comparison operator
+.IR op ,
+for example
+.BR < ,
+.BR >= ,
+.B ==
+or
+.BR != .
+If the seconds are equal, the microseconds are compared; otherwise only the
+seconds are.
+.TP
+.B timerclear
+Sets
+.I *tvp
+to zero.
+.TP
+.B timerisset
+Is true if either field of
+.I *tvp
+is not zero.
+.PP
+.B timeradd
+and
+.B timersub
+are statements, not expressions.
+The arguments may be evaluated several times.
+Values must be normalized, with the microseconds from 0 to 999999.
+.SH STANDARDS
+These macros come from BSD; they are not in POSIX or C.
+.SH SEE ALSO
+.BR gettimeofday (2),
+.BR select (2),
+.BR utimes (2)

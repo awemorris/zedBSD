@@ -1,0 +1,92 @@
+.TH IF_NAMETOINDEX 3
+.SH NAME
+if_nametoindex, if_indextoname, if_nameindex, if_freenameindex \- network interface names and indexes
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <net/if.h>
+.PP
+.BI "unsigned if_nametoindex(const char *" name );
+.BI "char *if_indextoname(unsigned " index ", char *" name );
+.BI "struct if_nameindex *if_nameindex(void);"
+.BI "void if_freenameindex(struct if_nameindex *" list );
+.fi
+.SH DESCRIPTION
+.B if_nametoindex
+returns the index of the interface called
+.IR name ,
+which must be shorter than
+.BR IFNAMSIZ
+(at most 15 characters).
+.PP
+.B if_indextoname
+stores the name of the interface with index
+.I index
+in
+.IR name ,
+a buffer of at least
+.B IF_NAMESIZE
+bytes, and returns
+.IR name .
+.I name
+is not checked for a null pointer.
+.PP
+.B if_nameindex
+returns an array of
+.B struct if_nameindex
+entries, one for each interface, terminated by an entry whose
+.I if_index
+is 0 and whose
+.I if_name
+is a null pointer.
+The array and the names are in one allocated block.
+An interface added between the request for the size and the reading of the list may be missing.
+.PP
+.B if_freenameindex
+releases a block returned by
+.BR if_nameindex .
+.PP
+All four functions open a temporary
+.B AF_INET
+datagram socket and use the interface ioctls, so they fail if such a socket cannot be created.
+.SH RETURN VALUE
+.B if_nametoindex
+returns the index (1 or greater), or 0 on failure; 0 is returned without setting
+.I errno
+for a null or too long name, and an error that the underlying socket or ioctl call left in
+.I errno
+may remain.
+.B if_indextoname
+returns
+.I name
+or a null pointer.
+.B if_nameindex
+returns the array or a null pointer.
+.B if_freenameindex
+returns nothing and does not set
+.IR errno .
+.SH ERRORS
+.TP
+.B ENXIO
+.B if_indextoname:
+no interface has the index.
+.TP
+.B ENOBUFS
+.B if_nameindex:
+memory allocation failed.
+.PP
+Errors of
+.BR socket (2)
+and
+.BR ioctl (2)
+are passed through by
+.B if_indextoname
+and
+.BR if_nameindex .
+.SH STANDARDS
+POSIX.1-2008.
+.SH SEE ALSO
+.BR getifaddrs (3),
+.BR ioctl (2),
+.BR socket (2)

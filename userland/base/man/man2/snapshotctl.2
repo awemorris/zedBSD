@@ -1,0 +1,117 @@
+.TH SNAPSHOTCTL 2
+.SH NAME
+snapshotctl \- create, delete and query a file system snapshot
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <sys/snapshot.h>
+.PP
+.BI "int snapshotctl(const char *" path ", struct snapshot_control *" request );
+.fi
+.SH DESCRIPTION
+.B snapshotctl
+carries out the snapshot operation described by
+.I request
+on the file system that holds
+.IR path .
+Only the superuser may call it.
+.PP
+.I struct snapshot_control
+has these members:
+.TP
+.IR size ", " version
+.I size
+must be
+.IR "sizeof(struct snapshot_control)"
+and
+.I version
+must be
+.B KERN_SNAPSHOT_VERSION
+(1).
+.TP
+.I command
+.B KERN_SNAPSHOT_CREATE
+(1),
+.B KERN_SNAPSHOT_DELETE
+(2) or
+.B KERN_SNAPSHOT_STATUS
+(3).
+.TP
+.I flags
+Output: set to
+.B KERN_SNAPSHOT_F_ACTIVE
+if a snapshot is active.
+.TP
+.IR captured_sectors ", " capacity_sectors
+Output: the number of sectors captured and the capacity, in sectors.
+.TP
+.I device
+Output: the name of the snapshot device, a string of at most 16 bytes.
+.PP
+Before a snapshot is created, the modified cached pages of the file system are
+written to the disk.
+.SH RETURN VALUE
+On success, 0 is returned and the output members of
+.I request
+are filled in.
+On failure, \-1 is returned and
+.I errno
+is set.
+.SH ERRORS
+.TP
+.B EACCES
+Search permission is denied for a directory on
+.IR path .
+.TP
+.B EFAULT
+.I path
+or
+.I request
+is outside the accessible address space.
+.TP
+.B EINVAL
+.I request
+is NULL,
+.I size
+or
+.I version
+is wrong,
+.I command
+is out of range, or the process has no credentials or no working directory
+information.
+.TP
+.B ELOOP
+More than 40 symbolic links were met while resolving
+.IR path .
+.TP
+.B ENAMETOOLONG
+.I path
+does not fit in 256 bytes including the terminating null byte, or a component
+is longer than 255 bytes.
+.TP
+.B ENOENT
+.I path
+is empty, or a component of it does not exist.
+.TP
+.B ENOTDIR
+A component of
+.I path
+other than the last is not a directory.
+.TP
+.B EOPNOTSUPP
+The file system has no snapshots.
+.TP
+.B EPERM
+The caller is not the superuser.
+.PP
+The write-out of the modified pages before
+.BR KERN_SNAPSHOT_CREATE ,
+and the file system, can return further errors.
+.SH STANDARDS
+This function is specific to zedBSD.
+.SH NOTES
+Only the UFS file system supports snapshots.
+.SH SEE ALSO
+.BR mount (2),
+.BR quotactl (2)

@@ -1,0 +1,54 @@
+.TH GETENTROPY 2
+.SH NAME
+getentropy \- get random bytes from the kernel
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <unistd.h>
+.PP
+.BI "int getentropy(void *" buffer ", size_t " length );
+.fi
+.SH DESCRIPTION
+.B getentropy
+fills
+.I buffer
+with
+.I length
+random bytes from the random number generator of the kernel.
+.I length
+is at most 256.
+A
+.I length
+of 0 does nothing and succeeds.
+.PP
+If the generator has not received its first seed yet, the call sleeps until
+it has.
+.SH RETURN VALUE
+On success, 0 is returned.
+On failure, \-1 is returned and
+.I errno
+is set.
+.SH ERRORS
+.TP
+.B EAGAIN
+The random number generator of the kernel is not initialized yet.
+.TP
+.B EFAULT
+.I buffer
+cannot be written.
+.TP
+.B EINTR
+A signal arrived while the call waited for the first seed.
+.TP
+.B EINVAL
+.I length
+is greater than 256.
+.SH STANDARDS
+POSIX.1-2024.
+.SH NOTES
+The bytes are first made in a temporary buffer of the kernel, which is
+cleared after they have been copied to
+.IR buffer .
+.SH SEE ALSO
+.BR getrandom (2)

@@ -1,0 +1,119 @@
+.TH POLL 2
+.SH NAME
+poll, ppoll \- wait for events on file descriptors
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <poll.h>
+.PP
+.BI "int poll(struct pollfd *" fds ", nfds_t " nfds ", int " timeout );
+.BI "int ppoll(struct pollfd *" fds ", nfds_t " nfds ", const struct timespec *" timeout ", const sigset_t *" mask );
+.fi
+.SH DESCRIPTION
+.B poll
+waits until one or more of the descriptors in the array
+.IR fds ,
+of
+.I nfds
+elements, is ready, or until
+.I timeout
+milliseconds have passed.
+For each element the events asked for are in
+.IR events ,
+and the events found are stored in
+.IR revents .
+An element whose
+.I fd
+is negative is ignored and its
+.I revents
+is set to 0.
+An element whose
+.I fd
+is not open gets
+.B POLLNVAL
+in
+.IR revents ,
+and counts as ready.
+.PP
+A
+.I timeout
+of \-1 waits without limit, and 0 returns at once.
+Any other negative value is an error.
+.PP
+.B ppoll
+takes
+.I timeout
+as a
+.IR "struct timespec" ;
+NULL waits without limit.
+The time is rounded up to the clock tick.
+If
+.I mask
+is not NULL, it replaces the signal mask of the calling thread for the
+duration of the call.
+.B SIGKILL
+and
+.B SIGSTOP
+are removed from it.
+Signals the library reserves for itself stay blocked as they are.
+.PP
+.I nfds
+may be at most 1024.
+.SH RETURN VALUE
+On success, the number of elements with a nonzero
+.I revents
+is returned.
+0 means the time ran out.
+On failure, \-1 is returned and
+.I errno
+is set.
+.SH ERRORS
+.TP
+.B EFAULT
+.IR fds ,
+.I timeout
+or
+.I mask
+cannot be accessed.
+.TP
+.B EINTR
+A signal interrupted the wait.
+.TP
+.B EINVAL
+.I nfds
+is greater than 1024, or
+.I timeout
+is less than \-1 (for
+.BR poll )
+or invalid (for
+.BR ppoll ),
+or
+.I mask
+was given outside a process.
+.TP
+.B ENOMEM
+Memory for a large array could not be allocated.
+.TP
+.B EOVERFLOW
+The timeout in seconds overflows the tick count.
+.SH STANDARDS
+.B poll
+is POSIX.1-2008.
+.B ppoll
+is POSIX.1-2024.
+.SH NOTES
+POSIX treats every negative
+.I timeout
+as unlimited; here only \-1 is.
+.PP
+A kernel handle that is not a file is a valid descriptor that never
+becomes ready.
+.PP
+The limit of 1024 elements is not tied to
+.BR RLIMIT_NOFILE .
+.SH SEE ALSO
+.BR select (2),
+.BR read (2),
+.BR write (2),
+.BR sigprocmask (2)

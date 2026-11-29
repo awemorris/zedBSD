@@ -1,0 +1,50 @@
+.TH INT8_C 3
+.SH NAME
+INT8_C, INT16_C, INT32_C, INT64_C, INTMAX_C, UINT8_C, UINT16_C, UINT32_C, UINT64_C, UINTMAX_C \- integer constant macros
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <stdint.h>
+.PP
+.BI "#define INT8_C(" value )
+.BI "#define INT16_C(" value )
+.BI "#define INT32_C(" value )
+.BI "#define INT64_C(" value )
+.BI "#define INTMAX_C(" value )
+.BI "#define UINT8_C(" value )
+.BI "#define UINT16_C(" value )
+.BI "#define UINT32_C(" value )
+.BI "#define UINT64_C(" value )
+.BI "#define UINTMAX_C(" value )
+.fi
+.SH DESCRIPTION
+Each macro turns the integer constant
+.I value
+into a constant expression of the type named by the macro's prefix:
+.B INT8_C
+into one of type
+.IR int8_t ,
+.B UINT64_C
+into one of type
+.IR uint64_t ,
+.B INTMAX_C
+into one of type
+.IR intmax_t ,
+and so on.
+.I value
+must be an integer constant without a suffix.
+The macros are used to write a constant of a fixed width in a way that is
+correct on every architecture, for example
+.B UINT64_C(0x8000000000000000)
+or
+.BR INT64_C(1) .
+.PP
+Each macro adds the integer constant suffix that the compiler uses for the
+type, or uses the compiler's own constant macro of the same name with two
+leading underscores when it does not name the suffixes; for the narrow types the
+suffix is empty.
+.SH STANDARDS
+C99, POSIX.1-2008.
+.SH SEE ALSO
+.BR imaxabs (3)

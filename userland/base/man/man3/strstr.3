@@ -1,0 +1,59 @@
+.TH STRSTR 3
+.SH NAME
+strstr, strcasestr, strnstr \- find a substring
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <string.h>
+.PP
+.BI "char *strstr(const char *" haystack ", const char *" needle );
+.BI "char *strcasestr(const char *" haystack ", const char *" needle );
+.BI "char *strnstr(const char *" haystack ", const char *" needle ", size_t " length );
+.fi
+.SH DESCRIPTION
+.B strstr
+finds the first occurrence of the string
+.I needle
+(without its terminating NUL byte) in the string
+.IR haystack .
+.PP
+.B strcasestr
+does the same but ignores the case of the bytes, comparing them as
+.BR strncasecmp (3)
+does.
+.PP
+.B strnstr
+looks at no more than
+.I length
+bytes of
+.I haystack
+and stops at a NUL byte of
+.IR haystack .
+.PP
+If
+.I needle
+is empty, each function returns
+.IR haystack .
+The searches try every position and take time proportional to the product
+of the two lengths.
+The functions do not check their arguments; a null pointer gives undefined
+behavior.
+.SH RETURN VALUE
+Each function returns a pointer to the beginning of the first match in
+.IR haystack ,
+or a null pointer if there is none.
+None of them sets
+.IR errno .
+.SH STANDARDS
+.B strstr
+conforms to ISO C.
+.B strcasestr
+is a GNU and BSD extension.
+.B strnstr
+is a BSD extension.
+.SH SEE ALSO
+.BR memmem (3),
+.BR strchr (3),
+.BR strcasecmp (3),
+.BR wcsstr (3)

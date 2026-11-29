@@ -1,0 +1,156 @@
+.TH SENDTO 2
+.SH NAME
+sendto, sendmsg \- send a message on a socket
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <sys/socket.h>
+.PP
+.BI "ssize_t sendto(int " descriptor ", const void *" buffer ", size_t " length ", int " flags ,
+.BI "               const struct sockaddr *" address ", socklen_t " address_length );
+.BI "ssize_t sendmsg(int " descriptor ", const struct msghdr *" message ", int " flags );
+.fi
+.SH DESCRIPTION
+.B sendto
+sends
+.I length
+bytes from
+.I buffer
+on the socket
+.IR descriptor .
+.I address
+and
+.I address_length
+give the destination.
+Both are either NULL and 0, or both are given.
+Without a destination the socket must be connected.
+.PP
+.B sendmsg
+sends the data described by
+.IR message ,
+which has the destination in
+.I msg_name
+and
+.IR msg_namelen ,
+the data in the vector
+.I msg_iov
+of
+.I msg_iovlen
+elements, and the control data in
+.I msg_control
+and
+.IR msg_controllen .
+The vector is gathered into one buffer by the library before it is passed
+to the kernel.
+.PP
+Only the first control message of
+.B sendmsg
+is examined.
+It must be of level
+.B SOL_SOCKET
+and type
+.BR SCM_RIGHTS ,
+which passes up to 8 open descriptors to the receiver of an
+.B AF_UNIX
+socket.
+Passing descriptors over a socket of any other family fails.
+No other kind of control message can be sent.
+.PP
+.I flags
+may contain
+.B MSG_DONTWAIT
+and
+.BR MSG_NOSIGNAL .
+Any other bit, including
+.BR MSG_OOB ,
+.B MSG_EOR
+and
+.BR MSG_DONTROUTE ,
+fails with
+.BR EOPNOTSUPP .
+A non-blocking descriptor is treated like
+.BR MSG_DONTWAIT .
+.PP
+A stream socket sends at most 64 KiB in one call and the return value says
+how many bytes were sent.
+A datagram that is larger than the datagram limit of the socket fails with
+.BR EMSGSIZE .
+The limit is 2048 bytes for
+.BR AF_UNIX ,
+and 9216 bytes for the other families on x86_64, arm64 and riscv64 and
+2048 bytes on other machines.
+.SH RETURN VALUE
+On success, the number of bytes sent is returned.
+On failure, \-1 is returned and
+.I errno
+is set.
+.SH ERRORS
+.TP
+.B EBADF
+.I descriptor
+is not an open descriptor or is not a socket, or a descriptor to be sent
+is not open.
+.TP
+.B EDESTADDRREQ
+A UDP socket has no destination and is not connected.
+.TP
+.B EFAULT
+The buffer, the destination, the message structure or a descriptor array
+cannot be read.
+.TP
+.B EINVAL
+Only one of the destination address and its length was given, or the length
+is out of range, or a TCP socket was given a destination.
+For
+.BR sendmsg ,
+also: the
+.I message
+is NULL, the vector is NULL with a nonzero count, the control message is
+too short, is not
+.BR SCM_RIGHTS ,
+or has a length that does not fit; or the request is malformed (for example a
+destination longer than a
+.IR "struct sockaddr_storage" ).
+.TP
+.B EMSGSIZE
+A datagram is too large; or, for
+.BR sendmsg ,
+more than 8 descriptors were passed, or the total length of the vector
+overflows.
+.TP
+.B ENOMEM
+Memory for the transfer could not be allocated.
+.TP
+.B ENOTCONN
+A TCP socket is not connected.
+.TP
+.B EOPNOTSUPP
+.I flags
+contains an unsupported bit, or the socket cannot send, or descriptors are
+sent over a socket that is not
+.BR AF_UNIX .
+.TP
+.B EPIPE
+A TCP connection was shut down for writing;
+.B SIGPIPE
+is also sent unless
+.B MSG_NOSIGNAL
+was given.
+.PP
+The protocol of the socket can return further errors, for example the error
+that ended a TCP connection, which is reported once.
+.SH STANDARDS
+POSIX.1-2008.
+.SH NOTES
+The kernel interface of
+.B sendmsg
+is a private structure, built by the library from the
+.IR msghdr ;
+because the library copies the whole vector into one allocated buffer,
+the call needs as much memory as the amount of data sent.
+.SH SEE ALSO
+.BR recvfrom (2),
+.BR send (2),
+.BR socket (2),
+.BR connect (2)

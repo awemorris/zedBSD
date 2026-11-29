@@ -1,0 +1,127 @@
+.TH GETOPT 3
+.SH NAME
+getopt \- get option characters from the command line
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <unistd.h>
+.PP
+.BI "int getopt(int " argc ", char *const " argv "[], const char *" options );
+.PP
+.B extern char *optarg;
+.B extern int optind, opterr, optopt, optreset;
+.fi
+.SH DESCRIPTION
+.B getopt
+parses the command-line arguments of a program, the
+.I argc
+and
+.I argv
+passed to
+.BR main .
+Each call returns the next option character.
+.PP
+.I options
+is a string of the option characters that the program accepts.
+A character followed by a colon takes an argument.
+If
+.I options
+begins with a colon, errors are not reported.
+.PP
+The state of the scan is kept in these variables:
+.TP
+.I optind
+The index in
+.I argv
+of the next element to be processed.
+It starts at 1.
+When
+.B getopt
+returns \-1,
+.I optind
+is the index of the first element that is not an option.
+.TP
+.I optarg
+Points to the argument of the option just returned, when the option
+takes one.
+It is NULL otherwise.
+.TP
+.I optopt
+Holds the option character that was last examined, also when it was
+not valid.
+.TP
+.I opterr
+If it is not 0 (the initial value is 1) and
+.I options
+does not begin with a colon,
+.B getopt
+prints a message on the standard error.
+.TP
+.I optreset
+Setting it to a nonzero value, or setting
+.I optind
+to 0, makes the next call start a new scan.
+.PP
+An argument that does not start with a hyphen, or is exactly
+.BR \- ,
+ends the options.
+The argument
+.B \-\-
+also ends them, and is skipped.
+Elements of
+.I argv
+are not permuted.
+.PP
+The argument of an option is either the rest of the same element or the
+next element.
+.SH RETURN VALUE
+.B getopt
+returns the option character that was found.
+If an option character is not in
+.IR options ,
+it returns
+.BR ? .
+If an argument is missing, it returns
+.B ?
+or, when
+.I options
+begins with a colon,
+.BR : .
+At the end of the options it returns \-1.
+.PP
+If
+.I argc
+is negative or
+.I argv
+or
+.I options
+is NULL, it returns \-1.
+.SH ERRORS
+.TP
+.B EINVAL
+.I argc
+is negative, or
+.I argv
+or
+.I options
+is NULL.
+.PP
+In every other case
+.I errno
+is not changed.
+.SH STANDARDS
+POSIX.1-2008.
+.I optreset
+is a BSD extension.
+.SH NOTES
+The scan state is held in a static variable, so
+.B getopt
+is not thread-safe.
+.PP
+There is no permutation of arguments and no long option;
+see
+.BR getopt_long (3)
+for long options.
+.SH SEE ALSO
+.BR getopt_long (3)

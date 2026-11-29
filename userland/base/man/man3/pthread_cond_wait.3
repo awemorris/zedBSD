@@ -1,0 +1,115 @@
+.TH PTHREAD_COND_WAIT 3
+.SH NAME
+pthread_cond_wait, pthread_cond_timedwait, pthread_cond_clockwait \- wait on a condition variable
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <pthread.h>
+.PP
+.BI "int pthread_cond_wait(pthread_cond_t *" cond ", pthread_mutex_t *" mutex );
+.BI "int pthread_cond_timedwait(pthread_cond_t *" cond ", pthread_mutex_t *" mutex ,
+.BI "                   const struct timespec *" abstime );
+.BI "int pthread_cond_clockwait(pthread_cond_t *" cond ", pthread_mutex_t *" mutex ,
+.BI "                   clockid_t " clock ", const struct timespec *" abstime );
+.fi
+.SH DESCRIPTION
+These functions release
+.I mutex
+and block the calling thread on the condition variable
+.I cond
+until it is signaled with
+.BR pthread_cond_signal (3)
+or
+.BR pthread_cond_broadcast (3),
+or until a time limit passes.
+Before returning, they lock
+.I mutex
+again.
+The caller must hold
+.I mutex
+when it calls them.
+.PP
+.B pthread_cond_wait
+has no time limit.
+.PP
+.B pthread_cond_timedwait
+returns with
+.B ETIMEDOUT
+when the absolute time
+.I abstime
+has passed on the clock of the condition variable, which is set with
+.BR pthread_condattr_setclock (3)
+and is
+.B CLOCK_REALTIME
+by default.
+.B pthread_cond_clockwait
+does the same with the clock given by
+.IR clock ,
+which must be
+.B CLOCK_REALTIME
+or
+.BR CLOCK_MONOTONIC .
+If
+.I abstime
+is NULL, the wait has no time limit.
+.PP
+A wait may return without a signal (a spurious wakeup), so the caller should test its predicate in a loop.
+A signal interrupting the wait does not make the function return with
+.BR EINTR ;
+the wait is resumed.
+.PP
+All three functions are cancellation points.
+If a cancellation request is pending when the wait ends, the mutex is locked again and then the thread terminates as if
+.BR pthread_exit (3)
+had been called with
+.BR PTHREAD_CANCELED .
+.SH RETURN VALUE
+All functions return 0 on success and an error number on failure.
+They do not set
+.IR errno .
+.SH ERRORS
+.TP
+.B EINVAL
+.I cond
+or
+.I mutex
+is NULL.
+.TP
+.B EINVAL
+.RB ( pthread_cond_clockwait )
+.I clock
+is neither
+.B CLOCK_REALTIME
+nor
+.BR CLOCK_MONOTONIC .
+The mutex has been locked again when this error is returned.
+.TP
+.B EINVAL
+.I abstime
+is not a valid time.
+.TP
+.B EPERM
+The calling thread does not hold
+.IR mutex .
+.TP
+.B ETIMEDOUT
+The time limit passed.
+.PP
+The error of locking the mutex again is returned as well.
+Lower layers may return other errors.
+.SH STANDARDS
+.B pthread_cond_wait
+and
+.B pthread_cond_timedwait
+conform to POSIX.1-2008.
+.B pthread_cond_clockwait
+is specified by POSIX.1-2024.
+.SH NOTES
+Because wakeups are matched by a sequence number, one signal can occasionally let more than one waiter return.
+.SH SEE ALSO
+.BR pthread_cond_init (3),
+.BR pthread_cond_signal (3),
+.BR pthread_condattr_init (3),
+.BR pthread_mutex_lock (3),
+.BR cnd_wait (3)

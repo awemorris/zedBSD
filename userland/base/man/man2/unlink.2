@@ -1,0 +1,150 @@
+.TH UNLINK 2
+.SH NAME
+unlink, unlinkat \- remove a directory entry
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <unistd.h>
+.PP
+.BI "int unlink(const char *" path );
+.BI "int unlinkat(int " dirfd ", const char *" path ", int " flags );
+.fi
+.SH DESCRIPTION
+.B unlink
+removes the name
+.I path
+from its directory.
+A symbolic link in the last component is not followed; the link itself is
+removed.
+The file is freed when its last name is gone and no process has it open.
+It cannot remove a directory (see
+.BR rmdir (2)).
+.PP
+.B unlinkat
+resolves a relative
+.I path
+from the directory referred to by
+.I dirfd
+instead of the working directory.
+If
+.I dirfd
+is
+.BR AT_FDCWD ,
+or if
+.I path
+is absolute, the starting point is the working directory.
+.I flags
+is 0 or
+.BR AT_REMOVEDIR .
+With 0,
+.B unlinkat
+behaves like
+.BR unlink .
+With
+.BR AT_REMOVEDIR ,
+it behaves like
+.BR rmdir .
+Any other bit in
+.I flags
+fails with
+.BR EINVAL .
+.PP
+The caller needs write and search permission on the parent directory.
+If the parent directory has the sticky bit, the caller must be the superuser,
+the owner of the parent directory, or the owner of the file.
+.SH RETURN VALUE
+On success, 0 is returned.
+On failure, \-1 is returned and
+.I errno
+is set.
+.SH ERRORS
+.TP
+.B EACCES
+Write or search permission is denied for the parent directory, or search
+permission for a directory on the path.
+.TP
+.B EBADF
+.RB ( unlinkat )
+.I path
+is relative and
+.I dirfd
+is neither
+.B AT_FDCWD
+nor an open descriptor.
+.TP
+.B EBUSY
+The name is a mount point, or the file is the root file system, a swap file or
+a loop device file.
+.TP
+.B EFAULT
+.I path
+is outside the accessible address space.
+.TP
+.B EINVAL
+.I flags
+contains a bit other than
+.BR AT_REMOVEDIR .
+The last component of
+.I path
+is empty or is
+.B .
+or
+.BR .. .
+The process has no working directory or credentials.
+.TP
+.B ELOOP
+More than 40 symbolic links were met while resolving
+.IR path .
+.TP
+.B ENAMETOOLONG
+.I path
+does not fit in 256 bytes including the terminating null byte, or a component
+is longer than 255 bytes.
+.TP
+.B ENOENT
+The name does not exist, or a component of
+.I path
+does not exist, or
+.I path
+is empty.
+.TP
+.B ENOTDIR
+A component of
+.I path
+other than the last is not a directory.
+For
+.BR unlinkat ,
+.I path
+is relative and
+.I dirfd
+does not refer to a directory.
+.TP
+.B EOPNOTSUPP
+The file system does not support removing names.
+.TP
+.B EPERM
+The name refers to a directory, or the parent directory has the sticky bit and
+the caller may not remove the file.
+.TP
+.B EROFS
+The file system is mounted read-only.
+.PP
+The file system can return further errors.
+.SH STANDARDS
+POSIX.1-2008.
+.SH NOTES
+Removing a directory with
+.B unlink
+fails with
+.BR EPERM ,
+not
+.BR EISDIR .
+.PP
+.I path
+is limited to 256 bytes including the terminating null byte, and one component
+to 255 bytes.
+.SH SEE ALSO
+.BR link (2),
+.BR rename (2),
+.BR rmdir (2)

@@ -1,0 +1,92 @@
+.TH CLOCK_GETTIME 2
+.SH NAME
+clock_gettime, clock_getres, clock_settime \- read, query and set a clock
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <time.h>
+.PP
+.BI "int clock_gettime(clockid_t " clock_id ", struct timespec *" tp );
+.BI "int clock_getres(clockid_t " clock_id ", struct timespec *" res );
+.BI "int clock_settime(clockid_t " clock_id ", const struct timespec *" tp );
+.fi
+.SH DESCRIPTION
+.B clock_gettime
+stores the current time of the clock
+.I clock_id
+in
+.IR tp .
+.B clock_getres
+stores the resolution of the clock in
+.IR res ;
+if
+.I res
+is NULL it only checks that the clock exists.
+.B clock_settime
+sets the clock to
+.IR tp .
+.PP
+Two clocks exist:
+.TP
+.B CLOCK_REALTIME
+The wall clock time since the Epoch.
+It is the monotonic time plus an offset that
+.B clock_settime
+changes.
+.TP
+.B CLOCK_MONOTONIC
+Time that does not jump when the wall clock is set.
+.PP
+Any other value of
+.I clock_id
+is rejected.
+.B CLOCK_REALTIME
+is the only clock that can be set, and only by the superuser.
+.PP
+Both clocks have the same resolution: one step of the hardware counter
+when there is one, otherwise one clock tick.
+.PP
+A successful
+.B clock_settime
+wakes threads that wait for an absolute wall clock time so that they
+recompute their wait.
+.SH RETURN VALUE
+On success, 0 is returned.
+On failure, \-1 is returned and
+.I errno
+is set.
+.SH ERRORS
+.TP
+.B EFAULT
+The buffer cannot be accessed.
+.TP
+.B EINVAL
+.I clock_id
+is not valid for the call, or for
+.B clock_settime
+.I tp
+is not a valid time (negative
+.IR tv_sec ,
+or
+.I tv_nsec
+outside 0 to 999999999).
+.TP
+.B EOVERFLOW
+An addition overflowed in computing the time.
+.TP
+.B EPERM
+.RB ( clock_settime )
+The caller is not the superuser.
+.SH STANDARDS
+POSIX.1-2008.
+.SH NOTES
+The CPU-time clocks
+.B CLOCK_PROCESS_CPUTIME_ID
+and
+.B CLOCK_THREAD_CPUTIME_ID
+are not defined.
+.SH SEE ALSO
+.BR gettimeofday (2),
+.BR nanosleep (2),
+.BR time (3)

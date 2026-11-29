@@ -1,0 +1,33 @@
+.TH SYNC 2
+.SH NAME
+sync \- write all cached file system data to storage
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <unistd.h>
+.PP
+.B void sync(void);
+.fi
+.SH DESCRIPTION
+.B sync
+writes the cached data and metadata of every mounted file system to its
+storage, and returns when the writes have finished.
+The file systems are written one after another.
+A file system that is mounted through a bind mount is written once, as its
+source.
+.PP
+At most 64 mounts are handled in one call (16 in a configuration with little
+memory).
+.PP
+If writing a file system fails, the path and type of the mount are logged by
+the kernel and the other file systems are still written.
+.SH RETURN VALUE
+.B sync
+does not return a value and does not report failure.
+.I errno
+may be changed if the kernel reports an error.
+.SH STANDARDS
+POSIX.1-2008.
+.SH SEE ALSO
+.BR fsync (2)

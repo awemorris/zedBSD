@@ -1,0 +1,103 @@
+.TH MD5 3
+.SH NAME
+MD5Init, MD5Update, MD5Final, MD5End, MD5Data \- MD5 message digest
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <md5.h>
+.PP
+.BI "void MD5Init(MD5_CTX *" context );
+.BI "void MD5Update(MD5_CTX *" context ", const uint8_t *" data ", size_t " length );
+.BI "void MD5Final(uint8_t " digest "[MD5_DIGEST_LENGTH], MD5_CTX *" context );
+.BI "char *MD5End(MD5_CTX *" context ", char *" out );
+.BI "char *MD5Data(const uint8_t *" data ", size_t " length ", char *" out );
+.fi
+.SH DESCRIPTION
+These functions compute the MD5 digest of RFC 1321, a value of
+.B MD5_DIGEST_LENGTH
+(16) bytes.
+.PP
+.B MD5Init
+prepares the context
+.I context
+for a new digest.
+.B MD5Update
+adds
+.I length
+bytes at
+.I data
+to the digest; it can be called any number of times.
+The data is processed in blocks of
+.B MD5_BLOCK_LENGTH
+(64) bytes.
+.PP
+.B MD5Final
+finishes the digest and writes the 16 bytes to
+.IR digest .
+It then clears the context, so
+.B MD5Init
+is needed before the context is used again.
+.PP
+.B MD5End
+finishes the digest as
+.B MD5Final
+does and writes it to
+.I out
+as 32 lowercase hexadecimal digits followed by a null byte.
+.I out
+must have room for
+.B MD5_DIGEST_STRING_LENGTH
+(33) bytes.
+.PP
+.B MD5Data
+computes the digest of the single buffer
+.I data
+of
+.I length
+bytes, and writes it to
+.I out
+as
+.BR MD5End
+does; it combines
+.BR MD5Init ,
+.B MD5Update
+and
+.BR MD5End .
+.SH RETURN VALUE
+.B MD5End
+and
+.B MD5Data
+return
+.IR out ,
+or
+.B NULL
+if
+.I out
+is
+.BR NULL .
+They never allocate memory.
+The other functions return no value.
+None of the functions sets
+.BR errno .
+.SH STANDARDS
+RFC 1321.
+The interface is that of the BSD
+.I <md5.h>
+header.
+.SH NOTES
+MD5 is weak as a cryptographic function and should not be used where collisions
+matter.
+.B MD5End
+clears the context even if
+.I out
+is
+.BR NULL .
+.B MD5Update
+does not check
+.I data
+for
+.BR NULL .
+.SH SEE ALSO
+.BR sha1 (3),
+.BR sha2 (3)

@@ -1,0 +1,90 @@
+.TH GETGROUPLIST 3
+.SH NAME
+getgrouplist, initgroups \- compute and set the group list of a user
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <grp.h>
+.PP
+.BI "int getgrouplist(const char *" name ", gid_t " basegid ", gid_t *" groups ", int *" ngroups );
+.BI "int initgroups(const char *" user ", gid_t " primary );
+.fi
+.SH DESCRIPTION
+.B getgrouplist
+builds the list of groups of the user
+.IR name .
+The first element is always
+.IR basegid ;
+it is followed by the group ID of every other group in
+.I /etc/group
+that lists
+.I name
+as a member.
+.I /etc/passwd
+is not read; the caller supplies the base group.
+On entry
+.I *ngroups
+is the number of elements of
+.IR groups ,
+which may be a null pointer; on return it holds the number of groups.
+.PP
+.B initgroups
+makes the same list from
+.I user
+and
+.IR primary ,
+with duplicates removed, and installs it with
+.BR setgroups (2).
+The list holds at most 16 groups, including
+.IR primary .
+.SH RETURN VALUE
+.B getgrouplist
+returns the number of groups if they fit in
+.IR groups ,
+and \-1 if they do not, in which case
+.I *ngroups
+is set to the number needed.
+.B initgroups
+returns 0 on success and \-1 on failure.
+.SH ERRORS
+.TP
+.B EINVAL
+.I name
+or
+.I ngroups
+(for
+.BR getgrouplist ),
+or
+.I user
+(for
+.BR initgroups ),
+is a null pointer.
+.TP
+.B E2BIG
+.BR initgroups :
+there are more than 16 groups.
+.PP
+.B initgroups
+also returns the error of
+.BR fopen (3)
+if
+.I /etc/group
+cannot be opened, and the error of
+.BR setgroups (2)
+(for example
+.BR EPERM ).
+.SH STANDARDS
+BSD extensions; not in POSIX.
+.SH NOTES
+.B getgrouplist
+reads the file with
+.BR setgrent (3),
+.BR getgrent (3)
+and
+.BR endgrent (3),
+so a scan that the caller has in progress with these functions is disturbed, and the function shares their stream between threads.
+.SH SEE ALSO
+.BR getgrnam (3),
+.BR getgrent (3),
+.BR setgroups (2)

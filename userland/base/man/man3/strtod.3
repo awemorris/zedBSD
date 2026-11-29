@@ -1,0 +1,86 @@
+.TH STRTOD 3
+.SH NAME
+strtod, strtof, strtold, strtod_l, strtof_l, strtold_l \- convert a string to a floating-point number
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <stdlib.h>
+.PP
+.BI "double strtod(const char *" string ", char **" end );
+.BI "float strtof(const char *" string ", char **" end );
+.BI "long double strtold(const char *" string ", char **" end );
+.BI "double strtod_l(const char *" string ", char **" end ", locale_t " locale );
+.BI "float strtof_l(const char *" string ", char **" end ", locale_t " locale );
+.BI "long double strtold_l(const char *" string ", char **" end ", locale_t " locale );
+.fi
+.SH DESCRIPTION
+These functions convert the initial part of
+.I string
+to a floating-point number.
+White space is skipped first, then an optional sign.
+The number can be:
+.IP \(bu 3
+a decimal number, with an optional fraction and an optional exponent that starts with
+.B e
+or
+.BR E ;
+.IP \(bu
+a hexadecimal number that starts with
+.BR 0x ,
+with an optional fraction and an optional binary exponent that starts with
+.B p
+or
+.BR P ;
+.IP \(bu
+.B inf
+or
+.BR infinity ;
+.IP \(bu
+.BR nan ,
+optionally followed by a parenthesized sequence of letters, digits and underscores.
+.PP
+The words are recognized in either case.
+.PP
+If
+.I end
+is not a null pointer, it is set to the first character that was not converted.
+If nothing could be converted, the result is 0 and
+.I *end
+is set to
+.IR string .
+.PP
+.B strtold
+converts as
+.B strtod
+and returns the value as a
+.IR "long double" ;
+the type has the precision of a
+.IR double .
+.PP
+The
+.B _l
+forms take a
+.I locale
+argument, which is ignored; the conversion is always that of the C locale.
+.SH RETURN VALUE
+The converted value, or 0 if no conversion could be made.
+.SH ERRORS
+.TP
+.B ERANGE
+The value is out of range.
+An overflow gives an infinity with the sign of the number.
+.SH STANDARDS
+.B strtod
+is C89.
+.B strtof
+and
+.B strtold
+are C99.
+The
+.B _l
+forms are POSIX.1-2008.
+.SH SEE ALSO
+.BR atoi (3),
+.BR strtol (3),
+.BR scanf (3)

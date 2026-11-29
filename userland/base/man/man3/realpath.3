@@ -1,0 +1,78 @@
+.TH REALPATH 3
+.SH NAME
+realpath \- resolve a pathname to a canonical absolute name
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <stdlib.h>
+.PP
+.BI "char *realpath(const char *" path ", char *" resolved );
+.fi
+.SH DESCRIPTION
+.B realpath
+returns the absolute pathname of the file named by
+.IR path ,
+without
+.B .
+and
+.B ..
+components and without symbolic links.
+A relative
+.I path
+is taken from the current working directory.
+Every component must exist.
+At most 40 symbolic links are followed.
+.PP
+If
+.I resolved
+is not a null pointer, the name is stored there and the buffer must be at least
+.B PATH_MAX
+bytes; this is not checked.
+If it is a null pointer, the name is stored in memory from
+.BR malloc (3)
+that the caller releases with
+.BR free (3).
+.SH RETURN VALUE
+.I resolved
+or the allocated buffer on success, a null pointer on failure with
+.I errno
+set.
+.SH ERRORS
+.TP
+.B ENOENT
+.I path
+is a null pointer or empty.
+.TP
+.B ENAMETOOLONG
+A name does not fit in
+.BR PATH_MAX .
+.TP
+.B ELOOP
+More than 40 symbolic links were met.
+.TP
+.B ENOTDIR
+A component that is not the last is not a directory.
+.TP
+.B ENOMEM
+Memory could not be allocated.
+.PP
+The errors of
+.BR lstat (2),
+.BR readlink (2)
+and
+.BR getcwd (3)
+are passed through, for example
+.B ENOENT
+and
+.BR EACCES .
+.SH STANDARDS
+POSIX.1-2008.
+.SH NOTES
+The function keeps four buffers of
+.B PATH_MAX
+bytes on the stack.
+.SH SEE ALSO
+.BR getcwd (3),
+.BR readlink (2),
+.BR lstat (2)

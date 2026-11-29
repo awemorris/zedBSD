@@ -1,0 +1,153 @@
+.TH J0 3
+.SH NAME
+j0, j0f, j1, j1f, jn, jnf, y0, y0f, y1, y1f, yn, ynf \- Bessel functions
+.SH LIBRARY
+Math Library (libm)
+.SH SYNOPSIS
+.nf
+.B #include <math.h>
+.PP
+.BI "double j0(double " x );
+.BI "double j1(double " x );
+.BI "double jn(int " n ", double " x );
+.BI "double y0(double " x );
+.BI "double y1(double " x );
+.BI "double yn(int " n ", double " x );
+.PP
+.BI "float j0f(float " x );
+.BI "float j1f(float " x );
+.BI "float jnf(int " n ", float " x );
+.BI "float y0f(float " x );
+.BI "float y1f(float " x );
+.BI "float ynf(int " n ", float " x );
+.fi
+.SH DESCRIPTION
+.BR j0 ,
+.B j1
+and
+.B jn
+return the Bessel function of the first kind of order 0, 1 and
+.IR n
+of
+.IR x .
+.BR y0 ,
+.B y1
+and
+.B yn
+return the Bessel function of the second kind of order 0, 1 and
+.I n
+of
+.IR x .
+Note that the order comes first in
+.B jn
+and
+.BR yn .
+A negative order
+.I n
+is allowed: the functions use J(\-n) = (\-1)^n J(n), and the same for
+.BR Y .
+.PP
+The functions with the suffix
+.B f
+take and return
+.IR float .
+There are no versions for
+.IR "long double" .
+.SH RETURN VALUE
+The first-kind functions return the value of the Bessel function.
+For an infinite
+.IR x ,
+.B j0
+returns 0 and
+.B j1
+returns 0 with the sign of
+.IR x .
+.PP
+The second-kind functions return the value of the Bessel function.
+For positive infinity they return 0.
+If
+.I x
+is negative, a domain error occurs and the result is a quiet NaN.
+If
+.I x
+is a zero, a pole error occurs and
+.B y0
+and
+.B y1
+return negative infinity;
+.B yn
+returns an infinity whose sign depends on the order.
+.PP
+A NaN argument gives a NaN.
+.SH ERRORS
+.TP
+.B EDOM
+.BR y0 ,
+.B y1
+or
+.B yn
+with
+.I x
+less than zero.
+.TP
+.B ERANGE
+.BR y0 ,
+.B y1
+or
+.B yn
+with
+.I x
+equal to zero.
+.TP
+.B ERANGE
+.B yn
+when the recurrence overflows to infinity.
+.TP
+.B ERANGE
+.B jn
+with a very small
+.I x
+and a large order, when the first term of the series overflows or
+underflows.
+.PP
+.B j0
+and
+.B j1
+do not set
+.IR errno .
+A domain error sets the exception flag
+.BR FE_INVALID ,
+a pole error sets
+.BR FE_DIVBYZERO ,
+and overflow sets
+.B FE_OVERFLOW
+and
+.BR FE_INEXACT .
+Nothing changes
+.I errno
+when the call succeeds.
+.SH STANDARDS
+.BR j0 ,
+.BR j1 ,
+.BR jn ,
+.BR y0 ,
+.B y1
+and
+.B yn
+are XSI extensions of POSIX.1-2008.
+The functions with the suffix
+.B f
+are extensions found in other BSD and GNU systems.
+.SH NOTES
+Near the zeros of the functions the accuracy is absolute (about 2^\-60
+times the size of the function's envelope) rather than relative.
+.PP
+The float functions widen the argument to double, call the double
+function and round the result to float; if that rounding overflows the
+range of float or loses bits below its normal range,
+.B errno
+is set to
+.BR ERANGE .
+.SH SEE ALSO
+.BR erf (3),
+.BR lgamma (3)

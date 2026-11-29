@@ -1,0 +1,98 @@
+.TH PTHREAD_RWLOCK_RDLOCK 3
+.SH NAME
+pthread_rwlock_rdlock, pthread_rwlock_tryrdlock, pthread_rwlock_timedrdlock, pthread_rwlock_clockrdlock \- lock a read-write lock for reading
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <pthread.h>
+.PP
+.BI "int pthread_rwlock_rdlock(pthread_rwlock_t *" rwlock );
+.BI "int pthread_rwlock_tryrdlock(pthread_rwlock_t *" rwlock );
+.BI "int pthread_rwlock_timedrdlock(pthread_rwlock_t *" rwlock ,
+.BI "                   const struct timespec *" abstime );
+.BI "int pthread_rwlock_clockrdlock(pthread_rwlock_t *" rwlock ", clockid_t " clock ,
+.BI "                   const struct timespec *" abstime );
+.fi
+.SH DESCRIPTION
+These functions acquire
+.I rwlock
+for reading.
+Several threads can hold the lock for reading at the same time; the lock cannot be acquired while a thread holds it for writing.
+.PP
+.B pthread_rwlock_rdlock
+waits until the lock can be acquired.
+.B pthread_rwlock_tryrdlock
+returns
+.B EBUSY
+at once if a thread holds the lock for writing.
+.B pthread_rwlock_timedrdlock
+waits at most until the absolute time
+.I abstime
+on the
+.B CLOCK_REALTIME
+clock, and
+.B pthread_rwlock_clockrdlock
+does the same on the clock
+.IR clock ,
+which must be
+.B CLOCK_REALTIME
+or
+.BR CLOCK_MONOTONIC .
+.PP
+Release the lock with
+.BR pthread_rwlock_unlock (3).
+None of these functions is a cancellation point.
+.SH RETURN VALUE
+All functions return 0 on success and an error number on failure.
+They do not set
+.IR errno .
+.SH ERRORS
+.TP
+.B EINVAL
+.I rwlock
+is NULL.
+.TP
+.B EBUSY
+.RB ( pthread_rwlock_tryrdlock )
+A thread holds the lock for writing.
+.TP
+.B EAGAIN
+The number of readers would exceed the maximum of an unsigned 32-bit value.
+.TP
+.B EINVAL
+.RB ( pthread_rwlock_clockrdlock )
+.I clock
+is neither
+.B CLOCK_REALTIME
+nor
+.BR CLOCK_MONOTONIC ,
+or
+.I abstime
+is not a valid time.
+.TP
+.B ETIMEDOUT
+.RB ( pthread_rwlock_timedrdlock ,
+.BR pthread_rwlock_clockrdlock )
+The time limit passed.
+.PP
+Lower layers may return other errors.
+.SH STANDARDS
+.BR pthread_rwlock_rdlock ,
+.B pthread_rwlock_tryrdlock
+and
+.B pthread_rwlock_timedrdlock
+conform to POSIX.1-2008.
+.B pthread_rwlock_clockrdlock
+is specified by POSIX.1-2024.
+.SH NOTES
+Readers have priority: a thread waiting for writing does not stop new readers from acquiring the lock,
+so a writer can starve while readers keep arriving.
+.PP
+A thread that calls
+.B pthread_rwlock_rdlock
+while it holds the lock for writing is not detected and sleeps forever.
+.SH SEE ALSO
+.BR pthread_rwlock_wrlock (3),
+.BR pthread_rwlock_unlock (3),
+.BR pthread_rwlock_init (3)

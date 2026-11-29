@@ -1,0 +1,52 @@
+.TH PTHREAD_SPIN_INIT 3
+.SH NAME
+pthread_spin_init, pthread_spin_destroy \- initialize and destroy a spin lock
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <pthread.h>
+.PP
+.BI "int pthread_spin_init(pthread_spinlock_t *" lock ", int " pshared );
+.BI "int pthread_spin_destroy(pthread_spinlock_t *" lock );
+.fi
+.SH DESCRIPTION
+.B pthread_spin_init
+initializes
+.I lock
+as unlocked.
+.I pshared
+must be
+.B PTHREAD_PROCESS_PRIVATE
+or
+.BR PTHREAD_PROCESS_SHARED ;
+the value is accepted but not stored.
+.PP
+.B pthread_spin_destroy
+destroys the lock.
+It fails if the lock is held.
+.SH RETURN VALUE
+Both functions return 0 on success and an error number on failure.
+They do not set
+.IR errno .
+.SH ERRORS
+.TP
+.B EINVAL
+.I lock
+is NULL, or (for
+.BR pthread_spin_init )
+.I pshared
+is neither of the two values.
+.TP
+.B EBUSY
+.RB ( pthread_spin_destroy )
+The lock is held.
+.SH STANDARDS
+POSIX.1-2008.
+.SH NOTES
+Waiting for a spin lock always uses a process-private wait in the kernel, so the lock does not block correctly between processes
+even if
+.B PTHREAD_PROCESS_SHARED
+is given.
+.SH SEE ALSO
+.BR pthread_spin_lock (3)

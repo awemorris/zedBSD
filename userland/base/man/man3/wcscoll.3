@@ -1,0 +1,66 @@
+.TH WCSCOLL 3
+.SH NAME
+wcscoll, wcsxfrm, wcscoll_l, wcsxfrm_l \- compare and transform wide-character strings for collation
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <wchar.h>
+.PP
+.BI "int wcscoll(const wchar_t *" left ", const wchar_t *" right );
+.BI "size_t wcsxfrm(wchar_t *" destination ", const wchar_t *" source ", size_t " count );
+.BI "int wcscoll_l(const wchar_t *" left ", const wchar_t *" right ", locale_t " locale );
+.BI "size_t wcsxfrm_l(wchar_t *" destination ", const wchar_t *" source ", size_t " count ", locale_t " locale );
+.fi
+.SH DESCRIPTION
+.B wcscoll
+compares two wide-character strings.
+In zedBSD it calls
+.BR wcscmp (3),
+so the order is the order of the values of the wide characters and not
+that of the
+.B LC_COLLATE
+category of the locale.
+.PP
+.B wcsxfrm
+transforms
+.I source
+so that
+.BR wcscmp (3)
+orders the result as
+.B wcscoll
+orders
+.IR source .
+The transformation is the identity: if
+.I destination
+is not null and
+.I count
+is not 0, it copies at most
+.I count
+\- 1 wide characters and a terminating null wide character.
+.PP
+The
+.B _l
+forms take a locale argument that they do not use.
+.SH RETURN VALUE
+.B wcscoll
+and
+.B wcscoll_l
+return \-1, 0 or 1 as
+.BR wcscmp (3)
+does.
+.B wcsxfrm
+and
+.B wcsxfrm_l
+return the length of
+.IR source ;
+a value of
+.I count
+or more means that the result was truncated.
+The functions do not set
+.IR errno .
+.SH STANDARDS
+ISO C (Amendment 1) and POSIX.1-2008.
+.SH SEE ALSO
+.BR strcoll (3),
+.BR wcscmp (3)

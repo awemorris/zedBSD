@@ -1,0 +1,96 @@
+.TH ERR 3
+.SH NAME
+err, errc, errx, verr, verrc, verrx, warn, warnc, warnx, vwarn, vwarnc, vwarnx \- formatted error messages
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <err.h>
+.PP
+.BI "void err(int " status ", const char *" format ", ...);"
+.BI "void errc(int " status ", int " code ", const char *" format ", ...);"
+.BI "void errx(int " status ", const char *" format ", ...);"
+.BI "void verr(int " status ", const char *" format ", va_list " ap );
+.BI "void verrc(int " status ", int " code ", const char *" format ", va_list " ap );
+.BI "void verrx(int " status ", const char *" format ", va_list " ap );
+.BI "void warn(const char *" format ", ...);"
+.BI "void warnc(int " code ", const char *" format ", ...);"
+.BI "void warnx(const char *" format ", ...);"
+.BI "void vwarn(const char *" format ", va_list " ap );
+.BI "void vwarnc(int " code ", const char *" format ", va_list " ap );
+.BI "void vwarnx(const char *" format ", va_list " ap );
+.fi
+.SH DESCRIPTION
+The
+.B warn
+functions write a one-line message to the standard error stream, or to the
+stream set by
+.BR err_set_file (3).
+The
+.B err
+functions write the same message and then exit the process.
+The functions with a
+.B v
+prefix take a
+.B va_list
+instead of a variable argument list.
+.PP
+The message is built as follows.
+If
+.I format
+is not
+.B NULL
+and not empty, it is formatted with the following arguments as for
+.BR printf (3),
+and for the functions that report an error, the text
+.I ": "
+is added.
+For the functions that report an error, the text of the error number is then
+written, as returned by
+.BR strerror (3).
+A newline ends the message.
+The name of the program is not written in front of the message.
+.PP
+The error number reported depends on the function:
+.TP
+.B warn, vwarn, err, verr
+The value of
+.B errno
+at the time of the call.
+.TP
+.B warnc, vwarnc, errc, verrc
+The value of the argument
+.IR code .
+.TP
+.B warnx, vwarnx, errx, verrx
+None; only the formatted text and the newline are written.
+.PP
+The
+.B err
+functions, after writing the message, call the hook set by
+.BR err_set_exit (3)
+if there is one, with
+.I status
+as argument, and then call
+.BR exit (3)
+with
+.IR status .
+They do not return.
+.SH RETURN VALUE
+The
+.B warn
+functions return no value.
+The
+.B err
+functions do not return.
+.SH STANDARDS
+These functions are a BSD extension that originates in 4.4BSD and is also
+found in other BSD systems and in GNU libc.
+They are not in POSIX.
+.SH NOTES
+The functions use static variables for the output stream and the exit hook,
+which are not protected by a lock.
+.SH SEE ALSO
+.BR err_set_file (3),
+.BR strerror (3),
+.BR exit (3)

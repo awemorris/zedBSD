@@ -1,0 +1,85 @@
+.TH POPEN 3
+.SH NAME
+popen, pclose \- open and close a stream to a process
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <stdio.h>
+.PP
+.BI "FILE *popen(const char *" command ", const char *" mode );
+.BI "int pclose(FILE *" stream );
+.fi
+.SH DESCRIPTION
+.B popen
+creates a pipe and starts a child process with
+.BR fork (2)
+that runs
+.RI "\fB/bin/sh \-c\fP " command .
+.I mode
+is
+.B r
+to read the standard output of the command from the stream, or
+.B w
+to write to its standard input.
+The child connects the pipe to the standard output
+.RB ( r )
+or the standard input
+.RB ( w )
+and executes the shell; if the shell cannot be executed the child exits with status 127.
+The path of the shell is fixed.
+.PP
+.B pclose
+closes
+.IR stream ,
+waits for the child to end, retrying when the wait is interrupted by a signal, and returns the wait status of the child.
+Only a stream created by
+.B popen
+is accepted.
+.SH RETURN VALUE
+.B popen
+returns a stream, or a null pointer on failure.
+.B pclose
+returns the wait status of the child exactly as
+.BR waitpid (2)
+reports it, or \-1 on failure.
+.SH ERRORS
+.TP
+.B EINVAL
+.B popen:
+.I command
+or
+.I mode
+is a null pointer, or
+.I mode
+is neither
+.B r
+nor
+.BR w .
+.B pclose:
+.I stream
+is a null pointer or was not created by
+.BR popen .
+.PP
+The errors of
+.BR pipe (2),
+.BR fork (2),
+.BR fdopen (3)
+and
+.BR waitpid (2)
+are passed through.
+.SH STANDARDS
+POSIX.1-2001.
+.SH NOTES
+The mode letter
+.B e
+(close on exec) is not supported.
+The child does not close the streams of other
+.B popen
+calls that are open in the parent.
+.SH SEE ALSO
+.BR system (3),
+.BR fopen (3),
+.BR pipe (2),
+.BR fork (2),
+.BR waitpid (2)

@@ -1,0 +1,47 @@
+.TH WCSCMP 3
+.SH NAME
+wcscmp, wcsncmp \- compare wide-character strings
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <wchar.h>
+.PP
+.BI "int wcscmp(const wchar_t *" left ", const wchar_t *" right );
+.BI "int wcsncmp(const wchar_t *" left ", const wchar_t *" right ", size_t " count );
+.fi
+.SH DESCRIPTION
+.B wcscmp
+compares
+.I left
+and
+.I right
+wide character by wide character, stopping at the first difference or at
+the terminating null wide character.
+.B wcsncmp
+compares at most
+.I count
+wide characters; if
+.I count
+is 0 the strings compare equal.
+.PP
+The comparison is by the value of the
+.B wchar_t
+(as a signed value if
+.B wchar_t
+is signed); it does not use the collation order of a locale.
+.SH RETURN VALUE
+\-1 if
+.I left
+is smaller, 0 if the strings are equal and 1 if
+.I left
+is larger.
+The functions do not set
+.IR errno .
+.SH STANDARDS
+ISO C (Amendment 1) and POSIX.1-2008.
+.SH SEE ALSO
+.BR wcscasecmp (3),
+.BR wcscoll (3),
+.BR wmemcpy (3),
+.BR strcmp (3)
