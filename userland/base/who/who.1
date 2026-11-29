@@ -1,0 +1,72 @@
+.TH WHO 1
+.SH NAME
+who \- display who is on the system
+.SH SYNOPSIS
+\fBwho\fR [\fB\-mTu\fR] [\fB\-abdHlprt\fR] [\fIfile\fR]
+.br
+\fBwho\fR [\fB\-mu\fR] \fB\-s\fR [\fB\-bHlprt\fR] [\fIfile\fR]
+.br
+\fBwho\fR \fB\-q\fR [\fIfile\fR]
+.br
+\fBwho\fR \fBam\fR \fBi\fR
+.SH DESCRIPTION
+Read the user accounting database (or the \fIfile\fR named, a sequence of \fButmpx\fR records) and write who is logged in: name, terminal line, login time (as \fB%b %e %H:%M\fR), and the host a user came from. Users whose process no longer exists are left out.
+.SH OPTIONS
+.TP
+\fB\-a\fR
+All of \fB\-b\fR, \fB\-d\fR, \fB\-l\fR, \fB\-p\fR, \fB\-r\fR, \fB\-t\fR and \fB\-u\fR, and \fB\-T\fR.
+.TP
+\fB\-b\fR
+The time of the last boot.
+.TP
+\fB\-d\fR
+Dead processes.
+.TP
+\fB\-l\fR
+Lines waiting for a login.
+.TP
+\fB\-p\fR
+Processes spawned by \fBinit\fR.
+.TP
+\fB\-r\fR
+The run level.
+.TP
+\fB\-t\fR
+Changes of the system clock.
+.TP
+\fB\-u\fR
+Users, with their idle time and process ID.
+.TP
+\fB\-T\fR
+The state of each terminal: \fB+\fR writable by others, \fB\-\fR not, \fB?\fR unknown.
+.TP
+\fB\-H\fR
+Write column headings.
+.TP
+\fB\-m\fR, \fBam i\fR
+Only the current terminal.
+.TP
+\fB\-q\fR
+Only the names, and a count of them.
+.TP
+\fB\-s\fR
+Only the name, line and time.
+.SH EXIT STATUS
+.TP
+0
+Success.
+.TP
+1
+The database could not be read.
+.SH EXAMPLES
+Show the users and headings:
+.RS
+.EX
+who \-H
+.EE
+.RE
+.SH SEE ALSO
+.BR whoami (1),
+.BR id (1),
+.BR write (1),
+.BR mesg (1)
