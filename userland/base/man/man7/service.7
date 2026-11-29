@@ -1,0 +1,187 @@
+.TH SERVICE 7
+.SH NAME
+service \- how the system starts, runs and stops its services
+.SH DESCRIPTION
+The first process of the system is
+.BR init (8),
+the program
+.IR /sbin/init .
+There are no shell scripts and no run levels: the services are described by
+data files, and
+.BR init (8)
+starts them, watches them and stops them.
+.SS Start-up
+When it starts,
+.BR init (8)
+does these things in order:
+.IP 1. 3
+It checks that the root file system is writable and checks it if the kernel
+could mount it only for reading.
+.IP 2. 3
+It makes the directories
+.IR /var ,
+.I /run
+and
+.IR /var/log .
+.IP 3. 3
+It reads
+.I /etc/rc.conf
+(see
+.BR rc.conf (5)).
+When the file cannot be read, it says so and goes on, with no host name and
+all services disabled.
+.IP 4. 3
+It sets the host name.
+.IP 5. 3
+It runs
+.B "mount \-a"
+and then
+.BR "swapon \-a" ,
+which use
+.IR /etc/fstab .
+.IP 6. 3
+It opens its log
+.IR /var/log/init.log ,
+which is made new at each start and records when each service started and
+became ready.
+.IP 7. 3
+It reads the service definitions in
+.I /etc/service.d
+(see
+.BR service.d (5)),
+opens its control socket
+.IR /run/init.sock ,
+and starts the services in the order of their dependencies.
+.SS Which services run
+A service runs only if its definition exists in
+.I /etc/service.d
+and
+.I /etc/rc.conf
+lists it with
+.B enabled: true
+(see
+.BR rc.conf (5)).
+At most 32 services are handled.
+.SS Types and restart
+The
+.B type
+of a definition is
+.B daemon
+(the default),
+.B oneshot
+or
+.BR respawn .
+A
+.B oneshot
+service is expected to exit; the services that
+.B after
+or
+.B requires
+name it wait until it has finished.
+.PP
+When a service exits,
+.BR init (8)
+starts it again after one second if its
+.B restart
+setting is
+.B always
+or is
+.B on\-failure
+and the exit was a failure.
+It does this for a service that is enabled and has failed fewer than five
+times.
+Otherwise the service that it stands in for through
+.B replaces
+is started.
+.SS Dependencies
+.B after
+lists services that this one starts after: it waits until they are settled
+(running, completed, failed or skipped).
+A name in the list that has no definition prevents the service from starting.
+A disabled service is not waited for.
+.PP
+.B requires
+lists services that must be up.
+The service waits until each is running or completed.
+When one of them is missing, disabled, failed or was not started, the service
+is not started.
+.SS Readiness
+A service defined with
+.B notify\-fd3=on
+is given a pipe as file descriptor 3, and its name in the environment
+variable
+.BR KERN_NOTIFY_FD .
+It writes one line,
+.BR READY ,
+to report that it is up, or a line that reports a failure.
+The service is counted up when the line arrives, and failed when the time
+limit
+.RB ( notify\-timeout ,
+10 seconds by default) passes.
+.SS Order of the login and the late services
+When the kernel was not started with
+.B kmsg=console
+.RB ( zedbsd.cfg (5)),
+the services that are not marked
+.B late
+start first, so that the login appears early.
+The late services start afterwards, when the desktop has taken the display
+(the file
+.IR /run/desktop\-shown ),
+when no desktop service remains, or after 30 seconds.
+A boot with
+.B kmsg=console
+starts everything at once in the order of the dependencies.
+.SS Controlling services
+.BR service (8)
+talks to
+.BR init (8)
+through the socket
+.IR /run/init.sock ,
+which only root may use, and lists, shows, starts, stops and restarts
+services, changes the enabled setting in
+.IR /etc/rc.conf ,
+and asks for the policy to be read again.
+.PP
+.BR init (8)
+also answers to signals:
+.B SIGHUP
+reads the policy again,
+.B SIGINT
+reboots the system,
+.B SIGTERM
+halts it, and
+.B SIGUSR2
+is the kernel's report that the machine is overheating, on which the system
+is shut down with a shorter delay.
+.SS Stopping
+A service is stopped with
+.BR SIGTERM ,
+and with
+.B SIGKILL
+after 5 seconds.
+When the system shuts down, the processes that belong to no service are
+stopped in the same way.
+During a thermal emergency each step waits 2 seconds.
+.SH FILES
+.TP
+.I /sbin/init
+The first process.
+.TP
+.I /etc/rc.conf
+The host name and which services run.
+.TP
+.I /etc/service.d/
+The definitions.
+.TP
+.I /run/init.sock
+The control socket.
+.TP
+.I /var/log/init.log
+The record of the last start.
+.SH SEE ALSO
+.BR init (8),
+.BR service (8),
+.BR rc.conf (5),
+.BR service.d (5),
+.BR boot (7)
