@@ -5183,7 +5183,10 @@ drv_gpu_spirv_lower(
 /*
  * Lowers a local variable: not memory, a run of "currently stored" scalars
  * (none yet) -- a scalar, a vector, a matrix, or an array or a structure of
- * them, flattened (see drv_gpu_spirv_type_size()).
+ * them, flattened (see drv_gpu_spirv_type_size()).  An initializer is
+ * stored into it where it is declared: the entry function's variables are
+ * declared once an invocation, at its first block (a called function's
+ * have become stores at each call when it was inlined).
  */
 static int
 drv_gpu_spirv_lower_variable(
@@ -5197,6 +5200,7 @@ drv_gpu_spirv_lower_variable(
 	struct drv_gpu_spirv_id *record;
 	struct drv_gpu_spirv_id *type;
 	uint32_t components;
+	uint32_t store[3];
 
 	/* Resolves the variable and its pointer type. */
 	record = NULL;
@@ -5212,10 +5216,8 @@ drv_gpu_spirv_lower_variable(
 	if (type->kind != ID_TYPE_POINTER || record->kind != ID_NONE)
 		return EINVAL;
 
-	/*
-	 * A local with an initializer, or in another storage class, is refused.
-	 */
-	if (word[3] != SC_FUNCTION || count > 4U) {
+	/* A local in another storage class, or with more than an initializer, is refused. */
+	if (word[3] != SC_FUNCTION || count > 5U) {
 		/*
 		 * Records the unsupported instruction in the caller's
 		 * diagnostic.
@@ -5224,8 +5226,8 @@ drv_gpu_spirv_lower_variable(
 		    drv_gpu_spirv_refuse(parser,
 					 opcode,
 					 offset,
-					 "local variable with an initializer "
-					 "or a non-Function storage class");
+					 "local variable with a non-Function "
+					 "storage class");
 		return error;
 	}
 
@@ -5270,6 +5272,16 @@ drv_gpu_spirv_lower_variable(
 		    offset,
 		    "local variable larger than supported");
 		return error;
+	}
+
+	/* Stores the initializer, as an OpStore right after the declaration would. */
+	if (count == 5U) {
+		store[0] = (3U << 16) | OP_STORE;
+		store[1] = word[2];
+		store[2] = word[4];
+		error = drv_gpu_spirv_lower_store(parser, store, 3U, OP_STORE, offset);
+		if (error != 0)
+			return error;
 	}
 
 	/* Succeeded: the local is ready for stores. */
