@@ -1,0 +1,39 @@
+.TH VIDEOPLAYER 1
+.SH NAME
+videoplayer \- video player of the desktop
+.SH SYNOPSIS
+\fBvideoplayer\fR [\fB\-\-width=\fR\fIn\fR] [\fB\-\-height=\fR\fIn\fR] [\fB\-\-fullscreen\fR] [\fB\-\-timeout\-s=\fR\fIn\fR] [\fIfile\fR]
+.SH DESCRIPTION
+\fBvideoplayer\fR opens a video file, plays it, pauses, stops and seeks. The container is read by \fBlibmedia\fR, and the pictures and the sound are decoded through the FFmpeg libraries (\fBlibavcodec\fR, \fBlibavutil\fR and \fBlibswscale\fR) when the system has them, loaded when needed; without them the player says that playing needs \fBlibavcodec\fR. The picture is fitted to the window with black bands around it. Over the bottom of the picture is a bar of controls (play or pause, the time, and a position to drag), shown while paused and for a few seconds after the pointer moves.
+.PP
+The menus are File (Open, Close, Quit), Playback (Play or Pause, Stop, Back 10 s, Forward 10 s) and View (Full Screen). The keys are \fBSpace\fR (play or pause), \fBLeft\fR and \fBRight\fR (10 seconds back and forward), \fBF\fR and \fBF11\fR (full screen), \fBEsc\fR (leave it), \fBAlt+Enter\fR, \fBCtrl+O\fR (open), \fBCtrl+W\fR (close) and \fBCtrl+Q\fR (quit). The clock is the sound's. What happens is logged to standard error as \fBVIDEOPLAYER\fR lines, which are for tests.
+.SH OPTIONS
+.TP
+\fB\-\-width=\fR\fIn\fR, \fB\-\-height=\fR\fIn\fR
+The size of the window (default 960x600).
+.TP
+\fB\-\-fullscreen\fR
+Open in full screen.
+.TP
+\fB\-\-timeout\-s=\fR\fIn\fR
+Close the window after this many seconds, at most 86400. It is for tests.
+.SH EXIT STATUS
+.TP
+0
+The window was closed.
+.TP
+1
+The application could not be started.
+.TP
+2
+The usage was wrong.
+.SH EXAMPLES
+Play a movie:
+.RS
+.EX
+videoplayer movie.mp4
+.EE
+.RE
+.SH SEE ALSO
+.BR music (1),
+.BR files (1)

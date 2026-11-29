@@ -1,0 +1,43 @@
+.TH PHONE 1
+.SH NAME
+phone \- calls and messages with a paired phone
+.SH SYNOPSIS
+\fBphone\fR [\fB\-\-width=\fR\fIn\fR] [\fB\-\-height=\fR\fIn\fR] [\fB\-\-timeout\-s=\fR\fIn\fR] [\fB\-\-peer\fR \fInumber\fR]
+.SH DESCRIPTION
+\fBphone\fR shows the contacts and their timelines of calls and messages, in the way of the messages of other phones, in a window of the desktop. The File menu has Quit (\fBCtrl+Q\fR); the Conversation menu has Call, Send Message and Attach File.... A message written is kept as sending and sent through the compositor's phone service; a call is made and kept with how it ended; a new contact is kept; the messages of a contact are marked read when it is shown. A message that comes is kept under its sender's contact (a new one for a number not known) and announced as a notification.
+.PP
+The messages of the paired phone (a Bluetooth phone) are brought in by this program: it listens for them and synchronizes when it starts, when the phone says its messages are ready, after a drop, every five minutes while the phone tells of no new message, and over the last seven days once a day; how far it came is kept, advanced only by a synchronization that ended well. A message that came by itself is kept and announced; one of a synchronization is kept and not announced. Texts go to the paired phone as SMS; one that the phone may or may not have sent is kept as unknown, and one still not sent an hour later, after one more synchronization, is marked failed. Messages read here are marked read on the phone. What happens is logged to standard error as \fBPHONE\fR lines (never the numbers or the words), which are for tests.
+.SH OPTIONS
+.TP
+\fB\-\-width=\fR\fIn\fR, \fB\-\-height=\fR\fIn\fR
+The size of the window (default 980x660).
+.TP
+\fB\-\-peer\fR \fInumber\fR
+Open the conversation with this number, making a contact if there is none.
+.TP
+\fB\-\-timeout\-s=\fR\fIn\fR
+Close the window after this many seconds, as if it were closed. It is for tests.
+.SH FILES
+.TP
+~/Documents/Phone/contacts/\fIid\fR.vcf
+A contact (vCard 3.0, \fBFN\fR and \fBTEL\fR).
+.TP
+~/Documents/Phone/messages/\fIid\fR/\fIname\fR.txt
+One item of a timeline: \fBKey: value\fR lines (\fBKind\fR, \fBChannel\fR, \fBDirection\fR, \fBDate\fR, \fBState\fR, \fBDetail\fR), an empty line, and the words.
+.TP
+~/Documents/Phone/sync/bt\-\fIaddress\fR.state
+How far the messages of the paired phone were brought in.
+.SH EXIT STATUS
+.TP
+0
+The window was closed.
+.TP
+1
+The application could not be started.
+.TP
+2
+The usage was wrong.
+.SH SEE ALSO
+.BR bluetoothd (8),
+.BR bt (1),
+.BR settings (1)

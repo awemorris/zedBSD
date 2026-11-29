@@ -1,0 +1,42 @@
+.TH XSERVER 1
+.SH NAME
+xserver \- X11 server on the desktop
+.SH SYNOPSIS
+\fBxserver\fR [\fB:0\fR] [\fB\-\-size\fR \fIw\fR\fBx\fR\fIh\fR] [\fB\-\-shm\fR] [\fB\-\-socket=\fR\fIpath\fR] [\fB\-\-font=\fR\fIpath\fR]
+.SH DESCRIPTION
+\fBxserver\fR is an X11 server whose display is the Wayland desktop: it is a Wayland client of the compositor, and each top\-level X window is a window of the desktop (rootless). It lets X11 applications run with the desktop. Clients connect to its Unix socket, \fB/tmp/.X11\-unix/X0\fR by default (the display is always \fB:0\fR). The server implements the core protocol and the extensions that applications use (among them RENDER, GLX, XKEYBOARD, XInput, RandR, SHAPE, SYNC, XFIXES, Xinerama and BIG\-REQUESTS). Drawing is done with Vulkan and shown to the compositor through the Vulkan presentation of the desktop; with \fB\-\-shm\fR the windows are drawn in memory and shown through \fBwl_shm\fR.
+.PP
+The server is started by \fB/usr/libexec/keiland\-x11\fR, the launcher of X11 applications of App Home, the first time one is needed; the launcher then runs the application with \fBDISPLAY=:0\fR. The fonts are the system's (\fB/usr/share/fonts/keiland\-mono.ttf\fR, \fBkeiland.ttf\fR, \fBkeiland\-bold.ttf\fR and \fBunifont.ttf\fR); without the monospaced font text is not drawn.
+.SH OPTIONS
+.TP
+\fB:0\fR
+The display name; it is accepted and always \fB:0\fR.
+.TP
+\fB\-\-size\fR \fIw\fR\fBx\fR\fIh\fR
+The size of the root window, at most 16384 on a side.
+.TP
+\fB\-\-shm\fR
+Draw in memory and show through \fBwl_shm\fR instead of Vulkan.
+.TP
+\fB\-\-socket=\fR\fIpath\fR
+The path of the socket (default \fB/tmp/.X11\-unix/X0\fR).
+.TP
+\fB\-\-font=\fR\fIpath\fR
+The monospaced font (default \fB/usr/share/fonts/keiland\-mono.ttf\fR).
+.SH FILES
+.TP
+/tmp/.X11\-unix/X0
+The socket of the clients.
+.SH EXIT STATUS
+.TP
+0
+The server was stopped by \fBSIGINT\fR or \fBSIGTERM\fR.
+.TP
+1
+The connection to the desktop or the socket could not be made.
+.TP
+2
+The usage was wrong.
+.SH SEE ALSO
+.BR wayland (1),
+.BR Xzed (1)
