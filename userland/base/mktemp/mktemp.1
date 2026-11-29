@@ -1,0 +1,44 @@
+.TH MKTEMP 1
+.SH NAME
+mktemp \- make a temporary file or directory
+.SH SYNOPSIS
+\fBmktemp\fR [\fB\-dqtu\fR] [\fB\-p\fR \fIdir\fR] [\fB\-\-tmpdir\fR[\fB=\fR\fIdir\fR]] [\fB\-\-suffix=\fR\fIsuffix\fR] [\fItemplate\fR]
+.SH DESCRIPTION
+Make a file with a unique name and write the name. The \fItemplate\fR ends in at least three \fBX\fR characters (before the suffix), which are replaced with random letters and digits until the name is new. The file is made with mode 0600, or with \fB\-d\fR a directory with mode 0700. Without a template the name is \fBtmp.XXXXXXXXXX\fR in the temporary directory.
+.PP
+\fBmktemp\fR is not in POSIX; it is the utility that scripts and configure scripts use.
+.SH OPTIONS
+.TP
+\fB\-d\fR
+Make a directory.
+.TP
+\fB\-u\fR
+Only write a name that did not exist. This is unsafe: the name may exist by the time it is used.
+.TP
+\fB\-q\fR
+Keep failures to make the file quiet (a template that cannot be used is still reported).
+.TP
+\fB\-p\fR \fIdir\fR, \fB\-\-tmpdir=\fR\fIdir\fR
+Put the template in \fIdir\fR; with \fB\-\-tmpdir\fR alone, in \fB$TMPDIR\fR or \fB/tmp\fR. The template is then one name component.
+.TP
+\fB\-t\fR
+Put the template in \fB$TMPDIR\fR if set, else the \fB\-p\fR directory, else \fB/tmp\fR.
+.TP
+\fB\-\-suffix=\fR\fIsuffix\fR
+Put a string after the \fBX\fR characters. A template that does not end in \fBX\fR has its end after the last \fBX\fR as the suffix.
+.SH ENVIRONMENT
+.TP
+TMPDIR
+The directory for temporary files.
+.SH EXIT STATUS
+0 on success, nonzero on an error.
+.SH EXAMPLES
+Make a temporary file in a script:
+.RS
+.EX
+tmp=$(mktemp /tmp/work.XXXXXX)
+.EE
+.RE
+.SH SEE ALSO
+.BR mkdir (1),
+.BR sh (1)

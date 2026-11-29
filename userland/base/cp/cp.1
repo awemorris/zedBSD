@@ -1,0 +1,85 @@
+.TH CP 1
+.SH NAME
+cp \- copy files
+.SH SYNOPSIS
+\fBcp\fR [\fB\-Pfip\fR] \fIsource_file\fR \fItarget_file\fR
+.br
+\fBcp\fR [\fB\-Pfip\fR] \fIsource_file\fR... \fItarget\fR
+.br
+\fBcp\fR \fB\-R\fR [\fB\-H\fR|\fB\-L\fR|\fB\-P\fR] [\fB\-fip\fR] \fIsource_file\fR... \fItarget\fR
+.SH DESCRIPTION
+Copy each \fIsource_file\fR. With one source and a target that is not a directory, the source is copied to the target pathname; otherwise each source is copied into the target directory under its own last component.
+.PP
+A regular file is copied by content into a destination that is opened and truncated, or created with the source's permission bits. With \fB\-R\fR a directory is copied entry by entry, and symbolic links, FIFOs and device files are made anew rather than read. The new directory is made writable by its owner while it is filled, and given its final permissions after. \fB\-H\fR, \fB\-L\fR and \fB\-P\fR choose which symbolic links are followed; the last one given wins. \fB\-R\fR alone copies links as links; without \fB\-R\fR, links named as operands are followed.
+.PP
+With \fB\-p\fR the owner, the permission bits and the access and modification times are copied after the content. An owner that cannot be given clears the set\-user\-ID and set\-group\-ID bits instead of failing.
+.SH OPTIONS
+.TP
+\fB\-R\fR, \fB\-r\fR
+Copy directories and everything below them.
+.TP
+\fB\-H\fR
+With \fB\-R\fR, follow symbolic links named on the command line.
+.TP
+\fB\-L\fR
+Follow all symbolic links.
+.TP
+\fB\-P\fR
+Never follow symbolic links.
+.TP
+\fB\-f\fR
+If a destination cannot be opened, remove it and try again.
+.TP
+\fB\-i\fR
+Ask before overwriting.
+.TP
+\fB\-p\fR
+Keep the owner, the permission bits and the times.
+.TP
+\fB\-a\fR
+The same as \fB\-R \-P \-p\fR, and names that share one source file share one copy.
+.TP
+\fB\-n\fR
+Do not overwrite an existing file.
+.TP
+\fB\-T\fR
+Treat the target always as a file name.
+.TP
+\fB\-t\fR \fIdirectory\fR
+Copy the sources into \fIdirectory\fR.
+.TP
+\fB\-v\fR
+Write each copy.
+.TP
+\fB\-\-attributes\-only\fR
+Copy the attributes but not the content.
+.TP
+\fB\-\-preserve\fR[\fB=\fR\fIlist\fR]
+Keep the listed attributes (all if no list).
+.TP
+\fB\-\-update\fR[\fB=\fR\fIwhen\fR]
+Copy only when the source is newer.
+.TP
+\fB\-\-report\-file=\fR\fIfile\fR
+Write one record for each completed entry to \fIfile\fR, for programs that account for a tree copy.
+.SH EXIT STATUS
+0 on success, nonzero if a file could not be copied.
+.SH EXAMPLES
+Copy a file:
+.RS
+.EX
+cp notes.txt notes.bak
+.EE
+.RE
+.PP
+Copy a tree, keeping attributes:
+.RS
+.EX
+cp \-Rp src dest
+.EE
+.RE
+.SH SEE ALSO
+.BR mv (1),
+.BR rm (1),
+.BR install (1),
+.BR dd (1)

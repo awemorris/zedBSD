@@ -1,0 +1,35 @@
+.TH STAT 1
+.SH NAME
+stat \- write the status of files
+.SH SYNOPSIS
+\fBstat\fR [\fB\-L\fR] [\fB\-t\fR] [\fB\-c\fR \fIformat\fR | \fB\-\-printf=\fR\fIformat\fR] \fIfile\fR...
+.SH DESCRIPTION
+Write the status of each \fIfile\fR. Without a format each file is described on a few lines. With \fB\-c\fR the format and a newline are written for each file; with \fB\-\-printf\fR the format alone, in which \fB\e\en\fR, \fB\e\et\fR and the other escapes are interpreted. Symbolic links are not followed unless \fB\-L\fR is given.
+.PP
+The directives are: \fB%n\fR the name; \fB%N\fR the name quoted, with the target of a link; \fB%s\fR the size; \fB%b\fR and \fB%B\fR the number of blocks and their size; \fB%o\fR the I/O block size; \fB%a\fR and \fB%A\fR the permissions in octal and as \fBls\fR writes them; \fB%f\fR the raw mode in hexadecimal; \fB%F\fR the file type; \fB%u\fR, \fB%U\fR, \fB%g\fR, \fB%G\fR the owner and group as number and name; \fB%h\fR the number of links; \fB%i\fR the inode; \fB%d\fR and \fB%D\fR the device in decimal and hexadecimal; \fB%x\fR, \fB%y\fR, \fB%z\fR the access, modification and change times; \fB%X\fR, \fB%Y\fR, \fB%Z\fR the same in seconds since the epoch; \fB%w\fR and \fB%W\fR the birth time (unknown on this system); and \fB%%\fR.
+.SH OPTIONS
+.TP
+\fB\-L\fR
+Follow symbolic links.
+.TP
+\fB\-t\fR
+Terse format.
+.TP
+\fB\-c\fR \fIformat\fR
+Write \fIformat\fR and a newline for each file.
+.TP
+\fB\-\-printf=\fR\fIformat\fR
+Write \fIformat\fR for each file, interpreting escapes.
+.SH EXIT STATUS
+0 on success, nonzero if a file could not be examined.
+.SH EXAMPLES
+Size and mode of a file:
+.RS
+.EX
+stat \-c '%s %a %n' /bin/ls
+.EE
+.RE
+.SH SEE ALSO
+.BR ls (1),
+.BR file (1),
+.BR df (1)
