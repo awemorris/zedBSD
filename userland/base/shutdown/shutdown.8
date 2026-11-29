@@ -1,0 +1,29 @@
+.TH SHUTDOWN 8
+.SH NAME
+shutdown \- shut the system down
+.SH SYNOPSIS
+\fBshutdown\fR [\fB\-h\fR | \fB\-r\fR]
+.SH DESCRIPTION
+Ask \fBinit\fR to shut the system down: with \fB\-h\fR, or with no option, to power it off; with \fB\-r\fR to restart it. The command asks \fBinit\fR to do it, through its control socket, and exits when \fBinit\fR has scheduled it. The services are then stopped and the file systems are synchronized by \fBinit\fR.
+.SH OPTIONS
+.TP
+\fB\-h\fR
+Power off (the default).
+.TP
+\fB\-r\fR
+Restart.
+.SH EXIT STATUS
+.TP
+0
+\fBinit\fR scheduled the action.
+.TP
+1
+The request failed or \fBinit\fR rejected it.
+.TP
+2
+The usage was wrong.
+.SH SEE ALSO
+.BR halt (8),
+.BR poweroff (8),
+.BR reboot (8),
+.BR init (8)

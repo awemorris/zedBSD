@@ -1,0 +1,22 @@
+.TH REBOOT 8
+.SH NAME
+reboot \- restart the system
+.SH SYNOPSIS
+\fBreboot\fR
+.SH DESCRIPTION
+Ask \fBinit\fR to restart the system. The command asks \fBinit\fR to do it, through its control socket, and exits when \fBinit\fR has scheduled it. The services are then stopped and the file systems are synchronized by \fBinit\fR.
+.SH EXIT STATUS
+.TP
+0
+\fBinit\fR scheduled the action.
+.TP
+1
+The request failed or \fBinit\fR rejected it.
+.TP
+2
+The usage was wrong.
+.SH SEE ALSO
+.BR halt (8),
+.BR poweroff (8),
+.BR shutdown (8),
+.BR init (8)

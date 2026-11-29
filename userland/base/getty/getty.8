@@ -1,0 +1,17 @@
+.TH GETTY 8
+.SH NAME
+getty \- set up a terminal line and run login
+.SH SYNOPSIS
+\fBgetty\fR \fIdevice\fR
+.SH DESCRIPTION
+Open \fB/dev/\fR\fIdevice\fR (a name without a slash), make it the controlling terminal of the process, set its modes for a login (38400 baud, 8 bits, echo, canonical input, the interrupt character Ctrl\-C, quit Ctrl\-\e, erase Delete, kill Ctrl\-U, end of file Ctrl\-D), record the login process in the user accounting database, and run \fB/bin/login\fR.
+.SH EXIT STATUS
+.TP
+1
+The device could not be opened or acquired, or \fB/bin/login\fR could not be run.
+.TP
+2
+The usage was wrong.
+.SH SEE ALSO
+.BR login (1),
+.BR init (8)

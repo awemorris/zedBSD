@@ -1,0 +1,38 @@
+.TH CRONTAB 1
+.SH NAME
+crontab \- maintain a crontab file
+.SH SYNOPSIS
+\fBcrontab\fR [\fB\-l\fR | \fB\-r\fR | \fIfile\fR]
+.SH DESCRIPTION
+Install, show or remove the crontab of the calling user, which \fBcron\fR reads. With a \fIfile\fR operand, or standard input if none is given, the crontab is replaced with that text. A crontab holds one job per line: five fields of time (minute, hour, day of month, month, day of week), and the command.
+.SH OPTIONS
+.TP
+\fB\-l\fR
+Write the crontab to standard output.
+.TP
+\fB\-r\fR
+Remove the crontab.
+.SH FILES
+.TP
+/var/spool/cron/
+The directory that holds each user's crontab, as a file named with the user ID.
+.SH EXIT STATUS
+.TP
+0
+Success.
+.TP
+1
+The crontab could not be read, written or removed.
+.TP
+2
+The usage was wrong.
+.SH EXAMPLES
+Run a command at 03:30 every day:
+.RS
+.EX
+echo '30 3 * * * /usr/local/bin/backup' | crontab
+.EE
+.RE
+.SH SEE ALSO
+.BR cron (8),
+.BR at (1)
