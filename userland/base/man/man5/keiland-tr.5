@@ -1,0 +1,122 @@
+.TH KEILAND-TR 5
+.SH NAME
+keiland-tr \- the translation catalogs of the desktop
+.SH DESCRIPTION
+The programs of the desktop show their text in the language that the user has
+chosen.
+The texts in the source of a program are in English, and a catalog gives, for
+each English text, the text to show in another language.
+A catalog is a file in the directory
+.IR /usr/share/keiland/locale ,
+named
+.IB language / domain .tr\fR.
+.PP
+.I language
+is the code of the language, such as
+.BR ja ,
+and
+.I domain
+is the name of a program, such as
+.BR files .
+Both are made of lowercase letters, digits,
+.B \-
+and
+.BR _ ,
+and are at most 31 characters long.
+There is also a domain shared by all the programs, named
+.BR keiland .
+.PP
+The program reads its catalogs when it opens the translations
+.RB ( kl_tr_open ):
+the one of its own domain and then the shared one, and looks a text up first in
+its own.
+A catalog is not read for English, whose texts are those of the source.
+A catalog that does not exist is an empty one, and a text that is not in the
+catalogs is shown in English.
+.SS Format
+A catalog is a text file in UTF-8, at most 4 MiB.
+A line ends at a line feed, and a carriage return before it is dropped.
+An empty line and a line that begins with
+.B #
+are skipped.
+Every other line is an entry, a number of fields separated by tabs.
+A field may not be empty, or the entry is left out.
+A line may have at most 12 fields; the rest of a longer line becomes part of the
+last field.
+.PP
+In a field, a tab is written
+.BR \et ,
+a line feed
+.B \en
+and a backslash
+.BR \e\e .
+A backslash before any other character stays as it is.
+.PP
+There are three kinds of entry, by the first field:
+.TP
+.BI msg<TAB> english <TAB> text
+A text.
+The line has exactly three fields.
+.I english
+is the English text as it is in the source, and
+.I text
+is the text in the language.
+.TP
+.BI ctx<TAB> context <TAB> english <TAB> text
+A text that is told apart by a context, which names where it is used, for the
+case when one English text is translated in two ways.
+The line has exactly four fields.
+.TP
+.BI plural<TAB> singular <TAB> plural <TAB> form ...
+The texts of a number of things.
+.I singular
+and
+.I plural
+are the two English texts of the source, and the forms that follow, at least
+one and at most nine, are the texts of the language, in the order that the rules
+of the language number them.
+Japanese has one form.
+Any other language has two: the first is for the number 1 and the second for
+any other number.
+When the entry has fewer forms than the number asks for, the last is used.
+.PP
+A line whose first field is not one of these three words is left out.
+When the same entry is given twice, the later line is used.
+.SS Places
+In the text of a message, the program may have places for its own strings,
+written
+.BR {1}
+to
+.BR {9} ,
+which it fills when it shows the text.
+A text in a catalog keeps the places that the English text has, and may put
+them in another order.
+A doubled brace
+.B {{
+stands for one opening brace.
+.SH FILES
+.TP
+.I /usr/share/keiland/locale/language/domain.tr
+The catalog of a program.
+.TP
+.I /usr/share/keiland/locale/language/keiland.tr
+The catalog that all the programs share.
+.SH EXAMPLES
+In these lines
+.B <TAB>
+stands for one tab character.
+.PP
+.RS
+.EX
+# ja/files.tr
+msg<TAB>Lock Screen<TAB>TEXT
+ctx<TAB>menu<TAB>Open<TAB>TEXT
+plural<TAB>{1} item<TAB>{1} items<TAB>{1} TEXT
+.EE
+.RE
+.PP
+Here
+.B TEXT
+stands for the text in the language.
+.SH SEE ALSO
+.BR keiland\-settings (5)

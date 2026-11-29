@@ -1,0 +1,157 @@
+.TH UTMPX 5
+.SH NAME
+utmpx \- the database of logged-in users
+.SH SYNOPSIS
+.nf
+.B #include <utmpx.h>
+.fi
+.SH DESCRIPTION
+The file
+.I /var/run/utmp
+records who is logged in and on which terminal.
+It is a plain sequence of fixed-size records and has no header.
+The C library reads and writes it through
+.BR getutxent (3),
+.BR getutxid (3),
+.BR getutxline (3)
+and
+.BR pututxline (3).
+The login programs
+.BR getty (8),
+.BR login (1)
+and
+.BR sshd (8),
+and the session manager of the desktop, write it; programs such as
+.BR who (1)
+and
+.BR write (1)
+read it.
+.PP
+A record has the type
+.B struct utmpx
+declared in
+.IR <utmpx.h> :
+.PP
+.RS
+.EX
+struct utmpx {
+	int16_t  ut_type;       /* kind of record */
+	int16_t  ut_reserved0;  /* unused */
+	pid_t    ut_pid;        /* process ID */
+	int32_t  ut_session;    /* session */
+	char     ut_id[8];      /* identifier of the entry */
+	char     ut_line[32];   /* terminal name */
+	char     ut_user[32];   /* user name */
+	char     ut_host[64];   /* remote host */
+	struct timeval ut_tv;   /* time of the record */
+	uint32_t ut_reserved[8];/* unused */
+};
+.EE
+.RE
+.PP
+The file holds the records as they are in memory.
+The byte order, and the size of
+.I pid_t
+and
+.IR "struct timeval" ,
+are those of the machine, so a file cannot be carried to a machine of another
+kind.
+.PP
+The strings are filled with NUL bytes at the end.
+.I ut_id
+need not end with a NUL when it uses all of its room.
+.SS Types
+.I ut_type
+is one of:
+.TP
+.B EMPTY
+The record holds nothing.
+.TP
+.B BOOT_TIME
+The time the system started.
+.TP
+.BR NEW_TIME ", " OLD_TIME
+The system time before and after a change.
+.TP
+.B LOGIN_PROCESS
+A process that waits for a login on a terminal.
+.TP
+.B INIT_PROCESS
+A process started by the init process.
+.TP
+.B USER_PROCESS
+A user logged in.
+.TP
+.B DEAD_PROCESS
+A process that has ended.
+.PP
+The numbers of
+.B LOGIN_PROCESS
+and
+.B INIT_PROCESS
+are 5 and 6, which is the reverse of some other systems.
+.SS Updating
+.BR pututxline (3)
+takes a lock on the file and looks for a record with the same
+.IR ut_id .
+When it finds one it overwrites the record; otherwise it appends the new
+record at the end.
+A record of the type
+.B BOOT_TIME
+matches only another record of that type.
+The file is created, with mode 0644, when it does not exist.
+Records are never removed: a login ends by overwriting its record with one of
+the type
+.BR DEAD_PROCESS .
+.PP
+.BR getutxline (3)
+returns the next record of the type
+.B LOGIN_PROCESS
+or
+.B USER_PROCESS
+whose
+.I ut_line
+equals that of the key.
+.PP
+The programs that write the file set
+.I ut_line
+to the name of the terminal without its directory and
+.I ut_id
+to the first 8 characters of that name or to the number of the terminal, so
+that the record of a terminal is found again at logout.
+.BR who (1)
+passes over a
+.B USER_PROCESS
+record whose process no longer exists.
+.SH FILES
+.TP
+.I /var/run/utmp
+The database.
+.TP
+.I <utmpx.h>
+The record.
+.SH SEE ALSO
+.BR who (1),
+.BR login (1),
+.BR getutxent (3),
+.BR pututxline (3),
+.BR getty (8)
+.SH BUGS
+.I <paths.h>
+defines
+.BR _PATH_UTMPX ,
+.B _PATH_WTMPX
+and
+.BR _PATH_LASTLOG ,
+as
+.IR /var/run/utmpx ,
+.I /var/log/wtmpx
+and
+.IR /var/log/lastlog ,
+but the library uses only
+.IR /var/run/utmp ,
+which
+.I <utmpx.h>
+names
+.BR _PATH_UTMP ,
+and nothing writes the other two files.

@@ -1,0 +1,357 @@
+.TH SSHD_CONFIG 5
+.SH NAME
+sshd_config \- the configuration of the ssh server
+.SH DESCRIPTION
+The file
+.I /etc/ssh/sshd_config
+sets how
+.BR sshd (8)
+listens and who may log in.
+The option
+.B \-f
+of
+.BR sshd (8)
+names another file.
+The file is read when the server starts; the option
+.B \-t
+checks the file and the host key and exits.
+A file that is missing or has an error stops the server with a message that
+names the file and, for a syntax error, the line.
+.PP
+The syntax follows that of the
+.B sshd_config
+file of OpenSSH, for the keywords listed here.
+.SS Syntax
+A file may hold up to 262144 bytes.
+It is read line by line.
+A line ends at a line feed; a carriage return before it counts as white space.
+A line that holds a NUL byte, even a comment line, makes the file invalid.
+A line may be 8192 bytes long, after the blanks at both ends are removed.
+.PP
+An empty line, and a line whose first non-blank character is
+.BR # ,
+are skipped.
+Any other line is a keyword and its values:
+.PP
+.RS
+.EX
+Keyword value ...
+Keyword=value ...
+.EE
+.RE
+.PP
+The keyword is not case sensitive.
+It ends at a blank or at an equal sign; one equal sign, with blanks around it
+if wished, may stand in place of the blanks.
+Values are words separated by blanks.
+A word may be put in double quotes to hold blanks; the closing quote must be
+followed by a blank or the end of the line.
+A
+.B #
+at the start of a word begins a comment that runs to the end of the line;
+a
+.B #
+inside a word is an ordinary character.
+A line may hold at most 128 words.
+Words that are yes or no are not case sensitive.
+.PP
+A line with a keyword that is not known, a missing value, too many values or a value
+that is not valid makes the whole file invalid.
+The
+.B Match
+keyword is not supported and is an error.
+.PP
+When a keyword is given more than once, the first line is the one used.
+Later lines are still checked and an error in one makes the file invalid.
+The exception is
+.BR HostKey ,
+where every line adds a key.
+A second
+.B Port
+or
+.B ListenAddress
+that differs from the first is an error, because one of each is kept.
+.SS Times
+A time is a number of seconds, or one or more terms, each a number
+followed by one of
+.BR s ,
+.BR m ,
+.BR h ,
+.B d
+or
+.BR w ,
+for seconds, minutes, hours, days and weeks, in either case.
+For example,
+.B 2m30s
+is 150 seconds.
+A term with no letter is in seconds and must be the last.
+The total may be at most 2147483647 seconds.
+.SS Keywords
+.TP
+.BI Port " number"
+The port to listen on, 1 to 65535.
+Only one port is kept.
+.TP
+.BI ListenAddress " address"
+The address to listen on.
+It is one host name or address of at most 63 characters, from letters, digits
+and
+.BR .\-_: .
+A port is not allowed in it.
+The server makes one listening socket.
+With
+.B AddressFamily inet
+or
+.B any
+the address must be an IPv4 address.
+With
+.B inet6
+an address that is not an IPv6 address is replaced by the wildcard address.
+.TP
+.BI AddressFamily " any" | inet | inet6
+The family of the listening socket:
+.B inet6
+makes an IPv6 socket,
+.B inet
+and
+.B any
+both make an IPv4 socket.
+.TP
+.BI HostKey " path"
+A file that holds a host key.
+Each line adds a file, up to eight.
+The server uses the first file that holds an ssh\-ed25519 private key and
+passes over a file of another type.
+When no line is given the file
+.I /etc/ssh/ssh_host_ed25519_key
+is used.
+.TP
+.BI PermitRootLogin " yes" | no | prohibit\-password
+Whether the superuser may log in.
+.B yes
+allows every method,
+.B prohibit\-password
+allows a public key only, and
+.B no
+refuses.
+The value
+.B forced\-commands\-only
+is not supported.
+.TP
+.BI PasswordAuthentication " yes" | no
+Whether a password is accepted.
+.TP
+.BI PermitEmptyPasswords " yes" | no
+Whether an account with an empty password may log in with it.
+.TP
+.BI PubkeyAuthentication " yes" | no
+Whether a public key is accepted.
+.TP
+.BI AuthorizedKeysFile " path"
+The file of the keys an account may log in with.
+A path that does not begin with a slash or with
+.B %h
+is taken from the home directory of the account.
+In the path
+.B %h
+stands for the home directory,
+.B %u
+for the user name and
+.B %%
+for a percent sign; any other use of
+.B %
+is an error.
+Only one path is taken.
+The word
+.B none
+means no file.
+.TP
+.BI StrictModes " yes" | no
+With
+.BR yes ,
+the keys file is used only when the home directory, each directory below it
+on the way to the file, and the file are owned by the account or by the
+superuser and cannot be written by the group or by others.
+Below the home directory no symbolic link is followed.
+With
+.BR no ,
+those checks are not made, but a symbolic link at the end of the path and a
+file that is not a regular file are still refused.
+.TP
+.BI MaxAuthTries " number"
+How many attempts a connection may make to authenticate, 1 to 1000.
+.TP
+.BI LoginGraceTime " time"
+How long a client has to log in before the connection is closed.
+0 means no limit.
+.TP
+.BI MaxSessions " number"
+How many sessions one connection may open, 0 to 65535.
+A number above the most that a connection holds, which is 65, is taken as 65.
+.TP
+.BI MaxStartups " number"
+The largest number of connections that have not logged in yet.
+A new connection is closed at once when that many exist.
+The form
+.IB start : rate : full
+is also read, and
+.I rate
+is a percentage up to 100 and
+.I full
+at least
+.IR start ,
+but only the first number is used.
+Numbers are 1 to 1000000.
+.TP
+.BI Subsystem " name command"
+The name must be
+.BR sftp ;
+the command is one path, with no arguments.
+Without this line no sftp service is offered.
+.TP
+.BI ClientAliveInterval " time"
+When a connection has been silent for this time, the server asks the client
+whether it is there.
+0 turns it off.
+.TP
+.BI ClientAliveCountMax " number"
+How many of those questions may go unanswered before the connection is ended,
+0 to 1000000.
+.SS Forwarding
+.TP
+.BI AllowTcpForwarding " value"
+Which port forwardings the client may ask for:
+.B yes
+or
+.B all
+for both,
+.B no
+for none,
+.B local
+for forwarding from the client to a destination, and
+.B remote
+for forwarding from a port of the server to the client.
+.TP
+.BI GatewayPorts " no" | yes | clientspecified
+Where a port that a client asked the server to listen on is listened on:
+.B no
+on the loopback address only,
+.B yes
+on every address, and
+.B clientspecified
+on the address the client names.
+.TP
+.BI PermitOpen " destination ..."
+The destinations a forwarding from the client may reach.
+Each entry is
+.IB host : port
+or
+.BI [ ipv6 ]: port\fR,
+and
+.B *
+stands for any host or any port.
+The word
+.B any
+or
+.B none
+may be given alone.
+At most 16 entries.
+The default is any.
+.TP
+.BI PermitListen " listener ..."
+The ports a forwarding from the server may listen on.
+Each entry is
+.RB [ host :] port
+in the form of
+.BR PermitOpen ,
+and a port alone means any host.
+The words
+.B any
+and
+.B none
+may be given alone.
+At most 16 entries.
+The default is any.
+.TP
+.BI DisableForwarding " yes" | no
+With
+.BR yes ,
+no forwarding is allowed.
+.SS Accepted and ignored
+The following keywords are accepted but have no effect.
+For these the value must be
+.BR no ,
+because the feature is not provided:
+.BR UsePAM ,
+.BR X11Forwarding ,
+.BR AllowAgentForwarding ,
+.BR PermitTunnel ,
+.BR PermitUserEnvironment ,
+.BR Compression ,
+.BR KbdInteractiveAuthentication ,
+.BR ChallengeResponseAuthentication ,
+.B GSSAPIAuthentication
+and
+.BR HostbasedAuthentication .
+.B Banner
+must be
+.BR none .
+.BR UseDNS ,
+.B PrintMotd
+and
+.B PrintLastLog
+take
+.B yes
+or
+.BR no .
+.B AcceptEnv
+takes any words.
+.SS Defaults
+.IP \(bu 3
+Port 22, ListenAddress 0.0.0.0, AddressFamily inet.
+.IP \(bu 3
+HostKey
+.IR /etc/ssh/ssh_host_ed25519_key .
+.IP \(bu 3
+PermitRootLogin prohibit\-password, PasswordAuthentication yes,
+PubkeyAuthentication yes, PermitEmptyPasswords no.
+.IP \(bu 3
+AuthorizedKeysFile
+.IR .ssh/authorized_keys ,
+StrictModes yes.
+.IP \(bu 3
+MaxAuthTries 6, LoginGraceTime 120, MaxSessions 10, MaxStartups 10.
+.IP \(bu 3
+ClientAliveInterval 0, ClientAliveCountMax 3.
+.IP \(bu 3
+AllowTcpForwarding yes, GatewayPorts no, PermitOpen any, PermitListen any,
+DisableForwarding no.
+.SH FILES
+.TP
+.I /etc/ssh/sshd_config
+The configuration.
+.TP
+.I /etc/ssh/ssh_host_ed25519_key
+The default host key.
+.TP
+.I ~/.ssh/authorized_keys
+The default file of the keys an account may log in with.
+.SH EXAMPLES
+.PP
+.RS
+.EX
+Port 22
+AddressFamily inet
+ListenAddress 0.0.0.0
+HostKey /etc/ssh/ssh_host_ed25519_key
+PermitRootLogin no
+PasswordAuthentication yes
+UseDNS no
+Subsystem sftp /usr/libexec/sftp\-server
+.EE
+.RE
+.SH SEE ALSO
+.BR ssh (1),
+.BR ssh\-keygen (1),
+.BR sshd (8),
+.BR ssh_config (5)

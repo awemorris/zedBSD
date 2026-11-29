@@ -1,0 +1,126 @@
+.TH KEILAND-APPS.CONF 5
+.SH NAME
+keiland-apps.conf \- the list of applications on the Home screen of the desktop
+.SH DESCRIPTION
+The file
+.I /etc/keiland/apps.conf
+lists the applications that the Home screen of the desktop shows as icons.
+The compositor reads it when the desktop starts.
+When the file does not exist, or when none of its lines gives an application
+that can be shown, the compositor shows a list of the applications of the
+desktop that is built into it.
+.PP
+The file is text.
+Each line gives one application, in the form
+.PP
+.RS
+.EX
+name|command|keywords|color|picture
+.EE
+.RE
+.PP
+A line may be at most 319 bytes long.
+An empty line, and a line whose first character is
+.BR # ,
+are skipped.
+.SS Fields
+The fields are separated by vertical bars.
+A field that is left out at the end of the line is empty, and a vertical bar
+cannot be written in a field.
+.TP
+.I name
+The name shown under the icon.
+A search on the Home screen matches it.
+The name is required.
+At most 39 bytes are used.
+.TP
+.I command
+The command that starts the application.
+It is required.
+It is run with
+.BR sh (1)
+using the option
+.BR \-c ,
+with the socket of the compositor in its environment.
+At most 159 bytes are used.
+.TP
+.I keywords
+Words, separated by spaces, that the search finds the application by in
+addition to its name and its command.
+At most 79 bytes are used.
+.TP
+.I color
+The color of the tile, as six hexadecimal digits,
+.IR RRGGBB .
+A value that is not six hexadecimal digits makes the tile gray.
+.TP
+.I picture
+The name of the picture drawn on the tile.
+These are known:
+.BR files ,
+.BR notes ,
+.BR terminal ,
+.BR pdf ,
+.BR image ,
+.BR browser ,
+.BR model ,
+.BR gears ,
+.BR xterm ,
+.BR lock ,
+.BR power ,
+.BR text ,
+.BR settings ,
+.BR video ,
+.BR phone ,
+.BR calendar ,
+.BR mail ,
+.BR monitor ,
+.BR music ,
+.B photos
+and
+.BR installer .
+A tile with a picture is drawn in colors of the picture and does not use the
+color field.
+A tile with an empty picture name, or a name that is not in the list, shows the
+first letter of the name of the application on a tile of the given color.
+.PP
+A line with an empty name or an empty command is skipped.
+An application is also left out when its command, up to the first shell
+operator among
+.BR < ,
+.BR > ,
+.BR | ,
+.B ;
+and
+.BR & ,
+has a word that begins with a slash and names a path that does not exist.
+The list holds at most 48 applications.
+.PP
+The command
+.B @lock
+locks the screen and
+.B @power
+opens the dialog to power off, restart or log out; they are the commands of
+the entries that the compositor adds to the end of the list in a login
+session, and they are not meant for use in the file.
+.PP
+When an application is already running, selecting its icon brings its latest
+window to the front and does not start another.
+.SH FILES
+.TP
+.I /etc/keiland/apps.conf
+The list.
+.SH EXAMPLES
+.PP
+.RS
+.EX
+# name|command|keywords|color|picture
+Files|/bin/files|files folder browse|2f7cf6|files
+Terminal|/bin/terminal|term shell console|323a4e|terminal
+Chess|/usr/local/bin/chess|game board|805030|
+.EE
+.RE
+.SH SEE ALSO
+.BR sh (1)
+.SH BUGS
+A line longer than 319 bytes is cut, and its rest is read as a line of its own.
