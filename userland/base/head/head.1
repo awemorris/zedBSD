@@ -1,0 +1,43 @@
+.TH HEAD 1
+.SH NAME
+head \- copy the first part of files
+.SH SYNOPSIS
+\fBhead\fR [\fB\-qvz\fR] [\fB\-n\fR [\fB\-\fR]\fInumber\fR | \fB\-c\fR [\fB\-\fR]\fInumber\fR] [\fIfile\fR...]
+.br
+\fBhead\fR \fB\-\fR\fInumber\fR [\fIfile\fR...]
+.SH DESCRIPTION
+Write the first lines of each \fIfile\fR, or of standard input: ten lines by default. With several files each is preceded by a header \fB==> name <==\fR and separated from the previous one by a blank line.
+.PP
+A \fInumber\fR may carry a unit: \fBb\fR, \fBkB\fR, \fBK\fR, \fBMB\fR, \fBM\fR, \fBGB\fR or \fBG\fR. A negative number, written \fB\-n \-\fR\fIN\fR or \fB\-c \-\fR\fIN\fR, copies all but the last \fIN\fR lines or bytes. The form \fB\-\fR\fInumber\fR is the obsolescent \fB\-n\fR \fInumber\fR. Options may follow operands unless POSIXLY_CORRECT is set.
+.SH OPTIONS
+.TP
+\fB\-n\fR \fInumber\fR
+Copy this many lines.
+.TP
+\fB\-c\fR \fInumber\fR
+Copy this many bytes.
+.TP
+\fB\-q\fR
+Never write headers.
+.TP
+\fB\-v\fR
+Always write headers.
+.TP
+\fB\-z\fR
+Lines end with a NUL byte instead of a newline.
+.SH ENVIRONMENT
+.TP
+POSIXLY_CORRECT
+If set, options after the first operand are operands.
+.SH EXIT STATUS
+0 on success, nonzero if a file could not be read or the usage is wrong.
+.SH EXAMPLES
+First three lines:
+.RS
+.EX
+head \-n 3 /etc/passwd
+.EE
+.RE
+.SH SEE ALSO
+.BR tail (1),
+.BR cat (1)

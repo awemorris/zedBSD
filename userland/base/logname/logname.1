@@ -1,0 +1,12 @@
+.TH LOGNAME 1
+.SH NAME
+logname \- write the login name
+.SH SYNOPSIS
+\fBlogname\fR
+.SH DESCRIPTION
+Write the login name of the current session, as \fBgetlogin\fR gives it. Without a login session, for example when run by a service, the command fails.
+.SH EXIT STATUS
+0 on success, nonzero if there is no login name.
+.SH SEE ALSO
+.BR whoami (1),
+.BR id (1)

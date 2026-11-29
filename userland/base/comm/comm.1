@@ -1,0 +1,31 @@
+.TH COMM 1
+.SH NAME
+comm \- select or reject lines common to two files
+.SH SYNOPSIS
+\fBcomm\fR [\fB\-123\fR] \fIfile1\fR \fIfile2\fR
+.SH DESCRIPTION
+Compare two sorted files line by line. Both must be sorted in the collating sequence of the current locale. Lines only in \fIfile1\fR are written in column 1, lines only in \fIfile2\fR in column 2, and lines in both in column 3; each column is preceded by one tab for every earlier column that is written. A \fB\-\fR names standard input.
+.SH OPTIONS
+.TP
+\fB\-1\fR
+Do not write column 1.
+.TP
+\fB\-2\fR
+Do not write column 2.
+.TP
+\fB\-3\fR
+Do not write column 3.
+.SH EXIT STATUS
+0 on success, nonzero on an error.
+.SH EXAMPLES
+Lines only in the second file:
+.RS
+.EX
+comm \-13 old.txt new.txt
+.EE
+.RE
+.SH SEE ALSO
+.BR sort (1),
+.BR uniq (1),
+.BR diff (1),
+.BR cmp (1)

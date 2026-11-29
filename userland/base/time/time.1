@@ -1,0 +1,40 @@
+.TH TIME 1
+.SH NAME
+time \- time a command
+.SH SYNOPSIS
+\fBtime\fR [\fB\-p\fR] \fIutility\fR [\fIargument\fR...]
+.SH DESCRIPTION
+Run \fIutility\fR, and when it has finished write the elapsed real time and the user and system CPU time it used to standard error, in the form
+.PP
+\fBreal\fR \fIseconds\fR
+\fBuser\fR \fIseconds\fR
+\fBsys\fR \fIseconds\fR
+.PP
+The same form is written with and without \fB\-p\fR.
+.SH OPTIONS
+.TP
+\fB\-p\fR
+Write the times in the portable format described above.
+.SH EXIT STATUS
+.TP
+126
+The utility was found but could not be run.
+.TP
+127
+The utility could not be found.
+.TP
+128+n
+The utility was killed by signal n.
+.TP
+other
+The exit status of the utility.
+.SH EXAMPLES
+Time a sort:
+.RS
+.EX
+time \-p sort big.txt > /dev/null
+.EE
+.RE
+.SH SEE ALSO
+.BR timeout (1),
+.BR top (1)

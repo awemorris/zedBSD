@@ -1,0 +1,38 @@
+.TH UNAME 1
+.SH NAME
+uname \- write the system name and version
+.SH SYNOPSIS
+\fBuname\fR [\fB\-amnrsv\fR]
+.SH DESCRIPTION
+Write the requested fields of the system identification, in the order system name, node name, release, version and machine, separated by spaces. Without options the system name alone is written. On the PC\-98 build the string \fBpc98\fR follows the version, which tells it from a PC/AT with the same CPU.
+.SH OPTIONS
+.TP
+\fB\-a\fR
+All fields.
+.TP
+\fB\-s\fR
+The system name (the default).
+.TP
+\fB\-n\fR
+The node (host) name.
+.TP
+\fB\-r\fR
+The release.
+.TP
+\fB\-v\fR
+The version.
+.TP
+\fB\-m\fR
+The machine hardware name.
+.SH EXIT STATUS
+0 on success, nonzero on an error.
+.SH EXAMPLES
+Write everything:
+.RS
+.EX
+uname \-a
+.EE
+.RE
+.SH SEE ALSO
+.BR hostname (1),
+.BR sysctl (8)

@@ -1,0 +1,55 @@
+.TH NL 1
+.SH NAME
+nl \- number lines
+.SH SYNOPSIS
+\fBnl\fR [\fB\-p\fR] [\fB\-b\fR \fItype\fR] [\fB\-d\fR \fIdelim\fR] [\fB\-f\fR \fItype\fR] [\fB\-h\fR \fItype\fR] [\fB\-i\fR \fIincr\fR] [\fB\-l\fR \fInum\fR] [\fB\-n\fR \fIformat\fR] [\fB\-s\fR \fIsep\fR] [\fB\-v\fR \fIstartnum\fR] [\fB\-w\fR \fIwidth\fR] [\fIfile\fR]
+.SH DESCRIPTION
+Write the file with line numbers. The input is read as logical pages made of a header, a body and a footer, which start at lines holding only the delimiter (\fB\e:\fR) three, two or one times. Such a line is written as an empty line and, unless \fB\-p\fR is given, starts the numbering again at \fIstartnum\fR. Lines before any delimiter belong to the body.
+.PP
+A section's numbering type is \fBa\fR (all lines), \fBt\fR (non\-empty lines; the body's default), \fBn\fR (none; the default for header and footer) or \fBp\fR\fIBRE\fR (the lines the basic regular expression matches). A number is written in \fIwidth\fR columns in the format \fBln\fR (left), \fBrn\fR (right) or \fBrz\fR (right with zeros) and followed by \fIsep\fR. A line that is not numbered gets the same width of spaces.
+.SH OPTIONS
+.TP
+\fB\-b\fR \fItype\fR
+Body numbering type.
+.TP
+\fB\-h\fR \fItype\fR
+Header numbering type.
+.TP
+\fB\-f\fR \fItype\fR
+Footer numbering type.
+.TP
+\fB\-d\fR \fIdelim\fR
+The two characters that form the page delimiter.
+.TP
+\fB\-i\fR \fIincr\fR
+Increment between numbers.
+.TP
+\fB\-l\fR \fInum\fR
+With type \fBa\fR, number only every \fInum\fRth of a run of empty lines.
+.TP
+\fB\-n\fR \fIformat\fR
+Number format: \fBln\fR, \fBrn\fR or \fBrz\fR.
+.TP
+\fB\-p\fR
+Do not restart numbering at each logical page.
+.TP
+\fB\-s\fR \fIsep\fR
+String placed after the number.
+.TP
+\fB\-v\fR \fIstartnum\fR
+First number.
+.TP
+\fB\-w\fR \fIwidth\fR
+Width of the number.
+.SH EXIT STATUS
+0 on success, nonzero on an error.
+.SH EXAMPLES
+Number all lines:
+.RS
+.EX
+nl \-ba file.txt
+.EE
+.RE
+.SH SEE ALSO
+.BR cat (1),
+.BR pr (1)
