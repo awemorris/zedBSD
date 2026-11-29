@@ -293,6 +293,7 @@
 #define SC_INPUT 1U
 #define SC_UNIFORM 2U
 #define SC_OUTPUT 3U
+#define SC_PRIVATE 6U
 #define SC_FUNCTION 7U
 #define SC_PUSH_CONSTANT 9U
 #define SC_STORAGE_BUFFER 12U
@@ -1192,6 +1193,7 @@ static int drv_gpu_spirv_pass_body(struct drv_gpu_spirv_parser *parser);
 static int drv_gpu_spirv_lower(struct drv_gpu_spirv_parser *parser, const uint32_t *word, uint32_t count, uint32_t opcode, uint32_t offset);
 static void drv_gpu_spirv_mark_no_contraction(struct drv_gpu_spirv_parser *parser, const uint32_t *word, uint32_t count, uint32_t opcode, uint32_t first);
 static int drv_gpu_spirv_lower_variable(struct drv_gpu_spirv_parser *parser, const uint32_t *word, uint32_t count, uint32_t opcode, uint32_t offset);
+static int drv_gpu_spirv_declare_private(struct drv_gpu_spirv_parser *parser, struct drv_gpu_spirv_id *record, uint32_t opcode, uint32_t offset);
 static int drv_gpu_spirv_lower_access_chain(struct drv_gpu_spirv_parser *parser, const uint32_t *word, uint32_t count, uint32_t opcode, uint32_t offset);
 static int drv_gpu_spirv_chain_block(struct drv_gpu_spirv_parser *parser, struct drv_gpu_spirv_id *record, struct drv_gpu_spirv_id *pointee, struct drv_gpu_spirv_id *index_record, uint32_t index_id, uint32_t opcode, uint32_t offset);
 static int drv_gpu_spirv_chain_scalars(struct drv_gpu_spirv_parser *parser, struct drv_gpu_spirv_id *record, struct drv_gpu_spirv_id *pointee, struct drv_gpu_spirv_id *index_record, uint32_t index_id, uint32_t opcode, uint32_t offset);
@@ -3193,6 +3195,13 @@ drv_gpu_spirv_declare_variable(
 						     offset);
 		if (error != 0)
 			return error;
+	} else if (storage == SC_PRIVATE) {
+		error = drv_gpu_spirv_declare_private(parser,
+						      record,
+						      opcode,
+						      offset);
+		if (error != 0)
+			return error;
 	} else {
 		/*
 		 * Records the unsupported instruction in the caller's
@@ -5085,6 +5094,61 @@ drv_gpu_spirv_lower_variable(
 	}
 
 	/* Succeeded: the local is ready for stores. */
+	return 0;
+}
+
+/*
+ * Declares a Private variable: a global of one invocation, which no other
+ * invocation sees and which lives as long as the invocation does, so it is
+ * the entry function's local by another name (the calls are inlined into
+ * the one function the parser lowers).  It is a run of "currently stored"
+ * scalars, none stored yet, as drv_gpu_spirv_lower_variable() makes for a
+ * Function variable.
+ */
+static int
+drv_gpu_spirv_declare_private(
+	struct drv_gpu_spirv_parser *parser,
+	struct drv_gpu_spirv_id *record,
+	uint32_t opcode,
+	uint32_t offset)
+{
+	int error;
+	uint32_t components;
+
+	/* Only what is made of scalars can be tracked as scalars. */
+	components = drv_gpu_spirv_aggregate_scalars(parser, record->pointee);
+	if (components == 0U) {
+		/*
+		 * Records the unsupported instruction in the caller's
+		 * diagnostic.
+		 */
+		error = drv_gpu_spirv_refuse(
+		    parser,
+		    opcode,
+		    offset,
+		    "private variable that is not made of scalars");
+		return error;
+	}
+
+	/* Gives it its scalars, none stored until a store. */
+	record->ptr_kind = PTR_LOCAL;
+	error = drv_gpu_spirv_variable_slots(parser, record, components);
+	if (error == ENOMEM)
+		return error;
+	if (error != 0) {
+		/*
+		 * Records the unsupported instruction in the caller's
+		 * diagnostic.
+		 */
+		error = drv_gpu_spirv_refuse(
+		    parser,
+		    opcode,
+		    offset,
+		    "private variable larger than supported");
+		return error;
+	}
+
+	/* Succeeded: the variable is ready for stores. */
 	return 0;
 }
 
