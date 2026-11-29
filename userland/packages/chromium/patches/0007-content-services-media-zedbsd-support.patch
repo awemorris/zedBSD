@@ -2108,20 +2108,23 @@
  
  // static
  WritableJitAllocation WritableJitAllocation::ForPatchableBaselineJIT(
-@@ -134,6 +155,12 @@
+@@ -134,6 +155,15 @@
    CHECK(jump_table_pages_.value().first.Contains(
        far_jump_table_address, far_jump_table_size,
        ThreadIsolation::JitAllocationType::kWasmFarJumpTable));
 +#if defined(V8_OS_ZEDBSD)
-+  ZedBsdSetCodePermissions(jump_table_address, jump_table_size,
-+                           PROT_READ | PROT_WRITE);
-+  ZedBsdSetCodePermissions(far_jump_table_address, far_jump_table_size,
++  // Writable for the pair's lifetime; the destructor makes the same ranges
++  // executable again.
++  ZedBsdSetCodePermissions(writable_jump_table_.address(),
++                           writable_jump_table_.size(), PROT_READ | PROT_WRITE);
++  ZedBsdSetCodePermissions(writable_far_jump_table_.address(),
++                           writable_far_jump_table_.size(),
 +                           PROT_READ | PROT_WRITE);
 +#endif
  
  #ifdef DEBUG
    // Reset the write scope for debugging. We'll create fine-grained scopes in
-@@ -277,11 +304,25 @@
+@@ -277,11 +307,25 @@
    memset(reinterpret_cast<void*>(address_ + offset), 0, len);
  }
  
@@ -2149,7 +2152,7 @@
  
  WritableJitAllocation WritableJitPage::LookupAllocationContaining(
      Address addr) {
-@@ -296,7 +337,14 @@
+@@ -296,7 +340,14 @@
    return WritableFreeSpace(addr, size, true);
  }
  
@@ -2165,7 +2168,7 @@
  
  // static
  V8_INLINE WritableFreeSpace
-@@ -306,7 +354,14 @@
+@@ -306,7 +357,14 @@
  
  V8_INLINE WritableFreeSpace::WritableFreeSpace(base::Address addr, size_t size,
                                                 bool executable)
@@ -2293,17 +2296,16 @@
  #if V8_HAS_PKU_JIT_WRITE_PROTECT
  
  // static
-@@ -749,6 +845,16 @@
+@@ -749,6 +845,15 @@
  }
  
  WritableJumpTablePair::~WritableJumpTablePair() {
 +#if defined(V8_OS_ZEDBSD)
 +  if (jump_table_pages_.has_value()) {
-+    ZedBsdSetCodePermissions(writable_jump_table_.address_,
-+                             writable_jump_table_.allocation_.Size(),
-+                             PROT_READ | PROT_EXEC);
-+    ZedBsdSetCodePermissions(writable_far_jump_table_.address_,
-+                             writable_far_jump_table_.allocation_.Size(),
++    ZedBsdSetCodePermissions(writable_jump_table_.address(),
++                             writable_jump_table_.size(), PROT_READ | PROT_EXEC);
++    ZedBsdSetCodePermissions(writable_far_jump_table_.address(),
++                             writable_far_jump_table_.size(),
 +                             PROT_READ | PROT_EXEC);
 +  }
 +#endif
