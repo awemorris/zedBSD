@@ -1,0 +1,149 @@
+.TH WIFI.CONF 5
+.SH NAME
+wifi.conf \- the saved wireless networks
+.SH DESCRIPTION
+A wifi.conf file holds the wireless networks that an account has saved,
+with their pass phrases.
+There are two places for it:
+.TP
+.I /etc/wifi.conf
+The store of the superuser, that is of a process whose effective user ID is
+0.
+.TP
+.I .wifi.conf
+in the home directory of the account, as the account's entry in
+.I /etc/passwd
+names it, for any other account.
+The environment variable
+.B HOME
+is not looked at.
+.PP
+Neither file exists on a system as installed.
+It is made by the first network that is saved:
+.BR net (8)
+with
+.B net wifi add
+makes it, and so does the network page of the desktop when it saves the
+network that has been joined.
+.BR net (8)
+with
+.B wifi modify
+and
+.B wifi delete
+changes it.
+The file is rewritten as a whole each time, under a lock kept in the file
+.I .wifi.conf.lock
+beside it, and put in place with a rename.
+It is read by
+.BR net (8),
+by the desktop, and by
+.BR networkd (8),
+which joins the networks saved with the mode
+.B auto
+of an account only while a session of that account is open (see
+.BR "net wifi session" ).
+.PP
+A store is used only when it is a regular file with one link, owned by the
+account (and by the group of the account for a store in a home directory),
+with the mode 0600.
+Any other file is refused.
+.SS Syntax
+The first line is exactly
+.PP
+.RS
+.EX
+wifi\-conf 1
+.EE
+.RE
+.PP
+Every following line saves one network, in the exact form
+.PP
+.RS
+.EX
+network "SSID" wpa2\-personal\-ccmp "PASSPHRASE" auto
+.EE
+.RE
+.PP
+The fields are separated by exactly one space.
+The last field is
+.B auto
+or
+.BR manual :
+a network that is
+.B auto
+is joined by itself; one that is
+.B manual
+is joined only when asked for, for example with
+.BR "net wifi connect" .
+The security field
+.B wpa2\-personal\-ccmp
+is the only one that is accepted.
+.PP
+There are no empty lines and no comments.
+Every line, the last included, ends with a line feed.
+The file may not hold a carriage return or a NUL byte.
+.PP
+The SSID and the pass phrase are written in double quotes.
+Between the quotes a byte from the space (0x20) to
+.B ~
+(0x7e) stands for itself; anything else must be written as an escape:
+.TP
+.B \e"
+a double quote
+.TP
+.B \e\e
+a backslash
+.TP
+.B \et, \en, \er
+a tab, a line feed, a carriage return
+.TP
+.BI \ex HH
+the byte with the two hexadecimal digits
+.IR HH ,
+in either case.
+.PP
+Any other backslash is an error.
+.PP
+The limits, after the escapes are decoded, are:
+.IP \(bu 3
+the SSID is 1 to 32 bytes and holds no NUL byte;
+.IP \(bu 3
+the pass phrase is 8 to 63 bytes, each a printable ASCII character;
+.IP \(bu 3
+no SSID occurs twice;
+.IP \(bu 3
+the pass phrases together are at most 4096 bytes;
+.IP \(bu 3
+at most 64 networks are saved;
+.IP \(bu 3
+a line is at most 512 bytes with its line feed, and the file at most
+32768 bytes.
+.PP
+When any line breaks a rule, the whole file is rejected and none of the
+networks of it is used.
+.SH FILES
+.TP
+.I /etc/wifi.conf
+The networks saved by the superuser, mode 0600.
+.TP
+.I ~/.wifi.conf
+The networks saved by an account, mode 0600.
+.TP
+.I .wifi.conf.lock
+The lock beside the store while it is changed; in
+.I /etc
+it is named
+.IR /etc/.wifi.conf.lock .
+.SH EXAMPLES
+.PP
+.RS
+.EX
+wifi\-conf 1
+network "home" wpa2\-personal\-ccmp "correct horse" auto
+network "cafe \ex31" wpa2\-personal\-ccmp "bring\-your\-own" manual
+.EE
+.RE
+.SH SEE ALSO
+.BR net (8),
+.BR networkd (8),
+.BR wifi (8)

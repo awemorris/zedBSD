@@ -1,0 +1,105 @@
+.TH THERMAL.CONF 5
+.SH NAME
+thermal.conf \- the thermal strategy kept across a restart
+.SH DESCRIPTION
+The file
+.I /etc/thermal.conf
+holds the thermal strategy that was last chosen with
+.BR thermal (8),
+so that it can be given back to the kernel when the system starts.
+The strategy says how the machine trades speed against heat and fan noise.
+.PP
+The file is not part of the installed system.
+The service that runs
+.B thermal restore
+at start-up
+(see
+.BR service.d (5))
+makes an empty one when there is none, owned by root and by the group of
+the desktop (the group that may open
+.I /dev/thermal
+for writing), mode 0664, and corrects the owner and the mode of one that
+has others.
+.BR thermal (8)
+is the only program that writes the file: when
+.B root
+chooses a strategy it writes a new file and renames it over the old one,
+and when a member of the desktop group does so it rewrites the file in
+place.
+Nobody else is meant to edit it, though a hand\-written file is accepted if
+it follows the form below.
+.PP
+.B thermal restore
+reads the file at start-up.
+When the file is empty, or cannot be opened, the strategy is
+.BR balanced ,
+and nothing is said.
+When the first line is not a strategy, a warning is printed and the
+strategy is
+.BR balanced .
+.SS Syntax
+Only the first line is read, up to 127 bytes of it.
+It has one of two forms:
+.PP
+.RS
+.EX
+strategy name
+strategy manual speed noise gating
+.EE
+.RE
+.PP
+.I name
+is
+.BR performance ,
+.B balanced
+or
+.BR powersave .
+.PP
+In the second form,
+.I speed
+.I noise
+and
+.I gating
+are three decimal numbers from 0 to 100.
+.I speed
+is the speed of the machine, where 100 is the fastest;
+.I noise
+is the noise of the fans that is allowed, where 100 allows the loudest;
+and
+.I gating
+is how finely power is gated, where 100 gates the most.
+.PP
+The words are separated by blanks.
+A strategy name other than the three above is not accepted, and neither is
+.B firmware
+(the state before any strategy is chosen), nor
+.B manual
+without all three numbers, nor a number after one of the three names.
+.SH FILES
+.TP
+.I /etc/thermal.conf
+The kept strategy.
+.TP
+.I /etc/thermal.conf.new
+The file written by
+.B root
+before it is renamed over the old one.
+.TP
+.I /dev/thermal
+The device that the strategy is given to.
+.SH EXAMPLES
+.PP
+.RS
+.EX
+strategy balanced
+.EE
+.RE
+.PP
+.RS
+.EX
+strategy manual 60 30 80
+.EE
+.RE
+.SH SEE ALSO
+.BR thermal (8),
+.BR service.d (5)
