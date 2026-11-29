@@ -1,0 +1,103 @@
+.TH SERVICES 5
+.SH NAME
+services \- the service name database
+.SH DESCRIPTION
+The file
+.I /etc/services
+gives the names of network services their port numbers and protocols.
+It is read by
+.BR getservbyname (3),
+.BR getservbyport (3),
+.BR getservent (3),
+and by
+.BR getaddrinfo (3)
+when it is given a service name.
+A service given as a number, such as
+.BR 22 ,
+is taken as it is and the file is not read.
+.PP
+Each line has the name of a service, its port number with its protocol, and
+any further names:
+.PP
+.RS
+.EX
+name  port/protocol  [alias ...]
+.EE
+.RE
+.TP
+.I name
+The name of the service.
+.TP
+.I port/protocol
+The port number, in decimal and from 0 to 65535, a slash, and the name of
+the protocol, such as
+.B tcp
+or
+.BR udp .
+.TP
+.I alias
+Further names of the same entry; at most eight are kept.
+.PP
+A service that is offered by more than one protocol takes a line for each:
+.PP
+.RS
+.EX
+ssh   22/tcp
+ssh   22/udp
+.EE
+.RE
+.SS Syntax
+Fields are separated by spaces, tabs and line ends.
+A
+.B #
+starts a comment that runs to the end of the line; it may stand anywhere in
+a line.
+.PP
+A line is skipped when it is empty, when it has no
+.B /
+in the second field, when the port is not a decimal number from 0 to 65535,
+or when the name or the protocol is too long.
+A name may hold up to 63 characters, a protocol up to 15.
+An alias of more than 63 characters is dropped and the rest of the line
+is kept.
+.PP
+A line is read with a buffer of 256 bytes.
+A longer line is read in pieces of that size, each as a line of its own.
+.SS Lookups
+.BR getservbyname (3)
+matches the name given with the name or any alias of an entry.
+The comparison is exact, with the case of letters taken into account.
+When a protocol is given, the entry must have it as well.
+The first entry that matches is returned.
+.BR getservbyport (3)
+matches the port in the same way.
+.PP
+.BR getaddrinfo (3)
+looks a name up with the protocol
+.B udp
+for a datagram socket and
+.B tcp
+for the other kinds.
+When the name is not found, it fails with
+.BR EAI_SERVICE .
+.PP
+The file is read from the top at each lookup.
+When it cannot be opened, the lookup finds nothing.
+.SH FILES
+.TP
+.I /etc/services
+The service database, mode 0644.
+.SH EXAMPLES
+.PP
+.RS
+.EX
+# name          port/protocol   aliases
+discard         9/tcp           sink null
+ssh             22/tcp
+http            80/tcp          www
+.EE
+.RE
+.SH SEE ALSO
+.BR hosts (5),
+.BR getservbyname (3),
+.BR getaddrinfo (3)

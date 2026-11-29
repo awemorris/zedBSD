@@ -1,0 +1,74 @@
+.TH DRV_ACPI_LPS0_ATTACH 9
+.SH NAME
+drv_acpi_lps0_attach, drv_acpi_lps0_enter, drv_acpi_lps0_exit, drv_acpi_lps0_present, drv_acpi_s0_idle_capable \- the platform side of ACPI S0 idle
+.SH SYNOPSIS
+.nf
+.B #include <drivers/acpi/acpi.h>
+.PP
+.B "int drv_acpi_lps0_attach(void);"
+.B "int drv_acpi_lps0_enter(void);"
+.B "int drv_acpi_lps0_exit(void);"
+.B "int drv_acpi_lps0_present(void);"
+.B "int drv_acpi_s0_idle_capable(void);"
+.fi
+.SH DESCRIPTION
+Some platforms do not sleep in S3 but idle in S0 at low power, with the
+displays off (S0 idle, or modern standby).
+Such a platform has an LPS0 device in the namespace, whose _DSM method takes
+notifications that the displays went off, that the platform enters its
+low-power idle, and the reverse on the way back.
+Two families of _DSM functions exist, one specified by Intel and one by
+Microsoft; firmware implements either or both, and function 0 of each says
+which of its functions exist.
+These functions find the device and make the notifications.
+The kernel's sleep code, not a driver, calls them.
+.PP
+All of them are called from thread context.
+.SS drv_acpi_lps0_attach
+Finds the first present LPS0 device of the namespace, the device whose _HID
+is INT33A1 or one of whose compatible identifiers (_CID) is PNP0D80, and asks
+function 0 of each family which functions it has.
+It keeps the device for the later notifications and writes its path and
+functions to the kernel log.
+It returns 0, or
+.B ENODEV
+when no present LPS0 device exists or neither family answers function 0
+(a platform without S0 idle notifications).
+The start-up of the interpreter calls it once.
+.SS drv_acpi_lps0_present
+Returns 1 when an LPS0 device with _DSM functions was attached, and 0
+otherwise.
+It never returns an error number.
+A platform without such a device has no S0 idle to enter.
+.SS drv_acpi_s0_idle_capable
+Returns 1 when the firmware says that the platform idles in S0 at low power,
+which is the LOW_POWER_S0_IDLE_CAPABLE flag of the FADT, and 0 otherwise,
+including when the platform has no FADT or one too short to have the flags.
+It never returns an error number.
+.SS drv_acpi_lps0_enter
+Tells the platform that the displays are off and that it enters its low-power
+idle.
+The notifications are made in this order, each only when the family has the
+function: the displays off for the Intel family and for the Microsoft family,
+the modern standby entry of the Microsoft family, and the low-power entry of
+the Intel family and of the Microsoft family.
+Every notification the device has is made, even after one failed; the failures
+are written to the kernel log, and the first is returned.
+.PP
+It returns 0, or
+.B ENODEV
+without an LPS0 device, or the first error of the notifications.
+.SS drv_acpi_lps0_exit
+Tells the platform that it leaves its low-power idle and that the displays are
+on again, in the reverse order: the low-power exit of the Intel family and of
+the Microsoft family, the modern standby exit of the Microsoft family, and the
+displays on of the Intel family and of the Microsoft family.
+Every notification the device has is made, even after one failed, and the
+first error is returned.
+It returns 0, or
+.B ENODEV
+without an LPS0 device, or the first error of the notifications.
+.SH SEE ALSO
+.BR acpi (9),
+.BR drv_acpi_events_sleep_begin (9),
+.BR drv_acpi_device_power_set (9)

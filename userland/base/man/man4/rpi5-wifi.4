@@ -1,0 +1,76 @@
+.TH RPI5-WIFI 4
+.SH NAME
+rpi5-wifi \- Raspberry Pi 5 on-board Wi-Fi (BCM43455 on SDIO)
+.SH SYNOPSIS
+.B CONFIG_DRIVER_RPI5_WIFI=y
+.PP
+The driver needs the network core,
+.BR net (4),
+the Ethernet layer,
+.BR ethernet (4),
+and the Wi-Fi core,
+.BR wifi (4).
+There are no device nodes.
+.SH DESCRIPTION
+The driver supports the Wi-Fi chip of the Raspberry Pi 5, a Broadcom BCM43455
+that is connected through SDIO to the second SD controller of the BCM2712 chip.
+It is the same chip and the same chip driver as on the Raspberry Pi 4; this
+page tells what is different, and the rest is in
+.BR rpi4-wifi (4).
+.PP
+The kernel finds the chip in the device tree by the compatible string
+.BR brcm,bcm4329-fmac ,
+and requires that its parent is an enabled SD controller of the type
+.BR brcm,bcm2712-sdhci .
+The controller registers, its configuration block, its interrupt line and its
+clock come from the tree.
+The chip is powered through the WL_ON line, a GPIO of the board.
+Before the chip can be used the driver routes the pins of the SD controller
+and the WL_ON pin.
+.PP
+As on the Raspberry Pi 4, the boot only reads the device tree and starts a
+thread; the thread waits for the root file system (up to 300 seconds), reads
+the firmware files, brings up the chip and publishes the interface
+.BR wlan0 ,
+.BR wlan1 ,
+and so on.
+Without the firmware package there is no Wi-Fi.
+.PP
+The chip has no hardware address of its own on this board.
+The address is taken from the Wi-Fi node of the device tree; when it has none,
+it is made from the address of the Ethernet controller by adding 1 to its last
+three bytes; and when there is no address in the tree at all, the chip keeps
+the address it holds.
+.SH FILES
+The firmware files are the same as for the Raspberry Pi 4:
+.TP
+.B /lib/firmware/cypress/cyfmac43455-sdio-minimal.bin
+.TP
+.B /lib/firmware/cypress/cyfmac43455-sdio.clm_blob
+.TP
+.B /lib/firmware/brcm/brcmfmac43455-sdio.txt
+.SH DIAGNOSTICS
+.TP
+.B rpi5-wifi: SDIO host at %llx, line %d, %u Hz; WL_ON gio %u
+The controller and the power line were found in the device tree.
+.TP
+.B rpi5-wifi: address xx:xx:xx:xx:xx:xx from the tree's Wi-Fi node
+.TP
+.B rpi5-wifi: address xx:xx:xx:xx:xx:xx after the Ethernet's (the tree's Wi-Fi node has none)
+The hardware address was taken from the tree or derived from the Ethernet one.
+.TP
+.B rpi5-wifi: package bcm43455-firmware not installed; no onboard Wi-Fi
+The firmware files are missing.
+.TP
+.B rpi5-wifi: onboard Wi-Fi not published (%d)
+The set-up failed with this error number.
+.TP
+.B bcm43455: published as %s
+The interface was made.
+.SH SEE ALSO
+.BR rpi4-wifi (4),
+.BR wifi (4),
+.BR net (4),
+.BR ethernet (4),
+.BR wifi (8),
+.BR networkd (8)

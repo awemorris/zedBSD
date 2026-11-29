@@ -1,0 +1,195 @@
+.TH DRV_USB_URB_SETUP 9
+.SH NAME
+drv_usb_urb_setup, drv_usb_urb_setup_stream, drv_usb_urb_stream_id, drv_usb_urb_setup_control, drv_usb_urb_setup_control_flags, drv_usb_urb_setup_isochronous \- describe a transfer
+.SH SYNOPSIS
+.nf
+.B #include <drivers/usb/usb.h>
+.PP
+.B typedef void (*drv_usb_urb_callback_t)(struct drv_usb_urb *, void *);
+.PP
+.BI "int drv_usb_urb_setup(struct drv_usb_urb *" u ", void *" b ", size_t " n ,
+.BI "    unsigned " f ", unsigned " t ", drv_usb_urb_callback_t " cb ,
+.BI "    void *" a ");"
+.BI "int drv_usb_urb_setup_stream(struct drv_usb_urb *" u ", unsigned " stream_id ,
+.BI "    void *" b ", size_t " n ", unsigned " f ", unsigned " t ,
+.BI "    drv_usb_urb_callback_t " cb ", void *" a ");"
+.BI "unsigned drv_usb_urb_stream_id(const struct drv_usb_urb *" u ");"
+.BI "int drv_usb_urb_setup_control(struct drv_usb_urb *" u ,
+.BI "    const struct drv_usb_control_request *" r ", void *" b ", size_t " n ,
+.BI "    unsigned " t ", drv_usb_urb_callback_t " cb ", void *" a ");"
+.BI "int drv_usb_urb_setup_control_flags(struct drv_usb_urb *" u ,
+.BI "    const struct drv_usb_control_request *" r ", void *" b ", size_t " n ,
+.BI "    unsigned " f ", unsigned " t ", drv_usb_urb_callback_t " cb ", void *" a ");"
+.BI "int drv_usb_urb_setup_isochronous(struct drv_usb_urb *" u ,
+.BI "    struct drv_usb_iso_packet *" p ", unsigned " n ");"
+.fi
+.SH DESCRIPTION
+These calls say what a URB (see
+.BR drv_usb_urb_alloc (9))
+is to transfer.
+They only fill in the URB; nothing reaches the controller until
+.BR drv_usb_urb_submit (9).
+A URB may be set up again, after it has ended and the controller has released
+it
+.RB ( drv_usb_urb_retired (9)),
+for the next transfer.
+Every setup call fails with
+.B EBUSY
+for a URB that is pending or still held by the controller, and the URB is left
+as it was.
+.PP
+The arguments:
+.TP
+.I b, n
+The data buffer and its size in bytes.
+.I b
+may be
+.B NULL
+only when
+.I n
+is 0, otherwise the call fails with
+.BR EINVAL .
+The direction of the data comes from the endpoint (for a control transfer,
+from the request).
+Unless the URB has a staging buffer
+.RB ( drv_usb_urb_reserve_sync (9)),
+the controller uses
+.I b
+itself, and the caller leaves it alone until the URB has ended and the
+controller has released it.
+With a staging buffer, an output transfer's data is copied out of
+.I b
+at this call.
+.TP
+.I f
+Flags, the sum of
+.B DRV_USB_URB_SHORT_OK
+(a shorter input than
+.I n
+is not an error),
+.B DRV_USB_URB_ZERO_PACKET
+(an output whose size is a multiple of the endpoint's packet size ends with an
+empty packet) and
+.BR DRV_USB_URB_RECLAIM_SAFE ;
+see
+.BR usb (9)
+and
+.BR drv_usb_urb_alloc (9).
+.TP
+.I t
+The time limit in milliseconds that
+.BR drv_usb_urb_wait (9)
+applies to the transfer; 0 for none.
+The core starts no timer of its own for a URB that nobody waits on.
+.TP
+.I cb, a
+The function to call when the transfer ends, and its second argument; the first
+is the URB.
+.I cb
+may be
+.B NULL
+if the caller waits for the URB.
+.PP
+The call also clears the result of an earlier transfer (the actual length is 0
+and the status is
+.BR DRV_USB_URB_IDLE ).
+.PP
+.B drv_usb_urb_setup
+describes a bulk or interrupt transfer, and the data stage of the others.
+If the URB has a buffer from
+.BR drv_usb_urb_reserve_sync ,
+the call fails with
+.B EINVAL
+if
+.I cb
+is not
+.B NULL
+or
+.I n
+is more than the buffer holds.
+If it has a reservation from
+.BR drv_usb_urb_reserve_transfer ,
+it fails with
+.B EINVAL
+when
+.I n
+is more than the reserved capacity.
+.SS Control
+.B drv_usb_urb_setup_control
+is for a URB of the control endpoint.
+.I r
+is the setup packet and is copied; set its
+.I length
+field to
+.I n
+(the call does not do so).
+It fails with
+.B EINVAL
+when
+.I r
+is
+.B NULL
+or the URB is not for a control endpoint, and otherwise as
+.BR drv_usb_urb_setup .
+.B drv_usb_urb_setup_control_flags
+is the same with flags
+.IR f ;
+.B drv_usb_urb_setup_control
+passes 0.
+.SS Streams
+.B drv_usb_urb_setup_stream
+is
+.B drv_usb_urb_setup
+for a transfer on stream
+.I stream_id
+of a SuperSpeed bulk endpoint whose streams were configured with
+.BR drv_usb_endpoint_configure_streams (9).
+Stream 0 is the ordinary transfer.
+A nonzero stream needs a bulk endpoint of a SuperSpeed device whose companion
+descriptor announces streams, or the call fails with
+.BR EINVAL ;
+a controller without
+.B DRV_USB_HCD_CAP_BULK_STREAMS
+makes it fail with
+.BR EOPNOTSUPP .
+A stream identifier above 65535 fails with
+.BR EINVAL .
+The identifier is stored only when everything else succeeds, and any ordinary
+setup puts the URB back on stream 0.
+.B drv_usb_urb_stream_id
+returns the stream of the URB, 0 for a
+.B NULL
+URB.
+.SS Isochronous
+.B drv_usb_urb_setup_isochronous
+gives the packets of an isochronous transfer.
+Call
+.B drv_usb_urb_setup
+first, to give the buffer;
+this call then divides it.
+.I p
+is an array of
+.I n
+.I struct drv_usb_iso_packet
+whose
+.I offset
+and
+.I length
+say where each packet lies in the buffer.
+.I n
+must be the number of packets the URB was allocated for, and the URB must be
+for an isochronous endpoint; each packet must be non\-empty and lie inside the
+buffer.
+Otherwise the call fails with
+.BR EINVAL .
+The array is copied, and the result of each packet starts as
+.BR DRV_USB_ISO_PENDING .
+See
+.BR drv_usb_urb_iso_count (9).
+.SH RETURN VALUES
+0 on success, else an error number as above.
+.SH SEE ALSO
+.BR usb (9),
+.BR drv_usb_urb_alloc (9),
+.BR drv_usb_urb_submit (9),
+.BR drv_usb_urb_iso_count (9)

@@ -1,0 +1,46 @@
+.TH GETSUBOPT 3
+.SH NAME
+getsubopt \- parse suboptions from a string
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <stdlib.h>
+.PP
+.BI "int getsubopt(char **" option ", char *const *" tokens ", char **" value );
+.fi
+.SH DESCRIPTION
+.B getsubopt
+takes the next comma-separated suboption from the string
+.IR *option ,
+for example one element of the argument of a
+.B \-o
+option.
+It replaces the comma that ends the suboption with a null byte and advances
+.I *option
+to the next suboption.
+The suboption may have the form
+.IR name = value .
+The name is compared with the strings of the array
+.IR tokens ,
+which ends with a null pointer.
+.PP
+If the suboption has a value,
+.I *value
+is set to it.
+Otherwise
+.I *value
+is a null pointer.
+If no token matches,
+.I *value
+points to the whole suboption.
+.SH RETURN VALUE
+The index of the matching token, or \-1 if there is none.
+.SH STANDARDS
+POSIX.1-2008.
+.SH NOTES
+The string at
+.I *option
+is modified.
+.SH SEE ALSO
+.BR getopt (3)

@@ -1,0 +1,128 @@
+.TH EXP 3
+.SH NAME
+exp, expf, expl, exp2, exp2f, exp2l, expm1, expm1f, expm1l \- exponential functions
+.SH LIBRARY
+Math Library (libm)
+.SH SYNOPSIS
+.nf
+.B #include <math.h>
+.PP
+.BI "double exp(double " x );
+.BI "float expf(float " x );
+.BI "long double expl(long double " x );
+.PP
+.BI "double exp2(double " x );
+.BI "float exp2f(float " x );
+.BI "long double exp2l(long double " x );
+.PP
+.BI "double expm1(double " x );
+.BI "float expm1f(float " x );
+.BI "long double expm1l(long double " x );
+.fi
+.SH DESCRIPTION
+.B exp
+returns e raised to the power
+.IR x ,
+.B exp2
+returns 2 raised to the power
+.IR x ,
+and
+.B expm1
+returns e raised to the power
+.I x
+minus 1, computed so that the result stays accurate when
+.I x
+is close to zero.
+The result is computed with extra precision and rounded once.
+.B exp2
+of an integer is an exact power of two.
+.PP
+The functions with the suffix
+.B f
+take and return
+.IR float ,
+and those with the suffix
+.B l
+take and return
+.IR "long double" .
+.SH RETURN VALUE
+The functions return the exponential of
+.IR x .
+A NaN gives a NaN.
+Positive infinity gives positive infinity.
+Negative infinity gives +0 for
+.B exp
+and
+.BR exp2 ,
+and \-1 for
+.BR expm1 .
+.PP
+If the result is too large for the type, the result is positive infinity
+and a range error occurs.
+If the result of
+.B exp
+or
+.B exp2
+is too small to be represented, the result is +0 and a range error
+occurs.
+.SH ERRORS
+.TP
+.B ERANGE
+Overflow:
+.I x
+is greater than 710 for
+.B exp
+and
+.BR expm1 ,
+and 1024 or more for
+.BR exp2 .
+.TP
+.B ERANGE
+Underflow:
+.I x
+is less than \-746 for
+.BR exp ,
+and less than \-1080 for
+.BR exp2 .
+.TP
+.B ERANGE
+The result is subnormal and inexact, or, near the ends of the range,
+overflows or underflows while it is being scaled.
+.B expm1
+also sets it when
+.I x
+itself is subnormal.
+.PP
+An infinite argument sets no error.
+Overflow sets the exception flags
+.B FE_OVERFLOW
+and
+.BR FE_INEXACT ;
+underflow sets
+.B FE_UNDERFLOW
+and
+.BR FE_INEXACT .
+Nothing changes
+.I errno
+when the call succeeds.
+.SH STANDARDS
+C99, POSIX.1-2008.
+.SH NOTES
+.B expm1
+returns \-1 when
+.I x
+is less than \-40 without reporting an underflow.
+.PP
+The float functions widen the argument to double, call the double
+function and round the result to float; if the rounding overflows the
+range of float or loses bits below its normal range,
+.B errno
+is set to
+.BR ERANGE .
+The long double functions convert the argument to double, call the double
+function and convert the result back, so they have the precision of
+double.
+.SH SEE ALSO
+.BR log (3),
+.BR pow (3),
+.BR sinh (3)

@@ -1,0 +1,87 @@
+.TH PC98-BUSMOUSE 4
+.SH NAME
+pc98-busmouse \- NEC PC-98 bus mouse
+.SH SYNOPSIS
+.nf
+/dev/input/event\fIN\fP
+.fi
+.PP
+The driver is part of every kernel of the pc9821 and pc9801ns platforms.
+It has no configuration option.
+The event device is made by the input layer,
+.BR hid (4).
+.SH DESCRIPTION
+The bus mouse of a PC-98 is read through a uPD8255 parallel interface at the I/O
+ports 0x7fd9 (port A), 0x7fdd (port C) and 0x7fdf (control), and raises the
+interrupt 13.
+The keyboard is a separate device on its own interrupt, and is served by
+.BR pc98-keyboard (4).
+.PP
+The driver makes one event device, with the name
+.B NEC PC-98 bus mouse
+and the physical path
+.BR pc98/ppi-mouse0 .
+Its bus type is the host bus, its vendor number is 0, its product number 0x0098
+and its version 1.
+The device is described as in
+.BR hid (4).
+It reports
+.B EV_REL
+events with the codes
+.B REL_X
+and
+.BR REL_Y ,
+.B EV_KEY
+events with the codes
+.B BTN_LEFT
+and
+.BR BTN_RIGHT ,
+and
+.B EV_SYN
+events with the code
+.BR SYN_REPORT .
+It has no wheel.
+.PP
+The code
+.B BTN_MIDDLE
+is declared by the device, but the driver never reports it: it reads only the
+left and the right button from the interface.
+.PP
+A sample is read as follows: the interrupt makes the driver snapshot and clear
+the two movement counters of the mouse and read each as two nibbles; the result
+is a signed 8-bit movement in each axis and the state of the two buttons.
+The vertical movement is positive downwards, as evdev expects, and is passed on
+as it is.
+A sample is reported only when it moves the mouse or changes a button: a movement
+that is not 0 gives its
+.B EV_REL
+event, a button that changed gives its
+.B EV_KEY
+event, and the whole is followed by
+.BR SYN_REPORT .
+.PP
+The mouse interrupt is a periodic one while the mouse is running, and the
+driver does not run the mouse while nobody reads it.
+At the start the driver only puts the interface in its mode and stops the mouse.
+When the first program opens
+.BI /dev/input/event N
+for reading, the driver takes the interrupt, starts the mouse and lets the
+line through; when the last such open is closed the line is masked again and
+the mouse is stopped.
+A button that was down at that moment is reported released.
+If the interrupt cannot be taken, the open fails with the error that the
+allocation gave, and a later open tries again.
+.SH DIAGNOSTICS
+The driver logs nothing of its own.
+When the event device is made, the input layer logs
+.TP
+.BI "input: /dev/input/event" N ": NEC PC-98 bus mouse"
+.PP
+If the device cannot be made the start fails with the error of the input layer;
+the platform reports the first error of the keyboard and the mouse as
+.TP
+.BI "vfs: initialize platform input failed (error " n )
+.SH SEE ALSO
+.BR hid (4),
+.BR pc98-keyboard (4),
+.BR system (4)

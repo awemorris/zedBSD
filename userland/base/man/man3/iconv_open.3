@@ -1,0 +1,85 @@
+.TH ICONV_OPEN 3
+.SH NAME
+iconv_open, iconv_close \- allocate and release a conversion descriptor
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <iconv.h>
+.PP
+.BI "iconv_t iconv_open(const char *" tocode ", const char *" fromcode );
+.BI "int iconv_close(iconv_t " cd );
+.fi
+.SH DESCRIPTION
+.B iconv_open
+allocates a conversion descriptor for conversion from the character set
+.I fromcode
+to the character set
+.IR tocode ,
+for use with
+.BR iconv (3).
+.PP
+The recognized character sets are UTF-8, spelled
+.I UTF-8
+or
+.IR UTF8 ,
+and ASCII, spelled
+.IR ASCII ,
+.IR US-ASCII ,
+.I ANSI_X3.4-1968
+or
+.IR 646 .
+An empty name means UTF-8.
+Case is not significant.
+A name may be followed by the suffixes
+.B //TRANSLIT
+and
+.BR //IGNORE ,
+which can be combined.
+Only the suffixes of
+.I tocode
+have an effect; those of
+.I fromcode
+are checked for syntax and then ignored.
+.PP
+.B iconv_close
+releases the descriptor
+.IR cd .
+.SH RETURN VALUE
+.B iconv_open
+returns the descriptor, or
+.RB (iconv_t)\-1
+on failure.
+.B iconv_close
+returns 0 on success and \-1 on failure.
+.SH ERRORS
+.TP
+.B EBADF
+.B iconv_close
+was given
+.B NULL
+or
+.RB (iconv_t)\-1 .
+.TP
+.B EINVAL
+.I tocode
+or
+.I fromcode
+is
+.BR NULL ,
+names a character set that is not supported, or has a suffix other than
+.B //TRANSLIT
+or
+.BR //IGNORE .
+.TP
+.B ENOMEM
+There was not enough memory for the descriptor.
+.SH STANDARDS
+POSIX.1-2008.
+The suffixes follow the GNU extension.
+.SH NOTES
+Other character sets such as UTF-16, UTF-32, ISO-8859 and the Japanese
+encodings are not supported and fail with
+.BR EINVAL .
+.SH SEE ALSO
+.BR iconv (3)

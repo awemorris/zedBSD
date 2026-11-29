@@ -1,0 +1,106 @@
+.TH INET_PTON 3
+.SH NAME
+inet_pton, inet_ntop \- convert IPv4 and IPv6 addresses between text and binary form
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <arpa/inet.h>
+.PP
+.BI "int inet_pton(int " family ", const char *" text ", void *" address );
+.BI "const char *inet_ntop(int " family ", const void *" address ", char *" text ", socklen_t " length );
+.fi
+.SH DESCRIPTION
+.B inet_pton
+converts the address
+.I text
+of the given
+.I family
+to binary and stores it in the
+.B struct in_addr
+or
+.B struct in6_addr
+that
+.I address
+points to.
+.I family
+is
+.B AF_INET
+or
+.BR AF_INET6 .
+An IPv4 address has the same form as for
+.BR inet_aton (3).
+An IPv6 address has up to eight groups of hexadecimal digits separated by colons, with
+.B ::
+standing for one or more groups of zeros (at most once, and it must replace at least one group);
+a dotted IPv4 address may end the text.
+A zone identifier such as
+.B %eth0
+is not accepted.
+.PP
+.B inet_ntop
+converts the binary address at
+.I address
+to text in
+.I text
+of
+.I length
+bytes.
+An IPv4 address is written as
+.IR a.b.c.d .
+An IPv6 address is written in lower case without leading zeros, with the longest run of two or more zero groups replaced by
+.BR :: ;
+an IPv4-mapped address
+.RI ( ::ffff:a.b.c.d )
+has its last 32 bits written in dotted form.
+An IPv4-compatible address
+.RI ( ::a.b.c.d )
+is written in groups.
+The constants
+.B INET_ADDRSTRLEN
+and
+.B INET6_ADDRSTRLEN
+(46) give sufficient buffer sizes.
+.SH RETURN VALUE
+.B inet_pton
+returns 1 on success, 0 if
+.I text
+is not a valid address of the family, and \-1 if
+.I family
+is not supported.
+.B inet_ntop
+returns
+.I text
+on success and a null pointer on failure.
+.SH ERRORS
+.TP
+.B EAFNOSUPPORT
+.I family
+is neither
+.B AF_INET
+nor
+.BR AF_INET6 .
+.TP
+.B EFAULT
+.B inet_ntop:
+.I address
+or
+.I text
+is a null pointer.
+.TP
+.B ENOSPC
+.B inet_ntop:
+the result does not fit in
+.I length
+bytes.
+.PP
+.B inet_pton
+does not set
+.I errno
+when the text is malformed.
+.SH STANDARDS
+POSIX.1-2008.
+.SH SEE ALSO
+.BR inet_aton (3),
+.BR getaddrinfo (3),
+.BR htonl (3)

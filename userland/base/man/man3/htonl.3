@@ -1,0 +1,35 @@
+.TH HTONL 3
+.SH NAME
+htonl, htons, ntohl, ntohs \- convert values between host and network byte order
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <netinet/in.h>
+.PP
+.BI "uint32_t htonl(uint32_t " value );
+.BI "uint16_t htons(uint16_t " value );
+.BI "uint32_t ntohl(uint32_t " value );
+.BI "uint16_t ntohs(uint16_t " value );
+.fi
+.SH DESCRIPTION
+.B htonl
+and
+.B htons
+convert a 32-bit and a 16-bit value from host byte order to network byte order (big endian).
+.B ntohl
+and
+.B ntohs
+convert from network byte order to host byte order.
+On a big-endian host the value is returned unchanged; otherwise its bytes are swapped.
+.PP
+They are ordinary functions, not macros.
+.SH RETURN VALUE
+The converted value.
+The functions do not set
+.IR errno .
+.SH STANDARDS
+POSIX.1-2008.
+.SH SEE ALSO
+.BR be16toh (3),
+.BR inet_aton (3)

@@ -1,0 +1,29 @@
+.TH KEILAND-IME 8
+.SH NAME
+keiland-ime \- input method of the desktop
+.SH SYNOPSIS
+\fB/usr/libexec/keiland\-ime\fR
+.SH DESCRIPTION
+\fBkeiland\-ime\fR is the input method that the compositor \fBwayland\fR starts; it is not run by a user. The compositor starts it on a socket pair named by the environment variable \fBWAYLAND_SOCKET\fR and starts it again if it ends. It binds the seat and the interfaces that only it is shown (the input method manager, the virtual keyboard manager, and the status of the compositor), makes its languages (direct input first, then Japanese, and the SKK method), and serves the keyboard until the connection ends or a signal tells it to stop. The languages save what they learned when no key has come for a while and when the program ends.
+.PP
+The choice of method is made on the Languages page of \fBsettings\fR.
+.SH ENVIRONMENT
+.TP
+WAYLAND_SOCKET
+The descriptor of the connection to the compositor.
+.TP
+HOME
+Where the choices and the learned words are kept.
+.SH FILES
+.TP
+~/.config/zedbsd/ime
+The choices and learned words of the user.
+.TP
+/usr/share/keiland/ime/ja/SKK\-JISYO.ja
+The Japanese dictionary (installed by the package \fBime\-dict\-ja\fR).
+.TP
+/usr/share/keiland/ime/skk/SKK\-JISYO.X, /usr/share/keiland/ime/skk/SKK\-JISYO.remacs
+The dictionaries of the SKK method, the fuller one and the compact one (the package \fBime\-dict\-skk\fR).
+.SH SEE ALSO
+.BR wayland (1),
+.BR settings (1)

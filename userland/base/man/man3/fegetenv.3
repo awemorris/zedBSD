@@ -1,0 +1,85 @@
+.TH FEGETENV 3
+.SH NAME
+fegetenv, fesetenv, feholdexcept, feupdateenv \- floating-point environment
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <fenv.h>
+.PP
+.BI "int fegetenv(fenv_t *" envp );
+.BI "int fesetenv(const fenv_t *" envp );
+.BI "int feholdexcept(fenv_t *" envp );
+.BI "int feupdateenv(const fenv_t *" envp );
+.fi
+.SH DESCRIPTION
+The floating-point environment is the set of the exception flags and the
+rounding mode.
+The type
+.B fenv_t
+is a structure of two members, an
+.I unsigned int
+with the flags and an
+.I int
+with the rounding mode.
+.TP
+.B fegetenv
+stores the current environment in the object pointed to by
+.IR envp .
+.TP
+.B fesetenv
+makes the environment saved in
+.I envp
+the current one.
+Instead of a pointer to a saved environment,
+.I envp
+may be the macro
+.BR FE_DFL_ENV ,
+which selects the default environment: no flag set and round to nearest.
+The flags are stored as they are saved; no exception is raised.
+.TP
+.B feholdexcept
+saves the current environment in the object pointed to by
+.I envp
+and then clears all the exception flags.
+There is no mode in which an exception traps, so nothing else is done.
+.TP
+.B feupdateenv
+saves the exception flags that are set, makes the environment saved in
+.I envp
+the current one, and then raises the saved flags again.
+.I envp
+may be
+.B FE_DFL_ENV
+here too.
+.SH RETURN VALUE
+The functions return 0 on success.
+.PP
+.B fegetenv
+and
+.B feholdexcept
+return \-1 if
+.I envp
+is NULL.
+.B fesetenv
+returns \-1 if
+.I envp
+is NULL, if the rounding mode saved in it is not
+.BR FE_TONEAREST ,
+or if its flags contain a bit that is not one of the five exception
+macros; the environment does not change.
+.B feupdateenv
+returns \-1 if
+.B fesetenv
+fails.
+.PP
+The functions do not set
+.IR errno .
+.SH STANDARDS
+C99, POSIX.1-2008.
+.SH NOTES
+The environment is kept by the library in software, not read from or
+written to the floating-point unit, and it is separate for each thread.
+.SH SEE ALSO
+.BR feclearexcept (3),
+.BR fegetround (3)

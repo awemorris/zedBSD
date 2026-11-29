@@ -1,0 +1,24 @@
+.TH FILE 1
+.SH NAME
+file \- determine file type
+.SH SYNOPSIS
+\fBfile\fR [\fB\-L\fR] \fIfile\fR...
+.SH DESCRIPTION
+Write the type of each \fIfile\fR, after its name. The types it distinguishes are: \fBdirectory\fR; \fBsymbolic link to\fR \fItarget\fR; \fBcharacter special\fR; \fBblock special\fR; \fBfifo\fR; \fBsocket\fR; \fBempty\fR; ELF executables and objects, with the word size, byte order and machine; a script, as \fBscript text executable for\fR \fIinterpreter\fR, from its \fB#!\fR line; \fBBMP image data\fR; \fBtext\fR; and anything else, \fBdata\fR.
+.SH OPTIONS
+.TP
+\fB\-L\fR
+Follow symbolic links.
+.SH EXIT STATUS
+0 on success, nonzero if a file could not be examined.
+.SH EXAMPLES
+Identify programs:
+.RS
+.EX
+file /bin/ls /etc/profile
+.EE
+.RE
+.SH SEE ALSO
+.BR stat (1),
+.BR od (1),
+.BR strings (1)

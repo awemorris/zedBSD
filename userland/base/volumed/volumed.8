@@ -1,0 +1,22 @@
+.TH VOLUMED 8
+.SH NAME
+volumed \- the removable media daemon
+.SH SYNOPSIS
+\fBvolumed\fR
+.SH DESCRIPTION
+\fBvolumed\fR subscribes to the disk events of \fB/dev/system\fR and, 300 ms after the last one, examines every block device again. A removable leaf (a partition, or a disk without partitions) whose file system is FAT or UFS is a volume, unless it is on the disk the system started from.
+.PP
+It never mounts a volume by itself. The user of the seat asks on the socket \fB/run/volumed.sock\fR, and the volume is then mounted under \fB/media\fR with \fBnosuid\fR and \fBnoexec\fR; a FAT volume shows that user as the owner of its files. An eject unmounts it; a busy volume is answered with the program that uses it. A volume pulled out while mounted is unmounted by force and its folder removed. Each change is sent to every client as \fBVOLUME\fR or \fBGONE\fR lines followed by \fBDONE\fR.
+.PP
+The service is started by \fBinit\fR.
+.SH FILES
+.TP
+/run/volumed.sock
+The socket on which clients ask to mount and eject.
+.TP
+/media/
+Where volumes are mounted.
+.SH SEE ALSO
+.BR mount (8),
+.BR blkid (8),
+.BR init (8)

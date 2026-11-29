@@ -1,0 +1,107 @@
+.TH OPENPTY 3
+.SH NAME
+openpty, forkpty, login_tty \- pseudo-terminal helpers
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <pty.h>
+.PP
+.BI "int openpty(int *" master ", int *" slave ", char *" name ,
+.BI "            const struct termios *" termios ", const struct winsize *" winsize );
+.BI "pid_t forkpty(int *" master ", char *" name ,
+.BI "              const struct termios *" termios ", const struct winsize *" winsize );
+.BI "int login_tty(int " descriptor );
+.fi
+.SH DESCRIPTION
+.B openpty
+creates a pseudo-terminal pair.
+It opens
+.IR /dev/ptmx ,
+grants and unlocks the slave, and opens the slave
+.RI ( /dev/pts/N )
+for reading and writing without making it the controlling terminal.
+Both descriptors are close-on-exec.
+The master descriptor is stored in
+.I *master
+and the slave descriptor in
+.IR *slave .
+If
+.I name
+is not a null pointer, the path name of the slave is copied into it with
+.BR strcpy ,
+so it must hold at least 32 bytes.
+If
+.I termios
+is not a null pointer, the slave's attributes are set from it as by
+.B tcsetattr
+with
+.BR TCSANOW ;
+if
+.I winsize
+is not a null pointer, the window size of the slave is set from it.
+On failure the descriptors opened so far are closed.
+.PP
+.B forkpty
+calls
+.B openpty
+and then
+.BR fork (2).
+In the child the master descriptor is closed and
+.B login_tty
+is called on the slave; if that fails, the child exits with status 127.
+In the parent the slave descriptor is closed.
+.PP
+.B login_tty
+makes the terminal open on
+.I descriptor
+the controlling terminal of the calling process, which becomes a session leader through
+.BR setsid (2),
+by means of the
+.B TIOCSCTTY
+request.
+It then duplicates the descriptor onto descriptors 0, 1 and 2, clears their close-on-exec flag, and closes
+.I descriptor
+if it is greater than 2.
+.SH RETURN VALUE
+.B openpty
+and
+.B login_tty
+return 0 on success and \-1 on failure.
+.B forkpty
+returns the process ID of the child in the parent, 0 in the child, and \-1 on failure in the parent; if
+.B fork
+fails, the master and slave are closed first.
+.SH ERRORS
+.TP
+.B EINVAL
+.B openpty:
+.I master
+or
+.I slave
+is a null pointer.
+.PP
+Otherwise the errors are those of the calls the functions make:
+.BR open (2),
+.BR ioctl (2),
+.BR tcsetattr (3),
+.BR fork (2),
+.BR setsid (2),
+.BR dup2 (2)
+and
+.BR fcntl (2).
+.SH STANDARDS
+BSD extensions; not in POSIX.
+.SH NOTES
+The slave path is always of the form
+.IR /dev/pts/N .
+.B grantpt
+changes neither the owner nor the mode of the slave.
+If
+.B login_tty
+fails part way, some of descriptors 0 to 2 may already have been replaced.
+.SH SEE ALSO
+.BR grantpt (3),
+.BR tcgetattr (3),
+.BR fork (2),
+.BR setsid (2)

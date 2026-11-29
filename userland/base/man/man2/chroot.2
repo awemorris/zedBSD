@@ -1,0 +1,77 @@
+.TH CHROOT 2
+.SH NAME
+chroot \- change the root directory
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <unistd.h>
+.PP
+.BI "int chroot(const char *" path );
+.fi
+.SH DESCRIPTION
+.B chroot
+makes the directory
+.I path
+the root directory of the calling process.
+.I path
+is resolved from the current root directory.
+The caller must have an effective user ID of 0, and search permission on the
+directory.
+.PP
+The working directory is moved to the new root as well, in the same step.
+.SH RETURN VALUE
+On success, 0 is returned.
+On failure, \-1 is returned and
+.I errno
+is set.
+.SH ERRORS
+.TP
+.B EACCES
+Search permission is denied for the new root or for a directory on
+.IR path .
+.TP
+.B EFAULT
+.I path
+is outside the accessible address space.
+.TP
+.B EINVAL
+The process has no root or working directory information, or the directory is
+not a location in a file system.
+.TP
+.B ELOOP
+More than 40 symbolic links were met while resolving
+.IR path .
+.TP
+.B ENAMETOOLONG
+.I path
+does not fit in 256 bytes including the terminating null byte, a component is
+longer than 255 bytes, or a symbolic link expands to a path that is too long.
+.TP
+.B ENOENT
+.I path
+is empty, a component does not exist, or a symbolic link on the way has an
+empty target.
+.TP
+.B ENOTDIR
+.I path
+is not a directory, or a component other than the last is not a directory.
+.TP
+.B EPERM
+The effective user ID of the caller is not 0.
+.PP
+The file system holding the directory can return further errors.
+.SH STANDARDS
+Not in POSIX.1-2008; the call exists in BSD and Linux.
+.SH NOTES
+Because the working directory is moved to the new root, a program that does not
+call
+.BR chdir (2)
+afterwards cannot reach a place outside the new root through a relative path.
+Other systems leave the working directory unchanged.
+.PP
+The permission test looks at the effective user ID directly rather than at the
+credentials the system uses for other privileged calls.
+.SH SEE ALSO
+.BR chdir (2),
+.BR getcwd (2)

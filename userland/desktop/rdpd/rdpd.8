@@ -1,0 +1,58 @@
+.TH RDPD 8
+.SH NAME
+rdpd \- remote desktop server
+.SH SYNOPSIS
+\fBrdpd\fR [\fB\-p\fR \fIport\fR] [\fB\-c\fR \fIcertificate\fR] [\fB\-k\fR \fIkey\fR]
+.br
+\fBrdpd\fR \fB\-\-has\-user\fR \fIname\fR
+.br
+\fBrdpd\fR \fB\-\-add\-user\fR \fIname\fR
+.SH DESCRIPTION
+\fBrdpd\fR is a server of the Remote Desktop Protocol. It listens on TCP port 3389 (or the port of \fB\-p\fR) on all addresses, and serves each connection in a process of its own. The connection is protected with TLS, and the user is authenticated with NTLM: the user's name and NT hash are looked up in \fB/var/db/rdpd/ntlm.users\fR. The desktop of the user is a headless session of the compositor, started through \fBsessiond\fR and \fBpasskey\fR.
+.PP
+The certificate and the key are read from \fB/var/db/rdpd/cert.pem\fR and \fB/var/db/rdpd/key.pem\fR unless \fB\-c\fR and \fB\-k\fR name others; if they cannot be read, a self\-signed certificate (named \fBzedbsd\-rdpd\fR) is made and saved there.
+.SH OPTIONS
+.TP
+\fB\-p\fR \fIport\fR
+The TCP port to listen on (default 3389).
+.TP
+\fB\-c\fR \fIcertificate\fR
+The certificate file, in PEM.
+.TP
+\fB\-k\fR \fIkey\fR
+The private key file, in PEM.
+.TP
+\fB\-\-has\-user\fR \fIname\fR
+Exit with 0 if the user \fIname\fR has an entry in the NTLM users file, 1 if not. Nothing else is done.
+.TP
+\fB\-\-add\-user\fR \fIname\fR
+Read a password (one line) from standard input and add or replace the entry of \fIname\fR in the NTLM users file, as the user name, \fB:\fR, and the hash.
+.SH FILES
+.TP
+/var/db/rdpd/ntlm.users
+The users: lines of \fBname:password\fR or \fBname:ntlm:\fR\fI32 hex digits\fR; lines that start with \fB#\fR are comments.
+.TP
+/var/db/rdpd/cert.pem, /var/db/rdpd/key.pem
+The TLS certificate and key.
+.TP
+/etc/keiland/session
+The session started for a user.
+.SH EXIT STATUS
+.TP
+0
+The server was stopped (by \fBSIGINT\fR or \fBSIGTERM\fR), or \fB\-\-has\-user\fR found the user.
+.TP
+1
+The server could not start, or \fB\-\-has\-user\fR did not find the user, or \fB\-\-add\-user\fR failed.
+.SH EXAMPLES
+Add a user and start the server:
+.RS
+.EX
+echo secret | rdpd \-\-add\-user awe
+rdpd
+.EE
+.RE
+.SH SEE ALSO
+.BR rdp (1),
+.BR sessiond (8),
+.BR passkey (8)

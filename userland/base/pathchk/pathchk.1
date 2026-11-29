@@ -1,0 +1,31 @@
+.TH PATHCHK 1
+.SH NAME
+pathchk \- check pathnames
+.SH SYNOPSIS
+\fBpathchk\fR [\fB\-pP\fR] \fIpathname\fR...
+.SH DESCRIPTION
+Check each \fIpathname\fR. Without \fB\-p\fR the check is against the system: the length against \fBPATH_MAX\fR, each component against the \fBNAME_MAX\fR of the directory it would be in, and each existing prefix for being a searchable directory. With \fB\-p\fR the check is for portability: at most \fB_POSIX_PATH_MAX\fR minus 1 bytes, components of at most \fB_POSIX_NAME_MAX\fR bytes from the portable filename character set, and not empty. The pathname need not exist.
+.SH OPTIONS
+.TP
+\fB\-p\fR
+Check for portability.
+.TP
+\fB\-P\fR
+Also refuse an empty pathname and a component that starts with \fB\-\fR.
+.SH EXIT STATUS
+.TP
+0
+Every pathname passed.
+.TP
+1
+A pathname has a problem; each problem is reported.
+.SH EXAMPLES
+Check a name for portability:
+.RS
+.EX
+pathchk \-p "my file.txt"
+.EE
+.RE
+.SH SEE ALSO
+.BR basename (1),
+.BR test (1)

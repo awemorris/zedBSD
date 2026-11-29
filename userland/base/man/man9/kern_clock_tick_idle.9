@@ -1,0 +1,83 @@
+.TH KERN_CLOCK_TICK_IDLE 9
+.SH NAME
+kern_clock_tick_idle, kern_clock_tick_busy, kern_clock_timer_due, kern_clock_timer_armed, kern_cpu_notify_probe \- the timer interrupt rate and the timers that CPU 0 advances
+.SH SYNOPSIS
+.nf
+.B #include <kern/clock.h>
+.PP
+.BI "void kern_clock_tick_idle(unsigned " cpu ", uint64_t " next ");"
+.BI "bool kern_clock_tick_busy(unsigned " cpu ");"
+.BI "void kern_clock_timer_due(uint64_t " deadline ");"
+.BI "void kern_clock_timer_armed(uint64_t " deadline ");"
+.B int kern_cpu_notify_probe(void);
+.fi
+.SH DESCRIPTION
+These functions are the connection between the kernel's clock, the scheduler
+and the timers.
+They are used by the scheduler, the idle loop and the code of the process
+timers; a device driver does not normally call them.
+.PP
+Each CPU's timer interrupt follows what the CPU does: a busy rate while it
+runs threads and a slower rate while it idles and no deadline it watches
+is near.
+.TP
+.B kern_clock_tick_idle
+Called by the idle loop of CPU
+.I cpu
+as it halts, on that CPU with interrupts disabled.
+.I next
+is the nearest deadline, in ticks, that this CPU watches, or
+.B UINT64_MAX
+for none; CPU 0 adds the deadlines of the timers it advances.
+The CPU slows its interrupt down if nothing falls due within a margin of
+one slow interrupt period and two fast ones, and speeds up again if something does.
+Nothing changes on a machine without a counter (see
+.BR kern_rtc_read_counter ,
+.BR clock (9)).
+.TP
+.B kern_clock_tick_busy
+Called by the scheduler as CPU
+.I cpu
+leaves its idle thread for another one, on that CPU with interrupts disabled.
+It brings the busy interrupt rate back.
+It returns true if the CPU had slowed down, so that the scheduler accounts
+the idle time up to now, and false if there was nothing to bring back.
+.TP
+.B kern_clock_timer_due
+Notes the deadline, in ticks, of a timer that only CPU 0's tick advances (the
+process timers and the real-time interval timer), or
+.B UINT64_MAX
+for none.
+The tick of CPU 0 reports the nearest one after each look.
+The nearest deadline is kept; a later one does not replace it.
+.TP
+.B kern_clock_timer_armed
+Called by code that arms or moves one of those timers, after the timer is
+published, with its deadline in ticks, or 0 if the deadline is not known (a
+timer that follows the realtime clock).
+A deadline of 0 counts as due now, until CPU 0's next tick has looked at
+every timer again.
+If CPU 0 has slowed its interrupt down and the deadline is near, it is woken
+by an interrupt from another CPU to choose its rate again.
+.TP
+.B kern_cpu_notify_probe
+Checks, at start-up, that every secondary CPU receives the interrupt by
+which one CPU notifies another.
+It sends one notification to each and waits, for a bounded time, until each
+has counted it.
+Returns
+.B HAL_OK
+(0) at once on a machine with one CPU and when every CPU has counted its
+notification,
+.B HAL_ERR_IO
+if the notification could not be sent, and
+.B HAL_ERR_TIMEOUT
+if a CPU never counted it.
+These are values of the HAL's error type, not
+.B errno
+values.
+.SH SEE ALSO
+.BR clock (9),
+.BR sched (9),
+.BR hal_rtc (9),
+.BR hal_cpu_notify (9)

@@ -1,0 +1,34 @@
+.TH BSEARCH 3
+.SH NAME
+bsearch \- binary search of a sorted array
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <stdlib.h>
+.PP
+.BI "void *bsearch(const void *" key ", const void *" base ", size_t " count ", size_t " size ", int (*" compare ")(const void *, const void *));"
+.fi
+.SH DESCRIPTION
+.B bsearch
+searches the array
+.IR base ,
+of
+.I count
+elements of
+.I size
+bytes, for an element that matches
+.IR key .
+The array must be sorted in ascending order according to
+.IR compare .
+.I compare
+is called with
+.I key
+as the first argument and an element as the second, and returns a negative number, 0, or a positive number if the key is less than, equal to, or greater than the element.
+.SH RETURN VALUE
+A pointer to a matching element, or a null pointer if there is none.
+If several elements match, which one is returned is not specified.
+.SH STANDARDS
+C89.
+.SH SEE ALSO
+.BR qsort (3)

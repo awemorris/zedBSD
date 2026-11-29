@@ -1,0 +1,114 @@
+.TH BIND 2
+.SH NAME
+bind \- assign a local address to a socket
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <sys/socket.h>
+.PP
+.BI "int bind(int " descriptor ", const struct sockaddr *" address ", socklen_t " length );
+.fi
+.SH DESCRIPTION
+.B bind
+assigns the local address
+.I address
+to the socket
+.IR descriptor .
+The address is a
+.I "struct sockaddr_un"
+for
+.BR AF_UNIX ,
+a
+.I "struct sockaddr_in"
+for
+.BR AF_INET
+and a
+.I "struct sockaddr_in6"
+for
+.BR AF_INET6 .
+.I length
+is the size of the address; it must be at least the size of
+.I sa_family_t
+and at most the size of
+.IR "struct sockaddr_storage" .
+.PP
+For
+.BR AF_UNIX ,
+.I address
+names a path.
+Binding creates a socket file at that path, with the mode 0777 reduced by
+the umask of the calling process and the credentials of the caller.
+The path must not be empty, must be shorter than 108 bytes and must be
+terminated by a NUL.
+A socket that is already bound cannot be bound again.
+.PP
+For
+.B AF_INET
+and
+.BR AF_INET6 ,
+a port below
+.B IPPORT_RESERVED
+can be bound only by the superuser.
+Binding to a specific IPv4 address also binds the socket to the
+interface that holds the address.
+.SH RETURN VALUE
+On success, 0 is returned.
+On failure, \-1 is returned and
+.I errno
+is set.
+.SH ERRORS
+.TP
+.B EACCES
+For an Internet socket, the port is below
+.B IPPORT_RESERVED
+and the caller is not the superuser.
+.TP
+.B EADDRINUSE
+For an Internet socket, the port is already in use.
+.TP
+.B EADDRNOTAVAIL
+For an Internet socket, the address does not belong to a live interface.
+.TP
+.B EBADF
+.I descriptor
+is not an open descriptor or is not a socket.
+.TP
+.B EFAULT
+.I address
+cannot be read.
+.TP
+.B EINVAL
+.I length
+is out of range;
+or the socket is already bound;
+or the address family or the length does not match the socket;
+or, for
+.BR AF_UNIX ,
+the path is empty, too long or not terminated by a NUL.
+.TP
+.B EOPNOTSUPP
+The socket does not support
+.B bind
+(for example a routing socket).
+.PP
+For
+.BR AF_UNIX ,
+errors from creating the socket file in the file system, such as
+.BR EEXIST ,
+.B ENOENT
+or
+.BR EACCES ,
+can also be returned.
+.SH STANDARDS
+POSIX.1-2008.
+.SH NOTES
+There are no abstract
+.B AF_UNIX
+names; a path whose first byte is NUL is not accepted as an abstract name.
+.SH SEE ALSO
+.BR socket (2),
+.BR listen (2),
+.BR connect (2),
+.BR accept (2),
+.BR getsockname (2)

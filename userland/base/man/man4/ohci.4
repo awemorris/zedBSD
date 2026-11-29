@@ -1,0 +1,61 @@
+.TH OHCI 4
+.SH NAME
+ohci \- USB 1.1 OHCI host controllers
+.SH SYNOPSIS
+.nf
+CONFIG_DRIVER_PCI_OHCI=y
+.fi
+.PP
+The driver needs the USB core,
+.BR usb (4),
+and the PCI bus.
+It has no device node.
+.SH DESCRIPTION
+The
+.B ohci
+driver runs the USB host controllers that follow the Open Host Controller
+Interface and sit on the PCI bus: the functions of PCI class 0x0c0310, whatever
+their vendor and device.
+They serve low speed (1.5 Mbit/s) and full speed (12 Mbit/s) devices.
+The controller registers with
+.BR usb (4)
+as a bus, and the class drivers do the rest.
+.PP
+Every transfer gets an endpoint descriptor and transfer descriptors of its own,
+and its data is moved through a bounce buffer.
+A worker thread of the driver collects the finished transfers.
+When the controller's interrupt is not routed, or cannot be set up, the worker
+looks at the controller every 10 ms instead, and the controller still works.
+A second thread looks at the root ports every 100 ms, or when it is woken, and
+tells the USB core about a device that came or went.
+.PP
+A request for a device of a speed other than low or full, or for an isochronous
+endpoint, is refused with
+.BR ENOTSUP .
+An interrupt endpoint is served in every frame, whatever interval it asks for.
+.SH DIAGNOSTICS
+.TP
+.BI "ohci: PCI controller " b : dd . f " at " address ", ports=" n ", interrupt " how
+A controller was started.
+The last word is
+.B routed
+or
+.BR "none (polled)" .
+.TP
+.B "ohci: no interrupt routed (E); polling, ohci: interrupt unavailable (E); polling"
+The controller works without an interrupt.
+.TP
+.BI "ohci: attach failed (" error )
+The controller could not be started.
+.TP
+.B ohci: unrecoverable error; controller stopped
+The controller reported an error that it cannot recover from and was stopped.
+.SH BUGS
+There are no isochronous transfers, so
+.BR usb-audio (4)
+cannot play or record on a device behind this controller.
+.SH SEE ALSO
+.BR usb (4),
+.BR uhci (4),
+.BR ehci (4),
+.BR xhci (4)

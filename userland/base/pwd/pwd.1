@@ -1,0 +1,33 @@
+.TH PWD 1
+.SH NAME
+pwd \- write the working directory name
+.SH SYNOPSIS
+\fBpwd\fR [\fB\-L\fR|\fB\-P\fR]
+.SH DESCRIPTION
+Write the absolute pathname of the working directory.
+.PP
+With \fB\-L\fR, the default, the value of PWD is written if it is an absolute pathname of the working directory without \fB.\fR or \fB..\fR components. Otherwise, and with \fB\-P\fR, the physical pathname, without symbolic links, is written. Of \fB\-L\fR and \fB\-P\fR, the last one given applies. Operands are ignored.
+.PP
+The shell has a \fBpwd\fR builtin of its own; this is the command that \fBexec\fR and \fBfind \-exec\fR reach.
+.SH OPTIONS
+.TP
+\fB\-L\fR
+Write the logical path (the default).
+.TP
+\fB\-P\fR
+Write the physical path.
+.SH ENVIRONMENT
+.TP
+PWD
+The logical working directory, used with \fB\-L\fR.
+.SH EXIT STATUS
+0 on success, nonzero on an error.
+.SH EXAMPLES
+Write the physical directory:
+.RS
+.EX
+pwd \-P
+.EE
+.RE
+.SH SEE ALSO
+.BR sh (1)

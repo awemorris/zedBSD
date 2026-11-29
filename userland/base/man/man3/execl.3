@@ -1,0 +1,137 @@
+.TH EXECL 3
+.SH NAME
+execl, execle, execlp, execv, execvp \- execute a file
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <unistd.h>
+.PP
+.BI "int execl(const char *" path ", const char *" arg ", ...);"
+.BI "int execle(const char *" path ", const char *" arg ", ...);"
+.BI "int execlp(const char *" file ", const char *" arg ", ...);"
+.BI "int execv(const char *" path ", char *const " argv []);
+.BI "int execvp(const char *" file ", char *const " argv []);
+.fi
+.SH DESCRIPTION
+These functions replace the current process image with a new program, as
+.BR execve (2)
+does; they are front ends to that system call.
+They differ in how the arguments, the environment and the program are
+given.
+.PP
+The list forms
+.RB ( execl ,
+.B execle
+and
+.BR execlp )
+take the arguments of the new program as separate parameters,
+.IR arg ,
+and the following ones, ending with a null pointer.
+The vector forms
+.RB ( execv
+and
+.BR execvp )
+take them as an array
+.IR argv ,
+which also ends with a null pointer.
+By convention the first argument is the name of the program.
+The list forms accept at most a fixed number of arguments, the same as the
+limit of
+.BR posix_spawn (3);
+more arguments fail with
+.BR E2BIG .
+.PP
+.B execle
+takes the environment as one more parameter after the null pointer, an array
+of strings of the form
+.IR name=value
+that ends with a null pointer.
+The other functions pass the environment of the caller, the variable
+.BR environ .
+.PP
+.BR execl
+and
+.B execv
+execute the file
+.IR path ;
+no search is made.
+.PP
+.B execlp
+and
+.B execvp
+execute
+.IR file .
+If it contains a slash, it is used as a path.
+Otherwise it is searched for in the directories listed in the
+.B PATH
+environment variable, separated by colons, or in
+.B /bin:/usr/bin
+if
+.B PATH
+is not set.
+An empty element of
+.B PATH
+means the current directory.
+A directory for which the path would exceed
+.B PATH_MAX
+is skipped.
+.PP
+During the search, the next directory is tried after
+.B ENOENT
+or
+.BR ENOTDIR ;
+.B EACCES
+is remembered and the search goes on; any other error from
+.BR execve (2)
+other than
+.B ENOEXEC
+ends it.
+If the file exists but is not in a format the kernel can execute
+.RB ( ENOEXEC ),
+it is run as a shell script: the program
+.B /bin/sh
+is executed with the arguments
+.IR sh ,
+the path of the file, and the original arguments after the first.
+.SH RETURN VALUE
+These functions return only on failure, with the value \-1, and set
+.IR errno .
+.SH ERRORS
+.TP
+.B E2BIG
+There are too many arguments for a list form, or for the arguments of the shell
+that runs a script.
+.TP
+.B ENOENT
+For
+.B execlp
+and
+.BR execvp ,
+.I file
+is empty, or no directory of
+.B PATH
+contains it.
+.TP
+.B EACCES
+For the search forms, no file was found and a directory or file refused access.
+.PP
+Other errors are those of
+.BR execve (2).
+.SH STANDARDS
+POSIX.1-2008.
+.SH NOTES
+.BR execl ,
+.B execle
+and
+.B execv
+do not run a script with
+.BR /bin/sh ;
+they return the error of
+.BR execve (2)
+as it is.
+.SH SEE ALSO
+.BR execve (2),
+.BR fork (2),
+.BR posix_spawn (3),
+.BR system (3)

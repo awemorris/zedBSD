@@ -1,0 +1,125 @@
+.TH TZSET 3
+.SH NAME
+tzset \- initialize time conversion information
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <time.h>
+.PP
+.BI "void tzset(void);"
+.PP
+.B extern char *tzname[2];
+.B extern long timezone;
+.B extern int daylight;
+.fi
+.SH DESCRIPTION
+.B tzset
+reads the environment variable
+.B TZ
+and sets the time zone that
+.BR localtime (3),
+.BR mktime (3)
+and
+.BR strftime (3)
+use.
+These functions call
+.B tzset
+themselves on every call, so a program calls it directly only when it wants to
+read the variables.
+.PP
+The result is stored in these variables:
+.TP
+.I tzname[0]
+the name of the standard time;
+.TP
+.I tzname[1]
+the name of daylight saving time (the same as
+.I tzname[0]
+if there is none);
+.TP
+.I timezone
+the offset of standard time to the west of UTC, in seconds;
+.TP
+.I daylight
+non-zero if the zone has daylight saving time.
+.PP
+The value of
+.B TZ
+has the form
+.RS
+.PP
+.I std offset
+.RI [ dst
+.RI [ offset ]
+.RB [ ,
+.IR start ,
+.IR end ]]
+.RE
+.PP
+A name is three or more letters, or any text enclosed in
+.B <
+and
+.BR > .
+An
+.I offset
+is
+.RI [ + | \- ] hh [: mm [: ss ]],
+with the hours up to 24; as in POSIX, it is positive to the west of UTC.
+If the offset of
+.I dst
+is omitted, it is one hour ahead of standard time.
+.PP
+A rule
+.I start
+or
+.I end
+is one of
+.TP
+.BI M m . w . d
+month
+.I m
+(1 to 12), week
+.I w
+(1 to 5, where 5 means the last) and day
+.I d
+(0 to 6, with Sunday as 0);
+.TP
+.BI J n
+the Julian day 1 to 365, not counting February 29;
+.TP
+.I n
+the day 0 to 365, counting February 29.
+.PP
+A time of day may follow a rule after a slash,
+.BI / time
+(the default is 02:00).
+If the rules are omitted, daylight saving time starts on the second Sunday of
+March and ends on the first Sunday of November (the United States rule).
+.PP
+If
+.B TZ
+is unset or empty, it is taken to be
+.BR UTC0 .
+A value that cannot be parsed gives UTC, and a daylight saving rule that
+cannot be parsed gives a zone without daylight saving time.
+.SH RETURN VALUE
+The function returns no value and does not set
+.IR errno .
+.SH STANDARDS
+POSIX.1-2008.
+.SH NOTES
+The time zone database files, such as
+.I /etc/localtime
+and
+.IR /usr/share/zoneinfo ,
+are not read, and a value of the form
+.B :name
+is not understood.
+Only the
+.B TZ
+variable decides the zone.
+.SH SEE ALSO
+.BR ctime (3),
+.BR strftime (3),
+.BR time (3)

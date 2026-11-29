@@ -1,0 +1,85 @@
+.TH S_ISREG 3
+.SH NAME
+S_ISREG, S_ISDIR, S_ISCHR, S_ISBLK, S_ISFIFO, S_ISLNK, S_ISSOCK, S_TYPEISMQ, S_TYPEISSEM, S_TYPEISSHM, S_TYPEISTMO \- test the type of a file
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <sys/stat.h>
+.PP
+.BI "#define S_ISREG(" m )
+.BI "#define S_ISDIR(" m )
+.BI "#define S_ISCHR(" m )
+.BI "#define S_ISBLK(" m )
+.BI "#define S_ISFIFO(" m )
+.BI "#define S_ISLNK(" m )
+.BI "#define S_ISSOCK(" m )
+.BI "#define S_TYPEISMQ(" buf )
+.BI "#define S_TYPEISSEM(" buf )
+.BI "#define S_TYPEISSHM(" buf )
+.BI "#define S_TYPEISTMO(" buf )
+.fi
+.SH DESCRIPTION
+The first seven macros take the
+.I st_mode
+member of a
+.B struct stat
+as
+.IR m ,
+and test the file type, which is the part of the mode selected by
+.BR S_IFMT :
+.TP
+.B S_ISREG
+a regular file;
+.TP
+.B S_ISDIR
+a directory;
+.TP
+.B S_ISCHR
+a character special file;
+.TP
+.B S_ISBLK
+a block special file;
+.TP
+.B S_ISFIFO
+a FIFO (pipe);
+.TP
+.B S_ISLNK
+a symbolic link, which only
+.BR lstat (2)
+can report;
+.TP
+.B S_ISSOCK
+a socket.
+.PP
+Each is true (non-zero) if
+.I m
+is of that type.
+.PP
+The macros
+.BR S_TYPEISMQ ,
+.BR S_TYPEISSEM ,
+.B S_TYPEISSHM
+and
+.B S_TYPEISTMO
+take a pointer
+.I buf
+to a
+.BR "struct stat" ,
+and are meant to tell message queues, semaphores, shared memory objects and
+typed memory objects.
+They evaluate their argument and are always 0.
+In zedBSD these objects have no file type of their own; named semaphores,
+message queues and shared memory objects are regular files under
+.IR /dev/shm ,
+and typed memory objects do not exist.
+.SH STANDARDS
+POSIX.1-2008.
+The
+.B S_TYPEIS
+macros are optional in it, for the message passing, semaphore, shared memory
+and typed memory options.
+.SH SEE ALSO
+.BR stat (2),
+.BR mknod (2),
+.BR chmod (2)

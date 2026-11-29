@@ -1,0 +1,108 @@
+.TH DRV_ACPI_POWER_ATTACH 9
+.SH NAME
+drv_acpi_power_attach, drv_acpi_thermal_attach, drv_acpi_pci_power_attach, drv_acpi_power_get \- the ACPI power, thermal and PCI power services of the kernel
+.SH SYNOPSIS
+.nf
+.B #include <drivers/acpi/acpi.h>
+.PP
+.B "int drv_acpi_power_attach(void);"
+.B "int drv_acpi_thermal_attach(void);"
+.B "int drv_acpi_pci_power_attach(void);"
+.PP
+.B "struct system_power_info;"
+.BI "void drv_acpi_power_get(struct system_power_info *" info ");"
+.fi
+.SH DESCRIPTION
+The namespace of a laptop describes the lid, the AC adapter, the batteries,
+the buttons, the temperature sensors and the power of the PCI functions.
+These functions attach the services of the kernel that read them and give
+them to the rest of the system.
+The start-up of the interpreter calls the three attach functions once, after
+the namespace is ready and the embedded controller is attached
+(see
+.BR drv_acpi_attach (9));
+a driver does not.
+They are called from thread context.
+.SS drv_acpi_power_attach
+Finds the present devices that report power state: the lid (PNP0C0D), the AC
+adapter (ACPI0003), the batteries (PNP0C0A) and the power and sleep buttons
+that are devices of the namespace (PNP0C0C and PNP0C0E), at most 8 of them.
+It reads the state of each, installs a notification handler on each (see
+.BR drv_acpi_notify_install (9)),
+enables the GPE that a lid's or a button's _PRW names so that its
+notifications come while the system runs, and starts a thread that reads
+a device again when it was notified, and every battery every 60 seconds.
+The thread posts what changed as events of the system.
+A change of the lid or the AC adapter is noted as a wake of S0 idle, and a
+button press is posted at once and wakes it too; a battery's change is noted
+without waking it.
+.PP
+It returns 0, or
+.B ENODEV
+when the namespace has no such device, or the error of creating the thread.
+.SS drv_acpi_thermal_attach
+Finds the thermal zones, and the present devices that have a _TMP method (the
+sensors of a platform whose temperatures come from its devices and its
+embedded controller), at most 16 of them.
+It registers each with the thermal core of the kernel, reads it, and starts a
+thread that reads every sensor's _TMP, _PSV and _CRT every 5 seconds and
+gives the readings to the thermal core.
+It is built only into a kernel that has the thermal core.
+.PP
+It returns 0, or
+.B ENODEV
+when the machine has no sensor, or the error of creating the thread.
+A sensor that the thermal core refuses to register is still read, and is
+written to the kernel log.
+.SS drv_acpi_pci_power_attach
+Makes the namespace the platform side of the power of PCI functions.
+It gives the PCI power code two operations: to put a function in D0 or D3hot,
+the device of the function in the namespace is put in that state with
+.BR drv_acpi_device_power_set (9);
+and to arm or disarm the function's wake, its device's wake is enabled with
+.BR drv_acpi_device_wake_enable (9)
+or disabled with
+.BR drv_acpi_device_wake_disable (9).
+The device of a function is the device below the PCI host bridge whose _ADR
+and the bridges between name the function.
+A function that has no device in the namespace is reported to the PCI power
+code with
+.BR ENOENT ,
+which it takes as nothing to do.
+The function returns 0.
+.SS drv_acpi_power_get
+Copies the present state of the power into
+.IR info ,
+for the system call that reports the power state: the lid, the AC adapter
+and the first battery, when there are such devices.
+It sets in the
+.I known
+field the bits
+.B KERN_SYSTEM_POWER_HAS_LID
+and
+.BR KERN_SYSTEM_POWER_HAS_AC ,
+and
+.BR KERN_SYSTEM_POWER_HAS_BATTERY ,
+for the parts that it knows, and stores
+.I lid_open
+(1 open),
+.I ac_online
+(1 plugged),
+.I battery_percent
+and
+.I battery_charging
+(1 charging).
+The fields of the other parts are not written, and
+.I known
+is only added to, so the caller clears the structure first.
+It does nothing before
+.B drv_acpi_power_attach
+has read the devices.
+It does not enter the interpreter; it takes a spin lock briefly and returns the
+values that the power thread last read.
+.SH SEE ALSO
+.BR acpi (9),
+.BR drv_acpi_attach (9),
+.BR drv_acpi_notify_install (9),
+.BR drv_acpi_device_power_set (9),
+.BR drv_acpi_ec_attach (9)

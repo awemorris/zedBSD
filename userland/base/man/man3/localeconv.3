@@ -1,0 +1,67 @@
+.TH LOCALECONV 3
+.SH NAME
+localeconv, localeconv_l \- numeric and monetary formatting information
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <locale.h>
+.PP
+.BI "struct lconv *localeconv(void);"
+.BI "struct lconv *localeconv_l(locale_t " locale );
+.fi
+.SH DESCRIPTION
+.B localeconv
+returns a pointer to a
+.B struct lconv
+filled in from the
+.B LC_NUMERIC
+and
+.B LC_MONETARY
+categories of the current locale: the decimal point, the thousands separator
+and the grouping, and the currency strings and the formatting numbers.
+Numeric members that are empty, invalid or outside the range 0 to
+.B CHAR_MAX
+in the locale are
+.BR CHAR_MAX .
+.PP
+In the
+.B C
+and
+.B C.UTF-8
+locales the decimal point is
+.IR . ,
+all other strings are empty and all numeric members are 127
+.RB ( CHAR_MAX ).
+.PP
+.B localeconv_l
+ignores
+.I locale
+and returns the same as
+.BR localeconv ,
+the values of the current locale.
+.SH RETURN VALUE
+Both functions return a pointer to a static structure that is rewritten by each
+call.
+They cannot fail.
+.SH ERRORS
+The functions do not report errors.
+They set
+.B errno
+to 0 as a side effect of converting the numbers, so a value of
+.B errno
+set before the call is lost.
+.SH STANDARDS
+.B localeconv
+conforms to C89 and POSIX.1-2008.
+.B localeconv_l
+is an extension.
+.SH NOTES
+The structure is shared by all threads, so the functions are not thread-safe.
+The members of the
+.B int_
+group that specify the placement of the sign and symbol of the international
+format have no separate locale value and repeat the local ones.
+.SH SEE ALSO
+.BR setlocale (3),
+.BR nl_langinfo (3)

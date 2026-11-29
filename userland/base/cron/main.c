@@ -20,20 +20,86 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
+#include <syslog.h>
 #include <time.h>
 #include <unistd.h>
 
+#ifndef CRON_SPOOL
 #define CRON_SPOOL "/var/spool/cron"
+#endif
+#ifndef AT_SPOOL
 #define AT_SPOOL "/var/spool/at"
+#endif
+#ifndef OUTPUT_SPOOL
 #define OUTPUT_SPOOL "/var/spool/cron-output"
+#endif
+
+/* How many refused cron tables one pass remembers, so that each is logged once. */
+#define CRON_REFUSED_MAX 64
+
+/*
+ * Why a spool entry was or was not read.
+ *
+ * Anyone may make a file in the spools, so the daemon reads an entry only
+ * when its owner is the user the entry's name says the job belongs to and
+ * nobody else can have written it.
+ */
+enum spool_verdict {
+	SPOOL_TRUSTED,
+	SPOOL_GONE,
+	SPOOL_NOT_REGULAR,
+	SPOOL_LINKED,
+	SPOOL_WRITABLE,
+	SPOOL_WRONG_OWNER,
+	SPOOL_REPLACED
+};
+
+/*
+ * One cron table that a pass over the spool refused, as it was then.
+ *
+ * The identity changes when the file is replaced, and the change time when
+ * it is written, renamed or has its owner or mode changed, so a table that
+ * matches is one already reported.
+ */
+struct refused_table {
+	dev_t device;
+	ino_t inode;
+	time_t changed;
+};
 
 static volatile sig_atomic_t stopping;
 
+/*
+ * The cron tables the previous pass refused.
+ *
+ * Only the main loop's pass over the spool reads and replaces them: a pass
+ * logs a refused table that is not here, and at its end this list becomes
+ * what that pass refused.  A table the list had no room for is logged again
+ * by the next pass.
+ */
+static struct refused_table refused_tables[CRON_REFUSED_MAX];
+static size_t refused_count;
+
+/*
+ * The cron tables the current pass has refused so far.
+ *
+ * It is emptied when a pass starts and copied to refused_tables when the
+ * pass ends.
+ */
+static struct refused_table refused_next[CRON_REFUSED_MAX];
+static size_t refused_next_count;
+
 static void run_periodic(time_t current);
-static void run_crontab(const char *path, uid_t uid, const struct tm *now);
+static void run_crontab(FILE *stream, uid_t uid, const struct tm *now);
 static int field_matches(const char *field, int value);
 static void execute_job(uid_t uid, const char *command, const char *job_id);
 static void run_at_jobs(time_t current);
+static int at_job_name(const char *name, long long *when, uid_t *uid);
+static int spool_uid_parse(const char *text, const char **end, uid_t *uid);
+static enum spool_verdict spool_open(int directory, const char *name, uid_t expected, struct stat *status, FILE **stream);
+static void spool_refuse(const char *spool, const char *name, enum spool_verdict verdict, const struct stat *status, uid_t expected);
+static int refused_before(const struct stat *status);
+static void refused_remember(const struct stat *status);
 static void stop(int number);
 
 /*
@@ -53,6 +119,9 @@ main(
 	(void)mkdir(AT_SPOOL, 01777);
 	(void)mkdir(OUTPUT_SPOOL, 0700);
 
+	/* Names the daemon in what it logs about the spools. */
+	openlog("cron", LOG_PID, LOG_CRON);
+
 	/* Continue while the operation condition remains true. */
 	last_minute = (time_t)-1;
 	while (!stopping) {
@@ -71,56 +140,95 @@ main(
 	return 0;
 }
 
-/* Supports the run periodic operation. */
+/* Runs this minute's jobs from every cron table its user owns. */
 static void
 run_periodic(
 	time_t current)
 {
-	char *end, path[320];
-	unsigned long uid;
-	DIR *directory;
 	struct dirent *entry;
+	struct stat status;
 	struct tm now;
+	struct tm *local;
+	enum spool_verdict verdict;
+	const char *end;
+	FILE *stream;
+	DIR *directory;
+	uid_t uid;
+	int descriptor;
+	int parsed;
+	int known;
 
-	directory = opendir(CRON_SPOOL);
-
-	/* Handles a failed localtime r operation. */
-	if (directory == NULL || localtime_r(&current, &now) == NULL)
+	/* Opens the spool of cron tables, not a link put in its place. */
+	descriptor = open(CRON_SPOOL, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+	if (descriptor < 0)
 		return;
-
-	/* Process each directory entry. */
-	while ((entry = readdir(directory)) != NULL) {
-		uid = strtoul(entry->d_name, &end, 10);
-
-		/* Handles the entry condition. */
-		if (*entry->d_name == '\0' || *end != '\0')
-			continue;
-		snprintf(path, sizeof(path), "%s/%s", CRON_SPOOL,
-			 entry->d_name);
-		run_crontab(path, (uid_t)uid, &now);
+	directory = fdopendir(descriptor);
+	if (directory == NULL) {
+		(void)close(descriptor);
+		return;
 	}
-	closedir(directory);
+
+	/* Breaks the minute down into the fields a table is matched against. */
+	local = localtime_r(&current, &now);
+	if (local == NULL) {
+		(void)closedir(directory);
+		return;
+	}
+
+	/* Starts this pass's list of refused tables afresh. */
+	refused_next_count = 0;
+
+	/* Runs the due jobs of each table, which is named by its user's ID. */
+	for (;;) {
+		entry = readdir(directory);
+		if (entry == NULL)
+			break;
+
+		/* Skips an entry not named by a user ID alone, such as a table being written. */
+		parsed = spool_uid_parse(entry->d_name, &end, &uid);
+		if (!parsed)
+			continue;
+		if (*end != '\0')
+			continue;
+
+		/* Opens the table only when the user it is named by owns it. */
+		verdict = spool_open(descriptor, entry->d_name, uid, &status, &stream);
+		if (verdict == SPOOL_GONE)
+			continue;
+		if (verdict != SPOOL_TRUSTED) {
+			/* Reports a refused table once, not every minute. */
+			known = refused_before(&status);
+			if (!known)
+				spool_refuse(CRON_SPOOL, entry->d_name, verdict, &status, uid);
+			refused_remember(&status);
+			continue;
+		}
+
+		/* Runs the table's due jobs as its owner. */
+		run_crontab(stream, uid, &now);
+		(void)fclose(stream);
+	}
+
+	/* Keeps what this pass refused, for the next pass to compare with. */
+	memcpy(refused_tables, refused_next, refused_next_count * sizeof(refused_next[0]));
+	refused_count = refused_next_count;
+
+	(void)closedir(directory);
 }
 
-/* Supports the run crontab operation. */
+/* Runs the jobs of one opened cron table that are due this minute. */
 static void
 run_crontab(
-	const char *path,
+	FILE *stream,
 	uid_t uid,
 	const struct tm *now)
 {
 	char *fields[5], *cursor, *command, job_id[128];
 	int index;
-	FILE *stream;
 	char line[2048];
 	unsigned line_number;
 
-	stream = fopen(path, "r");
 	line_number = 0;
-
-	/* Handles the stream availability. */
-	if (stream == NULL)
-		return;
 
 	/* Process input until it is exhausted. */
 	while (fgets(line, sizeof(line), stream) != NULL) {
@@ -158,7 +266,6 @@ run_crontab(
 			 (unsigned long)uid, line_number);
 		execute_job(uid, command, job_id);
 	}
-	fclose(stream);
 }
 
 /* Supports the field matches operation. */
@@ -235,62 +342,364 @@ execute_job(
 		(void)waitpid(child, &status, 0);
 }
 
-/* Supports the run at jobs operation. */
+/* Runs every due at job whose submitter owns it, and removes it. */
 static void
 run_at_jobs(
 	time_t current)
 {
-	char *end, path[320], claimed[336], command[4096];
-	long long when;
+	char claimed[320], command[4096];
+	char *line;
+	struct dirent *entry;
 	struct stat status;
+	enum spool_verdict verdict;
+	long long when;
 	FILE *stream;
 	size_t used;
 	DIR *directory;
-	struct dirent *entry;
+	uid_t uid;
+	int descriptor;
+	int length;
+	int parsed;
+	int error;
 
-	directory = opendir(AT_SPOOL);
-
-	/* Handles the directory availability. */
-	if (directory == NULL)
+	/* Opens the spool of at jobs, not a link put in its place. */
+	descriptor = open(AT_SPOOL, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+	if (descriptor < 0)
 		return;
+	directory = fdopendir(descriptor);
+	if (directory == NULL) {
+		(void)close(descriptor);
+		return;
+	}
 
-	/* Process each directory entry. */
-	while ((entry = readdir(directory)) != NULL) {
-		when = strtoll(entry->d_name, &end, 10);
-		used = 0;
+	/* Runs each job that is due. */
+	for (;;) {
+		entry = readdir(directory);
+		if (entry == NULL)
+			break;
 
-		/* Checks the current endpoint. */
-		if (end == entry->d_name || *end != '.' ||
-		    when > (long long)current)
+		/* Skips an entry that is not a job, or a job that is not due yet. */
+		parsed = at_job_name(entry->d_name, &when, &uid);
+		if (!parsed)
 			continue;
-		snprintf(path, sizeof(path), "%s/%s", AT_SPOOL, entry->d_name);
-		snprintf(claimed, sizeof(claimed), "%s.run", path);
-
-		/* Handles a failed rename operation. */
-		if (rename(path, claimed) != 0 || stat(claimed, &status) != 0)
+		if (when > (long long)current)
 			continue;
-		stream = fopen(claimed, "r");
 
-		/* Handles the stream availability. */
-		if (stream != NULL) {
-			/* Process input until it is exhausted. */
-			while (fgets(command + used, sizeof(command) - used,
-				     stream) != NULL) {
-				/* Handles the command condition. */
+		/*
+		 * Claims the job under a name that is not a job's, so that it
+		 * is run once even if the daemon stops before removing it.
+		 */
+		length = snprintf(claimed, sizeof(claimed), "%s.run", entry->d_name);
+		if (length < 0 || (size_t)length >= sizeof(claimed))
+			continue;
+		error = renameat(descriptor, entry->d_name, descriptor, claimed);
+		if (error != 0)
+			continue;
+
+		/* Opens the job only when the user it is named by owns it. */
+		verdict = spool_open(descriptor, claimed, uid, &status, &stream);
+		if (verdict == SPOOL_TRUSTED) {
+			/* Joins the job's lines, without its comments, into one command. */
+			used = 0;
+			for (;;) {
+				line = fgets(command + used, sizeof(command) - used, stream);
+				if (line == NULL)
+					break;
+
+				/* Keeps a line that is not a comment. */
 				if (command[used] != '#')
 					used += strlen(command + used);
 
-				/* Checks the current capacity usage. */
+				/* Stops at a command that fills the buffer. */
 				if (used + 1 >= sizeof(command))
 					break;
 			}
-			fclose(stream);
+			(void)fclose(stream);
 			command[used] = '\0';
-			execute_job(status.st_uid, command, entry->d_name);
+
+			/* Runs the job as the user who submitted it. */
+			execute_job(uid, command, entry->d_name);
+		} else if (verdict != SPOOL_GONE) {
+			/* Reports a job it will not run; the job is removed below. */
+			spool_refuse(AT_SPOOL, claimed, verdict, &status, uid);
 		}
-		unlink(claimed);
+
+		/* Removes the claimed job, run or refused; a directory stays under its claimed name. */
+		(void)unlinkat(descriptor, claimed, 0);
 	}
-	closedir(directory);
+
+	(void)closedir(directory);
+}
+
+/*
+ * Reads an at job's name: when it is due, the submitter's user ID, the
+ * submitting process's ID and a one-letter queue, joined by dots.
+ */
+static int
+at_job_name(
+	const char *name,
+	long long *when,
+	uid_t *uid)
+{
+	const char *cursor;
+	char *end;
+	int parsed;
+
+	/* The time the job is due, in seconds since the epoch, with no sign. */
+	if (name[0] < '0' || name[0] > '9')
+		return 0;
+	*when = strtoll(name, &end, 10);
+	if (*end != '.')
+		return 0;
+
+	/* The user who submitted it. */
+	parsed = spool_uid_parse(end + 1, &cursor, uid);
+	if (!parsed)
+		return 0;
+	if (*cursor != '.')
+		return 0;
+
+	/* The submitting process's ID, which made the name unique. */
+	cursor++;
+	if (cursor[0] < '0' || cursor[0] > '9')
+		return 0;
+	(void)strtol(cursor, &end, 10);
+	if (*end != '.')
+		return 0;
+
+	/* The queue's letter, which ends the name. */
+	end++;
+	if (end[0] == '\0')
+		return 0;
+	if (end[1] != '\0')
+		return 0;
+
+	/* Succeeded: the name is a job's. */
+	return 1;
+}
+
+/*
+ * Reads a user ID written the way crontab and at write one: decimal digits
+ * with no sign, no leading zero and no more than a uid_t holds.  The end is
+ * set to the first character after the digits.
+ */
+static int
+spool_uid_parse(
+	const char *text,
+	const char **end,
+	uid_t *uid)
+{
+	const char *cursor;
+	unsigned long value;
+	unsigned long digit;
+	unsigned long highest;
+
+	/* Refuses a name that does not start with a digit. */
+	if (text[0] < '0' || text[0] > '9')
+		return 0;
+
+	/* Refuses a leading zero, so that one user has one name. */
+	if (text[0] == '0' && text[1] >= '0' && text[1] <= '9')
+		return 0;
+
+	/* Adds up the digits, refusing a number larger than a user ID. */
+	highest = (unsigned long)(uid_t)-1;
+	value = 0;
+	cursor = text;
+	while (*cursor >= '0' && *cursor <= '9') {
+		digit = (unsigned long)(*cursor - '0');
+
+		/* Refuses a number that would not fit. */
+		if (value > (highest - digit) / 10)
+			return 0;
+
+		/* Appends the digit. */
+		value = value * 10 + digit;
+		cursor++;
+	}
+
+	/* Succeeded: reports the user ID and where it ends. */
+	*uid = (uid_t)value;
+	*end = cursor;
+	return 1;
+}
+
+/*
+ * Opens a spool entry when the daemon can trust whose it is.
+ *
+ * The entry has to be a regular file that is not reached through a link,
+ * has no other name, can be written by no one but its owner, and is owned by
+ * the expected user.  Otherwise the reason is reported and nothing is left
+ * open.  The status describes the entry whenever it could be examined, for
+ * the caller's report.
+ */
+static enum spool_verdict
+spool_open(
+	int directory,
+	const char *name,
+	uid_t expected,
+	struct stat *status,
+	FILE **stream)
+{
+	struct stat named;
+	FILE *opened;
+	int descriptor;
+	int error;
+
+	*stream = NULL;
+
+	/* Examines the entry itself, not what it may link to. */
+	error = fstatat(directory, name, &named, AT_SYMLINK_NOFOLLOW);
+	if (error != 0)
+		return SPOOL_GONE;
+	*status = named;
+
+	/* Refuses a symbolic link, a directory or a device without opening it. */
+	if (!S_ISREG(named.st_mode))
+		return SPOOL_NOT_REGULAR;
+
+	/*
+	 * Opens the file without following a link and without waiting, in case
+	 * something else has been put under the name since it was examined.
+	 */
+	descriptor = openat(directory, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+	if (descriptor < 0) {
+		/* A file removed in the meantime has no job to run. */
+		if (errno == ENOENT)
+			return SPOOL_GONE;
+
+		/* Anything else under the name is not the file examined. */
+		return SPOOL_REPLACED;
+	}
+
+	/* Examines what was opened, which is what will be read. */
+	error = fstat(descriptor, status);
+	if (error != 0) {
+		(void)close(descriptor);
+		return SPOOL_REPLACED;
+	}
+
+	/* Refuses a file other than the one examined. */
+	if (status->st_dev != named.st_dev || status->st_ino != named.st_ino) {
+		(void)close(descriptor);
+		return SPOOL_REPLACED;
+	}
+
+	/* Refuses a file with another name, which could be anyone's file linked in. */
+	if (status->st_nlink != 1) {
+		(void)close(descriptor);
+		return SPOOL_LINKED;
+	}
+
+	/* Refuses a file that someone other than its owner may have written. */
+	if ((status->st_mode & (S_IWGRP | S_IWOTH)) != 0) {
+		(void)close(descriptor);
+		return SPOOL_WRITABLE;
+	}
+
+	/* Refuses a file not owned by the user its name gives. */
+	if (status->st_uid != expected) {
+		(void)close(descriptor);
+		return SPOOL_WRONG_OWNER;
+	}
+
+	/* Reads the file through a stream. */
+	opened = fdopen(descriptor, "r");
+	if (opened == NULL) {
+		(void)close(descriptor);
+		return SPOOL_GONE;
+	}
+
+	/* Succeeded: the caller reads and closes the stream. */
+	*stream = opened;
+	return SPOOL_TRUSTED;
+}
+
+/* Logs that a spool entry was not read, and why. */
+static void
+spool_refuse(
+	const char *spool,
+	const char *name,
+	enum spool_verdict verdict,
+	const struct stat *status,
+	uid_t expected)
+{
+	const char *reason;
+
+	/* Names the reason in words. */
+	switch (verdict) {
+	case SPOOL_NOT_REGULAR:
+		reason = "not a regular file";
+		break;
+	case SPOOL_LINKED:
+		reason = "has more than one link";
+		break;
+	case SPOOL_WRITABLE:
+		reason = "writable by its group or others";
+		break;
+	case SPOOL_WRONG_OWNER:
+		reason = "not owned by the user it is named for";
+		break;
+	case SPOOL_REPLACED:
+		reason = "changed while it was opened";
+		break;
+	default:
+		reason = "unreadable";
+		break;
+	}
+
+	/* Logs the entry, whom it was for, and what it is. */
+	syslog(LOG_WARNING,
+	       "%s/%s ignored, %s (for uid %lu, owner %lu, mode %04lo)",
+	       spool,
+	       name,
+	       reason,
+	       (unsigned long)expected,
+	       (unsigned long)status->st_uid,
+	       (unsigned long)(status->st_mode & 07777));
+}
+
+/* Tells whether the previous pass refused this cron table unchanged. */
+static int
+refused_before(
+	const struct stat *status)
+{
+	size_t index;
+
+	/* Looks for the table among those refused last time. */
+	for (index = 0; index < refused_count; index++) {
+		if (refused_tables[index].device != status->st_dev)
+			continue;
+		if (refused_tables[index].inode != status->st_ino)
+			continue;
+		if (refused_tables[index].changed != status->st_ctime)
+			continue;
+
+		/* Found: it has been reported already. */
+		return 1;
+	}
+
+	/* Not found: the refusal is new. */
+	return 0;
+}
+
+/* Adds a cron table to the ones this pass refused. */
+static void
+refused_remember(
+	const struct stat *status)
+{
+	struct refused_table *table;
+
+	/* Leaves out a table there is no room for; the next pass reports it again. */
+	if (refused_next_count >= CRON_REFUSED_MAX)
+		return;
+
+	/* Records the table as it is now. */
+	table = &refused_next[refused_next_count];
+	table->device = status->st_dev;
+	table->inode = status->st_ino;
+	table->changed = status->st_ctime;
+	refused_next_count++;
 }
 
 /* Supports the stop operation. */

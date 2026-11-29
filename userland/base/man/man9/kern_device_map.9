@@ -1,0 +1,180 @@
+.TH KERN_DEVICE_MAP 9
+.SH NAME
+kern_device_map, kern_device_unmap, kern_firmware_map \- map device and firmware memory
+.SH SYNOPSIS
+.nf
+.B #include <kern/pmem.h>
+.PP
+.B #define KERN_PROT_NONE 0U
+.B #define KERN_PROT_READ 1U
+.B #define KERN_PROT_WRITE 2U
+.B #define KERN_PROT_EXEC 4U
+.B #define KERN_DEVICE_UNCACHED 0U
+.B #define KERN_DEVICE_WRITETHROUGH 1U
+.B #define KERN_DEVICE_WRITECOMBINE 2U
+.B #define KERN_DEVICE_READONLY 0x100U
+.B #define KERN_FIRMWARE_CACHED 0U
+.B #define KERN_FIRMWARE_UNCACHED 1U
+.PP
+.BI "int kern_device_map(uint64_t " address ", size_t " size ", unsigned " attributes ,
+.BI "    void **" mapped ");"
+.BI "int kern_device_unmap(void *" mapped ", size_t " size ");"
+.BI "int kern_firmware_map(uint64_t " address ", void *" mapped ", size_t " size ,
+.BI "    unsigned " protection ", unsigned " attributes ");"
+.fi
+.SH DESCRIPTION
+RAM is mapped at a fixed offset in the kernel half of every address space
+(see
+.BR kern_pmem (9)).
+The registers and memory of devices are not.
+A driver asks the kernel for a mapping of the physical range of a device and
+uses the address it receives with
+.BR kern_mmio (9)
+or, for memory such as a framebuffer, with ordinary loads and stores.
+.PP
+The functions may allocate page tables, so they are called in thread context,
+usually when a driver attaches, and not from an interrupt handler.
+The functions return 0 on success and a positive error number on failure, as
+described for
+.BR kern_pmem (9):
+the status of the HAL becomes
+.BR EINVAL ,
+.BR ENOMEM ,
+.BR EBUSY ,
+.B ENOTSUP
+or
+.BR EIO .
+.TP
+.B kern_device_map
+Maps the physical range of
+.I size
+bytes at
+.I address
+and stores in
+.I *mapped
+the kernel address to use.
+The kernel chooses the address.
+.I attributes
+selects one cache policy, optionally together with
+.BR KERN_DEVICE_READONLY :
+.RS
+.TP
+.B KERN_DEVICE_UNCACHED
+Accesses are not cached.
+This is the policy for registers.
+.TP
+.B KERN_DEVICE_WRITETHROUGH
+Writes go through the cache to the device.
+.TP
+.B KERN_DEVICE_WRITECOMBINE
+The processor may gather writes before they reach the device.
+It is for a linear aperture such as a framebuffer and is never used for
+registers.
+.TP
+.B KERN_DEVICE_READONLY
+Added to a policy for a view that the caller only reads, such as a firmware
+table or an option ROM.
+Without it the view is readable and writable.
+.RE
+.IP
+A mapping is never executable.
+.TP
+.B kern_device_unmap
+Ends the use of a mapping that
+.B kern_device_map
+made.
+.I mapped
+and
+.I size
+are the address that was returned and the size that was mapped.
+.TP
+.B kern_firmware_map
+Maps a range of firmware at the kernel address that the firmware was told.
+Firmware that goes on running under the kernel, such as the runtime services
+of UEFI, was given the kernel addresses of its ranges before the kernel
+started, so here the caller names
+.I mapped
+and the kernel does not choose it.
+.I address
+is the physical address and
+.I size
+the size.
+.I protection
+is the OR of
+.BR KERN_PROT_READ ,
+.BR KERN_PROT_WRITE ,
+and
+.B KERN_PROT_EXEC
+(for the code of the firmware), and
+.I attributes
+is
+.B KERN_FIRMWARE_CACHED
+or
+.BR KERN_FIRMWARE_UNCACHED .
+Use the second for the firmware's device ranges, such as its flash.
+The range must not be RAM that the kernel manages, and the mapping lasts as
+long as the kernel does: there is no function that removes it.
+A platform that has no window for firmware refuses the call.
+.SS Differences between platforms
+The ports differ in what they can provide; see
+.BR hal_space_map_device (9).
+A policy that the platform cannot give returns
+.BR ENOTSUP :
+on x86_64 this is
+.BR KERN_DEVICE_WRITETHROUGH ,
+on arm64
+.BR KERN_DEVICE_WRITECOMBINE ,
+and on riscv64 both of them.
+.SH RETURN VALUES
+0 on success; otherwise an error number.
+.SH ERRORS
+.TP
+.B EINVAL
+.I attributes
+has a bit that is not defined, or names a cache policy that is not one of the
+three; the size is 0, the range is beyond what the port can map, or
+.I mapped
+is null; for
+.BR kern_device_unmap ,
+the address was not given out by
+.BR kern_device_map ;
+for
+.BR kern_firmware_map ,
+.I attributes
+is neither of the two firmware values.
+.TP
+.B ENOTSUP
+The platform cannot provide the policy.
+.TP
+.B ENOMEM
+A page table for the mapping could not be allocated.
+.SH EXAMPLES
+Mapping the registers of a device and reading one of them:
+.PP
+.RS
+.nf
+.EX
+#include <kern/device-io.h>
+#include <kern/pmem.h>
+
+static int
+read_id(uint64_t base, uint32_t *id)
+{
+	void *registers;
+	int error;
+
+	error = kern_device_map(base, 0x1000, KERN_DEVICE_UNCACHED,
+	    &registers);
+	if (error != 0)
+		return error;
+
+	*id = kern_mmio_read32(registers);
+	return kern_device_unmap(registers, 0x1000);
+}
+.EE
+.fi
+.RE
+.SH SEE ALSO
+.BR kern_mmio (9),
+.BR kern_pmem (9),
+.BR hal_space_map_device (9)

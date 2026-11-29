@@ -1,0 +1,86 @@
+.TH HAL_MB 9
+.SH NAME
+hal_mb, hal_rmb, hal_wmb, hal_io_mb, hal_io_rmb, hal_io_wmb, hal_compiler_barrier \- memory barriers
+.SH SYNOPSIS
+.nf
+.B #include <hal/hal.h>
+.PP
+.B #define hal_compiler_barrier() __asm__ volatile("" ::: "memory")
+.PP
+.B void hal_mb(void);
+.B void hal_rmb(void);
+.B void hal_wmb(void);
+.B void hal_io_mb(void);
+.B void hal_io_rmb(void);
+.B void hal_io_wmb(void);
+.fi
+.SH DESCRIPTION
+A processor and the compiler may reorder memory accesses.
+These functions fix the order where the order matters: between processors
+that share data, and between the processor and a device.
+.TP
+.B hal_compiler_barrier
+A macro that stops the compiler from moving memory accesses across it.
+It generates no instruction and has no effect on the processor.
+.TP
+.B hal_mb
+Every load and store before the call is ordered before every load and
+store after it.
+.TP
+.B hal_rmb
+Every load before the call is ordered before every load after it.
+.TP
+.B hal_wmb
+Every store before the call is ordered before every store after it.
+.TP
+.B hal_io_mb, hal_io_rmb, hal_io_wmb
+The same three orderings, applied to accesses of devices (memory-mapped
+device registers) as well as of memory.
+.PP
+Each of the functions is also a compiler barrier.
+The accessors of
+.BR hal_mmio (9)
+include the barriers they need.
+.SS Implementation
+.TP
+x86_64
+.BR hal_mb ,
+.BR hal_rmb
+and
+.B hal_wmb
+are
+.BR mfence ,
+.B lfence
+and
+.BR sfence ;
+the
+.B hal_io_
+functions call them.
+.TP
+arm64
+.B dmb ish
+(full),
+.B dmb ishld
+(loads) and
+.B dmb ishst
+(stores); for devices
+.BR "dmb osh" ,
+.B dmb oshld
+and
+.BR "dmb oshst" .
+.TP
+riscv64
+.B fence rw,rw
+(full),
+.B fence r,r
+and
+.BR "fence w,w" ;
+for devices
+.BR "fence iorw,iorw" ,
+.B fence ir,ir
+and
+.BR "fence ow,ow" .
+.SH SEE ALSO
+.BR hal (9),
+.BR hal_mmio (9),
+.BR hal_cache (9)

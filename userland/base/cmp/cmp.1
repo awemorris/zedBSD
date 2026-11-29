@@ -1,0 +1,40 @@
+.TH CMP 1
+.SH NAME
+cmp \- compare two files byte by byte
+.SH SYNOPSIS
+\fBcmp\fR [\fB\-l\fR|\fB\-s\fR] [\fB\-i\fR \fIskip1\fR[:\fIskip2\fR]] [\fB\-n\fR \fIlimit\fR] \fIfile1\fR \fIfile2\fR [\fIskip1\fR [\fIskip2\fR]]
+.SH DESCRIPTION
+Compare the two files byte by byte and write the byte and line number of the first difference. If one file ends before the other, \fBcmp\fR reports \fBEOF\fR on the shorter. A \fIfile\fR of \fB\-\fR is standard input. The optional \fIskip1\fR and \fIskip2\fR operands give a number of bytes to skip at the start of each file.
+.SH OPTIONS
+.TP
+\fB\-l\fR, \fB\-\-verbose\fR
+Write the byte number and the two differing bytes (in octal) for every difference.
+.TP
+\fB\-s\fR, \fB\-\-silent\fR, \fB\-\-quiet\fR
+Write nothing; only set the exit status.
+.TP
+\fB\-i\fR \fIskip1\fR[:\fIskip2\fR]
+Skip this many bytes at the start of each file (the same number for both if only one is given).
+.TP
+\fB\-n\fR \fIlimit\fR
+Compare at most \fIlimit\fR bytes.
+.SH EXIT STATUS
+.TP
+0
+The files are identical.
+.TP
+1
+The files differ.
+.TP
+2
+An error occurred.
+.SH EXAMPLES
+Test whether two files are the same:
+.RS
+.EX
+cmp \-s a.bin b.bin && echo same
+.EE
+.RE
+.SH SEE ALSO
+.BR diff (1),
+.BR comm (1)

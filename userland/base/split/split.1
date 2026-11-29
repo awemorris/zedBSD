@@ -1,0 +1,42 @@
+.TH SPLIT 1
+.SH NAME
+split \- split a file into pieces
+.SH SYNOPSIS
+\fBsplit\fR [\fB\-l\fR \fIline_count\fR] [\fB\-a\fR \fIsuffix_length\fR] [\fIfile\fR [\fIname\fR]]
+.br
+\fBsplit\fR \fB\-b\fR \fIn\fR[\fBk\fR|\fBm\fR] [\fB\-a\fR \fIsuffix_length\fR] [\fIfile\fR [\fIname\fR]]
+.SH DESCRIPTION
+Write the input, \fIfile\fR or standard input, to files named \fIname\fR (\fBx\fR by default) followed by a suffix of \fIsuffix_length\fR lower\-case letters (2 by default): \fBaa\fR, \fBab\fR, ... \fBzz\fR. Each file holds \fIline_count\fR lines (1000 by default), or with \fB\-b\fR, a number of bytes. An empty input makes no file. When the suffixes run out, \fBsplit\fR stops with an error and keeps the files already written.
+.PP
+A byte count may have a unit: \fBk\fR (1024) and \fBm\fR, and, as extensions, \fBK\fR, \fBM\fR, \fBG\fR and so on (powers of 1024), \fBKB\fR, \fBMB\fR and so on (powers of 1000), \fBKiB\fR, and \fBb\fR (512). Options may follow operands unless POSIXLY_CORRECT is set.
+.SH OPTIONS
+.TP
+\fB\-l\fR \fIline_count\fR
+Lines per file.
+.TP
+\fB\-b\fR \fIn\fR
+Bytes per file.
+.TP
+\fB\-a\fR \fIsuffix_length\fR
+The length of the suffix.
+.TP
+\fB\-d\fR, \fB\-\-numeric\-suffixes\fR[\fB=\fR\fIfrom\fR]
+Use digits for the suffix, counting from \fIfrom\fR.
+.TP
+\fB\-\-additional\-suffix=\fR\fIstring\fR
+Put \fIstring\fR after the suffix.
+.TP
+\fB\-\-verbose\fR
+Write the name of each piece.
+.SH EXIT STATUS
+0 on success, nonzero on an error.
+.SH EXAMPLES
+Pieces of one megabyte:
+.RS
+.EX
+split \-b 1m big.img part.
+.EE
+.RE
+.SH SEE ALSO
+.BR cat (1),
+.BR csplit (1)

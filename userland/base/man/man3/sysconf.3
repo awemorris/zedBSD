@@ -1,0 +1,146 @@
+.TH SYSCONF 3
+.SH NAME
+sysconf \- get configuration information at run time
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <unistd.h>
+.PP
+.BI "long sysconf(int " name );
+.fi
+.SH DESCRIPTION
+.B sysconf
+returns the value of the system limit or option named by
+.IR name .
+The names and their values on zedBSD are:
+.TP
+.BR _SC_PAGE_SIZE ", " _SC_PAGESIZE
+The size of a page of memory of a user process.
+.TP
+.B _SC_OPEN_MAX
+The soft limit
+.B RLIMIT_NOFILE
+of the process, as
+.BR getrlimit (2)
+reports it.
+.TP
+.B _SC_CLK_TCK
+100, the number of clock ticks per second used by
+.BR times (2).
+.TP
+.B _SC_NPROCESSORS_CONF
+The number of processors, from the
+.B hw.ncpu
+sysctl.
+.TP
+.B _SC_NPROCESSORS_ONLN
+The number of processors that are online, from the
+.B hw.ncpuonline
+sysctl.
+.TP
+.B _SC_ARG_MAX
+.B ARG_MAX
+of
+.IR <limits.h> .
+.TP
+.B _SC_CHILD_MAX
+64.
+.TP
+.B _SC_STREAM_MAX
+32.
+.TP
+.B _SC_IOV_MAX
+.B IOV_MAX
+(16).
+.TP
+.B _SC_TTY_NAME_MAX
+.BR PATH_MAX .
+.TP
+.B _SC_GETPW_R_SIZE_MAX
+1024.
+.TP
+.B _SC_GETGR_R_SIZE_MAX
+The size of the largest account record that the group functions return.
+.TP
+.B _SC_THREAD_KEYS_MAX
+32.
+.TP
+.B _SC_THREAD_DESTRUCTOR_ITERATIONS
+4.
+.TP
+.B _SC_THREAD_STACK_MIN
+65536.
+.TP
+.B _SC_THREAD_THREADS_MAX
+64.
+.TP
+.B _SC_SEM_NSEMS_MAX
+64.
+.TP
+.B _SC_SEM_VALUE_MAX
+2147483647.
+.TP
+.B _SC_MQ_OPEN_MAX
+16.
+.TP
+.B _SC_MQ_PRIO_MAX
+32.
+.TP
+.B _SC_RTSIG_MAX
+The number of real-time signals,
+.B SIGRTMAX
+\- \fBSIGRTMIN\fP + 1.
+.TP
+.B _SC_SIGQUEUE_MAX
+.B SIGQUEUE_MAX
+of
+.IR <limits.h> .
+.PP
+The following names give the value of the matching macro of the standards,
+that tells whether the option is provided:
+.BR _SC_JOB_CONTROL ,
+.BR _SC_THREADS ,
+.BR _SC_THREAD_PROCESS_SHARED ,
+.BR _SC_REALTIME_SIGNALS ,
+.BR _SC_SHARED_MEMORY_OBJECTS ,
+.BR _SC_SEMAPHORES ,
+.BR _SC_MESSAGE_PASSING ,
+.BR _SC_DEVICE_CONTROL ,
+.BR _SC_TIMERS ,
+.BR _SC_VERSION ,
+.BR _SC_2_VERSION ,
+.B _SC_XOPEN_VERSION
+and
+.BR _SC_XOPEN_UNIX .
+.SH RETURN VALUE
+The value, or \-1 on failure.
+.SH ERRORS
+.TP
+.B EINVAL
+.I name
+is not one of the names above.
+.PP
+If
+.BR getrlimit (2)
+or the sysctl fails for
+.B _SC_OPEN_MAX
+or one of the
+.B _SC_NPROCESSORS
+names, \-1 is returned and
+.I errno
+keeps the value that the lower call set.
+.SH STANDARDS
+POSIX.1-2008.
+.SH NOTES
+Only the names above are known; for example
+.B _SC_PHYS_PAGES
+fails with
+.BR EINVAL .
+Most of the limits are fixed values in the library and need not be equal to
+the limit that the kernel enforces.
+.SH SEE ALSO
+.BR getrlimit (2),
+.BR sysctl (2),
+.BR confstr (3),
+.BR pathconf (3)

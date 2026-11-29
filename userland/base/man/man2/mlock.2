@@ -1,0 +1,62 @@
+.TH MLOCK 2
+.SH NAME
+mlock, munlock \- lock and unlock pages of the address space
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <sys/mman.h>
+.PP
+.BI "int mlock(const void *" addr ", size_t " len );
+.BI "int munlock(const void *" addr ", size_t " len );
+.fi
+.SH DESCRIPTION
+.B mlock
+marks the pages that contain the range of
+.I len
+bytes at
+.I addr
+as locked.
+Every page of the range is brought into memory by taking a page fault, so
+a page of a file mapping is read.
+.B munlock
+removes the mark and does not read any pages.
+.PP
+.I addr
+need not be page aligned; it is rounded down to a page boundary and the
+end of the range is rounded up.
+A
+.I len
+of 0 does nothing and succeeds.
+The whole range must be mapped and accessible: unmapped pages, guard pages
+and pages with the protection
+.B PROT_NONE
+are errors.
+.SH RETURN VALUE
+On success, 0 is returned.
+On failure, \-1 is returned and
+.I errno
+is set.
+.SH ERRORS
+.TP
+.B EINVAL
+The process has no address space.
+.TP
+.B ENOMEM
+The range overflows or lies outside the user address range;
+or it contains an unmapped page, a guard page or a
+.B PROT_NONE
+page;
+or a page could not be read in by a page fault (only for
+.BR mlock );
+or a region of the range disappeared while it was processed.
+.SH STANDARDS
+POSIX.1-2008.
+.SH NOTES
+There is no permission check and no limit such as
+.BR RLIMIT_MEMLOCK .
+.SH SEE ALSO
+.BR mmap (2),
+.BR munmap (2),
+.BR mprotect (2),
+.BR madvise (2)

@@ -1,0 +1,34 @@
+.TH MAILER 1
+.SH NAME
+mailer \- mail client of the desktop
+.SH SYNOPSIS
+\fBmailer\fR [\fB\-\-width=\fR\fIn\fR] [\fB\-\-height=\fR\fIn\fR] [\fB\-\-timeout\-s=\fR\fIn\fR]
+.SH DESCRIPTION
+\fBmailer\fR reads and sends mail with IMAP and SMTP accounts, in a window of the desktop. The File menu has New Message (\fBCtrl+N\fR), Get Mail, Add Account and Quit (\fBCtrl+Q\fR); the Message menu has Send, Reply, Reply All, Forward, Archive and Delete. The accounts are read at the start; a thread gets the mail of each (a new account's right after its sign\-in) and waits for new mail. A new message is announced as a notification, and its sign\-in code is told to the compositor, which tells the readers that the user allows (the browser, when the setting \fBmail.codes.browser\fR of the desktop is on). A message in the Trash is deleted for good. Edit Account changes or removes an account (its new settings are tried first). A server whose certificate does not verify is named with its fingerprint, and the user may trust it (the fingerprint is kept with the account). The messages are held in memory while the program runs; the words of a message are never written to the log.
+.SH OPTIONS
+.TP
+\fB\-\-width=\fR\fIn\fR, \fB\-\-height=\fR\fIn\fR
+The size of the window (default 1180x740).
+.TP
+\fB\-\-timeout\-s=\fR\fIn\fR
+Close the window after this many seconds, as if it were closed. It is for tests.
+.SH FILES
+.TP
+~/.config/keiland/mailer.conf
+The accounts, except the passwords: an \fBaccount\fR line starts each account, and \fBkey=value\fR lines follow (\fBname\fR, \fBaddress\fR, \fBuser\fR, \fBimap\fR, \fBsmtp\fR, and \fBimap_pin\fR and \fBsmtp_pin\fR for the certificates the user trusts although they do not verify).
+.TP
+~/.config/keiland/mailer\-accounts
+The passwords, one line \fBaddress\fR\fITAB\fR\fBpassword\fR for each account, in plain text, readable only by the owner (mode 0600).
+.SH EXIT STATUS
+.TP
+0
+The window was closed.
+.TP
+1
+The application could not be started.
+.TP
+2
+The usage was wrong.
+.SH SEE ALSO
+.BR browser (1),
+.BR settings (1)

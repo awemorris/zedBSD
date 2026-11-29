@@ -1,0 +1,107 @@
+.TH PTHREAD_CANCEL 3
+.SH NAME
+pthread_cancel, pthread_setcancelstate, pthread_setcanceltype, pthread_testcancel \- thread cancellation
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <pthread.h>
+.PP
+.BI "int pthread_cancel(pthread_t " thread );
+.BI "int pthread_setcancelstate(int " state ", int *" oldstate );
+.BI "int pthread_setcanceltype(int " type ", int *" oldtype );
+.BI "void pthread_testcancel(void);"
+.fi
+.SH DESCRIPTION
+.B pthread_cancel
+requests the cancellation of
+.IR thread .
+The request is recorded and the target thread is interrupted.
+The target acts on it at its next cancellation point, if cancellation is enabled for it, by calling
+.BR pthread_exit (3)
+with
+.BR PTHREAD_CANCELED ;
+cleanup handlers and thread-specific data destructors are run as for any
+.BR pthread_exit .
+If
+.I thread
+is the calling thread, the cancellation is acted on at once when it is enabled.
+.PP
+.B pthread_setcancelstate
+sets the cancelability state of the calling thread to
+.B PTHREAD_CANCEL_ENABLE
+or
+.BR PTHREAD_CANCEL_DISABLE
+and stores the previous state in
+.IR *oldstate ,
+unless
+.I oldstate
+is NULL.
+.PP
+.B pthread_setcanceltype
+sets the cancelability type to
+.B PTHREAD_CANCEL_DEFERRED
+or
+.B PTHREAD_CANCEL_ASYNCHRONOUS
+and stores the previous type in
+.IR *oldtype ,
+unless
+.I oldtype
+is NULL.
+.PP
+.B pthread_testcancel
+is a cancellation point that does nothing else: if cancellation is enabled and a request is pending, the thread terminates.
+It returns normally otherwise.
+.PP
+The cancellation points are
+.BR pthread_testcancel ,
+the condition variable waits
+.RB ( pthread_cond_wait (3),
+.BR pthread_cond_timedwait (3),
+.BR pthread_cond_clockwait (3)),
+.BR pthread_join (3),
+the semaphore waits and message queue transfers that are described as cancellation points on their pages,
+and the entry of the library's
+.BR read (2)
+and
+.BR write (2).
+Waits for mutexes, read-write locks, barriers and spin locks are not cancellation points.
+.SH RETURN VALUE
+.BR pthread_cancel ,
+.B pthread_setcancelstate
+and
+.B pthread_setcanceltype
+return 0 on success and an error number on failure.
+They do not set
+.IR errno .
+.B pthread_testcancel
+returns no value, and does not return at all when it acts on a cancellation request.
+.SH ERRORS
+.TP
+.B ESRCH
+.RB ( pthread_cancel )
+.I thread
+is not a thread of the calling process.
+.TP
+.B EINVAL
+.RB ( pthread_setcancelstate )
+.I state
+is neither of the two states.
+.TP
+.B EINVAL
+.RB ( pthread_setcanceltype )
+.I type
+is neither of the two types.
+.SH STANDARDS
+POSIX.1-2008.
+.SH NOTES
+Asynchronous cancellation is only approximated: when the type is set to
+.BR PTHREAD_CANCEL_ASYNCHRONOUS ,
+or the state is set to
+.B PTHREAD_CANCEL_ENABLE
+while the type is asynchronous, a pending request is acted on at once;
+but a thread is never cancelled at an arbitrary instruction.
+.SH SEE ALSO
+.BR pthread_exit (3),
+.BR pthread_cleanup_push (3),
+.BR pthread_create (3)

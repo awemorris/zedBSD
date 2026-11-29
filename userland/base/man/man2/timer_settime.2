@@ -1,0 +1,139 @@
+.TH TIMER_SETTIME 2
+.SH NAME
+timer_settime, timer_gettime, timer_getoverrun \- arm, query and examine a per-process timer
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <time.h>
+.PP
+.BI "int timer_settime(timer_t " timerid ", int " flags ", const struct itimerspec *" value ", struct itimerspec *" ovalue );
+.BI "int timer_gettime(timer_t " timerid ", struct itimerspec *" value );
+.BI "int timer_getoverrun(timer_t " timerid );
+.fi
+.SH DESCRIPTION
+These calls work on a timer made by
+.BR timer_create (2).
+.PP
+.B timer_settime
+sets the expiration of the timer
+.IR timerid .
+In
+.IR value ,
+.I it_value
+is the time of the first expiration, and 0 stops the timer;
+.I it_interval
+is the period of the later expirations, and 0 means that the timer expires
+only once.
+Both
+.IR "struct timespec" s
+must have a non-negative
+.I tv_sec
+and a
+.I tv_nsec
+from 0 to 999999999.
+.I value
+must not be NULL.
+.PP
+.I flags
+is either 0, and
+.I it_value
+is a time from now, or
+.BR TIMER_ABSTIME ,
+and
+.I it_value
+is a time on the clock of the timer.
+No other bit is accepted.
+An absolute time in the past makes the timer expire at the next clock tick.
+.PP
+If
+.I ovalue
+is not NULL, the previous setting is stored there: the time that was left
+before the next expiration (0 if the timer was stopped) and the period.
+.PP
+Setting a timer sets its overrun count to 0.
+.PP
+.B timer_gettime
+stores in
+.I value
+the time left before the next expiration, 0 if the timer is stopped, and the
+period.
+.I value
+must not be NULL.
+.PP
+.B timer_getoverrun
+returns the overrun count of the timer, the number of expirations that
+happened while the previous notification was still not delivered, as
+counted for the last notification that was delivered.
+The count does not go above
+.BR INT_MAX .
+.SH RETURN VALUE
+On success,
+.B timer_settime
+and
+.B timer_gettime
+return 0, and
+.B timer_getoverrun
+returns the overrun count, which is 0 or more.
+On failure, \-1 is returned and
+.I errno
+is set.
+.SH ERRORS
+.TP
+.B EFAULT
+.I value
+cannot be read or written, or
+.I ovalue
+cannot be written.
+When
+.B timer_settime
+fails for
+.IR ovalue ,
+the timer has already taken the new setting.
+.TP
+.B EINVAL
+.I timerid
+is not a valid timer of the calling process;
+.I value
+is NULL;
+.I flags
+has an unknown bit; or a
+.I struct timespec
+is not valid.
+.TP
+.B EOVERFLOW
+For
+.BR timer_settime ,
+the time does not fit in the counter of the clock.
+.SH STANDARDS
+POSIX.1-2008.
+.SH NOTES
+Times are counted in clock ticks and the values are rounded up to a tick, so
+the precision of the timer is one tick; the times returned by
+.B timer_gettime
+and
+.B ovalue
+are rounded in the same way.
+.PP
+A
+.B CLOCK_REALTIME
+timer set with
+.B TIMER_ABSTIME
+is counted in nanoseconds of real time and is adjusted when the clock is
+set with
+.BR clock_settime (2).
+The other timers count in ticks of the monotonic clock.
+For an absolute
+.B CLOCK_MONOTONIC
+timer, the value is a time since boot.
+.PP
+Expirations are processed on the tick of the first CPU.
+.PP
+Expirations that happen while a notification has not yet been delivered are
+added to the overrun count when the notification completes.
+.SH SEE ALSO
+.BR timer_create (2),
+.BR clock_gettime (2),
+.BR getitimer (2),
+.BR nanosleep (2),
+.BR sigaction (2)

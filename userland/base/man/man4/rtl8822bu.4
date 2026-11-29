@@ -1,0 +1,73 @@
+.TH RTL8822BU 4
+.SH NAME
+rtl8822bu \- Realtek RTL8822BU USB Wi-Fi adapters
+.SH SYNOPSIS
+.B CONFIG_DRIVER_USB_RTL8822BU=y
+.PP
+The driver needs the USB host driver, the network core,
+.BR net (4),
+the Ethernet layer,
+.BR ethernet (4),
+and the Wi-Fi core,
+.BR wifi (4).
+There are no device nodes.
+.SH DESCRIPTION
+The driver supports USB Wi-Fi adapters with the Realtek RTL8822BU chip.
+Only two products are matched, both with the USB vendor 0x2357:
+.IP \(bu 2
+product 0x012e, release 0x0210 (the TP-Link Archer T3U Nano);
+.IP \(bu 2
+product 0x0138, release 0x0210 for USB 2 and release 0x0300 for USB 3 (the
+TP-Link Archer T3U Plus).
+.PP
+The driver attaches to interface number 0 of the device, which must be of the
+vendor-specific class 0xff, subclass 0xff and protocol 0xff.
+Adapters with the same chip and another vendor or product number are not
+matched.
+.PP
+The driver is a SoftMAC driver: it gives 802.11 frames to the Wi-Fi core and
+the Wi-Fi core runs the scan, the connection and the WPA2 handshakes; see
+.BR wifi (4)
+for the ioctl requests and the limits of the connection.
+The network interface is named
+.BR wlan0 ,
+.BR wlan1 ,
+and so on, taking the first free name.
+The MTU is 1500.
+The hardware address is read from the adapter.
+.PP
+The adapter needs a firmware file, which the driver reads from the root file
+system when the interface is opened (the flag
+.B IFF_UP
+set with
+.BR ifconfig (8)
+or
+.BR wifi (8)).
+The file must have the exact size of the supported version, 161240 bytes, and a
+valid structure; otherwise the interface fails to open.
+.PP
+A scan covers 15 channels: the 2.4 GHz channels 1 to 11, and the 5 GHz
+channels 36, 40, 44 and 48.
+.SH FILES
+.TP
+.B /lib/firmware/rtw88/rtw8822b_fw.bin
+The firmware of the adapter.
+.SH DIAGNOSTICS
+The messages begin with
+.BR usb-rtl8822bu: .
+.TP
+.B wlanN mac=xx:xx:xx:xx:xx:xx cut=%u rfe=%u usb=%s bulk=%u country=%02x%02x plan=%02x rf-board=%02x pre-radio
+The adapter was attached.
+The line gives the hardware address and the board data that the adapter holds.
+.TP
+.B control-error reg=%04x width=%u write=%u actual=%u error=%d
+A register access over USB failed.
+.TP
+.B tx-report-missing expired=%u total=%u recovery=%u
+The adapter did not report the result of a frame that was sent.
+.SH SEE ALSO
+.BR wifi (4),
+.BR net (4),
+.BR ethernet (4),
+.BR wifi (8),
+.BR networkd (8)

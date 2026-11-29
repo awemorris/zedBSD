@@ -1,0 +1,47 @@
+.TH CSPLIT 1
+.SH NAME
+csplit \- split a file by context
+.SH SYNOPSIS
+\fBcsplit\fR [\fB\-ks\fR] [\fB\-f\fR \fIprefix\fR] [\fB\-n\fR \fInumber\fR] \fIfile\fR \fIarg\fR...
+.SH DESCRIPTION
+Cut \fIfile\fR, or standard input if it is \fB\-\fR, into pieces named \fIprefix\fR (\fBxx\fR by default) followed by a number of \fInumber\fR digits (2 by default). Each \fIarg\fR ends a piece:
+.SH OPTIONS
+.TP
+\fB\-f\fR \fIprefix\fR
+The prefix of the file names.
+.TP
+\fB\-n\fR \fInumber\fR
+The number of digits of the suffix.
+.TP
+\fB\-k\fR
+Keep the pieces when an error occurs.
+.TP
+\fB\-s\fR
+Do not write the sizes of the pieces.
+.SH OPERANDS
+.TP
+\fB/\fR\fIrexp\fR\fB/\fR[\fIoffset\fR]
+Before the next line that the basic regular expression matches, moved by \fIoffset\fR lines.
+.TP
+\fB%\fR\fIrexp\fR\fB%\fR[\fIoffset\fR]
+The same, but the lines before it are skipped, not written.
+.TP
+\fIline_no\fR
+Before that line.
+.TP
+\fB{\fR\fInum\fR\fB}\fR
+The previous \fIarg\fR \fInum\fR more times; a line number repeats at multiples of itself.
+.SH NOTES
+A regular expression is searched from the line after the one the last piece ended before, or from the first line at the start. What is left after the last \fIarg\fR is the last piece. The size of each piece is written unless \fB\-s\fR is given. On an error the rest of the input is written as a piece, the pieces are removed unless \fB\-k\fR is given, and \fBcsplit\fR fails.
+.SH EXIT STATUS
+0 on success, nonzero on an error.
+.SH EXAMPLES
+Split a file before line 100 and before each line of "END":
+.RS
+.EX
+csplit data.txt 100 '/^END/'
+.EE
+.RE
+.SH SEE ALSO
+.BR split (1),
+.BR sed (1)

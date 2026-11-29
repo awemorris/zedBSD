@@ -1,0 +1,126 @@
+.TH TSEARCH 3
+.SH NAME
+tsearch, tfind, tdelete, twalk \- binary search tree routines
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <search.h>
+.PP
+.BI "void *tsearch(const void *" key ", void **" rootp ,
+.BI "    int (*" compar ")(const void *, const void *));"
+.BI "void *tfind(const void *" key ", void *const *" rootp ,
+.BI "    int (*" compar ")(const void *, const void *));"
+.BI "void *tdelete(const void *" key ", void **" rootp ,
+.BI "    int (*" compar ")(const void *, const void *));"
+.BI "void twalk(const void *" root ", void (*" action ")(const void *, VISIT, int));"
+.fi
+.SH DESCRIPTION
+These functions manage a binary search tree.
+The tree holds only pointers to the keys, which the caller owns.
+The variable that
+.I rootp
+points to holds the root of the tree; it must be NULL for an empty tree.
+.I compar
+compares two keys and returns a value less than, equal to, or greater
+than 0.
+.PP
+.B tsearch
+looks for
+.I key
+in the tree.
+If there is an equal key, the node of that key is returned.
+Otherwise a new node is allocated, inserted as a leaf, and returned.
+.PP
+.B tfind
+looks for
+.I key
+and returns its node, or NULL if there is none.
+The tree is not changed.
+.PP
+.B tdelete
+removes the node of
+.IR key .
+A node with at most one child is replaced by that child.
+A node with two children takes the key of the leftmost node of its right
+subtree, and that node is removed.
+The node is freed; the key is not.
+.PP
+A node pointer returned by these functions can be read as a pointer to
+the pointer to the key (the key is the first member of the node).
+.PP
+.B twalk
+visits the tree depth first, starting at
+.IR root ,
+which is a node pointer such as the one
+.B tsearch
+returned, or the value stored in the variable at
+.IR rootp .
+For each node,
+.I action
+is called with the node, a
+.B VISIT
+value and the depth of the node, where the root has depth 0.
+A node without children is reported once with
+.BR leaf .
+Any other node is reported three times:
+.B preorder
+before its left subtree,
+.B postorder
+between the subtrees, and
+.B endorder
+after its right subtree, also when one of the subtrees is missing.
+If
+.I root
+or
+.I action
+is NULL, nothing is done.
+.SH RETURN VALUE
+.B tsearch
+returns a pointer to the found or new node, or NULL if memory could not
+be allocated or an argument was invalid.
+.PP
+.B tfind
+returns a pointer to the node, or NULL if the key was not found.
+.PP
+.B tdelete
+returns the pointer to the parent of the removed node, or the new root of
+the tree if the removed node was the root.
+It returns NULL if the key was not found or an argument is NULL.
+It also returns NULL when the removed node was the root and the tree has
+become empty.
+.PP
+.B twalk
+returns no value.
+.SH ERRORS
+.TP
+.B EINVAL
+.I rootp
+or
+.I compar
+is NULL for
+.BR tsearch .
+.TP
+.B ENOMEM
+Memory for a new node could not be allocated by
+.BR tsearch .
+.PP
+.B tfind ,
+.B tdelete
+and
+.B twalk
+do not set
+.IR errno .
+.SH STANDARDS
+POSIX.1-2008 (XSI).
+.SH NOTES
+The tree is not balanced and does not rotate.
+Keys inserted in order produce a degenerate tree, and the operations take time
+proportional to the number of nodes.
+.PP
+.B twalk
+uses a recursion as deep as the tree.
+.SH SEE ALSO
+.BR hsearch (3),
+.BR lsearch (3),
+.BR bsearch (3)

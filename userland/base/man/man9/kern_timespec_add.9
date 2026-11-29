@@ -1,0 +1,88 @@
+.TH KERN_TIMESPEC_ADD 9
+.SH NAME
+kern_timespec_add, kern_timespec_validate, kern_timespec_normalize, kern_timespec_sub, kern_timespec_compare \- arithmetic on times
+.SH SYNOPSIS
+.nf
+.B #include <kern/clock.h>
+.PP
+.B struct kern_timespec {
+.B "	int64_t tv_sec;"
+.B "	int32_t tv_nsec;"
+.B };
+.PP
+.BI "int kern_timespec_validate(const struct timespec *" value ");"
+.BI "int kern_timespec_normalize(struct kern_timespec *" value ");"
+.BI "int kern_timespec_add(const struct kern_timespec *" a ", const struct kern_timespec *" b ", struct kern_timespec *" result ");"
+.BI "int kern_timespec_sub(const struct kern_timespec *" a ", const struct kern_timespec *" b ", struct kern_timespec *" result ");"
+.BI "int kern_timespec_compare(const struct kern_timespec *" a ", const struct kern_timespec *" b ");"
+.fi
+.SH DESCRIPTION
+These functions work on a time given as seconds and nanoseconds.
+A
+.B struct kern_timespec
+has a signed 64-bit count of seconds and a 32-bit count of nanoseconds.
+A time is
+.I normalized
+when its nanoseconds are from 0 to 999999999.
+The functions do not sleep, take no lock and may be called from any context.
+Those that can fail return 0, or a positive error number.
+.TP
+.B kern_timespec_validate
+Checks a time that came from a user program, in the form
+.BR "struct timespec" .
+Returns 0 if it is valid: not null, not negative in its seconds, and
+normalized; otherwise
+.BR EINVAL .
+.TP
+.B kern_timespec_normalize
+Moves whole seconds out of the nanoseconds of
+.IR value ,
+so that the nanoseconds fall in the range, and adds them to the seconds,
+whatever the sign.
+Returns 0;
+.B EINVAL
+if
+.I value
+is null;
+.B EOVERFLOW
+if the seconds cannot take the carry.
+.TP
+.B kern_timespec_add
+Stores
+.I a
+plus
+.I b
+at
+.IR result ,
+normalized.
+.TP
+.B kern_timespec_sub
+Stores
+.I a
+minus
+.I b
+at
+.IR result ,
+normalized.
+.PP
+Both return 0;
+.B EINVAL
+if an argument is null;
+.B EOVERFLOW
+if the seconds overflow.
+.B kern_timespec_add
+and
+.B kern_timespec_sub
+expect normalized operands.
+.TP
+.B kern_timespec_compare
+Compares two normalized times.
+Returns \-1 if
+.I a
+is earlier than
+.IR b ,
+1 if it is later, and 0 if they are equal.
+Neither argument may be null.
+.SH SEE ALSO
+.BR clock (9),
+.BR kern_ms_to_ticks (9)

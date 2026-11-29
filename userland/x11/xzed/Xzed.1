@@ -1,0 +1,99 @@
+.TH XZED 1
+.SH NAME
+Xzed \- a small local X11 server
+.SH SYNOPSIS
+.B Xzed
+.RB [ :0 ]
+.RB [ \-\-size
+.IR width x height ]
+.RB [ \-\-depth
+.RB { 4 | 8 | 24 | 32 }]
+.RB [ \-\-
+.I command
+.RI [ argument ...]]
+.SH DESCRIPTION
+.B Xzed
+is a small X11 server that draws directly on the machine's graphics device,
+.BR /dev/graphics ,
+and reads input from the devices in
+.BR /dev/input .
+It speaks the X11 core protocol to clients over a local socket.
+It needs a graphics device that can flush, draw glyphs and blit RGB24
+data; it fails otherwise.
+.PP
+The server has one display,
+.BR :0 ,
+whose socket is
+.BR /tmp/.X11\-unix/X0 .
+The directory is created if it is missing and a stale socket is removed.
+Up to 8 clients may be connected at one time; further connections are
+closed at once.
+.PP
+When a
+.I command
+follows
+.BR \-\- ,
+the server starts it once it is ready, as the first client, by executing the
+given path with the server's environment (the path is not searched for).
+Clients of this system's X11 library connect to
+.B /tmp/.X11\-unix/X0
+whatever
+.B DISPLAY
+holds.
+The server runs until it is stopped with
+.B SIGINT
+or
+.BR SIGTERM ,
+or until the input devices fail.
+.SH OPTIONS
+.TP
+.B :0
+The display name.
+It is accepted and ignored; the server always serves display 0.
+.TP
+.BI \-\-size " width" x height
+The largest screen size to use.
+The largest mode the graphics device offers that is not bigger than this is
+chosen.
+Without the option the device's largest mode is used.
+.TP
+.BI \-\-depth " bits"
+The preferred color depth: 4, 8, 24 or 32 (default 24).
+If no mode has that depth, another is used.
+.TP
+.B \-\-
+Ends the options.
+The words after it are a command to run.
+.SH FILES
+.TP
+.B /dev/graphics
+The graphics device.
+.TP
+.B /dev/input
+The input devices.
+.TP
+.B /tmp/.X11\-unix/X0
+The socket that clients connect to.
+.SH EXIT STATUS
+.TP
+.B 0
+The server was stopped normally.
+.TP
+.B 1
+The server could not start, for example because the graphics device could
+not be opened or lacks a needed capability.
+.TP
+.B 2
+The command line was invalid.
+.SH EXAMPLES
+Start the server and a client in it:
+.PP
+.RS
+.EX
+Xzed \-\-size 1280x720 \-\- /bin/zterm
+.EE
+.RE
+.SH SEE ALSO
+.BR zwm (1),
+.BR zterm (1),
+.BR zshell (1)

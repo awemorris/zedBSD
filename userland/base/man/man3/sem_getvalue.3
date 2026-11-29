@@ -1,0 +1,36 @@
+.TH SEM_GETVALUE 3
+.SH NAME
+sem_getvalue \- get the value of a semaphore
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <semaphore.h>
+.PP
+.BI "int sem_getvalue(sem_t *" sem ", int *" sval );
+.fi
+.SH DESCRIPTION
+.B sem_getvalue
+stores the current value of the semaphore
+.I sem
+in
+.IR *sval .
+The value is never negative, even when threads are waiting.
+.SH RETURN VALUE
+The function returns 0 on success and \-1 on failure, in which case
+.I errno
+is set.
+.SH ERRORS
+.TP
+.B EINVAL
+.I sem
+or
+.I sval
+is NULL, or
+.I sem
+is not an initialized semaphore.
+.SH STANDARDS
+POSIX.1-2008.
+.SH SEE ALSO
+.BR sem_init (3),
+.BR sem_wait (3)

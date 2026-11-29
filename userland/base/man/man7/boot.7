@@ -1,0 +1,137 @@
+.TH BOOT 7
+.SH NAME
+boot \- how the system starts
+.SH DESCRIPTION
+This page follows a start of an x86_64 machine with UEFI, the common case.
+Other machines differ in the first steps, and the later steps are the same.
+.SS The loader
+The firmware starts the boot loader from the EFI system partition.
+The loader looks on the disk it was started from for the volume that holds
+.I zedbsd.cfg
+(see
+.BR zedbsd.cfg (5)).
+It reads the kernel that
+.B kernel=
+names, together with the rest of the file, which becomes the string of
+boot parameters of the kernel.
+Then it chooses a display mode, draws the boot logo, loads the kernel, takes
+the memory map from the firmware, leaves the firmware services, builds the
+first page tables and enters the kernel.
+.PP
+Two keys held while the loader runs change the parameters:
+.TP
+.B Ctrl
+Removes
+.B kmsg=
+and
+.B logo=
+and adds
+.BR kmsg=console :
+the kernel's messages are shown on the screen, and
+.BR init (8)
+starts the services in the order of their dependencies alone.
+.TP
+.B Shift
+Adds
+.BR login=console :
+the login is the console's, not the graphical one.
+.SS The kernel
+The machine-dependent start-up code sets up the console, the processors, the
+paging, the interrupts, the system call entry, the timer and the platform
+tables, and calls the kernel proper.
+The kernel checks what the loader handed over, starts its clocks, random
+number source and the other processors, and starts a worker thread.
+The worker finds the devices, reads the boot parameters (when they are wrong
+it stays idle), starts the file system layer, mounts the root, and starts
+the first program.
+.PP
+The first program is the one named by the boot parameter
+.BR init= ,
+and
+.I /sbin/init
+when none is named.
+.B init=/bin/sh
+starts a shell instead, for repair.
+.PP
+The kernel mounts the memory file systems
+.IR /tmp ,
+.I /run
+and
+.IR /dev/shm
+(also seen as
+.IR /shm ),
+and the device file system
+.IR /dev ,
+before the first program runs.
+.SS init
+.BR init (8)
+mounts the file systems in
+.IR /etc/fstab ,
+reads
+.IR /etc/rc.conf ,
+and starts the services; see
+.BR service (7).
+.SS The login
+On the console the service
+.B getty_console
+runs
+.BR "getty console" ,
+which opens
+.I /dev/console
+and starts
+.BR login (1).
+.BR login (1)
+starts the shell named in the account
+.RB ( /bin/sh
+when there is none), with
+.BR HOME ,
+.BR USER ,
+.BR LOGNAME ,
+.BR SHELL
+and
+.B PATH
+set to
+.BR /bin:/sbin:/usr/bin .
+.PP
+With
+.B login=graphical
+the service
+.B greeter
+replaces the console's
+.BR getty .
+It runs
+.BR sessiond (8),
+which gives the display and the input devices to the user at the seat, runs
+the greeter that asks for the user's name and password, checks the answer
+and starts the user's session; see
+.BR keiland (7).
+When the graphical login cannot be kept up, the console's login takes over.
+This happens when there is no display or no greeter, when six greeters in a
+row fail, or when the failing greeters have held the screen for 90 seconds.
+.SS Reading the parameters
+A running system tells the values of
+.B kmsg
+and
+.B login
+through the
+.B kern.boot.kmsg
+and
+.B kern.boot.login
+settings.
+.SH FILES
+.TP
+.I zedbsd.cfg
+The boot configuration.
+.TP
+.I /sbin/init
+The first program.
+.TP
+.I /etc/rc.conf
+The services that run.
+.SH SEE ALSO
+.BR zedbsd.cfg (5),
+.BR service (7),
+.BR hier (7),
+.BR keiland (7),
+.BR init (8),
+.BR login (1)

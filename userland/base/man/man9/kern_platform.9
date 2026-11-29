@@ -1,0 +1,138 @@
+.TH KERN_PLATFORM 9
+.SH NAME
+kern_platform, kern_platform_init, kern_platform_refresh_devices, kern_platform_input_init, kern_platform_block_device, kern_platform_debug_write, kern_platform_cpu_start, kern_platform_shutdown_prepare \- the platform's boot-time hooks
+.SH SYNOPSIS
+.nf
+.B #include <kern/platform.h>
+.PP
+.B #define KERN_PLATFORM_MAX_DEVICES 12U
+.PP
+.BI "size_t kern_platform_init(const struct kern_boot_handoff *" handoff ,
+.BI "    struct kern_boot_device *" devices ", size_t " capacity ");"
+.BI "void kern_platform_refresh_devices(const struct kern_boot_device *" devices ,
+.BI "    size_t " count ");"
+.B int kern_platform_input_init(void);
+.BI "struct disk *kern_platform_block_device(const struct kern_boot_device *" device ");"
+.BI "void kern_platform_debug_write(const char *" text ");"
+.BI "void kern_platform_cpu_start(kern_cpu_id_t " cpu ") __attribute__((weak));"
+.B void kern_platform_shutdown_prepare(void) __attribute__((weak));
+.fi
+.SH DESCRIPTION
+A platform is a family of machines that share boot firmware, buses and
+devices: the PC, a Raspberry Pi, a virtual board.
+The kernel does not know the devices of a platform.
+Each platform has exactly one source file in the platform directory of the
+kernel that defines these functions, and the kernel calls them at fixed points
+of the boot.
+Drivers do not call them; a person who ports the kernel to a new platform
+writes them.
+The file selects and starts the drivers that the platform has and does not
+contain the drivers' code.
+.PP
+The functions below are called by the kernel in this order.
+.TP
+.B kern_platform_init
+Called once from the boot thread, which may wait, before the root file system
+is mounted.
+It finds the devices that the platform has, starts the drivers for them, and
+describes the boot devices in the array
+.IR devices ,
+which has room for
+.I capacity
+entries (the kernel passes
+.BR KERN_PLATFORM_MAX_DEVICES ).
+It returns the number of entries that it filled.
+.I handoff
+is the record that the boot loader left (see
+.BR kern_boot (9)).
+A platform that publishes no boot device returns 0.
+.IP
+Each entry is a
+.B struct kern_boot_device :
+its class
+.RB ( KERN_DEV_FDD ,
+.BR KERN_DEV_IDE ,
+.B KERN_DEV_SCSI
+or
+.BR KERN_DEV_SD ),
+the number by which the loader knows it
+.RB ( bios_id ),
+flags
+.RB ( KERN_DEV_PRESENT ,
+.B KERN_DEV_HAS_GEOMETRY
+and
+.BR KERN_DEV_BOOT_ORIGIN ,
+which marks the device that the kernel was loaded from), the size of its
+sectors and, when it has one, its geometry.
+Unused bytes of an entry are zero.
+.TP
+.B kern_platform_refresh_devices
+Called once after
+.BR kern_platform_init ,
+when interrupts are enabled, with the same array and the number of entries.
+A platform whose devices need interrupts to be found finishes the discovery
+here.
+It has nothing to return.
+.TP
+.B kern_platform_block_device
+Called by the file system code with the entry of the device that the loader
+booted from (the one whose
+.B bios_id
+equals the loader's boot identifier).
+It returns the disk that belongs to the entry, or a null pointer if there is
+none.
+.TP
+.B kern_platform_input_init
+Called once after the console is published.
+It starts the input from the platform's console device, such as the receive
+interrupt of a serial port, so that what is typed reaches the console.
+It returns 0 on success, also for a platform without input, and a positive
+error number if the input cannot be started; the initialization of the file
+system code then fails with that error.
+.TP
+.B kern_platform_debug_write
+Writes the NUL-terminated
+.I text
+to the platform's own debug output without needing the kernel's console: a
+serial line on the virtual boards, the debug port when it is enabled on the PC.
+A platform that has none discards the text.
+The kernel log uses it to show log records.
+A null
+.I text
+is ignored.
+.TP
+.B kern_platform_cpu_start
+Optional (weak): a platform that keeps nothing of its processors does not
+define it.
+The kernel calls it once on every processor as the processor starts, with the
+number of the processor: on the boot processor before the others start, and
+on each other processor before it joins the scheduler.
+It reads what the platform keeps of that processor, such as where it sits
+among the cores.
+Interrupts are disabled, and it must not sleep, allocate memory or take a lock.
+.TP
+.B kern_platform_shutdown_prepare
+Optional (weak).
+Called in thread context before a shutdown or a reboot, after the file systems
+have been written out and before the network stops.
+A platform that has its own device threads stops them here, so that a device
+that such a thread is still bringing up is not published while the network
+goes down.
+.PP
+The optional functions are declared weak, and the kernel tests that the
+address is not null before it calls them.
+Stopping the machine is described in
+.BR kern_platform_halt (9).
+.SH RETURN VALUES
+.B kern_platform_init
+returns the number of devices described.
+.B kern_platform_input_init
+returns 0 or a positive error number.
+.B kern_platform_block_device
+returns a disk or a null pointer.
+The other functions return nothing.
+.SH SEE ALSO
+.BR kern_boot (9),
+.BR kern_boot_handoff (9),
+.BR kern_platform_halt (9),
+.BR kern_logf (9)

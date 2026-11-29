@@ -1,0 +1,46 @@
+.TH ZGEARS 1
+.SH NAME
+zgears \- draw turning gears with OpenGL through GLX
+.SH SYNOPSIS
+\fBzgears\fR [\fB\-\-size=\fR\fIwidth\fR\fBx\fR\fIheight\fR] [\fB\-\-frames=\fR\fIn\fR] [\fB\-\-delay\-ms=\fR\fIn\fR] [\fB\-\-token=\fR\fIname\fR]
+.SH DESCRIPTION
+\fBzgears\fR opens a window on the X server and draws three lit gears turning, with the fixed\-function pipeline of OpenGL 1.x through GLX: display lists of quads and quad strips, flat and smooth shading, one light, the depth test and back\-face culling. It is a test of the OpenGL path of the system and a small demonstration.
+.PP
+The first frame is read back and the red, green and blue gears must each cover part of the window over a black background. The result is written to standard output as lines that begin with \fBZGEARS\fR and the token: \fBSTART\fR (with the vendor, renderer and version strings of OpenGL), \fBFRAME\fR, \fBFPS\fR (every 100 frames), \fBCHECK\fR, and \fBFAILED\fR with the name of the operation that failed. A watchdog names the step of a frame that takes more than 3 seconds.
+.SH OPTIONS
+.TP
+\fB\-\-size=\fR\fIwidth\fR\fBx\fR\fIheight\fR
+The size of the window (default 600x480).
+.TP
+\fB\-\-frames=\fR\fIn\fR
+Stop after this many frames (default 1000; 0 runs until the window is closed).
+.TP
+\fB\-\-delay\-ms=\fR\fIn\fR
+Wait this many milliseconds after each frame (default 0).
+.TP
+\fB\-\-token=\fR\fIname\fR
+The name of the run written in the lines of output (default \fBgears\fR).
+.SH ENVIRONMENT
+.TP
+DISPLAY
+The X server to connect to.
+.SH EXIT STATUS
+.TP
+0
+Success.
+.TP
+1
+An operation failed or the check of the first frame failed.
+.TP
+2
+The usage was wrong.
+.SH EXAMPLES
+Run for 300 frames:
+.RS
+.EX
+zgears \-\-frames=300
+.EE
+.RE
+.SH SEE ALSO
+.BR glxtest (1),
+.BR Xzed (1)

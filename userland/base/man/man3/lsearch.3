@@ -1,0 +1,80 @@
+.TH LSEARCH 3
+.SH NAME
+lsearch, lfind \- linear search of an array
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <search.h>
+.PP
+.BI "void *lsearch(const void *" key ", void *" base ", size_t *" nelp ", size_t " width ,
+.BI "    int (*" compar ")(const void *, const void *));"
+.BI "void *lfind(const void *" key ", const void *" base ", size_t *" nelp ", size_t " width ,
+.BI "    int (*" compar ")(const void *, const void *));"
+.fi
+.SH DESCRIPTION
+.B lfind
+searches the array
+.I base
+of
+.RI * nelp
+elements of
+.I width
+bytes each for an element that
+.I compar
+reports as equal to
+.IR key .
+The first argument of
+.I compar
+is
+.IR key ,
+the second is an element.
+.B lfind
+returns that element, or NULL if there is none.
+It also returns NULL if
+.I nelp
+or
+.I compar
+is NULL, or if
+.I width
+is 0 and the array is not empty.
+.PP
+.B lsearch
+does the same search.
+If the key is not found, it copies
+.I width
+bytes from
+.I key
+to the end of the array, increases
+.RI * nelp
+by 1, and returns the new element.
+The array must have room for one more element.
+.SH RETURN VALUE
+Both functions return a pointer to the matching element.
+.B lsearch
+returns a pointer to the new element when it added one.
+.B lfind
+returns NULL if the key is not found.
+.B lsearch
+returns NULL on failure.
+.SH ERRORS
+.TP
+.B EOVERFLOW
+For
+.BR lsearch :
+.I nelp
+is NULL,
+.I width
+is 0, the element count is the largest value of
+.IR size_t ,
+or the new size of the array in bytes overflows.
+.PP
+.B lfind
+does not set
+.IR errno .
+.SH STANDARDS
+POSIX.1-2008 (XSI).
+.SH SEE ALSO
+.BR hsearch (3),
+.BR tsearch (3),
+.BR bsearch (3)

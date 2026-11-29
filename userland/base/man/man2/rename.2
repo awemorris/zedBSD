@@ -1,0 +1,195 @@
+.TH RENAME 2
+.SH NAME
+rename, renameat, renameat2 \- change the name of a file
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <stdio.h>
+.PP
+.BI "int rename(const char *" oldpath ", const char *" newpath );
+.BI "int renameat(int " olddirfd ", const char *" oldpath ", int " newdirfd ", const char *" newpath );
+.BI "int renameat2(int " olddirfd ", const char *" oldpath ", int " newdirfd ", const char *" newpath ", unsigned " flags );
+.fi
+.SH DESCRIPTION
+.B rename
+gives the file named
+.I oldpath
+the name
+.IR newpath .
+If
+.I newpath
+exists it is replaced.
+If
+.I oldpath
+and
+.I newpath
+refer to the same file, nothing is done and the call succeeds.
+Neither last component is followed if it is a symbolic link.
+.PP
+A directory can replace only an empty directory, and a file that is not a
+directory can replace only a file that is not a directory.
+A directory cannot be moved below itself.
+.PP
+Both names must be on the same mounted file system.
+The caller needs write and search permission on the parent directory of
+.IR oldpath ,
+and on the parent directory of
+.IR newpath ;
+the sticky bit of either parent directory restricts the removal of an existing
+file as it does for
+.BR unlink (2).
+.PP
+.B renameat
+resolves a relative
+.I oldpath
+from the directory referred to by
+.I olddirfd
+and a relative
+.I newpath
+from the directory referred to by
+.IR newdirfd ,
+instead of the working directory.
+Either descriptor may be
+.BR AT_FDCWD ,
+and a descriptor is not used for an absolute path.
+.PP
+.B renameat2
+is
+.B renameat
+with a
+.I flags
+argument.
+It is 0, which gives
+.BR renameat ,
+or
+.BR RENAME_NOREPLACE ,
+which makes the call fail with
+.B EEXIST
+instead of replacing an existing
+.IR newpath .
+Any other bit in
+.I flags
+fails with
+.BR EINVAL .
+.SH RETURN VALUE
+On success, 0 is returned.
+On failure, \-1 is returned and
+.I errno
+is set.
+.SH ERRORS
+.TP
+.B EACCES
+A required write or search permission is denied.
+.TP
+.B EBADF
+A relative path is given with a directory descriptor that is neither
+.B AT_FDCWD
+nor an open descriptor.
+.TP
+.B EBUSY
+Either name is a mount point, or the old or new file is the root file system,
+a swap file or a loop device file.
+.TP
+.B EEXIST
+.RB ( renameat2 )
+.B RENAME_NOREPLACE
+was given and
+.I newpath
+exists.
+.TP
+.B EFAULT
+.I oldpath
+or
+.I newpath
+is outside the accessible address space.
+.TP
+.B EINVAL
+.I oldpath
+is a directory and
+.I newpath
+is below it.
+The last component of either path is empty,
+.BR . ,
+or
+.BR .. .
+.I flags
+of
+.B renameat2
+contains a bit other than
+.BR RENAME_NOREPLACE .
+The process has no working directory or credentials.
+.TP
+.B EISDIR
+.I newpath
+is a directory and
+.I oldpath
+is not.
+.TP
+.B ELOOP
+More than 40 symbolic links were met while resolving a path.
+.TP
+.B ENAMETOOLONG
+A path does not fit in 256 bytes including the terminating null byte, or a
+component is longer than 255 bytes.
+.TP
+.B ENOENT
+.I oldpath
+does not exist, or a component of either path does not exist, or a path is
+empty.
+.TP
+.B ENOTDIR
+A component of a path other than the last is not a directory, or
+.I oldpath
+is a directory and
+.I newpath
+exists and is not.
+For the
+.B at
+forms, a relative path is given and the descriptor does not refer to a
+directory.
+.TP
+.B ENOTEMPTY
+.I newpath
+is a directory that is not empty (reported by tmpfs; other file systems may
+report it in their own way).
+.TP
+.B EOPNOTSUPP
+The file system does not support renaming.
+.TP
+.B EPERM
+A sticky-bit restriction on a parent directory forbids the removal of the old or
+the replaced file.
+.TP
+.B EROFS
+The file system is mounted read-only.
+.TP
+.B EXDEV
+The two parent directories are on different mounted file systems.
+.PP
+The file system can return further errors.
+.SH STANDARDS
+.B rename
+conforms to ISO C and POSIX.1-2008.
+.B renameat
+is POSIX.1-2008.
+.B renameat2
+is a Linux extension; only
+.B RENAME_NOREPLACE
+is accepted.
+.SH NOTES
+.B renameat
+and
+.B renameat2
+are declared in both
+.I <stdio.h>
+and
+.IR <unistd.h> .
+.PP
+Paths are limited to 256 bytes including the terminating null byte, and one
+component to 255 bytes.
+.SH SEE ALSO
+.BR link (2),
+.BR mkdir (2),
+.BR rmdir (2),
+.BR unlink (2)

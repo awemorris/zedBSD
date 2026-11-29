@@ -1,0 +1,130 @@
+.TH MAC99-ATA 4
+.SH NAME
+mac99-ata \- ATA disks of the I/O controller of a PowerPC Mac
+.SH SYNOPSIS
+.nf
+/dev/sd\fIX\fP    /dev/sd\fIX\fP\fIN\fP
+.fi
+.PP
+The driver is part of every kernel of the macppc32 and macppc64 platforms.
+It has no configuration option.
+.SH DESCRIPTION
+The driver serves the ATA disks on the channels of the I/O controller of a
+PowerPC Macintosh of the New World family (the controller that Apple calls
+KeyLargo, Pangea or Intrepid, and that QEMU models as the
+.B macio-ide
+of its
+.B mac99
+machine).
+It is not a PCI driver: the channels are described to the kernel by the
+firmware's device tree, at boot, and the driver does not look for them itself.
+.PP
+For each channel the firmware describes (up to four are taken) the driver maps
+the registers, resets the channel with the software reset, and asks each of the
+two positions of the channel, the master and the slave, to identify itself.
+A position that answers the identify command with a disk whose capacity is not 0
+is published.
+The identify data is read with the interrupt of the channel off.
+A channel that stays busy after its reset has no disk, and the driver goes on to
+the next channel.
+The DMA engine of the channel is not used: every sector is moved through the
+data port by the processor, 16 bits at a time, in the byte order in which it
+lies on the disk.
+The timing of the channel is that which the firmware set, and the driver does
+not change it.
+.PP
+Each disk is registered with the disk layer under the next free
+.BI sd X
+name, for example
+.B sda
+for the first, as described in
+.BR disk (4).
+At most eight disks are published, two for each of four channels.
+The disk layer lists the disks of this driver as IDE disks in the
+.B hw.diskstats
+sysctl.
+.PP
+The firmware tells which drive the machine was booted from, by the path that it
+read the kernel from.
+The driver marks that drive, and the platform code uses its disk as the boot
+disk.
+When the firmware names none of the drives, the platform code takes the first
+whole disk of any driver that has an Apple partition map, and waits up to ten
+seconds for one to appear.
+.PP
+The partitions are found by the Apple Partition Map when the disk starts with
+the Driver Descriptor Map of Apple, and by the GUID partition table or the
+master boot record of a PC disk otherwise.
+They are named as described in
+.BR disk (4),
+for example
+.BR sda1 .
+.SS Requests
+A disk has 512-byte blocks.
+A request is cut into commands of at most 256 sectors, and is served under one
+lock for all channels, so a single command is on the hardware at any time.
+A command is addressed by a 28-bit logical block address, so a disk is used up
+to 2^28 sectors (128 GiB); a request that reaches past that fails with
+.BR EINVAL .
+.PP
+Every command is polled to its end, with the interrupt off.
+A command waits for the status of the drive a fixed number of times; it fails
+with
+.B ETIMEDOUT
+when the drive does not answer in that time, and with
+.B EIO
+when the drive reports an error.
+A write is followed by a flush of the cache of the drive, so that the data is on
+the medium before the write is reported done.
+A flush request sends the flush command.
+Any other request fails with
+.BR EOPNOTSUPP .
+The disk answers none of the control requests that the disk layer passes to a
+driver; they fail with
+.BR EOPNOTSUPP .
+.SH FILES
+.TP
+.BI /dev/sd X ", " /dev/sd XN
+Mode 0600, owner root, group 0.
+.SH SYSCTL
+.TP
+.B hw.diskstats
+The disks of this driver are listed as IDE disks.
+.SH DIAGNOSTICS
+.TP
+.BI "mac99-ata: " sdX " drive " n " \(lq" model "\(rq sectors=" count
+A drive was published.
+.I n
+is its position on its channel, 0 for the master and 1 for the slave.
+The text
+.B " (boot)"
+follows when the firmware booted from this drive.
+.TP
+.BI "mac99-ata: channel " i " at " address " unmapped (" error )
+The registers of the channel could not be mapped.
+.TP
+.BI "mac99-ata: channel " i " at " address ": no drive (" error )
+The channel did not leave the reset.
+.TP
+.BI "mac99-ata: " sdX " op=" o " lba=" l " count=" c " error=" e
+A request failed.
+.I o
+is the number of the operation, 0 for a read, 1 for a write and 2 for a flush.
+.TP
+.BI "mac99: ATA unavailable (" error )
+The driver could not start for another reason than that the machine has no
+channel.
+When the firmware describes no channel the driver is silent.
+.TP
+.B mac99: no boot disk found
+No disk was found that the firmware booted from or that has an Apple partition
+map.
+.SH BUGS
+There is no DMA and no interrupt: the disks are slow and the processor is busy
+while they work.
+The disks that are found when the kernel starts are the only ones; none is
+added later.
+.SH SEE ALSO
+.BR disk (4),
+.BR devfs (4),
+.BR ide (4)

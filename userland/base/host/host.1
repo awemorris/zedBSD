@@ -1,0 +1,27 @@
+.TH HOST 1
+.SH NAME
+host \- look up the addresses of a host name
+.SH SYNOPSIS
+\fBhost\fR \fIname\fR
+.SH DESCRIPTION
+Resolve \fIname\fR with the system resolver, for both IPv4 and IPv6, and write a line \fBname has address\fR \fIaddress\fR for each IPv4 address and then one for each IPv6 address (\fBhas IPv6 address\fR).
+.SH EXIT STATUS
+.TP
+0
+Success.
+.TP
+1
+The name could not be resolved.
+.TP
+2
+The usage was wrong.
+.SH EXAMPLES
+Look up a name:
+.RS
+.EX
+host example.org
+.EE
+.RE
+.SH SEE ALSO
+.BR nslookup (1),
+.BR ping (1)

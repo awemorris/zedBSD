@@ -1,0 +1,61 @@
+.TH SLEEP 3
+.SH NAME
+sleep, usleep \- suspend execution for an interval
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <unistd.h>
+.PP
+.BI "unsigned sleep(unsigned " seconds );
+.BI "int usleep(useconds_t " microseconds );
+.fi
+.SH DESCRIPTION
+.B sleep
+suspends the calling thread for
+.I seconds
+seconds, using
+.BR nanosleep (2).
+It returns early if a signal interrupts it.
+.PP
+.B usleep
+suspends the calling thread for
+.I microseconds
+microseconds, using
+.BR nanosleep (2).
+.I microseconds
+must be less than 1000000.
+.SH RETURN VALUE
+.B sleep
+returns 0 if the whole interval has passed.
+If it was interrupted, it returns the number of seconds that were left,
+rounded up.
+.PP
+.B usleep
+returns 0 on success and \-1 on failure, with
+.I errno
+set.
+.SH ERRORS
+.TP
+.B EINVAL
+.I microseconds
+is 1000000 or more.
+.TP
+.B EINTR
+.B usleep
+was interrupted by a signal.
+.SH STANDARDS
+.B sleep
+is specified by POSIX.1-2008.
+.B usleep
+was specified by POSIX.1-2001 and is removed in POSIX.1-2008.
+.SH NOTES
+.B sleep
+sets no
+.IR errno .
+It does not use the timer of
+.BR alarm (2).
+.SH SEE ALSO
+.BR alarm (2),
+.BR nanosleep (2),
+.BR clock_nanosleep (3)

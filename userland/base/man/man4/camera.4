@@ -1,0 +1,263 @@
+.TH CAMERA 4
+.SH NAME
+camera \- video capture device nodes
+.SH SYNOPSIS
+.B CONFIG_DRIVER_CAMERA=y
+.PP
+.nf
+/dev/cam\fIN\fP
+.fi
+.SH DESCRIPTION
+The camera layer gives every camera that a driver registers one device node,
+.BI /dev/cam N \fR.
+The only driver for it so far is
+.BR usb\-uvc (4).
+A node takes the lowest unused number, from 0 to 3; when four cameras are
+attached, a fifth is not registered.
+When a node appears the kernel posts an event on the system event stream (see
+.BR system (4)),
+so that the session service can give the node to the user of the seat.
+.PP
+A node is owned by root with mode 0600.
+Frames come to a program through buffers that are mapped with
+.BR mmap (2);
+.BR read (2)
+and
+.BR write (2)
+on a node fail with
+.BR EOPNOTSUPP .
+.PP
+A stream is set up in this order:
+.IP 1. 3
+.B CAM_ENUM_FORMAT
+and
+.B CAM_ENUM_MODE
+list what the camera offers, and
+.B CAM_SET_FORMAT
+selects a format, a frame size and an interval.
+.IP 2. 3
+.B CAM_REQUEST_BUFFERS
+asks for buffers, and each is mapped (read only) at the offset that
+.B CAM_QUERY_BUFFER
+gives.
+.IP 3. 3
+.B CAM_QUEUE_BUFFER
+hands empty buffers to the camera, and
+.B CAM_STREAM_ON
+starts it.
+.IP 4. 3
+.B CAM_DEQUEUE_BUFFER
+returns the buffers that were filled, together with the metadata of the frame.
+.IP 5. 3
+.B CAM_STREAM_OFF
+stops the stream; every buffer is unused again.
+.PP
+Any number of opens can query a node.
+The open that sets a format or requests buffers first becomes its owner, and
+only the owner queues and dequeues buffers, starts and stops the stream and
+maps the buffers; the others fail with
+.BR EBUSY .
+Closing the owner stops its stream and frees its buffers.
+.B CAM_REQUEST_BUFFERS
+with a count of 0 does the same and gives up the ownership.
+.PP
+.BR poll (2)
+reports
+.B POLLIN
+to the owner when a frame is ready;
+.B POLLERR
+reports a fault of the stream, and a camera that has been unplugged reports
+.B POLLERR
+and
+.BR POLLHUP .
+.SH IOCTLS
+All requests use the group
+.BR 'C' ;
+every structure begins with its
+.I version
+(1) and
+.I size
+and fails with
+.B EINVAL
+when they do not match.
+Reserved fields are zero.
+A request that is not listed fails with
+.BR ENOTTY .
+After the camera has been withdrawn a request fails with
+.BR ENODEV .
+.PP
+.RS
+.nf
+ 1  CAM_GET_INFO         struct cam_info
+ 2  CAM_ENUM_FORMAT      struct cam_format_desc
+ 3  CAM_ENUM_MODE        struct cam_mode_desc
+ 4  CAM_GET_FORMAT       struct cam_format
+ 5  CAM_SET_FORMAT       struct cam_format
+ 6  CAM_TRY_FORMAT       struct cam_format
+ 7  CAM_REQUEST_BUFFERS  struct cam_request_buffers
+ 8  CAM_QUERY_BUFFER     struct cam_buffer
+ 9  CAM_QUEUE_BUFFER     struct cam_buffer
+10  CAM_DEQUEUE_BUFFER   struct cam_buffer
+11  CAM_STREAM_ON        none
+12  CAM_STREAM_OFF       none
+13  CAM_GET_CONTROL_INFO struct cam_control_info
+14  CAM_GET_CONTROL      struct cam_control
+15  CAM_SET_CONTROL      struct cam_control
+16  CAM_GET_COUNTERS     struct cam_counters
+17  CAM_EXPORT_BUFFER    reserved
+18  CAM_ENUM_INTERVAL    struct cam_interval_desc
+.fi
+.RE
+.TP
+.B CAM_GET_INFO
+Return the driver and product names, where the camera is attached, the
+capability bits
+.RB ( CAM_CAP_RAW ,
+.BR CAM_CAP_YUV ,
+.BR CAM_CAP_RGB ,
+.BR CAM_CAP_COMPRESSED ,
+.BR CAM_CAP_IMPORT_GPU ,
+.B CAM_CAP_EXPORT
+and
+.BR CAM_CAP_CONTROLS ),
+the most buffers, the number of formats and the largest payload per
+transfer that the host controller takes (0 for no limit).
+.TP
+.B CAM_ENUM_FORMAT, CAM_ENUM_MODE, CAM_ENUM_INTERVAL
+List the formats of the camera by index, the frame sizes of a format with up to
+eight frame intervals each (in units of 100 nanoseconds), and any further
+intervals of a mode.
+The pixel formats are
+.BR CAM_FORMAT_RAW8 ,
+.BR CAM_FORMAT_RAW10P ,
+.BR CAM_FORMAT_RAW10 ,
+.BR CAM_FORMAT_RAW12P ,
+.BR CAM_FORMAT_RAW12 ,
+.BR CAM_FORMAT_RAW16 ,
+.BR CAM_FORMAT_YUYV ,
+.BR CAM_FORMAT_UYVY ,
+.BR CAM_FORMAT_NV12 ,
+.BR CAM_FORMAT_YUV420P ,
+.BR CAM_FORMAT_RGB565 ,
+.BR CAM_FORMAT_RGB888 ,
+.BR CAM_FORMAT_XRGB8888 ,
+.B CAM_FORMAT_MJPEG
+and
+.BR CAM_FORMAT_H264 ;
+a camera offers only some of them.
+Each frame of a compressed format has its own length, which the metadata
+gives.
+.TP
+.B CAM_SET_FORMAT, CAM_TRY_FORMAT, CAM_GET_FORMAT
+Set, check or read the format.
+The caller gives the format, the frame size and the interval (0 for the default
+of the mode); the camera answers the interval it will use, the line stride, the
+largest frame and the payload transfer the device needs.
+A setting is accepted only while the open owns the camera or nobody does and
+there are no buffers, and fails with
+.B EBUSY
+otherwise.
+A check does not take the ownership and fails with
+.B EBUSY
+while another open owns buffers or a stream, or while a stream runs.
+The answer is also returned when the request fails with
+.B ENOSPC
+because the host cannot carry the payload of the mode.
+.B CAM_GET_FORMAT
+fails with
+.B EINVAL
+before a format has been set.
+.TP
+.B CAM_REQUEST_BUFFERS
+Ask for
+.I count
+buffers of the memory
+.BR CAM_MEMORY_DEVICE
+(the kernel allocates them; the camera must write the frames with the CPU, or
+the request fails with
+.BR ENOTSUP )
+or
+.B CAM_MEMORY_IMPORT
+(the buffers are GPU allocations that a program exported; it fails with
+.B EOPNOTSUPP
+in a kernel without the GPU layer).
+The answer is the number that were allocated, at most 8, and the size of each.
+A request fails with
+.B EBUSY
+while another open owns the camera, while a stream is running or while a buffer
+is mapped, and with
+.B EINVAL
+before a format has been set.
+.TP
+.B CAM_QUERY_BUFFER, CAM_QUEUE_BUFFER, CAM_DEQUEUE_BUFFER
+Return where a buffer is and what state it has, hand it to the camera, or
+take back a filled one.
+The dequeue waits for a frame, for at most
+.I timeout_ms
+milliseconds (0 waits without limit), and fails with
+.B EAGAIN
+at once on a descriptor in non-blocking mode, with
+.B EINVAL
+when no stream runs, with
+.B EIO
+when the stream has faulted, and with
+.B EINTR
+or
+.B ETIMEDOUT
+when the wait ends without a frame.
+The metadata of a frame carries a timestamp, the device's clock values when it
+has them, a sequence number that counts every frame the source began, the used
+bytes, the exposure and gain, and the flags
+.B CAM_FRAME_ERROR
+(the source saw an error while the frame was gathered) and
+.B CAM_FRAME_INCOMPLETE
+(the frame is probably short).
+.TP
+.B CAM_STREAM_ON, CAM_STREAM_OFF
+Start and stop the stream.
+Starting fails with
+.B EINVAL
+when no buffer is queued, and with
+.B EBUSY
+when a stream already runs.
+.B CAM_STREAM_OFF
+works also out of a fault.
+.TP
+.B CAM_GET_CONTROL_INFO, CAM_GET_CONTROL, CAM_SET_CONTROL
+Read the range of a control, its value, or set it.
+The controls are brightness, contrast, hue, saturation, sharpness, gamma,
+white balance (also automatic), backlight compensation, gain, power line
+frequency, exposure (also automatic), focus (also automatic) and zoom, in as
+far as the camera has them; a control that it lacks is reported as
+unsupported.
+A camera without controls fails the value requests with
+.BR EOPNOTSUPP .
+.B CAM_SET_CONTROL
+fails with
+.B EBUSY
+while another open owns the camera.
+.TP
+.B CAM_GET_COUNTERS
+Return what the camera has counted since it was attached: frames, frames
+dropped for the lack of a buffer, for overflow, for errors and by the transport,
+the sequence gaps, the packets that were missed or had errors, the times no
+frame came for longer than the watchdog allows, and how many milliseconds ago
+the last frame finished.
+.SH FILES
+.TP
+.BI /dev/cam N
+Mode 0600, owned by root until the session service gives it to the user of
+the seat.
+.SH DIAGNOSTICS
+.TP
+.B cam: cam%u: %s (%s) at %s
+A camera was registered; the line gives the node, the name of the device, the
+driver and the place where it is attached.
+.SH BUGS
+.B CAM_EXPORT_BUFFER
+is reserved and always fails with
+.BR ENOTTY .
+.SH SEE ALSO
+.BR usb\-uvc (4),
+.BR system (4),
+.BR gpu (4)

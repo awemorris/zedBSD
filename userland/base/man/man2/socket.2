@@ -1,0 +1,124 @@
+.TH SOCKET 2
+.SH NAME
+socket \- create a socket
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <sys/socket.h>
+.PP
+.BI "int socket(int " domain ", int " type ", int " protocol );
+.fi
+.SH DESCRIPTION
+.B socket
+creates an endpoint for communication and returns a file descriptor for it.
+.PP
+.I domain
+is the protocol family:
+.TP
+.B AF_UNIX
+Local communication between processes.
+.TP
+.B AF_INET
+IPv4.
+.TP
+.B AF_INET6
+IPv6 (only if the kernel was built with IPv6).
+.TP
+.B AF_PACKET
+Raw Ethernet frames.
+.TP
+.B AF_ROUTE
+The routing socket.
+.PP
+.I type
+is
+.BR SOCK_STREAM ,
+.B SOCK_DGRAM
+or
+.BR SOCK_RAW ,
+which may be ORed with
+.B SOCK_NONBLOCK
+(non-blocking),
+.B SOCK_CLOEXEC
+(close on exec) and
+.B SOCK_CLOFORK
+(close on fork).
+.B SOCK_SEQPACKET
+is not available.
+.PP
+.I protocol
+is 0 for the default protocol of the family and type.
+For
+.B AF_INET
+and
+.BR AF_INET6 ,
+.B SOCK_STREAM
+is TCP,
+.B SOCK_DGRAM
+is UDP, and
+.B SOCK_RAW
+is ICMP or ICMPv6; another protocol number is rejected.
+For
+.B AF_UNIX
+only 0 is accepted.
+.B AF_PACKET
+accepts
+.B SOCK_RAW
+only, and the protocol is the Ethernet type in network byte order.
+.PP
+.B SOCK_RAW
+sockets, including
+.BR AF_ROUTE ,
+and
+.B AF_PACKET
+sockets can only be created by the superuser.
+.SH RETURN VALUE
+On success, the new file descriptor is returned.
+On failure, \-1 is returned and
+.I errno
+is set.
+.SH ERRORS
+.TP
+.B EAFNOSUPPORT
+The family is not supported, or is
+.B AF_INET6
+in a kernel built without IPv6.
+.TP
+.B EINVAL
+.I type
+is not one of the three types, or
+.I domain
+is out of range.
+.TP
+.B EMFILE
+The process has too many descriptors open.
+.TP
+.B ENFILE
+The system-wide limit on sockets (1024) or on open files was reached.
+.TP
+.B ENOMEM
+Memory for the socket could not be allocated.
+.TP
+.B EPERM
+A raw or packet socket was requested by a user that is not the superuser.
+.TP
+.B EPROTONOSUPPORT
+The family does not support the type or protocol.
+.SH STANDARDS
+POSIX.1-2008.
+.B SOCK_NONBLOCK
+and
+.B SOCK_CLOEXEC
+are POSIX.1-2024, and so is
+.BR SOCK_CLOFORK .
+.B AF_PACKET
+comes from Linux and
+.B AF_ROUTE
+from BSD.
+.SH SEE ALSO
+.BR bind (2),
+.BR connect (2),
+.BR listen (2),
+.BR accept (2),
+.BR setsockopt (2)

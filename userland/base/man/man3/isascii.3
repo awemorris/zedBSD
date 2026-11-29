@@ -1,0 +1,39 @@
+.TH ISASCII 3
+.SH NAME
+isascii, toascii \- ASCII tests and conversion
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <ctype.h>
+.PP
+.BI "int isascii(int " character );
+.BI "int toascii(int " character );
+.fi
+.SH DESCRIPTION
+.B isascii
+tests whether
+.I character
+is in the range 0x00 to 0x7f.
+.PP
+.B toascii
+clears all but the low seven bits of
+.IR character ,
+that is, it computes
+.I character
+& 0x7f.
+It does not check its argument; a negative value or a value above 0x7f is
+folded into the ASCII range in the same way.
+.SH RETURN VALUE
+.B isascii
+returns 1 if the character is in the ASCII range and 0 if it is not,
+including for negative values.
+.B toascii
+returns a value from 0 to 127.
+The functions do not set
+.IR errno .
+.SH STANDARDS
+Both functions are XSI extensions of POSIX.
+.SH SEE ALSO
+.BR isalpha (3),
+.BR tolower (3)

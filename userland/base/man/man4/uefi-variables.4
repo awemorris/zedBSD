@@ -1,0 +1,194 @@
+.TH UEFI-VARIABLES 4
+.SH NAME
+uefi-variables \- UEFI variable store reached through the firmware's runtime services
+.SH SYNOPSIS
+The driver is part of every kernel of the x86_64 platform, which is also the
+kernel of
+.BR intelmid64 .
+There is no device node of its own; the variables are reached through
+.BR /dev/system ,
+with the requests
+.BR KERN_SYSTEM_FIRMWARE_VARIABLE_GET ,
+.B KERN_SYSTEM_FIRMWARE_VARIABLE_SET
+and
+.BR KERN_SYSTEM_FIRMWARE_VARIABLE_NEXT ,
+which are defined in
+.IR <uapi/system.h> .
+.SH DESCRIPTION
+When the machine is started by a boot loader for UEFI, the firmware stays in
+memory after the boot: its runtime services remain callable by the operating
+system.
+This driver calls three of them, GetVariable, SetVariable and
+GetNextVariableName, and so lets a program read, write, delete and list the
+firmware's variables, for example the boot entries
+.BR Boot0000 ,
+.B BootOrder
+and
+.BR BootNext .
+The program
+.BR efiboot (8)
+uses it to edit those entries.
+.PP
+The driver starts once during boot, after the PCI devices are attached.
+It needs what the boot loader hands over about the runtime services: the
+address of the UEFI system table and the map of the runtime memory ranges, which
+the loader has already moved to a window of the kernel's address space.
+The driver maps each range at the address the firmware was told, checks the
+signature and the size of the system table and of the runtime services table,
+and checks that the three services lie in the runtime code.
+Only then are the variables enabled.
+A machine started by a BIOS loader, or by a loader that hands over no
+runtime services, has none of them, and the requests fail with
+.BR EOPNOTSUPP .
+.PP
+The firmware is called one request at a time.
+Each call is made with the interrupts of the processor off, and the
+floating-point state of the thread is saved around it and set to the values
+that UEFI requires, so a call to a slow firmware holds the processor for as long
+as the firmware takes.
+.SS The requests
+All three take a
+.I "struct system_firmware_variable"
+that holds
+.IR version ,
+.IR attributes ,
+.IR value_size ,
+.IR value ,
+.I space
+and
+.IR name .
+The
+.I version
+is 1 and the reserved field must be 0.
+The
+.I space
+is the vendor GUID of the variable, in its text form of 36 characters, for
+example
+.B 8be4df61\-93ca\-11d2\-aa0d\-00e098032b8c
+for the global variables of UEFI.
+Upper-case digits are accepted on input; the driver writes lower-case digits.
+The
+.I name
+is the name of the variable in UTF-8.
+It is turned into the UCS-2 text that UEFI uses, so only the characters of the
+Basic Multilingual Plane are accepted, and it may have at most 511
+characters.
+The
+.I attributes
+are the attribute bits of the firmware, given as they are (the UEFI bits
+for non-volatile, boot service access and runtime access are 1, 2 and 4); the
+driver does not change them.
+The value is at most 65536 bytes.
+Only root may make the requests.
+.TP
+.B KERN_SYSTEM_FIRMWARE_VARIABLE_GET
+Read the variable.
+.I value_size
+is the size of the buffer at
+.IR value ;
+on success it is set to the size of the value and
+.I attributes
+to its attributes.
+When the buffer is too small, the request fails with
+.B ERANGE
+and
+.I value_size
+holds the size that is needed.
+.TP
+.B KERN_SYSTEM_FIRMWARE_VARIABLE_SET
+Write the variable with the given attributes.
+A
+.I value_size
+of 0 deletes the variable.
+.TP
+.B KERN_SYSTEM_FIRMWARE_VARIABLE_NEXT
+Replace
+.I space
+and
+.I name
+with those of the variable that follows them in the order of the firmware.
+An empty
+.I name
+starts the walk and
+.I space
+is then not read.
+The end of the list fails with
+.BR ENOENT .
+.I value
+and
+.I value_size
+are not used.
+.SS Errors
+The request fails with
+.B EPERM
+for a caller that is not root,
+.B EINVAL
+for another version, a reserved field that is not 0, a
+.I space
+or
+.I name
+that does not end inside its field, or a
+.I space
+that is not a GUID,
+.B E2BIG
+for a value larger than 65536 bytes, and
+.B EILSEQ
+for a name that is not UTF-8 or has a character outside UCS-2.
+A name too long for the firmware, or a next name too long for the field, fails
+with
+.BR ENAMETOOLONG .
+.PP
+The status of the firmware is turned into an error number as follows:
+not found is
+.BR ENOENT ,
+buffer too small is
+.BR ERANGE ,
+invalid parameter is
+.BR EINVAL ,
+unsupported is
+.BR EOPNOTSUPP ,
+out of resources is
+.BR ENOSPC ,
+write protected is
+.BR EROFS ,
+security violation is
+.BR EACCES ,
+and device error and every other status is
+.BR EIO .
+.SH FILES
+.TP
+.B /dev/system
+The node through which the variables are reached; see
+.BR system (4).
+.SH DIAGNOSTICS
+.TP
+.B uefi: variables through the runtime services, %llu ranges
+The variables are available.
+.TP
+.B uefi: the platform gives no runtime map; variables are off
+The boot loader gave the system table but no map of the runtime ranges.
+.TP
+.B uefi: runtime descriptors of %llu bytes are too small
+The descriptors of the map are smaller than the UEFI descriptor.
+.TP
+.B uefi: the runtime ranges could not be mapped (error %d)
+.TP
+.B uefi: the system table is outside the runtime ranges
+.TP
+.B uefi: the system table's header is not valid
+.TP
+.B uefi: the runtime services table is outside the runtime ranges
+.TP
+.B uefi: the runtime services table's header is not valid
+.TP
+.B uefi: GetVariable is outside the runtime code
+.TP
+.B uefi: GetNextVariableName is outside the runtime code
+.TP
+.B uefi: SetVariable is outside the runtime code
+The variables are off, for the reason given.
+When the loader hands over no system table at all, the driver stays off and logs
+nothing.
+.SH SEE ALSO
+.BR system (4),
+.BR efiboot (8)

@@ -1,0 +1,62 @@
+.TH DD 1
+.SH NAME
+dd \- convert and copy a file
+.SH SYNOPSIS
+\fBdd\fR [\fIoperand\fR...]
+.SH DESCRIPTION
+Copy the input to the output, reading one input block at a time and optionally converting it. Operands have the form \fIname\fR\fB=\fR\fIvalue\fR. Where a number is expected, an \fIexpr\fR is a number optionally followed by \fBk\fR (1024) or \fBb\fR (512), or several of these joined by \fBx\fR and multiplied.
+.PP
+The input is read in \fBibs\fR blocks (512 bytes by default) and written in \fBobs\fR blocks. With \fBbs=\fR and no conversion each input block is written as it is. Without \fBnotrunc\fR the output file is truncated after the \fBseek\fR offset.
+.PP
+At the end, and on \fBSIGINT\fR, the numbers of whole and partial blocks read and written are reported on standard error, together with the records that had to be cut.
+.SH OPTIONS
+.TP
+\fBif=\fR\fIfile\fR
+The input file (standard input by default).
+.TP
+\fBof=\fR\fIfile\fR
+The output file (standard output by default).
+.TP
+\fBibs=\fR\fIexpr\fR
+The input block size.
+.TP
+\fBobs=\fR\fIexpr\fR
+The output block size.
+.TP
+\fBbs=\fR\fIexpr\fR
+Both block sizes.
+.TP
+\fBcbs=\fR\fIexpr\fR
+The conversion block size, for \fBblock\fR and \fBunblock\fR.
+.TP
+\fBskip=\fR\fIn\fR
+Skip this many input blocks.
+.TP
+\fBseek=\fR\fIn\fR
+Skip this many output blocks.
+.TP
+\fBcount=\fR\fIn\fR
+Copy only this many input blocks.
+.TP
+\fBconv=\fR\fIvalue\fR[\fB,\fR\fIvalue\fR...]
+Conversions: \fBsync\fR (pad each input block to its full size), \fBswab\fR (swap each pair of bytes), \fBascii\fR, \fBebcdic\fR, \fBibm\fR (convert between ASCII and EBCDIC), \fBlcase\fR, \fBucase\fR (change case), \fBblock\fR (turn newline\-terminated lines into fixed\-size records of \fBcbs\fR), \fBunblock\fR (the reverse), \fBnotrunc\fR (do not truncate the output) and \fBnoerror\fR (continue after a read error).
+.SH EXIT STATUS
+0 on success, nonzero on an error.
+.SH EXAMPLES
+Copy a file in large blocks:
+.RS
+.EX
+dd if=disk.img of=copy.img bs=1M
+.EE
+.RE
+.PP
+Make a file of 100 kilobytes of zeros:
+.RS
+.EX
+dd if=/dev/zero of=blank.img bs=1k count=100
+.EE
+.RE
+.SH SEE ALSO
+.BR cp (1),
+.BR sync (1),
+.BR od (1)

@@ -1,0 +1,52 @@
+.TH SESSIOND 8
+.SH NAME
+sessiond \- session manager of the graphical login
+.SH SYNOPSIS
+\fB/sbin/sessiond\fR [\fB\-\-graphical\fR | \fB\-\-console\fR] [\fB\-\-greeter=\fR\fIpath\fR] [\fB\-\-session=\fR\fIpath\fR]
+.SH DESCRIPTION
+\fBsessiond\fR is started by \fBinit\fR as the service \fBgreeter\fR, in place of the getty of the console. It runs as root. It gives the display and the input devices to the user of the seat, starts the greeter (the compositor \fBwayland\fR with \fB\-\-greeter\fR, as the unprivileged \fB_greeter\fR account), checks the passwords that the greeter sends it (through \fBpasskey\fR), starts the session of the user (\fB/etc/keiland/session\fR) as the user, and starts the greeter again when the session ends. It draws nothing itself. It logs to \fB/var/log/sessiond.log\fR and, for logins, to the system log.
+.PP
+It keeps to the console login (it exits with 0, and \fBinit\fR starts the getty) when the boot parameters do not ask for the graphical login (\fBlogin=graphical\fR), when there is no greeter or no display (\fB/dev/gpu0\fR), and when the graphical login fails to start: after six failures in a row (the waits between tries growing from 1 to 16 seconds), or when failures have kept the screen for a minute and a half. Before it does, it gives the screen back to the text console through \fB/dev/system\fR. While the kernel reports a GPU still attaching, it waits for the display up to two minutes.
+.PP
+A session that crashes is started again at once without the login screen, with the lock screen if it was shown; the third crash within two minutes brings the login screen.
+.SH OPTIONS
+.TP
+\fB\-\-graphical\fR
+Use the graphical login whatever the boot parameters say.
+.TP
+\fB\-\-console\fR
+Use the console login: exit with 0 at once.
+.TP
+\fB\-\-greeter=\fR\fIpath\fR
+The program of the greeter (default \fB/bin/wayland\fR).
+.TP
+\fB\-\-session=\fR\fIpath\fR
+The program of the session (default \fB/etc/keiland/session\fR).
+.SH FILES
+.TP
+/etc/keiland/session
+The session script started as the user. It makes the usual folders, and runs the compositor with \fB\-\-session\fR.
+.TP
+/etc/keiland/autologin
+If it exists, it names the account that is logged in by itself at boot; without it the greeter is shown.
+.TP
+/var/log/sessiond.log
+The log.
+.TP
+/run/desktop\-shown
+The mark that a desktop has taken the display; the late services of \fBinit\fR wait for it.
+.SH EXIT STATUS
+.TP
+0
+Normal end, or the console login was chosen.
+.TP
+1
+Not run by root.
+.TP
+2
+The usage was wrong.
+.SH SEE ALSO
+.BR wayland (1),
+.BR passkey (8),
+.BR init (8),
+.BR getty (8)

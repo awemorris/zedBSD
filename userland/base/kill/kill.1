@@ -1,0 +1,42 @@
+.TH KILL 1
+.SH NAME
+kill \- terminate or signal processes
+.SH SYNOPSIS
+\fBkill\fR \fB\-s\fR \fIsignal_name\fR \fIpid\fR...
+.br
+\fBkill\fR \fB\-l\fR [\fIexit_status\fR]
+.br
+\fBkill\fR [\fB\-\fR\fIsignal_name\fR|\fB\-\fR\fIsignal_number\fR] \fIpid\fR...
+.SH DESCRIPTION
+Send a signal, \fBTERM\fR by default, to each \fIpid\fR. A negative \fIpid\fR names a process group; \fB\-\-\fR is needed before it when no \fB\-s\fR comes first. Signal names are read without regard to case and with or without the \fBSIG\fR prefix. Signal 0 only checks that the process exists.
+.PP
+With \fB\-l\fR, write the signal names; with an \fIexit_status\fR, write the name of the signal that status stands for (a status above 128, as the shell reports a process killed by a signal, stands for the status less 128).
+.PP
+The shell has a \fBkill\fR builtin of its own which also knows jobs; this is the command.
+.SH OPTIONS
+.TP
+\fB\-s\fR \fIsignal_name\fR
+The signal to send.
+.TP
+\fB\-l\fR [\fIexit_status\fR]
+List signal names, or name the signal of an exit status.
+.SH EXIT STATUS
+0 if every signal was sent, nonzero if a process could not be signalled or the usage was wrong.
+.SH EXAMPLES
+Ask a process to terminate:
+.RS
+.EX
+kill 1234
+.EE
+.RE
+.PP
+Force a process to end:
+.RS
+.EX
+kill \-s KILL 1234
+.EE
+.RE
+.SH SEE ALSO
+.BR ps (1),
+.BR sh (1),
+.BR pkill (1)

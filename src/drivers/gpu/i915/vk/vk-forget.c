@@ -51,9 +51,17 @@ static unsigned forget_kind(struct i915_render_session *session, enum i915_vk_ob
  * and the command buffers; a view, a buffer view or a sampler leaves the
  * sets (a view the framebuffers too); a set, a pipeline, a render pass, a
  * framebuffer or a query pool leaves the command buffers that recorded it.
- * Any other kind is named by nothing.  What let go of the object is
- * logged, since only an application that breaks the Vulkan rules leaves a
- * holder behind.
+ * Any other kind is named by nothing.
+ *
+ * Nothing is logged.  Vulkan lets an application destroy an object while a
+ * descriptor set, a framebuffer or a command buffer that is not pending
+ * still names it: the holder becomes invalid and must not be used again
+ * (Vulkan 1.3, "Object Lifetime"; VkCommandBuffer "Invalid State"), which
+ * is what letting go of the object does here.  Only destroying what a
+ * pending submission still uses breaks the rules, and the executor runs a
+ * submission's batch to its end before the stream's next command is
+ * decoded (drv_i915_gfx_batch_run), so no submission of the session is
+ * pending when a destroy is decoded.
  */
 void
 drv_i915_gfx_forget(
@@ -61,60 +69,43 @@ drv_i915_gfx_forget(
 	enum i915_vk_object_kind kind,
 	void *object)
 {
-	unsigned views;
-	unsigned sets;
-	unsigned framebuffers;
-	unsigned commands;
-
 	/* Nothing named. */
 	if (object == NULL)
 		return;
 
 	/* Each kind's holders. */
-	views = 0U;
-	sets = 0U;
-	framebuffers = 0U;
-	commands = 0U;
 	switch (kind) {
 	case I915_VK_OBJ_BUFFER:
-		views = forget_kind(session, I915_VK_OBJ_BUFFER_VIEW, forget_buffer_view_buffer, object);
-		sets = forget_kind(session, I915_VK_OBJ_DESCRIPTOR_SET, forget_set, object);
-		commands = drv_i915_gfx_command_forget(session, object);
+		(void)forget_kind(session, I915_VK_OBJ_BUFFER_VIEW, forget_buffer_view_buffer, object);
+		(void)forget_kind(session, I915_VK_OBJ_DESCRIPTOR_SET, forget_set, object);
+		(void)drv_i915_gfx_command_forget(session, object);
 		break;
 	case I915_VK_OBJ_IMAGE:
 		/* Its views keep no image; the sets and framebuffers that name such a view let go of it. */
-		views = forget_kind(session, I915_VK_OBJ_IMAGE_VIEW, forget_view_image, object);
-		sets = forget_kind(session, I915_VK_OBJ_DESCRIPTOR_SET, forget_set_orphans, NULL);
-		framebuffers = forget_kind(session, I915_VK_OBJ_FRAMEBUFFER, forget_framebuffer_orphans, NULL);
-		commands = drv_i915_gfx_command_forget(session, object);
+		(void)forget_kind(session, I915_VK_OBJ_IMAGE_VIEW, forget_view_image, object);
+		(void)forget_kind(session, I915_VK_OBJ_DESCRIPTOR_SET, forget_set_orphans, NULL);
+		(void)forget_kind(session, I915_VK_OBJ_FRAMEBUFFER, forget_framebuffer_orphans, NULL);
+		(void)drv_i915_gfx_command_forget(session, object);
 		break;
 	case I915_VK_OBJ_IMAGE_VIEW:
-		sets = forget_kind(session, I915_VK_OBJ_DESCRIPTOR_SET, forget_set, object);
-		framebuffers = forget_kind(session, I915_VK_OBJ_FRAMEBUFFER, forget_framebuffer, object);
+		(void)forget_kind(session, I915_VK_OBJ_DESCRIPTOR_SET, forget_set, object);
+		(void)forget_kind(session, I915_VK_OBJ_FRAMEBUFFER, forget_framebuffer, object);
 		break;
 	case I915_VK_OBJ_BUFFER_VIEW:
 	case I915_VK_OBJ_SAMPLER:
-		sets = forget_kind(session, I915_VK_OBJ_DESCRIPTOR_SET, forget_set, object);
+		(void)forget_kind(session, I915_VK_OBJ_DESCRIPTOR_SET, forget_set, object);
 		break;
 	case I915_VK_OBJ_DESCRIPTOR_SET:
 	case I915_VK_OBJ_PIPELINE:
 	case I915_VK_OBJ_RENDER_PASS:
 	case I915_VK_OBJ_FRAMEBUFFER:
 	case I915_VK_OBJ_QUERY_POOL:
-		commands = drv_i915_gfx_command_forget(session, object);
+		(void)drv_i915_gfx_command_forget(session, object);
 		break;
 	default:
 		/* Named by nothing (a set copies its layout when it is allocated). */
 		break;
 	}
-
-	/* An application that left holders behind is told in the log. */
-	if (views != 0U ||
-	    sets != 0U ||
-	    framebuffers != 0U ||
-	    commands != 0U)
-		kern_logf("i915: vk: an object (kind %u) was destroyed before what names it: %u views, %u descriptor sets, %u framebuffers and %u command buffers let go of it\n",
-			  (unsigned)kind, views, sets, framebuffers, commands);
 }
 
 /*

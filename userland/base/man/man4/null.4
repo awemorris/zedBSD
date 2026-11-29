@@ -1,0 +1,97 @@
+.TH NULL 4
+.SH NAME
+null, zero, full \- the data sink, the source of zero bytes, and the device that is always full
+.SH SYNOPSIS
+.nf
+/dev/null
+/dev/zero
+/dev/full
+.fi
+.PP
+These devices are part of every kernel.
+They have no configuration option.
+.SH DESCRIPTION
+The three devices hold no data.
+Each one ignores the file position as far as its contents go,
+and none of them has a size.
+.TP
+.B /dev/null
+A read always returns 0, which is end of file.
+A write of any length succeeds, reports that every byte was written,
+and keeps nothing.
+.TP
+.B /dev/zero
+A read fills the whole buffer with zero bytes and returns the length asked for,
+so it never blocks and never reaches an end.
+A write is discarded exactly as it is on
+.BR /dev/null .
+.TP
+.B /dev/full
+A read behaves as it does on
+.BR /dev/zero .
+A write of one or more bytes fails with
+.BR ENOSPC .
+A write of zero bytes succeeds.
+.PP
+The devices can be used with
+.BR lseek (2).
+The position they keep has no effect on any read or write.
+The origin
+.B SEEK_SET
+or
+.B SEEK_END
+counts from 0, and
+.B SEEK_CUR
+counts from the current position.
+A request that would leave the position negative fails with
+.BR EINVAL .
+A request that would overflow the range of
+.I off_t
+fails with
+.BR EOVERFLOW .
+An origin that is not one of the three fails with
+.BR EINVAL .
+.PP
+.BR poll (2)
+reports every device ready at once for reading and for writing
+(\fBPOLLIN\fR, \fBPOLLOUT\fR, \fBPOLLRDNORM\fR and \fBPOLLWRNORM\fR
+are returned when requested).
+.PP
+The devices have no ioctl requests and cannot be mapped:
+.BR ioctl (2)
+and
+.BR mmap (2)
+on them fail with
+.BR EOPNOTSUPP .
+.SH FILES
+.TP
+.B /dev/null
+Mode 0666, owned by root and group 0.
+.TP
+.B /dev/zero
+Mode 0666, owned by root and group 0.
+.TP
+.B /dev/full
+Mode 0666, owned by root and group 0.
+.PP
+Ownership and mode may be changed with
+.BR chown (1)
+and
+.BR chmod (1)
+while the system runs; the change lasts until the system restarts.
+.SH DIAGNOSTICS
+The devices write nothing to the kernel log.
+.SH BUGS
+.B /dev/full
+cannot be told to fail with another error, and there is no way to make
+.B /dev/zero
+or
+.B /dev/null
+refuse a write.
+.SH SEE ALSO
+.BR random (4),
+.BR devfs (4),
+.BR lseek (2),
+.BR read (2),
+.BR write (2),
+.BR poll (2)

@@ -1,0 +1,87 @@
+.TH BROWSER 1
+.SH NAME
+browser \- Web browser of the desktop
+.SH SYNOPSIS
+\fBbrowser\fR [\fB\-\-display=\fR\fIname\fR] [\fB\-\-width=\fR\fIn\fR] [\fB\-\-height=\fR\fIn\fR] [\fB\-\-ca\-file=\fR\fIpem\fR] [\fB\-\-no\-gpu\fR] [\fIurl\fR]
+.br
+\fBbrowser\fR \fB\-\-dump=dom\fR | \fBstyle\fR | \fBlayout\fR | \fBpaint\fR [\fIoptions\fR] \fIfile\fR
+.br
+\fBbrowser\fR \fB\-\-run\fR [\fIoptions\fR] \fIfile\fR
+.br
+\fBbrowser\fR \fB\-\-render\fR | \fB\-\-render\-gpu\fR \fB\-\-output=\fR\fIout.ppm\fR [\fIoptions\fR] \fIfile\fR
+.br
+\fBbrowser\fR \fB\-\-dump=ast\fR | \fB\-\-dump=code\fR | \fB\-\-js\fR [\fB\-\-module\fR] [\fB\-\-strict\fR] \fIfile.js\fR
+.br
+\fBbrowser\fR \fB\-\-version\fR | \fB\-\-help\fR
+.SH DESCRIPTION
+The first form opens a window of the desktop on \fIurl\fR, or on the home page \fBhttps://www.google.com/\fR if none is given. The engine (HTML, CSS, JavaScript and the network) is the library \fBlibbrowser\fR, which the program uses through its API; the window is a shell with a title bar and location. The page's scripts run and its animation frames are drawn with the GPU, or on the CPU with \fB\-\-no\-gpu\fR (also when Vulkan cannot show the window). The window keeps its own shortcuts, which the page never sees: \fBCtrl+L\fR edits the location, and \fBCtrl+W\fR and \fBCtrl+Q\fR close the window. The page's data (such as \fBlocalStorage\fR) is kept in \fB$XDG_DATA_HOME/keiland/browser\fR (\fB~/.local/share/keiland/browser\fR).
+.PP
+The other forms do not open a window; they are for the development and the tests of the engine. They load \fIfile\fR (or a URL) through a view as the window does, run its scripts, run its timers on a virtual clock for 5000 milliseconds, and then dump or draw the result: \fB\-\-dump=\fR writes the DOM, the style, the layout or the paint tree; \fB\-\-run\fR runs the page and writes its console to standard output (the other modes write it to standard error); \fB\-\-render\fR draws the page with the CPU, and \fB\-\-render\-gpu\fR with the GPU, into the PPM file of \fB\-\-output=\fR; \fB\-\-dump=ast\fR, \fB\-\-dump=code\fR and \fB\-\-js\fR take a JavaScript file and write its syntax tree, its bytecode, or run it. Each reports failure with a nonzero exit status and one line on standard error.
+.SH OPTIONS
+.TP
+\fB\-\-display=\fR\fIname\fR
+The compositor's socket to connect to.
+.TP
+\fB\-\-width=\fR\fIn\fR, \fB\-\-height=\fR\fIn\fR
+The size of the window or of the page, at most 16384 (default 1024x768).
+.TP
+\fB\-\-ca\-file=\fR\fIpem\fR
+Trust the certificate authorities of this PEM file as well as the system's, for HTTPS.
+.TP
+\fB\-\-no\-gpu\fR
+Draw the window with the CPU.
+.TP
+\fB\-\-font=\fR\fIpath\fR, \fB\-\-mono\-font=\fR\fIpath\fR, \fB\-\-fallback\-font=\fR\fIpath\fR
+The fonts of the headless modes.
+.TP
+\fB\-\-settle\-ms=\fR\fIn\fR
+In the headless modes, how long the timers of the page run, in virtual milliseconds, 0 to 60000 (default 5000).
+.TP
+\fB\-\-follow=\fR\fIn\fR
+In the headless modes, carry out up to \fIn\fR navigations that the scripts ask for (default 0, at most 9).
+.TP
+\fB\-\-async\fR
+Fetch the page and its images without blocking, as the window does.
+.TP
+\fB\-\-threads\fR
+Run the page on the threads of the view, as the window does.
+.TP
+\fB\-\-module\fR, \fB\-\-strict\fR
+For the script modes: read the file as a module, or in strict mode.
+.TP
+\fB\-\-version\fR
+Write the version (\fB0.1 (ws074)\fR).
+.TP
+\fB\-\-help\fR
+Write the usage.
+.SH FILES
+.TP
+~/.local/share/keiland/browser
+The data of the pages.
+.SH EXIT STATUS
+.TP
+0
+Success.
+.TP
+1
+An error (one line on standard error).
+.TP
+2
+The usage was wrong.
+.SH EXAMPLES
+Open a page:
+.RS
+.EX
+browser https://example.org/
+.EE
+.RE
+.PP
+Run a script:
+.RS
+.EX
+browser \-\-js hello.js
+.EE
+.RE
+.SH SEE ALSO
+.BR fetch (1),
+.BR files (1)

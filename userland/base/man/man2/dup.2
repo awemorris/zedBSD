@@ -1,0 +1,150 @@
+.TH DUP 2
+.SH NAME
+dup, dup2, dup3 \- duplicate a file descriptor
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <unistd.h>
+.PP
+.BI "int dup(int " fd );
+.BI "int dup2(int " oldfd ", int " newfd );
+.BI "int dup3(int " oldfd ", int " newfd ", int " flags );
+.fi
+.SH DESCRIPTION
+These calls make a new descriptor refer to the same open file description as
+an existing one.
+Both descriptors share the file offset and the status flags.
+.PP
+.B dup
+returns the lowest-numbered unused descriptor, which refers to the same
+object as
+.IR fd .
+.PP
+.B dup2
+makes
+.I newfd
+refer to the same object as
+.IR oldfd .
+If
+.I newfd
+is open it is closed first, as part of the same step, so no other thread can
+get that number in between.
+A failure to close the old object is not reported.
+If
+.I newfd
+is a number that another call such as
+.BR open (2)
+has reserved but not yet completed, the call waits until that call completes
+or is cancelled; the wait can be interrupted by a signal.
+If
+.I oldfd
+and
+.I newfd
+are equal,
+.B dup2
+only checks that
+.I oldfd
+is open and returns it.
+.PP
+.B dup3
+is like
+.B dup2
+but takes
+.IR flags ,
+an OR of
+.B O_CLOEXEC
+(set the close-on-exec flag on the new descriptor) and
+.B O_CLOFORK
+(set the close-on-fork flag).
+Any other bit is an error.
+If
+.I oldfd
+and
+.I newfd
+are equal,
+.B dup3
+fails with
+.BR EINVAL .
+.PP
+The new descriptor of
+.B dup
+and
+.B dup2
+has neither close-on-exec nor close-on-fork set.
+.PP
+A descriptor that refers to a kernel handle rather than a file can be
+duplicated as well.
+.SH RETURN VALUE
+On success, the new descriptor is returned:
+the lowest free number for
+.BR dup ,
+and
+.I newfd
+for
+.B dup2
+and
+.BR dup3 .
+On failure, \-1 is returned and
+.I errno
+is set.
+.SH ERRORS
+.TP
+.B EBADF
+.I oldfd
+(or
+.I fd
+for
+.BR dup )
+is not open;
+.I newfd
+or
+.I oldfd
+is negative or not below the descriptor limit; or, for
+.B dup2
+and
+.BR dup3 ,
+.I newfd
+is not below the soft limit on open files.
+.TP
+.B EINTR
+.B dup2
+or
+.B dup3
+waited for a reserved
+.I newfd
+and was interrupted by a signal.
+.TP
+.B EINVAL
+.B dup3
+was given an unknown bit in
+.IR flags ,
+or
+.I oldfd
+equals
+.IR newfd .
+.TP
+.B EMFILE
+No free descriptor below the soft limit on open files is left
+.RB ( dup ),
+or the descriptor table cannot grow far enough.
+.TP
+.B ENOMEM
+The descriptor table could not be enlarged.
+.SH STANDARDS
+POSIX.1-2008 for
+.B dup
+and
+.BR dup2 .
+.B dup3
+and
+.B O_CLOFORK
+are from POSIX.1-2024.
+.SH NOTES
+The descriptor limit is 1024 per process, and also the soft limit on open
+files of the process.
+.SH SEE ALSO
+.BR close (2),
+.BR fcntl (2),
+.BR open (2),
+.BR pipe (2)

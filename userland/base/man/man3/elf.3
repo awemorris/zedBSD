@@ -1,0 +1,105 @@
+.TH ELF 3
+.SH NAME
+ELF32_ST_BIND, ELF32_ST_TYPE, ELF32_ST_INFO, ELF32_ST_VISIBILITY, ELF64_ST_BIND, ELF64_ST_TYPE, ELF64_ST_INFO, ELF64_ST_VISIBILITY, ELF32_R_SYM, ELF32_R_TYPE, ELF32_R_INFO, ELF64_R_SYM, ELF64_R_TYPE, ELF64_R_INFO \- pack and unpack ELF symbol and relocation fields
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <elf.h>
+.PP
+.B #define ELF32_ST_BIND(info)
+.B #define ELF32_ST_TYPE(info)
+.B #define ELF32_ST_INFO(bind, type)
+.B #define ELF32_ST_VISIBILITY(other)
+.B #define ELF64_ST_BIND(info)
+.B #define ELF64_ST_TYPE(info)
+.B #define ELF64_ST_INFO(bind, type)
+.B #define ELF64_ST_VISIBILITY(other)
+.B #define ELF32_R_SYM(info)
+.B #define ELF32_R_TYPE(info)
+.B #define ELF32_R_INFO(sym, type)
+.B #define ELF64_R_SYM(info)
+.B #define ELF64_R_TYPE(info)
+.B #define ELF64_R_INFO(sym, type)
+.fi
+.SH DESCRIPTION
+These macros take apart and build the packed fields of ELF symbol table
+entries and of relocation entries.
+They are macros that evaluate their arguments, and they do not set
+.BR errno .
+.SS Symbol entries
+The
+.I st_info
+member of a symbol holds the binding in its upper 4 bits and the type in its
+lower 4 bits.
+.TP
+.BI ELF32_ST_BIND( info )
+The upper 4 bits of
+.IR info ,
+the symbol binding, for example
+.BR STB_GLOBAL .
+.TP
+.BI ELF32_ST_TYPE( info )
+The lower 4 bits of
+.IR info ,
+the symbol type, for example
+.BR STT_FUNC .
+.TP
+.BI ELF32_ST_INFO( bind ", " type )
+Builds an
+.I st_info
+value from a binding and the lower 4 bits of a type.
+.TP
+.BI ELF32_ST_VISIBILITY( other )
+The lower 2 bits of the
+.I st_other
+member, the visibility, for example
+.BR STV_DEFAULT .
+.PP
+The
+.B ELF64_ST_
+macros are identical to the
+.B ELF32_ST_
+macros of the same suffix.
+.SS Relocation entries
+The 32-bit
+.I r_info
+member holds the symbol index in its upper 24 bits and the relocation type in
+its lower 8 bits.
+The 64-bit member holds the symbol index in its upper 32 bits and the type in
+its lower 32 bits.
+.TP
+.BI ELF32_R_SYM( info )
+The symbol index, that is
+.I info
+shifted right by 8.
+.TP
+.BI ELF32_R_TYPE( info )
+The type, that is the lower 8 bits of
+.IR info .
+.TP
+.BI ELF32_R_INFO( sym ", " type )
+Builds the value from a symbol index shifted left by 8 and the lower 8 bits of
+.IR type .
+.TP
+.BI ELF64_R_SYM( info )
+The symbol index, that is
+.I info
+shifted right by 32.
+.TP
+.BI ELF64_R_TYPE( info )
+The type, that is the lower 32 bits of
+.IR info .
+.TP
+.BI ELF64_R_INFO( sym ", " type )
+Builds the value from
+.I sym
+converted to
+.B Elf64_Xword
+and shifted left by 32, plus
+.IR type .
+.SH STANDARDS
+These are the macros of the System V ABI ELF specification; the names are the
+same in the GNU and BSD systems.
+.SH SEE ALSO
+.BR dl_iterate_phdr (3)

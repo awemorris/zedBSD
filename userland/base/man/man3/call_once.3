@@ -1,0 +1,59 @@
+.TH CALL_ONCE 3
+.SH NAME
+call_once \- execute a function once
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <threads.h>
+.PP
+.BI "void call_once(once_flag *" flag ", void (*function)(void));"
+.B once_flag flag = ONCE_FLAG_INIT;
+.fi
+.SH DESCRIPTION
+.B call_once
+calls
+.I function
+the first time it is called with a given
+.IR flag ,
+which must be initialized with
+.BR ONCE_FLAG_INIT .
+Threads that call it while
+.I function
+is running wait until it has finished.
+Later calls return at once without calling
+.IR function .
+.PP
+.B once_flag
+is
+.B pthread_once_t
+and
+.B ONCE_FLAG_INIT
+is
+.BR PTHREAD_ONCE_INIT ;
+the function calls
+.BR pthread_once (3)
+and discards its result.
+.SH RETURN VALUE
+The function returns no value.
+.SH STANDARDS
+C11.
+.SH NOTES
+If
+.I flag
+or
+.I function
+is NULL,
+.B pthread_once
+fails and
+.I function
+is not called; this is not reported to the caller.
+If
+.I function
+leaves through
+.BR thrd_exit (3)
+or a cancellation, other threads calling
+.B call_once
+with the same flag wait forever.
+.SH SEE ALSO
+.BR pthread_once (3)

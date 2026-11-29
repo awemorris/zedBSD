@@ -1,0 +1,106 @@
+.TH HAL_TASK_GET_USER_GPREGS 9
+.SH NAME
+hal_task_get_user_gpregs, hal_task_set_user_gpregs, hal_task_get_user_fpregs, hal_task_set_user_fpregs, hal_task_get_user_vregs, hal_task_set_user_vregs \- read and write the user registers of a task
+.SH SYNOPSIS
+.nf
+.B #include <hal/hal.h>
+.PP
+.BI "int hal_task_get_user_gpregs(hal_task_t " task ", struct hal_gpregs *" registers ");"
+.BI "int hal_task_set_user_gpregs(hal_task_t " task ", const struct hal_gpregs *" registers ");"
+.BI "int hal_task_get_user_fpregs(hal_task_t " task ", struct hal_fpregs *" registers ");"
+.BI "int hal_task_set_user_fpregs(hal_task_t " task ", const struct hal_fpregs *" registers ");"
+.BI "int hal_task_get_user_vregs(hal_task_t " task ", struct hal_vregs *" registers ");"
+.BI "int hal_task_set_user_vregs(hal_task_t " task ", const struct hal_vregs *" registers ");"
+.fi
+.SH DESCRIPTION
+These functions read and write the user registers of a task that is not
+running, for a debugger.
+The three register sets belong to the architecture and are defined in its
+header, which is why the structures are only named in
+.IR hal/hal.h :
+a caller that has to name a register copies the set into a form of its own
+rather than passing it outward.
+.TP
+.I struct hal_gpregs
+The integer registers and the program counter.
+x86_64: the sixteen general registers,
+.IR rip ,
+.IR rflags ,
+.IR cs ,
+.IR ss ,
+.I fs_base
+(the thread pointer) and a reserved
+.IR gs_base .
+arm64:
+.IR x [31],
+.IR sp ,
+.IR pc ,
+.IR pstate
+and
+.IR tpidr .
+riscv64:
+.IR x [32]
+(with
+.I x[0]
+always zero) and
+.IR pc .
+.TP
+.I struct hal_fpregs
+The floating-point state.
+x86_64: the x87 control, status, tag and opcode words, the instruction and data
+pointers and the eight stack registers.
+arm64: the thirty-two 128-bit registers with
+.I fpsr
+and
+.IR fpcr .
+riscv64: the thirty-two 64-bit registers with
+.IR fcsr .
+.TP
+.I struct hal_vregs
+The vector state beyond that.
+x86_64: the SSE control and mask words and the sixteen
+.I xmm
+registers.
+arm64 and riscv64 have none, and the functions refuse.
+.PP
+The general registers are those of the task's active return-to-user frame,
+which exists while the task is stopped inside the kernel after a trap or
+a system call.
+The floating-point and vector state of the task that runs on the calling
+processor is saved first and, for the set functions, loaded back afterwards.
+.PP
+The set functions refuse values the processor would fault on when it returns
+to user mode.
+Writing the general registers of x86_64 does not take the segment selectors
+and keeps only the flags bits that user code may change;
+it requires user addresses in
+.I rip
+and
+.IR rsp ,
+and also changes the thread pointer.
+On arm64 the program counter and stack pointer must be user addresses and,
+on riscv64, the program counter; register
+.I x[0]
+is not written.
+Writing the vector control word of x86_64 keeps only the bits the processor
+says are writable.
+.SH RETURN VALUES
+All return 0 on success.
+.SH ERRORS
+On x86_64 and arm64 every failure returns \-1: a null
+.I task
+or
+.IR registers ,
+a task with no user frame (for the general registers), an address that is not
+a user address, and (on arm64) any use of the vector set.
+On riscv64 the failures are
+.B HAL_ERR_INVALID
+(a null pointer, a program counter outside user space),
+.B HAL_ERR_STATE
+(no user frame, for the general registers), and
+.B HAL_ERR_UNSUPPORTED
+(the vector set).
+.SH SEE ALSO
+.BR hal_task (9),
+.BR hal_task_set_single_step (9),
+.BR hal_task_get_user_context (9)

@@ -1,0 +1,148 @@
+.TH DRV_USB_INTERFACE_ENDPOINT 9
+.SH NAME
+drv_usb_interface_endpoint, drv_usb_interface_endpoint_count, drv_usb_interface_find_endpoint, drv_usb_endpoint_device, drv_usb_endpoint_descriptor, drv_usb_endpoint_type, drv_usb_endpoint_address, drv_usb_endpoint_max_packet_size, drv_usb_endpoint_maximum_burst, drv_usb_endpoint_superspeed_companion, drv_usb_endpoint_is_input, drv_usb_decode_superspeed_endpoint_companion \- find endpoints and read their properties
+.SH SYNOPSIS
+.nf
+.B #include <drivers/usb/usb.h>
+.PP
+.BI "unsigned drv_usb_interface_endpoint_count(const struct drv_usb_interface *" i ");"
+.BI "struct drv_usb_endpoint *drv_usb_interface_endpoint("
+.BI "    struct drv_usb_interface *" i ", unsigned " n ");"
+.BI "struct drv_usb_endpoint *drv_usb_interface_find_endpoint("
+.BI "    struct drv_usb_interface *" i ", enum drv_usb_transfer_type " t ,
+.BI "    uint8_t " dir ", struct drv_usb_endpoint *" after ");"
+.BI "struct drv_usb_device *drv_usb_endpoint_device("
+.BI "    const struct drv_usb_endpoint *" endpoint ");"
+.BI "const struct drv_usb_endpoint_descriptor *drv_usb_endpoint_descriptor("
+.BI "    const struct drv_usb_endpoint *" e ");"
+.BI "enum drv_usb_transfer_type drv_usb_endpoint_type("
+.BI "    const struct drv_usb_endpoint *" e ");"
+.BI "uint8_t drv_usb_endpoint_address(const struct drv_usb_endpoint *" e ");"
+.BI "uint16_t drv_usb_endpoint_max_packet_size("
+.BI "    const struct drv_usb_endpoint *" e ");"
+.BI "uint8_t drv_usb_endpoint_maximum_burst(const struct drv_usb_endpoint *" e ");"
+.BI "const struct drv_usb_superspeed_endpoint_companion_descriptor *"
+.BI "    drv_usb_endpoint_superspeed_companion(const struct drv_usb_endpoint *" e ");"
+.BI "bool drv_usb_endpoint_is_input(const struct drv_usb_endpoint *" e ");"
+.BI "int drv_usb_decode_superspeed_endpoint_companion(const void *" raw ,
+.BI "    size_t " length ,
+.BI "    struct drv_usb_superspeed_endpoint_companion_descriptor *" result ");"
+.fi
+.SH DESCRIPTION
+An endpoint is where a transfer goes.
+Every device also has a default control endpoint, number 0; it is not in the
+lists of an interface and a class driver reaches it through
+.BR drv_usb_control (9)
+or by giving
+.B NULL
+as the endpoint to
+.BR drv_usb_urb_alloc (9).
+All functions here take no lock and do not sleep.
+.SS Finding
+.B drv_usb_interface_endpoint_count
+returns the number of endpoints of the interface's active alternate setting
+(0 if there is none), and
+.B drv_usb_interface_endpoint
+returns the one at position
+.I n
+(from 0, in the order of the descriptors), or
+.B NULL
+past the end.
+.PP
+.B drv_usb_interface_find_endpoint
+searches the active setting for an endpoint of type
+.I t
+whose direction is
+.IR dir ,
+which is
+.B DRV_USB_DIR_IN
+or
+.BR DRV_USB_DIR_OUT .
+With
+.I after
+.BR NULL ,
+it returns the first one; otherwise the first after
+.IR after ,
+so that repeated calls walk through all of them.
+It returns
+.B NULL
+when there is none, or when
+.I after
+is not an endpoint of the active setting.
+.PP
+The endpoint pointers of a setting stay valid for the interface's lifetime, but
+the endpoints are active only while their setting is: after
+.BR drv_usb_interface_set_alternate (9)
+a driver finds them again.
+.SS Properties
+.B drv_usb_endpoint_device
+returns the device of the endpoint; it is
+.B NULL
+for
+.B NULL
+and for the default control endpoint.
+.PP
+.B drv_usb_endpoint_descriptor
+returns the endpoint descriptor (see
+.BR usb (9)):
+its
+.I address
+(number in the low 4 bits, bit 7 set for input), its
+.I attributes
+and
+.IR interval .
+.B drv_usb_endpoint_type
+returns the transfer type, and
+.B drv_usb_endpoint_address
+the address byte.
+.B drv_usb_endpoint_max_packet_size
+returns the field
+.I maximum_packet_size
+of the descriptor.
+.B drv_usb_endpoint_is_input
+is true when the address has bit 7 set, that is, for transfers toward the host.
+These return 0 or false (the type
+.B DRV_USB_TRANSFER_CONTROL
+for
+.BR drv_usb_endpoint_type )
+for a
+.B NULL
+endpoint.
+.SS SuperSpeed endpoints
+A SuperSpeed endpoint is followed by a companion descriptor.
+.B drv_usb_endpoint_superspeed_companion
+returns it (its
+.IR maximum_burst ,
+.I attributes
+and
+.IR bytes_per_interval )
+or
+.B NULL
+when the endpoint has none, and
+.B drv_usb_endpoint_maximum_burst
+returns its
+.I maximum_burst
+field, or 0 without a companion.
+.PP
+.B drv_usb_decode_superspeed_endpoint_companion
+reads a companion descriptor out of raw bytes (the format of the wire,
+little\-endian) into
+.IR *result .
+It needs at least 6 bytes, the first equal to 6 and the second equal to
+.BR DRV_USB_DESCRIPTOR_SUPERSPEED_ENDPOINT_COMPANION ;
+otherwise, or when
+.I raw
+or
+.I result
+is
+.BR NULL ,
+it returns
+.B EINVAL
+and writes nothing.
+It returns 0 on success.
+.SH SEE ALSO
+.BR usb (9),
+.BR drv_usb_host_interface_descriptor (9),
+.BR drv_usb_interface_device (9),
+.BR drv_usb_endpoint_clear_halt (9),
+.BR drv_usb_urb_alloc (9)

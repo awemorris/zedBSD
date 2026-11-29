@@ -1,0 +1,449 @@
+.TH SSH_CONFIG 5
+.SH NAME
+ssh_config \- the client configuration of ssh
+.SH DESCRIPTION
+The
+.BR ssh (1)
+client takes its settings from the command line, from the
+.B \-o
+options among them, and from two configuration files:
+.TP
+.I ~/.ssh/config
+The configuration of one user.
+.TP
+.I /etc/ssh/ssh_config
+The configuration of the whole system.
+.PP
+A file that does not exist is passed over.
+The option
+.B \-F
+.I file
+reads only the named file, which must exist, and
+.B \-F none
+reads no file at all.
+.PP
+For every setting the first value given wins.
+The command line is read first, then the user's file, then the system's file,
+so a value on the command line overrides the files and a value in the user's
+file overrides the system's.
+A setting that no source gave takes its default (see
+.B Defaults
+below).
+The exceptions are
+.BR IdentityFile ,
+.BR LocalForward
+and
+.BR RemoteForward ,
+which add up over every source.
+.PP
+The syntax follows that of the
+.B ssh_config
+file of OpenSSH, for the keywords listed here.
+.SS Syntax
+A file may hold up to 262144 bytes.
+It is read line by line.
+A line ends at a line feed; a carriage return before it counts as white space.
+A line that holds a NUL byte, even a comment line, makes the file invalid.
+A line may be 8192 bytes long, after the blanks at both ends are removed.
+.PP
+An empty line, and a line whose first non-blank character is
+.BR # ,
+are skipped.
+Any other line is a keyword and its values:
+.PP
+.RS
+.EX
+Keyword value ...
+Keyword=value ...
+.EE
+.RE
+.PP
+The keyword is not case sensitive.
+It ends at a blank or at an equal sign; one equal sign, with blanks around it
+if wished, may stand in place of the blanks.
+Values are words separated by blanks.
+A word may be put in double quotes to hold blanks; the closing quote must be
+followed by a blank or the end of the line.
+A
+.B #
+at the start of a word begins a comment that runs to the end of the line;
+a
+.B #
+inside a word is an ordinary character.
+A line may hold at most 128 words.
+.PP
+A line with a keyword that is not known, a missing value, too many values or a value
+that is not valid makes the whole file invalid, and
+.BR ssh (1)
+stops with a message that names the file and the line.
+This holds for lines in a
+.B Host
+block that does not apply to the host, too.
+A keyword that is not known is passed over when
+.B IgnoreUnknown
+names it.
+The
+.B Match
+keyword is not supported and is an error.
+.PP
+Several OpenSSH keywords that enable a feature that
+.BR ssh (1)
+does not have are accepted only with the value that leaves the feature off;
+they are listed under
+.BR "Accepted and ignored" .
+.SS Host blocks
+.TP
+.BI Host " pattern ..."
+Starts a block.
+The lines that follow, up to the next
+.B Host
+line or the end of the file, apply only when the host name that was given to
+.BR ssh (1)
+(not the name set by
+.BR HostName )
+matches one of the patterns and matches none of the patterns that begin with
+.BR ! .
+Lines before the first
+.B Host
+line apply to every host.
+.PP
+In a pattern,
+.B *
+matches any run of characters, including none, and
+.B ?
+matches any one character.
+The comparison does not distinguish upper and lower case.
+A
+.B Host
+line is not accepted as a
+.B \-o
+option.
+.SS Keywords
+.TP
+.BI HostName " name"
+The name or address to connect to in place of the name given on the command
+line.
+.TP
+.BI User " name"
+The user name to log in as.
+It is 1 to the longest name the program takes, from printable characters other
+than
+.BR % .
+.TP
+.BI Port " number"
+The port of the server, 1 to 65535.
+.TP
+.BI IdentityFile " path"
+A private key file to try.
+Each line adds one file, up to eight, and a path that is already in the list
+is not added again.
+A
+.B %
+in the path is an error.
+.TP
+.BI StrictHostKeyChecking " value"
+What to do with a host key that is not known:
+.B yes
+refuses the connection,
+.B accept\-new
+adds a new key and refuses a changed one,
+.BR no ,
+or its synonym
+.BR off ,
+accepts the key, and
+.B ask
+asks the user.
+.TP
+.BI UserKnownHostsFile " path"
+The file of the user's known host keys.
+The word
+.B none
+means no file.
+Only the first word is used.
+.TP
+.BI GlobalKnownHostsFile " path"
+The file of the host keys known to the whole system.
+The word
+.B none
+means no file.
+Only the first word is used.
+.TP
+.BI BatchMode " yes" | no
+With
+.BR yes ,
+.BR ssh (1)
+asks no question of the user and does not try a password.
+.TP
+.BI ConnectTimeout " time"
+How long to wait for the connection to be made.
+.TP
+.BI ServerAliveInterval " time"
+The time without a message from the server after which
+.BR ssh (1)
+asks it whether it is alive.
+0 turns it off.
+.TP
+.BI ServerAliveCountMax " number"
+How many of those questions may go unanswered before the connection is ended,
+0 to 1000000.
+.TP
+.BI RequestTTY " value"
+Whether to ask for a terminal on the server:
+.BR no ,
+.BR yes ,
+.B force
+or
+.BR auto ,
+which asks for one when a login session is started.
+.TP
+.BI PasswordAuthentication " yes" | no
+Whether to try a password.
+.TP
+.BI PubkeyAuthentication " yes" | no
+Whether to try a public key.
+.TP
+.BI LogLevel " level"
+The amount of messages
+.BR ssh (1)
+prints:
+.BR QUIET ,
+.B FATAL
+and
+.B ERROR
+are read as the quietest level,
+.B INFO
+is the usual level,
+.B VERBOSE
+prints more, and
+.BR DEBUG ,
+.BR DEBUG1 ,
+.B DEBUG2
+and
+.B DEBUG3
+print most.
+The words are not case sensitive.
+.TP
+.BI RemoteCommand " command"
+The command to run on the server in place of a login shell.
+The rest of the line is the command, kept as it is written, with no quote
+processing, at most 4096 bytes.
+The word
+.B none
+means no command.
+.TP
+.BI SessionType " default" | none
+With
+.BR none ,
+no session is opened and no command is run, which is of use with port
+forwarding.
+The value
+.B subsystem
+is an error.
+.TP
+.BI ProxyCommand " command"
+A command to reach the host through.
+The line is read as for
+.BR RemoteCommand .
+.BR ssh (1)
+does not run a proxy command, so any value other than
+.B none
+makes the settings invalid and
+.BR ssh (1)
+stops.
+.TP
+.BI IgnoreUnknown " pattern\-list"
+A comma separated list of keyword patterns, in which
+.B *
+and
+.B ?
+match as in a
+.B Host
+pattern and a leading
+.B !
+excludes.
+A keyword that is not known to this file format, and matches the list, is
+passed over silently.
+The list takes effect for the lines that follow it, and is taken from the
+first such line in a block that applies.
+.SS Forwarding
+.TP
+.BI LocalForward " [bind_address:]port host:hostport"
+Forwards a port of the local host to a destination reached through the
+server.
+Both words are required.
+An IPv6 bind address is put in square brackets, and
+.B *
+or an empty bind address means every address.
+The ports are decimal numbers.
+Each line adds one forwarding; at most 16 forwardings of each kind are held.
+.TP
+.BI RemoteForward " [bind_address:]port host:hostport"
+Asks the server to listen on a port and forward connections to a destination
+reached from the local host.
+The port may be 0, to let the server choose.
+A forwarding with no destination is not supported.
+Each line adds one forwarding.
+.TP
+.BI GatewayPorts " yes" | no
+Whether a local forwarding with no bind address listens on every address
+instead of the loopback addresses.
+.TP
+.BI ExitOnForwardFailure " yes" | no
+Whether a forwarding that cannot be set up ends the connection.
+.TP
+.BI ClearAllForwardings " yes" | no
+Whether to drop every forwarding, those of the command line included.
+.PP
+A forwarding to a Unix-domain socket path is not supported and is an error.
+.SS Remote screens
+.PP
+The following keywords are read and checked by
+.BR ssh (1),
+which uses
+.B UseRDP
+and
+.B RDPPort
+only to choose the default port.
+The terminal application of the desktop edits them for its remote
+connections.
+.TP
+.BI UseRDP " yes" | no
+Connect with the remote desktop protocol.
+When no
+.B Port
+is given, the default port becomes 3389.
+.TP
+.BI RDPPort " number"
+The port to use with
+.BR UseRDP ,
+1 to 65535, when no
+.B Port
+is given.
+.TP
+.BI X11RootWindow " value"
+The size of the window that shows the remote X screen:
+.B off
+(or
+.BR no ),
+or
+.IB width x height
+in pixels, from 320x200 to 7680x4320.
+.TP
+.BI X11WindowTabify " yes" | no
+Whether each remote window is shown in a tab.
+.PP
+The keywords
+.BR ForwardX11 ,
+.B ForwardX11Trusted
+and
+.B ForwardX11Timeout
+are read, but
+.BR ssh (1)
+does not forward X11.
+The values
+.B yes
+for the first two and any time but 0 for the third make the settings invalid,
+and
+.BR ssh (1)
+stops.
+.SS Times
+A time is a number of seconds, or one or more terms, each a number
+followed by one of
+.BR s ,
+.BR m ,
+.BR h ,
+.B d
+or
+.BR w ,
+for seconds, minutes, hours, days and weeks, in either case.
+For example,
+.B 1h30m
+is 5400 seconds.
+A term with no letter is in seconds and must be the last.
+The total may be at most 2147483647 seconds.
+.SS Accepted and ignored
+The following keywords are accepted but have no effect.
+For the first group the value must be
+.BR no ,
+because the feature is not provided:
+.BR VerifyHostKeyDNS ,
+.BR HashKnownHosts ,
+.BR ForwardAgent ,
+.BR Compression ,
+.BR AddKeysToAgent ,
+.BR GSSAPIAuthentication ,
+.BR KbdInteractiveAuthentication ,
+.B HostbasedAuthentication
+and
+.BR PermitLocalCommand .
+.B IdentitiesOnly
+takes
+.B yes
+or
+.BR no .
+.BR SendEnv ,
+.BR ControlMaster ,
+.B ControlPath
+and
+.B ControlPersist
+take any words.
+.SS Defaults
+A setting that no source gave takes this value.
+.IP \(bu 3
+Port 22 (3389 with
+.BR UseRDP ).
+.IP \(bu 3
+IdentityFile
+.IR ~/.ssh/id_ed25519 .
+.IP \(bu 3
+StrictHostKeyChecking ask.
+.IP \(bu 3
+UserKnownHostsFile
+.IR ~/.ssh/known_hosts ,
+GlobalKnownHostsFile
+.IR /etc/ssh/ssh_known_hosts .
+.IP \(bu 3
+ServerAliveInterval 0, ServerAliveCountMax 3, ConnectTimeout 0 (no limit).
+.IP \(bu 3
+RequestTTY auto, BatchMode no, PasswordAuthentication yes,
+PubkeyAuthentication yes, LogLevel INFO.
+.IP \(bu 3
+No RemoteCommand, no forwardings, GatewayPorts no, ExitOnForwardFailure no,
+ClearAllForwardings no, SessionType default.
+.IP \(bu 3
+X11RootWindow 1280x720, X11WindowTabify yes, UseRDP no.
+.SH FILES
+.TP
+.I ~/.ssh/config
+The configuration of the user.
+.TP
+.I /etc/ssh/ssh_config
+The configuration of the system.
+.TP
+.I ~/.ssh/known_hosts
+The host keys the user has accepted.
+.TP
+.I /etc/ssh/ssh_known_hosts
+The host keys known to the whole system.
+.SH EXAMPLES
+.PP
+.RS
+.EX
+# Lines before the first Host apply to every host.
+ServerAliveInterval 30
+
+Host build
+	HostName build.example.org
+	User deploy
+	IdentityFile ~/.ssh/id_build
+	LocalForward 5432 localhost:5432
+
+Host *.example.org !gate.example.org
+	StrictHostKeyChecking yes
+.EE
+.RE
+.SH SEE ALSO
+.BR ssh (1),
+.BR ssh\-keygen (1),
+.BR sshd (8),
+.BR sshd_config (5)

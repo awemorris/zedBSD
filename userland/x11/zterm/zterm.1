@@ -1,0 +1,43 @@
+.TH ZTERM 1
+.SH NAME
+zterm \- terminal emulator for the Xzed X server
+.SH SYNOPSIS
+\fBzterm\fR [\fB\-geometry\fR \fIcolumns\fR\fBx\fR\fIrows\fR]
+.SH DESCRIPTION
+\fBzterm\fR is a small Unicode terminal emulator (VT100 style) that runs in a window of the X server \fBXzed\fR. It starts \fB/bin/sh\fR on a pseudo\-terminal in the window and shows its output; the characters are drawn with the font \fBzed\-unicode\fR. Without an option the window is as large as the root window.
+.PP
+The selection works as in other terminals: \fBCtrl+Shift+C\fR copies the text of the screen to the \fBCLIPBOARD\fR selection and \fBCtrl+Shift+V\fR pastes the text of \fBCLIPBOARD\fR into the shell. A double click selects the word under the pointer as \fBPRIMARY\fR, and the middle button pastes \fBPRIMARY\fR. When the shell ends, the window shows \fBzterm: /bin/sh exited (\fR\fIstatus\fR\fB)\fR (or the signal that ended it) and stays until it is closed.
+.SH OPTIONS
+.TP
+\fB\-geometry\fR \fIcolumns\fR\fBx\fR\fIrows\fR
+The size of the window in characters, both at least 1.
+.SH ENVIRONMENT
+.TP
+DISPLAY
+The X server to connect to.
+.SH FILES
+.TP
+/usr/share/zterm/icons/app\-icon.xpm
+The icon of the window.
+.SH EXIT STATUS
+.TP
+0
+The window was closed.
+.TP
+1
+The display could not be opened.
+.TP
+2
+The usage was wrong.
+.SH EXAMPLES
+Open a window of 100 by 30 characters:
+.RS
+.EX
+zterm \-geometry 100x30
+.EE
+.RE
+.SH SEE ALSO
+.BR Xzed (1),
+.BR zwm (1),
+.BR zshell (1),
+.BR sh (1)

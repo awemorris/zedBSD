@@ -1,0 +1,124 @@
+.TH HAL_PUTC 9
+.SH NAME
+hal_putc, hal_putchar, hal_puts, hal_printf, kernel_putc \- the early console of the HAL
+.SH SYNOPSIS
+.nf
+.B #include <hal/hal.h>
+.PP
+.BI "void hal_putc(int " c ");"
+.BI "int hal_putchar(int " c ");"
+.BI "int hal_puts(const char *" s ");"
+.BI "int hal_printf(const char *" format ", ...);"
+.PP
+.B extern void (*kernel_putc)(int c);
+.fi
+.SH DESCRIPTION
+These functions write text to the console that the HAL owns while the kernel
+has no console of its own: on a PC the VGA text screen or the framebuffer
+the boot loader set up, on riscv64 the firmware console and the screen of a
+board that has one, on arm64 the framebuffer and, when the build asks for a
+serial console, the serial line.
+They are meant for the HAL's own messages and for the earliest part of the
+kernel.
+.TP
+.B hal_putc
+Writes the character
+.IR c .
+Before the kernel publishes
+.I kernel_putc
+the character is drawn on the HAL's console.
+Afterwards every character is passed to the function in
+.I kernel_putc
+and the HAL no longer touches the display.
+.IP
+The variable is read with an acquire load on each call, so the switch
+is seen at once on every CPU.
+On x86_64 and arm64 the drawing is serialized with the other output and
+local interrupts are held off while a character is drawn, so
+.B hal_putc
+may be called from interrupt context and from the panic path.
+.TP
+.B hal_putchar
+Calls
+.B hal_putc
+with
+.I c
+and returns
+.IR c .
+.TP
+.B hal_puts
+Writes the bytes of
+.I s
+up to its terminating null byte; a null
+.I s
+writes nothing.
+No newline is added.
+Returns 0.
+.TP
+.B hal_printf
+Writes formatted text and returns 0 (not a count of characters).
+The format is a small subset of the usual one.
+A conversion is
+.B %
+followed by an optional
+.B 0
+flag, an optional decimal width, an optional
+.B l
+or
+.B ll
+(a 64-bit argument), and one of:
+.RS
+.TP
+.B c
+An
+.IR int ,
+written as a character.
+.TP
+.B s
+A string.
+A null pointer is written as
+.BR (null) .
+.TP
+.B u
+An unsigned number in decimal.
+.TP
+.B x
+An unsigned number in hexadecimal, in lower case.
+.TP
+.B %
+A percent sign.
+.RE
+.IP
+The number conversions without
+.B l
+take a 32-bit argument.
+A width pads on the left; on arm64 and riscv64 the padding is always
+zeros, on x86_64 it is zeros when the
+.B 0
+flag is given and blanks otherwise.
+.IP
+The x86_64 port also has
+.B d
+(a signed decimal number, with the sign written before the padding) and
+.B X
+(hexadecimal in upper case), and writes a conversion it does not know
+as it appeared.
+The arm64 and riscv64 ports have
+.B p
+(a pointer, as sixteen hexadecimal digits) and write
+.B ?
+for a conversion they do not know.
+The x86_64 port holds the console for the whole record, so that the output
+of two CPUs does not mix inside one call.
+.SS kernel_putc
+.I kernel_putc
+is a variable owned by the kernel, null until the kernel console can
+draw.
+The kernel stores a function into it with a release store.
+The function receives a character and is called from interrupt context and
+from panic, so it must not sleep and may take only locks that are safe in
+interrupt context.
+.SH SEE ALSO
+.BR hal (9),
+.BR hal_assert (9),
+.BR hal_strlen (9)

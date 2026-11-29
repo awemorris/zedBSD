@@ -1,0 +1,109 @@
+.TH KCRT 9
+.SH NAME
+kcrt \- the C runtime of the kernel and its drivers
+.SH SYNOPSIS
+.nf
+.B #include <kern/kcrt.h>
+.fi
+.SH DESCRIPTION
+The kernel does not link the C library.
+Code in the kernel and in its drivers must not call
+.BR memcpy (3),
+.BR strlen (3),
+.BR snprintf (3)
+or any other function of the C library, and must not include the headers of
+the C library for them.
+It calls the kernel C runtime, kcrt, instead.
+kcrt supplies the small set of standard functions the kernel needs, under
+names that begin with
+.BR kern_ .
+Each has the meaning of the C function of the same name, with the exception
+of the formatting functions, which understand only a subset of the
+.B printf
+conversions
+(see
+.BR kern_snprintf (9)).
+.PP
+The functions are in three families, each described on its own page:
+.TP
+.BR kern_memcpy (9)
+.B kern_memcpy, kern_memcpy_ram, kern_memmove, kern_memset,
+.B kern_memset_explicit, kern_memcmp, kern_memchr
+(and the standard names
+.B memcpy
+and
+.BR memset ).
+.TP
+.BR kern_strlen (9)
+.B kern_strlen, kern_strnlen, kern_strcmp, kern_strncmp, kern_strcpy,
+.B kern_strncpy, kern_strcat, kern_strchr, kern_strrchr, kern_strstr.
+.TP
+.BR kern_snprintf (9)
+.B kern_snprintf, kern_vsnprintf.
+.SS Context
+Every kcrt function is pure.
+It takes no lock, allocates nothing, keeps no state and does not call the
+HAL, so it can be called from any context, including an interrupt handler.
+None of them checks its pointers; a null or invalid pointer is a fault,
+except that the format of the formatting functions may be null.
+.SS Which runtime to call
+The HAL has a small C runtime of its own
+.RB ( hal_memset ,
+.BR hal_memcpy ,
+.BR hal_strlen ,
+.BR hal_printf ;
+see
+.BR hal_strlen (9)).
+It is for the HAL and for the kernel's start-up, until the kernel heap is
+ready.
+It stays callable afterwards, but code outside the HAL calls kcrt.
+The HAL does not call kcrt.
+kcrt calls the HAL in one case only: on amd64 and i386
+.BR kern_memcpy_ram (9)
+hands a long range to the HAL's string move, and on i386
+.BR kern_memset (9)
+hands one to the HAL's string fill.
+.SS Standard names
+A compiler may turn the copy or the clearing of a structure into a call to
+.B memcpy
+or
+.BR memset ,
+even in code that never wrote one.
+kcrt therefore also defines
+.BR memcpy ,
+.BR memmove ,
+.BR memset
+and
+.BR memcmp ,
+as other names for the corresponding
+.B kern_
+functions.
+Kernel code does not call them by these names.
+.SS Host builds
+A program that compiles kernel source with the host compiler, to test it,
+links the host C library.
+When the compiler does not define
+.B __ZEDBSD__
+(the macro the zedBSD target compiler defines) and
+.B KERN_KCRT_NATIVE
+is not defined, the header gives the
+.B kern_
+names as small inline wrappers of the host's functions, and no kcrt object is
+linked.
+A build that wants the kernel's own functions with another compiler defines
+.BR KERN_KCRT_NATIVE .
+Defining
+.B KERN_KCRT_NO_STANDARD_NAMES
+leaves out the declarations of
+.B memcpy
+and
+.BR memset ,
+and the definitions of the four standard names in the kcrt object; the host
+test of kcrt itself does so, since the host C library defines them.
+.SH SEE ALSO
+.BR kern_memcpy (9),
+.BR kern_strlen (9),
+.BR kern_snprintf (9),
+.BR kern_logf (9),
+.BR kern_malloc (9),
+.BR hal_strlen (9)

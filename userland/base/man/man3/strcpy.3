@@ -1,0 +1,117 @@
+.TH STRCPY 3
+.SH NAME
+strcpy, strncpy, stpcpy, stpncpy, strlcpy \- copy a string
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <string.h>
+.PP
+.BI "char *strcpy(char *" destination ", const char *" source );
+.BI "char *strncpy(char *" destination ", const char *" source ", size_t " count );
+.BI "char *stpcpy(char *" destination ", const char *" source );
+.BI "char *stpncpy(char *" destination ", const char *" source ", size_t " size );
+.BI "size_t strlcpy(char *" destination ", const char *" source ", size_t " size );
+.fi
+.SH DESCRIPTION
+.B strcpy
+copies the string
+.IR source ,
+including its terminating NUL byte, to
+.IR destination .
+.PP
+.B strncpy
+copies at most
+.I count
+bytes of
+.I source
+to
+.IR destination ,
+and fills the rest of the
+.I count
+bytes with NUL bytes.
+If
+.I source
+is
+.I count
+bytes or longer, the result is not NUL-terminated.
+.PP
+.B stpcpy
+is like
+.B strcpy
+but returns a different pointer.
+.B stpncpy
+is like
+.B strncpy
+but returns a different pointer; it copies
+.B strnlen(source, size)
+bytes and then pads with NUL bytes up to
+.IR size .
+.PP
+.B strlcpy
+copies at most
+.I size
+\- 1 bytes of
+.I source
+and always writes a terminating NUL byte, unless
+.I size
+is 0, in which case nothing is written.
+.PP
+.B strcpy
+and
+.B stpcpy
+do not check the size of
+.IR destination ,
+so the result can overflow it.
+The other functions stop at their limit.
+The areas must not overlap.
+.SH RETURN VALUE
+.B strcpy
+and
+.B strncpy
+return
+.IR destination .
+.PP
+.B stpcpy
+returns a pointer to the NUL byte written at the end of
+.IR destination .
+.B stpncpy
+returns a pointer to the first NUL byte written, which is
+.I destination
+plus the length of the copied string; if
+.I source
+is
+.I size
+bytes or longer, it returns
+.I destination
++
+.I size
+and the result is not terminated.
+.PP
+.B strlcpy
+returns the length of
+.IR source ,
+that is, the length the result would have if nothing were cut.
+If the return value is
+.I size
+or more, the string was truncated.
+.PP
+None of these functions sets
+.IR errno .
+.SH STANDARDS
+.B strcpy
+and
+.B strncpy
+conform to ISO C.
+.B stpcpy
+and
+.B stpncpy
+conform to POSIX.1-2008.
+.B strlcpy
+is a BSD extension that comes from OpenBSD.
+.SH SEE ALSO
+.BR memcpy (3),
+.BR strcat (3),
+.BR strlen (3),
+.BR strdup (3),
+.BR wcscpy (3)

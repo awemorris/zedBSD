@@ -1,0 +1,85 @@
+.TH RANDOM 3
+.SH NAME
+random, srandom, srandomdev, initstate, setstate \- pseudo-random numbers (additive feedback generator)
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <stdlib.h>
+.PP
+.BI "long random(void);"
+.BI "void srandom(unsigned int " seed );
+.BI "void srandomdev(void);"
+.BI "char *initstate(unsigned int " seed ", char *" state ", size_t " size );
+.BI "char *setstate(char *" state );
+.fi
+.SH DESCRIPTION
+.B random
+returns a pseudo-random number from 0 to 2^31 \- 1, produced by an additive feedback generator whose state is kept in a table of 32-bit words.
+When the generator has not been set up,
+.B random
+starts the default generator, a table of degree 31, with seed 1.
+.PP
+.B srandom
+seeds the generator.
+A
+.I seed
+of 0 is taken as 1.
+.PP
+.B srandomdev
+calls
+.BR srand (3)
+with a number from
+.BR arc4random (3).
+It seeds
+.BR rand (3)
+and does not change the state of
+.BR random .
+.PP
+.B initstate
+gives the generator the table
+.I state
+of
+.I size
+bytes and seeds it with
+.IR seed .
+The size selects the kind of generator: 8 to 31 bytes select the simplest, and the thresholds 32, 64, 128 and 256 select larger tables with longer periods.
+.I state
+must be aligned for 32-bit integers; this is not checked.
+.PP
+.B setstate
+switches to a table that was set up by
+.B initstate
+or returned by an earlier call; the type and the position are kept in the table.
+.PP
+The generator state is shared by all threads, and the functions take a lock around it.
+.SH RETURN VALUE
+.B random
+returns the number.
+.B initstate
+and
+.B setstate
+return a pointer to the table that was in use before, or a null pointer on failure.
+.SH ERRORS
+.TP
+.B EINVAL
+.I state
+is a null pointer; for
+.B initstate
+.I size
+is less than 8; for
+.B setstate
+the type or position recorded in the table is invalid.
+.SH STANDARDS
+.BR random ,
+.BR srandom ,
+.B initstate
+and
+.B setstate
+are POSIX.1-2008 (XSI) and BSD.
+.B srandomdev
+is a BSD extension.
+.SH SEE ALSO
+.BR rand (3),
+.BR drand48 (3),
+.BR arc4random (3)

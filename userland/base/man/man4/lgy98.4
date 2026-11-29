@@ -1,0 +1,50 @@
+.TH LGY98 4
+.SH NAME
+lgy98 \- Melco LGY-98 PC-98 C-bus Ethernet adapter
+.SH SYNOPSIS
+.B CONFIG_DRIVER_LGY98=y
+.PP
+The driver needs the network core,
+.BR net (4),
+and the Ethernet layer,
+.BR ethernet (4).
+There are no device nodes.
+.SH DESCRIPTION
+The driver supports one Melco LGY-98 Ethernet adapter, a board for the C-bus
+of the NEC PC-98 series that has a DP8390-compatible controller.
+The adapter must be at the I/O port 0x00d0 (the data port is at 0x02d0 and the
+reset port at 0x03d0) and use the interrupt 6.
+The port and the interrupt are fixed in the driver and cannot be changed.
+.PP
+The driver looks for the adapter once, during the boot of a PC-98 machine.
+A port that reads as 0xff is taken to have no adapter, and the driver then
+leaves it alone.
+The hardware address is read from the PROM of the board.
+When no adapter is found nothing is logged and no interface is made.
+.PP
+The network interface is named
+.BR ne0 ,
+the same name as the interface of
+.BR ne2000 (4).
+The MTU is 1500.
+.PP
+The controller is set to receive frames for its own address and broadcast
+frames only.
+Multicast frames are not received, and the interface does not have the
+multicast flag.
+Once the interface is open its carrier is on; the driver does not follow the
+state of the cable.
+.SH DIAGNOSTICS
+.TP
+.B net: LGY-98 registered as ne0
+The adapter was found.
+.TP
+.B net: LGY-98 initialization failed (%d)
+An adapter was found, but the set-up failed with this error number.
+.SH SEE ALSO
+.BR net (4),
+.BR ethernet (4),
+.BR ne2000 (4),
+.BR ifconfig (8),
+.BR networkd (8),
+.BR dhcpc (8)

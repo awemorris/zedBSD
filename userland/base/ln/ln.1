@@ -1,0 +1,56 @@
+.TH LN 1
+.SH NAME
+ln \- link files
+.SH SYNOPSIS
+\fBln\fR [\fB\-fins\fR] [\fB\-L\fR|\fB\-P\fR] [\fB\-rTv\fR] \fIsource_file\fR \fItarget_file\fR
+.br
+\fBln\fR [\fB\-fins\fR] [\fB\-L\fR|\fB\-P\fR] [\fB\-rv\fR] \fIsource_file\fR... \fItarget_dir\fR
+.br
+\fBln\fR [\fB\-fins\fR] [\fB\-L\fR|\fB\-P\fR] [\fB\-rv\fR] \fB\-t\fR \fItarget_dir\fR \fIsource_file\fR...
+.SH DESCRIPTION
+Make a link to each \fIsource_file\fR. The second form is used when the last operand is a directory, or a symbolic link to one; each link is then named after its source in that directory. A single operand makes a link of the same name in the current directory.
+.SH OPTIONS
+.TP
+\fB\-s\fR
+Make symbolic links instead of hard links.
+.TP
+\fB\-f\fR
+Remove an existing target first.
+.TP
+\fB\-i\fR
+Ask before replacing.
+.TP
+\fB\-n\fR
+Treat a symbolic link to a directory as the last operand as a name to replace, not as the directory.
+.TP
+\fB\-L\fR
+A hard link to a symbolic link links what it points to.
+.TP
+\fB\-P\fR
+A hard link to a symbolic link links the link itself (the default).
+.TP
+\fB\-T\fR
+The last operand is always the link's name.
+.TP
+\fB\-t\fR \fIdirectory\fR
+Put the links in \fIdirectory\fR.
+.TP
+\fB\-r\fR
+A symbolic link holds the source relative to the link's directory.
+.TP
+\fB\-v\fR
+Write each link made.
+.SH EXIT STATUS
+0 on success, nonzero on an error.
+.SH EXAMPLES
+Make a symbolic link:
+.RS
+.EX
+ln \-s /usr/local/bin/tool tool
+.EE
+.RE
+.SH SEE ALSO
+.BR link (1),
+.BR unlink (1),
+.BR cp (1),
+.BR readlink (1)

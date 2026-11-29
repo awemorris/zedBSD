@@ -1,0 +1,47 @@
+.TH PING 1
+.SH NAME
+ping \- send ICMP echo requests to a host
+.SH SYNOPSIS
+\fBping\fR [\fB\-4\fR|\fB\-6\fR] [\fB\-c\fR \fIcount\fR] [\fB\-i\fR \fIinterval\fR] [\fB\-s\fR \fIsize\fR] [\fB\-W\fR \fItimeout\fR] \fIhost\fR
+.SH DESCRIPTION
+Send ICMP echo requests (ICMPv6 for an IPv6 host) to \fIhost\fR and write a line for each reply, with the number of bytes, the sequence number and the round\-trip time, then a summary with the numbers sent and received and the minimum, average and maximum round\-trip times. Without \fB\-4\fR or \fB\-6\fR the family comes from the addresses of the name.
+.PP
+The program is installed set\-user\-ID root because an echo needs a raw socket. It opens the socket first and then gives up the privilege for good, before it reads any argument.
+.SH OPTIONS
+.TP
+\fB\-4\fR, \fB\-6\fR
+Use IPv4 or IPv6.
+.TP
+\fB\-c\fR \fIcount\fR
+Send this many requests, 1 to 65535 (default 4).
+.TP
+\fB\-i\fR \fIinterval\fR
+Seconds between requests, a number with up to three decimals (default 1).
+.TP
+\fB\-s\fR \fIsize\fR
+The number of data bytes in each request, 8 to 65000 (default 56).
+.TP
+\fB\-W\fR \fItimeout\fR
+Seconds to wait for each reply, a number with up to three decimals, greater than 0 (default 1).
+.SH EXIT STATUS
+.TP
+0
+Replies were received.
+.TP
+1
+No reply was received, or an error occurred.
+.TP
+2
+The usage was wrong.
+.SH EXAMPLES
+Check that a host answers:
+.RS
+.EX
+ping \-c 3 192.0.2.1
+.EE
+.RE
+.SH SEE ALSO
+.BR ifconfig (8),
+.BR route (8),
+.BR host (1),
+.BR nslookup (1)

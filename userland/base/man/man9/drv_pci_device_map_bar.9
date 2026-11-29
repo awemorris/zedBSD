@@ -1,0 +1,181 @@
+.TH DRV_PCI_DEVICE_MAP_BAR 9
+.SH NAME
+drv_pci_device_map_bar, drv_pci_device_map_bar_region, drv_pci_device_unmap_bar, drv_pci_device_map_msix_table \- map the registers and memory of a PCI function
+.SH SYNOPSIS
+.nf
+.B #include <drivers/pci/pci.h>
+.PP
+.B #define DRV_PCI_MAP_READ (1U << 0)
+.B #define DRV_PCI_MAP_WRITE (1U << 1)
+.B #define DRV_PCI_MAP_NOCACHE (1U << 2)
+.B #define DRV_PCI_MAP_WRITETHROUGH (1U << 3)
+.B #define DRV_PCI_MAP_PREFETCHABLE (1U << 4)
+.PP
+.B struct drv_pci_mapping {
+.B "    void *address;"
+.B "    uint64_t physical_address;"
+.B "    size_t size;"
+.B "    enum drv_pci_bar_type type;"
+.B "    uintptr_t private_data[2];"
+.B };
+.PP
+.BI "int drv_pci_device_map_bar(struct drv_pci_device *" device ", unsigned " index ,
+.BI "    unsigned " flags ", struct drv_pci_mapping *" mapping ");"
+.BI "int drv_pci_device_map_bar_region(struct drv_pci_device *" device ,
+.BI "    unsigned " index ", uint64_t " offset ", size_t " size ,
+.BI "    unsigned " flags ", struct drv_pci_mapping *" mapping ");"
+.BI "void drv_pci_device_unmap_bar(struct drv_pci_device *" device ,
+.BI "    struct drv_pci_mapping *" mapping ");"
+.BI "int drv_pci_device_map_msix_table(struct drv_pci_device *" device ,
+.BI "    struct drv_pci_mapping *" mapping ", unsigned *" entries ");"
+.fi
+.SH DESCRIPTION
+To read and write the registers of a function the driver maps the memory range
+of one of its BARs into the address space of the kernel.
+The mapping is made by the host bridge of the bus of the function, which knows
+how bus addresses are translated to the physical addresses of the processor.
+Errors are reported as described in
+.BR pci (9).
+.SS Mapping a BAR
+.B drv_pci_device_map_bar
+maps the whole range of BAR
+.I index
+and
+.B drv_pci_device_map_bar_region
+the
+.I size
+bytes starting
+.I offset
+bytes into it.
+The BAR must have been claimed with
+.BR drv_pci_device_claim_bar (9)
+first, and the region must lie inside it; a
+.I size
+of 0 is refused.
+.PP
+.I flags
+is a combination of the following values, which say how the range is to be
+accessed.
+A host bridge applies the cache policy it supports.
+.TP
+.BR DRV_PCI_MAP_READ ", " DRV_PCI_MAP_WRITE
+The access the driver wants.
+.TP
+.B DRV_PCI_MAP_NOCACHE
+Accesses are not cached; the right choice for device registers.
+.TP
+.B DRV_PCI_MAP_WRITETHROUGH
+Writes go through the cache.
+Where the host bridge supports only these two policies, as the PC/AT
+platform's host does, this value selects write-through and its absence
+selects the uncached policy.
+.TP
+.B DRV_PCI_MAP_PREFETCHABLE
+The range may be prefetched; meant for the prefetchable memory ranges of a
+BAR.
+.PP
+On success the function fills in
+.IR *mapping :
+.TP
+.I address
+The address at which the kernel reaches the first byte of the range.
+.TP
+.I physical_address
+The physical address of that first byte as the processor sees it, after the
+translation of the host bridge or after a relocation of the BAR.
+.TP
+.I size
+The length of the mapping in bytes.
+.TP
+.I type
+The type of the BAR.
+.TP
+.I private_data
+Reserved for the host bridge that made the mapping; the caller does not use
+or change it.
+.PP
+Both functions return
+.B EINVAL
+when the arguments are null, the index is out of range, the BAR is not
+claimed, the host bridge cannot map (it has no mapping operation), the size is
+0, or the region lies outside the BAR.
+A mapping that the host bridge cannot make returns its own error; the
+PC/AT host returns
+.B EINVAL
+for a BAR of the I/O space, for one with the address 0 and for an empty one,
+and
+.B ENOMEM
+when it cannot map the range; before it gives up on a memory BAR of at most
+16 MiB it moves the BAR to another address with
+.BR drv_pci_device_assign_bar (9).
+.SS Unmapping
+.B drv_pci_device_unmap_bar
+gives a mapping up.
+The mapping was made by the function that filled
+.IR *mapping ,
+and is passed back unchanged.
+The function does nothing when an argument is null.
+On the PC/AT platform a mapping whose range lies inside the range of an
+existing mapping of the same BAR shares that mapping; the first mapping is not
+given up (the call only writes a message to the log) until all the mappings
+that share it have been given up.
+The BAR is released with
+.BR drv_pci_device_release_bar (9)
+after the unmap.
+.SS The MSI-X table
+.B drv_pci_device_map_msix_table
+maps the whole MSI-X table of the function, uncached, for reading and
+writing, and stores the number of its entries in
+.IR *entries .
+The table lives in a BAR that the MSI-X capability names, and the function
+does not ask whether the driver has claimed the BAR: the power code uses
+it to save and restore the table of any function.
+The mapping is given up with
+.BR drv_pci_device_unmap_bar .
+It returns
+.B EINVAL
+for a null argument, a table whose BAR does not exist or does not contain the
+table;
+.B ENOTSUP
+when the host bridge cannot map;
+.B EIO
+when the capability's registers cannot be read; and the error of
+.BR drv_pci_device_find_capability (9)
+(in particular
+.BR ENOENT )
+when the function has no MSI-X capability.
+.SH EXAMPLES
+Map BAR 0 as device registers, read a 32-bit register at offset 8, and unmap.
+.PP
+.RS
+.nf
+.EX
+#include <drivers/pci/pci.h>
+
+int
+read_register(struct drv_pci_device *device, uint32_t *value)
+{
+	struct drv_pci_mapping mapping;
+	int error;
+
+	error = drv_pci_device_claim_bar(device, 0);
+	if (error != 0)
+		return error;
+	error = drv_pci_device_map_bar(device, 0,
+	    DRV_PCI_MAP_READ | DRV_PCI_MAP_WRITE | DRV_PCI_MAP_NOCACHE,
+	    &mapping);
+	if (error == 0) {
+		*value = *(volatile uint32_t *)((char *)mapping.address + 8);
+		drv_pci_device_unmap_bar(device, &mapping);
+	}
+	drv_pci_device_release_bar(device, 0);
+	return error;
+}
+.EE
+.fi
+.RE
+.SH SEE ALSO
+.BR pci (9),
+.BR drv_pci_device_bar (9),
+.BR drv_pci_device_enable (9),
+.BR drv_pci_device_allocate_irqs (9)

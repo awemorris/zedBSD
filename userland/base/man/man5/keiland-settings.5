@@ -1,0 +1,281 @@
+.TH KEILAND-SETTINGS 5
+.SH NAME
+keiland-settings \- the settings files of the desktop of a user
+.SH DESCRIPTION
+The desktop keeps the settings that a user chooses in files in the directory
+.IR ~/.config/keiland ,
+in the home directory of the user.
+The programs of the desktop that change a setting write it there, and a setting
+that the user has not chosen has its default.
+.TP
+.I desktop.conf
+The settings of the compositor and of the desktop as a whole.
+.TP
+.IB app .conf
+The settings of one application, such as
+.I terminal.conf
+and
+.IR files.conf .
+.PP
+The files are written by programs, but a user may edit them.
+A line the program does not know is left as it is when it writes the file.
+.SS Format
+Both files are text.
+Each line is
+.PP
+.RS
+.EX
+name=value
+.EE
+.RE
+.PP
+An empty line, a line whose first character is
+.BR # ,
+and a line with no equal sign are skipped.
+The name ends at the first equal sign, and the value is everything after it,
+with no blanks removed.
+A line ends at a line feed, so a carriage return stays in the value, and makes
+the line invalid.
+A line is passed over when its name is not one of the settings below, when its
+value is not of the type of the setting, or when the value holds a control
+character or is longer than 255 bytes.
+When a name is given more than once the first line is used.
+.PP
+The types are:
+.TP
+a number
+A decimal whole number.
+A number outside the range of the setting is moved to the nearest end of the
+range.
+.TP
+a switch
+The number 0 or 1.
+.TP
+text
+Any value.
+.TP
+a path
+An absolute path.
+.PP
+A name is made of lowercase letters, digits and the characters
+.BR . ,
+.B _
+and
+.BR \- ,
+and is at most 63 bytes.
+.SS desktop.conf
+The compositor reads the file once, when the session starts, and writes it
+once, when the session ends.
+At the end it writes only the settings that were changed during the session,
+and removes the line of a setting that has returned to its default.
+It takes a lock, merges the changes into the text of the file as it is then,
+and replaces the file by renaming, so that a reader never sees part of a
+file and a change made by hand during the session is not lost.
+The file is at most 65536 bytes.
+.PP
+The settings are:
+.TP
+.B wallpaper
+Path.
+The image shown as the wallpaper.
+.TP
+.B window.opacity
+Number, 85 to 100, default 100.
+The opacity of windows, in percent.
+.TP
+.B window.frosted
+Switch, default 1.
+Whether the glass panels of windows are frosted and not solid.
+.TP
+.B appearance.dark
+Switch, default 0.
+1 for the dark appearance.
+.TP
+.B appearance.accent
+Number, 0 to 7, default 0.
+The accent color: 0 is blue and 7 is graphite.
+.TP
+.BR mouse.speed ", " touchpad.speed
+Number, 25 to 300, default 150 for the mouse and 100 for the touchpad.
+The speed of the pointer, in percent.
+.TP
+.BR mouse.acceleration ", " touchpad.acceleration
+Number, 0 to 3, default 3 for the mouse and 2 for the touchpad.
+The level of the acceleration of the pointer: 0 none, 1 mild, 2 medium, 3 strong.
+.TP
+.BR mouse.natural ", " touchpad.natural
+Switch, default 0 for the mouse and 1 for the touchpad.
+1 for scrolling in the natural direction.
+.TP
+.B keyboard.repeat.rate
+Number, 5 to 60, default 25.
+The rate of repeat of a held key, in characters a second.
+.TP
+.B keyboard.repeat.delay
+Number, 150 to 1000, default 400.
+The delay before a held key starts to repeat, in milliseconds.
+.TP
+.B ime.method
+Number, 0 to 2, default 1.
+The input method.
+.TP
+.B ui.language
+Number, 0 or 1, default 0.
+The language of the interface: 0 English, 1 Japanese.
+.TP
+.B welcome.done
+Switch, default 0.
+Set once an account has taken or skipped the welcome screen.
+.TP
+.BR sound.volume ", " sound.muted
+Number, 0 to 100, default 100, and switch, default 0.
+The volume of the sound output, in percent, and whether it is muted.
+.TP
+.B mail.codes.browser
+Switch, default 0.
+Whether the browser is told of the arrival of mail and of the sign-in codes in
+it.
+.TP
+.BR notify.allow.mailer ", " notify.allow.calendar ", " notify.allow.phone ", " notify.allow.browser
+Switch, default 1.
+Whether the notifications of the application are shown.
+.TP
+.B phone.backend
+Number, 0 to 2, default 0.
+How the phone application reaches a phone: 0 not at all, 1 by a loopback used
+for demonstrations, 2 by a phone paired by Bluetooth.
+.TP
+.BR power.sleep.ac ", " power.sleep.battery
+Number, 0 to 240, default 0.
+The minutes without input after which the machine sleeps, on the power adapter
+and on battery.
+0 is never.
+The screen goes out after half the time.
+.TP
+.B power.lock
+Number, 0 to 240, default 0.
+The minutes without input after which a login session locks the screen.
+0 is never.
+.PP
+The names
+.B pointer.speed
+and
+.B pointer.natural
+are read, and are taken as
+.B mouse.speed
+and
+.BR mouse.natural .
+.SS Files of applications
+The setting
+.I name
+of the application
+.I app
+is the line
+.IB name = value
+of the file
+.IB app .conf\fR.
+A file is at most 16384 bytes.
+A change replaces the line, or removes it when the setting returns to its
+default, keeps the other lines, and replaces the file by renaming.
+An application reads its file when it starts and is not told of a change made
+by another process.
+.PP
+The name of an application is at most 63 bytes, of the characters allowed in a
+name.
+Applications that have settings are described below, each under the name of
+its file.
+.SS terminal.conf
+.TP
+.B ambiguous-wide
+Switch, default 0.
+1 to treat the characters of ambiguous width as wide.
+.TP
+.B font-size
+Number, 8 to 32, default 16.
+The size of the font in pixels.
+.TP
+.B theme
+Number, 0 to 2, default 0.
+The colors: 0 dark, 1 light, 2 high contrast.
+.TP
+.B copy-on-select
+Switch, default 0.
+.TP
+.BR font ", " fallback-font
+Path.
+The files of the fonts to draw with.
+When empty the terminal uses its own fonts.
+.TP
+.B columns
+Number, 1 to 240, default 90.
+The width, in characters, of a new window.
+.TP
+.B rows
+Number, 1 to 100, default 28.
+The height, in lines, of a new window.
+.TP
+.B term
+Text.
+The value of
+.B TERM
+given to the shells that the terminal starts.
+When empty it is
+.BR xterm .
+.SS files.conf
+.TP
+.BI column\-width. column
+Number, 0 to 2000, default 0.
+The width in pixels of a column of the list view, for
+.I column
+one of
+.BR kind ,
+.BR size ,
+.BR modified ,
+.BR changed ,
+.BR owner ,
+.B location
+and
+.BR deleted .
+0 is the width of the column itself.
+.TP
+.BI open\-with. type
+Text, the name of an application, a tab and a command.
+The way chosen to open the files of the MIME type
+.IR type ,
+in lower case letters, as in
+.BR open\-with.image/png .
+See
+.BR keiland\-open\-with (5).
+.SS notes.conf
+.TP
+.B clean\-copy\-told
+Switch, default 0.
+Set once the notes application has said that a notebook keeps the history of
+what was removed in a clean copy.
+.SH FILES
+.TP
+.I ~/.config/keiland/desktop.conf
+The settings of the compositor.
+.TP
+.I ~/.config/keiland/app.conf
+The settings of an application.
+.SH EXAMPLES
+.PP
+.RS
+.EX
+# ~/.config/keiland/desktop.conf
+appearance.dark=1
+window.opacity=90
+touchpad.natural=0
+.EE
+.RE
+.PP
+.RS
+.EX
+# ~/.config/keiland/terminal.conf
+font-size=18
+columns=100
+.EE
+.RE
+.SH SEE ALSO
+.BR keiland\-open\-with (5)

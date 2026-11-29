@@ -1,0 +1,50 @@
+.TH PASSWD 1
+.SH NAME
+passwd \- change a password
+.SH SYNOPSIS
+\fBpasswd\fR [\fIuser\fR]
+.br
+\fBpasswd\fR \fB\-s\fR [\fIuser\fR]
+.SH DESCRIPTION
+Change a user's password. Without \fB\-s\fR, ask on the terminal for the current password (not for the superuser) and then for the new one twice. Only \fBroot\fR may name another user. The program runs with the set\-user\-ID bit and uses its privilege only to read and replace \fB/etc/shadow\fR; the account changed is the caller's own, by real user ID, unless the caller is \fBroot\fR. A wrong current password costs two seconds. Every change and refusal is written to the system log (facility \fBauth\fR).
+.PP
+With \fB\-s\fR, read the passwords from standard input, one per line, without prompts: the current and the new password for the caller's own password (the superuser's current password is read but not checked), or only the new password when \fBroot\fR sets another user's. This is for programs, such as Settings, that run \fBpasswd\fR instead of holding privilege themselves.
+.SH OPTIONS
+.TP
+\fB\-s\fR
+Read the passwords from standard input.
+.SH FILES
+.TP
+/etc/shadow
+The password hashes.
+.SH EXIT STATUS
+.TP
+0
+The password was changed.
+.TP
+1
+The command failed.
+.TP
+2
+The usage was wrong.
+.TP
+3
+The current password is wrong.
+.TP
+4
+The new password is refused, for example because it is too short.
+.TP
+5
+The two new passwords differ.
+.SH EXAMPLES
+Change your own password:
+.RS
+.EX
+passwd
+.EE
+.RE
+.SH SEE ALSO
+.BR su (1),
+.BR login (1),
+.BR useradd (8),
+.BR usermod (8)

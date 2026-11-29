@@ -1,0 +1,61 @@
+.TH TPUT 1
+.SH NAME
+tput \- change or query terminal characteristics
+.SH SYNOPSIS
+\fBtput\fR [\fB\-T\fR \fIterminal\fR] \fIcapability\fR [\fIparameter\fR...]
+.br
+\fBtput\fR [\fB\-T\fR \fIterminal\fR] \fBlongname\fR
+.SH DESCRIPTION
+Look up \fIcapability\fR in the description of the terminal and act on it: a string capability is written to standard output with the \fIparameter\fR operands (up to nine, decimal numbers) put in, a numeric capability is written as a number and a newline, and a Boolean one writes nothing and gives its value as the exit status (0 for true, 1 for false). \fBlongname\fR writes the long name of the terminal. The names of capabilities are those of the description, such as \fBclear\fR, \fBcup\fR, \fBbold\fR, \fBsgr0\fR, \fBcols\fR, \fBlines\fR and \fBcolors\fR.
+.SH OPTIONS
+.TP
+\fB\-T\fR \fIterminal\fR
+The terminal type (default the value of \fBTERM\fR). It must be the first argument.
+.SH ENVIRONMENT
+.TP
+TERM
+The terminal type, used when none is named on the command line.
+.TP
+TERMINFO
+The directory of the terminal descriptions. It is \fB/lib/terminfo\fR if it is unset or empty.
+.SH EXIT STATUS
+.TP
+0
+Success, or a true Boolean capability.
+.TP
+1
+A false Boolean capability, or a write error.
+.TP
+2
+The usage was wrong, a parameter is not a number, or \fBTERM\fR is not set.
+.TP
+3
+The terminal is not known or its description is not valid.
+.TP
+4
+The capability is not known or its string could not be expanded.
+.SH EXAMPLES
+Clear the screen:
+.RS
+.EX
+tput clear
+.EE
+.RE
+.PP
+Move the cursor to row 5 and column 10:
+.RS
+.EX
+tput cup 5 10
+.EE
+.RE
+.PP
+Get the number of columns:
+.RS
+.EX
+tput cols
+.EE
+.RE
+.SH SEE ALSO
+.BR infocmp (1),
+.BR tic (1),
+.BR stty (1)

@@ -1,0 +1,64 @@
+.TH TOWLOWER 3
+.SH NAME
+towlower, towupper, towlower_l, towupper_l \- convert the case of a wide character
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <wctype.h>
+.PP
+.BI "wint_t towlower(wint_t " wc );
+.BI "wint_t towupper(wint_t " wc );
+.BI "wint_t towlower_l(wint_t " wc ", locale_t " locale );
+.BI "wint_t towupper_l(wint_t " wc ", locale_t " locale );
+.fi
+.SH DESCRIPTION
+.B towlower
+converts upper-case letters to lower case and
+.B towupper
+converts lower-case letters to upper case.
+The conversion is a one-to-one mapping of the ASCII letters and of the
+Latin-1 letters.
+.B towlower
+adds 32 to
+\fBA\fP\-\fBZ\fP
+and to U+00C0\-U+00DE (except U+00D7);
+.B towupper
+subtracts 32 from
+\fBa\fP\-\fBz\fP
+and from U+00E0\-U+00FE (except U+00F7).
+All other values are returned unchanged.
+In particular U+00DF, U+00FF and U+00B5 are not changed by
+.BR towupper ,
+and letters of other scripts, such as Greek and Cyrillic, are not
+converted.
+The mapping does not depend on the locale.
+.PP
+The
+.B _l
+forms take a locale argument that they do not use and do not check, and
+return the value of the function without
+.BR _l .
+.SH RETURN VALUE
+The converted character, or
+.I wc
+if there is no mapping.
+The functions do not set
+.IR errno .
+.SH STANDARDS
+.B towlower
+and
+.B towupper
+conform to ISO C (Amendment 1) and POSIX.1-2008.
+The
+.B _l
+forms conform to POSIX.1-2008.
+.SH NOTES
+Because the mapping does not depend on the locale, the C locale also
+converts U+00C0 and above, although
+.BR iswupper (3)
+is false for those characters in the C locale.
+.SH SEE ALSO
+.BR tolower (3),
+.BR towctrans (3),
+.BR iswalpha (3)

@@ -1,0 +1,122 @@
+.TH DRV_USB_DEVICE_RESET 9
+.SH NAME
+drv_usb_device_reset, drv_usb_device_set_configuration, drv_usb_device_get_string \- reset a device, select its configuration, read its strings
+.SH SYNOPSIS
+.nf
+.B #include <drivers/usb/usb.h>
+.PP
+.BI "int drv_usb_device_reset(struct drv_usb_device *" d ");"
+.BI "int drv_usb_device_set_configuration(struct drv_usb_device *" d ,
+.BI "    unsigned " configuration_value ");"
+.BI "int drv_usb_device_get_string(struct drv_usb_device *" d ,
+.BI "    unsigned " string_index ", unsigned " language_id ,
+.BI "    char *" buffer ", size_t " capacity ");"
+.fi
+.SH DESCRIPTION
+All three must be called from a thread that may yield the processor and
+wait; none may be called from an interrupt handler or from a URB callback.
+.SS drv_usb_device_reset
+Resets a device through the root port it is plugged into, and puts it back as
+it was: the same address, the same configuration, and, for each interface,
+the alternate setting that was active.
+Class drivers stay bound.
+The call takes tens of milliseconds, because the port is reset and the device
+is given time to recover.
+.PP
+The device must be quiet: the call fails with
+.B EBUSY
+when the controller still holds a URB of the device, when a transfer is being
+submitted on an interface, when a configuration change or a control transfer
+is in progress, and when the core's lock on the tree cannot be taken at once.
+The call never waits for these; the caller retries.
+.PP
+The device must be plugged directly into a root port: for a missing device
+or the root hub the call fails with
+.BR EINVAL ,
+and for a device below a hub with
+.BR ENOTSUP .
+It fails with
+.B ENODEV
+when the device is being disconnected or is quarantined, or the port no longer
+shows the connection of this device (it was unplugged, or replaced).
+It returns the error of the controller or of the requests it makes when a step
+fails.
+If a failure comes after the reset has begun, the core quarantines the device
+(see
+.BR usb (9)),
+and the caller can only wait for it to be unplugged.
+.SS drv_usb_device_set_configuration
+Selects the configuration whose
+.I bConfigurationValue
+is
+.IR configuration_value ,
+and makes it the active one, with every interface at its alternate setting 0.
+Value 0 unselects the configuration and leaves the device in the address state,
+so that no interface is left.
+Selecting the active configuration again does nothing and succeeds.
+The core calls it itself during enumeration; a class driver rarely does.
+.PP
+The device must have an address (state
+.B DRV_USB_STATE_ADDRESS
+or
+.BR DRV_USB_STATE_CONFIGURED )
+and not be the root hub; otherwise the call fails with
+.BR EINVAL .
+It fails with
+.B ENODEV
+for a device being disconnected or quarantined, with
+.B ENOENT
+for a value that none of the configurations has, and with
+.B EBUSY
+when it cannot take the selection gate at once, when any interface of the old
+or new configuration has a class driver bound or claimed, when a transfer is in
+progress on one of them, or when the control endpoint is in use.
+A device that does not accept the request with a stall
+.RB ( EPIPE )
+is left in the old configuration, which is restored in the controller.
+Any other failure after the request has been sent quarantines the device.
+Interfaces are not offered to the class drivers by this call; see
+.BR drv_usb_interface_probe (9).
+.SS drv_usb_device_get_string
+Reads the string descriptor
+.I string_index
+(1 to 255) of the device and stores it as UTF\-8, ended by a NUL byte, in
+.IR buffer ,
+which holds
+.I capacity
+bytes.
+.I language_id
+is a USB language identifier; 0 means the first language the device
+announces in its table of languages.
+The text of the descriptor, in UTF\-16, is converted, with surrogate pairs
+combined.
+.PP
+It fails with
+.B EINVAL
+for a
+.B NULL
+device or buffer, a
+.I capacity
+of 0, a string index of 0 or above 255, or a language identifier above
+0xffff.
+It fails with
+.B EILSEQ
+when the device's table of languages is shorter than one entry or its first
+language is 0, or when the string has an unpaired surrogate or a code
+point that cannot be encoded, and with
+.B ENOSPC
+when the result does not fit in
+.IR capacity .
+The requests are control transfers; their errors, including
+.BR ETIMEDOUT ,
+are returned as they are.
+After any failure after the checks of the arguments, the first byte of
+.I buffer
+is 0.
+.SH RETURN VALUES
+0 on success, else an error number as above.
+.SH SEE ALSO
+.BR usb (9),
+.BR drv_usb_control (9),
+.BR drv_usb_configuration_descriptor (9),
+.BR drv_usb_interface_set_alternate (9)

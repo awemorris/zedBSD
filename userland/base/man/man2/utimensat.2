@@ -1,0 +1,156 @@
+.TH UTIMENSAT 2
+.SH NAME
+utimensat, futimens \- change the access and modification times of a file
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <sys/stat.h>
+.PP
+.BI "int utimensat(int " dirfd ", const char *" path ", const struct timespec " times "[2], int " flags );
+.BI "int futimens(int " fd ", const struct timespec " times "[2]);"
+.fi
+.SH DESCRIPTION
+.B utimensat
+sets the last access time and the last modification time of the file named by
+.IR path ,
+with nanosecond resolution.
+.IR times [0]
+is the new access time and
+.IR times [1]
+the new modification time.
+If
+.I times
+is NULL, both are set to the current time.
+.PP
+The
+.I tv_nsec
+member of an element may instead be
+.B UTIME_NOW
+to use the current time for that value, or
+.B UTIME_OMIT
+to leave that value unchanged.
+Otherwise it must be in the range 0 to 999999999.
+If both elements are
+.BR UTIME_OMIT ,
+nothing is changed, no permission is checked and the call succeeds.
+.PP
+A relative
+.I path
+is resolved from the directory referred to by
+.I dirfd
+instead of the working directory.
+If
+.I dirfd
+is
+.BR AT_FDCWD ,
+or if
+.I path
+is absolute, the starting point is the working directory.
+.I flags
+is 0 or
+.BR AT_SYMLINK_NOFOLLOW ;
+with the latter, a symbolic link in the last component is not followed and the
+times of the link itself are set.
+Any other bit in
+.I flags
+fails with
+.BR EINVAL .
+.PP
+.B futimens
+does the same for the file that the open descriptor
+.I fd
+refers to.
+.PP
+To set explicit times the caller must be the superuser or the owner of the
+file.
+To set only the current time (a NULL
+.I times
+or
+.B UTIME_NOW
+alone), write permission on the file is enough.
+.SH RETURN VALUE
+On success, 0 is returned.
+On failure, \-1 is returned and
+.I errno
+is set.
+.SH ERRORS
+.TP
+.B EACCES
+Only the current time is being set, and the caller is neither the superuser nor
+the owner and has no write permission on the file; or search permission is
+denied for a directory on the path.
+.TP
+.B EBADF
+.RB ( futimens )
+.I fd
+is not an open descriptor, or has no file behind it.
+.RB ( utimensat )
+.I path
+is relative and
+.I dirfd
+is neither
+.B AT_FDCWD
+nor an open descriptor.
+.TP
+.B EFAULT
+.I times
+or
+.I path
+is outside the accessible address space.
+.TP
+.B EINVAL
+.I tv_nsec
+is not in the range 0 to 999999999,
+.BR UTIME_NOW ,
+or
+.BR UTIME_OMIT ;
+.I flags
+contains a bit other than
+.BR AT_SYMLINK_NOFOLLOW ;
+or the process has no credentials.
+.TP
+.B ELOOP
+More than 40 symbolic links were met while resolving
+.IR path .
+.TP
+.B ENAMETOOLONG
+.I path
+does not fit in 256 bytes including the terminating null byte, or a component
+is longer than 255 bytes.
+.TP
+.B ENOENT
+.I path
+is empty, or a component of it does not exist.
+.TP
+.B ENOTDIR
+A component of
+.I path
+other than the last is not a directory, or
+.I path
+is relative and
+.I dirfd
+does not refer to a directory.
+.TP
+.B EOPNOTSUPP
+The file system does not support changing attributes.
+.TP
+.B EPERM
+Explicit times were given and the caller is neither the superuser nor the owner
+of the file.
+.TP
+.B EROFS
+The file system is mounted read-only.
+.PP
+The file system can return further errors.
+.SH STANDARDS
+POSIX.1-2008.
+.SH NOTES
+.B UTIME_NOW
+is 1073741823 and
+.B UTIME_OMIT
+is 1073741822.
+.SH SEE ALSO
+.BR chmod (2),
+.BR chown (2),
+.BR stat (2)

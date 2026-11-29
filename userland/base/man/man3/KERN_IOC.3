@@ -1,0 +1,80 @@
+.TH KERN_IOC 3
+.SH NAME
+KERN_IOC \- build an ioctl request number
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <sys/ioctl.h>
+.PP
+.BI "#define KERN_IOC(" dir ", " group ", " nr ", " size )
+.fi
+.SH DESCRIPTION
+.B KERN_IOC
+makes the request number that is passed to
+.BR ioctl (2).
+The number encodes the direction of the data transfer, the size of the
+argument, a group character, and the number of the request within the group,
+so the kernel can find the size and the direction from the number alone.
+The layout of the unsigned long is:
+.TP
+bits 30 and 31
+the direction,
+.I dir
+.TP
+bits 16 to 28
+.I size
+(13 bits; a larger value is cut to the low 13 bits)
+.TP
+bits 8 to 15
+.IR group ,
+by convention a character such as
+.BR 'f'
+.TP
+bits 0 to 7
+.IR nr
+.PP
+.I dir
+is one of:
+.TP
+.B KERN_IOC_VOID
+0x00000000, no data is transferred.
+.TP
+.B KERN_IOC_OUT
+0x40000000, the kernel writes data to the caller.
+.TP
+.B KERN_IOC_IN
+0x80000000, the kernel reads data from the caller.
+.TP
+.B KERN_IOC_INOUT
+Both of the above.
+.PP
+Most programs do not use
+.B KERN_IOC
+directly, but the shorter macros that call it with
+.B sizeof
+of a type:
+.BI _IO( group ", " nr )
+for no data,
+.BI _IOR( group ", " nr ", " type )
+for data read from the kernel,
+.BI _IOW( group ", " nr ", " type )
+for data written to it, and
+.BI _IOWR( group ", " nr ", " type )
+for both.
+.SH STANDARDS
+The encoding of a request number is that of 4.4BSD.
+The name
+.B KERN_IOC
+is specific to zedBSD.
+.SH NOTES
+.I <sys/ioctl.h>
+also provides the terminal requests and the structures they use, such as
+.B TIOCGWINSZ
+and
+.BR "struct winsize" ,
+and declares
+.BR ioctl ()
+when the legacy interfaces are visible.
+.SH SEE ALSO
+.BR ioctl (2)

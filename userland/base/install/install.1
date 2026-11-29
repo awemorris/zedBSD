@@ -1,0 +1,75 @@
+.TH INSTALL 1
+.SH NAME
+install \- copy files and set their attributes
+.SH SYNOPSIS
+\fBinstall\fR [\fB\-cCDpsv\fR] [\fB\-m\fR \fImode\fR] [\fB\-o\fR \fIowner\fR] [\fB\-g\fR \fIgroup\fR] [\fB\-T\fR] \fIsource\fR \fIdest\fR
+.br
+\fBinstall\fR [\fB\-cCDpsv\fR] [\fB\-m\fR \fImode\fR] [\fB\-o\fR \fIowner\fR] [\fB\-g\fR \fIgroup\fR] \fIsource\fR... \fIdirectory\fR
+.br
+\fBinstall\fR [\fB\-cCDpsv\fR] [\fB\-m\fR \fImode\fR] [\fB\-o\fR \fIowner\fR] [\fB\-g\fR \fIgroup\fR] \fB\-t\fR \fIdirectory\fR \fIsource\fR...
+.br
+\fBinstall\fR \fB\-d\fR [\fB\-v\fR] [\fB\-m\fR \fImode\fR] [\fB\-o\fR \fIowner\fR] [\fB\-g\fR \fIgroup\fR] \fIdirectory\fR...
+.SH DESCRIPTION
+Copy each \fIsource\fR to the destination, or into the directory under its last name component, as a new file (an existing file is removed first) with the given mode, owner and group. The default mode is 0755. A mode may be octal or symbolic.
+.PP
+With \fB\-d\fR, create the directories and any missing parents instead, giving the last component the mode, owner and group.
+.PP
+\fBinstall\fR is not in POSIX; this is the utility that makefiles use.
+.SH OPTIONS
+.TP
+\fB\-m\fR \fImode\fR
+The mode of the installed file.
+.TP
+\fB\-o\fR \fIowner\fR
+The owner.
+.TP
+\fB\-g\fR \fIgroup\fR
+The group.
+.TP
+\fB\-d\fR
+Create directories.
+.TP
+\fB\-D\fR
+Create the missing directories of the destination, and of the \fB\-t\fR directory.
+.TP
+\fB\-t\fR \fIdirectory\fR
+Install the sources into \fIdirectory\fR.
+.TP
+\fB\-T\fR
+Always treat the destination as a file name.
+.TP
+\fB\-C\fR
+Copy only when the destination differs.
+.TP
+\fB\-p\fR
+Keep the access and modification times of the source.
+.TP
+\fB\-c\fR
+Accepted; it changes nothing.
+.TP
+\fB\-s\fR
+Accepted; it does not strip, because the base system has no strip program.
+.TP
+\fB\-v\fR
+Write each copy.
+.SH EXIT STATUS
+0 on success, nonzero on an error.
+.SH EXAMPLES
+Install a program:
+.RS
+.EX
+install \-m 0755 prog /usr/local/bin/prog
+.EE
+.RE
+.PP
+Make a directory with its parents:
+.RS
+.EX
+install \-d /usr/local/share/app
+.EE
+.RE
+.SH SEE ALSO
+.BR cp (1),
+.BR mkdir (1),
+.BR chmod (1),
+.BR chown (1)

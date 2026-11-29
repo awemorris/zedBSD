@@ -1,0 +1,408 @@
+.TH DRV_FDT 9
+.SH NAME
+drv_fdt, drv_fdt_open, drv_fdt_find_compatible, drv_fdt_find_phandle, drv_fdt_parent, drv_fdt_child, drv_fdt_property, drv_fdt_node_enabled, drv_fdt_node_cells, drv_fdt_cells_value, drv_fdt_translate, drv_fdt_reg, drv_fdt_string_index, drv_fdt_dma_coherent \- read a flattened device tree
+.SH SYNOPSIS
+.nf
+.B #include <drivers/generic/fdt.h>
+.PP
+.B #define DRV_FDT_NO_NODE 0U
+.PP
+.B struct drv_fdt {
+.B "    const uint8_t *blob;"
+.B "    uint32_t size;"
+.B "    uint32_t structure_offset;"
+.B "    uint32_t structure_size;"
+.B "    uint32_t strings_offset;"
+.B "    uint32_t strings_size;"
+.B };
+.PP
+.BI "int drv_fdt_open(struct drv_fdt *" fdt ", const void *" blob ,
+.BI "    size_t " available ");"
+.BI "int drv_fdt_find_compatible(const struct drv_fdt *" fdt ,
+.BI "    const char *" compatible ", uint32_t " after ", uint32_t *" node ");"
+.BI "int drv_fdt_find_phandle(const struct drv_fdt *" fdt ", uint32_t " phandle ,
+.BI "    uint32_t *" node ");"
+.BI "int drv_fdt_parent(const struct drv_fdt *" fdt ", uint32_t " node ,
+.BI "    uint32_t *" parent ");"
+.BI "int drv_fdt_child(const struct drv_fdt *" fdt ", uint32_t " node ,
+.BI "    uint32_t " after ", uint32_t *" child ");"
+.BI "int drv_fdt_property(const struct drv_fdt *" fdt ", uint32_t " node ,
+.BI "    const char *" name ", const uint8_t **" value ", uint32_t *" length ");"
+.BI "bool drv_fdt_node_enabled(const struct drv_fdt *" fdt ", uint32_t " node ");"
+.BI "uint32_t drv_fdt_node_cells(const struct drv_fdt *" fdt ", uint32_t " node ,
+.BI "    const char *" name ", uint32_t " fallback ");"
+.BI "uint64_t drv_fdt_cells_value(const uint8_t *" value ", uint32_t " cell_index ,
+.BI "    uint32_t " cell_count ");"
+.BI "int drv_fdt_translate(const struct drv_fdt *" fdt ", uint32_t " node ,
+.BI "    uint64_t " address ", uint64_t *" result ");"
+.BI "int drv_fdt_reg(const struct drv_fdt *" fdt ", uint32_t " node ,
+.BI "    unsigned " index ", uint64_t *" address ", uint64_t *" size ");"
+.BI "int drv_fdt_string_index(const struct drv_fdt *" fdt ", uint32_t " node ,
+.BI "    const char *" name ", const char *" wanted ", unsigned *" index ");"
+.BI "int drv_fdt_dma_coherent(const struct drv_fdt *" fdt ", uint32_t " node ,
+.BI "    int " board_default ");"
+.fi
+.SH DESCRIPTION
+The firmware of a board without ACPI describes the devices in a flattened
+device tree, a blob in memory that the loader hands to the kernel.
+These functions let a driver or the platform code find the node of a device
+and read what the node says: its properties, the windows of its registers
+and the address spaces of the buses above it.
+They only read the blob.
+Nothing is copied or cached, so every call walks the blob from the start of
+its structure block, and a caller that needs a result repeatedly keeps it.
+.PP
+The functions allocate no memory, take no lock and do not sleep, and they can
+be called from any context.
+Several threads may read the same tree at the same time.
+They do not write to the tree or to
+.IR fdt ;
+the blob must not change while they run.
+The tree is stored in big-endian form; the functions decode it, and they
+require no particular alignment of the blob.
+.SS Nodes
+A node is named by a
+.I uint32_t
+that is the offset, in bytes from the start of the blob, of the token that
+begins the node.
+Offsets are multiples of 4, and the offset of the root node is never 0, so
+.B DRV_FDT_NO_NODE
+(0) means no node.
+An offset is meaningful only for the blob it was found in and only for as
+long as that blob is unchanged.
+.SS Errors
+Functions that return
+.I int
+return 0 on success and a positive error number from
+.I <uapi/errno.h>
+on failure.
+In every function that reads the tree
+.B EINVAL
+also means a null required pointer or a structure block that is damaged
+(a token that is unknown, misaligned, or reaches outside the block).
+Every read is bounded by the limits that
+.B drv_fdt_open
+checked, so a damaged blob gives an error and not a read outside the blob.
+.B ENOENT
+means that what was searched for is not in the tree, as each function says.
+.SS Opening
+.TP
+.B drv_fdt_open
+Checks the header of the blob at
+.I blob
+and fills
+.I fdt
+with the places of its structure and strings blocks.
+.I available
+is the number of bytes that may be read at
+.IR blob ;
+the total size that the header gives must fit within it.
+The blob is borrowed: it must stay in place and unchanged for as long as
+.I fdt
+is used.
+It does not examine the nodes.
+It returns
+.B EINVAL
+for a null argument, an
+.I available
+smaller than the 40 bytes of the header, a wrong magic number, a total size
+that is smaller than the header or larger than
+.IR available ,
+a structure block that is misaligned, begins inside the header or does not
+lie within the blob, and a strings block that does not lie within the blob.
+It returns
+.B ENOTSUP
+for a blob of a format version older than 17 or one that is not compatible
+with version 17.
+On failure
+.I fdt
+may have been partly written and must not be used.
+.SS Searching
+.TP
+.B drv_fdt_find_compatible
+Finds a node whose
+.B compatible
+property, a list of strings, holds the string
+.I compatible
+exactly, and stores its offset in
+.IR node .
+The search is in the order of the tree (a node is followed by its children,
+then by its next sibling).
+It begins at the root when
+.I after
+is
+.BR DRV_FDT_NO_NODE ,
+or just after the node
+.IR after ,
+whose children are therefore searched, so that a caller finds every match by
+passing the previous result as
+.I after
+until the function returns
+.BR ENOENT .
+It returns
+.B ENOENT
+when no later node matches.
+.TP
+.B drv_fdt_find_phandle
+Finds the node that has the property
+.B phandle
+with the value
+.IR phandle ,
+a number that the device tree compiler gives to every node that others refer
+to.
+A node whose property is not exactly 4 bytes long is not considered.
+It returns
+.B ENOENT
+when no node carries the number.
+.TP
+.B drv_fdt_parent
+Stores in
+.I parent
+the node that contains
+.IR node .
+The tree has no links to parents, so the function walks it from the start,
+following up to 32 levels of nesting.
+It returns
+.B ENOENT
+when
+.I node
+is the root, which has no parent, and also when the offset is not a node of
+the tree (it does not check that the offset begins a node); it returns
+.B EINVAL
+for
+.BR DRV_FDT_NO_NODE ,
+and
+.B ERANGE
+when the walk meets nesting deeper than 32 levels.
+.TP
+.B drv_fdt_child
+Finds the next child of
+.IR node ,
+and stores it in
+.IR child .
+The search begins with the first child when
+.I after
+is
+.BR DRV_FDT_NO_NODE ,
+or with the child that follows the child
+.IR after .
+Only the node's own children are visited, not their descendants.
+It returns
+.B EINVAL
+for
+.B DRV_FDT_NO_NODE
+or an offset that does not begin a node,
+.B ENOENT
+when there is no later child (including when
+.I after
+is not a child of
+.IR node ),
+and
+.B ERANGE
+when the walk meets nesting deeper than 32 levels below
+.IR node .
+.SS Reading properties
+.TP
+.B drv_fdt_property
+Looks up the property
+.I name
+of
+.IR node .
+On success
+.I value
+points to the bytes of the property inside the blob (not copied, not
+necessarily aligned, and in big-endian form; the length of a string
+property includes its terminating zero byte), and
+.I length
+is their number, which may be 0 for a property that is only present.
+It returns
+.B EINVAL
+for
+.B DRV_FDT_NO_NODE
+or an offset that does not begin a node, and
+.B ENOENT
+when the node has no such property.
+.TP
+.B drv_fdt_node_enabled
+Returns true for a device that is present: a node with no
+.B status
+property, or with the status
+.B okay
+or the older
+.BR ok .
+Any other status, such as
+.BR disabled ,
+gives false, and so does a node that cannot be read.
+.TP
+.B drv_fdt_node_cells
+Returns the value of a property of 4 bytes, such as
+.B #address\-cells
+or
+.BR #size\-cells ,
+of
+.IR node ,
+or
+.I fallback
+when the node does not have the property, the property is not of 4 bytes, or
+the node cannot be read.
+The caller gives the fallback that the device tree specification defines for
+the name that it asks about.
+.TP
+.B drv_fdt_cells_value
+Reads a number that is stored in
+.I cell_count
+consecutive 32-bit cells of a property value, beginning at the cell
+.IR cell_index ,
+the most significant cell first.
+A number of more than 2 cells keeps only its low 64 bits.
+The function does not check the bounds: the caller makes sure that the cells
+lie within the length that
+.B drv_fdt_property
+reported.
+It cannot fail.
+.TP
+.B drv_fdt_string_index
+Finds the position of the string
+.I wanted
+in the property
+.IR name ,
+a list of strings, of
+.IR node ,
+and stores it in
+.IR index ;
+the first string is at position 0.
+This is how a name from
+.B clock\-names
+or
+.B reset\-names
+selects the matching entry of the property
+.B clocks
+or
+.BR resets .
+It returns
+.B ENOENT
+when the node has no such property or the list does not hold the string.
+.SS Addresses
+.TP
+.B drv_fdt_translate
+Converts
+.IR address ,
+which is in the address space of the bus that holds
+.I node
+(an address that the
+.B reg
+property of
+.I node
+could hold), to a physical address of the processor, and stores it in
+.IR result .
+It applies, from the node's bus up to the root, the
+.B ranges
+property of each bus: an empty
+.B ranges
+leaves the address as it is, and otherwise the address is moved from the
+window that contains it.
+A node whose parent is the root needs no conversion.
+A bus must give 1 or 2 cells for its addresses, 1 or 2 for the addresses of
+the bus above and 1 or 2 for the sizes in its
+.B ranges
+entries; a count that a bus does not give is 2 for an address and 1 for a
+size.
+It returns
+.B ENOENT
+when some bus above has no
+.B ranges
+property or no window that contains the address, and also when
+.I node
+is the root,
+and
+.B ERANGE
+for a bus whose cell counts are outside these limits.
+.TP
+.B drv_fdt_reg
+Reads one pair of address and size from the
+.B reg
+property of
+.IR node ,
+numbered from 0 by
+.IR index ,
+and stores the address, converted to a physical address of the processor as
+in
+.BR drv_fdt_translate ,
+in
+.IR address ,
+and the size in
+.IR size .
+The widths of the pair are those that the parent of the node gives with
+.B #address\-cells
+(1 or 2) and
+.B #size\-cells
+(0 to 2); the parent's absent counts are 2 and 1.
+It returns
+.B ENOENT
+when the node has no
+.B reg
+or fewer pairs than
+.IR index +1,
+or is the root, and
+.B ERANGE
+for counts outside the limits, besides the errors of
+.BR drv_fdt_translate .
+.TP
+.B drv_fdt_dma_coherent
+Tells whether the DMA of the device of
+.I node
+sees the caches of the processor.
+It asks the node and then each node above it: the first that has the
+property
+.B dma\-coherent
+gives 1, and the first that has
+.B dma\-noncoherent
+gives 0.
+When none of them says, the answer is that of
+.IR board_default :
+1 if it is not zero, otherwise 0.
+A board passes 1 when its interconnect keeps device accesses coherent.
+A null
+.IR fdt ,
+.BR DRV_FDT_NO_NODE ,
+and a tree that cannot be walked give 0, so that the driver uses uncached
+memory or fails, and does not share stale cache lines with the device.
+It returns only 0 or 1, never an error number.
+The result is what a driver puts in the
+.B coherent
+field of the constraints of its DMA device
+(see
+.BR drv_dma_device_create (9)).
+.SH EXAMPLES
+Finding the registers and the first interrupt cell of a device, given the
+blob that the platform code found:
+.PP
+.RS
+.EX
+struct drv_fdt fdt;
+uint32_t node;
+uint64_t address, size;
+const uint8_t *value;
+uint32_t length;
+unsigned irq;
+
+if (drv_fdt_open(&fdt, blob, available) != 0)
+        return ENODEV;
+if (drv_fdt_find_compatible(&fdt, "vendor,device", DRV_FDT_NO_NODE,
+    &node) != 0)
+        return ENODEV;
+if (!drv_fdt_node_enabled(&fdt, node))
+        return ENODEV;
+if (drv_fdt_reg(&fdt, node, 0, &address, &size) != 0)
+        return ENODEV;
+if (drv_fdt_property(&fdt, node, "interrupts", &value, &length) != 0 ||
+    length < 4)
+        return ENODEV;
+irq = (unsigned)drv_fdt_cells_value(value, 0, 1);
+.EE
+.RE
+.SH SEE ALSO
+.BR kern_boot_handoff (9),
+.BR kern_pmem (9),
+.BR drv_dma_device_create (9),
+.BR kcrt (9)

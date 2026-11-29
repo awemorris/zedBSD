@@ -1,0 +1,53 @@
+.TH ATOMIC_FETCH_ADD 3
+.SH NAME
+atomic_fetch_add, atomic_fetch_add_explicit, atomic_fetch_sub, atomic_fetch_sub_explicit, atomic_fetch_and, atomic_fetch_and_explicit, atomic_fetch_or, atomic_fetch_or_explicit, atomic_fetch_xor, atomic_fetch_xor_explicit \- atomic read-modify-write operations
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <stdatomic.h>
+.PP
+.BI "#define atomic_fetch_add(" object ", " operand ")"
+.BI "#define atomic_fetch_add_explicit(" object ", " operand ", " order ")"
+.BI "#define atomic_fetch_sub(" object ", " operand ")"
+.BI "#define atomic_fetch_sub_explicit(" object ", " operand ", " order ")"
+.BI "#define atomic_fetch_and(" object ", " operand ")"
+.BI "#define atomic_fetch_and_explicit(" object ", " operand ", " order ")"
+.BI "#define atomic_fetch_or(" object ", " operand ")"
+.BI "#define atomic_fetch_or_explicit(" object ", " operand ", " order ")"
+.BI "#define atomic_fetch_xor(" object ", " operand ")"
+.BI "#define atomic_fetch_xor_explicit(" object ", " operand ", " order ")"
+.fi
+.SH DESCRIPTION
+.I object
+points to an atomic object.
+Each macro replaces the value of the object by the result of an operation with
+.I operand
+and returns the value the object had before:
+.TP
+.B atomic_fetch_add
+addition
+.TP
+.B atomic_fetch_sub
+subtraction
+.TP
+.B atomic_fetch_and
+bitwise AND
+.TP
+.B atomic_fetch_or
+bitwise OR
+.TP
+.B atomic_fetch_xor
+bitwise exclusive OR
+.PP
+The
+.B _explicit
+forms take the memory order
+.I order
+as an additional argument; the other forms use
+.BR memory_order_seq_cst .
+.SH STANDARDS
+C11.
+.SH SEE ALSO
+.BR atomic_load (3),
+.BR atomic_exchange (3)

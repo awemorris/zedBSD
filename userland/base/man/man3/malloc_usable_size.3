@@ -1,0 +1,33 @@
+.TH MALLOC_USABLE_SIZE 3
+.SH NAME
+malloc_usable_size \- the size of a block of allocated memory
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <malloc.h>
+.PP
+.BI "size_t malloc_usable_size(void *" ptr );
+.fi
+.SH DESCRIPTION
+.B malloc_usable_size
+returns the number of bytes that can be used in the block that
+.I ptr
+points to, a block that was returned by
+.BR malloc (3)
+or one of the other allocation functions.
+The number is at least the size that was asked for, and may be larger.
+.SH RETURN VALUE
+The usable size in bytes.
+It is 0 if
+.I ptr
+is a null pointer, or if it is not a block of the heap or the block is not in
+use.
+The function does not set
+.IR errno .
+.SH STANDARDS
+This function is an extension that BSD and GNU systems have; it is not in
+POSIX or C.
+.SH SEE ALSO
+.BR malloc (3),
+.BR memalign (3)

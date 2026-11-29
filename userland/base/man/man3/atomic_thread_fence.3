@@ -1,0 +1,37 @@
+.TH ATOMIC_THREAD_FENCE 3
+.SH NAME
+atomic_thread_fence, atomic_signal_fence, atomic_is_lock_free, kill_dependency \- fences and atomic queries
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <stdatomic.h>
+.PP
+.BI "#define atomic_thread_fence(" order ")"
+.BI "#define atomic_signal_fence(" order ")"
+.BI "#define atomic_is_lock_free(" object ")"
+.BI "#define kill_dependency(" value ")"
+.fi
+.SH DESCRIPTION
+.B atomic_thread_fence
+is a memory fence with the ordering
+.I order
+between threads.
+.B atomic_signal_fence
+is the corresponding fence between a thread and a signal handler running in it; it restrains the reordering of memory accesses by the compiler.
+.PP
+.B atomic_is_lock_free
+tests whether atomic operations on objects of the size of
+.I *object
+are lock-free.
+.PP
+.B kill_dependency
+expands to its argument in parentheses.
+It is meant to end a dependency chain of
+.BR memory_order_consume ,
+but it has no effect beyond yielding the value.
+.SH STANDARDS
+C11.
+.SH SEE ALSO
+.BR atomic_init (3),
+.BR atomic_load (3)

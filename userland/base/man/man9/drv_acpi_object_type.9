@@ -1,0 +1,128 @@
+.TH DRV_ACPI_OBJECT_TYPE 9
+.SH NAME
+drv_acpi_object_type, drv_acpi_object_integer, drv_acpi_object_string, drv_acpi_object_buffer, drv_acpi_object_package_count, drv_acpi_object_package_element, drv_acpi_object_reference_node \- read an ACPI object
+.SH SYNOPSIS
+.nf
+.B #include <drivers/acpi/acpi.h>
+.PP
+.BI "enum drv_acpi_type drv_acpi_object_type(const struct drv_acpi_object *" object ");"
+.BI "uint64_t drv_acpi_object_integer(const struct drv_acpi_object *" object ");"
+.BI "const char *drv_acpi_object_string(const struct drv_acpi_object *" object ,
+.BI "    size_t *" length ");"
+.BI "const uint8_t *drv_acpi_object_buffer(const struct drv_acpi_object *" object ,
+.BI "    size_t *" length ");"
+.BI "unsigned drv_acpi_object_package_count(const struct drv_acpi_object *" object ");"
+.BI "struct drv_acpi_object *drv_acpi_object_package_element("
+.BI "    const struct drv_acpi_object *" object ", unsigned " index ");"
+.BI "struct drv_acpi_node *drv_acpi_object_reference_node(const struct drv_acpi_object *" object ");"
+.fi
+.SH DESCRIPTION
+An object that
+.BR drv_acpi_evaluate (9)
+returned is read with these functions.
+They do not change the object, do not enter the interpreter and can be called
+from thread context.
+Each is safe to call on an object of the wrong kind: it returns the value
+given below for \(lqnothing\(rq instead of failing, so a driver tests the type with
+.B drv_acpi_object_type
+and reads the value afterwards, or reads the value and checks it.
+.PP
+Some functions return a pointer into the object, or an object that the
+package holds.
+No reference is added for it, so the pointer is valid only while the caller
+holds the object it was taken from; the caller does not release it, and
+does not change what it points at.
+.SS drv_acpi_object_type
+Returns the type of the object, a value of
+.BR "enum drv_acpi_type" ,
+or
+.B DRV_ACPI_TYPE_UNINITIALIZED
+for a
+.B NULL
+object.
+.SS drv_acpi_object_integer
+Returns the value of an integer object, or 0 for any other object, including
+.BR NULL .
+The value of an integer object that is 0 and the value of an object that is
+not an integer cannot be told apart, so the type is tested first when it
+matters.
+.SS drv_acpi_object_string
+Returns the text of a string object, which is NUL-terminated, and stores the
+number of characters, not counting the NUL, in
+.I *length
+when
+.I length
+is not
+.BR NULL .
+It returns
+.B NULL
+for any other object, and then leaves
+.I *length
+unchanged.
+.SS drv_acpi_object_buffer
+Returns the bytes of a buffer object, and stores their number in
+.I *length
+when
+.I length
+is not
+.BR NULL .
+It returns
+.B NULL
+for any other object (and leaves
+.I *length
+unchanged), and for an empty buffer (and then stores 0).
+The bytes are not terminated.
+.SS drv_acpi_object_package_count
+Returns the number of elements of a package object, or 0 for any other
+object.
+.SS drv_acpi_object_package_element
+Returns the element of a package object at
+.IR index ,
+counting from 0.
+It returns
+.B NULL
+for an object that is not a package, an
+.I index
+that is not less than the package's count, and an element that was never
+set (the slot is uninitialized).
+.SS drv_acpi_object_reference_node
+Returns the namespace node that a reference object names, or
+.B NULL
+for an object that is not a reference, or one that names no node.
+A reference that firmware wrote as a name that did not resolve when the table
+loaded is resolved by this call, so that it may succeed now.
+Packages such as _PRW and _PR0 hold references to the device or the power
+resource nodes they name, and this is the way to get the node.
+.SH EXAMPLES
+Reading a _CID that is a string, an integer or a package of them:
+.PP
+.RS
+.EX
+struct drv_acpi_object *cid;
+unsigned i, n;
+
+if (drv_acpi_evaluate(node, "_CID", NULL, 0, &cid) != 0 || cid == NULL)
+        return;
+switch (drv_acpi_object_type(cid)) {
+case DRV_ACPI_TYPE_PACKAGE:
+        n = drv_acpi_object_package_count(cid);
+        for (i = 0; i < n; i++) {
+                struct drv_acpi_object *e =
+                    drv_acpi_object_package_element(cid, i);
+                if (drv_acpi_object_type(e) == DRV_ACPI_TYPE_STRING)
+                        use(drv_acpi_object_string(e, NULL));
+        }
+        break;
+case DRV_ACPI_TYPE_STRING:
+        use(drv_acpi_object_string(cid, NULL));
+        break;
+default:
+        break;
+}
+drv_acpi_object_release(cid);
+.EE
+.RE
+.SH SEE ALSO
+.BR acpi (9),
+.BR drv_acpi_evaluate (9),
+.BR drv_acpi_object_integer_new (9)

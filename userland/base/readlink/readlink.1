@@ -1,0 +1,47 @@
+.TH READLINK 1
+.SH NAME
+readlink \- write the target of a symbolic link
+.SH SYNOPSIS
+\fBreadlink\fR [\fB\-n\fR] \fIfile\fR
+.br
+\fBreadlink\fR [\fB\-f\fR|\fB\-e\fR|\fB\-m\fR] [\fB\-nqsvz\fR] \fIfile\fR...
+.SH DESCRIPTION
+Write the target of the symbolic link \fIfile\fR. With \fB\-f\fR, \fB\-e\fR or \fB\-m\fR, write instead the canonical name of each file: absolute, without \fB.\fR, \fB..\fR or links.
+.SH OPTIONS
+.TP
+\fB\-f\fR
+Follow every link in every part of the name; all parts but the last must exist.
+.TP
+\fB\-e\fR
+As \fB\-f\fR, and the last part must exist too.
+.TP
+\fB\-m\fR
+No part need exist.
+.TP
+\fB\-n\fR
+Do not write the trailing newline.
+.TP
+\fB\-z\fR
+End each name with a NUL byte.
+.TP
+\fB\-q\fR, \fB\-s\fR
+Do not write messages about files.
+.TP
+\fB\-v\fR
+Write them.
+.SH ENVIRONMENT
+.TP
+POSIXLY_CORRECT
+If set, options after the first operand are operands.
+.SH EXIT STATUS
+0 on success, nonzero if a name could not be resolved.
+.SH EXAMPLES
+Where does a link point:
+.RS
+.EX
+readlink /usr/bin/env
+.EE
+.RE
+.SH SEE ALSO
+.BR realpath (1),
+.BR ln (1)

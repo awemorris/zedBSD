@@ -1,0 +1,100 @@
+.TH SORT 1
+.SH NAME
+sort \- sort, merge or check text files
+.SH SYNOPSIS
+\fBsort\fR [\fB\-m\fR] [\fB\-o\fR \fIoutput\fR] [\fB\-bdfghiMnrsuVz\fR] [\fB\-t\fR \fIchar\fR] [\fB\-k\fR \fIkeydef\fR]... [\fIfile\fR...]
+.br
+\fBsort\fR \fB\-c\fR|\fB\-C\fR [\fB\-bdfghiMnrsuVz\fR] [\fB\-t\fR \fIchar\fR] [\fB\-k\fR \fIkeydef\fR] [\fIfile\fR]
+.SH DESCRIPTION
+Write the lines of the files in sorted order. Lines are compared by their keys in order; lines whose keys are all equal are compared as whole lines, byte by byte in the C locale, unless \fB\-u\fR keeps only the first of lines with equal keys. Without \fB\-k\fR the key is the whole line.
+.PP
+A \fIkeydef\fR is \fIfield_start\fR[\fItype\fR][\fB,\fR\fIfield_end\fR[\fItype\fR]], where each field is written \fIfield\fR[\fB.\fR\fIchar\fR] and counted from 1; an end character of 0, or none, means the end of the field. Without \fB\-t\fR a field is a run of non\-blanks together with the blanks before it; with \fB\-t\fR fields are separated by the given character. A key with no type of its own takes the global ordering options.
+.PP
+The output file is written only after all the input has been read, so it may be one of the inputs. Options may follow operands unless POSIXLY_CORRECT is set.
+.SH OPTIONS
+.TP
+\fB\-c\fR, \fB\-C\fR
+Check that the input is sorted; write nothing, and exit with status 1 if it is not.
+.TP
+\fB\-m\fR
+Merge files that are already sorted. The result is the same as sorting them.
+.TP
+\fB\-o\fR \fIoutput\fR
+Write to \fIoutput\fR instead of standard output.
+.TP
+\fB\-u\fR
+Keep only the first of lines whose keys are equal.
+.TP
+\fB\-t\fR \fIchar\fR
+The field separator.
+.TP
+\fB\-k\fR \fIkeydef\fR
+A sort key; may be repeated.
+.TP
+\fB\-b\fR
+Ignore leading blanks in keys.
+.TP
+\fB\-d\fR
+Only blanks and alphanumerics count.
+.TP
+\fB\-f\fR
+Fold lower case to upper case.
+.TP
+\fB\-i\fR
+Only printable characters count.
+.TP
+\fB\-n\fR
+Compare numerically.
+.TP
+\fB\-g\fR
+Compare general numbers, with exponents.
+.TP
+\fB\-h\fR
+Compare human\-readable numbers (2K is less than 1M).
+.TP
+\fB\-M\fR
+Compare month names.
+.TP
+\fB\-V\fR
+Compare version numbers.
+.TP
+\fB\-r\fR
+Reverse the result of comparisons.
+.TP
+\fB\-s\fR
+Keep lines whose keys are equal in input order.
+.TP
+\fB\-z\fR
+Lines end with a NUL byte.
+.SH ENVIRONMENT
+.TP
+POSIXLY_CORRECT
+If set, options after the first operand are operands.
+.SH EXIT STATUS
+.TP
+0
+Success; with \fB\-c\fR, the input is sorted.
+.TP
+1
+With \fB\-c\fR, the input is not sorted.
+.TP
+2
+An error occurred or the usage was wrong.
+.SH EXAMPLES
+Sort numerically on the second field:
+.RS
+.EX
+sort \-k2,2n scores.txt
+.EE
+.RE
+.PP
+Sort the distinct lines of a file:
+.RS
+.EX
+sort \-u names.txt
+.EE
+.RE
+.SH SEE ALSO
+.BR uniq (1),
+.BR comm (1),
+.BR join (1)

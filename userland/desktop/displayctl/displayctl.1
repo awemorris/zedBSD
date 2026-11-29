@@ -1,0 +1,156 @@
+.TH DISPLAYCTL 1
+.SH NAME
+displayctl \- list displays and change their resolution, refresh rate and scale
+.SH SYNOPSIS
+.B displayctl
+.RB [ \-\-porcelain ]
+.RB [ list ]
+.br
+.B displayctl
+.RB [ \-\-porcelain ]
+.B modes
+.I display
+.br
+.B displayctl
+.RB [ \-\-porcelain ]
+.B set
+.I display
+.IR width x height [@ hertz ]
+.RB [ \-\-keep ]
+.RB [ \-\-timeout= \fIseconds ]
+.br
+.B displayctl
+.RB [ \-\-porcelain ]
+.RB { keep | revert }
+.I display
+.br
+.B displayctl
+.RB [ \-\-porcelain ]
+.B reset
+.I display
+.RB [ \-\-keep ]
+.RB [ \-\-timeout= \fIseconds ]
+.br
+.B displayctl
+.RB [ \-\-porcelain ]
+.B scale
+.RI [ display
+.RI [ percent | auto ]]
+.SH DESCRIPTION
+.B displayctl
+asks the compositor of the desktop session for the connected displays and
+their modes, and changes a display's resolution, refresh rate and scale.
+It needs a running compositor; without one it exits with an error.
+.PP
+A
+.I display
+is named by its number in the list, by its key, or by the start of its
+label.
+.PP
+A new mode is applied at once as a trial.
+Unless it is kept within the compositor's time (15 seconds), the mode
+shown before comes back.
+On a terminal,
+.B set
+and
+.B reset
+ask whether to keep the new mode.
+Otherwise, and with
+.BR \-\-timeout ,
+they wait that long (15 seconds by default) for a
+.B keep
+from anyone, such as another
+.B displayctl
+or Settings; the old mode returns if none comes, or when
+.B displayctl
+is ended.
+.SH COMMANDS
+.TP
+.B list
+Show the displays.
+This is the default command.
+.TP
+.BI modes " display"
+Show the modes the display offers.
+.TP
+.BI set " display widthxheight" [@ hertz ]
+Change to the given mode.
+.TP
+.BI keep " display"
+Keep the mode being tried.
+.TP
+.BI revert " display"
+Go back to the mode shown before.
+.TP
+.BI reset " display"
+Change to the display's default mode.
+.TP
+.BR scale " [" \fIdisplay " [" \fIpercent | auto ]]
+Without operands, show the scale of every display; with a display, show
+that display's scale: the scale shown, the user's choice, the recommended
+scale and the steps offered.
+With a percent that is one of the steps offered (such as
+.BR 125 )
+choose that scale; with
+.B auto
+leave the display to its default.
+A scale is applied at once, without a trial, and is kept for the monitor.
+.SH OPTIONS
+.TP
+.B \-\-porcelain
+Write one record per line, as
+.IB kind " key" = value " ..."
+where the kind is
+.BR display ,
+.BR mode ,
+.BR scale
+or
+.BR result ,
+for use by programs.
+.TP
+.B \-\-keep
+With
+.B set
+or
+.BR reset ,
+keep the new mode at once, without a trial.
+Use it for a change made from afar to a display known to show it.
+.TP
+.BI \-\-timeout= seconds
+With
+.B set
+or
+.BR reset ,
+how long to wait for a
+.BR keep .
+.SH EXIT STATUS
+.TP
+.B 0
+Success.
+.TP
+.B 1
+The command was used wrongly.
+.TP
+.B 2
+The request was refused or not answered, a display was not found, or
+there is no compositor.
+.SH EXAMPLES
+List the displays and their modes:
+.PP
+.RS
+.EX
+displayctl
+displayctl modes 1
+.EE
+.RE
+.PP
+Try a resolution and keep it from another terminal:
+.PP
+.RS
+.EX
+displayctl set 1 1920x1080@60 \-\-timeout=60 &
+displayctl keep 1
+.EE
+.RE
+.SH SEE ALSO
+.BR terminal (1)

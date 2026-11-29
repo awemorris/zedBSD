@@ -1,0 +1,182 @@
+.TH POSIX_SPAWN_FILE_ACTIONS_INIT 3
+.SH NAME
+posix_spawn_file_actions_init, posix_spawn_file_actions_destroy, posix_spawn_file_actions_addclose, posix_spawn_file_actions_adddup2, posix_spawn_file_actions_addopen, posix_spawn_file_actions_addchdir, posix_spawn_file_actions_addfchdir, posix_spawn_file_actions_addchdir_np, posix_spawn_file_actions_addfchdir_np, posix_spawn_file_actions_addclosefrom_np, posix_spawn_file_actions_addtcsetpgrp_np \- file actions for posix_spawn
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <spawn.h>
+.PP
+.BI "int posix_spawn_file_actions_init(posix_spawn_file_actions_t *" actions );
+.BI "int posix_spawn_file_actions_destroy(posix_spawn_file_actions_t *" actions );
+.BI "int posix_spawn_file_actions_addclose(posix_spawn_file_actions_t *" actions ", int " fd );
+.BI "int posix_spawn_file_actions_adddup2(posix_spawn_file_actions_t *" actions ", int " fd ", int " newfd );
+.BI "int posix_spawn_file_actions_addopen(posix_spawn_file_actions_t *" actions ", int " fd ", const char *" path ", int " flags ", mode_t " mode );
+.BI "int posix_spawn_file_actions_addchdir(posix_spawn_file_actions_t *" actions ", const char *" path );
+.BI "int posix_spawn_file_actions_addfchdir(posix_spawn_file_actions_t *" actions ", int " fd );
+.BI "int posix_spawn_file_actions_addchdir_np(posix_spawn_file_actions_t *" actions ", const char *" path );
+.BI "int posix_spawn_file_actions_addfchdir_np(posix_spawn_file_actions_t *" actions ", int " fd );
+.BI "int posix_spawn_file_actions_addclosefrom_np(posix_spawn_file_actions_t *" actions ", int " from );
+.BI "int posix_spawn_file_actions_addtcsetpgrp_np(posix_spawn_file_actions_t *" actions ", int " fd );
+.fi
+.SH DESCRIPTION
+A file actions object lists operations that
+.BR posix_spawn (3)
+performs in the child process, in the order they were added, after the
+attributes have been applied and before the new program is executed.
+The functions here create the object and add operations to it.
+.PP
+.B posix_spawn_file_actions_init
+initializes the object
+.IR actions
+to hold no operation.
+.B posix_spawn_file_actions_destroy
+clears it again.
+Neither allocates memory.
+.PP
+The following functions append an operation:
+.TP
+.B posix_spawn_file_actions_addclose
+Close the descriptor
+.IR fd .
+A descriptor that is not open is ignored.
+.TP
+.B posix_spawn_file_actions_adddup2
+Duplicate
+.I fd
+onto
+.I newfd
+with
+.BR dup2 (2).
+.TP
+.B posix_spawn_file_actions_addopen
+Open
+.I path
+with
+.I flags
+and
+.I mode
+as
+.BR open (2)
+does and make the result descriptor number
+.IR fd ;
+if
+.BR open (2)
+returns another number, the descriptor is moved to
+.I fd
+with
+.BR dup2 (2)
+and the other is closed.
+.TP
+.BR posix_spawn_file_actions_addchdir ", " posix_spawn_file_actions_addchdir_np
+Change the working directory to
+.I path
+with
+.BR chdir (2).
+.TP
+.BR posix_spawn_file_actions_addfchdir ", " posix_spawn_file_actions_addfchdir_np
+Change the working directory to the directory open on
+.I fd
+with
+.BR fchdir (2).
+.TP
+.B posix_spawn_file_actions_addclosefrom_np
+Close every descriptor from
+.I from
+upward.
+The descriptors that are examined are those below the
+.B RLIMIT_NOFILE
+soft limit, or below 1024 if the limit is unlimited or cannot be read;
+errors from closing are ignored.
+.TP
+.B posix_spawn_file_actions_addtcsetpgrp_np
+Make the process group of the child the foreground process group of the
+terminal open on
+.IR fd .
+.B SIGTTOU
+is blocked while this is done and the mask is restored afterward.
+The action runs after the process group has been set by the
+.B POSIX_SPAWN_SETPGROUP
+attribute.
+.PP
+The functions with the suffix
+.B _np
+are extensions; the
+.B addchdir_np
+and
+.B addfchdir_np
+forms are other names for
+.B addchdir
+and
+.BR addfchdir .
+.PP
+The paths given to
+.B addopen
+and
+.B addchdir
+are copied into the object and may be at most 255 bytes long.
+.SH RETURN VALUE
+All functions return 0 on success and an error number on failure.
+They do not set
+.IR errno .
+.SH ERRORS
+.TP
+.B EINVAL
+.I actions
+is a null pointer, or the object already holds the maximum number of
+actions.
+For
+.B addopen
+a negative
+.IR fd ,
+and for
+.B addopen
+and
+.BR addchdir ,
+a null
+.IR path ,
+also give this error.
+.TP
+.B EBADF
+A descriptor argument is negative
+.RB ( addclose ,
+.BR adddup2 ,
+.BR addfchdir ,
+.BR addclosefrom_np
+and
+.BR addtcsetpgrp_np ).
+.TP
+.B ENAMETOOLONG
+.I path
+is longer than 255 bytes.
+.PP
+A failure of an operation itself, such as
+.B ENOENT
+from an open, is reported later by
+.BR posix_spawn (3).
+.SH STANDARDS
+.BR posix_spawn_file_actions_init ,
+.BR posix_spawn_file_actions_destroy ,
+.BR posix_spawn_file_actions_addclose ,
+.B posix_spawn_file_actions_adddup2
+and
+.B posix_spawn_file_actions_addopen
+are specified by POSIX.1-2008.
+.B posix_spawn_file_actions_addchdir
+and
+.B posix_spawn_file_actions_addfchdir
+are specified by POSIX.1-2024.
+The functions with
+.B _np
+in their name are extensions found in other systems as well.
+.SH NOTES
+An object holds at most 16 actions.
+Adding more fails with
+.BR EINVAL ,
+not
+.BR ENOMEM .
+.SH SEE ALSO
+.BR dup (2),
+.BR open (2),
+.BR posix_spawn (3),
+.BR posix_spawnattr_init (3)

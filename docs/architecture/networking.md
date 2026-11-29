@@ -32,7 +32,7 @@ administrative tools `/sbin/net`, `/sbin/ifconfig`, and `/sbin/wifi`.
          |                                |                       |
          +--------------------------------+-----------------------+
                                           |
-                                          | Socket ioctl / Netlink / devfs
+                                          | Socket ioctl / devfs
                                           v
 +--------------------------------------------------------------------------+
 | Kernel Network Stack (src/kern/net/)                                     |
@@ -100,7 +100,7 @@ as `/sbin/net` and desktop status panels connect to:
 | **Level** | High-level / System Policy | Low-level / Imperative | Low-level / 802.11 Specific |
 | **Communication** | `networkd` IPC socket | Kernel socket ioctls | Kernel WLAN ioctls |
 | **Scope** | Persistent profiles, routing, Wi-Fi keys, DNS | Interface flags, IP/netmask, MTU | Raw scan, link status, raw passphrase connect |
-| **Persistence** | Yes (`/etc/rc.conf`, `/etc/wifi.conf`) | No (in-memory kernel state only) | No (immediate link state only) |
+| **Persistence** | Yes (`/etc/net.conf`, `/etc/wifi.conf`; a non-root user's keys go to `~/.wifi.conf`) | No (in-memory kernel state only) | No (immediate link state only) |
 | **Target User** | System administrators, desktop scripts | Network developers, debuggers | Firmware debuggers, low-level testing |
 
 ---
@@ -169,10 +169,14 @@ net wifi disable
 
 #### Transactional Configuration Console
 
-Running `net` with no arguments (or `net startup`) enters an interactive
-configuration mode supporting rollback:
-- **`show`**: Inspect current configuration candidates.
-- **`commit`**: Atomically validate and apply changes to `/etc/rc.conf` and `networkd`.
+Running `net` with no arguments enters an interactive console with an
+operational mode and a configuration mode (`configure`). In the configuration
+mode, changes are staged in a candidate configuration and supporting rollback:
+- **`show`**: Inspect the candidate, startup, or running configuration.
+- **`commit`**: Atomically validate and apply the candidate to `networkd`, then
+  write it to `/etc/net.conf`. `commit confirmed MINUTES` applies the candidate
+  with a rollback that `networkd` runs when the time expires; a following plain
+  `commit` confirms the change and cancels the rollback.
 - **`rollback`**: Revert candidate changes to the active configuration.
 
 ---

@@ -1,0 +1,36 @@
+.TH GETPROGNAME 3
+.SH NAME
+getprogname, setprogname \- get or set the program name
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <stdlib.h>
+.PP
+.BI "const char *getprogname(void);"
+.BI "void setprogname(const char *" name );
+.fi
+.SH DESCRIPTION
+.B setprogname
+records the name of the program: the part of
+.I name
+after the last slash, or the empty string if
+.I name
+is a null pointer.
+The string is not copied, so
+.I name
+must stay valid as long as the name is used.
+.PP
+.B getprogname
+returns the recorded name.
+Before a name has been set it is the empty string, not a null pointer.
+The program start-up code calls
+.B setprogname
+with the first element of the argument vector.
+.SH RETURN VALUE
+.B getprogname
+returns the name.
+.SH STANDARDS
+BSD extensions (FreeBSD and OpenBSD).
+.SH SEE ALSO
+.BR err (3)

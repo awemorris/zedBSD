@@ -1,0 +1,59 @@
+.TH MTX_INIT 3
+.SH NAME
+mtx_init, mtx_destroy \- initialize and destroy a mutex
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <threads.h>
+.PP
+.BI "int mtx_init(mtx_t *" mutex ", int " type );
+.BI "void mtx_destroy(mtx_t *" mutex );
+.fi
+.SH DESCRIPTION
+.B mtx_init
+initializes
+.IR mutex ,
+which is a
+.BR pthread_mutex_t .
+.I type
+is
+.BR mtx_plain ,
+.BR mtx_recursive ,
+or one of them ORed with
+.BR mtx_timed .
+.B mtx_plain
+(0) gives a normal mutex and
+.B mtx_recursive
+(1) a recursive one.
+.B mtx_timed
+(2) has no effect on the mutex: timed waits are always possible.
+Any other bit in
+.I type
+is an error.
+.PP
+.B mtx_destroy
+destroys the mutex.
+It does nothing if the mutex is locked, and discards the result of the underlying call.
+.SH RETURN VALUE
+.B mtx_init
+returns
+.B thrd_success
+on success and
+.B thrd_error
+if
+.I mutex
+is NULL or
+.I type
+is not valid.
+It does not set
+.IR errno .
+.B mtx_destroy
+returns no value.
+The numbering of the status values is described in
+.BR cnd_init (3).
+.SH STANDARDS
+C11.
+.SH SEE ALSO
+.BR mtx_lock (3),
+.BR pthread_mutex_init (3)

@@ -1,0 +1,104 @@
+.TH DESKTOP-BALANCER 4
+.SH NAME
+desktop-balancer \- hints to the scheduler for the threads of a desktop
+.SH SYNOPSIS
+.nf
+CONFIG_KERN_DESKTOP_BALANCER=y
+.fi
+.PP
+The balancer has no device node.
+It reads the kinds of the processors from the thermal core,
+.BR thermal (4),
+when the kernel is built with it.
+.SH DESCRIPTION
+On a machine whose processors are not all alike (some fast, some efficient) it
+matters which thread runs on which core.
+The desktop balancer gives the scheduler a hint for every user thread: the
+kind of core the thread should run on and the priority level it should have.
+The scheduler still decides where and when a thread runs.
+When it cannot make a move that the balancer asked for, it refuses, and a later
+look asks again.
+.PP
+The balancer is told two things.
+The input core notes every event of a person at the machine, and the GPU core
+notes every request that puts work on a GPU or an image on a display.
+These notes cost the paths that report them an atomic operation or two and no
+lock.
+.PP
+A kernel thread looks at every user thread 10 times a second while a person
+uses the machine or did in the last minute, and once a second when nobody did.
+The person's state is
+.BR away
+(no input for a minute, or none since boot),
+.B quiet
+(input in the last minute) or
+.B active
+(input in the last seconds).
+.PP
+For each thread the balancer takes the first of these rules that fits:
+.IP 1. 4
+The nice value is below zero: a fast core, at the higher of the level that the
+nice value gives and the level that the display rules (4 and 5) give.
+.IP 2. 4
+The nice value is above zero: an efficient core that the thread does not
+overflow from, at the level that the nice value gives.
+.IP 3. 4
+The thread computes without making system calls: an efficient core, at the user
+default level.
+.IP 4. 4
+The thread's process puts images on a display: a fast core at a raised level,
+unless the thread is heavy on the processor.
+.IP 5. 4
+The thread's process puts work on a GPU: a fast core at a raised level, unless
+the thread is heavy on the processor.
+.IP 6. 4
+The thread belongs to a process with a terminal, and someone is there: a fast
+core whose whole core is free, so that it does not take the place that the
+drawing processes need.
+.IP 7. 4
+Any other thread: no kind of core, at the user default level.
+.PP
+No user thread gets a level above the kernel's default.
+The balancer describes each processor to the scheduler by its kind, whether the
+hardware lets it be used, and its speed with its hyper-threading sibling idle
+and busy.
+The kinds are read from the thermal core when the kernel has it.
+.SH BOOT PARAMETERS
+.TP
+.B desktop_balancer=off
+Start no balancer thread; the scheduler runs as it does without the balancer.
+The word
+.B on
+is also accepted and means the default.
+.SH SYSCTL
+.TP
+.B kern.desktop_balancer
+A report in a
+.IR "struct desktop_balancer_info" ,
+defined in
+.IR <uapi/sysctl.h> .
+It is read only; a write fails with
+.BR EPERM .
+It holds the layout version, the flags
+.RB ( KERN_DESKTOP_BALANCER_BUILT ,
+.BR _RUNNING ,
+.BR _HYBRID ),
+the person's state, the number of looks, the longest look and the time of all the
+looks, the number of threads each rule took at the last look, the counters of the
+hints and the moves the scheduler took or refused, and the description of each
+processor (the first 64).
+.SH DIAGNOSTICS
+.TP
+.BI "desktop balancer: on, a look every " n " ms"
+The balancer started.
+.TP
+.B "desktop balancer: off"
+The boot parameter kept it from starting.
+.TP
+.BI "desktop balancer: the thread was not made (" error )
+.TP
+.B "desktop balancer: no memory for the table of CPU kinds"
+The balancer did not start.
+.SH SEE ALSO
+.BR thermal (4),
+.BR x86-power-control (4)

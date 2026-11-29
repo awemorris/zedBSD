@@ -1,0 +1,132 @@
+.TH TYPEC 4
+.SH NAME
+typec \- USB Type-C connectors and the UCSI interface
+.SH SYNOPSIS
+.nf
+CONFIG_DRIVER_TYPEC=y
+/dev/typec
+.fi
+.SH DESCRIPTION
+A USB Type-C connector can carry data, power and video, and the two ends
+negotiate which way each goes.
+On a PC the chipset or the embedded controller does the negotiation, and the
+operating system sees the result through the USB Type-C Connector System
+Software Interface (UCSI).
+This driver reads that interface and keeps a record of each connector.
+.PP
+The firmware describes the interface as an ACPI device with the identifier
+USBC000 (or PNP0CA0), whose resources give a block of memory, the mailbox, and
+whose
+.B _DSM
+method passes the mailbox to the controller that manages the connectors, the
+platform policy manager (PPM).
+The driver sends the commands of UCSI through it one at a time, acknowledges
+each completion and each change of a connector as the specification asks, and
+turns the answers into the record of the connector.
+The controller tells of an answer or a change by an ACPI notification.
+When no notification comes for a while, the driver asks the controller for the
+status itself.
+.PP
+A command that the controller reports as failed is acknowledged and its reason is
+read.
+A command that is still busy when its time is up is cancelled.
+A controller that stops answering is reset and every connector is read again;
+when it does not come back after three attempts, the interface is declared failed:
+the driver stops, and the last state of the connectors stays.
+.PP
+The record of a connector says whether something is attached, the kind of
+partner, the way power flows, the orientation of the plug, the alternate modes
+of the connector, the partner and the cable, the power data objects the partner
+offers, the properties of the cable, and the state of DisplayPort.
+The display driver reports its own state of the DisplayPort of a connector it
+drives, and that is shown beside what UCSI says.
+.SS /dev/typec
+.B /dev/typec
+gives the state of the connectors as text, for diagnosis.
+The text is made when the file is opened, and a read returns it from the start,
+up to 8192 bytes.
+The device cannot be written.
+.PP
+There is a line for each connector, of words, some with a value, in this
+order (those that do not apply are left out):
+.TP
+.BI connector " n" :
+The number of the connector, counted from 1 as UCSI counts.
+.TP
+.B detached
+Nothing is attached.
+.TP
+.BI "attached partner=" kind " power=" operation " role=" role
+Something is attached; the role is
+.B source
+or
+.BR sink .
+.TP
+.B "usb, alt-mode, usb4"
+What the partner carries.
+.TP
+.BR orientation=normal " or " orientation=flipped
+The orientation of the plug, when it is known.
+.TP
+.BI rdo= 0x...
+The request data object of the contract.
+.TP
+.BR modes ", " partner-modes ", " cable-modes
+The alternate modes of the connector, the partner and the cable.
+.TP
+.BI current= svid
+The modes that are in use.
+.TP
+.BI pdos= 0x...
+The power data objects of the partner.
+.TP
+.BI "cable=" kind " speed=" bps " current=" n "mA"
+What the cable reports of itself.
+.TP
+.BI display-port= n
+The display port of the display driver that is wired to the connector.
+.TP
+.BR hpd ", " pin ", " lanes ", " disagree
+The hot plug detect, the pin assignment (a letter) and the number of lanes of
+DisplayPort, each with its source, which is the display driver or UCSI.
+When both report and differ for long enough, the word
+.B disagree
+is added.
+.TP
+.BI "request=" n " error=" e " information=" i
+The last command that was carried out and its outcome.
+.TP
+.BI generation= n
+The number of the version of the record; the line ends with it.
+.PP
+After the connectors there is one line for each display port that the display
+driver reported, which starts
+.IB display-port " n" :
+and gives its hot plug detect, pin assignment, lanes, orientation, the connector
+it is bound to and its generation.
+When the interface has stopped, the text begins with the line
+.RB \(lq "the connector driver stopped; the last state follows" \(rq.
+.SH FILES
+.TP
+.B /dev/typec
+Mode 0666, owner root, group 0.
+.SH DIAGNOSTICS
+.TP
+.BI "ucsi: " n " connectors"
+The interface started and found that many connectors.
+.TP
+.BI "ucsi: the PPM did not start (error " e )
+.TP
+.BI "ucsi: the notifications were not taken (error " e )
+.TP
+.BI "ucsi: the thread did not start (error " e )
+The driver could not start.
+.TP
+.BI "ucsi: /dev/typec was not published (error " e )
+The driver works without the diagnostic text.
+.SH BUGS
+A program cannot change a connector: the device is read only and takes no
+request.
+.SH SEE ALSO
+.BR acpi (4),
+.BR devfs (4)

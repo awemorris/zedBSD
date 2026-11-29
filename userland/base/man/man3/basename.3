@@ -1,0 +1,67 @@
+.TH BASENAME 3
+.SH NAME
+basename, dirname \- parse a path name
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <libgen.h>
+.PP
+.BI "char *basename(char *" path );
+.BI "char *dirname(char *" path );
+.fi
+.SH DESCRIPTION
+.B basename
+returns the last component of
+.IR path ,
+without trailing slashes.
+.B dirname
+returns the path without its last component and without trailing slashes.
+.PP
+If
+.I path
+is
+.B NULL
+or empty, both return the string
+.IR . .
+If
+.I path
+consists only of slashes,
+.B basename
+returns
+.I path
+unchanged and
+.B dirname
+returns the string
+.IR / .
+If
+.I path
+has no slash,
+.B dirname
+returns
+.IR . .
+.PP
+Both functions modify the string passed in:
+.B basename
+writes a null byte over trailing slashes and
+.B dirname
+writes one at the end of the directory part.
+The returned pointer points into
+.I path
+or to a static string, so
+.I path
+must be a writable copy, and the result must not be modified when it is the
+static string.
+.SH RETURN VALUE
+A pointer to the component or the directory, in
+.I path
+or in a static string.
+The functions do not set
+.BR errno .
+.SH STANDARDS
+POSIX.1-2008 (XSI).
+.SH NOTES
+The static strings are ordinary arrays, not read-only memory; changing one
+changes the value returned by later calls.
+.SH SEE ALSO
+.BR realpath (3)

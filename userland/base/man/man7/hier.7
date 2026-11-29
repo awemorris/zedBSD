@@ -1,0 +1,198 @@
+.TH HIER 7
+.SH NAME
+hier \- the layout of the file system
+.SH DESCRIPTION
+This page describes the directories of a zedBSD system as the image
+builder lays them out.
+.TP
+.I /
+The root of the file system.
+The kernel mounts it at start-up; the entry for it in
+.IR /etc/fstab
+is skipped by
+.BR "mount \-a" .
+.TP
+.I /bin
+The commands of users and most of the administration commands.
+This is where almost every program lives.
+.BR login (1)
+sets the search path to
+.BR /bin:/sbin:/usr/bin .
+.TP
+.I /sbin
+The system commands and the daemons: the programs that start the system and
+manage it.
+.TP
+.I /usr/bin
+Holds only a few programs: the links
+.I /usr/bin/env
+and
+.I /usr/bin/noct
+to
+.I /bin/env
+and
+.IR /bin/noct ,
+which make the interpreter line
+.B #!/usr/bin/env
+work, and programs of a few packages.
+.TP
+.I /usr/sbin
+Present and empty in the standard image.
+.TP
+.I /usr/libexec
+Holds programs that are started by other programs and not by hand, such as
+the account administration helper, the installer helper and the SSH daemon's
+start-up helper.
+.TP
+.I /lib
+Libraries and the system's own loader.
+The dynamic linker
+.I /lib/ld.so
+and the C library
+.IR /lib/libc.so
+are here, with the shared libraries of the packages.
+A dynamically linked program is run only when its interpreter is
+.IR /lib/ld.so .
+.I /lib/arch.id
+holds the name of the architecture, and
+.I /lib/firmware
+holds device firmware.
+.TP
+.IR /usr/include ", " /usr/lib
+The headers, the start-up objects and the static libraries for building
+programs.
+They are present only on images built for development.
+.TP
+.I /usr/share
+Files that do not depend on the machine: the fonts in
+.IR /usr/share/fonts ,
+the licence texts of third-party software in
+.IR /usr/share/licenses/ package ,
+the data of the desktop in
+.IR /usr/share/keiland ,
+the package lists in
+.IR /usr/share/zedbsd/packages ,
+and the manual pages in
+.I /usr/share/man/man section
+(not compressed).
+.TP
+.I /share
+Data files of packages.
+The terminal descriptions
+.RI ( terminfo )
+are kept in
+.IR /share/terminfo .
+.TP
+.I /etc
+The configuration of the system, described in section 5:
+.IR passwd ,
+.IR group ,
+.I shadow
+(mode 0400),
+.IR passkey ,
+.IR services ,
+.IR hosts ,
+.IR fstab ,
+.IR rc.conf ,
+.IR net.conf ,
+the definitions of the services in
+.IR /etc/service.d ,
+the SSH configuration in
+.IR /etc/ssh ,
+the desktop configuration in
+.IR /etc/keiland ,
+and the CA certificates in
+.IR /etc/ssl .
+Two files are made while the system runs:
+.I /etc/resolv.conf
+and
+.IR /etc/wifi.conf .
+.I /etc/zedbsd-root
+marks the root of the system.
+.TP
+.I /var
+Data that changes.
+.I /var/log
+holds the logs of the system:
+.IR messages ,
+.IR kernel.log ,
+.IR init.log ,
+and the logs of the session manager.
+.I /var/db
+holds the state of the network programs and daemons.
+.I /var/spool/cron
+and
+.I /var/spool/at
+hold the jobs of
+.BR crontab (1)
+and
+.BR at (1).
+.I /var/empty
+is an empty directory for the SSH daemon.
+.I /var/run
+is a symbolic link to
+.IR ../run .
+.TP
+.I /run
+Sockets and marks of the running system, kept in memory:
+.IR /run/init.sock ,
+.IR /run/networkd.sock ,
+.IR /run/audiod.sock ,
+.IR /run/bluetoothd.sock ,
+.IR /run/volumed.sock ,
+.I /run/log
+(the socket of the system logger),
+.I /run/dmesg.boot
+and
+.IR /run/user/ uid ,
+the runtime directory of each login session.
+.TP
+.I /tmp
+Temporary files, kept in memory and emptied at each start.
+Anyone may create files here; a file may be removed only by its owner.
+.TP
+.I /dev
+The devices, shown by the device file system.
+Each driver registers the names it provides; see section 4.
+.TP
+.IR /dev/shm ", " /shm
+Shared memory, kept in memory with the same rules as
+.IR /tmp .
+.TP
+.I /boot
+.IR /boot/boot0
+to
+.IR /boot/boot3
+show the boot volumes named by the boot parameters
+.BR boot0
+to
+.BR boot3 ,
+and
+.I /boot/efi
+shows the EFI system partition.
+.TP
+.I /home
+The home directories of users.
+.I /root
+is the home directory of the administrator.
+.TP
+.I /media
+The place where removable media are mounted when they are inserted.
+.TP
+.I /tmp/.X11\-unix
+The socket of the X server.
+.SH SEE ALSO
+.BR man (7),
+.BR boot (7),
+.BR service (7),
+.BR network (7),
+.BR zedbsd.cfg (5),
+.BR fstab (5),
+.BR rc.conf (5)
+.SH BUGS
+The terminfo library reads descriptions from
+.I /lib/terminfo
+unless the
+.B TERMINFO
+variable names another directory, while the build installs them in
+.IR /share/terminfo .

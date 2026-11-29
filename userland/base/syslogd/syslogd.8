@@ -1,0 +1,31 @@
+.TH SYSLOGD 8
+.SH NAME
+syslogd \- the system log daemon
+.SH SYNOPSIS
+\fBsyslogd\fR
+.SH DESCRIPTION
+Collect the messages that programs send to the system log, and write them to \fB/var/log/messages\fR. Programs reach it through the socket \fB/run/log\fR, which is created with mode 0666. Messages that arrive faster than the disk can take them are held in memory, up to 1 MiB; a message past that is dropped and the count of dropped messages is written to the log in its place.
+.PP
+The daemon also keeps the kernel log on disk as it grows, since the ring of the kernel log lives only in memory: every 2 seconds it follows the ring and flushes the logs, writing \fB/var/log/kernel.log\fR, and keeps the previous boot's file as \fB/var/log/kernel.log.old\fR. The boot log (up to 1 MiB of kernel messages) is kept in \fB/run/dmesg.boot\fR.
+.SH FILES
+.TP
+/run/log
+The socket that programs write messages to.
+.TP
+/var/log/messages
+The log of messages.
+.TP
+/var/log/kernel.log
+The kernel log of this boot.
+.TP
+/var/log/kernel.log.old
+The kernel log of the boot before.
+.TP
+/run/dmesg.boot
+The kernel log as the boot left it.
+.SH EXIT STATUS
+1 if started with an operand or if the socket cannot be made; otherwise it runs until it is stopped.
+.SH SEE ALSO
+.BR logger (1),
+.BR dmesg (8),
+.BR init (8)

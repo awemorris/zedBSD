@@ -1,0 +1,121 @@
+.TH FMOD 3
+.SH NAME
+fmod, fmodf, fmodl, remainder, remainderf, remainderl, remquo, remquof, remquol \- floating-point remainder
+.SH LIBRARY
+Math Library (libm)
+.SH SYNOPSIS
+.nf
+.B #include <math.h>
+.PP
+.BI "double fmod(double " x ", double " y );
+.BI "float fmodf(float " x ", float " y );
+.BI "long double fmodl(long double " x ", long double " y );
+.PP
+.BI "double remainder(double " x ", double " y );
+.BI "float remainderf(float " x ", float " y );
+.BI "long double remainderl(long double " x ", long double " y );
+.PP
+.BI "double remquo(double " x ", double " y ", int *" quo );
+.BI "float remquof(float " x ", float " y ", int *" quo );
+.BI "long double remquol(long double " x ", long double " y ", int *" quo );
+.fi
+.SH DESCRIPTION
+.B fmod
+returns the remainder of the division of
+.I x
+by
+.IR y ,
+where the quotient is truncated toward zero.
+The result has the sign of
+.I x
+and a magnitude less than that of
+.IR y .
+.PP
+.B remainder
+returns
+.I x
+\- n*y
+where
+.I n
+is the integer nearest to
+.IR x/y ;
+if
+.I x/y
+is exactly halfway between two integers,
+.I n
+is the even one.
+.PP
+.B remquo
+computes the same remainder as
+.B remainder
+and also stores the low-order 31 bits of the quotient
+.I n
+in the
+.I int
+pointed to by
+.IR quo ,
+with the sign of
+.IR x/y .
+.PP
+All three results are exact; nothing is rounded.
+The functions with the suffix
+.B f
+take and return
+.IR float ,
+and those with the suffix
+.B l
+take and return
+.IR "long double" .
+.SH RETURN VALUE
+The remainder.
+.PP
+If
+.I x
+is an infinity or
+.I y
+is a zero, a domain error occurs and the result is a quiet NaN.
+If
+.I y
+is an infinity (and
+.I x
+is not), the result is
+.IR x .
+If either argument is a NaN, the result is a NaN.
+For
+.B remquo
+the value stored in
+.I quo
+is 0 when the result is a NaN.
+.SH ERRORS
+.TP
+.B EDOM
+.I x
+is an infinity, or
+.I y
+is a zero.
+The exception flag
+.B FE_INVALID
+is set too.
+.PP
+Nothing changes
+.I errno
+when the call succeeds.
+.SH STANDARDS
+C99, POSIX.1-2008.
+.SH NOTES
+.B remquo
+does not check that
+.I quo
+is not NULL; a NULL
+.I quo
+makes the call fail.
+.PP
+The float functions widen the arguments to double, call the double
+function and convert the result to float.
+The long double functions convert the arguments to double, call the
+double function and convert the result back, so they have the precision
+of double.
+.SH SEE ALSO
+.BR floor (3),
+.BR frexp (3),
+.BR fabs (3)

@@ -1,0 +1,65 @@
+.TH WCRTOMB 3
+.SH NAME
+wcrtomb, wcrtomb_l \- convert a wide character to a multibyte character
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <wchar.h>
+.PP
+.BI "size_t wcrtomb(char *" bytes ", wchar_t " wc ", mbstate_t *" state );
+.BI "size_t wcrtomb_l(char *" bytes ", wchar_t " wc ", mbstate_t *" state ", locale_t " locale );
+.fi
+.SH DESCRIPTION
+.B wcrtomb
+writes the multibyte form of the wide character
+.I wc
+to
+.I bytes
+and returns the number of bytes written.
+In a UTF-8 locale it writes 1 to 4 bytes; in the C locale it writes one
+byte for a value up to 0x7f.
+The caller must provide room for
+.B MB_CUR_MAX
+bytes (1 in the C locale, 4 in a UTF-8 locale); the function does not
+check the size of the buffer.
+.PP
+The encodings have no shift states, so the function always leaves
+.I state
+in the initial state.
+If
+.I state
+is a null pointer, an internal state is used.
+If
+.I bytes
+is a null pointer, nothing is written and the function returns 1.
+.PP
+The supported character sets are ASCII and UTF-8.
+.PP
+.B wcrtomb_l
+takes a locale argument that it does not use; the conversion uses the
+current locale.
+.SH RETURN VALUE
+The number of bytes written (1 to 4), or
+.RI (size_t)\-1
+if
+.I wc
+cannot be converted.
+In the latter case
+.I errno
+is set.
+.SH ERRORS
+.TP
+.B EILSEQ
+.I wc
+is above U+10FFFF or is a surrogate (U+D800\-U+DFFF), or, in a locale that
+is not UTF-8, is above 0x7f.
+.SH STANDARDS
+.B wcrtomb
+conforms to ISO C (Amendment 1) and POSIX.1-2008.
+.B wcrtomb_l
+is a BSD extension.
+.SH SEE ALSO
+.BR btowc (3),
+.BR mbrtowc (3),
+.BR wcsrtombs (3)

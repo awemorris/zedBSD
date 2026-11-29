@@ -1,0 +1,99 @@
+.TH DL_ITERATE_PHDR 3
+.SH NAME
+dl_iterate_phdr, ElfW \- walk the program headers of the loaded objects
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <link.h>
+.PP
+.BI "int dl_iterate_phdr(int (*" callback ")(struct dl_phdr_info *, size_t, void *),"
+.BI "                    void *" data );
+.PP
+.B #define ElfW(type)
+.fi
+.SH DESCRIPTION
+.B dl_iterate_phdr
+calls
+.I callback
+once for each object that is currently loaded in the process, from the oldest
+to the newest.
+Objects that are being unloaded are skipped.
+The callback receives a pointer to a
+.BR "struct dl_phdr_info" ,
+the size of that structure, and
+.IR data .
+If the callback returns a non-zero value the walk stops and that value is
+returned.
+.PP
+The members of
+.B struct dl_phdr_info
+that are set are:
+.TP
+.I dlpi_addr
+The amount to add to an address as it appears in the object file to obtain the
+address where the object was loaded.
+.TP
+.I dlpi_name
+The path the object was loaded from.
+.TP
+.I dlpi_phdr
+A pointer to the program headers of the object.
+.TP
+.I dlpi_phnum
+The number of program headers.
+.TP
+.I dlpi_adds
+The number of objects that have been loaded over the life of the process.
+.TP
+.I dlpi_subs
+The number of objects that have been unloaded over the life of the process.
+Together with
+.IR dlpi_adds
+it lets a caller tell whether a cached answer is still valid.
+.PP
+.I dlpi_tls_modid
+and
+.I dlpi_tls_data
+are always 0.
+The size passed to the callback is always the size of the structure.
+.PP
+.B ElfW
+selects the 64-bit or the 32-bit form of an ELF type to match the program:
+.B ElfW(Phdr)
+is
+.B Elf64_Phdr
+on a 64-bit target and
+.B Elf32_Phdr
+otherwise.
+The names
+.BR ElfW_Addr ,
+.BR ElfW_Half ,
+.BR ElfW_Word ,
+.B ElfW_Phdr
+and
+.B ElfW_Dyn
+are typedefs of the corresponding forms.
+.SH RETURN VALUE
+.B dl_iterate_phdr
+returns the last value returned by the callback: a non-zero value if the walk
+was stopped, and 0 if every object was visited.
+If
+.I callback
+is
+.BR NULL ,
+it returns 0.
+The function does not set
+.BR errno .
+.SH STANDARDS
+.B dl_iterate_phdr
+is a GNU and BSD extension; it is used by the unwinders of C++ exception
+handling.
+.B ElfW
+comes from the ELF ABI extensions.
+.SH NOTES
+A statically linked program has no dynamic loader; there
+.B dl_iterate_phdr
+visits nothing and returns 0.
+.SH SEE ALSO
+.BR dlopen (3)

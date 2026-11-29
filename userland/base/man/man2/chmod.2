@@ -1,0 +1,140 @@
+.TH CHMOD 2
+.SH NAME
+chmod, fchmod, fchmodat \- change the permission bits of a file
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <sys/stat.h>
+.PP
+.BI "int chmod(const char *" path ", mode_t " mode );
+.BI "int fchmod(int " fd ", mode_t " mode );
+.BI "int fchmodat(int " dirfd ", const char *" path ", mode_t " mode ", int " flags );
+.fi
+.SH DESCRIPTION
+These functions set the permission bits of a file to
+.I mode
+&
+.BR 07777 ,
+which includes the set-user-ID, set-group-ID and sticky bits.
+The file type bits are kept.
+Only the superuser or the owner of the file (by effective user ID) may change
+the mode.
+.PP
+.B chmod
+changes the file named by
+.IR path ;
+a symbolic link in the last component is followed.
+.B fchmod
+changes the file that the open descriptor
+.I fd
+refers to.
+.PP
+.B fchmodat
+resolves a relative
+.I path
+from the directory referred to by
+.I dirfd
+instead of the working directory.
+If
+.I dirfd
+is
+.BR AT_FDCWD ,
+or if
+.I path
+is absolute, the starting point is the working directory.
+.I flags
+is 0 or
+.BR AT_SYMLINK_NOFOLLOW ;
+with the latter, a symbolic link in the last component is not followed and the
+mode of the link itself is changed.
+Any other bit in
+.I flags
+fails with
+.BR EINVAL .
+.PP
+If the caller is not the superuser and is not a member of the group of the
+file, the set-group-ID bit is cleared from the new mode without an error.
+.SH RETURN VALUE
+On success, 0 is returned.
+On failure, \-1 is returned and
+.I errno
+is set.
+.SH ERRORS
+.TP
+.B EACCES
+Search permission is denied for a directory on the path.
+.TP
+.B EBADF
+.RB ( fchmod )
+.I fd
+is not an open descriptor, or has no file behind it.
+.RB ( fchmodat )
+.I path
+is relative and
+.I dirfd
+is neither
+.B AT_FDCWD
+nor an open descriptor.
+.TP
+.B EFAULT
+.RB ( chmod ,
+.BR fchmodat )
+.I path
+is outside the accessible address space.
+.TP
+.B EINVAL
+The process has no credentials or no working directory information, or
+.I flags
+of
+.B fchmodat
+contains a bit other than
+.BR AT_SYMLINK_NOFOLLOW .
+.TP
+.B ELOOP
+More than 40 symbolic links were met while resolving
+.IR path .
+.TP
+.B ENAMETOOLONG
+.I path
+does not fit in 256 bytes including the terminating null byte, or a component
+is longer than 255 bytes.
+.TP
+.B ENOENT
+.I path
+is empty, or a component of it does not exist.
+.TP
+.B ENOTDIR
+A component of
+.I path
+other than the last is not a directory.
+For
+.BR fchmodat ,
+.I path
+is relative and
+.I dirfd
+does not refer to a directory.
+.TP
+.B EOPNOTSUPP
+The file system does not support changing attributes.
+.TP
+.B EPERM
+The caller is neither the superuser nor the owner of the file.
+.TP
+.B EROFS
+The file system is mounted read-only.
+.PP
+The file system can return further errors.
+.SH STANDARDS
+POSIX.1-2008.
+.SH NOTES
+.B fchmodat
+with
+.B AT_SYMLINK_NOFOLLOW
+tries to change the mode of the symbolic link itself instead of refusing the
+request.
+.SH SEE ALSO
+.BR chown (2),
+.BR open (2),
+.BR stat (2),
+.BR umask (2)

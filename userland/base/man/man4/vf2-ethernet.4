@@ -1,0 +1,100 @@
+.TH VF2-ETHERNET 4
+.SH NAME
+vf2-ethernet \- VisionFive 2 on-board Ethernet (JH7110 DesignWare Ethernet QoS)
+.SH SYNOPSIS
+.B CONFIG_DRIVER_VF2_ETHERNET=y
+.PP
+The driver needs the network core,
+.BR net (4),
+and the Ethernet layer,
+.BR ethernet (4).
+There are no device nodes.
+.SH DESCRIPTION
+The driver supports the two Ethernet ports of the VisionFive 2 board.
+Each port is a DesignWare Ethernet QoS controller of the StarFive JH7110
+chip, connected through RGMII to a gigabit PHY of the board.
+The ports are found in the device tree, by the compatible string
+.BR starfive,jh7110-dwmac ,
+at the register addresses 0x16030000 and 0x16040000.
+A controller that the tree marks as disabled is not used.
+.PP
+For each port the board-specific part of the driver applies the pin settings
+and the assigned clocks of the tree, switches on the clocks of the controller,
+selects the RGMII interface while the controller is held in reset, and then
+releases the reset.
+The
+.B phy-mode
+of the tree must be
+.BR rgmii ,
+.BR rgmii-id ,
+.B rgmii-rxid
+or
+.BR rgmii-txid ;
+it says in which direction the PHY adds the clock delay, and any other value
+is refused.
+The generic driver of the controller then resets it and the PHY and publishes
+the interface.
+.PP
+The interfaces are named
+.B en0
+for the controller at 0x16030000 and
+.B en1
+for the controller at 0x16040000.
+Each interface has the hardware address from the device tree; when the tree
+has none, the address that the firmware left in the controller is used, and
+when that is not a valid address either, a random locally administered one.
+.PP
+The PHY of the board is a Motorcomm YT8531.
+Its clock delays are set from the values in the device tree; a receive delay
+that the PHY cannot make is replaced by 1950 ps.
+A PHY of another kind is used with its default settings.
+.PP
+The MTU of the interface starts at 1500.
+The largest MTU is decided by the size of the packet buffers and of the
+transmit FIFO of the controller, and is never below 1500.
+No checksum, segmentation or VLAN offloading is used.
+.PP
+On a board whose device tree has the property
+.BR starfive,tx-use-rgmii-clk ,
+the transmit clock needs no change when the speed changes.
+Without the property the driver sets the transmit clock source for each speed,
+and the source can reach only 125 MHz, so such a board works at 1000 Mbit/s
+only.
+The log of the driver uses the prefixes
+.B dw-eqos:
+and
+.BR yt8531: .
+.SH DIAGNOSTICS
+.TP
+.B dw-eqos: enN version %x irq %u
+The controller was found.
+.TP
+.B dw-eqos: enN PHY %u id %08x (YT8531)|(generic)
+The PHY at the given address answered with this identifier.
+.TP
+.B dw-eqos: enN ready, MAC xx:xx:xx:xx:xx:xx, DMA %u bit
+The interface was published.
+.TP
+.B dw-eqos: enN failed at %s (%d)
+The set-up of the port stopped at the named stage with the error number.
+.TP
+.B dw-eqos: enN has no address from the board, using a random one
+.TP
+.B dw-eqos: enN RX/TX enabled
+.TP
+.B dw-eqos: enN link up %u Mbps full|half duplex
+.TP
+.B dw-eqos: enN link down
+Opening of the interface, and changes of the link.
+.TP
+.B vf2-ethernet: phy-mode %s unsupported
+The tree names an interface mode that is not an RGMII mode.
+.TP
+.B yt8531: rx delay %u ps unsupported, using 1950 ps
+The receive delay of the tree has no matching setting in the PHY.
+.SH SEE ALSO
+.BR net (4),
+.BR ethernet (4),
+.BR ifconfig (8),
+.BR networkd (8),
+.BR dhcpc (8)

@@ -1,0 +1,147 @@
+.TH TIMER_CREATE 2
+.SH NAME
+timer_create, timer_delete \- create and delete a per-process timer
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <time.h>
+.PP
+.BI "int timer_create(clockid_t " clockid ", const struct sigevent *" evp ", timer_t *" timerid );
+.BI "int timer_delete(timer_t " timerid );
+.fi
+.SH DESCRIPTION
+.B timer_create
+creates a timer that measures time on the clock
+.I clockid
+and stores its identifier in
+.IR timerid .
+The new timer is stopped; it is started with
+.BR timer_settime (2).
+.PP
+.I clockid
+is
+.B CLOCK_MONOTONIC
+or
+.BR CLOCK_REALTIME .
+There are no CPU-time clocks.
+.PP
+.I evp
+says how the process is told when the timer expires.
+If it is NULL, the signal
+.B SIGALRM
+is sent.
+Otherwise
+.I sigev_notify
+is one of:
+.TP
+.B SIGEV_NONE
+No notification.
+.TP
+.B SIGEV_SIGNAL
+The signal
+.I sigev_signo
+is sent to the process, with
+.I sigev_value
+as its value (the
+.I si_code
+of the signal is
+.BR SI_TIMER ).
+.I sigev_signo
+is a signal from 1 to
+.BR SIGRTMAX .
+.TP
+.B SIGEV_THREAD
+The library calls
+.I sigev_notify_function
+with
+.I sigev_value
+in a new detached thread.
+.I sigev_notify_function
+must not be NULL.
+.PP
+.B timer_delete
+deletes the timer
+.IR timerid ,
+and a notification that has not been delivered yet is cancelled.
+.SH RETURN VALUE
+On success, 0 is returned.
+On failure, \-1 is returned and
+.I errno
+is set.
+.SH ERRORS
+.B timer_create
+fails with:
+.TP
+.B EAGAIN
+The table of timers is full.
+There is room for 128 timers in the system, and for 128
+.B SIGEV_THREAD
+timers in a process.
+.TP
+.B EFAULT
+.I evp
+cannot be read, or
+.I timerid
+cannot be written.
+.TP
+.B EINVAL
+.I timerid
+is NULL;
+.I clockid
+is not valid;
+.I sigev_signo
+is not a valid signal number; or
+.I sigev_notify_function
+is NULL for
+.BR SIGEV_THREAD .
+.TP
+.B EOPNOTSUPP
+.I sigev_notify
+is not one of the values above.
+.TP
+.B ESRCH
+The process is already terminating.
+.PP
+A failure to start the thread that serves
+.B SIGEV_THREAD
+timers may also set other errors.
+.PP
+.B timer_delete
+fails with:
+.TP
+.B EINVAL
+.I timerid
+is not a timer of the calling process that is still valid.
+This includes a timer that has already been deleted.
+.SH STANDARDS
+POSIX.1-2008.
+.SH NOTES
+The 128 timers of the kernel are shared by the whole system, and are not a
+per-process limit.
+.PP
+A timer is not inherited by the child of
+.BR fork (2).
+The timers of a process are deleted when it calls
+.BR execve (2)
+and when it ends.
+.PP
+For
+.BR SIGEV_THREAD ,
+the library installs a handler for a signal number reserved to it, just
+above
+.BR SIGRTMAX ,
+and starts, when the first such timer is created, a worker thread that
+blocks all signals.
+The worker stays for the life of the process.
+.PP
+.B timer_delete
+of a
+.B SIGEV_THREAD
+timer waits until a notification already being handled with the old
+identifier has finished, before the slot of the timer is reused.
+.SH SEE ALSO
+.BR timer_settime (2),
+.BR clock_gettime (2),
+.BR sigaction (2),
+.BR sigtimedwait (2)

@@ -1,0 +1,194 @@
+.TH MKNOD 2
+.SH NAME
+mknod, mknodat, mkfifo, mkfifoat \- create a special file
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <sys/stat.h>
+.PP
+.BI "int mknod(const char *" path ", mode_t " mode ", dev_t " device );
+.BI "int mknodat(int " dirfd ", const char *" path ", mode_t " mode ", dev_t " device );
+.BI "int mkfifo(const char *" path ", mode_t " mode );
+.BI "int mkfifoat(int " dirfd ", const char *" path ", mode_t " mode );
+.fi
+.SH DESCRIPTION
+.B mknodat
+creates the file
+.I path
+as a FIFO, a character device node or a block device node.
+.I mode
+is the file type, one of
+.BR S_IFIFO ,
+.B S_IFCHR
+and
+.BR S_IFBLK ,
+ORed with the permission bits.
+The permission bits are
+.I mode
+&
+.B 07777
+with the umask of the process removed.
+.I device
+is the device number for
+.B S_IFCHR
+and
+.BR S_IFBLK ;
+for
+.B S_IFIFO
+it must be 0.
+Creating a device node needs superuser privilege.
+A relative
+.I path
+is resolved from the directory referred to by
+.I dirfd
+instead of the working directory;
+.I dirfd
+may be
+.BR AT_FDCWD ,
+and is not used for an absolute path.
+.PP
+.B mknod
+is
+.B mknodat
+with
+.B AT_FDCWD
+as
+.IR dirfd .
+.PP
+.B mkfifoat
+creates a FIFO: it calls
+.B mknodat
+with the type
+.B S_IFIFO
+ORed with
+.I mode
+&
+.BR 07777 ,
+and device number 0.
+.B mkfifo
+is
+.B mkfifoat
+with
+.B AT_FDCWD
+as
+.IR dirfd .
+.PP
+The caller needs write and search permission on the parent directory.
+.SH RETURN VALUE
+On success, 0 is returned.
+On failure, \-1 is returned and
+.I errno
+is set.
+.SH ERRORS
+.TP
+.B EACCES
+Write or search permission is denied for the parent directory, or search
+permission for a directory on the path.
+.TP
+.B EBADF
+.I path
+is relative and
+.I dirfd
+is neither
+.B AT_FDCWD
+nor an open descriptor.
+.TP
+.B EEXIST
+.I path
+is covered by a mounted file system.
+.TP
+.B EFAULT
+.I path
+is outside the accessible address space.
+.TP
+.B EINVAL
+The file type is
+.B S_IFIFO
+and
+.I device
+is not 0.
+The last component of
+.I path
+is empty,
+.BR . ,
+or
+.BR .. .
+The process has no credentials or no working directory information.
+.TP
+.B ELOOP
+More than 40 symbolic links were met while resolving
+.IR path .
+.TP
+.B ENAMETOOLONG
+.I path
+does not fit in 256 bytes including the terminating null byte, or a component
+is longer than 255 bytes.
+.TP
+.B ENOENT
+A component of
+.I path
+does not exist, or
+.I path
+is empty.
+.TP
+.B ENOTDIR
+A component of
+.I path
+other than the last is not a directory, or the parent is not a directory.
+For the
+.B at
+forms,
+.I path
+is relative and
+.I dirfd
+does not refer to a directory.
+.TP
+.B EOPNOTSUPP
+The file type is not
+.BR S_IFIFO ,
+.B S_IFCHR
+or
+.BR S_IFBLK ,
+including
+.BR S_IFREG ,
+type 0,
+.B S_IFSOCK
+and
+.BR S_IFDIR ;
+or the file system does not support creating nodes.
+.TP
+.B EPERM
+The type is
+.B S_IFCHR
+or
+.B S_IFBLK
+and the caller is not the superuser.
+.TP
+.B EROFS
+The file system is mounted read-only.
+.PP
+The file system can return further errors, among them the error for a
+.I path
+that already exists.
+.SH STANDARDS
+POSIX.1-2008.
+.SH NOTES
+Regular files cannot be created with
+.BR mknod ;
+a request for one fails with
+.BR EOPNOTSUPP ,
+not
+.BR EINVAL .
+Use
+.BR open (2)
+with
+.BR O_CREAT .
+.PP
+Paths are limited to 256 bytes including the terminating null byte, and one
+component to 255 bytes.
+.SH SEE ALSO
+.BR mkdir (2),
+.BR open (2),
+.BR stat (2),
+.BR umask (2)

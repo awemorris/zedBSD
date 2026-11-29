@@ -1,0 +1,109 @@
+.TH HAL_CPU_IDLE 9
+.SH NAME
+hal_cpu_idle, hal_cpu_idle_suspend_supported, hal_cpu_idle_suspend, hal_halt \- wait for an interrupt
+.SH SYNOPSIS
+.nf
+.B #include <hal/hal.h>
+.PP
+.B void hal_cpu_idle(void);
+.B int hal_cpu_idle_suspend_supported(void);
+.B int hal_cpu_idle_suspend(void);
+.B void hal_halt(void);
+.fi
+.SH DESCRIPTION
+These functions put the calling processor to sleep until an interrupt
+arrives.
+They differ in what they do with the interrupt enable state and in how deep a
+sleep they enter.
+.TP
+.B hal_cpu_idle
+Enables interrupts, waits for one interrupt, and returns with interrupts
+disabled again.
+The interrupt that ended the wait has been taken, and its handler has run,
+by the time the call returns.
+The kernel calls it, with interrupts disabled, from the idle loop of each
+processor.
+.IP
+The x86_64 port waits in a deep C-state with MONITOR/MWAIT when the
+processor has one that can be left by an interrupt, keeps its local timer
+and has an invariant time-stamp counter, and runs under no hypervisor; it
+halts (STI, HLT, CLI) otherwise.
+The arm64 port unmasks interrupts and executes WFI.
+The riscv64 port executes WFI while interrupts are masked, which ends when
+an enabled interrupt is pending, and then enables interrupts for an instant
+so that the interrupt is taken.
+.TP
+.B hal_cpu_idle_suspend_supported
+Reports whether
+.B hal_cpu_idle_suspend
+works on this machine.
+.TP
+.B hal_cpu_idle_suspend
+Idles the calling processor in the deepest suspend-safe state until one
+interrupt arrives, for a system suspend-to-idle.
+As with
+.BR hal_cpu_idle ,
+interrupts are enabled for the wait and disabled again on return, and the
+interrupt that ended the wait has been dispatched when the call returns.
+.IP
+The HAL chooses the state from what the processor and the firmware report;
+the kernel names no state.
+Around the wait the HAL stops this processor's periodic tick and quiets the
+processor-local interrupt sources it owns that are not wake sources, and it
+puts both back before returning.
+No
+.BR kernel_timer_handler (9)
+runs on this processor in the meantime; the kernel brings its time forward
+from
+.BR hal_rtc_read_counter (9),
+which keeps counting.
+.BR hal_cpu_notify (9)
+always ends the wait.
+.TP
+.B hal_halt
+Halts the calling processor until the next interrupt.
+Unlike
+.BR hal_cpu_idle ,
+it leaves the interrupt enable state as it is and dispatches nothing itself.
+On x86_64 it is one HLT instruction: with interrupts enabled the interrupt
+that ends it is taken on the way out, and with them disabled a maskable
+interrupt does not end it.
+On arm64 and riscv64 it is one WFI, which ends at the latest once an
+interrupt is pending, even with interrupts disabled, and does not take it.
+The kernel calls it in a loop with interrupts disabled to stop a processor.
+.SH RETURN VALUES
+.B hal_cpu_idle_suspend_supported
+returns
+.B HAL_OK
+when every processor has a suspend-safe idle state and the counter of
+.BR hal_rtc_read_counter (9)
+runs through it, and
+.B HAL_ERR_UNSUPPORTED
+when it has not.
+The answer is fixed once
+.BR hal_cpu_start_others (9)
+has returned.
+The kernel asks before it prepares a system sleep, so that an unsupported
+machine is refused before any device is touched.
+.PP
+.B hal_cpu_idle_suspend
+returns
+.B HAL_OK
+after the wait, or
+.B HAL_ERR_UNSUPPORTED
+without waiting when
+.B hal_cpu_idle_suspend_supported
+would.
+.SH NOTES
+Of the ports described here only x86_64, on a machine whose firmware table
+(LPIT) names a low-power state that the processor can enter with MWAIT, and
+whose counter is an invariant time-stamp counter, supports the suspend
+state.
+The arm64 and riscv64 ports, and the i386 and several other ports,
+answer
+.BR HAL_ERR_UNSUPPORTED .
+.SH SEE ALSO
+.BR hal_cpu (9),
+.BR hal_cpu_notify (9),
+.BR hal_irq_suspend (9),
+.BR hal_rtc (9)

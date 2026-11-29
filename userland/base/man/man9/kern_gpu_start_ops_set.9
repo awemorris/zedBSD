@@ -1,0 +1,83 @@
+.TH KERN_GPU_START_OPS_SET 9
+.SH NAME
+kern_gpu_start_ops_set, kern_gpu_stages_set \- supply the data behind two GPU leaves of the sysctl table
+.SH SYNOPSIS
+.nf
+.B #include <kern/sysctl.h>
+.PP
+.B struct kern_gpu_start_ops {
+.B "    uint64_t (*held)(void);"
+.B "    int (*start)(void);"
+.B };
+.PP
+.B #define KERN_GPU_STAGES_MAX 256U
+.B typedef size_t (*kern_gpu_stages_read_t)(char *text, size_t capacity);
+.PP
+.BI "void kern_gpu_start_ops_set(const struct kern_gpu_start_ops *" ops ");"
+.BI "void kern_gpu_stages_set(kern_gpu_stages_read_t " read ");"
+.fi
+.SH DESCRIPTION
+Two leaves of the table that
+.BR kern_sysctl (9)
+serves get their value from a driver.
+The driver gives the kernel what the leaf needs once, while it registers.
+Both functions are called once, on the boot thread, before user space runs, so
+that a sysctl call never sees the pointer change.
+.SS hw.gpu.start
+Some drivers can hold their devices at boot until the superuser asks for them
+to be started (the driver for Intel graphics, when it is given the boot
+parameter
+.BR i915.start=manual ).
+The driver gives the kernel the operations of the structure
+.B kern_gpu_start_ops
+with
+.BR kern_gpu_start_ops_set :
+.TP
+.B held
+Returns the number of devices that are held for the start.
+.TP
+.B start
+Starts every device that is held.
+It returns 0 on success, a positive error number otherwise, and
+.B ENODEV
+when no device is held.
+.PP
+The structure and the functions it names must stay valid for the life of the
+kernel.
+Reading the leaf
+.B hw.gpu.start
+(a 64-bit number) gives the number of devices held; without a driver it is 0.
+Writing the 64-bit number 1, as the superuser, calls
+.B start
+and then reports the number that is held.
+Any other value is
+.BR EINVAL ,
+a caller that is not the superuser gets
+.BR EPERM ,
+and a write when no driver has set the operations gets
+.BR ENODEV .
+.SS hw.gpu.powervr.stages
+.B kern_gpu_stages_set
+installs the function
+.I read
+behind the read-only leaf
+.BR hw.gpu.powervr.stages ,
+a text that says how far the PowerVR driver has come since the boot.
+The function writes the text into
+.IR text ,
+which has room for
+.I capacity
+bytes, and returns its length without the terminating NUL.
+The text is at most
+.B KERN_GPU_STAGES_MAX
+bytes with its NUL; a longer one is cut.
+Without a function the leaf does not exist for the caller:
+.B kern_sysctl
+returns
+.BR ENOENT .
+.SH RETURN VALUES
+Neither function returns a value.
+.SH SEE ALSO
+.BR kern_sysctl (9),
+.BR kern_gpu_attach_begin (9),
+.BR kern_gpu_telemetry_register (9)

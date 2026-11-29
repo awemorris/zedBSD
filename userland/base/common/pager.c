@@ -33,6 +33,10 @@
  */
 #define PAGER_KEY_SCREEN_FORWARD 0x06
 #define PAGER_KEY_SCREEN_BACK 0x02
+
+/* The attributes a line's overstrike marks a character with. */
+#define PAGER_ATTRIBUTE_BOLD 0x1U
+#define PAGER_ATTRIBUTE_UNDERLINE 0x2U
 struct document {
 	int fd, owned, seekable;
 	off_t size;
@@ -60,6 +64,10 @@ static int interactive(struct document *d, struct terminal *t, enum pager_style 
 static int render(const struct document *d, size_t top, unsigned horizontal, const struct terminal *t, int numbers, const char *prompt);
 static int put_line(const struct document *d, size_t line, unsigned cols, unsigned horizontal, int numbers);
 static ssize_t line_bytes(const struct document *d, size_t line, unsigned char *b, size_t cap);
+static void measure_character(const unsigned char *bytes, size_t length, size_t at, size_t *used, unsigned *width);
+static unsigned fold_overstrike(const unsigned char *bytes, size_t length, size_t *at, size_t *used, unsigned *width);
+static int set_attributes(unsigned *drawn, unsigned wanted);
+static size_t strip_overstrike(unsigned char *bytes, size_t length);
 static int key_read(int fd);
 static int search_prompt(struct terminal *t, const struct document *d, size_t top, size_t *found);
 static int find_forward(const struct document *d, size_t start, const char *pattern, size_t *found);
@@ -639,7 +647,15 @@ render(
 	return 0;
 }
 
-/* Supports the put line operation. */
+/*
+ * Writes one line of the document to the terminal, from the column the
+ * view is scrolled to and no wider than the terminal.
+ *
+ * A character struck over another with a backspace is drawn as the last
+ * one struck: the same character struck twice is drawn in bold, and a
+ * character struck over an underscore is underlined, as the pages of man
+ * are marked.  Other control characters are shown as ^X.
+ */
 static int
 put_line(
 	const struct document *d,
@@ -648,62 +664,68 @@ put_line(
 	unsigned horizontal,
 	int numbers)
 {
-	int function_result;
-	int n_local;
-	size_t n_local1;
+	int written;
+	int prefix_length;
+	int failed;
 	char prefix[24];
-	int w;
-	mbstate_t state;
-	wchar_t wc;
 	unsigned char c;
-	unsigned width, used;
+	unsigned width;
 	unsigned char bytes[LINE_READ_MAX];
 	ssize_t got;
 	size_t at;
-	unsigned column, shown;
+	size_t used;
+	unsigned column;
+	unsigned shown;
+	unsigned attributes;
+	unsigned drawn_attributes;
 	char mark[2];
 
 	at = 0;
 	column = 0;
 	shown = 0;
+	drawn_attributes = 0;
 
-	/* Handles the numbers condition. */
+	/* The line number, when -N asks for it, narrows the room for the text. */
 	if (numbers) {
-		n_local = snprintf(prefix, sizeof(prefix), "%6llu  ",
-		 (unsigned long long)(line + 1U));
-
-		/* Handles the out condition. */
-		if (out(prefix, (size_t)n_local))
+		prefix_length = snprintf(prefix, sizeof(prefix), "%6llu  ", (unsigned long long)(line + 1U));
+		written = out(prefix, (size_t)prefix_length);
+		if (written)
 			return -1;
 
-		/* Handles the cols condition. */
-		if (cols > (unsigned)n_local)
-			cols -= (unsigned)n_local;
-		else
+		/* Leaves at least one column for the text. */
+		if (cols > (unsigned)prefix_length) {
+			cols -= (unsigned)prefix_length;
+		} else {
 			cols = 1;
+		}
 	}
-	got = line_bytes(d, line, bytes, sizeof(bytes));
 
-	/* Handles the got condition. */
+	/* Reads the line's bytes. */
+	got = line_bytes(d, line, bytes, sizeof(bytes));
 	if (got < 0)
 		return -1;
 
-	/* Process each remaining element. */
+	/* Draws one character at a time until the line or the terminal ends. */
 	while (at < (size_t)got && shown < cols) {
+		/* Measures the character, then folds the ones struck over it. */
+		measure_character(bytes, (size_t)got, at, &used, &width);
+		attributes = fold_overstrike(bytes, (size_t)got, &at, &used, &width);
 		c = bytes[at];
-		width = 1;
-		used = 1;
 
-		/* Classifies the current input character. */
+		/* A tab moves to the next stop of eight columns. */
 		if (c == '\t') {
 			width = 8U - (column % 8U);
 
-			/* Handles the column condition. */
+			/* The part of the tab right of the scrolled edge is drawn as spaces. */
 			if (column + width > horizontal && column >= horizontal) {
-				/* Continue while the operation condition remains true. */
+				failed = set_attributes(&drawn_attributes, 0);
+				if (failed)
+					return -1;
+
+				/* Writes the spaces that fit. */
 				while (width-- && shown < cols) {
-					/* Handles the out condition. */
-					if (out(" ", 1))
+					written = out(" ", 1);
+					if (written)
 						return -1;
 					shown++;
 				}
@@ -713,47 +735,41 @@ put_line(
 			continue;
 		}
 
-		/* Classifies the current input character. */
-		if (c >= 0x80U) {
-			memset(&state, 0, sizeof(state));
-			n_local1 = mbrtowc(&wc, (const char *)bytes + at,
-				    (size_t)got - at, &state);
-
-			/* Handles the n local1 condition. */
-			if (n_local1 != (size_t)-1 && n_local1 != (size_t)-2 && n_local1 > 0) {
-				w = wcwidth(wc);
-				used = n_local1;
-				width = w > 0 ? (unsigned)w : 1U;
-			}
-		}
-
-		/* Handles the column condition. */
+		/* A character left of the scrolled edge is skipped. */
 		if (column + width <= horizontal) {
 			column += width;
 			at += used;
 			continue;
 		}
 
-		/* Classifies the current input character. */
+		/* A control character is shown as ^X, without attributes. */
 		if (c < 32U || c == 127U) {
 			mark[0] = '^';
 			mark[1] = (char)(c == 127U ? '?' : c + '@');
 
-			/* Handles the shown condition. */
+			/* Stops when the mark does not fit. */
 			if (shown + 2U > cols)
 				break;
 
-			/* Handles the out condition. */
-			if (out(mark, 2))
+			/* Writes the mark. */
+			failed = set_attributes(&drawn_attributes, 0);
+			if (failed)
+				return -1;
+			written = out(mark, 2);
+			if (written)
 				return -1;
 			shown += 2U;
 		} else {
-			/* Handles the shown condition. */
+			/* Stops when the character does not fit. */
 			if (shown + width > cols)
 				break;
 
-			/* Handles the out condition. */
-			if (out(bytes + at, used))
+			/* Writes the character in its attributes. */
+			failed = set_attributes(&drawn_attributes, attributes);
+			if (failed)
+				return -1;
+			written = out(bytes + at, used);
+			if (written)
 				return -1;
 			shown += width;
 		}
@@ -761,11 +777,177 @@ put_line(
 		at += used;
 	}
 
-	/* Obtains the out result. */
-	function_result = out("\033[K\n", 4);
+	/* Ends the attributes, then clears the rest of the row. */
+	failed = set_attributes(&drawn_attributes, 0);
+	if (failed)
+		return -1;
+	written = out("\033[K\n", 4);
+	if (written)
+		return -1;
 
-	/* Returns the computed result. */
-	return function_result;
+	/* Succeeded: the line is drawn. */
+	return 0;
+}
+
+/*
+ * Measures the character at a position: how many bytes it takes and how
+ * many columns it is drawn in.  A byte that does not start a valid UTF-8
+ * character is one byte of one column.
+ */
+static void
+measure_character(
+	const unsigned char *bytes,
+	size_t length,
+	size_t at,
+	size_t *used,
+	unsigned *width)
+{
+	mbstate_t state;
+	wchar_t wide;
+	size_t decoded;
+	int columns;
+
+	/* One byte of one column, unless a wider character is found. */
+	*used = 1;
+	*width = 1;
+	if (bytes[at] < 0x80U)
+		return;
+
+	/* Decodes the character. */
+	memset(&state, 0, sizeof(state));
+	decoded = mbrtowc(&wide, (const char *)bytes + at, length - at, &state);
+	if (decoded == (size_t)-1 || decoded == (size_t)-2 || decoded == 0)
+		return;
+
+	/* Takes its length and the columns it is drawn in. */
+	*used = decoded;
+	columns = wcwidth(wide);
+	if (columns > 0)
+		*width = (unsigned)columns;
+}
+
+/*
+ * Folds the characters struck over the one at *at with backspaces.
+ *
+ * On return *at, *used and *width describe the character struck last,
+ * which is the one drawn.  Returns the attributes the strikes mark: bold
+ * when a character is struck over itself, underline when it is struck
+ * over an underscore.
+ */
+static unsigned
+fold_overstrike(
+	const unsigned char *bytes,
+	size_t length,
+	size_t *at,
+	size_t *used,
+	unsigned *width)
+{
+	unsigned attributes;
+	size_t next;
+	size_t next_used;
+	unsigned next_width;
+	int same;
+
+	/* Follows each backspace that has a character after it. */
+	attributes = 0;
+	for (;;) {
+		next = *at + *used;
+		if (next + 1U >= length)
+			break;
+		if (bytes[next] != '\b')
+			break;
+
+		/* The character struck over the current one. */
+		measure_character(bytes, length, next + 1U, &next_used, &next_width);
+
+		/* A character struck over an underscore is underlined. */
+		if (*used == 1U && bytes[*at] == '_' && bytes[next + 1U] != '_') {
+			attributes |= PAGER_ATTRIBUTE_UNDERLINE;
+		} else if (next_used == *used) {
+			/* A character struck over itself is bold. */
+			same = memcmp(bytes + *at, bytes + next + 1U, *used);
+			if (same == 0)
+				attributes |= PAGER_ATTRIBUTE_BOLD;
+		}
+
+		/* The character struck last is the one drawn. */
+		*at = next + 1U;
+		*used = next_used;
+		*width = next_width;
+	}
+
+	/* Reports the attributes of the character drawn. */
+	return attributes;
+}
+
+/*
+ * Changes the terminal's attributes when they differ from those drawn.
+ * Returns 0, or -1 when the terminal could not be written.
+ */
+static int
+set_attributes(
+	unsigned *drawn,
+	unsigned wanted)
+{
+	int written;
+
+	/* Nothing is written when the attributes stay the same. */
+	if (*drawn == wanted)
+		return 0;
+
+	/* Clears the attributes drawn so far. */
+	written = out("\033[m", 3);
+	if (written)
+		return -1;
+
+	/* Turns on bold. */
+	if ((wanted & PAGER_ATTRIBUTE_BOLD) != 0) {
+		written = out("\033[1m", 4);
+		if (written)
+			return -1;
+	}
+
+	/* Turns on underline. */
+	if ((wanted & PAGER_ATTRIBUTE_UNDERLINE) != 0) {
+		written = out("\033[4m", 4);
+		if (written)
+			return -1;
+	}
+
+	/* Succeeded: the terminal draws in the wanted attributes. */
+	*drawn = wanted;
+	return 0;
+}
+
+/*
+ * Removes the overstrike from a line in place, keeping the character
+ * struck last, so that a search finds the words of a marked page.
+ * Returns the new length.
+ */
+static size_t
+strip_overstrike(
+	unsigned char *bytes,
+	size_t length)
+{
+	size_t read;
+	size_t write;
+
+	/* Copies the bytes over themselves; a backspace takes back the character before it. */
+	write = 0;
+	for (read = 0; read < length; read++) {
+		if (bytes[read] == '\b' && write > 0 && read + 1U < length) {
+			/* Takes back the whole character, all of its UTF-8 bytes. */
+			write--;
+			while (write > 0 && (bytes[write] & 0xc0U) == 0x80U)
+				write--;
+			continue;
+		}
+		bytes[write] = bytes[read];
+		write++;
+	}
+
+	/* Reports the length of the stripped line. */
+	return write;
 }
 
 /* Supports the line bytes operation. */
@@ -965,6 +1147,9 @@ find_forward(
 		/* Checks the current item count. */
 		if (n < 0)
 			return -1;
+
+		/* The search reads the text without its overstrike marks. */
+		n = (ssize_t)strip_overstrike(bytes, (size_t)n);
 		bytes[n] = 0;
 
 		/* Handles the strstr condition. */

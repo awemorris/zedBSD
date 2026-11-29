@@ -1,0 +1,81 @@
+.TH USER_ADDRESS_ADD 9
+.SH NAME
+user_address_add, size_add_checked, off_add_size \- add without overflow
+.SH SYNOPSIS
+.nf
+.B #include <kern/uaccess.h>
+.PP
+.BI "int user_address_add(uintptr_t " address ", size_t " delta ", uintptr_t *" result ");"
+.BI "int size_add_checked(size_t " left ", size_t " right ", size_t *" result ");"
+.BI "int off_add_size(off_t " offset ", size_t " delta ", off_t *" result ");"
+.fi
+.SH DESCRIPTION
+Sizes, offsets and addresses that a program gives are not trusted: a sum such
+as the end of a range may wrap around and come out small.
+These functions add two values and refuse a sum that does not fit, so that
+code which walks a program's buffer, or computes the end of a transfer, does
+not wrap.
+They are used in thread context and do not sleep.
+.TP
+.B user_address_add
+Stores in
+.I *result
+the sum of the user address
+.I address
+and the distance
+.IR delta .
+.TP
+.B size_add_checked
+Stores in
+.I *result
+the sum of two sizes.
+.TP
+.B off_add_size
+Stores in
+.I *result
+the sum of the file offset
+.I offset
+and the size
+.IR delta ,
+as a file offset.
+The offset must not be negative, and the sum must not exceed the largest
+value that an
+.B off_t
+can hold.
+.PP
+The functions return 0 on success.
+When the sum does not fit, they return
+.B EOVERFLOW
+and do not store anything.
+A null
+.I result
+also gives
+.BR EOVERFLOW .
+.SH RETURN VALUES
+0 on success; otherwise
+.BR EOVERFLOW .
+.SH EXAMPLES
+Copying bytes from a user buffer at an offset:
+.PP
+.RS
+.nf
+.EX
+#include <kern/uaccess.h>
+
+static int
+read_at(uintptr_t base, size_t position, char *buffer, size_t size)
+{
+	uintptr_t address;
+	int error;
+
+	error = user_address_add(base, position, &address);
+	if (error != 0)
+		return error;
+	return copyin(address, buffer, size);
+}
+.EE
+.fi
+.RE
+.SH SEE ALSO
+.BR copyin (9),
+.BR uaccess_pin (9)

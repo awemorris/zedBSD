@@ -1,0 +1,187 @@
+.TH CTIME 3
+.SH NAME
+ctime, ctime_r, asctime, asctime_r, gmtime, gmtime_r, localtime, localtime_r, mktime, timegm \- convert between calendar time and broken-down time
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <time.h>
+.PP
+.BI "char *ctime(const time_t *" timep );
+.BI "char *ctime_r(const time_t *__restrict " timep ", char *__restrict " buf );
+.BI "char *asctime(const struct tm *" tm );
+.BI "char *asctime_r(const struct tm *__restrict " tm ", char *__restrict " buf );
+.BI "struct tm *gmtime(const time_t *" timep );
+.BI "struct tm *gmtime_r(const time_t *__restrict " timep ", struct tm *__restrict " result );
+.BI "struct tm *localtime(const time_t *" timep );
+.BI "struct tm *localtime_r(const time_t *__restrict " timep ", struct tm *__restrict " result );
+.BI "time_t mktime(struct tm *" tm );
+.BI "time_t timegm(struct tm *" tm );
+.fi
+.SH DESCRIPTION
+A calendar time is a
+.B time_t
+count of seconds since 1970-01-01 00:00:00 UTC.
+A broken-down time is a
+.B struct tm
+holding the year, month, day, hour, minute and second, together with the weekday, the day of
+the year, a daylight saving time flag
+.RI ( tm_isdst ),
+the offset from UTC in seconds
+.RI ( tm_gmtoff )
+and the name of the zone
+.RI ( tm_zone ).
+These functions convert between the two forms.
+Leap seconds are not counted.
+.PP
+.B gmtime
+and
+.B gmtime_r
+split a calendar time into broken-down time in UTC.
+.I tm_isdst
+and
+.I tm_gmtoff
+are 0 and
+.I tm_zone
+is
+.BR UTC .
+.PP
+.B localtime
+and
+.B localtime_r
+do the same for the local time zone.
+They call
+.BR tzset (3)
+each time, so the zone is read again from the
+.B TZ
+environment variable on every call.
+They set
+.IR tm_isdst ,
+.I tm_gmtoff
+and
+.I tm_zone
+from the zone and from whether daylight saving time is in effect.
+.PP
+.B mktime
+converts a broken-down time in the local time zone to a calendar time.
+The fields
+.IR tm_wday
+and
+.I tm_yday
+are ignored.
+The other fields may be out of their usual range; the month is carried into
+the year, and so on.
+.I tm_isdst
+greater than 0 says that daylight saving time is in effect, 0 that it is not,
+and a negative value lets the function decide.
+On success the structure is rewritten with normalized values, as
+.B localtime_r
+would produce them.
+.PP
+.B timegm
+does the same for a broken-down time that is in UTC; the time zone is not
+used and
+.I tm_isdst
+is ignored.
+The structure is normalized as well.
+.PP
+.B asctime
+converts a broken-down time to a string of 26 bytes, including the final null
+byte, of the form
+.RB \(lq "Sun Sep 16 01:03:52 1973\en" \(rq.
+The names are in English, whatever the locale, and the year has four digits.
+.B ctime
+is
+.B asctime
+applied to the result of
+.BR localtime .
+.PP
+.BR gmtime ,
+.BR localtime ,
+.B asctime
+and
+.B ctime
+return a pointer to a static object that is overwritten by each call, so they
+are not thread-safe.
+The
+.B _r
+variants store the result in the buffer of the caller, which for
+.B asctime_r
+and
+.B ctime_r
+must hold at least 26 bytes (the size is not passed).
+.SH RETURN VALUE
+The string and structure functions return a pointer to the result, or a null
+pointer on failure.
+.B mktime
+and
+.B timegm
+return the calendar time, or
+.RB ( time_t )\-1
+on failure.
+.SH ERRORS
+.TP
+.B EINVAL
+An argument is a null pointer.
+For
+.B asctime
+and
+.BR asctime_r ,
+.I tm_wday
+is not from 0 to 6 or
+.I tm_mon
+is not from 0 to 11.
+.TP
+.B EOVERFLOW
+For
+.BR localtime ,
+.B localtime_r
+and
+.BR mktime ,
+adding the zone offset overflows
+.BR time_t .
+For
+.B asctime
+and
+.BR ctime ,
+the result is not 25 characters long, for example because the year does not
+have four digits.
+For
+.BR timegm ,
+the result does not fit in
+.BR time_t .
+.SH STANDARDS
+.BR gmtime ,
+.BR localtime ,
+.BR mktime ,
+.B asctime
+and
+.B ctime
+are specified by C99 and POSIX.1-2008; POSIX marks
+.B asctime
+and
+.B ctime
+obsolescent.
+.BR gmtime_r ,
+.BR localtime_r ,
+.B asctime_r
+and
+.B ctime_r
+are specified by POSIX.1-2008, the last two also being obsolescent in later
+editions.
+.B timegm
+is an extension found in BSD systems and in GNU C, and is part of C23.
+.SH NOTES
+The local time zone is taken from the
+.B TZ
+environment variable only; see
+.BR tzset (3).
+.PP
+A time that does not exist or is repeated because of a change to or from
+daylight saving time is resolved from the rules of the zone.
+.SH SEE ALSO
+.BR time (3),
+.BR difftime (3),
+.BR strftime (3),
+.BR strptime (3),
+.BR tzset (3)

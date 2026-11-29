@@ -1,0 +1,46 @@
+.TH PDFVIEWER 1
+.SH NAME
+pdfviewer \- PDF viewer of the desktop
+.SH SYNOPSIS
+\fBpdfviewer\fR [\fB\-\-display=\fR\fIname\fR] [\fB\-\-font=\fR\fIpath\fR] [\fB\-\-width=\fR\fIn\fR] [\fB\-\-height=\fR\fIn\fR] [\fB\-\-mode=scroll\fR | \fB\-\-mode=page\fR] [\fB\-\-timeout\-s=\fR\fIn\fR] [\fIfile\fR]
+.SH DESCRIPTION
+\fBpdfviewer\fR shows a PDF document in a window of the desktop; the pages are drawn on the CPU with \fBlibpdf\fR and shown with Vulkan. The \fIfile\fR is opened from the command line (\fBfiles\fR runs it with the file for Open With), or with File > Open (\fBCtrl+O\fR). The menus are File (Open, Annotate in Notes, Print, Close, Quit), Edit (Copy, Select All, Find, Find Next, Find Previous), View (Page Thumbnails, Continuous Scroll or Single Page, Fit Width or Fit Page, Zoom In, Zoom Out, Reset Zoom) and Go (Previous, Next, First and Last Page). \fBCtrl+E\fR (Annotate in Notes) starts \fBnotes\fR on the file, and \fBCtrl+P\fR prints the document. The touch screen scrolls with inertia, zooms with two fingers and turns pages with a swipe.
+.PP
+The outcome is written as one line to standard error: \fBPDFVIEWER DONE\fR with the reason, or \fBPDFVIEWER FAILED\fR naming what failed; \fBPDFVIEWER READY\fR says that the first frame is shown. These lines are for tests.
+.SH OPTIONS
+.TP
+\fB\-\-display=\fR\fIname\fR
+The compositor's socket to connect to.
+.TP
+\fB\-\-font=\fR\fIpath\fR
+The font (default \fB/usr/share/fonts/keiland.ttf\fR).
+.TP
+\fB\-\-width=\fR\fIn\fR, \fB\-\-height=\fR\fIn\fR
+The size of the window, at most 8192 and at least 320 by 240 (default 1000x760).
+.TP
+\fB\-\-mode=\fR\fImode\fR
+\fBscroll\fR (the default, one continuous column) or \fBpage\fR (one page at a time).
+.TP
+\fB\-\-timeout\-s=\fR\fIn\fR
+Close the window after this many seconds, at most 86400. It is for tests.
+.SH EXIT STATUS
+.TP
+0
+The window was closed.
+.TP
+1
+The application could not be started.
+.TP
+2
+The usage was wrong.
+.SH EXAMPLES
+Read a document page by page:
+.RS
+.EX
+pdfviewer \-\-mode=page paper.pdf
+.EE
+.RE
+.SH SEE ALSO
+.BR notes (1),
+.BR files (1),
+.BR lp (1)

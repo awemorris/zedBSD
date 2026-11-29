@@ -1,0 +1,143 @@
+.TH WPRINTF 3
+.SH NAME
+wprintf, fwprintf, swprintf, vwprintf, vfwprintf, vswprintf \- formatted wide-character output
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <stdarg.h>
+.B #include <wchar.h>
+.PP
+.BI "int wprintf(const wchar_t *" format ", ...);"
+.BI "int fwprintf(FILE *" stream ", const wchar_t *" format ", ...);"
+.BI "int swprintf(wchar_t *" output ", size_t " size ", const wchar_t *" format ", ...);"
+.BI "int vwprintf(const wchar_t *" format ", va_list " ap );
+.BI "int vfwprintf(FILE *" stream ", const wchar_t *" format ", va_list " ap );
+.BI "int vswprintf(wchar_t *" output ", size_t " size ", const wchar_t *" format ", va_list " ap );
+.fi
+.SH DESCRIPTION
+These functions format their arguments according to the wide-character
+string
+.IR format ,
+in the manner of the narrow
+.BR printf (3)
+family.
+.B wprintf
+and
+.B vwprintf
+write to the standard output,
+.B fwprintf
+and
+.B vfwprintf
+to
+.IR stream ,
+and
+.B swprintf
+and
+.B vswprintf
+to the array
+.I output
+of
+.I size
+wide characters.
+The
+.B v
+forms take a
+.B va_list
+instead of a variable argument list.
+.PP
+The functions are implemented on top of the narrow functions.
+The format is first converted to a narrow string, in which a
+.B %c
+or
+.B %s
+conversion that has neither an
+.B h
+nor an
+.B l
+modifier is changed into
+.B %lc
+or
+.BR %ls ,
+so that it takes a wide character or a wide string.
+Conversions that have a modifier, and
+.BR %% ,
+are left as they are.
+.PP
+.B fwprintf
+and the functions based on it hand the narrow format to
+.BR vfprintf (3).
+The text is written to the stream as narrow (UTF-8) text, and the stream's
+orientation is not set.
+Such output also works on a byte-oriented stream.
+.PP
+.B swprintf
+and
+.B vswprintf
+format into a temporary narrow buffer obtained with
+.BR malloc (3)
+and convert the result to wide characters in
+.I output
+with
+.BR mbsrtowcs (3).
+A terminating null wide character is written.
+.SH RETURN VALUE
+.BR wprintf ,
+.BR fwprintf ,
+.B vwprintf
+and
+.B vfwprintf
+return what
+.BR vfprintf (3)
+returns: the number of bytes written (not the number of wide characters),
+or a negative value on error.
+They return \-1 if the format cannot be converted or memory cannot be
+obtained.
+.PP
+.B swprintf
+and
+.B vswprintf
+return the number of wide characters stored, not counting the terminating
+null wide character.
+They return \-1 if the result does not fit in
+.I size
+wide characters, if it cannot be converted, or if memory cannot be
+obtained; in that case, if
+.I size
+is not 0,
+.I output[0]
+is set to a null wide character and no other part of the result is kept.
+If
+.I size
+is 0, the return value is always \-1.
+.SH ERRORS
+The failure of a conversion or of memory allocation sets the
+.I errno
+of
+.BR malloc (3)
+or
+.BR wcsrtombs (3)
+(for the latter,
+.BR EILSEQ ).
+Write errors are those of
+.BR vfprintf (3).
+When a result does not fit in
+.BR swprintf 's
+buffer,
+.I errno
+is not set.
+.SH STANDARDS
+ISO C99 and POSIX.1-2008.
+.SH NOTES
+The directives
+.B %S
+and
+.B %C
+are not converted.
+.PP
+.B swprintf
+allocates memory on each call.
+.SH SEE ALSO
+.BR printf (3),
+.BR wscanf (3),
+.BR fputwc (3)

@@ -1,0 +1,177 @@
+.TH NET 4
+.SH NAME
+net \- the network core: sockets, network interfaces and packet buffers
+.SH SYNOPSIS
+.B CONFIG_KERN_NET=y
+.PP
+There are no device nodes.
+Network interfaces are handled with socket
+.BR ioctl (2)
+requests.
+.SH DESCRIPTION
+The network core is the part of the kernel that the protocol stacks and the
+network drivers share.
+It provides:
+.IP \(bu 2
+the socket layer: a table of address families, the send and receive buffers of
+a socket, and the sockets as open files;
+.IP \(bu 2
+the list of network interfaces, which the drivers add to and remove from, with
+the interface names, numbers, flags, hardware addresses and counters;
+.IP \(bu 2
+the pool of packet buffers that the drivers and the stacks pass between them;
+.IP \(bu 2
+the loopback interface
+.BR lo0 ;
+.IP \(bu 2
+the address families
+.BR AF_UNIX ,
+.B AF_PACKET
+and
+.BR AF_ROUTE .
+.PP
+The Internet address families are in
+.BR ipv4 (4)
+and
+.BR ipv6 (4);
+the Ethernet framing and ARP are in
+.BR ethernet (4);
+the Wi-Fi core is in
+.BR wifi (4).
+The drivers of the interfaces are in the pages named in SEE ALSO.
+.PP
+The kernel holds at most 8 network interfaces at once, and at most 1024
+sockets.
+An interface name is at most 15 characters.
+A name already in use is refused when a driver registers an interface.
+The interface list changes are announced to the programs that read
+.B /dev/system
+events (see
+.BR system (4))
+as network events.
+.SS Creating sockets
+.BR socket (2)
+takes the types
+.BR SOCK_STREAM ,
+.B SOCK_DGRAM
+and
+.BR SOCK_RAW ,
+and the flags
+.BR SOCK_NONBLOCK ,
+.B SOCK_CLOEXEC
+and
+.BR SOCK_CLOFORK .
+Any other type fails with
+.BR EINVAL .
+Sockets of the family
+.B AF_PACKET
+and every socket of type
+.B SOCK_RAW
+can be made only by the superuser; others get
+.BR EPERM .
+.SS Address families
+.TP
+.B AF_UNIX
+Local sockets.
+The listen backlog of a stream socket is at most 128.
+A message can pass descriptors with
+.B SCM_RIGHTS
+(at most 8 descriptors in one message), and
+.B SO_PEERCRED
+on a stream socket gives the credentials of the peer.
+.TP
+.B AF_PACKET
+Raw access to the frames of an interface.
+Only
+.B SOCK_RAW
+is supported; other types fail with
+.BR EPROTONOSUPPORT .
+.TP
+.B AF_ROUTE
+A socket that can only be read.
+It delivers records about the interfaces (an interface appeared, went away or
+changed its flags).
+A socket made with protocol 0 gets only these.
+A socket made with protocol
+.B AF_INET6
+also gets the IPv6 records: router advertisements, address changes and
+neighbour changes.
+The records are described in
+.IR <uapi/route.h> .
+.PP
+At most 32 sockets of each of the families
+.BR AF_PACKET ,
+.B AF_ROUTE
+and raw ICMP exist at once; one more fails to be created.
+.SS Socket options
+The socket level options that all families share are:
+.TP
+.BR SO_REUSEADDR ", " SO_KEEPALIVE ", " SO_TIMESTAMP
+Flags.
+.B SO_TIMESTAMP
+makes datagram sockets attach the time of arrival (control message
+.BR SCM_TIMESTAMP ).
+.TP
+.BR SO_SNDBUF ", " SO_RCVBUF
+The buffer sizes, from 2048 bytes to 1 MiB; a value outside this range fails
+with
+.BR EINVAL .
+The default is 64 KiB.
+.TP
+.BR SO_RCVTIMEO ", " SO_SNDTIMEO
+Time limits of blocking calls.
+.PP
+.BR getsockopt (2)
+also reads
+.BR SO_ERROR ,
+.BR SO_TYPE ,
+.BR SO_DOMAIN ,
+.B SO_PROTOCOL
+and
+.BR SO_ATMARK .
+An option that is not known fails with
+.BR ENOPROTOOPT .
+Options of the Internet protocols are described in
+.BR ipv4 (4)
+and
+.BR ipv6 (4).
+.SS Interfaces
+The ioctl requests that list, query and configure interfaces are accepted by
+Internet sockets; see
+.BR ipv4 (4).
+They are used by
+.BR ifconfig (8),
+.BR route (8)
+and the network daemons
+.BR networkd (8)
+and
+.BR dhcpc (8).
+Only the up flag of an interface can be changed by program.
+.PP
+The MTU of an interface can be set from 1280 up to the largest size its driver
+allows.
+The kernel supports at most 9000 where it has the packet buffers for jumbo
+frames, and 1500 otherwise.
+.SH DIAGNOSTICS
+.TP
+.B net: shutdown barrier retry (%d)
+A step of the shutdown of the network was repeated.
+.TP
+.B net: WLAN shutdown barrier retry (%d)
+The same, for the Wi-Fi stations.
+.TP
+.B net: the devices did not stop in %u ms (error %d)
+At shutdown the interfaces did not finish in the time allowed.
+.TP
+.B net: the WLAN stations did not stop in %u ms (error %d)
+At shutdown the Wi-Fi stations did not finish in the time allowed.
+.SH SEE ALSO
+.BR ipv4 (4),
+.BR ipv6 (4),
+.BR ethernet (4),
+.BR wifi (4),
+.BR system (4),
+.BR ifconfig (8),
+.BR route (8),
+.BR net (8),
+.BR networkd (8)

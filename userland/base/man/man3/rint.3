@@ -1,0 +1,146 @@
+.TH RINT 3
+.SH NAME
+rint, rintf, rintl, nearbyint, nearbyintf, nearbyintl, lrint, lrintf, lrintl, llrint, llrintf, llrintl, lround, lroundf, lroundl, llround, llroundf, llroundl \- round to the nearest integer
+.SH LIBRARY
+Math Library (libm)
+.SH SYNOPSIS
+.nf
+.B #include <math.h>
+.PP
+.BI "double rint(double " x );
+.BI "float rintf(float " x );
+.BI "long double rintl(long double " x );
+.PP
+.BI "double nearbyint(double " x );
+.BI "float nearbyintf(float " x );
+.BI "long double nearbyintl(long double " x );
+.PP
+.BI "long lrint(double " x );
+.BI "long lrintf(float " x );
+.BI "long lrintl(long double " x );
+.PP
+.BI "long long llrint(double " x );
+.BI "long long llrintf(float " x );
+.BI "long long llrintl(long double " x );
+.PP
+.BI "long lround(double " x );
+.BI "long lroundf(float " x );
+.BI "long lroundl(long double " x );
+.PP
+.BI "long long llround(double " x );
+.BI "long long llroundf(float " x );
+.BI "long long llroundl(long double " x );
+.fi
+.SH DESCRIPTION
+.B rint
+and
+.B nearbyint
+round
+.I x
+to an integral value in the current rounding mode and return it as a
+floating-point number.
+.B rint
+raises
+.B FE_INEXACT
+when the result differs from
+.IR x ;
+.B nearbyint
+does not.
+.PP
+.B lrint
+and
+.B llrint
+round like
+.B rint
+and return the result as a
+.I long
+or a
+.IR "long long" .
+.B lround
+and
+.B llround
+round to the nearest integer, a value halfway between two integers being
+rounded away from zero, and return a
+.I long
+or a
+.IR "long long" .
+.PP
+The functions with the suffix
+.B f
+take
+.IR float ,
+and those with the suffix
+.B l
+take
+.IR "long double" ;
+.BR rintf ,
+.BR rintl ,
+.B nearbyintf
+and
+.B nearbyintl
+return the same type.
+.SH RETURN VALUE
+.B rint
+and
+.B nearbyint
+return the rounded value; a zero, an infinity or a NaN is returned
+unchanged.
+.PP
+The integer-returning functions return the rounded value.
+If the rounded value does not fit the return type, or if
+.I x
+is a NaN or an infinity, a domain error occurs and the result is
+.B LONG_MIN
+for
+.B lrint
+and
+.BR lround ,
+and
+.B LLONG_MIN
+for
+.B llrint
+and
+.BR llround ,
+whatever the sign of
+.IR x .
+.SH ERRORS
+.TP
+.B EDOM
+.BR lrint ,
+.BR llrint ,
+.B lround
+or
+.B llround
+with a result that is out of range, or an argument that is a NaN or an
+infinity.
+The exception flag
+.B FE_INVALID
+is set too.
+.PP
+.B rint
+and
+.B nearbyint
+do not set
+.IR errno .
+Nothing changes
+.I errno
+when the call succeeds.
+.SH STANDARDS
+C99, POSIX.1-2008.
+.SH NOTES
+Only round-to-nearest is supported (see
+.BR fesetround (3)),
+so
+.B rint
+and
+.B nearbyint
+always round a halfway value to the even integer.
+.PP
+The float functions widen the argument to double and call the double
+function.
+The long double functions convert the argument to double and call the
+double function, so they have the precision of double.
+.SH SEE ALSO
+.BR floor (3),
+.BR fegetround (3),
+.BR feclearexcept (3)

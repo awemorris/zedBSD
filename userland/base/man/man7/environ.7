@@ -1,0 +1,696 @@
+.TH ENVIRON 7
+.SH NAME
+environ \- the environment variables that the system's libraries and commands use
+.SH DESCRIPTION
+Every process has an environment, a list of strings of the form
+.IB name = value
+that a program receives from the process that started it and passes on to the
+programs it starts.
+A program reads a variable with
+.BR getenv (3)
+and changes its own list with
+.BR setenv (3),
+.BR unsetenv (3)
+and
+.BR putenv (3);
+the list itself is the array
+.BR environ .
+The pointer that
+.BR getenv (3)
+returns is a copy kept for the calling thread, and it stays valid until that
+thread's next call that works on the environment.
+.PP
+This page lists the variables that the C library and the base commands read,
+and those that the programs which start a session set.
+Variables that a single program of another origin reads, such as the tuning
+variables of the Noct interpreter, are described with that program.
+A variable that is set but empty counts as set unless the description says
+that it counts as unset.
+.SS Locating files and programs
+.TP
+.B PATH
+The directories searched for a command, separated by colons.
+An empty entry means the current directory.
+.BR execvp (3)
+and
+.BR execlp (3)
+search it, and so does
+.BR posix_spawnp (3),
+which takes it from the environment that it is given for the new process.
+When
+.B PATH
+is not set they search
+.IR /bin:/usr/bin .
+.BR which (1),
+and the commands that run another command (such as
+.BR nice (1)
+and
+.BR timeout (1))
+use it the same way, and
+.BR sh (1)
+searches it for commands; a shell started without it sets it to
+.IR /bin:/sbin:/usr/bin:/usr/sbin .
+.TP
+.B HOME
+The home directory of the user.
+The C library reads it for
+.B ~
+at the start of a word in
+.BR glob (3),
+using the account database when it is not set.
+.BR sh (1)
+uses it for
+.B ~
+and
+.BR cd ,
+and for the file
+.I .sh_history
+that holds the history (see
+.BR HISTFILE ).
+.BR ssh (1)
+and
+.BR ssh\-keygen (1)
+take the home directory of the user from it for the files of the user, and
+fall back to the account database;
+.BR nohup (1)
+writes
+.I nohup.out
+there when it cannot in the current directory;
+.BR vi (1)
+keeps the text of a session that ended with unwritten changes in
+.IR $HOME/.vi\-recover.name.pid ,
+and keeps nothing when
+.B HOME
+is not set.
+.TP
+.B TMPDIR
+The directory for temporary files.
+.BR tempnam (3)
+tries it first, then its
+.I dir
+argument, then
+.IR /tmp ,
+then the current directory, and takes the first of them that can be written
+to and searched.
+.BR mktemp (1)
+uses it after the directory that
+.B \-p
+gives and before
+.IR /tmp ,
+and with the option
+.B \-t
+it uses it before that directory.
+.BR diff (1)
+makes there the temporary copies of an operand that can be read only once,
+such as a pipe or a device, or in
+.I /tmp
+when
+.B TMPDIR
+is not set or is empty.
+.TP
+.B PWD
+The working directory as the shell last knew it.
+.BR sh (1)
+sets it when it changes directory, together with
+.BR OLDPWD ,
+and
+.BR pwd (1)
+with
+.B \-L
+prints it when it names the current directory.
+.SS The terminal
+.TP
+.B TERM
+The type of the user's terminal, the name of its description.
+.BR setupterm (3)
+(and so
+.BR initscr (3))
+uses it when no type is given, and
+.BR tput (1),
+.BR tabs (1),
+.BR infocmp (1)
+and
+.BR vi (1)
+read it; with it unset or empty,
+.BR tput (1)
+and
+.BR infocmp (1)
+fail.
+.BR tabs (1)
+uses
+.B vt100
+then.
+.BR ssh (1)
+sends it to the remote side and sends
+.B dumb
+when it is not set, empty, or too long.
+An interactive
+.BR sh (1)
+started without it sets
+.B TERM
+to
+.BR zed .
+The terminal application of the desktop gives the programs it starts
+.BR xterm .
+.BR login (1)
+does not set it.
+.TP
+.B TERMINFO
+The directory that holds the terminal descriptions.
+A description is the file
+.IB name .zti
+in it.
+When it is not set or is empty the programs that read descriptions use
+.IR /lib/terminfo .
+.BR setupterm (3),
+.BR tput (1),
+.BR tabs (1),
+.BR infocmp (1)
+(for which
+.B \-A
+gives another directory) and
+.BR vi (1)
+read it.
+.TP
+.B COLUMNS
+The width of the screen in columns.
+.BR ls (1)
+takes the width from the option
+.BR \-w ,
+or else from the terminal when the output is one, or else from this variable,
+else 80; a value that is not a number is reported and 80 is used.
+.BR tabs (1)
+reads it first, when it starts with a digit other than 0, then asks the
+terminal, then uses the description's.
+.BR man (1)
+uses it as the width of the page when it holds a number from 1 to 999.
+.TP
+.B TABSIZE
+The width of a tab stop that
+.BR ls (1)
+assumes when it lines up its columns, 8 when it is not set; the option
+.B \-T
+overrides it, and a value that is not a number is reported and 8 is used.
+.TP
+.B ZEDBSD_AMBIGUOUS_WIDE
+When it is exactly
+.BR 1 ,
+the characters of East Asian ambiguous width take two columns, in
+.BR wcwidth (3)
+and
+.BR wcswidth (3)
+and in
+.BR vi (1).
+The terminal application sets it for the programs it starts when its own
+setting asks for wide ambiguous characters.
+.SS Language and time
+.TP
+.B LC_ALL, LANG
+The names of the locale.
+.BR setlocale (3)
+with an empty locale name takes the first of
+.B LC_ALL
+and
+.B LANG
+that is set and not empty, and the locale
+.B C
+when neither is.
+The names
+.BR C ,
+.BR POSIX ,
+.B C.UTF\-8
+(also written
+.BR C.utf8 )
+and
+.B UTF\-8
+are built in; any other name is looked up as described under
+.BR LOCPATH .
+The library reads no other
+.B LC_
+variable: the variables of single categories such as
+.B LC_CTYPE
+and
+.B LC_MESSAGES
+have no effect on it.
+.BR sh (1)
+decides whether characters are UTF-8 from the first of
+.BR LC_ALL ,
+.B LC_CTYPE
+and
+.B LANG
+that is set and not empty, and
+.BR locale (1)
+shows the six categories with the value of each variable.
+.BR catopen (3)
+uses
+.B LANG
+for the name of the locale in the search for the message catalog when its
+flag is not
+.BR NL_CAT_LOCALE .
+.BR gettext (1)
+calls
+.BR setlocale (3)
+with an empty name, so it follows the same rules.
+.TP
+.B LOCPATH
+The directories searched for the data of a locale, separated by colons; an
+empty entry stands for the current directory.
+For a name given to
+.BR setlocale (3)
+the library takes the first file
+.IB directory / name
+that can be read, and else
+.IR /usr/share/locale/ name /locale.zloc .
+A name that contains a slash is taken as the path of the file.
+.BR locale (1)
+with the option
+.B \-a
+lists the directory named by
+.BR LOCPATH ,
+or
+.I /usr/share/locale
+when it is not set or holds a colon.
+.TP
+.B NLSPATH
+The patterns by which
+.BR catopen (3)
+finds a message catalog, separated by colons; an empty entry means the
+catalog name as it is.
+In a pattern
+.B %N
+stands for the name of the catalog,
+.B %L
+for the locale name,
+.BR %l ,
+.B %t
+and
+.B %c
+for its language, territory and codeset, and
+.B %%
+for a percent sign.
+When it is not set, the library uses
+.IR /usr/share/nls/%L/%N.cat:/usr/share/nls/%N/%L .
+.TP
+.B TEXTDOMAIN, TEXTDOMAINDIR
+The domain and the directory of the translations that
+.BR gettext (1)
+and
+.BR ngettext (1)
+use, when the command line does not give the domain.
+The directory is bound to the domain with
+.BR bindtextdomain (3).
+.TP
+.B TZ
+The time zone, in the POSIX form
+.I std offset
+or
+.I std offset dst
+.RI [ offset "][," "start" , end ].
+The names are three or more letters, or any characters between
+.B <
+and
+.BR > .
+An offset is the number of hours, with an optional sign, which can be followed
+by a colon and the minutes, and by another colon and the seconds;
+it is the time to add to the local time to get UTC.
+The
+.I start
+and
+.I end
+rules are each one of
+.BI M month . week . day
+(week 1 to 5, day 0 for Sunday),
+.BI J day
+(1 to 365, not counting 29 February) and
+.I day
+(0 to 365), with an optional
+.BI / time
+after it.
+Without rules, daylight saving time begins on the second Sunday of March at
+02:00 and ends on the first Sunday of November at 02:00, and the daylight
+offset is one hour from the standard.
+.BR tzset (3)
+and
+.BR localtime_r (3)
+read it.
+When it is not set or is empty, or its standard part cannot be read, the zone
+is UTC; a daylight part that cannot be read is left out.
+The C library reads no time zone database.
+.BR date (1)
+with
+.B \-u
+sets it to
+.B UTC0
+for itself.
+.TP
+.B DATEMSK
+The path of a file of patterns for
+.BR getdate (3).
+Each line is a format for
+.BR strptime (3).
+Without it,
+.BR getdate (3)
+fails.
+.SS Messages and options
+.TP
+.B MSGVERB
+Which parts of a message
+.BR fmtmsg (3)
+writes: a list of the words
+.BR label ,
+.BR severity ,
+.BR text ,
+.B action
+and
+.BR tag .
+When it is not set, all of them are written.
+.TP
+.B POSIXLY_CORRECT
+When it is set, the commands that have a GNU extension behave as POSIX
+asks.
+The option parser that many commands share (it is part of the commands'
+common code) then stops at the first operand, so options must come first;
+otherwise options may follow operands.
+.BR echo (1)
+then does not read
+.BR \-n ,
+.B \-e
+and
+.B \-E
+as options,
+.BR sed (1)
+and
+.BR awk (1)
+follow POSIX where they differ (for
+.BR sed (1),
+what
+.B N
+does on the last line of input; for
+.BR awk (1),
+the value that
+.B system
+returns), and
+.BR readlink (1)
+reports errors as with
+.BR \-v .
+.SS Commands
+.TP
+.B PAGER
+The program that
+.BR man (1)
+runs to show a page on a terminal, started as a shell command line;
+.B less
+when it is not set or is empty.
+.TP
+.B MANPATH
+The directories where
+.BR man (1)
+looks for the pages, separated by colons, each holding the directories
+.IR man1 ,
+.IR man2 ,
+and so on;
+.I /usr/share/man
+when it is not set or is empty.
+.TP
+.B PRINTER, LPDEST
+The destination that
+.BR lp (1)
+prints to when the command line does not name one.
+.BR lp (1)
+reads
+.B LPDEST
+first and
+.B PRINTER
+when that is not set or is empty; when it runs as
+.BR lpr ,
+it reads
+.B PRINTER
+only.
+.TP
+.B LOGNAME
+The login name.
+.BR sccs (1)
+puts it into the records of the history files; without it the numeric user
+ID is used.
+.TP
+.B ENV
+The file that an interactive
+.BR sh (1)
+runs at its start.
+.TP
+.B PS1, PS2, PS4
+The prompts of
+.BR sh (1):
+for a command, for the continuation of one and for the trace of
+.BR "set \-x" .
+When they are not set,
+.B PS2
+is
+.B "> "
+and
+.B PS4
+is
+.BR "+ " ;
+.B PS1
+is
+.B "$ "
+for a shell that is not interactive, and for an interactive one a prompt that
+shows the user, the host and the directory.
+.TP
+.B IFS, CDPATH, OPTIND, HISTFILE, HISTSIZE, FCEDIT
+Variables that
+.BR sh (1)
+gives a meaning to.
+.B IFS
+starts as space, tab and newline whatever the environment holds.
+.B CDPATH
+is the list of directories that
+.B cd
+searches for a relative name.
+.B HISTFILE
+names the file of the command history;
+set but empty it asks for none, and when it is not set the file is
+.IR $HOME/.sh_history .
+.B HISTSIZE
+bounds the number of lines kept (128 when it is not set).
+.B FCEDIT
+is the editor that
+.BR fc
+starts when
+.B \-e
+does not name one (then
+.BR ed ).
+.TP
+.B MAKELEVEL, MAKEFLAGS, MAKE_RESTARTS
+Variables that
+.BR make (1)
+uses between a make and the makes that it starts.
+.B MAKELEVEL
+is the depth of the recursion.
+.B MAKEFLAGS
+holds options that are read before the command line, among them the job
+server that lets recursive makes share their jobs.
+.B MAKE_RESTARTS
+counts how many times make started again because a makefile changed; after
+10 it stops restarting.
+.TP
+.B KERN_NOTIFY_FD
+Set by
+.BR init (8)
+to the string
+.B 3
+for a service that is to say when it is ready: file descriptor 3 of the
+service is then the write end of a pipe.
+The service writes one record to it and closes it, as
+.BR networkd (8)
+does when its value is
+.BR 3 .
+.SS Variables set when a session starts
+.BR login (1)
+passes
+.BR HOME ,
+.B USER
+and
+.B LOGNAME
+(taken from the account),
+.B PATH
+as
+.IR /bin:/sbin:/usr/bin ,
+and
+.B SHELL
+as
+.IR /bin/sh ,
+to the shell that it starts as a login shell, and no other variable.
+.PP
+.BR su (1)
+with a login shell makes a new environment: the caller's
+.BR TERM ,
+.BR COLORTERM ,
+.B LANG
+and
+.BR TZ ,
+and the variables whose names start with
+.BR LC_ ,
+and for the target
+.BR HOME ,
+.BR SHELL ,
+.BR USER ,
+.B LOGNAME
+and
+.B PATH
+(as
+.IR /bin:/sbin:/usr/bin:/usr/sbin ).
+Without a login shell it keeps the caller's environment, removes the
+variables whose names start with
+.B LD_
+and
+.BR IFS ,
+.BR ENV ,
+.BR BASH_ENV ,
+.BR CDPATH ,
+.B PS4
+and
+.BR SHELLOPTS ,
+and sets
+.BR HOME ,
+.BR SHELL ,
+.B USER
+and
+.B LOGNAME
+for the target.
+.PP
+.BR newgrp (1)
+with a login shell clears the environment and sets
+.BR HOME ,
+.BR USER ,
+.BR LOGNAME ,
+.B SHELL
+and
+.B PATH
+(as
+.IR /bin:/usr/bin ).
+.PP
+.BR sudo (1)
+runs the command with an environment made anew in the same way as
+.BR su (1)
+with a login shell, and adds
+.BR SUDO_USER ,
+.BR SUDO_UID ,
+.B SUDO_GID
+and
+.BR SUDO_COMMAND :
+the name, the numeric user and group IDs and the command line of the caller.
+.BR account\-admin (8)
+reads
+.B SUDO_USER
+only to write the name in its log, and decides nothing by it.
+.SS The desktop session
+.TP
+.B XDG_RUNTIME_DIR
+The directory for the runtime files of one user, such as sockets.
+The graphical login (\fBsessiond\fR) makes
+.I /run/user/uid
+for each login, with mode 0700, sets the variable to it, and starts the session
+with it, together with
+.BR HOME ,
+.BR USER ,
+.BR LOGNAME ,
+.B PATH
+(as
+.IR /bin:/sbin:/usr/bin )
+and
+.B SHELL
+(as
+.IR /bin/sh ).
+The programs of the desktop find the compositor's socket and their own sockets
+in it.
+.TP
+.B WAYLAND_DISPLAY
+The name of the compositor's socket.
+The compositor sets it, together with
+.BR XDG_RUNTIME_DIR ,
+for the programs that it starts.
+A client of
+.IR libwayland\-client
+takes it when no name is given, else
+.BR wayland\-0 ;
+a name that does not start with a slash is looked for in
+.BR XDG_RUNTIME_DIR ,
+which must then hold an absolute path.
+.TP
+.B DISPLAY
+Set to
+.B :0
+by the script that starts an X application on the X server of the desktop.
+.TP
+.B XDG_CONFIG_HOME, XDG_DATA_HOME, XDG_CACHE_HOME
+The base directories of the settings, the data and the caches of the desktop
+programs, such as the file manager, the photo and the music applications.
+A program uses the variable when it is set (some programs accept it only
+when it is an absolute path) and otherwise
+.IR $HOME/.config ,
+.I $HOME/.local/share
+and
+.I $HOME/.cache .
+.SH EXAMPLES
+Search a private directory of commands first:
+.PP
+.RS
+.EX
+PATH=$HOME/bin:$PATH
+export PATH
+.EE
+.RE
+.PP
+Run one command in UTC, whatever the setting of the user:
+.PP
+.RS
+.EX
+TZ=UTC0 date
+.EE
+.RE
+.PP
+Set the wide ambiguous characters for a program, in a shell:
+.PP
+.RS
+.EX
+ZEDBSD_AMBIGUOUS_WIDE=1 vi notes.txt
+.EE
+.RE
+.SH SEE ALSO
+.BR getenv (3),
+.BR setenv (3),
+.BR execvp (3),
+.BR setlocale (3),
+.BR tzset (3),
+.BR terminfo (5),
+.BR sh (1),
+.BR login (1),
+.BR sudo (1),
+.BR locale (1),
+.BR man (1),
+.BR hier (7)
+.SH BUGS
+The terminfo functions read descriptions from
+.I /lib/terminfo
+when
+.B TERMINFO
+is not set, while the build installs them in
+.IR /share/terminfo ,
+and
+.B login
+and the graphical login do not set
+.BR TERMINFO .
+.PP
+.B LOCPATH
+names directories that hold a file for each locale, while the default place
+is the file
+.I locale.zloc
+inside a directory for each locale.
+.PP
+.BR login (1)
+sets
+.B SHELL
+to
+.I /bin/sh
+whatever shell the account has.

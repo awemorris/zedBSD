@@ -1,0 +1,169 @@
+.TH FREXP 3
+.SH NAME
+frexp, frexpf, frexpl, ldexp, ldexpf, ldexpl, scalbn, scalbnf, scalbnl, scalbln, scalblnf, scalblnl, modf, modff, modfl \- split a number and scale by powers of two
+.SH LIBRARY
+Math Library (libm)
+.SH SYNOPSIS
+.nf
+.B #include <math.h>
+.PP
+.BI "double frexp(double " x ", int *" exp );
+.BI "float frexpf(float " x ", int *" exp );
+.BI "long double frexpl(long double " x ", int *" exp );
+.PP
+.BI "double ldexp(double " x ", int " exp );
+.BI "float ldexpf(float " x ", int " exp );
+.BI "long double ldexpl(long double " x ", int " exp );
+.PP
+.BI "double scalbn(double " x ", int " n );
+.BI "float scalbnf(float " x ", int " n );
+.BI "long double scalbnl(long double " x ", int " n );
+.PP
+.BI "double scalbln(double " x ", long " n );
+.BI "float scalblnf(float " x ", long " n );
+.BI "long double scalblnl(long double " x ", long " n );
+.PP
+.BI "double modf(double " x ", double *" iptr );
+.BI "float modff(float " x ", float *" iptr );
+.BI "long double modfl(long double " x ", long double *" iptr );
+.fi
+.SH DESCRIPTION
+.B frexp
+splits
+.I x
+into a normalized fraction and a power of two.
+It returns the fraction, whose magnitude is in the range 0.5 (included) to
+1 (excluded) and which has the sign of
+.IR x ,
+and stores the exponent in the
+.I int
+pointed to by
+.IR exp ,
+so that
+.I x
+equals the fraction times 2 raised to the stored exponent.
+If
+.I x
+is a zero, an infinity or a NaN,
+.I x
+is returned and 0 is stored.
+.PP
+.B ldexp
+returns
+.I x
+times 2 raised to the power
+.IR exp .
+.B scalbn
+and
+.B scalbln
+return
+.I x
+times 2 raised to the power
+.IR n ;
+they differ only in the type of
+.IR n .
+The radix of the floating-point formats is 2, so these three functions do
+the same operation.
+The result is rounded once, so a subnormal result is rounded correctly.
+A zero, an infinity or a NaN is returned unchanged.
+.PP
+.B modf
+splits
+.I x
+into an integral part and a fractional part, both with the sign of
+.IR x .
+It stores the integral part in the object pointed to by
+.I iptr
+and returns the fractional part (a zero with the sign of
+.I x
+if there is none).
+If
+.I x
+is an infinity, the integral part is the infinity and the result is a zero
+with its sign; if
+.I x
+is a NaN, both are NaNs.
+.PP
+The functions with the suffix
+.B f
+take and return
+.IR float ,
+and those with the suffix
+.B l
+take and return
+.IR "long double" .
+.SH RETURN VALUE
+The values described above.
+.PP
+.B frexp
+and
+.B modf
+do not set
+.IR errno .
+.BR ldexp ,
+.B scalbn
+and
+.B scalbln
+return an infinity of the sign of
+.I x
+and set
+.B ERANGE
+if the result overflows; they also set
+.B ERANGE
+if the result is a subnormal number that is inexact, or underflows to zero.
+.SH ERRORS
+.TP
+.B ERANGE
+The result of
+.BR ldexp ,
+.B scalbn
+or
+.B scalbln
+overflows, or is inexact and subnormal or zero.
+The exception flags
+.B FE_OVERFLOW
+or
+.B FE_UNDERFLOW
+are set together with
+.BR FE_INEXACT .
+.PP
+Nothing changes
+.I errno
+when the call succeeds.
+.SH STANDARDS
+C99, POSIX.1-2008.
+.SH NOTES
+.B frexp
+and
+.B modf
+do not check that
+.I exp
+and
+.I iptr
+are not NULL.
+.PP
+The scale factor
+.I n
+is first limited to the range \-5000 to 5000; any larger factor already
+overflows or underflows every finite nonzero number.
+.B ldexpf
+and
+.B scalblnf
+use
+.BR scalbnf ,
+and
+.B scalbnf
+computes in double and rounds to float, setting
+.B ERANGE
+for a float overflow or underflow.
+.B frexpf
+and
+.B modff
+are exact.
+The long double functions convert the arguments to double, call the
+double function and convert the result back, so they have the precision
+of double.
+.SH SEE ALSO
+.BR floor (3),
+.BR logb (3),
+.BR fmod (3)

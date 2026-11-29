@@ -1,0 +1,131 @@
+.TH OVERLAYFS 4
+.SH NAME
+overlayfs \- a writable tree over a read-only tree
+.SH SYNOPSIS
+.nf
+CONFIG_DRIVER_FS_OVERLAYFS=y
+.fi
+.PP
+An overlay root also needs
+.BR loop (4)
+.RB ( CONFIG_DRIVER_LOOP=y ).
+.SH DESCRIPTION
+The overlay file system, whose type name is
+.BR overlay ,
+shows two directory trees as one.
+The lower tree is only read; the upper tree takes every change.
+A lookup merges the two, with the upper tree first.
+When a program writes to a file that exists only in the lower tree, the kernel
+copies the file to the upper tree under a temporary name and renames it into
+place before the write is done.
+A file that is removed from the lower tree is hidden by a record (a whiteout)
+kept in a journal on the upper tree.
+A directory of the upper tree can also be marked opaque in the journal; then the
+directory of the same name in the lower tree is not shown through it.
+.PP
+The operations that make files, directories, symbolic links and device nodes,
+remove them, rename them, and truncate them are supported.
+Hard links are not.
+.PP
+The two trees must not be overlays themselves.
+.PP
+The journal is two files in the root of the upper tree,
+.B .zovl0
+and
+.BR .zovl1 ,
+each of exactly 128 KiB.
+Both must exist and be valid, or the overlay is not mounted.
+The newer of the two is used.
+The journal holds records for at most 128 paths (whiteouts and opaque marks);
+a change that needs another one fails with
+.BR ENOSPC .
+Names of the form
+.BI ov XXXX .tmp
+(four hexadecimal digits) in the upper tree are the temporaries of a copy that was
+interrupted; they are removed at the next mount.
+Every change of the upper tree is followed by a flush of its mount.
+When a cleanup after a failed change cannot be made durable, the overlay
+becomes read-only and every later change fails with
+.BR EROFS .
+.PP
+An overlay is made by the kernel, from two paths, when it mounts the root.
+The
+.BR mount (2)
+call cannot name the two trees, so a program cannot make one; a call with the
+type
+.B overlay
+and no arguments fails with
+.BR EINVAL .
+.SS The overlay root
+The kernel mounts an overlay as the root file system when the boot parameters
+name one.
+It opens the lower and the upper image files, attaches them as two
+.BR loop (4)
+disks (the lower read-only, the upper read-write), mounts the file systems on
+them, and stacks the overlay over the two roots.
+The images are regular files on a FAT partition that the loader or the boot
+parameters name (see
+.BR fat (4)).
+The two image files must be different files, and the file of the upper image
+must be writable, on a writable mount; otherwise the root is not mounted.
+.PP
+The kernel also tells a program what the running root is made of: the
+.B kern.boot.root_image
+sysctl (see
+.BR loop (4)).
+.SH BOOT PARAMETERS
+The parameters are words of the form
+.IR name = value
+in the boot command line.
+.TP
+.BI overlay-root= bootN : path
+The lower image.
+.I N
+is a number from 0 to 3, which selects the FAT partition named by the parameter
+.BI boot N
+(the partition that the loader started from, for
+.BR boot0 ),
+and
+.I path
+is a file on it.
+.TP
+.BI overlay-data= bootN : path
+The upper image, in the same form.
+.PP
+Both parameters must be given together, and are not given with
+.BR rootpart ,
+which names a native root partition; any other combination is refused.
+An example is
+.RS
+.nf
+overlay-root=boot0:rootfs.img overlay-data=boot0:data.img
+.fi
+.RE
+.PP
+On ARM64, when the boot parameters name no root and the loader's partition holds
+no native root, the kernel looks for the files
+.B /rootfs.img
+(or
+.BR /rootfs.rp4 )
+and
+.B /data.img
+on its boot partition and mounts them as an overlay root in the same way.
+.SH DIAGNOSTICS
+.TP
+.BI "vfs: loop" N " <- " text " (private, read-only)"
+.TP
+.BI "vfs: loop" N " <- " text " (private, read-write)"
+The lower and the upper image were attached as loop disks.
+.TP
+.BI "vfs: root=overlay lower=" text " upper=" text
+The overlay root was mounted.
+.SH BUGS
+An overlay cannot be made by a program.
+It cannot be stacked on another overlay, and it has no hard links.
+The journal holds at most 128 records.
+.SH SEE ALSO
+.BR loop (4),
+.BR fat (4),
+.BR ufs (4),
+.BR tmpfs (4),
+.BR devfs (4)

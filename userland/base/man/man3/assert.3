@@ -1,0 +1,66 @@
+.TH ASSERT 3
+.SH NAME
+assert \- abort the program if an assertion is false
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <assert.h>
+.PP
+.BI "#define assert(" expression )
+.fi
+.SH DESCRIPTION
+If the macro
+.B NDEBUG
+is defined where
+.I <assert.h>
+is included,
+.B assert
+expands to nothing but
+.BR "((void)0)" .
+Otherwise
+.I expression
+is evaluated once.
+If it is zero,
+.B assert
+writes the message
+.RS
+.PP
+.B assertion failed:
+.I expression
+.RB ( file : line )
+.RE
+.PP
+followed by a newline to the standard error (file descriptor 2), where
+.I expression
+is the text of the argument,
+.I file
+the name of the source file and
+.I line
+the line number; the program is then ended with
+.BR _exit (2)
+and the status 127.
+.PP
+In the C11 and C17 modes, the header also defines
+.B static_assert
+as
+.BR _Static_assert .
+.SH RETURN VALUE
+.B assert
+returns no value.
+When the assertion fails, it does not return.
+.SH STANDARDS
+C99, POSIX.1-2008.
+.SH NOTES
+The failure does not call
+.BR abort (3),
+and so no
+.B SIGABRT
+is raised; the standard I/O streams are not flushed, and functions registered
+with
+.BR atexit (3)
+are not run.
+The format of the message is specific to zedBSD.
+.SH SEE ALSO
+.BR _exit (2),
+.BR abort (3)

@@ -1,0 +1,45 @@
+.TH CXREF 1
+.SH NAME
+cxref \- write a cross\-reference of C programs
+.SH SYNOPSIS
+\fBcxref\fR [\fB\-cs\fR] [\fB\-o\fR \fIfile\fR] [\fB\-w\fR \fIwidth\fR] [\fB\-D\fR \fIname\fR] [\fB\-I\fR \fIdir\fR] [\fB\-U\fR \fIname\fR] [\fIfile\fR...]
+.SH DESCRIPTION
+Read the C source of each \fIfile\fR, or standard input if there is none, and write one line for each name found: the name, padded to 20 columns, and then each place it occurs as \fB\fIfile\fB:\fIline\fB\fR, ordered by file and line. The place where a function is defined is followed by \fB*\fR. Lines longer than the width continue on the next line, indented by 20 columns.
+.PP
+The source is read by a C tokenizer built into \fBcxref\fR; no preprocessor is run.
+.SH OPTIONS
+.TP
+\fB\-c\fR
+Write only the names that have a declaration or a function definition in the input (all their places are still written).
+.TP
+\fB\-s\fR
+Do not write the places where a name is only referenced.
+.TP
+\fB\-o\fR \fIfile\fR
+Write to \fIfile\fR instead of standard output.
+.TP
+\fB\-w\fR \fIwidth\fR
+The width of a line, 20 to 4096 (default 80).
+.TP
+\fB\-D\fR \fIname\fR, \fB\-I\fR \fIdir\fR, \fB\-U\fR \fIname\fR
+Accepted for compatibility and ignored.
+.SH EXIT STATUS
+.TP
+0
+Success.
+.TP
+1
+A file could not be read or the output could not be written.
+.TP
+2
+The usage was wrong.
+.SH EXAMPLES
+Cross\-reference two files:
+.RS
+.EX
+cxref main.c util.c
+.EE
+.RE
+.SH SEE ALSO
+.BR cflow (1),
+.BR nm (1)

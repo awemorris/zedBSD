@@ -1,0 +1,212 @@
+.TH MMAP 2
+.SH NAME
+mmap \- map a file or anonymous memory into the address space
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <sys/mman.h>
+.PP
+.BI "void *mmap(void *" addr ", size_t " len ", int " prot ", int " flags ", int " fd ", off_t " offset );
+.fi
+.SH DESCRIPTION
+.B mmap
+creates a mapping of
+.I len
+bytes in the address space of the calling process.
+.I len
+is rounded up to a whole number of pages and must not be 0.
+.PP
+.I addr
+is a hint for the placement.
+If it is not 0 it must be page aligned.
+With
+.B MAP_FIXED
+or
+.B MAP_FIXED_NOREPLACE
+the mapping is placed at exactly
+.IR addr .
+.PP
+.I prot
+is
+.B PROT_NONE
+or an OR of
+.BR PROT_READ ,
+.B PROT_WRITE
+and
+.BR PROT_EXEC .
+.PP
+.I flags
+must contain exactly one of
+.B MAP_PRIVATE
+(changes are not visible to other mappings or written to the file) and
+.B MAP_SHARED
+(changes are shared and, for a file, written back).
+The following may be ORed in:
+.TP
+.BR MAP_ANONYMOUS " (or " MAP_ANON )
+The mapping is not backed by a file and is zero filled.
+.I fd
+must be \-1 and
+.I offset
+must be 0.
+.TP
+.B MAP_FIXED
+Place the mapping at
+.IR addr ,
+replacing any mapping already there.
+.TP
+.B MAP_FIXED_NOREPLACE
+Place the mapping at
+.IR addr ,
+and fail if the range is already in use.
+.I addr
+must not be 0.
+.TP
+.B MAP_NORESERVE
+Accepted and ignored: memory is always accounted strictly.
+.TP
+.B MAP_JIT
+Create memory that may be writable and executable at the same time.
+It is valid only together with
+.B MAP_ANONYMOUS
+and
+.BR MAP_PRIVATE .
+.PP
+For a file mapping,
+.I fd
+must refer to a regular file, or to a character device whose driver
+supports mapping, and
+.I offset
+must be page aligned and not negative.
+The part of the last page beyond the end of the file reads as zero.
+.PP
+A character device can only be mapped with
+.BR MAP_SHARED ,
+without
+.BR PROT_EXEC ,
+and with an access mode compatible with how it was opened.
+.SH RETURN VALUE
+On success, the address of the mapping is returned.
+On failure,
+.B MAP_FAILED
+(that is,
+.BR "(void *)\-1" )
+is returned and
+.I errno
+is set.
+.SH ERRORS
+.TP
+.B EACCES
+.I prot
+contains both
+.B PROT_WRITE
+and
+.B PROT_EXEC
+without
+.BR MAP_JIT .
+.TP
+.B EACCES
+The file is not a regular file or was opened write-only; or
+.B PROT_WRITE
+with
+.B MAP_SHARED
+was asked on a file opened read-only; or a character device mapping is
+not allowed by its open mode.
+.TP
+.B EAGAIN
+With
+.BR MAP_FIXED ,
+a mapping that would be replaced is busy or contains wired pages.
+.TP
+.B EBADF
+.I fd
+is not an open descriptor.
+.TP
+.B EEXIST
+.B MAP_FIXED_NOREPLACE
+was given for an anonymous mapping and the range is in use.
+.TP
+.B EINVAL
+Neither or both of
+.B MAP_PRIVATE
+and
+.B MAP_SHARED
+were given; or
+.B MAP_JIT
+was used without
+.B MAP_ANONYMOUS
+and
+.BR MAP_PRIVATE ;
+or both
+.B MAP_FIXED
+and
+.B MAP_FIXED_NOREPLACE
+were given; or
+.I len
+is 0 or too large;
+.I addr
+or
+.I offset
+is not page aligned;
+.I fd
+or
+.I offset
+is not \-1 or 0 for an anonymous mapping;
+.I prot
+has an unknown bit; or
+.B MAP_FIXED
+would replace a stack, guard or heap region.
+.TP
+.B EINVAL
+.B MAP_FIXED_NOREPLACE
+was given for a file mapping and the range is in use.
+.TP
+.B EIO
+A device reported success but supplied no mapping.
+.TP
+.B ENOMEM
+No suitable range was free, the limit on address space
+.RB ( RLIMIT_AS )
+would be exceeded, or memory for the mapping could not be reserved.
+.TP
+.B EOPNOTSUPP
+.I flags
+contains an unknown bit; or
+.I fd
+is not a file; or the character device has no mapping support.
+.SH STANDARDS
+POSIX.1-2008.
+.B MAP_ANONYMOUS
+is from POSIX.1-2024.
+.B MAP_FIXED_NOREPLACE
+and
+.B MAP_NORESERVE
+are Linux extensions, and
+.B MAP_JIT
+is taken from macOS.
+.SH NOTES
+Memory is never both writable and executable, except
+.B MAP_JIT
+memory (W^X).
+A
+.B MAP_JIT
+region is marked and is never merged with other kinds of region.
+.PP
+An unknown flag fails with
+.BR EOPNOTSUPP ,
+not
+.BR EINVAL .
+The flags
+.B MAP_STACK
+and
+.BR MAP_POPULATE
+are not defined.
+.PP
+The total size of all mappings is limited by
+.BR RLIMIT_AS .
+.SH SEE ALSO
+.BR munmap (2),
+.BR mprotect (2),
+.BR brk (2),
+.BR shm_open (2)

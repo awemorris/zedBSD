@@ -1,0 +1,35 @@
+.TH MKSWAP 8
+.SH NAME
+mkswap \- set up swap space
+.SH SYNOPSIS
+\fBmkswap\fR [\fB\-\-verify\-pristine\fR] \fIfile\fR
+.br
+\fBmkswap\fR /dev/\fIpartition\fR
+.SH DESCRIPTION
+Initialize a regular file of the final size for use as swap space of the format \fBZEDSWAP2\fR, or a partition named under \fB/dev/\fR. A swap file or partition is activated with \fBswapon\fR.
+.SH OPTIONS
+.TP
+\fB\-\-verify\-pristine\fR
+Only read the file back and check that it holds a fresh swap area.
+.SH EXIT STATUS
+.TP
+0
+Success.
+.TP
+2
+The usage was wrong.
+.TP
+other
+The initialization or check failed.
+.SH EXAMPLES
+Make a swap file:
+.RS
+.EX
+dd if=/dev/zero of=/swapfile bs=1M count=512
+mkswap /swapfile
+.EE
+.RE
+.SH SEE ALSO
+.BR swapon (8),
+.BR swapoff (8),
+.BR dd (1)

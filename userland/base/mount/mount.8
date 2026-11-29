@@ -1,0 +1,61 @@
+.TH MOUNT 8
+.SH NAME
+mount \- mount and unmount file systems
+.SH SYNOPSIS
+\fBmount\fR \fB\-t\fR \fItype\fR [\fB\-r\fR] [\fB\-o\fR \fIoptions\fR] [\fIdisk\fR] \fIdirectory\fR
+.br
+\fBumount\fR [\fB\-f\fR] [\fB\-\-\fR] \fIdirectory\fR
+.br
+\fBmount\fR
+.SH DESCRIPTION
+Without operands, \fBmount\fR writes the table of mounted file systems from the kernel: the device (\fB/dev/...\fR) or else the source or type, and the mount point.
+.PP
+With \fB\-t\fR, mount a file system of \fItype\fR at \fIdirectory\fR. The \fIdisk\fR operand is the device name, with or without the \fB/dev/\fR prefix; it may be left out for file systems that need none.
+.PP
+\fBumount\fR (the same program under another name) unmounts the file system mounted at \fIdirectory\fR.
+.SH OPTIONS
+.TP
+\fB\-t\fR \fItype\fR
+The file system type.
+.TP
+\fB\-r\fR
+Mount read\-only.
+.TP
+\fB\-o\fR \fIoptions\fR
+A comma\-separated list: \fBro\fR, \fBrw\fR, \fBnosuid\fR, \fBnoexec\fR, \fBwritethru\fR, \fBnojournal\fR, and \fBfspec=\fR\fIdisk\fR.
+.TP
+\fB\-f\fR
+With \fBumount\fR, force the unmount.
+.SH FILES
+.TP
+/dev/system
+Read for the table of mounts.
+.SH EXIT STATUS
+.TP
+0
+Success.
+.TP
+1
+The system call failed.
+.TP
+2
+The usage was wrong.
+.SH EXAMPLES
+Mount a UFS volume read\-only:
+.RS
+.EX
+mount \-t ufs \-r \fIdisk\fR /mnt
+.EE
+.RE
+.PP
+Unmount it:
+.RS
+.EX
+umount /mnt
+.EE
+.RE
+.SH SEE ALSO
+.BR fsck (8),
+.BR mkfs (8),
+.BR blkid (8),
+.BR df (1)

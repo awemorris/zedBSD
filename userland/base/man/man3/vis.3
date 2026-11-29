@@ -1,0 +1,214 @@
+.TH VIS 3
+.SH NAME
+vis, nvis, strvis, strvisx, strnvis, strnvisx, stravis \- visually encode characters
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <vis.h>
+.PP
+.BI "char *vis(char *" dst ", int " c ", int " flag ", int " nextc );
+.BI "char *nvis(char *" dst ", size_t " dlen ", int " c ", int " flag ", int " nextc );
+.BI "int strvis(char *" dst ", const char *" src ", int " flag );
+.BI "int stravis(char **" outp ", const char *" src ", int " flag );
+.BI "int strnvis(char *" dst ", const char *" src ", size_t " dlen ", int " flag );
+.BI "int strvisx(char *" dst ", const char *" src ", size_t " len ", int " flag );
+.BI "int strnvisx(char *" dst ", size_t " dlen ", const char *" src ", size_t " len ", int " flag );
+.fi
+.SH DESCRIPTION
+These functions turn characters into a form that only prints as itself.
+Text that comes from elsewhere may contain control sequences that act on the
+terminal of whoever reads it; after encoding, every byte of the output is a
+printable ASCII character.
+.B unvis
+and the related functions (see
+.BR unvis (3))
+convert it back.
+.PP
+.B vis
+encodes the single character
+.I c
+into
+.I dst
+and ends the output with a NUL byte.
+.I nextc
+is the character that will follow
+.IR c ;
+it only decides whether a NUL can be written as \e0.
+.I dst
+must have room for 4 bytes and a NUL.
+.B vis
+returns a pointer to the NUL that it wrote, so that the calls can be chained.
+.PP
+.B nvis
+does the same, but
+.I dlen
+is the size of
+.IR dst .
+If the encoding and its NUL do not fit,
+.I dst
+starts with a NUL and the function fails.
+.PP
+.B strvis
+encodes the string
+.I src
+up to its terminating NUL.
+.B strvisx
+encodes exactly
+.I len
+bytes, which may include NUL bytes.
+In both, the output is NUL terminated and
+.I dst
+must have room for four times the input length plus one byte.
+.PP
+.B strnvis
+and
+.B strnvisx
+are the same but write at most
+.I dlen
+bytes, including the NUL, and never split the encoding of a character:
+a character whose encoding does not fit is left out together with all that
+follows.
+If the result does not fit, the last byte of the buffer is set to NUL.
+Note the order of the arguments:
+.B strnvis
+takes the size after the source string, and
+.B strnvisx
+takes it before.
+.PP
+.B stravis
+allocates the output with
+.BR malloc (3),
+making it large enough for the longest possible encoding, and stores it in
+.IR *outp .
+The caller frees it.
+.PP
+A character is written as itself if possible.
+It is encoded when it is one of the following:
+.IP \(bu 3
+a space, a tab, a newline or a double quote, if
+.BR VIS_SP ,
+.BR VIS_TAB ,
+.BR VIS_NL
+or
+.BR VIS_DQ
+is set in
+.IR flag ,
+respectively;
+.IP \(bu
+one of the characters
+.BR "* ? [ #" ,
+if
+.B VIS_GLOB
+is set;
+.IP \(bu
+a backslash, unless
+.B VIS_NOSLASH
+is set;
+.IP \(bu
+any other byte below 32, the byte 127, and the bytes 128 and above.
+Bytes from 33 to 126 and the space are left alone unless listed above.
+If
+.B VIS_SAFE
+is set, the backspace, the bell, the carriage return and every graphic
+character are not encoded, except where listed above.
+.PP
+A character that is encoded is written in the first applicable form:
+.IP 1. 3
+A backslash (unless
+.B VIS_OCTAL
+is set) is written as \e\e.
+.IP 2.
+If
+.B VIS_CSTYLE
+is set and
+.B VIS_OCTAL
+is not, the characters newline, carriage return, backspace, bell, vertical
+tab, tab, form feed, space and NUL are written as \en, \er, \eb, \ea, \ev,
+\et, \ef, \es and \e0.
+A NUL is written as \e0 only if
+.I nextc
+is not a digit from 0 to 7.
+.IP 3.
+If
+.B VIS_OCTAL
+is not set, a byte below 32 or equal to 127 is written as a backslash, a
+caret and the control letter, such as \e^A, and 127 as \e^?.
+A byte of 128 and above is written as \eM- and the low seven bits as a
+printable character, or as \eM^ and a control letter or ? when the low seven
+bits are a control character.
+.IP 4.
+Otherwise the byte is written as a backslash and three octal digits.
+.PP
+.I flag
+bits that are not described here are ignored.
+.SH RETURN VALUE
+.B vis
+returns a pointer to the terminating NUL of the output, or NULL if
+.I dst
+is NULL.
+.B nvis
+returns the same, and NULL if
+.I dst
+is NULL, if
+.I dlen
+is 0, or if the result does not fit.
+.PP
+The string functions return the number of bytes of the encoding, not
+counting the NUL.
+For
+.BR strnvis
+and
+.BR strnvisx
+this is the number of bytes the whole encoding needs; if the value is not
+less than
+.IR dlen ,
+the output was truncated.
+If
+.I dlen
+is 0, nothing is written.
+These functions return \-1 if
+.I dst
+or
+.I src
+is NULL.
+.B stravis
+also returns \-1 if memory could not be allocated, and then sets
+.I *outp
+to NULL.
+.SH ERRORS
+.TP
+.B ENOSPC
+.B nvis
+failed because
+.I dst
+is NULL,
+.I dlen
+is 0, or the encoding does not fit.
+.TP
+.B ENOMEM
+The length of
+.I src
+is too large for
+.BR stravis .
+.PP
+The other functions do not set
+.IR errno ,
+except for what
+.BR malloc (3)
+sets in
+.BR stravis .
+.SH STANDARDS
+These functions are an extension of BSD systems and are not in POSIX or ISO C.
+.SH NOTES
+The functions work on single bytes and do not use the locale.
+The flags that other systems have for URL and MIME encoding, and for
+the locale, are not provided.
+.PP
+.B strnvis
+and
+.B strnvisx
+do not return \-1 when the output is cut off; compare the return value with
+.IR dlen .
+.SH SEE ALSO
+.BR unvis (3)

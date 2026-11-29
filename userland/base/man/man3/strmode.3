@@ -1,0 +1,62 @@
+.TH STRMODE 3
+.SH NAME
+strmode \- convert a file mode to a string
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <string.h>
+.PP
+.BI "void strmode(unsigned int " mode ", char *" buffer );
+.fi
+.SH DESCRIPTION
+.B strmode
+writes the file mode
+.I mode
+as a text of the kind printed by
+.BR "ls -l" ,
+into
+.IR buffer ,
+which must have room for 12 bytes.
+The function does not check the size of the buffer.
+.PP
+The first byte is the file type taken from the type bits of
+.IR mode :
+.B d
+for a directory,
+.B l
+for a symbolic link,
+.B c
+for a character device,
+.B b
+for a block device, and
+.B \-
+for anything else.
+The next nine bytes are the permissions in three groups of
+.BR r ,
+.B w
+and
+.BR x ,
+with
+.B s
+or
+.B S
+for the set-user-ID and set-group-ID bits, and
+.B t
+or
+.B T
+for the sticky bit.
+The tenth byte is a space and the eleventh is a NUL byte.
+.SH RETURN VALUE
+The function returns nothing and does not set
+.IR errno .
+.SH STANDARDS
+.B strmode
+is a BSD extension.
+.SH NOTES
+A socket or FIFO is shown with
+.B \-
+as its type.
+.SH SEE ALSO
+.BR chmod (2),
+.BR stat (2)

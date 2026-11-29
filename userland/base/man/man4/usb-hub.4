@@ -1,0 +1,55 @@
+.TH USB-HUB 4
+.SH NAME
+usb-hub \- USB hubs
+.SH SYNOPSIS
+.nf
+CONFIG_DRIVER_USB_HUB=y
+.fi
+.PP
+The driver needs the USB core,
+.BR usb (4).
+It has no device node.
+.SH DESCRIPTION
+The
+.B usb-hub
+driver takes every USB interface of class 9 (hub) that has an interrupt IN
+endpoint, which is the status change endpoint of a hub.
+It reads the hub; the devices below it are found and set up by the USB core
+in the same way as the devices of a root port, as described in
+.BR usb (4).
+.PP
+When it attaches to a hub, the driver reads the hub descriptor (the USB 2.0 hub
+descriptor, type 0x29), turns the power of every port on and waits for the time
+that the hub asks for, at least 100 ms.
+The driver handles up to 255 ports.
+It then tells the core about the ports and the core enumerates what it finds.
+.PP
+After that the driver waits for the status change endpoint, with a timeout of
+250 ms.
+When the hub reports a change it makes the core look at the ports.
+Even when the hub reports nothing, the core is asked to look at the ports again
+about every two seconds, in case a report was lost.
+The driver also reads the status of a port, clears a feature of a port and resets
+a port on the core's behalf, with the class requests of the hub.
+.PP
+A hub that would be the fifth tier below the root ports or deeper is not used;
+see
+.BR usb (4).
+.SH DIAGNOSTICS
+.TP
+.BI "usb-hub: hub " a " descriptor unreadable (" error )
+The hub descriptor could not be read, or was not that of a hub with ports.
+.TP
+.BI "usb-hub: hub " a " ports not used (" error )
+The core refused to take the ports of the hub, for instance because it is too
+deep.
+.PP
+When the ports are taken, the core logs
+.BI "usb" b ": hub " a ", " n " ports" .
+.SH BUGS
+The driver asks for the USB 2.0 form of the hub descriptor (type 0x29) only; the
+SuperSpeed hub descriptor is not read.
+.SH SEE ALSO
+.BR usb (4),
+.BR xhci (4),
+.BR ehci (4)

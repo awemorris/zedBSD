@@ -116,7 +116,7 @@ KERN_SOURCES := \
 	src/drivers/generic/system-device.c \
 	src/drivers/generic/dma.c
 
-KERN_MANPAGES :=
+KERN_MANPAGES := null zero full random console tty pty system fd disk devfs tmpfs
 
 #
 # Optional Frameworks & Drivers
@@ -271,7 +271,6 @@ ifneq ($(filter y,$(CONFIG_DRIVER_USB_CDC) $(CONFIG_DRIVER_USB_CDC_NCM) $(CONFIG
 KERN_CPPFLAGS += -DCONFIG_DRIVER_USB_CDC=1
 KERN_SOURCES += \
 	src/drivers/usb/usb-cdc-notification.c
-KERN_MANPAGES += usb-cdc
 endif
 
 # [USB CDC NCM Ethernet driver]
@@ -1443,7 +1442,6 @@ endif
 ifneq ($(filter y,$(CONFIG_DRIVER_GPIO)),)
 KERN_CPPFLAGS += -DCONFIG_DRIVER_GPIO=1
 KERN_SOURCES +=
-KERN_MANPAGES += gpio
 endif
 
 # [Intel LPSS I2C / AMD I2C driver] (Synopsis DesignWare I2C)
@@ -1467,7 +1465,6 @@ endif
 ifneq ($(filter y,$(CONFIG_DRIVER_PCI_AMD_GPIO)),)
 KERN_CPPFLAGS += -DCONFIG_DRIVER_PCI_AMD_GPIO=1
 KERN_SOURCES +=
-KERN_MANPAGES += amd-gpio
 endif
 
 # [I2C-HID driver]

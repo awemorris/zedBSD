@@ -1,0 +1,109 @@
+.TH DRAND48 3
+.SH NAME
+drand48, erand48, jrand48, lcong48, lrand48, mrand48, nrand48, seed48, srand48 \- pseudo-random numbers (48-bit linear congruential generator)
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <stdlib.h>
+.PP
+.BI "double drand48(void);"
+.BI "double erand48(unsigned short " state "[3]);"
+.BI "long lrand48(void);"
+.BI "long nrand48(unsigned short " state "[3]);"
+.BI "long mrand48(void);"
+.BI "long jrand48(unsigned short " state "[3]);"
+.BI "void srand48(long " seed );
+.BI "unsigned short *seed48(unsigned short " seed16v "[3]);"
+.BI "void lcong48(unsigned short " parameters "[7]);"
+.fi
+.SH DESCRIPTION
+The functions use the generator
+.RI X[n+1] = (a X[n] + c) mod 2^48,
+with the multiplier
+.I a
+= 0x5DEECE66D and the addend
+.I c
+= 0xB, unless
+.B lcong48
+has changed them.
+The 48-bit state X is stored in three
+.I unsigned short
+values, least significant first.
+.PP
+.B drand48
+and
+.B erand48
+return a
+.I double
+in [0.0, 1.0), the 48-bit value divided by 2^48.
+.B lrand48
+and
+.B nrand48
+return a non-negative
+.I long
+in [0, 2^31), the upper 31 bits.
+.B mrand48
+and
+.B jrand48
+return a signed
+.I long
+in [\-2^31, 2^31), the upper 32 bits.
+.PP
+The functions
+.BR drand48 ,
+.B lrand48
+and
+.B mrand48
+use the state shared by the whole process, which a lock protects.
+.BR erand48 ,
+.B nrand48
+and
+.B jrand48
+advance the state array that the caller passes in
+.IR state .
+.PP
+.B srand48
+sets the shared state to 0x330E in the low 16 bits and
+.I seed
+in the upper 32 bits, and restores the default multiplier and addend.
+.PP
+.B seed48
+sets the shared state from
+.IR seed16v ,
+restores the default multiplier and addend, and returns a pointer to a static array holding the previous state.
+The array is overwritten by the next call.
+.PP
+.B lcong48
+sets the shared state from
+.IR parameters [0]
+to
+.IR parameters [2],
+the multiplier from
+.IR parameters [3]
+to
+.IR parameters [5],
+and the addend from
+.IR parameters [6].
+.SH RETURN VALUE
+The functions return the values described above.
+.B seed48
+returns a pointer to the previous state.
+.SH STANDARDS
+POSIX.1-2008 (XSI).
+.SH NOTES
+The multiplier and the addend are shared by the process.
+After
+.B lcong48
+they also apply to
+.BR erand48 ,
+.B nrand48
+and
+.BR jrand48 ,
+which use the state of the caller.
+.PP
+The lock is a spin lock, so a thread that waits for it uses the processor.
+.SH SEE ALSO
+.BR rand (3),
+.BR random (3),
+.BR arc4random (3)

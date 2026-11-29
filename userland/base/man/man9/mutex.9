@@ -1,0 +1,156 @@
+.TH MUTEX 9
+.SH NAME
+mutex, mutex_init, mutex_lock, mutex_lock_interruptible, mutex_trylock, mutex_unlock, mutex_owned, mutex_wait \- sleeping mutual exclusion locks
+.SH SYNOPSIS
+.nf
+.B #include <kern/lock.h>
+.PP
+.BI "int mutex_init(struct mutex *" mutex ", enum lock_rank " rank ", const char *" name ");"
+.BI "void mutex_lock(struct mutex *" mutex ");"
+.BI "int mutex_lock_interruptible(struct mutex *" mutex ");"
+.BI "int mutex_trylock(struct mutex *" mutex ");"
+.BI "void mutex_unlock(struct mutex *" mutex ");"
+.BI "int mutex_owned(struct mutex *" mutex ");"
+.BI "int mutex_wait(struct mutex *" mutex ", struct wait_queue *" condition ", uint64_t " observed ", uint64_t " deadline ", unsigned " flags ");"
+.fi
+.SH DESCRIPTION
+A mutex keeps all threads but one out of a piece of code or out of some data.
+A thread that finds a mutex held sleeps until the holder releases it, so a
+mutex may be held across code that sleeps, such as an I/O request, which a
+spin lock (see
+.BR spinlock (9))
+may not.
+A mutex belongs to the thread that took it, and only that thread may release
+it.
+It is not recursive: a thread that takes a mutex it already holds, or that
+releases a mutex it does not hold, stops the kernel with a trap.
+.PP
+A mutex can be taken only by a thread, in a context where the thread may
+sleep.
+It must not be taken in an interrupt handler or while a spin lock is held.
+A thread that finds a mutex held first looks at it again a few hundred times,
+since a holder on another CPU usually lets go soon, and only then sleeps.
+.PP
+Functions that can fail return a positive error number (an
+.BR errno
+value, such as
+.BR EINVAL ),
+or 0 for success.
+.TP
+.B mutex_init
+Makes
+.I mutex
+unlocked, with the lock rank
+.I rank
+and the name
+.I name
+(see
+.BR spinlock (9)).
+Returns 0, or
+.B EINVAL
+if
+.I mutex
+is null.
+.TP
+.B mutex_lock
+Takes the mutex, sleeping until it is free.
+Nothing but the release of the mutex ends the sleep.
+.TP
+.B mutex_lock_interruptible
+Takes the mutex, but a pending signal, a stop request or a request to end
+the thread ends the sleep.
+Returns 0 with the mutex held, or
+.B EINTR
+without having taken it.
+It also returns
+.B EINVAL
+if
+.I mutex
+is null or there is no current thread.
+Use it where the caller can return the error to a user process that waits
+in a system call.
+.TP
+.B mutex_trylock
+Takes the mutex if it is free and returns 1.
+If it is held, returns 0 at once without sleeping.
+.TP
+.B mutex_unlock
+Releases the mutex, which the calling thread holds, and wakes one thread that
+sleeps for it.
+.TP
+.B mutex_owned
+Returns 1 if the calling thread holds
+.IR mutex ,
+and 0 otherwise.
+It is meant for assertions.
+.TP
+.B mutex_wait
+Waits for a condition while giving up the mutex.
+The caller holds
+.IR mutex .
+First the caller reads the sequence number of the wait queue
+.I condition
+(see
+.BR waitq (9))
+with
+.BR waitq_sequence ,
+while it holds the mutex, and checks that the condition it needs is false.
+It then calls
+.B mutex_wait
+with that number as
+.IR observed .
+The function releases the mutex, sleeps on
+.IR condition ,
+and takes the mutex again before it returns, so the caller holds the mutex
+whatever the result.
+A wakeup of
+.I condition
+between the reading of the sequence and the sleep is not lost.
+.I deadline
+is an absolute time in clock ticks (see
+.BR clock (9)),
+and zero means no deadline.
+.I flags
+is 0 or
+.B WAITQ_INTERRUPTIBLE
+(see
+.BR waitq_sleep (9)).
+The result is 0 when the wait ended by a wakeup, or by a spurious wakeup, in
+which case the caller checks its condition again; or
+.B EAGAIN
+if
+.I condition
+was woken since
+.I observed
+was read (no sleep happened);
+.B EINTR
+if an interruptible wait was interrupted;
+.B ETIMEDOUT
+if the deadline passed;
+.B EINVAL
+for a null argument or an unknown flag.
+.SH EXAMPLES
+A thread that waits until a flag is set by another:
+.PP
+.RS
+.nf
+.EX
+mutex_lock(&device->mutex);
+while (!device->done) {
+	observed = waitq_sequence(&device->done_queue);
+	(void)mutex_wait(&device->mutex, &device->done_queue,
+	    observed, 0, 0);
+}
+mutex_unlock(&device->mutex);
+.EE
+.fi
+.RE
+.PP
+The thread that sets the flag holds the mutex, sets it, and calls
+.BR waitq_wake_all (9)
+on
+.IR done_queue .
+.SH SEE ALSO
+.BR spinlock (9),
+.BR waitq (9),
+.BR clock (9)

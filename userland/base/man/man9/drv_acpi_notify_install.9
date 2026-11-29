@@ -1,0 +1,119 @@
+.TH DRV_ACPI_NOTIFY_INSTALL 9
+.SH NAME
+drv_acpi_notify_install, drv_acpi_notify_remove \- receive the notifications of an ACPI node
+.SH SYNOPSIS
+.nf
+.B #include <drivers/acpi/acpi.h>
+.PP
+.B "typedef void (*drv_acpi_notify_handler_t)("
+.B "    struct drv_acpi_node *node, uint32_t value, void *argument);"
+.PP
+.BI "int drv_acpi_notify_install(struct drv_acpi_node *" node ,
+.BI "    drv_acpi_notify_handler_t " handler ", void *" argument ");"
+.BI "int drv_acpi_notify_remove(struct drv_acpi_node *" node ,
+.BI "    drv_acpi_notify_handler_t " handler ", void *" argument ");"
+.fi
+.SH DESCRIPTION
+Firmware tells the operating system that something changed in a device (the
+lid closed, a battery's state changed, a device was plugged) with the AML
+operator Notify, which names a node of the namespace and a value.
+The value means what ACPI or the device's specification says for the kind of
+device; the values from 0x80 up are specific to a device.
+A driver that wants the notifications of its device installs a handler on
+the device's node.
+.PP
+A node may have several handlers.
+Each Notify on the node calls every handler installed on it, the one
+installed last first.
+A Notify on a node that has no handler is written to the kernel log and
+dropped.
+.SS drv_acpi_notify_install
+Installs
+.I handler
+on
+.IR node ;
+from then on each Notify that names
+.I node
+calls
+.PP
+.RS
+.EX
+handler(node, value, argument)
+.EE
+.RE
+.PP
+where
+.I value
+is the value of the Notify.
+It returns 0, or
+.B EINVAL
+when
+.I node
+or
+.I handler
+is
+.BR NULL ,
+or
+.B ENOMEM
+when it cannot allocate the entry.
+The handler may be installed more than once with the same
+.I argument
+and then is called once for each installation.
+.SS drv_acpi_notify_remove
+Removes one handler that
+.B drv_acpi_notify_install
+installed on
+.IR node :
+the entry that has the same
+.I handler
+and the same
+.IR argument .
+Once the function returns, no Notify calls the handler any more, and the
+handler is not running: the list changes inside the interpreter, so a
+delivery that was going on has ended.
+It returns 0, or
+.B EINVAL
+when
+.I node
+or
+.I handler
+is
+.BR NULL ,
+or
+.B ENOENT
+when no such handler is installed on the node.
+.SS The handler
+A Notify is delivered in the thread that is running the AML, such as the
+thread that handles the events or a thread that called
+.BR drv_acpi_evaluate (9),
+and with the interpreter held.
+The handler must therefore be short, must not evaluate AML, and of the
+handlers of the node may remove only itself.
+A handler that has more to do records the notification and wakes a thread of
+its own.
+.PP
+Installing and removing wait for the interpreter, so they may be called from
+thread context only.
+.SH EXAMPLES
+A driver that wakes its thread when its device is notified:
+.PP
+.RS
+.EX
+static void
+notify(struct drv_acpi_node *node, uint32_t value, void *argument)
+{
+        struct mydev *dev = argument;
+
+        if (value == 0x80)
+                mydev_wake(dev);
+}
+
+error = drv_acpi_notify_install(dev->node, notify, dev);
+/* ... */
+(void)drv_acpi_notify_remove(dev->node, notify, dev);
+.EE
+.RE
+.SH SEE ALSO
+.BR acpi (9),
+.BR drv_acpi_evaluate (9),
+.BR drv_acpi_events_init (9)

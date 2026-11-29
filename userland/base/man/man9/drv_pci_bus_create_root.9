@@ -1,0 +1,372 @@
+.TH DRV_PCI_BUS_CREATE_ROOT 9
+.SH NAME
+drv_pci_bus_create_root, drv_pci_bus_create_child, drv_pci_bus_destroy, drv_pci_bus_scan, drv_pci_bus_rescan, drv_pci_bus_scan_tree, drv_pci_bus_set_host_function \- create, scan and destroy PCI buses; the operations of a host bridge
+.SH SYNOPSIS
+.nf
+.B #include <drivers/pci/pci.h>
+.PP
+.BI "int drv_pci_bus_create_root(uint16_t " segment ", uint8_t " number ,
+.BI "    const struct drv_pci_bus_ops *" ops ", void *" host ,
+.BI "    struct drv_dma_device *" dma ", struct drv_pci_bus **" result ");"
+.BI "int drv_pci_bus_create_child(struct drv_pci_bus *" parent ,
+.BI "    struct drv_pci_device *" bridge ", uint8_t " number ,
+.BI "    struct drv_pci_bus **" result ");"
+.BI "int drv_pci_bus_destroy(struct drv_pci_bus *" bus ");"
+.BI "int drv_pci_bus_scan(struct drv_pci_bus *" bus ");"
+.BI "int drv_pci_bus_rescan(struct drv_pci_bus *" bus ");"
+.BI "int drv_pci_bus_scan_tree(struct drv_pci_bus *" bus ");"
+.BI "int drv_pci_bus_set_host_function(struct drv_pci_bus *" bus ,
+.BI "    struct drv_pci_device *" function ");"
+.PP
+.B struct drv_pci_bus_ops {
+.B "    unsigned config_space_size;"
+.B "    int (*config_read)(void *, const struct drv_pci_address *,"
+.B "        unsigned, unsigned, uint32_t *);"
+.B "    int (*config_write)(void *, const struct drv_pci_address *,"
+.B "        unsigned, unsigned, uint32_t);"
+.B "    int (*map_bar)(void *, struct drv_pci_device *,"
+.B "        const struct drv_pci_bar *, unsigned,"
+.B "        struct drv_pci_mapping *);"
+.B "    void (*unmap_bar)(void *, struct drv_pci_mapping *);"
+.B "    int (*allocate_irqs)(void *, struct drv_pci_device *,"
+.B "        enum drv_pci_irq_type, unsigned, unsigned,"
+.B "        struct drv_pci_irq *, unsigned *);"
+.B "    void (*free_irqs)(void *, struct drv_pci_device *,"
+.B "        struct drv_pci_irq *, unsigned);"
+.B "    unsigned defer_unassigned;"
+.B "    int (*intx_establish)(void *, unsigned, drv_pci_intx_run_t, void *);"
+.B "    int (*intx_disestablish)(void *, unsigned, drv_pci_intx_run_t,"
+.B "        void *);"
+.B "    void (*intx_mask)(void *, unsigned);"
+.B "    void (*intx_unmask)(void *, unsigned);"
+.B "    int (*msi_establish)(void *, struct drv_pci_device *,"
+.B "        drv_pci_msi_run_t, void *, unsigned *, uint64_t *,"
+.B "        uint32_t *);"
+.B "    int (*msi_disestablish)(void *, unsigned);"
+.B };
+.PP
+.B typedef void (*drv_pci_intx_run_t)(void *);
+.B typedef int (*drv_pci_msi_run_t)(void *);
+.fi
+.SH DESCRIPTION
+These functions are for the driver of a host bridge, the part of the platform
+that knows how to reach the configuration space of a PCI segment and how to
+turn a BAR into a mapping and an interrupt into a handler.
+A driver of an ordinary PCI function does not call them.
+Errors are reported as described in
+.BR pci (9).
+.SS Creating buses
+.B drv_pci_bus_create_root
+creates the root bus numbered
+.I number
+of PCI segment
+.I segment
+and stores it through
+.IR result .
+The core keeps the pointers
+.I ops
+and
+.I host
+and does not copy the table: the table must stay valid for as long as the
+bus exists, and
+.I host
+is passed back as the first argument of every operation of the table.
+.I dma
+is the DMA device that the functions behind the bus use; it is what
+.BR drv_pci_device_dma (9)
+reports for them.
+The function returns
+.B EINVAL
+when the core has not been started with
+.BR drv_pci_init (9),
+or when
+.IR ops ,
+.IR ops->config_read ,
+.I ops->config_write
+or
+.I result
+is null, and
+.B ENOMEM
+when the bus cannot be allocated.
+The new bus is put at the head of the list of root buses.
+.PP
+.B drv_pci_bus_create_child
+creates the bus numbered
+.I number
+behind the bridge function
+.I bridge
+of the bus
+.IR parent .
+The new bus uses the operations table, the host pointer, the DMA device and
+the segment of its parent, and the bridge's
+.I subordinate
+bus becomes the new bus.
+It returns
+.B EINVAL
+for a null argument and
+.B ENOMEM
+when the bus cannot be allocated.
+The scan calls it by itself for each bridge it finds, so a host bridge driver
+does not need it.
+.PP
+.B drv_pci_bus_destroy
+frees a bus.
+It returns
+.B EBUSY
+when
+.I bus
+is null or when functions are still listed on it: the core never frees a
+function, so only a bus without functions can be destroyed.
+For a root bus it also takes the bus out of the list of root buses; for a
+secondary bus it clears the
+.I subordinate
+bus of the bridge.
+.PP
+.B drv_pci_bus_set_host_function
+tells the core that the root bus
+.I bus
+is presented by the PCI function
+.IR function ,
+as when a function of a PCI device is itself a host bridge for a bus behind it.
+The host bridge driver calls it after
+.B drv_pci_bus_create_root
+and before the first scan.
+Afterwards
+.BR drv_pci_device_upstream (9)
+reports
+.I function
+for the functions on the root bus, and the power code suspends them before
+the function and resumes them after it.
+It returns
+.B EINVAL
+when an argument is null or when
+.I bus
+is a secondary bus.
+.SS Scanning
+.B drv_pci_bus_scan
+finds the functions on one bus.
+For each of the 32 slots it reads the vendor identifier of function 0; a
+slot that reads all ones is empty.
+Functions 1 to 7 of a slot are read only when function 0 declares itself a
+multifunction device.
+On the i386 and Intel MID builds of the kernel all eight functions of every
+slot are read.
+A function that is already known on the bus is skipped.
+For each new function the core reads its identifiers, class, header type and
+BARs and links it to the bus; sizing a BAR temporarily turns off I/O and
+memory decoding of the function.
+If the new function has the header type of a PCI-to-PCI bridge and its
+secondary bus number register (offset 0x19) holds a number that is not 0 and
+not the number of the bus being scanned, the core creates the secondary bus
+with
+.BR drv_pci_bus_create_child .
+The bus numbers must already have been assigned by the firmware or by the
+host.
+Finally the new function is offered to the registered drivers with
+.BR drv_pci_device_probe (9);
+whether a driver attached does not affect the result of the scan.
+The function does not descend into secondary buses.
+It returns
+.B EINVAL
+for a null bus and
+.B ENOMEM
+when it cannot allocate a function; the functions found up to then stay.
+.PP
+.B drv_pci_bus_rescan
+does the same as
+.BR drv_pci_bus_scan :
+it finds functions that are new since the last scan.
+A function that has gone away is not removed.
+.PP
+.B drv_pci_bus_scan_tree
+scans
+.I bus
+and then every secondary bus behind the functions of it, recursively.
+It returns the error of the first scan that failed.
+.SS The operations table
+The table describes what the host bridge provides.
+The first argument of every operation is the
+.I host
+pointer given to
+.BR drv_pci_bus_create_root .
+.TP
+.I config_space_size
+The size of the configuration space the host can reach, in bytes.
+0 means the conventional 256 bytes; 4096 enables the extended configuration
+space.
+The core refuses an access that does not fit, and
+.BR drv_pci_device_find_extended_capability (9)
+returns
+.B ENOTSUP
+when the size is less than 4096.
+.TP
+.IR config_read ", " config_write
+Required.
+They read or write
+.I width
+bytes (1, 2 or 4) at
+.I offset
+in the configuration space of the function at the given address and return
+0 or an error.
+The core has already checked that the offset and width lie within
+.IR config_space_size ;
+it does not check the alignment.
+.TP
+.IR map_bar ", " unmap_bar
+They make the memory range of a BAR addressable (see
+.BR drv_pci_device_map_bar (9))
+and give the mapping up again.
+The BAR passed to
+.I map_bar
+describes just the range to map: the core has already added the offset of a
+partial mapping to its
+.I bus_address
+and put the length into its
+.IR size .
+The operation fills in the
+.B struct drv_pci_mapping
+and returns 0 or an error.
+Without
+.I map_bar
+the mapping functions return
+.BR EINVAL ;
+without
+.I unmap_bar
+unmapping does nothing.
+.TP
+.IR allocate_irqs ", " free_irqs
+They name the interrupt vectors a function can use, one type at a time (see
+.BR drv_pci_device_allocate_irqs (9)).
+.I allocate_irqs
+fills an array of
+.B struct drv_pci_irq
+and stores their number; it returns
+.B ENOTSUP
+or
+.B ENODEV
+when the host cannot offer the type, which makes the core try the next type.
+Without
+.I allocate_irqs
+the allocation function returns
+.BR EINVAL .
+.TP
+.I defer_unassigned
+A nonzero value asks the core to hold back the attach of a function on the
+root bus whose memory BAR has a size and the address 0, which is how firmware
+leaves a BAR it did not assign.
+The function stays unbound and its probe returns
+.B EAGAIN
+until the host has given such BARs addresses and has called
+.BR drv_pci_probe_deferred (9).
+.TP
+.IR intx_establish ", " intx_disestablish ", " intx_mask ", " intx_unmask
+A host that receives and separates the interrupt pins of its functions itself
+sets all four of them; a host that sets none leaves the pins to the
+interrupt controller of the kernel, and the pin number of a function is the
+number the controller knows it under.
+A host that sets some but not all of them makes the establishment of
+a pin interrupt return
+.BR EINVAL .
+With the hooks a pin is known by the pair (host, number), so that two hosts
+can use the same numbers.
+.I intx_establish
+is called with the core's line lock held and interrupts off, so it may not
+sleep or allocate; it enters the pair (run, line) in the host's table, leaves
+the pin masked, and returns 0,
+.B EBUSY
+when the pin is taken, or another error.
+.I intx_mask
+and
+.I intx_unmask
+are called in the same conditions.
+.I intx_disestablish
+is called in thread context without a core lock: it masks the pin, empties
+its entry, waits until no processor is still inside
+.I run
+for it, and returns 0, or
+.B EBUSY
+with the entry and the pin as they were.
+The host calls
+.I run
+(with the line) without its own lock held, and sends the end of interrupt
+itself, once, after it has acknowledged what it found.
+.TP
+.IR msi_establish ", " msi_disestablish
+A host that receives the message interrupts of its functions sets both; if
+either is null the core takes the messages from the interrupt layer
+.RB ( kern_irq_register_msi (9)).
+Both are called in thread context without a core lock.
+.I msi_establish
+takes one free message of the host for
+.IR "run(argument)" ,
+and reports a handle for
+.IR msi_disestablish ,
+the address and the data the function must write.
+The host calls
+.I run
+from its interrupt each time the message arrives, without its own lock
+held, and sends the end of interrupt itself, once;
+.I run
+returns nonzero when its handler found work.
+A host whose messages can overtake the earlier writes of the function may call
+.I run
+again while it reports no work.
+.I msi_establish
+returns 0,
+.B ENOSPC
+when no message is free, or another error.
+.I msi_disestablish
+frees the message, waits until no processor is still inside
+.IR run ,
+and returns 0 or
+.B EBUSY
+with the message as it was.
+.SH EXAMPLES
+A host bridge driver creates its root bus, makes the drivers it wants known,
+and scans.
+.PP
+.RS
+.nf
+.EX
+#include <drivers/pci/pci.h>
+#include <uapi/errno.h>
+
+int host_read(void *host, const struct drv_pci_address *address,
+    unsigned offset, unsigned width, uint32_t *value);
+int host_write(void *host, const struct drv_pci_address *address,
+    unsigned offset, unsigned width, uint32_t value);
+
+static const struct drv_pci_bus_ops host_ops = {
+	.config_space_size = 4096,
+	.config_read = host_read,
+	.config_write = host_write,
+};
+
+int
+host_start(void *host, struct drv_dma_device *dma)
+{
+	struct drv_pci_bus *bus;
+	int error;
+
+	error = drv_pci_init();
+	if (error != 0 && error != EALREADY)
+		return error;
+	error = drv_pci_bus_create_root(0, 0, &host_ops, host, dma, &bus);
+	if (error != 0)
+		return error;
+	return drv_pci_bus_scan_tree(bus);
+}
+.EE
+.fi
+.RE
+.SH SEE ALSO
+.BR pci (9),
+.BR drv_pci_init (9),
+.BR drv_pci_device_probe (9),
+.BR drv_pci_device_map_bar (9),
+.BR drv_pci_device_allocate_irqs (9),
+.BR kern_irq_register_msi (9)
+.SH BUGS
+.B drv_pci_bus_destroy
+does not detach drivers or free functions, so a bus that has been scanned
+cannot be destroyed.

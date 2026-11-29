@@ -1,0 +1,75 @@
+.TH SIGWAIT 3
+.SH NAME
+sigwait, sigwaitinfo \- wait for a signal
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <signal.h>
+.PP
+.BI "int sigwait(const sigset_t *" set ", int *" sig );
+.BI "int sigwaitinfo(const sigset_t *" set ", siginfo_t *" info );
+.fi
+.SH DESCRIPTION
+Both functions suspend the calling thread until one of the signals in
+.I set
+is pending, and accept it: the signal is removed from the pending set and its
+handler is not run.
+They are implemented with
+.BR sigtimedwait (2)
+called with no time limit, and only the public signals, 1 to
+.BR SIGRTMAX ,
+of
+.I set
+are waited for.
+.PP
+.B sigwait
+stores the number of the accepted signal in the integer pointed to by
+.IR sig .
+.PP
+.B sigwaitinfo
+returns the number of the accepted signal and, if
+.I info
+is not null, fills the structure it points to with the information about the
+signal.
+.SH RETURN VALUE
+.B sigwait
+returns 0 on success, with the signal number in
+.IR *sig .
+On failure it returns the error number, and also stores it in
+.IR errno .
+.PP
+.B sigwaitinfo
+returns the signal number on success.
+On failure it returns \-1 and sets
+.IR errno .
+.SH ERRORS
+.TP
+.B EINVAL
+.I set
+is a null pointer or contains no public signal.
+For
+.BR sigwait ,
+.I sig
+is a null pointer.
+.TP
+.B EINTR
+The wait was interrupted by a signal that is not in
+.I set
+and that is caught.
+.PP
+Other errors are those of
+.BR sigtimedwait (2).
+.SH STANDARDS
+POSIX.1-2008.
+.SH NOTES
+.B sigwait
+can fail with
+.BR EINTR ,
+which POSIX does not allow.
+.SH SEE ALSO
+.BR sigprocmask (2),
+.BR sigtimedwait (2),
+.BR sigqueue (2),
+.BR pthread_sigmask (3),
+.BR sigemptyset (3)

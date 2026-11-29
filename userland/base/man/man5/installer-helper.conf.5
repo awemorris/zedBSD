@@ -1,0 +1,101 @@
+.TH INSTALLER-HELPER.CONF 5
+.SH NAME
+installer-helper.conf \- the settings of the installer's download of the system
+.SH DESCRIPTION
+The file
+.I /etc/installer-helper.conf
+changes where the installer's helper, the program that reads and writes the
+disks for the installer and downloads the system, looks for the releases of
+the system and which file it takes from a release.
+It is read each time the helper lists the releases or downloads one.
+.PP
+The file is optional and is not part of the installed system.
+Without it the helper uses the published releases of the project and, from
+each, the system archive named for the architecture it runs on:
+.B zedbsd\-system\-x86_64.tar
+on x86_64,
+.B zedbsd\-system\-aarch64.tar
+on arm64,
+.B zedbsd\-system\-riscv64.tar
+on riscv64, and
+.B zedbsd\-system.tar
+elsewhere.
+.PP
+The helper reads the file only when it is a regular file, not reached
+through a symbolic link, owned by root, and writable by nobody else; it
+refuses any other file with an error, and so it does a file larger than
+4096 bytes.
+.SS Syntax
+Each line is a setting of the form
+.PP
+.RS
+.EX
+key value
+.EE
+.RE
+.PP
+The key and the value are separated by blanks (spaces or tabs).
+Blanks at the start and at the end of a line are cut.
+A line that is empty, or whose first character that is not a blank is
+.BR # ,
+is skipped.
+The file may not hold a NUL byte or a carriage return, and a line is at
+most 1567 bytes long.
+.PP
+Each key may be given once.
+The keys are:
+.TP
+.BI api " url"
+The address from which the list of releases is fetched.
+It must begin with
+.BR https:// ,
+name a host, be shorter than 1536 bytes, and hold only visible ASCII
+characters, without blanks.
+The answer is expected to be JSON in the form of the releases of the
+GitHub API.
+.TP
+.BI asset " name"
+The name of the file to take from a release.
+It may hold letters, digits and the characters
+.BR . ,
+.BR _ ,
+.B \-
+and
+.BR + ,
+and does not begin with a dot.
+.TP
+.BI ca\-file " path"
+The path of a file of certificate authorities that is trusted besides the
+roots of the system when the helper fetches.
+It is an absolute path made of the characters of
+.I name
+and
+.BR / ,
+with no component that is
+.B .
+or
+.BR .. .
+.PP
+A line that has a key it does not know, a key without a value, a value that
+the rules above refuse, or a key that is given twice makes the whole file
+invalid, and the helper stops with an error rather than use part of it.
+.PP
+A release is offered only when it is published (neither a draft nor a
+pre\-release), has a tag that is a plain word, and has the asset together
+with its SHA\-256 digest.
+.SH FILES
+.TP
+.I /etc/installer\-helper.conf
+The settings.
+.SH EXAMPLES
+.PP
+.RS
+.EX
+# take the releases from a mirror, and its archive
+api   https://mirror.example.net/zedbsd/releases.json
+asset zedbsd-system-x86_64.tar
+ca-file /etc/ssl/mirror-ca.pem
+.EE
+.RE
+.SH SEE ALSO
+.BR fetch (1)

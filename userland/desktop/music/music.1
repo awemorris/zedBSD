@@ -1,0 +1,39 @@
+.TH MUSIC 1
+.SH NAME
+music \- music player of the desktop
+.SH SYNOPSIS
+\fBmusic\fR [\fB\-\-width=\fR\fIn\fR] [\fB\-\-height=\fR\fIn\fR] [\fB\-\-timeout\-s=\fR\fIn\fR] [\fIfile\fR]
+.SH DESCRIPTION
+\fBmusic\fR plays the songs of the library, which are the \fB.m4a\fR and \fB.mp4\fR files under the \fBMusic\fR folder of the home directory, found when it starts, with their tags and cover pictures. A \fIfile\fR named on the command line (as \fBfiles\fR does for Open With) is played at once. The view shows the library, the song playing and its controls; a song played to its end goes on to the next. The File menu has Quit Music (\fBCtrl+Q\fR), and the Playback menu has Play or Pause, Next and Previous. If the sound service restarts, the lost stream is opened again for up to 10 seconds. What happens is logged to standard error as \fBMUSIC\fR lines, which are for tests.
+.SH OPTIONS
+.TP
+\fB\-\-width=\fR\fIn\fR, \fB\-\-height=\fR\fIn\fR
+The size of the window (default 1040x680).
+.TP
+\fB\-\-timeout\-s=\fR\fIn\fR
+Close the window after this many seconds, at most 86400. It is for tests.
+.SH ENVIRONMENT
+.TP
+HOME
+The folder of the library is \fBMusic\fR in it (\fB/tmp\fR if \fBHOME\fR is not set).
+.SH EXIT STATUS
+.TP
+0
+The window was closed.
+.TP
+1
+The application could not be started.
+.TP
+2
+The usage was wrong.
+.SH EXAMPLES
+Play a song:
+.RS
+.EX
+music ~/Music/song.m4a
+.EE
+.RE
+.SH SEE ALSO
+.BR videoplayer (1),
+.BR files (1),
+.BR audiod (8)

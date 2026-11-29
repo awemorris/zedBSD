@@ -1,0 +1,47 @@
+.TH FLOCKFILE 3
+.SH NAME
+flockfile, ftrylockfile, funlockfile \- lock a stream
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <stdio.h>
+.PP
+.BI "void flockfile(FILE *" stream );
+.BI "int ftrylockfile(FILE *" stream );
+.BI "void funlockfile(FILE *" stream );
+.fi
+.SH DESCRIPTION
+Every stream has a lock that the stdio functions take while they run.
+These functions let a program hold the lock across several calls, so that the output or input of one thread is not mixed with that of another.
+.PP
+.B flockfile
+waits until the calling thread owns the lock of
+.IR stream .
+The lock is recursive: a thread that already owns it only increments a count.
+.B ftrylockfile
+does the same but does not wait.
+.B funlockfile
+decrements the count and releases the lock when it reaches 0, waking a waiting thread.
+A call by a thread that does not own the lock does nothing.
+.PP
+.B flockfile
+and
+.B funlockfile
+do nothing when
+.I stream
+is a null pointer.
+.SH RETURN VALUE
+.B ftrylockfile
+returns 0 if the lock was acquired, including when the thread already owned it, and \-1 if it could not be acquired or if
+.I stream
+is a null pointer.
+The other functions return no value.
+The functions do not set
+.IR errno .
+.SH STANDARDS
+POSIX.1-2001.
+.SH SEE ALSO
+.BR getc (3),
+.BR putc (3),
+.BR printf (3)

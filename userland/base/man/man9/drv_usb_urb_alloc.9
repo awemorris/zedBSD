@@ -1,0 +1,145 @@
+.TH DRV_USB_URB_ALLOC 9
+.SH NAME
+drv_usb_urb_alloc, drv_usb_urb_free, drv_usb_urb_reserve_sync, drv_usb_urb_reserve_transfer \- make and free transfer requests
+.SH SYNOPSIS
+.nf
+.B #include <drivers/usb/usb.h>
+.PP
+.BI "struct drv_usb_urb *drv_usb_urb_alloc(struct drv_usb_device *" d ,
+.BI "    struct drv_usb_endpoint *" e ", unsigned " iso_count ");"
+.BI "void drv_usb_urb_free(struct drv_usb_urb *" u ");"
+.BI "int drv_usb_urb_reserve_sync(struct drv_usb_urb *" u ", size_t " capacity ");"
+.BI "int drv_usb_urb_reserve_transfer(struct drv_usb_urb *" urb ,
+.BI "    size_t " capacity ");"
+.fi
+.SH DESCRIPTION
+A URB (USB request block) is the request for one transfer on one endpoint.
+It is made once, set up and submitted any number of times
+.RB ( drv_usb_urb_setup (9),
+.BR drv_usb_urb_submit (9)),
+and freed when the driver is done with it.
+A URB is fixed to its device and endpoint for its whole life.
+.PP
+.B drv_usb_urb_alloc
+makes a URB for device
+.I d
+and endpoint
+.IR e .
+An
+.I e
+of
+.B NULL
+means the default control endpoint of the device.
+For an isochronous endpoint,
+.I iso_count
+is the number of packets the URB will carry
+.RB ( drv_usb_urb_setup_isochronous (9));
+for every other endpoint it is 0.
+The URB is idle, and the device cannot be freed until the URB is.
+.PP
+It returns
+.B NULL
+when
+.I d
+is
+.BR NULL ;
+when the device is being disconnected;
+when memory is short;
+and, for an endpoint other than the default one, when the endpoint is not one
+of the active configuration of a configured device, the device is quarantined,
+or the gate that guards the selection of configurations cannot be taken at
+once.
+It allocates memory and so is called from a thread, not from an interrupt
+handler.
+.PP
+.B drv_usb_urb_free
+gives up the caller's hold on the URB.
+It accepts
+.BR NULL .
+Freeing a URB that is still pending does not cancel it: the controller's own
+hold keeps the memory until the transfer ends, and the callback still runs.
+A callback may free its own URB.
+Normally a driver cancels and drains its URBs before it frees them
+.RB ( drv_usb_urb_cancel (9),
+.BR drv_usb_urb_drain (9)).
+.SS Reserving memory in advance
+A transfer made while the system is short of memory, or from a place where
+allocating is not allowed, cannot get the memory it needs at that time.
+The two reservations let a driver have it before it enters that place.
+A reservation can only grow, and only while the URB is idle: neither call
+changes a URB that is pending or still held by the controller, and both fail
+with
+.B EBUSY
+for such a URB.
+Asking for a capacity no greater than the one already held succeeds and does
+nothing.
+.PP
+.B drv_usb_urb_reserve_sync
+reserves a buffer of
+.I capacity
+bytes of the core's, through which the URB's data passes.
+A URB with such a buffer is a synchronous URB: it is set up without a callback
+and no more than
+.I capacity
+bytes (a setup that breaks either rule fails with
+.BR EINVAL ),
+the data of an output transfer is copied to the buffer when the URB is set up,
+the controller reads and writes only that buffer, and the data of an input
+transfer is copied to the caller's buffer by
+.BR drv_usb_urb_wait_reusable (9).
+The caller's memory is therefore never touched by a late completion.
+The synchronous calls of
+.BR drv_usb_control (9)
+make their URBs this way.
+It fails with
+.B EINVAL
+for a
+.B NULL
+URB or an isochronous one, and with
+.B ENOMEM
+when the memory cannot be had.
+.PP
+.B drv_usb_urb_reserve_transfer
+reserves, at once, the core's buffer and the controller's storage for a
+request and its DMA memory, so that submitting the URB allocates nothing.
+It works only with a controller that has
+.BR DRV_USB_HCD_CAP_TRANSFER_RESERVE ;
+otherwise it fails with
+.BR EOPNOTSUPP .
+It fails with
+.B EINVAL
+for a
+.B NULL
+URB or
+.I capacity
+of 0, with
+.B EMSGSIZE
+when
+.I capacity
+exceeds 65536 bytes, with
+.B ENOMEM
+when memory is short, with
+.B EIO
+when the controller gives a buffer that is too small, and with the error of the
+controller if it refuses.
+If it fails, the reservation the URB had before stays.
+After it succeeds, a setup with more than
+.I capacity
+bytes fails with
+.BR EINVAL .
+.PP
+The flag
+.B DRV_USB_URB_RECLAIM_SAFE
+(passed to the setup calls) marks a transfer of at most
+.B DRV_USB_URB_RECLAIM_SAFE_MAX_SIZE
+(8192) bytes that may have to run while the system has no free page to give.
+A controller that has a bounded reserve for this uses preallocated request and
+DMA storage for it, so a driver that sets the flag also reserves with
+.BR drv_usb_urb_reserve_transfer .
+A controller without the capability treats the transfer as any other, so the flag
+alone does not promise that nothing is allocated.
+.SH SEE ALSO
+.BR usb (9),
+.BR drv_usb_urb_setup (9),
+.BR drv_usb_urb_submit (9),
+.BR drv_usb_device_hcd_data (9)

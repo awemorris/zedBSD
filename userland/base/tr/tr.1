@@ -1,0 +1,49 @@
+.TH TR 1
+.SH NAME
+tr \- translate, delete or squeeze characters
+.SH SYNOPSIS
+\fBtr\fR [\fB\-c\fR|\fB\-C\fR] [\fB\-s\fR] \fIstring1\fR \fIstring2\fR
+.br
+\fBtr\fR \fB\-s\fR [\fB\-c\fR|\fB\-C\fR] \fIstring1\fR
+.br
+\fBtr\fR \fB\-d\fR [\fB\-c\fR|\fB\-C\fR] \fIstring1\fR
+.br
+\fBtr\fR \fB\-ds\fR [\fB\-c\fR|\fB\-C\fR] \fIstring1\fR \fIstring2\fR
+.SH DESCRIPTION
+Copy standard input to standard output, translating, deleting or squeezing characters. A string is made of characters, escapes (\fB\e\e\fR, \fB\ea\fR, \fB\eb\fR, \fB\ef\fR, \fB\en\fR, \fB\er\fR, \fB\et\fR, \fB\ev\fR and octal \fB\eooo\fR), ranges (\fBa\-z\fR), classes (\fB[:alpha:]\fR and the others), equivalence classes (\fB[=c=]\fR) and repeats (\fB[x*n]\fR, and \fB[x*]\fR in \fIstring2\fR to fill it to the length of \fIstring1\fR).
+.PP
+Translation maps each character of \fIstring1\fR to the one at the same place in \fIstring2\fR; a shorter \fIstring2\fR is extended with its last character. Deletion removes the characters of \fIstring1\fR. Squeezing replaces each run of a character of the last string given with a single one.
+.PP
+With \fB\-c\fR or \fB\-C\fR the characters not in \fIstring1\fR are used, in byte order.
+.SH OPTIONS
+.TP
+\fB\-c\fR, \fB\-C\fR
+Use the complement of \fIstring1\fR.
+.TP
+\fB\-d\fR
+Delete the characters of \fIstring1\fR.
+.TP
+\fB\-s\fR
+Squeeze runs of the characters of the last string given.
+.TP
+\fB\-t\fR
+Cut \fIstring1\fR to the length of \fIstring2\fR instead of extending \fIstring2\fR.
+.SH EXIT STATUS
+0 on success, nonzero on an error.
+.SH EXAMPLES
+Convert to upper case:
+.RS
+.EX
+tr a\-z A\-Z < in.txt
+.EE
+.RE
+.PP
+Delete carriage returns:
+.RS
+.EX
+tr \-d '\er' < dos.txt
+.EE
+.RE
+.SH SEE ALSO
+.BR sed (1),
+.BR awk (1)

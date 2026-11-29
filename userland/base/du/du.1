@@ -1,0 +1,45 @@
+.TH DU 1
+.SH NAME
+du \- estimate file space usage
+.SH SYNOPSIS
+\fBdu\fR [\fB\-a\fR|\fB\-s\fR] [\fB\-kx\fR] [\fB\-H\fR|\fB\-L\fR] [\fIfile\fR...]
+.SH DESCRIPTION
+For each \fIfile\fR operand, \fB.\fR by default, write the space allocated to it; for a directory, the space of the whole hierarchy under it. Each directory is written after what is below it. Space is in 512\-byte units, or 1024\-byte units with \fB\-k\fR, rounded up. Each line is the number, a tab, and the name.
+.PP
+A file reached more than once, through hard links or followed symbolic links, is counted and written the first time only, for all operands together. A directory met again inside itself is reported as a loop. Symbolic links are not followed, except those on the command line with \fB\-H\fR and all of them with \fB\-L\fR.
+.SH OPTIONS
+.TP
+\fB\-a\fR
+Write a line for every file, not only directories.
+.TP
+\fB\-s\fR
+Write only the total of each operand.
+.TP
+\fB\-k\fR
+Use 1024\-byte units.
+.TP
+\fB\-x\fR
+Stay on the file system of each operand.
+.TP
+\fB\-H\fR
+Follow symbolic links named on the command line.
+.TP
+\fB\-L\fR
+Follow all symbolic links.
+.SH EXIT STATUS
+.TP
+0
+Success.
+.TP
+1
+Some file could not be examined.
+.SH EXAMPLES
+Size of each directory under /usr, in kilobytes:
+.RS
+.EX
+du \-sk /usr/*
+.EE
+.RE
+.SH SEE ALSO
+.BR df (1),
+.BR ls (1)

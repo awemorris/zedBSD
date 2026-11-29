@@ -1,0 +1,166 @@
+.TH HAL_TASK 9
+.SH NAME
+hal_task, hal_task_create_for_init_context, hal_task_create, hal_task_destroy, hal_task_get_current, hal_task_get_space, hal_task_set_private, hal_task_get_private, hal_task_set_tls, hal_task_get_tls, hal_task_transfer \- tasks
+.SH SYNOPSIS
+.nf
+.B #include <hal/hal.h>
+.PP
+.B typedef void *hal_task_t;
+.PP
+.B hal_task_t hal_task_create_for_init_context(void);
+.BI "hal_task_t hal_task_create(hal_space_t " space ", void (*" start ")(void *), void *" arg ,
+.BI "    void *" user_stack_pointer ");"
+.BI "void hal_task_destroy(hal_task_t " t ");"
+.B hal_task_t hal_task_get_current(void);
+.BI "hal_space_t hal_task_get_space(hal_task_t " t ");"
+.BI "void hal_task_set_private(hal_task_t " t ", void *" private_data ");"
+.BI "void *hal_task_get_private(hal_task_t " t ");"
+.BI "void hal_task_set_tls(hal_task_t " t ", uintptr_t " value ");"
+.BI "uintptr_t hal_task_get_tls(hal_task_t " t ");"
+.BI "int hal_task_transfer(hal_task_t " task ", hal_cpu_id_t " target_cpu ");"
+.fi
+.SH DESCRIPTION
+The kernel cannot look at the registers of a processor.
+The HAL presents an execution context as a
+.IR task ,
+and the kernel implements processes, threads and scheduling with tasks and
+spaces
+.RB ( hal_space (9)).
+A task has a kernel stack (32 KiB, allocated with
+.BR kernel_alloc (9)),
+the saved registers and floating-point state, a space, a thread-pointer
+value for user mode, a pointer the kernel may keep in it, and the
+processor on which it is to be resumed.
+A task that is not running is
+.IR inactive ;
+it runs when
+.BR hal_task_context_switch (9)
+selects it.
+.TP
+.B hal_task_create_for_init_context
+Wraps the calling processor's present context (the stack it runs on) as the
+initial task of that processor, in the kernel space, and marks it running
+there.
+Every processor calls it once: the boot processor from the kernel in
+.BR kernel_entry (9),
+each secondary processor from its own HAL bring-up.
+Returns the task, or a null pointer if the record could not be allocated.
+A second call on the same processor stops the system with
+.BR HAL_FATAL .
+.TP
+.B hal_task_create
+Creates an inactive task.
+There are two kinds:
+.RS
+.TP
+A kernel task
+.RI ( space
+is
+.B HAL_SPACE_SYS
+and
+.I user_stack_pointer
+is null).
+When it is switched to it runs
+.IR start ( arg )
+in the kernel with interrupts enabled.
+.I start
+must not return; a return stops the system with
+.BR HAL_FATAL .
+.TP
+A user task
+.RI ( space
+is a user space and
+.I user_stack_pointer
+is not null).
+When it is switched to it enters user mode at the address
+.I start
+with the stack pointer
+.IR user_stack_pointer .
+.I arg
+is not used.
+.RE
+.IP
+Any other combination, a null
+.IR start ,
+or a failure to allocate memory returns a null pointer.
+The new task's processor is the one that created it on x86_64 and processor 0
+on arm64 and riscv64; use
+.B hal_task_transfer
+to change it.
+The space is not owned by the task.
+.TP
+.B hal_task_destroy
+Destroys an inactive task and frees its kernel stack.
+A null task is ignored.
+A task that is running on any processor stops the system with
+.BR HAL_FATAL .
+The task's space is not destroyed.
+.TP
+.B hal_task_get_current
+Returns the task running on the calling processor.
+.TP
+.B hal_task_get_space
+Returns the space of the task, or
+.B HAL_SPACE_SYS
+for a kernel task or a null task.
+.TP
+.B hal_task_set_private
+Stores a pointer in the task, an opaque link for the kernel.
+The HAL keeps it and never dereferences it.
+A null task is ignored.
+.TP
+.B hal_task_get_private
+Returns what
+.B hal_task_set_private
+stored, or null for a null task or if nothing was stored.
+.TP
+.B hal_task_set_tls
+Sets the user's thread-local-storage base of the task: the FS base on
+x86_64, TPIDR_EL0 on arm64 and the thread pointer (x4) in the saved user
+registers on riscv64.
+For the running task the new value takes effect at once on x86_64 and
+arm64.
+.TP
+.B hal_task_get_tls
+Returns the value, reading it from the processor for the running task on
+x86_64.
+Returns 0 for a null task.
+.TP
+.B hal_task_transfer
+Moves an inactive task to another processor: it is resumed there by the
+next
+.BR hal_task_context_switch (9)
+on that processor, and cannot be resumed on any other.
+The call returns
+.B HAL_OK
+or one of the errors below.
+.SH RETURN VALUES
+.B hal_task_transfer
+returns
+.B HAL_OK
+on success.
+The other functions return the values described above.
+.SH ERRORS
+.B hal_task_transfer
+fails with:
+.TP
+.B HAL_ERR_INVALID
+.I task
+is null or
+.I target_cpu
+does not exist.
+.TP
+.B HAL_ERR_BUSY
+The task is running (its stack is in use).
+A task that was just switched away from is still marked running until the
+arriving context has left its stack, so the call can fail for a moment.
+On x86_64 also when the task owns the wait for an interrupt line.
+.TP
+.B HAL_ERR_STATE
+The target processor is not online.
+.SH SEE ALSO
+.BR hal (9),
+.BR hal_task_context_switch (9),
+.BR hal_task_fork_current (9),
+.BR hal_space (9),
+.BR hal_cpu (9)

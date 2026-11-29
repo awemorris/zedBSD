@@ -1,0 +1,77 @@
+.TH DRV_USB_URB_STATUS 9
+.SH NAME
+drv_usb_urb_status, drv_usb_urb_actual_length, drv_usb_urb_buffer, drv_usb_urb_length, drv_usb_urb_flags, drv_usb_urb_control_request, drv_usb_urb_device, drv_usb_urb_endpoint \- read a URB
+.SH SYNOPSIS
+.nf
+.B #include <drivers/usb/usb.h>
+.PP
+.BI "enum drv_usb_urb_status drv_usb_urb_status(const struct drv_usb_urb *" u ");"
+.BI "size_t drv_usb_urb_actual_length(const struct drv_usb_urb *" u ");"
+.BI "void *drv_usb_urb_buffer(const struct drv_usb_urb *" u ");"
+.BI "size_t drv_usb_urb_length(const struct drv_usb_urb *" u ");"
+.BI "unsigned drv_usb_urb_flags(const struct drv_usb_urb *" u ");"
+.BI "const struct drv_usb_control_request *drv_usb_urb_control_request("
+.BI "    const struct drv_usb_urb *" u ");"
+.BI "struct drv_usb_device *drv_usb_urb_device(const struct drv_usb_urb *" u ");"
+.BI "struct drv_usb_endpoint *drv_usb_urb_endpoint(const struct drv_usb_urb *" u ");"
+.fi
+.SH DESCRIPTION
+These functions read the state of a URB.
+They take no lock and do not sleep, and may be called from a callback, from
+an interrupt handler and from a host controller driver.
+.TP
+.B drv_usb_urb_status
+The status: idle before submission and after a failed submission, pending
+while the transfer runs, then one of the terminal statuses (see
+.BR usb (9)).
+It is read with acquire ordering, so a caller that sees a terminal status also
+sees the count of bytes and the data that an input transfer stored.
+For a
+.B NULL
+URB it is
+.BR DRV_USB_URB_IO_ERROR .
+.TP
+.B drv_usb_urb_actual_length
+The number of bytes that moved: 0 while the URB is pending, and for a
+.B NULL
+URB; afterwards the count the controller gave to
+.BR drv_usb_hcd_complete (9),
+at most the URB's length.
+.TP
+.B drv_usb_urb_buffer
+The buffer the transfer uses: the one given to
+.BR drv_usb_urb_setup (9),
+or the staging buffer of the core's if the URB has one; for an isochronous
+URB the buffer that the packets divide.
+A host controller driver uses this one.
+.TP
+.B drv_usb_urb_length
+The size in bytes given to
+.BR drv_usb_urb_setup (9).
+.TP
+.B drv_usb_urb_flags
+The flags given to the setup call.
+.TP
+.B drv_usb_urb_control_request
+The setup packet of a control URB; for a URB of another endpoint,
+.BR NULL .
+.TP
+.B drv_usb_urb_device
+The device the URB was made for.
+.TP
+.B drv_usb_urb_endpoint
+The endpoint it was made for: for a URB made with no endpoint, the device's
+default control endpoint.
+.PP
+Each accessor returns 0 or
+.B NULL
+for a
+.B NULL
+URB, apart from
+.BR drv_usb_urb_status .
+.SH SEE ALSO
+.BR usb (9),
+.BR drv_usb_urb_alloc (9),
+.BR drv_usb_urb_setup (9),
+.BR drv_usb_urb_submit (9),
+.BR drv_usb_hcd_register (9)

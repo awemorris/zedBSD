@@ -1,0 +1,157 @@
+.TH HAL_SPACE_PROT 9
+.SH NAME
+hal_space_prot, hal_space_prot_query, hal_space_query, hal_space_clear_flags \- change and inspect the protection of user pages
+.SH SYNOPSIS
+.nf
+.B #include <hal/hal.h>
+.PP
+.BI "int hal_space_prot(hal_space_t " space ", void *" vaddr ", size_t " size ", uint32_t " attr ");"
+.BI "int hal_space_prot_query(hal_space_t " space ", void *" vaddr ", size_t " size ", uint32_t " attr ,
+.BI "    uint32_t *" flags ");"
+.BI "int hal_space_query(hal_space_t " space ", void *" vaddr ", uint32_t *" flags ");"
+.BI "int hal_space_clear_flags(hal_space_t " space ", void *" vaddr ", uint32_t " flags ");"
+.fi
+.SH DESCRIPTION
+All four act on a user space; the kernel half
+.RB ( HAL_SPACE_SYS )
+is refused.
+Addresses are page aligned and sizes are multiples of the page size.
+.TP
+.B hal_space_prot
+Changes the protection of the mapped range
+.I vaddr
+to
+.IR vaddr + size
+to
+.IR attr ,
+and completes any required TLB synchronization.
+It is
+.B hal_space_prot_query
+without the report.
+.TP
+.B hal_space_prot_query
+Changes the protection as
+.B hal_space_prot
+does and reports whether the pages were accessed or written.
+The HAL publishes the change atomically, completes every required
+TLB invalidation on the other processors, and only then reports the
+accessed and dirty state recorded by the old translations.
+In particular, removing
+.B HAL_SPACE_WRITE
+observes the stores made through stale TLB entries before the invalidation was
+acknowledged.
+A caller may therefore use the operation as the write-revoke boundary
+before it writes a page back.
+.IP
+Every page of the range must be mapped.
+.I attr
+is the OR of
+.B HAL_SPACE_*
+and names at least one of
+.BR HAL_SPACE_READ ,
+.B HAL_SPACE_WRITE
+and
+.BR HAL_SPACE_EXEC .
+A page keeps its device classification and cache policy: a protection change
+cannot make device memory cached or executable, or make RAM a device page.
+The arm64 and riscv64 ports refuse
+.B HAL_SPACE_WRITE
+together with
+.BR HAL_SPACE_EXEC .
+.IP
+.I flags
+may be null if no report is wanted; otherwise it receives the OR of
+.B HAL_SPACE_PAGE_PRESENT
+(the pages are all mapped) with
+.B HAL_SPACE_PAGE_ACCESSED
+and
+.BR HAL_SPACE_PAGE_DIRTY ,
+which are set if any page of the range was accessed or written.
+The state is not cleared;
+.B hal_space_clear_flags
+clears it.
+.IP
+The x86_64 port reports the accessed and dirty bits of the hardware.
+The arm64 and riscv64 ports do not read them: a mapped page counts as
+accessed, and a page counts as dirty while it is writable, or has been
+since it was last cleaned.
+.TP
+.B hal_space_query
+Stores in
+.I *flags
+the OR of the
+.B HAL_SPACE_PAGE_
+flags of the one page at
+.IR vaddr :
+the value is 0 if the page is not mapped.
+Nothing is changed and no TLB is invalidated.
+The accessed and dirty bits are reported as for
+.BR hal_space_prot_query .
+.TP
+.B hal_space_clear_flags
+Clears the accessed or the dirty state, or both, of one mapped user page
+.IR vaddr .
+.I flags
+is the OR of
+.B HAL_SPACE_PAGE_ACCESSED
+and
+.B HAL_SPACE_PAGE_DIRTY
+to clear; the translations of the page are then invalidated on the
+processors that may hold them.
+.IP
+The x86_64 port clears the hardware bits as asked.
+The arm64 and riscv64 port track no access, so clearing
+.B HAL_SPACE_PAGE_ACCESSED
+does nothing there, and they clear
+.B HAL_SPACE_PAGE_DIRTY
+only when the page is no longer writable, since a writable page may be
+written at any moment; otherwise the page stays dirty and
+.B HAL_OK
+is still returned.
+.SH RETURN VALUES
+.B HAL_OK
+on success.
+.SH ERRORS
+.TP
+.B HAL_ERR_INVALID
+.I space
+is null; the address or size is not page aligned or the range is outside
+user space; a page of the range is not mapped (for
+.B hal_space_prot
+and
+.BR hal_space_prot_query ,
+and for
+.BR hal_space_clear_flags );
+no access attribute is given;
+.I flags
+is null for
+.BR hal_space_query ;
+or
+.I flags
+for
+.B hal_space_clear_flags
+has a bit other than the two.
+.TP
+.B HAL_ERR_UNSUPPORTED
+.BR hal_space_prot ,
+.BR hal_space_prot_query :
+the port cannot give those pages the attributes (for example executing a
+page of the riscv64 uncached view).
+On x86_64 a refusal because of the page's device classification is reported
+as
+.B HAL_ERR_INVALID
+or
+.BR HAL_ERR_UNSUPPORTED ,
+as for
+.BR hal_space_map (9).
+.TP
+.B HAL_ERR_STATE
+The space is not live or is being destroyed.
+.PP
+The errors of
+.B hal_space_prot_query
+are found before any page of the range is changed.
+.SH SEE ALSO
+.BR hal_space (9),
+.BR hal_space_map (9),
+.BR hal_space_flush_tlb (9)

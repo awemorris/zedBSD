@@ -20,8 +20,9 @@
  * (CONFIG_DRIVER_RPI5_FAN, on by default), start then too.  The external
  * PCIe port of the M.2 HATs starts after RP1 when config.txt enables it,
  * and the NVMe drive behind it is published once interrupts are on.  The V3D render
- * engine, when the build has its driver (CONFIG_DRIVER_BCM2712_GPU, off by
- * default), is found then and waits for root to start it.  The HDMI audio,
+ * engine, when the build has its driver (CONFIG_DRIVER_RPI5_GPU, on by
+ * default), is found then and starts, unless rpi5gpu.start=hold holds it
+ * for root to start.  The HDMI audio,
  * when the build has its driver (CONFIG_DRIVER_RPI5_HDMI_AUDIO, off by
  * default), is looked for after it.
  */

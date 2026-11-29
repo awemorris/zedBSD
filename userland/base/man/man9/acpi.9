@@ -1,0 +1,400 @@
+.TH ACPI 9
+.SH NAME
+acpi \- the ACPI namespace and AML interpreter interface for drivers
+.SH SYNOPSIS
+.nf
+.B #include <drivers/acpi/acpi.h>
+.fi
+.SH DESCRIPTION
+ACPI is the way firmware describes the devices, the power control and the
+events of a PC to the operating system.
+Firmware supplies tables; the most important of them, the DSDT and the SSDTs,
+hold programs in AML, the ACPI machine language.
+The kernel runs an AML interpreter that loads those tables into one
+namespace, a tree of named objects, and evaluates the control methods that
+the objects hold.
+The functions of
+.I <drivers/acpi/acpi.h>
+are the interface of that interpreter and of the ACPI event, sleep and power
+support around it.
+A driver uses them to find a device in the namespace, read what firmware
+says about it (its identifiers, its resources, its status), call its control
+methods, and receive its notifications.
+.PP
+The functions fall into these groups, each described in the page named.
+.TP
+Starting the interpreter
+.BR drv_acpi_attach (9)
+(the whole start-up, its steps, and starting over in a test);
+.BR drv_acpi_table_lookup (9)
+(the tables that the firmware lists).
+.TP
+Finding nodes
+.BR drv_acpi_lookup (9)
+(path lookup, the root, walking the tree, a node's path and type).
+.TP
+Evaluating
+.BR drv_acpi_evaluate (9)
+and the objects it takes and returns:
+.BR drv_acpi_object_integer_new (9)
+(making and releasing objects),
+.BR drv_acpi_object_type (9)
+(reading them).
+.TP
+Hooks into the interpreter
+.BR drv_acpi_region_install (9)
+(address space handlers),
+.BR drv_acpi_notify_install (9),
+.BR drv_acpi_run_locked (9).
+.TP
+Resources
+.BR drv_acpi_resources_walk (9)
+(a device's I/O ranges, memory ranges, interrupts and bus connections, and
+those of the PCI host bridges and the motherboard).
+.TP
+Events
+.BR drv_acpi_events_init (9)
+(the SCI),
+.BR drv_acpi_fixed_event_install (9)
+(fixed events and GPEs),
+.BR drv_acpi_events_sleep_begin (9)
+(masking events for a sleep).
+.TP
+Power and sleep
+.BR drv_acpi_poweroff (9)
+(soft off and reset),
+.BR drv_acpi_device_power_set (9)
+(device power states and wake),
+.BR drv_acpi_lps0_attach (9)
+(S0 idle).
+.TP
+Platform devices
+.BR drv_acpi_global_lock_attach (9),
+.BR drv_acpi_ec_attach (9)
+(the embedded controller),
+.BR drv_acpi_power_attach (9)
+(the lid, the AC adapter, batteries, buttons, thermal sensors, and the power
+of PCI functions).
+.PP
+Most drivers need only the functions that find nodes, evaluate objects and
+decode resources.
+The kernel itself starts the interpreter and the services around it;
+a driver is attached after that, and finds its device with
+.BR drv_acpi_walk (9)
+or
+.BR drv_acpi_lookup (9).
+.SS Errors
+A function that returns
+.I int
+returns 0 on success and a positive error number from
+.I <uapi/errno.h>
+on failure.
+It never returns a negative value of its own; the walk functions report
+the negative value that a visitor stopped the walk with.
+A function that returns a pointer returns
+.B NULL
+when it has nothing to return or could not allocate, as its page says.
+Where a function reports an error, the pages list the values that the
+function itself produces.
+An evaluation can fail with any error that the AML it runs causes
+(for instance an operation region whose handler fails, or a method that
+used an object of the wrong type), so a caller treats an error it has not
+listed as a failure of the firmware's code and does not rely on its value.
+.PP
+A function that gives a result through a pointer argument writes it only on
+success, except where its page says otherwise.
+.SS Context
+Unless a page says otherwise, a function may be called only from thread
+context, without a spin lock held and with interrupts enabled.
+A function that evaluates AML, or that changes what the interpreter reads,
+enters the interpreter: it takes the interpreter lock, a mutex that
+serializes every use of the namespace and every run of AML.
+It waits for another thread that is inside the interpreter, and so may sleep.
+AML that sleeps, or waits for a mutex or an event, lets the lock go while it
+waits, so another thread may run AML meanwhile.
+Entries nest: a call made while the calling thread already holds the lock
+(from AML that calls into a driver, or from the work of
+.BR drv_acpi_run_locked (9))
+joins the entry that is running instead of waiting for the lock.
+.PP
+The functions that look at the namespace without running AML
+.RB ( drv_acpi_root ,
+.BR drv_acpi_lookup ,
+.BR drv_acpi_walk ,
+.BR drv_acpi_node_path ,
+.BR drv_acpi_node_type )
+and the functions that read an object do not enter the interpreter.
+The namespace changes while tables load and while AML creates names or loads
+another table, and the walk functions do not stop it from changing.
+.PP
+The only function made to be called from an interrupt is
+.BR drv_acpi_sci_interrupt (9).
+.SS Paths
+A node is named by a path in text.
+A path is made of segments of up to four characters, separated by dots.
+A segment shorter than four characters is padded with underscores, so
+.B PCI
+and
+.B PCI_
+name the same segment.
+A path that begins with
+.B \e
+starts at the root of the namespace; a path that begins with one or more
+.B ^
+starts that many levels above the scope it is given; any other path starts at
+the scope.
+The functions that take a path never search toward the root for a name that
+is not found below the scope.
+.BR drv_acpi_node_path (9)
+writes the path of a node with every segment four characters long, such as
+.BR \e_SB_.PCI0 .
+.SS Objects
+An object is a value or a named thing of the namespace: an integer, a string,
+a buffer, a package (an array of objects), a device, a method, a field, and
+so on.
+It is described to a driver by the opaque type
+.BR "struct drv_acpi_object" ;
+a node of the namespace by
+.BR "struct drv_acpi_node" ,
+also opaque, and valid for as long as the namespace stands.
+An object is reference counted.
+Every function that returns an object hands the caller one reference, which
+the caller gives back with
+.BR drv_acpi_object_release (9).
+A function that only reports a part of an object (a package element, the
+text of a string) adds no reference and the part is valid only while the
+caller holds the object it came from.
+.PP
+The type of an object is a value of
+.BR "enum drv_acpi_type" :
+.TP
+.B DRV_ACPI_TYPE_UNINITIALIZED
+0.
+The object has no value.
+This is also what the type functions report for a missing object or node.
+.TP
+.B DRV_ACPI_TYPE_INTEGER, DRV_ACPI_TYPE_STRING, DRV_ACPI_TYPE_BUFFER, DRV_ACPI_TYPE_PACKAGE
+1 to 4.
+The data types.
+.TP
+.B DRV_ACPI_TYPE_FIELD_UNIT, DRV_ACPI_TYPE_BUFFER_FIELD
+5 and 14.
+A field of an operation region and a field of a buffer; reading one gives its
+value as an integer or a buffer.
+.TP
+.B DRV_ACPI_TYPE_DEVICE, DRV_ACPI_TYPE_EVENT, DRV_ACPI_TYPE_METHOD, DRV_ACPI_TYPE_MUTEX, DRV_ACPI_TYPE_REGION, DRV_ACPI_TYPE_POWER_RESOURCE, DRV_ACPI_TYPE_PROCESSOR, DRV_ACPI_TYPE_THERMAL_ZONE
+6 to 13.
+The kinds of named object.
+.TP
+.B DRV_ACPI_TYPE_DDB_HANDLE, DRV_ACPI_TYPE_DEBUG
+15 and 16.
+A handle for a loaded table and the debug object.
+.TP
+.B DRV_ACPI_TYPE_SCOPE, DRV_ACPI_TYPE_REFERENCE, DRV_ACPI_TYPE_ALIAS
+32 to 34.
+Kinds that the AML operator that reports an object's type folds into one of
+the others (a scope, a reference, an alias), or that live only inside the
+interpreter.
+.PP
+The numbers 0 to 16 are the ones that AML's ObjectType operator reports.
+.SS Address spaces
+An operation region is a range of some address space that AML reads and
+writes through fields.
+The address spaces are the values of
+.BR "enum drv_acpi_space" :
+.BR DRV_ACPI_SPACE_SYSTEM_MEMORY " (0), " DRV_ACPI_SPACE_SYSTEM_IO " (1),"
+.BR DRV_ACPI_SPACE_PCI_CONFIG " (2), " DRV_ACPI_SPACE_EMBEDDED_CONTROL " (3),"
+.BR DRV_ACPI_SPACE_SMBUS " (4), " DRV_ACPI_SPACE_SYSTEM_CMOS " (5),"
+.BR DRV_ACPI_SPACE_PCI_BAR_TARGET " (6), " DRV_ACPI_SPACE_IPMI " (7),"
+.BR DRV_ACPI_SPACE_GPIO " (8), " DRV_ACPI_SPACE_GENERIC_SERIAL_BUS " (9),"
+.BR DRV_ACPI_SPACE_PCC " (10), " DRV_ACPI_SPACE_PRM " (11),"
+and
+.B DRV_ACPI_SPACE_COUNT
+(12), which is the number of spaces and not a space.
+The kernel installs the handlers of the first three and the embedded
+controller driver installs that of the fourth; a driver for another space
+installs its own with
+.BR drv_acpi_region_install (9).
+A region of a space with no handler fails every access.
+.SS Resources
+.BR drv_acpi_resources_walk (9)
+and its relatives decode a resource template into
+.BR "struct drv_acpi_resource" ,
+one structure for each resource, and call a visitor with it:
+.PP
+.RS
+.EX
+struct drv_acpi_resource {
+        enum drv_acpi_resource_kind kind;
+        uint64_t base;
+        uint64_t length;
+        uint8_t descriptor;
+        uint8_t writable;
+        uint8_t producer;
+        uint8_t level;
+        uint8_t active_low;
+        uint8_t shared;
+        uint8_t wake;
+        uint8_t ten_bit;
+        uint32_t speed;
+        char source[DRV_ACPI_RESOURCE_SOURCE_MAX];
+};
+.EE
+.RE
+.PP
+.I kind
+is one of
+.B DRV_ACPI_RESOURCE_IO
+(1),
+.B DRV_ACPI_RESOURCE_MEMORY
+(2),
+.B DRV_ACPI_RESOURCE_IRQ
+(3),
+.B DRV_ACPI_RESOURCE_I2C
+(4) and
+.B DRV_ACPI_RESOURCE_GPIO_INT
+(5).
+The other fields mean the following; a field that a kind does not use is 0.
+.TP
+.I base
+For an I/O or memory range, the lowest address of the range: the minimum
+address that the descriptor gives, with no translation added for an address
+space descriptor.
+For an interrupt, the interrupt number.
+For an I2C connection, the address of the device on its bus.
+For a GPIO interrupt connection, its first pin.
+.TP
+.I length
+For an I/O or memory range, its size in bytes.
+For an interrupt, 1.
+For an I2C connection, 1.
+For a GPIO interrupt connection, the number of pins.
+.TP
+.I descriptor
+The tag byte of the descriptor in the template that the resource came from
+(for example 0x47 an I/O port descriptor, 0x86 a fixed 32-bit memory range),
+for a driver that cares which form the firmware used.
+.TP
+.I writable
+Nonzero for a memory range that may be written.
+.TP
+.I producer
+Nonzero for a resource that the device gives to its children instead of
+using it itself.
+.TP
+.IR level ", " active_low ", " shared
+For an interrupt (including a GPIO interrupt connection): nonzero when it is
+level triggered, when it is active low, and when it is shared.
+.TP
+.I wake
+For a GPIO interrupt connection, nonzero when the interrupt can wake the
+machine.
+.TP
+.IR ten_bit ", " speed
+For an I2C connection, nonzero when the device address has ten bits, and the
+speed of the connection in hertz.
+.TP
+.I source
+For an I2C connection and a GPIO interrupt connection, the path of the bus
+controller or of the GPIO controller, a string that is always terminated and is cut short when the path does not
+fit in
+.B DRV_ACPI_RESOURCE_SOURCE_MAX
+(64) bytes with its terminating NUL.
+It is the empty string for the other kinds.
+.SS Device power states
+.B "enum drv_acpi_device_state"
+names the power states that a device's _PSx methods and _PRx power resources
+give:
+.BR DRV_ACPI_D0 " (0), " DRV_ACPI_D1 " (1), " DRV_ACPI_D2 " (2),"
+.BR DRV_ACPI_D3_HOT " (3) and " DRV_ACPI_D3_COLD " (4)."
+D3hot keeps the power resources that _PR3 names on; D3cold turns every power
+resource of the device off.
+.SS Fixed events and GPEs
+The fixed events of the PM1 registers are the values of
+.BR "enum drv_acpi_fixed_event" ;
+each number is the event's bit in PM1_STS and PM1_EN:
+.BR DRV_ACPI_EVENT_TIMER " (0), " DRV_ACPI_EVENT_GLOBAL_LOCK " (5),"
+.BR DRV_ACPI_EVENT_POWER_BUTTON " (8), " DRV_ACPI_EVENT_SLEEP_BUTTON " (9) and"
+.BR DRV_ACPI_EVENT_RTC " (10)."
+A general-purpose event (GPE) is named by a number, the index of its bit in
+the GPE blocks; the interpreter handles GPE numbers below 256.
+.B DRV_ACPI_GPE_NONE
+(0xffffffff) is the value that the sleep functions report when no GPE fired
+during a sleep.
+.SS Callbacks
+Where the interface calls into a driver it uses these function types.
+Each is called with the argument pointer that the driver gave with the
+callback.
+.TP
+.B drv_acpi_walk_visitor_t
+.I int (*)(struct drv_acpi_node *node, unsigned depth, void *argument)
+.br
+Called for each node of a walk; see
+.BR drv_acpi_walk (9).
+.TP
+.B drv_acpi_resource_visitor_t
+.I int (*)(const struct drv_acpi_resource *resource, void *argument)
+.br
+Called for each resource of a template; see
+.BR drv_acpi_resources_walk (9).
+.TP
+.B drv_acpi_region_handler_t
+.I int (*)(const struct drv_acpi_region_access *access, uint64_t *value, void *argument)
+.br
+Makes one access to an address space; see
+.BR drv_acpi_region_install (9).
+.TP
+.B drv_acpi_notify_handler_t
+.I void (*)(struct drv_acpi_node *node, uint32_t value, void *argument)
+.br
+Receives a Notify; see
+.BR drv_acpi_notify_install (9).
+.TP
+.B drv_acpi_locked_work_t
+.I int (*)(void *argument)
+.br
+The work of
+.BR drv_acpi_run_locked (9).
+.TP
+.B drv_acpi_fixed_handler_t
+.I void (*)(enum drv_acpi_fixed_event event, void *argument)
+.br
+Handles a fixed event; see
+.BR drv_acpi_fixed_event_install (9).
+.TP
+.B drv_acpi_gpe_handler_t
+.I void (*)(unsigned gpe, void *argument)
+.br
+Handles a GPE; see
+.BR drv_acpi_fixed_event_install (9).
+.SH FILES
+.TP
+.I include/drivers/acpi/acpi.h
+The declarations.
+.TP
+.I src/drivers/acpi/
+The interpreter (files whose names begin with
+.IR aml\- ),
+and the table finder, the events, the sleep and power support, and the
+platform device drivers (files whose names begin with
+.IR acpi\- ).
+.SH SEE ALSO
+.BR drv_acpi_attach (9),
+.BR drv_acpi_table_lookup (9),
+.BR drv_acpi_lookup (9),
+.BR drv_acpi_evaluate (9),
+.BR drv_acpi_object_integer_new (9),
+.BR drv_acpi_object_type (9),
+.BR drv_acpi_region_install (9),
+.BR drv_acpi_notify_install (9),
+.BR drv_acpi_run_locked (9),
+.BR drv_acpi_resources_walk (9),
+.BR drv_acpi_events_init (9),
+.BR drv_acpi_fixed_event_install (9),
+.BR drv_acpi_events_sleep_begin (9),
+.BR drv_acpi_poweroff (9),
+.BR drv_acpi_device_power_set (9),
+.BR drv_acpi_lps0_attach (9),
+.BR drv_acpi_global_lock_attach (9),
+.BR drv_acpi_ec_attach (9),
+.BR drv_acpi_power_attach (9)

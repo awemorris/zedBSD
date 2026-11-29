@@ -1,0 +1,148 @@
+.TH IFCONFIG 8
+.SH NAME
+ifconfig \- show and configure network interfaces
+.SH SYNOPSIS
+.B ifconfig
+.RB [ \-a ]
+.br
+.B ifconfig
+.I interface
+.br
+.B ifconfig
+.I interface
+.RB { up | down }
+.br
+.B ifconfig
+.I interface
+.B inet
+.IR address / prefix
+.br
+.B ifconfig
+.I interface
+.B inet
+.I address
+.B netmask
+.I mask
+.br
+.B ifconfig
+.I interface
+.B broadcast
+.I address
+.br
+.B ifconfig
+.I interface
+.B inet6
+.IR address [/ prefix ]
+.br
+.B ifconfig
+.I interface
+.B \-inet6
+.IR address [/ prefix ]
+.br
+.B ifconfig
+.I interface
+.B ipv6
+.RB { on | off }
+.br
+.B ifconfig
+.I interface
+.B mtu
+.RI { size | default }
+.SH DESCRIPTION
+.B ifconfig
+shows the state of the network interfaces and changes their addresses and
+flags.
+It talks to the kernel with the interface ioctls on a datagram socket.
+.PP
+With no operand, or with
+.BR \-a ,
+every interface is shown.
+With only an
+.I interface
+operand, that interface is shown.
+.PP
+The display of an interface has these lines: the name, the flags
+(of
+.BR UP ,
+.BR RUNNING ,
+.BR BROADCAST ,
+.BR MULTICAST
+that are set, followed by the flag word in hexadecimal) and the MTU;
+the IPv4 address, netmask and broadcast address if an address is set;
+any IPv6 addresses;
+the Ethernet address;
+the link speed in Mbps as the driver reported it (not shown for a
+loopback interface), or
+.B unknown
+if the driver has not;
+and the counters of received and transmitted packets, bytes, errors and
+drops.
+.SH OPERANDS
+.TP
+.BR up ", " down
+Set or clear the
+.B UP
+flag of the interface.
+.TP
+.BI inet " address" / prefix
+Set the IPv4 address, with the prefix length, and from it the netmask and
+the broadcast address.
+.TP
+.BI inet " address " netmask " mask"
+Set the IPv4 address with a dotted-quad netmask; the broadcast address
+is derived from them.
+.TP
+.BI broadcast " address"
+Set the broadcast address.
+.TP
+.BI inet6 " address" [/ prefix ]
+Add an IPv6 address.
+It has no end to its lifetimes.
+.TP
+.BI \-inet6 " address" [/ prefix ]
+Remove an IPv6 address.
+.TP
+.BR "ipv6 on" ", " "ipv6 off"
+Turn IPv6 on the interface on or off.
+Turning it off removes the interface's IPv6 addresses.
+.TP
+.BI mtu " size"
+Set the MTU, a number from 1 to 65535.
+The kernel refuses a value below 1280 or above the interface's limit, and
+some drivers need the interface down first.
+.TP
+.B mtu default
+Return the MTU to the interface's own value.
+.SH EXIT STATUS
+.TP
+.B 0
+Success.
+.TP
+.B 1
+The request failed; the reason is written to standard output.
+.TP
+.B 2
+The command line was invalid, or the MTU was not a number in range.
+.SH EXAMPLES
+Show all interfaces:
+.PP
+.RS
+.EX
+ifconfig \-a
+.EE
+.RE
+.PP
+Give an interface an address and bring it up:
+.PP
+.RS
+.EX
+ifconfig en0 inet 192.0.2.10/24
+ifconfig en0 up
+.EE
+.RE
+.SH SEE ALSO
+.BR route (8),
+.BR dhcpc (8),
+.BR networkd (8),
+.BR net (8),
+.BR ping (1)

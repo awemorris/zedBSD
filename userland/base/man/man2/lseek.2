@@ -1,0 +1,105 @@
+.TH LSEEK 2
+.SH NAME
+lseek \- reposition the file offset of a descriptor
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <unistd.h>
+.PP
+.BI "off_t lseek(int " fd ", off_t " off ", int " whence );
+.fi
+.SH DESCRIPTION
+.B lseek
+changes the file offset of the open file description referred to by
+.I fd
+and returns the new offset.
+The new offset is computed from
+.I off
+and a base chosen by
+.IR whence :
+.TP
+.B SEEK_SET
+The base is the start of the file.
+.TP
+.B SEEK_CUR
+The base is the current offset.
+.TP
+.B SEEK_END
+The base is the end of the file.
+.TP
+.B SEEK_DATA
+Returns
+.I off
+unchanged and sets the offset to it.
+.TP
+.B SEEK_HOLE
+Sets the offset to the end of the file and returns it.
+.PP
+.I off
+may be negative, but the resulting offset must not be.
+.B SEEK_DATA
+and
+.B SEEK_HOLE
+work only on regular files.
+.PP
+For a directory, seeking to offset 0 with
+.B SEEK_SET
+rewinds the directory so that its entries are read again from the start.
+Changing the offset also discards any read-ahead state kept for the descriptor.
+.SH RETURN VALUE
+On success, the new offset, in bytes from the start of the file, is returned.
+On failure,
+.B (off_t)\-1
+is returned and
+.I errno
+is set.
+.SH ERRORS
+.TP
+.B EBADF
+.I fd
+is not an open descriptor.
+.TP
+.B EINVAL
+.I whence
+is not one of the values above, the resulting offset would be negative, or
+.B SEEK_DATA
+or
+.B SEEK_HOLE
+was used on something other than a regular file.
+.TP
+.B ENXIO
+.B SEEK_DATA
+or
+.B SEEK_HOLE
+was given an
+.I off
+that is negative or not less than the file size.
+.TP
+.B EOVERFLOW
+The resulting offset does not fit in
+.BR off_t .
+.TP
+.B ESPIPE
+.I fd
+refers to something that cannot seek, such as a pipe or a socket.
+.PP
+Devices and other objects with their own seek operation may return further
+errors.
+.SH STANDARDS
+POSIX.1-2008.
+.B SEEK_DATA
+and
+.B SEEK_HOLE
+are from POSIX.1-2024.
+.SH NOTES
+Files are treated as dense:
+.B SEEK_DATA
+never skips ahead, and
+.B SEEK_HOLE
+always reports the end of the file, whether or not the file has holes.
+.SH SEE ALSO
+.BR open (2),
+.BR read (2),
+.BR write (2),
+.BR dup (2)

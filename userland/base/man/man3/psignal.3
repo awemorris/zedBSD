@@ -1,0 +1,54 @@
+.TH PSIGNAL 3
+.SH NAME
+psignal, psiginfo \- print a message about a signal
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <signal.h>
+.PP
+.BI "void psignal(int " sig ", const char *" prefix );
+.BI "void psiginfo(const siginfo_t *" info ", const char *" prefix );
+.fi
+.SH DESCRIPTION
+.B psignal
+writes a line to the standard error stream: the string
+.IR prefix ,
+a colon and a space, the description of the signal
+.IR sig ,
+and a newline.
+If
+.I prefix
+is a null pointer or empty, only the description and the newline are written.
+The description is the same string that
+.BR strsignal (3)
+returns, for example
+.B Hangup
+or
+.BR "Segmentation fault" ;
+an unknown number gives
+.BR "Unknown signal" .
+The text is fixed and is not translated.
+.PP
+.B psiginfo
+does the same for the signal number
+.I info\->si_signo
+of the structure.
+Other members of the structure, such as the code or the sending process, are
+not printed.
+If
+.I info
+is a null pointer,
+.B psiginfo
+sets
+.I errno
+to
+.B EINVAL
+and prints nothing.
+.SH RETURN VALUE
+These functions return no value.
+.SH STANDARDS
+POSIX.1-2008.
+.SH SEE ALSO
+.BR perror (3),
+.BR strsignal (3)

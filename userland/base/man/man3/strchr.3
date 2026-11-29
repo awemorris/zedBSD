@@ -1,0 +1,84 @@
+.TH STRCHR 3
+.SH NAME
+strchr, strrchr, strchrnul, index, rindex \- find a byte in a string
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <string.h>
+.PP
+.BI "char *strchr(const char *" string ", int " character );
+.BI "char *strrchr(const char *" string ", int " character );
+.BI "char *strchrnul(const char *" string ", int " character );
+.PP
+.B #include <strings.h>
+.PP
+.BI "char *index(const char *" string ", int " character );
+.BI "char *rindex(const char *" string ", int " character );
+.fi
+.SH DESCRIPTION
+.B strchr
+searches
+.I string
+from the start for the first byte equal to
+.IR character ,
+which is converted to a
+.BR char .
+The terminating NUL byte is part of the string, so
+.B strchr(string, 0)
+finds it.
+.PP
+.B strrchr
+finds the last such byte.
+It scans the whole string, including the terminating NUL byte.
+.PP
+.B strchrnul
+is like
+.B strchr
+but returns a different value when the byte is not found.
+.PP
+.B index
+and
+.B rindex
+are the older names of
+.B strchr
+and
+.BR strrchr .
+.PP
+The functions do not check their arguments; a null pointer gives undefined
+behavior.
+.SH RETURN VALUE
+.BR strchr ,
+.BR strrchr ,
+.B index
+and
+.B rindex
+return a pointer to the byte found, or a null pointer if it does not
+occur.
+If
+.I character
+is 0 they return a pointer to the terminating NUL byte.
+.PP
+.B strchrnul
+returns a pointer to the first matching byte, or, if there is none, a
+pointer to the terminating NUL byte.
+It never returns a null pointer.
+.PP
+No function sets
+.IR errno .
+.SH STANDARDS
+.B strchr
+and
+.B strrchr
+conform to ISO C.
+.B strchrnul
+is a GNU extension.
+.B index
+and
+.B rindex
+are BSD functions that were removed from POSIX in 2008.
+.SH SEE ALSO
+.BR memchr (3),
+.BR strpbrk (3),
+.BR strstr (3),
+.BR wcschr (3)

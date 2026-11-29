@@ -1,0 +1,56 @@
+.TH ATOMIC_EXCHANGE 3
+.SH NAME
+atomic_exchange, atomic_exchange_explicit, atomic_compare_exchange_strong, atomic_compare_exchange_strong_explicit, atomic_compare_exchange_weak, atomic_compare_exchange_weak_explicit \- atomic exchange and compare-and-exchange
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <stdatomic.h>
+.PP
+.BI "#define atomic_exchange(" object ", " desired ")"
+.BI "#define atomic_exchange_explicit(" object ", " desired ", " order ")"
+.BI "#define atomic_compare_exchange_strong(" object ", " expected ", " desired ")"
+.BI "#define atomic_compare_exchange_strong_explicit(" object ", " expected ", " desired ,
+.BI "                   " success ", " failure ")"
+.BI "#define atomic_compare_exchange_weak(" object ", " expected ", " desired ")"
+.BI "#define atomic_compare_exchange_weak_explicit(" object ", " expected ", " desired ,
+.BI "                   " success ", " failure ")"
+.fi
+.SH DESCRIPTION
+.I object
+points to an atomic object.
+.PP
+.B atomic_exchange
+stores
+.I desired
+in the object and returns the value it had before.
+.PP
+The compare-and-exchange macros compare the value of the object with
+.IR *expected .
+If they are equal, they store
+.I desired
+in the object and return true.
+Otherwise they store the current value of the object in
+.I *expected
+and return false.
+The
+.B weak
+forms may return false even when the values are equal, as is possible on machines that use load-linked and store-conditional instructions;
+they are meant to be used in a loop.
+.PP
+The
+.B _explicit
+forms take the memory order as an argument:
+.I order
+for the exchange, and
+.I success
+and
+.I failure
+for the two outcomes of the compare-and-exchange.
+The other forms use
+.BR memory_order_seq_cst .
+.SH STANDARDS
+C11.
+.SH SEE ALSO
+.BR atomic_load (3),
+.BR atomic_fetch_add (3)

@@ -1,0 +1,125 @@
+.TH KEILAND-OPEN-WITH 5
+.SH NAME
+keiland-open-with \- the applications that open a kind of file in the file manager
+.SH DESCRIPTION
+When the file manager of the desktop opens a file, it offers a list of the
+applications that can open it, and the first of them is the one used by
+default.
+A file named
+.I open-with
+adds applications to that list.
+There are two such files:
+.TP
+.I ~/.config/keiland/open-with
+The list of one user.
+When the environment variable
+.B XDG_CONFIG_HOME
+is set and is not empty, the file is
+.I $XDG_CONFIG_HOME/keiland/open-with
+instead.
+.TP
+.I /etc/keiland/open-with
+The list of the system.
+.PP
+A file that does not exist adds nothing.
+The files are read each time a file is opened, so a change takes effect at once.
+The file manager only reads them; it does not write to them.
+.SS The order
+The ways to open a file come in this order, and the first of them is the
+default:
+.IP \(bu 3
+the way that the user chose to be used always for the type of the file, which
+is kept in the desktop settings, not in these files (see
+.BR keiland\-settings (5));
+.IP \(bu 3
+the lines of the list of the user that fit the type;
+.IP \(bu 3
+the lines of the list of the system that fit the type;
+.IP \(bu 3
+the ways built into the file manager: the viewers and editors of the desktop
+for the kinds of file they read, if they are installed, and the pager
+.BR less (1)
+in a terminal for anything else.
+.PP
+Two ways with the same name are offered once, the earlier one.
+At most eight ways are offered for a file.
+.SS Format
+The file is text.
+Each line has three fields separated by tabs:
+.PP
+.RS
+.EX
+patterns<TAB>name<TAB>command
+.EE
+.RE
+.PP
+All three fields must be present and not empty, or the line is skipped.
+A line is at most 1023 bytes.
+An empty line, and a line that begins with
+.BR # ,
+are skipped.
+A carriage return at the end of a line is removed.
+.TP
+.I patterns
+The kinds of file the line is for, as MIME types.
+Several may be given, separated by commas, and spaces around them are
+dropped.
+A pattern is a shell wildcard pattern, as in
+.BR fnmatch (3),
+that is matched against the whole type, as in
+.B image/*
+or
+.BR text/html .
+A pattern may be at most 127 bytes.
+.TP
+.I name
+The name of the way, which is shown in the menu.
+It is used up to 63 bytes.
+.TP
+.I command
+What is run, by the shell with
+.B \-c
+.RB ( sh (1)).
+It is used up to 511 bytes.
+Where
+.B %f
+stands, the path of the file is put in, quoted for the shell.
+When the command has no
+.BR %f ,
+the quoted path is added at the end after a space.
+.PP
+Two commands are special:
+.TP
+.B @terminal " command"
+The rest of the line is run in a new terminal window.
+The word
+.B @terminal
+must be followed by a space.
+.TP
+.B @quicklook
+The file manager shows the file itself in its Quick Look window.
+It does not start a program.
+.SS A line that is skipped
+A line that follows a line that is exactly
+.B # set by Files
+is skipped.
+The way that a user chooses for a type is kept in the desktop settings, and is
+not written to this file.
+.SH FILES
+.TP
+.I ~/.config/keiland/open-with, /etc/keiland/open-with
+The lists of the user and of the system.
+.SH EXAMPLES
+In these lines
+.B <TAB>
+stands for one tab character.
+.PP
+.RS
+.EX
+application/pdf<TAB>Reader<TAB>/usr/local/bin/reader %f
+text/*, application/json<TAB>Editor in a terminal<TAB>@terminal vi %f
+image/*<TAB>Quick Look<TAB>@quicklook
+.EE
+.RE
+.SH SEE ALSO
+.BR keiland\-settings (5)

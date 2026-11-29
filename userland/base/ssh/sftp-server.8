@@ -1,0 +1,12 @@
+.TH SFTP-SERVER 8
+.SH NAME
+sftp-server \- SFTP server subsystem
+.SH SYNOPSIS
+\fB/usr/libexec/sftp\-server\fR
+.SH DESCRIPTION
+Serve version 3 of the SSH file transfer protocol on standard input and output, as the logged\-in user. \fBsshd\fR starts it for the \fBsftp\fR subsystem, with the channel as its standard streams; the \fBsftp\fR and \fBscp\fR programs of OpenSSH speak to it. It answers one request at a time, in order. The first packet must be an initialization, which is answered with version 3 and no extensions; a request before it ends the server. A malformed request is answered with a bad message status when its type and identifier can be read, and the server goes on. Handles are 4 bytes. The end of the input ends the server.
+.SH EXIT STATUS
+0 when the input ended; nonzero on a usage error.
+.SH SEE ALSO
+.BR sshd (8),
+.BR ssh (1)

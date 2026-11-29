@@ -1,0 +1,31 @@
+.TH TSORT 1
+.SH NAME
+tsort \- topologically sort
+.SH SYNOPSIS
+\fBtsort\fR [\fB\-w\fR] [\fIfile\fR]
+.SH DESCRIPTION
+Read pairs of names from \fIfile\fR, or standard input, and write the names in an order in which each name of a pair comes before the second. A cycle is reported. The exit status of a run that found cycles is 1, or with \fB\-w\fR the number of cycles found.
+.SH OPTIONS
+.TP
+\fB\-w\fR
+Use the number of cycles found as the exit status.
+.SH EXIT STATUS
+.TP
+0
+No cycle was found.
+.TP
+1 or more
+A cycle was found, or an error occurred.
+.TP
+125
+The usage was wrong.
+.SH EXAMPLES
+Order the dependencies:
+.RS
+.EX
+printf "a b\enb c\en" | tsort
+.EE
+.RE
+.SH SEE ALSO
+.BR sort (1),
+.BR make (1)

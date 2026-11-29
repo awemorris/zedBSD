@@ -1,0 +1,103 @@
+.TH RPI5-GPU 4
+.SH NAME
+rpi5-gpu \- Raspberry Pi 5 graphics driver
+.SH SYNOPSIS
+.B CONFIG_DRIVER_RPI5_GPU=y
+.PP
+Depends on
+.BR CONFIG_DRIVER_GPU .
+.PP
+.nf
+/dev/gpu\fIN\fP
+.fi
+.SH DESCRIPTION
+The driver controls the graphics of the Raspberry Pi 5 (BCM2712): the V3D 7.1
+engine, which draws, the hardware video scaler HVS6 with its timing generators,
+which shows the picture, and the HEVC decoder.
+It is found from the device tree that the firmware hands over.
+The driver does not read a firmware file; it asks the VideoCore firmware for
+the clock of the engine and for the display's EDID through the mailbox.
+.PP
+It makes up to two nodes
+.BI /dev/gpu N
+described in
+.BR gpu (4),
+a display node and a render node, in the way the node pair of
+.BR rpi4\-gpu (4)
+is made.
+The render node takes the Vulkan command streams of the user space library, and
+uses the HEVC decoder for Vulkan video decoding; a board without the decoder
+logs it and decodes no video.
+.PP
+The firmware sets up a framebuffer only for a monitor whose EDID it can read.
+Without a framebuffer the driver finds no display, and there is no display node;
+the render node can still be made.
+.PP
+At boot the driver starts the display and the engine before the user space
+runs, so that the graphical login finds both nodes.
+A start that fails is logged, and the boot goes on.
+With the boot parameter
+.B rpi5gpu.start=hold
+the engine stays unpowered until root writes 1 to
+.BR hw.gpu.start ;
+the start then runs once, in the context of the writer.
+.PP
+There is no ioctl of the driver's own.
+.SH BOOT PARAMETERS
+The parameters are read from the boot line as whole words.
+.TP
+.B rpi5gpu.start=hold
+Hold the display and engine until root writes 1 to
+.BR hw.gpu.start .
+.TP
+.B rpi4gpu.off=1
+The driver does not attach (the word has the name of the Raspberry Pi 4
+driver; both drivers read it).
+.TP
+.B v3d.tfu=0
+Textures are converted by the CPU, never by the texture formatting unit.
+.TP
+.B v3d.videostats=1
+While video is decoded, log the cost of the decoding every two seconds.
+.SH SYSCTL
+.TP
+.B hw.gpu.start
+Reading gives 1 while the start is held and 0 otherwise; writing 1 as root
+starts the display and the engine.
+.TP
+.B hw.gputelemetry
+Lists the engine under the driver name
+.BR v3d .
+.PP
+The driver does not count itself in
+.BR hw.gpu.attaching .
+.SH FILES
+.TP
+.BI /dev/gpu N
+Mode 0660, group 44.
+.SH DIAGNOSTICS
+.TP
+.B v3d: off by boot parameter
+.TP
+.B v3d: held; root starts it with: sysctl hw.gpu.start=1
+The boot parameter
+.B rpi5gpu.start=hold
+was given.
+.TP
+.B v3d: start at boot failed (%d); the boot goes on
+The display or engine did not start.
+.TP
+.B v3d: no HEVC decoder (%d)
+The board has no HEVC decoder or it was not found.
+.SH BUGS
+Without a monitor whose EDID the firmware can read, there is no framebuffer and
+no display node.
+.PP
+The parameter that switches the driver off is called
+.B rpi4gpu.off
+on this board too.
+.SH SEE ALSO
+.BR gpu (4),
+.BR rpi4\-gpu (4),
+.BR gpu (8),
+.BR displayctl (1)

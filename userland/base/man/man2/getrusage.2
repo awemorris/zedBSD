@@ -1,0 +1,77 @@
+.TH GETRUSAGE 2
+.SH NAME
+getrusage \- get resource usage
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <sys/resource.h>
+.PP
+.BI "int getrusage(int " who ", struct rusage *" r_usage );
+.fi
+.SH DESCRIPTION
+.B getrusage
+stores the usage of resources in the structure
+.IR r_usage .
+.I who
+is
+.B RUSAGE_SELF
+for the calling process or
+.B RUSAGE_CHILDREN
+for the children of the process that have been reclaimed with
+.BR wait (2)
+or a related call.
+No other value is accepted.
+.PP
+Only the fields
+.I ru_utime
+(user time) and
+.I ru_stime
+(system time) are filled in.
+All other fields, such as
+.IR ru_maxrss ,
+.I ru_minflt
+and
+.IR ru_nvcsw ,
+are 0.
+The times come from the scheduler's tick and are converted into
+microseconds, rounding down.
+.SH RETURN VALUE
+On success, 0 is returned.
+On failure, \-1 is returned and
+.I errno
+is set.
+.SH ERRORS
+.TP
+.B EFAULT
+.I r_usage
+cannot be written.
+.TP
+.B EINVAL
+.I who
+is not
+.B RUSAGE_SELF
+or
+.BR RUSAGE_CHILDREN ,
+or
+.I r_usage
+is NULL.
+.SH STANDARDS
+POSIX.1-2008 (XSI).
+.SH NOTES
+A NULL
+.I r_usage
+is reported as
+.B EINVAL
+and not as
+.BR EFAULT .
+.PP
+The call is not in the set of calls permitted in a sandbox; the process is
+killed with
+.B SIGKILL
+or, if the sandbox was created with the error flag, the call fails with
+.BR EPERM .
+.SH SEE ALSO
+.BR getrlimit (2),
+.BR times (2),
+.BR wait (2)

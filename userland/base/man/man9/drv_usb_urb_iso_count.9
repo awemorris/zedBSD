@@ -1,0 +1,119 @@
+.TH DRV_USB_URB_ISO_COUNT 9
+.SH NAME
+drv_usb_urb_iso_count, drv_usb_urb_iso_packet, drv_usb_urb_iso_result_set, drv_usb_urb_iso_result \- the packets of an isochronous transfer
+.SH SYNOPSIS
+.nf
+.B #include <drivers/usb/usb.h>
+.PP
+.B struct drv_usb_iso_packet {
+.B "    size_t offset;"
+.B "    size_t length;"
+.B "    size_t actual_length;"
+.B "    enum drv_usb_iso_status status;"
+.B };
+.PP
+.BI "unsigned drv_usb_urb_iso_count(const struct drv_usb_urb *" u ");"
+.BI "int drv_usb_urb_iso_packet(const struct drv_usb_urb *" u ", unsigned " index ,
+.BI "    size_t *" offset ", size_t *" length ");"
+.BI "void drv_usb_urb_iso_result_set(struct drv_usb_urb *" u ", unsigned " index ,
+.BI "    size_t " actual ", enum drv_usb_iso_status " status ");"
+.BI "int drv_usb_urb_iso_result(const struct drv_usb_urb *" u ", unsigned " index ,
+.BI "    size_t *" actual ", enum drv_usb_iso_status *" status ");"
+.fi
+.SH DESCRIPTION
+An isochronous transfer carries a fixed number of packets, each of which
+the controller serves in its own interval and which can succeed or fail one by
+one.
+A class driver makes the URB for an isochronous endpoint with the number of
+packets
+.RB ( drv_usb_urb_alloc (9)),
+gives it a buffer
+.RB ( drv_usb_urb_setup (9)),
+and divides the buffer into packets
+.RB ( drv_usb_urb_setup_isochronous (9)).
+Each packet has an
+.I offset
+and a
+.I length
+in the buffer, and, when the transfer has ended, the number of bytes that
+moved
+.RI ( actual_length )
+and a status.
+.PP
+The status of a packet is one of
+.B DRV_USB_ISO_PENDING
+(not yet served),
+.B DRV_USB_ISO_OK
+(all its bytes moved),
+.B DRV_USB_ISO_SHORT
+(fewer moved than its length),
+.B DRV_USB_ISO_MISSED
+(the controller could not serve it in its interval),
+.B DRV_USB_ISO_ERROR
+and
+.BR DRV_USB_ISO_CANCELLED .
+The status of the URB itself is
+.B DRV_USB_URB_COMPLETE
+unless the whole transfer was cancelled, the device was disconnected, or a
+halt's recovery ended it
+.RB ( DRV_USB_URB_IO_ERROR ),
+and its actual length is the sum of those of the packets.
+.SS For the class driver
+.B drv_usb_urb_iso_count
+returns how many packets the URB has: the number it was made with, 0 for a URB of
+another type.
+.B drv_usb_urb_iso_result
+stores in
+.I *actual
+and
+.I *status
+the result of packet
+.I index
+and returns 0; it returns
+.B EINVAL
+for an index that is not below the count.
+It is read after the URB has ended.
+.SS For the host controller driver
+.B drv_usb_urb_iso_packet
+stores in
+.I *offset
+and
+.I *length
+where packet
+.I index
+lies in the buffer, and returns 0, or
+.B EINVAL
+for an index at or above the count.
+Before it completes the URB with
+.BR drv_usb_hcd_complete (9),
+the controller driver gives each packet its result with
+.BR drv_usb_urb_iso_result_set ,
+which stores
+.I status
+and the number of bytes
+.IR actual ,
+cut to the length of the packet; an index at or above the count is ignored.
+.PP
+None of these functions takes a lock or sleeps.
+They do not accept a
+.B NULL
+URB.
+.SS The rules for isochronous URBs
+The callback of an isochronous URB may run while the controller driver holds
+its command gate.
+It therefore only wakes a thread: it never submits a URB, cancels one, or calls
+into the controller driver.
+.PP
+Cancelling one URB of an isochronous endpoint ends every URB queued on it.
+The callbacks of the others are called, each with
+.BR DRV_USB_URB_CANCELLED ,
+before the cancel returns, and
+.B EALREADY
+from a cancel still means that the endpoint has been emptied.
+The order of those callbacks is not to be relied on; a driver counts the URBs it
+has in flight.
+.SH SEE ALSO
+.BR usb (9),
+.BR drv_usb_urb_setup (9),
+.BR drv_usb_urb_submit (9),
+.BR drv_usb_hcd_register (9)

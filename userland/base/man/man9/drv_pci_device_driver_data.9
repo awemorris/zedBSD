@@ -1,0 +1,99 @@
+.TH DRV_PCI_DEVICE_DRIVER_DATA 9
+.SH NAME
+drv_pci_device_driver_data, drv_pci_device_set_driver_data, drv_pci_device_driver, drv_pci_device_dma \- the driver, the driver's data and the DMA device of a PCI function
+.SH SYNOPSIS
+.nf
+.B #include <drivers/pci/pci.h>
+.PP
+.BI "struct drv_pci_driver *drv_pci_device_driver(const struct drv_pci_device *" device ");"
+.BI "void *drv_pci_device_driver_data(const struct drv_pci_device *" device ");"
+.BI "int drv_pci_device_set_driver_data(struct drv_pci_device *" device ", void *" data ");"
+.BI "struct drv_dma_device *drv_pci_device_dma(struct drv_pci_device *" device ");"
+.fi
+.SH DESCRIPTION
+These functions give a driver the per-function state that the core keeps for
+it.
+.PP
+.B drv_pci_device_set_driver_data
+stores the pointer
+.I data
+with the function.
+The core never looks at it.
+A driver normally allocates a structure for each function in its
+.I attach
+function, stores the pointer there, and recovers it in the interrupt
+handler, in
+.IR detach ,
+.I shutdown
+and the power functions with
+.BR drv_pci_device_driver_data .
+The function returns 0, or
+.B EINVAL
+when
+.I device
+is null.
+.PP
+.B drv_pci_device_driver_data
+returns the stored pointer, or a null pointer when nothing was stored or
+.I device
+is null.
+A successful
+.BR drv_pci_device_detach (9)
+resets it to null, so a driver must not rely on finding it after its
+.I detach
+function has returned 0.
+.PP
+.B drv_pci_device_driver
+returns the driver that the function is bound to, or a null pointer when it
+has none or when
+.I device
+is null.
+.PP
+.B drv_pci_device_dma
+returns the DMA device that was given for the function's bus with
+.BR drv_pci_bus_create_root (9).
+A driver passes it to the functions of
+.BR drv_dma (9)
+that allocate and map memory for the function, which apply the address limits
+and the layout of that bus.
+It returns a null pointer for a null
+.IR device ,
+and the value that the host bridge driver gave, which may be null.
+.SH EXAMPLES
+The state of a function is a structure the driver allocated in its attach
+function.
+.PP
+.RS
+.nf
+.EX
+#include <drivers/pci/pci.h>
+
+struct unit {
+	unsigned interrupts;
+};
+
+static int
+unit_interrupt(void *argument)
+{
+	struct unit *unit = argument;
+
+	unit->interrupts++;
+	return 1;
+}
+
+static unsigned
+unit_interrupt_count(struct drv_pci_device *device)
+{
+	struct unit *unit = drv_pci_device_driver_data(device);
+
+	return unit != NULL ? unit->interrupts : 0;
+}
+.EE
+.fi
+.RE
+.SH SEE ALSO
+.BR pci (9),
+.BR drv_pci_driver_register (9),
+.BR drv_pci_device_probe (9),
+.BR drv_pci_bus_create_root (9),
+.BR drv_dma (9)

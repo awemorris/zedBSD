@@ -1,0 +1,71 @@
+.TH HAL_ASSERT 9
+.SH NAME
+HAL_ASSERT, HAL_FATAL, hal_assert, hal_fatal \- stop the system on an internal error
+.SH SYNOPSIS
+.nf
+.B #include <hal/hal.h>
+.PP
+.BI "HAL_ASSERT(" e ");"
+.BI "HAL_FATAL(" msg ");"
+.PP
+.BI "void hal_assert(const char *" file ", int " line ", const char *" exp ");"
+.BI "void hal_fatal(const char *" file ", int " line ", const char *" s ");"
+.fi
+.SH DESCRIPTION
+These stop the calling CPU when the HAL or the early kernel finds a
+condition it cannot continue from.
+They are for the HAL and the earliest part of the kernel.
+.TP
+.BI HAL_ASSERT( e )
+A macro.
+If the expression
+.I e
+is true it does nothing; otherwise it calls
+.B hal_assert
+with the file name and line of the macro and the text of
+.IR e .
+.TP
+.BI HAL_FATAL( msg )
+A macro that calls
+.B hal_fatal
+with the file name and line of the macro and the string
+.IR msg .
+.TP
+.B hal_assert
+Prints a line of the form
+.RI "assert: " file : line ": " expression
+on the HAL console and stops.
+.TP
+.B hal_fatal
+Prints a line of the form
+.RI "fatal: " file : line ": " message
+on the HAL console and stops.
+.PP
+Neither function returns.
+The calling CPU stops with its interrupts disabled.
+When the machine has several CPUs the details differ:
+.TP
+x86_64
+The first CPU to arrive owns the report; a CPU that arrives while another
+is reporting stops without printing.
+After the report, once the secondary CPUs are up, the owner stops the
+others as
+.BR hal_cpu_panic_all (9)
+does.
+.B hal_fatal
+also prints the address it was called from and the words on the stack that
+point into the kernel text.
+.TP
+arm64
+The text is also drawn on the screen so that it can be read on a board
+whose console is a display.
+The calling CPU waits for an event with interrupts masked; the other CPUs
+are not stopped.
+.TP
+riscv64
+The calling CPU stops with its interrupts masked; the other harts are not
+stopped.
+.SH SEE ALSO
+.BR hal (9),
+.BR hal_putc (9),
+.BR hal_cpu_park (9)

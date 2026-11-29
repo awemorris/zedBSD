@@ -1,0 +1,81 @@
+.TH PR 1
+.SH NAME
+pr \- print files
+.SH SYNOPSIS
+\fBpr\fR [\fB+\fR\fIpage\fR] [\fB\-\fR\fIcolumn\fR] [\fB\-adfFmprt\fR] [\fB\-e\fR[\fIchar\fR][\fIgap\fR]] [\fB\-h\fR \fIheader\fR] [\fB\-i\fR[\fIchar\fR][\fIgap\fR]] [\fB\-l\fR \fIlines\fR] [\fB\-n\fR[\fIchar\fR][\fIwidth\fR]] [\fB\-o\fR \fIoffset\fR] [\fB\-s\fR[\fIchar\fR]] [\fB\-w\fR \fIwidth\fR] [\fIfile\fR...]
+.SH DESCRIPTION
+Write each \fIfile\fR (standard input if there is none or the name is \fB\-\fR) in pages. A page is 66 lines: a header of two empty lines, a line with the date, the name and \fBPage\fR \fIn\fR, two empty lines, the text, and five empty lines. The date is the time of modification of the file, or the current time for standard input and for \fB\-m\fR, written as \fBdate "+%b %e %H:%M %Y"\fR would. A page length of ten lines or fewer leaves out the header and the trailer, as does \fB\-t\fR. An empty file writes nothing.
+.SH OPTIONS
+.TP
+\fB+\fR\fIpage\fR
+Start the output at this page.
+.TP
+\fB\-\fR\fIcolumn\fR
+Write the text in this many columns, filled down the page (across with \fB\-a\fR), and balanced on a last page that is not full. A line too long for its column is cut. Columns are separated by blanks within the width of 72 columns (\fB\-w\fR), or by the \fB\-s\fR character, which is a tab if none is given, within 512.
+.TP
+\fB\-a\fR
+With \fB\-\fR\fIcolumn\fR, fill the columns across the page.
+.TP
+\fB\-d\fR
+Double\-space the output.
+.TP
+\fB\-e\fR[\fIchar\fR][\fIgap\fR]
+Expand the tabs of the input (or the character \fIchar\fR) to multiples of \fIgap\fR columns (default 8).
+.TP
+\fB\-f\fR
+End each page with a form feed instead of empty lines, and pause before the first page if the output is a terminal.
+.TP
+\fB\-F\fR
+End each page with a form feed instead of empty lines.
+.TP
+\fB\-h\fR \fIheader\fR
+Use \fIheader\fR in the header instead of the name of the file.
+.TP
+\fB\-i\fR[\fIchar\fR][\fIgap\fR]
+Replace white space in the output by the character \fIchar\fR (a tab) at each multiple of \fIgap\fR (8).
+.TP
+\fB\-l\fR \fIlines\fR
+The number of lines of a page (default 66).
+.TP
+\fB\-m\fR
+Write all the files side by side, one in each column.
+.TP
+\fB\-n\fR[\fIchar\fR][\fIwidth\fR]
+Number the lines, in \fIwidth\fR digits (default 5) followed by \fIchar\fR (a tab).
+.TP
+\fB\-o\fR \fIoffset\fR
+Indent every line by \fIoffset\fR spaces.
+.TP
+\fB\-p\fR
+Pause before each page if the output is a terminal.
+.TP
+\fB\-r\fR
+Do not report a file that cannot be opened.
+.TP
+\fB\-s\fR[\fIchar\fR]
+Separate the columns by \fIchar\fR (a tab) instead of blanks.
+.TP
+\fB\-t\fR
+Leave out the header and the trailer.
+.TP
+\fB\-w\fR \fIwidth\fR
+The width of the page, for the columns (default 72).
+.SH EXIT STATUS
+.TP
+0
+All the files were written.
+.TP
+1
+A file could not be written, or the usage was wrong.
+.SH EXAMPLES
+Write a file in two columns with a header:
+.RS
+.EX
+pr \-2 \-h "Notes" notes.txt | lp
+.EE
+.RE
+.SH SEE ALSO
+.BR lp (1),
+.BR fmt (1),
+.BR nl (1),
+.BR expand (1)

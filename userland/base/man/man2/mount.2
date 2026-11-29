@@ -1,0 +1,207 @@
+.TH MOUNT 2
+.SH NAME
+mount, unmount \- mount and unmount a file system
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <sys/mount.h>
+.PP
+.BI "int mount(const char *" type ", const char *" dir ", int " flags ", void *" data );
+.BI "int unmount(const char *" dir ", int " flags );
+.fi
+.SH DESCRIPTION
+.B mount
+attaches a file system to the existing directory
+.IR dir .
+Only the superuser may call it.
+.PP
+.I type
+is the name of the file system type, or
+.BR auto ,
+in which case the disk named in
+.I data
+is probed to find the type.
+It must fit in 256 bytes including the terminating null byte.
+.PP
+.I flags
+is a combination of the following; any other bit, including
+.BR MNT_LOCAL ,
+fails with
+.BR EINVAL :
+.TP
+.B MNT_RDONLY
+Mount the file system read-only.
+.TP
+.B MNT_NOSUID
+Ignore the set-user-ID and set-group-ID bits of programs on the file system.
+.TP
+.B MNT_WRITETHRU
+Every write reaches the device before the call that made it returns.
+Without it a file system may keep writes in memory for a short time and write
+them out in the background.
+.TP
+.B MNT_NOJOURNAL
+The file system keeps no journal of its metadata changes.
+.TP
+.B MNT_NOEXEC
+No file of the file system can be executed.
+.PP
+.I data
+is NULL, or points to one of two records, told apart by their
+.I size
+and
+.I version
+members.
+A
+.I "struct mount_args"
+(version 1) has the members
+.IR size ,
+.IR version ,
+and
+.IR fspec ,
+the name of the disk, a null-terminated string of at most 32 bytes including
+the terminator.
+A
+.I "struct mount_args_owner"
+(version 2) has those members followed by
+.IR owner_uid ,
+.IR owner_gid ,
+.I flags
+and
+.IR reserved .
+If
+.I flags
+holds
+.BR KERN_MOUNT_ARGS_OWNER ,
+a file system that has no owners of its own (FAT) shows
+.I owner_uid
+and
+.I owner_gid
+as the owner of its files.
+.I reserved
+must be 0.
+.PP
+.B unmount
+detaches the file system mounted at
+.IR dir ,
+which must be the root of a mount.
+Only the superuser may call it.
+.I flags
+is 0 or
+.BR MNT_FORCE ,
+which discards a mount whose disk has been removed.
+It does not guarantee that pending writes reach the device.
+Any other bit fails with
+.BR EINVAL .
+.SH RETURN VALUE
+On success, 0 is returned.
+On failure, \-1 is returned and
+.I errno
+is set.
+.SH ERRORS
+.TP
+.B EACCES
+Search permission is denied for a directory on the path to
+.IR dir .
+.TP
+.B EBUSY
+.RB ( mount )
+.I dir
+is already the root of a mount, or is
+.BR / ;
+the disk is in use by another mount; or a request for the boot disk does not
+match it.
+.RB ( unmount )
+The mount is the root file system or is going away, it has other mounts below
+it, or it is in use.
+With
+.BR MNT_FORCE ,
+the mount cannot be discarded.
+.TP
+.B EFAULT
+An argument points outside the accessible address space.
+.TP
+.B EINVAL
+The process has no credentials,
+.I flags
+contains an unknown bit, or
+.I data
+is not a valid record: its size and version fit neither version,
+.I fspec
+is not terminated, the version 2
+.I flags
+has an unknown bit, or
+.I reserved
+is not 0.
+.RB ( mount )
+The mount name cannot be used.
+.RB ( unmount )
+.I dir
+is not the root of a mount.
+With
+.BR MNT_FORCE ,
+the mount is not one that can be discarded.
+.TP
+.B ELOOP
+More than 40 symbolic links were met while resolving
+.IR dir .
+.TP
+.B ENAMETOOLONG
+.I type
+or
+.I dir
+does not fit in 256 bytes including the terminating null byte, or a component
+of
+.I dir
+is longer than 255 bytes.
+.TP
+.B ENOENT
+.I dir
+is empty, or a component of it does not exist.
+.TP
+.B ENOSPC
+.RB ( mount )
+There is no free mount slot.
+.TP
+.B ENOTDIR
+.RB ( mount )
+.I dir
+is not a directory.
+A component of
+.I dir
+other than the last is not a directory.
+.TP
+.B ENXIO
+.RB ( mount )
+The file system needs a disk and none was given, or
+.B auto
+was used without a disk.
+.TP
+.B EOPNOTSUPP
+.RB ( mount )
+No file system matches
+.IR type .
+.RB ( unmount )
+With
+.BR MNT_FORCE ,
+the mount has no disk, or its file system cannot discard a mount.
+.TP
+.B EPERM
+The caller is not the superuser.
+.PP
+The file system can return further errors.
+.SH STANDARDS
+These functions are specific to zedBSD.
+The names and the four-argument form of
+.B mount
+follow the BSD systems, but the record passed in
+.I data
+and the values of the flags are not those of any other system.
+.SH NOTES
+There is no
+.B umount
+or
+.BR umount2 .
+.SH SEE ALSO
+.BR statvfs (2)

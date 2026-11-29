@@ -1,0 +1,106 @@
+.TH NL_LANGINFO 3
+.SH NAME
+nl_langinfo, nl_langinfo_l \- query language and locale information
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <langinfo.h>
+.PP
+.BI "char *nl_langinfo(nl_item " item );
+.BI "char *nl_langinfo_l(nl_item " item ", locale_t " locale );
+.fi
+.SH DESCRIPTION
+.B nl_langinfo
+returns a string that describes the element
+.I item
+in the current locale.
+Each item belongs to a locale category
+.RB ( LC_CTYPE ,
+.BR LC_NUMERIC ,
+.BR LC_TIME ,
+.BR LC_MONETARY ,
+.B LC_MESSAGES
+or
+.BR LC_COLLATE ),
+and the value comes from that category of the locale in effect.
+If the locale does not define the item, the value of the
+.B C
+or
+.B C.UTF-8
+locale is returned; for example
+.B CODESET
+is
+.I US-ASCII
+or
+.IR UTF-8 .
+The items are the constants of
+.IR <langinfo.h> ,
+including
+.BR CODESET ,
+.BR RADIXCHAR ,
+.BR THOUSEP ,
+.BR CRNCYSTR ,
+.BR D_T_FMT ,
+.BR D_FMT ,
+.BR T_FMT ,
+.BR T_FMT_AMPM ,
+.BR AM_STR ,
+.BR PM_STR ,
+the names of the days and months,
+.BR YESEXPR ,
+.BR NOEXPR ,
+.B YESSTR
+and
+.BR NOSTR .
+.PP
+.B nl_langinfo_l
+does the same for the locale
+.IR locale .
+If
+.I locale
+is
+.B NULL
+or
+.BR LC_GLOBAL_LOCALE ,
+it is the same as
+.BR nl_langinfo .
+Otherwise it makes
+.I locale
+the locale of the calling thread for the duration of the call, with
+.BR uselocale (3).
+.SH RETURN VALUE
+Both functions return a pointer to a string that must not be modified.
+For an unknown
+.I item
+the string is empty.
+They never return
+.BR NULL ,
+and do not set
+.BR errno ,
+except as follows: in a program linked without thread support
+.BR uselocale (3)
+fails with
+.BR ENOSYS ,
+and
+.B nl_langinfo_l
+then returns the value for the current locale and leaves
+.B errno
+set.
+.SH STANDARDS
+POSIX.1-2008 (XSI).
+.SH NOTES
+The numbers of the items are specific to zedBSD, so a program must use the
+names from the header.
+The era items and the alternative digits are empty in the
+.B C
+and
+.B C.UTF-8
+locales.
+A
+.I locale
+that is not valid is not detected by
+.BR nl_langinfo_l .
+.SH SEE ALSO
+.BR setlocale (3),
+.BR newlocale (3)

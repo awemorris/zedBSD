@@ -1,0 +1,26 @@
+.TH SYNC 1
+.SH NAME
+sync \- write file system buffers to disk
+.SH SYNOPSIS
+\fBsync\fR [\fB\-\-\fR] [\fIfile\fR...]
+.SH DESCRIPTION
+With no operands, ask the system to write every modified file system buffer to disk. With operands, flush only each named \fIfile\fR with \fBfsync\fR.
+.PP
+The files are opened without blocking, so that a FIFO given by mistake does not hang the command.
+.SH EXIT STATUS
+.TP
+0
+Everything was flushed.
+.TP
+1
+A file could not be opened or flushed, the flush of the file systems failed, or an unknown option was given.
+.SH EXAMPLES
+Flush a log file:
+.RS
+.EX
+sync /var/log/messages
+.EE
+.RE
+.SH SEE ALSO
+.BR mount (8),
+.BR halt (8)

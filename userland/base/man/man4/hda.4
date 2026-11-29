@@ -1,0 +1,92 @@
+.TH HDA 4
+.SH NAME
+hda \- Intel High Definition Audio controllers
+.SH SYNOPSIS
+.nf
+CONFIG_DRIVER_PCI_HDA=y
+/dev/dsp\fIN\fP
+/dev/mixer\fIN\fP
+.fi
+.PP
+The driver needs the sound framework,
+.BR audio (4),
+and the PCI bus.
+.SH DESCRIPTION
+The
+.B hda
+driver runs the HD Audio controllers found on the PCI bus: every function of
+PCI class 0x0403 (multimedia, audio), whatever its vendor and device.
+It uses the analog sound of one codec, one output and one input, and presents
+them to
+.BR audio (4)
+as a single sound device with a playback and, if the codec has one, a
+recording direction.
+.PP
+The driver tries the codecs that the controller reports in the order of their
+addresses, and takes the first that it can use.
+A codec is used when it has an audio function group and at least one output pin
+that reaches a digital-to-analog converter.
+Codecs whose vendor identifier begins with 0x8086 (Intel's display codecs,
+which carry HDMI and DisplayPort sound only) are skipped.
+.PP
+For output, the driver prefers pins that are internal, such as a laptop's
+speakers, over jacks, and uses the converter that the first pin reaches.
+Every other connected output pin that reaches the same converter is switched on
+too, up to four, because the driver does not sense jacks.
+Sound is therefore played on all of them at once.
+.PP
+For recording, the driver takes the first analog-to-digital converter that
+reaches a connected pin.
+When a recording starts, it chooses the pin: a microphone jack that senses a
+plug, else an internal microphone, else the first connected input pin.
+.PP
+The formats offered are 16-bit stereo at 48000 and 44100 samples a second and
+32-bit stereo at 48000, as far as the converters allow.
+The formats that both the output and the input converter take come first, and
+the first of the list is the format that every open starts with.
+A format that only the output converter takes is listed too, but recording in it
+is refused.
+.PP
+When the codec has a volume control on the output path, the mixer sets it, in
+steps; the volume starts at 100 percent.
+Otherwise
+.B KERN_AUDIO_SET_VOLUME
+fails with
+.BR ENOTSUP .
+.PP
+The controller takes part in the idle suspend of the machine.
+Sound that is playing is stopped and starts again on resume, from the beginning
+of the ring, which a program hears as a jump; the nodes stay in place.
+.SH FILES
+.TP
+.B "/dev/dspN, /dev/mixerN"
+The sound device; modes and requests are described in
+.BR audio (4).
+.SH DIAGNOSTICS
+.TP
+.BI "hda: codec " c ", " n " output pin(s), input " yes|no ", volume " yes|no ", " f " format(s), " MSI|INTx
+The codec that was taken, and what the driver found in it.
+.TP
+.BI "hda: codec " c " not used: " error
+A codec was skipped or could not be read.
+.TP
+.BI "hda: attach stopped at " stage ": " error
+The controller could not be started.
+.TP
+.BI "hda: capture from pin " 0xNN " (" why ") config " 0xNNNNNNNN " through " n " widget(s)"
+The input pin chosen for a recording; why is
+.IR "plugged jack" ,
+.I "internal mic"
+or
+.IR "connected pin" .
+.TP
+.B "hda: suspended (playback running N), hda: resumed"
+The controller went into the idle suspend and came back.
+.SH BUGS
+Only one codec, one output converter and one input converter are used; HDMI
+and DisplayPort sound of display codecs is not supported.
+Only the Intel display codecs are recognized and skipped.
+Output pins are not sensed, so a speaker and a jack play together.
+.SH SEE ALSO
+.BR audio (4),
+.BR audiod (8)

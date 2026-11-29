@@ -1,0 +1,143 @@
+.TH READ 2
+.SH NAME
+read, pread, readv, preadv \- read from a file descriptor
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <unistd.h>
+.PP
+.BI "ssize_t read(int " fd ", void *" buf ", size_t " nbyte );
+.BI "ssize_t pread(int " fd ", void *" buf ", size_t " nbyte ", off_t " offset );
+.PP
+.B #include <sys/uio.h>
+.PP
+.BI "ssize_t readv(int " fd ", const struct iovec *" iov ", int " iovcnt );
+.BI "ssize_t preadv(int " fd ", const struct iovec *" iov ", int " iovcnt ", off_t " offset );
+.fi
+.SH DESCRIPTION
+.B read
+reads up to
+.I nbyte
+bytes from the file referred to by
+.I fd
+into
+.I buf
+and advances the file offset by the number read.
+A return value of 0 means end of file.
+.PP
+.B pread
+reads at
+.I offset
+and leaves the file offset of the descriptor unchanged.
+.I offset
+must not be negative.
+.PP
+.B readv
+reads into the
+.I iovcnt
+buffers described by the array
+.IR iov ,
+in order, filling each before the next.
+.B preadv
+does the same at
+.IR offset ,
+without moving the file offset.
+.PP
+The whole of each destination buffer is checked before any data is
+transferred, so an invalid buffer fails the call even when the file is
+shorter than the buffer.
+.PP
+On a regular file or block device, the call reads until the buffer is full
+or the end of the file is reached.
+On a pipe, socket or other device it returns after one transfer from the
+underlying object.
+.SH RETURN VALUE
+On success, the number of bytes read is returned.
+On failure, \-1 is returned and
+.I errno
+is set.
+If an error occurs after some data has been read, the number of bytes
+already read is returned instead.
+.SH ERRORS
+.TP
+.B EBADF
+.I fd
+is not open, or is open for writing only.
+.TP
+.B EFAULT
+A buffer is outside the accessible address space.
+.TP
+.B EINTR
+A wait for a lock or resize of the file was interrupted by a signal.
+.TP
+.B EINVAL
+.I offset
+is negative; or
+.I iovcnt
+is negative or greater than
+.BR IOV_MAX ,
+or the sum of the buffer lengths exceeds
+.BR SSIZE_MAX .
+.TP
+.B EIO
+An I/O error occurred.
+.TP
+.B EISDIR
+.I fd
+refers to a directory.
+.TP
+.B ENOMEM
+Memory to lock the buffer could not be allocated.
+.TP
+.B EOPNOTSUPP
+The file does not support the operation.
+This includes
+.B pread
+on a pipe or FIFO, for which POSIX specifies
+.BR ESPIPE .
+.PP
+The device or file system behind
+.I fd
+can return further errors, such as
+.BR EAGAIN
+for a non-blocking descriptor with no data.
+.SH STANDARDS
+POSIX.1-2008.
+.B readv
+and
+.B preadv
+are BSD extensions;
+.B preadv
+is not a system call here.
+.SH NOTES
+.B IOV_MAX
+is 16.
+.B readv
+with
+.I iovcnt
+equal to 0 returns 0.
+.PP
+.B readv
+checks the buffers before it checks
+.IR fd ,
+so a bad buffer is reported as
+.B EFAULT
+even when
+.I fd
+is also invalid.
+.PP
+.B preadv
+is built from repeated
+.BR pread
+calls and is not atomic: another writer can change the file between the
+pieces.
+.PP
+.B read
+is a cancellation point.
+.SH SEE ALSO
+.BR open (2),
+.BR write (2),
+.BR lseek (2),
+.BR pipe (2),
+.BR poll (2)

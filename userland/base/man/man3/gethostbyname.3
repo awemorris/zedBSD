@@ -1,0 +1,156 @@
+.TH GETHOSTBYNAME 3
+.SH NAME
+gethostbyname, gethostbyaddr, sethostent, endhostent, hstrerror \- host name lookup
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <netdb.h>
+.PP
+.BI "struct hostent *gethostbyname(const char *" name );
+.BI "struct hostent *gethostbyaddr(const void *" address ", socklen_t " length ", int " family );
+.BI "void sethostent(int " keep_open );
+.BI "void endhostent(void);"
+.BI "const char *hstrerror(int " error );
+.fi
+.SH DESCRIPTION
+.B gethostbyname
+looks up an IPv4 host.
+If
+.I name
+is a dotted IPv4 address, it is the only address returned.
+Otherwise the name is resolved as by
+.BR getaddrinfo (3)
+for
+.B AF_INET
+(so
+.I /etc/hosts
+is consulted before the name servers), and up to 8 IPv4 addresses are returned.
+.I h_name
+is the canonical name if there is one and
+.I name
+otherwise;
+.I h_addrtype
+is
+.B AF_INET
+and
+.I h_aliases
+is always empty.
+The result is stored in per-thread static storage and is replaced by the next call in the same thread.
+.PP
+.B gethostbyaddr
+looks up the name of an IPv4 address.
+.I address
+must point to a
+.BR "struct in_addr" ,
+.I length
+must be 4 and
+.I family
+must be
+.BR AF_INET .
+The name is obtained by a PTR query through
+.BR getnameinfo (3)
+and is returned as the only name of a
+.B struct hostent
+that holds a copy of the address.
+.PP
+.B sethostent
+and
+.B endhostent
+do nothing.
+No host database file is kept open; every name is looked up again.
+.PP
+.B hstrerror
+returns a fixed English description of an
+.I h_errno
+value:
+0 gives
+.RI \(lq "Resolver error 0" \(rq,
+.B HOST_NOT_FOUND
+.RI \(lq "Unknown host" \(rq,
+.B TRY_AGAIN
+.RI \(lq "Host name lookup failure" \(rq,
+.B NO_RECOVERY
+.RI \(lq "Unknown server error" \(rq,
+.B NO_DATA
+.RI \(lq "No address associated with name" \(rq,
+and any other value
+.RI \(lq "Unknown resolver error" \(rq.
+It does not use locale or message catalogs and does not set
+.IR errno .
+.SH RETURN VALUE
+.B gethostbyname
+and
+.B gethostbyaddr
+return a pointer to a
+.B struct hostent
+on success.
+On failure they return a null pointer and set
+.IR h_errno ;
+.I errno
+is not set.
+.B hstrerror
+returns a pointer to a static string.
+.B sethostent
+and
+.B endhostent
+return nothing.
+.SH ERRORS
+The value of
+.I h_errno
+after a failure of
+.B gethostbyname
+is:
+.TP
+.B HOST_NOT_FOUND
+.I name
+is a null pointer, the name was not found, or no IPv4 address was obtained.
+.TP
+.B TRY_AGAIN
+A temporary resolver failure
+.RB ( EAI_AGAIN ).
+.TP
+.B NO_RECOVERY
+Any other failure, including memory exhaustion and a name of 255 characters or more.
+.PP
+.B gethostbyaddr
+sets
+.B HOST_NOT_FOUND
+when
+.I address
+is a null pointer,
+.I family
+is not
+.BR AF_INET ,
+.I length
+is not 4, or the name was not found; other failures are mapped as for
+.BR gethostbyname .
+.B NO_DATA
+is never set.
+.SH STANDARDS
+.BR gethostbyname ,
+.BR gethostbyaddr ,
+.B sethostent
+and
+.B endhostent
+are in POSIX.1-2001 and were removed in POSIX.1-2008; they come from BSD.
+.B hstrerror
+is a BSD and GNU extension.
+.SH NOTES
+Only IPv4 is supported; a reverse lookup of an
+.B AF_INET6
+address fails with
+.BR HOST_NOT_FOUND .
+Reverse lookups use only the DNS, not
+.IR /etc/hosts .
+.I h_errno
+is kept per thread.
+New code should use
+.BR getaddrinfo (3)
+and
+.BR getnameinfo (3).
+.SH SEE ALSO
+.BR getaddrinfo (3),
+.BR getservbyname (3),
+.BR inet_pton (3),
+.BR res_init (3)

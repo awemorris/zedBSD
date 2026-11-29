@@ -1,0 +1,227 @@
+.TH FCNTL 2
+.SH NAME
+fcntl \- manipulate a file descriptor
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <fcntl.h>
+.PP
+.BI "int fcntl(int " fd ", int " command ", ...);"
+.fi
+.SH DESCRIPTION
+.B fcntl
+performs the operation
+.I command
+on the descriptor
+.IR fd .
+Most commands take a third argument whose type depends on the command.
+.SS Duplicating a descriptor
+.TP
+.B F_DUPFD
+Return the lowest unused descriptor that is greater than or equal to the
+third argument (an
+.IR int ),
+referring to the same open file description as
+.IR fd .
+The new descriptor has no descriptor flags set.
+.TP
+.B F_DUPFD_CLOEXEC
+Like
+.BR F_DUPFD ,
+and set
+.B FD_CLOEXEC
+on the new descriptor.
+.TP
+.B F_DUPFD_CLOFORK
+Like
+.BR F_DUPFD ,
+and set
+.B FD_CLOFORK
+on the new descriptor.
+.SS Descriptor flags
+.TP
+.B F_GETFD
+Return the descriptor flags of
+.IR fd :
+an OR of
+.B FD_CLOEXEC
+(close on
+.BR execve (2))
+and
+.B FD_CLOFORK
+(close in the child of
+.BR fork (2)).
+.TP
+.B F_SETFD
+Set the descriptor flags to the third argument (an
+.IR int ).
+Any bit other than
+.B FD_CLOEXEC
+and
+.B FD_CLOFORK
+is an error.
+.SS Status flags
+.TP
+.B F_GETFL
+Return the access mode and the status flags of the open file description, as
+given to
+.BR open (2).
+.TP
+.B F_SETFL
+Set the status flags to the third argument (an
+.IR int ).
+Only
+.BR O_APPEND ,
+.B O_NONBLOCK
+and
+.B O_DIRECT
+are changed; other bits are ignored.
+.B O_DIRECT
+is accepted only for a file that supports it.
+.SS Owner of asynchronous signals
+.TP
+.B F_GETOWN
+Return the owner: a positive process ID, a negative value for the process
+group with the opposite number, or 0 for no owner.
+.TP
+.B F_SETOWN
+Set the owner to the third argument (an
+.IR int ),
+with the same encoding.
+The process or process group must be in the session of the caller.
+.TP
+.BR F_GETOWN_EX ", " F_SETOWN_EX
+Get or set the owner through a
+.I struct f_owner_ex
+whose
+.I type
+is
+.B F_OWNER_PID
+or
+.BR F_OWNER_PGRP .
+The library translates them to
+.B F_GETOWN
+and
+.BR F_SETOWN ;
+they are not system call commands of their own.
+.SS Record locks
+.PP
+The commands below take a pointer to a
+.IR "struct flock" .
+.TP
+.BR F_GETLK ", " F_SETLK ", " F_SETLKW
+Test, set (fail at once if it conflicts) and set (wait until it can be
+granted) a lock owned by the process.
+.TP
+.BR F_OFD_GETLK ", " F_OFD_SETLK ", " F_OFD_SETLKW
+The same, for a lock owned by the open file description rather than the
+process.
+.IR l_pid
+must be 0 for these.
+.PP
+A lock type of
+.BR F_RDLCK ,
+.B F_WRLCK
+or
+.B F_UNLCK
+is required.
+Locks can be placed only on regular files and on other objects that have an
+inode.
+A read lock needs a descriptor that is open for reading and a write lock one
+open for writing.
+When a test reports a conflicting lock owned by an open file description,
+.I l_pid
+is returned as \-1.
+.SH RETURN VALUE
+On success, the value depends on the command:
+the new descriptor for the
+.B F_DUPFD
+commands, the flags for
+.B F_GETFD
+and
+.BR F_GETFL ,
+the owner for
+.BR F_GETOWN ,
+and 0 for all others.
+On failure \-1 is returned and
+.I errno
+is set.
+.SH ERRORS
+.TP
+.B EAGAIN
+A non-waiting lock command found a conflicting lock.
+.TP
+.B EBADF
+.I fd
+is not open; or a lock was requested on something that is not a regular
+file, or a read lock on a descriptor not open for reading, or a write lock on
+one not open for writing.
+.TP
+.B EFAULT
+A structure argument is NULL or cannot be accessed.
+.TP
+.B EINTR
+A waiting lock command was interrupted by a signal.
+.TP
+.B EINVAL
+.I command
+is unknown; an unknown bit was given to
+.BR F_SETFD ;
+.B O_DIRECT
+was given to
+.B F_SETFL
+for a file that does not support it; the lock type or range is invalid;
+.I l_pid
+was not 0 for an
+.B F_OFD_*
+command; the minimum descriptor of
+.B F_DUPFD
+is negative or too large; or
+the owner given to
+.B F_SETOWN_EX
+is invalid.
+.TP
+.B EMFILE
+No descriptor is available for
+.BR F_DUPFD .
+.TP
+.B ENOMEM
+Memory for the descriptor table or for lock state could not be allocated.
+.TP
+.B EOPNOTSUPP
+.I fd
+refers to a kernel handle rather than a file.
+.TP
+.B EPERM
+.B F_SETOWN
+named a process in another session.
+.TP
+.B ESRCH
+.B F_SETOWN
+named a process or process group that does not exist or is not in the
+session of the caller.
+.SH STANDARDS
+POSIX.1-2008.
+.BR F_DUPFD_CLOFORK ,
+.B FD_CLOFORK
+and the
+.B F_OFD_*
+commands are from POSIX.1-2024.
+.B F_GETOWN_EX
+and
+.B F_SETOWN_EX
+are Linux extensions.
+.SH NOTES
+A process-owned lock waits for a conflicting lock without any check for
+deadlock;
+.B EDEADLK
+is never returned.
+.PP
+Locks taken with
+.BR flock (2)
+share the same table as the locks of this call.
+.SH SEE ALSO
+.BR dup (2),
+.BR flock (2),
+.BR open (2)

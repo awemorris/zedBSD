@@ -1,0 +1,44 @@
+.TH FUSER 1
+.SH NAME
+fuser \- list the processes that use files
+.SH SYNOPSIS
+\fBfuser\fR [\fB\-cfu\fR] \fIfile\fR...
+.SH DESCRIPTION
+For each \fIfile\fR, write the name, a colon, and the process ID of each process that uses it, each followed by letters for how it uses it. The kernel is asked through \fB/dev/system\fR, so the result is the system's own view; a path that no process uses is written with nothing after the colon.
+.SH OPTIONS
+.TP
+\fB\-c\fR
+Ask about the file system (mount) that holds \fIfile\fR: every process that uses any file on it.
+.TP
+\fB\-f\fR
+Accepted and ignored.
+.TP
+\fB\-u\fR
+Write the user of each process in parentheses after the letters: the name, or the numeric user ID if the user has no name.
+.SH USAGE LETTERS
+\fBc\fR the current directory of the process, \fBr\fR its root directory, \fBe\fR its executable, \fBf\fR an open file, \fBm\fR a mapped file, \fBs\fR a socket.
+.SH FILES
+.TP
+/dev/system
+The device through which the kernel reports file usage.
+.SH EXIT STATUS
+.TP
+0
+At least one process uses a file, and no error occurred.
+.TP
+1
+No process uses any of the files, or an error occurred (the path was too long or the kernel refused).
+.TP
+2
+The usage was wrong.
+.SH EXAMPLES
+Find who uses a file:
+.RS
+.EX
+fuser \-u /var/log/messages
+.EE
+.RE
+.SH SEE ALSO
+.BR ps (1),
+.BR kill (1),
+.BR pkill (1)

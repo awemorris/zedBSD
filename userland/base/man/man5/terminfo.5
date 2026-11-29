@@ -1,0 +1,239 @@
+.TH TERMINFO 5
+.SH NAME
+terminfo \- the description files of terminals
+.SH DESCRIPTION
+A terminfo file says what a kind of terminal can do and which control
+sequences make it do it.
+The files are in a directory, one for each terminal type, and are named
+.IB type .zti\fR.
+The name of the type is the value of the environment variable
+.BR TERM .
+The files are read by the curses library
+.RB ( curses (3)),
+.BR tput (1),
+.BR tabs (1),
+.BR vi (1)
+and
+.BR infocmp (1),
+and are written by
+.BR tic (1),
+which compiles the more usual terminfo source text into this form.
+.PP
+The directory is the value of the environment variable
+.BR TERMINFO ,
+or
+.I /lib/terminfo
+when that is not set or is empty.
+A terminal name may hold only letters, digits and the characters
+.BR \- ,
+.BR _ ,
+.B .
+and
+.BR + ;
+a name that holds anything else is refused.
+.SS Format
+The file is text.
+Each line may be at most 1023 bytes long.
+Blank space at both ends of a line is removed, and that includes the end of
+the value of a string.
+An empty line, and a line that begins with
+.BR # ,
+are skipped.
+.PP
+The first line that is not skipped must be exactly
+.PP
+.RS
+.EX
+ZEDTERM 1
+.EE
+.RE
+.PP
+Every other line is a capability, in the form
+.PP
+.RS
+.EX
+kind:name=value
+.EE
+.RE
+.PP
+The first colon must come before the first equal sign.
+.I kind
+is one of:
+.TP
+.B name
+The long name of the terminal, a description of up to 255 bytes.
+The text between the colon and the equal sign is ignored; by convention it is
+.BR longname .
+The file must have this line, once.
+.TP
+.B bool
+A capability the terminal has or has not.
+The value is
+.B 1
+or
+.BR 0 .
+.TP
+.B num
+A number.
+The value is a decimal number, not negative.
+.TP
+.B str
+A string, usually a control sequence to send to the terminal.
+The value is written as described under
+.BR Strings .
+It may be at most 255 bytes once decoded.
+.PP
+.I name
+is the name of the capability, of at most 31 bytes.
+The names are the usual short names of terminfo, such as
+.B cols
+and
+.B lines
+for the size of the screen,
+.B clear
+to clear the screen,
+.B cup
+to move the cursor and
+.B setaf
+to set the color of the text.
+A file may hold at most 128 capabilities and a name may be used only once.
+A line that is not in this form, a kind that is not one of these, a value
+that is not valid, or a missing
+.B name
+line makes the whole file invalid.
+The program that read it prints a message that names the file and the line, and
+fails.
+.SS Strings
+In a string value these are replaced by one byte:
+.TP
+.BI ^ X
+The control character for
+.IR X ,
+which is
+.I X
+with its upper three bits cleared.
+.TP
+.BR \eE ", " \ee
+The escape character.
+.TP
+.BR \ea ", " \eb ", " \ef ", " \en ", " \er ", " \et
+The bell, backspace, form feed, new line, carriage return and tab.
+.TP
+.B \es
+A space.
+.TP
+.BI \ex HH
+The byte with the two hexadecimal digits
+.IR HH .
+.TP
+.BI \e ooo
+The byte with the octal number of one to three digits.
+.TP
+.BI \e X
+Any other character
+.I X
+after a backslash stands for itself.
+.PP
+A NUL byte, which can be written
+.B \e0
+or
+.BR \ex00 ,
+is not allowed.
+.PP
+The strings that take arguments have parameters in them, which the program
+expands when it uses the string.
+A parameter is introduced by a percent sign:
+.TP
+.B %%
+A percent sign.
+.TP
+.BI %p n
+Pushes the parameter number
+.IR n ,
+from 1 to 9.
+.TP
+.BI %{ number }
+Pushes the number.
+.TP
+.BI %P x
+Pops a value into the variable
+.IR x ,
+a letter from a to z.
+.TP
+.BI %g x
+Pushes the variable
+.IR x .
+.TP
+.B %i
+Adds 1 to the first two parameters.
+.TP
+.B %d
+Pops a number and writes it in decimal.
+.B %2d
+and
+.B %3d
+write it with at least two and three digits, filled with zeros.
+.TP
+.B %c
+Pops a number from 1 to 255 and writes the byte.
+.TP
+.BR %+ ", " %\- ", " %* ", " %/ ", " %m ", " %& ", " %| ", " %^
+Pop two numbers and push the sum, difference, product, quotient, remainder, or
+the bitwise and, or, exclusive or.
+The number popped second is the left operand.
+.TP
+.BR %= ", " %> ", " %<
+Pop two numbers and push 1 if the left one is equal to, greater than or less
+than the right one, and 0 if not.
+.TP
+.BR %A ", " %O
+Pop two numbers and push 1 if both, or either, are not 0, and 0 if not.
+.TP
+.BR %! ", " %~
+Pop a number and push its logical or bitwise complement.
+.TP
+.B %? ... %t ... %e ... %;
+A condition: when the number popped at
+.B %t
+is not 0 the text up to
+.B %e
+is used and otherwise the text up to
+.BR %; .
+The
+.B %e
+part may be left out.
+Conditions may be nested up to 16 deep.
+.PP
+The stack holds 32 values.
+A string whose parameters are not valid is an error when it is expanded.
+.SH FILES
+.TP
+.I /lib/terminfo/type.zti
+The description of the terminal type
+.IR type .
+.SH EXAMPLES
+The beginning of the description of an ANSI terminal:
+.PP
+.RS
+.EX
+ZEDTERM 1
+name:longname=ANSI X3.64 compatible terminal
+bool:am=1
+num:cols=80
+num:lines=24
+str:bel=^G
+str:clear=\eE[H\eE[2J
+str:cup=\eE[%i%p1%d;%p2%dH
+str:setaf=\eE[3%p1%dm
+.EE
+.RE
+.SH SEE ALSO
+.BR tic (1),
+.BR infocmp (1),
+.BR tput (1),
+.BR curses (3)
+.SH BUGS
+The control character
+.B ^?
+becomes the byte 0x1f and not DEL (0x7f), as the upper three bits are cleared
+for every character after the caret.

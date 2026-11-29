@@ -1,0 +1,102 @@
+.TH DRV_ACPI_EC_ATTACH 9
+.SH NAME
+drv_acpi_ec_attach, drv_acpi_ec_ecdt, drv_acpi_ec_gpe \- the ACPI embedded controller
+.SH SYNOPSIS
+.nf
+.B #include <drivers/acpi/acpi.h>
+.PP
+.B "int drv_acpi_ec_attach(void);"
+.BI "int drv_acpi_ec_ecdt(const uint8_t *" ecdt ", size_t " length ");"
+.BI "int drv_acpi_ec_gpe(unsigned *" gpe ");"
+.fi
+.SH DESCRIPTION
+The embedded controller (EC) is a microcontroller that most laptops have: it
+reads the battery, the keys and the lid, and the firmware's AML reaches it
+through operation regions of the embedded controller address space, a
+command port and a data port.
+These functions start the driver of the EC.
+It does the following:
+.IP \(bu 3
+it is the handler of the embedded controller address space of AML (see
+.BR drv_acpi_region_install (9)),
+so the fields that AML declares on the EC's regions read and write the EC;
+.IP \(bu 3
+it handles the EC's GPE: the EC raises it when it has a query to deliver,
+and the handler asks for the query number and evaluates the method _Qxx
+of the EC with that number;
+.IP \(bu 3
+it arms that GPE as a wake source for good (see
+.BR drv_acpi_gpe_wake_set (9)),
+because many machines deliver the lid, the power button and the AC adapter only
+as EC queries.
+.PP
+The start-up of the interpreter calls the functions; a driver does not.
+.SS drv_acpi_ec_ecdt
+Starts the EC that the ECDT describes, before the namespace is initialized.
+Firmware lists the EC in the ECDT when its _REG and _INI methods need its
+address space: the handler is installed at once, so that
+.B drv_acpi_region_connect_all
+(see
+.BR drv_acpi_region_install (9))
+runs the EC's _REG together with the other spaces and the devices' _INI can
+reach the EC.
+It takes the ports and the GPE from the table, finds the device that the
+ECDT's EC_ID names, and reads its _GLK, which says whether the Global Lock
+guards the EC.
+.I ecdt
+is the table and
+.I length
+its length in bytes.
+It is called after the tables are loaded.
+.PP
+It returns 0, or
+.B EINVAL
+when
+.I ecdt
+is
+.B NULL
+or too short, is not an ECDT, has a port that is 0 or above 65535, or has an
+EC_ID that is not terminated within the table;
+.B ENOTSUP
+when the ports are not in system I/O space; or the error of installing the
+handler (for instance
+.B EBUSY
+when the space has a handler already).
+.SS drv_acpi_ec_attach
+Finds the embedded controller in the namespace, the first device whose
+hardware identifier is PNP0C09, reads its ports from its _CRS, its GPE from
+its _GPE and its _GLK, installs the handler of its address space (which runs
+its _REG), unless
+.B drv_acpi_ec_ecdt
+installed it already, and installs the handler of its GPE.
+When both the ECDT and the namespace describe the EC and differ, the
+device's _CRS and _GPE are used: firmware whose ECDT disagrees with its
+namespace is known.
+An EC that only the ECDT describes keeps the space without queries.
+.PP
+It returns 0, even when the GPE could not be handled or armed (that is
+written to the kernel log).
+It returns
+.B ENODEV
+when the platform has no EC and no ECDT, and otherwise the error of reading
+the ports (when the ECDT gave none) or of installing the address space
+handler.
+.SS drv_acpi_ec_gpe
+Stores in
+.I *gpe
+the GPE of the embedded controller.
+Its queries, such as a battery's level or a key, wake the system through that
+GPE, and the coordinator of the sleep uses the number to tell such a wake from
+a real one.
+It returns 0, or
+.B ENODEV
+when there is no EC that has a GPE.
+.I gpe
+must not be
+.BR NULL .
+.SH SEE ALSO
+.BR acpi (9),
+.BR drv_acpi_region_install (9),
+.BR drv_acpi_fixed_event_install (9),
+.BR drv_acpi_events_sleep_begin (9),
+.BR drv_acpi_global_lock_attach (9)

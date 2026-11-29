@@ -1,0 +1,65 @@
+.TH FD_SET 3
+.SH NAME
+FD_SET, FD_CLR, FD_ISSET, FD_ZERO \- macros for file descriptor sets
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <sys/select.h>
+.PP
+.BI "#define FD_SET(" fd ", " set )
+.BI "#define FD_CLR(" fd ", " set )
+.BI "#define FD_ISSET(" fd ", " set )
+.BI "#define FD_ZERO(" set )
+.fi
+.SH DESCRIPTION
+A set of file descriptors is a
+.BR fd_set ,
+used by
+.BR select (2)
+and
+.BR pselect (2).
+It is an array of 32-bit words that has one bit for each descriptor number
+from 0 to
+.B FD_SETSIZE
+\- 1, with
+.B FD_SETSIZE
+equal to 1024.
+The macros take
+.I set
+as a pointer to a
+.BR fd_set .
+.TP
+.B FD_ZERO
+Clears every word of the set.
+A set must be cleared before it is used.
+.TP
+.B FD_SET
+Adds
+.I fd
+to the set.
+.TP
+.B FD_CLR
+Removes
+.I fd
+from the set.
+.TP
+.B FD_ISSET
+Is 1 if
+.I fd
+is in the set, and 0 if not.
+.PP
+The macros do not check that
+.I fd
+is in the range from 0 to
+.B FD_SETSIZE
+\- 1; a value outside it makes them access memory beyond the set.
+.I fd
+and
+.I set
+may be evaluated more than once.
+.SH STANDARDS
+POSIX.1-2008.
+.SH SEE ALSO
+.BR poll (2),
+.BR select (2)

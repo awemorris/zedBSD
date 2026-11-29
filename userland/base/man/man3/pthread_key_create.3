@@ -1,0 +1,81 @@
+.TH PTHREAD_KEY_CREATE 3
+.SH NAME
+pthread_key_create, pthread_key_delete, pthread_setspecific, pthread_getspecific \- thread-specific data
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <pthread.h>
+.PP
+.BI "int pthread_key_create(pthread_key_t *" key ", void (*" destructor ")(void *));"
+.BI "int pthread_key_delete(pthread_key_t " key );
+.BI "int pthread_setspecific(pthread_key_t " key ", const void *" value );
+.BI "void *pthread_getspecific(pthread_key_t " key );
+.fi
+.SH DESCRIPTION
+A key names a slot that every thread of the process has its own value for.
+.PP
+.B pthread_key_create
+allocates a new key and stores it in
+.IR *key .
+The initial value of the slot in every thread is NULL.
+If
+.I destructor
+is not NULL, it is called with the value of the slot when a thread terminates and the value is not NULL.
+When a thread terminates, the destructors are called up to four times, repeating while destructors store new values.
+.PP
+.B pthread_key_delete
+frees the key for reuse.
+It does not call the destructor and does not clear the values stored by the threads;
+a key that is deleted and created again can show an old value.
+Deleting a key that was not allocated succeeds.
+.PP
+.B pthread_setspecific
+stores
+.I value
+in the slot of the calling thread, and
+.B pthread_getspecific
+returns it.
+.B pthread_getspecific
+returns NULL if
+.I key
+is out of range.
+It does not check that the key was allocated.
+.SH RETURN VALUE
+.BR pthread_key_create ,
+.B pthread_key_delete
+and
+.B pthread_setspecific
+return 0 on success and an error number on failure.
+They do not set
+.IR errno .
+.B pthread_getspecific
+returns the value; it does not set
+.IR errno .
+.SH ERRORS
+.TP
+.B EINVAL
+.RB ( pthread_key_create )
+.I key
+is NULL.
+.TP
+.B EAGAIN
+.RB ( pthread_key_create )
+All 32 keys of the process are in use.
+.TP
+.B EINVAL
+.RB ( pthread_key_delete )
+.I key
+is 32 or more.
+.TP
+.B EINVAL
+.RB ( pthread_setspecific )
+.I key
+is 32 or more or has not been allocated.
+.SH STANDARDS
+POSIX.1-2008.
+.SH NOTES
+A process can have at most 32 keys.
+.SH SEE ALSO
+.BR pthread_exit (3),
+.BR tss_create (3)

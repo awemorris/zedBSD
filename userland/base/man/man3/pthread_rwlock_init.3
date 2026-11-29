@@ -1,0 +1,51 @@
+.TH PTHREAD_RWLOCK_INIT 3
+.SH NAME
+pthread_rwlock_init, pthread_rwlock_destroy \- initialize and destroy a read-write lock
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <pthread.h>
+.PP
+.BI "int pthread_rwlock_init(pthread_rwlock_t *" rwlock ", const pthread_rwlockattr_t *" attr );
+.BI "int pthread_rwlock_destroy(pthread_rwlock_t *" rwlock );
+.B pthread_rwlock_t rwlock = PTHREAD_RWLOCK_INITIALIZER;
+.fi
+.SH DESCRIPTION
+.B pthread_rwlock_init
+initializes
+.I rwlock
+with the process-sharing attribute of
+.IR attr .
+If
+.I attr
+is NULL, the lock is private to the process.
+The contents of
+.I attr
+are not checked.
+A statically allocated lock can be initialized with
+.BR PTHREAD_RWLOCK_INITIALIZER .
+.PP
+.B pthread_rwlock_destroy
+fails if the lock is held for reading or writing.
+It does not check for waiting threads.
+.SH RETURN VALUE
+Both functions return 0 on success and an error number on failure.
+They do not set
+.IR errno .
+.SH ERRORS
+.TP
+.B EINVAL
+.I rwlock
+is NULL.
+.TP
+.B EBUSY
+.RB ( pthread_rwlock_destroy )
+The lock is held.
+.SH STANDARDS
+POSIX.1-2008.
+.SH SEE ALSO
+.BR pthread_rwlock_rdlock (3),
+.BR pthread_rwlock_wrlock (3),
+.BR pthread_rwlock_unlock (3),
+.BR pthread_rwlockattr_init (3)

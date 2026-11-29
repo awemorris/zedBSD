@@ -1,0 +1,106 @@
+.TH GETGROUPS 2
+.SH NAME
+getgroups, setgroups \- get or set the supplementary group IDs
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <unistd.h>
+.PP
+.BI "int getgroups(int " gidsetsize ", gid_t " groups []);
+.BI "int setgroups(size_t " ngroups ", const gid_t " groups []);
+.fi
+.SH DESCRIPTION
+.B getgroups
+stores the supplementary group IDs of the calling thread's credential in
+the array
+.I groups
+of
+.I gidsetsize
+elements and returns their number.
+If
+.I gidsetsize
+is 0, nothing is stored and only the number is returned.
+The array holds exactly the supplementary groups of the credential; the
+effective group ID is not added.
+.PP
+.B setgroups
+sets the supplementary groups to the
+.I ngroups
+IDs in
+.IR groups .
+If
+.I ngroups
+is 0, the list becomes empty, and
+.I groups
+is not read.
+Only a process whose effective user ID is 0 may call it.
+.PP
+At most 16 supplementary groups can be held.
+The change made by
+.B setgroups
+applies to every thread of the process; other threads use the new list from
+their next system call.
+.SH RETURN VALUE
+On success,
+.B getgroups
+returns the number of supplementary groups, and
+.B setgroups
+returns 0.
+On failure, \-1 is returned and
+.I errno
+is set.
+.SH ERRORS
+.TP
+.B EFAULT
+.I groups
+cannot be read or written.
+.TP
+.B EINVAL
+For
+.BR getgroups ,
+.I gidsetsize
+is negative, or is neither 0 nor at least the number of supplementary
+groups.
+For
+.BR setgroups ,
+.I ngroups
+is greater than 16.
+.TP
+.B EPERM
+For
+.BR setgroups ,
+the effective user ID of the caller is not 0.
+.PP
+.B setgroups
+can also fail with
+.B ENOMEM
+when the new credential cannot be allocated, and with
+.B EBUSY
+when another thread of the process is in the middle of
+.BR execve (2).
+.SH STANDARDS
+.B getgroups
+is POSIX.1-2008.
+.B setgroups
+is an extension that comes from BSD and is not in POSIX.
+.SH NOTES
+The type of the first argument of
+.B setgroups
+is
+.IR size_t ;
+BSD systems use
+.IR int .
+.PP
+A change of the supplementary groups alone does not mark the process as
+having changed its identity, as a change of the user or group IDs does.
+.PP
+Neither call is in the set of calls permitted in a sandbox; the process is
+killed with
+.B SIGKILL
+or, if the sandbox was created with the error flag, the call fails with
+.BR EPERM .
+.SH SEE ALSO
+.BR getgid (2),
+.BR getuid (2),
+.BR setuid (2)

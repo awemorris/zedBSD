@@ -1,0 +1,56 @@
+.TH GETRESUID 2
+.SH NAME
+getresuid, getresgid \- get the real, effective and saved user or group IDs
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <unistd.h>
+.PP
+.BI "int getresuid(uid_t *" real ", uid_t *" effective ", uid_t *" saved );
+.BI "int getresgid(gid_t *" real ", gid_t *" effective ", gid_t *" saved );
+.fi
+.SH DESCRIPTION
+.B getresuid
+stores the real, the effective and the saved user ID of the calling thread's
+credential in the three locations
+.IR real ,
+.I effective
+and
+.IR saved .
+.B getresgid
+stores the group IDs in the same way.
+None of the three pointers may be NULL.
+.PP
+All three locations are checked before the credential is read, so that a bad
+pointer fails the call without any value being stored.
+The values are stored as 32-bit unsigned integers.
+.SH RETURN VALUE
+On success, 0 is returned.
+On failure, \-1 is returned and
+.I errno
+is set.
+.SH ERRORS
+.TP
+.B EFAULT
+One of the three locations is NULL, is outside the address space or cannot
+be written.
+.TP
+.B EINVAL
+The thread has no credential.
+.TP
+.B ENOMEM
+A record needed to lock the locations could not be allocated.
+.SH STANDARDS
+These calls are an extension, also found on other systems, and are not in
+POSIX.
+.SH NOTES
+The calls are not in the set of calls permitted in a sandbox; the process is
+killed with
+.B SIGKILL
+or, if the sandbox was created with the error flag, the call fails with
+.BR EPERM .
+.SH SEE ALSO
+.BR getgid (2),
+.BR getuid (2),
+.BR setresuid (2)

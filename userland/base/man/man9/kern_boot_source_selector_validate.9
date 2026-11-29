@@ -1,0 +1,155 @@
+.TH KERN_BOOT_SOURCE_SELECTOR_VALIDATE 9
+.SH NAME
+kern_boot_source_selector_validate, kern_boot_source_reference_parse, kern_boot_source_root_mode, kern_boot_source_fat_type_supported, kern_boot_source_failure_stage_name \- checks of the boot source names
+.SH SYNOPSIS
+.nf
+.B #include <kern/boot.h>
+.PP
+.B #define KERN_BOOT_SOURCE_SLOT_COUNT 4U
+.PP
+.B struct kern_boot_source_reference {
+.B "    unsigned slot;"
+.B "    char relative[256];"
+.B };
+.PP
+.B enum kern_boot_root_mode {
+.B "    KERN_BOOT_ROOT_INVALID = 0, KERN_BOOT_ROOT_NATIVE,"
+.B "    KERN_BOOT_ROOT_OVERLAY"
+.B };
+.PP
+.B enum bootfat_type { KERN_FAT12 = 12, KERN_FAT16 = 16, KERN_FAT32 = 32 };
+.PP
+.BI "int kern_boot_source_selector_validate(const char *" selector ");"
+.BI "int kern_boot_source_reference_parse(const char *" text ,
+.BI "    struct kern_boot_source_reference *" reference ");"
+.BI "int kern_boot_source_root_mode(const char *" rootpart ,
+.BI "    const char *" overlay_root ", const char *" overlay_data ,
+.BI "    enum kern_boot_root_mode *" mode ");"
+.BI "int kern_boot_source_fat_type_supported(enum bootfat_type " type ");"
+.BI "const char *kern_boot_source_failure_stage_name("
+.BI "    enum kern_boot_source_failure_stage " stage ");"
+.fi
+.SH DESCRIPTION
+The boot parameters name disks and files in a small notation (see
+.BR zedbsd.cfg (5)):
+a
+.I selector
+names a partition, and a
+.I reference
+of the form
+.BI boot n : path
+names a file on one of the four boot volumes.
+The kernel checks these spellings with the functions of this page before it
+looks anything up.
+They only examine their arguments: they take no lock, do not sleep, allocate
+nothing and touch no device.
+They can be called from any context.
+.SS Errors
+Functions that return
+.I int
+return 0 on success and a positive error number from
+.I <uapi/errno.h>
+on failure.
+.SS Functions
+.TP
+.B kern_boot_source_selector_validate
+Checks the spelling of a selector.
+A selector is one of the following:
+.RS
+.IP \(bu 3
+.BI /dev/ name
+or a bare
+.IR name :
+a device name of 1 to 31 characters from 0x21 to 0x7e, with neither a slash
+nor an equals sign;
+.IP \(bu 3
+one of the prefixes
+.BR UUID= ,
+.BR LABEL= ,
+.BR PARTUUID=
+or
+.BR PARTLABEL=
+followed by an identity of 1 to 63 characters from 0x21 to 0x7e, without a
+slash.
+.RE
+.IP
+Any other text with an equals sign is not a selector.
+The function returns
+.B EINVAL
+for a null or empty selector, an empty or wrongly spelled name or identity,
+and an unknown identity prefix, and
+.B ENAMETOOLONG
+for a name or identity that is too long.
+It does not tell whether the disk exists.
+.TP
+.B kern_boot_source_reference_parse
+Splits a reference
+.BI boot n : path
+into the slot
+.I n
+(0 to 3) and the path, and stores them in
+.IR reference .
+A single slash right after the colon is allowed and is dropped; the path
+that is stored does not begin with one.
+The path must not be empty and must not contain an empty component, a
+component
+.BR . " or " .. ,
+a backslash or a character outside 0x20 to 0x7e.
+It returns
+.B EINVAL
+when the text does not follow this, and
+.B ENAMETOOLONG
+when the path has 256 bytes or more.
+On failure
+.I reference
+is not changed.
+.TP
+.B kern_boot_source_root_mode
+Decides from the values of three boot parameters (a null pointer for a
+parameter that was not given) how the root is built, and stores the result
+in
+.IR mode .
+.B rootpart
+alone gives
+.BR KERN_BOOT_ROOT_NATIVE ;
+.B overlay\-root
+and
+.B overlay\-data
+together give
+.BR KERN_BOOT_ROOT_OVERLAY .
+Any other combination (the root partition with an overlay parameter, one
+overlay parameter without the other, or none) gives
+.B EINVAL
+and sets
+.I mode
+to
+.BR KERN_BOOT_ROOT_INVALID .
+A null
+.I mode
+gives
+.BR EINVAL .
+.TP
+.B kern_boot_source_fat_type_supported
+Returns 1 when a partition of that FAT variant may hold a boot volume, that
+is for FAT16 and FAT32, and 0 for FAT12 or any other value.
+.TP
+.B kern_boot_source_failure_stage_name
+Returns a constant text for a stage of
+.B enum kern_boot_source_failure_stage
+for the messages of the kernel:
+.RB \(lq "selector validation" \(rq,
+.RB \(lq "selector resolution" \(rq,
+.RB \(lq "partition validation" \(rq,
+.RB \(lq "duplicate detection" \(rq,
+.RB \(lq "FAT16/FAT32 validation" \(rq
+and
+.RB \(lq "private mount" \(rq
+for the stages that name a failure, and
+.RB \(lq "unknown stage" \(rq
+for anything else, including
+.BR KERN_BOOT_SOURCE_FAILURE_NONE .
+The result is never null and must not be changed.
+.SH SEE ALSO
+.BR zedbsd.cfg (5),
+.BR kern_boot_parameters (9),
+.BR kern_boot_source_context_init (9)

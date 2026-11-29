@@ -1,0 +1,69 @@
+.TH UTIMES 2
+.SH NAME
+utimes, utime \- set file access and modification times
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <sys/time.h>
+.PP
+.BI "int utimes(const char *" path ", const struct timeval " times "[2]);"
+.PP
+.B #include <utime.h>
+.PP
+.BI "int utime(const char *" path ", const struct utimbuf *" times );
+.fi
+.SH DESCRIPTION
+Both functions set the access time and the modification time of the file named
+by
+.I path
+and are implemented with
+.BR utimensat (2),
+called with the working directory as base and without
+.BR AT_SYMLINK_NOFOLLOW .
+.PP
+.B utimes
+takes
+.I times
+as two
+.I struct timeval
+values: the access time and then the modification time.
+Each
+.I tv_usec
+must be from 0 to 999999.
+.PP
+.B utime
+takes a
+.IR "struct utimbuf" ,
+whose
+.I actime
+and
+.I modtime
+members give the two times in whole seconds.
+.PP
+If
+.I times
+is NULL, both times are set to the current time.
+.SH RETURN VALUE
+On success, 0 is returned.
+On failure, \-1 is returned and
+.I errno
+is set.
+.SH ERRORS
+.TP
+.B EINVAL
+.B utimes
+was given a
+.I tv_usec
+outside the range 0 to 999999.
+.PP
+Other errors are those of
+.BR utimensat (2).
+.SH STANDARDS
+.B utimes
+is from BSD and is in POSIX.1-2008 as an XSI function.
+.B utime
+is in POSIX.1-2008 and is obsolescent.
+.SH SEE ALSO
+.BR utimensat (2),
+.BR stat (2)

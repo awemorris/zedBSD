@@ -1,0 +1,101 @@
+.TH SIGEMPTYSET 3
+.SH NAME
+sigemptyset, sigfillset, sigaddset, sigdelset, sigismember \- signal set operations
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <signal.h>
+.PP
+.BI "int sigemptyset(sigset_t *" set );
+.BI "int sigfillset(sigset_t *" set );
+.BI "int sigaddset(sigset_t *" set ", int " signo );
+.BI "int sigdelset(sigset_t *" set ", int " signo );
+.BI "int sigismember(const sigset_t *" set ", int " signo );
+.fi
+.SH DESCRIPTION
+A
+.B sigset_t
+is a 64-bit mask in which bit
+.I n
+\- 1 stands for signal
+.IR n .
+These functions build and test such sets.
+They are the only portable way to initialize a set; a
+.B sigset_t
+must be initialized with
+.B sigemptyset
+or
+.B sigfillset
+before it is used.
+.PP
+.B sigemptyset
+clears every signal in
+.IR set .
+.PP
+.B sigfillset
+puts every public signal, 1 to
+.BR SIGRTMAX ,
+in
+.IR set .
+.B SIGKILL
+and
+.B SIGSTOP
+are included.
+Signal 63, which the library reserves for its own use, is not.
+.PP
+.B sigaddset
+adds
+.I signo
+to
+.IR set ,
+and
+.B sigdelset
+removes it.
+.PP
+.B sigismember
+tests whether
+.I signo
+is in
+.IR set .
+.PP
+.I signo
+must be from 1 to
+.BR SIGRTMAX ,
+which is 62.
+.SH RETURN VALUE
+.BR sigemptyset ,
+.BR sigfillset ,
+.B sigaddset
+and
+.B sigdelset
+return 0 on success and \-1 on failure, with
+.I errno
+set.
+.B sigismember
+returns 1 if the signal is in the set, 0 if it is not, and \-1 on failure.
+.SH ERRORS
+.TP
+.B EINVAL
+.I set
+is a null pointer, or (for
+.BR sigaddset ,
+.B sigdelset
+and
+.BR sigismember )
+.I signo
+is not from 1 to
+.BR SIGRTMAX .
+.SH STANDARDS
+POSIX.1-2008.
+.SH NOTES
+Signals above
+.BR SIGRTMAX ,
+including 63, are not accepted even though
+.B NSIG
+is 64.
+.SH SEE ALSO
+.BR sigaction (2),
+.BR sigprocmask (2),
+.BR sigsuspend (2),
+.BR pthread_sigmask (3)

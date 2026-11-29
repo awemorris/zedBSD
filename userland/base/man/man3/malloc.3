@@ -1,0 +1,189 @@
+.TH MALLOC 3
+.SH NAME
+malloc, calloc, free, realloc, reallocarray, reallocf, recallocarray, freezero, aligned_alloc, posix_memalign \- allocate and release memory
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <stdlib.h>
+.PP
+.BI "void *malloc(size_t " size );
+.BI "void *calloc(size_t " count ", size_t " size );
+.BI "void free(void *" pointer );
+.BI "void *realloc(void *" pointer ", size_t " size );
+.BI "void *reallocarray(void *" pointer ", size_t " count ", size_t " size );
+.BI "void *reallocf(void *" pointer ", size_t " size );
+.BI "void *recallocarray(void *" pointer ", size_t " oldcount ", size_t " count ", size_t " size );
+.BI "void freezero(void *" pointer ", size_t " size );
+.BI "void *aligned_alloc(size_t " alignment ", size_t " size );
+.BI "int posix_memalign(void **" memory ", size_t " alignment ", size_t " size );
+.fi
+.SH DESCRIPTION
+.B malloc
+allocates
+.I size
+bytes of uninitialized memory and returns a pointer to it.
+A
+.I size
+of 0 is treated as 1, so the result is a valid pointer to a block of one byte.
+.PP
+.B calloc
+allocates room for
+.I count
+elements of
+.I size
+bytes and sets the memory to zero.
+If
+.I count
+times
+.I size
+overflows, it fails.
+If either is 0, a block of one byte is returned.
+.PP
+.B free
+releases memory returned by one of these functions and merges it with free neighbors.
+It does nothing for a null pointer.
+A pointer that is not a block in use, such as one that has already been freed, is detected and ignored without a message and without terminating the program.
+.PP
+.B realloc
+changes the size of the block at
+.I pointer
+to
+.IR size ,
+and returns the new address, which may differ from
+.IR pointer .
+The contents are kept up to the smaller of the old and new size.
+If
+.I pointer
+is a null pointer it acts like
+.BR malloc .
+If
+.I size
+is 0 the block is freed and a null pointer is returned.
+A block that is shrunk is split, and one that is followed by free space grows in place.
+If the allocation fails, the old block is not changed.
+A pointer that is not a block in use gives a null pointer.
+.PP
+.B reallocarray
+is
+.B realloc
+with a size of
+.I count
+times
+.IR size ;
+it fails if the multiplication overflows.
+.PP
+.B reallocf
+is
+.B realloc
+that frees the old block if the allocation fails.
+.PP
+.B recallocarray
+is like
+.B reallocarray
+but sets the memory that was added beyond the old size,
+.I oldcount
+times
+.IR size ,
+to zero.
+.PP
+.B freezero
+clears
+.I size
+bytes at
+.I pointer
+with
+.BR explicit_bzero (3)
+and then frees the block.
+It does nothing for a null pointer.
+.I size
+is trusted; the actual size of the block is not consulted.
+.PP
+.B aligned_alloc
+allocates
+.I size
+bytes at an address that is a multiple of
+.IR alignment .
+.I alignment
+must be a power of two and
+.I size
+a multiple of it.
+.B posix_memalign
+does the same and stores the address in
+.IR *memory ;
+.I alignment
+must be a power of two and at least
+.IR "sizeof(void *)" .
+For both, a
+.I size
+of 0 gives a block of one byte.
+.SH RETURN VALUE
+The allocating functions return a pointer to the memory, or a null pointer on failure.
+.B free
+and
+.B freezero
+return no value.
+.B posix_memalign
+returns 0 on success and an error number, not \-1, on failure; it does not set
+.IR errno .
+.SH ERRORS
+.TP
+.B ENOMEM
+The memory could not be allocated, or the multiplication of
+.I count
+and
+.I size
+overflowed
+.RB ( calloc ,
+.BR reallocarray ,
+.BR recallocarray ).
+.B malloc
+and
+.B calloc
+set it only when
+.I size
+(and
+.IR count )
+is not 0.
+.TP
+.B EINVAL
+.I alignment
+is invalid, or for
+.B aligned_alloc
+.I size
+is not a multiple of it, or for
+.B posix_memalign
+.I memory
+is a null pointer.
+.PP
+.B free
+does not set
+.IR errno .
+.SH STANDARDS
+.BR malloc ,
+.BR calloc ,
+.B free
+and
+.B realloc
+are C89.
+.B aligned_alloc
+is C11.
+.B posix_memalign
+is POSIX.1-2001 (an option of the standard until POSIX.1-2024).
+.B reallocarray
+is an OpenBSD extension, in POSIX.1-2024.
+.B reallocf
+is a FreeBSD extension.
+.B recallocarray
+and
+.B freezero
+are OpenBSD extensions.
+.SH NOTES
+All functions share one heap, which a single lock serializes.
+.PP
+.B recallocarray
+does not clear the old memory when a block is shrunk.
+.SH SEE ALSO
+.BR strdup (3),
+.BR alloca (3),
+.BR memset (3)

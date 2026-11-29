@@ -1,0 +1,35 @@
+.TH GETHOSTID 3
+.SH NAME
+gethostid \- get the unique identifier of the current host
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <unistd.h>
+.PP
+.BI "long gethostid(void);"
+.fi
+.SH DESCRIPTION
+.B gethostid
+returns a 32-bit identifier of the host.
+The function reads the first four bytes of the file
+.I /etc/hostid
+and takes them as a big-endian number.
+If the file cannot be opened or holds fewer than four bytes, the identifier is
+computed from the host name, as returned by
+.BR gethostname (2):
+the FNV-1a hash of the name, over 32 bits.
+.SH RETURN VALUE
+The identifier, as an unsigned 32-bit number in a
+.BR long .
+If the host name has to be used and
+.BR gethostname (2)
+fails, \-1 is returned and
+.I errno
+keeps the value set by that call.
+.SH STANDARDS
+POSIX.1-2008 (XSI), removed from later editions.
+.SH NOTES
+There is no function to set the identifier.
+.SH SEE ALSO
+.BR gethostname (2)

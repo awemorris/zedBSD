@@ -1,0 +1,97 @@
+.TH DRV_PCI_DEVICE_CONFIG_READ32 9
+.SH NAME
+drv_pci_device_config_read32, drv_pci_device_config_read8, drv_pci_device_config_read16, drv_pci_device_config_write8, drv_pci_device_config_write16, drv_pci_device_config_write32 \- read and write the configuration space of a PCI function
+.SH SYNOPSIS
+.nf
+.B #include <drivers/pci/pci.h>
+.PP
+.BI "int drv_pci_device_config_read8(struct drv_pci_device *" device ,
+.BI "    unsigned " offset ", uint8_t *" value ");"
+.BI "int drv_pci_device_config_read16(struct drv_pci_device *" device ,
+.BI "    unsigned " offset ", uint16_t *" value ");"
+.BI "int drv_pci_device_config_read32(struct drv_pci_device *" device ,
+.BI "    unsigned " offset ", uint32_t *" value ");"
+.BI "int drv_pci_device_config_write8(struct drv_pci_device *" device ,
+.BI "    unsigned " offset ", uint8_t " value ");"
+.BI "int drv_pci_device_config_write16(struct drv_pci_device *" device ,
+.BI "    unsigned " offset ", uint16_t " value ");"
+.BI "int drv_pci_device_config_write32(struct drv_pci_device *" device ,
+.BI "    unsigned " offset ", uint32_t " value ");"
+.fi
+.SH DESCRIPTION
+Every PCI function has a configuration space, a block of registers that holds
+its identifiers, the command and status registers, the BARs, the list of
+capabilities and, for a PCI Express function, the extended capabilities.
+These functions read and write it in units of 8, 16 and 32 bits.
+Each call is one access; the core passes it to the host bridge of the bus
+of the function.
+Errors are reported as described in
+.BR pci (9).
+.PP
+.I offset
+is the byte offset in the configuration space of
+.IR device .
+The space is 256 bytes long unless the host bridge declares a larger one with
+.I config_space_size
+(see
+.BR drv_pci_bus_create_root (9)),
+in which case the extended space up to 4096 bytes can be reached too.
+An access is refused with
+.B EINVAL
+when it does not lie within the space of the bus.
+The core does not check the alignment: a 16-bit access should be at an even
+offset and a 32-bit access at an offset that is a multiple of 4, as the
+registers are.
+.PP
+A read stores the value in
+.IR *value ;
+the 8-bit and 16-bit reads also store it when the access fails, in which case
+the stored value means nothing and must not be used.
+The 32-bit read does not store anything when the arguments are refused.
+A write sends
+.I value
+to the register.
+A write replaces the whole field it addresses, so a driver that changes one
+bit of the command register reads it first; the command register is best
+changed with the functions of
+.BR drv_pci_device_enable (9).
+.SH RETURN VALUES
+The functions return 0 on success.
+They return
+.B EINVAL
+when
+.I device
+is null, when a read has a null
+.IR value ,
+when the access does not lie within the configuration space of the bus
+or when the host bridge cannot do it, and otherwise the error of the host
+bridge's access function.
+.SH EXAMPLES
+Set the INTx Disable bit (bit 10) of the command register, which is at offset
+4, keeping its other bits.
+.PP
+.RS
+.nf
+.EX
+#include <drivers/pci/pci.h>
+
+int
+intx_disable(struct drv_pci_device *device)
+{
+	uint16_t command;
+	int error;
+
+	error = drv_pci_device_config_read16(device, 0x04, &command);
+	if (error != 0)
+		return error;
+	return drv_pci_device_config_write16(device, 0x04,
+	    (uint16_t)(command | 0x0400U));
+}
+.EE
+.fi
+.RE
+.SH SEE ALSO
+.BR pci (9),
+.BR drv_pci_device_find_capability (9),
+.BR drv_pci_device_enable (9),
+.BR drv_pci_bus_create_root (9)

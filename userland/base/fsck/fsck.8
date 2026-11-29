@@ -1,0 +1,35 @@
+.TH FSCK 8
+.SH NAME
+fsck \- check and repair a UFS volume
+.SH SYNOPSIS
+\fBfsck\fR [\fB\-n\fR | \fB\-y\fR] \fIdevice\fR
+.SH DESCRIPTION
+Check the UFS volume \fIdevice\fR. Without \fB\-y\fR, or with \fB\-n\fR, the volume is only read and every problem is reported. With \fB\-y\fR each problem is repaired and the volume is then checked again without writing. The journal of the volume must have been replayed; the kernel does that at every mount, also a read\-only one. \fBinit\fR runs \fBfsck \-y\fR on a root file system that the kernel could only mount read\-only, and reboots after a repair.
+.SH OPTIONS
+.TP
+\fB\-n\fR
+Only report problems.
+.TP
+\fB\-y\fR
+Repair problems.
+.SH EXIT STATUS
+.TP
+0
+The volume was clean.
+.TP
+4
+The volume was repaired and is now clean.
+.TP
+8
+A problem is left, or the volume could not be read.
+.SH EXAMPLES
+Check a volume without changes:
+.RS
+.EX
+fsck \-n \fIdevice\fR
+.EE
+.RE
+.SH SEE ALSO
+.BR mount (8),
+.BR mkfs (8),
+.BR init (8)

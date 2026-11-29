@@ -1,0 +1,49 @@
+.TH UMASK 2
+.SH NAME
+umask \- set the file mode creation mask
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <sys/stat.h>
+.PP
+.BI "mode_t umask(mode_t " mask );
+.fi
+.SH DESCRIPTION
+.B umask
+sets the file mode creation mask of the calling process to
+.I mask
+and returns the previous mask.
+Only the low nine permission bits (0777) of
+.I mask
+are kept; the set-user-ID, set-group-ID and sticky bits are discarded.
+.PP
+The mask is removed from the permission bits requested when the process creates
+a directory, a device node, a FIFO or a file with
+.BR mkdir (2),
+.BR mknod (2)
+or
+.BR open (2).
+A symbolic link created by
+.BR symlink (2)
+always has the mode 0777, whatever the mask.
+.SH RETURN VALUE
+The previous mask is returned.
+The call fails only if the process has no process information; in that case
+(mode_t)\-1 is returned and
+.I errno
+is set to
+.BR EINVAL .
+This does not happen for an ordinary process.
+.SH ERRORS
+.TP
+.B EINVAL
+The calling process has no process information.
+.SH STANDARDS
+POSIX.1-2008.
+.SH SEE ALSO
+.BR chmod (2),
+.BR mkdir (2),
+.BR mknod (2),
+.BR open (2),
+.BR symlink (2)

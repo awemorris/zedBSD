@@ -1,0 +1,84 @@
+.TH FMA 3
+.SH NAME
+fma, fmaf, fmal \- fused multiply-add
+.SH LIBRARY
+Math Library (libm)
+.SH SYNOPSIS
+.nf
+.B #include <math.h>
+.PP
+.BI "double fma(double " x ", double " y ", double " z );
+.BI "float fmaf(float " x ", float " y ", float " z );
+.BI "long double fmal(long double " x ", long double " y ", long double " z );
+.fi
+.SH DESCRIPTION
+.B fma
+computes
+.I "x * y + z"
+as if with unlimited precision and rounds the result once.
+.PP
+.B fmaf
+takes and returns
+.IR float ,
+and
+.B fmal
+takes and returns
+.IR "long double" .
+.SH RETURN VALUE
+The value of
+.IR "x * y + z" ,
+rounded once.
+A NaN argument gives a NaN.
+A finite product added to an infinite
+.I z
+gives
+.IR z .
+.PP
+For
+.B fma
+and
+.BR fmal ,
+if
+.I x
+and
+.I y
+are an infinity and a zero, or if the product is an infinity and
+.I z
+is an infinity of the opposite sign, a domain error occurs and the result
+is a quiet NaN.
+If the result is too large or is a subnormal and inexact, a range error
+occurs.
+.SH ERRORS
+.TP
+.B EDOM
+.RB ( fma
+and
+.BR fmal ):
+the product of an infinity and a zero, or the sum of infinities of
+opposite signs.
+.TP
+.B ERANGE
+The result overflows the range of the type or is a subnormal and inexact.
+.PP
+Nothing changes
+.I errno
+when the call succeeds.
+.SH STANDARDS
+C99, POSIX.1-2008.
+.SH NOTES
+.B fmaf
+does not set
+.B EDOM
+in the two domain cases; it returns the NaN that the arithmetic produces.
+It sets
+.B ERANGE
+when the result overflows the range of float or is a subnormal and
+inexact.
+.PP
+.B fmal
+converts its arguments to double, calls
+.B fma
+and converts the result back, so it has the precision of double.
+.SH SEE ALSO
+.BR fmod (3),
+.BR fmax (3)

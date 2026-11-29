@@ -1,0 +1,29 @@
+.TH UNCOMPRESS 1
+.SH NAME
+uncompress \- expand compressed data
+.SH SYNOPSIS
+\fBuncompress\fR [\fB\-cfv\fR] [\fIfile\fR...]
+.SH DESCRIPTION
+Expand each \fIfile\fR, which must have the suffix \fB.Z\fR, into a file without the suffix and remove the compressed file; or, with no file operand, expand standard input to standard output. It is the \fBcompress\fR program run with the name \fBuncompress\fR.
+.SH OPTIONS
+.TP
+\fB\-c\fR
+Write to standard output and keep the files.
+.TP
+\fB\-f\fR
+Force, overwriting an existing output file.
+.TP
+\fB\-v\fR
+Write the file names.
+.SH EXIT STATUS
+0 on success, nonzero on an error.
+.SH EXAMPLES
+Expand a file:
+.RS
+.EX
+uncompress notes.txt.Z
+.EE
+.RE
+.SH SEE ALSO
+.BR compress (1),
+.BR zcat (1)

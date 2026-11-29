@@ -1,0 +1,73 @@
+.TH VF2-AUDIO 4
+.SH NAME
+vf2-audio \- the headphone jack of the VisionFive 2
+.SH SYNOPSIS
+.nf
+CONFIG_DRIVER_VF2_AUDIO=y
+/dev/dsp\fIN\fP
+/dev/mixer\fIN\fP
+.fi
+.PP
+The driver needs the sound framework,
+.BR audio (4).
+.SH DESCRIPTION
+The
+.B vf2-audio
+driver plays sound on the headphone jack of the VisionFive 2 board.
+The jack is driven by the PWM audio converter of the JH7110 processor
+(device tree compatible
+.BR starfive,jh7110-pwmdac ),
+through GPIO 33 and 34.
+Its messages begin with
+.BR vf2-pwmdac: .
+.PP
+Each 32-bit word that the converter takes is one stereo frame of two signed
+16-bit samples, so the sound ring is passed to the converter as it is, by the
+AXI DMA controller, which the converter's request line paces.
+The converter has no interrupt of its own; the DMA controller reports each
+fragment.
+.PP
+The device plays two channels of 16-bit samples at one rate, 48000 samples a
+second.
+The driver sets the sample clock for that rate, and logs the rate that the
+divider of the clock reaches.
+There is no recording direction.
+There is no hardware volume, so
+.B KERN_AUDIO_SET_VOLUME
+fails with
+.BR ENOTSUP ;
+the sound daemon
+.BR audiod (8)
+scales the samples.
+.SH FILES
+.TP
+.B "/dev/dspN, /dev/mixerN"
+The sound device; modes and requests are described in
+.BR audio (4).
+.SH DIAGNOSTICS
+.TP
+.BI "vf2-pwmdac: " address ", DMA request " n
+The converter was found and published.
+.TP
+.BI "vf2-pwmdac: sample clock " hz " Hz, " n " samples/s"
+The clock that was set, and the rate that follows from it.
+.TP
+.BI "vf2-pwmdac: no DMA controller (" error )
+The DMA controller was not found.
+.TP
+.BI "vf2-pwmdac: pins not routed (" error )
+GPIO 33 and 34 could not be routed to the converter.
+.TP
+.BI "vf2-pwmdac: reset stays asserted (" error )
+The converter could not be taken out of reset.
+.TP
+.BI "vf2-pwmdac: sample clock not set (" error )
+The sample clock could not be set.
+.TP
+.BI "vf2-pwmdac: ring not usable (" error )
+The sound ring could not be passed to the DMA controller.
+.SH BUGS
+There is no recording and no hardware volume, and the format is fixed.
+.SH SEE ALSO
+.BR audio (4),
+.BR audiod (8)

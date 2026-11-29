@@ -1,0 +1,60 @@
+.TH TCGETPGRP 3
+.SH NAME
+tcgetpgrp, tcsetpgrp \- get and set the foreground process group of a terminal
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <unistd.h>
+.PP
+.BI "pid_t tcgetpgrp(int " fd );
+.BI "int tcsetpgrp(int " fd ", pid_t " pgrp );
+.fi
+.SH DESCRIPTION
+.B tcgetpgrp
+returns the process group ID of the foreground process group of the terminal
+open on
+.IR fd ,
+which must be the controlling terminal of the calling process.
+.PP
+.B tcsetpgrp
+makes
+.I pgrp
+the foreground process group of that terminal.
+.PP
+Both are
+.BR ioctl (2)
+requests,
+.B TIOCGPGRP
+and
+.BR TIOCSPGRP ;
+the library does not check its arguments, and the kernel does.
+.SH RETURN VALUE
+.B tcgetpgrp
+returns the process group ID on success, and
+.B tcsetpgrp
+returns 0.
+On failure both return \-1 and set
+.IR errno .
+.SH ERRORS
+.TP
+.B ENOTTY
+.I fd
+is not the controlling terminal of the calling process.
+.TP
+.B EPERM
+For
+.BR tcsetpgrp ,
+the kernel refused because of a permission or session mismatch.
+.PP
+Other errors, such as
+.BR EBADF ,
+are those of
+.BR ioctl (2).
+.SH STANDARDS
+POSIX.1-2008.
+.SH SEE ALSO
+.BR ioctl (2),
+.BR setpgid (2),
+.BR tcgetattr (3),
+.BR tcgetsid (3)

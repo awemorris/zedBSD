@@ -1,0 +1,113 @@
+.TH STRTOIMAX 3
+.SH NAME
+strtoimax, strtoumax, wcstoimax, wcstoumax \- convert a string to a maximum-width integer
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <inttypes.h>
+.PP
+.BI "intmax_t strtoimax(const char *" nptr ", char **" endptr ", int " base );
+.BI "uintmax_t strtoumax(const char *" nptr ", char **" endptr ", int " base );
+.BI "intmax_t wcstoimax(const wchar_t *" nptr ", wchar_t **" endptr ", int " base );
+.BI "uintmax_t wcstoumax(const wchar_t *" nptr ", wchar_t **" endptr ", int " base );
+.fi
+.SH DESCRIPTION
+These functions convert the initial part of the string
+.I nptr
+to an integer of type
+.I intmax_t
+or
+.IR uintmax_t .
+They do what
+.BR strtoll (3)
+and
+.BR strtoull (3)
+do, and the wide-character versions what
+.BR wcstoll (3)
+and
+.BR wcstoull (3)
+do.
+.PP
+Leading white space is skipped.
+An optional sign follows.
+.I base
+is 0, or a value from 2 to 36.
+With a
+.I base
+of 0 or 16 a prefix
+.B 0x
+or
+.B 0X
+is accepted; with a
+.I base
+of 0 a leading
+.B 0
+selects 8 and anything else 10.
+The conversion stops at the first character that is not a digit of the
+base.
+If
+.I endptr
+is not NULL, it is set to point to the first character not converted;
+if no digit was found, it is set to
+.IR nptr .
+The digits are the letters of either case after the decimal digits.
+.PP
+The wide-character versions convert the string to a multibyte string, convert
+that and then set
+.I endptr
+to the matching position in the wide string.
+.SH RETURN VALUE
+The converted value.
+If no conversion could be made, the result is 0.
+.PP
+If the value is out of range,
+.B strtoimax
+returns
+.B LLONG_MAX
+or
+.B LLONG_MIN
+by its sign, and
+.B strtoumax
+returns
+.BR ULLONG_MAX ;
+the wide-character versions do likewise.
+.B errno
+is set to
+.BR ERANGE .
+.SH ERRORS
+.TP
+.B EINVAL
+.I base
+is neither 0 nor a value from 2 to 36.
+.TP
+.B ERANGE
+The value is out of range.
+.SH STANDARDS
+C99, POSIX.1-2008.
+.SH NOTES
+.B strtoimax
+calls
+.BR strtoll ,
+and
+.B strtoumax
+calls
+.BR strtoull ,
+so the type
+.I intmax_t
+is treated as having the width of
+.IR "long long" .
+.B wcstoimax
+and
+.B wcstoumax
+call
+.B wcstoll
+and
+.BR wcstoull .
+A negative number given to
+.B strtoumax
+gives the negated value in unsigned arithmetic.
+.SH SEE ALSO
+.BR imaxabs (3),
+.BR strtol (3),
+.BR wcstol (3)

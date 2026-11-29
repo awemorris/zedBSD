@@ -1,0 +1,103 @@
+.TH KERN_MEMSTAT 9
+.SH NAME
+kern_memstat, kern_page_size \- report physical memory accounting and page sizes
+.SH SYNOPSIS
+.nf
+.B #include <kern/pmem.h>
+.PP
+.B struct kern_memstat {
+.B "    size_t physical_total;"
+.B "    size_t physical_reserved;"
+.B "    size_t physical_allocated;"
+.B "    size_t physical_free;"
+.B "    size_t task_stack_bytes;"
+.B "    uint32_t task_count;"
+.B "    uint32_t space_count;"
+.B "    uint32_t page_table_count;"
+.B };
+.PP
+.BI "void kern_memstat(struct kern_memstat *" statistics ");"
+.BI "size_t kern_page_size(int " level ");"
+.fi
+.SH DESCRIPTION
+.TP
+.B kern_memstat
+Fills
+.I *statistics
+with a snapshot of the memory that the kernel accounts for.
+A null
+.I statistics
+is ignored.
+The counters come from the HAL
+.RB ( hal_get_memstat (9));
+a field that the port does not observe is 0.
+.RS
+.TP
+.I physical_total
+The bytes of RAM that the allocator manages.
+.TP
+.I physical_reserved
+The bytes that were set aside and are never handed out, such as the kernel
+image.
+.TP
+.I physical_allocated
+The bytes allocated with
+.BR kern_pmem_alloc (9)
+and its relatives, and not yet released.
+.TP
+.I physical_free
+The bytes that can still be allocated.
+.TP
+.I task_stack_bytes
+The bytes of the kernel stacks of the existing tasks.
+.TP
+.I task_count
+The number of tasks.
+.TP
+.I space_count
+The number of user address spaces.
+.TP
+.I page_table_count
+The number of pages that the address spaces use for their page tables.
+.RE
+.TP
+.B kern_page_size
+Returns the size in bytes of a page of translation
+.IR level .
+Level 1 is the smallest page that the architecture supports and is 4096 bytes
+on x86_64, arm64 and riscv64; level 2 is a large page of 2 MiB, and on arm64
+and riscv64 level 3 is 1 GiB.
+A level that the port does not have gives 0.
+A driver uses
+.B kern_page_size
+to round a size up to whole pages of the smallest size, as the DMA code
+does.
+.PP
+Neither function reports an error or sleeps.
+.SH RETURN VALUES
+.B kern_page_size
+returns the size, or 0.
+.B kern_memstat
+returns nothing.
+.SH EXAMPLES
+.PP
+.RS
+.nf
+.EX
+#include <kern/pmem.h>
+
+static size_t
+free_pages(void)
+{
+	struct kern_memstat memory;
+
+	kern_memstat(&memory);
+	return memory.physical_free / kern_page_size(1);
+}
+.EE
+.fi
+.RE
+.SH SEE ALSO
+.BR kern_pmem (9),
+.BR hal_get_memstat (9),
+.BR hal_space (9)

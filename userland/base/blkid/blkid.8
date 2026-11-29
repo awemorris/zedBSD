@@ -1,0 +1,29 @@
+.TH BLKID 8
+.SH NAME
+blkid \- print block device attributes
+.SH SYNOPSIS
+\fBblkid\fR [\fB\-o\fR {\fBfull\fR|\fBexport\fR}] [\fB\-s\fR \fItag\fR] [\fB\-\-\fR] \fIdevice\fR...
+.SH DESCRIPTION
+Write the attributes of each block \fIdevice\fR: the file system type, the identifiers and the labels.
+.SH OPTIONS
+.TP
+\fB\-o\fR \fBfull\fR
+The default output format.
+.TP
+\fB\-o\fR \fBexport\fR
+One \fItag\fR\fB=\fR\fIvalue\fR per line.
+.TP
+\fB\-s\fR \fItag\fR
+Show only this tag: \fBTYPE\fR, \fBUUID\fR, \fBPARTUUID\fR, \fBLABEL\fR or \fBPARTLABEL\fR. May be repeated.
+.SH EXIT STATUS
+0 on success, nonzero if a device could not be identified.
+.SH EXAMPLES
+Show the type of a partition:
+.RS
+.EX
+blkid \-s TYPE \fIdevice\fR
+.EE
+.RE
+.SH SEE ALSO
+.BR mount (8),
+.BR diskpart (8)

@@ -1,0 +1,32 @@
+.TH ISSETUGID 2
+.SH NAME
+issetugid \- test whether the process is running with elevated privilege
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <unistd.h>
+.PP
+.B int issetugid(void);
+.fi
+.SH DESCRIPTION
+.B issetugid
+returns 1 if the program was started in secure-execution mode, as is the
+case for a set-user-ID or set-group-ID program, and 0 otherwise.
+The state is set when the process starts, from the secure-execution value
+passed by the kernel in the auxiliary vector, and is kept for the life of the
+process.
+.PP
+In secure-execution mode
+.BR secure_getenv (3)
+returns NULL.
+.SH RETURN VALUE
+1 or 0.
+The function does not fail and does not set
+.IR errno .
+.SH STANDARDS
+A BSD extension.
+.SH SEE ALSO
+.BR execve (2),
+.BR getuid (2),
+.BR setuid (2)

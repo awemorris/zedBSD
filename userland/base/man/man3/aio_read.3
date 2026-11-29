@@ -1,0 +1,306 @@
+.TH AIO_READ 3
+.SH NAME
+aio_read, aio_write, aio_error, aio_return, aio_cancel, aio_suspend, aio_fsync, lio_listio \- asynchronous input and output
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <aio.h>
+.PP
+.BI "int aio_read(struct aiocb *" aiocbp );
+.BI "int aio_write(struct aiocb *" aiocbp );
+.BI "int aio_error(const struct aiocb *" aiocbp );
+.BI "ssize_t aio_return(struct aiocb *" aiocbp );
+.BI "int aio_cancel(int " fildes ", struct aiocb *" aiocbp );
+.BI "int aio_suspend(const struct aiocb *const " list "[], int " nent ", const struct timespec *" timeout );
+.BI "int aio_fsync(int " op ", struct aiocb *" aiocbp );
+.BI "int lio_listio(int " mode ", struct aiocb *__restrict const " list "[__restrict], int " nent ", struct sigevent *__restrict " sig );
+.fi
+.SH DESCRIPTION
+These functions submit requests for input and output and ask for their
+results.
+A request is described by a
+.BR "struct aiocb" ,
+which has the members
+.IR aio_fildes
+(the descriptor),
+.I aio_offset
+(the file offset),
+.I aio_buf
+and
+.I aio_nbytes
+(the buffer and its size),
+.I aio_reqprio
+(the priority, which must be 0),
+.I aio_sigevent
+(the notification), and
+.I aio_lio_opcode
+(the operation for
+.BR lio_listio ).
+The structure also holds private members that the program must not use.
+.PP
+.B aio_read
+reads
+.I aio_nbytes
+bytes from the file at offset
+.I aio_offset
+into
+.IR aio_buf ,
+as
+.BR pread (2)
+does.
+.B aio_write
+writes them to the file as
+.BR pwrite (2)
+does.
+.PP
+.B aio_error
+returns the error status of a request, and
+.B aio_return
+returns its result, which is the value that
+.BR pread (2)
+or
+.BR pwrite (2)
+returned.
+.B aio_return
+can be called only once for each request.
+.PP
+.B aio_cancel
+cancels the request
+.IR aiocbp ,
+or, if it is NULL, the requests on the descriptor
+.IR fildes .
+.PP
+.B aio_suspend
+waits until one of the
+.I nent
+requests in
+.I list
+has completed.
+NULL elements are ignored.
+.PP
+.B aio_fsync
+submits a request to synchronize the file of
+.IR aiocbp\->aio_fildes :
+with
+.I op
+equal to
+.B O_DSYNC
+it calls
+.BR fdatasync (2),
+with
+.B O_SYNC
+it calls
+.BR fsync (2).
+.PP
+.B lio_listio
+submits several requests.
+Each element of
+.I list
+(NULL elements are skipped) has the operation
+.I aio_lio_opcode
+equal to
+.BR LIO_READ ,
+.BR LIO_WRITE
+or
+.BR LIO_NOP ;
+the last is skipped.
+.I mode
+is
+.B LIO_WAIT
+or
+.BR LIO_NOWAIT .
+If
+.I sig
+is not NULL it describes the notification for the whole list.
+.PP
+Notification is done only for
+.BR SIGEV_SIGNAL :
+the signal and value of the
+.B struct sigevent
+are queued to the calling process with
+.BR sigqueue (2).
+A
+.B SIGEV_THREAD
+notification does nothing.
+.PP
+All requests are carried out at once, inside the call that submits them:
+when
+.BR aio_read ,
+.BR aio_write ,
+.B aio_fsync
+or
+.B lio_listio
+returns, the requests have already completed.
+.SH RETURN VALUE
+.B aio_read
+and
+.B aio_write
+return 0 if the request was accepted, and \-1 if not.
+Whether the transfer succeeded is not known by this; it is told by
+.B aio_error
+and
+.BR aio_return .
+.B aio_fsync
+does the same.
+.PP
+.B aio_error
+returns 0 if the request completed successfully, or the error number of the
+failed transfer, such as
+.BR EBADF .
+It returns
+.B EINVAL
+if
+.I aiocbp
+is NULL or was never submitted.
+It never returns
+.BR EINPROGRESS .
+.PP
+.B aio_return
+returns the number of bytes transferred, or \-1 with
+.I errno
+set to the error number of the request if the request failed.
+.PP
+.B aio_cancel
+returns
+.B AIO_ALLDONE
+or, on failure, \-1.
+.PP
+.B aio_suspend
+returns 0 if at least one request in the list has been submitted, and \-1
+otherwise.
+.PP
+.B lio_listio
+returns 0 if all requests were accepted, and \-1 if any request was not
+accepted or had an invalid operation.
+.SH ERRORS
+.TP
+.B EINVAL
+For
+.B aio_read
+and
+.BR aio_write :
+.I aiocbp
+is NULL,
+.I aio_reqprio
+is not 0, or
+.I aio_nbytes
+is not 0 and
+.I aio_buf
+is NULL.
+.TP
+.B EINVAL
+For
+.BR aio_return :
+.I aiocbp
+is NULL, was never submitted, or its result was already fetched.
+.TP
+.B EINVAL
+For
+.BR aio_cancel :
+.I aiocbp
+is not NULL and its
+.I aio_fildes
+is not
+.IR fildes .
+.TP
+.B EINVAL
+For
+.BR aio_suspend :
+.I list
+is NULL,
+.I nent
+is negative, or
+.I timeout
+is not a valid time.
+.TP
+.B EINVAL
+For
+.BR aio_fsync :
+.I aiocbp
+is NULL or
+.I op
+is neither
+.B O_SYNC
+nor
+.BR O_DSYNC .
+.TP
+.B EINVAL
+For
+.BR lio_listio :
+.I mode
+is not
+.B LIO_WAIT
+or
+.BR LIO_NOWAIT ,
+.I nent
+is negative,
+.I list
+is NULL while
+.I nent
+is not 0, or an element has an invalid operation.
+.TP
+.B EAGAIN
+.B aio_suspend
+found no submitted request in
+.IR list .
+.PP
+.B aio_suspend
+can also fail with the errors of
+.BR nanosleep (2),
+such as
+.BR EINTR .
+.B aio_cancel
+and
+.B aio_suspend
+do not use any other error.
+.SH STANDARDS
+POSIX.1-2008.
+.SH NOTES
+Since requests are carried out when they are submitted, a failure of the
+transfer, such as an invalid descriptor, is reported by
+.B aio_error
+and
+.BR aio_return
+and not by the submitting function.
+.PP
+.B aio_cancel
+cancels nothing and always returns
+.BR AIO_ALLDONE ,
+without checking
+.IR fildes .
+.PP
+.B aio_suspend
+never blocks until a request completes.
+If a request in the list has been submitted it returns at once.
+Otherwise it sleeps for
+.I timeout
+(if not NULL) and then fails with
+.BR EAGAIN ;
+a NULL
+.I timeout
+does not wait without limit.
+.PP
+.B lio_listio
+behaves the same for
+.B LIO_WAIT
+and
+.BR LIO_NOWAIT ,
+and continues with the other requests if one fails.
+It does not return
+.BR EAGAIN ,
+.B EINTR
+or
+.BR EIO .
+Its notification is sent once after all requests, whatever
+.IR mode .
+.PP
+The priority
+.I aio_reqprio
+is not supported and must be 0.
+.SH SEE ALSO
+.BR pread (2),
+.BR pwrite (2),
+.BR fsync (2),
+.BR sigqueue (2),
+.BR nanosleep (2)

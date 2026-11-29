@@ -1,0 +1,41 @@
+.TH GETUID 2
+.SH NAME
+getuid, geteuid \- get the user ID
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <unistd.h>
+.PP
+.B uid_t getuid(void);
+.B uid_t geteuid(void);
+.fi
+.SH DESCRIPTION
+.B getuid
+returns the real user ID of the calling thread's credential.
+.PP
+.B geteuid
+returns its effective user ID.
+.PP
+The value is read from the credential of the calling thread as it is now,
+not from a copy kept by the process.
+A change made by another thread of the process with
+.BR setuid (2)
+or a related call is seen from the next system call of the reading thread.
+.SH RETURN VALUE
+These functions always succeed in normal use and return the user ID.
+.SH ERRORS
+None.
+.SH STANDARDS
+POSIX.1-2008.
+.SH NOTES
+These calls are not in the set of calls permitted in a sandbox; the process
+is killed with
+.B SIGKILL
+or, if the sandbox was created with the error flag, the call fails with
+.BR EPERM .
+.SH SEE ALSO
+.BR getgid (2),
+.BR getgroups (2),
+.BR getresuid (2),
+.BR setuid (2)

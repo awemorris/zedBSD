@@ -1,0 +1,90 @@
+.TH KERNEL_SYSCALL_HANDLER 9
+.SH NAME
+kernel_syscall_handler, kernel_user_return_handler \- system calls and the return to user mode
+.SH SYNOPSIS
+.nf
+.B #include <hal/hal.h>
+.PP
+.B #define HAL_SYSCALL_ARGS 6
+.PP
+.BI "intptr_t kernel_syscall_handler(uint32_t " number ", const uintptr_t " args "[HAL_SYSCALL_ARGS]);"
+.B void kernel_user_return_handler(void);
+.fi
+.SH DESCRIPTION
+The kernel defines these two functions for the HAL to call when a task
+enters the kernel from user mode and when it is about to return there.
+.TP
+.B kernel_syscall_handler
+System call entry.
+The HAL takes the system call number and the six arguments from the user's
+registers and installs the active return-to-user frame, and calls this
+function with local interrupts masked.
+The kernel owns any interruptible window of the system call and returns
+with local interrupts masked, so that the HAL can commit the saved frame
+atomically.
+The value returned is put in the system call return register of the user
+frame.
+.IP
+The user registers that carry the number and the arguments are:
+.RS
+.TP
+x86_64
+The number in
+.IR rax ;
+the arguments in
+.IR rbx ,
+.IR rcx ,
+.IR rdx ,
+.IR rsi ,
+.I rdi
+and
+.IR rbp ;
+when the call is made with the
+.B syscall
+instruction, which uses
+.I rcx
+for the return address, the second argument is in
+.IR r10 ;
+the result in
+.IR rax .
+.TP
+arm64
+The number in
+.IR x8 ,
+the arguments in
+.I x0
+to
+.IR x5 ;
+the result in
+.IR x0 .
+.TP
+riscv64
+The number in
+.IR a7 ,
+the arguments in
+.I a0
+to
+.IR a5 ;
+the result in
+.IR a0 .
+The HAL moves the return address past the
+.B ecall
+instruction before the call.
+.RE
+.TP
+.B kernel_user_return_handler
+Called once on the way back to user mode, after a system call, a fault or
+an interrupt has been handled.
+It is the kernel's last chance to act on the returning task, and it applies
+pending signals, stop requests and exit here.
+The user frame is still attached and may be changed (a signal handler is
+entered with
+.BR hal_task_signal_enter (9)).
+Local interrupts are masked on entry and must be masked again on return,
+but the kernel may enable them while it works.
+Any interrupt source has already been quiesced and acknowledged by the HAL.
+.SH SEE ALSO
+.BR hal_task (9),
+.BR hal_task_signal_enter (9),
+.BR hal_task_get_user_context (9),
+.BR kernel_user_fault_handler (9)

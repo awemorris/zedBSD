@@ -1,0 +1,64 @@
+.TH HAL_TASK_CONTEXT_SWITCH 9
+.SH NAME
+hal_task_context_switch \- switch to another task
+.SH SYNOPSIS
+.nf
+.B #include <hal/hal.h>
+.PP
+.BI "void hal_task_context_switch(hal_task_t " t ");"
+.fi
+.SH DESCRIPTION
+.B hal_task_context_switch
+suspends the task running on the calling processor and runs the inactive
+task
+.I t
+there.
+It returns when some later call on this or another processor switches back
+to the caller's task.
+It is the only way the HAL changes the running task; choosing which task to
+run is the work of the kernel's scheduler.
+.PP
+The call saves the floating-point state and the user thread pointer of the
+departing task, selects the space of
+.I t
+with
+.BR hal_space_switch (9),
+sets the kernel stack the processor uses for the next entry from user mode,
+loads the debug registers if either task uses them, and switches stacks.
+.PP
+The following must hold; the HAL stops the system with
+.B HAL_FATAL
+when one does not:
+.IP \(bu 3
+.I t
+is not null and the processor has a current task (every processor has
+called
+.BR hal_task_create_for_init_context (9)).
+.IP \(bu 3
+.I t
+is not running on any processor.
+.IP \(bu 3
+The processor of
+.I t
+is the calling processor (see
+.BR hal_task_create (9)
+and
+.BR hal_task_transfer (9)).
+.IP \(bu 3
+The departing task has not used up its kernel stack: the HAL fills the stack
+at creation and checks the last bytes of it before each switch.
+.PP
+Switching to the running task does nothing.
+.PP
+The departing task stays marked as running until the arriving context has
+left its stack, so that no other processor resumes a task whose stack is
+still in use.
+Every context that starts running, whether resumed here or started
+afresh, completes this before it does anything else.
+A newly created task therefore does not return from the
+.B hal_task_context_switch
+call of the task before it.
+.SH SEE ALSO
+.BR hal_task (9),
+.BR hal_space (9),
+.BR hal_cpu (9)

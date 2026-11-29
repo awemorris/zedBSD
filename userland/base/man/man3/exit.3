@@ -1,0 +1,98 @@
+.TH EXIT 3
+.SH NAME
+exit, _Exit, quick_exit, atexit, at_quick_exit \- terminate a process, register exit handlers
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <stdlib.h>
+.PP
+.BI "void exit(int " status ") __attribute__((__noreturn__));"
+.BI "void _Exit(int) __attribute__((__noreturn__));"
+.BI "void quick_exit(int) __attribute__((__noreturn__));"
+.BI "int atexit(void (*" function ")(void));"
+.BI "int at_quick_exit(void (*" function ")(void));"
+.fi
+.SH DESCRIPTION
+.B exit
+ends the calling process normally.
+It first runs the functions registered with
+.BR atexit ,
+and the static destructors of C++ programs, in the reverse order of their registration.
+It then flushes all open output streams as
+.B fflush(NULL)
+does, and ends the process with
+.BR _exit (2)
+passing
+.IR status .
+.PP
+.B _Exit
+ends the process with
+.BR _exit (2)
+at once.
+No registered function is run and the streams are not flushed.
+.PP
+.B quick_exit
+runs the functions registered with
+.BR at_quick_exit ,
+the most recently registered first, and then calls
+.BR _Exit .
+The functions registered with
+.B atexit
+are not run and the streams are not flushed.
+.PP
+.B atexit
+registers
+.I function
+to be called by
+.BR exit .
+.B at_quick_exit
+registers
+.I function
+to be called by
+.BR quick_exit .
+.PP
+The functions registered with
+.B atexit
+belong to the executable or shared object that contains them.
+They are also run, in the same order, when
+.BR dlclose (3)
+unloads that shared object.
+Each list takes at most 64 functions.
+The list of
+.B atexit
+is shared with the one that C++ uses for the destructors of static objects.
+The list of
+.B at_quick_exit
+is separate.
+.SH RETURN VALUE
+.BR exit ,
+.B _Exit
+and
+.B quick_exit
+do not return.
+.B atexit
+and
+.B at_quick_exit
+return 0 on success and \-1 if
+.I function
+is a null pointer or the list is full.
+.SH ERRORS
+The functions do not set
+.IR errno .
+.SH STANDARDS
+.BR exit
+and
+.B atexit
+are C89.
+.B _Exit
+is C99.
+.B quick_exit
+and
+.B at_quick_exit
+are C11.
+.SH SEE ALSO
+.BR _exit (2),
+.BR fflush (3),
+.BR dlclose (3),
+.BR abort (3)

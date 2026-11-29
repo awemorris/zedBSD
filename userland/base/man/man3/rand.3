@@ -1,0 +1,59 @@
+.TH RAND 3
+.SH NAME
+rand, rand_r, srand \- pseudo-random numbers (simple generator)
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <stdlib.h>
+.PP
+.BI "int rand(void);"
+.BI "int rand_r(unsigned int *" seed );
+.BI "void srand(unsigned int " seed );
+.fi
+.SH DESCRIPTION
+.B rand
+returns a pseudo-random integer from 0 to
+.B RAND_MAX
+(2147483647).
+It uses a linear congruential generator with a 32-bit state: the state is multiplied by 1103515245 and 12345 is added, and the result is the state shifted right by one bit and masked with
+.BR RAND_MAX .
+.PP
+.B srand
+sets the state of
+.B rand
+to
+.IR seed .
+The initial state is 1.
+.PP
+.B rand_r
+uses the same step but keeps the state in
+.IR *seed ,
+so that each caller has its own sequence.
+.I seed
+is not checked for a null pointer.
+.SH RETURN VALUE
+A pseudo-random integer from 0 to
+.BR RAND_MAX .
+.SH STANDARDS
+.B rand
+and
+.B srand
+are C89.
+.B rand_r
+is POSIX.1-2008, and is marked obsolescent in POSIX.1-2024.
+.SH NOTES
+The state of
+.B rand
+is one static variable without a lock, so
+.B rand
+and
+.B srand
+are not safe for concurrent use by several threads.
+.PP
+The generator is not suitable for security purposes; use
+.BR arc4random (3).
+.SH SEE ALSO
+.BR random (3),
+.BR drand48 (3),
+.BR arc4random (3)

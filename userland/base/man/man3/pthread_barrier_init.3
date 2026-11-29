@@ -1,0 +1,60 @@
+.TH PTHREAD_BARRIER_INIT 3
+.SH NAME
+pthread_barrier_init, pthread_barrier_destroy \- initialize and destroy a barrier
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <pthread.h>
+.PP
+.BI "int pthread_barrier_init(pthread_barrier_t *" barrier ,
+.BI "                   const pthread_barrierattr_t *" attr ", unsigned " count );
+.BI "int pthread_barrier_destroy(pthread_barrier_t *" barrier );
+.fi
+.SH DESCRIPTION
+.B pthread_barrier_init
+initializes
+.I barrier
+so that
+.I count
+threads must call
+.BR pthread_barrier_wait (3)
+before any of them proceeds.
+The process-sharing attribute is taken from
+.IR attr ;
+if
+.I attr
+is NULL, the barrier is private to the process.
+The contents of
+.I attr
+are not checked.
+.PP
+.B pthread_barrier_destroy
+destroys the barrier.
+It fails if threads are waiting at the barrier.
+Using the barrier after it has been destroyed is not checked.
+.SH RETURN VALUE
+Both functions return 0 on success and an error number on failure.
+They do not set
+.IR errno .
+.SH ERRORS
+.TP
+.B EINVAL
+.I barrier
+is NULL, or (for
+.BR pthread_barrier_init )
+.I count
+is 0.
+.TP
+.B EBUSY
+.RB ( pthread_barrier_destroy )
+The barrier is in use: threads are waiting at it.
+.SH STANDARDS
+POSIX.1-2008.
+.SH NOTES
+A barrier with the
+.B PTHREAD_PROCESS_SHARED
+attribute works between processes only if it is placed in memory mapped shared.
+.SH SEE ALSO
+.BR pthread_barrier_wait (3),
+.BR pthread_barrierattr_init (3)

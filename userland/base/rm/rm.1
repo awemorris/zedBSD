@@ -1,0 +1,43 @@
+.TH RM 1
+.SH NAME
+rm \- remove directory entries
+.SH SYNOPSIS
+\fBrm\fR [\fB\-dfiRrv\fR] \fIfile\fR...
+.SH DESCRIPTION
+Remove each \fIfile\fR. With \fB\-r\fR or \fB\-R\fR a directory is removed with everything under it, depth first; a symbolic link is removed and never followed. Without \fB\-f\fR, a file that cannot be written is asked about when standard input is a terminal. An operand whose last component is \fB.\fR or \fB..\fR, and the root directory, are refused.
+.SH OPTIONS
+.TP
+\fB\-f\fR
+Ignore missing files and never ask.
+.TP
+\fB\-i\fR
+Ask before each removal. Of \fB\-f\fR and \fB\-i\fR, the last one given applies.
+.TP
+\fB\-r\fR, \fB\-R\fR
+Remove directories and their contents.
+.TP
+\fB\-d\fR
+Remove an empty directory without \fB\-r\fR.
+.TP
+\fB\-v\fR
+Write what is removed.
+.TP
+\fB\-I\fR
+Accepted; it asks nothing more.
+.SH ENVIRONMENT
+.TP
+POSIXLY_CORRECT
+If set, options after the first operand are operands.
+.SH EXIT STATUS
+0 on success, nonzero if a file could not be removed.
+.SH EXAMPLES
+Remove a tree:
+.RS
+.EX
+rm \-r build
+.EE
+.RE
+.SH SEE ALSO
+.BR rmdir (1),
+.BR unlink (1),
+.BR mv (1)

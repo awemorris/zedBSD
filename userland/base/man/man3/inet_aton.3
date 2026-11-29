@@ -1,0 +1,67 @@
+.TH INET_ATON 3
+.SH NAME
+inet_aton, inet_addr, inet_ntoa \- IPv4 address text conversion
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <arpa/inet.h>
+.PP
+.BI "int inet_aton(const char *" text ", struct in_addr *" address );
+.BI "uint32_t inet_addr(const char *" text );
+.BI "char *inet_ntoa(struct in_addr " address );
+.fi
+.SH DESCRIPTION
+.B inet_aton
+converts the dotted-decimal IPv4 address
+.I text
+to binary and stores it, in network byte order, in
+.IR address\->s_addr .
+Only the form
+.I a.b.c.d
+is accepted, with four decimal numbers from 0 to 255.
+A number that is too large, a character that is not a digit, a number of components other than four, or extra characters at the end make the call fail.
+Leading zeros are allowed and do not select an octal value.
+.PP
+.B inet_addr
+calls
+.B inet_aton
+and returns the address in network byte order, or
+.B INADDR_BROADCAST
+(0xffffffff) on failure, so that failure cannot be told from the address 255.255.255.255.
+.PP
+.B inet_ntoa
+converts
+.I address
+to dotted-decimal text, using
+.BR inet_ntop (3),
+in a static buffer that is private to the calling thread.
+The buffer is overwritten by the next call in the same thread.
+.SH RETURN VALUE
+.B inet_aton
+returns 1 if the text was valid and 0 otherwise.
+.B inet_addr
+returns the address or
+.BR INADDR_BROADCAST .
+.B inet_ntoa
+returns a pointer to the static buffer; if the conversion fails, the buffer holds an empty string.
+None of these functions sets
+.IR errno .
+.SH STANDARDS
+.B inet_addr
+and
+.B inet_ntoa
+are in POSIX.1-2008.
+.B inet_aton
+is a BSD extension.
+New code should use
+.BR inet_pton (3)
+and
+.BR inet_ntop (3).
+.SH NOTES
+The BSD shorthand forms such as
+.I 127.1
+and numbers written in octal or hexadecimal are not accepted.
+.SH SEE ALSO
+.BR inet_pton (3),
+.BR htonl (3)

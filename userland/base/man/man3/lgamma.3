@@ -1,0 +1,132 @@
+.TH LGAMMA 3
+.SH NAME
+lgamma, lgammaf, lgammal, tgamma, tgammaf, tgammal \- gamma functions
+.SH LIBRARY
+Math Library (libm)
+.SH SYNOPSIS
+.nf
+.B #include <math.h>
+.PP
+.B extern int signgam;
+.PP
+.BI "double lgamma(double " x );
+.BI "float lgammaf(float " x );
+.BI "long double lgammal(long double " x );
+.PP
+.BI "double tgamma(double " x );
+.BI "float tgammaf(float " x );
+.BI "long double tgammal(long double " x );
+.fi
+.SH DESCRIPTION
+.B tgamma
+returns the gamma function of
+.IR x .
+.B lgamma
+returns the natural logarithm of the absolute value of the gamma function
+of
+.IR x ,
+and stores the sign of the gamma function (1 or \-1) in the global
+variable
+.BR signgam .
+.PP
+The functions with the suffix
+.B f
+take and return
+.IR float ,
+and those with the suffix
+.B l
+take and return
+.IR "long double" .
+.SH RETURN VALUE
+.B lgamma
+returns positive infinity if
+.I x
+is an infinity of either sign, a zero, or a negative integer, and a pole
+error occurs for the zero and the negative integers.
+For \-0,
+.B signgam
+is set to \-1.
+If
+.I x
+is so large that the result overflows, the result is positive infinity and a
+range error occurs.
+.PP
+.B tgamma
+returns positive infinity for positive infinity.
+For a zero, a pole error occurs and the result is an infinity of the sign
+of that zero.
+For a negative integer and for negative infinity a domain error occurs and
+the result is a quiet NaN.
+If
+.I x
+is greater than about 171.6 the result overflows to positive infinity, and
+if
+.I x
+is less than \-185 the result underflows to zero; both are range errors.
+For a very small
+.I |x|
+the result is 1/x.
+.PP
+A NaN argument gives a NaN.
+.SH ERRORS
+.TP
+.B EDOM
+.B tgamma
+with a negative integer or negative infinity.
+.TP
+.B ERANGE
+.B lgamma
+with a zero or a negative integer (pole);
+.B tgamma
+with a zero (pole);
+and either function when the result overflows or, for
+.BR tgamma ,
+underflows.
+.PP
+A domain error sets the exception flag
+.BR FE_INVALID ,
+a pole error sets
+.BR FE_DIVBYZERO ,
+overflow sets
+.B FE_OVERFLOW
+and
+.BR FE_INEXACT ,
+and underflow sets
+.B FE_UNDERFLOW
+and
+.BR FE_INEXACT .
+Nothing changes
+.I errno
+when the call succeeds.
+.SH STANDARDS
+C99, POSIX.1-2008.
+.B signgam
+is an XSI extension of POSIX.1-2008.
+.SH NOTES
+.B signgam
+is a single global
+.IR int ,
+not one per thread, so
+.B lgamma
+is not thread-safe if the sign matters.
+There is no
+.B lgamma_r
+function.
+.PP
+Near the zeros of the gamma function on the negative axis the accuracy is
+absolute (about 2^\-66) rather than relative.
+.PP
+.B lgammaf
+widens the argument to double and converts the result to float, and
+.B tgammaf
+does the same and also sets
+.B ERANGE
+if rounding to float overflows the range of float or loses bits below its
+normal range.
+The long double functions convert the argument to double, call the double
+function and convert the result back, so they have the precision of
+double.
+.SH SEE ALSO
+.BR erf (3),
+.BR exp (3),
+.BR log (3)

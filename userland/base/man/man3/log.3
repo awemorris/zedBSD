@@ -1,0 +1,121 @@
+.TH LOG 3
+.SH NAME
+log, logf, logl, log2, log2f, log2l, log10, log10f, log10l, log1p, log1pf, log1pl \- logarithmic functions
+.SH LIBRARY
+Math Library (libm)
+.SH SYNOPSIS
+.nf
+.B #include <math.h>
+.PP
+.BI "double log(double " x );
+.BI "float logf(float " x );
+.BI "long double logl(long double " x );
+.PP
+.BI "double log2(double " x );
+.BI "float log2f(float " x );
+.BI "long double log2l(long double " x );
+.PP
+.BI "double log10(double " x );
+.BI "float log10f(float " x );
+.BI "long double log10l(long double " x );
+.PP
+.BI "double log1p(double " x );
+.BI "float log1pf(float " x );
+.BI "long double log1pl(long double " x );
+.fi
+.SH DESCRIPTION
+.B log
+returns the natural logarithm of
+.IR x ,
+.B log2
+the base-2 logarithm,
+.B log10
+the base-10 logarithm, and
+.B log1p
+the natural logarithm of 1 plus
+.IR x ,
+computed so that the result stays accurate when
+.I x
+is close to zero.
+The result is computed with extra precision and rounded once.
+.B log2
+of a power of two and
+.B log10
+of a power of ten are exact integers.
+.PP
+The functions with the suffix
+.B f
+take and return
+.IR float ,
+and those with the suffix
+.B l
+take and return
+.IR "long double" .
+.SH RETURN VALUE
+The functions return the logarithm of
+.IR x .
+A NaN gives a NaN, and positive infinity gives positive infinity.
+.B log(1)
+is +0.
+.PP
+For
+.BR log ,
+.B log2
+and
+.BR log10 ,
+a zero argument (of either sign) is a pole error and the result is negative
+infinity, and a negative argument (including negative infinity) is a domain
+error and the result is a quiet NaN.
+.PP
+For
+.BR log1p ,
+.I x
+equal to \-1 is a pole error and the result is negative infinity, and
+.I x
+less than \-1 (including negative infinity) is a domain error and the
+result is a quiet NaN.
+.SH ERRORS
+.TP
+.B EDOM
+The argument is negative (\fBlog\fP, \fBlog2\fP, \fBlog10\fP), or is less than \-1
+(\fBlog1p\fP).
+.TP
+.B ERANGE
+The argument is a zero (\fBlog\fP, \fBlog2\fP, \fBlog10\fP), or is \-1
+(\fBlog1p\fP).
+.TP
+.B ERANGE
+.B log1p
+only:
+.I x
+is a subnormal number (the result is
+.IR x ).
+.PP
+A domain error sets the exception flag
+.BR FE_INVALID ,
+a pole error sets
+.BR FE_DIVBYZERO ,
+and the subnormal case sets
+.B FE_UNDERFLOW
+and
+.BR FE_INEXACT .
+Nothing changes
+.I errno
+when the call succeeds.
+.SH STANDARDS
+C99, POSIX.1-2008.
+.SH NOTES
+The float functions widen the argument to double, call the double
+function and round the result to float.
+For
+.B log1pf
+the rounding also sets
+.B ERANGE
+if it overflows the range of float or loses bits below its normal range.
+The long double functions convert the argument to double, call the double
+function and convert the result back, so they have the precision of
+double.
+.SH SEE ALSO
+.BR exp (3),
+.BR logb (3),
+.BR pow (3)

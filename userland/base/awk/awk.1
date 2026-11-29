@@ -1,0 +1,60 @@
+.TH AWK 1
+.SH NAME
+awk \- pattern scanning and processing language
+.SH SYNOPSIS
+\fBawk\fR [\fB\-F\fR \fIsepstring\fR] [\fB\-v\fR \fIassignment\fR]... \fIprogram\fR [\fIargument\fR...]
+.br
+\fBawk\fR [\fB\-F\fR \fIsepstring\fR] \fB\-f\fR \fIprogfile\fR [\fB\-f\fR \fIprogfile\fR]... [\fB\-v\fR \fIassignment\fR]... [\fIargument\fR...]
+.SH DESCRIPTION
+Run an awk program. The program is parsed, the special variables, \fBARGV\fR and \fBENVIRON\fR are set, the \fB\-v\fR assignments are made, and then the \fBBEGIN\fR rules run; the main rules run on each record of the input (when there are main or \fBEND\fR rules); and then the \fBEND\fR rules run. The input is the files named as arguments, or standard input.
+.PP
+The language is that of POSIX awk. Some functions of gawk that scripts written for it use are also provided: \fBgensub\fR, the time functions \fBsystime\fR, \fBstrftime\fR and \fBmktime\fR, the bit functions \fBand\fR, \fBor\fR, \fBxor\fR, \fBlshift\fR, \fBrshift\fR and \fBcompl\fR, \fBasort\fR and \fBasorti\fR, and the array that is the third argument of \fBmatch\fR. Output may be redirected with \fB>\fR, \fB>>\fR and \fB|\fR, and input read with \fBgetline\fR; a file or command stays open, as the same stream, until \fBclose\fR names it. All output is flushed before a command starts.
+.PP
+A \fB/\fR is read as division unless the parser expects an operand, then as the start of a regular expression. A regular expression written \fB/ERE/\fR is compiled once with the program; one that comes from a string is compiled when it is used.
+.SH OPTIONS
+.TP
+\fB\-F\fR \fIsepstring\fR, \fB\-\-field\-separator=\fR\fIsepstring\fR
+The field separator.
+.TP
+\fB\-v\fR \fIassignment\fR, \fB\-\-assign=\fR\fIassignment\fR
+Assign a variable before the program starts, as \fIname\fR=\fIvalue\fR.
+.TP
+\fB\-f\fR \fIprogfile\fR, \fB\-\-file=\fR\fIprogfile\fR
+Read the program from \fIprogfile\fR; may be repeated.
+.TP
+\fB\-e\fR \fItext\fR, \fB\-\-source=\fR\fItext\fR
+Program text; may be used together with \fB\-f\fR.
+.TP
+\fB\-\-posix\fR
+Restrict to POSIX behaviour; \fBsystem\fR then gives the status as \fBwait\fR does.
+.TP
+\fB\-\-traditional\fR
+Accepted; it changes nothing.
+.TP
+\fB\-\-version\fR
+Write the version.
+.SH ENVIRONMENT
+.TP
+POSIXLY_CORRECT
+If set, behave as with \fB\-\-posix\fR.
+.SH EXIT STATUS
+0 on success, nonzero on an error; \fBexit\fR in the program sets the status.
+.SH EXAMPLES
+Add up a column:
+.RS
+.EX
+awk '{ sum += $3 } END { print sum }' data.txt
+.EE
+.RE
+.PP
+Print the first field of a colon separated file:
+.RS
+.EX
+awk \-F: '{ print $1 }' /etc/passwd
+.EE
+.RE
+.SH SEE ALSO
+.BR sed (1),
+.BR cut (1),
+.BR grep (1),
+.BR bc (1)

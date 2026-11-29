@@ -1,0 +1,41 @@
+.TH HAL_IO 9
+.SH NAME
+hal_io, hal_io_inp8, hal_io_inp16, hal_io_inp32, hal_io_outp8, hal_io_outp16, hal_io_outp32 \- access I/O ports
+.SH SYNOPSIS
+.nf
+.B #include <hal/hal.h>
+.PP
+.BI "uint8_t hal_io_inp8(uint16_t " port ");"
+.BI "uint16_t hal_io_inp16(uint16_t " port ");"
+.BI "uint32_t hal_io_inp32(uint16_t " port ");"
+.BI "void hal_io_outp8(uint16_t " port ", uint8_t " value ");"
+.BI "void hal_io_outp16(uint16_t " port ", uint16_t " value ");"
+.BI "void hal_io_outp32(uint16_t " port ", uint32_t " value ");"
+.fi
+.SH DESCRIPTION
+The PC architecture has a separate address space for devices, the I/O ports,
+which is reached with special instructions.
+.TP
+.BR hal_io_inp8 ,
+.BR hal_io_inp16 ,
+.B hal_io_inp32
+Read 1, 2 or 4 bytes from the port
+.I port
+and return them.
+.TP
+.BR hal_io_outp8 ,
+.BR hal_io_outp16 ,
+.B hal_io_outp32
+Write the 1, 2 or 4 bytes of
+.I value
+to the port.
+.PP
+The functions exist on every architecture, but only the x86 ports have
+ports.
+On arm64 and riscv64 a call stops the system with
+.B HAL_FATAL
+(\(lqport I/O is unavailable\(rq): a driver that uses ports does not belong on
+those ports.
+.SH SEE ALSO
+.BR hal (9),
+.BR hal_mmio (9)

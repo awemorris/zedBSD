@@ -1,0 +1,86 @@
+.TH CLOCK_NANOSLEEP 3
+.SH NAME
+clock_nanosleep \- sleep on a specified clock
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <time.h>
+.PP
+.BI "int clock_nanosleep(clockid_t " clock_id ", int " flags ", const struct timespec *" request ", struct timespec *" remain );
+.fi
+.SH DESCRIPTION
+.B clock_nanosleep
+suspends the calling thread until a time has passed on the clock
+.IR clock_id ,
+which must be
+.B CLOCK_REALTIME
+or
+.BR CLOCK_MONOTONIC .
+.PP
+If
+.I flags
+is 0,
+.I request
+is an interval, and the call behaves like
+.BR nanosleep (2).
+If the sleep is interrupted by a signal and
+.I remain
+is not null, the time left is stored there.
+.PP
+If
+.I flags
+is
+.BR TIMER_ABSTIME ,
+.I request
+is an absolute time on the clock.
+The function computes the difference from the current time of the clock and
+sleeps for it as a relative interval; if the time has already passed it
+returns 0 at once.
+.I remain
+is not used in this case.
+.PP
+.I request
+must have a
+.I tv_sec
+that is not negative and a
+.I tv_nsec
+from 0 to 999999999.
+.SH RETURN VALUE
+0 on success.
+On failure the error number is returned.
+The function does not change
+.IR errno .
+.SH ERRORS
+.TP
+.B EINVAL
+.I request
+is a null pointer or has a field out of range;
+.I clock_id
+is not
+.B CLOCK_REALTIME
+or
+.BR CLOCK_MONOTONIC ;
+or
+.I flags
+has a bit other than
+.BR TIMER_ABSTIME .
+.TP
+.B EINTR
+The sleep was interrupted by a signal.
+.PP
+Other errors are those of
+.BR nanosleep (2)
+and
+.BR clock_gettime (2).
+.SH STANDARDS
+POSIX.1-2008.
+.SH NOTES
+Other clocks, such as the processor time clocks, are not accepted.
+.PP
+Because an absolute wait is turned into a relative one, a change of the clock
+while the thread sleeps is not taken into account.
+.SH SEE ALSO
+.BR clock_gettime (2),
+.BR nanosleep (2),
+.BR sleep (3)

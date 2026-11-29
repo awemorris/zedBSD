@@ -1,0 +1,23 @@
+.TH UUENCODE 1
+.SH NAME
+uuencode \- encode a binary file
+.SH SYNOPSIS
+\fBuuencode\fR [\fB\-m\fR] [\fIfile\fR] \fIdecode_path\fR
+.SH DESCRIPTION
+Write an encoding of \fIfile\fR, or standard input, to standard output, as a header that names \fIdecode_path\fR, the path of the file \fBuudecode\fR will make, and lines of printable characters. With \fB\-m\fR, use Base64 instead of the traditional encoding.
+.SH OPTIONS
+.TP
+\fB\-m\fR
+Use Base64 encoding.
+.SH EXIT STATUS
+0 on success, nonzero on an error.
+.SH EXAMPLES
+Encode a file for mail:
+.RS
+.EX
+uuencode data.bin data.bin > data.uu
+.EE
+.RE
+.SH SEE ALSO
+.BR uudecode (1),
+.BR base64 (1)

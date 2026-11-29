@@ -1,0 +1,63 @@
+.TH B64_NTOP 3
+.SH NAME
+b64_ntop, b64_pton \- Base64 encoding and decoding
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <resolv.h>
+.PP
+.BI "int b64_ntop(const unsigned char *" source ", size_t " length ,
+.BI "             char *" target ", size_t " size );
+.BI "int b64_pton(const char *" source ", unsigned char *" target ", size_t " size );
+.fi
+.SH DESCRIPTION
+.B b64_ntop
+encodes the
+.I length
+bytes at
+.I source
+as Base64 text (the characters
+.BR A\-Za\-z0\-9+/ ,
+padded with
+.BR = )
+and stores it, followed by a NUL byte, in
+.I target
+of
+.I size
+bytes.
+No line breaks are inserted.
+.PP
+.B b64_pton
+decodes the Base64 string
+.IR source .
+White space is skipped.
+Up to two
+.B =
+padding characters are accepted, and only after two or three data characters; anything after the padding, an invalid character, or non-zero leftover bits make the call fail.
+If
+.I target
+is a null pointer, the text is parsed and only the length is returned.
+.SH RETURN VALUE
+.B b64_ntop
+returns the number of characters written, not counting the NUL byte.
+.B b64_pton
+returns the number of bytes decoded.
+Both return \-1 on failure and do not set
+.IR errno .
+.B b64_ntop
+fails when
+.I source
+or
+.I target
+is a null pointer or the result, with its NUL, does not fit in
+.IR size .
+.B b64_pton
+fails when
+.I source
+is a null pointer, the text is malformed, or the result does not fit in
+.IR size .
+.SH STANDARDS
+These functions come from OpenBSD and are not in POSIX.
+.SH SEE ALSO
+.BR res_init (3)

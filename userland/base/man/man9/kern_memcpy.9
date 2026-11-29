@@ -1,0 +1,128 @@
+.TH KERN_MEMCPY 9
+.SH NAME
+kern_memcpy, kern_memcpy_ram, kern_memmove, kern_memset, kern_memset_explicit, kern_memcmp, kern_memchr, memcpy, memset \- copy, fill and compare memory in the kernel
+.SH SYNOPSIS
+.nf
+.B #include <kern/kcrt.h>
+.PP
+.BI "void *kern_memcpy(void *" destination ", const void *" source ", size_t " count ");"
+.BI "void *kern_memcpy_ram(void *" destination ", const void *" source ", size_t " count ");"
+.BI "void *kern_memmove(void *" destination ", const void *" source ", size_t " count ");"
+.BI "void *kern_memset(void *" destination ", int " value ", size_t " count ");"
+.BI "void *kern_memset_explicit(void *" destination ", int " value ", size_t " count ");"
+.BI "int kern_memcmp(const void *" left ", const void *" right ", size_t " count ");"
+.BI "void *kern_memchr(const void *" memory ", int " character ", size_t " count ");"
+.PP
+.BI "void *memcpy(void *" destination ", const void *" source ", size_t " count ");"
+.BI "void *memset(void *" destination ", int " value ", size_t " count ");"
+.fi
+.SH DESCRIPTION
+These are the memory functions of the kernel C runtime
+(see
+.BR kcrt (9)).
+They do what the C functions of the same names without the
+.B kern_
+prefix do, with the differences given below.
+None of them checks its pointers, and none returns an error.
+They take no lock, allocate nothing, and may be called from any context,
+including an interrupt handler.
+.TP
+.B kern_memcpy
+Copies
+.I count
+bytes from
+.I source
+to
+.IR destination ,
+and returns
+.IR destination .
+The two ranges must not overlap.
+Any alignment is accepted, but the copy never makes a misaligned access: it
+moves single bytes until the destination is aligned to a machine word, and
+then moves whole words (putting each destination word together from two
+aligned source words when the source is not aligned), so a processor that
+traps on a misaligned access never sees one.
+Use it for ordinary memory.
+Do not use it on device memory, where an access of a particular width may be
+required; use the functions of
+.BR kern_mmio (9)
+instead.
+.TP
+.B kern_memcpy_ram
+Does the same for ranges of ordinary cached memory that do not overlap, such
+as the pages of the buffer cache and pinned pages of a user process.
+Device memory must never be given to it.
+On amd64 and i386 a long copy is done with the processor's string move
+(256 bytes or more on amd64, 32 bytes or more on i386), which is much
+faster there for a page of data; shorter copies, and other processors, use
+.BR kern_memcpy .
+It returns
+.IR destination .
+.TP
+.B kern_memmove
+Copies
+.I count
+bytes between ranges that may overlap, so that no byte is overwritten before
+it has been read.
+It copies upward when
+.I destination
+is below
+.I source
+and downward when it is above, and does nothing when they are equal.
+It returns
+.IR destination .
+.TP
+.B kern_memset
+Stores the low eight bits of
+.I value
+into each of the
+.I count
+bytes at
+.IR destination ,
+and returns
+.IR destination .
+On i386 a fill of 32 bytes or more is done by the HAL's string fill.
+.TP
+.B kern_memset_explicit
+Does the same as
+.BR kern_memset ,
+and then tells the compiler that the filled memory may be read, so that the
+fill is not removed as a store to memory that is never read again.
+Use it to wipe a key or other secret.
+.TP
+.B kern_memcmp
+Compares the first
+.I count
+bytes of
+.I left
+and
+.I right
+as unsigned bytes, and returns \-1 if the first differing byte of
+.I left
+is smaller, 1 if it is larger and 0 if all bytes are equal.
+Only the sign of the result is defined by C; here it is always one of the
+three values.
+.TP
+.B kern_memchr
+Looks for the first byte equal to the low eight bits of
+.I character
+in the first
+.I count
+bytes of
+.IR memory ,
+and returns a pointer to it, or a null pointer if there is none.
+.TP
+.B memcpy, memset
+The standard names, which are the same functions as
+.B kern_memcpy
+and
+.BR kern_memset .
+The compiler may call them for the copy or clearing of a structure.
+Kernel code calls the
+.B kern_
+names.
+.SH SEE ALSO
+.BR kcrt (9),
+.BR kern_strlen (9),
+.BR kern_mmio (9),
+.BR hal_strlen (9)

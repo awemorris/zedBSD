@@ -1,0 +1,104 @@
+.TH GETSPNAM 3
+.SH NAME
+getspnam, getspnam_r, getspent, setspent, endspent \- shadow password file
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <shadow.h>
+.PP
+.BI "struct spwd *getspnam(const char *" name );
+.BI "int getspnam_r(const char *" name ", struct spwd *" entry ,
+.BI "               char *" buffer ", size_t " size ", struct spwd **" result );
+.BI "struct spwd *getspent(void);"
+.BI "void setspent(void);"
+.BI "void endspent(void);"
+.fi
+.SH DESCRIPTION
+These functions read
+.IR /etc/shadow .
+Each line has nine colon-separated fields,
+.IR name:passwd:lastchg:min:max:warn:inact:expire:flag .
+Lines that start with
+.BR # ,
+empty lines and lines with another number of fields are skipped.
+A numeric field that is empty or is not a valid number is \-1, and an empty
+.I flag
+is all bits set.
+.PP
+.B getspnam
+and
+.B getspnam_r
+search from the start of the file, opening it anew on each call, for the first entry whose user name is
+.IR name .
+.B getspnam
+returns a pointer to per-thread static storage (with a 2048-byte buffer), overwritten by the next call in the same thread.
+.B getspnam_r
+stores the entry in
+.I entry
+and its strings in the
+.I size
+bytes at
+.IR buffer ,
+and stores a pointer to
+.I entry
+in
+.IR *result ,
+or a null pointer if there is no such user.
+.PP
+.B getspent
+returns the next entry, opening the file first if it is not open, in per-thread static storage.
+.B setspent
+closes the file if it is open and opens it again.
+.B endspent
+closes it.
+The stream used by these three is shared by all threads of the process and protected by a mutex.
+.SH RETURN VALUE
+.B getspnam
+and
+.B getspent
+return a pointer to the entry, or a null pointer if there is none, the end of the file is reached, or the file cannot be opened.
+.B getspnam
+sets
+.I errno
+on an error but leaves it unchanged when the user is not found;
+.B getspent
+does not set it.
+.PP
+.B getspnam_r
+returns 0 on success, also when no entry was found (then
+.I *result
+is a null pointer), and an error number on failure.
+.SH ERRORS
+.TP
+.B EINVAL
+.B getspnam_r:
+a pointer argument is null.
+.TP
+.B ERANGE
+A line does not fit in
+.IR size .
+.TP
+.B EIO
+A read error.
+.PP
+If
+.I /etc/shadow
+cannot be opened, the error of
+.BR fopen (3)
+is returned, for example
+.B ENOENT
+or
+.BR EACCES .
+.SH STANDARDS
+Not in POSIX; these functions are a System V, BSD and Linux extension.
+.SH NOTES
+.B getspnam_r
+stores a null pointer in
+.I *result
+before it checks its arguments, so
+.I result
+must always be a valid pointer.
+.SH SEE ALSO
+.BR crypt (3),
+.BR getpwnam (3)

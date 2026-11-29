@@ -1,0 +1,49 @@
+.TH SU 1
+.SH NAME
+su \- run a shell as another user
+.SH SYNOPSIS
+\fBsu\fR [\fB\-\fR] [\fB\-l\fR] [\fIuser\fR] [\fB\-c\fR \fIcommand\fR]
+.SH DESCRIPTION
+Run a shell, or with \fB\-c\fR a command through the shell, as \fIuser\fR, \fBroot\fR if none is named. The superuser needs no password; anyone else gives the target user's password, read from the terminal, or from standard input when there is no terminal. A locked account (a shadow entry starting with \fB!\fR or \fB*\fR) is refused like a wrong password. A failure costs two seconds. Each success and failure is written to the system log (facility \fBauth\fR).
+.PP
+The shell is the target user's (\fB/bin/sh\fR if none) with the target's groups, group ID and user ID.
+.PP
+Without \fB\-\fR or \fB\-l\fR the caller's environment is kept, except the variables that change how programs load or run (\fBLD_*\fR, \fBIFS\fR, \fBENV\fR, \fBBASH_ENV\fR, \fBCDPATH\fR, \fBPS4\fR, \fBSHELLOPTS\fR), and \fBHOME\fR, \fBSHELL\fR, \fBUSER\fR and \fBLOGNAME\fR are set to the target's. With \fB\-\fR or \fB\-l\fR the shell is a login shell: the environment is empty except for the terminal's and the locale's variables, the target's \fBHOME\fR, \fBSHELL\fR, \fBUSER\fR and \fBLOGNAME\fR, and a safe \fBPATH\fR; the working directory is the target's home; and the shell's name is \fB\-sh\fR.
+.PP
+The program runs with the set\-user\-ID bit.
+.SH OPTIONS
+.TP
+\fB\-\fR, \fB\-l\fR
+Run a login shell.
+.TP
+\fB\-c\fR \fIcommand\fR
+Run \fIcommand\fR in place of an interactive shell.
+.SH EXIT STATUS
+.TP
+1
+\fBsu\fR failed.
+.TP
+2
+The usage was wrong.
+.TP
+other
+The exit status of the shell.
+.SH EXAMPLES
+Become root:
+.RS
+.EX
+su
+.EE
+.RE
+.PP
+Run one command as another user:
+.RS
+.EX
+su alice \-c 'id'
+.EE
+.RE
+.SH SEE ALSO
+.BR sudo (1),
+.BR login (1),
+.BR passwd (1),
+.BR sh (1)

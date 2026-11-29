@@ -1,0 +1,87 @@
+.TH TTYNAME 3
+.SH NAME
+ttyname, ttyname_r \- get the name of a terminal
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <unistd.h>
+.PP
+.BI "char *ttyname(int " fd );
+.BI "int ttyname_r(int " fd ", char *" buf ", size_t " buflen );
+.fi
+.SH DESCRIPTION
+.B ttyname
+returns the path of the terminal that is open on
+.IR fd .
+.B ttyname_r
+writes it into
+.I buf
+of
+.I buflen
+bytes.
+.PP
+The functions check with
+.BR isatty (3)
+and
+.BR fstat (2)
+that
+.I fd
+is a character device for a terminal.
+They then look for the device node with the same device, inode and
+device number (st_dev, st_ino, st_rdev): first
+.IR /dev/console ,
+then the entries of
+.IR /dev/pts ,
+then the entries of
+.IR /dev .
+Names in
+.I /dev
+that begin with a dot, and
+.IR stdin ,
+.IR stdout ,
+.I stderr
+and
+.I fd
+are skipped.
+The search reads the directories each time and is slow.
+.SH RETURN VALUE
+.B ttyname
+returns a pointer to a static buffer that is overwritten by the next call and
+is not thread-safe, or a null pointer on failure, with
+.I errno
+set.
+.PP
+.B ttyname_r
+returns 0 on success, or the error number on failure; it returns the error and
+does not set
+.IR errno .
+.SH ERRORS
+.TP
+.B EINVAL
+.I buf
+is a null pointer.
+.TP
+.BR EBADF ", " ENOTTY
+.I fd
+is not open or is not a terminal.
+.TP
+.B ENOTTY
+.I fd
+is not a character device.
+.TP
+.B ERANGE
+The path does not fit in
+.IR buflen .
+.TP
+.B ENODEV
+No device node of the terminal was found.
+.PP
+Errors of
+.BR fstat (2)
+and of reading the directories can also occur.
+.SH STANDARDS
+POSIX.1-2008.
+.SH SEE ALSO
+.BR isatty (3),
+.BR ctermid (3)

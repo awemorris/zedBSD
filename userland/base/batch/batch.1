@@ -1,0 +1,30 @@
+.TH BATCH 1
+.SH NAME
+batch \- run commands when the system load allows
+.SH SYNOPSIS
+\fBbatch\fR [\fB\-f\fR \fIfile\fR]
+.br
+\fBbatch\fR \fB\-l\fR
+.br
+\fBbatch\fR \fB\-r\fR \fIjob\fR...
+.SH DESCRIPTION
+Queue the commands read from standard input, or from \fIfile\fR, as a job in the batch queue of the same spool as \fBat\fR. The command is the same program as \fBat\fR, and takes no time operand: the job is due at once.
+.SH OPTIONS
+.TP
+\fB\-f\fR \fIfile\fR
+Read the commands from \fIfile\fR.
+.TP
+\fB\-l\fR
+List the queued jobs.
+.TP
+\fB\-r\fR \fIjob\fR...
+Remove jobs.
+.SH FILES
+.TP
+/var/spool/at/
+The queued jobs.
+.SH EXIT STATUS
+0 on success, nonzero on an error.
+.SH SEE ALSO
+.BR at (1),
+.BR cron (8)

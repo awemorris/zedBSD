@@ -1,0 +1,47 @@
+.TH STRLEN 3
+.SH NAME
+strlen, strnlen \- find the length of a string
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <string.h>
+.PP
+.BI "size_t strlen(const char *" string );
+.BI "size_t strnlen(const char *" string ", size_t " maximum );
+.fi
+.SH DESCRIPTION
+.B strlen
+counts the bytes of
+.I string
+before the terminating NUL byte.
+.PP
+.B strnlen
+counts the bytes of
+.I string
+before the terminating NUL byte, but looks at no more than
+.I maximum
+bytes.
+.PP
+Neither function checks its argument; a null pointer or a string that is
+not terminated gives undefined behavior.
+.SH RETURN VALUE
+.B strlen
+returns the number of bytes, not counting the NUL.
+.B strnlen
+returns the same number, or
+.I maximum
+if no NUL occurs in the first
+.I maximum
+bytes.
+Neither function sets
+.IR errno .
+.SH STANDARDS
+.B strlen
+conforms to ISO C.
+.B strnlen
+conforms to POSIX.1-2008.
+.SH SEE ALSO
+.BR strcpy (3),
+.BR strcmp (3),
+.BR wcslen (3)

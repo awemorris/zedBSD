@@ -1,0 +1,36 @@
+.TH CTERMID 3
+.SH NAME
+ctermid \- give the pathname of the controlling terminal
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <stdio.h>
+.PP
+.BI "char *ctermid(char *" buffer );
+.fi
+.SH DESCRIPTION
+.B ctermid
+returns the string
+.BR /dev/console .
+If
+.I buffer
+is not a null pointer, the string is copied to it and
+.I buffer
+must have room for
+.B L_ctermid
+(13) bytes.
+Otherwise a pointer to a static string is returned.
+.SH RETURN VALUE
+The pointer to the string, in
+.I buffer
+or static.
+The function does not set
+.IR errno .
+.SH STANDARDS
+POSIX.1-2001.
+.SH NOTES
+The function does not look up the controlling terminal of the process; the result is always
+.BR /dev/console .
+.SH SEE ALSO
+.BR ttyname (3)

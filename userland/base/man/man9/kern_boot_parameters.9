@@ -1,0 +1,361 @@
+.TH KERN_BOOT_PARAMETERS 9
+.SH NAME
+kern_boot_parameters, kern_boot_parameters_parse, kern_boot_parameters_value, kern_boot_parameters_boot, kern_boot_parameters_swap, kern_boot_parameters_rootpart, kern_boot_parameters_overlay_root, kern_boot_parameters_overlay_data, kern_boot_parameters_init_path, kern_boot_parameters_unknown_count, kern_boot_parameters_unknown_name, kern_boot_parameters_token_present, kern_boot_display_mode_parse \- boot parameter record and its readers
+.SH SYNOPSIS
+.nf
+.B #include <kern/boot.h>
+.PP
+.B struct kern_boot_parameters;
+.PP
+.B enum kern_boot_parameter_key {
+.B "    KERN_BOOT_PARAMETER_BOOT0, ... KERN_BOOT_PARAMETER_BOOT3,"
+.B "    KERN_BOOT_PARAMETER_ROOTPART,"
+.B "    KERN_BOOT_PARAMETER_OVERLAY_ROOT, KERN_BOOT_PARAMETER_OVERLAY_DATA,"
+.B "    KERN_BOOT_PARAMETER_SWAP0, ... KERN_BOOT_PARAMETER_SWAP3,"
+.B "    KERN_BOOT_PARAMETER_INIT, KERN_BOOT_PARAMETER_KMSG,"
+.B "    KERN_BOOT_PARAMETER_LOGIN, KERN_BOOT_PARAMETER_DISPLAY,"
+.B "    KERN_BOOT_PARAMETER_DISPLAY_MODE, KERN_BOOT_PARAMETER_I915_START,"
+.B "    KERN_BOOT_PARAMETER_I915_DEBUG, KERN_BOOT_PARAMETER_I915_GEN9,"
+.B "    KERN_BOOT_PARAMETER_DC8200_ZEROCOPY, KERN_BOOT_PARAMETER_MAC0,"
+.B "    KERN_BOOT_PARAMETER_CPUPERF, KERN_BOOT_PARAMETER_CPUPERF_HWP,"
+.B "    KERN_BOOT_PARAMETER_WATCHDOG, KERN_BOOT_PARAMETER_WATCHDOG_STOP,"
+.B "    KERN_BOOT_PARAMETER_DESKTOP_BALANCER,"
+.B "    KERN_BOOT_PARAMETER_COUNT"
+.B };
+.PP
+.BI "int kern_boot_parameters_parse(struct kern_boot_parameters *" parameters ,
+.BI "    const char *" input ", size_t " input_capacity ");"
+.BI "const char *kern_boot_parameters_value("
+.BI "    const struct kern_boot_parameters *" parameters ,
+.BI "    enum kern_boot_parameter_key " key ");"
+.BI "const char *kern_boot_parameters_boot("
+.BI "    const struct kern_boot_parameters *" parameters ", unsigned " index ");"
+.BI "const char *kern_boot_parameters_swap("
+.BI "    const struct kern_boot_parameters *" parameters ", unsigned " index ");"
+.BI "const char *kern_boot_parameters_rootpart("
+.BI "    const struct kern_boot_parameters *" parameters ");"
+.BI "const char *kern_boot_parameters_overlay_root("
+.BI "    const struct kern_boot_parameters *" parameters ");"
+.BI "const char *kern_boot_parameters_overlay_data("
+.BI "    const struct kern_boot_parameters *" parameters ");"
+.BI "const char *kern_boot_parameters_init_path("
+.BI "    const struct kern_boot_parameters *" parameters ");"
+.BI "unsigned kern_boot_parameters_unknown_count("
+.BI "    const struct kern_boot_parameters *" parameters ");"
+.BI "const char *kern_boot_parameters_unknown_name("
+.BI "    const struct kern_boot_parameters *" parameters ", int *" truncated ");"
+.BI "int kern_boot_parameters_token_present(const char *" text ,
+.BI "    const char *" token ");"
+.BI "int kern_boot_display_mode_parse(const char *" text ", size_t " length ,
+.BI "    uint32_t *" width ", uint32_t *" height ", uint32_t *" refresh_hz ");"
+.fi
+.SH DESCRIPTION
+The boot loader hands the kernel one string of boot parameters (see
+.BR zedbsd.cfg (5)).
+These functions turn that string into a record, read the values the kernel
+knows, and test for words that the kernel does not parse itself.
+A driver reaches the string through
+.BR kern_boot_handoff (9)
+with the name
+.BR boot.command\-line ,
+or reads the record the kernel keeps for the whole system
+.RB ( kern_boot_parameters_current (9)).
+.PP
+The kernel does not link the C library; the functions here use only
+.BR kcrt (9).
+None of them sleeps, takes a lock or allocates memory.
+They can be called from any context, but a record must not be read while
+another thread parses into it.
+.SS The record
+.B struct kern_boot_parameters
+holds a private copy of the text, the position of the value of each known
+name, and the count and first name of the tokens the kernel did not know.
+Its size is a little over 3 KiB, so a driver that parses for itself keeps
+one in static storage.
+The caller never writes into it; it is filled by
+.B kern_boot_parameters_parse
+and read only through the functions on this page.
+Every pointer that a reader returns points into the record's own copy of the
+text, ends with a zero byte, and stays valid as long as the record is not
+parsed into again.
+.SS Errors
+Functions that return
+.I int
+return 0 on success and a positive error number from
+.I <uapi/errno.h>
+on failure.
+The readers that return a pointer report a value that is absent or a record
+that is missing as a null pointer; they set no error number.
+.SS Parsing
+.B kern_boot_parameters_parse
+parses at most
+.I input_capacity
+bytes of
+.IR input ,
+which must hold a terminating zero byte inside that count, and stores the
+result in
+.IR parameters .
+The text may hold at most 3071 characters before the zero byte, so a
+capacity larger than 3072 is read only as far as that.
+A null
+.I input
+with a capacity of zero is an empty set of parameters and succeeds.
+.PP
+The tokens of the text are separated by spaces, tabs and line ends.
+A token is made of the printable ASCII characters 0x21 to 0x7e.
+A token of the form
+.IB name = value
+whose name the kernel knows sets that parameter.
+A known name may appear once and needs a value.
+Any other token (an unknown name, or a token with no equals sign, such as
+the words a firmware adds for another system) is not an error: it is passed
+over and counted, and the name of the first one is kept for a diagnostic.
+For an unknown token the name kept is the text before the first equals sign,
+or the whole token when it has none, cut to 31 bytes.
+.PP
+Besides the syntax, the parser checks these values; any other value of a
+known name is accepted as it is, and its meaning is checked by whoever reads
+it.
+.TP
+.B init
+Must begin with a slash and hold at most 255 bytes.
+.TP
+.B kmsg
+.BR quiet " or " console .
+.TP
+.B login
+.BR graphical " or " console .
+.TP
+.B display
+.BR auto ", " hdmi ", " edp " or " panel .
+.TP
+.B display.mode
+A mode in the form read by
+.BR kern_boot_display_mode_parse .
+.TP
+.B i915.start
+.BR auto " or " manual .
+.TP
+.B i915.debug
+.BR off ", " display ", " video " or " display,video .
+.TP
+.BR i915.gen9 ", " cpuperf ", " cpuperf.hwp ", " desktop_balancer
+.BR on " or " off .
+.TP
+.B dc8200.zerocopy
+.BR off " or " test .
+.TP
+.B watchdog
+.B off
+or one to six decimal digits.
+.TP
+.B watchdog.stop
+One to six decimal digits.
+.PP
+The meaning of every name is given in
+.BR zedbsd.cfg (5).
+The name
+.B desktop_balancer
+is known only to a kernel built with the desktop thread balancer; in other
+kernels it is an unknown token.
+.PP
+On success the function returns 0.
+When it fails, the record is left empty and safe to read.
+The errors are:
+.TP
+.B EINVAL
+A null
+.IR parameters ;
+a null
+.I input
+with a capacity above zero; a capacity of zero with a non-null
+.IR input ;
+no zero byte within the capacity (when the capacity is smaller than 3072);
+a character in a token that is not printable ASCII (other than the
+separators);
+a known name with no value;
+an
+.B init
+path that does not begin with a slash;
+or a value that the checks above refuse.
+.TP
+.B EILSEQ
+A byte above 0x7f before the terminating zero byte.
+.TP
+.B E2BIG
+No zero byte within the 3072 bytes that the record can hold, when the
+capacity is 3072 or more.
+.TP
+.B EEXIST
+A known name appears twice.
+.TP
+.B ENAMETOOLONG
+The
+.B init
+path is longer than 255 bytes.
+.SS Reading the values
+.TP
+.B kern_boot_parameters_value
+Returns the value of the parameter
+.IR key ,
+or a null pointer when it was not given, when
+.I parameters
+is null or when
+.I key
+is out of range.
+The keys of
+.B enum kern_boot_parameter_key
+correspond one to one to the names
+.BR boot0 ,
+.BR boot1 ,
+.BR boot2 ,
+.BR boot3 ,
+.BR rootpart ,
+.BR overlay\-root ,
+.BR overlay\-data ,
+.BR swap0 " to " swap3 ,
+.BR init ,
+.BR kmsg ,
+.BR login ,
+.BR display ,
+.BR display.mode ,
+.BR i915.start ,
+.BR i915.debug ,
+.BR i915.gen9 ,
+.BR dc8200.zerocopy ,
+.BR mac0 ,
+.BR cpuperf ,
+.BR cpuperf.hwp ,
+.BR watchdog ,
+.BR watchdog.stop
+and, in a kernel with the desktop thread balancer,
+.BR desktop_balancer .
+.B KERN_BOOT_PARAMETER_COUNT
+is the number of keys and changes with the build.
+.TP
+.B kern_boot_parameters_boot
+Returns the value of
+.BI boot index
+for an
+.I index
+of 0 to 3: the selector of the boot volume of that slot.
+A null pointer for an index of 4 or more, or an absent parameter.
+.TP
+.B kern_boot_parameters_swap
+Returns the value of
+.BI swap index
+for an
+.I index
+of 0 to 3, in the same way.
+.TP
+.B kern_boot_parameters_rootpart
+Returns the value of
+.BR rootpart ,
+or a null pointer.
+.TP
+.B kern_boot_parameters_overlay_root
+Returns the value of
+.BR overlay\-root ,
+or a null pointer.
+.TP
+.B kern_boot_parameters_overlay_data
+Returns the value of
+.BR overlay\-data ,
+or a null pointer.
+.TP
+.B kern_boot_parameters_init_path
+Returns the value of
+.BR init ,
+or the string
+.B /sbin/init
+when the parameter was not given.
+The result is never a null pointer.
+.TP
+.B kern_boot_parameters_unknown_count
+Returns how many tokens were passed over as unknown; 0 for a null record.
+.TP
+.B kern_boot_parameters_unknown_name
+Returns the name of the first unknown token, or a null pointer when there
+was none.
+When
+.I truncated
+is not null, it is set to 1 if the name was cut to 31 bytes and to 0
+otherwise, also when the result is a null pointer.
+.SS Tokens and display modes
+.TP
+.B kern_boot_parameters_token_present
+Tells whether a whole token of the string
+.I text
+is exactly
+.IR token ,
+for a string that has not been parsed.
+A token is compared in full, so the token
+.B kmsg=quiet
+is not found in the text
+.BR kmsg=quiet1 ,
+and the token
+.B quiet
+is not found in
+.BR kmsg=quiet .
+Tokens are separated as the parser separates them, and at most the first
+3072 bytes of the text are read.
+It returns 1 when the token is there and 0 when it is not, or when either
+argument is null.
+It never fails otherwise, whatever the text holds.
+Drivers use it to look for a switch that they must know before the record
+is parsed.
+.TP
+.B kern_boot_display_mode_parse
+Reads the
+.I length
+bytes at
+.I text
+(not necessarily terminated) as a display mode written
+.IB width x height
+or
+.IB width x height @ rate
+and stores the width and height in pixels, and the refresh rate in hertz,
+through the three pointers.
+Every number is decimal with one to five digits, and the width and height
+are 1 to 16384 and the rate is 1 to 1000.
+When the text names no rate, the rate stored is 0.
+Nothing may follow the last number.
+The function returns 0, or
+.B EINVAL
+for a null argument or text that is not a mode.
+The three results may have been written even when the function fails.
+.SH EXAMPLES
+A driver that reads a parameter the kernel knows, without waiting for the
+system's record:
+.PP
+.RS
+.EX
+static struct kern_boot_parameters line_parameters;
+
+const char *line = kern_boot_handoff("boot.command\-line");
+const char *value;
+
+if (kern_boot_parameters_parse(&line_parameters, line,
+    KERN_BOOT_PARAMETERS_STORAGE_SIZE) != 0)
+        return 0;
+value = kern_boot_parameters_value(&line_parameters,
+    KERN_BOOT_PARAMETER_MAC0);
+if (value == NULL)
+        return 0;
+.EE
+.RE
+.PP
+A driver that looks for a switch of its own:
+.PP
+.RS
+.EX
+if (kern_boot_parameters_token_present(line, "mydriver=off"))
+        return ENODEV;
+.EE
+.RE
+.SH SEE ALSO
+.BR zedbsd.cfg (5),
+.BR kern_boot_handoff (9),
+.BR kern_boot_parameters_current (9),
+.BR kern_boot_source_context_init (9),
+.BR kcrt (9)

@@ -105,6 +105,8 @@ KERN_SOURCES += \
 	src/drivers/pci/pci-brcmstb.c \
 	src/drivers/mmc/sdhci.c \
 	src/drivers/generic/fdt.c
+# The manual pages (man4/NAME.4) of the drivers above.
+KERN_MANPAGES += sdhci serial-console
 
 VMUNIX_OBJS := \
 	$(sort $(patsubst %.c,$(BUILD)/%.o,$(KERN_SOURCES))) \

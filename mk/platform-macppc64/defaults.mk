@@ -144,6 +144,7 @@ CONFIG_USERLAND_PROGRAMS          += \
 	m4 \
 	mailx \
 	make \
+	man \
 	mesg \
 	mkdir \
 	mkfifo \

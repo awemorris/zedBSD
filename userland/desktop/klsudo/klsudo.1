@@ -1,0 +1,47 @@
+.TH KLSUDO 1
+.SH NAME
+klsudo \- run a system action as the administrator
+.SH SYNOPSIS
+\fBklsudo\fR [\fB\-n\fR] [\fB\-s\fR \fIstreams\fR] \fIaction\fR [\fIword\fR...]
+.SH DESCRIPTION
+\fBklsudo\fR runs a system action as the administrator, as \fBpkexec\fR does. The system defines each action in \fB/etc/keiland/admin.d/\fR\fIaction\fR, which names the program to run and who may ask; \fBklsudo\fR starts that program with the \fIword\fR arguments once the person at the screen has allowed it in the dialog of the compositor. The request needs a window with the keyboard, so \fBklsudo\fR shows a small window while the dialog is asked, and closes it when the program runs. An action that is a desktop program (\fBdisplay wayland\fR in its definition) gets its own connection to the compositor.
+.PP
+The standard input of \fBklsudo\fR goes to the program (when it ends, so does the input of the program), and the output and the errors of the program go to those of \fBklsudo\fR.
+.SH OPTIONS
+.TP
+\fB\-n\fR
+Do not pass the standard input on: the input of the program stays open while \fBklsudo\fR runs. It is for a desktop program, whose input is its life line.
+.TP
+\fB\-s\fR \fIstreams\fR
+The streams of the program to pass on to the output and the error of \fBklsudo\fR: \fBoutput,error\fR (the default), \fBoutput\fR, \fBerror\fR or \fBnone\fR; the definition of the action must allow them.
+.SH FILES
+.TP
+/etc/keiland/admin.d/
+The definitions of the actions.
+.SH EXIT STATUS
+.TP
+0..124
+The status of the program.
+.TP
+125
+The program ended, but the end was not told, so what it changed is not known.
+.TP
+126
+The action did not run (the reason is written to standard error).
+.TP
+127
+\fBklsudo\fR could not ask: the usage is wrong, there is no desktop, or there are no system actions here.
+.TP
+128+\fIn\fR
+The program was ended by signal \fIn\fR.
+.SH EXAMPLES
+Run the installer as the administrator:
+.RS
+.EX
+klsudo \-n installer
+.EE
+.RE
+.SH SEE ALSO
+.BR installer (1),
+.BR sudo (1),
+.BR wayland (1)

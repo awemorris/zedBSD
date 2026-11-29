@@ -1,0 +1,124 @@
+.TH STATVFS 2
+.SH NAME
+statvfs, fstatvfs \- get file system status
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <sys/statvfs.h>
+.PP
+.BI "int statvfs(const char *" path ", struct statvfs *" status );
+.BI "int fstatvfs(int " fd ", struct statvfs *" status );
+.fi
+.SH DESCRIPTION
+These functions fill the structure
+.I status
+points to with information about the mounted file system that holds a file.
+.B statvfs
+names the file by
+.IR path ;
+a symbolic link in the last component is followed.
+.B fstatvfs
+uses the open descriptor
+.IR fd .
+.PP
+The structure has these members:
+.TP
+.I f_bsize
+The preferred block size.
+.TP
+.I f_frsize
+The fundamental block size, the unit of the block counts.
+.TP
+.IR f_blocks ", " f_bfree ", " f_bavail
+The total number of blocks, the number of free blocks, and the number of free
+blocks available to an unprivileged process.
+.TP
+.IR f_files ", " f_ffree ", " f_favail
+The total number of file nodes, the number of free nodes, and the number
+available to an unprivileged process.
+.TP
+.I f_fsid
+The file system identifier: the device number of the disk, or, for a mount
+without a disk, the number of its mount slot.
+.TP
+.I f_flag
+A combination of
+.B ST_RDONLY
+(the mount or the disk is read-only),
+.BR ST_NOSUID ,
+.B ST_NOEXEC
+and
+.BR ST_LOCAL .
+.B ST_LOCAL
+(0x4) is always set.
+.TP
+.I f_namemax
+The maximum length of a name; 255 unless the file system says otherwise.
+.TP
+.I f_basetype
+The name of the file system type, a string of at most 16 bytes including the
+terminator.
+.PP
+A bind mount reports the values of the mount it was made from, with its own
+flags.
+A file system without a status routine of its own reports only the block size
+and the number of blocks of its disk; the free counts are 0.
+.SH RETURN VALUE
+On success, 0 is returned.
+On failure, \-1 is returned and
+.I errno
+is set.
+.SH ERRORS
+.TP
+.B EACCES
+.RB ( statvfs )
+Search permission is denied for a directory on the path.
+.TP
+.B EBADF
+.RB ( fstatvfs )
+.I fd
+is not an open descriptor.
+.TP
+.B EFAULT
+.I path
+or
+.I status
+is outside the accessible address space.
+.TP
+.B EINVAL
+The process has no working directory information, or the file has no mount, or
+the file system has no type.
+.TP
+.B ELOOP
+.RB ( statvfs )
+More than 40 symbolic links were met while resolving
+.IR path .
+.TP
+.B ENAMETOOLONG
+.RB ( statvfs )
+.I path
+does not fit in 256 bytes including the terminating null byte, or a component
+is longer than 255 bytes.
+.TP
+.B ENOENT
+.RB ( statvfs )
+.I path
+is empty, or a component of it does not exist.
+.TP
+.B ENOTDIR
+.RB ( statvfs )
+A component of
+.I path
+other than the last is not a directory.
+.PP
+The file system can return further errors.
+.SH STANDARDS
+POSIX.1-2008.
+.B ST_LOCAL
+and
+.I f_basetype
+are extensions.
+.SH SEE ALSO
+.BR mount (2),
+.BR stat (2)

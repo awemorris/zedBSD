@@ -1,0 +1,115 @@
+.TH MBRTOC16 3
+.SH NAME
+mbrtoc16, c16rtomb, mbrtoc32, c32rtomb \- convert between multibyte characters and UTF-16 or UTF-32 code units
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <uchar.h>
+.PP
+.BI "size_t mbrtoc16(char16_t *" out ", const char *" s ", size_t " count ", mbstate_t *" state );
+.BI "size_t c16rtomb(char *" s ", char16_t " c16 ", mbstate_t *" state );
+.BI "size_t mbrtoc32(char32_t *" out ", const char *" s ", size_t " count ", mbstate_t *" state );
+.BI "size_t c32rtomb(char *" s ", char32_t " c32 ", mbstate_t *" state );
+.fi
+.SH DESCRIPTION
+.B mbrtoc32
+converts the next multibyte character in
+.I s
+to a UTF-32 code unit and stores it in
+.IR *out .
+It calls
+.BR mbrtowc (3)
+and has the same arguments, results and errors.
+.PP
+.B mbrtoc16
+does the same for UTF-16.
+A character up to U+FFFF is stored as one code unit.
+A larger character is delivered as two calls: the first stores the high
+surrogate and returns the number of bytes consumed; the second does not
+read the input and stores the saved low surrogate.
+The saved surrogate is kept in
+.IR state ,
+so a state that is used for
+.B mbrtoc16
+must not be shared with
+.BR mbrtowc (3).
+.PP
+.B c32rtomb
+converts the UTF-32 code unit
+.I c32
+to a multibyte character and writes it to
+.IR s ,
+by calling
+.BR wcrtomb (3).
+It fails for the surrogates U+D800\-U+DFFF and for values above U+10FFFF.
+.PP
+.B c16rtomb
+does the same for UTF-16.
+A high surrogate (U+D800\-U+DBFF) is saved in
+.I state
+and nothing is written; the following low surrogate
+(U+DC00\-U+DFFF) completes the character, which is then written by
+.BR c32rtomb .
+A high surrogate followed by anything other than a low surrogate, two
+high surrogates in a row, and a lone low surrogate are errors.
+.PP
+If
+.I state
+is a null pointer, an internal state is used.
+The supported character sets are ASCII (the C locale) and UTF-8.
+The buffer
+.I s
+of the writing functions must have room for
+.B MB_CUR_MAX
+bytes; it is not checked.
+.SH RETURN VALUE
+.B mbrtoc32
+returns the value of
+.BR mbrtowc (3):
+the number of bytes consumed, 0 for a NUL character,
+.RI (size_t)\-1
+for an invalid sequence and
+.RI (size_t)\-2
+for an incomplete one.
+.PP
+.B mbrtoc16
+returns the same, and
+.RI (size_t)\-3
+when it delivers the saved low surrogate without consuming input.
+.PP
+.B c32rtomb
+and
+.B c16rtomb
+return the number of bytes written (1 to 4), or
+.RI (size_t)\-1
+on error.
+.B c16rtomb
+returns 0 when it has saved a high surrogate.
+If
+.I s
+is a null pointer,
+.B c32rtomb
+returns 1, and
+.B c16rtomb
+resets
+.I state
+and returns 1.
+.SH ERRORS
+.TP
+.B EILSEQ
+.B mbrtoc16
+and
+.B mbrtoc32
+meet an invalid multibyte sequence.
+.B c32rtomb
+and
+.B c16rtomb
+get a value that cannot be written: a surrogate or a value above U+10FFFF,
+a wrong surrogate sequence, or, in the C locale, a character above 0x7f.
+.SH STANDARDS
+C11.
+.SH SEE ALSO
+.BR mbrtowc (3),
+.BR mbsinit (3),
+.BR wcrtomb (3)

@@ -1,0 +1,35 @@
+.TH ATOMIC_LOAD 3
+.SH NAME
+atomic_load, atomic_load_explicit, atomic_store, atomic_store_explicit \- atomic load and store
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <stdatomic.h>
+.PP
+.BI "#define atomic_load(" object ")"
+.BI "#define atomic_load_explicit(" object ", " order ")"
+.BI "#define atomic_store(" object ", " desired ")"
+.BI "#define atomic_store_explicit(" object ", " desired ", " order ")"
+.fi
+.SH DESCRIPTION
+.I object
+points to an atomic object.
+.PP
+.B atomic_load
+returns the value of the object, and
+.B atomic_store
+stores
+.I desired
+in it.
+The
+.B _explicit
+forms take the memory order
+.I order
+as an additional argument; the other forms use
+.BR memory_order_seq_cst .
+.SH STANDARDS
+C11.
+.SH SEE ALSO
+.BR atomic_init (3),
+.BR atomic_exchange (3)

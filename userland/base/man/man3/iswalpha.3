@@ -1,0 +1,157 @@
+.TH ISWALPHA 3
+.SH NAME
+iswalnum, iswalpha, iswblank, iswcntrl, iswdigit, iswgraph, iswlower, iswprint, iswpunct, iswspace, iswupper, iswxdigit, iswalnum_l, iswalpha_l, iswblank_l, iswcntrl_l, iswdigit_l, iswgraph_l, iswlower_l, iswprint_l, iswpunct_l, iswspace_l, iswupper_l, iswxdigit_l \- wide character classification
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <wctype.h>
+.PP
+.BI "int iswalnum(wint_t " wc );
+.BI "int iswalpha(wint_t " wc );
+.BI "int iswblank(wint_t " wc );
+.BI "int iswcntrl(wint_t " wc );
+.BI "int iswdigit(wint_t " wc );
+.BI "int iswgraph(wint_t " wc );
+.BI "int iswlower(wint_t " wc );
+.BI "int iswprint(wint_t " wc );
+.BI "int iswpunct(wint_t " wc );
+.BI "int iswspace(wint_t " wc );
+.BI "int iswupper(wint_t " wc );
+.BI "int iswxdigit(wint_t " wc );
+.PP
+.BI "int iswalnum_l(wint_t " wc ", locale_t " locale );
+.BI "int iswalpha_l(wint_t " wc ", locale_t " locale );
+.BI "int iswblank_l(wint_t " wc ", locale_t " locale );
+.BI "int iswcntrl_l(wint_t " wc ", locale_t " locale );
+.BI "int iswdigit_l(wint_t " wc ", locale_t " locale );
+.BI "int iswgraph_l(wint_t " wc ", locale_t " locale );
+.BI "int iswlower_l(wint_t " wc ", locale_t " locale );
+.BI "int iswprint_l(wint_t " wc ", locale_t " locale );
+.BI "int iswpunct_l(wint_t " wc ", locale_t " locale );
+.BI "int iswspace_l(wint_t " wc ", locale_t " locale );
+.BI "int iswupper_l(wint_t " wc ", locale_t " locale );
+.BI "int iswxdigit_l(wint_t " wc ", locale_t " locale );
+.fi
+.SH DESCRIPTION
+Each function tests whether the wide character
+.I wc
+belongs to a class.
+The classification is a simple approximation that does not use character
+tables and does not depend on the locale, except that the wider sets
+described below apply only when
+.B MB_CUR_MAX
+is greater than 1, that is, in a UTF-8 locale.
+.TP
+.B iswalpha
+True for the ASCII letters and, in a UTF-8 locale, for the Latin-1
+letters (see
+.B iswupper
+and
+.BR iswlower )
+and for every value from U+0100 upward that is not a space, a control
+character or one of six ranges of combining characters
+(U+0300\-U+036F, U+1AB0\-U+1AFF, U+1DC0\-U+1DFF, U+20D0\-U+20FF,
+U+FE00\-U+FE0F and U+FE20\-U+FE2F).
+Thus punctuation, symbols, emoji and CJK characters above U+00FF are
+reported as letters.
+In the C locale only the ASCII letters qualify.
+.TP
+.B iswdigit
+True only for the ASCII digits
+\fB0\fP\-\fB9\fP
+in every locale.
+Digits of other scripts are not digits.
+.TP
+.B iswxdigit
+True for
+.B iswdigit
+characters and for
+\fBa\fP\-\fBf\fP and \fBA\fP\-\fBF\fP.
+.TP
+.B iswalnum
+True if
+.B iswalpha
+or
+.B iswdigit
+is true.
+.TP
+.B iswlower
+True for \fBa\fP\-\fBz\fP and, in a UTF-8 locale, for U+00DF\-U+00FF except U+00F7.
+Lower-case letters of other scripts are not recognized.
+.TP
+.B iswupper
+True for \fBA\fP\-\fBZ\fP and, in a UTF-8 locale, for U+00C0\-U+00DE except U+00D7.
+Upper-case letters of other scripts are not recognized.
+.TP
+.B iswspace
+True for the space and for 0x09\-0x0d.
+In a UTF-8 locale it is also true for U+0085, U+00A0, U+1680,
+U+2000\-U+200A, U+2028, U+2029, U+202F, U+205F and U+3000.
+.TP
+.B iswblank
+True for the space and the tab and, in a UTF-8 locale, for U+00A0 and
+U+3000.
+The other horizontal spaces that
+.B iswspace
+accepts, such as U+2000\-U+200A, are not blank.
+.TP
+.B iswcntrl
+True for values below 0x20 and for 0x7f\-0x9f (the C0 and C1 controls and
+DEL), in every locale.
+Other Unicode control characters, such as U+2028, are not.
+.TP
+.B iswprint
+True for every Unicode scalar value (up to U+10FFFF, excluding the
+surrogates U+D800\-U+DFFF) that is not a control character, in every
+locale.
+Unassigned code points, noncharacters and private-use characters are
+also true.
+.TP
+.B iswgraph
+True if
+.B iswprint
+is true and
+.B iswspace
+is false.
+.TP
+.B iswpunct
+True if
+.B iswgraph
+is true and
+.B iswalnum
+is false.
+Because
+.B iswalpha
+is true for most characters above U+00FF, in a UTF-8 locale
+.B iswpunct
+is false for them, including CJK punctuation; it is true for the ASCII and
+Latin-1 symbols and for the combining characters.
+In the C locale it is true for every printable value above U+00FF, since
+none of them is a letter there.
+.PP
+The
+.B _l
+forms take a locale argument that they do not use and do not check, so
+that a null or invalid
+.I locale
+does no harm.
+They return the value of the corresponding function without
+.BR _l .
+.SH RETURN VALUE
+Each function returns non-zero if the character is in the class and 0 if
+it is not.
+The non-zero value is the value of an expression and is not necessarily 1.
+The functions do not set
+.IR errno .
+.SH STANDARDS
+The functions without
+.B _l
+conform to ISO C (Amendment 1) and POSIX.1-2008.
+The
+.B _l
+forms conform to POSIX.1-2008.
+.SH SEE ALSO
+.BR isalpha (3),
+.BR towlower (3),
+.BR wctype (3)

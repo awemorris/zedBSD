@@ -87,6 +87,8 @@ KERN_SOURCES += \
 	src/drivers/disklabel/mbr.c \
 	src/drivers/disklabel/pc98.c \
 	src/drivers/ethernet/dp8390.c
+# The manual pages (man4/NAME.4) of the drivers above.
+KERN_MANPAGES += pc98-ide pc98-keyboard pc98-busmouse
 
 VMUNIX_OBJS := \
 	$(patsubst %.S,$(BUILD)/%.o,$(KERN_ASM)) \

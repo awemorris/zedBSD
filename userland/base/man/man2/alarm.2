@@ -1,0 +1,52 @@
+.TH ALARM 2
+.SH NAME
+alarm \- schedule a SIGALRM signal
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <unistd.h>
+.PP
+.BI "unsigned alarm(unsigned " seconds );
+.fi
+.SH DESCRIPTION
+.B alarm
+arranges for
+.B SIGALRM
+to be sent to the process after
+.I seconds
+seconds have elapsed.
+A
+.I seconds
+of 0 cancels a pending alarm.
+A new call replaces the earlier alarm.
+.PP
+The timer is a per-process POSIX timer (see
+.BR timer_create (2)),
+created at the first call, on the
+.B CLOCK_MONOTONIC
+clock.
+It is separate from the timer set by
+.BR setitimer (2)
+with
+.BR ITIMER_REAL ,
+and the two do not affect each other.
+After
+.BR fork (2)
+the child makes its own timer.
+.SH RETURN VALUE
+The number of seconds that remained for the previous alarm, rounded up, or 0
+if there was none.
+If the timer cannot be created or set, 0 is returned and
+.I errno
+is set by the failing call, which the return value does not show.
+.SH STANDARDS
+POSIX.1-2008.
+.SH NOTES
+The state of the library timer is not protected for use by several threads at
+once.
+.SH SEE ALSO
+.BR pause (2),
+.BR timer_create (2),
+.BR timer_settime (2),
+.BR sigaction (2)

@@ -1,0 +1,113 @@
+.TH GRANTPT 3
+.SH NAME
+grantpt, unlockpt, posix_openpt, ptsname, ptsname_r \- pseudo-terminal master and slave management
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <stdlib.h>
+.PP
+.BI "int posix_openpt(int " flags );
+.BI "int grantpt(int " fd );
+.BI "int unlockpt(int " fd );
+.BI "char *ptsname(int " fd );
+.BI "int ptsname_r(int " fd ", char *" buffer ", size_t " size );
+.fi
+.SH DESCRIPTION
+.B posix_openpt
+opens the master side of a new pseudo-terminal by opening
+.BR /dev/ptmx .
+.I flags
+must have the access mode
+.B O_RDWR
+and may add
+.BR O_NOCTTY ,
+.B O_CLOEXEC
+and
+.BR O_NONBLOCK ;
+any other bit is an error.
+.PP
+.B grantpt
+checks, with the
+.B TIOCGPTN
+request of
+.BR ioctl (2),
+that
+.I fd
+is a pseudo-terminal master.
+It does not change the owner or the permissions of the slave.
+.PP
+.B unlockpt
+unlocks the slave of the master
+.I fd
+with the
+.B TIOCSPTLCK
+request of
+.BR ioctl (2).
+.PP
+.B ptsname
+returns the name of the slave, of the form
+.BR /dev/pts/N ,
+in a buffer of 32 bytes that belongs to the calling thread where the system supports it, otherwise in a static buffer.
+The next call overwrites it.
+.B ptsname_r
+writes the name into
+.I buffer
+of
+.I size
+bytes.
+.SH RETURN VALUE
+.B posix_openpt
+returns the master descriptor, or \-1 on failure.
+.B grantpt
+and
+.B unlockpt
+return 0, or \-1 on failure.
+.B ptsname
+returns the name or a null pointer.
+.B ptsname_r
+returns 0, or the error number on failure; it also sets
+.I errno
+to the error for
+.B EINVAL
+and
+.BR ERANGE .
+.SH ERRORS
+.TP
+.B EINVAL
+For
+.BR posix_openpt ,
+.I flags
+is invalid.
+For
+.BR ptsname_r ,
+.I buffer
+is a null pointer or
+.I size
+is 0.
+.TP
+.B ERANGE
+.B ptsname_r :
+the name does not fit in
+.IR size .
+.PP
+The errors of
+.BR open (2)
+and
+.BR ioctl (2)
+are passed through, for example when
+.I fd
+is not a pseudo-terminal master.
+.SH STANDARDS
+.BR posix_openpt ,
+.BR grantpt ,
+.B unlockpt
+and
+.B ptsname
+are POSIX.1-2008 (XSI).
+.B ptsname_r
+is an extension that is in POSIX.1-2024.
+.SH SEE ALSO
+.BR openpty (3),
+.BR open (2),
+.BR ioctl (2)

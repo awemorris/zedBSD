@@ -1,0 +1,67 @@
+.TH RAMDISK 4
+.SH NAME
+ramdisk \- a range of memory as a disk
+.SH SYNOPSIS
+.nf
+CONFIG_DRIVER_RAMDISK=y
+/dev/ram0    /dev/ram0\fIpN\fP
+.fi
+.SH DESCRIPTION
+The
+.B ramdisk
+driver presents a range of memory as a disk with 512-byte blocks.
+The memory is the initial ramdisk that the boot loader hands to the kernel; the
+platform code of the machine finds it and publishes it as the disk
+.BR ram0 .
+At present the platforms that do so are
+.BR riscv-virt ,
+.BR armv7-virt ,
+.BR zybo ,
+.B visionfive2
+and
+.BR mac99 .
+Only the whole blocks of the range are used: a tail shorter than one block is
+left out.
+.PP
+A request is served at once by copying between its buffer and the memory.
+There is no waiting for hardware, so nothing is queued.
+A write changes the memory only, so what is written is lost when the machine
+stops or restarts.
+A flush has nothing to do.
+.PP
+There is one ramdisk in a boot.
+Publishing a second one fails with
+.BR EBUSY .
+.PP
+The partitions of the disk are named as described in
+.BR disk (4),
+for example
+.BR ram0p1 ,
+and the file systems on it are mounted like those of any other disk.
+The disk answers none of the control requests that are passed to a driver, but
+the requests of
+.BR disk (4)
+work.
+.SH FILES
+.TP
+.B /dev/ram0
+Mode 0600, owner root, group 0.
+.SH SYSCTL
+.TP
+.B hw.diskstats
+The ramdisk is listed among the disks, as a disk of another kind.
+.SH DIAGNOSTICS
+The driver prints nothing itself.
+The platform code prints, for example on the RISC-V virtual machine:
+.TP
+.BI "riscv-virt: ramdisk ram0 " n " KiB at " address
+The ramdisk was published.
+.TP
+.BI "riscv-virt: ramdisk unavailable (" error )
+It could not be published.
+.SH BUGS
+The contents are not kept when the machine stops.
+Only one ramdisk exists.
+.SH SEE ALSO
+.BR disk (4),
+.BR devfs (4)

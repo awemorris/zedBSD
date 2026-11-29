@@ -1,0 +1,102 @@
+.TH SETMODE 3
+.SH NAME
+setmode, getmode \- modify file permissions in the style of chmod
+.SH LIBRARY
+Standard C Library (libc)
+.SH SYNOPSIS
+.nf
+.B #include <unistd.h>
+.PP
+.BI "void *setmode(const char *" mode_str );
+.BI "mode_t getmode(const void *" set ", mode_t " mode );
+.fi
+.SH DESCRIPTION
+.B setmode
+compiles a mode string, in the form that the
+.B chmod
+command accepts, into a program, and returns a pointer to
+it.
+The string is either an octal number, which gives all the permission bits
+at once, or a list of clauses separated by commas, each of the form
+.RS
+.PP
+.I [ugoa]*action[rwxXst|ugo]*
+.RE
+.PP
+where
+.I action
+is
+.B +
+to add the bits,
+.B \-
+to remove them and
+.B =
+to set them.
+A clause without
+.BR u ,
+.BR g ,
+.B o
+or
+.B a
+applies to all the bits that the process umask does not clear.
+.B X
+adds the execute bit only if the mode is of a directory or if some execute
+bit is already set.
+Used on the right of the action,
+.BR u ,
+.B g
+and
+.B o
+copy the bits of that class of the original mode.
+A program holds at most 32 steps.
+.PP
+.B getmode
+applies a program from
+.B setmode
+to the mode
+.I mode
+and returns the new mode.
+The program may be used with any number of modes.
+If
+.I set
+is a null pointer, the mode is returned unchanged.
+The caller releases the program with
+.BR free (3).
+.PP
+To find the umask,
+.B setmode
+calls
+.B umask
+with 0 and restores it, so it is not thread-safe.
+.SH RETURN VALUE
+.B setmode
+returns the program, or a null pointer on failure, with
+.I errno
+set.
+If
+.I mode_str
+is a null pointer, the program changes nothing.
+.B getmode
+returns the new mode and does not set
+.IR errno .
+.SH ERRORS
+.TP
+.B EINVAL
+The string is not valid: an octal number has bits outside the permission,
+set-user-ID, set-group-ID and sticky bits; a number is followed by other
+characters; a clause has no action; a copy from
+.BR u ,
+.B g
+or
+.B o
+is mixed with other permissions; there are more than 32 steps; or the string
+has extra characters at the end.
+.TP
+.B ENOMEM
+Memory for the program could not be allocated.
+.SH STANDARDS
+These are BSD extensions that originated in 4.4BSD and are not in POSIX.
+.SH SEE ALSO
+.BR chmod (2),
+.BR umask (2),
+.BR stat (2)

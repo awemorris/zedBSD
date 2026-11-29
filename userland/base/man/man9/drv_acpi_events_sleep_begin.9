@@ -1,0 +1,89 @@
+.TH DRV_ACPI_EVENTS_SLEEP_BEGIN 9
+.SH NAME
+drv_acpi_events_sleep_begin, drv_acpi_events_sleep_end, drv_acpi_events_sleep_woken \- limit ACPI events to the wake sources during a sleep
+.SH SYNOPSIS
+.nf
+.B #include <drivers/acpi/acpi.h>
+.PP
+.B "#define DRV_ACPI_GPE_NONE 0xffffffffU"
+.PP
+.B "int drv_acpi_events_sleep_begin(void);"
+.BI "int drv_acpi_events_sleep_end(unsigned *" woken ");"
+.BI "int drv_acpi_events_sleep_woken(unsigned *" woken ");"
+.fi
+.SH DESCRIPTION
+When the system idles in S0 at low power, the only events that should end
+the idle are those of the wake sources: the GPEs that devices and the
+embedded controller armed with
+.BR drv_acpi_gpe_wake_set (9),
+the power button and the RTC alarm.
+The coordinator of the sleep calls these functions around it.
+They change the enable bits of the GPEs under the event lock, run no AML, and
+are called from thread context.
+Each fails with
+.B ENODEV
+(sleep begin) or
+.B EINVAL
+(the others) before the event hardware is known
+(see
+.BR drv_acpi_events_init (9)).
+.SS drv_acpi_events_sleep_begin
+Starts a sleep.
+Every GPE that is not armed is masked, and the armed ones are unmasked.
+A wake-only GPE, one that is masked at runtime, has its status cleared
+first, because the status may have latched while it was masked and would
+wake the system at once.
+A runtime GPE keeps its status, which is an event that still has to be
+handled.
+A GPE that the interrupt recorded and the event thread has not handled yet is
+left to the thread, which unmasks it after its handler when it is armed.
+The PM1 fixed events are left as they are: the fixed power button and the RTC
+alarm wake the system as they are.
+From now on the interrupt keeps the first GPE that fires.
+The number of armed GPEs is written to the kernel log.
+.PP
+It returns 0,
+.B ENODEV
+before the event hardware is known, and
+.B EBUSY
+when a sleep has begun already.
+.SS drv_acpi_events_sleep_end
+Ends the sleep.
+Every GPE goes back to what it is at runtime: unmasked when it is a runtime
+event, masked otherwise (the wake-only GPEs).
+A GPE that the interrupt recorded and the thread has not handled yet stays
+masked; the thread unmasks it after its handler.
+The number of the GPE whose SCI came first during the sleep is stored in
+.IR *woken ,
+or
+.B DRV_ACPI_GPE_NONE
+when no GPE fired.
+.I woken
+may be
+.BR NULL .
+.PP
+It returns 0, or
+.B EINVAL
+when the event hardware is not known or no sleep has begun.
+.SS drv_acpi_events_sleep_woken
+Takes the first GPE that fired since the sleep began or since the last call,
+without ending the sleep, and stores it in
+.I *woken
+(or
+.BR DRV_ACPI_GPE_NONE ).
+The coordinator calls it after each wake to ask whether a GPE woke the
+system: a wake that no GPE caused is a spurious one, and the system sleeps
+again.
+It forgets the GPE, so the next call reports the next one.
+.I woken
+may be
+.BR NULL .
+It returns 0, or
+.B EINVAL
+when the event hardware is not known or no sleep has begun.
+.SH SEE ALSO
+.BR acpi (9),
+.BR drv_acpi_events_init (9),
+.BR drv_acpi_fixed_event_install (9),
+.BR drv_acpi_ec_attach (9),
+.BR drv_acpi_lps0_attach (9)

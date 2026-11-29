@@ -1,0 +1,135 @@
+.TH KEILAND 7
+.SH NAME
+keiland \- the desktop of zedBSD
+.SH DESCRIPTION
+Keiland is the graphical desktop.
+Its parts are a compositor, a library for applications, a login manager and
+a few helpers.
+.SS Layers
+From the top:
+.IP 1. 3
+The applications.
+They use the library
+.B libkeiland
+for the windows, the widgets, the settings and the system, and, where they
+wish, the standard Wayland protocol and Vulkan.
+.IP 2. 3
+The extensions to the Wayland protocol that Keiland adds, for the title
+bar, menus, the glass effect, desktop services, editing, the keyboard inset,
+the input method status, themes and GPU buffers.
+They are used by libkeiland, not by applications directly.
+.IP 3. 3
+The compositor,
+.BR wayland (1),
+which is the program
+.IR /bin/wayland .
+.IP 4. 3
+The backend of the compositor, which contains everything that depends on the
+operating system.
+Only the compositor uses it.
+It speaks to the daemons of the system:
+.BR networkd (8)
+on
+.IR /run/networkd.sock ,
+.BR audiod (8),
+.BR bluetoothd (8)
+and
+.BR volumed (8)
+on sockets in
+.IR /run ,
+and to the devices
+.IR /dev/backlight ,
+.IR /dev/input ,
+.I /dev/system
+and
+.IR /dev/thermal .
+.SS Display and graphics
+The compositor reaches the display and the GPU through
+.BR libvulkan ,
+which takes hold of the display by itself.
+A GPU buffer is passed from a client to the compositor as a file descriptor
+that Vulkan imports.
+The device node
+.I /dev/gpu0
+is used to find out that the GPU is ready.
+.SS The system and the settings
+An application never talks to a daemon or the operating system.
+It asks the compositor, through the functions
+.B kl_system_*
+of libkeiland, for the network, the sound, the power, removable devices,
+Bluetooth, the displays, the accounts and the printers.
+The state is the compositor's and is told to the application one whole state
+at a time.
+.PP
+The settings of the desktop are read, changed and watched with
+.B kl_settings_*
+(open, close, get, set, reset, watch).
+A setting that belongs to the compositor travels through the extension; a
+setting of an application is in its own file under
+.IR ~/.config/keiland ,
+and the application cannot tell the two apart.
+See
+.BR keiland\-settings (5).
+.PP
+The version of the library is
+.B KL_VERSION
+in
+.IR <keiland/keiland_version.h> ;
+.B kl_version()
+returns the version of the library that is loaded.
+.SS The login and the session
+With
+.B login=graphical
+.RB ( boot (7)),
+.BR sessiond (8)
+takes the place of the console's login.
+It starts the greeter, which is the compositor run as
+.BR "wayland \-\-greeter" ,
+as the unprivileged account
+.BR _greeter ,
+checks the password the greeter sends it, and starts the file
+.I /etc/keiland/session
+as the user.
+The runtime directory of the session is
+.IR /run/user/ uid .
+.PP
+When a session ends because it failed, sessiond starts a session of the same
+user again without the login screen.
+When that happens a third time within two minutes, the login screen is shown.
+.SS Applications of other kinds
+The program
+.B xserver
+is an X server that runs on top of the compositor, each top-level window of
+X being a window of the desktop.
+It is started once, when the first X application is started with
+.IR /usr/libexec/keiland\-x11 ,
+and its socket is
+.IR /tmp/.X11\-unix/X0 .
+The variable
+.B DISPLAY
+is
+.BR :0 .
+.PP
+The web engine library
+.B libbrowser
+does not depend on Wayland.
+.SH FILES
+.TP
+.I /bin/wayland
+The compositor.
+.TP
+.I /etc/keiland/
+The configuration of the desktop: the session script, the file for the
+automatic login, the administrator's actions, the list of applications.
+.TP
+.I ~/.config/keiland/
+The settings of the user and of the applications.
+.TP
+.I /usr/share/keiland/
+The data: wallpapers, input methods, translations.
+.SH SEE ALSO
+.BR wayland (1),
+.BR sessiond (8),
+.BR boot (7),
+.BR keiland\-settings (5),
+.BR keiland\-admin (5)

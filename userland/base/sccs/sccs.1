@@ -1,0 +1,40 @@
+.TH SCCS 1
+.SH NAME
+sccs \- front end to the SCCS commands
+.SH SYNOPSIS
+\fBsccs\fR \fIcommand\fR [\fIargument\fR...]
+.SH DESCRIPTION
+Run one of the SCCS commands \fBadmin\fR, \fBdelta\fR, \fBget\fR, \fBprs\fR, \fBrmdel\fR, \fBsact\fR, \fBunget\fR, \fBval\fR and \fBwhat\fR with the arguments that follow. The command is started from the directory that holds \fBsccs\fR itself (\fB/bin\fR if \fBsccs\fR was started without a directory in its name). Any other \fIcommand\fR is refused.
+.PP
+SCCS keeps the history of a text file in a history file named \fBs.\fR\fIname\fR. The history is a list of deltas, each of which has an identifier (an SID such as \fB1.1\fR), the time it was made, the user and a comment. See the page of each command.
+.SH ENVIRONMENT
+.TP
+LOGNAME
+The user name recorded in a delta and in a pending edit. If it is unset or empty, the numeric user ID is used.
+.SH EXIT STATUS
+.TP
+0
+Success (or the status of the command, which replaces \fBsccs\fR).
+.TP
+1
+The command could not be started.
+.TP
+2
+No command was given, or it is not an SCCS command.
+.SH EXAMPLES
+List the history of a file:
+.RS
+.EX
+sccs prs s.main.c
+.EE
+.RE
+.SH SEE ALSO
+.BR admin (1),
+.BR get (1),
+.BR delta (1),
+.BR prs (1),
+.BR val (1),
+.BR what (1),
+.BR sact (1),
+.BR unget (1),
+.BR rmdel (1)

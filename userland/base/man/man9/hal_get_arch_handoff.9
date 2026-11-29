@@ -1,0 +1,106 @@
+.TH HAL_GET_ARCH_HANDOFF 9
+.SH NAME
+hal_get_arch_handoff \- get an object that the boot loader passed to the HAL
+.SH SYNOPSIS
+.nf
+.B #include <hal/hal.h>
+.PP
+.BI "void *hal_get_arch_handoff(const char *" name ");"
+.fi
+.SH DESCRIPTION
+The boot loader and the firmware pass the machine's boot information to
+the HAL in a form that depends on the architecture and the board.
+The HAL keeps what the kernel needs and gives it out by name.
+.B hal_get_arch_handoff
+returns a pointer to the object called
+.IR name .
+The object remains owned by the HAL; the caller reads it and does not
+free it.
+The result is null when the name is null, unknown on this machine, or
+names an object that is not available (for example the framebuffer of a
+machine without one).
+.PP
+The type of the object depends on the name, as listed below.
+A
+.I word
+is a
+.I uint64_t
+and a
+.I string
+a null-terminated array of characters.
+.SS Names common to the ports
+.TP
+.B boot.command-line
+A string: the kernel command line that the boot loader or firmware passed.
+On arm64 and riscv64 the object exists only when a command line was passed.
+.SS x86_64 (PC)
+.TP
+.B boot.selector
+A string, the boot selector the loader supplied; present only when one was.
+.TP
+.B pcat.boot-font
+The font table for the boot console, present only when the loader's table
+passed validation.
+.TP
+.B pcat.framebuffer.phys, pcat.framebuffer.size, pcat.framebuffer.width, pcat.framebuffer.height, pcat.framebuffer.pitch, pcat.framebuffer.format
+Words that describe the framebuffer the loader set up: the physical address
+and size, the width and height in pixels, the line pitch and the
+pixel format code.
+They are present together, and only when a framebuffer was accepted.
+.TP
+.B uefi.system-table, uefi.runtime-map-count, uefi.runtime-map-entry-size, uefi.runtime-map-version
+Words that describe the firmware's runtime services: the physical address of
+the system table, and the number, the size and the version of the memory
+descriptors.
+.TP
+.B uefi.runtime-map
+The array of those descriptors, copied out of the loader's memory.
+The five
+.B uefi.
+names exist only when the loader passed the runtime services.
+.TP
+.B acpi.rsdp
+A word: the physical address of the ACPI root system description pointer
+that discovery accepted.
+Null when none was found.
+.SS arm64
+.TP
+.IB board .fdt
+A word, the physical address of the device tree, when the firmware passed one.
+.TP
+.IB board .sdhci
+A word, the physical address of the SD controller that the device tree names.
+.TP
+.IB board .sdhci.clock
+A word, the base clock of the SD controller in hertz, on boards that name one.
+.TP
+.IB board .framebuffer.phys ", " board .framebuffer.size ", " board .framebuffer.width ", " board .framebuffer.height ", " board .framebuffer.pitch ", " board .framebuffer.format
+The framebuffer of the console, as above; all present or all absent.
+.PP
+.I board
+is the name of the board the kernel is built for, for example
+.B rpi4
+or
+.BR rpi5 .
+.SS riscv64
+.TP
+.B riscv64.fdt
+The physical address and size of the device tree, as two words (a range).
+.TP
+.B riscv64.initrd
+The range of the initial RAM disk, present only when the firmware loaded
+one.
+.TP
+.B riscv64.boot-hart
+A word: the identifier of the boot hart.
+.PP
+Any other name is answered by the board's code, which gives null for a name
+it does not have.
+The VisionFive 2 board names the screen that the firmware left on, with names
+that begin
+.BR riscv64.framebuffer. .
+.SH RETURN VALUES
+A pointer to the object, or a null pointer.
+.SH SEE ALSO
+.BR hal (9),
+.BR kernel_entry (9)
