@@ -116,7 +116,7 @@ KERN_SOURCES := \
 	src/drivers/generic/system-device.c \
 	src/drivers/generic/dma.c
 
-KERN_MANPAGES :=
+KERN_MANPAGES := null zero full random console tty pty system fd disk devfs tmpfs
 
 #
 # Optional Frameworks & Drivers
