@@ -451,6 +451,11 @@ nvrtx_give_back(
 	/* Releases identify's claim and restores the command bits. */
 	nvrtx_n0_release(&gpu->identity);
 
+	/* Gives back the records the range allocators grew. */
+	nvrtx_heap_fini(&gpu->memory_state.vram);
+	nvrtx_heap_fini(&gpu->memory_state.bar1);
+	nvrtx_heap_fini(&gpu->work.va);
+
 	/* Frees the state. */
 	kern_free(gpu);
 }
