@@ -48,8 +48,9 @@
  * latest store to that component, merged with the older one under the
  * predicate of the storing block: the parser keeps, per local variable and
  * component, the IR value currently stored there (store-to-load forwarding).
- * A load of a component that was never stored is refused.  An output read
- * back by the shader gives the value last written to it the same way.
+ * A component that was never stored has an undefined value (a variable
+ * without an initializer) and reads as zero bits.  An output read back by
+ * the shader gives the value last written to it the same way.
  *
  * Push constants and uniform blocks are memory the draw delivers with the
  * push data: a load reads words at byte offsets the access chain works out
@@ -1200,7 +1201,7 @@ static int drv_gpu_spirv_lower_load(struct drv_gpu_spirv_parser *parser, const u
 static int drv_gpu_spirv_lower_load_local(struct drv_gpu_spirv_parser *parser, const uint32_t *word, const struct drv_gpu_spirv_id *pointer, const struct drv_gpu_spirv_id *variable, uint32_t components, uint32_t opcode, uint32_t offset);
 static int drv_gpu_spirv_lower_load_output(struct drv_gpu_spirv_parser *parser, const uint32_t *word, const struct drv_gpu_spirv_id *pointer, const struct drv_gpu_spirv_id *variable, uint32_t components, uint32_t opcode, uint32_t offset);
 static int drv_gpu_spirv_lower_load_input(struct drv_gpu_spirv_parser *parser, const uint32_t *word, const struct drv_gpu_spirv_id *pointer, const struct drv_gpu_spirv_id *variable, uint32_t components, uint32_t opcode, uint32_t offset);
-static uint32_t drv_gpu_spirv_local_scalar(struct drv_gpu_spirv_parser *parser, const struct drv_gpu_spirv_id *variable, uint32_t index, int zero_if_unstored);
+static uint32_t drv_gpu_spirv_local_scalar(struct drv_gpu_spirv_parser *parser, const struct drv_gpu_spirv_id *variable, uint32_t index);
 static int drv_gpu_spirv_input_flat(struct drv_gpu_spirv_parser *parser, uint32_t location);
 static uint32_t drv_gpu_spirv_index_is(struct drv_gpu_spirv_parser *parser, uint32_t index, uint32_t number);
 static int drv_gpu_spirv_lower_load_block(struct drv_gpu_spirv_parser *parser, const uint32_t *word, struct drv_gpu_spirv_id *pointer, uint32_t opcode, uint32_t offset);
@@ -5996,8 +5997,8 @@ drv_gpu_spirv_lower_load(
  * Lowers a load from a local: store-to-load forwarding, the scalars
  * currently stored in it.  Through a dynamic index every candidate part's
  * scalars are read and the ones the index names are selected channel by
- * channel, as a block load selects (drv_gpu_spirv_lower_load_block()); a
- * candidate never stored reads as zero bits, since no channel may read it.
+ * channel, as a block load selects (drv_gpu_spirv_lower_load_block()).
+ * A scalar never stored reads as zero bits: its value is undefined.
  */
 static int
 drv_gpu_spirv_lower_load_local(
@@ -6051,8 +6052,7 @@ drv_gpu_spirv_lower_load_local(
 	for (index = 0U; index < components; index++) {
 		value = drv_gpu_spirv_local_scalar(parser,
 						   variable,
-						   first + index,
-						   elements > 1U);
+						   first + index);
 		if (value == NO_VALUE) {
 			/*
 			 * Records the unsupported instruction in the caller's
@@ -6062,8 +6062,7 @@ drv_gpu_spirv_lower_load_local(
 			    parser,
 			    opcode,
 			    offset,
-			    "load of a local or output component that was "
-			    "never stored");
+			    "load past the end of a local");
 			return error;
 		}
 
@@ -6072,8 +6071,7 @@ drv_gpu_spirv_lower_load_local(
 			candidate = drv_gpu_spirv_local_scalar(
 			    parser,
 			    variable,
-			    first + element * pointer->dynamic_stride + index,
-			    1);
+			    first + element * pointer->dynamic_stride + index);
 			if (candidate == NO_VALUE)
 				return EINVAL;
 			value = drv_gpu_spirv_select_value(parser,
@@ -6091,16 +6089,14 @@ drv_gpu_spirv_lower_load_local(
 }
 
 /*
- * Returns the value a local's slot holds; a slot past the local, or never
- * stored, is NO_VALUE -- or, when `zero_if_unstored` is set, a slot never
- * stored reads as zero bits (a dynamic index's candidate no channel reads).
+ * Returns the value a local's slot holds: NO_VALUE for a slot past the
+ * local, zero bits for a slot never stored (its value is undefined).
  */
 static uint32_t
 drv_gpu_spirv_local_scalar(
 	struct drv_gpu_spirv_parser *parser,
 	const struct drv_gpu_spirv_id *variable,
-	uint32_t index,
-	int zero_if_unstored)
+	uint32_t index)
 {
 	uint32_t *slot;
 	uint32_t zero;
@@ -6114,9 +6110,7 @@ drv_gpu_spirv_local_scalar(
 	if (*slot != NO_VALUE)
 		return *slot;
 
-	/* A slot never stored holds nothing, or zero bits for a candidate. */
-	if (zero_if_unstored == 0)
-		return NO_VALUE;
+	/* A slot never stored reads as zero bits. */
 	zero = drv_gpu_spirv_shared_constant(parser,
 					     &parser->zero_value,
 					     DRV_GPU_IR_CONST,
@@ -6180,11 +6174,11 @@ drv_gpu_spirv_lower_load_output(
 	if (record == NULL)
 		return EINVAL;
 
-	/* Each slot must have been written before it is read. */
+	/* Each slot reads what was written, or zero bits if never stored. */
 	for (index = 0U; index < components; index++) {
 		slot =
 		    drv_gpu_spirv_variable_slot(parser, variable, map[index]);
-		if (slot == NULL || *slot == NO_VALUE) {
+		if (slot == NULL) {
 			/*
 			 * Records the unsupported instruction in the caller's
 			 * diagnostic.
@@ -6193,12 +6187,21 @@ drv_gpu_spirv_lower_load_output(
 			    parser,
 			    opcode,
 			    offset,
-			    "load of a local or output component that was "
-			    "never stored");
+			    "load past the end of an output");
 			return error;
 		}
 
-		/* Forwards the scalar stored in the selected local slot. */
+		/* A slot never stored reads as zero bits. */
+		if (*slot == NO_VALUE) {
+			record->comp[index] = drv_gpu_spirv_shared_constant(
+			    parser,
+			    &parser->zero_value,
+			    DRV_GPU_IR_CONST,
+			    FLOAT_ZERO_BITS);
+			continue;
+		}
+
+		/* Forwards the scalar written to the slot. */
 		record->comp[index] = *slot;
 	}
 
