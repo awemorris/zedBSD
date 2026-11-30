@@ -99,9 +99,12 @@ Decrement, as
 .B KEY_VOLUMEUP
 and
 .BR KEY_VOLUMEDOWN )
-and a relative AC Pan (the horizontal wheel) give events, and only in fields
-that are variables; the other consumer controls are ignored, so the buttons of a
-headset or a USB sound device make an event device of their own.
+and a relative AC Pan (the horizontal wheel) give events.
+The volume buttons are taken from fields of one usage each and from arrays over
+one range of Consumer usages, as the media keys of a keyboard send them; an
+array that lists its usages one by one gives none.
+The other consumer controls are ignored, so the buttons of a headset or a USB
+sound device make an event device of their own.
 The keys of every report identifier are kept apart and then joined, so that a
 key held by one report is not released by another report that does not mention
 it; only keys whose joined state changed are reported.
