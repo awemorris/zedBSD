@@ -54,6 +54,7 @@ extern void *io_pool_borrow(size_t, size_t *) __attribute__((weak));
 extern void io_pool_release(void *) __attribute__((weak));
 extern int vmspace_object_page_revoke(struct vm_object_page *, uint32_t *) __attribute__((weak));
 extern void io_error_record(struct io_error_state *, int) __attribute__((weak));
+extern void cache_memory_get_stats(struct cache_memory_stats *) __attribute__((weak));
 
 /*
  * Internal sync flags, above the msync() flags: no durability barrier after
@@ -66,11 +67,18 @@ extern void io_error_record(struct io_error_state *, int) __attribute__((weak));
 /* How many pages a pass passes over under one hold of the object lock. */
 #define VM_OBJECT_SYNC_SKIP_RUN		256U
 
+/*
+ * The share of the cache target, in quarters, past which a pass lets the
+ * pages it wrote go instead of keeping them clean (drop_behind_wanted).
+ */
+#define VM_OBJECT_SYNC_DROP_BEHIND_QUARTERS	3U
+
 static int vm_object_sync_range_buffer(struct vm_object *object, off_t offset, size_t size, int flags, int detaching, int resize_owner, off_t resize_target, void *scratch, size_t capacity);
 static int sync_inode_flags(struct inode *inode, void *scratch, size_t capacity, int flags);
 static int sync_mount_pass(struct mount *mount, void *scratch, size_t capacity, int flags, unsigned *busy);
 static int object_has_writeback_locked(struct vm_object *object);
 static void mark_write_failed(struct vm_object *object, uint64_t generation, uint64_t start, uint64_t end);
+static int drop_behind_wanted(void);
 static int write_dirty_pages(struct vm_object *object, uint64_t generation, uint64_t first, uint64_t last_end, off_t logical_size, int inode_io_owned, void *reserved_scratch, size_t reserved_capacity);
 static int write_page_run(struct vm_object *object, struct vm_object_page *first, uint64_t generation, off_t logical_size, unsigned io_flags, struct vm_object_page **pages, uint64_t *position);
 static ssize_t write_through_file(void *argument, off_t offset, const void *buffer, size_t length);
@@ -1227,6 +1235,7 @@ vm_object_sync_range_buffer(
 	uint64_t taken_high;
 	uint32_t observed;
 	unsigned dropped;
+	int drop_behind;
 
 	retired = NULL;
 	dropped = 0;
@@ -1595,6 +1604,18 @@ vm_object_sync_range_buffer(
 			first_error = error;
 	}
 
+	/*
+	 * Decides, before the object lock, whether the pages this pass wrote
+	 * leave the cache with it.  Only global reclaim frees clean pages
+	 * otherwise, and it passes over an object while any operation is on
+	 * it: an object a writer keeps writing to a slow device is under
+	 * write-back all the time, so the pages it wrote would stay until the
+	 * file is left alone, however full the cache.
+	 */
+	drop_behind = 0;
+	if (first_error == 0 && !resize_owner && (flags & MS_INVALIDATE) == 0)
+		drop_behind = drop_behind_wanted();
+
 	/* Releases the pages, orphaning or retiring the ones a caller asked for. */
 	irq = spin_lock_irqsave(&object->lock);
 
@@ -1694,6 +1715,25 @@ vm_object_sync_range_buffer(
 				continue;
 
 			/* Moves it to the list this call frees on the way out. */
+			vm_object_page_index_remove(object, page);
+			page->next = retired;
+			retired = page;
+
+			continue;
+		}
+
+		/*
+		 * Under cache pressure a page this pass wrote leaves when it
+		 * came out clean and nothing maps, holds or pins it: this pass
+		 * owned it until now, so nobody else can be using it.  A page
+		 * dirtied again during the write stays for the next pass.
+		 */
+		if (drop_behind &&
+		    (page->flags & ~VM_OBJECT_PAGE_ERROR) == 0 &&
+		    page->mappings == NULL &&
+		    page->mapping_count == 0 &&
+		    page->hold_count == 0 &&
+		    page->pin_count == 0) {
 			vm_object_page_index_remove(object, page);
 			page->next = retired;
 			retired = page;
@@ -2120,4 +2160,33 @@ mark_write_failed(
 			page->flags |= VM_OBJECT_PAGE_WRITE_FAILED;
 	}
 	spin_unlock_irqrestore(&object->lock, irq);
+}
+
+/*
+ * Reports whether the cache holds so much that a pass should let the pages
+ * it wrote go: more than VM_OBJECT_SYNC_DROP_BEHIND_QUARTERS quarters of
+ * the cache target, which leaves the rest to every other cache user.
+ */
+static int
+drop_behind_wanted(void)
+{
+	struct cache_memory_stats stats;
+	uint64_t limit;
+
+	/* Without the cache memory accounting there is no pressure to see. */
+	if (cache_memory_get_stats == NULL)
+		return 0;
+
+	/* Reads how much the cache owns against its target. */
+	cache_memory_get_stats(&stats);
+	if (!stats.initialized)
+		return 0;
+	limit = stats.target_bytes / 4U * VM_OBJECT_SYNC_DROP_BEHIND_QUARTERS;
+
+	/* Below the limit the written pages stay cached, clean. */
+	if (stats.resident_bytes + stats.pending_bytes <= limit)
+		return 0;
+
+	/* Succeeded: the cache is under pressure. */
+	return 1;
 }
