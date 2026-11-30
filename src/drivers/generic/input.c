@@ -189,6 +189,9 @@ static const struct symbol_entry symbols[] = {
 	{"pagedown", KEY_PAGEDOWN, INPUT_KEY_PAGE_DOWN, 0, 0},
 	{"insert", KEY_INSERT, INPUT_KEY_INSERT, 0, 0},
 	{"delete", KEY_DELETE, INPUT_KEY_DELETE, 0, 0},
+	{"mute", KEY_MUTE, 0, 0, 0},
+	{"volumedown", KEY_VOLUMEDOWN, 0, 0, 0},
+	{"volumeup", KEY_VOLUMEUP, 0, 0, 0},
 };
 
 static const struct symbol_entry *find_symbol(const char *name);
