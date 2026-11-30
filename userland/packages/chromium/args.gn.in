@@ -38,8 +38,9 @@ dawn_use_swiftshader = false
 # library of the same name, is not built.
 angle_shared_libvulkan = false
 
-# ANGLE (WebGL) has no backend for zedBSD yet but its null one: neither
-# the native GL nor WebGPU underneath it.
+# ANGLE (WebGL, and the GL that the compositor asks for) draws through its
+# Vulkan backend on zedBSD's own Vulkan driver.  Its desktop GL backend
+# (there is no native GL) and its WebGPU backend are not built.
 angle_enable_gl = false
 angle_enable_wgpu = false
 
