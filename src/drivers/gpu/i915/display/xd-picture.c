@@ -2304,6 +2304,17 @@ i915_xd_picture_flip_arm(
 	if (backend->vblank_get == NULL || backend->wait_event == NULL)
 		return I915_XD_PICTURE_NOT_READY;
 
+	/*
+	 * The display stays out of DC states from the first read of the
+	 * pipe to the update: a pipe's registers are not to be touched while
+	 * the DMC may have the display in DC5 or DC6.  The flip is refused
+	 * when it cannot be kept out.
+	 */
+	domain = i915_xd_picture_dc_domain(pic);
+	*dc_off = backend->power_get(backend->ctx, domain);
+	if (*dc_off == 0)
+		return I915_XD_PICTURE_NOT_READY;
+
 	/* The screen's operation; the flip's generation and the pipe as it is now. */
 	pic->pictures->current = screen;
 	pic->flip.gen++;
@@ -2311,19 +2322,20 @@ i915_xd_picture_flip_arm(
 	result->live_before = i915_xd_picture_live(pic);
 	result->frame_before = drv_i915_xd_pipe_frame(&pic->window, pic->config.pipe);
 
-	/* The same layout on another buffer; a refusal keeps the current one. */
+	/* The same layout on another buffer; a refusal keeps the current one and lets the DC states come back. */
 	error = drv_i915_xd_plane_check(pic->config.fb_fourcc, pic->config.fb_modifier, pic->config.fb_width, pic->config.fb_height, pic->config.fb_pitch, surface);
-	if (error != 0)
+	if (error != 0) {
+		backend->power_put(backend->ctx, domain, *dc_off);
+		*dc_off = 0;
 		return I915_XD_PICTURE_NOT_READY;
+	}
 	i915_xd_picture_plane_fill(pic, surface);
 
 	/* From here both buffers may be read by the display until the completion is known. */
 	drv_i915_xd_flip_arm(&pic->flip, surface);
 	before = pic->errors;
 
-	/* The display stays out of DC states around the update. */
-	domain = i915_xd_picture_dc_domain(pic);
-	*dc_off = backend->power_get(backend->ctx, domain);
+	/* Updates the plane while the display is out of DC states. */
 	i915_xd_picture_plane_flip(pic);
 
 	/* The armed event holds a vertical blank reference. */
@@ -2366,14 +2378,30 @@ i915_xd_picture_live(
 {
 	const struct i915_xd_backend *backend;
 	uint32_t live;
+	int domain;
+	int dc_off;
 
 	/* A backend that cannot read sees nothing. */
 	backend = pic->backend;
 	if (backend->read32 == NULL)
 		return 0U;
 
+	/*
+	 * Keeps the display out of DC states for the read: an armed flip is
+	 * polled after the update gave its own reference back, and the DMC
+	 * may have taken the display into DC5 or DC6 since.  A display that
+	 * cannot be kept out is not read, and reads as no surface.
+	 */
+	domain = i915_xd_picture_dc_domain(pic);
+	dc_off = backend->power_get(backend->ctx, domain);
+	if (dc_off == 0)
+		return 0U;
+
 	/* The plane's live surface. */
 	live = backend->read32(backend->ctx, I915_XD_PLANE_SURFLIVE(pic->config.pipe));
+
+	/* The DC states may come back after the delay that spans a frame. */
+	backend->power_put_async(backend->ctx, domain, dc_off, I915_XD_PICTURE_DC_OFF_DELAY_MS);
 
 	/* Succeeded: the surface. */
 	return live;
