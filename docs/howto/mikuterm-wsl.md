@@ -3,7 +3,7 @@
 Status: how-to; mikuterm on Windows 10 1903 or later or Windows 11, WSL 2
 with an Ubuntu distribution
 
-mikuterm ([reference](../reference/mikuterm.md)) reaches WSL the way it
+mikuterm ([guide](mikuterm.md)) reaches WSL the way it
 reaches any host: through the SSH server of the distribution, on its own
 port 22. It does not use WSL's own interfaces; it only asks `wsl.exe` for the
 list of distributions, starts the one chosen and asks it for its address

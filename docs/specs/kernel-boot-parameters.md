@@ -1,0 +1,407 @@
+# Kernel boot parameters
+
+Status: specification
+
+The kernel takes one text string of parameters from its loader. The parameters
+select the boot filesystems, the root, the swap sources and PID 1, and set a
+few options of drivers. The same parser serves the four x86 loaders (i386
+PC/AT, i386 PC-98, amd64 legacy BIOS, amd64 UEFI) and every other
+architecture that hands the kernel a parameter string. The parser and the
+limits are in [`include/kern/boot.h`](../../include/kern/boot.h) and
+[`src/kern/boot.c`](../../src/kern/boot.c).
+
+## 1. Text format
+
+The string is a sequence of ASCII `name=value` tokens separated by one or more
+spaces. The loader passes it through the architecture handoff and the HAL
+copies it into kernel storage before loader memory is released. The whole
+string is at most 3071 bytes.
+
+- Names and values are case-sensitive, except where a selector format (a
+  UUID, for example) says otherwise.
+- There is no quoting, no escape, no embedded whitespace and no empty value.
+- A known name may occur once. A second occurrence is an error (`EEXIST`).
+- An unknown name is ignored; the kernel logs how many it ignored and the
+  first name. An older kernel therefore still boots with a newer parameter.
+- A malformed known parameter, or a combination that is not allowed, stops
+  the boot with a visible error.
+
+The names the common parser knows:
+
+```text
+boot0= boot1= boot2= boot3=
+rootpart= overlay-root= overlay-data=
+swap0= swap1= swap2= swap3=
+init=
+kmsg= login=
+mac0=
+display= display.mode= i915.start= i915.debug= i915.gen9= dc8200.zerocopy=
+cpuperf= cpuperf.hwp= watchdog= watchdog.stop=
+desktop_balancer=      (only in a kernel built with the desktop thread balancer)
+```
+
+A driver may also read further tokens from the loader's raw line when it
+attaches (`fpga.no-pl-wait=`, `pci.vmd=`, `usbhid.dump=`); the parser does not
+know them, does not check them, and counts them as unknown. The old names
+`boot=`, `root=` and a singular `swap=` do not exist.
+
+## 2. Block-device selectors
+
+`bootN=`, `rootpart=` and the block form of `swapN=` take one selector:
+
+```text
+/dev/sda1   sda1   UUID=6740-911D   LABEL=ZEDBOOT   PARTUUID=...   PARTLABEL=...
+```
+
+`/dev/NAME` is a name that the kernel resolves itself during boot, before any
+device filesystem exists. UUID, LABEL, PARTUUID and PARTLABEL are matched by
+the kernel's block-identity resolver. A selector that matches nothing is an
+error, and one that matches more than one device is an ambiguity error.
+
+## 3. Boot filesystem slots
+
+`boot0=` to `boot3=` name up to four FAT16 or FAT32 filesystems from which
+`overlay-root=`, `overlay-data=` and `swapN=` can take files.
+
+- The slots are independent names, not an overlay order. Sparse use is
+  valid.
+- An omitted `boot0=` means the partition the loader started from. `boot1` to
+  `boot3` have no implicit value.
+- Two slots that resolve to one partition are an error. A slot must hold a
+  FAT16 or FAT32 filesystem.
+- A file reference is `bootN:PATH`, with the path rooted at that filesystem
+  (one leading `/` is optional). A reference to an undefined slot is an
+  error. An empty path, a `.` or `..` component, a backslash, a control
+  character, or a path of 256 bytes or more is rejected.
+- Boot filesystems are mounted only in the kernel's private boot namespace for
+  these lookups; they are not exposed at `/boot` by this contract. Partition
+  discovery publishes block-device nodes only: an auxiliary FAT filesystem is
+  mounted when someone asks.
+- On amd64 PC/AT, `boot0=UUID=` also tells the kernel which disk to wait for.
+  It probes the USB roots and the fixed disks together and waits for up to
+  five seconds, only while no disk found so far has a partition with that FAT
+  serial. A machine started from an internal disk does not wait for USB
+  storage; one started from a USB stick waits until the stick appears.
+
+## 4. Root
+
+Exactly one of `rootpart=` and `overlay-root=` must be in effect.
+
+**Native root.** `rootpart=SELECTOR` mounts that filesystem as `/`.
+`overlay-root=` and `overlay-data=` are then errors. Boot slots stay usable
+for `swapN=bootM:FILE`.
+
+**Overlay root.** `overlay-root=bootN:PATH` names the lower image, attached
+read-only; `overlay-data=bootN:PATH` names the upper image, attached
+read-write. Both are required together, both take only `bootN:PATH`
+references, both must be regular files, and they must not be the same file.
+Loop recursion and nested overlays are refused. The overlay is chosen only by
+`overlay-root=`; the kernel never infers it from file names.
+
+The overlay line the amd64 image's loader configuration normally yields,
+after the loader qualifies the relative values (section 9):
+
+```text
+boot0=UUID=XXXX-XXXX overlay-root=boot0:rootfs.img overlay-data=boot0:data.img swap0=boot0:swapfile
+```
+
+A configuration that gives neither `rootpart=` nor the full overlay pair
+fails the root-mode check; nothing is invented.
+
+## 5. Swap sources
+
+`swap0=` to `swap3=` select zero to four swap sources, each a block selector
+or a `bootN:FILE` reference:
+
+```text
+swap0=boot0:swapfile   swap1=/dev/sda5   swap2=UUID=89ABCDEF01234567
+```
+
+- A partition or file may appear in at most one slot. A raw swap partition
+  must not lie on the same physical disk as `rootpart=` in a way that
+  overlaps it; a FAT swap file on the root filesystem is valid.
+- Every source must be writable and carry a zedBSD swap header at offset 0.
+  The first 4096-byte page is the header and page slots start at the second
+  page. `ZEDSWAP1` and `ZEDSWAP2` headers are recognised; `ZEDSWAP2` has
+  64-bit capacity fields ([block-and-storage](block-and-storage.md) shows how
+  they are made).
+- A FAT swap file may have at most 1024 extents.
+- Activation is atomic: if any named source is missing, ambiguous, read-only,
+  malformed, duplicated or cannot be opened, no source is activated and the
+  boot fails visibly. With no `swapN=` the kernel runs without swap.
+- The active sources form one pool. Pages are taken from `swap0` first, then
+  `swap1`, `swap2`, `swap3`, and a freed page returns to its own source.
+  Flush and shutdown visit every source in order and keep the first error. An
+  I/O error is reported against its source and is never re-homed.
+
+`swapN=` is boot-time activation only. `swapon` and `swapoff` are a separate
+runtime path and do not change the parameter record.
+
+## 6. Init
+
+`init=PATH` selects PID 1: an absolute path shorter than 256 bytes, with no
+arguments or environment. The default is `/sbin/init`. `init=/bin/sh` is the
+rescue boot; there is no separate single-user parameter. If the selected file
+cannot be validated, opened or executed, the kernel reports it and stays idle;
+it never falls back to another init.
+
+## 7. Console and login
+
+**`kmsg=console|quiet`.** Where kernel messages go. `console` (the default
+when absent) also writes every message on the console. `quiet` keeps them in
+the log buffer (`dmesg`, `sysctl kern.msgbuf`) and the platform debug port;
+the text console keeps what is written but does not draw it, so a boot logo
+stays on the screen. The console is shown again when a process first reads it
+(a login prompt) and on a kernel panic. `sysctl kern.boot.kmsg` returns the
+value (empty when none was given). init uses it for service order: only
+`kmsg=console` starts services strictly in dependency order; any other boot
+starts the login first ([init-services](init-services.md)). Any other value is
+an error.
+
+**`login=graphical|console`.** How a person logs in on the machine's screen.
+The kernel validates it and reports it as `sysctl kern.boot.login`; `sessiond`
+reads it. Without `login=`, or with `console`, the console's getty is the
+login. With `graphical`, init holds the console getty back and starts the
+graphical greeter. `sessiond` ends at once, and init starts the console getty,
+when there is no display node or no compositor binary, when the greeter fails
+six times in a row, or when failing greeters have kept the screen from the
+console for 90 seconds. A greeter has failed when it exits before it reports
+ready, or exits with an error or a signal within 20 seconds of starting.
+Serial and SSH logins are not affected. Any other value is an error.
+
+The amd64 image's `zedbsd.cfg` gets `logo=logo.ppm`, `login=graphical` and
+`kmsg=quiet` from the image build options for the boot logo, graphical login
+and quiet boot. For kernel development, remove those tokens or write
+`kmsg=console login=console` in `zedbsd.cfg` on the boot FAT32 partition
+(labelled `ZEDBSD`; the running system shows it as
+`/boot/boot0/zedbsd.cfg`), or use the boot keys of section 8.
+
+## 8. Boot keys (amd64 UEFI)
+
+The amd64 UEFI loader reads two keys while it runs and rewrites the record it
+hands the kernel for that one boot. The configuration file and its format do
+not change. The code is in
+[`bootloader/uefi/boot-keys.c`](../../bootloader/uefi/boot-keys.c) and
+[`bootloader/uefi/bootx64.c`](../../bootloader/uefi/bootx64.c). The BIOS
+loaders do not read these keys.
+
+| Key held | Change to the record | Screen |
+| --- | --- | --- |
+| Ctrl (either) | every `kmsg=` and `logo=` token removed, `kmsg=console` appended | no logo; 640x480 is requested when `video=` names no mode |
+| Shift (either) | every `login=` token removed, `login=console` appended | logo as configured |
+| both | both rewrites | no logo |
+| neither | unchanged | unchanged |
+
+- Press: turn the machine on, hold the modifier and tap Space repeatedly until
+  the logo or kernel messages appear. The loader never waits for a key; it
+  reads the firmware's key queue and held-modifier state when it starts and
+  again after reading `zedbsd.cfg`. A modifier held alone is seen only by
+  firmware that reports held state, and Shift with a letter may not be
+  reported as Shift, so Space is used.
+- Ctrl shows kernel messages from the start, so the last message before a
+  stop stays on the screen. Shift makes `sessiond` give up and starts the
+  console getty. Ctrl alone keeps `login=graphical`, so the display driver
+  and the greeter may still take the screen later.
+- Tokens are matched by their whole name, never by a value
+  (`rootpart=PARTLABEL=kmsg=quiet` is kept). Dropping comes before appending
+  because a name may not occur twice. An appended token that would exceed
+  3071 bytes is left out; the kernel's default for an absent `kmsg=` or
+  `login=` is `console`, so the meaning holds.
+- The loader prints `Boot: kernel messages (Ctrl)`, `Boot: console login
+  (Shift)` and `A64 PARAMS OVERRIDE <record>` to the firmware console and
+  debug port; on screen these are best effort. `dmesg` keeps the record the
+  kernel received.
+- The keys need the firmware's extended text input (UEFI 2.1 and later);
+  without it the boot proceeds as if no key were held. Requesting exposed
+  modifiers resets the lock keys to off. Some firmware skips USB keyboard
+  initialization in its fastest boot mode, and some warns of a stuck key when
+  a key is held from power-on; tapping Space after POST avoids both.
+
+## 9. Loader configuration and handoff
+
+All four x86 loaders require a FAT configuration file; they stop visibly if it
+is missing, malformed or names a missing kernel, and have no embedded
+parameter or fixed-kernel fallback. i386 PC/AT and amd64 BIOS read
+`/zedbsd.cfg`; PC-98 reads `/BOOTZBSD.CFG`; amd64 UEFI searches the FAT16/FAT32
+filesystems of its own physical disk for `/zedbsd.cfg`, considering its own
+filesystem first (several candidates warn and the first is used; none is
+fatal). UEFI `LoadOptions` is ignored.
+
+The configuration is one directive per line. Exactly one `kernel=PATH` line
+names the kernel (a safe path on the configuration FAT) and is consumed by the
+loader. Every other non-empty line becomes one parameter token. The loader
+adds `boot0=UUID=XXXX-XXXX` when `boot0=` is absent and prefixes `boot0:` to
+bare `overlay-root`, `overlay-data` and file-form `swapN` values; values that
+begin with `/dev/`, `UUID=`, `LABEL=`, `PARTUUID=` or `PARTLABEL=` are kept,
+and an unqualified `swapN` value is deliberately a file on the configuration
+FAT. A `video=WIDTHxHEIGHT` line reaches the kernel unchanged and is logged as
+an unknown parameter; the amd64 UEFI loader reads it to pick the screen mode
+(the BIOS loaders do not).
+
+**Kernel on the root partition (amd64 UEFI).** `kernel=` and `logo=` may start
+with `rootpart:`, naming an absolute path in the UFS filesystem of the
+partition `rootpart=` selects:
+
+```text
+rootpart=PARTUUID=0F3C2B6A-7D51-4E0B-9A47-2C1D5E8F6A90
+kernel=rootpart:/boot/vmunix
+logo=rootpart:/boot/logo.ppm
+```
+
+The loader removes the prefix before the shared path check. It needs exactly
+one `rootpart=` and only the `PARTUUID=` form. It takes the GPT partition on
+its own physical disk whose signature matches; none, or several, stop it, and
+the same PARTUUID on another disk also stops it. It reads native
+little-endian UFS read-only: direct and indirect blocks, holes as zeros and
+directories; symbolic links are not followed and no journal is replayed.
+Byte-swapped volumes and volumes larger than their partition are refused.
+Every failure prints `A64 KERN UFS <reason>` and stops; there is no fallback to
+a kernel on the FAT. The BIOS loaders do not read UFS and reject such a path.
+
+Older x86 handoff forms that carry no parameter record, or an empty i386
+Multiboot string, get a built-in default text from the HAL
+(`overlay-root=boot0:rootfs.img overlay-data=boot0:data.img swap0=boot0:swapfile`)
+before the parser runs; the current loaders always supply a record.
+
+**Non-x86 NULL source.** A non-x86 kernel that receives a NULL parameter
+source (not an empty string) takes a narrow legacy path and ignores the
+contract above: it starts with the loader's boot partition, looks on the same
+disk for exactly one UFS filesystem holding `/etc/zedbsd-root` with the
+content `zedBSD ufs root v1`, and mounts it as root; on ARM64, when no marked
+partition exists, it tries `/rootfs.img` (then `/rootfs.rp4`) with `/data.img`
+as an overlay; otherwise it mounts the loader's boot partition directly. It
+keeps the build's compile-time init path (`/sbin/init`, `/bin/sh` on sparcv9,
+`/x68k/bin/sh` on x68k) and activates no swap. Any non-NULL source, on any
+architecture, uses the strict contract.
+
+## 10. Retained boot-source identity
+
+The UEFI loader records where it and its configuration came from, and the
+kernel exposes it as read-only `sysctl` leaves:
+
+```sh
+sysctl kern.boot.firmware_partition   # PARTUUID=... of the partition firmware ran the loader from
+sysctl kern.boot.config_partition     # PARTUUID=... of the partition whose zedbsd.cfg was used
+sysctl kern.boot.config_matches       # how many zedbsd.cfg candidates were found on the boot disk
+```
+
+The two partitions may differ. Ordinary boot uses the first candidate; an
+installer may refuse a count above one. The handoff carries a pointer-free
+record after the memory envelope; the kernel checks version, count, partition
+geometry and non-zero GPT signatures before exposing the selectors, and an
+invalid record clears both and fails the handoff. A boot without the record
+(legacy loaders, and MBR boot, whose selectors are not provided) reports
+`unavailable` and zero matches; this does not stop it from booting.
+
+A selector says where the boot came from. It does not freeze file contents,
+claim an installation target, or prove that removable media stayed attached;
+consumers resolve it against the devices that exist and reject duplicates.
+
+`sysctl kern.boot.root_image` reports the live root rather than a
+configuration string. It returns `struct root_image_info`
+([`include/uapi/sysctl.h`](../../include/uapi/sysctl.h)): `version` (1),
+`flags`, the loop device ID, the backing device ID, the backing inode and the
+backing size in bytes. Flags: `ROOT_IMAGE_OVERLAY` (1), `ROOT_IMAGE_MOUNTED`
+(2, lower mount present), `ROOT_IMAGE_READ_ONLY` (4, lower mounted
+read-only) and `ROOT_IMAGE_LOOP_READ_ONLY` (8). A normal read-only root image
+reports all four (15); a native root reports zero flags and zero identities.
+Writes are refused (`EPERM`). To recognise the live root image, compare
+device, inode and size with this record; the existence of a file with the
+expected name proves nothing. The [installer](installer.md) uses a non-empty
+`firmware_partition` as the sign of a UEFI start.
+
+## 11. Driver parameters
+
+These are checked by the common parser (the word set or number form) and read
+by a driver. A driver that attaches before the kernel parses the line reads the
+loader's line itself.
+
+**`display=auto|hdmi|edp|panel`.** Accepted, but the i915 driver, the only
+reader, no longer lets it choose the output: it lights the output the firmware
+was scanning out (the built-in panel when none was lit) and logs that the
+parameter was ignored.
+
+**`display.mode=WxH` or `WxH@R`.** Decimal numbers; width and height at most
+16384, rate at most 1000; anything else is a parse error. The i915 driver
+picks its HDMI mode from it: a matching timing of the sink's EDID, else a
+standard CEA mode, else one computed with the CVT reduced-blanking formula.
+Without it the i915 driver uses the EDID's preferred timing, or 1280x720 with
+no EDID. The mode is chosen once and does not follow hotplug. On the
+VisionFive 2 the DC8200 driver lights HDMI itself when a mode is named, among
+the five modes it knows (1920x1080 at 60 Hz otherwise); without a mode it
+takes over the loader's screen, else uses 1920x1080 at 60 Hz.
+
+**`i915.start=auto|manual`.** Default `auto`: devices start when the kernel is
+ready. `manual` holds them until root writes 1 to `hw.gpu.start`
+([GPU interface](gpu-interface.md)).
+
+**`i915.debug=off|display|video|display,video`.** `display` logs the display
+path in detail. `video` is accepted and changes nothing.
+
+**`i915.gen9=on|off`.** Default `on`: the driver drives a Gen9 GPU (Skylake to
+Comet Lake). `off` leaves it to the firmware framebuffer.
+
+**`dc8200.zerocopy=off|test`.** VisionFive 2 display. By default (and with
+`test`) a program's render buffer is scanned out directly when possible; `off`
+copies every frame.
+
+**`cpuperf=on|off`, `cpuperf.hwp=on|off`.** Default `on`. `cpuperf=off` keeps
+the x86 processor driver from describing and controlling performance;
+`cpuperf.hwp=off` keeps it from enabling Intel hardware-controlled
+performance states.
+
+**`watchdog=SECONDS|off`, `watchdog.stop=SECONDS`.** `watchdog=` arms the Intel
+TCO watchdog of the platform controller hub; absent or `off` leaves it
+disarmed. `SECONDS` is the time from the last counter reload to the reset
+(driver range 4 to 600). A kernel thread per CPU reloads the counter, and only
+after every CPU's thread has run since the last reload, so a stalled CPU,
+scheduler or a panic lets the counter expire and resets the machine.
+`watchdog.stop=` stops every CPU with interrupts off that many seconds
+(at most 86400) after arming, to show the reset; it has no effect without
+`watchdog=`. The parser accepts a decimal number of at most six digits (and
+`off` for `watchdog=`); the driver checks the range.
+
+**`desktop_balancer=on|off`.** Default `on`; `off` keeps the
+[desktop thread balancer](../architecture/desktop-balancer.md) from starting.
+It exists only in a kernel built with the balancer.
+
+**`mac0=xx:xx:xx:xx:xx:xx`.** A unicast address for the first Ethernet port of
+the ZYBO board (Zynq GEM0, `en0`), which has no address the kernel can read.
+The driver takes, in order, `mac0=`, the `local-mac-address` of GEM0's node in
+a loader-supplied device tree, then the fixed locally administered address
+`02:5a:59:42:4f:30`. The driver reads the loader's line itself; an invalid
+value is skipped with a log line. Other boards ignore it.
+
+**`pci.vmd=off|read|noscan`.** Read by the Intel VMD driver (amd64). A PC whose
+firmware storage mode is RAID hides NVMe disks behind a VMD; the driver
+numbers the buses behind it and publishes them as a PCI segment of their own.
+`off` keeps the driver from binding (the disks behind it are not seen); `read`
+maps its configuration space, logs what the firmware left, and stops;
+`noscan` arranges buses and the interrupt vector but publishes no bus.
+
+**`fpga.no-pl-wait=1`.** ZYBO in the emulator only. The emulated device
+configuration interface never raises INIT or PCFG_DONE, so with this token,
+and only when the SLCR `PSS_IDCODE` reads 0, the driver skips those waits and
+reports `FPGA_STATUS_EMULATED`; the programmable logic is not enabled. On the
+board the token is ignored with a log line.
+
+**`usbhid.dump=1`.** The USB HID driver logs each HID interface's report
+descriptor and its first 300 reports in hex, to find out what a device sends.
+
+## 12. Examples
+
+```text
+overlay-root=boot0:rootfs.img overlay-data=boot0:data.img swap0=boot0:swapfile
+rootpart=PARTUUID=01234567-01 swap0=/dev/sda5 swap1=boot0:swapfile init=/sbin/init
+boot1=UUID=1111-2222 overlay-root=boot0:rootfs.img overlay-data=boot1:data-work.img swap0=boot1:swapfile
+```
+
+These are errors:
+
+```text
+rootpart=/dev/sda2 overlay-root=boot0:rootfs.img overlay-data=boot0:data.img   # two root modes
+overlay-root=boot2:rootfs.img overlay-data=boot0:data.img                      # boot2 undefined
+boot1=UUID=1111-2222 boot2=UUID=1111-2222                                      # one partition, two slots
+swap0=/dev/sda5 swap1=UUID=<the UUID of sda5>                                  # one source twice
+init=bin/sh                                                                    # not absolute
+```

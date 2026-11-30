@@ -6,8 +6,7 @@
  */
 
 /*
- * useradd: adds a user, for root (ws196-p003;
- * docs/reference/user-administration.md).
+ * useradd: adds a user, for root (docs/specs/user-administration.md).
  *
  *   useradd [-c COMMENT] [-g GROUP] [-G GROUP[,GROUP]] [-m | -M] [-s SHELL] [-u UID] NAME
  *

@@ -6,8 +6,8 @@
  */
 
 /*
- * The smart card slots' class (ws161-p003; the node's interface is
- * <uapi/ccid.h>, docs/reference/security-keys.md).
+ * The smart card slots' class (the node's interface is
+ * <uapi/ccid.h>, docs/specs/security-keys.md).
  *
  * A transport (usb-ccid, or the test kernel's loopback card) registers a
  * slot with what it is and three operations, and tells the class when a

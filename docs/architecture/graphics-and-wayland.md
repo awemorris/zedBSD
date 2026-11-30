@@ -283,7 +283,6 @@ regardless of client IPC load:
 
 - [Kernel, HAL and driver boundaries](kernel-and-hal.md)
 - [Session management and graphical login](session-management.md)
-- [GPU device interface](../reference/gpu.md)
-- [GPU sharing between opens and devices](../reference/gpu-sharing.md)
-- [Vulkan Video decode](../reference/vulkan-video.md)
-- [Media playback](../reference/media-playback.md)
+- [GPU device interface](../specs/gpu-interface.md)
+- [GPU memory and sharing between opens and devices](../specs/gpu-memory-and-sharing.md)
+- [Vulkan Video decode and media playback](../specs/vulkan-video.md)
