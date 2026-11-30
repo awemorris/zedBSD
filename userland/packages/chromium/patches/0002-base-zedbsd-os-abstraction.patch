@@ -1237,7 +1237,7 @@
  static const rlim_t kSystemDefaultMaxFds = 256;
 --- /dev/null
 +++ b/base/process/process_metrics_zedbsd.cc
-@@ -0,0 +1,102 @@
+@@ -0,0 +1,141 @@
 +// Copyright 2026 zedBSD Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -1251,9 +1251,43 @@
 +
 +#include "base/files/scoped_file.h"
 +#include "base/memory/ptr_util.h"
++#include "base/no_destructor.h"
 +#include "base/process/process.h"
++#include "base/synchronization/lock.h"
++#include "base/time/time.h"
 +
 +namespace base {
++
++namespace {
++
++// zedBSD's KERN_SYSTEM_GET_VMSTAT classifies every resident page of the
++// machine (clean or dirty) and takes milliseconds, where Linux's
++// /proc/meminfo is read in microseconds; Chromium asks for the system's
++// memory many times a second (V8's and Blink's heap limits, the memory
++// monitors).  The answer is kept for a short time and shared.
++constexpr TimeDelta kSystemMemoryInfoReuse = Milliseconds(500);
++
++struct SystemMemoryInfoCache {
++  Lock lock;
++  TimeTicks taken;
++  bool valid = false;
++  struct vm_statistics vmstat = {};
++};
++
++SystemMemoryInfoCache& GetSystemMemoryInfoCache() {
++  static NoDestructor<SystemMemoryInfoCache> cache;
++  return *cache;
++}
++
++bool ReadVmStatistics(struct vm_statistics* vmstat) {
++  ScopedFD fd(open("/dev/system", O_RDONLY | O_CLOEXEC));
++  if (!fd.is_valid()) {
++    return false;
++  }
++  return ioctl(fd.get(), KERN_SYSTEM_GET_VMSTAT, vmstat) == 0;
++}
++
++}  // namespace
 +
 +bool GetSystemMemoryInfo(SystemMemoryInfo* meminfo) {
 +  if (!meminfo) {
@@ -1261,14 +1295,19 @@
 +  }
 +  *meminfo = SystemMemoryInfo{};
 +
-+  ScopedFD fd(open("/dev/system", O_RDONLY | O_CLOEXEC));
-+  if (!fd.is_valid()) {
-+    return false;
-+  }
-+
 +  struct vm_statistics vmstat = {};
-+  if (ioctl(fd.get(), KERN_SYSTEM_GET_VMSTAT, &vmstat) != 0) {
-+    return false;
++  SystemMemoryInfoCache& cache = GetSystemMemoryInfoCache();
++  {
++    AutoLock locked(cache.lock);
++    TimeTicks now = TimeTicks::Now();
++    if (!cache.valid || now - cache.taken >= kSystemMemoryInfoReuse) {
++      if (!ReadVmStatistics(&cache.vmstat)) {
++        return false;
++      }
++      cache.taken = now;
++      cache.valid = true;
++    }
++    vmstat = cache.vmstat;
 +  }
 +
 +  meminfo->total = ByteSize(vmstat.physical_total);
@@ -1452,7 +1491,7 @@
  #if BUILDFLAG(IS_MAC)
 --- /dev/null
 +++ b/base/system/sys_info_zedbsd.cc
-@@ -0,0 +1,61 @@
+@@ -0,0 +1,73 @@
 +// Copyright 2026 zedBSD Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -1473,11 +1512,23 @@
 +
 +// static
 +ByteSize SysInfo::AmountOfTotalPhysicalMemoryImpl() {
-+  SystemMemoryInfo info;
-+  if (GetSystemMemoryInfo(&info)) {
-+    return info.total;
-+  }
-+  return ByteSize(0);
++  // The memory the kernel manages does not change: it is read once, from
++  // hw.memory.stats (GetSystemMemoryInfo classifies every resident page).
++  static const ByteSize total = [] {
++    int mib[2] = {CTL_HW, HW_MEMORY_STATS};
++    struct memory_stats stats = {};
++    size_t len = sizeof(stats);
++    if (sysctl(mib, 2, &stats, &len, nullptr, 0) == 0 &&
++        len >= sizeof(stats) && stats.physical_managed_bytes != 0) {
++      return ByteSize(stats.physical_managed_bytes);
++    }
++    SystemMemoryInfo info;
++    if (GetSystemMemoryInfo(&info)) {
++      return info.total;
++    }
++    return ByteSize(0);
++  }();
++  return total;
 +}
 +
 +// static
