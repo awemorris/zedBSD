@@ -93,6 +93,15 @@ pad also reports how many fingers touch and its buttons.
 A pen goes through a state machine that gives the tool (pen or eraser), the
 contact and the pressure in the order that evdev readers expect.
 Every other report is a set of held keys, buttons and values.
+Of the Consumer page only the volume buttons (Mute, Volume Increment and Volume
+Decrement, as
+.BR KEY_MUTE ,
+.B KEY_VOLUMEUP
+and
+.BR KEY_VOLUMEDOWN )
+and a relative AC Pan (the horizontal wheel) give events, and only in fields
+that are variables; the other consumer controls are ignored, so the buttons of a
+headset or a USB sound device make an event device of their own.
 The keys of every report identifier are kept apart and then joined, so that a
 key held by one report is not released by another report that does not mention
 it; only keys whose joined state changed are reported.

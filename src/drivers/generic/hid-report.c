@@ -114,6 +114,10 @@
 #define HID_USAGE_WHEEL			0x38U
 /* The Consumer page's horizontal scroll (AC Pan), which mice send beside the wheel. */
 #define HID_USAGE_AC_PAN		0x0238U
+/* The Consumer page's volume buttons: Mute, Volume Increment and Volume Decrement. */
+#define HID_USAGE_CONSUMER_MUTE		0x00e2U
+#define HID_USAGE_VOLUME_INCREMENT	0x00e9U
+#define HID_USAGE_VOLUME_DECREMENT	0x00eaU
 #define HID_USAGE_KEYBOARD_ERROR_MIN	0x01U
 #define HID_USAGE_KEYBOARD_ERROR_MAX	0x03U
 
@@ -792,6 +796,15 @@ keyboard_code(
 	case 0x67:
 		/* Keypad equals. */
 		return KEY_KPEQUAL;
+	case 0x7f:
+		/* Mute. */
+		return KEY_MUTE;
+	case 0x80:
+		/* Volume Up. */
+		return KEY_VOLUMEUP;
+	case 0x81:
+		/* Volume Down. */
+		return KEY_VOLUMEDOWN;
 	case 0x85:
 		/* Keypad comma. */
 		return KEY_KPCOMMA;
@@ -908,8 +921,33 @@ usage_to_event(
 		return 0;
 	}
 
-	/* A relative AC Pan is the horizontal wheel of a mouse. */
+	/*
+	 * Of the Consumer page, the volume buttons are keys and a relative
+	 * AC Pan is the horizontal wheel of a mouse.
+	 */
 	if (page == HID_USAGE_PAGE_CONSUMER) {
+		/* A volume button, held while its field is set. */
+		switch (value) {
+		case HID_USAGE_CONSUMER_MUTE:
+			*code = KEY_MUTE;
+			break;
+		case HID_USAGE_VOLUME_INCREMENT:
+			*code = KEY_VOLUMEUP;
+			break;
+		case HID_USAGE_VOLUME_DECREMENT:
+			*code = KEY_VOLUMEDOWN;
+			break;
+		default:
+			*code = KEY_RESERVED;
+			break;
+		}
+		if (*code != KEY_RESERVED) {
+			*type = EV_KEY;
+			*kind = HID_FIELD_KEY;
+			/* Reports the mapped event. */
+			return 1;
+		}
+
 		/* Ignores every other consumer control. */
 		if (value != HID_USAGE_AC_PAN)
 			return 0;
