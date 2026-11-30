@@ -786,9 +786,14 @@
      entry.stopped = true;
      entry.registered_events = 0;
      RemovePollEntry(entry.fd);
-@@ -431,7 +467,12 @@
+@@ -428,10 +464,17 @@
+       timeout.is_max() ? -1
+                        : saturated_cast<int>(timeout.InMillisecondsRoundedUp());
+ 
++#if !BUILDFLAG(IS_ZEDBSD)
    // Used in the "epoll" code path.
    epoll_event epoll_events[16];
++#endif
    // Used in the "poll" code path.
 +#if BUILDFLAG(IS_ZEDBSD)
 +  reusable_poll_events_.clear();
@@ -799,7 +804,7 @@
    // Will refer to `events` or `events_vector` depending on which
    // code path is taken.
    span<epoll_event> ready_events;
-@@ -440,8 +481,12 @@
+@@ -440,8 +483,12 @@
    // to iterate through the list of watched fds. This value is pretty arbitrary,
    // the internet suggests that under 1000 fds that epoll isn't noticeably
    // faster than poll but this isn't easy to empirically measure.
@@ -812,7 +817,7 @@
  
    if (use_poll) {
      if (!GetEventsPoll(epoll_timeout, &poll_events)) {
-@@ -449,6 +494,9 @@
+@@ -449,6 +496,9 @@
      }
      ready_events = span(poll_events).first(poll_events.size());
    } else {
@@ -822,7 +827,7 @@
      const int epoll_result = epoll_wait(epoll_.get(), epoll_events,
                                          std::size(epoll_events), epoll_timeout);
      if (epoll_result < 0) {
-@@ -461,6 +509,7 @@
+@@ -461,6 +511,7 @@
  
      ready_events =
          span(epoll_events).first(base::checked_cast<size_t>(epoll_result));
@@ -830,16 +835,22 @@
    }
  
    if (!ready_events.empty()) {
-@@ -660,9 +709,17 @@
+@@ -660,9 +711,23 @@
  void MessagePumpEpoll::HandleWakeUp() {
    DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
    BeginNativeWorkBatch();
 +#if BUILDFLAG(IS_ZEDBSD)
-+  wake_pending_.store(false, std::memory_order_release);
++  // The pipe is emptied before the flag is cleared.  Cleared first, a
++  // ScheduleWork() in between would write a byte that the emptying then
++  // takes, leaving the flag set with nothing in the pipe: every later
++  // ScheduleWork() would skip its write and the pump would not wake for
++  // posted work again.  Work posted before the flag is cleared is run by
++  // the DoWork() that follows this wake-up.
 +  uint8_t buf[64];
 +  ssize_t n;
 +  while ((n = HANDLE_EINTR(read(wake_event_.get(), buf, sizeof(buf)))) ==
 +         sizeof(buf)) {}
++  wake_pending_.store(false, std::memory_order_release);
 +#else
    uint64_t value;
    ssize_t n = HANDLE_EINTR(read(wake_event_.get(), &value, sizeof(value)));
