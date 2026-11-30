@@ -4,7 +4,7 @@
 # SPDX-License-Identifier: Zlib
 
 #
-# useradd (ws196-p003; docs/reference/user-administration.md): root's front end to account-admin, in /sbin, not set-user-ID.
+# useradd (docs/specs/user-administration.md): root's front end to account-admin, in /sbin, not set-user-ID.
 #
 
 include $(dir $(lastword $(MAKEFILE_LIST)))../package.mk
