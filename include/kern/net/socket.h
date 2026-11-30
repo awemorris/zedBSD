@@ -41,6 +41,10 @@
  * snapshot holds is refused rather than silently left out of delivery.
  */
 #define SOCKET_BROADCAST_MAX 32U
+/*
+ * The datagrams a socket's receive queue holds: an internet datagram
+ * socket holds as many as its SO_RCVBUF fills, but never fewer than this.
+ */
 #define SOCKET_RECEIVE_MESSAGES_MAX 8U
 /* The jumbo packets a datagram socket's receive queue holds at most. */
 #define SOCKET_RECEIVE_JUMBO_MAX 2U
