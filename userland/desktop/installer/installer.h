@@ -329,6 +329,15 @@ struct inst_app {
 	int closed;
 	int quit;
 
+	/* The main-button presses held (a drag draws every motion), and the whole seconds S9's clock showed. */
+	unsigned buttons_held;
+	uint64_t clock_second;
+
+	/* The frames shown, and those and the time when the log last told how many. */
+	uint64_t frames;
+	uint64_t frames_logged;
+	uint64_t frames_logged_us;
+
 	/* The screen shown, the dialog over it, and the scroll of its content. */
 	enum inst_screen screen;
 	enum inst_dialog dialog;
