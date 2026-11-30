@@ -50,6 +50,7 @@ static void usb_audio_add_format(struct audio_format *formats, unsigned *count, 
 static void usb_audio_init_mixer(struct usb_audio *audio);
 static int usb_audio_fu_req(struct usb_audio *audio, uint8_t fu_id, uint8_t bm_req, uint8_t req, uint8_t cs, uint8_t ch, void *buf, size_t len);
 static const struct uac_feature_unit *usb_audio_primary_fu(const struct usb_audio *audio);
+static int usb_audio_hardware_volume(const struct usb_audio *audio);
 static void usb_audio_free(struct usb_audio *audio);
 static int usb_audio_op_prepare(void *priv, int capture, const struct audio_format *format, const struct drv_dma_buffer *buffer, uint32_t fragment_bytes, uint32_t fragment_count);
 static int usb_audio_op_start(void *priv, int capture);
@@ -174,8 +175,14 @@ usb_audio_attach(
 	audio->ops.start = usb_audio_op_start;
 	audio->ops.stop = usb_audio_op_stop;
 	audio->ops.position = usb_audio_op_position;
-	audio->ops.get_volume = usb_audio_op_get_volume;
-	audio->ops.set_volume = usb_audio_op_set_volume;
+	/*
+	 * The volume only when the Feature Unit can set its level; without
+	 * one the mixer refuses a set (ENOTSUP), so audiod scales instead.
+	 */
+	if (usb_audio_hardware_volume(audio)) {
+		audio->ops.get_volume = usb_audio_op_get_volume;
+		audio->ops.set_volume = usb_audio_op_set_volume;
+	}
 
 	error = drv_usb_interface_set_driver_data(interface, audio);
 	if (error != 0) {
@@ -624,7 +631,11 @@ usb_audio_fu_req(
 		NULL);
 }
 
-/* Returns the primary Feature Unit (playback preferred, else capture). */
+/*
+ * Returns the Feature Unit of the device's volume: playback's when it
+ * plays (its output's volume, never the microphone's gain), else
+ * capture's.
+ */
 static const struct uac_feature_unit *
 usb_audio_primary_fu(
 	const struct usb_audio *audio)
@@ -635,6 +646,8 @@ usb_audio_primary_fu(
 		if (audio->playback.alts[i].fu.unit_id != 0U)
 			return &audio->playback.alts[i].fu;
 	}
+	if (audio->playback.available != 0U)
+		return NULL;
 
 	for (i = 0U; i < audio->capture.alt_count; i++) {
 		if (audio->capture.alts[i].fu.unit_id != 0U)
@@ -642,6 +655,22 @@ usb_audio_primary_fu(
 	}
 
 	return NULL;
+}
+
+/* Tells whether the device's Feature Unit can set the volume's level. */
+static int
+usb_audio_hardware_volume(
+	const struct usb_audio *audio)
+{
+	const struct uac_feature_unit *fu;
+
+	/* A writable level with a range read at probe time. */
+	fu = usb_audio_primary_fu(audio);
+	if (fu == NULL || fu->has_volume == 0U || fu->volume_rw == 0U)
+		return 0;
+
+	/* Succeeded or not: the range makes percent into dB. */
+	return audio->vol_range.valid != 0U;
 }
 
 /* Releases claimed interfaces and frees the usb_audio structure. */
@@ -780,7 +809,7 @@ usb_audio_op_get_volume(
 	fu = usb_audio_primary_fu(audio);
 	if (fu == NULL) {
 		mutex_unlock(&audio->mutex);
-		return 0;
+		return ENOTSUP;
 	}
 
 	req = (audio->version == UAC_VERSION_1) ? UAC1_GET_CUR : UAC2_CUR;
@@ -845,7 +874,7 @@ usb_audio_op_set_volume(
 	fu = usb_audio_primary_fu(audio);
 	if (fu == NULL) {
 		mutex_unlock(&audio->mutex);
-		return 0;
+		return ENOTSUP;
 	}
 
 	req = (audio->version == UAC_VERSION_1) ? UAC1_SET_CUR : UAC2_CUR;
