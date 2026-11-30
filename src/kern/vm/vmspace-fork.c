@@ -501,9 +501,7 @@ fork_share_page(
 	}
 
 	/* Links the copy into the child's region. */
-	copy_page->next = copy_region->pages;
-	copy_region->pages = copy_page;
-	vmspace_region_page_index_insert(copy_region, copy_page);
+	vmspace_region_page_link(copy_region, copy_page);
 
 	/* An outright copy is the child's own, writable page. */
 	if (entry->eager) {
