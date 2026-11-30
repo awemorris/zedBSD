@@ -48,6 +48,13 @@
 /* The most /dev/dspN units tracked as internal endpoints (ids 1..14, below AUDIOD_ENDPOINT_FIRST). */
 #define ROUTE_DSP_MAX		7U
 
+/*
+ * How often /dev/dspN is looked at for a sound device plugged in or pulled
+ * out (ms): the system tells audiod nothing of them, and a look is a stat
+ * of each node, opening only one that is new.
+ */
+#define ROUTE_DSP_SCAN_MS	1000
+
 /* The account bluetoothd runs as, and the node whose owner is the seat's user. */
 #define ROUTE_BLUETOOTH_ACCOUNT	"_bluetooth"
 #define ROUTE_SEAT_NODE		"/dev/gpu0"
@@ -149,8 +156,23 @@ struct route_call {
 	uint32_t audio_here;
 };
 
+/*
+ * What audiod last found at one /dev/dspN: whether it probed the device
+ * there (its endpoints follow what it found), and which node it was, so
+ * that another device given the same number is probed again.
+ */
+struct route_dsp {
+	unsigned probed;
+	dev_t rdev;
+	ino_t inode;
+};
+
 static struct route_endpoint *route_endpoints;
 static uint32_t route_next_id = AUDIOD_ENDPOINT_FIRST;
+static struct route_dsp route_dsps[ROUTE_DSP_MAX];
+
+/* When /dev/dspN is looked at next (ns). */
+static int64_t route_dsp_next_ns;
 static struct route_media route_media;
 static struct route_call route_call;
 
@@ -163,6 +185,8 @@ static int route_bluetooth_known;
 static struct route_endpoint *route_find(uint32_t id);
 static struct route_endpoint *route_internal(uint32_t id, uint32_t kind, uint32_t endpoint_class, const char *key, const char *name);
 static void route_refresh_dsp(void);
+static int route_dsp_due(int64_t now_ns);
+static int64_t route_dsp_wait_ns(int64_t now_ns);
 static int route_dsp_unit(uint32_t id);
 static int route_may_register(const struct audiod_client *client);
 static int route_may_choose(const struct audiod_client *client);
@@ -222,8 +246,9 @@ audiod_route_init(
 	struct passwd *account;
 	const char *test_uid;
 
-	/* The kernel's devices, audiod's own endpoints. */
+	/* The kernel's devices, audiod's own endpoints, looked at again from time to time. */
 	route_refresh_dsp();
+	(void)route_dsp_due(audiod_now_ns());
 
 	/* The routes on their defaults. */
 	memset(&route_media, 0, sizeof(route_media));
@@ -363,6 +388,10 @@ audiod_route_tick(
 	int64_t limit_ns;
 	unsigned desired;
 
+	/* The kernel's devices, when it is time to look. */
+	if (route_dsp_due(now_ns))
+		route_refresh_dsp();
+
 	/* Each daemon's endpoint. */
 	for (endpoint = route_endpoints; endpoint != NULL; endpoint = endpoint->next) {
 		if (endpoint->owner == NULL)
@@ -412,6 +441,11 @@ audiod_route_timeout_ms(
 	/* Waiting on the media grace too, a second at a time. */
 	if (route_media_last_ns != 0 && (nearest_ns < 0 || nearest_ns > 1000000000))
 		nearest_ns = 1000000000;
+
+	/* And on the next look at the kernel's devices. */
+	left_ns = route_dsp_wait_ns(now_ns);
+	if (nearest_ns < 0 || left_ns < nearest_ns)
+		nearest_ns = left_ns;
 
 	/* None. */
 	if (nearest_ns < 0)
@@ -667,7 +701,11 @@ route_sync_dsp_endpoint(
 				(void)snprintf(name, sizeof(name), "%s (dsp%u)",
 				    kind == AUDIOD_KIND_SINK ? "Audio Device" : "Microphone", unit);
 			}
-			(void)route_internal(id, kind, endpoint_class, key, name);
+
+			/* Listed, and the endpoints' subscribers told (a device plugged in while they listen). */
+			endpoint = route_internal(id, kind, endpoint_class, key, name);
+			if (endpoint != NULL)
+				route_broadcast_endpoint(endpoint, 0);
 		}
 		return;
 	}
@@ -675,28 +713,98 @@ route_sync_dsp_endpoint(
 		route_remove(endpoint, AUDIOD_REASON_REMOVED, 0);
 }
 
-/* Probes /dev/dsp0..N and synchronizes internal endpoints. */
+/*
+ * Brings the internal endpoints in step with /dev/dsp0..N: a node that
+ * went loses its endpoints, and a node new since the last look (or another
+ * device under the same number) is probed for them.  A device audiod has
+ * open keeps its endpoints; one another program holds is probed again at
+ * the next look.
+ */
 static void
 route_refresh_dsp(
 	void)
 {
+	struct route_dsp *dsp;
+	struct stat status;
+	char path[32];
 	unsigned unit;
+	int output_here;
+	int input_here;
+	int present;
 	int has_out;
 	int has_in;
+	int error;
 
 	for (unit = 0U; unit < ROUTE_DSP_MAX; unit++) {
-		if ((int)unit == audiod_device.unit && audiod_device.dsp >= 0) {
-			has_out = 1;
-			has_in = audiod_device.capture;
-		} else if (audiod_device_probe(unit, &has_out, &has_in) != 0) {
+		dsp = &route_dsps[unit];
+		(void)snprintf(path, sizeof(path), "/dev/dsp%u", unit);
+		present = stat(path, &status) == 0;
+
+		/* A device audiod has open: its endpoints stay, and the one it is open for is there. */
+		output_here = (int)unit == audiod_device.unit && audiod_device.dsp >= 0;
+		input_here = (int)unit == audiod_device.capture_unit && audiod_device.capture_dsp >= 0;
+		if (output_here || input_here) {
+			if (output_here)
+				route_sync_dsp_endpoint(unit, 1U + unit * 2U, AUDIOD_KIND_SINK, AUDIOD_CLASS_SPEAKER, 1);
+			if (input_here)
+				route_sync_dsp_endpoint(unit, 2U + unit * 2U, AUDIOD_KIND_SOURCE, AUDIOD_CLASS_MIC, 1);
+			continue;
+		}
+
+		/* The same device as at the last look: nothing changed. */
+		if (present && dsp->probed && dsp->rdev == status.st_rdev && dsp->inode == status.st_ino)
+			continue;
+
+		/* A device gone, or replaced by another: its endpoints go. */
+		if (dsp->probed || !present) {
+			route_sync_dsp_endpoint(unit, 1U + unit * 2U, AUDIOD_KIND_SINK, AUDIOD_CLASS_SPEAKER, 0);
+			route_sync_dsp_endpoint(unit, 2U + unit * 2U, AUDIOD_KIND_SOURCE, AUDIOD_CLASS_MIC, 0);
+			dsp->probed = 0U;
+		}
+		if (!present)
+			continue;
+
+		/* A new device: what it does.  Held by another program, it is looked at again next time. */
+		error = audiod_device_probe(unit, &has_out, &has_in);
+		if (error == EBUSY)
+			continue;
+		if (error != 0) {
 			has_out = 0;
 			has_in = 0;
 		}
-		if ((int)unit == audiod_device.capture_unit && audiod_device.capture_dsp >= 0)
-			has_in = 1;
 		route_sync_dsp_endpoint(unit, 1U + unit * 2U, AUDIOD_KIND_SINK, AUDIOD_CLASS_SPEAKER, has_out);
 		route_sync_dsp_endpoint(unit, 2U + unit * 2U, AUDIOD_KIND_SOURCE, AUDIOD_CLASS_MIC, has_in);
+		dsp->probed = 1U;
+		dsp->rdev = status.st_rdev;
+		dsp->inode = status.st_ino;
 	}
+}
+
+/* Tells whether it is time to look at /dev/dspN again, and when the look after is. */
+static int
+route_dsp_due(
+	int64_t now_ns)
+{
+	/* Not yet. */
+	if (now_ns < route_dsp_next_ns)
+		return 0;
+
+	/* Now, and again a period later. */
+	route_dsp_next_ns = now_ns + (int64_t)ROUTE_DSP_SCAN_MS * 1000000;
+	return 1;
+}
+
+/* Tells how long until the next look at /dev/dspN (ns, 0 when due). */
+static int64_t
+route_dsp_wait_ns(
+	int64_t now_ns)
+{
+	/* Due already. */
+	if (now_ns >= route_dsp_next_ns)
+		return 0;
+
+	/* Succeeded: the time left. */
+	return route_dsp_next_ns - now_ns;
 }
 
 /* Tells whether a client may register endpoints and set calls: root or the Bluetooth daemon (E3). */

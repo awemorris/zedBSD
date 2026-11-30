@@ -96,7 +96,9 @@ audiod_device_open(
 
 /*
  * Probes /dev/dspN to see whether it exists and supports output and/or input.
- * Returns 0 if the device node opened, or -1 if it does not exist.
+ * Returns 0 if the device node opened, or why it did not: ENOENT or ENODEV
+ * for a device that is not there (or whose hardware went away), EBUSY for
+ * one another program holds open.
  */
 int
 audiod_device_probe(
@@ -116,7 +118,7 @@ audiod_device_probe(
 	(void)snprintf(path, sizeof(path), "/dev/dsp%u", unit);
 	fd = open(path, O_RDWR | O_NONBLOCK);
 	if (fd < 0)
-		return -1;
+		return errno;
 
 	memset(&format, 0, sizeof(format));
 	error = ioctl(fd, KERN_AUDIO_GET_FORMAT, &format);
