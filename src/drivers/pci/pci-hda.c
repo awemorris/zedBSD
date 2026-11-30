@@ -57,11 +57,16 @@
 
 /*
  * The DMA address widths a controller drives.  One with GCAP's 64OK takes
- * 64-bit addresses for its rings and buffer descriptor lists, except that
- * NVIDIA's and AMD's take only 40 bits and ATI's, VIA's and Creative's are
- * kept at 32 (Linux 7.3 sound/pci/hda/hda_intel.c, azx_first_init, from
- * memory: NVIDIA and AMD are given 40 bits, and ATI's SB600 and the parts
- * with AZX_DCAPS_NO_64BIT lose 64OK).
+ * 64-bit addresses for its rings and buffer descriptor lists, except:
+ * NVIDIA's and AMD's take 40 bits; ATI's take 40, but lose 64OK beside an
+ * SB600-era SMBus (revision below 0x30), which this driver does not read,
+ * so they are kept at 32; and the parts Linux marks AZX_DCAPS_NO_64BIT
+ * take 32 (every Creative and Glenfly HD audio function, Teradici's
+ * 0x1200 and 0x2200, and Zhaoxin's HDMI functions 0x9141 to 0x9146).
+ *
+ * Values referenced: Linux 7.4-rc5 sound/hda/controllers/intel.c
+ * (azx_first_init and azx_ids); include/linux/pci_ids.h for the vendor
+ * IDs.
  */
 #define HDA_DMA_BITS_32		32U
 #define HDA_DMA_BITS_40		40U
@@ -70,7 +75,13 @@
 #define HDA_VENDOR_AMD		0x1022U
 #define HDA_VENDOR_NVIDIA	0x10deU
 #define HDA_VENDOR_CREATIVE	0x1102U
-#define HDA_VENDOR_VIA		0x1106U
+#define HDA_VENDOR_ZHAOXIN	0x1d17U
+#define HDA_VENDOR_TERADICI	0x6549U
+#define HDA_VENDOR_GLENFLY	0x6766U
+#define HDA_TERADICI_1200	0x1200U
+#define HDA_TERADICI_2200	0x2200U
+#define HDA_ZHAOXIN_HDMI_FIRST	0x9141U
+#define HDA_ZHAOXIN_HDMI_LAST	0x9146U
 
 /* Register bits. */
 #define HDA_GCAP_64OK		0x0001U
@@ -987,6 +998,7 @@ hda_dma_bits(
 	uint16_t capabilities)
 {
 	uint16_t vendor;
+	uint16_t product;
 
 	/* A controller without 64OK takes only 32-bit addresses. */
 	if ((capabilities & HDA_GCAP_64OK) == 0U)
@@ -994,14 +1006,25 @@ hda_dma_bits(
 
 	/* The vendors whose controllers drive fewer bits than 64OK says. */
 	vendor = drv_pci_device_vendor(controller->pci);
+	product = drv_pci_device_product(controller->pci);
 	switch (vendor) {
 	case HDA_VENDOR_NVIDIA:
 	case HDA_VENDOR_AMD:
 		return HDA_DMA_BITS_40;
 	case HDA_VENDOR_ATI:
-	case HDA_VENDOR_VIA:
 	case HDA_VENDOR_CREATIVE:
+	case HDA_VENDOR_GLENFLY:
 		return HDA_DMA_BITS_32;
+	case HDA_VENDOR_TERADICI:
+		/* Two of Teradici's parts get 64-bit DMA wrong. */
+		if (product == HDA_TERADICI_1200 || product == HDA_TERADICI_2200)
+			return HDA_DMA_BITS_32;
+		break;
+	case HDA_VENDOR_ZHAOXIN:
+		/* Zhaoxin's HDMI functions get 64-bit DMA wrong. */
+		if (product >= HDA_ZHAOXIN_HDMI_FIRST && product <= HDA_ZHAOXIN_HDMI_LAST)
+			return HDA_DMA_BITS_32;
+		break;
 	default:
 		break;
 	}
