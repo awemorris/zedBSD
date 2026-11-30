@@ -14,7 +14,11 @@
  * a thread of its own (the hotplug thread) waits for with no time limit:
  * when the fence signals, the thread registers a new fence first, lets the
  * old one go, and tells the main thread, which enumerates the displays
- * again.  Nothing looks at the displays on a period: the follow of the
+ * again.  A device without the display control (a display left at the
+ * firmware's mode) has no hotplug to follow: its displays are read once,
+ * at window mode, so that they are listed all the same (their scale and
+ * place chosen), and the follows the compositor asks for itself still
+ * run.  Nothing looks at the displays on a period: the follow of the
  * displays runs when an event asks for it (the hotplug thread's note, the
  * output or a head losing its display, the heads to be brought in line),
  * and one asked for outside window mode, during a change of the display
@@ -153,8 +157,9 @@ static void output_pointer_turn(const void *context, const struct kwl_plane_rect
 /*
  * Starts the hotplug thread once the device and the threads' wake pipe are
  * there: it registers the first hotplug fence and tells of it, then waits.
- * Without the display control (a renderer without it) nothing is followed;
- * without the thread the displays are still read once, at window mode.
+ * Without the display control (a renderer without it) no hotplug is
+ * followed, and without the thread neither; in both the displays are still
+ * read once, at window mode.
  */
 void
 kwl_output_hotplug_start(
@@ -166,15 +171,22 @@ kwl_output_hotplug_start(
 	VkResult result;
 	int error;
 
-	/* Only a device that follows the hotplug. */
+	/* Nothing without the device. */
 	compose = server->compose;
-	if (compose == NULL || compose->register_device_event == NULL)
+	if (compose == NULL)
 		return;
 
 	/* Once. */
 	hotplug = &compose->hotplug;
 	if (hotplug->started)
 		return;
+
+	/* A device without the hotplug: the displays read once all the same. */
+	if (compose->register_device_event == NULL) {
+		printf("KWL OUTPUT hotplug unavailable operation=display-control\n");
+		output_hotplug_without(server);
+		return;
+	}
 
 	/* The stop fence, which the end submits empty to end the thread's wait. */
 	memset(&info, 0, sizeof(info));
@@ -339,8 +351,9 @@ kwl_output_hotplug_take(
  * once it can: in window mode, no change of the display running and no list
  * being read (else it stays owed, and the end of what held it wakes the
  * loop, kwl_output_follow_wake).  In the order the reading of the list owed
- * by the hotplug thread (its first look, or a signal: the displays refused
- * since the last hotplug are tried again), a lost output's move, then the
+ * by the hotplug thread or by a start without it (the first look), or by a
+ * signal (the displays refused since the last hotplug are tried again), a
+ * lost output's move, then the
  * heads brought in line after the output opened again and when a head lost
  * its display.  The displays are read by the display thread (the backend
  * may probe the connectors); output_listed goes on with the list.
@@ -358,12 +371,6 @@ kwl_output_follow(
 	compose = server->compose;
 	if (compose == NULL || !compose->follow_pending)
 		return;
-
-	/* A device without the hotplug (a renderer without the display control) follows nothing. */
-	if (compose->register_device_event == NULL) {
-		compose->follow_pending = 0U;
-		return;
-	}
 
 	/* Not now: kept owed. */
 	held = output_follow_held(server);
@@ -1221,7 +1228,7 @@ kwl_output_external_available(
 	unsigned index;
 	int internal;
 
-	/* Without the hotplug there is no list. */
+	/* Nothing without the device. */
 	compose = server->compose;
 	if (compose == NULL)
 		return 0;
@@ -1269,7 +1276,7 @@ kwl_output_use_external(
 	int shown;
 	int error;
 
-	/* Without the hotplug there is no list. */
+	/* Nothing without the device. */
 	compose = server->compose;
 	if (compose == NULL)
 		return ENODEV;
@@ -1384,7 +1391,7 @@ kwl_output_use_internal(
 	int internal;
 	int error;
 
-	/* Without the hotplug there is no list. */
+	/* Nothing without the device. */
 	compose = server->compose;
 	if (compose == NULL)
 		return ENODEV;
