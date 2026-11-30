@@ -152,7 +152,7 @@
 #define HDA_PIN_CONTROL_OUTPUT		0x40U
 #define HDA_PIN_CONTROL_INPUT		0x20U
 
-/* A pin's sense (a plug is in), its microphone bias (VRef) capabilities and the pin control's VRef values (ws204-p002). */
+/* A pin's sense (a plug is in), its microphone bias (VRef) capabilities and the pin control's VRef values. */
 #define HDA_PIN_SENSE_PRESENT		0x80000000U
 #define HDA_PIN_CAP_VREF_50		0x00000200U
 #define HDA_PIN_CAP_VREF_80		0x00001000U
@@ -277,7 +277,7 @@ struct hda_path {
 /*
  * One stream descriptor and the descriptor list that covers the ring.
  *
- * The saved fields are what a suspend read from the descriptor (ws052-p005):
+ * The saved fields are what a suspend read from the descriptor:
  * whether it was prepared and running, its control without RUN, its ring
  * length, last descriptor and format, which the resume writes back.
  */
@@ -342,7 +342,7 @@ struct hda_controller {
 
 	/*
 	 * The size of one step of the volume's amplifier in quarter dB (the
-	 * amp caps' stepsize + 1, ws100-p009); the curve's dB become steps by it.
+	 * amp caps' stepsize + 1); the curve's dB become steps by it.
 	 */
 	unsigned volume_step_quarters;
 	struct audio_volume volume;
@@ -359,19 +359,17 @@ struct hda_controller {
 	unsigned stream_errors;
 
 	/*
-	 * Nonzero from a suspend to its resume (ws052-p005): the controller is
+	 * Nonzero from a suspend to its resume: the controller is
 	 * held in reset, and a stream is neither prepared nor started.
 	 */
 	unsigned suspended;
 };
 
 /*
- * The volume curve, per percent, in quarter dB below full (ws100-p009):
+ * The volume curve, per percent, in quarter dB below full:
  * dB(p) = 50 * log10(p / 100), so 25, 50 and 75 % are -30, -15 and -6 dB
  * and the codec's steps sound even.  0 % is muted by the caller (its value
- * is only the table's floor).  Made by `python3
- * plan/ws100/tests/volume-curve.py quarters` (its `verify` checks this
- * copy); read only.
+ * is only the table's floor).  Read only.
  */
 static const int16_t hda_volume_quarters[HDA_VOLUME_PERCENTS] = {
 	-400, -400, -340, -305, -280, -260, -244, -231, -219, -209,
@@ -586,7 +584,7 @@ hda_detach(
 }
 
 /*
- * Suspends the controller for S0 idle (ws052-p005): every stream that
+ * Suspends the controller for S0 idle: every stream that
  * runs is stopped with its programming saved, the interrupt is masked,
  * the command rings stop and the controller is held in reset.  /dev/dsp
  * stays published; a stream that was running starts again at the resume
@@ -836,7 +834,7 @@ hda_publish(
 	    controller->format_count[HDA_PLAYBACK] + controller->format_count[HDA_CAPTURE],
 	    controller->irq.type == DRV_PCI_IRQ_MSI ? "MSI" : "INTx");
 
-	/* The input pins, for a recording that picks the wrong one (ws204-p002). */
+	/* The input pins, for a recording that picks the wrong one. */
 	hda_inputs_log(controller);
 
 	/* Succeeded: the audio nodes are visible. */
@@ -2151,7 +2149,7 @@ hda_input_find(
 }
 
 /*
- * Chooses the input pin the next recording takes (ws204-p002), through the
+ * Chooses the input pin the next recording takes, through the
  * capture converter chosen at attach: a mic jack whose sense says a plug
  * is in, else an internal microphone, else the first connected input pin;
  * and programs its path.  Returns 0, ENODEV without a reachable pin, or an
@@ -2380,7 +2378,7 @@ hda_mic_boost(
 	return gain;
 }
 
-/* Logs each input pin: its configuration default, capabilities and amplifier (ws204-p002, for the machine's microphones). */
+/* Logs each input pin: its configuration default, capabilities and amplifier (for the machine's microphones). */
 static void
 hda_inputs_log(
 	struct hda_controller *controller)
@@ -2470,7 +2468,7 @@ hda_path_program(
 				return error;
 		}
 
-		/* A capture pin's own input amplifier: the microphone boost (ws204-p002). */
+		/* A capture pin's own input amplifier: the microphone boost. */
 		if (capture != 0 && widget->type == HDA_WIDGET_PIN && (widget->caps & HDA_WIDGET_IN_AMP) != 0U) {
 			gain = hda_mic_boost(widget);
 			error = hda_verb4(controller, nid, HDA_VERB4_SET_AMP,
@@ -2541,7 +2539,7 @@ hda_volume_target_find(
 		if ((widget->amp_out_caps & HDA_AMP_CAP_MUTE) != 0U)
 			controller->volume_mute = 1U;
 
-		/* The log says how the curve maps onto this codec (the hardware's check of ws100-p009). */
+		/* The log says how the curve maps onto this codec (to check the curve on the hardware). */
 		kern_logf("hda: volume nid %u steps %u step %u/4 dB offset %u\n",
 		    controller->volume_nid,
 		    steps,
@@ -2562,7 +2560,7 @@ hda_volume_write(
 	uint32_t mute;
 	int error;
 
-	/* Maps 0..100 onto the codec's steps by the curve (ws100-p009). */
+	/* Maps 0..100 onto the codec's steps by the curve. */
 	left = hda_volume_step(controller, volume->left);
 	right = hda_volume_step(controller, volume->right);
 	kern_logf("hda: volume %u%% -> step %u/%u\n", volume->left, left, controller->volume_steps);
@@ -2974,7 +2972,7 @@ hda_ops_prepare(
 	if (chosen == NULL)
 		return EINVAL;
 
-	/* A recording takes the input pin there is now: a plugged mic jack, else an internal mic (ws204-p002). */
+	/* A recording takes the input pin there is now: a plugged mic jack, else an internal mic. */
 	if (capture != 0) {
 		error = hda_input_choose(controller);
 		if (error != 0)
