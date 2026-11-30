@@ -43,7 +43,7 @@ they are best effort.  The way to press the keys is to hold the modifier and
 tap Space repeatedly after power-on: a modifier with Space is reported by
 every firmware with the extended input, a modifier alone only by firmware
 that reports the held state or honours exposed modifiers.  See
-`docs/reference/kernel-boot-parameters.md` Section 7c.
+`docs/specs/kernel-boot-parameters.md`, section "Boot keys (amd64 UEFI)".
 
 The GOP mode is chosen once, after the boot keys, in this order.  A
 `video=WIDTHxHEIGHT` token names a mode that must exist (a missing one stops

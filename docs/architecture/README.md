@@ -23,6 +23,10 @@ the target design; the implementation follows ([rules](../style.md)).
   meters, the strategy, processor performance, passive cooling and the
   emergency stop) and `/sbin/thermal`.
 
+- [Desktop thread balancer](desktop-balancer.md):
+  The optional kernel part that hints the scheduler which kind of core and
+  which priority each user thread wants.
+
 ---
 
 ## 2. Graphics, Display & Desktop System

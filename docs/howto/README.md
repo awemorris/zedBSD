@@ -31,3 +31,9 @@ include both the expected success observation and a diagnostic path.
 - [Connecting mikuterm to WSL](mikuterm-wsl.md): an SSH server in WSL on its
   own port, the host in mikuterm's `ssh\config`, the first connection's key,
   and what the errors mean.
+
+- [Using the Terminal](terminal.md): the desktop terminal's command line,
+  settings, tabs and menus.
+
+- [Using mikuterm](mikuterm.md): the portable Windows terminal and SSH
+  client, its folder, settings, host-key questions and menus.

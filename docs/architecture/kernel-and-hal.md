@@ -2,7 +2,7 @@
 
 Status: current
 
-zedBSD features an independent micro-modular architecture designed from scratch, with its own kernel, Hardware Abstraction Layer (HAL), device drivers, and userland ABI. Familiar Unix naming conventions are used to describe standard system concepts, rather than implying binary interchangeability with FreeBSD, NetBSD, or Linux. The [compatibility profile](../reference/compatibility-profile.md) separates actual implemented interfaces from standard Unix conformance profiles.
+zedBSD features an independent micro-modular architecture designed from scratch, with its own kernel, Hardware Abstraction Layer (HAL), device drivers, and userland ABI. Familiar Unix naming conventions are used to describe standard system concepts, rather than implying binary interchangeability with FreeBSD, NetBSD, or Linux. The [compatibility profile](../specs/c-compatibility-profile.md) separates actual implemented interfaces from standard Unix conformance profiles.
 
 Beyond traditional Unix kernel design, zedBSD establishes a modern **Two-Tier OS Architecture**:
 1. **Tier 1 (Core Kernel & POSIX ABI):** The HAL, kernel, device drivers, and standard C library ([libc](../../src/libc)), providing deterministic memory management, process execution, virtual file systems, networking primitives, and low-level descriptor lifetimes.
@@ -16,7 +16,7 @@ The system enforces strict boundaries of responsibility across its layers.
 
 | Layer | Responsibility and Implementation | Boundary Guarantee |
 | --- | --- | --- |
-| **Loader** | Boot protocol negotiation, hardware discovery passing, and initial kernel staging; [UEFI loader](../../bootloader/uefi/bootx64.c) and [boot parameters](../reference/kernel-boot-parameters.md) | Retains boot handoff parameters (ACPI tables, GOP framebuffer) and transfers execution to HAL |
+| **Loader** | Boot protocol negotiation, hardware discovery passing, and initial kernel staging; [UEFI loader](../../bootloader/uefi/bootx64.c) and [boot parameters](../specs/kernel-boot-parameters.md) | Retains boot handoff parameters (ACPI tables, GOP framebuffer) and transfers execution to HAL |
 | **HAL** | Architecture-dependent page tables, context switching, interrupt controllers, CPU topology, and firmware display handover; [HAL interface](../../include/hal/hal.h), [x86_64 address spaces](../../src/hal/x86_64/space.c) | Hides CPU/MMU quirks; does not manage process lifetime, reference counts, or VFS policy |
 | **Kernel** | Process/thread scheduling, VM objects, file descriptors, VFS, socket layers, and synchronization; [process](../../src/kern/process.c), [thread](../../src/kern/thread.c), [VM](../../src/kern/vm/), [file descriptors](../../src/kern/filedesc.c) | Provides POSIX primitives and zedBSD syscall contracts (`include/uapi`) |
 | **Drivers** | Bus discovery (PCI, USB, I2C), block storage, network MAC/PHY, GPU submission, and audio codecs; [generic](../../src/drivers/generic), [PCI](../../src/drivers/pci), [USB](../../src/drivers/usb), [filesystems](../../src/drivers/fs) | Device teardown must retire DMA and inflight requests before resource reclamation |
@@ -143,7 +143,7 @@ Virtual File System (VFS) [src/kern/file.c]
 ```
 
 - **Consolidated 64-bit UFS:** The standard root and data filesystem is 64-bit UFS. Legacy UFS1 is not maintained as a runtime alternative. Userland tools ([mkfs](../../userland/base/mkfs)) maintain independent formatters to facilitate cross-platform rootfs generation without host kernel dependencies.
-- **Storage Concurrency & Flush Guarantees:** Block devices operate under bounded concurrency queues (e.g. NVMe default depth four). Splitting a syscall into smaller BIOs does not imply hardware command flushes; durability is governed explicitly via `fsync` and [atomic publication](../reference/atomic-publication.md).
+- **Storage Concurrency & Flush Guarantees:** Block devices operate under bounded concurrency queues (e.g. NVMe default depth four). Splitting a syscall into smaller BIOs does not imply hardware command flushes; durability is governed explicitly via `fsync` and [atomic publication](../specs/block-and-storage.md).
 
 ---
 
@@ -155,7 +155,7 @@ Three independent display paths exist within the kernel and driver tiers, ensuri
 | --- | --- | --- |
 | **Text Console (`/dev/console`)** | Board firmware display buffer | Initialized once during platform bring-up via the [text-display table](../../include/kern/text-display.h). On PC/AT, this is [drv_pcat_text](../../src/drivers/platform/pcat/graphics/text.c), which renders to the UEFI GOP framebuffer or VGA memory |
 | **Board Graphics (`/dev/graphics`)** | Raw framebuffer drawing | The board [graphics driver](../../src/drivers/platform/pcat/graphics/pcat-graphics.c). Acquiring the device suspends the text console; final close resumes text output |
-| **GPU Node (`/dev/gpu0`)** | Hardware scanout pipelines and GPU memory | Managed by dedicated GPU drivers ([i915](../../src/drivers/gpu/i915), [Venus](../../src/drivers/gpu/venus), AMD RDNA, etc.; see [GPU drivers](../reference/gpu-drivers.md)). Used exclusively by the Keiland compositor via [GPU interface](../reference/gpu.md) |
+| **GPU Node (`/dev/gpu0`)** | Hardware scanout pipelines and GPU memory | Managed by dedicated GPU drivers ([i915](../../src/drivers/gpu/i915), [Venus](../../src/drivers/gpu/venus), AMD RDNA, etc.; see [GPU drivers](../specs/gpu-interface.md)). Used exclusively by the Keiland compositor via [GPU interface](../specs/gpu-interface.md) |
 
 ### Seamless Console Handover to GPU
 The kernel enforces clean, flicker-free handover rules:
@@ -168,7 +168,7 @@ The kernel enforces clean, flicker-free handover rules:
 ## 6. Interfaces and Policy Guidelines
 
 - **Public C Headers:** Public libc symbols live in [include/libc](../../include/libc); kernel UAPI structures live in [include/uapi](../../include/uapi). Applications must compile against target sysroots rather than relying on host Linux/BSD headers.
-- **Input and Control Separation:** Event input ([evdev](../reference/evdev.md)) and graphical display ([control-devices](../reference/control-devices.md)) have independent file descriptors. Holding a graphics lease does not grant unmediated access to raw input devices without appropriate session capability tokens.
+- **Input and Control Separation:** Event input ([evdev](../specs/evdev.md)) and graphical display ([control-devices](../specs/control-devices.md)) have independent file descriptors. Holding a graphics lease does not grant unmediated access to raw input devices without appropriate session capability tokens.
 - **Separation of Policy and Mechanism:** Kernel drivers provide hardware manipulation primitives; all configuration policy (such as WLAN association, DHCP negotiation, audio stream mixing, session startup) resides strictly in userland daemons ([networkd](../../userland/base/networkd), [audiod](../../userland/base/audiod), [sessiond](../../userland/base/sessiond)).
 
 ---
