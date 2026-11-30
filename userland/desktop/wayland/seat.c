@@ -1103,6 +1103,19 @@ kwl_seat_key(
 		kwl_titlebar_key_released(key);
 
 	/*
+	 * The volume keys are the desktop's wherever the focus is, under a
+	 * dialog and on the lock screen too, and reach no client (volume.c);
+	 * one pressed while Super is held makes Super no tap.
+	 */
+	taken = kwl_volume_media_key(server, key, state);
+	if (taken) {
+		/* Pressed with Super held, it makes the release of Super no tap. */
+		if (state == 1U)
+			kwl_super_tap_cancel(&server->super_tap);
+		return;
+	}
+
+	/*
 	 * The admin dialog takes every key while it shows (admin-ask.c), before
 	 * the input method and the desktop's own keys; Super+L still locks the
 	 * screen, and the lock cancels the dialog.

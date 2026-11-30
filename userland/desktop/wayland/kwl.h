@@ -3072,6 +3072,7 @@ size_t kwl_volume_audio_endpoints(struct kl_backend_audio_endpoint *endpoints, s
 size_t kwl_volume_audio_formats(struct kl_backend_audio_format *formats, size_t capacity);
 int kwl_volume_button(struct kwl_server *server, uint32_t button, uint32_t state);
 int kwl_volume_key(struct kwl_server *server, uint32_t key, uint32_t state);
+int kwl_volume_media_key(struct kwl_server *server, uint32_t key, uint32_t state);
 int kwl_volume_motion(struct kwl_server *server);
 int kwl_volume_axis(struct kwl_server *server, int32_t vertical, int32_t horizontal);
 int kwl_volume_is_open(void);

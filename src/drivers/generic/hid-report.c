@@ -114,6 +114,10 @@
 #define HID_USAGE_WHEEL			0x38U
 /* The Consumer page's horizontal scroll (AC Pan), which mice send beside the wheel. */
 #define HID_USAGE_AC_PAN		0x0238U
+/* The Consumer page's volume buttons: Mute, Volume Increment and Volume Decrement. */
+#define HID_USAGE_CONSUMER_MUTE		0x00e2U
+#define HID_USAGE_VOLUME_INCREMENT	0x00e9U
+#define HID_USAGE_VOLUME_DECREMENT	0x00eaU
 #define HID_USAGE_KEYBOARD_ERROR_MIN	0x01U
 #define HID_USAGE_KEYBOARD_ERROR_MAX	0x03U
 
@@ -122,6 +126,7 @@
 #define HID_FIELD_KEYBOARD_ARRAY	3U
 #define HID_FIELD_DIGITIZER		4U
 #define HID_FIELD_TOUCH			5U
+#define HID_FIELD_CONSUMER_ARRAY	6U
 
 #define HID_LAYOUT_PROFILE_DESCRIPTOR		0U
 #define HID_LAYOUT_PROFILE_BOOT_KEYBOARD	1U
@@ -296,6 +301,8 @@ static int add_report(struct hid_report_layout *layout, uint8_t id, struct hid_r
 static int add_capability(struct hid_report_layout *layout, uint16_t type, uint16_t code);
 static int add_absolute_axis(struct hid_report_layout *layout, uint16_t code, int32_t minimum, int32_t maximum);
 static uint16_t keyboard_code(uint16_t usage);
+static uint16_t consumer_code(uint16_t usage);
+static int add_consumer_array(struct hid_parser *parser, struct hid_report_description *report, uint32_t bit_offset, uint32_t flags, int32_t logical_max);
 static int usage_to_event(uint32_t usage, unsigned input_flags, int in_pen, uint16_t *type, uint16_t *code, uint8_t *kind);
 static int digitizer_to_event(uint16_t usage, uint16_t *type, uint16_t *code, uint8_t *kind);
 static int add_digitizer_capabilities(struct hid_report_layout *layout, uint16_t usage);
@@ -792,6 +799,15 @@ keyboard_code(
 	case 0x67:
 		/* Keypad equals. */
 		return KEY_KPEQUAL;
+	case 0x7f:
+		/* Mute. */
+		return KEY_MUTE;
+	case 0x80:
+		/* Volume Up. */
+		return KEY_VOLUMEUP;
+	case 0x81:
+		/* Volume Down. */
+		return KEY_VOLUMEDOWN;
 	case 0x85:
 		/* Keypad comma. */
 		return KEY_KPCOMMA;
@@ -858,6 +874,28 @@ keyboard_code(
 	}
 }
 
+/* Renders one Consumer usage as the key it stands for, or KEY_RESERVED. */
+static uint16_t
+consumer_code(
+	uint16_t usage)
+{
+	/* Only the volume buttons are keys. */
+	switch (usage) {
+	case HID_USAGE_CONSUMER_MUTE:
+		/* Mute. */
+		return KEY_MUTE;
+	case HID_USAGE_VOLUME_INCREMENT:
+		/* Volume Increment. */
+		return KEY_VOLUMEUP;
+	case HID_USAGE_VOLUME_DECREMENT:
+		/* Volume Decrement. */
+		return KEY_VOLUMEDOWN;
+	default:
+		/* Every other consumer control. */
+		return KEY_RESERVED;
+	}
+}
+
 /* Renders one usage as the input event it stands for. */
 static int
 usage_to_event(
@@ -908,8 +946,21 @@ usage_to_event(
 		return 0;
 	}
 
-	/* A relative AC Pan is the horizontal wheel of a mouse. */
+	/*
+	 * Of the Consumer page, the volume buttons are keys and a relative
+	 * AC Pan is the horizontal wheel of a mouse.
+	 */
 	if (page == HID_USAGE_PAGE_CONSUMER) {
+		/* A volume button, held while its field is set. */
+		key = consumer_code(value);
+		if (key != KEY_RESERVED) {
+			*type = EV_KEY;
+			*code = key;
+			*kind = HID_FIELD_KEY;
+			/* Reports the mapped event. */
+			return 1;
+		}
+
 		/* Ignores every other consumer control. */
 		if (value != HID_USAGE_AC_PAN)
 			return 0;
@@ -1063,13 +1114,16 @@ add_field(
 	 * Backslash 0x31 and the ISO Non-US # 0x32 are both KEY_BACKSLASH),
 	 * and the decoder holds a key while any of its fields is set.
 	 */
-	if (kind != HID_FIELD_KEYBOARD_ARRAY && kind != HID_FIELD_KEY) {
+	if (kind != HID_FIELD_KEYBOARD_ARRAY &&
+	    kind != HID_FIELD_CONSUMER_ARRAY &&
+	    kind != HID_FIELD_KEY) {
 		/* Process each remaining element. */
 		for (index = 0; index < layout->field_count; index++) {
 			/* Handles the field condition. */
 			field = &layout->fields[index];
 			if (field->report_id == report->id &&
 			    field->kind != HID_FIELD_KEYBOARD_ARRAY &&
+			    field->kind != HID_FIELD_CONSUMER_ARRAY &&
 			    field->type == type && field->code == code) {
 				/* Failed. */
 				return EINVAL;
@@ -1087,6 +1141,7 @@ add_field(
 
 	/* Checks the operation status. */
 	if (kind != HID_FIELD_KEYBOARD_ARRAY &&
+	    kind != HID_FIELD_CONSUMER_ARRAY &&
 	    kind != HID_FIELD_DIGITIZER &&
 	    kind != HID_FIELD_TOUCH &&
 	    (error = add_capability(layout, type, code)) != 0) {
@@ -1171,6 +1226,90 @@ add_keyboard_array_capabilities(
 	}
 
 	/* Succeeded. */
+	return 0;
+}
+
+/*
+ * Takes the volume buttons of an array of Consumer usages.  A value of the
+ * array names the usage that far from the start of its Usage range as it
+ * is from the Logical Minimum (a keyboard's media keys send Volume
+ * Increment as 0x00e9 in a range from 0); a value that names no volume
+ * button, as 0 (Unassigned) does, holds no key.  An array that is a list
+ * of usages rather than one range, or that can name no volume button, adds
+ * nothing.
+ */
+static int
+add_consumer_array(
+	struct hid_parser *parser,
+	struct hid_report_description *report,
+	uint32_t bit_offset,
+	uint32_t flags,
+	int32_t logical_max)
+{
+	static const uint16_t buttons[] = {
+		HID_USAGE_CONSUMER_MUTE,
+		HID_USAGE_VOLUME_INCREMENT,
+		HID_USAGE_VOLUME_DECREMENT,
+	};
+	const struct hid_local_usage_span *span;
+	uint32_t usage;
+	uint32_t index;
+	uint32_t values;
+	uint16_t code;
+	size_t button;
+	int added;
+	int error;
+
+	/* Only one range of the Consumer page, with values from a minimum that is not negative. */
+	if (parser->local.usage_count != 1U || !parser->local.usages[0].is_range)
+		return 0;
+	span = &parser->local.usages[0];
+	if ((span->minimum >> 16U) != HID_USAGE_PAGE_CONSUMER ||
+	    (span->maximum >> 16U) != HID_USAGE_PAGE_CONSUMER)
+		return 0;
+	if (parser->global.logical_minimum < 0)
+		return 0;
+
+	/* Declares each volume button that a value of the field can name. */
+	values = (uint32_t)(logical_max - parser->global.logical_minimum);
+	added = 0;
+	for (button = 0; button < sizeof(buttons) / sizeof(buttons[0]); button++) {
+		/* A button outside the range, or past the last value, cannot be named. */
+		usage = (HID_USAGE_PAGE_CONSUMER << 16U) | buttons[button];
+		if (usage < span->minimum || usage > span->maximum)
+			continue;
+		if (usage - span->minimum > values)
+			continue;
+
+		/* The key of the button. */
+		code = consumer_code(buttons[button]);
+		error = add_capability(parser->layout, EV_KEY, code);
+		if (error != 0)
+			return error;
+		added = 1;
+	}
+
+	/* An array that can name no volume button reports nothing the driver publishes. */
+	if (!added)
+		return 0;
+
+	/* One field for each value the array holds. */
+	for (index = 0; index < parser->global.report_count; index++) {
+		/* The field of the value, which the decoder turns into its key. */
+		error = add_field(
+			parser, report,
+			bit_offset + index * parser->global.report_size,
+			span->minimum, span->maximum,
+			parser->global.logical_minimum, logical_max,
+			EV_KEY, KEY_RESERVED,
+			(uint8_t)parser->global.report_size,
+			HID_FIELD_CONSUMER_ARRAY);
+		if (error != 0)
+			return error;
+		field_null_state(parser->layout, flags);
+	}
+
+	/* Succeeded: the array's volume buttons are keys. */
 	return 0;
 }
 
@@ -1294,12 +1433,16 @@ parse_input(
 	/* Checks the active flags. */
 	if ((flags & HID_INPUT_VARIABLE) == 0) {
 		/*
-		 * Skips an array that names no keyboard usage: the driver maps
-		 * only keyboard arrays, and the others (a system control list,
-		 * a vendor channel) report nothing it publishes.
+		 * An array that names no keyboard usage gives only the volume
+		 * buttons of a Consumer array; the others (a system control
+		 * list, a vendor channel) report nothing the driver publishes.
 		 */
 		keyboard_array = local_names_keyboard(&parser->local);
 		if (!keyboard_array) {
+			/* The Consumer array's fields, when it has a volume button. */
+			error = add_consumer_array(parser, report, bit_offset, flags, logical_max);
+			if (error != 0)
+				return error;
 			report->bit_count += bits;
 
 			/* Succeeded. */
@@ -2701,6 +2844,19 @@ drv_hid_report_decode(
 
 			/* Handles the code condition. */
 			code = keyboard_code((uint16_t)raw_local2);
+			if (code == KEY_RESERVED)
+				continue;
+			error = append_value(result, EV_KEY, code, 1);
+		} else if (field_local1->kind == HID_FIELD_CONSUMER_ARRAY) {
+			/* The usage the value names, from the start of the range. */
+			usage = field_local1->usage_minimum +
+				(uint32_t)(value_local3 - field_local1->logical_minimum);
+			if (usage < field_local1->usage_minimum ||
+			    usage > field_local1->usage_maximum)
+				continue;
+
+			/* Only a volume button holds a key. */
+			code = consumer_code((uint16_t)usage);
 			if (code == KEY_RESERVED)
 				continue;
 			error = append_value(result, EV_KEY, code, 1);
