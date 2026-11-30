@@ -65,6 +65,17 @@ struct vm_private_page_slab;
  */
 #define VM_REGION_INDEX_MAXIMUM		262144U
 
+/*
+ * The most pages a merge of two compatible neighbouring regions moves: two
+ * that both hold more are left apart.  A merge moves the pages of the one
+ * with fewer, and a program that flips the protection of a few pages in the
+ * middle of a large region flips them back and again soon after, so merging
+ * two large halves would move thousands of pages only for the next change
+ * to split them again.  The regions this leaves apart each hold more than
+ * this many pages, which bounds how many there can be.
+ */
+#define VM_REGION_MERGE_PAGES		256U
+
 /* The metadata slab lists and their locks (vmspace-metadata.c). */
 extern struct spinlock vm_page_slab_lock;
 extern struct vm_page_slab *vm_page_slabs;
@@ -91,9 +102,12 @@ struct vm_region **vmspace_region_link(struct vmspace *vm, uintptr_t address);
 void vmspace_region_index_add(struct vmspace *vm, struct vm_region *region);
 void vmspace_region_index_remove(struct vmspace *vm, struct vm_region *region);
 struct vm_page *vmspace_find_page(struct vm_region *region, uintptr_t address);
-void vmspace_region_page_index_insert(struct vm_region *region, struct vm_page *page);
-void vmspace_region_page_index_remove(struct vm_region *region, struct vm_page *page);
-int vmspace_region_page_index_rebuild(struct vm_region *region, int keep);
+void vmspace_region_page_link(struct vm_region *region, struct vm_page *page);
+void vmspace_region_page_unlink(struct vm_region *region, struct vm_page *page);
+int vmspace_region_page_linked(const struct vm_region *region, const struct vm_page *page);
+void vmspace_region_pages_move(struct vm_region *from, struct vm_region *to, uintptr_t start, uintptr_t end);
+void vmspace_region_pages_join(struct vm_region *into, struct vm_region *from);
+int vmspace_region_range_wired(struct vm_region *region, uintptr_t start, uintptr_t end);
 void vmspace_region_page_index_free(struct vm_region *region);
 int vmspace_find_free_range_bounded_locked(struct vmspace *vm, uintptr_t minimum, uintptr_t maximum, size_t size, size_t alignment, uintptr_t *mapped);
 int vmspace_find_free_range_locked(struct vmspace *vm, uintptr_t hint, size_t size, size_t alignment, uintptr_t *mapped);
