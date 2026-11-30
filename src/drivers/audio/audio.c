@@ -118,6 +118,12 @@ struct drv_audio_device {
 	struct cdev *dsp_node;
 	struct cdev *mixer_node;
 	unsigned online;
+	/*
+	 * The hardware went away (drv_audio_disconnect) while the device
+	 * stays registered for its open: every request fails with ENODEV and
+	 * poll reports a hangup, so the holder closes and unregister can go on.
+	 */
+	unsigned gone;
 	unsigned dsp_open;
 	unsigned playback_open;
 	unsigned capture_open;
@@ -184,6 +190,7 @@ static int audio_mixer_close(struct file *file);
 static int audio_mixer_ioctl(struct file *file, unsigned long command, uintptr_t argument);
 static int audio_mixer_enter(struct drv_audio_device *device);
 static void audio_mixer_leave(struct drv_audio_device *device);
+static int audio_gone(struct drv_audio_device *device);
 
 /*
  * Registers one audio function and publishes /dev/dspN and /dev/mixerN.
@@ -310,6 +317,54 @@ drv_audio_unregister(
 
 	/* Succeeded: the backend is no longer borrowed. */
 	return 0;
+}
+
+/*
+ * Tells the framework that the hardware went away (a USB device pulled
+ * out).  The nodes stay until drv_audio_unregister() succeeds, but from
+ * now on the stream and the volume fail with ENODEV, poll reports a
+ * hangup, and the waits for room or data end, so the program that holds
+ * /dev/dspN learns of it and closes.
+ */
+void
+drv_audio_disconnect(
+	struct drv_audio_device *device)
+{
+	unsigned long irq;
+
+	/* Ignores a missing handle. */
+	if (device == NULL)
+		return;
+
+	/* Marks the device gone and ends every wait on it. */
+	irq = spin_lock_irqsave(&device->lock);
+
+	device->gone = 1U;
+	waitq_wake_all(&device->waitq);
+
+	spin_unlock_irqrestore(&device->lock, irq);
+
+	/* Wakes the poll callers, which now see the hangup. */
+	poll_notify_object(device);
+}
+
+/* Tells whether the hardware went away. */
+static int
+audio_gone(
+	struct drv_audio_device *device)
+{
+	unsigned long irq;
+	unsigned gone;
+
+	/* Samples the flag under the device's lock. */
+	irq = spin_lock_irqsave(&device->lock);
+
+	gone = device->gone;
+
+	spin_unlock_irqrestore(&device->lock, irq);
+
+	/* Reports what it was. */
+	return gone != 0U;
 }
 
 /*
@@ -865,6 +920,10 @@ audio_stream_start(
 	unsigned long irq;
 	int error;
 
+	/* Hardware that went away is not started. */
+	if (audio_gone(device))
+		return ENODEV;
+
 	/* Gives the backend the ring and the current format. */
 	stream = &device->streams[capture];
 	error = device->ops->prepare(device->private_data,
@@ -1031,6 +1090,12 @@ audio_playback_drain(
 		if (stream->hardware >= target)
 			break;
 
+		/* Hardware that went away plays nothing more. */
+		if (device->gone != 0U) {
+			error = ENODEV;
+			break;
+		}
+
 		observed = waitq_sequence(&device->waitq);
 		error = waitq_sleep(&device->waitq, &device->lock, observed,
 		    deadline, flags);
@@ -1179,6 +1244,13 @@ audio_playback_write(
 	while (done < size) {
 		irq = spin_lock_irqsave(&device->lock);
 
+		/* Hardware that went away takes nothing more. */
+		if (device->gone != 0U) {
+			spin_unlock_irqrestore(&device->lock, irq);
+			error = ENODEV;
+			break;
+		}
+
 		audio_stream_sync_locked(device, AUDIO_PLAYBACK);
 		room = audio_playback_room_locked(device);
 
@@ -1313,6 +1385,13 @@ audio_capture_read(
 	done = 0;
 	while (done < size) {
 		irq = spin_lock_irqsave(&device->lock);
+
+		/* Hardware that went away records nothing more. */
+		if (device->gone != 0U) {
+			spin_unlock_irqrestore(&device->lock, irq);
+			error = ENODEV;
+			break;
+		}
 
 		audio_stream_sync_locked(device, AUDIO_CAPTURE);
 		available = audio_capture_available_locked(device);
@@ -1578,7 +1657,7 @@ audio_dsp_open(
 	error = 0;
 	irq = spin_lock_irqsave(&device->lock);
 
-	if (device->online == 0U) {
+	if (device->online == 0U || device->gone != 0U) {
 		error = ENODEV;
 	} else if (device->dsp_open != 0U) {
 		error = EBUSY;
@@ -1624,7 +1703,7 @@ audio_dsp_close(
 	if (device->playback_open != 0U) {
 		stream = &device->streams[AUDIO_PLAYBACK];
 		mutex_lock(&stream->lock);
-		if (stream->mapped == 0U)
+		if (stream->mapped == 0U && !audio_gone(device))
 			(void)audio_playback_drain(device, 1);
 		audio_stream_stop(device, AUDIO_PLAYBACK);
 		audio_stream_free(device, AUDIO_PLAYBACK);
@@ -1672,6 +1751,10 @@ audio_dsp_read(
 	if (device->capture_open == 0U)
 		return -EBADF;
 
+	/* Hardware that went away records nothing. */
+	if (audio_gone(device))
+		return -ENODEV;
+
 	/* Reads the blocking mode once for the whole request. */
 	nonblocking = 0;
 	if ((file_status_flags_get(file) & O_NONBLOCK) != 0)
@@ -1712,6 +1795,10 @@ audio_dsp_write(
 	if (device->playback_open == 0U)
 		return -EBADF;
 
+	/* Hardware that went away plays nothing. */
+	if (audio_gone(device))
+		return -ENODEV;
+
 	/* Reads the blocking mode once for the whole request. */
 	nonblocking = 0;
 	if ((file_status_flags_get(file) & O_NONBLOCK) != 0)
@@ -1749,8 +1836,12 @@ audio_dsp_ioctl(
 	uint32_t delay;
 	int error;
 
-	/* Dispatches on the request. */
+	/* Hardware that went away answers nothing. */
 	device = file->f_data;
+	if (audio_gone(device))
+		return ENODEV;
+
+	/* Dispatches on the request. */
 	switch (command) {
 	case KERN_AUDIO_GET_FORMAT:
 		irq = spin_lock_irqsave(&device->lock);
@@ -1882,6 +1973,13 @@ audio_dsp_poll(
 	poll_wait_object(device);
 	irq = spin_lock_irqsave(&device->lock);
 
+	/* Hardware that went away is a hangup, whatever was asked. */
+	if (device->gone != 0U) {
+		*revents = POLLHUP | POLLERR;
+		spin_unlock_irqrestore(&device->lock, irq);
+		return 0;
+	}
+
 	/*
 	 * A mapped direction is ready once its hardware position has moved
 	 * a fragment the caller has not yet asked about.
@@ -1945,8 +2043,12 @@ audio_dsp_mmap(
 	int busy;
 	int error;
 
-	/* The protection chooses the ring; the open must have that direction. */
+	/* Hardware that went away has no ring to map. */
 	device = file->f_data;
+	if (audio_gone(device))
+		return ENODEV;
+
+	/* The protection chooses the ring; the open must have that direction. */
 	if ((prot & KERN_PROT_WRITE) != 0) {
 		if (device->playback_open == 0U)
 			return EACCES;
@@ -2204,10 +2306,12 @@ audio_mixer_open(
 	irq = spin_lock_irqsave(&device->lock);
 
 	online = device->online;
+	if (device->gone != 0U)
+		online = 0U;
 
 	spin_unlock_irqrestore(&device->lock, irq);
 
-	/* Refuses a withdrawn device. */
+	/* Refuses a withdrawn device, or one whose hardware went away. */
 	if (online == 0U)
 		return ENODEV;
 
@@ -2325,7 +2429,7 @@ audio_mixer_enter(
 	error = 0;
 	irq = spin_lock_irqsave(&device->lock);
 
-	if (device->online == 0U)
+	if (device->online == 0U || device->gone != 0U)
 		error = ENODEV;
 	else
 		device->mixer_calls++;

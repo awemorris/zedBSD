@@ -223,6 +223,73 @@ audiod_device_switch_output(
 }
 
 /*
+ * Lets go of /dev/dspN after its hardware went away (poll's hangup, or a
+ * request refused with ENODEV): its playback and its capture close, and
+ * without the playback audiod goes on with its own clock at 48 kHz stereo
+ * until another device is chosen.  Returns 0, or ENOMEM when the clock's
+ * period buffers cannot be had.
+ */
+int
+audiod_device_lose(
+	struct audiod_device *device,
+	unsigned unit)
+{
+	struct audiod_client *client;
+	struct audiod_stream *stream;
+	uint32_t left;
+	uint32_t right;
+	uint32_t muted;
+	int output;
+	int input;
+	int error;
+
+	/* What audiod has of the unit. */
+	output = (int)unit == device->unit && device->dsp >= 0;
+	input = (int)unit == device->capture_unit && device->capture_dsp >= 0;
+
+	/* The capture first, which may share the playback's descriptor. */
+	if (input) {
+		if (device->capture_dsp != device->dsp)
+			(void)close(device->capture_dsp);
+		device->capture_dsp = -1;
+		device->capture_unit = -1;
+		device->capture = 0;
+		device->capture_started = 0;
+		device->capture_fill = 0U;
+	}
+	if (!output)
+		return 0;
+
+	/* The playback, keeping the volume in force for the next device. */
+	audiod_device_get_volume(device, &left, &right, &muted);
+	close_output_unit(device);
+	device->format = AUDIOD_FORMAT_S16_LE;
+	device->channels = 2;
+	device->rate = 48000;
+	device->fragment_bytes = 4096;
+	device->fragment_count = 8;
+	device->format_count = 0U;
+	device->written = 0;
+	device->consumed = 0;
+	device->frame_bytes = audiod_frame_bytes(device->format, device->channels);
+	device->period_frames = device->fragment_bytes / device->frame_bytes;
+	error = allocate_buffers(device);
+	if (error != 0)
+		return ENOMEM;
+	device->timer_next_ns = audiod_now_ns();
+	audiod_device_set_volume(device, left, right, muted);
+
+	/* The streams follow the clock's rate. */
+	for (client = audiod_clients; client != NULL; client = client->next) {
+		for (stream = client->streams; stream != NULL; stream = stream->next)
+			audiod_stream_rates(stream, device);
+	}
+
+	/* Succeeded: the unit is let go. */
+	return 0;
+}
+
+/*
  * Switches the active capture device to /dev/dspN.
  */
 int
@@ -391,16 +458,21 @@ audiod_device_fd(
 	return device->dsp;
 }
 
-/* Reports the separate capture descriptor to poll when capture uses another device, or -1. */
+/*
+ * Reports the separate capture descriptor to poll when capture uses another
+ * device, or -1: for what it recorded once it records, and before that for
+ * its hangup only, so that a device pulled out is let go of.
+ */
 int
 audiod_device_capture_fd(
 	const struct audiod_device *device,
 	short *events)
 {
-	if (device->capture_dsp < 0 || device->capture_dsp == device->dsp ||
-	    !device->capture_started)
+	if (device->capture_dsp < 0 || device->capture_dsp == device->dsp)
 		return -1;
-	*events = POLLIN;
+	*events = 0;
+	if (device->capture_started)
+		*events = POLLIN;
 	return device->capture_dsp;
 }
 

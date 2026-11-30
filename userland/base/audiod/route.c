@@ -764,20 +764,53 @@ route_refresh_dsp(
 		if (!present)
 			continue;
 
-		/* A new device: what it does.  Held by another program, it is looked at again next time. */
+		/*
+		 * A new device: what it does.  One held by another program, or
+		 * one whose hardware went away while its node stays, is looked
+		 * at again next time.
+		 */
 		error = audiod_device_probe(unit, &has_out, &has_in);
-		if (error == EBUSY)
+		if (error != 0)
 			continue;
-		if (error != 0) {
-			has_out = 0;
-			has_in = 0;
-		}
 		route_sync_dsp_endpoint(unit, 1U + unit * 2U, AUDIOD_KIND_SINK, AUDIOD_CLASS_SPEAKER, has_out);
 		route_sync_dsp_endpoint(unit, 2U + unit * 2U, AUDIOD_KIND_SOURCE, AUDIOD_CLASS_MIC, has_in);
 		dsp->probed = 1U;
 		dsp->rdev = status.st_rdev;
 		dsp->inode = status.st_ino;
 	}
+}
+
+/*
+ * Lets go of a /dev/dspN whose hardware went away while audiod had it open
+ * (a USB device pulled out), so that the kernel can withdraw it, and takes
+ * its endpoints away: the routes that used them move as for any endpoint
+ * lost.  Returns 0, or ENOMEM when audiod cannot go on without it.
+ */
+int
+audiod_route_device_lost(
+	int unit)
+{
+	int error;
+
+	/* No unit. */
+	if (unit < 0)
+		return 0;
+
+	/* Closed. */
+	error = audiod_device_lose(&audiod_device, (unsigned)unit);
+	if (error != 0)
+		return error;
+	fprintf(stderr, "audiod: /dev/dsp%d went away\n", unit);
+
+	/* Its endpoints, and the device looked at afresh when it is there again. */
+	if ((unsigned)unit < ROUTE_DSP_MAX) {
+		route_sync_dsp_endpoint((unsigned)unit, 1U + (unsigned)unit * 2U, AUDIOD_KIND_SINK, AUDIOD_CLASS_SPEAKER, 0);
+		route_sync_dsp_endpoint((unsigned)unit, 2U + (unsigned)unit * 2U, AUDIOD_KIND_SOURCE, AUDIOD_CLASS_MIC, 0);
+		route_dsps[unit].probed = 0U;
+	}
+
+	/* Succeeded. */
+	return 0;
 }
 
 /* Tells whether it is time to look at /dev/dspN again, and when the look after is. */

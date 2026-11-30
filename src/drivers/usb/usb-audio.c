@@ -202,6 +202,10 @@ usb_audio_detach(
 	if (audio == NULL)
 		return 0;
 
+	/* The program that holds /dev/dspN is told first, so that it closes and the unregister below can go on. */
+	if (audio->audio_dev != NULL)
+		drv_audio_disconnect(audio->audio_dev);
+
 	mutex_lock(&audio->mutex);
 	audio->disconnected = 1U;
 	p_err = usb_audio_stream_stop(&audio->playback);

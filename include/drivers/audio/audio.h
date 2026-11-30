@@ -80,6 +80,17 @@ int
 drv_audio_unregister(
 	struct drv_audio_device *device);
 
+/*
+ * Tells the framework that the hardware went away while the device may
+ * still be open: the stream and the volume fail with ENODEV and poll on
+ * /dev/dspN reports POLLHUP from now on, so its holder closes it and a
+ * later drv_audio_unregister() succeeds.  The backend stays borrowed
+ * until then, and its stop must accept hardware that is gone.
+ */
+void
+drv_audio_disconnect(
+	struct drv_audio_device *device);
+
 /* Reports from the interrupt handler that one fragment has completed. */
 void
 drv_audio_interrupt(
