@@ -156,6 +156,17 @@
 #define RTL_RECOVER_TELL_EVERY		10U
 
 /*
+ * The endpoints a recovery clears the halt of: only those whose transfer
+ * was refused as halted (EPIPE, which the USB core reports after a
+ * STALL).  Clearing an endpoint that is not halted would set the device's
+ * sequence back while the host controller's stays, and the transfers
+ * after it fail.
+ */
+#define RTL_HALT_RX			0x1U
+#define RTL_HALT_TX			0x2U
+#define RTL_HALT_INTERRUPT		0x4U
+
+/*
  * The frame overhead the device counts in its maximum receive size: the
  * Ethernet header with a VLAN tag, and the FCS.
  */
@@ -554,10 +565,12 @@ struct rtl_adapter {
 	 * Under the lock: recover_wanted is set when the transfers stopped for
 	 * good and cleared by a recovery that started the device again, or
 	 * when the interface is no longer wanted open; recover_tries counts
-	 * the recoveries since it was set.
+	 * the recoveries since it was set; recover_halts holds the endpoints
+	 * found halted (RTL_HALT_*) whose halt the next recovery clears.
 	 */
 	unsigned recover_wanted;
 	unsigned recover_tries;
+	unsigned recover_halts;
 
 	/*
 	 * Under the lock: the watch's view.  want_open is set by open and
@@ -824,10 +837,10 @@ static void rtl_link_update(struct rtl_adapter *adapter);
 static void rtl_worker(void *argument);
 static void rtl_worker_interrupt(struct rtl_adapter *adapter, int *link_check);
 static int rtl_watch(struct rtl_adapter *adapter);
-static int rtl_restart(struct rtl_adapter *adapter, int clear_halts);
+static int rtl_restart(struct rtl_adapter *adapter, unsigned halts);
 static void rtl_recover(struct rtl_adapter *adapter);
-static void rtl_request_recover(struct rtl_adapter *adapter);
-static void rtl_clear_halts(struct rtl_adapter *adapter);
+static void rtl_request_recover(struct rtl_adapter *adapter, unsigned halts);
+static void rtl_clear_halts(struct rtl_adapter *adapter, unsigned halts);
 static int rtl_start(struct rtl_adapter *adapter, struct net_device *device);
 static void rtl_request(struct rtl_adapter *adapter, unsigned work);
 static int rtl_worker_join(struct rtl_adapter *adapter);
@@ -3081,6 +3094,7 @@ rtl_rearm_interrupt(
 	unsigned waiting)
 {
 	unsigned long irq;
+	unsigned halts;
 	int retryable;
 	int error;
 
@@ -3111,7 +3125,10 @@ rtl_rearm_interrupt(
 			kern_logf("usb-rtl815x: link interrupt waits for resources (%d)\n", error);
 	} else {
 		kern_logf("usb-rtl815x: link interrupt not rearmed (%d); starting the device again\n", error);
-		rtl_request_recover(adapter);
+		halts = 0;
+		if (error == EPIPE)
+			halts = RTL_HALT_INTERRUPT;
+		rtl_request_recover(adapter, halts);
 	}
 }
 
@@ -3242,13 +3259,13 @@ rtl_watch(
 		return 0;
 
 	/* A device that still does not take what is sent is started again. */
-	(void)rtl_restart(adapter, 0);
+	(void)rtl_restart(adapter, 0U);
 	return 1;
 }
 
 /*
  * Starts the device of an interface the stack keeps open again, from the
- * worker: stops every transfer, clears the endpoints' halts when asked,
+ * worker: stops every transfer, clears the halts of the endpoints named,
  * then resets and enables the MAC and puts the transfers back on, as a
  * close and an open would.  An interface the stack closes meanwhile stays
  * closed; one that does not start again is left stopped, and the error
@@ -3257,7 +3274,7 @@ rtl_watch(
 static int
 rtl_restart(
 	struct rtl_adapter *adapter,
-	int clear_halts)
+	unsigned halts)
 {
 	struct net_device *device;
 	unsigned long irq;
@@ -3274,8 +3291,8 @@ rtl_restart(
 	}
 
 	/* With every transfer off the bus, a halted endpoint is cleared on both sides. */
-	if (clear_halts)
-		rtl_clear_halts(adapter);
+	if (halts != 0)
+		rtl_clear_halts(adapter, halts);
 
 	/*
 	 * Opens it again when the stack still wants it open.  The cancelled
@@ -3314,24 +3331,29 @@ rtl_restart(
 }
 
 /*
- * Clears the halt of each of the adapter's endpoints, with every transfer
+ * Clears the halt of each endpoint named (RTL_HALT_*), with every transfer
  * off the bus: the device's endpoint and the host controller's both start
- * again from the first data toggle.  A refusal is told and left; the
- * start that follows finds an endpoint still halted.
+ * again from the first sequence.  A refusal is told and left; the start
+ * that follows finds the endpoint still halted.
  */
 static void
 rtl_clear_halts(
-	struct rtl_adapter *adapter)
+	struct rtl_adapter *adapter,
+	unsigned halts)
 {
 	struct drv_usb_endpoint *endpoints[3];
 	unsigned index;
 	int error;
 
-	/* The receive, transmit and link interrupt endpoints. */
+	/* The receive, transmit and link interrupt endpoints, in the bits' order. */
 	endpoints[0] = adapter->bulk_in;
 	endpoints[1] = adapter->bulk_out;
 	endpoints[2] = adapter->interrupt_endpoint;
 	for (index = 0; index < 3U; index++) {
+		/* Only an endpoint found halted is cleared. */
+		if ((halts & (1U << index)) == 0)
+			continue;
+
 		/* Clears one endpoint's halt. */
 		error = drv_usb_endpoint_clear_halt(endpoints[index]);
 		if (error != 0)
@@ -3342,14 +3364,16 @@ rtl_clear_halts(
 /* Asks the worker to recover transfers that stopped for good (any context; it does not sleep). */
 static void
 rtl_request_recover(
-	struct rtl_adapter *adapter)
+	struct rtl_adapter *adapter,
+	unsigned halts)
 {
 	unsigned long irq;
 
-	/* Marks the recovery as wanted until one succeeds. */
+	/* Marks the recovery as wanted until one succeeds, with the endpoints found halted. */
 	irq = spin_lock_irqsave(&adapter->lock);
 
 	adapter->recover_wanted = 1;
+	adapter->recover_halts |= halts;
 
 	spin_unlock_irqrestore(&adapter->lock, irq);
 
@@ -3369,10 +3393,11 @@ rtl_recover(
 {
 	unsigned long irq;
 	unsigned tries;
+	unsigned halts;
 	int wanted;
 	int error;
 
-	/* Counts this try while the interface is still wanted open. */
+	/* Counts this try while the interface is still wanted open, and takes the halts to clear. */
 	irq = spin_lock_irqsave(&adapter->lock);
 
 	wanted = adapter->recover_wanted && adapter->want_open && adapter->ready;
@@ -3383,6 +3408,8 @@ rtl_recover(
 		adapter->recover_tries++;
 	}
 	tries = adapter->recover_tries;
+	halts = adapter->recover_halts;
+	adapter->recover_halts = 0;
 
 	spin_unlock_irqrestore(&adapter->lock, irq);
 
@@ -3394,10 +3421,14 @@ rtl_recover(
 	if (tries == 1U || tries % RTL_RECOVER_TELL_EVERY == 0U)
 		kern_logf("usb-rtl815x: %s recovering the transfers (try %u)\n", adapter->net_device->name, tries);
 
-	/* Starts the device again with the halts cleared; a failure is tried again later. */
-	error = rtl_restart(adapter, 1);
-	if (error != 0)
+	/* Starts the device again with the halts cleared; a failure is tried again later, halts and all. */
+	error = rtl_restart(adapter, halts);
+	if (error != 0) {
+		irq = spin_lock_irqsave(&adapter->lock);
+		adapter->recover_halts |= halts;
+		spin_unlock_irqrestore(&adapter->lock, irq);
 		return;
+	}
 
 	/* The recovery is over. */
 	irq = spin_lock_irqsave(&adapter->lock);
@@ -4212,7 +4243,7 @@ rtl_tx_pump(
 
 		/* A halted transmit endpoint takes nothing until the worker recovers it. */
 		if (error == EPIPE)
-			rtl_request_recover(adapter);
+			rtl_request_recover(adapter, RTL_HALT_TX);
 	}
 }
 
@@ -4587,6 +4618,7 @@ rtl_rearm(
 	struct rtl_adapter *adapter)
 {
 	unsigned long irq;
+	unsigned halts;
 	int retryable;
 	int stopping;
 	int quarantine;
@@ -4654,9 +4686,13 @@ rtl_rearm(
 		}
 	}
 
-	/* Transfers that stopped for good are recovered by the worker. */
-	if (quarantine)
-		rtl_request_recover(adapter);
+	/* Transfers that stopped for good are recovered by the worker, a halted endpoint cleared. */
+	if (quarantine) {
+		halts = 0;
+		if (error == EPIPE)
+			halts = RTL_HALT_RX;
+		rtl_request_recover(adapter, halts);
+	}
 
 	/* A retry is asked of the watch. */
 	if (retry)
