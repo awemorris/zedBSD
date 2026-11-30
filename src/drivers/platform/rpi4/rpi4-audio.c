@@ -6,7 +6,7 @@
  */
 
 /*
- * The Raspberry Pi 4's headphone jack (ws207-p002).
+ * The Raspberry Pi 4's headphone jack.
  *
  * PWM1 drives the jack's two channels on GPIO 40 and 41 (ALT0).  Its clock
  * is the 54 MHz oscillator halved by the clock manager, so a 48 kHz sample
@@ -20,7 +20,9 @@
  * converts the fragment the DMA has just entered and the one after it;
  * the next interrupt converts that one again with whatever was written
  * meanwhile, so the converted sound trails the samples by no more than the
- * interrupt latency.
+ * interrupt latency.  A duty word is the PWM's fixed wire encoding of one
+ * sample: the rate, the channels and each sample's value stay as written,
+ * and nothing is mixed, resampled or scaled.
  *
  * Playback only: the board has no microphone input.  No hardware volume:
  * audiod scales the samples.

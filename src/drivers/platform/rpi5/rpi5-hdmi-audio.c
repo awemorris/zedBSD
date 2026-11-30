@@ -33,6 +33,10 @@
  * 60958 subframes the driver converts from the core's ring: at each
  * fragment's interrupt the fragment the DMA has entered and the next one
  * are converted again, after the core has copied what the writer wrote.
+ * A subframe is the port's fixed wire encoding of one sample, the same
+ * 16-bit value with the framing and status bits the port needs; the rate
+ * and the channels stay as written, and nothing is mixed, resampled or
+ * scaled.
  *
  * A thread watches a running stream every 10 ms.  It checks, without
  * touching a port whose clocks may have stopped, that the port still takes
