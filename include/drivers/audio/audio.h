@@ -39,8 +39,17 @@ struct drv_audio_ops {
 	unsigned playback;
 	unsigned capture;
 
+	/*
+	 * The formats the hardware takes: formats for playback, and for
+	 * capture too unless capture_formats lists the capture's own.  A
+	 * direction that has a format only in the other channel count (a USB
+	 * microphone that records mono beside stereo playback) is converted by
+	 * the framework, so an open sees one format for both directions.
+	 */
 	const struct audio_format *formats;
 	unsigned format_count;
+	const struct audio_format *capture_formats;
+	unsigned capture_format_count;
 
 	int (*prepare)(void *private_data, int capture,
 		       const struct audio_format *format,
@@ -78,6 +87,17 @@ drv_audio_register(
  */
 int
 drv_audio_unregister(
+	struct drv_audio_device *device);
+
+/*
+ * Tells the framework that the hardware went away while the device may
+ * still be open: the stream and the volume fail with ENODEV and poll on
+ * /dev/dspN reports POLLHUP from now on, so its holder closes it and a
+ * later drv_audio_unregister() succeeds.  The backend stays borrowed
+ * until then, and its stop must accept hardware that is gone.
+ */
+void
+drv_audio_disconnect(
 	struct drv_audio_device *device);
 
 /* Reports from the interrupt handler that one fragment has completed. */

@@ -45,6 +45,12 @@
 /* The ring alignment, which covers the HDA 128-byte buffer rule and VM page size. */
 #define AUDIO_RING_ALIGNMENT		4096U
 
+/*
+ * The bytes converted at a time between the open's channels and the
+ * hardware's: whole frames of every format (1 to 8 bytes, and 3 and 6).
+ */
+#define AUDIO_CONVERT_BYTES		192U
+
 /* The longest a final close waits for written sound to play. */
 #define AUDIO_CLOSE_DRAIN_MS		2000U
 
@@ -118,6 +124,12 @@ struct drv_audio_device {
 	struct cdev *dsp_node;
 	struct cdev *mixer_node;
 	unsigned online;
+	/*
+	 * The hardware went away (drv_audio_disconnect) while the device
+	 * stays registered for its open: every request fails with ENODEV and
+	 * poll reports a hangup, so the holder closes and unregister can go on.
+	 */
+	unsigned gone;
 	unsigned dsp_open;
 	unsigned playback_open;
 	unsigned capture_open;
@@ -146,6 +158,18 @@ static int audio_ops_validate(const struct drv_audio_ops *ops);
 static int audio_format_valid(const struct audio_format *format);
 static uint32_t audio_bytes_per_frame(const struct audio_format *format);
 static uint64_t audio_align_up(uint64_t value, uint32_t unit);
+static void audio_direction_formats(const struct drv_audio_device *device, int capture, const struct audio_format **formats, unsigned *count);
+static int audio_formats_hold(const struct audio_format *formats, unsigned count, const struct audio_format *format);
+static int audio_hardware_format(const struct drv_audio_device *device, int capture, const struct audio_format *format, struct audio_format *hardware);
+static uint32_t audio_hardware_frame(const struct drv_audio_device *device, int capture);
+static int audio_converted(const struct drv_audio_device *device, int capture);
+static uint64_t audio_to_open(const struct drv_audio_device *device, int capture, uint64_t bytes);
+static struct audio_format audio_open_format(const struct drv_audio_device *device, unsigned playback, unsigned capture);
+static int32_t audio_sample_get(uint32_t encoding, const uint8_t *sample);
+static void audio_sample_put(uint32_t encoding, uint8_t *sample, int32_t value);
+static void audio_frames_convert(uint32_t encoding, const uint8_t *source, uint32_t source_channels, uint8_t *target, uint32_t target_channels, uint32_t frames);
+static void audio_ring_put(struct drv_audio_device *device, uint64_t total, const uint8_t *source, uint32_t frames);
+static void audio_ring_get(struct drv_audio_device *device, uint64_t total, uint8_t *destination, uint32_t frames);
 static int audio_number_reserve(struct drv_audio_device *device);
 static void audio_number_release(struct drv_audio_device *device);
 static int audio_publish_node(struct drv_audio_device *device, int mixer);
@@ -184,6 +208,7 @@ static int audio_mixer_close(struct file *file);
 static int audio_mixer_ioctl(struct file *file, unsigned long command, uintptr_t argument);
 static int audio_mixer_enter(struct drv_audio_device *device);
 static void audio_mixer_leave(struct drv_audio_device *device);
+static int audio_gone(struct drv_audio_device *device);
 
 /*
  * Registers one audio function and publishes /dev/dspN and /dev/mixerN.
@@ -313,6 +338,54 @@ drv_audio_unregister(
 }
 
 /*
+ * Tells the framework that the hardware went away (a USB device pulled
+ * out).  The nodes stay until drv_audio_unregister() succeeds, but from
+ * now on the stream and the volume fail with ENODEV, poll reports a
+ * hangup, and the waits for room or data end, so the program that holds
+ * /dev/dspN learns of it and closes.
+ */
+void
+drv_audio_disconnect(
+	struct drv_audio_device *device)
+{
+	unsigned long irq;
+
+	/* Ignores a missing handle. */
+	if (device == NULL)
+		return;
+
+	/* Marks the device gone and ends every wait on it. */
+	irq = spin_lock_irqsave(&device->lock);
+
+	device->gone = 1U;
+	waitq_wake_all(&device->waitq);
+
+	spin_unlock_irqrestore(&device->lock, irq);
+
+	/* Wakes the poll callers, which now see the hangup. */
+	poll_notify_object(device);
+}
+
+/* Tells whether the hardware went away. */
+static int
+audio_gone(
+	struct drv_audio_device *device)
+{
+	unsigned long irq;
+	unsigned gone;
+
+	/* Samples the flag under the device's lock. */
+	irq = spin_lock_irqsave(&device->lock);
+
+	gone = device->gone;
+
+	spin_unlock_irqrestore(&device->lock, irq);
+
+	/* Reports what it was. */
+	return gone != 0U;
+}
+
+/*
  * Accounts one completed fragment reported by the interrupt handler.
  *
  * The consumed playback range is cleared to silence so that the hardware
@@ -436,6 +509,15 @@ audio_ops_validate(
 			return EINVAL;
 	}
 
+	/* The capture's own list, when there is one, too. */
+	if (ops->capture_formats == NULL && ops->capture_format_count != 0U)
+		return EINVAL;
+	for (index = 0; index < ops->capture_format_count; index++) {
+		valid = audio_format_valid(&ops->capture_formats[index]);
+		if (valid == 0)
+			return EINVAL;
+	}
+
 	/* Succeeded: the backend can be registered. */
 	return 0;
 }
@@ -485,6 +567,266 @@ audio_bytes_per_frame(
 
 	/* A 16-bit sample takes two bytes per channel. */
 	return 2U * format->channels;
+}
+
+/* Reports the formats one direction of the hardware takes. */
+static void
+audio_direction_formats(
+	const struct drv_audio_device *device,
+	int capture,
+	const struct audio_format **formats,
+	unsigned *count)
+{
+	/* The capture's own list, when the backend gives one. */
+	if (capture != 0 && device->ops->capture_formats != NULL &&
+	    device->ops->capture_format_count != 0U) {
+		*formats = device->ops->capture_formats;
+		*count = device->ops->capture_format_count;
+		return;
+	}
+
+	/* Otherwise the list both directions share. */
+	*formats = device->ops->formats;
+	*count = device->ops->format_count;
+}
+
+/* Asks whether a list holds a format exactly. */
+static int
+audio_formats_hold(
+	const struct audio_format *formats,
+	unsigned count,
+	const struct audio_format *format)
+{
+	unsigned index;
+
+	/* Each listed format. */
+	for (index = 0; index < count; index++) {
+		if (formats[index].format == format->format &&
+		    formats[index].channels == format->channels &&
+		    formats[index].rate == format->rate)
+			return 1;
+	}
+
+	/* Not listed. */
+	return 0;
+}
+
+/*
+ * Finds the format one direction runs the hardware at for an open's
+ * format: the same, or else the same encoding and rate in the other
+ * channel count, between which the framework converts (as FreeBSD's
+ * sound(4) feeders do).  Returns ENOTSUP when the direction has neither.
+ */
+static int
+audio_hardware_format(
+	const struct drv_audio_device *device,
+	int capture,
+	const struct audio_format *format,
+	struct audio_format *hardware)
+{
+	const struct audio_format *formats;
+	unsigned count;
+
+	/* The format itself. */
+	audio_direction_formats(device, capture, &formats, &count);
+	*hardware = *format;
+	hardware->reserved = 0U;
+	if (audio_formats_hold(formats, count, hardware))
+		return 0;
+
+	/* The other of mono and stereo. */
+	hardware->channels = format->channels == 1U ? 2U : 1U;
+	if (audio_formats_hold(formats, count, hardware))
+		return 0;
+
+	/* Neither. */
+	*hardware = *format;
+	return ENOTSUP;
+}
+
+/* Reports the bytes of one frame in a direction's ring (the open's frame when it runs unconverted). */
+static uint32_t
+audio_hardware_frame(
+	const struct drv_audio_device *device,
+	int capture)
+{
+	struct audio_format hardware;
+
+	/* The hardware's format for the open's. */
+	(void)audio_hardware_format(device, capture, &device->format, &hardware);
+
+	/* Succeeded: its frame. */
+	return audio_bytes_per_frame(&hardware);
+}
+
+/* Asks whether a direction converts between the open's channels and the hardware's. */
+static int
+audio_converted(
+	const struct drv_audio_device *device,
+	int capture)
+{
+	struct audio_format hardware;
+
+	/* The hardware's format for the open's. */
+	(void)audio_hardware_format(device, capture, &device->format, &hardware);
+
+	/* Converted when the channels differ. */
+	return hardware.channels != device->format.channels;
+}
+
+/* Expresses bytes of a direction's ring as the bytes of the open's format they stand for. */
+static uint64_t
+audio_to_open(
+	const struct drv_audio_device *device,
+	int capture,
+	uint64_t bytes)
+{
+	uint32_t hardware_frame;
+
+	/* The same frames in the open's format. */
+	hardware_frame = audio_hardware_frame(device, capture);
+	return bytes / hardware_frame * audio_bytes_per_frame(&device->format);
+}
+
+/*
+ * Chooses the format an open starts at: the first listed format that every
+ * direction it takes runs, converted or not, or the first format at all.
+ */
+static struct audio_format
+audio_open_format(
+	const struct drv_audio_device *device,
+	unsigned playback,
+	unsigned capture)
+{
+	const struct audio_format *formats;
+	struct audio_format hardware;
+	unsigned count;
+	unsigned list;
+	unsigned index;
+	int fits;
+
+	/* The playback's list, then the capture's. */
+	for (list = 0; list < 2U; list++) {
+		audio_direction_formats(device, (int)list, &formats, &count);
+		for (index = 0; index < count; index++) {
+			fits = 1;
+			if (playback != 0U &&
+			    audio_hardware_format(device, AUDIO_PLAYBACK, &formats[index], &hardware) != 0)
+				fits = 0;
+			if (capture != 0U &&
+			    audio_hardware_format(device, AUDIO_CAPTURE, &formats[index], &hardware) != 0)
+				fits = 0;
+			if (fits)
+				return formats[index];
+		}
+	}
+
+	/* None fits both: the first. */
+	return device->ops->formats[0];
+}
+
+/* Reads one sample of an encoding as a signed value. */
+static int32_t
+audio_sample_get(
+	uint32_t encoding,
+	const uint8_t *sample)
+{
+	uint32_t word;
+
+	/* Unsigned 8 bits, centred on 128. */
+	if (encoding == KERN_AUDIO_FORMAT_U8)
+		return (int32_t)sample[0] - 128;
+
+	/* 16 bits. */
+	if (encoding == KERN_AUDIO_FORMAT_S16_LE)
+		return (int16_t)((uint16_t)sample[0] | (uint16_t)sample[1] << 8);
+
+	/* 24 bits in three bytes, sign-extended. */
+	if (encoding == KERN_AUDIO_FORMAT_S24_3LE) {
+		word = (uint32_t)sample[0] << 8 | (uint32_t)sample[1] << 16 | (uint32_t)sample[2] << 24;
+		return (int32_t)word >> 8;
+	}
+
+	/* 32 bits, and 24 bits in the low bytes of 32, sign-extended. */
+	word = (uint32_t)sample[0] | (uint32_t)sample[1] << 8 |
+	    (uint32_t)sample[2] << 16 | (uint32_t)sample[3] << 24;
+	if (encoding == KERN_AUDIO_FORMAT_S24_LE)
+		return (int32_t)(word << 8) >> 8;
+	return (int32_t)word;
+}
+
+/* Writes one sample of an encoding from a signed value. */
+static void
+audio_sample_put(
+	uint32_t encoding,
+	uint8_t *sample,
+	int32_t value)
+{
+	uint32_t word;
+
+	/* Unsigned 8 bits, centred on 128. */
+	if (encoding == KERN_AUDIO_FORMAT_U8) {
+		sample[0] = (uint8_t)(value + 128);
+		return;
+	}
+
+	/* The low bytes of the value, as many as the encoding has. */
+	word = (uint32_t)value;
+	sample[0] = (uint8_t)word;
+	sample[1] = (uint8_t)(word >> 8);
+	if (encoding == KERN_AUDIO_FORMAT_S16_LE)
+		return;
+	sample[2] = (uint8_t)(word >> 16);
+	if (encoding == KERN_AUDIO_FORMAT_S24_3LE)
+		return;
+	sample[3] = (uint8_t)(word >> 24);
+}
+
+/*
+ * Converts whole frames between one and two channels: a mono sample goes
+ * to both sides, and a stereo pair becomes the mean of the two.  Frames of
+ * the same channels are copied as they are.
+ */
+static void
+audio_frames_convert(
+	uint32_t encoding,
+	const uint8_t *source,
+	uint32_t source_channels,
+	uint8_t *target,
+	uint32_t target_channels,
+	uint32_t frames)
+{
+	struct audio_format mono;
+	uint32_t sample_bytes;
+	uint32_t frame;
+	int64_t sum;
+
+	/* The bytes of one sample. */
+	mono.format = encoding;
+	mono.channels = 1U;
+	mono.rate = 1U;
+	mono.reserved = 0U;
+	sample_bytes = audio_bytes_per_frame(&mono);
+
+	/* The same channels: a copy. */
+	if (source_channels == target_channels) {
+		kern_memcpy(target, source, (size_t)frames * sample_bytes * source_channels);
+		return;
+	}
+
+	/* Each frame. */
+	for (frame = 0; frame < frames; frame++) {
+		if (source_channels == 1U) {
+			kern_memcpy(target, source, sample_bytes);
+			kern_memcpy(target + sample_bytes, source, sample_bytes);
+		} else {
+			sum = (int64_t)audio_sample_get(encoding, source) +
+			    audio_sample_get(encoding, source + sample_bytes);
+			audio_sample_put(encoding, target, (int32_t)(sum / 2));
+		}
+		source += sample_bytes * source_channels;
+		target += sample_bytes * target_channels;
+	}
 }
 
 /*
@@ -724,8 +1066,8 @@ audio_stream_sync_locked(
 	if (stream->mapped != 0U)
 		return;
 
-	/* A moved position must stay on a frame boundary. */
-	bytes_per_frame = audio_bytes_per_frame(&device->format);
+	/* A moved position must stay on a frame boundary of the ring. */
+	bytes_per_frame = audio_hardware_frame(device, capture);
 
 	/*
 	 * Playback: when the hardware reaches the write position the ring is
@@ -783,7 +1125,7 @@ audio_playback_room_locked(
 
 	/* Reports the room rounded down to whole frames. */
 	room = (uint32_t)(limit - stream->application);
-	room -= room % audio_bytes_per_frame(&device->format);
+	room -= room % audio_hardware_frame(device, AUDIO_PLAYBACK);
 	return room;
 }
 
@@ -800,7 +1142,7 @@ audio_capture_available_locked(
 	available = (uint32_t)(stream->hardware - stream->application);
 
 	/* Reports the data rounded down to whole frames. */
-	available -= available % audio_bytes_per_frame(&device->format);
+	available -= available % audio_hardware_frame(device, AUDIO_CAPTURE);
 	return available;
 }
 
@@ -862,14 +1204,24 @@ audio_stream_start(
 	int capture)
 {
 	struct audio_stream *stream;
+	struct audio_format hardware;
 	unsigned long irq;
 	int error;
 
-	/* Gives the backend the ring and the current format. */
+	/* Hardware that went away is not started. */
+	if (audio_gone(device))
+		return ENODEV;
+
+	/* The hardware's format for the open's: the same, or the other of mono and stereo. */
+	error = audio_hardware_format(device, capture, &device->format, &hardware);
+	if (error != 0)
+		return error;
+
+	/* Gives the backend the ring and that format. */
 	stream = &device->streams[capture];
 	error = device->ops->prepare(device->private_data,
 	    capture,
-	    &device->format,
+	    &hardware,
 	    &stream->buffer,
 	    AUDIO_FRAGMENT_BYTES,
 	    AUDIO_FRAGMENT_COUNT);
@@ -1011,7 +1363,7 @@ audio_playback_drain(
 		flags = 0;
 	} else {
 		byte_rate = device->format.rate *
-			audio_bytes_per_frame(&device->format);
+			audio_hardware_frame(device, AUDIO_PLAYBACK);
 		milliseconds = ((uint32_t)pending +
 		    AUDIO_DRAIN_TAIL_FRAGMENTS * AUDIO_FRAGMENT_BYTES) * 1000U / byte_rate;
 		milliseconds += AUDIO_DRAIN_MARGIN_MS;
@@ -1030,6 +1382,12 @@ audio_playback_drain(
 		audio_stream_sync_locked(device, AUDIO_PLAYBACK);
 		if (stream->hardware >= target)
 			break;
+
+		/* Hardware that went away plays nothing more. */
+		if (device->gone != 0U) {
+			error = ENODEV;
+			break;
+		}
 
 		observed = waitq_sequence(&device->waitq);
 		error = waitq_sleep(&device->waitq, &device->lock, observed,
@@ -1112,6 +1470,90 @@ audio_ring_copy_out(
 		kern_memcpy((uint8_t *)destination + first, ring, bytes - first);
 }
 
+/*
+ * Puts whole frames of the open's format into the playback ring at a total
+ * position of the ring, in the hardware's channels.
+ */
+static void
+audio_ring_put(
+	struct drv_audio_device *device,
+	uint64_t total,
+	const uint8_t *source,
+	uint32_t frames)
+{
+	struct audio_stream *stream;
+	struct audio_format hardware;
+	uint8_t converted[AUDIO_CONVERT_BYTES];
+	uint32_t open_frame;
+	uint32_t hardware_frame;
+	uint32_t count;
+
+	/* The same channels go straight in. */
+	stream = &device->streams[AUDIO_PLAYBACK];
+	open_frame = audio_bytes_per_frame(&device->format);
+	(void)audio_hardware_format(device, AUDIO_PLAYBACK, &device->format, &hardware);
+	hardware_frame = audio_bytes_per_frame(&hardware);
+	if (hardware.channels == device->format.channels) {
+		audio_ring_copy_in(stream, total, source, frames * open_frame);
+		return;
+	}
+
+	/* Others a few frames at a time. */
+	while (frames > 0U) {
+		count = AUDIO_CONVERT_BYTES / hardware_frame;
+		if (count > frames)
+			count = frames;
+		audio_frames_convert(device->format.format, source, device->format.channels,
+		    converted, hardware.channels, count);
+		audio_ring_copy_in(stream, total, converted, count * hardware_frame);
+		total += (uint64_t)count * hardware_frame;
+		source += count * open_frame;
+		frames -= count;
+	}
+}
+
+/*
+ * Gets whole frames of the open's format out of the capture ring at a total
+ * position of the ring, from the hardware's channels.
+ */
+static void
+audio_ring_get(
+	struct drv_audio_device *device,
+	uint64_t total,
+	uint8_t *destination,
+	uint32_t frames)
+{
+	struct audio_stream *stream;
+	struct audio_format hardware;
+	uint8_t converted[AUDIO_CONVERT_BYTES];
+	uint32_t open_frame;
+	uint32_t hardware_frame;
+	uint32_t count;
+
+	/* The same channels come straight out. */
+	stream = &device->streams[AUDIO_CAPTURE];
+	open_frame = audio_bytes_per_frame(&device->format);
+	(void)audio_hardware_format(device, AUDIO_CAPTURE, &device->format, &hardware);
+	hardware_frame = audio_bytes_per_frame(&hardware);
+	if (hardware.channels == device->format.channels) {
+		audio_ring_copy_out(stream, total, destination, frames * open_frame);
+		return;
+	}
+
+	/* Others a few frames at a time. */
+	while (frames > 0U) {
+		count = AUDIO_CONVERT_BYTES / hardware_frame;
+		if (count > frames)
+			count = frames;
+		audio_ring_copy_out(stream, total, converted, count * hardware_frame);
+		audio_frames_convert(device->format.format, converted, hardware.channels,
+		    destination, device->format.channels, count);
+		total += (uint64_t)count * hardware_frame;
+		destination += count * open_frame;
+		frames -= count;
+	}
+}
+
 /* Silences the ring bytes of a range of total positions no longer needed. */
 static void
 audio_ring_clear(
@@ -1157,7 +1599,9 @@ audio_playback_write(
 	uint64_t observed;
 	uint64_t start_total;
 	uint32_t bytes_per_frame;
+	uint32_t hardware_frame;
 	uint32_t room;
+	uint32_t frames;
 	uint32_t chunk;
 	size_t done;
 	int start_needed;
@@ -1169,6 +1613,9 @@ audio_playback_write(
 	if (size % bytes_per_frame != 0)
 		return -EINVAL;
 
+	/* The ring holds the hardware's frames, which may have the other channel count. */
+	hardware_frame = audio_hardware_frame(device, AUDIO_PLAYBACK);
+
 	/* Allocates the ring on the first write of this open. */
 	error = audio_stream_allocate(device, AUDIO_PLAYBACK);
 	if (error != 0)
@@ -1178,6 +1625,13 @@ audio_playback_write(
 	done = 0;
 	while (done < size) {
 		irq = spin_lock_irqsave(&device->lock);
+
+		/* Hardware that went away takes nothing more. */
+		if (device->gone != 0U) {
+			spin_unlock_irqrestore(&device->lock, irq);
+			error = ENODEV;
+			break;
+		}
 
 		audio_stream_sync_locked(device, AUDIO_PLAYBACK);
 		room = audio_playback_room_locked(device);
@@ -1212,16 +1666,17 @@ audio_playback_write(
 			continue;
 		}
 
-		chunk = room;
-		if (chunk > size - done)
-			chunk = (uint32_t)(size - done);
+		frames = room / hardware_frame;
+		if (frames > (size - done) / bytes_per_frame)
+			frames = (uint32_t)((size - done) / bytes_per_frame);
+		chunk = frames * hardware_frame;
 
 		start_total = stream->application;
 
 		spin_unlock_irqrestore(&device->lock, irq);
 
 		/* Copies the chunk into room nothing else touches. */
-		audio_ring_copy_in(stream, start_total, source + done, chunk);
+		audio_ring_put(device, start_total, source + done, frames);
 
 		/*
 		 * Publishes the chunk.  If an underrun moved the write position
@@ -1242,7 +1697,7 @@ audio_playback_write(
 
 		spin_unlock_irqrestore(&device->lock, irq);
 
-		done += chunk;
+		done += (size_t)frames * bytes_per_frame;
 
 		/* Starts playback once half the ring is filled. */
 		if (start_needed != 0) {
@@ -1286,7 +1741,9 @@ audio_capture_read(
 	uint64_t observed;
 	uint64_t start_total;
 	uint32_t bytes_per_frame;
+	uint32_t hardware_frame;
 	uint32_t available;
+	uint32_t frames;
 	uint32_t chunk;
 	size_t done;
 	int error;
@@ -1296,6 +1753,9 @@ audio_capture_read(
 	bytes_per_frame = audio_bytes_per_frame(&device->format);
 	if (size % bytes_per_frame != 0)
 		return -EINVAL;
+
+	/* The ring holds the hardware's frames, which may have the other channel count. */
+	hardware_frame = audio_hardware_frame(device, AUDIO_CAPTURE);
 
 	/* Allocates the ring on the first read of this open. */
 	error = audio_stream_allocate(device, AUDIO_CAPTURE);
@@ -1313,6 +1773,13 @@ audio_capture_read(
 	done = 0;
 	while (done < size) {
 		irq = spin_lock_irqsave(&device->lock);
+
+		/* Hardware that went away records nothing more. */
+		if (device->gone != 0U) {
+			spin_unlock_irqrestore(&device->lock, irq);
+			error = ENODEV;
+			break;
+		}
 
 		audio_stream_sync_locked(device, AUDIO_CAPTURE);
 		available = audio_capture_available_locked(device);
@@ -1333,16 +1800,17 @@ audio_capture_read(
 			continue;
 		}
 
-		chunk = available;
-		if (chunk > size - done)
-			chunk = (uint32_t)(size - done);
+		frames = available / hardware_frame;
+		if (frames > (size - done) / bytes_per_frame)
+			frames = (uint32_t)((size - done) / bytes_per_frame);
+		chunk = frames * hardware_frame;
 
 		start_total = stream->application;
 
 		spin_unlock_irqrestore(&device->lock, irq);
 
 		/* Copies the chunk while the hardware keeps writing elsewhere. */
-		audio_ring_copy_out(stream, start_total, destination + done, chunk);
+		audio_ring_get(device, start_total, destination + done, frames);
 
 		/* Keeps the chunk only if no overrun moved the reader during the copy. */
 		irq = spin_lock_irqsave(&device->lock);
@@ -1357,7 +1825,7 @@ audio_capture_read(
 
 		spin_unlock_irqrestore(&device->lock, irq);
 
-		done += chunk;
+		done += (size_t)frames * bytes_per_frame;
 	}
 
 	/* Reports the bytes delivered even when a later wait ended early. */
@@ -1384,6 +1852,8 @@ audio_space_get(
 	struct audio_stream *stream;
 	struct audio_space space;
 	unsigned long irq;
+	uint32_t bytes;
+	uint64_t transferred;
 	int error;
 
 	/* Samples the direction's position and counters. */
@@ -1393,19 +1863,21 @@ audio_space_get(
 
 	audio_stream_sync_locked(device, capture);
 	if (capture != 0)
-		space.bytes = audio_capture_available_locked(device);
+		bytes = audio_capture_available_locked(device);
 	else
-		space.bytes = audio_playback_room_locked(device);
+		bytes = audio_playback_room_locked(device);
 
-	space.transferred = stream->transferred_before + stream->hardware;
+	transferred = stream->transferred_before + stream->hardware;
 	space.underruns = stream->underruns;
 	space.overruns = stream->overruns;
 
 	spin_unlock_irqrestore(&device->lock, irq);
 
-	/* Expresses the bytes in whole fragments as well. */
-	space.fragment_bytes = AUDIO_FRAGMENT_BYTES;
-	space.fragments = space.bytes / AUDIO_FRAGMENT_BYTES;
+	/* The ring's bytes as the open's format counts them, and in whole fragments as well. */
+	space.bytes = (uint32_t)audio_to_open(device, capture, bytes);
+	space.transferred = audio_to_open(device, capture, transferred);
+	space.fragment_bytes = (uint32_t)audio_to_open(device, capture, AUDIO_FRAGMENT_BYTES);
+	space.fragments = bytes / AUDIO_FRAGMENT_BYTES;
 
 	/* Publishes the snapshot. */
 	error = copyout(&space, argument, sizeof(space));
@@ -1417,7 +1889,9 @@ audio_space_get(
 }
 
 /*
- * Accepts a format only when the hardware lists exactly that format.
+ * Accepts a format only when each direction of the open runs the hardware
+ * at it, or at the same encoding and rate in the other channel count,
+ * which the framework converts.
  *
  * On a mismatch the current format is returned with EINVAL, so the caller
  * sees what stays in effect.  A direction holding data refuses the change.
@@ -1429,10 +1903,10 @@ audio_format_set(
 {
 	struct audio_format requested;
 	struct audio_format current;
+	struct audio_format hardware;
 	struct audio_stream *playback;
 	struct audio_stream *capture;
 	unsigned long irq;
-	unsigned index;
 	int matched;
 	int busy;
 	int error;
@@ -1442,18 +1916,14 @@ audio_format_set(
 	if (error != 0)
 		return error;
 
-	/* Looks for an exact match in the backend's list. */
-	matched = 0;
-	for (index = 0; index < device->ops->format_count; index++) {
-		current = device->ops->formats[index];
-		if (current.format == requested.format &&
-		    current.channels == requested.channels &&
-		    current.rate == requested.rate &&
-		    requested.reserved == 0U) {
-			matched = 1;
-			break;
-		}
-	}
+	/* A format the framework can frame, which each direction of the open runs. */
+	matched = audio_format_valid(&requested);
+	if (matched && device->playback_open != 0U &&
+	    audio_hardware_format(device, AUDIO_PLAYBACK, &requested, &hardware) != 0)
+		matched = 0;
+	if (matched && device->capture_open != 0U &&
+	    audio_hardware_format(device, AUDIO_CAPTURE, &requested, &hardware) != 0)
+		matched = 0;
 
 	/* Holds both directions still while the format changes. */
 	playback = &device->streams[AUDIO_PLAYBACK];
@@ -1578,7 +2048,7 @@ audio_dsp_open(
 	error = 0;
 	irq = spin_lock_irqsave(&device->lock);
 
-	if (device->online == 0U) {
+	if (device->online == 0U || device->gone != 0U) {
 		error = ENODEV;
 	} else if (device->dsp_open != 0U) {
 		error = EBUSY;
@@ -1586,7 +2056,7 @@ audio_dsp_open(
 		device->dsp_open = 1U;
 		device->playback_open = playback;
 		device->capture_open = capture;
-		device->format = device->ops->formats[0];
+		device->format = audio_open_format(device, playback, capture);
 		device->streams[AUDIO_PLAYBACK].transferred_before = 0;
 		device->streams[AUDIO_PLAYBACK].underruns = 0;
 		device->streams[AUDIO_PLAYBACK].overruns = 0;
@@ -1624,7 +2094,7 @@ audio_dsp_close(
 	if (device->playback_open != 0U) {
 		stream = &device->streams[AUDIO_PLAYBACK];
 		mutex_lock(&stream->lock);
-		if (stream->mapped == 0U)
+		if (stream->mapped == 0U && !audio_gone(device))
 			(void)audio_playback_drain(device, 1);
 		audio_stream_stop(device, AUDIO_PLAYBACK);
 		audio_stream_free(device, AUDIO_PLAYBACK);
@@ -1672,6 +2142,10 @@ audio_dsp_read(
 	if (device->capture_open == 0U)
 		return -EBADF;
 
+	/* Hardware that went away records nothing. */
+	if (audio_gone(device))
+		return -ENODEV;
+
 	/* Reads the blocking mode once for the whole request. */
 	nonblocking = 0;
 	if ((file_status_flags_get(file) & O_NONBLOCK) != 0)
@@ -1712,6 +2186,10 @@ audio_dsp_write(
 	if (device->playback_open == 0U)
 		return -EBADF;
 
+	/* Hardware that went away plays nothing. */
+	if (audio_gone(device))
+		return -ENODEV;
+
 	/* Reads the blocking mode once for the whole request. */
 	nonblocking = 0;
 	if ((file_status_flags_get(file) & O_NONBLOCK) != 0)
@@ -1749,8 +2227,12 @@ audio_dsp_ioctl(
 	uint32_t delay;
 	int error;
 
-	/* Dispatches on the request. */
+	/* Hardware that went away answers nothing. */
 	device = file->f_data;
+	if (audio_gone(device))
+		return ENODEV;
+
+	/* Dispatches on the request. */
 	switch (command) {
 	case KERN_AUDIO_GET_FORMAT:
 		irq = spin_lock_irqsave(&device->lock);
@@ -1770,7 +2252,10 @@ audio_dsp_ioctl(
 		info.bytes_per_frame = audio_bytes_per_frame(&device->format);
 		spin_unlock_irqrestore(&device->lock, irq);
 
-		info.fragment_bytes = AUDIO_FRAGMENT_BYTES;
+		/* A fragment of the ring as the open's format counts it (playback's, when the open plays). */
+		info.fragment_bytes = (uint32_t)audio_to_open(device,
+		    device->playback_open != 0U ? AUDIO_PLAYBACK : AUDIO_CAPTURE,
+		    AUDIO_FRAGMENT_BYTES);
 		info.fragment_count = AUDIO_FRAGMENT_COUNT;
 		error = copyout(&info, argument, sizeof(info));
 		break;
@@ -1824,6 +2309,7 @@ audio_dsp_ioctl(
 			delay = (uint32_t)(stream->application - stream->hardware);
 		spin_unlock_irqrestore(&device->lock, irq);
 
+		delay = (uint32_t)audio_to_open(device, AUDIO_PLAYBACK, delay);
 		error = copyout(&delay, argument, sizeof(delay));
 		break;
 
@@ -1881,6 +2367,13 @@ audio_dsp_poll(
 	device = file->f_data;
 	poll_wait_object(device);
 	irq = spin_lock_irqsave(&device->lock);
+
+	/* Hardware that went away is a hangup, whatever was asked. */
+	if (device->gone != 0U) {
+		*revents = POLLHUP | POLLERR;
+		spin_unlock_irqrestore(&device->lock, irq);
+		return 0;
+	}
 
 	/*
 	 * A mapped direction is ready once its hardware position has moved
@@ -1945,8 +2438,12 @@ audio_dsp_mmap(
 	int busy;
 	int error;
 
-	/* The protection chooses the ring; the open must have that direction. */
+	/* Hardware that went away has no ring to map. */
 	device = file->f_data;
+	if (audio_gone(device))
+		return ENODEV;
+
+	/* The protection chooses the ring; the open must have that direction. */
 	if ((prot & KERN_PROT_WRITE) != 0) {
 		if (device->playback_open == 0U)
 			return EACCES;
@@ -1958,6 +2455,10 @@ audio_dsp_mmap(
 		capture = AUDIO_CAPTURE;
 		maximum = KERN_PROT_READ;
 	}
+
+	/* A ring the framework converts holds the hardware's channels, not the open's: it is read and written only. */
+	if (audio_converted(device, capture))
+		return EINVAL;
 
 	/* Refuses a range that is not whole pages from the start of the ring. */
 	if (offset != 0 || bytes == 0 || bytes > AUDIO_RING_BYTES ||
@@ -2204,10 +2705,12 @@ audio_mixer_open(
 	irq = spin_lock_irqsave(&device->lock);
 
 	online = device->online;
+	if (device->gone != 0U)
+		online = 0U;
 
 	spin_unlock_irqrestore(&device->lock, irq);
 
-	/* Refuses a withdrawn device. */
+	/* Refuses a withdrawn device, or one whose hardware went away. */
 	if (online == 0U)
 		return ENODEV;
 
@@ -2325,7 +2828,7 @@ audio_mixer_enter(
 	error = 0;
 	irq = spin_lock_irqsave(&device->lock);
 
-	if (device->online == 0U)
+	if (device->online == 0U || device->gone != 0U)
 		error = ENODEV;
 	else
 		device->mixer_calls++;

@@ -189,6 +189,7 @@ void audiod_route_stream_started(struct audiod_stream *stream);
 int audiod_route_volume_get(uint32_t *left, uint32_t *right, uint32_t *muted);
 int audiod_route_volume_set(uint32_t left, uint32_t right, uint32_t muted);
 void audiod_route_send_volume(struct audiod_client *client);
+int audiod_route_device_lost(int unit);
 
 /* mix.c */
 uint32_t audiod_frame_bytes(uint32_t format, uint32_t channels);
@@ -202,6 +203,7 @@ int audiod_device_open(struct audiod_device *device);
 int audiod_device_probe(unsigned unit, int *has_output, int *has_input);
 int audiod_device_switch_output(struct audiod_device *device, unsigned unit);
 int audiod_device_switch_input(struct audiod_device *device, unsigned unit);
+int audiod_device_lose(struct audiod_device *device, unsigned unit);
 int audiod_device_set_format(struct audiod_device *device, uint32_t format, uint32_t channels, uint32_t rate);
 int audiod_device_fd(const struct audiod_device *device, short *events);
 int audiod_device_capture_fd(const struct audiod_device *device, short *events);

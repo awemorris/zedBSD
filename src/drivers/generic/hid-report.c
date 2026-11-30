@@ -54,7 +54,16 @@
 #define HID_INPUT_CONSTANT		0x01U
 #define HID_INPUT_VARIABLE		0x02U
 #define HID_INPUT_RELATIVE		0x04U
-#define HID_INPUT_SUPPORTED_FLAGS	0x07U
+#define HID_INPUT_NULL_STATE		0x40U
+#define HID_INPUT_BUFFERED_BYTES	0x100U
+
+/*
+ * The bits an Input item defines (HID 1.11, 6.2.2.5): Constant, Variable,
+ * Relative, Wrap, Non Linear, No Preferred, Null State and Buffered Bytes.
+ * Wrap, Non Linear and No Preferred tell how the values behave and change
+ * nothing of how they are read; bit 7 is reserved for Input.
+ */
+#define HID_INPUT_SUPPORTED_FLAGS	0x17fU
 
 #define HID_USAGE_PAGE_GENERIC_DESKTOP	0x01U
 #define HID_USAGE_PAGE_KEYBOARD		0x07U
@@ -129,7 +138,8 @@ struct hid_report_field {
 	uint8_t report_id;
 	uint8_t bit_size;
 	uint8_t kind;
-	uint8_t reserved;
+	/* A value outside the logical range means no value (Null State), not a broken report. */
+	uint8_t null_state;
 };
 
 struct hid_report_description {
@@ -306,6 +316,7 @@ static int logical_maximum(const struct hid_global_state *global, int32_t *resul
 static int logical_range_fits_field(int32_t minimum, int32_t maximum, uint32_t bit_size);
 static int add_field(struct hid_parser *parser, struct hid_report_description *report, uint32_t bit_offset, uint32_t usage_minimum, uint32_t usage_maximum, int32_t logical_minimum, int32_t logical_maximum, uint16_t type, uint16_t code, uint8_t bit_size, uint8_t kind);
 static int add_keyboard_array_capabilities(struct hid_report_layout *layout, uint32_t minimum, uint32_t maximum);
+static void field_null_state(struct hid_report_layout *layout, uint32_t input_flags);
 static int parse_input(struct hid_parser *parser, uint32_t flags);
 static void close_collection(struct hid_parser *parser);
 static void application_begin(struct hid_parser *parser);
@@ -1109,6 +1120,19 @@ add_field(
 	return 0;
 }
 
+/* Marks the field just added as one whose values outside its logical range mean no value. */
+static void
+field_null_state(
+	struct hid_report_layout *layout,
+	uint32_t input_flags)
+{
+	/* The item's Null State flag, on its newest field. */
+	if (layout->field_count == 0U)
+		return;
+	layout->fields[layout->field_count - 1U].null_state =
+		(uint8_t)((input_flags & HID_INPUT_NULL_STATE) != 0U);
+}
+
 /* Records every key an array field of a keyboard can report. */
 static int
 add_keyboard_array_capabilities(
@@ -1243,8 +1267,8 @@ parse_input(
 		return 0;
 	}
 
-	/* Checks the active flags. */
-	if ((flags & HID_INPUT_CONSTANT) != 0) {
+	/* A constant field, or a stream of bytes, reports nothing the driver publishes. */
+	if ((flags & (HID_INPUT_CONSTANT | HID_INPUT_BUFFERED_BYTES)) != 0) {
 		report->bit_count += bits;
 
 		/* Succeeded. */
@@ -1349,6 +1373,7 @@ parse_input(
 				HID_FIELD_KEYBOARD_ARRAY);
 			if (error != 0)
 				return error;
+			field_null_state(layout, flags);
 		}
 
 		goto advance;
@@ -1394,6 +1419,7 @@ parse_input(
 		/* Reports any other refusal of the field. */
 		if (error != 0)
 			return error;
+		field_null_state(layout, flags);
 
 		/* Gives an absolute axis the resolution its physical size implies. */
 		if (type == EV_ABS) {
@@ -2480,9 +2506,9 @@ decode_field_value(
 		value = (int32_t)raw;
 	}
 
-	/* Validates the current value. */
+	/* A value outside the range is no value for a Null State field, and a broken report otherwise. */
 	if (value < field->logical_minimum || value > field->logical_maximum)
-		return EINVAL;
+		return field->null_state ? ENOENT : EINVAL;
 	*raw_result = raw;
 	*value_result = value;
 	/* Succeeded. */
@@ -2616,6 +2642,8 @@ drv_hid_report_decode(
 		/* Checks the operation status. */
 		error = decode_field_value(field_local, data, payload_length,
 					   &raw_local, &value_local);
+		if (error == ENOENT)
+			continue;
 		if (error != 0)
 			return error;
 
@@ -2651,6 +2679,8 @@ drv_hid_report_decode(
 		/* Checks the operation status. */
 		error = decode_field_value(field_local1, data, payload_length,
 					   &raw_local2, &value_local3);
+		if (error == ENOENT)
+			continue;
 		if (error != 0)
 			return error;
 

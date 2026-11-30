@@ -131,6 +131,7 @@ main(
 	int capture_fd;
 	int timeout;
 	int route_timeout;
+	int lost_error;
 
 	/* A client that goes away must not end audiod with SIGPIPE. */
 	signal(SIGPIPE, SIG_IGN);
@@ -192,6 +193,21 @@ main(
 		if (poll(fds, count, timeout) < 0 &&
 		    errno != EINTR)
 			return 1;
+
+		/* A device whose hardware went away (pulled out) is let go of first. */
+		lost_error = 0;
+		if (device_slot >= 0 && (fds[device_slot].revents & (POLLHUP | POLLERR)) != 0) {
+			fds[device_slot].revents = 0;
+			lost_error = audiod_route_device_lost(audiod_device.unit);
+		}
+		if (lost_error == 0 && capture_slot >= 0 && (fds[capture_slot].revents & (POLLHUP | POLLERR)) != 0) {
+			fds[capture_slot].revents = 0;
+			lost_error = audiod_route_device_lost(audiod_device.capture_unit);
+		}
+		if (lost_error != 0) {
+			fprintf(stderr, "audiod: cannot allocate the device buffers\n");
+			return 1;
+		}
 
 		/* The device first, so that a client's new request sees current positions. */
 		audiod_device_service(&audiod_device,
