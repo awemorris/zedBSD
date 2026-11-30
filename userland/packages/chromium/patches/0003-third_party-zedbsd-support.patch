@@ -35944,6 +35944,84 @@
      "//third_party/rust/chromium_crates_io/vendor/libc-v0_2/src/vxworks/aarch64.rs",
      "//third_party/rust/chromium_crates_io/vendor/libc-v0_2/src/vxworks/arm.rs",
      "//third_party/rust/chromium_crates_io/vendor/libc-v0_2/src/vxworks/mod.rs",
+--- a/third_party/skia/include/gpu/ganesh/vk/GrVkTypes.h
++++ b/third_party/skia/include/gpu/ganesh/vk/GrVkTypes.h
+@@ -31,6 +31,9 @@
+     skgpu::Protected                  fProtected = skgpu::Protected::kNo;
+     skgpu::VulkanYcbcrConversionInfo  fYcbcrConversionInfo;
+     VkSharingMode                     fSharingMode = VK_SHARING_MODE_EXCLUSIVE;
++    // A plane of a multi-planar image sampled as an image of fFormat through a
++    // view of this aspect (VK_IMAGE_ASPECT_PLANE_n_BIT); 0 for the image itself.
++    VkImageAspectFlags                fPlaneAspect = 0;
+ #ifdef SK_BUILD_FOR_ANDROID_FRAMEWORK
+     bool                              fPartOfSwapchainOrAndroidWindow = false;
+ #endif
+@@ -46,7 +49,8 @@
+                      fCurrentQueueFamily == that.fCurrentQueueFamily &&
+                      fProtected == that.fProtected &&
+                      fYcbcrConversionInfo == that.fYcbcrConversionInfo &&
+-                     fSharingMode == that.fSharingMode;
++                     fSharingMode == that.fSharingMode &&
++                     fPlaneAspect == that.fPlaneAspect;
+ #ifdef SK_BUILD_FOR_ANDROID_FRAMEWORK
+         equal = equal && (fPartOfSwapchainOrAndroidWindow == that.fPartOfSwapchainOrAndroidWindow);
+ #endif
+--- a/third_party/skia/src/gpu/ganesh/vk/GrVkImage.cpp
++++ b/third_party/skia/src/gpu/ganesh/vk/GrVkImage.cpp
+@@ -118,7 +118,8 @@
+         SkToBool(attachmentUsages & GrAttachment::UsageFlags::kColorAttachment)) {
+         // Attachments can only have a mip level of 1
+         *framebufferView = GrVkImageView::Make(
+-                gpu, info.fImage, info.fFormat, viewType, 1, info.fYcbcrConversionInfo);
++                gpu, info.fImage, info.fFormat, viewType, 1, info.fYcbcrConversionInfo,
++                info.fPlaneAspect);
+         if (!*framebufferView) {
+             return false;
+         }
+@@ -130,7 +131,8 @@
+                                            info.fFormat,
+                                            viewType,
+                                            info.fLevelCount,
+-                                           info.fYcbcrConversionInfo);
++                                           info.fYcbcrConversionInfo,
++                                           info.fPlaneAspect);
+         if (!*textureView) {
+             return false;
+         }
+--- a/third_party/skia/src/gpu/ganesh/vk/GrVkImageView.cpp
++++ b/third_party/skia/src/gpu/ganesh/vk/GrVkImageView.cpp
+@@ -19,7 +19,8 @@
+                                                VkFormat format,
+                                                Type viewType,
+                                                uint32_t miplevels,
+-                                               const skgpu::VulkanYcbcrConversionInfo& ycbcrInfo) {
++                                               const skgpu::VulkanYcbcrConversionInfo& ycbcrInfo,
++                                               VkImageAspectFlags planeAspect) {
+     void* pNext = nullptr;
+     VkSamplerYcbcrConversionInfo conversionInfo;
+     GrVkSamplerYcbcrConversion* ycbcrConversion = nullptr;
+@@ -56,6 +57,9 @@
+     };
+     if (kStencil_Type == viewType) {
+         viewInfo.subresourceRange.aspectMask = VK_IMAGE_ASPECT_STENCIL_BIT;
++    } else if (planeAspect != 0) {
++        // One plane of a multi-planar image, seen in the plane's own format.
++        viewInfo.subresourceRange.aspectMask = planeAspect;
+     }
+ 
+     VkResult err;
+--- a/third_party/skia/src/gpu/ganesh/vk/GrVkImageView.h
++++ b/third_party/skia/src/gpu/ganesh/vk/GrVkImageView.h
+@@ -35,7 +35,8 @@
+                                            VkFormat format,
+                                            Type viewType,
+                                            uint32_t miplevels,
+-                                           const skgpu::VulkanYcbcrConversionInfo& ycbcrInfo);
++                                           const skgpu::VulkanYcbcrConversionInfo& ycbcrInfo,
++                                           VkImageAspectFlags planeAspect = 0);
+ 
+     VkImageView imageView() const { return fImageView; }
+ 
 --- a/third_party/skia/src/ports/SkFontMgr_custom.cpp
 +++ b/third_party/skia/src/ports/SkFontMgr_custom.cpp
 @@ -135,7 +135,11 @@

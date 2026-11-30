@@ -53,7 +53,7 @@
  GLOzone* HeadlessSurfaceFactory::GetGLOzone(
 --- /dev/null
 +++ b/ui/ozone/platform/keiland/BUILD.gn
-@@ -0,0 +1,65 @@
+@@ -0,0 +1,67 @@
 +# Copyright 2026 The Chromium Authors and zedBSD Authors
 +# Use of this source code is governed by a BSD-style license that can be
 +# found in the LICENSE file.
@@ -71,6 +71,8 @@
 +    "client_native_pixmap_factory_keiland.h",
 +    "keiland_event_reader.cc",
 +    "keiland_event_reader.h",
++    "keiland_native_pixmap.cc",
++    "keiland_native_pixmap.h",
 +    "keiland_screen.cc",
 +    "keiland_screen.h",
 +    "keiland_surface_factory.cc",
@@ -401,6 +403,155 @@
 +
 +#endif  // UI_OZONE_PLATFORM_KEILAND_KEILAND_EVENT_READER_H_
 --- /dev/null
++++ b/ui/ozone/platform/keiland/keiland_native_pixmap.cc
+@@ -0,0 +1,88 @@
++// Copyright 2026 The Chromium Authors and zedBSD Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "ui/ozone/platform/keiland/keiland_native_pixmap.h"
++
++#include <utility>
++
++#include "base/check_op.h"
++#include "ui/gfx/gpu_fence_handle.h"
++
++namespace ui {
++
++KeilandNativePixmap::KeilandNativePixmap(const gfx::Size& size,
++                                         viz::SharedImageFormat format,
++                                         gfx::NativePixmapHandle handle)
++    : size_(size), format_(format), handle_(std::move(handle)) {}
++
++KeilandNativePixmap::~KeilandNativePixmap() = default;
++
++bool KeilandNativePixmap::AreDmaBufFdsValid() const {
++  if (handle_.planes.empty()) {
++    return false;
++  }
++  for (const auto& plane : handle_.planes) {
++    if (!plane.fd.is_valid()) {
++      return false;
++    }
++  }
++  return true;
++}
++
++int KeilandNativePixmap::GetDmaBufFd(size_t plane) const {
++  CHECK_LT(plane, handle_.planes.size());
++  return handle_.planes[plane].fd.get();
++}
++
++uint32_t KeilandNativePixmap::GetDmaBufPitch(size_t plane) const {
++  CHECK_LT(plane, handle_.planes.size());
++  return handle_.planes[plane].stride;
++}
++
++size_t KeilandNativePixmap::GetDmaBufOffset(size_t plane) const {
++  CHECK_LT(plane, handle_.planes.size());
++  return handle_.planes[plane].offset;
++}
++
++size_t KeilandNativePixmap::GetDmaBufPlaneSize(size_t plane) const {
++  CHECK_LT(plane, handle_.planes.size());
++  return handle_.planes[plane].size;
++}
++
++size_t KeilandNativePixmap::GetNumberOfPlanes() const {
++  return handle_.planes.size();
++}
++
++bool KeilandNativePixmap::SupportsZeroCopyWebGPUImport() const {
++  return false;
++}
++
++viz::SharedImageFormat KeilandNativePixmap::GetSharedImageFormat() const {
++  return format_;
++}
++
++uint64_t KeilandNativePixmap::GetFormatModifier() const {
++  return handle_.modifier;
++}
++
++gfx::Size KeilandNativePixmap::GetBufferSize() const {
++  return size_;
++}
++
++uint32_t KeilandNativePixmap::GetUniqueId() const {
++  return 0;
++}
++
++bool KeilandNativePixmap::ScheduleOverlayPlane(
++    gfx::AcceleratedWidget widget,
++    const gfx::OverlayPlaneData& overlay_plane_data,
++    gfx::GpuFenceHandle acquire_fence) {
++  return false;
++}
++
++gfx::NativePixmapHandle KeilandNativePixmap::ExportHandle() const {
++  return gfx::CloneHandleForIPC(handle_);
++}
++
++}  // namespace ui
+--- /dev/null
++++ b/ui/ozone/platform/keiland/keiland_native_pixmap.h
+@@ -0,0 +1,55 @@
++// Copyright 2026 The Chromium Authors and zedBSD Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef UI_OZONE_PLATFORM_KEILAND_KEILAND_NATIVE_PIXMAP_H_
++#define UI_OZONE_PLATFORM_KEILAND_KEILAND_NATIVE_PIXMAP_H_
++
++#include "components/viz/common/resources/shared_image_format.h"
++#include "ui/gfx/geometry/size.h"
++#include "ui/gfx/native_pixmap.h"
++#include "ui/gfx/native_pixmap_handle.h"
++
++namespace ui {
++
++// A buffer another process made and sent as a handle (a decoder's picture in
++// GPU memory): the GPU imports it through Vulkan
++// (VulkanImplementationKeiland), so the pixmap only keeps the handle.  It is
++// never mapped and never scanned out.
++class KeilandNativePixmap : public gfx::NativePixmap {
++ public:
++  KeilandNativePixmap(const gfx::Size& size,
++                      viz::SharedImageFormat format,
++                      gfx::NativePixmapHandle handle);
++
++  KeilandNativePixmap(const KeilandNativePixmap&) = delete;
++  KeilandNativePixmap& operator=(const KeilandNativePixmap&) = delete;
++
++  // gfx::NativePixmap:
++  bool AreDmaBufFdsValid() const override;
++  int GetDmaBufFd(size_t plane) const override;
++  uint32_t GetDmaBufPitch(size_t plane) const override;
++  size_t GetDmaBufOffset(size_t plane) const override;
++  size_t GetDmaBufPlaneSize(size_t plane) const override;
++  size_t GetNumberOfPlanes() const override;
++  bool SupportsZeroCopyWebGPUImport() const override;
++  viz::SharedImageFormat GetSharedImageFormat() const override;
++  uint64_t GetFormatModifier() const override;
++  gfx::Size GetBufferSize() const override;
++  uint32_t GetUniqueId() const override;
++  bool ScheduleOverlayPlane(gfx::AcceleratedWidget widget,
++                            const gfx::OverlayPlaneData& overlay_plane_data,
++                            gfx::GpuFenceHandle acquire_fence) override;
++  gfx::NativePixmapHandle ExportHandle() const override;
++
++ private:
++  ~KeilandNativePixmap() override;
++
++  const gfx::Size size_;
++  const viz::SharedImageFormat format_;
++  const gfx::NativePixmapHandle handle_;
++};
++
++}  // namespace ui
++
++#endif  // UI_OZONE_PLATFORM_KEILAND_KEILAND_NATIVE_PIXMAP_H_
+--- /dev/null
 +++ b/ui/ozone/platform/keiland/keiland_screen.cc
 @@ -0,0 +1,176 @@
 +// Copyright 2026 The Chromium Authors and zedBSD Authors
@@ -633,7 +784,7 @@
 +#endif  // UI_OZONE_PLATFORM_KEILAND_KEILAND_SCREEN_H_
 --- /dev/null
 +++ b/ui/ozone/platform/keiland/keiland_surface_factory.cc
-@@ -0,0 +1,177 @@
+@@ -0,0 +1,207 @@
 +// Copyright 2026 The Chromium Authors and zedBSD Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -654,6 +805,7 @@
 +#include "ui/gl/gl_surface_egl.h"
 +#include "ui/ozone/common/egl_util.h"
 +#include "ui/ozone/common/gl_ozone_egl.h"
++#include "ui/ozone/platform/keiland/keiland_native_pixmap.h"
 +#include "ui/ozone/platform/keiland/keiland_window_manager.h"
 +#include "ui/ozone/public/surface_ozone_canvas.h"
 +
@@ -810,10 +962,39 @@
 +  return std::make_unique<KeilandCanvasSurface>(manager_, widget);
 +}
 +
++bool KeilandSurfaceFactory::CanCreateNativePixmapForFormat(
++    viz::SharedImageFormat format) {
++  // Only a decoder's NV12 picture, imported; nothing is allocated here.
++  return format == viz::MultiPlaneFormat::kNV12;
++}
++
++scoped_refptr<gfx::NativePixmap>
++KeilandSurfaceFactory::CreateNativePixmapFromHandle(
++    gfx::AcceleratedWidget widget,
++    gfx::Size size,
++    viz::SharedImageFormat format,
++    gfx::NativePixmapHandle handle) {
++  // The planes of one Vulkan memory of a picture the decoder keeps.
++  if (format != viz::MultiPlaneFormat::kNV12 || handle.planes.size() != 2 ||
++      (handle.modifier & ~gfx::NativePixmapHandle::kZedBsdMemoryTypeMask) !=
++          gfx::NativePixmapHandle::kZedBsdVulkanOpaqueModifier) {
++    LOG(ERROR) << "keiland: a native pixmap of " << format.ToString()
++               << " with " << handle.planes.size() << " planes is not "
++               << "a decoder's picture";
++    return nullptr;
++  }
++  auto pixmap = base::MakeRefCounted<KeilandNativePixmap>(size, format,
++                                                          std::move(handle));
++  if (!pixmap->AreDmaBufFdsValid()) {
++    return nullptr;
++  }
++  return pixmap;
++}
++
 +}  // namespace ui
 --- /dev/null
 +++ b/ui/ozone/platform/keiland/keiland_surface_factory.h
-@@ -0,0 +1,49 @@
+@@ -0,0 +1,55 @@
 +// Copyright 2026 The Chromium Authors and zedBSD Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -854,6 +1035,12 @@
 +#endif  // BUILDFLAG(ENABLE_VULKAN)
 +  std::unique_ptr<SurfaceOzoneCanvas> CreateCanvasForWidget(
 +      gfx::AcceleratedWidget widget) override;
++  bool CanCreateNativePixmapForFormat(viz::SharedImageFormat format) override;
++  scoped_refptr<gfx::NativePixmap> CreateNativePixmapFromHandle(
++      gfx::AcceleratedWidget widget,
++      gfx::Size size,
++      viz::SharedImageFormat format,
++      gfx::NativePixmapHandle handle) override;
 +
 + private:
 +  raw_ptr<KeilandWindowManager> manager_;
@@ -2316,7 +2503,7 @@
 +#endif  // UI_OZONE_PLATFORM_KEILAND_KEILAND_WINDOW_MANAGER_H_
 --- /dev/null
 +++ b/ui/ozone/platform/keiland/ozone_platform_keiland.cc
-@@ -0,0 +1,149 @@
+@@ -0,0 +1,160 @@
 +// Copyright 2026 The Chromium Authors and zedBSD Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -2410,6 +2597,17 @@
 +    return std::make_unique<InputMethodMinimal>(ime_key_event_dispatcher);
 +  }
 +
++  const PlatformRuntimeProperties& GetPlatformRuntimeProperties() override {
++    // A decoder's pictures in GPU memory are imported as native pixmaps
++    // (KeilandSurfaceFactory::CreateNativePixmapFromHandle).
++    static const OzonePlatform::PlatformRuntimeProperties properties = [] {
++      OzonePlatform::PlatformRuntimeProperties value;
++      value.supports_native_pixmaps = true;
++      return value;
++    }();
++    return properties;
++  }
++
 +#if BUILDFLAG(IS_LINUX)
 +  const PlatformProperties& GetPlatformProperties() override {
 +    static base::NoDestructor<OzonePlatform::PlatformProperties> properties;
@@ -2488,7 +2686,7 @@
 +#endif  // UI_OZONE_PLATFORM_KEILAND_OZONE_PLATFORM_KEILAND_H_
 --- /dev/null
 +++ b/ui/ozone/platform/keiland/vulkan_implementation_keiland.cc
-@@ -0,0 +1,167 @@
+@@ -0,0 +1,173 @@
 +// Copyright 2026 The Chromium Authors and zedBSD Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -2504,11 +2702,13 @@
 +#include "base/files/file_path.h"
 +#include "base/logging.h"
 +#include "base/notimplemented.h"
++#include "gpu/vulkan/vulkan_device_queue.h"
 +#include "gpu/vulkan/vulkan_function_pointers.h"
 +#include "gpu/vulkan/vulkan_image.h"
 +#include "gpu/vulkan/vulkan_instance.h"
 +#include "gpu/vulkan/vulkan_surface.h"
 +#include "ui/gfx/gpu_fence.h"
++#include "ui/gfx/extension_set.h"
 +#include "ui/gfx/gpu_memory_buffer_handle.h"
 +#include "ui/ozone/platform/keiland/keiland_window_manager.h"
 +
@@ -2641,7 +2841,11 @@
 +bool VulkanImplementationKeiland::CanImportGpuMemoryBuffer(
 +    gpu::VulkanDeviceQueue* device_queue,
 +    gfx::GpuMemoryBufferType memory_buffer_type) {
-+  return false;
++  // A decoder's pictures (OPAQUE_FD memory), imported a plane at a time by
++  // gpu::VulkanImage::CreateZedBsdPlane.
++  return memory_buffer_type == gfx::NATIVE_PIXMAP && device_queue &&
++         gfx::HasExtension(device_queue->enabled_extensions(),
++                           VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME);
 +}
 +
 +std::unique_ptr<gpu::VulkanImage>

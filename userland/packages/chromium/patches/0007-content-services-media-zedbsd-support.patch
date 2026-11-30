@@ -488,6 +488,22 @@
    return ui::kKeybindingPlatformLinux;
  #elif BUILDFLAG(IS_DESKTOP_ANDROID)
    // For now, we use linux keybindings on desktop android.
+--- a/gpu/command_buffer/common/shared_image_capabilities.h
++++ b/gpu/command_buffer/common/shared_image_capabilities.h
+@@ -46,6 +46,13 @@
+ #if BUILDFLAG(IS_WIN)
+   bool shared_image_swap_chain = false;
+ #endif
++
++#if BUILDFLAG(IS_ZEDBSD)
++  // The service imports a zedBSD decoder's NV12 pictures in GPU memory
++  // (native pixmaps of gfx::NativePixmapHandle::kZedBsdVulkanOpaqueModifier)
++  // for the display compositor.
++  bool supports_zedbsd_video_import = false;
++#endif
+ };
+ 
+ }  // namespace gpu
 --- a/gpu/command_buffer/service/shared_image/angle_vulkan_image_backing.cc
 +++ b/gpu/command_buffer/service/shared_image/angle_vulkan_image_backing.cc
 @@ -280,8 +280,10 @@
@@ -514,6 +530,108 @@
    NOTREACHED() << "Cannot get single plane from GPU memory buffer";
  #else
    DCHECK(native_pixmap_handle.modifier == 0);
+@@ -357,6 +357,19 @@
+       // formats where we fail to get proper GpuMemoryBufferHandle.
+       SCOPED_CRASH_KEY_STRING32("ozone image backing", "debug label",
+                                 debug_label());
++#if BUILDFLAG(IS_ZEDBSD)
++      // A zedBSD decoder's picture is one tiled image: each plane is the
++      // whole image over its own import, sampled through a plane view.
++      gfx::NativePixmapHandle pixmap_handle = pixmap_->ExportHandle();
++      for (int i = 0; i < format().NumberOfPlanes(); i++) {
++        auto vulkan_image = VulkanImage::CreateZedBsdPlane(
++            device_queue, pixmap_handle, size(), static_cast<size_t>(i));
++        if (!vulkan_image) {
++          return nullptr;
++        }
++        vulkan_images.push_back(std::move(vulkan_image));
++      }
++#else
+       // For multi-planar SharedImages, we create a VkImage per plane. We
+       // also need to pass the correct plane when creating the VulkanImage.
+       for (int i = 0; i < format().NumberOfPlanes(); i++) {
+@@ -373,6 +386,7 @@
+         }
+         vulkan_images.push_back(std::move(vulkan_image));
+       }
++#endif  // BUILDFLAG(IS_ZEDBSD)
+     }
+ 
+     return std::make_unique<SkiaVkOzoneImageRepresentation>(
+--- a/gpu/command_buffer/service/shared_image/ozone_image_backing_factory.cc
++++ b/gpu/command_buffer/service/shared_image/ozone_image_backing_factory.cc
+@@ -248,6 +248,12 @@
+   if (gmb_type != gfx::EMPTY_BUFFER && gmb_type != gfx::NATIVE_PIXMAP) {
+     return false;
+   }
++#if BUILDFLAG(IS_ZEDBSD)
++  // zedBSD allocates no native pixmaps; it imports a decoder's pictures.
++  if (gmb_type != gfx::NATIVE_PIXMAP) {
++    return false;
++  }
++#endif
+ 
+   if (usage.Has(SHARED_IMAGE_USAGE_CPU_WRITE_ONLY) &&
+       gmb_type != gfx::NATIVE_PIXMAP) {
+--- a/gpu/command_buffer/service/shared_image/shared_image_factory.cc
++++ b/gpu/command_buffer/service/shared_image/shared_image_factory.cc
+@@ -91,6 +91,11 @@
+ #include "gpu/vulkan/vulkan_implementation.h"
+ #endif  // BUILDFLAG(IS_FUCHSIA)
+ 
++#if BUILDFLAG(IS_ZEDBSD) && BUILDFLAG(ENABLE_VULKAN)
++#include "gpu/vulkan/vulkan_device_queue.h"
++#include "gpu/vulkan/vulkan_implementation.h"
++#endif
++
+ #if BUILDFLAG(IS_ANDROID)
+ #include "gpu/command_buffer/service/shared_image/ahardwarebuffer_image_backing_factory.h"
+ #endif  // BUILDFLAG(IS_ANDROID)
+@@ -206,7 +211,8 @@
+     case gfx::IO_SURFACE_BUFFER:
+       return "platform";
+ #endif
+-#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_FUCHSIA)
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_FUCHSIA) || \
++    BUILDFLAG(IS_ZEDBSD)
+     case gfx::NATIVE_PIXMAP:
+       return "platform";
+ #endif
+@@ -772,6 +778,22 @@
+           gpu_preferences_, context_state_->dawn_context_provider());
+ #endif  // BUILDFLAG(IS_WIN)
+ 
++#if BUILDFLAG(IS_ZEDBSD) && BUILDFLAG(ENABLE_VULKAN)
++  // A decoder's pictures are imported by the Ozone backings into the Vulkan
++  // display compositor.
++  if (context_state_ && context_state_->GrContextIsVulkan() &&
++      context_state_->vk_context_provider() &&
++      ui::OzonePlatform::GetInstance()
++          ->GetPlatformRuntimeProperties()
++          .supports_native_pixmaps) {
++    auto* vk_context_provider = context_state_->vk_context_provider();
++    shared_image_caps.supports_zedbsd_video_import =
++        vk_context_provider->GetVulkanImplementation()
++            ->CanImportGpuMemoryBuffer(vk_context_provider->GetDeviceQueue(),
++                                       gfx::NATIVE_PIXMAP);
++  }
++#endif
++
+   return shared_image_caps;
+ }
+ 
+--- a/gpu/command_buffer/service/skia_utils.cc
++++ b/gpu/command_buffer/service/skia_utils.cc
+@@ -421,6 +421,9 @@
+   image_info.fCurrentQueueFamily = image->queue_family_index();
+   image_info.fProtected = is_protected ? GrProtected::kYes : GrProtected::kNo;
+   image_info.fYcbcrConversionInfo = gr_ycbcr_info;
++#if BUILDFLAG(IS_ZEDBSD)
++  image_info.fPlaneAspect = image->plane_aspect();
++#endif
+ 
+   // Skia currently requires all wrapped VkImages to have transfer src and dst
+   // usage. Note, that driver _should_ advertise transfer support if any usage
 --- a/gpu/config/BUILD.gn
 +++ b/gpu/config/BUILD.gn
 @@ -178,6 +178,10 @@
@@ -581,6 +699,44 @@
    return GPUTestConfig::kOsLinux;
  #elif BUILDFLAG(IS_WIN)
    int32_t major_version = 0;
+--- a/gpu/ipc/common/shared_image_capabilities.mojom
++++ b/gpu/ipc/common/shared_image_capabilities.mojom
+@@ -24,4 +24,7 @@
+   bool shared_image_d3d;
+   [EnableIf=is_win]
+   bool shared_image_swap_chain;
++
++  [EnableIf=is_zedbsd]
++  bool supports_zedbsd_video_import;
+ };
+--- a/gpu/ipc/common/shared_image_capabilities_mojom_traits.cc
++++ b/gpu/ipc/common/shared_image_capabilities_mojom_traits.cc
+@@ -32,6 +32,9 @@
+ #if BUILDFLAG(IS_WIN)
+   out->shared_image_swap_chain = data.shared_image_swap_chain();
+ #endif
++#if BUILDFLAG(IS_ZEDBSD)
++  out->supports_zedbsd_video_import = data.supports_zedbsd_video_import();
++#endif
+ 
+   return true;
+ }
+--- a/gpu/ipc/common/shared_image_capabilities_mojom_traits.h
++++ b/gpu/ipc/common/shared_image_capabilities_mojom_traits.h
+@@ -79,6 +79,13 @@
+     return input.shared_image_swap_chain;
+   }
+ #endif
++
++#if BUILDFLAG(IS_ZEDBSD)
++  static bool supports_zedbsd_video_import(
++      const gpu::SharedImageCapabilities& input) {
++    return input.supports_zedbsd_video_import;
++  }
++#endif
+ };
+ 
+ }  // namespace mojo
 --- a/gpu/ipc/service/BUILD.gn
 +++ b/gpu/ipc/service/BUILD.gn
 @@ -155,6 +155,10 @@
@@ -670,6 +826,199 @@
  #endif  // BUILDFLAG(IS_ANDROID)
  
    InitializeDawnProcs();
+--- a/gpu/vulkan/BUILD.gn
++++ b/gpu/vulkan/BUILD.gn
+@@ -142,6 +142,9 @@
+       if (is_linux || is_chromeos) {
+         sources += [ "vulkan_image_linux.cc" ]
+       }
++      if (is_zedbsd) {
++        sources += [ "vulkan_image_zedbsd.cc" ]
++      }
+     }
+ 
+     if (is_android) {
+--- a/gpu/vulkan/vulkan_image.h
++++ b/gpu/vulkan/vulkan_image.h
+@@ -92,6 +92,21 @@
+       VkImageCreateFlags flags);
+ #endif
+ 
++#if BUILDFLAG(IS_ZEDBSD)
++  // One plane of a decoder's NV12 picture in GPU memory (the handle's
++  // kZedBsdVulkanOpaqueModifier memory): an NV12 image of |image_size| over
++  // an import of the memory, seen as the plane's own format and size and
++  // sampled through a view of the plane's aspect (plane_aspect()).
++  static std::unique_ptr<VulkanImage> CreateZedBsdPlane(
++      VulkanDeviceQueue* device_queue,
++      const gfx::NativePixmapHandle& handle,
++      const gfx::Size& image_size,
++      size_t plane);
++
++  // The aspect a view of a plane image uses, or 0 for the image's own.
++  VkImageAspectFlags plane_aspect() const { return plane_aspect_; }
++#endif
++
+   void Destroy();
+ 
+ #if BUILDFLAG(IS_POSIX)
+@@ -230,6 +245,9 @@
+   uint64_t modifier_ = gfx::NativePixmapHandle::kNoModifier;
+   size_t plane_count_ = 1;
+   std::array<VkSubresourceLayout, 4> layouts_ = {};
++#if BUILDFLAG(IS_ZEDBSD)
++  VkImageAspectFlags plane_aspect_ = 0;
++#endif
+ };
+ 
+ }  // namespace gpu
+--- /dev/null
++++ b/gpu/vulkan/vulkan_image_zedbsd.cc
+@@ -0,0 +1,144 @@
++// Copyright 2026 The Chromium Authors and zedBSD Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include <unistd.h>
++
++#include "base/logging.h"
++#include "base/posix/eintr_wrapper.h"
++#include "gpu/vulkan/vulkan_device_queue.h"
++#include "gpu/vulkan/vulkan_function_pointers.h"
++#include "gpu/vulkan/vulkan_image.h"
++
++namespace gpu {
++
++namespace {
++
++// The decoder's NV12 images: optimal tiling, each plane viewable in its own
++// format.  An import must create its image with the same parameters as the
++// decoder's, so that the driver lays it out the same way.
++constexpr VkImageCreateFlags kZedBsdPictureFlags =
++    VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT | VK_IMAGE_CREATE_EXTENDED_USAGE_BIT;
++
++}  // namespace
++
++bool VulkanImage::InitializeFromGpuMemoryBufferHandle(
++    VulkanDeviceQueue* device_queue,
++    gfx::GpuMemoryBufferHandle gmb_handle,
++    const gfx::Size& size,
++    VkFormat format,
++    VkImageUsageFlags usage,
++    VkImageCreateFlags flags,
++    VkImageTiling image_tiling,
++    uint32_t queue_family_index) {
++  // zedBSD imports its native pixmaps a plane at a time (CreateZedBsdPlane).
++  DLOG(ERROR) << "A whole native pixmap is not imported on zedBSD.";
++  return false;
++}
++
++// static
++std::unique_ptr<VulkanImage> VulkanImage::CreateZedBsdPlane(
++    VulkanDeviceQueue* device_queue,
++    const gfx::NativePixmapHandle& handle,
++    const gfx::Size& image_size,
++    size_t plane) {
++  // A decoder's picture: two planes over one memory, of a type the handle
++  // names.
++  if (plane >= 2 || handle.planes.size() != 2 ||
++      (handle.modifier & ~gfx::NativePixmapHandle::kZedBsdMemoryTypeMask) !=
++          gfx::NativePixmapHandle::kZedBsdVulkanOpaqueModifier ||
++      !handle.planes[plane].fd.is_valid() || handle.planes[0].size == 0 ||
++      image_size.IsEmpty() || image_size.width() % 2 != 0 ||
++      image_size.height() % 2 != 0) {
++    LOG(ERROR) << "Not a decoder's picture: plane " << plane << " of "
++               << handle.planes.size() << ", modifier " << std::hex
++               << handle.modifier;
++    return nullptr;
++  }
++  const uint32_t memory_type = static_cast<uint32_t>(
++      handle.modifier & gfx::NativePixmapHandle::kZedBsdMemoryTypeMask);
++  const VkDeviceSize memory_bytes = handle.planes[0].size;
++  VkDevice vk_device = device_queue->GetVulkanDevice();
++
++  // The NV12 image, as the decoder made it, sampled here.
++  VkExternalMemoryImageCreateInfo external_info = {
++      .sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO,
++      .handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT,
++  };
++  VkImageCreateInfo image_info = {
++      .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
++      .pNext = &external_info,
++      .flags = kZedBsdPictureFlags,
++      .imageType = VK_IMAGE_TYPE_2D,
++      .format = VK_FORMAT_G8_B8R8_2PLANE_420_UNORM,
++      .extent = {static_cast<uint32_t>(image_size.width()),
++                 static_cast<uint32_t>(image_size.height()), 1},
++      .mipLevels = 1,
++      .arrayLayers = 1,
++      .samples = VK_SAMPLE_COUNT_1_BIT,
++      .tiling = VK_IMAGE_TILING_OPTIMAL,
++      .usage = VK_IMAGE_USAGE_SAMPLED_BIT,
++      .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
++      .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
++  };
++  VkImage vk_image = VK_NULL_HANDLE;
++  VkResult result = vkCreateImage(vk_device, &image_info, nullptr, &vk_image);
++  if (result != VK_SUCCESS) {
++    LOG(ERROR) << "vkCreateImage of a decoder's picture failed: " << result;
++    return nullptr;
++  }
++
++  // An import of the memory, not dedicated: the fd is the decoder's memory,
++  // not an image of its own.  A successful import takes the duplicate.
++  int fd = HANDLE_EINTR(dup(handle.planes[plane].fd.get()));
++  if (fd < 0) {
++    PLOG(ERROR) << "dup";
++    vkDestroyImage(vk_device, vk_image, nullptr);
++    return nullptr;
++  }
++  VkImportMemoryFdInfoKHR import_info = {
++      .sType = VK_STRUCTURE_TYPE_IMPORT_MEMORY_FD_INFO_KHR,
++      .handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT,
++      .fd = fd,
++  };
++  VkMemoryAllocateInfo allocate_info = {
++      .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
++      .pNext = &import_info,
++      .allocationSize = memory_bytes,
++      .memoryTypeIndex = memory_type,
++  };
++  VkDeviceMemory vk_memory = VK_NULL_HANDLE;
++  result = vkAllocateMemory(vk_device, &allocate_info, nullptr, &vk_memory);
++  if (result != VK_SUCCESS) {
++    LOG(ERROR) << "Importing a decoder's picture failed: " << result;
++    close(fd);
++    vkDestroyImage(vk_device, vk_image, nullptr);
++    return nullptr;
++  }
++  result = vkBindImageMemory(vk_device, vk_image, vk_memory, 0);
++  if (result != VK_SUCCESS) {
++    LOG(ERROR) << "vkBindImageMemory of a decoder's picture failed: "
++               << result;
++    vkFreeMemory(vk_device, vk_memory, nullptr);
++    vkDestroyImage(vk_device, vk_image, nullptr);
++    return nullptr;
++  }
++
++  // The plane: Y as R8 of the image's size, CbCr as RG8 of half of it.
++  VkFormat plane_format = VK_FORMAT_R8_UNORM;
++  gfx::Size plane_size = image_size;
++  VkImageAspectFlags plane_aspect = VK_IMAGE_ASPECT_PLANE_0_BIT;
++  if (plane == 1) {
++    plane_format = VK_FORMAT_R8G8_UNORM;
++    plane_size = gfx::Size(image_size.width() / 2, image_size.height() / 2);
++    plane_aspect = VK_IMAGE_ASPECT_PLANE_1_BIT;
++  }
++  auto image = Create(device_queue, vk_image, vk_memory, plane_size,
++                      plane_format, VK_IMAGE_TILING_OPTIMAL, memory_bytes,
++                      memory_type, VK_IMAGE_USAGE_SAMPLED_BIT,
++                      kZedBsdPictureFlags);
++  image->plane_aspect_ = plane_aspect;
++  return image;
++}
++
++}  // namespace gpu
 --- a/gpu/vulkan/vulkan_surface.cc
 +++ b/gpu/vulkan/vulkan_surface.cc
 @@ -308,6 +308,11 @@
@@ -1169,7 +1518,7 @@
  }
 --- a/media/filters/BUILD.gn
 +++ b/media/filters/BUILD.gn
-@@ -234,6 +234,13 @@
+@@ -234,6 +234,18 @@
        ]
      }
  
@@ -1178,6 +1527,11 @@
 +        "zedbsd_vulkan_video_decoder.cc",
 +        "zedbsd_vulkan_video_decoder.h",
 +      ]
++      deps += [
++        "//gpu/command_buffer/client",
++        "//gpu/command_buffer/common",
++        "//ui/gfx",
++      ]
 +    }
 +
      if (is_android) {
@@ -1185,7 +1539,7 @@
          "android/video_frame_extractor.cc",
 --- /dev/null
 +++ b/media/filters/zedbsd_vulkan_video_decoder.cc
-@@ -0,0 +1,303 @@
+@@ -0,0 +1,628 @@
 +// Copyright 2026 The Chromium Authors and zedBSD Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -1193,16 +1547,33 @@
 +#include "media/filters/zedbsd_vulkan_video_decoder.h"
 +
 +#include <dlfcn.h>
++#include <unistd.h>
++
 +#include <cerrno>
 +#include <cstdint>
 +#include <cstring>
 +#include <utility>
++#include <vector>
 +
++#include "base/files/scoped_file.h"
++#include "base/functional/bind.h"
 +#include "base/logging.h"
++#include "base/no_destructor.h"
++#include "base/posix/eintr_wrapper.h"
++#include "base/synchronization/lock.h"
 +#include "base/time/time.h"
++#include "gpu/command_buffer/client/client_shared_image.h"
++#include "gpu/command_buffer/client/shared_image_interface.h"
++#include "gpu/command_buffer/common/shared_image_capabilities.h"
++#include "gpu/command_buffer/common/shared_image_usage.h"
++#include "gpu/command_buffer/common/sync_token.h"
 +#include "media/base/decoder_buffer.h"
 +#include "media/base/media_log.h"
 +#include "media/base/video_frame.h"
++#include "media/video/gpu_video_accelerator_factories.h"
++#include "ui/gfx/color_space.h"
++#include "ui/gfx/gpu_memory_buffer_handle.h"
++#include "ui/gfx/native_pixmap_handle.h"
 +
 +namespace media {
 +
@@ -1210,7 +1581,6 @@
 +
 +constexpr unsigned kMediaTrackVideo = 1U;
 +constexpr unsigned kMediaCodecH264 = 1U;
-+constexpr unsigned kMediaCodecHevc = 2U;
 +constexpr unsigned kMediaCodecNameMax = 32U;
 +
 +struct ZbMediaTrack {
@@ -1244,7 +1614,28 @@
 +  size_t size;
 +};
 +
-+struct media_frame;
++// libmedia's struct media_gpu_picture (media-decoder.h): a decoded NV12
++// picture in GPU memory.
++struct ZbGpuPicture {
++  uint64_t identity;
++  unsigned slot;
++  int fd;
++  uint64_t memory_bytes;
++  uint32_t memory_type;
++  uint32_t image_width;
++  uint32_t image_height;
++  uint32_t x;
++  uint32_t y;
++  uint32_t width;
++  uint32_t height;
++  unsigned colour;
++  int full_range;
++};
++
++// libmedia's colour matrices (MEDIA_COLOUR_*).
++constexpr unsigned kMediaColour601 = 0U;
++constexpr unsigned kMediaColour709 = 1U;
++constexpr unsigned kMediaColour2020 = 2U;
 +
 +struct LibMediaApi {
 +  bool loaded = false;
@@ -1265,6 +1656,9 @@
 +                     int,
 +                     int) = nullptr;
 +  void (*scaler_free)(struct media_scaler*) = nullptr;
++  // Pictures in GPU memory; absent from an older libmedia.
++  void (*decoder_gpu_pictures)(unsigned) = nullptr;
++  int (*frame_gpu)(const struct media_frame*, ZbGpuPicture*) = nullptr;
 +};
 +
 +const LibMediaApi* GetLibMedia() {
@@ -1299,6 +1693,11 @@
 +        dlsym(h, "media_frame_scale"));
 +    a->scaler_free = reinterpret_cast<decltype(a->scaler_free)>(
 +        dlsym(h, "media_scaler_free"));
++    a->decoder_gpu_pictures =
++        reinterpret_cast<decltype(a->decoder_gpu_pictures)>(
++            dlsym(h, "media_decoder_gpu_pictures"));
++    a->frame_gpu = reinterpret_cast<decltype(a->frame_gpu)>(
++        dlsym(h, "media_frame_gpu"));
 +    a->loaded = a->codec_load && a->decoder_open && a->decoder_send &&
 +                a->decoder_receive && a->decoder_picture && a->decoder_flush &&
 +                a->decoder_close && a->frame_free && a->frame_size &&
@@ -1311,16 +1710,79 @@
 +  return api;
 +}
 +
++// media_decoder_gpu_pictures() sets what the decoders opened next give, for
++// the whole process: it and the open are made together.
++base::Lock& GetOpenLock() {
++  static base::NoDestructor<base::Lock> lock;
++  return *lock;
++}
++
++// A picture the program holds: freed when this goes, whichever way the
++// release goes (also when a task or a callback that owns it is dropped).
++class HeldPicture {
++ public:
++  explicit HeldPicture(struct media_frame* picture) : picture_(picture) {}
++  HeldPicture(HeldPicture&& other) : picture_(other.picture_) {
++    other.picture_ = nullptr;
++  }
++  HeldPicture& operator=(HeldPicture&&) = delete;
++  HeldPicture(const HeldPicture&) = delete;
++  HeldPicture& operator=(const HeldPicture&) = delete;
++  ~HeldPicture() {
++    if (picture_) {
++      GetLibMedia()->frame_free(&picture_);
++    }
++  }
++
++ private:
++  struct media_frame* picture_;
++};
++
++// The colour space of a picture: the container's when it says, otherwise
++// the stream's matrix with the primaries and transfer that go with it.
++gfx::ColorSpace PictureColorSpace(const VideoDecoderConfig& config,
++                                  unsigned colour,
++                                  bool full_range) {
++  if (config.color_space_info().IsSpecified()) {
++    return config.color_space_info().ToGfxColorSpace();
++  }
++  const gfx::ColorSpace::RangeID range = full_range
++                                             ? gfx::ColorSpace::RangeID::FULL
++                                             : gfx::ColorSpace::RangeID::LIMITED;
++  switch (colour) {
++    case kMediaColour601:
++      return gfx::ColorSpace(gfx::ColorSpace::PrimaryID::SMPTE170M,
++                             gfx::ColorSpace::TransferID::SMPTE170M,
++                             gfx::ColorSpace::MatrixID::SMPTE170M, range);
++    case kMediaColour2020:
++      return gfx::ColorSpace(gfx::ColorSpace::PrimaryID::BT2020,
++                             gfx::ColorSpace::TransferID::BT2020_10,
++                             gfx::ColorSpace::MatrixID::BT2020_NCL, range);
++    case kMediaColour709:
++    default:
++      return gfx::ColorSpace(gfx::ColorSpace::PrimaryID::BT709,
++                             gfx::ColorSpace::TransferID::BT709,
++                             gfx::ColorSpace::MatrixID::BT709, range);
++  }
++}
++
 +}  // namespace
 +
++BASE_FEATURE(kZedBsdZeroCopyVideo, base::FEATURE_ENABLED_BY_DEFAULT);
++
 +ZedBsdVulkanVideoDecoder::ZedBsdVulkanVideoDecoder(
-+    std::unique_ptr<MediaLog> media_log)
-+    : media_log_(std::move(media_log)) {
++    std::unique_ptr<MediaLog> media_log,
++    GpuVideoAcceleratorFactories* gpu_factories)
++    : media_log_(std::move(media_log)), gpu_factories_(gpu_factories) {
 +  DETACH_FROM_SEQUENCE(sequence_checker_);
 +}
 +
 +ZedBsdVulkanVideoDecoder::~ZedBsdVulkanVideoDecoder() {
 +  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++  if (pending_decode_cb_) {
++    pending_buffer_ = nullptr;
++    std::move(pending_decode_cb_).Run(DecoderStatus::Codes::kAborted);
++  }
 +  ReleaseResources();
 +}
 +
@@ -1330,6 +1792,12 @@
 +
 +bool ZedBsdVulkanVideoDecoder::IsPlatformDecoder() const {
 +  return true;
++}
++
++bool ZedBsdVulkanVideoDecoder::CanReadWithoutStalling() const {
++  // Near the pictures it may hold, the decoder would soon wait for the
++  // renderer to give some back: the renderer should not wait for more.
++  return !gpu_pictures_ || outstanding_ + 2 < kGpuHold;
 +}
 +
 +void ZedBsdVulkanVideoDecoder::ReleaseResources() {
@@ -1342,6 +1810,33 @@
 +    api->decoder_close(decoder_);
 +    decoder_ = nullptr;
 +  }
++  // The frames still out keep their SharedImages and pictures.
++  for (auto& image : shared_images_) {
++    image = nullptr;
++  }
++  identity_ = 0;
++}
++
++bool ZedBsdVulkanVideoDecoder::UseGpuPictures() {
++  const LibMediaApi* api = GetLibMedia();
++  if (!base::FeatureList::IsEnabled(kZedBsdZeroCopyVideo) || !gpu_factories_ ||
++      !api->decoder_gpu_pictures || !api->frame_gpu) {
++    return false;
++  }
++  // The factories' interfaces are used on their own sequence only.
++  if (!gpu_factories_->GetTaskRunner() ||
++      !gpu_factories_->GetTaskRunner()->RunsTasksInCurrentSequence()) {
++    return false;
++  }
++  gpu::SharedImageInterface* shared_image_interface =
++      gpu_factories_->SharedImageInterface();
++  if (!shared_image_interface ||
++      !shared_image_interface->GetCapabilities().supports_zedbsd_video_import) {
++    return false;
++  }
++  task_runner_ = base::SequencedTaskRunner::GetCurrentDefault();
++  shared_image_interface_ = shared_image_interface;
++  return true;
 +}
 +
 +void ZedBsdVulkanVideoDecoder::Initialize(const VideoDecoderConfig& config,
@@ -1382,8 +1877,17 @@
 +    track.private_size = config.extra_data().size();
 +  }
 +
++  // A decoder of pictures in GPU memory where the GPU service imports them.
++  gpu_pictures_ = UseGpuPictures();
 +  struct media_decoder* dec = nullptr;
-+  int err = api->decoder_open(&track, &dec);
++  int err = 0;
++  {
++    base::AutoLock lock(GetOpenLock());
++    if (api->decoder_gpu_pictures) {
++      api->decoder_gpu_pictures(gpu_pictures_ ? kGpuHold : 0U);
++    }
++    err = api->decoder_open(&track, &dec);
++  }
 +  if (err != 0 || !dec) {
 +    LOG(WARNING) << "libmedia media_decoder_open failed: err=" << err
 +                 << " codec=" << media_codec;
@@ -1396,18 +1900,33 @@
 +  output_cb_ = output_cb;
 +  LOG(INFO) << "ZedBsdVulkanVideoDecoder initialized: backend="
 +            << (api->decoder_backend ? api->decoder_backend(decoder_) : "unknown")
-+            << " size=" << config.coded_size().ToString();
++            << " size=" << config.coded_size().ToString()
++            << " gpu_pictures=" << gpu_pictures_;
 +  std::move(init_cb).Run(DecoderStatus::Codes::kOk);
 +}
 +
 +void ZedBsdVulkanVideoDecoder::Decode(scoped_refptr<DecoderBuffer> buffer,
 +                                      DecodeCB decode_cb) {
 +  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++  DCHECK(!pending_decode_cb_);
 +  if (!decoder_) {
 +    std::move(decode_cb).Run(DecoderStatus::Codes::kNotInitialized);
 +    return;
 +  }
 +
++  // A picture to decode needs an image no picture the program holds keeps.
++  if (gpu_pictures_ && !buffer->end_of_stream() &&
++      outstanding_ >= kGpuHold) {
++    pending_buffer_ = std::move(buffer);
++    pending_decode_cb_ = std::move(decode_cb);
++    return;
++  }
++  DecodeNow(std::move(buffer), std::move(decode_cb));
++}
++
++void ZedBsdVulkanVideoDecoder::DecodeNow(scoped_refptr<DecoderBuffer> buffer,
++                                         DecodeCB decode_cb) {
++  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
 +  const LibMediaApi* api = GetLibMedia();
 +  ZbMediaPacket pkt = {};
 +  const ZbMediaPacket* pkt_ptr = nullptr;
@@ -1421,46 +1940,16 @@
 +    pkt_ptr = &pkt;
 +  }
 +
-+  auto drain_pictures = [&]() -> bool {
-+    int64_t time_us = 0;
-+    int rcv = 0;
-+    while ((rcv = api->decoder_receive(decoder_, &time_us)) > 0) {
-+      struct media_frame* frame = api->decoder_picture(decoder_);
-+      if (!frame) {
-+        continue;
-+      }
-+      int w = 0;
-+      int h = 0;
-+      api->frame_size(frame, &w, &h);
-+      if (w > 0 && h > 0) {
-+        gfx::Size size(w, h);
-+        scoped_refptr<VideoFrame> vf = frame_pool_.CreateFrame(
-+            PIXEL_FORMAT_ARGB, size, gfx::Rect(size), config_.natural_size(),
-+            base::Microseconds(time_us));
-+        if (vf) {
-+          int serr = api->frame_scale(
-+              frame, &scaler_,
-+              reinterpret_cast<uint32_t*>(
-+                  vf->writable_data(VideoFrame::Plane::kARGB)),
-+              static_cast<size_t>(vf->stride(VideoFrame::Plane::kARGB)), w, h);
-+          if (serr == 0) {
-+            output_cb_.Run(std::move(vf));
-+          }
-+        }
-+      }
-+      api->frame_free(&frame);
-+    }
-+    if (rcv < 0) {
-+      LOG(WARNING) << "libmedia media_decoder_receive failed: err=" << rcv;
-+      return false;
-+    }
-+    return true;
-+  };
-+
 +  int err = api->decoder_send(decoder_, pkt_ptr);
 +  if (err == EAGAIN) {
-+    if (!drain_pictures()) {
++    if (!DrainPictures()) {
 +      std::move(decode_cb).Run(DecoderStatus::Codes::kFailed);
++      return;
++    }
++    // The pictures taken may be all the decoder can give: wait for one back.
++    if (gpu_pictures_ && pkt_ptr && outstanding_ >= kGpuHold) {
++      pending_buffer_ = std::move(buffer);
++      pending_decode_cb_ = std::move(decode_cb);
 +      return;
 +    }
 +    err = api->decoder_send(decoder_, pkt_ptr);
@@ -1471,7 +1960,7 @@
 +    return;
 +  }
 +
-+  if (!drain_pictures()) {
++  if (!DrainPictures()) {
 +    std::move(decode_cb).Run(DecoderStatus::Codes::kFailed);
 +    return;
 +  }
@@ -1479,8 +1968,198 @@
 +  std::move(decode_cb).Run(DecoderStatus::Codes::kOk);
 +}
 +
++bool ZedBsdVulkanVideoDecoder::DrainPictures() {
++  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++  const LibMediaApi* api = GetLibMedia();
++  int64_t time_us = 0;
++  int rcv = 0;
++  while ((rcv = api->decoder_receive(decoder_, &time_us)) > 0) {
++    struct media_frame* picture = api->decoder_picture(decoder_);
++    if (!picture) {
++      continue;
++    }
++    // A picture in GPU memory goes as it is (the frame takes it); one the
++    // decoder read back is converted on the CPU.
++    scoped_refptr<VideoFrame> frame;
++    ZbGpuPicture gpu = {};
++    if (gpu_pictures_ && api->frame_gpu(picture, &gpu) == 0) {
++      frame = WrapGpuPicture(picture, &gpu, time_us);
++    } else {
++      frame = CopyPicture(picture, time_us);
++      api->frame_free(&picture);
++    }
++    if (frame) {
++      output_cb_.Run(std::move(frame));
++    }
++  }
++  if (rcv < 0) {
++    LOG(WARNING) << "libmedia media_decoder_receive failed: err=" << rcv;
++    return false;
++  }
++  return true;
++}
++
++scoped_refptr<VideoFrame> ZedBsdVulkanVideoDecoder::CopyPicture(
++    struct media_frame* picture,
++    int64_t time_us) {
++  const LibMediaApi* api = GetLibMedia();
++  int w = 0;
++  int h = 0;
++  api->frame_size(picture, &w, &h);
++  if (w <= 0 || h <= 0) {
++    return nullptr;
++  }
++  gfx::Size size(w, h);
++  scoped_refptr<VideoFrame> frame = frame_pool_.CreateFrame(
++      PIXEL_FORMAT_ARGB, size, gfx::Rect(size), config_.natural_size(),
++      base::Microseconds(time_us));
++  if (!frame) {
++    return nullptr;
++  }
++  int serr = api->frame_scale(
++      picture, &scaler_,
++      reinterpret_cast<uint32_t*>(
++          frame->writable_data(VideoFrame::Plane::kARGB)),
++      static_cast<size_t>(frame->stride(VideoFrame::Plane::kARGB)), w, h);
++  if (serr != 0) {
++    return nullptr;
++  }
++  return frame;
++}
++
++scoped_refptr<VideoFrame> ZedBsdVulkanVideoDecoder::WrapGpuPicture(
++    struct media_frame* picture,
++    const void* gpu_picture,
++    int64_t time_us) {
++  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++  // The picture is the frame's from here; dropped, it is freed.
++  HeldPicture held(picture);
++  const ZbGpuPicture& gpu = *static_cast<const ZbGpuPicture*>(gpu_picture);
++
++  // The images of a new decoding context get SharedImages of their own; the
++  // frames still out keep those of the context before.
++  if (gpu.identity != identity_) {
++    identity_ = gpu.identity;
++    for (auto& image : shared_images_) {
++      image = nullptr;
++    }
++  }
++  const gfx::Size coded_size(static_cast<int>(gpu.image_width),
++                             static_cast<int>(gpu.image_height));
++  const gfx::Rect visible_rect(static_cast<int>(gpu.x), static_cast<int>(gpu.y),
++                               static_cast<int>(gpu.width),
++                               static_cast<int>(gpu.height));
++  if (gpu.slot >= kGpuSlots || gpu.fd < 0 || coded_size.IsEmpty() ||
++      visible_rect.IsEmpty() || !gfx::Rect(coded_size).Contains(visible_rect)) {
++    LOG(ERROR) << "A picture in GPU memory that cannot be shown: slot "
++               << gpu.slot << " image " << coded_size.ToString() << " window "
++               << visible_rect.ToString();
++    return nullptr;
++  }
++
++  // The image's SharedImage, made the first time: both planes are the image's
++  // one memory, whose type the modifier carries.
++  scoped_refptr<gpu::ClientSharedImage>& shared_image =
++      shared_images_[gpu.slot];
++  if (!shared_image || shared_image->size() != coded_size) {
++    gfx::NativePixmapHandle handle;
++    for (int plane = 0; plane < 2; plane++) {
++      base::ScopedFD fd(HANDLE_EINTR(dup(gpu.fd)));
++      if (!fd.is_valid()) {
++        PLOG(ERROR) << "dup";
++        return nullptr;
++      }
++      handle.planes.emplace_back(gpu.image_width, 0, gpu.memory_bytes,
++                                 std::move(fd));
++    }
++    handle.modifier =
++        gfx::NativePixmapHandle::kZedBsdVulkanOpaqueModifier |
++        (gpu.memory_type & gfx::NativePixmapHandle::kZedBsdMemoryTypeMask);
++    shared_image = shared_image_interface_->CreateSharedImage(
++        {viz::MultiPlaneFormat::kNV12, coded_size,
++         PictureColorSpace(config_, gpu.colour, gpu.full_range != 0),
++         gpu::SharedImageUsageSet(gpu::SHARED_IMAGE_USAGE_DISPLAY_READ |
++                                  gpu::SHARED_IMAGE_USAGE_RASTER_READ),
++         "ZedBsdVideoPicture"},
++        gfx::GpuMemoryBufferHandle(std::move(handle)));
++    if (!shared_image) {
++      LOG(ERROR) << "No SharedImage of a picture in GPU memory";
++      return nullptr;
++    }
++  }
++
++  // The release: the display compositor gives the frame back once the GPU
++  // has finished sampling it (read lock fences); the picture is freed, and
++  // its image decoded into again, once the GPU service has also passed the
++  // frame's release sync token (copies of the frame).
++  scoped_refptr<gpu::ClientSharedImage> image = shared_image;
++  auto release = base::BindOnce(
++      [](scoped_refptr<base::SequencedTaskRunner> task_runner,
++         base::WeakPtr<ZedBsdVulkanVideoDecoder> decoder,
++         scoped_refptr<gpu::SharedImageInterface> shared_image_interface,
++         scoped_refptr<gpu::ClientSharedImage> image, HeldPicture held,
++         const gpu::SyncToken& release_sync_token) {
++        auto freed = base::BindOnce(
++            [](base::WeakPtr<ZedBsdVulkanVideoDecoder> decoder,
++               scoped_refptr<gpu::ClientSharedImage> image,
++               HeldPicture held) {
++              { HeldPicture dropped(std::move(held)); }
++              if (decoder) {
++                decoder->OnGpuPictureFreed();
++              }
++            },
++            decoder, std::move(image), std::move(held));
++        task_runner->PostTask(
++            FROM_HERE,
++            base::BindOnce(
++                [](scoped_refptr<gpu::SharedImageInterface>
++                       shared_image_interface,
++                   gpu::SyncToken sync_token, base::OnceClosure freed) {
++                  if (!sync_token.HasData()) {
++                    std::move(freed).Run();
++                    return;
++                  }
++                  shared_image_interface->SignalSyncToken({sync_token},
++                                                          std::move(freed));
++                },
++                std::move(shared_image_interface), release_sync_token,
++                std::move(freed)));
++      },
++      task_runner_, weak_factory_.GetWeakPtr(), shared_image_interface_,
++      std::move(image), std::move(held));
++
++  scoped_refptr<VideoFrame> frame = VideoFrame::WrapSharedImage(
++      PIXEL_FORMAT_NV12, shared_image, shared_image->creation_sync_token(),
++      std::move(release), visible_rect,
++      config_.aspect_ratio().GetNaturalSize(visible_rect),
++      base::Microseconds(time_us));
++  if (!frame) {
++    return nullptr;
++  }
++  frame->set_color_space(shared_image->color_space());
++  frame->metadata().read_lock_fences_enabled = true;
++  frame->metadata().power_efficient = true;
++  outstanding_++;
++  return frame;
++}
++
++void ZedBsdVulkanVideoDecoder::OnGpuPictureFreed() {
++  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++  if (outstanding_ > 0) {
++    outstanding_--;
++  }
++  // A Decode() waiting for an image goes on.
++  if (pending_decode_cb_ && outstanding_ < kGpuHold) {
++    DecodeNow(std::move(pending_buffer_), std::move(pending_decode_cb_));
++  }
++}
++
 +void ZedBsdVulkanVideoDecoder::Reset(base::OnceClosure closure) {
 +  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++  if (pending_decode_cb_) {
++    pending_buffer_ = nullptr;
++    std::move(pending_decode_cb_).Run(DecoderStatus::Codes::kAborted);
++  }
 +  const LibMediaApi* api = GetLibMedia();
 +  if (decoder_ && api->decoder_flush) {
 +    api->decoder_flush(decoder_);
@@ -1491,7 +2170,7 @@
 +}  // namespace media
 --- /dev/null
 +++ b/media/filters/zedbsd_vulkan_video_decoder.h
-@@ -0,0 +1,61 @@
+@@ -0,0 +1,121 @@
 +// Copyright 2026 The Chromium Authors and zedBSD Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -1499,10 +2178,18 @@
 +#ifndef MEDIA_FILTERS_ZEDBSD_VULKAN_VIDEO_DECODER_H_
 +#define MEDIA_FILTERS_ZEDBSD_VULKAN_VIDEO_DECODER_H_
 +
++#include <array>
++#include <cstddef>
++#include <cstdint>
 +#include <memory>
 +
++#include "base/feature_list.h"
 +#include "base/functional/callback.h"
++#include "base/memory/raw_ptr.h"
++#include "base/memory/scoped_refptr.h"
++#include "base/memory/weak_ptr.h"
 +#include "base/sequence_checker.h"
++#include "base/task/sequenced_task_runner.h"
 +#include "media/base/media_export.h"
 +#include "media/base/video_decoder.h"
 +#include "media/base/video_decoder_config.h"
@@ -1510,15 +2197,32 @@
 +#include "media/base/video_frame_pool.h"
 +
 +struct media_decoder;
++struct media_frame;
 +struct media_scaler;
++
++namespace gpu {
++class ClientSharedImage;
++class SharedImageInterface;
++}  // namespace gpu
 +
 +namespace media {
 +
++class GpuVideoAcceleratorFactories;
 +class MediaLog;
 +
++// Pictures stay in GPU memory and are composited from there (the default);
++// disabled, every picture is converted to ARGB on the CPU.
++MEDIA_EXPORT BASE_DECLARE_FEATURE(kZedBsdZeroCopyVideo);
++
++// zedBSD's hardware video decoder: libmedia's Vulkan Video back end.  Where
++// the GPU service imports them, the decoded NV12 pictures stay in GPU memory:
++// each is a VideoFrame of a SharedImage over the decoder's image, which the
++// display compositor samples (YUV to RGB in its shader).  Otherwise libmedia
++// converts each picture to ARGB on the CPU.
 +class MEDIA_EXPORT ZedBsdVulkanVideoDecoder : public VideoDecoder {
 + public:
-+  explicit ZedBsdVulkanVideoDecoder(std::unique_ptr<MediaLog> media_log);
++  ZedBsdVulkanVideoDecoder(std::unique_ptr<MediaLog> media_log,
++                           GpuVideoAcceleratorFactories* gpu_factories);
 +
 +  ZedBsdVulkanVideoDecoder(const ZedBsdVulkanVideoDecoder&) = delete;
 +  ZedBsdVulkanVideoDecoder& operator=(const ZedBsdVulkanVideoDecoder&) = delete;
@@ -1536,18 +2240,53 @@
 +                  const WaitingCB& waiting_cb) override;
 +  void Decode(scoped_refptr<DecoderBuffer> buffer, DecodeCB decode_cb) override;
 +  void Reset(base::OnceClosure closure) override;
++  bool CanReadWithoutStalling() const override;
++
++  // The decoder's images the program holds at once at most (taken and not
++  // yet freed): the VideoFrames the renderer queues and the compositor
++  // shows.  libmedia keeps this many images more than it decodes into.
++  static constexpr unsigned kGpuHold = 7;
++
++  // The images of a decoding context at most (libmedia's MEDIA_GPU_SLOTS).
++  static constexpr size_t kGpuSlots = 18;
 +
 + private:
 +  void ReleaseResources();
++  bool UseGpuPictures();
++  void DecodeNow(scoped_refptr<DecoderBuffer> buffer, DecodeCB decode_cb);
++  bool DrainPictures();
++  scoped_refptr<VideoFrame> CopyPicture(struct media_frame* picture,
++                                        int64_t time_us);
++  scoped_refptr<VideoFrame> WrapGpuPicture(struct media_frame* picture,
++                                           const void* gpu_picture,
++                                           int64_t time_us);
++  void OnGpuPictureFreed();
 +
 +  SEQUENCE_CHECKER(sequence_checker_);
 +
 +  const std::unique_ptr<MediaLog> media_log_;
++  const raw_ptr<GpuVideoAcceleratorFactories> gpu_factories_;
 +  VideoDecoderConfig config_;
 +  OutputCB output_cb_;
 +  VideoFramePool frame_pool_;
 +  struct media_decoder* decoder_ = nullptr;
 +  struct media_scaler* scaler_ = nullptr;
++
++  // Pictures in GPU memory: whether the decoder gives them, the interface
++  // that makes their SharedImages, the decoding context whose images
++  // shared_images_ wraps (one SharedImage per image), and the pictures the
++  // program holds (outstanding_).  A Decode() that would need another image
++  // while kGpuHold are held waits in pending_* for one to be freed.
++  bool gpu_pictures_ = false;
++  scoped_refptr<base::SequencedTaskRunner> task_runner_;
++  scoped_refptr<gpu::SharedImageInterface> shared_image_interface_;
++  uint64_t identity_ = 0;
++  std::array<scoped_refptr<gpu::ClientSharedImage>, kGpuSlots> shared_images_;
++  size_t outstanding_ = 0;
++  scoped_refptr<DecoderBuffer> pending_buffer_;
++  DecodeCB pending_decode_cb_;
++
++  base::WeakPtrFactory<ZedBsdVulkanVideoDecoder> weak_factory_{this};
 +};
 +
 +}  // namespace media
@@ -1578,13 +2317,14 @@
  #if BUILDFLAG(ENABLE_LIBVPX)
  #include "media/filters/vpx_video_decoder.h"
  #endif
-@@ -154,6 +158,11 @@
+@@ -154,6 +158,12 @@
        std::make_unique<OffloadingDav1dVideoDecoder>(media_log->Clone()));
  #endif
  
 +#if BUILDFLAG(IS_ZEDBSD)
 +  video_decoders->push_back(
-+      std::make_unique<ZedBsdVulkanVideoDecoder>(media_log->Clone()));
++      std::make_unique<ZedBsdVulkanVideoDecoder>(media_log->Clone(),
++                                                 gpu_factories));
 +#endif
 +
  #if BUILDFLAG(ENABLE_FFMPEG_VIDEO_DECODERS)
