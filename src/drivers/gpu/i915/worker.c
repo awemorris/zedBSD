@@ -1750,14 +1750,15 @@ i915_worker_run(
 	/*
 	 * XXX: the ring never wraps (a request that would is refused).  The
 	 * context is idle here (above), so the ring is simply rewound when it
-	 * is nearly full.
+	 * is nearly full.  That is the ordinary course of a busy context (a
+	 * browser's compositor fills its ring many times a minute), so it is
+	 * not logged: a line each time pushed the rest of the log out.
 	 */
 	if (record->ce.ring.emit + I915_WORKER_REQUEST_ROOM > record->ce.ring.size) {
 		record->ce.ring.head = 0U;
 		record->ce.ring.tail = 0U;
 		record->ce.ring.emit = 0U;
 		(void)drv_i915_lrc_set_ring(&record->ce, 0U);
-		kern_logf("i915: resident shim: ring rewound (idle context)\n");
 	}
 
 	/* Starts the request on the context's timeline; each request takes two seqnos. */
