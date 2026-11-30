@@ -141,6 +141,19 @@
 /* The work the worker thread is asked for. */
 #define RTL_WORK_INTERRUPT		0x1U
 #define RTL_WORK_LINK			0x2U
+#define RTL_WORK_RECOVER		0x4U
+
+/*
+ * An interface the stack keeps open whose transfers stopped for good (a
+ * refusal that is not for want of resources, such as a halted endpoint)
+ * is recovered by the worker: it stops every transfer, clears the halt of
+ * each endpoint, and starts the device again, as a down and up would.  A
+ * recovery that does not succeed is tried again every RTL_RECOVER_MS
+ * while the interface is wanted open; the first try and every
+ * RTL_RECOVER_TELL_EVERY-th are told.
+ */
+#define RTL_RECOVER_MS			5000U
+#define RTL_RECOVER_TELL_EVERY		10U
 
 /*
  * The frame overhead the device counts in its maximum receive size: the
@@ -473,7 +486,8 @@ struct rtl_adapter {
 	 * attach and cleared at detach; opened between open and close;
 	 * closing and stopping while a stop runs; quarantined after a stop or
 	 * rearm that could not finish, which keeps the adapter down until a
-	 * stop that finishes (the interface taken down and up).
+	 * stop that finishes (the worker's recovery, or the interface taken
+	 * down and up).
 	 */
 	unsigned ready;
 	unsigned opened;
@@ -535,6 +549,15 @@ struct rtl_adapter {
 	 * it; a stop clears it, and the start puts the transfer on itself.
 	 */
 	unsigned interrupt_wait;
+
+	/*
+	 * Under the lock: recover_wanted is set when the transfers stopped for
+	 * good and cleared by a recovery that started the device again, or
+	 * when the interface is no longer wanted open; recover_tries counts
+	 * the recoveries since it was set.
+	 */
+	unsigned recover_wanted;
+	unsigned recover_tries;
 
 	/*
 	 * Under the lock: the watch's view.  want_open is set by open and
@@ -801,7 +824,10 @@ static void rtl_link_update(struct rtl_adapter *adapter);
 static void rtl_worker(void *argument);
 static void rtl_worker_interrupt(struct rtl_adapter *adapter, int *link_check);
 static int rtl_watch(struct rtl_adapter *adapter);
-static void rtl_restart(struct rtl_adapter *adapter);
+static int rtl_restart(struct rtl_adapter *adapter, int clear_halts);
+static void rtl_recover(struct rtl_adapter *adapter);
+static void rtl_request_recover(struct rtl_adapter *adapter);
+static void rtl_clear_halts(struct rtl_adapter *adapter);
 static int rtl_start(struct rtl_adapter *adapter, struct net_device *device);
 static void rtl_request(struct rtl_adapter *adapter, unsigned work);
 static int rtl_worker_join(struct rtl_adapter *adapter);
@@ -2949,6 +2975,7 @@ rtl_worker(
 	unsigned stopping;
 	unsigned opened;
 	unsigned waiting;
+	unsigned recovering;
 	int link_check;
 	int rearm;
 
@@ -2962,6 +2989,7 @@ rtl_worker(
 		adapter->work = 0;
 		stopping = adapter->worker_stopping;
 		opened = adapter->opened;
+		recovering = adapter->recover_wanted;
 
 		spin_unlock_irqrestore(&adapter->lock, irq);
 
@@ -2982,10 +3010,19 @@ rtl_worker(
 				work = RTL_WORK_LINK;
 			} else if (opened) {
 				rtl_sleep_ms(RTL_WATCH_MS);
+			} else if (recovering) {
+				rtl_sleep_ms(RTL_RECOVER_MS);
+				work = RTL_WORK_RECOVER;
 			} else {
 				kern_thread_block();
 				continue;
 			}
+		}
+
+		/* Transfers that stopped for good: the device is started again, and nothing else runs this round. */
+		if ((work & RTL_WORK_RECOVER) != 0) {
+			rtl_recover(adapter);
+			continue;
 		}
 
 		/*
@@ -3073,7 +3110,8 @@ rtl_rearm_interrupt(
 		if (!waiting)
 			kern_logf("usb-rtl815x: link interrupt waits for resources (%d)\n", error);
 	} else {
-		kern_logf("usb-rtl815x: link interrupt not rearmed (%d)\n", error);
+		kern_logf("usb-rtl815x: link interrupt not rearmed (%d); starting the device again\n", error);
+		rtl_request_recover(adapter);
 	}
 }
 
@@ -3204,20 +3242,22 @@ rtl_watch(
 		return 0;
 
 	/* A device that still does not take what is sent is started again. */
-	rtl_restart(adapter);
+	(void)rtl_restart(adapter, 0);
 	return 1;
 }
 
 /*
  * Starts the device of an interface the stack keeps open again, from the
- * worker: stops every transfer, then resets and enables the MAC and puts
- * the transfers back on, as a close and an open would.  An interface the
- * stack closes meanwhile stays closed; one that does not start again is
- * left stopped until the interface is taken down and up.
+ * worker: stops every transfer, clears the endpoints' halts when asked,
+ * then resets and enables the MAC and puts the transfers back on, as a
+ * close and an open would.  An interface the stack closes meanwhile stays
+ * closed; one that does not start again is left stopped, and the error
+ * says why.
  */
-static void
+static int
 rtl_restart(
-	struct rtl_adapter *adapter)
+	struct rtl_adapter *adapter,
+	int clear_halts)
 {
 	struct net_device *device;
 	unsigned long irq;
@@ -3230,8 +3270,12 @@ rtl_restart(
 	error = rtl_stop(adapter);
 	if (error != 0) {
 		kern_logf("usb-rtl815x: %s restart stopped (%d)\n", device->name, error);
-		return;
+		return error;
 	}
+
+	/* With every transfer off the bus, a halted endpoint is cleared on both sides. */
+	if (clear_halts)
+		rtl_clear_halts(adapter);
 
 	/*
 	 * Opens it again when the stack still wants it open.  The cancelled
@@ -3251,19 +3295,120 @@ rtl_restart(
 
 	/* The stack closed it meanwhile. */
 	if (!wanted)
-		return;
+		return 0;
 
 	/* The MAC and the transfers; a start that fails leaves the adapter stopped. */
 	error = rtl_start(adapter, device);
 	if (error != 0) {
 		kern_logf("usb-rtl815x: %s restart failed (%d)\n", device->name, error);
 		(void)rtl_stop(adapter);
-		return;
+		return error;
 	}
 
 	/* Reads the link again. */
 	kern_logf("usb-rtl815x: %s started again\n", device->name);
 	rtl_request(adapter, RTL_WORK_LINK);
+
+	/* Succeeded: the transfers are on the bus again. */
+	return 0;
+}
+
+/*
+ * Clears the halt of each of the adapter's endpoints, with every transfer
+ * off the bus: the device's endpoint and the host controller's both start
+ * again from the first data toggle.  A refusal is told and left; the
+ * start that follows finds an endpoint still halted.
+ */
+static void
+rtl_clear_halts(
+	struct rtl_adapter *adapter)
+{
+	struct drv_usb_endpoint *endpoints[3];
+	unsigned index;
+	int error;
+
+	/* The receive, transmit and link interrupt endpoints. */
+	endpoints[0] = adapter->bulk_in;
+	endpoints[1] = adapter->bulk_out;
+	endpoints[2] = adapter->interrupt_endpoint;
+	for (index = 0; index < 3U; index++) {
+		/* Clears one endpoint's halt. */
+		error = drv_usb_endpoint_clear_halt(endpoints[index]);
+		if (error != 0)
+			kern_logf("usb-rtl815x: endpoint halt not cleared (%d)\n", error);
+	}
+}
+
+/* Asks the worker to recover transfers that stopped for good (any context; it does not sleep). */
+static void
+rtl_request_recover(
+	struct rtl_adapter *adapter)
+{
+	unsigned long irq;
+
+	/* Marks the recovery as wanted until one succeeds. */
+	irq = spin_lock_irqsave(&adapter->lock);
+
+	adapter->recover_wanted = 1;
+
+	spin_unlock_irqrestore(&adapter->lock, irq);
+
+	/* Wakes the worker for it. */
+	rtl_request(adapter, RTL_WORK_RECOVER);
+}
+
+/*
+ * Recovers, from the worker, an interface whose transfers stopped for
+ * good: starts the device again with its endpoints' halts cleared.  A
+ * recovery that fails stays wanted, and the worker tries again after
+ * RTL_RECOVER_MS; one no longer needed (the interface was closed) ends.
+ */
+static void
+rtl_recover(
+	struct rtl_adapter *adapter)
+{
+	unsigned long irq;
+	unsigned tries;
+	int wanted;
+	int error;
+
+	/* Counts this try while the interface is still wanted open. */
+	irq = spin_lock_irqsave(&adapter->lock);
+
+	wanted = adapter->recover_wanted && adapter->want_open && adapter->ready;
+	if (!wanted) {
+		adapter->recover_wanted = 0;
+		adapter->recover_tries = 0;
+	} else if (adapter->recover_tries != UINT_MAX) {
+		adapter->recover_tries++;
+	}
+	tries = adapter->recover_tries;
+
+	spin_unlock_irqrestore(&adapter->lock, irq);
+
+	/* An interface the stack closed needs no recovery. */
+	if (!wanted)
+		return;
+
+	/* Tells the first try and every tenth. */
+	if (tries == 1U || tries % RTL_RECOVER_TELL_EVERY == 0U)
+		kern_logf("usb-rtl815x: %s recovering the transfers (try %u)\n", adapter->net_device->name, tries);
+
+	/* Starts the device again with the halts cleared; a failure is tried again later. */
+	error = rtl_restart(adapter, 1);
+	if (error != 0)
+		return;
+
+	/* The recovery is over. */
+	irq = spin_lock_irqsave(&adapter->lock);
+
+	adapter->recover_wanted = 0;
+	adapter->recover_tries = 0;
+
+	spin_unlock_irqrestore(&adapter->lock, irq);
+
+	/* Succeeded: tells that the interface carries traffic again. */
+	kern_logf("usb-rtl815x: %s recovered\n", adapter->net_device->name);
 }
 
 /*
@@ -4064,6 +4209,10 @@ rtl_tx_pump(
 		/* Counts the frame as dropped on the interface. */
 		if (adapter->net_device != NULL)
 			adapter->net_device->tx_dropped++;
+
+		/* A halted transmit endpoint takes nothing until the worker recovers it. */
+		if (error == EPIPE)
+			rtl_request_recover(adapter);
 	}
 }
 
@@ -4431,7 +4580,7 @@ rtl_take_rx_rearm(
  * A refusal for want of resources (memory for the transfer, a busy
  * controller) is not a failure of the device: the transfers wait, and the
  * watch asks again each second until they go.  Any other failure
- * quarantines the adapter until the interface is taken down and up.
+ * quarantines the adapter and asks the worker to recover it.
  */
 static int
 rtl_rearm(
@@ -4500,10 +4649,14 @@ rtl_rearm(
 		if (fed)
 			kern_logf("usb-rtl815x: %s receive transfers back on\n", adapter->net_device->name);
 		if (quarantine) {
-			kern_logf("usb-rtl815x: %s receive stopped (%d); down and up starts it again\n",
+			kern_logf("usb-rtl815x: %s receive stopped (%d); starting the device again\n",
 				  adapter->net_device->name, error);
 		}
 	}
+
+	/* Transfers that stopped for good are recovered by the worker. */
+	if (quarantine)
+		rtl_request_recover(adapter);
 
 	/* A retry is asked of the watch. */
 	if (retry)
