@@ -119,11 +119,8 @@ struct usb_audio {
 	struct usb_audio_stream playback;
 	struct usb_audio_stream capture;
 
-	/* The playback's formats, and the capture's, each deduplicated. */
 	struct audio_format formats[USB_AUDIO_FORMATS_MAX];
 	unsigned format_count;
-	struct audio_format capture_formats[USB_AUDIO_FORMATS_MAX];
-	unsigned capture_format_count;
 
 	struct drv_audio_ops ops;
 	struct drv_audio_device *audio_dev;
