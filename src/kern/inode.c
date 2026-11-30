@@ -94,6 +94,19 @@ static struct inode *inode_cache[INODE_CACHE_MAX] VFS_BSS;
  * reserved slot, and for an inode without a mount.
  */
 static struct mount *inode_cache_mount[INODE_CACHE_MAX] VFS_BSS;
+
+/*
+ * The index of the cache's inodes by mount and number, so that a lookup
+ * does not visit every slot: one chain per bucket (as many as slots) of
+ * the slots whose mount and number hash there, each link a slot plus one
+ * (0 ends a chain).  Every slot that holds an inode is on the chain of the
+ * number it was indexed by (inode_cache_ino), which inode_set_number keeps
+ * equal to the inode's own.  Kept under inode_cache_lock.
+ */
+static unsigned inode_hash_head[INODE_CACHE_MAX] VFS_BSS;
+static unsigned inode_hash_next[INODE_CACHE_MAX] VFS_BSS;
+static ino_t inode_cache_ino[INODE_CACHE_MAX] VFS_BSS;
+static uint8_t inode_cache_hashed[INODE_CACHE_MAX] VFS_BSS;
 static struct spinlock inode_cache_lock = {
 	{ 0 }, LOCK_RANK_INODE, "inode cache", 0, 0
 };
@@ -110,6 +123,9 @@ static int common_index(const struct inode *inode);
 static struct inode *inode_storage_take(struct mount *mountp);
 static int evict_filesystem_inode(const struct filesystem_type *type);
 static void inode_cache_clear_slot(unsigned slot);
+static unsigned inode_hash_bucket(const struct mount *mountp, ino_t ino);
+static void inode_hash_insert_locked(unsigned slot);
+static void inode_hash_remove_locked(unsigned slot);
 static int cache_index(const struct inode *inode);
 static void destroy_inode(struct inode *inode);
 static int reserve_cache_slot(struct inode **victim);
@@ -197,12 +213,42 @@ inode_alloc(
 	(void)mutex_init(&inode->i_lock, LOCK_RANK_INODE, "inode");
 	irq = spin_lock_irqsave(&inode_cache_lock);
 
+	/* Publishes the inode in its slot, indexed by its number (none yet). */
 	inode_cache[slot] = inode;
 	inode_cache_mount[slot] = mountp;
+	inode->i_cache_slot = (unsigned)slot + 1U;
+	inode_hash_insert_locked((unsigned)slot);
 
 	spin_unlock_irqrestore(&inode_cache_lock, irq);
 
 	return inode;
+}
+
+/*
+ * Sets an inode's number.  An inode in the cache moves to the chain of
+ * its new number in the cache's index, so that inode_get finds it by it.
+ */
+void
+inode_set_number(
+	struct inode *inode,
+	ino_t ino)
+{
+	unsigned long irq;
+	unsigned slot;
+
+	/* Takes the cached inode off the chain of its old number, renumbers it, and indexes it again. */
+	irq = spin_lock_irqsave(&inode_cache_lock);
+
+	slot = inode->i_cache_slot;
+	if (slot != 0U && slot <= INODE_CACHE_MAX && inode_cache[slot - 1U] == inode) {
+		inode_hash_remove_locked(slot - 1U);
+		inode->i_ino = ino;
+		inode_hash_insert_locked(slot - 1U);
+	} else {
+		inode->i_ino = ino;
+	}
+
+	spin_unlock_irqrestore(&inode_cache_lock, irq);
 }
 
 /*
@@ -248,6 +294,7 @@ inode_get(
 	struct inode **result)
 {
 	unsigned i;
+	unsigned link;
 	unsigned long irq;
 	struct inode *inode;
 
@@ -255,12 +302,15 @@ inode_get(
 	if (mountp == NULL || result == NULL)
 		return EINVAL;
 
-	/* Reports a live cached inode of that mount and number. */
+	/* Reports a live cached inode of that mount and number, from the chain of its bucket. */
 	irq = spin_lock_irqsave(&inode_cache_lock);
 
-	for (i = 0; i < INODE_CACHE_MAX; i++) {
-		/* Skips a slot of another mount without touching its inode. */
-		if (inode_cache_mount[i] != mountp)
+	link = inode_hash_head[inode_hash_bucket(mountp, ino)];
+	while (link != 0U) {
+		/* Looks at the inode only when the slot's mount and number are the ones wanted. */
+		i = link - 1U;
+		link = inode_hash_next[i];
+		if (inode_cache_mount[i] != mountp || inode_cache_ino[i] != ino)
 			continue;
 		inode = inode_cache[i];
 		if (inode != NULL &&
@@ -2651,9 +2701,74 @@ static void
 inode_cache_clear_slot(
 	unsigned slot)
 {
+	struct inode *inode;
+
+	/* The inode leaves the index and no longer names the slot. */
+	inode = inode_cache[slot];
+	inode_hash_remove_locked(slot);
+	if (inode != NULL && inode != INODE_CACHE_RESERVED)
+		inode->i_cache_slot = 0;
+
 	/* The slot neither holds an inode nor names a mount any more. */
 	inode_cache[slot] = NULL;
 	inode_cache_mount[slot] = NULL;
+}
+
+/* Picks the bucket of the cache's index a mount and a number fall in. */
+static unsigned
+inode_hash_bucket(
+	const struct mount *mountp,
+	ino_t ino)
+{
+	uint64_t mixed;
+
+	/* Mixes the number with the mount's address and keeps as many bits as there are buckets. */
+	mixed = (uint64_t)ino ^ ((uint64_t)(uintptr_t)mountp >> 4);
+	mixed *= 0x9e3779b97f4a7c15ULL;
+	mixed ^= mixed >> 32;
+
+	/* Succeeded: the bucket. */
+	return (unsigned)(mixed & (uint64_t)(INODE_CACHE_MAX - 1U));
+}
+
+/* Puts a slot's inode on the chain of its mount and number; the caller holds the cache lock. */
+static void
+inode_hash_insert_locked(
+	unsigned slot)
+{
+	unsigned bucket;
+
+	/* Records the number the slot is indexed by and links it at the head of its chain. */
+	inode_cache_ino[slot] = inode_cache[slot]->i_ino;
+	bucket = inode_hash_bucket(inode_cache_mount[slot], inode_cache_ino[slot]);
+	inode_hash_next[slot] = inode_hash_head[bucket];
+	inode_hash_head[bucket] = slot + 1U;
+	inode_cache_hashed[slot] = 1U;
+}
+
+/* Takes a slot off the chain it was indexed on, if it is on one; the caller holds the cache lock. */
+static void
+inode_hash_remove_locked(
+	unsigned slot)
+{
+	unsigned *link;
+
+	/* A slot that is not indexed has nothing to leave. */
+	if (!inode_cache_hashed[slot])
+		return;
+
+	/* Walks the chain of the slot's mount and number to the link that refers to it. */
+	link = &inode_hash_head[inode_hash_bucket(inode_cache_mount[slot], inode_cache_ino[slot])];
+	while (*link != slot + 1U) {
+		if (*link == 0U)
+			HAL_FATAL("inode cache slot missing from its index chain");
+		link = &inode_hash_next[*link - 1U];
+	}
+
+	/* Unlinks it. */
+	*link = inode_hash_next[slot];
+	inode_hash_next[slot] = 0;
+	inode_cache_hashed[slot] = 0U;
 }
 
 /*
@@ -2670,18 +2785,19 @@ inode_cache_capacity(void)
 	return INODE_CACHE_MAX;
 }
 
-/* Reports the cache slot of an inode, or -1. */
+/* Reports the cache slot of an inode, or -1; the caller holds the cache lock. */
 static int
 cache_index(
 	const struct inode *inode)
 {
-	unsigned i;
+	unsigned slot;
 
-	for (i = 0; i < INODE_CACHE_MAX; i++) {
-		if (inode_cache[i] == inode)
-			return (int)i;
-	}
+	/* The slot the inode records, if the slot still holds it. */
+	slot = inode->i_cache_slot;
+	if (slot != 0U && slot <= INODE_CACHE_MAX && inode_cache[slot - 1U] == inode)
+		return (int)(slot - 1U);
 
+	/* The inode is not in the cache. */
 	return -1;
 }
 
@@ -2758,6 +2874,9 @@ reserve_cache_slot(
 		inode = inode_cache[i];
 		if (inode != INODE_CACHE_RESERVED && refcount_load(&inode->i_refs) == 1 &&
 		    !(inode->i_flags & (INODE_DIRTY | INODE_ROOT))) {
+			/* The victim leaves the index and the slot, which stays reserved. */
+			inode_hash_remove_locked(i);
+			inode->i_cache_slot = 0;
 			inode_cache[i] = INODE_CACHE_RESERVED;
 			inode_cache_mount[i] = NULL;
 			(void)refcount_put(&inode->i_refs);
