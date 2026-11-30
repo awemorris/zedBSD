@@ -6,7 +6,8 @@
  */
 
 /*
- * The part useradd, usermod and userdel share (docs/specs/user-administration.md): the check that root runs them,
+ * The part useradd, usermod and userdel share
+ * (docs/specs/user-administration.md): the check that root runs them,
  * root's request to account-admin built one key at a time, account-admin
  * run with it, and its answer turned into a message and an exit status.
  * The three commands only read their options; account-admin alone reads
