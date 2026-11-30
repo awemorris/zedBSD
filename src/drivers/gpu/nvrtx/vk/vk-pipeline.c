@@ -957,10 +957,11 @@ pipeline_compile_view(
 
 	/* Each samples, reads storage buffers and reads uniform buffers as its constant buffer 0 and its slots hold (pipeline_program() checks). */
 
-	/* The run holding them, each on the boundary. */
+	/* The run holding them, each on the boundary, and the bytes the instruction fetch reads past the last. */
 	vertex_bytes = pipeline_program_bytes(build->vertex);
 	fragment_bytes = pipeline_program_bytes(build->fragment);
-	error = nvrtx_vk_gpu_alloc(session->owner, (uint64_t)vertex_bytes + fragment_bytes + geometry_bytes, &pipeline->code_token, &cpu, &va);
+	error = nvrtx_vk_gpu_alloc(session->owner, (uint64_t)vertex_bytes + fragment_bytes + geometry_bytes + NVRTX_VK_PROGRAM_PREFETCH_BYTES,
+				   &pipeline->code_token, &cpu, &va);
 	if (error != 0)
 		return error;
 
@@ -1022,9 +1023,9 @@ pipeline_compile_kernel(
 	if (error != 0)
 		return error;
 
-	/* The code in a run of its own, from its start (a QMD's program boundary). */
+	/* The code in a run of its own, from its start (a QMD's program boundary), with the bytes the instruction fetch reads past it. */
 	bytes = (binary->code_words * 4U + PIPELINE_PROGRAM_ALIGN - 1U) & ~(PIPELINE_PROGRAM_ALIGN - 1U);
-	error = nvrtx_vk_gpu_alloc(session->owner, bytes, &pipeline->code_token, &cpu, &va);
+	error = nvrtx_vk_gpu_alloc(session->owner, (uint64_t)bytes + NVRTX_VK_PROGRAM_PREFETCH_BYTES, &pipeline->code_token, &cpu, &va);
 	if (error != 0)
 		return error;
 	if ((va & (PIPELINE_PROGRAM_ALIGN - 1U)) != 0U)
