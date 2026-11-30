@@ -26,6 +26,7 @@
 #include <kern/waitq.h>
 #include <uapi/errno.h>
 #include <uapi/fcntl.h>
+#include <uapi/system.h>
 
 /* The first dev_t of the audio major; dspN is even and mixerN odd. */
 #define AUDIO_DEVICE_BASE		0x000A0000U
@@ -145,6 +146,9 @@ static struct spinlock audio_registry_lock = {
 	{ 0 }, LOCK_RANK_DEVICE, "audio registry", 0, 0
 };
 
+/* The system's events, which a kernel may be built without. */
+extern void kern_system_event_post(uint32_t class_bit, uint32_t action, int32_t value, const char *subject, const char *detail) __attribute__((weak));
+
 /*
  * Forward declaration.
  */
@@ -191,6 +195,7 @@ static int audio_mixer_ioctl(struct file *file, unsigned long command, uintptr_t
 static int audio_mixer_enter(struct drv_audio_device *device);
 static void audio_mixer_leave(struct drv_audio_device *device);
 static int audio_gone(struct drv_audio_device *device);
+static void audio_post(const struct drv_audio_device *device, uint32_t action);
 
 /*
  * Registers one audio function and publishes /dev/dspN and /dev/mixerN.
@@ -265,6 +270,9 @@ drv_audio_register(
 		return error;
 	}
 
+	/* Tells the sound daemon that a device came, now that both nodes can be opened. */
+	audio_post(device, KERN_SYSTEM_EVENT_ADD);
+
 	/* Succeeded: the caller owns the handle until a successful unregister. */
 	*result = device;
 	return 0;
@@ -307,6 +315,7 @@ drv_audio_unregister(
 	cdev_release(device->dsp_node);
 	(void)cdev_unregister(device->mixer_node);
 	cdev_release(device->mixer_node);
+	audio_post(device, KERN_SYSTEM_EVENT_REMOVE);
 
 	/* Returns the number; every close already freed its ring to the backend's DMA owner. */
 	audio_number_release(device);
@@ -365,6 +374,25 @@ audio_gone(
 
 	/* Reports what it was. */
 	return gone != 0U;
+}
+
+/* Tells the system's events that a /dev/dspN came or went. */
+static void
+audio_post(
+	const struct drv_audio_device *device,
+	uint32_t action)
+{
+	char subject[KERN_SYSTEM_EVENT_SUBJECT_MAX];
+	char detail[KERN_SYSTEM_EVENT_DETAIL_MAX];
+
+	/* A kernel without the system's events posts nothing. */
+	if (kern_system_event_post == NULL)
+		return;
+
+	/* The node and its directions, then the event. */
+	kern_snprintf(subject, sizeof(subject), "dsp%u", device->number);
+	kern_snprintf(detail, sizeof(detail), "playback=%u capture=%u", (unsigned)(device->ops->playback != 0U), (unsigned)(device->ops->capture != 0U));
+	kern_system_event_post(KERN_SYSTEM_EVENT_AUDIO, action, 0, subject, detail);
 }
 
 /*

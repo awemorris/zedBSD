@@ -63,6 +63,7 @@ static const struct class_name class_names[] = {
 	{"network", KERN_SYSTEM_EVENT_NETWORK},
 	{"usb", KERN_SYSTEM_EVENT_USB},
 	{"camera", KERN_SYSTEM_EVENT_CAMERA},
+	{"audio", KERN_SYSTEM_EVENT_AUDIO},
 	{"overflow", KERN_SYSTEM_EVENT_OVERFLOW},
 };
 
