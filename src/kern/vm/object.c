@@ -311,6 +311,7 @@ vm_object_put(
 	int dirty;
 	int busy;
 	int destroyable;
+	int last;
 
 	/* Starts with nothing unlinked and no writer to close. */
 	removed = 0;
@@ -342,11 +343,17 @@ retry_mapping:
 		goto retry_mapping;
 	}
 
-	/* An ordinary drop leaves the object mapped and alive. */
+	/*
+	 * An ordinary drop leaves the object mapped and alive.  Its reference
+	 * goes with the mapping, under the registry lock: let go after the
+	 * lock, another thread's drop of the last mapping could tear the
+	 * object down in between and leave this reference the last one.
+	 */
 	object->mapping_count--;
 	if (object->mapping_count != 0) {
+		last = refcount_put(&object->refs);
 		vm_object_registry_unlock(enabled);
-		if (refcount_put(&object->refs))
+		if (last)
 			HAL_FATAL("mapped VM object lost registry reference");
 		return;
 	}
