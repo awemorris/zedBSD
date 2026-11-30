@@ -41,8 +41,10 @@
 
 /*
  * The ATI SB600 HBA, which reports S64A but whose 64-bit DMA does not
- * work (Linux 7.3 drivers/ata/ahci.c, board_ahci_sb600 with
- * AHCI_HFLAG_32BIT_ONLY).
+ * work: the one board Linux forces to 32 bits.
+ *
+ * Values referenced: Linux 7.4-rc5 drivers/ata/ahci.c (board_ahci_sb600
+ * with AHCI_HFLAG_32BIT_ONLY, PCI_VDEVICE(ATI, 0x4380)).
  */
 #define AHCI_PCI_VENDOR_ATI		0x1002U
 #define AHCI_PCI_DEVICE_SB600		0x4380U
