@@ -44,13 +44,15 @@
  *
  * They are the marks of the failures BUG-288 is after: a volume that
  * stopped writing, the SD controller's errors, a UFS message, and a
- * kernel stop.  The longest is BOOTLOG_TRIGGER_OVERLAP plus one bytes.
+ * kernel stop; and the kernel's report of a CPU that stopped taking
+ * interrupts or scheduling, which the watchdog may follow with a reset.  The longest is BOOTLOG_TRIGGER_OVERLAP plus one bytes.
  */
 static const char *const bootlog_trigger_words[] = {
 	"read-only",
 	"sdhci",
 	"ufs:",
 	"panic",
+	"lockup: CPU",
 };
 
 static int bootlog_numbers_list(const char *directory, unsigned long **numbers, size_t *count, unsigned long *highest);

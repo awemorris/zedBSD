@@ -351,4 +351,37 @@ sched_set_process_priority(
 	struct process *process,
 	int priority);
 
+/*
+ * Starts the lockup detector: a thread bound to each CPU notes every
+ * second that the CPU schedules and looks at the other CPUs.  A CPU whose
+ * clock interrupt stops (interrupts off) or whose thread stops running
+ * (no scheduling) is reported in the kernel log, with what every CPU runs.
+ * Reports 0, EBUSY when it already runs, or the error that kept a thread
+ * from being made.
+ */
+int
+sched_lockup_start(void);
+
+/*
+ * Pauses the lockup detector while the system sleeps, and lets it judge
+ * again after the wake.
+ */
+void
+sched_lockup_pause(void);
+
+void
+sched_lockup_resume(void);
+
+/*
+ * Notes, now and then during a wait in spin_lock() with interrupts off,
+ * that the current CPU still waits for lock; a long wait is reported.
+ * sched_lockup_spun() notes the end of the wait.
+ */
+void
+sched_lockup_spinning(
+	const struct spinlock *lock);
+
+void
+sched_lockup_spun(void);
+
 #endif
