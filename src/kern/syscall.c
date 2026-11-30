@@ -44,7 +44,6 @@
 #include "kern/signal.h"
 #include "kern/cdev.h"
 #include "kern/random.h"
-#include "kern/user-probe.h"
 #include "kern/sysctl.h"
 #include "kern/thread.h"
 #include "kern/uaccess.h"
@@ -10693,9 +10692,6 @@ kernel_syscall_handler(
 	uint32_t dispatch_number;
 	intptr_t result;
 	enum signal_stop_return_result stop_result;
-
-	/* Records the entry for the user probe. */
-	user_probe_syscall(number);
 
 	/* Resolves the caller. */
 	thread = curthread;

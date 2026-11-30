@@ -569,6 +569,14 @@
  */
 #define MAX_VARIABLE_SLOTS 256U
 
+/*
+ * The most scalars a value of an array or a structure may have: as many as
+ * a local holds.  A value of more than MAX_COMPONENTS is only named, copied,
+ * taken apart, put together and stored -- nothing computes on it -- and its
+ * scalars are kept in a table of its own (the record's `wide`).
+ */
+#define MAX_VALUE_SCALARS MAX_VARIABLE_SLOTS
+
 /* The deepest nesting of arrays and structures a type may have. */
 #define MAX_TYPE_DEPTH 8U
 
@@ -879,6 +887,13 @@ struct drv_gpu_spirv_id {
 	 * The scalars of a value (a label's predicate, a constant's first use).
 	 */
 	uint32_t comp[MAX_COMPONENTS];
+
+	/*
+	 * The scalars of a value of more than MAX_COMPONENTS (an array or a
+	 * structure), `count` of them, in place of `comp`: allocated when the
+	 * value is declared and released with the id table; NULL otherwise.
+	 */
+	uint32_t *wide;
 
 	/*
 	 * A local variable or an output: the run of the parser's slots that
@@ -1340,9 +1355,17 @@ static struct drv_gpu_shader_ir_inst * drv_gpu_spirv_emit(struct drv_gpu_spirv_p
 static uint32_t drv_gpu_spirv_new_value(struct drv_gpu_spirv_parser *parser);
 static uint32_t drv_gpu_spirv_operand(struct drv_gpu_spirv_parser *parser, uint32_t id, uint32_t comp[4]);
 static uint32_t drv_gpu_spirv_operand_wide(struct drv_gpu_spirv_parser *parser, uint32_t id, uint32_t comp[MAX_COMPONENTS]);
+static uint32_t drv_gpu_spirv_operand_scalars(struct drv_gpu_spirv_parser *parser, uint32_t id, uint32_t *comp, uint32_t capacity);
+static uint32_t *drv_gpu_spirv_value_scalars(struct drv_gpu_spirv_id *record);
+static uint32_t drv_gpu_spirv_operand_aggregate(struct drv_gpu_spirv_parser *parser, uint32_t id, uint32_t small[MAX_COMPONENTS], uint32_t **scalars, uint32_t **table);
+static int drv_gpu_spirv_insert_part(struct drv_gpu_spirv_parser *parser, const uint32_t *word, uint32_t count, const uint32_t *object, uint32_t object_count, const uint32_t *composite, uint32_t composite_count, uint32_t opcode, uint32_t offset);
+static int drv_gpu_spirv_is_wide_value(struct drv_gpu_spirv_parser *parser, uint32_t id);
+static int drv_gpu_spirv_store_wide_local(struct drv_gpu_spirv_parser *parser, const struct drv_gpu_spirv_id *pointer, const struct drv_gpu_spirv_id *variable, uint32_t value, uint32_t components);
+static int drv_gpu_spirv_extract_part(struct drv_gpu_spirv_parser *parser, const uint32_t *word, uint32_t count, const uint32_t *composite, uint32_t composite_count, uint32_t opcode, uint32_t offset);
 static int drv_gpu_spirv_escaped(struct drv_gpu_spirv_parser *parser, uint32_t value);
 static uint32_t drv_gpu_spirv_constant_operand(struct drv_gpu_spirv_parser *parser, struct drv_gpu_spirv_id *record, uint32_t comp[MAX_COMPONENTS]);
 static struct drv_gpu_spirv_id * drv_gpu_spirv_result(struct drv_gpu_spirv_parser *parser, uint32_t id, uint32_t type_id, uint32_t count, int fresh);
+static struct drv_gpu_spirv_id * drv_gpu_spirv_result_wide(struct drv_gpu_spirv_parser *parser, uint32_t id, uint32_t type_id, uint32_t count, int fresh);
 static int drv_gpu_spirv_declare_execution_mode(struct drv_gpu_spirv_parser *parser, const uint32_t *word, uint32_t count, uint32_t opcode, uint32_t offset);
 static int drv_gpu_spirv_compute_declared(struct drv_gpu_spirv_parser *parser);
 static int drv_gpu_spirv_declare_system(struct drv_gpu_spirv_parser *parser, struct drv_gpu_spirv_id *record, uint32_t opcode, uint32_t offset);
@@ -5392,6 +5415,7 @@ drv_gpu_spirv_lower_access_chain(
 	struct drv_gpu_spirv_id *pointee;
 	struct drv_gpu_spirv_member *own_members;
 	uint32_t own_capacity;
+	uint32_t *own_wide;
 	uint32_t index;
 
 	/* Resolves the result and the pointer the chain starts from. */
@@ -5412,15 +5436,17 @@ drv_gpu_spirv_lower_access_chain(
 
 	/*
 	 * The chain starts as a copy of the base pointer; a member table the
-	 * result's own decorations made stays the result's, so each table
-	 * keeps one owner.
+	 * result's own decorations made, and a scalar table, stay the
+	 * result's, so each table keeps one owner.
 	 */
 	own_members = record->members;
 	own_capacity = record->member_capacity;
+	own_wide = record->wide;
 	*record = *base;
 	record->kind = ID_POINTER;
 	record->members = own_members;
 	record->member_capacity = own_capacity;
+	record->wide = own_wide;
 
 	/* Each index selects one level of what the pointer addresses. */
 	for (index = 4U; index < count; index++) {
@@ -6102,6 +6128,7 @@ drv_gpu_spirv_lower_load(
 	struct drv_gpu_spirv_id *record;
 	uint32_t components;
 	uint32_t loaded;
+	uint32_t limit;
 
 	/* Resolves the pointer loaded through. */
 	base = NULL;
@@ -6147,10 +6174,14 @@ drv_gpu_spirv_lower_load(
 
 	/*
 	 * Anything else must load what is made of scalars, no more than a value
-	 * holds, as much as the pointee holds.
+	 * holds (from a local, an array or a structure value of up to
+	 * MAX_VALUE_SCALARS), as much as the pointee holds.
 	 */
 	components = drv_gpu_spirv_aggregate_scalars(parser, base->pointee);
-	if (components == 0U || components > MAX_COMPONENTS) {
+	limit = MAX_COMPONENTS;
+	if (base->ptr_kind == PTR_LOCAL)
+		limit = MAX_VALUE_SCALARS;
+	if (components == 0U || components > limit) {
 		/*
 		 * Records the unsupported instruction in the caller's
 		 * diagnostic.
@@ -6286,6 +6317,7 @@ drv_gpu_spirv_lower_load_local(
 	int error;
 	struct drv_gpu_spirv_id *record;
 	uint32_t selects[MAX_LOCAL_DYNAMIC];
+	uint32_t *scalars;
 	uint32_t first;
 	uint32_t elements;
 	uint32_t element;
@@ -6314,9 +6346,10 @@ drv_gpu_spirv_lower_load_local(
 	}
 
 	/* The loaded value names scalars already made. */
-	record = drv_gpu_spirv_result(parser, word[2], word[1], components, 0);
+	record = drv_gpu_spirv_result_wide(parser, word[2], word[1], components, 0);
 	if (record == NULL)
 		return EINVAL;
+	scalars = drv_gpu_spirv_value_scalars(record);
 
 	/*
 	 * Reads each scalar: the first part's, then each later part's where the
@@ -6354,7 +6387,7 @@ drv_gpu_spirv_lower_load_local(
 		}
 
 		/* The load names the chosen scalar. */
-		record->comp[index] = value;
+		scalars[index] = value;
 	}
 
 	/* Succeeded: the load names the stored scalars. */
@@ -7099,6 +7132,26 @@ drv_gpu_spirv_lower_store(
 		return EINVAL;
 
 	/*
+	 * An array or a structure value of more scalars than a value of
+	 * computation holds is stored into a local from its own table.
+	 */
+	if (stored == 0U &&
+	    components > MAX_COMPONENTS &&
+	    base->ptr_kind == PTR_LOCAL &&
+	    drv_gpu_spirv_is_wide_value(parser, word[2])) {
+		error = drv_gpu_spirv_store_wide_local(parser,
+						       base,
+						       variable,
+						       word[2],
+						       components);
+		if (error != 0)
+			return error;
+
+		/* Succeeded: the local holds the value's scalars. */
+		return 0;
+	}
+
+	/*
 	 * A constant array or structure larger than a value may be (a GLSL
 	 * const array of more than sixteen scalars, which the compiler stores
 	 * whole into the local it indexes) is stored scalar by scalar.
@@ -7187,6 +7240,74 @@ drv_gpu_spirv_lower_store(
 		return error;
 
 	/* Succeeded: the store is lowered. */
+	return 0;
+}
+
+/*
+ * Reports whether `id` is a value of more scalars than a value of
+ * computation holds: an array or a structure kept in its own table.
+ */
+static int
+drv_gpu_spirv_is_wide_value(
+	struct drv_gpu_spirv_parser *parser,
+	uint32_t id)
+{
+	struct drv_gpu_spirv_id *record;
+
+	/* Only a declared value has scalars of its own. */
+	record = drv_gpu_spirv_id(parser, id);
+	if (record == NULL || record->kind != ID_VALUE)
+		return 0;
+
+	/* Succeeded: whether its scalars are in its own table. */
+	return record->wide != NULL;
+}
+
+/*
+ * Stores an array or a structure value of `components` scalars, more than
+ * a value of computation holds, into a local, as any value is stored.  A
+ * value of another size, or made inside a loop that has ended, is refused.
+ */
+static int
+drv_gpu_spirv_store_wide_local(
+	struct drv_gpu_spirv_parser *parser,
+	const struct drv_gpu_spirv_id *pointer,
+	const struct drv_gpu_spirv_id *variable,
+	uint32_t value,
+	uint32_t components)
+{
+	uint32_t small[MAX_COMPONENTS];
+	uint32_t *scalars;
+	uint32_t *table;
+	uint32_t count;
+	int error;
+
+	/* Takes the value's scalars into a table of their own. */
+	count = drv_gpu_spirv_operand_aggregate(parser,
+						value,
+						small,
+						&scalars,
+						&table);
+
+	/* Stores them as one value of the pointee's size. */
+	error = ENOTSUP;
+	if (count != 0U && count == components) {
+		error = drv_gpu_spirv_lower_store_local(parser,
+							pointer,
+							variable,
+							scalars,
+							components);
+	}
+
+	/* The table is only needed while the store is lowered. */
+	if (table != NULL)
+		kern_free(table);
+
+	/* Reports why the value could not be stored. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the local holds the value. */
 	return 0;
 }
 
@@ -9412,7 +9533,8 @@ drv_gpu_spirv_dot_value(
 /*
  * Lowers OpCompositeConstruct of a vector, a matrix, an array or a
  * structure: no IR, only naming.  The composite's scalars are its
- * constituents' in order (see drv_gpu_spirv_type_size()).
+ * constituents' in order (see drv_gpu_spirv_type_size()); an array or a
+ * structure may have up to MAX_VALUE_SCALARS of them.
  */
 static int
 drv_gpu_spirv_lower_construct(
@@ -9424,11 +9546,10 @@ drv_gpu_spirv_lower_construct(
 {
 	int error;
 	struct drv_gpu_spirv_id *record;
-	uint32_t constituent[MAX_COMPONENTS];
+	uint32_t *scalars;
 	uint32_t constituent_count;
 	uint32_t components;
 	uint32_t filled;
-	uint32_t component;
 	uint32_t index;
 
 	/* The instruction must name its type and result. */
@@ -9440,7 +9561,7 @@ drv_gpu_spirv_lower_construct(
 	 * constructed.
 	 */
 	components = drv_gpu_spirv_aggregate_scalars(parser, word[1]);
-	if (components == 0U || components > MAX_COMPONENTS) {
+	if (components == 0U || components > MAX_VALUE_SCALARS) {
 		/*
 		 * Records the unsupported instruction in the caller's
 		 * diagnostic.
@@ -9454,16 +9575,22 @@ drv_gpu_spirv_lower_construct(
 	}
 
 	/* Declares the result; its scalars are named by the constituents. */
-	record = drv_gpu_spirv_result(parser, word[2], word[1], components, 0);
+	record = drv_gpu_spirv_result_wide(parser, word[2], word[1], components, 0);
 	if (record == NULL)
 		return EINVAL;
+	scalars = drv_gpu_spirv_value_scalars(record);
 
-	/* Names the scalars of each constituent in order. */
+	/*
+	 * Names the scalars of each constituent in order, in place; a
+	 * constituent that would overfill the composite has no room.
+	 */
 	filled = 0U;
 	for (index = 3U; index < count; index++) {
-		constituent_count = drv_gpu_spirv_operand_wide(parser,
-							       word[index],
-							       constituent);
+		constituent_count =
+		    drv_gpu_spirv_operand_scalars(parser,
+						  word[index],
+						  scalars + filled,
+						  components - filled);
 		if (constituent_count == 0U) {
 			/*
 			 * Records the unsupported instruction in the caller's
@@ -9474,21 +9601,12 @@ drv_gpu_spirv_lower_construct(
 						 opcode,
 						 offset,
 						 "composite constituent that "
-						 "is not made of scalars");
+						 "is not made of scalars, or "
+						 "overfills the composite");
 			return error;
 		}
 
-		/* Refuses a constituent that would overfill the composite result. */
-		if (filled + constituent_count > components)
-			return EINVAL;
-
-		/* Copies the constituent's scalars into place. */
-		for (component = 0U; component < constituent_count; component++) {
-			record->comp[filled + component] =
-			    constituent[component];
-		}
-
-		/* Places the next constituent after the scalars already copied. */
+		/* Places the next constituent after the scalars already named. */
 		filled += constituent_count;
 	}
 
@@ -9514,22 +9632,58 @@ drv_gpu_spirv_lower_extract(
 	uint32_t offset)
 {
 	int error;
-	struct drv_gpu_spirv_id *record;
-	uint32_t composite[MAX_COMPONENTS];
+	uint32_t small[MAX_COMPONENTS];
+	uint32_t *composite;
+	uint32_t *table;
 	uint32_t composite_count;
+
+	/* The instruction must carry the composite and at least one index. */
+	if (count < 5U)
+		return EINVAL;
+
+	/* Resolves the composite, which may be an array or a structure; it may emit a constant. */
+	composite_count = drv_gpu_spirv_operand_aggregate(parser,
+							  word[3],
+							  small,
+							  &composite,
+							  &table);
+	error = drv_gpu_spirv_extract_part(parser,
+					   word,
+					   count,
+					   composite,
+					   composite_count,
+					   opcode,
+					   offset);
+	if (table != NULL)
+		kern_free(table);
+	return error;
+}
+
+/*
+ * Names the result of OpCompositeExtract: the part of the composite's
+ * `composite_count` scalars the indices select (0 scalars: the composite
+ * could not be read).
+ */
+static int
+drv_gpu_spirv_extract_part(
+	struct drv_gpu_spirv_parser *parser,
+	const uint32_t *word,
+	uint32_t count,
+	const uint32_t *composite,
+	uint32_t composite_count,
+	uint32_t opcode,
+	uint32_t offset)
+{
+	int error;
+	struct drv_gpu_spirv_id *record;
+	uint32_t *scalars;
 	uint32_t composite_type;
 	uint32_t components;
 	uint32_t length;
 	uint32_t first;
 	uint32_t index;
 
-	/* The instruction must carry the composite and at least one index. */
-	if (count < 5U)
-		return EINVAL;
-
-	/* Resolves the composite; it may emit a constant. */
-	composite_count =
-	    drv_gpu_spirv_operand_wide(parser, word[3], composite);
+	/* Refuses a composite that is not made of scalars. */
 	if (composite_count == 0U) {
 		/*
 		 * Records the unsupported instruction in the caller's
@@ -9575,11 +9729,12 @@ drv_gpu_spirv_lower_extract(
 	}
 
 	/* Declares the result as the selected scalars. */
-	record = drv_gpu_spirv_result(parser, word[2], word[1], length, 0);
+	record = drv_gpu_spirv_result_wide(parser, word[2], word[1], length, 0);
 	if (record == NULL)
 		return EINVAL;
+	scalars = drv_gpu_spirv_value_scalars(record);
 	for (index = 0U; index < length; index++)
-		record->comp[index] = composite[first + index];
+		scalars[index] = composite[first + index];
 
 	/* Succeeded: the scalars are named. */
 	return 0;
@@ -9598,14 +9753,14 @@ drv_gpu_spirv_lower_insert(
 	uint32_t offset)
 {
 	int error;
-	struct drv_gpu_spirv_id *record;
-	uint32_t object[MAX_COMPONENTS];
-	uint32_t composite[MAX_COMPONENTS];
+	uint32_t object_small[MAX_COMPONENTS];
+	uint32_t composite_small[MAX_COMPONENTS];
+	uint32_t *object;
+	uint32_t *composite;
+	uint32_t *object_table;
+	uint32_t *composite_table;
 	uint32_t object_count;
 	uint32_t composite_count;
-	uint32_t length;
-	uint32_t first;
-	uint32_t index;
 
 	/*
 	 * The instruction must carry the object, the composite and at least one
@@ -9614,10 +9769,63 @@ drv_gpu_spirv_lower_insert(
 	if (count < 6U)
 		return EINVAL;
 
-	/* Resolves the object and the composite; either may emit a constant. */
-	object_count = drv_gpu_spirv_operand_wide(parser, word[3], object);
-	composite_count =
-	    drv_gpu_spirv_operand_wide(parser, word[4], composite);
+	/*
+	 * Resolves the object and the composite, either of which may be an
+	 * array or a structure; either may emit a constant.
+	 */
+	object_count = drv_gpu_spirv_operand_aggregate(parser,
+						       word[3],
+						       object_small,
+						       &object,
+						       &object_table);
+	composite_count = drv_gpu_spirv_operand_aggregate(parser,
+							  word[4],
+							  composite_small,
+							  &composite,
+							  &composite_table);
+
+	/* Names the result, then releases the tables. */
+	error = drv_gpu_spirv_insert_part(parser,
+					  word,
+					  count,
+					  object,
+					  object_count,
+					  composite,
+					  composite_count,
+					  opcode,
+					  offset);
+	if (object_table != NULL)
+		kern_free(object_table);
+	if (composite_table != NULL)
+		kern_free(composite_table);
+	return error;
+}
+
+/*
+ * Names the result of OpCompositeInsert: the composite's `composite_count`
+ * scalars with the part the indices select replaced by the object's
+ * `object_count` (0 scalars: that operand could not be read).
+ */
+static int
+drv_gpu_spirv_insert_part(
+	struct drv_gpu_spirv_parser *parser,
+	const uint32_t *word,
+	uint32_t count,
+	const uint32_t *object,
+	uint32_t object_count,
+	const uint32_t *composite,
+	uint32_t composite_count,
+	uint32_t opcode,
+	uint32_t offset)
+{
+	int error;
+	struct drv_gpu_spirv_id *record;
+	uint32_t *scalars;
+	uint32_t length;
+	uint32_t first;
+	uint32_t index;
+
+	/* Refuses an object or a composite that is not made of scalars. */
 	if (object_count == 0U || composite_count == 0U) {
 		/*
 		 * Records the unsupported instruction in the caller's
@@ -9665,13 +9873,14 @@ drv_gpu_spirv_lower_insert(
 	 * the object's.
 	 */
 	record =
-	    drv_gpu_spirv_result(parser, word[2], word[1], composite_count, 0);
+	    drv_gpu_spirv_result_wide(parser, word[2], word[1], composite_count, 0);
 	if (record == NULL)
 		return EINVAL;
+	scalars = drv_gpu_spirv_value_scalars(record);
 	for (index = 0U; index < composite_count; index++)
-		record->comp[index] = composite[index];
+		scalars[index] = composite[index];
 	for (index = 0U; index < length; index++)
-		record->comp[first + index] = object[index];
+		scalars[first + index] = object[index];
 
 	/* Succeeded: the new composite names its scalars. */
 	return 0;
@@ -9691,7 +9900,10 @@ drv_gpu_spirv_lower_copy(
 {
 	int error;
 	struct drv_gpu_spirv_id *record;
-	uint32_t scalars[MAX_COMPONENTS];
+	uint32_t small[MAX_COMPONENTS];
+	uint32_t *scalars;
+	uint32_t *table;
+	uint32_t *named;
 	uint32_t scalar_count;
 	uint32_t components;
 	uint32_t index;
@@ -9700,10 +9912,17 @@ drv_gpu_spirv_lower_copy(
 	if (count != 4U)
 		return EINVAL;
 
-	/* Only a value made of scalars is copied. */
-	scalar_count = drv_gpu_spirv_operand_wide(parser, word[3], scalars);
+	/* Only a value made of scalars, which may be an array or a structure, is copied. */
+	scalar_count = drv_gpu_spirv_operand_aggregate(parser,
+						       word[3],
+						       small,
+						       &scalars,
+						       &table);
 	components = drv_gpu_spirv_aggregate_scalars(parser, word[1]);
 	if (scalar_count == 0U || scalar_count != components) {
+		if (table != NULL)
+			kern_free(table);
+
 		/*
 		 * Records the unsupported instruction in the caller's
 		 * diagnostic.
@@ -9718,11 +9937,17 @@ drv_gpu_spirv_lower_copy(
 
 	/* Declares the result as the operand's scalars. */
 	record =
-	    drv_gpu_spirv_result(parser, word[2], word[1], scalar_count, 0);
-	if (record == NULL)
+	    drv_gpu_spirv_result_wide(parser, word[2], word[1], scalar_count, 0);
+	if (record == NULL) {
+		if (table != NULL)
+			kern_free(table);
 		return EINVAL;
+	}
+	named = drv_gpu_spirv_value_scalars(record);
 	for (index = 0U; index < scalar_count; index++)
-		record->comp[index] = scalars[index];
+		named[index] = scalars[index];
+	if (table != NULL)
+		kern_free(table);
 
 	/* Succeeded: the copy names the scalars. */
 	return 0;
@@ -16459,7 +16684,7 @@ drv_gpu_spirv_member_of(
 }
 
 /*
- * Releases the id table and the member tables its records own.
+ * Releases the id table and the member and scalar tables its records own.
  */
 static void
 drv_gpu_spirv_free_ids(
@@ -16467,10 +16692,12 @@ drv_gpu_spirv_free_ids(
 {
 	uint32_t id;
 
-	/* Releases each record's member table. */
+	/* Releases each record's member table and a wide value's scalars. */
 	for (id = 0U; id < parser->bound; id++) {
 		if (parser->ids[id].members != NULL)
 			kern_free(parser->ids[id].members);
+		if (parser->ids[id].wide != NULL)
+			kern_free(parser->ids[id].wide);
 	}
 
 	/* Releases the table itself. */
@@ -17535,7 +17762,8 @@ drv_gpu_spirv_operand(
  * Returns the IR scalars of a float, integer or Boolean operand: a value id,
  * a scalar constant (which becomes a CONST, ICONST or BOOL instruction the
  * first time it is used), a vector constant or a matrix constant.  Returns
- * the component count, 0 if the id is none of these, or names a value made
+ * the component count, 0 if the id is none of these, has more scalars than
+ * a value of computation holds (MAX_COMPONENTS), or names a value made
  * inside a loop that has ended (which only a loop variable carries out).
  */
 static uint32_t
@@ -17544,13 +17772,81 @@ drv_gpu_spirv_operand_wide(
 	uint32_t id,
 	uint32_t comp[MAX_COMPONENTS])
 {
+	uint32_t components;
+
+	/* Takes the operand's scalars, refusing more than the table holds. */
+	components = drv_gpu_spirv_operand_scalars(parser,
+						   id,
+						   comp,
+						   MAX_COMPONENTS);
+	return components;
+}
+
+/*
+ * Returns the IR scalars of an operand that may be an array or a structure
+ * of up to MAX_VALUE_SCALARS: in `small` when its type has no more than
+ * MAX_COMPONENTS, otherwise in a table allocated for them, which `*table`
+ * names for the caller to release (NULL when none was allocated).
+ * `*scalars` points at whichever holds them.  Returns the count, or 0 as
+ * drv_gpu_spirv_operand_scalars() does (or when the table cannot be had).
+ */
+static uint32_t
+drv_gpu_spirv_operand_aggregate(
+	struct drv_gpu_spirv_parser *parser,
+	uint32_t id,
+	uint32_t small[MAX_COMPONENTS],
+	uint32_t **scalars,
+	uint32_t **table)
+{
+	uint32_t size;
+	uint32_t components;
+
+	/* An operand that fits a value of computation needs no table. */
+	*table = NULL;
+	*scalars = small;
+	size = drv_gpu_spirv_aggregate_scalars(parser,
+					       drv_gpu_spirv_operand_type(parser, id));
+	if (size <= MAX_COMPONENTS) {
+		components = drv_gpu_spirv_operand_wide(parser, id, small);
+		return components;
+	}
+
+	/* A larger one has a table as long as its type. */
+	if (size > MAX_VALUE_SCALARS)
+		return 0U;
+	*table = kern_calloc(size, sizeof(**table));
+	if (*table == NULL) {
+		parser->error = ENOMEM;
+		return 0U;
+	}
+	*scalars = *table;
+
+	/* Takes the scalars into the table. */
+	components = drv_gpu_spirv_operand_scalars(parser, id, *table, size);
+	return components;
+}
+
+/*
+ * Returns the IR scalars of an operand as drv_gpu_spirv_operand_wide()
+ * does, into a table of `capacity` entries, which may be more than a value
+ * of computation holds: an array or a structure value, or a composite
+ * constant of one, up to MAX_VALUE_SCALARS.  Returns 0 for an operand of
+ * more scalars than `capacity`.
+ */
+static uint32_t
+drv_gpu_spirv_operand_scalars(
+	struct drv_gpu_spirv_parser *parser,
+	uint32_t id,
+	uint32_t *comp,
+	uint32_t capacity)
+{
 	struct drv_gpu_spirv_id *record;
 	struct drv_gpu_spirv_id *constituent;
-	uint32_t constituent_comp[MAX_COMPONENTS];
+	const uint32_t *scalars;
+	uint32_t constant_comp[MAX_COMPONENTS];
 	uint32_t components;
 	uint32_t filled;
 	uint32_t index;
-	uint32_t component;
 	int escaped;
 	int error;
 
@@ -17559,10 +17855,17 @@ drv_gpu_spirv_operand_wide(
 	if (record == NULL)
 		return 0U;
 
-	/* A scalar constant is one scalar, materialized on its first use. */
+	/*
+	 * A scalar constant is one scalar, materialized on its first use (an
+	 * undefined vector's is that scalar in every component).
+	 */
 	if (record->kind == ID_CONSTANT) {
 		components =
-		    drv_gpu_spirv_constant_operand(parser, record, comp);
+		    drv_gpu_spirv_constant_operand(parser, record, constant_comp);
+		if (components > capacity)
+			return 0U;
+		for (index = 0U; index < components; index++)
+			comp[index] = constant_comp[index];
 		return components;
 	}
 
@@ -17578,17 +17881,13 @@ drv_gpu_spirv_operand_wide(
 					     record->members[index].type);
 			if (constituent == NULL)
 				return 0U;
-			components = drv_gpu_spirv_operand_wide(
+			components = drv_gpu_spirv_operand_scalars(
 			    parser,
 			    record->members[index].type,
-			    constituent_comp);
-			if (components == 0U ||
-			    filled + components > MAX_COMPONENTS)
+			    comp + filled,
+			    capacity - filled);
+			if (components == 0U)
 				return 0U;
-			for (component = 0U; component < components;
-			     component++)
-				comp[filled + component] =
-				    constituent_comp[component];
 			filled += components;
 		}
 
@@ -17602,7 +17901,7 @@ drv_gpu_spirv_operand_wide(
 		error = drv_gpu_spirv_null_scalars(parser,
 						   record->type,
 						   comp,
-						   MAX_COMPONENTS,
+						   capacity,
 						   &filled,
 						   0U);
 		if (error != 0)
@@ -17612,16 +17911,19 @@ drv_gpu_spirv_operand_wide(
 		return filled;
 	}
 
-	/* Anything else must be a value. */
+	/* Anything else must be a value, no larger than the table. */
 	if (record->kind != ID_VALUE)
+		return 0U;
+	if (record->count > capacity)
 		return 0U;
 
 	/* Refuses a value made inside a loop that has ended. */
+	scalars = drv_gpu_spirv_value_scalars(record);
 	for (index = 0U; index < record->count; index++) {
-		escaped = drv_gpu_spirv_escaped(parser, record->comp[index]);
+		escaped = drv_gpu_spirv_escaped(parser, scalars[index]);
 		if (escaped != 0)
 			return 0U;
-		comp[index] = record->comp[index];
+		comp[index] = scalars[index];
 	}
 
 	/* Succeeded: the operand has this many components. */
@@ -17707,7 +18009,7 @@ drv_gpu_spirv_constant_operand(
 /*
  * Declares result id `id` as a value of `count` scalars (at most sixteen):
  * fresh values when `fresh` is nonzero, otherwise left for the caller to
- * name.
+ * name in `comp`.
  */
 static struct drv_gpu_spirv_id *
 drv_gpu_spirv_result(
@@ -17718,6 +18020,31 @@ drv_gpu_spirv_result(
 	int fresh)
 {
 	struct drv_gpu_spirv_id *record;
+
+	/* A value of computation: no more scalars than `comp` holds. */
+	if (count > MAX_COMPONENTS)
+		return NULL;
+	record = drv_gpu_spirv_result_wide(parser, id, type_id, count, fresh);
+	return record;
+}
+
+/*
+ * Declares result id `id` as an array or a structure value of `count`
+ * scalars, at most MAX_VALUE_SCALARS: past MAX_COMPONENTS they are kept in
+ * the record's own table, which the caller names through
+ * drv_gpu_spirv_value_scalars().  Otherwise as drv_gpu_spirv_result().
+ */
+static struct drv_gpu_spirv_id *
+drv_gpu_spirv_result_wide(
+	struct drv_gpu_spirv_parser *parser,
+	uint32_t id,
+	uint32_t type_id,
+	uint32_t count,
+	int fresh)
+{
+	struct drv_gpu_spirv_id *record;
+	uint32_t *scalars;
+	uint32_t length;
 	uint32_t index;
 
 	/*
@@ -17727,25 +18054,64 @@ drv_gpu_spirv_result(
 	record = drv_gpu_spirv_id(parser, id);
 	if (record == NULL || record->kind != ID_NONE)
 		return NULL;
-	if (count > MAX_COMPONENTS)
+	if (count > MAX_VALUE_SCALARS)
 		return NULL;
+
+	/*
+	 * A value of more scalars than `comp` holds gets a table of its own;
+	 * one a lowering declared before and undid (spirv-descriptor.inc) is
+	 * released first.
+	 */
+	if (record->wide != NULL) {
+		kern_free(record->wide);
+		record->wide = NULL;
+	}
+	if (count > MAX_COMPONENTS) {
+		record->wide = kern_calloc(count, sizeof(*record->wide));
+		if (record->wide == NULL) {
+			parser->error = ENOMEM;
+			return NULL;
+		}
+	}
 
 	/* Records the value's type and size. */
 	record->kind = ID_VALUE;
 	record->type = type_id;
-	record->count = (uint8_t)count;
+	record->count = count;
 
 	/* Numbers each component in order, or leaves it unnamed. */
-	for (index = 0U; index < MAX_COMPONENTS; index++) {
+	for (index = 0U; index < MAX_COMPONENTS; index++)
+		record->comp[index] = NO_VALUE;
+	scalars = drv_gpu_spirv_value_scalars(record);
+	length = count;
+	if (length < MAX_COMPONENTS && record->wide == NULL)
+		length = MAX_COMPONENTS;
+	for (index = 0U; index < length; index++) {
 		if (index < count && fresh != 0) {
-			record->comp[index] = drv_gpu_spirv_new_value(parser);
+			scalars[index] = drv_gpu_spirv_new_value(parser);
 		} else {
-			record->comp[index] = NO_VALUE;
+			scalars[index] = NO_VALUE;
 		}
 	}
 
 	/* Succeeded: the result is declared. */
 	return record;
+}
+
+/*
+ * Returns the table of a value's scalars: its own table when it has more
+ * than MAX_COMPONENTS, otherwise `comp`.
+ */
+static uint32_t *
+drv_gpu_spirv_value_scalars(
+	struct drv_gpu_spirv_id *record)
+{
+	/* A wide value keeps its scalars apart. */
+	if (record->wide != NULL)
+		return record->wide;
+
+	/* Succeeded: the scalars are in the record. */
+	return record->comp;
 }
 
 /* The compute part of the parser. */

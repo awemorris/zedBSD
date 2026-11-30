@@ -12,8 +12,8 @@
  *
  * The pipeline's SPIR-V goes through the executor's own compiler, and the
  * words of 3DSTATE_VS, GS, PS, PS_EXTRA, WM, SBE and SBE_SWIZ are packed
- * from what that compiler reports about the kernels.  The kernels must fit
- * the fixed slots of the instruction heap (vk-heap.h), each stage's inputs
+ * from what that compiler reports about the kernels.  The kernels together
+ * must fit one instruction window (vk-heap.h), each stage's inputs
  * must be outputs of the stage before it (a geometry kernel reads the
  * vertex kernel's VUE, the pixel kernel the last stage's), and no stage may
  * read more push constants than a command buffer carries.
@@ -55,8 +55,8 @@ static int i915_pipeline_thread_ids(struct i915_gfx_pipeline *pipeline);
  * is optional and is compiled after the vertex stage, whose
  * VUE it reads.  Returns the parser's or the compiler's error, or ENOTSUP
  * for kernels the draw path cannot place or connect; the pipeline is then
- * left without kernels.
- * XXX: kernels of at most 16 KiB, 16 KiB and 32 KiB.
+ * left without kernels.  The three kernels together must fit one
+ * instruction window (I915_GFX_INSTRUCTION_BYTES).
  */
 int
 drv_i915_gfx_pipeline_prepare(
@@ -612,37 +612,37 @@ i915_pipeline_compile_stage(
 /*
  * Reports whether a pipeline's compiled kernels fit the draw path.
  *
- * The vertex kernel must fit below the geometry kernel's slot, the geometry
- * kernel below the pixel kernel's, and the pixel kernel in the rest of the
- * instruction window; the last stage before the fragment stage must write
- * every location the fragment stage reads; no stage may read more push
- * constants than a command buffer carries, nor more push data than its
- * buffer holds; no kernel may sample more textures than its stage's
- * binding table has room for.
+ * The vertex, the geometry and the pixel kernel, one after another, must
+ * fit one instruction window; the last stage before the fragment stage
+ * must write every location the fragment stage reads; no stage may read
+ * more push constants than a command buffer carries, nor more push data
+ * than its buffer holds; no kernel may sample more textures than its
+ * stage's binding table has room for.
  */
 static int
 i915_pipeline_kernels_fit(
 	const struct i915_gfx_pipeline *pipeline)
 {
 	const struct i915_shader_binary *last;
+	struct i915_gfx_kernel_layout layout;
+	uint32_t gs_bytes;
 	uint32_t index;
 	uint32_t slot;
 	int fits;
 	int found;
 
-	/* The vertex kernel must fit its slot, below the geometry kernel's. */
-	if (pipeline->vs_binary->code_bytes > I915_GFX_GS_KERNEL - I915_GFX_VS_KERNEL)
-		return 0;
-
-	/* The geometry kernel, when there is one, must fit its slot and its stage's limits. */
+	/* The geometry kernel, when there is one, must fit its stage's limits. */
+	gs_bytes = 0U;
 	if (pipeline->gs_binary != NULL) {
 		fits = i915_pipeline_geometry_fits(pipeline->gs_binary);
 		if (fits == 0)
 			return 0;
+		gs_bytes = pipeline->gs_binary->code_bytes;
 	}
 
-	/* The pixel kernel must fit the rest of the heap. */
-	if (pipeline->fs_binary->code_bytes > I915_GFX_INSTRUCTION_BYTES - I915_GFX_PS_KERNEL)
+	/* The three kernels, one after another, must fit one instruction window. */
+	fits = i915_gfx_kernel_layout(pipeline->vs_binary->code_bytes, gs_bytes, pipeline->fs_binary->code_bytes, &layout);
+	if (fits == 0)
 		return 0;
 
 	/* The pixel kernel reads no more inputs than the setup can route. */
@@ -739,19 +739,14 @@ i915_pipeline_geometry_inputs(
 }
 
 /*
- * Reports whether a geometry kernel fits the draw path: its slot of the
- * instruction window, the push constants a command buffer carries, the push
- * data room of its stage (as the other stages'), and no more sampled
- * images than its binding table holds.
+ * Reports whether a geometry kernel fits the draw path: the push constants
+ * a command buffer carries, the push data room of its stage (as the other
+ * stages'), and no more sampled images than its binding table holds.
  */
 static int
 i915_pipeline_geometry_fits(
 	const struct i915_shader_binary *geometry)
 {
-	/* The geometry kernel must fit its slot, below the pixel kernel's. */
-	if (geometry->code_bytes > I915_GFX_PS_KERNEL - I915_GFX_GS_KERNEL)
-		return 0;
-
 	/* Its push constants come from the command buffer's block. */
 	if (geometry->push_constant_bytes > I915_GFX_PUSH_BYTES)
 		return 0;

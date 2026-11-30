@@ -266,9 +266,20 @@ drv_i915_gfx_window(
 	uint32_t ps_bytes,
 	struct i915_gfx_op_space *space)
 {
+	struct i915_gfx_kernel_layout layout;
 	uint8_t *address;
 	int placed;
+	int fits;
 	int error;
+
+	/*
+	 * Lays the kernels out by their sizes; the same sizes give the same
+	 * offsets, so kernels placed earlier are found where this puts them.
+	 * A pipeline's kernels were checked to fit when it was made.
+	 */
+	fits = i915_gfx_kernel_layout(vs_bytes, gs_bytes, ps_bytes, &layout);
+	if (!fits)
+		return E2BIG;
 
 	/* The kernels are in place when the record, the window and the generation still match. */
 	placed = 0;
@@ -297,11 +308,11 @@ drv_i915_gfx_window(
 		address = (uint8_t *)work->kernels->address + (uint64_t)work->window_next * I915_GFX_INSTRUCTION_BYTES;
 		drv_i915_gfx_instruction_heap_clear_gen(address, work->cursor.graphics_ver);
 		if (vs_code != NULL)
-			kern_memcpy(address + I915_GFX_VS_KERNEL, vs_code, vs_bytes);
+			kern_memcpy(address + layout.vs_offset, vs_code, vs_bytes);
 		if (gs_code != NULL)
-			kern_memcpy(address + I915_GFX_GS_KERNEL, gs_code, gs_bytes);
+			kern_memcpy(address + layout.gs_offset, gs_code, gs_bytes);
 		if (ps_code != NULL)
-			kern_memcpy(address + I915_GFX_PS_KERNEL, ps_code, ps_bytes);
+			kern_memcpy(address + layout.ps_offset, ps_code, ps_bytes);
 
 		/* Remembers where the kernels are, for every later operation that runs them. */
 		*window = work->window_next;
@@ -314,6 +325,7 @@ drv_i915_gfx_window(
 	/* Hands the window to the operation. */
 	space->window = (uint8_t *)work->kernels->address + (uint64_t)*window * I915_GFX_INSTRUCTION_BYTES;
 	space->window_va = work->kernels->va + (uint64_t)*window * I915_GFX_INSTRUCTION_BYTES;
+	space->kernels = layout;
 
 	/* Succeeded: the kernels are in the window. */
 	return 0;
@@ -606,6 +618,9 @@ drv_i915_gfx_draw(
 				    &space);
 	if (error != 0)
 		return error;
+
+	/* Points the stages at where the window has the kernels. */
+	kernels.offsets = space.kernels;
 
 	/* Takes the draw's slot and its room in the batch. */
 	error = drv_i915_gfx_op_begin(session, work, &space);
