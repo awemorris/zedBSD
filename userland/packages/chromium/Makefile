@@ -131,7 +131,7 @@ $(eval $(call USERLAND_PACKAGE,chromium,Chromium web browser,x86_64,n,package,,y
 	packages,chromium,desktop/libkeiland desktop/libvulkan desktop/libwayland))
 
 PACKAGE_INPUTS += $(if $(filter chromium,$(USER_PROGRAMS)),\
-	$(CHROMIUM_STAGED) $(CHROMIUM_LICENSE))
+	$(CHROMIUM_STAGED) $(CHROMIUM_LICENSE) $(abspath $(CHROMIUM_DIR))/chromium.sh)
 PACKAGE_FILES += $(if $(filter chromium,$(USER_PROGRAMS)),\
 	--file /usr/lib/chromium/chrome=$(CHROMIUM_STAGE_DIR)/chrome \
 	--mode /usr/lib/chromium/chrome=0755 \
@@ -140,6 +140,6 @@ PACKAGE_FILES += $(if $(filter chromium,$(USER_PROGRAMS)),\
 		--mode /usr/lib/chromium/$(f)=0644) \
 	--subtree /usr/lib/chromium/locales=$(CHROMIUM_STAGE_DIR)/locales \
 	--subtree /usr/lib/chromium/resources=$(CHROMIUM_STAGE_DIR)/resources \
+	--file $(PACKAGE_BINDIR)/chromium=$(abspath $(CHROMIUM_DIR))/chromium.sh \
+	--mode $(PACKAGE_BINDIR)/chromium=0755 \
 	--file /usr/share/licenses/chromium/LICENSE=$(CHROMIUM_LICENSE))
-PACKAGE_LINKS += $(if $(filter chromium,$(USER_PROGRAMS)),\
-	$(PACKAGE_BINDIR)/chromium=/usr/lib/chromium/chrome)
