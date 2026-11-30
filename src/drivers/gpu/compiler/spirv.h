@@ -173,6 +173,15 @@ struct drv_gpu_compile_diagnostic {
 #define DRV_GPU_SPIRV_FEATURE_LOWER_INPUT_ATTACHMENTS 0x100000U
 
 /*
+ * A uniform block read through an index known only at run time is read at
+ * the element the index names (DRV_GPU_IR_LOAD_UBO_INDIRECT, an index past
+ * the array clamped to its last element), for a backend that reads a block
+ * from memory; without it every element is loaded and the named one
+ * selected.
+ */
+#define DRV_GPU_SPIRV_FEATURE_INDIRECT_BLOCKS 0x200000U
+
+/*
  * The bytes of the system storage buffer: the three group counts, and for
  * a pipeline with the DISPATCH_BASE feature the three words of the first
  * group after them.

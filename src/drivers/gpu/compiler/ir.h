@@ -722,6 +722,16 @@ enum drv_gpu_shader_ir_op {
 	 */
 	DRV_GPU_IR_IMAGE_WRITE,
 
+	/*
+	 * dst = the word at byte offset `immediate` plus src[0] (an integer
+	 * value, which may differ from channel to channel) of uniform block
+	 * `location` (an index of the uniform list), read from memory, bit for
+	 * bit; the block's range in the uniform list covers every word it may
+	 * read.  Only a parse with DRV_GPU_SPIRV_FEATURE_INDIRECT_BLOCKS
+	 * emits it.
+	 */
+	DRV_GPU_IR_LOAD_UBO_INDIRECT,
+
 	/* The number of operations above; it is not an operation of its own. */
 	DRV_GPU_IR_OP_COUNT
 };

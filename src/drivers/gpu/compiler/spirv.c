@@ -1319,6 +1319,7 @@ static uint32_t drv_gpu_spirv_predicated_value(struct drv_gpu_spirv_parser *pars
 static uint32_t drv_gpu_spirv_shared_constant(struct drv_gpu_spirv_parser *parser, uint32_t *slot, enum drv_gpu_shader_ir_op op, uint32_t bits);
 static uint32_t drv_gpu_spirv_float_constant(struct drv_gpu_spirv_parser *parser, uint32_t bits);
 static uint32_t drv_gpu_spirv_integer_constant(struct drv_gpu_spirv_parser *parser, uint32_t bits);
+static void drv_gpu_spirv_load_block_indirect(struct drv_gpu_spirv_parser *parser, const struct drv_gpu_spirv_id *pointer, struct drv_gpu_spirv_id *record, uint32_t columns, uint32_t rows);
 static uint32_t drv_gpu_spirv_select_value(struct drv_gpu_spirv_parser *parser, uint32_t condition, uint32_t taken, uint32_t other);
 static void drv_gpu_spirv_guard(struct drv_gpu_spirv_parser *parser, struct drv_gpu_shader_ir_inst *inst);
 static void drv_gpu_spirv_skip_open(struct drv_gpu_spirv_parser *parser);
@@ -6756,6 +6757,17 @@ drv_gpu_spirv_lower_load_block(
 		return EINVAL;
 
 	/*
+	 * A uniform block read through a dynamic index is read at the element
+	 * the index names, where the backend reads blocks from memory.
+	 */
+	if (pointer->dynamic_index != NO_VALUE &&
+	    pointer->ptr_kind == PTR_UBO &&
+	    (parser->features & DRV_GPU_SPIRV_FEATURE_INDIRECT_BLOCKS) != 0U) {
+		drv_gpu_spirv_load_block_indirect(parser, pointer, record, columns, rows);
+		return parser->error;
+	}
+
+	/*
 	 * Under a dynamic index, compares the index with each element number
 	 * past the first once; the comparisons are kept in a table as long as
 	 * the array.
@@ -6904,6 +6916,106 @@ drv_gpu_spirv_load_word(
 
 	/* Succeeded: the word's value. */
 	return value;
+}
+
+/*
+ * Names the scalars of a uniform block load through a dynamic index as
+ * reads at the element the index names: the index, clamped to the array's
+ * last element (a read past the array is undefined; the clamp keeps it
+ * inside the block), times the element stride is one byte offset that
+ * every scalar's LOAD_UBO_INDIRECT adds to its own place.  The block's
+ * range grows to the last element's words.
+ */
+static void
+drv_gpu_spirv_load_block_indirect(
+	struct drv_gpu_spirv_parser *parser,
+	const struct drv_gpu_spirv_id *pointer,
+	struct drv_gpu_spirv_id *record,
+	uint32_t columns,
+	uint32_t rows)
+{
+	struct drv_gpu_shader_ir_uniform *uniform;
+	struct drv_gpu_shader_ir_inst *inst;
+	uint32_t length;
+	uint32_t last;
+	uint32_t inside;
+	uint32_t clamped;
+	uint32_t offset;
+	uint32_t column_index;
+	uint32_t row;
+	uint32_t place;
+	uint32_t value;
+	uint32_t end;
+
+	/* An empty array has no element to read. */
+	length = pointer->dynamic_length;
+	if (length == 0U) {
+		parser->error = EINVAL;
+		return;
+	}
+
+	/* The index, or the last element where the index is past the array. */
+	last = drv_gpu_spirv_integer_constant(parser, length - 1U);
+	inside = drv_gpu_spirv_emit_value(parser,
+					  DRV_GPU_IR_ULT,
+					  pointer->dynamic_index,
+					  drv_gpu_spirv_integer_constant(parser, length));
+	clamped = drv_gpu_spirv_new_value(parser);
+	inst = drv_gpu_spirv_emit(parser, DRV_GPU_IR_SELECT, clamped, inside, pointer->dynamic_index);
+	if (inst != NULL)
+		inst->src[2] = last;
+
+	/* The element's byte offset from the first element. */
+	offset = drv_gpu_spirv_emit_value(parser,
+					  DRV_GPU_IR_IMUL,
+					  clamped,
+					  drv_gpu_spirv_integer_constant(parser, pointer->dynamic_stride));
+
+	/* Reads each scalar, column after column, at its place in the element. */
+	uniform = &parser->ir->uniforms[pointer->uniform];
+	for (column_index = 0U; column_index < columns; column_index++) {
+		for (row = 0U; row < rows; row++) {
+			/* The scalar's byte in the first element, by the matrix layout or the vector's stride. */
+			if (columns > 1U && pointer->row_major != 0U) {
+				place = pointer->byte_offset +
+					row * pointer->matrix_stride +
+					column_index * 4U;
+			} else if (columns > 1U) {
+				place = pointer->byte_offset +
+					column_index * pointer->matrix_stride +
+					row * 4U;
+			} else {
+				place = pointer->byte_offset +
+					row * pointer->component_stride;
+			}
+			if ((place & 3U) != 0U) {
+				parser->error = EINVAL;
+				return;
+			}
+
+			/* The word at the element's offset plus the place. */
+			value = drv_gpu_spirv_new_value(parser);
+			inst = drv_gpu_spirv_emit(parser, DRV_GPU_IR_LOAD_UBO_INDIRECT, value, offset, 0U);
+			if (inst != NULL) {
+				inst->immediate = place;
+				inst->location = pointer->uniform;
+			}
+			record->comp[column_index * rows + row] = value;
+
+			/* Widens the block's range to the word in the first element and in the last. */
+			end = place + (length - 1U) * pointer->dynamic_stride + 4U;
+			if (uniform->size == 0U) {
+				uniform->offset = place;
+				uniform->size = end - place;
+			} else {
+				if (end < uniform->offset + uniform->size)
+					end = uniform->offset + uniform->size;
+				if (place < uniform->offset)
+					uniform->offset = place;
+				uniform->size = end - uniform->offset;
+			}
+		}
+	}
 }
 
 /*

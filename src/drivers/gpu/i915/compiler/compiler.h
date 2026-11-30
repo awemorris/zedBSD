@@ -55,7 +55,10 @@
  * 0 on its SURFTYPE_BUFFER surface, whose first value is the element
  * count, and modules of several functions (the calls inlined before the
  * parse, as a generator that does not inline them leaves them: Skia's
- * SkSL keeps its helper functions with pointer parameters).
+ * SkSL keeps its helper functions with pointer parameters), and a uniform
+ * block read through an index known only at run time as one read at the
+ * named element (the block pulled from memory) instead of a load of every
+ * element (a skinning vertex shader's array of 256 matrices).
  *
  * Procedure referenced: Mesa 26.2.6
  * src/intel/compiler/brw/brw_nir_lower_texture.c (the size of a buffer
@@ -66,7 +69,7 @@
 					 DRV_GPU_SPIRV_FEATURE_QUERY_LOD | DRV_GPU_SPIRV_FEATURE_GEOMETRY_INVOCATIONS | \
 					 DRV_GPU_SPIRV_FEATURE_GEOMETRY_POINT_SIZE | DRV_GPU_SPIRV_FEATURE_LOWER_STORAGE_IMAGES | \
 					 DRV_GPU_SPIRV_FEATURE_TEXEL_BUFFER_SIZE | DRV_GPU_SPIRV_FEATURE_LOWER_INPUT_ATTACHMENTS | \
-					 DRV_GPU_SPIRV_FEATURE_INLINE_CALLS)
+					 DRV_GPU_SPIRV_FEATURE_INLINE_CALLS | DRV_GPU_SPIRV_FEATURE_INDIRECT_BLOCKS)
 
 /*
  * The arrays of descriptors the compiler lowers: each element is a sampled
