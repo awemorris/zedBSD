@@ -105,21 +105,19 @@ struct audio_volume {
  * direction.  GET_OPTR and GET_IPTR report the frontier: for playback the
  * position up to which the device has taken the mapping's bytes (a writer
  * fills ahead of it, and a taken fragment is silenced in the mapping), for
- * capture the position up to which the mapping holds captured bytes.
- *
- * With KERN_AUDIO_CAP_MMAP_COPY the mapping is a copy of the DMA ring,
- * moved one fragment per interrupt; the frontier then runs mmap_lead_bytes
- * ahead of the hardware for playback.  Without it the mapping is the DMA
- * ring itself.  The interface is the same either way.
+ * capture the position up to which the mapping holds captured bytes.  The
+ * mapping is the framework's ring itself.
  */
 #define KERN_AUDIO_CAP_MMAP		0x1U
 #define KERN_AUDIO_CAP_TRIGGER		0x2U
-#define KERN_AUDIO_CAP_MMAP_COPY	0x4U
 
 #define KERN_AUDIO_TRIGGER_OUTPUT	0x1U
 #define KERN_AUDIO_TRIGGER_INPUT	0x2U
 
-/* What the stream node can do, and the mapping's shape. */
+/*
+ * What the stream node can do, and the mapping's shape.  mmap_lead_bytes,
+ * how far the playback frontier runs ahead of the hardware, is zero.
+ */
 struct audio_caps {
 	uint32_t caps;
 	uint32_t mmap_bytes;
