@@ -8,16 +8,20 @@
 /*
  * The Vulkan object table (see vk-object.h).
  *
- * The table is a growable flat array scanned linearly; the object counts
- * of the applications it serves are small enough that nothing faster is
- * needed.  It belongs to the executor of one device and holds the objects
- * of all its sessions; each entry is keyed by the session that created it
- * too, because every process numbers its objects from the same start.
+ * The table is a growable flat array with a hash index of its entries by
+ * session, kind and identity: a browser keeps thousands of objects and
+ * looks one up for every descriptor it writes and every object it binds,
+ * so a lookup, an insert and a removal do not scan the array (walks of a
+ * kind still do).  It belongs to the executor of one device and holds the
+ * objects of all its sessions; each entry is keyed by the session that
+ * created it too, because every process numbers its objects from the same
+ * start.
  */
 
 #include "vk-object.h"
 #include <kern/kcrt.h>
 
+#include <kern/klog.h>
 #include <kern/kmem.h>
 #include <kern/lock.h>
 
@@ -29,6 +33,16 @@ static void *i915_object_lookup_unlocked(struct i915_render_session *session, en
 static void i915_object_remove_unlocked(struct i915_render_session *session, enum i915_vk_object_kind kind, i915_vk_handle handle);
 static void *i915_object_take_unlocked(struct i915_render_session *session, enum i915_vk_object_kind kind, int (*match)(void *object, void *argument), void *argument);
 static void i915_object_forget_unlocked(struct i915_render_session *session);
+static unsigned i915_object_bucket(const struct i915_object_table *table, const struct i915_render_session *session, enum i915_vk_object_kind kind, i915_vk_handle handle);
+static unsigned i915_object_find_unlocked(const struct i915_object_table *table, const struct i915_render_session *session, enum i915_vk_object_kind kind, i915_vk_handle handle);
+static void i915_object_link_unlocked(struct i915_object_table *table, unsigned index);
+static unsigned *i915_object_link_of(struct i915_object_table *table, unsigned index);
+static void i915_object_remove_at_unlocked(struct i915_object_table *table, unsigned index);
+static int i915_object_grow_unlocked(struct i915_object_table *table);
+static void i915_object_reindex_unlocked(struct i915_object_table *table);
+
+/* What a find reports when no entry has the key. */
+#define I915_OBJECT_NONE	0xffffffffU
 
 /*
  * One live Vulkan object under its wire identity.
@@ -48,6 +62,9 @@ struct i915_object_entry {
 
 	/* The object, owned by the part that created it. */
 	void *object;
+
+	/* The next entry of its bucket of the hash index, plus one; 0 ends the chain. */
+	unsigned hash_next;
 };
 
 /*
@@ -71,6 +88,14 @@ struct i915_object_table {
 	/* How many entries are live and how many fit. */
 	unsigned count;
 	unsigned capacity;
+
+	/*
+	 * The hash index: one chain per bucket of the entries whose key
+	 * hashes there, each head the first entry's index plus one (0 for an
+	 * empty bucket); as many buckets as the array has room for entries,
+	 * a power of two.  NULL until the first insert.
+	 */
+	unsigned *buckets;
 };
 
 /*
@@ -102,6 +127,7 @@ drv_i915_object_table_create(
 	table->entries = NULL;
 	table->count = 0U;
 	table->capacity = 0U;
+	table->buckets = NULL;
 
 	/* Succeeded: the executor can register objects. */
 	*out = table;
@@ -124,6 +150,7 @@ drv_i915_object_table_destroy(
 	/* Only the index storage belongs to the table. */
 	if (table->entries != NULL)
 		kern_free(table->entries);
+	kern_free(table->buckets);
 
 	kern_free(table);
 }
@@ -144,54 +171,32 @@ i915_object_insert_unlocked(
 	void *object)
 {
 	struct i915_object_table *table;
-	struct i915_object_entry *grown;
-	unsigned capacity;
 	unsigned index;
+	int error;
 
 	/* Overwrites the entry of a reused identity of the same session and kind. */
 	table = session->vk->objects;
-	for (index = 0U; index < table->count; index++) {
-		if (table->entries[index].owner != session)
-			continue;
-		if (table->entries[index].kind != kind)
-			continue;
-		if (table->entries[index].handle != handle)
-			continue;
-
+	index = i915_object_find_unlocked(table, session, kind, handle);
+	if (index != I915_OBJECT_NONE) {
 		table->entries[index].object = object;
 		return 0;
 	}
 
-	/* Grows a full index geometrically, so inserts amortize to constant time. */
+	/* Grows a full table geometrically, so inserts amortize to constant time. */
 	if (table->count == table->capacity) {
-		/* The first array holds sixteen entries; each later one twice the last. */
-		if (table->capacity == 0U) {
-			capacity = 16U;
-		} else {
-			capacity = table->capacity * 2U;
-		}
-
-		/* Allocates the larger array. */
-		grown = kern_calloc(capacity, sizeof(*grown));
-		if (grown == NULL)
-			return ENOMEM;
-
-		/* Moves the existing entries to the larger array before it replaces them. */
-		if (table->entries != NULL) {
-			kern_memcpy(grown, table->entries, (size_t)table->count * sizeof(*grown));
-			kern_free(table->entries);
-		}
-
-		table->entries = grown;
-		table->capacity = capacity;
+		error = i915_object_grow_unlocked(table);
+		if (error != 0)
+			return error;
 	}
 
-	/* Records the new entry in the next free slot. */
-	table->entries[table->count].owner = session;
-	table->entries[table->count].kind = kind;
-	table->entries[table->count].handle = handle;
-	table->entries[table->count].object = object;
+	/* Records the new entry in the next free slot and indexes it. */
+	index = table->count;
+	table->entries[index].owner = session;
+	table->entries[index].kind = kind;
+	table->entries[index].handle = handle;
+	table->entries[index].object = object;
 	table->count++;
+	i915_object_link_unlocked(table, index);
 
 	/* Succeeded: the identity now resolves to this object. */
 	return 0;
@@ -212,21 +217,14 @@ i915_object_lookup_unlocked(
 	struct i915_object_table *table;
 	unsigned index;
 
-	/* Scans the entries for the session, the kind and the identity. */
+	/* Finds the entry of the session, the kind and the identity in the index. */
 	table = session->vk->objects;
-	for (index = 0U; index < table->count; index++) {
-		if (table->entries[index].owner != session)
-			continue;
-		if (table->entries[index].kind != kind)
-			continue;
-		if (table->entries[index].handle != handle)
-			continue;
+	index = i915_object_find_unlocked(table, session, kind, handle);
+	if (index == I915_OBJECT_NONE)
+		return NULL;
 
-		return table->entries[index].object;
-	}
-
-	/* No object of that session and kind has the identity. */
-	return NULL;
+	/* Succeeded: the object recorded under it. */
+	return table->entries[index].object;
 }
 
 /*
@@ -248,18 +246,9 @@ i915_object_remove_unlocked(
 
 	/* Finds the entry and fills its slot with the last one. */
 	table = session->vk->objects;
-	for (index = 0U; index < table->count; index++) {
-		if (table->entries[index].owner != session)
-			continue;
-		if (table->entries[index].kind != kind)
-			continue;
-		if (table->entries[index].handle != handle)
-			continue;
-
-		table->entries[index] = table->entries[table->count - 1U];
-		table->count--;
-		return;
-	}
+	index = i915_object_find_unlocked(table, session, kind, handle);
+	if (index != I915_OBJECT_NONE)
+		i915_object_remove_at_unlocked(table, index);
 }
 
 /*
@@ -299,8 +288,7 @@ i915_object_take_unlocked(
 
 		/* The last entry takes the freed slot. */
 		object = table->entries[index].object;
-		table->entries[index] = table->entries[table->count - 1U];
-		table->count--;
+		i915_object_remove_at_unlocked(table, index);
 		return object;
 	}
 
@@ -332,8 +320,7 @@ i915_object_forget_unlocked(
 		}
 
 		/* The last entry takes the freed slot. */
-		table->entries[index] = table->entries[table->count - 1U];
-		table->count--;
+		i915_object_remove_at_unlocked(table, index);
 	}
 }
 
@@ -495,4 +482,197 @@ drv_i915_object_forget(
 	i915_object_forget_unlocked(session);
 
 	mutex_unlock(&table->lock);
+}
+
+/* Picks the bucket of the hash index a key falls in; the table has buckets. */
+static unsigned
+i915_object_bucket(
+	const struct i915_object_table *table,
+	const struct i915_render_session *session,
+	enum i915_vk_object_kind kind,
+	i915_vk_handle handle)
+{
+	uint64_t mixed;
+
+	/* Mixes the three parts of the key and keeps the high bits that the bucket count can hold. */
+	mixed = (uint64_t)handle;
+	mixed ^= (uint64_t)(uintptr_t)session >> 4;
+	mixed ^= (uint64_t)kind << 56;
+	mixed *= 0x9e3779b97f4a7c15ULL;
+	mixed ^= mixed >> 29;
+
+	/* Succeeded: the bucket. */
+	return (unsigned)(mixed & (uint64_t)(table->capacity - 1U));
+}
+
+/* Finds the entry of a key: its index, or I915_OBJECT_NONE.  The caller holds the table's lock. */
+static unsigned
+i915_object_find_unlocked(
+	const struct i915_object_table *table,
+	const struct i915_render_session *session,
+	enum i915_vk_object_kind kind,
+	i915_vk_handle handle)
+{
+	const struct i915_object_entry *entry;
+	unsigned link;
+
+	/* An empty table has no index yet. */
+	if (table->buckets == NULL)
+		return I915_OBJECT_NONE;
+
+	/* Walks the chain of the key's bucket. */
+	link = table->buckets[i915_object_bucket(table, session, kind, handle)];
+	while (link != 0U) {
+		entry = &table->entries[link - 1U];
+		if (entry->owner == session && entry->kind == kind && entry->handle == handle)
+			return link - 1U;
+		link = entry->hash_next;
+	}
+
+	/* No entry has the key. */
+	return I915_OBJECT_NONE;
+}
+
+/* Puts an entry at the head of its bucket's chain.  The caller holds the table's lock. */
+static void
+i915_object_link_unlocked(
+	struct i915_object_table *table,
+	unsigned index)
+{
+	struct i915_object_entry *entry;
+	unsigned bucket;
+
+	/* The entry leads its bucket's chain. */
+	entry = &table->entries[index];
+	bucket = i915_object_bucket(table, entry->owner, entry->kind, entry->handle);
+	entry->hash_next = table->buckets[bucket];
+	table->buckets[bucket] = index + 1U;
+}
+
+/*
+ * Finds the link that refers to an entry in its bucket's chain (the
+ * bucket's head or the previous entry's hash_next); NULL when the chain
+ * does not hold it, which would mean the index lost the entry.  The caller
+ * holds the table's lock.
+ */
+static unsigned *
+i915_object_link_of(
+	struct i915_object_table *table,
+	unsigned index)
+{
+	struct i915_object_entry *entry;
+	unsigned *link;
+
+	/* Walks the chain of the entry's bucket to the link that holds it. */
+	entry = &table->entries[index];
+	link = &table->buckets[i915_object_bucket(table, entry->owner, entry->kind, entry->handle)];
+	while (*link != index + 1U) {
+		if (*link == 0U)
+			return NULL;
+		link = &table->entries[*link - 1U].hash_next;
+	}
+
+	/* Succeeded: the link. */
+	return link;
+}
+
+/*
+ * Removes the entry at an index: it leaves its chain, and the last entry
+ * moves into its slot and is relinked there, so the order of the entries
+ * is not kept.  The caller holds the table's lock.
+ */
+static void
+i915_object_remove_at_unlocked(
+	struct i915_object_table *table,
+	unsigned index)
+{
+	unsigned *link;
+	unsigned last;
+	int lost;
+
+	/* The entry leaves its chain. */
+	lost = 0;
+	link = i915_object_link_of(table, index);
+	if (link != NULL)
+		*link = table->entries[index].hash_next;
+	else
+		lost = 1;
+
+	/* The last entry takes the slot, and whatever referred to it refers to the slot. */
+	last = table->count - 1U;
+	if (index != last) {
+		link = i915_object_link_of(table, last);
+		if (link != NULL)
+			*link = index + 1U;
+		else
+			lost = 1;
+		table->entries[index] = table->entries[last];
+	}
+	table->count--;
+
+	/* An index that had lost an entry is built again from the array, which is right. */
+	if (lost) {
+		kern_logf("i915: vk: the object table's index lost an entry; it is rebuilt\n");
+		i915_object_reindex_unlocked(table);
+	}
+}
+
+/* Builds the hash index again from the entries.  The caller holds the table's lock. */
+static void
+i915_object_reindex_unlocked(
+	struct i915_object_table *table)
+{
+	unsigned index;
+
+	/* Empties every bucket, then links every entry. */
+	kern_memset(table->buckets, 0, (size_t)table->capacity * sizeof(*table->buckets));
+	for (index = 0U; index < table->count; index++)
+		i915_object_link_unlocked(table, index);
+}
+
+/*
+ * Doubles the room of the table (sixteen entries at first) and rebuilds
+ * the hash index for as many buckets.  The caller holds the table's lock.
+ */
+static int
+i915_object_grow_unlocked(
+	struct i915_object_table *table)
+{
+	struct i915_object_entry *grown;
+	unsigned *buckets;
+	unsigned capacity;
+	unsigned index;
+
+	/* The first array holds sixteen entries; each later one twice the last. */
+	if (table->capacity == 0U) {
+		capacity = 16U;
+	} else {
+		capacity = table->capacity * 2U;
+	}
+
+	/* Allocates the larger array and its index. */
+	grown = kern_calloc(capacity, sizeof(*grown));
+	buckets = kern_calloc(capacity, sizeof(*buckets));
+	if (grown == NULL || buckets == NULL) {
+		kern_free(grown);
+		kern_free(buckets);
+		return ENOMEM;
+	}
+
+	/* Moves the existing entries to the larger array before it replaces them. */
+	if (table->entries != NULL) {
+		kern_memcpy(grown, table->entries, (size_t)table->count * sizeof(*grown));
+		kern_free(table->entries);
+	}
+	kern_free(table->buckets);
+	table->entries = grown;
+	table->buckets = buckets;
+	table->capacity = capacity;
+
+	/* Indexes every entry again for the new bucket count (the new buckets are empty). */
+	for (index = 0U; index < table->count; index++)
+		i915_object_link_unlocked(table, index);
+
+	/* Succeeded: the table has room. */
+	return 0;
 }
