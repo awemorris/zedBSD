@@ -491,18 +491,21 @@ usb_audio_build_formats(
 
 		for (a = 0U; a < streams[s]->alt_count; a++) {
 			alt = &streams[s]->alts[a];
-			if (alt->is_pcm == 0U || alt->channels == 0U || alt->channels > UAC_CHANNELS_MAX)
+			if (alt->is_pcm == 0U || alt->channels == 0U || alt->channels > USB_AUDIO_PCM_CHANNELS_MAX)
 				continue;
 
+			/*
+			 * A sample's bits are left-justified in its subslot, so a
+			 * 24-bit sample in four bytes is S32_LE whose low byte the
+			 * device ignores, as a 32-bit one is.
+			 */
 			if (alt->subslot_size == 1U && alt->bit_resolution == 8U)
 				uapi_fmt = KERN_AUDIO_FORMAT_U8;
 			else if (alt->subslot_size == 2U && alt->bit_resolution == 16U)
 				uapi_fmt = KERN_AUDIO_FORMAT_S16_LE;
 			else if (alt->subslot_size == 3U && alt->bit_resolution == 24U)
 				uapi_fmt = KERN_AUDIO_FORMAT_S24_3LE;
-			else if (alt->subslot_size == 4U && alt->bit_resolution == 24U)
-				uapi_fmt = KERN_AUDIO_FORMAT_S24_LE;
-			else if (alt->subslot_size == 4U && alt->bit_resolution == 32U)
+			else if (alt->subslot_size == 4U && (alt->bit_resolution == 24U || alt->bit_resolution == 32U))
 				uapi_fmt = KERN_AUDIO_FORMAT_S32_LE;
 			else
 				continue;

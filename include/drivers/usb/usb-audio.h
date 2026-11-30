@@ -36,6 +36,9 @@ struct thread;
 #define USB_AUDIO_PACKETS_HS		32U
 #define USB_AUDIO_PACKETS_MAX		32U
 #define USB_AUDIO_FORMATS_MAX		32U
+
+/* The most channels a PCM alternate setting offered to the framework has. */
+#define USB_AUDIO_PCM_CHANNELS_MAX	32U
 #define USB_AUDIO_STREAM_IFACES_MAX	4U
 
 /* One direction (playback or capture) of a USB Audio device. */
