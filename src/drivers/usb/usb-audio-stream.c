@@ -362,7 +362,10 @@ usb_audio_pick_alt(
 	const struct uac_as_alt *alt;
 	uint8_t want_subslot;
 	uint8_t want_bits;
+	uint8_t also_bits;
 
+	/* S32_LE is a four-byte subslot of 32 or of 24 left-justified bits. */
+	also_bits = 0U;
 	if (format->format == KERN_AUDIO_FORMAT_U8) {
 		want_subslot = 1U;
 		want_bits = 8U;
@@ -372,12 +375,10 @@ usb_audio_pick_alt(
 	} else if (format->format == KERN_AUDIO_FORMAT_S24_3LE) {
 		want_subslot = 3U;
 		want_bits = 24U;
-	} else if (format->format == KERN_AUDIO_FORMAT_S24_LE) {
-		want_subslot = 4U;
-		want_bits = 24U;
 	} else if (format->format == KERN_AUDIO_FORMAT_S32_LE) {
 		want_subslot = 4U;
 		want_bits = 32U;
+		also_bits = 24U;
 	} else {
 		return NULL;
 	}
@@ -388,7 +389,9 @@ usb_audio_pick_alt(
 			continue;
 		if ((uint32_t)alt->channels != format->channels)
 			continue;
-		if (alt->subslot_size != want_subslot || alt->bit_resolution != want_bits)
+		if (alt->subslot_size != want_subslot)
+			continue;
+		if (alt->bit_resolution != want_bits && (also_bits == 0U || alt->bit_resolution != also_bits))
 			continue;
 		if (uac_desc_alt_supports_rate(alt, format->rate) != 0)
 			return alt;

@@ -26,6 +26,7 @@
 #define AUDIOD_BUFFER_MAX	(1U << 20)	/* frames in one ring */
 
 struct audiod_client;
+struct asrc;
 
 /* One stream: a ring in shared memory and how audiod reads or fills it. */
 struct audiod_stream {
@@ -45,7 +46,13 @@ struct audiod_stream {
 	uint32_t volume_right;
 	uint32_t muted;
 
-	/* Resampling: a 32.32 position in source frames, and a step per output frame. */
+	/*
+	 * Resampling: the rate converter when the rates differ (NULL when they
+	 * are equal, or without memory for it), and the 32.32 position in
+	 * source frames and step per output frame that interpolation uses
+	 * without one (the step also gives the played position's delay).
+	 */
+	struct asrc *converter;
 	uint64_t phase;
 	uint64_t step;
 
@@ -57,15 +64,14 @@ struct audiod_stream {
 	uint32_t overruns_reported;
 
 	/*
-	 * Version 2 (ws209-p002): the stream's role (AUDIOD_ROLE_*), and
-	 * whether it is held because its output went away (design 1.2 G5:
-	 * not read until the client stops and starts it again, or the
+	 * Version 2: the stream's role (AUDIOD_ROLE_*), and
+	 * whether it is held because its output went away (not read until the client stops and starts it again, or the
 	 * compositor releases it).
 	 */
 	uint32_t role;
 	unsigned held;
 
-	/* The played position last published (ws209-p003, N4: what is heard now, never going back). */
+	/* The played position last published (what is heard now, never going back). */
 	uint64_t played_last;
 };
 
@@ -75,7 +81,7 @@ struct audiod_client {
 	unsigned dead;
 	unsigned subscribed;
 
-	/* The protocol version agreed in HELLO (1 until then), and who the peer is (ws209-p002). */
+	/* The protocol version agreed in HELLO (1 until then), and who the peer is. */
 	uint32_t version;
 	uid_t uid;
 	int uid_known;
@@ -93,7 +99,11 @@ struct audiod_hw_format {
 	uint32_t rate;
 };
 
-/* The device side: format, period and progress. */
+/*
+ * The device side: format, period and progress.  Playback and capture each
+ * have the device's own format (a USB microphone may record mono beside
+ * stereo playback); audiod converts between them and the streams.
+ */
 struct audiod_device {
 	int dsp;			/* -1 without a device */
 	int mixer;
@@ -109,6 +119,16 @@ struct audiod_device {
 	uint32_t period_frames;
 	uint32_t fragment_bytes;
 	uint32_t fragment_count;
+
+	/* The capture's format, the formats it has, and its period. */
+	uint32_t capture_format;
+	uint32_t capture_channels;
+	uint32_t capture_rate;
+	struct audiod_hw_format capture_formats[AUDIOD_FORMATS_MAX];
+	uint32_t capture_format_count;
+	uint32_t capture_frame_bytes;
+	uint32_t capture_period_frames;
+	uint32_t capture_fragment_bytes;
 	uint8_t *map;			/* the mmap'd playback ring, or NULL to write */
 	uint32_t map_bytes;
 	uint32_t lead_bytes;
@@ -118,7 +138,7 @@ struct audiod_device {
 	int capture;			/* the device records */
 	int capture_started;		/* recording has been started */
 	uint8_t *scratch;		/* one period in device format */
-	uint8_t *capture_raw;		/* one recorded period being gathered */
+	uint8_t *capture_raw;		/* one recorded period being gathered, in the capture's format */
 	uint32_t capture_fill;		/* bytes of it gathered so far */
 	int64_t *mix;			/* one period, two channels */
 	int32_t *capture_frames;	/* one captured period as stereo int32 */
@@ -127,7 +147,7 @@ struct audiod_device {
 	 * The device volume audiod applies itself when the device has no
 	 * volume of its own (no /dev/mixer0, or one that refuses a set): 0 to
 	 * 100 per channel and muted, with soft set while audiod applies it
-	 * (ws100-p002).
+	 *.
 	 */
 	int soft;
 	uint32_t soft_left;
@@ -145,7 +165,7 @@ struct audiod_device {
 
 	/*
 	 * The feedback sound's way to the device, logged when AUDIOD_TIMING_LOG
-	 * names a file (ws100-p008): when it was asked for (ns), the device
+	 * names a file: when it was asked for (ns), the device
 	 * byte its first frame was mixed at, and where it is: 0 idle, 1 asked
 	 * for, 2 being mixed into the period in hand, 3 mixed and not played
 	 * yet.
@@ -168,7 +188,7 @@ void audiod_send_result(struct audiod_client *client, const struct audiod_header
 int audiod_shm_make(uint32_t format, uint32_t channels, uint32_t rate, uint32_t capacity, uint32_t period, int *fd,
     struct audiod_shm_header **shm, size_t *bytes);
 
-/* route.c (ws209-p002): the endpoints and routes. */
+/* route.c: the endpoints and routes. */
 void audiod_route_init(void);
 int audiod_route_request(struct audiod_client *client, const uint8_t *bytes, uint32_t length);
 void audiod_route_client_gone(struct audiod_client *client);
@@ -190,12 +210,15 @@ int audiod_route_volume_get(uint32_t *left, uint32_t *right, uint32_t *muted);
 int audiod_route_volume_set(uint32_t left, uint32_t right, uint32_t muted);
 void audiod_route_send_volume(struct audiod_client *client);
 int audiod_route_device_lost(int unit);
+int audiod_route_events_fd(void);
+void audiod_route_events(void);
 
 /* mix.c */
 uint32_t audiod_frame_bytes(uint32_t format, uint32_t channels);
 void audiod_mix_period(struct audiod_device *device, uint8_t *out);
 void audiod_capture_period(struct audiod_device *device, const uint8_t *in);
 void audiod_stream_rates(struct audiod_stream *stream, const struct audiod_device *device);
+void audiod_stream_converter_free(struct audiod_stream *stream);
 int audiod_feedback_make(struct audiod_device *device);
 
 /* device.c */

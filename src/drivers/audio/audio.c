@@ -7,6 +7,29 @@
 
 /*
  * Audio registration, the /dev/dspN ring and the /dev/mixerN volume node.
+ *
+ * The sound subsystem has four layers.  A driver programs the hardware,
+ * lists the formats it takes and runs the DMA ring.  This framework
+ * publishes /dev/dspN and /dev/mixerN and moves the samples: zero-copy,
+ * by mapping the DMA ring, when the hardware allows it, and otherwise by
+ * copying in read() and write().  The sound server audiod is the program
+ * that opens the nodes.  Its clients, the libpulse interface and Keiland,
+ * speak to audiod, not to the kernel.
+ *
+ * The kernel exposes exactly the formats the driver lists, each direction
+ * its own list (KERN_AUDIO_GET_FORMAT_ENTRY enumerates them), and refuses
+ * any other.  It converts no format, channel count or rate, mixes nothing
+ * and scales nothing, not even for hardware without a volume control.
+ *
+ * audiod does all conversion and mixing, and the software volume where
+ * the device has none.  It shows its clients the device's native formats.
+ * Whatever the device supports, it also accepts S16LE stereo at 44.1 kHz
+ * for output, and it provides S16LE stereo and S16LE mono at 44.1 kHz for
+ * input.
+ *
+ * Hot-plug is reported through the system's events: a /dev/dspN coming
+ * and going posts ADD and REMOVE of the class KERN_SYSTEM_EVENT_AUDIO on
+ * /dev/system, so nothing needs to scan /dev.
  */
 
 #include <drivers/audio/audio.h>
@@ -26,6 +49,7 @@
 #include <kern/waitq.h>
 #include <uapi/errno.h>
 #include <uapi/fcntl.h>
+#include <uapi/system.h>
 
 /* The first dev_t of the audio major; dspN is even and mixerN odd. */
 #define AUDIO_DEVICE_BASE		0x000A0000U
@@ -62,6 +86,9 @@
 /* The stream index of each direction. */
 #define AUDIO_PLAYBACK			0
 #define AUDIO_CAPTURE			1
+
+/* The most channels a format may have; a frame is then at most 128 bytes. */
+#define AUDIO_CHANNELS_MAX		32U
 
 /*
  * One direction of the single open of /dev/dspN.
@@ -128,7 +155,9 @@ struct drv_audio_device {
 	unsigned playback_open;
 	unsigned capture_open;
 	unsigned mixer_calls;
-	struct audio_format format;
+
+	/* Each direction's format, one its own list has (indexed like streams). */
+	struct audio_format format[2];
 	struct audio_stream streams[2];
 };
 
@@ -145,11 +174,19 @@ static struct spinlock audio_registry_lock = {
 	{ 0 }, LOCK_RANK_DEVICE, "audio registry", 0, 0
 };
 
+/* The system's events, which a kernel may be built without. */
+extern void kern_system_event_post(uint32_t class_bit, uint32_t action, int32_t value, const char *subject, const char *detail) __attribute__((weak));
+
 /*
  * Forward declaration.
  */
 static int audio_ops_validate(const struct drv_audio_ops *ops);
+static int audio_formats_valid(const struct audio_format *formats, unsigned count);
 static int audio_format_valid(const struct audio_format *format);
+static void audio_direction_formats(const struct drv_audio_device *device, int capture, const struct audio_format **formats, unsigned *count);
+static int audio_format_listed(const struct drv_audio_device *device, int capture, const struct audio_format *format);
+static void audio_formats_reset(struct drv_audio_device *device);
+static int audio_primary_direction(const struct drv_audio_device *device);
 static uint32_t audio_bytes_per_frame(const struct audio_format *format);
 static uint64_t audio_align_up(uint64_t value, uint32_t unit);
 static int audio_number_reserve(struct drv_audio_device *device);
@@ -171,7 +208,7 @@ static void audio_ring_clear(struct audio_stream *stream, uint64_t from, uint64_
 static ssize_t audio_playback_write(struct drv_audio_device *device, const uint8_t *source, size_t size, int nonblocking);
 static ssize_t audio_capture_read(struct drv_audio_device *device, uint8_t *destination, size_t size, int nonblocking);
 static int audio_space_get(struct drv_audio_device *device, int capture, uintptr_t argument);
-static int audio_format_set(struct drv_audio_device *device, uintptr_t argument);
+static int audio_format_set(struct drv_audio_device *device, unsigned playback, unsigned capture, uintptr_t argument);
 static int audio_flush(struct drv_audio_device *device);
 static int audio_dsp_open(struct file *file);
 static int audio_dsp_close(struct file *file);
@@ -185,12 +222,14 @@ static int audio_mmap_start(struct drv_audio_device *device, int capture);
 static int audio_trigger(struct drv_audio_device *device, uintptr_t argument);
 static int audio_mmap_position_get(struct drv_audio_device *device, int capture, uintptr_t argument);
 static int audio_caps_get(uintptr_t argument);
+static int audio_format_entry_get(struct drv_audio_device *device, uintptr_t argument);
 static int audio_mixer_open(struct file *file);
 static int audio_mixer_close(struct file *file);
 static int audio_mixer_ioctl(struct file *file, unsigned long command, uintptr_t argument);
 static int audio_mixer_enter(struct drv_audio_device *device);
 static void audio_mixer_leave(struct drv_audio_device *device);
 static int audio_gone(struct drv_audio_device *device);
+static void audio_post(const struct drv_audio_device *device, uint32_t action);
 
 /*
  * Registers one audio function and publishes /dev/dspN and /dev/mixerN.
@@ -229,7 +268,7 @@ drv_audio_register(
 	refcount_init(&device->references, 1U);
 	spin_init(&device->lock, LOCK_RANK_DEVICE, "audio device");
 	waitq_init(&device->waitq, "audio stream");
-	device->format = ops->formats[0];
+	audio_formats_reset(device);
 	audio_stream_init(&device->streams[AUDIO_PLAYBACK]);
 	audio_stream_init(&device->streams[AUDIO_CAPTURE]);
 
@@ -264,6 +303,9 @@ drv_audio_register(
 		audio_device_release(device);
 		return error;
 	}
+
+	/* Tells the sound daemon that a device came, now that both nodes can be opened. */
+	audio_post(device, KERN_SYSTEM_EVENT_ADD);
 
 	/* Succeeded: the caller owns the handle until a successful unregister. */
 	*result = device;
@@ -307,6 +349,7 @@ drv_audio_unregister(
 	cdev_release(device->dsp_node);
 	(void)cdev_unregister(device->mixer_node);
 	cdev_release(device->mixer_node);
+	audio_post(device, KERN_SYSTEM_EVENT_REMOVE);
 
 	/* Returns the number; every close already freed its ring to the backend's DMA owner. */
 	audio_number_release(device);
@@ -365,6 +408,25 @@ audio_gone(
 
 	/* Reports what it was. */
 	return gone != 0U;
+}
+
+/* Tells the system's events that a /dev/dspN came or went. */
+static void
+audio_post(
+	const struct drv_audio_device *device,
+	uint32_t action)
+{
+	char subject[KERN_SYSTEM_EVENT_SUBJECT_MAX];
+	char detail[KERN_SYSTEM_EVENT_DETAIL_MAX];
+
+	/* A kernel without the system's events posts nothing. */
+	if (kern_system_event_post == NULL)
+		return;
+
+	/* The node and its directions, then the event. */
+	kern_snprintf(subject, sizeof(subject), "dsp%u", device->number);
+	kern_snprintf(detail, sizeof(detail), "playback=%u capture=%u", (unsigned)(device->ops->playback != 0U), (unsigned)(device->ops->capture != 0U));
+	kern_system_event_post(KERN_SYSTEM_EVENT_AUDIO, action, 0, subject, detail);
 }
 
 /*
@@ -465,7 +527,6 @@ static int
 audio_ops_validate(
 	const struct drv_audio_ops *ops)
 {
-	unsigned index;
 	int valid;
 
 	/* Refuses a missing table or a function with no direction. */
@@ -480,19 +541,42 @@ audio_ops_validate(
 	if (ops->stop == NULL || ops->position == NULL)
 		return EINVAL;
 
-	/* Refuses an empty format list. */
-	if (ops->formats == NULL || ops->format_count == 0U)
+	/* Every advertised format, of either list, must be one the framework can frame. */
+	valid = audio_formats_valid(ops->formats, ops->format_count);
+	if (valid == 0)
 		return EINVAL;
-
-	/* Every advertised format must be one the framework can frame. */
-	for (index = 0; index < ops->format_count; index++) {
-		valid = audio_format_valid(&ops->formats[index]);
+	if (ops->capture_formats != NULL || ops->capture_format_count != 0U) {
+		valid = audio_formats_valid(ops->capture_formats, ops->capture_format_count);
 		if (valid == 0)
 			return EINVAL;
 	}
 
 	/* Succeeded: the backend can be registered. */
 	return 0;
+}
+
+/* Reports whether a list is not empty and every format in it is valid. */
+static int
+audio_formats_valid(
+	const struct audio_format *formats,
+	unsigned count)
+{
+	unsigned index;
+	int valid;
+
+	/* Refuses an empty list. */
+	if (formats == NULL || count == 0U)
+		return 0;
+
+	/* Refuses a format the framework cannot frame. */
+	for (index = 0; index < count; index++) {
+		valid = audio_format_valid(&formats[index]);
+		if (valid == 0)
+			return 0;
+	}
+
+	/* Succeeded: the list can be offered. */
+	return 1;
 }
 
 /* Reports whether a format is one the framework can frame. */
@@ -508,16 +592,98 @@ audio_format_valid(
 	    format->format != KERN_AUDIO_FORMAT_U8)
 		return 0;
 
-	/* Refuses anything but mono or stereo. */
-	if (format->channels != 1U && format->channels != 2U)
+	/* Refuses no channel, or more than a frame can hold. */
+	if (format->channels == 0U || format->channels > AUDIO_CHANNELS_MAX)
 		return 0;
 
 	/* Refuses a zero rate or a set reserved field. */
 	if (format->rate == 0U || format->reserved != 0U)
 		return 0;
 
-	/* Succeeded: the format frames evenly into every fragment. */
+	/* Succeeded: positions are kept on this format's frame boundaries. */
 	return 1;
+}
+
+/*
+ * Gives a direction's list: the backend's capture list when it has one,
+ * otherwise the one list both directions share.
+ */
+static void
+audio_direction_formats(
+	const struct drv_audio_device *device,
+	int capture,
+	const struct audio_format **formats,
+	unsigned *count)
+{
+	/* The capture's own list. */
+	if (capture != 0 && device->ops->capture_formats != NULL) {
+		*formats = device->ops->capture_formats;
+		*count = device->ops->capture_format_count;
+		return;
+	}
+
+	/* The shared list, or the playback's. */
+	*formats = device->ops->formats;
+	*count = device->ops->format_count;
+}
+
+/* Reports whether a direction's list has exactly this format. */
+static int
+audio_format_listed(
+	const struct drv_audio_device *device,
+	int capture,
+	const struct audio_format *format)
+{
+	const struct audio_format *formats;
+	unsigned count;
+	unsigned index;
+
+	/* A set reserved field matches nothing. */
+	if (format->reserved != 0U)
+		return 0;
+
+	/* Looks for the exact entry. */
+	audio_direction_formats(device, capture, &formats, &count);
+	for (index = 0; index < count; index++) {
+		if (formats[index].format == format->format &&
+		    formats[index].channels == format->channels &&
+		    formats[index].rate == format->rate)
+			return 1;
+	}
+
+	/* Not offered. */
+	return 0;
+}
+
+/* Gives each direction the first format of its list, as an open starts. */
+static void
+audio_formats_reset(
+	struct drv_audio_device *device)
+{
+	const struct audio_format *formats;
+	unsigned count;
+
+	/* Playback's first, then capture's first. */
+	audio_direction_formats(device, AUDIO_PLAYBACK, &formats, &count);
+	device->format[AUDIO_PLAYBACK] = formats[0];
+	audio_direction_formats(device, AUDIO_CAPTURE, &formats, &count);
+	device->format[AUDIO_CAPTURE] = formats[0];
+}
+
+/*
+ * Names the direction GET_FORMAT and GET_BUFFER report for the open:
+ * playback when it has it, otherwise capture.
+ */
+static int
+audio_primary_direction(
+	const struct drv_audio_device *device)
+{
+	/* Playback first. */
+	if (device->playback_open != 0U)
+		return AUDIO_PLAYBACK;
+
+	/* A capture-only open. */
+	return AUDIO_CAPTURE;
 }
 
 /* Reports the bytes in one frame of a valid format. */
@@ -780,7 +946,7 @@ audio_stream_sync_locked(
 		return;
 
 	/* A moved position must stay on a frame boundary. */
-	bytes_per_frame = audio_bytes_per_frame(&device->format);
+	bytes_per_frame = audio_bytes_per_frame(&device->format[capture]);
 
 	/*
 	 * Playback: when the hardware reaches the write position the ring is
@@ -838,7 +1004,7 @@ audio_playback_room_locked(
 
 	/* Reports the room rounded down to whole frames. */
 	room = (uint32_t)(limit - stream->application);
-	room -= room % audio_bytes_per_frame(&device->format);
+	room -= room % audio_bytes_per_frame(&device->format[AUDIO_PLAYBACK]);
 	return room;
 }
 
@@ -855,7 +1021,7 @@ audio_capture_available_locked(
 	available = (uint32_t)(stream->hardware - stream->application);
 
 	/* Reports the data rounded down to whole frames. */
-	available -= available % audio_bytes_per_frame(&device->format);
+	available -= available % audio_bytes_per_frame(&device->format[AUDIO_CAPTURE]);
 	return available;
 }
 
@@ -928,7 +1094,7 @@ audio_stream_start(
 	stream = &device->streams[capture];
 	error = device->ops->prepare(device->private_data,
 	    capture,
-	    &device->format,
+	    &device->format[capture],
 	    &stream->buffer,
 	    AUDIO_FRAGMENT_BYTES,
 	    AUDIO_FRAGMENT_COUNT);
@@ -1069,8 +1235,8 @@ audio_playback_drain(
 		milliseconds = AUDIO_CLOSE_DRAIN_MS;
 		flags = 0;
 	} else {
-		byte_rate = device->format.rate *
-			audio_bytes_per_frame(&device->format);
+		byte_rate = device->format[AUDIO_PLAYBACK].rate *
+			audio_bytes_per_frame(&device->format[AUDIO_PLAYBACK]);
 		milliseconds = ((uint32_t)pending +
 		    AUDIO_DRAIN_TAIL_FRAGMENTS * AUDIO_FRAGMENT_BYTES) * 1000U / byte_rate;
 		milliseconds += AUDIO_DRAIN_MARGIN_MS;
@@ -1230,7 +1396,7 @@ audio_playback_write(
 
 	/* A partial frame would shift every later channel. */
 	stream = &device->streams[AUDIO_PLAYBACK];
-	bytes_per_frame = audio_bytes_per_frame(&device->format);
+	bytes_per_frame = audio_bytes_per_frame(&device->format[AUDIO_PLAYBACK]);
 	if (size % bytes_per_frame != 0)
 		return -EINVAL;
 
@@ -1365,7 +1531,7 @@ audio_capture_read(
 
 	/* A partial frame would shift every later channel. */
 	stream = &device->streams[AUDIO_CAPTURE];
-	bytes_per_frame = audio_bytes_per_frame(&device->format);
+	bytes_per_frame = audio_bytes_per_frame(&device->format[AUDIO_CAPTURE]);
 	if (size % bytes_per_frame != 0)
 		return -EINVAL;
 
@@ -1496,23 +1662,27 @@ audio_space_get(
 }
 
 /*
- * Accepts a format only when the hardware lists exactly that format.
+ * Sets the format of the directions named, each that lists exactly that
+ * format; a direction whose list lacks it keeps its own.
  *
- * On a mismatch the current format is returned with EINVAL, so the caller
- * sees what stays in effect.  A direction holding data refuses the change.
+ * When no direction named lists it, the format that stays in effect (of
+ * the first direction named) is returned with EINVAL.  A direction that
+ * would change while it runs or holds data refuses with EBUSY.
  */
 static int
 audio_format_set(
 	struct drv_audio_device *device,
+	unsigned playback,
+	unsigned capture,
 	uintptr_t argument)
 {
 	struct audio_format requested;
 	struct audio_format current;
-	struct audio_stream *playback;
-	struct audio_stream *capture;
+	struct audio_stream *playback_stream;
+	struct audio_stream *capture_stream;
 	unsigned long irq;
-	unsigned index;
-	int matched;
+	int playback_matched;
+	int capture_matched;
 	int busy;
 	int error;
 
@@ -1521,62 +1691,58 @@ audio_format_set(
 	if (error != 0)
 		return error;
 
-	/* Looks for an exact match in the backend's list. */
-	matched = 0;
-	for (index = 0; index < device->ops->format_count; index++) {
-		current = device->ops->formats[index];
-		if (current.format == requested.format &&
-		    current.channels == requested.channels &&
-		    current.rate == requested.rate &&
-		    requested.reserved == 0U) {
-			matched = 1;
-			break;
-		}
-	}
+	/* Looks for an exact match in each named direction's list. */
+	playback_matched = playback != 0U && audio_format_listed(device, AUDIO_PLAYBACK, &requested);
+	capture_matched = capture != 0U && audio_format_listed(device, AUDIO_CAPTURE, &requested);
 
 	/* Holds both directions still while the format changes. */
-	playback = &device->streams[AUDIO_PLAYBACK];
-	capture = &device->streams[AUDIO_CAPTURE];
-	error = mutex_lock_interruptible(&playback->lock);
+	playback_stream = &device->streams[AUDIO_PLAYBACK];
+	capture_stream = &device->streams[AUDIO_CAPTURE];
+	error = mutex_lock_interruptible(&playback_stream->lock);
 	if (error != 0)
 		return error;
 
-	error = mutex_lock_interruptible(&capture->lock);
+	error = mutex_lock_interruptible(&capture_stream->lock);
 	if (error != 0) {
-		mutex_unlock(&playback->lock);
+		mutex_unlock(&playback_stream->lock);
 		return error;
 	}
 
-	/* Installs the format unless a direction is running or holds data. */
+	/* Installs the format unless a direction it changes is running or holds data. */
 	busy = 0;
 	irq = spin_lock_irqsave(&device->lock);
 
-	if (playback->running != 0U || playback->application != 0)
+	if (playback_matched && (playback_stream->running != 0U || playback_stream->application != 0))
 		busy = 1;
-	if (capture->running != 0U)
+	if (capture_matched && capture_stream->running != 0U)
 		busy = 1;
 
-	if (busy == 0 && matched != 0)
-		device->format = requested;
+	if (busy == 0 && playback_matched)
+		device->format[AUDIO_PLAYBACK] = requested;
+	if (busy == 0 && capture_matched)
+		device->format[AUDIO_CAPTURE] = requested;
 
-	current = device->format;
+	if (playback != 0U)
+		current = device->format[AUDIO_PLAYBACK];
+	else
+		current = device->format[AUDIO_CAPTURE];
 
 	spin_unlock_irqrestore(&device->lock, irq);
 
-	mutex_unlock(&capture->lock);
-	mutex_unlock(&playback->lock);
+	mutex_unlock(&capture_stream->lock);
+	mutex_unlock(&playback_stream->lock);
 
 	/* Refuses a change while sound is in flight. */
 	if (busy != 0)
 		return EBUSY;
 
 	/* Reports the format that stays in effect after a mismatch. */
-	if (matched == 0) {
+	if (!playback_matched && !capture_matched) {
 		(void)copyout(&current, argument, sizeof(current));
 		return EINVAL;
 	}
 
-	/* Succeeded: the next start uses the new format. */
+	/* Succeeded: the next start of each changed direction uses the new format. */
 	return 0;
 }
 
@@ -1665,7 +1831,7 @@ audio_dsp_open(
 		device->dsp_open = 1U;
 		device->playback_open = playback;
 		device->capture_open = capture;
-		device->format = device->ops->formats[0];
+		audio_formats_reset(device);
 		device->streams[AUDIO_PLAYBACK].transferred_before = 0;
 		device->streams[AUDIO_PLAYBACK].underruns = 0;
 		device->streams[AUDIO_PLAYBACK].overruns = 0;
@@ -1845,20 +2011,43 @@ audio_dsp_ioctl(
 	switch (command) {
 	case KERN_AUDIO_GET_FORMAT:
 		irq = spin_lock_irqsave(&device->lock);
-		format = device->format;
+		format = device->format[audio_primary_direction(device)];
 		spin_unlock_irqrestore(&device->lock, irq);
 
 		error = copyout(&format, argument, sizeof(format));
 		break;
 
 	case KERN_AUDIO_SET_FORMAT:
-		error = audio_format_set(device, argument);
+		error = audio_format_set(device, device->playback_open, device->capture_open, argument);
+		break;
+
+	case KERN_AUDIO_GET_IFORMAT:
+		if (device->capture_open == 0U) {
+			error = EBADF;
+			break;
+		}
+
+		irq = spin_lock_irqsave(&device->lock);
+		format = device->format[AUDIO_CAPTURE];
+		spin_unlock_irqrestore(&device->lock, irq);
+
+		error = copyout(&format, argument, sizeof(format));
+		break;
+
+	case KERN_AUDIO_SET_IFORMAT:
+		error = EBADF;
+		if (device->capture_open != 0U)
+			error = audio_format_set(device, 0U, 1U, argument);
+		break;
+
+	case KERN_AUDIO_GET_FORMAT_ENTRY:
+		error = audio_format_entry_get(device, argument);
 		break;
 
 	case KERN_AUDIO_GET_BUFFER:
 		kern_memset(&info, 0, sizeof(info));
 		irq = spin_lock_irqsave(&device->lock);
-		info.bytes_per_frame = audio_bytes_per_frame(&device->format);
+		info.bytes_per_frame = audio_bytes_per_frame(&device->format[audio_primary_direction(device)]);
 		spin_unlock_irqrestore(&device->lock, irq);
 
 		info.fragment_bytes = AUDIO_FRAGMENT_BYTES;
@@ -2273,6 +2462,39 @@ audio_mmap_position_get(
 
 	/* Publishes the snapshot. */
 	return copyout(&position, argument, sizeof(position));
+}
+
+/* Reports one format of a direction's list, by its place in it. */
+static int
+audio_format_entry_get(
+	struct drv_audio_device *device,
+	uintptr_t argument)
+{
+	struct audio_format_entry entry;
+	const struct audio_format *formats;
+	unsigned count;
+	unsigned present;
+	int error;
+
+	/* Reads the request; only playback and capture are directions. */
+	error = copyin(argument, &entry, sizeof(entry));
+	if (error != 0)
+		return error;
+	if (entry.direction != KERN_AUDIO_DIRECTION_PLAYBACK && entry.direction != KERN_AUDIO_DIRECTION_CAPTURE)
+		return EINVAL;
+
+	/* A direction the device lacks has no formats; past the list's end there are none. */
+	if (entry.direction == KERN_AUDIO_DIRECTION_CAPTURE)
+		present = device->ops->capture;
+	else
+		present = device->ops->playback;
+	audio_direction_formats(device, entry.direction == KERN_AUDIO_DIRECTION_CAPTURE, &formats, &count);
+	if (present == 0U || entry.index >= count)
+		return ENOENT;
+
+	/* Publishes the entry. */
+	entry.format = formats[entry.index];
+	return copyout(&entry, argument, sizeof(entry));
 }
 
 /* Reports what the stream node can do. */

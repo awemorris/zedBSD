@@ -949,9 +949,14 @@ audio_message(
 		return;
 	}
 
-	/* FORMAT_INFO: either part of FORMAT_LIST or an async format change. */
+	/*
+	 * FORMAT_INFO: either part of FORMAT_LIST or an async format change.
+	 * The output's formats are followed; the input's are passed over.
+	 */
 	if (header.type == AUDIOD_FORMAT_INFO && length >= sizeof(fmt_info)) {
 		memcpy(&fmt_info, bytes, sizeof(fmt_info));
+		if (fmt_info.direction != AUDIOD_PLAYBACK)
+			return;
 		if (header.serial != 0U && header.serial == audio->format_list_serial) {
 			if (audio->next_format_count < KL_BACKEND_AUDIO_FORMATS_MAX) {
 				audio->next_formats[audio->next_format_count].format = fmt_info.format;

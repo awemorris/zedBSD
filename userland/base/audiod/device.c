@@ -31,16 +31,39 @@
 #include <sys/mman.h>
 #include <unistd.h>
 
+/*
+ * What a device's formats are looked for in: the sample encodings, the
+ * rates and the channel counts the kernel is asked to set.
+ */
+static const uint32_t probe_encodings[] = {
+	KERN_AUDIO_FORMAT_S16_LE,
+	KERN_AUDIO_FORMAT_S24_3LE,
+	KERN_AUDIO_FORMAT_S24_LE,
+	KERN_AUDIO_FORMAT_S32_LE,
+	KERN_AUDIO_FORMAT_U8
+};
+static const uint32_t probe_rates[] = {
+	48000U, 44100U, 96000U, 88200U, 192000U, 176400U, 384000U,
+	32000U, 22050U, 16000U, 11025U, 8000U
+};
+static const uint32_t probe_channels[] = { 2U, 1U, 4U, 6U, 8U, 3U, 5U, 7U };
+
 static void fill_mapped(struct audiod_device *device);
 static void fill_written(struct audiod_device *device);
 static void read_capture(struct audiod_device *device);
 static void finish_drains(struct audiod_device *device);
 static int allocate_buffers(struct audiod_device *device);
+static int allocate_capture_buffers(struct audiod_device *device);
 static void open_output_unit(struct audiod_device *device, unsigned unit, const struct audio_format *wanted);
 static void close_output_unit(struct audiod_device *device);
 static int capture_halt(struct audiod_device *device);
 static void capture_resume(struct audiod_device *device, int was_started);
-static void probe_device_formats(struct audiod_device *device, const struct audio_format *current);
+static uint32_t list_formats(int fd, uint32_t direction, unsigned long set_request, unsigned long get_request, const struct audio_format *current, struct audiod_hw_format *formats);
+static uint32_t probe_formats(int fd, unsigned long set_request, unsigned long get_request, const struct audio_format *current, struct audiod_hw_format *formats);
+static int format_listed(const struct audiod_hw_format *formats, uint32_t count, uint32_t format, uint32_t channels, uint32_t rate);
+static void capture_follow_playback(struct audiod_device *device);
+static void capture_choose(struct audiod_device *device, int fd, int shared);
+static void streams_follow(struct audiod_device *device);
 static void feedback_track(struct audiod_device *device, uint64_t period_byte);
 static void feedback_played(struct audiod_device *device);
 
@@ -67,11 +90,13 @@ audiod_device_open(
 	device->fragment_bytes = 4096;
 	device->fragment_count = 8;
 
-	/* Opens /dev/dsp0 and /dev/mixer0 when present. */
+	/* Opens /dev/dsp0 and /dev/mixer0 when present, recording beside playing when it records. */
 	open_output_unit(device, 0U, NULL);
+	capture_follow_playback(device);
 	if (device->dsp >= 0 && device->capture) {
 		device->capture_dsp = device->dsp;
 		device->capture_unit = 0;
+		capture_choose(device, device->dsp, 1);
 	}
 
 	/* The frame and period sizes, and the buffers for them. */
@@ -84,7 +109,7 @@ audiod_device_open(
 	/* The clock of a device-less run. */
 	device->timer_next_ns = audiod_now_ns();
 
-	/* The volume audiod applies itself until the device takes one (ws100-p002): full and unmuted. */
+	/* The volume audiod applies itself until the device takes one: full and unmuted. */
 	device->soft_left = 100U;
 	device->soft_right = 100U;
 	device->soft_muted = 0U;
@@ -97,10 +122,11 @@ audiod_device_open(
 }
 
 /*
- * Probes /dev/dspN to see whether it exists and supports output and/or input.
- * Returns 0 if the device node opened, or why it did not: ENOENT or ENODEV
- * for a device that is not there (or whose hardware went away), EBUSY for
- * one another program holds open.
+ * Probes /dev/dspN to see whether it exists and supports output and/or
+ * input, in any format the device has.  Returns 0 if the device node
+ * opened, or why it did not: ENOENT or ENODEV for a device that is not
+ * there (or whose hardware went away), EBUSY for one another program holds
+ * open.
  */
 int
 audiod_device_probe(
@@ -108,13 +134,11 @@ audiod_device_probe(
 	int *has_output,
 	int *has_input)
 {
-	struct audio_format format;
-	struct audio_buffer_info info;
 	struct audio_space space;
 	char path[32];
 	int fd;
-	int error;
 
+	/* O_RDWR takes every direction the device has. */
 	*has_output = 0;
 	*has_input = 0;
 	(void)snprintf(path, sizeof(path), "/dev/dsp%u", unit);
@@ -122,18 +146,8 @@ audiod_device_probe(
 	if (fd < 0)
 		return errno;
 
-	memset(&format, 0, sizeof(format));
-	error = ioctl(fd, KERN_AUDIO_GET_FORMAT, &format);
-	if (error == 0 && format.channels != 2U) {
-		format.format = KERN_AUDIO_FORMAT_S16_LE;
-		format.channels = 2;
-		format.rate = 48000;
-		format.reserved = 0;
-		(void)ioctl(fd, KERN_AUDIO_SET_FORMAT, &format);
-		(void)ioctl(fd, KERN_AUDIO_GET_FORMAT, &format);
-	}
-	if (error == 0 && format.channels == 2U &&
-	    ioctl(fd, KERN_AUDIO_GET_BUFFER, &info) == 0)
+	/* Each direction answers its space only when the open has it. */
+	if (ioctl(fd, KERN_AUDIO_GET_OSPACE, &space) == 0)
 		*has_output = 1;
 	if (ioctl(fd, KERN_AUDIO_GET_ISPACE, &space) == 0)
 		*has_input = 1;
@@ -150,8 +164,6 @@ audiod_device_switch_output(
 	struct audiod_device *device,
 	unsigned unit)
 {
-	struct audiod_client *client;
-	struct audiod_stream *stream;
 	char path[32];
 	uint32_t left;
 	uint32_t right;
@@ -167,21 +179,26 @@ audiod_device_switch_output(
 	audiod_device_get_volume(device, &left, &right, &muted);
 	was_started = capture_halt(device);
 
-	/* If capture was sharing the old dsp fd, reopen it on its own fd first
-	 * (unless we are switching output TO capture_unit, in which case close
-	 * capture_dsp so open_output_unit can open the device without EBUSY). */
+	/*
+	 * A capture that shared the old unit's descriptor goes on alone on that
+	 * unit, opened once the playback has let it go; a capture alone on the
+	 * new unit is closed so that the playback can open it, and shares it.
+	 */
 	old_capture_shared = (device->capture_dsp >= 0 && device->capture_dsp == device->dsp);
-	if (old_capture_shared && device->capture_unit >= 0) {
-		(void)snprintf(path, sizeof(path), "/dev/dsp%d", device->capture_unit);
-		device->capture_dsp = open(path, O_RDONLY | O_NONBLOCK);
-		if (device->capture_dsp < 0) {
+	close_output_unit(device);
+	if (old_capture_shared) {
+		device->capture_dsp = -1;
+		if (device->capture_unit >= 0 && device->capture_unit != (int)unit) {
+			(void)snprintf(path, sizeof(path), "/dev/dsp%d", device->capture_unit);
+			device->capture_dsp = open(path, O_RDONLY | O_NONBLOCK);
+		}
+		if (device->capture_dsp >= 0) {
+			capture_choose(device, device->capture_dsp, 0);
+		} else if (device->capture_unit != (int)unit) {
 			device->capture = 0;
-			device->capture_started = 0;
 			device->capture_unit = -1;
 		}
 	}
-
-	close_output_unit(device);
 	if (device->capture_unit == (int)unit && device->capture_dsp >= 0) {
 		(void)close(device->capture_dsp);
 		device->capture_dsp = -1;
@@ -198,12 +215,15 @@ audiod_device_switch_output(
 	if (device->dsp < 0)
 		return ENOENT;
 
-	/* If capture is on the same unit, share the new dsp fd. */
+	/* If capture is on the same unit, it records through the new dsp fd in its own format. */
 	if (device->capture_unit == (int)unit && device->capture) {
 		if (device->capture_dsp >= 0 && device->capture_dsp != device->dsp)
 			(void)close(device->capture_dsp);
 		device->capture_dsp = device->dsp;
+		capture_choose(device, device->dsp, 1);
 	}
+	if (device->capture_dsp < 0)
+		capture_follow_playback(device);
 
 	device->frame_bytes = audiod_frame_bytes(device->format, device->channels);
 	device->period_frames = device->fragment_bytes / device->frame_bytes;
@@ -218,11 +238,7 @@ audiod_device_switch_output(
 	(void)audiod_feedback_make(device);
 
 	audiod_device_set_volume(device, left, right, muted);
-
-	for (client = audiod_clients; client != NULL; client = client->next) {
-		for (stream = client->streams; stream != NULL; stream = stream->next)
-			audiod_stream_rates(stream, device);
-	}
+	streams_follow(device);
 	capture_resume(device, was_started);
 	return 0;
 }
@@ -239,8 +255,6 @@ audiod_device_lose(
 	struct audiod_device *device,
 	unsigned unit)
 {
-	struct audiod_client *client;
-	struct audiod_stream *stream;
 	uint32_t left;
 	uint32_t right;
 	uint32_t muted;
@@ -252,7 +266,7 @@ audiod_device_lose(
 	output = (int)unit == device->unit && device->dsp >= 0;
 	input = (int)unit == device->capture_unit && device->capture_dsp >= 0;
 
-	/* The capture first, which may share the playback's descriptor. */
+	/* The capture first, which may share the playback's descriptor; silence follows the playback's clock. */
 	if (input) {
 		if (device->capture_dsp != device->dsp)
 			(void)close(device->capture_dsp);
@@ -261,6 +275,11 @@ audiod_device_lose(
 		device->capture = 0;
 		device->capture_started = 0;
 		device->capture_fill = 0U;
+		capture_follow_playback(device);
+		error = allocate_capture_buffers(device);
+		if (error != 0)
+			return ENOMEM;
+		streams_follow(device);
 	}
 	if (!output)
 		return 0;
@@ -278,6 +297,8 @@ audiod_device_lose(
 	device->consumed = 0;
 	device->frame_bytes = audiod_frame_bytes(device->format, device->channels);
 	device->period_frames = device->fragment_bytes / device->frame_bytes;
+	if (device->capture_dsp < 0)
+		capture_follow_playback(device);
 	error = allocate_buffers(device);
 	if (error != 0)
 		return ENOMEM;
@@ -285,17 +306,15 @@ audiod_device_lose(
 	audiod_device_set_volume(device, left, right, muted);
 
 	/* The streams follow the clock's rate. */
-	for (client = audiod_clients; client != NULL; client = client->next) {
-		for (stream = client->streams; stream != NULL; stream = stream->next)
-			audiod_stream_rates(stream, device);
-	}
+	streams_follow(device);
 
 	/* Succeeded: the unit is let go. */
 	return 0;
 }
 
 /*
- * Switches the active capture device to /dev/dspN.
+ * Switches the active capture device to /dev/dspN, recording in the
+ * format the device has for capture.
  */
 int
 audiod_device_switch_input(
@@ -305,11 +324,13 @@ audiod_device_switch_input(
 	struct audio_space space;
 	char path[32];
 	int was_started;
+	int error;
 	int fd;
 
 	if ((int)unit == device->capture_unit && device->capture_dsp >= 0)
 		return 0;
 
+	/* Lets go of the old capture; until the new one, silence on the playback's clock. */
 	was_started = capture_halt(device);
 	if (device->capture_dsp >= 0 && device->capture_dsp != device->dsp)
 		(void)close(device->capture_dsp);
@@ -317,36 +338,42 @@ audiod_device_switch_input(
 	device->capture_unit = -1;
 	device->capture = 0;
 	device->capture_fill = 0U;
+	capture_follow_playback(device);
 
+	/* The playback's unit records through the playback's descriptor; another unit opens alone. */
+	fd = -1;
 	if ((int)unit == device->unit && device->dsp >= 0) {
-		if (ioctl(device->dsp, KERN_AUDIO_GET_ISPACE, &space) == 0) {
-			device->capture_dsp = device->dsp;
-			device->capture_unit = (int)unit;
-			device->capture = 1;
-			capture_resume(device, was_started);
-			return 0;
+		if (ioctl(device->dsp, KERN_AUDIO_GET_ISPACE, &space) != 0)
+			return ENODEV;
+		fd = device->dsp;
+	} else {
+		(void)snprintf(path, sizeof(path), "/dev/dsp%u", unit);
+		fd = open(path, O_RDONLY | O_NONBLOCK);
+		if (fd < 0)
+			return errno;
+		if (ioctl(fd, KERN_AUDIO_GET_ISPACE, &space) != 0) {
+			(void)close(fd);
+			return ENODEV;
 		}
-		return ENODEV;
 	}
 
-	(void)snprintf(path, sizeof(path), "/dev/dsp%u", unit);
-	fd = open(path, O_RDONLY | O_NONBLOCK);
-	if (fd < 0)
-		return errno;
-	if (ioctl(fd, KERN_AUDIO_GET_ISPACE, &space) != 0) {
-		(void)close(fd);
-		return ENODEV;
-	}
-
+	/* Its format, the period buffers for it, and the streams' rates from it. */
 	device->capture_dsp = fd;
 	device->capture_unit = (int)unit;
 	device->capture = 1;
+	capture_choose(device, fd, fd == device->dsp);
+	error = allocate_capture_buffers(device);
+	if (error != 0)
+		return ENOMEM;
+	streams_follow(device);
 	capture_resume(device, was_started);
 	return 0;
 }
 
 /*
- * Switches the active /dev/dspN hardware format (format, channels, rate).
+ * Switches the active /dev/dspN playback format (format, channels, rate).
+ * A capture on the same unit goes on through the reopened descriptor, in
+ * the format it chooses again there.
  */
 int
 audiod_device_set_format(
@@ -355,16 +382,12 @@ audiod_device_set_format(
 	uint32_t channels,
 	uint32_t rate)
 {
-	struct audiod_client *client;
-	struct audiod_stream *stream;
 	struct audio_format wanted;
-	char path[32];
 	uint32_t left;
 	uint32_t right;
 	uint32_t muted;
-	uint32_t i;
 	int unit;
-	int old_capture_shared;
+	int capture_shared;
 	int was_started;
 	int found;
 	int error;
@@ -374,39 +397,21 @@ audiod_device_set_format(
 	if (device->format == format && device->channels == channels && device->rate == rate)
 		return 0;
 
-	found = 0;
-	for (i = 0U; i < device->format_count; i++) {
-		if (device->formats[i].format == format &&
-		    device->formats[i].channels == channels &&
-		    device->formats[i].rate == rate) {
-			found = 1;
-			break;
-		}
-	}
+	/* Only a format the device has. */
+	found = format_listed(device->formats, device->format_count, format, channels, rate);
 	if (!found)
 		return EINVAL;
 
+	/* The volume and the recording kept across the reopen. */
 	unit = device->unit;
 	audiod_device_get_volume(device, &left, &right, &muted);
 	was_started = capture_halt(device);
 
-	old_capture_shared = (device->capture_dsp >= 0 && device->capture_dsp == device->dsp);
-	if (old_capture_shared && device->capture_unit >= 0) {
-		(void)snprintf(path, sizeof(path), "/dev/dsp%d", device->capture_unit);
-		device->capture_dsp = open(path, O_RDONLY | O_NONBLOCK);
-		if (device->capture_dsp < 0) {
-			device->capture = 0;
-			device->capture_started = 0;
-			device->capture_unit = -1;
-		}
-	}
-
+	/* The unit reopened in the new format. */
+	capture_shared = device->capture_dsp >= 0 && device->capture_dsp == device->dsp;
 	close_output_unit(device);
-	if (device->capture_unit == unit && device->capture_dsp >= 0) {
-		(void)close(device->capture_dsp);
+	if (capture_shared)
 		device->capture_dsp = -1;
-	}
-
 	device->written = 0;
 	device->consumed = 0;
 	memset(&wanted, 0, sizeof(wanted));
@@ -414,14 +419,22 @@ audiod_device_set_format(
 	wanted.channels = channels;
 	wanted.rate = rate;
 	open_output_unit(device, (unsigned)unit, &wanted);
-	if (device->dsp < 0)
+	if (device->dsp < 0) {
+		if (capture_shared) {
+			device->capture = 0;
+			device->capture_unit = -1;
+			capture_follow_playback(device);
+		}
 		return ENODEV;
-
-	if (device->capture_unit == unit && device->capture) {
-		if (device->capture_dsp >= 0 && device->capture_dsp != device->dsp)
-			(void)close(device->capture_dsp);
-		device->capture_dsp = device->dsp;
 	}
+
+	/* A capture on this unit records through the new descriptor. */
+	if (capture_shared && device->capture) {
+		device->capture_dsp = device->dsp;
+		capture_choose(device, device->dsp, 1);
+	}
+	if (device->capture_dsp < 0)
+		capture_follow_playback(device);
 
 	device->frame_bytes = audiod_frame_bytes(device->format, device->channels);
 	device->period_frames = device->fragment_bytes / device->frame_bytes;
@@ -436,11 +449,7 @@ audiod_device_set_format(
 	(void)audiod_feedback_make(device);
 
 	audiod_device_set_volume(device, left, right, muted);
-
-	for (client = audiod_clients; client != NULL; client = client->next) {
-		for (stream = client->streams; stream != NULL; stream = stream->next)
-			audiod_stream_rates(stream, device);
-	}
+	streams_follow(device);
 	capture_resume(device, was_started);
 	return 0;
 }
@@ -522,9 +531,11 @@ audiod_device_service(
 			device->consumed = device->written;
 			device->timer_next_ns += period_ns;
 
-			/* Capture streams get silence at the same rate. */
-			memset(device->capture_raw, 0, device->fragment_bytes);
-			audiod_capture_period(device, device->capture_raw);
+			/* Capture streams get silence at the same rate, unless a device records. */
+			if (device->capture_dsp < 0) {
+				memset(device->capture_raw, 0, device->capture_fragment_bytes);
+				audiod_capture_period(device, device->capture_raw);
+			}
 		}
 	} else if (device->map != NULL) {
 		fill_mapped(device);
@@ -581,7 +592,7 @@ capture_resume(
 
 /*
  * Sets the device volume, in percent: the device's own volume when it has
- * one, otherwise audiod applies it to what it mixes (ws100-p002; before, a
+ * one, otherwise audiod applies it to what it mixes (before, a
  * device without a volume ignored the request).
  */
 void
@@ -635,7 +646,7 @@ audiod_device_get_volume(
 	*right = 100;
 	*muted = 0;
 
-	/* The volume audiod applies itself is the one in force (ws100-p002). */
+	/* The volume audiod applies itself is the one in force. */
 	if (device->soft) {
 		*left = device->soft_left;
 		*right = device->soft_right;
@@ -655,7 +666,7 @@ audiod_device_get_volume(
 }
 
 /*
- * Plays the feedback sound from its start (AUDIOD_FEEDBACK, ws100-p002):
+ * Plays the feedback sound from its start (AUDIOD_FEEDBACK):
  * a sound still playing starts again, so quick changes never overlap.
  * Without a device, or without the sound, nothing plays.
  */
@@ -670,7 +681,7 @@ audiod_device_feedback(
 	/* From its first frame, mixed from the next period on (mix.c). */
 	device->feedback_next = 0;
 
-	/* Its way to the device, when timed (ws100-p008). */
+	/* Its way to the device, when timed. */
 	device->feedback_asked_ns = audiod_now_ns();
 	device->feedback_step = 1U;
 	audiod_timing("feedback asked at_ms=%lld consumed=%llu written=%llu", (long long)(device->feedback_asked_ns / 1000000),
@@ -679,7 +690,7 @@ audiod_device_feedback(
 
 /*
  * Writes one line of the feedback sound's timing to the file
- * AUDIOD_TIMING_LOG names (ws100-p008); nothing without it.
+ * AUDIOD_TIMING_LOG names; nothing without it.
  */
 void
 audiod_timing(
@@ -715,7 +726,7 @@ audiod_timing(
 /*
  * Notes the device byte of the feedback sound's first frame once the period
  * that starts it is placed at a device byte, and logs when the device takes
- * that byte (ws100-p008).
+ * that byte.
  */
 static void
 feedback_track(
@@ -735,7 +746,7 @@ feedback_track(
 	}
 }
 
-/* Logs when the device has taken the feedback sound's first byte, estimated back from the byte it is at (ws100-p008). */
+/* Logs when the device has taken the feedback sound's first byte, estimated back from the byte it is at. */
 static void
 feedback_played(
 	struct audiod_device *device)
@@ -850,11 +861,11 @@ read_capture(
 		return;
 	for (;;) {
 		count = read(device->capture_dsp, device->capture_raw + device->capture_fill,
-		    device->fragment_bytes - device->capture_fill);
+		    device->capture_fragment_bytes - device->capture_fill);
 		if (count <= 0)
 			return;
 		device->capture_fill += (uint32_t)count;
-		if (device->capture_fill == device->fragment_bytes) {
+		if (device->capture_fill == device->capture_fragment_bytes) {
 			audiod_capture_period(device, device->capture_raw);
 			device->capture_fill = 0;
 		}
@@ -883,95 +894,291 @@ finish_drains(
 	}
 }
 
-/* Allocates or reallocates the period buffers. */
+/* Allocates or reallocates the period buffers, the playback's and the capture's. */
 static int
 allocate_buffers(
 	struct audiod_device *device)
 {
+	int error;
+
+	/* The playback's period, in the device's format and as the stereo mix. */
 	free(device->scratch);
-	free(device->capture_raw);
 	free(device->mix);
-	free(device->capture_frames);
 	device->scratch = malloc(device->fragment_bytes);
-	device->capture_raw = malloc(device->fragment_bytes);
 	device->mix = malloc((size_t)device->period_frames * 2U * sizeof(*device->mix));
-	device->capture_frames = malloc((size_t)device->period_frames * 2U *
-	    sizeof(*device->capture_frames));
-	if (device->scratch == NULL || device->capture_raw == NULL ||
-	    device->mix == NULL || device->capture_frames == NULL)
+	if (device->scratch == NULL || device->mix == NULL)
 		return -1;
 	memset(device->scratch, 0, device->fragment_bytes);
+
+	/* The capture's. */
+	error = allocate_capture_buffers(device);
+	if (error != 0)
+		return -1;
+
+	/* Succeeded. */
 	return 0;
 }
 
-/* Probes supported hardware formats on an unopened/untriggered /dev/dspN fd. */
-static void
-probe_device_formats(
-	struct audiod_device *device,
-	const struct audio_format *current)
+/*
+ * Allocates the capture's period buffers for its format: one recorded
+ * period as it comes, and the same as stereo samples.
+ */
+static int
+allocate_capture_buffers(
+	struct audiod_device *device)
 {
-	static const uint32_t encodings[] = {
-		KERN_AUDIO_FORMAT_S16_LE,
-		KERN_AUDIO_FORMAT_S24_3LE,
-		KERN_AUDIO_FORMAT_S24_LE,
-		KERN_AUDIO_FORMAT_S32_LE,
-		KERN_AUDIO_FORMAT_U8
-	};
-	static const uint32_t rates[] = {
-		44100U, 48000U, 88200U, 96000U, 176400U, 192000U, 384000U
-	};
-	struct audio_format probe;
-	size_t ei;
-	size_t ri;
-	uint32_t k;
-	int dup;
+	/* The capture's frame and period. */
+	device->capture_frame_bytes = audiod_frame_bytes(device->capture_format, device->capture_channels);
+	device->capture_period_frames = device->capture_fragment_bytes / device->capture_frame_bytes;
+	device->capture_fill = 0U;
 
-	device->format_count = 0U;
-	if (current->channels == 2U && device->format_count < AUDIOD_FORMATS_MAX) {
-		device->formats[device->format_count].format = current->format;
-		device->formats[device->format_count].channels = current->channels;
-		device->formats[device->format_count].rate = current->rate;
-		device->format_count++;
+	/* The buffers. */
+	free(device->capture_raw);
+	free(device->capture_frames);
+	device->capture_raw = malloc(device->capture_fragment_bytes);
+	device->capture_frames = malloc((size_t)device->capture_period_frames * 2U * sizeof(*device->capture_frames));
+	if (device->capture_raw == NULL || device->capture_frames == NULL)
+		return -1;
+
+	/* Succeeded. */
+	return 0;
+}
+
+/*
+ * Lists the formats one direction of an open /dev/dspN takes, as the
+ * kernel lists them (KERN_AUDIO_GET_FORMAT_ENTRY); a kernel without that
+ * request is asked to set each candidate instead (probe_formats).  Returns
+ * how many were found.
+ */
+static uint32_t
+list_formats(
+	int fd,
+	uint32_t direction,
+	unsigned long set_request,
+	unsigned long get_request,
+	const struct audio_format *current,
+	struct audiod_hw_format *formats)
+{
+	struct audio_format_entry entry;
+	uint32_t count;
+	int error;
+
+	/* Each entry until the list ends. */
+	count = 0U;
+	while (count < AUDIOD_FORMATS_MAX) {
+		memset(&entry, 0, sizeof(entry));
+		entry.direction = direction;
+		entry.index = count;
+		error = ioctl(fd, KERN_AUDIO_GET_FORMAT_ENTRY, &entry);
+		if (error != 0)
+			break;
+		formats[count].format = entry.format.format;
+		formats[count].channels = entry.format.channels;
+		formats[count].rate = entry.format.rate;
+		count++;
 	}
 
-	for (ei = 0U; ei < sizeof(encodings) / sizeof(encodings[0]); ei++) {
-		for (ri = 0U; ri < sizeof(rates) / sizeof(rates[0]); ri++) {
-			if (device->format_count >= AUDIOD_FORMATS_MAX)
-				break;
-			dup = 0;
-			for (k = 0U; k < device->format_count; k++) {
-				if (device->formats[k].format == encodings[ei] &&
-				    device->formats[k].channels == 2U &&
-				    device->formats[k].rate == rates[ri]) {
-					dup = 1;
+	/* An older kernel without the list. */
+	if (count == 0U && errno == ENOTTY)
+		return probe_formats(fd, set_request, get_request, current, formats);
+
+	/* Succeeded: the list, possibly empty. */
+	return count;
+}
+
+/*
+ * Lists the formats one direction of an open /dev/dspN takes, the one in
+ * effect first, by asking the kernel to set each candidate and reading
+ * back what it set (set_request and get_request are KERN_AUDIO_SET_FORMAT
+ * and GET_FORMAT for playback or a capture-only open, SET_IFORMAT and
+ * GET_IFORMAT for capture beside playback), then sets the one in effect
+ * again.  Returns how many were found.
+ */
+static uint32_t
+probe_formats(
+	int fd,
+	unsigned long set_request,
+	unsigned long get_request,
+	const struct audio_format *current,
+	struct audiod_hw_format *formats)
+{
+	struct audio_format probe;
+	struct audio_format taken;
+	size_t encoding;
+	size_t rate;
+	size_t channels;
+	uint32_t count;
+
+	/* The format in effect. */
+	formats[0].format = current->format;
+	formats[0].channels = current->channels;
+	formats[0].rate = current->rate;
+	count = 1U;
+
+	/* Every candidate the direction takes as asked. */
+	for (encoding = 0U; encoding < sizeof(probe_encodings) / sizeof(probe_encodings[0]); encoding++) {
+		for (rate = 0U; rate < sizeof(probe_rates) / sizeof(probe_rates[0]); rate++) {
+			for (channels = 0U; channels < sizeof(probe_channels) / sizeof(probe_channels[0]); channels++) {
+				if (count >= AUDIOD_FORMATS_MAX)
 					break;
-				}
-			}
-			if (dup)
-				continue;
-			memset(&probe, 0, sizeof(probe));
-			probe.format = encodings[ei];
-			probe.channels = 2U;
-			probe.rate = rates[ri];
-			if (ioctl(device->dsp, KERN_AUDIO_SET_FORMAT, &probe) == 0 &&
-			    probe.format == encodings[ei] &&
-			    probe.channels == 2U &&
-			    probe.rate == rates[ri]) {
-				device->formats[device->format_count].format = probe.format;
-				device->formats[device->format_count].channels = probe.channels;
-				device->formats[device->format_count].rate = probe.rate;
-				device->format_count++;
+				if (format_listed(formats, count, probe_encodings[encoding], probe_channels[channels], probe_rates[rate]))
+					continue;
+
+				memset(&probe, 0, sizeof(probe));
+				probe.format = probe_encodings[encoding];
+				probe.channels = probe_channels[channels];
+				probe.rate = probe_rates[rate];
+				if (ioctl(fd, set_request, &probe) != 0)
+					continue;
+				memset(&taken, 0, sizeof(taken));
+				if (ioctl(fd, get_request, &taken) != 0 || taken.format != probe_encodings[encoding] ||
+				    taken.channels != probe_channels[channels] || taken.rate != probe_rates[rate])
+					continue;
+
+				formats[count].format = taken.format;
+				formats[count].channels = taken.channels;
+				formats[count].rate = taken.rate;
+				count++;
 			}
 		}
 	}
 
-	/* Restore the active format. */
+	/* The format in effect, again. */
 	probe = *current;
 	probe.reserved = 0U;
-	(void)ioctl(device->dsp, KERN_AUDIO_SET_FORMAT, &probe);
+	(void)ioctl(fd, set_request, &probe);
+	return count;
 }
 
-/* Opens /dev/dspN and /dev/mixerN for playback (and checks capture capability). */
+/* Tells whether a list has a format. */
+static int
+format_listed(
+	const struct audiod_hw_format *formats,
+	uint32_t count,
+	uint32_t format,
+	uint32_t channels,
+	uint32_t rate)
+{
+	uint32_t index;
+
+	/* Looks for the exact entry. */
+	for (index = 0U; index < count; index++) {
+		if (formats[index].format == format && formats[index].channels == channels && formats[index].rate == rate)
+			return 1;
+	}
+
+	/* Not there. */
+	return 0;
+}
+
+/*
+ * Makes the capture's format the playback's: without a device that
+ * records, capture streams get silence on the playback's clock.
+ */
+static void
+capture_follow_playback(
+	struct audiod_device *device)
+{
+	/* The playback's format and fragment, and no list of the capture's own. */
+	device->capture_format = device->format;
+	device->capture_channels = device->channels;
+	device->capture_rate = device->rate;
+	device->capture_fragment_bytes = device->fragment_bytes;
+	device->capture_format_count = 0U;
+}
+
+/*
+ * Chooses the capture's format on fd: the formats it has (on fd beside
+ * playback, shared, through GET_IFORMAT and SET_IFORMAT; alone through
+ * GET_FORMAT and SET_FORMAT), and of them the one nearest the playback's
+ * (its encoding and rate, stereo before mono), else the one in effect.  A
+ * kernel without GET_IFORMAT records beside playback in the playback's
+ * format.
+ */
+static void
+capture_choose(
+	struct audiod_device *device,
+	int fd,
+	int shared)
+{
+	struct audio_format current;
+	struct audio_format wanted[4];
+	struct audio_buffer_info info;
+	unsigned long set_request;
+	unsigned long get_request;
+	size_t index;
+	int error;
+
+	/* The requests of this descriptor's capture. */
+	set_request = KERN_AUDIO_SET_FORMAT;
+	get_request = KERN_AUDIO_GET_FORMAT;
+	if (shared) {
+		set_request = KERN_AUDIO_SET_IFORMAT;
+		get_request = KERN_AUDIO_GET_IFORMAT;
+	}
+
+	/* The format in effect; a kernel without the capture's own records as the playback does. */
+	memset(&current, 0, sizeof(current));
+	error = ioctl(fd, get_request, &current);
+	if (error != 0) {
+		capture_follow_playback(device);
+		return;
+	}
+
+	/* What the capture has. */
+	device->capture_format_count = list_formats(fd, KERN_AUDIO_DIRECTION_CAPTURE, set_request, get_request, &current, device->capture_formats);
+
+	/* The nearest to the playback's, so that a call's voice needs no second rate. */
+	memset(wanted, 0, sizeof(wanted));
+	wanted[0].format = device->format;
+	wanted[0].channels = 2U;
+	wanted[0].rate = device->rate;
+	wanted[1] = wanted[0];
+	wanted[1].channels = 1U;
+	wanted[2].format = KERN_AUDIO_FORMAT_S16_LE;
+	wanted[2].channels = 2U;
+	wanted[2].rate = device->rate;
+	wanted[3] = wanted[2];
+	wanted[3].channels = 1U;
+	for (index = 0U; index < sizeof(wanted) / sizeof(wanted[0]); index++) {
+		if (!format_listed(device->capture_formats, device->capture_format_count, wanted[index].format, wanted[index].channels,
+		    wanted[index].rate))
+			continue;
+		if (ioctl(fd, set_request, &wanted[index]) == 0)
+			break;
+	}
+	(void)ioctl(fd, get_request, &current);
+
+	/* The format and the fragment it records in. */
+	device->capture_format = current.format;
+	device->capture_channels = current.channels;
+	device->capture_rate = current.rate;
+	device->capture_fragment_bytes = device->fragment_bytes;
+	if (ioctl(fd, KERN_AUDIO_GET_BUFFER, &info) == 0 && info.fragment_bytes != 0U)
+		device->capture_fragment_bytes = info.fragment_bytes;
+}
+
+/* Gives every stream its rate step from the device's playback or capture rate. */
+static void
+streams_follow(
+	struct audiod_device *device)
+{
+	struct audiod_client *client;
+	struct audiod_stream *stream;
+
+	/* Each stream of each client. */
+	for (client = audiod_clients; client != NULL; client = client->next) {
+		for (stream = client->streams; stream != NULL; stream = stream->next)
+			audiod_stream_rates(stream, device);
+	}
+}
+
+/*
+ * Opens /dev/dspN and /dev/mixerN for playback, in wanted when given,
+ * else in the device's own format, stereo when it has one: a device that
+ * plays only mono or more channels is played in its own, and audiod
+ * converts the stereo mix to it.  Notes whether the unit records too.
+ */
 static void
 open_output_unit(
 	struct audiod_device *device,
@@ -984,12 +1191,21 @@ open_output_unit(
 	struct audio_space space;
 	char path[32];
 	uint32_t bits;
+	uint32_t index;
 	void *map;
+	int records;
 	int error;
 
+	/* The unit, if it plays. */
 	(void)snprintf(path, sizeof(path), "/dev/dsp%u", unit);
 	device->dsp = open(path, O_RDWR | O_NONBLOCK);
+	if (device->dsp >= 0 && ioctl(device->dsp, KERN_AUDIO_GET_OSPACE, &space) != 0) {
+		(void)close(device->dsp);
+		device->dsp = -1;
+	}
+
 	if (device->dsp >= 0) {
+		/* The format asked for, or the device's own. */
 		memset(&format, 0, sizeof(format));
 		if (wanted != NULL) {
 			format = *wanted;
@@ -997,20 +1213,28 @@ open_output_unit(
 			(void)ioctl(device->dsp, KERN_AUDIO_SET_FORMAT, &format);
 		}
 		error = ioctl(device->dsp, KERN_AUDIO_GET_FORMAT, &format);
-		if (error == 0 && format.channels != 2U) {
-			format.format = KERN_AUDIO_FORMAT_S16_LE;
-			format.channels = 2;
-			format.rate = 48000;
-			format.reserved = 0;
-			(void)ioctl(device->dsp, KERN_AUDIO_SET_FORMAT, &format);
-			(void)ioctl(device->dsp, KERN_AUDIO_GET_FORMAT, &format);
+
+		/* What the playback has, and stereo when the device's own is not and it has stereo. */
+		device->format_count = 0U;
+		if (error == 0)
+			device->format_count = list_formats(device->dsp, KERN_AUDIO_DIRECTION_PLAYBACK, KERN_AUDIO_SET_FORMAT, KERN_AUDIO_GET_FORMAT, &format,
+			    device->formats);
+		if (error == 0 && wanted == NULL && format.channels != 2U) {
+			for (index = 0U; index < device->format_count; index++) {
+				if (device->formats[index].channels != 2U)
+					continue;
+				format.format = device->formats[index].format;
+				format.channels = 2U;
+				format.rate = device->formats[index].rate;
+				format.reserved = 0U;
+				(void)ioctl(device->dsp, KERN_AUDIO_SET_FORMAT, &format);
+				break;
+			}
+			error = ioctl(device->dsp, KERN_AUDIO_GET_FORMAT, &format);
 		}
 
-		if (error == 0 && format.channels == 2U)
-			probe_device_formats(device, &format);
-
-		error = -1;
-		if (format.channels == 2U)
+		/* The ring's shape. */
+		if (error == 0)
 			error = ioctl(device->dsp, KERN_AUDIO_GET_BUFFER, &info);
 
 		if (error != 0) {
@@ -1020,13 +1244,15 @@ open_output_unit(
 		} else {
 			device->unit = (int)unit;
 			device->format = format.format;
+			device->channels = format.channels;
 			device->rate = format.rate;
 			device->fragment_bytes = info.fragment_bytes;
 			device->fragment_count = info.fragment_count;
-			error = ioctl(device->dsp, KERN_AUDIO_GET_ISPACE, &space);
-			device->capture = 0;
-			if (error == 0)
-				device->capture = 1;
+
+			/* Whether it records too, unless a capture is open elsewhere. */
+			records = ioctl(device->dsp, KERN_AUDIO_GET_ISPACE, &space) == 0;
+			if (device->capture_dsp < 0)
+				device->capture = records;
 		}
 	}
 
@@ -1050,7 +1276,9 @@ open_output_unit(
 	}
 
 	(void)snprintf(path, sizeof(path), "/dev/mixer%u", unit);
-	device->mixer = open(path, O_RDWR);
+	device->mixer = -1;
+	if (device->dsp >= 0)
+		device->mixer = open(path, O_RDWR);
 }
 
 /* Closes the active playback device and mixer. */

@@ -39,8 +39,16 @@ struct drv_audio_ops {
 	unsigned playback;
 	unsigned capture;
 
+	/*
+	 * The formats the hardware takes, exactly: formats for playback, and
+	 * for capture too unless capture_formats lists the capture's own (a
+	 * USB microphone that records mono beside stereo playback).  The
+	 * framework offers each direction its own list and converts nothing.
+	 */
 	const struct audio_format *formats;
 	unsigned format_count;
+	const struct audio_format *capture_formats;
+	unsigned capture_format_count;
 
 	int (*prepare)(void *private_data, int capture,
 		       const struct audio_format *format,

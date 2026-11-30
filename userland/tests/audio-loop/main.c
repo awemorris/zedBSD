@@ -6,25 +6,27 @@
  */
 
 /*
- * audio-loop (ws204-p003, test images only): checks recording through
+ * audio-loop (test images only): checks recording through
  * audiod by playing a tone and recording it at once.
  *
  *   audio-loop [--seconds=S] [--frequency=HZ] [--level=DB] [--rate=R]
- *              [--margin=DB] [--device-volume=N] [--wav=PATH]
- *   audio-loop --record=S --wav=PATH [--rate=R] [--device-volume=N]
+ *              [--channels=N] [--margin=DB] [--device-volume=N] [--wav=PATH]
+ *   audio-loop --record=S --wav=PATH [--rate=R] [--channels=N] [--device-volume=N]
  *
  * The first form records one second of quiet, then plays a sine (1 kHz at
  * -12 dBFS for 3 seconds by default) while it goes on recording, and
  * compares the tone's level in the recording with the quiet's noise.  On a
  * laptop the speaker's sound reaches the microphone.  It prints one line:
  *
- *   AUDIOLOOP rate= frames= expected= ms= overruns= underruns= noise_rms=
+ *   AUDIOLOOP rate= channels= frames= expected= ms= overruns= underruns= noise_rms=
  *       noise_tone= tone= tone_rms= peak= margin= result=PASS|FAIL|SILENT
  *
  * (levels in dBFS against a full-scale sine; margin is the tone less the
  * noise's RMS; PASS when it is at least --margin, 20 dB by default; SILENT
  * when every recorded sample was zero).  The second form only records, for
- * a person to listen to.  --wav saves what was recorded (16-bit stereo).
+ * a person to listen to.  --channels is the recording's, 1 or 2 (2 by
+ * default); the tone is played in stereo.  --wav saves what was recorded
+ * (16-bit, in the recording's channels).
  * --device-volume sets the output's volume (0..100) first and leaves it.
  *
  * Exits 0 on PASS (or a finished recording), 1 on FAIL or SILENT, 2 on bad
@@ -50,7 +52,7 @@
 #define LOOP_CAPTURE_ID		1U
 #define LOOP_PLAYBACK_ID	2U
 
-/* The streams' channels, and their rings and periods (frames). */
+/* The playback's channels and the most a recording has, and the rings' periods (frames). */
 #define LOOP_CHANNELS		2U
 #define LOOP_PERIOD_FRAMES	1024U
 
@@ -62,7 +64,8 @@
 #define LOOP_MARGIN		4U
 #define LOOP_DEVICE_VOLUME	5U
 #define LOOP_RECORD		6U
-#define LOOP_NUMBERS		7U
+#define LOOP_CHANNEL_COUNT	7U
+#define LOOP_NUMBERS		8U
 
 /* How long a recording may stand still, and the time allowed beyond the expected (milliseconds). */
 #define LOOP_STALL_MS		2000L
@@ -70,14 +73,16 @@
 
 /*
  * The options: the tone's length, frequency and level, the rate, the
- * margin asked, the output volume to set (-1: leave it), the WAV file, and
- * the recording's length in the second form (0: the first form).
+ * margin asked, the output volume to set (-1: leave it), the WAV file, the
+ * recording's length in the second form (0: the first form), and its
+ * channels.
  */
 struct loop_options {
 	double seconds;
 	double frequency;
 	double level;
 	unsigned rate;
+	unsigned channels;
 	double margin;
 	int device_volume;
 	const char *wav;
@@ -99,8 +104,9 @@ struct loop_stream {
 	uint8_t *ring;
 };
 
-/* What was recorded: stereo frames, their room and their number. */
+/* What was recorded: frames of channels samples, their room and their number. */
 struct loop_take {
+	unsigned channels;
 	int16_t *frames;
 	size_t capacity;
 	size_t count;
@@ -111,7 +117,7 @@ static int loop_number(const char *text, double *value);
 static int loop_connect(struct loop_link *link);
 static int loop_receive(struct loop_link *link, void *buffer);
 static int loop_request(struct loop_link *link, void *message, uint32_t length, void *reply, int *fd);
-static int loop_open(struct loop_link *link, struct loop_stream *stream, uint32_t id, uint32_t direction, unsigned rate, uint32_t buffer_frames);
+static int loop_open(struct loop_link *link, struct loop_stream *stream, uint32_t id, uint32_t direction, unsigned rate, unsigned channels, uint32_t buffer_frames);
 static int loop_simple(struct loop_link *link, const struct loop_stream *stream, uint32_t type);
 static int loop_device_volume(struct loop_link *link, unsigned volume);
 static int loop_send_drain(struct loop_link *link, const struct loop_stream *stream);
@@ -148,8 +154,8 @@ main(
 	/* The options. */
 	error = loop_parse(argc, argv, &options);
 	if (error != 0) {
-		fprintf(stderr, "usage: audio-loop [--seconds=S] [--frequency=HZ] [--level=DB] [--rate=R] [--margin=DB] [--device-volume=N] [--wav=PATH]\n"
-		    "       audio-loop --record=S --wav=PATH [--rate=R] [--device-volume=N]\n");
+		fprintf(stderr, "usage: audio-loop [--seconds=S] [--frequency=HZ] [--level=DB] [--rate=R] [--channels=N] [--margin=DB] [--device-volume=N] [--wav=PATH]\n"
+		    "       audio-loop --record=S --wav=PATH [--rate=R] [--channels=N] [--device-volume=N]\n");
 		return 2;
 	}
 
@@ -159,6 +165,7 @@ main(
 		seconds = 1.0 + options.seconds + 0.5;
 	memset(&take, 0, sizeof(take));
 	take.capacity = (size_t)(seconds * (double)options.rate);
+	take.channels = options.channels;
 	take.frames = calloc(take.capacity, LOOP_CHANNELS * sizeof(int16_t));
 	if (take.frames == NULL) {
 		fprintf(stderr, "audio-loop: no memory for %zu frames\n", take.capacity);
@@ -182,7 +189,7 @@ main(
 	}
 
 	/* The recording stream, a second of room so that a slow reader does not lose frames. */
-	error = loop_open(&link, &capture, LOOP_CAPTURE_ID, AUDIOD_CAPTURE, options.rate, options.rate);
+	error = loop_open(&link, &capture, LOOP_CAPTURE_ID, AUDIOD_CAPTURE, options.rate, options.channels, options.rate);
 	if (error != 0) {
 		fprintf(stderr, "audio-loop: capture stream: %s\n", strerror(error));
 		return 3;
@@ -191,7 +198,7 @@ main(
 	/* The playing stream, in the first form. */
 	memset(&playback, 0, sizeof(playback));
 	if (options.record == 0.0) {
-		error = loop_open(&link, &playback, LOOP_PLAYBACK_ID, AUDIOD_PLAYBACK, options.rate, 4U * LOOP_PERIOD_FRAMES);
+		error = loop_open(&link, &playback, LOOP_PLAYBACK_ID, AUDIOD_PLAYBACK, options.rate, LOOP_CHANNELS, 4U * LOOP_PERIOD_FRAMES);
 		if (error != 0) {
 			fprintf(stderr, "audio-loop: playback stream: %s\n", strerror(error));
 			return 3;
@@ -225,8 +232,8 @@ main(
 
 	/* The second form's line: what was recorded. */
 	if (options.record != 0.0) {
-		printf("AUDIOLOOP record rate=%u frames=%zu ms=%ld overruns=%u\n",
-		    options.rate, take.count, elapsed, capture.shm->overruns);
+		printf("AUDIOLOOP record rate=%u channels=%u frames=%zu ms=%ld overruns=%u\n",
+		    options.rate, options.channels, take.count, elapsed, capture.shm->overruns);
 		return 0;
 	}
 
@@ -250,9 +257,9 @@ loop_parse(
 	struct loop_options *options)
 {
 	static const char *const names[LOOP_NUMBERS] = {
-		"--seconds=", "--frequency=", "--level=", "--rate=", "--margin=", "--device-volume=", "--record="
+		"--seconds=", "--frequency=", "--level=", "--rate=", "--margin=", "--device-volume=", "--record=", "--channels="
 	};
-	double numbers[LOOP_NUMBERS] = {3.0, 1000.0, -12.0, 48000.0, 20.0, -1.0, 0.0};
+	double numbers[LOOP_NUMBERS] = {3.0, 1000.0, -12.0, 48000.0, 20.0, -1.0, 0.0, 2.0};
 	const char *argument;
 	size_t length;
 	size_t name;
@@ -300,6 +307,9 @@ loop_parse(
 	options->margin = numbers[LOOP_MARGIN];
 	options->device_volume = (int)numbers[LOOP_DEVICE_VOLUME];
 	options->record = numbers[LOOP_RECORD];
+	options->channels = (unsigned)numbers[LOOP_CHANNEL_COUNT];
+	if (numbers[LOOP_CHANNEL_COUNT] != 1.0 && numbers[LOOP_CHANNEL_COUNT] != 2.0)
+		return EINVAL;
 
 	/* The rate audiod takes, a tone below half of it, at most full scale, long enough to measure. */
 	if (numbers[LOOP_RATE] < 8000.0 || numbers[LOOP_RATE] > 192000.0)
@@ -519,6 +529,7 @@ loop_open(
 	uint32_t id,
 	uint32_t direction,
 	unsigned rate,
+	unsigned channels,
 	uint32_t buffer_frames)
 {
 	struct audiod_stream_create create;
@@ -533,7 +544,7 @@ loop_open(
 	create.header.stream = id;
 	create.direction = direction;
 	create.format = AUDIOD_FORMAT_S16_LE;
-	create.channels = LOOP_CHANNELS;
+	create.channels = channels;
 	create.rate = rate;
 	create.buffer_frames = buffer_frames;
 	create.period_frames = LOOP_PERIOD_FRAMES;
@@ -702,9 +713,9 @@ loop_collect(
 	while (read_position < write_position) {
 		slot = (size_t)(read_position % shm->capacity_frames);
 		if (take->count < take->capacity) {
-			memcpy(&take->frames[take->count * LOOP_CHANNELS],
+			memcpy(&take->frames[take->count * take->channels],
 			    stream->ring + slot * shm->frame_bytes,
-			    LOOP_CHANNELS * sizeof(int16_t));
+			    take->channels * sizeof(int16_t));
 			take->count++;
 			kept++;
 		}
@@ -915,7 +926,7 @@ loop_save(
 		return errno;
 
 	/* The header, then the frames (little-endian, as this machine is). */
-	loop_wav_header(header, rate, LOOP_CHANNELS, (uint32_t)take->count);
+	loop_wav_header(header, rate, take->channels, (uint32_t)take->count);
 	done = fwrite(header, 1U, sizeof(header), file);
 	if (done != sizeof(header)) {
 		fclose(file);
@@ -923,7 +934,7 @@ loop_save(
 	}
 
 	/* The frames. */
-	done = fwrite(take->frames, LOOP_CHANNELS * sizeof(int16_t), take->count, file);
+	done = fwrite(take->frames, take->channels * sizeof(int16_t), take->count, file);
 	if (done != take->count) {
 		fclose(file);
 		return EIO;
@@ -977,7 +988,7 @@ loop_judge(
 	}
 
 	/* Mixed. */
-	loop_mono(take->frames, take->count, LOOP_CHANNELS, mono);
+	loop_mono(take->frames, take->count, take->channels, mono);
 
 	/* The windows. */
 	noise_from = options->rate / 5U;
@@ -1009,9 +1020,9 @@ loop_judge(
 	}
 
 	/* The line. */
-	printf("AUDIOLOOP rate=%u frames=%zu expected=%zu ms=%ld overruns=%u underruns=%u "
+	printf("AUDIOLOOP rate=%u channels=%u frames=%zu expected=%zu ms=%ld overruns=%u underruns=%u "
 	    "noise_rms=%.1f noise_tone=%.1f tone=%.1f tone_rms=%.1f peak=%.3f margin=%.1f result=%s\n",
-	    options->rate, take->count, take->capacity, elapsed, overruns, underruns,
+	    options->rate, take->channels, take->count, take->capacity, elapsed, overruns, underruns,
 	    noise_rms, noise_tone, tone, tone_rms, peak, margin, result);
 
 	/* Only a pass is a pass. */
