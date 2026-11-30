@@ -192,7 +192,7 @@ tightly integrated, cohesive desktop experience directly at the OS level.
 ### /sbin/audiod
 
 - `/sbin/audiod` is the audio server, featuring a zero-copy audio playback.
-- It also has a compatible `libpulse` interface.
+- Applications play sound through `libkeiland` (`kl_audio_*`) and the Keiland compositor, which pass each stream's shared-memory ring to `audiod`. A PulseAudio-compatible `libpulse` is planned but not in the tree.
 
 ### /sbin/volumed
 

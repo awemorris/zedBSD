@@ -23,8 +23,8 @@ ahead of the code is not.
 - `docs/architecture/`: the external design of a subsystem. It covers its
   purpose, its parts and their boundaries, and the reasons for them. Internal
   implementation is left to the source.
-- `docs/reference/`: exact interfaces that programs and people use: commands,
-  configuration, file formats, user APIs and compatibility.
+- `docs/specs/`: the interfaces and formats that programs and people rely on:
+  device nodes, protocols, configuration, file formats and command contracts.
 - `docs/howto/`: procedures for a user's goal, each with the observation that
   shows it worked.
 

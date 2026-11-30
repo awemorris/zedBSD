@@ -40,7 +40,7 @@ path. Remaining lines become kernel parameters. Missing configuration, invalid
 kernel or over-limit records stop visibly; a missing file does not select a
 hidden direct-kernel fallback. UEFI LoadOptions does not replace the
 configuration file. See the exact
-[parameter contract](../reference/kernel-boot-parameters.md).
+[parameter contract](../specs/kernel-boot-parameters.md).
 
 UEFI may execute the loader from an ESP while reading configuration and kernel
 from another FAT partition; the amd64 native image does so, with only the loader
@@ -58,7 +58,7 @@ sysctl kern.boot.config_partition
 sysctl kern.boot.config_matches
 ```
 
-The [provenance reference](../reference/boot-provenance.md) explains PARTUUID,
+The [provenance reference](../specs/kernel-boot-parameters.md) explains PARTUUID,
 `unavailable` and ambiguity. `boot0` is a kernel boot-filesystem selection;
 it is not proof of which ESP firmware used. Multiple configurations on one disk
 boot by discovery order: the loader uses the first `zedbsd.cfg` it finds, which
@@ -83,10 +83,10 @@ implied. Aliasing, recursion and conflicting root selectors are errors.
 
 Persistence belongs to `data.img` and the containing medium, not to the
 immutable lower image. Do not format or replace an active data/swap backing
-file. [mkfs/mkswap](../reference/image-formatters.md) take reserved regular
+file. [mkfs/mkswap](../specs/block-and-storage.md) take reserved regular
 files in their image mode, and have block-device modes for inactive
 partitions. Partition creation is owned by
-[diskpart](../reference/block-administration.md). `--verify-pristine` is
+[diskpart](../specs/block-and-storage.md). `--verify-pristine` is
 read-only but intentionally rejects a previously used filesystem or swap
 payload, even if it is otherwise valid.
 
@@ -156,7 +156,7 @@ through the machine's firmware boot menu. Match the image's BIOS/UEFI Variant to
 a separate recovery boot medium. This guide intentionally has no raw-device
 write command: image creation, destructive media preparation and installing
 onto an existing disk have different effects. Read-only
-[diskpart/blkid output](../reference/block-command-output.md) helps establish
+[diskpart/blkid output](../specs/block-and-storage.md) helps establish
 device identity before any separately authorized media preparation.
 
 Shut down through `halt`; wait for completed shutdown before removing the
@@ -171,7 +171,7 @@ it on an amd64 PC that has UEFI and ACPI and was started through UEFI.
 BIOS, PC-98 and other architectures have no installer. It installs to a
 writable physical disk the kernel registers: NVMe (also behind Intel VMD),
 SATA, or USB Mass Storage, with 512-byte or 4096-byte logical sectors.
-The [installer reference](../reference/installer.md) defines the release it
+The [installer reference](../specs/installer.md) defines the release it
 downloads, the screens and the helper `installer-helper` exactly.
 
 ### Before you start
@@ -290,9 +290,9 @@ restart. Restart from the USB drive and start over.
 ### Tools for manual work
 
 The installer's work is done by base tools you can also use as root:
-[`diskpart`](../reference/block-administration.md) for GPT tables,
-[`mkfs` and `mkswap`](../reference/image-formatters.md) for FAT32, native UFS
-and swap partitions, and [`efiboot`](../reference/installer.md#6-efiboot) for
+[`diskpart`](../specs/block-and-storage.md) for GPT tables,
+[`mkfs` and `mkswap`](../specs/block-and-storage.md) for FAT32, native UFS
+and swap partitions, and [`efiboot`](../specs/installer.md#6-efiboot) for
 UEFI boot entries. Each destructive command asks for the exact phrase that names
 the device and its registration.
 
@@ -327,7 +327,7 @@ loads at the linked address and ignores this setting.
   console and logs in on the console, so the last message before the stop
   stays on the screen.  Ctrl alone keeps the graphical login, Shift alone keeps
   the logo.  `zedbsd.cfg` is not changed.  See
-  [kernel boot parameters](../reference/kernel-boot-parameters.md) Section 7c.
+  [kernel boot parameters](../specs/kernel-boot-parameters.md#8-boot-keys-amd64-uefi), section 8.
 - Configuration/kernel error before the kernel banner: inspect the selected
   FAT file, exact path, required directive and firmware path.
 - `A64 KERN UFS <reason>` before the kernel banner: the UEFI loader could not

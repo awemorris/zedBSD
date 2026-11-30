@@ -1,0 +1,188 @@
+# Vulkan Video and media playback
+
+Status: specification. The decode and playback paths below are implemented;
+playback on a physical Intel video engine has not been verified.
+
+zedBSD offers hardware video decode and encode to programs through the Khronos
+Vulkan Video extensions. There is no separate video API such as VA-API. The
+native media library (`libmedia`) is the main user: it decodes H.264 and H.265
+on the GPU when the GPU provides the extensions, and falls back to a software
+H.264 decoder otherwise.
+
+Sources: [`libvulkan/video.c`](../../userland/desktop/libvulkan/video.c) (the
+application-facing layer, which forwards the calls to the GPU driver's
+Vulkan executor), [`i915/vk/vk-video.c`](../../src/drivers/gpu/i915/vk/vk-video.c)
+(Intel), [`libmedia`](../../userland/desktop/libmedia).
+
+## 1. Vulkan Video on Intel graphics
+
+The reference implementation is the `i915` driver on Intel Gen12 and later
+integrated graphics (Alder Lake and newer). It drives the video engine VCS0
+(the MFX/HCP/VDEnc units). A decoded picture is read back from memory by the
+program; the pictures can also be sampled or copied (section 1.5).
+
+Other GPU drivers (`amdrdna`, `nvrtx`, `powervr`) contain their own video
+paths behind the same extensions. Their limits are not described here.
+
+### 1.1 Availability
+
+Video is offered when the GPU is driven by the native `i915` driver (not the
+Venus path of a virtual machine) and the graphics generation is 12 or higher
+(older GTs have no decoder the driver drives). It is on by default, also in a
+release image. The boot word `i915.debug=video` is still accepted and changes
+nothing visible.
+
+A program detects video as on any Vulkan implementation: a queue family whose
+`queueFlags` contains `VK_QUEUE_VIDEO_DECODE_BIT_KHR`, and the device
+extensions in the next table.
+
+### 1.2 Extensions and the queue family
+
+| Extension | Notes |
+| --- | --- |
+| `VK_KHR_synchronization2` | Required by the video extensions. Translated to Vulkan 1.0 commands, so a stage or access bit that 1.0 lacks is widened. |
+| `VK_KHR_video_queue` | Sessions, session parameters, coding scopes. |
+| `VK_KHR_video_decode_queue` | Decode. |
+| `VK_KHR_video_decode_h264`, `VK_KHR_video_decode_h265` | Per-codec decode. |
+| `VK_KHR_video_encode_queue`, `VK_KHR_video_encode_h264` | H.264 encode. |
+
+Each extension needs the ones above it; enable them together. The device
+exposes two queue families: family 0 is graphics, compute and transfer; family
+1 has one queue with `VK_QUEUE_VIDEO_DECODE_BIT_KHR` and
+`VK_QUEUE_VIDEO_ENCODE_BIT_KHR`, no timestamps (`timestampValidBits` 0), and the
+operations H.264 decode, H.265 decode and H.264 encode. Video commands submitted
+on family 0 lose the device (`VK_ERROR_DEVICE_LOST`).
+
+### 1.3 What decodes
+
+| Property | H.264 | H.265 |
+| --- | --- | --- |
+| Profiles | Baseline (66), Main (77), High (100) | Main (1) |
+| Chroma, depth | 4:2:0, 8 bits | 4:2:0, 8 bits |
+| Picture layout | Progressive only | n/a |
+| Largest coded extent | 4096 x 4096 | 4096 x 4096 |
+| Alignment | 16 x 16 | 64 x 64 (CTB) |
+| DPB slots, active references | 17, 16 | 17, 16 |
+| Level reported | 5.1 | 5.1 |
+| Std header | `vulkan_video_codec_h264_decode` 1.0.0 | `..._h265_decode` 1.0.0 |
+
+Common to both: the DPB and the output picture coincide
+(`VK_VIDEO_DECODE_CAPABILITY_DPB_AND_OUTPUT_COINCIDE_BIT_KHR`), each slot has
+its own image (`VK_VIDEO_CAPABILITY_SEPARATE_REFERENCE_IMAGES_BIT_KHR`), the
+bitstream buffer offset alignment is 32 bytes and size alignment 1, and session
+memory (row stores and motion-vector buffers, 4 KiB aligned) is reported by
+`vkGetVideoSessionMemoryRequirementsKHR`. Interlaced H.264 (fields, MBAFF,
+PAFF), 4:2:2, 4:4:4, more than 8 bits and AV1 are not supported. H.265 decode
+exists in the driver; its finer limits are not covered here.
+
+### 1.4 Encode
+
+H.264 encode runs on the VDEnc unit in constant-QP mode (rate control
+`DEFAULT` or `DISABLED`), level 5.1, one quality level, 16 x 16 granularity, one
+slice per picture, one P reference in list 0, QP 0 to 51. The driver is newer
+and less exercised than decode.
+
+### 1.5 Pictures
+
+The image format of pictures is `VK_FORMAT_G8_B8R8_2PLANE_420_UNORM` (NV12), 2D,
+one mip level, one layer, one sample, at most 4096 on a side. Two tilings:
+
+- `VK_IMAGE_TILING_OPTIMAL` (Intel Tile Y): usage `DECODE_DST`, `DECODE_DPB`,
+  `ENCODE_SRC`, `ENCODE_DPB`, `TRANSFER_SRC`, `TRANSFER_DST`, `SAMPLED`.
+- `VK_IMAGE_TILING_LINEAR`: usage `TRANSFER_SRC`, `TRANSFER_DST`, `STORAGE`,
+  `SAMPLED`. Pitch is 64-byte aligned.
+
+Create flags may only be `MUTABLE_FORMAT` and `EXTENDED_USAGE`, so planes can
+be viewed in their own formats. A program normally copies a decoded optimal
+picture with `vkCmdCopyImageToBuffer`. To read a bound image directly, use
+`vkGetImageSubresourceLayout` with `VK_IMAGE_ASPECT_PLANE_0_BIT` (luma) and
+`PLANE_1_BIT` (interleaved CbCr); the layout is the decoder's tiled layout
+(Y tiles of 128 bytes by 32 rows).
+
+### 1.6 Results and errors
+
+A decode whose bitstream values the decoder cannot take is skipped: nothing is
+written into the picture, the submission still succeeds, and the DPB slots
+move as the command says so later pictures can still decode. The picture
+contents are then undefined. Reasons include a missing or out-of-range parameter
+set, slice offsets that do not increase or leave the bitstream buffer, a missing
+start code, a reference picture of a different size, a picture larger than the
+session, and more than 256 slices.
+
+To learn whether a decode ran, use a `VK_QUERY_TYPE_RESULT_STATUS_ONLY_KHR`
+query pool (video profile chained), reset outside the coding scope, with
+`vkCmdBeginQuery`/`vkCmdEndQuery` around the decode. With
+`VK_QUERY_RESULT_WITH_STATUS_BIT_KHR`, `vkGetQueryPoolResults` returns
+`VK_QUERY_RESULT_STATUS_COMPLETE_KHR` (decoded on the engine),
+`VK_QUERY_RESULT_STATUS_ERROR_KHR` (skipped) or `NOT_READY`.
+
+A command that breaks the API's rules (a decode before the session was reset, a
+reference slot holding no picture, an open coding scope, a command on the wrong
+queue family) refuses the whole submission with `VK_ERROR_DEVICE_LOST` before
+anything runs. The same result is returned when the video engine does not
+respond. The engine is then reset and video continues, up to three hangs; a
+stream that keeps hanging it stops video until the GPU is reset. A session that
+hangs the engine itself is quarantined and decodes nothing more. Drawing on
+family 0 continues in every case.
+
+### 1.7 Differences from the specification
+
+- NV12 and its plane aspects are used without
+  `VK_KHR_sampler_ycbcr_conversion`.
+- More than 256 slices in a picture are skipped, not accepted.
+- A duplicate parameter-set key or an identifier outside the H.264 range is
+  refused with `VK_ERROR_INITIALIZATION_FAILED`.
+- A result-status query pool's profile is not checked against the session it
+  is used with.
+- Inline queries (`VK_KHR_video_maintenance1`) are not verified to be offered.
+
+## 2. The media library
+
+`libmedia` plays the media files the desktop's programs share (the browser's
+`<video>` and `<audio>`, Video Player, Music). A thread reads and decodes ahead;
+the caller takes the picture whose time has come and scales it into its own
+pixels. The library's interface is internal to the desktop, not an SDK.
+
+Decoder back ends are tried in this order for each track, and a back end that
+cannot work or does not take the codec passes it on:
+
+1. Vulkan Video (`vkvideo`): H.264 and H.265 as in section 1. It asks Vulkan for
+   the profile, level, image format, reference capacity and transfer
+   capabilities; a GPU without them is skipped.
+2. A software H.264 decoder.
+3. The native AAC-LC decoder.
+
+Decoded video becomes CPU NV12 pictures through `vkCmdCopyImageToBuffer`, or,
+when a program asks for GPU-held pictures and the device allows it, sampled
+NV12 images exported to the program without readback. Applications may keep and
+scale the pictures after closing the decoder. Sample aspect ratio and the
+BT.601, BT.709 or BT.2020 colour coefficients accompany each picture. A hardware
+decode error ends playback, except on devices whose firmware decoder skips
+failed pictures; a successful seek resets decoder state.
+
+Limits:
+
+- Hardware H.264 takes progressive, 8-bit, 4:2:0 Baseline, Main and High. A
+  picture that needs a reference that is not available is dropped.
+- AAC support is AAC-LC only. The decoder accepts one to eight channels and
+  produces stereo; the LFE channel is left out of the downmix. HE-AAC, SBR and
+  Parametric Stereo are rejected, including SBR signalled inside a packet.
+- The MP4 reader applies edit-list start and end trimming. `iTunSMPB` metadata
+  is not read.
+
+### Optional software codecs in the applications
+
+Video Player and Music can load an installed, compatible FFmpeg `libavcodec`
+with `dlopen` when a native codec, profile or device is unsupported (for example
+HE-AAC). The optional codec belongs to the applications; `libmedia` neither
+links nor loads it. If it is absent, such a file cannot be played.
+
+### Diagnostics
+
+Test images can include `media-probe`
+([`userland/tests/media-probe`](../../userland/tests/media-probe)), which always
+uses the native `libmedia` and has no application codec fallback. It accepts
+`--video-hash`, `--audio-rms`, `--seek=SECONDS`, `--twice`, `--time` and
+`--expect=FILE`, and prints presentation timestamps with the SHA-256 of the
+visible NV12 picture, or the normalized stereo RMS of successive blocks of 1024
+output frames at 48 kHz.

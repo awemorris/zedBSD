@@ -89,7 +89,7 @@ contract while retaining machine-specific firmware I/O:
 
 The BIOS loaders do not read the boot keys (Ctrl for the kernel messages on
 the console, Shift for the console login) that the amd64 UEFI loader reads;
-see `docs/reference/kernel-boot-parameters.md` Section 7c.
+see `docs/specs/kernel-boot-parameters.md`, section "Boot keys (amd64 UEFI)".
 
 On non-GPT PC/AT images, Stage 2 begins at LBA 1; the amd64 hybrid GPT image
 places it in the BIOS boot partition beginning at LBA 34.  On PC-98, LBA 1
