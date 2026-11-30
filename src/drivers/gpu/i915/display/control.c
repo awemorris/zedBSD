@@ -24,6 +24,7 @@
 #include "internal.h"
 #include "backlight.h"
 #include "control.h"
+#include "display-power.h"
 #include "output.h"
 #include "present.h"
 #include "xd-pipe.h"
@@ -219,17 +220,32 @@ i915_refresh_sample(
 	struct i915_display *display;
 	unsigned long irq;
 	uint32_t frame;
+	int dc_off;
+	int error;
 	int pipe;
 
 	/* The resident output's pipe: the panel's A, or another output's (output.c says which). */
 	display = device->display;
 	pipe = (int)drv_i915_display_output_pipe(&display->output);
 
+	/*
+	 * Keeps the display out of DC states for the read: the pipe's frame
+	 * counter is not to be read while the DMC may have the display in
+	 * DC5 or DC6.  The display's power is up only while the window is.
+	 * A display that cannot be kept out is not read and counts as dark.
+	 */
+	dc_off = 0;
+	if (display->window.display_up) {
+		error = drv_i915_display_power_get(&display->power, I915_XD_POWERS_DC_OFF);
+		if (error == 0)
+			dc_off = 1;
+	}
+
 	/* Counts what the counter moved since the last read, while the pipe runs. */
 	irq = spin_lock_irqsave(&display->refresh.lock);
 
 	*lit = 0;
-	if (display->window.display_up && !display->output.none) {
+	if (dc_off && display->window.display_up && !display->output.none) {
 		*lit = 1;
 		frame = drv_i915_xd_pipe_frame(&display->xd.io, (unsigned)pipe);
 		if (display->refresh.frame_valid && frame > display->refresh.frame) {
@@ -247,4 +263,8 @@ i915_refresh_sample(
 	*time_ns = display->refresh.time_ns;
 
 	spin_unlock_irqrestore(&display->refresh.lock, irq);
+
+	/* The DC states may come back once nobody waits for a boundary. */
+	if (dc_off)
+		drv_i915_display_power_put_later(&display->power, I915_XD_POWERS_DC_OFF, I915_DISPLAY_POWER_LATER_MS);
 }

@@ -1687,6 +1687,7 @@ i915_worker_run(
 	struct i915_worker_context *record;
 	struct i915_gt_request *rq;
 	uint64_t start;
+	int completed;
 	int gt_index;
 	int error;
 
@@ -1728,9 +1729,28 @@ i915_worker_run(
 		return EINVAL;
 
 	/*
+	 * The context is idle between requests only when its last request
+	 * ended.  One that failed or timed out may still run on the engine,
+	 * which holds the request and reads the ring: neither is written
+	 * again until its breadcrumb lands, and the request fails as busy.
+	 */
+	if (record->rq.hwsp_cpu != NULL) {
+		completed = drv_i915_request_completed(&record->rq);
+		if (completed == 0) {
+			if (worker->failed < 4U) {
+				kern_logf("i915: resident shim: request seqno=%u refused: the context's last request (seqno %u) has not ended\n",
+				    label,
+				    record->rq.seqno);
+			}
+			worker->failed++;
+			return EBUSY;
+		}
+	}
+
+	/*
 	 * XXX: the ring never wraps (a request that would is refused).  The
-	 * context is idle between requests here, so the ring is simply rewound
-	 * when it is nearly full.
+	 * context is idle here (above), so the ring is simply rewound when it
+	 * is nearly full.
 	 */
 	if (record->ce.ring.emit + I915_WORKER_REQUEST_ROOM > record->ce.ring.size) {
 		record->ce.ring.head = 0U;
