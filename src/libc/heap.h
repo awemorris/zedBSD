@@ -21,6 +21,11 @@ typedef void (*heap_observer_fn)(void *context, void *pointer,
 					enum heap_event event);
 
 struct heap_block;
+
+/* The lists of free blocks by size (struct heap_allocator). */
+#define HEAP_SMALL_BIN_LARGEST 1024U
+#define HEAP_SMALL_BINS (HEAP_SMALL_BIN_LARGEST / 16U)
+#define HEAP_FREE_BINS (HEAP_SMALL_BINS + 54U)
 typedef size_t (*heap_grow_fn)(void *context, void *end,
 				      size_t minimum_size);
 
@@ -36,7 +41,13 @@ struct heap_allocator {
 	struct heap_block *first;
 	/* The block at the end of the heap: growth extends it or follows it. */
 	struct heap_block *last;
-	struct heap_block *free_list;
+	/*
+	 * The free blocks by size: one list for each capacity up to
+	 * HEAP_SMALL_BIN_LARGEST bytes, then one for each power of two, and a
+	 * bit for each list that has a block (src/libc/heap.c).
+	 */
+	struct heap_block *free_bins[HEAP_FREE_BINS];
+	uint64_t free_bin_map[(HEAP_FREE_BINS + 63) / 64];
 	size_t current_bytes;
 	size_t peak_bytes;
 	size_t largest_failed_allocation;
@@ -89,6 +100,8 @@ void *heap_calloc_active(size_t count, size_t size);
 void *heap_realloc_active(void *pointer, size_t size);
 char *heap_strdup_active(const char *string);
 void heap_free_active(void *pointer);
+/* Gives the calling thread's cached small blocks back to the heap (pthread_exit). */
+void __libc_heap_thread_exit(void);
 size_t heap_usable_size_active(void *pointer);
 size_t heap_active_current(void);
 size_t heap_active_peak(void);
