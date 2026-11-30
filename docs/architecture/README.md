@@ -54,8 +54,9 @@ the target design; the implementation follows ([rules](../style.md)).
   and `/sbin/wifi`).
 - [Audio architecture and sound subsystem](audio.md):
   The `/sbin/audiod` sound server, high-performance lock-free shared memory
-  ring buffers (without socket PCM streaming), cache-line isolation, and the
-  clean-room `libpulse.so` compatibility shim.
+  ring buffers (without socket PCM streaming), cache-line isolation, and how
+  applications reach it through `libkeiland` and the Keiland compositor (a
+  `libpulse` compatibility library is planned, not in the tree).
 - [Security design](security.md):
   Privilege boundaries, account administration through the set-user-ID
   `account-admin`, and the shared account core.

@@ -180,4 +180,4 @@ The kernel enforces clean, flicker-free handover rules:
 - [Graphics and Wayland Subsystem](graphics-and-wayland.md): Deep dive into GPU handles, WSI, Vulkan Video, and `/bin/wayland` compositor modes.
 - [Session Management Architecture](session-management.md): Multi-seat session orchestration, `/dev/session`, authentication, and seat switching.
 - [Networking Architecture](networking.md): Kernel network stack, `networkd`, WiFi management, and `/sbin/net` tooling.
-- [Audio Architecture](audio.md): `audiod`, shared memory audio rings, and `libpulse` compatibility layer.
+- [Audio Architecture](audio.md): `audiod`, shared memory audio rings, and the application path through `libkeiland` (`kl_audio_*`) and the Keiland compositor.
