@@ -100,6 +100,10 @@ msg	None (English)	なし（英語）
 # userland/desktop/locale/settings.keys:54
 msg	The keys type as they are; no input method.	キーをそのまま入力します。入力方式は使いません。
 # userland/desktop/locale/settings.keys:56
+msg	Choose the size of text	文字の大きさを選ぶ
+# userland/desktop/locale/settings.keys:57
+msg	Pick the scale that is comfortable to read. It applies at once; Settings > Display changes it later.	読みやすい拡大率を選びます。すぐに反映され、あとで 設定 > ディスプレイ から変えられます。
+# userland/desktop/locale/settings.keys:56
 msg	Connect to a network	ネットワークに接続
 # userland/desktop/locale/settings.keys:57
 msg	Join Wi-Fi now, or later in Settings.	今 Wi-Fi に接続するか、あとで設定から接続します。
@@ -383,6 +387,14 @@ msg	Files could not be opened. Open it from App Home.
 msg	Welcome to {1}, {2}	{1} へようこそ、{2} さん
 # userland/desktop/settings/welcome.c:419
 msg	Let's set up a few things. You can change each of them later in Settings.	いくつか設定しましょう。どれもあとで設定から変えられます。
+# userland/desktop/settings/welcome.c:570
+msg	{1} is running from its install image. You can install it to this PC's disk now, or later from App Home.	{1} はインストール用のイメージから動いています。この PC のディスクへ今インストールすることも、あとで App Home から行うこともできます。
+# userland/desktop/settings/welcome.c:575
+msg	Install to this PC	この PC にインストール
+# userland/desktop/settings/welcome.c:604
+msg	There is no scale to choose now. Press Next to go on.	今は選べる拡大率がありません。「次へ」で進みます。
+# userland/desktop/settings/welcome.c:410
+msg	The installer could not be started. Open it from App Home.	インストーラを起動できませんでした。App Home から開いてください。
 # userland/desktop/settings/welcome.c:569
 msg	Try the key again, or press Next and connect later in Settings.	
 # userland/desktop/settings/welcome.c:578

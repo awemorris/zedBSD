@@ -81,10 +81,11 @@
 /*
  * The scales' controls: a display's steps from DISPLAY_SCALES (DISPLAY_STRIDE
  * a display), and its Use Recommended at DISPLAY_SCALE_RECOMMENDED plus
- * the display's index.
+ * the display's index.  Neither reaches 9000, where the Welcome's controls
+ * are (the Welcome shows the scales' card as its Display step).
  */
 #define DISPLAY_SCALES		7000
-#define DISPLAY_SCALE_RECOMMENDED 9000
+#define DISPLAY_SCALE_RECOMMENDED 8000
 #define DISPLAY_SCALE_WIDTH	116
 
 /*
@@ -335,6 +336,58 @@ se_display_draw(
 
 	/* The edge below the cards. */
 	return y;
+}
+
+/*
+ * Tells whether there is a scale to choose now: the desktop has its
+ * displays, a shown display's scales are told, and one of them offers more
+ * than the one step (a display that offers 100 % alone has nothing to
+ * choose, and the Welcome then leaves its step out).
+ */
+int
+se_display_scale_choosable(
+	const struct se_app *app)
+{
+	const struct se_display *display;
+	unsigned index;
+	unsigned capable;
+
+	/* Without the desktop's displays there is nothing to choose. */
+	capable = 0U;
+	if (app->system != NULL)
+		capable = kl_system_capabilities(app->system) & KL_SYSTEM_HAS_DISPLAYS;
+	if (capable == 0U)
+		return 0;
+
+	/* A display listed in the Scale card that offers a step besides one. */
+	display = &app->display;
+	for (index = 0U; index < display->count; index++) {
+		if (!display_scale_listed(display, index))
+			continue;
+		if (display->scale[index].offered_count > 1U)
+			return 1;
+	}
+
+	/* No display has a choice. */
+	return 0;
+}
+
+/*
+ * Draws the Scale card alone, as the Display page draws it (the Welcome's
+ * display step shows it): its tiles and Use Recommended work as they do on
+ * the page, applied at once.  Returns the edge below it, the top when no
+ * display is listed.
+ */
+int
+se_display_scale_draw(
+	struct se_app *app,
+	struct kl_canvas *canvas,
+	int x,
+	int top,
+	int width)
+{
+	/* The card of the displays the desktop told scales of. */
+	return display_scale(app, canvas, x, top, width);
 }
 
 /*
@@ -1214,7 +1267,7 @@ display_take(
 	scaled = display_take_scales(app);
 	if (scaled)
 		changed = 1;
-	if (changed != 0 && app->page == SE_PAGE_DISPLAY)
+	if (changed != 0 && (app->page == SE_PAGE_DISPLAY || app->welcome != 0))
 		app->dirty = 1;
 
 	/* The light shown, unless the user holds the slider. */

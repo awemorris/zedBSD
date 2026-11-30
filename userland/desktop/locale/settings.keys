@@ -53,6 +53,8 @@ msg	Emacs's SKK: an upper-case letter starts a word, Space converts it.
 msg	None (English)
 msg	The keys type as they are; no input method.
 # The Welcome's steps' headers and the keys it lists (welcome.c, ws164-p002), drawn with kl_tr through se_page_header and se_row_value.
+msg	Choose the size of text
+msg	Pick the scale that is comfortable to read. It applies at once; Settings > Display changes it later.
 msg	Connect to a network
 msg	Join Wi-Fi now, or later in Settings.
 msg	Your network

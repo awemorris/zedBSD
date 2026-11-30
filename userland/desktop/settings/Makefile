@@ -20,6 +20,7 @@ KEILAND_SETTINGS_SOURCES := \
 	userland/desktop/settings/page-home.c \
 	userland/desktop/settings/page-about.c \
 	userland/desktop/settings/welcome.c \
+	userland/desktop/settings/media.c \
 	userland/desktop/settings/page-users.c \
 	userland/desktop/settings/page-users-admin.c \
 	userland/desktop/settings/page-users-pin.c \

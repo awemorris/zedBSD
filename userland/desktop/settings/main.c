@@ -36,6 +36,9 @@
 /* Files, which the Welcome opens at its end (ws164-p002). */
 #define MAIN_FILES		KEILAND_BINDIR "/files"
 
+/* The installer, started as App Home's Installer entry starts it: klsudo asks the person to allow it as the administrator. */
+#define MAIN_KLSUDO		KEILAND_BINDIR "/klsudo"
+
 /* The fonts used unless told otherwise (the fallback is optional). */
 #define MAIN_FONT		KEILAND_DATADIR "/fonts/keiland.ttf"
 #define MAIN_FALLBACK_FONT	KEILAND_DATADIR "/fonts/keiland-fallback.ttf"
@@ -142,6 +145,7 @@ static int main_until(uint64_t now, uint64_t moment);
 static int main_shorter(int limit, int wait);
 static void main_request(void);
 static int main_open_files(void);
+static int main_open_installer(void);
 static void main_state_update(void);
 static void main_about_window(void);
 static void main_handed_over(void);
@@ -229,6 +233,9 @@ main(
 	main_about_window();
 	se_ui_init(&main_app, &main_text, options.page);
 	se_fields_set_scale(main_window.scale);
+
+	/* Whether the Welcome offers the installer (the system runs from its install image), read once. */
+	main_app.install_offered = se_install_offered();
 	if (options.welcome)
 		se_welcome_start(&main_app);
 
@@ -935,6 +942,26 @@ main_open_files(void)
 	return 0;
 }
 
+/* Starts the installer through klsudo (the Welcome's "Install to this PC"); returns 0, or the error of a start that failed (logged). */
+static int
+main_open_installer(void)
+{
+	struct kl_launch_options options;
+	const char *arguments[4];
+	int error;
+
+	/* klsudo -n installer, on its own (its window is the compositor's to place). */
+	arguments[0] = MAIN_KLSUDO;
+	arguments[1] = "-n";
+	arguments[2] = "installer";
+	arguments[3] = NULL;
+	memset(&options, 0, sizeof(options));
+	options.argv = arguments;
+	error = kl_launch(main_window.app, &options);
+	se_log("WELCOME install error=%d", error);
+	return error;
+}
+
 /* Carries out what the window was asked to do by an action, once. */
 static void
 main_request(void)
@@ -953,6 +980,12 @@ main_request(void)
 		break;
 	case SE_REQUEST_ZOOM:
 		se_window_zoom(&main_window);
+		break;
+	case SE_REQUEST_INSTALL:
+		/* The installer starts; the Welcome stays, and says so when it could not be started. */
+		error = main_open_installer();
+		if (error != 0)
+			se_welcome_install_failed(&main_app, error);
 		break;
 	case SE_REQUEST_CLOSE:
 		/*
