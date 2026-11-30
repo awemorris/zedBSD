@@ -47,6 +47,15 @@
 #include "drivers/gpu/amdrdna/amdrdna-private.h"
 #include "drivers/gpu/amdrdna/amdrdna-regs.h"
 
+/*
+ * The DMA address width the driver lets the GPU reach system memory with.
+ * The system-memory table's entries and the hubs' fault page take 48-bit
+ * addresses, but the host bridge's interrupt dummy page is written as a
+ * 256-byte block number in 32 bits (ih.c), so system memory the GPU is
+ * given must lie below 2^40.
+ */
+#define GMC_DMA_BITS 40U
+
 /* The page size of the GPU's tables, and the bytes of one table entry. */
 #define MEMORY_PAGE_BYTES		4096U
 #define MEMORY_ENTRY_BYTES		8U
@@ -1365,6 +1374,13 @@ memory_table(
 	error = amdrdna_gart_place(device->frame_buffer_base, device->frame_buffer_end, AMDRDNA_GART_BYTES, &device->gart_start);
 	if (error != 0) {
 		amdrdna_mark("A2 fail: no room for the system-memory table (%d)", error);
+		return error;
+	}
+
+	/* Declares the GPU's DMA width before any of its system memory is made. */
+	error = drv_pci_device_set_dma_bits(device->pci, GMC_DMA_BITS);
+	if (error != 0) {
+		amdrdna_mark("A2 fail: DMA width not set (%d)", error);
 		return error;
 	}
 

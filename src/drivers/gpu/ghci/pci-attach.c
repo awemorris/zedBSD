@@ -422,7 +422,11 @@ choose_host_view(
 	struct drv_dma_device *dma;
 	int coherent;
 
-	/* The bus's DMA: a function without one is taken as coherent, as on the PC. */
+	/*
+	 * The bus's DMA: a function without one is taken as coherent, as on
+	 * the PC.  The function declares no wider DMA address: the GPU's DMA
+	 * address width has not been audited, so it keeps the bus's.
+	 */
 	coherent = 1;
 	dma = drv_pci_device_dma(bus->pci);
 	if (dma != NULL)
