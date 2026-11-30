@@ -1509,6 +1509,40 @@
  }
  
  bool IsDefaultDecoderSupportedAudioType(const AudioType& type) {
+--- a/media/capture/video/create_video_capture_device_factory.cc
++++ b/media/capture/video/create_video_capture_device_factory.cc
+@@ -60,6 +60,22 @@
+   return result;
+ }
+ 
++#if BUILDFLAG(IS_ZEDBSD)
++// Chromium does not use zedBSD's UVC cameras yet: this factory finds no device,
++// so the capture service answers an enumeration with an empty list.
++class VideoCaptureDeviceFactoryZedBsd final : public VideoCaptureDeviceFactory {
++ public:
++  VideoCaptureErrorOrDevice CreateDevice(
++      const VideoCaptureDeviceDescriptor& device_descriptor) override {
++    return VideoCaptureErrorOrDevice(
++        VideoCaptureError::kVideoCaptureSystemDeviceIdNotFound);
++  }
++  void GetDevicesInfo(GetDevicesInfoCallback callback) override {
++    std::move(callback).Run({});
++  }
++};
++#endif  // BUILDFLAG(IS_ZEDBSD)
++
+ std::unique_ptr<VideoCaptureDeviceFactory>
+ CreatePlatformSpecificVideoCaptureDeviceFactory(
+     scoped_refptr<base::SingleThreadTaskRunner> ui_task_runner,
+@@ -85,6 +101,8 @@
+   return std::make_unique<VideoCaptureDeviceFactoryFuchsia>();
+ #elif BUILDFLAG(IS_IOS)
+   return CreateFakeVideoCaptureDeviceFactory();
++#elif BUILDFLAG(IS_ZEDBSD)
++  return std::make_unique<VideoCaptureDeviceFactoryZedBsd>();
+ #else
+   NOTIMPLEMENTED();
+   return nullptr;
 --- a/media/capture/video/fake_video_capture_device_factory.cc
 +++ b/media/capture/video/fake_video_capture_device_factory.cc
 @@ -232,7 +232,7 @@
