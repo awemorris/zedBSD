@@ -93,6 +93,13 @@ static uint64_t i915_host_ticks;
 const struct i915_host_mmio_hooks *i915_host_mmio;
 
 /*
+ * Stands in for the device start's highest DMA address (memory.h): the
+ * address bits every supported platform gives the GPU.  Only read by the
+ * paths that link against it; no tested path reaches the memory it bounds.
+ */
+uint64_t drv_i915_dma_max_address = (((uint64_t)1) << I915_DMA_BITS) - 1U;
+
+/*
  * The backlight device a tested path registered, which the test calls the
  * operations of.  NULL while none is registered.
  */
@@ -837,6 +844,66 @@ drv_i915_gt_display_unbind(
 
 	/* Ends the test: the tested path reached a service the host does not have. */
 	i915_host_unreachable("drv_i915_gt_display_unbind");
+}
+
+/*
+ * Stands in for drv_i915_gt_display_bind_run(): the GGTT is not modelled on the host.
+ */
+int
+drv_i915_gt_display_bind_run(
+	struct i915_gt_mem *gm,
+	uint64_t phys,
+	unsigned pages,
+	unsigned align_pages,
+	unsigned guard_pages,
+	unsigned *ggtt_page_out)
+{
+	UNUSED_PARAMETER(gm);
+	UNUSED_PARAMETER(phys);
+	UNUSED_PARAMETER(pages);
+	UNUSED_PARAMETER(align_pages);
+	UNUSED_PARAMETER(guard_pages);
+	UNUSED_PARAMETER(ggtt_page_out);
+
+	/* Ends the test: the tested path reached a service the host does not have. */
+	i915_host_unreachable("drv_i915_gt_display_bind_run");
+
+	/* Not reached: i915_host_unreachable() does not return. */
+	return 0;
+}
+
+/*
+ * Stands in for drv_i915_gt_display_unbind_run(): the GGTT is not modelled on the host.
+ */
+void
+drv_i915_gt_display_unbind_run(
+	struct i915_gt_mem *gm,
+	unsigned ggtt_page,
+	unsigned pages,
+	unsigned guard_pages)
+{
+	UNUSED_PARAMETER(gm);
+	UNUSED_PARAMETER(ggtt_page);
+	UNUSED_PARAMETER(pages);
+	UNUSED_PARAMETER(guard_pages);
+
+	/* Ends the test: the tested path reached a service the host does not have. */
+	i915_host_unreachable("drv_i915_gt_display_unbind_run");
+}
+
+/*
+ * Stands in for drv_i915_gem_share_put(): the session objects are not modelled on the host.
+ */
+void
+drv_i915_gem_share_put(
+	struct i915_gem_registry *registry,
+	struct i915_gem_object *object)
+{
+	UNUSED_PARAMETER(registry);
+	UNUSED_PARAMETER(object);
+
+	/* Ends the test: the tested path reached a service the host does not have. */
+	i915_host_unreachable("drv_i915_gem_share_put");
 }
 
 /*

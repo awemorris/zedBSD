@@ -67,6 +67,15 @@ int drv_i915_xd9_node_wait(void *device, void *session, struct gpu_display_wait 
 void drv_i915_xd9_node_session_close(struct i915_device *device, void *session);
 
 /*
+ * The panel's cursor plane, whose part of the display buffer and
+ * watermarks the node's plans keep: whether the node can give them, and
+ * giving them (once; called without the panel's lease mutex, which it
+ * takes after the node's own).
+ */
+int drv_i915_xd9_node_cursor_ready(void);
+int drv_i915_xd9_node_panel_cursor(struct i915_device *device);
+
+/*
  * Darkens the lit external displays for a sleep, keeping their leases and
  * buffers, and lights them again after it on the surface they showed
  * (the device stays in D0, so nothing else is lost).

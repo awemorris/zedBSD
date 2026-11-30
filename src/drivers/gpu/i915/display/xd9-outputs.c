@@ -94,6 +94,9 @@ static int i915_xd9_outputs_config(struct i915_xd9_outputs *outputs, struct i915
 static int i915_xd9_outputs_plan(const struct i915_xd9_outputs *outputs, const struct i915_xd9_ext *with, struct i915_xd9_pipe_plan plans[I915_XD9_PIPES]);
 static int i915_xd9_mode_fits(const struct i915_display_mode *mode, uint32_t max_pixel_khz);
 static void i915_xd9_safe_mode(struct i915_display_mode *mode);
+static void i915_xd9_outputs_log_firmware(struct i915_xd9_outputs *outputs, unsigned pipe);
+static void i915_xd9_outputs_log_plan(unsigned pipe, const struct i915_xd9_pipe_plan *plan);
+static void i915_xd9_outputs_log_levels(unsigned pipe, const char *which, const struct i915_xd_wm_level *levels);
 
 /*
  * Decodes the memory latencies PCODE answered (four 8-bit levels in each
@@ -405,6 +408,117 @@ drv_i915_xd9_outputs_darken(
 
 	/* Succeeded: the output is dark. */
 	kern_logf("i915: xd9-outputs: DDI %c dark\n", 'A' + (int)output->ddi);
+}
+
+/*
+ * Gives the panel's cursor plane its part of the display buffer and its
+ * watermarks: the lit pipes are planned again with the panel's cursor
+ * used, and the panel's pipe is moved to its plan at its next vertical
+ * blank (the plan does not move the other pipes' parts, which already
+ * keep a cursor's part each).  From then on every plan keeps the panel's
+ * cursor levels.  The firmware's parts and levels and the plan's are
+ * logged once, before anything is written; a plan that looks unsafe
+ * (drv_i915_xd9_cursor_plan_unsafe()) is not written, and the firmware's
+ * values stay.  The caller holds the panel's lease mutex, so the panel's
+ * flips do not write its surface meanwhile.  Returns 0 (also when the
+ * cursor was given its part before), ENOSPC when the panel's part cannot
+ * hold its cursor and its plane, or EINVAL for a plan that looks unsafe.
+ */
+int
+drv_i915_xd9_outputs_panel_cursor(
+	struct i915_xd9_outputs *outputs)
+{
+	struct i915_xd9_pipe_plan plans[I915_XD9_PIPES];
+	struct i915_xd9_pipe_plan *plan;
+	const char *unsafe;
+	unsigned pipe;
+	int error;
+
+	/* The cursor has its part already. */
+	if (outputs->panel_cursor)
+		return 0;
+
+	/* What the firmware left on the panel's pipe, in the log once. */
+	pipe = outputs->panel.pipe;
+	i915_xd9_outputs_log_firmware(outputs, pipe);
+
+	/* The plan with the panel's cursor used; one that does not fit leaves the cursor unused. */
+	outputs->panel_cursor = 1;
+	error = i915_xd9_outputs_plan(outputs, NULL, plans);
+	if (error != 0) {
+		outputs->panel_cursor = 0;
+		kern_logf("i915: xd9-outputs: the panel's cursor plane does not fit its part of the display buffer: %d; the firmware's parts and watermarks stay\n", error);
+		return error;
+	}
+
+	/* The plan, in the log before it is written. */
+	plan = &plans[pipe];
+	i915_xd9_outputs_log_plan(pipe, plan);
+
+	/* A plan that looks unsafe is not written: the firmware's values stay, and the cursor is drawn into the frames. */
+	unsafe = drv_i915_xd9_cursor_plan_unsafe(plans, pipe);
+	if (unsafe != NULL) {
+		outputs->panel_cursor = 0;
+		kern_logf("i915: xd9-outputs: the cursor plane's plan is not used (%s); the firmware's parts and watermarks stay\n", unsafe);
+		return EINVAL;
+	}
+
+	/* Succeeded: the panel's pipe moves to the plan at its next vertical blank. */
+	drv_i915_xd9_wm_arm_pipe(outputs->io, pipe, plan);
+	kern_logf("i915: xd9-outputs: pipe %c moved to the plan with its cursor plane\n", 'A' + (int)pipe);
+	return 0;
+}
+
+/*
+ * Reports why a plan with the cursor plane of a pipe looks unsafe to
+ * write, or NULL: the pipe's plane or cursor without a part, the plane's
+ * and the cursor's parts overlapping or outside the pipe's share, the
+ * pipe's share overlapping another lit pipe's, or level 0 off for the
+ * plane or the cursor.  The reasons are short words for the log.
+ */
+const char *
+drv_i915_xd9_cursor_plan_unsafe(
+	const struct i915_xd9_pipe_plan plans[I915_XD9_PIPES],
+	unsigned pipe)
+{
+	const struct i915_xd9_pipe_plan *plan;
+	const struct i915_xd9_pipe_plan *other;
+	unsigned index;
+
+	/* The pipe was planned. */
+	plan = &plans[pipe];
+	if (!plan->active || !plan->computed)
+		return "not-planned";
+
+	/* Both the plane and the cursor have a part. */
+	if (plan->plane_ddb.end <= plan->plane_ddb.start)
+		return "plane-empty";
+	if (plan->cursor_ddb.end <= plan->cursor_ddb.start)
+		return "cursor-empty";
+
+	/* The parts lie inside the pipe's share, the plane's before the cursor's. */
+	if (plan->plane_ddb.start < plan->pipe_ddb.start || plan->cursor_ddb.end > plan->pipe_ddb.end)
+		return "outside-share";
+	if (plan->plane_ddb.end > plan->cursor_ddb.start)
+		return "overlap";
+
+	/* No other lit pipe's share meets this one's. */
+	for (index = 0U; index < I915_XD9_PIPES; index++) {
+		other = &plans[index];
+		if (index == pipe || !other->active)
+			continue;
+		if (other->pipe_ddb.start < plan->pipe_ddb.end && plan->pipe_ddb.start < other->pipe_ddb.end)
+			return "pipe-overlap";
+	}
+
+	/* Level 0 of the plane and of the cursor is on. */
+	if (!plan->wm.level[0].enable)
+		return "plane-level-0-off";
+	if (!plan->cursor_wm.level[0].enable)
+		return "cursor-level-0-off";
+
+	/* Succeeded: the plan looks safe. */
+	return NULL;
 }
 
 /* Points a lit output's plane at a surface, which takes effect at its next vertical blank. */
@@ -728,6 +842,7 @@ i915_xd9_outputs_plan(
 	plan->htotal = outputs->panel.htotal;
 	plan->pixel_khz = outputs->panel.pixel_khz;
 	plan->plane_width = outputs->panel.hdisplay;
+	plan->cursor_on = outputs->panel_cursor;
 
 	/* Each output lit or being lit. */
 	for (index = 0U; index < I915_XD9_OUTPUTS; index++) {
@@ -793,4 +908,89 @@ i915_xd9_safe_mode(
 	mode->vsync_end = 777U;
 	mode->vtotal = 806U;
 	mode->edid_bpc = 8;
+}
+
+/*
+ * Logs the parts of the display buffer and the watermark levels the
+ * firmware left on a pipe's first plane and cursor, as the registers hold
+ * them, before the cursor's plan replaces them.
+ */
+static void
+i915_xd9_outputs_log_firmware(
+	struct i915_xd9_outputs *outputs,
+	unsigned pipe)
+{
+	uint32_t plane[I915_XD_WM_LEVELS];
+	uint32_t cursor[I915_XD_WM_LEVELS];
+	uint32_t plane_part;
+	uint32_t cursor_part;
+	unsigned level;
+
+	/* The parts and every level of the plane and of the cursor. */
+	plane_part = drv_i915_xd_io_read(outputs->io, I915_XD9_PLANE_N_BUF_CFG(pipe, 0U));
+	cursor_part = drv_i915_xd_io_read(outputs->io, I915_XD9_CUR_BUF_CFG(pipe));
+	for (level = 0U; level < I915_XD_WM_LEVELS; level++) {
+		plane[level] = drv_i915_xd_io_read(outputs->io, I915_XD9_PLANE_WM(pipe, level));
+		cursor[level] = drv_i915_xd_io_read(outputs->io, I915_XD9_CUR_WM(pipe, level));
+	}
+
+	/* Succeeded: the firmware's values in the log. */
+	kern_logf("i915: xd9-outputs: pipe %c firmware: PLANE_BUF_CFG=0x%08x CUR_BUF_CFG=0x%08x PLANE_WM=%08x %08x %08x %08x %08x %08x %08x %08x CUR_WM=%08x %08x %08x %08x %08x %08x %08x %08x\n",
+	    'A' + (int)pipe,
+	    plane_part,
+	    cursor_part,
+	    plane[0], plane[1], plane[2], plane[3], plane[4], plane[5], plane[6], plane[7],
+	    cursor[0], cursor[1], cursor[2], cursor[3], cursor[4], cursor[5], cursor[6], cursor[7]);
+}
+
+/* Logs a pipe's plan with its cursor plane: the parts of the display buffer, then each one's levels. */
+static void
+i915_xd9_outputs_log_plan(
+	unsigned pipe,
+	const struct i915_xd9_pipe_plan *plan)
+{
+	/* The pipe's share and the two parts, end excluded. */
+	kern_logf("i915: xd9-outputs: pipe %c plan: share %u-%u, plane blocks %u-%u, cursor blocks %u-%u (end excluded)\n",
+	    'A' + (int)pipe,
+	    (unsigned)plan->pipe_ddb.start,
+	    (unsigned)plan->pipe_ddb.end,
+	    (unsigned)plan->plane_ddb.start,
+	    (unsigned)plan->plane_ddb.end,
+	    (unsigned)plan->cursor_ddb.start,
+	    (unsigned)plan->cursor_ddb.end);
+
+	/* Succeeded: each one's levels. */
+	i915_xd9_outputs_log_levels(pipe, "plane", plan->wm.level);
+	i915_xd9_outputs_log_levels(pipe, "cursor", plan->cursor_wm.level);
+}
+
+/* Logs eight planned watermark levels as on (+) or off (-) with their blocks and lines. */
+static void
+i915_xd9_outputs_log_levels(
+	unsigned pipe,
+	const char *which,
+	const struct i915_xd_wm_level *levels)
+{
+	char on[I915_XD_WM_LEVELS];
+	unsigned level;
+
+	/* Each level's state. */
+	for (level = 0U; level < I915_XD_WM_LEVELS; level++) {
+		on[level] = '-';
+		if (levels[level].enable)
+			on[level] = '+';
+	}
+
+	/* Succeeded: the levels, blocks/lines each. */
+	kern_logf("i915: xd9-outputs: pipe %c plan %s WM: %c%u/%u %c%u/%u %c%u/%u %c%u/%u %c%u/%u %c%u/%u %c%u/%u %c%u/%u\n",
+	    'A' + (int)pipe,
+	    which,
+	    on[0], (unsigned)levels[0].blocks, (unsigned)levels[0].lines,
+	    on[1], (unsigned)levels[1].blocks, (unsigned)levels[1].lines,
+	    on[2], (unsigned)levels[2].blocks, (unsigned)levels[2].lines,
+	    on[3], (unsigned)levels[3].blocks, (unsigned)levels[3].lines,
+	    on[4], (unsigned)levels[4].blocks, (unsigned)levels[4].lines,
+	    on[5], (unsigned)levels[5].blocks, (unsigned)levels[5].lines,
+	    on[6], (unsigned)levels[6].blocks, (unsigned)levels[6].lines,
+	    on[7], (unsigned)levels[7].blocks, (unsigned)levels[7].lines);
 }

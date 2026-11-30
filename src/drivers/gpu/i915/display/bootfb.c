@@ -32,13 +32,17 @@
  * screen back when the lease ends, also when its holder exits or crashes.
  *
  * When the firmware's plane can be flipped and the node's step takes the
- * flips (xd9-step.h), the frames
- * are shown by flipping that plane between two buffers of the driver's
- * instead (xd9-flip.c): no CPU copy, and no tearing.  The display
- * then reports the plane's extent and refresh.  When the flips fail (a
- * flip that does not latch, a plane fault, buffers that cannot be mapped)
- * the copies come back for the rest of the boot, and the frame that found
- * the failure is copied: the desktop stays on the screen.
+ * flips (xd9-step.h), the frames are shown by flipping that plane instead
+ * (xd9-flip.c): to the presented frame itself when the plane can scan it
+ * out (zero-copy), else to one of two buffers of the driver's the GPU
+ * copied the frame into; no CPU copy, and no tearing.  The display then
+ * reports the plane's extent and refresh, and offers the pipe's cursor
+ * plane (GPU_DISPLAY_HAS_CURSOR) when its buffers were made and the node
+ * can give it its part of the display buffer (xd9-node.c): the cursor
+ * operations take the panel's lease.  When the flips fail (a flip that
+ * does not latch, a plane fault, buffers that cannot be mapped) the
+ * copies come back for the rest of the boot, and the frame that found the
+ * failure is copied: the desktop stays on the screen.
  *
  * XXX: one device; the staging area and the views are kept by this file.
  */
@@ -151,15 +155,20 @@ static int i915_bootfb_release(void *device, void *session, const struct gpu_dis
 static int i915_bootfb_present(void *device, void *session, void *object, struct gpu_display_present *request);
 static int i915_bootfb_wait(void *device, void *session, struct gpu_display_wait *request);
 static int i915_bootfb_events(void *device, void *session, uint64_t *sequence);
+static int i915_bootfb_cursor_set(void *device, void *session, void *object, const struct gpu_display_cursor_image *request);
+static int i915_bootfb_cursor_move(void *device, void *session, const struct gpu_display_cursor_move *request);
+static int i915_bootfb_cursor_hide(void *device, void *session, const struct gpu_display_cursor_hide *request);
 
 /*
  * The display operations of the boot framebuffer display.
  *
- * Query, mode, claim, release, present and wait are its own; the event
- * sequence is the panel's, which reads only the lease and, without a
- * panel, never touches the hardware.  There is no display control (no power,
- * no refresh), no cursor plane, and presents wait under the open's
- * admission (no DRV_GPU_DISPLAY_UNGATED).  The table never changes.
+ * Query, mode, claim, release, present, wait and the cursor's are its
+ * own; the event sequence is the panel's, which reads only the lease and,
+ * without a panel, never touches the hardware.  There is no display
+ * control (no power, no refresh); the cursor operations answer EOPNOTSUPP
+ * on a display without the cursor plane (one whose query does not report
+ * GPU_DISPLAY_HAS_CURSOR), and presents and the cursor wait under the
+ * open's admission (no DRV_GPU_DISPLAY_UNGATED).  The table never changes.
  */
 static const struct drv_gpu_display_ops i915_bootfb_ops = {
 	i915_bootfb_query,
@@ -171,9 +180,9 @@ static const struct drv_gpu_display_ops i915_bootfb_ops = {
 	i915_bootfb_events,
 	NULL,
 	NULL,
-	NULL,
-	NULL,
-	NULL,
+	i915_bootfb_cursor_set,
+	i915_bootfb_cursor_move,
+	i915_bootfb_cursor_hide,
 	NULL,
 	0,
 	NULL,
@@ -193,6 +202,8 @@ static void i915_bootfb_unmap(struct i915_device *device);
 static void i915_bootfb_end_lease(struct i915_device *device);
 static void i915_bootfb_flip_failed(struct i915_device *device);
 static int i915_bootfb_present_copied(struct i915_device *device, void *session, void *object, const struct gpu_display_present *request, uint32_t *copy_width, uint32_t *copy_height, uint64_t *gpu_ns, uint64_t *cpu_ns);
+static int i915_bootfb_cursor_lease(struct i915_resident_display *rd, void *session, uint64_t lease, uint64_t generation);
+static int i915_bootfb_has_cursor(void);
 
 /*
  * Binds the boot framebuffer display when the node is a Gen9 one
@@ -639,6 +650,7 @@ i915_bootfb_query(
 {
 	struct i915_device *owner_device;
 	struct i915_bootfb *bootfb;
+	int has_cursor;
 	int error;
 
 	UNUSED_PARAMETER(session);
@@ -668,6 +680,11 @@ i915_bootfb_query(
 	request->flags = GPU_DISPLAY_CONNECTED | GPU_DISPLAY_FIFO | GPU_DISPLAY_BLOB;
 	if (owner_device->display->rd.active)
 		request->flags |= GPU_DISPLAY_ACTIVE;
+
+	/* The cursor plane above the first, when it can be shown. */
+	has_cursor = i915_bootfb_has_cursor();
+	if (has_cursor)
+		request->flags |= GPU_DISPLAY_HAS_CURSOR;
 
 	/* One plane, the two packed formats, and the largest source taken. */
 	request->plane_count = 1U;
@@ -838,6 +855,9 @@ i915_bootfb_claim(
 	} else {
 		i915_bootfb_clear();
 	}
+
+	/* The lease starts with the cursor hidden and without an image. */
+	drv_i915_xd9_flip_cursor_reset();
 
 	mutex_unlock(&rd->mutex);
 
@@ -1174,6 +1194,222 @@ i915_bootfb_events(
 }
 
 /*
+ * Takes the lease holder's cursor image (the display cursor set
+ * operation).
+ *
+ * The first image gives the cursor plane its part of the display buffer
+ * and its watermarks through the node, whose mutex comes before the lease
+ * mutex, so the lease is checked before it and again after.  Returns 0,
+ * EOPNOTSUPP for an external display's lease or a display without the
+ * cursor plane, EBUSY for a session that does not hold the lease, ESTALE
+ * for another generation, the plan's error, or EINVAL for an image the
+ * plane cannot show.
+ */
+static int
+i915_bootfb_cursor_set(
+	void *device,
+	void *session,
+	void *object,
+	const struct gpu_display_cursor_image *request)
+{
+	struct i915_device *owner_device;
+	struct i915_resident_display *rd;
+	int external;
+	int has_cursor;
+	int planned;
+	int error;
+
+	owner_device = device;
+	rd = &owner_device->display->rd;
+
+	/* An external display, or a panel without the cursor plane, has no cursor. */
+	external = drv_i915_xd9_node_owns_lease(request->lease);
+	if (external)
+		return EOPNOTSUPP;
+	has_cursor = i915_bootfb_has_cursor();
+	if (!has_cursor)
+		return EOPNOTSUPP;
+
+	/* Checks the lease, and whether the cursor has its part of the display buffer, under the lease mutex. */
+	drv_i915_present_lease_init(owner_device->display);
+	mutex_lock(&rd->mutex);
+
+	error = i915_bootfb_cursor_lease(rd, session, request->lease, request->generation);
+	planned = drv_i915_xd9_flip_cursor_planned();
+
+	mutex_unlock(&rd->mutex);
+
+	/* Reports a lease that is not the session's. */
+	if (error != 0)
+		return error;
+
+	/* The first image gives the cursor its part of the display buffer and its watermarks. */
+	if (!planned) {
+		error = drv_i915_xd9_node_panel_cursor(owner_device);
+		if (error != 0) {
+			kern_logf("i915: bootfb: the cursor plane could not be given its part of the display buffer: %d; the cursor is drawn into the frames\n", error);
+			return EOPNOTSUPP;
+		}
+	}
+
+	/* Takes the image under the lease mutex, the lease checked again. */
+	mutex_lock(&rd->mutex);
+
+	error = i915_bootfb_cursor_lease(rd, session, request->lease, request->generation);
+	if (error == 0) {
+		drv_i915_xd9_flip_cursor_set_planned();
+		error = drv_i915_xd9_flip_cursor_set(object, request);
+	}
+
+	mutex_unlock(&rd->mutex);
+
+	/* Reports a lease that ended meanwhile, or an image the plane cannot show. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: a shown cursor shows the image from the next vertical blank. */
+	return 0;
+}
+
+/*
+ * Shows the lease holder's cursor at a position (the display cursor move
+ * operation).  Returns 0, EOPNOTSUPP for an external display's lease or a
+ * display without the cursor plane, EBUSY for a session that does not
+ * hold the lease, ESTALE for another generation, or EINVAL before an
+ * image was set.
+ */
+static int
+i915_bootfb_cursor_move(
+	void *device,
+	void *session,
+	const struct gpu_display_cursor_move *request)
+{
+	struct i915_device *owner_device;
+	struct i915_resident_display *rd;
+	int external;
+	int has_cursor;
+	int error;
+
+	owner_device = device;
+	rd = &owner_device->display->rd;
+
+	/* An external display, or a panel without the cursor plane, has no cursor. */
+	external = drv_i915_xd9_node_owns_lease(request->lease);
+	if (external)
+		return EOPNOTSUPP;
+	has_cursor = i915_bootfb_has_cursor();
+	if (!has_cursor)
+		return EOPNOTSUPP;
+
+	/* Moves the cursor under the lease mutex, the lease checked. */
+	drv_i915_present_lease_init(owner_device->display);
+	mutex_lock(&rd->mutex);
+
+	error = i915_bootfb_cursor_lease(rd, session, request->lease, request->generation);
+	if (error == 0)
+		error = drv_i915_xd9_flip_cursor_move(request->x, request->y);
+
+	mutex_unlock(&rd->mutex);
+
+	/* Reports a lease that is not the session's, or a cursor without an image. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the cursor moves at the next vertical blank. */
+	return 0;
+}
+
+/*
+ * Hides the lease holder's cursor, keeping its image (the display cursor
+ * hide operation).  Returns 0, EOPNOTSUPP for an external display's lease
+ * or a display without the cursor plane, EBUSY for a session that does
+ * not hold the lease, or ESTALE for another generation.
+ */
+static int
+i915_bootfb_cursor_hide(
+	void *device,
+	void *session,
+	const struct gpu_display_cursor_hide *request)
+{
+	struct i915_device *owner_device;
+	struct i915_resident_display *rd;
+	int external;
+	int has_cursor;
+	int error;
+
+	owner_device = device;
+	rd = &owner_device->display->rd;
+
+	/* An external display, or a panel without the cursor plane, has no cursor. */
+	external = drv_i915_xd9_node_owns_lease(request->lease);
+	if (external)
+		return EOPNOTSUPP;
+	has_cursor = i915_bootfb_has_cursor();
+	if (!has_cursor)
+		return EOPNOTSUPP;
+
+	/* Hides the cursor under the lease mutex, the lease checked. */
+	drv_i915_present_lease_init(owner_device->display);
+	mutex_lock(&rd->mutex);
+
+	error = i915_bootfb_cursor_lease(rd, session, request->lease, request->generation);
+	if (error == 0)
+		drv_i915_xd9_flip_cursor_hide();
+
+	mutex_unlock(&rd->mutex);
+
+	/* Reports a lease that is not the session's. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the cursor is hidden from the next vertical blank. */
+	return 0;
+}
+
+/* Checks a cursor request's lease against the panel's, under the lease mutex: 0, EBUSY or ESTALE. */
+static int
+i915_bootfb_cursor_lease(
+	struct i915_resident_display *rd,
+	void *session,
+	uint64_t lease,
+	uint64_t generation)
+{
+	/* Only the lease holder moves the cursor. */
+	if (rd->owner != session || rd->lease != lease)
+		return EBUSY;
+
+	/* Only the one generation of the display exists. */
+	if (generation != I915_BOOTFB_GENERATION)
+		return ESTALE;
+
+	/* Succeeded: the lease is the session's. */
+	return 0;
+}
+
+/*
+ * Reports nonzero when the panel offers its cursor plane: the flips made
+ * its buffers and the node can give it its part of the display buffer.
+ */
+static int
+i915_bootfb_has_cursor(void)
+{
+	int ready;
+
+	/* The cursor's buffers. */
+	ready = drv_i915_xd9_flip_cursor_ready();
+	if (!ready)
+		return 0;
+
+	/* The node's plan. */
+	ready = drv_i915_xd9_node_cursor_ready();
+	if (!ready)
+		return 0;
+
+	/* Succeeded: the cursor plane can be shown. */
+	return 1;
+}
+
+/*
  * Copies a presented frame into the staging area on the GPU and drops the
  * CPU's lines of the rows it wrote.
  *
@@ -1445,6 +1681,9 @@ i915_bootfb_end_lease(
 	int error;
 
 	rd = &device->display->rd;
+
+	/* The lease's cursor goes. */
+	drv_i915_xd9_flip_cursor_reset();
 
 	/* The plane gets the firmware's surface back; one that does not come back ends the flips. */
 	if (i915_bootfb_display.flip) {
