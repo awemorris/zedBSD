@@ -1005,8 +1005,19 @@ session_has_esp(
 /*
  * Checks a partition right before it is cleared or formatted:
  * nothing of its disk mounted, the disk not the running system's, the
- * kernel maps a partition at the tuple's range on the tuple's disk with
- * the tuple's PARTUUID, and the kernel's partitions are the disk's table.
+ * kernel maps a partition at the tuple's range on the tuple's disk, the
+ * disk's table has the tuple's PARTUUID at that range, and the kernel's
+ * partitions are the disk's table.
+ *
+ * The PARTUUID is taken from the table, not from BLKGETIDENTITY alone:
+ * the kernel's identity of a partition also looks into what it holds,
+ * and a partition just made holds what the disk had there before, which
+ * may look like a damaged filesystem (a FAT larger than the partition, a
+ * UFS superblock of another size).  The kernel then gives no identity at
+ * all, though the partition is the planned one and is about to be
+ * cleared.  When the kernel does give the PARTUUID, it has to be the
+ * tuple's too.
+ *
  * Returns 0 with the partition's description (the phrase is made from
  * it), EBUSY, ESTALE when the partition or the table is not the planned
  * one, or another errno value.
@@ -1019,6 +1030,7 @@ session_partition_ready(
 	struct probe_scan *scan;
 	const struct probe_device *disk;
 	const struct probe_device *partition;
+	const struct dp_part *entry;
 	struct dp_table table;
 	int differs;
 	int error;
@@ -1053,28 +1065,38 @@ session_partition_ready(
 		return EBUSY;
 	}
 
-	/* The partition at the range, with the PARTUUID. */
+	/* The partition the kernel maps at the range. */
 	partition = probe_find_partition(scan, (uint32_t)tuple->disk, tuple->start, tuple->sectors);
-	if (partition == NULL || !partition->has_identity || (partition->identity.flags & KERN_BLKID_PARTUUID) == 0U) {
+	if (partition == NULL) {
 		free(scan);
 		return ESTALE;
 	}
 
-	/* Refuses a partition with another PARTUUID than the planned one. */
-	differs = strcasecmp(partition->identity.partuuid, tuple->partuuid);
-	if (differs != 0) {
-		free(scan);
-		return ESTALE;
+	/* Refuses a partition the kernel names by another PARTUUID than the planned one. */
+	if (partition->has_identity && (partition->identity.flags & KERN_BLKID_PARTUUID) != 0U) {
+		differs = strcasecmp(partition->identity.partuuid, tuple->partuuid);
+		if (differs != 0) {
+			free(scan);
+			return ESTALE;
+		}
 	}
 
-	/* The kernel's partitions are the disk's table (a failed reload leaves old ones). */
+	/* The disk's table, which names the partition whatever the partition holds. */
 	error = probe_table_load(disk, &table);
 	if (error != 0) {
 		free(scan);
 		return error;
 	}
 
-	/* Checks that the kernel's partitions are the table's. */
+	/* Refuses a table without the planned entry: the range with the PARTUUID. */
+	entry = session_find_entry(&table, tuple);
+	if (entry == NULL) {
+		dp_free(&table);
+		free(scan);
+		return ESTALE;
+	}
+
+	/* Checks that the kernel's partitions are the table's (a failed reload leaves old ones). */
 	error = session_kernel_matches(scan, disk, &table);
 	dp_free(&table);
 	if (error != 0) {
