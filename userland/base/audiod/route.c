@@ -33,6 +33,8 @@
 #include "userland/base/audiod/audiod.h"
 #include "userland/base/audiod/asrc.h"
 
+#include <uapi/system.h>
+
 #include <errno.h>
 #include <fcntl.h>
 #include <math.h>
@@ -41,6 +43,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -48,12 +51,11 @@
 /* The most /dev/dspN units tracked as internal endpoints (ids 1..14, below AUDIOD_ENDPOINT_FIRST). */
 #define ROUTE_DSP_MAX		7U
 
-/*
- * How often /dev/dspN is looked at for a sound device plugged in or pulled
- * out (ms): the system tells audiod nothing of them, and a look is a stat
- * of each node, opening only one that is new.
- */
-#define ROUTE_DSP_SCAN_MS	1000
+/* The system's events, which tell when a /dev/dspN comes or goes. */
+#define ROUTE_SYSTEM_NODE	"/dev/system"
+
+/* The events read at a time. */
+#define ROUTE_EVENT_BATCH	8U
 
 /* The account bluetoothd runs as, and the node whose owner is the seat's user. */
 #define ROUTE_BLUETOOTH_ACCOUNT	"_bluetooth"
@@ -171,8 +173,8 @@ static struct route_endpoint *route_endpoints;
 static uint32_t route_next_id = AUDIOD_ENDPOINT_FIRST;
 static struct route_dsp route_dsps[ROUTE_DSP_MAX];
 
-/* When /dev/dspN is looked at next (ns). */
-static int64_t route_dsp_next_ns;
+/* /dev/system subscribed to the sound devices' events, or -1 without it. */
+static int route_events = -1;
 static struct route_media route_media;
 static struct route_call route_call;
 
@@ -185,8 +187,7 @@ static int route_bluetooth_known;
 static struct route_endpoint *route_find(uint32_t id);
 static struct route_endpoint *route_internal(uint32_t id, uint32_t kind, uint32_t endpoint_class, const char *key, const char *name);
 static void route_refresh_dsp(void);
-static int route_dsp_due(int64_t now_ns);
-static int64_t route_dsp_wait_ns(int64_t now_ns);
+static void route_events_open(void);
 static int route_dsp_unit(uint32_t id);
 static int route_may_register(const struct audiod_client *client);
 static int route_may_choose(const struct audiod_client *client);
@@ -246,9 +247,12 @@ audiod_route_init(
 	struct passwd *account;
 	const char *test_uid;
 
-	/* The kernel's devices, audiod's own endpoints, looked at again from time to time. */
+	/*
+	 * The kernel's devices, audiod's own endpoints: listened for before
+	 * the first look, so that one plugged in between is not missed.
+	 */
+	route_events_open();
 	route_refresh_dsp();
-	(void)route_dsp_due(audiod_now_ns());
 
 	/* The routes on their defaults. */
 	memset(&route_media, 0, sizeof(route_media));
@@ -388,10 +392,6 @@ audiod_route_tick(
 	int64_t limit_ns;
 	unsigned desired;
 
-	/* The kernel's devices, when it is time to look. */
-	if (route_dsp_due(now_ns))
-		route_refresh_dsp();
-
 	/* Each daemon's endpoint. */
 	for (endpoint = route_endpoints; endpoint != NULL; endpoint = endpoint->next) {
 		if (endpoint->owner == NULL)
@@ -441,11 +441,6 @@ audiod_route_timeout_ms(
 	/* Waiting on the media grace too, a second at a time. */
 	if (route_media_last_ns != 0 && (nearest_ns < 0 || nearest_ns > 1000000000))
 		nearest_ns = 1000000000;
-
-	/* And on the next look at the kernel's devices. */
-	left_ns = route_dsp_wait_ns(now_ns);
-	if (nearest_ns < 0 || left_ns < nearest_ns)
-		nearest_ns = left_ns;
 
 	/* None. */
 	if (nearest_ns < 0)
@@ -718,7 +713,7 @@ route_sync_dsp_endpoint(
  * went loses its endpoints, and a node new since the last look (or another
  * device under the same number) is probed for them.  A device audiod has
  * open keeps its endpoints; one another program holds is probed again at
- * the next look.
+ * the next look (a device's event, or ENDPOINT_LIST).
  */
 static void
 route_refresh_dsp(
@@ -813,31 +808,79 @@ audiod_route_device_lost(
 	return 0;
 }
 
-/* Tells whether it is time to look at /dev/dspN again, and when the look after is. */
-static int
-route_dsp_due(
-	int64_t now_ns)
+/*
+ * Subscribes to the sound devices' events on /dev/system.  A kernel
+ * without them (or a host test) leaves audiod with the devices it finds at
+ * its start and at each ENDPOINT_LIST.
+ */
+static void
+route_events_open(
+	void)
 {
-	/* Not yet. */
-	if (now_ns < route_dsp_next_ns)
-		return 0;
+	struct system_event_subscription subscription;
+	int error;
 
-	/* Now, and again a period later. */
-	route_dsp_next_ns = now_ns + (int64_t)ROUTE_DSP_SCAN_MS * 1000000;
-	return 1;
+	/* The node. */
+	route_events = open(ROUTE_SYSTEM_NODE, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+	if (route_events < 0) {
+		fprintf(stderr, "audiod: no %s; sound devices plugged in later are not seen\n", ROUTE_SYSTEM_NODE);
+		return;
+	}
+
+	/* The class. */
+	memset(&subscription, 0, sizeof(subscription));
+	subscription.classes = KERN_SYSTEM_EVENT_AUDIO;
+	error = ioctl(route_events, KERN_SYSTEM_EVENT_SUBSCRIBE, &subscription);
+	if (error != 0) {
+		fprintf(stderr, "audiod: the kernel has no sound device events; sound devices plugged in later are not seen\n");
+		(void)close(route_events);
+		route_events = -1;
+	}
 }
 
-/* Tells how long until the next look at /dev/dspN (ns, 0 when due). */
-static int64_t
-route_dsp_wait_ns(
-	int64_t now_ns)
+/* Reports /dev/system's descriptor to poll for the sound devices' events, or -1. */
+int
+audiod_route_events_fd(
+	void)
 {
-	/* Due already. */
-	if (now_ns >= route_dsp_next_ns)
-		return 0;
+	/* Succeeded: the descriptor, or -1 without one. */
+	return route_events;
+}
 
-	/* Succeeded: the time left. */
-	return route_dsp_next_ns - now_ns;
+/*
+ * Reads the waiting sound device events and looks at /dev/dspN again when
+ * one came or went, or when events were lost.
+ */
+void
+audiod_route_events(
+	void)
+{
+	struct system_event events[ROUTE_EVENT_BATCH];
+	ssize_t count;
+	size_t index;
+	int changed;
+
+	/* Not subscribed. */
+	if (route_events < 0)
+		return;
+
+	/* Every waiting record. */
+	changed = 0;
+	for (;;) {
+		count = read(route_events, events, sizeof(events));
+		if (count <= 0)
+			break;
+		for (index = 0; index < (size_t)count / sizeof(events[0]); index++) {
+			if (events[index].class_bit == KERN_SYSTEM_EVENT_OVERFLOW ||
+			    events[index].action == KERN_SYSTEM_EVENT_ADD ||
+			    events[index].action == KERN_SYSTEM_EVENT_REMOVE)
+				changed = 1;
+		}
+	}
+
+	/* The devices as they are now. */
+	if (changed)
+		route_refresh_dsp();
 }
 
 /* Tells whether a client may register endpoints and set calls: root or the Bluetooth daemon (E3). */

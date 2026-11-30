@@ -129,6 +129,8 @@ main(
 	int device_fd;
 	int capture_slot;
 	int capture_fd;
+	int events_slot;
+	int events_fd;
 	int timeout;
 	int route_timeout;
 	int lost_error;
@@ -176,6 +178,14 @@ main(
 			fds[count].events = events;
 			clients[count++] = NULL;
 		}
+		events_slot = -1;
+		events_fd = audiod_route_events_fd();
+		if (events_fd >= 0) {
+			events_slot = (int)count;
+			fds[count].fd = events_fd;
+			fds[count].events = POLLIN;
+			clients[count++] = NULL;
+		}
 		for (client = audiod_clients; client != NULL && count < AUDIOD_POLL_MAX;
 		     client = client->next) {
 			fds[count].fd = client->fd;
@@ -208,6 +218,10 @@ main(
 			fprintf(stderr, "audiod: cannot allocate the device buffers\n");
 			return 1;
 		}
+
+		/* A sound device plugged in or pulled out. */
+		if (events_slot >= 0 && fds[events_slot].revents != 0)
+			audiod_route_events();
 
 		/* The device first, so that a client's new request sees current positions. */
 		audiod_device_service(&audiod_device,

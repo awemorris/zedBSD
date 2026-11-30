@@ -190,6 +190,8 @@ int audiod_route_volume_get(uint32_t *left, uint32_t *right, uint32_t *muted);
 int audiod_route_volume_set(uint32_t left, uint32_t right, uint32_t muted);
 void audiod_route_send_volume(struct audiod_client *client);
 int audiod_route_device_lost(int unit);
+int audiod_route_events_fd(void);
+void audiod_route_events(void);
 
 /* mix.c */
 uint32_t audiod_frame_bytes(uint32_t format, uint32_t channels);
