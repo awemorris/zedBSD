@@ -65,6 +65,11 @@
 #define INPUT_KEY_CAPSLOCK	58U
 #define INPUT_KEY_NUMLOCK	69U
 
+/* The volume keys, which a sound device's or a keyboard's media buttons send alone. */
+#define INPUT_KEY_MUTE		113U
+#define INPUT_KEY_VOLUMEDOWN	114U
+#define INPUT_KEY_VOLUMEUP	115U
+
 /* Bits of server->modifier_keys, one per held modifier key. */
 #define HELD_LEFTSHIFT		0x01U
 #define HELD_RIGHTSHIFT		0x02U
@@ -165,6 +170,7 @@ kwl_input_probe(
 	int has_type;
 	int has_first;
 	int has_second;
+	int has_volume;
 	int error;
 
 	/* A pen tablet reports BTN_TOOL_PEN, ABS_PRESSURE and both position axes (tablet.c, WS079 p003). */
@@ -213,6 +219,15 @@ kwl_input_probe(
 	if (has_type &&
 	    has_first &&
 	    has_second)
+		keyboard = 1;
+
+	/* So does a set of media buttons with a volume key alone, for the desktop's volume (volume.c). */
+	has_volume = bit_is_set(capabilities->key, INPUT_KEY_MUTE);
+	if (!has_volume)
+		has_volume = bit_is_set(capabilities->key, INPUT_KEY_VOLUMEDOWN);
+	if (!has_volume)
+		has_volume = bit_is_set(capabilities->key, INPUT_KEY_VOLUMEUP);
+	if (has_type && has_volume)
 		keyboard = 1;
 
 	/* An absolute pointer reports ABS_X and ABS_Y. */

@@ -173,6 +173,9 @@ struct input_absinfo {
 #define KEY_PAGEDOWN	109
 #define KEY_INSERT	110
 #define KEY_DELETE	111
+#define KEY_MUTE	113
+#define KEY_VOLUMEDOWN	114
+#define KEY_VOLUMEUP	115
 #define KEY_POWER	116
 #define KEY_KPEQUAL	117
 #define KEY_PAUSE	119

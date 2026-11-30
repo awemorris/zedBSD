@@ -15,10 +15,12 @@
  * A click on the icon opens the popup; a press or drag on the slider sets
  * the volume, a press on the mute row switches it; a click elsewhere, or
  * Esc, closes it.  The wheel over the icon (or the open popup) moves the
- * volume by VOLUME_WHEEL_STEP a notch.  A wheel notch, the end of a drag
- * and switching mute off each play audiod's short feedback sound once; the
- * steps of a drag play none (BUG-170, 2026-10-04 user: once, when the slider
- * is let go).
+ * volume by VOLUME_WHEEL_STEP a notch.  The keyboard's volume keys move it
+ * by VOLUME_KEY_STEP a press and switch mute, whatever window has the focus.
+ * A wheel notch, a key's press, the end of a drag or of a key's repeat, and
+ * switching mute off each play audiod's short feedback sound once; the
+ * steps of a drag or a repeat play none (BUG-170, 2026-10-04 user: once,
+ * when the slider is let go).
  *
  * During a session audiod alone holds the volume: the system bar and
  * Settings' Sound page both set it there and follow what it reports, and
@@ -53,8 +55,11 @@
 /* A parameter a function does not use. */
 #define UNUSED_PARAMETER(name)	((void)(name))
 
-/* The evdev code of Esc. */
+/* The evdev codes of Esc and of the volume keys. */
 #define VOLUME_KEY_ESC		1U
+#define VOLUME_KEY_MUTE		113U
+#define VOLUME_KEY_DOWN		114U
+#define VOLUME_KEY_UP		115U
 
 /* The popup's size, padding, rows and corner radius. */
 #define VOLUME_POPUP_WIDTH	260
@@ -72,6 +77,9 @@
 /* The wheel: percent a notch (kwl_seat_axis counts notches, as evdev's wheel does). */
 #define VOLUME_WHEEL_STEP	5
 
+/* The volume keys: percent a press, or a repeat while one is held. */
+#define VOLUME_KEY_STEP		5
+
 /* How often a drag sends the volume, in milliseconds. */
 #define VOLUME_SEND_MS		50U
 
@@ -88,8 +96,9 @@
  * (while a drag or a wheel leads, ahead of audiod's report), whether the
  * popup is open, where and on which output's bar it opened, where the icon
  * was drawn on each output's bar (the system bar's and each head's,
- * ws113-p015) and its size, whether the slider is dragged, the time of the
- * last send, and whether a volume is waiting to be sent.
+ * ws113-p015) and its size, whether the slider is dragged, whether a held
+ * volume key has repeated, the time of the last send, and whether a volume
+ * is waiting to be sent.
  *
  * restored is set once the preferences' volume has been applied (on the
  * first connection to audiod); an audiod reached again later gets the
@@ -117,6 +126,7 @@ struct volume_view {
 	int32_t icon_height;
 	unsigned icon_logged;
 	unsigned dragging;
+	unsigned key_repeated;
 	uint64_t sent_ms;
 	unsigned send_waiting;
 	unsigned applied;
@@ -833,6 +843,93 @@ kwl_volume_key(
 		volume_close_popup(server, "key");
 
 	/* Succeeded: the key was the popup's. */
+	return 1;
+}
+
+/*
+ * Handles the volume keys, before any window or the lock screen hears
+ * them: Mute switches mute, Volume Up and Down move the volume by
+ * VOLUME_KEY_STEP and switch mute off.  A press plays the feedback sound;
+ * a key's repeats move the volume without it, and its release then plays
+ * it once at the volume reached.  Returns 1 when the key is a volume key,
+ * which then goes no further (without sound, or on the login screen, it
+ * does nothing).
+ */
+int
+kwl_volume_media_key(
+	struct kwl_server *server,
+	uint32_t key,
+	uint32_t state)
+{
+	const char *via;
+	int32_t value;
+	unsigned muted;
+	unsigned final;
+	int sound;
+
+	/* Only the three volume keys. */
+	if (key != VOLUME_KEY_MUTE && key != VOLUME_KEY_DOWN && key != VOLUME_KEY_UP)
+		return 0;
+
+	/* The login screen's volume is not the user's to set, and without sound there is none: the key goes no further. */
+	sound = volume_sound();
+	if (server->greeter || !sound) {
+		/* The press is logged, the repeats and the release are not. */
+		if (state == 1U)
+			printf("KWL VOLUME key=%u ignored greeter=%d sound=%d\n", key, server->greeter, sound);
+		return 1;
+	}
+
+	/* A release ends a repeat with the sound, once, at the volume reached. */
+	if (state == 0U) {
+		/* Only after a repeat: a press has already played it. */
+		if (volume_view.key_repeated) {
+			volume_view.key_repeated = 0U;
+			volume_set(server, volume_view.value, volume_view.muted, "key-release", 1U);
+		}
+		return 1;
+	}
+
+	/* Mute switches on its press, and its repeats do nothing. */
+	if (key == VOLUME_KEY_MUTE) {
+		/* A repeat of the held key. */
+		if (state != 1U)
+			return 1;
+
+		/* The other position, as the popup's row and the status panel switch it. */
+		muted = 1U;
+		if (volume_view.muted)
+			muted = 0U;
+		volume_set(server, volume_view.value, muted, "key-mute", 1U);
+		return 1;
+	}
+
+	/* A step down or up within 0..100. */
+	value = (int32_t)volume_view.value;
+	if (key == VOLUME_KEY_DOWN) {
+		value -= VOLUME_KEY_STEP;
+		via = "key-down";
+	} else {
+		value += VOLUME_KEY_STEP;
+		via = "key-up";
+	}
+	if (value < 0)
+		value = 0;
+	if (value > 100)
+		value = 100;
+
+	/* A press is final, with the sound; a repeat is a step without it, as a drag's is. */
+	final = 1U;
+	volume_view.key_repeated = 0U;
+	if (state != 1U) {
+		final = 0U;
+		volume_view.key_repeated = 1U;
+	}
+
+	/* The new volume, shown and sent; a step brings the sound back from mute. */
+	volume_set(server, (unsigned)value, 0U, via, final);
+
+	/* Succeeded: the key was the volume's. */
 	return 1;
 }
 

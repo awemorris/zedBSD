@@ -10,7 +10,8 @@ either system is incorporated. The public header is
 [`<uapi/input.h>`](../../include/uapi/input.h); the FreeBSD-style path
 [`<dev/evdev/input.h>`](../../include/libc/dev/evdev/input.h) only includes it.
 
-The header declares the codes needed for ordinary PC keyboards, relative mice
+The header declares the codes needed for ordinary PC keyboards and their
+volume keys (`KEY_MUTE`, `KEY_VOLUMEDOWN`, `KEY_VOLUMEUP`), relative mice
 with wheels, absolute pointers, pens, and basic multitouch position and
 tracking. It is not the full Linux code catalogue, and a declared constant does
 not mean that a device producing it exists.

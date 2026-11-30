@@ -1068,6 +1068,16 @@ scan_symbol(
 	case 0x1d:
 		symbol = "rightctrl";
 		break;
+	case 0x20:
+		/* The laptop keyboards' and multimedia keyboards' volume keys. */
+		symbol = "mute";
+		break;
+	case 0x2e:
+		symbol = "volumedown";
+		break;
+	case 0x30:
+		symbol = "volumeup";
+		break;
 	case 0x38:
 		symbol = "rightalt";
 		break;
