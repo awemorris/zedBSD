@@ -9,9 +9,21 @@
  * Block device filesystem and partition identity.
  *
  * A disk's identity combines the partition table's UUID and label with the
- * type, UUID, and label read from a filesystem or swap header.  Once
- * composed it is cached on the disk, and selectors of the UUID=, LABEL=,
- * PARTUUID=, and PARTLABEL= forms resolve against it.
+ * type, UUID, and label read from a filesystem or swap header.  The table's
+ * fields do not depend on what the partition holds: when its contents
+ * cannot be identified (a damaged or partly overwritten header, or both a
+ * filesystem and a swap header), the identity still carries them, with
+ * KERN_BLKID_CONTENT_ERROR and no content fields.  Selectors of the UUID=,
+ * LABEL=, PARTUUID=, and PARTLABEL= forms resolve against it.
+ *
+ * A composed identity is cached on the disk together with the write
+ * frontier of its physical device.  Any write to that device, through any
+ * of its disks, moves the frontier and so makes the cache of the whole
+ * disk and of every partition on it stale; the next query reads the
+ * headers again.  The write path pays nothing for this: it already counts
+ * its writes.  A file-backed disk keeps the identity composed when it was
+ * attached, because reading it later could re-enter the filesystem that
+ * holds its backing file.
  */
 
 #include <kern/block-identity.h>
@@ -23,70 +35,46 @@
 
 #include <uapi/errno.h>
 
+static int identity_get(struct disk *disk, struct block_identity *identity, int *content_error);
+static int identity_compose(struct disk *disk, struct block_identity *identity, int *content_error);
+static int content_error_is_device(int error);
+static int identity_fixed(const struct disk *disk);
 static int read_bytes(struct disk *disk, uint64_t offset, size_t length, uint8_t *output);
 static void partition_identity_fill(struct disk *disk, struct block_identity *identity);
 static int swap_identify(struct disk *disk, struct block_identity *identity);
 static void identity_merge_filesystem(struct block_identity *identity, const struct block_identity *filesystem);
-static void identity_load_cached(const struct disk *disk, struct block_identity *identity);
-static void identity_store_cached(struct disk *disk, const struct block_identity *identity);
+static int identity_load_cached(struct disk *disk, struct block_identity *identity, int *content_error);
+static void identity_store_cached(struct disk *disk, const struct block_identity *identity, int content_error, const struct disk_write_frontier *frontier);
 static int equal_fold(const char *left, const char *right);
 static const char *identity_field(const struct block_identity *identity, unsigned required);
 
 /*
  * Composes the identity of a disk.
  *
- * A disk that carries both a filesystem and a swap header is ambiguous
- * and reported as EEXIST.  A disk with neither and no partition identity
- * is reported as ENOENT.
+ * Contents that cannot be identified leave the partition table's fields
+ * with KERN_BLKID_CONTENT_ERROR; a disk without such fields reports why
+ * instead (EEXIST for both a filesystem and a swap header).  A disk with
+ * no recognized contents and no partition identity is reported as ENOENT.
+ * A failure to read the disk is reported as it is.
  */
 int
 block_identity_get(
 	struct disk *disk,
 	struct block_identity *identity)
 {
-	struct block_identity filesystem;
-	struct block_identity swap;
-	int filesystem_error;
-	int swap_error;
+	int content_error;
+	int error;
 
 	/* Rejects a missing disk or result. */
 	if (disk == NULL || identity == NULL)
 		return EINVAL;
 
-	/* Serves a cached identity. */
-	if (disk->d_identity_valid != 0U) {
-		identity_load_cached(disk, identity);
-		return 0;
-	}
+	/* Serves the cached identity or composes a new one. */
+	error = identity_get(disk, identity, &content_error);
+	if (error != 0)
+		return error;
 
-	/* Starts from the partition identity. */
-	kern_memset(identity, 0, sizeof(*identity));
-	partition_identity_fill(disk, identity);
-
-	/* Probes for a filesystem and for a swap header. */
-	kern_memset(&filesystem, 0, sizeof(filesystem));
-	kern_memset(&swap, 0, sizeof(swap));
-	filesystem_error = filesystem_identify(disk, &filesystem);
-	swap_error = swap_identify(disk, &swap);
-	if (filesystem_error == 0 && swap_error == 0)
-		return EEXIST;
-
-	/* Merges whichever was found, or reports why neither was. */
-	if (filesystem_error == 0)
-		identity_merge_filesystem(identity, &filesystem);
-	else if (swap_error == 0)
-		identity_merge_filesystem(identity, &swap);
-	else if (filesystem_error != EOPNOTSUPP)
-		return filesystem_error;
-	else if (swap_error != EOPNOTSUPP)
-		return swap_error;
-	else if (identity->flags == 0U)
-		return ENOENT;
-
-	/* Caches the composed identity on the disk. */
-	identity_store_cached(disk, identity);
-
-	/* Reports the composed identity. */
+	/* Succeeded: the identity is the disk's as of now. */
 	return 0;
 }
 
@@ -108,6 +96,7 @@ block_identity_resolve(
 	unsigned required;
 	unsigned i;
 	int first_error;
+	int content_error;
 	int error;
 
 	match = NULL;
@@ -157,6 +146,7 @@ block_identity_resolve(
 			continue;
 
 		/* A partition field needs no header read. */
+		content_error = 0;
 		if (required == KERN_BLKID_PARTUUID ||
 		    required == KERN_BLKID_PARTLABEL) {
 			kern_memset(&identity, 0, sizeof(identity));
@@ -166,10 +156,17 @@ block_identity_resolve(
 			else
 				error = ENOENT;
 		} else {
-			error = block_identity_get(candidate, &identity);
+			error = identity_get(candidate, &identity, &content_error);
 		}
 
-		/* Remembers the first real failure and moves on. */
+		/*
+		 * Remembers the first real failure and moves on.  Contents
+		 * that could not be identified count as the failure that
+		 * identifying them gave, though the partition's fields do not
+		 * match a filesystem selector.
+		 */
+		if (error == 0 && content_error != 0)
+			error = content_error;
 		if (error != 0) {
 			if (first_error == 0 &&
 			    error != ENOENT &&
@@ -204,6 +201,163 @@ block_identity_resolve(
 	*result = match;
 
 	/* Reports the matched disk. */
+	return 0;
+}
+
+/*
+ * Serves the cached identity of a disk, or composes and caches a new one.
+ *
+ * *content_error is 0, or why the contents could not be identified.
+ */
+static int
+identity_get(
+	struct disk *disk,
+	struct block_identity *identity,
+	int *content_error)
+{
+	struct disk_write_frontier frontier;
+	int cached;
+	int fixed;
+	int error;
+
+	/* Serves an identity composed since the device was last written. */
+	cached = identity_load_cached(disk, identity, content_error);
+	if (cached)
+		return 0;
+
+	/* Samples the write frontier before any header is read. */
+	disk_write_frontier_sample(disk, &frontier);
+
+	/* Reads the headers and composes the identity. */
+	error = identity_compose(disk, identity, content_error);
+	if (error != 0)
+		return error;
+
+	/*
+	 * Caches it unless a write was in flight while the headers were
+	 * read: such a write could land after the read and leave the
+	 * frontier where it was sampled.  A write admitted later moves the
+	 * frontier past the recorded one.  A disk whose identity is fixed
+	 * caches what it has.
+	 */
+	fixed = identity_fixed(disk);
+	if (frontier.settled || fixed)
+		identity_store_cached(disk, identity, *content_error, &frontier);
+
+	/* Succeeded: the identity is the disk's as of the sample. */
+	return 0;
+}
+
+/* Composes a disk's identity from its partition record and its headers. */
+static int
+identity_compose(
+	struct disk *disk,
+	struct block_identity *identity,
+	int *content_error)
+{
+	struct block_identity filesystem;
+	struct block_identity swap;
+	int filesystem_error;
+	int swap_error;
+	int error;
+	int device;
+
+	*content_error = 0;
+
+	/* Starts from the partition identity. */
+	kern_memset(identity, 0, sizeof(*identity));
+	partition_identity_fill(disk, identity);
+
+	/* Probes for a filesystem and for a swap header. */
+	kern_memset(&filesystem, 0, sizeof(filesystem));
+	kern_memset(&swap, 0, sizeof(swap));
+	filesystem_error = filesystem_identify(disk, &filesystem);
+	swap_error = swap_identify(disk, &swap);
+
+	/* Merges whichever was found, or notes why the contents are unknown. */
+	error = 0;
+	if (filesystem_error == 0 && swap_error == 0) {
+		/* Both headers at once make the contents ambiguous. */
+		error = EEXIST;
+	} else if (filesystem_error == 0) {
+		identity_merge_filesystem(identity, &filesystem);
+	} else if (swap_error == 0) {
+		identity_merge_filesystem(identity, &swap);
+	} else if (filesystem_error != EOPNOTSUPP) {
+		error = filesystem_error;
+	} else if (swap_error != EOPNOTSUPP) {
+		error = swap_error;
+	}
+
+	/* A disk that could not be read reports that, not its table's fields. */
+	device = content_error_is_device(error);
+	if (device)
+		return error;
+
+	/*
+	 * Contents that cannot be identified do not hide the partition
+	 * table's fields; without them the disk has nothing to report.
+	 */
+	if (error != 0) {
+		if (identity->flags == 0U)
+			return error;
+		*content_error = error;
+		identity->flags |= KERN_BLKID_CONTENT_ERROR;
+	}
+
+	/* Refuses a disk with neither contents nor a partition identity. */
+	if (identity->flags == 0U)
+		return ENOENT;
+
+	/* Succeeded: the identity is composed. */
+	return 0;
+}
+
+/*
+ * Tells whether a probe failed to read the disk rather than to make sense
+ * of what it read.  Such a failure says nothing about the contents.
+ */
+static int
+content_error_is_device(
+	int error)
+{
+	/* Picks out the errors of the device and of the kernel's resources. */
+	switch (error) {
+	case EIO:
+	case ENOMEM:
+	case ENXIO:
+	case ESTALE:
+	case EINTR:
+	case EAGAIN:
+	case EBUSY:
+		return 1;
+	default:
+		break;
+	}
+
+	/* Anything else is about the contents, or is no failure at all. */
+	return 0;
+}
+
+/*
+ * Tells whether a disk keeps the identity composed when it was attached.
+ *
+ * A file-backed disk's contents change through its backing file, which
+ * the write frontier does not see, and reading them again could re-enter
+ * the filesystem that holds that file.
+ */
+static int
+identity_fixed(
+	const struct disk *disk)
+{
+	/* Looks for a file-backed disk among the disk and its parents. */
+	while (disk != NULL) {
+		if ((disk->d_flags & DISK_FILE_BACKED) != 0U)
+			return 1;
+		disk = disk->d_parent;
+	}
+
+	/* The disk's identity follows its physical device's writes. */
 	return 0;
 }
 
@@ -375,34 +529,78 @@ identity_merge_filesystem(
 	}
 }
 
-/* Loads the identity cached on a disk. */
-static void
+/*
+ * Loads the identity cached on a disk while it is current.
+ *
+ * Returns 1 with the identity and its content error, or 0 when the cache
+ * is empty or the physical device has been written since it was filled.
+ */
+static int
 identity_load_cached(
-	const struct disk *disk,
-	struct block_identity *identity)
+	struct disk *disk,
+	struct block_identity *identity,
+	int *content_error)
 {
-	kern_memset(identity, 0, sizeof(*identity));
-	identity->flags = disk->d_identity_flags;
-	kern_memcpy(identity->type, disk->d_identity_type, sizeof(identity->type));
-	kern_memcpy(identity->uuid, disk->d_identity_uuid, sizeof(identity->uuid));
-	kern_memcpy(identity->label, disk->d_identity_label, sizeof(identity->label));
-	kern_memcpy(identity->partuuid, disk->d_identity_partuuid, sizeof(identity->partuuid));
-	kern_memcpy(identity->partlabel, disk->d_identity_partlabel, sizeof(identity->partlabel));
+	struct disk_write_frontier frontier;
+	unsigned long irq;
+	int fixed;
+	int current;
+
+	/* Samples the frontier the cache is compared with. */
+	fixed = identity_fixed(disk);
+	disk_write_frontier_sample(disk, &frontier);
+
+	/* Copies the cache out when it was filled at this frontier. */
+	irq = spin_lock_irqsave(&disk->d_lock);
+
+	current = 0;
+	if (disk->d_identity_valid != 0U &&
+	    (fixed ||
+	     (disk->d_identity_writes == frontier.writes &&
+	      disk->d_identity_media_epoch == frontier.media_epoch)))
+		current = 1;
+	if (current) {
+		kern_memset(identity, 0, sizeof(*identity));
+		identity->flags = disk->d_identity_flags;
+		kern_memcpy(identity->type, disk->d_identity_type, sizeof(identity->type));
+		kern_memcpy(identity->uuid, disk->d_identity_uuid, sizeof(identity->uuid));
+		kern_memcpy(identity->label, disk->d_identity_label, sizeof(identity->label));
+		kern_memcpy(identity->partuuid, disk->d_identity_partuuid, sizeof(identity->partuuid));
+		kern_memcpy(identity->partlabel, disk->d_identity_partlabel, sizeof(identity->partlabel));
+		*content_error = disk->d_identity_content_error;
+	}
+
+	spin_unlock_irqrestore(&disk->d_lock, irq);
+
+	/* Reports whether the cache served the identity. */
+	return current;
 }
 
-/* Caches an identity on a disk. */
+/* Caches an identity on a disk with the frontier it was composed at. */
 static void
 identity_store_cached(
 	struct disk *disk,
-	const struct block_identity *identity)
+	const struct block_identity *identity,
+	int content_error,
+	const struct disk_write_frontier *frontier)
 {
+	unsigned long irq;
+
+	/* Replaces the cache as one record, so a reader never sees half of it. */
+	irq = spin_lock_irqsave(&disk->d_lock);
+
 	disk->d_identity_flags = identity->flags;
 	kern_memcpy(disk->d_identity_type, identity->type, sizeof(disk->d_identity_type));
 	kern_memcpy(disk->d_identity_uuid, identity->uuid, sizeof(disk->d_identity_uuid));
 	kern_memcpy(disk->d_identity_label, identity->label, sizeof(disk->d_identity_label));
 	kern_memcpy(disk->d_identity_partuuid, identity->partuuid, sizeof(disk->d_identity_partuuid));
 	kern_memcpy(disk->d_identity_partlabel, identity->partlabel, sizeof(disk->d_identity_partlabel));
+	disk->d_identity_content_error = content_error;
+	disk->d_identity_writes = frontier->writes;
+	disk->d_identity_media_epoch = frontier->media_epoch;
 	disk->d_identity_valid = 1U;
+
+	spin_unlock_irqrestore(&disk->d_lock, irq);
 }
 
 /* Compares two strings ignoring ASCII case. */

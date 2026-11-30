@@ -62,8 +62,10 @@ main(
 		}
 		first += 2;
 	}
-	if (selected_tags == 0)
-		selected_tags = ~0U;
+	if (selected_tags == 0) {
+		selected_tags = KERN_BLKID_TYPE | KERN_BLKID_UUID |
+		    KERN_BLKID_PARTUUID | KERN_BLKID_LABEL | KERN_BLKID_PARTLABEL;
+	}
 
 	if (first >= argc)
 		goto usage;
@@ -122,6 +124,16 @@ identify(
 		fprintf(stderr, "blkid: %s: %s\n", path, strerror(errno));
 		return 1;
 	}
+
+	/*
+	 * Says when the contents could not be identified (a damaged or
+	 * partly overwritten header, or two at once); the partition table's
+	 * fields that follow are still the device's.
+	 */
+	if ((id.flags & KERN_BLKID_CONTENT_ERROR) != 0U)
+		fprintf(stderr, "blkid: %s: the contents could not be identified\n", path);
+
+	/* Prints the requested fields the device has. */
 	if (export_output) {
 		export_value("DEVNAME", path);
 		if (id.flags & selected_tags & KERN_BLKID_TYPE)

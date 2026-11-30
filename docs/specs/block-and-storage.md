@@ -162,7 +162,40 @@ Values escape whitespace, control and non-ASCII bytes, backslash, equals and
 double quote as `\xhh`. `-o full` is the human format. Exit 2: no requested
 identity, an unsupported query or a usage error; 1: I/O failure; 0: success.
 Results of several devices are ORed (so 3 is possible). `TYPE=vfat` does not
-distinguish FAT16 from FAT32.
+distinguish FAT16 from FAT32. When a partition's contents cannot be
+identified, blkid says so on standard error and still prints its PARTUUID and
+PARTLABEL.
+
+#### BLKGETIDENTITY
+
+blkid reads `struct block_identity` from
+[`<uapi/blkid.h>`](../../include/uapi/blkid.h) with the `BLKGETIDENTITY`
+ioctl on the device. `flags` says which fields are present:
+
+| Flag | Field | Source |
+| --- | --- | --- |
+| `KERN_BLKID_TYPE` (0x01) | `type` | filesystem or swap header |
+| `KERN_BLKID_UUID` (0x02) | `uuid` | filesystem or swap header |
+| `KERN_BLKID_LABEL` (0x04) | `label` | filesystem or swap header |
+| `KERN_BLKID_PARTUUID` (0x08) | `partuuid` | partition table |
+| `KERN_BLKID_PARTLABEL` (0x10) | `partlabel` | partition table |
+| `KERN_BLKID_CONTENT_ERROR` (0x20) | none | the contents could not be identified |
+
+The partition table's fields do not depend on the contents. When the
+contents cannot be identified (a damaged or partly overwritten filesystem or
+swap header, for example a FAT that claims more sectors than the partition
+has, or both a filesystem and a swap header), the ioctl still succeeds with
+the table's fields and `KERN_BLKID_CONTENT_ERROR`, and without TYPE, UUID and
+LABEL. A device without table fields fails with the probe's error instead
+(`EINVAL`, `EEXIST`); one with neither fails with `ENOENT`. A failure to read
+the device (`EIO`) is reported as it is. A caller that needs the contents
+checks `KERN_BLKID_TYPE`, never that the ioctl succeeded.
+
+The kernel caches the identity and reads the headers again after any write
+to the physical device, through any of its partitions, the whole disk, the
+buffer cache or a mounted filesystem, so blkid shows a new `mkfs` or `mkswap`
+in the same boot. A file-backed loop disk keeps the identity it had when it
+was attached.
 
 ### stat, df
 

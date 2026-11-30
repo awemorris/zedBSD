@@ -15,6 +15,11 @@ One \fItag\fR\fB=\fR\fIvalue\fR per line.
 .TP
 \fB\-s\fR \fItag\fR
 Show only this tag: \fBTYPE\fR, \fBUUID\fR, \fBPARTUUID\fR, \fBLABEL\fR or \fBPARTLABEL\fR. May be repeated.
+.PP
+When the contents of a partition cannot be identified (a damaged or partly
+overwritten file system or swap header, or both at once), \fBblkid\fR says so
+on standard error and still writes the partition's \fBPARTUUID\fR and
+\fBPARTLABEL\fR, which come from the partition table.
 .SH EXIT STATUS
 0 on success, nonzero if a device could not be identified.
 .SH EXAMPLES

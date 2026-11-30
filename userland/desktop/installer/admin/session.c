@@ -1013,9 +1013,10 @@ session_has_esp(
  * the kernel's identity of a partition also looks into what it holds,
  * and a partition just made holds what the disk had there before, which
  * may look like a damaged filesystem (a FAT larger than the partition, a
- * UFS superblock of another size).  The kernel then gives no identity at
- * all, though the partition is the planned one and is about to be
- * cleared.  When the kernel does give the PARTUUID, it has to be the
+ * UFS superblock of another size).  The kernel then gives the PARTUUID
+ * with KERN_BLKID_CONTENT_ERROR, and gave no identity at all before that
+ * flag existed, though the partition is the planned one and is about to
+ * be cleared.  When the kernel does give the PARTUUID, it has to be the
  * tuple's too.
  *
  * Returns 0 with the partition's description (the phrase is made from

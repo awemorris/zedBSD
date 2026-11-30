@@ -22,6 +22,13 @@
 #define KERN_BLKID_LABEL	0x0004U
 #define KERN_BLKID_PARTUUID	0x0008U
 #define KERN_BLKID_PARTLABEL	0x0010U
+/*
+ * The partition's contents could not be identified: a damaged or partly
+ * overwritten filesystem or swap header, or both at once.  TYPE, UUID and
+ * LABEL are then absent; PARTUUID and PARTLABEL come from the partition
+ * table and do not depend on the contents.
+ */
+#define KERN_BLKID_CONTENT_ERROR	0x0020U
 
 struct block_identity {
 	uint32_t flags;

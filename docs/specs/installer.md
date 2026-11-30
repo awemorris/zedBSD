@@ -262,7 +262,8 @@ match the disk's: the kernel maps a partition at the tuple's range, and the
 disk's table has the tuple's PARTUUID at that range. The check does not depend
 on what the partition holds. A new partition holds what the disk had there
 before, which may look like a damaged filesystem, and `BLKGETIDENTITY` then
-fails; only a PARTUUID the kernel does report must also be the tuple's. Mounts of the disk's partitions are removed before each
+reports only the table's fields with `KERN_BLKID_CONTENT_ERROR`; a PARTUUID
+the kernel reports must also be the tuple's. Mounts of the disk's partitions are removed before each
 child program, and one that cannot be removed fails the step. The
 confirmation phrases of the child programs (`WRITE NAME:REGISTRATION`,
 `FORMAT NAME:REGISTRATION`; see [block-and-storage](block-and-storage.md))
