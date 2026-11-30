@@ -8,11 +8,17 @@
 /*
  * The Welcome of Settings (ws164-p002, plan/ws164/phase001/phase.md
  * section 3): the steps a person takes at the first login of an account --
- * Welcome, Network, Look, Keys, Done -- in Settings' window without its
- * list of pages.  The Network and the Look steps are Settings' own pages
- * (Wi-Fi when the machine has the radio, else Ethernet; Wallpaper and
- * Appearance), whose controls work as they do there; Welcome, Keys and
- * Done are drawn here.  A bar at the foot of the page's pane holds a dot a
+ * Welcome, Display, Network, Look, Languages, Keys, Done -- in Settings'
+ * window without its list of pages.  The Display, Network, Look and
+ * Languages steps are Settings' own pages' cards (the Display page's Scale
+ * card, applied at once; Wi-Fi when the machine has the radio, else
+ * Ethernet; Wallpaper and Appearance; Languages), whose controls work as
+ * they do there; Welcome, Keys and Done are drawn here.  The Display step
+ * stands right after Welcome (the rest is then read at the size chosen) and
+ * is left out when the desktop has no displays to tell or none offers a
+ * choice of scale.  The Welcome step offers "Install to this PC" when the
+ * system runs from its install image (media.c), before the person sets
+ * anything up in a system that is not going to be kept.  A bar at the foot of the page's pane holds a dot a
  * step, Back, and Next (on the last step "Start using" and the system's
  * name); Skip stands at
  * the top right of every step.
@@ -42,14 +48,19 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* The steps (Languages between Look and Keys, ws164 H3). */
+/*
+ * The steps' numbers, as the log and the tests name them: they do not
+ * change when a step is added (Display came after the others, BUG-576), so
+ * the order the steps are shown in is welcome_order's.
+ */
 #define WELCOME_STEP_WELCOME	0
 #define WELCOME_STEP_NETWORK	1
 #define WELCOME_STEP_LOOK	2
 #define WELCOME_STEP_LANGUAGES	3
 #define WELCOME_STEP_KEYS	4
 #define WELCOME_STEP_DONE	5
-#define WELCOME_STEPS		6
+#define WELCOME_STEP_DISPLAY	6
+#define WELCOME_STEPS		7
 
 /* The bar at the foot of the pane: its height, the dots' size and gap, the buttons' inset from its edges. */
 #define WELCOME_BAR		64
@@ -77,8 +88,13 @@
 /* The room kept between the bar's dots or message and its buttons. */
 #define WELCOME_BAR_GAP		12
 
-/* The steps' words for the log and the tests. */
-static const char *const welcome_words[WELCOME_STEPS] = { "welcome", "network", "look", "languages", "keys", "done" };
+/* The steps' words for the log and the tests, by step number. */
+static const char *const welcome_words[WELCOME_STEPS] = { "welcome", "network", "look", "languages", "keys", "done", "display" };
+
+/* The order the steps are shown in (Display right after Welcome); a step that does not apply now is passed over. */
+static const int welcome_order[WELCOME_STEPS] = {
+	WELCOME_STEP_WELCOME, WELCOME_STEP_DISPLAY, WELCOME_STEP_NETWORK, WELCOME_STEP_LOOK, WELCOME_STEP_LANGUAGES, WELCOME_STEP_KEYS, WELCOME_STEP_DONE
+};
 
 /* The Keys step: the desktop's main keys and what they do. */
 static const char *const welcome_keys[][2] = {
@@ -91,6 +107,11 @@ static const char *const welcome_keys[][2] = {
 };
 
 static int welcome_page(const struct se_app *app, int step);
+static int welcome_applies(const struct se_app *app, int step);
+static int welcome_neighbour(const struct se_app *app, int step, int direction);
+static void welcome_go(struct se_app *app, int step);
+static int welcome_display(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width, int skip_width);
+static int welcome_install(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width);
 static int welcome_intro(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width);
 static int welcome_keys_card(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width);
 static int welcome_done(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width);
@@ -146,6 +167,8 @@ se_welcome_draw(
 	switch (app->welcome_step) {
 	case WELCOME_STEP_WELCOME:
 		return welcome_intro(app, canvas, x, top, width - skip_width - 16);
+	case WELCOME_STEP_DISPLAY:
+		return welcome_display(app, canvas, x, top, width, skip_width);
 	case WELCOME_STEP_NETWORK:
 		/* Settings' Wi-Fi page, or the Ethernet page without the radio. */
 		page = &se_pages[app->page];
@@ -202,6 +225,8 @@ se_welcome_bar(
 	int back_width;
 	int left;
 	int right;
+	int steps;
+	int shown;
 	int step;
 	int y;
 
@@ -216,7 +241,7 @@ se_welcome_bar(
 	/* Back, at the left, but on the first step; the room left of the middle starts after it. */
 	button_y = y + (WELCOME_BAR - 32) / 2;
 	left = panel->x + WELCOME_INSET;
-	if (app->welcome_step > WELCOME_STEP_WELCOME) {
+	if (app->welcome_step != WELCOME_STEP_WELCOME) {
 		back_width = se_button_width(app, kl_tr("Back"));
 		(void)se_button_draw(app, canvas, left, button_y, kl_tr("Back"), 0, 1, SE_WELCOME_BACK);
 		left += back_width + WELCOME_BAR_GAP;
@@ -238,17 +263,26 @@ se_welcome_bar(
 		return;
 	}
 
-	/* The dots, in the middle, when they fit between the buttons. */
-	dots_width = WELCOME_STEPS * WELCOME_DOT + (WELCOME_STEPS - 1) * WELCOME_DOT_GAP;
+	/* The dots, one a step that applies now, in the middle, when they fit between the buttons. */
+	steps = 0;
+	for (step = 0; step < WELCOME_STEPS; step++) {
+		if (welcome_applies(app, welcome_order[step]))
+			steps++;
+	}
+	dots_width = steps * WELCOME_DOT + (steps - 1) * WELCOME_DOT_GAP;
 	dots_x = panel->x + (panel->width - dots_width) / 2;
 	if (dots_x < left || dots_x + dots_width > right)
 		return;
+	shown = 0;
 	for (step = 0; step < WELCOME_STEPS; step++) {
+		if (!welcome_applies(app, welcome_order[step]))
+			continue;
 		color = SE_COLOR_TEXT_SECONDARY;
-		if (step == app->welcome_step)
+		if (welcome_order[step] == app->welcome_step)
 			color = SE_COLOR_ACCENT;
-		kl_canvas_circle(canvas, (float)(dots_x + step * (WELCOME_DOT + WELCOME_DOT_GAP) + WELCOME_DOT / 2), (float)(y + WELCOME_BAR / 2),
+		kl_canvas_circle(canvas, (float)(dots_x + shown * (WELCOME_DOT + WELCOME_DOT_GAP) + WELCOME_DOT / 2), (float)(y + WELCOME_BAR / 2),
 				 (float)WELCOME_DOT / 2.0f, color);
+		shown++;
 	}
 }
 
@@ -272,8 +306,15 @@ se_welcome_press(
 	int step;
 
 	/* Only the Welcome's own. */
-	if (index != SE_WELCOME_BACK && index != SE_WELCOME_NEXT && index != SE_WELCOME_SKIP)
+	if (index != SE_WELCOME_BACK && index != SE_WELCOME_NEXT && index != SE_WELCOME_SKIP && index != SE_WELCOME_INSTALL)
 		return 0;
+
+	/* Install to this PC: the main loop starts the installer; the Welcome stays (BUG-576). */
+	if (index == SE_WELCOME_INSTALL) {
+		if (app->install_offered != 0 && app->welcome_step == WELCOME_STEP_WELCOME)
+			app->request = SE_REQUEST_INSTALL;
+		return 1;
+	}
 
 	/* Skip: the Welcome done, the window closed. */
 	if (index == SE_WELCOME_SKIP) {
@@ -287,18 +328,11 @@ se_welcome_press(
 		return 1;
 	}
 
-	/* The step before or after, its page's controls the step's (logged). */
-	step = app->welcome_step + 1;
+	/* The step before or after in the order shown (one that does not apply is passed over), its page's controls the step's (logged). */
+	step = welcome_neighbour(app, app->welcome_step, 1);
 	if (index == SE_WELCOME_BACK)
-		step = app->welcome_step - 1;
-	if (step < 0)
-		step = 0;
-	app->welcome_step = step;
-	app->page = (unsigned)welcome_page(app, step);
-	app->page_scroll = 0;
-	app->logged_count = -1;
-	app->dirty = 1;
-	se_log("WELCOME step=%d name=%s", step, welcome_words[step]);
+		step = welcome_neighbour(app, app->welcome_step, -1);
+	welcome_go(app, step);
 	return 1;
 }
 
@@ -315,7 +349,7 @@ se_welcome_key(
 {
 	/* Alt with the arrows walks the steps. */
 	if ((event->modifiers & SE_MOD_ALT) != 0U) {
-		if (event->key == SE_KEY_LEFT && app->welcome_step > WELCOME_STEP_WELCOME)
+		if (event->key == SE_KEY_LEFT && app->welcome_step != WELCOME_STEP_WELCOME)
 			return se_welcome_press(app, SE_WELCOME_BACK);
 		if (event->key == SE_KEY_RIGHT)
 			return se_welcome_press(app, SE_WELCOME_NEXT);
@@ -363,7 +397,91 @@ se_welcome_files_failed(
 	se_log("WELCOME files-failed error=%d", error);
 }
 
-/* Gives the page whose controls a step's are: Wi-Fi or Ethernet, Appearance (with Wallpaper), Languages, else Home (none). */
+/*
+ * Says, over the bar, that the installer could not be started and where to
+ * find it (BUG-576); the Welcome stays as it was.
+ */
+void
+se_welcome_install_failed(
+	struct se_app *app,
+	int error)
+{
+	/* What went wrong and what to do. */
+	(void)snprintf(app->welcome_message, sizeof(app->welcome_message), "%s (%s)", kl_tr("The installer could not be started. Open it from App Home."), strerror(error));
+	app->dirty = 1;
+}
+
+/* Tells whether a step is shown now: all of them but Display, which needs a display whose scale can be chosen. */
+static int
+welcome_applies(
+	const struct se_app *app,
+	int step)
+{
+	/* Display: only with a choice of scale. */
+	if (step == WELCOME_STEP_DISPLAY)
+		return se_display_scale_choosable(app);
+
+	/* The others always. */
+	return 1;
+}
+
+/*
+ * Finds the step shown before (direction -1) or after (1) a step, passing
+ * over those that do not apply now.  Returns the step itself when there is
+ * none (the first step has none before it, the last none after it).
+ */
+static int
+welcome_neighbour(
+	const struct se_app *app,
+	int step,
+	int direction)
+{
+	int position;
+	int found;
+
+	/* The step's place in the order. */
+	found = 0;
+	for (position = 0; position < WELCOME_STEPS; position++) {
+		if (welcome_order[position] == step)
+			break;
+	}
+
+	/* The next one that applies, in the direction asked. */
+	for (position += direction; position >= 0 && position < WELCOME_STEPS; position += direction) {
+		if (welcome_applies(app, welcome_order[position])) {
+			found = 1;
+			break;
+		}
+	}
+
+	/* None: stay. */
+	if (!found)
+		return step;
+
+	/* Succeeded: the step. */
+	return welcome_order[position];
+}
+
+/* Shows a step: its page's controls the step's, the top of it, and the log line (a message of an earlier step is dropped). */
+static void
+welcome_go(
+	struct se_app *app,
+	int step)
+{
+	/* What went wrong at an earlier step does not follow; what went wrong at the end is kept. */
+	if (!app->welcome_files_failed && !app->welcome_unsaved)
+		app->welcome_message[0] = '\0';
+
+	/* The step and its page. */
+	app->welcome_step = step;
+	app->page = (unsigned)welcome_page(app, step);
+	app->page_scroll = 0;
+	app->logged_count = -1;
+	app->dirty = 1;
+	se_log("WELCOME step=%d name=%s", step, welcome_words[step]);
+}
+
+/* Gives the page whose controls a step's are: Display, Wi-Fi or Ethernet, Appearance (with Wallpaper), Languages, else Home (none). */
 static int
 welcome_page(
 	const struct se_app *app,
@@ -375,6 +493,10 @@ welcome_page(
 			return SE_PAGE_WIFI;
 		return SE_PAGE_ETHERNET;
 	}
+
+	/* The display: the Display page's controls (its Scale card). */
+	if (step == WELCOME_STEP_DISPLAY)
+		return SE_PAGE_DISPLAY;
 
 	/* The look: Appearance's and Wallpaper's controls are look.c's alike. */
 	if (step == WELCOME_STEP_LOOK)
@@ -419,8 +541,71 @@ welcome_intro(
 	bottom = welcome_lines(app, canvas, x, baseline + title.descent + 14, width, kl_tr("Let's set up a few things. You can change each of them later in Settings."),
 			       WELCOME_TEXT, 0, SE_COLOR_TEXT_SECONDARY, WELCOME_SUMMARY_LINES);
 
+	/* "Install to this PC", when the system runs from its install image. */
+	if (app->install_offered != 0)
+		bottom = welcome_install(app, canvas, x, bottom + WELCOME_CARD_GAP, width);
+
 	/* The edge below. */
 	return bottom;
+}
+
+/*
+ * Draws, on the Welcome step, the offer to install the system to this PC:
+ * a line on what it is and the button (BUG-576).  It stands here, not on
+ * the last step, because a person who means to install should not first
+ * set up an image that is not kept.  Returns the edge below.
+ */
+static int
+welcome_install(
+	struct se_app *app,
+	struct kl_canvas *canvas,
+	int x,
+	int top,
+	int width)
+{
+	char words[SE_SUMMARY_TEXT];
+	int bottom;
+
+	/* What the button does, broken into lines when it is longer than the column. */
+	(void)se_named(words, sizeof(words), kl_tr("{1} is running from its install image. You can install it to this PC's disk now, or later from App Home."));
+	bottom = welcome_lines(app, canvas, x, top, width, words, WELCOME_TEXT, 0, SE_COLOR_TEXT_SECONDARY, WELCOME_SUMMARY_LINES);
+
+	/* The button, under it; the installer asks the person's leave in its own dialog. */
+	bottom += 12;
+	(void)se_button_draw(app, canvas, x, bottom, kl_tr("Install to this PC"), 0, 1, SE_WELCOME_INSTALL);
+
+	/* The edge below the button. */
+	return bottom + 32;
+}
+
+/*
+ * Draws the Display step: its header and the Display page's Scale card, the
+ * scale applied at once as on the page.  Returns the edge below.
+ */
+static int
+welcome_display(
+	struct se_app *app,
+	struct kl_canvas *canvas,
+	int x,
+	int top,
+	int width,
+	int skip_width)
+{
+	int y;
+	int below;
+
+	/* The header, then the page's own card of the scales. */
+	y = welcome_header(app, canvas, x, top, width - skip_width - 16, "Choose the size of text",
+			   "Pick the scale that is comfortable to read. It applies at once; Settings > Display changes it later.");
+	below = se_display_scale_draw(app, canvas, x, y + WELCOME_CARD_GAP, width);
+
+	/* The desktop's displays changed while the step was shown: nothing to choose now. */
+	if (below == y + WELCOME_CARD_GAP)
+		return welcome_lines(app, canvas, x, y + WELCOME_CARD_GAP, width, kl_tr("There is no scale to choose now. Press Next to go on."), WELCOME_TEXT, 0,
+				     SE_COLOR_TEXT_SECONDARY, WELCOME_SUMMARY_LINES);
+
+	/* The edge below the card. */
+	return below;
 }
 
 /* Draws the Keys step's card: a row a key; returns the edge below it. */

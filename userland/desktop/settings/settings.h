@@ -1021,7 +1021,8 @@ enum se_request {
 	SE_REQUEST_NONE,
 	SE_REQUEST_CLOSE,
 	SE_REQUEST_MINIMIZE,
-	SE_REQUEST_ZOOM
+	SE_REQUEST_ZOOM,
+	SE_REQUEST_INSTALL
 };
 
 /*
@@ -1487,17 +1488,25 @@ struct se_app {
 	char welcome_message[SE_MESSAGE];
 	int welcome_unsaved;
 	int welcome_files_failed;
+
+	/*
+	 * Whether the Welcome offers "Install to this PC": the installer is
+	 * there and the system runs from its install image (media.c, read
+	 * once at the start; 0 when not).
+	 */
+	int install_offered;
 };
 
 /*
  * The Welcome's controls (ws164-p002), numbered apart from the pages' own
  * so that a step showing a page's controls keeps them: Back, Next, Skip,
- * and About's "Show Welcome again".
+ * About's "Show Welcome again", and the Welcome step's "Install to this PC".
  */
 #define SE_WELCOME_BACK		9000
 #define SE_WELCOME_NEXT		9001
 #define SE_WELCOME_SKIP		9002
 #define SE_ABOUT_WELCOME	9003
+#define SE_WELCOME_INSTALL	9004
 
 /* The room for a summary of the language with the system's name filled in (se_named). */
 #define SE_SUMMARY_TEXT		256
@@ -1589,6 +1598,8 @@ void se_printers_poll(struct se_app *app);
 
 /* The Display page (page-display.c, ws113-p006). */
 int se_display_draw(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width);
+int se_display_scale_choosable(const struct se_app *app);
+int se_display_scale_draw(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width);
 void se_display_press(struct se_app *app, int index);
 void se_display_drag(struct se_app *app, int index, int x, unsigned phase);
 void se_display_poll(struct se_app *app);
@@ -1716,6 +1727,10 @@ int se_welcome_bar_height(void);
 int se_welcome_press(struct se_app *app, int index);
 int se_welcome_key(struct se_app *app, const struct se_event *event);
 void se_welcome_files_failed(struct se_app *app, int error);
+void se_welcome_install_failed(struct se_app *app, int error);
+
+/* Whether the system runs from its install image with the installer in it (media.c). */
+int se_install_offered(void);
 int se_soon_draw(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width);
 
 /* The Users page (page-users.c, ws160-p002). */

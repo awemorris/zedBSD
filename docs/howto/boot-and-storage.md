@@ -188,6 +188,9 @@ downloads, the screens and the helper `installer-helper` exactly.
 
 1. Back up anything on the target disk that you want to keep.
 2. Open **Installer** from App Home (or run `klsudo installer` in a terminal).
+   On a system that runs from a removable disk (the USB drive), the Welcome
+   of the first login also offers **Install to this PC**, which starts the
+   same installer.
    The screen darkens and the desktop asks whether the installer may run as
    the administrator. Check that the request is the installer's, then press
    **Allow**. The installer's title bar shows `Administrator:`; every program
