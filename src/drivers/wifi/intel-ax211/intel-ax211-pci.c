@@ -62,9 +62,12 @@
 /*
  * The DMA address width the AX211 drives: its context information, its
  * transmit and receive queues and the buffers they name all take 64-bit
- * addresses (Linux 7.3 drivers/net/wireless/intel/iwlwifi/pcie,
- * iwl_trans_pcie_alloc, which gives the 64-bit mask to every device of
- * the second generation of its transport).
+ * addresses.
+ *
+ * Values referenced: Linux 7.4-rc5
+ * drivers/net/wireless/intel/iwlwifi/pcie/trans.c (iwl_trans_pcie_alloc
+ * gives a gen2 transport a 64-bit DMA mask) and cfg/ax210.c with
+ * pcie/drv.c (0x51F0 uses iwl_so_long_latency_mac_cfg, which is gen2).
  */
 #define AX211_DMA_BITS 64U
 #define AX211_PCI_PRODUCT 0x51f0U
