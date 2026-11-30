@@ -322,6 +322,12 @@ struct xhci_controller {
 	/* IRQ publishes fatal status; no command can retire DMA after a fault. */
 	uint32_t irq_fault_status;
 	volatile unsigned event_busy;
+	/*
+	 * Whether interrupts were enabled when the holder of event_busy took
+	 * it; written and read only by that holder, which gets them back as
+	 * they were when it gives event_busy up.
+	 */
+	bool event_irq_enabled;
 	volatile unsigned command_event_ready;
 	/*
 	 * The interrupter enable (IMAN.IE) the driver wants: on once the
@@ -1358,22 +1364,46 @@ event_take(
 	return 1;
 }
 
-/* Takes the lock that serializes event handling. */
+/*
+ * Takes the lock that serializes event handling, with interrupts off.
+ *
+ * xhci_irq takes it too, so a thread that held it with interrupts on
+ * could be interrupted by the controller's interrupt on its own CPU, and
+ * the handler would wait for it there forever with interrupts off.  The
+ * interrupts stay off until event_unlock(), which turns them on again
+ * only if they were on here.
+ */
 static void
 event_lock(
 	struct xhci_controller *c)
 {
-	/* Continue while the operation condition remains true. */
+	bool enabled;
+
+	/* Turns the interrupts off before the lock can be held. */
+	enabled = kern_irq_disable();
+
+	/* Waits for the holder on another CPU to give it up. */
 	while (__atomic_exchange_n(&c->event_busy, 1U, __ATOMIC_ACQUIRE))
 		kern_compiler_barrier();
+
+	/* Remembers the interrupt state for the release. */
+	c->event_irq_enabled = enabled;
 }
 
-/* Gives that lock back. */
+/* Gives that lock back, and the interrupts as they were when it was taken. */
 static void
 event_unlock(
 	struct xhci_controller *c)
 {
+	bool enabled;
+
+	/* Reads the state before another CPU can take the lock and change it. */
+	enabled = c->event_irq_enabled;
 	__atomic_store_n(&c->event_busy, 0U, __ATOMIC_RELEASE);
+
+	/* Turns the interrupts on again only if they were on. */
+	if (enabled)
+		kern_irq_enable();
 }
 
 /*
