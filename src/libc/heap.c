@@ -28,34 +28,6 @@
 #define HEAP_FREE 0x46524545U
 #define HEAP_USED 0x55534544U
 
-/*
- * The used bytes of a block held in a thread's cache of small blocks
- * (below).  The block stays HEAP_USED, out of the heap's free list and its
- * neighbours' reach, and only the thread that holds it writes its header;
- * a used count above the capacity, which no block in use has, makes a
- * second free of it an error.
- */
-#define HEAP_CACHED_USED ((size_t)-1)
-
-/*
- * Each thread keeps freed small blocks, by the size class of their
- * capacity (16 bytes apart up to HEAP_CACHE_LARGEST), and hands them out
- * again without the heap's lock: a program of many threads otherwise
- * takes the one lock for every allocation and every free, and the threads
- * wait on each other for most of the time an allocation takes.  A class
- * keeps at most HEAP_CACHE_DEPTH blocks; a fuller one gives half of them
- * back under one hold of the lock, and an empty one takes
- * HEAP_CACHE_REFILL new blocks under one hold.  A thread's blocks go back
- * to the heap when the thread exits.
- */
-#define HEAP_CACHE_LARGEST 512U
-#define HEAP_CACHE_CLASSES (HEAP_CACHE_LARGEST / HEAP_ALIGNMENT)
-#define HEAP_CACHE_DEPTH 32U
-#define HEAP_CACHE_REFILL 8U
-
-/* How many blocks of a power-of-two free list an allocation looks at before it takes the next list. */
-#define HEAP_FIT_LOOKS 16U
-
 struct heap_block {
 	uint32_t magic;
 	uint32_t state;
@@ -67,46 +39,12 @@ struct heap_block {
 	struct heap_block *next_free;
 };
 
-/* One thread's cache of small blocks of the active heap. */
-struct heap_cache {
-	/* The heap generation the blocks belong to; 0 before the first use. */
-	unsigned long generation;
-	/* Each class's blocks, chained through their payloads. */
-	struct heap_block *head[HEAP_CACHE_CLASSES];
-	unsigned count[HEAP_CACHE_CLASSES];
-	/*
-	 * The change in the bytes in use that the thread made without the
-	 * lock, given to the heap's count at the next hold of it.  A cached
-	 * block counts no bytes (its used is HEAP_CACHED_USED).
-	 */
-	long bytes_delta;
-};
-
 static struct heap_allocator default_heap;
 static struct heap_allocator *active_heap = &default_heap;
-
-/*
- * The active heap's generation: a new one each time the active heap is
- * set or reset, so that a thread drops the blocks of a heap that no longer
- * holds them.  Starts at 1, so that a cache's 0 never matches.
- */
-static volatile unsigned long active_generation = 1UL;
-
-/* The calling thread's cache. */
-static _Thread_local struct heap_cache thread_cache;
 
 static int block_in_heap(const struct heap_allocator *heap, const struct heap_block *block);
 static struct heap_block *pointer_block(const struct heap_allocator *heap, void *pointer);
 static int extend_heap(struct heap_allocator *heap, size_t minimum);
-static unsigned free_bin(size_t capacity);
-static struct heap_block *first_free(const struct heap_allocator *heap);
-static struct heap_block *next_free(const struct heap_allocator *heap, const struct heap_block *block);
-static struct heap_block *find_free(struct heap_allocator *heap, size_t capacity);
-static struct heap_cache *cache_for_heap(void);
-static unsigned cache_class(size_t capacity);
-static void *cache_take(size_t size);
-static int cache_put(void *pointer);
-static void cache_return(struct heap_cache *cache, unsigned class_index, unsigned keep);
 
 #ifdef KERN_KERNEL_HEAP_TRACE
 /* Private kernel builds override this hook with a non-allocating ring writer. */
@@ -174,11 +112,9 @@ heap_allocator_trace_validate(const struct heap_allocator *heap)
 		return 0;
 	previous_free = NULL;
 	free_steps = 0;
-	for (free_block = first_free(heap); free_block != NULL;
-	     free_block = next_free(heap, free_block)) {
+	for (free_block = heap->free_list; free_block != NULL;
+	     free_block = free_block->next_free) {
 		int found = 0;
-		if (free_block->previous_free == NULL)
-			previous_free = NULL;
 		if (++free_steps > block_limit || free_steps > free_count)
 			return 0;
 		physical_steps = 0;
@@ -223,141 +159,27 @@ block_payload(struct heap_block *block)
 	return (uint8_t *)block + block_header_size();
 }
 
-/*
- * Returns the list of free blocks a capacity belongs in: one list for each
- * capacity up to HEAP_SMALL_BIN_LARGEST, so that the first block of a list
- * fits any request of its size, then one for each power of two above.
- */
-static unsigned
-free_bin(
-	size_t capacity)
-{
-	unsigned top;
-
-	/* A small capacity has a list of its own. */
-	if (capacity <= HEAP_SMALL_BIN_LARGEST) {
-		if (capacity < HEAP_ALIGNMENT)
-			return 0U;
-		return (unsigned)(capacity / HEAP_ALIGNMENT) - 1U;
-	}
-
-	/* A larger one shares the list of its highest bit (1 KiB to 2 KiB is the first). */
-	top = 63U - (unsigned)__builtin_clzll((unsigned long long)capacity);
-	return HEAP_SMALL_BINS + (top - 10U);
-}
-
 static void
 remove_free(struct heap_allocator *heap, struct heap_block *block)
 {
-	unsigned bin;
-
-	bin = free_bin(block->capacity);
 	if (block->previous_free != NULL)
 		block->previous_free->next_free = block->next_free;
 	else
-		heap->free_bins[bin] = block->next_free;
+		heap->free_list = block->next_free;
 	if (block->next_free != NULL)
 		block->next_free->previous_free = block->previous_free;
 	block->previous_free = NULL;
 	block->next_free = NULL;
-
-	/* An emptied list is marked empty. */
-	if (heap->free_bins[bin] == NULL)
-		heap->free_bin_map[bin / 64U] &= ~((uint64_t)1 << (bin % 64U));
 }
 
 static void
 insert_free(struct heap_allocator *heap, struct heap_block *block)
 {
-	unsigned bin;
-
-	bin = free_bin(block->capacity);
 	block->previous_free = NULL;
-	block->next_free = heap->free_bins[bin];
-	if (heap->free_bins[bin] != NULL)
-		heap->free_bins[bin]->previous_free = block;
-	heap->free_bins[bin] = block;
-	heap->free_bin_map[bin / 64U] |= (uint64_t)1 << (bin % 64U);
-}
-
-/* Returns the first free block of the lowest nonempty list, or NULL. */
-static struct heap_block *
-first_free(
-	const struct heap_allocator *heap)
-{
-	unsigned bin;
-
-	for (bin = 0U; bin < HEAP_FREE_BINS; bin++) {
-		if (heap->free_bins[bin] != NULL)
-			return heap->free_bins[bin];
-	}
-	return NULL;
-}
-
-/* Returns the free block after one, through the lists in order, or NULL. */
-static struct heap_block *
-next_free(
-	const struct heap_allocator *heap,
-	const struct heap_block *block)
-{
-	unsigned bin;
-
-	if (block->next_free != NULL)
-		return block->next_free;
-	for (bin = free_bin(block->capacity) + 1U; bin < HEAP_FREE_BINS; bin++) {
-		if (heap->free_bins[bin] != NULL)
-			return heap->free_bins[bin];
-	}
-	return NULL;
-}
-
-/*
- * Finds a free block with at least a capacity: the first block of the
- * capacity's own list when it is a small one, else the first that fits in
- * its power-of-two list, else the first block of the next nonempty list
- * (every block there is larger).  Returns NULL when none fits.
- */
-static struct heap_block *
-find_free(
-	struct heap_allocator *heap,
-	size_t capacity)
-{
-	struct heap_block *block;
-	unsigned bin;
-	unsigned word;
-	unsigned looked;
-	uint64_t bits;
-
-	/*
-	 * The capacity's own list: its first block for a small capacity, else
-	 * the first that fits among the first few (a power-of-two list may
-	 * hold many blocks too small; the next list is sure to fit).
-	 */
-	bin = free_bin(capacity);
-	looked = 0U;
-	for (block = heap->free_bins[bin]; block != NULL && looked < HEAP_FIT_LOOKS;
-	     block = block->next_free) {
-		if (block->capacity >= capacity)
-			return block;
-		looked++;
-	}
-
-	/* The next nonempty list above it, through the map. */
-	bin++;
-	while (bin < HEAP_FREE_BINS) {
-		word = bin / 64U;
-		bits = heap->free_bin_map[word] & (~(uint64_t)0 << (bin % 64U));
-		if (bits != 0U) {
-			bin = word * 64U + (unsigned)__builtin_ctzll((unsigned long long)bits);
-			if (bin >= HEAP_FREE_BINS)
-				return NULL;
-			return heap->free_bins[bin];
-		}
-		bin = (word + 1U) * 64U;
-	}
-
-	/* No free block is large enough. */
-	return NULL;
+	block->next_free = heap->free_list;
+	if (heap->free_list != NULL)
+		heap->free_list->previous_free = block;
+	heap->free_list = block;
 }
 
 static struct heap_block *
@@ -396,14 +218,7 @@ merge_with_next(struct heap_allocator *heap, struct heap_block *block)
 	if (next == NULL || next->state != HEAP_FREE)
 		return;
 	remove_free(heap, next);
-
-	/* A free block leaves its list while its capacity, and so its list, changes. */
-	if (block->state == HEAP_FREE)
-		remove_free(heap, block);
 	block->capacity += block_header_size() + next->capacity;
-	if (block->state == HEAP_FREE)
-		insert_free(heap, block);
-
 	block->next_physical = next->next_physical;
 	if (block->next_physical != NULL)
 		block->next_physical->previous_physical = block;
@@ -540,7 +355,7 @@ heap_allocator_init(struct heap_allocator *heap, void *base, size_t size)
 	    usable > UINTPTR_MAX - aligned)
 		return;
 	heap->begin = (uint8_t *)aligned;
-	__atomic_store_n(&heap->end, heap->begin + usable, __ATOMIC_RELEASE);
+	heap->end = heap->begin + usable;
 	heap->first = (struct heap_block *)heap->begin;
 	heap->first->magic = HEAP_MAGIC;
 	heap->first->state = HEAP_FREE;
@@ -551,7 +366,7 @@ heap_allocator_init(struct heap_allocator *heap, void *base, size_t size)
 	heap->first->previous_free = NULL;
 	heap->first->next_free = NULL;
 	heap->last = heap->first;
-	insert_free(heap, heap->first);
+	heap->free_list = heap->first;
 }
 
 void
@@ -643,10 +458,8 @@ extend_heap(
 
 	/* A free last block takes the growth into its own capacity. */
 	if (last->state == HEAP_FREE) {
-		remove_free(heap, last);
 		last->capacity += added;
-		insert_free(heap, last);
-		__atomic_store_n(&heap->end, heap->end + added, __ATOMIC_RELEASE);
+		heap->end += added;
 		heap->original_size += added;
 
 		/* The heap grew inside its last block. */
@@ -673,7 +486,7 @@ extend_heap(
 	insert_free(heap, block);
 
 	/* Moves the heap's end past the new block. */
-	__atomic_store_n(&heap->end, heap->end + added, __ATOMIC_RELEASE);
+	heap->end += added;
 	heap->original_size += added;
 
 	/* The heap grew by a block. */
@@ -698,10 +511,15 @@ heap_allocator_alloc(struct heap_allocator *heap, size_t size)
 			heap->largest_failed_allocation = requested;
 		return NULL;
 	}
-	block = find_free(heap, capacity);
+	for (block = heap->free_list; block != NULL; block = block->next_free)
+		if (block->capacity >= capacity)
+			break;
 	if (block == NULL && capacity <= SIZE_MAX - block_header_size() &&
 	    extend_heap(heap, capacity + block_header_size()))
-		block = find_free(heap, capacity);
+		for (block = heap->free_list; block != NULL;
+		     block = block->next_free)
+			if (block->capacity >= capacity)
+				break;
 	if (block == NULL) {
 		if (requested > heap->largest_failed_allocation)
 			heap->largest_failed_allocation = requested;
@@ -746,7 +564,7 @@ heap_allocator_aligned_alloc(struct heap_allocator *heap, size_t alignment,
 		goto fail;
 
 retry:
-	for (block = first_free(heap); block != NULL; block = next_free(heap, block)) {
+	for (block = heap->free_list; block != NULL; block = block->next_free) {
 		uintptr_t first;
 		uintptr_t end;
 		size_t prefix;
@@ -865,8 +683,7 @@ heap_allocator_free(struct heap_allocator *heap, void *pointer)
 	__heap_trace_pointer_walk(pointer, __builtin_return_address(0));
 #endif
 	block = pointer_block(heap, pointer);
-	if (block == NULL || block->state != HEAP_USED ||
-	    block->used > block->capacity) {
+	if (block == NULL || block->state != HEAP_USED) {
 		heap->errors++;
 		return;
 	}
@@ -875,8 +692,8 @@ heap_allocator_free(struct heap_allocator *heap, void *pointer)
 			       KERN_HEAP_FREED);
 	heap->current_bytes -= block->used;
 	block->used = 0;
-	merge_with_next(heap, block);
 	block->state = HEAP_FREE;
+	merge_with_next(heap, block);
 	previous = block->previous_physical;
 	if (previous != NULL && previous->state == HEAP_FREE) {
 		remove_free(heap, previous);
@@ -910,8 +727,7 @@ heap_allocator_realloc(struct heap_allocator *heap, void *pointer, size_t size)
 	if (heap == NULL)
 		return NULL;
 	block = pointer_block(heap, pointer);
-	if (block == NULL || block->state != HEAP_USED ||
-	    block->used > block->capacity) {
+	if (block == NULL || block->state != HEAP_USED) {
 		heap->errors++;
 		return NULL;
 	}
@@ -967,8 +783,6 @@ heap_allocator_usable_size(
 		return 0;
 	if (block->state != HEAP_USED)
 		return 0;
-	if (block->used > block->capacity)
-		return 0;
 
 	/* Succeeded: the bytes asked for. */
 	return block->used;
@@ -1006,7 +820,7 @@ heap_allocator_largest_free(const struct heap_allocator *heap)
 
 	if (heap == NULL)
 		return 0;
-	for (block = first_free(heap); block != NULL; block = next_free(heap, block))
+	for (block = heap->free_list; block != NULL; block = block->next_free)
 		if (block->capacity > largest)
 			largest = block->capacity;
 	return largest;
@@ -1025,12 +839,11 @@ heap_allocator_validate(const struct heap_allocator *heap)
 	size_t span = 0;
 	size_t physical_free_count = 0;
 	size_t list_free_count = 0;
-	size_t cached = 0;
 
 	if (heap == NULL)
 		return 0;
 	if (heap->first == NULL)
-		return heap->begin == NULL && first_free(heap) == NULL;
+		return heap->begin == NULL && heap->free_list == NULL;
 	for (block = heap->first; block != NULL; block = block->next_physical) {
 		if (block->magic != HEAP_MAGIC ||
 		    block->previous_physical != previous ||
@@ -1043,9 +856,7 @@ heap_allocator_validate(const struct heap_allocator *heap)
 		    (size_t)(heap->end - (uint8_t *)block) - block_header_size())
 			return 0;
 		span += block_header_size() + block->capacity;
-		if (block->state == HEAP_USED && block->used == HEAP_CACHED_USED) {
-			cached++;
-		} else if (block->state == HEAP_USED) {
+		if (block->state == HEAP_USED) {
 			if (block->used > block->capacity)
 				return 0;
 			used += block->used;
@@ -1062,28 +873,20 @@ heap_allocator_validate(const struct heap_allocator *heap)
 	if (previous != heap->last)
 		return 0;
 
-	slow = first_free(heap);
-	fast = slow;
-	while (fast != NULL && next_free(heap, fast) != NULL) {
-		slow = next_free(heap, slow);
-		fast = next_free(heap, next_free(heap, fast));
+	slow = heap->free_list;
+	fast = heap->free_list;
+	while (fast != NULL && fast->next_free != NULL) {
+		slow = slow->next_free;
+		fast = fast->next_free->next_free;
 		if (slow == fast)
 			return 0;
 	}
-	for (free_block = first_free(heap); free_block != NULL;
-	     free_block = next_free(heap, free_block)) {
+	for (free_block = heap->free_list; free_block != NULL;
+	     free_block = free_block->next_free) {
 		int found = 0;
-		/* A list's first block is the list's head; each other block follows the one before it. */
-		if (free_block->previous_free == NULL) {
-			if (heap->free_bins[free_bin(free_block->capacity)] != free_block)
-				return 0;
-			previous_free = NULL;
-		}
 		if (free_block->magic != HEAP_MAGIC ||
 		    free_block->state != HEAP_FREE ||
-		    free_block->previous_free != previous_free ||
-		    free_bin(free_block->capacity) != free_bin(previous_free != NULL ?
-		    previous_free->capacity : free_block->capacity))
+		    free_block->previous_free != previous_free)
 			return 0;
 		for (block = heap->first; block != NULL;
 		     block = block->next_physical)
@@ -1096,12 +899,8 @@ heap_allocator_validate(const struct heap_allocator *heap)
 		if (list_free_count > physical_free_count)
 			return 0;
 	}
-	/*
-	 * The count of bytes in use is exact once every thread gave its change
-	 * to the heap; a thread with cached blocks may not have yet.
-	 */
 	return heap->begin + span == heap->end &&
-		(cached != 0 || used == heap->current_bytes) &&
+		used == heap->current_bytes &&
 		list_free_count == physical_free_count;
 }
 
@@ -1111,7 +910,6 @@ heap_active_set(struct heap_allocator *heap)
 	struct heap_allocator *previous = active_heap;
 
 	active_heap = heap != NULL ? heap : &default_heap;
-	active_generation++;
 	return previous;
 }
 
@@ -1124,13 +922,8 @@ heap_active_get(void)
 void heap_active_init(void *base, size_t size)
 {
 	heap_allocator_init(active_heap, base, size);
-	active_generation++;
 }
-void heap_active_reset(void)
-{
-	heap_allocator_reset(active_heap);
-	active_generation++;
-}
+void heap_active_reset(void) { heap_allocator_reset(active_heap); }
 void heap_active_set_failure_after(size_t n)
 {
 	heap_allocator_set_failure_after(active_heap, n);
@@ -1142,12 +935,6 @@ void heap_active_set_observer(heap_observer_fn observer, void *context)
 void *heap_alloc_active(size_t size)
 {
 	void *result;
-
-	/* A small block from the thread's cache, without the lock. */
-	result = cache_take(size);
-	if (result != NULL)
-		return result;
-
 	__libc_heap_lock();
 	result = heap_allocator_alloc(active_heap, size);
 	__libc_heap_unlock();
@@ -1164,16 +951,6 @@ void *heap_aligned_alloc_active(size_t alignment, size_t size)
 void *heap_calloc_active(size_t count, size_t size)
 {
 	void *result;
-
-	/* A small block from the thread's cache, cleared, without the lock. */
-	if (count != 0 && size <= HEAP_CACHE_LARGEST / count) {
-		result = cache_take(count * size);
-		if (result != NULL) {
-			memset(result, 0, count * size);
-			return result;
-		}
-	}
-
 	__libc_heap_lock();
 	result = heap_allocator_calloc(active_heap, count, size);
 	__libc_heap_unlock();
@@ -1209,10 +986,6 @@ heap_usable_size_active(
 
 void heap_free_active(void *pointer)
 {
-	/* A small block goes to the thread's cache, without the lock. */
-	if (cache_put(pointer))
-		return;
-
 	__libc_heap_lock();
 	heap_allocator_free(active_heap, pointer);
 	__libc_heap_unlock();
@@ -1288,261 +1061,4 @@ void
 free(void *pointer)
 {
 	heap_free_active(pointer);
-}
-
-/*
- * Gives the calling thread's cached blocks back to the heap, as the thread
- * exits (pthread_exit).
- */
-void
-__libc_heap_thread_exit(
-	void)
-{
-	struct heap_cache *cache;
-	unsigned class_index;
-
-	/* A cache of another heap holds nothing that heap still has. */
-	cache = &thread_cache;
-	if (cache->generation != active_generation)
-		return;
-
-	/* Every class gives all its blocks back. */
-	for (class_index = 0U; class_index < HEAP_CACHE_CLASSES; class_index++) {
-		if (cache->count[class_index] != 0U)
-			cache_return(cache, class_index, 0U);
-	}
-}
-
-/*
- * Returns the calling thread's cache when the active heap may be served from
- * one, or NULL.
- *
- * A heap that is observed or set to fail after some allocations (tests)
- * sees every allocation itself.  A cache filled from an earlier heap, or
- * from this one before it was reset, starts empty again: its blocks are no
- * longer the heap's to give.
- */
-static struct heap_cache *
-cache_for_heap(
-	void)
-{
-	struct heap_allocator *heap;
-	struct heap_cache *cache;
-	unsigned long generation;
-
-	/* Refuses a heap that is not set up or that tests watch. */
-	heap = active_heap;
-	if (heap->begin == NULL)
-		return NULL;
-	if (heap->observer != NULL)
-		return NULL;
-	if (heap->fail_after != SIZE_MAX)
-		return NULL;
-
-	/* Starts the cache over for a heap it was not filled from. */
-	cache = &thread_cache;
-	generation = active_generation;
-	if (cache->generation != generation) {
-		memset(cache, 0, sizeof(*cache));
-		cache->generation = generation;
-	}
-
-	/* The cache serves this heap. */
-	return cache;
-}
-
-/*
- * Returns the cache class of a block capacity, or HEAP_CACHE_CLASSES for
- * one that no class holds.
- */
-static unsigned
-cache_class(
-	size_t capacity)
-{
-	/* Refuses a capacity that is not a small multiple of the alignment. */
-	if (capacity == 0U)
-		return HEAP_CACHE_CLASSES;
-	if (capacity > HEAP_CACHE_LARGEST)
-		return HEAP_CACHE_CLASSES;
-	if (capacity % HEAP_ALIGNMENT != 0U)
-		return HEAP_CACHE_CLASSES;
-
-	/* The class of that many alignment units. */
-	return (unsigned)(capacity / HEAP_ALIGNMENT) - 1U;
-}
-
-/*
- * Hands out a small block from the calling thread's cache, filling an empty
- * class from the heap under one hold of the lock.  Returns NULL for a size
- * the cache does not serve or when the heap has no block; the caller then
- * takes the heap's own path.
- */
-static void *
-cache_take(
-	size_t size)
-{
-	struct heap_allocator *heap;
-	struct heap_cache *cache;
-	struct heap_block *block;
-	unsigned class_index;
-	unsigned filled;
-	size_t capacity;
-	void *payload;
-	void *result;
-
-	/* Serves small sizes of a heap a cache may serve. */
-	if (size > HEAP_CACHE_LARGEST)
-		return NULL;
-	cache = cache_for_heap();
-	if (cache == NULL)
-		return NULL;
-	if (size == 0U)
-		size = 1U;
-	capacity = aligned_size(size);
-	class_index = cache_class(capacity);
-	if (class_index >= HEAP_CACHE_CLASSES)
-		return NULL;
-
-	/* An empty class takes new blocks of its capacity under one hold of the lock; the first is the answer. */
-	result = NULL;
-	if (cache->head[class_index] == NULL) {
-		heap = active_heap;
-		__libc_heap_lock();
-		for (filled = 0U; filled < HEAP_CACHE_REFILL; filled++) {
-			payload = heap_allocator_alloc(heap, capacity);
-			if (payload == NULL)
-				break;
-			block = (struct heap_block *)((uint8_t *)payload - block_header_size());
-
-			/* The first block is handed out, whatever room it has past the size. */
-			if (result == NULL) {
-				result = payload;
-				cache->bytes_delta += (long)size - (long)block->used;
-				block->used = size;
-				continue;
-			}
-
-			/* A block with more room than the class goes back. */
-			if (block->capacity != capacity) {
-				heap_allocator_free(heap, payload);
-				continue;
-			}
-
-			/* The others wait in the class, counting no bytes. */
-			cache->bytes_delta -= (long)block->used;
-			block->used = HEAP_CACHED_USED;
-			*(struct heap_block **)payload = cache->head[class_index];
-			cache->head[class_index] = block;
-			cache->count[class_index]++;
-		}
-		heap->current_bytes += (size_t)cache->bytes_delta;
-		cache->bytes_delta = 0;
-		__libc_heap_unlock();
-		return result;
-	}
-
-	/* Otherwise the class's first block, in use again. */
-	block = cache->head[class_index];
-	payload = block_payload(block);
-	cache->head[class_index] = *(struct heap_block **)payload;
-	cache->count[class_index]--;
-	block->used = size;
-	cache->bytes_delta += (long)size;
-	return payload;
-}
-
-/*
- * Keeps a freed small block in the calling thread's cache.  Returns 1 when
- * the pointer needs nothing more (it is cached, or NULL), 0 when the caller
- * frees it under the lock: a block of another size, or one whose header
- * does not show a block in use (the heap's own path then judges it, and
- * counts the error).
- */
-static int
-cache_put(
-	void *pointer)
-{
-	struct heap_allocator *heap;
-	struct heap_cache *cache;
-	struct heap_block *block;
-	unsigned class_index;
-	uint8_t *bytes;
-
-	/* Nothing to free. */
-	if (pointer == NULL)
-		return 1;
-
-	/* Refuses a heap a cache may not serve. */
-	cache = cache_for_heap();
-	if (cache == NULL)
-		return 0;
-
-	/* Refuses a pointer that cannot follow a header inside the heap. */
-	heap = active_heap;
-	bytes = pointer;
-	if (bytes < heap->begin + block_header_size())
-		return 0;
-	if (bytes >= __atomic_load_n(&heap->end, __ATOMIC_ACQUIRE))
-		return 0;
-	if ((uintptr_t)bytes % HEAP_ALIGNMENT != 0U)
-		return 0;
-
-	/*
-	 * Refuses a header that is not a small block in use (a cached one has
-	 * more used bytes than room, and the heap's free counts the error).
-	 */
-	block = (struct heap_block *)(bytes - block_header_size());
-	if (block->magic != HEAP_MAGIC)
-		return 0;
-	if (block->state != HEAP_USED)
-		return 0;
-	if (block->used > block->capacity)
-		return 0;
-	class_index = cache_class(block->capacity);
-	if (class_index >= HEAP_CACHE_CLASSES)
-		return 0;
-
-	/* A full class gives half its blocks back first. */
-	if (cache->count[class_index] >= HEAP_CACHE_DEPTH)
-		cache_return(cache, class_index, HEAP_CACHE_DEPTH / 2U);
-
-	/* The block waits in its class, counting no bytes. */
-	cache->bytes_delta -= (long)block->used;
-	block->used = HEAP_CACHED_USED;
-	*(struct heap_block **)pointer = cache->head[class_index];
-	cache->head[class_index] = block;
-	cache->count[class_index]++;
-	return 1;
-}
-
-/*
- * Gives a class's blocks back to the heap under one hold of the lock until
- * keep of them are left.
- */
-static void
-cache_return(
-	struct heap_cache *cache,
-	unsigned class_index,
-	unsigned keep)
-{
-	struct heap_allocator *heap;
-	struct heap_block *block;
-	void *payload;
-
-	/* Gives the heap the thread's change in the bytes in use, then frees blocks from the front of the class. */
-	heap = active_heap;
-	__libc_heap_lock();
-	heap->current_bytes += (size_t)cache->bytes_delta;
-	cache->bytes_delta = 0;
-	while (cache->count[class_index] > keep) {
-		block = cache->head[class_index];
-		payload = block_payload(block);
-		cache->head[class_index] = *(struct heap_block **)payload;
-		cache->count[class_index]--;
-
-		/* In use with no bytes for the moment, so that the heap's free takes it. */
-		block->used = 0U;
-		heap_allocator_free(heap, payload);
-	}
-	__libc_heap_unlock();
 }
