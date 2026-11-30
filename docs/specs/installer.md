@@ -1,0 +1,372 @@
+# Installer, installer-helper and efiboot
+
+Status: specification
+
+The installer puts a published zedBSD release on a disk of an amd64 PC that
+was started through UEFI with ACPI. This document defines how it gets
+privilege, which release it downloads and how it is laid out, what the
+privileged helper accepts, the layout of an installed system, and `efiboot`.
+The procedure is in the
+[installation how-to](../howto/boot-and-storage.md#install-zedbsd-with-the-installer).
+
+| Part | Source |
+| --- | --- |
+| Installer (Keiland application) and its admin action | [`userland/desktop/installer/`](../../userland/desktop/installer/) |
+| `installer-helper` | [`userland/desktop/installer/admin/`](../../userland/desktop/installer/admin/) |
+| Units and index | [`mk/tools/installer-units.py`](../../mk/tools/installer-units.py) |
+| `efiboot` | [`userland/base/efiboot/`](../../userland/base/efiboot/) |
+
+## 1. Privilege
+
+The installer is in the ordinary image and writes disks, so it runs as root
+through the desktop's elevation (`klsudo`), never through a set-user-ID
+program.
+
+- The App Home entry runs `klsudo -n installer`. The installer, started as
+  anyone but root, starts itself again that way.
+- `/etc/keiland/admin.d/installer` is the admin action: program
+  `/bin/installer`, `display wayland` (the compositor lends its connection and
+  the title bar shows `Administrator:`), `wheel consent`, `others refuse`. A
+  member of `wheel` allows it in the compositor's dialog; anyone else is
+  refused.
+- As root, the installer starts `/usr/libexec/installer-helper` (mode 0500,
+  owner root) as a child for every disk read and write and for the download.
+  A separate process keeps the window responsive.
+
+## 2. The release
+
+### 2.1 Source
+
+The helper asks GitHub's REST API
+(`https://api.github.com/repos/awemorris/zedBSD/releases?per_page=100`) with
+`fetch` and offers each release that is not a draft and not a pre-release
+(nightly builds are pre-releases), has a tag of letters, digits and `.`, `_`,
+`-`, `+`, and carries the asset `zedbsd-system-x86_64.tar` whose `digest` is
+`sha256:` plus 64 hex digits, whose `browser_download_url` is https and whose
+size is under 64 GiB. The newest is chosen first. The download is compared
+with the asset's size and with the SHA-256 GitHub computed at upload; nothing
+of it is read before that. No digest is built into a program.
+
+`/etc/installer-helper.conf` (owner root, not group- or world-writable)
+replaces defaults, one setting per line: `api` (the https address), `asset`
+(the asset name) and `ca-file` (a CA file trusted in addition to
+`/etc/ssl/cert.pem`).
+
+### 2.2 The system tarball
+
+The asset is an uncompressed ustar archive:
+
+```text
+index                  the index (2.4)
+boot/BOOTX64.EFI       the loader, for the target's ESP
+boot/vmunix            the kernel, for /boot/vmunix of the target
+boot/logo.ppm          the logo, for /boot/logo.ppm of the target
+units/NAME.tar.gz      one per unit, e.g. base.tar.gz, lang-clang.tar.gz
+```
+
+Only regular files and directories with relative paths and no `.` or `..`
+component are accepted. `mk/tools/installer-units.py` builds the index, the
+boot files and the units from a root tree. The helper keeps the tarball at
+`/run/installer-helper/system.tar` (in memory), reads members in place, and
+copies the index to `/run/installer-helper/index`.
+
+### 2.3 Units
+
+A unit is a deflate-compressed (gzip) ustar archive of regular files,
+directories and symbolic links with relative paths and no `..` component.
+Archive owners are ignored: everything is created as 0:0. Modes are normalized
+at build time (group and other write removed unless the package registers an
+explicit mode); a set-user-ID or set-group-ID entry must be listed in the
+index. The installer and `installer-helper` are in no unit and are never
+installed.
+
+### 2.4 Index
+
+One record per line, TAB-separated; an empty list is `-`.
+
+| Record | Fields |
+| --- | --- |
+| `format` | `1` |
+| `unit` | NAME, LABEL, GROUP (`base`, `desktop`, `firmware`, `package`), VERSION, TAR-BYTES, BYTES (unpacked), ENTRIES, SHA-256, DEPENDENCIES (space-separated unit names) |
+| `boot` | NAME, PLACE, BYTES, SHA-256 |
+| `setid` | UNIT, PATH, MODE |
+| `license` | UNIT, PACKAGE, PATH of the licence text in its unit |
+| `item` | ID, PARENT, DEFAULT (`required`, `on`, `off`), LABEL, UNITS |
+
+Dependencies come from the packages' requirements; one on a package inside the
+base or desktop unit becomes one on that unit; cycles are refused by the
+build. `item` records are the choices of the Install page. After the download
+is checked, the helper takes each licence out of its (SHA-256-checked) unit
+into `/run/installer-helper/licenses/N`, N being its place among the `license`
+records, and the installer shows those licences. A path that is not absolute
+or contains `.` or `..`, an entry that is not a regular file, a unit not in the
+index, or more than 32 licences makes the system refused.
+
+The items of the x86_64 release: Base System (`base`: kernel, loader, base
+programs and libraries, `/usr/include`; required), Keiland Desktop (`desktop`;
+on), Firmware (`firmware`: `/lib/firmware` and its licences; on), OpenSSH, OpenSSL
+and CA certificates, and Fonts (on), and Clang, GTK4, libavcodec, curl,
+Python and every other package, one item each (off). A package installs its
+headers, `.pc` files and development links with its libraries.
+
+## 3. The installer screens
+
+The installer reads and writes nothing on a disk itself; everything goes
+through the helper. Each screen's Next is refused as follows.
+
+| Screen | Purpose | Next is refused when |
+| --- | --- | --- |
+| Welcome | what it does, backup warning, network probe | the probe failed, or the machine was not started through UEFI |
+| Release | the releases of 2.1; download progress | the list is being read, failed or empty; none is chosen; a download is running (Next downloads the chosen release and continues once it is checked) |
+| Disk | one disk; others greyed with the reason | none chosen |
+| Partitions | use the whole disk, or choose partitions | nothing chosen |
+| Edit | delete and create, written at once | the disk has no sufficient ESP |
+| Root | the UFS root partition | none chosen, or too small |
+| Swap | a swap partition, or none (a swap file) | the partition is under 64 MiB |
+| Install | items and firmware licences | the root is too small, or Firmware is on without accepting its licences |
+| User | name, display name, passwords, automatic login, hostname | a field breaks its rule |
+| Confirm | the whole plan | with the whole disk, the erase box is not ticked |
+| Progress, Failure, Finished | steps and bytes; the failing step and what the target now holds (Start over or Close); how to start the installed system | |
+
+Rules the screens apply (the helper checks them again, section 4.3):
+
+- **Disks offered.** Not in use by the running system (any mount source, boot
+  slot, `/boot/efi`, active swap or loop backing file, traced to its disk), not
+  read-only, not file-backed, and at least the size of the smallest
+  installation.
+- **Choose partitions** is refused on a disk that is not GPT, whose GPT
+  `diskpart` cannot edit, that has 16 used entries, that has `/zedbsd.cfg` at
+  the root of any FAT on it (another zedBSD; a FAT that cannot be mounted
+  read-only counts as having one), or that has no sufficient ESP.
+- **Sufficient ESP.** FAT16 or FAT32 with a non-zero serial, free space of
+  at least the boot files plus 16 MiB, and neither `zedbsd.cfg` nor
+  `\EFI\ZEDBSD\BOOTX64.EFI` already there. A new ESP is 512 MiB. The first
+  sufficient ESP by slot is used.
+- **Create** puts a partition of the given size (default: the largest free
+  space) in the first free range that holds it, aligned to 1 MiB, typed
+  `zedBSD-unassigned`, unnamed, and zeroes its first and last MiB. Without an
+  ESP it also creates a 512 MiB ESP before it, in one table write, and
+  formats it; if that fails, the new entries are removed in one write. A write
+  is refused while a partition of the disk is mounted or the kernel cannot
+  reload the table. After any write the screens show the table read back, and
+  earlier Root, Swap and Confirm choices are cleared.
+- **Root size.** At least 1.1 times the unpacked size of the chosen units,
+  plus the swap file, plus 1 GiB, and enough inodes for 1.2 times their file
+  count, as `mkfs -t ufs --profile=native --check-size` reports.
+- **Whole disk.** A 512 MiB ESP, a swap partition equal to the memory size
+  between 1 GiB and 8 GiB (1 GiB on a disk under 32 GiB), the UFS root on the
+  rest.
+- **User.** Login name: a lower-case letter followed by lower-case letters,
+  digits, `-` and `_`, at most 32 bytes, not `root` or a system account;
+  display name at most 64 bytes; passwords non-empty and repeated; hostname
+  of lower-case letters, digits and `-`, at most 63 bytes. Automatic login can
+  always be chosen.
+
+Text is translated through the `installer` domain and follows the desktop's
+language.
+
+## 4. installer-helper
+
+### 4.1 Program
+
+```text
+/usr/libexec/installer-helper probe
+/usr/libexec/installer-helper releases
+/usr/libexec/installer-helper download TAG
+/usr/libexec/installer-helper session
+```
+
+Mode 0500, owner root, not set-user-ID. At start it requires real and
+effective uid 0; becomes root wholly (`setresuid`, `setresgid`, a new session),
+clears the environment, closes other descriptors and resets umask and limits;
+ignores SIGPIPE, SIGHUP, SIGINT and SIGTERM so nothing sent to the installer's
+process group stops it half-way; and takes `/run/installer-helper/lock`
+(directory mode 0700, made without following links). A second helper is refused
+while one holds the lock. It asks no password. Requests are logged to syslog
+(`auth`) without passwords.
+
+Exit status: 0 done, 1 failure, 2 usage, 3 refused (not root), 4 busy (lock
+held).
+
+### 4.2 releases, download, probe
+
+`releases` prints one `RELEASE TAG DATE BYTES` line per release offered,
+newest first, then `end` (DATE is ISO 8601 or `-`). `download TAG` reports
+`STEP N 3 NAME` (`release`, `download`, `check`), `BYTES DONE TOTAL`, then
+`DONE` or `FAIL STEP ERRNO TEXT` (`EBADMSG`: the file does not match the
+release's SHA-256). A failed or stopped download leaves nothing behind. A
+session started before a download can edit partitions but cannot install.
+
+`probe` reads and changes nothing. It prints TAB-separated records ended by
+`end`; an empty field is `-`, and TABs and control characters in names and
+labels become `?`:
+
+```text
+firmware uefi|other
+memory   BYTES
+disk     NAME REGISTRATION KIND SECTOR-BYTES SECTORS FLAGS LIVE TABLE RESTRICTIONS ENTRIES DIGEST
+part     DISK SLOT START SECTORS TYPE PARTUUID ATTRIBUTES DEVICE FSTYPE FSUUID MOUNTED SWAP NAME FSLABEL
+fat      DISK SLOT FREE-BYTES CFG BOOT-LOADER ZEDBSD-LOADER
+end
+```
+
+`firmware` is `uefi` when `kern.boot.firmware_partition` names a partition
+([kernel boot parameters](kernel-boot-parameters.md#10-retained-boot-source-identity)).
+KIND is `nvme`, `removable` or `fixed`; LIVE is 1 for a disk the running
+system uses; TABLE is `gpt`, `mbr` or `none`; DIGEST is the SHA-256 of the
+table as read, which later write requests quote back. For each FAT, CFG and
+the loader fields are `yes`, `no` or `unknown`; the FAT is mounted read-only
+under `/run/installer-helper/probe` to look, and one that cannot be mounted
+is `unknown`.
+
+### 4.3 session
+
+The session reads one request per line from standard input (tokens separated
+by one space) until `cancel` or end of input, and answers on standard output.
+A request is at most 16384 bytes.
+
+```text
+probe
+cancel
+edit delete DISK part TUPLE
+edit create DISK new START COUNT
+edit create-with-esp DISK esp START COUNT new START COUNT
+install DISK LAYOUT units N NAME... user FIELD fullname FIELD
+        password FIELD root-password FIELD autologin yes|no hostname FIELD
+```
+
+- DISK is `disk REGISTRATION NAME SECTOR-BYTES SECTORS DIGEST`, the disk as
+  the screen showed it.
+- LAYOUT is `whole ESP-BYTES SWAP-BYTES` (no swap partition when SWAP-BYTES is
+  0) or `chosen esp TUPLE root TUPLE swap TUPLE|none`.
+- TUPLE is `REGISTRATION:START:SECTORS:PARTUUID`. A slot number or device
+  name is never enough, because a delete and an add can reuse them for another
+  range.
+- FIELD, any text a person typed, is `LENGTH:BYTES`: a decimal byte count, a
+  colon, then exactly that many bytes.
+
+The first writing request binds the session to its disk; a request about
+another disk is refused. Answers, one per line: `STEP N TOTAL NAME`, `BYTES
+DONE TOTAL`, `UNIT NAME`, `STATE TEXT` (what the disk holds now, such as
+`table written`, `formatted`, `reload-failed`, `swap file`), `DONE`, and `FAIL
+STEP ERRNO TEXT`. `cancel` or end of input is taken at the end of a step or
+between files of a unit; a table write or a format is never left half done.
+
+Before writing, every request is checked again against the disk as it is now:
+registration, size and table digest match what the screen showed; the disk is
+not one the running system uses; partitions neither overlap nor leave the disk;
+untouched entries are unchanged; every tuple is in the current table; and the
+units are in the downloaded index. Before each zeroing, `mkfs` and `mkswap`,
+the partition device is checked to be that tuple and the kernel's table to
+match the disk's. Mounts of the disk's partitions are removed before each
+child program, and one that cannot be removed fails the step. The
+confirmation phrases of the child programs (`WRITE NAME:REGISTRATION`,
+`FORMAT NAME:REGISTRATION`; see [block-and-storage](block-and-storage.md))
+are built from the identity just read, not from a child's output.
+
+### 4.4 Install steps
+
+| # | Step | Work |
+| --- | --- | --- |
+| 1 | `check` | check the plan against the disk |
+| 2 | `claim` | unmount the disk's partitions |
+| 3 | `table` | whole disk: `diskpart init` with a new random disk GUID and PARTUUIDs. Chosen layout: `diskpart batch` sets the root's and swap's type, name and a new PARTUUID, and clears their attributes |
+| 4 | `format` | zero each new partition's first and last MiB; `mkfs -t fat32` a new ESP, `mkfs -t ufs --profile=native` the root, `mkswap` the swap partition and read its header back |
+| 5 | `mount` | mount the root on `/run/installer-helper/target`, `nosuid`, `nodev` |
+| 6 | `unpack` | each unit in dependency order, its SHA-256 checked on the descriptor it is read from; files created component by component without following symbolic links; then the kernel and logo into `/boot`, checked against the index |
+| 7 | `settings` | accounts, hostname, swap file, sshd, records |
+| 8 | `sync` | unmount and synchronize the root |
+| 9 | `esp` | mount the ESP, write the loader, then `zedbsd.cfg` under a temporary name and rename it |
+| 10 | `finish` | unmount the ESP; write the boot entry (section 6) |
+
+A failure stops at its step with nothing left mounted and nothing rolled back.
+Because `zedbsd.cfg` is written last, a target whose `esp` step did not finish
+has no configuration and does not boot.
+
+The `settings` step:
+
+- replaces the image's default user (uid 1000) with the chosen user (renaming
+  its group, gid 1000, its membership of `wheel` and `network`, and the owner of
+  its home), sets the user's and root's passwords, and leaves no fixed password
+  hash of the image;
+- writes `/etc/keiland/autologin` (the name, or empty) and sets `hostname` in
+  `/etc/rc.conf`;
+- without a swap partition, writes a zero-filled `/swapfile` of
+  min(memory, 2 GiB - 4 KiB), formats it with `mkswap`, and tries `swapon` and
+  `swapoff` on it with a 30-second limit. When the kernel accepts it,
+  `/etc/fstab` gets `/swapfile none swap sw 0 0`; otherwise the file is removed
+  and the system has no swap (`STATE swap none`). If `swapoff` fails, the
+  installation stops, because the running system is using the target;
+- with OpenSSH, makes every non-comment `PermitRootLogin` line of
+  `sshd_config` read `PermitRootLogin no`;
+- records the units and versions in `/var/db/installer/units` and each unit's
+  files in `/var/db/installer/UNIT.files`.
+
+Settings of the running system are not copied to the target.
+
+## 5. The installed system
+
+| Partition | Type GUID | Name |
+| --- | --- | --- |
+| ESP | `C12A7328-F81F-11D2-BA4B-00A0C93EC93B` | `EFI System` |
+| root (UFS) | `516E7CB6-6ECF-11D6-8FF8-00022D09712B` | `zedBSD installed root` |
+| swap | `516E7CB5-6ECF-11D6-8FF8-00022D09712B` | `zedBSD installed swap` |
+| made on the Edit screen, not yet used | `7EF6A3E2-F243-445D-B77A-C37CA9605418` (`zedBSD-unassigned`, [`<uapi/gpt-type.h>`](../../include/uapi/gpt-type.h)) | none |
+
+The names differ from the ordinary image's, and the configuration selects by
+PARTUUID, so neither makes the other's selection ambiguous.
+
+The loader is written to `\EFI\BOOT\BOOTX64.EFI`, or to
+`\EFI\ZEDBSD\BOOTX64.EFI` when the former exists (an existing loader is never
+overwritten). The ESP's root holds `zedbsd.cfg`:
+
+```text
+kernel=rootpart:/boot/vmunix
+rootpart=PARTUUID=ROOT
+swap0=PARTUUID=SWAP          (only with a swap partition)
+logo=rootpart:/boot/logo.ppm
+login=graphical              (only when the desktop is installed)
+kmsg=quiet
+```
+
+There is no `boot0=`: the loader adds `boot0=UUID=` from the ESP's random
+volume serial. The kernel and logo are in the root's `/boot`, which the loader
+reads from UFS
+([kernel boot parameters](kernel-boot-parameters.md#9-loader-configuration-and-handoff)).
+Replacing the kernel of an installed system is described in the
+[how-to](../howto/boot-and-storage.md#replacing-the-kernel-of-an-installed-system).
+
+## 6. efiboot
+
+`efiboot` edits the UEFI boot variables `Boot####` and `BootOrder` through
+`/dev/system`. Changes need root.
+
+```text
+efiboot list
+efiboot create [-l LABEL] [-n] DISK PARTITION LOADER-PATH
+efiboot delete NUMBER
+efiboot order NUMBER[,NUMBER...]
+efiboot next NUMBER
+efiboot prune [-l LABEL]
+```
+
+- `list` prints `BootCurrent`, `BootNext`, `BootOrder` and, for each entry, its
+  number, `*` when active, its label and its device path.
+- `create` adds an entry labelled `LABEL` (default `zedBSD`) whose device path
+  is the GPT partition `HD(number, GPT, PARTUUID, start, size)` followed by
+  `File(LOADER-PATH)`, appends it to `BootOrder` and prints its number. An
+  existing entry with the same device path is reused and appended if missing.
+  `-n` also sets `BootNext`.
+- `delete` removes the entry and its number from `BootOrder`; `order` replaces
+  `BootOrder`; `next` sets `BootNext`.
+- `prune` removes every entry labelled `LABEL` (default `zedBSD`) whose device
+  path names a GPT partition that no present disk has, and prints each number
+  removed. If a disk cannot be read it removes nothing.
+
+`efiboot` fails with `EOPNOTSUPP` where the system was not started through UEFI
+runtime services (a BIOS boot, or a loader that did not hand them over).
+
+The installer's `finish` step creates an entry labelled `zedBSD` for the loader
+it wrote and then prunes entries of that label whose partition is on no
+present disk. Failing to write the entry is reported but does not fail the
+installation; the disk can still be chosen from the firmware's boot menu.
