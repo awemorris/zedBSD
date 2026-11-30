@@ -38,7 +38,7 @@ struct audio_format {
 	uint32_t reserved;
 };
 
-/* The ring shape chosen by the framework. */
+/* The ring shape chosen by the framework; a frame of the format GET_FORMAT reports. */
 struct audio_buffer_info {
 	uint32_t fragment_bytes;
 	uint32_t fragment_count;
@@ -69,6 +69,17 @@ struct audio_volume {
 	uint32_t reserved;
 };
 
+/*
+ * Formats.  Each direction of a device has its own list of the formats the
+ * hardware takes, and its own format; an open starts with each list's
+ * first.  SET_FORMAT sets the format of each direction of the open whose
+ * list has it, so a direction that lacks it keeps its own; it fails with
+ * EINVAL, giving back the format in effect, when none of them has it.
+ * GET_FORMAT reports the playback's format, or the capture's on an open
+ * without playback.  GET_IFORMAT and SET_IFORMAT read and set the
+ * capture's alone (EBADF on an open without capture).  A direction that
+ * would change while it runs or holds data refuses with EBUSY.
+ */
 #define KERN_AUDIO_GET_FORMAT	_IOR(KERN_AUDIO_IOC_GROUP, 1, struct audio_format)
 #define KERN_AUDIO_SET_FORMAT	_IOWR(KERN_AUDIO_IOC_GROUP, 2, struct audio_format)
 #define KERN_AUDIO_GET_BUFFER	_IOR(KERN_AUDIO_IOC_GROUP, 3, struct audio_buffer_info)
@@ -131,6 +142,8 @@ struct audio_mmap_position {
 #define KERN_AUDIO_GET_OPTR	_IOR(KERN_AUDIO_IOC_GROUP, 10, struct audio_mmap_position)
 #define KERN_AUDIO_GET_IPTR	_IOR(KERN_AUDIO_IOC_GROUP, 11, struct audio_mmap_position)
 #define KERN_AUDIO_SET_TRIGGER	_IOW(KERN_AUDIO_IOC_GROUP, 12, uint32_t)
+#define KERN_AUDIO_GET_IFORMAT	_IOR(KERN_AUDIO_IOC_GROUP, 13, struct audio_format)
+#define KERN_AUDIO_SET_IFORMAT	_IOWR(KERN_AUDIO_IOC_GROUP, 14, struct audio_format)
 
 #define KERN_AUDIO_GET_VOLUME	_IOR(KERN_AUDIO_IOC_GROUP, 16, struct audio_volume)
 #define KERN_AUDIO_SET_VOLUME	_IOW(KERN_AUDIO_IOC_GROUP, 17, struct audio_volume)
