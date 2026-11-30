@@ -49,6 +49,10 @@ static void i915_gfx_update_unknown_set(uint32_t binding, uint64_t identity);
 static void i915_gfx_update_unknown_image(uint32_t binding, uint64_t sampler, int sampler_found, uint64_t view, int view_found);
 static int i915_dset_of_pool(void *object, void *argument);
 static void i915_dpool_sets_free(struct i915_render_session *session, void *pool);
+static uint32_t i915_set_names_less(uint32_t count);
+
+/* Whether a count of the descriptors naming an object was found below zero (said once; two sessions finding one at once only say it twice). */
+static int i915_set_names_said;
 
 /*
  * Creates a VkDescriptorSetLayout: vkCreateDescriptorSetLayout, a generic
@@ -382,6 +386,64 @@ drv_i915_gfx_dset_descriptor(
 }
 
 /*
+ * Stores a descriptor's new contents and keeps the count of the
+ * descriptors that name each object (set_names): what the new contents
+ * name is counted before what the old ones named is let go of, so storing
+ * a descriptor over itself changes nothing.
+ */
+void
+drv_i915_gfx_descriptor_store(
+	struct i915_gfx_descriptor *descriptor,
+	const struct i915_gfx_descriptor *value)
+{
+	struct i915_gfx_descriptor old;
+
+	/* Counts what the new contents name. */
+	old = *descriptor;
+	if (value->view != NULL)
+		value->view->set_names++;
+	if (value->texel != NULL)
+		value->texel->set_names++;
+	if (value->sampler != NULL)
+		value->sampler->set_names++;
+	if (value->buffer != NULL)
+		value->buffer->set_names++;
+
+	/* Stores them. */
+	*descriptor = *value;
+
+	/* Lets go of what the old contents named. */
+	if (old.view != NULL)
+		old.view->set_names = i915_set_names_less(old.view->set_names);
+	if (old.texel != NULL)
+		old.texel->set_names = i915_set_names_less(old.texel->set_names);
+	if (old.sampler != NULL)
+		old.sampler->set_names = i915_set_names_less(old.sampler->set_names);
+	if (old.buffer != NULL)
+		old.buffer->set_names = i915_set_names_less(old.buffer->set_names);
+}
+
+/*
+ * Lets a descriptor set that is about to be freed go of every object its
+ * descriptors name, so that their counts of the sets that name them stay
+ * right.
+ */
+void
+drv_i915_gfx_dset_release(
+	struct i915_gfx_dset *set)
+{
+	struct i915_gfx_descriptor empty;
+	uint32_t index;
+
+	/* Empties every binding's first element, then every element behind the set. */
+	kern_memset(&empty, 0, sizeof(empty));
+	for (index = 0U; index < I915_GFX_MAX_BINDINGS; index++)
+		drv_i915_gfx_descriptor_store(&set->slots[index], &empty);
+	for (index = 0U; set->extra != NULL && index < set->extra_total; index++)
+		drv_i915_gfx_descriptor_store(&set->extra[index], &empty);
+}
+
+/*
  * Applies one descriptor copy: descriptorCount descriptors from the source
  * set's binding and element on to the destination's, each running on into
  * the next binding when its binding's elements end (as an update does).
@@ -423,7 +485,7 @@ i915_gfx_update_copy(
 			kern_logf("i915: vk: vkUpdateDescriptorSets: a copy of %u descriptors runs past a set's\n", copy->descriptorCount);
 			return;
 		}
-		*destination = *source;
+		drv_i915_gfx_descriptor_store(destination, source);
 		src_element++;
 		dst_element++;
 	}
@@ -552,6 +614,7 @@ i915_gfx_update_write(
 {
 	VkDescriptorBufferInfo buffer_info;
 	struct i915_gfx_descriptor *descriptor;
+	struct i915_gfx_descriptor value;
 	struct i915_gfx_dset *dset;
 	uint64_t dset_id;
 	uint64_t count;
@@ -603,9 +666,11 @@ i915_gfx_update_write(
 			continue;
 
 		/* The element samples this view with this sampler from here on, and no texel buffer. */
-		descriptor->sampler = drv_i915_object_lookup(session, I915_VK_OBJ_SAMPLER, sampler);
-		descriptor->view = drv_i915_gfx_view_lookup(session, view);
-		descriptor->texel = NULL;
+		value = *descriptor;
+		value.sampler = drv_i915_object_lookup(session, I915_VK_OBJ_SAMPLER, sampler);
+		value.view = drv_i915_gfx_view_lookup(session, view);
+		value.texel = NULL;
+		drv_i915_gfx_descriptor_store(descriptor, &value);
 
 		/* Says so when a handle names no object of the session: the draws that sample the element are refused. */
 		if ((descriptor->sampler == NULL && sampler != 0U) ||
@@ -649,14 +714,16 @@ i915_gfx_update_write(
 
 		/* The element reads this range of this buffer from here on. */
 		buffer_id = (uint64_t)(uintptr_t)buffer_info.buffer;
-		descriptor->buffer = drv_i915_object_lookup(session, I915_VK_OBJ_BUFFER, buffer_id);
-		descriptor->offset = buffer_info.offset;
-		descriptor->range = buffer_info.range;
+		value = *descriptor;
+		value.buffer = drv_i915_object_lookup(session, I915_VK_OBJ_BUFFER, buffer_id);
+		value.offset = buffer_info.offset;
+		value.range = buffer_info.range;
 
 		/* A dynamic buffer's range moves by the dynamic offset of each bind. */
-		descriptor->dynamic = 0;
+		value.dynamic = 0;
 		if (type == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC || type == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC)
-			descriptor->dynamic = 1;
+			value.dynamic = 1;
+		drv_i915_gfx_descriptor_store(descriptor, &value);
 	}
 
 	/* Reads how many texel buffer views follow. */
@@ -680,9 +747,11 @@ i915_gfx_update_write(
 			continue;
 
 		/* The element reads this view's texels from here on, and no image. */
-		descriptor->texel = drv_i915_object_lookup(session, I915_VK_OBJ_BUFFER_VIEW, texel);
-		descriptor->view = NULL;
-		descriptor->sampler = NULL;
+		value = *descriptor;
+		value.texel = drv_i915_object_lookup(session, I915_VK_OBJ_BUFFER_VIEW, texel);
+		value.view = NULL;
+		value.sampler = NULL;
+		drv_i915_gfx_descriptor_store(descriptor, &value);
 
 		/* Says so when the handle names no buffer view of the session: the draws that read the element are refused. */
 		if (descriptor->texel == NULL && texel != 0U)
@@ -725,8 +794,9 @@ i915_dpool_sets_free(
 		if (dset == NULL)
 			break;
 
-		/* Command buffers that bound it let go of it, then it is freed. */
+		/* Command buffers that bound it let go of it, it lets go of what it names, then it is freed. */
 		drv_i915_gfx_forget(session, I915_VK_OBJ_DESCRIPTOR_SET, dset);
+		drv_i915_gfx_dset_release(dset);
 		kern_free(dset);
 	}
 }
@@ -785,6 +855,7 @@ drv_i915_gfx_free_dsets(
 			continue;
 		drv_i915_object_remove(session, I915_VK_OBJ_DESCRIPTOR_SET, identity);
 		drv_i915_gfx_forget(session, I915_VK_OBJ_DESCRIPTOR_SET, dset);
+		drv_i915_gfx_dset_release(dset);
 		kern_free(dset);
 	}
 
@@ -857,4 +928,27 @@ drv_i915_gfx_destroy_dpool(
 
 	/* Succeeded: the pool and its sets are gone. */
 	return 0;
+}
+
+/*
+ * One fewer descriptor names an object: its count less one.  A count
+ * already at zero means a descriptor was stored without the count, which
+ * would let a destroy skip a set that still names the object; it is said
+ * once and left at zero.
+ */
+static uint32_t
+i915_set_names_less(
+	uint32_t count)
+{
+	/* A count that would go below zero. */
+	if (count == 0U) {
+		if (!i915_set_names_said) {
+			i915_set_names_said = 1;
+			kern_logf("i915: vk: a descriptor let go of an object no descriptor was counted as naming\n");
+		}
+		return 0U;
+	}
+
+	/* Succeeded: one fewer. */
+	return count - 1U;
 }

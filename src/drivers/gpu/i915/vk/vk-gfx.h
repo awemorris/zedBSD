@@ -188,6 +188,14 @@ struct i915_gfx_buffer {
 	/* The allocation and the offset the buffer is bound at; NULL until bound. */
 	struct i915_gfx_memory *memory;
 	uint64_t offset;
+
+	/*
+	 * How many descriptors of the session's descriptor sets name it:
+	 * when none does, its destroy has no set to walk.  Every store into
+	 * a descriptor goes through drv_i915_gfx_descriptor_store, and a set
+	 * is let go of by drv_i915_gfx_dset_release, which keep it.
+	 */
+	uint32_t set_names;
 };
 
 /*
@@ -302,6 +310,14 @@ struct i915_gfx_view {
 
 	/* Nonzero for a view of the stencil plane of an image with stencil (VK_IMAGE_ASPECT_STENCIL_BIT alone). */
 	uint32_t stencil;
+
+	/*
+	 * How many descriptors of the session's descriptor sets name it:
+	 * when none does, its destroy has no set to walk.  Every store into
+	 * a descriptor goes through drv_i915_gfx_descriptor_store, and a set
+	 * is let go of by drv_i915_gfx_dset_release, which keep it.
+	 */
+	uint32_t set_names;
 };
 
 /*
@@ -337,6 +353,14 @@ struct i915_gfx_sampler {
 	uint32_t unnormalized;
 	uint32_t anisotropy_enable;
 	uint32_t max_anisotropy;
+
+	/*
+	 * How many descriptors of the session's descriptor sets name it:
+	 * when none does, its destroy has no set to walk.  Every store into
+	 * a descriptor goes through drv_i915_gfx_descriptor_store, and a set
+	 * is let go of by drv_i915_gfx_dset_release, which keep it.
+	 */
+	uint32_t set_names;
 };
 
 /*
@@ -390,6 +414,14 @@ struct i915_gfx_buffer_view {
 	/* The first byte the view reads within the buffer, and how many (VK_WHOLE_SIZE: to the buffer's end). */
 	uint64_t offset;
 	uint64_t range;
+
+	/*
+	 * How many descriptors of the session's descriptor sets name it:
+	 * when none does, its destroy has no set to walk.  Every store into
+	 * a descriptor goes through drv_i915_gfx_descriptor_store, and a set
+	 * is let go of by drv_i915_gfx_dset_release, which keep it.
+	 */
+	uint32_t set_names;
 };
 
 /*
@@ -1180,6 +1212,14 @@ uint32_t drv_i915_gfx_rgb9e5(const uint32_t words[4]);
 
 /* The descriptor of array element `element` of a set's binding; NULL for one the set does not have (vk-descriptor.c). */
 struct i915_gfx_descriptor *drv_i915_gfx_dset_descriptor(const struct i915_gfx_dset *set, uint32_t binding, uint32_t element);
+
+/*
+ * Stores a descriptor's new contents, counting the objects it names
+ * (set_names); and lets a set that is about to be freed go of what its
+ * descriptors name (vk-descriptor.c).
+ */
+void drv_i915_gfx_descriptor_store(struct i915_gfx_descriptor *descriptor, const struct i915_gfx_descriptor *value);
+void drv_i915_gfx_dset_release(struct i915_gfx_dset *set);
 
 /* The attachment a render pass's colour slot draws into, VK_ATTACHMENT_UNUSED for none (vk-render-pass.c). */
 uint32_t drv_i915_gfx_pass_color(const struct i915_gfx_pass *pass, uint32_t slot);
