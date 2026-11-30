@@ -89,9 +89,14 @@
  * Intel 700 Series Chipset Family On-Package PCH Datasheet Volume 1
  * (763122-001), the device ID table (51A3h, D31:F4 SMBus); the same
  * function on the Alder Lake-P hub reports 51A3h.  QEMU v10.0.0
- * hw/isa/lpc_ich9.c (the ICH9 LPC bridge's device ID 2918h).
+ * hw/isa/lpc_ich9.c (the ICH9 LPC bridge's device ID 2918h).  Linux
+ * 7.4-rc5 drivers/i2c/busses/i2c-i801.c, which gives the Alder Lake-S hub's
+ * SMBus function 7AA3h (also on the Raptor Lake-S boards) the same TCO
+ * registers as 51A3h (FEATURE_TCO_CNL: TCOBASE and TCOCTL in the SMBus
+ * function, NO_REBOOT in TCO1_CNT).
  */
 #define TCO_DEVICE_SMBUS_ADL_P		0x51a3U
+#define TCO_DEVICE_SMBUS_ADL_S		0x7aa3U
 #define TCO_DEVICE_LPC_ICH9		0x2918U
 
 /*
@@ -317,6 +322,7 @@ drv_intel_tco_pci_register(void)
 {
 	static const struct drv_pci_id identifiers[] = {
 		{ TCO_VENDOR_INTEL, TCO_DEVICE_SMBUS_ADL_P, DRV_PCI_ANY_ID, DRV_PCI_ANY_ID, 0U, 0U, TCO_KIND_HUB },
+		{ TCO_VENDOR_INTEL, TCO_DEVICE_SMBUS_ADL_S, DRV_PCI_ANY_ID, DRV_PCI_ANY_ID, 0U, 0U, TCO_KIND_HUB },
 		{ TCO_VENDOR_INTEL, TCO_DEVICE_LPC_ICH9, DRV_PCI_ANY_ID, DRV_PCI_ANY_ID, 0U, 0U, TCO_KIND_ICH9 }
 	};
 	static struct drv_pci_driver driver = {
