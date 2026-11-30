@@ -16,9 +16,10 @@
  * that opens the nodes.  Its clients, the libpulse interface and Keiland,
  * speak to audiod, not to the kernel.
  *
- * The kernel exposes exactly the formats the driver lists and refuses any
- * other.  It converts no format, channel count or rate, mixes nothing and
- * scales nothing, not even for hardware without a volume control.
+ * The kernel exposes exactly the formats the driver lists, each direction
+ * its own list (KERN_AUDIO_GET_FORMAT_ENTRY enumerates them), and refuses
+ * any other.  It converts no format, channel count or rate, mixes nothing
+ * and scales nothing, not even for hardware without a volume control.
  *
  * audiod does all conversion and mixing, and the software volume where
  * the device has none.  It shows its clients the device's native formats.
@@ -221,6 +222,7 @@ static int audio_mmap_start(struct drv_audio_device *device, int capture);
 static int audio_trigger(struct drv_audio_device *device, uintptr_t argument);
 static int audio_mmap_position_get(struct drv_audio_device *device, int capture, uintptr_t argument);
 static int audio_caps_get(uintptr_t argument);
+static int audio_format_entry_get(struct drv_audio_device *device, uintptr_t argument);
 static int audio_mixer_open(struct file *file);
 static int audio_mixer_close(struct file *file);
 static int audio_mixer_ioctl(struct file *file, unsigned long command, uintptr_t argument);
@@ -2038,6 +2040,10 @@ audio_dsp_ioctl(
 			error = audio_format_set(device, 0U, 1U, argument);
 		break;
 
+	case KERN_AUDIO_GET_FORMAT_ENTRY:
+		error = audio_format_entry_get(device, argument);
+		break;
+
 	case KERN_AUDIO_GET_BUFFER:
 		kern_memset(&info, 0, sizeof(info));
 		irq = spin_lock_irqsave(&device->lock);
@@ -2456,6 +2462,39 @@ audio_mmap_position_get(
 
 	/* Publishes the snapshot. */
 	return copyout(&position, argument, sizeof(position));
+}
+
+/* Reports one format of a direction's list, by its place in it. */
+static int
+audio_format_entry_get(
+	struct drv_audio_device *device,
+	uintptr_t argument)
+{
+	struct audio_format_entry entry;
+	const struct audio_format *formats;
+	unsigned count;
+	unsigned present;
+	int error;
+
+	/* Reads the request; only playback and capture are directions. */
+	error = copyin(argument, &entry, sizeof(entry));
+	if (error != 0)
+		return error;
+	if (entry.direction != KERN_AUDIO_DIRECTION_PLAYBACK && entry.direction != KERN_AUDIO_DIRECTION_CAPTURE)
+		return EINVAL;
+
+	/* A direction the device lacks has no formats; past the list's end there are none. */
+	if (entry.direction == KERN_AUDIO_DIRECTION_CAPTURE)
+		present = device->ops->capture;
+	else
+		present = device->ops->playback;
+	audio_direction_formats(device, entry.direction == KERN_AUDIO_DIRECTION_CAPTURE, &formats, &count);
+	if (present == 0U || entry.index >= count)
+		return ENOENT;
+
+	/* Publishes the entry. */
+	entry.format = formats[entry.index];
+	return copyout(&entry, argument, sizeof(entry));
 }
 
 /* Reports what the stream node can do. */

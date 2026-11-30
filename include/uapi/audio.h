@@ -143,6 +143,24 @@ struct audio_mmap_position {
 #define KERN_AUDIO_GET_IFORMAT	_IOR(KERN_AUDIO_IOC_GROUP, 13, struct audio_format)
 #define KERN_AUDIO_SET_IFORMAT	_IOWR(KERN_AUDIO_IOC_GROUP, 14, struct audio_format)
 
+/*
+ * One of a direction's formats, by its place in the driver's list: the
+ * caller sets direction and index and asks for 0, 1, 2 and so on until
+ * ENOENT; a direction the device does not have answers ENOENT at index 0,
+ * and an unknown direction EINVAL.  It changes nothing and works on any
+ * open, whichever directions it has.
+ */
+#define KERN_AUDIO_DIRECTION_PLAYBACK	0U
+#define KERN_AUDIO_DIRECTION_CAPTURE	1U
+
+struct audio_format_entry {
+	uint32_t direction;
+	uint32_t index;
+	struct audio_format format;
+};
+
+#define KERN_AUDIO_GET_FORMAT_ENTRY	_IOWR(KERN_AUDIO_IOC_GROUP, 15, struct audio_format_entry)
+
 #define KERN_AUDIO_GET_VOLUME	_IOR(KERN_AUDIO_IOC_GROUP, 16, struct audio_volume)
 #define KERN_AUDIO_SET_VOLUME	_IOW(KERN_AUDIO_IOC_GROUP, 17, struct audio_volume)
 
