@@ -41,6 +41,12 @@ enum drv_xhci_capability_reason {
 	DRV_XHCI_CAP_DOORBELL_EXTENT = 1U << 11
 };
 
+/*
+ * HCCPARAMS1's 64-bit addressing capability: the controller drives 64-bit
+ * DMA addresses for its contexts, rings and data (xHCI 1.2, 5.3.6).
+ */
+#define DRV_XHCI_HCC1_AC64 0x00000001U
+
 #define DRV_XHCI_LEGACY_SMI_ENABLE 0x0000e011U
 #define DRV_XHCI_LEGACY_SMI_STATUS 0xe0000000U
 #define DRV_XHCI_LEGACY_RESERVED_ZERO 0x1fe00000U

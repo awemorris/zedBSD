@@ -88,6 +88,11 @@ amd64_acpi_ecam_address(
 	paddr_t *result);
 
 int
+amd64_acpi_dmar_unit(
+	unsigned index,
+	uint64_t *base);
+
+int
 amd64_acpi_ecam_pointer(
 	uint16_t segment,
 	uint8_t bus,

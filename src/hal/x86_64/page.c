@@ -24,6 +24,13 @@
 #define BIT_SET(n)     (page_bitmap[(n) >> 5] |= (1U << ((n) & 31U)))
 #define BIT_CLEAR(n)   (page_bitmap[(n) >> 5] &= ~(1U << ((n) & 31U)))
 
+/*
+ * The end of the DMA32 pool: RAM below it is what a device limited to
+ * 32-bit addresses can reach, and ordinary allocations leave it to such
+ * devices while RAM above it lasts.
+ */
+#define DMA32_END      UINT64_C(0x100000000)
+
 static uint32_t page_bitmap[BITMAP_WORDS];
 static uint32_t reserved_bitmap[BITMAP_WORDS];
 struct early_reservation {
@@ -79,6 +86,12 @@ static uint64_t pmem_max_irqoff_cycles;
  * single-page runs, is filled by hal_pmem_free() and drained by
  * hal_pmem_alloc(), and is protected by pmem_lock.  Its pages count as
  * allocated in the extents and as free in hal_get_memstat().
+ *
+ * On a machine with RAM above the DMA32 pool it holds no page of that
+ * pool: hal_pmem_alloc() would hand such a page to an ordinary caller, so
+ * every small DMA buffer freed would move one page of the pool into
+ * ordinary use, and a stream of them (one bounce page for each small USB
+ * transfer) empties the pool while gigabytes above it stay free.
  */
 #define PMEM_PAGE_STACK_MAX 8192U
 static hal_physaddr_t pmem_page_stack[PMEM_PAGE_STACK_MAX];
@@ -381,6 +394,13 @@ hal_pmem_free(
 	if (block != NULL && size != 0 && size <= PAGE_SIZE)
 		single = 1;
 
+	/* A page of the DMA32 pool goes back to the pool, not to the stack. */
+	if (single && *block < DMA32_END) {
+		/* Only a machine with RAM above the pool keeps the pool for devices. */
+		if (boot_usable_highest_end > DMA32_END)
+			single = 0;
+	}
+
 	/* Stacks the page, or gives the run back to its extent. */
 	enabled = pmem_lock_enter();
 	stacked = 0;
@@ -679,7 +699,7 @@ alloc_ram(
 	int result;
 
 	/* Preserves DMA32 capacity even when one RAM extent crosses 4 GiB. */
-	result = alloc_range(size, alignment, UINT64_C(0x100000000),
+	result = alloc_range(size, alignment, DMA32_END,
 	    AMD64_ALLOCATOR_LIMIT - 1U, 0, paddr);
 	if (result != HAL_ERR_NOMEM)
 		return result;

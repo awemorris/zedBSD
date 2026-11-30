@@ -122,7 +122,7 @@ $$(BUILD)/packages/$(notdir $(patsubst %/,%,$(1)))/.stamp: $$(_PKG_SRCS_$(1)) us
 	@mkdir -p $$(dir $$@) && touch $$@
 
 .PHONY: $(1) $(patsubst %/,%,$(1))
-$(1) $(patsubst %/,%,$(1)):
+$(1) $(patsubst %/,%,$(1)): $$(BUILD)/packages/$(notdir $(patsubst %/,%,$(1)))/.stamp
 	@case "$(1)" in \
 		userland/packages/*) \
 			$$(MAKE) -C $(1) $$(SUBMAKE_CONFIG) $$(EXTERNAL_SUBMAKE_CONFIG) ;; \
@@ -208,6 +208,25 @@ $(BUILD)/packages/vkmatrix/.stamp:      $(BUILD)/packages/libvulkan/.stamp
 $(BUILD)/packages/vkreset/.stamp:       $(BUILD)/packages/libvulkan/.stamp $(BUILD)/packages/vkcompute/.stamp
 $(BUILD)/packages/gpu-fence/.stamp:     $(BUILD)/packages/libvulkan/.stamp
 $(BUILD)/packages/acquire-fence/.stamp: $(BUILD)/packages/libvulkan/.stamp $(BUILD)/packages/libwayland/.stamp
+
+# The libraries the other packages' Makefiles require, so that a library is
+# made once before them and never by two of their makes at the same time.
+$(BUILD)/packages/installer/.stamp:        $(KEILAND_COMMON_DEPS)
+$(BUILD)/packages/terminal/.stamp:         $(BUILD)/packages/libcrypto-compat/.stamp $(BUILD)/packages/libpng-compat/.stamp $(BUILD)/packages/libz-compat/.stamp
+$(BUILD)/packages/rdp/.stamp:              $(KEILAND_COMMON_DEPS) $(BUILD)/packages/libmedia/.stamp $(BUILD)/packages/libssl-compat/.stamp $(BUILD)/packages/libcrypto-compat/.stamp
+$(BUILD)/packages/displayctl/.stamp:       $(BUILD)/packages/libwayland/.stamp
+$(BUILD)/packages/wayland/.stamp:          $(BUILD)/packages/libcrypto-compat/.stamp
+$(BUILD)/packages/keiland-notify/.stamp $(BUILD)/packages/keiland-settings/.stamp $(BUILD)/packages/keiland-system/.stamp: $(BUILD)/packages/libkeiland/.stamp $(BUILD)/packages/libwayland/.stamp
+$(BUILD)/packages/menu-probe/.stamp $(BUILD)/packages/popup-probe/.stamp $(BUILD)/packages/titlebar-probe/.stamp: $(BUILD)/packages/libkeiland/.stamp $(BUILD)/packages/libwayland/.stamp
+$(BUILD)/packages/data-probe/.stamp $(BUILD)/packages/extras-probe/.stamp $(BUILD)/packages/gpu-share/.stamp $(BUILD)/packages/ime-probe/.stamp: $(BUILD)/packages/libwayland/.stamp
+$(BUILD)/packages/seat-probe/.stamp $(BUILD)/packages/subsurface-probe/.stamp $(BUILD)/packages/tablet-probe/.stamp: $(BUILD)/packages/libwayland/.stamp
+$(BUILD)/packages/camvk/.stamp $(BUILD)/packages/display-events/.stamp $(BUILD)/packages/vkcoherency/.stamp $(BUILD)/packages/vkquad/.stamp $(BUILD)/packages/vkvideo-probe/.stamp: $(BUILD)/packages/libvulkan/.stamp
+$(BUILD)/packages/gpu-forge/.stamp:        $(BUILD)/packages/libvulkan/.stamp $(BUILD)/packages/libwayland/.stamp
+$(BUILD)/packages/browser-probe/.stamp:    $(BUILD)/packages/libbrowser/.stamp
+$(BUILD)/packages/media-probe/.stamp:      $(BUILD)/packages/libmedia/.stamp
+$(BUILD)/packages/gpu-selftest/.stamp:     $(BUILD)/packages/vkcompute/.stamp $(BUILD)/packages/vkdemo/.stamp $(BUILD)/packages/vkimage/.stamp $(BUILD)/packages/vkstage/.stamp
+$(BUILD)/packages/glxtest/.stamp $(BUILD)/packages/zgears/.stamp: $(BUILD)/packages/xserver/.stamp
+$(BUILD)/packages/sandboxtest/.stamp:      $(BUILD)/packages/sandbox-child/.stamp
 
 #
 # External Packages

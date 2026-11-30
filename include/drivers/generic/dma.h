@@ -60,6 +60,15 @@ int drv_dma_device_create_window(const struct drv_dma_constraints *constraints,
 				 uint64_t bus_offset, uint64_t physical_limit,
 				 struct drv_dma_device **result);
 /*
+ * Creates an unpublished device behind the same bus window as parent (its
+ * bus offset, backing limit, segment rules and coherence) for one device
+ * that drives address_bits address bits, which may be more or fewer than
+ * parent's.  The caller destroys it like any other device.
+ */
+int drv_dma_device_create_width(struct drv_dma_device *parent,
+				unsigned address_bits,
+				struct drv_dma_device **result);
+/*
  * Destroy closes the device to new allocations and mappings.  EBUSY means an
  * operation or coherent allocation is still live; free the remaining buffers
  * and retry.  A device is not reopened after destruction has begun.  As with

@@ -181,6 +181,47 @@ drv_dma_device_create_window(
 }
 
 /*
+ * Creates a DMA owner for one device behind another owner's bus window,
+ * with the device's own address width.
+ */
+int
+drv_dma_device_create_width(
+	struct drv_dma_device *parent,
+	unsigned address_bits,
+	struct drv_dma_device **result)
+{
+	struct drv_dma_constraints constraints;
+	uint64_t bus_offset;
+	uint64_t physical_limit;
+	int error;
+
+	/* Requires a parent, a destination and a width a bus address can have. */
+	if (parent == NULL || result == NULL)
+		return EINVAL;
+	if (address_bits == 0 || address_bits > 64U)
+		return EINVAL;
+
+	/* Copies the parent's window while it is not being destroyed. */
+	error = device_operation_begin(parent, 0);
+	if (error != 0)
+		return error;
+
+	constraints = parent->constraints;
+	bus_offset = parent->bus_offset;
+	physical_limit = parent->physical_limit;
+	device_operation_end(parent);
+
+	/* Makes the owner with the device's width over the same window. */
+	constraints.address_bits = address_bits;
+	error = drv_dma_device_create_window(&constraints, bus_offset, physical_limit, result);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the caller owns the device's DMA owner. */
+	return 0;
+}
+
+/*
  * Implements the drv dma device destroy operation.
  */
 int
