@@ -6,7 +6,7 @@
  */
 
 /*
- * The adaptive rate converter (asrc.h, ws209-p003).
+ * The adaptive rate converter (asrc.h).
  *
  * Each output sample falls at a position in the input (in input samples):
  * the taps around it are weighed by the windowed sinc at their distance,
@@ -110,7 +110,7 @@ asrc_free(
 	converter->table = NULL;
 }
 
-/* Starts a converter afresh: silent history, the nominal step, no correction (after an XRUN, design C3). */
+/* Starts a converter afresh: silent history, the nominal step, no correction (after an underrun or overrun). */
 void
 asrc_reset(
 	struct asrc *converter)

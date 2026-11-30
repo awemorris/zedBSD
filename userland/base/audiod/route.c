@@ -6,8 +6,7 @@
  */
 
 /*
- * The sound's endpoints and routes (ws209-p002; plan/ws209/phase001/phase.md
- * design 1.1 and 1.2): protocol version 2's control.
+ * The sound's endpoints and routes: protocol version 2's control.
  *
  * An endpoint is a way in or out of sound: the kernel's /dev/dsp0 (its
  * playback device:out and its recording device:in, audiod's own) or one a
@@ -15,19 +14,20 @@
  * route says where sound goes: media (the applications' streams) has an
  * output and an input; call joins a call's far side, which the daemon that
  * holds it sets, with the user's output and input.  Each route takes only
- * the classes that belong to it (R6'), so that the seat's processes, which
+ * the classes that belong to it, so that the seat's processes, which
  * may change routes, can neither record a call's far side nor speak into
  * it.
  *
  * A daemon's endpoint may be DORMANT (it opens when wanted) or SUSPENDED:
  * when a route uses it, audiod sends ENDPOINT_WANTED with a ticket and
- * writes to it only once the daemon answers ACTIVE with that ticket (N2).
+ * writes to it only once the daemon answers ACTIVE with that ticket.
  * One that does not open in time (2 s for a headset's media, 3 s for the
- * rest) leaves its route as it is, told TIMEOUT (N1); the compositor
+ * rest) leaves its route as it is, told TIMEOUT; the compositor
  * chooses another.  When the media output goes away, the media streams
- * playing then are held (G5): not read until their client starts them
- * again or the compositor releases them.  The mixing into daemon endpoints
- * is p003's; here the media streams play on device:out only.
+ * playing then are held: not read until their client starts them
+ * again or the compositor releases them.  The flow below carries the
+ * mix to a daemon's sink, a daemon's source to the recordings, and a
+ * call's voice between its legs.
  */
 
 #include "userland/base/audiod/audiod.h"
@@ -68,15 +68,15 @@
 /* How long the media output stays wanted after the last media stream stops (ms). */
 #define ROUTE_MEDIA_GRACE_MS	5000
 
-/* The volume an endpoint starts at until its daemon tells one (0..100, N5). */
+/* The volume an endpoint starts at until its daemon tells one (0..100). */
 #define ROUTE_VOLUME_START	50U
 
 /*
- * The flow (p003): the periods a fill is averaged over, the error past
- * which the middle stage moves whole blocks (ms, M9), the fade of a
- * block moved (ms), the gain over a call (-12 dB, Q13), a chunk of a ring
+ * The flow: the periods a fill is averaged over, the error past
+ * which the middle stage moves whole blocks (ms), the fade of a
+ * block moved (ms), the gain over a call (-12 dB), a chunk of a ring
  * converted at a time (frames), the mix's full scale, and the device's
- * fragments ahead of it while a call runs (M8, G4).
+ * fragments ahead of it while a call runs.
  */
 #define ROUTE_FILL_PERIODS	8U
 #define ROUTE_MIDDLE_MS		10.0
@@ -124,7 +124,7 @@ struct route_endpoint {
 	uint32_t muted;
 
 	/*
-	 * The flow (p003): its converter (to the endpoint's rate for a sink,
+	 * The flow: its converter (to the endpoint's rate for a sink,
 	 * from it for a source), whether it is made, whether the ring was
 	 * filled to its target (primed), the fill of the last periods (frames)
 	 * and where the next goes, and the blocks the middle stage moved.
@@ -138,7 +138,7 @@ struct route_endpoint {
 	uint64_t moved;
 };
 
-/* The media route: output and input (0: none), why it last changed, and whether its output was lost (G5). */
+/* The media route: output and input (0: none), why it last changed, and whether its output was lost. */
 struct route_media {
 	uint32_t output;
 	uint32_t input;
@@ -178,7 +178,7 @@ static int route_events = -1;
 static struct route_media route_media;
 static struct route_call route_call;
 
-/* Whether media is held because a call is on the speaker (Q13), as last told. */
+/* Whether media is held because a call is on the speaker, as last told. */
 static unsigned route_call_held;
 static int64_t route_media_last_ns;
 static uid_t route_bluetooth_uid;
@@ -404,7 +404,7 @@ audiod_route_tick(
 		if (!desired && endpoint->wanted)
 			route_want(endpoint, 0U, now_ns);
 
-		/* Not open in time: the route is left as it is (N1). */
+		/* Not open in time: the route is left as it is. */
 		limit_ns = (int64_t)ROUTE_OPEN_OTHER_MS * 1000000;
 		if (endpoint->endpoint_class == AUDIOD_CLASS_HEADSET_MEDIA)
 			limit_ns = (int64_t)ROUTE_OPEN_MEDIA_MS * 1000000;
@@ -462,7 +462,7 @@ audiod_route_media_to_device(
 }
 
 /*
- * Tells whether a client may record now (N13): while a call is set, the
+ * Tells whether a client may record now: while a call is set, the
  * microphone carries the user's side of it, so only the seat's user and
  * root (and the daemon) record.
  */
@@ -481,7 +481,7 @@ audiod_route_capture_allowed(
 	return allowed;
 }
 
-/* Tells whether there is an output at all (WELCOME's device, every version, N19). */
+/* Tells whether there is an output at all (WELCOME's device, every version). */
 int
 audiod_route_output_exists(
 	void)
@@ -500,7 +500,7 @@ audiod_route_output_exists(
 
 /*
  * A stream started: one held since its output was lost is released by its
- * client's own start after a stop (G5), and the media output's grace runs
+ * client's own start after a stop, and the media output's grace runs
  * from now.
  */
 void
@@ -530,7 +530,7 @@ audiod_route_stream_started(
 	}
 }
 
-/* Gives the volume of the output the volume keys act on now (N5); 1 when it is an endpoint's, 0 for the device's. */
+/* Gives the volume of the output the volume keys act on now; 1 when it is an endpoint's, 0 for the device's. */
 int
 audiod_route_volume_get(
 	uint32_t *left,
@@ -571,7 +571,7 @@ audiod_route_volume_set(
 	if (endpoint == NULL || endpoint->owner == NULL)
 		return 0;
 
-	/* Its own volume (audiod applies it in p003 unless the daemon takes it). */
+	/* Its own volume (audiod applies it unless the daemon takes it). */
 	endpoint->volume_left = left;
 	endpoint->volume_right = right;
 	endpoint->muted = muted;
@@ -883,7 +883,7 @@ audiod_route_events(
 		route_refresh_dsp();
 }
 
-/* Tells whether a client may register endpoints and set calls: root or the Bluetooth daemon (E3). */
+/* Tells whether a client may register endpoints and set calls: root or the Bluetooth daemon. */
 static int
 route_may_register(
 	const struct audiod_client *client)
@@ -938,7 +938,7 @@ route_may_choose(
 }
 
 /*
- * Tells whether an endpoint fits a route's place (R6'): media's output a
+ * Tells whether an endpoint fits a route's place: media's output a
  * speaker or a headset, its input a microphone or a headset's voice; the
  * call's user side a speaker, a microphone or a headset's voice.  A call's
  * far side (phone, modem) fits no route: only CALL_SET takes it.
@@ -978,7 +978,7 @@ route_fits(
 
 /*
  * Gives a route's default endpoint (0 for none): the device's, and for the
- * call a headset's voice first (G1, while no compositor chooses).
+ * call a headset's voice first (while no compositor chooses).
  */
 static uint32_t
 route_default(
@@ -1066,7 +1066,7 @@ route_add(
 	if (request.target_frames >= capacity / 2U)
 		return EINVAL;
 
-	/* The daemon restarted: its old endpoint of the key goes (N15). */
+	/* The daemon restarted: its old endpoint of the key goes. */
 	for (other = route_endpoints; other != NULL; other = next) {
 		next = other->next;
 		same = strcmp(other->key, request.key);
@@ -1120,7 +1120,7 @@ route_add(
 	audiod_send(client, &added, sizeof(added), fd);
 	(void)close(fd);
 
-	/* A call without a headset's voice takes it now as its default (G1). */
+	/* A call without a headset's voice takes it now as its default. */
 	if (endpoint->endpoint_class == AUDIOD_CLASS_HEADSET_VOICE && !route_call.set) {
 		route_call.output = route_default(AUDIOD_ROUTE_CALL, AUDIOD_KIND_SINK);
 		route_call.input = route_default(AUDIOD_ROUTE_CALL, AUDIOD_KIND_SOURCE);
@@ -1157,7 +1157,7 @@ route_remove_request(
 
 /*
  * Takes a daemon's word on its endpoint's state (ENDPOINT_STATE): ACTIVE
- * opens it only with the ticket of the last WANTED (N2), SUSPENDED and
+ * opens it only with the ticket of the last WANTED, SUSPENDED and
  * DORMANT close it; its latency now.
  */
 static int
@@ -1179,7 +1179,7 @@ route_state(
 	if (request.state < AUDIOD_ENDPOINT_ACTIVE || request.state > AUDIOD_ENDPOINT_DORMANT)
 		return EINVAL;
 
-	/* The state and the latency; opened, the ring starts from its target of silence (N3, C3 (a)). */
+	/* The state and the latency; opened, the ring starts from its target of silence. */
 	endpoint->state = request.state;
 	endpoint->latency_us = request.latency_us;
 	endpoint->open = 0U;
@@ -1198,7 +1198,7 @@ route_state(
 	return 0;
 }
 
-/* Takes a daemon's word that its endpoint could not open for a ticket (ENDPOINT_FAILED): its route is told FAILED (N1). */
+/* Takes a daemon's word that its endpoint could not open for a ticket (ENDPOINT_FAILED): its route is told FAILED. */
 static int
 route_failed(
 	struct audiod_client *client,
@@ -1223,7 +1223,7 @@ route_failed(
 	return 0;
 }
 
-/* Takes a daemon's endpoint's volume (a headset's buttons, N5). */
+/* Takes a daemon's endpoint's volume (a headset's buttons). */
 static int
 route_volume_report(
 	struct audiod_client *client,
@@ -1289,7 +1289,7 @@ route_set(
 	if (input_id == AUDIOD_ENDPOINT_DEFAULT)
 		input_id = route_default(request.route, AUDIOD_KIND_SOURCE);
 
-	/* Each of the route's classes (R6'). */
+	/* Each of the route's classes. */
 	output = route_find(output_id);
 	if (output_id != 0U) {
 		if (output == NULL)
@@ -1311,7 +1311,7 @@ route_set(
 		input->gave_up = 0U;
 	}
 
-	/* The route; held media stays held (G5). */
+	/* The route; held media stays held. */
 	if (request.route == AUDIOD_ROUTE_MEDIA) {
 		if (output != NULL && output->owner == NULL) {
 			int unit = route_dsp_unit(output_id);
@@ -1365,7 +1365,7 @@ route_call_set(
 		return EBUSY;
 	memcpy(&request, bytes, sizeof(request));
 
-	/* The group: the caller's phone or modem endpoints, a sink and a source (N14). */
+	/* The group: the caller's phone or modem endpoints, a sink and a source. */
 	sinks = 0U;
 	sources = 0U;
 	for (endpoint = route_endpoints; endpoint != NULL; endpoint = endpoint->next) {
@@ -1397,7 +1397,7 @@ route_call_set(
 	if (chosen == NULL)
 		route_call.input = route_default(AUDIOD_ROUTE_CALL, AUDIOD_KIND_SOURCE);
 
-	/* Succeeded: told; the keys' volume is the call's now (N5). */
+	/* Succeeded: told; the keys' volume is the call's now. */
 	route_broadcast_route(AUDIOD_ROUTE_CALL);
 	route_broadcast_volume();
 	return 0;
@@ -1425,7 +1425,7 @@ route_call_clear(
 	return 0;
 }
 
-/* Records the call's state from its daemon (CALL_STATE: recorded and told, G3, N12). */
+/* Records the call's state from its daemon (CALL_STATE: recorded and told). */
 static int
 route_call_state(
 	struct audiod_client *client,
@@ -1452,7 +1452,7 @@ route_call_state(
 	return 0;
 }
 
-/* Releases the media held since its output was lost (MEDIA_RELEASE: the user pressed play, G5). */
+/* Releases the media held since its output was lost (MEDIA_RELEASE: the user pressed play). */
 static int
 route_release(
 	struct audiod_client *client)
@@ -1528,8 +1528,8 @@ route_list_routes(
 }
 
 /*
- * Takes an endpoint away: its routes move as design 1.2 says (the media
- * output lost holds the media, G5; the call's user side goes to the
+ * Takes an endpoint away: its routes move (the media
+ * output lost holds the media; the call's user side goes to the
  * defaults; the call's far side ends the call), its ring is unmapped, and
  * the subscribers (and, when audiod took it, its owner) are told.
  */
@@ -1587,7 +1587,7 @@ route_lost(
 	uint32_t id,
 	uint32_t reason)
 {
-	/* The media output: none, and the media playing held (G5). */
+	/* The media output: none, and the media playing held. */
 	if (route_media.output == id) {
 		route_media.output = 0U;
 		route_media.reason = AUDIOD_REASON_OUTPUT_LOST;
@@ -1602,7 +1602,7 @@ route_lost(
 		route_broadcast_route(AUDIOD_ROUTE_MEDIA);
 	}
 
-	/* The call's user side: the defaults, the call keeps its sound (G5). */
+	/* The call's user side: the defaults, the call keeps its sound. */
 	if (route_call.output == id || route_call.input == id) {
 		if (route_call.output == id)
 			route_call.output = route_default(AUDIOD_ROUTE_CALL, AUDIOD_KIND_SINK);
@@ -1616,7 +1616,7 @@ route_lost(
 	route_broadcast_volume();
 }
 
-/* Gives an endpoint up after it did not open (TIMEOUT or FAILED): closed, its routes told, left as they are (N1). */
+/* Gives an endpoint up after it did not open (TIMEOUT or FAILED): closed, its routes told, left as they are. */
 static void
 route_give_up(
 	struct route_endpoint *endpoint,
@@ -1642,7 +1642,7 @@ route_give_up(
 	}
 }
 
-/* Sends ENDPOINT_WANTED with a new ticket; closing makes the endpoint not open at once (N2). */
+/* Sends ENDPOINT_WANTED with a new ticket; closing makes the endpoint not open at once. */
 static void
 route_want(
 	struct route_endpoint *endpoint,
@@ -1669,7 +1669,7 @@ route_want(
 }
 
 /*
- * Tells whether a route uses an endpoint now (E5', N8): the media output
+ * Tells whether a route uses an endpoint now: the media output
  * while a media stream plays and for its grace after, the media input
  * while a recording runs, the call's user side and far side while a call
  * is set.  One audiod gave up is not wanted again until something changes.
@@ -1760,7 +1760,7 @@ route_capture_running(
 	return 0;
 }
 
-/* Holds the media streams playing now: their output went away (G5). */
+/* Holds the media streams playing now: their output went away. */
 static void
 route_hold_media(
 	void)
@@ -1796,7 +1796,7 @@ route_held_changed(
 	struct audiod_media_held message;
 	struct audiod_client *client;
 
-	/* A call on the speaker holds the media whatever else is released (Q13). */
+	/* A call on the speaker holds the media whatever else is released. */
 	if (!held && route_call_held) {
 		held = 1U;
 		reason = AUDIOD_REASON_CALL;
@@ -1816,7 +1816,7 @@ route_held_changed(
 	}
 }
 
-/* Gives the endpoint the volume keys act on: the call's output while a call is set, else the media's (N5). */
+/* Gives the endpoint the volume keys act on: the call's output while a call is set, else the media's. */
 static uint32_t
 route_volume_target(
 	void)
@@ -1940,7 +1940,7 @@ route_broadcast_volume(
 	}
 }
 
-/* Copies a text into a field, cut at a character's boundary and ended by a NUL (E10). */
+/* Copies a text into a field, cut at a character's boundary and ended by a NUL. */
 static void
 route_copy_text(
 	char *target,
@@ -1966,10 +1966,10 @@ route_copy_text(
 }
 
 /*
- * Tells whether a stream is read this period (p003): its output open (the
- * device's, or a daemon's endpoint that answered ACTIVE, N2 and N20).
+ * Tells whether a stream is read this period: its output open (the
+ * device's, or a daemon's endpoint that answered ACTIVE).
  * While a call flows its output is the call's: on the speaker media
- * stops and alerts go on (Q13), on a headset both go on, quieter.
+ * stops and alerts go on, on a headset both go on, quieter.
  */
 int
 audiod_route_stream_plays(
@@ -1998,7 +1998,7 @@ audiod_route_stream_plays(
 	return output->open;
 }
 
-/* Gives a stream's gain (65536 is unity): -12 dB over a call (Q13), else unity. */
+/* Gives a stream's gain (65536 is unity): -12 dB over a call, else unity. */
 uint32_t
 audiod_route_stream_gain(
 	const struct audiod_stream *stream)
@@ -2015,7 +2015,7 @@ audiod_route_stream_gain(
 	return 65536U;
 }
 
-/* Tells the device's fragments ahead of it: one while a call runs (M8, G4), else two. */
+/* Tells the device's fragments ahead of it: one while a call runs, else two. */
 unsigned
 audiod_route_fill_fragments(
 	void)
@@ -2033,7 +2033,7 @@ audiod_route_fill_fragments(
 
 /*
  * Tells how far behind what was read what is heard now is, in seconds
- * (N4): the device's fragments ahead and the kernel's lead for device:out;
+ *: the device's fragments ahead and the kernel's lead for device:out;
  * the ring's fill and the daemon's latency for a daemon's sink (an
  * endpoint's converter adds its half window, under a millisecond, left out).
  */
@@ -2094,7 +2094,7 @@ audiod_route_output_delay(
  * Takes the period the streams were mixed into (the mix's scale, stereo)
  * where the routes say: to the media output when it is a daemon's sink
  * (the device then plays silence), and over a call the far side's voice to
- * the user's output with the mix under it (Q13), and the user's voice from
+ * the user's output with the mix under it, and the user's voice from
  * a daemon's source to the far side.
  */
 void
@@ -2113,7 +2113,7 @@ audiod_flow_playback(
 	uint32_t index;
 	int flowing;
 
-	/* Media held while a call is on the speaker (Q13), told when that changes. */
+	/* Media held while a call is on the speaker, told when that changes. */
 	route_call_hold();
 
 	/* A period the flow holds. */
@@ -2180,10 +2180,12 @@ audiod_flow_capture(
 	uint32_t index;
 	int flowing;
 
-	/* Only over a call whose input is the device's. */
-	(void)device;
+	/*
+	 * Only over a call whose input is the device's, recording at the
+	 * playback's rate, which the call's converters run from.
+	 */
 	flowing = route_flowing();
-	if (!flowing || frames > ROUTE_PERIOD_MAX)
+	if (!flowing || frames > ROUTE_PERIOD_MAX || device->capture_rate != device->rate)
 		return;
 	user_input = route_find(route_call.input);
 	if (user_input == NULL || user_input->owner != NULL)
@@ -2214,10 +2216,9 @@ audiod_flow_input(
 	int flowing;
 	int result;
 
-	/* A daemon's source as the media input. */
-	(void)device;
+	/* A daemon's source as the media input, while the capture's clock runs at the playback's rate the source is converted to. */
 	input = route_find(route_media.input);
-	if (input == NULL || input->owner == NULL || frames > ROUTE_PERIOD_MAX)
+	if (input == NULL || input->owner == NULL || frames > ROUTE_PERIOD_MAX || device->capture_rate != device->rate)
 		return;
 
 	/* Silence while it does not stream or the call reads it. */
@@ -2240,7 +2241,7 @@ audiod_flow_input(
 	}
 }
 
-/* Tells whether a call's voice flows through the PC (set, and its audio not on the phone, G3). */
+/* Tells whether a call's voice flows through the PC (set, and its audio not on the phone). */
 static int
 route_flowing(
 	void)
@@ -2292,7 +2293,7 @@ route_flow_ready(
 	return 0;
 }
 
-/* Keeps a period's fill and gives the average of the last ROUTE_FILL_PERIODS (M9's measuring point). */
+/* Keeps a period's fill and gives the average of the last ROUTE_FILL_PERIODS (where the fill is measured). */
 static double
 route_fill_average(
 	struct route_endpoint *endpoint,
@@ -2329,8 +2330,8 @@ route_fill_reset(
 /*
  * Writes a master period (stereo floats) into a daemon's sink: converted to
  * its rate and channels at its volume, the first time after its target of
- * silence, kept at its target by the controller (C3) or, past 10 ms, by
- * writing a block less or more (M9).  Returns 0, or -1 when the sink is not
+ * silence, kept at its target by the controller or, past 10 ms, by
+ * writing a block less or more.  Returns 0, or -1 when the sink is not
  * open or broke.
  */
 static int
@@ -2360,14 +2361,14 @@ route_write_sink(
 	int error;
 	int faulted;
 
-	/* An open sink only (N2, N20). */
+	/* An open sink only. */
 	if (endpoint == NULL || !endpoint->open || endpoint->kind != AUDIOD_KIND_SINK)
 		return -1;
 	error = route_flow_ready(endpoint, audiod_device.rate, endpoint->rate);
 	if (error != 0)
 		return -1;
 
-	/* Its channels and volume (a daemon that takes the volume gets unity, N5). */
+	/* Its channels and volume (a daemon that takes the volume gets unity). */
 	route_volume_gain(endpoint, gain);
 	for (index = 0U; index < frames; index++) {
 		if (endpoint->channels == 1U) {
@@ -2383,7 +2384,7 @@ route_write_sink(
 	/* Converted (a 48 kHz period makes at most its frames at 48 kHz). */
 	made = asrc_process(&endpoint->converter, input, frames, converted, ROUTE_PERIOD_MAX * 8U, &used);
 
-	/* The ring's positions, checked (E6); a fault in its memory breaks it. */
+	/* The ring's positions, checked; a fault in its memory breaks it. */
 	shm = endpoint->shm;
 	/*
 	 * A fault comes back past sigsetjmp with the guard still armed (the
@@ -2409,7 +2410,7 @@ route_write_sink(
 		return -1;
 	}
 
-	/* The first time: its target of silence first (C3 (a)). */
+	/* The first time: its target of silence first. */
 	target = (double)endpoint->target_frames;
 	if (!endpoint->primed) {
 		route_ring_put(endpoint, write_position, NULL, endpoint->target_frames);
@@ -2417,7 +2418,7 @@ route_write_sink(
 		endpoint->primed = 1U;
 	}
 
-	/* The fill, averaged; past 10 ms a block less or more (M9), within it the controller. */
+	/* The fill, averaged; past 10 ms a block less or more, within it the controller. */
 	average = route_fill_average(endpoint, (double)(write_position - read_position));
 	error_ms = (average - target) * 1000.0 / (double)endpoint->rate;
 	skip = 0U;
@@ -2448,7 +2449,7 @@ route_write_sink(
 		asrc_steer(&endpoint->converter, (average - target) / target);
 	}
 
-	/* The frames, as many as the ring takes; the rest is lost, counted (N16: a sink's overruns are audiod's). */
+	/* The frames, as many as the ring takes; the rest is lost, counted (a sink's overruns are audiod's). */
 	room = endpoint->capacity_frames - (size_t)(write_position - read_position);
 	if (made - skip > room) {
 		skip = made - room;
@@ -2473,7 +2474,7 @@ route_write_sink(
  * Reads a master period (stereo floats) from a daemon's source: converted
  * from its rate, once its fill reached its target (and again after it ran
  * dry), kept at its target by the controller or, past 10 ms over, by
- * dropping a block (M9).  Silence when it is not open or has nothing yet.
+ * dropping a block.  Silence when it is not open or has nothing yet.
  * Returns 0, or -1 for silence.
  */
 static int
@@ -2512,7 +2513,7 @@ route_read_source(
 	if (error != 0)
 		return -1;
 
-	/* The ring's positions, checked (E6). */
+	/* The ring's positions, checked. */
 	shm = endpoint->shm;
 	/*
 	 * A fault comes back past sigsetjmp with the guard still armed (the
@@ -2544,7 +2545,7 @@ route_read_source(
 	/*
 	 * What a period takes from it, and its fill as what stays after that
 	 * (the target is what stays).  Filled to its target and a period
-	 * first (C3 (a)), again after running dry.
+	 * first, again after running dry.
 	 */
 	need = (double)frames * (double)endpoint->rate / (double)audiod_device.rate;
 	target = (double)endpoint->target_frames;
@@ -2556,7 +2557,7 @@ route_read_source(
 	/* Primed. */
 	endpoint->primed = 1U;
 
-	/* Too full past 10 ms: the oldest block dropped (M9); within it the controller. */
+	/* Too full past 10 ms: the oldest block dropped; within it the controller. */
 	average = route_fill_average(endpoint, (double)available - need);
 	error_ms = (average - target) * 1000.0 / (double)endpoint->rate;
 	dropped = 0;
@@ -2593,7 +2594,7 @@ route_read_source(
 	/* Given back. */
 	audiod_position_store(&shm->read_position, &shm->read_sequence, read_position);
 
-	/* Ran dry: silence for the rest, counted (N16: a source's underruns are audiod's), refilled to the target before reading again. */
+	/* Ran dry: silence for the rest, counted (a source's underruns are audiod's), refilled to the target before reading again. */
 	if (made < frames) {
 		shm->underruns++;
 		endpoint->primed = 0U;
@@ -2685,7 +2686,7 @@ route_ring_get(
 	}
 }
 
-/* Takes away an endpoint whose ring broke (positions out of range, or its memory faulted), told to its owner (E6). */
+/* Takes away an endpoint whose ring broke (positions out of range, or its memory faulted), told to its owner. */
 static void
 route_broken(
 	struct route_endpoint *endpoint)
@@ -2694,7 +2695,7 @@ route_broken(
 	route_remove(endpoint, AUDIOD_REASON_BROKEN, 1);
 }
 
-/* Gives an endpoint's soft gain a channel: unity when its daemon takes the volume (N5) or it is a call's far side, else the device's curve, 0 muted. */
+/* Gives an endpoint's soft gain a channel: unity when its daemon takes the volume or it is a call's far side, else the device's curve, 0 muted. */
 static void
 route_volume_gain(
 	const struct route_endpoint *endpoint,
@@ -2745,8 +2746,8 @@ route_ring_fade(
 
 /*
  * Each period: records from the device's microphone while it is a flowing
- * call's input, and holds the media while a call is on the speaker (Q13,
- * MEDIA_HELD reason CALL), released when it ends or moves.
+ * call's input, and holds the media while a call is on the speaker
+ * (MEDIA_HELD reason CALL), released when it ends or moves.
  */
 static void
 route_call_hold(
