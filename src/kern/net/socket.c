@@ -36,6 +36,7 @@ static atomic_uint_t socket_count;
 static struct spinlock socket_registry_lock;
 
 static void socket_wake_queue(struct socket *socket, struct wait_queue *queue);
+static unsigned socket_datagram_packet_limit(const struct socket *socket);
 
 /*
  * Initializes the family registry and the socket count.
@@ -116,6 +117,9 @@ socket_init_object(
 	socket->receive_packet_limit = SOCKET_RECEIVE_MESSAGES_MAX;
 	socket->receive_hiwat_bytes = SOCKET_BUFFER_DEFAULT;
 	socket->send_hiwat_bytes = SOCKET_BUFFER_DEFAULT;
+
+	/* An internet datagram socket queues as many datagrams as its buffer takes. */
+	socket->receive_packet_limit = socket_datagram_packet_limit(socket);
 }
 
 /*
@@ -260,10 +264,12 @@ socket_setsockopt_common(
 		    requested > (int)SOCKET_BUFFER_MAX)
 			return EINVAL;
 		irq = spin_lock_irqsave(&socket->lock);
-		if (option == SO_SNDBUF)
+		if (option == SO_SNDBUF) {
 			socket->send_hiwat_bytes = (size_t)requested;
-		else
+		} else {
 			socket->receive_hiwat_bytes = (size_t)requested;
+			socket->receive_packet_limit = socket_datagram_packet_limit(socket);
+		}
 		waitq_wake_all(&socket->receive_space_waitq);
 		waitq_wake_all(&socket->send_waitq);
 		spin_unlock_irqrestore(&socket->lock, irq);
@@ -1325,4 +1331,38 @@ socket_wake_queue(
 
 	/* Tells the pollers of the socket that its state changed. */
 	socket_poll_notify(socket);
+}
+
+/*
+ * Returns how many datagrams an internet datagram socket's receive queue
+ * holds: as many packets as SO_RCVBUF's bytes fill (each datagram takes a
+ * packet of PACKET_BUF_STORAGE_SIZE however short it is), so that the
+ * buffer a program asks for is the one it gets, as on BSD and Linux, where
+ * the buffer is counted in the memory the queued packets take.  The count
+ * is kept to an eighth of the packet pool, which every socket and the
+ * drivers' receive share.  Other sockets keep the count they were made
+ * with.
+ */
+static unsigned
+socket_datagram_packet_limit(
+	const struct socket *socket)
+{
+	size_t packets;
+	size_t largest;
+
+	/* Only an internet datagram socket follows its buffer. */
+	if (socket->type != SOCK_DGRAM ||
+	    (socket->family != AF_INET && socket->family != AF_INET6))
+		return socket->receive_packet_limit;
+
+	/* The packets the buffer fills, at least the default and at most an eighth of the pool. */
+	packets = socket->receive_hiwat_bytes / PACKET_BUF_STORAGE_SIZE;
+	largest = PACKET_BUF_POOL_COUNT / 8U;
+	if (packets > largest)
+		packets = largest;
+	if (packets < SOCKET_RECEIVE_MESSAGES_MAX)
+		packets = SOCKET_RECEIVE_MESSAGES_MAX;
+
+	/* The datagrams the queue holds. */
+	return (unsigned)packets;
 }
