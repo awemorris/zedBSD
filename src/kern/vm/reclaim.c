@@ -319,19 +319,14 @@ vm_reclaim_frame_private(
 }
 
 /*
- * Counts a page fault.
+ * Counts a page fault.  The count is atomic, so a fault never waits for
+ * the reclaim lock (held through a whole pass of vm_reclaim_get_stats).
  */
 void
 vm_reclaim_note_fault(
 	void)
 {
-	vm_metadata_enter();
-	mutex_lock(&reclaim_lock);
-
-	stats.faults++;
-
-	mutex_unlock(&reclaim_lock);
-	vm_metadata_leave();
+	__atomic_fetch_add(&stats.faults, 1U, __ATOMIC_RELAXED);
 }
 
 /*
@@ -356,6 +351,7 @@ vm_reclaim_get_stats(
 	mutex_lock(&reclaim_lock);
 
 	kern_memcpy(output, &stats, sizeof(*output));
+	output->faults = __atomic_load_n(&stats.faults, __ATOMIC_RELAXED);
 
 	/* Clears the fields this pass classifies for itself. */
 	output->anonymous_resident = 0;
