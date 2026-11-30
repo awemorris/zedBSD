@@ -157,6 +157,23 @@
 +}
 +
 +}  // namespace angle
+--- a/third_party/angle/src/libANGLE/renderer/vulkan/ContextVk.cpp
++++ b/third_party/angle/src/libANGLE/renderer/vulkan/ContextVk.cpp
+@@ -7128,7 +7128,13 @@
+     mComputeDirtyBits |= mNewComputeCommandBufferDirtyBits;
+ 
+     mOutsideRenderPassSerialFactory.reset();
+-    generateOutsideRenderPassCommandsQueueSerial();
++    // A context that is not current has no queue serial index: the error of
++    // a post-link task can reach it while the context is being destroyed.
++    // It gets an index, and the serial with it, when it is made current.
++    if (mCurrentQueueSerialIndex != kInvalidQueueSerialIndex)
++    {
++        generateOutsideRenderPassCommandsQueueSerial();
++    }
+ 
+     if (errorCode == VK_ERROR_DEVICE_LOST)
+     {
 --- a/third_party/angle/src/libANGLE/renderer/vulkan/vk_renderer.cpp
 +++ b/third_party/angle/src/libANGLE/renderer/vulkan/vk_renderer.cpp
 @@ -2644,11 +2644,37 @@
