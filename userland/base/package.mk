@@ -113,6 +113,16 @@ else
 include $(STANDALONE_CONFIG)
 endif
 
+# A configuration file that names no architecture (the empty one a build
+# with the platform's defaults alone passes) leaves it to the platform's
+# defaults, the same value the top-level build reads.
+ifeq ($(strip $(ARCHITECTURE)),)
+ifneq ($(strip $(PLATFORM)),)
+ARCHITECTURE := $(strip $(shell sed -n 's/^override ARCHITECTURE *:= *//p' \
+	'$(REPO_ROOT)/mk/platform-$(PLATFORM)/defaults.mk' 2>/dev/null))
+endif
+endif
+
 USERLAND_PACKAGE_LIFECYCLE := 1
 include $(dir $(BASE_PACKAGE_MK))../download.mk
 
