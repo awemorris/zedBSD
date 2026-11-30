@@ -18,9 +18,11 @@
  * refused.  Two routes show a frame:
  *
  *   shared   the frame is a blob the rendering connection exported and the
- *            display connection imported: the GPU copies it (scaled by a
- *            whole factor, centred) into the panel's back buffer, then the
- *            panel flips.  No CPU touches the pixels.
+ *            display connection imported: on the resident output the
+ *            plane is flipped to the frame where it lies when it can scan
+ *            it out (zero-copy, below), else the GPU copies it (scaled by
+ *            a whole factor, centred) into the panel's back buffer, then
+ *            the panel flips.  No CPU touches the pixels.
  *   copied   the frame is ordinary storage: the CPU copies it the same way.
  *
  * Every presentation is queued to the request worker and waited for.  The
@@ -39,21 +41,60 @@
  * vblank; the next presentation first waits for that flip to latch, then
  * draws into the buffer the panel stopped showing.  Every frame is shown
  * for at least one vblank and no copy ever meets the scanout, so nothing
- * tears.  The display wait operation waits for the latch of the newest
- * flip.  A kernel built with I915_PRESENT_NO_VSYNC set does not wait at
- * all instead: a frame that comes before the armed flip has latched is
- * drawn into the buffer that flip shows (the newest frame wins, as in a
- * mailbox), and the copy may meet the latch, which tears.
+ * tears.  A frame scanned out directly, and a copy that takes the plane
+ * from one, is waited for before the presentation returns instead: the
+ * session takes the frame shown before back as soon as it returns.  The
+ * display wait operation waits for the latch of the newest flip.  A
+ * kernel built with I915_PRESENT_NO_VSYNC set does not wait at all
+ * instead, and scans nothing out directly: a frame that comes before the
+ * armed flip has latched is drawn into the buffer that flip shows (the
+ * newest frame wins, as in a mailbox), and the copy may meet the latch,
+ * which tears.
+ *
+ * Zero-copy (the resident output's shared frames): the output's first
+ * plane keeps the output's size, linear XRGB8888 and its watermarks, and
+ * can read a frame where it lies when the frame is in either 32-bit byte
+ * order (the plane's control names the order), at least the plane's
+ * extent (a larger one is shown from its top-left, as when copied), with
+ * a row of a whole number of 64-byte units no longer than 32 KiB,
+ * starting on a page, with every byte the plane reads inside its storage
+ * and below the highest address the display reaches
+ * (drv_i915_present_direct_check()).  Such a frame's pages are bound into
+ * the GGTT's display window, aligned to 256 KiB with 168 pages of scratch
+ * on each side as a scanout buffer of the driver's, with a share
+ * reference that keeps the backing alive while the plane may read it, and
+ * the plane is flipped to it at the frame's pitch and order.  Any other
+ * frame, and one that could not be bound, is copied as above.  Up to
+ * I915_PRESENT_DIRECT_SLOTS frames stay bound (a swapchain's images are
+ * presented again and again): the one used longest ago that the plane
+ * does not show gives its place up, and a lease's end gives back every
+ * frame but the one the output holds.  The window's end copies the frame
+ * the plane shows into the first panel buffer and flips to it, so the
+ * stop, and a lighting that keeps the picture, find the plane on a buffer
+ * of the driver's; then every frame is given back.  The log says which
+ * way the frames go whenever it changes (and for each lease's first
+ * frame), with the reason a frame was copied, at most
+ * I915_PRESENT_DIRECT_PATH_LINES times in a boot; every
+ * I915_PRESENT_DIRECT_TIMING_FRAMES shared frames it sums up how many went
+ * zero-copy, the copies' mean time and the presentations' mean wait for
+ * the flips; and it says once when the plane's byte order first changes
+ * from the driver's and back.  A zero-copy flip that does not latch gives
+ * zero-copy flips up for the rest of the boot.  Every frame is drawn by
+ * the GPU, whose writes of a colour target and of a copy do not stay in
+ * the LLC (the MOCS of a target the display may scan out), and has
+ * completed when it is presented (the display operation's contract).
  *
  * XXX: one plane an output, one lease an output; a requested mode smaller
  * than the panel is shown scaled and centred, the display is never
- * re-timed.
+ * re-timed.  A shared frame the CPU wrote through a cached mapping is
+ * shown zero-copy as memory holds it, which the copy did not depend on.
  */
 
 #include "internal.h"
 #include "display.h"
 #include "output.h"
 #include "present.h"
+#include "present-direct.h"
 #include "resident.h"
 #include "scanout.h"
 #include "control.h"
@@ -65,11 +106,15 @@
 #include <kern/kcrt.h>
 
 #include "../i915.h"
+#include "../ggtt.h"
 #include "../intel/display-regs-xd.h"
 #include "../memory.h"
 #include "../session.h"
 #include "../worker.h"
 #include "../vk/vk-blit.h"
+
+#include <uapi/gpu.h>
+#include <uapi/gpu-display.h>
 
 #include <drivers/gpu/gpu.h>
 #include <drivers/gpu/gpu-display.h>
@@ -111,6 +156,31 @@
 #endif
 
 /*
+ * Whether zero-copy flips are left out (the build option
+ * I915_PRESENT_NO_ZERO_COPY, default 0: they are used), so every shared
+ * frame is copied as before they existed.
+ */
+#ifndef I915_PRESENT_NO_ZERO_COPY
+#define I915_PRESENT_NO_ZERO_COPY	0
+#endif
+
+/* The bytes of a pixel of the plane and of a frame. */
+#define I915_PRESENT_DIRECT_PIXEL_BYTES	4U
+
+/*
+ * How many lines the log gives to the changes between zero-copy and
+ * copied frames in a boot, after which the changes are only counted in
+ * the timing lines.
+ */
+#define I915_PRESENT_DIRECT_PATH_LINES	32U
+
+/* How many shared frames one timing line of the log sums up. */
+#define I915_PRESENT_DIRECT_TIMING_FRAMES	600U
+
+/* Nanoseconds in a microsecond, for the timing lines. */
+#define I915_PRESENT_DIRECT_NS_PER_US	1000U
+
+/*
  * The GPU copy of one shared frame into a panel buffer.
  *
  * Built on the asking thread (the kernels and the session's objects are made
@@ -130,7 +200,7 @@ struct i915_present_blit {
 
 static int i915_present_release_locked(struct i915_device *device);
 static int i915_present_blit_build(void *ctx, uint64_t dst_va, uint32_t width, uint32_t height, uint32_t pitch, uint64_t *batch_va);
-static int i915_present_shared(struct i915_device *device, void *session, void *object, struct gpu_display_present *request, int head);
+static int i915_present_shared(struct i915_device *device, void *session, void *object, struct gpu_display_present *request, int head, struct i915_present_direct_request *direct);
 static int i915_present_head(struct i915_device *device, void *session, void *object, struct gpu_display_present *request);
 static int i915_present_head_wait(struct i915_device *device, void *session, struct gpu_display_wait *request);
 static int i915_present_window_retry(struct i915_display *display, int error, int *spared);
@@ -149,6 +219,13 @@ static void i915_cursor_hw_write(struct i915_display *display, int show);
 static void i915_cursor_pipe_up(struct i915_display *display);
 static void i915_cursor_pipe_down(struct i915_display *display);
 static void i915_cursor_release(struct i915_display *display);
+static int i915_present_direct_bind(struct i915_display *display, struct i915_gem_object *source, unsigned first_page, unsigned pages, uint32_t stride, int rgbx, struct i915_present_direct_slot **bound);
+static struct i915_present_direct_slot *i915_present_direct_victim(struct i915_display *display);
+static void i915_present_direct_release(struct i915_display *display, struct i915_present_direct_slot *slot);
+static void i915_present_direct_release_unshown(struct i915_display *display, int ending);
+static struct i915_present_direct_slot *i915_present_direct_shown_slot(struct i915_display *display);
+static int i915_present_direct_keep_picture(struct i915_display *display, const struct i915_present_direct_slot *slot);
+static void i915_present_direct_log_order(struct i915_display *display, uint32_t plane_ctl);
 
 /*
  * Shows a CPU frame on the panel.
@@ -342,7 +419,8 @@ drv_i915_present_cut(
  * Shows a frame of the lease holder on the panel (the display present
  * operation).
  *
- * A shared blob is copied by the GPU, ordinary storage by the CPU.  Returns
+ * A shared blob is scanned out where it lies when the plane can, else
+ * copied by the GPU; ordinary storage is copied by the CPU.  Returns
  * 0 with the completed sequence in the request, EINVAL for a session that
  * does not hold the lease or a frame larger than the panel, ESTALE for
  * another generation, ENXIO when the panel is unknown, or the presentation's
@@ -359,6 +437,8 @@ drv_i915_present_display_present(
 	struct i915_display *display;
 	struct i915_resident_display *rd;
 	struct i915_gem_object *storage;
+	struct i915_present_direct_request shared;
+	struct i915_present_direct_request *direct;
 	const uint8_t *pixels;
 	const char *route;
 	const char *order;
@@ -368,8 +448,11 @@ drv_i915_present_display_present(
 	uint32_t display_id;
 	uint64_t generation;
 	uint64_t start;
+	uint64_t waited;
+	uint64_t wait_ns;
 	int connected;
 	int owns_head;
+	int must_wait;
 	int error;
 
 	owner_device = device;
@@ -427,20 +510,54 @@ drv_i915_present_display_present(
 	}
 
 	/* FIFO: the flip the previous presentation armed latches before this frame takes the buffer it leaves. */
+	waited = drv_i915_perf_now();
 	error = i915_present_latch(owner_device);
 	if (error != 0) {
 		mutex_unlock(&rd->mutex);
 		return error;
 	}
 
-	/* The shared route: the GPU copies the imported blob into the panel's back buffer. */
+	/* How long the wait took, for the shared frames' timing. */
+	wait_ns = drv_i915_perf_now() - waited;
+
+	/*
+	 * The shared route: the plane scans the imported blob out where it
+	 * lies when it can, else the GPU copies it into the panel's back
+	 * buffer.
+	 */
+	direct = NULL;
 	if ((request->flags & GPU_DISPLAY_PRESENT_BLOB) != 0U) {
-		error = i915_present_shared(owner_device, session, object, request, 0);
+		drv_i915_present_direct_describe(display, &shared, storage, request);
+		direct = &shared;
+		error = i915_present_shared(owner_device, session, object, request, 0, direct);
 	} else {
 		/* The copied route: the core checked the extent against the storage, which is ordinary managed RAM. */
 		pixels = (const uint8_t *)kern_pmem_to_kernel(storage->run.paddr) + request->offset;
 		error = drv_i915_present(owner_device, pixels, request->width, request->height, request->stride, request->format == GPU_PIXEL_BGRA8888);
 	}
+
+	/*
+	 * The session takes the frame shown before back when this returns: a
+	 * frame scanned out directly, or one a copy took the plane from, must
+	 * be off the plane by then, so the flip latches first.  A zero-copy
+	 * flip that does not latch gives zero-copy flips up.
+	 */
+	if (error == 0) {
+		must_wait = drv_i915_present_direct_must_wait(display, direct);
+		if (must_wait) {
+			waited = drv_i915_perf_now();
+			error = i915_present_latch(owner_device);
+			wait_ns += drv_i915_perf_now() - waited;
+			if (error != 0 &&
+			    direct != NULL &&
+			    direct->shown)
+				drv_i915_present_direct_disable(display, "a zero-copy flip did not latch");
+		}
+	}
+
+	/* A completed shared frame counts in the timing lines. */
+	if (error == 0 && direct != NULL)
+		drv_i915_present_direct_time(display, direct, wait_ns);
 
 	/* A completed presentation: the panel shows this node's frames, and the sequence advances. */
 	if (error == 0) {
@@ -452,8 +569,11 @@ drv_i915_present_display_present(
 		/* The first frame names the route it took. */
 		if (rd->sequence == 1U) {
 			route = "copied, CPU copy";
-			if ((request->flags & GPU_DISPLAY_PRESENT_BLOB) != 0U)
+			if (direct != NULL && direct->shown) {
+				route = "shared, zero-copy";
+			} else if (direct != NULL) {
 				route = "shared, GPU copy";
+			}
 
 			order = "RGBA";
 			if (request->format == GPU_PIXEL_BGRA8888)
@@ -1485,13 +1605,15 @@ drv_i915_present_frame(
 }
 
 /*
- * Shows one GPU-copied frame from inside the window.
+ * Shows one shared frame from inside the window.
  *
- * Maps both panel buffers into the presenting session's address space
- * (once), builds the copy into the back buffer, runs it in the session's
- * context and flips.  The first frames are read back for the log.
- * Returns 0, EIO when the panel is not up or the flip failed, or the
- * mapping's, the builder's or the batch's error.
+ * A frame of the resident output the plane can scan out where it lies is
+ * flipped to directly (drv_i915_present_direct_show()).  Any other is copied: both
+ * panel buffers are mapped into the presenting session's address space
+ * (once), the copy into the back buffer is built, run in the session's
+ * context, and the panel flips.  The first copied frames are read back
+ * for the log.  Returns 0, EIO when the panel is not up or the flip
+ * failed, or the mapping's, the builder's or the batch's error.
  */
 int
 drv_i915_present_blob_frame(
@@ -1518,6 +1640,20 @@ drv_i915_present_blob_frame(
 
 	/* The first frame of a lease after a hold ends the hold. */
 	i915_present_hold_end(display);
+
+	/* The plane scans the frame out where it lies when it can; a failed flip fails the presentation. */
+	if (frame->direct != NULL) {
+		error = drv_i915_present_direct_show(display, frame->direct, flip);
+		if (error != 0)
+			return error;
+
+		/* Succeeded: one more presentation completed, without a copy. */
+		if (frame->direct->shown) {
+			drv_i915_present_direct_path(display, frame->direct);
+			display->window.presents++;
+			return 0;
+		}
+	}
 
 	/* Makes both buffers addressable in the session's space. */
 	error = drv_i915_scanout_map_panel(display, frame->vm);
@@ -1548,6 +1684,8 @@ drv_i915_present_blob_frame(
 	if (error == 0)
 		error = drv_i915_worker_run_batch(device, frame->context, batch_va);
 	drv_i915_perf_add(&device->perf, I915_PERF_PRESENT_COPY, start);
+	if (frame->direct != NULL)
+		frame->direct->copy_ns = drv_i915_perf_now() - start;
 
 	/* The first frames, as the CPU reads them after the GPU (source and panel buffer). */
 	if (error == 0 && display->window.presents < I915_PRESENT_CHECKED_FRAMES)
@@ -1569,9 +1707,27 @@ drv_i915_present_blob_frame(
 			return EIO;
 	}
 
-	/* Succeeded: one more presentation completed. */
+	/* Succeeded: one more presentation completed, and the log says why the frame was copied when that changed. */
+	if (frame->direct != NULL)
+		drv_i915_present_direct_path(display, frame->direct);
 	display->window.presents++;
 	return 0;
+}
+
+/*
+ * Gives back the frames scanned out directly that the held picture does
+ * not show, for a release that holds the last picture inside the window.
+ */
+void
+drv_i915_present_hold_released(
+	struct i915_device *device)
+{
+	/* A node without a display scanned nothing out. */
+	if (device->display == NULL)
+		return;
+
+	/* Succeeded: only the frame the output holds stays bound. */
+	drv_i915_present_direct_unshown(device->display);
 }
 
 /*
@@ -1609,6 +1765,512 @@ drv_i915_lcd_resident_flip(
 
 	/* Succeeded: the new buffer is displayed. */
 	return 0;
+}
+
+/*
+ * Reports why a presented frame cannot be scanned out directly by the
+ * plane, or NULL when it can, with the first page of its storage the
+ * plane reads, how many, and their byte order (*rgbx nonzero for an R, G,
+ * B, A frame, which the plane reads as R, G, B, X).
+ *
+ * The plane reads plane_width pixels of plane_height rows from a surface
+ * aligned in the GGTT, at a row pitch in 64-byte units up to
+ * I915_PRESENT_DIRECT_MAX_STRIDE.  The frame must be a shared allocation
+ * (ordinary storage is no longer the driver's once the presentation
+ * returns), of a 32-bit byte order the plane reads, at least the plane's
+ * extent, with rows the plane can step, starting on a page, and every
+ * byte the plane reads inside its storage and below the highest address
+ * the display reaches.  The reasons are short words for the log.
+ */
+const char *
+drv_i915_present_direct_check(
+	const struct i915_present_direct_frame *frame,
+	uint32_t plane_width,
+	uint32_t plane_height,
+	unsigned *first_page,
+	unsigned *pages,
+	int *rgbx)
+{
+	uint64_t span;
+	uint64_t last;
+
+	*first_page = 0U;
+	*pages = 0U;
+	*rgbx = 0;
+
+	/* A plane without an extent reads nothing a frame could give. */
+	if (plane_width == 0U || plane_height == 0U)
+		return "extent";
+
+	/* Ordinary storage is copied: the session takes it back when the presentation returns. */
+	if (!frame->shared)
+		return "not-shared";
+
+	/* A byte order the plane reads: B, G, R, A as B, G, R, X, or R, G, B, A as R, G, B, X. */
+	if (frame->format != GPU_PIXEL_BGRA8888 && frame->format != GPU_PIXEL_RGBA8888)
+		return "format";
+
+	/* A frame smaller than the plane would show what lies past it (a smaller mode is scaled by the copy). */
+	if (frame->width < plane_width || frame->height < plane_height)
+		return "extent";
+
+	/* A row holds the frame's width. */
+	if ((uint64_t)frame->stride < (uint64_t)frame->width * I915_PRESENT_DIRECT_PIXEL_BYTES)
+		return "stride-short";
+
+	/* The plane steps rows in whole 64-byte units. */
+	if ((frame->stride % I915_PRESENT_DIRECT_STRIDE_UNIT) != 0U)
+		return "stride-align";
+
+	/* And no longer than the plane's limit. */
+	if (frame->stride > I915_PRESENT_DIRECT_MAX_STRIDE)
+		return "stride-max";
+
+	/* The surface starts on a page the display window can align. */
+	if ((frame->offset % I915_PRESENT_DIRECT_PAGE_BYTES) != 0U)
+		return "offset";
+	if ((frame->physical % I915_PRESENT_DIRECT_PAGE_BYTES) != 0U)
+		return "address";
+
+	/* The bytes the plane reads: every row but the last whole, and the last row's pixels. */
+	span = (uint64_t)frame->stride * (uint64_t)(plane_height - 1U) + (uint64_t)plane_width * I915_PRESENT_DIRECT_PIXEL_BYTES;
+
+	/* They lie inside the storage. */
+	if (frame->offset > frame->bytes || span > frame->bytes - frame->offset)
+		return "bounds";
+
+	/* And below the highest address the display reaches. */
+	last = frame->physical + frame->offset + span - 1U;
+	if (last > frame->max_address)
+		return "address";
+
+	/* Succeeded: the pages of the storage the plane reads, and the byte order it reads them in. */
+	*first_page = (unsigned)(frame->offset / I915_PRESENT_DIRECT_PAGE_BYTES);
+	*pages = (unsigned)((span + I915_PRESENT_DIRECT_PAGE_BYTES - 1U) / I915_PRESENT_DIRECT_PAGE_BYTES);
+	if (frame->format == GPU_PIXEL_RGBA8888)
+		*rgbx = 1;
+	return NULL;
+}
+
+/*
+ * Describes a shared frame of the resident output for the worker: the
+ * object whose backing it is (an imported frame borrows the backing of
+ * the object it was exported from) and the frame as the plane would read
+ * it.  A kernel without zero-copy flips, or without the waits for the
+ * vertical blank, and a boot that gave them up, name the reason the frame
+ * is copied.
+ */
+void
+drv_i915_present_direct_describe(
+	struct i915_display *display,
+	struct i915_present_direct_request *request,
+	struct i915_gem_object *storage,
+	const struct gpu_display_present *present)
+{
+	struct i915_gem_object *source;
+
+	/* The frame's storage. */
+	source = storage;
+	if (storage->alias_of != NULL)
+		source = storage->alias_of;
+
+	/* The frame as the plane would read it. */
+	kern_memset(request, 0, sizeof(*request));
+	request->source = source;
+	request->frame.width = present->width;
+	request->frame.height = present->height;
+	request->frame.stride = present->stride;
+	request->frame.format = present->format;
+	request->frame.offset = present->offset;
+	request->frame.bytes = source->bytes;
+	request->frame.physical = (uint64_t)source->run.paddr;
+	if ((present->flags & GPU_DISPLAY_PRESENT_BLOB) != 0U)
+		request->frame.shared = 1;
+	request->frame.max_address = I915_DMA_MAX_ADDRESS;
+
+	/* Every frame is copied in a kernel or a boot without zero-copy flips. */
+	if (I915_PRESENT_NO_ZERO_COPY) {
+		request->reason = "off";
+	} else if (I915_PRESENT_NO_VSYNC) {
+		request->reason = "no-vsync";
+	} else if (display->direct.disabled != NULL) {
+		request->reason = "given-up";
+	}
+}
+
+/*
+ * Reports nonzero when a presentation's flip must latch before it
+ * returns: it scanned the frame out directly, or a flip during it took
+ * the plane from a frame scanned out directly (the session takes that
+ * frame back when the presentation returns).  Notes the worker's count it
+ * saw.
+ */
+int
+drv_i915_present_direct_must_wait(
+	struct i915_display *display,
+	const struct i915_present_direct_request *request)
+{
+	struct i915_present_direct *direct;
+	uint64_t left;
+
+	/* The worker finished the presentation's item: its count is settled for this presentation. */
+	direct = &display->direct;
+	left = direct->left;
+
+	/* A frame scanned out directly. */
+	if (request != NULL && request->shown) {
+		direct->left_seen = left;
+		return 1;
+	}
+
+	/* A flip that left a frame scanned out directly. */
+	if (left != direct->left_seen) {
+		direct->left_seen = left;
+		return 1;
+	}
+
+	/* Succeeded: the frame shown before is a buffer of the driver's. */
+	return 0;
+}
+
+/* Gives zero-copy flips up for the rest of the boot, saying why once. */
+void
+drv_i915_present_direct_disable(
+	struct i915_display *display,
+	const char *why)
+{
+	/* Given up already. */
+	if (display->direct.disabled != NULL)
+		return;
+
+	/* Succeeded: the frames are copied from the next presentation on. */
+	display->direct.disabled = why;
+	kern_logf("i915: resident display: zero-copy flips given up (%s); the frames are copied from now on\n", why);
+}
+
+/*
+ * Sums a shared frame's copy and wait times and logs them: the first
+ * frame alone, then every I915_PRESENT_DIRECT_TIMING_FRAMES frames how
+ * many went zero-copy and how many were copied, the copies' mean time and
+ * the presentations' mean wait for the flips (the flip before's latch, and
+ * a zero-copy frame's own), in microseconds.
+ */
+void
+drv_i915_present_direct_time(
+	struct i915_display *display,
+	const struct i915_present_direct_request *request,
+	uint64_t wait_ns)
+{
+	struct i915_present_direct *direct;
+	uint64_t copy_us;
+	uint32_t copied;
+
+	direct = &display->direct;
+
+	/* The first frame tells how long one copy takes, or that none was made. */
+	direct->timed_frames++;
+	if (direct->timed_frames == 1U) {
+		if (request->shown) {
+			kern_logf("i915: resident display: frame 1 %ux%u zero-copy latch_wait_us=%llu\n",
+			    request->frame.width,
+			    request->frame.height,
+			    (unsigned long long)(wait_ns / I915_PRESENT_DIRECT_NS_PER_US));
+		} else {
+			kern_logf("i915: resident display: frame 1 %ux%u copied (%s) gpu_copy_us=%llu latch_wait_us=%llu\n",
+			    request->frame.width,
+			    request->frame.height,
+			    (request->reason != NULL) ? request->reason : "?",
+			    (unsigned long long)(request->copy_ns / I915_PRESENT_DIRECT_NS_PER_US),
+			    (unsigned long long)(wait_ns / I915_PRESENT_DIRECT_NS_PER_US));
+		}
+		return;
+	}
+
+	/* The later frames are summed. */
+	direct->timed++;
+	direct->wait_ns += wait_ns;
+	if (request->shown) {
+		direct->timed_direct++;
+	} else {
+		direct->copy_ns += request->copy_ns;
+	}
+
+	/* Not yet a whole period. */
+	if (direct->timed < I915_PRESENT_DIRECT_TIMING_FRAMES)
+		return;
+
+	/* The copies' mean time, over the copied frames only. */
+	copied = direct->timed - direct->timed_direct;
+	copy_us = 0U;
+	if (copied != 0U)
+		copy_us = direct->copy_ns / copied / I915_PRESENT_DIRECT_NS_PER_US;
+
+	/* The period's counts and means, and a new period. */
+	kern_logf("i915: resident display: %llu shared frames, the last %u (%u zero-copy, %u copied) at gpu_copy_us=%llu latch_wait_us=%llu each\n",
+	    (unsigned long long)direct->timed_frames,
+	    direct->timed,
+	    direct->timed_direct,
+	    copied,
+	    (unsigned long long)copy_us,
+	    (unsigned long long)(direct->wait_ns / direct->timed / I915_PRESENT_DIRECT_NS_PER_US));
+	direct->timed = 0U;
+	direct->timed_direct = 0U;
+	direct->copy_ns = 0U;
+	direct->wait_ns = 0U;
+}
+
+/*
+ * Readies the flips for a new lighting of the resident output: its plane
+ * shows the panel's first buffer in the driver's byte order, and the
+ * window's first shared frame says which way it goes.
+ */
+void
+drv_i915_present_direct_begin(
+	struct i915_display *display)
+{
+	struct i915_present_direct *direct;
+
+	direct = &display->direct;
+
+	/* No frame is on the plane; a frame a stopped plane kept stays bound until it is given up. */
+	direct->shown_surf = 0U;
+	direct->ctl_rgbx = 0;
+
+	/* Succeeded: the window's first frame logs its way. */
+	direct->path_logged = 0;
+}
+
+/*
+ * Flips the plane to a shared frame where it lies when it can: checks the
+ * frame against the plane's extent, binds its pages (or finds them bound)
+ * and arms the flip at the frame's pitch and byte order; the presenting
+ * thread waits for the latch.  idle is nonzero when no flip is armed (the
+ * presenting thread waited for the one before), which a slot's release
+ * needs.  Returns 0 with request->shown set, 0 with request->reason set
+ * when the frame is to be copied instead, or EIO when the flip failed
+ * once armed (the plane may show the frame: its slot is kept).
+ */
+int
+drv_i915_present_direct_show(
+	struct i915_display *display,
+	struct i915_present_direct_request *request,
+	int idle)
+{
+	struct i915_present_direct *direct;
+	struct i915_present_direct_slot *slot;
+	struct i915_scanout *first;
+	struct i915_xd_picture_flip result;
+	const char *reason;
+	unsigned first_page;
+	unsigned pages;
+	int rgbx;
+	int armed;
+	int error;
+
+	direct = &display->direct;
+	direct->frames++;
+
+	/* The presenting thread found a reason already. */
+	if (request->reason != NULL)
+		return 0;
+
+	/* A flip still armed may latch a slot's surface any time: nothing is bound or given back. */
+	if (!idle) {
+		request->reason = "flip-pending";
+		return 0;
+	}
+
+	/* The plane's extent is the panel buffers' (the output's mode). */
+	first = &display->resident_buf[0];
+	reason = drv_i915_present_direct_check(&request->frame, first->width, first->height, &first_page, &pages, &rgbx);
+	if (reason != NULL) {
+		request->reason = reason;
+		return 0;
+	}
+
+	/* The frame's pages in the display window. */
+	error = i915_present_direct_bind(display, request->source, first_page, pages, request->frame.stride, rgbx, &slot);
+	if (error != 0) {
+		request->reason = "ggtt";
+		return 0;
+	}
+
+	/* The plane shows this frame already (a swapchain of one image): nothing to flip. */
+	if (slot->surf == direct->shown_surf) {
+		direct->flips++;
+		slot->used = direct->flips;
+		request->shown = 1;
+		return 0;
+	}
+
+	/* Points the plane at the frame, with its pitch and order; it latches at the next vertical blank. */
+	kern_memset(&result, 0, sizeof(result));
+	armed = drv_i915_xd_picture_flip_frame(&display->xd.pictures, I915_XD_PICTURE_RESIDENT, slot->surf, slot->stride, slot->rgbx, &result);
+
+	/* A refused flip wrote nothing: the frame is copied, and the copy's flip says what the plane does. */
+	if (armed == I915_XD_PICTURE_NOT_READY) {
+		request->reason = "plane-refused";
+		return 0;
+	}
+
+	/* The flip was armed: the plane may show the frame from the next vertical blank. */
+	direct->shown_surf = slot->surf;
+	direct->flips++;
+	slot->used = direct->flips;
+	i915_present_direct_log_order(display, result.plane_ctl);
+
+	/* An error during the update fails the presentation, as a copied frame's flip does. */
+	if (armed != I915_XD_PICTURE_OK) {
+		kern_logf("i915: resident display: zero-copy flip to 0x%08x failed: result=%d update_errors=%d live 0x%08x\n",
+		    slot->surf,
+		    result.result,
+		    result.update_errors,
+		    result.live_before);
+		return EIO;
+	}
+
+	/* Succeeded: the flip to the frame itself is armed. */
+	request->shown = 1;
+	return 0;
+}
+
+/*
+ * Records a flip of the plane to a buffer of the driver's, with the plane
+ * control the flip wrote: a frame scanned out directly is left (counted,
+ * so its presentation's session gets it back only after the latch), and
+ * the byte order is the driver's again.
+ */
+void
+drv_i915_present_direct_left(
+	struct i915_display *display,
+	uint32_t plane_ctl)
+{
+	struct i915_present_direct *direct;
+
+	direct = &display->direct;
+
+	/* The flip takes the plane from a frame scanned out directly. */
+	if (direct->shown_surf != 0U) {
+		direct->left++;
+		direct->shown_surf = 0U;
+	}
+
+	/* Succeeded: the plane's byte order as the flip wrote it. */
+	i915_present_direct_log_order(display, plane_ctl);
+}
+
+/*
+ * Logs the way a shared frame was shown when it differs from the frame
+ * before's, or is the first since the window began or a lease ended:
+ * zero-copy, or copied with the reason.  The boot logs
+ * I915_PRESENT_DIRECT_PATH_LINES such lines at most.
+ */
+void
+drv_i915_present_direct_path(
+	struct i915_display *display,
+	const struct i915_present_direct_request *request)
+{
+	struct i915_present_direct *direct;
+	const char *reason;
+
+	direct = &display->direct;
+
+	/* The way of this frame: NULL for zero-copy. */
+	reason = NULL;
+	if (!request->shown) {
+		reason = request->reason;
+		if (reason == NULL)
+			reason = "?";
+	}
+
+	/* The same way as the frame before says nothing new. */
+	if (direct->path_logged && reason == direct->path_reason)
+		return;
+
+	/* The way of this frame, logged while the boot's lines last. */
+	direct->path_reason = reason;
+	direct->path_logged = 1;
+	if (direct->path_lines >= I915_PRESENT_DIRECT_PATH_LINES)
+		return;
+	direct->path_lines++;
+
+	/* Zero-copy, or copied and why. */
+	if (reason == NULL) {
+		kern_logf("i915: resident display: frame %llu: zero-copy, the plane scans out the presented %ux%u frame (stride %u, %s)\n",
+		    (unsigned long long)direct->frames,
+		    request->frame.width,
+		    request->frame.height,
+		    request->frame.stride,
+		    (request->frame.format == GPU_PIXEL_RGBA8888) ? "RGBA" : "BGRA");
+	} else {
+		kern_logf("i915: resident display: frame %llu: copied by the GPU (%s): %ux%u frame, stride %u, format %u, offset %llu, physical 0x%llx\n",
+		    (unsigned long long)direct->frames,
+		    reason,
+		    request->frame.width,
+		    request->frame.height,
+		    request->frame.stride,
+		    request->frame.format,
+		    (unsigned long long)request->frame.offset,
+		    (unsigned long long)request->frame.physical);
+	}
+
+	/* The last line says the later changes go uncounted in the log. */
+	if (direct->path_lines == I915_PRESENT_DIRECT_PATH_LINES)
+		kern_logf("i915: resident display: further changes between zero-copy and copied frames are not logged; the timing lines count both\n");
+}
+
+/*
+ * Gives back every frame the plane does not show, at the end of a lease:
+ * the output holds the last picture (which may be a frame scanned out
+ * directly, kept with its reference) for the next lease, whose first frame
+ * says again which way it goes.
+ */
+void
+drv_i915_present_direct_unshown(
+	struct i915_display *display)
+{
+	/* The other frames go back to their sessions' objects. */
+	i915_present_direct_release_unshown(display, 0);
+
+	/* Succeeded: the next lease's first frame logs its way. */
+	display->direct.path_logged = 0;
+}
+
+/*
+ * Takes the plane off the frames scanned out directly at the end of the
+ * display window, and gives them back.
+ *
+ * A flip still armed is settled first.  When the plane shows a frame, the
+ * frame is copied into the panel's first buffer and the plane is flipped
+ * to it, so the stop, and a lighting for two pipes that keeps the
+ * picture, find the plane on a buffer of the driver's showing the last
+ * picture.  A plane that cannot be taken off a frame keeps that frame
+ * bound, with its reference, for ever (logged).
+ */
+void
+drv_i915_present_direct_end(
+	struct i915_display *display)
+{
+	struct i915_present_direct_slot *slot;
+	int error;
+
+	/* A flip armed without waiting latches before the plane's surface is judged. */
+	error = drv_i915_xd_picture_flip_settle(&display->xd.pictures, I915_XD_PICTURE_RESIDENT);
+	if (error != 0) {
+		i915_present_direct_release_unshown(display, 1);
+		return;
+	}
+
+	/* The frame the plane shows, if any, goes into the first buffer, and the plane to it. */
+	slot = i915_present_direct_shown_slot(display);
+	if (slot != NULL) {
+		error = i915_present_direct_keep_picture(display, slot);
+		if (error != 0)
+			kern_logf("i915: resident display: XXX the plane could not be taken off the presented frame at 0x%08x (%d)\n", slot->surf, error);
+	}
+
+	/* Succeeded: every frame the plane does not show goes back. */
+	i915_present_direct_release_unshown(display, 1);
 }
 
 /*
@@ -1720,7 +2382,8 @@ i915_present_blit_build(
 
 /*
  * Presents an imported blob through the GPU copy, on the resident output
- * or on the second output (head).
+ * or on the second output (head); a resident frame described for direct
+ * scanout (direct, else NULL) may be flipped to where it lies instead.
  *
  * The copy's kernels and the session's objects are made here, on the
  * asking thread, not on the worker.
@@ -1731,7 +2394,8 @@ i915_present_shared(
 	void *session,
 	void *object,
 	struct gpu_display_present *request,
-	int head)
+	int head,
+	struct i915_present_direct_request *direct)
 {
 	struct i915_session *owner;
 	struct i915_gem_object *storage;
@@ -1779,6 +2443,7 @@ i915_present_shared(
 	item.build = i915_present_blit_build;
 	item.build_ctx = &blit;
 	item.head = head;
+	item.direct = direct;
 	error = drv_i915_worker_sync_display(device, I915_WORKER_SYNC_PRESENT_BLOB, &item);
 	if (error != 0)
 		return error;
@@ -1804,6 +2469,9 @@ i915_present_window_serve(
 	drv_i915_display_refresh_up(display, 1);
 	i915_cursor_pipe_up(display);
 
+	/* The lit plane shows the first panel buffer, in the driver's byte order. */
+	drv_i915_present_direct_begin(display);
+
 	/* Surveys the registers of the first picture, once in a start. */
 	drv_i915_survey_window_open(display);
 
@@ -1812,6 +2480,9 @@ i915_present_window_serve(
 
 	/* Serves everything until the window is to be left. */
 	drv_i915_worker_serve_window(display->device);
+
+	/* The plane leaves the frames scanned out directly, keeping the last picture, and they go back. */
+	drv_i915_present_direct_end(display);
 
 	/* Ends a survey the window left half done, while the pipe still runs. */
 	drv_i915_survey_window_close(display);
@@ -1997,9 +2668,10 @@ i915_present_flip(
 		return EIO;
 	}
 
-	/* The back buffer is the front one now. */
+	/* The back buffer is the front one now, and the plane leaves any frame scanned out directly. */
 	display->resident_front ^= 1U;
 	k->flips_done++;
+	drv_i915_present_direct_left(display, result.plane_ctl);
 
 	/* The first flips are logged. */
 	if (k->flips_done <= 3U) {
@@ -2214,7 +2886,7 @@ i915_present_head(
 
 	/* The shared route copies the blob by the GPU; the copied route by the CPU. */
 	if ((request->flags & GPU_DISPLAY_PRESENT_BLOB) != 0U) {
-		error = i915_present_shared(device, session, object, request, 1);
+		error = i915_present_shared(device, session, object, request, 1, NULL);
 	} else {
 		pixels = (const uint8_t *)kern_pmem_to_kernel(storage->run.paddr) + request->offset;
 		kern_memset(&item, 0, sizeof(item));
@@ -2675,4 +3347,307 @@ i915_cursor_release(
 		i915_cursor_hw_write(display, 0);
 
 	mutex_unlock(&cursor->mutex);
+}
+
+/*
+ * Finds the slot that binds a frame's pages at a pitch and byte order, or
+ * binds them into a free slot or the one the plane used longest ago and
+ * does not show (its binding given back first), taking a share reference
+ * on the frame's object.  A window without room gives every slot the
+ * plane does not show back and is tried once more.  Returns 0 with the
+ * slot, ENOSPC when no slot or no room is left, or the binding's error.
+ */
+static int
+i915_present_direct_bind(
+	struct i915_display *display,
+	struct i915_gem_object *source,
+	unsigned first_page,
+	unsigned pages,
+	uint32_t stride,
+	int rgbx,
+	struct i915_present_direct_slot **bound)
+{
+	struct i915_present_direct_slot *slot;
+	struct i915_device *device;
+	struct i915_gt_mem *gm;
+	uint64_t physical;
+	uint64_t surf;
+	unsigned ggtt_page;
+	unsigned index;
+	int error;
+
+	*bound = NULL;
+	device = display->device;
+	gm = &device->gt.mem;
+
+	/* The same pages of the same object, read the same way, are bound already. */
+	for (index = 0U; index < I915_PRESENT_DIRECT_SLOTS; index++) {
+		slot = &display->direct.slot[index];
+		if (slot->source == source &&
+		    slot->first_page == first_page &&
+		    slot->pages == pages &&
+		    slot->stride == stride &&
+		    slot->rgbx == rgbx) {
+			*bound = slot;
+			return 0;
+		}
+	}
+
+	/* A slot for the frame: a free one, or the oldest the plane does not show, given back. */
+	slot = i915_present_direct_victim(display);
+	if (slot == NULL)
+		return ENOSPC;
+	if (slot->source != NULL)
+		i915_present_direct_release(display, slot);
+
+	/* The frame's pages, aligned and guarded in the display window. */
+	physical = (uint64_t)source->run.paddr + (uint64_t)first_page * I915_PRESENT_DIRECT_PAGE_BYTES;
+	error = drv_i915_gt_display_bind_run(gm, physical, pages, I915_PRESENT_DIRECT_ALIGN_PAGES, I915_PRESENT_DIRECT_GUARD_PAGES, &ggtt_page);
+
+	/* A window without room is emptied of every frame the plane does not show, and tried once more. */
+	if (error == ENOSPC) {
+		i915_present_direct_release_unshown(display, 0);
+		error = drv_i915_gt_display_bind_run(gm, physical, pages, I915_PRESENT_DIRECT_ALIGN_PAGES, I915_PRESENT_DIRECT_GUARD_PAGES, &ggtt_page);
+	}
+
+	/* Reports pages the window cannot hold. */
+	if (error != 0)
+		return error;
+
+	/* The plane's surface register holds a 32-bit GGTT address. */
+	surf = (uint64_t)ggtt_page * I915_PRESENT_DIRECT_PAGE_BYTES;
+	if ((surf >> 32) != 0U) {
+		drv_i915_gt_display_unbind_run(gm, ggtt_page, pages, I915_PRESENT_DIRECT_GUARD_PAGES);
+		return ERANGE;
+	}
+
+	/* The slot's reference keeps the backing alive while the plane may read it. */
+	mutex_lock(&device->mutex);
+
+	source->share_refs++;
+
+	mutex_unlock(&device->mutex);
+
+	/* Succeeded: the slot binds the frame. */
+	slot->source = source;
+	slot->first_page = first_page;
+	slot->pages = pages;
+	slot->ggtt_page = ggtt_page;
+	slot->stride = stride;
+	slot->rgbx = rgbx;
+	slot->surf = (uint32_t)surf;
+	slot->used = display->direct.flips;
+	*bound = slot;
+	return 0;
+}
+
+/*
+ * Chooses the slot a new frame is bound into: a free one, else the one
+ * used longest ago that the plane does not show.  Returns NULL when every
+ * slot is shown.
+ */
+static struct i915_present_direct_slot *
+i915_present_direct_victim(
+	struct i915_display *display)
+{
+	struct i915_present_direct_slot *slot;
+	struct i915_present_direct_slot *oldest;
+	unsigned index;
+
+	/* A free slot. */
+	for (index = 0U; index < I915_PRESENT_DIRECT_SLOTS; index++) {
+		slot = &display->direct.slot[index];
+		if (slot->source == NULL)
+			return slot;
+	}
+
+	/* The oldest slot the plane does not show. */
+	oldest = NULL;
+	for (index = 0U; index < I915_PRESENT_DIRECT_SLOTS; index++) {
+		slot = &display->direct.slot[index];
+		if (slot->surf == display->direct.shown_surf)
+			continue;
+		if (oldest == NULL || slot->used < oldest->used)
+			oldest = slot;
+	}
+
+	/* Succeeded: the slot, or NULL. */
+	return oldest;
+}
+
+/* Gives a slot's binding and its share reference back; the slot is free after it. */
+static void
+i915_present_direct_release(
+	struct i915_display *display,
+	struct i915_present_direct_slot *slot)
+{
+	struct i915_device *device;
+
+	/* A free slot holds nothing. */
+	if (slot->source == NULL)
+		return;
+
+	/* The pages back to scratch, and the window's room back. */
+	device = display->device;
+	drv_i915_gt_display_unbind_run(&device->gt.mem, slot->ggtt_page, slot->pages, I915_PRESENT_DIRECT_GUARD_PAGES);
+
+	/* The reference back; the last one frees a backing its session destroyed. */
+	mutex_lock(&device->mutex);
+
+	drv_i915_gem_share_put(&device->gem, slot->source);
+
+	mutex_unlock(&device->mutex);
+
+	/* Succeeded: the slot is free. */
+	kern_memset(slot, 0, sizeof(*slot));
+}
+
+/*
+ * Gives back every slot the plane does not show.  The slot it shows keeps
+ * its binding and its reference; at the window's end (ending nonzero)
+ * that is logged, since the plane should show a buffer of the driver's by
+ * then.
+ */
+static void
+i915_present_direct_release_unshown(
+	struct i915_display *display,
+	int ending)
+{
+	struct i915_present_direct_slot *slot;
+	unsigned index;
+
+	/* Each bound slot not shown. */
+	for (index = 0U; index < I915_PRESENT_DIRECT_SLOTS; index++) {
+		slot = &display->direct.slot[index];
+		if (slot->source == NULL)
+			continue;
+		if (slot->surf == display->direct.shown_surf) {
+			if (ending)
+				kern_logf("i915: resident display: XXX the presented frame at 0x%08x is still on the plane; it stays bound\n", slot->surf);
+			continue;
+		}
+		i915_present_direct_release(display, slot);
+	}
+}
+
+/* Returns the slot whose frame the plane shows, or NULL when it shows a buffer of the driver's. */
+static struct i915_present_direct_slot *
+i915_present_direct_shown_slot(
+	struct i915_display *display)
+{
+	unsigned index;
+
+	/* A buffer of the driver's is shown. */
+	if (display->direct.shown_surf == 0U)
+		return NULL;
+
+	/* The bound slot of the shown surface. */
+	for (index = 0U; index < I915_PRESENT_DIRECT_SLOTS; index++) {
+		if (display->direct.slot[index].source != NULL && display->direct.slot[index].surf == display->direct.shown_surf)
+			return &display->direct.slot[index];
+	}
+
+	/* Succeeded: no bound slot has the surface. */
+	return NULL;
+}
+
+/*
+ * Copies the frame a slot binds into the panel's first buffer, in the
+ * buffer's B, G, R, X order, and flips the plane to it, waiting for the
+ * latch.  The CPU reads the frame after dropping any line of it its
+ * caches hold (the GPU wrote it to memory).  Returns 0, or EIO when the
+ * plane did not take the buffer.
+ */
+static int
+i915_present_direct_keep_picture(
+	struct i915_display *display,
+	const struct i915_present_direct_slot *slot)
+{
+	struct i915_scanout *first;
+	const uint8_t *frame;
+	const uint32_t *src;
+	uint32_t *row;
+	uint32_t pixel;
+	uint32_t x;
+	uint32_t y;
+	int error;
+
+	/* The frame where the CPU reads it, and the buffer it goes into. */
+	first = &display->resident_buf[0];
+	frame = (const uint8_t *)slot->source->address + (uint64_t)slot->first_page * I915_PRESENT_DIRECT_PAGE_BYTES;
+	drv_i915_gt_clflush(frame, (size_t)slot->pages * I915_PRESENT_DIRECT_PAGE_BYTES);
+
+	/* Copies every row the plane shows, swapping R and B of an R, G, B, X frame. */
+	for (y = 0U; y < first->height; y++) {
+		src = (const uint32_t *)(const void *)(frame + (uint64_t)y * slot->stride);
+		row = first->cpu + (uint64_t)y * (first->pitch / 4U);
+
+		/* Copies every pixel of the row. */
+		for (x = 0U; x < first->width; x++) {
+			pixel = src[x];
+			if (slot->rgbx)
+				pixel = ((pixel & 0xffU) << 16) | (pixel & 0xff00U) | ((pixel >> 16) & 0xffU);
+			row[x] = pixel & 0x00ffffffU;
+		}
+	}
+
+	/* The flip goes to the first buffer: both are free while the plane shows the frame. */
+	display->resident_front = 1U;
+	display->window.stale_buffers &= ~1U;
+
+	/* Publishes the buffer and flips to it. */
+	error = drv_i915_lcd_resident_flip(display);
+	if (error != 0)
+		return error;
+
+	/* Waits until the plane shows it. */
+	error = drv_i915_xd_picture_flip_settle(&display->xd.pictures, I915_XD_PICTURE_RESIDENT);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the plane shows the last picture from a buffer of the driver's. */
+	return 0;
+}
+
+/*
+ * Logs, once each in the boot, the plane's byte order changed from the
+ * driver's B, G, R, X (for a frame scanned out in the other order) and
+ * given back to it, from the control word a flip wrote.
+ */
+static void
+i915_present_direct_log_order(
+	struct i915_display *display,
+	uint32_t plane_ctl)
+{
+	struct i915_present_direct *direct;
+	int rgbx;
+
+	direct = &display->direct;
+
+	/* A flip that wrote no control word changed nothing. */
+	if (plane_ctl == 0U)
+		return;
+
+	/* The order the control word names, unchanged says nothing new. */
+	rgbx = 0;
+	if ((plane_ctl & I915_XD_PLANE_CTL_ORDER_RGBX) != 0U)
+		rgbx = 1;
+	if (rgbx == direct->ctl_rgbx)
+		return;
+	direct->ctl_rgbx = rgbx;
+
+	/* Given back to the driver's order. */
+	if (!rgbx) {
+		if (direct->order_restored_logged)
+			return;
+		direct->order_restored_logged = 1;
+		kern_logf("i915: resident display: PLANE_CTL 0x%08x: the plane's byte order is B, G, R, X again (logged once)\n", plane_ctl);
+		return;
+	}
+
+	/* Succeeded: changed from it. */
+	if (direct->order_changed_logged)
+		return;
+	direct->order_changed_logged = 1;
+	kern_logf("i915: resident display: PLANE_CTL 0x%08x: the plane reads the presented frame as R, G, B, X (logged once)\n", plane_ctl);
 }

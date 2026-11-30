@@ -902,8 +902,8 @@ drv_i915_xd_pipe_evade_window(
 
 /*
  * Checks a buffer the first plane is to scan out: linear XRGB8888, 1 to
- * 8192 pixels each way, a pitch that holds a line and counts 64 bytes,
- * a surface on a page.  Returns 0 or EINVAL.
+ * 8192 pixels each way, a pitch that holds a line, counts 64 bytes and
+ * fits the stride word, a surface on a page.  Returns 0 or EINVAL.
  */
 int
 drv_i915_xd_plane_check(
@@ -931,6 +931,8 @@ drv_i915_xd_plane_check(
 		return EINVAL;
 	if ((pitch % I915_XD_PLANE_PITCH_UNIT) != 0U)
 		return EINVAL;
+	if (pitch / I915_XD_PLANE_PITCH_UNIT > I915_XD_PLANE_STRIDE_UNITS)
+		return EINVAL;
 	if ((surf & (I915_XD_PLANE_PAGE - 1U)) != 0U)
 		return EINVAL;
 
@@ -940,11 +942,14 @@ drv_i915_xd_plane_check(
 
 /*
  * Fills the control words of a plane of linear XRGB8888: the enable and
- * the format, on display 13 one arbiter slot (a 4-byte pixel); the
- * colour control with the plane gamma off (the format has no alpha).
+ * the format, the R, G, B, X byte order for a buffer laid out so (the
+ * format tables' XBGR8888), on display 13 one arbiter slot (a 4-byte
+ * pixel); the colour control with the plane gamma off (the format has no
+ * alpha).
  *
  * Procedure referenced: Linux v6.8.12 drivers/gpu/drm/i915/display/skl_universal_plane.c
- * (skl_plane_ctl, adlp_plane_ctl_arb_slots, glk_plane_color_ctl).
+ * (skl_plane_ctl, skl_plane_ctl_format, adlp_plane_ctl_arb_slots,
+ * glk_plane_color_ctl).
  */
 void
 drv_i915_xd_plane_words(
@@ -953,6 +958,8 @@ drv_i915_xd_plane_words(
 {
 	/* The control word. */
 	plane->ctl = I915_XD_PLANE_CTL_ENABLE | i915_xd_field_put(I915_XD_PLANE_CTL_FORMAT, I915_XD_PLANE_CTL_FORMAT_XRGB8888);
+	if (plane->rgbx)
+		plane->ctl |= I915_XD_PLANE_CTL_ORDER_RGBX;
 	if (platform->display_ver == 13U)
 		plane->ctl |= i915_xd_field_put(I915_XD_PLANE_CTL_ARB_SLOTS, 1U);
 

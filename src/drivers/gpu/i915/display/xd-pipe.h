@@ -170,7 +170,9 @@ struct i915_xd_pipe_misc {
 /*
  * The first plane of a pipe: the source size and pitch of its buffer,
  * its position on the pipe, the buffer's GGTT address, the plane alpha
- * (0xff opaque), and the control words drv_i915_xd_plane_words() fills.
+ * (0xff opaque), the byte order of the buffer's pixels (rgbx nonzero:
+ * R, G, B, X in memory; zero: B, G, R, X), and the control words
+ * drv_i915_xd_plane_words() fills.
  */
 struct i915_xd_plane {
 	unsigned pipe;
@@ -181,6 +183,7 @@ struct i915_xd_plane {
 	uint32_t y;
 	uint32_t surf;
 	uint8_t alpha;
+	int rgbx;
 	uint32_t ctl;
 	uint32_t color_ctl;
 };

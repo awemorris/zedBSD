@@ -40,6 +40,7 @@
 #include "../workqueue.h"
 #include "display-internal.h"
 #include "display-power.h"
+#include "present-direct.h"
 #include "xd-dp.h"
 #include "xd.h"
 #include "xd-backend.h"
@@ -1285,6 +1286,9 @@ struct i915_display {
 
 	/* The serving thread's side of the display window. */
 	struct i915_present_window window;
+
+	/* The zero-copy flips of the resident output (present.c). */
+	struct i915_present_direct direct;
 
 	/* The second output. */
 	struct i915_display_head head;

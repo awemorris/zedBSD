@@ -109,9 +109,12 @@ int drv_i915_present_hold_start(struct i915_device *device);
 int drv_i915_present_hold_over(struct i915_device *device);
 void drv_i915_present_hold_prepare(struct i915_device *device);
 
-/* Shows one frame from inside the window: a CPU copy, or a GPU copy of a shared blob, then the flip. */
+/* Shows one frame from inside the window: a CPU copy, or a shared blob flipped to where it lies or copied by the GPU, then the flip. */
 int drv_i915_present_frame(struct i915_device *device, const struct i915_worker_present *frame);
 int drv_i915_present_blob_frame(struct i915_device *device, const struct i915_worker_present *frame);
+
+/* Gives back the frames scanned out directly that the held picture does not show (a release inside the window). */
+void drv_i915_present_hold_released(struct i915_device *device);
 
 /* Reports how many presentations completed. */
 unsigned drv_i915_present_count(struct i915_device *device);

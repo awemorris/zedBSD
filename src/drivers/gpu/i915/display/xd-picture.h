@@ -224,7 +224,8 @@ struct i915_xd_picture_status {
  * What one flip did: its generation, the buffers before and after and
  * the one the plane scanned out before and after, the pipe's frame
  * counter before and after, the event's answer, the errors reported
- * during the update, and the I915_XD_PICTURE_FLIP_* result.
+ * during the update, the I915_XD_PICTURE_FLIP_* result, and the plane's
+ * control word the flip wrote (0 when it wrote none).
  */
 struct i915_xd_picture_flip {
 	unsigned gen;
@@ -237,6 +238,7 @@ struct i915_xd_picture_flip {
 	int event_rc;
 	int update_errors;
 	int result;
+	uint32_t plane_ctl;
 };
 
 /*
@@ -361,6 +363,7 @@ void drv_i915_xd_picture_status(struct i915_xd_pictures *pictures, unsigned scre
 void drv_i915_xd_picture_link_status(struct i915_xd_pictures *pictures, unsigned screen, struct i915_xd_picture_status *status);
 int drv_i915_xd_picture_flip(struct i915_xd_pictures *pictures, unsigned screen, uint32_t surface, struct i915_xd_picture_flip *result);
 int drv_i915_xd_picture_flip_nowait(struct i915_xd_pictures *pictures, unsigned screen, uint32_t surface, struct i915_xd_picture_flip *result);
+int drv_i915_xd_picture_flip_frame(struct i915_xd_pictures *pictures, unsigned screen, uint32_t surface, uint32_t pitch, int rgbx, struct i915_xd_picture_flip *result);
 int drv_i915_xd_picture_flip_poll(struct i915_xd_pictures *pictures, unsigned screen);
 int drv_i915_xd_picture_flip_wait(struct i915_xd_pictures *pictures, unsigned screen);
 int drv_i915_xd_picture_flip_settle(struct i915_xd_pictures *pictures, unsigned screen);

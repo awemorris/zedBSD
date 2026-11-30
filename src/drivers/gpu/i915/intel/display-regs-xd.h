@@ -952,14 +952,15 @@
 
 /*
  * The first universal plane of a pipe: control (enable, the arbiter
- * slots of display 13, the pixel format, the tiling), stride, position,
+ * slots of display 13, the pixel format, the byte order of a 32-bit
+ * format, the tiling), stride, position,
  * size, surface, offset, live surface, colour control and the buffer
  * allocation.
  *
  * Values referenced: Linux v6.8.12 drivers/gpu/drm/i915/i915_reg.h
  * (_PLANE_CTL_1_A, _PLANE_CTL_1_B, PLANE_CTL_ENABLE,
  * PLANE_CTL_ARB_SLOTS_MASK, PLANE_CTL_FORMAT_MASK_ICL,
- * PLANE_CTL_FORMAT_XRGB_8888, PLANE_CTL_TILED_MASK,
+ * PLANE_CTL_FORMAT_XRGB_8888, PLANE_CTL_ORDER_RGBX, PLANE_CTL_TILED_MASK,
  * PLANE_CTL_TILED_LINEAR, _PLANE_STRIDE_1_A, PLANE_STRIDE__MASK,
  * _PLANE_POS_1_A, _PLANE_SIZE_1_A, _PLANE_SURF_1_A, PLANE_SURF_ADDR_MASK,
  * _PLANE_OFFSET_1_A, _PLANE_SURFLIVE_1_A, _PLANE_COLOR_CTL_1_A,
@@ -971,6 +972,7 @@
 #define I915_XD_PLANE_CTL_ARB_SLOTS		0x70000000U
 #define I915_XD_PLANE_CTL_FORMAT		0x0f800000U
 #define I915_XD_PLANE_CTL_FORMAT_XRGB8888	0x08U
+#define I915_XD_PLANE_CTL_ORDER_RGBX		0x00100000U
 #define I915_XD_PLANE_CTL_TILING		0x00001c00U
 #define I915_XD_PLANE_STRIDE(pipe)		(0x70188U + I915_XD_PIPE_STRIDE * (pipe))
 #define I915_XD_PLANE_STRIDE_UNITS		0x00000fffU
