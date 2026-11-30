@@ -135,6 +135,7 @@
 #define DISPLAY_LIGHT_MS	100U
 
 static int display_plain(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width);
+static int display_displays(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width);
 static int display_arrangement(struct se_app *app, struct kl_canvas *canvas, int x, int y, int width);
 static void display_card(struct se_app *app, struct kl_canvas *canvas, unsigned index, const struct se_arrange_rect *rect, unsigned arranged);
 static int display_rows(struct se_app *app, struct kl_canvas *canvas, int x, int y, int width);
@@ -160,6 +161,7 @@ static void display_message(struct se_display *display, const char *text, int ba
 static uint64_t display_now_ms(void);
 static int display_resolution(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width);
 static int display_resolution_listed(const struct se_display *display, unsigned index);
+static int display_resolution_fixed(const struct se_display *display, unsigned index);
 static int display_resolution_height(const struct se_display *display, unsigned index, int width);
 static int display_resolution_part(struct se_app *app, struct kl_canvas *canvas, unsigned index, int x, int y, int width);
 static void display_resolution_size(struct se_app *app, struct kl_canvas *canvas, unsigned index, unsigned slot, const struct se_resolution_size *size, int x, int y, int width);
@@ -198,8 +200,9 @@ static void display_scale_said(struct se_display *display, int error);
 static void display_scale_message(struct se_display *display, const char *text, int bad);
 
 /*
- * Draws the Display page: the displays' card and, for a built-in panel,
- * the brightness card.  Returns the edge below them.
+ * Draws the Display page: the displays' card, their resolutions, scales
+ * and angles, the light of a built-in panel, and the network displays.
+ * Returns the edge below them.
  */
 int
 se_display_draw(
@@ -210,10 +213,7 @@ se_display_draw(
 	int width)
 {
 	struct se_display *display;
-	const char *subtitle;
-	kl_color ink;
 	unsigned capable;
-	int height;
 	int y;
 	int bx;
 
@@ -222,47 +222,14 @@ se_display_draw(
 	capable = 0U;
 	if (app->system != NULL)
 		capable = kl_system_capabilities(app->system) & KL_SYSTEM_HAS_DISPLAYS;
-	if (capable == 0U || display->count == 0U)
+	if (capable == 0U)
 		return display_plain(app, canvas, x, top, width);
 
-	/* The displays' card: the modes, the arrangement, a row a display, Apply and Revert. */
-	subtitle = kl_tr("Extend spreads the desktop over the displays. Mirror shows it on each.");
-	height = DISPLAY_TITLED + DISPLAY_BUTTONS + 12 + DISPLAY_BOX + 12 + (int)display->count * DISPLAY_ROW + DISPLAY_BUTTONS + DISPLAY_PAD;
-	y = se_card_begin(app, canvas, x, top, width, height, kl_tr("Displays"), subtitle);
-
-	/* The two modes, the chosen one stressed. */
-	bx = x + DISPLAY_PAD;
-	bx += se_button_draw(app, canvas, bx, y + 6, kl_tr("Extend"), display->draft_mode == KL_DISPLAYS_EXTENDED, display->request == 0U, DISPLAY_EXTEND) + 8;
-	bx += se_button_draw(app, canvas, bx, y + 6, kl_tr("Mirror"), display->draft_mode == KL_DISPLAYS_MIRROR, display->request == 0U, DISPLAY_MIRROR) + 16;
-
-	/* With one display both modes show the same, which is said beside them. */
-	if (display->count < 2U) {
-		(void)kl_text_draw_fit(app->text, canvas, bx, y + 27, kl_tr("With one display both show the same."), DISPLAY_TEXT_SMALL, 0, x + width - DISPLAY_PAD - bx,
-		    SE_COLOR_TEXT_SECONDARY);
-	}
-
-	/* Below the modes. */
-	y += DISPLAY_BUTTONS + 12;
-
-	/* The arrangement, then the rows. */
-	y = display_arrangement(app, canvas, x + DISPLAY_PAD, y, width - 2 * DISPLAY_PAD);
-	y = display_rows(app, canvas, x, y + 12, width);
-
-	/* Apply and Revert, while the draft differs and nothing is awaited. */
-	bx = x + width - DISPLAY_PAD - se_button_width(app, kl_tr("Apply"));
-	(void)se_button_draw(app, canvas, bx, y + 6, kl_tr("Apply"), 1, display->edited && display->request == 0U, DISPLAY_APPLY);
-	bx -= se_button_width(app, kl_tr("Revert")) + 8;
-	(void)se_button_draw(app, canvas, bx, y + 6, kl_tr("Revert"), 0, display->edited && display->request == 0U, DISPLAY_REVERT);
-
-	/* The last answer, under the card. */
-	y = top + height;
-	if (display->message[0] != '\0') {
-		ink = SE_COLOR_TEXT_SECONDARY;
-		if (display->message_bad)
-			ink = SE_COLOR_BAD;
-		(void)kl_text_draw_fit(app->text, canvas, x + 2, y + 18, display->message, DISPLAY_TEXT_SMALL, 0, width, ink);
-		y += 30;
-	}
+	/* The displays' card, or the screen's mode while the desktop tells none. */
+	if (display->count == 0U)
+		y = display_plain(app, canvas, x, top, width);
+	else
+		y = display_displays(app, canvas, x, top, width);
 
 	/* The displays' resolutions, their scales, their angles (ws217-p004), then the light of a built-in panel, when the desktop can set it. */
 	y = display_resolution(app, canvas, x, y + DISPLAY_GAP, width);
@@ -798,6 +765,69 @@ display_plain(
 
 	/* The edge below the card. */
 	return top + se_card_height(2, 1);
+}
+
+/*
+ * Draws the displays' card: the modes, the arrangement, a row a display,
+ * Apply and Revert, and the last answer under it.  Returns the edge below.
+ */
+static int
+display_displays(
+	struct se_app *app,
+	struct kl_canvas *canvas,
+	int x,
+	int top,
+	int width)
+{
+	struct se_display *display;
+	const char *subtitle;
+	kl_color ink;
+	int height;
+	int y;
+	int bx;
+
+	/* The displays' card: the modes, the arrangement, a row a display, Apply and Revert. */
+	display = &app->display;
+	subtitle = kl_tr("Extend spreads the desktop over the displays. Mirror shows it on each.");
+	height = DISPLAY_TITLED + DISPLAY_BUTTONS + 12 + DISPLAY_BOX + 12 + (int)display->count * DISPLAY_ROW + DISPLAY_BUTTONS + DISPLAY_PAD;
+	y = se_card_begin(app, canvas, x, top, width, height, kl_tr("Displays"), subtitle);
+
+	/* The two modes, the chosen one stressed. */
+	bx = x + DISPLAY_PAD;
+	bx += se_button_draw(app, canvas, bx, y + 6, kl_tr("Extend"), display->draft_mode == KL_DISPLAYS_EXTENDED, display->request == 0U, DISPLAY_EXTEND) + 8;
+	bx += se_button_draw(app, canvas, bx, y + 6, kl_tr("Mirror"), display->draft_mode == KL_DISPLAYS_MIRROR, display->request == 0U, DISPLAY_MIRROR) + 16;
+
+	/* With one display both modes show the same, which is said beside them. */
+	if (display->count < 2U) {
+		(void)kl_text_draw_fit(app->text, canvas, bx, y + 27, kl_tr("With one display both show the same."), DISPLAY_TEXT_SMALL, 0, x + width - DISPLAY_PAD - bx,
+		    SE_COLOR_TEXT_SECONDARY);
+	}
+
+	/* Below the modes. */
+	y += DISPLAY_BUTTONS + 12;
+
+	/* The arrangement, then the rows. */
+	y = display_arrangement(app, canvas, x + DISPLAY_PAD, y, width - 2 * DISPLAY_PAD);
+	y = display_rows(app, canvas, x, y + 12, width);
+
+	/* Apply and Revert, while the draft differs and nothing is awaited. */
+	bx = x + width - DISPLAY_PAD - se_button_width(app, kl_tr("Apply"));
+	(void)se_button_draw(app, canvas, bx, y + 6, kl_tr("Apply"), 1, display->edited && display->request == 0U, DISPLAY_APPLY);
+	bx -= se_button_width(app, kl_tr("Revert")) + 8;
+	(void)se_button_draw(app, canvas, bx, y + 6, kl_tr("Revert"), 0, display->edited && display->request == 0U, DISPLAY_REVERT);
+
+	/* The last answer, under the card. */
+	y = top + height;
+	if (display->message[0] != '\0') {
+		ink = SE_COLOR_TEXT_SECONDARY;
+		if (display->message_bad)
+			ink = SE_COLOR_BAD;
+		(void)kl_text_draw_fit(app->text, canvas, x + 2, y + 18, display->message, DISPLAY_TEXT_SMALL, 0, width, ink);
+		y += 30;
+	}
+
+	/* The edge below the card and its answer. */
+	return y;
 }
 
 /* Draws the arrangement's box: each display's card at its draft place, scaled; returns the edge below it. */
@@ -1703,8 +1733,9 @@ display_send_rotation(
 
 /*
  * Draws the card of the displays' resolutions: a part for each display
- * shown that offers more than one mode; returns the edge below it and the
- * space after it (the top without such a display).
+ * shown whose modes the desktop told (one that offers a single mode shows
+ * it as fixed); returns the edge below it and the space after it (the top
+ * without such a display).
  */
 static int
 display_resolution(
@@ -1762,9 +1793,10 @@ display_resolution(
 }
 
 /*
- * Tells whether the card of the resolutions lists a display: shown, its
- * modes told, and more than one of them (a display of one mode, as a
- * tablet's panel, keeps its size in its row only).
+ * Tells whether the card of the resolutions lists a display: shown, and
+ * at least one of its modes told (a display of one mode, as a panel left
+ * at the firmware's mode, is listed with that mode, which cannot be
+ * changed).
  */
 static int
 display_resolution_listed(
@@ -1776,21 +1808,34 @@ display_resolution_listed(
 		return 0;
 	if (!display->resolution_told[index])
 		return 0;
-
-	/* One mode: nothing to choose. */
-	if ((display->resolution_why[index] & KL_DISPLAY_RESOLUTION_WHY_FIXED) != 0U)
-		return 0;
-	if (display->mode_count[index] < 2U)
+	if (display->mode_count[index] == 0U)
 		return 0;
 
 	/* Listed. */
 	return 1;
 }
 
+/* Tells whether a display's resolution cannot be changed at all: it offers one mode. */
+static int
+display_resolution_fixed(
+	const struct se_display *display,
+	unsigned index)
+{
+	/* The desktop says so, or it told one mode. */
+	if ((display->resolution_why[index] & KL_DISPLAY_RESOLUTION_WHY_FIXED) != 0U)
+		return 1;
+	if (display->mode_count[index] < 2U)
+		return 1;
+
+	/* More than one to choose from. */
+	return 0;
+}
+
 /*
  * Reports the height of a display's part of the card: its label, a line
  * of a reason or of a trial, the rows of its sizes, its refreshes when the
- * size shown has more than one, and Use Recommended.
+ * size shown has more than one, and Use Recommended (not for a display of
+ * one mode).
  */
 static int
 display_resolution_height(
@@ -1807,11 +1852,13 @@ display_resolution_height(
 	int rows;
 	int height;
 	int shown;
+	int fixed;
 
 	/* The label, and a line for a reason or a trial. */
 	height = DISPLAY_RES_LABEL;
+	fixed = display_resolution_fixed(display, index);
 	reason = se_resolution_reason(display->resolution_why[index]);
-	if (reason != SE_RESOLUTION_REASON_NONE)
+	if (reason != SE_RESOLUTION_REASON_NONE || fixed)
 		height += DISPLAY_RES_LINE;
 	if (display->resolution_state[index] != KL_DISPLAY_RESOLUTION_NONE)
 		height += DISPLAY_RES_LINE;
@@ -1830,8 +1877,9 @@ display_resolution_height(
 			height += DISPLAY_BUTTONS;
 	}
 
-	/* Use Recommended. */
-	height += DISPLAY_BUTTONS;
+	/* Use Recommended, where there is a mode to choose. */
+	if (!fixed)
+		height += DISPLAY_BUTTONS;
 
 	/* The part's height. */
 	return height;
@@ -1871,6 +1919,7 @@ display_resolution_part(
 	int enabled;
 	int text_width;
 	int error;
+	int fixed;
 	int bx;
 
 	/* The display's label, and the mode shown at the right. */
@@ -1885,8 +1934,11 @@ display_resolution_part(
 	(void)kl_text_draw_fit(app->text, canvas, x + width - DISPLAY_PAD - text_width, y + 24, shown_text, DISPLAY_TEXT_SMALL, 0, text_width, SE_COLOR_TEXT_SECONDARY);
 	y += DISPLAY_RES_LABEL;
 
-	/* Why none can be chosen now. */
+	/* Why none can be chosen now (one mode: never). */
+	fixed = display_resolution_fixed(display, index);
 	reason = display_resolution_reason(se_resolution_reason(display->resolution_why[index]));
+	if (fixed)
+		reason = display_resolution_reason(SE_RESOLUTION_REASON_FIXED);
 	if (reason != NULL) {
 		(void)kl_text_draw_fit(app->text, canvas, x + DISPLAY_PAD, y + 14, reason, DISPLAY_TEXT_SMALL, 0, width - 2 * DISPLAY_PAD, SE_COLOR_TEXT_SECONDARY);
 		y += DISPLAY_RES_LINE;
@@ -1933,6 +1985,10 @@ display_resolution_part(
 
 	/* The refreshes of the size shown. */
 	y = display_resolution_refreshes(app, canvas, index, x, y, width);
+
+	/* A display of one mode has nothing more. */
+	if (fixed)
+		return y;
 
 	/* Use Recommended, when another mode than the recommended one is shown. */
 	recommended = se_resolution_marked(display->modes[index], display->mode_count[index], KL_DISPLAY_MODE_NATIVE, &native);
@@ -2084,8 +2140,10 @@ static const char *
 display_resolution_reason(
 	unsigned reason)
 {
-	/* Each reason's sentence (a display of one mode is not listed). */
+	/* Each reason's sentence. */
 	switch (reason) {
+	case SE_RESOLUTION_REASON_FIXED:
+		return kl_tr("This display has one resolution, which cannot be changed.");
 	case SE_RESOLUTION_REASON_ANCHOR:
 		return kl_tr("The resolution can be changed on the display the desktop is shown on.");
 	case SE_RESOLUTION_REASON_ALONE:
@@ -2128,11 +2186,13 @@ display_resolution_free(
 {
 	const struct se_display *display;
 
-	/* The desktop's reasons and its trial. */
+	/* The desktop's reasons, a display of one mode, and its trial. */
 	display = &app->display;
 	if (app->system == NULL)
 		return 0;
 	if (display->resolution_why[index] != 0U)
+		return 0;
+	if (display_resolution_fixed(display, index))
 		return 0;
 	if (display->resolution_state[index] != KL_DISPLAY_RESOLUTION_NONE)
 		return 0;

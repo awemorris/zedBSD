@@ -249,6 +249,8 @@ msg	Use Recommended	推奨に戻す
 msg	Recommended	推奨
 # userland/desktop/settings/page-display.c:1851
 msg	Refresh rate	リフレッシュレート
+# userland/desktop/settings/page-display.c
+msg	This display has one resolution, which cannot be changed.	このディスプレイの解像度は 1 つだけで、変えられません。
 # userland/desktop/settings/page-display.c:1880
 msg	The resolution can be changed on the display the desktop is shown on.	解像度は、デスクトップを表示しているディスプレイで変えられます。
 # userland/desktop/settings/page-display.c:1882, userland/desktop/settings/page-display.c:2421
