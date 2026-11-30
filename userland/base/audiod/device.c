@@ -38,6 +38,8 @@ static void finish_drains(struct audiod_device *device);
 static int allocate_buffers(struct audiod_device *device);
 static void open_output_unit(struct audiod_device *device, unsigned unit, const struct audio_format *wanted);
 static void close_output_unit(struct audiod_device *device);
+static int capture_halt(struct audiod_device *device);
+static void capture_resume(struct audiod_device *device, int was_started);
 static void probe_device_formats(struct audiod_device *device, const struct audio_format *current);
 static void feedback_track(struct audiod_device *device, uint64_t period_byte);
 static void feedback_played(struct audiod_device *device);
@@ -155,13 +157,15 @@ audiod_device_switch_output(
 	uint32_t right;
 	uint32_t muted;
 	int old_capture_shared;
+	int was_started;
 	int error;
 
 	if ((int)unit == device->unit && device->dsp >= 0)
 		return 0;
 
-	/* Preserves the active volume before closing the old mixer. */
+	/* Preserves the active volume before closing the old mixer, and whether it recorded. */
 	audiod_device_get_volume(device, &left, &right, &muted);
+	was_started = capture_halt(device);
 
 	/* If capture was sharing the old dsp fd, reopen it on its own fd first
 	 * (unless we are switching output TO capture_unit, in which case close
@@ -219,6 +223,7 @@ audiod_device_switch_output(
 		for (stream = client->streams; stream != NULL; stream = stream->next)
 			audiod_stream_rates(stream, device);
 	}
+	capture_resume(device, was_started);
 	return 0;
 }
 
@@ -299,11 +304,13 @@ audiod_device_switch_input(
 {
 	struct audio_space space;
 	char path[32];
+	int was_started;
 	int fd;
 
 	if ((int)unit == device->capture_unit && device->capture_dsp >= 0)
 		return 0;
 
+	was_started = capture_halt(device);
 	if (device->capture_dsp >= 0 && device->capture_dsp != device->dsp)
 		(void)close(device->capture_dsp);
 	device->capture_dsp = -1;
@@ -316,6 +323,7 @@ audiod_device_switch_input(
 			device->capture_dsp = device->dsp;
 			device->capture_unit = (int)unit;
 			device->capture = 1;
+			capture_resume(device, was_started);
 			return 0;
 		}
 		return ENODEV;
@@ -333,6 +341,7 @@ audiod_device_switch_input(
 	device->capture_dsp = fd;
 	device->capture_unit = (int)unit;
 	device->capture = 1;
+	capture_resume(device, was_started);
 	return 0;
 }
 
@@ -356,6 +365,7 @@ audiod_device_set_format(
 	uint32_t i;
 	int unit;
 	int old_capture_shared;
+	int was_started;
 	int found;
 	int error;
 
@@ -378,6 +388,7 @@ audiod_device_set_format(
 
 	unit = device->unit;
 	audiod_device_get_volume(device, &left, &right, &muted);
+	was_started = capture_halt(device);
 
 	old_capture_shared = (device->capture_dsp >= 0 && device->capture_dsp == device->dsp);
 	if (old_capture_shared && device->capture_unit >= 0) {
@@ -430,6 +441,7 @@ audiod_device_set_format(
 		for (stream = client->streams; stream != NULL; stream = stream->next)
 			audiod_stream_rates(stream, device);
 	}
+	capture_resume(device, was_started);
 	return 0;
 }
 
@@ -536,6 +548,35 @@ audiod_device_start_capture(
 		return;
 	device->capture_started = 1;
 	read_capture(device);
+}
+
+/*
+ * Notes that the capture descriptor is about to change: the recording that
+ * ran on the old one is not running on the new one, which starts only with
+ * its first read.  Returns whether it was recording.
+ */
+static int
+capture_halt(
+	struct audiod_device *device)
+{
+	int was_started;
+
+	/* Not recording until the new descriptor is read. */
+	was_started = device->capture_started;
+	device->capture_started = 0;
+	device->capture_fill = 0U;
+	return was_started;
+}
+
+/* Records on the new capture descriptor when audiod was recording before the change. */
+static void
+capture_resume(
+	struct audiod_device *device,
+	int was_started)
+{
+	/* Started again from its first read, when it was recording. */
+	if (was_started)
+		audiod_device_start_capture(device);
 }
 
 /*
