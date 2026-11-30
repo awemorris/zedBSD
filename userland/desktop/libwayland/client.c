@@ -1095,8 +1095,14 @@ wlc_display_wait(
 		if (error == EAGAIN || error == EWOULDBLOCK)
 			descriptor.events |= POLLOUT;
 
-		/* Library dispatch has the standard unbounded event-waiting semantics. */
-		ready = poll(&descriptor, 1, -1);
+		/*
+		 * Library dispatch has the standard unbounded event-waiting
+		 * semantics; a signal that interrupts the wait is retried, as
+		 * libwayland's wl_display_poll() does, not reported as a failure.
+		 */
+		do {
+			ready = poll(&descriptor, 1, -1);
+		} while (ready < 0 && errno == EINTR);
 		if (ready < 0)
 			return -1;
 
