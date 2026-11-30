@@ -62,7 +62,7 @@ $(CHROMIUM_GENERATED): $(CHROMIUM_ARGS)
 		--root-target=//chrome:chrome
 	@touch '$@'
 
-$(CHROMIUM_BUILT): $(CHROMIUM_GENERATED) | $(EXTERNAL_DYNAMIC)/libkeiland.so $(EXTERNAL_DYNAMIC)/libwayland-client.so
+$(CHROMIUM_BUILT): $(CHROMIUM_GENERATED) | $(EXTERNAL_DYNAMIC)/libkeiland.so $(EXTERNAL_DYNAMIC)/libwayland-client.so $(EXTERNAL_DYNAMIC)/libvulkan.so
 	$(EXTERNAL_NINJA_PROGRAM) -C '$(EXT_chromium_BUILDDIR)' -j $(BUILD_JOBS) \
 		$(CHROMIUM_TARGETS)
 	@touch '$@'
@@ -74,7 +74,7 @@ $(CHROMIUM_STAGED): $(CHROMIUM_BUILT)
 	'$(EXTERNAL_LLVM_BIN)/llvm-strip' --strip-unneeded '$(CHROMIUM_STAGE_DIR)/chrome'
 	@$(PYTHON) '$(EXTERNAL_CHECK_DYNAMIC_ELF)' \
 		--machine $(ARCHITECTURE) --role application \
-		--needed libkeiland.so --needed libwayland-client.so --needed libc.so \
+		--needed libkeiland.so --needed libvulkan.so --needed libwayland-client.so --needed libc.so \
 		'$(CHROMIUM_STAGE_DIR)/chrome'
 	@set -e; for f in $(CHROMIUM_RUNTIME_FILES); do \
 		cp -p "$(EXT_chromium_BUILDDIR)/$$f" "$(CHROMIUM_STAGE_DIR)/$$f"; \
@@ -128,7 +128,7 @@ chromium:
 build: chromium
 
 $(eval $(call USERLAND_PACKAGE,chromium,Chromium web browser,x86_64,n,package,,y,\
-	packages,chromium,desktop/libkeiland desktop/libwayland))
+	packages,chromium,desktop/libkeiland desktop/libvulkan desktop/libwayland))
 
 PACKAGE_INPUTS += $(if $(filter chromium,$(USER_PROGRAMS)),\
 	$(CHROMIUM_STAGED) $(CHROMIUM_LICENSE))
