@@ -165,7 +165,15 @@ struct disk {
 	const struct backing_claim *d_admin_owner;
 	/* Synchronous kernel call only; never retained across a syscall return. */
 	struct thread *d_admin_thread;
+	/*
+	 * The identity block_identity_get() composed, under d_lock.  It stays
+	 * current while the physical device's write frontier is the one
+	 * recorded with it (struct disk_write_frontier).
+	 */
 	unsigned d_identity_valid;
+	int d_identity_content_error;
+	uint64_t d_identity_writes;
+	uint64_t d_identity_media_epoch;
 	uint32_t d_identity_flags;
 	char d_identity_type[16];
 	char d_identity_uuid[DISK_IDENTITY_TEXT_MAX];
@@ -475,6 +483,24 @@ struct disk *disk_cache_leaf(struct disk *token);
 /* Lifecycle-checked metadata copies and validation of their pinned cache identities. */
 int disk_read_view(struct disk *, uint64_t, uint32_t, void *, struct buf_view *);
 int disk_view_matches(struct disk *, const struct buf_view *);
+
+/*
+ * The write frontier of a physical device: the writes admitted to it
+ * through any of its disks and the epoch of its media.  What was read from
+ * the device stays current while both are unchanged.  settled is 1 when
+ * every admitted write had also completed and neither count has saturated,
+ * so that nothing in flight could still land under a reader.
+ */
+struct disk_write_frontier {
+	uint64_t writes;
+	uint64_t media_epoch;
+	int settled;
+};
+
+void
+disk_write_frontier_sample(
+	struct disk *disk,
+	struct disk_write_frontier *frontier);
 
 /*
  * Uncached synchronous primitives for cache fill/writeback and swap only.

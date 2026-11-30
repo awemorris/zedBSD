@@ -2307,6 +2307,39 @@ bio_flush(
 }
 
 /*
+ * Samples the write frontier of the physical device behind a disk.
+ *
+ * Every write to the device, through a partition, the whole disk, the
+ * buffer cache or a filesystem, is admitted here before it reaches the
+ * driver, so a reader that compares two samples learns whether the
+ * device's contents can have changed in between.
+ */
+void
+disk_write_frontier_sample(
+	struct disk *disk,
+	struct disk_write_frontier *frontier)
+{
+	struct disk *leaf;
+	unsigned long irq;
+
+	/* Finds the physical device whose writes are counted. */
+	leaf = disk_leaf(disk);
+
+	/* Copies the counts and whether any admitted write is still in flight. */
+	irq = spin_lock_irqsave(&leaf->d_lock);
+
+	frontier->writes = leaf->d_write_accepted;
+	frontier->media_epoch = leaf->d_media_epoch;
+	frontier->settled = 0;
+	if (leaf->d_write_completed == leaf->d_write_accepted &&
+	    leaf->d_write_accepted != UINT64_MAX &&
+	    leaf->d_media_epoch != UINT64_MAX)
+		frontier->settled = 1;
+
+	spin_unlock_irqrestore(&leaf->d_lock, irq);
+}
+
+/*
  * Reads blocks from a disk, bypassing the buffer cache.
  */
 int
