@@ -325,6 +325,9 @@ struct inst_app {
 	/* A frame is due, something moves, the window changed size, closed or was asked to quit. */
 	int dirty;
 	int moving;
+	int resized;
+	int closed;
+	int quit;
 
 	/* The main-button presses held (a drag draws every motion), and the whole seconds S9's clock showed. */
 	unsigned buttons_held;
@@ -334,9 +337,6 @@ struct inst_app {
 	uint64_t frames;
 	uint64_t frames_logged;
 	uint64_t frames_logged_us;
-	int resized;
-	int closed;
-	int quit;
 
 	/* The screen shown, the dialog over it, and the scroll of its content. */
 	enum inst_screen screen;
