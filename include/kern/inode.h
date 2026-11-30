@@ -258,7 +258,16 @@ struct inode {
 	enum inode_type i_type;
 	/* Set once by inode_alloc; destroy_inode gives the storage back. */
 	enum inode_storage i_storage;
+
+	/*
+	 * The inode's number, which the inode cache finds it by: set only
+	 * through inode_set_number, which keeps the cache's index of the
+	 * numbers right.
+	 */
 	ino_t i_ino;
+
+	/* The inode's slot in the inode cache plus one, 0 for none; kept under the cache's lock. */
+	unsigned i_cache_slot;
 	struct mount *i_mount;
 	const struct inode_ops *i_op;
 	const struct file_ops *i_fop;
@@ -387,6 +396,12 @@ inode_alloc(
 void
 inode_free(
 	struct inode *inode);
+
+/* Sets an inode's number, keeping the inode cache's index of the numbers right. */
+void
+inode_set_number(
+	struct inode *inode,
+	ino_t ino);
 
 int
 inode_get(

@@ -692,7 +692,7 @@ devfs_cdev_inode(
 	/* Describes the device; the inode starts dead until it is published. */
 	cdev_ref(device);
 	inode->i_type = INODE_CHAR;
-	inode->i_ino = (ino_t)(DEVFS_CHAR_INO_BASE + number);
+	inode_set_number(inode, (ino_t)(DEVFS_CHAR_INO_BASE + number));
 	inode->i_op = directory->i_op;
 	inode->i_fop = &cdev_file_ops;
 	inode->i_data = device;
@@ -864,7 +864,7 @@ devfs_fixed_inode(
 		}
 
 		inode->i_type = INODE_DIR;
-		inode->i_ino = number;
+		inode_set_number(inode, number);
 		inode->i_op = directory->i_op;
 		inode->i_fop = directory->i_fop;
 		inode->i_linkcount = 2;
@@ -1014,7 +1014,7 @@ devfs_descriptor_inode(
 		if (inode == NULL)
 			return ENOSPC;
 		inode->i_type = INODE_CHAR;
-		inode->i_ino = number;
+		inode_set_number(inode, number);
 		inode->i_op = directory->i_op;
 		inode->i_fop = &devfs_descriptor_file_ops;
 		inode->i_linkcount = 1;
@@ -1088,7 +1088,7 @@ devfs_lookup(
 			if (inode == NULL)
 				return ENOSPC;
 			inode->i_type = INODE_CHAR;
-			inode->i_ino = (ino_t)(DEVFS_PTS_INO_BASE + number);
+			inode_set_number(inode, (ino_t)(DEVFS_PTS_INO_BASE + number));
 			inode->i_op = directory->i_op;
 			inode->i_fop = &tty_pty_slave_file_ops;
 			inode->i_data = (void *)(uintptr_t)(number + 1U);
@@ -1230,7 +1230,7 @@ devfs_lookup(
 		if (inode == NULL)
 			return ENOSPC;
 		inode->i_type = INODE_BLOCK;
-		inode->i_ino = (ino_t)(DEVFS_BLOCK_INO_BASE + (uint64_t)info.dev);
+		inode_set_number(inode, (ino_t)(DEVFS_BLOCK_INO_BASE + (uint64_t)info.dev));
 		inode->i_op = directory->i_op;
 		inode->i_fop = &devfs_block_ops;
 		inode->i_linkcount = 1;
@@ -2513,7 +2513,7 @@ devfs_mount_impl(
 		goto no_space;
 
 	root->i_type = INODE_DIR;
-	root->i_ino = 1;
+	inode_set_number(root, 1);
 	root->i_op = &devfs_inode_ops;
 	root->i_fop = &devfs_directory_ops;
 	root->i_linkcount = 1;

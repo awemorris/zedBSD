@@ -10732,7 +10732,7 @@ decode_inode_raw(
 
 	/* The kind of file, its permissions, and the number it was read as. */
 	inode->i_type = type;
-	inode->i_ino = number;
+	inode_set_number(inode, number);
 	inode->i_mode = mode;
 
 	/* How many names in the file system point at this inode. */
@@ -12136,7 +12136,7 @@ discard_new_inode(
 		error = cleanup;
 	if (error != 0)
 		stop_writing(inode->i_mount, "the storage of a new inode could not be given back", error);
-	inode->i_ino = 0;
+	inode_set_number(inode, 0);
 	inode->i_flags |= INODE_DEAD;
 	inode_release(inode);
 
@@ -12275,7 +12275,7 @@ reserve_inode_locked(
 	 */
 	image = &group->images.image;
 	kern_memcpy(image, info(inode), sizeof(*image));
-	image->inode.i_ino = (uint64_t)cg * ms->super.ipg + local;
+	inode_set_number(&image->inode, (uint64_t)cg * ms->super.ipg + local);
 	image->inode.i_type = request->type;
 	image->inode.i_mode = kind | (request->mode & 07777U);
 	image->inode.i_uid = request->uid;
@@ -12359,7 +12359,7 @@ reserve_inode_locked(
 		if (is_directory)
 			ms->super.cstotal_ndir++;
 		ms->rotor_cg = cg;
-		inode->i_ino = image->inode.i_ino;
+		inode_set_number(inode, image->inode.i_ino);
 		inode->i_type = image->inode.i_type;
 		inode->i_mode = image->inode.i_mode;
 		inode->i_uid = image->inode.i_uid;
@@ -12538,7 +12538,7 @@ new_inode(
 		}
 	}
 
-	inode->i_ino = number;
+	inode_set_number(inode, number);
 	inode->i_type = request->type;
 	inode->i_linkcount = grouped ? 0 : links;
 	inode->i_op = &ufs_inode_ops;
@@ -17163,7 +17163,7 @@ retire_inode_locked(
 		 * Prevents final-reference retry from writing an already
 		 * reusable identity.
 		 */
-		inode->i_ino = 0;
+		inode_set_number(inode, 0);
 
 		/* Gives the inode back to the owner quota. */
 		quota_error = quota_release(&ms->quota, inode->i_uid,
@@ -17479,7 +17479,7 @@ discard_reserved_inode(
 	if (error == 0)
 		error = reclaim_unlinked_inode(inode);
 	if (error == 0) {
-		inode->i_ino = 0;
+		inode_set_number(inode, 0);
 		inode->i_flags |= INODE_DEAD;
 	}
 

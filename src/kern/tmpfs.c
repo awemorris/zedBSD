@@ -734,7 +734,7 @@ allocate_node(
 	else
 		node->parent = NULL;
 	inode->i_type = type;
-	inode->i_ino = state->next_ino++;
+	inode_set_number(inode, state->next_ino++);
 	inode->i_op = &tmpfs_inode_ops;
 	if (type == INODE_DIR)
 		inode->i_fop = &tmpfs_directory_ops;
@@ -1828,7 +1828,7 @@ tmpfs_mount_impl(
 	node->inode = root;
 	node->parent = root;
 	root->i_type = INODE_DIR;
-	root->i_ino = 1;
+	inode_set_number(root, 1);
 	root->i_op = &tmpfs_inode_ops;
 	root->i_fop = &tmpfs_directory_ops;
 	root->i_data = node;

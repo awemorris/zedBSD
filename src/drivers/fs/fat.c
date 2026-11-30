@@ -9420,7 +9420,7 @@ fat_make_inode(
 	info->fi_dirent_lba = lba;
 	info->fi_dirent_offset = offset;
 	info->fi_attributes = attributes;
-	inode->i_ino = ino;
+	inode_set_number(inode, ino);
 	inode->i_data = info;
 	inode->i_linkcount = 1;
 	inode->i_uid = 0;
@@ -11641,7 +11641,7 @@ fat_rename_unlocked(
 	info->fi_dirent_lba = renamed.lba;
 	info->fi_dirent_offset = renamed.offset;
 	info->fi_attributes = renamed.attributes;
-	source->i_ino = fat_ino(renamed.lba, renamed.offset);
+	inode_set_number(source, fat_ino(renamed.lba, renamed.offset));
 
 	irq = spin_lock_irqsave(&fat_pool_lock);
 
@@ -12142,7 +12142,7 @@ fat_mount_impl(
 	/* Publishes the root directory of the new mount. */
 	info = fat_inode(root);
 	root->i_type = INODE_DIR;
-	root->i_ino = 1;
+	inode_set_number(root, 1);
 	root->i_mode = S_IFDIR | 0755U;
 	root->i_uid = state->file_uid;
 	root->i_gid = state->file_gid;

@@ -2379,7 +2379,7 @@ overlay_make_inode(
 		path_set(&info->lower, lower->p_mount, lower->p_inode);
 	info->identity_index = identity;
 	kern_strcpy(info->path, relative);
-	inode->i_ino = ino;
+	inode_set_number(inode, ino);
 	inode->i_data = info;
 	overlay_refresh(inode);
 	*result = inode;

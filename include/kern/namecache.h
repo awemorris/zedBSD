@@ -14,7 +14,15 @@
 
 #include "kern/inode.h"
 
+/*
+ * How many names the cache holds: each entry keeps its directory and its
+ * child referenced, so a machine of little memory keeps few.
+ */
+#if CONFIG_KERN_SMALL_MEMORY
 #define NAMECACHE_MAX	128U
+#else
+#define NAMECACHE_MAX	1024U
+#endif
 
 int
 namecache_lookup(
