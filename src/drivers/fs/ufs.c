@@ -73,6 +73,9 @@
 #define UFS_NDADDR			12U
 #define UFS_NIADDR			3U
 #define UFS_DIRBLKSIZ			512U
+
+/* The most of a directory block a lookup reads at once: a page, a whole number of record chunks. */
+#define UFS_LOOKUP_PIECE		4096U
 #define UFS_NXADDR			2U
 
 /* Native UFS extended-attribute record format. */
@@ -12736,6 +12739,13 @@ ufs_lookup_locked(
  * Resolves one name under a directory: the namespace is held alone, or
  * shared (shared) by a lookup, which then loads the inode it finds as the
  * admitted loader (ws073-p045).
+ *
+ * Each block of the directory is read once, through the metadata path the
+ * directory's edits write through, and its records are searched in memory:
+ * reading the directory record by record took the journal lock and a
+ * buffer of the cache for every record, which made an open in a directory
+ * of thousands of files cost a millisecond and serialized the threads
+ * opening files in it.
  */
 static int
 ufs_lookup_scan(
@@ -12744,50 +12754,113 @@ ufs_lookup_scan(
 	struct inode **result,
 	int shared)
 {
-	int looked_up;
-	off_t cursor = 0;
-	size_t length;
+	struct ufs_mount_state *ms;
+	struct ufs_bmap_memo *memo;
+	uint8_t *block;
+	uint64_t logical;
+	uint64_t blocks;
+	uint64_t fragment;
+	uint64_t remaining;
+	uint32_t length;
+	uint32_t within;
+	uint32_t piece;
+	uint32_t sectors;
+	uint32_t offset;
+	uint32_t previous;
 	uint32_t number;
-	uint8_t type;
-	char name[NAME_MAX + 1U];
-	int difference;
+	int looked_up;
 	int error;
 
-	/* Walks the directory entry by entry. */
-	for (;;) {
-		/* Reads the next entry the directory holds. */
-		error = next_dirent(directory, &cursor, &number, &type, name);
-		if (error != 0)
-			break;
+	ms = state(directory->i_mount);
+	error = 0;
+
+	/*
+	 * Refuses namespace bytes after unresolved journal I/O invalidated
+	 * cache state.
+	 */
+	if (ms->journal_enabled) {
+		mutex_lock(&ms->journal_lock);
 
 		/*
-		 * Measures the entry name and compares it with the wanted one.
+		 * A poisoned journal can no longer be trusted to serve a read.
 		 */
-		length = kern_strlen(name);
-		difference = kern_memcmp(name, component->cn_nameptr,
-				    component->cn_namelen);
-
-		/*
-		 * The entry matches on its name length and its bytes together.
-		 */
-		if (length == component->cn_namelen && difference == 0) {
-			/* Reads the inode the entry names (a shared lookup as the admitted loader). */
-			if (shared) {
-				looked_up = load_inode_admitted(directory->i_mount, number, result);
-			} else {
-				looked_up = load_inode(directory->i_mount, number, result);
-			}
-
-			/* Reports the inode, or why it could not be read. */
-			return looked_up;
-		}
+		if (ms->journal.poisoned)
+			error = EIO;
+		mutex_unlock(&ms->journal_lock);
 	}
 
-	/* Reports the failure. */
 	if (error != 0)
 		return error;
 
-	/* Succeeded. */
+	/* Takes room for one piece of a block and the memo of the blocks' mapping. */
+	block = kern_malloc(UFS_LOOKUP_PIECE);
+	memo = kern_malloc(sizeof(*memo));
+	if (block == NULL || memo == NULL) {
+		kern_free(block);
+		kern_free(memo);
+		return ENOMEM;
+	}
+	kern_memset(memo->valid, 0, sizeof(memo->valid));
+
+	/* Searches the blocks of the directory in order. */
+	error = ENOENT;
+	blocks = ((uint64_t)directory->i_size + ms->super.bsize - 1U) / ms->super.bsize;
+	for (logical = 0; logical < blocks; logical++) {
+		/* The block and how many of its bytes the directory holds. */
+		error = bmap_memo(directory, logical, &fragment, memo);
+		if (error != 0)
+			break;
+		remaining = (uint64_t)directory->i_size - logical * ms->super.bsize;
+		length = ms->super.bsize;
+		if (remaining < length)
+			length = (uint32_t)remaining;
+
+		/* A hole holds no records: a directory with one is corrupt. */
+		if (fragment == 0) {
+			error = EIO;
+			break;
+		}
+
+		/* Reads the block a piece at a time (no record crosses a record chunk) and searches each piece's records. */
+		for (within = 0; within < length; within += piece) {
+			piece = length - within;
+			if (piece > UFS_LOOKUP_PIECE)
+				piece = UFS_LOOKUP_PIECE;
+			sectors = (piece + UFS_SECTOR_SIZE - 1U) / UFS_SECTOR_SIZE;
+			error = read_metadata_sectors(directory->i_mount,
+						      (fragment << ms->super.fsbtodb) + within / UFS_SECTOR_SIZE,
+						      sectors,
+						      block);
+			if (error != 0)
+				break;
+
+			/* Looks for the name among the piece's records; a miss goes on to the next piece. */
+			error = dir_find_in_block(ms, block, piece, component, &offset, &previous, &number);
+			if (error != ENOENT)
+				break;
+		}
+		if (error != ENOENT)
+			break;
+	}
+	kern_free(block);
+	kern_free(memo);
+
+	/* Reports why the name could not be found. */
+	if (error != 0)
+		return error;
+
+	/* Reads the inode the record names (a shared lookup as the admitted loader). */
+	if (shared) {
+		looked_up = load_inode_admitted(directory->i_mount, number, result);
+	} else {
+		looked_up = load_inode(directory->i_mount, number, result);
+	}
+
+	/* Reports the inode, or why it could not be read. */
+	if (looked_up != 0)
+		return looked_up;
+
+	/* Succeeded: the inode the name names. */
 	return 0;
 }
 
