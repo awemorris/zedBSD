@@ -371,6 +371,7 @@ i915_hd_test_slots(void)
 	struct i915_present_direct_request request;
 	struct i915_present_direct_slot *slot;
 	struct i915_present_direct_slot *shown;
+	struct i915_xd_backend backend;
 	unsigned index;
 	unsigned binds;
 	int error;
@@ -475,6 +476,30 @@ i915_hd_test_slots(void)
 	i915_host_check(i915_hd_ggtt.bound == 1U && i915_hd_object[0].share_refs == 1U && i915_hd_object[4].share_refs == 0U &&
 			!i915_hd_display.direct.path_logged,
 			"S14: a lease's end gives back every frame but the held picture's");
+
+	/* Objects 1 and 2 bound again; a flip still armed has left object 1's frame. */
+	for (index = 1U; index < 3U; index++) {
+		i915_hd_request(&request, index);
+		(void)drv_i915_present_direct_show(&i915_hd_display, &request, 1);
+	}
+	slot = i915_hd_slot_of(1U);
+	i915_hd_display.direct.leaving_surf = slot->surf;
+	memset(&backend, 0, sizeof(backend));
+	i915_hd_display.xd.pictures.screen[I915_XD_PICTURE_RESIDENT].backend = &backend;
+	i915_hd_display.xd.pictures.screen[I915_XD_PICTURE_RESIDENT].flip.armed = 1;
+	i915_hd_display.xd.pictures.screen[I915_XD_PICTURE_RESIDENT].flip.pending = 0x02000000U;
+
+	/* A lease's end with that flip still armed keeps the frame the plane may still read. */
+	drv_i915_present_hold_released(&i915_hd_device);
+	i915_host_check(i915_hd_object[1].share_refs == 1U && i915_hd_object[2].share_refs == 0U && i915_hd_object[0].share_refs == 1U &&
+			i915_hd_display.direct.leaving_surf == slot->surf,
+			"S15: a frame an unlatched flip left stays bound at a lease's end");
+
+	/* Once the flip latched it goes back. */
+	i915_hd_display.xd.pictures.screen[I915_XD_PICTURE_RESIDENT].flip.armed = 0;
+	drv_i915_present_hold_released(&i915_hd_device);
+	i915_host_check(i915_hd_object[1].share_refs == 0U && i915_hd_display.direct.leaving_surf == 0U && i915_hd_ggtt.bound == 1U,
+			"S16: once the flip latched the frame it left goes back");
 }
 
 /* The waits a presentation owes: its own zero-copy flip, and a flip that took the plane from one. */
@@ -503,8 +528,9 @@ i915_hd_test_waits(void)
 	i915_hd_display.direct.shown_surf = 0x01000000U;
 	drv_i915_present_direct_left(&i915_hd_display, I915_HD_CTL);
 	must_wait = drv_i915_present_direct_must_wait(&i915_hd_display, &request);
-	i915_host_check(must_wait == 1 && i915_hd_display.direct.shown_surf == 0U && i915_hd_display.direct.left == 1U,
-			"W3: a copy that took the plane from a zero-copy frame waits for its flip");
+	i915_host_check(must_wait == 1 && i915_hd_display.direct.shown_surf == 0U && i915_hd_display.direct.left == 1U &&
+			i915_hd_display.direct.leaving_surf == 0x01000000U,
+			"W3: a copy that took the plane from a zero-copy frame waits for its flip, which leaves that frame");
 	must_wait = drv_i915_present_direct_must_wait(&i915_hd_display, NULL);
 	i915_host_check(must_wait == 0, "W4: the next presentation owes no wait for it");
 

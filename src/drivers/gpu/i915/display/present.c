@@ -2034,6 +2034,7 @@ drv_i915_present_direct_begin(
 
 	/* No frame is on the plane; a frame a stopped plane kept stays bound until it is given up. */
 	direct->shown_surf = 0U;
+	direct->leaving_surf = 0U;
 	direct->ctl_rgbx = 0;
 
 	/* Succeeded: the window's first frame logs its way. */
@@ -2080,6 +2081,9 @@ drv_i915_present_direct_show(
 		return 0;
 	}
 
+	/* No flip is armed: the frame the last flip left is no longer read. */
+	direct->leaving_surf = 0U;
+
 	/* The plane's extent is the panel buffers' (the output's mode). */
 	first = &display->resident_buf[0];
 	reason = drv_i915_present_direct_check(&request->frame, first->width, first->height, &first_page, &pages, &rgbx);
@@ -2113,7 +2117,11 @@ drv_i915_present_direct_show(
 		return 0;
 	}
 
-	/* The flip was armed: the plane may show the frame from the next vertical blank. */
+	/*
+	 * The flip was armed: the plane may show the frame from the next
+	 * vertical blank, and reads the frame before until then.
+	 */
+	direct->leaving_surf = direct->shown_surf;
 	direct->shown_surf = slot->surf;
 	direct->flips++;
 	slot->used = direct->flips;
@@ -2149,9 +2157,10 @@ drv_i915_present_direct_left(
 
 	direct = &display->direct;
 
-	/* The flip takes the plane from a frame scanned out directly. */
+	/* The flip takes the plane from a frame scanned out directly, which it reads until the latch. */
 	if (direct->shown_surf != 0U) {
 		direct->left++;
+		direct->leaving_surf = direct->shown_surf;
 		direct->shown_surf = 0U;
 	}
 
@@ -2229,6 +2238,13 @@ void
 drv_i915_present_direct_unshown(
 	struct i915_display *display)
 {
+	int idle;
+
+	/* A flip that latched no longer reads the frame it left. */
+	idle = drv_i915_xd_picture_flip_poll(&display->xd.pictures, I915_XD_PICTURE_RESIDENT);
+	if (idle)
+		display->direct.leaving_surf = 0U;
+
 	/* The other frames go back to their sessions' objects. */
 	i915_present_direct_release_unshown(display, 0);
 
@@ -2245,7 +2261,8 @@ drv_i915_present_direct_unshown(
  * to it, so the stop, and a lighting for two pipes that keeps the
  * picture, find the plane on a buffer of the driver's showing the last
  * picture.  A plane that cannot be taken off a frame keeps that frame
- * bound, with its reference, for ever (logged).
+ * bound, with its reference, until a later window gives it back (logged);
+ * a flip that does not settle keeps every frame.
  */
 void
 drv_i915_present_direct_end(
@@ -2254,12 +2271,15 @@ drv_i915_present_direct_end(
 	struct i915_present_direct_slot *slot;
 	int error;
 
-	/* A flip armed without waiting latches before the plane's surface is judged. */
+	/* A flip armed without waiting latches before the plane's surface is judged; one that does not leaves the plane reading either. */
 	error = drv_i915_xd_picture_flip_settle(&display->xd.pictures, I915_XD_PICTURE_RESIDENT);
 	if (error != 0) {
-		i915_present_direct_release_unshown(display, 1);
+		kern_logf("i915: resident display: XXX a flip did not settle at the window's end; the presented frames stay bound\n");
 		return;
 	}
+
+	/* No flip is armed: the frame the last flip left is no longer read. */
+	display->direct.leaving_surf = 0U;
 
 	/* The frame the plane shows, if any, goes into the first buffer, and the plane to it. */
 	slot = i915_present_direct_shown_slot(display);
@@ -3443,8 +3463,9 @@ i915_present_direct_bind(
 
 /*
  * Chooses the slot a new frame is bound into: a free one, else the one
- * used longest ago that the plane does not show.  Returns NULL when every
- * slot is shown.
+ * used longest ago that the plane neither shows nor may still read (the
+ * frame an unlatched flip left).  Returns NULL when no slot is free to
+ * give up.
  */
 static struct i915_present_direct_slot *
 i915_present_direct_victim(
@@ -3461,11 +3482,11 @@ i915_present_direct_victim(
 			return slot;
 	}
 
-	/* The oldest slot the plane does not show. */
+	/* The oldest slot the plane neither shows nor may still read. */
 	oldest = NULL;
 	for (index = 0U; index < I915_PRESENT_DIRECT_SLOTS; index++) {
 		slot = &display->direct.slot[index];
-		if (slot->surf == display->direct.shown_surf)
+		if (slot->surf == display->direct.shown_surf || slot->surf == display->direct.leaving_surf)
 			continue;
 		if (oldest == NULL || slot->used < oldest->used)
 			oldest = slot;
@@ -3503,10 +3524,10 @@ i915_present_direct_release(
 }
 
 /*
- * Gives back every slot the plane does not show.  The slot it shows keeps
- * its binding and its reference; at the window's end (ending nonzero)
- * that is logged, since the plane should show a buffer of the driver's by
- * then.
+ * Gives back every slot the plane neither shows nor may still read.  Those
+ * keep their binding and their reference; at the window's end (ending
+ * nonzero) that is logged, since the plane should show a buffer of the
+ * driver's by then.
  */
 static void
 i915_present_direct_release_unshown(
@@ -3521,7 +3542,7 @@ i915_present_direct_release_unshown(
 		slot = &display->direct.slot[index];
 		if (slot->source == NULL)
 			continue;
-		if (slot->surf == display->direct.shown_surf) {
+		if (slot->surf == display->direct.shown_surf || slot->surf == display->direct.leaving_surf) {
 			if (ending)
 				kern_logf("i915: resident display: XXX the presented frame at 0x%08x is still on the plane; it stays bound\n", slot->surf);
 			continue;

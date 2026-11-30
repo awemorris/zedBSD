@@ -168,6 +168,14 @@ struct i915_present_direct {
 	uint32_t shown_surf;
 
 	/*
+	 * The surface of the frame scanned out directly that the newest flip
+	 * took the plane from, until the worker sees that flip latched (no
+	 * flip armed), or 0: the plane may still read it, so its slot is not
+	 * given up either.
+	 */
+	uint32_t leaving_surf;
+
+	/*
 	 * How many times a flip of a buffer of the driver's took the plane
 	 * from a frame scanned out directly: the session may take that frame
 	 * back once the flip has latched, so the presenting thread waits for
