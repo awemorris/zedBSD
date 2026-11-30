@@ -32,17 +32,12 @@ static void free_vm_page(struct vmspace *vm, struct vm_page *page, int unmap);
 static void detach_vm_page_for_unmap(struct vmspace *vm, struct vm_page *page);
 static void object_mapping_note_dirty(struct vm_page *page);
 static void detach_region_pages_for_unmap(struct vmspace *vm, struct vm_region *region);
-static int split_region_prepared(struct vmspace *vm, struct vm_region *region, uintptr_t address, struct vm_region *fresh);
-static void split_region_halves(const struct vm_region *whole, uintptr_t address, struct vm_region *left, struct vm_region *right);
-static int split_range_ends(struct vmspace *vm, uintptr_t start, uintptr_t end, struct vm_region **spares, unsigned *splits);
-static int split_region_at(struct vmspace *vm, uintptr_t address, struct vm_region **spares, unsigned *splits);
+static int split_region_prepared(struct vmspace *vm, struct vm_region *region, uintptr_t address, struct vm_region *right);
+static int split_region(struct vmspace *vm, struct vm_region *region, uintptr_t address);
 static void release_retired_regions(struct vm_region *retired);
 static int vmspace_set_brk_start_locked(struct vmspace *vm, uintptr_t start, uint64_t static_data_bytes);
 static int vmspace_brk_locked(struct vmspace *vm, uintptr_t requested, uintptr_t *result);
 static int vmspace_unmap_locked(struct vmspace *vm, uintptr_t start, size_t size, struct vm_region **retired);
-static int vmspace_can_merge_regions(const struct vm_region *a, const struct vm_region *b);
-static void vmspace_coalesce_around_locked(struct vmspace *vm, uintptr_t start, uintptr_t end);
-static struct vm_region *merge_regions(struct vmspace *vm, struct vm_region **link, struct vm_region *first, struct vm_region *second);
 static int vmspace_protect_locked(struct vmspace *vm, uintptr_t start, size_t size, uint32_t prot);
 static int vmspace_set_address_limit_locked(struct vmspace *vm, uint64_t limit);
 static void vmspace_set_stack_limit_locked(struct vmspace *vm, uint64_t limit);
@@ -78,6 +73,7 @@ vmspace_object_page_revoke(
 	int was_mapped;
 	int acquired;
 	uint64_t sequence;
+	struct vm_page **link;
 	uint32_t flags;
 
 	observed = 0;
@@ -198,8 +194,18 @@ vmspace_object_page_revoke(
 		    (mapping->flags & VM_MAPPING_BUSY) == 0)
 			HAL_FATAL("shared VM revoke reservation lost");
 
-		/* Takes the mapping off the region's list and index. */
-		vmspace_region_page_unlink(region, mapping);
+		/*
+		 * Walks the region's mapping list to the link that refers to
+		 * this mapping, keeping the address of the link so it can be
+		 * unlinked without a second search.
+		 */
+		link = &region->pages;
+		while (*link != NULL && *link != mapping)
+			link = &(*link)->next;
+		if (*link != mapping)
+			HAL_FATAL("shared VM mapping left region");
+		*link = mapping->next;
+		vmspace_region_page_index_remove(region, mapping);
 
 		/* Retires the mapping and gives back the region hold it took. */
 		mapping->flags &= ~(VM_MAPPING_MAPPED | VM_MAPPING_BUSY);
@@ -703,11 +709,10 @@ vmspace_replace_prepared(
 	uintptr_t end;
 	size_t removed;
 	int error;
-	int wired;
+	struct vm_page *page;
 	uintptr_t overlap_start;
 	uintptr_t overlap_end;
-	struct vm_region *spares[2];
-	unsigned splits;
+	struct vm_region *split;
 	uint64_t mapped_bytes;
 
 	retired = NULL;
@@ -755,10 +760,13 @@ vmspace_replace_prepared(
 		}
 
 		/* Refuses the replacement while any page of the range is wired. */
-		wired = vmspace_region_range_wired(region, start, end);
-		if (wired) {
-			error = EAGAIN;
-			goto out_locked;
+		for (page = region->pages; page != NULL; page = page->next) {
+			if (page->address < end &&
+			    page->address + PAGE_SIZE > start &&
+			    page->wire_count != 0) {
+				error = EAGAIN;
+				goto out_locked;
+			}
 		}
 
 		/* Counts how much mapped address space the replacement frees. */
@@ -787,18 +795,29 @@ vmspace_replace_prepared(
 		goto out_locked;
 	}
 
-	/* Splits the regions that straddle either end of the range with the preallocated records. */
-	spares[0] = split_first;
-	spares[1] = split_second;
-	error = split_range_ends(vm, start, end, spares, &splits);
-	split_first = spares[0];
-	split_second = spares[1];
+	/* Splits the regions that straddle either end of the range. */
+	region = vmspace_find_region_locked(vm, end - 1U, 1);
+	if (region != NULL && end < region->start + region->size) {
+		error = split_region_prepared(vm, region, end, split_first);
+		if (error != 0)
+			goto out_locked;
+		split_first = NULL;
+	}
 
-	/* Only a split refused before any other changed the layout may fail the replacement. */
-	if (error != 0) {
-		if (splits != 0)
+	/* Splits the region that straddles the start of the range. */
+	region = vmspace_find_region_locked(vm, start, 1);
+	if (region != NULL && start > region->start) {
+		if (split_first != NULL)
+			split = split_first;
+		else
+			split = split_second;
+		error = split_region_prepared(vm, region, start, split);
+		if (error != 0)
 			HAL_FATAL("prepared VM split commit failed");
-		goto out_locked;
+		if (split == split_first)
+			split_first = NULL;
+		else
+			split_second = NULL;
 	}
 
 	/* Detaches the old mappings, unlinks the old regions, and links the new one. */
@@ -962,31 +981,29 @@ detach_region_pages_for_unmap(
 	}
 }
 
-/*
- * Splits a region at an address into two, using a preallocated record for
- * one of the halves.
- *
- * The new record takes the half that spans fewer pages, and only that
- * half's pages move to it, so that splitting a few pages off a large
- * region costs the few pages and not the region.  Which record ends up
- * with which half is not fixed: the caller finds the halves again by
- * address.
- */
+/* Splits a region at an address into itself and a preallocated right half. */
 static int
 split_region_prepared(
 	struct vmspace *vm,
 	struct vm_region *region,
 	uintptr_t address,
-	struct vm_region *fresh)
+	struct vm_region *right)
 {
-	struct vm_region whole;
-	struct vm_region *left;
-	struct vm_region *right;
+	struct vm_page **link;
 	size_t left_size;
+	size_t right_size;
+	uintptr_t original_data_start;
+	uintptr_t original_data_end;
+	uintptr_t left_data_start;
+	uintptr_t left_data_end;
+	uintptr_t right_data_start;
+	uintptr_t right_data_end;
+	uintptr_t region_end;
+	struct vm_page *page;
 
 	/* Rejects a split outside the region or of a busy or immutable one. */
 	if (region == NULL ||
-	    fresh == NULL ||
+	    right == NULL ||
 	    address <= region->start ||
 	    address >= region->start + region->size ||
 	    (address & (PAGE_SIZE - 1U)) != 0)
@@ -996,239 +1013,141 @@ split_region_prepared(
 	if (region->flags & VM_REGION_IMMUTABLE)
 		return EACCES;
 
-	/* Chooses the record of each half: the new one gets the shorter half. */
-	whole = *region;
-	left_size = address - whole.start;
-	if (left_size < whole.size - left_size) {
-		left = fresh;
-		right = region;
-	} else {
-		left = region;
-		right = fresh;
-	}
+	/* The right half inherits the region and clips the data window. */
+	left_size = address - region->start;
+	right_size = region->size - left_size;
+	original_data_start = region->data_start;
+	original_data_end = region->data_start + region->data_size;
+	region_end = region->start + region->size;
+	*right = *region;
 
-	/* The new record inherits the region and starts with no pages, no index and no place in the lists. */
-	*fresh = whole;
-	fresh->pages = NULL;
-	fresh->page_index = NULL;
-	fresh->page_index_size = 0;
-	fresh->page_index_retry = 0;
-	fresh->page_count = 0;
-	fresh->next = NULL;
-	fresh->index_left = NULL;
-	fresh->index_right = NULL;
-	fresh->index_height = 0;
-
-	/* Gives each half its range, its share of the data window and of the commitment. */
-	split_region_halves(&whole, address, left, right);
-
-	/* The new record holds its own references to what the region maps. */
-	if (fresh->file != NULL)
-		file_ref(fresh->file);
-	if (fresh->object != NULL)
-		vm_object_ref(fresh->object);
-	if (fresh->snapshot != NULL)
-		file_exec_snapshot_ref(fresh->snapshot);
-	if (fresh->device != NULL)
-		vm_device_ref(fresh->device);
-
-	/* Moves the new record's half of the pages to it. */
-	vmspace_region_pages_move(region, fresh, fresh->start, fresh->start + fresh->size);
-
-	/*
-	 * Links the new record next to the region.  A region that kept the
-	 * right half now starts at the split, which leaves its place in the
-	 * index of regions valid: no other region starts within the range
-	 * it gave up.
-	 */
-	if (fresh == right) {
-		fresh->next = region->next;
-		region->next = fresh;
-		vmspace_region_index_add(vm, fresh);
-	} else {
-		vmspace_insert_region(vm, fresh);
-	}
-
-	/* Succeeded: both halves are mapped and indexed. */
-	return 0;
-}
-
-/*
- * Gives the two halves of a region split at an address their ranges, data
- * windows, file and device offsets and commitments, from a copy of the
- * whole region.
- */
-static void
-split_region_halves(
-	const struct vm_region *whole,
-	uintptr_t address,
-	struct vm_region *left,
-	struct vm_region *right)
-{
-	size_t left_size;
-	uintptr_t original_data_start;
-	uintptr_t original_data_end;
-	uintptr_t left_data_start;
-	uintptr_t left_data_end;
-	uintptr_t right_data_start;
-	uintptr_t right_data_end;
-	uintptr_t region_end;
-
-	/* The two ranges. */
-	left_size = address - whole->start;
-	original_data_start = whole->data_start;
-	original_data_end = whole->data_start + whole->data_size;
-	region_end = whole->start + whole->size;
-	left->start = whole->start;
-	left->size = left_size;
+	/* The right half starts with no pages and no index of its own. */
+	right->pages = NULL;
+	right->page_index = NULL;
+	right->page_index_size = 0;
+	right->page_index_retry = 0;
+	right->page_count = 0;
 	right->start = address;
-	right->size = whole->size - left_size;
+	right->size = right_size;
 
-	/* The right half keeps whatever data lies past the split. */
 	if (original_data_start > address)
 		right_data_start = original_data_start;
 	else
 		right_data_start = address;
+
 	if (original_data_end < region_end)
 		right_data_end = original_data_end;
 	else
 		right_data_end = region_end;
+
 	if (right_data_end < right_data_start)
 		right_data_end = right_data_start;
+
 	right->data_start = right_data_start;
 	right->data_size = right_data_end - right_data_start;
 
-	/* Its file offset follows the data it starts with, and its device offset its start. */
-	right->file_offset = whole->file_offset;
-	if (whole->backing == VM_BACKING_FILE &&
+	if (region->backing == VM_BACKING_FILE &&
 	    right_data_start > original_data_start)
 		right->file_offset += (off_t)(right_data_start - original_data_start);
-	right->device_offset = whole->device_offset;
-	if (whole->device != NULL)
-		right->device_offset += left_size;
 
-	/* The left half keeps whatever data lies before the split, and the region's offsets. */
+	if (region->commit_size != 0)
+		right->commit_size = right_size;
+	else
+		right->commit_size = 0;
+
+	right->pages = NULL;
+
+	if (right->file != NULL)
+		file_ref(right->file);
+
+	if (right->object != NULL)
+		vm_object_ref(right->object);
+
+	if (right->snapshot != NULL)
+		file_exec_snapshot_ref(right->snapshot);
+
+	/* A split keeps both aliases on the same backing with distinct byte offsets. */
+	if (right->device != NULL) {
+		vm_device_ref(right->device);
+		right->device_offset += left_size;
+	}
+
+	/* The left half keeps whatever data lies before the split. */
+	region->size = left_size;
 	if (original_data_start < address &&
-	    original_data_end > whole->start) {
+	    original_data_end > region->start) {
 		left_data_start = original_data_start;
 		if (original_data_end < address)
 			left_data_end = original_data_end;
 		else
 			left_data_end = address;
 	} else {
-		left_data_start = whole->start;
+		left_data_start = region->start;
 		left_data_end = left_data_start;
 	}
-	left->data_start = left_data_start;
-	left->data_size = left_data_end - left_data_start;
-	left->file_offset = whole->file_offset;
-	left->device_offset = whole->device_offset;
 
-	/* A committed region commits each half whole. */
-	left->commit_size = 0;
-	right->commit_size = 0;
-	if (whole->commit_size != 0) {
-		left->commit_size = left->size;
-		right->commit_size = right->size;
-	}
-}
+	/* Gives the left half its share of the data range and the commitment. */
+	region->data_start = left_data_start;
+	region->data_size = left_data_end - left_data_start;
 
-/*
- * Splits the regions that straddle the ends of [start, end), so that the
- * range is made of whole regions.  Each split takes its record from spares
- * (two entries, the ones taken set to NULL) while it has one, and
- * allocates one otherwise; *splits counts the splits made.
- *
- * When one region holds the whole range, the end with fewer of the
- * region's pages beyond it is split first: the first split then moves
- * only that outer part, and the second only the range, never the larger
- * outer part.
- */
-static int
-split_range_ends(
-	struct vmspace *vm,
-	uintptr_t start,
-	uintptr_t end,
-	struct vm_region **spares,
-	unsigned *splits)
-{
-	struct vm_region *region;
-	uintptr_t order[2];
-	unsigned pass;
-	int error;
+	if (region->commit_size != 0)
+		region->commit_size = left_size;
+	else
+		region->commit_size = 0;
 
-	/* Orders the two ends. */
-	*splits = 0;
-	order[0] = end;
-	order[1] = start;
-	region = vmspace_find_region_locked(vm, start, end - start);
-	if (region != NULL &&
-	    start - region->start <= region->start + region->size - end) {
-		order[0] = start;
-		order[1] = end;
+	/* Moves the pages at or above the split to the right half. */
+	link = &region->pages;
+	while (*link != NULL) {
+		page = *link;
+		if (page->address < address) {
+			link = &page->next;
+			continue;
+		}
+
+		*link = page->next;
+		page->region = right;
+		page->next = right->pages;
+		right->pages = page;
 	}
 
-	/* Splits the region that straddles each end, if one does. */
-	for (pass = 0; pass < 2; pass++) {
-		error = split_region_at(vm, order[pass], spares, splits);
-		if (error != 0)
-			return error;
-	}
+	/* Indexes each half's pages afresh (the old index held both halves' pages). */
+	region->page_index_retry = 0;
+	(void)vmspace_region_page_index_rebuild(region, 0);
+	(void)vmspace_region_page_index_rebuild(right, 0);
 
-	/* Succeeded: the range starts and ends at region boundaries. */
+	/* Links the right half after the left, and indexes it. */
+	right->next = region->next;
+	region->next = right;
+	vmspace_region_index_add(vm, right);
+
 	return 0;
 }
 
-/*
- * Splits the region that straddles an address, if one does, with a record
- * from spares or a new one, and counts the split in *splits.
- */
+/* Splits a region at an address, allocating the right half. */
 static int
-split_region_at(
+split_region(
 	struct vmspace *vm,
-	uintptr_t address,
-	struct vm_region **spares,
-	unsigned *splits)
+	struct vm_region *region,
+	uintptr_t address)
 {
-	struct vm_region *region;
-	struct vm_region *fresh;
-	unsigned index;
-	unsigned taken;
+	struct vm_region *right;
 	int error;
 
-	/* Nothing to split when no region lies across the address. */
-	region = vmspace_region_from(vm, address);
-	if (region == NULL || region->start >= address)
-		return 0;
+	/* Allocates the record the right half of the split will use. */
+	right = kern_calloc(1, sizeof(*right));
+	if (right == NULL)
+		return ENOMEM;
 
-	/* Picks a spare record, or allocates one. */
-	fresh = NULL;
-	taken = 2U;
-	for (index = 0; spares != NULL && index < 2U; index++) {
-		if (spares[index] != NULL) {
-			fresh = spares[index];
-			taken = index;
-			break;
-		}
-	}
-	if (fresh == NULL) {
-		fresh = kern_calloc(1, sizeof(*fresh));
-		if (fresh == NULL)
-			return ENOMEM;
-	}
+	/* Splits the region, returning the record a failure did not take. */
+	error = split_region_prepared(vm, region, address, right);
+	if (error != 0)
+		kern_free(right);
 
-	/* Splits the region; a failed split keeps the spare, or gives the allocated record back. */
-	error = split_region_prepared(vm, region, address, fresh);
-	if (error != 0) {
-		if (taken == 2U)
-			kern_free(fresh);
+	/* Reports why the split failed. */
+	if (error != 0)
 		return error;
-	}
 
-	/* Succeeded: the spare is used, and one more split is made. */
-	if (taken != 2U)
-		spares[taken] = NULL;
-	(*splits)++;
+	/* Succeeded. */
 	return 0;
 }
 
@@ -1300,7 +1219,7 @@ vmspace_brk_locked(
 	uint64_t mapped_bytes;
 	size_t difference;
 	int error;
-	struct vm_page *next_page;
+	struct vm_page **page_link;
 	struct vm_page *page;
 
 	region = NULL;
@@ -1369,15 +1288,18 @@ vmspace_brk_locked(
 	} else if (new_end < old_end) {
 		if (region == NULL || region->start + region->size != old_end)
 			return EINVAL;
-		/* Frees the pages the break no longer covers, keeping each next page before its page goes. */
-		page = region->pages;
-		while (page != NULL) {
-			next_page = page->next;
-			if (page->address >= new_end) {
-				vmspace_region_page_unlink(region, page);
-				free_vm_page(vm, page, 1);
+		page_link = &region->pages;
+		while (*page_link != NULL) {
+			page = *page_link;
+			if (page->address < new_end) {
+				page_link = &page->next;
+				continue;
 			}
-			page = next_page;
+
+			/* Takes the page off the list and the index, and frees it. */
+			*page_link = page->next;
+			vmspace_region_page_index_remove(region, page);
+			free_vm_page(vm, page, 1);
 		}
 
 		/* Gives back the commitment and the address space the break released. */
@@ -1412,8 +1334,7 @@ vmspace_unmap_locked(
 	struct vm_region *region;
 	uintptr_t end;
 	int error;
-	int wired;
-	unsigned splits;
+	struct vm_page *page;
 
 	/* Rejects a kernel space, a missing output, or a malformed range. */
 	if (vm == NULL ||
@@ -1432,17 +1353,29 @@ vmspace_unmap_locked(
 	     region = region->next) {
 		if ((region->flags & VM_REGION_IMMUTABLE) != 0)
 			return EACCES;
-
-		/* Refuses to unmap while any page of the range is wired. */
-		wired = vmspace_region_range_wired(region, start, end);
-		if (wired)
-			return EBUSY;
+		for (page = region->pages; page != NULL; page = page->next) {
+			if (page->address < end &&
+			    page->address + PAGE_SIZE > start &&
+			    page->wire_count != 0)
+				return EBUSY;
+		}
 	}
 
-	/* Splits the regions that straddle either end of the range. */
-	error = split_range_ends(vm, start, end, NULL, &splits);
-	if (error != 0)
-		return error;
+	/* Splits the region that straddles the end of the range. */
+	region = vmspace_find_region_locked(vm, end - 1U, 1);
+	if (region != NULL && end < region->start + region->size) {
+		error = split_region(vm, region, end);
+		if (error != 0)
+			return error;
+	}
+
+	/* Splits the region that straddles the start of the range. */
+	region = vmspace_find_region_locked(vm, start, 1);
+	if (region != NULL && start > region->start) {
+		error = split_region(vm, region, start);
+		if (error != 0)
+			return error;
+	}
 
 	/*
 	 * All validation, allocation, and splitting is complete.  From this
@@ -1514,119 +1447,58 @@ vmspace_can_merge_regions(
 	return 1;
 }
 
-/* Coalesces adjacent compatible regions touching [start, end), unless both hold many pages. */
+/* Coalesces adjacent compatible regions touching [start, end). */
 static void
 vmspace_coalesce_around_locked(
 	struct vmspace *vm,
 	uintptr_t start,
 	uintptr_t end)
 {
-	struct vm_region **link;
 	struct vm_region *region;
 	struct vm_region *next;
-	int mergeable;
+	struct vm_page *page;
+	struct vm_page *tail;
 
-	/* Starts at the first region that ends at or past the start, and the link that refers to it. */
-	region = vmspace_region_from(vm, start - 1U);
-	if (region == NULL)
-		return;
-	link = vmspace_region_link(vm, region->start);
-
-	/* Merges each region with the next while both are compatible and touch the range. */
-	while (region != NULL && region->start <= end) {
+	for (region = vm->regions; region != NULL && region->start <= end; ) {
 		next = region->next;
-		mergeable = 0;
-		if (next != NULL && next->start <= end)
-			mergeable = vmspace_can_merge_regions(region, next);
-
-		/* Leaves two regions that both hold many pages apart (VM_REGION_MERGE_PAGES). */
-		if (mergeable &&
-		    region->page_count > VM_REGION_MERGE_PAGES &&
-		    next->page_count > VM_REGION_MERGE_PAGES)
-			mergeable = 0;
-		if (mergeable) {
-			/* The merged region takes the place of the pair, and may merge with the next again. */
-			region = merge_regions(vm, link, region, next);
+		if (next != NULL &&
+		    region->start + region->size >= start &&
+		    next->start <= end &&
+		    vmspace_can_merge_regions(region, next)) {
+			if (next->pages != NULL) {
+				tail = next->pages;
+				for (page = next->pages; page != NULL; page = page->next) {
+					page->region = region;
+					if (page->next == NULL)
+						tail = page;
+				}
+				tail->next = region->pages;
+				region->pages = next->pages;
+				next->pages = NULL;
+			}
+			region->size += next->size;
+			region->commit_size += next->commit_size;
+			if (region->data_size != 0)
+				region->data_size += next->data_size;
+			region->page_index_retry = 0;
+			(void)vmspace_region_page_index_rebuild(region, 0);
+			/* The merged region leaves the index of regions with the list. */
+			vmspace_region_index_remove(vm, next);
+			region->next = next->next;
+			if (next->file != NULL)
+				(void)file_close(next->file);
+			if (next->object != NULL)
+				vm_object_put(next->object);
+			if (next->snapshot != NULL)
+				file_exec_snapshot_put(next->snapshot);
+			if (next->device != NULL)
+				vm_device_put(next->device);
+			vmspace_region_page_index_free(next);
+			kern_free(next);
 			continue;
 		}
-
-		/* Moves on to the next pair. */
-		link = &region->next;
-		region = next;
+		region = region->next;
 	}
-}
-
-/*
- * Merges two adjacent compatible regions, the first referred to by link,
- * into the one that holds more pages, and frees the other: only the
- * fewer pages move.  Returns the merged region, which link then refers
- * to.  The caller holds the VM locks.
- */
-static struct vm_region *
-merge_regions(
-	struct vmspace *vm,
-	struct vm_region **link,
-	struct vm_region *first,
-	struct vm_region *second)
-{
-	struct vm_region *kept;
-	struct vm_region *gone;
-	size_t size;
-	size_t commit_size;
-	size_t data_size;
-
-	/* The merged range, commitment and data window (both have all their data, or none). */
-	size = first->size + second->size;
-	commit_size = first->commit_size + second->commit_size;
-	data_size = 0;
-	if (first->data_size != 0)
-		data_size = first->data_size + second->data_size;
-
-	/* Keeps the record that holds more pages. */
-	if (first->page_count >= second->page_count) {
-		/* The second leaves the lists; the first keeps its place. */
-		kept = first;
-		gone = second;
-		vmspace_region_index_remove(vm, second);
-		first->next = second->next;
-	} else {
-		/*
-		 * The first leaves the lists and the second takes its place
-		 * and its start, file and device offsets and data start.  Its
-		 * key in the index of regions moves down to the first's,
-		 * which keeps the index valid: no other region starts in
-		 * between.
-		 */
-		kept = second;
-		gone = first;
-		vmspace_region_index_remove(vm, first);
-		*link = second;
-		second->start = first->start;
-		second->file_offset = first->file_offset;
-		second->device_offset = first->device_offset;
-		second->data_start = first->data_start;
-	}
-	kept->size = size;
-	kept->commit_size = commit_size;
-	kept->data_size = data_size;
-
-	/* Moves the other record's pages over. */
-	vmspace_region_pages_join(kept, gone);
-
-	/* Drops the other record's references and frees it. */
-	if (gone->file != NULL)
-		(void)file_close(gone->file);
-	if (gone->object != NULL)
-		vm_object_put(gone->object);
-	if (gone->snapshot != NULL)
-		file_exec_snapshot_put(gone->snapshot);
-	if (gone->device != NULL)
-		vm_device_put(gone->device);
-	vmspace_region_page_index_free(gone);
-	kern_free(gone);
-
-	/* Succeeded: the merged region. */
-	return kept;
 }
 
 /* Changes the protection of a range, rolling the HAL back on failure; the caller holds the VM locks. */
@@ -1639,7 +1511,7 @@ vmspace_protect_locked(
 {
 	struct vm_region *region;
 	struct vm_region *first;
-	unsigned splits;
+	struct vm_region *end_region;
 	struct vm_page *page;
 	struct vm_page *failed_page;
 	struct vm_region *failed_region;
@@ -1651,7 +1523,6 @@ vmspace_protect_locked(
 	int hal_error;
 	struct vm_page *rollback;
 	hal_physaddr_t physical;
-	int unchanged;
 
 	failed_page = NULL;
 	failed_region = NULL;
@@ -1694,26 +1565,39 @@ vmspace_protect_locked(
 	if (covered != end)
 		return EINVAL;
 
-	/* Does nothing when every covered region already has the requested protection. */
-	unchanged = 1;
-	for (region = vmspace_region_from(vm, start);
-	     region != NULL && region->start < end;
-	     region = region->next) {
-		if (region->prot != prot) {
-			unchanged = 0;
-			break;
+	/* Fast path when every covered region already has the requested protection. */
+	{
+		int unchanged = 1;
+		for (region = vm->regions; region != NULL && region->start < end;
+		     region = region->next) {
+			if (region->start + region->size <= start)
+				continue;
+			if (region->prot != prot) {
+				unchanged = 0;
+				break;
+			}
 		}
+		if (unchanged)
+			return 0;
 	}
-	if (unchanged)
-		return 0;
 
 	/* Splits the regions that straddle either end of the range. */
-	error = split_range_ends(vm, start, end, NULL, &splits);
-	if (error != 0)
-		return error;
+	end_region = vmspace_find_region_locked(vm, end - 1U, 1);
+	if (end_region != NULL && end < end_region->start + end_region->size) {
+		error = split_region(vm, end_region, end);
+		if (error != 0)
+			return error;
+	}
 
-	/* The range's first region. */
-	region = vmspace_region_from(vm, start);
+	/* Splits the region that straddles the start of the range. */
+	region = vmspace_find_region_locked(vm, start, 1);
+	if (start > region->start) {
+		error = split_region(vm, region, start);
+		if (error != 0)
+			return error;
+		region = region->next;
+	}
+
 	first = region;
 
 	/*

@@ -29,6 +29,13 @@
 /* The PAT index whose three bits are all clear. */
 #define PTE_TEST_PAT_WB		0U
 
+/*
+ * The highest address the GPU is given, which ppgtt.c checks addresses
+ * against; memory.c, which defines it, is not linked here.  The 39 bits
+ * the device start leaves it at when the bus grants them.
+ */
+uint64_t drv_i915_dma_max_address = PTE_TEST_MASK39;
+
 static void pte_check_range(void);
 static void pte_check_ggtt(void);
 static void pte_check_ppgtt(void);

@@ -64,6 +64,7 @@ static void forget_check_commands(struct i915_render_session *session);
 static void forget_check_op_names(void);
 static void forget_check_set_free(struct i915_render_session *session);
 static void forget_check_set_names(struct i915_render_session *session);
+static void forget_check_table(struct i915_render_device *vk);
 static void forget_store(struct i915_gfx_descriptor *descriptor, struct i915_gfx_view *view, struct i915_gfx_buffer_view *texel, struct i915_gfx_sampler *sampler, struct i915_gfx_buffer *buffer);
 static void *forget_make(struct i915_render_session *session, enum i915_vk_object_kind kind, uint64_t identity, size_t size);
 static void forget_destroy(struct i915_render_session *session, enum i915_vk_object_kind kind, uint64_t identity, void *object);
@@ -98,6 +99,7 @@ main(void)
 	forget_check_op_names();
 	forget_check_set_free(&session);
 	forget_check_set_names(&session);
+	forget_check_table(&vk);
 	contract_check(host_render_lock_depth == 0, "every lock taken is let go");
 
 	/* The table goes. */
@@ -483,6 +485,97 @@ forget_check_set_names(
 	forget_destroy(session, I915_VK_OBJ_IMAGE_VIEW, 612U, other_view);
 	forget_destroy(session, I915_VK_OBJ_SAMPLER, 613U, sampler);
 	forget_destroy(session, I915_VK_OBJ_BUFFER, 621U, buffer);
+}
+
+/*
+ * The object table under a random run of inserts, overwrites, removals,
+ * takes and lookups from two sessions that use the same identities, past
+ * several growths of the table: every lookup answers as a model does, a
+ * take hands out one of the session's objects of the kind, and a closing
+ * session's identities all go.
+ */
+static void
+forget_check_table(
+	struct i915_render_device *vk)
+{
+	static void *model[2][3][512];
+	struct i915_render_session sessions[2];
+	unsigned long seed;
+	unsigned step;
+	unsigned who;
+	unsigned kind;
+	unsigned id;
+	unsigned wrong;
+	void *object;
+	void *found;
+	int error;
+
+	/* The section the results are listed under. */
+	contract_section("the object table's index");
+
+	/* Two sessions of the one device, with nothing recorded. */
+	memset(sessions, 0, sizeof(sessions));
+	memset(model, 0, sizeof(model));
+	sessions[0].vk = vk;
+	sessions[1].vk = vk;
+	seed = 77U;
+	wrong = 0U;
+
+	/* Random operations, each checked against the model. */
+	for (step = 0U; step < 40000U; step++) {
+		seed = seed * 6364136223846793005UL + 1442695040888963407UL;
+		who = (unsigned)(seed >> 20) % 2U;
+		kind = (unsigned)(seed >> 24) % 3U;
+		id = (unsigned)(seed >> 32) % 512U;
+		object = (void *)(uintptr_t)(((uintptr_t)step + 1U) * 16U);
+		switch ((seed >> 44) % 4U) {
+		case 0:
+		case 1:
+			/* Inserts or overwrites. */
+			error = drv_i915_object_insert(&sessions[who], (enum i915_vk_object_kind)(kind + 1U), id + 1000U, object);
+			if (error == 0)
+				model[who][kind][id] = object;
+			break;
+		case 2:
+			/* Removes. */
+			drv_i915_object_remove(&sessions[who], (enum i915_vk_object_kind)(kind + 1U), id + 1000U);
+			model[who][kind][id] = NULL;
+			break;
+		default:
+			/* Takes one of the session's objects of the kind, which must be one the model holds. */
+			found = drv_i915_object_take(&sessions[who], (enum i915_vk_object_kind)(kind + 1U), NULL, NULL);
+			if (found != NULL) {
+				for (id = 0U; id < 512U && model[who][kind][id] != found; id++)
+					;
+				if (id == 512U)
+					wrong++;
+				else
+					model[who][kind][id] = NULL;
+			}
+			break;
+		}
+
+		/* A lookup of a random key answers as the model. */
+		id = (unsigned)(seed >> 52) % 512U;
+		found = drv_i915_object_lookup(&sessions[who], (enum i915_vk_object_kind)(kind + 1U), id + 1000U);
+		if (found != model[who][kind][id])
+			wrong++;
+	}
+	contract_check(wrong == 0U, "every lookup and take answers as the model of the table does");
+
+	/* The sessions close: none of their identities is found after. */
+	drv_i915_object_forget(&sessions[0]);
+	drv_i915_object_forget(&sessions[1]);
+	wrong = 0U;
+	for (kind = 0U; kind < 3U; kind++) {
+		for (id = 0U; id < 512U; id++) {
+			if (drv_i915_object_lookup(&sessions[0], (enum i915_vk_object_kind)(kind + 1U), id + 1000U) != NULL)
+				wrong++;
+			if (drv_i915_object_lookup(&sessions[1], (enum i915_vk_object_kind)(kind + 1U), id + 1000U) != NULL)
+				wrong++;
+		}
+	}
+	contract_check(wrong == 0U, "a closed session's identities are all gone");
 }
 
 /* Stores a descriptor's view, buffer view, sampler and buffer the way an update does, counting them. */
