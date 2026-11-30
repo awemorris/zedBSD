@@ -1342,8 +1342,16 @@ display_power_combo_up(
 	written = drv_i915_xd_combo_phy_init(&power->xd->io, power->xd->choice.platform);
 	count = (unsigned)__builtin_popcount(written);
 
-	/* Records and logs what was brought up. */
+	/* Records what was brought up. */
 	drv_i915_trace_record(power->trace, I915_DISPLAY_POWER_TRACE_STAGE, I915_TRACE_ACQUIRE, "combo PHYs", (uint64_t)count, 0U);
+
+	/*
+	 * Logs only a PHY that had to be brought up.  The DC off well comes
+	 * on around every update of the screen, and a line each time pushed
+	 * the rest of the log out of the ring within minutes.
+	 */
+	if (count == 0U)
+		return;
 	kern_logf("i915: display power: combo PHYs up: %u (mask 0x%x)\n", count, written);
 }
 

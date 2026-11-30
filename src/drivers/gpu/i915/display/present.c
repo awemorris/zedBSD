@@ -2515,8 +2515,14 @@ i915_cursor_hw_write(
 			show = 0;
 	}
 
-	/* Keeps the display out of DC states until the vblank latches CUR_BASE. */
+	/*
+	 * Keeps the display out of DC states until the vblank latches
+	 * CUR_BASE.  A display that cannot be kept out is not written: the
+	 * cursor's state stays in the driver, and the next update writes it.
+	 */
 	dc_ok = (drv_i915_display_power_get(&display->power, I915_XD_POWERS_DC_OFF) == 0);
+	if (!dc_ok)
+		return;
 
 	if (show) {
 		/* Writes cursor watermarks and DDB allocation once per pipe-up. */
@@ -2559,8 +2565,8 @@ i915_cursor_hw_write(
 		(void)drv_i915_xd_io_posting_read(io, I915_XD_CUR_BASE(pipe));
 	}
 
-	if (dc_ok)
-		drv_i915_display_power_put_later(&display->power, I915_XD_POWERS_DC_OFF, I915_DISPLAY_POWER_LATER_MS);
+	/* The DC states may come back once the update latched. */
+	drv_i915_display_power_put_later(&display->power, I915_XD_POWERS_DC_OFF, I915_DISPLAY_POWER_LATER_MS);
 }
 
 /* Records the lit pipe's cursor DDB and watermarks and arms a pending cursor. */

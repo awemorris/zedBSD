@@ -78,6 +78,17 @@
 #define I915_XD_SCREEN_EVADE_MS		1U
 
 /*
+ * The most sleeps an update spends waiting for the scan line to leave the
+ * lines before the vertical blank.  A sleep that ends on a blank leaves at
+ * least one tick, so the ticks alone never run out while blanks keep
+ * coming; a scan line that never leaves the window (a pipe that reads the
+ * same line every time) would keep the update waiting for good.  After a
+ * blank the scan line is at the top of the frame, so one sleep is the
+ * rule and three are already more than a working pipe needs.
+ */
+#define I915_XD_SCREEN_EVADE_SLEEPS	3U
+
+/*
  * The steps of a light and of a dark, by the hook each runs: an index
  * into the caller's hooks (i915_xd_screen_hook).
  */
@@ -484,8 +495,8 @@ drv_i915_xd_screen_update(
 				if ((int)line < update->window.min || (int)line > update->window.max)
 					break;
 
-				/* The time is spent: the writes go anyway. */
-				if (ticks == 0L) {
+				/* The time or the sleeps are spent: the writes go anyway. */
+				if (ticks == 0L || report->sleeps >= I915_XD_SCREEN_EVADE_SLEEPS) {
 					report->gave_up = 1;
 					hooks->error(hooks->context, "the update did not get out of the lines before the vertical blank in time\n");
 					break;
