@@ -16,13 +16,6 @@
  * up.  Whatever links a region into the list or unlinks one indexes it
  * (vmspace_insert_region, vmspace_region_index_add) or takes it out of the
  * index (vmspace_region_index_remove) under the same hold of the VM lock.
- *
- * A region's pages are on a doubly linked list and, past a few, in a hash
- * index by address, so that a page joins or leaves its region in constant
- * time, and a split or a join of regions moves only the pages of the part
- * that changes hands (vmspace_region_pages_move, vmspace_region_pages_join):
- * a just-in-time compiler or an allocator flips the protection of a few
- * pages of a large region many times a second.
  */
 
 #include "kern/vmspace.h"
@@ -52,10 +45,6 @@ static struct vm_region *region_index_insert(struct vm_region *root, struct vm_r
 static struct vm_region *region_index_extract_min(struct vm_region *root, struct vm_region **minimum);
 static struct vm_region *region_index_remove(struct vm_region *root, struct vm_region *region);
 static struct vm_region *region_index_before(struct vmspace *vm, uintptr_t address);
-static int region_page_index_rebuild(struct vm_region *region, int keep);
-static void region_page_index_insert(struct vm_region *region, struct vm_page *page);
-static void region_page_index_remove(struct vm_region *region, struct vm_page *page);
-static void region_page_move(struct vm_region *from, struct vm_region *to, struct vm_page *page);
 
 /*
  * Tests whether a page-aligned range lies inside the user address range.
@@ -282,200 +271,151 @@ vmspace_find_page(
 }
 
 /*
- * Links a page into a region's list and index.  The caller has set the
- * page's region and holds the VM lock.
- */
-void
-vmspace_region_page_link(
-	struct vm_region *region,
-	struct vm_page *page)
-{
-	/* Puts it at the head of the list. */
-	page->prev = NULL;
-	page->next = region->pages;
-	if (page->next != NULL)
-		page->next->prev = page;
-	region->pages = page;
-
-	/* Counts and indexes it. */
-	region_page_index_insert(region, page);
-}
-
-/*
- * Unlinks a page from its region's list and index, without a walk of the
- * list.  The caller holds the VM lock.
- */
-void
-vmspace_region_page_unlink(
-	struct vm_region *region,
-	struct vm_page *page)
-{
-	int linked;
-
-	/* A page the list does not hold means the list and the page diverged. */
-	linked = vmspace_region_page_linked(region, page);
-	if (!linked)
-		HAL_FATAL("VM page missing from its region list");
-
-	/* Joins its neighbours. */
-	if (page->prev != NULL)
-		page->prev->next = page->next;
-	else
-		region->pages = page->next;
-	if (page->next != NULL)
-		page->next->prev = page->prev;
-	page->next = NULL;
-	page->prev = NULL;
-
-	/* Uncounts it and takes it out of the index. */
-	region_page_index_remove(region, page);
-}
-
-/*
- * Tells whether a page is on a region's list: 1 when it is, 0 for one
- * that was never linked or was unlinked.  The caller holds the VM lock.
- */
-int
-vmspace_region_page_linked(
-	const struct vm_region *region,
-	const struct vm_page *page)
-{
-	/* The head has no predecessor. */
-	if (region->pages == page)
-		return 1;
-
-	/* Any other page of a list has one; an unlinked page has none. */
-	if (page->prev != NULL && page->region == region)
-		return 1;
-
-	/* Succeeded: the page is on no list of this region. */
-	return 0;
-}
-
-/*
- * Moves the pages of a region that lie in [start, end) to another region,
- * pointing each at its new region.
+ * Rebuilds a region's page index from its page list.
  *
- * The cost follows the pages that move, not the region: when the range
- * holds fewer page addresses than the region holds pages, each address of
- * the range is looked up in the index; otherwise the list is walked once.
- * An index left far larger than its pages is shrunk.  The caller holds
- * the VM lock.
- */
-void
-vmspace_region_pages_move(
-	struct vm_region *from,
-	struct vm_region *to,
-	uintptr_t start,
-	uintptr_t end)
-{
-	struct vm_page *page;
-	struct vm_page *next;
-	uintptr_t address;
-	size_t span;
-
-	/* Looks each address of a short range up in the index. */
-	span = (end - start) / PAGE_SIZE;
-	if (from->page_index != NULL && span < from->page_count) {
-		for (address = start; address < end; address += PAGE_SIZE) {
-			/* Moves every page at the address (a fault's placeholder may share it). */
-			page = vmspace_find_page(from, address);
-			while (page != NULL) {
-				region_page_move(from, to, page);
-				page = vmspace_find_page(from, address);
-			}
-		}
-	} else {
-		/* Otherwise walks the list once, keeping each next page before its page moves. */
-		page = from->pages;
-		while (page != NULL) {
-			next = page->next;
-			if (page->address >= start && page->address < end)
-				region_page_move(from, to, page);
-			page = next;
-		}
-	}
-
-	/*
-	 * Shrinks an index that holds under an eighth of its buckets in
-	 * pages; one built for them has twice as many buckets, so a region
-	 * that gains its pages back does not rebuild at once.  A region left
-	 * with few pages loses its index.
-	 */
-	if (from->page_index != NULL &&
-	    from->page_count < from->page_index_size / 8U)
-		(void)region_page_index_rebuild(from, 1);
-}
-
-/*
- * Moves every page of a region to another one, before the first region
- * is freed.  The caller holds the VM lock.
- */
-void
-vmspace_region_pages_join(
-	struct vm_region *into,
-	struct vm_region *from)
-{
-	/* Moves the pages one by one from the head. */
-	while (from->pages != NULL)
-		region_page_move(from, into, from->pages);
-
-	/* The emptied region keeps no index. */
-	vmspace_region_page_index_free(from);
-	from->page_index_retry = 0;
-}
-
-/*
- * Tells whether a region has a wired page in [start, end): 1 when it has,
- * 0 otherwise.  As vmspace_region_pages_move does, it looks the addresses
- * of a range shorter than the region's pages up in the index, and walks
- * the list otherwise.  The caller holds the VM lock.
+ * The index has two buckets for every page, rounded up to a power of two and
+ * at most VM_REGION_INDEX_MAXIMUM, once the region has enough pages to make
+ * the list slow; below that the region has no index and faults walk the list
+ * (BUG-033: a walk made faulting in a large library quadratic).  The new
+ * buckets are had before the old ones go: without memory for them, keep
+ * leaves a valid old index in place (its chains grow longer), and the next
+ * try waits until the region has twice the pages (BUG-053).  Without keep
+ * (the old index no longer matches the list) a failure leaves the region
+ * without an index.  Returns 1 when the index was rebuilt, 0 otherwise.
+ * The caller holds the VM lock.
  */
 int
-vmspace_region_range_wired(
+vmspace_region_page_index_rebuild(
 	struct vm_region *region,
-	uintptr_t start,
-	uintptr_t end)
+	int keep)
 {
+	struct vm_page **index;
 	struct vm_page *page;
-	uintptr_t address;
-	size_t span;
+	size_t count;
+	size_t size;
+	size_t bucket;
 
-	/* Clips the range to the region. */
-	if (start < region->start)
-		start = region->start;
-	if (end > region->start + region->size)
-		end = region->start + region->size;
-	if (start >= end)
-		return 0;
+	/* Counts the pages. */
+	count = 0;
+	for (page = region->pages; page != NULL; page = page->next)
+		count++;
+	region->page_count = count;
 
-	/* Looks each address of a short range up in the index. */
-	span = (end - start) / PAGE_SIZE;
-	if (region->page_index != NULL && span < region->page_count) {
-		for (address = start; address < end; address += PAGE_SIZE) {
-			/* Looks at every page of the address's bucket that is at the address. */
-			for (page = region->page_index[(address / PAGE_SIZE) & (region->page_index_size - 1U)];
-			     page != NULL;
-			     page = page->index_next) {
-				if (page->address == address && page->wire_count != 0)
-					return 1;
-			}
-		}
-
-		/* Succeeded: no page of the range is wired. */
+	/* A region with few pages keeps to its list. */
+	if (count < VM_REGION_INDEX_MINIMUM) {
+		vmspace_region_page_index_free(region);
+		region->page_index_retry = 0;
 		return 0;
 	}
 
-	/* Otherwise walks the list once. */
+	/* Sizes the buckets to twice the pages, a power of two, within the maximum. */
+	size = VM_REGION_INDEX_MINIMUM;
+	while (size < count * 2U && size < VM_REGION_INDEX_MAXIMUM)
+		size *= 2U;
+
+	/* The new buckets, before the old ones go. */
+	index = kern_calloc(size, sizeof(*index));
+	if (index == NULL) {
+		/* Not tried again until the region has twice the pages. */
+		region->page_index_retry = count * 2U;
+
+		/* A valid old index serves on; otherwise the list does. */
+		if (!keep)
+			vmspace_region_page_index_free(region);
+		return 0;
+	}
+
+	/* The old index goes. */
+	vmspace_region_page_index_free(region);
+	region->page_index_retry = 0;
+
+	/* Chains every page into its bucket. */
 	for (page = region->pages; page != NULL; page = page->next) {
-		if (page->address >= start &&
-		    page->address < end &&
-		    page->wire_count != 0)
-			return 1;
+		bucket = (page->address / PAGE_SIZE) & (size - 1U);
+		page->index_next = index[bucket];
+		index[bucket] = page;
 	}
 
-	/* Succeeded: no page of the range is wired. */
-	return 0;
+	/* Publishes the index. */
+	region->page_index = index;
+	region->page_index_size = size;
+
+	/* Succeeded: every page is in the new index. */
+	return 1;
+}
+
+/*
+ * Adds a page the caller has just linked into a region's list to the index.
+ *
+ * An index that the page count has outgrown is rebuilt twice as large (up to
+ * the maximum), which also takes in the new page; when that cannot be had,
+ * the page joins the old index.  The caller holds the VM lock.
+ */
+void
+vmspace_region_page_index_insert(
+	struct vm_region *region,
+	struct vm_page *page)
+{
+	size_t bucket;
+	int rebuilt;
+
+	/* Counts the page. */
+	region->page_count++;
+
+	/* Builds an index once the region has enough pages (and is not waiting after a failure). */
+	if (region->page_index == NULL) {
+		if (region->page_count >= VM_REGION_INDEX_MINIMUM &&
+		    region->page_count >= region->page_index_retry)
+			(void)vmspace_region_page_index_rebuild(region, 0);
+		return;
+	}
+
+	/* Rebuilds an index the count has outgrown, unless it is at its largest or waiting after a failure. */
+	if (region->page_count > region->page_index_size &&
+	    region->page_index_size < VM_REGION_INDEX_MAXIMUM &&
+	    region->page_count >= region->page_index_retry) {
+		rebuilt = vmspace_region_page_index_rebuild(region, 1);
+		if (rebuilt)
+			return;
+	}
+
+	/* Chains the page into its bucket. */
+	bucket = (page->address / PAGE_SIZE) & (region->page_index_size - 1U);
+	page->index_next = region->page_index[bucket];
+	region->page_index[bucket] = page;
+}
+
+/*
+ * Takes a page the caller is unlinking from a region's list out of the index.
+ */
+void
+vmspace_region_page_index_remove(
+	struct vm_region *region,
+	struct vm_page *page)
+{
+	struct vm_page **link;
+	size_t bucket;
+
+	/* Uncounts the page. */
+	if (region->page_count == 0)
+		HAL_FATAL("VM region page count underflow");
+	region->page_count--;
+
+	/* A region without an index has nothing more to update. */
+	if (region->page_index == NULL)
+		return;
+
+	/* Unchains the page from its bucket. */
+	bucket = (page->address / PAGE_SIZE) & (region->page_index_size - 1U);
+	link = &region->page_index[bucket];
+	while (*link != NULL && *link != page)
+		link = &(*link)->index_next;
+	if (*link != page)
+		HAL_FATAL("VM page missing from its region index");
+
+	/* Leaves the page out of the chain. */
+	*link = page->index_next;
+	page->index_next = NULL;
 }
 
 /*
@@ -935,165 +875,4 @@ region_index_before(
 
 	/* Succeeded: the region, or NULL before the first one. */
 	return found;
-}
-
-/*
- * Rebuilds a region's page index from its page list.
- *
- * The index has two buckets for every page, rounded up to a power of two and
- * at most VM_REGION_INDEX_MAXIMUM, once the region has enough pages to make
- * the list slow; below that the region has no index and faults walk the list
- * (a walk made faulting in a large library quadratic).  The new
- * buckets are had before the old ones go: without memory for them, keep
- * leaves a valid old index in place (its chains grow longer), and the next
- * try waits until the region has twice the pages, so that a failed try does
- * not make every fault walk the list.  Without keep
- * (the old index no longer matches the list) a failure leaves the region
- * without an index.  Returns 1 when the index was rebuilt, 0 otherwise.
- * The caller holds the VM lock.
- */
-static int
-region_page_index_rebuild(
-	struct vm_region *region,
-	int keep)
-{
-	struct vm_page **index;
-	struct vm_page *page;
-	size_t count;
-	size_t size;
-	size_t bucket;
-
-	/* Counts the pages. */
-	count = 0;
-	for (page = region->pages; page != NULL; page = page->next)
-		count++;
-	region->page_count = count;
-
-	/* A region with few pages keeps to its list. */
-	if (count < VM_REGION_INDEX_MINIMUM) {
-		vmspace_region_page_index_free(region);
-		region->page_index_retry = 0;
-		return 0;
-	}
-
-	/* Sizes the buckets to twice the pages, a power of two, within the maximum. */
-	size = VM_REGION_INDEX_MINIMUM;
-	while (size < count * 2U && size < VM_REGION_INDEX_MAXIMUM)
-		size *= 2U;
-
-	/* The new buckets, before the old ones go. */
-	index = kern_calloc(size, sizeof(*index));
-	if (index == NULL) {
-		/* Not tried again until the region has twice the pages. */
-		region->page_index_retry = count * 2U;
-
-		/* A valid old index serves on; otherwise the list does. */
-		if (!keep)
-			vmspace_region_page_index_free(region);
-		return 0;
-	}
-
-	/* The old index goes. */
-	vmspace_region_page_index_free(region);
-	region->page_index_retry = 0;
-
-	/* Chains every page into its bucket. */
-	for (page = region->pages; page != NULL; page = page->next) {
-		bucket = (page->address / PAGE_SIZE) & (size - 1U);
-		page->index_next = index[bucket];
-		index[bucket] = page;
-	}
-
-	/* Publishes the index. */
-	region->page_index = index;
-	region->page_index_size = size;
-
-	/* Succeeded: every page is in the new index. */
-	return 1;
-}
-
-/*
- * Adds a page the caller has just linked into a region's list to the index
- * and counts it.
- *
- * An index that the page count has outgrown is rebuilt twice as large (up to
- * the maximum), which also takes in the new page; when that cannot be had,
- * the page joins the old index.  The caller holds the VM lock.
- */
-static void
-region_page_index_insert(
-	struct vm_region *region,
-	struct vm_page *page)
-{
-	size_t bucket;
-	int rebuilt;
-
-	/* Counts the page. */
-	region->page_count++;
-
-	/* Builds an index once the region has enough pages (and is not waiting after a failure). */
-	if (region->page_index == NULL) {
-		if (region->page_count >= VM_REGION_INDEX_MINIMUM &&
-		    region->page_count >= region->page_index_retry)
-			(void)region_page_index_rebuild(region, 0);
-		return;
-	}
-
-	/* Rebuilds an index the count has outgrown, unless it is at its largest or waiting after a failure. */
-	if (region->page_count > region->page_index_size &&
-	    region->page_index_size < VM_REGION_INDEX_MAXIMUM &&
-	    region->page_count >= region->page_index_retry) {
-		rebuilt = region_page_index_rebuild(region, 1);
-		if (rebuilt)
-			return;
-	}
-
-	/* Chains the page into its bucket. */
-	bucket = (page->address / PAGE_SIZE) & (region->page_index_size - 1U);
-	page->index_next = region->page_index[bucket];
-	region->page_index[bucket] = page;
-}
-
-/* Uncounts a page the caller is unlinking from a region's list and takes it out of the index. */
-static void
-region_page_index_remove(
-	struct vm_region *region,
-	struct vm_page *page)
-{
-	struct vm_page **link;
-	size_t bucket;
-
-	/* Uncounts the page. */
-	if (region->page_count == 0)
-		HAL_FATAL("VM region page count underflow");
-	region->page_count--;
-
-	/* A region without an index has nothing more to update. */
-	if (region->page_index == NULL)
-		return;
-
-	/* Unchains the page from its bucket. */
-	bucket = (page->address / PAGE_SIZE) & (region->page_index_size - 1U);
-	link = &region->page_index[bucket];
-	while (*link != NULL && *link != page)
-		link = &(*link)->index_next;
-	if (*link != page)
-		HAL_FATAL("VM page missing from its region index");
-
-	/* Leaves the page out of the chain. */
-	*link = page->index_next;
-	page->index_next = NULL;
-}
-
-/* Moves one page from a region's list and index to another region's. */
-static void
-region_page_move(
-	struct vm_region *from,
-	struct vm_region *to,
-	struct vm_page *page)
-{
-	/* Leaves the old region and joins the new one. */
-	vmspace_region_page_unlink(from, page);
-	page->region = to;
-	vmspace_region_page_link(to, page);
 }

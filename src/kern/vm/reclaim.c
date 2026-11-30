@@ -1312,6 +1312,7 @@ discard_file_backing_owned(
 	struct vm_page *next;
 	struct kern_pmem memory;
 	unsigned long irq;
+	struct vm_page **link;
 	struct vmspace *vm;
 
 	/* Detaches every mapping from its region and frees it. */
@@ -1324,7 +1325,19 @@ discard_file_backing_owned(
 		next = page->private_next;
 		mutex_lock(&vm->lock);
 
-		vmspace_region_page_unlink(page->region, page);
+		link = &page->region->pages;
+		while (*link != NULL && *link != page)
+			link = &(*link)->next;
+		if (*link != page)
+			HAL_FATAL("discarded VM page left its region");
+		*link = page->next;
+
+		/*
+		 * Takes it out of the region's page index and count too: a
+		 * region of many pages would otherwise keep the freed record
+		 * in a bucket, where the next lookup of its address finds it.
+		 */
+		vmspace_region_page_index_remove(page->region, page);
 
 		/* Releases the region and wakes the faults that waited. */
 		if (page->region->hold_count == 0)

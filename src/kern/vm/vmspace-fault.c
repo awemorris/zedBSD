@@ -105,7 +105,7 @@ vmspace_fault(
 	struct vm_object_page *object_page;
 	struct vm_region *region;
 	struct vm_page *page;
-	int linked;
+	struct vm_page **link;
 	hal_physaddr_t prepared_physical;
 	uintptr_t page_address;
 	uint64_t prepared_backing_generation;
@@ -542,7 +542,9 @@ retry:
 	}
 
 	/* Publishes the placeholder and samples what it is measured against. */
-	vmspace_region_page_link(region, page);
+	page->next = region->pages;
+	region->pages = page;
+	vmspace_region_page_index_insert(region, page);
 	reservation_generation = vm->generation;
 	new_reservation_prot = region->prot;
 
@@ -823,10 +825,14 @@ remove_placeholder:
 	mutex_lock(&vm->lock);
 
 unlink_locked:
-	/* Unlinks the placeholder, if it was published, and releases the region hold. */
-	linked = vmspace_region_page_linked(region, page);
-	if (linked)
-		vmspace_region_page_unlink(region, page);
+	/* Unlinks the placeholder and releases the region hold. */
+	link = &region->pages;
+	while (*link != NULL && *link != page)
+		link = &(*link)->next;
+	if (*link == page) {
+		*link = page->next;
+		vmspace_region_page_index_remove(region, page);
+	}
 
 	if (region->hold_count == 0)
 		HAL_FATAL("VM fault region hold underflow");
@@ -1446,7 +1452,9 @@ vmspace_fault_around_page_locked(
 	page->flags |= VM_MAPPING_MAPPED;
 
 	/* Publishes the mapping in the region and in the page's reverse map. */
-	vmspace_region_page_link(region, page);
+	page->next = region->pages;
+	region->pages = page;
+	vmspace_region_page_index_insert(region, page);
 	vm_object_mapping_add(object_page, page);
 
 	/* Reports the page mapped. */

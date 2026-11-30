@@ -159,15 +159,7 @@ struct vm_page {
 	struct vm_page *object_next;
 	/* The link that points at this page in its object page's list, so that it leaves without a walk. */
 	struct vm_page **object_link;
-
-	/*
-	 * The neighbours in its region's page list (prev is NULL at the head
-	 * and on a page in no list), so that a page leaves the list without
-	 * a walk; vmspace_region_page_link and _unlink keep them.
-	 */
 	struct vm_page *next;
-	struct vm_page *prev;
-
 	/* The next page in the same bucket of its region's page index. */
 	struct vm_page *index_next;
 };
