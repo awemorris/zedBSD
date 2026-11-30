@@ -529,6 +529,14 @@ struct rtl_adapter {
 	unsigned interrupt_failures;
 
 	/*
+	 * Under the lock: set while the link interrupt transfer could not go
+	 * back on for want of resources.  The worker then tries it again each
+	 * round, and reads the link meanwhile as the interrupt would have told
+	 * it; a stop clears it, and the start puts the transfer on itself.
+	 */
+	unsigned interrupt_wait;
+
+	/*
 	 * Under the lock: the watch's view.  want_open is set by open and
 	 * cleared by close, so a restart does not open an interface the stack
 	 * closed meanwhile.  tx_deadline is when each transmit transfer on the
@@ -825,6 +833,7 @@ static void rtl_buffers_free(struct rtl_adapter *adapter);
 static int rtl_buffers_alloc(struct rtl_adapter *adapter);
 static int rtl_buffers_reserve(struct rtl_adapter *adapter);
 static void rtl_rx_put_back(struct rtl_adapter *adapter, unsigned index);
+static void rtl_rearm_interrupt(struct rtl_adapter *adapter, unsigned waiting);
 static int rtl_net_device_create(struct rtl_adapter *adapter);
 static int rtl_find_endpoints(struct drv_usb_interface *interface, struct drv_usb_endpoint **bulk_in, struct drv_usb_endpoint **bulk_out, struct drv_usb_endpoint **interrupt_endpoint);
 static int rtl_turned_off(void);
@@ -2939,8 +2948,9 @@ rtl_worker(
 	unsigned work;
 	unsigned stopping;
 	unsigned opened;
+	unsigned waiting;
 	int link_check;
-	int error;
+	int rearm;
 
 	/* Until the detach. */
 	adapter = argument;
@@ -2991,6 +3001,22 @@ rtl_worker(
 		if ((work & RTL_WORK_INTERRUPT) != 0)
 			rtl_worker_interrupt(adapter, &link_check);
 
+		/* Whether the link interrupt transfer waits to go back on. */
+		irq = spin_lock_irqsave(&adapter->lock);
+
+		waiting = adapter->interrupt_wait;
+
+		spin_unlock_irqrestore(&adapter->lock, irq);
+
+		/* The transfer goes back on after an interrupt; one that waits is tried again, and the link read meanwhile. */
+		rearm = 0;
+		if ((work & RTL_WORK_INTERRUPT) != 0)
+			rearm = 1;
+		if (waiting && opened) {
+			rearm = 1;
+			link_check = 1;
+		}
+
 		/* Reads and publishes the link. */
 		if (link_check) {
 			mutex_lock(&adapter->register_lock);
@@ -3000,13 +3026,54 @@ rtl_worker(
 			mutex_unlock(&adapter->register_lock);
 		}
 
-		/* Puts the interrupt transfer back on after an interrupt. */
-		if ((work & RTL_WORK_INTERRUPT) != 0) {
-			error = rtl_start_urb(adapter, adapter->interrupt_urb, adapter->interrupt_buffer,
-					      adapter->interrupt_length, 0, 0);
-			if (error != 0 && error != ENETDOWN)
-				kern_logf("usb-rtl815x: link interrupt not rearmed (%d)\n", error);
-		}
+		/* Puts the interrupt transfer back on after an interrupt, or after a wait. */
+		if (rearm)
+			rtl_rearm_interrupt(adapter, waiting);
+	}
+}
+
+/*
+ * Puts the link interrupt transfer back on, from the worker.  A refusal
+ * for want of resources is not a failure of the device: the transfer
+ * waits and the worker tries again each round, as the receive transfers
+ * do.  The first refusal of a run and its end are told.
+ */
+static void
+rtl_rearm_interrupt(
+	struct rtl_adapter *adapter,
+	unsigned waiting)
+{
+	unsigned long irq;
+	int retryable;
+	int error;
+
+	/* Submits the interrupt transfer. */
+	error = rtl_start_urb(adapter, adapter->interrupt_urb, adapter->interrupt_buffer,
+			      adapter->interrupt_length, 0, 0);
+
+	/* An adapter going down needs no link interrupt. */
+	if (error == ENETDOWN)
+		return;
+
+	/* Records whether the transfer waits. */
+	retryable = error == EBUSY || error == ENOMEM || error == EAGAIN || error == ENOBUFS;
+	irq = spin_lock_irqsave(&adapter->lock);
+
+	adapter->interrupt_wait = 0;
+	if (error != 0 && retryable)
+		adapter->interrupt_wait = 1;
+
+	spin_unlock_irqrestore(&adapter->lock, irq);
+
+	/* Tells the end of a wait, the start of one, and any other refusal. */
+	if (error == 0) {
+		if (waiting)
+			kern_logf("usb-rtl815x: link interrupt back on\n");
+	} else if (retryable) {
+		if (!waiting)
+			kern_logf("usb-rtl815x: link interrupt waits for resources (%d)\n", error);
+	} else {
+		kern_logf("usb-rtl815x: link interrupt not rearmed (%d)\n", error);
 	}
 }
 
@@ -3544,6 +3611,7 @@ rtl_stop(
 		adapter->tx_cancelled = 0;
 		adapter->tx_timeouts = 0;
 		adapter->rx_quiet = 0;
+		adapter->interrupt_wait = 0;
 
 		/* Every transfer is the driver's again: a quarantine ends with the stop. */
 		adapter->quarantined = 0;
