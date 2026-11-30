@@ -110,7 +110,6 @@ extern void __libc_atomic_fork_child(void);
 extern void __pthread_initialize_main(void) __attribute__((weak));
 extern void __libc_environment_lock(void) __attribute__((weak));
 extern void __libc_environment_unlock(void) __attribute__((weak));
-extern char *__pthread_environment_exchange(char *) __attribute__((weak));
 #if !defined(KERN_DYNAMIC_LIBC)
 void __rtld_process_fini(void) __attribute__((weak));
 void __rtld_startup_init(void) __attribute__((weak));
@@ -121,8 +120,6 @@ void __rtld_startup_init(void) __attribute__((weak));
 void __rtld_process_fini(void) {}
 void __rtld_startup_init(void) {}
 #endif
-
-static char *bootstrap_environment_value;
 
 static uintptr_t process_break;
 static int process_break_known;
@@ -170,7 +167,6 @@ static int environment_name(const char *entry, const char *name);
 static unsigned environment_slot(const char *name, size_t name_length, int *found);
 static void environment_store(unsigned slot, int found, char *entry, unsigned char owned);
 static void environment_unlock(void);
-static void environment_value_replace(char *replacement);
 static intptr_t call(uint32_t number, uintptr_t a0, uintptr_t a1, uintptr_t a2, uintptr_t a3, uintptr_t a4, uintptr_t a5);
 static void cancel_point(void);
 static ssize_t positional_vector_io(int fd, const struct iovec *iov, int count, off_t offset, int writing);
@@ -373,40 +369,39 @@ getopt(
 
 /*
  * Implements the getenv operation.
+ *
+ * The value is the one in the environment's entry itself, as the other
+ * C libraries give it: programs keep a value while they read another
+ * variable, or while another thread sets one.  So that a value stays
+ * readable for the life of the process, setenv, putenv, unsetenv and
+ * clearenv never free a string they replace (a small leak of the strings
+ * a program replaces, as in glibc).
  */
 char *
 getenv(
 	const char *name)
 {
 	unsigned i;
-	char *result, *snapshot;
+	char *result;
 
 	result = NULL;
-	snapshot = NULL;
 
-	/* Handles a failed strchr operation. */
+	/* Refuses a name that no variable can have. */
 	if (name == NULL || name[0] == '\0' || strchr(name, '=') != NULL)
 		return NULL;
 	environment_lock();
 
-	/* Process each element required by the operation. */
+	/* The value of the variable's entry, when there is one. */
 	for (i = 0; environ != NULL && environ[i] != NULL; i++) {
-		/* Handles the environment name condition. */
 		if (environment_name(environ[i], name)) {
 			result = strchr(environ[i], '=') + 1;
-			snapshot = strdup(result);
 			break;
 		}
 	}
 	environment_unlock();
 
-	/*
- * Replacing the calling thread's snapshot, including on a miss, defines
-	 * the lifetime as lasting until its next environment operation. */
-	environment_value_replace(snapshot);
-
-	/* Returns the computed result. */
-	return snapshot;
+	/* Returns the value, or NULL for a variable not set. */
+	return result;
 }
 
 /*
@@ -495,7 +490,6 @@ setenv(
 	memcpy(entry + name_length + 1U, value, value_length + 1U);
 	environment_store(slot, found, entry, 1U);
 	environment_unlock();
-	environment_value_replace(NULL);
 
 	/* Reports successful completion. */
 	return 0;
@@ -525,11 +519,7 @@ unsetenv(
 	for (i = 0; i < ENVIRONMENT_MAX && environ[i] != NULL;) {
 		/* Handles the environment name condition. */
 		if (environment_name(environ[i], name)) {
-			/* Handles the environment owned condition. */
-			if (environment_owned[i])
-				free(environ[i]);
-
-			/* Process each element required by the operation. */
+			/* The entry leaves the environment; its string stays (getenv's values live on). */
 			for (j = i; j < ENVIRONMENT_MAX; j++) {
 				environ[j] = environ[j + 1U];
 				environment_owned[j] =
@@ -542,7 +532,6 @@ unsetenv(
 		}
 	}
 	environment_unlock();
-	environment_value_replace(NULL);
 
 	/* Reports successful completion. */
 	return 0;
@@ -582,7 +571,6 @@ putenv(
 	/* The caller's string itself becomes the entry. */
 	environment_store(slot, found, entry, 0U);
 	environment_unlock();
-	environment_value_replace(NULL);
 
 	/* Reports successful completion. */
 	return 0;
@@ -600,13 +588,10 @@ clearenv(
 	environment_lock();
 
 	/*
-	 * libc frees only the entries it allocated into its own array; a
-	 * program that assigned environ may still use the strings it copied.
+	 * The entries leave the environment; their strings stay, so that the
+	 * values getenv gave remain readable.
 	 */
 	for (i = 0; i < ENVIRONMENT_MAX; i++) {
-		/* Handles the environment owned condition. */
-		if (environ == environment_entries && environment_owned[i])
-			free(environment_entries[i]);
 		environment_entries[i] = NULL;
 		environment_owned[i] = 0;
 	}
@@ -615,7 +600,6 @@ clearenv(
 	environment_entries[ENVIRONMENT_MAX] = NULL;
 	environ = environment_entries;
 	environment_unlock();
-	environment_value_replace(NULL);
 
 	/* Reports successful completion. */
 	return 0;
@@ -8642,9 +8626,7 @@ environment_store(
 	char *entry,
 	unsigned char owned)
 {
-	/* Handles the replaced entry condition. */
-	if (found && environment_owned[slot])
-		free(environ[slot]);
+	/* A replaced entry's string stays (getenv's values live on). */
 	environ[slot] = entry;
 	environment_owned[slot] = owned;
 
@@ -8682,23 +8664,6 @@ environment_unlock(
 	/* Handles the libc environment unlock availability. */
 	if (__libc_environment_unlock != NULL)
 		__libc_environment_unlock();
-}
-
-/* Supports the environment value replace operation. */
-static void
-environment_value_replace(
-	char *replacement)
-{
-	char *previous;
-
-	/* Handles the pthread environment exchange availability. */
-	if (__pthread_environment_exchange != NULL) {
-		previous = __pthread_environment_exchange(replacement);
-	} else {
-		previous = bootstrap_environment_value;
-		bootstrap_environment_value = replacement;
-	}
-	free(previous);
 }
 
 /* Supports the call operation. */

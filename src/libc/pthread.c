@@ -55,7 +55,6 @@ struct pthread_tcb {
 	int cancel_state;
 	int cancel_type;
 	int error;
-	char *environment_value;
 	const void *locale_value;
 	uint32_t multibyte_state[6];
 	fenv_t floating_environment;
@@ -253,29 +252,6 @@ __pthread_cancel_enabled(
 
 	/* Returns the computed result. */
 	return tcb != NULL && tcb->cancel_state == PTHREAD_CANCEL_ENABLE;
-}
-
-/*
- * getenv() returns a pointer whose lifetime must not be ended by another thread mutating environ.  The environment implementation installs a private value snapshot here and replaces it only on this thread's next environment operation.  Keeping this in the TCB also gives thread exit a well-defined reclamation point without exposing pthread internals.
- */
-char *
-__pthread_environment_exchange(
-	char *replacement)
-{
-	struct pthread_tcb *tcb;
-	char *previous;
-
-	ensure_main();
-	tcb = self_tcb();
-
-	/* Handles the tcb availability. */
-	if (tcb == NULL)
-		return NULL;
-	previous = tcb->environment_value;
-	tcb->environment_value = replacement;
-
-	/* Returns the computed result. */
-	return previous;
 }
 
 /*
@@ -581,12 +557,6 @@ pthread_exit(
 		cleanup->routine(cleanup->argument);
 	}
 	run_destructors(tcb);
-
-	/* Handles the tcb availability. */
-	if (tcb != NULL) {
-		free(tcb->environment_value);
-		tcb->environment_value = NULL;
-	}
 
 	/* Gives the thread's cached small heap blocks back before it goes. */
 	__libc_heap_thread_exit();
