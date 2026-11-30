@@ -435,11 +435,17 @@ struct rtl_adapter {
 	unsigned tx_urb_count;
 
 	/*
-	 * The receive buffers, one more than the receive transfers: a
-	 * completed block is parsed from its buffer while its transfer goes
-	 * back on with the spare, which the parsed buffer then becomes.  Only
-	 * the poll that holds the block and the right to rearm changes them.
+	 * The buffers the transfers run in.  Where the host controller
+	 * reserves each transfer's DMA staging once (buffers_reserved), every
+	 * transfer runs in its own staging: nothing is allocated or copied at
+	 * a submission, and a completed receive block is parsed before its
+	 * transfer goes back on.  Otherwise the buffers are the driver's, with
+	 * one receive buffer more than the receive transfers: a completed
+	 * block is parsed from its buffer while its transfer goes back on with
+	 * the spare, which the parsed buffer then becomes.  Only the poll that
+	 * holds the block and the right to rearm changes them.
 	 */
+	unsigned buffers_reserved;
 	uint8_t *rx_buffers[RTL_RX_URBS + 1U];
 	uint8_t *rx_urb_buffers[RTL_RX_URBS];
 	uint8_t *rx_spare;
@@ -817,6 +823,8 @@ static void rtl_urbs_free(struct rtl_adapter *adapter);
 static int rtl_urbs_alloc(struct rtl_adapter *adapter);
 static void rtl_buffers_free(struct rtl_adapter *adapter);
 static int rtl_buffers_alloc(struct rtl_adapter *adapter);
+static int rtl_buffers_reserve(struct rtl_adapter *adapter);
+static void rtl_rx_put_back(struct rtl_adapter *adapter, unsigned index);
 static int rtl_net_device_create(struct rtl_adapter *adapter);
 static int rtl_find_endpoints(struct drv_usb_interface *interface, struct drv_usb_endpoint **bulk_in, struct drv_usb_endpoint **bulk_out, struct drv_usb_endpoint **interrupt_endpoint);
 static int rtl_turned_off(void);
@@ -4562,7 +4570,6 @@ rtl_poll_rx_completion(
 	uint8_t *block;
 	size_t length;
 	size_t count;
-	int rearm;
 	int done;
 	int error;
 
@@ -4593,25 +4600,17 @@ rtl_poll_rx_completion(
 
 	spin_unlock_irqrestore(&adapter->lock, irq);
 
-	/* The block received, and the spare buffer for the transfer's next. */
+	/* The block received. */
 	status = drv_usb_urb_status(urb);
 	length = drv_usb_urb_actual_length(urb);
 	block = adapter->rx_urb_buffers[index];
-	adapter->rx_urb_buffers[index] = adapter->rx_spare;
-	adapter->rx_spare = NULL;
 
-	/* Asks for the transfer to be armed again, and arms it when no one else holds the right. */
-	irq = spin_lock_irqsave(&adapter->lock);
-
-	adapter->rx_idle |= 1U << index;
-	adapter->rx_rearm = 1;
-
-	spin_unlock_irqrestore(&adapter->lock, irq);
-
-	/* Rearms the receive transfers when one was asked for. */
-	rearm = rtl_take_rx_rearm(adapter);
-	if (rearm)
-		(void)rtl_rearm(adapter);
+	/* A driver's buffer is swapped for the spare, and the transfer goes back on at once. */
+	if (!adapter->buffers_reserved) {
+		adapter->rx_urb_buffers[index] = adapter->rx_spare;
+		adapter->rx_spare = NULL;
+		rtl_rx_put_back(adapter, index);
+	}
 
 	/* Parses the block and hands its frames up; a failed transfer is a receive error. */
 	count = 0;
@@ -4619,8 +4618,11 @@ rtl_poll_rx_completion(
 	if (status == DRV_USB_URB_COMPLETE)
 		error = drv_usb_rtl815x_parse_rx(&adapter->format, block, length, rtl_rx_deliver, adapter, &count);
 
-	/* The parsed block's buffer is the next spare. */
-	adapter->rx_spare = block;
+	/* The parsed block's buffer is the next spare; a transfer's own staging goes back on with it. */
+	if (!adapter->buffers_reserved)
+		adapter->rx_spare = block;
+	else
+		rtl_rx_put_back(adapter, index);
 
 	/* Counts a block that could not be wholly taken. */
 	if (error != 0 && status != DRV_USB_URB_CANCELLED)
@@ -4628,6 +4630,32 @@ rtl_poll_rx_completion(
 
 	/* Succeeded: a block was taken. */
 	return 1;
+}
+
+/*
+ * Marks a taken receive transfer idle and asks for it to go back on,
+ * arming it when no one else holds the right to rearm.
+ */
+static void
+rtl_rx_put_back(
+	struct rtl_adapter *adapter,
+	unsigned index)
+{
+	unsigned long irq;
+	int rearm;
+
+	/* Asks for the transfer to be armed again. */
+	irq = spin_lock_irqsave(&adapter->lock);
+
+	adapter->rx_idle |= 1U << index;
+	adapter->rx_rearm = 1;
+
+	spin_unlock_irqrestore(&adapter->lock, irq);
+
+	/* Rearms the receive transfers when no one else holds the right. */
+	rearm = rtl_take_rx_rearm(adapter);
+	if (rearm)
+		(void)rtl_rearm(adapter);
 }
 
 /* Asks whether the poll has anything left to do. */
@@ -4836,6 +4864,17 @@ rtl_buffers_free(
 {
 	unsigned index;
 
+	/* Reserved staging goes with its transfer; only the pointers are forgotten. */
+	if (adapter->buffers_reserved) {
+		for (index = 0; index < RTL_TX_URBS; index++)
+			adapter->tx_buffers[index] = NULL;
+		for (index = 0; index < RTL_RX_URBS; index++)
+			adapter->rx_urb_buffers[index] = NULL;
+		adapter->interrupt_buffer = NULL;
+		adapter->buffers_reserved = 0;
+		return;
+	}
+
 	/* The transmit blocks. */
 	for (index = 0; index < RTL_TX_URBS; index++) {
 		kern_free(adapter->tx_buffers[index]);
@@ -4858,12 +4897,26 @@ rtl_buffers_free(
 	adapter->interrupt_buffer = NULL;
 }
 
-/* Makes the buffers: a block for each transfer, and a spare receive block. */
+/*
+ * Makes the buffers: each transfer's reserved staging where the host
+ * controller reserves it, and otherwise a block for each transfer and a
+ * spare receive block.
+ */
 static int
 rtl_buffers_alloc(
 	struct rtl_adapter *adapter)
 {
 	unsigned index;
+	int error;
+
+	/* The transfers' own staging, when the host controller reserves it. */
+	error = rtl_buffers_reserve(adapter);
+	if (error == 0)
+		return 0;
+
+	/* A host controller without reservations leaves the buffers to the driver. */
+	if (error != EOPNOTSUPP && error != ENOTSUP)
+		return error;
 
 	/* The link interrupt's. */
 	adapter->interrupt_buffer = kern_malloc(adapter->interrupt_length);
@@ -4896,6 +4949,60 @@ rtl_buffers_alloc(
 	adapter->rx_spare = adapter->rx_buffers[adapter->rx_urb_count];
 
 	/* Succeeded: the buffers exist. */
+	return 0;
+}
+
+/*
+ * Reserves each transfer's DMA staging once and makes it the transfer's
+ * buffer, so that no submission allocates or copies.  EOPNOTSUPP or
+ * ENOTSUP from the first reservation says the host controller has none.
+ */
+static int
+rtl_buffers_reserve(
+	struct rtl_adapter *adapter)
+{
+	size_t capacity;
+	unsigned index;
+	int error;
+
+	/* The link interrupt's. */
+	error = drv_usb_urb_reserve_transfer(adapter->interrupt_urb, adapter->interrupt_length);
+	if (error != 0)
+		return error;
+
+	adapter->interrupt_buffer = drv_usb_urb_reserved_buffer(adapter->interrupt_urb, &capacity);
+	if (adapter->interrupt_buffer == NULL)
+		return EIO;
+
+	/* The receive transfers'. */
+	for (index = 0; index < adapter->rx_urb_count; index++) {
+		/* Reserves one receive block. */
+		error = drv_usb_urb_reserve_transfer(adapter->rx_urbs[index], adapter->rx_block_size);
+		if (error != 0)
+			return error;
+
+		adapter->rx_urb_buffers[index] = drv_usb_urb_reserved_buffer(adapter->rx_urbs[index], &capacity);
+		if (adapter->rx_urb_buffers[index] == NULL)
+			return EIO;
+	}
+
+	/* The transmit transfers'. */
+	for (index = 0; index < adapter->tx_urb_count; index++) {
+		/* Reserves one transmit block. */
+		error = drv_usb_urb_reserve_transfer(adapter->tx_urbs[index], RTL_TX_BLOCK);
+		if (error != 0)
+			return error;
+
+		adapter->tx_buffers[index] = drv_usb_urb_reserved_buffer(adapter->tx_urbs[index], &capacity);
+		if (adapter->tx_buffers[index] == NULL)
+			return EIO;
+	}
+
+	/* A block is parsed in its own transfer's staging, so there is no spare. */
+	adapter->rx_spare = NULL;
+	adapter->buffers_reserved = 1;
+
+	/* Succeeded: every transfer runs in its own staging. */
 	return 0;
 }
 
@@ -5057,17 +5164,17 @@ rtl_attach(
 	if (error != 0)
 		adapter->tx_urb_count = 1;
 
-	/* The buffers, the transfers, and the interface. */
-	error = rtl_buffers_alloc(adapter);
-	if (error != 0) {
-		kern_logf("usb-rtl815x: attach failed at %s (%d)\n", "buffers", error);
-		return error;
-	}
-
-	/* Allocates the transfers. */
+	/* The transfers, the buffers they run in, and the interface. */
 	error = rtl_urbs_alloc(adapter);
 	if (error != 0) {
 		kern_logf("usb-rtl815x: attach failed at %s (%d)\n", "transfers", error);
+		return error;
+	}
+
+	/* Gives each transfer its buffer. */
+	error = rtl_buffers_alloc(adapter);
+	if (error != 0) {
+		kern_logf("usb-rtl815x: attach failed at %s (%d)\n", "buffers", error);
 		return error;
 	}
 
