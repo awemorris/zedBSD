@@ -4444,6 +4444,20 @@ drv_usb_endpoint_clear_halt(
 		goto out;
 	}
 
+	/*
+	 * An endpoint the core has not latched halted has nothing to clear.
+	 * CLEAR_FEATURE(ENDPOINT_HALT) would set the device's data toggle or
+	 * sequence number back, while the host controller resets its own only
+	 * for a halted endpoint, and the transfers after it would fail.  With
+	 * the transfers drained, neither side is reset, and they stay in step;
+	 * an endpoint the device halted is latched by the next transfer's
+	 * STALL and cleared then.
+	 */
+	if (!endpoint_is_halted(device, endpoint)) {
+		error = 0;
+		goto out;
+	}
+
 	/* Checks the operation status. */
 	error = endpoint_clear_halt_request(device, endpoint, &accepted);
 	if (error != 0) {

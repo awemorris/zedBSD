@@ -914,6 +914,13 @@ unsigned
 drv_usb_endpoint_queue_depth(
 	const struct drv_usb_endpoint *endpoint);
 
+/*
+ * Clears a bulk or interrupt endpoint's halt on the device and the host
+ * controller, with its transfers drained.  An endpoint the core has not
+ * latched halted (no STALL seen) is left as it is and 0 is reported, so
+ * that the device's data toggle or sequence number and the controller's
+ * stay in step.
+ */
 int
 drv_usb_endpoint_clear_halt(
 	struct drv_usb_endpoint *endpoint);
