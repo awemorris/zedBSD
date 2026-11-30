@@ -99,7 +99,8 @@ ring in shared memory (section 5).
 ### 3.1 Nodes and the framework
 
 A driver calls `drv_audio_register()` (`include/drivers/audio/audio.h`) with
-its list of formats and a small table of operations (`prepare`, `start`,
+its lists of formats (one for playback and, when capture differs, one for
+capture) and a small table of operations (`prepare`, `start`,
 `stop`, `position`, and optionally `get_volume` and `set_volume`). The
 framework publishes two nodes, `/dev/dspN` for the samples and
 `/dev/mixerN` for the volume. N is the lowest free number, so it is reused
@@ -111,9 +112,12 @@ after a device goes away. Both nodes are mode 0666.
 - The framework owns the ring: one coherent DMA buffer of 8 fragments of
   4096 bytes. The hardware raises one interrupt per fragment.
 - The ioctls are in `include/uapi/audio.h` (`KERN_AUDIO_*`): `GET_FORMAT`,
-  `SET_FORMAT`, `GET_BUFFER`, `GET_OSPACE`, `GET_ISPACE`, `DRAIN`, `FLUSH`,
-  `GET_DELAY`, `GET_CAPS`, `GET_OPTR`, `GET_IPTR`, `SET_TRIGGER`, and on the
-  mixer node `GET_VOLUME` and `SET_VOLUME`.
+  `SET_FORMAT`, `GET_IFORMAT`, `SET_IFORMAT`, `GET_FORMAT_ENTRY`,
+  `GET_BUFFER`, `GET_OSPACE`, `GET_ISPACE`, `DRAIN`, `FLUSH`, `GET_DELAY`,
+  `GET_CAPS`, `GET_OPTR`, `GET_IPTR`, `SET_TRIGGER`, and on the mixer node
+  `GET_VOLUME` and `SET_VOLUME`.
+- A device posts `KERN_SYSTEM_EVENT_AUDIO` events on `/dev/system` when its
+  nodes are published and withdrawn (section 7).
 - When the hardware goes away while the node is open (a USB device pulled
   out), the driver calls `drv_audio_disconnect()`: requests fail with
   `ENODEV`, `poll` reports `POLLHUP`, the holder closes the node, and the
@@ -122,20 +126,29 @@ after a device goes away. Both nodes are mode 0666.
 ### 3.2 Formats
 
 A format is an encoding (`S16_LE`, `S24_3LE`, `S24_LE`, `S32_LE`, `U8`), a
-channel count (1 or 2) and a rate. `KERN_AUDIO_SET_FORMAT` succeeds only for
-a format that is exactly in the driver's list; anything else fails with
-`EINVAL` and reports the format that stays in effect. A change while a
-direction runs or holds data fails with `EBUSY`. A new open starts with the
-driver's first listed format. The format is one setting for both directions.
+channel count (1 to 32) and a rate. Each direction has its own list, exactly
+what the hardware takes, and its own format: a USB microphone may record S16
+mono at 48 kHz while the same device plays S16 stereo.
+
+- `KERN_AUDIO_GET_FORMAT_ENTRY` lists a direction's formats: the caller sets
+  `direction` (`KERN_AUDIO_DIRECTION_PLAYBACK` or `_CAPTURE`) and `index`
+  and asks for 0, 1, 2 and so on until `ENOENT`. It changes nothing and
+  works on any open.
+- `KERN_AUDIO_SET_FORMAT` sets the format of each direction of the open
+  whose list has it exactly; a direction whose list lacks it keeps its own.
+  When no direction of the open has it, it fails with `EINVAL` and reports
+  the format that stays in effect. `GET_FORMAT` (and `GET_BUFFER`'s frame
+  size) reports the playback's format, or the capture's on an open without
+  playback.
+- `KERN_AUDIO_GET_IFORMAT` and `SET_IFORMAT` read and set the capture's
+  format alone, on an open that has capture.
+- A change of a direction while it runs or holds data fails with `EBUSY`. A
+  new open starts each direction with the first format of its list.
 
 The kernel does not convert between formats, change the channel count,
 resample, scale samples, or mix. Whatever a program writes is what the
-driver sends to the hardware.
-
-Current state: there is no ioctl that lists the driver's formats. A program
-learns them by trying `SET_FORMAT` on candidates (see section 4.2). The
-framework also refuses a driver whose list holds a format with more than two
-channels.
+driver sends to the hardware, and what it reads is what the hardware
+recorded.
 
 ### 3.3 Zero-copy and streaming
 
@@ -144,16 +157,15 @@ A direction is mapped before any `read`/`write` has moved it; afterwards
 `read`/`write` of that direction fail with `EBUSY` until close. `GET_OPTR` and
 `GET_IPTR` report the frontier of a mapped direction in the manner of OSS.
 
-The header declares `KERN_AUDIO_CAP_MMAP_COPY` for hardware whose mapping is
-a copy of the DMA ring. No driver or framework path sets it today.
+The mapping is the framework's ring itself; `mmap_lead_bytes` is zero.
 
 How each driver feeds the hardware, which decides whether mapping is truly
 zero-copy:
 
 | Driver | Direction | Formats it lists | Hardware volume | Ring and DMA |
 | --- | --- | --- | --- | --- |
-| HDA (`pci-hda.c`) | playback, capture when the codec has an input | up to S16 stereo 48 kHz, S16 stereo 44.1 kHz, S32 stereo 48 kHz, as the codec's converters allow | amplifier gain and mute, when the codec's amplifier has steps | The controller's DMA reads the framework ring. |
-| USB audio (`usb-audio*.c`) | playback and capture the device offers | every encoding, channel count and rate the device's alternate settings (and a few common rates for continuous ranges) provide, up to 2 channels | Feature Unit volume and mute, when present | Isochronous packets are planned over the framework ring. |
+| HDA (`pci-hda.c`) | playback, capture when the codec has an input | each converter's own list: S16, and S32 when the converter has 32-bit samples, at every rate from 8 to 192 kHz it reports; stereo for the DAC, stereo or mono as the ADC is | amplifier gain and mute, when the codec's amplifier has steps | The controller's DMA reads the framework ring. |
+| USB audio (`usb-audio*.c`) | playback and capture the device offers | each direction's own list: every encoding, channel count (up to 32) and rate its alternate settings (and a few common rates for continuous ranges) provide; a 24-bit sample in four bytes is S32_LE, as it is left-justified | Feature Unit volume and mute, when the unit of the device's volume has a writable level | Isochronous packets are planned over the framework ring. |
 | Raspberry Pi 4 jack (`rpi4-audio.c`) | playback | S16 stereo 48 kHz and 44.1 kHz | none | The PWM needs duty words, so the driver converts each fragment of the ring into a second buffer at its interrupt; the DMA reads that buffer. |
 | Raspberry Pi 5 HDMI (`rpi5-hdmi-audio.c`) | playback | S16 stereo 48 kHz | none | The HDMI FIFO needs IEC 60958 subframes, so the driver converts as the Pi 4 driver does. |
 | VisionFive 2 jack (`vf2-pwmdac.c`) | playback | S16 stereo (one rate) | none | The DMA feeds the ring to the PWM-DAC as it is. |
@@ -175,8 +187,10 @@ sound so writers and drains do not stall.
 `/dev/mixerN` reads and sets a volume in percent per channel plus a mute
 flag. It exists for every device, but only a driver with a hardware control
 supplies `get_volume`/`set_volume`. Without `set_volume`, `SET_VOLUME` fails
-with `ENOTSUP` and `GET_VOLUME` reports 100 percent, unmuted. No driver
-scales samples in software; the software volume is `audiod`'s (section 4.3).
+with `ENOTSUP` and `GET_VOLUME` reports 100 percent, unmuted. A USB device
+offers them only when the Feature Unit of its volume (playback's when it
+plays) has a writable level. No driver scales samples in software; the
+software volume is `audiod`'s (section 4.3).
 
 ---
 
@@ -202,21 +216,25 @@ program that is meant to open `/dev/dspN`.
   desktop chooses another output.
 - On playback `audiod` uses the mmap path when the node reports
   `KERN_AUDIO_CAP_MMAP`, otherwise `write()`. Capture uses `read()`.
+- Playback runs in the device's stereo format when it has one, otherwise in
+  its own channel count (a mono speaker, a multichannel device). Capture
+  runs in a format of the capture's own list, the nearest to the playback's
+  (its encoding and rate, stereo before mono): beside playback on the same
+  unit through `SET_IFORMAT`, on another unit through its own descriptor.
 
-Current state: the device must have a stereo format (`audiod` tries to set
-S16 stereo 48 kHz when the first format is not stereo and refuses a device
-that will not take a stereo format). It tracks `/dev/dsp0` to `/dev/dsp6`.
+`audiod` tracks `/dev/dsp0` to `/dev/dsp6`.
 
 ### 4.2 Format negotiation
 
-*Toward the device.* The kernel has no format list ioctl, so `audiod`
-builds its list of the device's native formats by trying `SET_FORMAT` for
-each of five encodings at 44.1, 48, 88.2, 96, 176.4, 192 and 384 kHz in
-stereo, and then restores the active format. It reports the active format in
-the `WELCOME` reply, and the list in `FORMAT_LIST`/`FORMAT_INFO`. A client
-(the Settings Sound page, through Keiland) can switch the active hardware
-format with `FORMAT_SET`; `audiod` reopens the device in it and resets every
-stream's converter.
+*Toward the device.* `audiod` reads each direction's native formats with
+`KERN_AUDIO_GET_FORMAT_ENTRY`; on an older kernel without it (`ENOTTY`) it
+tries `SET_FORMAT` (or `SET_IFORMAT`) on candidates instead. It reports the
+playback's active format in the `WELCOME` reply, and both lists in
+`FORMAT_LIST`: one `FORMAT_INFO` per format, with `direction`
+(`AUDIOD_PLAYBACK` for the active output, `AUDIOD_CAPTURE` for the active
+input) and whether it is in use. A client (the Settings Sound page, through
+Keiland) can switch the active playback format with `FORMAT_SET`; `audiod`
+reopens the device in it and resets every stream's converter.
 
 *Toward clients.* `STREAM_CREATE` takes any combination of sample format
 `S16_LE`, `S32_LE` or `F32_LE`, 1 or 2 channels, and a rate from 8000 to
@@ -224,11 +242,9 @@ stream's converter.
 always accepted for playback, and S16LE stereo or mono at 44.1 kHz is always
 available for capture. Anything else is `EINVAL`.
 
-Current state: the native-format list `audiod` shows holds only stereo
-formats of the rates above, and may name encodings (`S24_3LE`, `S24_LE`,
-`U8`) that a client cannot use as a stream format, since streams are S16, S32
-or F32. A device that lists mono or other rates in its driver table does not
-show them.
+The native-format list may name encodings (`S24_3LE`, `S24_LE`, `U8`) that
+a client cannot use as a stream format, since streams are S16, S32 or F32;
+it tells what the device runs at, and `audiod` converts.
 
 ### 4.3 Mixing, conversion and volume
 
@@ -243,17 +259,20 @@ accumulator, stereo. For each device period `audiod`:
 3. applies the device volume in software when the device has none, with a
    curve of 50 dB per decade so equal steps sound even;
 4. writes the sum, saturated, in the device's native encoding (U8, S16, S24,
-   S32), into the mapped ring or a scratch fragment.
+   S32) and channels (the average of the two for a mono device; left and
+   right on the first two of more channels and silence on the rest), into
+   the mapped ring or a scratch fragment.
 
-Capture runs the other way: the device period is turned into stereo, the
-capture stream's rate is produced from it, and a mono stream records the
-average of the two channels.
+Capture runs the other way: the device period, in the capture's own format
+(a mono microphone on both channels), is turned into stereo, the capture
+stream's rate is produced from it, and a mono stream records the average of
+the two channels.
 
-Rates of application streams are converted by linear interpolation with a
-32.32 fixed-point position; equal rates never interpolate. A higher-quality
-adaptive converter (a polyphase Kaiser-windowed sinc, with a controller that
-follows clock difference) exists in `asrc.c` and is used for daemon endpoints
-such as Bluetooth, not for application streams.
+Rates are converted by `asrc.c`, a polyphase Kaiser-windowed sinc, for
+application streams (at the rates' nominal ratio) and for daemon endpoints
+such as Bluetooth (with a controller that follows the clock difference);
+equal rates are not converted. A stream whose converter cannot be allocated
+falls back to linear interpolation.
 
 Volume has three layers: a per-stream volume (`STREAM_VOLUME`, 65536 is
 unity), the device volume (`DEVICE_VOLUME`, 0 to 100), and the call gain.
@@ -341,7 +360,9 @@ and saves the choices to restore at the next start.
 
 Keiland therefore sees the device's native formats (through `FORMAT_LIST`)
 and any application format it can pass (through `STREAM_CREATE`), exactly as
-section 4.2 says.
+section 4.2 says. Settings > Sound lists the output's playback formats; the
+backend passes over the capture's (`FORMAT_INFO` with `direction`
+`AUDIOD_CAPTURE`), which have no setting of their own.
 
 ### 6.2 `libpulse`
 
@@ -378,21 +399,24 @@ classes it wants with `KERN_SYSTEM_EVENT_SUBSCRIBE`, and reads fixed-size
 descriptor. That interface exists today; Keiland, `sessiond`, the volume daemon
 and the Bluetooth daemon already subscribe to it for other classes.
 
-The event classes today are power, lid, AC, battery, disk, input, network,
-USB and camera. There is no audio class: the kernel does not post an event
-when `drv_audio_register()` publishes a node or when a device is withdrawn.
-The USB class announces a device on the bus, which can be before its audio
-driver has published `/dev/dspN`, so it is not a substitute.
+The audio class, `KERN_SYSTEM_EVENT_AUDIO`, is posted by the framework:
+`ADD` once `drv_audio_register()` has published `/dev/dspN` and
+`/dev/mixerN`, `REMOVE` once `drv_audio_unregister()` has withdrawn them.
+The subject is the node (`dsp1`) and the detail says its directions
+(`playback=1 capture=1`). The USB class announces a device on the bus,
+which can be before its audio driver has published `/dev/dspN`, so it is
+not a substitute.
 
-Current state: `audiod` does not subscribe to `/dev/system`. Every second it
-calls `stat()` on `/dev/dsp0` to `/dev/dsp6` and probes a node that is new
-or that has changed (`userland/base/audiod/route.c`). The only event-driven
-part is the loss of a device `audiod` already has open: `poll` returns
-`POLLHUP`, and `audiod` closes it and removes its endpoints. A device that
-appears after `audiod` started becomes an endpoint but is not selected
-automatically; the desktop or a client must set the route. Bluetooth
-endpoints come from the Bluetooth daemon over the protocol and are not
-scanned.
+`audiod` subscribes to the audio class before it first looks at
+`/dev/dsp0` to `/dev/dsp6`, and looks again (a `stat()` of each node,
+probing only one that is new or changed) on an `ADD`, a `REMOVE` or an
+`OVERFLOW`, and when a client asks for `ENDPOINT_LIST`. It does not scan on
+a timer. The loss of a device `audiod` has open comes first through `poll`:
+`POLLHUP`, after which `audiod` closes it and removes its endpoints, and the
+kernel can then withdraw the nodes. A device that appears after `audiod`
+started becomes an endpoint but is not selected automatically; the desktop
+or a client must set the route. Bluetooth endpoints come from the Bluetooth
+daemon over the protocol.
 
 ---
 
@@ -400,12 +424,12 @@ scanned.
 
 | Rule | State |
 | --- | --- |
-| 2. Kernel exposes exactly the driver's formats, no conversion, no mixing | The framework converts and mixes nothing, and no driver scales samples. The Pi 4 and Pi 5 drivers re-encode the ring into the hardware's wire format (PWM duty words, IEC 60958 subframes); this is not offered as a format. There is no ioctl to list the driver's formats. |
-| 2. Zero-copy when the hardware supports it | The mmap path exists for both directions and `audiod` uses it for playback. `audiod` captures with `read()`. On the Pi 4 and Pi 5 the mapped ring is not what the hardware reads. `KERN_AUDIO_CAP_MMAP_COPY` is declared but never set. |
-| 3. `audiod` shows clients the native formats | `FORMAT_LIST` shows stereo formats found by probing at fixed rates, for the active output device only. Mono and other rates are never probed. Some listed encodings cannot be used as a stream format. |
-| 3. Output always accepts S16LE stereo 44.1 kHz | Yes, for any device `audiod` accepts (stereo-capable). |
-| 3. Input always provides S16LE stereo and mono 44.1 kHz | Yes for a device that is stereo and used for both directions. By reading the code (not exercised): a capture device on a different unit than the output is not given a format of its own and is read as the output device's format, and a mono-only microphone is rejected at probe. |
-| 3. Rate conversion quality | Application streams use linear interpolation; the manual page describes the windowed-sinc converter, which is used for daemon endpoints only. |
-| 3. Volume when the device has none | `audiod` scales in software when `SET_VOLUME` is refused. A USB audio device without a Feature Unit accepts `SET_VOLUME` and ignores it, so nothing scales. |
-| 4. Hot-plug is event-driven | Not yet implemented: no audio event class exists and `audiod` scans every second. |
+| 2. Kernel exposes exactly the driver's formats, no conversion, no mixing | Yes. Each direction has its own list, enumerated by `GET_FORMAT_ENTRY`. The framework converts and mixes nothing, and no driver scales samples. The Pi 4 and Pi 5 drivers re-encode the ring into the hardware's wire format (PWM duty words, IEC 60958 subframes); this is the hardware's fixed encoding of the listed format, not a conversion. |
+| 2. Zero-copy when the hardware supports it | The mmap path exists for both directions and `audiod` uses it for playback. `audiod` captures with `read()`. On the Pi 4 and Pi 5 the mapped ring is not what the hardware reads. |
+| 3. `audiod` shows clients the native formats | `FORMAT_LIST` gives the active output's playback formats and the active input's capture formats, as the kernel lists them. Some listed encodings cannot be used as a stream format. |
+| 3. Output always accepts S16LE stereo 44.1 kHz | Yes, for any device, whatever its channel count. |
+| 3. Input always provides S16LE stereo and mono 44.1 kHz | Yes: the capture runs in its own native format, on the output's unit or another, and is converted. |
+| 3. Rate conversion quality | Application streams and daemon endpoints use the windowed-sinc converter. |
+| 3. Volume when the device has none | `audiod` scales in software when `SET_VOLUME` is refused, which it is for every device without a hardware level, USB included. |
+| 4. Hot-plug is event-driven | Yes: `KERN_SYSTEM_EVENT_AUDIO`, which `audiod` subscribes to. |
 | 1. `libpulse` over `audiod` | Not yet implemented: the library is not in the tree. |

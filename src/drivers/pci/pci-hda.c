@@ -152,7 +152,7 @@
 #define HDA_PIN_CONTROL_OUTPUT		0x40U
 #define HDA_PIN_CONTROL_INPUT		0x20U
 
-/* A pin's sense (a plug is in), its microphone bias (VRef) capabilities and the pin control's VRef values (ws204-p002). */
+/* A pin's sense (a plug is in), its microphone bias (VRef) capabilities and the pin control's VRef values. */
 #define HDA_PIN_SENSE_PRESENT		0x80000000U
 #define HDA_PIN_CAP_VREF_50		0x00000200U
 #define HDA_PIN_CAP_VREF_80		0x00001000U
@@ -196,11 +196,24 @@
 #define HDA_AMP_SET_INDEX_SHIFT		8U
 #define HDA_AMP_SET_MUTE		0x0080U
 
-/* PCM capability bits. */
+/* PCM capability bits: the rates R1 to R11, then the sample sizes. */
+#define HDA_PCM_RATE_8000		0x00000001U
+#define HDA_PCM_RATE_11025		0x00000002U
+#define HDA_PCM_RATE_16000		0x00000004U
+#define HDA_PCM_RATE_22050		0x00000008U
+#define HDA_PCM_RATE_32000		0x00000010U
 #define HDA_PCM_RATE_44100		0x00000020U
 #define HDA_PCM_RATE_48000		0x00000040U
+#define HDA_PCM_RATE_88200		0x00000080U
+#define HDA_PCM_RATE_96000		0x00000100U
+#define HDA_PCM_RATE_176400		0x00000200U
+#define HDA_PCM_RATE_192000		0x00000400U
 #define HDA_PCM_BITS_16			0x00020000U
 #define HDA_PCM_BITS_32			0x00100000U
+
+/* Stream format fields: the sample size, and the channel count less one. */
+#define HDA_FORMAT_BITS_16		0x0010U
+#define HDA_FORMAT_BITS_32		0x0040U
 
 /* The PCI Express capability and its Enable No Snoop bit. */
 #define HDA_PCI_CAP_EXPRESS		0x10U
@@ -213,7 +226,7 @@
 #define HDA_PATH_MAX			6U
 #define HDA_OUTPUT_PINS_MAX		4U
 #define HDA_BDL_ENTRIES			16U
-#define HDA_FORMATS_MAX			3U
+#define HDA_FORMATS_MAX			22U
 #define HDA_STREAM_TAG			1U
 #define HDA_CODECS_MAX			15U
 
@@ -264,7 +277,7 @@ struct hda_path {
 /*
  * One stream descriptor and the descriptor list that covers the ring.
  *
- * The saved fields are what a suspend read from the descriptor (ws052-p005):
+ * The saved fields are what a suspend read from the descriptor:
  * whether it was prepared and running, its control without RUN, its ring
  * length, last descriptor and format, which the resume writes back.
  */
@@ -281,11 +294,10 @@ struct hda_stream {
 	uint16_t saved_format;
 };
 
-/* One supported format and whether the input converter takes it too. */
+/* One format a converter takes, and its stream format code. */
 struct hda_format {
 	struct audio_format format;
 	uint16_t code;
-	unsigned capture;
 };
 
 /*
@@ -330,32 +342,34 @@ struct hda_controller {
 
 	/*
 	 * The size of one step of the volume's amplifier in quarter dB (the
-	 * amp caps' stepsize + 1, ws100-p009); the curve's dB become steps by it.
+	 * amp caps' stepsize + 1); the curve's dB become steps by it.
 	 */
 	unsigned volume_step_quarters;
 	struct audio_volume volume;
-	struct hda_format formats[HDA_FORMATS_MAX];
-	struct audio_format format_list[HDA_FORMATS_MAX];
-	unsigned format_count;
+	/*
+	 * The formats each direction's converter takes (indexed like
+	 * streams), and the same as the lists the framework borrows.
+	 */
+	struct hda_format formats[2][HDA_FORMATS_MAX];
+	struct audio_format format_list[2][HDA_FORMATS_MAX];
+	unsigned format_count[2];
 	struct drv_audio_ops ops;
 	struct hda_stream streams[2];
 	struct drv_audio_device *audio;
 	unsigned stream_errors;
 
 	/*
-	 * Nonzero from a suspend to its resume (ws052-p005): the controller is
+	 * Nonzero from a suspend to its resume: the controller is
 	 * held in reset, and a stream is neither prepared nor started.
 	 */
 	unsigned suspended;
 };
 
 /*
- * The volume curve, per percent, in quarter dB below full (ws100-p009):
+ * The volume curve, per percent, in quarter dB below full:
  * dB(p) = 50 * log10(p / 100), so 25, 50 and 75 % are -30, -15 and -6 dB
  * and the codec's steps sound even.  0 % is muted by the caller (its value
- * is only the table's floor).  Made by `python3
- * plan/ws100/tests/volume-curve.py quarters` (its `verify` checks this
- * copy); read only.
+ * is only the table's floor).  Read only.
  */
 static const int16_t hda_volume_quarters[HDA_VOLUME_PERCENTS] = {
 	-400, -400, -340, -305, -280, -260, -244, -231, -219, -209,
@@ -570,7 +584,7 @@ hda_detach(
 }
 
 /*
- * Suspends the controller for S0 idle (ws052-p005): every stream that
+ * Suspends the controller for S0 idle: every stream that
  * runs is stopped with its programming saved, the interrupt is masked,
  * the command rings stop and the controller is held in reset.  /dev/dsp
  * stays published; a stream that was running starts again at the resume
@@ -817,10 +831,10 @@ hda_publish(
 	    controller->output_count,
 	    controller->has_input != 0U ? "yes" : "no",
 	    controller->volume_steps != 0U ? "yes" : "no",
-	    controller->format_count,
+	    controller->format_count[HDA_PLAYBACK] + controller->format_count[HDA_CAPTURE],
 	    controller->irq.type == DRV_PCI_IRQ_MSI ? "MSI" : "INTx");
 
-	/* The input pins, for a recording that picks the wrong one (ws204-p002). */
+	/* The input pins, for a recording that picks the wrong one. */
 	hda_inputs_log(controller);
 
 	/* Succeeded: the audio nodes are visible. */
@@ -968,8 +982,12 @@ hda_start(
 	/* Fills the per-instance ops table the framework borrows. */
 	controller->ops.playback = controller->streams[HDA_PLAYBACK].present;
 	controller->ops.capture = controller->streams[HDA_CAPTURE].present;
-	controller->ops.formats = controller->format_list;
-	controller->ops.format_count = controller->format_count;
+	controller->ops.formats = controller->format_list[HDA_PLAYBACK];
+	controller->ops.format_count = controller->format_count[HDA_PLAYBACK];
+	if (controller->ops.capture != 0U) {
+		controller->ops.capture_formats = controller->format_list[HDA_CAPTURE];
+		controller->ops.capture_format_count = controller->format_count[HDA_CAPTURE];
+	}
 	controller->ops.prepare = hda_ops_prepare;
 	controller->ops.start = hda_ops_start;
 	controller->ops.stop = hda_ops_stop;
@@ -2131,7 +2149,7 @@ hda_input_find(
 }
 
 /*
- * Chooses the input pin the next recording takes (ws204-p002), through the
+ * Chooses the input pin the next recording takes, through the
  * capture converter chosen at attach: a mic jack whose sense says a plug
  * is in, else an internal microphone, else the first connected input pin;
  * and programs its path.  Returns 0, ENODEV without a reachable pin, or an
@@ -2360,7 +2378,7 @@ hda_mic_boost(
 	return gain;
 }
 
-/* Logs each input pin: its configuration default, capabilities and amplifier (ws204-p002, for the machine's microphones). */
+/* Logs each input pin: its configuration default, capabilities and amplifier (for the machine's microphones). */
 static void
 hda_inputs_log(
 	struct hda_controller *controller)
@@ -2450,7 +2468,7 @@ hda_path_program(
 				return error;
 		}
 
-		/* A capture pin's own input amplifier: the microphone boost (ws204-p002). */
+		/* A capture pin's own input amplifier: the microphone boost. */
 		if (capture != 0 && widget->type == HDA_WIDGET_PIN && (widget->caps & HDA_WIDGET_IN_AMP) != 0U) {
 			gain = hda_mic_boost(widget);
 			error = hda_verb4(controller, nid, HDA_VERB4_SET_AMP,
@@ -2521,7 +2539,7 @@ hda_volume_target_find(
 		if ((widget->amp_out_caps & HDA_AMP_CAP_MUTE) != 0U)
 			controller->volume_mute = 1U;
 
-		/* The log says how the curve maps onto this codec (the hardware's check of ws100-p009). */
+		/* The log says how the curve maps onto this codec (to check the curve on the hardware). */
 		kern_logf("hda: volume nid %u steps %u step %u/4 dB offset %u\n",
 		    controller->volume_nid,
 		    steps,
@@ -2542,7 +2560,7 @@ hda_volume_write(
 	uint32_t mute;
 	int error;
 
-	/* Maps 0..100 onto the codec's steps by the curve (ws100-p009). */
+	/* Maps 0..100 onto the codec's steps by the curve. */
 	left = hda_volume_step(controller, volume->left);
 	right = hda_volume_step(controller, volume->right);
 	kern_logf("hda: volume %u%% -> step %u/%u\n", volume->left, left, controller->volume_steps);
@@ -2608,91 +2626,109 @@ hda_volume_step(
 }
 
 /*
- * Lists the formats the DAC takes, those the ADC also takes first.
- *
- * The audio framework's format is shared by both directions, so a format
- * only the DAC takes is still offered but refused for capture.
+ * Lists the formats the DAC takes for playback and those the ADC takes
+ * for capture, each from its own PCM capabilities: every rate the
+ * converter has, in 16-bit and, when it takes them, 32-bit samples, with
+ * the converter's channels (two when it is stereo, else one).
  */
 static int
 hda_formats_build(
 	struct hda_controller *controller)
 {
-	static const struct hda_format candidates[HDA_FORMATS_MAX] = {
-		{ { KERN_AUDIO_FORMAT_S16_LE, 2U, 48000U, 0U }, 0x0011U, 0U },
-		{ { KERN_AUDIO_FORMAT_S16_LE, 2U, 44100U, 0U }, 0x4011U, 0U },
-		{ { KERN_AUDIO_FORMAT_S32_LE, 2U, 48000U, 0U }, 0x0041U, 0U },
+	static const uint32_t rate_bits[] = {
+		HDA_PCM_RATE_48000, HDA_PCM_RATE_44100, HDA_PCM_RATE_96000,
+		HDA_PCM_RATE_88200, HDA_PCM_RATE_192000, HDA_PCM_RATE_176400,
+		HDA_PCM_RATE_32000, HDA_PCM_RATE_22050, HDA_PCM_RATE_16000,
+		HDA_PCM_RATE_11025, HDA_PCM_RATE_8000,
 	};
-	static const uint32_t needs[HDA_FORMATS_MAX] = {
-		HDA_PCM_RATE_48000 | HDA_PCM_BITS_16,
-		HDA_PCM_RATE_44100 | HDA_PCM_BITS_16,
-		HDA_PCM_RATE_48000 | HDA_PCM_BITS_32,
+	static const uint32_t rates[] = {
+		48000U, 44100U, 96000U, 88200U, 192000U, 176400U,
+		32000U, 22050U, 16000U, 11025U, 8000U,
 	};
-	struct hda_format taken[HDA_FORMATS_MAX];
-	uint32_t output_pcm;
-	uint32_t input_pcm;
+
+	/* The stream format's base, multiplier and divisor for each rate. */
+	static const uint16_t rate_codes[] = {
+		0x0000U, 0x4000U, 0x0800U, 0x4800U, 0x1800U, 0x5800U,
+		0x0A00U, 0x4100U, 0x0200U, 0x4300U, 0x0500U,
+	};
+	static const uint32_t size_bits[] = { HDA_PCM_BITS_16, HDA_PCM_BITS_32 };
+	static const uint32_t encodings[] = { KERN_AUDIO_FORMAT_S16_LE, KERN_AUDIO_FORMAT_S32_LE };
+	static const uint16_t size_codes[] = { HDA_FORMAT_BITS_16, HDA_FORMAT_BITS_32 };
+	struct hda_format *format;
+	uint32_t pcm[2];
+	uint32_t channels[2];
+	unsigned direction;
 	unsigned count;
-	unsigned index;
-	unsigned pass;
-	uint8_t converter;
+	unsigned size;
+	unsigned rate;
+	uint8_t converter[2];
 	int error;
 
-	/* Reads the DAC's PCM capabilities, or the function group's. */
-	converter = controller->outputs[0].nids[controller->outputs[0].length - 1U];
-	if ((controller->widgets[converter].caps & HDA_WIDGET_STEREO) == 0U)
+	/* The DAC, which must be stereo, and the ADC when there is an input. */
+	converter[HDA_PLAYBACK] = controller->outputs[0].nids[controller->outputs[0].length - 1U];
+	if ((controller->widgets[converter[HDA_PLAYBACK]].caps & HDA_WIDGET_STEREO) == 0U)
 		return ENODEV;
-
-	error = hda_parameter(controller, converter, HDA_PARAM_PCM, &output_pcm);
-	if (error != 0)
-		return error;
-	if (output_pcm == 0U) {
-		error = hda_parameter(controller, controller->function_group, HDA_PARAM_PCM, &output_pcm);
-		if (error != 0)
-			return error;
+	channels[HDA_PLAYBACK] = 2U;
+	converter[HDA_CAPTURE] = 0U;
+	channels[HDA_CAPTURE] = 0U;
+	if (controller->has_input != 0U) {
+		converter[HDA_CAPTURE] = controller->input.nids[0];
+		channels[HDA_CAPTURE] = 1U;
+		if ((controller->widgets[converter[HDA_CAPTURE]].caps & HDA_WIDGET_STEREO) != 0U)
+			channels[HDA_CAPTURE] = 2U;
 	}
 
-	/* Reads the ADC's PCM capabilities when there is an input. */
-	input_pcm = 0U;
-	if (controller->has_input != 0U) {
-		error = hda_parameter(controller, controller->input.nids[0], HDA_PARAM_PCM, &input_pcm);
+	/* Each converter's PCM capabilities, or the function group's when it has none of its own. */
+	pcm[HDA_PLAYBACK] = 0U;
+	pcm[HDA_CAPTURE] = 0U;
+	for (direction = 0; direction < 2U; direction++) {
+		if (channels[direction] == 0U)
+			continue;
+
+		error = hda_parameter(controller, converter[direction], HDA_PARAM_PCM, &pcm[direction]);
 		if (error != 0)
 			return error;
-		if (input_pcm == 0U) {
-			error = hda_parameter(controller, controller->function_group, HDA_PARAM_PCM, &input_pcm);
+		if (pcm[direction] == 0U) {
+			error = hda_parameter(controller, controller->function_group, HDA_PARAM_PCM, &pcm[direction]);
 			if (error != 0)
 				return error;
 		}
 	}
 
-	/* Takes the formats both converters accept first, then those only the DAC does. */
-	count = 0U;
-	for (pass = 0; pass < 2U; pass++) {
-		for (index = 0; index < HDA_FORMATS_MAX; index++) {
-			if ((output_pcm & needs[index]) != needs[index])
-				continue;
-			if (pass == 0U && (input_pcm & needs[index]) != needs[index])
-				continue;
-			if (pass == 1U && (input_pcm & needs[index]) == needs[index])
+	/* Each direction's list, 16-bit first so the framework's default is S16 at 48 kHz when the converter has it. */
+	for (direction = 0; direction < 2U; direction++) {
+		count = 0U;
+		for (size = 0; size < sizeof(size_bits) / sizeof(size_bits[0]); size++) {
+			if ((pcm[direction] & size_bits[size]) == 0U)
 				continue;
 
-			taken[count] = candidates[index];
-			if (pass == 0U)
-				taken[count].capture = 1U;
-			count++;
+			for (rate = 0; rate < sizeof(rates) / sizeof(rates[0]); rate++) {
+				if ((pcm[direction] & rate_bits[rate]) == 0U || count >= HDA_FORMATS_MAX)
+					continue;
+
+				format = &controller->formats[direction][count];
+				format->format.format = encodings[size];
+				format->format.channels = channels[direction];
+				format->format.rate = rates[rate];
+				format->format.reserved = 0U;
+				format->code = (uint16_t)(rate_codes[rate] | size_codes[size] | (channels[direction] - 1U));
+				controller->format_list[direction][count] = format->format;
+				count++;
+			}
 		}
+
+		controller->format_count[direction] = count;
 	}
 
-	if (count == 0U)
+	/* A DAC with no format the framework takes leaves the controller without sound. */
+	if (controller->format_count[HDA_PLAYBACK] == 0U)
 		return ENODEV;
 
-	/* Publishes the list the framework borrows. */
-	for (index = 0; index < count; index++) {
-		controller->formats[index] = taken[index];
-		controller->format_list[index] = taken[index].format;
-	}
+	/* An ADC without one leaves the controller without capture. */
+	if (controller->format_count[HDA_CAPTURE] == 0U)
+		controller->has_input = 0U;
 
-	controller->format_count = count;
-
-	/* Succeeded: the framework's default is the first entry. */
+	/* Succeeded: the framework's default is each list's first entry. */
 	return 0;
 }
 
@@ -2924,21 +2960,19 @@ hda_ops_prepare(
 		return EBUSY;
 
 	chosen = NULL;
-	for (index = 0; index < controller->format_count; index++) {
-		if (controller->formats[index].format.format == format->format &&
-		    controller->formats[index].format.channels == format->channels &&
-		    controller->formats[index].format.rate == format->rate) {
-			chosen = &controller->formats[index];
+	for (index = 0; index < controller->format_count[capture]; index++) {
+		if (controller->formats[capture][index].format.format == format->format &&
+		    controller->formats[capture][index].format.channels == format->channels &&
+		    controller->formats[capture][index].format.rate == format->rate) {
+			chosen = &controller->formats[capture][index];
 			break;
 		}
 	}
 
 	if (chosen == NULL)
 		return EINVAL;
-	if (capture != 0 && chosen->capture == 0U)
-		return EINVAL;
 
-	/* A recording takes the input pin there is now: a plugged mic jack, else an internal mic (ws204-p002). */
+	/* A recording takes the input pin there is now: a plugged mic jack, else an internal mic. */
 	if (capture != 0) {
 		error = hda_input_choose(controller);
 		if (error != 0)

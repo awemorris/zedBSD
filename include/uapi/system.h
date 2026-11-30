@@ -326,8 +326,9 @@ _Static_assert(offsetof(struct system_usb_device_info, driver) == 32U,
 #define KERN_SYSTEM_EVENT_NETWORK	0x00000040U	/* a network interface added or removed */
 #define KERN_SYSTEM_EVENT_USB		0x00000080U	/* a USB device attached or detached; a smart card slot's card in or out (CHANGE) */
 #define KERN_SYSTEM_EVENT_CAMERA	0x00000100U	/* a camera added or removed */
+#define KERN_SYSTEM_EVENT_AUDIO		0x00000200U	/* a sound device's /dev/dspN added or removed */
 #define KERN_SYSTEM_EVENT_OVERFLOW	0x80000000U	/* events were lost (always delivered) */
-#define KERN_SYSTEM_EVENT_CLASSES	0x000001ffU
+#define KERN_SYSTEM_EVENT_CLASSES	0x000003ffU
 
 /* What happened. */
 #define KERN_SYSTEM_EVENT_ADD		1U
@@ -351,7 +352,7 @@ struct system_event_subscription {
  * lid 1 open, the AC 1 plugged, a battery's percent, the events lost), the
  * kernel's sequence number (one more for each event posted), the time it
  * was posted (CLOCK_MONOTONIC nanoseconds), what it is about ("lid",
- * "power-button", "da0s1", "event5", "ue0", "usb1.3"), and details as
+ * "power-button", "da0s1", "event5", "ue0", "usb1.3", "dsp1"), and details as
  * space-separated key=value words ("removable=1", "name=...").
  */
 struct system_event {

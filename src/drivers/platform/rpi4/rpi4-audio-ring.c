@@ -6,7 +6,7 @@
  */
 
 /*
- * The headphone jack's arithmetic (rpi4-audio-ring.h, ws207-p002).
+ * The headphone jack's arithmetic (rpi4-audio-ring.h).
  *
  * The PWM (in its PWM algorithm mode, not mark-space) gives each channel a
  * duty of DAT out of RNG clocks each sample; a 16-bit sample maps

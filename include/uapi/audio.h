@@ -38,7 +38,7 @@ struct audio_format {
 	uint32_t reserved;
 };
 
-/* The ring shape chosen by the framework. */
+/* The ring shape chosen by the framework; a frame of the format GET_FORMAT reports. */
 struct audio_buffer_info {
 	uint32_t fragment_bytes;
 	uint32_t fragment_count;
@@ -69,6 +69,17 @@ struct audio_volume {
 	uint32_t reserved;
 };
 
+/*
+ * Formats.  Each direction of a device has its own list of the formats the
+ * hardware takes, and its own format; an open starts with each list's
+ * first.  SET_FORMAT sets the format of each direction of the open whose
+ * list has it, so a direction that lacks it keeps its own; it fails with
+ * EINVAL, giving back the format in effect, when none of them has it.
+ * GET_FORMAT reports the playback's format, or the capture's on an open
+ * without playback.  GET_IFORMAT and SET_IFORMAT read and set the
+ * capture's alone (EBADF on an open without capture).  A direction that
+ * would change while it runs or holds data refuses with EBUSY.
+ */
 #define KERN_AUDIO_GET_FORMAT	_IOR(KERN_AUDIO_IOC_GROUP, 1, struct audio_format)
 #define KERN_AUDIO_SET_FORMAT	_IOWR(KERN_AUDIO_IOC_GROUP, 2, struct audio_format)
 #define KERN_AUDIO_GET_BUFFER	_IOR(KERN_AUDIO_IOC_GROUP, 3, struct audio_buffer_info)
@@ -94,21 +105,19 @@ struct audio_volume {
  * direction.  GET_OPTR and GET_IPTR report the frontier: for playback the
  * position up to which the device has taken the mapping's bytes (a writer
  * fills ahead of it, and a taken fragment is silenced in the mapping), for
- * capture the position up to which the mapping holds captured bytes.
- *
- * With KERN_AUDIO_CAP_MMAP_COPY the mapping is a copy of the DMA ring,
- * moved one fragment per interrupt; the frontier then runs mmap_lead_bytes
- * ahead of the hardware for playback.  Without it the mapping is the DMA
- * ring itself.  The interface is the same either way.
+ * capture the position up to which the mapping holds captured bytes.  The
+ * mapping is the framework's ring itself.
  */
 #define KERN_AUDIO_CAP_MMAP		0x1U
 #define KERN_AUDIO_CAP_TRIGGER		0x2U
-#define KERN_AUDIO_CAP_MMAP_COPY	0x4U
 
 #define KERN_AUDIO_TRIGGER_OUTPUT	0x1U
 #define KERN_AUDIO_TRIGGER_INPUT	0x2U
 
-/* What the stream node can do, and the mapping's shape. */
+/*
+ * What the stream node can do, and the mapping's shape.  mmap_lead_bytes,
+ * how far the playback frontier runs ahead of the hardware, is zero.
+ */
 struct audio_caps {
 	uint32_t caps;
 	uint32_t mmap_bytes;
@@ -131,6 +140,26 @@ struct audio_mmap_position {
 #define KERN_AUDIO_GET_OPTR	_IOR(KERN_AUDIO_IOC_GROUP, 10, struct audio_mmap_position)
 #define KERN_AUDIO_GET_IPTR	_IOR(KERN_AUDIO_IOC_GROUP, 11, struct audio_mmap_position)
 #define KERN_AUDIO_SET_TRIGGER	_IOW(KERN_AUDIO_IOC_GROUP, 12, uint32_t)
+#define KERN_AUDIO_GET_IFORMAT	_IOR(KERN_AUDIO_IOC_GROUP, 13, struct audio_format)
+#define KERN_AUDIO_SET_IFORMAT	_IOWR(KERN_AUDIO_IOC_GROUP, 14, struct audio_format)
+
+/*
+ * One of a direction's formats, by its place in the driver's list: the
+ * caller sets direction and index and asks for 0, 1, 2 and so on until
+ * ENOENT; a direction the device does not have answers ENOENT at index 0,
+ * and an unknown direction EINVAL.  It changes nothing and works on any
+ * open, whichever directions it has.
+ */
+#define KERN_AUDIO_DIRECTION_PLAYBACK	0U
+#define KERN_AUDIO_DIRECTION_CAPTURE	1U
+
+struct audio_format_entry {
+	uint32_t direction;
+	uint32_t index;
+	struct audio_format format;
+};
+
+#define KERN_AUDIO_GET_FORMAT_ENTRY	_IOWR(KERN_AUDIO_IOC_GROUP, 15, struct audio_format_entry)
 
 #define KERN_AUDIO_GET_VOLUME	_IOR(KERN_AUDIO_IOC_GROUP, 16, struct audio_volume)
 #define KERN_AUDIO_SET_VOLUME	_IOW(KERN_AUDIO_IOC_GROUP, 17, struct audio_volume)

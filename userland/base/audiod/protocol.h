@@ -8,7 +8,7 @@
  */
 
 /*
- * The audiod protocol (plan/ws035/audiod-design.md).
+ * The audiod protocol.
  *
  * A client speaks to /run/audiod.sock with length-prefixed messages.  Sound
  * never crosses the socket: each stream has a ring in shared memory that
@@ -27,8 +27,7 @@
 #define AUDIOD_SOCKET_PATH	"/run/audiod.sock"
 
 /*
- * The protocol's version and the shared memory ring's, apart (ws209-p002,
- * design 1.1 P1').  A client says its protocol version in HELLO; audiod
+ * The protocol's version and the shared memory ring's, apart.  A client says its protocol version in HELLO; audiod
  * answers the lower of its own and the client's in WELCOME, and gives a
  * version 1 client none of version 2's events and refuses it version 2's
  * requests.  The ring's layout has not changed and keeps version 1.
@@ -62,15 +61,14 @@
 #define AUDIOD_SUBSCRIBE	10U
 /*
  * Plays audiod's short feedback sound (about 100 ms) once at the device
- * volume, as a volume control does when the volume changes (ws100-p002).
+ * volume, as a volume control does when the volume changes.
  * The header only; a request while the sound plays starts it again, so
  * quick changes never overlap.  An audiod without it answers ERROR EINVAL.
  */
 #define AUDIOD_FEEDBACK		11U
 
 /*
- * Version 2 (ws209-p002): the sound's endpoints and routes
- * (plan/ws209/phase001/phase.md).  A daemon (bluetoothd, a modem's)
+ * Version 2: the sound's endpoints and routes.  A daemon (bluetoothd, a modem's)
  * registers its endpoints, each with a ring in shared memory as a stream
  * has; the seat's compositor chooses the routes; the daemon that holds a
  * call's far side sets the call.
@@ -341,7 +339,7 @@ struct audiod_endpoint_volume {
 	uint32_t muted;
 };
 
-/* FORMAT_SET: asks audiod to switch the active /dev/dspN hardware format. */
+/* FORMAT_SET: asks audiod to switch the active /dev/dspN playback format. */
 struct audiod_format_set {
 	struct audiod_header header;
 	uint32_t format;
@@ -350,13 +348,22 @@ struct audiod_format_set {
 	uint32_t reserved;
 };
 
-/* FORMAT_INFO (FORMAT_LIST answers and change events): one supported /dev/dspN format. */
+/*
+ * FORMAT_INFO (FORMAT_LIST answers and change events): one native format
+ * of the active output's playback or the active input's capture
+ * (direction AUDIOD_PLAYBACK or AUDIOD_CAPTURE, encodings the kernel's
+ * KERN_AUDIO_FORMAT_*), and whether it is the one in use.  Whatever the
+ * device has, streams may be any of STREAM_CREATE's formats; audiod
+ * converts.
+ */
 struct audiod_format_info {
 	struct audiod_header header;
 	uint32_t format;
 	uint32_t channels;
 	uint32_t rate;
 	uint32_t active;
+	uint32_t direction;
+	uint32_t reserved;
 };
 
 /* Carries the shared memory descriptor with SCM_RIGHTS. */
@@ -395,7 +402,7 @@ struct audiod_event {
 	uint32_t reserved;
 };
 
-/* The longest message (ENDPOINT_ADD and ENDPOINT_INFO are 128 bytes; room to grow, N18). */
+/* The longest message (ENDPOINT_ADD and ENDPOINT_INFO are 128 bytes; room to grow). */
 #define AUDIOD_MESSAGE_MAX	256U
 
 /* The page at the start of every stream's shared memory. */

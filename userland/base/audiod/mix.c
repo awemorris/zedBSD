@@ -12,33 +12,40 @@
  *
  * Samples are carried as 32-bit integers (S16 is shifted up 16 bits), so
  * one S16 stream at the device's rate and unity volume comes out exactly
- * as it went in.  Rates are converted by linear interpolation with a
- * 32.32 fixed-point position; equal rates never interpolate.
+ * as it went in.  A stream whose rate differs from the device's is
+ * converted by the rate converter (asrc.c, a windowed-sinc filter), at
+ * the nominal ratio; equal rates are never converted.  Should the
+ * converter not be had (no memory), linear interpolation with a 32.32
+ * fixed-point position stands in.
  */
 
 #include "userland/base/audiod/audiod.h"
+#include "userland/base/audiod/asrc.h"
 
 #include <uapi/audio.h>
 
 #include <stdlib.h>
 #include <string.h>
 
-/* The feedback sound (ws100-p002): its pitch, its length and rise in milliseconds, and its peak (-12 dBFS of the mix's scale). */
+/* The feedback sound: its pitch, its length and rise in milliseconds, and its peak (-12 dBFS of the mix's scale). */
 #define FEEDBACK_HZ		880.0
 #define FEEDBACK_MS		100U
 #define FEEDBACK_RISE_MS	5U
 #define FEEDBACK_PEAK		536870912.0
+
+/* The frames a rate converter takes or gives at a time, and the mix's full scale. */
+#define CONVERT_CHUNK_FRAMES	256U
+#define CONVERT_SCALE		2147483648.0
 
 /* The factor of full volume (1/65536), and the percents the device volume has (0..100). */
 #define SOFT_UNITY		65536U
 #define SOFT_PERCENTS		101U
 
 /*
- * The device volume audiod applies itself, per percent, in 1/65536 (ws100-p009):
+ * The device volume audiod applies itself, per percent, in 1/65536:
  * the curve dB(p) = 50 * log10(p / 100), so 25, 50 and 75 % are -30, -15
- * and -6 dB and the steps sound even; 0 is silent.  Made by
- * `python3 plan/ws100/tests/volume-curve.py table` (its `verify` checks
- * this copy); read only, for the process.
+ * and -6 dB and the steps sound even; 0 is silent.  Read only, for the
+ * process.
  */
 static const uint32_t volume_factors[SOFT_PERCENTS] = {
 	0U, 1U, 4U, 10U, 21U, 37U, 58U, 85U,
@@ -56,6 +63,12 @@ static const uint32_t volume_factors[SOFT_PERCENTS] = {
 	59178U, 60731U, 62308U, 63910U, 65536U,
 };
 
+static uint64_t mix_converted(struct audiod_stream *stream, uint64_t read_position, uint64_t available, const uint32_t volume[2],
+    int64_t *mix, uint32_t frames, int *missing);
+static int capture_converted(struct audiod_stream *stream, const int32_t *frames, uint32_t count, uint64_t *write_position,
+    uint64_t read_position);
+static float convert_in(int64_t sample);
+static int64_t convert_out(float sample);
 static void fetch(const struct audiod_stream *stream, uint64_t position, int64_t sample[2]);
 static void store(struct audiod_stream *stream, uint64_t position, const int64_t sample[2]);
 static int32_t clamp32(int64_t value);
@@ -91,11 +104,11 @@ audiod_stream_rates(
 	uint64_t from;
 	uint64_t to;
 
-	/* Playback reads the stream at its rate for the device; capture the reverse. */
+	/* Playback reads the stream at its rate for the device; capture the reverse, from the capture's rate. */
 	from = stream->shm->rate;
 	to = device->rate;
 	if (stream->direction == AUDIOD_CAPTURE) {
-		from = device->rate;
+		from = device->capture_rate;
 		to = stream->shm->rate;
 	}
 	stream->step = (from << 32) / to;
@@ -104,10 +117,45 @@ audiod_stream_rates(
 	stream->phase = stream->direction == AUDIOD_CAPTURE ? (uint64_t)1 << 32 : 0;
 	stream->carry[0] = 0;
 	stream->carry[1] = 0;
+
+	/* Equal rates need no converter. */
+	if (from == to) {
+		audiod_stream_converter_free(stream);
+		return;
+	}
+
+	/* The converter for these rates, from silence; one for others is made anew. */
+	if (stream->converter != NULL && stream->converter->rate_in == from && stream->converter->rate_out == to) {
+		asrc_reset(stream->converter);
+		return;
+	}
+	audiod_stream_converter_free(stream);
+	stream->converter = malloc(sizeof(*stream->converter));
+	if (stream->converter == NULL)
+		return;
+	if (asrc_init(stream->converter, (uint32_t)from, (uint32_t)to, 2U) != 0) {
+		free(stream->converter);
+		stream->converter = NULL;
+	}
+}
+
+/* Frees a stream's rate converter, when it has one. */
+void
+audiod_stream_converter_free(
+	struct audiod_stream *stream)
+{
+	/* Nothing to free. */
+	if (stream->converter == NULL)
+		return;
+
+	/* The table, then the converter. */
+	asrc_free(stream->converter);
+	free(stream->converter);
+	stream->converter = NULL;
 }
 
 /*
- * Makes the feedback sound for the device's rate (ws100-p002): FEEDBACK_MS
+ * Makes the feedback sound for the device's rate: FEEDBACK_MS
  * of a FEEDBACK_HZ sine that rises over FEEDBACK_RISE_MS and falls away to
  * nothing, the same on both channels, at FEEDBACK_PEAK.  The sine comes
  * from a two-term recurrence (no libm).  Returns 0, or -1 without memory
@@ -193,6 +241,7 @@ audiod_mix_period(
 	uint64_t fraction;
 	uint64_t consumed;
 	uint32_t frames;
+	uint32_t samples;
 	uint32_t i;
 	uint32_t channel;
 	uint32_t volume[2];
@@ -216,7 +265,7 @@ audiod_mix_period(
 
 			/*
 			 * Held since its output went away, its output not open yet,
-			 * or media while a call is on the speaker (ws209-p003): the
+			 * or media while a call is on the speaker: the
 			 * stream waits.
 			 */
 			plays = audiod_route_stream_plays(stream);
@@ -252,7 +301,7 @@ audiod_mix_period(
 				continue;
 			}
 
-			/* The stream's volume, under a call's gain (Q13); muted is silence. */
+			/* The stream's volume, under a call's gain; muted is silence. */
 			volume[0] = (uint32_t)(((uint64_t)stream->volume_left * gain) >> 16);
 			volume[1] = (uint32_t)(((uint64_t)stream->volume_right * gain) >> 16);
 			if (stream->muted) {
@@ -260,43 +309,50 @@ audiod_mix_period(
 				volume[1] = 0U;
 			}
 
-			/* Each frame of the period, while the stream has one (interpolated between two when the rates differ). */
+			/* Each frame of the period, while the stream has one, through the converter when the rates differ. */
 			missing = 0;
-			for (i = 0; i < frames; i++) {
-				index = stream->phase >> 32;
-				fraction = stream->phase & 0xffffffffULL;
-				if (index + (fraction != 0) >= available) {
-					missing = 1;
-					break;
-				}
-
-				/* The frame, and the next one's share of it. */
-				fetch(stream, read_position + index, a);
-				if (fraction != 0) {
-					fetch(stream, read_position + index + 1, b);
-					for (channel = 0; channel < 2; channel++) {
-						a[channel] += ((b[channel] - a[channel]) *
-						    (int64_t)(fraction >> 16)) >> 16;
+			consumed = 0;
+			if (stream->converter != NULL) {
+				consumed = mix_converted(stream, read_position, available, volume, mix, frames, &missing);
+			} else {
+				for (i = 0; i < frames; i++) {
+					index = stream->phase >> 32;
+					fraction = stream->phase & 0xffffffffULL;
+					if (index + (fraction != 0) >= available) {
+						missing = 1;
+						break;
 					}
-				}
 
-				/* Added to the mix at the stream's volume. */
-				for (channel = 0; channel < 2; channel++) {
-					value = (a[channel] * (int64_t)volume[channel]) >> 16;
-					mix[i * 2 + channel] += value;
-				}
+					/* The frame, and the next one's share of it. */
+					fetch(stream, read_position + index, a);
+					if (fraction != 0) {
+						fetch(stream, read_position + index + 1, b);
+						for (channel = 0; channel < 2; channel++) {
+							a[channel] += ((b[channel] - a[channel]) *
+							    (int64_t)(fraction >> 16)) >> 16;
+						}
+					}
 
-				/* On through the stream. */
-				stream->phase += stream->step;
+					/* Added to the mix at the stream's volume. */
+					for (channel = 0; channel < 2; channel++) {
+						value = (a[channel] * (int64_t)volume[channel]) >> 16;
+						mix[i * 2 + channel] += value;
+					}
+
+					/* On through the stream. */
+					stream->phase += stream->step;
+				}
 			}
 
 			/* The stream's memory is no longer touched. */
 			audiod_bus_armed = 0;
 
-			/* Gives the consumed frames back to the client. */
-			consumed = stream->phase >> 32;
-			if (consumed > available)
-				consumed = available;
+			/* Gives the consumed frames back to the client (interpolation counts them by its position). */
+			if (stream->converter == NULL) {
+				consumed = stream->phase >> 32;
+				if (consumed > available)
+					consumed = available;
+			}
 
 			/*
 			 * Draining, a last frame that waits for a next one to
@@ -304,7 +360,8 @@ audiod_mix_period(
 			 */
 			if (missing && stream->draining)
 				consumed = available;
-			stream->phase -= consumed << 32;
+			if (stream->converter == NULL)
+				stream->phase -= consumed << 32;
 			read_position += consumed;
 			audiod_position_store(&shm->read_position, &shm->read_sequence,
 			    read_position);
@@ -339,16 +396,26 @@ audiod_mix_period(
 
 	/*
 	 * The feedback sound over the streams, the period taken where the
-	 * routes say (ws209-p003: a daemon's sink, a call's legs), then the
-	 * volume audiod applies itself to the device (ws100-p002).
+	 * routes say (a daemon's sink, a call's legs), then the
+	 * volume audiod applies itself to the device.
 	 */
 	feedback_mix(device, mix, frames);
 	audiod_flow_playback(device, mix, frames);
 	soft_volume(device, mix, frames);
 
-	/* Writes the mix in the device's format, saturating. */
-	for (i = 0; i < frames * 2U; i++) {
-		value = mix[i];
+	/*
+	 * Writes the mix in the device's format and channels, saturating: a
+	 * mono device gets the average of the two, one of more channels the
+	 * left and right on its first two and silence on the rest.
+	 */
+	samples = frames * device->channels;
+	for (i = 0; i < samples; i++) {
+		channel = i % device->channels;
+		value = 0;
+		if (device->channels == 1U)
+			value = (mix[i * 2U] + mix[i * 2U + 1U]) / 2;
+		else if (channel < 2U)
+			value = mix[(i / device->channels) * 2U + channel];
 		if (device->format == KERN_AUDIO_FORMAT_U8) {
 			value = (value >> 24) + 128;
 			if (value > 255)
@@ -405,13 +472,13 @@ audiod_capture_period(
 	uint32_t channel;
 	int overran;
 
-	count = device->period_frames;
+	count = device->capture_period_frames;
 	device_to_stereo(device, in, count, device->capture_frames);
 
 	/*
 	 * Over a call the device's period is the user's voice to the far side;
 	 * the streams record the media input, a daemon's source in place of
-	 * the device's when the route says (ws209-p003).
+	 * the device's when the route says.
 	 */
 	audiod_flow_capture(device, device->capture_frames, count);
 	audiod_flow_input(device, device->capture_frames, count);
@@ -440,33 +507,37 @@ audiod_capture_period(
 				continue;
 			}
 
-			/* Source frame 0 is the previous period's last frame. */
+			/* Through the converter when the rates differ; otherwise source frame 0 is the previous period's last frame. */
 			overran = 0;
-			for (;;) {
-				index = stream->phase >> 32;
-				fraction = stream->phase & 0xffffffffULL;
-				if (index + (fraction != 0) > count)
-					break;
-				for (channel = 0; channel < 2; channel++) {
-					a[channel] = index == 0 ? stream->carry[channel] :
-					    frames[(index - 1) * 2 + channel];
-					if (fraction != 0) {
-						b[channel] = frames[index * 2 + channel];
-						a[channel] += ((b[channel] - a[channel]) *
-						    (int64_t)(fraction >> 16)) >> 16;
+			if (stream->converter != NULL) {
+				overran = capture_converted(stream, frames, count, &write_position, read_position);
+			} else {
+				for (;;) {
+					index = stream->phase >> 32;
+					fraction = stream->phase & 0xffffffffULL;
+					if (index + (fraction != 0) > count)
+						break;
+					for (channel = 0; channel < 2; channel++) {
+						a[channel] = index == 0 ? stream->carry[channel] :
+						    frames[(index - 1) * 2 + channel];
+						if (fraction != 0) {
+							b[channel] = frames[index * 2 + channel];
+							a[channel] += ((b[channel] - a[channel]) *
+							    (int64_t)(fraction >> 16)) >> 16;
+						}
 					}
+					if (write_position - read_position < shm->capacity_frames) {
+						store(stream, write_position, a);
+						write_position++;
+					} else {
+						overran = 1;
+					}
+					stream->phase += stream->step;
 				}
-				if (write_position - read_position < shm->capacity_frames) {
-					store(stream, write_position, a);
-					write_position++;
-				} else {
-					overran = 1;
-				}
-				stream->phase += stream->step;
+				stream->phase -= (uint64_t)count << 32;
+				stream->carry[0] = frames[(count - 1) * 2];
+				stream->carry[1] = frames[(count - 1) * 2 + 1];
 			}
-			stream->phase -= (uint64_t)count << 32;
-			stream->carry[0] = frames[(count - 1) * 2];
-			stream->carry[1] = frames[(count - 1) * 2 + 1];
 			audiod_position_store(&shm->write_position, &shm->write_sequence,
 			    write_position);
 			audiod_bus_armed = 0;
@@ -491,7 +562,7 @@ audiod_capture_period(
 /*
  * Publishes where playback has got to and when, as one pair: a reader
  * retries while the sequence is odd or changed.  The position is what is
- * heard now (ws209-p003, N4): what was read less the output's delay,
+ * heard now: what was read less the output's delay,
  * never going back (an output that changed holds it until it catches up).
  */
 static void
@@ -522,6 +593,156 @@ audiod_played_store(
 	shm->played_position = position;
 	shm->played_time_ns = time_ns;
 	__atomic_store_n(&shm->played_sequence, current + 2U, __ATOMIC_RELEASE);
+}
+
+/*
+ * Mixes one period of a playback stream through its rate converter: the
+ * stream's frames from read_position, of which available are there, are
+ * offered a chunk at a time, and what the converter makes is added to the
+ * mix at the stream's volume.  Returns the frames the converter took;
+ * *missing is set when the period could not be filled.  The stream's
+ * memory is guarded by the caller.
+ */
+static uint64_t
+mix_converted(
+	struct audiod_stream *stream,
+	uint64_t read_position,
+	uint64_t available,
+	const uint32_t volume[2],
+	int64_t *mix,
+	uint32_t frames,
+	int *missing)
+{
+	static float input[CONVERT_CHUNK_FRAMES * 2U];
+	static float output[CONVERT_CHUNK_FRAMES * 2U];
+	int64_t sample[2];
+	uint64_t consumed;
+	uint64_t offer;
+	size_t room;
+	size_t made;
+	size_t used;
+	size_t index;
+	uint32_t filled;
+	uint32_t channel;
+
+	/* Until the period is full, or the stream and the converter have nothing more. */
+	consumed = 0U;
+	filled = 0U;
+	while (filled < frames) {
+		/* The next chunk of the stream, as floats of the mix's scale. */
+		offer = available - consumed;
+		if (offer > CONVERT_CHUNK_FRAMES)
+			offer = CONVERT_CHUNK_FRAMES;
+		for (index = 0U; index < offer; index++) {
+			fetch(stream, read_position + consumed + index, sample);
+			input[index * 2U] = convert_in(sample[0]);
+			input[index * 2U + 1U] = convert_in(sample[1]);
+		}
+
+		/* Converted into what is left of the period. */
+		room = frames - filled;
+		if (room > CONVERT_CHUNK_FRAMES)
+			room = CONVERT_CHUNK_FRAMES;
+		made = asrc_process(stream->converter, input, (size_t)offer, output, room, &used);
+
+		/* Added at the stream's volume. */
+		for (index = 0U; index < made; index++) {
+			for (channel = 0U; channel < 2U; channel++)
+				mix[(filled + index) * 2U + channel] += (convert_out(output[index * 2U + channel]) * (int64_t)volume[channel]) >> 16;
+		}
+		consumed += used;
+		filled += (uint32_t)made;
+
+		/* Neither taken nor made: the stream ran dry. */
+		if (made == 0U && used == 0U)
+			break;
+	}
+
+	/* Succeeded: what was taken, and whether the period is short. */
+	*missing = filled < frames;
+	return consumed;
+}
+
+/*
+ * Records one device period into a capture stream through its rate
+ * converter, a chunk at a time, from write_position while the ring has
+ * room.  Returns 1 when frames were lost for want of room (an overrun).
+ */
+static int
+capture_converted(
+	struct audiod_stream *stream,
+	const int32_t *frames,
+	uint32_t count,
+	uint64_t *write_position,
+	uint64_t read_position)
+{
+	static float input[CONVERT_CHUNK_FRAMES * 2U];
+	static float output[CONVERT_CHUNK_FRAMES * 2U];
+	int64_t sample[2];
+	uint32_t offered;
+	uint32_t chunk;
+	size_t taken;
+	size_t made;
+	size_t used;
+	size_t index;
+	int overran;
+
+	/* Each chunk of the period, as floats of the mix's scale. */
+	overran = 0;
+	for (offered = 0U; offered < count; offered += chunk) {
+		chunk = count - offered;
+		if (chunk > CONVERT_CHUNK_FRAMES)
+			chunk = CONVERT_CHUNK_FRAMES;
+		for (index = 0U; index < chunk * 2U; index++)
+			input[index] = convert_in(frames[offered * 2U + index]);
+
+		/* All of it through the converter, its output stored while the ring has room. */
+		taken = 0U;
+		while (taken < chunk) {
+			made = asrc_process(stream->converter, input + taken * 2U, chunk - taken, output, CONVERT_CHUNK_FRAMES, &used);
+			for (index = 0U; index < made; index++) {
+				if (*write_position - read_position >= stream->shm->capacity_frames) {
+					overran = 1;
+					continue;
+				}
+				sample[0] = convert_out(output[index * 2U]);
+				sample[1] = convert_out(output[index * 2U + 1U]);
+				store(stream, *write_position, sample);
+				(*write_position)++;
+			}
+			taken += used;
+			if (made == 0U && used == 0U)
+				break;
+		}
+	}
+
+	/* Succeeded: whether frames were lost. */
+	return overran;
+}
+
+/* Gives a sample of the mix's scale as a float of full scale 1. */
+static float
+convert_in(
+	int64_t sample)
+{
+	/* Scaled. */
+	return (float)((double)sample / CONVERT_SCALE);
+}
+
+/* Gives a converter's float sample at the mix's scale, saturated to 32 bits. */
+static int64_t
+convert_out(
+	float sample)
+{
+	double value;
+
+	/* Scaled and saturated. */
+	value = (double)sample * CONVERT_SCALE;
+	if (value > 2147483647.0)
+		value = 2147483647.0;
+	if (value < -2147483648.0)
+		value = -2147483648.0;
+	return (int64_t)value;
 }
 
 /* Reads one frame of a stream as two 32-bit samples. */
@@ -607,7 +828,11 @@ clamp32(
 	return (int32_t)value;
 }
 
-/* Converts device frames to stereo 32-bit samples. */
+/*
+ * Converts captured frames, in the capture's format and channels, to
+ * stereo 32-bit samples: a mono capture on both channels, one of more
+ * channels by its first two.
+ */
 static void
 device_to_stereo(
 	const struct audiod_device *device,
@@ -615,31 +840,35 @@ device_to_stereo(
 	uint32_t frames,
 	int32_t *out)
 {
+	const uint8_t *p;
+	uint32_t channels;
+	uint32_t source;
+	uint32_t format;
 	uint32_t i;
 	uint32_t channel;
+	uint32_t u;
 	int16_t s16;
 	int32_t s32;
 
+	channels = device->capture_channels;
+	format = device->capture_format;
 	for (i = 0; i < frames; i++) {
 		for (channel = 0; channel < 2U; channel++) {
-			uint32_t source = channel < device->channels ? channel : 0U;
-
-			if (device->format == KERN_AUDIO_FORMAT_U8) {
-				out[i * 2 + channel] = ((int32_t)in[i * device->channels + source] - 128) * 16777216;
-			} else if (device->format == KERN_AUDIO_FORMAT_S16_LE) {
-				memcpy(&s16, in + (i * device->channels + source) * 2U, 2);
+			source = i * channels + (channel < channels ? channel : 0U);
+			if (format == KERN_AUDIO_FORMAT_U8) {
+				out[i * 2 + channel] = ((int32_t)in[source] - 128) * 16777216;
+			} else if (format == KERN_AUDIO_FORMAT_S16_LE) {
+				memcpy(&s16, in + source * 2U, 2);
 				out[i * 2 + channel] = (int32_t)s16 * 65536;
-			} else if (device->format == KERN_AUDIO_FORMAT_S24_3LE) {
-				const uint8_t *p = in + (i * device->channels + source) * 3U;
-				uint32_t u = ((uint32_t)p[0] << 8) |
-				             ((uint32_t)p[1] << 16) |
-				             ((uint32_t)p[2] << 24);
+			} else if (format == KERN_AUDIO_FORMAT_S24_3LE) {
+				p = in + source * 3U;
+				u = ((uint32_t)p[0] << 8) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 24);
 				out[i * 2 + channel] = (int32_t)u;
-			} else if (device->format == KERN_AUDIO_FORMAT_S24_LE) {
-				memcpy(&s32, in + (i * device->channels + source) * 4U, 4);
+			} else if (format == KERN_AUDIO_FORMAT_S24_LE) {
+				memcpy(&s32, in + source * 4U, 4);
 				out[i * 2 + channel] = (int32_t)((uint32_t)s32 << 8);
 			} else {
-				memcpy(&s32, in + (i * device->channels + source) * 4U, 4);
+				memcpy(&s32, in + source * 4U, 4);
 				out[i * 2 + channel] = s32;
 			}
 		}
@@ -700,7 +929,7 @@ soft_volume(
 	}
 }
 
-/* Gives the factor (in 1/65536) of a volume in percent on audiod's curve, for an endpoint's soft volume (ws209-p003). */
+/* Gives the factor (in 1/65536) of a volume in percent on audiod's curve, for an endpoint's soft volume. */
 uint32_t
 audiod_soft_factor(
 	uint32_t percent)

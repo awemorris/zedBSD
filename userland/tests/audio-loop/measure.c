@@ -6,7 +6,7 @@
  */
 
 /*
- * The arithmetic of audio-loop (ws204-p003): the sine it plays, the mono
+ * The arithmetic of audio-loop: the sine it plays, the mono
  * mix of what it records, the level of one frequency (a Goertzel filter
  * over a Hann window), the RMS level, and the WAV header.
  */
