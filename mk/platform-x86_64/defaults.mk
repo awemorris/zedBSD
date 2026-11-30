@@ -265,6 +265,7 @@ CONFIG_USERLAND_PROGRAMS          += \
 	zcat \
 	browser \
 	calendar \
+	chromium \
 	dispsink \
 	files \
 	imageview \
