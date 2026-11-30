@@ -1702,6 +1702,17 @@
  #endif
      } while (result == -1 && errno == EAGAIN && error_counter++ < 100);
      failure = !!result;
+--- a/base/version_info/version_info.h
++++ b/base/version_info/version_info.h
+@@ -82,6 +82,8 @@
+   return "Solaris";
+ #elif BUILDFLAG(IS_FUCHSIA)
+   return "Fuchsia";
++#elif BUILDFLAG(IS_ZEDBSD)
++  return "zedBSD";
+ #else
+   return "Unknown";
+ #endif
 --- /dev/null
 +++ b/base/zedbsd_rust_compat.c
 @@ -0,0 +1,25 @@

@@ -4195,6 +4195,27 @@
    return "X11; Linux x86_64";
  #elif BUILDFLAG(IS_IOS)
    if (ui::GetDeviceFormFactor() == ui::DEVICE_FORM_FACTOR_TABLET) {
+@@ -590,7 +590,7 @@
+ 
+ #if BUILDFLAG(IS_WIN)
+   return GetWindowsPlatformVersion();
+-#elif BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_FUCHSIA)
++#elif BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_FUCHSIA) || BUILDFLAG(IS_ZEDBSD)
+   return std::string();
+ #else
+ 
+@@ -627,6 +627,11 @@
+ #else
+   return "Chromium OS";
+ #endif
++#elif BUILDFLAG(IS_ZEDBSD)
++  // The user agent string reports "X11; Linux x86_64" (GetUnifiedPlatform()),
++  // and the platform client hint has to agree with it rather than give the OS
++  // name. The FreeBSD and OpenBSD ports report "Linux" the same way.
++  return "Linux";
+ #else
+   return std::string(version_info::GetOSType());
+ #endif
 --- a/components/enterprise/buildflags/buildflags.gni
 +++ b/components/enterprise/buildflags/buildflags.gni
 @@ -10,29 +10,30 @@
