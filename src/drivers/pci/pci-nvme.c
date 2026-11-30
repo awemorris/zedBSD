@@ -40,6 +40,13 @@
  * The boot parameter that turns the controller's autonomous power state
  * transitions on.  Without it the controller keeps what the firmware set.
  */
+/*
+ * The DMA address width of every NVMe controller: queues, PRP entries and
+ * SGL descriptors carry 64-bit addresses (NVM Express Base Specification,
+ * the PRP entry and the queue base registers).
+ */
+#define NVME_DMA_BITS 64U
+
 #define NVME_TOKEN_APST_ON "nvme.apst=on"
 
 #define NVME_ADMIN_QUEUE_REQUESTED_DEPTH 64U
@@ -1746,6 +1753,12 @@ nvme_attach(
 	}
 
 	drv_pci_device_address(device, &address);
+
+	/* Declares the DMA width the controller drives: NVMe names memory with 64-bit addresses. */
+	stage = "DMA width";
+	error = drv_pci_device_set_dma_bits(device, NVME_DMA_BITS);
+	if (error != 0)
+		goto fail;
 
 	stage = "BAR0 claim";
 

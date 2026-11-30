@@ -7081,6 +7081,7 @@ xhci_attach(
 	uint16_t command_before = 0xffffU, command_mapped, command_after;
 	uint16_t vendor, product;
 	const char *irq_type;
+	unsigned dma_bits;
 	int cleanup_error, e;
 
 	(void)id;
@@ -7276,6 +7277,16 @@ xhci_attach(
 	c->operational = c->capability + snapshot.capability_length;
 	c->runtime = c->capability + runtime_offset;
 	c->doorbells = c->capability + doorbell_offset;
+
+	/* Declares the DMA width the controller drives: 64 bits when it has AC64, 32 otherwise. */
+	dma_bits = 32U;
+	if ((snapshot.capability_parameters1 & DRV_XHCI_HCC1_AC64) != 0U)
+		dma_bits = 64U;
+	stage = "DMA width";
+	e = drv_pci_device_set_dma_bits(d, dma_bits);
+	if (e != 0)
+		goto fail;
+
 	c->hcd.name = "xHCI";
 	c->hcd.ops = &xhci_ops;
 	c->hcd.dma = drv_pci_device_dma(d);

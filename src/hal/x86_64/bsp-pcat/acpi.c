@@ -79,6 +79,31 @@ struct lpit_native_cstate {
  */
 static uint64_t discovered_rsdp_physical;
 
+/*
+ * The DMAR's layout: the table header, then the host address width, the
+ * flags and ten reserved bytes before the first remapping structure.  A
+ * structure starts with its type and length; a DRHD (type 0) gives the
+ * register base of one DMA remapping unit at offset 8 (Intel
+ * Virtualization Technology for Directed I/O, the DMA Remapping Reporting
+ * structure).
+ */
+#define DMAR_STRUCTURES_OFFSET	48U
+#define DMAR_TYPE_DRHD		0U
+#define DMAR_DRHD_BASE_OFFSET	8U
+#define DMAR_DRHD_LENGTH_MIN	16U
+#define AMD64_DMAR_UNITS_MAX	8U
+
+/*
+ * The register bases of the DMA remapping units the DMAR lists.  Discovery
+ * writes them once, on the boot processor before the kernel starts; they
+ * never change afterwards.
+ */
+static uint64_t discovered_dmar_units[AMD64_DMAR_UNITS_MAX];
+static unsigned discovered_dmar_count;
+
+/* Every DRHD the DMAR lists, more than the bases kept when it has more units than room. */
+static unsigned discovered_dmar_total;
+
 static struct amd64_acpi_ecam discovered_ecam[AMD64_ECAM_MAX];
 static uint8_t *discovered_ecam_virtual[AMD64_ECAM_MAX];
 static unsigned discovered_ecam_count;
@@ -97,6 +122,7 @@ static const struct sdt *map_sdt(uint64_t physical);
 static const struct sdt *find_sdt(const struct rsdp *root_pointer, const char signature[4], size_t minimum, int report_root);
 static int discover_mcfg(struct amd64_acpi_info *result, const struct rsdp *root_pointer);
 static void discover_lpit(struct amd64_acpi_info *result, const struct rsdp *root_pointer);
+static void discover_dmar(const struct rsdp *root_pointer);
 static int add_cpu(struct amd64_acpi_info *result, uint32_t apic_id);
 
 /*
@@ -176,6 +202,9 @@ prekern_amd64_acpi_discover(
 
 	/* Finds the low-power S0 idle state the optional LPIT names (ws052-p006). */
 	discover_lpit(result, root_pointer);
+
+	/* Finds the DMA remapping units the optional DMAR lists. */
+	discover_dmar(root_pointer);
 
 	/* Parses every complete MADT record in firmware order. */
 	result->lapic_address = madt->lapic_address;
@@ -385,6 +414,29 @@ amd64_acpi_ecam_pointer(
 
 	/* Reports a PCI bus outside every mapped region. */
 	return HAL_ERR_UNSUPPORTED;
+}
+
+/*
+ * Reports the register base of one DMA remapping unit the DMAR lists:
+ * 1 with the base, 0 past the last unit, and -1 for a unit whose base is
+ * not known (a short DRHD, or more units than discovery keeps).
+ */
+int
+amd64_acpi_dmar_unit(
+	unsigned index,
+	uint64_t *base)
+{
+	/* Reports an index past the units found. */
+	if (index >= discovered_dmar_total)
+		return 0;
+
+	/* Reports a unit whose register base was not kept, or no destination for it. */
+	if (index >= discovered_dmar_count || base == NULL)
+		return -1;
+
+	/* Succeeded: the unit's register base. */
+	*base = discovered_dmar_units[index];
+	return 1;
 }
 
 /* Compares one byte range with a fixed character sequence. */
@@ -848,6 +900,63 @@ discover_lpit(
 
 	/* No usable state. */
 	hal_puts("A64 ACPI LPIT NONE\n");
+}
+
+/*
+ * Records the register base of each DMA remapping unit the optional DMAR
+ * lists, so that the PCI host can see whether the firmware left one
+ * translating or protecting memory.  A missing or malformed table records
+ * none.
+ */
+static void
+discover_dmar(
+	const struct rsdp *root_pointer)
+{
+	const struct sdt *dmar;
+	const uint8_t *entry;
+	size_t remaining;
+	uint16_t length;
+	uint16_t type;
+
+	/* The optional table. */
+	dmar = find_sdt(
+		root_pointer,
+		"DMAR",
+		DMAR_STRUCTURES_OFFSET,
+		0);
+	if (dmar == NULL) {
+		hal_puts("A64 ACPI DMAR NONE\n");
+		return;
+	}
+
+	/* Each remapping structure, as long as a whole header remains. */
+	entry = (const uint8_t *)dmar + DMAR_STRUCTURES_OFFSET;
+	remaining = dmar->length - DMAR_STRUCTURES_OFFSET;
+	while (remaining >= 4U) {
+		/* Its length, which must hold its header and stay inside the table. */
+		type = load_u16(entry);
+		length = load_u16(entry + 2U);
+		if (length < 4U || length > remaining)
+			break;
+
+		/* Each DRHD counts; its register base is kept while there is room. */
+		if (type == DMAR_TYPE_DRHD) {
+			discovered_dmar_total++;
+
+			/* A DRHD too short for its base is kept as a unit whose base is unknown. */
+			if (length >= DMAR_DRHD_LENGTH_MIN && discovered_dmar_count < AMD64_DMAR_UNITS_MAX) {
+				discovered_dmar_units[discovered_dmar_count] = load_u64(entry + DMAR_DRHD_BASE_OFFSET);
+				discovered_dmar_count++;
+			}
+		}
+
+		/* The next structure. */
+		entry += length;
+		remaining -= length;
+	}
+
+	/* Tells how many units were found. */
+	hal_printf("A64 ACPI DMAR READY units=%u known=%u\n", discovered_dmar_total, discovered_dmar_count);
 }
 
 /* Adds one unique xAPIC-width processor identifier. */

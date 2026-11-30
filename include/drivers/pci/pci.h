@@ -631,6 +631,28 @@ drv_pci_device_disestablish_irq(
 struct drv_dma_device *
 drv_pci_device_dma(
 	struct drv_pci_device *d);
+
+/*
+ * DMA address widths.
+ *
+ * A function's transfers go through its bus's DMA device unless its
+ * driver declares, from the device's own capability, that it drives more
+ * address bits: then, where the host bridge lets the bus go past that
+ * device's width (drv_pci_bus_set_dma_limit_bits), the function gets an
+ * owner of its own with the narrower of the two widths.  A driver
+ * declares in its attach, before it first takes drv_pci_device_dma() and
+ * before any DMA memory is allocated for the device; a failed attach and
+ * a detach give the owner back.  A device that cannot address more, or
+ * whose capability is unknown, declares nothing.
+ */
+int
+drv_pci_bus_set_dma_limit_bits(
+	struct drv_pci_bus *bus,
+	unsigned bits);
+int
+drv_pci_device_set_dma_bits(
+	struct drv_pci_device *d,
+	unsigned bits);
 struct drv_pci_driver *
 drv_pci_device_driver(
 	const struct drv_pci_device *d);
