@@ -649,6 +649,170 @@ drv_i915_gt_display_unbind_foreign(
 }
 
 /*
+ * Binds a physically contiguous run of pages another owner keeps alive
+ * into the display window as a scanout surface.
+ *
+ * This is a frame a session presents: the driver holds a reference that
+ * keeps the backing alive while the binding exists, but never allocates,
+ * frees or writes it.  phys is the run's first page and is used as the DMA
+ * address.  As for a buffer of the driver's (drv_i915_gt_display_bind()),
+ * the first page is aligned to align_pages (a power of two) as an absolute
+ * GGTT page, and guard_pages of scratch are reserved and written on each
+ * side.  Every page is encoded before any entry is touched.  The range is
+ * not remembered for a resume.  Returns 0 and the run's first GGTT page,
+ * EINVAL, ENOSPC when the window has no aligned room, or ERANGE when a
+ * page is out of the DMA mask.
+ *
+ * XXX: a resume that writes the windows again (drv_i915_gt_ggtt_restore())
+ * points the run at scratch; the display 9 node that binds runs sleeps in
+ * D0 and never takes that path.
+ */
+int
+drv_i915_gt_display_bind_run(
+	struct i915_gt_mem *gm,
+	uint64_t phys,
+	unsigned pages,
+	unsigned align_pages,
+	unsigned guard_pages,
+	unsigned *ggtt_page_out)
+{
+	uint64_t pte;
+	unsigned object_page;
+	unsigned start;
+	unsigned span;
+	unsigned page;
+	int found;
+	int run_free;
+	int encoded;
+
+	/* Refuses a missing window, an empty run and a missing result. */
+	if (gm == NULL)
+		return EINVAL;
+	if (gm->inited == 0)
+		return EINVAL;
+	if (gm->display_pages == 0U)
+		return EINVAL;
+	if (pages == 0U)
+		return EINVAL;
+	if (ggtt_page_out == NULL)
+		return EINVAL;
+
+	/* Refuses an alignment that is not a power of two and a run that does not start on a page. */
+	if (align_pages == 0U)
+		return EINVAL;
+	if ((align_pages & (align_pages - 1U)) != 0U)
+		return EINVAL;
+	if ((phys & (uint64_t)(I915_GT_PAGE_BYTES - 1U)) != 0U)
+		return EINVAL;
+
+	/* Refuses a run and its guards that could never fit the window. */
+	span = guard_pages + pages + guard_pages;
+	if (span > gm->display_pages)
+		return ENOSPC;
+
+	/* Finds the first aligned place where the guards and the run are all free. */
+	start = 0U;
+	found = 0;
+	object_page = (gm->display_first + guard_pages + align_pages - 1U) & ~(align_pages - 1U);
+	for (;
+	     object_page + pages + guard_pages <= gm->display_first + gm->display_pages;
+	     object_page += align_pages) {
+		start = object_page - guard_pages - gm->display_first;
+		run_free = i915_ggtt_display_run_free(gm, start, span);
+		if (run_free != 0) {
+			found = 1;
+			break;
+		}
+	}
+
+	/* Reports a window with no aligned room. */
+	if (found == 0) {
+		gm->ggtt_alloc_fail++;
+		return ENOSPC;
+	}
+
+	/* Encodes every page before touching an entry. */
+	for (page = 0U; page < pages; page++) {
+		pte = 0U;
+		encoded = drv_i915_ggtt_pte_encode(drv_i915_dma_addr(phys + (uint64_t)page * I915_GT_PAGE_BYTES), (uint64_t)I915_GT_PAGE_BYTES, gm->dma_mask, &pte);
+		if (encoded == 0)
+			return ERANGE;
+	}
+
+	/* Takes the guards and the run's pages. */
+	i915_ggtt_display_set(gm, start, span, 1);
+	gm->display_allocated_pages += span;
+
+	/* Writes scratch into the guards on both sides. */
+	for (page = 0U; page < guard_pages; page++) {
+		i915_ggtt_write_pte(gm, gm->display_first + start + page, gm->scratch_pte);
+		i915_ggtt_write_pte(gm, gm->display_first + start + guard_pages + pages + page, gm->scratch_pte);
+		gm->display_pte_writes += 2U;
+	}
+
+	/* Writes the borrowed pages; each was proven encodable above. */
+	for (page = 0U; page < pages; page++) {
+		pte = 0U;
+		(void)drv_i915_ggtt_pte_encode(drv_i915_dma_addr(phys + (uint64_t)page * I915_GT_PAGE_BYTES), (uint64_t)I915_GT_PAGE_BYTES, gm->dma_mask, &pte);
+		i915_ggtt_write_pte(gm, gm->display_first + start + guard_pages + page, pte);
+		gm->display_pte_writes++;
+	}
+
+	/* Orders the entries before the plane is given the address. */
+	drv_i915_gt_ggtt_flush(gm);
+
+	/* Succeeded: the plane reaches the run at the reported page. */
+	*ggtt_page_out = gm->display_first + start + guard_pages;
+	return 0;
+}
+
+/*
+ * Points a run bound by drv_i915_gt_display_bind_run() back at scratch and
+ * gives it and its guards back to the window.
+ *
+ * The backing is left exactly as it was found.  A range outside the display
+ * window is ignored.
+ */
+void
+drv_i915_gt_display_unbind_run(
+	struct i915_gt_mem *gm,
+	unsigned ggtt_page,
+	unsigned pages,
+	unsigned guard_pages)
+{
+	unsigned first;
+	unsigned span;
+	unsigned page;
+
+	/* Ignores a missing window and an empty run. */
+	if (gm == NULL)
+		return;
+	if (gm->inited == 0)
+		return;
+	if (pages == 0U)
+		return;
+
+	/* Ignores a run whose guards start below the window or end past it. */
+	if (ggtt_page < gm->display_first + guard_pages)
+		return;
+	first = ggtt_page - guard_pages - gm->display_first;
+	span = guard_pages + pages + guard_pages;
+	if (first + span > gm->display_pages)
+		return;
+
+	/* Points the run's entries back at scratch; the guards already hold it. */
+	for (page = 0U; page < pages; page++) {
+		i915_ggtt_write_pte(gm, ggtt_page + page, gm->scratch_pte);
+		gm->display_pte_writes++;
+	}
+	drv_i915_gt_ggtt_flush(gm);
+
+	/* Succeeded: the run and its guards go back to the window. */
+	i915_ggtt_display_set(gm, first, span, 0);
+	gm->display_allocated_pages -= span;
+}
+
+/*
  * Writes every entry of the two windows again after a resume
  * (i915_ggtt_resume()).
  *

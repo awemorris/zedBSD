@@ -14,17 +14,48 @@
  * display registers are read without writing any of them; when exactly one
  * pipe is lit and its first plane scans out a linear XRGB8888 surface with
  * no rotation, offset, asynchronous flip, PSR or DC state in the way, two
- * buffers of that plane's extent are made in the GGTT's display window.
+ * buffers of that plane's extent and the cursor plane's two 64x64 buffers
+ * are made in the GGTT's display window.
  *
  * A presentation then waits until the flip before it has latched (the
- * plane's live surface is that flip's buffer), has the GPU copy the frame
- * into the other buffer, and writes that buffer's address into the plane's
- * surface register.  The write arms the plane's double-buffered registers,
- * which take effect at the start of the next vertical blank, so a frame is
+ * plane's live surface is that flip's surface), and shows the frame one of
+ * two ways:
+ *
+ *   zero-copy  the frame itself is scanned out: a shared allocation the
+ *              plane can read as it is (either 32-bit byte order, which
+ *              the flip sets in the plane's control, at least the plane's
+ *              extent, a row of a whole number of 64-byte
+ *              units no longer than 32 KiB, a page-aligned start) is bound
+ *              into the display window, aligned and guarded as a buffer of
+ *              the driver's, with a reference that keeps its backing alive,
+ *              and the plane is pointed at it.  The presentation waits for
+ *              that flip to latch before it returns, so the frame shown
+ *              before is no longer read when the session draws into it
+ *              again.  Up to I915_XD9_FLIP_DIRECT_SLOTS frames stay bound;
+ *              the one used longest ago that the plane does not show gives
+ *              its place up.
+ *   copied     any other frame, or one that could not be bound: the GPU
+ *              copies it into the buffer the plane does not show, and the
+ *              plane is pointed at that buffer.
+ *
+ * Either way the write of the plane's surface register arms the plane's
+ * double-buffered registers (the stride with it, when it changes), which
+ * take effect at the start of the next vertical blank, so a frame is
  * never shown while it is being drawn and every frame is shown for at
  * least one refresh.  The plane's flip-done interrupt wakes the waiter;
  * the waiter also reads the live surface every millisecond, so a missing
- * interrupt makes the waits coarser but never wrong.
+ * interrupt makes the waits coarser but never wrong.  The log says which
+ * way the frames go whenever it changes, with the reason a frame was
+ * copied.
+ *
+ * The pipe's cursor plane shows the lease holder's cursor in 64x64 ARGB:
+ * an image is copied into the cursor buffer the plane does not show (an
+ * unchanged image is not copied again), and a move writes the position
+ * and the base, which takes effect at the next vertical blank.  Before
+ * its first image the cursor is given its part of the display buffer and
+ * its watermarks by the node's plan (xd9-node.c, xd9-outputs.c), which
+ * moves the panel plane's part and watermarks from the firmware's to the
+ * plan's.
  *
  * The end of a lease points the plane back at the firmware's surface, so
  * the text console is on the screen again.  A flip that does not latch
@@ -37,10 +68,14 @@
  *
  * Every function but the interrupt hook and the resume's check (which
  * only reads registers, with the worker parked) runs under the display's
- * lease mutex (bootfb.c), or before any session exists (the start).
+ * lease mutex (bootfb.c), or before any session exists (the start).  The
+ * lease mutex also keeps the display window to one user at a time: the
+ * node pins its buffers under it (xd9-node.c).
  *
- * XXX: one device; the plane's control, stride and watermarks are the
- * firmware's, so only a mode the firmware set is shown.
+ * XXX: one device; the plane's size and format are the firmware's, so
+ * only a mode the firmware set is shown.  A frame is assumed drawn by the
+ * GPU, whose writes on display 9 bypass the LLC: one the CPU wrote is
+ * shown as memory holds it, as when it was copied.
  */
 
 #include "internal.h"
@@ -63,6 +98,9 @@
 #include "../sync.h"
 #include "../vk/vk-blit.h"
 #include "../intel/display-regs-xd9.h"
+
+#include <uapi/gpu.h>
+#include <uapi/gpu-display.h>
 
 #include <drivers/gpu/gpu.h>
 #include <drivers/gpu/gpu-display.h>
@@ -87,6 +125,84 @@
 #define I915_XD9_FLIP_PAGE_BYTES	4096U
 #define I915_XD9_FLIP_WINDOW_UNIT	32U
 
+/* The bytes of a pixel of the plane, of a frame and of the cursor. */
+#define I915_XD9_FLIP_PIXEL_BYTES	4U
+
+/* The cursor's side in pixels (its 64x64 mode) and its bytes. */
+#define I915_XD9_CURSOR_SIDE		64U
+#define I915_XD9_CURSOR_BYTES		(I915_XD9_CURSOR_SIDE * I915_XD9_CURSOR_SIDE * I915_XD9_FLIP_PIXEL_BYTES)
+
+/*
+ * How many lines the log gives to the changes between zero-copy and
+ * copied flips in a boot, after which the changes are only counted in
+ * the timing lines.
+ */
+#define I915_XD9_FLIP_PATH_LINES	32U
+
+/*
+ * One presented frame bound for direct scanout.
+ *
+ * A slot holds a share reference on the object whose backing it binds, so
+ * the backing outlives the session's own destroy while the plane may read
+ * it; the release gives the reference back (drv_i915_gem_share_put()).
+ * Zero (no source) means a free slot.
+ */
+struct i915_xd9_flip_direct {
+	/* The object whose backing is bound, holding the slot's reference; NULL while the slot is free. */
+	struct i915_gem_object *source;
+
+	/* The first page of the backing bound and how many, and the first GGTT page they are bound at. */
+	unsigned first_page;
+	unsigned pages;
+	unsigned ggtt_page;
+
+	/* The surface address the plane is given. */
+	uint32_t surf;
+
+	/* The flip count of the slot's last use, which the eviction of the oldest compares. */
+	uint64_t used;
+};
+
+/*
+ * The cursor plane of the flipped panel's pipe.
+ *
+ * Its two buffers are made by the start and kept until the display stops.
+ * The image the lease holder set goes into the buffer the cursor's base
+ * does not name; the image is composed in image first, so one that did
+ * not change is not copied again.
+ */
+struct i915_xd9_flip_cursor {
+	/* Nonzero once both buffers are made and pinned; each buffer made. */
+	int made;
+	int buffer_made[2];
+	struct i915_scanout buffer[2];
+
+	/* The buffer the cursor's base names. */
+	unsigned front;
+
+	/* Nonzero once the cursor has its part of the display buffer and its watermarks (they stay for the boot). */
+	int planned;
+
+	/* Whether the lease has an image, whether it asked for it shown, and whether the hardware shows it. */
+	int has_image;
+	int shown;
+	int on;
+
+	/* Where the image's top-left corner is, in the pipe's pixels. */
+	int32_t x;
+	int32_t y;
+
+	/* Nonzero once the lease's first shown cursor was logged. */
+	int logged;
+
+	/* Images set and images copied in the lease, for the release's line. */
+	uint64_t sets;
+	uint64_t copies;
+
+	/* The image being set, composed in the plane's B, G, R, A order. */
+	uint32_t image[I915_XD9_CURSOR_SIDE * I915_XD9_CURSOR_SIDE];
+};
+
 /*
  * The flip display of the node.
  *
@@ -99,9 +215,22 @@ struct i915_xd9_flip {
 	/* Nonzero while the flips are used: the readout allowed them and both buffers are pinned. */
 	int ready;
 
-	/* What the firmware's display is, and the plane's raw stride the firmware set. */
+	/*
+	 * What the firmware's display is, the plane's raw stride and control
+	 * the firmware set, and the control the plane was last given (the
+	 * firmware's with the byte order of the surface it shows).
+	 */
 	struct i915_xd9_fw_readout readout;
 	uint32_t firmware_stride;
+	uint32_t firmware_control;
+	uint32_t control;
+
+	/* Nonzero once the boot logged the plane's byte order changed from the firmware's, and given back to it. */
+	int order_changed_logged;
+	int order_restored_logged;
+
+	/* The device, whose mutex guards the share references of the frames bound. */
+	struct i915_device *device;
 
 	/* The device's registers, their windows for the waits and for the interrupt handler, and GT memory. */
 	struct i915_mmio *mmio;
@@ -151,6 +280,24 @@ struct i915_xd9_flip {
 	uint64_t gpu_ns;
 	uint64_t wait_ns;
 	uint32_t timed;
+
+	/* Of the frames since the last timing line, those flipped zero-copy. */
+	uint32_t timed_direct;
+
+	/* The presented frames bound for direct scanout. */
+	struct i915_xd9_flip_direct direct[I915_XD9_FLIP_DIRECT_SLOTS];
+
+	/*
+	 * Why the last frame was copied (NULL: it went zero-copy), whether
+	 * that was logged in this lease (the claim forgets it, so each lease
+	 * logs its first frame's way), and the path lines logged in the boot.
+	 */
+	const char *path_reason;
+	int path_logged;
+	unsigned path_lines;
+
+	/* The pipe's cursor plane. */
+	struct i915_xd9_flip_cursor cursor;
 };
 
 /*
@@ -166,11 +313,23 @@ static void i915_xd9_flip_free_buffers(struct i915_xd9_flip *flip);
 static int i915_xd9_flip_map(struct i915_device *device, struct i915_ppgtt *vm);
 static void i915_xd9_flip_unmap(struct i915_device *device);
 static int i915_xd9_flip_latch(struct i915_xd9_flip *flip, uint32_t surf);
-static void i915_xd9_flip_arm(struct i915_xd9_flip *flip, uint32_t surf, uint32_t stride);
+static void i915_xd9_flip_arm(struct i915_xd9_flip *flip, uint32_t surf, uint32_t stride, int rgbx);
+static void i915_xd9_flip_log_order(struct i915_xd9_flip *flip);
 static int i915_xd9_flip_restore(struct i915_xd9_flip *flip);
 static void i915_xd9_flip_irq_enable(struct i915_xd9_flip *flip);
 static void i915_xd9_flip_irq_disable(struct i915_xd9_flip *flip);
-static void i915_xd9_flip_time(struct i915_xd9_flip *flip, uint64_t gpu_ns, uint64_t wait_ns, uint32_t width, uint32_t height);
+static void i915_xd9_flip_time(struct i915_xd9_flip *flip, int direct, uint64_t gpu_ns, uint64_t wait_ns, uint32_t width, uint32_t height);
+static int i915_xd9_flip_direct_present(struct i915_xd9_flip *flip, struct i915_gem_object *storage, const struct gpu_display_present *request, unsigned first_page, unsigned pages, int rgbx, const char **reason);
+static int i915_xd9_flip_direct_bind(struct i915_xd9_flip *flip, struct i915_gem_object *storage, unsigned first_page, unsigned pages, struct i915_xd9_flip_direct **bound);
+static struct i915_xd9_flip_direct *i915_xd9_flip_direct_victim(struct i915_xd9_flip *flip);
+static void i915_xd9_flip_direct_release(struct i915_xd9_flip *flip, struct i915_xd9_flip_direct *slot);
+static void i915_xd9_flip_direct_release_unshown(struct i915_xd9_flip *flip, int ending);
+static int i915_xd9_flip_is_direct(const struct i915_xd9_flip *flip, uint32_t surf);
+static void i915_xd9_flip_path(struct i915_xd9_flip *flip, const char *reason, const struct gpu_display_present *request);
+static int i915_xd9_flip_copy_present(struct i915_device *device, struct i915_xd9_flip *flip, struct i915_session *owner, struct i915_gem_object *storage, const struct gpu_display_present *request);
+static int i915_xd9_flip_cursor_make(struct i915_xd9_flip *flip);
+static void i915_xd9_flip_cursor_free(struct i915_xd9_flip *flip);
+static void i915_xd9_flip_cursor_write(struct i915_xd9_flip *flip);
 
 /*
  * Reports the display window pages two buffers of the given size need.
@@ -196,6 +355,247 @@ drv_i915_xd9_flip_window_pages(
 
 	/* Succeeded: the window holds both buffers wherever their alignment falls. */
 	return pages;
+}
+
+/*
+ * Reports the display window pages the panel needs: its two buffers of
+ * the given size, I915_XD9_FLIP_DIRECT_SLOTS presented frames of the same
+ * size bound for direct scanout, and the cursor's two buffers.
+ *
+ * A presented frame larger than the panel's buffers may not find room;
+ * it is then copied.
+ */
+unsigned
+drv_i915_xd9_flip_panel_window_pages(
+	uint32_t buffer_bytes)
+{
+	unsigned pair;
+	unsigned pages;
+
+	/* The panel's two buffers. */
+	pair = drv_i915_xd9_flip_window_pages(buffer_bytes);
+	pages = pair;
+
+	/* The direct frames, two to a pair. */
+	pages += pair * (I915_XD9_FLIP_DIRECT_SLOTS / 2U);
+
+	/* Succeeded: and the cursor's two buffers. */
+	pages += drv_i915_xd9_flip_window_pages(I915_XD9_CURSOR_BYTES);
+	return pages;
+}
+
+/*
+ * Reports why a presented frame cannot be scanned out directly by the
+ * plane, or NULL when it can, with the first page of its storage the
+ * plane reads and how many.
+ *
+ * The plane keeps the firmware's size and format: it reads plane_width
+ * pixels of plane_height rows from a surface aligned to 256 KiB, at a row
+ * pitch in 64-byte units up to 32 KiB, in the byte order its control
+ * names (the flip sets it to the frame's).  The frame must be a shared
+ * allocation (ordinary storage is no longer the driver's once the
+ * presentation returns), of a 32-bit byte order the plane reads, at least
+ * the plane's extent (a larger one is shown from its top-left, as when
+ * copied), with rows the plane can step, starting on a page, and every
+ * byte the plane reads inside its storage and below the highest address
+ * the display reaches.  *rgbx is nonzero for an R, G, B, A frame.  The
+ * reasons are short words for the log.
+ */
+const char *
+drv_i915_xd9_flip_direct_check(
+	const struct i915_xd9_flip_frame *frame,
+	uint32_t plane_width,
+	uint32_t plane_height,
+	unsigned *first_page,
+	unsigned *pages,
+	int *rgbx)
+{
+	uint64_t span;
+	uint64_t last;
+
+	*first_page = 0U;
+	*pages = 0U;
+	*rgbx = 0;
+
+	/* A plane without an extent reads nothing a frame could give. */
+	if (plane_width == 0U || plane_height == 0U)
+		return "extent";
+
+	/* Ordinary storage is copied: the session takes it back when the presentation returns. */
+	if (!frame->shared)
+		return "not-shared";
+
+	/* A byte order the plane reads: B, G, R, A as B, G, R, X, or R, G, B, A as R, G, B, X. */
+	if (frame->format != GPU_PIXEL_BGRA8888 && frame->format != GPU_PIXEL_RGBA8888)
+		return "format";
+
+	/* A frame smaller than the plane would show what lies past it. */
+	if (frame->width < plane_width || frame->height < plane_height)
+		return "extent";
+
+	/* A row holds the frame's width. */
+	if ((uint64_t)frame->stride < (uint64_t)frame->width * I915_XD9_FLIP_PIXEL_BYTES)
+		return "stride-short";
+
+	/* The plane steps rows in whole 64-byte units. */
+	if ((frame->stride % I915_XD9_FLIP_STRIDE_UNIT) != 0U)
+		return "stride-align";
+
+	/* The plane steps 32 KiB at most. */
+	if (frame->stride > I915_XD9_FLIP_MAX_STRIDE)
+		return "stride-max";
+
+	/* The surface starts on a page the display window can align. */
+	if ((frame->offset % I915_XD9_FLIP_PAGE_BYTES) != 0U)
+		return "offset";
+	if ((frame->physical % I915_XD9_FLIP_PAGE_BYTES) != 0U)
+		return "address";
+
+	/* The bytes the plane reads: every row but the last whole, and the last row's pixels. */
+	span = (uint64_t)frame->stride * (uint64_t)(plane_height - 1U) + (uint64_t)plane_width * I915_XD9_FLIP_PIXEL_BYTES;
+
+	/* They lie inside the storage. */
+	if (frame->offset > frame->bytes || span > frame->bytes - frame->offset)
+		return "bounds";
+
+	/* And below the highest address the display reaches. */
+	last = frame->physical + frame->offset + span - 1U;
+	if (last > frame->max_address)
+		return "address";
+
+	/* Succeeded: the pages of the storage the plane reads, and the byte order it reads them in. */
+	*first_page = (unsigned)(frame->offset / I915_XD9_FLIP_PAGE_BYTES);
+	*pages = (unsigned)((span + I915_XD9_FLIP_PAGE_BYTES - 1U) / I915_XD9_FLIP_PAGE_BYTES);
+	if (frame->format == GPU_PIXEL_RGBA8888)
+		*rgbx = 1;
+	return NULL;
+}
+
+/*
+ * Reports the plane's control for a surface of a byte order: the
+ * firmware's control with the R, G, B, X order bit set when rgbx is
+ * nonzero and clear otherwise (the rest of the control, the format
+ * included, stays the firmware's).
+ */
+uint32_t
+drv_i915_xd9_flip_plane_control(
+	uint32_t firmware_control,
+	int rgbx)
+{
+	uint32_t control;
+
+	/* The firmware's control without the order bit. */
+	control = firmware_control & ~I915_XD9_PLANE_CTL_RGBX;
+
+	/* Succeeded: with the bit of the order asked for. */
+	if (rgbx)
+		control |= I915_XD9_PLANE_CTL_RGBX;
+	return control;
+}
+
+/*
+ * Encodes a cursor position, the image's top-left corner in the pipe's
+ * pixels, as the cursor's position register holds it: each coordinate's
+ * magnitude, with its sign bit when it is negative.
+ */
+uint32_t
+drv_i915_xd9_cursor_position(
+	int32_t x,
+	int32_t y)
+{
+	uint32_t position;
+	uint32_t magnitude;
+
+	/* The horizontal coordinate in the lower half. */
+	position = 0U;
+	if (x < 0) {
+		magnitude = (uint32_t)(-(int64_t)x);
+		position |= I915_XD9_CURPOS_X_SIGN | (magnitude & I915_XD9_CURPOS_MAGNITUDE);
+	} else {
+		position |= (uint32_t)x & I915_XD9_CURPOS_MAGNITUDE;
+	}
+
+	/* The vertical one in the upper half. */
+	if (y < 0) {
+		magnitude = (uint32_t)(-(int64_t)y);
+		position |= I915_XD9_CURPOS_Y_SIGN | ((magnitude & I915_XD9_CURPOS_MAGNITUDE) << I915_XD9_CURPOS_Y_SHIFT);
+	} else {
+		position |= ((uint32_t)y & I915_XD9_CURPOS_MAGNITUDE) << I915_XD9_CURPOS_Y_SHIFT;
+	}
+
+	/* Succeeded: the register's word. */
+	return position;
+}
+
+/*
+ * Reports nonzero when a 64x64 cursor with its top-left corner at (x, y)
+ * shows at least one pixel on a pipe of the given extent; a cursor wholly
+ * outside is turned off rather than placed there.
+ */
+int
+drv_i915_xd9_cursor_visible(
+	int32_t x,
+	int32_t y,
+	uint32_t width,
+	uint32_t height)
+{
+	/* Wholly left of or above the pipe. */
+	if ((int64_t)x + (int64_t)I915_XD9_CURSOR_SIDE <= 0)
+		return 0;
+	if ((int64_t)y + (int64_t)I915_XD9_CURSOR_SIDE <= 0)
+		return 0;
+
+	/* Wholly right of or below it. */
+	if ((int64_t)x >= (int64_t)width)
+		return 0;
+	if ((int64_t)y >= (int64_t)height)
+		return 0;
+
+	/* Succeeded: a part of it is on the pipe. */
+	return 1;
+}
+
+/*
+ * Shows a pipe's cursor plane in its 64x64 ARGB mode, trickle feed off,
+ * with its image's top-left corner at (x, y) from the buffer at base, or
+ * turns it off (show zero).  The control, the position and the frame buffer
+ * compression (off) are written first, then the base, whose write arms
+ * them all for the next vertical blank.
+ *
+ * Procedure referenced: Linux v6.8.12
+ * drivers/gpu/drm/i915/display/intel_cursor.c (i9xx_cursor_update_arm,
+ * the order of the writes; i9xx_cursor_ctl, the control).
+ */
+void
+drv_i915_xd9_cursor_program(
+	struct i915_xd_io *io,
+	unsigned pipe,
+	int show,
+	int32_t x,
+	int32_t y,
+	uint32_t base)
+{
+	uint32_t position;
+
+	/* The cursor off: no mode, no position, no base. */
+	if (!show) {
+		drv_i915_xd_io_write(io, I915_XD9_CUR_FBC_CTL(pipe), 0U);
+		drv_i915_xd_io_write(io, I915_XD9_CURCNTR(pipe), 0U);
+		drv_i915_xd_io_write(io, I915_XD9_CURPOS(pipe), 0U);
+		drv_i915_xd_io_write(io, I915_XD9_CURBASE(pipe), 0U);
+		drv_i915_xd_io_posting_read(io, I915_XD9_CURBASE(pipe));
+		return;
+	}
+
+	/* The mode and the place. */
+	position = drv_i915_xd9_cursor_position(x, y);
+	drv_i915_xd_io_write(io, I915_XD9_CUR_FBC_CTL(pipe), 0U);
+	drv_i915_xd_io_write(io, I915_XD9_CURCNTR(pipe), I915_XD9_CURCNTR_64_ARGB | I915_XD9_CURCNTR_TRICKLE_OFF);
+	drv_i915_xd_io_write(io, I915_XD9_CURPOS(pipe), position);
+
+	/* Succeeded: the base, which arms the others. */
+	drv_i915_xd_io_write(io, I915_XD9_CURBASE(pipe), base);
+	drv_i915_xd_io_posting_read(io, I915_XD9_CURBASE(pipe));
 }
 
 /*
@@ -260,14 +660,17 @@ drv_i915_xd9_flip_start(
 		return error;
 	}
 
-	/* The device's registers and GT memory the flips use. */
+	/* The device, its registers and GT memory the flips use. */
+	flip->device = device;
 	flip->mmio = &gt->mmio;
 	drv_i915_xd_io_init(&flip->irq_io, &gt->mmio, NULL);
 	flip->gm = &gt->mem;
 	flip->firmware_stride = registers.plane_stride[flip->readout.pipe];
+	flip->firmware_control = registers.plane_ctl[flip->readout.pipe];
+	flip->control = flip->firmware_control;
 
-	/* The display window's pages for the panel's two buffers. */
-	pages = drv_i915_xd9_flip_window_pages(flip->readout.stride_bytes * flip->readout.height);
+	/* The display window's pages for the panel's two buffers, the frames scanned out directly and the cursor's buffers. */
+	pages = drv_i915_xd9_flip_panel_window_pages(flip->readout.stride_bytes * flip->readout.height);
 
 	/*
 	 * With the mode set, the window also holds two buffers of the largest
@@ -300,6 +703,13 @@ drv_i915_xd9_flip_start(
 		return error;
 	}
 
+	/* The cursor plane's buffers; without them the cursor is drawn into the frames. */
+	error = i915_xd9_flip_cursor_make(flip);
+	if (error != 0) {
+		kern_logf("i915: xd9-flip: the cursor plane's buffers could not be made: %d; the cursor plane is not offered\n", error);
+		i915_xd9_flip_cursor_free(flip);
+	}
+
 	/* The waiter's completion, which the flip-done interrupt signals. */
 	drv_i915_completion_init(&flip->done, "i915 xd9 flip");
 
@@ -307,10 +717,12 @@ drv_i915_xd9_flip_start(
 	flip->ready = 1;
 
 	/* Says where the flips go. */
-	kern_logf("i915: xd9-flip: flip on pipe %c, buffers at 0x%08x and 0x%08x (GGTT), the firmware's surface 0x%08x is restored on release\n",
+	kern_logf("i915: xd9-flip: flip on pipe %c, buffers at 0x%08x and 0x%08x (GGTT), up to %u presented frames scanned out zero-copy, cursor plane %s, the firmware's surface 0x%08x is restored on release\n",
 	    'A' + (int)flip->readout.pipe,
 	    (uint32_t)flip->buffer[0].surf,
 	    (uint32_t)flip->buffer[1].surf,
+	    I915_XD9_FLIP_DIRECT_SLOTS,
+	    (flip->cursor.made != 0) ? "ready" : "absent",
 	    flip->readout.surf);
 
 	/* Succeeded: the node's desktop is shown by flips. */
@@ -397,26 +809,32 @@ drv_i915_xd9_flip_claim(
 		drv_i915_scanout_publish(&flip->buffer[index]);
 	}
 
-	/* The first frame goes into buffer 0, with no flip armed before it. */
+	/* The first frame goes into buffer 0, with no flip armed before it; its way is logged. */
 	flip->back = 0U;
 	flip->armed = 0U;
+	flip->path_logged = 0;
 
 	/* Lets the plane's flip-done interrupt wake the waits. */
 	i915_xd9_flip_irq_enable(flip);
 }
 
 /*
- * Draws a frame into the buffer the plane does not show and flips to it.
+ * Shows a frame: scans it out directly when the plane can (zero-copy),
+ * else draws it into the buffer the plane does not show; then flips to
+ * it.
  *
- * The flip armed by the previous presentation must latch first, so the
- * buffer drawn into is shown by nothing.  The flip armed here latches at
- * the next vertical blank; the next presentation, or a wait, waits for
- * it.  Returns 0, EINVAL for a session without an executor or a frame not
- * in its address space, the copy's error, or the error of the flips
- * themselves: ETIMEDOUT when the previous flip did not latch, EIO when the
- * plane faulted, or the mapping's error.  After one of the last kind
- * drv_i915_xd9_flip_failed() reports nonzero and the caller gives the
- * flips up and copies the frame instead.
+ * The flip armed by the previous presentation must latch first, so
+ * nothing the plane shows is drawn into or replaced.  A zero-copy flip is
+ * waited for before this returns, so the frame shown before it may be
+ * drawn into again; a copied one latches at the next vertical blank, and
+ * the next presentation, or a wait, waits for it.  A frame that cannot be
+ * scanned out, or could not be bound, is copied; the log says when the
+ * way changes.  Returns 0, EINVAL for an empty frame, or for a copied one
+ * of a session without an executor or not in its address space, the
+ * copy's error, or the error of the flips themselves: ETIMEDOUT when a
+ * flip did not latch, EIO when the plane faulted, or the mapping's error.
+ * After one of the last kind drv_i915_xd9_flip_failed() reports nonzero
+ * and the caller gives the flips up and copies the frame instead.
  */
 int
 drv_i915_xd9_flip_present(
@@ -428,13 +846,13 @@ drv_i915_xd9_flip_present(
 	struct i915_xd9_flip *flip;
 	struct i915_session *owner;
 	struct i915_gem_object *storage;
-	struct i915_scanout *back;
-	struct i915_gfx_surface src;
-	struct i915_gfx_surface dst;
-	struct i915_gfx_rect rect;
-	uint64_t started;
-	uint64_t waited;
-	uint64_t copied;
+	struct i915_gem_object *source;
+	struct i915_xd9_flip_frame frame;
+	const char *reason;
+	unsigned first_page;
+	unsigned pages;
+	int after_direct;
+	int rgbx;
 	int error;
 
 	/* The flips of the one device. */
@@ -442,89 +860,62 @@ drv_i915_xd9_flip_present(
 	owner = session;
 	storage = object;
 
-	/* Without the flips, or without an executor or a frame in the session's space, nothing can be flipped. */
+	/* Without the flips, or without a frame, nothing can be flipped. */
 	if (!flip->ready)
-		return EINVAL;
-	if (owner->vk == NULL)
-		return EINVAL;
-	if (storage->va == 0U)
 		return EINVAL;
 	if (request->width == 0U || request->height == 0U)
 		return EINVAL;
 
-	/* Makes both buffers addressable in the session's space; buffers no space can name end the flips. */
-	error = i915_xd9_flip_map(device, owner->vm);
-	if (error != 0) {
-		flip->failure = "the buffers could not be mapped for the GPU";
-		return error;
+	/* The frame's storage: an imported frame borrows the backing of the object it was exported from. */
+	source = storage;
+	if (storage->alias_of != NULL)
+		source = storage->alias_of;
+
+	/* The frame as the plane would read it. */
+	kern_memset(&frame, 0, sizeof(frame));
+	frame.width = request->width;
+	frame.height = request->height;
+	frame.stride = request->stride;
+	frame.format = request->format;
+	frame.offset = request->offset;
+	frame.bytes = source->bytes;
+	frame.physical = (uint64_t)source->run.paddr;
+	frame.shared = 0;
+	if ((request->flags & GPU_DISPLAY_PRESENT_BLOB) != 0U)
+		frame.shared = 1;
+	frame.max_address = I915_DMA_MAX_ADDRESS;
+
+	/* Scans it out directly when the plane can. */
+	reason = drv_i915_xd9_flip_direct_check(&frame, flip->readout.width, flip->readout.height, &first_page, &pages, &rgbx);
+	if (reason == NULL) {
+		error = i915_xd9_flip_direct_present(flip, source, request, first_page, pages, rgbx, &reason);
+		if (error == 0) {
+			i915_xd9_flip_path(flip, NULL, request);
+			return 0;
+		}
+
+		/* A failure of the flips themselves is the caller's; one of the binding leaves the frame to the copy. */
+		if (flip->failure != NULL)
+			return error;
 	}
 
-	/* Waits until the plane shows the flip armed before, so the other buffer is free. */
-	started = drv_i915_perf_now();
-	if (flip->armed != 0U) {
+	/* Copies it, saying why when the way changes. */
+	i915_xd9_flip_path(flip, reason, request);
+	after_direct = i915_xd9_flip_is_direct(flip, flip->armed);
+	error = i915_xd9_flip_copy_present(device, flip, owner, storage, request);
+	if (error != 0)
+		return error;
+
+	/*
+	 * A copy that replaces a frame scanned out directly is waited for, as
+	 * a zero-copy flip is: that frame goes back to its session when this
+	 * returns, and must no longer be read.
+	 */
+	if (after_direct) {
 		error = i915_xd9_flip_latch(flip, flip->armed);
 		if (error != 0)
 			return error;
 	}
-
-	/* When the wait ended. */
-	waited = drv_i915_perf_now();
-
-	/* The frame as the GPU sees it, in the order it was presented. */
-	src.va = storage->va + request->offset;
-	src.width = request->width;
-	src.height = request->height;
-	src.pitch = request->stride;
-	src.format = VK_FORMAT_R8G8B8A8_UNORM;
-	if (request->format == GPU_PIXEL_BGRA8888)
-		src.format = VK_FORMAT_B8G8R8A8_UNORM;
-	src.tiled = 0U;
-
-	/* The buffer the plane does not show, in the plane's byte order. */
-	back = &flip->buffer[flip->back];
-	dst.va = flip->map_va[flip->back];
-	dst.width = back->width;
-	dst.height = back->height;
-	dst.pitch = back->pitch;
-	dst.format = VK_FORMAT_B8G8R8A8_UNORM;
-	if (flip->readout.rgbx)
-		dst.format = VK_FORMAT_R8G8B8A8_UNORM;
-	dst.tiled = 0U;
-
-	/* The frame's top-left part the plane has room for, unscaled. */
-	rect.x = 0;
-	rect.y = 0;
-	rect.w = request->width;
-	if (rect.w > back->width)
-		rect.w = back->width;
-	rect.h = request->height;
-	if (rect.h > back->height)
-		rect.h = back->height;
-
-	/* Copies it and waits until the copy has reached memory. */
-	error = drv_i915_gfx_rect(owner->vk, &dst, &rect, &src, &rect, NULL, 0);
-	if (error != 0)
-		return error;
-
-	/* When the copy ended. */
-	copied = drv_i915_perf_now();
-
-	/*
-	 * The lease's first flip leaves the firmware's surface: a fault seen
-	 * while the plane read that surface is not one of the driver's
-	 * buffers', so the faults are counted from here on.
-	 */
-	if (flip->armed == 0U)
-		flip->faults = 0U;
-
-	/* Points the plane at the buffer (its pin keeps the address within 32 bits); it latches at the next vertical blank. */
-	i915_xd9_flip_arm(flip, (uint32_t)back->surf, back->stride_units);
-	flip->armed = (uint32_t)back->surf;
-	flip->back ^= 1U;
-	flip->flips++;
-
-	/* How long the wait and the copy took, in the log now and then. */
-	i915_xd9_flip_time(flip, copied - waited, waited - started, rect.w, rect.h);
 
 	/* Succeeded: the frame's flip is armed. */
 	return 0;
@@ -648,6 +1039,9 @@ drv_i915_xd9_flip_release(
 	i915_xd9_flip_irq_disable(flip);
 	i915_xd9_flip_unmap(device);
 
+	/* The frames bound for direct scanout go back to their sessions, but one the plane still shows. */
+	i915_xd9_flip_direct_release_unshown(flip, 1);
+
 	/* A plane that kept a buffer of ours ends the flips; the buffers are kept. */
 	if (error != 0) {
 		kern_logf("i915: xd9-flip: the firmware's surface 0x%08x did not come back at the end of the lease\n", flip->readout.surf);
@@ -703,9 +1097,10 @@ drv_i915_xd9_flip_stop(
 	/* Writes the firmware's surface back and gives it the same time to latch. */
 	error = i915_xd9_flip_restore(flip);
 
-	/* No more waits, and no more mapping in the session's space. */
+	/* No more waits, no more mapping in the session's space, and no frame bound but one the plane still shows. */
 	i915_xd9_flip_irq_disable(flip);
 	i915_xd9_flip_unmap(device);
+	i915_xd9_flip_direct_release_unshown(flip, 1);
 	flip->ready = 0;
 
 	/* What the plane showed, for the photograph of a failure. */
@@ -744,6 +1139,12 @@ drv_i915_xd9_flip_fini(
 
 	/* The interrupt goes first. */
 	i915_xd9_flip_irq_disable(flip);
+
+	/* The cursor off and its buffers freed. */
+	i915_xd9_flip_cursor_free(flip);
+
+	/* The frames bound for direct scanout go back, but one the plane shows, which is kept for ever. */
+	i915_xd9_flip_direct_release_unshown(flip, 1);
 
 	/* Keeps a buffer the plane shows; frees the others. */
 	live = drv_i915_xd9_plane_surf_live(&flip->io, flip->readout.pipe);
@@ -798,6 +1199,768 @@ drv_i915_xd9_flip_irq(
 	if ((iir & I915_XD9_DE_PIPE_FLIP_DONE) != 0U) {
 		flip->irq_count++;
 		drv_i915_complete(&flip->done);
+	}
+}
+
+/*
+ * Reports nonzero when the flipped panel's cursor plane has its buffers,
+ * so the display can offer it.  Any context: the buffers are made before
+ * any session exists and kept until the display stops.
+ */
+int
+drv_i915_xd9_flip_cursor_ready(void)
+{
+	/* The buffers of the one device's cursor. */
+	if (!i915_xd9_flip_state.cursor.made)
+		return 0;
+
+	/* Succeeded: the cursor plane can be shown. */
+	return 1;
+}
+
+/*
+ * Reports nonzero once the cursor plane has its part of the display
+ * buffer and its watermarks (the node's plan, drv_i915_xd9_node_panel_cursor()).
+ */
+int
+drv_i915_xd9_flip_cursor_planned(void)
+{
+	/* Recorded by the first image's set. */
+	if (!i915_xd9_flip_state.cursor.planned)
+		return 0;
+
+	/* Succeeded: the plan keeps the cursor for the boot. */
+	return 1;
+}
+
+/* Records that the cursor plane has its part of the display buffer and its watermarks. */
+void
+drv_i915_xd9_flip_cursor_set_planned(void)
+{
+	/* Succeeded: they stay for the boot. */
+	i915_xd9_flip_state.cursor.planned = 1;
+}
+
+/*
+ * Takes a new cursor image of the lease holder: at most 64x64 pixels of
+ * B, G, R, A or R, G, B, A with premultiplied alpha, put into the top-left
+ * of a 64x64 image of the plane's B, G, R, A order, transparent around
+ * it.  An image the cursor shows already is not copied again; another is
+ * copied into the buffer the cursor's base does not name, and a shown
+ * cursor is pointed at it, which takes effect at the next vertical blank.
+ * The core checked that the rows lie inside the storage.  Returns 0, or
+ * EINVAL for an image of another size or format or without a CPU view.
+ */
+int
+drv_i915_xd9_flip_cursor_set(
+	const struct i915_gem_object *storage,
+	const struct gpu_display_cursor_image *request)
+{
+	struct i915_xd9_flip_cursor *cursor;
+	struct i915_scanout *back;
+	const uint8_t *rows;
+	const uint32_t *source;
+	uint64_t span;
+	uint32_t row;
+	uint32_t column;
+	uint32_t pixel;
+	int same;
+
+	/* The cursor of the one device. */
+	cursor = &i915_xd9_flip_state.cursor;
+
+	/* Only an image the cursor plane holds, of a format it shows. */
+	if (!cursor->made)
+		return EINVAL;
+	if (request->width == 0U || request->height == 0U)
+		return EINVAL;
+	if (request->width > I915_XD9_CURSOR_SIDE || request->height > I915_XD9_CURSOR_SIDE)
+		return EINVAL;
+	if (request->format != GPU_PIXEL_BGRA8888 && request->format != GPU_PIXEL_RGBA8888)
+		return EINVAL;
+	if (request->stride < request->width * I915_XD9_FLIP_PIXEL_BYTES || (request->stride % I915_XD9_FLIP_PIXEL_BYTES) != 0U)
+		return EINVAL;
+	if (storage->address == NULL)
+		return EINVAL;
+
+	/* The rows the image spans, inside the storage. */
+	span = (uint64_t)request->stride * (uint64_t)(request->height - 1U) + (uint64_t)request->width * I915_XD9_FLIP_PIXEL_BYTES;
+	if (request->offset > storage->bytes || span > storage->bytes - request->offset)
+		return EINVAL;
+
+	/*
+	 * Drops any line of the rows the CPU's caches still hold from an image
+	 * read before: the GPU wrote the new one to memory past them.
+	 */
+	rows = (const uint8_t *)storage->address + request->offset;
+	drv_i915_gt_clflush(rows, (size_t)span);
+
+	/* Composes the image in the plane's order, transparent around it. */
+	kern_memset(cursor->image, 0, sizeof(cursor->image));
+	for (row = 0U; row < request->height; row++) {
+		source = (const uint32_t *)(const void *)(rows + (uint64_t)row * request->stride);
+		for (column = 0U; column < request->width; column++) {
+			pixel = source[column];
+			if (request->format == GPU_PIXEL_RGBA8888)
+				pixel = (pixel & 0xff00ff00U) | ((pixel & 0x00ff0000U) >> 16) | ((pixel & 0x000000ffU) << 16);
+			cursor->image[row * I915_XD9_CURSOR_SIDE + column] = pixel;
+		}
+	}
+
+	/* An image the cursor shows already stays as it is. */
+	cursor->sets++;
+	same = 0;
+	if (cursor->has_image) {
+		if (kern_memcmp(cursor->buffer[cursor->front].cpu, cursor->image, I915_XD9_CURSOR_BYTES) == 0)
+			same = 1;
+	}
+	if (same)
+		return 0;
+
+	/* Copies it into the buffer the base does not name, flushed for the display. */
+	back = &cursor->buffer[cursor->front ^ 1U];
+	kern_memcpy(back->cpu, cursor->image, I915_XD9_CURSOR_BYTES);
+	drv_i915_scanout_publish(back);
+	cursor->front ^= 1U;
+	cursor->has_image = 1;
+	cursor->copies++;
+
+	/* Succeeded: a shown cursor shows it from the next vertical blank. */
+	if (cursor->shown)
+		i915_xd9_flip_cursor_write(&i915_xd9_flip_state);
+	return 0;
+}
+
+/*
+ * Shows the cursor image with its top-left corner at (x, y) in the pipe's
+ * pixels, from the next vertical blank; a cursor wholly outside the pipe
+ * is turned off until it comes back.  Returns 0, or EINVAL before the
+ * lease set an image.
+ */
+int
+drv_i915_xd9_flip_cursor_move(
+	int32_t x,
+	int32_t y)
+{
+	struct i915_xd9_flip_cursor *cursor;
+
+	/* The cursor of the one device. */
+	cursor = &i915_xd9_flip_state.cursor;
+
+	/* A cursor without an image cannot be shown. */
+	if (!cursor->made || !cursor->has_image)
+		return EINVAL;
+
+	/* The place, shown. */
+	cursor->x = x;
+	cursor->y = y;
+	cursor->shown = 1;
+	i915_xd9_flip_cursor_write(&i915_xd9_flip_state);
+
+	/* Succeeded: the cursor moves at the next vertical blank. */
+	return 0;
+}
+
+/* Hides the cursor from the next vertical blank, keeping its image. */
+void
+drv_i915_xd9_flip_cursor_hide(void)
+{
+	struct i915_xd9_flip_cursor *cursor;
+
+	/* The cursor of the one device. */
+	cursor = &i915_xd9_flip_state.cursor;
+
+	/* Succeeded: hidden, its image kept. */
+	cursor->shown = 0;
+	i915_xd9_flip_cursor_write(&i915_xd9_flip_state);
+}
+
+/*
+ * Hides the cursor and forgets its image, for a new lease or at the end of
+ * one; the line of a lease that showed the cursor says how many images it
+ * set and copied.
+ */
+void
+drv_i915_xd9_flip_cursor_reset(void)
+{
+	struct i915_xd9_flip_cursor *cursor;
+
+	/* The cursor of the one device. */
+	cursor = &i915_xd9_flip_state.cursor;
+
+	/* Nothing to reset without the cursor plane. */
+	if (!cursor->made)
+		return;
+
+	/* The lease's images, when it showed the cursor. */
+	if (cursor->logged) {
+		kern_logf("i915: xd9-flip: cursor plane: %llu image(s) set, %llu copied in the lease\n",
+		    (unsigned long long)cursor->sets,
+		    (unsigned long long)cursor->copies);
+	}
+
+	/* Succeeded: hidden, without an image, and a new lease's first show logged again. */
+	cursor->shown = 0;
+	i915_xd9_flip_cursor_write(&i915_xd9_flip_state);
+	cursor->has_image = 0;
+	cursor->logged = 0;
+	cursor->sets = 0U;
+	cursor->copies = 0U;
+}
+
+/*
+ * Scans a frame out directly: waits until the flip armed before has
+ * latched, binds the frame's pages for the plane (or finds them bound),
+ * points the plane at them in the frame's byte order (rgbx) and waits
+ * until it shows them.  Returns 0, the
+ * binding's error with *reason set (the flips themselves did not fail:
+ * the caller copies the frame), or the latch's error (ETIMEDOUT or EIO,
+ * the flips' own failure, recorded).
+ */
+static int
+i915_xd9_flip_direct_present(
+	struct i915_xd9_flip *flip,
+	struct i915_gem_object *storage,
+	const struct gpu_display_present *request,
+	unsigned first_page,
+	unsigned pages,
+	int rgbx,
+	const char **reason)
+{
+	struct i915_xd9_flip_direct *slot;
+	uint64_t started;
+	uint64_t latched;
+	int error;
+
+	/* Waits until the plane shows the flip armed before, so no slot the binding may give up is shown. */
+	started = drv_i915_perf_now();
+	if (flip->armed != 0U) {
+		error = i915_xd9_flip_latch(flip, flip->armed);
+		if (error != 0)
+			return error;
+	}
+
+	/* The frame's pages in the display window. */
+	error = i915_xd9_flip_direct_bind(flip, storage, first_page, pages, &slot);
+	if (error != 0) {
+		*reason = "ggtt";
+		return error;
+	}
+
+	/*
+	 * The lease's first flip leaves the firmware's surface: a fault seen
+	 * while the plane read that surface is not one of the frames', so the
+	 * faults are counted from here on.
+	 */
+	if (flip->armed == 0U)
+		flip->faults = 0U;
+
+	/* Points the plane at the frame, with the frame's row pitch; it latches at the next vertical blank. */
+	i915_xd9_flip_arm(flip, slot->surf, request->stride / I915_XD9_FLIP_STRIDE_UNIT, rgbx);
+	flip->armed = slot->surf;
+	flip->flips++;
+	slot->used = flip->flips;
+
+	/* Waits until the plane shows it: the frame shown before is then no longer read. */
+	error = i915_xd9_flip_latch(flip, slot->surf);
+	if (error != 0)
+		return error;
+
+	/* How long the two waits took, in the log now and then (nothing was copied). */
+	latched = drv_i915_perf_now();
+	i915_xd9_flip_time(flip, 1, 0U, latched - started, request->width, request->height);
+
+	/* Succeeded: the plane shows the frame itself. */
+	return 0;
+}
+
+/*
+ * Finds the slot that binds a frame's pages, or binds them into a free
+ * slot or the one the plane used longest ago and does not show (its
+ * binding given back first), taking a share reference on the frame's
+ * object.  A window without room gives every slot the plane does not show
+ * back and is tried once more.  Returns 0 with the slot, ENOSPC when no
+ * slot or no room is left, or the binding's error.
+ */
+static int
+i915_xd9_flip_direct_bind(
+	struct i915_xd9_flip *flip,
+	struct i915_gem_object *storage,
+	unsigned first_page,
+	unsigned pages,
+	struct i915_xd9_flip_direct **bound)
+{
+	struct i915_xd9_flip_direct *slot;
+	uint64_t physical;
+	uint64_t surf;
+	unsigned ggtt_page;
+	unsigned index;
+	int error;
+
+	*bound = NULL;
+
+	/* The same pages of the same object are bound already. */
+	for (index = 0U; index < I915_XD9_FLIP_DIRECT_SLOTS; index++) {
+		slot = &flip->direct[index];
+		if (slot->source == storage &&
+		    slot->first_page == first_page &&
+		    slot->pages == pages) {
+			*bound = slot;
+			return 0;
+		}
+	}
+
+	/* A slot for the frame: a free one, or the oldest the plane does not show, given back. */
+	slot = i915_xd9_flip_direct_victim(flip);
+	if (slot == NULL)
+		return ENOSPC;
+	if (slot->source != NULL)
+		i915_xd9_flip_direct_release(flip, slot);
+
+	/* The frame's pages, aligned and guarded in the display window. */
+	physical = (uint64_t)storage->run.paddr + (uint64_t)first_page * I915_XD9_FLIP_PAGE_BYTES;
+	error = drv_i915_gt_display_bind_run(flip->gm, physical, pages, I915_XD9_FLIP_ALIGN_PAGES, I915_XD9_FLIP_GUARD_PAGES, &ggtt_page);
+
+	/* A window without room is emptied of every frame the plane does not show, and tried once more. */
+	if (error == ENOSPC) {
+		i915_xd9_flip_direct_release_unshown(flip, 0);
+		error = drv_i915_gt_display_bind_run(flip->gm, physical, pages, I915_XD9_FLIP_ALIGN_PAGES, I915_XD9_FLIP_GUARD_PAGES, &ggtt_page);
+	}
+
+	/* Reports pages the window cannot hold. */
+	if (error != 0)
+		return error;
+
+	/* The plane's surface register holds a 32-bit GGTT address. */
+	surf = (uint64_t)ggtt_page * I915_XD9_FLIP_PAGE_BYTES;
+	if ((surf >> 32) != 0U) {
+		drv_i915_gt_display_unbind_run(flip->gm, ggtt_page, pages, I915_XD9_FLIP_GUARD_PAGES);
+		return ERANGE;
+	}
+
+	/* The slot's reference keeps the backing alive while the plane may read it. */
+	mutex_lock(&flip->device->mutex);
+
+	storage->share_refs++;
+
+	mutex_unlock(&flip->device->mutex);
+
+	/* Succeeded: the slot binds the frame. */
+	slot->source = storage;
+	slot->first_page = first_page;
+	slot->pages = pages;
+	slot->ggtt_page = ggtt_page;
+	slot->surf = (uint32_t)surf;
+	slot->used = flip->flips;
+	*bound = slot;
+	return 0;
+}
+
+/*
+ * Chooses the slot a new frame is bound into: a free one, else the one
+ * used longest ago whose surface is neither armed nor live.  Returns NULL
+ * when every slot is shown.
+ */
+static struct i915_xd9_flip_direct *
+i915_xd9_flip_direct_victim(
+	struct i915_xd9_flip *flip)
+{
+	struct i915_xd9_flip_direct *slot;
+	struct i915_xd9_flip_direct *oldest;
+	uint32_t live;
+	unsigned index;
+
+	/* A free slot. */
+	for (index = 0U; index < I915_XD9_FLIP_DIRECT_SLOTS; index++) {
+		slot = &flip->direct[index];
+		if (slot->source == NULL)
+			return slot;
+	}
+
+	/* The surface the plane shows now. */
+	live = drv_i915_xd9_plane_surf_live(&flip->io, flip->readout.pipe);
+
+	/* The oldest slot the plane neither shows nor is armed to show. */
+	oldest = NULL;
+	for (index = 0U; index < I915_XD9_FLIP_DIRECT_SLOTS; index++) {
+		slot = &flip->direct[index];
+		if (slot->surf == live || slot->surf == flip->armed)
+			continue;
+		if (oldest == NULL || slot->used < oldest->used)
+			oldest = slot;
+	}
+
+	/* Succeeded: the slot, or NULL. */
+	return oldest;
+}
+
+/* Gives a slot's binding and its share reference back; the slot is free after it. */
+static void
+i915_xd9_flip_direct_release(
+	struct i915_xd9_flip *flip,
+	struct i915_xd9_flip_direct *slot)
+{
+	/* A free slot holds nothing. */
+	if (slot->source == NULL)
+		return;
+
+	/* The pages back to scratch, and the window's room back. */
+	drv_i915_gt_display_unbind_run(flip->gm, slot->ggtt_page, slot->pages, I915_XD9_FLIP_GUARD_PAGES);
+
+	/* The reference back; the last one frees a backing its session destroyed. */
+	mutex_lock(&flip->device->mutex);
+
+	drv_i915_gem_share_put(&flip->device->gem, slot->source);
+
+	mutex_unlock(&flip->device->mutex);
+
+	/* Succeeded: the slot is free. */
+	kern_memset(slot, 0, sizeof(*slot));
+}
+
+/*
+ * Gives back every slot whose surface the plane neither shows nor is
+ * armed to show.  A slot the plane still shows keeps its binding and its
+ * reference (for ever, when the display stops); at the end of a lease or
+ * of the flips (ending nonzero) that is logged, since the plane should
+ * show the firmware's surface by then.
+ */
+static void
+i915_xd9_flip_direct_release_unshown(
+	struct i915_xd9_flip *flip,
+	int ending)
+{
+	struct i915_xd9_flip_direct *slot;
+	uint32_t live;
+	unsigned index;
+
+	/* Nothing to release without the device's registers. */
+	if (flip->mmio == NULL)
+		return;
+
+	/* The surface the plane shows now. */
+	live = drv_i915_xd9_plane_surf_live(&flip->io, flip->readout.pipe);
+
+	/* Each bound slot not shown. */
+	for (index = 0U; index < I915_XD9_FLIP_DIRECT_SLOTS; index++) {
+		slot = &flip->direct[index];
+		if (slot->source == NULL)
+			continue;
+		if (slot->surf == live || slot->surf == flip->armed) {
+			if (ending)
+				kern_logf("i915: xd9-flip: XXX the presented frame at 0x%08x is still on the plane; it stays bound\n", slot->surf);
+			continue;
+		}
+		i915_xd9_flip_direct_release(flip, slot);
+	}
+}
+
+/* Reports nonzero when a surface is a presented frame bound for direct scanout. */
+static int
+i915_xd9_flip_is_direct(
+	const struct i915_xd9_flip *flip,
+	uint32_t surf)
+{
+	unsigned index;
+
+	/* No surface is armed. */
+	if (surf == 0U)
+		return 0;
+
+	/* A bound slot's surface. */
+	for (index = 0U; index < I915_XD9_FLIP_DIRECT_SLOTS; index++) {
+		if (flip->direct[index].source != NULL && flip->direct[index].surf == surf)
+			return 1;
+	}
+
+	/* Succeeded: a buffer of the driver's or the firmware's surface. */
+	return 0;
+}
+
+/*
+ * Logs the way a frame was shown when it differs from the frame before's,
+ * or is the lease's first: zero-copy (reason NULL), or copied with the
+ * reason.  The boot logs I915_XD9_FLIP_PATH_LINES such lines at most.
+ */
+static void
+i915_xd9_flip_path(
+	struct i915_xd9_flip *flip,
+	const char *reason,
+	const struct gpu_display_present *request)
+{
+	/* The same way as the frame before says nothing new. */
+	if (flip->path_logged && reason == flip->path_reason)
+		return;
+
+	/* The way of this frame, logged while the boot's lines last. */
+	flip->path_reason = reason;
+	flip->path_logged = 1;
+	if (flip->path_lines >= I915_XD9_FLIP_PATH_LINES)
+		return;
+	flip->path_lines++;
+
+	/* Zero-copy, or copied and why. */
+	if (reason == NULL) {
+		kern_logf("i915: xd9-flip: flip %llu: zero-copy, the plane scans out the presented %ux%u frame (stride %u)\n",
+		    (unsigned long long)flip->flips,
+		    request->width,
+		    request->height,
+		    request->stride);
+	} else {
+		kern_logf("i915: xd9-flip: flip %llu: copied by the GPU (%s): %ux%u frame, stride %u, format %u, offset %llu, flags 0x%x\n",
+		    (unsigned long long)flip->flips + 1U,
+		    reason,
+		    request->width,
+		    request->height,
+		    request->stride,
+		    request->format,
+		    (unsigned long long)request->offset,
+		    request->flags);
+	}
+
+	/* The last line says the later changes go uncounted in the log. */
+	if (flip->path_lines == I915_XD9_FLIP_PATH_LINES)
+		kern_logf("i915: xd9-flip: further changes between zero-copy and copied flips are not logged; the timing lines count both\n");
+}
+
+/*
+ * Draws a frame into the buffer the plane does not show and flips to it:
+ * waits until the flip armed before has latched, has the GPU copy the
+ * frame's top-left part the plane has room for, and arms the flip, which
+ * latches at the next vertical blank.  Returns 0, EINVAL for a session
+ * without an executor or a frame not in its address space, the copy's
+ * error, or the flips' own (the mapping's or the latch's, recorded).
+ */
+static int
+i915_xd9_flip_copy_present(
+	struct i915_device *device,
+	struct i915_xd9_flip *flip,
+	struct i915_session *owner,
+	struct i915_gem_object *storage,
+	const struct gpu_display_present *request)
+{
+	struct i915_scanout *back;
+	struct i915_gfx_surface src;
+	struct i915_gfx_surface dst;
+	struct i915_gfx_rect rect;
+	uint64_t started;
+	uint64_t waited;
+	uint64_t copied;
+	int error;
+
+	/* Without an executor or a frame in the session's space, nothing can be copied. */
+	if (owner->vk == NULL)
+		return EINVAL;
+	if (storage->va == 0U)
+		return EINVAL;
+
+	/* Makes both buffers addressable in the session's space; buffers no space can name end the flips. */
+	error = i915_xd9_flip_map(device, owner->vm);
+	if (error != 0) {
+		flip->failure = "the buffers could not be mapped for the GPU";
+		return error;
+	}
+
+	/* Waits until the plane shows the flip armed before, so the other buffer is free. */
+	started = drv_i915_perf_now();
+	if (flip->armed != 0U) {
+		error = i915_xd9_flip_latch(flip, flip->armed);
+		if (error != 0)
+			return error;
+	}
+
+	/* When the wait ended. */
+	waited = drv_i915_perf_now();
+
+	/* The frame as the GPU sees it, in the order it was presented. */
+	src.va = storage->va + request->offset;
+	src.width = request->width;
+	src.height = request->height;
+	src.pitch = request->stride;
+	src.format = VK_FORMAT_R8G8B8A8_UNORM;
+	if (request->format == GPU_PIXEL_BGRA8888)
+		src.format = VK_FORMAT_B8G8R8A8_UNORM;
+	src.tiled = 0U;
+
+	/* The buffer the plane does not show, in the plane's byte order. */
+	back = &flip->buffer[flip->back];
+	dst.va = flip->map_va[flip->back];
+	dst.width = back->width;
+	dst.height = back->height;
+	dst.pitch = back->pitch;
+	dst.format = VK_FORMAT_B8G8R8A8_UNORM;
+	if (flip->readout.rgbx)
+		dst.format = VK_FORMAT_R8G8B8A8_UNORM;
+	dst.tiled = 0U;
+
+	/* The frame's top-left part the plane has room for, unscaled. */
+	rect.x = 0;
+	rect.y = 0;
+	rect.w = request->width;
+	if (rect.w > back->width)
+		rect.w = back->width;
+	rect.h = request->height;
+	if (rect.h > back->height)
+		rect.h = back->height;
+
+	/* Copies it and waits until the copy has reached memory. */
+	error = drv_i915_gfx_rect(owner->vk, &dst, &rect, &src, &rect, NULL, 0);
+	if (error != 0)
+		return error;
+
+	/* When the copy ended. */
+	copied = drv_i915_perf_now();
+
+	/*
+	 * The lease's first flip leaves the firmware's surface: a fault seen
+	 * while the plane read that surface is not one of the driver's
+	 * buffers', so the faults are counted from here on.
+	 */
+	if (flip->armed == 0U)
+		flip->faults = 0U;
+
+	/* Points the plane at the buffer (its pin keeps the address within 32 bits); it latches at the next vertical blank. */
+	i915_xd9_flip_arm(flip, (uint32_t)back->surf, back->stride_units, flip->readout.rgbx);
+	flip->armed = (uint32_t)back->surf;
+	flip->back ^= 1U;
+	flip->flips++;
+
+	/* How long the wait and the copy took, in the log now and then. */
+	i915_xd9_flip_time(flip, 0, copied - waited, waited - started, rect.w, rect.h);
+
+	/* Succeeded: the frame's flip is armed. */
+	return 0;
+}
+
+/* Makes and pins the cursor plane's two 64x64 buffers, transparent; the caller frees what was made on failure. */
+static int
+i915_xd9_flip_cursor_make(
+	struct i915_xd9_flip *flip)
+{
+	struct i915_xd9_flip_cursor *cursor;
+	unsigned index;
+	int error;
+
+	/* The cursor of the flips. */
+	cursor = &flip->cursor;
+
+	/* Each buffer: its backing, its GGTT range, transparent. */
+	for (index = 0U; index < 2U; index++) {
+		error = drv_i915_scanout_create(flip->gm, I915_XD9_CURSOR_SIDE, I915_XD9_CURSOR_SIDE, I915_FOURCC_XRGB8888, I915_MOD_LINEAR, &cursor->buffer[index]);
+		if (error != 0)
+			return error;
+
+		/* Made: freed on a failure. */
+		cursor->buffer_made[index] = 1;
+
+		/* Its GGTT range. */
+		error = drv_i915_scanout_pin(&cursor->buffer[index], "xd9 cursor");
+		if (error != 0)
+			return error;
+
+		/* Transparent, as the display engine reads it. */
+		kern_memset(cursor->buffer[index].cpu, 0, cursor->buffer[index].size);
+		drv_i915_scanout_publish(&cursor->buffer[index]);
+	}
+
+	/* Succeeded: the cursor plane can be offered. */
+	cursor->made = 1;
+	cursor->front = 0U;
+	return 0;
+}
+
+/*
+ * Turns the cursor plane off and frees its buffers once a vertical blank
+ * has taken the plane off them.  A buffer that cannot be given back is
+ * kept.
+ */
+static void
+i915_xd9_flip_cursor_free(
+	struct i915_xd9_flip *flip)
+{
+	struct i915_xd9_flip_cursor *cursor;
+	unsigned index;
+	int error;
+
+	/* The cursor of the flips. */
+	cursor = &flip->cursor;
+
+	/* A shown cursor goes off, and the vertical blank that takes it is waited for. */
+	if (cursor->on) {
+		drv_i915_xd9_cursor_program(&flip->io, flip->readout.pipe, 0, 0, 0, 0U);
+		cursor->on = 0;
+		(void)drv_i915_xd9_pipe_wait_vblank(&flip->io, flip->readout.pipe);
+	}
+
+	/* Each buffer made: the GGTT range, then the backing. */
+	cursor->made = 0;
+	for (index = 0U; index < 2U; index++) {
+		if (!cursor->buffer_made[index])
+			continue;
+
+		/* A buffer that was never pinned has no range to give back. */
+		if (cursor->buffer[index].state >= I915_SCANOUT_PINNED) {
+			error = drv_i915_scanout_unpin(&cursor->buffer[index]);
+			if (error != 0) {
+				kern_logf("i915: xd9-flip: XXX cursor buffer %u could not be unpinned: %d; it is kept\n", index, error);
+				continue;
+			}
+		}
+
+		/* The backing. */
+		error = drv_i915_scanout_destroy(&cursor->buffer[index]);
+		if (error != 0)
+			kern_logf("i915: xd9-flip: XXX cursor buffer %u could not be destroyed: %d\n", index, error);
+
+		/* Succeeded: the buffer is gone. */
+		cursor->buffer_made[index] = 0;
+	}
+}
+
+/*
+ * Writes the cursor plane's state: shown at its place from the buffer its
+ * base names while the lease asks for it shown and a part of it is on the
+ * pipe, else off.  The lease's first shown cursor is logged.
+ */
+static void
+i915_xd9_flip_cursor_write(
+	struct i915_xd9_flip *flip)
+{
+	struct i915_xd9_flip_cursor *cursor;
+	uint32_t base;
+	int visible;
+	int show;
+
+	/* The cursor of the flips. */
+	cursor = &flip->cursor;
+	if (!cursor->made)
+		return;
+
+	/* Shown when asked for, with an image, and on the pipe. */
+	show = 0;
+	if (cursor->shown && cursor->has_image) {
+		visible = drv_i915_xd9_cursor_visible(cursor->x, cursor->y, flip->readout.width, flip->readout.height);
+		if (visible)
+			show = 1;
+	}
+
+	/* An off cursor stays off without a write. */
+	if (!show && !cursor->on)
+		return;
+
+	/* The registers, the base's write arming them. */
+	base = (uint32_t)cursor->buffer[cursor->front].surf;
+	drv_i915_xd9_cursor_program(&flip->io, flip->readout.pipe, show, cursor->x, cursor->y, base);
+	cursor->on = show;
+
+	/* Succeeded: the lease's first shown cursor in the log. */
+	if (show && !cursor->logged) {
+		cursor->logged = 1;
+		kern_logf("i915: xd9-flip: cursor plane in use on pipe %c (64x64 ARGB at 0x%08x, first at %d,%d)\n",
+		    'A' + (int)flip->readout.pipe,
+		    base,
+		    (int)cursor->x,
+		    (int)cursor->y);
 	}
 }
 
@@ -1029,21 +2192,61 @@ i915_xd9_flip_latch(
 }
 
 /*
- * Points the plane at a surface: the stride first when it differs from
- * the one the plane has, then the surface, whose write arms both for the
- * next vertical blank.
+ * Points the plane at a surface of a byte order (rgbx nonzero: R, G, B,
+ * X): the control first when the order differs from the one the plane
+ * has, then the stride when it differs, then the surface, whose write
+ * arms them all for the next vertical blank.
  */
 static void
 i915_xd9_flip_arm(
 	struct i915_xd9_flip *flip,
 	uint32_t surf,
-	uint32_t stride)
+	uint32_t stride,
+	int rgbx)
 {
+	uint32_t control;
+
 	/* A stale completion would only end the next sleep early; it starts empty for this flip. */
 	drv_i915_reinit_completion(&flip->done);
 
-	/* Succeeded: the stride when it changes, and the surface that arms it. */
+	/* The firmware's control with the surface's byte order, when it changes. */
+	control = drv_i915_xd9_flip_plane_control(flip->firmware_control, rgbx);
+	if (control != flip->control) {
+		drv_i915_xd_io_write(&flip->io, I915_XD9_PLANE_CTL(flip->readout.pipe), control);
+		flip->control = control;
+		i915_xd9_flip_log_order(flip);
+	}
+
+	/* Succeeded: the stride when it changes, and the surface that arms them. */
 	drv_i915_xd9_plane_flip(&flip->io, flip->readout.pipe, surf, stride);
+}
+
+/*
+ * Logs, once each in the boot, the plane's byte order changed from the
+ * firmware's (for a frame scanned out in the other order) and given back
+ * to it.
+ */
+static void
+i915_xd9_flip_log_order(
+	struct i915_xd9_flip *flip)
+{
+	/* Given back to the firmware's control. */
+	if (flip->control == flip->firmware_control) {
+		if (flip->order_restored_logged)
+			return;
+		flip->order_restored_logged = 1;
+		kern_logf("i915: xd9-flip: PLANE_CTL 0x%08x: the plane's byte order is the firmware's again (logged once)\n", flip->control);
+		return;
+	}
+
+	/* Succeeded: changed from it. */
+	if (flip->order_changed_logged)
+		return;
+	flip->order_changed_logged = 1;
+	kern_logf("i915: xd9-flip: PLANE_CTL 0x%08x (firmware 0x%08x): the plane reads the frame as %s (logged once)\n",
+	    flip->control,
+	    flip->firmware_control,
+	    ((flip->control & I915_XD9_PLANE_CTL_RGBX) != 0U) ? "R, G, B, X" : "B, G, R, X");
 }
 
 /*
@@ -1064,7 +2267,7 @@ i915_xd9_flip_restore(
 		return 0;
 
 	/* The firmware's surface and stride, armed together. */
-	i915_xd9_flip_arm(flip, flip->readout.surf, flip->firmware_stride);
+	i915_xd9_flip_arm(flip, flip->readout.surf, flip->firmware_stride, flip->readout.rgbx);
 
 	/* Waits until the plane shows it. */
 	error = i915_xd9_flip_latch(flip, flip->readout.surf);
@@ -1123,23 +2326,38 @@ i915_xd9_flip_irq_disable(
 
 /*
  * Sums the copy and wait times and logs them: the first frame alone, then
- * every I915_XD9_FLIP_TIMING_FRAMES frames the means, in microseconds.
+ * every I915_XD9_FLIP_TIMING_FRAMES frames how many went zero-copy and
+ * how many were copied, the copies' mean time and the frames' mean wait,
+ * in microseconds.  A zero-copy frame (direct) copied nothing; its wait
+ * is the previous flip's latch and its own.
  */
 static void
 i915_xd9_flip_time(
 	struct i915_xd9_flip *flip,
+	int direct,
 	uint64_t gpu_ns,
 	uint64_t wait_ns,
 	uint32_t width,
 	uint32_t height)
 {
-	/* The first frame tells how long one copy takes. */
+	uint64_t gpu_us;
+	uint32_t copied;
+
+	/* The first frame tells how long one copy takes, or that none was made. */
 	if (flip->flips == 1U) {
-		kern_logf("i915: xd9-flip: frame 1 %ux%u gpu_copy_us=%llu flip-done irqs %llu\n",
-		    width,
-		    height,
-		    (unsigned long long)(gpu_ns / I915_XD9_FLIP_NS_PER_US),
-		    (unsigned long long)flip->irq_count);
+		if (direct) {
+			kern_logf("i915: xd9-flip: frame 1 %ux%u zero-copy latch_wait_us=%llu flip-done irqs %llu\n",
+			    width,
+			    height,
+			    (unsigned long long)(wait_ns / I915_XD9_FLIP_NS_PER_US),
+			    (unsigned long long)flip->irq_count);
+		} else {
+			kern_logf("i915: xd9-flip: frame 1 %ux%u gpu_copy_us=%llu flip-done irqs %llu\n",
+			    width,
+			    height,
+			    (unsigned long long)(gpu_ns / I915_XD9_FLIP_NS_PER_US),
+			    (unsigned long long)flip->irq_count);
+		}
 		return;
 	}
 
@@ -1147,20 +2365,31 @@ i915_xd9_flip_time(
 	flip->gpu_ns += gpu_ns;
 	flip->wait_ns += wait_ns;
 	flip->timed++;
+	if (direct)
+		flip->timed_direct++;
 
 	/* Not yet a whole period. */
 	if (flip->timed < I915_XD9_FLIP_TIMING_FRAMES)
 		return;
 
-	/* The period's means, and a new period. */
-	kern_logf("i915: xd9-flip: %llu flips, the last %u at gpu_copy_us=%llu latch_wait_us=%llu each, flip-done irqs %llu\n",
+	/* The copies' mean time, over the copied frames only. */
+	copied = flip->timed - flip->timed_direct;
+	gpu_us = 0U;
+	if (copied != 0U)
+		gpu_us = flip->gpu_ns / copied / I915_XD9_FLIP_NS_PER_US;
+
+	/* The period's counts and means, and a new period. */
+	kern_logf("i915: xd9-flip: %llu flips, the last %u (%u zero-copy, %u copied) at gpu_copy_us=%llu latch_wait_us=%llu each, flip-done irqs %llu\n",
 	    (unsigned long long)flip->flips,
 	    flip->timed,
-	    (unsigned long long)(flip->gpu_ns / flip->timed / I915_XD9_FLIP_NS_PER_US),
+	    flip->timed_direct,
+	    copied,
+	    (unsigned long long)gpu_us,
 	    (unsigned long long)(flip->wait_ns / flip->timed / I915_XD9_FLIP_NS_PER_US),
 	    (unsigned long long)flip->irq_count);
 	flip->gpu_ns = 0U;
 	flip->wait_ns = 0U;
 	flip->timed = 0U;
+	flip->timed_direct = 0U;
 }
 

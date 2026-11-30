@@ -160,7 +160,7 @@ static void i915_xd9_node_bump(struct i915_xd9_node *node);
 static int i915_xd9_node_index(uint32_t display_id, unsigned *index);
 static int i915_xd9_node_lease_index(struct i915_xd9_node *node, void *session, uint64_t lease, unsigned *index);
 static int i915_xd9_node_make_buffers(struct i915_xd9_node *node, struct i915_xd9_screen *screen, const struct i915_display_mode *mode);
-static void i915_xd9_node_free_buffers(struct i915_xd9_screen *screen);
+static void i915_xd9_node_free_buffers(struct i915_xd9_node *node, struct i915_xd9_screen *screen);
 static int i915_xd9_node_light(struct i915_xd9_node *node, unsigned index, uint32_t surf);
 static void i915_xd9_node_darken(struct i915_xd9_node *node, unsigned index);
 static void i915_xd9_node_end(struct i915_xd9_node *node, unsigned index);
@@ -317,6 +317,70 @@ drv_i915_xd9_node_stop(
 
 	/* Succeeded: no external display. */
 	node->started = 0;
+}
+
+/*
+ * Reports nonzero while the node can give the panel's cursor plane its
+ * part of the display buffer and its watermarks: it started and is not
+ * stopping.  Any context.
+ */
+int
+drv_i915_xd9_node_cursor_ready(void)
+{
+	struct i915_xd9_node *node;
+
+	/* The node, of the one device. */
+	node = &i915_xd9_node_state;
+
+	/* A node that is not running plans nothing. */
+	if (!node->started || node->stopping)
+		return 0;
+
+	/* Succeeded: the node plans the display buffer. */
+	return 1;
+}
+
+/*
+ * Gives the panel's cursor plane its part of the display buffer and its
+ * watermarks (xd9-outputs.c), once: the node's mutex, then the panel's
+ * lease mutex while the panel's pipe moves to its new plan.  The caller
+ * holds neither.  Returns 0, ENOTSUP when the node is not running, or
+ * the plan's error.
+ */
+int
+drv_i915_xd9_node_panel_cursor(
+	struct i915_device *device)
+{
+	struct i915_xd9_node *node;
+	struct i915_resident_display *rd;
+	int ready;
+	int error;
+
+	/* The node, of the one device, and the panel's lease. */
+	node = &i915_xd9_node_state;
+	rd = &device->display->rd;
+
+	/* A node that is not running has no plan. */
+	ready = drv_i915_xd9_node_cursor_ready();
+	if (!ready)
+		return ENOTSUP;
+
+	/* The plan with the cursor, the panel's flips held off meanwhile. */
+	drv_i915_present_lease_init(device->display);
+	mutex_lock(&node->mutex);
+	mutex_lock(&rd->mutex);
+
+	error = drv_i915_xd9_outputs_panel_cursor(&node->outputs);
+
+	mutex_unlock(&rd->mutex);
+	mutex_unlock(&node->mutex);
+
+	/* Reports a cursor its part cannot hold. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the cursor plane can be shown. */
+	return 0;
 }
 
 /* Reports how many external displays have a sink now. */
@@ -628,7 +692,7 @@ drv_i915_xd9_node_claim(
 		screen->sequence = 0U;
 		request->lease = screen->lease;
 	} else {
-		i915_xd9_node_free_buffers(screen);
+		i915_xd9_node_free_buffers(node, screen);
 	}
 
 	/* A mode set that failed (not a pipe, DPLL or buffer space that ran out) gives the external displays up. */
@@ -1140,7 +1204,9 @@ i915_xd9_node_lease_index(
 
 /*
  * Makes and pins the two buffers of a mode's extent, cleared to black and
- * made visible to the display engine.  Returns 0, or the scanout's error
+ * made visible to the display engine.  The pins take the panel's lease
+ * mutex, under which the panel's flips bind the frames they show in the
+ * same display window (xd9-flip.c).  Returns 0, or the scanout's error
  * (what was made is freed by the caller).
  */
 static int
@@ -1149,8 +1215,13 @@ i915_xd9_node_make_buffers(
 	struct i915_xd9_screen *screen,
 	const struct i915_display_mode *mode)
 {
+	struct i915_resident_display *rd;
 	unsigned index;
 	int error;
+
+	/* The panel's lease, whose mutex keeps the display window to one user at a time. */
+	rd = &node->device->display->rd;
+	drv_i915_present_lease_init(node->device->display);
 
 	/* Each buffer: its backing, its GGTT range, black. */
 	for (index = 0; index < 2U; index++) {
@@ -1158,7 +1229,14 @@ i915_xd9_node_make_buffers(
 		if (error != 0)
 			return error;
 		screen->made[index] = 1;
+
+		/* Its GGTT range in the display window. */
+		mutex_lock(&rd->mutex);
+
 		error = drv_i915_scanout_pin(&screen->buffer[index], "xd9 node");
+
+		mutex_unlock(&rd->mutex);
+
 		if (error != 0)
 			return error;
 		kern_memset(screen->buffer[index].cpu, 0, screen->buffer[index].size);
@@ -1171,20 +1249,31 @@ i915_xd9_node_make_buffers(
 	return 0;
 }
 
-/* Unpins and destroys the buffers made. */
+/* Unpins (under the panel's lease mutex, as the pins) and destroys the buffers made. */
 static void
 i915_xd9_node_free_buffers(
+	struct i915_xd9_node *node,
 	struct i915_xd9_screen *screen)
 {
+	struct i915_resident_display *rd;
 	unsigned index;
 	int error;
+
+	/* The panel's lease, whose mutex keeps the display window to one user at a time. */
+	rd = &node->device->display->rd;
+	drv_i915_present_lease_init(node->device->display);
 
 	/* Each buffer made: the GGTT range, then the backing. */
 	for (index = 0; index < 2U; index++) {
 		if (!screen->made[index])
 			continue;
 		if (screen->buffer[index].state >= I915_SCANOUT_PINNED) {
+			mutex_lock(&rd->mutex);
+
 			error = drv_i915_scanout_unpin(&screen->buffer[index]);
+
+			mutex_unlock(&rd->mutex);
+
 			if (error != 0) {
 				kern_logf("i915: xd9-node: XXX a buffer could not be unpinned: %d; it is kept\n", error);
 				screen->made[index] = 0;
@@ -1255,7 +1344,7 @@ i915_xd9_node_end(
 
 	/* The buffers no longer read, unmapped and freed; the lease free. */
 	i915_xd9_node_unmap(node, screen);
-	i915_xd9_node_free_buffers(screen);
+	i915_xd9_node_free_buffers(node, screen);
 	screen->owner = NULL;
 	screen->lease = 0U;
 	screen->armed = 0U;

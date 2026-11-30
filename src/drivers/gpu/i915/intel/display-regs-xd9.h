@@ -274,6 +274,43 @@
 #define I915_XD9_WM_LINETIME_MASK		0x1ffU
 
 /*
+ * A display 9 pipe's cursor plane: its control (the 64x64 ARGB mode with
+ * trickle feed off, as on every DDI platform, and neither the pipe's
+ * gamma nor its CSC, as the first plane the firmware lit), its position (each coordinate's magnitude in 12:0 with its sign
+ * above, y in the upper half), its frame buffer compression control (off),
+ * its base (whose write arms the others at the next vertical blank) and
+ * its part of the display buffer.
+ *
+ * Values referenced: Intel Kaby Lake PRM Volume 2c, Command Reference:
+ * Registers (CUR_CTL, CUR_POS, CUR_FBC_CTL, CUR_BASE, CUR_BUF_CFG); Linux
+ * v6.8.12 drivers/gpu/drm/i915/display/intel_cursor_regs.h (_CURACNTR,
+ * MCURSOR_MODE_64_ARGB_AX, MCURSOR_TRICKLE_FEED_DISABLE, _CURAPOS,
+ * CURSOR_POS_Y_SIGN, CURSOR_POS_X_SIGN, _CUR_FBC_CTL_A), intel_cursor.c
+ * (i9xx_cursor_ctl) and skl_watermark.c (_CUR_BUF_CFG_A).
+ */
+#define I915_XD9_CURCNTR(pipe)			(0x70080U + 0x1000U * (pipe))
+#define I915_XD9_CURPOS(pipe)			(0x70088U + 0x1000U * (pipe))
+#define I915_XD9_CUR_FBC_CTL(pipe)		(0x700a0U + 0x1000U * (pipe))
+#define I915_XD9_CUR_BUF_CFG(pipe)		(0x7017cU + 0x1000U * (pipe))
+#define I915_XD9_CURCNTR_64_ARGB		0x27U
+#define I915_XD9_CURCNTR_TRICKLE_OFF		(1U << 14)
+#define I915_XD9_CURPOS_X_SIGN			0x00008000U
+#define I915_XD9_CURPOS_Y_SIGN			0x80000000U
+#define I915_XD9_CURPOS_MAGNITUDE		0x00001fffU
+#define I915_XD9_CURPOS_Y_SHIFT			16U
+
+/*
+ * A display 9 pipe's first plane's and cursor's watermark levels (eight
+ * each, 4 apart), read for the log before the cursor's plan replaces the
+ * firmware's.
+ *
+ * Values referenced: Intel Kaby Lake PRM Volume 2c, Command Reference:
+ * Registers (PLANE_WM, CUR_WM).
+ */
+#define I915_XD9_PLANE_WM(pipe, level)		(0x70240U + 0x1000U * (pipe) + 4U * (level))
+#define I915_XD9_CUR_WM(pipe, level)		(0x70140U + 0x1000U * (pipe) + 4U * (level))
+
+/*
  * The south display's hotplug on the SPT, KBP, CNP and CMP PCHs: the live
  * state of DDIs B to D in SDEISR, their sense enables in PCH_PORT_HOTPLUG,
  * and the DDIs the board has in SFUSE_STRAP.

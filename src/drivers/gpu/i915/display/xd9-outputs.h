@@ -81,15 +81,18 @@ struct i915_xd9_ext {
 
 /*
  * The external outputs of one display: the registers, the platform's
- * row, the panel, the CD clock (kept as the firmware set it) and the
- * memory latencies, the DDIs the board has and those with a sink, the
- * last generation given, and each DDI.  Made by drv_i915_xd9_outputs_init()
- * and changed only through these functions, under the caller's lock.
+ * row, the panel (and whether its cursor plane is used, which every plan
+ * from then on keeps the cursor's watermarks for), the CD clock (kept as
+ * the firmware set it) and the memory latencies, the DDIs the board has
+ * and those with a sink, the last generation given, and each DDI.  Made by
+ * drv_i915_xd9_outputs_init() and changed only through these functions,
+ * under the caller's lock.
  */
 struct i915_xd9_outputs {
 	struct i915_xd_io *io;
 	const struct i915_xd_platform *platform;
 	struct i915_xd9_panel panel;
+	int panel_cursor;
 	uint32_t cdclk_khz;
 	uint16_t latency[I915_XD_WM_LEVELS];
 	unsigned present;
@@ -105,6 +108,8 @@ unsigned drv_i915_xd9_outputs_poll(struct i915_xd9_outputs *outputs);
 int drv_i915_xd9_outputs_light(struct i915_xd9_outputs *outputs, unsigned index, uint32_t surf, uint32_t stride_units, int rgbx);
 void drv_i915_xd9_outputs_darken(struct i915_xd9_outputs *outputs, unsigned index);
 void drv_i915_xd9_outputs_flip(struct i915_xd9_outputs *outputs, unsigned index, uint32_t surf);
+int drv_i915_xd9_outputs_panel_cursor(struct i915_xd9_outputs *outputs);
+const char *drv_i915_xd9_cursor_plan_unsafe(const struct i915_xd9_pipe_plan plans[I915_XD9_PIPES], unsigned pipe);
 uint32_t drv_i915_xd9_outputs_live(struct i915_xd9_outputs *outputs, unsigned index);
 uint32_t drv_i915_xd9_ext_refresh(const struct i915_xd9_ext *output);
 

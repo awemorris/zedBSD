@@ -114,10 +114,13 @@ struct i915_xd_ddb {
 
 /*
  * One display 9 pipe in a plan of the display buffer: what the plan takes
- * (whether the pipe is lit, its mode's width, total and pixel clock, and
- * its plane's width), and what it gives (whether the plan reached the
- * pipe, its share of the slice, the plane's and the cursor's parts, the
- * plane's levels and the line time in eighths of a microsecond).
+ * (whether the pipe is lit, its mode's width, total and pixel clock, its
+ * plane's width, and whether its cursor plane is used), and what it gives
+ * (whether the plan reached the pipe, its share of the slice, the plane's
+ * and the cursor's parts, the plane's levels, the levels of a 64-pixel
+ * cursor fitted to its part, and the line time in eighths of a
+ * microsecond).  The cursor's levels are written only for a pipe whose
+ * cursor plane is used; another pipe's cursor levels stay off.
  */
 struct i915_xd9_pipe_plan {
 	int active;
@@ -125,11 +128,13 @@ struct i915_xd9_pipe_plan {
 	uint32_t htotal;
 	uint32_t pixel_khz;
 	uint32_t plane_width;
+	int cursor_on;
 	int computed;
 	struct i915_xd_ddb pipe_ddb;
 	struct i915_xd_ddb plane_ddb;
 	struct i915_xd_ddb cursor_ddb;
 	struct i915_xd_plane_wm wm;
+	struct i915_xd_plane_wm cursor_wm;
 	uint32_t linetime;
 };
 

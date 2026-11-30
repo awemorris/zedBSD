@@ -54,6 +54,13 @@
 #define I915_XD_WM_CURSOR_CPP		4U
 
 /*
+ * The width of the cursor a display 9 pipe shows (the 64x64 ARGB mode of
+ * the cursor plane), whose levels the plan keeps for a pipe whose cursor
+ * plane is used.
+ */
+#define I915_XD9_WM_CURSOR_SHOWN_WIDTH	64U
+
+/*
  * How long a slice's power takes to follow its request; the tracker
  * service ratio of the memory bus clock against the CD clock.
  *
@@ -734,9 +741,10 @@ drv_i915_xd_wm_write_cursor(
 
 /*
  * Writes a display 9 pipe's first plane's eight levels, its transition
- * (unused, 0) and its ranges, the cursor's levels (it stays off) and its
- * range, and the line time.  A plan of zeroes frees the pipe.  The
- * planes' surface writes arm them.
+ * (unused, 0) and its ranges, the cursor's levels (off unless the plan
+ * uses the cursor plane), its transition (0) and its range, and the line
+ * time.  A plan of zeroes frees the pipe.  The planes' surface writes arm
+ * them.
  */
 void
 drv_i915_xd9_wm_write_pipe(
@@ -755,9 +763,16 @@ drv_i915_xd9_wm_write_pipe(
 	i915_xd_ddb_write(io, I915_XD_PLANE_BUF_CFG(pipe), &plan->plane_ddb);
 	drv_i915_xd_io_write(io, I915_XD9_PLANE_NV12_BUF_CFG(pipe), 0U);
 
-	/* The cursor's levels, off, and its range. */
-	for (index = 0U; index < I915_XD_WM_LEVELS; index++)
-		i915_xd_wm_write_level(io, I915_XD_CUR_WM(pipe, index), &off);
+	/* The cursor's levels, its own when the plan uses the cursor plane, else off. */
+	for (index = 0U; index < I915_XD_WM_LEVELS; index++) {
+		if (plan->cursor_on) {
+			i915_xd_wm_write_level(io, I915_XD_CUR_WM(pipe, index), &plan->cursor_wm.level[index]);
+		} else {
+			i915_xd_wm_write_level(io, I915_XD_CUR_WM(pipe, index), &off);
+		}
+	}
+
+	/* The cursor's transition, unused as the plane's, and its range. */
 	i915_xd_wm_write_level(io, I915_XD9_CUR_WM_TRANS(pipe), &off);
 	i915_xd_ddb_write(io, I915_XD_CUR_BUF_CFG(pipe), &plan->cursor_ddb);
 
@@ -1621,6 +1636,17 @@ i915_xd9_dbuf_plan_pipe(
 		return ENOSPC;
 	plan->cursor_ddb.start = (uint16_t)(plan->pipe_ddb.end - cursor_blocks);
 	plan->cursor_ddb.end = plan->pipe_ddb.end;
+
+	/*
+	 * The levels of the cursor the pipe shows, 64 pixels wide, each one
+	 * its part cannot hold turned off; the part itself was sized for the
+	 * widest cursor above.
+	 */
+	surface.width = I915_XD9_WM_CURSOR_SHOWN_WIDTH;
+	kern_memset(&plan->cursor_wm, 0, sizeof(plan->cursor_wm));
+	i915_xd_wm_params(&timing, &surface, &params);
+	i915_xd9_wm_levels(&timing, &params, plan->cursor_wm.level);
+	drv_i915_xd_wm_cursor_fit(&plan->cursor_wm, I915_XD_WM_LEVELS, &plan->cursor_ddb);
 
 	/* The deepest level at which both the cursor and the plane fit. */
 	plane_size = size - cursor_blocks;
