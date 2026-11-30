@@ -416,7 +416,11 @@ vmd_attach(
 		return 0;
 	}
 
-	/* Creates the root bus behind the VMD. */
+	/*
+	 * Creates the root bus behind the VMD.  Its functions keep the VMD's
+	 * DMA width: the bus is given no wider limit, as a wider DMA through
+	 * the VMD has not been checked.
+	 */
 	error = drv_pci_bus_create_root(host->segment, (uint8_t)host->domain.bus_start, &vmd_bus_ops, host, drv_pci_device_dma(device), &host->root);
 	if (error != 0) {
 		kern_logf("vmd: root bus cannot be created (%d)\n", error);

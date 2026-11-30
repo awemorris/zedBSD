@@ -4375,6 +4375,7 @@ uhci_attach(
 	controller->pci_state_saved = 1;
 	controller->hcd.name = "UHCI";
 	controller->hcd.ops = &uhci_ops;
+	/* No wider DMA is declared: UHCI's frame list, queue heads and descriptors hold 32-bit addresses. */
 	controller->hcd.dma = drv_pci_device_dma(device);
 	controller->hcd.root_port_count = 2;
 	controller->hcd.capabilities = DRV_USB_HCD_CAP_CONCURRENT_URBS;

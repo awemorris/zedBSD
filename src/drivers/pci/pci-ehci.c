@@ -5405,6 +5405,7 @@ ehci_attach(
 
 	controller->hcd.name = "EHCI";
 	controller->hcd.ops = &ehci_ops;
+	/* No wider DMA is declared: the driver gives the controller only 32-bit addresses (CTRLDSSEGMENT stays 0). */
 	controller->hcd.dma = drv_pci_device_dma(device);
 	controller->hcd.root_port_count = ports;
 	controller->hcd.capabilities = DRV_USB_HCD_CAP_CONCURRENT_URBS;
