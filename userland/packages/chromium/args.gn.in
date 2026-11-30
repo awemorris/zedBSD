@@ -44,6 +44,12 @@ angle_shared_libvulkan = false
 angle_enable_gl = false
 angle_enable_wgpu = false
 
+# Field trials: the experiments of Chromium's testing configuration (for its
+# own test bots) are not turned on, as in Chrome's releases and the other
+# systems' builds.  They would put features still in trial, some of them
+# not working on every network, into every session.
+disable_fieldtrial_testing_config = true
+
 # Services that zedBSD does not have.
 use_dbus = false
 use_udev = false
