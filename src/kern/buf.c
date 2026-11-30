@@ -94,6 +94,16 @@
 #define BUF_FLUSH_LEAVES	8U
 #define BUF_FLUSH_PASS_MAX	65536U
 
+/*
+ * How many lines one eviction for reclaim looks at, from the LRU tail,
+ * before it gives up.  The walk holds the cache lock with interrupts off,
+ * and a cache whose lines are all dirty or in use has none to give: a walk
+ * over all of them on every refused allocation keeps every processor on
+ * the lock.  The lines it passes go to the head, so the next eviction
+ * looks at the ones after them.
+ */
+#define BUF_EVICT_SCAN		256U
+
 /* The number of functions the flusher can call each interval. */
 #define BUF_FLUSHER_HOOKS	8U
 
@@ -3826,6 +3836,7 @@ evict_one(
 	struct buf *previous;
 	struct buf *last;
 	unsigned bucket;
+	unsigned scanned;
 	int taken;
 
 	candidate = NULL;
@@ -3835,9 +3846,12 @@ evict_one(
 	 * Walks the LRU from the tail for an unreferenced, idle buffer.  An
 	 * unranged walk moves the lines it cannot take because they are dirty
 	 * or being written to the head (evict_take_locked), and ends at the
-	 * line that was the head when it began.
+	 * line that was the head when it began; one for reclaim ends after
+	 * BUF_EVICT_SCAN lines too, while one that discards everything walks
+	 * them all.
 	 */
 	last = lru_head;
+	scanned = 0;
 	for (buffer = lru_tail; buffer != NULL; buffer = previous) {
 		previous = buffer->b_lru_prev;
 
@@ -3858,6 +3872,15 @@ evict_one(
 
 		/* The walk has seen every line that was on the list when it began. */
 		if (buffer == last)
+			break;
+
+		/* A ranged walk and one that discards everything see every line. */
+		scanned++;
+		if (range || (flags & BUF_INVALIDATE_DISCARD) != 0)
+			continue;
+
+		/* A walk for reclaim has looked at as many lines as it may. */
+		if (scanned >= BUF_EVICT_SCAN)
 			break;
 	}
 
