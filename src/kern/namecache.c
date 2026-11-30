@@ -12,10 +12,13 @@
  * inode, together with the parent's directory sequence at that time.  A
  * lookup that finds a stale sequence drops the entry instead of trusting
  * it.  Every entry holds references to both inodes, released outside the
- * cache lock.
+ * cache lock.  The entries are chained in buckets by directory and name, so
+ * that a lookup, an entry and a removal look at the entries of one bucket
+ * rather than at every entry.
  */
 
 #include "kern/namecache.h"
+#include <hal/hal.h>
 #include "kern/atomic.h"
 #include "kern/namei.h"
 #include "kern/lock.h"
@@ -34,6 +37,20 @@ struct namecache_entry {
 
 static struct namecache_entry entries[NAMECACHE_MAX]
 	__attribute__((section(".vfs_bss")));
+
+/*
+ * The chains of the entries by directory and name: as many buckets as
+ * entries, each head an entry's index plus one (0 for an empty bucket),
+ * each entry's next in entry_next.  free_slots holds the slots emptied
+ * since they were used, and fresh_slots counts the slots ever used, so that
+ * an entry finds a free slot without a walk.  All under namecache_lock.
+ */
+static unsigned bucket_head[NAMECACHE_MAX] __attribute__((section(".vfs_bss")));
+static unsigned entry_next[NAMECACHE_MAX] __attribute__((section(".vfs_bss")));
+static unsigned free_slots[NAMECACHE_MAX] __attribute__((section(".vfs_bss")));
+static unsigned free_count;
+static unsigned fresh_slots;
+
 static unsigned replacement;
 static struct spinlock namecache_lock = {
 	{ 0 }, LOCK_RANK_NAMECACHE, "namecache", 0, 0
@@ -41,6 +58,9 @@ static struct spinlock namecache_lock = {
 
 static int matches(const struct namecache_entry *entry, struct inode *parent, const struct componentname *name);
 static void detach(struct namecache_entry *entry, struct inode **parent, struct inode **child);
+static unsigned bucket_of(const struct inode *parent, const char *name, size_t length);
+static unsigned *link_of(unsigned slot);
+static unsigned take_slot(void);
 static void release_pair(struct inode *parent, struct inode *child);
 static void purge_matching(struct inode *inode, struct mount *mountp, int all);
 
@@ -59,6 +79,7 @@ namecache_lookup(
 	struct inode *old_parent;
 	struct inode *old_child;
 	unsigned i;
+	unsigned link;
 	unsigned long irq;
 
 	/* Rejects a missing operand or an impossible name length. */
@@ -74,9 +95,11 @@ namecache_lookup(
 		old_parent = NULL;
 		old_child = NULL;
 		irq = spin_lock_irqsave(&namecache_lock);
-		for (i = 0; i < NAMECACHE_MAX; i++) {
-			if (entries[i].parent == NULL ||
-			    !matches(&entries[i], parent, name))
+		for (link = bucket_head[bucket_of(parent, name->cn_nameptr, name->cn_namelen)];
+		     link != 0U;
+		     link = entry_next[i]) {
+			i = link - 1U;
+			if (!matches(&entries[i], parent, name))
 				continue;
 
 			/* Drops an entry whose directory changed since. */
@@ -122,11 +145,12 @@ namecache_enter(
 	struct inode *old_child;
 	unsigned i;
 	unsigned slot;
+	unsigned link;
+	unsigned bucket;
 	unsigned long irq;
 
 	old_parent = NULL;
 	old_child = NULL;
-	slot = NAMECACHE_MAX;
 
 	/* Rejects a missing operand or an impossible name length. */
 	if (parent == NULL ||
@@ -148,9 +172,12 @@ namecache_enter(
 		return EAGAIN;
 	}
 
-	/* Finds the matching entry or the first free slot. */
-	for (i = 0; i < NAMECACHE_MAX; i++) {
-		if (entries[i].parent != NULL && matches(&entries[i], parent, name)) {
+	/* Finds the matching entry in the name's bucket. */
+	for (link = bucket_head[bucket_of(parent, name->cn_nameptr, name->cn_namelen)];
+	     link != 0U;
+	     link = entry_next[i]) {
+		i = link - 1U;
+		if (matches(&entries[i], parent, name)) {
 			/* Keeps an entry that is already current. */
 			if (entries[i].child == child &&
 			    entries[i].parent_dirseq == observed_sequence) {
@@ -159,23 +186,20 @@ namecache_enter(
 				return 0;
 			}
 
-			/* Replaces a conflicting entry in place. */
+			/* Replaces a conflicting entry, whose slot it takes. */
 			detach(&entries[i], &old_parent, &old_child);
-			slot = i;
 			break;
 		}
-
-		if (slot == NAMECACHE_MAX && entries[i].parent == NULL)
-			slot = i;
 	}
 
-	/* Evicts round-robin when the cache is full. */
+	/* A free slot (a replaced entry's), or one evicted round-robin when the cache is full. */
+	slot = take_slot();
 	if (slot == NAMECACHE_MAX) {
-		slot = replacement++ % NAMECACHE_MAX;
-		detach(&entries[slot], &old_parent, &old_child);
+		detach(&entries[replacement++ % NAMECACHE_MAX], &old_parent, &old_child);
+		slot = take_slot();
 	}
 
-	/* Publishes the entry with the directory sequence it is valid for. */
+	/* Publishes the entry with the directory sequence it is valid for, in its name's bucket. */
 	entries[slot].parent = parent;
 	entries[slot].child = child;
 	/*
@@ -186,10 +210,13 @@ namecache_enter(
 	entries[slot].length = name->cn_namelen;
 	kern_memcpy(entries[slot].name, name->cn_nameptr, name->cn_namelen);
 	entries[slot].name[name->cn_namelen] = '\0';
+	bucket = bucket_of(parent, name->cn_nameptr, name->cn_namelen);
+	entry_next[slot] = bucket_head[bucket];
+	bucket_head[bucket] = slot + 1U;
 
 	spin_unlock_irqrestore(&namecache_lock, irq);
 
-	/* Releases the references of the evicted entry, if any. */
+	/* Releases the references of the replaced or evicted entry, if any. */
 	release_pair(old_parent, old_child);
 
 	/* Reports the recorded entry. */
@@ -260,6 +287,7 @@ namecache_remove(
 	struct inode *old_parent;
 	struct inode *old_child;
 	unsigned i;
+	unsigned link;
 	unsigned long irq;
 
 	/* Ignores a missing directory or name. */
@@ -271,9 +299,11 @@ namecache_remove(
 		old_parent = NULL;
 		old_child = NULL;
 		irq = spin_lock_irqsave(&namecache_lock);
-		for (i = 0; i < NAMECACHE_MAX; i++) {
-			if (entries[i].parent != NULL &&
-			    matches(&entries[i], parent, name)) {
+		for (link = bucket_head[bucket_of(parent, name->cn_nameptr, name->cn_namelen)];
+		     link != 0U;
+		     link = entry_next[i]) {
+			i = link - 1U;
+			if (matches(&entries[i], parent, name)) {
 				detach(&entries[i], &old_parent, &old_child);
 				break;
 			}
@@ -374,10 +404,77 @@ detach(
 	struct inode **parent,
 	struct inode **child)
 {
+	unsigned slot;
+	unsigned *link;
+
 	/* Transfers the references before clearing the slot. */
 	*parent = entry->parent;
 	*child = entry->child;
+
+	/* The slot leaves its bucket and becomes free. */
+	slot = (unsigned)(entry - entries);
+	link = link_of(slot);
+	*link = entry_next[slot];
+	entry_next[slot] = 0;
+	free_slots[free_count++] = slot;
 	kern_memset(entry, 0, sizeof(*entry));
+}
+
+/* Picks the bucket of a directory and a name. */
+static unsigned
+bucket_of(
+	const struct inode *parent,
+	const char *name,
+	size_t length)
+{
+	uint64_t hash;
+	size_t i;
+
+	/* Hashes the name's bytes (FNV-1a) and the directory's address together. */
+	hash = 14695981039346656037ULL ^ ((uint64_t)(uintptr_t)parent >> 4);
+	for (i = 0; i < length; i++) {
+		hash ^= (uint8_t)name[i];
+		hash *= 1099511628211ULL;
+	}
+	hash ^= hash >> 32;
+
+	/* Succeeded: the bucket. */
+	return (unsigned)(hash % NAMECACHE_MAX);
+}
+
+/* Finds the link that refers to a used slot in its bucket's chain; the caller holds the lock. */
+static unsigned *
+link_of(
+	unsigned slot)
+{
+	unsigned *link;
+
+	/* Walks the chain of the slot's name to the link that holds it. */
+	link = &bucket_head[bucket_of(entries[slot].parent, entries[slot].name, entries[slot].length)];
+	while (*link != slot + 1U) {
+		if (*link == 0U)
+			HAL_FATAL("name cache entry missing from its bucket");
+		link = &entry_next[*link - 1U];
+	}
+
+	/* Succeeded: the link. */
+	return link;
+}
+
+/* Takes a free slot (one emptied, or one never used), or reports NAMECACHE_MAX when every slot is used; the caller holds the lock. */
+static unsigned
+take_slot(void)
+{
+	/* An emptied slot first. */
+	if (free_count != 0U)
+		return free_slots[--free_count];
+
+	/* Then one never used. */
+	if (fresh_slots < NAMECACHE_MAX)
+		return fresh_slots++;
+
+	/* Every slot holds an entry. */
+	return NAMECACHE_MAX;
 }
 
 /* Releases the references that an entry held. */
