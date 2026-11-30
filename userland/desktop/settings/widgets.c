@@ -187,7 +187,7 @@ se_row_value(
 /*
  * Draws the mark in a square of a size in pixels at (x, y), as opaque
  * as asked (0..1): its seven layers (userland/desktop/artwork/mark.c), each
- * in its colour, as the file manager draws it (ws035-p109).
+ * in its colour of the glass look, as the file manager draws it.
  */
 void
 se_mark_draw(
@@ -198,27 +198,12 @@ se_mark_draw(
 	float opacity)
 {
 	/*
-	 * The bar pale, its shade deeper, the leaf clearer and its shade the
-	 * deep blue of the splash, the overlap deeper still, then the white
-	 * light along the edges and the sheen (colour, alpha).  The panes are
-	 * translucent, so what is behind shows through.
-	 */
-	static const uint32_t colours[KL_MARK_LAYERS][2] = {
-		{ 0xa9c3f6U, 175U },
-		{ 0x7fa2f0U, 90U },
-		{ 0xa3d8faU, 170U },
-		{ 0x3a86f5U, 170U },
-		{ 0x2f7cf3U, 200U },
-		{ 0xffffffU, 170U },
-		{ 0xffffffU, 60U }
-	};
-
-	/*
 	 * The layers at the size last drawn (zero before the first); a new size
 	 * renders them again.  They live for the program's life.
 	 */
 	static uint8_t layers[KL_MARK_LAYERS][WIDGETS_MARK_MAX * WIDGETS_MARK_MAX];
 	static unsigned layers_pixels;
+	uint32_t colour;
 	uint32_t alpha;
 	unsigned layer;
 
@@ -237,8 +222,9 @@ se_mark_draw(
 
 	/* Each layer in its colour, as opaque as asked. */
 	for (layer = 0; layer < KL_MARK_LAYERS; layer++) {
-		alpha = (uint32_t)((float)colours[layer][1] * opacity + 0.5f);
-		kl_canvas_mask(canvas, x, y, layers[layer], (int)pixels, (int)pixels, pixels, KL_RGBA(colours[layer][0], alpha));
+		colour = kl_mark_colour(KL_MARK_LOOK_GLASS, layer);
+		alpha = (uint32_t)((float)(colour >> 24) * opacity + 0.5f);
+		kl_canvas_mask(canvas, x, y, layers[layer], (int)pixels, (int)pixels, pixels, KL_RGBA(colour, alpha));
 	}
 }
 

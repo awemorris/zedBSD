@@ -10,6 +10,10 @@ at \- run commands at a later time
 .SH DESCRIPTION
 Read commands from standard input, or from \fIfile\fR, and queue them to run once at \fItime\fR. \fBcron\fR runs the job when it is due. The job is kept in \fB/var/spool/at\fR.
 .PP
+Only root may write \fB/var/spool/at\fR, so \fBat\fR is set-user-ID root. It runs with the rights of the calling user, and takes root's only to read \fB/etc/at.allow\fR and \fB/etc/at.deny\fR and to make, list or remove the caller's own jobs. A job is a file named \fItime\fB.\fIuid\fB.\fIpid\fB.\fIqueue\fR, owned by the caller with the mode 0600, and \fBcron\fR runs it as the user who owns it. The \fIfile\fR is opened with the caller's rights. A job of more than 1048576 bytes is refused.
+.PP
+When \fB/etc/at.allow\fR exists, only the users it names may use \fBat\fR; otherwise, when \fB/etc/at.deny\fR exists, everyone but the users it names may; when neither exists, only root may. Each file holds one user name a line. Root may whatever the files say, and sees and removes every job.
+.PP
 A \fItime\fR is \fBHH:MM\fR (today, or tomorrow if that time has passed), \fBnow\fR, or \fBnow + \fR\fIn\fR\fB minutes\fR or \fBnow + \fR\fIn\fR\fB hours\fR.
 .SH OPTIONS
 .TP
@@ -24,7 +28,13 @@ Remove jobs. Only the jobs of the calling user can be removed.
 .SH FILES
 .TP
 /var/spool/at/
-The queued jobs.
+The queued jobs, owned by root with the mode 0700.
+.TP
+/etc/at.allow
+The users who may use \fBat\fR, when it exists.
+.TP
+/etc/at.deny
+The users who may not, when \fB/etc/at.allow\fR does not exist.
 .SH EXIT STATUS
 0 on success, nonzero on an error.
 .SH EXAMPLES

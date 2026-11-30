@@ -274,8 +274,9 @@ draw_message(
 
 /*
  * Draws the mark in a square of a size at (x, y): its seven layers
- * (userland/desktop/artwork/mark.c), each in its colour, as the file
- * manager draws it.  The layers are rendered once for a size and kept.
+ * (userland/desktop/artwork/mark.c), each in its colour of the glass look,
+ * as the file manager draws it.  The layers are rendered once for a size
+ * and kept.
  */
 static void
 draw_mark(
@@ -284,21 +285,6 @@ draw_mark(
 	int y,
 	unsigned pixels)
 {
-	/*
-	 * The bar pale, its shade deeper, the leaf clearer and its shade the
-	 * deep blue of the splash, the overlap deeper still, then the white
-	 * light along the edges and the sheen (colour, alpha).
-	 */
-	static const uint32_t colours[KL_MARK_LAYERS][2] = {
-		{ 0xa9c3f6U, 175U },
-		{ 0x7fa2f0U, 90U },
-		{ 0xa3d8faU, 170U },
-		{ 0x3a86f5U, 170U },
-		{ 0x2f7cf3U, 200U },
-		{ 0xffffffU, 170U },
-		{ 0xffffffU, 60U }
-	};
-
 	/*
 	 * The layers at the size last drawn (zero before the first); a new size
 	 * renders them again.  They live for the program's life.
@@ -327,7 +313,7 @@ draw_mark(
 
 	/* Each layer in its colour. */
 	for (layer = 0; layer < KL_MARK_LAYERS; layer++)
-		iv_canvas_mask(canvas, x, y, layers[layer], (int)pixels, (int)pixels, (colours[layer][1] << 24) | colours[layer][0]);
+		iv_canvas_mask(canvas, x, y, layers[layer], (int)pixels, (int)pixels, kl_mark_colour(KL_MARK_LOOK_GLASS, layer));
 }
 
 /* Draws a line of text centred across the canvas. */

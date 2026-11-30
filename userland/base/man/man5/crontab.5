@@ -12,11 +12,43 @@ which copies the file it is given, or its standard input, in place of the
 old one, and it is read by
 .BR cron (8).
 .PP
+The directory belongs to root and has the mode 0700, so no other user can
+put a file in it.
+.BR crontab (1)
+is set-user-ID root to write there: it makes the crontab of the user who
+runs it, owned by that user with the mode 0600, and touches no other file
+of the directory.
+.BR cron (8)
+gives the directory that owner and mode each time it starts.
+.PP
+Whether a user may have a crontab at all is decided by
+.I /etc/cron.allow
+and
+.IR /etc/cron.deny ,
+files of user names, one a line.
+When
+.I cron.allow
+exists, only the users it names may use
+.BR crontab (1);
+otherwise, when
+.I cron.deny
+exists, everyone but the users it names may; when neither exists, only
+root may.
+Root may whatever the files say.
+The system comes with an empty
+.IR cron.deny ,
+which lets every user.
+.PP
 .BR cron (8)
 looks at the directory once a minute.
 Each file whose name is a decimal number is read, and each of its lines
 whose time fields match the present minute is run as the user of that
 number.
+A file is read only when it is a regular file with no other name, is owned
+by the user its name gives, and cannot be written by its group or by
+others; any other entry is skipped, and
+.BR cron (8)
+logs it once.
 The time is the local time of
 .BR cron (8).
 .PP
@@ -103,16 +135,33 @@ such a line has too few time fields to match and is not run.
 A line is read with a buffer of 2048 bytes;
 the part of a longer line beyond that is read as a line of its own.
 .BR crontab (1)
-refuses a line of more than 1022 bytes.
+refuses a line of more than 1022 bytes, and a crontab of more than
+262144 bytes.
 .PP
 .BR crontab (1)
 does not check the lines it copies, so a mistake shows only in that the
 line does not run.
 .SH FILES
 .TP
+.I /var/spool/cron/
+The crontabs, owned by root with the mode 0700.
+.TP
 .I /var/spool/cron/\fIuid\fP
 The crontab of the user whose ID is
-.IR uid .
+.IR uid ,
+owned by that user with the mode 0600.
+.TP
+.I /etc/cron.allow
+The users who may use
+.BR crontab (1),
+when it exists.
+.TP
+.I /etc/cron.deny
+The users who may not use
+.BR crontab (1),
+when
+.I cron.allow
+does not exist.
 .TP
 .I /var/spool/cron\-output/
 The output of the jobs.
@@ -131,9 +180,13 @@ Run a command at 3:15 every morning, and another on Mondays at 8:00:
 .BR cron (8),
 .BR at (1)
 .SH BUGS
-.BR cron (8)
-does not check who owns a file of the spool: it runs the file as the user
-whose number is its name.
+.I cron.allow
+and
+.I cron.deny
+are read by
+.BR crontab (1)
+alone: a crontab installed before its user was denied keeps running until
+root removes it.
 .PP
 A command that runs long delays the commands after it, and the minutes
 that pass while it runs are not looked at.

@@ -78,6 +78,23 @@ and writable, writes the code, and then makes it readable and executable with
 It may also keep the mapping writable and executable at once.
 There is no call that switches the write permission of a thread, as there is
 in macOS.
+.SS Instruction caches
+A program that writes code must make it visible to instruction fetch before it
+runs it.
+On x86_64 nothing is needed.
+On arm64 a program does it as on Linux: it cleans the data cache to the
+point of unification with
+.BR "dc cvau" ,
+then invalidates the instruction cache with
+.BR "ic ivau" ,
+both of which it may run itself, as it may read
+.B CTR_EL0
+for the line sizes.
+On riscv64 a program calls
+.BR __riscv_flush_icache (2),
+since
+.B fence.i
+reaches only the hart that runs it.
 .SS Programs
 .BR execve (2)
 refuses a program with a loadable segment that is both writable and
@@ -89,4 +106,5 @@ linkage table is the one exception.
 .SH SEE ALSO
 .BR mmap (2),
 .BR mprotect (2),
-.BR execve (2)
+.BR execve (2),
+.BR __riscv_flush_icache (2)

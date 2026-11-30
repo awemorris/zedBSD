@@ -11,7 +11,8 @@
  * Host test of which spool entries cron trusts (userland/base/cron/main.c):
  * a cron table or an at job is run only when it is a regular file reached
  * without a link, has one name, is writable by its owner alone, and is owned
- * by the user its name gives.  The daemon's own pass over each spool is run
+ * by the user its name gives.  It also checks that the daemon makes its
+ * spools private when it starts, and leaves a link in a spool's place alone.  The daemon's own pass over each spool is run
  * on directories made under BASE, and a job is seen to run by the output
  * file the daemon opens for it.  Run it as an ordinary user, not root.
  *
@@ -62,6 +63,7 @@ static void test_uid_names(void);
 static void test_cron_tables(void);
 static void test_cron_repeat(void);
 static void test_at_jobs(void);
+static void test_spool_prepare(void);
 
 /*
  * Runs every case.
@@ -98,6 +100,7 @@ main(
 	test_cron_tables();
 	test_cron_repeat();
 	test_at_jobs();
+	test_spool_prepare();
 
 	/* Reports the outcome. */
 	if (test_failures != 0) {
@@ -480,4 +483,40 @@ test_at_jobs(void)
 	expect(exists(path), "at-not-jobs", "a claimed job stays");
 	expect(exists(other), "at-not-jobs", "a name with a long queue stays");
 	expect(test_logged == 0, "at-not-jobs", "nothing was logged");
+}
+
+/* Checks that the spools are made private, and that a link in their place is not followed. */
+static void
+test_spool_prepare(void)
+{
+	char missing[600], link[600], target[600];
+	struct stat status;
+	int error;
+
+	case_begin("spool-prepare");
+
+	/* Closes a spool left open to everyone. */
+	(void)chmod(test_cron_spool, 01777);
+	spool_prepare(test_cron_spool);
+	error = stat(test_cron_spool, &status);
+	expect(error == 0 && (status.st_mode & 07777) == 0700, "spool-prepare", "a 1777 spool becomes 0700");
+	expect(error == 0 && status.st_uid == geteuid(), "spool-prepare", "the spool is the daemon's");
+	expect(test_logged == 0, "spool-prepare", "nothing was logged");
+
+	/* Makes a spool that is missing. */
+	snprintf(missing, sizeof(missing), "%s/spool-prepare/missing", test_base);
+	spool_prepare(missing);
+	error = stat(missing, &status);
+	expect(error == 0 && S_ISDIR(status.st_mode) && (status.st_mode & 07777) == 0700, "spool-prepare", "a missing spool is made 0700");
+
+	/* Leaves a link in the spool's place, and what it points at, alone. */
+	snprintf(target, sizeof(target), "%s/spool-prepare/elsewhere", test_base);
+	snprintf(link, sizeof(link), "%s/spool-prepare/link", test_base);
+	(void)mkdir(target, 0755);
+	(void)chmod(target, 0755);
+	(void)symlink(target, link);
+	spool_prepare(link);
+	error = stat(target, &status);
+	expect(error == 0 && (status.st_mode & 07777) == 0755, "spool-prepare", "a link's target keeps its mode");
+	expect(test_logged == 1, "spool-prepare", "the link is logged once");
 }

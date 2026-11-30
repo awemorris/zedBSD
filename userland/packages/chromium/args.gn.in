@@ -5,6 +5,7 @@
 target_os = "zedbsd"
 target_cpu = "x64"
 is_debug = false
+dcheck_always_on = false
 is_clang = true
 clang_use_chrome_plugins = false
 use_lld = true
@@ -24,6 +25,8 @@ ozone_platform_keiland = true
 ozone_platform_headless = true
 enable_vulkan = true
 use_xkbcommon = false
+proprietary_codecs = true
+ffmpeg_branding = "Chrome"
 
 # zedBSD has a Vulkan driver of its own: no software Vulkan.
 enable_swiftshader = false

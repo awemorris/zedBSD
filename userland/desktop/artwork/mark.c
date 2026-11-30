@@ -6,87 +6,145 @@
  */
 
 /*
- * The mark, as in zedbsd-boot-splash.png and
- * plan/ws035/kei-identity-design.md: a tall bar with rounded corners (the
- * lower left one wide) and a leaf, a lens leaning from the bar's foot to
- * the upper right, over it.  Each layer is a square of coverage (0..255)
- * sampled sixteen times a pixel; the programs tint them (the bar pale blue,
- * the leaf deeper, the shades deeper still where they are strong).
+ * The mark, as in zedbsd-boot-splash.png: a Baikamo flower (Ranunculus
+ * nipponicus var. submersus, the water crowfoot of clear spring streams)
+ * of frosted glass.  Five petals, each a fan with a notched tip, stand
+ * round a yellow heart, the first one straight up; they turn a little as
+ * they reach out, as the flower does in the current, and pale blue veins
+ * run from the heart through the gaps between them.
  *
- * The panes are frosted glass (ws035-p109): the part the two share is a
- * layer of its own, deepest towards the leaf's lower point, so the overlap
- * darkens as two sheets of tinted glass do; a soft band of light runs just
- * inside every edge; and a sheen falls over the upper part of the bar and
- * the tip of the leaf, as the light does on the splash's glass.
+ * Each layer is a square of coverage (0..255) sampled sixteen times a
+ * pixel; the programs tint them (kl_mark_colour).  The petals are white
+ * glass: a sky blue shade gathers towards the heart and along the outline,
+ * a soft band of light runs just inside the outline, and a sheen falls
+ * over the upper part of the flower.
  *
- * The mark is measured in units of its own height, centred in the square
- * with a small margin.
+ * The flower is measured in units of its reach (the tip of a petal is
+ * about 1 from the middle), centred in the square.  A petal is described
+ * in its own frame: how far along its axis from the middle and how far
+ * across it, either side.
  */
 
 #include "mark.h"
 
 #include <math.h>
 
-/* The mark's width in units of its height, and how much of the square its height fills. */
-#define MARK_WIDTH		1.00f
-#define MARK_FILL		0.94f
+/* How many petals the flower has, and half a turn in radians. */
+#define MARK_PETALS		5
+#define MARK_HALF_TURN		3.14159265f
 
-/* The bar: its right edge and its foot, and the radii of its corners (top left, top right, bottom left, bottom right). */
-#define MARK_BAR_RIGHT		0.47f
-#define MARK_BAR_FOOT		0.98f
-#define MARK_BAR_TOP_LEFT	0.10f
-#define MARK_BAR_TOP_RIGHT	0.14f
-#define MARK_BAR_BOTTOM_LEFT	0.24f
-#define MARK_BAR_BOTTOM_RIGHT	0.06f
+/* How much of the square's side one unit of the flower takes. */
+#define MARK_SCALE		0.47f
 
 /*
- * The leaf: the part two circles share.  The upper side is an arc that
- * rises steeply from the lower point and runs almost level to the tip; the
- * lower side a rounder arc along the foot and up the right to the tip.  The
- * circles were fitted to points of the two sides in the splash.
+ * How far a point turns as it reaches out (radians): by the square of its
+ * distance from the middle at first, the turn growing ever more slowly
+ * until it stops at MARK_SWIRL_REACH (squared), so that the petals' round
+ * ends keep their shape while their bases and the veins curve a little,
+ * the same way round.
  */
-#define MARK_LEAF_UPPER_X	0.769f
-#define MARK_LEAF_UPPER_Y	0.997f
-#define MARK_LEAF_UPPER_RADIUS	0.602f
-#define MARK_LEAF_LOWER_X	0.474f
-#define MARK_LEAF_LOWER_Y	0.488f
-#define MARK_LEAF_LOWER_RADIUS	0.538f
+#define MARK_SWIRL		0.80f
+#define MARK_SWIRL_REACH	0.50f
 
-/* The leaf's lower point and its tip, which its shade runs between. */
-#define MARK_LEAF_FROM_X	0.17f
-#define MARK_LEAF_FROM_Y	0.97f
-#define MARK_LEAF_TO_X		0.97f
-#define MARK_LEAF_TO_Y		0.42f
+/*
+ * A petal's round end: a circle on its axis, its place along the axis and
+ * its radius (its far side is the petal's tip, at 1).
+ */
+#define MARK_ROUND_ALONG	0.64f
+#define MARK_ROUND_RADIUS	0.36f
 
-/* How far in from an edge its light reaches, in units of the mark's height. */
-#define MARK_RIM_WIDTH		0.045f
+/*
+ * The notch in the tip: a circle on the axis just past the tip, cut out of
+ * the petal; its place along the axis and its radius.
+ */
+#define MARK_NOTCH_ALONG	1.08f
+#define MARK_NOTCH_RADIUS	0.18f
 
-/* How far down the bar its sheen reaches, in units of the mark's height. */
-#define MARK_SHEEN_DEPTH	0.62f
+/*
+ * How far from the notch's corners they are rounded: where the depths
+ * under the round end and outside the notch differ by less than this,
+ * the outline is eased from one to the other.
+ */
+#define MARK_NOTCH_EASE		0.08f
+
+/*
+ * The petal's base, a fan from near the middle out to the round end: where
+ * it starts, how wide it is there either side of the axis, how fast it
+ * widens, where it ends, and the cosine of its sides' slant (the distance
+ * to a side is the width left times it).  Its sides are tangent to the
+ * round end's circle and end where they touch it, so the petal's sides
+ * run on without a corner.
+ */
+#define MARK_FAN_FROM		0.13f
+#define MARK_FAN_WIDTH		0.07f
+#define MARK_FAN_SLOPE		0.7415f
+#define MARK_FAN_TO		0.4256f
+#define MARK_FAN_COSINE		0.8033f
+
+/* The heart's radius. */
+#define MARK_HEART_RADIUS	0.25f
+
+/* Where a vein starts and ends along its gap, and its half width at the start (it thins to nothing). */
+#define MARK_VEIN_FROM		0.07f
+#define MARK_VEIN_TO		0.66f
+#define MARK_VEIN_WIDTH		0.019f
+
+/* The smallest mark, in pixels a side, whose veins are drawn. */
+#define MARK_VEIN_PIXELS	64U
+
+/*
+ * How far in from a petal's outline the depths are measured truly; deeper
+ * than this only being inside matters.  It holds the outline's shade and
+ * the rim's light.
+ */
+#define MARK_EDGE_BAND		0.14f
+
+/*
+ * How far in from the outline its shade reaches, at least: in a small
+ * mark it reaches a pixel in (but no farther than the band), so that the
+ * flower's outline still reads.
+ */
+#define MARK_OUTLINE_WIDTH	0.03f
+
+/* How far along a petal its shade from the heart reaches. */
+#define MARK_SHADE_REACH	0.85f
+
+/* Where the light inside the outline is strongest, and how far either side of that it fades out. */
+#define MARK_RIM_AT		0.045f
+#define MARK_RIM_WIDTH		0.03f
+
+/* Where the sheen starts at the top of the flower and how far down it fades out. */
+#define MARK_SHEEN_TOP		-1.02f
+#define MARK_SHEEN_DEPTH	1.15f
+
+/* The square of the distance from the middle past which nothing of the flower lies. */
+#define MARK_REACH_SQUARED	1.1f
 
 /* How many samples a pixel has along each side. */
 #define MARK_SAMPLES		4
 
 /*
- * The leaf as the part two circles share: the circle of its upper side and
- * that of its lower side, their centres and radii.
+ * What the flower is drawn with, worked out once a raster: the axis of
+ * each petal and of each gap between two petals, as unit vectors (x
+ * right, y down), and how far in from the outline its shade reaches at
+ * this size.
  */
-struct mark_leaf {
-	float centre_a[2];
-	float centre_b[2];
-	float radius_a;
-	float radius_b;
+struct mark_frame {
+	float petal[MARK_PETALS][2];
+	float gap[MARK_PETALS][2];
+	float outline;
 };
 
-static void mark_leaf_circles(struct mark_leaf *leaf);
-static float mark_bar_depth(float u, float v);
-static float mark_corner_depth(float u, float v, float cx, float cy, float radius);
+static void mark_frame_init(struct mark_frame *frame, float unit);
+static void mark_unswirl(float x, float y, float *out_x, float *out_y);
+static void mark_nearest(const float axes[MARK_PETALS][2], float x, float y, float *along, float *across);
 static float mark_circle_depth(float dx, float dy, float radius);
-static float mark_leaf_depth(const struct mark_leaf *leaf, float u, float v);
-static float mark_leaf_along(float u, float v);
+static float mark_circle_clearance(float dx, float dy, float radius);
+static float mark_petal_depth(float along, float across);
+static float mark_vein(const struct mark_frame *frame, float x, float y);
+static float mark_shade(const struct mark_frame *frame, float along, float depth);
 static float mark_rim(float depth);
-static float mark_sheen(float bar, float leaf_depth, float u, float v);
-static float mark_sample(const struct mark_leaf *leaf, unsigned layer, float u, float v);
+static float mark_sample(const struct mark_frame *frame, unsigned layer, float x, float y);
 
 /*
  * Renders one layer of the mark into a square of coverage pixels a side
@@ -99,139 +157,153 @@ kl_mark_raster(
 	uint8_t *coverage,
 	size_t stride)
 {
-	struct mark_leaf leaf;
-	float scale;
-	float left;
-	float top;
-	float u;
-	float v;
+	struct mark_frame frame;
+	float unit;
+	float middle;
+	float x;
+	float y;
 	float sum;
-	unsigned x;
-	unsigned y;
+	unsigned column;
+	unsigned row;
 	unsigned sx;
 	unsigned sy;
 
-	/* The mark's unit and where it starts in the square. */
-	mark_leaf_circles(&leaf);
-	scale = (float)pixels * MARK_FILL;
-	left = ((float)pixels - MARK_WIDTH * scale) / 2.0f;
-	top = ((float)pixels - scale) / 2.0f;
+	/* A small mark has no veins: they would only blur it. */
+	if (layer == KL_MARK_VEIN && pixels < MARK_VEIN_PIXELS) {
+		for (row = 0; row < pixels; row++) {
+			for (column = 0; column < pixels; column++)
+				coverage[(size_t)row * stride + column] = 0U;
+		}
+		return;
+	}
+
+	/* The flower's unit in pixels, the middle of the square and the frame at this size. */
+	unit = (float)pixels * MARK_SCALE;
+	middle = (float)pixels / 2.0f;
+	mark_frame_init(&frame, unit);
 
 	/* Each pixel: the layer's weight summed over its samples. */
-	for (y = 0; y < pixels; y++) {
-		for (x = 0; x < pixels; x++) {
+	for (row = 0; row < pixels; row++) {
+		for (column = 0; column < pixels; column++) {
 			sum = 0.0f;
 			for (sy = 0; sy < MARK_SAMPLES; sy++) {
 				for (sx = 0; sx < MARK_SAMPLES; sx++) {
-					u = ((float)x + ((float)sx + 0.5f) / MARK_SAMPLES - left) / scale;
-					v = ((float)y + ((float)sy + 0.5f) / MARK_SAMPLES - top) / scale;
-					sum += mark_sample(&leaf, layer, u, v);
+					x = ((float)column + ((float)sx + 0.5f) / MARK_SAMPLES - middle) / unit;
+					y = ((float)row + ((float)sy + 0.5f) / MARK_SAMPLES - middle) / unit;
+					sum += mark_sample(&frame, layer, x, y);
 				}
 			}
 
 			/* The pixel's coverage. */
-			coverage[(size_t)y * stride + x] = (uint8_t)(sum * 255.0f / (MARK_SAMPLES * MARK_SAMPLES) + 0.5f);
+			coverage[(size_t)row * stride + column] = (uint8_t)(sum * 255.0f / (MARK_SAMPLES * MARK_SAMPLES) + 0.5f);
 		}
 	}
 }
 
-/* Fills in the two circles whose shared part is the leaf. */
+/* Works out the axes of the petals and of the gaps between them, and the outline's width at a unit in pixels. */
 static void
-mark_leaf_circles(
-	struct mark_leaf *leaf)
+mark_frame_init(
+	struct mark_frame *frame,
+	float unit)
 {
-	/* The upper side's circle. */
-	leaf->centre_a[0] = MARK_LEAF_UPPER_X;
-	leaf->centre_a[1] = MARK_LEAF_UPPER_Y;
-	leaf->radius_a = MARK_LEAF_UPPER_RADIUS;
+	float angle;
+	unsigned petal;
 
-	/* The lower side's circle. */
-	leaf->centre_b[0] = MARK_LEAF_LOWER_X;
-	leaf->centre_b[1] = MARK_LEAF_LOWER_Y;
-	leaf->radius_b = MARK_LEAF_LOWER_RADIUS;
+	/* The first petal points straight up; the others follow round, a fifth of a turn apart, each gap half way. */
+	for (petal = 0; petal < MARK_PETALS; petal++) {
+		angle = 2.0f * MARK_HALF_TURN * (float)petal / MARK_PETALS;
+		frame->petal[petal][0] = sinf(angle);
+		frame->petal[petal][1] = -cosf(angle);
+		angle += MARK_HALF_TURN / MARK_PETALS;
+		frame->gap[petal][0] = sinf(angle);
+		frame->gap[petal][1] = -cosf(angle);
+	}
+
+	/* The outline's shade: its width, or a pixel where that is wider, within the band. */
+	frame->outline = MARK_OUTLINE_WIDTH;
+	if (1.0f / unit > frame->outline)
+		frame->outline = 1.0f / unit;
+	if (frame->outline > MARK_EDGE_BAND)
+		frame->outline = MARK_EDGE_BAND;
 }
 
 /*
- * Reports how far a point is inside the bar with its four rounded corners:
- * the distance to its nearest edge, negative outside.
+ * Turns a point back by the swirl at its distance, so that the straight
+ * petals and veins measured from it come out curved.  The turn is small
+ * (at most a fifth of a radian), so a few terms of the series give its
+ * sine and cosine; the C library's are slow for the mark's many samples.
  */
-static float
-mark_bar_depth(
-	float u,
-	float v)
+static void
+mark_unswirl(
+	float x,
+	float y,
+	float *out_x,
+	float *out_y)
 {
-	float depth;
-	float corner;
+	float reach;
+	float turn;
+	float square;
+	float sine;
+	float cosine;
 
-	/* The nearest of the four straight edges. */
-	depth = u;
-	if (MARK_BAR_RIGHT - u < depth)
-		depth = MARK_BAR_RIGHT - u;
-	if (v < depth)
-		depth = v;
-	if (MARK_BAR_FOOT - v < depth)
-		depth = MARK_BAR_FOOT - v;
+	/* The turn at the point's distance, which stops growing at the swirl's reach. */
+	reach = x * x + y * y;
+	if (reach > MARK_SWIRL_REACH)
+		reach = MARK_SWIRL_REACH;
+	turn = MARK_SWIRL * (reach - reach * reach / (2.0f * MARK_SWIRL_REACH));
 
-	/* Outside the box, the straight edges tell. */
-	if (depth < 0.0f)
-		return depth;
+	/* Its sine and cosine. */
+	square = turn * turn;
+	sine = turn - turn * square / 6.0f;
+	cosine = 1.0f - square / 2.0f + square * square / 24.0f;
 
-	/* In a corner's square the rounding is the edge. */
-	corner = depth;
-	if (u < MARK_BAR_TOP_LEFT && v < MARK_BAR_TOP_LEFT) {
-		/* The top left corner. */
-		corner = mark_corner_depth(u, v, MARK_BAR_TOP_LEFT, MARK_BAR_TOP_LEFT, MARK_BAR_TOP_LEFT);
-	} else if (u > MARK_BAR_RIGHT - MARK_BAR_TOP_RIGHT && v < MARK_BAR_TOP_RIGHT) {
-		/* The top right corner. */
-		corner = mark_corner_depth(u, v, MARK_BAR_RIGHT - MARK_BAR_TOP_RIGHT, MARK_BAR_TOP_RIGHT, MARK_BAR_TOP_RIGHT);
-	} else if (u < MARK_BAR_BOTTOM_LEFT && v > MARK_BAR_FOOT - MARK_BAR_BOTTOM_LEFT) {
-		/* The wide bottom left corner. */
-		corner = mark_corner_depth(u, v, MARK_BAR_BOTTOM_LEFT, MARK_BAR_FOOT - MARK_BAR_BOTTOM_LEFT, MARK_BAR_BOTTOM_LEFT);
-	} else if (u > MARK_BAR_RIGHT - MARK_BAR_BOTTOM_RIGHT && v > MARK_BAR_FOOT - MARK_BAR_BOTTOM_RIGHT) {
-		/* The bottom right corner. */
-		corner = mark_corner_depth(u, v, MARK_BAR_RIGHT - MARK_BAR_BOTTOM_RIGHT, MARK_BAR_FOOT - MARK_BAR_BOTTOM_RIGHT, MARK_BAR_BOTTOM_RIGHT);
-	}
-
-	/* The nearer of the rounding and the straight edges. */
-	if (corner < depth)
-		depth = corner;
-
-	/* Reports the depth in the bar. */
-	return depth;
+	/* The point turned back. */
+	*out_x = x * cosine + y * sine;
+	*out_y = y * cosine - x * sine;
 }
 
-/* Reports how far a point is inside a corner's circle, negative outside. */
-static float
-mark_corner_depth(
-	float u,
-	float v,
-	float cx,
-	float cy,
-	float radius)
+/*
+ * Measures a point in the frame of the nearest of five axes (a petal's or
+ * a gap's): how far along it and how far across it, either side.
+ */
+static void
+mark_nearest(
+	const float axes[MARK_PETALS][2],
+	float x,
+	float y,
+	float *along,
+	float *across)
 {
-	float dx;
-	float dy;
-	float depth;
+	float best;
+	float projection;
+	unsigned nearest;
+	unsigned axis;
 
-	/* The depth under the rounding, from the offset to the corner's centre. */
-	dx = u - cx;
-	dy = v - cy;
-	depth = mark_circle_depth(dx, dy, radius);
+	/* Finds the axis the point lies furthest along, which is the nearest one. */
+	nearest = 0;
+	best = x * axes[0][0] + y * axes[0][1];
+	for (axis = 1; axis < MARK_PETALS; axis++) {
+		projection = x * axes[axis][0] + y * axes[axis][1];
+		if (projection > best) {
+			best = projection;
+			nearest = axis;
+		}
+	}
 
-	/* Reports the depth under the rounding. */
-	return depth;
+	/* The point in that axis's frame; across is the same either side. */
+	*along = best;
+	*across = fabsf(x * axes[nearest][1] - y * axes[nearest][0]);
 }
 
 /*
  * Reports how far a point at an offset from a circle's centre is inside
  * the circle, negative outside, as far as the layers need it.
  *
- * The layers read a depth only for its sign and, within MARK_RIM_WIDTH of
- * the edge, for the edge's light.  Outside the circle the depth reported is
- * -1, and deeper in than the rim's band it is the radius (at least the true
- * depth's band); only a point in the band takes the square root, which is
- * slow in the C library (ws035-p129: the compositor spent 1.4 s of its start
- * on the mark's square roots).
+ * The layers read a depth only for its sign and, within MARK_EDGE_BAND of
+ * the edge, for the outline's shade and the rim's light.  Outside the
+ * circle the depth reported is -1, and deeper in than the band it is the
+ * radius (at least the true depth); only a point in the band takes the
+ * square root, which is slow in the C library for the mark's many samples.
  */
 static float
 mark_circle_depth(
@@ -248,8 +320,8 @@ mark_circle_depth(
 	if (squared >= radius * radius)
 		return -1.0f;
 
-	/* Deeper than the rim's band only that matters. */
-	inner = radius - MARK_RIM_WIDTH;
+	/* Deeper than the band only that matters. */
+	inner = radius - MARK_EDGE_BAND;
 	if (inner > 0.0f && squared < inner * inner)
 		return radius;
 
@@ -261,176 +333,259 @@ mark_circle_depth(
 }
 
 /*
- * Reports how far a point is inside the leaf, the part its two circles
- * share: the lesser of its depths in the two, negative outside.
+ * Reports how far a point at an offset from a circle's centre is outside
+ * the circle, negative inside, as far as the layers need it: farther out
+ * than MARK_EDGE_BAND it is the band (at most the true distance), so that
+ * only a point near the circle takes the square root.
  */
 static float
-mark_leaf_depth(
-	const struct mark_leaf *leaf,
-	float u,
-	float v)
+mark_circle_clearance(
+	float dx,
+	float dy,
+	float radius)
 {
-	float dx;
-	float dy;
-	float depth_a;
-	float depth_b;
+	float squared;
+	float outer;
+	float distance;
 
-	/* The depth in the upper side's circle. */
-	dx = u - leaf->centre_a[0];
-	dy = v - leaf->centre_a[1];
-	depth_a = mark_circle_depth(dx, dy, leaf->radius_a);
+	/* Inside the circle only the sign matters. */
+	squared = dx * dx + dy * dy;
+	if (squared <= radius * radius)
+		return -1.0f;
 
-	/* The depth in the lower side's circle. */
-	dx = u - leaf->centre_b[0];
-	dy = v - leaf->centre_b[1];
-	depth_b = mark_circle_depth(dx, dy, leaf->radius_b);
+	/* Farther out than the band only that matters. */
+	outer = radius + MARK_EDGE_BAND;
+	if (squared > outer * outer)
+		return MARK_EDGE_BAND;
 
-	/* The lower side's circle is the shallower one here. */
-	if (depth_b < depth_a)
-		return depth_b;
+	/* In the band, the true distance. */
+	distance = sqrtf(squared);
 
-	/* Reports the depth in the upper side's circle, the shallower one. */
-	return depth_a;
-}
-
-/* Reports how far along the leaf a point is, from its lower point (0) to its tip (1). */
-static float
-mark_leaf_along(
-	float u,
-	float v)
-{
-	float dx;
-	float dy;
-	float along;
-
-	/* The point's share of the way from the lower point to the tip. */
-	dx = MARK_LEAF_TO_X - MARK_LEAF_FROM_X;
-	dy = MARK_LEAF_TO_Y - MARK_LEAF_FROM_Y;
-	along = ((u - MARK_LEAF_FROM_X) * dx + (v - MARK_LEAF_FROM_Y) * dy) / (dx * dx + dy * dy);
-
-	/* Points past either end count as the end. */
-	if (along < 0.0f)
-		along = 0.0f;
-	if (along > 1.0f)
-		along = 1.0f;
-
-	/* Reports the share. */
-	return along;
+	/* Reports the distance out from the edge. */
+	return distance - radius;
 }
 
 /*
- * Reports how strong the light along an edge is at a depth inside a pane:
- * full at the edge, gone at the rim's width.
+ * Reports how far a point in a petal's frame is inside the petal, negative
+ * outside: the deeper it is in the round end or the fan, but no deeper
+ * than it is outside the notch, which is the depth under the petal's
+ * outline.
+ */
+static float
+mark_petal_depth(
+	float along,
+	float across)
+{
+	float depth;
+	float part;
+	float width;
+	float ease;
+
+	/* The round end. */
+	depth = mark_circle_depth(along - MARK_ROUND_ALONG, across, MARK_ROUND_RADIUS);
+
+	/* The fan, between its start and the round end: the nearer of its side and its start. */
+	if (along >= MARK_FAN_FROM && along <= MARK_FAN_TO) {
+		width = MARK_FAN_WIDTH + (along - MARK_FAN_FROM) * MARK_FAN_SLOPE;
+		part = (width - across) * MARK_FAN_COSINE;
+		if (along - MARK_FAN_FROM < part)
+			part = along - MARK_FAN_FROM;
+		if (part > depth)
+			depth = part;
+	}
+
+	/*
+	 * The notch cut out of the tip: the lesser of the two depths, eased
+	 * where they are close, so that the notch's corners are round.
+	 */
+	part = mark_circle_clearance(along - MARK_NOTCH_ALONG, across, MARK_NOTCH_RADIUS);
+	ease = MARK_NOTCH_EASE - fabsf(depth - part);
+	if (part < depth)
+		depth = part;
+
+	/* Where the two are close the corner is eased round. */
+	if (ease > 0.0f)
+		depth -= ease * ease / (4.0f * MARK_NOTCH_EASE);
+
+	/* Reports the depth under the outline. */
+	return depth;
+}
+
+/*
+ * Reports how much of a vein covers a point, turned back by the swirl:
+ * full within the vein's width of the nearest gap's axis, which thins to
+ * nothing towards the vein's outer end.
+ */
+static float
+mark_vein(
+	const struct mark_frame *frame,
+	float x,
+	float y)
+{
+	float along;
+	float across;
+	float share;
+	float width;
+
+	/* The point in the frame of the nearest gap. */
+	mark_nearest(frame->gap, x, y, &along, &across);
+
+	/* Before the vein starts or past its end there is none. */
+	if (along < MARK_VEIN_FROM || along > MARK_VEIN_TO)
+		return 0.0f;
+
+	/* The width at this point: even at first, thinning fast near the end. */
+	share = (along - MARK_VEIN_FROM) / (MARK_VEIN_TO - MARK_VEIN_FROM);
+	width = MARK_VEIN_WIDTH * (1.0f - share * share * share);
+
+	/* Within the width the vein covers the point. */
+	if (across < width)
+		return 1.0f;
+
+	/* Outside it the point is clear. */
+	return 0.0f;
+}
+
+/*
+ * Reports the petals' shade at a point, from how far along its petal and
+ * how deep in it the point is: gathering towards the heart, and dark along
+ * the outline so that the flower reads on a light ground.
+ */
+static float
+mark_shade(
+	const struct mark_frame *frame,
+	float along,
+	float depth)
+{
+	float weight;
+	float outline;
+
+	/* Outside the petals there is none. */
+	if (depth < 0.0f)
+		return 0.0f;
+
+	/* Towards the heart, deepening the nearer it is. */
+	weight = 1.0f - along / MARK_SHADE_REACH;
+	if (weight < 0.0f)
+		weight = 0.0f;
+	weight = weight * weight;
+
+	/* Along the outline, strongest at the edge. */
+	outline = 0.0f;
+	if (depth < frame->outline)
+		outline = 1.0f - depth / frame->outline;
+
+	/* The outline's shade where it is the stronger. */
+	if (outline > weight)
+		weight = outline;
+
+	/* Reports the shade. */
+	return weight;
+}
+
+/*
+ * Reports how strong the light inside a petal's outline is at a depth: a
+ * soft band a little inside the outline, so that the outline's shade
+ * still shows at the very edge.
  */
 static float
 mark_rim(
 	float depth)
 {
+	float distance;
 	float fade;
 
-	/* Outside the pane, or past the band, there is none. */
-	if (depth < 0.0f || depth > MARK_RIM_WIDTH)
+	/* Outside the petal there is none. */
+	if (depth < 0.0f)
 		return 0.0f;
 
-	/* The light falls off softly from the edge inwards. */
-	fade = 1.0f - depth / MARK_RIM_WIDTH;
+	/* How far the depth is from where the light is strongest. */
+	distance = depth - MARK_RIM_AT;
+	if (distance < 0.0f)
+		distance = -distance;
+
+	/* Past the band's width there is none. */
+	if (distance > MARK_RIM_WIDTH)
+		return 0.0f;
+
+	/* The light falls off softly either side. */
+	fade = 1.0f - distance / MARK_RIM_WIDTH;
 
 	/* Reports the strength. */
 	return fade * fade;
 }
 
-/*
- * Reports the sheen at a point, from the depths in the two panes: over the
- * bar's upper part, fading downwards, and over the leaf towards its tip.
- */
-static float
-mark_sheen(
-	float bar,
-	float leaf_depth,
-	float u,
-	float v)
-{
-	float light;
-	float along;
-	float tip;
-
-	/* The bar's upper part. */
-	light = 0.0f;
-	if (bar >= 0.0f && v < MARK_SHEEN_DEPTH) {
-		light = 1.0f - v / MARK_SHEEN_DEPTH;
-		light = light * light;
-	}
-
-	/* The leaf towards its tip, where the splash's glass is palest. */
-	if (leaf_depth >= 0.0f) {
-		along = mark_leaf_along(u, v);
-		tip = along * along * 0.8f;
-		if (tip > light)
-			light = tip;
-	}
-
-	/* Reports the stronger of the two. */
-	return light;
-}
-
 /* Reports how much a layer weighs at one sample point (0 outside its shape). */
 static float
 mark_sample(
-	const struct mark_leaf *leaf,
+	const struct mark_frame *frame,
 	unsigned layer,
-	float u,
-	float v)
+	float x,
+	float y)
 {
-	float bar;
-	float leaf_depth;
+	float turned_x;
+	float turned_y;
 	float along;
-	float light;
-	float other;
+	float across;
+	float depth;
+	float squared;
+	float weight;
+	int in_heart;
 
-	/* How deep the point is in each pane. */
-	bar = mark_bar_depth(u, v);
-	leaf_depth = mark_leaf_depth(leaf, u, v);
+	/* Beyond the flower's reach nothing is drawn. */
+	squared = x * x + y * y;
+	if (squared > MARK_REACH_SQUARED)
+		return 0.0f;
+
+	/* The point turned back by the swirl, and how deep it is in the nearest petal. */
+	mark_unswirl(x, y, &turned_x, &turned_y);
+	mark_nearest(frame->petal, turned_x, turned_y, &along, &across);
+	depth = mark_petal_depth(along, across);
+
+	/* Whether the point is in the heart. */
+	in_heart = 0;
+	if (squared < MARK_HEART_RADIUS * MARK_HEART_RADIUS)
+		in_heart = 1;
 
 	/* Weighs the point by the layer it is sampled for. */
 	switch (layer) {
-	case KL_MARK_BAR:
-		/* The bar is even. */
-		if (bar < 0.0f)
+	case KL_MARK_PETAL:
+		/* The petals are even. */
+		if (depth < 0.0f)
 			return 0.0f;
 		return 1.0f;
-	case KL_MARK_BAR_SHADE:
-		/* The bar's shade deepens towards its foot. */
-		if (bar < 0.0f)
-			return 0.0f;
-		return v / MARK_BAR_FOOT;
-	case KL_MARK_LEAF:
-		/* The leaf is even. */
-		if (leaf_depth < 0.0f)
+	case KL_MARK_PETAL_SHADE:
+		/* The shade towards the heart and along the outline. */
+		weight = mark_shade(frame, along, depth);
+		return weight;
+	case KL_MARK_HEART:
+		/* The heart is even. */
+		if (!in_heart)
 			return 0.0f;
 		return 1.0f;
-	case KL_MARK_LEAF_SHADE:
-		/* The leaf's shade gathers towards its lower point. */
-		if (leaf_depth < 0.0f)
+	case KL_MARK_HEART_SHADE:
+		/* The heart's shade is faint in the middle and warm at its edge. */
+		if (!in_heart)
 			return 0.0f;
-		along = 1.0f - mark_leaf_along(u, v);
-		return along * along;
-	case KL_MARK_OVERLAP:
-		/* Where both panes lie, deepest towards the leaf's lower point. */
-		if (bar < 0.0f || leaf_depth < 0.0f)
-			return 0.0f;
-		along = mark_leaf_along(u, v);
-		return 0.55f + 0.45f * (1.0f - along);
+		return 0.1f + 0.9f * squared / (MARK_HEART_RADIUS * MARK_HEART_RADIUS);
+	case KL_MARK_VEIN:
+		/* The veins through the gaps, from inside the heart. */
+		weight = mark_vein(frame, turned_x, turned_y);
+		return weight;
 	case KL_MARK_RIM:
-		/* The brighter of the two panes' edge lights. */
-		light = mark_rim(bar);
-		other = mark_rim(leaf_depth);
-		if (other > light)
-			light = other;
-		return light;
+		/* The light just inside the petals' outline, not over the heart. */
+		if (in_heart)
+			return 0.0f;
+		weight = mark_rim(depth);
+		return weight;
 	case KL_MARK_SHEEN:
-		/* The light over the upper part of the glass. */
-		light = mark_sheen(bar, leaf_depth, u, v);
-		return light;
+		/* The light over the upper part of the flower, fading downwards. */
+		if (depth < 0.0f && !in_heart)
+			return 0.0f;
+		weight = 1.0f - (y - MARK_SHEEN_TOP) / MARK_SHEEN_DEPTH;
+		if (weight < 0.0f)
+			return 0.0f;
+		return weight * weight;
 	default:
 		break;
 	}

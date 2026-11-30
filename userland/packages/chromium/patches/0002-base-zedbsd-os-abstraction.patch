@@ -164,6 +164,23 @@
  
  #include <algorithm>
  #include <atomic>
+@@ -94,6 +96,16 @@
+   }
+ #endif
+ 
++#if defined(__ZEDBSD__)
++  // zedBSD never maps memory writable and executable at once, except a
++  // just-in-time compiler's memory asked for with MAP_JIT (as on macOS);
++  // V8's code space is then kept as on Linux, writable and executable.
++  if (accessibility.permissions ==
++      PageAccessibilityConfiguration::kInaccessibleWillJitLater) {
++    map_flags |= MAP_JIT;
++  }
++#endif
++
+   void* ret = mmap(reinterpret_cast<void*>(hint), length, access_flag,
+                    map_flags, fd, 0);
+   if (ret == MAP_FAILED) {
 --- a/base/allocator/partition_allocator/src/partition_alloc/partition_alloc_base/rand_util_posix.cc
 +++ b/base/allocator/partition_allocator/src/partition_alloc/partition_alloc_base/rand_util_posix.cc
 @@ -18,7 +18,9 @@
@@ -488,6 +505,42 @@
    }
  
    if (flags & FLAG_APPEND && flags & FLAG_READ) {
+--- a/base/files/file_util_posix.cc
++++ b/base/files/file_util_posix.cc
+@@ -1528,8 +1528,11 @@
+   if (fcntl(file->GetPlatformFile(), F_PREALLOCATE, &params) != -1) {
+     return true;
+   }
+-  DPLOG(ERROR) << "F_PREALLOCATE";
+-#endif
++#elif BUILDFLAG(IS_ZEDBSD)
++  // Shared memory temp files live on tmpfs (/dev/shm or /tmp); ftruncate
++  // extends the file without needing per-block pread/pwrite realization.
++  return true;
++#else
+ 
+   // Manually realize the extended file by writing bytes to it at intervals.
+   blksize_t block_size = 512;  // Start with something safe.
+@@ -1559,6 +1562,7 @@
+   }
+ 
+   return true;
++#endif
+ }
+ 
+ bool AppendToFile(const FilePath& filename, span<const uint8_t> data) {
+@@ -1684,7 +1688,10 @@
+ #if !BUILDFLAG(IS_ANDROID)
+ // This is implemented in file_util_android.cc for that platform.
+ bool GetShmemTempDir(bool executable, FilePath* path) {
+-#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_AIX)
++#if BUILDFLAG(IS_ZEDBSD)
++  *path = FilePath("/dev/shm");
++  return true;
++#elif BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_AIX)
+   bool disable_dev_shm = false;
+ #if !BUILDFLAG(IS_CHROMEOS)
+   disable_dev_shm = CommandLine::ForCurrentProcess()->HasSwitch(
 --- a/base/memory/platform_shared_memory_region.h
 +++ b/base/memory/platform_shared_memory_region.h
 @@ -104,7 +104,7 @@
@@ -674,11 +727,14 @@
                     std::memory_order_relaxed);
  }
  
-@@ -299,14 +325,15 @@
+@@ -299,14 +325,18 @@
  }
  
  void MessagePumpEpoll::ScheduleWork() {
 +#if BUILDFLAG(IS_ZEDBSD)
++  if (wake_pending_.exchange(true, std::memory_order_acq_rel)) {
++    return;
++  }
 +  const uint8_t value = 1;
 +  ssize_t n = HANDLE_EINTR(write(wake_pipe_write_.get(), &value, sizeof(value)));
 +  DPCHECK(n == sizeof(value) || errno == EAGAIN);
@@ -695,7 +751,7 @@
  }
  
  void MessagePumpEpoll::ScheduleDelayedWork(
-@@ -320,9 +347,11 @@
+@@ -320,9 +350,11 @@
    DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
    DCHECK(!entry.stopped);
    const uint32_t events = entry.ComputeActiveEvents();
@@ -707,7 +763,7 @@
    entry.registered_events = events;
  
    DCHECK(FindPollEntry(entry.fd) == pollfds_.end());
-@@ -360,9 +389,11 @@
+@@ -360,9 +392,11 @@
        // Persistent events don't need to be modified if no bits are changing.
        return;
      }
@@ -719,7 +775,7 @@
      entry.registered_events = events;
  
      auto poll_entry = FindPollEntry(entry.fd);
-@@ -378,8 +409,10 @@
+@@ -378,8 +412,10 @@
  void MessagePumpEpoll::StopEpollEvent(EpollEventEntry& entry) {
    DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
    if (!entry.stopped) {
@@ -730,7 +786,20 @@
      entry.stopped = true;
      entry.registered_events = 0;
      RemovePollEntry(entry.fd);
-@@ -440,8 +473,12 @@
+@@ -431,7 +467,12 @@
+   // Used in the "epoll" code path.
+   epoll_event epoll_events[16];
+   // Used in the "poll" code path.
++#if BUILDFLAG(IS_ZEDBSD)
++  reusable_poll_events_.clear();
++  std::vector<epoll_event>& poll_events = reusable_poll_events_;
++#else
+   std::vector<epoll_event> poll_events;
++#endif
+   // Will refer to `events` or `events_vector` depending on which
+   // code path is taken.
+   span<epoll_event> ready_events;
+@@ -440,8 +481,12 @@
    // to iterate through the list of watched fds. This value is pretty arbitrary,
    // the internet suggests that under 1000 fds that epoll isn't noticeably
    // faster than poll but this isn't easy to empirically measure.
@@ -743,7 +812,7 @@
  
    if (use_poll) {
      if (!GetEventsPoll(epoll_timeout, &poll_events)) {
-@@ -449,6 +486,9 @@
+@@ -449,6 +494,9 @@
      }
      ready_events = span(poll_events).first(poll_events.size());
    } else {
@@ -753,7 +822,7 @@
      const int epoll_result = epoll_wait(epoll_.get(), epoll_events,
                                          std::size(epoll_events), epoll_timeout);
      if (epoll_result < 0) {
-@@ -461,6 +501,7 @@
+@@ -461,6 +509,7 @@
  
      ready_events =
          span(epoll_events).first(base::checked_cast<size_t>(epoll_result));
@@ -761,13 +830,16 @@
    }
  
    if (!ready_events.empty()) {
-@@ -660,9 +701,14 @@
+@@ -660,9 +709,17 @@
  void MessagePumpEpoll::HandleWakeUp() {
    DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
    BeginNativeWorkBatch();
 +#if BUILDFLAG(IS_ZEDBSD)
++  wake_pending_.store(false, std::memory_order_release);
 +  uint8_t buf[64];
-+  while (HANDLE_EINTR(read(wake_event_.get(), buf, sizeof(buf))) > 0) {}
++  ssize_t n;
++  while ((n = HANDLE_EINTR(read(wake_event_.get(), buf, sizeof(buf)))) ==
++         sizeof(buf)) {}
 +#else
    uint64_t value;
    ssize_t n = HANDLE_EINTR(read(wake_event_.get(), &value, sizeof(value)));
@@ -811,12 +883,14 @@
  
  #include <cstdint>
  #include <map>
-@@ -235,6 +260,9 @@
+@@ -235,6 +260,11 @@
  
    // An eventfd object used to wake the pump's thread when scheduling new work.
    ScopedFD wake_event_;
 +#if BUILDFLAG(IS_ZEDBSD)
 +  ScopedFD wake_pipe_write_;
++  std::atomic<bool> wake_pending_{false};
++  std::vector<epoll_event> reusable_poll_events_;
 +#endif
  
    // Tracks when we should next record periodic metrics.
@@ -1334,6 +1408,37 @@
    if (PriorityInheritanceAvailable()) {
  #pragma clang diagnostic push  // Can be removed once our min-sdk is >= 28.
  #pragma clang diagnostic ignored "-Wunguarded-availability"
+--- a/base/synchronization/waitable_event_posix.cc
++++ b/base/synchronization/waitable_event_posix.cc
+@@ -104,6 +104,20 @@
+   SyncWaiter() : cv_(&lock_) {}
+ 
+   bool Fire(WaitableEvent* signaling_event) override {
++#if BUILDFLAG(IS_ZEDBSD)
++    lock_.Acquire();
++    if (fired_) {
++      lock_.Release();
++      return false;
++    }
++    fired_ = true;
++    signaling_event_ = signaling_event;
++    lock_.Release();
++    // Safe on zedBSD because TimedWaitImpl/WaitMany re-acquire kernel_->lock_
++    // before destroying SyncWaiter; avoids pthread_cond_signal under lock.
++    cv_.Broadcast();
++    return true;
++#else
+     base::AutoLock locked(lock_);
+ 
+     if (fired_) {
+@@ -120,6 +134,7 @@
+     // SyncWaiter object is destroyed when it goes out of scope.
+ 
+     return true;
++#endif
+   }
+ 
+   WaitableEvent* signaling_event() const { return signaling_event_; }
 --- a/base/system/sys_info_posix.cc
 +++ b/base/system/sys_info_posix.cc
 @@ -110,7 +110,7 @@

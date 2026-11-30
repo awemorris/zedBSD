@@ -122,7 +122,7 @@ $$(BUILD)/packages/$(notdir $(patsubst %/,%,$(1)))/.stamp: $$(_PKG_SRCS_$(1)) us
 	@mkdir -p $$(dir $$@) && touch $$@
 
 .PHONY: $(1) $(patsubst %/,%,$(1))
-$(1) $(patsubst %/,%,$(1)):
+$(1) $(patsubst %/,%,$(1)): $$(BUILD)/packages/$(notdir $(patsubst %/,%,$(1)))/.stamp
 	@case "$(1)" in \
 		userland/packages/*) \
 			$$(MAKE) -C $(1) $$(SUBMAKE_CONFIG) $$(EXTERNAL_SUBMAKE_CONFIG) ;; \

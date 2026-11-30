@@ -46,6 +46,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
+#include <sys/cachectl.h>
 #include <sys/mman.h>
 #include <sys/mount.h>
 #include <sys/resource.h>
@@ -1536,6 +1537,30 @@ mincore(
 	/* Returns the computed result. */
 	return function_result;
 }
+
+#if defined(__riscv)
+
+/*
+ * Makes the instructions written in [start, end) visible to instruction
+ * fetch on every hart (Linux's function of the same name).
+ */
+int
+__riscv_flush_icache(
+	void *start,
+	void *end,
+	unsigned long flags)
+{
+	int function_result;
+
+	/* Computes the function result. */
+	function_result = (int)call(KERN_SYS_riscv_flush_icache,
+	    (uintptr_t)start, (uintptr_t)end, (uintptr_t)flags, 0, 0, 0);
+
+	/* Returns the computed result. */
+	return function_result;
+}
+
+#endif
 
 /*
  * Implements the brk operation.
