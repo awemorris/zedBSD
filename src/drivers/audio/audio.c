@@ -7,6 +7,28 @@
 
 /*
  * Audio registration, the /dev/dspN ring and the /dev/mixerN volume node.
+ *
+ * The sound subsystem has four layers.  A driver programs the hardware,
+ * lists the formats it takes and runs the DMA ring.  This framework
+ * publishes /dev/dspN and /dev/mixerN and moves the samples: zero-copy,
+ * by mapping the DMA ring, when the hardware allows it, and otherwise by
+ * copying in read() and write().  The sound server audiod is the program
+ * that opens the nodes.  Its clients, the libpulse interface and Keiland,
+ * speak to audiod, not to the kernel.
+ *
+ * The kernel exposes exactly the formats the driver lists and refuses any
+ * other.  It converts no format, channel count or rate, mixes nothing and
+ * scales nothing, not even for hardware without a volume control.
+ *
+ * audiod does all conversion and mixing, and the software volume where
+ * the device has none.  It shows its clients the device's native formats.
+ * Whatever the device supports, it also accepts S16LE stereo at 44.1 kHz
+ * for output, and it provides S16LE stereo and S16LE mono at 44.1 kHz for
+ * input.
+ *
+ * Hot-plug is reported through the system's events: a /dev/dspN coming
+ * and going posts ADD and REMOVE of the class KERN_SYSTEM_EVENT_AUDIO on
+ * /dev/system, so nothing needs to scan /dev.
  */
 
 #include <drivers/audio/audio.h>
