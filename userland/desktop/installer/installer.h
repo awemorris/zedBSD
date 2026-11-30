@@ -325,6 +325,15 @@ struct inst_app {
 	/* A frame is due, something moves, the window changed size, closed or was asked to quit. */
 	int dirty;
 	int moving;
+
+	/* The main-button presses held (a drag draws every motion), and the whole seconds S9's clock showed. */
+	unsigned buttons_held;
+	uint64_t clock_second;
+
+	/* The frames shown, and those and the time when the log last told how many. */
+	uint64_t frames;
+	uint64_t frames_logged;
+	uint64_t frames_logged_us;
 	int resized;
 	int closed;
 	int quit;

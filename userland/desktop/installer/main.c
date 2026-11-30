@@ -43,6 +43,12 @@
 #define MAIN_FRAME_MS		16
 #define MAIN_IDLE_MS		1000
 
+/* The wait while S9's clock only counts the seconds, in milliseconds. */
+#define MAIN_CLOCK_MS		250
+
+/* How often the log tells how many frames were shown, in microseconds. */
+#define MAIN_FRAMES_LOG_US	5000000ULL
+
 /* How many times a stale swapchain is remade for one frame. */
 #define MAIN_STALE_LIMIT	8U
 
@@ -57,6 +63,8 @@ static int main_loop(struct inst_app *app);
 static void main_event(struct inst_app *app, const struct kl_window_event *event);
 static void main_key(struct inst_app *app, uint32_t code, unsigned modifiers);
 static int main_frame(struct inst_app *app);
+static int main_clock_due(const struct inst_app *app);
+static void main_frames_log(struct inst_app *app, uint64_t now);
 static int main_resize(struct inst_app *app);
 static int main_canvas_make(struct inst_app *app);
 static void main_logical_size(struct inst_app *app);
@@ -361,7 +369,9 @@ main_loop(
 	for (;;) {
 		/* Waits for the compositor or the helper, or a frame's time while something moves. */
 		timeout = MAIN_IDLE_MS;
-		if (app->moving || app->screen == INST_S9)
+		if (app->screen == INST_S9)
+			timeout = MAIN_CLOCK_MS;
+		if (app->moving)
 			timeout = MAIN_FRAME_MS;
 		if (app->dirty)
 			timeout = 0;
@@ -411,8 +421,8 @@ main_loop(
 				return -1;
 		}
 
-		/* A frame when something changed or moves (S9's time and bar always move). */
-		if (app->dirty || app->moving || app->screen == INST_S9) {
+		/* A frame when something changed or moves, or S9's clock counted another second. */
+		if (app->dirty || app->moving || main_clock_due(app)) {
 			status = main_frame(app);
 			if (status != 0)
 				return -1;
@@ -426,8 +436,26 @@ main_event(
 	struct inst_app *app,
 	const struct kl_window_event *event)
 {
-	/* Any input may change the screen. */
-	app->dirty = 1;
+	struct kl_rect parts[KL_FRAME_PARTS_MAX];
+	unsigned count;
+	int need;
+
+	/*
+	 * Any input may change the screen, but a motion of the pointer or its
+	 * leaving only when it lights another widget or while a button is held
+	 * (a frame for every motion keeps the compositor busy copying the whole
+	 * window, which flickers the cursor where it has no plane of its own).
+	 */
+	if (event->kind != KL_WINDOW_MOTION && event->kind != KL_WINDOW_LEAVE)
+		app->dirty = 1;
+
+	/* The presses held: a drag's motions change what the window shows. */
+	if (event->kind == KL_WINDOW_BUTTON) {
+		if (event->pressed)
+			app->buttons_held++;
+		else if (app->buttons_held != 0U)
+			app->buttons_held--;
+	}
 
 	/* What it is. */
 	switch (event->kind) {
@@ -447,6 +475,14 @@ main_event(
 		break;
 	case KL_WINDOW_CLOSE:
 		app->closed = 1;
+		break;
+	case KL_WINDOW_MOTION:
+	case KL_WINDOW_LEAVE:
+		/* The widgets know whether the lit one changed; a drag draws every motion. */
+		(void)kl_ui_window_input(app->ui, event);
+		need = kl_ui_take_frame(app->ui, parts, KL_FRAME_PARTS_MAX, &count);
+		if (need != KL_FRAME_NONE || app->buttons_held != 0U)
+			app->dirty = 1;
 		break;
 	default:
 		(void)kl_ui_window_input(app->ui, event);
@@ -505,6 +541,7 @@ main_frame(
 		kl_ui_begin(app->ui, now);
 		inst_draw(app, now);
 		app->moving = kl_ui_end(app->ui, now);
+		app->clock_second = (now - app->started_us) / 1000000U;
 		kl_ui_window_text(app->ui, app->window);
 
 		/* The keys no widget took. */
@@ -521,8 +558,10 @@ main_frame(
 
 		/* The frame shown. */
 		status = kl_window_present(app->window, app->pixels, (size_t)app->width);
-		if (status == 0)
+		if (status == 0) {
+			main_frames_log(app, now);
 			return 0;
+		}
 
 		/*
 		 * A stale swapchain is remade at the window's size; so is one that
@@ -539,6 +578,50 @@ main_frame(
 	/* The swapchain stayed out of date. */
 	fprintf(stderr, "INSTALLER FAILED operation=stale-swapchain\n");
 	return -1;
+}
+
+/* Tells whether S9's clock shows another whole second than the frame drawn last. */
+static int
+main_clock_due(
+	const struct inst_app *app)
+{
+	uint64_t second;
+
+	/* Only the progress shows the time. */
+	if (app->screen != INST_S9)
+		return 0;
+
+	/* The seconds as the screen counts them. */
+	second = (kl_clock_us() - app->started_us) / 1000000U;
+	return second != app->clock_second;
+}
+
+/*
+ * Counts a frame shown and, once every few seconds while frames are
+ * shown, logs how many came since the last line: the redraw rate.
+ */
+static void
+main_frames_log(
+	struct inst_app *app,
+	uint64_t now)
+{
+	/* One more frame. */
+	app->frames++;
+
+	/* The first frame starts the interval. */
+	if (app->frames_logged_us == 0U) {
+		app->frames_logged_us = now;
+		return;
+	}
+
+	/* Not yet the interval's end. */
+	if (now - app->frames_logged_us < MAIN_FRAMES_LOG_US)
+		return;
+
+	/* The frames of the interval, and all. */
+	inst_log("FRAMES n=%llu total=%llu screen=%s", (unsigned long long)(app->frames - app->frames_logged), (unsigned long long)app->frames, inst_screen_word(app->screen));
+	app->frames_logged = app->frames;
+	app->frames_logged_us = now;
 }
 
 /* Remakes the presenter at the window's size, with a canvas to match; nonzero when it cannot. */
