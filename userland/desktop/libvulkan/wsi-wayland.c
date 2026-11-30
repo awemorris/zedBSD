@@ -1071,6 +1071,7 @@ wayland_dispatch(
 	struct pollfd descriptor;
 	VkBool32 lost;
 	int status;
+	int poll_error;
 	int flushed;
 
 	/* Drains this queue before preparing a read, as required by reader coordination. */
@@ -1103,15 +1104,16 @@ wayland_dispatch(
 	descriptor.events = POLLIN;
 	descriptor.revents = 0;
 	status = poll(&descriptor, 1U, 0);
+	poll_error = errno;
 	if (status > 0 && (descriptor.revents & POLLIN) != 0) {
 		/* Reading consumes the preparation and queues events for each object's owner. */
 		status = wl_display_read_events(surface->display);
 		if (status < 0)
 			return VK_ERROR_SURFACE_LOST_KHR;
 	} else {
-		/* Cancellation releases the preparation even when poll was interrupted. */
+		/* Cancellation releases the preparation even when poll was interrupted (poll's error taken before it). */
 		wl_display_cancel_read(surface->display);
-		if (status < 0 && errno != EINTR)
+		if (status < 0 && poll_error != EINTR)
 			return VK_ERROR_SURFACE_LOST_KHR;
 
 		/* A disconnected or invalid socket cannot make future native progress. */
@@ -1167,6 +1169,7 @@ wayland_sleep(
 	unsigned char tokens[16];
 	VkBool32 lost;
 	int status;
+	int poll_error;
 
 	/* Runs the queue's waiting callbacks until a read can be prepared on it. */
 	pthread_mutex_lock(&surface->mutex);
@@ -1196,6 +1199,7 @@ wayland_sleep(
 	descriptors[1].fd = surface->progress_pipe[0];
 	descriptors[1].events = POLLIN;
 	status = poll(descriptors, 2U, milliseconds);
+	poll_error = errno;
 	while (read(surface->progress_pipe[0], tokens, sizeof(tokens)) > 0)
 		continue;
 	descriptor = descriptors[0];
@@ -1204,8 +1208,13 @@ wayland_sleep(
 		if (status < 0)
 			return VK_ERROR_SURFACE_LOST_KHR;
 	} else {
+		/*
+		 * A signal that ends the sleep early is no loss: poll's own error
+		 * decides, taken before the drain of the wake pipe (whose last
+		 * read fails with EAGAIN) and the cancellation can change errno.
+		 */
 		wl_display_cancel_read(surface->display);
-		if (status < 0 && errno != EINTR)
+		if (status < 0 && poll_error != EINTR)
 			return VK_ERROR_SURFACE_LOST_KHR;
 		if ((descriptor.revents & (POLLERR | POLLHUP | POLLNVAL)) != 0)
 			return VK_ERROR_SURFACE_LOST_KHR;
