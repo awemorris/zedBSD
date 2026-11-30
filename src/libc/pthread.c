@@ -10,6 +10,7 @@
  */
 
 #include "syscall.h"
+#include "src/libc/heap.h"
 #include <uapi/syscall.h>
 #include <uapi/usync.h>
 #include <uapi/thread.h>
@@ -586,6 +587,9 @@ pthread_exit(
 		free(tcb->environment_value);
 		tcb->environment_value = NULL;
 	}
+
+	/* Gives the thread's cached small heap blocks back before it goes. */
+	__libc_heap_thread_exit();
 
 	/* Handles the tcb availability. */
 	if (tcb != NULL && tcb->detached)
