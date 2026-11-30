@@ -25,6 +25,7 @@
 
 #include "vk-batch.h"
 #include "vk-gfx.h"
+#include "vk-heap.h"
 
 struct i915_gem_object;
 struct i915_gfx_kernels;
@@ -145,9 +146,10 @@ struct i915_gfx_op_space {
 	uint8_t *slot;
 	uint64_t slot_va;
 
-	/* The instruction window. */
+	/* The instruction window, and where its kernels start in it. */
 	uint8_t *window;
 	uint64_t window_va;
+	struct i915_gfx_kernel_layout kernels;
 
 	/* The batch the commands are appended to. */
 	struct i915_gfx_batch *batch;

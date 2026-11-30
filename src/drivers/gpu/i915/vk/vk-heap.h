@@ -34,14 +34,18 @@
  *
  * The kernel object is a row of instruction windows, each the instruction
  * heap of the operations that run one set of kernels: the vertex kernel at
- * 0, the geometry kernel at 16 KiB, the pixel kernel at 32 KiB, and
- * threads that only end themselves everywhere else.  A pipeline's kernels,
- * and the rectangle kernels, are placed in a window once and found there by
- * every later operation.
+ * 0, the geometry kernel after it and the pixel kernel after that, each at
+ * the next kernel alignment, and threads that only end themselves
+ * everywhere else.  The kernels share the window by their sizes, so one
+ * large kernel fits beside small ones.  A pipeline's kernels, and the
+ * rectangle kernels, are placed in a window once and found there by every
+ * later operation.
  */
 
 #ifndef DRIVERS_GPU_I915_VK_VK_HEAP_H
 #define DRIVERS_GPU_I915_VK_VK_HEAP_H
+
+#include <stdint.h>
 
 /* The size of one operation's slot, and how many slots the state object has. */
 #define I915_GFX_SLOT_BYTES		0x4000U
@@ -120,15 +124,70 @@
 #define I915_GFX_SCRATCH		0x3000U
 
 /*
- * The kernel offsets from the start of an instruction window, and the
- * window's size: 16 KiB for the vertex kernel, 16 KiB for the geometry
- * kernel and 32 KiB for the pixel kernel.  A compute kernel,
- * or a blit's, has a window to itself.
+ * The size of an instruction window, and the alignment of a kernel in it:
+ * a kernel start pointer (3DSTATE_VS, _GS and _PS dword 1) drops the low
+ * six bits.  128 KiB holds a vertex kernel of about 60 KiB (a WebGL map
+ * renderer's) beside its pixel kernel; the instruction buffer size of
+ * STATE_BASE_ADDRESS is programmed as large as it goes, so a window of any
+ * size is addressable.  A compute kernel, or a blit's, has a window to
+ * itself.
+ *
+ * Values referenced: Mesa 25.0.7 src/intel/genxml/gen120.xml (3DSTATE_VS
+ * Kernel Start Pointer, bits 63:6).
  */
-#define I915_GFX_VS_KERNEL		0x0000U
-#define I915_GFX_GS_KERNEL		0x4000U
-#define I915_GFX_PS_KERNEL		0x8000U
-#define I915_GFX_INSTRUCTION_BYTES	0x10000U
+#define I915_GFX_INSTRUCTION_BYTES	0x20000U
+#define I915_GFX_KERNEL_ALIGN		64U
+
+/*
+ * Where one set of kernels sits in its instruction window: the offset of
+ * the vertex, the geometry and the pixel kernel from the window's start.
+ * A stage without a kernel takes no room (its offset is where the next
+ * kernel starts), so its stage must be off.
+ */
+struct i915_gfx_kernel_layout {
+	uint32_t vs_offset;
+	uint32_t gs_offset;
+	uint32_t ps_offset;
+};
+
+/*
+ * Lays out a vertex, a geometry and a pixel kernel of the given sizes (0
+ * for a stage without one) one after another in an instruction window,
+ * each at the kernel alignment.  Returns nonzero when all three fit the
+ * window, with their offsets in `layout`, and 0 when they do not.
+ */
+static inline int
+i915_gfx_kernel_layout(
+	uint32_t vs_bytes,
+	uint32_t gs_bytes,
+	uint32_t ps_bytes,
+	struct i915_gfx_kernel_layout *layout)
+{
+	uint32_t end;
+
+	/* No kernel larger than the window fits; this also keeps the sums below from wrapping. */
+	if (vs_bytes > I915_GFX_INSTRUCTION_BYTES)
+		return 0;
+	if (gs_bytes > I915_GFX_INSTRUCTION_BYTES)
+		return 0;
+	if (ps_bytes > I915_GFX_INSTRUCTION_BYTES)
+		return 0;
+
+	/* The vertex kernel starts the window. */
+	layout->vs_offset = 0U;
+	end = vs_bytes;
+
+	/* The geometry kernel starts at the first aligned offset after the vertex kernel. */
+	layout->gs_offset = (end + I915_GFX_KERNEL_ALIGN - 1U) & ~(I915_GFX_KERNEL_ALIGN - 1U);
+	end = layout->gs_offset + gs_bytes;
+
+	/* The pixel kernel starts at the first aligned offset after the geometry kernel. */
+	layout->ps_offset = (end + I915_GFX_KERNEL_ALIGN - 1U) & ~(I915_GFX_KERNEL_ALIGN - 1U);
+	end = layout->ps_offset + ps_bytes;
+
+	/* The three fit when the pixel kernel ends inside the window. */
+	return end <= I915_GFX_INSTRUCTION_BYTES;
+}
 
 /* How many instruction windows the kernel object has. */
 #define I915_GFX_KERNEL_WINDOWS		32U
