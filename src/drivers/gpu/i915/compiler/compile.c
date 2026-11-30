@@ -680,6 +680,7 @@ static int i915_compile_input_based(uint32_t location);
 static void i915_compile_load_push(struct i915_compile_state *state, const struct drv_gpu_shader_ir_inst *inst, uint32_t payload_inputs);
 static void i915_compile_load_block(struct i915_compile_state *state, const struct drv_gpu_shader_ir_inst *inst, uint32_t payload_inputs);
 static void i915_compile_load_pulled(struct i915_compile_state *state, const struct drv_gpu_shader_ir_inst *inst, uint32_t block, uint32_t payload_inputs);
+static int i915_compile_block_indirect(const struct i915_compile_state *state, uint32_t uniform);
 static void i915_compile_storage(struct i915_compile_state *state, const struct drv_gpu_shader_ir_inst *inst, uint32_t payload_inputs);
 static void i915_compile_store_output(struct i915_compile_state *state, const struct drv_gpu_shader_ir_inst *inst);
 static void i915_compile_arithmetic(struct i915_compile_state *state, const struct drv_gpu_shader_ir_inst *inst);
@@ -1193,6 +1194,7 @@ i915_compile_operands(
 	case DRV_GPU_IR_DDY_FINE:
 	case DRV_GPU_IR_UNPACK_HALF:
 	case DRV_GPU_IR_SKIP_BEGIN:
+	case DRV_GPU_IR_LOAD_UBO_INDIRECT:
 		return 1U;
 
 	case DRV_GPU_IR_LOAD_STORAGE:
@@ -2473,6 +2475,7 @@ i915_compile_instruction(
 		break;
 
 	case DRV_GPU_IR_LOAD_UBO:
+	case DRV_GPU_IR_LOAD_UBO_INDIRECT:
 		i915_compile_load_block(state, inst, payload_inputs);
 		break;
 
@@ -2938,7 +2941,14 @@ i915_compile_load_block(
 		return;
 	}
 
-	/* A block that did not fit the push data is read from memory. */
+	/*
+	 * A block that did not fit the push data, or that is read at an offset
+	 * known only at run time, is read from memory.
+	 */
+	if (inst->op == DRV_GPU_IR_LOAD_UBO_INDIRECT && state->block_pulled[block] == 0U) {
+		state->error = 1;
+		return;
+	}
 	if (state->block_pulled[block] != 0U) {
 		i915_compile_load_pulled(state, inst, block, payload_inputs);
 		return;
@@ -2965,10 +2975,10 @@ i915_compile_load_block(
 
 /*
  * Lowers a uniform block load of a pulled block: the word at its constant
- * byte offset, read from memory by an A64 untyped read whose eight
- * channels all name the same address -- the block's address from the push
- * data plus the offset, its carry into the high word as for a storage
- * buffer (i915_compile_storage()).  A word past the descriptor's range
+ * byte offset (plus, for LOAD_UBO_INDIRECT, each channel's run-time offset
+ * in src[0]), read from memory by an A64 untyped read -- the block's
+ * address from the push data plus the offset, its carry into the high word
+ * as for a storage buffer (i915_compile_storage()).  A word past the descriptor's range
  * reads zero, as a pushed block's bytes past it do: the read runs only
  * when the range holds the whole word.
  */
@@ -2984,10 +2994,14 @@ i915_compile_load_pulled(
 	struct i915_eu_reg range;
 	struct i915_eu_reg interleaved;
 	struct i915_eu_reg null;
+	struct i915_eu_reg place;
+	struct i915_eu_reg last;
 	uint32_t push_grf;
 	uint32_t payload;
 	uint32_t sum;
 	uint32_t carry;
+	uint32_t offset;
+	uint32_t adjusted;
 	uint32_t dst;
 
 	/* Refuses a misaligned word, or one whose end does not fit 32 bits. */
@@ -2995,6 +3009,11 @@ i915_compile_load_pulled(
 		state->error = 1;
 		return;
 	}
+
+	/* An indirect read's run-time offset (the parser keeps it inside the block). */
+	offset = COMPILE_NO_GRF;
+	if (inst->op == DRV_GPU_IR_LOAD_UBO_INDIRECT)
+		offset = i915_compile_grf(state, inst->src[0]);
 
 	/* The address's two words and the range in the push data. */
 	push_grf = payload_inputs - state->push_regs + state->block_push_offset[block] / 32U;
@@ -3013,18 +3032,36 @@ i915_compile_load_pulled(
 	if (state->out_of_registers != 0)
 		return;
 
+	/*
+	 * The word's byte offset in the block: the immediate, plus an indirect
+	 * read's run-time offset in each channel, and the offset of its last
+	 * byte for the range check.
+	 */
+	place = drv_i915_eu_imm_ud(inst->immediate);
+	last = drv_i915_eu_imm_ud(inst->immediate + 3U);
+	adjusted = COMPILE_NO_GRF;
+	if (offset != COMPILE_NO_GRF) {
+		adjusted = i915_compile_temporaries(state, 2U);
+		if (state->out_of_registers != 0)
+			return;
+		drv_i915_eu_alu2(&state->code, I915_EU_ADD, drv_i915_eu_grf_ud(adjusted), drv_i915_eu_grf_ud(offset), drv_i915_eu_imm_ud(inst->immediate));
+		drv_i915_eu_alu2(&state->code, I915_EU_ADD, drv_i915_eu_grf_ud(adjusted + 1U), drv_i915_eu_grf_ud(adjusted), drv_i915_eu_imm_ud(3U));
+		place = drv_i915_eu_grf_ud(adjusted);
+		last = drv_i915_eu_grf_ud(adjusted + 1U);
+	}
+
 	/* The word reads zero unless the read below replaces it. */
 	drv_i915_eu_mov(&state->code, drv_i915_eu_grf_ud(dst), drv_i915_eu_imm_ud(0U));
 
 	/* The low word of the address, and its carry into the high word. */
-	drv_i915_eu_alu2(&state->code, I915_EU_ADD, drv_i915_eu_grf_ud(sum), low, drv_i915_eu_imm_ud(inst->immediate));
+	drv_i915_eu_alu2(&state->code, I915_EU_ADD, drv_i915_eu_grf_ud(sum), low, place);
 	drv_i915_eu_cmp(&state->code,
 			I915_EU_COND_LT,
 			I915_EU_FLAG_F0_0,
 			0,
 			drv_i915_eu_grf_ud(carry),
 			drv_i915_eu_grf_ud(sum),
-			drv_i915_eu_imm_ud(inst->immediate));
+			place);
 	drv_i915_eu_alu2(&state->code, I915_EU_ADD, drv_i915_eu_grf_ud(carry), high, drv_i915_eu_negate(drv_i915_eu_grf_ud(carry)));
 
 	/* Interleaves them: low words at the even dwords of the payload, high words at the odd ones. */
@@ -3034,7 +3071,7 @@ i915_compile_load_pulled(
 	interleaved.subnr = 4U;
 	drv_i915_eu_mov(&state->code, interleaved, drv_i915_eu_grf_ud(carry));
 
-	/* Reads the word where the range holds all of it: range > offset + 3. */
+	/* Reads the word where the range holds all of it: range > its last byte. */
 	null = drv_i915_eu_null();
 	null.type = COMPILE_TYPE_UD;
 	drv_i915_eu_cmp(&state->code,
@@ -3043,7 +3080,7 @@ i915_compile_load_pulled(
 			0,
 			null,
 			range,
-			drv_i915_eu_imm_ud(inst->immediate + 3U));
+			last);
 	drv_i915_eu_send_masked(&state->code,
 				I915_EU_FLAG_F0_0,
 				drv_i915_eu_grf(dst),
@@ -3060,6 +3097,10 @@ i915_compile_load_pulled(
 	state->grf_busy[payload + 1U] = 0U;
 	state->grf_busy[sum] = 0U;
 	state->grf_busy[carry] = 0U;
+	if (adjusted != COMPILE_NO_GRF) {
+		state->grf_busy[adjusted] = 0U;
+		state->grf_busy[adjusted + 1U] = 0U;
+	}
 }
 
 /*
@@ -5582,6 +5623,18 @@ i915_compile_blocks(
 		state->block_count++;
 	}
 
+	/* A block read at an offset known only at run time is read from memory. */
+	for (index = 0U; index < state->block_count; index++) {
+		if (state->block_address[index] != 0U)
+			continue;
+		if (!i915_compile_block_indirect(state, state->block_uniform[index]))
+			continue;
+		state->block_address[index] = 1U;
+		state->block_pulled[index] = 1U;
+		state->block_first_byte[index] = 0U;
+		state->block_bytes[index] = 32U;
+	}
+
 	/* Pulls the largest pushed uniform block while the push data would be too large. */
 	for (;;) {
 		/* Adds up what the push data would hold now. */
@@ -5630,6 +5683,25 @@ i915_compile_blocks(
 
 	/* The push data takes whole registers. */
 	state->push_regs = bytes / 32U;
+}
+
+/* Reports whether the shader reads uniform `uniform` at an offset known only at run time. */
+static int
+i915_compile_block_indirect(
+	const struct i915_compile_state *state,
+	uint32_t uniform)
+{
+	uint32_t index;
+
+	/* Looks for a LOAD_UBO_INDIRECT of the block. */
+	for (index = 0U; index < state->ir->instruction_count; index++) {
+		if (state->ir->instructions[index].op == DRV_GPU_IR_LOAD_UBO_INDIRECT &&
+		    state->ir->instructions[index].location == uniform)
+			return 1;
+	}
+
+	/* Succeeded: every read of the block is at a constant offset. */
+	return 0;
 }
 
 /* Fills what the outputs hold where the shader stores nothing: zeros, and the VUE header. */
