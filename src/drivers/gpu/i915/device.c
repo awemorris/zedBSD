@@ -1547,16 +1547,40 @@ static int
 i915_start_memory(
 	struct i915_device *device)
 {
-	static const struct drv_dma_constraints constraints = {
-		39U,
-		0xffffffffU,
-		0U,
-		1
-	};
+	struct drv_dma_constraints constraints;
 	struct i915_gt *gt;
+	unsigned bits;
 	int error;
 
 	gt = &device->gt;
+
+	/*
+	 * Declares the GPU's 39-bit DMA to the PCI bus, which grants it only
+	 * where nothing remaps or guards memory (a DMA remapping unit left on
+	 * keeps every function at 32 bits).  The driver's memory comes from
+	 * physical runs that do not pass through the bus's owner, so a bus
+	 * that grants less holds them below 4 GiB.
+	 */
+	device->stage = "dma_width";
+	error = drv_pci_device_set_dma_bits(device->pci, I915_DMA_BITS);
+	if (error != 0)
+		return error;
+
+	bits = drv_dma_device_address_bits(drv_pci_device_dma(device->pci));
+	if (bits < I915_DMA_BITS) {
+		bits = 32U;
+		drv_i915_dma_max_address = (1ULL << bits) - 1ULL;
+		kern_logf("i915: the PCI bus grants less than %u-bit DMA; the GPU's memory stays below 4 GiB\n", I915_DMA_BITS);
+	} else {
+		bits = I915_DMA_BITS;
+	}
+
+	/* The GPU's own DMA device: the width just settled, segments up to 4 GiB, coherent. */
+	kern_memset(&constraints, 0, sizeof(constraints));
+	constraints.address_bits = bits;
+	constraints.max_segment_size = 0xffffffffU;
+	constraints.segment_boundary = 0U;
+	constraints.coherent = 1;
 
 	/*
 	 * Declares the GPU's own 39-bit DMA capability (dma_set_mask).  The PCI
@@ -1573,7 +1597,7 @@ i915_start_memory(
 	/* Records the requested mask and segment size in the DMA bookkeeping. */
 	drv_i915_dma_init(&gt->dma, drv_i915_dma_device_ops(), gt->dma_device, &gt->trace);
 	device->stage = "set_dma_info";
-	error = drv_i915_dma_set_info(&gt->dma, 39U, 0xffffffffU);
+	error = drv_i915_dma_set_info(&gt->dma, bits, 0xffffffffU);
 	if (error != 0)
 		return error;
 

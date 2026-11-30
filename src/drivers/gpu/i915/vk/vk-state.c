@@ -2152,7 +2152,7 @@ drv_i915_gfx_emit_vertex_shader(
 	 * read length; the thread count, statistics, SIMD8 and enable.
 	 */
 	drv_i915_batch_emit(batch, GEN12_CMD_HEADER(GEN12_CMD_3DSTATE_VS, GEN12_3DSTATE_VS_DWORDS));
-	drv_i915_batch_emit(batch, I915_GFX_VS_KERNEL);
+	drv_i915_batch_emit(batch, kernels->offsets.vs_offset);
 	drv_i915_batch_emit(batch, 0U);
 	drv_i915_batch_emit(batch, i915_state_sampler_fields(kernels->vs_samplers));
 	drv_i915_batch_emit(batch, (uint32_t)scratch);
@@ -2223,7 +2223,7 @@ drv_i915_gfx_emit_geometry_shader(
 	 * data header's size; the thread count and the control data format.
 	 */
 	drv_i915_batch_emit(batch, GEN12_CMD_HEADER(GEN12_CMD_3DSTATE_GS, GEN12_3DSTATE_GS_DWORDS));
-	drv_i915_batch_emit(batch, I915_GFX_GS_KERNEL);
+	drv_i915_batch_emit(batch, kernels->offsets.gs_offset);
 	drv_i915_batch_emit(batch, 0U);
 	drv_i915_batch_emit(batch, (kernels->gs_vertices_in & 0x3fU) | i915_state_sampler_fields(kernels->gs_samplers));
 	drv_i915_batch_emit(batch, (uint32_t)scratch);
@@ -2377,7 +2377,7 @@ drv_i915_gfx_emit_pixel_shader(
 	 * enable and 8-pixel dispatch; the first payload register.
 	 */
 	drv_i915_batch_emit(batch, GEN12_CMD_HEADER(GEN12_CMD_3DSTATE_PS, GEN12_3DSTATE_PS_DWORDS));
-	drv_i915_batch_emit(batch, I915_GFX_PS_KERNEL);
+	drv_i915_batch_emit(batch, kernels->offsets.ps_offset);
 	drv_i915_batch_emit(batch, 0U);
 	drv_i915_batch_emit(batch, (1U << 30) | (sampler_groups << 27) | ((1U + kernels->ps_samplers) << 18));
 	drv_i915_batch_emit(batch, (uint32_t)scratch);

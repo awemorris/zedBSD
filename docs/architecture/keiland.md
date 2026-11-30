@@ -324,6 +324,6 @@ socket.
 - [Kernel, HAL and driver boundaries](kernel-and-hal.md)
 - [Graphics and Wayland architecture](graphics-and-wayland.md): GPU capability handles, WSI, and `/bin/wayland` modes
 - [Session management and graphical login](session-management.md): `sessiond`, greeter, and console fallback
-- [Audio architecture and sound subsystem](audio.md): `audiod`, shared memory rings, and `libpulse`
+- [Audio architecture and sound subsystem](audio.md): `audiod`, shared memory rings, and how applications reach it through `kl_audio_*`
 - [Keiland on Linux](../../userland/desktop/README.linux.md) and
   [on FreeBSD](../../userland/desktop/README.freebsd.md): build and launch

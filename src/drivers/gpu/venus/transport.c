@@ -27,6 +27,13 @@
 /* How long the stop sleeps while the worker leaves, before it reaps again, in milliseconds (a tick at least). */
 #define VENUS_WORKER_EXIT_POLL_MS 1U
 
+/*
+ * The DMA address width the device drives: a modern virtio device takes
+ * 64-bit queue addresses in its common configuration and 64-bit buffer
+ * addresses in its descriptors and in the resources' backing entries.
+ */
+#define VENUS_DMA_BITS 64U
+
 #define VENUS_RING_AVAILABLE		1024U
 #define VENUS_RING_USED			1280U
 #ifndef CONFIG_GPU_CONTROL_MS
@@ -693,6 +700,11 @@ drv_venus_transport_start(
 
 	/* Records the parent before any failed step can require rollback. */
 	transport->pci = device;
+	transport->stage = "dma-width";
+	error = drv_pci_device_set_dma_bits(device, VENUS_DMA_BITS);
+	if (error != 0)
+		return error;
+
 	transport->stage = "dma-provider";
 	transport->dma = drv_pci_device_dma(device);
 	if (transport->dma == NULL)

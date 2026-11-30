@@ -35,6 +35,17 @@
 #define NVRTX_VK_PITCH_ALIGN		256U
 #define NVRTX_VK_RESOURCE_ALIGN		256U
 
+/*
+ * The bytes past a program's end that its run holds as well: the shader
+ * units' instruction fetch reads ahead of the instruction it runs, past the
+ * last one, so the addresses after a program must stay mapped (a run that
+ * ended on a page whose next page was given back faulted there).
+ *
+ * Value referenced: Mesa 26.3.1 src/nouveau/vulkan/nvk_device.c
+ * (nvk_create_device, the shader heap's 2048-byte overallocation).
+ */
+#define NVRTX_VK_PROGRAM_PREFETCH_BYTES	2048U
+
 /* The bytes of one pixel of every image format the executor takes. */
 #define NVRTX_VK_PIXEL_BYTES		4U
 

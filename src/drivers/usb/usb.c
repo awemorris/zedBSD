@@ -2280,6 +2280,25 @@ drv_usb_urb_transfer_reservation(
 }
 
 /*
+ * Lends the staging a transfer reservation gave an idle URB, for an owner
+ * that transfers in it directly; NULL when the URB has no reservation.
+ */
+void *
+drv_usb_urb_reserved_buffer(
+	const struct drv_usb_urb *urb,
+	size_t *capacity)
+{
+	/* A URB without a reservation has no staging to lend. */
+	if (urb == NULL || urb->transfer_reservation == NULL || urb->sync_buffer == NULL)
+		return NULL;
+
+	/* Succeeded: the staging and how much it holds. */
+	if (capacity != NULL)
+		*capacity = urb->sync_capacity;
+	return urb->sync_buffer;
+}
+
+/*
  * Describes a transfer of bulk or interrupt data.
  */
 int
@@ -2307,9 +2326,17 @@ drv_usb_urb_setup(
 	if (u->transfer_capacity != 0 && n > u->transfer_capacity)
 		return EINVAL;
 
-	/* Handles the sync buffer availability. */
-	if (u->sync_buffer != NULL && (cb != NULL || n > u->sync_capacity))
+	/* Refuses more data than the reserved staging holds. */
+	if (u->sync_buffer != NULL && n > u->sync_capacity)
 		return EINVAL;
+
+	/*
+	 * A transfer with a callback has nobody to copy the staging back, so
+	 * it is taken only when it runs in the reserved staging itself.
+	 */
+	if (u->sync_buffer != NULL && cb != NULL && b != u->sync_buffer)
+		return EINVAL;
+
 	u->sync_client = u->sync_buffer != NULL ? b : NULL;
 	u->buffer = u->sync_buffer != NULL ? u->sync_buffer : b;
 
@@ -4414,6 +4441,20 @@ drv_usb_endpoint_clear_halt(
 	if (device_is_disconnecting(device) || device_is_quarantined(device) ||
 	    atomic_raw_load_acquire(&device->bus->stopping) != 0) {
 		error = ENODEV;
+		goto out;
+	}
+
+	/*
+	 * An endpoint the core has not latched halted has nothing to clear.
+	 * CLEAR_FEATURE(ENDPOINT_HALT) would set the device's data toggle or
+	 * sequence number back, while the host controller resets its own only
+	 * for a halted endpoint, and the transfers after it would fail.  With
+	 * the transfers drained, neither side is reset, and they stay in step;
+	 * an endpoint the device halted is latched by the next transfer's
+	 * STALL and cleared then.
+	 */
+	if (!endpoint_is_halted(device, endpoint)) {
+		error = 0;
 		goto out;
 	}
 

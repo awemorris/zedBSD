@@ -6,8 +6,7 @@
  */
 
 /*
- * usermod: changes a user, for root (ws196-p003;
- * docs/reference/user-administration.md).
+ * usermod: changes a user, for root (docs/specs/user-administration.md).
  *
  *   usermod [-c COMMENT] [-g GROUP] [-G GROUP[,GROUP] [-a]] [-s SHELL] [-L | -U] NAME
  *

@@ -9,7 +9,7 @@
 
 /*
  * audiod: mixes the sound of its clients and hands out what the device
- * records (plan/ws035/audiod-design.md).
+ * records.
  *
  * One thread, one poll loop: the listening socket, each client, and the
  * sound device.  Sound is exchanged in shared memory; the socket carries
@@ -35,7 +35,7 @@
 #define AUDIOD_POLL_MAX		68U
 #define AUDIOD_CLIENT_MAX	64U
 
-/* The connections kept for root and the Bluetooth daemon: others take at most the rest (ws209-p002, N23). */
+/* The connections kept for root and the Bluetooth daemon: others take at most the rest. */
 #define AUDIOD_CLIENT_RESERVED	8U
 
 struct audiod_client *audiod_clients;
@@ -129,8 +129,11 @@ main(
 	int device_fd;
 	int capture_slot;
 	int capture_fd;
+	int events_slot;
+	int events_fd;
 	int timeout;
 	int route_timeout;
+	int lost_error;
 
 	/* A client that goes away must not end audiod with SIGPIPE. */
 	signal(SIGPIPE, SIG_IGN);
@@ -175,6 +178,14 @@ main(
 			fds[count].events = events;
 			clients[count++] = NULL;
 		}
+		events_slot = -1;
+		events_fd = audiod_route_events_fd();
+		if (events_fd >= 0) {
+			events_slot = (int)count;
+			fds[count].fd = events_fd;
+			fds[count].events = POLLIN;
+			clients[count++] = NULL;
+		}
 		for (client = audiod_clients; client != NULL && count < AUDIOD_POLL_MAX;
 		     client = client->next) {
 			fds[count].fd = client->fd;
@@ -184,7 +195,7 @@ main(
 		for (index = 0; index < count; index++)
 			fds[index].revents = 0;
 
-		/* The device's next period, or an endpoint's deadline (ws209-p002), whichever is first. */
+		/* The device's next period, or an endpoint's deadline, whichever is first. */
 		timeout = audiod_device_timeout_ms(&audiod_device);
 		route_timeout = audiod_route_timeout_ms(audiod_now_ns());
 		if (route_timeout >= 0 && (timeout < 0 || route_timeout < timeout))
@@ -192,6 +203,25 @@ main(
 		if (poll(fds, count, timeout) < 0 &&
 		    errno != EINTR)
 			return 1;
+
+		/* A device whose hardware went away (pulled out) is let go of first. */
+		lost_error = 0;
+		if (device_slot >= 0 && (fds[device_slot].revents & (POLLHUP | POLLERR)) != 0) {
+			fds[device_slot].revents = 0;
+			lost_error = audiod_route_device_lost(audiod_device.unit);
+		}
+		if (lost_error == 0 && capture_slot >= 0 && (fds[capture_slot].revents & (POLLHUP | POLLERR)) != 0) {
+			fds[capture_slot].revents = 0;
+			lost_error = audiod_route_device_lost(audiod_device.capture_unit);
+		}
+		if (lost_error != 0) {
+			fprintf(stderr, "audiod: cannot allocate the device buffers\n");
+			return 1;
+		}
+
+		/* A sound device plugged in or pulled out. */
+		if (events_slot >= 0 && fds[events_slot].revents != 0)
+			audiod_route_events();
 
 		/* The device first, so that a client's new request sees current positions. */
 		audiod_device_service(&audiod_device,
@@ -205,7 +235,7 @@ main(
 		}
 		reap_clients();
 
-		/* The endpoints the routes use, opened and closed (ws209-p002). */
+		/* The endpoints the routes use, opened and closed. */
 		audiod_route_tick(audiod_now_ns());
 	}
 }
@@ -240,7 +270,7 @@ listen_socket(
 	}
 	path = AUDIOD_SOCKET_PATH;
 #ifdef AUDIOD_HOST_TEST
-	/* A host test's own socket (ws209-p002, compiled in only there). */
+	/* A host test's own socket (compiled in only there). */
 	test_path = getenv("AUDIOD_TEST_SOCKET");
 	if (test_path != NULL)
 		path = test_path;
@@ -275,7 +305,7 @@ accept_client(
 	if (fd < 0)
 		return;
 
-	/* Who it is (ws209-p002): the routes' permissions, and the connections kept for root and the daemon (N23). */
+	/* Who it is: the routes' permissions, and the connections kept for root and the daemon. */
 	uid = (uid_t)-1;
 	error = peer_uid(fd, &uid);
 	known = error == 0;
@@ -368,7 +398,7 @@ handle_message(
 	stream = find_stream(client, request.header.stream);
 	error = 0;
 
-	/* Version 2's endpoints and routes (ws209-p002). */
+	/* Version 2's endpoints and routes. */
 	handled = audiod_route_request(client, bytes, length);
 	if (handled)
 		return;
@@ -377,7 +407,7 @@ handle_message(
 
 	switch (request.header.type) {
 	case AUDIOD_HELLO:
-		/* The version both speak: the client's, at most audiod's; a short HELLO or 0 is version 1 (N9). */
+		/* The version both speak: the client's, at most audiod's; a short HELLO or 0 is version 1. */
 		client->version = AUDIOD_PROTOCOL_VERSION_1;
 		if (length >= sizeof(request.hello) && request.hello.version >= AUDIOD_PROTOCOL_VERSION_2)
 			client->version = AUDIOD_PROTOCOL_VERSION;
@@ -395,7 +425,7 @@ handle_message(
 		return;
 
 	case AUDIOD_STREAM_CREATE:
-		/* Version 1's request (media), or version 2's with its role (N11). */
+		/* Version 1's request (media), or version 2's with its role. */
 		role = AUDIOD_ROLE_MEDIA;
 		if (length == sizeof(request.create2) && client->version >= AUDIOD_PROTOCOL_VERSION_2) {
 			role = request.create2.role;
@@ -412,7 +442,7 @@ handle_message(
 			break;
 		}
 
-		/* While a call is set, recording is the seat's (N13). */
+		/* While a call is set, recording is the seat's. */
 		if (request.create.direction == AUDIOD_CAPTURE) {
 			allowed = audiod_route_capture_allowed(client);
 			if (!allowed) {
@@ -446,7 +476,7 @@ handle_message(
 			stream->last_request = stream->direction == AUDIOD_PLAYBACK ?
 			    stream->shm->read_position : stream->shm->write_position;
 
-			/* Started again after a stop: a hold since its output was lost ends (G5). */
+			/* Started again after a stop: a hold since its output was lost ends. */
 			audiod_route_stream_started(stream);
 		}
 		stream->running = 1;
@@ -534,7 +564,7 @@ handle_message(
 			break;
 		}
 
-		/* The volume of the output the keys act on (a call's, a headset's, N5), or the device's; told to every subscriber. */
+		/* The volume of the output the keys act on (a call's, a headset's), or the device's; told to every subscriber. */
 		endpoint = audiod_route_volume_set(request.volume.left,
 		    request.volume.right, request.volume.muted != 0);
 		if (!endpoint) {
@@ -547,7 +577,7 @@ handle_message(
 		break;
 
 	case AUDIOD_FEEDBACK:
-		/* The short feedback sound, from its start (ws100-p002); the header only. */
+		/* The short feedback sound, from its start; the header only. */
 		if (length != sizeof(request.header)) {
 			error = EINVAL;
 			break;
@@ -558,7 +588,7 @@ handle_message(
 		break;
 
 	case AUDIOD_SUBSCRIBE:
-		/* A new subscriber is told the volume as it stands; version 1 has only the volume's bit (N10). */
+		/* A new subscriber is told the volume as it stands; version 1 has only the volume's bit. */
 		client->subscribed = request.subscribe.mask;
 		if (client->version < AUDIOD_PROTOCOL_VERSION_2)
 			client->subscribed &= AUDIOD_SUBSCRIBE_VOLUME;
@@ -576,7 +606,9 @@ handle_message(
 				error = EINVAL;
 				break;
 			}
-			for (i = 0U; i < audiod_device.format_count; i++) {
+
+			/* The output's playback formats, while one is open. */
+			for (i = 0U; audiod_device.dsp >= 0 && i < audiod_device.format_count; i++) {
 				memset(&info, 0, sizeof(info));
 				info.header.type = AUDIOD_FORMAT_INFO;
 				info.header.length = sizeof(info);
@@ -587,6 +619,23 @@ handle_message(
 				info.active = (info.format == audiod_device.format &&
 				    info.channels == audiod_device.channels &&
 				    info.rate == audiod_device.rate) ? 1U : 0U;
+				info.direction = AUDIOD_PLAYBACK;
+				send_message(client, &info, sizeof(info), -1);
+			}
+
+			/* The input's capture formats, while one is open. */
+			for (i = 0U; audiod_device.capture_dsp >= 0 && i < audiod_device.capture_format_count; i++) {
+				memset(&info, 0, sizeof(info));
+				info.header.type = AUDIOD_FORMAT_INFO;
+				info.header.length = sizeof(info);
+				info.header.serial = request.header.serial;
+				info.format = audiod_device.capture_formats[i].format;
+				info.channels = audiod_device.capture_formats[i].channels;
+				info.rate = audiod_device.capture_formats[i].rate;
+				info.active = (info.format == audiod_device.capture_format &&
+				    info.channels == audiod_device.capture_channels &&
+				    info.rate == audiod_device.capture_rate) ? 1U : 0U;
+				info.direction = AUDIOD_CAPTURE;
 				send_message(client, &info, sizeof(info), -1);
 			}
 			send_result(client, &request.header, 0);
@@ -613,6 +662,7 @@ handle_message(
 			info.channels = audiod_device.channels;
 			info.rate = audiod_device.rate;
 			info.active = 1U;
+			info.direction = AUDIOD_PLAYBACK;
 			for (sub = audiod_clients; sub != NULL; sub = sub->next) {
 				if (sub->version >= AUDIOD_PROTOCOL_VERSION_2 &&
 				    (sub->subscribed & AUDIOD_SUBSCRIBE_ROUTES) != 0U)
@@ -707,6 +757,7 @@ destroy_stream(
 		}
 	}
 	munmap(stream->shm, stream->shm_bytes);
+	audiod_stream_converter_free(stream);
 	free(stream);
 }
 
@@ -903,7 +954,7 @@ audiod_shm_make(
 	return 0;
 }
 
-/* Tells who is at the other end of a connection; 0 or an errno (ws209-p002). */
+/* Tells who is at the other end of a connection; 0 or an errno. */
 static int
 peer_uid(
 	int fd,

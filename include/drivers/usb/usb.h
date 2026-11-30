@@ -914,6 +914,13 @@ unsigned
 drv_usb_endpoint_queue_depth(
 	const struct drv_usb_endpoint *endpoint);
 
+/*
+ * Clears a bulk or interrupt endpoint's halt on the device and the host
+ * controller, with its transfers drained.  An endpoint the core has not
+ * latched halted (no STALL seen) is left as it is and 0 is reported, so
+ * that the device's data toggle or sequence number and the controller's
+ * stay in step.
+ */
 int
 drv_usb_endpoint_clear_halt(
 	struct drv_usb_endpoint *endpoint);
@@ -930,8 +937,8 @@ drv_usb_urb_alloc(
 
 /*
  * Synchronous staging remains alive under the HCD reference after a failed
- * cancel. Reserve outside reclaim/driver locks; setup rejects oversized data
- * and callbacks. Failed wait may retain ownership and setup then returns EBUSY.
+ * cancel. Reserve outside reclaim/driver locks; setup rejects oversized data,
+ * and callbacks except for a transfer in the staging itself. Failed wait may retain ownership and setup then returns EBUSY.
  * Caller memory is never touched by a late completion.
  */
 int
@@ -940,9 +947,20 @@ drv_usb_urb_reserve_sync(struct drv_usb_urb *urb, size_t capacity);
 /*
  * Reserves both synchronous core staging and HCD request/DMA atomically.
  * Requires exclusive idle caller ownership; failure retains the prior reservation.
+ * A reserved URB is set up with a callback only for a transfer in its
+ * reserved staging (drv_usb_urb_reserved_buffer), which then needs neither an
+ * allocation nor a copy at each submission.
  */
 int
 drv_usb_urb_reserve_transfer(struct drv_usb_urb *urb, size_t capacity);
+
+/*
+ * Lends a reserved URB's staging and its capacity to the URB's owner, which
+ * may fill or read it while the URB is idle; NULL without a reservation.
+ * The staging lives as long as the URB.
+ */
+void *
+drv_usb_urb_reserved_buffer(const struct drv_usb_urb *urb, size_t *capacity);
 
 /*
  * HCD accessor: valid only while the caller holds the URB's ownership/reference.

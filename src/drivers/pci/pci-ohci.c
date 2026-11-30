@@ -454,7 +454,11 @@ ohci_attach(
 		goto fail;
 	}
 
-	/* The HCCA and the periodic list's head, shared by every transfer. */
+	/*
+	 * The HCCA and the periodic list's head, shared by every transfer.  No
+	 * wider DMA is declared: OHCI's registers and descriptors hold 32-bit
+	 * addresses.
+	 */
 	error = drv_dma_alloc_coherent(drv_pci_device_dma(device), OHCI_SHARED_SIZE, OHCI_HCCA_SIZE, &controller->shared);
 	if (error != 0)
 		goto fail;

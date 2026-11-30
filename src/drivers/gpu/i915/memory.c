@@ -29,6 +29,9 @@
 #include <uapi/errno.h>
 #include <stddef.h>
 
+/* The highest physical address the GPU is given (memory.h); the device start lowers it when the bus grants less. */
+uint64_t drv_i915_dma_max_address = (1ULL << I915_DMA_BITS) - 1ULL;
+
 static struct i915_gt_object *gt_object_slot(struct i915_gt_mem *gm, unsigned index);
 static struct i915_gt_object *gt_object_grow(struct i915_gt_mem *gm);
 

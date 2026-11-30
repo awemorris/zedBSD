@@ -28,41 +28,10 @@
 #include <uapi/errno.h>
 #include <hal/hal.h>
 
-volatile struct user_int_probe user_int_probe;
 volatile struct user_fault_probe user_fault_probe;
 
-_Static_assert(sizeof(user_int_probe.eip) == sizeof(uintptr_t),
-	       "user trap PC width must match uintptr_t");
 _Static_assert(sizeof(user_fault_probe.fault_address) == sizeof(uintptr_t),
 	       "user fault address width must match uintptr_t");
-
-/*
- * Records one system call entry in the interrupt probe.
- *
- * The fixed entry carries no vector or privilege; those fields stay zero.
- */
-void
-user_probe_syscall(
-	uint32_t number)
-{
-	struct thread *thread;
-
-	/* Ignores a call outside any process. */
-	thread = curthread;
-	if (thread == NULL || thread->proc == NULL)
-		return;
-
-	/* Records the call, publishing the magic last. */
-	user_int_probe.count++;
-	user_int_probe.vector = 0;
-	user_int_probe.cs = 0;
-	user_int_probe.eip = 0;
-	user_int_probe.eax = number;
-	user_int_probe.pid = thread->proc->pid;
-	user_int_probe.tid = thread->tid;
-	hal_compiler_barrier();
-	user_int_probe.magic = USER_INT_PROBE_MAGIC;
-}
 
 /*
  * Handles a user-mode fault.
@@ -229,15 +198,13 @@ out:
 }
 
 /*
- * Clears both probes.
+ * Clears the fault probe.
  */
 void
 user_probe_init(
 	void)
 {
-	/* Invalidates the records and restarts their counters. */
-	user_int_probe.magic = 0;
-	user_int_probe.count = 0;
+	/* Invalidates the record and restarts its counter. */
 	user_fault_probe.magic = 0;
 	user_fault_probe.count = 0;
 }

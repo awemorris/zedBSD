@@ -694,6 +694,7 @@ i915_blit_record(
 	kernels.ps_grf_start = kernel->dispatch_grf_start;
 	kernels.ps_samplers = kernel->sampler_count;
 	kernels.ps_flat_mask = kernel->input_flat_mask;
+	kernels.offsets = space->kernels;
 
 	/* Appends the rectangle's commands. */
 	i915_blit_build_batch(space->batch, space, dst, &kernels, mocs);
@@ -758,6 +759,7 @@ i915_blit_record_resolve(
 	kernels.ps_no_statistics = 1U;
 	kernels.ps_grf_start = i915_blit_resolve_kernel->dispatch_grf_start;
 	kernels.ps_samplers = i915_blit_resolve_kernel->sampler_count;
+	kernels.offsets = space->kernels;
 
 	/* Appends the rectangle's commands. */
 	i915_blit_build_batch(space->batch, space, dst, &kernels, mocs);

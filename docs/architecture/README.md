@@ -23,6 +23,10 @@ the target design; the implementation follows ([rules](../style.md)).
   meters, the strategy, processor performance, passive cooling and the
   emergency stop) and `/sbin/thermal`.
 
+- [Desktop thread balancer](desktop-balancer.md):
+  The optional kernel part that hints the scheduler which kind of core and
+  which priority each user thread wants.
+
 ---
 
 ## 2. Graphics, Display & Desktop System
@@ -54,8 +58,9 @@ the target design; the implementation follows ([rules](../style.md)).
   and `/sbin/wifi`).
 - [Audio architecture and sound subsystem](audio.md):
   The `/sbin/audiod` sound server, high-performance lock-free shared memory
-  ring buffers (without socket PCM streaming), cache-line isolation, and the
-  clean-room `libpulse.so` compatibility shim.
+  ring buffers (without socket PCM streaming), cache-line isolation, and how
+  applications reach it through `libkeiland` and the Keiland compositor (a
+  `libpulse` compatibility library is planned, not in the tree).
 - [Security design](security.md):
   Privilege boundaries, account administration through the set-user-ID
   `account-admin`, and the shared account core.

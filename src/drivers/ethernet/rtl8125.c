@@ -461,6 +461,13 @@
 #define RTL_DESCRIPTOR_BYTES		32U
 #define RTL_BUFFER_BYTES		2048U
 #define RTL_RING_ALIGNMENT		256U
+
+/*
+ * The DMA address width the controller drives: its descriptor rings, the
+ * buffers its descriptors name and its tally counters all take 64-bit
+ * addresses, written as a low and a high half.
+ */
+#define RTL_DMA_BITS			64U
 #define RTL_BUFFER_ALIGNMENT		64U
 
 /*
@@ -3292,7 +3299,7 @@ rtl_poll(
 /*
  * Allocates the descriptors and the buffers of both rings.
  *
- * The controller reaches them through the PCI bus's DMA, whose addresses
+ * The controller reaches them through its function's DMA, whose addresses
  * the bus limits; the descriptors take a 64-bit address.
  */
 static int
@@ -3302,7 +3309,11 @@ allocate_rings(
 	size_t ring_bytes;
 	int error;
 
-	/* Takes the bus's DMA. */
+	/* Declares the controller's DMA width, then takes the DMA its transfers go through. */
+	error = drv_pci_device_set_dma_bits(device->pci, RTL_DMA_BITS);
+	if (error != 0)
+		return error;
+
 	device->dma = drv_pci_device_dma(device->pci);
 	if (device->dma == NULL)
 		return ENODEV;

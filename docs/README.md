@@ -11,8 +11,9 @@ follows them; see the [documentation rules](style.md).
 
 - [Architecture](architecture/README.md): the external design of each
   subsystem: its purpose, parts, boundaries and reasons.
-- [Reference](reference/README.md): exact commands, configuration, file
-  formats, user APIs and compatibility.
+- [Specifications](specs/README.md): the interfaces and formats that
+  programs and people rely on: device nodes, protocols, configuration and
+  command contracts.
 - [How-to guides](howto/README.md): procedures for a user's goal.
 - [Releases](release/README.md): the user guide and the known issues of
   each release.

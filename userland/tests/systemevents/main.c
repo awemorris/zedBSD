@@ -6,11 +6,12 @@
  */
 
 /*
- * systemevents: reads the system's events of /dev/system (ws132-p002).
+ * systemevents: reads the system's events of /dev/system.
  *
  *   systemevents [-c CLASSES] [-n COUNT] [-t MS]
  *                 subscribes to CLASSES (a comma list of power, lid, ac,
- *                 battery, disk, input, network, usb, or all, the default),
+ *                 battery, disk, input, network, usb, camera, audio, or
+ *                 all, the default),
  *                 prints "ready at_ms=T" once subscribed, then one line an
  *                 event:
  *                   event SEQ CLASS ACTION VALUE SUBJECT DETAIL at_ms=T
@@ -63,6 +64,7 @@ static const struct class_name class_names[] = {
 	{"network", KERN_SYSTEM_EVENT_NETWORK},
 	{"usb", KERN_SYSTEM_EVENT_USB},
 	{"camera", KERN_SYSTEM_EVENT_CAMERA},
+	{"audio", KERN_SYSTEM_EVENT_AUDIO},
 	{"overflow", KERN_SYSTEM_EVENT_OVERFLOW},
 };
 

@@ -20,7 +20,7 @@
  * account-admin runs as a child with the request on its standard input.
  * Its one answer line on standard output, "ok" or "error REASON", is
  * turned into a message on standard error and an exit status
- * (docs/reference/user-administration.md, "Exit status").  The environment
+ * (docs/specs/user-administration.md, "Exit status").  The environment
  * passes through, so that account-admin can log the user who ran sudo.
  */
 

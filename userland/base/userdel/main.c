@@ -6,8 +6,7 @@
  */
 
 /*
- * userdel: removes a user, for root (ws196-p003;
- * docs/reference/user-administration.md).
+ * userdel: removes a user, for root (docs/specs/user-administration.md).
  *
  *   userdel [-r | -f] NAME
  *

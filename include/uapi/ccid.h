@@ -8,8 +8,7 @@
  */
 
 /*
- * The smart card slots: /dev/smartcardN (ws161-p003, the user's approval U2
- * of 2026-10-05; docs/reference/security-keys.md).
+ * The smart card slots: /dev/smartcardN (docs/specs/security-keys.md).
  *
  * Every slot of a USB CCID reader that exchanges whole APDUs is a node:
  * an NFC reader's contactless slot (the reader frames ISO 14443-4 for the

@@ -6,8 +6,8 @@
  */
 
 /*
- * The USB CCID reader driver (ws161-p003; the slots' interface is
- * <uapi/ccid.h>, docs/reference/security-keys.md).
+ * The USB CCID reader driver (the slots' interface is
+ * <uapi/ccid.h>, docs/specs/security-keys.md).
  *
  * It takes an interface of class 0x0B (Smart Card, CCID 1.1) with a bulk
  * OUT and a bulk IN endpoint whose reader exchanges whole APDUs (dwFeatures),

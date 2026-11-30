@@ -6,8 +6,8 @@
  */
 
 /*
- * libpasskey's operating system layer on zedBSD (ws161-p004; os.h,
- * docs/reference/security-keys.md): the raw HID nodes /dev/input/hidrawN.
+ * libpasskey's operating system layer on zedBSD (os.h,
+ * docs/specs/security-keys.md): the raw HID nodes /dev/input/hidrawN.
  *
  * A node is a security key's when HIDRAW_GET_INFO says FIDO's usage page
  * and the CTAPHID usage.  The reports go through os-posix.c.  A key that

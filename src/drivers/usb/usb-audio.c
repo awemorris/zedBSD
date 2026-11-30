@@ -46,10 +46,11 @@ static int usb_audio_scan_streams(struct usb_audio *audio);
 static int usb_audio_parse_stream_iface(struct usb_audio *audio, struct drv_usb_interface *iface);
 static void usb_audio_query_uac2_rates(struct usb_audio *audio, struct uac_as_alt *alt);
 static void usb_audio_build_formats(struct usb_audio *audio);
-static void usb_audio_add_format(struct usb_audio *audio, uint32_t fmt, uint32_t channels, uint32_t rate);
+static void usb_audio_add_format(struct audio_format *formats, unsigned *count, uint32_t fmt, uint32_t channels, uint32_t rate);
 static void usb_audio_init_mixer(struct usb_audio *audio);
 static int usb_audio_fu_req(struct usb_audio *audio, uint8_t fu_id, uint8_t bm_req, uint8_t req, uint8_t cs, uint8_t ch, void *buf, size_t len);
 static const struct uac_feature_unit *usb_audio_primary_fu(const struct usb_audio *audio);
+static int usb_audio_hardware_volume(const struct usb_audio *audio);
 static void usb_audio_free(struct usb_audio *audio);
 static int usb_audio_op_prepare(void *priv, int capture, const struct audio_format *format, const struct drv_dma_buffer *buffer, uint32_t fragment_bytes, uint32_t fragment_count);
 static int usb_audio_op_start(void *priv, int capture);
@@ -144,7 +145,7 @@ usb_audio_attach(
 	}
 
 	usb_audio_build_formats(audio);
-	if (audio->format_count == 0U) {
+	if (audio->format_count == 0U && audio->capture_format_count == 0U) {
 		kern_logf("usb-audio: %s: no supported PCM formats\n", audio->tag);
 		usb_audio_free(audio);
 		return ENODEV;
@@ -152,16 +153,36 @@ usb_audio_attach(
 
 	usb_audio_init_mixer(audio);
 
-	audio->ops.playback = audio->playback.available;
-	audio->ops.capture = audio->capture.available;
-	audio->ops.formats = audio->formats;
-	audio->ops.format_count = audio->format_count;
+	/*
+	 * Each direction exactly as its interface offers it; a direction
+	 * without a PCM format the framework takes is not offered.  A device
+	 * that only records gives its list as the one list.
+	 */
+	audio->ops.playback = audio->playback.available != 0U && audio->format_count != 0U;
+	audio->ops.capture = audio->capture.available != 0U && audio->capture_format_count != 0U;
+	if (audio->ops.playback != 0U) {
+		audio->ops.formats = audio->formats;
+		audio->ops.format_count = audio->format_count;
+		if (audio->ops.capture != 0U) {
+			audio->ops.capture_formats = audio->capture_formats;
+			audio->ops.capture_format_count = audio->capture_format_count;
+		}
+	} else {
+		audio->ops.formats = audio->capture_formats;
+		audio->ops.format_count = audio->capture_format_count;
+	}
 	audio->ops.prepare = usb_audio_op_prepare;
 	audio->ops.start = usb_audio_op_start;
 	audio->ops.stop = usb_audio_op_stop;
 	audio->ops.position = usb_audio_op_position;
-	audio->ops.get_volume = usb_audio_op_get_volume;
-	audio->ops.set_volume = usb_audio_op_set_volume;
+	/*
+	 * The volume only when the Feature Unit can set its level; without
+	 * one the mixer refuses a set (ENOTSUP), so audiod scales instead.
+	 */
+	if (usb_audio_hardware_volume(audio)) {
+		audio->ops.get_volume = usb_audio_op_get_volume;
+		audio->ops.set_volume = usb_audio_op_set_volume;
+	}
 
 	error = drv_usb_interface_set_driver_data(interface, audio);
 	if (error != 0) {
@@ -179,7 +200,8 @@ usb_audio_attach(
 
 	kern_logf("usb-audio: %s: %s (UAC %u.0, playback=%u, capture=%u, formats=%u)\n",
 	    audio->tag, audio->product, (unsigned)audio->version,
-	    audio->playback.available, audio->capture.available, audio->format_count);
+	    audio->playback.available, audio->capture.available,
+	    audio->format_count + audio->capture_format_count);
 
 	/* Succeeded: /dev/dspN and /dev/mixerN published. */
 	return 0;
@@ -201,6 +223,10 @@ usb_audio_detach(
 	audio = drv_usb_interface_driver_data(interface);
 	if (audio == NULL)
 		return 0;
+
+	/* The program that holds /dev/dspN is told first, so that it closes and the unregister below can go on. */
+	if (audio->audio_dev != NULL)
+		drv_audio_disconnect(audio->audio_dev);
 
 	mutex_lock(&audio->mutex);
 	audio->disconnected = 1U;
@@ -444,13 +470,15 @@ usb_audio_query_uac2_rates(
 		(void)uac_desc_parse_clock_ranges(buf, actual, alt);
 }
 
-/* Builds the deduplicated audio_format table exposed to drv_audio_register(). */
+/* Builds the deduplicated playback and capture audio_format tables exposed to drv_audio_register(). */
 static void
 usb_audio_build_formats(
 	struct usb_audio *audio)
 {
 	static const uint32_t common_rates[] = { 48000U, 44100U, 96000U, 32000U, 16000U };
 	const struct usb_audio_stream *streams[2];
+	struct audio_format *formats[2];
+	unsigned *counts[2];
 	unsigned s;
 	unsigned a;
 	unsigned r;
@@ -459,6 +487,10 @@ usb_audio_build_formats(
 
 	streams[0] = &audio->playback;
 	streams[1] = &audio->capture;
+	formats[0] = audio->formats;
+	formats[1] = audio->capture_formats;
+	counts[0] = &audio->format_count;
+	counts[1] = &audio->capture_format_count;
 
 	for (s = 0U; s < 2U; s++) {
 		if (streams[s]->available == 0U)
@@ -466,60 +498,64 @@ usb_audio_build_formats(
 
 		for (a = 0U; a < streams[s]->alt_count; a++) {
 			alt = &streams[s]->alts[a];
-			if (alt->is_pcm == 0U || alt->channels == 0U || alt->channels > UAC_CHANNELS_MAX)
+			if (alt->is_pcm == 0U || alt->channels == 0U || alt->channels > USB_AUDIO_PCM_CHANNELS_MAX)
 				continue;
 
+			/*
+			 * A sample's bits are left-justified in its subslot, so a
+			 * 24-bit sample in four bytes is S32_LE whose low byte the
+			 * device ignores, as a 32-bit one is.
+			 */
 			if (alt->subslot_size == 1U && alt->bit_resolution == 8U)
 				uapi_fmt = KERN_AUDIO_FORMAT_U8;
 			else if (alt->subslot_size == 2U && alt->bit_resolution == 16U)
 				uapi_fmt = KERN_AUDIO_FORMAT_S16_LE;
 			else if (alt->subslot_size == 3U && alt->bit_resolution == 24U)
 				uapi_fmt = KERN_AUDIO_FORMAT_S24_3LE;
-			else if (alt->subslot_size == 4U && alt->bit_resolution == 24U)
-				uapi_fmt = KERN_AUDIO_FORMAT_S24_LE;
-			else if (alt->subslot_size == 4U && alt->bit_resolution == 32U)
+			else if (alt->subslot_size == 4U && (alt->bit_resolution == 24U || alt->bit_resolution == 32U))
 				uapi_fmt = KERN_AUDIO_FORMAT_S32_LE;
 			else
 				continue;
 
 			for (r = 0U; r < alt->rate_count; r++)
-				usb_audio_add_format(audio, uapi_fmt, alt->channels, alt->rates[r]);
+				usb_audio_add_format(formats[s], counts[s], uapi_fmt, alt->channels, alt->rates[r]);
 
 			if (alt->continuous_rates != 0U) {
 				for (r = 0U; r < sizeof(common_rates) / sizeof(common_rates[0]); r++) {
 					if (uac_desc_alt_supports_rate(alt, common_rates[r]) != 0)
-						usb_audio_add_format(audio, uapi_fmt, alt->channels, common_rates[r]);
+						usb_audio_add_format(formats[s], counts[s], uapi_fmt, alt->channels, common_rates[r]);
 				}
 			}
 		}
 	}
 }
 
-/* Appends a format entry if not already present. */
+/* Appends a format entry to one direction's list if not already present. */
 static void
 usb_audio_add_format(
-	struct usb_audio *audio,
+	struct audio_format *formats,
+	unsigned *count,
 	uint32_t fmt,
 	uint32_t channels,
 	uint32_t rate)
 {
 	unsigned i;
 
-	if (rate == 0U || audio->format_count >= USB_AUDIO_FORMATS_MAX)
+	if (rate == 0U || *count >= USB_AUDIO_FORMATS_MAX)
 		return;
 
-	for (i = 0U; i < audio->format_count; i++) {
-		if (audio->formats[i].format == fmt &&
-		    audio->formats[i].channels == channels &&
-		    audio->formats[i].rate == rate)
+	for (i = 0U; i < *count; i++) {
+		if (formats[i].format == fmt &&
+		    formats[i].channels == channels &&
+		    formats[i].rate == rate)
 			return;
 	}
 
-	audio->formats[audio->format_count].format = fmt;
-	audio->formats[audio->format_count].channels = channels;
-	audio->formats[audio->format_count].rate = rate;
-	audio->formats[audio->format_count].reserved = 0U;
-	audio->format_count++;
+	formats[*count].format = fmt;
+	formats[*count].channels = channels;
+	formats[*count].rate = rate;
+	formats[*count].reserved = 0U;
+	(*count)++;
 }
 
 /* Caches Feature Unit volume range (GET_MIN/GET_MAX/GET_RES) at probe time. */
@@ -595,7 +631,11 @@ usb_audio_fu_req(
 		NULL);
 }
 
-/* Returns the primary Feature Unit (playback preferred, else capture). */
+/*
+ * Returns the Feature Unit of the device's volume: playback's when it
+ * plays (its output's volume, never the microphone's gain), else
+ * capture's.
+ */
 static const struct uac_feature_unit *
 usb_audio_primary_fu(
 	const struct usb_audio *audio)
@@ -606,6 +646,8 @@ usb_audio_primary_fu(
 		if (audio->playback.alts[i].fu.unit_id != 0U)
 			return &audio->playback.alts[i].fu;
 	}
+	if (audio->playback.available != 0U)
+		return NULL;
 
 	for (i = 0U; i < audio->capture.alt_count; i++) {
 		if (audio->capture.alts[i].fu.unit_id != 0U)
@@ -613,6 +655,22 @@ usb_audio_primary_fu(
 	}
 
 	return NULL;
+}
+
+/* Tells whether the device's Feature Unit can set the volume's level. */
+static int
+usb_audio_hardware_volume(
+	const struct usb_audio *audio)
+{
+	const struct uac_feature_unit *fu;
+
+	/* A writable level with a range read at probe time. */
+	fu = usb_audio_primary_fu(audio);
+	if (fu == NULL || fu->has_volume == 0U || fu->volume_rw == 0U)
+		return 0;
+
+	/* Succeeded or not: the range makes percent into dB. */
+	return audio->vol_range.valid != 0U;
 }
 
 /* Releases claimed interfaces and frees the usb_audio structure. */
@@ -751,7 +809,7 @@ usb_audio_op_get_volume(
 	fu = usb_audio_primary_fu(audio);
 	if (fu == NULL) {
 		mutex_unlock(&audio->mutex);
-		return 0;
+		return ENOTSUP;
 	}
 
 	req = (audio->version == UAC_VERSION_1) ? UAC1_GET_CUR : UAC2_CUR;
@@ -816,7 +874,7 @@ usb_audio_op_set_volume(
 	fu = usb_audio_primary_fu(audio);
 	if (fu == NULL) {
 		mutex_unlock(&audio->mutex);
-		return 0;
+		return ENOTSUP;
 	}
 
 	req = (audio->version == UAC_VERSION_1) ? UAC1_SET_CUR : UAC2_CUR;

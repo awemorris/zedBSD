@@ -6,7 +6,11 @@ audiod \- the sound mixing daemon
 .SH DESCRIPTION
 \fBaudiod\fR mixes the sound of its clients and hands out what the sound device records. It is one thread with one poll loop over the listening socket, each client and the sound device. Sound is exchanged with clients in shared memory; the socket carries the control messages.
 .PP
-On the sound device it mixes straight into the mapped ring, a little ahead of the device's position, when the device has the OSS mmap interface; otherwise it writes a period at a time and keeps a few periods queued. Without any device the streams still move, one period per period of time, into nothing. Streams whose sample rate differs from the device's are converted by an adaptive rate converter, a windowed\-sinc filter whose cutoff lies between 0.425 and 0.5 of the lower rate, with the conversion ratio corrected by a controller that follows the clock difference.
+On the sound device it mixes straight into the mapped ring, a little ahead of the device's position, when the device has the OSS mmap interface; otherwise it writes a period at a time and keeps a few periods queued. Without any device the streams still move, one period per period of time, into nothing.
+.PP
+The device is used in its own formats, which may differ between playback and recording: \fBaudiod\fR plays the device's stereo format when it has one and otherwise its own channel count, and records in the format nearest the playback's. It converts the encoding, the channels and the rate between the device and each stream, so a stream may be S16, S32 or float, mono or stereo, at any rate from 8000 to 192000 Hz, whatever the device has. The rate is converted by a windowed\-sinc filter whose cutoff lies between 0.425 and 0.5 of the lower rate; for the rings of daemons (a Bluetooth headset) the ratio is also corrected by a controller that follows the clock difference.
+.PP
+\fBaudiod\fR learns of sound devices plugged in and pulled out from the system's events on \fB/dev/system\fR.
 .PP
 The service is started by \fBinit\fR when it is enabled in \fB/etc/rc.conf\fR.
 .SH SEE ALSO

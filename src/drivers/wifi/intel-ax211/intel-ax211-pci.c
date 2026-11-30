@@ -58,6 +58,18 @@
  * command register bits).
  */
 #define AX211_PCI_VENDOR 0x8086U
+
+/*
+ * The DMA address width the AX211 drives: its context information, its
+ * transmit and receive queues and the buffers they name all take 64-bit
+ * addresses.
+ *
+ * Values referenced: Linux 7.4-rc5
+ * drivers/net/wireless/intel/iwlwifi/pcie/trans.c (iwl_trans_pcie_alloc
+ * gives a gen2 transport a 64-bit DMA mask) and cfg/ax210.c with
+ * pcie/drv.c (0x51F0 uses iwl_so_long_latency_mac_cfg, which is gen2).
+ */
+#define AX211_DMA_BITS 64U
 #define AX211_PCI_PRODUCT 0x51f0U
 #define AX211_PCI_SUBVENDOR 0x8086U
 #define AX211_PCI_SUBPRODUCT 0x4090U
@@ -710,6 +722,12 @@ ax211_pci_attach(
 	if (error == 0) {
 		stage = "pci-acquire";
 		error = ax211_pci_acquire(controller);
+	}
+
+	/* Declares the device's DMA width before any of its DMA memory is made. */
+	if (error == 0) {
+		stage = "dma-width";
+		error = drv_pci_device_set_dma_bits(device, AX211_DMA_BITS);
 	}
 
 	/* Initializes the MMIO backend on BAR0. */

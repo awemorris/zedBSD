@@ -1060,7 +1060,7 @@ allocate_buffers(
 	size_t ring_bytes;
 	int error;
 
-	/* The bus's DMA device. */
+	/* The bus's DMA device; no wider DMA is declared, as the driver runs only on the Macs' buses, which allow none. */
 	dma = drv_pci_device_dma(unit->pci);
 	if (dma == NULL)
 		return ENODEV;

@@ -20,6 +20,7 @@
 #include <stdint.h>
 
 #include "vk-gfx.h"
+#include "vk-heap.h"
 
 #include "../compiler/compiler.h"
 
@@ -68,6 +69,13 @@ struct i915_gfx_kernels {
 	/* The pixel kernel's code and size. */
 	const uint32_t *ps_code;
 	uint32_t ps_bytes;
+
+	/*
+	 * Where the vertex, the geometry and the pixel kernel start in their
+	 * instruction window (the kernel start pointers), as the window's
+	 * placement laid them out.
+	 */
+	struct i915_gfx_kernel_layout offsets;
 
 	/* The vertex kernel's first payload register and push data. */
 	uint32_t vs_grf_start;

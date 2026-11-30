@@ -1,0 +1,263 @@
+# Init and service management
+
+Status: specification
+
+zedBSD boots through the native `/sbin/init` ([source](../../userland/base/init/main.c)).
+There are no runlevels, no SysV or BSD startup scripts and no shell inside
+PID 1. Persistent service policy is strict YAML data in `/etc/rc.conf`; what a
+service runs is described by a separate assignment file `/etc/service.d/NAME`.
+The administrator's tool is `/sbin/service`
+([source](../../userland/base/service/main.c)), which talks to PID 1 over the
+ZSV1 control protocol.
+
+## Boot sequence
+
+1. PID 1 creates `/run`, `/var` and `/var/log` and removes the previous boot's
+   `/run/desktop-shown` mark.
+2. It loads one complete `rc.conf` snapshot and applies its `hostname`.
+3. It runs `/sbin/mount` and `/sbin/swapon` synchronously. These commands, not
+   init, read `/etc/fstab`.
+4. It opens the boot timeline `/var/log/init.log`, loads the service
+   definitions, creates the root-only socket `/run/init.sock`, starts the
+   enabled services (see [Boot order](#boot-order)) and prints
+   `init: system running`.
+
+An invalid startup `rc.conf` is never used in part: init continues with no
+enabled policy from that file and reports the failure. Network addresses,
+routes, DNS and DHCP are not `rc.conf` options. They live in `/etc/net.conf`
+and are applied by the `net` oneshot after `networkd` is ready
+([network administration](network-administration.md)).
+
+## `/etc/rc.conf`
+
+`rc.conf` is a small fixed YAML-shaped format, not general YAML and not shell:
+
+```yaml
+version: 1
+hostname: zedbsd
+
+services:
+  cron:
+    enabled: true
+  ntpdate:
+    enabled: false
+    settings:
+      servers: "pool.example.net time.example.net"
+```
+
+- The top-level keys are exactly `version` (must be `1`), `hostname` and
+  `services`.
+- A service has a Boolean `enabled` and may have a Boolean `optional`
+  (default false). An `optional` service may have no definition in
+  `/etc/service.d`; init then does not report it, so a package that is left
+  out of an image is tolerated.
+- The accepted settings are `ntpdate.settings.servers` and
+  `networking.settings.wait`. `wait: true` (also `yes` or `1`) makes
+  `net startup` wait up to 30 seconds for an interface that has an address the
+  machine can be reached at.
+- Service and setting names are at most 63 characters of letters, digits,
+  `_` and `-`.
+- Indentation is exactly two spaces. Tabs, duplicate or unknown keys,
+  sequences, flow collections, anchors, tags, document markers, multiline
+  scalars, inline comments and escapes are rejected. Blank lines and
+  full-line comments are allowed. Plain strings use only letters, digits and
+  `. _ - / :`; others need one matching pair of single or double quotes, and
+  a quoted string cannot contain its own delimiter.
+- The model holds at most 32 services and 4 settings per service.
+
+Load and reload are all-or-nothing: a failed reload keeps the last valid
+policy in memory and leaves running services alone. The writer emits a
+canonical form (top-level keys first, services and settings in byte order).
+
+**Persistent updates.** `service enable NAME` and `service disable NAME` take
+an exclusive `fcntl()` lock on `/etc/rc.conf.lock` (mode `0600`), re-read the
+latest policy, write a temporary file in `/etc`, `fsync()` it and rename it
+over `/etc/rc.conf` (root-owned, mode `0644`) while holding the lock. A
+failure before the rename leaves the old file. Readers need no lock.
+
+## `/etc/service.d/NAME`
+
+One regular file per service. Blank lines and full-line comments are
+ignored; a setting is `name=value`, optionally with one matching pair of
+quotes around the value. It is data, not shell code. At most 32 definitions
+are loaded, each with at most 16 argument fields.
+
+| Key | Meaning |
+| --- | --- |
+| `type` | `daemon` (default), `oneshot` or `respawn`. Init treats `respawn` like `daemon`; restarting is decided by `restart` alone |
+| `command` | Absolute path of the executable; required |
+| `arguments` | Whitespace-separated argv fields; no shell quoting |
+| `after` | Comma-separated ordering dependencies |
+| `requires` | Comma-separated hard dependencies; they must be enabled and succeed, otherwise this service is skipped |
+| `restart` | `no` (default), `always` or `on-failure` |
+| `notify-fd3` | `on` enables the readiness protocol; not allowed for `oneshot` |
+| `notify-timeout` | Readiness deadline in seconds, 1 to 300; default 10 |
+| `required` | Parsed as metadata; it does not make a boot failure fatal |
+| `replaces` | A service this one stands in for. While this one is enabled the other is not started (it shows as skipped); when this one ends and is not restarted, the other starts. Not applied while the system is stopping. The graphical login `greeter` replaces `getty_console` |
+| `desktop` | `yes` for the service that shows the desktop (`greeter`) |
+| `late` | `yes` for a service the login does not need at once (network, sound, Bluetooth, removable media, sshd, cron, the clock, `homes`) |
+
+Daemons must stay in the foreground: init tracks the child PID directly, and
+pidfiles and double-forking are not used. `service reload` reloads the YAML
+policy only; it does not re-read definition files edited after boot.
+The definitions shipped in the base system are under
+[userland/base/init/services](../../userland/base/init/services).
+
+## Boot order
+
+Unless the boot asks for the kernel's messages on the console
+(`kmsg=console`, the debug boot), the login comes first: the graphical login
+(`login=graphical`) or the console getty, whichever the boot shows, starts
+before the network and the other late services so the machine is usable as
+soon as possible. Init starts enabled services in two rounds:
+
+1. Every service that is not `late`, in dependency order. A late service named
+   in `after=` is not waited for; a service that `requires=` a late one waits
+   for the second round.
+2. Everything still waiting, in dependency order. The round first waits for
+   the desktop to take the display, so the late services do not compete with
+   its start: `sessiond` creates `/run/desktop-shown` when the session or the
+   login screen has the display, or when its first start failed. Init starts
+   the round when the mark exists, when no `desktop` service runs any more,
+   or after 30 seconds. A boot whose login is the console getty starts the
+   round at once.
+
+The debug boot starts everything in one round in dependency order, so the
+network is up before the login. A boot with no `kmsg=`, or `kmsg=quiet`, is
+not a debug boot.
+
+Init records its progress in `/var/log/init.log`, a new file each boot. Each
+line is the time in seconds since the kernel started (millisecond precision),
+an event and the service or step, for example `5.426 start greeter`,
+`5.427 running greeter`, `5.527 round login-started`, `9.044 desktop shown`,
+`5.651 system running`.
+
+## FD 3 readiness
+
+For `notify-fd3=on`, init passes an open descriptor 3 and sets
+`KERN_NOTIFY_FD=3` in the child's environment. The daemon writes exactly one
+newline-terminated record:
+
+```text
+READY
+```
+
+or `FAIL CODE reason`, where `CODE` is a positive decimal integer and the
+reason has no control characters. Extra records, malformed or oversized text,
+early EOF or a timeout fail the start; init terminates and reaps the child and
+any `requires` dependents are skipped. This is separate from ZSV1.
+
+## ZSV1 control protocol
+
+Privileged clients control PID 1 through `/run/init.sock`, a mode `0600` Unix
+stream socket. Version 1 accepts only these newline-terminated requests
+(at most 256 bytes):
+
+```text
+ZSV1 LIST
+ZSV1 SHOW NAME
+ZSV1 START NAME
+ZSV1 STOP NAME
+ZSV1 RESTART NAME
+ZSV1 RELOAD
+ZSV1 HALT
+ZSV1 POWEROFF
+ZSV1 REBOOT
+```
+
+A client sends one request, calls `shutdown(SHUT_WR)` and reads the response.
+PID 1 waits for EOF before acting and applies a five-second receive deadline.
+Response lines are at most 512 bytes and the response ends exactly once with
+`ZSV1 END`:
+
+```text
+ZSV1 SERVICE networkd running 1 184
+ZSV1 AFTER syslogd
+ZSV1 OK reloaded
+ZSV1 END
+```
+
+A failure is `ZSV1 ERROR ERRNO REASON` followed by the end record. Input that
+is not ZSV1 is rejected; there is no unversioned fallback and clients never
+parse display text. A service is in one of six states: `stopped`, `starting`,
+`running`, `completed`, `failed`, `skipped`. `LIST` and `SHOW` each answer
+from one coherent snapshot. The shared client
+([source](../../userland/base/service/zsv1-client.c)) uses one 310-second
+monotonic deadline for connecting, sending and receiving, and validates record
+types, success tokens, names, counts and sizes before accepting a result.
+
+## `/sbin/service`
+
+Every command requires effective UID 0 before init is contacted or policy is
+changed.
+
+```sh
+service list
+service show [NAME]
+service status NAME
+service start|stop|restart NAME
+service enable|disable NAME
+service reload
+```
+
+`list` and `show` without a name print the same name-sorted table of
+`NAME STATUS ENABLED PID` (`-` when there is no live process). `show NAME` and
+`status NAME` are aliases and add `type`, `command` and arguments, `restart`
+and the sorted direct `AFTER` and `REQUIRES` lists (no transitive state).
+
+`start`, `stop` and `restart` do not touch `rc.conf`. `enable` and `disable`
+do not start or stop anything: they verify the definition, atomically change
+the service's `enabled` Boolean and then request ZSV1 `RELOAD`. If the file
+changed but the reload fails, the command says that the persistent policy
+changed and the runtime policy may be stale. It does not restore the old file,
+because that could overwrite a concurrent writer; a later reload or reboot
+reconciles. A reload does not start a newly enabled service or stop a newly
+disabled one.
+
+**Exit status:** `0` success, `1` authorization, configuration, transport,
+protocol, timeout or operation failure, `2` invalid command grammar.
+
+Without arguments `service` opens an interactive console (`service>`) with the
+same commands plus `help`, `?`, `exit` and `quit`. Each command makes a fresh
+ZSV1 exchange. The input grammar is not a shell: only space and tab separate
+fields, there is no quoting, expansion or redirection, at most 16 fields are
+accepted, a line is at most 511 bytes (a longer line is consumed whole and
+rejected), and control characters are rejected. There is no `save`, `commit`
+or candidate configuration, and no completion or line editing.
+
+## Supervision and restart
+
+When a supervised child exits, `restart=always` starts it again and
+`restart=on-failure` does so only after a non-zero or signalled exit. Init
+makes at most five automatic restarts per service and waits one second before
+each. A service that is not started again releases the service it replaces.
+
+## Shutdown
+
+`halt`, `poweroff`, `reboot` and `shutdown` use the typed ZSV1 client. PID 1
+schedules the action only after the full `ZSV1 OK scheduled` and `ZSV1 END`
+response has been sent. Signals to PID 1: `SIGTERM` halts, `SIGINT` reboots,
+`SIGHUP` reloads the policy, and `SIGUSR2` (sent by the kernel on a thermal
+emergency) forces a power-off with shortened grace periods.
+
+Init stops the services in the reverse of the loaded definition order (it is
+not a computed reverse dependency order), sending `SIGTERM`, waiting up to five
+seconds and then sending `SIGKILL`. It then stops every remaining process
+the same way, calls `sync()` and asks `/dev/system` for the final action
+(`KERN_SYSTEM_HALT`, `KERN_SYSTEM_POWEROFF` or `KERN_SYSTEM_REBOOT`). If the
+kernel cannot cut the power, init halts instead. If the kernel refuses the
+action because the volumes cannot be written, init retries (every 5 seconds,
+then every 60 seconds, with a warning) and never halts or resets with the data
+unwritten.
+
+## Diagnostics
+
+- `service: effective UID 0 is required`: authorization failed before any
+  operation.
+- `service: init request failed: ...`: socket, timeout or other transport
+  failure.
+- `service: init rejected request: REASON (errno N)`: a typed PID 1 error.
+- `service: invalid ZSV1 ... response`: framing, bounds or the success token
+  did not match.
+- `init: dependency cycle: NAME`: no dependency-ready order exists.
+- `init: NAME readiness timeout`: the FD 3 deadline expired.

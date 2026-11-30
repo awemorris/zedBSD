@@ -897,10 +897,10 @@ execute_programs(
 	uint32_t bytes;
 	int error;
 
-	/* The run: a page for each program (kept from a try that did not compile). */
+	/* The run: a page for each program and the bytes the instruction fetch reads past the second (kept from a try that did not compile). */
 	if (execute->program_token == NULL) {
-		error = nvrtx_vk_gpu_alloc(session->owner, 2U * NVRTX_GSP_PAGE_SIZE, &execute->program_token, &execute->program_cpu,
-					   &execute->program_va);
+		error = nvrtx_vk_gpu_alloc(session->owner, 2U * NVRTX_GSP_PAGE_SIZE + NVRTX_VK_PROGRAM_PREFETCH_BYTES, &execute->program_token,
+					   &execute->program_cpu, &execute->program_va);
 		if (error != 0)
 			return error;
 	}
