@@ -23,7 +23,7 @@ struct packet_buf;
 #define INET_SOCKET_BOUND	0x0001U
 #define INET_SOCKET_CONNECTED	0x0002U
 #define INET_SOCKET_BROADCAST	0x0004U
-/* An IPv6 socket's local6 was chosen for its peer by a connect, not bound: the next connect chooses again. */
+/* The local address (local6, or local_address for IPv4) was chosen for the peer by a connect, not bound: the next connect chooses again. */
 #define INET_SOCKET_SOURCE_CHOSEN	0x0008U
 
 /*
