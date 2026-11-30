@@ -265,7 +265,6 @@ CONFIG_USERLAND_PROGRAMS          += \
 	zcat \
 	browser \
 	calendar \
-	chromium \
 	dispsink \
 	files \
 	imageview \
@@ -319,4 +318,5 @@ CONFIG_USERLAND_PROGRAMS          += \
 	noto-color-emoji \
 	ca-certificates \
 	mview \
-	zgears
+	zgears \
+	chromium
