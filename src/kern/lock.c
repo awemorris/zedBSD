@@ -28,6 +28,7 @@
  */
 
 #include <kern/lock.h>
+#include <kern/sched.h>
 #include <kern/waitq.h>
 #include <kern/signal.h>
 #include <kern/thread.h>
@@ -42,6 +43,13 @@
  * wakeup and the interrupt that sends it.
  */
 #define MUTEX_SPIN_LIMIT 256U
+
+/*
+ * How many failed attempts of spin_lock() pass between two looks of the
+ * lockup detector (a power of two).  A wait of fewer attempts, which is
+ * nearly every wait, is not shown to it and costs nothing more.
+ */
+#define SPIN_LOCKUP_LOOK 65536U
 
 /*
  * The states of a mutex's locked word: free, held, and held with a
@@ -190,15 +198,34 @@ void
 spin_lock(
 	struct spinlock *lock)
 {
+	unsigned failures;
 	int acquired;
+	int noted;
 
-	/* Retries the acquisition while relaxing the CPU between attempts. */
+	/*
+	 * Retries the acquisition while relaxing the CPU between attempts.
+	 * Every SPIN_LOCKUP_LOOK failed attempts, the wait is shown to the
+	 * lockup detector, which reports a wait that does not end.
+	 */
+	failures = 0U;
+	noted = 0;
 	for (;;) {
 		acquired = spin_trylock(lock);
 		if (acquired)
 			break;
 		hal_atomic_relax();
+
+		/* Tells the lockup detector of a wait that has gone on. */
+		failures++;
+		if ((failures & (SPIN_LOCKUP_LOOK - 1U)) == 0U) {
+			sched_lockup_spinning(lock);
+			noted = 1;
+		}
 	}
+
+	/* Tells the lockup detector that the wait it was told of ended. */
+	if (noted)
+		sched_lockup_spun();
 }
 
 /*

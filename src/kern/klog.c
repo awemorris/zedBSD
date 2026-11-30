@@ -24,6 +24,7 @@
 #include "kern/clock.h"
 #include <stdarg.h>
 #include <kern/kcrt.h>
+#include <uapi/errno.h>
 #include <hal/hal.h>
 
 /*
@@ -48,6 +49,15 @@
  * panic) must not stop every other CPU's output.
  */
 #define KLOG_MIRROR_SPIN_MAX 50000000U
+
+/*
+ * How many times a record that must not wait (kern_log_write_unblocked())
+ * tries the ring's lock before it is dropped: a few milliseconds, far
+ * longer than any append holds the lock, and short enough that a report
+ * of many lines does not keep its CPU waiting long on a ring a stopped CPU
+ * holds.
+ */
+#define KLOG_UNBLOCKED_SPIN_MAX 100000U
 
 static struct spinlock klog_lock;
 static char klog_buffer[KLOG_CAPACITY];
@@ -352,6 +362,72 @@ kern_log_record_fatal(
 
 	/* Succeeded: the text is in the ring. */
 	return;
+}
+
+/*
+ * Appends one record to the ring without waiting for a CPU that holds it.
+ *
+ * For a report written where waiting could stop this CPU too: a CPU
+ * waiting for a spinlock with interrupts off, or a thread telling of a
+ * CPU that stopped, perhaps holding the ring.  The ring's lock is tried
+ * within a bound and the record dropped when it stays taken, or when this
+ * CPU holds it already.  The consoles are not written: one may be what a
+ * stopped CPU holds.  Reports 0, or EBUSY when the record was dropped.
+ */
+int
+kern_log_write_unblocked(
+	const char *bytes,
+	size_t length)
+{
+	unsigned long irq;
+	unsigned spins;
+	unsigned cpu;
+	unsigned held;
+	unsigned owner_valid;
+	bool enabled;
+	int locked;
+
+	/* Ignores an empty record. */
+	if (bytes == NULL || length == 0)
+		return 0;
+
+	/* Takes the ring's lock with interrupts off, unless this CPU holds it or another keeps it. */
+	enabled = hal_irq_disable();
+	irq = 0UL;
+	if (enabled)
+		irq = 1UL;
+	cpu = (unsigned)hal_cpu_current();
+	locked = 0;
+	for (spins = 0; spins < KLOG_UNBLOCKED_SPIN_MAX; spins++) {
+		/* This CPU holds the ring already: taking it again would trap. */
+		held = atomic_load_acquire(&klog_lock.held);
+		owner_valid = atomic_raw_load_acquire(&klog_lock.owner_valid);
+		if (held != 0 && owner_valid && klog_lock.owner_cpu == cpu)
+			break;
+
+		/* Takes the lock when it is free. */
+		locked = spin_trylock(&klog_lock);
+		if (locked)
+			break;
+
+		/* Lets the holder's release be seen on the next try. */
+		hal_atomic_relax();
+	}
+
+	/* Drops the record when the ring could not be taken. */
+	if (!locked) {
+		if (irq != 0UL)
+			hal_irq_enable();
+		return EBUSY;
+	}
+
+	/* Appends the record to the ring. */
+	append_locked(bytes, length);
+
+	spin_unlock_irqrestore(&klog_lock, irq);
+
+	/* Succeeded: the record is in the ring. */
+	return 0;
 }
 
 /* Appends bytes to the ring, dropping the oldest bytes when it is full. */

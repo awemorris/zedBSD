@@ -196,9 +196,13 @@ kern_sleep_s0idle(
 	kern_logf("sleep: entering S0 idle\n");
 	kern_freeze_user();
 
+	/* The lockup detector judges nothing while the CPUs take no clock interrupt. */
+	sched_lockup_pause();
+
 	/* The devices, the firmware and the interrupts; a step that fails is undone with the ones before. */
 	status = sleep_suspend(outcome);
 	if (status != 0) {
+		sched_lockup_resume();
 		kern_thaw_user();
 		outcome->result = status;
 		kern_logf("sleep: abandoned: error %d device \"%s\"\n", status, outcome->device);
@@ -217,6 +221,9 @@ kern_sleep_s0idle(
 	if (status != 0)
 		kern_logf("sleep: the LPS0 exit failed (error %d)\n", status);
 	outcome->resume_result = drv_pci_resume_all();
+
+	/* The lockup detector counts every CPU from now. */
+	sched_lockup_resume();
 
 #if CONFIG_KERN_THERMAL
 	/* The thermal guard counts the sensors' ages again from now. */
