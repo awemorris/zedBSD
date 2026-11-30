@@ -18,6 +18,11 @@
  * to a later lookup; each recorded operation's objects are found.  The
  * command buffers are stand-ins (a list of operations each) behind
  * drv_i915_gfx_command_forget, which command.c implements the same way.
+ * The sets' descriptors are stored as vkUpdateDescriptorSets stores them
+ * (drv_i915_gfx_descriptor_store), which counts the descriptors that name
+ * each object; a destroy walks the sets only for an object some descriptor
+ * names, and the counts follow stores, copies, an image's orphaned views
+ * and a set's release.
  */
 
 #include "contract.h"
@@ -58,6 +63,8 @@ static void forget_check_views(struct i915_render_session *session);
 static void forget_check_commands(struct i915_render_session *session);
 static void forget_check_op_names(void);
 static void forget_check_set_free(struct i915_render_session *session);
+static void forget_check_set_names(struct i915_render_session *session);
+static void forget_store(struct i915_gfx_descriptor *descriptor, struct i915_gfx_view *view, struct i915_gfx_buffer_view *texel, struct i915_gfx_sampler *sampler, struct i915_gfx_buffer *buffer);
 static void *forget_make(struct i915_render_session *session, enum i915_vk_object_kind kind, uint64_t identity, size_t size);
 static void forget_destroy(struct i915_render_session *session, enum i915_vk_object_kind kind, uint64_t identity, void *object);
 
@@ -90,6 +97,7 @@ main(void)
 	forget_check_commands(&session);
 	forget_check_op_names();
 	forget_check_set_free(&session);
+	forget_check_set_names(&session);
 	contract_check(host_render_lock_depth == 0, "every lock taken is let go");
 
 	/* The table goes. */
@@ -135,8 +143,8 @@ forget_check_image(
 		return;
 	view->image = image;
 	other_view->image = other_image;
-	set->slots[0].view = view;
-	set->slots[1].view = other_view;
+	forget_store(&set->slots[0], view, NULL, NULL, NULL);
+	forget_store(&set->slots[1], other_view, NULL, NULL, NULL);
 	framebuffer->view_count = 2U;
 	framebuffer->views[0] = view;
 	framebuffer->views[1] = other_view;
@@ -160,6 +168,7 @@ forget_check_image(
 	forget_destroy(session, I915_VK_OBJ_IMAGE, 102U, other_image);
 	forget_destroy(session, I915_VK_OBJ_FRAMEBUFFER, 131U, framebuffer);
 	drv_i915_object_remove(session, I915_VK_OBJ_DESCRIPTOR_SET, 121U);
+	drv_i915_gfx_dset_release(set);
 	free(set);
 }
 
@@ -187,8 +196,8 @@ forget_check_buffer(
 	if (buffer == NULL || other == NULL || texel == NULL || set == NULL)
 		return;
 	texel->buffer = buffer;
-	set->slots[3].buffer = buffer;
-	set->slots[4].buffer = other;
+	forget_store(&set->slots[3], NULL, NULL, NULL, buffer);
+	forget_store(&set->slots[4], NULL, NULL, NULL, other);
 
 	/* The first buffer goes. */
 	forget_destroy(session, I915_VK_OBJ_BUFFER, 201U, buffer);
@@ -199,6 +208,7 @@ forget_check_buffer(
 	forget_destroy(session, I915_VK_OBJ_BUFFER_VIEW, 211U, texel);
 	forget_destroy(session, I915_VK_OBJ_BUFFER, 202U, other);
 	drv_i915_object_remove(session, I915_VK_OBJ_DESCRIPTOR_SET, 221U);
+	drv_i915_gfx_dset_release(set);
 	free(set);
 }
 
@@ -230,9 +240,8 @@ forget_check_views(
 	if (image == NULL || view == NULL || texel == NULL || sampler == NULL || set == NULL || framebuffer == NULL)
 		return;
 	view->image = image;
-	set->slots[0].view = view;
-	set->slots[0].sampler = sampler;
-	set->slots[2].texel = texel;
+	forget_store(&set->slots[0], view, NULL, sampler, NULL);
+	forget_store(&set->slots[2], NULL, texel, NULL, NULL);
 	framebuffer->view_count = 1U;
 	framebuffer->views[0] = view;
 
@@ -248,6 +257,7 @@ forget_check_views(
 	forget_destroy(session, I915_VK_OBJ_IMAGE, 301U, image);
 	forget_destroy(session, I915_VK_OBJ_FRAMEBUFFER, 331U, framebuffer);
 	drv_i915_object_remove(session, I915_VK_OBJ_DESCRIPTOR_SET, 321U);
+	drv_i915_gfx_dset_release(set);
 	free(set);
 }
 
@@ -378,6 +388,121 @@ forget_check_set_free(
 	drv_i915_gfx_dpool_free(session, pool);
 	contract_check(forget_cmdbufs[0].stale && forget_cmdbufs[0].count == 0U, "the command buffer that bound a freed set is emptied");
 	contract_check(drv_i915_object_lookup(session, I915_VK_OBJ_DESCRIPTOR_SET, 501U) == NULL, "the set leaves the table");
+}
+
+/*
+ * The counts of the descriptors that name an object: a store counts what
+ * it names and lets go of what it replaced, a store over itself and a
+ * copy keep the counts right, a set's release lets go of everything; a
+ * destroy of an object no descriptor names does not walk the sets (a
+ * descriptor written behind the counts' back is left as it was), and an
+ * image whose views no descriptor names does not either.
+ */
+static void
+forget_check_set_names(
+	struct i915_render_session *session)
+{
+	struct i915_gfx_image *image;
+	struct i915_gfx_view *view;
+	struct i915_gfx_view *other_view;
+	struct i915_gfx_sampler *sampler;
+	struct i915_gfx_buffer *buffer;
+	struct i915_gfx_buffer *unnamed;
+	struct i915_gfx_image *unnamed_image;
+	struct i915_gfx_view *unnamed_view;
+	struct i915_gfx_dset *set;
+	struct i915_gfx_dset *other_set;
+
+	/* The section the results are listed under. */
+	contract_section("the counts of the descriptors that name an object");
+
+	/* An image with two views, a sampler, two buffers and two sets. */
+	image = forget_make(session, I915_VK_OBJ_IMAGE, 601U, sizeof(*image));
+	view = forget_make(session, I915_VK_OBJ_IMAGE_VIEW, 611U, sizeof(*view));
+	other_view = forget_make(session, I915_VK_OBJ_IMAGE_VIEW, 612U, sizeof(*other_view));
+	sampler = forget_make(session, I915_VK_OBJ_SAMPLER, 613U, sizeof(*sampler));
+	buffer = forget_make(session, I915_VK_OBJ_BUFFER, 621U, sizeof(*buffer));
+	unnamed = forget_make(session, I915_VK_OBJ_BUFFER, 622U, sizeof(*unnamed));
+	set = forget_make(session, I915_VK_OBJ_DESCRIPTOR_SET, 631U, sizeof(*set));
+	other_set = forget_make(session, I915_VK_OBJ_DESCRIPTOR_SET, 632U, sizeof(*other_set));
+	if (image == NULL || view == NULL || other_view == NULL || sampler == NULL || buffer == NULL || unnamed == NULL ||
+	    set == NULL || other_set == NULL)
+		return;
+	view->image = image;
+	other_view->image = image;
+
+	/* Stores count what they name and let go of what they replace. */
+	forget_store(&set->slots[0], view, NULL, sampler, NULL);
+	forget_store(&set->slots[1], view, NULL, sampler, buffer);
+	contract_check(view->set_names == 2U && sampler->set_names == 2U && buffer->set_names == 1U, "two stores count the objects they name");
+	forget_store(&set->slots[1], other_view, NULL, NULL, NULL);
+	contract_check(view->set_names == 1U && other_view->set_names == 1U && sampler->set_names == 1U && buffer->set_names == 0U,
+		       "a store lets go of what it replaced");
+	drv_i915_gfx_descriptor_store(&set->slots[0], &set->slots[0]);
+	contract_check(view->set_names == 1U && sampler->set_names == 1U, "a store over itself changes no count");
+	drv_i915_gfx_descriptor_store(&other_set->slots[5], &set->slots[0]);
+	contract_check(view->set_names == 2U && sampler->set_names == 2U && other_set->slots[5].view == view, "a copy counts the copy");
+
+	/* An object no descriptor names is destroyed without a walk of the sets. */
+	other_set->slots[7].buffer = unnamed;
+	forget_destroy(session, I915_VK_OBJ_BUFFER, 622U, unnamed);
+	contract_check(other_set->slots[7].buffer == (void *)unnamed, "a destroy of an object no descriptor names walks no set");
+	other_set->slots[7].buffer = NULL;
+
+	/* Nor is an image whose views no descriptor names. */
+	unnamed_image = forget_make(session, I915_VK_OBJ_IMAGE, 602U, sizeof(*unnamed_image));
+	unnamed_view = forget_make(session, I915_VK_OBJ_IMAGE_VIEW, 614U, sizeof(*unnamed_view));
+	if (unnamed_image == NULL || unnamed_view == NULL)
+		return;
+	unnamed_view->image = unnamed_image;
+	other_set->slots[8].view = unnamed_view;
+	forget_destroy(session, I915_VK_OBJ_IMAGE, 602U, unnamed_image);
+	contract_check(unnamed_view->image == NULL && other_set->slots[8].view == unnamed_view,
+		       "a destroy of an image whose views no descriptor names walks no set");
+	other_set->slots[8].view = NULL;
+	forget_destroy(session, I915_VK_OBJ_IMAGE_VIEW, 614U, unnamed_view);
+
+	/* The image goes: its views are orphaned and the sets let go of them, which no longer counts them. */
+	forget_destroy(session, I915_VK_OBJ_IMAGE, 601U, image);
+	contract_check(set->slots[0].view == NULL && set->slots[1].view == NULL && other_set->slots[5].view == NULL,
+		       "the sets let go of the image's views");
+	contract_check(view->set_names == 0U && other_view->set_names == 0U, "the orphaned views are named by no descriptor");
+
+	/* A set's release lets go of the rest. */
+	drv_i915_object_remove(session, I915_VK_OBJ_DESCRIPTOR_SET, 631U);
+	drv_i915_gfx_dset_release(set);
+	free(set);
+	contract_check(sampler->set_names == 1U, "a released set lets go of what it named");
+	drv_i915_object_remove(session, I915_VK_OBJ_DESCRIPTOR_SET, 632U);
+	drv_i915_gfx_dset_release(other_set);
+	free(other_set);
+	contract_check(sampler->set_names == 0U, "the last set's release leaves no count");
+
+	/* The rest goes. */
+	forget_destroy(session, I915_VK_OBJ_IMAGE_VIEW, 611U, view);
+	forget_destroy(session, I915_VK_OBJ_IMAGE_VIEW, 612U, other_view);
+	forget_destroy(session, I915_VK_OBJ_SAMPLER, 613U, sampler);
+	forget_destroy(session, I915_VK_OBJ_BUFFER, 621U, buffer);
+}
+
+/* Stores a descriptor's view, buffer view, sampler and buffer the way an update does, counting them. */
+static void
+forget_store(
+	struct i915_gfx_descriptor *descriptor,
+	struct i915_gfx_view *view,
+	struct i915_gfx_buffer_view *texel,
+	struct i915_gfx_sampler *sampler,
+	struct i915_gfx_buffer *buffer)
+{
+	struct i915_gfx_descriptor value;
+
+	/* The new contents, stored through the count. */
+	memset(&value, 0, sizeof(value));
+	value.view = view;
+	value.texel = texel;
+	value.sampler = sampler;
+	value.buffer = buffer;
+	drv_i915_gfx_descriptor_store(descriptor, &value);
 }
 
 /* Makes a zeroed object of a kind and publishes it under an identity. */

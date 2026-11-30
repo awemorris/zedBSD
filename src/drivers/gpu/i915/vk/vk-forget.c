@@ -30,6 +30,9 @@
 struct forget_walk {
 	const void *object;
 	unsigned count;
+
+	/* How many descriptors name the views a walk of an image's views left without their image. */
+	uint64_t set_names;
 };
 
 static void forget_buffer_view_buffer(void *holder, void *argument);
@@ -40,6 +43,8 @@ static struct i915_gfx_descriptor *forget_set_descriptor(struct i915_gfx_dset *s
 static void forget_framebuffer(void *holder, void *argument);
 static void forget_framebuffer_orphans(void *holder, void *argument);
 static unsigned forget_kind(struct i915_render_session *session, enum i915_vk_object_kind kind, void (*visit)(void *holder, void *argument), const void *object);
+static uint64_t forget_views_of_image(struct i915_render_session *session, const void *image);
+static uint32_t forget_set_names(enum i915_vk_object_kind kind, const void *object);
 
 /*
  * Lets every holder of an object of the session go of it, before the
@@ -52,6 +57,12 @@ static unsigned forget_kind(struct i915_render_session *session, enum i915_vk_ob
  * sets (a view the framebuffers too); a set, a pipeline, a render pass, a
  * framebuffer or a query pool leaves the command buffers that recorded it.
  * Any other kind is named by nothing.
+ *
+ * The descriptor sets are walked only for an object some descriptor names
+ * (set_names), and for an image only when a view it leaves without its
+ * image is named: a browser creates and destroys such objects many times
+ * a frame, and walking every set of the session at each destroy cost more
+ * than the drawing.
  *
  * Nothing is logged.  Vulkan lets an application destroy an object while a
  * descriptor set, a framebuffer or a command buffer that is not pending
@@ -69,31 +80,41 @@ drv_i915_gfx_forget(
 	enum i915_vk_object_kind kind,
 	void *object)
 {
+	uint32_t set_names;
+	uint64_t views_named;
+
 	/* Nothing named. */
 	if (object == NULL)
 		return;
+
+	/* How many descriptors name it: none means no set to walk. */
+	set_names = forget_set_names(kind, object);
 
 	/* Each kind's holders. */
 	switch (kind) {
 	case I915_VK_OBJ_BUFFER:
 		(void)forget_kind(session, I915_VK_OBJ_BUFFER_VIEW, forget_buffer_view_buffer, object);
-		(void)forget_kind(session, I915_VK_OBJ_DESCRIPTOR_SET, forget_set, object);
+		if (set_names != 0U)
+			(void)forget_kind(session, I915_VK_OBJ_DESCRIPTOR_SET, forget_set, object);
 		(void)drv_i915_gfx_command_forget(session, object);
 		break;
 	case I915_VK_OBJ_IMAGE:
-		/* Its views keep no image; the sets and framebuffers that name such a view let go of it. */
-		(void)forget_kind(session, I915_VK_OBJ_IMAGE_VIEW, forget_view_image, object);
-		(void)forget_kind(session, I915_VK_OBJ_DESCRIPTOR_SET, forget_set_orphans, NULL);
+		/* Its views keep no image; the sets (when they name such a view) and framebuffers that name one let go of it. */
+		views_named = forget_views_of_image(session, object);
+		if (views_named != 0U)
+			(void)forget_kind(session, I915_VK_OBJ_DESCRIPTOR_SET, forget_set_orphans, NULL);
 		(void)forget_kind(session, I915_VK_OBJ_FRAMEBUFFER, forget_framebuffer_orphans, NULL);
 		(void)drv_i915_gfx_command_forget(session, object);
 		break;
 	case I915_VK_OBJ_IMAGE_VIEW:
-		(void)forget_kind(session, I915_VK_OBJ_DESCRIPTOR_SET, forget_set, object);
+		if (set_names != 0U)
+			(void)forget_kind(session, I915_VK_OBJ_DESCRIPTOR_SET, forget_set, object);
 		(void)forget_kind(session, I915_VK_OBJ_FRAMEBUFFER, forget_framebuffer, object);
 		break;
 	case I915_VK_OBJ_BUFFER_VIEW:
 	case I915_VK_OBJ_SAMPLER:
-		(void)forget_kind(session, I915_VK_OBJ_DESCRIPTOR_SET, forget_set, object);
+		if (set_names != 0U)
+			(void)forget_kind(session, I915_VK_OBJ_DESCRIPTOR_SET, forget_set, object);
 		break;
 	case I915_VK_OBJ_DESCRIPTOR_SET:
 	case I915_VK_OBJ_PIPELINE:
@@ -274,9 +295,10 @@ forget_view_image(
 	if (view->image != walk->object)
 		return;
 
-	/* No image from here on. */
+	/* No image from here on; the sets that name it will let go of it. */
 	view->image = NULL;
 	walk->count++;
+	walk->set_names += view->set_names;
 }
 
 /* Lets a descriptor set go of the view, buffer view, sampler or buffer being destroyed, in every descriptor. */
@@ -350,6 +372,10 @@ forget_set_orphans(
 			continue;
 		if (descriptor->view->image != NULL)
 			continue;
+
+		/* The view, which lives on, is named by one descriptor fewer. */
+		if (descriptor->view->set_names != 0U)
+			descriptor->view->set_names--;
 		descriptor->view = NULL;
 		named = 1;
 	}
@@ -445,8 +471,54 @@ forget_kind(
 	/* The walk, under the table's lock. */
 	walk.object = object;
 	walk.count = 0U;
+	walk.set_names = 0U;
 	drv_i915_object_each(session, kind, visit, &walk);
 
 	/* Succeeded: how many holders let go. */
 	return walk.count;
+}
+
+/*
+ * Lets every view of an image being destroyed go of it; reports how many
+ * descriptors name those views (the sets then have views to let go of).
+ */
+static uint64_t
+forget_views_of_image(
+	struct i915_render_session *session,
+	const void *image)
+{
+	struct forget_walk walk;
+
+	/* The walk of the views, under the table's lock. */
+	walk.object = image;
+	walk.count = 0U;
+	walk.set_names = 0U;
+	drv_i915_object_each(session, I915_VK_OBJ_IMAGE_VIEW, forget_view_image, &walk);
+
+	/* Succeeded: how many descriptors name the views it left without their image. */
+	return walk.set_names;
+}
+
+/* Reports how many descriptors of the session's sets name an object of a kind a set can name; 0 for another kind. */
+static uint32_t
+forget_set_names(
+	enum i915_vk_object_kind kind,
+	const void *object)
+{
+	/* The count each kind a descriptor names keeps. */
+	switch (kind) {
+	case I915_VK_OBJ_BUFFER:
+		return ((const struct i915_gfx_buffer *)object)->set_names;
+	case I915_VK_OBJ_IMAGE_VIEW:
+		return ((const struct i915_gfx_view *)object)->set_names;
+	case I915_VK_OBJ_BUFFER_VIEW:
+		return ((const struct i915_gfx_buffer_view *)object)->set_names;
+	case I915_VK_OBJ_SAMPLER:
+		return ((const struct i915_gfx_sampler *)object)->set_names;
+	default:
+		break;
+	}
+
+	/* Succeeded: no descriptor names an object of another kind. */
+	return 0U;
 }
