@@ -38,6 +38,16 @@
 
 /* PCI configuration space: the command register and the MSI capability. */
 #define AHCI_PCI_COMMAND		0x04U
+
+/*
+ * The ATI SB600 HBA, which reports S64A but whose 64-bit DMA does not
+ * work: the one board Linux forces to 32 bits.
+ *
+ * Values referenced: Linux 7.4-rc5 drivers/ata/ahci.c (board_ahci_sb600
+ * with AHCI_HFLAG_32BIT_ONLY, PCI_VDEVICE(ATI, 0x4380)).
+ */
+#define AHCI_PCI_VENDOR_ATI		0x1002U
+#define AHCI_PCI_DEVICE_SB600		0x4380U
 #define AHCI_PCI_COMMAND_IO		0x0001U
 #define AHCI_PCI_COMMAND_MEMORY		0x0002U
 #define AHCI_PCI_COMMAND_MASTER		0x0004U
@@ -259,6 +269,7 @@ static struct spinlock ahci_registry_lock;
  * Forward declarations the operation tables need.
  */
 static int ahci_attach(struct drv_pci_device *device, const struct drv_pci_id *id);
+static unsigned ahci_dma_bits(const struct ahci_controller *controller);
 static int ahci_detach(struct drv_pci_device *device, unsigned flags);
 static void ahci_shutdown(struct drv_pci_device *device);
 static int ahci_suspend(struct drv_pci_device *device);
@@ -464,6 +475,7 @@ ahci_attach(
 	unsigned long irq;
 	uint16_t command;
 	uint32_t control;
+	unsigned dma_bits;
 	int error;
 
 	(void)id;
@@ -567,6 +579,13 @@ ahci_attach(
 		goto fail;
 	}
 
+	/* Declares the DMA width the HBA drives: 64 bits when it has S64A, 32 otherwise. */
+	stage = "DMA width";
+	dma_bits = ahci_dma_bits(controller);
+	error = drv_pci_device_set_dma_bits(controller->pci, dma_bits);
+	if (error != 0)
+		goto fail;
+
 	/* Logs NVMe drives an Intel RST HBA hides behind its ABAR. */
 	if (controller->class_code == AHCI_PCI_CLASS_RAID)
 		ahci_intel_remap_check(controller);
@@ -658,6 +677,27 @@ fail:
 
 	/* Reports why the HBA could not be bound. */
 	return error;
+}
+
+/*
+ * Reports how many DMA address bits the HBA drives: 64 when it has S64A,
+ * except on a part known to get 64-bit DMA wrong, and 32 otherwise.
+ */
+static unsigned
+ahci_dma_bits(
+	const struct ahci_controller *controller)
+{
+	/* An HBA without S64A takes only 32-bit addresses. */
+	if ((controller->capability & DRV_AHCI_CAP_S64A) == 0U)
+		return 32U;
+
+	/* The SB600 says S64A but stays at 32 bits. */
+	if (drv_pci_device_vendor(controller->pci) == AHCI_PCI_VENDOR_ATI &&
+	    drv_pci_device_product(controller->pci) == AHCI_PCI_DEVICE_SB600)
+		return 32U;
+
+	/* Every other S64A HBA drives 64-bit addresses. */
+	return 64U;
 }
 
 /* Refuses to unbind an HBA whose disks may be in use. */

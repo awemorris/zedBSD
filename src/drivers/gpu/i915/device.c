@@ -1554,9 +1554,28 @@ i915_start_memory(
 		1
 	};
 	struct i915_gt *gt;
+	unsigned bus_bits;
 	int error;
 
 	gt = &device->gt;
+
+	/*
+	 * Declares the GPU's 39-bit DMA to the PCI bus, which grants it only
+	 * where nothing remaps or guards memory (a DMA remapping unit left on
+	 * keeps every function at 32 bits).  The driver's memory comes from
+	 * physical runs below 2^39 that do not pass through the bus's owner,
+	 * so a bus that grants less leaves the GPU unattached.
+	 */
+	device->stage = "dma_width";
+	error = drv_pci_device_set_dma_bits(device->pci, 39U);
+	if (error != 0)
+		return error;
+
+	bus_bits = drv_dma_device_address_bits(drv_pci_device_dma(device->pci));
+	if (bus_bits < 39U) {
+		kern_logf("i915: the PCI bus grants %u-bit DMA, not the 39 bits the GPU's memory needs\n", bus_bits);
+		return ENOTSUP;
+	}
 
 	/*
 	 * Declares the GPU's own 39-bit DMA capability (dma_set_mask).  The PCI

@@ -30,6 +30,29 @@
 #define PCAT_MSIX_CONTROL 0x02U
 #define PCAT_MSIX_TABLE_SIZE 0x07ffU
 
+/*
+ * The default DMA address width of a PCI function, and the widest one a
+ * driver may declare for its device.  Every function is a 32-bit DMA
+ * master until its driver says otherwise from the device's capability.
+ */
+#define PCAT_DMA_DEFAULT_BITS 32U
+#define PCAT_DMA_LIMIT_BITS 64U
+
+/*
+ * A DMA remapping unit's global status register, with its translation
+ * enable status, and its protected memory enable register, with its enable
+ * and region status (Intel Virtualization Technology for Directed I/O,
+ * the register descriptions).  A unit the firmware left translating or
+ * protecting memory decides which addresses a device may reach, so every
+ * function then stays at the default width.
+ */
+#define VTD_REGISTERS_SIZE 0x1000U
+#define VTD_GSTS 0x1cU
+#define VTD_GSTS_TES 0x80000000U
+#define VTD_PMEN 0x64U
+#define VTD_PMEN_EPM 0x80000000U
+#define VTD_PMEN_PRS 0x00000001U
+
 static volatile unsigned config_lock;
 static struct drv_dma_device *pcat_dma;
 static uint32_t pci_small_mmio_next = 0xf0800000U;
@@ -49,9 +72,11 @@ static struct pcat_bar_mapping *bar_mappings;
 #if defined(__x86_64__)
 extern int amd64_acpi_ecam_address(uint16_t, uint8_t, uint8_t, uint8_t, uint64_t *);
 extern int amd64_acpi_ecam_pointer(uint16_t, uint8_t, uint8_t, uint8_t, volatile uint8_t **);
+extern int amd64_acpi_dmar_unit(unsigned, uint64_t *);
 #endif
 
 static int ecam_function_address(const struct drv_pci_address *address, uint64_t *result);
+static unsigned pcat_dma_limit_bits(void);
 static int pcat_config_read(void *context, const struct drv_pci_address *address, unsigned offset, unsigned width, uint32_t *result);
 static int ecam_map(const struct drv_pci_address *address, volatile uint8_t **result);
 static bool lock_enter(void);
@@ -99,7 +124,7 @@ drv_pci_pcat_init(
 
 	/* Describes what this bus can address for DMA. */
 	const struct drv_dma_constraints constraints = {
-		.address_bits = 32,
+		.address_bits = PCAT_DMA_DEFAULT_BITS,
 		.max_segment_size = 16U * 1024U * 1024U,
 		.segment_boundary = 0,
 		.coherent = 1};
@@ -137,11 +162,77 @@ drv_pci_pcat_init(
 		return error;
 	}
 
+	/* Lets a driver declare a wider DMA address where nothing remaps or guards memory. */
+	error = drv_pci_bus_set_dma_limit_bits(root, pcat_dma_limit_bits());
+	if (error != 0)
+		return error;
+
 	/* Obtains the drv pci scan all result. */
 	function_result = drv_pci_scan_all();
 
 	/* Returns the computed result. */
 	return function_result;
+}
+
+/*
+ * Reports the widest DMA address a driver may declare for its function:
+ * the full width, unless a DMA remapping unit is left translating or
+ * protecting memory, or cannot be read.
+ */
+static unsigned
+pcat_dma_limit_bits(
+	void)
+{
+#if defined(__x86_64__)
+	volatile uint8_t *registers;
+	void *mapped;
+	uint64_t base;
+	uint32_t status;
+	uint32_t protection;
+	unsigned index;
+	int found;
+	int error;
+
+	/* Each DMA remapping unit the firmware lists. */
+	for (index = 0;; index++) {
+		/* The unit's register base; past the last unit every one was quiet. */
+		found = amd64_acpi_dmar_unit(index, &base);
+		if (found == 0)
+			break;
+		if (found < 0) {
+			kern_logf("pci: DMA remapping unit %u not known; DMA stays %u bits\n", index, PCAT_DMA_DEFAULT_BITS);
+			return PCAT_DMA_DEFAULT_BITS;
+		}
+
+		/* Maps its registers. */
+		error = kern_device_map(base, VTD_REGISTERS_SIZE, KERN_DEVICE_UNCACHED, &mapped);
+		if (error != 0) {
+			kern_logf("pci: DMA remapping unit at 0x%llx not mapped (%d); DMA stays %u bits\n",
+				  (unsigned long long)base, error, PCAT_DMA_DEFAULT_BITS);
+			return PCAT_DMA_DEFAULT_BITS;
+		}
+
+		/* Reads whether it translates and whether it guards memory regions. */
+		registers = mapped;
+		status = kern_mmio_read32(registers + VTD_GSTS);
+		protection = kern_mmio_read32(registers + VTD_PMEN);
+		(void)kern_device_unmap(mapped, VTD_REGISTERS_SIZE);
+		kern_logf("pci: DMA remapping unit at 0x%llx status 0x%08x protection 0x%08x\n",
+			  (unsigned long long)base, status, protection);
+
+		/* A unit the firmware left on decides what a device reaches. */
+		if ((status & VTD_GSTS_TES) != 0 || (protection & (VTD_PMEN_EPM | VTD_PMEN_PRS)) != 0) {
+			kern_logf("pci: DMA remapping is on; DMA stays %u bits\n", PCAT_DMA_DEFAULT_BITS);
+			return PCAT_DMA_DEFAULT_BITS;
+		}
+	}
+
+	/* Succeeded: no unit remaps or guards memory. */
+	return PCAT_DMA_LIMIT_BITS;
+#else
+	/* A 32-bit kernel keeps every function at the default width. */
+	return PCAT_DMA_DEFAULT_BITS;
+#endif
 }
 
 /* Supports the ecam function address operation. */

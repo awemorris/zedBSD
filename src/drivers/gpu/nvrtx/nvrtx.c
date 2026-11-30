@@ -52,6 +52,15 @@
  * How long the shutdown waits for a GSP boot still running (gsp-init's wait is
  * the longest stage), and its step.
  */
+/*
+ * The DMA address width the driver lets the GPU reach system memory with.
+ * The GSP's page lists, the page tables and the push buffers take 64-bit
+ * addresses, but a falcon's DMA base register holds a 256-byte block
+ * number in 32 bits, so the firmware the falcons load must lie below
+ * 2^40 (nvrtx_falcon_dma_load refuses a base above it).
+ */
+#define NVRTX_DMA_BITS			40U
+
 #define NVRTX_SHUTDOWN_BOOT_WAIT_US	12000000U
 #define NVRTX_SHUTDOWN_STEP_US		10000U
 
@@ -350,7 +359,14 @@ nvrtx_keep(
 		return error;
 	}
 
-	/* Finds the DMA device the GSP's memory comes from. */
+	/* Declares the GPU's DMA width, then finds the DMA device the GSP's memory comes from. */
+	error = drv_pci_device_set_dma_bits(device->pci, NVRTX_DMA_BITS);
+	if (error != 0) {
+		drv_pci_device_unmap_bar(device->pci, &gpu->registers);
+		kern_free(gpu);
+		return error;
+	}
+
 	gpu->dma = drv_pci_device_dma(device->pci);
 	if (gpu->dma == NULL) {
 		drv_pci_device_unmap_bar(device->pci, &gpu->registers);

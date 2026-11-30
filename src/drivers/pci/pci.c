@@ -94,6 +94,14 @@ struct drv_pci_bus {
 	const struct drv_pci_bus_ops *ops;
 	void *host;
 	struct drv_dma_device *dma;
+	/*
+	 * The widest DMA address a function on this bus may drive once its
+	 * driver declares it (drv_pci_device_set_dma_bits), in bits; zero lets
+	 * no function go past dma's width.  The host bridge sets it before the
+	 * bus is scanned, the buses behind bridges take their parent's, and it
+	 * is only read afterwards.
+	 */
+	unsigned dma_limit_bits;
 	struct drv_pci_bus *parent, *next;
 	struct drv_pci_device *bridge, *devices;
 	/*
@@ -152,6 +160,15 @@ struct drv_pci_device {
 	 */
 	unsigned msix_established;
 	uint16_t msix_control_original;
+	/*
+	 * The function's own DMA owner, made when its driver declared an
+	 * address width wider than the bus's DMA device (NULL: the function's
+	 * transfers go through the bus's).  The binding transaction owns it:
+	 * the driver's attach makes it, and a failed attach or a detach gives
+	 * it back once the driver has freed its DMA memory.
+	 */
+	struct drv_dma_device *dma;
+	unsigned dma_bits;
 };
 
 struct pci_driver_entry {
@@ -262,6 +279,7 @@ static void pci_intx_dispatch(int irq, kern_irq_ack_t acknowledge, void *argumen
 static int describe_visit(struct drv_pci_device *device, void *argument);
 static bool pci_probe_waits(const struct drv_pci_device *device);
 static int pci_shutdown_visit(struct drv_pci_device *device, void *argument);
+static void pci_device_dma_release(struct drv_pci_device *device);
 
 /*
  * Brings the PCI subsystem into service.
@@ -373,6 +391,7 @@ drv_pci_bus_create_child(
 	bus->ops = parent->ops;
 	bus->host = parent->host;
 	bus->dma = parent->dma;
+	bus->dma_limit_bits = parent->dma_limit_bits;
 	bus->parent = parent;
 	bus->bridge = bridge;
 	bridge->subordinate = bus;
@@ -2143,8 +2162,93 @@ struct drv_dma_device *
 drv_pci_device_dma(
 	struct drv_pci_device *d)
 {
-	/* Returns the computed result. */
-	return d ? d->bus->dma : NULL;
+	/* No device has none. */
+	if (d == NULL)
+		return NULL;
+
+	/* A function whose driver declared a wider address has its own owner. */
+	if (d->dma != NULL)
+		return d->dma;
+
+	/* Every other function's transfers go through the bus's. */
+	return d->bus->dma;
+}
+
+/*
+ * Lets the functions on a bus, and on the buses behind its bridges, drive
+ * DMA addresses up to bits wide once their drivers declare it.
+ */
+int
+drv_pci_bus_set_dma_limit_bits(
+	struct drv_pci_bus *bus,
+	unsigned bits)
+{
+	/* Requires a bus and a width a bus address can have. */
+	if (bus == NULL || bits > 64U)
+		return EINVAL;
+
+	/* Succeeded: drivers of the functions scanned next may declare up to it. */
+	bus->dma_limit_bits = bits;
+	return 0;
+}
+
+/*
+ * Declares how many address bits a function's DMA engine drives.
+ *
+ * A function the bus lets go past its DMA device's width gets an owner of
+ * its own with the narrower of the two widths; any other keeps the bus's.
+ */
+int
+drv_pci_device_set_dma_bits(
+	struct drv_pci_device *d,
+	unsigned bits)
+{
+	struct drv_dma_device *owner;
+	unsigned bus_bits;
+	unsigned width;
+	int error;
+
+	/* Requires a function and a width a bus address can have. */
+	if (d == NULL || bits == 0 || bits > 64U)
+		return EINVAL;
+
+	/* The width the function gets: what it drives, as far as the bus lets it. */
+	width = bits;
+	if (width > d->bus->dma_limit_bits)
+		width = d->bus->dma_limit_bits;
+	bus_bits = drv_dma_device_address_bits(d->bus->dma);
+
+	/* The owner the function has already has this width. */
+	if (d->dma != NULL && d->dma_bits == width)
+		return 0;
+
+	/* An owner of another width goes first; one still holding memory stays. */
+	if (d->dma != NULL) {
+		/* Gives the old owner back. */
+		error = drv_dma_device_destroy(d->dma);
+		if (error != 0)
+			return error;
+
+		d->dma = NULL;
+		d->dma_bits = 0;
+	}
+
+	/* A width no wider than the bus's DMA device keeps the bus's. */
+	if (width <= bus_bits)
+		return 0;
+
+	/* Makes the function's owner over the bus's window. */
+	error = drv_dma_device_create_width(d->bus->dma, width, &owner);
+	if (error != 0)
+		return error;
+
+	d->dma = owner;
+	d->dma_bits = width;
+	kern_logf("pci: %04x:%02x:%02x.%u DMA addresses %u bits wide\n",
+		  d->address.segment, d->address.bus, d->address.device, d->address.function, width);
+
+	/* Succeeded: the function's transfers may reach memory up to its width. */
+	return 0;
 }
 
 /*
@@ -2391,10 +2495,11 @@ drv_pci_device_probe(
 	/* Closes the staging window before any subsystem becomes visible. */
 	device->attaching_driver = NULL;
 
-	/* An unsuccessful attach owns its cleanup and leaves no service behind. */
+	/* An unsuccessful attach owns its cleanup and leaves no service or DMA owner behind. */
 	if (error != 0) {
 		device->service = NULL;
 		device->service_argument = NULL;
+		pci_device_dma_release(device);
 		goto release_binding;
 	}
 
@@ -2820,6 +2925,9 @@ pci_device_detach_owned(
 	device->driver_data = NULL;
 	device->service = NULL;
 	device->service_argument = NULL;
+
+	/* A later driver starts from the bus's DMA device again. */
+	pci_device_dma_release(device);
 
 	/* Succeeded: no subsystem or hardware ownership remains on this binding. */
 	return 0;
@@ -4259,4 +4367,33 @@ pci_shutdown_visit(
 
 	/* The walk goes on. */
 	return 0;
+}
+
+/*
+ * Gives back the DMA owner a function's driver made, once that driver has
+ * freed its DMA memory; an owner still holding some stays, as its memory
+ * may still be the device's.
+ */
+static void
+pci_device_dma_release(
+	struct drv_pci_device *device)
+{
+	int error;
+
+	/* A function without an owner of its own has nothing to give back. */
+	if (device->dma == NULL)
+		return;
+
+	/* Destroys the owner; a refusal keeps it. */
+	error = drv_dma_device_destroy(device->dma);
+	if (error != 0) {
+		kern_logf("pci: %04x:%02x:%02x.%u DMA owner kept (%d)\n",
+			  device->address.segment, device->address.bus, device->address.device,
+			  device->address.function, error);
+		return;
+	}
+
+	/* The function's transfers go through the bus's DMA device again. */
+	device->dma = NULL;
+	device->dma_bits = 0;
 }
