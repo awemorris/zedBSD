@@ -700,6 +700,20 @@
    return GPUTestConfig::kOsLinux;
  #elif BUILDFLAG(IS_WIN)
    int32_t major_version = 0;
+--- a/gpu/ipc/client/client_shared_image_interface.cc
++++ b/gpu/ipc/client/client_shared_image_interface.cc
+@@ -199,9 +199,9 @@
+   CHECK(!si_info.format.PrefersExternalSampler()) << si_info.format.ToString();
+ #endif
+ 
+-#if !BUILDFLAG(IS_FUCHSIA)
++#if !BUILDFLAG(IS_FUCHSIA) && !BUILDFLAG(IS_ZEDBSD)
+   // This path of creating SI with buffer_handle inside renderer is used only on
+-  // Fuchsia for video decoder.
++  // Fuchsia and zedBSD for video decoder.
+   CHECK_NE(gpu_channel_->client_type(), viz::mojom::GpuClientType::kRenderer,
+            base::NotFatalUntil::M158);
+ #endif
 --- a/gpu/ipc/common/shared_image_capabilities.mojom
 +++ b/gpu/ipc/common/shared_image_capabilities.mojom
 @@ -24,4 +24,7 @@
