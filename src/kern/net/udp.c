@@ -64,6 +64,7 @@ static int udp_getsockopt(struct socket *socket, int level, int option, void *va
 static void udp_close(struct socket *socket);
 static int udp_input(struct packet_buf *packet, uint32_t source, uint32_t destination);
 static int udp6_input(struct packet_buf *packet, const struct in6_addr *source, const struct in6_addr *destination);
+static void udp_connect_source(struct udp_endpoint *endpoint);
 static int udp6_connect_source(struct udp_endpoint *endpoint);
 static ssize_t udp6_sendto(struct udp_endpoint *endpoint, const void *buffer, size_t length, int flags, const struct sockaddr *address, socklen_t address_length);
 static ssize_t udp_send_ipv4(struct udp_endpoint *endpoint, const void *buffer, size_t length, int flags, uint32_t destination, uint16_t destination_port);
@@ -370,6 +371,7 @@ udp_connect(
 
 	/* A source chosen for an earlier peer is chosen again for this one. */
 	if ((endpoint->inet.inet_flags & INET_SOCKET_SOURCE_CHOSEN) != 0) {
+		endpoint->inet.local_address = 0;
 		kern_memset(&endpoint->inet.local6, 0, sizeof(endpoint->inet.local6));
 		endpoint->inet.inet_flags &= ~INET_SOCKET_SOURCE_CHOSEN;
 	}
@@ -404,10 +406,72 @@ udp_connect(
 		error = udp6_connect_source(endpoint);
 		if (error != 0)
 			return error;
+	} else {
+		udp_connect_source(endpoint);
 	}
 
 	/* Succeeded. */
 	return 0;
+}
+
+/*
+ * Chooses the source address of a connected IPv4 socket (or IPv4-mapped
+ * IPv6 one) that is bound to 0.0.0.0: the address of the bound interface,
+ * or of the one the route to the peer goes out of, which datagrams to the
+ * peer are sent from.  getsockname then tells it and the socket takes
+ * datagrams to it only, as on Linux and the BSDs.  Without a route or an
+ * address the socket stays unbound to an address and connect still
+ * succeeds, as it did before a source was chosen.
+ */
+static void
+udp_connect_source(
+	struct udp_endpoint *endpoint)
+{
+	struct net_route route;
+	struct net_device *device;
+	unsigned long irq;
+	uint32_t source;
+	int have_route;
+	int error;
+
+	/* A socket bound to an address keeps it. */
+	if (endpoint->inet.local_address != 0)
+		return;
+
+	/* The bound interface, or the one the route names. */
+	have_route = 0;
+	if (endpoint->inet.ifindex == 0 &&
+	    route_lookup_ref(endpoint->inet.remote_address, &route) == 0)
+		have_route = 1;
+	if (endpoint->inet.ifindex != 0)
+		device = net_device_find_by_index_ref(endpoint->inet.ifindex);
+	else if (have_route)
+		device = route.device;
+	else
+		device = NULL;
+	if (endpoint->inet.ifindex == 0 && device != NULL)
+		route.device = NULL;
+	if (have_route)
+		route_release(&route);
+	if (device == NULL)
+		return;
+
+	/* Its address, when it has one. */
+	error = inet_interface_address(device, &source, NULL, NULL);
+	net_device_release(device);
+	if (error != 0 || source == 0)
+		return;
+
+	/* The socket takes datagrams to it from now on, unless reconnected meanwhile. */
+	irq = spin_lock_irqsave(&udp_registry_lock);
+
+	if (endpoint->inet.local_address == 0 &&
+	    (endpoint->inet.inet_flags & INET_SOCKET_CONNECTED) != 0) {
+		endpoint->inet.local_address = source;
+		endpoint->inet.inet_flags |= INET_SOCKET_SOURCE_CHOSEN;
+	}
+
+	spin_unlock_irqrestore(&udp_registry_lock, irq);
 }
 
 /*
