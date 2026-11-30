@@ -325,9 +325,7 @@ kernel_entry(
 	const struct kern_boot_handoff *h;
 	uint64_t timer_ms;
 	int quiet;
-#if CONFIG_KERN_THERMAL
 	int error;
-#endif
 
 	/* Refuses a handoff that is missing, foreign, or truncated. */
 	h = handoff;
@@ -410,6 +408,11 @@ kernel_entry(
 		   (unsigned)timer_ms);
 	kern_logf("boot: CPUs ready: %u\n", hal_cpu_count());
 	kern_log_boot_step("the HAL and the CPUs are ready");
+
+	/* Starts the lockup detector; without it the kernel runs on, unwatched. */
+	error = sched_lockup_start();
+	if (error != 0)
+		kern_logf("lockup: the detector is not started (%d)\n", error);
 
 	/* Starts the reaper and the network stack. */
 	if (process_reaper_start() != 0)

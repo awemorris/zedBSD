@@ -172,6 +172,39 @@ sched_wake_latency_report(void)
 #define SCHED_PERF_PREEMPTED		2U
 
 /*
+ * The lockup detector.
+ *
+ * Each CPU's lockup thread runs every SCHED_LOCKUP_PERIOD_MS and looks at
+ * the other CPUs.  A CPU whose clock interrupt has not come for
+ * SCHED_LOCKUP_HARD_MS runs with its interrupts off (a spinlock, a wait for
+ * another CPU, a bus access that does not end); one whose interrupts come
+ * but whose lockup thread has not run for SCHED_LOCKUP_SOFT_MS does not
+ * schedule.  A pass that comes more than SCHED_LOCKUP_GAP_MS after the
+ * previous one of the same thread finds its own CPU was stopped (a paused
+ * virtual machine) and judges nothing.  Both limits stay well under the
+ * shortest time the TCO watchdog takes to reset the machine, so the report
+ * is in the log first.
+ */
+#define SCHED_LOCKUP_PERIOD_MS		1000U
+#define SCHED_LOCKUP_HARD_MS		10000U
+#define SCHED_LOCKUP_SOFT_MS		20000U
+#define SCHED_LOCKUP_GAP_MS		3000U
+
+/* The states of the lockup detector (lockup_state). */
+#define SCHED_LOCKUP_OFF		0U
+#define SCHED_LOCKUP_RUNNING		1U
+#define SCHED_LOCKUP_PAUSED		2U
+
+/* What was reported of one CPU and is not over yet (struct sched_cpu's lockup_reported). */
+#define SCHED_LOCKUP_NONE		0U
+#define SCHED_LOCKUP_HARD		1U
+#define SCHED_LOCKUP_SOFT		2U
+
+/* The longest line of a lockup report, and the longest command it shows. */
+#define SCHED_LOCKUP_LINE_BYTES		256U
+#define SCHED_LOCKUP_COMMAND_BYTES	24U
+
+/*
  * The longest wait to run of one kind in a window of the latency
  * diagnostic.
  *
@@ -271,6 +304,41 @@ struct sched_cpu {
 	struct thread *handoff;
 	hal_cpu_id_t handoff_target;
 	unsigned handoff_retried;
+
+	/*
+	 * The lockup detector's view of the CPU, in ticks: when its clock
+	 * interrupt last came (written by the CPU's own tick), when its
+	 * lockup thread last ran (written by that thread), and when that
+	 * thread last looked at the other CPUs (only by that thread).  Zero
+	 * until the detector starts.  Other CPUs read them without a lock.
+	 */
+	volatile uint64_t lockup_tick;
+	volatile uint64_t lockup_touched;
+	uint64_t lockup_checked;
+
+	/*
+	 * The program counter the CPU's last clock interrupt interrupted, or
+	 * zero where the HAL does not give it.  Written by the CPU's tick.
+	 */
+	volatile uintptr_t lockup_pc;
+
+	/*
+	 * The spinlock the CPU has been waiting for, and since when, once a
+	 * wait in spin_lock() lasted past its first look; NULL while it waits
+	 * for none.  Written only by the CPU itself, read by any.
+	 * lockup_spin_reported says the CPU reported this wait itself.
+	 */
+	const struct spinlock *volatile lockup_spinning;
+	volatile uint64_t lockup_spin_since;
+	unsigned lockup_spin_reported;
+
+	/*
+	 * The kind of lockup reported of this CPU and not over yet
+	 * (SCHED_LOCKUP_NONE, _HARD or _SOFT).  The CPU that changes it with
+	 * a compare-and-swap writes the report, so two CPUs never report the
+	 * same lockup.
+	 */
+	volatile unsigned lockup_reported;
 #if CONFIG_KERN_DESKTOP_BALANCER
 
 	/*
@@ -391,6 +459,22 @@ static volatile unsigned hint_table_published;
 static uint64_t hint_starve_ticks;
 #endif
 
+/*
+ * Whether the lockup detector runs (SCHED_LOCKUP_*): off until
+ * sched_lockup_start() has started every CPU's thread, paused while the
+ * system sleeps, when no clock interrupt comes.  Read without a lock.
+ */
+static volatile unsigned lockup_state;
+
+/*
+ * The detector's limits in ticks (SCHED_LOCKUP_*_MS), set by
+ * sched_lockup_start() before the state says it runs, and never changed.
+ */
+static uint64_t lockup_period_ticks;
+static uint64_t lockup_hard_ticks;
+static uint64_t lockup_soft_ticks;
+static uint64_t lockup_gap_ticks;
+
 static void send_itimer_signal(struct process *process, int signo);
 static struct sched_cpu *sched_cpu_state(hal_cpu_id_t cpu);
 static void queue_append(struct sched_queue *queue, struct thread *thread, unsigned kind);
@@ -439,6 +523,11 @@ static void perf_note_longest(struct sched_perf_longest *longest, uint64_t count
 static void perf_merge_longest(struct sched_perf_longest *total, const struct sched_perf_longest *longest);
 static void perf_report_if_due(void);
 static void perf_report(void);
+static void lockup_thread_main(void *argument);
+static void lockup_check(hal_cpu_id_t self, uint64_t now);
+static void lockup_report(const char *headline, uint64_t now);
+static void lockup_describe(hal_cpu_id_t id, uint64_t now, char *line, size_t size);
+static void lockup_reset(uint64_t now);
 #if CONFIG_KERN_DESKTOP_BALANCER
 static void hint_charge_tick_locked(struct thread *thread, uint64_t ticks, int kernel);
 static void hint_note_wakeup_locked(struct thread *thread);
@@ -1267,8 +1356,11 @@ sched_clock_cpu(
 	/* Finishes a handoff that no successor finished, such as one a new task followed. */
 	complete_handoff(sched_cpu_state(id));
 
-	/* Wakes the timed sleepers whose deadline passed. */
+	/* Tells the lockup detector that this CPU's clock interrupt came. */
 	cpu = sched_cpu_state(id);
+	atomic_u64_store_release(&cpu->lockup_tick, now);
+
+	/* Wakes the timed sleepers whose deadline passed. */
 	irq = spin_lock_irqsave(&cpu->lock);
 
 	/* The ticks since the last charge: one at the busy rate, more at the idle one. */
@@ -2752,6 +2844,213 @@ sched_hint_counters(
 	counters->kernel_held = sums[SCHED_HINT_COUNT_KERNEL_HELD];
 }
 #endif
+
+/*
+ * Starts the lockup detector: one thread bound to each CPU that notes it
+ * ran and looks at the other CPUs.
+ *
+ * Every thread is made before any starts, and a failure starts none: a
+ * CPU without its thread would be reported as not scheduling.  Returns 0,
+ * or the error that kept a thread from being made.
+ */
+int
+sched_lockup_start(
+	void)
+{
+	struct thread **threads;
+	unsigned count;
+	unsigned made;
+	unsigned index;
+	uint64_t now;
+	unsigned state;
+	int error;
+
+	/* Starts once. */
+	state = atomic_raw_load_acquire(&lockup_state);
+	if (state != SCHED_LOCKUP_OFF)
+		return EBUSY;
+
+	/* Converts the limits to ticks once. */
+	lockup_period_ticks = kern_ms_to_ticks(SCHED_LOCKUP_PERIOD_MS);
+	lockup_hard_ticks = kern_ms_to_ticks(SCHED_LOCKUP_HARD_MS);
+	lockup_soft_ticks = kern_ms_to_ticks(SCHED_LOCKUP_SOFT_MS);
+	lockup_gap_ticks = kern_ms_to_ticks(SCHED_LOCKUP_GAP_MS);
+
+	/* Holds the threads until each is made. */
+	count = atomic_raw_load_acquire(&scheduler_cpu_count);
+	threads = kern_calloc(count, sizeof(*threads));
+	if (threads == NULL)
+		return ENOMEM;
+
+	/* Makes and binds one thread for each CPU, before any of them runs. */
+	error = 0;
+	for (made = 0U; made < count; made++) {
+		error = kthread_create(lockup_thread_main, (void *)(uintptr_t)made, SCHED_PRIOR_HIGH, &threads[made]);
+		if (error != 0)
+			break;
+
+		/* Binds the thread to its CPU for good. */
+		error = sched_set_cpu(threads[made], (kern_cpu_id_t)made, SCHED_CPU_BOUND);
+		if (error != 0) {
+			(void)thread_abort_new(threads[made]);
+			break;
+		}
+	}
+
+	/* Takes back the threads made before a failure. */
+	if (error != 0) {
+		for (index = 0U; index < made; index++)
+			(void)thread_abort_new(threads[index]);
+		kern_free(threads);
+		return error;
+	}
+
+	/* Every CPU counts as having ticked and scheduled now. */
+	now = sched_ticks();
+	lockup_reset(now);
+	atomic_raw_store_release(&lockup_state, SCHED_LOCKUP_RUNNING);
+
+	/* Starts every thread; each releases itself if it ever ends. */
+	for (index = 0U; index < count; index++) {
+		threads[index]->detached = 1;
+		thread_start(threads[index]);
+	}
+
+	/* Succeeded: the threads run for the kernel's life. */
+	kern_free(threads);
+	kern_logf("lockup: detector started on %u CPUs (interrupts off %u s, not scheduling %u s)\n",
+		  count, SCHED_LOCKUP_HARD_MS / 1000U, SCHED_LOCKUP_SOFT_MS / 1000U);
+	return 0;
+}
+
+/*
+ * Stops the lockup detector from judging while the system sleeps, when the
+ * CPUs take no clock interrupt and run no thread.
+ */
+void
+sched_lockup_pause(
+	void)
+{
+	unsigned expected;
+
+	/* Only a running detector pauses. */
+	expected = SCHED_LOCKUP_RUNNING;
+	(void)atomic_raw_compare_exchange(&lockup_state, &expected, SCHED_LOCKUP_PAUSED);
+}
+
+/*
+ * Lets the lockup detector judge again after a sleep, counting every CPU
+ * as having ticked and scheduled now.
+ */
+void
+sched_lockup_resume(
+	void)
+{
+	uint64_t now;
+	unsigned state;
+
+	/* Only a paused detector resumes. */
+	state = atomic_raw_load_acquire(&lockup_state);
+	if (state != SCHED_LOCKUP_PAUSED)
+		return;
+
+	/* Starts every CPU's times again from now, then judges again. */
+	now = sched_ticks();
+	lockup_reset(now);
+	atomic_raw_store_release(&lockup_state, SCHED_LOCKUP_RUNNING);
+}
+
+/*
+ * Notes that the current CPU keeps waiting for a spinlock, and reports the
+ * wait once it has lasted SCHED_LOCKUP_HARD_MS.
+ *
+ * spin_lock() calls it now and then while it waits, with interrupts off.
+ * The first call records the lock and the time, which the other CPUs'
+ * lockup threads show; the CPU itself reports, so that a wait is told even
+ * when every CPU ends up waiting and no thread runs to tell it.  It takes
+ * no lock and writes the log only without waiting for it.
+ */
+void
+sched_lockup_spinning(
+	const struct spinlock *lock)
+{
+	struct sched_cpu *cpu;
+	const struct spinlock *recorded;
+	const char *name;
+	char headline[SCHED_LOCKUP_LINE_BYTES];
+	uint64_t now;
+	uint64_t since;
+	uint64_t waited_ms;
+	unsigned state;
+	unsigned owner_valid;
+	int owner;
+	hal_cpu_id_t id;
+
+	/* Nothing to note before the detector runs. */
+	state = atomic_raw_load_acquire(&lockup_state);
+	if (state != SCHED_LOCKUP_RUNNING)
+		return;
+
+	/* Records the lock and the time at the first look of a wait. */
+	id = hal_cpu_current();
+	cpu = sched_cpu_state(id);
+	now = sched_ticks();
+	recorded = __atomic_load_n(&cpu->lockup_spinning, __ATOMIC_ACQUIRE);
+	if (recorded != lock) {
+		atomic_u64_store_release(&cpu->lockup_spin_since, now);
+		__atomic_store_n(&cpu->lockup_spinning, lock, __ATOMIC_RELEASE);
+		cpu->lockup_spin_reported = 0U;
+		return;
+	}
+
+	/* Tells a wait once. */
+	if (cpu->lockup_spin_reported != 0U)
+		return;
+
+	/* Waits on until the wait is long. */
+	since = atomic_u64_load_acquire(&cpu->lockup_spin_since);
+	if (now < since || now - since < lockup_hard_ticks)
+		return;
+	cpu->lockup_spin_reported = 1U;
+
+	/* Names the CPU that holds the lock, as far as the lock says: -1 when it does not. */
+	owner = -1;
+	owner_valid = atomic_raw_load_acquire(&lock->owner_valid);
+	if (owner_valid != 0U)
+		owner = (int)lock->owner_cpu;
+
+	/* Names the lock, which every lock of the kernel is given. */
+	name = lock->name;
+	if (name == NULL)
+		name = "?";
+
+	/* Tells the wait and what every CPU is doing. */
+	waited_ms = kern_ticks_to_ms(now - since);
+	(void)kern_snprintf(headline, sizeof(headline),
+			    "lockup: CPU %u has waited %llu ms with interrupts off for spinlock \"%s\" held by CPU %d\n",
+			    (unsigned)id, (unsigned long long)waited_ms, name, owner);
+	lockup_report(headline, now);
+}
+
+/*
+ * Notes that the current CPU took the spinlock it was waiting for.
+ */
+void
+sched_lockup_spun(
+	void)
+{
+	struct sched_cpu *cpu;
+	unsigned state;
+
+	/* Nothing was noted before the detector ran. */
+	state = atomic_raw_load_acquire(&lockup_state);
+	if (state == SCHED_LOCKUP_OFF)
+		return;
+
+	/* The CPU waits for no lock any more. */
+	cpu = sched_cpu_state(hal_cpu_current());
+	__atomic_store_n(&cpu->lockup_spinning, NULL, __ATOMIC_RELEASE);
+}
 
 /* Sends an interval timer signal to a process. */
 static void
@@ -5573,4 +5872,320 @@ sched_set_process_priority(
 		set_thread_priority(thread, priority);
 
 	spin_unlock_irqrestore(&process->lock, irq);
+}
+
+/*
+ * The lockup thread of one CPU: notes that the CPU schedules, looks at the
+ * other CPUs, and sleeps one period.  It never ends.
+ */
+static void
+lockup_thread_main(
+	void *argument)
+{
+	struct sched_cpu *cpu;
+	hal_cpu_id_t id;
+	uint64_t now;
+	unsigned state;
+
+	/* The argument is the CPU the thread is bound to. */
+	id = (hal_cpu_id_t)(uintptr_t)argument;
+	cpu = sched_cpu_state(id);
+
+	/* Notes, looks and sleeps for the kernel's life. */
+	for (;;) {
+		/* Notes that this CPU ran its thread. */
+		now = sched_ticks();
+		atomic_u64_store_release(&cpu->lockup_touched, now);
+
+		/* Looks at the other CPUs unless the system sleeps. */
+		state = atomic_raw_load_acquire(&lockup_state);
+		if (state == SCHED_LOCKUP_RUNNING)
+			lockup_check(id, now);
+
+		/* Sleeps until the next look. */
+		sched_sleep(now + lockup_period_ticks);
+	}
+}
+
+/*
+ * Looks at every other CPU from the lockup thread of self, and reports a
+ * lockup that began or ended since the last look.
+ */
+static void
+lockup_check(
+	hal_cpu_id_t self,
+	uint64_t now)
+{
+	struct sched_cpu *mine;
+	struct sched_cpu *other;
+	char headline[SCHED_LOCKUP_LINE_BYTES];
+	uint64_t previous;
+	uint64_t tick;
+	uint64_t touched;
+	uint64_t stopped_ms;
+	unsigned count;
+	unsigned index;
+	unsigned online;
+	unsigned kind;
+	unsigned reported;
+	unsigned expected;
+	int won;
+
+	/* Notes this look, and judges nothing when this CPU itself was stopped since the last. */
+	mine = sched_cpu_state(self);
+	previous = mine->lockup_checked;
+	mine->lockup_checked = now;
+	if (previous == 0U || now < previous)
+		return;
+	if (now - previous > lockup_gap_ticks)
+		return;
+
+	/* Judges every other CPU that is online. */
+	count = atomic_raw_load_acquire(&scheduler_cpu_count);
+	for (index = 0U; index < count; index++) {
+		/* This CPU runs its thread, which is what is being judged. */
+		if (index == (unsigned)self)
+			continue;
+
+		/* A CPU not yet online has nothing to judge. */
+		other = &scheduler_cpus[index];
+		online = atomic_raw_load_acquire(&other->online);
+		if (online == 0U)
+			continue;
+
+		/* Reads when its clock interrupt came and when its thread ran. */
+		tick = atomic_u64_load_acquire(&other->lockup_tick);
+		touched = atomic_u64_load_acquire(&other->lockup_touched);
+
+		/*
+		 * No clock interrupt for the hard limit is a CPU with its
+		 * interrupts off; interrupts that come while its thread does
+		 * not run is a CPU that does not schedule.
+		 */
+		kind = SCHED_LOCKUP_NONE;
+		stopped_ms = 0U;
+		if (tick != 0U && now > tick && now - tick >= lockup_hard_ticks) {
+			kind = SCHED_LOCKUP_HARD;
+			stopped_ms = kern_ticks_to_ms(now - tick);
+		} else if (touched != 0U && now > touched && now - touched >= lockup_soft_ticks) {
+			kind = SCHED_LOCKUP_SOFT;
+			stopped_ms = kern_ticks_to_ms(now - touched);
+		}
+
+		/* Says nothing when the CPU is as it was last reported. */
+		reported = atomic_raw_load_acquire(&other->lockup_reported);
+		if (kind == reported)
+			continue;
+
+		/* Only the CPU that records the change reports it. */
+		expected = reported;
+		won = atomic_raw_compare_exchange(&other->lockup_reported, &expected, kind);
+		if (!won)
+			continue;
+
+		/* Tells what began or that it ended. */
+		if (kind == SCHED_LOCKUP_HARD) {
+			(void)kern_snprintf(headline, sizeof(headline),
+					    "lockup: CPU %u has taken no clock interrupt for %llu ms: it runs with interrupts off\n",
+					    index, (unsigned long long)stopped_ms);
+			lockup_report(headline, now);
+		} else if (kind == SCHED_LOCKUP_SOFT) {
+			(void)kern_snprintf(headline, sizeof(headline),
+					    "lockup: CPU %u has not scheduled for %llu ms while its clock interrupts come\n",
+					    index, (unsigned long long)stopped_ms);
+			lockup_report(headline, now);
+		} else {
+			(void)kern_snprintf(headline, sizeof(headline),
+					    "lockup: CPU %u takes clock interrupts and schedules again\n",
+					    index);
+			(void)kern_log_write_unblocked(headline, kern_strlen(headline));
+		}
+	}
+}
+
+/*
+ * Writes a lockup report: its headline, then one line for every CPU that
+ * says what it runs and how long ago it ticked and scheduled.
+ *
+ * Called from a lockup thread or from a CPU waiting for a spinlock with
+ * its interrupts off, so it takes no lock and writes only the log's ring,
+ * without waiting for a CPU that holds it.
+ */
+static void
+lockup_report(
+	const char *headline,
+	uint64_t now)
+{
+	char line[SCHED_LOCKUP_LINE_BYTES];
+	unsigned count;
+	unsigned index;
+	int error;
+
+	/* Writes the headline; a ring that a stopped CPU holds takes no more lines. */
+	error = kern_log_write_unblocked(headline, kern_strlen(headline));
+	if (error != 0)
+		return;
+
+	/* Writes one line for each CPU. */
+	count = atomic_raw_load_acquire(&scheduler_cpu_count);
+	for (index = 0U; index < count; index++) {
+		lockup_describe((hal_cpu_id_t)index, now, line, sizeof(line));
+		error = kern_log_write_unblocked(line, kern_strlen(line));
+		if (error != 0)
+			return;
+	}
+}
+
+/*
+ * Describes one CPU for a lockup report in line: the thread it runs, how
+ * long ago its clock interrupt came and its lockup thread ran, and the
+ * spinlock it waits for.
+ *
+ * The CPU's current thread is read without its lock.  A CPU that is stuck
+ * keeps the thread, which cannot end while it runs there; on a CPU that
+ * goes on, the thread may have switched away meanwhile and the line shows
+ * a recent thread, read from memory that stays mapped.
+ */
+static void
+lockup_describe(
+	hal_cpu_id_t id,
+	uint64_t now,
+	char *line,
+	size_t size)
+{
+	struct sched_cpu *cpu;
+	struct thread *thread;
+	struct process *process;
+	const struct spinlock *spinning;
+	const char *what;
+	const char *name;
+	char command[SCHED_LOCKUP_COMMAND_BYTES];
+	uint64_t tick;
+	uint64_t touched;
+	uint64_t since;
+	uint64_t tick_ms;
+	uint64_t touched_ms;
+	uint64_t spin_ms;
+	uintptr_t pc;
+	unsigned index;
+	unsigned owner_valid;
+	size_t used;
+	int rendered;
+	int tid;
+	int pid;
+	int owner;
+
+	/* Reads what the CPU runs. */
+	cpu = &scheduler_cpus[id];
+	thread = __atomic_load_n(&cpu->current, __ATOMIC_ACQUIRE);
+	tid = -1;
+	pid = -1;
+	what = "nothing";
+	command[0] = '\0';
+	if (thread != NULL) {
+		tid = (int)thread->tid;
+		process = thread->proc;
+		if ((thread->flags & THREAD_FLAG_IDLE) != 0)
+			what = "idle";
+		else if (process == NULL || process == &process0)
+			what = "kernel thread";
+		else if (thread->accounting_kernel_depth != 0U)
+			what = "in the kernel";
+		else
+			what = "in user mode";
+
+		/* Copies the command within its bound, so that a torn one still ends. */
+		if (process != NULL) {
+			pid = (int)process->pid;
+			for (index = 0U; index + 1U < sizeof(command); index++) {
+				command[index] = process->command[index];
+				if (command[index] == '\0')
+					break;
+			}
+			command[sizeof(command) - 1U] = '\0';
+		}
+	}
+
+	/* Turns the times into milliseconds ago, zero for a time not yet noted. */
+	tick = atomic_u64_load_acquire(&cpu->lockup_tick);
+	touched = atomic_u64_load_acquire(&cpu->lockup_touched);
+	tick_ms = 0U;
+	if (tick != 0U && now > tick)
+		tick_ms = kern_ticks_to_ms(now - tick);
+	touched_ms = 0U;
+	if (touched != 0U && now > touched)
+		touched_ms = kern_ticks_to_ms(now - touched);
+
+	/* Writes the thread and the times. */
+	rendered = kern_snprintf(line, size,
+				 "lockup:   CPU %u: tid %d pid %d \"%s\" %s, tick %llu ms ago, scheduled %llu ms ago, preempt off %u",
+				 (unsigned)id, tid, pid, command, what,
+				 (unsigned long long)tick_ms, (unsigned long long)touched_ms,
+				 cpu->preempt_count);
+	used = 0U;
+	if (rendered > 0)
+		used = (size_t)rendered;
+	if (used > size - 1U)
+		used = size - 1U;
+
+	/* Adds the spinlock the CPU waits for, and the CPU that holds it. */
+	spinning = __atomic_load_n(&cpu->lockup_spinning, __ATOMIC_ACQUIRE);
+	if (spinning != NULL && used < size - 1U) {
+		since = atomic_u64_load_acquire(&cpu->lockup_spin_since);
+		spin_ms = 0U;
+		if (now > since)
+			spin_ms = kern_ticks_to_ms(now - since);
+		owner = -1;
+		owner_valid = atomic_raw_load_acquire(&spinning->owner_valid);
+		if (owner_valid != 0U)
+			owner = (int)spinning->owner_cpu;
+		name = spinning->name;
+		if (name == NULL)
+			name = "?";
+		rendered = kern_snprintf(line + used, size - used,
+					 ", waiting %llu ms for spinlock \"%s\" held by CPU %d",
+					 (unsigned long long)spin_ms, name, owner);
+		if (rendered > 0)
+			used += (size_t)rendered;
+		if (used > size - 1U)
+			used = size - 1U;
+	}
+
+	/* Adds where the last clock interrupt found the CPU, where the HAL tells it. */
+	pc = cpu->lockup_pc;
+	if (pc != 0U && used < size - 1U) {
+		rendered = kern_snprintf(line + used, size - used, ", pc 0x%llx",
+					 (unsigned long long)pc);
+		if (rendered > 0)
+			used += (size_t)rendered;
+		if (used > size - 1U)
+			used = size - 1U;
+	}
+
+	/* Ends the line, giving up its last character when it is full. */
+	if (used > size - 2U)
+		used = size - 2U;
+	line[used] = '\n';
+	line[used + 1U] = '\0';
+}
+
+/*
+ * Counts every CPU as having ticked and scheduled at now, when the
+ * detector starts and when the system wakes.
+ */
+static void
+lockup_reset(
+	uint64_t now)
+{
+	struct sched_cpu *cpu;
+	unsigned count;
+	unsigned index;
+
+	/* Moves each CPU's times to now. */
+	count = atomic_raw_load_acquire(&scheduler_cpu_count);
+	for (index = 0U; index < count; index++) {
+		cpu = &scheduler_cpus[index];
+		atomic_u64_store_release(&cpu->lockup_tick, now);
+		atomic_u64_store_release(&cpu->lockup_touched, now);
+	}
 }

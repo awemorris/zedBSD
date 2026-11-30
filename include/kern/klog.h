@@ -56,6 +56,17 @@ kern_log_record_fatal(
 	const char *text);
 
 /*
+ * Appends one record to the ring only, without waiting for a CPU that
+ * holds it: tried within a bound, and dropped (EBUSY) when the ring stays
+ * taken or this CPU holds it already.  The consoles are not written.
+ * For reports written where waiting could stop the reporting CPU too.
+ */
+int
+kern_log_write_unblocked(
+	const char *bytes,
+	size_t length);
+
+/*
  * Logs one step of the boot with the milliseconds since the kernel's clock
  * started ("boot: at N ms: STEP"), so that dmesg shows where a boot spends
  * its time, also when the log is quiet.
