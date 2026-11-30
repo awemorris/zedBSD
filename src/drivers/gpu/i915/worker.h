@@ -38,6 +38,7 @@ struct i915_context;
 struct i915_device;
 struct i915_engine;
 struct i915_ppgtt;
+struct i915_present_direct_request;
 struct i915_session;
 
 /*
@@ -68,7 +69,10 @@ typedef int (*i915_worker_blit_fn)(void *ctx, uint64_t dst_va, uint32_t width, u
  * The frame of a presentation, read by the worker while the caller sleeps.
  *
  * A CPU frame names its pixels; a GPU frame names the context and address
- * space its copy runs in and the builder of that copy.
+ * space its copy runs in and the builder of that copy, and a shared frame
+ * of the resident output what the worker needs to scan it out where it
+ * lies instead (display/present-direct.h), where it also says what it
+ * did.
  */
 struct i915_worker_present {
 	/* A CPU frame: the pixels, their extent and row pitch, and whether they are BGRA. */
@@ -86,6 +90,9 @@ struct i915_worker_present {
 
 	/* Nonzero: a frame or the release of the second output, the head, not of the resident output. */
 	int head;
+
+	/* A shared frame of the resident output that may be scanned out directly; NULL for any other. */
+	struct i915_present_direct_request *direct;
 };
 
 int drv_i915_worker_create(struct i915_device *device);

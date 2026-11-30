@@ -1649,10 +1649,17 @@ i915_worker_run_sync_item(
 
 		break;
 	case I915_WORKER_SYNC_RELEASE:
-		/* The second output stops at once, without a hold (D-RELEASE); a resident release has nothing left to do. */
+		/*
+		 * The second output stops at once, without a hold; a resident
+		 * release inside the window holds the last picture and gives back
+		 * the frames scanned out directly that it does not show.
+		 */
 		error = 0;
-		if (item->present->head)
+		if (item->present->head) {
 			drv_i915_head_stop(device->display, 0);
+		} else if (in_display) {
+			drv_i915_present_hold_released(device);
+		}
 		break;
 	case I915_WORKER_SYNC_BACKLIGHT:
 		/* The panel's light, which only the window's lit panel has. */

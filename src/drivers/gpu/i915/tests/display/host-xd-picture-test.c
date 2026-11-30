@@ -14,8 +14,10 @@
  * other combo PLL, or on the same one when its words are the same, and
  * none left when both run other words; the display buffer the commits
  * leave; a dark that is not confirmed, the screen it retains, and the
- * model's discard that is its only way out; and an external DisplayPort
- * sink on TC1 reserving its port's PLL and the Thunderbolt PLL.
+ * model's discard that is its only way out; an external DisplayPort
+ * sink on TC1 reserving its port's PLL and the Thunderbolt PLL; and the
+ * panel flipped to presented frames where they lie, at their own pitch
+ * and byte order, and back to a buffer of the driver's.
  */
 
 #include "host-test.h"
@@ -41,6 +43,25 @@
 #define I915_XD_PT_SURF_A		0x00100000U
 #define I915_XD_PT_SURF_B		0x00900000U
 #define I915_XD_PT_SURF_ODD		0x00900010U
+
+/* Two presented frames the panel scans out where they lie. */
+#define I915_XD_PT_SURF_FRAME		0x01000000U
+#define I915_XD_PT_SURF_FRAME2		0x01800000U
+
+/*
+ * The panel plane's registers of pipe A: control, stride and surface; the
+ * control of the 5330's plane (enabled, XRGB8888, one arbiter slot) and
+ * its R, G, B, X order bit.
+ *
+ * Values referenced: Linux v6.8.12 drivers/gpu/drm/i915/i915_reg.h
+ * (_PLANE_CTL_1_A, _PLANE_STRIDE_1_A, _PLANE_SURF_1_A,
+ * PLANE_CTL_ORDER_RGBX).
+ */
+#define I915_XD_PT_PLANE_CTL_A		0x70180U
+#define I915_XD_PT_PLANE_STRIDE_A	0x70188U
+#define I915_XD_PT_PLANE_SURF_A		0x7019cU
+#define I915_XD_PT_CTL_5330		0x94000000U
+#define I915_XD_PT_CTL_RGBX		0x00100000U
 
 /* The most domains the model counts references on (the backend's numbering is use * 16 + unit). */
 #define I915_XD_PT_DOMAINS		128U
@@ -108,11 +129,12 @@ static void i915_xd_pt_test_panel(void);
 static void i915_xd_pt_test_second(void);
 static void i915_xd_pt_test_retained(void);
 static void i915_xd_pt_test_type_c(void);
+static void i915_xd_pt_test_frames(void);
 
 /*
  * Runs the families in order: the refusals, the panel's life, a second
- * screen beside it, a retained screen, and a Type-C port's
- * reservations.
+ * screen beside it, a retained screen, a Type-C port's reservations, and
+ * the flips to presented frames.
  */
 int
 main(void)
@@ -125,6 +147,7 @@ main(void)
 	i915_xd_pt_test_second();
 	i915_xd_pt_test_retained();
 	i915_xd_pt_test_type_c();
+	i915_xd_pt_test_frames();
 
 	/* Reports the tally. */
 	status = i915_host_report("xd_picture_host_test");
@@ -1085,4 +1108,101 @@ i915_xd_pt_test_type_c(void)
 			"C3: the link runs at the rate TC1's PLL gives for HBR");
 	i915_host_check(pictures->screen[1].out.tc && pictures->screen[1].out.tc_port == 0U && pictures->screen[1].out.phy == 5U,
 			"C4: the output is on Type-C port 1, the PHY of the platform's numbering");
+}
+
+/*
+ * The panel flipped to presented frames where they lie: an R, G, B, A
+ * frame of a wider pitch arms the plane with that pitch and the R, G, B,
+ * X order, a B, G, R, A frame with the driver's order, and the next flip
+ * of the driver's buffer writes the buffer's pitch and order back; a
+ * pitch the plane cannot step is refused before anything is written.
+ */
+static void
+i915_xd_pt_test_frames(void)
+{
+	struct i915_xd_picture_config config;
+	struct i915_xd_picture_status status;
+	struct i915_xd_picture_flip flip;
+	struct i915_xd_pictures *pictures;
+	unsigned writes;
+	int refs;
+	int idle;
+	int error;
+
+	/* The panel lit on its buffer A. */
+	(void)i915_xd_pt_setup();
+	pictures = &i915_xd_pt_pictures;
+	i915_xd_pt_panel_config(&config);
+	error = drv_i915_xd_picture_prepare(pictures, I915_XD_PICTURE_RESIDENT, &config, &i915_xd_pt_model.hooks);
+	if (error == 0)
+		error = drv_i915_xd_picture_light(pictures, I915_XD_PICTURE_RESIDENT);
+	i915_host_check(error == 0 && i915_xd_fake_get(I915_XD_PT_PLANE_CTL_A) == I915_XD_PT_CTL_5330 && i915_xd_fake_get(I915_XD_PT_PLANE_STRIDE_A) == 7680U / 64U,
+			"F1: the panel is lit on buffer A in the driver's order at its pitch");
+
+	/* Pitches the plane cannot step write nothing. */
+	writes = i915_xd_fake_writes();
+	refs = i915_xd_pt_refs(&i915_xd_pt_model);
+	error = drv_i915_xd_picture_flip_frame(pictures, I915_XD_PICTURE_RESIDENT, I915_XD_PT_SURF_FRAME, 0U, 1, &flip);
+	i915_host_check(error == I915_XD_PICTURE_NOT_READY && flip.result == I915_XD_PICTURE_FLIP_REFUSED, "F2: a frame without a pitch is refused");
+	error = drv_i915_xd_picture_flip_frame(pictures, I915_XD_PICTURE_RESIDENT, I915_XD_PT_SURF_FRAME, 7700U, 1, &flip);
+	i915_host_check(error == I915_XD_PICTURE_NOT_READY, "F3: a pitch not of 64-byte units is refused");
+	error = drv_i915_xd_picture_flip_frame(pictures, I915_XD_PICTURE_RESIDENT, I915_XD_PT_SURF_FRAME, 7616U, 1, &flip);
+	i915_host_check(error == I915_XD_PICTURE_NOT_READY, "F4: a pitch shorter than the plane's row is refused");
+	error = drv_i915_xd_picture_flip_frame(pictures, I915_XD_PICTURE_RESIDENT, I915_XD_PT_SURF_FRAME, 0x1000U * 64U, 1, &flip);
+	i915_host_check(error == I915_XD_PICTURE_NOT_READY, "F5: a pitch past the stride word is refused");
+	error = drv_i915_xd_picture_flip_frame(pictures, I915_XD_PICTURE_RESIDENT, I915_XD_PT_SURF_ODD, 10240U, 1, &flip);
+	i915_host_check(error == I915_XD_PICTURE_NOT_READY, "F6: a frame off a page is refused");
+	i915_host_check(i915_xd_fake_writes() == writes && i915_xd_pt_model.vblank_refs == 0 && i915_xd_pt_refs(&i915_xd_pt_model) == refs,
+			"F7: no refusal writes a register or keeps a power or vertical blank reference");
+
+	/* An R, G, B, A frame of a 2560-pixel row: the pitch and the order armed with the surface. */
+	error = drv_i915_xd_picture_flip_frame(pictures, I915_XD_PICTURE_RESIDENT, I915_XD_PT_SURF_FRAME, 10240U, 1, &flip);
+	i915_host_check(error == I915_XD_PICTURE_OK && flip.result == I915_XD_PICTURE_FLIP_ARMED && flip.old_surf == I915_XD_PT_SURF_A,
+			"F8: the flip to the R, G, B, A frame is armed from A");
+	i915_host_check(i915_xd_fake_get(I915_XD_PT_PLANE_CTL_A) == (I915_XD_PT_CTL_5330 | I915_XD_PT_CTL_RGBX) &&
+			i915_xd_fake_get(I915_XD_PT_PLANE_STRIDE_A) == 10240U / 64U &&
+			i915_xd_fake_get(I915_XD_PT_PLANE_SURF_A) == I915_XD_PT_SURF_FRAME,
+			"F9: the plane's control names R, G, B, X, its stride the frame's 160 units, its surface the frame");
+	i915_host_check(flip.plane_ctl == (I915_XD_PT_CTL_5330 | I915_XD_PT_CTL_RGBX), "F10: the flip reports the control it wrote");
+	idle = drv_i915_xd_picture_flip_poll(pictures, I915_XD_PICTURE_RESIDENT);
+	drv_i915_xd_picture_status(pictures, I915_XD_PICTURE_RESIDENT, &status);
+	i915_host_check(idle == 1 && status.cur_surf == I915_XD_PT_SURF_FRAME && i915_xd_pt_model.vblank_refs == 0,
+			"F11: the latched flip is retired: the frame is shown");
+
+	/* The same frame again is refused: the plane shows it already. */
+	error = drv_i915_xd_picture_flip_frame(pictures, I915_XD_PICTURE_RESIDENT, I915_XD_PT_SURF_FRAME, 10240U, 1, &flip);
+	i915_host_check(error == I915_XD_PICTURE_NOT_READY, "F12: a flip to the frame shown is refused");
+
+	/* A B, G, R, A frame at the panel's own pitch: the driver's order again. */
+	error = drv_i915_xd_picture_flip_frame(pictures, I915_XD_PICTURE_RESIDENT, I915_XD_PT_SURF_FRAME2, 8192U, 0, &flip);
+	i915_host_check(error == I915_XD_PICTURE_OK && i915_xd_fake_get(I915_XD_PT_PLANE_CTL_A) == I915_XD_PT_CTL_5330 &&
+			i915_xd_fake_get(I915_XD_PT_PLANE_STRIDE_A) == 8192U / 64U && flip.plane_ctl == I915_XD_PT_CTL_5330,
+			"F13: a B, G, R, A frame is armed in the driver's order at its own pitch");
+	(void)drv_i915_xd_picture_flip_poll(pictures, I915_XD_PICTURE_RESIDENT);
+
+	/* Back to the R, G, B, A frame, then to buffer B, whose flip writes its pitch and the driver's order back. */
+	error = drv_i915_xd_picture_flip_frame(pictures, I915_XD_PICTURE_RESIDENT, I915_XD_PT_SURF_FRAME, 10240U, 1, &flip);
+	(void)drv_i915_xd_picture_flip_poll(pictures, I915_XD_PICTURE_RESIDENT);
+	i915_host_check(error == I915_XD_PICTURE_OK && i915_xd_fake_get(I915_XD_PT_PLANE_CTL_A) == (I915_XD_PT_CTL_5330 | I915_XD_PT_CTL_RGBX),
+			"F14: the R, G, B, A frame is shown again");
+	error = drv_i915_xd_picture_flip_nowait(pictures, I915_XD_PICTURE_RESIDENT, I915_XD_PT_SURF_B, &flip);
+	idle = drv_i915_xd_picture_flip_poll(pictures, I915_XD_PICTURE_RESIDENT);
+	drv_i915_xd_picture_status(pictures, I915_XD_PICTURE_RESIDENT, &status);
+	i915_host_check(error == I915_XD_PICTURE_OK && idle == 1 && status.cur_surf == I915_XD_PT_SURF_B &&
+			i915_xd_fake_get(I915_XD_PT_PLANE_CTL_A) == I915_XD_PT_CTL_5330 &&
+			i915_xd_fake_get(I915_XD_PT_PLANE_STRIDE_A) == 7680U / 64U &&
+			flip.plane_ctl == I915_XD_PT_CTL_5330,
+			"F15: the flip to buffer B writes its pitch and the driver's order back");
+
+	/* A waited flip back to A takes the configuration's words too. */
+	error = drv_i915_xd_picture_flip(pictures, I915_XD_PICTURE_RESIDENT, I915_XD_PT_SURF_A, &flip);
+	i915_host_check(error == I915_XD_PICTURE_OK && flip.live_after == I915_XD_PT_SURF_A && flip.plane_ctl == I915_XD_PT_CTL_5330,
+			"F16: a waited flip back to A is done in the driver's order");
+
+	/* The dark gives everything back. */
+	(void)drv_i915_xd_picture_plane_off(pictures, I915_XD_PICTURE_RESIDENT);
+	error = drv_i915_xd_picture_dark(pictures, I915_XD_PICTURE_RESIDENT);
+	drv_i915_xd_picture_released(pictures, I915_XD_PICTURE_RESIDENT);
+	i915_host_check(error == I915_XD_PICTURE_OK && i915_xd_pt_refs(&i915_xd_pt_model) == 0 && i915_xd_pt_model.locks_held == 0U,
+			"F17: after the frames the dark gives every power reference and lock back");
 }

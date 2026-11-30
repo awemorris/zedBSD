@@ -106,11 +106,12 @@ static void i915_xd_picture_plan(struct i915_xd_pictures *pictures, struct i915_
 static void i915_xd_picture_dbuf_on(struct i915_xd_picture *pic, const struct i915_xd_plan *plan);
 static void i915_xd_picture_dbuf_off(struct i915_xd_pictures *pictures, struct i915_xd_picture *pic, uint8_t keep_pipes);
 static void i915_xd_picture_publish(struct i915_xd_picture *pic, const struct i915_xd_plan *plan);
-static void i915_xd_picture_plane_fill(struct i915_xd_picture *pic, uint32_t surface);
+static void i915_xd_picture_plane_fill(struct i915_xd_picture *pic, uint32_t surface, uint32_t pitch, int rgbx);
 static void i915_xd_picture_plane_wm(struct i915_xd_picture *pic);
 static int i915_xd_picture_plane_on(struct i915_xd_picture *pic);
 static void i915_xd_picture_plane_flip(struct i915_xd_picture *pic);
-static int i915_xd_picture_flip_arm(struct i915_xd_picture *pic, unsigned screen, uint32_t surface, struct i915_xd_picture_flip *result, int *dc_off);
+static int i915_xd_picture_flip_arm(struct i915_xd_picture *pic, unsigned screen, uint32_t surface, uint32_t pitch, int rgbx, struct i915_xd_picture_flip *result, int *dc_off);
+static int i915_xd_picture_flip_unwaited(struct i915_xd_pictures *pictures, unsigned screen, uint32_t surface, uint32_t pitch, int rgbx, struct i915_xd_picture_flip *result);
 static void i915_xd_picture_flip_retire(struct i915_xd_picture *pic);
 static uint32_t i915_xd_picture_live(struct i915_xd_picture *pic);
 static int i915_xd_picture_dc_domain(struct i915_xd_picture *pic);
@@ -365,7 +366,7 @@ drv_i915_xd_picture_prepare(
 
 	/* The plane shows it first. */
 	pic->flip.current = config->fb_surf;
-	i915_xd_picture_plane_fill(pic, config->fb_surf);
+	i915_xd_picture_plane_fill(pic, config->fb_surf, config->fb_pitch, 0);
 
 	/* The plan needs the memory's watermark latencies. */
 	if (config->wm_levels == 0U || config->wm_levels > I915_XD_WM_LEVELS)
@@ -917,8 +918,8 @@ drv_i915_xd_picture_flip(
 	if (pic == NULL)
 		return I915_XD_PICTURE_NOT_READY;
 
-	/* Arms the flip; a refusal writes nothing. */
-	armed = i915_xd_picture_flip_arm(pic, screen, surface, &flip, &dc_off);
+	/* Arms the flip at the configuration's pitch and byte order; a refusal writes nothing. */
+	armed = i915_xd_picture_flip_arm(pic, screen, surface, pic->config.fb_pitch, 0, &flip, &dc_off);
 	if (armed != I915_XD_PICTURE_OK) {
 		if (result != NULL)
 			*result = flip;
@@ -987,42 +988,54 @@ drv_i915_xd_picture_flip_nowait(
 	uint32_t surface,
 	struct i915_xd_picture_flip *result)
 {
-	const struct i915_xd_backend *backend;
-	struct i915_xd_picture_flip flip;
-	struct i915_xd_picture *pic;
-	int domain;
-	int dc_off;
 	int armed;
 
-	/* A screen out of range has nothing to flip. */
-	pic = i915_xd_picture_of(pictures, screen);
-	if (pic == NULL)
-		return I915_XD_PICTURE_NOT_READY;
-
-	/* Arms the flip; a refusal writes nothing. */
-	armed = i915_xd_picture_flip_arm(pic, screen, surface, &flip, &dc_off);
-	if (armed != I915_XD_PICTURE_OK) {
-		if (result != NULL)
-			*result = flip;
+	/* Arms the flip on a buffer of the configuration's pitch and byte order. */
+	armed = i915_xd_picture_flip_unwaited(pictures, screen, surface, 0U, 0, result);
+	if (armed != I915_XD_PICTURE_OK)
 		return armed;
+
+	/* Succeeded: the flip is armed and latches at the next vertical blank. */
+	return I915_XD_PICTURE_OK;
+}
+
+/*
+ * Flips a lit screen without waiting to a buffer of another pitch or
+ * byte order than the configuration's: a frame the plane scans out where
+ * it lies.  The plane keeps the configuration's size, format and linear
+ * layout and reads its top-left part; pitch is the frame's row in bytes
+ * (a whole number of 64-byte units that holds the plane's row) and rgbx
+ * is nonzero for pixels laid out R, G, B, X.  Armed and latched as
+ * drv_i915_xd_picture_flip_nowait() arms them, with the same results; a
+ * pitch of 0, or one the plane cannot step (drv_i915_xd_plane_check()),
+ * is refused (I915_XD_PICTURE_NOT_READY, nothing written).  The next flip of the
+ * configuration's buffers writes the configuration's pitch and order
+ * back.
+ */
+int
+drv_i915_xd_picture_flip_frame(
+	struct i915_xd_pictures *pictures,
+	unsigned screen,
+	uint32_t surface,
+	uint32_t pitch,
+	int rgbx,
+	struct i915_xd_picture_flip *result)
+{
+	int armed;
+
+	/* A frame names its own pitch. */
+	if (pitch == 0U) {
+		if (result != NULL) {
+			kern_memset(result, 0, sizeof(*result));
+			result->result = I915_XD_PICTURE_FLIP_REFUSED;
+		}
+		return I915_XD_PICTURE_NOT_READY;
 	}
 
-	/*
-	 * The DC states may come back later than a frame, so the flip
-	 * latches first.
-	 */
-	backend = pic->backend;
-	domain = i915_xd_picture_dc_domain(pic);
-	backend->power_put_async(backend->ctx, domain, dc_off, I915_XD_PICTURE_DC_OFF_DELAY_MS);
-	flip.result = I915_XD_PICTURE_FLIP_ARMED;
-
-	/* Reports the details. */
-	if (result != NULL)
-		*result = flip;
-
-	/* An error during the update fails the flip. */
-	if (flip.update_errors != 0)
-		return I915_XD_PICTURE_ERRORS;
+	/* Arms the flip on the frame's pitch and byte order. */
+	armed = i915_xd_picture_flip_unwaited(pictures, screen, surface, pitch, rgbx, result);
+	if (armed != I915_XD_PICTURE_OK)
+		return armed;
 
 	/* Succeeded: the flip is armed and latches at the next vertical blank. */
 	return I915_XD_PICTURE_OK;
@@ -2141,23 +2154,26 @@ i915_xd_picture_publish(
 	pic->bw_data_rate = plan->data_mbps;
 }
 
-/* Fills a screen's plane: full screen, unscaled and opaque on its pipe, on a buffer at surface. */
+/* Fills a screen's plane: full screen, unscaled and opaque on its pipe, on a buffer at surface of a pitch and byte order. */
 static void
 i915_xd_picture_plane_fill(
 	struct i915_xd_picture *pic,
-	uint32_t surface)
+	uint32_t surface,
+	uint32_t pitch,
+	int rgbx)
 {
 	struct i915_xd_plane *plane;
 
-	/* The pipe, the buffer's size, pitch and address, at the pipe's origin, opaque. */
+	/* The pipe, the buffer's size, pitch, byte order and address, at the pipe's origin, opaque. */
 	plane = &pic->plane;
 	kern_memset(plane, 0, sizeof(*plane));
 	plane->pipe = pic->config.pipe;
 	plane->width = pic->config.fb_width;
 	plane->height = pic->config.fb_height;
-	plane->pitch = pic->config.fb_pitch;
+	plane->pitch = pitch;
 	plane->surf = surface;
 	plane->alpha = 0xffU;
+	plane->rgbx = rgbx;
 
 	/* Its control words. */
 	drv_i915_xd_plane_words(pic->pictures->platform, plane);
@@ -2252,10 +2268,12 @@ i915_xd_picture_plane_flip(
 }
 
 /*
- * Refuses or arms one flip of a screen, up to the armed event.
+ * Refuses or arms one flip of a screen to a buffer of a pitch and byte
+ * order (rgbx nonzero: R, G, B, X), up to the armed event.
  *
  * Refuses a screen that is not lit, is retained, has a flip armed or
- * stuck, the same buffer, an unaligned one, or a backend without the
+ * stuck, the same buffer, an unaligned one, one the plane cannot scan out
+ * at that pitch, or a backend without the
  * vertical blank hooks (I915_XD_PICTURE_NOT_READY, nothing written).
  * Otherwise the display is kept out of DC states (the cookie in dc_off,
  * for the caller to give back), the plane is updated in one frame, the
@@ -2267,6 +2285,8 @@ i915_xd_picture_flip_arm(
 	struct i915_xd_picture *pic,
 	unsigned screen,
 	uint32_t surface,
+	uint32_t pitch,
+	int rgbx,
 	struct i915_xd_picture_flip *result,
 	int *dc_off)
 {
@@ -2322,14 +2342,15 @@ i915_xd_picture_flip_arm(
 	result->live_before = i915_xd_picture_live(pic);
 	result->frame_before = drv_i915_xd_pipe_frame(&pic->window, pic->config.pipe);
 
-	/* The same layout on another buffer; a refusal keeps the current one and lets the DC states come back. */
-	error = drv_i915_xd_plane_check(pic->config.fb_fourcc, pic->config.fb_modifier, pic->config.fb_width, pic->config.fb_height, pic->config.fb_pitch, surface);
+	/* The same layout at the pitch asked for on another buffer; a refusal keeps the current one and lets the DC states come back. */
+	error = drv_i915_xd_plane_check(pic->config.fb_fourcc, pic->config.fb_modifier, pic->config.fb_width, pic->config.fb_height, pitch, surface);
 	if (error != 0) {
 		backend->power_put(backend->ctx, domain, *dc_off);
 		*dc_off = 0;
 		return I915_XD_PICTURE_NOT_READY;
 	}
-	i915_xd_picture_plane_fill(pic, surface);
+	i915_xd_picture_plane_fill(pic, surface, pitch, rgbx);
+	result->plane_ctl = pic->plane.ctl;
 
 	/* From here both buffers may be read by the display until the completion is known. */
 	drv_i915_xd_flip_arm(&pic->flip, surface);
@@ -2343,6 +2364,66 @@ i915_xd_picture_flip_arm(
 	result->update_errors = (int)(pic->errors - before);
 
 	/* Succeeded: the flip is armed. */
+	return I915_XD_PICTURE_OK;
+}
+
+/*
+ * Arms a flip of a screen without waiting for it, on a buffer of a pitch
+ * (0: the configuration's) and byte order; the DC states may come back
+ * after a frame's delay, so the flip latches first.  Returns as
+ * drv_i915_xd_picture_flip_nowait() does.
+ */
+static int
+i915_xd_picture_flip_unwaited(
+	struct i915_xd_pictures *pictures,
+	unsigned screen,
+	uint32_t surface,
+	uint32_t pitch,
+	int rgbx,
+	struct i915_xd_picture_flip *result)
+{
+	const struct i915_xd_backend *backend;
+	struct i915_xd_picture_flip flip;
+	struct i915_xd_picture *pic;
+	int domain;
+	int dc_off;
+	int armed;
+
+	/* A screen out of range has nothing to flip. */
+	pic = i915_xd_picture_of(pictures, screen);
+	if (pic == NULL)
+		return I915_XD_PICTURE_NOT_READY;
+
+	/* The configuration's pitch unless the buffer names its own. */
+	if (pitch == 0U)
+		pitch = pic->config.fb_pitch;
+
+	/* Arms the flip; a refusal writes nothing. */
+	armed = i915_xd_picture_flip_arm(pic, screen, surface, pitch, rgbx, &flip, &dc_off);
+	if (armed != I915_XD_PICTURE_OK) {
+		if (result != NULL)
+			*result = flip;
+		return armed;
+	}
+
+	/*
+	 * The DC states may come back later than a frame, so the flip
+	 * latches first.
+	 */
+	backend = pic->backend;
+	domain = i915_xd_picture_dc_domain(pic);
+	backend->power_put_async(backend->ctx, domain, dc_off, I915_XD_PICTURE_DC_OFF_DELAY_MS);
+	flip.result = I915_XD_PICTURE_FLIP_ARMED;
+
+	/* Reports the details. */
+	if (result != NULL)
+		*result = flip;
+
+	/* An error during the update fails the flip. */
+	if (flip.update_errors != 0)
+		return I915_XD_PICTURE_ERRORS;
+
+	/* Succeeded: the flip is armed and latches at the next vertical blank. */
 	return I915_XD_PICTURE_OK;
 }
 

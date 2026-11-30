@@ -796,8 +796,11 @@ drv_i915_gfx_rect_prepare(
 
 /*
  * Stands in for drv_i915_gt_clflush(): the GT memory is not modelled on the host.
+ *
+ * Weak, so a test of the resident output's zero-copy flips
+ * (host-xd-direct-test.c) links with its own model.
  */
-void
+__attribute__((weak)) void
 drv_i915_gt_clflush(
 	const volatile void *address,
 	size_t bytes)
@@ -848,8 +851,10 @@ drv_i915_gt_display_unbind(
 
 /*
  * Stands in for drv_i915_gt_display_bind_run(): the GGTT is not modelled on the host.
+ *
+ * Weak, as drv_i915_gt_clflush()'s stand-in is.
  */
-int
+__attribute__((weak)) int
 drv_i915_gt_display_bind_run(
 	struct i915_gt_mem *gm,
 	uint64_t phys,
@@ -874,8 +879,10 @@ drv_i915_gt_display_bind_run(
 
 /*
  * Stands in for drv_i915_gt_display_unbind_run(): the GGTT is not modelled on the host.
+ *
+ * Weak, as drv_i915_gt_clflush()'s stand-in is.
  */
-void
+__attribute__((weak)) void
 drv_i915_gt_display_unbind_run(
 	struct i915_gt_mem *gm,
 	unsigned ggtt_page,
@@ -893,8 +900,10 @@ drv_i915_gt_display_unbind_run(
 
 /*
  * Stands in for drv_i915_gem_share_put(): the session objects are not modelled on the host.
+ *
+ * Weak, as drv_i915_gt_clflush()'s stand-in is.
  */
-void
+__attribute__((weak)) void
 drv_i915_gem_share_put(
 	struct i915_gem_registry *registry,
 	struct i915_gem_object *object)
