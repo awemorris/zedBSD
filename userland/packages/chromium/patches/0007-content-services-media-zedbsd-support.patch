@@ -560,13 +560,14 @@
      return std::make_unique<SkiaVkOzoneImageRepresentation>(
 --- a/gpu/command_buffer/service/shared_image/ozone_image_backing_factory.cc
 +++ b/gpu/command_buffer/service/shared_image/ozone_image_backing_factory.cc
-@@ -248,6 +248,12 @@
+@@ -248,6 +248,13 @@
    if (gmb_type != gfx::EMPTY_BUFFER && gmb_type != gfx::NATIVE_PIXMAP) {
      return false;
    }
 +#if BUILDFLAG(IS_ZEDBSD)
-+  // zedBSD allocates no native pixmaps; it imports a decoder's pictures.
-+  if (gmb_type != gfx::NATIVE_PIXMAP) {
++  // zedBSD allocates no native pixmaps; it imports a decoder's pictures, used
++  // on the GPU main thread only (OzoneImageBacking is not thread safe).
++  if (gmb_type != gfx::NATIVE_PIXMAP || thread_safe) {
 +    return false;
 +  }
 +#endif
@@ -1539,7 +1540,7 @@
          "android/video_frame_extractor.cc",
 --- /dev/null
 +++ b/media/filters/zedbsd_vulkan_video_decoder.cc
-@@ -0,0 +1,628 @@
+@@ -0,0 +1,638 @@
 +// Copyright 2026 The Chromium Authors and zedBSD Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -1710,8 +1711,10 @@
 +  return api;
 +}
 +
-+// media_decoder_gpu_pictures() sets what the decoders opened next give, for
-+// the whole process: it and the open are made together.
++// media_decoder_gpu_pictures() sets, for the whole process, what the decoding
++// contexts made next give; a decoder makes its context on the stream's first
++// parameter sets (in a send), so the setting, the open and each send are made
++// together.
 +base::Lock& GetOpenLock() {
 +  static base::NoDestructor<base::Lock> lock;
 +  return *lock;
@@ -1927,7 +1930,6 @@
 +void ZedBsdVulkanVideoDecoder::DecodeNow(scoped_refptr<DecoderBuffer> buffer,
 +                                         DecodeCB decode_cb) {
 +  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-+  const LibMediaApi* api = GetLibMedia();
 +  ZbMediaPacket pkt = {};
 +  const ZbMediaPacket* pkt_ptr = nullptr;
 +  if (!buffer->end_of_stream()) {
@@ -1940,7 +1942,7 @@
 +    pkt_ptr = &pkt;
 +  }
 +
-+  int err = api->decoder_send(decoder_, pkt_ptr);
++  int err = SendPacket(pkt_ptr);
 +  if (err == EAGAIN) {
 +    if (!DrainPictures()) {
 +      std::move(decode_cb).Run(DecoderStatus::Codes::kFailed);
@@ -1952,7 +1954,7 @@
 +      pending_decode_cb_ = std::move(decode_cb);
 +      return;
 +    }
-+    err = api->decoder_send(decoder_, pkt_ptr);
++    err = SendPacket(pkt_ptr);
 +  }
 +  if (err != 0) {
 +    LOG(WARNING) << "libmedia media_decoder_send failed: err=" << err;
@@ -1966,6 +1968,15 @@
 +  }
 +
 +  std::move(decode_cb).Run(DecoderStatus::Codes::kOk);
++}
++
++int ZedBsdVulkanVideoDecoder::SendPacket(const void* packet) {
++  const LibMediaApi* api = GetLibMedia();
++  base::AutoLock lock(GetOpenLock());
++  if (api->decoder_gpu_pictures) {
++    api->decoder_gpu_pictures(gpu_pictures_ ? kGpuHold : 0U);
++  }
++  return api->decoder_send(decoder_, static_cast<const ZbMediaPacket*>(packet));
 +}
 +
 +bool ZedBsdVulkanVideoDecoder::DrainPictures() {
@@ -2170,7 +2181,7 @@
 +}  // namespace media
 --- /dev/null
 +++ b/media/filters/zedbsd_vulkan_video_decoder.h
-@@ -0,0 +1,121 @@
+@@ -0,0 +1,124 @@
 +// Copyright 2026 The Chromium Authors and zedBSD Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -2254,6 +2265,9 @@
 +  void ReleaseResources();
 +  bool UseGpuPictures();
 +  void DecodeNow(scoped_refptr<DecoderBuffer> buffer, DecodeCB decode_cb);
++  // Sends a packet (libmedia's struct media_packet, null at the end of the
++  // stream) with this decoder's choice of pictures in GPU memory.
++  int SendPacket(const void* packet);
 +  bool DrainPictures();
 +  scoped_refptr<VideoFrame> CopyPicture(struct media_frame* picture,
 +                                        int64_t time_us);
