@@ -258,7 +258,11 @@ not one the running system uses; partitions neither overlap nor leave the disk;
 untouched entries are unchanged; every tuple is in the current table; and the
 units are in the downloaded index. Before each zeroing, `mkfs` and `mkswap`,
 the partition device is checked to be that tuple and the kernel's table to
-match the disk's. Mounts of the disk's partitions are removed before each
+match the disk's: the kernel maps a partition at the tuple's range, and the
+disk's table has the tuple's PARTUUID at that range. The check does not depend
+on what the partition holds. A new partition holds what the disk had there
+before, which may look like a damaged filesystem, and `BLKGETIDENTITY` then
+fails; only a PARTUUID the kernel does report must also be the tuple's. Mounts of the disk's partitions are removed before each
 child program, and one that cannot be removed fails the step. The
 confirmation phrases of the child programs (`WRITE NAME:REGISTRATION`,
 `FORMAT NAME:REGISTRATION`; see [block-and-storage](block-and-storage.md))
