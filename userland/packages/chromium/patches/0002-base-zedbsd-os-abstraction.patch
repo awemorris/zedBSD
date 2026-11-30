@@ -324,7 +324,7 @@
  #include <sys/types.h>
  #include <unistd.h>
  
-@@ -39,7 +41,7 @@
+@@ -39,11 +41,18 @@
  // Controls whether `dladdr(...)` is used to print the callstack. This is
  // only used on iOS Official build where `backtrace_symbols(...)` prints
  // misleading symbols (as the binary is stripped).
@@ -333,7 +333,18 @@
  #define HAVE_DLADDR
  #include <dlfcn.h>
  #endif
-@@ -86,7 +88,7 @@
+ 
++#if BUILDFLAG(IS_ZEDBSD)
++#include <stdarg.h>
++#include <unwind.h>
++
++#include <__verbose_abort>
++#endif
++
+ // Surprisingly, uClibc defines __GLIBC__ in some build configs, but
+ // execinfo.h and backtrace(3) are really only present in glibc and in macOS
+ // libc.
+@@ -86,7 +95,7 @@
  #include "base/strings/string_util.h"
  #include "build/build_config.h"
  
@@ -342,7 +353,7 @@
  #include "base/third_party/symbolize/symbolize.h"  // nogncheck
  
  #if BUILDFLAG(ENABLE_STACK_TRACE_LINE_NUMBERS)
-@@ -188,7 +190,7 @@
+@@ -188,7 +197,7 @@
  }
  #endif  // defined(HAVE_DLADDR) || defined(USE_SYMBOLIZE)
  
@@ -351,7 +362,7 @@
  void OutputFrameId(size_t frame_id, BacktraceOutputHandler* handler) {
    handler->HandleOutput("#");
    OutputValue(frame_id, handler);
-@@ -204,7 +206,7 @@
+@@ -204,7 +213,7 @@
    // Don't exceed kMaxTraces or GetDwarfCompileUnitOffsets can go OOB.
    traces = traces.first(std::min(traces.size(), StackTrace::kMaxTraces));
  
@@ -360,7 +371,7 @@
  #if BUILDFLAG(ENABLE_STACK_TRACE_LINE_NUMBERS)
    std::array<uint64_t, StackTrace::kMaxTraces> cu_offsets = {};
    GetDwarfCompileUnitOffsets(traces.data(), cu_offsets.data(), traces.size());
-@@ -390,6 +392,7 @@
+@@ -390,6 +399,7 @@
    char buf[1024] = {0};
    internal::itoa_r(signal, 10, 0, buf);
    PrintToStderr(buf);
@@ -368,7 +379,7 @@
    if (signal == SIGBUS) {
      if (info->si_code == BUS_ADRALN) {
        PrintToStderr(" BUS_ADRALN ");
-@@ -438,6 +441,9 @@
+@@ -438,6 +448,9 @@
      } else {
        PrintToStderr(" <unknown> ");
      }
@@ -378,7 +389,7 @@
    } else if (signal == SIGSEGV) {
      if (info->si_code == SEGV_MAPERR) {
        PrintToStderr(" SEGV_MAPERR ");
-@@ -456,7 +462,7 @@
+@@ -456,7 +469,7 @@
    }
    if (signal == SIGBUS || signal == SIGFPE || signal == SIGILL ||
        signal == SIGSEGV) {
@@ -387,7 +398,7 @@
      PrintToStderr(buf);
    }
    PrintToStderr("\n");
-@@ -537,6 +543,43 @@
+@@ -537,6 +550,43 @@
    }
    PrintToStderr("\n");
  #endif  // ARCH_CPU_X86_FAMILY
@@ -431,7 +442,7 @@
  #endif  // BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
  
    PrintToStderr("[end of stack trace]\n");
-@@ -660,7 +703,7 @@
+@@ -660,7 +710,7 @@
    StackTrace stack_trace;
  }
  
@@ -440,7 +451,7 @@
  
  // class SandboxSymbolizeHelper.
  //
-@@ -980,7 +1023,7 @@
+@@ -980,7 +1030,7 @@
  }  // namespace
  
  bool EnableInProcessStackDumping() {
@@ -449,7 +460,7 @@
    SandboxSymbolizeHelper::GetInstance();
  #endif  // USE_SYMBOLIZE
  
-@@ -1075,14 +1118,14 @@
+@@ -1075,14 +1125,14 @@
  #endif
  }
  
@@ -466,6 +477,85 @@
  
  namespace internal {
  
+@@ -1149,3 +1199,78 @@
+ }  // namespace internal
+ 
+ }  // namespace base::debug
++
++#if BUILDFLAG(IS_ZEDBSD)
++// zedBSD: a failed libc++ assertion (a hardening check) prints its message and
++// then the stack of the thread that failed it, unwound here by the unwind
++// tables, before it aborts.  The signal handler that runs on the abort only
++// scans the stack: it cannot unwind through the signal frame.
++namespace {
++
++constexpr size_t kZedBsdAbortFrames = 64;
++
++struct ZedBsdAbortStack {
++  std::array<uintptr_t, kZedBsdAbortFrames> frames;
++  size_t count;
++};
++
++_Unwind_Reason_Code ZedBsdAbortFrame(_Unwind_Context* context, void* argument) {
++  ZedBsdAbortStack* stack = static_cast<ZedBsdAbortStack*>(argument);
++  uintptr_t ip = _Unwind_GetIP(context);
++  if (ip == 0 || stack->count >= stack->frames.size()) {
++    return _URC_END_OF_STACK;
++  }
++  stack->frames[stack->count++] = ip;
++  return _URC_NO_REASON;
++}
++
++void ZedBsdAbortWrite(const char* text) {
++  std::ignore = HANDLE_EINTR(write(STDERR_FILENO, text, strlen(text)));
++}
++
++void ZedBsdAbortWriteNumber(uintptr_t value, int base) {
++  std::array<char, 32> buf = {};
++  base::debug::internal::itoa_r(static_cast<intptr_t>(value), base, 0, buf);
++  ZedBsdAbortWrite(buf.data());
++}
++
++// Prints one frame as "  #N 0xPC module+0xOFFSET", the offset being the one
++// a symbolizer takes for the module.
++void ZedBsdAbortWriteFrame(size_t index, uintptr_t pc) {
++  ZedBsdAbortWrite("  #");
++  ZedBsdAbortWriteNumber(index, 10);
++  ZedBsdAbortWrite(" 0x");
++  ZedBsdAbortWriteNumber(pc, 16);
++  Dl_info info;
++  if (dladdr(reinterpret_cast<const void*>(pc), &info) != 0 && info.dli_fname) {
++    ZedBsdAbortWrite(" ");
++    ZedBsdAbortWrite(info.dli_fname);
++    ZedBsdAbortWrite("+0x");
++    ZedBsdAbortWriteNumber(pc - reinterpret_cast<uintptr_t>(info.dli_fbase), 16);
++  }
++  ZedBsdAbortWrite("\n");
++}
++
++}  // namespace
++
++_LIBCPP_BEGIN_NAMESPACE_STD
++_LIBCPP_BEGIN_EXPLICIT_ABI_ANNOTATIONS
++void __libcpp_verbose_abort(char const* format, ...) noexcept {
++  std::array<char, 512> message = {};
++  va_list list;
++  va_start(list, format);
++  vsnprintf(message.data(), message.size(), format, list);
++  va_end(list);
++  ZedBsdAbortWrite(message.data());
++  ZedBsdAbortWrite("\n");
++
++  ZedBsdAbortStack stack = {};
++  _Unwind_Backtrace(&ZedBsdAbortFrame, &stack);
++  for (size_t i = 0; i < stack.count; ++i) {
++    ZedBsdAbortWriteFrame(i, stack.frames[i]);
++  }
++  abort();
++}
++_LIBCPP_END_EXPLICIT_ABI_ANNOTATIONS
++_LIBCPP_END_NAMESPACE_STD
++#endif  // BUILDFLAG(IS_ZEDBSD)
 --- a/base/files/file_path.cc
 +++ b/base/files/file_path.cc
 @@ -5,6 +5,7 @@
