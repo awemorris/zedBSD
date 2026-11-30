@@ -2868,32 +2868,6 @@
  #elif V8_OS_POSIX
    long pages = sysconf(_SC_PHYS_PAGES);    // NOLINT(runtime/int)
    long page_size = sysconf(_SC_PAGESIZE);  // NOLINT(runtime/int)
---- a/v8/src/flags/flag-definitions.h
-+++ b/v8/src/flags/flag-definitions.h
-@@ -2661,7 +2661,11 @@
-            "number of fixpoint iterations it takes to switch to linear "
-            "ephemeron algorithm")
- DEFINE_DEVELOPER_FLAG(trace_concurrent_marking, "trace concurrent marking")
-+#if defined(V8_OS_ZEDBSD)
-+DEFINE_BOOL(concurrent_sweeping, false, "use concurrent sweeping")
-+#else
- DEFINE_BOOL(concurrent_sweeping, true, "use concurrent sweeping")
-+#endif
- DEFINE_NEG_NEG_IMPLICATION(concurrent_sweeping,
-                            concurrent_array_buffer_sweeping)
- DEFINE_BOOL(parallel_compaction, true, "use parallel compaction")
-@@ -4294,7 +4298,11 @@
- // Threading related flags.
- //
- 
-+#if defined(V8_OS_ZEDBSD)
-+DEFINE_BOOL(single_threaded, true, "disable the use of background tasks")
-+#else
- DEFINE_BOOL(single_threaded, false, "disable the use of background tasks")
-+#endif
- DEFINE_IMPLICATION(single_threaded, single_threaded_gc)
- DEFINE_NEG_IMPLICATION(single_threaded, concurrent_recompilation)
- DEFINE_NEG_IMPLICATION(single_threaded, concurrent_builtin_generation)
 --- a/v8/src/libsampler/sampler.cc
 +++ b/v8/src/libsampler/sampler.cc
 @@ -19,7 +19,7 @@
