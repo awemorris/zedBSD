@@ -100,8 +100,16 @@ struct i915_ppgtt;
 
 _Static_assert(I915_VK_HEAP_BYTES >= I915_MAX_RESOURCE_BYTES, "the heap must hold the largest allocation");
 
-/* The highest physical address the GPU reaches: every supported platform addresses 39 bits of DMA space. */
-#define I915_DMA_MAX_ADDRESS		((1ULL << 39) - 1ULL)
+/*
+ * The highest physical address the GPU is given: every supported platform
+ * addresses 39 bits of DMA space, but a PCI bus that grants less (a DMA
+ * remapping unit left on) holds the GPU's memory below 4 GiB.  The device
+ * start sets it once, before the first allocation, and it is only read
+ * afterwards.
+ */
+extern uint64_t drv_i915_dma_max_address;
+#define I915_DMA_BITS			39U
+#define I915_DMA_MAX_ADDRESS		drv_i915_dma_max_address
 
 /*
  * One GT object: backing pages with a CPU-contiguous view and a DMA
