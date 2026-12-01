@@ -1052,7 +1052,7 @@
 +#endif  // UI_OZONE_PLATFORM_KEILAND_KEILAND_SURFACE_FACTORY_H_
 --- /dev/null
 +++ b/ui/ozone/platform/keiland/keiland_window.cc
-@@ -0,0 +1,1046 @@
+@@ -0,0 +1,1048 @@
 +// Copyright 2026 The Chromium Authors and zedBSD Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -2048,6 +2048,8 @@
 +  }
 +  kl_window_set_fullscreen(window_, fullscreen ? 1 : 0);
 +  Flush();
++  UpdateWindowState(fullscreen ? PlatformWindowState::kFullScreen
++                               : PlatformWindowState::kNormal);  // may delete this
 +}
 +
 +void KeilandWindow::Maximize() {
@@ -2059,7 +2061,7 @@
 +}
 +
 +void KeilandWindow::Restore() {
-+  if (fullscreen_) {
++  if (window_state_ == PlatformWindowState::kFullScreen) {
 +    SetFullscreen(false, display::kInvalidDisplayId);
 +  }
 +}
