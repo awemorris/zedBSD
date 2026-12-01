@@ -53,7 +53,7 @@
  GLOzone* HeadlessSurfaceFactory::GetGLOzone(
 --- /dev/null
 +++ b/ui/ozone/platform/keiland/BUILD.gn
-@@ -0,0 +1,69 @@
+@@ -0,0 +1,72 @@
 +# Copyright 2026 The Chromium Authors and zedBSD Authors
 +# Use of this source code is governed by a BSD-style license that can be
 +# found in the LICENSE file.
@@ -71,6 +71,8 @@
 +    "client_native_pixmap_factory_keiland.h",
 +    "keiland_event_reader.cc",
 +    "keiland_event_reader.h",
++    "keiland_input_method_context.cc",
++    "keiland_input_method_context.h",
 +    "keiland_native_pixmap.cc",
 +    "keiland_native_pixmap.h",
 +    "keiland_screen.cc",
@@ -97,6 +99,7 @@
 +    "//ui/base",
 +    "//ui/base/cursor",
 +    "//ui/base/ime",
++    "//ui/base/ime/linux",
 +    "//ui/display",
 +    "//ui/events",
 +    "//ui/events:dom_keycode_converter",
@@ -404,6 +407,220 @@
 +}  // namespace ui
 +
 +#endif  // UI_OZONE_PLATFORM_KEILAND_KEILAND_EVENT_READER_H_
+--- /dev/null
++++ b/ui/ozone/platform/keiland/keiland_input_method_context.cc
+@@ -0,0 +1,145 @@
++// Copyright 2026 The Chromium Authors and zedBSD Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "ui/ozone/platform/keiland/keiland_input_method_context.h"
++
++#include <vector>
++
++#include "base/strings/utf_string_conversions.h"
++#include "ui/base/ime/composition_text.h"
++#include "ui/base/ime/ime_text_span.h"
++#include "ui/events/event.h"
++#include "ui/gfx/geometry/rect.h"
++#include "ui/gfx/range/range.h"
++#include "ui/ozone/platform/keiland/keiland_window.h"
++#include "ui/ozone/platform/keiland/keiland_window_manager.h"
++
++namespace ui {
++
++KeilandInputMethodContext::KeilandInputMethodContext(
++    KeilandWindowManager* window_manager,
++    LinuxInputMethodContextDelegate* delegate)
++    : delegate_(delegate) {
++  if (!window_manager || !delegate_) {
++    return;
++  }
++  KeilandWindow* win =
++      window_manager->GetWindow(delegate_->GetClientWindowKey());
++  if (win) {
++    win = win->toplevel_parent();
++    window_ = win->AsWeakPtr();
++    window_->SetTextInputClient(this);
++  }
++}
++
++KeilandInputMethodContext::~KeilandInputMethodContext() {
++  if (window_) {
++    if (text_input_enabled_) {
++      window_->SetTextInputEnabled(false);
++    }
++    window_->SetTextInputClient(nullptr);
++  }
++}
++
++bool KeilandInputMethodContext::DispatchKeyEvent(const KeyEvent& key_event) {
++  return false;
++}
++
++bool KeilandInputMethodContext::IsPeekKeyEvent(const KeyEvent& key_event) {
++  return false;
++}
++
++void KeilandInputMethodContext::SetCursorLocation(const gfx::Rect& rect) {
++  if (!window_) {
++    return;
++  }
++  window_->SetTextCursorLocation(rect);
++}
++
++void KeilandInputMethodContext::SetSurroundingText(
++    const std::u16string& text,
++    const gfx::Range& text_range,
++    const gfx::Range& composition_range,
++    const gfx::Range& selection_range) {}
++
++void KeilandInputMethodContext::Reset() {}
++
++void KeilandInputMethodContext::WillUpdateFocus(TextInputClient* old_client,
++                                                TextInputClient* new_client) {}
++
++void KeilandInputMethodContext::UpdateFocus(
++    bool has_client,
++    TextInputType old_type,
++    const TextInputClientAttributes& new_client_attributes,
++    TextInputClient::FocusReason reason) {
++  const bool enabled =
++      has_client && new_client_attributes.input_type != TEXT_INPUT_TYPE_NONE;
++  if (enabled == text_input_enabled_) {
++    return;
++  }
++  text_input_enabled_ = enabled;
++  if (window_) {
++    window_->SetTextInputEnabled(enabled);
++  }
++}
++
++VirtualKeyboardController*
++KeilandInputMethodContext::GetVirtualKeyboardController() {
++  return nullptr;
++}
++
++void KeilandInputMethodContext::OnPreedit(const char* text,
++                                          int32_t begin,
++                                          int32_t end) {
++  if (!delegate_) {
++    return;
++  }
++  std::string_view utf8(text ? text : "");
++  CompositionText composition;
++  composition.text = base::UTF8ToUTF16(utf8);
++
++  if (utf8.empty()) {
++    composition.selection = gfx::Range(0);
++    delegate_->OnPreeditChanged(composition);
++    return;
++  }
++
++  composition.ime_text_spans.push_back(ImeTextSpan(
++      ImeTextSpan::Type::kComposition, 0, composition.text.length(),
++      ImeTextSpan::Thickness::kThin));
++
++  if (begin < 0 || end < 0) {
++    composition.selection = gfx::Range(composition.text.length());
++  } else {
++    const size_t start_bytes =
++        std::min(static_cast<size_t>(begin), utf8.size());
++    const size_t end_bytes =
++        std::min(static_cast<size_t>(end), utf8.size());
++    const size_t start_u16 =
++        base::UTF8ToUTF16(utf8.substr(0, start_bytes)).length();
++    const size_t end_u16 =
++        base::UTF8ToUTF16(utf8.substr(0, end_bytes)).length();
++    composition.selection = gfx::Range(start_u16, end_u16);
++  }
++
++  delegate_->OnPreeditChanged(composition);
++}
++
++void KeilandInputMethodContext::OnCommit(const char* text) {
++  if (!delegate_) {
++    return;
++  }
++  std::string_view utf8(text ? text : "");
++  delegate_->OnCommit(base::UTF8ToUTF16(utf8));
++}
++
++void KeilandInputMethodContext::OnDeleteSurrounding(uint32_t before,
++                                                    uint32_t after) {
++  if (!delegate_) {
++    return;
++  }
++  delegate_->OnDeleteSurroundingText(before, after);
++}
++
++}  // namespace ui
+--- /dev/null
++++ b/ui/ozone/platform/keiland/keiland_input_method_context.h
+@@ -0,0 +1,63 @@
++// Copyright 2026 The Chromium Authors and zedBSD Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef UI_OZONE_PLATFORM_KEILAND_KEILAND_INPUT_METHOD_CONTEXT_H_
++#define UI_OZONE_PLATFORM_KEILAND_KEILAND_INPUT_METHOD_CONTEXT_H_
++
++#include <cstdint>
++#include <string>
++
++#include "base/memory/raw_ptr.h"
++#include "base/memory/weak_ptr.h"
++#include "ui/base/ime/linux/linux_input_method_context.h"
++
++namespace ui {
++
++class KeilandWindow;
++class KeilandWindowManager;
++
++// Connects Chromium's InputMethodAuraLinux to libkeiland's zwp_text_input_v3
++// support on the window's toplevel kl_window.
++class KeilandInputMethodContext : public LinuxInputMethodContext {
++ public:
++  KeilandInputMethodContext(KeilandWindowManager* window_manager,
++                            LinuxInputMethodContextDelegate* delegate);
++
++  KeilandInputMethodContext(const KeilandInputMethodContext&) = delete;
++  KeilandInputMethodContext& operator=(const KeilandInputMethodContext&) =
++      delete;
++
++  ~KeilandInputMethodContext() override;
++
++  // LinuxInputMethodContext:
++  bool DispatchKeyEvent(const KeyEvent& key_event) override;
++  bool IsPeekKeyEvent(const KeyEvent& key_event) override;
++  void SetCursorLocation(const gfx::Rect& rect) override;
++  void SetSurroundingText(const std::u16string& text,
++                          const gfx::Range& text_range,
++                          const gfx::Range& composition_range,
++                          const gfx::Range& selection_range) override;
++  void Reset() override;
++  void WillUpdateFocus(TextInputClient* old_client,
++                       TextInputClient* new_client) override;
++  void UpdateFocus(bool has_client,
++                   TextInputType old_type,
++                   const TextInputClientAttributes& new_client_attributes,
++                   TextInputClient::FocusReason reason) override;
++  VirtualKeyboardController* GetVirtualKeyboardController() override;
++
++  // Called by KeilandWindow when libkeiland delivers zwp_text_input_v3 events.
++  void OnPreedit(const char* text, int32_t begin, int32_t end);
++  void OnCommit(const char* text);
++  void OnDeleteSurrounding(uint32_t before, uint32_t after);
++
++ private:
++  raw_ptr<LinuxInputMethodContextDelegate> delegate_;
++  base::WeakPtr<KeilandWindow> window_;
++  bool text_input_enabled_ = false;
++};
++
++}  // namespace ui
++
++#endif  // UI_OZONE_PLATFORM_KEILAND_KEILAND_INPUT_METHOD_CONTEXT_H_
 --- /dev/null
 +++ b/ui/ozone/platform/keiland/keiland_native_pixmap.cc
 @@ -0,0 +1,88 @@
@@ -1518,12 +1735,14 @@
 +#endif  // UI_OZONE_PLATFORM_KEILAND_KEILAND_TITLEBAR_H_
 --- /dev/null
 +++ b/ui/ozone/platform/keiland/keiland_window.cc
-@@ -0,0 +1,1133 @@
+@@ -0,0 +1,1174 @@
 +// Copyright 2026 The Chromium Authors and zedBSD Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
 +
 +#include "ui/ozone/platform/keiland/keiland_window.h"
++
++#include "ui/ozone/platform/keiland/keiland_input_method_context.h"
 +#include "ui/ozone/platform/keiland/keiland_titlebar.h"
 +
 +#include <fcntl.h>
@@ -2283,9 +2502,24 @@
 +    case KL_WINDOW_CLOSE:
 +      delegate_->OnCloseRequest();
 +      break;
++    case KL_WINDOW_TEXT_PREEDIT:
++      if (text_input_client_) {
++        text_input_client_->OnPreedit(input.text, input.begin, input.end);
++      }
++      break;
++    case KL_WINDOW_TEXT_COMMIT:
++      if (text_input_client_) {
++        text_input_client_->OnCommit(input.text);
++      }
++      break;
++    case KL_WINDOW_TEXT_DELETE:
++      if (text_input_client_) {
++        text_input_client_->OnDeleteSurrounding(input.before, input.after);
++      }
++      break;
 +    default:
-+      // The fingers, the pen, the input method's text, the menus and the
-+      // window's own posts are not taken yet.
++      // The fingers, the pen, the menus and the window's own posts are
++      // not taken yet.
 +      break;
 +  }
 +}
@@ -2651,10 +2885,34 @@
 +
 +void KeilandWindow::SizeConstraintsChanged() {}
 +
++void KeilandWindow::SetTextInputClient(KeilandInputMethodContext* client) {
++  text_input_client_ = client;
++}
++
++void KeilandWindow::SetTextInputEnabled(bool enabled) {
++  if (!window_) {
++    return;
++  }
++  kl_window_text_input(window_, enabled ? 1 : 0);
++  Flush();
++}
++
++void KeilandWindow::SetTextCursorLocation(const gfx::Rect& rect) {
++  if (!window_) {
++    return;
++  }
++  const gfx::Rect pixels =
++      delegate_->ConvertRectToPixels(rect) - bounds_.OffsetFromOrigin();
++  kl_window_text_cursor(window_, pixels.x(), pixels.y(),
++                        std::max(1, pixels.width()),
++                        std::max(1, pixels.height()));
++  Flush();
++}
++
 +}  // namespace ui
 --- /dev/null
 +++ b/ui/ozone/platform/keiland/keiland_window.h
-@@ -0,0 +1,197 @@
+@@ -0,0 +1,205 @@
 +// Copyright 2026 The Chromium Authors and zedBSD Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -2693,6 +2951,7 @@
 +namespace ui {
 +
 +class KeilandEventReader;
++class KeilandInputMethodContext;
 +class KeilandTitlebar;
 +class KeilandWindowManager;
 +struct KeilandWaylandCallbacks;
@@ -2753,6 +3012,12 @@
 +  void PresentFrame(const gfx::Size& size, const std::vector<uint32_t>& pixels);
 +
 +  gfx::AcceleratedWidget widget() const { return widget_; }
++  base::WeakPtr<KeilandWindow> AsWeakPtr() {
++    return weak_ptr_factory_.GetWeakPtr();
++  }
++  void SetTextInputClient(KeilandInputMethodContext* client);
++  void SetTextInputEnabled(bool enabled);
++  void SetTextCursorLocation(const gfx::Rect& rect);
 +  bool is_subsurface() const { return parent_ != nullptr; }
 +  KeilandWindow* toplevel_parent() { return parent_ ? parent_->toplevel_parent() : this; }
 +  wl_surface* wayland_surface() const { return sub_surface_ ? sub_surface_.get() : nullptr; }
@@ -2846,6 +3111,7 @@
 +  int button_flags_ = 0;
 +
 +  std::unique_ptr<KeilandTitlebar> titlebar_;
++  raw_ptr<KeilandInputMethodContext> text_input_client_ = nullptr;
 +  base::WeakPtrFactory<KeilandWindow> weak_ptr_factory_{this};
 +};
 +
@@ -3077,7 +3343,7 @@
 +#endif  // UI_OZONE_PLATFORM_KEILAND_KEILAND_WINDOW_MANAGER_H_
 --- /dev/null
 +++ b/ui/ozone/platform/keiland/ozone_platform_keiland.cc
-@@ -0,0 +1,160 @@
+@@ -0,0 +1,173 @@
 +// Copyright 2026 The Chromium Authors and zedBSD Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -3090,13 +3356,15 @@
 +#include "base/task/single_thread_task_runner.h"
 +#include "build/build_config.h"
 +#include "ui/base/cursor/cursor_factory.h"
-+#include "ui/base/ime/input_method_minimal.h"
++#include "ui/base/ime/linux/input_method_auralinux.h"
++#include "ui/base/ime/linux/linux_input_method_context_factory.h"
 +#include "ui/display/types/native_display_delegate.h"
 +#include "ui/events/ozone/layout/keyboard_layout_engine_manager.h"
 +#include "ui/events/ozone/layout/stub/stub_keyboard_layout_engine.h"
 +#include "ui/events/platform/platform_event_source.h"
 +#include "ui/ozone/common/bitmap_cursor_factory.h"
 +#include "ui/ozone/common/stub_overlay_manager.h"
++#include "ui/ozone/platform/keiland/keiland_input_method_context.h"
 +#include "ui/ozone/platform/keiland/keiland_screen.h"
 +#include "ui/ozone/platform/keiland/keiland_surface_factory.h"
 +#include "ui/ozone/platform/keiland/keiland_window.h"
@@ -3132,7 +3400,9 @@
 +  OzonePlatformKeiland(const OzonePlatformKeiland&) = delete;
 +  OzonePlatformKeiland& operator=(const OzonePlatformKeiland&) = delete;
 +
-+  ~OzonePlatformKeiland() override = default;
++  ~OzonePlatformKeiland() override {
++    GetInputMethodContextFactoryForOzone() = LinuxInputMethodContextFactory();
++  }
 +
 +  // OzonePlatform:
 +  SurfaceFactoryOzone* GetSurfaceFactoryOzone() override {
@@ -3168,7 +3438,8 @@
 +  std::unique_ptr<InputMethod> CreateInputMethod(
 +      ImeKeyEventDispatcher* ime_key_event_dispatcher,
 +      gfx::AcceleratedWidget widget) override {
-+    return std::make_unique<InputMethodMinimal>(ime_key_event_dispatcher);
++    return std::make_unique<InputMethodAuraLinux>(ime_key_event_dispatcher,
++                                                  widget);
 +  }
 +
 +  const PlatformRuntimeProperties& GetPlatformRuntimeProperties() override {
@@ -3192,6 +3463,14 @@
 +  bool InitializeUI(const InitParams& params) override {
 +    window_manager_ = std::make_unique<KeilandWindowManager>(
 +        base::SingleThreadTaskRunner::GetCurrentDefault());
++    GetInputMethodContextFactoryForOzone() = base::BindRepeating(
++        [](KeilandWindowManager* window_manager,
++           LinuxInputMethodContextDelegate* delegate)
++            -> std::unique_ptr<LinuxInputMethodContext> {
++          return std::make_unique<KeilandInputMethodContext>(window_manager,
++                                                             delegate);
++        },
++        window_manager_.get());
 +    surface_factory_ =
 +        std::make_unique<KeilandSurfaceFactory>(window_manager_.get());
 +    if (!PlatformEventSource::GetInstance()) {
