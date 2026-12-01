@@ -60,6 +60,13 @@
 #define BATTERY_PERIOD_MS	60000U
 
 /*
+ * Delayed re-reads of the batteries after an AC change: firmware often
+ * updates _BST a few seconds after _PSR changes without a battery notify.
+ */
+#define BATTERY_RECHECK_FIRST_MS	2000U
+#define BATTERY_RECHECK_SECOND_MS	10000U
+
+/*
  * The note of what woke the system from S0 idle (kern/sleep.c, ws052-p006).
  * It is weak so that the host test, which builds this file alone, links
  * without the kernel; power_note_wake() tests it first.
@@ -109,11 +116,15 @@ static unsigned power_count;
 static struct spinlock power_lock;
 static struct wait_queue power_waitq;
 static bool power_ready;
+static unsigned battery_recheck_stage;
+static uint64_t battery_recheck_deadline;
 
 static int find_visitor(struct drv_acpi_node *node, unsigned depth, void *argument);
 static enum power_kind kind_of(struct drv_acpi_node *node);
 static void notify_handler(struct drv_acpi_node *node, uint32_t value, void *argument);
+static void mark_kind_pending(enum power_kind kind);
 static void power_note_wake(unsigned reason);
+static void power_step(uint64_t *deadline);
 static void power_thread(void *argument);
 static void enable_events(struct power_device *device);
 static void refresh(struct power_device *device, bool post);
@@ -381,10 +392,14 @@ notify_handler(
 	if (device->kind == POWER_BATTERY)
 		power_note_wake(KERN_SLEEP_NOTE_BATTERY);
 
-	/* The thread reads the device. */
+	/* The thread reads the device, and its partner when AC or battery changes. */
 	irq = spin_lock_irqsave(&power_lock);
 
 	device->pending = true;
+	if (device->kind == POWER_AC)
+		mark_kind_pending(POWER_BATTERY);
+	else if (device->kind == POWER_BATTERY)
+		mark_kind_pending(POWER_AC);
 	waitq_wake_all(&power_waitq);
 
 	spin_unlock_irqrestore(&power_lock, irq);
@@ -453,6 +468,99 @@ power_note_wake(
 	kern_sleep_note_wake(reason);
 }
 
+/* Marks every device of a kind for the power thread; called under power_lock. */
+static void
+mark_kind_pending(
+	enum power_kind kind)
+{
+	unsigned index;
+
+	for (index = 0; index < power_count; index++) {
+		if (power_devices[index].kind == kind)
+			power_devices[index].pending = true;
+	}
+}
+
+/*
+ * Performs one cycle of the power thread: waits until a notify marks a
+ * device or a deadline comes, then reads each marked device.
+ */
+static void
+power_step(
+	uint64_t *deadline)
+{
+	unsigned long irq;
+	uint64_t observed;
+	uint64_t now;
+	uint64_t sleep_deadline;
+	unsigned index;
+	bool any;
+	int error;
+
+	/* Waits until a notify marks a device, or a deadline comes. */
+	irq = spin_lock_irqsave(&power_lock);
+
+	for (;;) {
+		/* A marked device. */
+		any = false;
+		for (index = 0; index < power_count; index++) {
+			if (power_devices[index].pending)
+				any = true;
+		}
+
+		/* Stops looking when one is marked. */
+		if (any)
+			break;
+
+		/* The batteries' periodic time: each of them is marked. */
+		now = sched_ticks();
+		if (now >= *deadline) {
+			mark_kind_pending(POWER_BATTERY);
+
+			/* The next time comes a period later. */
+			*deadline = now + kern_ms_to_ticks(BATTERY_PERIOD_MS);
+			continue;
+		}
+
+		/* Delayed re-reads after an AC change. */
+		if (battery_recheck_stage != 0U && now >= battery_recheck_deadline) {
+			mark_kind_pending(POWER_BATTERY);
+			if (battery_recheck_stage == 1U) {
+				battery_recheck_stage = 2U;
+				battery_recheck_deadline = now + kern_ms_to_ticks(BATTERY_RECHECK_SECOND_MS - BATTERY_RECHECK_FIRST_MS);
+			} else {
+				battery_recheck_stage = 0U;
+			}
+			continue;
+		}
+
+		/* Sleeps until a notify or the earlier deadline. */
+		sleep_deadline = *deadline;
+		if (battery_recheck_stage != 0U && battery_recheck_deadline < sleep_deadline)
+			sleep_deadline = battery_recheck_deadline;
+		observed = waitq_sequence(&power_waitq);
+		error = waitq_sleep(&power_waitq, &power_lock, observed, sleep_deadline, 0U);
+		(void)error;
+	}
+
+	spin_unlock_irqrestore(&power_lock, irq);
+
+	/* Reads each marked device and posts what changed. */
+	for (index = 0; index < power_count; index++) {
+		/* Takes its mark. */
+		irq = spin_lock_irqsave(&power_lock);
+
+		any = power_devices[index].pending;
+		power_devices[index].pending = false;
+
+		spin_unlock_irqrestore(&power_lock, irq);
+
+		/* A marked device is read. */
+		if (any)
+			refresh(&power_devices[index], true);
+	}
+}
+
 /*
  * Reads the devices whose notifies came, and the batteries every
  * BATTERY_PERIOD_MS, for as long as the kernel runs.
@@ -461,71 +569,15 @@ static void
 power_thread(
 	void *argument)
 {
-	unsigned long irq;
-	uint64_t observed;
 	uint64_t deadline;
-	uint64_t now;
-	unsigned index;
-	bool any;
-	int error;
 
 	/* No argument. */
 	(void)argument;
 
 	/* For as long as the kernel runs. */
 	deadline = sched_ticks() + kern_ms_to_ticks(BATTERY_PERIOD_MS);
-	for (;;) {
-		/* Waits until a notify marks a device, or the batteries' time comes. */
-		irq = spin_lock_irqsave(&power_lock);
-
-		for (;;) {
-			/* A marked device. */
-			any = false;
-			for (index = 0; index < power_count; index++) {
-				if (power_devices[index].pending)
-					any = true;
-			}
-
-			/* Stops looking when one is marked. */
-			if (any)
-				break;
-
-			/* The batteries' time: each of them is marked. */
-			now = sched_ticks();
-			if (now >= deadline) {
-				for (index = 0; index < power_count; index++) {
-					if (power_devices[index].kind == POWER_BATTERY)
-						power_devices[index].pending = true;
-				}
-
-				/* The next time comes a period later. */
-				deadline = now + kern_ms_to_ticks(BATTERY_PERIOD_MS);
-				continue;
-			}
-
-			/* Sleeps until a notify or the time. */
-			observed = waitq_sequence(&power_waitq);
-			error = waitq_sleep(&power_waitq, &power_lock, observed, deadline, 0U);
-			(void)error;
-		}
-
-		spin_unlock_irqrestore(&power_lock, irq);
-
-		/* Reads each marked device and posts what changed. */
-		for (index = 0; index < power_count; index++) {
-			/* Takes its mark. */
-			irq = spin_lock_irqsave(&power_lock);
-
-			any = power_devices[index].pending;
-			power_devices[index].pending = false;
-
-			spin_unlock_irqrestore(&power_lock, irq);
-
-			/* A marked device is read. */
-			if (any)
-				refresh(&power_devices[index], true);
-		}
-	}
+	for (;;)
+		power_step(&deadline);
 }
 
 /*
@@ -574,6 +626,11 @@ refresh(
 		changed = true;
 	device->value = value;
 	device->charging = charging;
+	if (post && changed && device->kind == POWER_AC) {
+		mark_kind_pending(POWER_BATTERY);
+		battery_recheck_stage = 1U;
+		battery_recheck_deadline = sched_ticks() + kern_ms_to_ticks(BATTERY_RECHECK_FIRST_MS);
+	}
 
 	spin_unlock_irqrestore(&power_lock, irq);
 

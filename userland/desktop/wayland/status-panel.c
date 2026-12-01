@@ -988,11 +988,13 @@ status_draw_row(
 		glass_draw_text(server, command, SIZE_TITLE, row->x + row->width - 24 - width, row->y + 36, state, 60, dark);
 		break;
 	case STATUS_ROW_BATTERY:
-		/* The battery's charge, and whether it charges. */
+		/* The battery's charge, and whether it charges or is plugged in. */
 		(void)snprintf(percent, sizeof(percent), "%d%%", server->power.percent);
 		glass_draw_text(server, command, SIZE_TITLE, row->x + 14, row->y + 28, kl_tr("Battery"), row->width - 120, dark);
 		if (server->power.charging != 0U)
 			(void)snprintf(percent, sizeof(percent), "%d%% %s", server->power.percent, kl_tr("Charging"));
+		else if (server->power.source == KL_BACKEND_POWER_SOURCE_AC)
+			(void)snprintf(percent, sizeof(percent), "%d%% %s", server->power.percent, kl_tr("Plugged in"));
 		width = glass_text_width(server, SIZE_BAR, percent);
 		glass_draw_text(server, command, SIZE_BAR, row->x + row->width - 14 - width, row->y + 28, percent, row->width / 2, soft);
 		break;

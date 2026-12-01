@@ -21,7 +21,7 @@ since: BUG-195
 2. 操作: session の log を読む。
    確認事項: compositor の知る電池。正解: `ZWL POWER source=… percent=NN charging=…`（NN ≥ 0）。確認方法: `aat lines 'ZWL POWER source='`。
 3. 操作: system bar を撮る。
-   確認事項: 電池の icon。正解: 時計の左に残量の長さの電池、充電中は右に +。確認方法: 撮影（人が見る）。
+   確認事項: 電池の icon。正解: 時計の左に残量の長さの電池、AC に繋がっている間は右に +。確認方法: 撮影（人が見る）。
 
 ## 合格
 1・2 の正解。3 は人の確認（needs-person）。

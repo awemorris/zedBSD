@@ -447,7 +447,8 @@ static void draw_desktops(struct kwl_server *server, struct kwl_list *command, c
 static void draw_status(struct kwl_server *server, struct kwl_list *command, const struct shell_bar *bar, const float *ink);
 static void draw_home_status(struct kwl_server *server, struct kwl_list *command, const struct shell_bar *bar, float opacity);
 static int home_bar_passes(struct kwl_server *server, uint32_t state);
-static void draw_battery(struct kwl_server *server, struct kwl_list *command, int32_t x, int32_t middle, int percent, unsigned charging, const float *ink);
+static unsigned bar_battery_plugged(const struct kwl_server *server);
+static void draw_battery(struct kwl_server *server, struct kwl_list *command, int32_t x, int32_t middle, int percent, unsigned plugged, const float *ink);
 static void draw_dock_hint(struct kwl_server *server, struct kwl_list *command);
 static float animation_progress(struct kwl_server *server);
 static void lerp_rect(const struct shell_rect *from, const struct shell_rect *to, float t, struct shell_rect *result);
@@ -3673,7 +3674,7 @@ bar_layout_on(
 	 * The status pill's slots: the network and the volume always, the input
 	 * method's language and the removable media while they show, and the
 	 * battery on a machine that has one (the 2026-10-05 user decision), a
-	 * little wider while it charges for the "+".
+	 * little wider while plugged in or charging for the "+".
 	 */
 	ime_width = kwl_ime_indicator_width(server);
 	media_width = kwl_media_width();
@@ -3688,7 +3689,7 @@ bar_layout_on(
 	battery_slot = 0;
 	if (server->power.percent >= 0) {
 		battery_slot = BAR_SLOT;
-		if (server->power.charging != 0U)
+		if (bar_battery_plugged(server) != 0U)
 			battery_slot += 10;
 	}
 
@@ -5308,7 +5309,7 @@ draw_status(
 
 	/* The battery, when the machine has one (ws132-p003). */
 	if (server->power.percent >= 0)
-		draw_battery(server, command, bar->battery_x, bar->top + KWL_GLASS_BAR_MIDDLE, server->power.percent, server->power.charging, ink);
+		draw_battery(server, command, bar->battery_x, bar->top + KWL_GLASS_BAR_MIDDLE, server->power.percent, bar_battery_plugged(server), ink);
 
 	/* The network: Wi-Fi's fan or the wired tree, which opens its menu (network.c). */
 	kwl_network_draw_icon(server, command, bar->signal_x, bar->top, ink);
@@ -5414,9 +5415,23 @@ home_bar_passes(
 }
 
 /*
+ * Returns nonzero when the battery icon should show "+": either the AC
+ * adapter is plugged in or the battery reports charging.
+ */
+static unsigned
+bar_battery_plugged(
+	const struct kwl_server *server)
+{
+	if (server->power.source == KL_BACKEND_POWER_SOURCE_AC || server->power.charging != 0U)
+		return 1U;
+	return 0U;
+}
+
+/*
  * Draws a bar's battery at x about the bar's middle: an outline, its charge
  * (the inside filled in proportion to percent, at least a sliver while
- * above zero), its terminal, and a "+" right of it while it charges.
+ * above zero), its terminal, and a "+" right of it while plugged in or
+ * charging.
  */
 static void
 draw_battery(
@@ -5425,7 +5440,7 @@ draw_battery(
 	int32_t x,
 	int32_t middle,
 	int percent,
-	unsigned charging,
+	unsigned plugged,
 	const float *ink)
 {
 	struct glass_shape shape;
@@ -5455,8 +5470,8 @@ draw_battery(
 	/* The terminal. */
 	glass_draw_solid(server, command, (float)(x + 23), (float)(middle - 2), 2.0f, 4.0f, 1.0f, ink);
 
-	/* Charging: a "+" between the terminal and the clock. */
-	if (charging != 0U) {
+	/* Plugged in or charging: a "+" between the terminal and the clock. */
+	if (plugged != 0U) {
 		glass_draw_solid(server, command, (float)(x + 29), (float)middle - 0.75f, 7.0f, 1.5f, 0.5f, ink);
 		glass_draw_solid(server, command, (float)(x + 31.75f), (float)(middle - 3) - 0.5f, 1.5f, 7.0f, 0.5f, ink);
 	}

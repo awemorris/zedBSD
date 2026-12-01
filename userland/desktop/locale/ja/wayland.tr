@@ -348,3 +348,7 @@ msg	Mute	消音
 msg	Sound service is not running	サウンドサービスが動いていません
 # userland/desktop/wayland/volume.c:543
 msg	No sound output	音声の出力がありません
+# userland/desktop/wayland/status-panel.c:995
+msg	Charging	充電中
+# userland/desktop/wayland/status-panel.c:997
+msg	Plugged in	電源接続中

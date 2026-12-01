@@ -641,6 +641,9 @@ power_apply(
 	int error)
 {
 	const char *source_text;
+	unsigned prev_source;
+	int prev_percent;
+	unsigned prev_charging;
 
 	/* A state that could not be read is unknown, with no action. */
 	if (error != 0) {
@@ -651,7 +654,14 @@ power_apply(
 	}
 
 	/* Kept for the bar, and written in the log. */
+	prev_source = server->power.source;
+	prev_percent = server->power.percent;
+	prev_charging = server->power.charging;
 	server->power = *state;
+	if (prev_source != state->source ||
+	    prev_percent != state->percent ||
+	    prev_charging != state->charging)
+		server->dirty = 1;
 	source_text = power_source_text(state->source);
 	printf(
 	    "KWL POWER source=%s percent=%d charging=%u\n",
