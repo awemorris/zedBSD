@@ -738,8 +738,8 @@ struct se_languages {
 	int system_read;
 	int system;
 	int chosen;
-	struct kl_field password;
-	int focused;
+	struct kl_process *proc;
+	char answer[64];
 	int asked;
 	uint32_t request;
 	/*
@@ -1619,8 +1619,9 @@ int se_sharing_draw(struct se_app *app, struct kl_canvas *canvas, int x, int top
 void se_sharing_press(struct se_app *app, int index);
 int se_languages_draw(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width);
 void se_languages_press(struct se_app *app, int index);
-int se_languages_key(struct se_app *app, const struct se_event *event);
 int se_languages_result(struct se_app *app, uint32_t request, int error);
+void se_languages_process_event(struct se_app *app, struct kl_process *process, unsigned ready);
+void se_languages_close(struct se_app *app);
 void se_sharing_poll(struct se_app *app);
 int se_sharing_result(struct se_app *app, uint32_t request, int error);
 int se_remote_desktop_draw(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width);

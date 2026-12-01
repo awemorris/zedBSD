@@ -18,4 +18,7 @@ ACCOUNT_ADMIN_SOURCES := \
 	userland/base/login/verify.c \
 	userland/base/passkey/record.c
 
-$(eval $(call USERLAND_PACKAGE,account-admin,account-admin,*,y,basic,$(ACCOUNT_ADMIN_SOURCES),y,base,,,4555,program,,,usr/libexec))
+ACCOUNT_ADMIN_DATA := \
+	/etc/keiland/admin.d/system-language=userland/base/account-admin/system-language.action
+
+$(eval $(call USERLAND_PACKAGE,account-admin,account-admin,*,y,basic,$(ACCOUNT_ADMIN_SOURCES),y,base,,,4555,program,$(ACCOUNT_ADMIN_DATA),,usr/libexec))

@@ -1,0 +1,9 @@
+program /usr/libexec/account-admin
+argv
+title Change login screen language
+title.ja ログイン画面の言語を変更
+message Change the display language of the login screen.
+message.ja ログイン画面の表示言語を変更します。
+wheel consent
+others refuse
+streams input output error

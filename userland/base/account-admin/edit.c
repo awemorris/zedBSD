@@ -1260,6 +1260,15 @@ edit_parse_root(
 	if (count < 1U)
 		return ADMIN_BAD_REQUEST;
 
+	/* Root (e.g. sessiond admin action) may also set the login screen language without a password. */
+	if (count == 2U && strcmp(lines[0], "system-language") == 0) {
+		if (!admin_language_valid(lines[1]))
+			return ADMIN_BAD_REQUEST;
+		request->operation = ADMIN_SYSTEM_LANGUAGE;
+		request->name = lines[1];
+		return ADMIN_OK;
+	}
+
 	/* The operation's word, one of root's. */
 	for (operation = EDIT_SETTINGS_OPERATIONS; operation < EDIT_OPERATIONS; operation++) {
 		/* This one. */

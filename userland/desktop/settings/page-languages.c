@@ -35,13 +35,12 @@
 #define LANGUAGES_JAPANESE	2
 #define LANGUAGES_SKK		3
 
-/* The display language's switches, the login screen's, its password's field and its Apply button. */
+/* The display language's switches, the login screen's and its Apply button. */
 #define LANGUAGES_SHOW_EN	4
 #define LANGUAGES_SHOW_JA	5
 #define LANGUAGES_SYSTEM_EN	6
 #define LANGUAGES_SYSTEM_JA	7
-#define LANGUAGES_FIELD		8
-#define LANGUAGES_APPLY		9
+#define LANGUAGES_APPLY		8
 
 /* The card's margin, the space between cards, a choice's height and the text sizes. */
 #define LANGUAGES_PAD		18
@@ -51,9 +50,8 @@
 #define LANGUAGES_TEXT_TITLE	15U
 #define LANGUAGES_TEXT_SMALL	13U
 
-/* Where the password's field starts in the card, and its height. */
+/* Where the current value starts in the card. */
 #define LANGUAGES_FIELD_X	200
-#define LANGUAGES_FIELD_HEIGHT	36
 
 /* The languages, by ui.language's number: their codes, and their names in their own language (never translated). */
 #define LANGUAGES_COUNT		2
@@ -80,7 +78,6 @@ static const char *const languages_names[LANGUAGES_COUNT] = { "English", "\xe6\x
 static const char *const languages_words[] = { "not-administrator", "bad-password", "busy" };
 
 static int languages_draw_system(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width);
-static void languages_field_draw(struct se_app *app, struct kl_canvas *canvas, int x, int y, int width);
 static int languages_ready(const struct se_app *app);
 static void languages_apply(struct se_app *app);
 static const char *languages_saying(const char *word);
@@ -173,9 +170,9 @@ languages_draw_system(
 	languages = &app->languages;
 	se_machine_want(app, KL_MACHINE_LOGIN_LANGUAGE);
 
-	/* The card: the language now, one row a language, the password, Apply and the answer. */
+	/* The card: the language now, one row a language, Apply and the answer. */
 	top += LANGUAGES_GAP;
-	height = se_card_height(0, 1) + 30 + LANGUAGES_COUNT * LANGUAGES_SHORT_ROW + 56 + 60;
+	height = se_card_height(0, 1) + 30 + LANGUAGES_COUNT * LANGUAGES_SHORT_ROW + 60;
 	y = se_card_begin(app, canvas, x, top, width, height, kl_tr("Login screen"), kl_tr("The language of the login screen, for everyone on this computer."));
 	now = kl_tr("Not set (English)");
 	if (languages->system >= 0 && languages->system < LANGUAGES_COUNT)
@@ -193,11 +190,7 @@ languages_draw_system(
 		y += LANGUAGES_SHORT_ROW;
 	}
 
-	/* The administrator's password. */
-	languages_field_draw(app, canvas, x, y, width);
-	y += 56;
-
-	/* Apply at the right, when a change and the password are there. */
+	/* Apply at the right, when a change is chosen. */
 	right = x + width - 20;
 	apply = se_button_width(app, kl_tr("Apply"));
 	ready = languages_ready(app);
@@ -213,33 +206,6 @@ languages_draw_system(
 
 	/* The edge below the card. */
 	return top + height;
-}
-
-/* Draws the password's row: its label at the left, the field at the right with dots, and the cursor when it has the keyboard. */
-static void
-languages_field_draw(
-	struct se_app *app,
-	struct kl_canvas *canvas,
-	int x,
-	int y,
-	int width)
-{
-	struct se_languages *languages;
-	struct kl_rect box;
-
-	/* The label. */
-	languages = &app->languages;
-	(void)kl_text_draw_fit(app->text, canvas, x + 20, kl_text_center(LANGUAGES_TEXT_SMALL, y + 8, LANGUAGES_FIELD_HEIGHT), kl_tr("Your password"), LANGUAGES_TEXT_SMALL, 0, LANGUAGES_FIELD_X - 30, SE_COLOR_TEXT);
-
-	/* The field's place; a click on it gives it the keyboard. */
-	box.x = x + LANGUAGES_FIELD_X;
-	box.y = y + 8;
-	box.width = width - LANGUAGES_FIELD_X - 20;
-	box.height = LANGUAGES_FIELD_HEIGHT;
-	se_ui_hit(app, &box, SE_HIT_CONTROL, LANGUAGES_FIELD);
-
-	/* libkeiland's field: the password as dots, without an input method (ws090-p007). */
-	(void)se_field_draw(app, canvas, &languages->password, &box, kl_tr("Needed for the change"), SE_FIELD_SECRET, languages->focused);
 }
 
 /*
@@ -279,14 +245,7 @@ se_languages_press(
 		return;
 	}
 
-	/* The field takes the keyboard. */
-	if (index == LANGUAGES_FIELD) {
-		languages->focused = 1;
-		app->dirty = 1;
-		return;
-	}
-
-	/* Apply, when a change and the password are there. */
+	/* Apply, when a change is chosen. */
 	if (index == LANGUAGES_APPLY) {
 		ready = languages_ready(app);
 		if (ready)
@@ -314,60 +273,6 @@ se_languages_press(
 
 	/* The page shows it. */
 	app->dirty = 1;
-}
-
-/*
- * Takes a key while the login screen's password field has the keyboard:
- * Enter applies the change when it is ready, Esc empties the field (or,
- * when it is empty, gives the keyboard back and is the window's), the
- * others type.  Returns 1 when the key was the page's.
- */
-int
-se_languages_key(
-	struct se_app *app,
-	const struct se_event *event)
-{
-	struct se_languages *languages;
-	int ready;
-	int used;
-
-	/* Only while the field has the keyboard. */
-	languages = &app->languages;
-	if (!languages->focused)
-		return 0;
-
-	/* Enter: the change, when it is ready. */
-	app->dirty = 1;
-	if (event->key == SE_KEY_ENTER) {
-		ready = languages_ready(app);
-		if (ready)
-			languages_apply(app);
-		return 1;
-	}
-
-	/* Esc empties the field; an empty one gives the keyboard back. */
-	if (event->key == SE_KEY_ESC) {
-		if (languages->password.length == 0) {
-			languages->focused = 0;
-			return 0;
-		}
-
-		/* Emptied. */
-		se_field_clear(&languages->password);
-		return 1;
-	}
-
-	/* Anything else types into the field (or is not the page's). */
-	used = se_field_key(&languages->password, event);
-	if (used == 0)
-		return 0;
-
-	/* A new character takes the last answer away. */
-	if (!languages->asked)
-		languages->message[0] = '\0';
-
-	/* Succeeded: the field took the key. */
-	return 1;
 }
 
 /*
@@ -489,7 +394,7 @@ se_languages_reloaded(
 	app->dirty = 1;
 }
 
-/* Tells whether the login screen's change can be asked: another language chosen, the password typed, no change under way. */
+/* Tells whether the login screen's change can be asked: another language chosen, no change under way. */
 static int
 languages_ready(
 	const struct se_app *app)
@@ -505,8 +410,8 @@ languages_ready(
 	if (languages->chosen == system && languages->system >= 0)
 		return 0;
 
-	/* The password, and no answer awaited. */
-	if (languages->password.length == 0 || languages->asked)
+	/* No change under way. */
+	if (languages->proc != NULL || languages->asked)
 		return 0;
 
 	/* Ready. */
@@ -514,27 +419,30 @@ languages_ready(
 }
 
 /*
- * Asks the desktop to set the system's language (account-admin's
- * system-language, with the administrator's password), and wipes the field.
+ * Asks the desktop to set the system's language through the system-language
+ * admin action (showing the privilege escalation dialog).
  */
 static void
 languages_apply(
 	struct se_app *app)
 {
 	struct se_languages *languages;
+	struct kl_admin_options opts;
 	char operation[64];
-	uint32_t request;
+	size_t len;
+	size_t written;
 	int error;
 
-	/* The operation's lines: its name and the language's code. */
 	languages = &app->languages;
-	(void)snprintf(operation, sizeof(operation), "system-language\n%s\n", languages_codes[languages->chosen]);
+	if (languages->proc != NULL || app->kl_app == NULL || app->system == NULL)
+		return;
 
-	/* Asked; the password leaves with the next flush, and no copy stays. */
-	error = kl_system_account_administer(app->system, languages->password.text, operation, &request);
-	se_field_clear(&languages->password);
+	memset(&opts, 0, sizeof(opts));
+	opts.action = "system-language";
+	opts.streams = KL_PROCESS_INPUT | KL_PROCESS_OUTPUT | KL_PROCESS_ERROR;
+	opts.window = app->kl_window;
 
-	/* Not asked: said at once. */
+	error = kl_process_start_admin(app->kl_app, app->system, &opts, &languages->proc);
 	if (error != 0) {
 		(void)snprintf(languages->message, sizeof(languages->message), "%s", kl_tr("The change could not be asked."));
 		languages->message_bad = 1;
@@ -542,12 +450,70 @@ languages_apply(
 		return;
 	}
 
-	/* Succeeded: the answer comes as a result. */
-	languages->asked = 1;
-	languages->request = request;
+	languages->answer[0] = '\0';
+	len = (size_t)snprintf(operation, sizeof(operation), "system-language\n%s\n", languages_codes[languages->chosen]);
+	written = 0;
+	(void)kl_process_write(languages->proc, operation, len, &written);
+	kl_process_close_input(languages->proc);
+
 	(void)snprintf(languages->message, sizeof(languages->message), "%s", kl_tr("Changing..."));
 	languages->message_bad = 0;
-	se_log("LANGUAGES system request=%u language=%s", request, languages_codes[languages->chosen]);
+	se_log("LANGUAGES system action=system-language language=%s", languages_codes[languages->chosen]);
+}
+
+void
+se_languages_process_event(
+	struct se_app *app,
+	struct kl_process *process,
+	unsigned ready)
+{
+	struct se_languages *languages = &app->languages;
+	char line[128];
+	unsigned exit_kind;
+	int exit_code = 0;
+
+	if (languages->proc == NULL || process != languages->proc)
+		return;
+
+	if ((ready & KL_PROCESS_READY_OUTPUT) != 0U) {
+		while (kl_process_read_line(process, KL_PROCESS_OUTPUT, line, sizeof(line)) != 0) {
+			if (line[0] != '\0')
+				(void)snprintf(languages->answer, sizeof(languages->answer), "%s", line);
+		}
+	}
+
+	if ((ready & KL_PROCESS_READY_ERROR) != 0U) {
+		while (kl_process_read_line(process, KL_PROCESS_ERROR, line, sizeof(line)) != 0) {
+		}
+	}
+
+	if ((ready & KL_PROCESS_READY_EXIT) != 0U) {
+		exit_kind = kl_process_exit(process, &exit_code);
+		if (exit_kind == KL_PROCESS_EXITED && exit_code == 0 && strcmp(languages->answer, "ok") == 0) {
+			(void)snprintf(languages->message, sizeof(languages->message), "%s", kl_tr("The login screen's language was changed."));
+			languages->message_bad = 0;
+			languages->system_read = 0;
+			se_machine_want(app, KL_MACHINE_LOGIN_LANGUAGE);
+		} else {
+			(void)snprintf(languages->message, sizeof(languages->message), "%s", languages_saying(languages->answer));
+			languages->message_bad = 1;
+		}
+		kl_process_close(languages->proc);
+		languages->proc = NULL;
+		app->dirty = 1;
+	}
+}
+
+void
+se_languages_close(
+	struct se_app *app)
+{
+	struct se_languages *languages = &app->languages;
+
+	if (languages->proc != NULL) {
+		kl_process_close(languages->proc);
+		languages->proc = NULL;
+	}
 }
 
 /* Gives what the page says for one of account-admin's refusal words. */

@@ -128,6 +128,7 @@ main_process_event(
 	unsigned ready)
 {
 	se_updates_process_event((struct se_app *)user, process, ready);
+	se_languages_process_event((struct se_app *)user, process, ready);
 }
 
 /*
@@ -300,6 +301,7 @@ main(
 	se_bluetooth_close(&main_app);
 	se_storage_close(&main_app);
 	se_updates_close(&main_app);
+	se_languages_close(&main_app);
 	se_sound_close(&main_app);
 	se_system_close(&main_app);
 	se_look_close(&main_app);
