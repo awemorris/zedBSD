@@ -40,10 +40,11 @@
 #define MAIN_SKK_DICTIONARY		KEILAND_DATADIR "/keiland/ime/skk/SKK-JISYO.X"
 #define MAIN_SKK_COMPACT		KEILAND_DATADIR "/keiland/ime/skk/SKK-JISYO.remacs"
 
-/* The input methods the Languages page offers (ime.method, WS154): none, Japanese, SKK. */
+/* The input methods the Languages page offers (ime.method, WS154): none, Japanese, SKK, Chinese Pinyin. */
 #define MAIN_METHOD_NONE		0
 #define MAIN_METHOD_JA			1
 #define MAIN_METHOD_SKK			2
+#define MAIN_METHOD_ZH			3
 
 /* The version of the compositor's status with the on-screen keyboard's predictions (ws166-p002). */
 #define MAIN_STATUS_VERSION		2U
@@ -302,6 +303,11 @@ main_method(
 		if (differs == 0)
 			return MAIN_METHOD_SKK;
 
+		/* Chinese Pinyin. */
+		differs = strcmp(arguments[i], "--method=zh");
+		if (differs == 0)
+			return MAIN_METHOD_ZH;
+
 		/* Japanese, said outright. */
 		differs = strcmp(arguments[i], "--method=ja");
 		if (differs == 0)
@@ -353,6 +359,15 @@ main_engines(
 			return -1;
 
 		/* Succeeded: direct input and SKK. */
+		program->engine_count = 2;
+		return 0;
+	}
+
+	/* Chinese Pinyin. */
+	if (method == MAIN_METHOD_ZH) {
+		error = zh_engine_create(&program->engines[1]);
+		if (error != 0)
+			return -1;
 		program->engine_count = 2;
 		return 0;
 	}

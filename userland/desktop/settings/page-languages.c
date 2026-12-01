@@ -34,13 +34,14 @@
 #define LANGUAGES_NONE		1
 #define LANGUAGES_JAPANESE	2
 #define LANGUAGES_SKK		3
+#define LANGUAGES_ZH		4
 
 /* The display language's switches, the login screen's and its Apply button. */
-#define LANGUAGES_SHOW_EN	4
-#define LANGUAGES_SHOW_JA	5
-#define LANGUAGES_SYSTEM_EN	6
-#define LANGUAGES_SYSTEM_JA	7
-#define LANGUAGES_APPLY		8
+#define LANGUAGES_SHOW_EN	5
+#define LANGUAGES_SHOW_JA	6
+#define LANGUAGES_SYSTEM_EN	7
+#define LANGUAGES_SYSTEM_JA	8
+#define LANGUAGES_APPLY		9
 
 /* The card's margin, the space between cards, a choice's height and the text sizes. */
 #define LANGUAGES_PAD		18
@@ -68,6 +69,7 @@ struct languages_choice {
 static const struct languages_choice languages_choices[] = {
 	{ LANGUAGES_JAPANESE, 1, "Japanese", "{1}'s input method: romaji to kana, converted a phrase at a time." },
 	{ LANGUAGES_SKK, 2, "SKK", "Emacs's SKK: an upper-case letter starts a word, Space converts it." },
+	{ LANGUAGES_ZH, 3, "Chinese (Pinyin)", "Simple Pinyin input method: type pinyin and choose a character." },
 	{ LANGUAGES_NONE, 0, "None (English)", "The keys type as they are; no input method." },
 };
 

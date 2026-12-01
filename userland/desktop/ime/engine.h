@@ -190,5 +190,6 @@ int ime_output_append_commit(struct ime_output *out, const char *text, size_t le
 
 int ime_direct_create(struct ime_engine *engine);
 int ja_engine_create(struct ime_engine *engine, const struct ja_config *config);
+int zh_engine_create(struct ime_engine *engine);
 
 #endif

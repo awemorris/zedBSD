@@ -1224,6 +1224,8 @@ ime_spawn(
 		method = "--method=none";
 	else if (server->ime_method == 2)
 		method = "--method=skk";
+	else if (server->ime_method == 3)
+		method = "--method=zh";
 
 	/* The pair: the compositor keeps one end, the input method gets the other. */
 	error = socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, pair);
