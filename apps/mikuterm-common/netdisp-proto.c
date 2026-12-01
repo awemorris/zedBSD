@@ -234,6 +234,12 @@ netdisp_device_id_from_hex(
 	return 0;
 }
 
+/*
+ * Strips control characters and clamps a UTF-8 device name to
+ * NETDISP_MAX_NAME_LEN bytes.  Of the end of the copy, only a character cut
+ * in the middle and stray continuation bytes are dropped; a character that
+ * ends there whole stays.  An empty result becomes the fallback name.
+ */
 void
 netdisp_sanitize_name(
 	const char *in,
@@ -242,25 +248,57 @@ netdisp_sanitize_name(
 {
 	size_t i;
 	size_t j;
+	size_t trailing;
+	size_t keep;
+	size_t length;
+	uint8_t c;
+	uint8_t lead;
 
+	/* Copies the printable bytes, up to the limit. */
 	j = 0U;
 	if (in != NULL) {
 		for (i = 0U; in[i] != '\0' && j < NETDISP_MAX_NAME_LEN; i++) {
-			uint8_t c = (uint8_t)in[i];
+			c = (uint8_t)in[i];
 			if (c < 0x20U || c == 0x7FU)
 				continue;
 			out[j++] = (char)c;
 		}
 	}
-	while (j > 0U && (((uint8_t)out[j - 1U] & 0xC0U) == 0x80U))
-		j--;
-	if (j > 0U && ((uint8_t)out[j - 1U] & 0x80U) != 0U) {
-		uint8_t lead = (uint8_t)out[j - 1U];
-		if ((lead & 0xE0U) == 0xC0U ||
-		    (lead & 0xF0U) == 0xE0U ||
-		    (lead & 0xF8U) == 0xF0U)
-			j--;
+
+	/* Counts the continuation bytes at the end of the copy. */
+	trailing = 0U;
+	while (trailing < j && (((uint8_t)out[j - 1U - trailing] & 0xC0U) == 0x80U))
+		trailing++;
+
+	/* Finds the byte that starts the last character, and how long that character is. */
+	keep = j - trailing;
+	if (keep == 0U) {
+		/* The copy is continuation bytes only: nothing of it is a character. */
+		j = 0U;
+	} else {
+		lead = (uint8_t)out[keep - 1U];
+		length = 0U;
+		if (lead < 0x80U)
+			length = 1U;
+		else if ((lead & 0xE0U) == 0xC0U)
+			length = 2U;
+		else if ((lead & 0xF0U) == 0xE0U)
+			length = 3U;
+		else if ((lead & 0xF8U) == 0xF0U)
+			length = 4U;
+
+		if (length == 0U) {
+			/* A byte that starts no character: it goes with what follows it. */
+			j = keep - 1U;
+		} else if (trailing + 1U < length) {
+			/* The last character was cut short: drops it. */
+			j = keep - 1U;
+		} else if (trailing + 1U > length) {
+			/* Stray continuation bytes follow the character: drops them. */
+			j = keep - 1U + length;
+		}
 	}
+
 	if (j == 0U) {
 		static const char fallback[] = "DisplaySink (Display Mode)";
 		j = sizeof(fallback) - 1U;

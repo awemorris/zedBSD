@@ -42,6 +42,7 @@ and injects remote pointer and keyboard input into the compositor's seat.
 | Component | Responsibility | Source |
 | --- | --- | --- |
 | Wire & crypto protocol | `ADV` / `OFFER` packet encoding, X25519 + HKDF-SHA256 + ChaCha20 + HMAC-SHA256, fingerprint | [`apps/mikuterm-common/netdisp-proto.h`](../../apps/mikuterm-common/netdisp-proto.h) |
+| Receiving side core | The sink's half of `ADV` / `OFFER`: builds and sends the advertisement (broadcast and added unicast destinations), receives and decrypts the offer. Knows nothing of a session or a window; used by mikuterm's Display Mode and the Android stand-alone app | [`apps/mikuterm-common/netdisp-sink.h`](../../apps/mikuterm-common/netdisp-sink.h) |
 | `mikuterm` client | UDP broadcast advertisement while idle, `OFFER` decryption, transition to `rdp_tab` | [`apps/mikuterm-common/netdisp-tab.c`](../../apps/mikuterm-common/netdisp-tab.c) |
 | `wayland` compositor | Non-headless UDP discovery thread, `OFFER` transmission, virtual `kwl_head`, encoder thread, direct seat input, window/pointer evacuation on disconnect | [`userland/desktop/wayland/netdisp.c`](../../userland/desktop/wayland/netdisp.c) |
 | `sessiond` | One-shot `<username>+extend<N>` issuance (`EXTEND_PREPARE`), NT hash lookup (`RDP_EXTEND_LOOKUP`), `socketpair` + `SCM_RIGHTS` handoff (`RDP_EXTEND`) | [`userland/desktop/sessiond/seat.c`](../../userland/desktop/sessiond/seat.c) |

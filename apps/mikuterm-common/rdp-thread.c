@@ -131,7 +131,7 @@ rdp_worker_main(
 	if (kl_socket_waker_open(&w.waker) != 0) {
 		mikuterm_log("rdp_worker_main: kl_socket_waker_open failed");
 		rdp_tab_end(w.tab, "Failed to create RDP waker.");
-		rdp_tab_release(w.tab);
+		/* The worker holds no reference yet: it is added by rdp_tab_attach_waker below. */
 		free(args);
 		return;
 	}

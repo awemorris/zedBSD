@@ -72,7 +72,7 @@ void netdisp_device_id_hex(const uint8_t device_id[NETDISP_DEVICE_ID_LEN], char 
 /* Parses a 32-character hex string into a 16-byte device_id. Returns 0 on success. */
 int netdisp_device_id_from_hex(const char *hex, uint8_t out_id[NETDISP_DEVICE_ID_LEN]);
 
-/* Strips control characters and clamps a UTF-8 device name to NETDISP_MAX_NAME_LEN bytes. */
+/* Strips control characters and clamps a UTF-8 device name to NETDISP_MAX_NAME_LEN bytes; a character cut at the end and stray continuation bytes are dropped, a whole one stays. */
 void netdisp_sanitize_name(const char *in, char out[NETDISP_MAX_NAME_LEN + 1U], uint8_t *out_len);
 
 /* Encodes an ADV packet into out. Returns 0 on success. */
