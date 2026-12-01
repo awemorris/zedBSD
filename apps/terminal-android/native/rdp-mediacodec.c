@@ -55,6 +55,7 @@ struct rdp_mediacodec_ctx {
 	int32_t out_stride;
 	int32_t out_slice_height;
 	int32_t out_color_format;
+	int32_t cfg_color_format;
 	int32_t crop_left;
 	int32_t crop_top;
 	int32_t crop_right;
@@ -329,10 +330,15 @@ mediacodec_configure_start(
 	int32_t width,
 	int32_t height)
 {
+	/*
+	 * An explicit layout is requested first because a decoder may report
+	 * FLEXIBLE for its output without saying whether the chroma planes are
+	 * interleaved.  Decoders that accept neither fall back to FLEXIBLE.
+	 */
 	static const int32_t color_fmts[] = {
-		MC_COLOR_YUV420_FLEXIBLE,
 		MC_COLOR_YUV420_SEMIPLANAR,
-		MC_COLOR_YUV420_PLANAR
+		MC_COLOR_YUV420_PLANAR,
+		MC_COLOR_YUV420_FLEXIBLE
 	};
 	AMediaFormat *fmt;
 	media_status_t st;
@@ -356,8 +362,10 @@ mediacodec_configure_start(
 			if (st == AMEDIA_OK)
 				break;
 		}
-		if (st == AMEDIA_OK)
+		if (st == AMEDIA_OK) {
+			m->cfg_color_format = color_fmts[i];
 			break;
+		}
 	}
 	if (st != AMEDIA_OK)
 		return EIO;
@@ -400,8 +408,14 @@ mediacodec_read_output_format(
 		m->out_slice_height = v;
 	else
 		m->out_slice_height = m->out_height;
-	if (AMediaFormat_getInt32(fmt, AMEDIAFORMAT_KEY_COLOR_FORMAT, &v))
+	if (AMediaFormat_getInt32(fmt, AMEDIAFORMAT_KEY_COLOR_FORMAT, &v)) {
+		/* FLEXIBLE does not name a layout; keep the one that was requested. */
+		if (v == MC_COLOR_YUV420_FLEXIBLE &&
+		    m->cfg_color_format != MC_COLOR_YUV420_FLEXIBLE &&
+		    m->cfg_color_format != 0)
+			v = m->cfg_color_format;
 		m->out_color_format = v;
+	}
 
 	m->has_crop = 0;
 	if (AMediaFormat_getRect(fmt, "crop", &left, &top, &right, &bottom) ||
