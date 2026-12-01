@@ -32,9 +32,11 @@
 #include <stdint.h>
 
 struct gpu_display_claim;
+struct gpu_display_edid;
 struct gpu_display_info;
 struct gpu_display_mode;
 struct gpu_display_present;
+struct gpu_display_refresh;
 struct gpu_display_release;
 struct gpu_display_wait;
 struct i915_device;
@@ -62,6 +64,8 @@ int drv_i915_xd9_node_claim(void *device, void *session, struct gpu_display_clai
 int drv_i915_xd9_node_release(void *device, void *session, const struct gpu_display_release *request);
 int drv_i915_xd9_node_present(void *device, void *session, void *object, struct gpu_display_present *request);
 int drv_i915_xd9_node_wait(void *device, void *session, struct gpu_display_wait *request);
+int drv_i915_xd9_node_refresh(void *device, struct gpu_display_refresh *request);
+int drv_i915_xd9_node_edid(void *device, struct gpu_display_edid *request);
 
 /* Ends the leases a closing session still holds. */
 void drv_i915_xd9_node_session_close(struct i915_device *device, void *session);

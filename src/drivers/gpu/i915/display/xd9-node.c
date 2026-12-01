@@ -38,6 +38,7 @@
 #include "xd-io.h"
 #include "xd-platform.h"
 #include "present.h"
+#include "run-log.h"
 #include "scanout.h"
 #include <kern/kcrt.h>
 
@@ -55,6 +56,7 @@
 
 #include <drivers/gpu/gpu.h>
 #include <drivers/gpu/gpu-display.h>
+#include <drivers/pci/pci.h>
 #include <kern/clock.h>
 #include <kern/klog.h>
 #include <kern/lock.h>
@@ -109,6 +111,11 @@ struct i915_xd9_screen {
 	uint64_t lease;
 	uint64_t generation;
 	uint64_t sequence;
+
+	/* Software-extended 64-bit PIPE_FRMCOUNT state for GPU_DISPLAY_REFRESH. */
+	uint64_t refresh_count;
+	uint32_t refresh_frame;
+	int refresh_frame_valid;
 };
 
 /*
@@ -236,6 +243,7 @@ drv_i915_xd9_node_start(
 	}
 	i915_xd9_node_latencies(device, latency);
 	drv_i915_xd9_outputs_init(&node->outputs, &node->io, choice.platform, &panel, cdclk, latency);
+	node->outputs.debug = drv_i915_lcd_debug_enabled();
 
 	/* The first look at the ports. */
 	mutex_lock(&node->mutex);
@@ -521,7 +529,7 @@ drv_i915_xd9_node_query(
 		/* The display and its state. */
 		request->display_id = I915_XD9_NODE_ID_FIRST + output->ddi - I915_XD9_HPD_FIRST_DDI;
 		request->generation = output->generation;
-		request->flags = GPU_DISPLAY_CONNECTED | GPU_DISPLAY_FIFO | GPU_DISPLAY_BLOB;
+		request->flags = GPU_DISPLAY_CONNECTED | GPU_DISPLAY_FIFO | GPU_DISPLAY_BLOB | GPU_DISPLAY_REFRESH_COUNTER;
 		if (screen->owner != NULL && screen->sequence != 0U)
 			request->flags |= GPU_DISPLAY_ACTIVE;
 		if (!output->lit && lit + 1U >= I915_XD9_PIPES)
@@ -541,11 +549,25 @@ drv_i915_xd9_node_query(
 		request->physical_width_mm = output->mode.width_mm;
 		request->physical_height_mm = output->mode.height_mm;
 
-		/* Its name: the kind and the port. */
-		kern_memcpy(request->name, "i915 HDMI-B", sizeof("i915 HDMI-B"));
-		if (output->kind == I915_XD9_OUTPUT_DP)
-			kern_memcpy(request->name, "i915 DP-B", sizeof("i915 DP-B"));
-		request->name[kern_strlen(request->name) - 1U] = (char)('A' + (int)output->ddi);
+		/* Its name: port connection key when PCI address is known, else kind and port. */
+		if (node->device != NULL && node->device->pci != NULL) {
+			struct drv_pci_address address;
+
+			drv_pci_device_address(node->device->pci, &address);
+			kern_snprintf(request->name, sizeof(request->name),
+			    "zedbsd-port-v1:pci:%04x:%02x:%02x.%x:%s:%c",
+			    (unsigned)address.segment,
+			    (unsigned)address.bus,
+			    (unsigned)address.device,
+			    (unsigned)address.function,
+			    (output->kind == I915_XD9_OUTPUT_DP) ? "dp" : "hdmi",
+			    'A' + (int)output->ddi);
+		} else {
+			kern_memcpy(request->name, "i915 HDMI-B", sizeof("i915 HDMI-B"));
+			if (output->kind == I915_XD9_OUTPUT_DP)
+				kern_memcpy(request->name, "i915 DP-B", sizeof("i915 DP-B"));
+			request->name[kern_strlen(request->name) - 1U] = (char)('A' + (int)output->ddi);
+		}
 		error = 0;
 	}
 
@@ -695,11 +717,13 @@ drv_i915_xd9_node_claim(
 		i915_xd9_node_free_buffers(node, screen);
 	}
 
-	/* A mode set that failed (not a pipe, DPLL or buffer space that ran out) gives the external displays up. */
+	/* Keep external outputs retryable on the next replug or claim attempt. */
 	if (light_tried &&
 	    error != 0 &&
-	    error != ENOSPC)
-		i915_xd9_node_failed(node, "an external display could not be lit", error);
+	    error != ENOSPC) {
+		kern_logf("i915: xd9-node: port %c light failed (%d); leaving external displays retryable\n",
+		    'A' + (int)output->ddi, error);
+	}
 
 	mutex_unlock(&node->mutex);
 
@@ -1556,4 +1580,112 @@ i915_xd9_node_withdraw(
 	/* Succeeded: the panel's display goes on alone, at the node's step. */
 	step = drv_i915_xd9_step();
 	kern_logf("i915: xd9-node: the external displays are withdrawn (the display step is %s)\n", drv_i915_xd9_step_name(step));
+}
+
+/*
+ * Waits for a refresh boundary on an external display after request->cursor,
+ * or returns the current count when cursor == 0.  Unlit outputs time out.
+ */
+int
+drv_i915_xd9_node_refresh(
+	void *device,
+	struct gpu_display_refresh *request)
+{
+	struct i915_xd9_node *node;
+	struct i915_xd9_ext *output;
+	struct i915_xd9_screen *screen;
+	uint64_t deadline;
+	uint64_t now;
+	uint64_t count;
+	uint32_t frame;
+	unsigned index;
+	int connected;
+	int lit;
+
+	UNUSED_PARAMETER(device);
+
+	node = &i915_xd9_node_state;
+	if (!i915_xd9_node_index(request->display_id, &index))
+		return ENOENT;
+
+	now = sched_ticks();
+	deadline = now + kern_ns_to_ticks(request->timeout_ns);
+
+	for (;;) {
+		mutex_lock(&node->mutex);
+
+		output = &node->outputs.output[index];
+		screen = &node->screen[index];
+		connected = output->connected;
+		lit = output->lit;
+		if (connected && lit) {
+			frame = drv_i915_xd_io_read(&node->io, I915_XD9_PIPE_FRMCOUNT(output->out.pipe));
+			if (screen->refresh_frame_valid)
+				screen->refresh_count += (uint32_t)(frame - screen->refresh_frame);
+			screen->refresh_frame = frame;
+			screen->refresh_frame_valid = 1;
+		} else {
+			screen->refresh_frame_valid = 0;
+		}
+		count = screen->refresh_count;
+
+		mutex_unlock(&node->mutex);
+
+		if (!connected)
+			return ENOENT;
+		if (lit && (request->cursor == 0U || count > request->cursor)) {
+			request->sequence = count;
+			request->time_ns = kern_ticks_to_ns(sched_ticks());
+			request->flags = 0U;
+			return 0;
+		}
+
+		now = sched_ticks();
+		if (now >= deadline)
+			return ETIMEDOUT;
+		sched_sleep(now + kern_ms_to_ticks(1U));
+	}
+}
+
+/*
+ * Copies the cached EDID of an external display for the requested generation.
+ */
+int
+drv_i915_xd9_node_edid(
+	void *device,
+	struct gpu_display_edid *request)
+{
+	struct i915_xd9_node *node;
+	struct i915_xd9_ext *output;
+	unsigned index;
+	uint32_t copy_len;
+	int error;
+
+	UNUSED_PARAMETER(device);
+
+	node = &i915_xd9_node_state;
+	if (!i915_xd9_node_index(request->display_id, &index))
+		return ENOENT;
+
+	mutex_lock(&node->mutex);
+
+	output = &node->outputs.output[index];
+	error = 0;
+	if (!output->connected)
+		error = ENOENT;
+	else if (request->generation != output->generation)
+		error = ESTALE;
+	else if (output->edid_bytes == 0U)
+		error = ENOENT;
+	else {
+		copy_len = output->edid_bytes;
+		if (copy_len > GPU_DISPLAY_EDID_MAX)
+			copy_len = GPU_DISPLAY_EDID_MAX;
+		kern_memcpy(request->data, output->edid, copy_len);
+		request->length = copy_len;
+		request->total = output->edid_bytes;
+	}
+
+	mutex_unlock(&node->mutex);
+	return error;
 }

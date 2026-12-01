@@ -15,6 +15,7 @@
 #include "xd-io.h"
 #include "xd-platform.h"
 #include <kern/kcrt.h>
+#include <kern/klog.h>
 
 #include "../intel/display-dpcd-xd.h"
 #include "../intel/display-regs-xd.h"
@@ -634,6 +635,17 @@ drv_i915_xd9_ddi_buffer_off(
  * Returns 0, or EIO when the link did not train (the DDI is left
  * training, for the caller to stop).
  */
+static void
+i915_xd9_dp_note(
+	void *context,
+	unsigned kind,
+	const char *text)
+{
+	(void)context;
+	(void)kind;
+	kern_logf("i915: %s", text);
+}
+
 int
 drv_i915_xd9_dp_train(
 	struct i915_xd9_dp_port *port,
@@ -641,12 +653,28 @@ drv_i915_xd9_dp_train(
 	unsigned lanes)
 {
 	struct i915_xd_dp_link link;
+	uint8_t status[6];
+	int status_err;
 	int error;
 
 	/* The training. */
 	i915_xd9_dp_link(port, rate_khz, lanes, &link);
+	if (port->debug)
+		link.source.note = i915_xd9_dp_note;
 	error = drv_i915_xd_dp_train(&link);
 	port->set = link.set[0];
+	if (port->debug) {
+		kern_memset(status, 0, sizeof(status));
+		status_err = drv_i915_xd_dpcd_read(&port->aux, port->io, 0x202U, status, sizeof(status));
+		kern_logf("i915: xd9-dp: DDI %c train rate=%u lanes=%u err=%d set=0x%02x dpcd202(err=%d)=%02x,%02x,%02x,%02x,%02x,%02x\n",
+		    'A' + (int)port->ddi,
+		    rate_khz,
+		    lanes,
+		    error,
+		    (unsigned)port->set,
+		    status_err,
+		    status[0], status[1], status[2], status[3], status[4], status[5]);
+	}
 	if (error != 0)
 		return EIO;
 

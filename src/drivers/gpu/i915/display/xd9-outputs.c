@@ -34,6 +34,7 @@
 #include <kern/klog.h>
 
 #include "../intel/display-dpcd-xd.h"
+#include "../intel/display-regs-xd.h"
 #include "../intel/display-regs-xd9.h"
 
 #include <uapi/errno.h>
@@ -258,6 +259,96 @@ drv_i915_xd9_outputs_init(
  * the DDIs (bit per DDI) whose attachment changed; a lit output whose
  * sink went stays lit for the caller to darken.
  */
+#define I915_XD9_PWR_WELL_CTL1_REG	0x45400U
+#define I915_XD9_SDEISR_REG		0xc4000U
+#define I915_XD9_PIPE_FIFO_UNDERRUN	(1U << 31)
+
+static void
+i915_xd9_outputs_log_regs(
+	const struct i915_xd9_outputs *outputs,
+	const struct i915_xd9_ext *output)
+{
+	struct i915_xd_io *io;
+	unsigned ddi;
+	unsigned pipe;
+	unsigned dpll;
+	uint32_t dpll_ctl;
+	uint32_t cfgcr1;
+	uint32_t cfgcr2;
+
+	io = outputs->io;
+	ddi = output->ddi;
+	pipe = output->out.pipe;
+	dpll = output->out.dpll;
+
+	dpll_ctl = 0U;
+	cfgcr1 = 0U;
+	cfgcr2 = 0U;
+	if (dpll == 1U) {
+		dpll_ctl = drv_i915_xd_io_read(io, I915_XD9_DPLL1_CTL);
+		cfgcr1 = drv_i915_xd_io_read(io, I915_XD9_DPLL1_CFGCR1);
+		cfgcr2 = drv_i915_xd_io_read(io, I915_XD9_DPLL1_CFGCR1 + 4U);
+	} else if (dpll == 2U) {
+		dpll_ctl = drv_i915_xd_io_read(io, I915_XD9_DPLL2_CTL);
+		cfgcr1 = drv_i915_xd_io_read(io, I915_XD9_DPLL2_CFGCR1);
+		cfgcr2 = drv_i915_xd_io_read(io, I915_XD9_DPLL2_CFGCR1 + 4U);
+	} else if (dpll == 3U) {
+		dpll_ctl = drv_i915_xd_io_read(io, I915_XD9_DPLL3_CTL);
+		cfgcr1 = drv_i915_xd_io_read(io, I915_XD9_DPLL3_CFGCR1);
+		cfgcr2 = drv_i915_xd_io_read(io, I915_XD9_DPLL3_CFGCR1 + 4U);
+	}
+
+	kern_logf("i915: xd9-regs: DDI=%c pipe=%c DPLL%u ctrl1=0x%08x ctrl2=0x%08x ctl=0x%08x cfg1=0x%08x cfg2=0x%08x st=0x%08x pw1=0x%08x pw2=0x%08x\n",
+	    'A' + (int)ddi,
+	    'A' + (int)pipe,
+	    dpll,
+	    drv_i915_xd_io_read(io, I915_XD9_DPLL_CTRL1),
+	    drv_i915_xd_io_read(io, I915_XD9_DPLL_CTRL2),
+	    dpll_ctl,
+	    cfgcr1,
+	    cfgcr2,
+	    drv_i915_xd_io_read(io, I915_XD9_DPLL_STATUS),
+	    drv_i915_xd_io_read(io, I915_XD9_PWR_WELL_CTL1_REG),
+	    drv_i915_xd_io_read(io, I915_XD9_PWR_WELL_CTL2));
+
+	kern_logf("i915: xd9-regs: ddi_buf=0x%08x dp_tp_ctl=0x%08x dp_tp_st=0x%08x tddi=0x%08x tconf=0x%08x psrc=0x%08x plane=0x%08x buf_pan=0x%08x buf_ext=0x%08x\n",
+	    drv_i915_xd_io_read(io, I915_XD9_DDI_BUF_CTL(ddi)),
+	    drv_i915_xd_io_read(io, I915_XD9_DP_TP_CTL(ddi)),
+	    drv_i915_xd_io_read(io, I915_XD9_DP_TP_STATUS(ddi)),
+	    drv_i915_xd_io_read(io, I915_XD_TRANS_DDI_FUNC_CTL(pipe)),
+	    drv_i915_xd_io_read(io, I915_XD9_TRANSCONF(pipe)),
+	    drv_i915_xd_io_read(io, I915_XD9_PIPESRC(pipe)),
+	    drv_i915_xd_io_read(io, I915_XD9_PLANE_CTL(pipe)),
+	    drv_i915_xd_io_read(io, I915_XD_PLANE_BUF_CFG(outputs->panel.pipe)),
+	    drv_i915_xd_io_read(io, I915_XD_PLANE_BUF_CFG(pipe)));
+}
+
+static void
+i915_xd9_outputs_check_underrun(
+	struct i915_xd9_outputs *outputs)
+{
+	unsigned pipe;
+	unsigned index;
+	uint32_t iir;
+	int active;
+
+	for (pipe = 0U; pipe < I915_XD9_PIPES; pipe++) {
+		active = (pipe == outputs->panel.pipe) ? 1 : 0;
+		for (index = 0U; !active && index < I915_XD9_OUTPUTS; index++) {
+			if (outputs->output[index].lit && outputs->output[index].out.pipe == pipe)
+				active = 1;
+		}
+		if (!active)
+			continue;
+		iir = drv_i915_xd_io_read(outputs->io, I915_XD9_DE_PIPE_IIR(pipe));
+		if ((iir & I915_XD9_PIPE_FIFO_UNDERRUN) != 0U) {
+			kern_logf("i915: xd9-outputs: FIFO underrun on pipe %c (DE_PIPE_IIR=0x%08x)\n",
+			    'A' + (int)pipe, iir);
+			drv_i915_xd_io_write(outputs->io, I915_XD9_DE_PIPE_IIR(pipe), I915_XD9_PIPE_FIFO_UNDERRUN);
+		}
+	}
+}
+
 unsigned
 drv_i915_xd9_outputs_poll(
 	struct i915_xd9_outputs *outputs)
@@ -268,6 +359,11 @@ drv_i915_xd9_outputs_poll(
 	unsigned bit;
 	unsigned index;
 	int error;
+
+	/* Checks FIFO underruns on active pipes and optionally logs SDEISR. */
+	i915_xd9_outputs_check_underrun(outputs);
+	if (outputs->debug)
+		kern_logf("i915: xd9-poll: SDEISR=0x%08x\n", drv_i915_xd_io_read(outputs->io, I915_XD9_SDEISR_REG));
 
 	/* The live state of the DDIs the board has. */
 	connected = drv_i915_xd9_hpd_connected(outputs->io) & outputs->present;
@@ -351,8 +447,10 @@ drv_i915_xd9_outputs_light(
 	drv_i915_xd9_wm_arm_pipes(outputs->io, plans, I915_XD9_PIPES, 1, output->out.pipe);
 	drv_i915_xd9_wm_write_pipe(outputs->io, output->out.pipe, &plans[output->out.pipe]);
 	error = drv_i915_xd9_output_on(outputs->io, outputs->platform, &output->out, &output->dp);
+	i915_xd9_outputs_log_regs(outputs, output);
 	if (error == 0) {
 		output->lit = 1;
+		i915_xd9_outputs_check_underrun(outputs);
 		kern_logf("i915: xd9-outputs: DDI %c lit on pipe %c, DPLL%u, %ux%u at %u kHz\n",
 		    'A' + (int)output->ddi,
 		    'A' + (int)output->out.pipe,
@@ -598,6 +696,7 @@ i915_xd9_outputs_probe(
 		return error;
 	output->dp.io = outputs->io;
 	output->dp.ddi = ddi;
+	output->dp.debug = outputs->debug;
 
 	/* A DisplayPort sink: its capabilities and link limits; else HDMI. */
 	error = drv_i915_xd_dpcd_read(&output->dp.aux, outputs->io, I915_XD_DPCD_REV, output->dp.caps, sizeof(output->dp.caps));

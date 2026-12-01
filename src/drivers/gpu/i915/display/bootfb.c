@@ -54,6 +54,7 @@
 #include "xd9-step.h"
 #include "xd9-flip.h"
 #include "xd9-node.h"
+#include "xd9-outputs.h"
 #include "present.h"
 #include "scanout.h"
 #include <kern/kcrt.h>
@@ -67,6 +68,7 @@
 
 #include <drivers/gpu/gpu.h>
 #include <drivers/gpu/gpu-display.h>
+#include <drivers/pci/pci.h>
 #include <kern/clock.h>
 #include <kern/klog.h>
 #include <kern/lock.h>
@@ -136,6 +138,11 @@ struct i915_bootfb {
 	uint64_t gpu_ns;
 	uint64_t cpu_ns;
 	uint32_t timed;
+
+	/* Software-extended 64-bit refresh counter for GPU_DISPLAY_REFRESH. */
+	uint64_t refresh_count;
+	uint32_t refresh_frame;
+	int refresh_frame_valid;
 };
 
 /*
@@ -155,20 +162,15 @@ static int i915_bootfb_release(void *device, void *session, const struct gpu_dis
 static int i915_bootfb_present(void *device, void *session, void *object, struct gpu_display_present *request);
 static int i915_bootfb_wait(void *device, void *session, struct gpu_display_wait *request);
 static int i915_bootfb_events(void *device, void *session, uint64_t *sequence);
+static int i915_bootfb_power(void *device, void *session, const struct gpu_display_power *request);
+static int i915_bootfb_refresh(void *device, void *session, struct gpu_display_refresh *request);
 static int i915_bootfb_cursor_set(void *device, void *session, void *object, const struct gpu_display_cursor_image *request);
 static int i915_bootfb_cursor_move(void *device, void *session, const struct gpu_display_cursor_move *request);
 static int i915_bootfb_cursor_hide(void *device, void *session, const struct gpu_display_cursor_hide *request);
+static int i915_bootfb_edid(void *device, void *session, struct gpu_display_edid *request);
 
 /*
  * The display operations of the boot framebuffer display.
- *
- * Query, mode, claim, release, present, wait and the cursor's are its
- * own; the event sequence is the panel's, which reads only the lease and,
- * without a panel, never touches the hardware.  There is no display
- * control (no power, no refresh); the cursor operations answer EOPNOTSUPP
- * on a display without the cursor plane (one whose query does not report
- * GPU_DISPLAY_HAS_CURSOR), and presents and the cursor wait under the
- * open's admission (no DRV_GPU_DISPLAY_UNGATED).  The table never changes.
  */
 static const struct drv_gpu_display_ops i915_bootfb_ops = {
 	i915_bootfb_query,
@@ -178,8 +180,8 @@ static const struct drv_gpu_display_ops i915_bootfb_ops = {
 	i915_bootfb_present,
 	i915_bootfb_wait,
 	i915_bootfb_events,
-	NULL,
-	NULL,
+	i915_bootfb_power,
+	i915_bootfb_refresh,
 	i915_bootfb_cursor_set,
 	i915_bootfb_cursor_move,
 	i915_bootfb_cursor_hide,
@@ -188,7 +190,7 @@ static const struct drv_gpu_display_ops i915_bootfb_ops = {
 	NULL,
 	NULL,
 	NULL,
-	NULL
+	i915_bootfb_edid
 };
 
 static int i915_bootfb_view(struct i915_device *device, struct i915_bootfb *bootfb);
@@ -295,7 +297,7 @@ drv_i915_bootfb_bind_ops(
 	bootfb->bound = 1;
 	ops->display = &i915_bootfb_ops;
 	ops->scanout = &drv_i915_capture_scanout_ops;
-	ops->capabilities |= GPU_CAP_DISPLAY | GPU_CAP_DISPLAY_EVENTS;
+	ops->capabilities |= GPU_CAP_DISPLAY | GPU_CAP_DISPLAY_EVENTS | GPU_CAP_DISPLAY_CONTROL;
 
 	kern_logf("i915: bootfb: %ux%u on the firmware's framebuffer at 0x%llx (stride %u, %s, %s view); presentations are %s\n",
 	    bootfb->layout.width,
@@ -677,7 +679,9 @@ i915_bootfb_query(
 	/* The display and its state: active while a lease has frames on it. */
 	request->display_id = I915_BOOTFB_DISPLAY_ID;
 	request->generation = I915_BOOTFB_GENERATION;
-	request->flags = GPU_DISPLAY_CONNECTED | GPU_DISPLAY_FIFO | GPU_DISPLAY_BLOB;
+	request->flags = GPU_DISPLAY_CONNECTED | GPU_DISPLAY_FIFO | GPU_DISPLAY_BLOB | GPU_DISPLAY_REFRESH_COUNTER;
+	if (!bootfb->flip)
+		request->flags |= GPU_DISPLAY_VIRTUAL_CLOCK;
 	if (owner_device->display->rd.active)
 		request->flags |= GPU_DISPLAY_ACTIVE;
 
@@ -704,7 +708,23 @@ i915_bootfb_query(
 	request->physical_width_mm = 0U;
 	request->physical_height_mm = 0U;
 
-	kern_memcpy(request->name, "i915 bootfb", sizeof("i915 bootfb"));
+	if (owner_device->pci != NULL) {
+		struct drv_pci_address address;
+		struct i915_xd9_panel panel;
+		int port;
+
+		drv_pci_device_address(owner_device->pci, &address);
+		port = (drv_i915_xd9_flip_panel(&panel) == 0) ? (int)panel.ddi : 0;
+		kern_snprintf(request->name, sizeof(request->name),
+		    "zedbsd-port-v1:pci:%04x:%02x:%02x.%x:edp:%c",
+		    (unsigned)address.segment,
+		    (unsigned)address.bus,
+		    (unsigned)address.device,
+		    (unsigned)address.function,
+		    'A' + port);
+	} else {
+		kern_memcpy(request->name, "i915 bootfb", sizeof("i915 bootfb"));
+	}
 
 	/* Succeeded: the display is described. */
 	return 0;
@@ -1726,4 +1746,100 @@ i915_bootfb_flip_failed(
 
 	/* The copied frames start on a cleared framebuffer. */
 	i915_bootfb_clear();
+}
+
+static int
+i915_bootfb_power(
+	void *device,
+	void *session,
+	const struct gpu_display_power *request)
+{
+	UNUSED_PARAMETER(device);
+	UNUSED_PARAMETER(session);
+	UNUSED_PARAMETER(request);
+
+	return EOPNOTSUPP;
+}
+
+static int
+i915_bootfb_refresh(
+	void *device,
+	void *session,
+	struct gpu_display_refresh *request)
+{
+	struct i915_device *owner_device;
+	struct i915_bootfb *bootfb;
+	struct i915_resident_display *rd;
+	uint64_t deadline;
+	uint64_t now;
+	uint64_t count;
+	uint32_t frame;
+	int use_flip;
+
+	UNUSED_PARAMETER(session);
+
+	if (drv_i915_xd9_node_owns_display(request->display_id))
+		return drv_i915_xd9_node_refresh(device, request);
+	if (request->display_id != I915_BOOTFB_DISPLAY_ID)
+		return ENOENT;
+
+	owner_device = device;
+	bootfb = &i915_bootfb_display;
+	rd = &owner_device->display->rd;
+	drv_i915_present_lease_init(owner_device->display);
+
+	now = sched_ticks();
+	deadline = now + kern_ns_to_ticks(request->timeout_ns);
+
+	for (;;) {
+		mutex_lock(&rd->mutex);
+
+		use_flip = bootfb->flip;
+		if (use_flip && drv_i915_xd9_flip_frame_count(&frame) == 0) {
+			if (bootfb->refresh_frame_valid)
+				bootfb->refresh_count += (uint32_t)(frame - bootfb->refresh_frame);
+			bootfb->refresh_frame = frame;
+			bootfb->refresh_frame_valid = 1;
+			count = bootfb->refresh_count;
+		} else {
+			uint64_t ns = kern_ticks_to_ns(sched_ticks());
+			uint64_t mhz = (bootfb->refresh_millihz != 0U) ? bootfb->refresh_millihz : I915_BOOTFB_REFRESH_MILLIHZ;
+			uint64_t vcount = (ns * mhz) / 1000000000000ULL;
+
+			use_flip = 0;
+			if (vcount < bootfb->refresh_count)
+				vcount = bootfb->refresh_count;
+			bootfb->refresh_count = vcount;
+			count = vcount;
+		}
+
+		mutex_unlock(&rd->mutex);
+
+		if (request->cursor == 0U || count > request->cursor) {
+			request->sequence = count;
+			request->time_ns = kern_ticks_to_ns(sched_ticks());
+			request->flags = use_flip ? 0U : GPU_DISPLAY_VIRTUAL_CLOCK;
+			return 0;
+		}
+
+		now = sched_ticks();
+		if (now >= deadline)
+			return ETIMEDOUT;
+		sched_sleep(now + kern_ms_to_ticks(1U));
+	}
+}
+
+static int
+i915_bootfb_edid(
+	void *device,
+	void *session,
+	struct gpu_display_edid *request)
+{
+	UNUSED_PARAMETER(session);
+
+	if (drv_i915_xd9_node_owns_display(request->display_id))
+		return drv_i915_xd9_node_edid(device, request);
+	if (request->display_id == I915_BOOTFB_DISPLAY_ID)
+		return EOPNOTSUPP;
+	return ENOENT;
 }

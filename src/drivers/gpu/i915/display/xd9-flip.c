@@ -751,6 +751,24 @@ drv_i915_xd9_flip_extent(
 }
 
 /*
+ * Reads the flipped panel pipe's PIPE_FRMCOUNT register.
+ * Returns 0 on success, or ENOENT when flips are inactive.
+ */
+int
+drv_i915_xd9_flip_frame_count(
+	uint32_t *frame)
+{
+	struct i915_xd9_flip *flip;
+
+	flip = &i915_xd9_flip_state;
+	if (!flip->ready)
+		return ENOENT;
+
+	*frame = drv_i915_xd_io_read(&flip->io, I915_XD9_PIPE_FRMCOUNT(flip->readout.pipe));
+	return 0;
+}
+
+/*
  * Describes the flipped panel for the external outputs (xd9-outputs.c):
  * its pipe, DDI and DPLL, its plane's width, and its line total and
  * pixel clock, which its watermarks are computed from.  Returns 0, or

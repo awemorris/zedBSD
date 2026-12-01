@@ -117,6 +117,9 @@ int drv_i915_xd9_flip_start(struct i915_device *device, uint64_t fb_physical);
 /* Reports the extent and the refresh the flips show. */
 void drv_i915_xd9_flip_extent(uint32_t *width, uint32_t *height, uint32_t *refresh_millihz);
 
+/* Reads the flipped panel pipe's PIPE_FRMCOUNT; returns 0 or ENOENT. */
+int drv_i915_xd9_flip_frame_count(uint32_t *frame);
+
 /* Describes the flipped panel for the external outputs: 0, or ENOENT without flips or a measured pixel clock. */
 int drv_i915_xd9_flip_panel(struct i915_xd9_panel *panel);
 

@@ -112,6 +112,7 @@ struct i915_xd9_dp_port {
 	uint8_t caps[15];
 	uint8_t repeater_caps[8];
 	uint8_t repeater_phy_caps[8][3];
+	int debug;
 };
 
 void drv_i915_xd9_ddi_buffers(struct i915_xd_io *io, unsigned ddi, const struct i915_xd9_buf_trans *table, unsigned rows);

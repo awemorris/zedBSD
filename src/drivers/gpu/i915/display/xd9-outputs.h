@@ -98,6 +98,7 @@ struct i915_xd9_outputs {
 	unsigned present;
 	unsigned connected;
 	uint64_t generation;
+	int debug;
 	struct i915_xd9_ext output[I915_XD9_OUTPUTS];
 };
 
