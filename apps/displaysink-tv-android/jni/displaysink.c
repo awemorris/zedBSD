@@ -7,7 +7,7 @@
 
 /*
  * DisplaySink's body: the program's native thread opens the window and shows
- * it.  This first form paints the window one colour and does nothing else.
+ * it.  This first form only draws the waiting screen and does nothing else.
  */
 
 #include "apps/displaysink-tv-android/jni/displaysink.h"
@@ -18,9 +18,6 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
-
-/* The colour of the window's ground, 0xRRGGBB. */
-#define MAIN_BACKGROUND	0x181C20U
 
 /* The tag the program's lines carry in the system's log. */
 #define MAIN_LOG_TAG	"displaysink"
@@ -77,7 +74,11 @@ displaysink_main(void)
 	kl_window_suppress_keyboard(ds->window, 1);
 	kl_window_text_input(ds->window, 0);
 
-	/* Shows the ground, and again whenever the window changes. */
+	/* The fonts, and the state the screen is drawn for. */
+	screen_init(ds);
+	ds->state = DS_WAIT;
+
+	/* Shows the screen, and again whenever the window changes. */
 	main_paint(ds);
 	logged = 0;
 	for (;;) {
@@ -100,7 +101,7 @@ displaysink_main(void)
 	}
 }
 
-/* Paints the window one colour and shows it. */
+/* Draws the waiting screen and shows it. */
 static void
 main_paint(
 	struct ds *ds)
@@ -108,7 +109,6 @@ main_paint(
 	uint32_t width;
 	uint32_t height;
 	size_t count;
-	size_t index;
 	uint32_t *pixels;
 
 	/* The window's size. */
@@ -126,11 +126,10 @@ main_paint(
 		ds->pixel_capacity = count;
 	}
 
-	/* Paints every pixel. */
-	for (index = 0;
-	     index < count;
-	     index++)
-		ds->pixels[index] = 0xFF000000U | MAIN_BACKGROUND;
+	/* Draws the screen of the state. */
+	ds->width = width;
+	ds->height = height;
+	screen_draw(ds);
 
 	/* Shows the picture. */
 	(void)kl_window_present(ds->window, ds->pixels, width);

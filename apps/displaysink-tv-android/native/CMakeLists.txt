@@ -95,6 +95,7 @@ set(DISPSINK_JNI_SOURCES
 	${DISPSINK_JNI_DIR}/entry.c
 	${DISPSINK_JNI_DIR}/glue.c
 	${DISPSINK_JNI_DIR}/bridge-jni.c
+	${DISPSINK_JNI_DIR}/screen.c
 	${DISPSINK_JNI_DIR}/displaysink.c)
 
 add_library(displaysink SHARED ${DISPSINK_JNI_SOURCES}
