@@ -1888,7 +1888,19 @@
                  web_app::CreateWebAppFromCurrentWebContents(
 --- a/chrome/browser/ui/browser_command_controller.cc
 +++ b/chrome/browser/ui/browser_command_controller.cc
-@@ -1184,7 +1184,8 @@
+@@ -1156,7 +1156,11 @@
+       break;
+     case IDC_FOCUS_SEARCH:
+       base::RecordAction(base::UserMetricsAction("Accel_Focus_Search"));
++#if BUILDFLAG(IS_ZEDBSD)
++      FocusLocationBar(browser_);
++#else
+       FocusSearch(browser_);
++#endif
+       break;
+     case IDC_FOCUS_MENU_BAR:
+       FocusAppMenu(browser_);
+@@ -1184,7 +1188,8 @@
        break;
      case IDC_CREATE_SHORTCUT:
        base::RecordAction(base::UserMetricsAction("CreateShortcut"));
@@ -2737,9 +2749,62 @@
    if (use_dbus) {
      source_set("dbus_appmenu") {
        public = [ "dbus_appmenu.h" ]
+@@ -2640,6 +2640,42 @@
+     if (use_dbus) {
+       deps += [ ":dbus_appmenu" ]
+     }
++    if (is_zedbsd) {
++      deps += [ ":keiland_titlebar_controller" ]
++    }
++  }
++
++  if (is_zedbsd) {
++    source_set("keiland_titlebar_controller") {
++      public = [ "keiland_titlebar_controller.h" ]
++      sources = [ "keiland_titlebar_controller.cc" ]
++      public_deps = [
++        "//base",
++        "//chrome/browser:command_updater_impl",
++        "//components/omnibox/browser",
++        "//content/public/browser",
++        "//ui/platform_window",
++      ]
++      deps = [
++        ":browser_native_widget_aura_linux",
++        ":browser_view",
++        "//chrome/app:command_ids",
++        "//chrome/browser/autocomplete",
++        "//chrome/browser/profiles:profile",
++        "//chrome/browser/ui/navigator",
++        "//chrome/browser/ui/page_info",
++        "//chrome/browser/ui/toolbar",
++        "//chrome/browser/ui/views/app_menu",
++        "//chrome/browser/ui/views/page_info",
++        "//chrome/browser/ui/views/toolbar",
++        "//components/security_state/core",
++        "//components/strings:components_strings",
++        "//third_party/metrics_proto",
++        "//ui/base",
++        "//ui/gfx/geometry",
++        "//ui/views",
++      ]
++    }
+   }
+ 
+   source_set("browser_frame_view_linux") {
 --- a/chrome/browser/ui/views/frame/browser_desktop_window_tree_host_linux.cc
 +++ b/chrome/browser/ui/views/frame/browser_desktop_window_tree_host_linux.cc
-@@ -102,10 +102,12 @@
+@@ -16,6 +16,9 @@
+ #include "chrome/browser/ui/views/frame/browser_frame_view_linux.h"
+ #include "chrome/browser/ui/views/frame/browser_native_widget_aura_linux.h"
+ #include "chrome/browser/ui/views/frame/browser_view.h"
++#if BUILDFLAG(IS_ZEDBSD)
++#include "chrome/browser/ui/views/frame/keiland_titlebar_controller.h"
++#endif
+ #include "chrome/browser/ui/views/frame/safe_invoke/safe_invoke.h"
+ #include "chrome/browser/ui/views/tabs/dragging/tab_drag_controller.h"
+ #include "chrome/browser/ui/views/tabs/tab_strip.h"
+@@ -102,10 +105,12 @@
      ui::PlatformWindowInitProperties* properties) {
    views::DesktopWindowTreeHostLinux::AddAdditionalInitProperties(params,
                                                                   properties);
@@ -2752,7 +2817,43 @@
  }
  
  views::DesktopWindowTreeHost*
-@@ -248,6 +250,7 @@
+@@ -203,6 +208,9 @@
+ }
+ 
+ void BrowserDesktopWindowTreeHostLinux::ClientDestroyedWidget() {
++#if BUILDFLAG(IS_ZEDBSD)
++  keiland_titlebar_.reset();
++#endif
+ #if BUILDFLAG(USE_DBUS)
+   dbus_appmenu_.reset();
+ #endif
+@@ -227,6 +235,15 @@
+         browser_view_, platform_window(), GetAcceleratedWidget());
+   }
+ #endif
++#if BUILDFLAG(IS_ZEDBSD)
++  if (browser_view_ && native_widget_ && !native_widget_->UseCustomFrame()) {
++    keiland_titlebar_ = KeilandTitlebarController::MaybeCreate(
++        browser_view_, platform_window());
++    if (keiland_titlebar_) {
++      browser_view_->SetKeilandTitlebar(keiland_titlebar_.get());
++    }
++  }
++#endif
+ }
+ 
+ void BrowserDesktopWindowTreeHostLinux::OnWidgetInitDone() {
+@@ -236,6 +253,9 @@
+ }
+ 
+ void BrowserDesktopWindowTreeHostLinux::CloseNow() {
++#if BUILDFLAG(IS_ZEDBSD)
++  keiland_titlebar_.reset();
++#endif
+ #if BUILDFLAG(USE_DBUS)
+   dbus_appmenu_.reset();
+ #endif
+@@ -248,6 +268,7 @@
    CHECK(browser_view_);
    DesktopWindowTreeHostLinux::Show(show_state, restore_bounds);
  
@@ -2760,7 +2861,7 @@
    const std::string& startup_id =
        BrowserInitState::From(browser_view_->browser())
            ->create_params()
-@@ -256,6 +259,7 @@
+@@ -256,6 +277,7 @@
      platform_window()->NotifyStartupComplete(startup_id);
      SentStartupIds().insert(startup_id);
    }
@@ -2808,6 +2909,519 @@
    bool tiled_ = false;
  #endif
  };
+--- /dev/null
++++ b/chrome/browser/ui/views/frame/keiland_titlebar_controller.cc
+@@ -0,0 +1,410 @@
++// Copyright 2026 The Chromium Authors and zedBSD Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/ui/views/frame/keiland_titlebar_controller.h"
++
++#include <algorithm>
++#include <cmath>
++#include <utility>
++#include <vector>
++
++#include "base/command_line.h"
++#include "base/feature_list.h"
++#include "base/functional/bind.h"
++#include "base/functional/callback_helpers.h"
++#include "base/strings/string_util.h"
++#include "base/strings/utf_string_conversions.h"
++#include "chrome/app/chrome_command_ids.h"
++#include "chrome/browser/autocomplete/autocomplete_classifier_factory.h"
++#include "chrome/browser/autocomplete/chrome_autocomplete_provider_client.h"
++#include "chrome/browser/autocomplete/chrome_autocomplete_scheme_classifier.h"
++#include "chrome/browser/profiles/profile.h"
++#include "chrome/browser/ui/browser.h"
++#include "chrome/browser/ui/browser_commands.h"
++#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
++#include "chrome/browser/ui/navigator/browser_navigator.h"
++#include "chrome/browser/ui/navigator/browser_navigator_params.h"
++#include "chrome/browser/ui/page_info/page_info_dialog.h"
++#include "chrome/browser/ui/toolbar/app_menu_model.h"
++#include "chrome/browser/ui/ui_features.h"
++#include "chrome/browser/ui/views/app_menu/action_app_menu.h"
++#include "chrome/browser/ui/views/bubble_anchor_util_views.h"
++#include "chrome/browser/ui/views/frame/browser_native_widget_aura_linux.h"
++#include "chrome/browser/ui/views/frame/browser_view.h"
++#include "chrome/browser/ui/views/page_info/page_info_bubble_specification.h"
++#include "chrome/browser/ui/views/toolbar/app_menu.h"
++#include "chrome/browser/ui/views/toolbar/toolbar_view.h"
++#include "components/omnibox/browser/autocomplete_classifier.h"
++#include "components/omnibox/browser/autocomplete_controller_config.h"
++#include "components/omnibox/browser/autocomplete_input.h"
++#include "components/omnibox/browser/autocomplete_match.h"
++#include "components/omnibox/browser/location_bar_model.h"
++#include "components/security_state/core/security_state.h"
++#include "components/strings/grit/components_strings.h"
++#include "content/public/browser/navigation_handle.h"
++#include "content/public/browser/web_contents.h"
++#include "third_party/metrics_proto/omnibox_event.pb.h"
++#include "ui/base/l10n/l10n_util.h"
++#include "ui/base/mojom/menu_source_type.mojom.h"
++#include "ui/base/page_transition_types.h"
++#include "ui/base/window_open_disposition.h"
++#include "ui/gfx/geometry/rect.h"
++#include "ui/platform_window/platform_window.h"
++#include "ui/views/controls/menu/menu_runner.h"
++
++namespace {
++
++constexpr char kDisableKeilandTitlebarSwitch[] = "disable-keiland-titlebar";
++
++std::string TruncateUtf8(const std::string& text) {
++  std::string out;
++  base::TruncateUTF8ToByteSize(text, ui::kKeilandTitlebarTextMax, &out);
++  return out;
++}
++
++}  // namespace
++
++// static
++std::unique_ptr<KeilandTitlebarController>
++KeilandTitlebarController::MaybeCreate(BrowserView* browser_view,
++                                       ui::PlatformWindow* platform_window) {
++  if (!browser_view || !platform_window) {
++    return nullptr;
++  }
++  if (!browser_view->GetIsNormalType()) {
++    return nullptr;
++  }
++  if (base::CommandLine::ForCurrentProcess()->HasSwitch(
++          kDisableKeilandTitlebarSwitch)) {
++    return nullptr;
++  }
++  auto* ext = ui::GetKeilandTitlebarExtension(*platform_window);
++  if (!ext) {
++    return nullptr;
++  }
++
++  auto controller = std::unique_ptr<KeilandTitlebarController>(
++      new KeilandTitlebarController(browser_view, ext));
++  if (!controller->Push()) {
++    return nullptr;
++  }
++  return controller;
++}
++
++KeilandTitlebarController::KeilandTitlebarController(
++    BrowserView* browser_view,
++    ui::KeilandTitlebarExtension* titlebar)
++    : browser_view_(browser_view),
++      browser_(browser_view->browser()),
++      titlebar_(titlebar) {
++  titlebar_->SetTitlebarDelegate(this);
++  chrome::AddCommandObserver(browser_, IDC_BACK, this);
++  chrome::AddCommandObserver(browser_, IDC_FORWARD, this);
++  chrome::AddCommandObserver(browser_, IDC_RELOAD, this);
++  if (content::WebContents* wc = browser_view_->GetActiveWebContents()) {
++    Observe(wc);
++  }
++}
++
++KeilandTitlebarController::~KeilandTitlebarController() {
++  DetachObservers();
++  menu_.reset();
++  menu_model_.reset();
++  action_menu_.reset();
++  if (titlebar_) {
++    titlebar_->SetTitlebarDelegate(nullptr);
++    titlebar_ = nullptr;
++  }
++  if (browser_view_) {
++    browser_view_->SetKeilandTitlebar(nullptr);
++    browser_view_ = nullptr;
++  }
++}
++
++void KeilandTitlebarController::DetachObservers() {
++  if (observers_detached_) {
++    return;
++  }
++  observers_detached_ = true;
++  if (browser_) {
++    chrome::RemoveCommandObserver(browser_, IDC_BACK, this);
++    chrome::RemoveCommandObserver(browser_, IDC_FORWARD, this);
++    chrome::RemoveCommandObserver(browser_, IDC_RELOAD, this);
++  }
++  Observe(nullptr);
++  if (autocomplete_) {
++    autocomplete_->RemoveObserver(this);
++    autocomplete_->Stop(AutocompleteStopReason::kClobbered);
++    autocomplete_.reset();
++  }
++}
++
++void KeilandTitlebarController::OnBrowserViewDestroying() {
++  DetachObservers();
++  menu_.reset();
++  menu_model_.reset();
++  action_menu_.reset();
++  browser_ = nullptr;
++  browser_view_ = nullptr;
++}
++
++void KeilandTitlebarController::OnTitlebarGone() {
++  titlebar_ = nullptr;
++}
++
++bool KeilandTitlebarController::HidesToolbar() const {
++  return titlebar_ != nullptr && browser_view_ != nullptr && browser_ != nullptr;
++}
++
++void KeilandTitlebarController::OnToolbarStateChanged() {
++  if (!browser_view_ || !browser_ || !titlebar_) {
++    return;
++  }
++  content::WebContents* wc = browser_view_->GetActiveWebContents();
++  if (wc != web_contents()) {
++    Observe(wc);
++    load_progress_ = (wc && wc->IsLoading()) ? wc->GetLoadProgress() : 0.0;
++  }
++  Push();
++}
++
++bool KeilandTitlebarController::FocusLocation() {
++  if (!titlebar_) {
++    return false;
++  }
++  titlebar_->FocusTitlebarLocation();
++  return true;
++}
++
++bool KeilandTitlebarController::ShowAppMenu() {
++  if (!browser_view_ || !browser_ || !titlebar_) {
++    return false;
++  }
++  views::Widget* widget = browser_view_->GetWidget();
++  if (!widget) {
++    return false;
++  }
++  gfx::Rect anchor(browser_view_->GetBoundsInScreen().top_right(), gfx::Size());
++
++  if (base::FeatureList::IsEnabled(features::kAppMenuGlowUp)) {
++    action_menu_.reset();
++    action_menu_ = std::make_unique<ActionAppMenu>(browser_, base::DoNothing());
++    action_menu_->RunMenu(widget, anchor, views::MenuRunner::HAS_MNEMONICS,
++                          ui::mojom::MenuSourceType::kMouse);
++    return true;
++  }
++
++  ToolbarView* toolbar_view = browser_view_->toolbar();
++  if (!toolbar_view) {
++    return false;
++  }
++  menu_.reset();
++  menu_model_ = std::make_unique<AppMenuModel>(
++      toolbar_view, browser_, toolbar_view->app_menu_icon_controller(),
++      AppMenuModel::GetAlertItemForRunningTutorial(browser_));
++  menu_model_->Init();
++  menu_ = std::make_unique<AppMenu>(
++      browser_, menu_model_.get(), views::MenuRunner::HAS_MNEMONICS,
++      base::DoNothing());
++  menu_->RunMenu(widget, anchor, ui::mojom::MenuSourceType::kMouse);
++  return true;
++}
++
++ui::KeilandTitlebarState KeilandTitlebarController::BuildState() {
++  ui::KeilandTitlebarState state;
++  if (!browser_ || !browser_view_) {
++    return state;
++  }
++  state.can_go_back = chrome::IsCommandEnabled(browser_, IDC_BACK);
++  state.can_go_forward = chrome::IsCommandEnabled(browser_, IDC_FORWARD);
++  state.can_reload = chrome::IsCommandEnabled(browser_, IDC_RELOAD);
++
++  if (LocationBarModel* model = LocationBarModel::From(browser_.get())) {
++    full_location_ = base::UTF16ToUTF8(model->GetFormattedFullURL());
++    state.location = TruncateUtf8(full_location_);
++    sent_location_ = state.location;
++
++    switch (model->GetSecurityLevel()) {
++      case security_state::WARNING:
++        state.security_label =
++            l10n_util::GetStringUTF8(IDS_NOT_SECURE_VERBOSE_STATE);
++        break;
++      case security_state::DANGEROUS:
++        state.security_label =
++            l10n_util::GetStringUTF8(IDS_DANGEROUS_VERBOSE_STATE);
++        break;
++      default:
++        break;
++    }
++  }
++
++  state.placeholder = "Search or type URL";
++  if (web_contents() && web_contents()->IsLoading()) {
++    int raw = static_cast<int>(std::lround(load_progress_ * 1000.0));
++    state.progress = std::clamp((raw / 10) * 10, 0, 1000);
++  } else {
++    state.progress = -1;
++  }
++  state.menu_label = "Menu";
++  return state;
++}
++
++bool KeilandTitlebarController::Push() {
++  if (!titlebar_ || !browser_ || !browser_view_) {
++    return false;
++  }
++  ui::KeilandTitlebarState state = BuildState();
++  if (last_state_.has_value() && *last_state_ == state) {
++    return true;
++  }
++  if (!titlebar_->SetTitlebarState(state)) {
++    return false;
++  }
++  last_state_ = std::move(state);
++  return true;
++}
++
++void KeilandTitlebarController::OnTitlebarCommand(
++    ui::KeilandTitlebarCommand command) {
++  if (!browser_ || !browser_view_) {
++    return;
++  }
++  switch (command) {
++    case ui::KeilandTitlebarCommand::kBack:
++      chrome::ExecuteCommand(browser_, IDC_BACK);
++      break;
++    case ui::KeilandTitlebarCommand::kForward:
++      chrome::ExecuteCommand(browser_, IDC_FORWARD);
++      break;
++    case ui::KeilandTitlebarCommand::kReload:
++      chrome::ExecuteCommand(browser_, IDC_RELOAD);
++      break;
++    case ui::KeilandTitlebarCommand::kSecurity:
++      if (content::WebContents* wc = browser_view_->GetActiveWebContents()) {
++        ShowPageInfoDialog(wc, base::DoNothing(),
++                           bubble_anchor_util::Anchor::kLocationBar);
++      }
++      break;
++    case ui::KeilandTitlebarCommand::kMenu:
++      ShowAppMenu();
++      break;
++  }
++}
++
++void KeilandTitlebarController::OnTitlebarLocationChanged(
++    const std::string& text) {
++  if (!browser_ || !titlebar_) {
++    return;
++  }
++  if (text.empty()) {
++    if (autocomplete_) {
++      autocomplete_->Stop(AutocompleteStopReason::kClobbered);
++    }
++    titlebar_->SetTitlebarSuggestions({});
++    return;
++  }
++  Profile* profile = browser_->GetProfile();
++  if (!profile) {
++    return;
++  }
++  if (!autocomplete_) {
++    AutocompleteControllerConfig config;
++    config.provider_types = AutocompleteClassifier::DefaultOmniboxProviders();
++    autocomplete_ = std::make_unique<AutocompleteController>(
++        std::make_unique<ChromeAutocompleteProviderClient>(profile), config);
++    autocomplete_->AddObserver(this);
++  }
++  AutocompleteInput input(base::UTF8ToUTF16(text),
++                          metrics::OmniboxEventProto::OTHER,
++                          ChromeAutocompleteSchemeClassifier(profile));
++  autocomplete_->Start(input);
++}
++
++void KeilandTitlebarController::OnTitlebarLocationDone(
++    const std::string& text,
++    ui::KeilandTitlebarEditEnd end) {
++  if (autocomplete_) {
++    autocomplete_->Stop(AutocompleteStopReason::kClobbered);
++  }
++  if (titlebar_) {
++    titlebar_->SetTitlebarSuggestions({});
++  }
++  if (end != ui::KeilandTitlebarEditEnd::kSubmitted || !browser_ ||
++      !browser_view_) {
++    return;
++  }
++
++  std::string to_open = text;
++  if (text == sent_location_ && full_location_.size() > sent_location_.size()) {
++    to_open = full_location_;
++  }
++  if (to_open.empty()) {
++    return;
++  }
++
++  Profile* profile = browser_->GetProfile();
++  if (!profile) {
++    return;
++  }
++  AutocompleteClassifier* classifier =
++      AutocompleteClassifierFactory::GetForProfile(profile);
++  if (!classifier) {
++    return;
++  }
++  AutocompleteMatch match;
++  classifier->Classify(base::UTF8ToUTF16(to_open), false, false,
++                       metrics::OmniboxEventProto::OTHER, &match, nullptr);
++  if (!match.destination_url.is_valid()) {
++    return;
++  }
++
++  NavigateParams params(
++      browser_, match.destination_url,
++      ui::PageTransitionFromInt(match.transition |
++                                ui::PAGE_TRANSITION_FROM_ADDRESS_BAR));
++  params.disposition = WindowOpenDisposition::kCurrentTab;
++  Navigate(&params);
++
++  if (content::WebContents* wc = browser_view_->GetActiveWebContents()) {
++    wc->Focus();
++  }
++}
++
++void KeilandTitlebarController::EnabledStateChangedForCommand(int id,
++                                                              bool enabled) {
++  Push();
++}
++
++void KeilandTitlebarController::LoadProgressChanged(double progress) {
++  load_progress_ = progress;
++  Push();
++}
++
++void KeilandTitlebarController::DidFinishNavigation(
++    content::NavigationHandle* navigation_handle) {
++  Push();
++}
++
++void KeilandTitlebarController::OnResultChanged(
++    AutocompleteController* controller,
++    bool default_match_changed) {
++  if (!titlebar_ || !controller) {
++    return;
++  }
++  std::vector<std::pair<std::string, std::string>> items;
++  const AutocompleteResult& result = controller->result();
++  for (const AutocompleteMatch& match : result) {
++    if (items.size() >= 12) {
++      break;
++    }
++    std::string label = base::UTF16ToUTF8(match.contents);
++    if (!match.description.empty()) {
++      label += " - ";
++      label += base::UTF16ToUTF8(match.description);
++    }
++    std::string fill = base::UTF16ToUTF8(match.fill_into_edit);
++    items.emplace_back(std::move(label), std::move(fill));
++  }
++  titlebar_->SetTitlebarSuggestions(items);
++}
+--- /dev/null
++++ b/chrome/browser/ui/views/frame/keiland_titlebar_controller.h
+@@ -0,0 +1,97 @@
++// Copyright 2026 The Chromium Authors and zedBSD Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++// Bridges BrowserView state and commands to Ozone's KeilandTitlebarExtension.
++
++#ifndef CHROME_BROWSER_UI_VIEWS_FRAME_KEILAND_TITLEBAR_CONTROLLER_H_
++#define CHROME_BROWSER_UI_VIEWS_FRAME_KEILAND_TITLEBAR_CONTROLLER_H_
++
++#include <memory>
++#include <optional>
++#include <string>
++
++#include "base/memory/raw_ptr.h"
++#include "chrome/browser/command_observer.h"
++#include "components/omnibox/browser/autocomplete_controller.h"
++#include "content/public/browser/web_contents_observer.h"
++#include "ui/platform_window/extensions/keiland_titlebar_extension.h"
++
++class ActionAppMenu;
++class AppMenu;
++class AppMenuModel;
++class BrowserView;
++class BrowserWindowInterface;
++
++namespace ui {
++class PlatformWindow;
++}
++
++class KeilandTitlebarController : public ui::KeilandTitlebarDelegate,
++                                  public CommandObserver,
++                                  public content::WebContentsObserver,
++                                  public AutocompleteController::Observer {
++ public:
++  // Starts the titlebar of a normal browser window; nullptr when it cannot be
++  // used (no extension, the compositor refused it, or the switch).
++  static std::unique_ptr<KeilandTitlebarController> MaybeCreate(
++      BrowserView* browser_view,
++      ui::PlatformWindow* platform_window);
++
++  KeilandTitlebarController(const KeilandTitlebarController&) = delete;
++  KeilandTitlebarController& operator=(const KeilandTitlebarController&) =
++      delete;
++
++  ~KeilandTitlebarController() override;
++
++  // From BrowserView:
++  void OnToolbarStateChanged();
++  bool FocusLocation();
++  bool ShowAppMenu();
++  bool HidesToolbar() const;
++  void OnBrowserViewDestroying();
++
++  // ui::KeilandTitlebarDelegate:
++  void OnTitlebarCommand(ui::KeilandTitlebarCommand command) override;
++  void OnTitlebarLocationChanged(const std::string& text) override;
++  void OnTitlebarLocationDone(const std::string& text,
++                              ui::KeilandTitlebarEditEnd end) override;
++  void OnTitlebarGone() override;
++
++  // CommandObserver:
++  void EnabledStateChangedForCommand(int id, bool enabled) override;
++
++  // content::WebContentsObserver:
++  void LoadProgressChanged(double progress) override;
++  void DidFinishNavigation(
++      content::NavigationHandle* navigation_handle) override;
++
++  // AutocompleteController::Observer:
++  void OnResultChanged(AutocompleteController* controller,
++                       bool default_match_changed) override;
++
++ private:
++  KeilandTitlebarController(BrowserView* browser_view,
++                            ui::KeilandTitlebarExtension* titlebar);
++
++  void DetachObservers();
++  ui::KeilandTitlebarState BuildState();
++  bool Push();
++
++  raw_ptr<BrowserView> browser_view_ = nullptr;
++  raw_ptr<BrowserWindowInterface> browser_ = nullptr;
++  raw_ptr<ui::KeilandTitlebarExtension> titlebar_ = nullptr;
++
++  bool observers_detached_ = false;
++  double load_progress_ = 0.0;
++  std::optional<ui::KeilandTitlebarState> last_state_;
++  std::string full_location_;
++  std::string sent_location_;
++
++  std::unique_ptr<AutocompleteController> autocomplete_;
++  std::unique_ptr<ActionAppMenu> action_menu_;
++  std::unique_ptr<AppMenuModel> menu_model_;
++  std::unique_ptr<AppMenu> menu_;
++};
++
++#endif  // CHROME_BROWSER_UI_VIEWS_FRAME_KEILAND_TITLEBAR_CONTROLLER_H_
 --- a/chrome/browser/ui/views/hats/BUILD.gn
 +++ b/chrome/browser/ui/views/hats/BUILD.gn
 @@ -2,7 +2,7 @@

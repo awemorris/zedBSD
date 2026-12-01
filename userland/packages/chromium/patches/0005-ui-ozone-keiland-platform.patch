@@ -53,7 +53,7 @@
  GLOzone* HeadlessSurfaceFactory::GetGLOzone(
 --- /dev/null
 +++ b/ui/ozone/platform/keiland/BUILD.gn
-@@ -0,0 +1,67 @@
+@@ -0,0 +1,69 @@
 +# Copyright 2026 The Chromium Authors and zedBSD Authors
 +# Use of this source code is governed by a BSD-style license that can be
 +# found in the LICENSE file.
@@ -77,6 +77,8 @@
 +    "keiland_screen.h",
 +    "keiland_surface_factory.cc",
 +    "keiland_surface_factory.h",
++    "keiland_titlebar.cc",
++    "keiland_titlebar.h",
 +    "keiland_window.cc",
 +    "keiland_window.h",
 +    "keiland_window_manager.cc",
@@ -1051,13 +1053,478 @@
 +
 +#endif  // UI_OZONE_PLATFORM_KEILAND_KEILAND_SURFACE_FACTORY_H_
 --- /dev/null
++++ b/ui/ozone/platform/keiland/keiland_titlebar.cc
+@@ -0,0 +1,363 @@
++// Copyright 2026 The Chromium Authors and zedBSD Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "ui/ozone/platform/keiland/keiland_titlebar.h"
++
++#include <keiland/keiland_titlebar.h>
++
++#include <algorithm>
++#include <cerrno>
++
++#include "base/logging.h"
++#include "base/strings/string_util.h"
++#include "ui/ozone/platform/keiland/keiland_window.h"
++#include "ui/platform_window/platform_window.h"
++
++namespace ui {
++
++namespace {
++
++constexpr uint32_t kControlBack = 1;
++constexpr uint32_t kControlForward = 2;
++constexpr uint32_t kControlReload = 3;
++constexpr uint32_t kControlLocation = 4;
++constexpr uint32_t kControlSecurity = 5;
++constexpr uint32_t kControlMenu = 6;
++
++std::string CutText(const std::string& text) {
++  std::string out;
++  base::TruncateUTF8ToByteSize(text, kKeilandTitlebarTextMax, &out);
++  return out;
++}
++
++unsigned BoxValue(int progress) {
++  unsigned value = KL_BREADCRUMB_BOXED;
++  if (progress >= 0) {
++    unsigned clamped = static_cast<unsigned>(std::min(progress, 1000));
++    value |= KL_BREADCRUMB_PROGRESS(clamped);
++  }
++  return value;
++}
++
++void LogOnceError(const char* op, int rc) {
++  static bool logged = false;
++  if (!logged) {
++    logged = true;
++    LOG(ERROR) << "KeilandTitlebar " << op << " failed: rc=" << rc
++               << " errno=" << errno;
++  }
++}
++
++}  // namespace
++
++// static
++std::unique_ptr<KeilandTitlebar> KeilandTitlebar::Create(
++    PlatformWindow* window,
++    wl_display* display,
++    xdg_toplevel* toplevel,
++    base::RepeatingClosure flush) {
++  static constexpr kl_titlebar_listener kListener = {
++      &KeilandTitlebar::OnControlActivated,
++      &KeilandTitlebar::OnTextChanged,
++      &KeilandTitlebar::OnTextDone,
++      nullptr,
++      nullptr,
++      nullptr,
++      nullptr,
++      nullptr,
++  };
++
++  auto titlebar =
++      std::unique_ptr<KeilandTitlebar>(new KeilandTitlebar(window, flush));
++  kl_titlebar* handle =
++      kl_titlebar_create(display, toplevel, &kListener, titlebar.get());
++  if (!handle) {
++    VLOG(1) << "kl_titlebar_create returned null, errno=" << errno;
++    return nullptr;
++  }
++  titlebar->titlebar_ = handle;
++  SetKeilandTitlebarExtension(window, titlebar.get());
++  return titlebar;
++}
++
++KeilandTitlebar::KeilandTitlebar(PlatformWindow* window,
++                                 base::RepeatingClosure flush)
++    : window_(window), flush_(std::move(flush)) {}
++
++KeilandTitlebar::~KeilandTitlebar() {
++  if (delegate_) {
++    KeilandTitlebarDelegate* d = delegate_.ExtractAsDangling();
++    d->OnTitlebarGone();
++  }
++  SetKeilandTitlebarExtension(window_, nullptr);
++  if (titlebar_) {
++    kl_titlebar_destroy(titlebar_.ExtractAsDangling());
++  }
++}
++
++void KeilandTitlebar::SetTitlebarDelegate(KeilandTitlebarDelegate* delegate) {
++  delegate_ = delegate;
++}
++
++void KeilandTitlebar::DeliverEvents(base::WeakPtr<KeilandWindow> alive) {
++  if (pending_.empty()) {
++    return;
++  }
++  std::vector<Event> events;
++  events.swap(pending_);
++  for (const auto& ev : events) {
++    if (!alive || !delegate_) {
++      return;
++    }
++    switch (ev.kind) {
++      case Event::Kind::kCommand:
++        delegate_->OnTitlebarCommand(ev.command);
++        break;
++      case Event::Kind::kChanged:
++        delegate_->OnTitlebarLocationChanged(ev.text);
++        break;
++      case Event::Kind::kDone:
++        delegate_->OnTitlebarLocationDone(ev.text, ev.end);
++        break;
++    }
++  }
++}
++
++bool KeilandTitlebar::SetTitlebarState(const KeilandTitlebarState& state) {
++  if (refused_ || !titlebar_) {
++    return false;
++  }
++
++  KeilandTitlebarState clipped = state;
++  clipped.location = CutText(state.location);
++  clipped.placeholder = CutText(state.placeholder);
++  clipped.security_label = CutText(state.security_label);
++  clipped.menu_label = CutText(state.menu_label);
++
++  if (shown_.has_value() && *shown_ == clipped) {
++    return true;
++  }
++
++  const bool first = !shown_.has_value();
++  const bool had_sec = !first && !shown_->security_label.empty();
++  const bool had_menu = !first && !shown_->menu_label.empty();
++  const bool want_sec = !clipped.security_label.empty();
++  const bool want_menu = !clipped.menu_label.empty();
++
++  int rc = kl_titlebar_begin(titlebar_);
++  if (rc != 0) {
++    LogOnceError("begin", rc);
++    refused_ = true;
++    return false;
++  }
++
++  if (first) {
++    rc |= kl_titlebar_set_mode(titlebar_, KL_TITLEBAR_CONTROLS);
++    rc |= kl_titlebar_add_control(titlebar_, kControlBack, KL_CONTROL_BACK,
++                                  KL_PRIORITY_PRIMARY, 0, "Back");
++    rc |= kl_titlebar_add_control(titlebar_, kControlForward,
++                                  KL_CONTROL_FORWARD, KL_PRIORITY_PRIMARY, 0,
++                                  "Forward");
++    rc |= kl_titlebar_add_control(titlebar_, kControlReload, KL_CONTROL_RELOAD,
++                                  KL_PRIORITY_NORMAL, 0, "Reload");
++    rc |= kl_titlebar_add_control(titlebar_, kControlLocation,
++                                  KL_CONTROL_BREADCRUMB, KL_PRIORITY_NORMAL, 0,
++                                  "Location");
++  }
++
++  if (had_sec != want_sec || had_menu != want_menu) {
++    if (had_menu) {
++      rc |= kl_titlebar_remove_control(titlebar_, kControlMenu);
++    }
++    if (had_sec) {
++      rc |= kl_titlebar_remove_control(titlebar_, kControlSecurity);
++    }
++    if (want_sec) {
++      rc |= kl_titlebar_add_control(titlebar_, kControlSecurity,
++                                    KL_CONTROL_GENERIC, KL_PRIORITY_SECONDARY,
++                                    0, clipped.security_label.c_str());
++    }
++    if (want_menu) {
++      rc |= kl_titlebar_add_control(titlebar_, kControlMenu, KL_CONTROL_GENERIC,
++                                    KL_PRIORITY_PRIMARY, 0,
++                                    clipped.menu_label.c_str());
++    }
++  } else {
++    if (want_sec && shown_->security_label != clipped.security_label) {
++      rc |= kl_titlebar_set_control_label(titlebar_, kControlSecurity,
++                                          clipped.security_label.c_str());
++    }
++    if (want_menu && shown_->menu_label != clipped.menu_label) {
++      rc |= kl_titlebar_set_control_label(titlebar_, kControlMenu,
++                                          clipped.menu_label.c_str());
++    }
++  }
++
++  if (first || shown_->can_go_back != clipped.can_go_back) {
++    rc |= kl_titlebar_set_control_state(titlebar_, kControlBack,
++                                        clipped.can_go_back ? 1 : 0, 0);
++  }
++  if (first || shown_->can_go_forward != clipped.can_go_forward) {
++    rc |= kl_titlebar_set_control_state(titlebar_, kControlForward,
++                                        clipped.can_go_forward ? 1 : 0, 0);
++  }
++  if (first || shown_->can_reload != clipped.can_reload) {
++    rc |= kl_titlebar_set_control_state(titlebar_, kControlReload,
++                                        clipped.can_reload ? 1 : 0, 0);
++  }
++  if (first || shown_->location != clipped.location ||
++      shown_->placeholder != clipped.placeholder) {
++    rc |= kl_titlebar_set_control_text(titlebar_, kControlLocation,
++                                       clipped.location.c_str(),
++                                       clipped.placeholder.c_str());
++  }
++  if (first || shown_->progress != clipped.progress) {
++    rc |= kl_titlebar_set_control_value(titlebar_, kControlLocation,
++                                        BoxValue(clipped.progress));
++  }
++
++  rc |= kl_titlebar_commit(titlebar_);
++  if (rc != 0) {
++    LogOnceError("commit", rc);
++    refused_ = true;
++    return false;
++  }
++
++  shown_ = std::move(clipped);
++  flush_.Run();
++  return true;
++}
++
++void KeilandTitlebar::FocusTitlebarLocation() {
++  if (!shown_.has_value() || refused_ || !titlebar_) {
++    return;
++  }
++  int rc =
++      kl_titlebar_focus_control(titlebar_, kControlLocation, KL_FOCUS_FIELD);
++  if (rc != 0) {
++    LogOnceError("focus_control", rc);
++    return;
++  }
++  flush_.Run();
++}
++
++void KeilandTitlebar::SetTitlebarSuggestions(
++    const std::vector<std::pair<std::string, std::string>>& items) {
++  if (!shown_.has_value() || refused_ || !titlebar_) {
++    return;
++  }
++  const size_t count = std::min(items.size(), size_t{KL_TITLEBAR_SUGGESTIONS_MAX});
++  std::vector<std::string> owned_labels;
++  std::vector<std::string> owned_texts;
++  owned_labels.reserve(count);
++  owned_texts.reserve(count);
++  std::vector<const char*> labels;
++  std::vector<const char*> texts;
++  labels.reserve(count);
++  texts.reserve(count);
++  for (size_t i = 0; i < count; ++i) {
++    owned_labels.push_back(CutText(items[i].first));
++    owned_texts.push_back(CutText(items[i].second));
++    labels.push_back(owned_labels.back().c_str());
++    texts.push_back(owned_texts.back().c_str());
++  }
++  int rc = kl_titlebar_set_suggestions(
++      titlebar_, kControlLocation, count ? labels.data() : nullptr,
++      count ? texts.data() : nullptr, count);
++  if (rc != 0) {
++    LogOnceError("set_suggestions", rc);
++    return;
++  }
++  flush_.Run();
++}
++
++void KeilandTitlebar::ClearTitlebar() {
++  if (!shown_.has_value() || !titlebar_) {
++    return;
++  }
++  int rc = kl_titlebar_begin(titlebar_);
++  rc |= kl_titlebar_set_mode(titlebar_, KL_TITLEBAR_MENU);
++  rc |= kl_titlebar_commit(titlebar_);
++  if (rc != 0) {
++    LogOnceError("clear", rc);
++  }
++  shown_.reset();
++  flush_.Run();
++}
++
++// static
++void KeilandTitlebar::OnControlActivated(void* data,
++                                         kl_titlebar* titlebar,
++                                         uint32_t id,
++                                         uint32_t detail,
++                                         wl_seat* seat,
++                                         uint32_t serial) {
++  auto* self = static_cast<KeilandTitlebar*>(data);
++  Event ev;
++  ev.kind = Event::Kind::kCommand;
++  switch (id) {
++    case kControlBack:
++      ev.command = KeilandTitlebarCommand::kBack;
++      break;
++    case kControlForward:
++      ev.command = KeilandTitlebarCommand::kForward;
++      break;
++    case kControlReload:
++      ev.command = KeilandTitlebarCommand::kReload;
++      break;
++    case kControlSecurity:
++      ev.command = KeilandTitlebarCommand::kSecurity;
++      break;
++    case kControlMenu:
++      ev.command = KeilandTitlebarCommand::kMenu;
++      break;
++    default:
++      return;
++  }
++  self->pending_.push_back(std::move(ev));
++}
++
++// static
++void KeilandTitlebar::OnTextChanged(void* data,
++                                    kl_titlebar* titlebar,
++                                    uint32_t id,
++                                    const char* text) {
++  if (id != kControlLocation) {
++    return;
++  }
++  auto* self = static_cast<KeilandTitlebar*>(data);
++  Event ev;
++  ev.kind = Event::Kind::kChanged;
++  ev.text = text ? text : "";
++  self->pending_.push_back(std::move(ev));
++}
++
++// static
++void KeilandTitlebar::OnTextDone(void* data,
++                                 kl_titlebar* titlebar,
++                                 uint32_t id,
++                                 const char* text,
++                                 unsigned how) {
++  if (id != kControlLocation) {
++    return;
++  }
++  auto* self = static_cast<KeilandTitlebar*>(data);
++  Event ev;
++  ev.kind = Event::Kind::kDone;
++  ev.text = text ? text : "";
++  switch (how) {
++    case KL_TEXT_CANCELLED:
++      ev.end = KeilandTitlebarEditEnd::kCancelled;
++      break;
++    case KL_TEXT_LEFT:
++      ev.end = KeilandTitlebarEditEnd::kLeft;
++      break;
++    default:
++      ev.end = KeilandTitlebarEditEnd::kSubmitted;
++      break;
++  }
++  self->pending_.push_back(std::move(ev));
++}
++
++}  // namespace ui
+--- /dev/null
++++ b/ui/ozone/platform/keiland/keiland_titlebar.h
+@@ -0,0 +1,95 @@
++// Copyright 2026 The Chromium Authors and zedBSD Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++// Ozone-side implementation of KeilandTitlebarExtension backed by libkeiland's
++// kl_titlebar protocol.
++
++#ifndef UI_OZONE_PLATFORM_KEILAND_KEILAND_TITLEBAR_H_
++#define UI_OZONE_PLATFORM_KEILAND_KEILAND_TITLEBAR_H_
++
++#include <cstdint>
++#include <memory>
++#include <optional>
++#include <string>
++#include <utility>
++#include <vector>
++
++#include "base/functional/callback.h"
++#include "base/memory/raw_ptr.h"
++#include "base/memory/weak_ptr.h"
++#include "ui/platform_window/extensions/keiland_titlebar_extension.h"
++
++struct kl_titlebar;
++struct wl_display;
++struct wl_seat;
++struct xdg_toplevel;
++
++namespace ui {
++
++class KeilandWindow;
++class PlatformWindow;
++
++class KeilandTitlebar : public KeilandTitlebarExtension {
++ public:
++  static std::unique_ptr<KeilandTitlebar> Create(
++      PlatformWindow* window,
++      wl_display* display,
++      xdg_toplevel* toplevel,
++      base::RepeatingClosure flush);
++
++  KeilandTitlebar(const KeilandTitlebar&) = delete;
++  KeilandTitlebar& operator=(const KeilandTitlebar&) = delete;
++
++  ~KeilandTitlebar() override;
++
++  // Delivers queued compositor events to `delegate_` after `kl_window_dispatch`.
++  void DeliverEvents(base::WeakPtr<KeilandWindow> alive);
++
++  // KeilandTitlebarExtension:
++  void SetTitlebarDelegate(KeilandTitlebarDelegate* delegate) override;
++  bool SetTitlebarState(const KeilandTitlebarState& state) override;
++  void FocusTitlebarLocation() override;
++  void SetTitlebarSuggestions(
++      const std::vector<std::pair<std::string, std::string>>& items) override;
++  void ClearTitlebar() override;
++
++ private:
++  struct Event {
++    enum class Kind { kCommand, kChanged, kDone };
++    Kind kind;
++    KeilandTitlebarCommand command = KeilandTitlebarCommand::kBack;
++    KeilandTitlebarEditEnd end = KeilandTitlebarEditEnd::kSubmitted;
++    std::string text;
++  };
++
++  KeilandTitlebar(PlatformWindow* window, base::RepeatingClosure flush);
++
++  static void OnControlActivated(void* data,
++                                 kl_titlebar* titlebar,
++                                 uint32_t id,
++                                 uint32_t detail,
++                                 wl_seat* seat,
++                                 uint32_t serial);
++  static void OnTextChanged(void* data,
++                            kl_titlebar* titlebar,
++                            uint32_t id,
++                            const char* text);
++  static void OnTextDone(void* data,
++                         kl_titlebar* titlebar,
++                         uint32_t id,
++                         const char* text,
++                         unsigned how);
++
++  raw_ptr<kl_titlebar> titlebar_ = nullptr;
++  raw_ptr<PlatformWindow> window_;
++  raw_ptr<KeilandTitlebarDelegate> delegate_ = nullptr;
++  base::RepeatingClosure flush_;
++  std::vector<Event> pending_;
++  std::optional<KeilandTitlebarState> shown_;
++  bool refused_ = false;
++};
++
++}  // namespace ui
++
++#endif  // UI_OZONE_PLATFORM_KEILAND_KEILAND_TITLEBAR_H_
+--- /dev/null
 +++ b/ui/ozone/platform/keiland/keiland_window.cc
-@@ -0,0 +1,1048 @@
+@@ -0,0 +1,1068 @@
 +// Copyright 2026 The Chromium Authors and zedBSD Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
 +
 +#include "ui/ozone/platform/keiland/keiland_window.h"
++#include "ui/ozone/platform/keiland/keiland_titlebar.h"
 +
 +#include <fcntl.h>
 +#include <keiland/keiland_key.h>
@@ -1281,6 +1748,7 @@
 +    return;
 +  }
 +
++  titlebar_.reset();
 +  if (reader_) {
 +    reader_->StopReading();
 +    reader_.reset();
@@ -1490,6 +1958,10 @@
 +
 +bool KeilandWindow::Initialize() {
 +  BindWaylandGlobals();
++  titlebar_ = KeilandTitlebar::Create(
++      this, display_, kl_window_toplevel(window_),
++      base::BindRepeating(&KeilandWindow::Flush,
++                          weak_ptr_factory_.GetWeakPtr()));
 +  widget_ = manager_->AddWindow(this, display_, kl_window_surface(window_));
 +
 +  reader_ = std::make_unique<KeilandEventReader>(
@@ -1702,6 +2174,13 @@
 +  if (!DeliverQueued()) {
 +    return;
 +  }
++  if (titlebar_) {
++    base::WeakPtr<KeilandWindow> alive = weak_ptr_factory_.GetWeakPtr();
++    titlebar_->DeliverEvents(alive);
++    if (!alive) {
++      return;
++    }
++  }
 +  const int wait_ms = kl_window_repeat_wait(window_, kl_clock_us());
 +  if (wait_ms < 0) {
 +    repeat_timer_.Stop();
@@ -1719,6 +2198,13 @@
 +  kl_window_repeat(window_, kl_clock_us());
 +  if (!DeliverQueued()) {
 +    return;
++  }
++  if (titlebar_) {
++    base::WeakPtr<KeilandWindow> alive = weak_ptr_factory_.GetWeakPtr();
++    titlebar_->DeliverEvents(alive);
++    if (!alive) {
++      return;
++    }
 +  }
 +  ScheduleRepeat();
 +  Flush();
@@ -2103,7 +2589,7 @@
 +}  // namespace ui
 --- /dev/null
 +++ b/ui/ozone/platform/keiland/keiland_window.h
-@@ -0,0 +1,195 @@
+@@ -0,0 +1,197 @@
 +// Copyright 2026 The Chromium Authors and zedBSD Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -2142,6 +2628,7 @@
 +namespace ui {
 +
 +class KeilandEventReader;
++class KeilandTitlebar;
 +class KeilandWindowManager;
 +struct KeilandWaylandCallbacks;
 +struct PlatformWindowInitProperties;
@@ -2293,6 +2780,7 @@
 +  gfx::PointF pointer_;
 +  int button_flags_ = 0;
 +
++  std::unique_ptr<KeilandTitlebar> titlebar_;
 +  base::WeakPtrFactory<KeilandWindow> weak_ptr_factory_{this};
 +};
 +

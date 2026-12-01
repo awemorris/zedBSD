@@ -560,6 +560,153 @@
      sources += [
        "extensions/system_modal_extension.cc",
        "extensions/system_modal_extension.h",
+@@ -58,6 +58,13 @@
+     ]
+     deps += [ "//ui/base/dragdrop/mojom:mojom_headers" ]
+   }
++
++  if (is_zedbsd) {
++    sources += [
++      "extensions/keiland_titlebar_extension.cc",
++      "extensions/keiland_titlebar_extension.h",
++    ]
++  }
+ }
+ 
+ group("platform_impls") {
+--- /dev/null
++++ b/ui/platform_window/extensions/keiland_titlebar_extension.cc
+@@ -0,0 +1,40 @@
++// Copyright 2026 The Chromium Authors and zedBSD Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "ui/platform_window/extensions/keiland_titlebar_extension.h"
++
++#include "ui/base/class_property.h"
++#include "ui/platform_window/platform_window.h"
++
++DEFINE_UI_CLASS_PROPERTY_TYPE(ui::KeilandTitlebarExtension*)
++
++namespace ui {
++
++DEFINE_UI_CLASS_PROPERTY_KEY(KeilandTitlebarExtension*,
++                             kKeilandTitlebarExtensionKey,
++                             nullptr)
++
++KeilandTitlebarState::KeilandTitlebarState() = default;
++KeilandTitlebarState::KeilandTitlebarState(const KeilandTitlebarState&) =
++    default;
++KeilandTitlebarState& KeilandTitlebarState::operator=(
++    const KeilandTitlebarState&) = default;
++KeilandTitlebarState::~KeilandTitlebarState() = default;
++bool KeilandTitlebarState::operator==(const KeilandTitlebarState&) const =
++    default;
++
++KeilandTitlebarExtension::~KeilandTitlebarExtension() = default;
++
++void KeilandTitlebarExtension::SetKeilandTitlebarExtension(
++    PlatformWindow* window,
++    KeilandTitlebarExtension* extension) {
++  window->SetProperty(kKeilandTitlebarExtensionKey, extension);
++}
++
++KeilandTitlebarExtension* GetKeilandTitlebarExtension(
++    const PlatformWindow& window) {
++  return window.GetProperty(kKeilandTitlebarExtensionKey);
++}
++
++}  // namespace ui
+--- /dev/null
++++ b/ui/platform_window/extensions/keiland_titlebar_extension.h
+@@ -0,0 +1,87 @@
++// Copyright 2026 The Chromium Authors and zedBSD Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++// Platform window extension for moving browser navigation controls and the
++// address bar into the Keiland compositor's titlebar.
++
++#ifndef UI_PLATFORM_WINDOW_EXTENSIONS_KEILAND_TITLEBAR_EXTENSION_H_
++#define UI_PLATFORM_WINDOW_EXTENSIONS_KEILAND_TITLEBAR_EXTENSION_H_
++
++#include <cstddef>
++#include <string>
++#include <utility>
++#include <vector>
++
++#include "base/component_export.h"
++
++namespace ui {
++
++class PlatformWindow;
++
++// What a browser window shows in the Keiland desktop's titlebar.
++struct COMPONENT_EXPORT(PLATFORM_WINDOW) KeilandTitlebarState {
++  KeilandTitlebarState();
++  KeilandTitlebarState(const KeilandTitlebarState&);
++  KeilandTitlebarState& operator=(const KeilandTitlebarState&);
++  ~KeilandTitlebarState();
++  bool operator==(const KeilandTitlebarState&) const;
++
++  bool can_go_back = false;
++  bool can_go_forward = false;
++  bool can_reload = true;
++  int progress = -1;            // thousandths of the load done, -1: none
++  std::string location;         // UTF-8, at most kKeilandTitlebarTextMax bytes
++  std::string placeholder;      // UTF-8, the same bound
++  std::string security_label;   // empty: no security control
++  std::string menu_label;       // empty: no menu control
++};
++
++// The longest text the titlebar takes, in bytes.
++inline constexpr size_t kKeilandTitlebarTextMax = 1023;
++
++enum class KeilandTitlebarCommand { kBack, kForward, kReload, kSecurity, kMenu };
++enum class KeilandTitlebarEditEnd { kSubmitted, kCancelled, kLeft };
++
++class KeilandTitlebarDelegate {
++ public:
++  virtual void OnTitlebarCommand(KeilandTitlebarCommand command) = 0;
++  virtual void OnTitlebarLocationChanged(const std::string& text) = 0;
++  virtual void OnTitlebarLocationDone(const std::string& text,
++                                      KeilandTitlebarEditEnd end) = 0;
++  // The window and its titlebar are going; nothing may be called after.
++  virtual void OnTitlebarGone() = 0;
++
++ protected:
++  virtual ~KeilandTitlebarDelegate() = default;
++};
++
++class COMPONENT_EXPORT(PLATFORM_WINDOW) KeilandTitlebarExtension {
++ public:
++  virtual void SetTitlebarDelegate(KeilandTitlebarDelegate* delegate) = 0;
++  // Shows `state`; the first call puts the controls in the titlebar.
++  // Returns false when the compositor refuses them (the caller then keeps
++  // its own toolbar).
++  virtual bool SetTitlebarState(const KeilandTitlebarState& state) = 0;
++  // Gives the keyboard to the location, its text selected.
++  virtual void FocusTitlebarLocation() = 0;
++  // Suggestions under the location while it is edited: pairs of a label
++  // and the text it puts in the field; empty takes them away.
++  virtual void SetTitlebarSuggestions(
++      const std::vector<std::pair<std::string, std::string>>& items) = 0;
++  // Takes the controls away (the titlebar shows the title alone again).
++  virtual void ClearTitlebar() = 0;
++
++ protected:
++  virtual ~KeilandTitlebarExtension();
++  static void SetKeilandTitlebarExtension(PlatformWindow* window,
++                                          KeilandTitlebarExtension* extension);
++};
++
++COMPONENT_EXPORT(PLATFORM_WINDOW)
++KeilandTitlebarExtension* GetKeilandTitlebarExtension(
++    const PlatformWindow& window);
++
++}  // namespace ui
++
++#endif  // UI_PLATFORM_WINDOW_EXTENSIONS_KEILAND_TITLEBAR_EXTENSION_H_
 --- a/ui/platform_window/platform_window_delegate.cc
 +++ b/ui/platform_window/platform_window_delegate.cc
 @@ -58,7 +58,7 @@
