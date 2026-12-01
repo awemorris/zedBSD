@@ -1421,6 +1421,44 @@ kwl_output_use_internal(
 }
 
 /*
+ * Remaps the per-display failure bitmasks (limited, move_failed) from the
+ * previous enumeration's indices onto the new list's indices, matching by
+ * handle or display name so marks stay on the same display when others vanish.
+ */
+static void
+output_list_remap_marks(
+	struct kwl_compose *compose,
+	const struct kwl_display_list *list)
+{
+	uint32_t new_limited;
+	uint32_t new_move_failed;
+	unsigned index;
+	unsigned old;
+	int same_handle;
+	int same_name;
+
+	new_limited = 0U;
+	new_move_failed = 0U;
+	for (index = 0U; index < list->count; index++) {
+		for (old = 0U; old < compose->display_count; old++) {
+			same_handle = (list->displays[index] != VK_NULL_HANDLE &&
+				       compose->displays[old] == list->displays[index]);
+			same_name = (list->names[index][0] != '\0' &&
+				     strcmp(compose->display_names[old], list->names[index]) == 0);
+			if (!same_handle && !same_name)
+				continue;
+			if ((compose->limited & ((uint32_t)1U << old)) != 0U)
+				new_limited |= (uint32_t)1U << index;
+			if ((compose->move_failed & ((uint32_t)1U << old)) != 0U)
+				new_move_failed |= (uint32_t)1U << index;
+			break;
+		}
+	}
+	compose->limited = new_limited;
+	compose->move_failed = new_move_failed;
+}
+
+/*
  * Takes in the displays read (kwl_display_list_read) and logs them; an
  * unreadable list keeps the one read before.  Returns the read's result.
  */
@@ -1441,7 +1479,8 @@ output_list_apply(
 		return list->result;
 	}
 
-	/* Each one's handle and name. */
+	/* Remap per-display marks before replacing the list, then store each handle and name. */
+	output_list_remap_marks(compose, list);
 	compose->display_count = list->count;
 	for (index = 0U; index < list->count; index++) {
 		compose->displays[index] = list->displays[index];
