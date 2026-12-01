@@ -47,7 +47,7 @@ const struct se_page se_pages[SE_PAGES] = {
 	{ SE_PAGE_REMOTE_DESKTOP, SE_GROUP_DEVICES, SE_GLYPH_MONITOR, "Remote Desktop", "Connect to this computer over RDP.", "remote-desktop", "remote desktop rdp rdpd screen sharing ntlm", 1, se_remote_desktop_draw, se_remote_desktop_press, se_remote_desktop_key, NULL },
 	{ SE_PAGE_USERS, SE_GROUP_SYSTEM, SE_GLYPH_PEOPLE, "Users", "Accounts on this computer.", "users", "users accounts people login password", 1, se_users_draw, se_users_press, se_users_key, NULL },
 	{ SE_PAGE_SECURITY_KEYS, SE_GROUP_SYSTEM, SE_GLYPH_LOCK, "Security Keys", "The PIN and the security keys you sign in with.", "security-keys", "security keys key fido2 yubikey passkey pin software sign in login unlock", 1, se_keys_draw, se_keys_press, NULL, NULL },
-	{ SE_PAGE_UPDATES, SE_GROUP_SYSTEM, SE_GLYPH_REFRESH, "Updates", "Keep {1} up to date.", "updates", "updates upgrade version software", 0, se_soon_draw, NULL, NULL, NULL },
+	{ SE_PAGE_UPDATES, SE_GROUP_SYSTEM, SE_GLYPH_REFRESH, "Updates", "Keep {1} up to date.", "updates", "updates upgrade version software", 1, se_updates_draw, se_updates_press, NULL, NULL },
 	{ SE_PAGE_ABOUT, SE_GROUP_SYSTEM, SE_GLYPH_INFO, "About", "This computer and the version of {1}.", "about", "about version system computer " ZEDBSD_OS_ID " hardware welcome", 1, se_about_draw, se_about_press, NULL, NULL }
 };
 

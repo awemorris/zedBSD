@@ -135,6 +135,8 @@ se_window_dispatch(
 			window_event(window, &event.input);
 		if (event.kind == KL_APP_INSTANCE)
 			window->handed_over = 1;
+		if (event.kind == KL_APP_PROCESS && window->process_event != NULL)
+			window->process_event(window->process_user, event.process, event.ready);
 	}
 
 	/* Succeeded: the events so far have run. */

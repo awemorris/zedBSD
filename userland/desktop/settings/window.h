@@ -87,6 +87,10 @@ struct se_window {
 	 * the main loop last took them (the application's KL_APP_INSTANCE).
 	 */
 	int handed_over;
+
+	/* Process events forwarded from kl_app_take (KL_APP_PROCESS). */
+	void (*process_event)(void *user, struct kl_process *process, unsigned ready);
+	void *process_user;
 };
 
 /*

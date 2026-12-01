@@ -1321,6 +1321,31 @@ struct se_touch_scroll {
 };
 
 /*
+ * The Updates page's state (page-updates.c).
+ */
+#define SE_UPDATES_IDLE		0U
+#define SE_UPDATES_CHECKING	1U
+#define SE_UPDATES_UP_TO_DATE	2U
+#define SE_UPDATES_AVAILABLE	3U
+#define SE_UPDATES_UPGRADING	4U
+#define SE_UPDATES_DONE		5U
+#define SE_UPDATES_ERROR	6U
+
+struct se_updates {
+	int loaded;
+	unsigned state;
+	char current[64];
+	char available[64];
+	char status[256];
+	char error_line[256];
+	struct kl_process *proc;
+	unsigned proc_kind;
+	char line_buf[512];
+	size_t line_len;
+	int reboot_required;
+};
+
+/*
  * Settings in one window: the page shown and its history, the list's and
  * the page's scroll, what the last frame drew, and what the pointer is
  * doing.
@@ -1476,6 +1501,13 @@ struct se_app {
 
 	/* The Languages page's system language (ws158-p004). */
 	struct se_languages languages;
+
+	/* The desktop's application and window (for starting admin processes). */
+	struct kl_app *kl_app;
+	struct kl_window *kl_window;
+
+	/* The Updates page (page-updates.c). */
+	struct se_updates updates;
 
 	/*
 	 * The Welcome (welcome.c, ws164-p002): whether the window shows it, the
@@ -1813,5 +1845,11 @@ void se_machine_follow(struct se_app *app);
 int se_machine_result(struct se_app *app, uint32_t request, int error);
 void se_machine_poll(struct se_app *app, uint64_t now);
 int se_machine_wait(const struct se_app *app);
+
+/* The Updates page (page-updates.c). */
+int se_updates_draw(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width);
+void se_updates_press(struct se_app *app, int index);
+void se_updates_process_event(struct se_app *app, struct kl_process *process, unsigned ready);
+void se_updates_close(struct se_app *app);
 
 #endif

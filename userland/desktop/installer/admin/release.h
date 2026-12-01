@@ -63,6 +63,7 @@ struct release_config {
 	char api[RELEASE_URL_MAX];
 	char asset[RELEASE_NAME_MAX];
 	char ca_file[RELEASE_PATH_MAX];
+	int prereleases;
 };
 
 /* A release's asset: the release's tag and publication date, the asset's name, where to get it, its size and its SHA-256. */
@@ -73,6 +74,7 @@ struct release_asset {
 	char url[RELEASE_URL_MAX];
 	uint64_t size;
 	uint8_t sha256[32];
+	int prerelease;
 };
 
 void release_config_default(struct release_config *config);

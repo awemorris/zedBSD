@@ -689,6 +689,28 @@ efi_main(
 	console_ascii(&context, "A64 MARK 1=EBS 2=MAP 3=CR3 4=KERN\n");
 	console_ascii(&context, "A64 UEFI READY\n");
 
+	/* Records the booted kernel path in volatile UEFI variable ZedbsdBootKernel. */
+	if (system->RuntimeServices != 0 && system->RuntimeServices->SetVariable != 0) {
+		static const EFI_GUID zedbsd_boot_guid = {
+			0x7a656442U, 0x5344U, 0x4b65U,
+			{ 0x72U, 0x6eU, 0x65U, 0x6cU, 0x30U, 0x31U, 0x00U, 0x01U }
+		};
+		static CHAR16 var_name[] = {
+			'Z', 'e', 'd', 'b', 's', 'd', 'B', 'o', 'o', 't',
+			'K', 'e', 'r', 'n', 'e', 'l', 0
+		};
+		UINTN klen = 0U;
+
+		while (configuration.kernel_path[klen] != '\0')
+			klen++;
+		(void)system->RuntimeServices->SetVariable(
+		    var_name,
+		    &zedbsd_boot_guid,
+		    EFI_VARIABLE_BOOTSERVICE_ACCESS | EFI_VARIABLE_RUNTIME_ACCESS,
+		    klen,
+		    configuration.kernel_path);
+	}
+
 	/* Takes the final map and exits boot services, retrying when the map changed in between. */
 	for (attempt = 0; attempt < 3U; attempt++) {
 		/* Takes the map whose key ExitBootServices consumes. */
@@ -2478,10 +2500,31 @@ apply_boot_keys(
 	if (held == 0U)
 		return EFI_SUCCESS;
 
+	/* Alt replaces /boot/vmunix with /boot/vmunix.old when it fits. */
+	if ((held & ZBL_BOOT_OVERRIDE_ALT) != 0U) {
+		size_t klen = 0U;
+		while (configuration->kernel_path[klen] != '\0')
+			klen++;
+		if (klen + 4U < sizeof(configuration->kernel_path) &&
+		    (klen < 4U ||
+		     configuration->kernel_path[klen - 4U] != '.' ||
+		     configuration->kernel_path[klen - 3U] != 'o' ||
+		     configuration->kernel_path[klen - 2U] != 'l' ||
+		     configuration->kernel_path[klen - 1U] != 'd')) {
+			configuration->kernel_path[klen] = '.';
+			configuration->kernel_path[klen + 1U] = 'o';
+			configuration->kernel_path[klen + 2U] = 'l';
+			configuration->kernel_path[klen + 3U] = 'd';
+			configuration->kernel_path[klen + 4U] = '\0';
+		}
+	}
+
 	/*
 	 * Ctrl replaces kmsg= with kmsg=console and drops logo=; Shift
 	 * replaces login= with login=console.
 	 */
+	if ((held & (ZBL_BOOT_OVERRIDE_KMSG | ZBL_BOOT_OVERRIDE_LOGIN)) == 0U)
+		return EFI_SUCCESS;
 	rewritten = zbl_boot_override_apply(&configuration->parameter_record, held);
 	if (rewritten != 0) {
 		console_ascii(context, "A64 PARAMS OVERRIDE rejected\n");
@@ -2510,6 +2553,10 @@ notice_boot_keys(
 	/* Shift: the login is on the console. */
 	if ((held & ZBL_BOOT_OVERRIDE_LOGIN) != 0U)
 		console_ascii(context, "Boot: console login (Shift)\n");
+
+	/* Alt: the previous kernel is booted. */
+	if ((held & ZBL_BOOT_OVERRIDE_ALT) != 0U)
+		console_ascii(context, "Boot: previous kernel (Alt)\n");
 
 	/* The rewritten parameters, beside the A64 PARAMS line of zedbsd.cfg's. */
 	console_ascii(context, "A64 PARAMS OVERRIDE ");

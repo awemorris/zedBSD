@@ -78,6 +78,7 @@ struct release_collect {
 	struct release_asset *list;
 	unsigned capacity;
 	unsigned count;
+	int prereleases;
 };
 
 /* The release a choice looks for, and the asset it found. */
@@ -85,6 +86,7 @@ struct release_find {
 	const char *tag;
 	struct release_asset *asset;
 	int found;
+	int prereleases;
 };
 
 static int release_walk(const char *text, size_t length, const struct release_config *config, release_visit visit, void *context);
@@ -107,7 +109,7 @@ static int release_asset_item(struct release_json *json, struct release_item *it
 static int release_digest(const char *text, uint8_t digest[32]);
 static int release_hex(char character, unsigned *value);
 static int release_named(const char *name, int fits, const char *word);
-static int release_take(struct release_seen *seen, struct release_asset *asset);
+static int release_take(struct release_seen *seen, int allow_prerelease, struct release_asset *asset);
 
 /* Fills the settings with the defaults: the project's releases, the newest with the asset, no extra CA. */
 void
@@ -246,6 +248,7 @@ release_list(
 	collect.list = list;
 	collect.capacity = capacity;
 	collect.count = 0;
+	collect.prereleases = config->prereleases;
 	*count = 0;
 	error = release_walk(text, length, config, release_collect_one, &collect);
 	if (error != 0)
@@ -278,6 +281,7 @@ release_choose(
 	find.tag = tag;
 	find.asset = asset;
 	find.found = 0;
+	find.prereleases = config->prereleases;
 	error = release_walk(text, length, config, release_find_one, &find);
 	if (error != 0 && error != EEXIST)
 		return error;
@@ -381,7 +385,7 @@ release_collect_one(
 
 	/* A release that does not fit, or no room left, is passed over. */
 	collect = context;
-	error = release_take(seen, &asset);
+	error = release_take(seen, collect->prereleases, &asset);
 	if (error != 0)
 		return 0;
 	if (collect->count == collect->capacity)
@@ -410,7 +414,7 @@ release_find_one(
 		return 0;
 
 	/* The tag's release, when it fits. */
-	error = release_take(seen, find->asset);
+	error = release_take(seen, find->prereleases, find->asset);
 	if (error != 0)
 		return 0;
 	find->found = 1;
@@ -478,6 +482,14 @@ release_config_line(
 		if (error != 0 || length >= sizeof(config->ca_file))
 			return EINVAL;
 		(void)memcpy(config->ca_file, value, length + 1U);
+	} else if (strcmp(key, "prereleases") == 0) {
+		bit = 0x10U;
+		if (strcmp(value, "yes") == 0)
+			config->prereleases = 1;
+		else if (strcmp(value, "no") == 0)
+			config->prereleases = 0;
+		else
+			return EINVAL;
 	} else {
 		/* A key the settings do not know. */
 		return EINVAL;
@@ -1268,12 +1280,13 @@ release_named(
 static int
 release_take(
 	struct release_seen *seen,
+	int allow_prerelease,
 	struct release_asset *asset)
 {
 	int error;
 
-	/* A draft, a pre-release, a tag that is no word, or no such asset does not fit. */
-	if (seen->draft || seen->prerelease || !seen->found)
+	/* A draft, an unwanted pre-release, a tag that is no word, or no such asset does not fit. */
+	if (seen->draft || (seen->prerelease && !allow_prerelease) || !seen->found)
 		return ENOENT;
 	error = release_tag_valid(seen->tag);
 	if (error != 0)
@@ -1293,5 +1306,6 @@ release_take(
 	*asset = seen->asset;
 	(void)memcpy(asset->tag, seen->tag, sizeof(asset->tag));
 	(void)memcpy(asset->published, seen->published, sizeof(asset->published));
+	asset->prerelease = seen->prerelease;
 	return 0;
 }

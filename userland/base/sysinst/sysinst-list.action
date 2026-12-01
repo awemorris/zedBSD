@@ -1,0 +1,9 @@
+program /sbin/sysinst
+argv list-upgrade
+title Check for zedBSD updates
+title.ja zedBSD のアップデートを確認
+message Check available system updates from the release server.
+message.ja リリースサーバから利用可能なシステムアップデートを確認します。
+wheel consent
+others refuse
+streams output error

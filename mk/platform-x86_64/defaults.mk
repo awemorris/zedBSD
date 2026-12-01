@@ -273,6 +273,7 @@ CONFIG_USERLAND_PROGRAMS          += \
 	skk-dict \
 	klsudo \
 	installer \
+	sysinst \
 	libGL \
 	libbrowser \
 	libcrypto-compat \

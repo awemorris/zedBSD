@@ -186,6 +186,10 @@ zbl_uefi_boot_keys_from_state(
 	if ((shift_state & (EFI_LEFT_SHIFT_PRESSED | EFI_RIGHT_SHIFT_PRESSED)) != 0U)
 		bits |= ZBL_BOOT_OVERRIDE_LOGIN;
 
+	/* Either Alt key selects the previous kernel. */
+	if ((shift_state & (EFI_LEFT_ALT_PRESSED | EFI_RIGHT_ALT_PRESSED)) != 0U)
+		bits |= ZBL_BOOT_OVERRIDE_ALT;
+
 	/* Reports the boot keys of the event. */
 	return bits;
 }

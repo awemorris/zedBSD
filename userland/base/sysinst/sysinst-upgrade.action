@@ -1,0 +1,9 @@
+program /sbin/sysinst
+argv upgrade
+title Update zedBSD
+title.ja zedBSD をアップデート
+message sysinst will run as administrator to download and apply system updates.
+message.ja sysinst が管理者として動き、システムアップデートをダウンロードして適用します。
+wheel consent
+others refuse
+streams input output error

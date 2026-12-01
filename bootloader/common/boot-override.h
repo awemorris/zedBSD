@@ -19,6 +19,9 @@
 /* Shift was held: the login is on the console, not in a graphical session. */
 #define ZBL_BOOT_OVERRIDE_LOGIN	0x2U
 
+/* Alt was held: boot the previous kernel (/boot/vmunix.old). */
+#define ZBL_BOOT_OVERRIDE_ALT	0x4U
+
 #ifndef __ASSEMBLER__
 #include "../include/boot-parameter-handoff.h"
 

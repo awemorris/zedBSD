@@ -121,6 +121,15 @@ static struct se_titlebar_event main_titlebar_event;
 static uint32_t *main_pixels;
 static struct kl_canvas main_canvas;
 
+static void
+main_process_event(
+	void *user,
+	struct kl_process *process,
+	unsigned ready)
+{
+	se_updates_process_event((struct se_app *)user, process, ready);
+}
+
 /*
  * When the window's last new size was taken (se_clock's milliseconds) and
  * when its swapchain and canvas were made, kept from the resize until the
@@ -230,6 +239,10 @@ main(
 	/* The interface, and what About shows of the window: the graphics device and the screen (the machine's names come from the desktop, ws188-p002). */
 	main_app.now = se_clock();
 	main_app.scale = main_window.scale;
+	main_app.kl_app = main_window.app;
+	main_app.kl_window = main_window.kui;
+	main_window.process_event = main_process_event;
+	main_window.process_user = &main_app;
 	main_about_window();
 	se_ui_init(&main_app, &main_text, options.page);
 	se_fields_set_scale(main_window.scale);
@@ -286,6 +299,7 @@ main(
 	se_network_close(&main_app);
 	se_bluetooth_close(&main_app);
 	se_storage_close(&main_app);
+	se_updates_close(&main_app);
 	se_sound_close(&main_app);
 	se_system_close(&main_app);
 	se_look_close(&main_app);

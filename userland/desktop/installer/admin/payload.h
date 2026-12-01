@@ -60,6 +60,7 @@ struct payload_member {
 	char name[PAYLOAD_NAME_MAX];
 	uint64_t offset;
 	uint64_t bytes;
+	uint64_t mtime;
 };
 
 /* The members of the tarball, as one reading of its headers found them. */

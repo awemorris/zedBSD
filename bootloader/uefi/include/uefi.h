@@ -36,6 +36,12 @@
 #define EFI_LEFT_SHIFT_PRESSED 0x00000002U
 #define EFI_RIGHT_CONTROL_PRESSED 0x00000004U
 #define EFI_LEFT_CONTROL_PRESSED 0x00000008U
+#define EFI_RIGHT_ALT_PRESSED 0x00000010U
+#define EFI_LEFT_ALT_PRESSED 0x00000020U
+
+/* Variable attributes (UEFI Specification, SetVariable). */
+#define EFI_VARIABLE_BOOTSERVICE_ACCESS 0x00000002U
+#define EFI_VARIABLE_RUNTIME_ACCESS 0x00000004U
 
 /* KeyToggleState: valid, and modifier keys alone reported as events. */
 #define EFI_TOGGLE_STATE_VALID 0x80U
@@ -266,7 +272,17 @@ typedef EFI_STATUS(EFIAPI *EFI_SET_VIRTUAL_ADDRESS_MAP)(
 	UINTN, UINTN, UINT32, EFI_MEMORY_DESCRIPTOR *);
 
 /*
- * The runtime services table, up to the one service the loader calls.
+ * Variable services (Value referenced: UEFI Specification (EFI_RUNTIME_SERVICES)).
+ */
+typedef EFI_STATUS(EFIAPI *EFI_GET_VARIABLE)(
+	CHAR16 *, const EFI_GUID *, UINT32 *, UINTN *, void *);
+typedef EFI_STATUS(EFIAPI *EFI_GET_NEXT_VARIABLE_NAME)(
+	UINTN *, CHAR16 *, EFI_GUID *);
+typedef EFI_STATUS(EFIAPI *EFI_SET_VARIABLE)(
+	CHAR16 *, const EFI_GUID *, UINT32, UINTN, const void *);
+
+/*
+ * The runtime services table, up to the services the loader calls.
  *
  * It stays valid after ExitBootServices, at its physical address until
  * SetVirtualAddressMap has been called.
@@ -278,6 +294,10 @@ typedef struct efi_runtime_services {
 	void *GetWakeupTime;
 	void *SetWakeupTime;
 	EFI_SET_VIRTUAL_ADDRESS_MAP SetVirtualAddressMap;
+	void *ConvertPointer;
+	EFI_GET_VARIABLE GetVariable;
+	EFI_GET_NEXT_VARIABLE_NAME GetNextVariableName;
+	EFI_SET_VARIABLE SetVariable;
 } EFI_RUNTIME_SERVICES;
 
 /* The boot services table, valid until ExitBootServices. */

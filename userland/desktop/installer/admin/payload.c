@@ -54,6 +54,8 @@
 #define PAYLOAD_NAME_SIZE	100U
 #define PAYLOAD_SIZE		124U
 #define PAYLOAD_SIZE_SIZE	12U
+#define PAYLOAD_MTIME		136U
+#define PAYLOAD_MTIME_SIZE	12U
 #define PAYLOAD_CHECKSUM	148U
 #define PAYLOAD_CHECKSUM_SIZE	8U
 #define PAYLOAD_TYPE		156U
@@ -86,7 +88,7 @@ struct payload_license {
 };
 
 static int payload_file(const char *path, int *fd, uint64_t *size);
-static int payload_header(const uint8_t *header, char *name, uint64_t *bytes, int *regular);
+static int payload_header(const uint8_t *header, char *name, uint64_t *bytes, uint64_t *mtime, int *regular);
 static int payload_octal(const uint8_t *field, size_t size, uint64_t *value);
 static int payload_zero(const uint8_t *block);
 static int payload_name_valid(const char *name);
@@ -122,6 +124,7 @@ payload_scan(
 	const struct payload_member *found;
 	uint64_t offset;
 	uint64_t bytes;
+	uint64_t mtime;
 	uint64_t room;
 	ssize_t count;
 	int regular;
@@ -145,7 +148,7 @@ payload_scan(
 			break;
 
 		/* The member the header names, and its bytes, which must lie within the file. */
-		error = payload_header(header, name, &bytes, &regular);
+		error = payload_header(header, name, &bytes, &mtime, &regular);
 		if (error != 0)
 			return error;
 		offset += PAYLOAD_BLOCK;
@@ -163,6 +166,7 @@ payload_scan(
 			(void)memcpy(payload->member[payload->count].name, name, sizeof(name));
 			payload->member[payload->count].offset = offset;
 			payload->member[payload->count].bytes = bytes;
+			payload->member[payload->count].mtime = mtime;
 			payload->count++;
 		} else if (bytes != 0U) {
 			return EINVAL;
@@ -503,6 +507,7 @@ payload_header(
 	const uint8_t *header,
 	char *name,
 	uint64_t *bytes,
+	uint64_t *mtime,
 	int *regular)
 {
 	uint64_t recorded;
@@ -539,8 +544,11 @@ payload_header(
 	else if (header[PAYLOAD_TYPE] != '5')
 		return EINVAL;
 
-	/* The size. */
+	/* The size and mtime. */
 	error = payload_octal(header + PAYLOAD_SIZE, PAYLOAD_SIZE_SIZE, bytes);
+	if (error != 0)
+		return error;
+	error = payload_octal(header + PAYLOAD_MTIME, PAYLOAD_MTIME_SIZE, mtime);
 	if (error != 0)
 		return error;
 
