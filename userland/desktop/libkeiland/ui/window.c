@@ -2646,12 +2646,14 @@ window_toplevel_configure(
 	const uint32_t *state;
 	size_t count;
 	size_t index;
+	int was_fullscreen;
 	int was_maximized;
 	int resized;
 
 	/* Whether the compositor made the window fullscreen or maximized (the other states change nothing here). */
 	(void)toplevel;
 	window = data;
+	was_fullscreen = window->fullscreen;
 	was_maximized = window->maximized;
 	window->fullscreen = 0;
 	window->maximized = 0;
@@ -2695,7 +2697,9 @@ window_toplevel_configure(
 	/* The size in pixels follows. */
 	(void)window_scale_resize(window);
 
-	/* The application hears of a new size, and of a window maximized or no longer (it may lay out otherwise). */
+	/* The application hears of a new size, and of a window fullscreened, maximized or no longer (it may lay out otherwise). */
+	if (was_fullscreen != window->fullscreen)
+		resized = 1;
 	if (was_maximized != window->maximized)
 		resized = 1;
 	if (resized)
