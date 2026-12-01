@@ -184,7 +184,4 @@ void session_resize(struct ds *ds, unsigned width, unsigned height);
 void session_key(struct ds *ds, uint32_t code, int pressed);
 void session_stop(struct ds *ds);
 
-/* The key hook (keys.c): installed once, reads the state it is given. */
-void keys_install(const struct ds *ds);
-
 #endif

@@ -64,6 +64,7 @@ static void main_event(struct ds *ds, const struct kl_app_event *event);
 static void main_post(struct ds *ds, const struct kl_app_event *event);
 static void main_post_name(struct ds *ds, char *text);
 static void main_post_advertise_to(struct ds *ds, char *text);
+static void main_post_session(struct ds *ds, const struct kl_app_event *event);
 static void main_window_event(struct ds *ds, const struct kl_window_event *input);
 static void main_key(struct ds *ds, const struct kl_window_event *input);
 static void main_touch(struct ds *ds, const struct kl_window_event *input);
@@ -79,6 +80,7 @@ static void ds_set_state(struct ds *ds, enum ds_state state);
 static void ds_enter_wait(struct ds *ds);
 static void ds_enter_confirm(struct ds *ds, struct rdp_host_entry *target);
 static void ds_enter_connecting(struct ds *ds);
+static void ds_enter_session(struct ds *ds);
 static void ds_enter_error(struct ds *ds, const char *text);
 static void ds_enter_hidden(struct ds *ds);
 
@@ -340,8 +342,11 @@ main_draw(
 	if (ready == 0)
 		return;
 
-	/* The screen of the state. */
-	screen_draw(ds);
+	/* The PC's picture in a session, else the screen of the state. */
+	if (ds->state == DS_SESSION)
+		session_draw(ds);
+	else
+		screen_draw(ds);
 
 	/* Shows the picture. */
 	(void)kl_window_present(ds->window, ds->pixels, ds->width);
@@ -387,8 +392,14 @@ main_post(
 	}
 
 	/* An address to advertise to besides the broadcast (a test aid), which Java posts with its own copy. */
-	if (event->code == DS_POST_ADV_TO)
+	if (event->code == DS_POST_ADV_TO) {
 		main_post_advertise_to(ds, (char *)event->data);
+		return;
+	}
+
+	/* News of the session's connection, posted by its thread. */
+	if (event->code == RDP_TAB_POST)
+		main_post_session(ds, event);
 }
 
 /* Takes the device's name Java gave and tells the PC, when the advertisement is out. */
@@ -432,14 +443,75 @@ main_post_advertise_to(
 		(void)netdisp_sink_add_target(ds->sink, ds->advertise_to, NETDISP_DISCOVERY_PORT);
 }
 
+/*
+ * Handles the connection's news: a first picture ends the connecting, an end of
+ * the connection ends the session, and a new picture is shown.
+ */
+static void
+main_post_session(
+	struct ds *ds,
+	const struct kl_app_event *event)
+{
+	char status[DS_TEXT_MAX];
+	const char *reason;
+	unsigned ready;
+	int has_frame;
+
+	/* What is new, when the post is the current session's. */
+	ready = session_post(ds, event);
+	if (ready == 0U)
+		return;
+
+	/* While connecting: an end is a failure to show, a first picture is the session's start. */
+	if (ds->state == DS_CONNECTING) {
+		if ((ready & TERMINAL_READY_EXIT) != 0U) {
+			reason = session_status(ds, status, sizeof(status));
+			if (reason == NULL)
+				reason = "The connection ended.";
+			ds_enter_error(ds, reason);
+			return;
+		}
+		if ((ready & TERMINAL_READY_OUTPUT) != 0U) {
+			has_frame = session_has_frame(ds);
+			if (has_frame)
+				ds_enter_session(ds);
+		}
+		return;
+	}
+
+	/* In a session: an end goes back to waiting, a new picture is drawn and the screen is kept on. */
+	if (ds->state == DS_SESSION) {
+		if ((ready & TERMINAL_READY_EXIT) != 0U) {
+			ds_enter_wait(ds);
+			return;
+		}
+		if ((ready & TERMINAL_READY_OUTPUT) != 0U) {
+			ds->output_ms = main_now_ms();
+			main_screen_on(ds, 1);
+			ds->redraw = 1;
+		}
+	}
+}
+
 /* Handles an input or a change of the window. */
 static void
 main_window_event(
 	struct ds *ds,
 	const struct kl_window_event *input)
 {
-	/* A new size or a new scale or focus is drawn again. */
-	if (input->kind == KL_WINDOW_RESIZE || input->kind == KL_WINDOW_SCALE || input->kind == KL_WINDOW_FOCUS) {
+	uint32_t width;
+	uint32_t height;
+
+	/* A new size is told to the PC, which draws for it; a new size, scale or focus is drawn again. */
+	if (input->kind == KL_WINDOW_RESIZE) {
+		if (ds->state == DS_CONNECTING || ds->state == DS_SESSION) {
+			kl_window_size(ds->window, &width, &height);
+			session_resize(ds, width, height);
+		}
+		ds->redraw = 1;
+		return;
+	}
+	if (input->kind == KL_WINDOW_SCALE || input->kind == KL_WINDOW_FOCUS) {
 		ds->redraw = 1;
 		return;
 	}
@@ -458,7 +530,13 @@ main_key(
 	struct ds *ds,
 	const struct kl_window_event *input)
 {
-	/* A key is acted on once, at its press. */
+	/* Everything the user types goes to the PC while connecting or connected (its releases and repeats too). */
+	if (ds->state == DS_CONNECTING || ds->state == DS_SESSION) {
+		session_input(ds, input);
+		return;
+	}
+
+	/* The question: a key is acted on once, at its press. */
 	if (!input->pressed || input->repeated)
 		return;
 
@@ -480,6 +558,12 @@ main_touch(
 	int which;
 	int x;
 	int y;
+
+	/* The pointer and the fingers are the PC's while connecting or connected. */
+	if (ds->state == DS_CONNECTING || ds->state == DS_SESSION) {
+		session_input(ds, input);
+		return;
+	}
 
 	/* The pointer's place is kept for a button's release. */
 	if (input->kind == KL_WINDOW_MOTION) {
@@ -554,6 +638,18 @@ main_tick(
 	if (ds->state == DS_ERROR) {
 		if (now >= ds->deadline_ms)
 			ds_enter_wait(ds);
+		return;
+	}
+
+	/* A session: the notice goes when its time is up, and the screen is let go when the PC's picture has not changed for long. */
+	if (ds->state == DS_SESSION) {
+		if (ds->band_until_ms != 0U && now >= ds->band_until_ms) {
+			ds->band_until_ms = 0U;
+			ds->band_text[0] = '\0';
+			ds->redraw = 1;
+		}
+		if (ds->screen_on && now - ds->output_ms >= DS_IDLE_MS)
+			main_screen_on(ds, 0);
 	}
 }
 
@@ -752,9 +848,10 @@ ds_set_state(
 	struct ds *ds,
 	enum ds_state state)
 {
-	/* The state, and the screen that shows it. */
+	/* The state, and the screen that shows it; the change is written to the system's log for whoever looks into a failure. */
 	ds->state = state;
 	ds->redraw = 1;
+	__android_log_print(ANDROID_LOG_INFO, DS_LOG_TAG, "state %d", (int)state);
 }
 
 /*
@@ -770,7 +867,8 @@ ds_enter_wait(
 	unsigned height;
 	int error;
 
-	/* Whatever came before ends: the screen may dim and the PC that was asked about is forgotten. */
+	/* Whatever came before ends: a session is hung up, the screen may dim and the PC that was asked about is forgotten. */
+	session_stop(ds);
 	main_screen_on(ds, 0);
 	main_pending_clear(ds);
 
@@ -824,14 +922,49 @@ ds_enter_confirm(
 	ds_set_state(ds, DS_CONFIRM);
 }
 
-/* Starts the connection to the PC that was allowed. */
+/*
+ * Starts the connection to the PC that was allowed.  The listening ends (the
+ * PC has the offer's key and needs no more advertisements), and the credentials
+ * are wiped as soon as the worker has its own copy.
+ */
 static void
 ds_enter_connecting(
 	struct ds *ds)
 {
-	/* The connection itself is not made yet: the app goes back to waiting. */
-	__android_log_print(ANDROID_LOG_INFO, DS_LOG_TAG, "allowed %s", ds->sender);
-	ds_enter_wait(ds);
+	int error;
+
+	/* The listening is closed: the key is not needed again. */
+	main_sink_close(ds);
+
+	/* The worker thread connects with the offer's credentials. */
+	error = session_start(ds, &ds->pending);
+	OPENSSL_cleanse(ds->pending.password, sizeof(ds->pending.password));
+	if (error != 0) {
+		ds_enter_error(ds, "Could not start the connection.");
+		return;
+	}
+
+	/* The first picture is awaited for a limited time. */
+	ds->deadline_ms = main_now_ms() + DS_CONNECT_MS;
+	ds_set_state(ds, DS_CONNECTING);
+}
+
+/* The PC's first picture came: shows it, keeps the screen on and tells the user how to leave for a few seconds. */
+static void
+ds_enter_session(
+	struct ds *ds)
+{
+	uint64_t now;
+
+	/* The picture is on the screen, so the screen stays on. */
+	main_screen_on(ds, 1);
+	now = main_now_ms();
+	ds->output_ms = now;
+
+	/* The notice that says how to leave. */
+	snprintf(ds->band_text, sizeof(ds->band_text), "Connected to %s. Press Back twice to disconnect.", ds->sender);
+	ds->band_until_ms = now + DS_BAND_FIRST_MS;
+	ds_set_state(ds, DS_SESSION);
 }
 
 /* Shows a failure for a few seconds; the listening is closed so that no offer is taken meanwhile. */
@@ -841,11 +974,13 @@ ds_enter_error(
 	const char *text)
 {
 	/* Whatever was going on ends. */
+	session_stop(ds);
 	main_sink_close(ds);
 	main_screen_on(ds, 0);
 	main_pending_clear(ds);
 
 	/* The failure and when it goes. */
+	__android_log_print(ANDROID_LOG_INFO, DS_LOG_TAG, "error: %s", text);
 	snprintf(ds->error_text, sizeof(ds->error_text), "%s", text);
 	ds->deadline_ms = main_now_ms() + DS_ERROR_MS;
 	ds_set_state(ds, DS_ERROR);
@@ -857,6 +992,7 @@ ds_enter_hidden(
 	struct ds *ds)
 {
 	/* Whatever was going on ends. */
+	session_stop(ds);
 	main_sink_close(ds);
 	main_screen_on(ds, 0);
 	main_pending_clear(ds);
