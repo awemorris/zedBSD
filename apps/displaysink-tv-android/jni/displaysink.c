@@ -100,6 +100,7 @@ displaysink_main(void)
 	int status;
 	int logged;
 	int ready;
+	int more;
 
 	/* The state of the one program. */
 	ds = &main_state;
@@ -126,8 +127,11 @@ displaysink_main(void)
 		}
 
 		/* Takes what happened, in the order it happened. */
-		while (kl_app_take(ds->app, &event))
+		more = kl_app_take(ds->app, &event);
+		while (more) {
 			main_event(ds, &event);
+			more = kl_app_take(ds->app, &event);
+		}
 
 		/* The clock's part, then the screen when something changed it. */
 		main_tick(ds);
