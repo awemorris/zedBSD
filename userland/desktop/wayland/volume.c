@@ -747,6 +747,10 @@ kwl_volume_button(
 		if (!inside)
 			return 0;
 
+		/* Alt+click on the pill is reserved for network details. */
+		if (kwl_input_alt_held(server))
+			return 0;
+
 		/* The popup opens under that icon. */
 		volume_open_popup(server, server->pointer_output);
 		return 1;
@@ -838,9 +842,11 @@ kwl_volume_key(
 	if (!volume_view.open)
 		return 0;
 
-	/* Esc, pressed, closes it. */
-	if (key == VOLUME_KEY_ESC && state != 0U)
+	/* Esc, pressed, closes it and suppresses its matching release. */
+	if (key == VOLUME_KEY_ESC && state != 0U) {
 		volume_close_popup(server, "key");
+		kwl_bar_popups_esc_suppress();
+	}
 
 	/* Succeeded: the key was the popup's. */
 	return 1;
@@ -990,6 +996,31 @@ kwl_volume_is_open(
 }
 
 /*
+ * Dismisses the volume popup when open.
+ */
+void
+kwl_volume_dismiss(
+	struct kwl_server *server,
+	const char *via)
+{
+	if (!volume_view.open)
+		return;
+	volume_close_popup(server, via);
+}
+
+/*
+ * Returns the output slot the volume popup is open on, or KWL_PLANE_SLOTS.
+ */
+unsigned
+kwl_volume_open_output(
+	void)
+{
+	if (!volume_view.open)
+		return KWL_PLANE_SLOTS;
+	return volume_view.output;
+}
+
+/*
  * Gives the status panel the volume, whether it is muted and whether there
  * is sound to set (status-panel.c, WS192).
  */
@@ -1064,6 +1095,7 @@ volume_open_popup(
 	placed = kwl_plane_placed(&volume_view.icons, slot, &icon_x, &top);
 	if (!placed)
 		return;
+	kwl_bar_popups_dismiss(server, KWL_BAR_POPUP_VOLUME, "other");
 	volume_view.output = slot;
 
 	/* Its place: under the icon, its right edge not past the output's. */

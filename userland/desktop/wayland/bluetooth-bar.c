@@ -265,6 +265,8 @@ kwl_bluetooth_button(
 		inside = bar_in_icon(server->pointer_output, server->pointer_x, server->pointer_y);
 		if (!inside)
 			return 0;
+		if (kwl_input_alt_held(server))
+			return 0;
 		bar_view.output = server->pointer_output;
 		bar_open(server);
 		return 1;
@@ -379,9 +381,11 @@ kwl_bluetooth_key(
 	if (!bar_view.open)
 		return 0;
 
-	/* Esc, pressed, closes it. */
-	if (key == BAR_KEY_ESC && state != 0U)
+	/* Esc, pressed, closes it and suppresses its matching release. */
+	if (key == BAR_KEY_ESC && state != 0U) {
 		bar_close(server, "key");
+		kwl_bar_popups_esc_suppress();
+	}
 	return 1;
 }
 
@@ -406,6 +410,31 @@ kwl_bluetooth_is_open(
 	if (bar_view.open)
 		return 1;
 	return 0;
+}
+
+/*
+ * Dismisses the Bluetooth menu when open.
+ */
+void
+kwl_bluetooth_dismiss(
+	struct kwl_server *server,
+	const char *via)
+{
+	if (!bar_view.open)
+		return;
+	bar_close(server, via);
+}
+
+/*
+ * Returns the output slot the Bluetooth menu is open on, or KWL_PLANE_SLOTS.
+ */
+unsigned
+kwl_bluetooth_open_output(
+	void)
+{
+	if (!bar_view.open)
+		return KWL_PLANE_SLOTS;
+	return bar_view.output;
 }
 
 /*
@@ -479,6 +508,9 @@ static void
 bar_open(
 	struct kwl_server *server)
 {
+	/* Only one bar popup at a time. */
+	kwl_bar_popups_dismiss(server, KWL_BAR_POPUP_BLUETOOTH, "other");
+
 	/* Open, a failure of before forgotten. */
 	bar_view.open = 1U;
 	bar_view.logged_layout = 0U;

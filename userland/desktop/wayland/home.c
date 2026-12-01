@@ -2653,6 +2653,7 @@ home_open(
 	server->home_cover_logged = 0U;
 	server->home_content_logged = 0U;
 	printf("KWL HOME open via=%s at_ms=%llu\n", via, (unsigned long long)kwl_milliseconds());
+	kwl_bar_popups_dismiss(server, KWL_BAR_POPUP_NONE, "home");
 	kwl_transition_request(server, "home-open");
 	home_settle(server, from, 1.0f);
 }

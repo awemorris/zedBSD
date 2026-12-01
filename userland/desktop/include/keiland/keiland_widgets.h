@@ -62,6 +62,9 @@ struct kl_style {
 #define KL_BUTTON_ROUND	8U
 #define KL_BUTTON_QUIET	16U
 
+/* KL_VERSION 115: the caller keeps *on for kl_switch: drawn as given, never flipped. */
+#define KL_SWITCH_HELD		32U
+
 /* What a text field reports (bits). */
 #define KL_FIELD_CHANGED	1U
 #define KL_FIELD_SUBMITTED	2U
@@ -182,6 +185,7 @@ int kl_button_width(const struct kl_style *style, const char *label);
  * pressed.
  */
 int kl_icon_button(struct kl_ui *ui, const struct kl_style *style, uint32_t id, uint32_t index, const struct kl_rect *rect, enum kl_icon icon, int pixels, unsigned flags);
+/* KL_VERSION 115: KL_SWITCH_HELD draws *on as given without flipping it; still reports 1 on press. */
 int kl_switch(struct kl_ui *ui, const struct kl_style *style, uint32_t id, int x, int y, int *on, unsigned flags);
 int kl_slider(struct kl_ui *ui, const struct kl_style *style, uint32_t id, const struct kl_rect *rect, double minimum, double maximum, double step, double *value);
 /* KL_VERSION 48: a slider with flags (KL_BUTTON_DISABLED: faded, no input). */

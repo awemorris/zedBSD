@@ -1273,9 +1273,13 @@ struct se_sound {
 	size_t device_count;
 	uint32_t output_id;
 	uint32_t input_id;
+	uint32_t route_request;
+	int route_pending;
 	struct kl_audio_format_info formats[KL_AUDIO_FORMATS_MAX];
 	size_t format_count;
 	struct kl_audio_format_info active_format;
+	uint32_t format_request;
+	int format_pending;
 	int value;
 	int muted;
 	int dragging;
@@ -1697,6 +1701,7 @@ int se_sound_wait(const struct se_app *app);
 void se_sound_close(struct se_app *app);
 void se_sound_press(struct se_app *app, int index);
 void se_sound_drag(struct se_app *app, int index, int x, unsigned phase);
+int se_sound_result(struct se_app *app, uint32_t request, int error);
 int se_sound_available(const struct se_app *app);
 int se_sound_running(const struct se_app *app);
 

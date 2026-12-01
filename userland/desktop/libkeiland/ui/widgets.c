@@ -302,8 +302,8 @@ kl_icon_button(
 
 /*
  * Draws a switch with its top left at (x, y) (the theme's size) and flips
- * *on when it is pressed; reports 1 when it changed.  flags:
- * KL_BUTTON_DISABLED.
+ * *on when it is pressed unless KL_SWITCH_HELD is set; reports 1 when it
+ * was pressed.  flags: KL_BUTTON_DISABLED, KL_SWITCH_HELD.
  */
 int
 kl_switch(
@@ -351,8 +351,8 @@ kl_switch(
 	if ((state & KL_HIT_FOCUSED) != 0U)
 		changed |= keiui_ui_take_activate(ui, id, 0U);
 
-	/* The switch flips. */
-	if (changed)
+	/* The switch flips, unless the caller keeps *on. */
+	if (changed && (flags & KL_SWITCH_HELD) == 0U)
 		*on = !*on;
 
 	/* The track's colour and the knob's place. */

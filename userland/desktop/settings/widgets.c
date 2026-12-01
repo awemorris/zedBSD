@@ -249,11 +249,11 @@ se_toggle_draw(
 	unsigned flags;
 	int shown;
 
-	/* libkeiland's switch, as the page has it (the page flips it, not the switch). */
+	/* libkeiland's switch, as the page has it; KL_SWITCH_HELD keeps the switch from flipping *on. */
 	widgets_style(app, canvas, &style);
-	flags = 0U;
+	flags = KL_SWITCH_HELD;
 	if (enabled == 0)
-		flags = KL_BUTTON_DISABLED;
+		flags |= KL_BUTTON_DISABLED;
 	shown = on;
 	(void)kl_switch(widgets_ui, &style, widgets_control_id(index), x, y, &shown, flags);
 

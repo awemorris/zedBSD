@@ -684,8 +684,10 @@ kwl_network_key(
 {
 	/* While the details show, Esc closes them, and every key is theirs. */
 	if (network_view.info_open) {
-		if (key == NETWORK_KEY_ESC && state != 0)
+		if (key == NETWORK_KEY_ESC && state != 0) {
 			network_info_close(server, "key");
+			kwl_bar_popups_esc_suppress();
+		}
 		return 1;
 	}
 
@@ -700,9 +702,11 @@ kwl_network_key(
 		return 1;
 	}
 
-	/* Esc, pressed, closes it. */
-	if (key == NETWORK_KEY_ESC && state != 0)
+	/* Esc, pressed, closes it and suppresses its matching release. */
+	if (key == NETWORK_KEY_ESC && state != 0) {
 		network_close_menu(server, "key");
+		kwl_bar_popups_esc_suppress();
+	}
 
 	/* Succeeded: the key was the menu's. */
 	return 1;
@@ -839,6 +843,32 @@ kwl_network_is_open(
 }
 
 /*
+ * Dismisses the network menu or details popup when open.
+ */
+void
+kwl_network_dismiss(
+	struct kwl_server *server,
+	const char *via)
+{
+	if (network_view.info_open)
+		network_info_close(server, via);
+	if (network_view.open)
+		network_close_menu(server, via);
+}
+
+/*
+ * Returns the output slot the network popup is open on, or KWL_PLANE_SLOTS.
+ */
+unsigned
+kwl_network_open_output(
+	void)
+{
+	if (!network_view.open && !network_view.info_open)
+		return KWL_PLANE_SLOTS;
+	return network_view.output;
+}
+
+/*
  * Counts one more holder of the scans (on 1) or one fewer (on 0): the
  * system bar's open menu, or a network object that asked (system.c).  The
  * watch is asked to keep the radios scanning while any holder is there.
@@ -918,6 +948,9 @@ static void
 network_open_menu(
 	struct kwl_server *server)
 {
+	/* Only one bar popup at a time. */
+	kwl_bar_popups_dismiss(server, KWL_BAR_POPUP_NETWORK, "other");
+
 	/* The menu; a failure stays until the user's next request (BUG-187). */
 	network_view.open = 1;
 	network_view.logged_layout = 0;
@@ -2415,6 +2448,9 @@ static void
 network_info_open(
 	struct kwl_server *server)
 {
+	/* Only one bar popup at a time. */
+	kwl_bar_popups_dismiss(server, KWL_BAR_POPUP_NETWORK, "other");
+
 	/* No reading yet: the title alone, and no rate from an earlier showing. */
 	network_view.info_open = 1U;
 	memset(&network_view.info_sample, 0, sizeof(network_view.info_sample));

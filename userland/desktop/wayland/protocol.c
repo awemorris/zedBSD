@@ -1922,6 +1922,7 @@ kwl_window_enter_fullscreen(
 	sent_width = surface->window_width;
 	sent_height = surface->window_height;
 	surface->fullscreen = 1;
+	kwl_bar_popups_dismiss(server, KWL_BAR_POPUP_NONE, "fullscreen");
 	surface->window_x = surface->x;
 	surface->window_y = surface->y;
 	width = 0U;

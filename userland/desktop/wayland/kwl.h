@@ -2872,6 +2872,8 @@ int kwl_bluetooth_button(struct kwl_server *server, uint32_t button, uint32_t st
 int kwl_bluetooth_key(struct kwl_server *server, uint32_t key, uint32_t state);
 int kwl_bluetooth_motion(struct kwl_server *server);
 int kwl_bluetooth_is_open(void);
+void kwl_bluetooth_dismiss(struct kwl_server *server, const char *via);
+unsigned kwl_bluetooth_open_output(void);
 void kwl_bluetooth_panel_state(unsigned *usable, unsigned *on, char *text, size_t size);
 void kwl_bluetooth_panel_switch(struct kwl_server *server);
 void kwl_bluetooth_panel_open(struct kwl_server *server, unsigned slot);
@@ -3076,19 +3078,43 @@ int kwl_volume_media_key(struct kwl_server *server, uint32_t key, uint32_t state
 int kwl_volume_motion(struct kwl_server *server);
 int kwl_volume_axis(struct kwl_server *server, int32_t vertical, int32_t horizontal);
 int kwl_volume_is_open(void);
+void kwl_volume_dismiss(struct kwl_server *server, const char *via);
+unsigned kwl_volume_open_output(void);
 void kwl_volume_panel_state(unsigned *value, unsigned *muted, int *sound);
 void kwl_volume_panel_slide(struct kwl_server *server, unsigned value, unsigned final);
 void kwl_volume_panel_mute(struct kwl_server *server);
 void kwl_network_panel_state(unsigned *usable, unsigned *on, char *text, size_t size);
 void kwl_network_panel_switch(struct kwl_server *server);
 void kwl_network_panel_open(struct kwl_server *server, unsigned slot);
+void kwl_network_dismiss(struct kwl_server *server, const char *via);
+unsigned kwl_network_open_output(void);
 
 /* The status pill's control panel (status-panel.c, WS192; its drawing is in glass.h). */
+enum kwl_bar_popup {
+	KWL_BAR_POPUP_NONE = 0,
+	KWL_BAR_POPUP_STATUS,
+	KWL_BAR_POPUP_VOLUME,
+	KWL_BAR_POPUP_NETWORK,
+	KWL_BAR_POPUP_BLUETOOTH,
+	KWL_BAR_POPUP_ARRANGE,
+	KWL_BAR_POPUP_NOTIFY_LOG
+};
+
 void kwl_status_panel_place(struct kwl_server *server, unsigned slot, int32_t x, int32_t top, int32_t width, int32_t right);
 int kwl_status_panel_button(struct kwl_server *server, uint32_t button, uint32_t state);
 int kwl_status_panel_motion(struct kwl_server *server);
 int kwl_status_panel_key(struct kwl_server *server, uint32_t key, uint32_t state);
 int kwl_status_panel_is_open(void);
+void kwl_status_panel_dismiss(struct kwl_server *server, const char *via);
+unsigned kwl_status_panel_open_output(void);
+void kwl_arrange_menu_dismiss(struct kwl_server *server, const char *via);
+unsigned kwl_arrange_menu_open_output(void);
+void kwl_notify_log_dismiss(struct kwl_server *server, const char *via);
+void kwl_bar_popups_dismiss(struct kwl_server *server, unsigned keep, const char *via);
+void kwl_bar_popups_dismiss_output(struct kwl_server *server, unsigned slot, const char *via);
+int kwl_bar_popups_bar_press(struct kwl_server *server, uint32_t button, uint32_t state);
+void kwl_bar_popups_esc_suppress(void);
+int kwl_bar_popups_take_esc_release(uint32_t key, uint32_t state);
 
 /* What a toplevel asks the glass look's shell to do (xdg_toplevel requests, ws035-p076). */
 #define KWL_TOPLEVEL_MOVE		1
