@@ -213,6 +213,7 @@ static unsigned route_desired(const struct route_endpoint *endpoint, int64_t now
 static int route_media_in_use(int64_t now_ns);
 static int route_capture_running(void);
 static void route_hold_media(void);
+static void route_unhold_media(void);
 static void route_held_changed(unsigned held, uint32_t reason);
 static uint32_t route_volume_target(void);
 static void route_info(const struct route_endpoint *endpoint, struct audiod_endpoint_info *info, int gone);
@@ -1326,6 +1327,8 @@ route_set(
 		route_media.output = output_id;
 		route_media.input = input_id;
 		route_media.reason = AUDIOD_REASON_NONE;
+		if (output != NULL && route_media.lost)
+			route_unhold_media();
 	} else {
 		route_call.output = output_id;
 		route_call.input = input_id;
@@ -1452,13 +1455,30 @@ route_call_state(
 	return 0;
 }
 
+/* Clears held media streams and notifies subscribers when output resumes. */
+static void
+route_unhold_media(
+	void)
+{
+	struct audiod_client *each;
+	struct audiod_stream *stream;
+
+	for (each = audiod_clients; each != NULL; each = each->next) {
+		for (stream = each->streams; stream != NULL; stream = stream->next)
+			stream->held = 0U;
+	}
+
+	if (route_media.lost) {
+		route_media.lost = 0U;
+		route_held_changed(0U, AUDIOD_REASON_NONE);
+	}
+}
+
 /* Releases the media held since its output was lost (MEDIA_RELEASE: the user pressed play). */
 static int
 route_release(
 	struct audiod_client *client)
 {
-	struct audiod_client *each;
-	struct audiod_stream *stream;
 	int allowed;
 
 	/* The seat, root or the daemon. */
@@ -1466,17 +1486,7 @@ route_release(
 	if (!allowed)
 		return EACCES;
 
-	/* Every stream. */
-	for (each = audiod_clients; each != NULL; each = each->next) {
-		for (stream = each->streams; stream != NULL; stream = stream->next)
-			stream->held = 0U;
-	}
-
-	/* The hold is over. */
-	if (route_media.lost) {
-		route_media.lost = 0U;
-		route_held_changed(0U, AUDIOD_REASON_NONE);
-	}
+	route_unhold_media();
 
 	/* Succeeded. */
 	return 0;

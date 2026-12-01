@@ -2845,6 +2845,24 @@ kwl_displays_anchor_follow(
 	anchor = heads_index(compose, compose->display);
 	if (anchor < 0)
 		return;
+	if (strstr(compose->display_names[anchor], ":edp:") == NULL) {
+		for (index = 0U; index < compose->display_count; index++) {
+			if ((int)index == anchor || compose->displays[index] == compose->kept_off)
+				continue;
+			if (strstr(compose->display_names[index], ":edp:") == NULL)
+				continue;
+			if ((compose->limited & ((uint32_t)1U << index)) != 0U)
+				continue;
+			if ((compose->move_failed & ((uint32_t)1U << index)) != 0U)
+				continue;
+			if (heads_off(compose, index))
+				continue;
+			printf("KWL DISPLAYS anchor internal name=%s to=%s\n", compose->display_name, compose->display_names[index]);
+			error = kwl_output_switch(server, compose->displays[index]);
+			if (error == 0)
+				return;
+		}
+	}
 	off = heads_off(compose, (unsigned)anchor);
 	if (!off)
 		return;
@@ -2894,6 +2912,24 @@ kwl_displays_anchor_follow_later(
 	anchor = heads_index(compose, compose->display);
 	if (anchor < 0)
 		return 0;
+	if (strstr(compose->display_names[anchor], ":edp:") == NULL) {
+		for (index = 0U; index < compose->display_count; index++) {
+			if ((int)index == anchor || compose->displays[index] == compose->kept_off)
+				continue;
+			if (strstr(compose->display_names[index], ":edp:") == NULL)
+				continue;
+			if ((compose->limited & ((uint32_t)1U << index)) != 0U)
+				continue;
+			if ((compose->move_failed & ((uint32_t)1U << index)) != 0U)
+				continue;
+			if (heads_off(compose, index))
+				continue;
+			printf("KWL DISPLAYS anchor internal name=%s to=%s\n", compose->display_name, compose->display_names[index]);
+			candidates[0] = compose->displays[index];
+			if (kwl_output_move(server, candidates, NULL, 1U, NULL, NULL) == 0)
+				return 1;
+		}
+	}
 	off = heads_off(compose, (unsigned)anchor);
 	if (!off)
 		return 0;
