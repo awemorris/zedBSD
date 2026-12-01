@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  zedBSD
+  Copyright (C) 2026 Awe Morris
+
+  SPDX-License-Identifier: Zlib
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+	android:width="108dp"
+	android:height="108dp"
+	android:viewportWidth="108"
+	android:viewportHeight="108">
+	<!-- A screen: its frame and its stand, in white, inside the safe zone. -->
+	<path
+		android:strokeColor="#F2F4F8"
+		android:strokeWidth="6"
+		android:strokeLineJoin="round"
+		android:pathData="M34,34 L74,34 Q78,34 78,38 L78,62 Q78,66 74,66 L34,66 Q30,66 30,62 L30,38 Q30,34 34,34 Z"/>
+	<path
+		android:strokeColor="#F2F4F8"
+		android:strokeWidth="6"
+		android:strokeLineCap="round"
+		android:pathData="M54,66 L54,74 M44,74 L64,74"/>
+	<!-- Two arcs of a signal coming in at the screen's upper right corner, in blue. -->
+	<path
+		android:strokeColor="#58A6FF"
+		android:strokeWidth="4"
+		android:strokeLineCap="round"
+		android:pathData="M78,26 A8,8 0 0 1 86,34 M78,20 A14,14 0 0 1 92,34"/>
+</vector>
