@@ -255,11 +255,9 @@ kwl_notify_log_button(
 	size_t count;
 	int error;
 
-	/* Only the left button of an open board, or the release of a press it took. */
-	if (button != KWL_BUTTON_LEFT)
-		return 0;
+	/* Only a release of a press it took when closed; while open, every button is the board's. */
 	if (!log_view.open) {
-		if (state == 0U && log_view.pressed != LOG_PART_OUTSIDE) {
+		if (button == KWL_BUTTON_LEFT && state == 0U && log_view.pressed != LOG_PART_OUTSIDE) {
 			log_view.pressed = LOG_PART_OUTSIDE;
 			return 1;
 		}
@@ -268,13 +266,15 @@ kwl_notify_log_button(
 		return 0;
 	}
 
-	/* A press outside closes the board and is not the board's. */
+	/* A press outside closes the board and goes no further. */
 	part = log_part(server);
 	log_view.used_ms = kwl_milliseconds();
 	if (state != 0U && part == LOG_PART_OUTSIDE) {
 		log_close(server, "outside");
-		return 0;
+		return 1;
 	}
+	if (button != KWL_BUTTON_LEFT)
+		return 1;
 
 	/* A press is kept; its release acts where it was. */
 	if (state != 0U) {
