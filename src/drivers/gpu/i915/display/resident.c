@@ -878,8 +878,8 @@ resident_show_display(
 	r->prepare_rc = drv_i915_xd_picture_prepare(pictures, I915_XD_PICTURE_RESIDENT, &env->cfg, &trace->ops);
 	drv_i915_xd_picture_status(pictures, I915_XD_PICTURE_RESIDENT, &r->at_enable);
 	if (r->prepare_rc != 0 && r->at_enable.cdclk_change_needed &&
-	    r->at_enable.cdclk_required_khz > (int)env->cfg.cdclk.cdclk_khz &&
-	    drv_i915_display_cdclk_raise(display, &r->at_enable) == 0) {
+	    r->at_enable.cdclk_required_khz > 0 &&
+	    drv_i915_display_cdclk_apply(display, &r->at_enable, 1) == 0) {
 		env->cfg.cdclk.cdclk_khz = display->cdclk.hw.cdclk;
 		env->cfg.cdclk.vco_khz = display->cdclk.hw.vco;
 		env->cfg.cdclk.voltage = display->cdclk.hw.voltage_level;

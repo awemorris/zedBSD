@@ -3234,9 +3234,10 @@ i915_display_edid_log(
 }
 
 int
-drv_i915_display_cdclk_raise(
+drv_i915_display_cdclk_apply(
 	struct i915_display *display,
-	const struct i915_xd_picture_status *status)
+	const struct i915_xd_picture_status *status,
+	int allow_lower)
 {
 	struct i915_xd_cdclk state;
 	struct i915_xd_cdclk target;
@@ -3244,8 +3245,9 @@ drv_i915_display_cdclk_raise(
 
 	if (display == NULL || status == NULL || display->xd.choice.platform == NULL)
 		return EINVAL;
-	if (status->cdclk_required_khz <= 0 ||
-	    (uint32_t)status->cdclk_required_khz <= display->cdclk.hw.cdclk)
+	if (status->cdclk_required_khz <= 0)
+		return EINVAL;
+	if (!allow_lower && (uint32_t)status->cdclk_required_khz <= display->cdclk.hw.cdclk)
 		return 0;
 
 	kern_memset(&state, 0, sizeof(state));
@@ -3261,6 +3263,9 @@ drv_i915_display_cdclk_raise(
 	    ? (uint32_t)status->cdclk_required_vco
 	    : drv_i915_xd_cdclk_vco(display->xd.choice.platform, &state, target.cdclk_khz);
 	target.voltage = status->cdclk_required_level;
+	if (target.cdclk_khz == state.cdclk_khz && target.vco_khz == state.vco_khz &&
+	    target.voltage == state.voltage)
+		return 0;
 
 	kern_memset(&report, 0, sizeof(report));
 	drv_i915_xd_cdclk_set(&display->xd.io, display->xd.choice.platform, &state, &target, &report);
@@ -3272,7 +3277,7 @@ drv_i915_display_cdclk_raise(
 	display->cdclk.hw.cdclk = state.cdclk_khz;
 	display->cdclk.hw.bypass = state.bypass_khz;
 	display->cdclk.hw.voltage_level = state.voltage;
-	kern_logf("i915: display: CD clock raised to %u kHz (vco=%u voltage=%u)\n",
+	kern_logf("i915: display: CD clock set to %u kHz (vco=%u voltage=%u)\n",
 	    display->cdclk.hw.cdclk, display->cdclk.hw.vco, (unsigned)display->cdclk.hw.voltage_level);
 	return 0;
 }

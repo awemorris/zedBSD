@@ -1396,6 +1396,6 @@ struct i915_display {
 };
 
 struct i915_xd_picture_status;
-int drv_i915_display_cdclk_raise(struct i915_display *display, const struct i915_xd_picture_status *status);
+int drv_i915_display_cdclk_apply(struct i915_display *display, const struct i915_xd_picture_status *status, int allow_lower);
 
 #endif

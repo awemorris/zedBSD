@@ -916,7 +916,7 @@ i915_head_light_once(
 		drv_i915_xd_picture_status(&display->xd.pictures, I915_XD_PICTURE_HEAD, &status);
 		if (status.cdclk_change_needed &&
 		    status.cdclk_required_khz > (int)head->cfg.cdclk.cdclk_khz &&
-		    drv_i915_display_cdclk_raise(display, &status) == 0) {
+		    drv_i915_display_cdclk_apply(display, &status, 0) == 0) {
 			head->cfg.cdclk.cdclk_khz = display->cdclk.hw.cdclk;
 			head->cfg.cdclk.vco_khz = display->cdclk.hw.vco;
 			head->cfg.cdclk.voltage = display->cdclk.hw.voltage_level;
