@@ -1246,8 +1246,12 @@ i915_hpd_topology_update(
 
 	/* Picks the mode from the EDID of a connected sink. */
 	error = EINVAL;
-	if (connected && connector->edid_size != 0U)
-		error = drv_i915_output_pick_mode(0U, 0U, 0U, connector->edid, connector->edid_size, &mode, &source);
+	if (connected && connector->edid_size != 0U) {
+		if (connector->kind == I915_XD_HPD_HDMI)
+			error = drv_i915_output_pick_hdmi_mode(0U, 0U, 0U, connector->edid, connector->edid_size, &mode, &source);
+		else
+			error = drv_i915_output_pick_mode(0U, 0U, 0U, connector->edid, connector->edid_size, &mode, &source);
+	}
 
 	/* The mode's pixels, when one was picked. */
 	pixels = 0U;
