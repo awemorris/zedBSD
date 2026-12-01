@@ -907,15 +907,18 @@ audio_message(
 		return;
 	}
 
-	/* ENDPOINT_INFO: either part of ENDPOINT_LIST or an async add/update. */
+	/* ENDPOINT_INFO: either part of ENDPOINT_LIST or an async add/update/remove. */
 	if (header.type == AUDIOD_ENDPOINT_INFO && length >= sizeof(ep_info)) {
 		memcpy(&ep_info, bytes, sizeof(ep_info));
 		audio_endpoint_fill(&ep_info, &endpoint);
 		if (header.serial != 0U && header.serial == audio->list_serial) {
-			if (audio->next_endpoint_count < KL_BACKEND_AUDIO_ENDPOINTS_MAX) {
+			if (ep_info.state != 0U && audio->next_endpoint_count < KL_BACKEND_AUDIO_ENDPOINTS_MAX) {
 				audio->next_endpoints[audio->next_endpoint_count] = endpoint;
 				audio->next_endpoint_count++;
 			}
+		} else if (ep_info.state == 0U) {
+			audio_endpoint_remove(audio, ep_info.id);
+			audio->changed |= KL_BACKEND_AUDIO_CHANGED_ENDPOINTS;
 		} else {
 			audio_endpoint_upsert(audio, &endpoint);
 			audio->changed |= KL_BACKEND_AUDIO_CHANGED_ENDPOINTS;

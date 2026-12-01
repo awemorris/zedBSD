@@ -162,6 +162,7 @@ static void volume_send(struct kwl_server *server);
 static void volume_send_fired(void *context, struct kwl_timer *timer);
 static void volume_restore(struct kwl_server *server);
 static void volume_restore_route(struct kwl_server *server);
+static void volume_fallback_route(void);
 static void volume_restore_format(struct kwl_server *server);
 static const char *volume_endpoint_key(uint32_t id);
 static uint32_t volume_endpoint_id(const char *key, unsigned kind);
@@ -221,6 +222,13 @@ kwl_volume_tick(
 				volume_view.route_restored = 1U;
 				volume_restore_route(server);
 			}
+		}
+
+		/* If the active media output was lost, fall back to an available speaker/output. */
+		if (volume_view.state.reachable && volume_view.route_restored &&
+		    volume_view.state.output_id == 0U &&
+		    (changed & (KL_BACKEND_AUDIO_CHANGED_ENDPOINTS | KL_BACKEND_AUDIO_CHANGED_ROUTE)) != 0U) {
+			volume_fallback_route();
 		}
 
 		/* Formats updated: keep local copy and restore saved format once. */
@@ -1322,6 +1330,29 @@ volume_restore_route(
 			in_id = volume_view.state.input_id;
 		(void)kl_backend_audio_set_route(volume_view.audio, out_id, in_id);
 	}
+}
+
+/* Selects a fallback output endpoint when the current media output is lost. */
+static void
+volume_fallback_route(
+	void)
+{
+	uint32_t out_id;
+	size_t i;
+
+	out_id = volume_endpoint_id(volume_view.kept_output, KL_BACKEND_AUDIO_KIND_OUTPUT);
+	if (out_id == 0U)
+		out_id = volume_endpoint_id("dev:dsp0:out", KL_BACKEND_AUDIO_KIND_OUTPUT);
+	if (out_id == 0U) {
+		for (i = 0U; i < volume_view.endpoint_count; i++) {
+			if (volume_view.endpoints[i].kind == KL_BACKEND_AUDIO_KIND_OUTPUT) {
+				out_id = volume_view.endpoints[i].id;
+				break;
+			}
+		}
+	}
+	if (out_id != 0U)
+		(void)kl_backend_audio_set_route(volume_view.audio, out_id, volume_view.state.input_id);
 }
 
 /* Restores saved hardware format from settings when audiod connects. */
