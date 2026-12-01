@@ -38,10 +38,8 @@
 
 /* The display language's switches, the login screen's and its Apply button. */
 #define LANGUAGES_SHOW_EN	5
-#define LANGUAGES_SHOW_JA	6
-#define LANGUAGES_SYSTEM_EN	7
-#define LANGUAGES_SYSTEM_JA	8
-#define LANGUAGES_APPLY		9
+#define LANGUAGES_SYSTEM_EN	11
+#define LANGUAGES_APPLY		17
 
 /* The card's margin, the space between cards, a choice's height and the text sizes. */
 #define LANGUAGES_PAD		18
@@ -55,7 +53,7 @@
 #define LANGUAGES_FIELD_X	200
 
 /* The languages, by ui.language's number: their codes, and their names in their own language (never translated). */
-#define LANGUAGES_COUNT		2
+#define LANGUAGES_COUNT		6
 
 /* One choice: its switch, the method it chooses, its name and what it does. */
 struct languages_choice {
@@ -73,8 +71,15 @@ static const struct languages_choice languages_choices[] = {
 	{ LANGUAGES_NONE, 0, "None (English)", "The keys type as they are; no input method." },
 };
 
-static const char *const languages_codes[LANGUAGES_COUNT] = { "en", "ja" };
-static const char *const languages_names[LANGUAGES_COUNT] = { "English", "\xe6\x97\xa5\xe6\x9c\xac\xe8\xaa\x9e" };
+static const char *const languages_codes[LANGUAGES_COUNT] = { "en", "ja", "fr", "es", "de", "zh" };
+static const char *const languages_names[LANGUAGES_COUNT] = {
+	"English",
+	"\xe6\x97\xa5\xe6\x9c\xac\xe8\xaa\x9e",
+	("Fran\xc3\xa7" "ais"),
+	"Espa\xc3\xb1ol",
+	"Deutsch",
+	"\xe4\xb8\xad\xe6\x96\x87",
+};
 
 /* The words of account-admin's refusals, and what the page says for each. */
 static const char *const languages_words[] = { "not-administrator", "bad-password", "busy" };
@@ -228,7 +233,7 @@ se_languages_press(
 
 	/* The display language's switches: that language at once (a click on the one shown changes nothing). */
 	languages = &app->languages;
-	if (index == LANGUAGES_SHOW_EN || index == LANGUAGES_SHOW_JA) {
+	if (index >= LANGUAGES_SHOW_EN && index < LANGUAGES_SHOW_EN + LANGUAGES_COUNT) {
 		language = index - LANGUAGES_SHOW_EN;
 		if (!app->look.writable || app->look.ui_language == language)
 			return;
@@ -240,7 +245,7 @@ se_languages_press(
 	}
 
 	/* The login screen's switches choose the language to set. */
-	if (index == LANGUAGES_SYSTEM_EN || index == LANGUAGES_SYSTEM_JA) {
+	if (index >= LANGUAGES_SYSTEM_EN && index < LANGUAGES_SYSTEM_EN + LANGUAGES_COUNT) {
 		languages->chosen = index - LANGUAGES_SYSTEM_EN;
 		languages->message[0] = '\0';
 		app->dirty = 1;

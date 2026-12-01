@@ -1,0 +1,4 @@
+# userland/desktop/klsudo/main.c:340
+msg	Administrator permission	管理员权限
+# userland/desktop/klsudo/main.c:493
+msg	Waiting for the administrator's permission	正在等待管理员授权

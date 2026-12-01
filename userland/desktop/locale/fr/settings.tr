@@ -1,0 +1,612 @@
+# userland/desktop/locale/settings.keys:3, userland/desktop/settings/ui.c:586
+msg	Settings	Réglages
+# userland/desktop/locale/settings.keys:4
+msg	Change how {1} looks and works.	Modifier l'apparence et le fonctionnement de {1}.
+# userland/desktop/locale/settings.keys:5
+msg	Wi-Fi	Wi-Fi
+# userland/desktop/locale/settings.keys:6
+msg	Join wireless networks and turn the radio on or off.	Rejoindre des réseaux sans fil et activer ou désactiver la radio.
+# userland/desktop/locale/settings.keys:7
+msg	Ethernet	Ethernet
+# userland/desktop/locale/settings.keys:8
+msg	Wired connections and their addresses.	Connexions filaires et leurs adresses.
+# userland/desktop/locale/settings.keys:9
+msg	Bluetooth	Bluetooth
+# userland/desktop/locale/settings.keys:10
+msg	Pair and connect wireless devices.	Jumeler et connecter des appareils sans fil.
+# userland/desktop/locale/settings.keys:11
+msg	VPN	VPN
+# userland/desktop/locale/settings.keys:12
+msg	Connect securely to other networks.	Se connecter en toute sécurité à d'autres réseaux.
+# userland/desktop/locale/settings.keys:13
+msg	Network	Réseau
+# userland/desktop/locale/settings.keys:14
+msg	Manage connections and internet settings.	Gérer les connexions et les paramètres Internet.
+# userland/desktop/locale/settings.keys:15
+msg	Appearance	Apparence
+# userland/desktop/locale/settings.keys:16
+msg	The look of windows and the desktop.	L'apparence des fenêtres et du bureau.
+# userland/desktop/locale/settings.keys:17
+msg	Wallpaper	Fond d'écran
+# userland/desktop/locale/settings.keys:18
+msg	The picture behind your windows.	L'image derrière vos fenêtres.
+# userland/desktop/locale/settings.keys:19
+msg	Notifications	Notifications
+# userland/desktop/locale/settings.keys:20
+msg	Choose which applications may notify you.	Choisir quelles applications peuvent vous notifier.
+# userland/desktop/locale/settings.keys:21
+msg	Sound	Son
+# userland/desktop/locale/settings.keys:22
+msg	Volume and the sound output.	Volume et sortie audio.
+# userland/desktop/locale/settings.keys:23
+msg	Display	Affichage
+# userland/desktop/locale/settings.keys:24
+msg	Arrange the displays and set their resolution and brightness.	Organiser les écrans et régler leur résolution et luminosité.
+# userland/desktop/locale/settings.keys:25
+msg	Languages	Langues
+# userland/desktop/locale/settings.keys:26
+msg	The input method and the display language.	La méthode de saisie et la langue d'affichage.
+# userland/desktop/locale/settings.keys:27
+msg	Storage	Stockage
+# userland/desktop/locale/settings.keys:28
+msg	How the disks and folders are used, and the Trash.	Utilisation des disques et dossiers, et Corbeille.
+# userland/desktop/locale/settings.keys:29
+msg	Power	Alimentation
+# userland/desktop/locale/settings.keys:30
+msg	Sleep and the screen.	Mise en veille et écran.
+# userland/desktop/locale/settings.keys:31
+msg	Keyboard	Clavier
+# userland/desktop/locale/settings.keys:32
+msg	Key repeat and the layout.	Répétition des touches et disposition.
+# userland/desktop/locale/settings.keys:33
+msg	Mouse	Souris
+# userland/desktop/locale/settings.keys:34
+msg	Pointer speed, acceleration and scrolling.	Vitesse du pointeur, accélération et défilement.
+# userland/desktop/locale/settings.keys:35
+msg	Touchpad	Pavé tactile
+# userland/desktop/locale/settings.keys:36
+msg	Printers	Imprimantes
+# userland/desktop/locale/settings.keys:37
+msg	Add and manage printers.	Ajouter et gérer des imprimantes.
+# userland/desktop/locale/settings.keys:38
+msg	Sharing	Partage
+# userland/desktop/locale/settings.keys:39
+msg	Remote Login and, later, cloud storage.	Connexion à distance et, plus tard, stockage cloud.
+# userland/desktop/locale/settings.keys:40
+msg	Users	Utilisateurs
+# userland/desktop/locale/settings.keys:41
+msg	Accounts on this computer.	Comptes sur cet ordinateur.
+# userland/desktop/locale/settings.keys:42
+msg	Updates	Mises à jour
+# userland/desktop/locale/settings.keys:43
+msg	Keep {1} up to date.	Maintenir {1} à jour.
+# userland/desktop/locale/settings.keys:44
+msg	About	À propos
+# userland/desktop/locale/settings.keys:45
+msg	This computer and the version of {1}.	Cet ordinateur et la version de {1}.
+# userland/desktop/locale/settings.keys:47
+msg	Search Results	Résultats de recherche
+# userland/desktop/locale/settings.keys:49
+msg	Japanese	Japonais
+# userland/desktop/locale/settings.keys:50
+msg	{1}'s input method: romaji to kana, converted a phrase at a time.	Méthode de saisie de {1} : romaji vers kana, convertie phrase par phrase.
+# userland/desktop/locale/settings.keys:51
+msg	SKK	SKK
+# userland/desktop/locale/settings.keys:52
+msg	Emacs's SKK: an upper-case letter starts a word, Space converts it.	SKK d'Emacs : une majuscule commence un mot, Espace le convertit.
+# userland/desktop/locale/settings.keys:53
+msg	None (English)	Aucune (anglais)
+# userland/desktop/locale/settings.keys:54
+msg	The keys type as they are; no input method.	Les touches saisissent directement ; aucune méthode de saisie.
+# userland/desktop/locale/settings.keys:56
+msg	Choose the size of text	Choisissez la taille du texte
+# userland/desktop/locale/settings.keys:57
+msg	Pick the scale that is comfortable to read. It applies at once; Settings > Display changes it later.	Choisissez l'échelle confortable à lire. Elle s'applique immédiatement ; Réglages > Affichage permet de la changer plus tard.
+# userland/desktop/locale/settings.keys:58
+msg	Connect to a network	Se connecter à un réseau
+# userland/desktop/locale/settings.keys:59
+msg	Join Wi-Fi now, or later in Settings.	Rejoignez le Wi-Fi maintenant, ou plus tard dans Réglages.
+# userland/desktop/locale/settings.keys:60
+msg	Your network	Votre réseau
+# userland/desktop/locale/settings.keys:61
+msg	The wired connection and its address.	La connexion filaire et son adresse.
+# userland/desktop/locale/settings.keys:62
+msg	Choose your look	Choisissez votre apparence
+# userland/desktop/locale/settings.keys:63
+msg	A picture for the desktop, and how clear the windows are.	Une image pour le bureau et la transparence des fenêtres.
+# userland/desktop/locale/settings.keys:64
+msg	Languages and input	Langues et saisie
+# userland/desktop/locale/settings.keys:65
+msg	How you type, and the language of the desktop's words.	Votre méthode de saisie et la langue du bureau.
+# userland/desktop/locale/settings.keys:66
+msg	Keys to know	Raccourcis utiles
+# userland/desktop/locale/settings.keys:67
+msg	{1} is quick to use from the keyboard.	{1} est rapide à utiliser au clavier.
+# userland/desktop/locale/settings.keys:68
+msg	You are all set	Tout est prêt
+# userland/desktop/locale/settings.keys:69
+msg	Start using {1} opens Files at Today. The Welcome is in Settings > About whenever you want it again.	Commencer à utiliser {1} ouvre Fichiers sur Aujourd'hui. L'écran d'accueil reste accessible dans Réglages > À propos.
+# userland/desktop/locale/settings.keys:70
+msg	Open App Home (tap the key)	Ouvrir App Home (appuyez sur la touche)
+# userland/desktop/locale/settings.keys:71
+msg	Wiseview: every window at a glance	Wiseview : toutes les fenêtres d'un coup d'œil
+# userland/desktop/locale/settings.keys:72
+msg	Switch between windows	Basculer entre les fenêtres
+# userland/desktop/locale/settings.keys:73
+msg	Lock the screen	Verrouiller l'écran
+# userland/desktop/locale/settings.keys:74
+msg	Move between desktops	Se déplacer entre les bureaux
+# userland/desktop/locale/settings.keys:75
+msg	Switch the input language	Changer la langue de saisie
+# userland/desktop/locale/settings.keys:77
+msg	Blue	Bleu
+# userland/desktop/locale/settings.keys:78
+msg	Purple	Violet
+# userland/desktop/locale/settings.keys:79
+msg	Pink	Rose
+# userland/desktop/locale/settings.keys:80
+msg	Red	Rouge
+# userland/desktop/locale/settings.keys:81
+msg	Orange	Orange
+# userland/desktop/locale/settings.keys:82
+msg	Yellow	Jaune
+# userland/desktop/locale/settings.keys:83
+msg	Green	Vert
+# userland/desktop/locale/settings.keys:84
+msg	Graphite	Graphite
+# userland/desktop/locale/settings.keys:86
+msg	Mail	Courrier
+# userland/desktop/locale/settings.keys:87
+msg	Calendar	Calendrier
+# userland/desktop/locale/settings.keys:88
+msg	Phone	Téléphone
+# userland/desktop/locale/settings.keys:89, userland/desktop/settings/page-notifications.c:96
+msg	Browser	Navigateur
+# userland/desktop/locale/settings.keys:91, userland/desktop/settings/page-input.c:335
+msg	Output Device	Périphérique de sortie
+# userland/desktop/locale/settings.keys:92, userland/desktop/settings/page-input.c:367
+msg	Input Device	Périphérique d'entrée
+# userland/desktop/locale/settings.keys:93, userland/desktop/settings/page-input.c:336
+msg	Sound service	Service audio
+# userland/desktop/locale/settings.keys:94, userland/desktop/settings/page-input.c:338, userland/desktop/settings/page-input.c:369
+msg	Device	Périphérique
+# userland/desktop/locale/settings.keys:95, userland/desktop/settings/page-input.c:338
+msg	No output devices	Aucun périphérique de sortie
+# userland/desktop/locale/settings.keys:96, userland/desktop/settings/page-input.c:369
+msg	No input devices	Aucun périphérique d'entrée
+# userland/desktop/locale/settings.keys:97, userland/desktop/settings/page-input.c:401
+msg	Audio Format	Format audio
+# userland/desktop/locale/settings.keys:98, userland/desktop/settings/page-input.c:403
+msg	Format	Format
+# userland/desktop/locale/settings.keys:99, userland/desktop/settings/page-input.c:403
+msg	No audio formats	Aucun format audio
+# userland/desktop/settings/page-about.c:122
+msg	Show Welcome again	Afficher à nouveau l'écran d'accueil
+# userland/desktop/settings/page-display.c:254
+msg	Connect Network Display	Connecter un écran réseau
+# userland/desktop/settings/page-display.c:275, userland/desktop/settings/page-display.c:317
+msg	Connect	Connecter
+# userland/desktop/settings/page-display.c:278
+msg	Cancel	Annuler
+# userland/desktop/settings/page-display.c:285
+msg	Network Displays	Écrans réseau
+# userland/desktop/settings/page-display.c:286
+msg	Connect to a device running mikuterm on the local network.	Se connecter à un appareil exécutant mikuterm sur le réseau local.
+# userland/desktop/settings/page-display.c:290
+msg	No network displays found.	Aucun écran réseau trouvé.
+# userland/desktop/settings/page-display.c:306
+msg	Disconnect	Déconnecter
+# userland/desktop/settings/page-display.c:311
+msg	Connecting...	Connexion...
+# userland/desktop/settings/page-display.c:659, userland/desktop/settings/page-display.c:1387
+msg	The brightness could not be changed.	La luminosité n'a pas pu être modifiée.
+# userland/desktop/settings/page-display.c:674
+msg	At least one display stays on.	Au moins un écran doit rester allumé.
+# userland/desktop/settings/page-display.c:677, userland/desktop/settings/page-display.c:704, userland/desktop/settings/page-display.c:2751
+msg	The display is not connected.	L'écran n'est pas connecté.
+# userland/desktop/settings/page-display.c:680, userland/desktop/settings/page-display.c:707, userland/desktop/settings/page-display.c:779
+msg	The displays can be changed only in an unlocked session.	Les écrans ne peuvent être modifiés que dans une session déverrouillée.
+# userland/desktop/settings/page-display.c:683
+msg	The display could not be turned off or on.	L'écran n'a pas pu être éteint ou allumé.
+# userland/desktop/settings/page-display.c:701
+msg	This display cannot be rotated that way.	Cet écran ne peut pas être pivoté ainsi.
+# userland/desktop/settings/page-display.c:710
+msg	The display could not be rotated.	L'écran n'a pas pu être pivoté.
+# userland/desktop/settings/page-display.c:752
+msg	The time ran out: the previous resolution is back.	Le délai est écoulé : la résolution précédente a été rétablie.
+# userland/desktop/settings/page-display.c:754
+msg	The resolution could not be kept.	La résolution n'a pas pu être conservée.
+# userland/desktop/settings/page-display.c:773, userland/desktop/settings/page-display.c:1294
+msg	The displays changed. Arrange them again.	Les écrans ont changé. Réorganisez-les.
+# userland/desktop/settings/page-display.c:776
+msg	The displays must touch along an edge and not overlap.	Les écrans doivent se toucher par un bord sans se chevaucher.
+# userland/desktop/settings/page-display.c:782, userland/desktop/settings/page-display.c:1355
+msg	This desktop cannot change the displays.	Ce bureau ne peut pas modifier les écrans.
+# userland/desktop/settings/page-display.c:785
+msg	The displays could not be changed.	Les écrans n'ont pas pu être modifiés.
+# userland/desktop/settings/page-display.c:815
+msg	Screen	Écran
+# userland/desktop/settings/page-display.c:816
+msg	Mode	Mode
+# userland/desktop/settings/page-display.c:817
+msg	Graphics	Graphismes
+# userland/desktop/settings/page-display.c:844
+msg	Extend spreads the desktop over the displays. Mirror shows it on each.	Étendre répartit le bureau sur les écrans. Dupliquer l'affiche sur chacun.
+# userland/desktop/settings/page-display.c:846
+msg	Displays	Écrans
+# userland/desktop/settings/page-display.c:850
+msg	Extend	Étendre
+# userland/desktop/settings/page-display.c:851
+msg	Mirror	Dupliquer
+# userland/desktop/settings/page-display.c:855
+msg	With one display both show the same.	Avec un seul écran, les deux options sont identiques.
+# userland/desktop/settings/page-display.c:867, userland/desktop/settings/page-display.c:868, userland/desktop/settings/page-languages.c:202
+msg	Apply	Appliquer
+# userland/desktop/settings/page-display.c:869, userland/desktop/settings/page-display.c:870, userland/desktop/settings/page-display.c:2544
+msg	Revert	Rétablir
+# userland/desktop/settings/page-display.c:1009
+msg	built in	intégré
+# userland/desktop/settings/page-display.c:1014
+msg	Not shown: the computer shows no more displays at once	Non affiché : l'ordinateur ne peut pas afficher plus d'écrans à la fois
+# userland/desktop/settings/page-display.c:1016
+msg	Off	Désactivé
+# userland/desktop/settings/page-display.c:1055
+msg	Brightness	Luminosité
+# userland/desktop/settings/page-display.c:1440
+msg	This desktop cannot turn displays off.	Ce bureau ne peut pas éteindre les écrans.
+# userland/desktop/settings/page-display.c:1493
+msg	Rotation	Rotation
+# userland/desktop/settings/page-display.c:1493
+msg	Turn the picture to match how the display stands.	Tourner l'image selon l'orientation de l'écran.
+# userland/desktop/settings/page-display.c:1686
+msg	This display cannot be rotated.	Cet écran ne peut pas être pivoté.
+# userland/desktop/settings/page-display.c:1688
+msg	The rotation can be changed while this display is the only one shown.	La rotation ne peut être changée que lorsque cet écran est le seul affiché.
+# userland/desktop/settings/page-display.c:1690
+msg	The display could not be rotated (not enough memory).	L'écran n'a pas pu être pivoté (mémoire insuffisante).
+# userland/desktop/settings/page-display.c:1692
+msg	Rotation is paused while a game is shown.	La rotation est en pause pendant l'affichage d'un jeu.
+# userland/desktop/settings/page-display.c:1694
+msg	90 and 270 degrees are not available on this device yet.	Les rotations 90 et 270 degrés ne sont pas encore disponibles sur cet appareil.
+# userland/desktop/settings/page-display.c:1779
+msg	This desktop cannot rotate the displays.	Ce bureau ne peut pas pivoter les écrans.
+# userland/desktop/settings/page-display.c:1826
+msg	Resolution	Résolution
+# userland/desktop/settings/page-display.c:1826
+msg	A new resolution goes back by itself unless you keep it.	Une nouvelle résolution revient automatiquement en arrière si vous ne la conservez pas.
+# userland/desktop/settings/page-display.c:2012
+msg	The resolution is being changed.	Changement de résolution en cours.
+# userland/desktop/settings/page-display.c:2017
+plural	A new resolution is being tried. It goes back in {1} second unless kept.	A new resolution is being tried. It goes back in {1} seconds unless kept.	Essai d'une nouvelle résolution. Retour dans {1} seconde sauf confirmation.	Essai d'une nouvelle résolution. Retour dans {1} secondes sauf confirmation.
+# userland/desktop/settings/page-display.c:2022
+msg	The previous resolution is coming back.	Rétablissement de la résolution précédente.
+# userland/desktop/settings/page-display.c:2051, userland/desktop/settings/page-display.c:2052, userland/desktop/settings/page-display.c:2970
+msg	Use Recommended	Utiliser la recommandée
+# userland/desktop/settings/page-display.c:2116, userland/desktop/settings/page-display.c:2118, userland/desktop/settings/page-display.c:3036
+msg	Recommended	Recommandée
+# userland/desktop/settings/page-display.c:2170
+msg	Refresh rate	Fréquence de rafraîchissement
+# userland/desktop/settings/page-display.c:2199
+msg	This display has one resolution, which cannot be changed.	Cet écran n'a qu'une seule résolution, non modifiable.
+# userland/desktop/settings/page-display.c:2201
+msg	The resolution can be changed on the display the desktop is shown on.	La résolution peut être modifiée sur l'écran affichant le bureau.
+# userland/desktop/settings/page-display.c:2203, userland/desktop/settings/page-display.c:2745
+msg	The resolution can be changed while this display is the only one shown.	La résolution peut être modifiée lorsque cet écran est le seul affiché.
+# userland/desktop/settings/page-display.c:2205
+msg	The resolution cannot be changed while a game is shown.	La résolution ne peut pas être modifiée pendant un jeu.
+# userland/desktop/settings/page-display.c:2462, userland/desktop/settings/page-display.c:2495
+msg	This desktop cannot change the resolution.	Ce bureau ne peut pas changer la résolution.
+# userland/desktop/settings/page-display.c:2471
+msg	Changing the resolution	Changement de résolution
+# userland/desktop/settings/page-display.c:2471
+msg	The display may go dark for a moment.	L'écran peut devenir noir un instant.
+# userland/desktop/settings/page-display.c:2472
+msg	Waiting for the display...	En attente de l'écran...
+# userland/desktop/settings/page-display.c:2535, userland/desktop/settings/page-display.c:2643
+msg	The previous resolution is back.	La résolution précédente est rétablie.
+# userland/desktop/settings/page-display.c:2543
+msg	Keep this resolution?	Conserver cette résolution ?
+# userland/desktop/settings/page-display.c:2543
+msg	Keep	Conserver
+# userland/desktop/settings/page-display.c:2609
+plural	The display shows {1} now. Unless you keep it, {2} comes back in {3} second.	The display shows {1} now. Unless you keep it, {2} comes back in {3} seconds.	L'écran affiche {1}. Sans confirmation, {2} revient dans {3} seconde.	L'écran affiche {1}. Sans confirmation, {2} revient dans {3} secondes.
+# userland/desktop/settings/page-display.c:2739
+msg	The display could not show that resolution. The previous one is back.	L'écran n'a pas pu afficher cette résolution. La précédente est rétablie.
+# userland/desktop/settings/page-display.c:2742
+msg	This display cannot show that resolution.	Cet écran ne peut pas afficher cette résolution.
+# userland/desktop/settings/page-display.c:2748, userland/desktop/settings/page-display.c:3244
+msg	The displays are being changed, or a game is shown. Try again later.	Les écrans sont en cours de modification ou un jeu est affiché. Réessayez plus tard.
+# userland/desktop/settings/page-display.c:2757
+msg	The resolution could not be changed.	La résolution n'a pas pu être modifiée.
+# userland/desktop/settings/page-display.c:2833
+msg	Choose how large text and controls are drawn on each display.	Choisissez la taille du texte et des contrôles sur chaque écran.
+# userland/desktop/settings/page-display.c:2834
+msg	Scale	Mise à l'échelle
+# userland/desktop/settings/page-display.c:3061
+msg	This display only supports 100% scale.	Cet écran ne prend en charge que l'échelle 100 %.
+# userland/desktop/settings/page-display.c:3063
+msg	Scale is controlled by the primary display while mirroring.	L'échelle suit l'écran principal en mode dupliqué.
+# userland/desktop/settings/page-display.c:3065
+msg	The scale cannot be changed while a mode change or game is active.	L'échelle ne peut pas être modifiée pendant un changement de mode ou un jeu.
+# userland/desktop/settings/page-display.c:3067
+msg	This display is not currently shown.	Cet écran n'est pas affiché actuellement.
+# userland/desktop/settings/page-display.c:3225
+msg	This desktop cannot change the scale.	Ce bureau ne peut pas modifier l'échelle.
+# userland/desktop/settings/page-display.c:3238
+msg	That scale cannot be used on this display.	Cette échelle ne peut pas être utilisée sur cet écran.
+# userland/desktop/settings/page-display.c:3241
+msg	This display does not support that scale.	Cet écran ne prend pas en charge cette échelle.
+# userland/desktop/settings/page-display.c:3253
+msg	The scale could not be changed.	L'échelle n'a pas pu être modifiée.
+# userland/desktop/settings/page-home.c:62
+msg	Connectivity	Connectivité
+# userland/desktop/settings/page-home.c:63
+msg	Personalization	Personnalisation
+# userland/desktop/settings/page-home.c:64
+msg	Devices	Périphériques
+# userland/desktop/settings/page-home.c:65
+msg	System	Système
+# userland/desktop/settings/page-input.c:195
+msg	Modifier Keys	Touches modificatrices
+# userland/desktop/settings/page-input.c:199
+msg	Ctrl Caps Swapping	Échange Ctrl / Verr. Maj.
+# userland/desktop/settings/page-input.c:200
+msg	Swap Left Ctrl and Caps Lock	Échanger Ctrl gauche et Verr. Maj.
+# userland/desktop/settings/page-input.c:205
+msg	Alt Super Swapping	Échange Alt / Super
+# userland/desktop/settings/page-input.c:206
+msg	Swap Alt and Super	Échanger Alt et Super
+# userland/desktop/settings/page-input.c:225
+msg	Keyboard Layout	Disposition du clavier
+# userland/desktop/settings/page-input.c:239
+msg	Applications started from now on repeat keys this way.	Les applications lancées désormais répéteront les touches ainsi.
+# userland/desktop/settings/page-languages.c:113
+msg	Input method	Méthode de saisie
+# userland/desktop/settings/page-languages.c:113
+msg	What the keyboard types through. The change applies at once.	Ce par quoi le clavier saisit. Le changement s'applique immédiatement.
+# userland/desktop/settings/page-languages.c:128
+msg	Display language	Langue d'affichage
+# userland/desktop/settings/page-languages.c:128
+msg	The language of the desktop's words. The change applies at once.	La langue des textes du bureau. Le changement s'applique immédiatement.
+# userland/desktop/settings/page-languages.c:183
+msg	Login screen	Écran de connexion
+# userland/desktop/settings/page-languages.c:183
+msg	The language of the login screen, for everyone on this computer.	La langue de l'écran de connexion, pour tous sur cet ordinateur.
+# userland/desktop/settings/page-languages.c:184
+msg	Not set (English)	Non défini (anglais)
+# userland/desktop/settings/page-languages.c:187
+msg	Now	Actuelle
+# userland/desktop/settings/page-languages.c:314
+msg	Changed. The login screen uses it from the next time it shows.	Modifié. L'écran de connexion l'utilisera au prochain affichage.
+# userland/desktop/settings/page-languages.c:326, userland/desktop/settings/page-languages.c:545
+msg	The change could not be made.	Le changement n'a pas pu être effectué.
+# userland/desktop/settings/page-languages.c:454
+msg	The change could not be asked.	Le changement n'a pas pu être demandé.
+# userland/desktop/settings/page-languages.c:466, userland/desktop/settings/page-remote-desktop.c:100
+msg	Changing...	Modification...
+# userland/desktop/settings/page-languages.c:500
+msg	The login screen's language was changed.	La langue de l'écran de connexion a été modifiée.
+# userland/desktop/settings/page-languages.c:536
+msg	Only an administrator can change the login screen's language.	Seul un administrateur peut modifier la langue de l'écran de connexion.
+# userland/desktop/settings/page-languages.c:539
+msg	Your password is wrong.	Votre mot de passe est incorrect.
+# userland/desktop/settings/page-languages.c:542
+msg	Another change is under way. Try again in a moment.	Un autre changement est en cours. Réessayez dans un instant.
+# userland/desktop/settings/page-look.c:605
+msg	Accent color	Couleur d'accentuation
+# userland/desktop/settings/page-notifications.c:84
+msg	Applications	Applications
+# userland/desktop/settings/page-notifications.c:84
+msg	Turn off an application to hide its notifications.	Désactivez une application pour masquer ses notifications.
+# userland/desktop/settings/page-notifications.c:87
+msg	Show its notifications	Afficher ses notifications
+# userland/desktop/settings/page-notifications.c:94
+msg	Sign-in Codes	Codes de connexion
+# userland/desktop/settings/page-notifications.c:94
+msg	A code that comes by mail can be filled in for you.	Un code reçu par courrier peut être rempli automatiquement.
+# userland/desktop/settings/page-notifications.c:96
+msg	May read the sign-in codes in new mail	Peut lire les codes de connexion dans les nouveaux courriers
+# userland/desktop/settings/page-power.c:94
+msg	The screen turns off after half that time.	L'écran s'éteint après la moitié de ce délai.
+# userland/desktop/settings/page-power.c:96
+msg	This computer cannot sleep. The screen turns off after half that time.	Cet ordinateur ne peut pas se mettre en veille. L'écran s'éteint après la moitié de ce délai.
+# userland/desktop/settings/page-power.c:100
+msg	Sleep	Mise en veille
+# userland/desktop/settings/page-power.c:101
+msg	Sleep after, on the power adapter	Veille après (sur secteur)
+# userland/desktop/settings/page-power.c:102
+msg	Sleep after, on battery	Veille après (sur batterie)
+# userland/desktop/settings/page-power.c:107
+msg	Screen Lock	Verrouillage de l'écran
+# userland/desktop/settings/page-power.c:107
+msg	The screen locks after this long without input. A sleep locks it too.	L'écran se verrouille après cette durée d'inactivité. La mise en veille le verrouille aussi.
+# userland/desktop/settings/page-power.c:108
+msg	Lock the screen after	Verrouiller l'écran après
+# userland/desktop/settings/page-power.c:206, userland/desktop/settings/page-power.c:262
+msg	Never	Jamais
+# userland/desktop/settings/page-power.c:207
+msg	2 hours	2 heures
+# userland/desktop/settings/page-power.c:209
+msg	1 hour	1 heure
+# userland/desktop/settings/page-power.c:268
+plural	{1} minute	{1} minutes	{1} minute	{1} minutes
+# userland/desktop/settings/page-remote-desktop.c:78
+msg	Remote Desktop	Bureau à distance
+# userland/desktop/settings/page-remote-desktop.c:78
+msg	Other computers may connect to this desktop with RDP.	D'autres ordinateurs peuvent se connecter à ce bureau en RDP.
+# userland/desktop/settings/page-remote-desktop.c:81
+msg	Remote Desktop (RDP)	Bureau à distance (RDP)
+# userland/desktop/settings/page-remote-desktop.c:82
+msg	Turned on, it also starts with the computer.	Activé, il démarre aussi avec l'ordinateur.
+# userland/desktop/settings/page-remote-desktop.c:84
+msg	Remote Desktop is set by this desktop's own tools.	Le bureau à distance est configuré par les outils de ce bureau.
+# userland/desktop/settings/page-remote-desktop.c:86
+msg	The RDP server is not installed on this computer.	Le serveur RDP n'est pas installé sur cet ordinateur.
+# userland/desktop/settings/page-remote-desktop.c:88
+msg	Only an administrator (a member of wheel) can change this.	Seul un administrateur (membre de wheel) peut modifier ceci.
+# userland/desktop/settings/page-remote-desktop.c:94
+msg	Stopped	Arrêté
+# userland/desktop/settings/page-remote-desktop.c:96
+msg	Running	En cours d'exécution
+# userland/desktop/settings/page-remote-desktop.c:98
+msg	Not installed	Non installé
+# userland/desktop/settings/page-remote-desktop.c:105, userland/desktop/settings/page-updates.c:239
+msg	Status	État
+# userland/desktop/settings/page-remote-desktop.c:106
+msg	Port	Port
+# userland/desktop/settings/page-remote-desktop.c:107
+msg	Connect to	Se connecter à
+# userland/desktop/settings/page-remote-desktop.c:121
+msg	RDP User Account	Compte utilisateur RDP
+# userland/desktop/settings/page-remote-desktop.c:121
+msg	Register your account password for NTLM / CredSSP login.	Enregistrez le mot de passe de votre compte pour la connexion NTLM / CredSSP.
+# userland/desktop/settings/page-remote-desktop.c:123
+msg	Current user	Utilisateur actuel
+# userland/desktop/settings/page-remote-desktop.c:126
+msg	Registered	Enregistré
+# userland/desktop/settings/page-remote-desktop.c:126
+msg	Not registered	Non enregistré
+# userland/desktop/settings/page-remote-desktop.c:127
+msg	Account	Compte
+# userland/desktop/settings/page-remote-desktop.c:128
+msg	NTLM status	État NTLM
+# userland/desktop/settings/page-remote-desktop.c:130, userland/desktop/settings/page-users-password.c:118
+msg	Password	Mot de passe
+# userland/desktop/settings/page-remote-desktop.c:131
+msg	Update	Mettre à jour
+# userland/desktop/settings/page-remote-desktop.c:131
+msg	Register	Enregistrer
+# userland/desktop/settings/page-remote-desktop.c:140
+msg	Account password	Mot de passe du compte
+# userland/desktop/settings/page-updates.c:57
+msg	Not checked yet.	Pas encore vérifié.
+# userland/desktop/settings/page-updates.c:78
+msg	Could not start update action.	Impossible de démarrer la mise à jour.
+# userland/desktop/settings/page-updates.c:90
+msg	Checking for updates...	Recherche de mises à jour...
+# userland/desktop/settings/page-updates.c:93
+msg	Starting update...	Démarrage de la mise à jour...
+# userland/desktop/settings/page-updates.c:180
+msg	Update action was cancelled or failed.	La mise à jour a été annulée ou a échoué.
+# userland/desktop/settings/page-updates.c:182
+msg	Update action failed.	Échec de la mise à jour.
+# userland/desktop/settings/page-updates.c:185
+msg	System is up to date.	Le système est à jour.
+# userland/desktop/settings/page-updates.c:190
+msg	Update installed. Restart to finish.	Mise à jour installée. Redémarrez pour terminer.
+# userland/desktop/settings/page-updates.c:235
+msg	System Update	Mise à jour système
+# userland/desktop/settings/page-updates.c:236
+msg	Check for and install base-system updates.	Rechercher et installer les mises à jour du système de base.
+# userland/desktop/settings/page-updates.c:237
+msg	Package	Paquet
+# userland/desktop/settings/page-updates.c:238
+msg	Installed	Installé
+# userland/desktop/settings/page-updates.c:241
+msg	Details	Détails
+# userland/desktop/settings/page-updates.c:246, userland/desktop/settings/page-updates.c:248
+msg	Restart Now	Redémarrer maintenant
+# userland/desktop/settings/page-updates.c:250, userland/desktop/settings/page-updates.c:253
+msg	Install Update	Installer la mise à jour
+# userland/desktop/settings/page-updates.c:251, userland/desktop/settings/page-updates.c:255, userland/desktop/settings/page-updates.c:257
+msg	Check for Updates	Rechercher des mises à jour
+# userland/desktop/settings/page-users-admin.c:160
+msg	Manage users	Gérer les utilisateurs
+# userland/desktop/settings/page-users-admin.c:160
+msg	Choose a user in the list. Each change asks for your password.	Choisissez un utilisateur dans la liste. Chaque modification demande votre mot de passe.
+# userland/desktop/settings/page-users-keys.c:480
+msg	Security keys	Clés de sécurité
+# userland/desktop/settings/page-users-keys.c:480
+msg	Sign in and unlock with a FIDO2 security key, plugged in or held to the reader.	Connectez-vous et déverrouillez avec une clé FIDO2 branchée ou approchée du lecteur.
+# userland/desktop/settings/page-users-keys.c:482
+msg	This desktop cannot use security keys here.	Ce bureau ne peut pas utiliser les clés de sécurité ici.
+# userland/desktop/settings/page-users-keys.c:498, userland/desktop/settings/page-users-keys.c:501
+msg	Remove	Supprimer
+# userland/desktop/settings/page-users-keys.c:506, userland/desktop/settings/page-users-keys.c:508
+msg	Add Key	Ajouter une clé
+# userland/desktop/settings/page-users-keys.c:513
+msg	A key's PIN and its reset are not available on this system.	Le code PIN d'une clé et sa réinitialisation ne sont pas disponibles sur ce système.
+# userland/desktop/settings/page-users-keys.c:518, userland/desktop/settings/page-users-keys.c:520
+msg	Change PIN	Changer le PIN
+# userland/desktop/settings/page-users-keys.c:521, userland/desktop/settings/page-users-keys.c:523
+msg	Reset Key	Réinitialiser la clé
+# userland/desktop/settings/page-users-keys.c:1475
+msg	Sign in with a security key	Se connecter avec une clé de sécurité
+# userland/desktop/settings/page-users-keys.c:1475
+msg	The login screen always asks for a touch.	L'écran de connexion demande toujours un toucher.
+# userland/desktop/settings/page-users-password.c:118
+msg	Change the password you log in with.	Modifiez le mot de passe utilisé pour vous connecter.
+# userland/desktop/settings/page-users-password.c:120
+msg	This desktop cannot change the password here.	Ce bureau ne peut pas changer le mot de passe ici.
+# userland/desktop/settings/page-users-password.c:125
+msg	The console, su, sudo and SSH take it too.	La console, su, sudo et SSH l'utilisent aussi.
+# userland/desktop/settings/page-users-password.c:129, userland/desktop/settings/page-users-password.c:130
+msg	Change Password	Changer le mot de passe
+# userland/desktop/settings/page-users-password.c:320
+msg	Sign-in Methods	Méthodes de connexion
+# userland/desktop/settings/page-users-password.c:320
+msg	What the login and locked screens take. The console, su, sudo and SSH always take your password.	Ce qu'acceptent les écrans de connexion et de verrouillage. La console, su, sudo et SSH demandent toujours votre mot de passe.
+# userland/desktop/settings/page-users-pin.c:90
+msg	Software Security Key	Clé de sécurité logicielle
+# userland/desktop/settings/page-users-pin.c:90
+msg	A PIN of four to six digits that signs in and unlocks on this computer's screen.	Un code PIN de quatre à six chiffres pour se connecter et déverrouiller sur cet écran.
+# userland/desktop/settings/page-users-pin.c:92
+msg	This desktop cannot set a PIN here.	Ce bureau ne peut pas définir de PIN ici.
+# userland/desktop/settings/page-users.c:79
+msg	Your account	Votre compte
+# userland/desktop/settings/page-users.c:80
+msg	User name	Nom d'utilisateur
+# userland/desktop/settings/page-users.c:81
+msg	Full name	Nom complet
+# userland/desktop/settings/page-users.c:82
+msg	Home	Dossier personnel
+# userland/desktop/settings/page-users.c:188
+msg	PIN and security keys	PIN et clés de sécurité
+# userland/desktop/settings/page-users.c:188
+msg	Sign in and unlock with a PIN or a FIDO2 security key.	Connectez-vous et déverrouillez avec un PIN ou une clé FIDO2.
+# userland/desktop/settings/page-users.c:189
+msg	They are set on the Security Keys page.	Ils se configurent sur la page Clés de sécurité.
+# userland/desktop/settings/page-users.c:190, userland/desktop/settings/page-users.c:191
+msg	Security Keys	Clés de sécurité
+# userland/desktop/settings/page-users.c:359
+msg	Users on this computer	Utilisateurs sur cet ordinateur
+# userland/desktop/settings/page-users.c:361
+msg	None	Aucun
+# userland/desktop/settings/page-users.c:361
+msg	No other accounts to show.	Aucun autre compte à afficher.
+# userland/desktop/settings/search.c:529
+msg	Coming in a later version	Disponible dans une version ultérieure
+# userland/desktop/settings/titlebar.c:227
+msg	Search settings	Rechercher dans les réglages
+# userland/desktop/settings/ui.c:589
+msg	Search	Rechercher
+# userland/desktop/settings/welcome.c:163, userland/desktop/settings/welcome.c:164
+msg	Skip	Ignorer
+# userland/desktop/settings/welcome.c:245, userland/desktop/settings/welcome.c:246
+msg	Back	Retour
+# userland/desktop/settings/welcome.c:251
+msg	Next	Suivant
+# userland/desktop/settings/welcome.c:253
+msg	Start using {1}	Commencer à utiliser {1}
+# userland/desktop/settings/welcome.c:255
+msg	Close	Fermer
+# userland/desktop/settings/welcome.c:396
+msg	Files could not be opened. Open it from App Home.	Impossible d'ouvrir Fichiers. Ouvrez-le depuis App Home.
+# userland/desktop/settings/welcome.c:410
+msg	The installer could not be started. Open it from App Home.	Impossible de lancer l'installateur. Ouvrez-le depuis App Home.
+# userland/desktop/settings/welcome.c:534
+msg	Welcome to {1}, {2}	Bienvenue dans {1}, {2}
+# userland/desktop/settings/welcome.c:541
+msg	Let's set up a few things. You can change each of them later in Settings.	Configurons quelques éléments. Vous pourrez les modifier plus tard dans Réglages.
+# userland/desktop/settings/welcome.c:570
+msg	{1} is running from its install image. You can install it to this PC's disk now, or later from App Home.	{1} fonctionne depuis son image d'installation. Vous pouvez l'installer sur le disque maintenant, ou plus tard depuis App Home.
+# userland/desktop/settings/welcome.c:575
+msg	Install to this PC	Installer sur ce PC
+# userland/desktop/settings/welcome.c:604
+msg	There is no scale to choose now. Press Next to go on.	Aucune échelle à choisir maintenant. Appuyez sur Suivant pour continuer.
+# userland/desktop/settings/welcome.c:754
+msg	Try the key again, or press Next and connect later in Settings.	Réessayez la clé, ou appuyez sur Suivant pour vous connecter plus tard dans Réglages.
+# userland/desktop/settings/welcome.c:763
+msg	No Wi-Fi and no wired connection were found. Press Next to go on; Settings > Ethernet or Wi-Fi connects later.	Aucune connexion Wi-Fi ni filaire détectée. Appuyez sur Suivant ; Réglages > Ethernet ou Wi-Fi permet de vous connecter plus tard.
+# userland/desktop/settings/welcome.c:824
+msg	The Welcome could not be marked as done; it will show again at the next login. Press again to go on.	L'écran d'accueil n'a pas pu être marqué comme terminé ; il réapparaîtra à la prochaine connexion. Appuyez à nouveau pour continuer.

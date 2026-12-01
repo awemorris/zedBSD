@@ -163,23 +163,23 @@ msg	Calendar	カレンダー
 msg	Phone	電話
 # userland/desktop/locale/settings.keys:89, userland/desktop/settings/page-notifications.c:96
 msg	Browser	ブラウザー
-# userland/desktop/locale/settings.keys:91, userland/desktop/settings/page-input.c:304
+# userland/desktop/locale/settings.keys:91, userland/desktop/settings/page-input.c:335
 msg	Output Device	出力デバイス
-# userland/desktop/locale/settings.keys:92, userland/desktop/settings/page-input.c:336
+# userland/desktop/locale/settings.keys:92, userland/desktop/settings/page-input.c:367
 msg	Input Device	入力デバイス
-# userland/desktop/locale/settings.keys:93, userland/desktop/settings/page-input.c:305
+# userland/desktop/locale/settings.keys:93, userland/desktop/settings/page-input.c:336
 msg	Sound service	サウンドサービス
-# userland/desktop/locale/settings.keys:94, userland/desktop/settings/page-input.c:307, userland/desktop/settings/page-input.c:338
+# userland/desktop/locale/settings.keys:94, userland/desktop/settings/page-input.c:338, userland/desktop/settings/page-input.c:369
 msg	Device	デバイス
-# userland/desktop/locale/settings.keys:95, userland/desktop/settings/page-input.c:307
+# userland/desktop/locale/settings.keys:95, userland/desktop/settings/page-input.c:338
 msg	No output devices	出力デバイスがありません
-# userland/desktop/locale/settings.keys:96, userland/desktop/settings/page-input.c:338
+# userland/desktop/locale/settings.keys:96, userland/desktop/settings/page-input.c:369
 msg	No input devices	入力デバイスがありません
-# userland/desktop/locale/settings.keys:97, userland/desktop/settings/page-input.c:370
+# userland/desktop/locale/settings.keys:97, userland/desktop/settings/page-input.c:401
 msg	Audio Format	音声フォーマット
-# userland/desktop/locale/settings.keys:98, userland/desktop/settings/page-input.c:372
+# userland/desktop/locale/settings.keys:98, userland/desktop/settings/page-input.c:403
 msg	Format	フォーマット
-# userland/desktop/locale/settings.keys:99, userland/desktop/settings/page-input.c:372
+# userland/desktop/locale/settings.keys:99, userland/desktop/settings/page-input.c:403
 msg	No audio formats	音声フォーマットがありません
 # userland/desktop/settings/page-about.c:122
 msg	Show Welcome again	ようこそをもう一度見る
@@ -241,7 +241,7 @@ msg	Extend	拡張
 msg	Mirror	ミラー
 # userland/desktop/settings/page-display.c:855
 msg	With one display both show the same.	ディスプレイが1つの時はどちらも同じです。
-# userland/desktop/settings/page-display.c:867, userland/desktop/settings/page-display.c:868, userland/desktop/settings/page-languages.c:195
+# userland/desktop/settings/page-display.c:867, userland/desktop/settings/page-display.c:868, userland/desktop/settings/page-languages.c:202
 msg	Apply	適用
 # userland/desktop/settings/page-display.c:869, userland/desktop/settings/page-display.c:870, userland/desktop/settings/page-display.c:2544
 msg	Revert	元に戻す
@@ -347,47 +347,51 @@ msg	Personalization	パーソナライズ
 msg	Devices	デバイス
 # userland/desktop/settings/page-home.c:65
 msg	System	システム
-# userland/desktop/settings/page-input.c:192
+# userland/desktop/settings/page-input.c:195
 msg	Modifier Keys	修飾キー
-# userland/desktop/settings/page-input.c:196
+# userland/desktop/settings/page-input.c:199
 msg	Ctrl Caps Swapping	Ctrl と Caps Lock の入れ替え
-# userland/desktop/settings/page-input.c:197
+# userland/desktop/settings/page-input.c:200
 msg	Swap Left Ctrl and Caps Lock	左 Ctrl キーと Caps Lock キーを入れ替えます
-# userland/desktop/settings/page-input.c:202
+# userland/desktop/settings/page-input.c:205
 msg	Alt Super Swapping	Alt と Super の入れ替え
-# userland/desktop/settings/page-input.c:203
+# userland/desktop/settings/page-input.c:206
 msg	Swap Alt and Super	Alt キーと Super キーを入れ替えます
-# userland/desktop/settings/page-languages.c:106
+# userland/desktop/settings/page-input.c:225
+msg	Keyboard Layout	キーボード配列
+# userland/desktop/settings/page-input.c:239
+msg	Applications started from now on repeat keys this way.	これから起動するアプリケーションはこの通りキーをリピートします。
+# userland/desktop/settings/page-languages.c:113
 msg	Input method	入力方式
-# userland/desktop/settings/page-languages.c:106
+# userland/desktop/settings/page-languages.c:113
 msg	What the keyboard types through. The change applies at once.	キーボードの入力に使うもの。変更はすぐに反映されます。
-# userland/desktop/settings/page-languages.c:121
+# userland/desktop/settings/page-languages.c:128
 msg	Display language	表示の言語
-# userland/desktop/settings/page-languages.c:121
+# userland/desktop/settings/page-languages.c:128
 msg	The language of the desktop's words. The change applies at once.	デスクトップの文字の言語。変更はすぐに反映されます。
-# userland/desktop/settings/page-languages.c:176
+# userland/desktop/settings/page-languages.c:183
 msg	Login screen	ログイン画面
-# userland/desktop/settings/page-languages.c:176
+# userland/desktop/settings/page-languages.c:183
 msg	The language of the login screen, for everyone on this computer.	このコンピューターの全員のログイン画面の言語。
-# userland/desktop/settings/page-languages.c:177
+# userland/desktop/settings/page-languages.c:184
 msg	Not set (English)	未設定（英語）
-# userland/desktop/settings/page-languages.c:180
+# userland/desktop/settings/page-languages.c:187
 msg	Now	現在
-# userland/desktop/settings/page-languages.c:307
+# userland/desktop/settings/page-languages.c:314
 msg	Changed. The login screen uses it from the next time it shows.	変更しました。次にログイン画面が出る時から使われます。
-# userland/desktop/settings/page-languages.c:319, userland/desktop/settings/page-languages.c:538
+# userland/desktop/settings/page-languages.c:326, userland/desktop/settings/page-languages.c:545
 msg	The change could not be made.	変更できませんでした。
-# userland/desktop/settings/page-languages.c:447
+# userland/desktop/settings/page-languages.c:454
 msg	The change could not be asked.	変更を依頼できませんでした。
-# userland/desktop/settings/page-languages.c:459, userland/desktop/settings/page-remote-desktop.c:100
+# userland/desktop/settings/page-languages.c:466, userland/desktop/settings/page-remote-desktop.c:100
 msg	Changing...	変更しています...
-# userland/desktop/settings/page-languages.c:493
+# userland/desktop/settings/page-languages.c:500
 msg	The login screen's language was changed.	ログイン画面の言語を変更しました。
-# userland/desktop/settings/page-languages.c:529
+# userland/desktop/settings/page-languages.c:536
 msg	Only an administrator can change the login screen's language.	ログイン画面の言語は管理者だけが変更できます。
-# userland/desktop/settings/page-languages.c:532
+# userland/desktop/settings/page-languages.c:539
 msg	Your password is wrong.	パスワードが違います。
-# userland/desktop/settings/page-languages.c:535
+# userland/desktop/settings/page-languages.c:542
 msg	Another change is under way. Try again in a moment.	ほかの変更が進行中です。少し待ってからやり直してください。
 # userland/desktop/settings/page-look.c:605
 msg	Accent color	アクセントカラー
@@ -607,7 +611,3 @@ msg	Try the key again, or press Next and connect later in Settings.	キーをも
 msg	No Wi-Fi and no wired connection were found. Press Next to go on; Settings > Ethernet or Wi-Fi connects later.	Wi-Fi も有線接続も見つかりませんでした。「次へ」で先に進み、あとで「設定 > Ethernet」または「Wi-Fi」から接続できます。
 # userland/desktop/settings/welcome.c:824
 msg	The Welcome could not be marked as done; it will show again at the next login. Press again to go on.	ようこそ画面の完了を記録できませんでした。次回ログイン時にも表示されます。もう一度押すと先に進みます。
-
-# Not asked for by the source any more (kept for a text that comes back):
-# msg	Your password	あなたのパスワード
-# msg	Needed for the change	変更に必要です

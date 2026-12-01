@@ -1,0 +1,88 @@
+# userland/desktop/locale/files.keys:3
+msg	Today	Heute
+# userland/desktop/locale/files.keys:4, userland/desktop/files/ui.c:908
+msg	Home	Persönlicher Ordner
+# userland/desktop/locale/files.keys:5
+msg	Desktop	Schreibtisch
+# userland/desktop/locale/files.keys:6
+msg	Documents	Dokumente
+# userland/desktop/locale/files.keys:7
+msg	Downloads	Downloads
+# userland/desktop/locale/files.keys:8
+msg	Pictures	Bilder
+# userland/desktop/locale/files.keys:9
+msg	Music	Musik
+# userland/desktop/locale/files.keys:10
+msg	Movies	Filme
+# userland/desktop/locale/files.keys:11
+msg	Recents	Zuletzt verwendet
+# userland/desktop/locale/files.keys:12
+msg	Trash	Papierkorb
+# userland/desktop/locale/files.keys:13, userland/desktop/files/ui.c:912
+msg	Computer	Computer
+# userland/desktop/locale/files.keys:15
+msg	Favorites	Favoriten
+# userland/desktop/locale/files.keys:16
+msg	Locations	Orte
+# userland/desktop/locale/files.keys:17
+msg	Devices	Geräte
+# userland/desktop/files/dir.c:355
+plural	{1} item	{1} items	{1} Objekt	{1} Objekte
+# userland/desktop/files/dnd.c:163
+msg	Image	Bild
+# userland/desktop/files/dnd.c:166
+msg	Text Clipping	Textausschnitt
+# userland/desktop/files/titlebar.c:275
+msg	Go to folder	Gehe zu Ordner
+# userland/desktop/files/titlebar.c:279
+msg	Search	Suchen
+# userland/desktop/files/ui-grid.c:102
+msg	This folder can't be opened.	Dieser Ordner kann nicht geöffnet werden.
+# userland/desktop/files/ui-grid.c:111
+msg	Recent items are not kept	Zuletzt verwendete Objekte werden nicht gespeichert
+# userland/desktop/files/ui-grid.c:111
+msg	Turn on Keep recent items in Settings > Storage.	Aktivieren Sie Zuletzt verwendete Objekte behalten in Einstellungen > Speicher.
+# userland/desktop/files/ui-grid.c:117
+msg	Nothing here	Hier ist nichts
+# userland/desktop/files/ui-home.c:219
+msg	Good morning	Guten Morgen
+# userland/desktop/files/ui-home.c:220
+msg	Good morning, {1}	Guten Morgen, {1}
+# userland/desktop/files/ui-home.c:222
+msg	Good afternoon	Guten Tag
+# userland/desktop/files/ui-home.c:223
+msg	Good afternoon, {1}	Guten Tag, {1}
+# userland/desktop/files/ui-home.c:225
+msg	Good evening	Guten Abend
+# userland/desktop/files/ui-home.c:226
+msg	Good evening, {1}	Guten Abend, {1}
+# userland/desktop/files/ui-home.c:262
+plural	{1} file opened today	{1} files opened today	{1} Datei heute geöffnet	{1} Dateien heute geöffnet
+# userland/desktop/files/ui-home.c:270
+msg	{1} free	{1} frei
+# userland/desktop/files/ui-home.c:360
+msg	Folders	Ordner
+# userland/desktop/files/ui-home.c:364
+msg	Recent Files	Letzte Dateien
+# userland/desktop/files/ui-home.c:369
+msg	Recent Folders	Letzte Ordner
+# userland/desktop/files/ui-home.c:735
+msg	Show all →	Alle anzeigen →
+# userland/desktop/files/ui-home.c:888
+msg	Files you open appear here.	Geöffnete Dateien erscheinen hier.
+# userland/desktop/files/ui-list.c:613
+msg	Name	Name
+# userland/desktop/files/ui-list.c:615
+msg	Kind	Art
+# userland/desktop/files/ui-list.c:617
+msg	Size	Größe
+# userland/desktop/files/ui-list.c:619
+msg	Date Modified	Änderungsdatum
+# userland/desktop/files/ui-list.c:621
+msg	Date Changed	Geändert am
+# userland/desktop/files/ui-list.c:623
+msg	Owner	Eigentümer
+# userland/desktop/files/ui-list.c:625
+msg	Location	Ort
+# userland/desktop/files/ui-list.c:627
+msg	Date Deleted	Löschdatum

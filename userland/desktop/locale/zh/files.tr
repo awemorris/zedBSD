@@ -1,0 +1,88 @@
+# userland/desktop/locale/files.keys:3
+msg	Today	今天
+# userland/desktop/locale/files.keys:4, userland/desktop/files/ui.c:908
+msg	Home	主目录
+# userland/desktop/locale/files.keys:5
+msg	Desktop	桌面
+# userland/desktop/locale/files.keys:6
+msg	Documents	文稿
+# userland/desktop/locale/files.keys:7
+msg	Downloads	下载
+# userland/desktop/locale/files.keys:8
+msg	Pictures	图片
+# userland/desktop/locale/files.keys:9
+msg	Music	音乐
+# userland/desktop/locale/files.keys:10
+msg	Movies	影片
+# userland/desktop/locale/files.keys:11
+msg	Recents	最近
+# userland/desktop/locale/files.keys:12
+msg	Trash	废纸篓
+# userland/desktop/locale/files.keys:13, userland/desktop/files/ui.c:912
+msg	Computer	计算机
+# userland/desktop/locale/files.keys:15
+msg	Favorites	个人收藏
+# userland/desktop/locale/files.keys:16
+msg	Locations	位置
+# userland/desktop/locale/files.keys:17
+msg	Devices	设备
+# userland/desktop/files/dir.c:355
+plural	{1} item	{1} items	{1} 项
+# userland/desktop/files/dnd.c:163
+msg	Image	图像
+# userland/desktop/files/dnd.c:166
+msg	Text Clipping	文本剪辑
+# userland/desktop/files/titlebar.c:275
+msg	Go to folder	前往文件夹
+# userland/desktop/files/titlebar.c:279
+msg	Search	搜索
+# userland/desktop/files/ui-grid.c:102
+msg	This folder can't be opened.	无法打开此文件夹。
+# userland/desktop/files/ui-grid.c:111
+msg	Recent items are not kept	未保留最近项目
+# userland/desktop/files/ui-grid.c:111
+msg	Turn on Keep recent items in Settings > Storage.	请在“设置 > 存储”中开启“保留最近项目”。
+# userland/desktop/files/ui-grid.c:117
+msg	Nothing here	此处为空
+# userland/desktop/files/ui-home.c:219
+msg	Good morning	早上好
+# userland/desktop/files/ui-home.c:220
+msg	Good morning, {1}	早上好，{1}
+# userland/desktop/files/ui-home.c:222
+msg	Good afternoon	下午好
+# userland/desktop/files/ui-home.c:223
+msg	Good afternoon, {1}	下午好，{1}
+# userland/desktop/files/ui-home.c:225
+msg	Good evening	晚上好
+# userland/desktop/files/ui-home.c:226
+msg	Good evening, {1}	晚上好，{1}
+# userland/desktop/files/ui-home.c:262
+plural	{1} file opened today	{1} files opened today	今天打开了 {1} 个文件
+# userland/desktop/files/ui-home.c:270
+msg	{1} free	可用 {1}
+# userland/desktop/files/ui-home.c:360
+msg	Folders	文件夹
+# userland/desktop/files/ui-home.c:364
+msg	Recent Files	最近的文件
+# userland/desktop/files/ui-home.c:369
+msg	Recent Folders	最近的文件夹
+# userland/desktop/files/ui-home.c:735
+msg	Show all →	显示全部 →
+# userland/desktop/files/ui-home.c:888
+msg	Files you open appear here.	您打开的文件会显示在这里。
+# userland/desktop/files/ui-list.c:613
+msg	Name	名称
+# userland/desktop/files/ui-list.c:615
+msg	Kind	类型
+# userland/desktop/files/ui-list.c:617
+msg	Size	大小
+# userland/desktop/files/ui-list.c:619
+msg	Date Modified	修改日期
+# userland/desktop/files/ui-list.c:621
+msg	Date Changed	更改日期
+# userland/desktop/files/ui-list.c:623
+msg	Owner	所有者
+# userland/desktop/files/ui-list.c:625
+msg	Location	位置
+# userland/desktop/files/ui-list.c:627
+msg	Date Deleted	删除日期

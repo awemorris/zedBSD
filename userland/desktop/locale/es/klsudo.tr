@@ -1,0 +1,4 @@
+# userland/desktop/klsudo/main.c:340
+msg	Administrator permission	Permiso de administrador
+# userland/desktop/klsudo/main.c:493
+msg	Waiting for the administrator's permission	Esperando el permiso del administrador

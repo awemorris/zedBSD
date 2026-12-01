@@ -1,0 +1,612 @@
+# userland/desktop/locale/settings.keys:3, userland/desktop/settings/ui.c:586
+msg	Settings	设置
+# userland/desktop/locale/settings.keys:4
+msg	Change how {1} looks and works.	更改 {1} 的外观与工作方式。
+# userland/desktop/locale/settings.keys:5
+msg	Wi-Fi	Wi-Fi
+# userland/desktop/locale/settings.keys:6
+msg	Join wireless networks and turn the radio on or off.	加入无线网络并开启或关闭无线功能。
+# userland/desktop/locale/settings.keys:7
+msg	Ethernet	以太网
+# userland/desktop/locale/settings.keys:8
+msg	Wired connections and their addresses.	有线连接及其地址。
+# userland/desktop/locale/settings.keys:9
+msg	Bluetooth	蓝牙
+# userland/desktop/locale/settings.keys:10
+msg	Pair and connect wireless devices.	配对并连接无线设备。
+# userland/desktop/locale/settings.keys:11
+msg	VPN	VPN
+# userland/desktop/locale/settings.keys:12
+msg	Connect securely to other networks.	安全连接到其他网络。
+# userland/desktop/locale/settings.keys:13
+msg	Network	网络
+# userland/desktop/locale/settings.keys:14
+msg	Manage connections and internet settings.	管理连接与互联网设置。
+# userland/desktop/locale/settings.keys:15
+msg	Appearance	外观
+# userland/desktop/locale/settings.keys:16
+msg	The look of windows and the desktop.	窗口和桌面的外观。
+# userland/desktop/locale/settings.keys:17
+msg	Wallpaper	壁纸
+# userland/desktop/locale/settings.keys:18
+msg	The picture behind your windows.	窗口后面的背景图片。
+# userland/desktop/locale/settings.keys:19
+msg	Notifications	通知
+# userland/desktop/locale/settings.keys:20
+msg	Choose which applications may notify you.	选择允许发送通知的应用程序。
+# userland/desktop/locale/settings.keys:21
+msg	Sound	声音
+# userland/desktop/locale/settings.keys:22
+msg	Volume and the sound output.	音量和音频输出。
+# userland/desktop/locale/settings.keys:23
+msg	Display	显示
+# userland/desktop/locale/settings.keys:24
+msg	Arrange the displays and set their resolution and brightness.	排列显示器并设置分辨率和亮度。
+# userland/desktop/locale/settings.keys:25
+msg	Languages	语言
+# userland/desktop/locale/settings.keys:26
+msg	The input method and the display language.	输入法和显示语言。
+# userland/desktop/locale/settings.keys:27
+msg	Storage	存储
+# userland/desktop/locale/settings.keys:28
+msg	How the disks and folders are used, and the Trash.	磁盘和文件夹的使用情况及废纸篓。
+# userland/desktop/locale/settings.keys:29
+msg	Power	电源
+# userland/desktop/locale/settings.keys:30
+msg	Sleep and the screen.	睡眠和屏幕。
+# userland/desktop/locale/settings.keys:31
+msg	Keyboard	键盘
+# userland/desktop/locale/settings.keys:32
+msg	Key repeat and the layout.	按键重复和键盘布局。
+# userland/desktop/locale/settings.keys:33
+msg	Mouse	鼠标
+# userland/desktop/locale/settings.keys:34
+msg	Pointer speed, acceleration and scrolling.	指针速度、加速和滚动。
+# userland/desktop/locale/settings.keys:35
+msg	Touchpad	触控板
+# userland/desktop/locale/settings.keys:36
+msg	Printers	打印机
+# userland/desktop/locale/settings.keys:37
+msg	Add and manage printers.	添加和管理打印机。
+# userland/desktop/locale/settings.keys:38
+msg	Sharing	共享
+# userland/desktop/locale/settings.keys:39
+msg	Remote Login and, later, cloud storage.	远程登录及未来的云存储。
+# userland/desktop/locale/settings.keys:40
+msg	Users	用户
+# userland/desktop/locale/settings.keys:41
+msg	Accounts on this computer.	此计算机上的账户。
+# userland/desktop/locale/settings.keys:42
+msg	Updates	更新
+# userland/desktop/locale/settings.keys:43
+msg	Keep {1} up to date.	使 {1} 保持最新。
+# userland/desktop/locale/settings.keys:44
+msg	About	关于
+# userland/desktop/locale/settings.keys:45
+msg	This computer and the version of {1}.	此计算机及 {1} 的版本。
+# userland/desktop/locale/settings.keys:47
+msg	Search Results	搜索结果
+# userland/desktop/locale/settings.keys:49
+msg	Japanese	日语
+# userland/desktop/locale/settings.keys:50
+msg	{1}'s input method: romaji to kana, converted a phrase at a time.	{1} 的输入法：罗马音转假名，按短语转换。
+# userland/desktop/locale/settings.keys:51
+msg	SKK	SKK
+# userland/desktop/locale/settings.keys:52
+msg	Emacs's SKK: an upper-case letter starts a word, Space converts it.	Emacs SKK：大写字母开始词条，空格键转换。
+# userland/desktop/locale/settings.keys:53
+msg	None (English)	无（英文）
+# userland/desktop/locale/settings.keys:54
+msg	The keys type as they are; no input method.	按键直接输入；不使用输入法。
+# userland/desktop/locale/settings.keys:56
+msg	Choose the size of text	选择文字大小
+# userland/desktop/locale/settings.keys:57
+msg	Pick the scale that is comfortable to read. It applies at once; Settings > Display changes it later.	选择舒适的缩放比例。立即生效；稍后可在“设置 > 显示”中更改。
+# userland/desktop/locale/settings.keys:58
+msg	Connect to a network	连接到网络
+# userland/desktop/locale/settings.keys:59
+msg	Join Wi-Fi now, or later in Settings.	现在加入 Wi-Fi，或稍后在“设置”中连接。
+# userland/desktop/locale/settings.keys:60
+msg	Your network	您的网络
+# userland/desktop/locale/settings.keys:61
+msg	The wired connection and its address.	有线连接及其地址。
+# userland/desktop/locale/settings.keys:62
+msg	Choose your look	选择外观
+# userland/desktop/locale/settings.keys:63
+msg	A picture for the desktop, and how clear the windows are.	桌面壁纸和窗口透明度。
+# userland/desktop/locale/settings.keys:64
+msg	Languages and input	语言和输入
+# userland/desktop/locale/settings.keys:65
+msg	How you type, and the language of the desktop's words.	您的输入方式以及桌面显示语言。
+# userland/desktop/locale/settings.keys:66
+msg	Keys to know	常用快捷键
+# userland/desktop/locale/settings.keys:67
+msg	{1} is quick to use from the keyboard.	使用键盘可快速操作 {1}。
+# userland/desktop/locale/settings.keys:68
+msg	You are all set	已准备就绪
+# userland/desktop/locale/settings.keys:69
+msg	Start using {1} opens Files at Today. The Welcome is in Settings > About whenever you want it again.	开始使用 {1} 将在“今天”打开文件管理器。您随时可在“设置 > 关于”中再次打开欢迎界面。
+# userland/desktop/locale/settings.keys:70
+msg	Open App Home (tap the key)	打开应用主屏幕（轻按该键）
+# userland/desktop/locale/settings.keys:71
+msg	Wiseview: every window at a glance	Wiseview：所有窗口一览无余
+# userland/desktop/locale/settings.keys:72
+msg	Switch between windows	在窗口之间切换
+# userland/desktop/locale/settings.keys:73
+msg	Lock the screen	锁定屏幕
+# userland/desktop/locale/settings.keys:74
+msg	Move between desktops	在桌面之间切换
+# userland/desktop/locale/settings.keys:75
+msg	Switch the input language	切换输入语言
+# userland/desktop/locale/settings.keys:77
+msg	Blue	蓝色
+# userland/desktop/locale/settings.keys:78
+msg	Purple	紫色
+# userland/desktop/locale/settings.keys:79
+msg	Pink	粉色
+# userland/desktop/locale/settings.keys:80
+msg	Red	红色
+# userland/desktop/locale/settings.keys:81
+msg	Orange	橙色
+# userland/desktop/locale/settings.keys:82
+msg	Yellow	黄色
+# userland/desktop/locale/settings.keys:83
+msg	Green	绿色
+# userland/desktop/locale/settings.keys:84
+msg	Graphite	石墨色
+# userland/desktop/locale/settings.keys:86
+msg	Mail	邮件
+# userland/desktop/locale/settings.keys:87
+msg	Calendar	日历
+# userland/desktop/locale/settings.keys:88
+msg	Phone	电话
+# userland/desktop/locale/settings.keys:89, userland/desktop/settings/page-notifications.c:96
+msg	Browser	浏览器
+# userland/desktop/locale/settings.keys:91, userland/desktop/settings/page-input.c:335
+msg	Output Device	输出设备
+# userland/desktop/locale/settings.keys:92, userland/desktop/settings/page-input.c:367
+msg	Input Device	输入设备
+# userland/desktop/locale/settings.keys:93, userland/desktop/settings/page-input.c:336
+msg	Sound service	音频服务
+# userland/desktop/locale/settings.keys:94, userland/desktop/settings/page-input.c:338, userland/desktop/settings/page-input.c:369
+msg	Device	设备
+# userland/desktop/locale/settings.keys:95, userland/desktop/settings/page-input.c:338
+msg	No output devices	无输出设备
+# userland/desktop/locale/settings.keys:96, userland/desktop/settings/page-input.c:369
+msg	No input devices	无输入设备
+# userland/desktop/locale/settings.keys:97, userland/desktop/settings/page-input.c:401
+msg	Audio Format	音频格式
+# userland/desktop/locale/settings.keys:98, userland/desktop/settings/page-input.c:403
+msg	Format	格式
+# userland/desktop/locale/settings.keys:99, userland/desktop/settings/page-input.c:403
+msg	No audio formats	无音频格式
+# userland/desktop/settings/page-about.c:122
+msg	Show Welcome again	再次显示欢迎界面
+# userland/desktop/settings/page-display.c:254
+msg	Connect Network Display	连接网络显示器
+# userland/desktop/settings/page-display.c:275, userland/desktop/settings/page-display.c:317
+msg	Connect	连接
+# userland/desktop/settings/page-display.c:278
+msg	Cancel	取消
+# userland/desktop/settings/page-display.c:285
+msg	Network Displays	网络显示器
+# userland/desktop/settings/page-display.c:286
+msg	Connect to a device running mikuterm on the local network.	连接到局域网上运行 mikuterm 的设备。
+# userland/desktop/settings/page-display.c:290
+msg	No network displays found.	未找到网络显示器。
+# userland/desktop/settings/page-display.c:306
+msg	Disconnect	断开连接
+# userland/desktop/settings/page-display.c:311
+msg	Connecting...	正在连接...
+# userland/desktop/settings/page-display.c:659, userland/desktop/settings/page-display.c:1387
+msg	The brightness could not be changed.	无法更改亮度。
+# userland/desktop/settings/page-display.c:674
+msg	At least one display stays on.	至少需保留一个显示器开启。
+# userland/desktop/settings/page-display.c:677, userland/desktop/settings/page-display.c:704, userland/desktop/settings/page-display.c:2751
+msg	The display is not connected.	显示器未连接。
+# userland/desktop/settings/page-display.c:680, userland/desktop/settings/page-display.c:707, userland/desktop/settings/page-display.c:779
+msg	The displays can be changed only in an unlocked session.	只能在未锁定的会话中更改显示器设置。
+# userland/desktop/settings/page-display.c:683
+msg	The display could not be turned off or on.	无法开启或关闭显示器。
+# userland/desktop/settings/page-display.c:701
+msg	This display cannot be rotated that way.	无法以此方式旋转此显示器。
+# userland/desktop/settings/page-display.c:710
+msg	The display could not be rotated.	无法旋转显示器。
+# userland/desktop/settings/page-display.c:752
+msg	The time ran out: the previous resolution is back.	已超时：已恢复之前的分辨率。
+# userland/desktop/settings/page-display.c:754
+msg	The resolution could not be kept.	无法保留该分辨率。
+# userland/desktop/settings/page-display.c:773, userland/desktop/settings/page-display.c:1294
+msg	The displays changed. Arrange them again.	显示器已更改。请重新排列。
+# userland/desktop/settings/page-display.c:776
+msg	The displays must touch along an edge and not overlap.	显示器必须沿边缘相接且不能重叠。
+# userland/desktop/settings/page-display.c:782, userland/desktop/settings/page-display.c:1355
+msg	This desktop cannot change the displays.	此桌面无法更改显示器设置。
+# userland/desktop/settings/page-display.c:785
+msg	The displays could not be changed.	无法更改显示器设置。
+# userland/desktop/settings/page-display.c:815
+msg	Screen	屏幕
+# userland/desktop/settings/page-display.c:816
+msg	Mode	模式
+# userland/desktop/settings/page-display.c:817
+msg	Graphics	图形
+# userland/desktop/settings/page-display.c:844
+msg	Extend spreads the desktop over the displays. Mirror shows it on each.	扩展模式将桌面延伸至多个显示器；镜像模式在每个显示器上显示相同内容。
+# userland/desktop/settings/page-display.c:846
+msg	Displays	显示器
+# userland/desktop/settings/page-display.c:850
+msg	Extend	扩展
+# userland/desktop/settings/page-display.c:851
+msg	Mirror	镜像
+# userland/desktop/settings/page-display.c:855
+msg	With one display both show the same.	只有一个显示器时，两者效果相同。
+# userland/desktop/settings/page-display.c:867, userland/desktop/settings/page-display.c:868, userland/desktop/settings/page-languages.c:202
+msg	Apply	应用
+# userland/desktop/settings/page-display.c:869, userland/desktop/settings/page-display.c:870, userland/desktop/settings/page-display.c:2544
+msg	Revert	还原
+# userland/desktop/settings/page-display.c:1009
+msg	built in	内置
+# userland/desktop/settings/page-display.c:1014
+msg	Not shown: the computer shows no more displays at once	未显示：计算机无法同时显示更多显示器
+# userland/desktop/settings/page-display.c:1016
+msg	Off	关闭
+# userland/desktop/settings/page-display.c:1055
+msg	Brightness	亮度
+# userland/desktop/settings/page-display.c:1440
+msg	This desktop cannot turn displays off.	此桌面无法关闭显示器。
+# userland/desktop/settings/page-display.c:1493
+msg	Rotation	旋转
+# userland/desktop/settings/page-display.c:1493
+msg	Turn the picture to match how the display stands.	旋转画面以匹配显示器摆放方向。
+# userland/desktop/settings/page-display.c:1686
+msg	This display cannot be rotated.	此显示器无法旋转。
+# userland/desktop/settings/page-display.c:1688
+msg	The rotation can be changed while this display is the only one shown.	仅当此显示器为唯一显示时才能更改旋转。
+# userland/desktop/settings/page-display.c:1690
+msg	The display could not be rotated (not enough memory).	无法旋转显示器（内存不足）。
+# userland/desktop/settings/page-display.c:1692
+msg	Rotation is paused while a game is shown.	显示游戏时暂停旋转。
+# userland/desktop/settings/page-display.c:1694
+msg	90 and 270 degrees are not available on this device yet.	此设备尚不支持 90 度和 270 度旋转。
+# userland/desktop/settings/page-display.c:1779
+msg	This desktop cannot rotate the displays.	此桌面无法旋转显示器。
+# userland/desktop/settings/page-display.c:1826
+msg	Resolution	分辨率
+# userland/desktop/settings/page-display.c:1826
+msg	A new resolution goes back by itself unless you keep it.	新分辨率如未保留将自动恢复。
+# userland/desktop/settings/page-display.c:2012
+msg	The resolution is being changed.	正在更改分辨率。
+# userland/desktop/settings/page-display.c:2017
+plural	A new resolution is being tried. It goes back in {1} second unless kept.	A new resolution is being tried. It goes back in {1} seconds unless kept.	正在尝试新分辨率。如不保留，将在 {1} 秒后恢复。
+# userland/desktop/settings/page-display.c:2022
+msg	The previous resolution is coming back.	正在恢复之前的分辨率。
+# userland/desktop/settings/page-display.c:2051, userland/desktop/settings/page-display.c:2052, userland/desktop/settings/page-display.c:2970
+msg	Use Recommended	使用推荐
+# userland/desktop/settings/page-display.c:2116, userland/desktop/settings/page-display.c:2118, userland/desktop/settings/page-display.c:3036
+msg	Recommended	推荐
+# userland/desktop/settings/page-display.c:2170
+msg	Refresh rate	刷新率
+# userland/desktop/settings/page-display.c:2199
+msg	This display has one resolution, which cannot be changed.	此显示器只有一个分辨率，无法更改。
+# userland/desktop/settings/page-display.c:2201
+msg	The resolution can be changed on the display the desktop is shown on.	可在显示桌面的显示器上更改分辨率。
+# userland/desktop/settings/page-display.c:2203, userland/desktop/settings/page-display.c:2745
+msg	The resolution can be changed while this display is the only one shown.	仅当此显示器为唯一显示时才能更改分辨率。
+# userland/desktop/settings/page-display.c:2205
+msg	The resolution cannot be changed while a game is shown.	显示游戏时无法更改分辨率。
+# userland/desktop/settings/page-display.c:2462, userland/desktop/settings/page-display.c:2495
+msg	This desktop cannot change the resolution.	此桌面无法更改分辨率。
+# userland/desktop/settings/page-display.c:2471
+msg	Changing the resolution	正在更改分辨率
+# userland/desktop/settings/page-display.c:2471
+msg	The display may go dark for a moment.	屏幕可能会短暂变黑。
+# userland/desktop/settings/page-display.c:2472
+msg	Waiting for the display...	正在等待显示器...
+# userland/desktop/settings/page-display.c:2535, userland/desktop/settings/page-display.c:2643
+msg	The previous resolution is back.	已恢复之前的分辨率。
+# userland/desktop/settings/page-display.c:2543
+msg	Keep this resolution?	保留此分辨率？
+# userland/desktop/settings/page-display.c:2543
+msg	Keep	保留
+# userland/desktop/settings/page-display.c:2609
+plural	The display shows {1} now. Unless you keep it, {2} comes back in {3} second.	The display shows {1} now. Unless you keep it, {2} comes back in {3} seconds.	显示器当前显示 {1}。如不保留，将在 {3} 秒后恢复为 {2}。
+# userland/desktop/settings/page-display.c:2739
+msg	The display could not show that resolution. The previous one is back.	显示器无法显示该分辨率。已恢复之前的分辨率。
+# userland/desktop/settings/page-display.c:2742
+msg	This display cannot show that resolution.	此显示器无法显示该分辨率。
+# userland/desktop/settings/page-display.c:2748, userland/desktop/settings/page-display.c:3244
+msg	The displays are being changed, or a game is shown. Try again later.	显示器正在更改或正在显示游戏，请稍后再试。
+# userland/desktop/settings/page-display.c:2757
+msg	The resolution could not be changed.	无法更改分辨率。
+# userland/desktop/settings/page-display.c:2833
+msg	Choose how large text and controls are drawn on each display.	选择每个显示器上文字和控件的显示大小。
+# userland/desktop/settings/page-display.c:2834
+msg	Scale	缩放
+# userland/desktop/settings/page-display.c:3061
+msg	This display only supports 100% scale.	此显示器仅支持 100% 缩放。
+# userland/desktop/settings/page-display.c:3063
+msg	Scale is controlled by the primary display while mirroring.	镜像模式下缩放由主显示器控制。
+# userland/desktop/settings/page-display.c:3065
+msg	The scale cannot be changed while a mode change or game is active.	模式切换或游戏期间无法更改缩放。
+# userland/desktop/settings/page-display.c:3067
+msg	This display is not currently shown.	此显示器当前未显示。
+# userland/desktop/settings/page-display.c:3225
+msg	This desktop cannot change the scale.	此桌面无法更改缩放。
+# userland/desktop/settings/page-display.c:3238
+msg	That scale cannot be used on this display.	此显示器无法使用该缩放。
+# userland/desktop/settings/page-display.c:3241
+msg	This display does not support that scale.	此显示器不支持该缩放。
+# userland/desktop/settings/page-display.c:3253
+msg	The scale could not be changed.	无法更改缩放。
+# userland/desktop/settings/page-home.c:62
+msg	Connectivity	连接
+# userland/desktop/settings/page-home.c:63
+msg	Personalization	个性化
+# userland/desktop/settings/page-home.c:64
+msg	Devices	设备
+# userland/desktop/settings/page-home.c:65
+msg	System	系统
+# userland/desktop/settings/page-input.c:195
+msg	Modifier Keys	修饰键
+# userland/desktop/settings/page-input.c:199
+msg	Ctrl Caps Swapping	交换 Ctrl 与 Caps Lock
+# userland/desktop/settings/page-input.c:200
+msg	Swap Left Ctrl and Caps Lock	交换左 Ctrl 键与 Caps Lock 键
+# userland/desktop/settings/page-input.c:205
+msg	Alt Super Swapping	交换 Alt 与 Super
+# userland/desktop/settings/page-input.c:206
+msg	Swap Alt and Super	交换 Alt 键与 Super 键
+# userland/desktop/settings/page-input.c:225
+msg	Keyboard Layout	键盘布局
+# userland/desktop/settings/page-input.c:239
+msg	Applications started from now on repeat keys this way.	此后启动的应用程序将按此方式重复按键。
+# userland/desktop/settings/page-languages.c:113
+msg	Input method	输入法
+# userland/desktop/settings/page-languages.c:113
+msg	What the keyboard types through. The change applies at once.	键盘使用的输入方式。更改立即生效。
+# userland/desktop/settings/page-languages.c:128
+msg	Display language	显示语言
+# userland/desktop/settings/page-languages.c:128
+msg	The language of the desktop's words. The change applies at once.	桌面界面文字的语言。更改立即生效。
+# userland/desktop/settings/page-languages.c:183
+msg	Login screen	登录屏幕
+# userland/desktop/settings/page-languages.c:183
+msg	The language of the login screen, for everyone on this computer.	此计算机上所有用户的登录屏幕语言。
+# userland/desktop/settings/page-languages.c:184
+msg	Not set (English)	未设置（英文）
+# userland/desktop/settings/page-languages.c:187
+msg	Now	当前
+# userland/desktop/settings/page-languages.c:314
+msg	Changed. The login screen uses it from the next time it shows.	已更改。登录屏幕将在下次显示时使用此语言。
+# userland/desktop/settings/page-languages.c:326, userland/desktop/settings/page-languages.c:545
+msg	The change could not be made.	无法完成更改。
+# userland/desktop/settings/page-languages.c:454
+msg	The change could not be asked.	无法请求更改。
+# userland/desktop/settings/page-languages.c:466, userland/desktop/settings/page-remote-desktop.c:100
+msg	Changing...	正在更改...
+# userland/desktop/settings/page-languages.c:500
+msg	The login screen's language was changed.	已更改登录屏幕语言。
+# userland/desktop/settings/page-languages.c:536
+msg	Only an administrator can change the login screen's language.	只有管理员才能更改登录屏幕语言。
+# userland/desktop/settings/page-languages.c:539
+msg	Your password is wrong.	密码错误。
+# userland/desktop/settings/page-languages.c:542
+msg	Another change is under way. Try again in a moment.	另一项更改正在进行中，请稍后重试。
+# userland/desktop/settings/page-look.c:605
+msg	Accent color	强调色
+# userland/desktop/settings/page-notifications.c:84
+msg	Applications	应用程序
+# userland/desktop/settings/page-notifications.c:84
+msg	Turn off an application to hide its notifications.	关闭应用以隐藏其通知。
+# userland/desktop/settings/page-notifications.c:87
+msg	Show its notifications	显示其通知
+# userland/desktop/settings/page-notifications.c:94
+msg	Sign-in Codes	登录验证码
+# userland/desktop/settings/page-notifications.c:94
+msg	A code that comes by mail can be filled in for you.	可通过邮件收到的验证码自动为您填充。
+# userland/desktop/settings/page-notifications.c:96
+msg	May read the sign-in codes in new mail	允许读取新邮件中的登录验证码
+# userland/desktop/settings/page-power.c:94
+msg	The screen turns off after half that time.	屏幕将在该时间的一半后关闭。
+# userland/desktop/settings/page-power.c:96
+msg	This computer cannot sleep. The screen turns off after half that time.	此计算机无法睡眠。屏幕将在该时间的一半后关闭。
+# userland/desktop/settings/page-power.c:100
+msg	Sleep	睡眠
+# userland/desktop/settings/page-power.c:101
+msg	Sleep after, on the power adapter	接通电源时进入睡眠时间
+# userland/desktop/settings/page-power.c:102
+msg	Sleep after, on battery	使用电池时进入睡眠时间
+# userland/desktop/settings/page-power.c:107
+msg	Screen Lock	屏幕锁定
+# userland/desktop/settings/page-power.c:107
+msg	The screen locks after this long without input. A sleep locks it too.	无操作达到此时长后锁定屏幕。睡眠时也会锁定。
+# userland/desktop/settings/page-power.c:108
+msg	Lock the screen after	在此时间后锁定屏幕
+# userland/desktop/settings/page-power.c:206, userland/desktop/settings/page-power.c:262
+msg	Never	永不
+# userland/desktop/settings/page-power.c:207
+msg	2 hours	2 小时
+# userland/desktop/settings/page-power.c:209
+msg	1 hour	1 小时
+# userland/desktop/settings/page-power.c:268
+plural	{1} minute	{1} minutes	{1} 分钟
+# userland/desktop/settings/page-remote-desktop.c:78
+msg	Remote Desktop	远程桌面
+# userland/desktop/settings/page-remote-desktop.c:78
+msg	Other computers may connect to this desktop with RDP.	其他计算机可通过 RDP 连接到此桌面。
+# userland/desktop/settings/page-remote-desktop.c:81
+msg	Remote Desktop (RDP)	远程桌面 (RDP)
+# userland/desktop/settings/page-remote-desktop.c:82
+msg	Turned on, it also starts with the computer.	开启后也会随计算机启动。
+# userland/desktop/settings/page-remote-desktop.c:84
+msg	Remote Desktop is set by this desktop's own tools.	远程桌面由此桌面自身工具设置。
+# userland/desktop/settings/page-remote-desktop.c:86
+msg	The RDP server is not installed on this computer.	此计算机未安装 RDP 服务器。
+# userland/desktop/settings/page-remote-desktop.c:88
+msg	Only an administrator (a member of wheel) can change this.	只有管理员（wheel 组成员）才能更改此项。
+# userland/desktop/settings/page-remote-desktop.c:94
+msg	Stopped	已停止
+# userland/desktop/settings/page-remote-desktop.c:96
+msg	Running	正在运行
+# userland/desktop/settings/page-remote-desktop.c:98
+msg	Not installed	未安装
+# userland/desktop/settings/page-remote-desktop.c:105, userland/desktop/settings/page-updates.c:239
+msg	Status	状态
+# userland/desktop/settings/page-remote-desktop.c:106
+msg	Port	端口
+# userland/desktop/settings/page-remote-desktop.c:107
+msg	Connect to	连接到
+# userland/desktop/settings/page-remote-desktop.c:121
+msg	RDP User Account	RDP 用户账户
+# userland/desktop/settings/page-remote-desktop.c:121
+msg	Register your account password for NTLM / CredSSP login.	注册您的账户密码以用于 NTLM / CredSSP 登录。
+# userland/desktop/settings/page-remote-desktop.c:123
+msg	Current user	当前用户
+# userland/desktop/settings/page-remote-desktop.c:126
+msg	Registered	已注册
+# userland/desktop/settings/page-remote-desktop.c:126
+msg	Not registered	未注册
+# userland/desktop/settings/page-remote-desktop.c:127
+msg	Account	账户
+# userland/desktop/settings/page-remote-desktop.c:128
+msg	NTLM status	NTLM 状态
+# userland/desktop/settings/page-remote-desktop.c:130, userland/desktop/settings/page-users-password.c:118
+msg	Password	密码
+# userland/desktop/settings/page-remote-desktop.c:131
+msg	Update	更新
+# userland/desktop/settings/page-remote-desktop.c:131
+msg	Register	注册
+# userland/desktop/settings/page-remote-desktop.c:140
+msg	Account password	账户密码
+# userland/desktop/settings/page-updates.c:57
+msg	Not checked yet.	尚未检查。
+# userland/desktop/settings/page-updates.c:78
+msg	Could not start update action.	无法启动更新操作。
+# userland/desktop/settings/page-updates.c:90
+msg	Checking for updates...	正在检查更新...
+# userland/desktop/settings/page-updates.c:93
+msg	Starting update...	正在开始更新...
+# userland/desktop/settings/page-updates.c:180
+msg	Update action was cancelled or failed.	更新操作已取消或失败。
+# userland/desktop/settings/page-updates.c:182
+msg	Update action failed.	更新操作失败。
+# userland/desktop/settings/page-updates.c:185
+msg	System is up to date.	系统已是最新。
+# userland/desktop/settings/page-updates.c:190
+msg	Update installed. Restart to finish.	更新已安装。请重启以完成。
+# userland/desktop/settings/page-updates.c:235
+msg	System Update	系统更新
+# userland/desktop/settings/page-updates.c:236
+msg	Check for and install base-system updates.	检查并安装基础系统更新。
+# userland/desktop/settings/page-updates.c:237
+msg	Package	软件包
+# userland/desktop/settings/page-updates.c:238
+msg	Installed	已安装
+# userland/desktop/settings/page-updates.c:241
+msg	Details	详细信息
+# userland/desktop/settings/page-updates.c:246, userland/desktop/settings/page-updates.c:248
+msg	Restart Now	立即重启
+# userland/desktop/settings/page-updates.c:250, userland/desktop/settings/page-updates.c:253
+msg	Install Update	安装更新
+# userland/desktop/settings/page-updates.c:251, userland/desktop/settings/page-updates.c:255, userland/desktop/settings/page-updates.c:257
+msg	Check for Updates	检查更新
+# userland/desktop/settings/page-users-admin.c:160
+msg	Manage users	管理用户
+# userland/desktop/settings/page-users-admin.c:160
+msg	Choose a user in the list. Each change asks for your password.	从列表中选择用户。每次更改都需要输入您的密码。
+# userland/desktop/settings/page-users-keys.c:480
+msg	Security keys	安全密钥
+# userland/desktop/settings/page-users-keys.c:480
+msg	Sign in and unlock with a FIDO2 security key, plugged in or held to the reader.	使用插入或靠近读卡器的 FIDO2 安全密钥登录和解锁。
+# userland/desktop/settings/page-users-keys.c:482
+msg	This desktop cannot use security keys here.	此桌面无法在此使用安全密钥。
+# userland/desktop/settings/page-users-keys.c:498, userland/desktop/settings/page-users-keys.c:501
+msg	Remove	移除
+# userland/desktop/settings/page-users-keys.c:506, userland/desktop/settings/page-users-keys.c:508
+msg	Add Key	添加密钥
+# userland/desktop/settings/page-users-keys.c:513
+msg	A key's PIN and its reset are not available on this system.	此系统不支持密钥 PIN 设置和重置。
+# userland/desktop/settings/page-users-keys.c:518, userland/desktop/settings/page-users-keys.c:520
+msg	Change PIN	更改 PIN
+# userland/desktop/settings/page-users-keys.c:521, userland/desktop/settings/page-users-keys.c:523
+msg	Reset Key	重置密钥
+# userland/desktop/settings/page-users-keys.c:1475
+msg	Sign in with a security key	使用安全密钥登录
+# userland/desktop/settings/page-users-keys.c:1475
+msg	The login screen always asks for a touch.	登录屏幕始终需要轻触验证。
+# userland/desktop/settings/page-users-password.c:118
+msg	Change the password you log in with.	更改您的登录密码。
+# userland/desktop/settings/page-users-password.c:120
+msg	This desktop cannot change the password here.	此桌面无法在此更改密码。
+# userland/desktop/settings/page-users-password.c:125
+msg	The console, su, sudo and SSH take it too.	控制台、su、sudo 和 SSH 也会使用此密码。
+# userland/desktop/settings/page-users-password.c:129, userland/desktop/settings/page-users-password.c:130
+msg	Change Password	更改密码
+# userland/desktop/settings/page-users-password.c:320
+msg	Sign-in Methods	登录方式
+# userland/desktop/settings/page-users-password.c:320
+msg	What the login and locked screens take. The console, su, sudo and SSH always take your password.	登录和锁屏界面接受的方式。控制台、su、sudo 和 SSH 始终使用密码。
+# userland/desktop/settings/page-users-pin.c:90
+msg	Software Security Key	软件安全密钥
+# userland/desktop/settings/page-users-pin.c:90
+msg	A PIN of four to six digits that signs in and unlocks on this computer's screen.	用于在此计算机屏幕上登录和解锁的 4 到 6 位数字 PIN。
+# userland/desktop/settings/page-users-pin.c:92
+msg	This desktop cannot set a PIN here.	此桌面无法在此设置 PIN。
+# userland/desktop/settings/page-users.c:79
+msg	Your account	您的账户
+# userland/desktop/settings/page-users.c:80
+msg	User name	用户名
+# userland/desktop/settings/page-users.c:81
+msg	Full name	全名
+# userland/desktop/settings/page-users.c:82
+msg	Home	主目录
+# userland/desktop/settings/page-users.c:188
+msg	PIN and security keys	PIN 和安全密钥
+# userland/desktop/settings/page-users.c:188
+msg	Sign in and unlock with a PIN or a FIDO2 security key.	使用 PIN 或 FIDO2 安全密钥登录和解锁。
+# userland/desktop/settings/page-users.c:189
+msg	They are set on the Security Keys page.	它们在“安全密钥”页面中设置。
+# userland/desktop/settings/page-users.c:190, userland/desktop/settings/page-users.c:191
+msg	Security Keys	安全密钥
+# userland/desktop/settings/page-users.c:359
+msg	Users on this computer	此计算机上的用户
+# userland/desktop/settings/page-users.c:361
+msg	None	无
+# userland/desktop/settings/page-users.c:361
+msg	No other accounts to show.	没有其他可显示的账户。
+# userland/desktop/settings/search.c:529
+msg	Coming in a later version	将在后续版本中提供
+# userland/desktop/settings/titlebar.c:227
+msg	Search settings	搜索设置
+# userland/desktop/settings/ui.c:589
+msg	Search	搜索
+# userland/desktop/settings/welcome.c:163, userland/desktop/settings/welcome.c:164
+msg	Skip	跳过
+# userland/desktop/settings/welcome.c:245, userland/desktop/settings/welcome.c:246
+msg	Back	返回
+# userland/desktop/settings/welcome.c:251
+msg	Next	下一步
+# userland/desktop/settings/welcome.c:253
+msg	Start using {1}	开始使用 {1}
+# userland/desktop/settings/welcome.c:255
+msg	Close	关闭
+# userland/desktop/settings/welcome.c:396
+msg	Files could not be opened. Open it from App Home.	无法打开文件管理器。请从应用主屏幕打开。
+# userland/desktop/settings/welcome.c:410
+msg	The installer could not be started. Open it from App Home.	无法启动安装程序。请从应用主屏幕打开。
+# userland/desktop/settings/welcome.c:534
+msg	Welcome to {1}, {2}	欢迎使用 {1}，{2}
+# userland/desktop/settings/welcome.c:541
+msg	Let's set up a few things. You can change each of them later in Settings.	让我们先进行一些基本设置。您稍后可在“设置”中更改它们。
+# userland/desktop/settings/welcome.c:570
+msg	{1} is running from its install image. You can install it to this PC's disk now, or later from App Home.	{1} 正在从安装镜像运行。您现在即可将其安装到此电脑的磁盘上，或稍后从应用主屏幕安装。
+# userland/desktop/settings/welcome.c:575
+msg	Install to this PC	安装到此电脑
+# userland/desktop/settings/welcome.c:604
+msg	There is no scale to choose now. Press Next to go on.	当前没有可选的缩放比例。请按“下一步”继续。
+# userland/desktop/settings/welcome.c:754
+msg	Try the key again, or press Next and connect later in Settings.	请重试密钥，或按“下一步”稍后在“设置”中连接。
+# userland/desktop/settings/welcome.c:763
+msg	No Wi-Fi and no wired connection were found. Press Next to go on; Settings > Ethernet or Wi-Fi connects later.	未发现 Wi-Fi 或有线连接。请按“下一步”继续；稍后可在“设置 > 以太网”或“Wi-Fi”中连接。
+# userland/desktop/settings/welcome.c:824
+msg	The Welcome could not be marked as done; it will show again at the next login. Press again to go on.	无法将欢迎界面标记为已完成；下次登录时将再次显示。请再次按以继续。

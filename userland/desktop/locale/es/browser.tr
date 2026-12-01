@@ -1,0 +1,10 @@
+# userland/desktop/locale/browser.keys:4
+msg	This page isn't responding	Esta página no responde
+# userland/desktop/locale/browser.keys:5
+msg	A script on {1} has been running for {2} seconds. You can wait for it or stop it.	Un script en {1} lleva ejecutándose {2} segundos. Puede esperar o detenerlo.
+# userland/desktop/locale/browser.keys:6
+msg	Wait	Esperar
+# userland/desktop/locale/browser.keys:7
+msg	Stop script	Detener script
+# userland/desktop/locale/browser.keys:8
+msg	this page	esta página

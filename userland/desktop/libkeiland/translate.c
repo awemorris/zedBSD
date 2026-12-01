@@ -118,7 +118,7 @@ struct kl_tr_catalogs {
  * The languages ui.language numbers, in its order: 0 is English, the
  * texts of the source.
  */
-static const char *const tr_languages[] = { "en", "ja" };
+static const char *const tr_languages[] = { "en", "ja", "fr", "es", "de", "zh" };
 
 /*
  * The program's translations.  kl_tr_open fills it and kl_tr_close empties
@@ -1124,14 +1124,15 @@ tr_plural_form(
 	const char *language,
 	unsigned long count)
 {
-	int differs;
-
-	/* Japanese: one form for every number. */
-	differs = strcmp(language, "ja");
-	if (differs == 0)
+	/* Japanese and Chinese: one form for every number. */
+	if (strcmp(language, "ja") == 0 || strcmp(language, "zh") == 0)
 		return 0;
 
-	/* English's rule. */
+	/* French: 0 and 1 are singular. */
+	if (strcmp(language, "fr") == 0)
+		return count > 1UL ? 1U : 0U;
+
+	/* English, Spanish, German: 1 is singular. */
 	if (count == 1UL)
 		return 0;
 

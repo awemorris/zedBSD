@@ -99,7 +99,7 @@ static const unsigned edit_keys_taken[EDIT_OPERATIONS - EDIT_SETTINGS_OPERATIONS
 };
 
 /* The languages the login screen may be in; the compositor's language.c knows them). */
-static const char *const edit_languages[] = { "en", "ja" };
+static const char *const edit_languages[] = { "en", "ja", "fr", "es", "de", "zh" };
 
 /* The words of the reasons, in their order (ADMIN_OK's is "ok"). */
 static const char *const edit_reasons[] = {
