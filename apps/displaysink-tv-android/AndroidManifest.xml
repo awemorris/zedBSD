@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  zedBSD
+  Copyright (C) 2026 Awe Morris
+
+  SPDX-License-Identifier: Zlib
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+	package="io.noctvm.displaysink">
+
+	<!--
+	  The app listens for a PC on the network (UDP) and then connects to it (TCP).  It needs the
+	  network and nothing else: no touch screen, no Leanback, no Wi-Fi radio (a TV on a wired
+	  network and a car are not kept out).  A car's own feature is not declared on purpose.
+	-->
+	<uses-permission android:name="android.permission.INTERNET"/>
+
+	<uses-feature android:name="android.software.leanback" android:required="false"/>
+	<uses-feature android:name="android.hardware.touchscreen" android:required="false"/>
+	<uses-feature android:name="android.hardware.faketouch" android:required="false"/>
+	<uses-feature android:name="android.hardware.wifi" android:required="false"/>
+
+	<!-- The native library stays stored in the apk and is mapped from it (extractNativeLibs). -->
+	<application
+		android:label="@string/app_name"
+		android:icon="@mipmap/ic_launcher"
+		android:hasCode="true"
+		android:extractNativeLibs="false"
+		android:allowBackup="false"
+		android:theme="@style/Theme.Displaysink">
+
+		<!--
+		  The one screen.  Both launcher categories are given so that a phone's launcher and a TV's
+		  launcher list the app.  The window's size follows the display, and a change of the
+		  density reaches the program as an event of the window, so the Activity is not restarted.
+		-->
+		<activity
+			android:name=".DisplaysinkActivity"
+			android:exported="true"
+			android:launchMode="singleTask"
+			android:windowSoftInputMode="adjustNothing|stateHidden"
+			android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode|density|fontScale|locale|layoutDirection">
+			<meta-data android:name="android.app.lib_name" android:value="displaysink"/>
+			<intent-filter>
+				<action android:name="android.intent.action.MAIN"/>
+				<category android:name="android.intent.category.LAUNCHER"/>
+				<category android:name="android.intent.category.LEANBACK_LAUNCHER"/>
+			</intent-filter>
+		</activity>
+	</application>
+</manifest>
