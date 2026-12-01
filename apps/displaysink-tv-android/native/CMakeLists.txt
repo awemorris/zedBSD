@@ -97,6 +97,7 @@ set(DISPSINK_JNI_SOURCES
 	${DISPSINK_JNI_DIR}/bridge-jni.c
 	${DISPSINK_JNI_DIR}/screen.c
 	${DISPSINK_JNI_DIR}/session.c
+	${DISPSINK_JNI_DIR}/keys.c
 	${DISPSINK_JNI_DIR}/displaysink.c)
 
 add_library(displaysink SHARED ${DISPSINK_JNI_SOURCES}

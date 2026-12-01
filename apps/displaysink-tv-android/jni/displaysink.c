@@ -67,6 +67,8 @@ static void main_post_advertise_to(struct ds *ds, char *text);
 static void main_post_session(struct ds *ds, const struct kl_app_event *event);
 static void main_window_event(struct ds *ds, const struct kl_window_event *input);
 static void main_key(struct ds *ds, const struct kl_window_event *input);
+static void main_back(struct ds *ds);
+static void main_select(struct ds *ds, const struct kl_window_event *input);
 static void main_touch(struct ds *ds, const struct kl_window_event *input);
 static void main_tick(struct ds *ds);
 static void main_tick_listen(struct ds *ds, uint64_t now);
@@ -176,6 +178,9 @@ main_setup(
 	/* The fonts, and the id the PC knows the device by. */
 	screen_init(ds);
 	main_device_id(ds);
+
+	/* Back and the confirming key are told from the others by the key hook, which reads the state. */
+	keys_install(ds);
 
 	/* The Activity is not known to be on the screen until Java says so. */
 	ds->state = DS_HIDDEN;
@@ -524,13 +529,26 @@ main_window_event(
 	main_touch(ds, input);
 }
 
-/* Handles a key of the keyboard or the remote control. */
+/* Handles a key of the keyboard or the remote control (the key hook made Back and the confirming key private codes). */
 static void
 main_key(
 	struct ds *ds,
 	const struct kl_window_event *input)
 {
-	/* Everything the user types goes to the PC while connecting or connected (its releases and repeats too). */
+	/* Back is acted on once, at its press. */
+	if (input->code == DS_KEY_BACK) {
+		if (input->pressed && !input->repeated)
+			main_back(ds);
+		return;
+	}
+
+	/* The confirming key allows a PC, and in a session is the PC's Enter. */
+	if (input->code == DS_KEY_SELECT) {
+		main_select(ds, input);
+		return;
+	}
+
+	/* Everything else the user types goes to the PC while connecting or connected (its releases and repeats too). */
 	if (ds->state == DS_CONNECTING || ds->state == DS_SESSION) {
 		session_input(ds, input);
 		return;
@@ -547,6 +565,77 @@ main_key(
 		ds_enter_connecting(ds);
 	else if (input->code == DS_KEY_ESC)
 		ds_enter_wait(ds);
+}
+
+/*
+ * Handles Back: it refuses a PC, cancels a connection and skips an error; in a
+ * session the first Back only says "again" for a few seconds (the PC never
+ * sees it) and a second Back in that time disconnects.
+ */
+static void
+main_back(
+	struct ds *ds)
+{
+	uint64_t now;
+
+	/* The question, the connecting and the error go back to waiting. */
+	if (ds->state == DS_CONFIRM || ds->state == DS_CONNECTING || ds->state == DS_ERROR) {
+		ds_enter_wait(ds);
+		return;
+	}
+
+	/* Nothing else is Back's (the waiting screens leave the app by the system's own Back). */
+	if (ds->state != DS_SESSION)
+		return;
+
+	/* The second Back in time disconnects. */
+	now = main_now_ms();
+	if (ds->back_until_ms != 0U && now < ds->back_until_ms) {
+		ds_enter_wait(ds);
+		return;
+	}
+
+	/* The first Back asks for another one, and says so over the picture. */
+	ds->back_until_ms = now + DS_BAND_BACK_MS;
+	ds->band_until_ms = ds->back_until_ms;
+	snprintf(ds->band_text, sizeof(ds->band_text), "Press Back again to disconnect.");
+	ds->redraw = 1;
+}
+
+/*
+ * Handles the remote control's confirming key: it allows the PC that asks, and
+ * in a session it is the PC's Enter, pressed and released with the key.
+ */
+static void
+main_select(
+	struct ds *ds,
+	const struct kl_window_event *input)
+{
+	/* The question: allowed at the press. */
+	if (ds->state == DS_CONFIRM) {
+		if (input->pressed && !input->repeated)
+			ds_enter_connecting(ds);
+		return;
+	}
+
+	/* Nothing but a session has a use for it. */
+	if (ds->state != DS_SESSION)
+		return;
+
+	/* The press is the PC's Enter pressed (a repeat is not pressed again). */
+	if (input->pressed) {
+		if (input->repeated || ds->select_down)
+			return;
+		session_key(ds, DS_KEY_ENTER, 1);
+		ds->select_down = 1;
+		return;
+	}
+
+	/* The release is the PC's Enter released, if the press was sent. */
+	if (ds->select_down) {
+		session_key(ds, DS_KEY_ENTER, 0);
+		ds->select_down = 0;
+	}
 }
 
 /* Handles the pointer and the fingers: the question's two buttons are touched or clicked at their release. */
@@ -964,6 +1053,7 @@ ds_enter_session(
 	/* The notice that says how to leave. */
 	snprintf(ds->band_text, sizeof(ds->band_text), "Connected to %s. Press Back twice to disconnect.", ds->sender);
 	ds->band_until_ms = now + DS_BAND_FIRST_MS;
+	ds->back_until_ms = 0U;
 	ds_set_state(ds, DS_SESSION);
 }
 

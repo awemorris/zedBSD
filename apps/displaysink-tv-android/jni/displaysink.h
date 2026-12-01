@@ -151,9 +151,10 @@ struct ds {
 	uint64_t output_ms;
 	int screen_on;
 
-	/* The notice over the picture and when it goes; the confirming key's press that was sent to the PC and not yet released. */
+	/* The notice over the picture and when it goes; until when a second Back disconnects (0: none asked yet); the confirming key's press that was sent to the PC and not yet released. */
 	char band_text[DS_TEXT_MAX];
 	uint64_t band_until_ms;
+	uint64_t back_until_ms;
 	int select_down;
 
 	/* The pointer's last place, which a button or the wheel is given. */
@@ -183,5 +184,8 @@ void session_input(struct ds *ds, const struct kl_window_event *event);
 void session_resize(struct ds *ds, unsigned width, unsigned height);
 void session_key(struct ds *ds, uint32_t code, int pressed);
 void session_stop(struct ds *ds);
+
+/* The key hook (keys.c): installed once, reads the state it is given. */
+void keys_install(const struct ds *ds);
 
 #endif
