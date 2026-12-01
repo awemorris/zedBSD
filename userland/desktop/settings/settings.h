@@ -1227,6 +1227,8 @@ struct se_look {
 	int touchpad_natural;
 	int repeat_rate;
 	int repeat_delay;
+	int swap_ctrl_caps;
+	int swap_alt_super;
 	int ime_method;
 	int ui_language;
 	int dark;

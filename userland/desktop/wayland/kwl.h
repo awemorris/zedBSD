@@ -1809,6 +1809,9 @@ struct kwl_server {
 	unsigned keep_colours;
 	/* The input method the Languages page chose (ime.method, WS154): 0 none, 1 Japanese, 2 SKK. */
 	int32_t ime_method;
+	/* Modifier key swaps configured on the Keyboard page. */
+	int32_t swap_ctrl_caps;
+	int32_t swap_alt_super;
 	/* Whether the language of the compositor's text was read once (language.c, WS158); its catalogs are libkeiland's. */
 	unsigned language_set;
 	/*

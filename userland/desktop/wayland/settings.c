@@ -636,6 +636,20 @@ settings_apply(
 		return;
 	}
 
+	/* Swaps Left Ctrl with Caps Lock when requested. */
+	differs = strcmp(name, "keyboard.swap.ctrl_caps");
+	if (differs == 0) {
+		settings_apply_number(server, name, &server->swap_ctrl_caps);
+		return;
+	}
+
+	/* Swaps Alt with Super when requested. */
+	differs = strcmp(name, "keyboard.swap.alt_super");
+	if (differs == 0) {
+		settings_apply_number(server, name, &server->swap_alt_super);
+		return;
+	}
+
 	/* Sets the desktop's appearance, light or dark, and tells the clients (ws089-p017). */
 	differs = strcmp(name, "appearance.dark");
 	if (differs == 0) {

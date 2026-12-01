@@ -34,6 +34,8 @@
 #define INPUT_PAD_SPEED		7
 #define INPUT_PAD_ACCEL		8
 #define INPUT_PAD_NATURAL	9
+#define INPUT_SWAP_CTRL_CAPS	10
+#define INPUT_SWAP_ALT_SUPER	11
 
 /* The ranges, defaults and steps of the keys, as the compositor takes them (settings-keys.c). */
 #define INPUT_SPEED_MIN		25
@@ -179,6 +181,28 @@ se_keyboard_draw(
 	y = se_card_begin(app, canvas, x, card, width, height, "Key Repeat", NULL);
 	y = input_slider_block(app, canvas, input_slider_of(INPUT_RATE), x, y, width);
 	y = input_slider_block(app, canvas, input_slider_of(INPUT_DELAY), x, y, width);
+
+	/* Modifier key swaps: Ctrl/Caps Lock and Alt/Super. */
+	{
+		struct kl_text_line line;
+		int enabled;
+
+		card = y + INPUT_GAP;
+		height = se_card_height(0, 1) + 2 * 56;
+		y = se_card_begin(app, canvas, x, card, width, height, "Modifier Keys", NULL);
+		kl_text_metrics(app->text, INPUT_TEXT_TITLE, &line);
+		enabled = app->look.writable != 0;
+
+		(void)kl_text_draw_fit(app->text, canvas, x + INPUT_PAD + 2, y + 10 + line.ascent, "Ctrl Caps Swapping", INPUT_TEXT_TITLE, 1, width / 2, SE_COLOR_TEXT);
+		(void)kl_text_draw_fit(app->text, canvas, x + INPUT_PAD + 2, y + 32 + line.ascent, "Swap Left Ctrl and Caps Lock", INPUT_TEXT_SMALL, 0, width - 120, SE_COLOR_TEXT_SECONDARY);
+		se_toggle_draw(app, canvas, x + width - INPUT_PAD - 44, y + 16, app->look.swap_ctrl_caps, enabled, INPUT_SWAP_CTRL_CAPS);
+		y += 56;
+
+		kl_canvas_line(canvas, (float)(x + INPUT_PAD), (float)y - 0.5f, (float)(x + width - INPUT_PAD), (float)y - 0.5f, 1.0f, SE_COLOR_SEPARATOR);
+		(void)kl_text_draw_fit(app->text, canvas, x + INPUT_PAD + 2, y + 10 + line.ascent, "Alt Super Swapping", INPUT_TEXT_TITLE, 1, width / 2, SE_COLOR_TEXT);
+		(void)kl_text_draw_fit(app->text, canvas, x + INPUT_PAD + 2, y + 32 + line.ascent, "Swap Alt and Super", INPUT_TEXT_SMALL, 0, width - 120, SE_COLOR_TEXT_SECONDARY);
+		se_toggle_draw(app, canvas, x + width - INPUT_PAD - 44, y + 16, app->look.swap_alt_super, enabled, INPUT_SWAP_ALT_SUPER);
+	}
 
 	/* When it applies, and what comes later. */
 	y = input_note(app, canvas, x, card + height + INPUT_GAP, width, "Applications started from now on repeat keys this way. Keyboard layouts are coming in a later version of " ZEDBSD_OS_NAME ".");
@@ -413,6 +437,18 @@ se_input_press(
 	if (index == INPUT_PAD_NATURAL) {
 		app->look.touchpad_natural = !app->look.touchpad_natural;
 		se_look_set_number(app, "touchpad.natural", app->look.touchpad_natural, 1);
+		return;
+	}
+
+	/* Modifier key swaps on the Keyboard page. */
+	if (index == INPUT_SWAP_CTRL_CAPS) {
+		app->look.swap_ctrl_caps = !app->look.swap_ctrl_caps;
+		se_look_set_number(app, "keyboard.swap.ctrl_caps", app->look.swap_ctrl_caps, 1);
+		return;
+	}
+	if (index == INPUT_SWAP_ALT_SUPER) {
+		app->look.swap_alt_super = !app->look.swap_alt_super;
+		se_look_set_number(app, "keyboard.swap.alt_super", app->look.swap_alt_super, 1);
 	}
 }
 

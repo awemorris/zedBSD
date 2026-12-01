@@ -1222,6 +1222,24 @@ apply_key(
 	uint32_t modifiers;
 	uint32_t locked;
 
+	/* Apply configured modifier key swaps before tracking held/locked state and forwarding. */
+	if (server->swap_ctrl_caps != 0) {
+		if (key == KEY_LEFTCTRL)
+			key = INPUT_KEY_CAPSLOCK;
+		else if (key == INPUT_KEY_CAPSLOCK)
+			key = KEY_LEFTCTRL;
+	}
+	if (server->swap_alt_super != 0) {
+		if (key == KEY_LEFTALT)
+			key = INPUT_KEY_LEFTMETA;
+		else if (key == INPUT_KEY_LEFTMETA)
+			key = KEY_LEFTALT;
+		else if (key == KEY_RIGHTALT)
+			key = INPUT_KEY_RIGHTMETA;
+		else if (key == INPUT_KEY_RIGHTMETA)
+			key = KEY_RIGHTALT;
+	}
+
 	/* Each modifier key has its own held bit, so left and right are independent. */
 	held = 0;
 	switch (key) {
