@@ -109,7 +109,7 @@ static int sink_would_block(void);
 static unsigned sink_size(unsigned wanted, unsigned fallback);
 static int sink_build_adv(const struct netdisp_sink_options *options, struct netdisp_adv *adv, uint8_t *packet, size_t *length);
 static unsigned sink_interfaces(nd_sock_t sock, struct sink_interface *list, unsigned capacity);
-static int sink_directed_broadcast(const struct sink_interface *interface, uint32_t *broadcast);
+static int sink_directed_broadcast(const struct sink_interface *iface, uint32_t *broadcast);
 static void sink_send_to(nd_sock_t sock, const uint8_t *packet, size_t length, uint32_t address, uint16_t port);
 static void sink_append_address(char *out, size_t size, size_t *offset, uint32_t address, const char *separator);
 
@@ -776,13 +776,13 @@ sink_interfaces(
 /* Works out an interface's directed broadcast address; returns 0 when it has none that adds to 255.255.255.255. */
 static int
 sink_directed_broadcast(
-	const struct sink_interface *interface,
+	const struct sink_interface *iface,
 	uint32_t *broadcast)
 {
 	uint32_t directed;
 
 	/* Sets the host bits of the address. */
-	directed = interface->address | ~interface->netmask;
+	directed = iface->address | ~iface->netmask;
 
 	/* Skips an address that is the limited broadcast address or nothing. */
 	if (directed == htonl(INADDR_BROADCAST))
