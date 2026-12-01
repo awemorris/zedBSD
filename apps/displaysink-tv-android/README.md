@@ -83,8 +83,8 @@ and keep in mind that the device's name can contain a person's name.
 What is in the app
 ------------------
 
-The fonts and their licenses are packed in the apk (`assets/licenses/`): Mahora (SIL Open Font
-License), DroidSansFallback (Apache License 2.0) and the zedBSD license.
+The fonts and their licenses are packed in the apk (`assets/licenses/`): Mahora (under the zlib
+License of the whole tree), DroidSansFallback (Apache License 2.0) and the zedBSD license.
 
 The TV's banner
 ---------------
