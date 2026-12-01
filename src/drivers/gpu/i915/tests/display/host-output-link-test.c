@@ -49,6 +49,7 @@ static void output_link_test_monitor(const struct i915_xd_platform *platform);
 static void output_link_test_limits(const struct i915_xd_platform *platform);
 static void output_link_test_branch(const struct i915_xd_platform *platform);
 static void output_link_test_hdmi(const struct i915_xd_platform *platform);
+static void output_link_test_hdmi_edid_fallback(void);
 static unsigned output_link_test_gop(const struct i915_xd_platform *platform, unsigned pipe, unsigned ddi, unsigned mode);
 static void output_link_test_gops(const struct i915_xd_platform *platform);
 
@@ -84,6 +85,7 @@ main(
 	output_link_test_limits(platform);
 	output_link_test_branch(platform);
 	output_link_test_hdmi(platform);
+	output_link_test_hdmi_edid_fallback();
 	output_link_test_gops(platform);
 
 	/* Reports the tally. */
@@ -351,4 +353,59 @@ output_link_test_gops(
 	firmware.pipe[0].state = I915_XD_FW_PIPE_LIT;
 	drv_i915_gop_output_read(platform, &firmware, &gop);
 	i915_host_check(gop.kind == I915_GOP_NONE && gop.pipes == 1U, "gop: a lit pipe that drives no port is no output");
+}
+
+/*
+ * Checks that HDMI mode selection falls back to <= 340 MHz when the EDID's
+ * preferred DTD exceeds 340 MHz (e.g. 4K60 594 MHz).
+ */
+static void
+output_link_test_hdmi_edid_fallback(void)
+{
+	uint8_t edid[128];
+	struct i915_display_mode mode;
+	const char *source;
+	int error;
+
+	memset(edid, 0, sizeof(edid));
+	/* DTD 1 (offset 54): 3840x2160@60, 594.00 MHz (59400 * 10 kHz = 0xe808). */
+	edid[54 + 0] = 0x08U;
+	edid[54 + 1] = 0xe8U;
+	edid[54 + 2] = 0x00U;
+	edid[54 + 3] = 0x30U;
+	edid[54 + 4] = 0xf2U;
+	edid[54 + 5] = 0x70U;
+	edid[54 + 6] = 0x5aU;
+	edid[54 + 7] = 0x80U;
+	edid[54 + 8] = 0xb0U;
+	edid[54 + 9] = 0x58U;
+	edid[54 + 10] = 0x8aU;
+	edid[54 + 11] = 0x00U;
+	edid[54 + 17] = 0x1eU;
+
+	/* Without a second DTD, falls back to CEA 1080p60 (148.5 MHz <= 340 MHz). */
+	source = NULL;
+	error = drv_i915_output_pick_hdmi_mode(0U, 0U, 0U, edid, sizeof(edid), &mode, &source);
+	i915_host_check(error == 0 && mode.hdisplay == 1920U && mode.vdisplay == 1080U && mode.clock_khz <= 340000,
+			"hdmi fallback: 4K60-only EDID falls back to 1080p60 <= 340 MHz");
+
+	/* DTD 2 (offset 72): 1920x1080@60, 148.50 MHz (14850 * 10 kHz = 0x3a02). */
+	edid[72 + 0] = 0x02U;
+	edid[72 + 1] = 0x3aU;
+	edid[72 + 2] = 0x80U;
+	edid[72 + 3] = 0x18U;
+	edid[72 + 4] = 0x71U;
+	edid[72 + 5] = 0x38U;
+	edid[72 + 6] = 0x2dU;
+	edid[72 + 7] = 0x40U;
+	edid[72 + 8] = 0x58U;
+	edid[72 + 9] = 0x2cU;
+	edid[72 + 10] = 0x45U;
+	edid[72 + 11] = 0x00U;
+	edid[72 + 17] = 0x1eU;
+
+	source = NULL;
+	error = drv_i915_output_pick_hdmi_mode(0U, 0U, 0U, edid, sizeof(edid), &mode, &source);
+	i915_host_check(error == 0 && mode.hdisplay == 1920U && mode.vdisplay == 1080U && mode.clock_khz == 148500,
+			"hdmi fallback: 4K60 + 1080p60 EDID picks 1080p60 DTD");
 }

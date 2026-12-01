@@ -191,8 +191,8 @@ static void i915_output_inventory(struct i915_display *display);
 static int i915_output_wanted_mode(uint32_t *width, uint32_t *height, uint32_t *refresh_hz);
 static uint32_t i915_output_refresh_hz(const struct i915_display_mode *mode);
 static int i915_output_mode_matches(const struct i915_display_mode *mode, uint32_t width, uint32_t height, uint32_t refresh_hz);
-static int i915_output_edid_find(const uint8_t *edid, unsigned edid_size, uint32_t width, uint32_t height, uint32_t refresh_hz, struct i915_display_mode *mode);
-static int i915_output_edid_block_find(const uint8_t *block, unsigned first, unsigned last, uint32_t width, uint32_t height, uint32_t refresh_hz, struct i915_display_mode *mode);
+static int i915_output_edid_find(const uint8_t *edid, unsigned edid_size, uint32_t width, uint32_t height, uint32_t refresh_hz, int max_clock_khz, struct i915_display_mode *mode);
+static int i915_output_edid_block_find(const uint8_t *block, unsigned first, unsigned last, uint32_t width, uint32_t height, uint32_t refresh_hz, int max_clock_khz, struct i915_display_mode *mode);
 static void i915_output_edid_size(const uint8_t *edid, unsigned edid_size, struct i915_display_mode *mode);
 static uint32_t i915_output_cvt_vsync(uint32_t width, uint32_t height);
 static void i915_output_link_from_plan(const struct i915_xd_plan *plan, uint32_t ref_khz, struct i915_display_link *link);
@@ -853,7 +853,7 @@ drv_i915_output_pick_mode(
 	}
 
 	/* The wanted size among the sink's own timings. */
-	error = i915_output_edid_find(edid, edid_size, want_width, want_height, want_refresh_hz, mode);
+	error = i915_output_edid_find(edid, edid_size, want_width, want_height, want_refresh_hz, 0, mode);
 	if (error == 0) {
 		/* Succeeded: the sink's own timing of that size. */
 		*source = "display.mode, EDID timing";
@@ -888,6 +888,43 @@ drv_i915_output_pick_mode(
 	i915_output_edid_size(edid, edid_size, mode);
 
 	/* Succeeded: the computed timing is the mode. */
+	return 0;
+}
+
+/*
+ * Picks an HDMI mode, falling back to an EDID timing <= 340 MHz (or 1080p60 /
+ * CEA 4) when no explicit display.mode= was given and the preferred mode's
+ * clock exceeds 340 MHz (HDMI 1.4 without scrambling).
+ */
+int
+drv_i915_output_pick_hdmi_mode(
+	uint32_t want_width,
+	uint32_t want_height,
+	uint32_t want_refresh_hz,
+	const uint8_t *edid,
+	unsigned edid_size,
+	struct i915_display_mode *mode,
+	const char **source)
+{
+	int error;
+
+	error = drv_i915_output_pick_mode(want_width, want_height, want_refresh_hz, edid, edid_size, mode, source);
+	if (error != 0 || want_width != 0U || mode->clock_khz <= I915_OUTPUT_MAX_CLOCK_KHZ)
+		return error;
+
+	if (i915_output_edid_find(edid, edid_size, 0U, 0U, 0U, I915_OUTPUT_MAX_CLOCK_KHZ, mode) == 0) {
+		*source = "EDID (<=340 MHz)";
+		i915_output_edid_size(edid, edid_size, mode);
+		return 0;
+	}
+
+	error = drv_i915_output_pick_mode(1920U, 1080U, 60U, edid, edid_size, mode, source);
+	if (error == 0 && mode->clock_khz <= I915_OUTPUT_MAX_CLOCK_KHZ)
+		return 0;
+
+	*mode = i915_output_cea_modes[I915_OUTPUT_CEA4_INDEX];
+	*source = "CEA 4 (<=340 MHz fallback)";
+	i915_output_edid_size(edid, edid_size, mode);
 	return 0;
 }
 
@@ -1113,8 +1150,8 @@ i915_output_hdmi_mode(
 		return error;
 	}
 
-	/* The mode to drive. */
-	error = drv_i915_output_pick_mode(want_width, want_height, want_refresh, edid, edid_size, &mode, &output->mode_source);
+	/* The mode to drive (avoiding > 340 MHz scrambling clocks when no explicit mode was asked). */
+	error = drv_i915_output_pick_hdmi_mode(want_width, want_height, want_refresh, edid, edid_size, &mode, &output->mode_source);
 	if (error != 0) {
 		*reason = "no timing serves display.mode";
 		return error;
@@ -1388,6 +1425,7 @@ i915_output_edid_find(
 	uint32_t width,
 	uint32_t height,
 	uint32_t refresh_hz,
+	int max_clock_khz,
 	struct i915_display_mode *mode)
 {
 	const uint8_t *block;
@@ -1400,7 +1438,7 @@ i915_output_edid_find(
 		return ENOENT;
 
 	/* The base block's four descriptors. */
-	error = i915_output_edid_block_find(edid, I915_OUTPUT_EDID_DTD_FIRST, I915_OUTPUT_EDID_DTD_FIRST + I915_OUTPUT_EDID_DTD_COUNT * I915_OUTPUT_EDID_DTD_SIZE, width, height, refresh_hz, mode);
+	error = i915_output_edid_block_find(edid, I915_OUTPUT_EDID_DTD_FIRST, I915_OUTPUT_EDID_DTD_FIRST + I915_OUTPUT_EDID_DTD_COUNT * I915_OUTPUT_EDID_DTD_SIZE, width, height, refresh_hz, max_clock_khz, mode);
 	if (error == 0)
 		return 0;
 
@@ -1417,7 +1455,7 @@ i915_output_edid_find(
 			continue;
 
 		/* Its descriptors up to the checksum byte. */
-		error = i915_output_edid_block_find(block, dtd_start, I915_OUTPUT_EDID_BLOCK - 1U, width, height, refresh_hz, mode);
+		error = i915_output_edid_block_find(block, dtd_start, I915_OUTPUT_EDID_BLOCK - 1U, width, height, refresh_hz, max_clock_khz, mode);
 		if (error == 0)
 			return 0;
 	}
@@ -1426,7 +1464,7 @@ i915_output_edid_find(
 	return ENOENT;
 }
 
-/* Finds a detailed timing of the wanted size among the descriptors of one EDID block from first up to last. */
+/* Finds a detailed timing of the wanted size (or under max_clock_khz) among the descriptors of one EDID block from first up to last. */
 static int
 i915_output_edid_block_find(
 	const uint8_t *block,
@@ -1435,6 +1473,7 @@ i915_output_edid_block_find(
 	uint32_t width,
 	uint32_t height,
 	uint32_t refresh_hz,
+	int max_clock_khz,
 	struct i915_display_mode *mode)
 {
 	struct i915_display_mode candidate;
@@ -1449,8 +1488,11 @@ i915_output_edid_block_find(
 		if (error != 0)
 			continue;
 
-		/* Takes the first timing of the wanted size. */
-		matches = i915_output_mode_matches(&candidate, width, height, refresh_hz);
+		if (max_clock_khz > 0 && candidate.clock_khz > max_clock_khz)
+			continue;
+
+		/* Takes the first timing matching the wanted size (or any size when width == 0). */
+		matches = (width == 0U) ? 1 : i915_output_mode_matches(&candidate, width, height, refresh_hz);
 		if (matches) {
 			*mode = candidate;
 			return 0;
