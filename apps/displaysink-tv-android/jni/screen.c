@@ -112,7 +112,8 @@ static void screen_button_rect(const struct ds *ds, int which, struct kl_rect *r
 static unsigned screen_content(struct ds *ds, struct screen_line *lines);
 static void screen_line_set(struct screen_line *line, const char *text, unsigned size, int bold, kl_color color, unsigned gap);
 static void screen_draw_card(struct ds *ds, struct kl_canvas *canvas);
-static void screen_draw_line(struct ds *ds, struct kl_canvas *canvas, const struct screen_line *line, int x, int y, int width);
+static void screen_draw_line(struct ds *ds, struct kl_canvas *canvas, const struct screen_line *line, unsigned scale, int x, int y, int width);
+static int screen_card_height(const struct screen_line *lines, unsigned count, unsigned scale);
 static void screen_draw_button(struct ds *ds, struct kl_canvas *canvas, int which);
 static void screen_draw_band(struct ds *ds, struct kl_canvas *canvas);
 static void screen_text_centered(struct ds *ds, struct kl_canvas *canvas, const char *text, unsigned pixels, int bold, int left, int width, int top, int height, kl_color color);
@@ -462,27 +463,34 @@ screen_draw_card(
 	int margin;
 	int line_y;
 	int limit;
+	int room;
 
-	/* What the card says. */
+	/* What the card says, and the room it has: inside the window's margin, and for the question above the buttons. */
 	count = screen_content(ds, lines);
 	scale = screen_scale(ds);
+	margin = (int)ds->height * SCREEN_MARGIN_PERCENT / 100;
+	limit = (int)ds->height - margin;
+	if (ds->state == DS_CONFIRM)
+		limit = (int)ds->height * SCREEN_CONFIRM_PERCENT / 100;
+	room = limit - margin;
+
+	/* A window short for its scale (a phone held sideways) draws the card smaller instead of over the buttons. */
+	card_height = screen_card_height(lines, count, scale);
+	if (card_height > room) {
+		scale = scale * (unsigned)room / (unsigned)card_height;
+		if (scale < 1U)
+			scale = 1U;
+		card_height = screen_card_height(lines, count, scale);
+	}
 	padding = screen_px(scale, SCREEN_CARD_PADDING);
 
-	/* The card's size: its width within the window's margin, its height from the lines. */
+	/* The card's width, within the window's margin. */
 	card_width = screen_px(scale, SCREEN_CARD_WIDTH);
 	limit = (int)ds->width * (100 - 2 * SCREEN_MARGIN_PERCENT) / 100;
 	if (card_width > limit)
 		card_width = limit;
-	card_height = 2 * padding;
-	for (index = 0U;
-	     index < count;
-	     index++) {
-		card_height += screen_px(scale, (int)lines[index].gap);
-		card_height += screen_px(scale, (int)lines[index].size) * 8 / 5;
-	}
 
 	/* The card's place: the middle of the window, higher for the question so that the buttons below it stay clear. */
-	margin = (int)ds->height * SCREEN_MARGIN_PERCENT / 100;
 	card_x = ((int)ds->width - card_width) / 2;
 	card_y = ((int)ds->height - card_height) / 2;
 	if (ds->state == DS_CONFIRM) {
@@ -503,9 +511,34 @@ screen_draw_card(
 	     index < count;
 	     index++) {
 		line_y += screen_px(scale, (int)lines[index].gap);
-		screen_draw_line(ds, canvas, &lines[index], card_x + padding, line_y, card_width - 2 * padding);
+		screen_draw_line(ds, canvas, &lines[index], scale, card_x + padding, line_y, card_width - 2 * padding);
 		line_y += screen_px(scale, (int)lines[index].size) * 8 / 5;
 	}
+}
+
+/* Works out how tall a card of these lines is at a scale: the room at its top and bottom, and each line with the room above it. */
+static int
+screen_card_height(
+	const struct screen_line *lines,
+	unsigned count,
+	unsigned scale)
+{
+	unsigned index;
+	int height;
+
+	/* The room at the top and the bottom. */
+	height = 2 * screen_px(scale, SCREEN_CARD_PADDING);
+
+	/* Each line's height (a line is 1.6 times its text's size) and the gap above it. */
+	for (index = 0U;
+	     index < count;
+	     index++) {
+		height += screen_px(scale, (int)lines[index].gap);
+		height += screen_px(scale, (int)lines[index].size) * 8 / 5;
+	}
+
+	/* The card's height. */
+	return height;
 }
 
 /* Draws one line of a card in the room that begins at x, centred when it fits and cut at the room's end when it does not. */
@@ -514,11 +547,11 @@ screen_draw_line(
 	struct ds *ds,
 	struct kl_canvas *canvas,
 	const struct screen_line *line,
+	unsigned scale,
 	int x,
 	int y,
 	int width)
 {
-	unsigned scale;
 	unsigned pixels;
 	int line_height;
 	int baseline;
@@ -530,7 +563,6 @@ screen_draw_line(
 		return;
 
 	/* The size of the text in pixels, and where its baseline is in the line's height. */
-	scale = screen_scale(ds);
 	pixels = (unsigned)screen_px(scale, (int)line->size);
 	line_height = (int)pixels * 8 / 5;
 	baseline = kl_text_center(pixels, y, line_height);

@@ -6,58 +6,155 @@
  */
 
 /*
- * DisplaySink's body: the program's native thread opens the window and shows
- * it.  This first form only draws the waiting screen and does nothing else.
+ * DisplaySink's body, which the program's native thread (M) runs: the state
+ * machine that waits for a PC, asks the user, shows the PC's screen and goes
+ * back to waiting.
+ *
+ * The state (struct ds, displaysink.h) changes in six places only, the
+ * functions that enter a state (ds_enter_*).  Each of them leaves the state it
+ * comes from cleanly: it stops what that state started (the session, the
+ * listening, the screen's staying on) and clears what it held (the PC's
+ * credentials), so no path can leave a socket or a password behind.  The events
+ * that move the machine all arrive in one queue and are handled one at a time:
+ * the Activity's life (posted by Java), the window's input and size, the
+ * connection's news (posted by its thread), and the clock (a tick after every
+ * wait of at most 200 milliseconds).
+ *
+ * The device's id is made once and kept in the app's own folder, so the PC
+ * recognises the device the next time it is listening.
  */
 
 #include "apps/displaysink-tv-android/jni/displaysink.h"
 
+#include <compat/crypto/crypto.h>
+#include <compat/crypto/rand.h>
+
 #include <android/log.h>
 
+#include <arpa/inet.h>
 #include <errno.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
 
-/* The tag the program's lines carry in the system's log. */
-#define MAIN_LOG_TAG	"displaysink"
+/* The file in the app's folder that keeps the device's id (as hexadecimal text), and the length of that text. */
+#define MAIN_ID_FILE		"device-id"
+#define MAIN_ID_TEXT		32U
+
+/* The longest path of a file in the app's folder, with the NUL. */
+#define MAIN_PATH_MAX		512U
+
+/* How long one wait for events is at most, in milliseconds, and how long the loop rests when the system's connection is broken, in nanoseconds. */
+#define MAIN_WAIT_MS		200
+#define MAIN_BROKEN_NS		100000000L
+
+/* How long a connection to a PC may take to show its first picture and how long the error screen stays are DS_CONNECT_MS and DS_ERROR_MS (displaysink.h). */
 
 /* The program's state (large, and needed for the whole run). */
 static struct ds main_state;
 
-static void main_paint(struct ds *ds);
+static int main_setup(struct ds *ds);
+static void main_device_id(struct ds *ds);
+static int main_hex_value(char digit);
+static uint64_t main_now_ms(void);
+static int main_pixels(struct ds *ds);
+static void main_draw(struct ds *ds);
+static void main_event(struct ds *ds, const struct kl_app_event *event);
+static void main_post(struct ds *ds, const struct kl_app_event *event);
+static void main_post_name(struct ds *ds, char *text);
+static void main_post_advertise_to(struct ds *ds, char *text);
+static void main_window_event(struct ds *ds, const struct kl_window_event *input);
+static void main_key(struct ds *ds, const struct kl_window_event *input);
+static void main_touch(struct ds *ds, const struct kl_window_event *input);
+static void main_tick(struct ds *ds);
+static void main_tick_listen(struct ds *ds, uint64_t now);
+static void main_tick_confirm(struct ds *ds, uint64_t now);
+static int main_sink_open(struct ds *ds, const char **why);
+static void main_sink_close(struct ds *ds);
+static void main_sink_update(struct ds *ds, unsigned width, unsigned height);
+static void main_pending_clear(struct ds *ds);
+static void main_screen_on(struct ds *ds, int on);
+static void ds_set_state(struct ds *ds, enum ds_state state);
+static void ds_enter_wait(struct ds *ds);
+static void ds_enter_confirm(struct ds *ds, struct rdp_host_entry *target);
+static void ds_enter_connecting(struct ds *ds);
+static void ds_enter_error(struct ds *ds, const char *text);
+static void ds_enter_hidden(struct ds *ds);
 
 /*
- * Runs the program on M until the process ends.
+ * Runs the program on M until the process ends: sets up the window, then
+ * handles events for ever (an Activity that goes away leaves the process, and
+ * with it this loop, for the next Activity).
  */
 void
 displaysink_main(void)
 {
-	struct kl_app_options app_options;
-	struct kl_window_options window_options;
 	struct kl_app_event event;
 	struct ds *ds;
-	struct timespec pause;
-	int error;
+	struct timespec rest;
 	int status;
 	int logged;
+	int ready;
 
 	/* The state of the one program. */
 	ds = &main_state;
 	memset(ds, 0, sizeof(*ds));
+	__android_log_print(ANDROID_LOG_INFO, DS_LOG_TAG, "starting, version %s", DISPSINK_VERSION);
+
+	/* The window and everything it needs; without them there is nothing to run. */
+	ready = main_setup(ds);
+	if (ready == 0)
+		return;
+
+	/* Handles events for ever. */
+	logged = 0;
+	for (;;) {
+		/* Waits for something to happen; a broken connection to the system is told once and waited out. */
+		status = kl_app_dispatch(ds->app, MAIN_WAIT_MS);
+		if (status < 0) {
+			if (!logged)
+				__android_log_print(ANDROID_LOG_ERROR, DS_LOG_TAG, "the application's dispatch failed");
+			logged = 1;
+			rest.tv_sec = 0;
+			rest.tv_nsec = MAIN_BROKEN_NS;
+			nanosleep(&rest, NULL);
+		}
+
+		/* Takes what happened, in the order it happened. */
+		while (kl_app_take(ds->app, &event))
+			main_event(ds, &event);
+
+		/* The clock's part, then the screen when something changed it. */
+		main_tick(ds);
+		main_draw(ds);
+	}
+}
+
+/*
+ * Opens the application, the window and the fonts and finds the device's id.
+ * Returns 1 when the program can run, 0 when it cannot.
+ */
+static int
+main_setup(
+	struct ds *ds)
+{
+	struct kl_app_options app_options;
+	struct kl_window_options window_options;
+	int error;
 
 	/* The read-only data in place (the fonts); a package that holds none leaves the fonts missing. */
 	error = android_places_unpack(keiland_android_activity());
 	if (error != 0)
-		__android_log_print(ANDROID_LOG_WARN, MAIN_LOG_TAG, "the program's data was not unpacked (%d)", error);
+		__android_log_print(ANDROID_LOG_WARN, DS_LOG_TAG, "the program's data was not unpacked (%d)", error);
 
 	/* The application, which names the folder of the program's own files. */
 	memset(&app_options, 0, sizeof(app_options));
 	app_options.application = "displaysink";
 	ds->app = kl_app_open(&app_options);
 	if (ds->app == NULL) {
-		__android_log_print(ANDROID_LOG_ERROR, MAIN_LOG_TAG, "the application did not open (%d)", errno);
-		return;
+		__android_log_print(ANDROID_LOG_ERROR, DS_LOG_TAG, "the application did not open (%d)", errno);
+		return 0;
 	}
 
 	/* The window, in the full screen and without the keyboard. */
@@ -66,71 +163,702 @@ displaysink_main(void)
 	window_options.present = KL_PRESENT_SHM;
 	ds->window = kl_app_window_create(ds->app, &window_options);
 	if (ds->window == NULL) {
-		__android_log_print(ANDROID_LOG_ERROR, MAIN_LOG_TAG, "the window did not open (%d)", errno);
-		return;
+		__android_log_print(ANDROID_LOG_ERROR, DS_LOG_TAG, "the window did not open (%d)", errno);
+		return 0;
 	}
 
 	kl_window_set_fullscreen(ds->window, 1);
 	kl_window_suppress_keyboard(ds->window, 1);
 	kl_window_text_input(ds->window, 0);
 
-	/* The fonts, and the state the screen is drawn for. */
+	/* The fonts, and the id the PC knows the device by. */
 	screen_init(ds);
-	ds->state = DS_WAIT;
+	main_device_id(ds);
 
-	/* Shows the screen, and again whenever the window changes. */
-	main_paint(ds);
-	logged = 0;
-	for (;;) {
-		/* Waits for something to happen; a broken connection to the system is told once and waited out. */
-		status = kl_app_dispatch(ds->app, 200);
-		if (status < 0) {
-			if (!logged)
-				__android_log_print(ANDROID_LOG_ERROR, MAIN_LOG_TAG, "the application's dispatch failed");
-			logged = 1;
-			pause.tv_sec = 0;
-			pause.tv_nsec = 100000000L;
-			nanosleep(&pause, NULL);
-		}
+	/* The Activity is not known to be on the screen until Java says so. */
+	ds->state = DS_HIDDEN;
 
-		/* Takes what happened. */
-		while (kl_app_take(ds->app, &event)) {
-			if (event.kind == KL_APP_WINDOW)
-				main_paint(ds);
-		}
-	}
+	/* Succeeded: the program can run. */
+	return 1;
 }
 
-/* Draws the waiting screen and shows it. */
+/*
+ * Reads the device's id from the app's folder, or makes one and writes it there.
+ *
+ * The id is what lets a PC list the same device once; it is random and lives
+ * only in this app's folder.  When the file cannot be written the id made is
+ * used for this run alone.
+ */
 static void
-main_paint(
+main_device_id(
+	struct ds *ds)
+{
+	char directory[MAIN_PATH_MAX];
+	char path[MAIN_PATH_MAX];
+	char text[DS_ID_TEXT_MAX + 1U];
+	unsigned char id[NETDISP_DEVICE_ID_LEN];
+	FILE *file;
+	size_t got;
+	size_t index;
+	int high;
+	int low;
+	int valid;
+	int error;
+
+	/* The app's own folder. */
+	error = kl_app_storage_directory(ds->app, directory, sizeof(directory));
+	if (error != 0) {
+		__android_log_print(ANDROID_LOG_WARN, DS_LOG_TAG, "the app's folder is not known (%d)", error);
+		directory[0] = '\0';
+	}
+
+	/* The id the file keeps, when it holds a whole one. */
+	valid = 0;
+	snprintf(path, sizeof(path), "%s/%s", directory, MAIN_ID_FILE);
+	file = NULL;
+	if (directory[0] != '\0')
+		file = fopen(path, "r");
+	if (file != NULL) {
+		got = fread(text, 1U, MAIN_ID_TEXT, file);
+		fclose(file);
+		if (got == MAIN_ID_TEXT)
+			valid = 1;
+		for (index = 0U;
+		     valid && index < NETDISP_DEVICE_ID_LEN;
+		     index++) {
+			high = main_hex_value(text[index * 2U]);
+			low = main_hex_value(text[index * 2U + 1U]);
+			if (high < 0 || low < 0) {
+				valid = 0;
+				break;
+			}
+			id[index] = (unsigned char)(high * 16 + low);
+		}
+	}
+
+	/* A new id, kept for the next time. */
+	if (!valid) {
+		error = RAND_bytes(id, (int)sizeof(id));
+		if (error != 1)
+			__android_log_print(ANDROID_LOG_WARN, DS_LOG_TAG, "no random id (%d)", error);
+		netdisp_device_id_hex(id, text);
+		file = NULL;
+		if (directory[0] != '\0')
+			file = fopen(path, "w");
+		if (file != NULL) {
+			fwrite(text, 1U, MAIN_ID_TEXT, file);
+			fclose(file);
+		} else {
+			__android_log_print(ANDROID_LOG_WARN, DS_LOG_TAG, "the id was not written");
+		}
+	}
+
+	/* The id the advertisement carries. */
+	memcpy(ds->device_id, id, sizeof(id));
+}
+
+/* Reports the value of a hexadecimal digit (either case), -1 for a character that is not one. */
+static int
+main_hex_value(
+	char digit)
+{
+	/* The digits, then the letters in either case. */
+	if (digit >= '0' && digit <= '9')
+		return digit - '0';
+	if (digit >= 'a' && digit <= 'f')
+		return digit - 'a' + 10;
+	if (digit >= 'A' && digit <= 'F')
+		return digit - 'A' + 10;
+
+	/* Not a digit. */
+	return -1;
+}
+
+/* Reports the monotonic clock in milliseconds. */
+static uint64_t
+main_now_ms(void)
+{
+	struct timespec now;
+
+	/* The clock that does not jump. */
+	clock_gettime(CLOCK_MONOTONIC, &now);
+
+	/* Whole milliseconds. */
+	return (uint64_t)now.tv_sec * 1000U + (uint64_t)now.tv_nsec / 1000000U;
+}
+
+/*
+ * Makes the picture as large as the window and remembers the size.  Returns 1
+ * when there is a picture to draw in, 0 when the window has no size yet.
+ */
+static int
+main_pixels(
 	struct ds *ds)
 {
 	uint32_t width;
 	uint32_t height;
-	size_t count;
 	uint32_t *pixels;
+	size_t count;
 
 	/* The window's size. */
 	kl_window_size(ds->window, &width, &height);
 	if (width == 0U || height == 0U)
-		return;
+		return 0;
 
-	/* The pixels of that size, made again when the size changed. */
+	/* A picture of that size, made larger only when it has to be. */
 	count = (size_t)width * (size_t)height;
 	if (count > ds->pixel_capacity) {
 		pixels = realloc(ds->pixels, count * sizeof(*pixels));
 		if (pixels == NULL)
-			return;
+			return 0;
 		ds->pixels = pixels;
 		ds->pixel_capacity = count;
 	}
-
-	/* Draws the screen of the state. */
 	ds->width = width;
 	ds->height = height;
+
+	/* Succeeded: the picture is ready. */
+	return 1;
+}
+
+/* Draws the screen of the state and shows it, when something changed it. */
+static void
+main_draw(
+	struct ds *ds)
+{
+	int ready;
+
+	/* Only a change is drawn, and nothing while the Activity is not on the screen. */
+	if (!ds->redraw)
+		return;
+	ds->redraw = 0;
+	if (ds->state == DS_HIDDEN)
+		return;
+
+	/* A picture of the window's size. */
+	ready = main_pixels(ds);
+	if (ready == 0)
+		return;
+
+	/* The screen of the state. */
 	screen_draw(ds);
 
 	/* Shows the picture. */
-	(void)kl_window_present(ds->window, ds->pixels, width);
+	(void)kl_window_present(ds->window, ds->pixels, ds->width);
+}
+
+/* Handles one event of the application's queue. */
+static void
+main_event(
+	struct ds *ds,
+	const struct kl_app_event *event)
+{
+	/* A post of the program's own, or the window's input. */
+	if (event->kind == KL_APP_POST) {
+		main_post(ds, event);
+		return;
+	}
+	if (event->kind == KL_APP_WINDOW)
+		main_window_event(ds, &event->input);
+}
+
+/* Handles a post: Java's news of the Activity and the device. */
+static void
+main_post(
+	struct ds *ds,
+	const struct kl_app_event *event)
+{
+	int visible;
+
+	/* The device's name, which Java posts with its own copy. */
+	if (event->code == DS_POST_NAME) {
+		main_post_name(ds, (char *)event->data);
+		return;
+	}
+
+	/* The Activity came onto the screen or went from it. */
+	if (event->code == DS_POST_VISIBLE) {
+		visible = (event->data != NULL);
+		if (visible && ds->state == DS_HIDDEN)
+			ds_enter_wait(ds);
+		if (!visible)
+			ds_enter_hidden(ds);
+		return;
+	}
+
+	/* An address to advertise to besides the broadcast (a test aid), which Java posts with its own copy. */
+	if (event->code == DS_POST_ADV_TO)
+		main_post_advertise_to(ds, (char *)event->data);
+}
+
+/* Takes the device's name Java gave and tells the PC, when the advertisement is out. */
+static void
+main_post_name(
+	struct ds *ds,
+	char *text)
+{
+	/* The name, cut to what the advertisement can hold. */
+	if (text == NULL)
+		return;
+	snprintf(ds->name, sizeof(ds->name), "%s", text);
+	free(text);
+
+	/* The advertisement says the new name from the next one, with the same key. */
+	if (ds->state == DS_WAIT || ds->state == DS_CONFIRM)
+		main_sink_update(ds, ds->sink_width, ds->sink_height);
+	ds->redraw = 1;
+}
+
+/* Takes the address to advertise to besides the broadcast and gives it to the sink when one is open. */
+static void
+main_post_advertise_to(
+	struct ds *ds,
+	char *text)
+{
+	struct in_addr address;
+	int status;
+
+	/* The address, read from its text. */
+	if (text == NULL)
+		return;
+	status = inet_pton(AF_INET, text, &address);
+	free(text);
+	if (status != 1)
+		return;
+	ds->advertise_to = address.s_addr;
+
+	/* An advertisement that is already out goes there too. */
+	if (ds->sink != NULL)
+		(void)netdisp_sink_add_target(ds->sink, ds->advertise_to, NETDISP_DISCOVERY_PORT);
+}
+
+/* Handles an input or a change of the window. */
+static void
+main_window_event(
+	struct ds *ds,
+	const struct kl_window_event *input)
+{
+	/* A new size or a new scale or focus is drawn again. */
+	if (input->kind == KL_WINDOW_RESIZE || input->kind == KL_WINDOW_SCALE || input->kind == KL_WINDOW_FOCUS) {
+		ds->redraw = 1;
+		return;
+	}
+
+	/* A key, and the pointer and the fingers. */
+	if (input->kind == KL_WINDOW_KEY) {
+		main_key(ds, input);
+		return;
+	}
+	main_touch(ds, input);
+}
+
+/* Handles a key of the keyboard or the remote control. */
+static void
+main_key(
+	struct ds *ds,
+	const struct kl_window_event *input)
+{
+	/* A key is acted on once, at its press. */
+	if (!input->pressed || input->repeated)
+		return;
+
+	/* Enter allows the PC that asks and Escape refuses it. */
+	if (ds->state != DS_CONFIRM)
+		return;
+	if (input->code == DS_KEY_ENTER)
+		ds_enter_connecting(ds);
+	else if (input->code == DS_KEY_ESC)
+		ds_enter_wait(ds);
+}
+
+/* Handles the pointer and the fingers: the question's two buttons are touched or clicked at their release. */
+static void
+main_touch(
+	struct ds *ds,
+	const struct kl_window_event *input)
+{
+	int which;
+	int x;
+	int y;
+
+	/* The pointer's place is kept for a button's release. */
+	if (input->kind == KL_WINDOW_MOTION) {
+		ds->pointer_x = (int32_t)input->x;
+		ds->pointer_y = (int32_t)input->y;
+		return;
+	}
+
+	/* Only the question takes touches here. */
+	if (ds->state != DS_CONFIRM)
+		return;
+
+	/* Where a finger lifted or the left button was released. */
+	if (input->kind == KL_WINDOW_TOUCH_UP) {
+		x = (int)input->x;
+		y = (int)input->y;
+	} else if (input->kind == KL_WINDOW_BUTTON && !input->pressed && input->code == KL_BUTTON_LEFT) {
+		x = ds->pointer_x;
+		y = ds->pointer_y;
+	} else {
+		return;
+	}
+
+	/* The button there, if any. */
+	which = screen_confirm_hit(ds, x, y);
+	if (which == 1)
+		ds_enter_connecting(ds);
+	else if (which == 2)
+		ds_enter_wait(ds);
+}
+
+/* Does what the clock asks of the state. */
+static void
+main_tick(
+	struct ds *ds)
+{
+	unsigned width;
+	unsigned height;
+	uint64_t now;
+
+	/* The time the state's work is judged by. */
+	now = main_now_ms();
+
+	/* The window's size is known: the waiting can start. */
+	if (ds->state == DS_STARTING) {
+		keiland_android_native_screen(&width, &height);
+		if (width != 0U && height != 0U)
+			ds_enter_wait(ds);
+		return;
+	}
+
+	/* Listening for a PC. */
+	if (ds->state == DS_WAIT) {
+		main_tick_listen(ds, now);
+		return;
+	}
+
+	/* Asking about a PC (the listening goes on). */
+	if (ds->state == DS_CONFIRM) {
+		main_tick_confirm(ds, now);
+		return;
+	}
+
+	/* The connection's first picture did not come in time. */
+	if (ds->state == DS_CONNECTING) {
+		if (now >= ds->deadline_ms)
+			ds_enter_error(ds, "The PC did not answer.");
+		return;
+	}
+
+	/* The failure has been shown long enough. */
+	if (ds->state == DS_ERROR) {
+		if (now >= ds->deadline_ms)
+			ds_enter_wait(ds);
+	}
+}
+
+/* The waiting's part of the tick: a changed screen size, the advertisement's turn, a PC's offer. */
+static void
+main_tick_listen(
+	struct ds *ds,
+	uint64_t now)
+{
+	struct rdp_host_entry target;
+	unsigned width;
+	unsigned height;
+	int error;
+
+	/* The window's size changed: the advertisement says the new size. */
+	keiland_android_native_screen(&width, &height);
+	if (width != 0U && height != 0U && (width != ds->sink_width || height != ds->sink_height))
+		main_sink_update(ds, width, height);
+
+	/* Advertises again when the interval has passed. */
+	if (now - ds->advertised_ms >= NETDISP_SINK_ADV_MS) {
+		netdisp_sink_advertise(ds->sink);
+		ds->advertised_ms = now;
+	}
+
+	/* A PC's offer. */
+	memset(&target, 0, sizeof(target));
+	error = netdisp_sink_receive(ds->sink, &target);
+	if (error == 0) {
+		ds_enter_confirm(ds, &target);
+		return;
+	}
+	OPENSSL_cleanse(&target, sizeof(target));
+	if (error == EIO)
+		ds_enter_error(ds, "The network socket failed.");
+}
+
+/* The question's part of the tick: the answer's time, the advertisement's turn, offers that are not the one asked about. */
+static void
+main_tick_confirm(
+	struct ds *ds,
+	uint64_t now)
+{
+	struct rdp_host_entry other;
+	unsigned width;
+	unsigned height;
+	unsigned seconds;
+	int error;
+
+	/* No answer in time is a refusal. */
+	if (now >= ds->deadline_ms) {
+		ds_enter_wait(ds);
+		return;
+	}
+
+	/* The window's size changed: the advertisement says the new size. */
+	keiland_android_native_screen(&width, &height);
+	if (width != 0U && height != 0U && (width != ds->sink_width || height != ds->sink_height))
+		main_sink_update(ds, width, height);
+
+	/* Advertises again when the interval has passed. */
+	if (now - ds->advertised_ms >= NETDISP_SINK_ADV_MS) {
+		netdisp_sink_advertise(ds->sink);
+		ds->advertised_ms = now;
+	}
+
+	/* Another offer is read and thrown away: the user is answering the first. */
+	memset(&other, 0, sizeof(other));
+	error = netdisp_sink_receive(ds->sink, &other);
+	OPENSSL_cleanse(&other, sizeof(other));
+	if (error == EIO) {
+		ds_enter_error(ds, "The network socket failed.");
+		return;
+	}
+
+	/* The seconds left are shown, so the screen is drawn again when they change. */
+	seconds = (unsigned)((ds->deadline_ms - now + 999U) / 1000U);
+	if (seconds != ds->confirm_seconds) {
+		ds->confirm_seconds = seconds;
+		ds->redraw = 1;
+	}
+}
+
+/*
+ * Opens the sink the advertisement and the offers go through, as the device is
+ * now: its name, its id and the screen's size.  Returns 0, or an error with
+ * the text of what failed in *why.
+ */
+static int
+main_sink_open(
+	struct ds *ds,
+	const char **why)
+{
+	struct netdisp_sink_options options;
+	unsigned width;
+	unsigned height;
+	int error;
+
+	/* What the advertisement says: the name (when Java has given one), the id and the size. */
+	keiland_android_native_screen(&width, &height);
+	memset(&options, 0, sizeof(options));
+	if (ds->name[0] != '\0')
+		options.name = ds->name;
+	options.device_id = ds->device_id;
+	options.width = width;
+	options.height = height;
+	options.scale120 = 120U;
+
+	/* The sink. */
+	error = netdisp_sink_open(&options, &ds->sink, why);
+	if (error != 0)
+		return error;
+	ds->sink_width = width;
+	ds->sink_height = height;
+
+	/* The extra address to advertise to, when one was given. */
+	if (ds->advertise_to != 0U)
+		(void)netdisp_sink_add_target(ds->sink, ds->advertise_to, NETDISP_DISCOVERY_PORT);
+
+	/* Succeeded: the device can be advertised. */
+	return 0;
+}
+
+/* Closes the sink, which wipes its key. */
+static void
+main_sink_close(
+	struct ds *ds)
+{
+	/* Nothing to close. */
+	if (ds->sink == NULL)
+		return;
+
+	/* The socket is closed and the key forgotten. */
+	netdisp_sink_close(ds->sink);
+	ds->sink = NULL;
+}
+
+/* Tells the advertisement a new name and size, keeping the key so that an offer already on its way still opens. */
+static void
+main_sink_update(
+	struct ds *ds,
+	unsigned width,
+	unsigned height)
+{
+	struct netdisp_sink_options options;
+	int error;
+
+	/* A sink to change. */
+	if (ds->sink == NULL)
+		return;
+
+	/* The device as it is now. */
+	memset(&options, 0, sizeof(options));
+	if (ds->name[0] != '\0')
+		options.name = ds->name;
+	options.width = width;
+	options.height = height;
+	options.scale120 = 120U;
+
+	/* The new advertisement; the old one stays when it does not encode. */
+	error = netdisp_sink_update(ds->sink, &options);
+	if (error != 0)
+		return;
+	ds->sink_width = width;
+	ds->sink_height = height;
+}
+
+/* Forgets the PC that was being asked about, with the password its offer carried. */
+static void
+main_pending_clear(
+	struct ds *ds)
+{
+	/* The credentials are wiped, not only dropped. */
+	OPENSSL_cleanse(&ds->pending, sizeof(ds->pending));
+	ds->sender[0] = '\0';
+}
+
+/* Keeps the screen on (or lets it dim) through Java, once for each change. */
+static void
+main_screen_on(
+	struct ds *ds,
+	int on)
+{
+	/* A change only. */
+	if (ds->screen_on == on)
+		return;
+
+	/* Java sets or clears the window's flag. */
+	ds->screen_on = on;
+	ds_keep_screen_on(on);
+}
+
+/* Moves to a state and asks for the screen to be drawn again: the only place the state is written. */
+static void
+ds_set_state(
+	struct ds *ds,
+	enum ds_state state)
+{
+	/* The state, and the screen that shows it. */
+	ds->state = state;
+	ds->redraw = 1;
+}
+
+/*
+ * Starts (or goes back to) waiting for a PC.  When the window's size is not
+ * known yet, waits for that first.
+ */
+static void
+ds_enter_wait(
+	struct ds *ds)
+{
+	const char *why;
+	unsigned width;
+	unsigned height;
+	int error;
+
+	/* Whatever came before ends: the screen may dim and the PC that was asked about is forgotten. */
+	main_screen_on(ds, 0);
+	main_pending_clear(ds);
+
+	/* The size of the window decides what the advertisement says, so it is awaited. */
+	keiland_android_native_screen(&width, &height);
+	if (width == 0U || height == 0U) {
+		main_sink_close(ds);
+		ds_set_state(ds, DS_STARTING);
+		return;
+	}
+
+	/* A sink, when the state before did not leave one open (the question leaves it open, so the same key goes on). */
+	if (ds->sink == NULL) {
+		why = NULL;
+		error = main_sink_open(ds, &why);
+		if (error != 0) {
+			if (why == NULL)
+				why = "Could not start listening.";
+			ds_enter_error(ds, why);
+			return;
+		}
+	}
+
+	/* Waiting: the first advertisement goes out at once. */
+	ds_set_state(ds, DS_WAIT);
+	netdisp_sink_advertise(ds->sink);
+	ds->advertised_ms = main_now_ms();
+}
+
+/*
+ * Asks the user whether to allow the PC that answered.  The listening goes on
+ * (the same key), so the PC's offer is not lost, and the offer's password is
+ * taken into the state and wiped from the caller's copy.
+ */
+static void
+ds_enter_confirm(
+	struct ds *ds,
+	struct rdp_host_entry *target)
+{
+	uint64_t now;
+
+	/* The PC, kept; the caller's copy is wiped. */
+	ds->pending = *target;
+	OPENSSL_cleanse(target, sizeof(*target));
+	snprintf(ds->sender, sizeof(ds->sender), "%s", ds->pending.host_name);
+
+	/* The answer is due in a few seconds. */
+	now = main_now_ms();
+	ds->deadline_ms = now + DS_CONFIRM_MS;
+	ds->confirm_seconds = DS_CONFIRM_MS / 1000U;
+	ds_set_state(ds, DS_CONFIRM);
+}
+
+/* Starts the connection to the PC that was allowed. */
+static void
+ds_enter_connecting(
+	struct ds *ds)
+{
+	/* The connection itself is not made yet: the app goes back to waiting. */
+	__android_log_print(ANDROID_LOG_INFO, DS_LOG_TAG, "allowed %s", ds->sender);
+	ds_enter_wait(ds);
+}
+
+/* Shows a failure for a few seconds; the listening is closed so that no offer is taken meanwhile. */
+static void
+ds_enter_error(
+	struct ds *ds,
+	const char *text)
+{
+	/* Whatever was going on ends. */
+	main_sink_close(ds);
+	main_screen_on(ds, 0);
+	main_pending_clear(ds);
+
+	/* The failure and when it goes. */
+	snprintf(ds->error_text, sizeof(ds->error_text), "%s", text);
+	ds->deadline_ms = main_now_ms() + DS_ERROR_MS;
+	ds_set_state(ds, DS_ERROR);
+}
+
+/* The Activity left the screen: nothing is listened to and nothing is held. */
+static void
+ds_enter_hidden(
+	struct ds *ds)
+{
+	/* Whatever was going on ends. */
+	main_sink_close(ds);
+	main_screen_on(ds, 0);
+	main_pending_clear(ds);
+	ds_set_state(ds, DS_HIDDEN);
 }
