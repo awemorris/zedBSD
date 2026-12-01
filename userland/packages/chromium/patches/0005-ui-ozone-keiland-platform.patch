@@ -1518,7 +1518,7 @@
 +#endif  // UI_OZONE_PLATFORM_KEILAND_KEILAND_TITLEBAR_H_
 --- /dev/null
 +++ b/ui/ozone/platform/keiland/keiland_window.cc
-@@ -0,0 +1,1088 @@
+@@ -0,0 +1,1133 @@
 +// Copyright 2026 The Chromium Authors and zedBSD Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -2270,6 +2270,11 @@
 +      break;
 +    case KL_WINDOW_FOCUS:
 +      active_ = input.pressed != 0;
++      if (!active_) {
++        if (KeilandWindow* cap = manager_->GetCaptureWindow()) {
++          cap->ReleaseCapture();
++        }
++      }
 +      delegate_->OnActivationChanged(active_);
 +      break;
 +    case KL_WINDOW_RESIZE:
@@ -2289,11 +2294,20 @@
 +  pointer_ = gfx::PointF(static_cast<float>(input.x),
 +                         static_cast<float>(input.y));
 +  KeilandScreen::UpdateCursorScreenPoint(gfx::ToRoundedPoint(pointer_));
++  KeilandWindow* target = manager_->GetCaptureWindow();
++  if (!target) {
++    target = this;
++  }
++  gfx::PointF loc = pointer_;
++  if (target != this) {
++    loc.Offset(static_cast<float>(bounds_.x() - target->bounds_.x()),
++               static_cast<float>(bounds_.y() - target->bounds_.y()));
++  }
 +  const EventType type = button_flags_ ? EventType::kMouseDragged
 +                                       : EventType::kMouseMoved;
-+  MouseEvent event(type, pointer_, pointer_, EventTime(input),
++  MouseEvent event(type, loc, loc, EventTime(input),
 +                   ModifierFlags(input.modifiers) | button_flags_, 0);
-+  delegate_->DispatchEvent(&event);
++  target->delegate_->DispatchEvent(&event);
 +}
 +
 +void KeilandWindow::HandleButton(const kl_window_event& input) {
@@ -2316,10 +2330,19 @@
 +  if (!input.pressed) {
 +    button_flags_ &= ~changed;
 +  }
++  KeilandWindow* target = manager_->GetCaptureWindow();
++  if (!target) {
++    target = this;
++  }
++  gfx::PointF loc = pointer_;
++  if (target != this) {
++    loc.Offset(static_cast<float>(bounds_.x() - target->bounds_.x()),
++               static_cast<float>(bounds_.y() - target->bounds_.y()));
++  }
 +  // A press's and a release's click count are counted by MouseEvent.
-+  MouseEvent event(type, pointer_, pointer_, EventTime(input), flags, changed);
++  MouseEvent event(type, loc, loc, EventTime(input), flags, changed);
 +  event.SetClickCount(1);
-+  delegate_->DispatchEvent(&event);
++  target->delegate_->DispatchEvent(&event);
 +}
 +
 +void KeilandWindow::HandleAxis(const kl_window_event& input) {
@@ -2330,9 +2353,18 @@
 +  if (offset.IsZero()) {
 +    return;
 +  }
-+  MouseWheelEvent event(offset, pointer_, pointer_, EventTime(input),
++  KeilandWindow* target = manager_->GetCaptureWindow();
++  if (!target) {
++    target = this;
++  }
++  gfx::PointF loc = pointer_;
++  if (target != this) {
++    loc.Offset(static_cast<float>(bounds_.x() - target->bounds_.x()),
++               static_cast<float>(bounds_.y() - target->bounds_.y()));
++  }
++  MouseWheelEvent event(offset, loc, loc, EventTime(input),
 +                        ModifierFlags(input.modifiers) | button_flags_, 0);
-+  delegate_->DispatchEvent(&event);
++  target->delegate_->DispatchEvent(&event);
 +}
 +
 +void KeilandWindow::HandleKey(const kl_window_event& input) {
@@ -2537,15 +2569,28 @@
 +}
 +
 +void KeilandWindow::SetCapture() {
++  if (KeilandWindow* prev = manager_->GetCaptureWindow();
++      prev && prev != this) {
++    prev->has_capture_ = false;
++    prev->delegate_->OnLostCapture();
++  }
 +  has_capture_ = true;
++  manager_->SetCaptureWindow(this);
 +}
 +
 +void KeilandWindow::ReleaseCapture() {
++  const bool had = has_capture_;
 +  has_capture_ = false;
++  if (manager_->GetCaptureWindow() == this) {
++    manager_->SetCaptureWindow(nullptr);
++  }
++  if (had) {
++    delegate_->OnLostCapture();
++  }
 +}
 +
 +bool KeilandWindow::HasCapture() const {
-+  return has_capture_;
++  return has_capture_ && manager_->GetCaptureWindow() == this;
 +}
 +
 +void KeilandWindow::SetFullscreen(bool fullscreen, int64_t target_display_id) {
@@ -2809,7 +2854,7 @@
 +#endif  // UI_OZONE_PLATFORM_KEILAND_KEILAND_WINDOW_H_
 --- /dev/null
 +++ b/ui/ozone/platform/keiland/keiland_window_manager.cc
-@@ -0,0 +1,113 @@
+@@ -0,0 +1,129 @@
 +// Copyright 2026 The Chromium Authors and zedBSD Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -2843,7 +2888,23 @@
 +void KeilandWindowManager::RemoveWindow(gfx::AcceleratedWidget widget) {
 +  DCHECK(task_runner_->BelongsToCurrentThread());
 +  base::AutoLock hold(lock_);
-+  windows_.erase(widget);
++  auto it = windows_.find(widget);
++  if (it != windows_.end()) {
++    if (capture_window_ == it->second.window.get()) {
++      capture_window_ = nullptr;
++    }
++    windows_.erase(it);
++  }
++}
++
++void KeilandWindowManager::SetCaptureWindow(KeilandWindow* window) {
++  DCHECK(task_runner_->BelongsToCurrentThread());
++  capture_window_ = window;
++}
++
++KeilandWindow* KeilandWindowManager::GetCaptureWindow() const {
++  DCHECK(task_runner_->BelongsToCurrentThread());
++  return capture_window_.get();
 +}
 +
 +KeilandWindow* KeilandWindowManager::GetWindow(gfx::AcceleratedWidget widget) {
@@ -2925,7 +2986,7 @@
 +}  // namespace ui
 --- /dev/null
 +++ b/ui/ozone/platform/keiland/keiland_window_manager.h
-@@ -0,0 +1,85 @@
+@@ -0,0 +1,88 @@
 +// Copyright 2026 The Chromium Authors and zedBSD Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -2971,6 +3032,8 @@
 +  void RemoveWindow(gfx::AcceleratedWidget widget);
 +  KeilandWindow* GetWindow(gfx::AcceleratedWidget widget);
 +  KeilandWindow* GetFirstToplevelWindow();
++  void SetCaptureWindow(KeilandWindow* window);
++  KeilandWindow* GetCaptureWindow() const;
 +
 +  // On any thread: the window's connection and surface, false when the
 +  // widget is not a window of this process.
@@ -3006,6 +3069,7 @@
 +  std::map<gfx::AcceleratedWidget, Entry> windows_ GUARDED_BY(lock_);
 +  std::vector<std::vector<uint32_t>> free_pixel_buffers_ GUARDED_BY(lock_);
 +  gfx::AcceleratedWidget next_widget_ = 1;
++  raw_ptr<KeilandWindow> capture_window_ = nullptr;
 +};
 +
 +}  // namespace ui

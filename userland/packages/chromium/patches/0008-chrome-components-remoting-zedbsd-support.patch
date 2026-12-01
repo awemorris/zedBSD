@@ -3160,7 +3160,7 @@
 +  } else {
 +    state.progress = -1;
 +  }
-+  state.menu_label = "Menu";
++  state.menu_label = "...";
 +  return state;
 +}
 +
