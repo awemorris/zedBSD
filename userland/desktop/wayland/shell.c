@@ -1180,6 +1180,10 @@ kwl_glass_button(
 	if (cover == NULL || remote)
 		(void)kwl_arrange_bar_press(server, button, state);
 
+	/* An open pill popup closes first when the press is on another widget of its bar. */
+	if (cover == NULL || remote)
+		(void)kwl_bar_popups_bar_press(server, button, state);
+
 	/*
 	 * The status pill takes a press anywhere on it, on any output's bar: the
 	 * control panel opens (status-panel.c, WS192, the 2026-10-09 user
@@ -9597,6 +9601,7 @@ kwl_glass_open_wiseview(
 	/* The window on top is the one Enter comes back to. */
 	server->wiseview_current = sheet_owner(kwl_top_window(server));
 	printf("KWL WISEVIEW opening via=%s at_ms=%llu\n", via, (unsigned long long)kwl_milliseconds());
+	kwl_bar_popups_dismiss(server, KWL_BAR_POPUP_NONE, "wiseview");
 	kwl_transition_request(server, "wiseview-open");
 	wiseview_settle(server, 0.0f, 1.0f);
 }

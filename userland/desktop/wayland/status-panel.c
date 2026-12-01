@@ -117,6 +117,9 @@ struct status_view {
  */
 static struct status_view status_view;
 
+/* Set when Esc press closed a bar popup so the matching release is dropped. */
+static unsigned status_esc_suppressed;
+
 static void status_open(struct kwl_server *server, unsigned slot);
 static void status_close(struct kwl_server *server, const char *via);
 static void status_layout(struct kwl_server *server);
@@ -242,21 +245,24 @@ kwl_status_panel_button(
 		if (!inside)
 			return 0;
 
-		/* Alt+click is the icons' own (the network's details). */
-		alt = kwl_input_alt_held(server);
-		if (alt)
-			return 0;
+		/* Whether a popup opened from the pill is currently up. */
+		other = kwl_network_is_open() || kwl_bluetooth_is_open() || kwl_volume_is_open();
 
-		/* A menu the panel opened is still up: the press is the menu's, which closes it. */
-		other = kwl_network_is_open();
-		if (other)
+		/* Alt+click on the pill dismisses any open popup; otherwise it goes to network details. */
+		alt = kwl_input_alt_held(server);
+		if (alt) {
+			if (other) {
+				kwl_bar_popups_dismiss(server, KWL_BAR_POPUP_NONE, "island");
+				return 1;
+			}
 			return 0;
-		other = kwl_bluetooth_is_open();
-		if (other)
-			return 0;
-		other = kwl_volume_is_open();
-		if (other)
-			return 0;
+		}
+
+		/* A popup opened from the pill is up: clicking anywhere on the pill closes it without opening another. */
+		if (other) {
+			kwl_bar_popups_dismiss(server, KWL_BAR_POPUP_NONE, "island");
+			return 1;
+		}
 
 		/* The panel opens under that pill. */
 		status_open(server, server->pointer_output);
@@ -332,9 +338,11 @@ kwl_status_panel_key(
 	if (!status_view.open)
 		return 0;
 
-	/* Esc, pressed, closes it. */
-	if (key == STATUS_KEY_ESC && state != 0U)
+	/* Esc, pressed, closes it and suppresses its matching release. */
+	if (key == STATUS_KEY_ESC && state != 0U) {
 		status_close(server, "key");
+		kwl_bar_popups_esc_suppress();
+	}
 
 	/* Succeeded: the key was the panel's. */
 	return 1;
@@ -352,6 +360,140 @@ kwl_status_panel_is_open(
 	return (int)status_view.open;
 }
 
+/*
+ * Dismisses the status panel when open.
+ */
+void
+kwl_status_panel_dismiss(
+	struct kwl_server *server,
+	const char *via)
+{
+	if (!status_view.open)
+		return;
+	status_close(server, via);
+}
+
+/*
+ * Returns the output slot the status panel is open on, or KWL_PLANE_SLOTS.
+ */
+unsigned
+kwl_status_panel_open_output(
+	void)
+{
+	if (!status_view.open)
+		return KWL_PLANE_SLOTS;
+	return status_view.output;
+}
+
+/*
+ * Dismisses every open bar popup except the one named by keep.
+ */
+void
+kwl_bar_popups_dismiss(
+	struct kwl_server *server,
+	unsigned keep,
+	const char *via)
+{
+	if (keep != KWL_BAR_POPUP_STATUS)
+		kwl_status_panel_dismiss(server, via);
+	if (keep != KWL_BAR_POPUP_VOLUME)
+		kwl_volume_dismiss(server, via);
+	if (keep != KWL_BAR_POPUP_NETWORK)
+		kwl_network_dismiss(server, via);
+	if (keep != KWL_BAR_POPUP_BLUETOOTH)
+		kwl_bluetooth_dismiss(server, via);
+	if (keep != KWL_BAR_POPUP_ARRANGE)
+		kwl_arrange_menu_dismiss(server, via);
+	if (keep != KWL_BAR_POPUP_NOTIFY_LOG)
+		kwl_notify_log_dismiss(server, via);
+}
+
+/*
+ * Dismisses any bar popup anchored to output slot.
+ */
+void
+kwl_bar_popups_dismiss_output(
+	struct kwl_server *server,
+	unsigned slot,
+	const char *via)
+{
+	if (slot >= KWL_PLANE_SLOTS)
+		return;
+	if (kwl_status_panel_open_output() == slot)
+		kwl_status_panel_dismiss(server, via);
+	if (kwl_volume_open_output() == slot)
+		kwl_volume_dismiss(server, via);
+	if (kwl_network_open_output() == slot)
+		kwl_network_dismiss(server, via);
+	if (kwl_bluetooth_open_output() == slot)
+		kwl_bluetooth_dismiss(server, via);
+	if (kwl_arrange_menu_open_output() == slot)
+		kwl_arrange_menu_dismiss(server, via);
+}
+
+/*
+ * Closes any open pill popup when a press lands on another part of the bar,
+ * returning 0 so the press reaches that widget.
+ */
+int
+kwl_bar_popups_bar_press(
+	struct kwl_server *server,
+	uint32_t button,
+	uint32_t state)
+{
+	int32_t left;
+	int32_t top;
+	int placed;
+
+	(void)button;
+	if (state == 0U)
+		return 0;
+	if (!kwl_status_panel_is_open() && !kwl_volume_is_open() &&
+	    !kwl_network_is_open() && !kwl_bluetooth_is_open())
+		return 0;
+	if (server->pointer_output >= KWL_PLANE_SLOTS)
+		return 0;
+	placed = kwl_plane_placed(&status_view.islands, server->pointer_output, &left, &top);
+	if (!placed)
+		return 0;
+	if (server->pointer_y < top || server->pointer_y >= top + KWL_GLASS_BAR)
+		return 0;
+	if (status_in_island(server->pointer_output, server->pointer_x, server->pointer_y))
+		return 0;
+
+	kwl_bar_popups_dismiss(server, KWL_BAR_POPUP_NONE, "bar");
+	return 0;
+}
+
+/*
+ * Records that an Esc press closed a bar popup so its release is dropped.
+ */
+void
+kwl_bar_popups_esc_suppress(
+	void)
+{
+	status_esc_suppressed = 1U;
+}
+
+/*
+ * Consumes the Esc release matching an Esc press that closed a popup.
+ */
+int
+kwl_bar_popups_take_esc_release(
+	uint32_t key,
+	uint32_t state)
+{
+	if (!status_esc_suppressed)
+		return 0;
+	if (key == STATUS_KEY_ESC && state == 0U) {
+		status_esc_suppressed = 0U;
+		return 1;
+	}
+	if (key == STATUS_KEY_ESC && state != 0U)
+		status_esc_suppressed = 0U;
+	return 0;
+}
+
 /* Opens the panel under the pill of an output's bar, kept on that output. */
 static void
 status_open(
@@ -361,6 +503,9 @@ status_open(
 	unsigned value;
 	unsigned muted;
 	int sound;
+
+	/* Only one bar popup at a time. */
+	kwl_bar_popups_dismiss(server, KWL_BAR_POPUP_STATUS, "other");
 
 	/* Open on that output, nothing held. */
 	status_view.open = 1U;

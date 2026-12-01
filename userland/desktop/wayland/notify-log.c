@@ -127,9 +127,11 @@ kwl_notify_log_key(
 	/* The board's keys. */
 	switch (key) {
 	case LOG_KEY_ESC:
-		/* Closes it. */
-		if (state != 0U)
+		/* Closes it and suppresses its matching release. */
+		if (state != 0U) {
 			log_close(server, "esc");
+			kwl_bar_popups_esc_suppress();
+		}
 		return 1;
 	case LOG_KEY_LEFT:
 		/* Towards the newer, and from the newest to the clearing board. */
@@ -338,6 +340,9 @@ log_open(
 {
 	size_t count;
 
+	/* Only one bar popup at a time. */
+	kwl_bar_popups_dismiss(server, KWL_BAR_POPUP_NOTIFY_LOG, "other");
+
 	/* Open from now, at the newest (or nothing). */
 	log_view.open = 1;
 	log_view.opened_ms = kwl_milliseconds();
@@ -354,6 +359,16 @@ log_open(
 	if (log_idle_timer.fire == NULL)
 		kwl_timer_init(&log_idle_timer, "notify-log", log_idle_fired);
 	kwl_timer_set(server, &log_idle_timer, log_view.used_ms + LOG_IDLE_MS);
+}
+
+void
+kwl_notify_log_dismiss(
+	struct kwl_server *server,
+	const char *via)
+{
+	if (!log_view.open)
+		return;
+	log_close(server, via);
 }
 
 /* Closes the board, saying why. */

@@ -402,6 +402,7 @@ kwl_arrange_key(
 	switch (key) {
 	case ARRANGE_KEY_ESC:
 		arrange_menu_close(server, "key");
+		kwl_bar_popups_esc_suppress();
 		break;
 	case ARRANGE_KEY_LEFT:
 		arrange_menu.selected--;
@@ -1301,6 +1302,8 @@ arrange_menu_open(
 	int32_t height;
 	unsigned item;
 
+	kwl_bar_popups_dismiss(server, KWL_BAR_POPUP_ARRANGE, "other");
+
 	/* Under the pill's middle, inside the output. */
 	(void)kwl_output_rect(server, slot, &output);
 	kwl_glass_desktops_pill(server, slot, &pill_x, &pill_top, &pill_width);
@@ -1337,6 +1340,25 @@ arrange_menu_open(
 		arrange_menu_item_rect((int)item, &x, &y, &width, &height);
 		printf("KWL ARRANGE menu item=%s x=%d y=%d\n", kwl_arrange_name(item), x + width / 2, y + height / 2);
 	}
+}
+
+void
+kwl_arrange_menu_dismiss(
+	struct kwl_server *server,
+	const char *via)
+{
+	if (!arrange_menu.open)
+		return;
+	arrange_menu_close(server, via);
+}
+
+unsigned
+kwl_arrange_menu_open_output(
+	void)
+{
+	if (!arrange_menu.open)
+		return KWL_PLANE_SLOTS;
+	return arrange_menu.output;
 }
 
 /* Closes the menu. */

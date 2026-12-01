@@ -2574,6 +2574,7 @@ heads_evacuate(
 	/* Its docked and arranged windows float where they were first (ws113-p015: the anchor keeps its own states). */
 	kwl_glass_leave_quiet(server, slot, "retreat");
 	kwl_arrange_end_all(server, slot, "retreat");
+	kwl_bar_popups_dismiss_output(server, slot, "retreat");
 
 	/* Each window on it, carried to the anchor (no place to keep for one of an output not shown). */
 	for (client = server->clients; client != NULL; client = client->next) {

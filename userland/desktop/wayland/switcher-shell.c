@@ -120,6 +120,7 @@ kwl_switch_open(
 
 	/* The bar's own previews give way to it. */
 	kwl_apps_bar_hide(server, "switch");
+	kwl_bar_popups_dismiss(server, KWL_BAR_POPUP_NONE, "switcher");
 
 	/* Logged and shown. */
 	selected = kwl_switcher_selected(&server->switcher);
