@@ -1395,4 +1395,7 @@ struct i915_display {
 	int absent;
 };
 
+struct i915_xd_picture_status;
+int drv_i915_display_cdclk_raise(struct i915_display *display, const struct i915_xd_picture_status *status);
+
 #endif

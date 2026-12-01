@@ -94,6 +94,7 @@ int drv_i915_output_cvt_rb(uint32_t width, uint32_t height, uint32_t refresh_hz,
  */
 int drv_i915_output_pick_mode(uint32_t want_width, uint32_t want_height, uint32_t want_refresh_hz, const uint8_t *edid, unsigned edid_size, struct i915_display_mode *mode, const char **source);
 int drv_i915_output_pick_hdmi_mode(uint32_t want_width, uint32_t want_height, uint32_t want_refresh_hz, const uint8_t *edid, unsigned edid_size, struct i915_display_mode *mode, const char **source);
+void drv_i915_output_hdmi_limits(const uint8_t *edid, unsigned edid_size, uint32_t *max_khz, int *scdc);
 
 /* Plans the link and the combo PLL of an HDMI mode on DDI B: 0, or EINVAL. */
 int drv_i915_output_link_hdmi(const struct i915_xd_platform *platform, unsigned ddi, const struct i915_display_mode *mode, uint32_t ref_khz, struct i915_display_link *link);

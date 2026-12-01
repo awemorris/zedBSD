@@ -408,4 +408,33 @@ output_link_test_hdmi_edid_fallback(void)
 	error = drv_i915_output_pick_hdmi_mode(0U, 0U, 0U, edid, sizeof(edid), &mode, &source);
 	i915_host_check(error == 0 && mode.hdisplay == 1920U && mode.vdisplay == 1080U && mode.clock_khz == 148500,
 			"hdmi fallback: 4K60 + 1080p60 EDID picks 1080p60 DTD");
+
+	{
+		uint8_t edid2[256];
+		uint32_t max_khz = 0U;
+		int scdc = 0;
+
+		memset(edid2, 0, sizeof(edid2));
+		memcpy(edid2, edid, sizeof(edid));
+		edid2[126] = 1U;
+		/* CEA-861 extension with HDMI Forum VSDB (OUI 0xC45DD8, 600 MHz, SCDC_Present). */
+		edid2[128 + 0] = 0x02U;
+		edid2[128 + 1] = 0x03U;
+		edid2[128 + 2] = 12U;
+		edid2[128 + 4] = (3U << 5) | 7U;
+		edid2[128 + 5] = 0xd8U;
+		edid2[128 + 6] = 0x5dU;
+		edid2[128 + 7] = 0xc4U;
+		edid2[128 + 8] = 0x01U;
+		edid2[128 + 9] = 120U;
+		edid2[128 + 10] = 0x80U;
+
+		drv_i915_output_hdmi_limits(edid2, sizeof(edid2), &max_khz, &scdc);
+		i915_host_check(scdc == 1 && max_khz == 600000U, "hdmi scdc: HF-VSDB decoded 600 MHz");
+
+		source = NULL;
+		error = drv_i915_output_pick_hdmi_mode(0U, 0U, 0U, edid2, sizeof(edid2), &mode, &source);
+		i915_host_check(error == 0 && mode.hdisplay == 3840U && mode.vdisplay == 2160U && mode.clock_khz == 594000,
+				"hdmi scdc: 4K60 + 1080p60 EDID picks 4K60");
+	}
 }

@@ -874,9 +874,18 @@ resident_show_display(
 	trace->tap = drv_i915_lcd_observer_point;
 	trace->tap_ctx = &r->obs;
 
-	/* Prepares the screen; a refusal writes nothing. */
+	/* Prepares the screen; raises CDCLK if needed, otherwise a refusal writes nothing. */
 	r->prepare_rc = drv_i915_xd_picture_prepare(pictures, I915_XD_PICTURE_RESIDENT, &env->cfg, &trace->ops);
 	drv_i915_xd_picture_status(pictures, I915_XD_PICTURE_RESIDENT, &r->at_enable);
+	if (r->prepare_rc != 0 && r->at_enable.cdclk_change_needed &&
+	    r->at_enable.cdclk_required_khz > (int)env->cfg.cdclk.cdclk_khz &&
+	    drv_i915_display_cdclk_raise(display, &r->at_enable) == 0) {
+		env->cfg.cdclk.cdclk_khz = display->cdclk.hw.cdclk;
+		env->cfg.cdclk.vco_khz = display->cdclk.hw.vco;
+		env->cfg.cdclk.voltage = display->cdclk.hw.voltage_level;
+		r->prepare_rc = drv_i915_xd_picture_prepare(pictures, I915_XD_PICTURE_RESIDENT, &env->cfg, &trace->ops);
+		drv_i915_xd_picture_status(pictures, I915_XD_PICTURE_RESIDENT, &r->at_enable);
+	}
 	if (r->prepare_rc != 0) {
 		if (r->at_enable.first_error != NULL) {
 			resident_anomaly(r, r->at_enable.first_error, r->prepare_rc);
@@ -898,7 +907,10 @@ resident_show_display(
 		return 0;
 	}
 
-	/* From here on the display may read the buffer: the light. */
+	/* From here on the display may read the buffer: enable SCDC for >340 MHz HDMI, then light. */
+	if (display->output.kind == I915_OUTPUT_KIND_HDMI && display->output.has_connector &&
+	    display->output.mode.clock_khz > 340000)
+		drv_i915_hpd_scdc_write(display, display->output.connector, 1);
 	r->display_acquired = 1;
 	drv_i915_lcd_trace_phase(trace, "commit: enable");
 	r->enable_rc = drv_i915_xd_picture_light(pictures, I915_XD_PICTURE_RESIDENT);

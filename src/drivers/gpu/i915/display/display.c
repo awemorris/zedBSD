@@ -3196,6 +3196,10 @@ i915_display_edid_log(
 	} else if (display->output.kind == I915_OUTPUT_KIND_HDMI) {
 		caps.kind = GPU_LINK_HDMI;
 		caps.tmds_max_khz = GPU_LINK_HDMI_KHZ;
+		if (edid->scdc != 0U && edid->forum_tmds_max_khz > GPU_LINK_HDMI_KHZ) {
+			caps.tmds_max_khz = edid->forum_tmds_max_khz;
+			caps.flags |= GPU_LINK_SCRAMBLING;
+		}
 	} else {
 		caps.kind = GPU_LINK_DP;
 	}
@@ -3227,4 +3231,48 @@ i915_display_edid_log(
 	    caps.dp_symbol_khz);
 
 	kern_free(edid);
+}
+
+int
+drv_i915_display_cdclk_raise(
+	struct i915_display *display,
+	const struct i915_xd_picture_status *status)
+{
+	struct i915_xd_cdclk state;
+	struct i915_xd_cdclk target;
+	struct i915_xd_cdclk_report report;
+
+	if (display == NULL || status == NULL || display->xd.choice.platform == NULL)
+		return EINVAL;
+	if (status->cdclk_required_khz <= 0 ||
+	    (uint32_t)status->cdclk_required_khz <= display->cdclk.hw.cdclk)
+		return 0;
+
+	kern_memset(&state, 0, sizeof(state));
+	state.ref_khz = display->cdclk.hw.ref;
+	state.vco_khz = display->cdclk.hw.vco;
+	state.cdclk_khz = display->cdclk.hw.cdclk;
+	state.bypass_khz = display->cdclk.hw.bypass;
+	state.voltage = display->cdclk.hw.voltage_level;
+
+	target = state;
+	target.cdclk_khz = (uint32_t)status->cdclk_required_khz;
+	target.vco_khz = status->cdclk_required_vco > 0
+	    ? (uint32_t)status->cdclk_required_vco
+	    : drv_i915_xd_cdclk_vco(display->xd.choice.platform, &state, target.cdclk_khz);
+	target.voltage = status->cdclk_required_level;
+
+	kern_memset(&report, 0, sizeof(report));
+	drv_i915_xd_cdclk_set(&display->xd.io, display->xd.choice.platform, &state, &target, &report);
+	if (report.prepare_error != 0 || report.voltage_error != 0)
+		return report.prepare_error != 0 ? report.prepare_error : report.voltage_error;
+
+	display->cdclk.hw.ref = state.ref_khz;
+	display->cdclk.hw.vco = state.vco_khz;
+	display->cdclk.hw.cdclk = state.cdclk_khz;
+	display->cdclk.hw.bypass = state.bypass_khz;
+	display->cdclk.hw.voltage_level = state.voltage;
+	kern_logf("i915: display: CD clock raised to %u kHz (vco=%u voltage=%u)\n",
+	    display->cdclk.hw.cdclk, display->cdclk.hw.vco, (unsigned)display->cdclk.hw.voltage_level);
+	return 0;
 }

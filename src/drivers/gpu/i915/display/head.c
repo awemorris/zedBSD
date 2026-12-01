@@ -910,8 +910,19 @@ i915_head_light_once(
 	head->cfg.fb_pitch = head->buf[0].pitch;
 	head->cfg.fb_surf = (uint32_t)head->buf[0].surf;
 
-	/* The plan of the head's screen: nothing is written if it refuses (CDCLK, bandwidth, DBUF). */
+	/* The plan of the head's screen: raises CDCLK if needed, otherwise nothing is written if it refuses. */
 	prepare_error = drv_i915_xd_picture_prepare(&display->xd.pictures, I915_XD_PICTURE_HEAD, &head->cfg, &head->k.ops);
+	if (prepare_error != 0) {
+		drv_i915_xd_picture_status(&display->xd.pictures, I915_XD_PICTURE_HEAD, &status);
+		if (status.cdclk_change_needed &&
+		    status.cdclk_required_khz > (int)head->cfg.cdclk.cdclk_khz &&
+		    drv_i915_display_cdclk_raise(display, &status) == 0) {
+			head->cfg.cdclk.cdclk_khz = display->cdclk.hw.cdclk;
+			head->cfg.cdclk.vco_khz = display->cdclk.hw.vco;
+			head->cfg.cdclk.voltage = display->cdclk.hw.voltage_level;
+			prepare_error = drv_i915_xd_picture_prepare(&display->xd.pictures, I915_XD_PICTURE_HEAD, &head->cfg, &head->k.ops);
+		}
+	}
 	if (prepare_error != 0) {
 		kern_logf("i915: display head: the configuration beside the resident output was refused (%d): nothing was written\n", prepare_error);
 		i915_head_buffers_release(display, 1);
@@ -927,7 +938,9 @@ i915_head_light_once(
 		return ENXIO;
 	}
 
-	/* Lights the head's screen. */
+	/* Enables SCDC for >340 MHz HDMI, then lights the head's screen. */
+	if (head->output.kind == I915_OUTPUT_KIND_HDMI && head->output.mode.clock_khz > 340000)
+		drv_i915_hpd_scdc_write(display, head->connector, 1);
 	*enable_rc = drv_i915_xd_picture_light(&display->xd.pictures, I915_XD_PICTURE_HEAD);
 	if (*enable_rc == I915_XD_PICTURE_OK) {
 		head->up = 1;

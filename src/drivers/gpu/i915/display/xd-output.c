@@ -724,10 +724,10 @@ drv_i915_xd_output_start(
 	unsigned late;
 	int ran;
 
-	/* The transcoder's function with its enable: DVI for an HDMI port, single stream DisplayPort otherwise. */
+	/* The transcoder's function with its enable: HDMI (with scrambling above 340 MHz) or DVI, or single stream DisplayPort. */
 	mode = I915_XD_FUNC_DP_SST;
 	if (out->kind == I915_XD_SCREEN_HDMI)
-		mode = I915_XD_FUNC_DVI;
+		mode = out->rate_khz > 340000U ? I915_XD_FUNC_HDMI : I915_XD_FUNC_DVI;
 	i915_xd_output_func(out, mode, &func);
 	if (env->platform->display_ver < 12U) {
 		drv_i915_xd_pipe_func_enable_11(env->io, out->trans, out->pipe, &func);
@@ -1709,6 +1709,10 @@ i915_xd_output_func(
 	func->hsync_high = out->hsync_high;
 	func->lanes = out->lanes;
 	func->sync_master = I915_XD_NO_TRANSCODER;
+	if (out->kind == I915_XD_SCREEN_HDMI && out->rate_khz > 340000U) {
+		func->scrambling = 1;
+		func->high_tmds = 1;
+	}
 }
 
 /*

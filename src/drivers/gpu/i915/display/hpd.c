@@ -1284,6 +1284,48 @@ i915_hpd_topology_update(
 		drv_i915_display_changed(world->display->device);
 }
 
+void
+drv_i915_hpd_scdc_write(
+	struct i915_display *display,
+	unsigned idx,
+	int enable)
+{
+	struct i915_hpd_world *world;
+	const struct i915_xd_hpd_connector *connector;
+	struct i915_xd_gmbus_message msg;
+	struct i915_xd_gmbus_request req;
+	struct i915_xd_gmbus_result res;
+	uint8_t buf[2];
+
+	world = display->hpd_world;
+	if (world == NULL || idx >= world->xh.count)
+		return;
+
+	mutex_lock(&world->probe_lock);
+	connector = &world->xh.connector[idx];
+	if (connector->kind == I915_XD_HPD_HDMI && connector->ddc_pin != 0U) {
+		buf[0] = 0x20U;
+		buf[1] = enable ? 0x03U : 0x00U;
+		kern_memset(&msg, 0, sizeof(msg));
+		msg.address = 0x54U;
+		msg.read = 0;
+		msg.data = buf;
+		msg.length = 2U;
+
+		kern_memset(&req, 0, sizeof(req));
+		req.pin = connector->ddc_pin;
+		req.messages = &msg;
+		req.count = 1U;
+		req.interrupts = 0;
+		req.display9 = 0;
+
+		drv_i915_xd_gmbus_transfer(&world->xh.gmbus, &display->xd.io, &req, &res);
+		kern_logf("i915: HDMI SCDC: connector %u pin %u TMDS_Config=0x%02x outcome=%u\n",
+		    idx, (unsigned)connector->ddc_pin, (unsigned)buf[1], res.outcome);
+	}
+	mutex_unlock(&world->probe_lock);
+}
+
 /* Arms a delayed work for a new delay, replacing an arming not yet run. */
 static void
 i915_hpd_requeue(

@@ -79,8 +79,9 @@
 #define I915_OUTPUT_HDMI_WAIT_MS	6000U
 #define I915_OUTPUT_HDMI_RETRY_MS	250U
 
-/* The highest TMDS clock this path drives: HDMI 1.4 without scrambling (kHz). */
+/* The highest TMDS clock without scrambling (HDMI 1.4) and with SCDC scrambling (HDMI 2.0, kHz). */
 #define I915_OUTPUT_MAX_CLOCK_KHZ	340000
+#define I915_OUTPUT_HDMI2_MAX_CLOCK_KHZ	600000
 
 /* The EDID block size, the first detailed descriptor and the descriptor size. */
 #define I915_OUTPUT_EDID_BLOCK		128U
@@ -896,6 +897,59 @@ drv_i915_output_pick_mode(
  * CEA 4) when no explicit display.mode= was given and the preferred mode's
  * clock exceeds 340 MHz (HDMI 1.4 without scrambling).
  */
+void
+drv_i915_output_hdmi_limits(
+	const uint8_t *edid,
+	unsigned edid_size,
+	uint32_t *max_khz,
+	int *scdc)
+{
+	unsigned blocks;
+	unsigned block;
+
+	*max_khz = I915_OUTPUT_MAX_CLOCK_KHZ;
+	*scdc = 0;
+	if (edid == NULL || edid_size < 2U * I915_OUTPUT_EDID_BLOCK)
+		return;
+
+	blocks = edid_size / I915_OUTPUT_EDID_BLOCK;
+	for (block = 1U; block < blocks; block++) {
+		unsigned off = block * I915_OUTPUT_EDID_BLOCK;
+		unsigned dtd_start;
+		unsigned at;
+
+		if (edid[off] != I915_OUTPUT_EDID_CEA_TAG)
+			continue;
+		dtd_start = edid[off + 2U];
+		if (dtd_start < 4U || dtd_start > I915_OUTPUT_EDID_BLOCK)
+			continue;
+		for (at = 4U; at < dtd_start;) {
+			uint8_t hdr = edid[off + at];
+			unsigned tag = (hdr >> 5) & 0x07U;
+			unsigned len = hdr & 0x1fU;
+
+			if (at + 1U + len > dtd_start)
+				break;
+			if (tag == 3U && len >= 7U &&
+			    edid[off + at + 1U] == 0xd8U &&
+			    edid[off + at + 2U] == 0x5dU &&
+			    edid[off + at + 3U] == 0xc4U) {
+				uint32_t rate_khz = (uint32_t)edid[off + at + 5U] * 5000U;
+				uint8_t flags = edid[off + at + 6U];
+
+				if ((flags & 0x80U) != 0U && rate_khz > I915_OUTPUT_MAX_CLOCK_KHZ) {
+					*scdc = 1;
+					*max_khz = rate_khz > I915_OUTPUT_HDMI2_MAX_CLOCK_KHZ
+					    ? I915_OUTPUT_HDMI2_MAX_CLOCK_KHZ
+					    : rate_khz;
+					return;
+				}
+			}
+			at += 1U + len;
+		}
+	}
+}
+
 int
 drv_i915_output_pick_hdmi_mode(
 	uint32_t want_width,
@@ -906,20 +960,23 @@ drv_i915_output_pick_hdmi_mode(
 	struct i915_display_mode *mode,
 	const char **source)
 {
+	uint32_t max_khz;
+	int scdc;
 	int error;
 
+	drv_i915_output_hdmi_limits(edid, edid_size, &max_khz, &scdc);
 	error = drv_i915_output_pick_mode(want_width, want_height, want_refresh_hz, edid, edid_size, mode, source);
-	if (error != 0 || want_width != 0U || mode->clock_khz <= I915_OUTPUT_MAX_CLOCK_KHZ)
+	if (error != 0 || want_width != 0U || (uint32_t)mode->clock_khz <= max_khz)
 		return error;
 
-	if (i915_output_edid_find(edid, edid_size, 0U, 0U, 0U, I915_OUTPUT_MAX_CLOCK_KHZ, mode) == 0) {
-		*source = "EDID (<=340 MHz)";
+	if (i915_output_edid_find(edid, edid_size, 0U, 0U, 0U, (int)max_khz, mode) == 0) {
+		*source = scdc ? "EDID (SCDC)" : "EDID (<=340 MHz)";
 		i915_output_edid_size(edid, edid_size, mode);
 		return 0;
 	}
 
 	error = drv_i915_output_pick_mode(1920U, 1080U, 60U, edid, edid_size, mode, source);
-	if (error == 0 && mode->clock_khz <= I915_OUTPUT_MAX_CLOCK_KHZ)
+	if (error == 0 && (uint32_t)mode->clock_khz <= max_khz)
 		return 0;
 
 	*mode = i915_output_cea_modes[I915_OUTPUT_CEA4_INDEX];
@@ -1157,10 +1214,17 @@ i915_output_hdmi_mode(
 		return error;
 	}
 
-	/* Refuses a clock that needs scrambling, which this path does not program. */
-	if (mode.clock_khz > I915_OUTPUT_MAX_CLOCK_KHZ) {
-		*reason = "the mode's clock is above 340 MHz";
-		return EINVAL;
+	/* Refuses a clock above the sink's TMDS limit (340 MHz without SCDC, up to 600 MHz with SCDC). */
+	{
+		uint32_t max_khz;
+		int scdc;
+
+		drv_i915_output_hdmi_limits(edid, edid_size, &max_khz, &scdc);
+		if (mode.clock_khz <= 0 || (uint32_t)mode.clock_khz > max_khz) {
+			*reason = scdc ? "the mode's clock is above the sink's SCDC TMDS limit"
+				       : "the mode's clock is above 340 MHz";
+			return EINVAL;
+		}
 	}
 
 	/* The display's reference clock, or the platform's when the CDCLK state has none. */

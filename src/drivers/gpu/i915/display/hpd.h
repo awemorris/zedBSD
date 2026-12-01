@@ -71,5 +71,6 @@ unsigned drv_i915_hpd_output_count(struct i915_display *display);
 void drv_i915_hpd_output_take(struct i915_display *display, unsigned idx);
 const uint8_t *drv_i915_hpd_edid_bytes(struct i915_display *display, unsigned idx, unsigned *size);
 int drv_i915_hpd_edid_copy(struct i915_display *display, unsigned idx, uint8_t *buffer, unsigned capacity, unsigned *length, unsigned *total);
+void drv_i915_hpd_scdc_write(struct i915_display *display, unsigned idx, int enable);
 
 #endif /* DRIVERS_GPU_I915_DISPLAY_HPD_H */
