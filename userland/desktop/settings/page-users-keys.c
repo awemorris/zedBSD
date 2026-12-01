@@ -477,9 +477,9 @@ keys_card_draw(
 	height = 64 + 36 + (int)count * KEYS_KEY_ROW + 56;
 	if (!available)
 		height = 64 + 50;
-	y = se_card_begin(app, canvas, x, top, width, height, "Security keys", "Sign in and unlock with a FIDO2 security key, plugged in or held to the reader.");
+	y = se_card_begin(app, canvas, x, top, width, height, kl_tr("Security keys"), kl_tr("Sign in and unlock with a FIDO2 security key, plugged in or held to the reader."));
 	if (!available) {
-		(void)kl_text_draw_fit(app->text, canvas, x + 20, y + 24, "This desktop cannot use security keys here.", KEYS_TEXT_ROW, 0, width - 40, SE_COLOR_TEXT_SECONDARY);
+		(void)kl_text_draw_fit(app->text, canvas, x + 20, y + 24, kl_tr("This desktop cannot use security keys here."), KEYS_TEXT_ROW, 0, width - 40, SE_COLOR_TEXT_SECONDARY);
 		return top + height;
 	}
 
@@ -495,32 +495,32 @@ keys_card_draw(
 	/* Each key: its name, and Remove at the right. */
 	right = x + width - 20;
 	enabled = !app->keys.asked && !app->keys.info_asked && !app->dialog.open;
-	button = se_button_width(app, "Remove");
+	button = se_button_width(app, kl_tr("Remove"));
 	for (index = 0U; index < count; index++) {
 		(void)kl_text_draw_fit(app->text, canvas, x + 20, kl_text_center(KEYS_TEXT_ROW, y + 4, 36), keys[index].label, KEYS_TEXT_ROW, 0, width - 60 - button, SE_COLOR_TEXT);
-		(void)se_button_draw(app, canvas, right - button, y + 6, "Remove", 0, enabled, KEYS_REMOVE_FIRST + (int)index);
+		(void)se_button_draw(app, canvas, right - button, y + 6, kl_tr("Remove"), 0, enabled, KEYS_REMOVE_FIRST + (int)index);
 		y += KEYS_KEY_ROW;
 	}
 
 	/* Add Key at the right, while there is room for one more (the session manager keeps KL_SYSTEM_KEYS_MAX). */
-	button = se_button_width(app, "Add Key");
+	button = se_button_width(app, kl_tr("Add Key"));
 	right -= button;
-	(void)se_button_draw(app, canvas, right, y + 8, "Add Key", 1, enabled && count < KL_SYSTEM_KEYS_MAX, KEYS_ADD);
+	(void)se_button_draw(app, canvas, right, y + 8, kl_tr("Add Key"), 1, enabled && count < KL_SYSTEM_KEYS_MAX, KEYS_ADD);
 
 	/* Change PIN and Reset Key left of it, with the keys' own operations (Linux and FreeBSD say they are not here). */
 	ops = keys_ops(app);
 	if (!ops) {
-		(void)kl_text_draw_fit(app->text, canvas, x + 20, y + 28, "A key's PIN and its reset are not available on this system.", KEYS_TEXT_SUB, 0, right - x - 40, SE_COLOR_TEXT_SECONDARY);
+		(void)kl_text_draw_fit(app->text, canvas, x + 20, y + 28, kl_tr("A key's PIN and its reset are not available on this system."), KEYS_TEXT_SUB, 0, right - x - 40, SE_COLOR_TEXT_SECONDARY);
 		return top + height;
 	}
 
 	/* Change PIN. */
-	button = se_button_width(app, "Change PIN");
+	button = se_button_width(app, kl_tr("Change PIN"));
 	right -= 8 + button;
-	(void)se_button_draw(app, canvas, right, y + 8, "Change PIN", 0, enabled, KEYS_CHANGE_PIN);
-	button = se_button_width(app, "Reset Key");
+	(void)se_button_draw(app, canvas, right, y + 8, kl_tr("Change PIN"), 0, enabled, KEYS_CHANGE_PIN);
+	button = se_button_width(app, kl_tr("Reset Key"));
 	right -= 8 + button;
-	(void)se_button_draw(app, canvas, right, y + 8, "Reset Key", 0, enabled, KEYS_RESET);
+	(void)se_button_draw(app, canvas, right, y + 8, kl_tr("Reset Key"), 0, enabled, KEYS_RESET);
 
 	/* The edge below the card. */
 	return top + height;
@@ -1472,7 +1472,7 @@ keys_options_draw(
 	enabled = count != 0U && !app->keys.asked && !app->dialog.open;
 	now = keys_option_now(app);
 	height = 64 + KEYS_OPTIONS * KEYS_KEY_ROW + 16;
-	y = se_card_begin(app, canvas, x, top, width, height, "Sign in with a security key", "The login screen always asks for a touch.");
+	y = se_card_begin(app, canvas, x, top, width, height, kl_tr("Sign in with a security key"), kl_tr("The login screen always asks for a touch."));
 
 	/* Each choice: its mark, its name; a press chooses it. */
 	for (index = 0; index < KEYS_OPTIONS; index++) {

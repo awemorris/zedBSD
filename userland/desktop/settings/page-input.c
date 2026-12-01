@@ -189,18 +189,18 @@ se_keyboard_draw(
 
 		card = y + INPUT_GAP;
 		height = se_card_height(0, 1) + 2 * 56;
-		y = se_card_begin(app, canvas, x, card, width, height, "Modifier Keys", NULL);
+		y = se_card_begin(app, canvas, x, card, width, height, kl_tr("Modifier Keys"), NULL);
 		kl_text_metrics(app->text, INPUT_TEXT_TITLE, &line);
 		enabled = app->look.writable != 0;
 
-		(void)kl_text_draw_fit(app->text, canvas, x + INPUT_PAD + 2, y + 10 + line.ascent, "Ctrl Caps Swapping", INPUT_TEXT_TITLE, 1, width / 2, SE_COLOR_TEXT);
-		(void)kl_text_draw_fit(app->text, canvas, x + INPUT_PAD + 2, y + 32 + line.ascent, "Swap Left Ctrl and Caps Lock", INPUT_TEXT_SMALL, 0, width - 120, SE_COLOR_TEXT_SECONDARY);
+		(void)kl_text_draw_fit(app->text, canvas, x + INPUT_PAD + 2, y + 10 + line.ascent, kl_tr("Ctrl Caps Swapping"), INPUT_TEXT_TITLE, 1, width / 2, SE_COLOR_TEXT);
+		(void)kl_text_draw_fit(app->text, canvas, x + INPUT_PAD + 2, y + 32 + line.ascent, kl_tr("Swap Left Ctrl and Caps Lock"), INPUT_TEXT_SMALL, 0, width - 120, SE_COLOR_TEXT_SECONDARY);
 		se_toggle_draw(app, canvas, x + width - INPUT_PAD - 44, y + 16, app->look.swap_ctrl_caps, enabled, INPUT_SWAP_CTRL_CAPS);
 		y += 56;
 
 		kl_canvas_line(canvas, (float)(x + INPUT_PAD), (float)y - 0.5f, (float)(x + width - INPUT_PAD), (float)y - 0.5f, 1.0f, SE_COLOR_SEPARATOR);
-		(void)kl_text_draw_fit(app->text, canvas, x + INPUT_PAD + 2, y + 10 + line.ascent, "Alt Super Swapping", INPUT_TEXT_TITLE, 1, width / 2, SE_COLOR_TEXT);
-		(void)kl_text_draw_fit(app->text, canvas, x + INPUT_PAD + 2, y + 32 + line.ascent, "Swap Alt and Super", INPUT_TEXT_SMALL, 0, width - 120, SE_COLOR_TEXT_SECONDARY);
+		(void)kl_text_draw_fit(app->text, canvas, x + INPUT_PAD + 2, y + 10 + line.ascent, kl_tr("Alt Super Swapping"), INPUT_TEXT_TITLE, 1, width / 2, SE_COLOR_TEXT);
+		(void)kl_text_draw_fit(app->text, canvas, x + INPUT_PAD + 2, y + 32 + line.ascent, kl_tr("Swap Alt and Super"), INPUT_TEXT_SMALL, 0, width - 120, SE_COLOR_TEXT_SECONDARY);
 		se_toggle_draw(app, canvas, x + width - INPUT_PAD - 44, y + 16, app->look.swap_alt_super, enabled, INPUT_SWAP_ALT_SUPER);
 	}
 

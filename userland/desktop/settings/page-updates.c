@@ -54,7 +54,7 @@ updates_ensure_loaded(struct se_app *app)
 	u->loaded = 1;
 	u->state = SE_UPDATES_IDLE;
 	updates_read_version(u);
-	snprintf(u->status, sizeof(u->status), "%s", "Not checked yet.");
+	snprintf(u->status, sizeof(u->status), "%s", kl_tr("Not checked yet."));
 }
 
 static void
@@ -75,7 +75,7 @@ updates_start_action(struct se_app *app, const char *action, unsigned kind)
 	err = kl_process_start_admin(app->kl_app, app->system, &opts, &u->proc);
 	if (err != 0) {
 		u->state = SE_UPDATES_ERROR;
-		snprintf(u->status, sizeof(u->status), "Could not start update action.");
+		snprintf(u->status, sizeof(u->status), "%s", kl_tr("Could not start update action."));
 		snprintf(u->error_line, sizeof(u->error_line), "%s", strerror(err));
 		app->dirty = 1;
 		return;
@@ -87,10 +87,10 @@ updates_start_action(struct se_app *app, const char *action, unsigned kind)
 	u->reboot_required = 0;
 	if (kind == 1U) {
 		u->state = SE_UPDATES_CHECKING;
-		snprintf(u->status, sizeof(u->status), "%s", "Checking for updates...");
+		snprintf(u->status, sizeof(u->status), "%s", kl_tr("Checking for updates..."));
 	} else {
 		u->state = SE_UPDATES_UPGRADING;
-		snprintf(u->status, sizeof(u->status), "%s", "Starting update...");
+		snprintf(u->status, sizeof(u->status), "%s", kl_tr("Starting update..."));
 	}
 	app->dirty = 1;
 }
@@ -177,17 +177,17 @@ se_updates_process_event(
 		if (exit_kind != KL_PROCESS_EXITED || exit_code != 0) {
 			u->state = SE_UPDATES_ERROR;
 			if (exit_kind != KL_PROCESS_EXITED)
-				snprintf(u->status, sizeof(u->status), "%s", "Update action was cancelled or failed.");
+				snprintf(u->status, sizeof(u->status), "%s", kl_tr("Update action was cancelled or failed."));
 			else
-				snprintf(u->status, sizeof(u->status), "Update action failed (exit %d).", exit_code);
+				snprintf(u->status, sizeof(u->status), "%s (%d)", kl_tr("Update action failed."), exit_code);
 		} else if (u->proc_kind == 1U && u->state == SE_UPDATES_CHECKING) {
 			u->state = SE_UPDATES_UP_TO_DATE;
-			snprintf(u->status, sizeof(u->status), "%s", "System is up to date.");
+			snprintf(u->status, sizeof(u->status), "%s", kl_tr("System is up to date."));
 		} else if (u->proc_kind == 2U && u->state == SE_UPDATES_UPGRADING) {
 			u->state = SE_UPDATES_DONE;
 			u->reboot_required = 1;
 			updates_read_version(u);
-			snprintf(u->status, sizeof(u->status), "%s", "Update installed. Restart to finish.");
+			snprintf(u->status, sizeof(u->status), "%s", kl_tr("Update installed. Restart to finish."));
 		}
 		kl_process_close(u->proc);
 		u->proc = NULL;

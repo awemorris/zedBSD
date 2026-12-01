@@ -87,9 +87,9 @@ se_keys_soft_draw(
 	height = 64 + 36 + 56;
 	if (!available)
 		height = 64 + 50;
-	y = se_card_begin(app, canvas, x, top, width, height, "Software Security Key", "A PIN of four to six digits that signs in and unlocks on this computer's screen.");
+	y = se_card_begin(app, canvas, x, top, width, height, kl_tr("Software Security Key"), kl_tr("A PIN of four to six digits that signs in and unlocks on this computer's screen."));
 	if (!available) {
-		(void)kl_text_draw_fit(app->text, canvas, x + 20, y + 24, "This desktop cannot set a PIN here.", SOFT_TEXT_ROW, 0, width - 40, SE_COLOR_TEXT_SECONDARY);
+		(void)kl_text_draw_fit(app->text, canvas, x + 20, y + 24, kl_tr("This desktop cannot set a PIN here."), SOFT_TEXT_ROW, 0, width - 40, SE_COLOR_TEXT_SECONDARY);
 		return top + height;
 	}
 

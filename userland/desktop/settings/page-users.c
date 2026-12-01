@@ -76,10 +76,10 @@ se_users_draw(
 
 	/* The account card: the name, the full name and the home. */
 	height = se_card_height(3, 1);
-	y = se_card_begin(app, canvas, x, top, width, height, "Your account", NULL);
-	y = se_row_value(app, canvas, x, y, width, "User name", users->name, 0);
-	y = se_row_value(app, canvas, x, y, width, "Full name", users->full_name, 0);
-	(void)se_row_value(app, canvas, x, y, width, "Home", users->home, 1);
+	y = se_card_begin(app, canvas, x, top, width, height, kl_tr("Your account"), NULL);
+	y = se_row_value(app, canvas, x, y, width, kl_tr("User name"), users->name, 0);
+	y = se_row_value(app, canvas, x, y, width, kl_tr("Full name"), users->full_name, 0);
+	(void)se_row_value(app, canvas, x, y, width, kl_tr("Home"), users->home, 1);
 	top += height + USERS_GAP;
 
 	/* The list of the computer's users, and the administration's card for an administrator (ws089-p026). */
@@ -185,10 +185,10 @@ users_keys_draw(
 
 	/* The card: what the page has, and its button at the right. */
 	height = 64 + 56;
-	y = se_card_begin(app, canvas, x, top, width, height, "PIN and security keys", "Sign in and unlock with a PIN or a FIDO2 security key.");
-	(void)kl_text_draw_fit(app->text, canvas, x + 20, y + 26, "They are set on the Security Keys page.", USERS_TEXT_SUB, 0, width - 200, SE_COLOR_TEXT_SECONDARY);
-	button = se_button_width(app, "Security Keys");
-	(void)se_button_draw(app, canvas, x + width - 20 - button, y + 8, "Security Keys", 0, 1, USERS_KEYS);
+	y = se_card_begin(app, canvas, x, top, width, height, kl_tr("PIN and security keys"), kl_tr("Sign in and unlock with a PIN or a FIDO2 security key."));
+	(void)kl_text_draw_fit(app->text, canvas, x + 20, y + 26, kl_tr("They are set on the Security Keys page."), USERS_TEXT_SUB, 0, width - 200, SE_COLOR_TEXT_SECONDARY);
+	button = se_button_width(app, kl_tr("Security Keys"));
+	(void)se_button_draw(app, canvas, x + width - 20 - button, y + 8, kl_tr("Security Keys"), 0, 1, USERS_KEYS);
 
 	/* The edge below the card. */
 	return top + height;
@@ -356,9 +356,9 @@ users_list_draw(
 
 	/* The card. */
 	height = se_card_height(rows, 1);
-	y = se_card_begin(app, canvas, x, top, width, height, "Users on this computer", NULL);
+	y = se_card_begin(app, canvas, x, top, width, height, kl_tr("Users on this computer"), NULL);
 	if (users->row_count == 0) {
-		(void)se_row_value(app, canvas, x, y, width, "None", "No other accounts to show.", 1);
+		(void)se_row_value(app, canvas, x, y, width, kl_tr("None"), kl_tr("No other accounts to show."), 1);
 		return top + height;
 	}
 

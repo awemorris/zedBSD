@@ -75,36 +75,36 @@ se_remote_desktop_draw(
 
 	/* Service card: toggle switch + status, port, connect address. */
 	height = se_card_height(3, 1) + 56 + 18;
-	y = se_card_begin(app, canvas, x, top, width, height, "Remote Desktop", "Other computers may connect to this desktop with RDP.");
+	y = se_card_begin(app, canvas, x, top, width, height, kl_tr("Remote Desktop"), kl_tr("Other computers may connect to this desktop with RDP."));
 
 	kl_text_metrics(app->text, RDP_TEXT_TITLE, &line);
-	(void)kl_text_draw_fit(app->text, canvas, x + RDP_PAD + 2, y + 10 + line.ascent, "Remote Desktop (RDP)", RDP_TEXT_TITLE, 1, width / 2, SE_COLOR_TEXT);
-	note = "Turned on, it also starts with the computer.";
+	(void)kl_text_draw_fit(app->text, canvas, x + RDP_PAD + 2, y + 10 + line.ascent, kl_tr("Remote Desktop (RDP)"), RDP_TEXT_TITLE, 1, width / 2, SE_COLOR_TEXT);
+	note = kl_tr("Turned on, it also starts with the computer.");
 	if (!capable)
-		note = "Remote Desktop is set by this desktop's own tools.";
+		note = kl_tr("Remote Desktop is set by this desktop's own tools.");
 	else if (!state->available)
-		note = "The RDP server is not installed on this computer.";
+		note = kl_tr("The RDP server is not installed on this computer.");
 	else if (!state->allowed)
-		note = "Only an administrator (a member of wheel) can change this.";
+		note = kl_tr("Only an administrator (a member of wheel) can change this.");
 	(void)kl_text_draw_fit(app->text, canvas, x + RDP_PAD + 2, y + 32 + line.ascent, note, RDP_TEXT_SMALL, 0, width - 120, SE_COLOR_TEXT_SECONDARY);
 	enabled = capable && state->available && state->allowed && rdp->request == 0U;
 	se_toggle_draw(app, canvas, x + width - RDP_PAD - 44, y + 16, state->enabled, enabled, RDP_SWITCH);
 	y += 56;
 
-	status = "Stopped";
+	status = kl_tr("Stopped");
 	if (state->running)
-		status = "Running";
+		status = kl_tr("Running");
 	if (!state->available)
-		status = "Not installed";
+		status = kl_tr("Not installed");
 	if (rdp->request != 0U)
-		status = "Changing...";
+		status = kl_tr("Changing...");
 	(void)snprintf(port, sizeof(port), "%u", state->port);
 	if (state->port == 0U)
 		(void)snprintf(port, sizeof(port), "%s", "-");
 	rdp_connect_address(app, state->port != 0U ? state->port : 3389U, address, sizeof(address));
-	y = se_row_value(app, canvas, x, y, width, "Status", status, 0);
-	y = se_row_value(app, canvas, x, y, width, "Port", port, 0);
-	(void)se_row_value(app, canvas, x, y, width, "Connect to", address, 1);
+	y = se_row_value(app, canvas, x, y, width, kl_tr("Status"), status, 0);
+	y = se_row_value(app, canvas, x, y, width, kl_tr("Port"), port, 0);
+	(void)se_row_value(app, canvas, x, y, width, kl_tr("Connect to"), address, 1);
 
 	y = top + height;
 	if (rdp->message[0] != '\0') {
@@ -118,17 +118,17 @@ se_remote_desktop_draw(
 	/* User registration card: current user, NTLM status, password field, register button. */
 	top = y + RDP_GAP;
 	height = se_card_height(2, 1) + 56 + 18;
-	y = se_card_begin(app, canvas, x, top, width, height, "RDP User Account", "Register your account password for NTLM / CredSSP login.");
+	y = se_card_begin(app, canvas, x, top, width, height, kl_tr("RDP User Account"), kl_tr("Register your account password for NTLM / CredSSP login."));
 
-	user_name = "Current user";
+	user_name = kl_tr("Current user");
 	if (app->users.name[0] != '\0')
 		user_name = app->users.name;
-	reg_status = state->user_registered ? "Registered" : "Not registered";
-	y = se_row_value(app, canvas, x, y, width, "Account", user_name, 0);
-	y = se_row_value(app, canvas, x, y, width, "NTLM status", reg_status, 0);
+	reg_status = state->user_registered ? kl_tr("Registered") : kl_tr("Not registered");
+	y = se_row_value(app, canvas, x, y, width, kl_tr("Account"), user_name, 0);
+	y = se_row_value(app, canvas, x, y, width, kl_tr("NTLM status"), reg_status, 0);
 
-	(void)kl_text_draw_fit(app->text, canvas, x + RDP_PAD + 2, kl_text_center(RDP_TEXT_TITLE, y + 10, 36), "Password", RDP_TEXT_TITLE, 0, RDP_FIELD_X - 24, SE_COLOR_TEXT);
-	btn_label = state->user_registered ? "Update" : "Register";
+	(void)kl_text_draw_fit(app->text, canvas, x + RDP_PAD + 2, kl_text_center(RDP_TEXT_TITLE, y + 10, 36), kl_tr("Password"), RDP_TEXT_TITLE, 0, RDP_FIELD_X - 24, SE_COLOR_TEXT);
+	btn_label = state->user_registered ? kl_tr("Update") : kl_tr("Register");
 	btn_w = se_button_width(app, btn_label);
 	box.x = x + RDP_FIELD_X;
 	box.y = y + 10;
@@ -137,7 +137,7 @@ se_remote_desktop_draw(
 		box.width = 120;
 	box.height = 36;
 	se_ui_hit(app, &box, SE_HIT_CONTROL, RDP_PASSWORD_FIELD);
-	(void)se_field_draw(app, canvas, &rdp->password, &box, "Account password", SE_FIELD_SECRET, rdp->focused);
+	(void)se_field_draw(app, canvas, &rdp->password, &box, kl_tr("Account password"), SE_FIELD_SECRET, rdp->focused);
 
 	enabled = capable && rdp->user_request == 0U;
 	(void)se_button_draw(app, canvas, x + width - RDP_PAD - btn_w, y + 10, btn_label, 1, enabled, RDP_REGISTER_BUTTON);

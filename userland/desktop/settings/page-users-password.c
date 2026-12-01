@@ -115,19 +115,19 @@ se_password_draw(
 	/* The password card: what it does, and Change Password at the right. */
 	available = password_available(app);
 	height = 64 + 56;
-	y = se_card_begin(app, canvas, x, top, width, height, "Password", "Change the password you log in with.");
+	y = se_card_begin(app, canvas, x, top, width, height, kl_tr("Password"), kl_tr("Change the password you log in with."));
 	if (!available) {
-		(void)kl_text_draw_fit(app->text, canvas, x + 20, y + 26, "This desktop cannot change the password here.", PASSWORD_TEXT_SUB, 0, width - 40, SE_COLOR_TEXT_SECONDARY);
+		(void)kl_text_draw_fit(app->text, canvas, x + 20, y + 26, kl_tr("This desktop cannot change the password here."), PASSWORD_TEXT_SUB, 0, width - 40, SE_COLOR_TEXT_SECONDARY);
 		return top + height;
 	}
 
 	/* The line and the button (grey while a change is asked or a popup is open). */
-	(void)kl_text_draw_fit(app->text, canvas, x + 20, y + 26, "The console, su, sudo and SSH take it too.", PASSWORD_TEXT_SUB, 0, width - 220, SE_COLOR_TEXT_SECONDARY);
+	(void)kl_text_draw_fit(app->text, canvas, x + 20, y + 26, kl_tr("The console, su, sudo and SSH take it too."), PASSWORD_TEXT_SUB, 0, width - 220, SE_COLOR_TEXT_SECONDARY);
 	enabled = 1;
 	if (app->password.asked || app->dialog.open)
 		enabled = 0;
-	button = se_button_width(app, "Change Password");
-	(void)se_button_draw(app, canvas, x + width - 20 - button, y + 8, "Change Password", 1, enabled, PASSWORD_CHANGE);
+	button = se_button_width(app, kl_tr("Change Password"));
+	(void)se_button_draw(app, canvas, x + width - 20 - button, y + 8, kl_tr("Change Password"), 1, enabled, PASSWORD_CHANGE);
 	top += height;
 
 	/* The sign-in methods under it, where the desktop has them. */
@@ -317,7 +317,7 @@ password_methods_draw(
 	/* The card. */
 	on = password_methods_on(app);
 	height = 64 + PASSWORD_METHODS * PASSWORD_METHOD_ROW + 20;
-	y = se_card_begin(app, canvas, x, top, width, height, "Sign-in Methods", "What the login and locked screens take. The console, su, sudo and SSH always take your password.");
+	y = se_card_begin(app, canvas, x, top, width, height, kl_tr("Sign-in Methods"), kl_tr("What the login and locked screens take. The console, su, sudo and SSH always take your password."));
 	y += 12;
 
 	/* Each method: its name, what is missing, and its switch at the right. */

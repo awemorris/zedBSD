@@ -157,7 +157,7 @@ se_users_admin_draw(
 		height += 34 + admin_rows(users->admin_mode) * ADMIN_ROW + ADMIN_BUTTONS;
 
 	/* The card and the buttons that start a change. */
-	y = se_card_begin(app, canvas, x, top, width, height, "Manage users", "Choose a user in the list. Each change asks for your password.");
+	y = se_card_begin(app, canvas, x, top, width, height, kl_tr("Manage users"), kl_tr("Choose a user in the list. Each change asks for your password."));
 	y = admin_buttons_draw(app, canvas, x, y, width, 1);
 
 	/* The form of the change being made: its title, its fields, its switch, Cancel and its button. */

@@ -1,5 +1,5 @@
 # Settings' texts in Japanese (domain settings, WS158 p004). mk/tools/tr.py update keeps the translations.
-# userland/desktop/locale/settings.keys:3, userland/desktop/settings/ui.c:580
+# userland/desktop/locale/settings.keys:3, userland/desktop/settings/ui.c:586
 msg	Settings	設定
 # userland/desktop/locale/settings.keys:4
 msg	Change how {1} looks and works.	{1} の見た目と動きを変えます。
@@ -103,188 +103,242 @@ msg	The keys type as they are; no input method.	キーをそのまま入力し�
 msg	Choose the size of text	文字の大きさを選ぶ
 # userland/desktop/locale/settings.keys:57
 msg	Pick the scale that is comfortable to read. It applies at once; Settings > Display changes it later.	読みやすい拡大率を選びます。すぐに反映され、あとで 設定 > ディスプレイ から変えられます。
-# userland/desktop/locale/settings.keys:56
-msg	Connect to a network	ネットワークに接続
-# userland/desktop/locale/settings.keys:57
-msg	Join Wi-Fi now, or later in Settings.	今 Wi-Fi に接続するか、あとで設定から接続します。
 # userland/desktop/locale/settings.keys:58
-msg	Your network	ネットワーク
+msg	Connect to a network	ネットワークに接続
 # userland/desktop/locale/settings.keys:59
-msg	The wired connection and its address.	有線の接続とそのアドレス。
+msg	Join Wi-Fi now, or later in Settings.	今 Wi-Fi に接続するか、あとで設定から接続します。
 # userland/desktop/locale/settings.keys:60
-msg	Choose your look	見た目を選ぶ
+msg	Your network	ネットワーク
 # userland/desktop/locale/settings.keys:61
-msg	A picture for the desktop, and how clear the windows are.	デスクトップの画像と、ウインドウの透け具合。
+msg	The wired connection and its address.	有線の接続とそのアドレス。
 # userland/desktop/locale/settings.keys:62
-msg	Languages and input	言語と入力
+msg	Choose your look	見た目を選ぶ
 # userland/desktop/locale/settings.keys:63
-msg	How you type, and the language of the desktop's words.	入力のしかたと、デスクトップの言葉の言語。
+msg	A picture for the desktop, and how clear the windows are.	デスクトップの画像と、ウインドウの透け具合。
 # userland/desktop/locale/settings.keys:64
-msg	Keys to know	覚えておきたいキー
+msg	Languages and input	言語と入力
 # userland/desktop/locale/settings.keys:65
-msg	{1} is quick to use from the keyboard.	{1} はキーボードからすばやく使えます。
+msg	How you type, and the language of the desktop's words.	入力のしかたと、デスクトップの言葉の言語。
 # userland/desktop/locale/settings.keys:66
-msg	You are all set	準備ができました
+msg	Keys to know	覚えておきたいキー
 # userland/desktop/locale/settings.keys:67
-msg	Start using {1} opens Files at Today. The Welcome is in Settings > About whenever you want it again.	「{1} を使い始める」でファイルの「今日」を開きます。ようこそは、設定 > 情報 からいつでももう一度見られます。
+msg	{1} is quick to use from the keyboard.	{1} はキーボードからすばやく使えます。
 # userland/desktop/locale/settings.keys:68
-msg	Open App Home (tap the key)	App Home を開く（キーを軽く押す）
+msg	You are all set	準備ができました
 # userland/desktop/locale/settings.keys:69
-msg	Wiseview: every window at a glance	Wiseview: すべてのウインドウを一覧
+msg	Start using {1} opens Files at Today. The Welcome is in Settings > About whenever you want it again.	「{1} を使い始める」でファイルの「今日」を開きます。ようこそは、設定 > 情報 からいつでももう一度見られます。
 # userland/desktop/locale/settings.keys:70
-msg	Switch between windows	ウインドウを切り替える
+msg	Open App Home (tap the key)	App Home を開く（キーを軽く押す）
 # userland/desktop/locale/settings.keys:71
-msg	Lock the screen	画面をロック
+msg	Wiseview: every window at a glance	Wiseview: すべてのウインドウを一覧
 # userland/desktop/locale/settings.keys:72
-msg	Move between desktops	デスクトップを移る
+msg	Switch between windows	ウインドウを切り替える
 # userland/desktop/locale/settings.keys:73
-msg	Switch the input language	入力の言語を切り替える
+msg	Lock the screen	画面をロック
+# userland/desktop/locale/settings.keys:74
+msg	Move between desktops	デスクトップを移る
 # userland/desktop/locale/settings.keys:75
-msg	Blue	青
-# userland/desktop/locale/settings.keys:76
-msg	Purple	紫
+msg	Switch the input language	入力の言語を切り替える
 # userland/desktop/locale/settings.keys:77
-msg	Pink	ピンク
+msg	Blue	青
 # userland/desktop/locale/settings.keys:78
-msg	Red	赤
+msg	Purple	紫
 # userland/desktop/locale/settings.keys:79
-msg	Orange	オレンジ
+msg	Pink	ピンク
 # userland/desktop/locale/settings.keys:80
-msg	Yellow	黄
+msg	Red	赤
 # userland/desktop/locale/settings.keys:81
-msg	Green	緑
+msg	Orange	オレンジ
 # userland/desktop/locale/settings.keys:82
-msg	Graphite	グラファイト
+msg	Yellow	黄
+# userland/desktop/locale/settings.keys:83
+msg	Green	緑
 # userland/desktop/locale/settings.keys:84
-msg	Mail	メール
-# userland/desktop/locale/settings.keys:85
-msg	Calendar	カレンダー
+msg	Graphite	グラファイト
 # userland/desktop/locale/settings.keys:86
+msg	Mail	メール
+# userland/desktop/locale/settings.keys:87
+msg	Calendar	カレンダー
+# userland/desktop/locale/settings.keys:88
 msg	Phone	電話
-# userland/desktop/locale/settings.keys:87, userland/desktop/settings/page-notifications.c:96
+# userland/desktop/locale/settings.keys:89, userland/desktop/settings/page-notifications.c:96
 msg	Browser	ブラウザー
+# userland/desktop/locale/settings.keys:91, userland/desktop/settings/page-input.c:304
+msg	Output Device	出力デバイス
+# userland/desktop/locale/settings.keys:92, userland/desktop/settings/page-input.c:336
+msg	Input Device	入力デバイス
+# userland/desktop/locale/settings.keys:93, userland/desktop/settings/page-input.c:305
+msg	Sound service	サウンドサービス
+# userland/desktop/locale/settings.keys:94, userland/desktop/settings/page-input.c:307, userland/desktop/settings/page-input.c:338
+msg	Device	デバイス
+# userland/desktop/locale/settings.keys:95, userland/desktop/settings/page-input.c:307
+msg	No output devices	出力デバイスがありません
+# userland/desktop/locale/settings.keys:96, userland/desktop/settings/page-input.c:338
+msg	No input devices	入力デバイスがありません
+# userland/desktop/locale/settings.keys:97, userland/desktop/settings/page-input.c:370
+msg	Audio Format	音声フォーマット
+# userland/desktop/locale/settings.keys:98, userland/desktop/settings/page-input.c:372
+msg	Format	フォーマット
+# userland/desktop/locale/settings.keys:99, userland/desktop/settings/page-input.c:372
+msg	No audio formats	音声フォーマットがありません
 # userland/desktop/settings/page-about.c:122
 msg	Show Welcome again	ようこそをもう一度見る
-# userland/desktop/settings/page-display.c:203
-msg	Extend spreads the desktop over the displays. Mirror shows it on each.	拡張はデスクトップを複数のディスプレイに広げます。ミラーはどのディスプレイにも同じものを映します。
-# userland/desktop/settings/page-display.c:205
-msg	Displays	ディスプレイ
-# userland/desktop/settings/page-display.c:209
-msg	Extend	拡張
-# userland/desktop/settings/page-display.c:210
-msg	Mirror	ミラー
-# userland/desktop/settings/page-display.c:214
-msg	With one display both show the same.	ディスプレイが1つの時はどちらも同じです。
-# userland/desktop/settings/page-display.c:226, userland/desktop/settings/page-display.c:227, userland/desktop/settings/page-languages.c:202
-msg	Apply	適用
-# userland/desktop/settings/page-display.c:228, userland/desktop/settings/page-display.c:229, userland/desktop/settings/page-display.c:2221
-msg	Revert	元に戻す
-# userland/desktop/settings/page-display.c:473, userland/desktop/settings/page-display.c:1094
+# userland/desktop/settings/page-display.c:254
+msg	Connect Network Display	ネットワークディスプレイに接続
+# userland/desktop/settings/page-display.c:275, userland/desktop/settings/page-display.c:317
+msg	Connect	接続
+# userland/desktop/settings/page-display.c:278
+msg	Cancel	キャンセル
+# userland/desktop/settings/page-display.c:285
+msg	Network Displays	ネットワークディスプレイ
+# userland/desktop/settings/page-display.c:286
+msg	Connect to a device running mikuterm on the local network.	ローカルネットワーク上の mikuterm 端末に接続します。
+# userland/desktop/settings/page-display.c:290
+msg	No network displays found.	ネットワークディスプレイが見つかりません。
+# userland/desktop/settings/page-display.c:306
+msg	Disconnect	切断
+# userland/desktop/settings/page-display.c:311
+msg	Connecting...	接続中...
+# userland/desktop/settings/page-display.c:659, userland/desktop/settings/page-display.c:1387
 msg	The brightness could not be changed.	明るさを変えられませんでした。
-# userland/desktop/settings/page-display.c:488
+# userland/desktop/settings/page-display.c:674
 msg	At least one display stays on.	少なくとも 1 つのディスプレイはオンのままです。
-# userland/desktop/settings/page-display.c:491, userland/desktop/settings/page-display.c:518, userland/desktop/settings/page-display.c:2427
+# userland/desktop/settings/page-display.c:677, userland/desktop/settings/page-display.c:704, userland/desktop/settings/page-display.c:2751
 msg	The display is not connected.	ディスプレイが接続されていません。
-# userland/desktop/settings/page-display.c:494, userland/desktop/settings/page-display.c:521, userland/desktop/settings/page-display.c:581
+# userland/desktop/settings/page-display.c:680, userland/desktop/settings/page-display.c:707, userland/desktop/settings/page-display.c:779
 msg	The displays can be changed only in an unlocked session.	ディスプレイはロックされていないセッションでだけ変えられます。
-# userland/desktop/settings/page-display.c:497
+# userland/desktop/settings/page-display.c:683
 msg	The display could not be turned off or on.	ディスプレイをオフ・オンにできませんでした。
-# userland/desktop/settings/page-display.c:515
+# userland/desktop/settings/page-display.c:701
 msg	This display cannot be rotated that way.	このディスプレイはその向きに回転できません。
-# userland/desktop/settings/page-display.c:524
+# userland/desktop/settings/page-display.c:710
 msg	The display could not be rotated.	ディスプレイを回転できませんでした。
-# userland/desktop/settings/page-display.c:554
+# userland/desktop/settings/page-display.c:752
 msg	The time ran out: the previous resolution is back.	時間が切れたので、前の解像度に戻りました。
-# userland/desktop/settings/page-display.c:556
+# userland/desktop/settings/page-display.c:754
 msg	The resolution could not be kept.	解像度を保てませんでした。
-# userland/desktop/settings/page-display.c:575, userland/desktop/settings/page-display.c:1001
+# userland/desktop/settings/page-display.c:773, userland/desktop/settings/page-display.c:1294
 msg	The displays changed. Arrange them again.	ディスプレイが変わりました。もう一度並べてください。
-# userland/desktop/settings/page-display.c:578
+# userland/desktop/settings/page-display.c:776
 msg	The displays must touch along an edge and not overlap.	ディスプレイは辺で接し、重ならないように並べてください。
-# userland/desktop/settings/page-display.c:584, userland/desktop/settings/page-display.c:1062
+# userland/desktop/settings/page-display.c:782, userland/desktop/settings/page-display.c:1355
 msg	This desktop cannot change the displays.	このデスクトップではディスプレイを変えられません。
-# userland/desktop/settings/page-display.c:587
+# userland/desktop/settings/page-display.c:785
 msg	The displays could not be changed.	ディスプレイを変えられませんでした。
-# userland/desktop/settings/page-display.c:617
+# userland/desktop/settings/page-display.c:815
 msg	Screen	画面
-# userland/desktop/settings/page-display.c:618
+# userland/desktop/settings/page-display.c:816
 msg	Mode	モード
-# userland/desktop/settings/page-display.c:619
+# userland/desktop/settings/page-display.c:817
 msg	Graphics	グラフィックス
-# userland/desktop/settings/page-display.c:748
+# userland/desktop/settings/page-display.c:844
+msg	Extend spreads the desktop over the displays. Mirror shows it on each.	拡張はデスクトップを複数のディスプレイに広げます。ミラーはどのディスプレイにも同じものを映します。
+# userland/desktop/settings/page-display.c:846
+msg	Displays	ディスプレイ
+# userland/desktop/settings/page-display.c:850
+msg	Extend	拡張
+# userland/desktop/settings/page-display.c:851
+msg	Mirror	ミラー
+# userland/desktop/settings/page-display.c:855
+msg	With one display both show the same.	ディスプレイが1つの時はどちらも同じです。
+# userland/desktop/settings/page-display.c:867, userland/desktop/settings/page-display.c:868, userland/desktop/settings/page-languages.c:195
+msg	Apply	適用
+# userland/desktop/settings/page-display.c:869, userland/desktop/settings/page-display.c:870, userland/desktop/settings/page-display.c:2544
+msg	Revert	元に戻す
+# userland/desktop/settings/page-display.c:1009
 msg	built in	内蔵
-# userland/desktop/settings/page-display.c:753
+# userland/desktop/settings/page-display.c:1014
 msg	Not shown: the computer shows no more displays at once	表示されていません: このコンピューターが同時に映せるディスプレイの数を超えています
-# userland/desktop/settings/page-display.c:755
+# userland/desktop/settings/page-display.c:1016
 msg	Off	オフ
-# userland/desktop/settings/page-display.c:794
+# userland/desktop/settings/page-display.c:1055
 msg	Brightness	明るさ
-# userland/desktop/settings/page-display.c:1147
+# userland/desktop/settings/page-display.c:1440
 msg	This desktop cannot turn displays off.	このデスクトップではディスプレイをオフにできません。
-# userland/desktop/settings/page-display.c:1200
+# userland/desktop/settings/page-display.c:1493
 msg	Rotation	回転
-# userland/desktop/settings/page-display.c:1200
+# userland/desktop/settings/page-display.c:1493
 msg	Turn the picture to match how the display stands.	ディスプレイの置き方に合わせて画面を回転します。
-# userland/desktop/settings/page-display.c:1393
+# userland/desktop/settings/page-display.c:1686
 msg	This display cannot be rotated.	このディスプレイは回転できません。
-# userland/desktop/settings/page-display.c:1395
+# userland/desktop/settings/page-display.c:1688
 msg	The rotation can be changed while this display is the only one shown.	このディスプレイだけを表示しているときに回転を変えられます。
-# userland/desktop/settings/page-display.c:1397
+# userland/desktop/settings/page-display.c:1690
 msg	The display could not be rotated (not enough memory).	ディスプレイを回転できませんでした（メモリが足りません）。
-# userland/desktop/settings/page-display.c:1399
+# userland/desktop/settings/page-display.c:1692
 msg	Rotation is paused while a game is shown.	ゲームを表示している間は回転を止めています。
-# userland/desktop/settings/page-display.c:1401
+# userland/desktop/settings/page-display.c:1694
 msg	90 and 270 degrees are not available on this device yet.	この機器ではまだ 90 度と 270 度を使えません。
-# userland/desktop/settings/page-display.c:1486
+# userland/desktop/settings/page-display.c:1779
 msg	This desktop cannot rotate the displays.	このデスクトップはディスプレイを回転できません。
-# userland/desktop/settings/page-display.c:1532
+# userland/desktop/settings/page-display.c:1826
 msg	Resolution	解像度
-# userland/desktop/settings/page-display.c:1532
+# userland/desktop/settings/page-display.c:1826
 msg	A new resolution goes back by itself unless you keep it.	新しい解像度は、保たない限り自動で元に戻ります。
-# userland/desktop/settings/page-display.c:1697
+# userland/desktop/settings/page-display.c:2012
 msg	The resolution is being changed.	解像度を変えています。
-# userland/desktop/settings/page-display.c:1702
+# userland/desktop/settings/page-display.c:2017
 plural	A new resolution is being tried. It goes back in {1} second unless kept.	A new resolution is being tried. It goes back in {1} seconds unless kept.	新しい解像度を試しています。保たないと {1} 秒で元に戻ります。
-# userland/desktop/settings/page-display.c:1707
+# userland/desktop/settings/page-display.c:2022
 msg	The previous resolution is coming back.	前の解像度に戻しています。
-# userland/desktop/settings/page-display.c:1732, userland/desktop/settings/page-display.c:1733
+# userland/desktop/settings/page-display.c:2051, userland/desktop/settings/page-display.c:2052, userland/desktop/settings/page-display.c:2970
 msg	Use Recommended	推奨に戻す
-# userland/desktop/settings/page-display.c:1797, userland/desktop/settings/page-display.c:1799
+# userland/desktop/settings/page-display.c:2116, userland/desktop/settings/page-display.c:2118, userland/desktop/settings/page-display.c:3036
 msg	Recommended	推奨
-# userland/desktop/settings/page-display.c:1851
+# userland/desktop/settings/page-display.c:2170
 msg	Refresh rate	リフレッシュレート
-# userland/desktop/settings/page-display.c
+# userland/desktop/settings/page-display.c:2199
 msg	This display has one resolution, which cannot be changed.	このディスプレイの解像度は 1 つだけで、変えられません。
-# userland/desktop/settings/page-display.c:1880
+# userland/desktop/settings/page-display.c:2201
 msg	The resolution can be changed on the display the desktop is shown on.	解像度は、デスクトップを表示しているディスプレイで変えられます。
-# userland/desktop/settings/page-display.c:1882, userland/desktop/settings/page-display.c:2421
+# userland/desktop/settings/page-display.c:2203, userland/desktop/settings/page-display.c:2745
 msg	The resolution can be changed while this display is the only one shown.	解像度は、このディスプレイだけを表示している時に変えられます。
-# userland/desktop/settings/page-display.c:1884
+# userland/desktop/settings/page-display.c:2205
 msg	The resolution cannot be changed while a game is shown.	ゲームを表示している間は解像度を変えられません。
-# userland/desktop/settings/page-display.c:2139, userland/desktop/settings/page-display.c:2172
+# userland/desktop/settings/page-display.c:2462, userland/desktop/settings/page-display.c:2495
 msg	This desktop cannot change the resolution.	このデスクトップは解像度を変えられません。
-# userland/desktop/settings/page-display.c:2148
+# userland/desktop/settings/page-display.c:2471
 msg	Changing the resolution	解像度の変更
-# userland/desktop/settings/page-display.c:2148
+# userland/desktop/settings/page-display.c:2471
 msg	The display may go dark for a moment.	ディスプレイが少しの間暗くなることがあります。
-# userland/desktop/settings/page-display.c:2149
+# userland/desktop/settings/page-display.c:2472
 msg	Waiting for the display...	ディスプレイを待っています...
-# userland/desktop/settings/page-display.c:2212, userland/desktop/settings/page-display.c:2320
+# userland/desktop/settings/page-display.c:2535, userland/desktop/settings/page-display.c:2643
 msg	The previous resolution is back.	前の解像度に戻りました。
-# userland/desktop/settings/page-display.c:2220
+# userland/desktop/settings/page-display.c:2543
 msg	Keep this resolution?	この解像度を保ちますか?
-# userland/desktop/settings/page-display.c:2220
+# userland/desktop/settings/page-display.c:2543
 msg	Keep	保つ
-# userland/desktop/settings/page-display.c:2286
+# userland/desktop/settings/page-display.c:2609
 plural	The display shows {1} now. Unless you keep it, {2} comes back in {3} second.	The display shows {1} now. Unless you keep it, {2} comes back in {3} seconds.	ディスプレイは今 {1} です。保たないと {3} 秒で {2} に戻ります。
-# userland/desktop/settings/page-display.c:2415
+# userland/desktop/settings/page-display.c:2739
 msg	The display could not show that resolution. The previous one is back.	ディスプレイはその解像度を表示できませんでした。前の解像度に戻りました。
-# userland/desktop/settings/page-display.c:2418
+# userland/desktop/settings/page-display.c:2742
 msg	This display cannot show that resolution.	このディスプレイはその解像度を表示できません。
-# userland/desktop/settings/page-display.c:2424
+# userland/desktop/settings/page-display.c:2748, userland/desktop/settings/page-display.c:3244
 msg	The displays are being changed, or a game is shown. Try again later.	ディスプレイを変えている途中か、ゲームを表示しています。後でもう一度試してください。
-# userland/desktop/settings/page-display.c:2433
+# userland/desktop/settings/page-display.c:2757
 msg	The resolution could not be changed.	解像度を変えられませんでした。
+# userland/desktop/settings/page-display.c:2833
+msg	Choose how large text and controls are drawn on each display.	ディスプレイごとの文字と操作部品の大きさを選びます。
+# userland/desktop/settings/page-display.c:2834
+msg	Scale	拡大率
+# userland/desktop/settings/page-display.c:3061
+msg	This display only supports 100% scale.	このディスプレイは 100% の拡大率のみ対応しています。
+# userland/desktop/settings/page-display.c:3063
+msg	Scale is controlled by the primary display while mirroring.	ミラー表示中は主ディスプレイの拡大率に従います。
+# userland/desktop/settings/page-display.c:3065
+msg	The scale cannot be changed while a mode change or game is active.	解像度の変更中またはゲーム表示中は拡大率を変えられません。
+# userland/desktop/settings/page-display.c:3067
+msg	This display is not currently shown.	このディスプレイは現在表示されていません。
+# userland/desktop/settings/page-display.c:3225
+msg	This desktop cannot change the scale.	このデスクトップでは拡大率を変えられません。
+# userland/desktop/settings/page-display.c:3238
+msg	That scale cannot be used on this display.	その拡大率はこのディスプレイでは使えません。
+# userland/desktop/settings/page-display.c:3241
+msg	This display does not support that scale.	このディスプレイはその拡大率に対応していません。
+# userland/desktop/settings/page-display.c:3253
+msg	The scale could not be changed.	拡大率を変えられませんでした。
 # userland/desktop/settings/page-home.c:62
 msg	Connectivity	接続
 # userland/desktop/settings/page-home.c:63
@@ -293,39 +347,47 @@ msg	Personalization	パーソナライズ
 msg	Devices	デバイス
 # userland/desktop/settings/page-home.c:65
 msg	System	システム
-# userland/desktop/settings/page-languages.c:109
+# userland/desktop/settings/page-input.c:192
+msg	Modifier Keys	修飾キー
+# userland/desktop/settings/page-input.c:196
+msg	Ctrl Caps Swapping	Ctrl と Caps Lock の入れ替え
+# userland/desktop/settings/page-input.c:197
+msg	Swap Left Ctrl and Caps Lock	左 Ctrl キーと Caps Lock キーを入れ替えます
+# userland/desktop/settings/page-input.c:202
+msg	Alt Super Swapping	Alt と Super の入れ替え
+# userland/desktop/settings/page-input.c:203
+msg	Swap Alt and Super	Alt キーと Super キーを入れ替えます
+# userland/desktop/settings/page-languages.c:106
 msg	Input method	入力方式
-# userland/desktop/settings/page-languages.c:109
+# userland/desktop/settings/page-languages.c:106
 msg	What the keyboard types through. The change applies at once.	キーボードの入力に使うもの。変更はすぐに反映されます。
-# userland/desktop/settings/page-languages.c:124
+# userland/desktop/settings/page-languages.c:121
 msg	Display language	表示の言語
-# userland/desktop/settings/page-languages.c:124
+# userland/desktop/settings/page-languages.c:121
 msg	The language of the desktop's words. The change applies at once.	デスクトップの文字の言語。変更はすぐに反映されます。
-# userland/desktop/settings/page-languages.c:179
+# userland/desktop/settings/page-languages.c:176
 msg	Login screen	ログイン画面
-# userland/desktop/settings/page-languages.c:179
+# userland/desktop/settings/page-languages.c:176
 msg	The language of the login screen, for everyone on this computer.	このコンピューターの全員のログイン画面の言語。
-# userland/desktop/settings/page-languages.c:180
+# userland/desktop/settings/page-languages.c:177
 msg	Not set (English)	未設定（英語）
-# userland/desktop/settings/page-languages.c:183
+# userland/desktop/settings/page-languages.c:180
 msg	Now	現在
-# userland/desktop/settings/page-languages.c:232
-msg	Your password	あなたのパスワード
-# userland/desktop/settings/page-languages.c:242
-msg	Needed for the change	変更に必要です
-# userland/desktop/settings/page-languages.c:402
+# userland/desktop/settings/page-languages.c:307
 msg	Changed. The login screen uses it from the next time it shows.	変更しました。次にログイン画面が出る時から使われます。
-# userland/desktop/settings/page-languages.c:414, userland/desktop/settings/page-languages.c:572
+# userland/desktop/settings/page-languages.c:319, userland/desktop/settings/page-languages.c:538
 msg	The change could not be made.	変更できませんでした。
-# userland/desktop/settings/page-languages.c:539
+# userland/desktop/settings/page-languages.c:447
 msg	The change could not be asked.	変更を依頼できませんでした。
-# userland/desktop/settings/page-languages.c:548
+# userland/desktop/settings/page-languages.c:459, userland/desktop/settings/page-remote-desktop.c:100
 msg	Changing...	変更しています...
-# userland/desktop/settings/page-languages.c:563
+# userland/desktop/settings/page-languages.c:493
+msg	The login screen's language was changed.	ログイン画面の言語を変更しました。
+# userland/desktop/settings/page-languages.c:529
 msg	Only an administrator can change the login screen's language.	ログイン画面の言語は管理者だけが変更できます。
-# userland/desktop/settings/page-languages.c:566
+# userland/desktop/settings/page-languages.c:532
 msg	Your password is wrong.	パスワードが違います。
-# userland/desktop/settings/page-languages.c:569
+# userland/desktop/settings/page-languages.c:535
 msg	Another change is under way. Try again in a moment.	ほかの変更が進行中です。少し待ってからやり直してください。
 # userland/desktop/settings/page-look.c:605
 msg	Accent color	アクセントカラー
@@ -365,27 +427,173 @@ msg	2 hours	2 時間
 msg	1 hour	1 時間
 # userland/desktop/settings/page-power.c:268
 plural	{1} minute	{1} minutes	{1} 分
+# userland/desktop/settings/page-remote-desktop.c:78
+msg	Remote Desktop	リモートデスクトップ
+# userland/desktop/settings/page-remote-desktop.c:78
+msg	Other computers may connect to this desktop with RDP.	他のコンピュータから RDP でこのデスクトップに接続できます。
+# userland/desktop/settings/page-remote-desktop.c:81
+msg	Remote Desktop (RDP)	リモートデスクトップ (RDP)
+# userland/desktop/settings/page-remote-desktop.c:82
+msg	Turned on, it also starts with the computer.	オンにすると、コンピュータの起動時にも開始します。
+# userland/desktop/settings/page-remote-desktop.c:84
+msg	Remote Desktop is set by this desktop's own tools.	リモートデスクトップはこのデスクトップ自身のツールで設定します。
+# userland/desktop/settings/page-remote-desktop.c:86
+msg	The RDP server is not installed on this computer.	RDP サーバがこのコンピュータにインストールされていません。
+# userland/desktop/settings/page-remote-desktop.c:88
+msg	Only an administrator (a member of wheel) can change this.	管理者 (wheel グループのメンバー) のみが変更できます。
+# userland/desktop/settings/page-remote-desktop.c:94
+msg	Stopped	停止中
+# userland/desktop/settings/page-remote-desktop.c:96
+msg	Running	実行中
+# userland/desktop/settings/page-remote-desktop.c:98
+msg	Not installed	未インストール
+# userland/desktop/settings/page-remote-desktop.c:105, userland/desktop/settings/page-updates.c:239
+msg	Status	状態
+# userland/desktop/settings/page-remote-desktop.c:106
+msg	Port	ポート
+# userland/desktop/settings/page-remote-desktop.c:107
+msg	Connect to	接続先
+# userland/desktop/settings/page-remote-desktop.c:121
+msg	RDP User Account	RDP ユーザーアカウント
+# userland/desktop/settings/page-remote-desktop.c:121
+msg	Register your account password for NTLM / CredSSP login.	NTLM / CredSSP ログイン用にアカウントのパスワードを登録します。
+# userland/desktop/settings/page-remote-desktop.c:123
+msg	Current user	現在のユーザー
+# userland/desktop/settings/page-remote-desktop.c:126
+msg	Registered	登録済み
+# userland/desktop/settings/page-remote-desktop.c:126
+msg	Not registered	未登録
+# userland/desktop/settings/page-remote-desktop.c:127
+msg	Account	アカウント
+# userland/desktop/settings/page-remote-desktop.c:128
+msg	NTLM status	NTLM 状態
+# userland/desktop/settings/page-remote-desktop.c:130, userland/desktop/settings/page-users-password.c:118
+msg	Password	パスワード
+# userland/desktop/settings/page-remote-desktop.c:131
+msg	Update	更新
+# userland/desktop/settings/page-remote-desktop.c:131
+msg	Register	登録
+# userland/desktop/settings/page-remote-desktop.c:140
+msg	Account password	アカウントのパスワード
+# userland/desktop/settings/page-updates.c:57
+msg	Not checked yet.	まだ確認していません。
+# userland/desktop/settings/page-updates.c:78
+msg	Could not start update action.	アップデート処理を開始できませんでした。
+# userland/desktop/settings/page-updates.c:90
+msg	Checking for updates...	アップデートを確認中...
+# userland/desktop/settings/page-updates.c:93
+msg	Starting update...	アップデートを開始中...
+# userland/desktop/settings/page-updates.c:180
+msg	Update action was cancelled or failed.	アップデート処理がキャンセルされたか失敗しました。
+# userland/desktop/settings/page-updates.c:182
+msg	Update action failed.	アップデート処理に失敗しました。
+# userland/desktop/settings/page-updates.c:185
+msg	System is up to date.	システムは最新です。
+# userland/desktop/settings/page-updates.c:190
+msg	Update installed. Restart to finish.	アップデートをインストールしました。完了するには再起動してください。
+# userland/desktop/settings/page-updates.c:235
+msg	System Update	システムアップデート
+# userland/desktop/settings/page-updates.c:236
+msg	Check for and install base-system updates.	ベースシステムのアップデートを確認してインストールします。
+# userland/desktop/settings/page-updates.c:237
+msg	Package	パッケージ
+# userland/desktop/settings/page-updates.c:238
+msg	Installed	インストール済み
+# userland/desktop/settings/page-updates.c:241
+msg	Details	詳細
+# userland/desktop/settings/page-updates.c:246, userland/desktop/settings/page-updates.c:248
+msg	Restart Now	今すぐ再起動
+# userland/desktop/settings/page-updates.c:250, userland/desktop/settings/page-updates.c:253
+msg	Install Update	アップデートをインストール
+# userland/desktop/settings/page-updates.c:251, userland/desktop/settings/page-updates.c:255, userland/desktop/settings/page-updates.c:257
+msg	Check for Updates	アップデートを確認
+# userland/desktop/settings/page-users-admin.c:160
+msg	Manage users	ユーザーの管理
+# userland/desktop/settings/page-users-admin.c:160
+msg	Choose a user in the list. Each change asks for your password.	一覧からユーザーを選びます。変更ごとにパスワードが必要です。
+# userland/desktop/settings/page-users-keys.c:480
+msg	Security keys	セキュリティキー
+# userland/desktop/settings/page-users-keys.c:480
+msg	Sign in and unlock with a FIDO2 security key, plugged in or held to the reader.	差し込むかリーダーにかざした FIDO2 セキュリティキーでサインインやロック解除を行います。
+# userland/desktop/settings/page-users-keys.c:482
+msg	This desktop cannot use security keys here.	このデスクトップではここでセキュリティキーを使えません。
+# userland/desktop/settings/page-users-keys.c:498, userland/desktop/settings/page-users-keys.c:501
+msg	Remove	削除
+# userland/desktop/settings/page-users-keys.c:506, userland/desktop/settings/page-users-keys.c:508
+msg	Add Key	キーを追加
+# userland/desktop/settings/page-users-keys.c:513
+msg	A key's PIN and its reset are not available on this system.	このシステムではキーの PIN 設定とリセットを利用できません。
+# userland/desktop/settings/page-users-keys.c:518, userland/desktop/settings/page-users-keys.c:520
+msg	Change PIN	PIN を変更
+# userland/desktop/settings/page-users-keys.c:521, userland/desktop/settings/page-users-keys.c:523
+msg	Reset Key	キーをリセット
+# userland/desktop/settings/page-users-keys.c:1475
+msg	Sign in with a security key	セキュリティキーでサインイン
+# userland/desktop/settings/page-users-keys.c:1475
+msg	The login screen always asks for a touch.	ログイン画面では毎回タッチを求めます。
+# userland/desktop/settings/page-users-password.c:118
+msg	Change the password you log in with.	ログインに使うパスワードを変更します。
+# userland/desktop/settings/page-users-password.c:120
+msg	This desktop cannot change the password here.	このデスクトップではここでパスワードを変更できません。
+# userland/desktop/settings/page-users-password.c:125
+msg	The console, su, sudo and SSH take it too.	コンソール、su、sudo、SSH でもこのパスワードが使われます。
+# userland/desktop/settings/page-users-password.c:129, userland/desktop/settings/page-users-password.c:130
+msg	Change Password	パスワードを変更
+# userland/desktop/settings/page-users-password.c:320
+msg	Sign-in Methods	サインイン方法
+# userland/desktop/settings/page-users-password.c:320
+msg	What the login and locked screens take. The console, su, sudo and SSH always take your password.	ログイン画面とロック画面で受け付ける認証方法です。コンソール、su、sudo、SSH では常にパスワードが使われます。
+# userland/desktop/settings/page-users-pin.c:90
+msg	Software Security Key	ソフトウェアセキュリティキー
+# userland/desktop/settings/page-users-pin.c:90
+msg	A PIN of four to six digits that signs in and unlocks on this computer's screen.	このコンピュータの画面でサインインやロック解除に使う 4〜6 桁の PIN です。
+# userland/desktop/settings/page-users-pin.c:92
+msg	This desktop cannot set a PIN here.	このデスクトップではここで PIN を設定できません。
+# userland/desktop/settings/page-users.c:79
+msg	Your account	あなたのアカウント
+# userland/desktop/settings/page-users.c:80
+msg	User name	ユーザー名
+# userland/desktop/settings/page-users.c:81
+msg	Full name	氏名
+# userland/desktop/settings/page-users.c:82
+msg	Home	ホーム
+# userland/desktop/settings/page-users.c:188
+msg	PIN and security keys	PIN とセキュリティキー
+# userland/desktop/settings/page-users.c:188
+msg	Sign in and unlock with a PIN or a FIDO2 security key.	PIN または FIDO2 セキュリティキーでサインインとロック解除を行います。
+# userland/desktop/settings/page-users.c:189
+msg	They are set on the Security Keys page.	セキュリティキーのページで設定します。
+# userland/desktop/settings/page-users.c:190, userland/desktop/settings/page-users.c:191
+msg	Security Keys	セキュリティキー
+# userland/desktop/settings/page-users.c:359
+msg	Users on this computer	このコンピュータのユーザー
+# userland/desktop/settings/page-users.c:361
+msg	None	なし
+# userland/desktop/settings/page-users.c:361
+msg	No other accounts to show.	表示できる他のアカウントはありません。
 # userland/desktop/settings/search.c:529
 msg	Coming in a later version	今後のバージョンで対応予定
 # userland/desktop/settings/titlebar.c:227
 msg	Search settings	設定を検索
-# userland/desktop/settings/ui.c:583
+# userland/desktop/settings/ui.c:589
 msg	Search	検索
-# userland/desktop/settings/welcome.c:142, userland/desktop/settings/welcome.c:143
+# userland/desktop/settings/welcome.c:163, userland/desktop/settings/welcome.c:164
 msg	Skip	スキップ
-# userland/desktop/settings/welcome.c:220, userland/desktop/settings/welcome.c:221
+# userland/desktop/settings/welcome.c:245, userland/desktop/settings/welcome.c:246
 msg	Back	戻る
-# userland/desktop/settings/welcome.c:226
+# userland/desktop/settings/welcome.c:251
 msg	Next	次へ
-# userland/desktop/settings/welcome.c:228
+# userland/desktop/settings/welcome.c:253
 msg	Start using {1}	{1} を使い始める
-# userland/desktop/settings/welcome.c:230
-msg	Close	
-# userland/desktop/settings/welcome.c:362
-msg	Files could not be opened. Open it from App Home.	
-# userland/desktop/settings/welcome.c:412
+# userland/desktop/settings/welcome.c:255
+msg	Close	閉じる
+# userland/desktop/settings/welcome.c:396
+msg	Files could not be opened. Open it from App Home.	Files を開けませんでした。App Home から開いてください。
+# userland/desktop/settings/welcome.c:410
+msg	The installer could not be started. Open it from App Home.	インストーラを起動できませんでした。App Home から開いてください。
+# userland/desktop/settings/welcome.c:534
 msg	Welcome to {1}, {2}	{1} へようこそ、{2} さん
-# userland/desktop/settings/welcome.c:419
+# userland/desktop/settings/welcome.c:541
 msg	Let's set up a few things. You can change each of them later in Settings.	いくつか設定しましょう。どれもあとで設定から変えられます。
 # userland/desktop/settings/welcome.c:570
 msg	{1} is running from its install image. You can install it to this PC's disk now, or later from App Home.	{1} はインストール用のイメージから動いています。この PC のディスクへ今インストールすることも、あとで App Home から行うこともできます。
@@ -393,41 +601,13 @@ msg	{1} is running from its install image. You can install it to this PC's disk 
 msg	Install to this PC	この PC にインストール
 # userland/desktop/settings/welcome.c:604
 msg	There is no scale to choose now. Press Next to go on.	今は選べる拡大率がありません。「次へ」で進みます。
-# userland/desktop/settings/welcome.c:410
-msg	The installer could not be started. Open it from App Home.	インストーラを起動できませんでした。App Home から開いてください。
-# userland/desktop/settings/welcome.c:569
-msg	Try the key again, or press Next and connect later in Settings.	
-# userland/desktop/settings/welcome.c:578
-msg	No Wi-Fi and no wired connection were found. Press Next to go on; Settings > Ethernet or Wi-Fi connects later.	
-# userland/desktop/settings/welcome.c:639
-msg	The Welcome could not be marked as done; it will show again at the next login. Press again to go on.	
-# userland/desktop/locale/settings.keys:89
-msg	Output Device	出力デバイス
-# userland/desktop/locale/settings.keys:90
-msg	Input Device	入力デバイス
-# userland/desktop/locale/settings.keys:91
-msg	Sound service	サウンドサービス
-# userland/desktop/locale/settings.keys:92
-msg	Device	デバイス
-# userland/desktop/locale/settings.keys:93
-msg	No output devices	出力デバイスがありません
-# userland/desktop/locale/settings.keys:94
-msg	No input devices	入力デバイスがありません
-# userland/desktop/locale/settings.keys:95
-msg	Audio Format	音声フォーマット
-# userland/desktop/locale/settings.keys:96
-msg	Format	フォーマット
-# userland/desktop/locale/settings.keys:97
-msg	No audio formats	音声フォーマットがありません
-# userland/desktop/settings/page-display.c:scale
-msg	Scale	拡大率
-msg	Choose how large text and controls are drawn on each display.	ディスプレイごとの文字と操作部品の大きさを選びます。
-msg	Recommended	推奨
-msg	This display only supports 100% scale.	このディスプレイは 100% の拡大率のみ対応しています。
-msg	Scale is controlled by the primary display while mirroring.	ミラー表示中は主ディスプレイの拡大率に従います。
-msg	The scale cannot be changed while a mode change or game is active.	解像度の変更中またはゲーム表示中は拡大率を変えられません。
-msg	This display is not currently shown.	このディスプレイは現在表示されていません。
-msg	That scale cannot be used on this display.	その拡大率はこのディスプレイでは使えません。
-msg	This display does not support that scale.	このディスプレイはその拡大率に対応していません。
-msg	The scale could not be changed.	拡大率を変えられませんでした。
-msg	This desktop cannot change the scale.	このデスクトップでは拡大率を変えられません。
+# userland/desktop/settings/welcome.c:754
+msg	Try the key again, or press Next and connect later in Settings.	キーをもう一度試すか、「次へ」を押してあとで設定から接続してください。
+# userland/desktop/settings/welcome.c:763
+msg	No Wi-Fi and no wired connection were found. Press Next to go on; Settings > Ethernet or Wi-Fi connects later.	Wi-Fi も有線接続も見つかりませんでした。「次へ」で先に進み、あとで「設定 > Ethernet」または「Wi-Fi」から接続できます。
+# userland/desktop/settings/welcome.c:824
+msg	The Welcome could not be marked as done; it will show again at the next login. Press again to go on.	ようこそ画面の完了を記録できませんでした。次回ログイン時にも表示されます。もう一度押すと先に進みます。
+
+# Not asked for by the source any more (kept for a text that comes back):
+# msg	Your password	あなたのパスワード
+# msg	Needed for the change	変更に必要です
