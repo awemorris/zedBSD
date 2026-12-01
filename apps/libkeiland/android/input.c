@@ -45,6 +45,9 @@
 /* The key whose press chose a menu item, until it is released (its release and repeats are not typed either). */
 static int32_t input_shortcut_down;
 
+/* The program's hook for keys (NULL: none); set and read on M. */
+static uint32_t (*input_key_hook)(int32_t keycode, int32_t scancode, int32_t action, int32_t repeat);
+
 /* The buttons of the mouse held as the last event told (only M reads and writes it). */
 static int32_t input_buttons;
 
@@ -106,6 +109,15 @@ android_input_drain(
 	}
 }
 
+/* Sets the hook that sees each key event before it is mapped (NULL removes it). */
+void
+keiland_android_set_key_hook(
+	uint32_t (*hook)(int32_t keycode, int32_t scancode, int32_t action, int32_t repeat))
+{
+	/* Kept for the next key. */
+	input_key_hook = hook;
+}
+
 /*
  * Turns a key event into a KL_WINDOW_KEY of the window on top.  Returns 1
  * when the program took it, 0 for a key that is the system's.
@@ -131,10 +143,26 @@ android_input_key(
 	if (action != AKEY_EVENT_ACTION_DOWN && action != AKEY_EVENT_ACTION_UP && action != AKEY_EVENT_ACTION_MULTIPLE)
 		return 0;
 
-	/* The key; one the table does not know (volume, power) is the system's. */
-	code = android_key_code(AKeyEvent_getKeyCode(event), AKeyEvent_getScanCode(event));
-	if (code == 0U)
+	/* The program's hook says what the key is, when it has one. */
+	code = KEILAND_ANDROID_KEY_PASS;
+	if (input_key_hook != NULL) {
+		code = input_key_hook(
+			AKeyEvent_getKeyCode(event),
+			AKeyEvent_getScanCode(event),
+			action,
+			AKeyEvent_getRepeatCount(event));
+	}
+
+	/* A key the hook gave to the system. */
+	if (code == KEILAND_ANDROID_KEY_SYSTEM)
 		return 0;
+
+	/* The key; one the table does not know (volume, power) is the system's. */
+	if (code == KEILAND_ANDROID_KEY_PASS) {
+		code = android_key_code(AKeyEvent_getKeyCode(event), AKeyEvent_getScanCode(event));
+		if (code == 0U)
+			return 0;
+	}
 
 	/* A key with Ctrl, Alt or Super that is a menu item's shortcut chooses the item (on its press), and is not typed. */
 	is_shortcut = input_shortcut(

@@ -183,6 +183,33 @@ int keiland_post_app(uint32_t code, void *data);
  */
 void keiland_android_set_post_hook(int (*hook)(uint32_t code, void *data));
 
+/* What a key hook answers for a key it leaves to libkeiland: the key is mapped as it is without a hook. */
+#define KEILAND_ANDROID_KEY_PASS	0U
+
+/* What a key hook answers for a key that is the system's: the event is finished as not handled (a Back key then goes to the system). */
+#define KEILAND_ANDROID_KEY_SYSTEM	0xFFFFFFFFU
+
+/*
+ * Sets the hook that sees each key event before libkeiland maps it.  NULL
+ * removes it.
+ *
+ * Called on M only, and the hook is called on M too, with the Android key
+ * code, the scan code, the action (AKEY_EVENT_ACTION_*) and the repeat count
+ * of the event.  What it returns decides the event:
+ *
+ *   KEILAND_ANDROID_KEY_PASS    libkeiland maps the key as it does without a hook.
+ *   KEILAND_ANDROID_KEY_SYSTEM  the event is not the program's and is
+ *                               finished as not handled.
+ *   any other value             an evdev key code that stands for the key; it
+ *                               goes the way a mapped key goes (the shortcut
+ *                               check, then a KL_WINDOW_KEY of the window on top).
+ *
+ * The hook only decides what the key is.  It does not change the program's
+ * state and does not close a window: it runs inside the dispatch, before the
+ * keys and posts that were queued earlier are read.
+ */
+void keiland_android_set_key_hook(uint32_t (*hook)(int32_t keycode, int32_t scancode, int32_t action, int32_t repeat));
+
 /*
  * Unpacks the program's read-only data (assets/share of the package) into the
  * folder kl_data_directory names, when the version the package holds is not the
