@@ -23,18 +23,30 @@ The host name, as returned by
 .BR gethostname (2).
 .TP
 .I release
-The value of
+The kernel release string returned by
+.BR sysctl (2)
+for
+.B kern.osrelease
+.RB ( CTL_KERN ", " KERN_OSRELEASE ).
+If the kernel does not provide it, the value of
 .B ZEDBSD_RELEASE
-in the file
+in
 .IR /etc/os-release ,
 or
 .B unknown
-if the file or the variable is not found.
+if not found.
 .TP
 .I version
-The value of
+The kernel version string returned by
+.BR sysctl (2)
+for
+.B kern.osversion
+.RB ( CTL_KERN ", " KERN_OSVERSION ).
+If the kernel does not provide it, the value of
 .B ZEDBSD_VERSION
-in that file, or
+in
+.IR /etc/os-release ,
+or
 .B zedBSD
 if not found.
 .TP

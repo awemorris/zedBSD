@@ -526,6 +526,9 @@ struct memory_stats {
 #define KERN_PROC		12
 #define KERN_PROC_PATHNAME	12
 #define KERN_PROC_STACK		13
+#define KERN_OSTYPE		14
+#define KERN_OSRELEASE		15
+#define KERN_OSVERSION		16
 
 /* The initial thread's stack bounds reported by KERN_PROC_STACK. */
 struct kern_proc_stack {

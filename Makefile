@@ -35,6 +35,9 @@ PYTHON         := python3
 
 # Version String
 VERSION        := 1.0.0
+ZEDBSD_GIT_COMMIT := $(or $(shell git rev-parse --short=10 HEAD 2>/dev/null),unknown)
+ZEDBSD_GIT_DATE   := $(or $(shell git log -1 --format=%cs 2>/dev/null),unknown)
+ZEDBSD_BUILD_ID   := $(ZEDBSD_GIT_COMMIT) $(ZEDBSD_GIT_DATE)
 
 # LTO setting. (full, thin, none)
 KERNEL_LTO     := full
@@ -106,6 +109,18 @@ sysroot: libc
 	$(MAKE) -f mk/platform-$(PLATFORM)/Makefile sysroot-platform $(EXPORT_LIST)
 
 vmunix: sysroot
+	@mkdir -p $(BUILD)/gen $(BUILD)/sysroot/usr/include
+	@printf '#ifndef KERN_BUILD_ID_H\n#define KERN_BUILD_ID_H\n#define ZEDBSD_BUILD_ID "%s"\n#endif\n' "$(ZEDBSD_BUILD_ID)" > $(BUILD)/gen/kern-build-id.h.tmp
+	@if cmp -s $(BUILD)/gen/kern-build-id.h.tmp $(BUILD)/gen/kern-build-id.h 2>/dev/null; then \
+		:; \
+	else \
+		mv $(BUILD)/gen/kern-build-id.h.tmp $(BUILD)/gen/kern-build-id.h; \
+	fi
+	@if cmp -s $(BUILD)/gen/kern-build-id.h $(BUILD)/sysroot/usr/include/kern-build-id.h 2>/dev/null; then \
+		:; \
+	else \
+		cp $(BUILD)/gen/kern-build-id.h $(BUILD)/sysroot/usr/include/kern-build-id.h; \
+	fi
 	$(MAKE) -f mk/platform-$(PLATFORM)/Makefile vmunix-platform $(EXPORT_LIST)
 
 userland: sysroot

@@ -175,6 +175,7 @@ static int ttyname_match(const char *path, const struct stat *wanted, char *buff
 static int ttyname_scan(const char *directory, const struct stat *wanted, char *buffer, size_t size);
 static int ttyname_is_alias(const char *name);
 static long path_limit(int name);
+static int uname_sysctl_string(int leaf, char *dst, size_t dst_size);
 static void uname_release(struct utsname *name);
 static void uname_field(const char *text, const char *key, char *value, size_t size);
 static int aio_submit(struct aiocb *control, int writing, int notify);
@@ -5622,11 +5623,46 @@ uname(
 }
 
 /*
- * Fills uname's release and version from /etc/os-release, which the build
- * writes from VERSION (ws129-p003): its ZEDBSD_RELEASE and ZEDBSD_VERSION.
- * A root without the file reports the release unknown.  The file is read
- * with the system calls themselves, so that uname stays safe in a signal
- * handler and is no cancellation point, and errno is left as it was.
+ * Reads a string leaf of CTL_KERN into dst (truncated to dst_size - 1 and
+ * NUL-terminated) with KERN_SYS_sysctl so errno stays untouched and uname
+ * remains async-signal-safe.  Returns 1 on success, 0 otherwise.
+ */
+static int
+uname_sysctl_string(
+	int leaf,
+	char *dst,
+	size_t dst_size)
+{
+	char buffer[256];
+	int oid[2];
+	size_t length;
+	size_t copy_len;
+	intptr_t error;
+
+	if (dst_size == 0U)
+		return 0;
+	oid[0] = CTL_KERN;
+	oid[1] = leaf;
+	length = sizeof(buffer);
+	error = call(KERN_SYS_sysctl, (uintptr_t)oid, 2U, (uintptr_t)buffer, (uintptr_t)&length, 0U, 0U);
+	if (error != 0 || length == 0U)
+		return 0;
+	if (length > sizeof(buffer))
+		length = sizeof(buffer);
+	buffer[length - 1U] = '\0';
+	copy_len = strlen(buffer);
+	if (copy_len >= dst_size)
+		copy_len = dst_size - 1U;
+	memcpy(dst, buffer, copy_len);
+	dst[copy_len] = '\0';
+	return 1;
+}
+
+/*
+ * Fills uname's release and version from the running kernel via sysctl,
+ * falling back to /etc/os-release (ZEDBSD_RELEASE and ZEDBSD_VERSION) on
+ * an older kernel.  Uses direct system calls so uname stays safe in a
+ * signal handler, is no cancellation point, and leaves errno as it was.
  */
 static void
 uname_release(
@@ -5635,15 +5671,25 @@ uname_release(
 	char text[UNAME_OS_RELEASE_SIZE];
 	intptr_t count;
 	size_t used;
+	int have_release;
+	int have_version;
 	int saved;
 	int fd;
 
-	/* The defaults, for a root without the file or the keys. */
+	/* The defaults, when neither sysctl nor os-release provides the values. */
 	strcpy(name->release, "unknown");
 	strcpy(name->version, "zedBSD");
 
-	/* The file, unless there is none (errno as the caller left it). */
+	/* Reads release and version from the kernel first. */
 	saved = errno;
+	have_release = uname_sysctl_string(KERN_OSRELEASE, name->release, sizeof(name->release));
+	have_version = uname_sysctl_string(KERN_OSVERSION, name->version, sizeof(name->version));
+	if (have_release && have_version) {
+		errno = saved;
+		return;
+	}
+
+	/* Falls back to /etc/os-release if either field could not be read. */
 	fd = (int)call(KERN_SYS_open, (uintptr_t)UNAME_OS_RELEASE, O_RDONLY | O_CLOEXEC, 0, 0, 0, 0);
 	if (fd < 0) {
 		errno = saved;
@@ -5664,9 +5710,11 @@ uname_release(
 	(void)call(KERN_SYS_close, fd, 0, 0, 0, 0, 0);
 	errno = saved;
 
-	/* The two keys. */
-	uname_field(text, "ZEDBSD_RELEASE", name->release, sizeof(name->release));
-	uname_field(text, "ZEDBSD_VERSION", name->version, sizeof(name->version));
+	/* Fills whichever field the kernel did not supply. */
+	if (!have_release)
+		uname_field(text, "ZEDBSD_RELEASE", name->release, sizeof(name->release));
+	if (!have_version)
+		uname_field(text, "ZEDBSD_VERSION", name->version, sizeof(name->version));
 }
 
 /*

@@ -32,11 +32,30 @@
 #include "kern/thread.h"
 #include "kern/vmspace.h"
 #include <kern/kcrt.h>
+#include <kern/os-name.h>
 
 #include <uapi/errno.h>
 #include <hal/hal.h>
 #include <stdint.h>
 #include <uapi/sysctl.h>
+
+#if defined(__has_include)
+#if __has_include(<kern-build-id.h>)
+#include <kern-build-id.h>
+#endif
+#endif
+
+#ifndef ZEDBSD_VERSION
+#define ZEDBSD_VERSION "unknown"
+#endif
+
+static const char kern_ostype[] = ZEDBSD_OS_NAME;
+static const char kern_osrelease[] = ZEDBSD_VERSION;
+#ifdef ZEDBSD_BUILD_ID
+static const char kern_osversion[] = ZEDBSD_OS_NAME " " ZEDBSD_VERSION " (" ZEDBSD_BUILD_ID ")";
+#else
+static const char kern_osversion[] = ZEDBSD_OS_NAME " " ZEDBSD_VERSION;
+#endif
 
 #define SYSCTL_NAME_MAX 64U
 
@@ -61,6 +80,9 @@ static const struct sysctl_leaf leaves[] = {
 	{{ CTL_KERN, KERN_MSGBUF_SIZE, 0 }, 2, "kern.msgbuf_size"},
 	{{ CTL_KERN, KERN_MSGBUF_DROPPED, 0 }, 2, "kern.msgbuf_dropped"},
 	{{ CTL_KERN, KERN_HOSTNAME, 0 }, 2, "kern.hostname"},
+	{{ CTL_KERN, KERN_OSTYPE, 0 }, 2, "kern.ostype"},
+	{{ CTL_KERN, KERN_OSRELEASE, 0 }, 2, "kern.osrelease"},
+	{{ CTL_KERN, KERN_OSVERSION, 0 }, 2, "kern.osversion"},
 	{{ CTL_KERN, KERN_BOOT_FIRMWARE, 0 }, 2, "kern.boot.firmware_partition"},
 	{{ CTL_KERN, KERN_BOOT_CONFIGURATION, 0 }, 2, "kern.boot.config_partition"},
 	{{ CTL_KERN, KERN_BOOT_CONFIG_MATCHES, 0 }, 2, "kern.boot.config_matches"},
@@ -598,6 +620,12 @@ kern_sysctl(
 		/* Every other kernel leaf is read-only. */
 		if (newp != NULL || newlen != 0)
 			return EPERM;
+		if (name[1] == KERN_OSTYPE)
+			return sysctl_output(oldp, oldlenp, kern_ostype, sizeof(kern_ostype));
+		if (name[1] == KERN_OSRELEASE)
+			return sysctl_output(oldp, oldlenp, kern_osrelease, sizeof(kern_osrelease));
+		if (name[1] == KERN_OSVERSION)
+			return sysctl_output(oldp, oldlenp, kern_osversion, sizeof(kern_osversion));
 
 		/* Reports the message buffer capacity. */
 		if (name[1] == KERN_MSGBUF_SIZE) {

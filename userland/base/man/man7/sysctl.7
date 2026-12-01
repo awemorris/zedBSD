@@ -502,6 +502,17 @@ and a path that is no mount with
 .BR ENOENT .
 .SS The kernel
 .TP
+.BR kern.ostype " (string, read-only)"
+The operating system name
+.RB ( zedBSD ).
+.TP
+.BR kern.osrelease " (string, read-only)"
+The release version string of the running kernel.
+.TP
+.BR kern.osversion " (string, read-only)"
+The full version string of the running kernel, including build identifier
+when available.
+.TP
 .BR kern.hostname " (string)"
 The name of the host, with its terminating NUL on a read.
 The superuser may write a new name of 1 to 64 bytes, given without a NUL; a

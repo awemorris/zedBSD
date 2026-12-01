@@ -18,23 +18,21 @@ Different programs take different keys from the file, and each ignores the
 keys it does not use:
 .TP
 .B ZEDBSD_RELEASE
-The release, which
-.BR uname (3)
-puts in the
-.I release
-member and
+Fallback release string for
+.BR uname (2)
+and
 .BR uname (1)
-prints as the release.
-When the key or the file is missing the release is
+when running on an older kernel that does not provide
+.BR kern.osrelease .
+When neither the kernel nor the file provides it, the release is
 .BR unknown .
 .TP
 .B ZEDBSD_VERSION
-The version, which
-.BR uname (3)
-puts in the
-.I version
-member.
-When the key or the file is missing the version is
+Fallback version string for
+.BR uname (2)
+when running on an older kernel that does not provide
+.BR kern.osversion .
+When neither the kernel nor the file provides it, the version is
 .BR zedBSD .
 .TP
 .B PRETTY_NAME
