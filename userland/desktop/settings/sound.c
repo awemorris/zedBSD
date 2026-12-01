@@ -248,6 +248,10 @@ se_sound_press(
 {
 	int available;
 	int running;
+	uint32_t out_id;
+	uint32_t in_id;
+	uint32_t req;
+	int err;
 	size_t i;
 
 	/* Mute switch requires an active output device. */
@@ -268,10 +272,18 @@ se_sound_press(
 		i = (size_t)(index - SE_SOUND_OUTPUT_BASE);
 		if (i < app->sound.device_count &&
 		    app->sound.devices[i].kind == KL_AUDIO_KIND_OUTPUT) {
-			app->sound.output_id = app->sound.devices[i].id;
+			out_id = app->sound.devices[i].id;
+			req = 0U;
+			err = kl_system_audio_set_route(app->system,
+			    out_id, app->sound.input_id, &req);
+			if (err != 0) {
+				se_log("SOUND select output=%u errno=%d", out_id, err);
+				return;
+			}
+			app->sound.output_id = out_id;
+			app->sound.route_request = req;
+			app->sound.route_pending = 1;
 			app->dirty = 1;
-			(void)kl_system_audio_set_route(app->system,
-			    app->sound.output_id, app->sound.input_id, NULL);
 			se_log("SOUND select output=%u key=%s",
 			    app->sound.output_id, app->sound.devices[i].key);
 		}
@@ -283,10 +295,18 @@ se_sound_press(
 		i = (size_t)(index - SE_SOUND_INPUT_BASE);
 		if (i < app->sound.device_count &&
 		    app->sound.devices[i].kind == KL_AUDIO_KIND_INPUT) {
-			app->sound.input_id = app->sound.devices[i].id;
+			in_id = app->sound.devices[i].id;
+			req = 0U;
+			err = kl_system_audio_set_route(app->system,
+			    app->sound.output_id, in_id, &req);
+			if (err != 0) {
+				se_log("SOUND select input=%u errno=%d", in_id, err);
+				return;
+			}
+			app->sound.input_id = in_id;
+			app->sound.route_request = req;
+			app->sound.route_pending = 1;
 			app->dirty = 1;
-			(void)kl_system_audio_set_route(app->system,
-			    app->sound.output_id, app->sound.input_id, NULL);
 			se_log("SOUND select input=%u key=%s",
 			    app->sound.input_id, app->sound.devices[i].key);
 		}
@@ -297,18 +317,64 @@ se_sound_press(
 	    index < SE_SOUND_FORMAT_BASE + (int)KL_AUDIO_FORMATS_MAX) {
 		i = (size_t)(index - SE_SOUND_FORMAT_BASE);
 		if (i < app->sound.format_count) {
+			req = 0U;
+			err = kl_system_audio_set_format(app->system,
+			    app->sound.formats[i].format,
+			    app->sound.formats[i].channels,
+			    app->sound.formats[i].rate, &req);
+			if (err != 0) {
+				se_log("SOUND select format=%u errno=%d",
+				    app->sound.formats[i].format, err);
+				return;
+			}
 			app->sound.active_format = app->sound.formats[i];
+			app->sound.format_request = req;
+			app->sound.format_pending = 1;
 			app->dirty = 1;
-			(void)kl_system_audio_set_format(app->system,
-			    app->sound.active_format.format,
-			    app->sound.active_format.channels,
-			    app->sound.active_format.rate, NULL);
 			se_log("SOUND select format=%u channels=%u rate=%u",
 			    app->sound.active_format.format,
 			    app->sound.active_format.channels,
 			    app->sound.active_format.rate);
 		}
 	}
+}
+
+/*
+ * Handles the compositor's asynchronous result for an audio route or format
+ * change; restores the previous selection on failure.
+ */
+int
+se_sound_result(
+	struct se_app *app,
+	uint32_t request,
+	int error)
+{
+	struct se_sound *sound;
+
+	sound = &app->sound;
+	if (sound->route_pending && request == sound->route_request) {
+		sound->route_pending = 0;
+		if (error != 0) {
+			kl_system_audio_get_route(app->system,
+			    &sound->output_id, &sound->input_id);
+			app->dirty = 1;
+			se_log("SOUND route failed request=%u errno=%d",
+			    request, error);
+		}
+		return 1;
+	}
+	if (sound->format_pending && request == sound->format_request) {
+		sound->format_pending = 0;
+		if (error != 0) {
+			kl_system_audio_get_format(app->system,
+			    &sound->active_format);
+			app->dirty = 1;
+			se_log("SOUND format failed request=%u errno=%d",
+			    request, error);
+		}
+		return 1;
+	}
+	return 0;
 }
 
 /*
