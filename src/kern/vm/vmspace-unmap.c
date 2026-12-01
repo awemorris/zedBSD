@@ -133,7 +133,7 @@ vmspace_object_page_revoke(
 		spin_unlock_irqrestore(&object->lock, irq);
 
 		/* Pins the mapping in metadata. */
-		mutex_lock(&vm->lock);
+		rwlock_wlock(&vm->lock);
 		irq = spin_lock_irqsave(&object->lock);
 
 		if (mapping->object_page != object_page ||
@@ -149,7 +149,7 @@ vmspace_object_page_revoke(
 		if ((mapping->flags & VM_MAPPING_BUSY) != 0) {
 			sequence = waitq_sequence(&vm->fault_waitq);
 			spin_unlock_irqrestore(&object->lock, irq);
-			mutex_unlock(&vm->lock);
+			rwlock_wunlock(&vm->lock);
 			vm_metadata_leave();
 			vmspace_wait_fault_event(vm, sequence);
 			vmspace_put_deferred(vm);
@@ -162,7 +162,7 @@ vmspace_object_page_revoke(
 		was_mapped = (mapping->flags & VM_MAPPING_MAPPED) != 0;
 
 		spin_unlock_irqrestore(&object->lock, irq);
-		mutex_unlock(&vm->lock);
+		rwlock_wunlock(&vm->lock);
 		vm_metadata_leave();
 
 		/* Revokes the hardware mapping with no lock held. */
@@ -191,7 +191,7 @@ vmspace_object_page_revoke(
 
 		/* Detaches the mapping from the region and the object page. */
 		vm_metadata_enter();
-		mutex_lock(&vm->lock);
+		rwlock_wlock(&vm->lock);
 		irq = spin_lock_irqsave(&object->lock);
 
 		if (mapping->object_page != object_page ||
@@ -214,7 +214,7 @@ vmspace_object_page_revoke(
 		waitq_wake_all(&object->page_waitq);
 		spin_unlock_irqrestore(&object->lock, irq);
 		vmspace_fault_wake_locked(vm);
-		mutex_unlock(&vm->lock);
+		rwlock_wunlock(&vm->lock);
 		vm_metadata_leave();
 
 		/*
@@ -249,13 +249,13 @@ vmspace_set_brk_start(
 
 	/* Runs the mapping under the metadata and space locks. */
 	vm_metadata_enter();
-	mutex_lock(&vm->lock);
+	rwlock_wlock(&vm->lock);
 
 	error = vmspace_set_brk_start_locked(vm, start, static_data_bytes);
 	if (error == 0)
 		vmspace_generation_advance_locked(vm);
 
-	mutex_unlock(&vm->lock);
+	rwlock_wunlock(&vm->lock);
 	vm_metadata_leave();
 
 	/* Reports the failure. */
@@ -282,13 +282,13 @@ vmspace_brk(
 
 	/* Runs the mapping under the metadata and space locks. */
 	vm_metadata_enter();
-	mutex_lock(&vm->lock);
+	rwlock_wlock(&vm->lock);
 
 	error = vmspace_brk_locked(vm, requested, result);
 	if (error == 0 && requested != 0)
 		vmspace_generation_advance_locked(vm);
 
-	mutex_unlock(&vm->lock);
+	rwlock_wunlock(&vm->lock);
 	vm_metadata_leave();
 
 	/* Reports the failure. */
@@ -318,13 +318,13 @@ vmspace_unmap(
 
 	/* Runs the mapping under the metadata and space locks. */
 	vm_metadata_enter();
-	mutex_lock(&vm->lock);
+	rwlock_wlock(&vm->lock);
 
 	error = vmspace_unmap_locked(vm, start, size, &retired);
 	if (error == 0)
 		vmspace_generation_advance_locked(vm);
 
-	mutex_unlock(&vm->lock);
+	rwlock_wunlock(&vm->lock);
 	vm_metadata_leave();
 
 	release_retired_regions(retired);
@@ -354,13 +354,13 @@ vmspace_protect(
 
 	/* Runs the mapping under the metadata and space locks. */
 	vm_metadata_enter();
-	mutex_lock(&vm->lock);
+	rwlock_wlock(&vm->lock);
 
 	error = vmspace_protect_locked(vm, start, size, prot);
 	if (error == 0)
 		vmspace_generation_advance_locked(vm);
 
-	mutex_unlock(&vm->lock);
+	rwlock_wunlock(&vm->lock);
 	vm_metadata_leave();
 
 	/* Reports the failure. */
@@ -409,7 +409,7 @@ vmspace_lock_range(
 
 	/* Verifies that every page in the range is mapped and accessible. */
 	vm_metadata_enter();
-	mutex_lock(&vm->lock);
+	rwlock_wlock(&vm->lock);
 
 	for (address = page_start; address < page_end; address += PAGE_SIZE) {
 		region = vmspace_find_region_locked(vm, address, 1);
@@ -417,13 +417,13 @@ vmspace_lock_range(
 		    (region->flags & VM_REGION_GUARD) != 0 ||
 		    (region->prot & (HAL_SPACE_READ | HAL_SPACE_WRITE |
 		    HAL_SPACE_EXEC)) == 0) {
-			mutex_unlock(&vm->lock);
+			rwlock_wunlock(&vm->lock);
 			vm_metadata_leave();
 			return ENOMEM;
 		}
 	}
 
-	mutex_unlock(&vm->lock);
+	rwlock_wunlock(&vm->lock);
 	vm_metadata_leave();
 
 	/* Faults every page in when locking so the range is resident. */
@@ -432,7 +432,7 @@ vmspace_lock_range(
 		     address += PAGE_SIZE) {
 			access = HAL_SPACE_READ;
 			vm_metadata_enter();
-			mutex_lock(&vm->lock);
+			rwlock_wlock(&vm->lock);
 			region = vmspace_find_region_locked(vm, address, 1);
 			if (region != NULL) {
 				if ((region->prot & HAL_SPACE_READ) != 0)
@@ -444,7 +444,7 @@ vmspace_lock_range(
 				else
 					region = NULL;
 			}
-			mutex_unlock(&vm->lock);
+			rwlock_wunlock(&vm->lock);
 			vm_metadata_leave();
 
 			if (region == NULL)
@@ -457,12 +457,12 @@ vmspace_lock_range(
 
 	/* Updates the page lock bit across the validated range. */
 	vm_metadata_enter();
-	mutex_lock(&vm->lock);
+	rwlock_wlock(&vm->lock);
 
 	for (address = page_start; address < page_end; address += PAGE_SIZE) {
 		region = vmspace_find_region_locked(vm, address, 1);
 		if (region == NULL) {
-			mutex_unlock(&vm->lock);
+			rwlock_wunlock(&vm->lock);
 			vm_metadata_leave();
 			return ENOMEM;
 		}
@@ -475,7 +475,7 @@ vmspace_lock_range(
 		}
 	}
 
-	mutex_unlock(&vm->lock);
+	rwlock_wunlock(&vm->lock);
 	vm_metadata_leave();
 	return 0;
 }
@@ -509,13 +509,13 @@ vmspace_mincore_chunk(
 
 	/* Checks each page's backing residency under the space lock. */
 	vm_metadata_enter();
-	mutex_lock(&vm->lock);
+	rwlock_wlock(&vm->lock);
 
 	for (i = 0; i < page_count; i++) {
 		address = start + i * PAGE_SIZE;
 		region = vmspace_find_region_locked(vm, address, 1);
 		if (region == NULL) {
-			mutex_unlock(&vm->lock);
+			rwlock_wunlock(&vm->lock);
 			vm_metadata_leave();
 			return ENOMEM;
 		}
@@ -531,7 +531,7 @@ vmspace_mincore_chunk(
 		vec[i] = resident;
 	}
 
-	mutex_unlock(&vm->lock);
+	rwlock_wunlock(&vm->lock);
 	vm_metadata_leave();
 	return 0;
 }
@@ -551,13 +551,13 @@ vmspace_set_address_limit(
 
 	/* Runs the mapping under the metadata and space locks. */
 	vm_metadata_enter();
-	mutex_lock(&vm->lock);
+	rwlock_wlock(&vm->lock);
 
 	error = vmspace_set_address_limit_locked(vm, limit);
 	if (error == 0)
 		vmspace_generation_advance_locked(vm);
 
-	mutex_unlock(&vm->lock);
+	rwlock_wunlock(&vm->lock);
 	vm_metadata_leave();
 
 	/* Reports the failure. */
@@ -583,13 +583,13 @@ vmspace_set_data_limit(
 
 	/* Runs the mapping under the metadata and space locks. */
 	vm_metadata_enter();
-	mutex_lock(&vm->lock);
+	rwlock_wlock(&vm->lock);
 
 	error = vmspace_set_data_limit_locked(vm, limit);
 	if (error == 0)
 		vmspace_generation_advance_locked(vm);
 
-	mutex_unlock(&vm->lock);
+	rwlock_wunlock(&vm->lock);
 	vm_metadata_leave();
 
 	/* Reports the failure. */
@@ -612,12 +612,12 @@ vmspace_set_stack_limit(
 		return;
 
 	vm_metadata_enter();
-	mutex_lock(&vm->lock);
+	rwlock_wlock(&vm->lock);
 
 	vmspace_set_stack_limit_locked(vm, limit);
 	vmspace_generation_advance_locked(vm);
 
-	mutex_unlock(&vm->lock);
+	rwlock_wunlock(&vm->lock);
 	vm_metadata_leave();
 }
 
@@ -736,7 +736,7 @@ vmspace_replace_prepared(
 	start = prepared->start;
 	end = start + prepared->size;
 	vm_metadata_enter();
-	mutex_lock(&vm->lock);
+	rwlock_wlock(&vm->lock);
 
 	vmspace_wait_faults_locked(vm);
 
@@ -830,7 +830,7 @@ vmspace_replace_prepared(
 out_locked:
 	/* Leaves the locks and frees the split records the pass reserved. */
 
-	mutex_unlock(&vm->lock);
+	rwlock_wunlock(&vm->lock);
 	vm_metadata_leave();
 
 	kern_free(split_first);

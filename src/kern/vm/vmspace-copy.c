@@ -197,7 +197,7 @@ vmspace_pin_user_pages(
 retry_faults:
 	/*
 	 * Validate the complete range before taking the first backing pin.
-	 * Holding both metadata locks until the final pin closes the old
+	 * Holding the VM read lock until the final pin closes the old
 	 * wire/unlock/rewalk gap in which unmap, remap, or fork could
 	 * change page identity.
 	 */
@@ -207,8 +207,7 @@ retry_faults:
 	wait_fault = 0;
 	fault_sequence = 0;
 	unready = page_count;
-	vm_metadata_enter();
-	mutex_lock(&vm->lock);
+	rwlock_rlock(&vm->lock);
 
 	error = vmspace_check_locked(vm, address, size, required);
 
@@ -328,8 +327,7 @@ retry_faults:
 			vmspace_pin_page_checkpoint(vm, index, page_count);
 	}
 
-	mutex_unlock(&vm->lock);
-	vm_metadata_leave();
+	rwlock_runlock(&vm->lock);
 
 	if (error == 0)
 		return 0;
@@ -386,16 +384,14 @@ vmspace_check(
 {
 	int error;
 
-	/* Checks the range under the metadata and space locks. */
+	/* Checks the range under the VM read lock. */
 	if (vm == NULL || vm == &kernel_vmspace)
 		return EFAULT;
-	vm_metadata_enter();
-	mutex_lock(&vm->lock);
+	rwlock_rlock(&vm->lock);
 
 	error = vmspace_check_locked(vm, address, size, required);
 
-	mutex_unlock(&vm->lock);
-	vm_metadata_leave();
+	rwlock_runlock(&vm->lock);
 
 	/* Reports the failure. */
 	if (error != 0)
@@ -502,14 +498,12 @@ vmspace_pin_mapping_ready(
 {
 	int ready;
 
-	/* Looks at the page under the metadata and space locks. */
-	vm_metadata_enter();
-	mutex_lock(&vm->lock);
+	/* Looks at the page under the VM read lock. */
+	rwlock_rlock(&vm->lock);
 
 	ready = vmspace_pin_mapping_ready_locked(vm, address, required);
 
-	mutex_unlock(&vm->lock);
-	vm_metadata_leave();
+	rwlock_runlock(&vm->lock);
 
 	/* Reports whether the page is ready. */
 	return ready;
@@ -699,8 +693,7 @@ copy_backing(
 	 */
 	if (page_count == 1U) {
 		kern_memset(&stack_pages[0], 0, sizeof(stack_pages[0]));
-		vm_metadata_enter();
-		mutex_lock(&vm->lock);
+		rwlock_rlock(&vm->lock);
 
 		/* The region that holds the address, if one does. */
 		region = vmspace_region_from(vm, user_address);
@@ -723,8 +716,7 @@ copy_backing(
 				vmspace_pin_page_checkpoint(vm, 0U, 1U);
 		}
 
-		mutex_unlock(&vm->lock);
-		vm_metadata_leave();
+		rwlock_runlock(&vm->lock);
 
 		/* The bytes through the pinned page, then the pin let go. */
 		if (stack_pages[0].kind == VMSPACE_PINNED_PRIVATE) {

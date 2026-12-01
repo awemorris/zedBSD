@@ -249,7 +249,7 @@ struct vmspace {
 	/*
 	 * Serializes region/page metadata; generation changes on every commit.
 	 */
-	struct mutex lock;
+	struct rwlock lock;
 
 	struct wait_queue fault_waitq;
 	uint64_t generation;

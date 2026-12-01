@@ -570,12 +570,12 @@ kern_sysctl(
 		if (process->vmspace == NULL ||
 		    process->vmspace->stack_top <= process->vmspace->stack_bottom)
 			return ENOENT;
-		mutex_lock(&process->vmspace->lock);
+		rwlock_rlock(&process->vmspace->lock);
 		stack_info.stack_bottom = (uint64_t)process->vmspace->stack_bottom;
 		stack_info.stack_top = (uint64_t)process->vmspace->stack_top;
 		stack_info.guard_size =
 		    (uint64_t)(process->vmspace->stack_bottom - process->vmspace->stack_guard_bottom);
-		mutex_unlock(&process->vmspace->lock);
+		rwlock_runlock(&process->vmspace->lock);
 		return sysctl_output(oldp, oldlenp, &stack_info, sizeof(stack_info));
 	}
 

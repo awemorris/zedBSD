@@ -73,12 +73,12 @@ vmspace_sync(
 		offset = 0;
 
 		vm_metadata_enter();
-		mutex_lock(&vm->lock);
+		rwlock_wlock(&vm->lock);
 
 		/* Refuses a range that reaches a hole in the address space. */
 		region = vmspace_find_region_locked(vm, current, 1);
 		if (region == NULL) {
-			mutex_unlock(&vm->lock);
+			rwlock_wunlock(&vm->lock);
 			vm_metadata_leave();
 			return ENOMEM;
 		}
@@ -97,7 +97,7 @@ vmspace_sync(
 		}
 
 		/* Syncs the object outside the locks, then releases it. */
-		mutex_unlock(&vm->lock);
+		rwlock_wunlock(&vm->lock);
 		vm_metadata_leave();
 
 		if (object != NULL)
@@ -118,9 +118,9 @@ vmspace_sync(
 	/* An invalidating sync forces every fault to look again. */
 	if ((flags & MS_INVALIDATE) != 0) {
 		vm_metadata_enter();
-		mutex_lock(&vm->lock);
+		rwlock_wlock(&vm->lock);
 		vmspace_generation_advance_locked(vm);
-		mutex_unlock(&vm->lock);
+		rwlock_wunlock(&vm->lock);
 		vm_metadata_leave();
 	}
 
@@ -146,13 +146,13 @@ vmspace_map_anon_fixed_noreplace(
 
 	/* Runs the mapping under the metadata and space locks. */
 	vm_metadata_enter();
-	mutex_lock(&vm->lock);
+	rwlock_wlock(&vm->lock);
 
 	error = vmspace_map_anon_fixed_noreplace_locked(vm, start, size, prot, result);
 	if (error == 0)
 		vmspace_generation_advance_locked(vm);
 
-	mutex_unlock(&vm->lock);
+	rwlock_wunlock(&vm->lock);
 	vm_metadata_leave();
 
 	/* Reports the failure. */
@@ -277,7 +277,7 @@ vmspace_map_anon_shared_find(
 
 	/* Finds a free range and maps the object there. */
 	vm_metadata_enter();
-	mutex_lock(&vm->lock);
+	rwlock_wlock(&vm->lock);
 
 	/* Places the mapping in the first free range that fits. */
 	error = vmspace_find_free_range_locked(vm, hint, rounded, PAGE_SIZE, &start);
@@ -302,7 +302,7 @@ vmspace_map_anon_shared_find(
 		vmspace_generation_advance_locked(vm);
 	}
 
-	mutex_unlock(&vm->lock);
+	rwlock_wunlock(&vm->lock);
 	vm_metadata_leave();
 
 	if (error != 0)
@@ -342,14 +342,14 @@ vmspace_map_file(
 
 	/* Runs the mapping under the metadata and space locks. */
 	vm_metadata_enter();
-	mutex_lock(&vm->lock);
+	rwlock_wlock(&vm->lock);
 
 	error = vmspace_map_file_locked(vm, start, size, prot, file, offset,
 	    data_start, data_size, object, result);
 	if (error == 0)
 		vmspace_generation_advance_locked(vm);
 
-	mutex_unlock(&vm->lock);
+	rwlock_wunlock(&vm->lock);
 	vm_metadata_leave();
 
 	/* A mapping that failed gives the object back. */
@@ -392,14 +392,14 @@ vmspace_map_file_shared(
 
 	/* Publishes the region while the object makes formatting admission busy. */
 	vm_metadata_enter();
-	mutex_lock(&vm->lock);
+	rwlock_wlock(&vm->lock);
 
 	error = vmspace_map_file_shared_locked(
 		vm, start, size, prot, file, offset, data_size, object, result);
 	if (error == 0)
 		vmspace_generation_advance_locked(vm);
 
-	mutex_unlock(&vm->lock);
+	rwlock_wunlock(&vm->lock);
 	vm_metadata_leave();
 
 	/* Releases failed preparation after leaving address-space locks. */
@@ -505,13 +505,13 @@ vmspace_map_stack(
 		return EINVAL;
 	/* Runs the mapping under the metadata and space locks. */
 	vm_metadata_enter();
-	mutex_lock(&vm->lock);
+	rwlock_wlock(&vm->lock);
 
 	error = vmspace_map_stack_locked(vm, top, size, guard_size);
 	if (error == 0)
 		vmspace_generation_advance_locked(vm);
 
-	mutex_unlock(&vm->lock);
+	rwlock_wunlock(&vm->lock);
 	vm_metadata_leave();
 
 	/* Reports the failure. */
@@ -537,11 +537,11 @@ vmspace_find_region(
 	if (vm == NULL || vm == &kernel_vmspace)
 		return NULL;
 	vm_metadata_enter();
-	mutex_lock(&vm->lock);
+	rwlock_wlock(&vm->lock);
 
 	region = vmspace_find_region_locked(vm, address, size);
 
-	mutex_unlock(&vm->lock);
+	rwlock_wunlock(&vm->lock);
 	vm_metadata_leave();
 
 	/* Compatibility inspection only; callers must not retain the pointer. */
@@ -571,7 +571,7 @@ vmspace_shared_mapping_key(
 		return EINVAL;
 	/* Reports the object and offset of a shared file-backed region. */
 	vm_metadata_enter();
-	mutex_lock(&vm->lock);
+	rwlock_wlock(&vm->lock);
 
 	region = vmspace_find_region_locked(vm, address, size);
 	if (region != NULL &&
@@ -586,7 +586,7 @@ vmspace_shared_mapping_key(
 		error = 0;
 	}
 
-	mutex_unlock(&vm->lock);
+	rwlock_wunlock(&vm->lock);
 	vm_metadata_leave();
 
 	/* Reports the failure. */
@@ -616,11 +616,11 @@ vmspace_find_free_range_bounded(
 
 	/* Runs the mapping under the metadata and space locks. */
 	vm_metadata_enter();
-	mutex_lock(&vm->lock);
+	rwlock_wlock(&vm->lock);
 
 	error = vmspace_find_free_range_bounded_locked(vm, minimum, maximum, size, alignment, mapped);
 
-	mutex_unlock(&vm->lock);
+	rwlock_wunlock(&vm->lock);
 	vm_metadata_leave();
 
 	/* Reports the failure. */
@@ -649,11 +649,11 @@ vmspace_find_free_range(
 
 	/* Runs the mapping under the metadata and space locks. */
 	vm_metadata_enter();
-	mutex_lock(&vm->lock);
+	rwlock_wlock(&vm->lock);
 
 	error = vmspace_find_free_range_locked(vm, hint, size, alignment, mapped);
 
-	mutex_unlock(&vm->lock);
+	rwlock_wunlock(&vm->lock);
 	vm_metadata_leave();
 
 	/* Reports the failure. */
@@ -715,7 +715,7 @@ vmspace_map_jit(
 
 	/* On a free range, the region marked under the same locks that publish it. */
 	vm_metadata_enter();
-	mutex_lock(&vm->lock);
+	rwlock_wlock(&vm->lock);
 	region = NULL;
 	if (placement == VM_DEVICE_PLACE_NOREPLACE) {
 		start = address;
@@ -729,7 +729,7 @@ vmspace_map_jit(
 		region->flags |= VM_REGION_JIT;
 		vmspace_generation_advance_locked(vm);
 	}
-	mutex_unlock(&vm->lock);
+	rwlock_wunlock(&vm->lock);
 	vm_metadata_leave();
 
 	/* Reports the failure. */
@@ -759,13 +759,13 @@ vmspace_map_find(
 
 	/* Runs the mapping under the metadata and space locks. */
 	vm_metadata_enter();
-	mutex_lock(&vm->lock);
+	rwlock_wlock(&vm->lock);
 
 	error = vmspace_map_find_locked(vm, hint, size, prot, mapped);
 	if (error == 0)
 		vmspace_generation_advance_locked(vm);
 
-	mutex_unlock(&vm->lock);
+	rwlock_wunlock(&vm->lock);
 	vm_metadata_leave();
 
 	/* Reports the failure. */
@@ -801,14 +801,14 @@ vmspace_map_file_find(
 
 	/* Runs the mapping under the metadata and space locks. */
 	vm_metadata_enter();
-	mutex_lock(&vm->lock);
+	rwlock_wlock(&vm->lock);
 
 	/* Maps the file at a free range, handing the region the object. */
 	error = vmspace_map_file_find_locked(vm, hint, size, prot, file, offset, data_size, object, mapped);
 	if (error == 0)
 		vmspace_generation_advance_locked(vm);
 
-	mutex_unlock(&vm->lock);
+	rwlock_wunlock(&vm->lock);
 	vm_metadata_leave();
 
 	/* A mapping that failed gives the object back. */
@@ -851,13 +851,13 @@ vmspace_map_file_shared_find(
 
 	/* Selects and publishes the region while the object excludes formatting. */
 	vm_metadata_enter();
-	mutex_lock(&vm->lock);
+	rwlock_wlock(&vm->lock);
 
 	error = vmspace_map_file_shared_find_locked(vm, hint, size, prot, file, offset, data_size, object, mapped);
 	if (error == 0)
 		vmspace_generation_advance_locked(vm);
 
-	mutex_unlock(&vm->lock);
+	rwlock_wunlock(&vm->lock);
 	vm_metadata_leave();
 
 	/* Releases failed preparation outside address-space locks. */
@@ -895,7 +895,7 @@ vmspace_map_exec_snapshot(
 
 	/* Maps the snapshot's range, keeping the snapshot alive with the region. */
 	vm_metadata_enter();
-	mutex_lock(&vm->lock);
+	rwlock_wlock(&vm->lock);
 
 	error = vmspace_map_region(vm, start, snapshot->length, prot, VM_BACKING_FILE,
 	    snapshot->input.file, snapshot->offset, start, snapshot->length,
@@ -906,7 +906,7 @@ vmspace_map_exec_snapshot(
 		vmspace_generation_advance_locked(vm);
 	}
 
-	mutex_unlock(&vm->lock);
+	rwlock_wunlock(&vm->lock);
 	vm_metadata_leave();
 
 	/* Reports why the mapping failed. */

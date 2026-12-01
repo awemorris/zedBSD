@@ -82,6 +82,15 @@ struct mutex {
 	unsigned locked;
 };
 
+struct rwlock {
+	struct spinlock guard;
+	struct thread *writer;
+	struct wait_queue readers;
+	struct wait_queue writers;
+	volatile unsigned state;
+	unsigned writer_waiters;
+};
+
 void
 spin_init(
 	struct spinlock *lock,
@@ -139,5 +148,26 @@ mutex_wait(
 	uint64_t observed,
 	uint64_t deadline,
 	unsigned flags);
+
+int
+rwlock_init(
+	struct rwlock *lock,
+	enum lock_rank rank,
+	const char *name);
+void
+rwlock_rlock(
+	struct rwlock *lock);
+void
+rwlock_runlock(
+	struct rwlock *lock);
+void
+rwlock_wlock(
+	struct rwlock *lock);
+void
+rwlock_wunlock(
+	struct rwlock *lock);
+int
+rwlock_wowned(
+	struct rwlock *lock);
 
 #endif

@@ -967,7 +967,7 @@ pin_backing_mappings(
 	/* Pins every mapping and the address space that holds it. */
 	for (page = backing->mappings; page != NULL; page = page->private_next) {
 		vmspace_ref(page->vm);
-		mutex_lock(&page->vm->lock);
+		rwlock_wlock(&page->vm->lock);
 
 		/*
 		 * Traps on a mapping that cannot be pinned: one a pass
@@ -985,7 +985,7 @@ pin_backing_mappings(
 		page->flags |= VM_MAPPING_BUSY;
 		page->region->hold_count++;
 
-		mutex_unlock(&page->vm->lock);
+		rwlock_wunlock(&page->vm->lock);
 	}
 }
 
@@ -1001,7 +1001,7 @@ unpin_backing_mappings(
 	for (page = backing->mappings; page != NULL; page = page->private_next) {
 		/* Retires the reclaim state the pass left on the mapping. */
 		vm = page->vm;
-		mutex_lock(&vm->lock);
+		rwlock_wlock(&vm->lock);
 
 		/*
 		 * A mapping this pass unmapped is published as no longer
@@ -1037,7 +1037,7 @@ unpin_backing_mappings(
 
 		vmspace_fault_wake_locked(vm);
 
-		mutex_unlock(&vm->lock);
+		rwlock_wunlock(&vm->lock);
 
 		/* Never run final vmspace destruction under either VM metadata lock. */
 		vmspace_put_deferred(vm);
@@ -1318,7 +1318,7 @@ discard_file_backing_owned(
 		/* Splices the page out of its region. */
 		vm = page->vm;
 		next = page->private_next;
-		mutex_lock(&vm->lock);
+		rwlock_wlock(&vm->lock);
 
 		vmspace_region_page_unlink(page->region, page);
 
@@ -1334,7 +1334,7 @@ discard_file_backing_owned(
 
 		vmspace_fault_wake_locked(vm);
 
-		mutex_unlock(&vm->lock);
+		rwlock_wunlock(&vm->lock);
 
 		/* Frees the mapping and its share of the backing. */
 		page->private_page = NULL;

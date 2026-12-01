@@ -1219,9 +1219,9 @@ system_get_process(
 	output.struct_size = sizeof(output);
 	vmspace = process_vmspace_ref(process);
 	if (vmspace != NULL) {
-		mutex_lock(&vmspace->lock);
+		rwlock_rlock(&vmspace->lock);
 		output.virtual_bytes = vmspace->mapped_virtual_bytes;
-		mutex_unlock(&vmspace->lock);
+		rwlock_runlock(&vmspace->lock);
 		vmspace_put(vmspace);
 	}
 
@@ -1568,7 +1568,7 @@ system_process_file_usage(
 	/* Checks every mapped file, telling executable mappings apart. */
 	vmspace = process_vmspace_ref(process);
 	if (vmspace != NULL) {
-		mutex_lock(&vmspace->lock);
+		rwlock_rlock(&vmspace->lock);
 		for (region = vmspace->regions; region != NULL;
 		     region = region->next) {
 			region_socket_match = 0;
@@ -1581,7 +1581,7 @@ system_process_file_usage(
 				flags |= KERN_SYSTEM_FILE_USAGE_MAPPED;
 		}
 
-		mutex_unlock(&vmspace->lock);
+		rwlock_runlock(&vmspace->lock);
 		vmspace_put(vmspace);
 	}
 

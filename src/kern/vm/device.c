@@ -370,7 +370,7 @@ vmspace_map_device(
 
 	/* Address selection and region publication share the usual VM serializer. */
 	vm_metadata_enter();
-	mutex_lock(&vm->lock);
+	rwlock_wlock(&vm->lock);
 
 	/* Resolves an exact unoccupied placement or searches the ordinary user address range. */
 	start = hint;
@@ -416,7 +416,7 @@ vmspace_map_device(
 		vmspace_generation_advance_locked(vm);
 	}
 
-	mutex_unlock(&vm->lock);
+	rwlock_wunlock(&vm->lock);
 	vm_metadata_leave();
 
 	/* The caller keeps its initial backing reference on both success and failure. */
@@ -460,7 +460,7 @@ vmspace_device_fault(
 
 	/* Publish completion before releasing the hold which excluded VM mutation. */
 	vm_metadata_enter();
-	mutex_lock(&vm->lock);
+	rwlock_wlock(&vm->lock);
 
 	/* Only a successful HAL operation makes the retained device page visible to user access. */
 	if (error == 0)
@@ -472,7 +472,7 @@ vmspace_device_fault(
 	vmspace_generation_advance_locked(vm);
 	vmspace_fault_wake_locked(vm);
 
-	mutex_unlock(&vm->lock);
+	rwlock_wunlock(&vm->lock);
 	vm_metadata_leave();
 
 	/* An allocation failure retains only harmless page metadata for a later retry. */

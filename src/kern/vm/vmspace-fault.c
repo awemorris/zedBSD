@@ -166,7 +166,7 @@ retry:
 	/* Finds the region and any existing page, waiting out a BUSY one. */
 	error = 0;
 	vm_metadata_enter();
-	mutex_lock(&vm->lock);
+	rwlock_wlock(&vm->lock);
 
 	/*
 	 * Waits out a fork that is copying this address space.  Every
@@ -177,7 +177,7 @@ retry:
 	 */
 	if (vm->forking) {
 		sequence = waitq_sequence(&vm->fault_waitq);
-		mutex_unlock(&vm->lock);
+		rwlock_wunlock(&vm->lock);
 		vm_metadata_leave();
 		vmspace_wait_fault_event(vm, sequence);
 		goto retry;
@@ -186,7 +186,7 @@ retry:
 	/* Rejects an address no region covers with the access asked for. */
 	region = vmspace_find_region_locked(vm, address, 1);
 	if (region == NULL || (region->prot & required) == 0) {
-		mutex_unlock(&vm->lock);
+		rwlock_wunlock(&vm->lock);
 		vm_metadata_leave();
 		return EFAULT;
 	}
@@ -195,7 +195,7 @@ retry:
 	page = vmspace_find_page(region, page_address);
 	if (page != NULL && (page->flags & VM_MAPPING_BUSY) != 0) {
 		sequence = waitq_sequence(&vm->fault_waitq);
-		mutex_unlock(&vm->lock);
+		rwlock_wunlock(&vm->lock);
 		vm_metadata_leave();
 		vmspace_wait_fault_event(vm, sequence);
 		goto retry;
@@ -204,7 +204,7 @@ retry:
 	/* Device storage remains resident; an absent PTE only needs remapping. */
 	if (page != NULL && region->device != NULL) {
 		if ((page->flags & VM_MAPPING_MAPPED) != 0) {
-			mutex_unlock(&vm->lock);
+			rwlock_wunlock(&vm->lock);
 			vm_metadata_leave();
 			return 0;
 		}
@@ -212,7 +212,7 @@ retry:
 		/* The region hold prevents unmap or split while the HAL changes its PTE. */
 		page->flags |= VM_MAPPING_BUSY;
 		region->hold_count++;
-		mutex_unlock(&vm->lock);
+		rwlock_wunlock(&vm->lock);
 		vm_metadata_leave();
 		/* Completes the held device mapping after all VM locks were released. */
 		error = vmspace_device_fault(vm, region, page);
@@ -231,7 +231,7 @@ retry:
 		    (page->flags & VM_MAPPING_MAPPED) == 0)) {
 			page->flags |= VM_MAPPING_BUSY;
 			region->hold_count++;
-			mutex_unlock(&vm->lock);
+			rwlock_wunlock(&vm->lock);
 			vm_metadata_leave();
 			error = vmspace_exec_cache_fault(vm, region, page, required);
 			if (error == EAGAIN)
@@ -239,7 +239,7 @@ retry:
 			return error;
 		}
 
-		mutex_unlock(&vm->lock);
+		rwlock_wunlock(&vm->lock);
 		vm_metadata_leave();
 		return 0;
 	}
@@ -257,7 +257,7 @@ retry:
 		retry_fault = 0;
 
 		if (page->private_page == NULL) {
-			mutex_unlock(&vm->lock);
+			rwlock_wunlock(&vm->lock);
 			vm_metadata_leave();
 			return EFAULT;
 		}
@@ -274,7 +274,7 @@ retry:
 		cow_write = required == HAL_SPACE_WRITE &&
 		    (page->flags & VM_MAPPING_COW) != 0;
 
-		mutex_unlock(&vm->lock);
+		rwlock_wunlock(&vm->lock);
 		vm_metadata_leave();
 
 		/*
@@ -302,7 +302,7 @@ retry:
 
 		/* Waiting for another vmspace's owner may have changed this backing. */
 		vm_metadata_enter();
-		mutex_lock(&vm->lock);
+		rwlock_wlock(&vm->lock);
 
 		if (error == 0) {
 			if (vmspace_find_region_locked(vm, address, 1) != region) {
@@ -340,7 +340,7 @@ retry:
 				error = EAGAIN;
 		}
 
-		mutex_unlock(&vm->lock);
+		rwlock_wunlock(&vm->lock);
 		vm_metadata_leave();
 
 		/* Brings a swapped page back and prepares a COW copy. */
@@ -390,7 +390,7 @@ retry:
 
 		/* Revalidates everything and installs the mapping. */
 		vm_metadata_enter();
-		mutex_lock(&vm->lock);
+		rwlock_wlock(&vm->lock);
 
 		if (old_unmapped)
 			page->flags &= ~VM_MAPPING_MAPPED;
@@ -447,7 +447,7 @@ retry:
 
 		/* Map-table pressure reclaims a reserve and retries. */
 		if (map_pressure) {
-			mutex_unlock(&vm->lock);
+			rwlock_wunlock(&vm->lock);
 			vm_metadata_leave();
 			if (map_pressure_retries < VM_PAGE_MAP_RECLAIM_RETRIES &&
 			    reclaim_page_map_reserve(page) != 0) {
@@ -457,7 +457,7 @@ retry:
 
 			/* Retakes the locks and traps if the reservation did not survive. */
 			vm_metadata_enter();
-			mutex_lock(&vm->lock);
+			rwlock_wlock(&vm->lock);
 			if (vmspace_find_region_locked(vm, address, 1) != region ||
 			    vmspace_find_page(region, page_address) != page ||
 			    page->private_page != reserved_backing ||
@@ -477,7 +477,7 @@ retry:
 
 		retry_fault = error == EAGAIN;
 		vmspace_fault_wake_locked(vm);
-		mutex_unlock(&vm->lock);
+		rwlock_wunlock(&vm->lock);
 		vm_metadata_leave();
 
 		if (backing_owner)
@@ -500,7 +500,7 @@ retry:
 	region->hold_count++;
 	reservation_generation = vm->generation;
 
-	mutex_unlock(&vm->lock);
+	rwlock_wunlock(&vm->lock);
 	vm_metadata_leave();
 
 	page = vm_page_alloc_metadata();
@@ -516,7 +516,7 @@ retry:
 
 	/* Links the placeholder unless the page appeared meanwhile. */
 	vm_metadata_enter();
-	mutex_lock(&vm->lock);
+	rwlock_wlock(&vm->lock);
 
 	if (vmspace_find_region_locked(vm, address, 1) != region ||
 	    (region->prot & required) == 0) {
@@ -528,7 +528,7 @@ retry:
 	if (vmspace_find_page(region, page_address) != NULL) {
 		region->hold_count--;
 		vmspace_fault_wake_locked(vm);
-		mutex_unlock(&vm->lock);
+		rwlock_wunlock(&vm->lock);
 		vm_metadata_leave();
 		vm_page_free_metadata(page);
 		goto retry;
@@ -546,7 +546,7 @@ retry:
 	reservation_generation = vm->generation;
 	new_reservation_prot = region->prot;
 
-	mutex_unlock(&vm->lock);
+	rwlock_wunlock(&vm->lock);
 	vm_metadata_leave();
 
 	/* The driver has already materialized and retained every device page. */
@@ -654,7 +654,7 @@ retry:
 		page->flags |= VM_PAGE_RESIDENT | VM_MAPPING_MAPPED;
 
 		vm_metadata_enter();
-		mutex_lock(&vm->lock);
+		rwlock_wlock(&vm->lock);
 
 		if (vmspace_find_region_locked(vm, address, 1) != region ||
 		    vmspace_find_page(region, page_address) != page)
@@ -674,7 +674,7 @@ retry:
 
 		vmspace_generation_advance_locked(vm);
 		vmspace_fault_wake_locked(vm);
-		mutex_unlock(&vm->lock);
+		rwlock_wunlock(&vm->lock);
 		vm_metadata_leave();
 
 		if (required == HAL_SPACE_WRITE && snapshot_cached)
@@ -735,7 +735,7 @@ retry:
 
 	/* Revalidates the reservation before mapping the frame. */
 	vm_metadata_enter();
-	mutex_lock(&vm->lock);
+	rwlock_wlock(&vm->lock);
 
 	if (error == 0) {
 		irq = spin_lock_irqsave(&reserved_backing->state_lock);
@@ -775,7 +775,7 @@ retry:
 		 * leaves both it and the reclaimed frame available to a HAL
 		 * which needs separate allocation metadata and table storage.
 		 */
-		mutex_unlock(&vm->lock);
+		rwlock_wunlock(&vm->lock);
 		vm_metadata_leave();
 		if (map_pressure_retries < VM_PAGE_MAP_RECLAIM_RETRIES &&
 		    reclaim_page_map_reserve(page) != 0) {
@@ -799,7 +799,7 @@ retry:
 	vmspace_generation_advance_locked(vm);
 	vmspace_fault_wake_locked(vm);
 
-	mutex_unlock(&vm->lock);
+	rwlock_wunlock(&vm->lock);
 	vm_metadata_leave();
 
 	vm_private_page_io_release(reserved_backing);
@@ -820,7 +820,7 @@ remove_placeholder:
 	}
 
 	vm_metadata_enter();
-	mutex_lock(&vm->lock);
+	rwlock_wlock(&vm->lock);
 
 unlink_locked:
 	/* Unlinks the placeholder, if it was published, and releases the region hold. */
@@ -834,7 +834,7 @@ unlink_locked:
 
 	vmspace_fault_wake_locked(vm);
 
-	mutex_unlock(&vm->lock);
+	rwlock_wunlock(&vm->lock);
 	vm_metadata_leave();
 
 	if (page->private_page != NULL)
@@ -860,7 +860,7 @@ unlink_locked:
 release_region:
 	/* Releases the region hold this fault took and wakes the waiters. */
 	vm_metadata_enter();
-	mutex_lock(&vm->lock);
+	rwlock_wlock(&vm->lock);
 
 	if (region->hold_count == 0)
 		HAL_FATAL("VM fault region hold underflow");
@@ -868,7 +868,7 @@ release_region:
 
 	vmspace_fault_wake_locked(vm);
 
-	mutex_unlock(&vm->lock);
+	rwlock_wunlock(&vm->lock);
 	vm_metadata_leave();
 
 	/* Reports the failure. */
@@ -950,11 +950,11 @@ vmspace_wait_faults_locked(
 
 		/* Fault completion needs the outer cross-vm metadata lock. */
 		sequence = waitq_sequence(&vm->fault_waitq);
-		mutex_unlock(&vm->lock);
+		rwlock_wunlock(&vm->lock);
 		vm_metadata_leave();
 		vmspace_wait_fault_event(vm, sequence);
 		vm_metadata_enter();
-		mutex_lock(&vm->lock);
+		rwlock_wlock(&vm->lock);
 	}
 }
 
@@ -1226,7 +1226,7 @@ vmspace_exec_cache_fault(
 
 	/* Revalidates everything and installs the mapping. */
 	vm_metadata_enter();
-	mutex_lock(&vm->lock);
+	rwlock_wlock(&vm->lock);
 
 	if ((page->flags & VM_MAPPING_BUSY) == 0 || region->hold_count == 0)
 		HAL_FATAL("exec cache fault lost reservation");
@@ -1266,7 +1266,7 @@ vmspace_exec_cache_fault(
 	region->hold_count--;
 	vmspace_fault_wake_locked(vm);
 
-	mutex_unlock(&vm->lock);
+	rwlock_wunlock(&vm->lock);
 	vm_metadata_leave();
 
 	if (fresh != NULL)

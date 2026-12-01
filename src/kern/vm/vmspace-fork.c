@@ -87,7 +87,7 @@ vmspace_fork(
 		wait_backing = NULL;
 		failed_copy = NULL;
 		vm_metadata_enter();
-		mutex_lock(&source->lock);
+		rwlock_wlock(&source->lock);
 
 		/*
 		 * Waits for another fork of the same space to end: each
@@ -96,11 +96,11 @@ vmspace_fork(
 		 */
 		while (source->forking) {
 			sequence = waitq_sequence(&source->fault_waitq);
-			mutex_unlock(&source->lock);
+			rwlock_wunlock(&source->lock);
 			vm_metadata_leave();
 			vmspace_wait_fault_event(source, sequence);
 			vm_metadata_enter();
-			mutex_lock(&source->lock);
+			rwlock_wlock(&source->lock);
 		}
 
 		/* Holds the source's faults off until this copy ends. */
@@ -116,7 +116,7 @@ vmspace_fork(
 		vmspace_fault_wake_locked(source);
 
 		/* Leaves the source locks. */
-		mutex_unlock(&source->lock);
+		rwlock_wunlock(&source->lock);
 		vm_metadata_leave();
 
 		/* Retires a failed copy. */
@@ -315,13 +315,13 @@ fork_region(
 		}
 
 		/* Downgrades the source and maps the child with no VM lock held. */
-		mutex_unlock(&source->lock);
+		rwlock_wunlock(&source->lock);
 		vm_metadata_leave();
 		map_error = fork_batch_map(source, copy, batch, count);
 
 		/* Takes the VM locks back. */
 		vm_metadata_enter();
-		mutex_lock(&source->lock);
+		rwlock_wlock(&source->lock);
 
 		/* Releases each pin after checking that nothing moved. */
 		fork_batch_release(source, source_region, batch, count);

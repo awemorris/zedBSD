@@ -851,3 +851,244 @@ mutex_set_owner(
 	/* Writes the owner atomically. */
 	__atomic_store_n(&mutex->owner, owner, __ATOMIC_RELAXED);
 }
+
+#define RWLOCK_WRITER		0x80000000U
+#define RWLOCK_WRITER_WAITERS	0x40000000U
+#define RWLOCK_READER_MASK	0x3fffffffU
+
+/* Reads a rwlock's writer without the guard. */
+static struct thread *
+rwlock_writer_owner(
+	struct rwlock *lock)
+{
+	if (lock_one_cpu)
+		return *(struct thread *volatile *)&lock->writer;
+
+	return __atomic_load_n(&lock->writer, __ATOMIC_ACQUIRE);
+}
+
+/* Writes a rwlock's writer. */
+static void
+rwlock_set_writer(
+	struct rwlock *lock,
+	struct thread *writer)
+{
+	if (lock_one_cpu) {
+		*(struct thread *volatile *)&lock->writer = writer;
+		return;
+	}
+
+	__atomic_store_n(&lock->writer, writer, __ATOMIC_RELAXED);
+}
+
+/* Initializes an unlocked read-write lock. */
+int
+rwlock_init(
+	struct rwlock *lock,
+	enum lock_rank rank,
+	const char *name)
+{
+	if (lock == NULL)
+		return EINVAL;
+
+	spin_init(&lock->guard, rank, name);
+	lock->writer = NULL;
+	waitq_init(&lock->readers, name);
+	waitq_init(&lock->writers, name);
+	lock->state = 0U;
+	lock->writer_waiters = 0U;
+	return 0;
+}
+
+/* Acquires a read-write lock for shared reading. */
+void
+rwlock_rlock(
+	struct rwlock *lock)
+{
+	struct thread *thread;
+	unsigned long irq;
+	uint64_t observed;
+	unsigned cur;
+
+	thread = thread_current();
+	if (lock == NULL || thread == NULL)
+		return;
+
+	if (rwlock_writer_owner(lock) == thread)
+		__builtin_trap();
+
+	cur = atomic_raw_load_relaxed(&lock->state);
+	if ((cur & (RWLOCK_WRITER | RWLOCK_WRITER_WAITERS)) == 0U &&
+	    cur < RWLOCK_READER_MASK) {
+		if (atomic_raw_compare_exchange(&lock->state, &cur, cur + 1U))
+			return;
+	}
+
+	irq = spin_lock_irqsave(&lock->guard);
+
+	for (;;) {
+		cur = atomic_raw_load_relaxed(&lock->state);
+		if ((cur & (RWLOCK_WRITER | RWLOCK_WRITER_WAITERS)) == 0U &&
+		    cur < RWLOCK_READER_MASK) {
+			if (atomic_raw_compare_exchange(&lock->state, &cur, cur + 1U))
+				break;
+			continue;
+		}
+
+		observed = waitq_sequence(&lock->readers);
+		cur = atomic_raw_load_relaxed(&lock->state);
+		if ((cur & (RWLOCK_WRITER | RWLOCK_WRITER_WAITERS)) == 0U &&
+		    cur < RWLOCK_READER_MASK)
+			continue;
+		(void)waitq_sleep(&lock->readers, &lock->guard, observed, 0, 0);
+	}
+
+	spin_unlock_irqrestore(&lock->guard, irq);
+}
+
+/* Releases a shared read lock. */
+void
+rwlock_runlock(
+	struct rwlock *lock)
+{
+	unsigned long irq;
+	unsigned cur;
+
+	if (lock == NULL)
+		__builtin_trap();
+
+	for (;;) {
+		cur = atomic_raw_load_relaxed(&lock->state);
+		if ((cur & RWLOCK_READER_MASK) == 0U)
+			__builtin_trap();
+		if (cur == (1U | RWLOCK_WRITER_WAITERS))
+			break;
+		if (atomic_raw_compare_exchange(&lock->state, &cur, cur - 1U))
+			return;
+	}
+
+	irq = spin_lock_irqsave(&lock->guard);
+
+	for (;;) {
+		cur = atomic_raw_load_relaxed(&lock->state);
+		if ((cur & RWLOCK_READER_MASK) == 0U)
+			__builtin_trap();
+		if (atomic_raw_compare_exchange(&lock->state, &cur, cur - 1U)) {
+			if (((cur - 1U) & RWLOCK_READER_MASK) == 0U &&
+			    lock->writer_waiters > 0U)
+				waitq_wake_one(&lock->writers);
+			break;
+		}
+	}
+
+	spin_unlock_irqrestore(&lock->guard, irq);
+}
+
+/* Acquires a read-write lock for exclusive writing. */
+void
+rwlock_wlock(
+	struct rwlock *lock)
+{
+	struct thread *thread;
+	unsigned long irq;
+	uint64_t observed;
+	unsigned cur;
+	unsigned next;
+
+	thread = thread_current();
+	if (lock == NULL || thread == NULL)
+		return;
+
+	if (rwlock_writer_owner(lock) == thread)
+		__builtin_trap();
+
+	cur = 0U;
+	if (atomic_raw_compare_exchange(&lock->state, &cur, RWLOCK_WRITER)) {
+		rwlock_set_writer(lock, thread);
+		return;
+	}
+
+	irq = spin_lock_irqsave(&lock->guard);
+	lock->writer_waiters++;
+
+	for (;;) {
+		cur = atomic_raw_load_relaxed(&lock->state);
+		if ((cur & (RWLOCK_WRITER | RWLOCK_READER_MASK)) == 0U) {
+			next = RWLOCK_WRITER;
+			if (lock->writer_waiters > 1U)
+				next |= RWLOCK_WRITER_WAITERS;
+			if (atomic_raw_compare_exchange(&lock->state, &cur, next)) {
+				lock->writer_waiters--;
+				break;
+			}
+			continue;
+		}
+
+		if ((cur & RWLOCK_WRITER_WAITERS) == 0U) {
+			if (!atomic_raw_compare_exchange(&lock->state, &cur,
+			    cur | RWLOCK_WRITER_WAITERS))
+				continue;
+		}
+
+		observed = waitq_sequence(&lock->writers);
+		cur = atomic_raw_load_relaxed(&lock->state);
+		if ((cur & (RWLOCK_WRITER | RWLOCK_READER_MASK)) == 0U)
+			continue;
+		(void)waitq_sleep(&lock->writers, &lock->guard, observed, 0, 0);
+	}
+
+	spin_unlock_irqrestore(&lock->guard, irq);
+	rwlock_set_writer(lock, thread);
+}
+
+/* Releases an exclusive write lock. */
+void
+rwlock_wunlock(
+	struct rwlock *lock)
+{
+	struct thread *thread;
+	unsigned long irq;
+	unsigned cur;
+	unsigned next;
+
+	if (lock == NULL)
+		__builtin_trap();
+
+	thread = thread_current();
+	if (thread == NULL || rwlock_writer_owner(lock) != thread)
+		__builtin_trap();
+
+	rwlock_set_writer(lock, NULL);
+
+	irq = spin_lock_irqsave(&lock->guard);
+
+	for (;;) {
+		cur = atomic_raw_load_relaxed(&lock->state);
+		if ((cur & RWLOCK_WRITER) == 0U)
+			__builtin_trap();
+		next = (lock->writer_waiters > 0U) ? RWLOCK_WRITER_WAITERS : 0U;
+		if (atomic_raw_compare_exchange(&lock->state, &cur, next))
+			break;
+	}
+
+	if (lock->writer_waiters > 0U)
+		waitq_wake_one(&lock->writers);
+	else
+		waitq_wake_all(&lock->readers);
+
+	spin_unlock_irqrestore(&lock->guard, irq);
+}
+
+/* Tests whether the current thread holds the write lock. */
+int
+rwlock_wowned(
+	struct rwlock *lock)
+{
+	struct thread *thread;
+
+	thread = thread_current();
+	if (lock == NULL || thread == NULL)
+		return 0;
+
+	return rwlock_writer_owner(lock) == thread ? 1 : 0;
+}

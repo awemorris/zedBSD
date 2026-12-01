@@ -184,7 +184,7 @@ vmspace_create(
 
 	/* Starts with one reference and the maximum limits. */
 	refcount_init(&vm->refs, 1);
-	(void)mutex_init(&vm->lock, LOCK_RANK_VMSPACE, "VM space");
+	(void)rwlock_init(&vm->lock, LOCK_RANK_VMSPACE, "VM space");
 	waitq_init(&vm->fault_waitq, "VM fault");
 
 	vm->generation = 1;
