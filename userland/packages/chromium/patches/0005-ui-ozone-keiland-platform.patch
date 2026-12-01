@@ -1518,7 +1518,7 @@
 +#endif  // UI_OZONE_PLATFORM_KEILAND_KEILAND_TITLEBAR_H_
 --- /dev/null
 +++ b/ui/ozone/platform/keiland/keiland_window.cc
-@@ -0,0 +1,1068 @@
+@@ -0,0 +1,1088 @@
 +// Copyright 2026 The Chromium Authors and zedBSD Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -2438,10 +2438,24 @@
 +
 +void KeilandWindow::Show(bool inactive) {
 +  visible_ = true;
-+  if (parent_ && sub_surface_ && shm_buffer_) {
-+    wl_surface_attach(sub_surface_, shm_buffer_, 0, 0);
-+    wl_surface_damage(sub_surface_, 0, 0, shm_size_.width(),
-+                      shm_size_.height());
++  if (parent_ && sub_surface_) {
++    if (!wl_subsurface_ && parent_->wl_subcompositor_ && parent_->window_) {
++      wl_subsurface_ = wl_subcompositor_get_subsurface(
++          parent_->wl_subcompositor_, sub_surface_,
++          kl_window_surface(parent_->window_));
++      if (wl_subsurface_) {
++        wl_subsurface_set_desync(wl_subsurface_);
++        const int rel_x = bounds_.x() - parent_->bounds_.x();
++        const int rel_y = bounds_.y() - parent_->bounds_.y();
++        wl_subsurface_set_position(wl_subsurface_, rel_x, rel_y);
++        wl_surface_commit(kl_window_surface(parent_->window_));
++      }
++    }
++    if (shm_buffer_) {
++      wl_surface_attach(sub_surface_, shm_buffer_, 0, 0);
++      wl_surface_damage(sub_surface_, 0, 0, shm_size_.width(),
++                        shm_size_.height());
++    }
 +    wl_surface_commit(sub_surface_);
 +    Flush();
 +  }
@@ -2450,8 +2464,14 @@
 +void KeilandWindow::Hide() {
 +  visible_ = false;
 +  if (parent_ && sub_surface_) {
++    if (wl_subsurface_) {
++      wl_subsurface_destroy(wl_subsurface_.ExtractAsDangling());
++    }
 +    wl_surface_attach(sub_surface_, nullptr, 0, 0);
 +    wl_surface_commit(sub_surface_);
++    if (parent_->window_) {
++      wl_surface_commit(kl_window_surface(parent_->window_));
++    }
 +    Flush();
 +  }
 +}
