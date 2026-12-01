@@ -1229,6 +1229,7 @@ struct se_look {
 	int repeat_delay;
 	int swap_ctrl_caps;
 	int swap_alt_super;
+	int keyboard_layout;
 	int ime_method;
 	int ui_language;
 	int dark;

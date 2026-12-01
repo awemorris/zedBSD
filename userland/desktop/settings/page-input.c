@@ -36,6 +36,9 @@
 #define INPUT_PAD_NATURAL	9
 #define INPUT_SWAP_CTRL_CAPS	10
 #define INPUT_SWAP_ALT_SUPER	11
+#define INPUT_LAYOUT_FIRST	12
+#define INPUT_LAYOUT_COUNT	5
+#define INPUT_LAYOUT_LAST	(INPUT_LAYOUT_FIRST + INPUT_LAYOUT_COUNT - 1)
 
 /* The ranges, defaults and steps of the keys, as the compositor takes them (settings-keys.c). */
 #define INPUT_SPEED_MIN		25
@@ -204,8 +207,36 @@ se_keyboard_draw(
 		se_toggle_draw(app, canvas, x + width - INPUT_PAD - 44, y + 16, app->look.swap_alt_super, enabled, INPUT_SWAP_ALT_SUPER);
 	}
 
+	/* Keyboard layout selection (US, US-Intl, French, Spanish, German). */
+	{
+		static const char *const layout_names[INPUT_LAYOUT_COUNT] = {
+			"English (US)",
+			"English (US, International)",
+			"French (AZERTY)",
+			"Spanish",
+			"German",
+		};
+		struct kl_text_line line;
+		int enabled;
+		int i;
+
+		card = card + height + INPUT_GAP;
+		height = se_card_height(0, 1) + INPUT_LAYOUT_COUNT * 48;
+		y = se_card_begin(app, canvas, x, card, width, height, kl_tr("Keyboard Layout"), NULL);
+		kl_text_metrics(app->text, INPUT_TEXT_TITLE, &line);
+		enabled = app->look.writable != 0;
+
+		for (i = 0; i < INPUT_LAYOUT_COUNT; i++) {
+			if (i > 0)
+				kl_canvas_line(canvas, (float)(x + INPUT_PAD), (float)y - 0.5f, (float)(x + width - INPUT_PAD), (float)y - 0.5f, 1.0f, SE_COLOR_SEPARATOR);
+			(void)kl_text_draw_fit(app->text, canvas, x + INPUT_PAD + 2, y + 10 + line.ascent, layout_names[i], INPUT_TEXT_TITLE, 1, width - 120, SE_COLOR_TEXT);
+			se_toggle_draw(app, canvas, x + width - INPUT_PAD - 44, y + 10, app->look.keyboard_layout == i, enabled, INPUT_LAYOUT_FIRST + i);
+			y += 48;
+		}
+	}
+
 	/* When it applies, and what comes later. */
-	y = input_note(app, canvas, x, card + height + INPUT_GAP, width, "Applications started from now on repeat keys this way. Keyboard layouts are coming in a later version of " ZEDBSD_OS_NAME ".");
+	y = input_note(app, canvas, x, card + height + INPUT_GAP, width, kl_tr("Applications started from now on repeat keys this way."));
 
 	/* The edge below the cards. */
 	return y;
@@ -449,6 +480,14 @@ se_input_press(
 	if (index == INPUT_SWAP_ALT_SUPER) {
 		app->look.swap_alt_super = !app->look.swap_alt_super;
 		se_look_set_number(app, "keyboard.swap.alt_super", app->look.swap_alt_super, 1);
+		return;
+	}
+	if (index >= INPUT_LAYOUT_FIRST && index <= INPUT_LAYOUT_LAST) {
+		int layout = index - INPUT_LAYOUT_FIRST;
+		if (!app->look.writable || app->look.keyboard_layout == layout)
+			return;
+		app->look.keyboard_layout = layout;
+		se_look_set_number(app, "keyboard.layout", layout, 1);
 	}
 }
 

@@ -28,6 +28,7 @@
  */
 
 #include "kwl.h"
+#include "keymap.h"
 #include "data.h"
 #include "tablet.h"
 #include "touch.h"
@@ -58,6 +59,7 @@
 #define MODIFIER_CONTROL	0x04U
 #define MODIFIER_ALT		0x08U
 #define MODIFIER_META		0x40U
+#define MODIFIER_MOD5		0x80U
 
 /* The locked modifier bits, and the evdev codes of the keys that toggle them (ws035-p078). */
 #define MODIFIER_CAPS_LOCK	0x02U
@@ -1287,8 +1289,10 @@ apply_key(
 		modifiers |= MODIFIER_SHIFT;
 	if ((server->modifier_keys & (HELD_LEFTCTRL | HELD_RIGHTCTRL)) != 0)
 		modifiers |= MODIFIER_CONTROL;
-	if ((server->modifier_keys & (HELD_LEFTALT | HELD_RIGHTALT)) != 0)
+	if ((server->modifier_keys & HELD_LEFTALT) != 0)
 		modifiers |= MODIFIER_ALT;
+	if ((server->modifier_keys & HELD_RIGHTALT) != 0)
+		modifiers |= kwl_keymap_has_altgr() ? MODIFIER_MOD5 : MODIFIER_ALT;
 	if ((server->modifier_keys & (HELD_LEFTMETA | HELD_RIGHTMETA)) != 0)
 		modifiers |= MODIFIER_META;
 

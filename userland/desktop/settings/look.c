@@ -479,6 +479,7 @@ look_read(
 	look->repeat_delay = kl_settings_get_int(look->settings, "keyboard.repeat.delay", LOOK_DELAY_DEFAULT);
 	look->swap_ctrl_caps = kl_settings_get_int(look->settings, "keyboard.swap.ctrl_caps", 0);
 	look->swap_alt_super = kl_settings_get_int(look->settings, "keyboard.swap.alt_super", 0);
+	look->keyboard_layout = kl_settings_get_int(look->settings, "keyboard.layout", 0);
 
 	/* The input method chosen on the Languages page (WS154; Japanese unless chosen otherwise). */
 	look->ime_method = kl_settings_get_int(look->settings, "ime.method", 1);

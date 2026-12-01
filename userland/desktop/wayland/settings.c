@@ -28,6 +28,7 @@
 
 #include "language.h"
 #include "kwl.h"
+#include "keymap.h"
 #include "settings-store.h"
 #include "ime.h"
 #include "../artwork/accent.h"
@@ -647,6 +648,17 @@ settings_apply(
 	differs = strcmp(name, "keyboard.swap.alt_super");
 	if (differs == 0) {
 		settings_apply_number(server, name, &server->swap_alt_super);
+		return;
+	}
+
+	/* Switches the XKB keyboard layout and updates bound keyboards. */
+	differs = strcmp(name, "keyboard.layout");
+	if (differs == 0) {
+		int32_t layout = 0;
+
+		settings_apply_number(server, name, &layout);
+		if (kwl_keymap_set_layout(layout) == 0 && !starting)
+			kwl_seat_keymap_changed(server);
 		return;
 	}
 

@@ -6,17 +6,16 @@
  */
 
 /*
- * The keyboard's XKB keymap (ws035-p078): a US layout that toolkits
- * compile with libxkbcommon to turn the evdev key codes the compositor sends into
- * characters.
+ * The keyboard's XKB keymap (ws035-p078): layouts (US, US International,
+ * French, Spanish, German) that toolkits compile with libxkbcommon to turn
+ * the evdev key codes the compositor sends into characters.
  *
  * The keymap is complete in itself (no include statements), as the
  * wl_keyboard.keymap format xkb_v1 asks.  Its key codes are the evdev codes
  * plus 8; its real modifiers are in the standard order, so the masks
  * the compositor sends in wl_keyboard.modifiers (Shift 0x1, Lock 0x2, Control
- * 0x4, Mod1 = Alt 0x8, Mod2 = NumLock 0x10, Mod4 = Super 0x40) mean the same
- * to the client.  It is written once to a file at start-up, and each
- * keyboard gets a read-only descriptor of it.
+ * 0x4, Mod1 = Alt 0x8, Mod2 = NumLock 0x10, Mod4 = Super 0x40, Mod5 = AltGr
+ * 0x80) mean the same to the client.
  */
 
 #include "keymap.h"
@@ -27,11 +26,7 @@
 #include <string.h>
 #include <unistd.h>
 
-/*
- * The keymap's text.  It lives for the whole run and is copied once into
- * the keymap file (kwl_keymap_open).
- */
-static const char keymap_text[] =
+static const char keymap_header[] =
 	"xkb_keymap {\n"
 	"xkb_keycodes \"evdev\" {\n"
 	"\tminimum = 8;\n"
@@ -61,7 +56,7 @@ static const char keymap_text[] =
 	"\tindicator 2 = \"Num Lock\";\n"
 	"};\n"
 	"xkb_types \"basic\" {\n"
-	"\tvirtual_modifiers NumLock,Alt,Super;\n"
+	"\tvirtual_modifiers NumLock,Alt,Super,LevelThree;\n"
 	"\ttype \"ONE_LEVEL\" {\n"
 	"\t\tmodifiers = none;\n"
 	"\t\tlevel_name[Level1] = \"Any\";\n"
@@ -79,6 +74,37 @@ static const char keymap_text[] =
 	"\t\tlevel_name[Level1] = \"Base\";\n"
 	"\t\tlevel_name[Level2] = \"Caps\";\n"
 	"\t};\n"
+	"\ttype \"THREE_LEVEL\" {\n"
+	"\t\tmodifiers = Shift+LevelThree;\n"
+	"\t\tmap[Shift] = Level2;\n"
+	"\t\tmap[LevelThree] = Level3;\n"
+	"\t\tlevel_name[Level1] = \"Base\";\n"
+	"\t\tlevel_name[Level2] = \"Shift\";\n"
+	"\t\tlevel_name[Level3] = \"Alt Base\";\n"
+	"\t};\n"
+	"\ttype \"FOUR_LEVEL\" {\n"
+	"\t\tmodifiers = Shift+LevelThree;\n"
+	"\t\tmap[Shift] = Level2;\n"
+	"\t\tmap[LevelThree] = Level3;\n"
+	"\t\tmap[Shift+LevelThree] = Level4;\n"
+	"\t\tlevel_name[Level1] = \"Base\";\n"
+	"\t\tlevel_name[Level2] = \"Shift\";\n"
+	"\t\tlevel_name[Level3] = \"Alt Base\";\n"
+	"\t\tlevel_name[Level4] = \"Shift Alt\";\n"
+	"\t};\n"
+	"\ttype \"FOUR_LEVEL_ALPHABETIC\" {\n"
+	"\t\tmodifiers = Shift+Lock+LevelThree;\n"
+	"\t\tmap[Shift] = Level2;\n"
+	"\t\tmap[Lock] = Level2;\n"
+	"\t\tmap[LevelThree] = Level3;\n"
+	"\t\tmap[Shift+LevelThree] = Level4;\n"
+	"\t\tmap[Lock+LevelThree] = Level4;\n"
+	"\t\tmap[Shift+Lock+LevelThree] = Level3;\n"
+	"\t\tlevel_name[Level1] = \"Base\";\n"
+	"\t\tlevel_name[Level2] = \"Caps\";\n"
+	"\t\tlevel_name[Level3] = \"Alt Base\";\n"
+	"\t\tlevel_name[Level4] = \"Shift Alt\";\n"
+	"\t};\n"
 	"\ttype \"KEYPAD\" {\n"
 	"\t\tmodifiers = Shift+NumLock;\n"
 	"\t\tmap[None] = Level1;\n"
@@ -90,7 +116,7 @@ static const char keymap_text[] =
 	"\t};\n"
 	"};\n"
 	"xkb_compatibility \"basic\" {\n"
-	"\tvirtual_modifiers NumLock,Alt,Super;\n"
+	"\tvirtual_modifiers NumLock,Alt,Super,LevelThree;\n"
 	"\tinterpret.useModMapMods = AnyLevel;\n"
 	"\tinterpret.repeat = False;\n"
 	"\tinterpret Shift_L+AnyOfOrNone(all) { action = SetMods(modifiers=Shift,clearLocks); };\n"
@@ -99,6 +125,7 @@ static const char keymap_text[] =
 	"\tinterpret Control_R+AnyOfOrNone(all) { action = SetMods(modifiers=Control,clearLocks); };\n"
 	"\tinterpret Alt_L+AnyOfOrNone(all) { virtualModifier = Alt; action = SetMods(modifiers=modMapMods,clearLocks); };\n"
 	"\tinterpret Alt_R+AnyOfOrNone(all) { virtualModifier = Alt; action = SetMods(modifiers=modMapMods,clearLocks); };\n"
+	"\tinterpret ISO_Level3_Shift+AnyOfOrNone(all) { virtualModifier = LevelThree; action = SetMods(modifiers=modMapMods,clearLocks); };\n"
 	"\tinterpret Super_L+AnyOfOrNone(all) { virtualModifier = Super; action = SetMods(modifiers=modMapMods,clearLocks); };\n"
 	"\tinterpret Super_R+AnyOfOrNone(all) { virtualModifier = Super; action = SetMods(modifiers=modMapMods,clearLocks); };\n"
 	"\tinterpret Caps_Lock+AnyOfOrNone(all) { action = LockMods(modifiers=Lock); };\n"
@@ -106,62 +133,15 @@ static const char keymap_text[] =
 	"\tinterpret Any+Exactly(Lock) { action = LockMods(modifiers=Lock); };\n"
 	"\tindicator \"Caps Lock\" { whichModState = locked; modifiers = Lock; };\n"
 	"\tindicator \"Num Lock\" { whichModState = locked; modifiers = NumLock; };\n"
-	"};\n"
-	"xkb_symbols \"us\" {\n"
-	"\tname[group1] = \"English (US)\";\n"
+	"};\n";
+
+static const char keymap_common_tail[] =
 	"\tkey <ESC> { [ Escape ] };\n"
-	"\tkey <AE01> { [ 1, exclam ] };\n"
-	"\tkey <AE02> { [ 2, at ] };\n"
-	"\tkey <AE03> { [ 3, numbersign ] };\n"
-	"\tkey <AE04> { [ 4, dollar ] };\n"
-	"\tkey <AE05> { [ 5, percent ] };\n"
-	"\tkey <AE06> { [ 6, asciicircum ] };\n"
-	"\tkey <AE07> { [ 7, ampersand ] };\n"
-	"\tkey <AE08> { [ 8, asterisk ] };\n"
-	"\tkey <AE09> { [ 9, parenleft ] };\n"
-	"\tkey <AE10> { [ 0, parenright ] };\n"
-	"\tkey <AE11> { [ minus, underscore ] };\n"
-	"\tkey <AE12> { [ equal, plus ] };\n"
 	"\tkey <BKSP> { [ BackSpace ] };\n"
 	"\tkey <TAB> { [ Tab, ISO_Left_Tab ] };\n"
-	"\tkey <AD01> { [ q, Q ] };\n"
-	"\tkey <AD02> { [ w, W ] };\n"
-	"\tkey <AD03> { [ e, E ] };\n"
-	"\tkey <AD04> { [ r, R ] };\n"
-	"\tkey <AD05> { [ t, T ] };\n"
-	"\tkey <AD06> { [ y, Y ] };\n"
-	"\tkey <AD07> { [ u, U ] };\n"
-	"\tkey <AD08> { [ i, I ] };\n"
-	"\tkey <AD09> { [ o, O ] };\n"
-	"\tkey <AD10> { [ p, P ] };\n"
-	"\tkey <AD11> { [ bracketleft, braceleft ] };\n"
-	"\tkey <AD12> { [ bracketright, braceright ] };\n"
 	"\tkey <RTRN> { [ Return ] };\n"
 	"\tkey <LCTL> { [ Control_L ] };\n"
-	"\tkey <AC01> { [ a, A ] };\n"
-	"\tkey <AC02> { [ s, S ] };\n"
-	"\tkey <AC03> { [ d, D ] };\n"
-	"\tkey <AC04> { [ f, F ] };\n"
-	"\tkey <AC05> { [ g, G ] };\n"
-	"\tkey <AC06> { [ h, H ] };\n"
-	"\tkey <AC07> { [ j, J ] };\n"
-	"\tkey <AC08> { [ k, K ] };\n"
-	"\tkey <AC09> { [ l, L ] };\n"
-	"\tkey <AC10> { [ semicolon, colon ] };\n"
-	"\tkey <AC11> { [ apostrophe, quotedbl ] };\n"
-	"\tkey <TLDE> { [ grave, asciitilde ] };\n"
 	"\tkey <LFSH> { [ Shift_L ] };\n"
-	"\tkey <BKSL> { [ backslash, bar ] };\n"
-	"\tkey <AB01> { [ z, Z ] };\n"
-	"\tkey <AB02> { [ x, X ] };\n"
-	"\tkey <AB03> { [ c, C ] };\n"
-	"\tkey <AB04> { [ v, V ] };\n"
-	"\tkey <AB05> { [ b, B ] };\n"
-	"\tkey <AB06> { [ n, N ] };\n"
-	"\tkey <AB07> { [ m, M ] };\n"
-	"\tkey <AB08> { [ comma, less ] };\n"
-	"\tkey <AB09> { [ period, greater ] };\n"
-	"\tkey <AB10> { [ slash, question ] };\n"
 	"\tkey <RTSH> { [ Shift_R ] };\n"
 	"\tkey <KPMU> { [ KP_Multiply ] };\n"
 	"\tkey <LALT> { [ Alt_L, Meta_L ] };\n"
@@ -194,12 +174,10 @@ static const char keymap_text[] =
 	"\tkey <KP3> { [ KP_Next, KP_3 ] };\n"
 	"\tkey <KP0> { [ KP_Insert, KP_0 ] };\n"
 	"\tkey <KPDL> { [ KP_Delete, KP_Decimal ] };\n"
-	"\tkey <LSGT> { [ less, greater ] };\n"
 	"\tkey <KPEN> { [ KP_Enter ] };\n"
 	"\tkey <RCTL> { [ Control_R ] };\n"
 	"\tkey <KPDV> { [ KP_Divide ] };\n"
 	"\tkey <PRSC> { [ Print ] };\n"
-	"\tkey <RALT> { [ Alt_R, Meta_R ] };\n"
 	"\tkey <HOME> { [ Home ] };\n"
 	"\tkey <UP> { [ Up ] };\n"
 	"\tkey <PGUP> { [ Prior ] };\n"
@@ -217,88 +195,391 @@ static const char keymap_text[] =
 	"\tmodifier_map Shift { <LFSH>, <RTSH> };\n"
 	"\tmodifier_map Lock { <CAPS> };\n"
 	"\tmodifier_map Control { <LCTL>, <RCTL> };\n"
-	"\tmodifier_map Mod1 { <LALT>, <RALT> };\n"
 	"\tmodifier_map Mod2 { <NMLK> };\n"
-	"\tmodifier_map Mod4 { <LWIN>, <RWIN> };\n"
-	"};\n"
-	"};\n";
+	"\tmodifier_map Mod4 { <LWIN>, <RWIN> };\n";
 
-/*
- * The read-only descriptor of the keymap file, which each keyboard gets a
- * copy of; -1 until kwl_keymap_open made it (or when it could not).
- */
+static const char keymap_symbols_us[] =
+	"xkb_symbols \"us\" {\n"
+	"\tname[group1] = \"English (US)\";\n"
+	"\tkey <AE01> { [ 1, exclam ] };\n"
+	"\tkey <AE02> { [ 2, at ] };\n"
+	"\tkey <AE03> { [ 3, numbersign ] };\n"
+	"\tkey <AE04> { [ 4, dollar ] };\n"
+	"\tkey <AE05> { [ 5, percent ] };\n"
+	"\tkey <AE06> { [ 6, asciicircum ] };\n"
+	"\tkey <AE07> { [ 7, ampersand ] };\n"
+	"\tkey <AE08> { [ 8, asterisk ] };\n"
+	"\tkey <AE09> { [ 9, parenleft ] };\n"
+	"\tkey <AE10> { [ 0, parenright ] };\n"
+	"\tkey <AE11> { [ minus, underscore ] };\n"
+	"\tkey <AE12> { [ equal, plus ] };\n"
+	"\tkey <AD01> { [ q, Q ] };\n"
+	"\tkey <AD02> { [ w, W ] };\n"
+	"\tkey <AD03> { [ e, E ] };\n"
+	"\tkey <AD04> { [ r, R ] };\n"
+	"\tkey <AD05> { [ t, T ] };\n"
+	"\tkey <AD06> { [ y, Y ] };\n"
+	"\tkey <AD07> { [ u, U ] };\n"
+	"\tkey <AD08> { [ i, I ] };\n"
+	"\tkey <AD09> { [ o, O ] };\n"
+	"\tkey <AD10> { [ p, P ] };\n"
+	"\tkey <AD11> { [ bracketleft, braceleft ] };\n"
+	"\tkey <AD12> { [ bracketright, braceright ] };\n"
+	"\tkey <AC01> { [ a, A ] };\n"
+	"\tkey <AC02> { [ s, S ] };\n"
+	"\tkey <AC03> { [ d, D ] };\n"
+	"\tkey <AC04> { [ f, F ] };\n"
+	"\tkey <AC05> { [ g, G ] };\n"
+	"\tkey <AC06> { [ h, H ] };\n"
+	"\tkey <AC07> { [ j, J ] };\n"
+	"\tkey <AC08> { [ k, K ] };\n"
+	"\tkey <AC09> { [ l, L ] };\n"
+	"\tkey <AC10> { [ semicolon, colon ] };\n"
+	"\tkey <AC11> { [ apostrophe, quotedbl ] };\n"
+	"\tkey <TLDE> { [ grave, asciitilde ] };\n"
+	"\tkey <BKSL> { [ backslash, bar ] };\n"
+	"\tkey <AB01> { [ z, Z ] };\n"
+	"\tkey <AB02> { [ x, X ] };\n"
+	"\tkey <AB03> { [ c, C ] };\n"
+	"\tkey <AB04> { [ v, V ] };\n"
+	"\tkey <AB05> { [ b, B ] };\n"
+	"\tkey <AB06> { [ n, N ] };\n"
+	"\tkey <AB07> { [ m, M ] };\n"
+	"\tkey <AB08> { [ comma, less ] };\n"
+	"\tkey <AB09> { [ period, greater ] };\n"
+	"\tkey <AB10> { [ slash, question ] };\n"
+	"\tkey <LSGT> { [ less, greater ] };\n"
+	"\tkey <RALT> { [ Alt_R, Meta_R ] };\n"
+	"\tmodifier_map Mod1 { <LALT>, <RALT> };\n";
+
+static const char keymap_symbols_us_intl[] =
+	"xkb_symbols \"us-intl\" {\n"
+	"\tname[group1] = \"English (US, International)\";\n"
+	"\tkey <AE01> { type[group1] = \"FOUR_LEVEL\", [ 1, exclam, exclamdown, onesuperior ] };\n"
+	"\tkey <AE02> { type[group1] = \"FOUR_LEVEL\", [ 2, at, twosuperior, NoSymbol ] };\n"
+	"\tkey <AE03> { type[group1] = \"FOUR_LEVEL\", [ 3, numbersign, threesuperior, NoSymbol ] };\n"
+	"\tkey <AE04> { type[group1] = \"FOUR_LEVEL\", [ 4, dollar, currency, sterling ] };\n"
+	"\tkey <AE05> { type[group1] = \"FOUR_LEVEL\", [ 5, percent, EuroSign, NoSymbol ] };\n"
+	"\tkey <AE06> { type[group1] = \"FOUR_LEVEL\", [ 6, dead_circumflex, onequarter, asciicircum ] };\n"
+	"\tkey <AE07> { type[group1] = \"FOUR_LEVEL\", [ 7, ampersand, onehalf, NoSymbol ] };\n"
+	"\tkey <AE08> { type[group1] = \"FOUR_LEVEL\", [ 8, asterisk, threequarters, NoSymbol ] };\n"
+	"\tkey <AE09> { type[group1] = \"FOUR_LEVEL\", [ 9, parenleft, leftsinglequotemark, NoSymbol ] };\n"
+	"\tkey <AE10> { type[group1] = \"FOUR_LEVEL\", [ 0, parenright, rightsinglequotemark, NoSymbol ] };\n"
+	"\tkey <AE11> { type[group1] = \"FOUR_LEVEL\", [ minus, underscore, yen, NoSymbol ] };\n"
+	"\tkey <AE12> { type[group1] = \"FOUR_LEVEL\", [ equal, plus, multiply, division ] };\n"
+	"\tkey <AD01> { type[group1] = \"FOUR_LEVEL_ALPHABETIC\", [ q, Q, adiaeresis, Adiaeresis ] };\n"
+	"\tkey <AD02> { type[group1] = \"FOUR_LEVEL_ALPHABETIC\", [ w, W, aring, Aring ] };\n"
+	"\tkey <AD03> { type[group1] = \"FOUR_LEVEL_ALPHABETIC\", [ e, E, eacute, Eacute ] };\n"
+	"\tkey <AD04> { type[group1] = \"FOUR_LEVEL_ALPHABETIC\", [ r, R, registered, NoSymbol ] };\n"
+	"\tkey <AD05> { type[group1] = \"FOUR_LEVEL_ALPHABETIC\", [ t, T, thorn, THORN ] };\n"
+	"\tkey <AD06> { type[group1] = \"FOUR_LEVEL_ALPHABETIC\", [ y, Y, udiaeresis, Udiaeresis ] };\n"
+	"\tkey <AD07> { type[group1] = \"FOUR_LEVEL_ALPHABETIC\", [ u, U, uacute, Uacute ] };\n"
+	"\tkey <AD08> { type[group1] = \"FOUR_LEVEL_ALPHABETIC\", [ i, I, iacute, Iacute ] };\n"
+	"\tkey <AD09> { type[group1] = \"FOUR_LEVEL_ALPHABETIC\", [ o, O, oacute, Oacute ] };\n"
+	"\tkey <AD10> { type[group1] = \"FOUR_LEVEL_ALPHABETIC\", [ p, P, odiaeresis, Odiaeresis ] };\n"
+	"\tkey <AD11> { type[group1] = \"FOUR_LEVEL\", [ bracketleft, braceleft, guillemotleft, NoSymbol ] };\n"
+	"\tkey <AD12> { type[group1] = \"FOUR_LEVEL\", [ bracketright, braceright, guillemotright, NoSymbol ] };\n"
+	"\tkey <AC01> { type[group1] = \"FOUR_LEVEL_ALPHABETIC\", [ a, A, aacute, Aacute ] };\n"
+	"\tkey <AC02> { type[group1] = \"FOUR_LEVEL_ALPHABETIC\", [ s, S, ssharp, section ] };\n"
+	"\tkey <AC03> { type[group1] = \"FOUR_LEVEL_ALPHABETIC\", [ d, D, eth, ETH ] };\n"
+	"\tkey <AC04> { [ f, F ] };\n"
+	"\tkey <AC05> { [ g, G ] };\n"
+	"\tkey <AC06> { [ h, H ] };\n"
+	"\tkey <AC07> { [ j, J ] };\n"
+	"\tkey <AC08> { [ k, K ] };\n"
+	"\tkey <AC09> { type[group1] = \"FOUR_LEVEL_ALPHABETIC\", [ l, L, oslash, Ooblique ] };\n"
+	"\tkey <AC10> { type[group1] = \"FOUR_LEVEL\", [ semicolon, colon, paragraph, degree ] };\n"
+	"\tkey <AC11> { type[group1] = \"FOUR_LEVEL\", [ dead_acute, dead_diaeresis, apostrophe, quotedbl ] };\n"
+	"\tkey <TLDE> { type[group1] = \"FOUR_LEVEL\", [ dead_grave, dead_tilde, grave, asciitilde ] };\n"
+	"\tkey <BKSL> { type[group1] = \"FOUR_LEVEL\", [ backslash, bar, notsign, brokenbar ] };\n"
+	"\tkey <AB01> { type[group1] = \"FOUR_LEVEL_ALPHABETIC\", [ z, Z, ae, AE ] };\n"
+	"\tkey <AB02> { [ x, X ] };\n"
+	"\tkey <AB03> { type[group1] = \"FOUR_LEVEL_ALPHABETIC\", [ c, C, copyright, cent ] };\n"
+	"\tkey <AB04> { [ v, V ] };\n"
+	"\tkey <AB05> { [ b, B ] };\n"
+	"\tkey <AB06> { type[group1] = \"FOUR_LEVEL_ALPHABETIC\", [ n, N, ntilde, Ntilde ] };\n"
+	"\tkey <AB07> { type[group1] = \"FOUR_LEVEL_ALPHABETIC\", [ m, M, mu, NoSymbol ] };\n"
+	"\tkey <AB08> { type[group1] = \"FOUR_LEVEL\", [ comma, less, ccedilla, Ccedilla ] };\n"
+	"\tkey <AB09> { [ period, greater ] };\n"
+	"\tkey <AB10> { type[group1] = \"FOUR_LEVEL\", [ slash, question, questiondown, NoSymbol ] };\n"
+	"\tkey <LSGT> { type[group1] = \"FOUR_LEVEL\", [ less, greater, backslash, bar ] };\n"
+	"\tkey <RALT> { [ ISO_Level3_Shift ] };\n"
+	"\tmodifier_map Mod1 { <LALT> };\n"
+	"\tmodifier_map Mod5 { <RALT> };\n";
+
+static const char keymap_symbols_fr[] =
+	"xkb_symbols \"fr\" {\n"
+	"\tname[group1] = \"French\";\n"
+	"\tkey <AE01> { type[group1] = \"FOUR_LEVEL\", [ ampersand, 1, onesuperior, NoSymbol ] };\n"
+	"\tkey <AE02> { type[group1] = \"FOUR_LEVEL\", [ eacute, 2, asciitilde, Eacute ] };\n"
+	"\tkey <AE03> { type[group1] = \"FOUR_LEVEL\", [ quotedbl, 3, numbersign, NoSymbol ] };\n"
+	"\tkey <AE04> { type[group1] = \"FOUR_LEVEL\", [ apostrophe, 4, braceleft, NoSymbol ] };\n"
+	"\tkey <AE05> { type[group1] = \"FOUR_LEVEL\", [ parenleft, 5, bracketleft, NoSymbol ] };\n"
+	"\tkey <AE06> { type[group1] = \"FOUR_LEVEL\", [ minus, 6, bar, NoSymbol ] };\n"
+	"\tkey <AE07> { type[group1] = \"FOUR_LEVEL\", [ egrave, 7, grave, Egrave ] };\n"
+	"\tkey <AE08> { type[group1] = \"FOUR_LEVEL\", [ underscore, 8, backslash, NoSymbol ] };\n"
+	"\tkey <AE09> { type[group1] = \"FOUR_LEVEL\", [ ccedilla, 9, asciicircum, Ccedilla ] };\n"
+	"\tkey <AE10> { type[group1] = \"FOUR_LEVEL\", [ agrave, 0, at, Agrave ] };\n"
+	"\tkey <AE11> { type[group1] = \"FOUR_LEVEL\", [ parenright, degree, bracketright, NoSymbol ] };\n"
+	"\tkey <AE12> { type[group1] = \"FOUR_LEVEL\", [ equal, plus, braceright, NoSymbol ] };\n"
+	"\tkey <AD01> { [ a, A ] };\n"
+	"\tkey <AD02> { [ z, Z ] };\n"
+	"\tkey <AD03> { type[group1] = \"FOUR_LEVEL_ALPHABETIC\", [ e, E, EuroSign, NoSymbol ] };\n"
+	"\tkey <AD04> { [ r, R ] };\n"
+	"\tkey <AD05> { [ t, T ] };\n"
+	"\tkey <AD06> { [ y, Y ] };\n"
+	"\tkey <AD07> { [ u, U ] };\n"
+	"\tkey <AD08> { [ i, I ] };\n"
+	"\tkey <AD09> { [ o, O ] };\n"
+	"\tkey <AD10> { [ p, P ] };\n"
+	"\tkey <AD11> { [ dead_circumflex, dead_diaeresis ] };\n"
+	"\tkey <AD12> { type[group1] = \"FOUR_LEVEL\", [ dollar, sterling, currency, NoSymbol ] };\n"
+	"\tkey <AC01> { [ q, Q ] };\n"
+	"\tkey <AC02> { [ s, S ] };\n"
+	"\tkey <AC03> { [ d, D ] };\n"
+	"\tkey <AC04> { [ f, F ] };\n"
+	"\tkey <AC05> { [ g, G ] };\n"
+	"\tkey <AC06> { [ h, H ] };\n"
+	"\tkey <AC07> { [ j, J ] };\n"
+	"\tkey <AC08> { [ k, K ] };\n"
+	"\tkey <AC09> { [ l, L ] };\n"
+	"\tkey <AC10> { [ m, M ] };\n"
+	"\tkey <AC11> { type[group1] = \"FOUR_LEVEL\", [ ugrave, percent, Ugrave, NoSymbol ] };\n"
+	"\tkey <TLDE> { [ twosuperior, asciitilde ] };\n"
+	"\tkey <BKSL> { [ asterisk, mu ] };\n"
+	"\tkey <AB01> { [ w, W ] };\n"
+	"\tkey <AB02> { [ x, X ] };\n"
+	"\tkey <AB03> { type[group1] = \"FOUR_LEVEL_ALPHABETIC\", [ c, C, copyright, NoSymbol ] };\n"
+	"\tkey <AB04> { [ v, V ] };\n"
+	"\tkey <AB05> { [ b, B ] };\n"
+	"\tkey <AB06> { [ n, N ] };\n"
+	"\tkey <AB07> { [ comma, question ] };\n"
+	"\tkey <AB08> { [ semicolon, period ] };\n"
+	"\tkey <AB09> { [ colon, slash ] };\n"
+	"\tkey <AB10> { [ exclam, section ] };\n"
+	"\tkey <LSGT> { [ less, greater ] };\n"
+	"\tkey <RALT> { [ ISO_Level3_Shift ] };\n"
+	"\tmodifier_map Mod1 { <LALT> };\n"
+	"\tmodifier_map Mod5 { <RALT> };\n";
+
+static const char keymap_symbols_es[] =
+	"xkb_symbols \"es\" {\n"
+	"\tname[group1] = \"Spanish\";\n"
+	"\tkey <AE01> { type[group1] = \"FOUR_LEVEL\", [ 1, exclam, bar, NoSymbol ] };\n"
+	"\tkey <AE02> { type[group1] = \"FOUR_LEVEL\", [ 2, quotedbl, at, NoSymbol ] };\n"
+	"\tkey <AE03> { type[group1] = \"FOUR_LEVEL\", [ 3, periodcentered, numbersign, NoSymbol ] };\n"
+	"\tkey <AE04> { type[group1] = \"FOUR_LEVEL\", [ 4, dollar, asciitilde, NoSymbol ] };\n"
+	"\tkey <AE05> { type[group1] = \"FOUR_LEVEL\", [ 5, percent, EuroSign, NoSymbol ] };\n"
+	"\tkey <AE06> { type[group1] = \"FOUR_LEVEL\", [ 6, ampersand, notsign, NoSymbol ] };\n"
+	"\tkey <AE07> { [ 7, slash ] };\n"
+	"\tkey <AE08> { [ 8, parenleft ] };\n"
+	"\tkey <AE09> { [ 9, parenright ] };\n"
+	"\tkey <AE10> { [ 0, equal ] };\n"
+	"\tkey <AE11> { [ apostrophe, question ] };\n"
+	"\tkey <AE12> { [ exclamdown, questiondown ] };\n"
+	"\tkey <AD01> { [ q, Q ] };\n"
+	"\tkey <AD02> { [ w, W ] };\n"
+	"\tkey <AD03> { type[group1] = \"FOUR_LEVEL_ALPHABETIC\", [ e, E, EuroSign, NoSymbol ] };\n"
+	"\tkey <AD04> { [ r, R ] };\n"
+	"\tkey <AD05> { [ t, T ] };\n"
+	"\tkey <AD06> { [ y, Y ] };\n"
+	"\tkey <AD07> { [ u, U ] };\n"
+	"\tkey <AD08> { [ i, I ] };\n"
+	"\tkey <AD09> { [ o, O ] };\n"
+	"\tkey <AD10> { [ p, P ] };\n"
+	"\tkey <AD11> { type[group1] = \"FOUR_LEVEL\", [ dead_grave, dead_circumflex, bracketleft, NoSymbol ] };\n"
+	"\tkey <AD12> { type[group1] = \"FOUR_LEVEL\", [ plus, asterisk, bracketright, NoSymbol ] };\n"
+	"\tkey <AC01> { [ a, A ] };\n"
+	"\tkey <AC02> { [ s, S ] };\n"
+	"\tkey <AC03> { [ d, D ] };\n"
+	"\tkey <AC04> { [ f, F ] };\n"
+	"\tkey <AC05> { [ g, G ] };\n"
+	"\tkey <AC06> { [ h, H ] };\n"
+	"\tkey <AC07> { [ j, J ] };\n"
+	"\tkey <AC08> { [ k, K ] };\n"
+	"\tkey <AC09> { [ l, L ] };\n"
+	"\tkey <AC10> { [ ntilde, Ntilde ] };\n"
+	"\tkey <AC11> { type[group1] = \"FOUR_LEVEL\", [ dead_acute, dead_diaeresis, braceleft, NoSymbol ] };\n"
+	"\tkey <TLDE> { type[group1] = \"FOUR_LEVEL\", [ masculine, ordfeminine, backslash, NoSymbol ] };\n"
+	"\tkey <BKSL> { type[group1] = \"FOUR_LEVEL\", [ ccedilla, Ccedilla, braceright, NoSymbol ] };\n"
+	"\tkey <AB01> { [ z, Z ] };\n"
+	"\tkey <AB02> { [ x, X ] };\n"
+	"\tkey <AB03> { [ c, C ] };\n"
+	"\tkey <AB04> { [ v, V ] };\n"
+	"\tkey <AB05> { [ b, B ] };\n"
+	"\tkey <AB06> { [ n, N ] };\n"
+	"\tkey <AB07> { [ m, M ] };\n"
+	"\tkey <AB08> { [ comma, semicolon ] };\n"
+	"\tkey <AB09> { [ period, colon ] };\n"
+	"\tkey <AB10> { [ minus, underscore ] };\n"
+	"\tkey <LSGT> { [ less, greater ] };\n"
+	"\tkey <RALT> { [ ISO_Level3_Shift ] };\n"
+	"\tmodifier_map Mod1 { <LALT> };\n"
+	"\tmodifier_map Mod5 { <RALT> };\n";
+
+static const char keymap_symbols_de[] =
+	"xkb_symbols \"de\" {\n"
+	"\tname[group1] = \"German\";\n"
+	"\tkey <AE01> { [ 1, exclam ] };\n"
+	"\tkey <AE02> { type[group1] = \"FOUR_LEVEL\", [ 2, quotedbl, twosuperior, NoSymbol ] };\n"
+	"\tkey <AE03> { type[group1] = \"FOUR_LEVEL\", [ 3, section, threesuperior, NoSymbol ] };\n"
+	"\tkey <AE04> { [ 4, dollar ] };\n"
+	"\tkey <AE05> { [ 5, percent ] };\n"
+	"\tkey <AE06> { [ 6, ampersand ] };\n"
+	"\tkey <AE07> { type[group1] = \"FOUR_LEVEL\", [ 7, slash, braceleft, NoSymbol ] };\n"
+	"\tkey <AE08> { type[group1] = \"FOUR_LEVEL\", [ 8, parenleft, bracketleft, NoSymbol ] };\n"
+	"\tkey <AE09> { type[group1] = \"FOUR_LEVEL\", [ 9, parenright, bracketright, NoSymbol ] };\n"
+	"\tkey <AE10> { type[group1] = \"FOUR_LEVEL\", [ 0, equal, braceright, NoSymbol ] };\n"
+	"\tkey <AE11> { type[group1] = \"FOUR_LEVEL\", [ ssharp, question, backslash, NoSymbol ] };\n"
+	"\tkey <AE12> { [ dead_acute, dead_grave ] };\n"
+	"\tkey <AD01> { type[group1] = \"FOUR_LEVEL_ALPHABETIC\", [ q, Q, at, NoSymbol ] };\n"
+	"\tkey <AD02> { [ w, W ] };\n"
+	"\tkey <AD03> { type[group1] = \"FOUR_LEVEL_ALPHABETIC\", [ e, E, EuroSign, NoSymbol ] };\n"
+	"\tkey <AD04> { [ r, R ] };\n"
+	"\tkey <AD05> { [ t, T ] };\n"
+	"\tkey <AD06> { [ z, Z ] };\n"
+	"\tkey <AD07> { [ u, U ] };\n"
+	"\tkey <AD08> { [ i, I ] };\n"
+	"\tkey <AD09> { [ o, O ] };\n"
+	"\tkey <AD10> { [ p, P ] };\n"
+	"\tkey <AD11> { [ udiaeresis, Udiaeresis ] };\n"
+	"\tkey <AD12> { type[group1] = \"FOUR_LEVEL\", [ plus, asterisk, asciitilde, NoSymbol ] };\n"
+	"\tkey <AC01> { [ a, A ] };\n"
+	"\tkey <AC02> { [ s, S ] };\n"
+	"\tkey <AC03> { [ d, D ] };\n"
+	"\tkey <AC04> { [ f, F ] };\n"
+	"\tkey <AC05> { [ g, G ] };\n"
+	"\tkey <AC06> { [ h, H ] };\n"
+	"\tkey <AC07> { [ j, J ] };\n"
+	"\tkey <AC08> { [ k, K ] };\n"
+	"\tkey <AC09> { [ l, L ] };\n"
+	"\tkey <AC10> { [ odiaeresis, Odiaeresis ] };\n"
+	"\tkey <AC11> { [ adiaeresis, Adiaeresis ] };\n"
+	"\tkey <TLDE> { [ dead_circumflex, degree ] };\n"
+	"\tkey <BKSL> { [ numbersign, apostrophe ] };\n"
+	"\tkey <AB01> { [ y, Y ] };\n"
+	"\tkey <AB02> { [ x, X ] };\n"
+	"\tkey <AB03> { [ c, C ] };\n"
+	"\tkey <AB04> { [ v, V ] };\n"
+	"\tkey <AB05> { [ b, B ] };\n"
+	"\tkey <AB06> { [ n, N ] };\n"
+	"\tkey <AB07> { type[group1] = \"FOUR_LEVEL_ALPHABETIC\", [ m, M, mu, NoSymbol ] };\n"
+	"\tkey <AB08> { [ comma, semicolon ] };\n"
+	"\tkey <AB09> { [ period, colon ] };\n"
+	"\tkey <AB10> { [ minus, underscore ] };\n"
+	"\tkey <LSGT> { type[group1] = \"FOUR_LEVEL\", [ less, greater, bar, NoSymbol ] };\n"
+	"\tkey <RALT> { [ ISO_Level3_Shift ] };\n"
+	"\tmodifier_map Mod1 { <LALT> };\n"
+	"\tmodifier_map Mod5 { <RALT> };\n";
+
+static const char *const keymap_symbols[KWL_KEYMAP_LAYOUT_COUNT] = {
+	keymap_symbols_us,
+	keymap_symbols_us_intl,
+	keymap_symbols_fr,
+	keymap_symbols_es,
+	keymap_symbols_de,
+};
+
 static int keymap_fd = -1;
+static int keymap_layout = KWL_KEYMAP_LAYOUT_US;
+static char keymap_buf[16384];
+static size_t keymap_buf_size;
 
-/*
- * Makes the keymap file: the text, with its terminating NUL, in a file
- * nobody else can name, kept open read-only.  Returns 0, or an errno (the
- * keyboards then say they have no keymap).
- */
+static int
+keymap_build(
+	int layout)
+{
+	int n;
+
+	if (layout < 0 || layout >= KWL_KEYMAP_LAYOUT_COUNT)
+		layout = KWL_KEYMAP_LAYOUT_US;
+
+	n = snprintf(keymap_buf, sizeof(keymap_buf), "%s%s%s};\n};\n",
+	    keymap_header, keymap_symbols[layout], keymap_common_tail);
+	if (n <= 0 || (size_t)n >= sizeof(keymap_buf))
+		return ENOMEM;
+
+	keymap_buf_size = (size_t)n + 1U;
+	return 0;
+}
+
 int
-kwl_keymap_open(void)
+kwl_keymap_set_layout(
+	int layout)
 {
 	char path[64];
 	ssize_t written;
 	int writer;
 	int reader;
+	int error;
 
-	/* A file of this process's own. */
-	(void)snprintf(path, sizeof(path), "/tmp/keiland-keymap-%ld", (long)getpid());
-	writer = open(path, O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+	if (layout < 0 || layout >= KWL_KEYMAP_LAYOUT_COUNT)
+		layout = KWL_KEYMAP_LAYOUT_US;
+
+	error = keymap_build(layout);
+	if (error != 0)
+		return error;
+
+	(void)snprintf(path, sizeof(path), "/tmp/keiland-keymap-%ld-%d",
+	    (long)getpid(), layout);
+	writer = open(path, O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
 	if (writer < 0)
 		return errno;
 
-	/* The text and its NUL. */
-	written = write(writer, keymap_text, sizeof(keymap_text));
-	if (written != (ssize_t)sizeof(keymap_text)) {
+	written = write(writer, keymap_buf, keymap_buf_size);
+	if (written != (ssize_t)keymap_buf_size) {
 		close(writer);
 		(void)unlink(path);
 		return EIO;
 	}
 
-	/* A read-only descriptor of it, and the name gone. */
 	reader = open(path, O_RDONLY | O_CLOEXEC);
 	close(writer);
 	(void)unlink(path);
 	if (reader < 0)
 		return errno;
 
-	/* Succeeded: the keyboards can be given the keymap. */
+	if (keymap_fd >= 0)
+		close(keymap_fd);
 	keymap_fd = reader;
+	keymap_layout = layout;
 	return 0;
 }
 
-/*
- * Gives a new read-only descriptor of the keymap file and its size for one
- * keyboard; -1 when there is no keymap.
- */
+int
+kwl_keymap_open(void)
+{
+	return kwl_keymap_set_layout(keymap_layout);
+}
+
+int
+kwl_keymap_has_altgr(void)
+{
+	return keymap_layout != KWL_KEYMAP_LAYOUT_US;
+}
+
 int
 kwl_keymap_descriptor(
 	uint32_t *size)
 {
 	int copy;
 
-	/* No keymap file. */
 	*size = 0;
 	if (keymap_fd < 0)
 		return -1;
 
-	/* A copy the keymap event carries away. */
 	copy = fcntl(keymap_fd, F_DUPFD_CLOEXEC, 0);
 	if (copy < 0)
 		return -1;
 
-	/* Succeeded: the text's size, with its NUL. */
-	*size = (uint32_t)sizeof(keymap_text);
+	*size = (uint32_t)keymap_buf_size;
 	return copy;
 }
 
-/*
- * Gives the keymap's text (for the host test).
- */
 const char *
 kwl_keymap_text(void)
 {
-	/* Succeeded: the text. */
-	return keymap_text;
+	if (keymap_buf_size == 0U)
+		(void)keymap_build(keymap_layout);
+	return keymap_buf;
 }

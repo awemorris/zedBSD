@@ -197,9 +197,21 @@ struct keiui_xkb {
 	void (*state_unref)(struct xkb_state *state);
 	int (*state_update_mask)(struct xkb_state *state, uint32_t depressed_mods, uint32_t latched_mods, uint32_t locked_mods, uint32_t depressed_layout, uint32_t latched_layout, uint32_t locked_layout);
 	int (*state_key_get_utf8)(struct xkb_state *state, uint32_t key, char *buffer, size_t size);
+	uint32_t (*state_key_get_one_sym)(struct xkb_state *state, uint32_t key);
+	struct xkb_compose_table *(*compose_table_new_from_locale)(struct xkb_context *context, const char *locale, unsigned flags);
+	struct xkb_compose_table *(*compose_table_new_from_buffer)(struct xkb_context *context, const char *buffer, size_t length, const char *locale, unsigned format, unsigned flags);
+	void (*compose_table_unref)(struct xkb_compose_table *table);
+	struct xkb_compose_state *(*compose_state_new)(struct xkb_compose_table *table, unsigned flags);
+	void (*compose_state_unref)(struct xkb_compose_state *state);
+	int (*compose_state_feed)(struct xkb_compose_state *state, uint32_t keysym);
+	int (*compose_state_get_status)(struct xkb_compose_state *state);
+	int (*compose_state_get_utf8)(struct xkb_compose_state *state, char *buffer, size_t size);
+	void (*compose_state_reset)(struct xkb_compose_state *state);
 	struct xkb_context *context;
 	struct xkb_keymap *keymap;
 	struct xkb_state *state;
+	struct xkb_compose_table *compose_table;
+	struct xkb_compose_state *compose_state;
 };
 
 /*
@@ -4177,6 +4189,109 @@ window_xkb_open(
 		return ENOMEM;
 	}
 
+	/* Optional dead-key compose support (gracefully falls back to built-in rules if X11 compose files are absent). */
+	symbol = dlsym(xkb->library, "xkb_state_key_get_one_sym");
+	memcpy(&xkb->state_key_get_one_sym, &symbol, sizeof(symbol));
+	symbol = dlsym(xkb->library, "xkb_compose_table_new_from_locale");
+	memcpy(&xkb->compose_table_new_from_locale, &symbol, sizeof(symbol));
+	symbol = dlsym(xkb->library, "xkb_compose_table_new_from_buffer");
+	memcpy(&xkb->compose_table_new_from_buffer, &symbol, sizeof(symbol));
+	symbol = dlsym(xkb->library, "xkb_compose_table_unref");
+	memcpy(&xkb->compose_table_unref, &symbol, sizeof(symbol));
+	symbol = dlsym(xkb->library, "xkb_compose_state_new");
+	memcpy(&xkb->compose_state_new, &symbol, sizeof(symbol));
+	symbol = dlsym(xkb->library, "xkb_compose_state_unref");
+	memcpy(&xkb->compose_state_unref, &symbol, sizeof(symbol));
+	symbol = dlsym(xkb->library, "xkb_compose_state_feed");
+	memcpy(&xkb->compose_state_feed, &symbol, sizeof(symbol));
+	symbol = dlsym(xkb->library, "xkb_compose_state_get_status");
+	memcpy(&xkb->compose_state_get_status, &symbol, sizeof(symbol));
+	symbol = dlsym(xkb->library, "xkb_compose_state_get_utf8");
+	memcpy(&xkb->compose_state_get_utf8, &symbol, sizeof(symbol));
+	symbol = dlsym(xkb->library, "xkb_compose_state_reset");
+	memcpy(&xkb->compose_state_reset, &symbol, sizeof(symbol));
+
+	if (xkb->state_key_get_one_sym != NULL &&
+	    xkb->compose_table_unref != NULL &&
+	    xkb->compose_state_new != NULL &&
+	    xkb->compose_state_unref != NULL &&
+	    xkb->compose_state_feed != NULL &&
+	    xkb->compose_state_get_status != NULL &&
+	    xkb->compose_state_get_utf8 != NULL &&
+	    xkb->compose_state_reset != NULL) {
+		const char *locale = getenv("LC_ALL");
+		if (locale == NULL || locale[0] == '\0')
+			locale = getenv("LANG");
+		if (locale == NULL || locale[0] == '\0')
+			locale = "en_US.UTF-8";
+		if (xkb->compose_table_new_from_locale != NULL)
+			xkb->compose_table = xkb->compose_table_new_from_locale(xkb->context, locale, 0U);
+		if (xkb->compose_table == NULL && xkb->compose_table_new_from_buffer != NULL) {
+			static const char builtin_compose[] =
+				"<dead_acute> <a> : \"\xc3\xa1\" aacute\n"
+				"<dead_acute> <e> : \"\xc3\xa9\" eacute\n"
+				"<dead_acute> <i> : \"\xc3\xad\" iacute\n"
+				"<dead_acute> <o> : \"\xc3\xb3\" oacute\n"
+				"<dead_acute> <u> : \"\xc3\xba\" uacute\n"
+				"<dead_acute> <y> : \"\xc3\xbd\" yacute\n"
+				"<dead_acute> <c> : \"\xc3\xa7\" ccedilla\n"
+				"<dead_acute> <A> : \"\xc3\x81\" Aacute\n"
+				"<dead_acute> <E> : \"\xc3\x89\" Eacute\n"
+				"<dead_acute> <I> : \"\xc3\x8d\" Iacute\n"
+				"<dead_acute> <O> : \"\xc3\x93\" Oacute\n"
+				"<dead_acute> <U> : \"\xc3\x9a\" Uacute\n"
+				"<dead_acute> <Y> : \"\xc3\x9d\" Yacute\n"
+				"<dead_acute> <C> : \"\xc3\x87\" Ccedilla\n"
+				"<dead_acute> <space> : \"'\" apostrophe\n"
+				"<dead_grave> <a> : \"\xc3\xa0\" agrave\n"
+				"<dead_grave> <e> : \"\xc3\xa8\" egrave\n"
+				"<dead_grave> <i> : \"\xc3\xac\" igrave\n"
+				"<dead_grave> <o> : \"\xc3\xb2\" ograve\n"
+				"<dead_grave> <u> : \"\xc3\xb9\" ugrave\n"
+				"<dead_grave> <A> : \"\xc3\x80\" Agrave\n"
+				"<dead_grave> <E> : \"\xc3\x88\" Egrave\n"
+				"<dead_grave> <I> : \"\xc3\x8c\" Igrave\n"
+				"<dead_grave> <O> : \"\xc3\x92\" Ograve\n"
+				"<dead_grave> <U> : \"\xc3\x99\" Ugrave\n"
+				"<dead_grave> <space> : \"`\" grave\n"
+				"<dead_circumflex> <a> : \"\xc3\xa2\" acircumflex\n"
+				"<dead_circumflex> <e> : \"\xc3\xaa\" ecircumflex\n"
+				"<dead_circumflex> <i> : \"\xc3\xae\" icircumflex\n"
+				"<dead_circumflex> <o> : \"\xc3\xb4\" ocircumflex\n"
+				"<dead_circumflex> <u> : \"\xc3\xbb\" ucircumflex\n"
+				"<dead_circumflex> <A> : \"\xc3\x82\" Acircumflex\n"
+				"<dead_circumflex> <E> : \"\xc3\x8a\" Ecircumflex\n"
+				"<dead_circumflex> <I> : \"\xc3\x8e\" Icircumflex\n"
+				"<dead_circumflex> <O> : \"\xc3\x94\" Ocircumflex\n"
+				"<dead_circumflex> <U> : \"\xc3\x9b\" Ucircumflex\n"
+				"<dead_circumflex> <space> : \"^\" asciicircum\n"
+				"<dead_diaeresis> <a> : \"\xc3\xa4\" adiaeresis\n"
+				"<dead_diaeresis> <e> : \"\xc3\xab\" ecircumflex\n"
+				"<dead_diaeresis> <i> : \"\xc3\xaf\" idiaeresis\n"
+				"<dead_diaeresis> <o> : \"\xc3\xb6\" odiaeresis\n"
+				"<dead_diaeresis> <u> : \"\xc3\xbc\" udiaeresis\n"
+				"<dead_diaeresis> <y> : \"\xc3\xbf\" ydiaeresis\n"
+				"<dead_diaeresis> <A> : \"\xc3\x84\" Adiaeresis\n"
+				"<dead_diaeresis> <E> : \"\xc3\x8b\" Ediaeresis\n"
+				"<dead_diaeresis> <I> : \"\xc3\x8f\" Idiaeresis\n"
+				"<dead_diaeresis> <O> : \"\xc3\x96\" Odiaeresis\n"
+				"<dead_diaeresis> <U> : \"\xc3\x9c\" Udiaeresis\n"
+				"<dead_diaeresis> <space> : \"\\\"\" quotedbl\n"
+				"<dead_tilde> <a> : \"\xc3\xa3\" atilde\n"
+				"<dead_tilde> <n> : \"\xc3\xb1\" ntilde\n"
+				"<dead_tilde> <o> : \"\xc3\xb5\" otilde\n"
+				"<dead_tilde> <A> : \"\xc3\x83\" Atilde\n"
+				"<dead_tilde> <N> : \"\xc3\x91\" Ntilde\n"
+				"<dead_tilde> <O> : \"\xc3\x95\" Otilde\n"
+				"<dead_tilde> <space> : \"~\" asciitilde\n";
+			xkb->compose_table = xkb->compose_table_new_from_buffer(
+			    xkb->context, builtin_compose, sizeof(builtin_compose) - 1U,
+			    locale, 1U, 0U);
+		}
+		if (xkb->compose_table != NULL)
+			xkb->compose_state = xkb->compose_state_new(xkb->compose_table, 0U);
+	}
+
 	window->xkb = xkb;
 	return 0;
 }
@@ -4193,6 +4308,10 @@ window_xkb_close(
 		return;
 	window->xkb = NULL;
 
+	if (xkb->compose_state != NULL)
+		xkb->compose_state_unref(xkb->compose_state);
+	if (xkb->compose_table != NULL)
+		xkb->compose_table_unref(xkb->compose_table);
 	if (xkb->state != NULL)
 		xkb->state_unref(xkb->state);
 	if (xkb->keymap != NULL)
@@ -4220,6 +4339,35 @@ window_xkb_text(
 
 	if (window->xkb == NULL || window->xkb->state == NULL)
 		return;
+
+	if (window->xkb->compose_state != NULL && window->xkb->state_key_get_one_sym != NULL) {
+		uint32_t sym = window->xkb->state_key_get_one_sym(
+		    window->xkb->state,
+		    key + WINDOW_XKB_KEYMAP_OFFSET);
+		if (sym != 0U) {
+			int status;
+
+			(void)window->xkb->compose_state_feed(window->xkb->compose_state, sym);
+			status = window->xkb->compose_state_get_status(window->xkb->compose_state);
+			if (status == 1) {
+				text[0] = '\0';
+				return;
+			}
+			if (status == 2) {
+				length = window->xkb->compose_state_get_utf8(
+				    window->xkb->compose_state,
+				    text,
+				    size);
+				window->xkb->compose_state_reset(window->xkb->compose_state);
+				if (length > 0 && (size_t)length < size)
+					return;
+				text[0] = '\0';
+				return;
+			}
+			if (status == 3)
+				window->xkb->compose_state_reset(window->xkb->compose_state);
+		}
+	}
 
 	length = window->xkb->state_key_get_utf8(
 		window->xkb->state,

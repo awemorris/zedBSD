@@ -3133,6 +3133,7 @@ void kwl_seat_focus(struct kwl_server *server);
 void kwl_seat_surface_gone(struct kwl_object *surface);
 void kwl_seat_capabilities(struct kwl_server *server);
 void kwl_seat_repeat_changed(struct kwl_server *server);
+void kwl_seat_keymap_changed(struct kwl_server *server);
 void kwl_seat_motion(struct kwl_server *server, uint32_t time);
 int kwl_seat_motion_shell(struct kwl_server *server, uint32_t time);
 void kwl_seat_motion_deliver(struct kwl_server *server, uint32_t time);

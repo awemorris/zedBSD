@@ -1373,6 +1373,33 @@ kwl_seat_repeat_changed(
 	}
 }
 
+/*
+ * Sends the active XKB keymap to every live keyboard when the layout changes.
+ */
+void
+kwl_seat_keymap_changed(
+	struct kwl_server *server)
+{
+	struct kwl_client *client;
+	struct kwl_object *object;
+
+	for (client = server->clients;
+	     client != NULL;
+	     client = client->next) {
+		if (client->fatal)
+			continue;
+
+		for (object = client->objects;
+		     object != NULL;
+		     object = object->next) {
+			if (object->kind != KWL_KEYBOARD || object->dead)
+				continue;
+
+			(void)keyboard_keymap(object);
+		}
+	}
+}
+
 /* Creates a pointer, keyboard or touch object and introduces it to the current focus. */
 static int
 create_device(
