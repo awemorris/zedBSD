@@ -456,6 +456,35 @@ i915_xd_panel_test_pps_power(void)
 	error = drv_i915_xd_pps_wait_cycle(&i915_xd_panel_test_io, 0U);
 	i915_host_check(error == 0 && i915_xd_fake_now() >= 400000U && i915_xd_fake_now() < 401000U,
 			"pps: the wait follows the sequencer's power cycle");
+
+	/* Sunrise Point PCH PPS: delays round-trip through PP_ON/PP_OFF/PP_DIVISOR and power_on_spt succeeds. */
+	i915_xd_panel_test_setup();
+	{
+		struct i915_xd_pps_delays spt_in;
+		struct i915_xd_pps_delays spt_out;
+
+		memset(&spt_in, 0, sizeof(spt_in));
+		spt_in.power_up = 2000U;
+		spt_in.backlight_on = 500U;
+		spt_in.backlight_off = 500U;
+		spt_in.power_down = 2000U;
+		spt_in.power_cycle = 5000U;
+		drv_i915_xd_pps_write_delays_spt(&i915_xd_panel_test_io, 0U, &spt_in);
+		drv_i915_xd_pps_read_delays_spt(&i915_xd_panel_test_io, 0U, &spt_out);
+		i915_host_check(spt_out.power_up == spt_in.power_up &&
+				spt_out.backlight_on == spt_in.backlight_on &&
+				spt_out.backlight_off == spt_in.backlight_off &&
+				spt_out.power_down == spt_in.power_down &&
+				spt_out.power_cycle == spt_in.power_cycle,
+				"pps-spt: write_delays_spt / read_delays_spt round-trip");
+
+		i915_xd_panel_test_setup();
+		i915_xd_fake_rule_call(I915_XD_PP_CONTROL(0U), i915_xd_panel_test_pps_status, &power_up_us);
+		error = drv_i915_xd_pps_power_on_spt(&i915_xd_panel_test_io, 0U, &spt_in, 0);
+		count = i915_xd_panel_test_writes(offsets, values, 12U);
+		i915_host_check(error == 0 && count == 4U && offsets[2] == I915_XD_PP_DIVISOR(0U),
+				"pps-spt: power_on_spt writes PP_DIVISOR and powers on");
+	}
 }
 
 /*

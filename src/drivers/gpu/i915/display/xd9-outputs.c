@@ -568,6 +568,34 @@ drv_i915_xd9_outputs_panel_cursor(
 }
 
 /*
+ * Updates the panel's active horizontal width and re-arms the panel pipe's
+ * DDB/watermarks to match.
+ */
+int
+drv_i915_xd9_outputs_panel_replan(
+	struct i915_xd9_outputs *outputs,
+	uint32_t width)
+{
+	struct i915_xd9_pipe_plan plans[I915_XD9_PIPES];
+	uint32_t prev_width;
+	int error;
+
+	if (outputs == NULL || width == 0U)
+		return EINVAL;
+
+	prev_width = outputs->panel.hdisplay;
+	outputs->panel.hdisplay = width;
+	error = i915_xd9_outputs_plan(outputs, NULL, plans);
+	if (error != 0) {
+		outputs->panel.hdisplay = prev_width;
+		return error;
+	}
+
+	drv_i915_xd9_wm_arm_pipe(outputs->io, outputs->panel.pipe, &plans[outputs->panel.pipe]);
+	return 0;
+}
+
+/*
  * Reports why a plan with the cursor plane of a pipe looks unsafe to
  * write, or NULL: the pipe's plane or cursor without a part, the plane's
  * and the cursor's parts overlapping or outside the pipe's share, the

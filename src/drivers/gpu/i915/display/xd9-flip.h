@@ -33,6 +33,7 @@ struct gpu_display_cursor_image;
 struct gpu_display_present;
 struct i915_device;
 struct i915_gem_object;
+struct i915_xd_vbt_panel;
 struct i915_xd_io;
 struct i915_xd9_panel;
 
@@ -135,8 +136,20 @@ int drv_i915_xd9_flip_wait(uint64_t *latched_tick);
 /* Reports nonzero when the error a presentation or a wait just returned was the flips' own. */
 int drv_i915_xd9_flip_failed(void);
 
-/* Checks after a sleep in D0 that the flipped panel still runs, and logs it. */
+/* Checks after a sleep in D0 that the flipped panel still runs, and recovers it if off. */
 void drv_i915_xd9_flip_resume(struct i915_device *device);
+
+/* Stores the VBT panel description for panel power sequencing and fallback modes. */
+void drv_i915_xd9_panel_set_vbt(const struct i915_xd_vbt_panel *vbt);
+
+/* Turns the built-in panel off cleanly. */
+int drv_i915_xd9_panel_off(struct i915_device *device);
+
+/* Turns the built-in panel on at its active mode (native or pipe-scaled). */
+int drv_i915_xd9_panel_on(struct i915_device *device);
+
+/* Changes the built-in panel's active source dimensions (native or pipe-scaled). */
+int drv_i915_xd9_panel_set_mode(struct i915_device *device, uint32_t width, uint32_t height);
 
 /* Gives the plane back the firmware's surface at the end of a lease. */
 int drv_i915_xd9_flip_release(struct i915_device *device);

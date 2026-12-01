@@ -1324,6 +1324,108 @@ drv_i915_xd9_plane_fault(
 }
 
 /*
+ * Configures a display 9 pipe and transcoder EDP (0x6f000) for a panel mode.
+ */
+void
+drv_i915_xd9_edp_configure(
+	struct i915_xd_io *io,
+	unsigned pipe,
+	const struct i915_display_mode *mode,
+	const struct i915_xd_dp_m_n *m_n)
+{
+	uint32_t off;
+
+	off = I915_XD9_TRANS_OFFSET(I915_XD9_TRANS_EDP);
+
+	drv_i915_xd_pipe_source(io, pipe, mode->hdisplay, mode->vdisplay);
+	drv_i915_xd_io_write(io, I915_XD9_PIPE_MISC(pipe), I915_XD9_PIPE_MISC_BPC_8);
+
+	if (m_n != NULL) {
+		uint32_t tu;
+
+		tu = (m_n->tu > 0U) ? (m_n->tu - 1U) : 63U;
+		drv_i915_xd_io_write(io, 0x60030U + off, (tu << 25) | (m_n->data_m & 0xffffffU));
+		drv_i915_xd_io_write(io, 0x60034U + off, m_n->data_n & 0xffffffU);
+		drv_i915_xd_io_write(io, 0x60040U + off, m_n->link_m & 0xffffffU);
+		drv_i915_xd_io_write(io, 0x60044U + off, m_n->link_n & 0xffffffU);
+	}
+
+	drv_i915_xd_io_write(io, 0x60000U + off, ((mode->htotal - 1U) << 16) | (mode->hdisplay - 1U));
+	drv_i915_xd_io_write(io, 0x60004U + off, ((mode->htotal - 1U) << 16) | (mode->hdisplay - 1U));
+	drv_i915_xd_io_write(io, 0x60008U + off, ((mode->hsync_end - 1U) << 16) | (mode->hsync_start - 1U));
+	drv_i915_xd_io_write(io, 0x6000cU + off, ((mode->vtotal - 1U) << 16) | (mode->vdisplay - 1U));
+	drv_i915_xd_io_write(io, 0x60010U + off, ((mode->vtotal - 1U) << 16) | (mode->vdisplay - 1U));
+	drv_i915_xd_io_write(io, 0x60014U + off, ((mode->vsync_end - 1U) << 16) | (mode->vsync_start - 1U));
+
+	drv_i915_xd_io_write(io, I915_XD9_TRANS_MULT(I915_XD9_TRANS_EDP), 0U);
+	drv_i915_xd_io_write(io, I915_XD9_TRANSCONF(I915_XD9_TRANS_EDP), 0U);
+	drv_i915_xd_io_posting_read(io, I915_XD9_TRANSCONF(I915_XD9_TRANS_EDP));
+}
+
+/*
+ * Writes TRANS_DDI_FUNC_CTL_EDP with its pipe input select, lane count, and
+ * sync polarities.
+ */
+void
+drv_i915_xd9_edp_func(
+	struct i915_xd_io *io,
+	unsigned pipe,
+	unsigned lanes,
+	const struct i915_display_mode *mode)
+{
+	uint32_t word;
+	uint32_t input;
+
+	if (pipe == 0U)
+		input = 0U << 12;
+	else if (pipe == 1U)
+		input = 5U << 12;
+	else
+		input = 6U << 12;
+
+	word = I915_XD9_DDI_FUNC_ENABLE |
+	       I915_XD9_DDI_FUNC_BPC_8 |
+	       (I915_XD9_DDI_FUNC_MODE_DP_SST << I915_XD9_DDI_FUNC_MODE_SHIFT) |
+	       ((lanes - 1U) << I915_XD9_DDI_FUNC_WIDTH_SHIFT) |
+	       input;
+
+	if (mode->vsync_positive)
+		word |= I915_XD9_DDI_FUNC_PVSYNC;
+	if (mode->hsync_positive)
+		word |= I915_XD9_DDI_FUNC_PHSYNC;
+
+	drv_i915_xd_io_write(io, I915_XD9_TRANS_DDI_FUNC_CTL_EDP, word);
+}
+
+/*
+ * Enables pipe scaler 0 on a display 9 pipe to scale PIPESRC to dst_width x dst_height.
+ */
+void
+drv_i915_xd9_scaler_on(
+	struct i915_xd_io *io,
+	unsigned pipe,
+	uint32_t dst_width,
+	uint32_t dst_height)
+{
+	drv_i915_xd_io_write(io, I915_XD_PS_WIN_POS(pipe, 0U), 0U);
+	drv_i915_xd_io_write(io, I915_XD_PS_WIN_SZ(pipe, 0U), (dst_width << 16) | dst_height);
+	drv_i915_xd_io_write(io, I915_XD_PS_CTRL(pipe, 0U), I915_XD_PS_CTRL_ENABLE);
+}
+
+/*
+ * Disables pipe scaler 0 on a display 9 pipe.
+ */
+void
+drv_i915_xd9_scaler_off(
+	struct i915_xd_io *io,
+	unsigned pipe)
+{
+	drv_i915_xd_io_write(io, I915_XD_PS_CTRL(pipe, 0U), 0U);
+	drv_i915_xd_io_write(io, I915_XD_PS_WIN_POS(pipe, 0U), 0U);
+	drv_i915_xd_io_write(io, I915_XD_PS_WIN_SZ(pipe, 0U), 0U);
+}
+
+/*
  * Clears a display 9 pipe's pending flip done and plane fault, twice
  * since the identity register can hold two of each.
  */

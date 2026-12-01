@@ -83,8 +83,16 @@
 #include "xd9-flip.h"
 #include "xd9-outputs.h"
 #include "xd-io.h"
+#include "xd-aux.h"
+#include "xd-clock.h"
+#include "xd-ddi.h"
+#include "xd-dp.h"
+#include "xd-panel.h"
 #include "xd-pipe.h"
+#include "xd-platform.h"
+#include "xd-power.h"
 #include "xd-takeover.h"
+#include "xd-vbt.h"
 #include "scanout.h"
 #include <kern/kcrt.h>
 
@@ -97,6 +105,7 @@
 #include "../session.h"
 #include "../sync.h"
 #include "../vk/vk-blit.h"
+#include "../intel/display-dpcd-xd.h"
 #include "../intel/display-regs-xd9.h"
 
 #include <uapi/gpu.h>
@@ -224,6 +233,21 @@ struct i915_xd9_flip {
 	uint32_t firmware_stride;
 	uint32_t firmware_control;
 	uint32_t control;
+
+	/* Saved panel mode, eDP link parameters, PPS delays, and VBT fallback for modeset/recovery. */
+	uint32_t native_width;
+	uint32_t native_height;
+	uint32_t active_width;
+	uint32_t active_height;
+	struct i915_display_mode native_mode;
+	unsigned edp_lanes;
+	uint32_t edp_rate_khz;
+	uint32_t saved_ddi_buf_ctl;
+	uint32_t saved_pwm_ctl;
+	struct i915_xd_pps_delays pps_delays;
+	int has_vbt;
+	struct i915_xd_vbt_panel vbt;
+	int panel_is_off;
 
 	/* Nonzero once the boot logged the plane's byte order changed from the firmware's, and given back to it. */
 	int order_changed_logged;
@@ -713,6 +737,58 @@ drv_i915_xd9_flip_start(
 	/* The waiter's completion, which the flip-done interrupt signals. */
 	drv_i915_completion_init(&flip->done, "i915 xd9 flip");
 
+	/* Saves firmware eDP timings, link parameters, and SPT PPS delays for panel recovery/modeset. */
+	{
+		uint32_t off;
+		uint32_t htotal_reg;
+		uint32_t hsync_reg;
+		uint32_t vtotal_reg;
+		uint32_t vsync_reg;
+		uint32_t ddi_func;
+		uint32_t dpll_ctrl1;
+		uint32_t rate_code;
+
+		flip->native_width = flip->readout.width;
+		flip->native_height = flip->readout.height;
+		flip->active_width = flip->native_width;
+		flip->active_height = flip->native_height;
+
+		off = I915_XD9_TRANS_OFFSET(I915_XD9_TRANS_EDP);
+		htotal_reg = drv_i915_xd_io_read(&flip->io, 0x60000U + off);
+		hsync_reg = drv_i915_xd_io_read(&flip->io, 0x60008U + off);
+		vtotal_reg = drv_i915_xd_io_read(&flip->io, 0x6000cU + off);
+		vsync_reg = drv_i915_xd_io_read(&flip->io, 0x60014U + off);
+		ddi_func = drv_i915_xd_io_read(&flip->io, I915_XD9_TRANS_DDI_FUNC_CTL_EDP);
+		dpll_ctrl1 = drv_i915_xd_io_read(&flip->io, I915_XD9_DPLL_CTRL1);
+		flip->saved_ddi_buf_ctl = drv_i915_xd_io_read(&flip->io, I915_XD9_DDI_BUF_CTL(0U));
+
+		kern_memset(&flip->native_mode, 0, sizeof(flip->native_mode));
+		flip->native_mode.hdisplay = (htotal_reg & 0xffffU) + 1U;
+		flip->native_mode.htotal = ((htotal_reg >> 16) & 0xffffU) + 1U;
+		flip->native_mode.hsync_start = (hsync_reg & 0xffffU) + 1U;
+		flip->native_mode.hsync_end = ((hsync_reg >> 16) & 0xffffU) + 1U;
+		flip->native_mode.vdisplay = (vtotal_reg & 0xffffU) + 1U;
+		flip->native_mode.vtotal = ((vtotal_reg >> 16) & 0xffffU) + 1U;
+		flip->native_mode.vsync_start = (vsync_reg & 0xffffU) + 1U;
+		flip->native_mode.vsync_end = ((vsync_reg >> 16) & 0xffffU) + 1U;
+		flip->native_mode.clock_khz = flip->readout.pixel_khz;
+		flip->native_mode.hsync_positive = (ddi_func & I915_XD9_DDI_FUNC_PHSYNC) != 0U;
+		flip->native_mode.vsync_positive = (ddi_func & I915_XD9_DDI_FUNC_PVSYNC) != 0U;
+
+		flip->edp_lanes = ((ddi_func >> I915_XD9_DDI_FUNC_WIDTH_SHIFT) & 0x7U) + 1U;
+		if (flip->edp_lanes == 0U || flip->edp_lanes > 4U)
+			flip->edp_lanes = 2U;
+
+		rate_code = (dpll_ctrl1 >> I915_XD9_DPLL_CTRL1_RATE_SHIFT) & I915_XD9_DPLL_CTRL1_RATE_MASK;
+		flip->edp_rate_khz = drv_i915_xd9_dpll_rate_port_khz(rate_code);
+		if (flip->edp_rate_khz == 0U)
+			flip->edp_rate_khz = 270000U;
+
+		drv_i915_xd_pps_read_delays_spt(&flip->io, 0U, &flip->pps_delays);
+		if (!drv_i915_xd_pps_delays_set(&flip->pps_delays))
+			drv_i915_xd_pps_spec(&flip->pps_delays);
+	}
+
 	/* The flips are used from the first presentation of a lease on. */
 	flip->ready = 1;
 
@@ -745,8 +821,8 @@ drv_i915_xd9_flip_extent(
 	flip = &i915_xd9_flip_state;
 
 	/* The plane's extent and the timing's refresh. */
-	*width = flip->readout.width;
-	*height = flip->readout.height;
+	*width = flip->active_width;
+	*height = flip->active_height;
 	*refresh_millihz = flip->readout.refresh_millihz;
 }
 
@@ -792,7 +868,7 @@ drv_i915_xd9_flip_panel(
 	panel->pipe = flip->readout.pipe;
 	panel->ddi = flip->readout.port;
 	panel->dpll = flip->readout.dpll;
-	panel->hdisplay = flip->readout.width;
+	panel->hdisplay = flip->active_width;
 	panel->htotal = flip->readout.htotal;
 	panel->pixel_khz = flip->readout.pixel_khz;
 	return 0;
@@ -904,7 +980,7 @@ drv_i915_xd9_flip_present(
 	frame.max_address = I915_DMA_MAX_ADDRESS;
 
 	/* Scans it out directly when the plane can. */
-	reason = drv_i915_xd9_flip_direct_check(&frame, flip->readout.width, flip->readout.height, &first_page, &pages, &rgbx);
+	reason = drv_i915_xd9_flip_direct_check(&frame, flip->active_width, flip->active_height, &first_page, &pages, &rgbx);
 	if (reason == NULL) {
 		error = i915_xd9_flip_direct_present(flip, source, request, first_page, pages, rgbx, &reason);
 		if (error == 0) {
@@ -987,12 +1063,227 @@ drv_i915_xd9_flip_failed(void)
 }
 
 /*
+ * Stores the VBT panel description for panel power sequencing and fallback modes.
+ */
+void
+drv_i915_xd9_panel_set_vbt(
+	const struct i915_xd_vbt_panel *vbt)
+{
+	struct i915_xd9_flip *flip;
+
+	flip = &i915_xd9_flip_state;
+	if (vbt == NULL)
+		return;
+	flip->vbt = *vbt;
+	flip->has_vbt = 1;
+
+	/* Prefer VBT mode if firmware left transcoder EDP timings invalid. */
+	if ((flip->native_mode.hdisplay == 0U || flip->native_mode.htotal < flip->native_mode.hdisplay ||
+	     flip->native_mode.vdisplay == 0U || flip->native_mode.vtotal < flip->native_mode.vdisplay) &&
+	    vbt->has_mode) {
+		flip->native_mode = vbt->mode;
+		if (vbt->edp_lanes != 0U && vbt->edp_lanes <= 4U)
+			flip->edp_lanes = vbt->edp_lanes;
+		if (vbt->edp_rate_khz != 0U)
+			flip->edp_rate_khz = vbt->edp_rate_khz;
+	}
+}
+
+/*
+ * Turns the built-in panel off cleanly: backlight -> plane -> scaler ->
+ * transcoder EDP -> transcoder clock -> DDI buffer -> DDI IO -> DDI clock -> PPS.
+ * DPLL0 is never stopped.
+ */
+int
+drv_i915_xd9_panel_off(
+	struct i915_device *device)
+{
+	struct i915_xd9_flip *flip;
+	struct i915_xd_choice choice;
+	int error;
+
+	flip = &i915_xd9_flip_state;
+	if (!flip->ready)
+		return ENODEV;
+	if (flip->panel_is_off)
+		return 0;
+
+	(void)drv_i915_xd9_pwm_pause(&flip->io, &flip->saved_pwm_ctl);
+	drv_i915_xd_pps_backlight(&flip->io, 0U, 0);
+	drv_i915_xd9_plane_off(&flip->io, flip->readout.pipe);
+	drv_i915_xd9_scaler_off(&flip->io, flip->readout.pipe);
+	drv_i915_xd9_pipe_stop(&flip->io, I915_XD9_TRANS_EDP);
+	drv_i915_xd_pipe_clock_off(&flip->io, I915_XD9_TRANS_EDP);
+	drv_i915_xd9_ddi_buffer_off(&flip->io, 0U);
+	if (device != NULL) {
+		error = drv_i915_xd_platform_choose_display9(device->product, 0U, 0, 0U, &choice);
+		if (error == 0)
+			(void)drv_i915_xd9_power_ddi_io(&flip->io, choice.platform, 0U, 0);
+	}
+	drv_i915_xd9_ddi_clock(&flip->io, 0U, 0U, 0);
+	(void)drv_i915_xd_pps_power_off(&flip->io, 0U);
+	flip->panel_is_off = 1;
+	return 0;
+}
+
+/*
+ * Turns the built-in panel on using DPLL0 (without modifying DPLL0, LCPLL1_CTL,
+ * or CDCLK_CTL).  If active dimensions differ from native, enables the pipe
+ * scaler on the panel's pipe.
+ */
+int
+drv_i915_xd9_panel_on(
+	struct i915_device *device)
+{
+	struct i915_xd9_flip *flip;
+	struct i915_xd_choice choice;
+	struct i915_xd9_dp_port port;
+	struct i915_xd_dp_m_n m_n;
+	struct i915_xd_msa msa;
+	uint32_t src_w;
+	uint32_t src_h;
+	uint32_t surf;
+	uint32_t stride_units;
+	int rgbx;
+	int error;
+
+	flip = &i915_xd9_flip_state;
+	if (!flip->ready || device == NULL)
+		return ENODEV;
+
+	error = drv_i915_xd_platform_choose_display9(device->product, 0U, 0, 0U, &choice);
+	if (error != 0)
+		return error;
+
+	src_w = (flip->active_width != 0U) ? flip->active_width : flip->native_width;
+	src_h = (flip->active_height != 0U) ? flip->active_height : flip->native_height;
+
+	if (!drv_i915_xd_pps_delays_set(&flip->pps_delays))
+		drv_i915_xd_pps_spec(&flip->pps_delays);
+
+	error = drv_i915_xd_pps_power_on_spt(&flip->io, 0U, &flip->pps_delays, 0);
+	if (error != 0)
+		return error;
+
+	kern_memset(&port, 0, sizeof(port));
+	port.io = &flip->io;
+	port.ddi = 0U;
+	error = drv_i915_xd_aux_init(&port.aux, 0U);
+	if (error != 0) {
+		(void)drv_i915_xd_pps_power_off(&flip->io, 0U);
+		return error;
+	}
+	port.table = drv_i915_xd9_ddi_buf_table(choice.platform, I915_XD9_OUTPUT_EDP, 0U, &port.rows);
+	if (port.table == NULL || port.rows == 0U) {
+		(void)drv_i915_xd_pps_power_off(&flip->io, 0U);
+		return ENOTSUP;
+	}
+	port.buf_word = (flip->saved_ddi_buf_ctl & I915_XD9_DDI_BUF_REVERSAL) |
+	                ((flip->edp_lanes - 1U) << I915_XD9_DDI_BUF_WIDTH_SHIFT);
+
+	drv_i915_xd9_ddi_clock(&flip->io, 0U, 0U, 1);
+	error = drv_i915_xd9_power_ddi_io(&flip->io, choice.platform, 0U, 1);
+	if (error == 0) {
+		drv_i915_xd9_ddi_buffers(&flip->io, 0U, port.table, port.rows);
+		drv_i915_xd9_ddi_levels(&flip->io, 0U, port.table, port.rows, 0U, &port.buf_word);
+		(void)drv_i915_xd9_dp_sink_power(&port, I915_XD_DPCD_POWER_D0);
+		error = drv_i915_xd9_dp_train(&port, flip->edp_rate_khz, flip->edp_lanes);
+	}
+	if (error != 0) {
+		drv_i915_xd9_ddi_buffer_off(&flip->io, 0U);
+		(void)drv_i915_xd9_power_ddi_io(&flip->io, choice.platform, 0U, 0);
+		drv_i915_xd9_ddi_clock(&flip->io, 0U, 0U, 0);
+		(void)drv_i915_xd_pps_power_off(&flip->io, 0U);
+		return error;
+	}
+
+	drv_i915_xd_pipe_clock_on(&flip->io, choice.platform, I915_XD9_TRANS_EDP, 0U);
+	kern_memset(&msa, 0, sizeof(msa));
+	msa.bpp = 24U;
+	drv_i915_xd_pipe_msa(&flip->io, I915_XD9_TRANS_EDP, &msa);
+
+	drv_i915_xd_dp_m_n(24U * 16U, flip->edp_lanes, flip->native_mode.clock_khz, flip->edp_rate_khz, 1000000U, &m_n);
+	drv_i915_xd9_edp_configure(&flip->io, flip->readout.pipe, &flip->native_mode, &m_n);
+	if (src_w != flip->native_width || src_h != flip->native_height) {
+		drv_i915_xd_pipe_source(&flip->io, flip->readout.pipe, src_w, src_h);
+		drv_i915_xd9_scaler_on(&flip->io, flip->readout.pipe, flip->native_width, flip->native_height);
+	} else {
+		drv_i915_xd9_scaler_off(&flip->io, flip->readout.pipe);
+	}
+	drv_i915_xd9_edp_func(&flip->io, flip->readout.pipe, flip->edp_lanes, &flip->native_mode);
+	error = drv_i915_xd9_pipe_start(&flip->io, I915_XD9_TRANS_EDP);
+	if (error != 0) {
+		drv_i915_xd9_scaler_off(&flip->io, flip->readout.pipe);
+		drv_i915_xd_pipe_clock_off(&flip->io, I915_XD9_TRANS_EDP);
+		drv_i915_xd9_ddi_buffer_off(&flip->io, 0U);
+		(void)drv_i915_xd9_power_ddi_io(&flip->io, choice.platform, 0U, 0);
+		drv_i915_xd9_ddi_clock(&flip->io, 0U, 0U, 0);
+		(void)drv_i915_xd_pps_power_off(&flip->io, 0U);
+		return error;
+	}
+
+	if (flip->armed != 0U) {
+		surf = flip->armed;
+		stride_units = flip->buffer[0].pitch / I915_XD9_PLANE_STRIDE_UNIT;
+	} else {
+		surf = flip->readout.surf;
+		stride_units = flip->firmware_stride;
+	}
+	rgbx = (flip->control & I915_XD9_PLANE_CTL_RGBX) != 0U;
+	drv_i915_xd9_plane_on(&flip->io, flip->readout.pipe, surf, stride_units, src_w, src_h, rgbx);
+
+	drv_i915_xd_pps_backlight(&flip->io, 0U, 1);
+	if (flip->saved_pwm_ctl != 0U)
+		drv_i915_xd9_pwm_resume(&flip->io, flip->saved_pwm_ctl);
+
+	flip->panel_is_off = 0;
+	return 0;
+}
+
+/*
+ * Changes the built-in panel's active source dimensions (native or pipe-scaled).
+ * Falls back to native mode if re-lighting at the requested size fails.
+ */
+int
+drv_i915_xd9_panel_set_mode(
+	struct i915_device *device,
+	uint32_t width,
+	uint32_t height)
+{
+	struct i915_xd9_flip *flip;
+	int error;
+
+	flip = &i915_xd9_flip_state;
+	if (!flip->ready)
+		return ENODEV;
+	if (width == 0U || height == 0U || width > flip->native_width || height > flip->native_height)
+		return EINVAL;
+	if ((width * 4U) % I915_XD9_PLANE_STRIDE_UNIT != 0U)
+		return EINVAL;
+	if (width == flip->active_width && height == flip->active_height && !flip->panel_is_off)
+		return 0;
+
+	(void)drv_i915_xd9_panel_off(device);
+	flip->active_width = width;
+	flip->active_height = height;
+	error = drv_i915_xd9_panel_on(device);
+	if (error != 0) {
+		kern_logf("i915: xd9-panel: mode %ux%u failed (%d), restoring native %ux%u\n",
+		    width, height, error, flip->native_width, flip->native_height);
+		flip->active_width = flip->native_width;
+		flip->active_height = flip->native_height;
+		(void)drv_i915_xd9_panel_on(device);
+		return error;
+	}
+
+	kern_logf("i915: xd9-panel: active mode %ux%u (native %ux%u)\n",
+	    width, height, flip->native_width, flip->native_height);
+	return 0;
+}
+
+/*
  * Checks after a sleep in D0 that the flipped panel's power well,
- * transcoder and plane still run, and logs what it finds.
- *
- * Nothing is written: a panel whose pipe the sleep turned off cannot be
- * lit again without a mode set of the panel, which this driver does not
- * make, so the line says so for the photograph of the failure.
+ * transcoder and plane still run; if off, attempts to re-light it.
  */
 void
 drv_i915_xd9_flip_resume(
@@ -1003,8 +1294,7 @@ drv_i915_xd9_flip_resume(
 	uint32_t transconf;
 	uint32_t control;
 	int runs;
-
-	UNUSED_PARAMETER(device);
+	int error;
 
 	/* The flips of the one device. */
 	flip = &i915_xd9_flip_state;
@@ -1015,13 +1305,18 @@ drv_i915_xd9_flip_resume(
 
 	/* The power well, the transcoder and the plane the panel needs. */
 	runs = drv_i915_xd9_fw_runs(&flip->io, &flip->readout, &power, &transconf, &control);
-	/* A power well, transcoder or plane the sleep turned off leaves the panel dark. */
 	if (!runs) {
-		kern_logf("i915: xd9-flip: resume failed (pipe %c is off after the sleep: PWR_WELL_CTL2=0x%08x TRANSCONF=0x%08x PLANE_CTL=0x%08x); the panel stays dark until a restart\n",
+		kern_logf("i915: xd9-flip: pipe %c is off after sleep (PWR_WELL_CTL2=0x%08x TRANSCONF=0x%08x PLANE_CTL=0x%08x); re-lighting\n",
 		    'A' + (int)flip->readout.pipe,
 		    power,
 		    transconf,
 		    control);
+		flip->panel_is_off = 1;
+		error = drv_i915_xd9_panel_on(device);
+		if (error != 0)
+			kern_logf("i915: xd9-flip: panel recovery failed (%d)\n", error);
+		else
+			kern_logf("i915: xd9-flip: pipe %c recovered after sleep\n", 'A' + (int)flip->readout.pipe);
 		return;
 	}
 
@@ -1052,6 +1347,10 @@ drv_i915_xd9_flip_release(
 
 	/* Shows the firmware's surface again, once it is on the plane. */
 	error = i915_xd9_flip_restore(flip);
+	if (flip->active_width != flip->native_width || flip->active_height != flip->native_height) {
+		flip->armed = 0U;
+		(void)drv_i915_xd9_panel_set_mode(device, flip->native_width, flip->native_height);
+	}
 
 	/* The waits need the interrupt no longer, and the session's space no longer names the buffers. */
 	i915_xd9_flip_irq_disable(flip);
@@ -1957,7 +2256,7 @@ i915_xd9_flip_cursor_write(
 	/* Shown when asked for, with an image, and on the pipe. */
 	show = 0;
 	if (cursor->shown && cursor->has_image) {
-		visible = drv_i915_xd9_cursor_visible(cursor->x, cursor->y, flip->readout.width, flip->readout.height);
+		visible = drv_i915_xd9_cursor_visible(cursor->x, cursor->y, flip->active_width, flip->active_height);
 		if (visible)
 			show = 1;
 	}

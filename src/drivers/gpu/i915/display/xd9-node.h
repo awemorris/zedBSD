@@ -78,6 +78,7 @@ void drv_i915_xd9_node_session_close(struct i915_device *device, void *session);
  */
 int drv_i915_xd9_node_cursor_ready(void);
 int drv_i915_xd9_node_panel_cursor(struct i915_device *device);
+int drv_i915_xd9_node_panel_replan(uint32_t width);
 
 /*
  * Darkens the lit external displays for a sleep, keeping their leases and

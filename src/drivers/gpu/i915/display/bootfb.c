@@ -51,10 +51,12 @@
 #include "display.h"
 #include "bootfb.h"
 #include "xd9-backlight.h"
+#include "xd9-firmware.h"
 #include "xd9-step.h"
 #include "xd9-flip.h"
 #include "xd9-node.h"
 #include "xd9-outputs.h"
+#include "xd-vbt.h"
 #include "present.h"
 #include "scanout.h"
 #include <kern/kcrt.h>
@@ -282,8 +284,13 @@ drv_i915_bootfb_bind_ops(
 	/* Flips the firmware's plane when the boot line asks for it and the plane allows it. */
 	error = drv_i915_xd9_flip_start(device, bootfb->layout.fb_physical);
 	if (error == 0) {
+		struct i915_xd_vbt_panel vbt_panel;
+
 		bootfb->flip = 1;
 		drv_i915_xd9_flip_extent(&bootfb->width, &bootfb->height, &bootfb->refresh_millihz);
+		if (drv_i915_xd9_vbt_read(device, &vbt_panel) == 0)
+			drv_i915_xd9_panel_set_vbt(&vbt_panel);
+		drv_i915_xd9_pps_log(device);
 	}
 
 	/* Offers the panel's brightness when the boot line asks for it. */
@@ -695,7 +702,7 @@ i915_bootfb_query(
 	request->formats = GPU_DISPLAY_FORMAT_BGRA8888 | GPU_DISPLAY_FORMAT_RGBA8888;
 	request->max_frame_bytes = I915_BOOTFB_MAX_FRAME_BYTES;
 
-	/* The firmware's extent is the current, preferred and largest one. */
+	/* The firmware's extent is preferred and max; current reflects active (possibly scaled) mode. */
 	request->current_width = bootfb->width;
 	request->current_height = bootfb->height;
 	request->preferred_width = bootfb->width;
@@ -703,6 +710,8 @@ i915_bootfb_query(
 	request->max_width = bootfb->width;
 	request->max_height = bootfb->height;
 	request->refresh_millihz = bootfb->refresh_millihz;
+	if (bootfb->flip)
+		drv_i915_xd9_flip_extent(&request->current_width, &request->current_height, &request->refresh_millihz);
 
 	/* The firmware does not tell the panel's physical size. */
 	request->physical_width_mm = 0U;
@@ -762,16 +771,44 @@ i915_bootfb_mode(
 	if (request->generation != I915_BOOTFB_GENERATION)
 		return ESTALE;
 
-	/* Enumeration: the one mode, the firmware's. */
+	/* Enumeration: native mode, plus standard smaller scaled modes when flips are active. */
 	if (request->operation == GPU_DISPLAY_MODE_ENUMERATE) {
-		request->count = 1U;
+		static const struct {
+			uint32_t w;
+			uint32_t h;
+		} scaled_modes[] = {
+			{ 1280U, 800U },
+			{ 1280U, 720U },
+			{ 1024U, 768U }
+		};
+		uint32_t widths[4];
+		uint32_t heights[4];
+		uint32_t nmodes;
+		unsigned i;
+
+		widths[0] = bootfb->width;
+		heights[0] = bootfb->height;
+		nmodes = 1U;
+		if (bootfb->flip) {
+			for (i = 0U; i < sizeof(scaled_modes) / sizeof(scaled_modes[0]); i++) {
+				if (scaled_modes[i].w <= bootfb->width &&
+				    scaled_modes[i].h <= bootfb->height &&
+				    (scaled_modes[i].w != bootfb->width || scaled_modes[i].h != bootfb->height)) {
+					widths[nmodes] = scaled_modes[i].w;
+					heights[nmodes] = scaled_modes[i].h;
+					nmodes++;
+				}
+			}
+		}
+
+		request->count = nmodes;
 		if (request->index == GPU_DISPLAY_COUNT_ONLY)
 			return 0;
-		if (request->index != 0U)
+		if (request->index >= nmodes)
 			return EINVAL;
 
-		request->width = bootfb->width;
-		request->height = bootfb->height;
+		request->width = widths[request->index];
+		request->height = heights[request->index];
 		request->refresh_millihz = bootfb->refresh_millihz;
 		return 0;
 	}
@@ -783,6 +820,10 @@ i915_bootfb_mode(
 		refused = 1;
 	} else if (request->width > bootfb->width || request->height > bootfb->height) {
 		/* The framebuffer has no room for a larger one. */
+		refused = 1;
+	} else if (bootfb->flip && (request->width != bootfb->width || request->height != bootfb->height) &&
+	           ((request->width * 4U) % 64U != 0U)) {
+		/* Scaled modes require 64-byte aligned plane stride. */
 		refused = 1;
 	} else if (request->refresh_millihz != 0U && request->refresh_millihz != bootfb->refresh_millihz) {
 		/* The display has one refresh. */
@@ -965,6 +1006,8 @@ i915_bootfb_present(
 	int flipped;
 	int flip_failed;
 	int external;
+	int mode_changed;
+	uint32_t new_w;
 	int error;
 
 	owner_device = device;
@@ -996,10 +1039,26 @@ i915_bootfb_present(
 		return ESTALE;
 	}
 
-	/* Flips the frame onto the firmware's plane. */
+	/* Flips the frame onto the firmware's plane (switching scaler mode if requested). */
 	flipped = 0;
+	mode_changed = 0;
+	new_w = 0U;
 	error = 0;
 	if (bootfb->flip) {
+		uint32_t active_w;
+		uint32_t active_h;
+		uint32_t active_refresh;
+
+		drv_i915_xd9_flip_extent(&active_w, &active_h, &active_refresh);
+		if ((request->width != active_w || request->height != active_h) &&
+		    request->width > 0U && request->height > 0U &&
+		    request->width <= bootfb->width && request->height <= bootfb->height &&
+		    (request->width * 4U) % 64U == 0U) {
+			if (drv_i915_xd9_panel_set_mode(owner_device, request->width, request->height) == 0) {
+				mode_changed = 1;
+				new_w = request->width;
+			}
+		}
 		error = drv_i915_xd9_flip_present(owner_device, session, object, request);
 		if (error == 0)
 			flipped = 1;
@@ -1045,6 +1104,9 @@ i915_bootfb_present(
 		i915_bootfb_time(gpu_ns, cpu_ns, copy_width, copy_height);
 
 	mutex_unlock(&rd->mutex);
+
+	if (mode_changed)
+		(void)drv_i915_xd9_node_panel_replan(new_w);
 
 	/* Succeeded: the frame is on the screen, or its flip is armed. */
 	return 0;
@@ -1754,11 +1816,31 @@ i915_bootfb_power(
 	void *session,
 	const struct gpu_display_power *request)
 {
-	UNUSED_PARAMETER(device);
-	UNUSED_PARAMETER(session);
-	UNUSED_PARAMETER(request);
+	struct i915_device *owner_device;
+	struct i915_resident_display *rd;
+	int error;
 
-	return EOPNOTSUPP;
+	UNUSED_PARAMETER(session);
+
+	owner_device = device;
+	if (request == NULL || request->display_id != I915_BOOTFB_DISPLAY_ID)
+		return ENOENT;
+	if (request->generation != I915_BOOTFB_GENERATION)
+		return ESTALE;
+	if (!i915_bootfb_display.flip)
+		return EOPNOTSUPP;
+
+	rd = &owner_device->display->rd;
+	drv_i915_present_lease_init(owner_device->display);
+	mutex_lock(&rd->mutex);
+	if (request->state == GPU_DISPLAY_POWER_ON)
+		error = drv_i915_xd9_panel_on(owner_device);
+	else if (request->state == GPU_DISPLAY_POWER_OFF || request->state == GPU_DISPLAY_POWER_SUSPEND)
+		error = drv_i915_xd9_panel_off(owner_device);
+	else
+		error = EINVAL;
+	mutex_unlock(&rd->mutex);
+	return error;
 }
 
 static int

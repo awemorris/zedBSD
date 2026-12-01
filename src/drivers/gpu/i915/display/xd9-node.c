@@ -391,6 +391,27 @@ drv_i915_xd9_node_panel_cursor(
 	return 0;
 }
 
+/*
+ * Re-plans the panel pipe's DDB/watermarks after a panel resolution change.
+ * Must be called without rd->mutex held (acquires node->mutex).
+ */
+int
+drv_i915_xd9_node_panel_replan(
+	uint32_t width)
+{
+	struct i915_xd9_node *node;
+	int error;
+
+	node = &i915_xd9_node_state;
+	if (!node->started)
+		return 0;
+
+	mutex_lock(&node->mutex);
+	error = drv_i915_xd9_outputs_panel_replan(&node->outputs, width);
+	mutex_unlock(&node->mutex);
+	return error;
+}
+
 /* Reports how many external displays have a sink now. */
 uint32_t
 drv_i915_xd9_node_count(void)

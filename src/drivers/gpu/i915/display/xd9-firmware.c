@@ -15,12 +15,20 @@
 
 #include "internal.h"
 #include "xd9-firmware.h"
+#include "xd.h"
 #include "xd-io.h"
+#include "xd-panel.h"
+#include "xd-platform.h"
 #include "xd-takeover.h"
+#include "xd-vbt.h"
 #include <kern/kcrt.h>
 
+#include "../i915.h"
 #include "../mmio.h"
+#include "../pci.h"
+#include "../intel/display-regs-xd-south.h"
 
+#include <kern/klog.h>
 #include <kern/pmem.h>
 
 #include <uapi/errno.h>
@@ -38,6 +46,7 @@
 #define I915_XD9_FIRMWARE_VTD_GSTS		0x1cU
 #define I915_XD9_FIRMWARE_VTD_PMEN		0x64U
 #define I915_XD9_FIRMWARE_VTD_WINDOW		0x1000U
+#define I915_PCI_ASLS				0xfcU
 
 static int i915_xd9_firmware_hypervisor(void);
 static int i915_xd9_firmware_vtd_read(void *context, uint64_t base, uint32_t *version, uint32_t *status, uint32_t *protect);
@@ -75,6 +84,96 @@ drv_i915_xd9_firmware_check(
 
 	/* Succeeded: the picture is clear of the driver's GGTT pages and nothing translates the GT's DMA. */
 	return 0;
+}
+
+/*
+ * Reads the OpRegion VBT for a display 9 device and extracts the eDP panel
+ * entry (DDI A).  Logs a one-line summary; returns 0 on success.
+ */
+int
+drv_i915_xd9_vbt_read(
+	struct i915_device *device,
+	struct i915_xd_vbt_panel *panel_out)
+{
+	static struct i915_xd_vbt vbt;
+	struct i915_display *display;
+	struct i915_xd_choice choice;
+	const struct i915_xd_vbt_child *child;
+	uint32_t asls;
+	int error;
+
+	if (device == NULL || device->display == NULL || panel_out == NULL)
+		return EINVAL;
+
+	display = device->display;
+	error = drv_i915_xd_platform_choose_display9(device->product, 0U, 0, 0U, &choice);
+	if (error != 0)
+		return error;
+
+	asls = drv_i915_pci_read32(&device->gt.pci, I915_PCI_ASLS);
+	error = drv_i915_xd_read_opregion(&display->xd, asls,
+	    display->i915_opregion_read_data_opcopy,
+	    display->i915_opregion_read_data_vbtcopy,
+	    sizeof(display->i915_opregion_read_data_vbtcopy));
+	if (error != 0 || !display->xd.opregion.vbt_valid)
+		return (error != 0) ? error : ENOENT;
+
+	error = drv_i915_xd_vbt_parse(choice.platform,
+	    display->i915_opregion_read_data_vbtcopy,
+	    display->xd.opregion.vbt_size, &vbt);
+	if (error != 0)
+		return error;
+
+	child = drv_i915_xd_vbt_child(&vbt, 0U);
+	error = drv_i915_xd_vbt_panel(&vbt, child, NULL, 0U, panel_out);
+	if (error != 0)
+		return error;
+
+	kern_logf("i915: xd9-vbt: ver=%u pps(100us)=%u/%u/%u/%u/%u edp_rate=%u lanes=%u swing=%u pre=%u\n",
+	    vbt.version,
+	    (unsigned)panel_out->t1_t3,
+	    (unsigned)panel_out->t8,
+	    (unsigned)panel_out->t9,
+	    (unsigned)panel_out->t10,
+	    (unsigned)panel_out->t11_t12,
+	    panel_out->edp_rate_khz,
+	    panel_out->edp_lanes,
+	    panel_out->edp_vswing,
+	    panel_out->edp_preemphasis);
+	return 0;
+}
+
+/*
+ * Reads and logs the Sunrise Point PCH panel power sequencer registers and
+ * decoded delays without modifying hardware.
+ */
+void
+drv_i915_xd9_pps_log(
+	struct i915_device *device)
+{
+	struct i915_xd_io io;
+	struct i915_xd_pps_delays delays;
+	uint32_t st;
+	uint32_t ctl;
+	uint32_t on;
+	uint32_t off;
+	uint32_t div;
+
+	if (device == NULL)
+		return;
+
+	drv_i915_xd_io_init(&io, &device->gt.mmio, NULL);
+	st = drv_i915_xd_io_read(&io, I915_XD_PP_STATUS(0U));
+	ctl = drv_i915_xd_io_read(&io, I915_XD_PP_CONTROL(0U));
+	on = drv_i915_xd_io_read(&io, I915_XD_PP_ON_DELAYS(0U));
+	off = drv_i915_xd_io_read(&io, I915_XD_PP_OFF_DELAYS(0U));
+	div = drv_i915_xd_io_read(&io, I915_XD_PP_DIVISOR(0U));
+	drv_i915_xd_pps_read_delays_spt(&io, 0U, &delays);
+
+	kern_logf("i915: xd9-pps: st=0x%08x ctl=0x%08x on=0x%08x off=0x%08x div=0x%08x delays(100us)=%u/%u/%u/%u/%u\n",
+	    st, ctl, on, off, div,
+	    delays.power_up, delays.backlight_on, delays.backlight_off,
+	    delays.power_down, delays.power_cycle);
 }
 
 /* Reports the hypervisor bit of the processor (CPUID leaf 1, ECX bit 31). */

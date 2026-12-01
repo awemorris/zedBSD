@@ -252,5 +252,9 @@ void drv_i915_xd_plane_arm(struct i915_xd_io *io, const struct i915_xd_plane *pl
 void drv_i915_xd_plane_off_noarm(struct i915_xd_io *io, unsigned pipe);
 void drv_i915_xd_plane_off_arm(struct i915_xd_io *io, unsigned pipe);
 uint32_t drv_i915_xd_plane_live(struct i915_xd_io *io, unsigned pipe);
+void drv_i915_xd9_edp_configure(struct i915_xd_io *io, unsigned pipe, const struct i915_display_mode *mode, const struct i915_xd_dp_m_n *m_n);
+void drv_i915_xd9_edp_func(struct i915_xd_io *io, unsigned pipe, unsigned lanes, const struct i915_display_mode *mode);
+void drv_i915_xd9_scaler_on(struct i915_xd_io *io, unsigned pipe, uint32_t dst_width, uint32_t dst_height);
+void drv_i915_xd9_scaler_off(struct i915_xd_io *io, unsigned pipe);
 
 #endif /* DRIVERS_GPU_I915_DISPLAY_XD_PIPE_H */

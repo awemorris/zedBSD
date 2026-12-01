@@ -33,6 +33,8 @@
 #include "../../display/xd-pipe.h"
 #include "../../display/xd-power.h"
 #include "../../display/xd9-outputs.h"
+#include "../../intel/display-regs-xd.h"
+#include "../../intel/display-regs-xd9.h"
 #include "gen9-fake-regs.h"
 
 #include <uapi/errno.h>
@@ -49,6 +51,7 @@ static void i915_host_check_dp_failure(void);
 static void i915_host_check_hdmi_output(void);
 static void i915_host_check_watermarks(void);
 static void i915_host_check_hotplug(void);
+static void i915_host_check_edp_scaler(void);
 
 /*
  * Checks the Gen9 mode set's register sequences on the model.
@@ -78,6 +81,7 @@ main(
 	i915_host_check_hdmi_output();
 	i915_host_check_watermarks();
 	i915_host_check_hotplug();
+	i915_host_check_edp_scaler();
 
 	/* The last scene goes to the record. */
 	i915_gen9_fake_golden_close();
@@ -437,6 +441,44 @@ i915_host_check_hotplug(void)
 	i915_gen9_fake.frames_run = 0;
 	error = drv_i915_xd9_pipe_wait_vblank(i915_gen9_fake_xd(), 1U);
 	i915_host_check(error == ETIMEDOUT, "vblank of a stopped pipe times out");
+}
+
+/* Checks transcoder EDP configuration and pipe scaler enable/disable. */
+static void
+i915_host_check_edp_scaler(void)
+{
+	struct i915_display_mode mode;
+	struct i915_xd_dp_m_n m_n;
+
+	i915_gen9_fake_reset();
+	memset(&mode, 0, sizeof(mode));
+	mode.hdisplay = 1920U;
+	mode.hsync_start = 1968U;
+	mode.hsync_end = 2000U;
+	mode.htotal = 2080U;
+	mode.vdisplay = 1080U;
+	mode.vsync_start = 1083U;
+	mode.vsync_end = 1088U;
+	mode.vtotal = 1111U;
+	mode.clock_khz = 138500U;
+	mode.hsync_positive = 1;
+	drv_i915_xd_dp_m_n(24U * 16U, 2U, mode.clock_khz, 270000U, 1000000U, &m_n);
+
+	drv_i915_xd9_edp_configure(i915_gen9_fake_xd(), 0U, &mode, &m_n);
+	i915_host_check(i915_gen9_fake_get(I915_XD9_PIPESRC(0U)) == ((1919U << 16) | 1079U), "edp PIPESRC");
+	i915_host_check(i915_gen9_fake_get(I915_XD9_TRANS_HTOTAL(I915_XD9_TRANS_EDP)) == ((2079U << 16) | 1919U), "edp HTOTAL");
+
+	drv_i915_xd9_edp_func(i915_gen9_fake_xd(), 0U, 2U, &mode);
+	i915_host_check((i915_gen9_fake_get(I915_XD9_TRANS_DDI_FUNC_CTL_EDP) & I915_XD9_DDI_FUNC_ENABLE) != 0U, "edp DDI func enabled");
+
+	drv_i915_xd_pipe_source(i915_gen9_fake_xd(), 0U, 1280U, 720U);
+	drv_i915_xd9_scaler_on(i915_gen9_fake_xd(), 0U, 1920U, 1080U);
+	i915_host_check(i915_gen9_fake_get(I915_XD9_PIPESRC(0U)) == ((1279U << 16) | 719U), "scaler PIPESRC");
+	i915_host_check(i915_gen9_fake_get(I915_XD_PS_WIN_SZ(0U, 0U)) == ((1920U << 16) | 1080U), "scaler PS_WIN_SZ");
+	i915_host_check((i915_gen9_fake_get(I915_XD_PS_CTRL(0U, 0U)) & I915_XD_PS_CTRL_ENABLE) != 0U, "scaler enabled");
+
+	drv_i915_xd9_scaler_off(i915_gen9_fake_xd(), 0U);
+	i915_host_check(i915_gen9_fake_get(I915_XD_PS_CTRL(0U, 0U)) == 0U, "scaler disabled");
 }
 
 

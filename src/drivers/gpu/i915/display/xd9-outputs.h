@@ -110,6 +110,7 @@ int drv_i915_xd9_outputs_light(struct i915_xd9_outputs *outputs, unsigned index,
 void drv_i915_xd9_outputs_darken(struct i915_xd9_outputs *outputs, unsigned index);
 void drv_i915_xd9_outputs_flip(struct i915_xd9_outputs *outputs, unsigned index, uint32_t surf);
 int drv_i915_xd9_outputs_panel_cursor(struct i915_xd9_outputs *outputs);
+int drv_i915_xd9_outputs_panel_replan(struct i915_xd9_outputs *outputs, uint32_t width);
 const char *drv_i915_xd9_cursor_plan_unsafe(const struct i915_xd9_pipe_plan plans[I915_XD9_PIPES], unsigned pipe);
 uint32_t drv_i915_xd9_outputs_live(struct i915_xd9_outputs *outputs, unsigned index);
 uint32_t drv_i915_xd9_ext_refresh(const struct i915_xd9_ext *output);

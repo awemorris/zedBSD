@@ -123,14 +123,17 @@ int drv_i915_xd_pps_powered(struct i915_xd_io *io, unsigned pps);
 int drv_i915_xd_pps_vdd_forced(struct i915_xd_io *io, unsigned pps);
 int drv_i915_xd_pps_delays_set(const struct i915_xd_pps_delays *delays);
 void drv_i915_xd_pps_read_delays(struct i915_xd_io *io, unsigned pps, struct i915_xd_pps_delays *delays);
+void drv_i915_xd_pps_read_delays_spt(struct i915_xd_io *io, unsigned pps, struct i915_xd_pps_delays *delays);
 void drv_i915_xd_pps_spec(struct i915_xd_pps_delays *delays);
 void drv_i915_xd_pps_from_vbt(struct i915_xd_pps_delays *delays);
 void drv_i915_xd_pps_choose(const struct i915_xd_pps_delays *firmware, const struct i915_xd_pps_delays *vbt, struct i915_xd_pps_delays *program, struct i915_xd_pps_waits *waits);
 void drv_i915_xd_pps_write_delays(struct i915_xd_io *io, unsigned pps, const struct i915_xd_pps_delays *program);
+void drv_i915_xd_pps_write_delays_spt(struct i915_xd_io *io, unsigned pps, const struct i915_xd_pps_delays *program);
 int drv_i915_xd_pps_vdd_on(struct i915_xd_io *io, unsigned pps);
 uint32_t drv_i915_xd_pps_vdd_off(struct i915_xd_io *io, unsigned pps);
 int drv_i915_xd_pps_wait_cycle(struct i915_xd_io *io, unsigned pps);
 int drv_i915_xd_pps_power_on(struct i915_xd_io *io, unsigned pps, const struct i915_xd_pps_delays *program, int ungate_dpls);
+int drv_i915_xd_pps_power_on_spt(struct i915_xd_io *io, unsigned pps, const struct i915_xd_pps_delays *program, int ungate_dpls);
 int drv_i915_xd_pps_power_off(struct i915_xd_io *io, unsigned pps);
 void drv_i915_xd_pps_backlight(struct i915_xd_io *io, unsigned pps, int on);
 

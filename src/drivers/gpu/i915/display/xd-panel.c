@@ -485,6 +485,31 @@ drv_i915_xd_pps_read_delays(
 }
 
 /*
+ * Reads a Sunrise Point PCH panel power sequencer's delays, taking the
+ * power-cycle delay from PP_DIVISOR[4:0].
+ */
+void
+drv_i915_xd_pps_read_delays_spt(
+	struct i915_xd_io *io,
+	unsigned pps,
+	struct i915_xd_pps_delays *delays)
+{
+	uint32_t divisor;
+	uint32_t on;
+	uint32_t off;
+
+	divisor = drv_i915_xd_io_read(io, I915_XD_PP_DIVISOR(pps));
+	on = drv_i915_xd_io_read(io, I915_XD_PP_ON_DELAYS(pps));
+	off = drv_i915_xd_io_read(io, I915_XD_PP_OFF_DELAYS(pps));
+
+	delays->power_up = i915_xd_field_get(I915_XD_PP_DELAY_UPPER, on);
+	delays->backlight_on = i915_xd_field_get(I915_XD_PP_DELAY_LOWER, on);
+	delays->backlight_off = i915_xd_field_get(I915_XD_PP_DELAY_LOWER, off);
+	delays->power_down = i915_xd_field_get(I915_XD_PP_DELAY_UPPER, off);
+	delays->power_cycle = i915_xd_field_get(I915_XD_PP_DIVISOR_CYCLE, divisor) * I915_XD_PPS_CYCLE_UNIT;
+}
+
+/*
  * Gives the longest delays the eDP 1.3 specification allows, the choice
  * where neither the firmware nor the VBT gives a delay.
  */
@@ -607,6 +632,39 @@ drv_i915_xd_pps_write_delays(
 }
 
 /*
+ * Writes a Sunrise Point PCH panel power sequencer's delays, updating the
+ * power-cycle field in PP_DIVISOR[4:0] while keeping the reference divider.
+ */
+void
+drv_i915_xd_pps_write_delays_spt(
+	struct i915_xd_io *io,
+	unsigned pps,
+	const struct i915_xd_pps_delays *program)
+{
+	uint32_t on;
+	uint32_t off;
+	uint32_t old_divisor;
+	uint32_t new_divisor;
+	uint32_t cycle;
+
+	on = i915_xd_field_put(I915_XD_PP_DELAY_UPPER, program->power_up) |
+	     i915_xd_field_put(I915_XD_PP_DELAY_LOWER, program->backlight_on);
+	off = i915_xd_field_put(I915_XD_PP_DELAY_LOWER, program->backlight_off) |
+	      i915_xd_field_put(I915_XD_PP_DELAY_UPPER, program->power_down);
+	drv_i915_xd_io_write(io, I915_XD_PP_ON_DELAYS(pps), on);
+	drv_i915_xd_io_write(io, I915_XD_PP_OFF_DELAYS(pps), off);
+
+	cycle = (program->power_cycle + I915_XD_PPS_CYCLE_UNIT - 1U) / I915_XD_PPS_CYCLE_UNIT;
+	if (cycle > I915_XD_PP_DIVISOR_CYCLE)
+		cycle = I915_XD_PP_DIVISOR_CYCLE;
+	old_divisor = drv_i915_xd_io_read(io, I915_XD_PP_DIVISOR(pps));
+	new_divisor = (old_divisor & ~I915_XD_PP_DIVISOR_CYCLE) |
+	              i915_xd_field_put(I915_XD_PP_DIVISOR_CYCLE, cycle);
+	if (new_divisor != old_divisor)
+		drv_i915_xd_io_write(io, I915_XD_PP_DIVISOR(pps), new_divisor);
+}
+
+/*
  * Holds the panel's VDD on, so its AUX channel answers, and pushes the
  * write out.  Returns nonzero when the panel has its power after that;
  * a panel without power needs its power-up delay before the AUX channel
@@ -704,6 +762,39 @@ drv_i915_xd_pps_wait_cycle(
  * drivers/gpu/drm/i915/display/intel_pps.c (intel_pps_on_unlocked,
  * wait_panel_on).
  */
+/*
+ * Powers a Sunrise Point PCH panel on using PP_DIVISOR for its cycle delay.
+ */
+int
+drv_i915_xd_pps_power_on_spt(
+	struct i915_xd_io *io,
+	unsigned pps,
+	const struct i915_xd_pps_delays *program,
+	int ungate_dpls)
+{
+	uint32_t control;
+	int error;
+
+	error = drv_i915_xd_pps_wait_cycle(io, pps);
+	if (error != 0)
+		return error;
+
+	drv_i915_xd_pps_write_delays_spt(io, pps, program);
+
+	if (ungate_dpls != 0)
+		(void)drv_i915_xd_io_rmw(io, I915_XD_SOUTH_DSPCLK_GATE_D, 0U, I915_XD_SOUTH_DSPCLK_DPLS_UNGATE);
+
+	control = drv_i915_xd_io_read(io, I915_XD_PP_CONTROL(pps));
+	control |= I915_XD_PP_CONTROL_POWER_ON | I915_XD_PP_CONTROL_RESET;
+	drv_i915_xd_io_write(io, I915_XD_PP_CONTROL(pps), control);
+	drv_i915_xd_io_posting_read(io, I915_XD_PP_CONTROL(pps));
+
+	error = drv_i915_xd_io_poll(io, I915_XD_PP_STATUS(pps), I915_XD_PPS_ON_MASK, I915_XD_PPS_ON_VALUE, I915_XD_PPS_STEP_US, NULL);
+	if (error != 0)
+		return ETIMEDOUT;
+	return 0;
+}
+
 int
 drv_i915_xd_pps_power_on(
 	struct i915_xd_io *io,
