@@ -409,7 +409,7 @@
 +#endif  // UI_OZONE_PLATFORM_KEILAND_KEILAND_EVENT_READER_H_
 --- /dev/null
 +++ b/ui/ozone/platform/keiland/keiland_input_method_context.cc
-@@ -0,0 +1,145 @@
+@@ -0,0 +1,150 @@
 +// Copyright 2026 The Chromium Authors and zedBSD Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -441,12 +441,14 @@
 +  if (win) {
 +    win = win->toplevel_parent();
 +    window_ = win->AsWeakPtr();
-+    window_->SetTextInputClient(this);
++    if (!window_->text_input_client()) {
++      window_->SetTextInputClient(this);
++    }
 +  }
 +}
 +
 +KeilandInputMethodContext::~KeilandInputMethodContext() {
-+  if (window_) {
++  if (window_ && window_->text_input_client() == this) {
 +    if (text_input_enabled_) {
 +      window_->SetTextInputEnabled(false);
 +    }
@@ -487,11 +489,14 @@
 +    TextInputClient::FocusReason reason) {
 +  const bool enabled =
 +      has_client && new_client_attributes.input_type != TEXT_INPUT_TYPE_NONE;
++  if (enabled && window_) {
++    window_->SetTextInputClient(this);
++  }
 +  if (enabled == text_input_enabled_) {
 +    return;
 +  }
 +  text_input_enabled_ = enabled;
-+  if (window_) {
++  if (window_ && window_->text_input_client() == this) {
 +    window_->SetTextInputEnabled(enabled);
 +  }
 +}
@@ -2987,7 +2992,7 @@
 +}  // namespace ui
 --- /dev/null
 +++ b/ui/ozone/platform/keiland/keiland_window.h
-@@ -0,0 +1,208 @@
+@@ -0,0 +1,211 @@
 +// Copyright 2026 The Chromium Authors and zedBSD Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -3092,6 +3097,9 @@
 +    return weak_ptr_factory_.GetWeakPtr();
 +  }
 +  void SetTextInputClient(KeilandInputMethodContext* client);
++  KeilandInputMethodContext* text_input_client() const {
++    return text_input_client_;
++  }
 +  void SetTextInputEnabled(bool enabled);
 +  void SetTextCursorLocation(const gfx::Rect& rect);
 +  bool is_subsurface() const { return parent_ != nullptr; }
