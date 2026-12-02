@@ -403,6 +403,29 @@
    return SkFontMgr_New_Fontations_Empty()->makeFromFile(filename.c_str(),
                                                          ttc_index);
  #else
+--- a/third_party/blink/renderer/platform/media/web_media_player_impl.cc
++++ b/third_party/blink/renderer/platform/media/web_media_player_impl.cc
+@@ -3765,6 +3765,12 @@
+ bool WebMediaPlayerImpl::ShouldDisableVideoWhenHidden() const {
+   DCHECK(main_task_runner_->BelongsToCurrentThread());
+ 
++#if BUILDFLAG(IS_ZEDBSD)
++  // Keep the video track enabled in background tabs (ZedBsdVulkanVideoDecoder
++  // drops excess frames when GPU hold slots are full, avoiding track-disable
++  // flush/restart stalls on tab switch).
++  return false;
++#else
+   if (!is_background_video_track_optimization_supported_) {
+     return false;
+   }
+@@ -3796,6 +3802,7 @@
+   auto stats = GetPipelineStatistics();
+   return stats.video_keyframe_distance_average <
+          kMaxKeyframeDistanceToDisableBackgroundVideo;
++#endif
+ }
+ 
+ void WebMediaPlayerImpl::UpdateBackgroundVideoOptimizationState() {
 --- a/third_party/blink/renderer/platform/wtf/stack_util.cc
 +++ b/third_party/blink/renderer/platform/wtf/stack_util.cc
 @@ -33,8 +33,9 @@
