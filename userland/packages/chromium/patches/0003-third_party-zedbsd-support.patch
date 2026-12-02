@@ -36143,7 +36143,7 @@
 +    }
 +
 +    if (prefer_ja) {
-+        sk_sp<SkFontStyleSet> jaSet(this->onMatchFamily("M PLUS 1p"));
++        sk_sp<SkFontStyleSet> jaSet(this->onMatchFamily("VL Gothic"));
 +        if (sk_sp<SkTypeface> tf = match_set(jaSet.get())) {
 +            return tf;
 +        }
