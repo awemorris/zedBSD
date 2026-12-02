@@ -318,7 +318,6 @@ CONFIG_USERLAND_PROGRAMS          += \
 	hand-hershey \
 	noto-color-emoji \
 	ca-certificates \
-	emacs \
 	mview \
 	zgears \
 	chromium

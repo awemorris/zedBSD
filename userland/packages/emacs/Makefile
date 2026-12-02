@@ -62,6 +62,8 @@ EMACS_MAKE_FLAGS := \
 	LIBS_TERMCAP=-lcurses \
 	LDFLAGS="-L$(EXTERNAL_BUILD_DIR)/lib -Wl,--allow-multiple-definition"
 
+EMACS_SUBMAKE := env -u MAKEFLAGS -u MFLAGS -u MAKELEVEL -u MAKEOVERRIDES $(MAKE)
+
 # Build host make-docfile, make-fingerprint, and dumped emacs for Lisp
 # byte-compilation during the cross build.
 $(EMACS_HOST_STAMP): $(EXT_emacs_SRCSTAMP) $(EMACS_MAKEFILE)
@@ -69,7 +71,7 @@ $(EMACS_HOST_STAMP): $(EXT_emacs_SRCSTAMP) $(EMACS_MAKEFILE)
 	@mkdir -p '$(EMACS_HOST_DIR)'
 	cd '$(EMACS_HOST_DIR)' && \
 		'$(EXT_emacs_SRCDIR)/configure' $(EMACS_COMMON_OPTIONS)
-	$(MAKE) -C '$(EMACS_HOST_DIR)' -j$(BUILD_JOBS)
+	$(EMACS_SUBMAKE) -C '$(EMACS_HOST_DIR)' -j$(BUILD_JOBS)
 	@touch '$@'
 
 $(EMACS_CONFIGURED): $(EXT_emacs_SRCSTAMP) $(EXTERNAL_CROSS_STAMP) \
@@ -93,12 +95,12 @@ $(EMACS_CONFIGURED): $(EXT_emacs_SRCSTAMP) $(EXTERNAL_CROSS_STAMP) \
 
 $(EMACS_STAGED): $(EMACS_CONFIGURED)
 	@rm -rf '$(EXT_emacs_STAGEDIR)'
-	$(MAKE) -C '$(EXT_emacs_BUILDDIR)' -j$(BUILD_JOBS) lib lib-src
+	$(EMACS_SUBMAKE) -C '$(EXT_emacs_BUILDDIR)' -j$(BUILD_JOBS) lib lib-src
 	cp -f '$(EMACS_HOST_DOCFILE)' '$(EXT_emacs_BUILDDIR)/lib-src/make-docfile'
 	cp -f '$(EMACS_HOST_FINGERPRINT)' '$(EXT_emacs_BUILDDIR)/lib-src/make-fingerprint'
-	$(MAKE) -C '$(EXT_emacs_BUILDDIR)' -j$(BUILD_JOBS) actual-all \
+	$(EMACS_SUBMAKE) -C '$(EXT_emacs_BUILDDIR)' -j$(BUILD_JOBS) actual-all \
 		$(EMACS_MAKE_FLAGS) EMACS='$(EMACS_HOST_BIN)'
-	$(MAKE) -C '$(EXT_emacs_BUILDDIR)' install-arch-indep \
+	$(EMACS_SUBMAKE) -C '$(EXT_emacs_BUILDDIR)' install-arch-indep \
 		DESTDIR='$(EXT_emacs_STAGEDIR)' \
 		$(EMACS_MAKE_FLAGS) EMACS='$(EMACS_HOST_BIN)'
 	mkdir -p '$(EXT_emacs_STAGEDIR)/usr/bin'
