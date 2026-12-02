@@ -39,6 +39,7 @@
 #define DISPSINK_CURSOR_HIDE_MS	1500ULL
 #define DISPSINK_DBLCLICK_MS	400ULL
 #define DISPSINK_DBLCLICK_PX	8.0
+#define DISPSINK_DBLTAP_PX	24.0
 
 #define DISPSINK_BG		KL_RGB(0x181c20U)
 #define DISPSINK_CARD_BG	KL_RGB(0x222830U)
@@ -667,6 +668,9 @@ main(
 	uint64_t last_click_ms = 0ULL;
 	double last_click_x = 0.0;
 	double last_click_y = 0.0;
+	uint64_t last_tap_ms = 0ULL;
+	double last_tap_x = 0.0;
+	double last_tap_y = 0.0;
 	int rc;
 
 	memset(&adv, 0, sizeof(adv));
@@ -804,6 +808,20 @@ main(
 						last_click_ms = now_ms;
 						last_click_x = ev.input.x;
 						last_click_y = ev.input.y;
+					}
+				}
+				if (ev.input.kind == KL_WINDOW_TOUCH_DOWN) {
+					uint64_t now_ms = dispsink_now_ms();
+					if (last_tap_ms != 0ULL &&
+					    now_ms - last_tap_ms <= DISPSINK_DBLCLICK_MS &&
+					    fabs(ev.input.x - last_tap_x) <= DISPSINK_DBLTAP_PX &&
+					    fabs(ev.input.y - last_tap_y) <= DISPSINK_DBLTAP_PX) {
+						kl_window_set_fullscreen(win, !kl_window_fullscreen(win));
+						last_tap_ms = 0ULL;
+					} else {
+						last_tap_ms = now_ms;
+						last_tap_x = ev.input.x;
+						last_tap_y = ev.input.y;
 					}
 				}
 				if (session != NULL) {
