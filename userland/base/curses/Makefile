@@ -5,6 +5,8 @@
 
 include $(dir $(lastword $(MAKEFILE_LIST)))../package.mk
 
+override CFLAGS += -fPIC
+
 ifdef TOPLEVEL_BUILD
 CURSES_DATA := /lib/libcurses.a=$(BUILD)/lib/libcurses.a
 endif
