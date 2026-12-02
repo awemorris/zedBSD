@@ -179,9 +179,11 @@ KEILAND_FONT_DATA := \
 	/usr/share/fonts/keiland-mono.ttf=userland/desktop/fonts/Mahora-Mono.ttf \
 	/usr/share/fonts/keiland-fallback-mono.ttf=userland/desktop/fonts/JetBrainsMono-Regular.ttf \
 	/usr/share/fonts/keiland-fallback.ttf=userland/desktop/fonts/DroidSansFallbackFull.ttf \
+	/usr/share/fonts/keiland-fallback-ja.ttf=userland/desktop/fonts/MPLUS1p-Regular.ttf \
 	/usr/share/licenses/keiland-fonts/Mahora-LICENSE.txt=userland/desktop/fonts/Mahora-LICENSE.txt \
 	/usr/share/licenses/keiland-fonts/JetBrainsMono-OFL.txt=userland/desktop/fonts/JetBrainsMono-OFL.txt \
-	/usr/share/licenses/keiland-fonts/DroidSansFallback-LICENSE.txt=userland/desktop/fonts/DroidSansFallback-LICENSE.txt
+	/usr/share/licenses/keiland-fonts/DroidSansFallback-LICENSE.txt=userland/desktop/fonts/DroidSansFallback-LICENSE.txt \
+	/usr/share/licenses/keiland-fonts/MPLUS1p-LICENSE.txt=userland/desktop/fonts/MPLUS1p-LICENSE.txt
 
 KEILAND_DATA := $(KEILAND_FONT_DATA) \
 	/usr/libexec/keiland-x11=userland/desktop/wayland/keiland-x11 \

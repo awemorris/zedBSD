@@ -59,6 +59,8 @@
 #include <time.h>
 #include <unistd.h>
 
+#include <keiland/keiland.h>
+
 /*
  * The atlas holds printable ASCII, the multiplication sign (the close
  * button), the check mark and the right angle quote (the System Menu) at
@@ -2036,6 +2038,9 @@ atlas_create(
 	 * their megabytes here would delay the compositor's start.
 	 */
 	glass->fallback_path = server->fallback_font_path;
+	if (strcmp(kl_tr_language(), "ja") == 0 &&
+	    access(KEILAND_DATADIR "/fonts/keiland-fallback-ja.ttf", R_OK) == 0)
+		glass->fallback_path = KEILAND_DATADIR "/fonts/keiland-fallback-ja.ttf";
 	glass->fallback_tried = 0;
 
 	/* The atlas image at 100 %, transparent where nothing is drawn. */

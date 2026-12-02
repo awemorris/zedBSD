@@ -141,9 +141,13 @@ kl_text_open(
 	/* One face so far. */
 	text->face_count = 1;
 
-	/* The fallback, used only when it opens. */
+	/* The fallback, used only when it opens (prefer Japanese font when ui.language == "ja"). */
 	if (fallback != NULL) {
-		error = text_face_open(&text->faces[1], fallback);
+		error = ENOENT;
+		if (strcmp(kl_tr_language(), "ja") == 0)
+			error = text_face_open(&text->faces[1], KEILAND_DATADIR "/fonts/keiland-fallback-ja.ttf");
+		if (error != 0)
+			error = text_face_open(&text->faces[1], fallback);
 		if (error == 0)
 			text->face_count = 2;
 	}

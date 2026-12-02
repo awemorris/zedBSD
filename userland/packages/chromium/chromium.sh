@@ -7,6 +7,10 @@
 # is kept under the user's home.  Arguments given to this command are passed
 # on, after these, so a later flag of the same name wins.
 
+export GOOGLE_API_KEY="${GOOGLE_API_KEY:-no}"
+export GOOGLE_DEFAULT_CLIENT_ID="${GOOGLE_DEFAULT_CLIENT_ID:-no}"
+export GOOGLE_DEFAULT_CLIENT_SECRET="${GOOGLE_DEFAULT_CLIENT_SECRET:-no}"
+
 exec /usr/lib/chromium/chrome \
 	--in-process-gpu \
 	--ozone-platform=keiland \
