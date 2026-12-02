@@ -711,6 +711,8 @@ main(
 	error = notes_touch_open(&app.touch);
 	if (error != 0)
 		printf("NOTES TOUCH none error=%d\n", error);
+	app.finger_write = 1;
+	notes_touch_write_mode(&app.touch, 1, notes_touch_clock());
 
 	/* The page's first place, before any input needs it. */
 	app_place_page(&app);
