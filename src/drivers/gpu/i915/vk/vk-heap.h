@@ -49,7 +49,7 @@
 
 /* The size of one operation's slot, and how many slots the state object has. */
 #define I915_GFX_SLOT_BYTES		0x4000U
-#define I915_GFX_SLOTS			128U
+#define I915_GFX_SLOTS			512U
 
 /* The size of the state object. */
 #define I915_GFX_STATE_BYTES		(I915_GFX_SLOTS * I915_GFX_SLOT_BYTES)
@@ -200,7 +200,7 @@ i915_gfx_kernel_layout(
  * into, and the room one operation may take at most; an operation that
  * does not find that much room left first runs what is recorded.
  */
-#define I915_GFX_BATCH_BYTES		(1024U * 1024U)
+#define I915_GFX_BATCH_BYTES		(2U * 1024U * 1024U)
 #define I915_GFX_OP_MAX_DWORDS		4096U
 
 /*
