@@ -116,7 +116,7 @@ static int welcome_neighbour(const struct se_app *app, int step, int direction);
 static void welcome_go(struct se_app *app, int step);
 static int welcome_display(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width, int skip_width);
 static int welcome_install(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width);
-static int welcome_intro(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width);
+static int welcome_intro(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width, int text_width);
 static int welcome_keys_card(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width);
 static int welcome_done(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width);
 static int welcome_header(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width, const char *title, const char *summary);
@@ -170,7 +170,7 @@ se_welcome_draw(
 	/* The step's own content. */
 	switch (app->welcome_step) {
 	case WELCOME_STEP_WELCOME:
-		return welcome_intro(app, canvas, x, top, width - skip_width - 16);
+		return welcome_intro(app, canvas, x, top, width, width - skip_width - 16);
 	case WELCOME_STEP_DISPLAY:
 		return welcome_display(app, canvas, x, top, width, skip_width);
 	case WELCOME_STEP_NETWORK:
@@ -548,7 +548,8 @@ welcome_intro(
 	struct kl_canvas *canvas,
 	int x,
 	int top,
-	int width)
+	int width,
+	int text_width)
 {
 	struct kl_text_line title;
 	struct kl_text_line line;
@@ -556,6 +557,8 @@ welcome_intro(
 	char words[192];
 	int baseline;
 	int bottom;
+	int card_w;
+	int card_x;
 
 	/* The mark. */
 	se_mark_draw(canvas, x, top, WELCOME_MARK, 1.0f);
@@ -565,19 +568,21 @@ welcome_intro(
 	(void)kl_tr_format(words, sizeof(words), kl_tr("Welcome to {1}, {2}"), ZEDBSD_OS_NAME, name, (const char *)NULL);
 	kl_text_metrics(app->text, WELCOME_TEXT_BIG, &title);
 	baseline = top + (int)WELCOME_MARK + 28 + title.ascent;
-	(void)kl_text_draw_fit(app->text, canvas, x, baseline, words, WELCOME_TEXT_BIG, 1, width, SE_COLOR_TITLE);
+	(void)kl_text_draw_fit(app->text, canvas, x, baseline, words, WELCOME_TEXT_BIG, 1, text_width, SE_COLOR_TITLE);
 
 	/* A line on what follows, broken into lines when it is longer than the column (ws177-p007). */
 	kl_text_metrics(app->text, WELCOME_TEXT, &line);
-	bottom = welcome_lines(app, canvas, x, baseline + title.descent + 14, width, kl_tr("Let's set up a few things. You can change each of them later in Settings."),
+	bottom = welcome_lines(app, canvas, x, baseline + title.descent + 14, text_width, kl_tr("Let's set up a few things. You can change each of them later in Settings."),
 			       WELCOME_TEXT, 0, SE_COLOR_TEXT_SECONDARY, WELCOME_SUMMARY_LINES);
 
 	/* "Install to this PC", when the system runs from its install image. */
 	if (app->install_offered != 0)
 		bottom = welcome_install(app, canvas, x, bottom + WELCOME_CARD_GAP, width);
 
-	/* Display language card on the first Welcome page. */
-	bottom = se_languages_display_draw(app, canvas, x, bottom + WELCOME_CARD_GAP, width, WELCOME_LANG_FIRST);
+	/* Display language card on the first Welcome page, narrow and centered. */
+	card_w = width < 280 ? width : 280;
+	card_x = x + (width - card_w) / 2;
+	bottom = se_languages_display_draw(app, canvas, card_x, bottom + WELCOME_CARD_GAP, card_w, WELCOME_LANG_FIRST);
 
 	/* The edge below. */
 	return bottom;

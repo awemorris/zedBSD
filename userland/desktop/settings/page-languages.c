@@ -147,8 +147,8 @@ se_languages_display_draw(
 	int y;
 	int i;
 
-	height = se_card_height(0, 1) + LANGUAGES_COUNT * LANGUAGES_SHORT_ROW + 4;
-	y = se_card_begin(app, canvas, x, top, width, height, kl_tr("Display language"), kl_tr("The language of the desktop's words. The change applies at once."));
+	height = se_card_height(0, width > 360 ? 1 : 0) + LANGUAGES_COUNT * LANGUAGES_SHORT_ROW + 4;
+	y = se_card_begin(app, canvas, x, top, width, height, kl_tr("Display language"), width > 360 ? kl_tr("The language of the desktop's words. The change applies at once.") : NULL);
 	kl_text_metrics(app->text, LANGUAGES_TEXT_TITLE, &line);
 	for (i = 0; i < LANGUAGES_COUNT; i++) {
 		(void)kl_text_draw_fit(app->text, canvas, x + LANGUAGES_PAD + 2, y + 10 + line.ascent, languages_names[i], LANGUAGES_TEXT_TITLE, 1, width / 2, SE_COLOR_TEXT);

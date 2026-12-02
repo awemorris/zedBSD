@@ -104,7 +104,8 @@
 
 /* The edges' band, and the travel that decides a two-finger and a three-finger gesture (micrometres). */
 #define EDGE_UM				6000
-#define EDGE_Y_UM			500
+#define EDGE_BOTTOM_Y_UM		500
+#define EDGE_TOP_Y_UM			2000
 #define DECIDE_UM			4000
 #define DECIDE3_UM			8000
 
@@ -959,7 +960,8 @@ edges_of_fingers(
 {
 	const struct kwl_touchpad_finger *finger;
 	int32_t band_x;
-	int32_t band_y;
+	int32_t band_bottom;
+	int32_t band_top;
 	uint32_t edges;
 	unsigned index;
 
@@ -969,7 +971,8 @@ edges_of_fingers(
 
 	/* The band in units, and no edge until a finger is inside its band. */
 	band_x = (int32_t)((int64_t)EDGE_UM * pad->resolution_x / 1000);
-	band_y = (int32_t)((int64_t)EDGE_Y_UM * pad->resolution_y / 1000);
+	band_bottom = (int32_t)((int64_t)EDGE_BOTTOM_Y_UM * pad->resolution_y / 1000);
+	band_top = (int32_t)((int64_t)EDGE_TOP_Y_UM * pad->resolution_y / 1000);
 	edges = 0;
 	for (index = 0; index < KWL_TOUCHPAD_SLOTS; index++) {
 		/* Each finger. */
@@ -978,13 +981,13 @@ edges_of_fingers(
 			continue;
 
 		/* An edge it landed near is the touch's. */
-		if (finger->start_y >= pad->y_max - band_y)
+		if (finger->start_y >= pad->y_max - band_bottom)
 			edges |= EDGE_BOTTOM;
 		if (finger->start_x <= pad->x_min + band_x)
 			edges |= EDGE_LEFT;
 		if (finger->start_x >= pad->x_max - band_x)
 			edges |= EDGE_RIGHT;
-		if (finger->start_y <= pad->y_min + band_y)
+		if (finger->start_y <= pad->y_min + band_top)
 			edges |= EDGE_TOP;
 	}
 
