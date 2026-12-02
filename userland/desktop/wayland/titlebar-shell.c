@@ -322,6 +322,7 @@ struct shell_titlebar {
 	unsigned waiting;
 	unsigned selecting;
 	struct shell_field field;
+	uint64_t field_focus_ms;
 	struct shell_suggestions suggestions;
 	unsigned suggestion_pressed;
 	uint32_t eaten_key;
@@ -611,9 +612,15 @@ kwl_titlebar_button(
 		return 1;
 	}
 
-	/* The search field without the keyboard waits to be a click or a move. */
+	/*
+	 * The search field without the keyboard—or pressed again right after
+	 * taking focus (e.g. touchpad tap-and-drag)—waits to be a click or a
+	 * window move rather than starting text selection immediately.
+	 */
 	field = &shell_titlebar.field;
-	if (field->surface != hit->surface || field->id != hit->id) {
+	if (field->surface != hit->surface ||
+	    field->id != hit->id ||
+	    kwl_milliseconds() - shell_titlebar.field_focus_ms < 500U) {
 		shell_titlebar.waiting = 1;
 		return 1;
 	}
@@ -675,9 +682,11 @@ kwl_titlebar_motion(
 	if (!moved)
 		return 1;
 
-	/* The press is no click any more: the window moves, and its move follows this motion. */
+	/* The press is no click any more: end any field editing and move the window. */
 	shell_titlebar.pressing = 0;
 	shell_titlebar.waiting = 0;
+	if (shell_titlebar.field.surface != NULL)
+		shell_field_done(server, KWL_TEXT_LEFT);
 	server->dirty = 1;
 	printf("KWL TITLEBAR press moves client=%llu surface=%u id=%u docked=%u\n", (unsigned long long)pressed.surface->client->number, pressed.surface->id, pressed.id, pressed.docked);
 	kwl_glass_press_move(server, pressed.surface, pressed.docked, shell_titlebar.press_x, shell_titlebar.press_y);
@@ -3237,6 +3246,7 @@ shell_release(
 	 * start, as a browser's address field does on its first press; a
 	 * second press puts the cursor (kwl_titlebar_button).
 	 */
+	shell_titlebar.field_focus_ms = kwl_milliseconds();
 	boxed = shell_crumb_boxed(pressed.surface, pressed.id);
 	if (boxed != 0U) {
 		field->anchor = field->length;
@@ -3245,6 +3255,7 @@ shell_release(
 	}
 
 	/* Succeeded: a search field that took the keyboard has its cursor where it was pressed. */
+	shell_titlebar.field_focus_ms = kwl_milliseconds();
 	field->cursor = shell_field_at(server, pressed.text_x, shell_titlebar.press_x);
 	field->anchor = field->cursor;
 	printf("KWL TITLEBAR caret client=%llu surface=%u id=%u cursor=%zu\n", (unsigned long long)pressed.surface->client->number, pressed.surface->id, pressed.id, field->cursor);
