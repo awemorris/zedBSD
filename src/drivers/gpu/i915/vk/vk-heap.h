@@ -49,7 +49,7 @@
 
 /* The size of one operation's slot, and how many slots the state object has. */
 #define I915_GFX_SLOT_BYTES		0x4000U
-#define I915_GFX_SLOTS			512U
+#define I915_GFX_SLOTS			1024U
 
 /* The size of the state object. */
 #define I915_GFX_STATE_BYTES		(I915_GFX_SLOTS * I915_GFX_SLOT_BYTES)
