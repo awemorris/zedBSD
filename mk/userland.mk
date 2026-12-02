@@ -242,7 +242,7 @@ EXTERNAL_PROGRAM_STAMPS := $(foreach d,$(EXTERNAL_PROGRAM_DIRS),$(BUILD)/package
 
 .PHONY: packages-cross-toolchain
 packages-cross-toolchain:
-	@$(MAKE) -C userland/packages/libs/zlib $(SUBMAKE_CONFIG) packages-cross-toolchain
+	@$(MAKE) -C userland/packages/devel/pkgconf $(SUBMAKE_CONFIG) packages-cross-toolchain
 
 $(EXTERNAL_PROGRAM_STAMPS): | packages-cross-toolchain
 
