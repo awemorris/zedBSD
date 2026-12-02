@@ -109,7 +109,7 @@ se_languages_draw(
 	size_t i;
 
 	/* The input method's card: one row a choice, a switch at each. */
-	height = se_card_height(0, 1) + 3 * LANGUAGES_ROW + 4;
+	height = se_card_height(0, 1) + (int)(sizeof(languages_choices) / sizeof(languages_choices[0])) * LANGUAGES_ROW + 4;
 	y = se_card_begin(app, canvas, x, top, width, height, kl_tr("Input method"), kl_tr("What the keyboard types through. The change applies at once."));
 	kl_text_metrics(app->text, LANGUAGES_TEXT_TITLE, &line);
 	for (i = 0; i < sizeof(languages_choices) / sizeof(languages_choices[0]); i++) {

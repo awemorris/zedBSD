@@ -60,6 +60,8 @@ updates_ensure_loaded(struct se_app *app)
 static void
 updates_start_action(struct se_app *app, const char *action, unsigned kind)
 {
+	const char *const list_argv[] = { "list-upgrade", NULL };
+	const char *const upgrade_argv[] = { "upgrade", NULL };
 	struct se_updates *u = &app->updates;
 	struct kl_admin_options opts;
 	int err;
@@ -69,6 +71,7 @@ updates_start_action(struct se_app *app, const char *action, unsigned kind)
 
 	memset(&opts, 0, sizeof(opts));
 	opts.action = action;
+	opts.argv = (kind == 1U) ? list_argv : upgrade_argv;
 	opts.streams = KL_PROCESS_OUTPUT | KL_PROCESS_ERROR;
 	opts.window = app->kl_window;
 
