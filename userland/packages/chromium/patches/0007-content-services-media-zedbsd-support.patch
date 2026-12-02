@@ -1588,7 +1588,7 @@
          "android/video_frame_extractor.cc",
 --- /dev/null
 +++ b/media/filters/zedbsd_vulkan_video_decoder.cc
-@@ -0,0 +1,638 @@
+@@ -0,0 +1,636 @@
 +// Copyright 2026 The Chromium Authors and zedBSD Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -1965,13 +1965,6 @@
 +    return;
 +  }
 +
-+  // A picture to decode needs an image no picture the program holds keeps.
-+  if (gpu_pictures_ && !buffer->end_of_stream() &&
-+      outstanding_ >= kGpuHold) {
-+    pending_buffer_ = std::move(buffer);
-+    pending_decode_cb_ = std::move(decode_cb);
-+    return;
-+  }
 +  DecodeNow(std::move(buffer), std::move(decode_cb));
 +}
 +
@@ -1994,12 +1987,6 @@
 +  if (err == EAGAIN) {
 +    if (!DrainPictures()) {
 +      std::move(decode_cb).Run(DecoderStatus::Codes::kFailed);
-+      return;
-+    }
-+    // The pictures taken may be all the decoder can give: wait for one back.
-+    if (gpu_pictures_ && pkt_ptr && outstanding_ >= kGpuHold) {
-+      pending_buffer_ = std::move(buffer);
-+      pending_decode_cb_ = std::move(decode_cb);
 +      return;
 +    }
 +    err = SendPacket(pkt_ptr);
@@ -2042,6 +2029,17 @@
 +    scoped_refptr<VideoFrame> frame;
 +    ZbGpuPicture gpu = {};
 +    if (gpu_pictures_ && api->frame_gpu(picture, &gpu) == 0) {
++      if (outstanding_ >= kGpuHold) {
++        static int logged = 0;
++        if (logged < 10) {
++          logged++;
++          LOG(WARNING) << "ZedBsdVulkanVideoDecoder: dropping frame at "
++                       << "outstanding=" << outstanding_
++                       << " (kGpuHold=" << kGpuHold << ")";
++        }
++        api->frame_free(&picture);
++        continue;
++      }
 +      frame = WrapGpuPicture(picture, &gpu, time_us);
 +    } else {
 +      frame = CopyPicture(picture, time_us);
