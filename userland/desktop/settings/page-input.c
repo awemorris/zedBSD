@@ -37,7 +37,7 @@
 #define INPUT_SWAP_CTRL_CAPS	10
 #define INPUT_SWAP_ALT_SUPER	11
 #define INPUT_LAYOUT_FIRST	12
-#define INPUT_LAYOUT_COUNT	5
+#define INPUT_LAYOUT_COUNT	6
 #define INPUT_LAYOUT_LAST	(INPUT_LAYOUT_FIRST + INPUT_LAYOUT_COUNT - 1)
 
 /* The ranges, defaults and steps of the keys, as the compositor takes them (settings-keys.c). */
@@ -215,6 +215,7 @@ se_keyboard_draw(
 			"French (AZERTY)",
 			"Spanish",
 			"German",
+			"Japanese (JIS)",
 		};
 		struct kl_text_line line;
 		int enabled;

@@ -19,7 +19,8 @@
 #define KWL_KEYMAP_LAYOUT_FR		2
 #define KWL_KEYMAP_LAYOUT_ES		3
 #define KWL_KEYMAP_LAYOUT_DE		4
-#define KWL_KEYMAP_LAYOUT_COUNT		5
+#define KWL_KEYMAP_LAYOUT_JIS		5
+#define KWL_KEYMAP_LAYOUT_COUNT		6
 
 int kwl_keymap_open(void);
 int kwl_keymap_set_layout(int layout);

@@ -52,6 +52,7 @@ static const char keymap_header[] =
 	"\t<UP> = 111; <PGUP> = 112; <LEFT> = 113; <RGHT> = 114; <END> = 115;\n"
 	"\t<DOWN> = 116; <PGDN> = 117; <INS> = 118; <DELE> = 119; <PAUS> = 127;\n"
 	"\t<LWIN> = 133; <RWIN> = 134; <COMP> = 135;\n"
+	"\t<AE13> = 132; <AB11> = 97; <HENK> = 100; <HKTG> = 101; <MUHE> = 102;\n"
 	"\tindicator 1 = \"Caps Lock\";\n"
 	"\tindicator 2 = \"Num Lock\";\n"
 	"};\n"
@@ -472,12 +473,72 @@ static const char keymap_symbols_de[] =
 	"\tmodifier_map Mod1 { <LALT> };\n"
 	"\tmodifier_map Mod5 { <RALT> };\n";
 
+static const char keymap_symbols_jis[] =
+	"xkb_symbols \"jp\" {\n"
+	"\tname[group1] = \"Japanese (JIS)\";\n"
+	"\tkey <AE01> { [ 1, exclam ] };\n"
+	"\tkey <AE02> { [ 2, quotedbl ] };\n"
+	"\tkey <AE03> { [ 3, numbersign ] };\n"
+	"\tkey <AE04> { [ 4, dollar ] };\n"
+	"\tkey <AE05> { [ 5, percent ] };\n"
+	"\tkey <AE06> { [ 6, ampersand ] };\n"
+	"\tkey <AE07> { [ 7, apostrophe ] };\n"
+	"\tkey <AE08> { [ 8, parenleft ] };\n"
+	"\tkey <AE09> { [ 9, parenright ] };\n"
+	"\tkey <AE10> { [ 0, asciitilde ] };\n"
+	"\tkey <AE11> { [ minus, equal ] };\n"
+	"\tkey <AE12> { [ asciicircum, asciitilde ] };\n"
+	"\tkey <AE13> { [ backslash, bar ] };\n"
+	"\tkey <AD01> { [ q, Q ] };\n"
+	"\tkey <AD02> { [ w, W ] };\n"
+	"\tkey <AD03> { [ e, E ] };\n"
+	"\tkey <AD04> { [ r, R ] };\n"
+	"\tkey <AD05> { [ t, T ] };\n"
+	"\tkey <AD06> { [ y, Y ] };\n"
+	"\tkey <AD07> { [ u, U ] };\n"
+	"\tkey <AD08> { [ i, I ] };\n"
+	"\tkey <AD09> { [ o, O ] };\n"
+	"\tkey <AD10> { [ p, P ] };\n"
+	"\tkey <AD11> { [ at, grave ] };\n"
+	"\tkey <AD12> { [ bracketleft, braceleft ] };\n"
+	"\tkey <AC01> { [ a, A ] };\n"
+	"\tkey <AC02> { [ s, S ] };\n"
+	"\tkey <AC03> { [ d, D ] };\n"
+	"\tkey <AC04> { [ f, F ] };\n"
+	"\tkey <AC05> { [ g, G ] };\n"
+	"\tkey <AC06> { [ h, H ] };\n"
+	"\tkey <AC07> { [ j, J ] };\n"
+	"\tkey <AC08> { [ k, K ] };\n"
+	"\tkey <AC09> { [ l, L ] };\n"
+	"\tkey <AC10> { [ semicolon, plus ] };\n"
+	"\tkey <AC11> { [ colon, asterisk ] };\n"
+	"\tkey <TLDE> { [ Zenkaku_Hankaku ] };\n"
+	"\tkey <BKSL> { [ bracketright, braceright ] };\n"
+	"\tkey <AB01> { [ z, Z ] };\n"
+	"\tkey <AB02> { [ x, X ] };\n"
+	"\tkey <AB03> { [ c, C ] };\n"
+	"\tkey <AB04> { [ v, V ] };\n"
+	"\tkey <AB05> { [ b, B ] };\n"
+	"\tkey <AB06> { [ n, N ] };\n"
+	"\tkey <AB07> { [ m, M ] };\n"
+	"\tkey <AB08> { [ comma, less ] };\n"
+	"\tkey <AB09> { [ period, greater ] };\n"
+	"\tkey <AB10> { [ slash, question ] };\n"
+	"\tkey <AB11> { [ backslash, underscore ] };\n"
+	"\tkey <HENK> { [ Henkan_Mode ] };\n"
+	"\tkey <MUHE> { [ Muhenkan ] };\n"
+	"\tkey <HKTG> { [ Hiragana_Katakana ] };\n"
+	"\tkey <LSGT> { [ less, greater ] };\n"
+	"\tkey <RALT> { [ Alt_R, Meta_R ] };\n"
+	"\tmodifier_map Mod1 { <LALT>, <RALT> };\n";
+
 static const char *const keymap_symbols[KWL_KEYMAP_LAYOUT_COUNT] = {
 	keymap_symbols_us,
 	keymap_symbols_us_intl,
 	keymap_symbols_fr,
 	keymap_symbols_es,
 	keymap_symbols_de,
+	keymap_symbols_jis,
 };
 
 static int keymap_fd = -1;
@@ -555,7 +616,8 @@ kwl_keymap_open(void)
 int
 kwl_keymap_has_altgr(void)
 {
-	return keymap_layout != KWL_KEYMAP_LAYOUT_US;
+	return keymap_layout >= KWL_KEYMAP_LAYOUT_US_INTL &&
+	    keymap_layout <= KWL_KEYMAP_LAYOUT_DE;
 }
 
 int
