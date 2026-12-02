@@ -2972,3 +2972,54 @@
  
    verbose_print(f"Harvesting class hierarchy from "
                  f"{os.path.relpath(driver_path, v8_root)} ({flags_source})...")
+--- a/services/device/hid/hid_service.cc
++++ b/services/device/hid/hid_service.cc
+@@ -11,6 +11,7 @@
+ #include "base/location.h"
+ #include "base/logging.h"
+ #include "base/memory/ptr_util.h"
++#include "base/memory/weak_ptr.h"
+ #include "base/observer_list.h"
+ #include "base/strings/string_util.h"
+ #include "base/strings/stringprintf.h"
+@@ -68,7 +69,30 @@
+ // static
+ constexpr base::TaskTraits HidService::kBlockingTaskTraits;
+ 
+-// static
++namespace {
++
++class HidServiceEmpty : public HidService {
++ public:
++  HidServiceEmpty() { FirstEnumerationComplete(); }
++  ~HidServiceEmpty() override = default;
++
++  void Connect(const std::string& device_guid,
++               bool allow_protected_reports,
++               bool allow_fido_reports,
++               ConnectCallback callback) override {
++    std::move(callback).Run(nullptr);
++  }
++
++  base::WeakPtr<HidService> GetWeakPtr() override {
++    return weak_factory_.GetWeakPtr();
++  }
++
++ private:
++  base::WeakPtrFactory<HidServiceEmpty> weak_factory_{this};
++};
++
++}  // namespace
++
+ std::unique_ptr<HidService> HidService::Create() {
+ #if (BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)) && defined(USE_UDEV)
+   return std::make_unique<HidServiceLinux>();
+@@ -81,7 +105,7 @@
+ #elif BUILDFLAG(IS_ANDROID)
+   return std::make_unique<HidServiceAndroid>();
+ #else
+-  return nullptr;
++  return std::make_unique<HidServiceEmpty>();
+ #endif
+ }
+ 

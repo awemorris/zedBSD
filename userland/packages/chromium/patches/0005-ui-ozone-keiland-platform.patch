@@ -1735,7 +1735,7 @@
 +#endif  // UI_OZONE_PLATFORM_KEILAND_KEILAND_TITLEBAR_H_
 --- /dev/null
 +++ b/ui/ozone/platform/keiland/keiland_window.cc
-@@ -0,0 +1,1174 @@
+@@ -0,0 +1,1178 @@
 +// Copyright 2026 The Chromium Authors and zedBSD Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -2639,11 +2639,15 @@
 +                         static_cast<int>(height));
 +
 +  const bool fullscreen = kl_window_fullscreen(window_) != 0;
-+  if (fullscreen != fullscreen_) {
++  const bool maximized = kl_window_maximized(window_) != 0;
++  const PlatformWindowState new_state =
++      fullscreen ? PlatformWindowState::kFullScreen
++                 : (maximized ? PlatformWindowState::kMaximized
++                              : PlatformWindowState::kNormal);
++  if (new_state != window_state_) {
 +    fullscreen_ = fullscreen;
 +    base::WeakPtr<KeilandWindow> alive = weak_ptr_factory_.GetWeakPtr();
-+    UpdateWindowState(fullscreen ? PlatformWindowState::kFullScreen
-+                                 : PlatformWindowState::kNormal);
++    UpdateWindowState(new_state);
 +    if (!alive) {
 +      return;
 +    }
