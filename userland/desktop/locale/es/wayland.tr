@@ -1,10 +1,11 @@
+# The wayland domain's texts in es (mk/tools/tr.py update).
 # userland/desktop/locale/wayland.keys:3
 msg	Lock Screen	Bloquear pantalla
 # userland/desktop/locale/wayland.keys:4, userland/desktop/wayland/power-dialog.c:545
 msg	Log Out	Cerrar sesión
-# userland/desktop/locale/wayland.keys:7, userland/desktop/wayland/status-panel.c:969
+# userland/desktop/locale/wayland.keys:7, userland/desktop/wayland/status-panel.c:1011
 msg	Network	Red
-# userland/desktop/locale/wayland.keys:8, userland/desktop/wayland/network.c:1088, userland/desktop/wayland/status-panel.c:967
+# userland/desktop/locale/wayland.keys:8, userland/desktop/wayland/network.c:1088, userland/desktop/wayland/status-panel.c:1009
 msg	Wi-Fi	Wi-Fi
 # userland/desktop/locale/wayland.keys:9
 msg	Ethernet	Ethernet
@@ -308,15 +309,15 @@ msg	Battery critically low	Batería críticamente baja
 msg	Battery low	Batería baja
 # userland/desktop/wayland/power-dialog.c:541
 msg	Power Off	Apagar
-# userland/desktop/wayland/shell.c:4620
-msg	Window	Ventana
 # userland/desktop/wayland/shell.c:4624
+msg	Window	Ventana
+# userland/desktop/wayland/shell.c:4628
 msg	Administrator: {1}	Administrador: {1}
-# userland/desktop/wayland/shell.c:4630
+# userland/desktop/wayland/shell.c:4634
 msg	{1} (not responding)	{1} (no responde)
-# userland/desktop/wayland/shell.c:8949
+# userland/desktop/wayland/shell.c:8953
 msg	No other windows	No hay otras ventanas
-# userland/desktop/wayland/shell.c:8955
+# userland/desktop/wayland/shell.c:8959
 msg	Swipe left or right to choose · Swipe down to open	Deslice a izquierda o derecha para elegir · Deslice hacia abajo para abrir
 # userland/desktop/wayland/sleep.c:717
 msg	This computer cannot sleep.	Este equipo no puede suspenderse.
@@ -344,27 +345,33 @@ msg	Sleep was cancelled: a network change is waiting to be confirmed.	Suspensió
 msg	Sleep was cancelled: Wi-Fi was busy.	Suspensión cancelada: el Wi-Fi estaba ocupado.
 # userland/desktop/wayland/sleep.c:779
 msg	Sleep	Suspender
-# userland/desktop/wayland/status-panel.c:975
+# userland/desktop/wayland/status-panel.c:1017
 msg	Bluetooth	Bluetooth
-# userland/desktop/wayland/status-panel.c:983
+# userland/desktop/wayland/status-panel.c:1025, userland/desktop/wayland/volume.c:1642
 msg	Input	Entrada
-# userland/desktop/wayland/status-panel.c:984
+# userland/desktop/wayland/status-panel.c:1026
 msg	Tap to switch the language	Toque para cambiar de idioma
-# userland/desktop/wayland/status-panel.c:993
+# userland/desktop/wayland/status-panel.c:1035
 msg	Battery	Batería
-# userland/desktop/wayland/status-panel.c:995
+# userland/desktop/wayland/status-panel.c:1037
 msg	Charging	Cargando
-# userland/desktop/wayland/status-panel.c:997
+# userland/desktop/wayland/status-panel.c:1039
 msg	Plugged in	Conectado
-# userland/desktop/wayland/status-panel.c:1069, userland/desktop/wayland/volume.c:688
+# userland/desktop/wayland/status-panel.c:1044
+msg	Settings	Ajustes
+# userland/desktop/wayland/status-panel.c:1115, userland/desktop/wayland/volume.c:717
 msg	Sound	Sonido
-# userland/desktop/wayland/status-panel.c:1072, userland/desktop/wayland/volume.c:693
+# userland/desktop/wayland/status-panel.c:1118, userland/desktop/wayland/volume.c:722
 msg	Muted	Silenciado
-# userland/desktop/wayland/status-panel.c:1074
+# userland/desktop/wayland/status-panel.c:1120
 msg	No sound	Sin sonido
-# userland/desktop/wayland/status-panel.c:1094, userland/desktop/wayland/volume.c:715
+# userland/desktop/wayland/volume.c:744
 msg	Mute	Silenciar
-# userland/desktop/wayland/volume.c:722
+# userland/desktop/wayland/volume.c:751
 msg	Sound service is not running	El servicio de sonido no está en ejecución
-# userland/desktop/wayland/volume.c:724
+# userland/desktop/wayland/volume.c:753
 msg	No sound output	Sin salida de audio
+# userland/desktop/wayland/volume.c:791
+msg	Sound Settings...	Ajustes de sonido...
+# userland/desktop/wayland/volume.c:1641
+msg	Output	Salida

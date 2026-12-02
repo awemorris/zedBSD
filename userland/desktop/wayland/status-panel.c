@@ -28,6 +28,8 @@
 
 #include "glass.h"
 #include "ime.h"
+#include "menu.h"
+#include "userland/desktop/paths.h"
 #include <keiland/keiland.h>
 
 #include <stdio.h>
@@ -57,14 +59,14 @@
 #define STATUS_MORE_WIDTH	36
 
 /* The sound's mute button, the slider's track and knob, and the title line over them. */
-#define STATUS_MUTE_WIDTH	88
-#define STATUS_MUTE_HEIGHT	44
+#define STATUS_MUTE_WIDTH	44
+#define STATUS_MUTE_HEIGHT	38
 #define STATUS_TRACK_HEIGHT	8
 #define STATUS_SLIDER_KNOB	28
 #define STATUS_TITLE_LINE	36
 
-/* The most rows: Wi-Fi, Bluetooth, the sound, the input method and the battery. */
-#define STATUS_ROWS_MAX		5U
+/* The most rows: Wi-Fi, Bluetooth, the sound, the input method, the battery and Settings. */
+#define STATUS_ROWS_MAX		6U
 
 /* What a row is. */
 enum status_row_kind {
@@ -72,7 +74,8 @@ enum status_row_kind {
 	STATUS_ROW_BLUETOOTH,
 	STATUS_ROW_SOUND,
 	STATUS_ROW_INPUT,
-	STATUS_ROW_BATTERY
+	STATUS_ROW_BATTERY,
+	STATUS_ROW_SETTINGS
 };
 
 /*
@@ -591,6 +594,7 @@ status_layout(
 		status_add_row(STATUS_ROW_INPUT, &top, STATUS_ROW_HEIGHT);
 	if ((shows & 4U) != 0U)
 		status_add_row(STATUS_ROW_BATTERY, &top, STATUS_BATTERY_HEIGHT);
+	status_add_row(STATUS_ROW_SETTINGS, &top, STATUS_ROW_HEIGHT);
 	status_view.height = top - STATUS_GAP + STATUS_PADDING - status_view.y;
 
 	/* What shows changed: the rows are logged again for the tests. */
@@ -783,35 +787,73 @@ status_act(
 
 		break;
 	case STATUS_ROW_SOUND:
-		/* Nothing without sound. */
 		kwl_volume_panel_state(&value, &muted, &sound);
-		if (!sound)
-			break;
+		if (sound) {
+			/* The mute button switches mute. */
+			status_mute_place(row, &mute_x, &mute_y);
+			if (x >= mute_x &&
+			    x < mute_x + STATUS_MUTE_WIDTH &&
+			    y >= mute_y &&
+			    y < mute_y + STATUS_MUTE_HEIGHT) {
+				printf("KWL STATUS act name=mute\n");
+				kwl_volume_panel_mute(server);
+				break;
+			}
 
-		/* The mute button switches mute. */
-		status_mute_place(row, &mute_x, &mute_y);
-		if (x >= mute_x &&
-		    x < mute_x + STATUS_MUTE_WIDTH &&
-		    y >= mute_y &&
-		    y < mute_y + STATUS_MUTE_HEIGHT) {
-			printf("KWL STATUS act name=mute\n");
-			kwl_volume_panel_mute(server);
-			break;
+			/* The controls' line right of it is the slider: the volume under the finger, then a drag. */
+			if (x >= mute_x + STATUS_MUTE_WIDTH && y >= mute_y - 6) {
+				status_view.dragging = 1U;
+				printf("KWL STATUS act name=volume\n");
+				kwl_volume_panel_slide(server, status_slider_value(row, x), 0U);
+				break;
+			}
 		}
 
-		/* The controls' line right of it is the slider: the volume under the finger, then a drag. */
-		if (x >= mute_x + STATUS_MUTE_WIDTH && y >= mute_y - 6) {
-			status_view.dragging = 1U;
-			printf("KWL STATUS act name=volume\n");
-			kwl_volume_panel_slide(server, status_slider_value(row, x), 0U);
-		}
-
+		/* Clicking anywhere else in the Sound row closes the panel and opens the 2nd-level volume menu. */
+		status_close(server, "item");
+		printf("KWL STATUS act name=sound-more\n");
+		kwl_volume_panel_open(server, status_view.output);
 		break;
 	case STATUS_ROW_INPUT:
 		/* The next language, as the bar's chip asks. */
 		printf("KWL STATUS act name=input\n");
 		kwl_ime_panel_next(server);
 		break;
+	case STATUS_ROW_SETTINGS: {
+		struct kwl_client *client;
+		struct kwl_object *surface;
+		struct kwl_object *found;
+
+		status_close(server, "settings");
+		printf("KWL STATUS act name=settings\n");
+
+		found = NULL;
+		for (client = server->clients; client != NULL; client = client->next) {
+			if (client->fatal)
+				continue;
+			for (surface = client->objects; surface != NULL; surface = surface->next) {
+				if (surface->kind != KWL_SURFACE ||
+				    surface->dead ||
+				    !surface->mapped ||
+				    surface->role == NULL ||
+				    surface->role->top == NULL)
+					continue;
+				if (strcmp(surface->app_id, "settings") != 0)
+					continue;
+				if (found == NULL || surface->map_order > found->map_order)
+					found = surface;
+			}
+		}
+		if (found != NULL) {
+			found->minimized = 0;
+			found->desktop = server->desktop;
+			kwl_glass_raise(server, found);
+			server->dirty = 1;
+		} else {
+			(void)kwl_spawn(server, KEILAND_BINDIR "/settings", NULL, NULL);
+		}
+		break;
+	}
 	default:
 		break;
 	}
@@ -910,7 +952,7 @@ static void
 status_log_layout(
 	void)
 {
-	static const char *const names[] = { "wifi", "bluetooth", "sound", "input", "battery" };
+	static const char *const names[] = { "wifi", "bluetooth", "sound", "input", "battery", "settings" };
 	const struct status_row *row;
 	unsigned index;
 	int32_t x;
@@ -998,6 +1040,10 @@ status_draw_row(
 		width = glass_text_width(server, SIZE_BAR, percent);
 		glass_draw_text(server, command, SIZE_BAR, row->x + row->width - 14 - width, row->y + 28, percent, row->width / 2, soft);
 		break;
+	case STATUS_ROW_SETTINGS:
+		glass_draw_text(server, command, SIZE_TITLE, row->x + 14, row->y + row->height / 2 + 6, kl_tr("Settings"), row->width - 48, dark);
+		glass_draw_text(server, command, SIZE_TITLE, row->x + row->width - STATUS_MORE_WIDTH + 12, row->y + row->height / 2 + 8, "\xe2\x80\xba", STATUS_MORE_WIDTH, dark);
+		break;
 	default:
 		break;
 	}
@@ -1064,7 +1110,7 @@ status_draw_sound(
 	int32_t knob;
 	int sound;
 
-	/* The title, and at the right the volume (Muted, or the percent) or why there is no sound. */
+	/* The title, and at the right the volume (Muted, or the percent) and "›" to open the full sound menu. */
 	kwl_volume_panel_state(&value, &muted, &sound);
 	glass_draw_text(server, command, SIZE_TITLE, row->x + 14, row->y + 26, kl_tr("Sound"), row->width / 2, dark);
 	(void)snprintf(text, sizeof(text), "%u%%", value);
@@ -1072,14 +1118,15 @@ status_draw_sound(
 		(void)snprintf(text, sizeof(text), "%s", kl_tr("Muted"));
 	if (!sound)
 		(void)snprintf(text, sizeof(text), "%s", kl_tr("No sound"));
-	glass_draw_text(server, command, SIZE_BAR, row->x + row->width - 14 - glass_text_width(server, SIZE_BAR, text), row->y + 26, text, row->width / 2, soft);
+	glass_draw_text(server, command, SIZE_BAR, row->x + row->width - 30 - glass_text_width(server, SIZE_BAR, text), row->y + 26, text, row->width / 2, soft);
+	glass_draw_text(server, command, SIZE_TITLE, row->x + row->width - 20, row->y + 27, "\xe2\x80\xba", 16, dark);
 
 	/* The controls are pale and do nothing without sound. */
 	fade = 1.0f;
 	if (!sound)
 		fade = 0.35f;
 
-	/* The mute button: filled with the accent while muted. */
+	/* The mute button: compact speaker icon, filled with the accent while muted. */
 	status_mute_place(row, &mute_x, &mute_y);
 	kept = server->keep_colours;
 	memcpy(fill, button, sizeof(fill));
@@ -1088,10 +1135,10 @@ status_draw_sound(
 		kept = kwl_accent_as_is(server);
 	}
 
-	/* The button, the accent's colours given back, and its word. */
+	/* The button, the accent's colours given back, and its speaker icon. */
 	glass_draw_solid(server, command, (float)mute_x, (float)mute_y, (float)STATUS_MUTE_WIDTH, (float)STATUS_MUTE_HEIGHT, (float)STATUS_MUTE_HEIGHT / 2.0f, fill);
 	kwl_accent_done(server, kept);
-	glass_draw_text_centred(server, command, SIZE_BAR, mute_x + STATUS_MUTE_WIDTH / 2, mute_y + STATUS_MUTE_HEIGHT / 2 + 6, kl_tr("Mute"), STATUS_MUTE_WIDTH, dark);
+	glass_draw_icon(server, command, muted ? GLASS_ICON_VOLUME_MUTED : GLASS_ICON_VOLUME_2, mute_x + (STATUS_MUTE_WIDTH - 20) / 2, mute_y + (STATUS_MUTE_HEIGHT - 20) / 2, 20U, muted ? white : dark);
 
 	/* The slider: the track, its filled part and the knob at the volume. */
 	status_slider_place(row, &left, &width, &middle);

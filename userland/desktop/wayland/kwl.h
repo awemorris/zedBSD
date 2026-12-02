@@ -3086,6 +3086,7 @@ unsigned kwl_volume_open_output(void);
 void kwl_volume_panel_state(unsigned *value, unsigned *muted, int *sound);
 void kwl_volume_panel_slide(struct kwl_server *server, unsigned value, unsigned final);
 void kwl_volume_panel_mute(struct kwl_server *server);
+void kwl_volume_panel_open(struct kwl_server *server, unsigned slot);
 void kwl_network_panel_state(unsigned *usable, unsigned *on, char *text, size_t size);
 void kwl_network_panel_switch(struct kwl_server *server);
 void kwl_network_panel_open(struct kwl_server *server, unsigned slot);

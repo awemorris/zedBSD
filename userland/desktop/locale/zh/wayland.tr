@@ -1,10 +1,11 @@
+# The wayland domain's texts in zh (mk/tools/tr.py update).
 # userland/desktop/locale/wayland.keys:3
 msg	Lock Screen	锁定屏幕
 # userland/desktop/locale/wayland.keys:4, userland/desktop/wayland/power-dialog.c:545
 msg	Log Out	注销
-# userland/desktop/locale/wayland.keys:7, userland/desktop/wayland/status-panel.c:969
+# userland/desktop/locale/wayland.keys:7, userland/desktop/wayland/status-panel.c:1011
 msg	Network	网络
-# userland/desktop/locale/wayland.keys:8, userland/desktop/wayland/network.c:1088, userland/desktop/wayland/status-panel.c:967
+# userland/desktop/locale/wayland.keys:8, userland/desktop/wayland/network.c:1088, userland/desktop/wayland/status-panel.c:1009
 msg	Wi-Fi	Wi-Fi
 # userland/desktop/locale/wayland.keys:9
 msg	Ethernet	以太网
@@ -308,15 +309,15 @@ msg	Battery critically low	电量严重不足
 msg	Battery low	电量不足
 # userland/desktop/wayland/power-dialog.c:541
 msg	Power Off	关机
-# userland/desktop/wayland/shell.c:4620
-msg	Window	窗口
 # userland/desktop/wayland/shell.c:4624
+msg	Window	窗口
+# userland/desktop/wayland/shell.c:4628
 msg	Administrator: {1}	管理员：{1}
-# userland/desktop/wayland/shell.c:4630
+# userland/desktop/wayland/shell.c:4634
 msg	{1} (not responding)	{1}（无响应）
-# userland/desktop/wayland/shell.c:8949
+# userland/desktop/wayland/shell.c:8953
 msg	No other windows	无其他窗口
-# userland/desktop/wayland/shell.c:8955
+# userland/desktop/wayland/shell.c:8959
 msg	Swipe left or right to choose · Swipe down to open	左右滑动选择 · 向下滑动打开
 # userland/desktop/wayland/sleep.c:717
 msg	This computer cannot sleep.	此计算机无法睡眠。
@@ -344,27 +345,33 @@ msg	Sleep was cancelled: a network change is waiting to be confirmed.	已取消�
 msg	Sleep was cancelled: Wi-Fi was busy.	已取消睡眠：Wi-Fi 正忙。
 # userland/desktop/wayland/sleep.c:779
 msg	Sleep	睡眠
-# userland/desktop/wayland/status-panel.c:975
+# userland/desktop/wayland/status-panel.c:1017
 msg	Bluetooth	蓝牙
-# userland/desktop/wayland/status-panel.c:983
+# userland/desktop/wayland/status-panel.c:1025, userland/desktop/wayland/volume.c:1642
 msg	Input	输入
-# userland/desktop/wayland/status-panel.c:984
+# userland/desktop/wayland/status-panel.c:1026
 msg	Tap to switch the language	点击切换语言
-# userland/desktop/wayland/status-panel.c:993
+# userland/desktop/wayland/status-panel.c:1035
 msg	Battery	电池
-# userland/desktop/wayland/status-panel.c:995
+# userland/desktop/wayland/status-panel.c:1037
 msg	Charging	正在充电
-# userland/desktop/wayland/status-panel.c:997
+# userland/desktop/wayland/status-panel.c:1039
 msg	Plugged in	已接通电源
-# userland/desktop/wayland/status-panel.c:1069, userland/desktop/wayland/volume.c:688
+# userland/desktop/wayland/status-panel.c:1044
+msg	Settings	设置
+# userland/desktop/wayland/status-panel.c:1115, userland/desktop/wayland/volume.c:717
 msg	Sound	声音
-# userland/desktop/wayland/status-panel.c:1072, userland/desktop/wayland/volume.c:693
+# userland/desktop/wayland/status-panel.c:1118, userland/desktop/wayland/volume.c:722
 msg	Muted	已静音
-# userland/desktop/wayland/status-panel.c:1074
+# userland/desktop/wayland/status-panel.c:1120
 msg	No sound	无声音
-# userland/desktop/wayland/status-panel.c:1094, userland/desktop/wayland/volume.c:715
+# userland/desktop/wayland/volume.c:744
 msg	Mute	静音
-# userland/desktop/wayland/volume.c:722
+# userland/desktop/wayland/volume.c:751
 msg	Sound service is not running	音频服务未运行
-# userland/desktop/wayland/volume.c:724
+# userland/desktop/wayland/volume.c:753
 msg	No sound output	无音频输出
+# userland/desktop/wayland/volume.c:791
+msg	Sound Settings...	声音设置...
+# userland/desktop/wayland/volume.c:1641
+msg	Output	输出

@@ -1,10 +1,11 @@
+# The wayland domain's texts in fr (mk/tools/tr.py update).
 # userland/desktop/locale/wayland.keys:3
 msg	Lock Screen	Verrouiller l'écran
 # userland/desktop/locale/wayland.keys:4, userland/desktop/wayland/power-dialog.c:545
 msg	Log Out	Se déconnecter
-# userland/desktop/locale/wayland.keys:7, userland/desktop/wayland/status-panel.c:969
+# userland/desktop/locale/wayland.keys:7, userland/desktop/wayland/status-panel.c:1011
 msg	Network	Réseau
-# userland/desktop/locale/wayland.keys:8, userland/desktop/wayland/network.c:1088, userland/desktop/wayland/status-panel.c:967
+# userland/desktop/locale/wayland.keys:8, userland/desktop/wayland/network.c:1088, userland/desktop/wayland/status-panel.c:1009
 msg	Wi-Fi	Wi-Fi
 # userland/desktop/locale/wayland.keys:9
 msg	Ethernet	Ethernet
@@ -308,15 +309,15 @@ msg	Battery critically low	Batterie critique
 msg	Battery low	Batterie faible
 # userland/desktop/wayland/power-dialog.c:541
 msg	Power Off	Éteindre
-# userland/desktop/wayland/shell.c:4620
-msg	Window	Fenêtre
 # userland/desktop/wayland/shell.c:4624
+msg	Window	Fenêtre
+# userland/desktop/wayland/shell.c:4628
 msg	Administrator: {1}	Administrateur : {1}
-# userland/desktop/wayland/shell.c:4630
+# userland/desktop/wayland/shell.c:4634
 msg	{1} (not responding)	{1} (ne répond pas)
-# userland/desktop/wayland/shell.c:8949
+# userland/desktop/wayland/shell.c:8953
 msg	No other windows	Aucune autre fenêtre
-# userland/desktop/wayland/shell.c:8955
+# userland/desktop/wayland/shell.c:8959
 msg	Swipe left or right to choose · Swipe down to open	Balayez à gauche ou à droite pour choisir · Balayez vers le bas pour ouvrir
 # userland/desktop/wayland/sleep.c:717
 msg	This computer cannot sleep.	Cet ordinateur ne peut pas se mettre en veille.
@@ -344,27 +345,33 @@ msg	Sleep was cancelled: a network change is waiting to be confirmed.	Mise en ve
 msg	Sleep was cancelled: Wi-Fi was busy.	Mise en veille annulée : le Wi-Fi était occupé.
 # userland/desktop/wayland/sleep.c:779
 msg	Sleep	Mettre en veille
-# userland/desktop/wayland/status-panel.c:975
+# userland/desktop/wayland/status-panel.c:1017
 msg	Bluetooth	Bluetooth
-# userland/desktop/wayland/status-panel.c:983
+# userland/desktop/wayland/status-panel.c:1025, userland/desktop/wayland/volume.c:1642
 msg	Input	Saisie
-# userland/desktop/wayland/status-panel.c:984
+# userland/desktop/wayland/status-panel.c:1026
 msg	Tap to switch the language	Touchez pour changer de langue
-# userland/desktop/wayland/status-panel.c:993
+# userland/desktop/wayland/status-panel.c:1035
 msg	Battery	Batterie
-# userland/desktop/wayland/status-panel.c:995
+# userland/desktop/wayland/status-panel.c:1037
 msg	Charging	En charge
-# userland/desktop/wayland/status-panel.c:997
+# userland/desktop/wayland/status-panel.c:1039
 msg	Plugged in	Branché
-# userland/desktop/wayland/status-panel.c:1069, userland/desktop/wayland/volume.c:688
+# userland/desktop/wayland/status-panel.c:1044
+msg	Settings	Paramètres
+# userland/desktop/wayland/status-panel.c:1115, userland/desktop/wayland/volume.c:717
 msg	Sound	Son
-# userland/desktop/wayland/status-panel.c:1072, userland/desktop/wayland/volume.c:693
+# userland/desktop/wayland/status-panel.c:1118, userland/desktop/wayland/volume.c:722
 msg	Muted	Muet
-# userland/desktop/wayland/status-panel.c:1074
+# userland/desktop/wayland/status-panel.c:1120
 msg	No sound	Aucun son
-# userland/desktop/wayland/status-panel.c:1094, userland/desktop/wayland/volume.c:715
+# userland/desktop/wayland/volume.c:744
 msg	Mute	Muet
-# userland/desktop/wayland/volume.c:722
+# userland/desktop/wayland/volume.c:751
 msg	Sound service is not running	Le service audio ne fonctionne pas
-# userland/desktop/wayland/volume.c:724
+# userland/desktop/wayland/volume.c:753
 msg	No sound output	Aucune sortie audio
+# userland/desktop/wayland/volume.c:791
+msg	Sound Settings...	Paramètres audio...
+# userland/desktop/wayland/volume.c:1641
+msg	Output	Sortie

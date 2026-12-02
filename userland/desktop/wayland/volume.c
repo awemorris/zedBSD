@@ -43,6 +43,7 @@
 #include "glass.h"
 #include "titlebar.h"
 #include "settings-store.h"
+#include "userland/desktop/paths.h"
 #include <keiland/keiland.h>
 
 #include "userland/desktop/libkeiland-backend/keiland-backend.h"
@@ -62,13 +63,18 @@
 #define VOLUME_KEY_UP		115U
 
 /* The popup's size, padding, rows and corner radius. */
-#define VOLUME_POPUP_WIDTH	260
+#define VOLUME_POPUP_WIDTH	280
 #define VOLUME_PADDING		14
 #define VOLUME_TITLE_HEIGHT	34
 #define VOLUME_SLIDER_HEIGHT	34
 #define VOLUME_ROW_HEIGHT	34
 #define VOLUME_NOTE_HEIGHT	26
+#define VOLUME_SEP_HEIGHT	9
+#define VOLUME_HEADER_HEIGHT	22
+#define VOLUME_ITEM_HEIGHT	30
+#define VOLUME_ROWS_MAX		32U
 #define VOLUME_RADIUS		12.0f
+#define VOLUME_SETTINGS_COMMAND	KEILAND_BINDIR "/settings sound"
 
 /* The slider's track and knob. */
 #define VOLUME_TRACK_HEIGHT	6
@@ -106,6 +112,22 @@
  * file holds as far as the compositor knows (read at the start, written at the
  * end), so that the end writes only a volume that changed.
  */
+enum volume_row_kind {
+	VOLUME_ROW_SEPARATOR,
+	VOLUME_ROW_HEADER,
+	VOLUME_ROW_OUTPUT,
+	VOLUME_ROW_INPUT,
+	VOLUME_ROW_SETTINGS
+};
+
+struct volume_row {
+	enum volume_row_kind kind;
+	uint32_t id;
+	int32_t top;
+	int32_t height;
+	char label[KL_BACKEND_AUDIO_NAME_MAX];
+};
+
 struct volume_view {
 	struct kl_backend_audio *audio;
 	unsigned opened;
@@ -139,6 +161,8 @@ struct volume_view {
 	char kept_output[KL_BACKEND_AUDIO_KEY_MAX];
 	char kept_input[KL_BACKEND_AUDIO_KEY_MAX];
 	char kept_format[32];
+	struct volume_row rows[VOLUME_ROWS_MAX];
+	unsigned row_count;
 };
 
 /*
@@ -172,6 +196,8 @@ static int volume_in_popup(int32_t x, int32_t y);
 static unsigned volume_slider_value(int32_t x);
 static int32_t volume_slider_top(void);
 static int32_t volume_mute_top(void);
+static void volume_build_rows(void);
+static const struct volume_row *volume_row_at(int32_t y);
 static void volume_draw_switch(struct kwl_server *server, struct kwl_list *command, int32_t right, int32_t middle, unsigned on, float fade);
 
 /*
@@ -252,6 +278,9 @@ kwl_volume_tick(
 			volume_view.applied = 1U;
 			volume_restore(server);
 		}
+
+		if (volume_view.open)
+			volume_build_rows();
 	}
 
 }
@@ -724,6 +753,44 @@ kwl_volume_draw_popup(
 			glass_draw_text(server, command, SIZE_BAR, left, top + 18, kl_tr("No sound output"), width, soft);
 		}
 	}
+
+	/* Output/input endpoint rows and Sound Settings link. */
+	for (unsigned i = 0U; i < volume_view.row_count; i++) {
+		const struct volume_row *row = &volume_view.rows[i];
+		int hovered = (server->pointer_x >= volume_view.popup_x &&
+		    server->pointer_x < volume_view.popup_x + VOLUME_POPUP_WIDTH &&
+		    server->pointer_y >= row->top &&
+		    server->pointer_y < row->top + row->height);
+
+		if (row->kind == VOLUME_ROW_SEPARATOR) {
+			static const float sep[4] = { 0.12f, 0.16f, 0.24f, 0.12f };
+			glass_draw_solid(server, command, (float)left, (float)(row->top + row->height / 2), (float)width, 1.0f, 0.0f, sep);
+		} else if (row->kind == VOLUME_ROW_HEADER) {
+			glass_draw_text(server, command, SIZE_BAR, left, row->top + 16, row->label, width, soft);
+		} else if (row->kind == VOLUME_ROW_OUTPUT || row->kind == VOLUME_ROW_INPUT) {
+			int active = (row->kind == VOLUME_ROW_OUTPUT)
+			    ? (row->id == volume_view.state.output_id)
+			    : (row->id == volume_view.state.input_id);
+			if (hovered) {
+				static const float hover_bg[4] = { 0.12f, 0.16f, 0.24f, 0.08f };
+				glass_draw_solid(server, command, (float)(left - 6), (float)row->top + 1.0f, (float)(width + 12), (float)row->height - 2.0f, 8.0f, hover_bg);
+			}
+			if (active) {
+				float accent[4];
+				kwl_accent_colour(server, server->dark, KWL_ACCENT_FILL, 1.0f, accent);
+				kept = kwl_accent_as_is(server);
+				glass_draw_text(server, command, SIZE_BAR, left + 2, row->top + 20, "\xe2\x9c\x93", 18, accent);
+				kwl_accent_done(server, kept);
+			}
+			glass_draw_text(server, command, SIZE_BAR, left + 22, row->top + 20, row->label, width - 22, dark);
+		} else if (row->kind == VOLUME_ROW_SETTINGS) {
+			if (hovered) {
+				static const float hover_bg[4] = { 0.12f, 0.16f, 0.24f, 0.08f };
+				glass_draw_solid(server, command, (float)(left - 6), (float)row->top + 1.0f, (float)(width + 12), (float)row->height - 2.0f, 8.0f, hover_bg);
+			}
+			glass_draw_text(server, command, SIZE_BAR, left + 2, row->top + 22, kl_tr("Sound Settings..."), width - 4, dark);
+		}
+	}
 }
 
 /*
@@ -789,10 +856,34 @@ kwl_volume_button(
 		return 1;
 	}
 
-	/* Without sound, or with another button, the controls do nothing. */
-	sound = volume_sound();
-	if (!sound || button != KWL_BUTTON_LEFT)
+	/* Without another button, only left click acts. */
+	if (button != KWL_BUTTON_LEFT)
 		return 1;
+
+	/* Settings item works even when no sound output is active. */
+	const struct volume_row *row = volume_row_at(server->pointer_y);
+	if (row != NULL && row->kind == VOLUME_ROW_SETTINGS) {
+		volume_close_popup(server, "settings");
+		(void)kwl_spawn(server, VOLUME_SETTINGS_COMMAND, NULL, NULL);
+		return 1;
+	}
+
+	/* Without sound, the audio controls do nothing. */
+	sound = volume_sound();
+	if (!sound)
+		return 1;
+
+	/* Output/input endpoint selection. */
+	if (row != NULL && row->kind == VOLUME_ROW_OUTPUT) {
+		(void)kl_backend_audio_set_route(volume_view.audio, row->id, volume_view.state.input_id);
+		server->dirty = 1;
+		return 1;
+	}
+	if (row != NULL && row->kind == VOLUME_ROW_INPUT) {
+		(void)kl_backend_audio_set_route(volume_view.audio, volume_view.state.output_id, row->id);
+		server->dirty = 1;
+		return 1;
+	}
 
 	/* The rows' tops, and where the press is. */
 	y = server->pointer_y;
@@ -1086,6 +1177,15 @@ kwl_volume_panel_mute(
 	volume_set(server, volume_view.value, muted, "panel-mute", 1U);
 }
 
+/* Opens the volume popup from the status panel on the given output slot. */
+void
+kwl_volume_panel_open(
+	struct kwl_server *server,
+	unsigned slot)
+{
+	volume_open_popup(server, slot);
+}
+
 /* Opens the popup under the icon of an output's bar, kept on that output. */
 static void
 volume_open_popup(
@@ -1114,11 +1214,9 @@ volume_open_popup(
 		volume_view.popup_x = output.x + 8;
 	volume_view.popup_y = top + KWL_GLASS_BAR + 6;
 
-	/* Its height: the title, the slider, the mute row, and a note without sound. */
-	volume_view.popup_height = VOLUME_PADDING + VOLUME_TITLE_HEIGHT + VOLUME_SLIDER_HEIGHT + VOLUME_ROW_HEIGHT;
+	/* Its height: the title, slider, mute row, optional note, output/input rows and settings. */
 	sound = volume_sound();
-	if (!sound)
-		volume_view.popup_height += VOLUME_NOTE_HEIGHT;
+	volume_build_rows();
 
 	/* Open. */
 	volume_view.open = 1U;
@@ -1480,6 +1578,88 @@ volume_mute_top(
 {
 	/* Under the slider. */
 	return volume_slider_top() + VOLUME_SLIDER_HEIGHT;
+}
+
+static void
+volume_add_row(
+	enum volume_row_kind kind,
+	uint32_t id,
+	const char *label,
+	int32_t height,
+	int32_t *top)
+{
+	struct volume_row *row;
+
+	if (volume_view.row_count >= VOLUME_ROWS_MAX)
+		return;
+	row = &volume_view.rows[volume_view.row_count++];
+	row->kind = kind;
+	row->id = id;
+	row->top = *top;
+	row->height = height;
+	if (label != NULL)
+		(void)snprintf(row->label, sizeof(row->label), "%s", label);
+	else
+		row->label[0] = '\0';
+	*top += height;
+}
+
+static void
+volume_add_endpoint_group(
+	unsigned kind,
+	enum volume_row_kind row_kind,
+	const char *header,
+	int32_t *top)
+{
+	size_t i;
+	int any = 0;
+
+	for (i = 0U; i < volume_view.endpoint_count; i++) {
+		if (volume_view.endpoints[i].kind != kind)
+			continue;
+		if (!any) {
+			volume_add_row(VOLUME_ROW_SEPARATOR, 0U, NULL, VOLUME_SEP_HEIGHT, top);
+			volume_add_row(VOLUME_ROW_HEADER, 0U, header, VOLUME_HEADER_HEIGHT, top);
+			any = 1;
+		}
+		volume_add_row(row_kind, volume_view.endpoints[i].id, volume_view.endpoints[i].name, VOLUME_ITEM_HEIGHT, top);
+	}
+}
+
+/* Builds the dynamic rows (outputs, inputs, Sound Settings) and updates popup_height. */
+static void
+volume_build_rows(
+	void)
+{
+	int32_t top;
+
+	volume_view.row_count = 0U;
+	top = volume_mute_top() + VOLUME_ROW_HEIGHT;
+	if (!volume_sound())
+		top += VOLUME_NOTE_HEIGHT;
+
+	volume_add_endpoint_group(KL_BACKEND_AUDIO_KIND_OUTPUT, VOLUME_ROW_OUTPUT, kl_tr("Output"), &top);
+	volume_add_endpoint_group(KL_BACKEND_AUDIO_KIND_INPUT, VOLUME_ROW_INPUT, kl_tr("Input"), &top);
+
+	volume_add_row(VOLUME_ROW_SEPARATOR, 0U, NULL, VOLUME_SEP_HEIGHT, &top);
+	volume_add_row(VOLUME_ROW_SETTINGS, 0U, NULL, VOLUME_ROW_HEIGHT, &top);
+
+	volume_view.popup_height = top - volume_view.popup_y + VOLUME_PADDING / 2;
+}
+
+/* Returns the dynamic row at y, or NULL. */
+static const struct volume_row *
+volume_row_at(
+	int32_t y)
+{
+	unsigned i;
+
+	for (i = 0U; i < volume_view.row_count; i++) {
+		const struct volume_row *row = &volume_view.rows[i];
+		if (y >= row->top && y < row->top + row->height)
+			return row;
+	}
+	return NULL;
 }
 
 /* Draws a switch, its right edge at right, on or off, faded when it cannot be used. */
