@@ -9941,28 +9941,24 @@ kwl_glass_gesture(
 		return;
 
 	/*
-	 * On App Home, two fingers down from the top edge close it at once and
-	 * open Wiseview following them, as the touch screen's swipe down from
-	 * the top edge does (the 2026-10-13 user's instruction).
+	 * On App Home, two fingers down from the top edge close it (without
+	 * opening Wiseview).
 	 */
 	if (gesture == KWL_TOUCHPAD_GESTURE_TOP2 &&
 	    (home > 0.0f || server->home_to > 0.0f)) {
 		kwl_home_close_now(server, "pad-top");
-		gesture_wiseview_begin(server, phase, travel_um, speed);
 		return;
 	}
 
 	/*
-	 * While Wiseview shows, two fingers up from the bottom edge close it at
-	 * once and open App Home following them, as the touch screen's press at
-	 * its bottom edge does (the 2026-10-13 user's instruction).
+	 * While Wiseview shows, two fingers up from the bottom edge close it
+	 * (without opening App Home).
 	 */
 	showing = wiseview_showing(server);
 	if (gesture == KWL_TOUCHPAD_GESTURE_BOTTOM2 &&
 	    showing &&
 	    !server->wiseview_gesture) {
 		wiseview_close_now(server, "pad-bottom");
-		kwl_home_pad(server, phase, travel_um, speed);
 		return;
 	}
 

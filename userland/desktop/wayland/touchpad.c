@@ -104,6 +104,7 @@
 
 /* The edges' band, and the travel that decides a two-finger and a three-finger gesture (micrometres). */
 #define EDGE_UM				6000
+#define EDGE_Y_UM			500
 #define DECIDE_UM			4000
 #define DECIDE3_UM			8000
 
@@ -968,7 +969,7 @@ edges_of_fingers(
 
 	/* The band in units, and no edge until a finger is inside its band. */
 	band_x = (int32_t)((int64_t)EDGE_UM * pad->resolution_x / 1000);
-	band_y = (int32_t)((int64_t)EDGE_UM * pad->resolution_y / 1000);
+	band_y = (int32_t)((int64_t)EDGE_Y_UM * pad->resolution_y / 1000);
 	edges = 0;
 	for (index = 0; index < KWL_TOUCHPAD_SLOTS; index++) {
 		/* Each finger. */
