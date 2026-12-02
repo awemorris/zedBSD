@@ -1453,7 +1453,7 @@
 +                                    0, clipped.security_label.c_str());
 +    }
 +    if (want_menu) {
-+      rc |= kl_titlebar_add_control(titlebar_, kControlMenu, KL_CONTROL_GENERIC,
++      rc |= kl_titlebar_add_control(titlebar_, kControlMenu, KL_CONTROL_MENU,
 +                                    KL_PRIORITY_PRIMARY, 0,
 +                                    clipped.menu_label.c_str());
 +    }
