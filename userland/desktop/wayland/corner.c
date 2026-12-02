@@ -78,16 +78,40 @@
 /* How long the hint takes to settle after the contact ends. */
 #define CORNER_SETTLE_MS	200U
 
-/* How long a started Notes may take to show its window before another commit starts it again. */
+/* How long a started target may take to show its window before another commit starts it again. */
 #define CORNER_LAUNCH_WAIT_MS	5000U
 
-/* What the gesture brings: the application's identity and how it is started. */
-#define CORNER_APP_ID		"notes"
-#define CORNER_PROGRAM		KEILAND_BINDIR "/notes"
-#define CORNER_COMMAND		KEILAND_BINDIR "/notes --fullscreen"
+/* Which top corner is swiped: top-right brings Notes, top-left brings Chromium. */
+enum corner_side {
+	CORNER_NONE = -1,
+	CORNER_RIGHT = 0,
+	CORNER_LEFT = 1
+};
 
-/* The name shown in the hint once it is large enough. */
-#define CORNER_LABEL		"Notes"
+struct corner_target {
+	const char *name;
+	const char *app_id;
+	const char *alt_app_id;
+	const char *program;
+	const char *command;
+	const char *label;
+	int fullscreen;
+};
+
+static const struct corner_target corner_targets[2] = {
+	[CORNER_RIGHT] = {
+		"notes", "notes", NULL,
+		KEILAND_BINDIR "/notes", KEILAND_BINDIR "/notes --fullscreen",
+		"Notes", 1
+	},
+	[CORNER_LEFT] = {
+		"chromium", "org.chromium.Chromium", "chromium",
+		"/usr/bin/chromium", "/usr/bin/chromium",
+		"Chromium", 0
+	}
+};
+
+/* The radius at which the target's name appears inside the disc. */
 #define CORNER_LABEL_RADIUS	96.0f
 
 /*
@@ -114,6 +138,7 @@ struct corner_sample {
  */
 struct corner_contact {
 	unsigned active;
+	enum corner_side side;
 	enum kwl_contact_source source;
 	int32_t start_x;
 	int32_t start_y;
@@ -137,11 +162,12 @@ struct corner_state {
 	struct corner_contact contact;
 	unsigned zone_logged;
 	unsigned settling;
+	enum corner_side settle_side;
 	unsigned settle_committed;
 	uint64_t settle_ms;
 	float settle_radius;
-	unsigned launching;
-	uint64_t launch_ms;
+	unsigned launching[2];
+	uint64_t launch_ms[2];
 };
 
 /*
@@ -171,14 +197,15 @@ static struct kwl_timer corner_launch_timer;
  */
 static struct kwl_timer corner_arm_timer;
 
-static int corner_in_zone(struct kwl_server *server, int32_t x, int32_t y);
+static enum corner_side corner_side_at(struct kwl_server *server, int32_t x, int32_t y);
+static void corner_delta(enum corner_side side, int32_t start_x, int32_t start_y, int32_t x, int32_t y, int32_t *dx, int32_t *dy);
 static void corner_sample(int32_t x, int32_t y, uint32_t time);
 static float corner_speed(void);
 static int corner_on_diagonal(int32_t dx, int32_t dy);
 static void corner_finish(struct kwl_server *server, unsigned committed, const char *reason);
-static void corner_act(struct kwl_server *server);
+static void corner_act(struct kwl_server *server, enum corner_side side);
 static void corner_started(struct kwl_server *server, pid_t pid, int error, void *context);
-static struct kwl_object *corner_find_notes(struct kwl_server *server);
+static struct kwl_object *corner_find_target(struct kwl_server *server, const struct corner_target *target);
 static float corner_radius(void);
 static float corner_ease(float t);
 static const char *corner_source_name(enum kwl_contact_source source);
@@ -198,7 +225,7 @@ kwl_corner_contact_begin(
 	int32_t y,
 	uint32_t time)
 {
-	int inside;
+	enum corner_side side;
 	int control;
 	int open;
 
@@ -210,9 +237,9 @@ kwl_corner_contact_begin(
 	if (corner.contact.active)
 		return 0;
 
-	/* Only a contact in the corner. */
-	inside = corner_in_zone(server, x, y);
-	if (!inside)
+	/* Only a contact in either top corner. */
+	side = corner_side_at(server, x, y);
+	if (side == CORNER_NONE)
 		return 0;
 
 	/*
@@ -240,6 +267,7 @@ kwl_corner_contact_begin(
 	/* The contact from its start; it is not armed yet. */
 	memset(&corner.contact, 0, sizeof(corner.contact));
 	corner.contact.active = 1;
+	corner.contact.side = side;
 	corner.contact.source = source;
 	corner.contact.start_x = x;
 	corner.contact.start_y = y;
@@ -250,7 +278,7 @@ kwl_corner_contact_begin(
 	corner_sample(x, y, time);
 
 	/* Succeeded: the contact is the gesture's. */
-	printf("KWL CORNER press source=%s x=%d y=%d\n", corner_source_name(source), x, y);
+	printf("KWL CORNER press side=%s source=%s x=%d y=%d\n", corner_targets[side].name, corner_source_name(source), x, y);
 	return 1;
 }
 
@@ -296,9 +324,8 @@ kwl_corner_contact_move(
 		return 1;
 	}
 
-	/* The contact arms once it has moved far enough left and far enough down. */
-	dx = corner.contact.start_x - x;
-	dy = y - corner.contact.start_y;
+	/* The contact arms once it has moved far enough inward and down. */
+	corner_delta(corner.contact.side, corner.contact.start_x, corner.contact.start_y, x, y, &dx, &dy);
 	if (dx < CORNER_ARM || dy < CORNER_ARM)
 		return 1;
 
@@ -343,16 +370,18 @@ kwl_corner_contact_end(
 		return 1;
 	}
 
-	/* A contact that never armed ends without effect, like a click on the clock. */
+	/* A contact that never armed ends without effect (a tap in the top-left corner toggles App Home). */
 	if (!corner.contact.armed) {
+		enum corner_side side = corner.contact.side;
 		corner.contact.active = 0;
 		printf("KWL CORNER cancel reason=unarmed\n");
+		if (side == CORNER_LEFT)
+			kwl_home_toggle(server, "corner");
 		return 1;
 	}
 
-	/* A contact that ends off the diagonal to the bottom left is let go. */
-	dx = corner.contact.start_x - x;
-	dy = y - corner.contact.start_y;
+	/* A contact that ends off the diagonal inward/downward is let go. */
+	corner_delta(corner.contact.side, corner.contact.start_x, corner.contact.start_y, x, y, &dx, &dy);
 	diagonal = corner_on_diagonal(dx, dy);
 	if (!diagonal) {
 		corner_finish(server, 0, "direction");
@@ -362,18 +391,20 @@ kwl_corner_contact_end(
 	/* Far enough along the diagonal commits. */
 	progress = ((float)dx + (float)dy) * 0.5f;
 	if (progress >= CORNER_COMMIT) {
+		enum corner_side side = corner.contact.side;
 		printf("KWL CORNER commit via=distance progress=%.0f\n", (double)progress);
 		corner_finish(server, 1, NULL);
-		corner_act(server);
+		corner_act(server, side);
 		return 1;
 	}
 
 	/* A quick flick commits after a shorter way. */
 	speed = corner_speed();
 	if (progress >= CORNER_FLICK && speed >= CORNER_FLICK_SPEED) {
+		enum corner_side side = corner.contact.side;
 		printf("KWL CORNER commit via=flick progress=%.0f speed=%.2f\n", (double)progress, (double)speed);
 		corner_finish(server, 1, NULL);
-		corner_act(server);
+		corner_act(server, side);
 		return 1;
 	}
 
@@ -524,9 +555,12 @@ kwl_corner_draw(
 	float t;
 	float corner_x;
 	float along;
+	const char *label;
+	enum corner_side side;
 	int32_t dx;
 	int32_t dy;
 	int32_t width;
+	int32_t label_x;
 	int ready;
 	int diagonal;
 	uint64_t elapsed;
@@ -534,6 +568,10 @@ kwl_corner_draw(
 	/* Nothing to draw without the hint. */
 	ready = kwl_corner_showing();
 	if (!ready)
+		return;
+
+	side = corner.settling ? corner.settle_side : corner.contact.side;
+	if (side != CORNER_RIGHT && side != CORNER_LEFT)
 		return;
 
 	/* How large the disc is, and how strongly it shows: settling, it shrinks back or grows and fades. */
@@ -561,15 +599,14 @@ kwl_corner_draw(
 	ready = 0;
 	diagonal = 1;
 	if (!corner.settling) {
-		dx = corner.contact.start_x - corner.contact.x;
-		dy = corner.contact.y - corner.contact.start_y;
+		corner_delta(side, corner.contact.start_x, corner.contact.start_y, corner.contact.x, corner.contact.y, &dx, &dy);
 		diagonal = corner_on_diagonal(dx, dy);
 		if (diagonal && ((float)dx + (float)dy) * 0.5f >= CORNER_COMMIT)
 			ready = 1;
 	}
 
 	/* A soft shadow under the turned-back corner. */
-	corner_x = (float)server->width;
+	corner_x = (side == CORNER_RIGHT) ? (float)server->width : 0.0f;
 	glass_shape_init(&shape, corner_x - radius, -radius, radius * 2.0f, radius * 2.0f);
 	shape.quad[0] -= 40.0f;
 	shape.quad[1] -= 40.0f;
@@ -625,33 +662,49 @@ kwl_corner_draw(
 	shape.opacity = opacity;
 	glass_shape_draw(server, command, &shape);
 
-	/* Notes' name, along the diagonal inside the disc, once there is room for it. */
+	/* Target's name, along the diagonal inside the disc, once there is room for it. */
 	if (radius < CORNER_LABEL_RADIUS)
 		return;
+	label = corner_targets[side].label;
 	memcpy(color, ink, sizeof(color));
 	color[3] = opacity * (radius - CORNER_LABEL_RADIUS) / 40.0f;
 	if (color[3] > opacity)
 		color[3] = opacity;
-	width = glass_text_width(server, SIZE_TITLE, CORNER_LABEL);
+	width = glass_text_width(server, SIZE_TITLE, label);
 	along = radius * 0.42f;
-	glass_draw_text(server, command, SIZE_TITLE, (int32_t)(corner_x - along) - width / 2, (int32_t)along + 6, CORNER_LABEL, width + 1, color);
+	label_x = (side == CORNER_RIGHT) ? (int32_t)(corner_x - along) - width / 2 : (int32_t)along - width / 2;
+	glass_draw_text(server, command, SIZE_TITLE, label_x, (int32_t)along + 6, label, width + 1, color);
 }
 
-/* Tells whether a point is in the top-right corner a contact may start the gesture from. */
-static int
-corner_in_zone(
+/* Tells which top corner a point is in, or CORNER_NONE. */
+static enum corner_side
+corner_side_at(
 	struct kwl_server *server,
 	int32_t x,
 	int32_t y)
 {
-	/* Below the corner, or left of it. */
 	if (y < 0 || y >= CORNER_ZONE)
-		return 0;
-	if (x < (int32_t)server->width - CORNER_ZONE || x >= (int32_t)server->width)
-		return 0;
+		return CORNER_NONE;
+	if (x >= (int32_t)server->width - CORNER_ZONE && x < (int32_t)server->width)
+		return CORNER_RIGHT;
+	if (x >= 0 && x < CORNER_ZONE)
+		return CORNER_LEFT;
+	return CORNER_NONE;
+}
 
-	/* In it. */
-	return 1;
+/* Computes inward/downward delta from the corner's start point. */
+static void
+corner_delta(
+	enum corner_side side,
+	int32_t start_x,
+	int32_t start_y,
+	int32_t x,
+	int32_t y,
+	int32_t *dx,
+	int32_t *dy)
+{
+	*dx = (side == CORNER_RIGHT) ? (start_x - x) : (x - start_x);
+	*dy = y - start_y;
 }
 
 /* Keeps a point of the contact among the recent ones, the oldest replaced first. */
@@ -760,6 +813,7 @@ corner_finish(
 {
 	/* The hint starts settling from the size it had. */
 	corner.settle_radius = corner_radius();
+	corner.settle_side = corner.contact.side;
 	corner.settle_committed = committed;
 	corner.settle_ms = kwl_milliseconds();
 	corner.settling = 1;
@@ -772,30 +826,37 @@ corner_finish(
 }
 
 /*
- * Brings Notes: its window to the top and fullscreen, or, without one,
- * starts it (once while its window is waited for).
+ * Brings the corner's target application: its window to the top (and
+ * fullscreen if configured), or, without one, starts it.
  */
 static void
 corner_act(
-	struct kwl_server *server)
+	struct kwl_server *server,
+	enum corner_side side)
 {
+	const struct corner_target *target;
 	struct kwl_object *surface;
 	struct kwl_object *top;
 	int error;
 	int missing;
 
-	/* App Home, when it shows, closes as Notes comes: the swipe works on Home too. */
-	kwl_home_dismiss(server, "notes");
+	target = &corner_targets[side];
 
-	/* Notes' window, when it has one. */
-	surface = corner_find_notes(server);
+	/* App Home, when it shows, closes as the target comes: the swipe works on Home too. */
+	kwl_home_dismiss(server, target->name);
+
+	/* Target's window, when it has one. */
+	surface = corner_find_target(server, target);
 	if (surface != NULL) {
-		corner.launching = 0;
+		corner.launching[side] = 0;
 
-		/* Already on top and fullscreen here: nothing to do. */
+		/* Already on top (and fullscreen if required) here: nothing to do. */
 		top = kwl_top_window(server);
-		if (surface == top && surface->fullscreen) {
-			printf("KWL CORNER notes surface=%u already client=%llu\n", surface->id, (unsigned long long)surface->client->number);
+		if (surface == top &&
+		    !surface->minimized &&
+		    surface->desktop == server->desktop &&
+		    (!target->fullscreen || surface->fullscreen)) {
+			printf("KWL CORNER %s surface=%u already client=%llu\n", target->name, surface->id, (unsigned long long)surface->client->number);
 			return;
 		}
 
@@ -806,49 +867,50 @@ corner_act(
 		/* It comes to the top and takes the focus, the way a click on it does. */
 		kwl_glass_raise(server, surface);
 
-		/* The compositor makes it fullscreen, and tells it (a fullscreen window is only raised). */
-		error = kwl_window_enter_fullscreen(surface);
-		if (error != 0) {
-			printf("KWL CORNER notes surface=%u fullscreen error=%d client=%llu\n", surface->id, error, (unsigned long long)surface->client->number);
-			return;
+		if (target->fullscreen) {
+			error = kwl_window_enter_fullscreen(surface);
+			if (error != 0) {
+				printf("KWL CORNER %s surface=%u fullscreen error=%d client=%llu\n", target->name, surface->id, error, (unsigned long long)surface->client->number);
+				return;
+			}
 		}
 
-		/* Succeeded: Notes is on top, fullscreen. */
+		/* Succeeded: target is on top. */
 		server->dirty = 1;
-		printf("KWL CORNER notes surface=%u raise fullscreen client=%llu\n", surface->id, (unsigned long long)surface->client->number);
+		printf("KWL CORNER %s surface=%u raise%s client=%llu\n", target->name, surface->id, target->fullscreen ? " fullscreen" : "", (unsigned long long)surface->client->number);
 		return;
 	}
 
-	/* Notes already starting: a second one is not started. */
-	if (corner.launching) {
-		printf("KWL CORNER notes waiting\n");
+	/* Already starting: a second one is not started. */
+	if (corner.launching[side]) {
+		printf("KWL CORNER %s waiting\n", target->name);
 		return;
 	}
 
 	/* Without the program there is nothing to start. */
-	missing = access(CORNER_PROGRAM, X_OK);
+	missing = access(target->program, X_OK);
 	if (missing != 0) {
-		printf("KWL CORNER notes missing errno=%d\n", errno);
+		printf("KWL CORNER %s missing errno=%d\n", target->name, errno);
 		return;
 	}
 
-	/* Notes is started (its window waited for from now), and asks for fullscreen itself before its window first shows. */
-	corner.launching = 1;
-	corner.launch_ms = kwl_milliseconds();
-	error = kwl_spawn(server, CORNER_COMMAND, corner_started, NULL);
+	/* Start the target (its window waited for from now). */
+	corner.launching[side] = 1;
+	corner.launch_ms[side] = kwl_milliseconds();
+	error = kwl_spawn(server, target->command, corner_started, (void *)(uintptr_t)side);
 	if (error != 0) {
-		corner.launching = 0;
-		printf("KWL CORNER notes launch error=%d\n", error);
+		corner.launching[side] = 0;
+		printf("KWL CORNER %s launch error=%d\n", target->name, error);
 		return;
 	}
 
-	/* A window that does not come in time lets Notes be started again, on the timer. */
+	/* A window that does not come in time lets it be started again, on the timer. */
 	if (corner_launch_timer.fire == NULL)
 		kwl_timer_init(&corner_launch_timer, "corner-launch", corner_launch_fired);
-	kwl_timer_set(server, &corner_launch_timer, corner.launch_ms + CORNER_LAUNCH_WAIT_MS + 1U);
+	kwl_timer_set(server, &corner_launch_timer, corner.launch_ms[side] + CORNER_LAUNCH_WAIT_MS + 1U);
 }
 
-/* Hears Notes' start: its process ID logged, or the failure (no window is waited for then). */
+/* Hears target's start: its process ID logged, or the failure (no window is waited for then). */
 static void
 corner_started(
 	struct kwl_server *server,
@@ -856,28 +918,31 @@ corner_started(
 	int error,
 	void *context)
 {
+	enum corner_side side = (enum corner_side)(uintptr_t)context;
+	const char *name = (side == CORNER_LEFT || side == CORNER_RIGHT) ? corner_targets[side].name : "corner";
+
 	/* A failure ends the wait. */
 	(void)server;
-	(void)context;
 	if (error != 0) {
-		corner.launching = 0;
-		printf("KWL CORNER notes launch error=%d\n", error);
+		if (side == CORNER_LEFT || side == CORNER_RIGHT)
+			corner.launching[side] = 0;
+		printf("KWL CORNER %s launch error=%d\n", name, error);
 		return;
 	}
 
 	/* Succeeded: the line the tests read. */
-	printf("KWL CORNER notes launch pid=%d\n", (int)pid);
+	printf("KWL CORNER %s launch pid=%d\n", name, (int)pid);
 }
 
-/* Finds Notes' window: the most recently raised mapped toplevel whose app_id is "notes"; NULL for none. */
+/* Finds target's window: the most recently raised mapped toplevel matching target's app_id; NULL for none. */
 static struct kwl_object *
-corner_find_notes(
-	struct kwl_server *server)
+corner_find_target(
+	struct kwl_server *server,
+	const struct corner_target *target)
 {
 	struct kwl_client *client;
 	struct kwl_object *surface;
 	struct kwl_object *found;
-	int differs;
 
 	/* Every window of every client, the highest map order kept. */
 	found = NULL;
@@ -893,9 +958,9 @@ corner_find_notes(
 			    surface->role->top == NULL)
 				continue;
 
-			/* Only Notes. */
-			differs = strcmp(surface->app_id, CORNER_APP_ID);
-			if (differs != 0)
+			/* Match target's app_id. */
+			if (strcmp(surface->app_id, target->app_id) != 0 &&
+			    (target->alt_app_id == NULL || strcmp(surface->app_id, target->alt_app_id) != 0))
 				continue;
 
 			/* The one raised last. */
@@ -913,8 +978,8 @@ static float
 corner_radius(
 	void)
 {
-	float dx;
-	float dy;
+	int32_t dx;
+	int32_t dy;
 	float progress;
 
 	/* No armed contact: no disc. */
@@ -922,9 +987,8 @@ corner_radius(
 		return 0.0f;
 
 	/* How far along the diagonal the contact is, as App Home measures its own gesture. */
-	dx = (float)(corner.contact.start_x - corner.contact.x);
-	dy = (float)(corner.contact.y - corner.contact.start_y);
-	progress = (dx + dy) * 0.5f;
+	corner_delta(corner.contact.side, corner.contact.start_x, corner.contact.start_y, corner.contact.x, corner.contact.y, &dx, &dy);
+	progress = ((float)dx + (float)dy) * 0.5f;
 	if (progress < 0.0f)
 		progress = 0.0f;
 	if (progress > CORNER_DISTANCE)
@@ -965,7 +1029,7 @@ corner_source_name(
 	}
 }
 
-/* Lets a start of Notes whose window did not come within CORNER_LAUNCH_WAIT_MS be tried again. */
+/* Lets a start whose window did not come within CORNER_LAUNCH_WAIT_MS be tried again. */
 static void
 corner_launch_fired(
 	void *context,
@@ -973,23 +1037,27 @@ corner_launch_fired(
 {
 	struct kwl_server *server;
 	uint64_t now;
+	uint64_t next;
+	int i;
 
 	/* Only this part's own timer comes here. */
 	(void)timer;
 
-	/* Only a start still waited for. */
 	server = context;
-	if (!corner.launching)
-		return;
-
-	/* A later start's time is not over yet: the timer comes back then. */
 	now = kwl_milliseconds();
-	if (now - corner.launch_ms <= CORNER_LAUNCH_WAIT_MS) {
-		kwl_timer_set(server, &corner_launch_timer, corner.launch_ms + CORNER_LAUNCH_WAIT_MS + 1U);
-		return;
+	next = 0U;
+	for (i = 0; i < 2; i++) {
+		if (!corner.launching[i])
+			continue;
+		if (now - corner.launch_ms[i] <= CORNER_LAUNCH_WAIT_MS) {
+			uint64_t due = corner.launch_ms[i] + CORNER_LAUNCH_WAIT_MS + 1U;
+			if (next == 0U || due < next)
+				next = due;
+			continue;
+		}
+		corner.launching[i] = 0;
+		printf("KWL CORNER %s launch expired\n", corner_targets[i].name);
 	}
-
-	/* Expired: the corner may start Notes again. */
-	corner.launching = 0;
-	printf("KWL CORNER launch expired\n");
+	if (next != 0U)
+		kwl_timer_set(server, &corner_launch_timer, next);
 }
