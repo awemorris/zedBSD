@@ -1,0 +1,15 @@
+Cast siginfo->si_addr through uintptr_t in sysdep.c.
+
+On zedBSD, siginfo_t.si_addr is uint64_t rather than void *.
+
+--- a/src/sysdep.c
++++ b/src/sysdep.c
+@@ -1893,7 +1893,7 @@
+     return false;
+ 
+   /* The faulting address.  */
+-  char *addr = siginfo->si_addr;
++  char *addr = (char *) (uintptr_t) siginfo->si_addr;
+   if (!addr)
+     return false;
+ 

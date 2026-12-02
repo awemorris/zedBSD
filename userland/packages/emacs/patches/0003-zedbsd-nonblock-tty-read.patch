@@ -1,0 +1,16 @@
+Use O_NONBLOCK for non-blocking tty reads on zedBSD.
+
+zedBSD does not define FIONREAD, so fall back to the USG O_NONBLOCK path
+in keyboard.c.
+
+--- a/src/keyboard.c
++++ b/src/keyboard.c
+@@ -8067,7 +8067,7 @@
+     return 0;
+   if (n_to_read > sizeof cbuf)
+     n_to_read = sizeof cbuf;
+-#elif defined USG || defined CYGWIN
++#elif defined USG || defined CYGWIN || defined __ZEDBSD__
+   /* Read some input if available, but don't wait.  */
+   n_to_read = sizeof cbuf;
+   fcntl (fileno (tty->input), F_SETFL, O_NONBLOCK);
