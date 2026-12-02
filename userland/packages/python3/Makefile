@@ -52,21 +52,6 @@ $(PYTHON3_HOST_STAMP): $(EXT_python3_SRCSTAMP)
 
 # ---------------------------------------------------------------- target
 
-# The staged zlib, named by its path rather than by the variables its
-# makefile sets (as OpenSSH names OpenSSL's): this file may be read first.
-PYTHON3_ZLIB_STAGE := $(EXTERNAL_WORKROOT)/zlib/stage
-PYTHON3_ZLIB_STAMP := $(PYTHON3_ZLIB_STAGE)/.zedbsd-staged
-
-# The staged OpenSSL, named by path for the same reason, for the ssl and
-# hashlib modules (ws126-p003).  configure is given its directory rather than
-# its .pc files: pkg-config here prefixes one stage (zlib's) as the sysroot,
-# and OpenSSL's stage is another.  The default CA bundle is OpenSSL's own
-# compiled-in default, /etc/ssl/cert.pem (--openssldir=/etc/ssl), which is
-# where security/ca-certificates installs it, so ssl.get_default_verify_paths()
-# reports it with nothing set here.
-PYTHON3_SSL_STAGE := $(EXTERNAL_WORKROOT)/openssl/stage
-PYTHON3_SSL_STAMP := $(PYTHON3_SSL_STAGE)/.zedbsd-staged
-
 PYTHON3_CONFIGURED := $(EXT_python3_BUILDDIR)/.zedbsd-configured
 PYTHON3_STAGED := $(EXT_python3_STAGEDIR)/.zedbsd-staged
 PYTHON3_SONAME := libpython3.14.so.1.0
@@ -90,11 +75,10 @@ PYTHON3_CACHE := \
 	ac_cv_header_netpacket_packet_h=no
 
 # pkg-config sees only what was staged for zedBSD: the host's own libraries
-# (libffi, liblzma, zstd) would otherwise be taken for the target's.
+# (libffi, liblzma, zstd, zlib) would otherwise be taken for the target's.
 PYTHON3_PKG_CONFIG := \
 	PKG_CONFIG_PATH= \
-	PKG_CONFIG_LIBDIR='$(PYTHON3_ZLIB_STAGE)/usr/lib/pkgconfig' \
-	PKG_CONFIG_SYSROOT_DIR='$(PYTHON3_ZLIB_STAGE)'
+	PKG_CONFIG_LIBDIR=
 
 # --enable-shared: libpython and the extension modules as shared objects.
 # --without-ensurepip: pip is ws126-p005's decision (D2).
@@ -102,12 +86,8 @@ PYTHON3_PKG_CONFIG := \
 #   system calls, which zedBSD does not offer; the default build (with the GIL)
 #   allocates with pymalloc over the C library's malloc instead.
 # --with-build-python: the build Python above.
-# --with-openssl: the staged OpenSSL above; --with-openssl-rpath=no keeps its
-#   stage directory out of the modules, which find libssl.so and
-#   libcrypto.so through the ordinary /lib lookup.
 $(PYTHON3_CONFIGURED): $(EXT_python3_SRCSTAMP) \
 	$(EXTERNAL_CROSS_STAMP) $(PYTHON3_HOST_STAMP) \
-	$(PYTHON3_ZLIB_STAMP) $(PYTHON3_SSL_STAMP) \
 	$(PYTHON3_MAKEFILE)
 	@rm -rf '$(EXT_python3_BUILDDIR)'
 	@mkdir -p '$(EXT_python3_BUILDDIR)'
@@ -120,10 +100,8 @@ $(PYTHON3_CONFIGURED): $(EXT_python3_SRCSTAMP) \
 			--build="$$('$(EXT_python3_SRCDIR)/config.guess')" \
 			--with-build-python='$(PYTHON3_HOST)' \
 			--prefix=/usr --enable-shared --without-ensurepip --without-mimalloc \
-			--with-openssl='$(PYTHON3_SSL_STAGE)/usr' --with-openssl-rpath=no \
 			$(PYTHON3_CACHE) \
-			CC="$$CC" CXX="$$CXX" AR="$$AR" RANLIB="$$RANLIB" READELF="$$READELF" \
-			LDFLAGS="-Wl,-rpath-link,$(PYTHON3_ZLIB_STAGE)/usr/lib -Wl,-rpath-link,$(PYTHON3_SSL_STAGE)/usr/lib"
+			CC="$$CC" CXX="$$CXX" AR="$$AR" RANLIB="$$RANLIB" READELF="$$READELF"
 	@touch '$@'
 
 $(PYTHON3_STAGED): $(PYTHON3_CONFIGURED)
@@ -203,11 +181,9 @@ $(PYTHON3_IMAGE_PROGRAM) $(PYTHON3_IMAGE_LIBRARY): $(PYTHON3_IMAGE_STAMP)
 python3-image: $(PYTHON3_IMAGE_STAMP)
 	@:
 
-# Choosing python3 chooses what its modules are built against: zlib, OpenSSL
-# (ssl, hashlib) and the CA bundle ssl reads by default.  Off by default
-# (D3, as vim and Emacs).
+# Off by default (D3, as vim and Emacs).
 $(eval $(call USERLAND_PACKAGE,python3,Python 3 interpreter,*,n,package,,y,\
-	packages/lang,python3,libs/zlib security/openssl ca-certificates))
+	packages/lang,python3,))
 
 PACKAGE_INPUTS += $(if $(filter python3,$(USER_PROGRAMS)),\
 	$(PYTHON3_IMAGE_STAMP) $(PYTHON3_LICENSE))
