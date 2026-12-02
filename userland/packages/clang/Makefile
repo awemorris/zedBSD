@@ -34,10 +34,17 @@ CLANG_PATCH_LEVEL := zedbsd1
 CLANG_SOURCE_STAMP := \
 	$(CLANG_SOURCE)/.zedbsd-clang-source-$(ZEDBSD_LLVM_VERSION)-$(ZEDBSD_LLVM_PATCH_LEVEL)-$(CLANG_PATCH_LEVEL)
 
-CLANG_BUILD := $(EXTERNAL_WORKROOT)/clang/build
-CLANG_STAGE := $(EXTERNAL_WORKROOT)/clang/stage
+CLANG_WORK := $(EXTERNAL_WORKROOT)/clang
+CLANG_BUILD := $(CLANG_WORK)/build
+CLANG_STAGE := $(CLANG_WORK)/stage
 CLANG_CONFIGURED := $(CLANG_BUILD)/.zedbsd-configured
 CLANG_STAGED := $(CLANG_STAGE)/.zedbsd-staged
+CLANG_CACHE_TAG ?= rev-0
+CLANG_CACHE_REPO ?= awemorris/zedBSD
+CLANG_CACHE_ASSET := zedbsd-clang-$(ZEDBSD_LLVM_VERSION)-$(ZEDBSD_LLVM_PATCH_LEVEL)-$(CLANG_PATCH_LEVEL)-$(ARCHITECTURE).tar.gz
+CLANG_CACHE_URL := https://github.com/$(CLANG_CACHE_REPO)/releases/download/$(CLANG_CACHE_TAG)/$(CLANG_CACHE_ASSET)
+CLANG_CACHE_ARCHIVE := $(EXTERNAL_ROOT)/build/releases/$(CLANG_CACHE_ASSET)
+CLANG_CACHE_STAMP := $(CLANG_STAGE)/.zedbsd-cache
 
 # The C++ runtime the compiler is linked against.  It is a package like this
 # one, so it is named by the path it stages to rather than built from here.
@@ -199,9 +206,45 @@ $(CLANG_CLANG) $(CLANG_LLD): $(CLANG_STAGED)
 $(CLANG_LICENSE): $(CLANG_SOURCE_STAMP)
 	@test -f '$@'
 
-.PHONY: clang
-clang: $(CLANG_STAGED)
-	@:
+.PHONY: clang clang-cached clang-upload-cache
+clang-cached:
+	@set -e; \
+	if [ -f '$(CLANG_STAGED)' ] && [ -f '$(CLANG_LICENSE)' ] && \
+	   [ "$$(cat '$(CLANG_CACHE_STAMP)' 2>/dev/null)" = '$(CLANG_CACHE_ASSET)' ]; then \
+		echo "Clang cache $(CLANG_CACHE_ASSET) already installed."; \
+		exit 0; \
+	fi; \
+	mkdir -p '$(dir $(CLANG_CACHE_ARCHIVE))' '$(CLANG_WORK)'; \
+	if [ ! -f '$(CLANG_CACHE_ARCHIVE)' ]; then \
+		echo "Downloading Clang cache $(CLANG_CACHE_ASSET)..."; \
+		curl --fail --location --output '$(CLANG_CACHE_ARCHIVE).tmp' '$(CLANG_CACHE_URL)'; \
+		mv -f '$(CLANG_CACHE_ARCHIVE).tmp' '$(CLANG_CACHE_ARCHIVE)'; \
+	fi; \
+	echo "Extracting Clang cache $(CLANG_CACHE_ASSET)..."; \
+	rm -rf '$(CLANG_STAGE)' '$(CLANG_LICENSE)'; \
+	tar -xzf '$(CLANG_CACHE_ARCHIVE)' -C '$(CLANG_WORK)'; \
+	printf '%s\n' '$(CLANG_CACHE_ASSET)' > '$(CLANG_CACHE_STAMP)'
+
+clang-upload-cache:
+	@$(abspath $(CLANG_DIR))/upload-cache.sh '$(ARCHITECTURE)'
+
+clang:
+	@set -e; \
+	if [ -f '$(CLANG_STAGED)' ] && [ -f '$(CLANG_LICENSE)' ] && \
+	   [ "$$(cat '$(CLANG_CACHE_STAMP)' 2>/dev/null)" = '$(CLANG_CACHE_ASSET)' ]; then \
+		exit 0; \
+	fi; \
+	if [ -z "$${ZEDBSD_CLANG_NO_CACHE:-}" ] && \
+	   [ ! -f '$(CLANG_CONFIGURED)' ]; then \
+		if $(MAKE) -f '$(CLANG_MAKEFILE)' clang-cached; then \
+			exit 0; \
+		fi; \
+		rm -f '$(CLANG_CACHE_ARCHIVE).tmp'; \
+		echo "Clang cache $(CLANG_CACHE_ASSET) unavailable; falling back to full build."; \
+	fi; \
+	$(MAKE) -f '$(CLANG_MAKEFILE)' '$(CLANG_STAGED)' '$(CLANG_LICENSE)'
+
+build: clang
 
 # The compiler needs the C++ runtime it was built against, so choosing it
 # chooses that too.
