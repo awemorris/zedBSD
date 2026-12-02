@@ -1271,7 +1271,7 @@
 +#endif  // UI_OZONE_PLATFORM_KEILAND_KEILAND_SURFACE_FACTORY_H_
 --- /dev/null
 +++ b/ui/ozone/platform/keiland/keiland_titlebar.cc
-@@ -0,0 +1,363 @@
+@@ -0,0 +1,369 @@
 +// Copyright 2026 The Chromium Authors and zedBSD Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -1571,6 +1571,12 @@
 +  Event ev;
 +  ev.kind = Event::Kind::kCommand;
 +  switch (id) {
++    case 0: {
++      ev.kind = Event::Kind::kDone;
++      ev.end = KeilandTitlebarEditEnd::kCancelled;
++      self->pending_.push_back(std::move(ev));
++      return;
++    }
 +    case kControlBack:
 +      ev.command = KeilandTitlebarCommand::kBack;
 +      break;
@@ -1735,7 +1741,7 @@
 +#endif  // UI_OZONE_PLATFORM_KEILAND_KEILAND_TITLEBAR_H_
 --- /dev/null
 +++ b/ui/ozone/platform/keiland/keiland_window.cc
-@@ -0,0 +1,1180 @@
+@@ -0,0 +1,1184 @@
 +// Copyright 2026 The Chromium Authors and zedBSD Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -2476,6 +2482,9 @@
 +                       EventTime(input),
 +                       ModifierFlags(input.modifiers) | button_flags_, 0);
 +      delegate_->DispatchEvent(&event);
++      if (!manager_->GetCaptureWindow()) {
++        button_flags_ = 0;
++      }
 +      break;
 +    }
 +    case KL_WINDOW_BUTTON:
@@ -2490,6 +2499,7 @@
 +    case KL_WINDOW_FOCUS:
 +      active_ = input.pressed != 0;
 +      if (!active_) {
++        button_flags_ = 0;
 +        if (KeilandWindow* cap = manager_->GetCaptureWindow()) {
 +          cap->ReleaseCapture();
 +        }

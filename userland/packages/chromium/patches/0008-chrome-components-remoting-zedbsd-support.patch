@@ -2911,7 +2911,7 @@
  };
 --- /dev/null
 +++ b/chrome/browser/ui/views/frame/keiland_titlebar_controller.cc
-@@ -0,0 +1,410 @@
+@@ -0,0 +1,426 @@
 +// Copyright 2026 The Chromium Authors and zedBSD Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -3095,6 +3095,14 @@
 +  if (!browser_view_ || !browser_ || !titlebar_) {
 +    return false;
 +  }
++  if (action_menu_ && action_menu_->IsShowing()) {
++    action_menu_->CloseMenu();
++    return true;
++  }
++  if (menu_ && menu_->IsShowing()) {
++    menu_->CloseMenu();
++    return true;
++  }
 +  views::Widget* widget = browser_view_->GetWidget();
 +  if (!widget) {
 +    return false;
@@ -3243,6 +3251,14 @@
 +  }
 +  if (titlebar_) {
 +    titlebar_->SetTitlebarSuggestions({});
++  }
++  if (end == ui::KeilandTitlebarEditEnd::kCancelled) {
++    if (action_menu_ && action_menu_->IsShowing()) {
++      action_menu_->CloseMenu();
++    }
++    if (menu_ && menu_->IsShowing()) {
++      menu_->CloseMenu();
++    }
 +  }
 +  if (end != ui::KeilandTitlebarEditEnd::kSubmitted || !browser_ ||
 +      !browser_view_) {
