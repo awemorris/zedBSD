@@ -42,7 +42,10 @@ if [ ! -f "$STAGE_STAMP" ] || [ ! -x "$STAGE_LIB/chrome" ]; then
 	for f in chrome_100_percent.pak chrome_200_percent.pak icudtl.dat resources.pak snapshot_blob.bin; do
 		cp -p "$BUILD_DIR/$f" "$STAGE_LIB/$f"
 	done
-	cp -p "$BUILD_DIR/locales/en-US.pak" "$STAGE_LIB/locales/en-US.pak"
+	for p in "$BUILD_DIR"/locales/*.pak; do
+		case "$p" in *_FEMININE.pak|*_MASCULINE.pak|*_NEUTER.pak) continue ;; esac
+		cp -p "$p" "$STAGE_LIB/locales/"
+	done
 	cp -a "$BUILD_DIR/resources/." "$STAGE_LIB/resources/"
 	touch "$STAGE_STAMP"
 fi

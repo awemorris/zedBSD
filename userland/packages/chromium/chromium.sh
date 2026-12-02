@@ -11,7 +11,37 @@ export GOOGLE_API_KEY="${GOOGLE_API_KEY:-no}"
 export GOOGLE_DEFAULT_CLIENT_ID="${GOOGLE_DEFAULT_CLIENT_ID:-no}"
 export GOOGLE_DEFAULT_CLIENT_SECRET="${GOOGLE_DEFAULT_CLIENT_SECRET:-no}"
 
+CHROMIUM_LANG=""
+CHROMIUM_LOCALE=""
+KEILAND_CONF="${XDG_CONFIG_HOME:-${HOME:-/tmp}/.config}/keiland/desktop.conf"
+if [ -r "$KEILAND_CONF" ]; then
+	UI_LANG="$(sed -n 's/^ui\.language=//p' "$KEILAND_CONF" | tail -n 1)"
+	case "$UI_LANG" in
+	0) CHROMIUM_LANG="en-US"; CHROMIUM_LOCALE="en_US.UTF-8" ;;
+	1) CHROMIUM_LANG="ja"; CHROMIUM_LOCALE="ja_JP.UTF-8" ;;
+	2) CHROMIUM_LANG="fr"; CHROMIUM_LOCALE="fr_FR.UTF-8" ;;
+	3) CHROMIUM_LANG="es"; CHROMIUM_LOCALE="es_ES.UTF-8" ;;
+	4) CHROMIUM_LANG="de"; CHROMIUM_LOCALE="de_DE.UTF-8" ;;
+	5) CHROMIUM_LANG="zh-CN"; CHROMIUM_LOCALE="zh_CN.UTF-8" ;;
+	esac
+fi
+if [ -z "$CHROMIUM_LANG" ]; then
+	SYS_LOCALE="${LC_ALL:-${LC_MESSAGES:-${LANG:-en_US.UTF-8}}}"
+	case "$SYS_LOCALE" in
+	ja*) CHROMIUM_LANG="ja"; CHROMIUM_LOCALE="$SYS_LOCALE" ;;
+	fr*) CHROMIUM_LANG="fr"; CHROMIUM_LOCALE="$SYS_LOCALE" ;;
+	es*) CHROMIUM_LANG="es"; CHROMIUM_LOCALE="$SYS_LOCALE" ;;
+	de*) CHROMIUM_LANG="de"; CHROMIUM_LOCALE="$SYS_LOCALE" ;;
+	zh_TW*|zh-TW*) CHROMIUM_LANG="zh-TW"; CHROMIUM_LOCALE="$SYS_LOCALE" ;;
+	zh*) CHROMIUM_LANG="zh-CN"; CHROMIUM_LOCALE="$SYS_LOCALE" ;;
+	*) CHROMIUM_LANG="en-US"; CHROMIUM_LOCALE="$SYS_LOCALE" ;;
+	esac
+fi
+export LANG="${CHROMIUM_LOCALE}"
+export LANGUAGE="${CHROMIUM_LANG}"
+
 exec /usr/lib/chromium/chrome \
+	--lang="${CHROMIUM_LANG}" \
 	--in-process-gpu \
 	--ozone-platform=keiland \
 	--use-gl=angle \

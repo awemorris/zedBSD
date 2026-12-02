@@ -79,7 +79,10 @@ $(CHROMIUM_STAGED): $(CHROMIUM_BUILT)
 	@set -e; for f in $(CHROMIUM_RUNTIME_FILES); do \
 		cp -p "$(EXT_chromium_BUILDDIR)/$$f" "$(CHROMIUM_STAGE_DIR)/$$f"; \
 	done
-	cp -p '$(EXT_chromium_BUILDDIR)/locales/en-US.pak' '$(CHROMIUM_STAGE_DIR)/locales/en-US.pak'
+	@set -e; for p in '$(EXT_chromium_BUILDDIR)'/locales/*.pak; do \
+		case "$$p" in *_FEMININE.pak|*_MASCULINE.pak|*_NEUTER.pak) continue ;; esac; \
+		cp -p "$$p" '$(CHROMIUM_STAGE_DIR)/locales/'; \
+	done
 	cp -a '$(EXT_chromium_BUILDDIR)/resources/.' '$(CHROMIUM_STAGE_DIR)/resources/'
 	@touch '$@'
 
