@@ -122,16 +122,16 @@
   },
   {
    "id": "emacs",
-   "name": "Emacs editor (REmacs, /bin/emacs, userland/base/emacs)",
+   "name": "GNU Emacs (terminal-only)",
    "when": "program:emacs",
-   "license": "Zlib",
-   "upstream": "userland/base/emacs (REmacs at 1a72439, taken into the tree 2026-10-04; its author licensed it under zlib)",
-   "version": "",
-   "notices": [],
-   "paths": [
-    "userland/base/emacs/"
+   "license": "GPL-3.0-or-later",
+   "upstream": "external package (userland/packages)",
+   "version": "ext:emacs",
+   "notices": [
+    "/usr/share/licenses/emacs/COPYING"
    ],
-   "note": "2026-10-04 user: taken into userland/base/emacs and licensed by its author under zlib; no special treatment (D1 closed)."
+   "paths": [],
+   "note": "GPLv3+: external package in userland/packages/emacs (30.2, terminal-only)."
   },
   {
    "id": "ime-dict-ja",
