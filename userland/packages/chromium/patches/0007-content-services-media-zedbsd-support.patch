@@ -2304,7 +2304,7 @@
 +  // The decoder's images the program holds at once at most (taken and not
 +  // yet freed): the VideoFrames the renderer queues and the compositor
 +  // shows.  libmedia keeps this many images more than it decodes into.
-+  static constexpr unsigned kGpuHold = 7;
++  static constexpr unsigned kGpuHold = 8;
 +
 +  // The images of a decoding context at most (libmedia's MEDIA_GPU_SLOTS).
 +  static constexpr size_t kGpuSlots = 18;
