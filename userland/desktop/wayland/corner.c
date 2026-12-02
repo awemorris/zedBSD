@@ -216,15 +216,12 @@ kwl_corner_contact_begin(
 		return 0;
 
 	/*
-	 * A mouse press on a docked window's control in the bar (its close
+	 * A press or touch on a docked window's control in the bar (its close
 	 * button lies in the corner) is the bar's, not the gesture's (BUG-245).
-	 * A finger there still starts the swipe.
 	 */
-	if (source == KWL_CONTACT_POINTER) {
-		control = kwl_glass_bar_control_at(server, x, y);
-		if (control)
-			return 0;
-	}
+	control = kwl_glass_bar_control_at(server, x, y);
+	if (control)
+		return 0;
 
 	/* An open menu closes on a press anywhere, the corner too, before the gesture could start. */
 	open = kwl_network_is_open();
