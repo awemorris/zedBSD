@@ -36041,7 +36041,15 @@
  
 --- a/third_party/skia/src/ports/SkFontMgr_custom.cpp
 +++ b/third_party/skia/src/ports/SkFontMgr_custom.cpp
-@@ -135,7 +135,11 @@
+@@ -20,6 +20,7 @@
+ #include "src/ports/SkFontMgr_custom.h"
+ 
+ #include <array>
++#include <cstdlib>
+ #include <limits>
+ #include <memory>
+ 
+@@ -135,7 +136,11 @@
  
      // Try to pick a default font.
      static constexpr auto defaultNames = std::to_array<const char*>({
@@ -36053,7 +36061,7 @@
      });
      for (size_t i = 0; i < std::size(defaultNames); ++i) {
          sk_sp<SkFontStyleSet> set(this->onMatchFamily(defaultNames[i]));
-@@ -189,10 +193,39 @@
+@@ -189,10 +194,84 @@
  }
  
  sk_sp<SkTypeface> SkFontMgr_Custom::onMatchFamilyStyleCharacter(
@@ -36064,17 +36072,62 @@
 +    SkUnichar character) const
  {
 +#if defined(__ZEDBSD__)
-+    if (fDefaultFamily) {
-+        sk_sp<SkTypeface> tf(fDefaultFamily->matchStyle(style));
++    auto match_set = [&](SkFontStyleSet* set) -> sk_sp<SkTypeface> {
++        if (!set) {
++            return nullptr;
++        }
++        sk_sp<SkTypeface> tf(set->matchStyle(style));
 +        if (tf && tf->unicharToGlyph(character) != 0) {
 +            return tf;
 +        }
-+        for (int j = 0; j < fDefaultFamily->count(); ++j) {
-+            sk_sp<SkTypeface> candidate(fDefaultFamily->createTypeface(j));
++        for (int j = 0; j < set->count(); ++j) {
++            sk_sp<SkTypeface> candidate(set->createTypeface(j));
 +            if (candidate && candidate->unicharToGlyph(character) != 0) {
 +                return candidate;
 +            }
 +        }
++        return nullptr;
++    };
++
++    bool prefer_ja = false;
++    bool explicit_non_ja_cjk = false;
++    for (int k = 0; k < bcp47Count; ++k) {
++        if (!bcp47[k]) {
++            continue;
++        }
++        if ((bcp47[k][0] == 'j' || bcp47[k][0] == 'J') &&
++            (bcp47[k][1] == 'a' || bcp47[k][1] == 'A') &&
++            (bcp47[k][2] == '\0' || bcp47[k][2] == '-' || bcp47[k][2] == '_')) {
++            prefer_ja = true;
++            break;
++        }
++        if (((bcp47[k][0] == 'z' || bcp47[k][0] == 'Z') &&
++             (bcp47[k][1] == 'h' || bcp47[k][1] == 'H')) ||
++            ((bcp47[k][0] == 'k' || bcp47[k][0] == 'K') &&
++             (bcp47[k][1] == 'o' || bcp47[k][1] == 'O'))) {
++            explicit_non_ja_cjk = true;
++        }
++    }
++    if (!prefer_ja && !explicit_non_ja_cjk) {
++        const char* lang = std::getenv("LC_ALL");
++        if (!lang || !*lang) {
++            lang = std::getenv("LANG");
++        }
++        if (lang && lang[0] == 'j' && lang[1] == 'a' &&
++            (lang[2] == '\0' || lang[2] == '_' || lang[2] == '-' || lang[2] == '.')) {
++            prefer_ja = true;
++        }
++    }
++
++    if (prefer_ja) {
++        sk_sp<SkFontStyleSet> jaSet(this->onMatchFamily("M PLUS 1p"));
++        if (sk_sp<SkTypeface> tf = match_set(jaSet.get())) {
++            return tf;
++        }
++    }
++
++    if (sk_sp<SkTypeface> tf = match_set(fDefaultFamily.get())) {
++        return tf;
 +    }
 +    for (int i = 0; i < fFamilies.size(); ++i) {
 +        if (fFamilies[i].get() == fDefaultFamily.get()) {
@@ -36095,77 +36148,3 @@
      return nullptr;
  }
  
---- a/third_party/skia/src/ports/SkFontMgr_custom_directory.cpp
-+++ b/third_party/skia/src/ports/SkFontMgr_custom_directory.cpp
-@@ -87,6 +87,11 @@
-                         //          filename.c_str(), faceIndex);
-                         continue;
-                     }
-+#if defined(__ZEDBSD__)
-+                    if (realname.startsWith("Mahora")) {
-+                        continue;
-+                    }
-+#endif
- 
-                     SkFontStyleSet_Custom* addTo = find_family(*families, realname.c_str());
-                     if (nullptr == addTo) {
---- a/third_party/sqlite/dev/sqlite3_shim.c
-+++ b/third_party/sqlite/dev/sqlite3_shim.c
-@@ -9,6 +9,10 @@
- // other SQLite libraries loaded by the system libraries. This only matters when
- // using the component build, where our SQLite's symbols are visible to the
- // dynamic library loader.
-+#if defined(__ZEDBSD__)
-+#include <alloca.h>
-+#endif
-+
- #include "third_party/sqlite/src/amalgamation_dev/rename_exports.h"
- 
- #include "third_party/sqlite/sqlite3_shim_fixups.h"
---- a/third_party/sqlite/src/amalgamation/sqlite3.c
-+++ b/third_party/sqlite/src/amalgamation/sqlite3.c
-@@ -1,3 +1,6 @@
-+#if defined(__ZEDBSD__)
-+#include <alloca.h>
-+#endif
- /******************************************************************************
- ** This file is an amalgamation of many separate C source files from SQLite
- ** version 3.54.1.  By combining all the individual C code files into this
---- a/third_party/webrtc/rtc_base/physical_socket_server.cc
-+++ b/third_party/webrtc/rtc_base/physical_socket_server.cc
-@@ -765,7 +765,7 @@
-       *slevel = IPPROTO_IP;
-       *sopt = IP_DONTFRAGMENT;
-       break;
--#elif defined(WEBRTC_MAC) || defined(BSD)
-+#elif defined(WEBRTC_MAC) || defined(BSD) || defined(__ZEDBSD__)
-       RTC_LOG(LS_WARNING) << "Socket::OPT_DONTFRAGMENT not supported.";
-       return -1;
- #elif defined(WEBRTC_POSIX)
---- a/third_party/webrtc/rtc_base/platform_thread.cc
-+++ b/third_party/webrtc/rtc_base/platform_thread.cc
-@@ -50,10 +50,10 @@
- #if defined(WEBRTC_WIN)
-   return SetThreadPriority(GetCurrentThread(),
-                            Win32PriorityFromThreadPriority(priority)) != FALSE;
--#elif defined(WEBRTC_FUCHSIA) || \
-+#elif defined(WEBRTC_FUCHSIA) || defined(__ZEDBSD__) || \
-     (defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__))
--  // Setting thread priorities is not supported in NaCl, Fuchsia or Emscripten
--  // without pthreads.
-+  // Setting thread priorities is not supported in NaCl, Fuchsia, zedBSD or
-+  // Emscripten without pthreads.
-   return true;
- #elif defined(WEBRTC_CHROMIUM_BUILD) && defined(WEBRTC_LINUX)
-   // TODO(tommi): Switch to the same mechanism as Chromium uses for changing
---- a/third_party/zlib/contrib/minizip/ioapi.c
-+++ b/third_party/zlib/contrib/minizip/ioapi.c
-@@ -14,7 +14,7 @@
-         #define _CRT_SECURE_NO_WARNINGS
- #endif
- 
--#if defined(__APPLE__) || defined(__Fuchsia__) || defined(IOAPI_NO_64) || defined(__HAIKU__) || defined(MINIZIP_FOPEN_NO_64) || (defined(__ANDROID_API__) && __ANDROID_API__ < 24)
-+#if defined(__APPLE__) || defined(__Fuchsia__) || defined(IOAPI_NO_64) || defined(__HAIKU__) || defined(MINIZIP_FOPEN_NO_64) || (defined(__ANDROID_API__) && __ANDROID_API__ < 24) || defined(__ZEDBSD__)
- /* In darwin and perhaps other BSD variants off_t is a 64 bit value, hence no need for specific 64 bit functions */
- #define FOPEN_FUNC(filename, mode) fopen(filename, mode)
- #define FTELLO_FUNC(stream) ftello(stream)
