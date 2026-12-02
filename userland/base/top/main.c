@@ -267,7 +267,8 @@ draw(
 		       (unsigned long long)(ticks / KERN_PROCESS_TIMES_HZ / 60U),
 		       (unsigned long long)(ticks / KERN_PROCESS_TIMES_HZ % 60U),
 		       (unsigned long long)(ticks % KERN_PROCESS_TIMES_HZ * 100U / KERN_PROCESS_TIMES_HZ),
-		       p[i].command[0] ? leaf(p[i].command) : "kernel");
+		       p[i].command[0] ? leaf(p[i].command)
+				       : (p[i].pid == 0 ? "kernel" : "(unknown)"));
 	}
 	fflush(stdout);
 

@@ -1201,12 +1201,11 @@ system_get_process(
 
 	spin_unlock_irqrestore(&process->lock, irq);
 
-	/* Hides the command and terminal from a caller with another identity. */
+	/* Hides the controlling terminal from a caller with another identity. */
 	if (caller_credential == NULL ||
 	    target_credential == NULL ||
 	    (caller_credential->euid != 0 &&
 	     caller_credential->euid != target_credential->euid)) {
-		output.command[0] = '\0';
 		output.has_controlling_terminal = 0;
 	}
 
