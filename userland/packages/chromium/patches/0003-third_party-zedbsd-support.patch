@@ -36077,14 +36077,14 @@
      // Try to pick a default font.
      static constexpr auto defaultNames = std::to_array<const char*>({
 +#if defined(__ZEDBSD__)
-+            "Droid Sans Fallback", "Droid Sans", "Arial", "Verdana", "Times New Roman", "DejaVu Serif", nullptr,
++            "Mahora", "VL Gothic", "Droid Sans Fallback", "Droid Sans", "Arial", "Verdana", "Times New Roman", "DejaVu Serif", nullptr,
 +#else
              "Arial", "Verdana", "Times New Roman", "Droid Sans", "DejaVu Serif", nullptr,
 +#endif
      });
      for (size_t i = 0; i < std::size(defaultNames); ++i) {
          sk_sp<SkFontStyleSet> set(this->onMatchFamily(defaultNames[i]));
-@@ -189,10 +194,84 @@
+@@ -189,10 +194,88 @@
  }
  
  sk_sp<SkTypeface> SkFontMgr_Custom::onMatchFamilyStyleCharacter(
@@ -36150,6 +36150,10 @@
 +    }
 +
 +    if (sk_sp<SkTypeface> tf = match_set(fDefaultFamily.get())) {
++        return tf;
++    }
++    sk_sp<SkFontStyleSet> fallbackSet(this->onMatchFamily("Droid Sans Fallback"));
++    if (sk_sp<SkTypeface> tf = match_set(fallbackSet.get())) {
 +        return tf;
 +    }
 +    for (int i = 0; i < fFamilies.size(); ++i) {
