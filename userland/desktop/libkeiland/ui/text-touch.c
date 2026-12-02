@@ -113,6 +113,87 @@ kl_text_touch_tap(
 }
 
 /*
+ * A long press at (content_x, content_y) in the view's content and
+ * (window_x, window_y) in the window:
+ * - On text (a word at the point within the line's bounds): selects the
+ *   word with handles (or keeps an existing selection if the point is
+ *   inside it) and shows the editing bar only (no context menu).
+ * - On an empty / non-text area: places the caret there, hides the bar,
+ *   and asks for the context menu.
+ */
+void
+keiui_text_touch_long_press(
+	struct kl_text_touch *touch,
+	double content_x,
+	double content_y,
+	double window_x,
+	double window_y)
+{
+	struct kl_rect caret;
+	struct kl_rect word_start;
+	size_t position;
+	size_t start;
+	size_t end;
+	size_t sel_start;
+	size_t sel_end;
+	int on_text;
+
+	position = touch->view->position_at(touch->data, content_x, content_y);
+	touch->view->caret_rect(touch->data, position, &caret);
+	on_text = 1;
+	if (content_y < (double)caret.y || content_y >= (double)(caret.y + caret.height))
+		on_text = 0;
+	if (content_x < (double)caret.x - (double)caret.height ||
+	    content_x > (double)caret.x + (double)caret.height)
+		on_text = 0;
+
+	start = position;
+	end = position;
+	if (on_text) {
+		touch->view->word_at(touch->data, position, &start, &end);
+		if (end > start) {
+			touch->view->caret_rect(touch->data, start, &word_start);
+			if (word_start.y != caret.y)
+				on_text = 0;
+		}
+	}
+
+	if (on_text && end > start) {
+		touch->selecting = 0;
+		touch->handle = KL_TEXT_HANDLE_NONE;
+		sel_start = touch->anchor;
+		sel_end = touch->caret;
+		if (sel_start > sel_end) {
+			sel_start = touch->caret;
+			sel_end = touch->anchor;
+		}
+		if (sel_start != sel_end && position >= sel_start && position <= sel_end) {
+			touch->handles = 1;
+			touch_set_bar(touch, 1);
+		} else {
+			touch->anchor = start;
+			touch->caret = end;
+			touch->handles = 1;
+			touch->changes |= KL_TEXT_TOUCH_SELECTION;
+			touch_set_bar(touch, 1);
+		}
+		return;
+	}
+
+	/* Empty / non-text area: caret there, no bar, ask for the context menu. */
+	touch->selecting = 0;
+	touch->handle = KL_TEXT_HANDLE_NONE;
+	touch->anchor = position;
+	touch->caret = position;
+	touch->handles = 0;
+	touch->changes |= KL_TEXT_TOUCH_SELECTION;
+	touch->menu_x = window_x;
+	touch->menu_y = window_y;
+	touch->changes |= KL_TEXT_TOUCH_MENU;
+	touch_set_bar(touch, 0);
+}
+
+/*
  * A long press: the view is asked for its context menu at the finger (a
  * place of the window).
  */
@@ -122,11 +203,7 @@ kl_text_touch_long_press(
 	double window_x,
 	double window_y)
 {
-	/* The request and its place; the menu takes the bar's place. */
-	touch->menu_x = window_x;
-	touch->menu_y = window_y;
-	touch->changes |= KL_TEXT_TOUCH_MENU;
-	touch_set_bar(touch, 0);
+	keiui_text_touch_long_press(touch, window_x, window_y, window_x, window_y);
 }
 
 /*

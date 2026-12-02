@@ -75,6 +75,7 @@ static size_t area_line_of(const struct area_layout *layout, size_t offset);
 static int area_x_of(const struct area_layout *layout, const struct kl_style *style, size_t line, size_t offset);
 static size_t area_at_x(const struct area_layout *layout, const struct kl_style *style, size_t line, int x);
 static void area_select_click(struct kl_ui *ui, const struct kl_style *style, uint32_t id, const struct kl_rect *rect, struct kl_text_area *area, unsigned state, const struct area_layout *layout, int top);
+static void area_select_long_press(struct kl_ui *ui, const struct kl_style *style, uint32_t id, const struct kl_rect *rect, struct kl_text_area *area, const struct area_layout *layout, int top, double lx, double ly);
 static void area_select_after(struct kl_ui *ui, uint32_t id, struct kl_text_area *area, const struct keiui_input *input);
 static int area_select_check(struct kl_ui *ui, uint32_t id, struct kl_text_area *area);
 static void area_select_drawn(struct kl_ui *ui, const struct kl_style *style, uint32_t id, const struct kl_rect *rect, const struct kl_text_area *area, const struct area_layout *layout);
@@ -159,9 +160,12 @@ kl_text_area(
 	int holding;
 	int owned;
 
-	/* The record: it takes the keyboard. */
+	double lx;
+	double ly;
+
+	/* The record: it takes the keyboard and touch long-presses. */
 	theme = style->theme;
-	state = keiui_ui_widget(ui, id, 0U, rect, KEIUI_FOCUSABLE);
+	state = keiui_ui_widget(ui, id, 0U, rect, KEIUI_FOCUSABLE | KEIUI_TEXT_WIDGET);
 	focused = 0;
 	if ((state & KL_HIT_FOCUSED) != 0U)
 		focused = 1;
@@ -176,6 +180,10 @@ kl_text_area(
 	if ((state & KL_HIT_CLICKED) != 0U) {
 		area_lay_out(&layout, style, area->text, area->length, width);
 		area_select_click(ui, style, id, rect, area, state, &layout, top);
+	}
+	if (keiui_ui_long_pressed(ui, id, 0U, &lx, &ly)) {
+		area_lay_out(&layout, style, area->text, area->length, width);
+		area_select_long_press(ui, style, id, rect, area, &layout, top, lx, ly);
 	}
 
 	/* The keys while it has the keyboard, and the text an input method sent for it, in the order they came. */
@@ -1094,6 +1102,50 @@ area_select_click(
 	if ((state & KL_HIT_DOUBLE) != 0U) {
 		area->anchor = 0;
 		area->caret = area->length;
+	}
+}
+
+/*
+ * Follows a finger's long press on the text area: on text it selects the
+ * word and shows the editing bar; on an empty area it puts the caret
+ * there and shows the bar with Paste.
+ */
+static void
+area_select_long_press(
+	struct kl_ui *ui,
+	const struct kl_style *style,
+	uint32_t id,
+	const struct kl_rect *rect,
+	struct kl_text_area *area,
+	const struct area_layout *layout,
+	int top,
+	double lx,
+	double ly)
+{
+	struct keiui_select *select;
+	unsigned changes;
+
+	if (!keiui_ui_select_enabled(ui))
+		return;
+	select = keiui_ui_select(ui);
+	if (select->layout == NULL) {
+		select->layout = malloc(sizeof(struct area_layout));
+		if (select->layout == NULL)
+			return;
+	}
+	select->area = *area;
+	select->style = *style;
+	select->rect = *rect;
+	memcpy(select->layout, layout, sizeof(*layout));
+	keiui_ui_select_begin(ui, id, 0U, KEIUI_SELECT_AREA, &area_view, area, &keiui_text_bar_calls);
+	keiui_text_touch_long_press(&select->touch, lx - (double)(rect->x + AREA_SIDE), ly - (double)top, lx, ly);
+	changes = kl_text_touch_take(&select->touch);
+	area->anchor = select->touch.anchor;
+	area->caret = select->touch.caret;
+	area->goal_x = -1;
+	if ((changes & KL_TEXT_TOUCH_MENU) != 0U) {
+		kl_text_touch_select(&select->touch, area->caret, area->caret);
+		(void)kl_text_touch_take(&select->touch);
 	}
 }
 

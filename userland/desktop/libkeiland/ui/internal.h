@@ -76,6 +76,7 @@ struct wl_registry *keiui_app_global(struct wl_display *display, const char *int
  * it asks for no part of the window to be drawn again.
  */
 #define KEIUI_STILL		32U
+#define KEIUI_TEXT_WIDGET	64U
 
 /*
  * KL_VERSION 91: whether a pointer's motion of a window
@@ -470,5 +471,9 @@ int keiui_rect_intersect(const struct kl_rect *first, const struct kl_rect *seco
 
 /* The word around a position of a text (text-select.c, the fingers' word: section 2.4); start = end off a word. */
 void keiui_select_word(const char *text, size_t length, size_t position, size_t *start, size_t *end);
+
+/* Long press on a text view (text-touch.c) and on a text widget (ui.c). */
+void keiui_text_touch_long_press(struct kl_text_touch *touch, double content_x, double content_y, double window_x, double window_y);
+int keiui_ui_long_pressed(const struct kl_ui *ui, uint32_t id, uint32_t index, double *x, double *y);
 
 #endif

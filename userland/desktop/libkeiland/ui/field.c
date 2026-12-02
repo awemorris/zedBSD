@@ -66,6 +66,7 @@ static void field_delete_around(struct kl_field *field, size_t before, size_t af
 static size_t field_room(const struct kl_field *field);
 static size_t field_boundary(const char *text, size_t at);
 static void field_select_click(struct kl_ui *ui, const struct kl_style *style, uint32_t id, const struct kl_rect *rect, struct kl_field *field, unsigned state);
+static void field_select_long_press(struct kl_ui *ui, const struct kl_style *style, uint32_t id, const struct kl_rect *rect, struct kl_field *field, double lx, double ly);
 static void field_select_after(struct kl_ui *ui, uint32_t id, struct kl_field *field, const struct keiui_input *input);
 static int field_select_check(struct kl_ui *ui, uint32_t id, struct kl_field *field);
 static void field_select_drawn(struct kl_ui *ui, const struct kl_style *style, uint32_t id, const struct kl_rect *rect, const struct kl_field *field, const char *shown, size_t length);
@@ -178,9 +179,12 @@ kl_field(
 	int holding;
 	int owned;
 
-	/* The record: it takes the keyboard. */
+	double lx;
+	double ly;
+
+	/* The record: it takes the keyboard and touch long-presses. */
 	theme = style->theme;
-	state = keiui_ui_widget(ui, id, 0U, rect, KEIUI_FOCUSABLE);
+	state = keiui_ui_widget(ui, id, 0U, rect, KEIUI_FOCUSABLE | KEIUI_TEXT_WIDGET);
 	focused = 0;
 	if ((state & KL_HIT_FOCUSED) != 0U)
 		focused = 1;
@@ -193,6 +197,8 @@ kl_field(
 	changes = 0;
 	if ((state & KL_HIT_CLICKED) != 0U)
 		field_select_click(ui, style, id, rect, field, state);
+	if (keiui_ui_long_pressed(ui, id, 0U, &lx, &ly))
+		field_select_long_press(ui, style, id, rect, field, lx, ly);
 
 	/* The keys while it has the keyboard, and the text an input method sent for it, in the order they came. */
 	for (;;) {
@@ -953,6 +959,43 @@ field_select_click(
 	if ((state & KL_HIT_DOUBLE) != 0U) {
 		field->anchor = 0;
 		field->caret = field->length;
+	}
+}
+
+/*
+ * Follows a finger's long press on the field: on text it selects the word
+ * and shows the editing bar; on an empty area it puts the caret there and
+ * shows the bar with Paste.
+ */
+static void
+field_select_long_press(
+	struct kl_ui *ui,
+	const struct kl_style *style,
+	uint32_t id,
+	const struct kl_rect *rect,
+	struct kl_field *field,
+	double lx,
+	double ly)
+{
+	struct keiui_select *select;
+	unsigned changes;
+	double x;
+
+	if (!keiui_ui_select_enabled(ui))
+		return;
+	select = keiui_ui_select(ui);
+	select->field = *field;
+	select->style = *style;
+	select->rect = *rect;
+	keiui_ui_select_begin(ui, id, 0U, KEIUI_SELECT_FIELD, &field_view, field, &keiui_text_bar_calls);
+	x = lx - (double)(rect->x + FIELD_SIDE) + (double)field->scroll;
+	keiui_text_touch_long_press(&select->touch, x, ly - (double)rect->y, lx, ly);
+	changes = kl_text_touch_take(&select->touch);
+	field->anchor = select->touch.anchor;
+	field->caret = select->touch.caret;
+	if ((changes & KL_TEXT_TOUCH_MENU) != 0U) {
+		kl_text_touch_select(&select->touch, field->caret, field->caret);
+		(void)kl_text_touch_take(&select->touch);
 	}
 }
 

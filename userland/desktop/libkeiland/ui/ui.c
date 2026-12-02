@@ -205,6 +205,9 @@ struct kl_ui {
 	struct ui_key clicked;
 	int clicked_double;
 	int clicked_touch;
+	struct ui_key long_pressed;
+	double long_press_x;
+	double long_press_y;
 	struct ui_key last_click;
 	uint64_t last_click_us;
 
@@ -1213,11 +1216,12 @@ kl_ui_end(
 	ui->drawing = swap;
 	ui->drawing_count = 0;
 
-	/* A click, and a drag let go, are seen by one frame. */
+	/* A click, a long press, and a drag let go, are seen by one frame. */
 	ui->clicked.valid = 0;
 	ui->released.valid = 0;
 	ui->clicked_double = 0;
 	ui->clicked_touch = 0;
+	ui->long_pressed.valid = 0;
 
 	/* Whether the frame now shown has a focused widget that takes text, and where its caret is. */
 	ui->text_shown = ui->text_drawing;
@@ -2310,6 +2314,27 @@ keiui_ui_select_enabled(
 }
 
 /*
+ * Reports whether a widget was long-pressed since the last frame, giving
+ * the press's window coordinates when it was.
+ */
+int
+keiui_ui_long_pressed(
+	const struct kl_ui *ui,
+	uint32_t id,
+	uint32_t index,
+	double *x,
+	double *y)
+{
+	if (!ui->long_pressed.valid)
+		return 0;
+	if (!ui_same(&ui->long_pressed, id, index))
+		return 0;
+	*x = ui->long_press_x;
+	*y = ui->long_press_y;
+	return 1;
+}
+
+/*
  * Ties the window's calls the bar asks of it (kl_ui_window_text): whether
  * the clipboard has text to paste, and the on-screen keyboard's inset.
  */
@@ -2967,9 +2992,28 @@ ui_gesture(
 		if (ui->touch_has_region && ui->touch_region.kind == UI_KIND_HANDLE)
 			break;
 
-		/* A text view asks for its context menu; elsewhere the application hears it, with the region. */
+		/* A text view handles long press directly; text widgets handle it on their next draw. */
 		if (ui->touch_has_region && ui->touch_region.kind == UI_KIND_TEXT && !ui->touch_hit.valid) {
-			kl_text_touch_long_press(ui->touch_region.touch, gesture->x, gesture->y);
+			ui_content(ui, gesture->x, gesture->y, &x, &y);
+			keiui_text_touch_long_press(ui->touch_region.touch, x, y, gesture->x, gesture->y);
+			break;
+		}
+		if (ui->touch_hit.valid && (ui->touch_hit.flags & KEIUI_TEXT_WIDGET) != 0U) {
+			ui->pointer_x = gesture->x;
+			ui->pointer_y = gesture->y;
+			owner = ui_focus_owner(&ui->touch_hit, ui, gesture->x, gesture->y);
+			if (owner != NULL) {
+				ui_focus_commit_preedit(ui, 1, owner->id, owner->index);
+				ui->focus.valid = 1;
+				ui->focus_ring = 0;
+				ui->focus.id = owner->id;
+				ui->focus.index = owner->index;
+				ui->focus.flags = owner->flags;
+			}
+			ui->long_pressed = ui->touch_hit;
+			ui->long_pressed.valid = 1;
+			ui->long_press_x = gesture->x;
+			ui->long_press_y = gesture->y;
 			break;
 		}
 
