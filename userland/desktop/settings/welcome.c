@@ -87,6 +87,8 @@
 
 /* The room kept between the bar's dots or message and its buttons. */
 #define WELCOME_BAR_GAP		12
+#define WELCOME_LAYOUT_FIRST	200
+#define WELCOME_LAYOUT_COUNT	6
 
 /* The steps' words for the log and the tests, by step number. */
 static const char *const welcome_words[WELCOME_STEPS] = { "welcome", "network", "look", "languages", "keys", "done", "display" };
@@ -189,9 +191,10 @@ se_welcome_draw(
 		y = se_wallpaper_draw(app, canvas, x, y + WELCOME_CARD_GAP, width);
 		return se_appearance_draw(app, canvas, x, y + WELCOME_CARD_GAP, width);
 	case WELCOME_STEP_LANGUAGES:
-		/* Settings' Languages page: the input method and the display language. */
+		/* Settings' Languages page (input method, display language) + Keyboard layout. */
 		y = welcome_header(app, canvas, x, top, width - skip_width - 16, "Languages and input", "How you type, and the language of the desktop's words.");
-		return se_languages_draw(app, canvas, x, y + WELCOME_CARD_GAP, width);
+		y = se_languages_draw(app, canvas, x, y + WELCOME_CARD_GAP, width);
+		return se_keyboard_layout_draw(app, canvas, x, y + WELCOME_CARD_GAP, width, WELCOME_LAYOUT_FIRST);
 	case WELCOME_STEP_KEYS:
 		y = welcome_header(app, canvas, x, top, width - skip_width - 16, "Keys to know", "{1} is quick to use from the keyboard.");
 		return welcome_keys_card(app, canvas, x, y + WELCOME_CARD_GAP, width);
@@ -304,6 +307,19 @@ se_welcome_press(
 	int index)
 {
 	int step;
+
+	/* Keyboard layout selection in the Languages and input step. */
+	if (app->welcome_step == WELCOME_STEP_LANGUAGES &&
+	    index >= WELCOME_LAYOUT_FIRST &&
+	    index < WELCOME_LAYOUT_FIRST + WELCOME_LAYOUT_COUNT) {
+		int layout = index - WELCOME_LAYOUT_FIRST;
+		if (app->look.writable && app->look.keyboard_layout != layout) {
+			app->look.keyboard_layout = layout;
+			se_look_set_number(app, "keyboard.layout", layout, 1);
+			app->dirty = 1;
+		}
+		return 1;
+	}
 
 	/* Only the Welcome's own. */
 	if (index != SE_WELCOME_BACK && index != SE_WELCOME_NEXT && index != SE_WELCOME_SKIP && index != SE_WELCOME_INSTALL)

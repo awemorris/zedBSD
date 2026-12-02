@@ -207,40 +207,54 @@ se_keyboard_draw(
 		se_toggle_draw(app, canvas, x + width - INPUT_PAD - 44, y + 16, app->look.swap_alt_super, enabled, INPUT_SWAP_ALT_SUPER);
 	}
 
-	/* Keyboard layout selection (US, US-Intl, French, Spanish, German). */
-	{
-		static const char *const layout_names[INPUT_LAYOUT_COUNT] = {
-			"English (US)",
-			"English (US, International)",
-			"French (AZERTY)",
-			"Spanish",
-			"German",
-			"Japanese (JIS)",
-		};
-		struct kl_text_line line;
-		int enabled;
-		int i;
-
-		card = card + height + INPUT_GAP;
-		height = se_card_height(0, 1) + INPUT_LAYOUT_COUNT * 48;
-		y = se_card_begin(app, canvas, x, card, width, height, kl_tr("Keyboard Layout"), NULL);
-		kl_text_metrics(app->text, INPUT_TEXT_TITLE, &line);
-		enabled = app->look.writable != 0;
-
-		for (i = 0; i < INPUT_LAYOUT_COUNT; i++) {
-			if (i > 0)
-				kl_canvas_line(canvas, (float)(x + INPUT_PAD), (float)y - 0.5f, (float)(x + width - INPUT_PAD), (float)y - 0.5f, 1.0f, SE_COLOR_SEPARATOR);
-			(void)kl_text_draw_fit(app->text, canvas, x + INPUT_PAD + 2, y + 10 + line.ascent, layout_names[i], INPUT_TEXT_TITLE, 1, width - 120, SE_COLOR_TEXT);
-			se_toggle_draw(app, canvas, x + width - INPUT_PAD - 44, y + 10, app->look.keyboard_layout == i, enabled, INPUT_LAYOUT_FIRST + i);
-			y += 48;
-		}
-	}
+	/* Keyboard layout selection (US, US-Intl, French, Spanish, German, JIS). */
+	card = card + height + INPUT_GAP;
+	y = se_keyboard_layout_draw(app, canvas, x, card, width, INPUT_LAYOUT_FIRST);
 
 	/* When it applies, and what comes later. */
-	y = input_note(app, canvas, x, card + height + INPUT_GAP, width, kl_tr("Applications started from now on repeat keys this way."));
+	y = input_note(app, canvas, x, y + INPUT_GAP, width, kl_tr("Applications started from now on repeat keys this way."));
 
 	/* The edge below the cards. */
 	return y;
+}
+
+int
+se_keyboard_layout_draw(
+	struct se_app *app,
+	struct kl_canvas *canvas,
+	int x,
+	int top,
+	int width,
+	int base_index)
+{
+	static const char *const layout_names[INPUT_LAYOUT_COUNT] = {
+		"English (US)",
+		"English (US, International)",
+		"French (AZERTY)",
+		"Spanish",
+		"German",
+		"Japanese (JIS)",
+	};
+	struct kl_text_line line;
+	int enabled;
+	int height;
+	int y;
+	int i;
+
+	height = se_card_height(0, 1) + INPUT_LAYOUT_COUNT * 48;
+	y = se_card_begin(app, canvas, x, top, width, height, kl_tr("Keyboard Layout"), NULL);
+	kl_text_metrics(app->text, INPUT_TEXT_TITLE, &line);
+	enabled = app->look.writable != 0;
+
+	for (i = 0; i < INPUT_LAYOUT_COUNT; i++) {
+		if (i > 0)
+			kl_canvas_line(canvas, (float)(x + INPUT_PAD), (float)y - 0.5f, (float)(x + width - INPUT_PAD), (float)y - 0.5f, 1.0f, SE_COLOR_SEPARATOR);
+		(void)kl_text_draw_fit(app->text, canvas, x + INPUT_PAD + 2, y + 10 + line.ascent, layout_names[i], INPUT_TEXT_TITLE, 1, width - 120, SE_COLOR_TEXT);
+		se_toggle_draw(app, canvas, x + width - INPUT_PAD - 44, y + 10, app->look.keyboard_layout == i, enabled, base_index + i);
+		y += 48;
+	}
+
+	return top + height;
 }
 
 /*

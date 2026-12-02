@@ -1717,6 +1717,7 @@ void se_look_drag(struct se_app *app, int index, int x, unsigned phase);
 int se_mouse_draw(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width);
 int se_touchpad_draw(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width);
 int se_keyboard_draw(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width);
+int se_keyboard_layout_draw(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width, int base_index);
 int se_sound_draw(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width);
 void se_input_press(struct se_app *app, int index);
 void se_input_drag(struct se_app *app, int index, int x, unsigned phase);
