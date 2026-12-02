@@ -297,8 +297,7 @@
    "upstream": "linux-firmware",
    "version": "",
    "notices": [
-    "/usr/share/licenses/i915-firmware/LICENSE.i915",
-    "/usr/share/licenses/i915-firmware/WHENCE"
+    "/usr/share/licenses/i915-firmware/LICENSE.i915"
    ],
    "paths": [],
    "note": ""
@@ -311,8 +310,7 @@
    "upstream": "linux-firmware",
    "version": "",
    "notices": [
-    "/usr/share/licenses/intelax211-firmware/LICENCE.iwlwifi_firmware",
-    "/usr/share/licenses/intelax211-firmware/WHENCE"
+    "/usr/share/licenses/intelax211-firmware/LICENCE.iwlwifi_firmware"
    ],
    "paths": [],
    "note": ""
@@ -356,8 +354,7 @@
    "upstream": "linux-firmware",
    "version": "",
    "notices": [
-    "/usr/share/licenses/intelbt-firmware/LICENCE.ibt_firmware",
-    "/usr/share/licenses/intelbt-firmware/WHENCE"
+    "/usr/share/licenses/intelbt-firmware/LICENCE.ibt_firmware"
    ],
    "paths": [],
    "note": "Unmodified binaries only; the licence forbids reverse engineering."
@@ -383,8 +380,7 @@
    "upstream": "linux-firmware",
    "version": "",
    "notices": [
-    "/usr/share/licenses/amd-navi-firmware/LICENSE.amdgpu",
-    "/usr/share/licenses/amd-navi-firmware/WHENCE"
+    "/usr/share/licenses/amd-navi-firmware/LICENSE.amdgpu"
    ],
    "paths": [],
    "note": "Binary form only, unmodified, with the licence's notice and disclaimers; the licence forbids reverse engineering, decompilation and disassembly."
@@ -397,8 +393,7 @@
    "upstream": "linux-firmware",
    "version": "",
    "notices": [
-    "/usr/share/licenses/mali-csf-firmware/LICENCE.mali_csffw",
-    "/usr/share/licenses/mali-csf-firmware/WHENCE"
+    "/usr/share/licenses/mali-csf-firmware/LICENCE.mali_csffw"
    ],
    "paths": [],
    "note": "The whole software with its notices and the licence; use solely with Mali-based products; the licence forbids reverse engineering except as the law permits and is subject to export control laws."
@@ -441,8 +436,7 @@
    "upstream": "imagination/linux-firmware (powervr branch)",
    "version": "1.1.OS@6976702",
    "notices": [
-    "/usr/share/licenses/powervr-firmware/LICENSE.powervr",
-    "/usr/share/licenses/powervr-firmware/WHENCE"
+    "/usr/share/licenses/powervr-firmware/LICENSE.powervr"
    ],
    "paths": [],
    "note": "Binary form only, unmodified, with the licence's notice and disclaimer; the licence forbids reverse engineering, decompilation and disassembly, and limits use to products licensed by Imagination."
@@ -455,8 +449,7 @@
    "upstream": "linux-firmware",
    "version": "",
    "notices": [
-    "/usr/share/licenses/nvidia-gsp-firmware/LICENCE.nvidia",
-    "/usr/share/licenses/nvidia-gsp-firmware/WHENCE"
+    "/usr/share/licenses/nvidia-gsp-firmware/LICENCE.nvidia"
    ],
    "paths": [],
    "note": "Redistributed under the licence's open source exception (section 2.1.2): unmodified, for use on an operating system under an OSI-approved licence, with a copy of the licence; the licence forbids reverse engineering and translation and limits use to NVIDIA processors."
