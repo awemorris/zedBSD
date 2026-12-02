@@ -124,21 +124,39 @@ se_languages_draw(
 
 	/* The display language's card: one row a language, named in its own language, a switch at each. */
 	top += height + LANGUAGES_GAP;
-	height = se_card_height(0, 1) + LANGUAGES_COUNT * LANGUAGES_SHORT_ROW + 4;
-	y = se_card_begin(app, canvas, x, top, width, height, kl_tr("Display language"), kl_tr("The language of the desktop's words. The change applies at once."));
-	for (i = 0; i < LANGUAGES_COUNT; i++) {
-		/* The name, and its switch (on for the language shown). */
-		(void)kl_text_draw_fit(app->text, canvas, x + LANGUAGES_PAD + 2, y + 10 + line.ascent, languages_names[i], LANGUAGES_TEXT_TITLE, 1, width / 2, SE_COLOR_TEXT);
-		se_toggle_draw(app, canvas, x + width - LANGUAGES_PAD - 44, y + 10, app->look.ui_language == (int)i, app->look.writable, LANGUAGES_SHOW_EN + (int)i);
-		y += LANGUAGES_SHORT_ROW;
-	}
+	top = se_languages_display_draw(app, canvas, x, top, width, LANGUAGES_SHOW_EN);
 
 	/* The login screen's card, for an administrator. */
-	top += height;
 	top = languages_draw_system(app, canvas, x, top, width);
 
 	/* The edge below the cards. */
 	return top;
+}
+
+int
+se_languages_display_draw(
+	struct se_app *app,
+	struct kl_canvas *canvas,
+	int x,
+	int top,
+	int width,
+	int base_index)
+{
+	struct kl_text_line line;
+	int height;
+	int y;
+	int i;
+
+	height = se_card_height(0, 1) + LANGUAGES_COUNT * LANGUAGES_SHORT_ROW + 4;
+	y = se_card_begin(app, canvas, x, top, width, height, kl_tr("Display language"), kl_tr("The language of the desktop's words. The change applies at once."));
+	kl_text_metrics(app->text, LANGUAGES_TEXT_TITLE, &line);
+	for (i = 0; i < LANGUAGES_COUNT; i++) {
+		(void)kl_text_draw_fit(app->text, canvas, x + LANGUAGES_PAD + 2, y + 10 + line.ascent, languages_names[i], LANGUAGES_TEXT_TITLE, 1, width / 2, SE_COLOR_TEXT);
+		se_toggle_draw(app, canvas, x + width - LANGUAGES_PAD - 44, y + 10, app->look.ui_language == i, app->look.writable, base_index + i);
+		y += LANGUAGES_SHORT_ROW;
+	}
+
+	return top + height;
 }
 
 /*

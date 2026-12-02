@@ -3877,6 +3877,8 @@ draw_window_blurred(
 	shape.color[1] = 1.0f;
 	shape.color[2] = 1.0f;
 	shape.color[3] = 0.38f;
+	if (server->panels_opaque != 0U)
+		shape.color[3] = 1.0f;
 	shape.edge = 0.85f;
 	glass_shape_draw(server, command, &shape);
 }
@@ -4359,6 +4361,8 @@ draw_title_bar(
 	shape.color[3] = 0.54f;
 	if (focused)
 		shape.color[3] = 0.64f;
+	if (server->panels_opaque != 0U)
+		shape.color[3] = 1.0f;
 	shape.edge = 0.85f;
 	shape.opacity = fade;
 	glass_shape_draw(server, command, &shape);

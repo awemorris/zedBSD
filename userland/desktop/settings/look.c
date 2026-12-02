@@ -129,7 +129,7 @@ se_look_open(
 	look->touchpad_acceleration = LOOK_PAD_ACCEL;
 	look->touchpad_natural = 1;
 	look->repeat_rate = LOOK_RATE_DEFAULT;
-	look->ime_method = 1;
+	look->ime_method = 0;
 	look->repeat_delay = LOOK_DELAY_DEFAULT;
 	look->sleep_ac = LOOK_SLEEP_AC;
 	look->sleep_battery = LOOK_SLEEP_BATTERY;
@@ -482,7 +482,7 @@ look_read(
 	look->keyboard_layout = kl_settings_get_int(look->settings, "keyboard.layout", 0);
 
 	/* The input method chosen on the Languages page (WS154; Japanese unless chosen otherwise). */
-	look->ime_method = kl_settings_get_int(look->settings, "ime.method", 1);
+	look->ime_method = kl_settings_get_int(look->settings, "ime.method", 0);
 
 	/* The display language chosen there (ws158-p004; English unless chosen otherwise). */
 	look->ui_language = kl_settings_get_int(look->settings, "ui.language", 0);

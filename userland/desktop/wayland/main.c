@@ -138,7 +138,7 @@ main(
 	server.touchpad_natural = 1;
 	server.repeat_rate = 25;
 	server.repeat_delay_ms = 400;
-	server.ime_method = 1;
+	server.ime_method = 0;
 	server.size_width = 320;
 	server.size_height = 240;
 	server.scale_wanted = KWL_SCALE_ONE;

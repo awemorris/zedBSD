@@ -89,13 +89,15 @@
 #define WELCOME_BAR_GAP		12
 #define WELCOME_LAYOUT_FIRST	200
 #define WELCOME_LAYOUT_COUNT	6
+#define WELCOME_LANG_FIRST	210
+#define WELCOME_LANG_COUNT	6
 
 /* The steps' words for the log and the tests, by step number. */
 static const char *const welcome_words[WELCOME_STEPS] = { "welcome", "network", "look", "languages", "keys", "done", "display" };
 
-/* The order the steps are shown in (Display right after Welcome); a step that does not apply now is passed over. */
+/* The order the steps are shown in (Language on first page, then Languages/Input, Display, Network, Look, Keys, Done). */
 static const int welcome_order[WELCOME_STEPS] = {
-	WELCOME_STEP_WELCOME, WELCOME_STEP_DISPLAY, WELCOME_STEP_NETWORK, WELCOME_STEP_LOOK, WELCOME_STEP_LANGUAGES, WELCOME_STEP_KEYS, WELCOME_STEP_DONE
+	WELCOME_STEP_WELCOME, WELCOME_STEP_LANGUAGES, WELCOME_STEP_DISPLAY, WELCOME_STEP_NETWORK, WELCOME_STEP_LOOK, WELCOME_STEP_KEYS, WELCOME_STEP_DONE
 };
 
 /* The Keys step: the desktop's main keys and what they do. */
@@ -307,6 +309,19 @@ se_welcome_press(
 	int index)
 {
 	int step;
+
+	/* Display language selector on the very first page. */
+	if (app->welcome_step == WELCOME_STEP_WELCOME &&
+	    index >= WELCOME_LANG_FIRST &&
+	    index < WELCOME_LANG_FIRST + WELCOME_LANG_COUNT) {
+		int language = index - WELCOME_LANG_FIRST;
+		if (app->look.writable && app->look.ui_language != language) {
+			app->look.ui_language = language;
+			se_look_set_number(app, "ui.language", language, 0);
+			app->dirty = 1;
+		}
+		return 1;
+	}
 
 	/* Keyboard layout selection in the Languages and input step. */
 	if (app->welcome_step == WELCOME_STEP_LANGUAGES &&
@@ -560,6 +575,9 @@ welcome_intro(
 	/* "Install to this PC", when the system runs from its install image. */
 	if (app->install_offered != 0)
 		bottom = welcome_install(app, canvas, x, bottom + WELCOME_CARD_GAP, width);
+
+	/* Display language card on the first Welcome page. */
+	bottom = se_languages_display_draw(app, canvas, x, bottom + WELCOME_CARD_GAP, width, WELCOME_LANG_FIRST);
 
 	/* The edge below. */
 	return bottom;

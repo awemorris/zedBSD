@@ -1619,6 +1619,7 @@ void se_storage_analyze(struct se_app *app, const char *root);
 int se_sharing_draw(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width);
 void se_sharing_press(struct se_app *app, int index);
 int se_languages_draw(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width);
+int se_languages_display_draw(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width, int base_index);
 void se_languages_press(struct se_app *app, int index);
 int se_languages_result(struct se_app *app, uint32_t request, int error);
 void se_languages_process_event(struct se_app *app, struct kl_process *process, unsigned ready);

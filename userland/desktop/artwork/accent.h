@@ -64,9 +64,9 @@ ka_accent_values(
 		{ { 0x8553f5U, KA_INK_WHITE, 0x6526f2U, 40U }, { 0x9367f7U, KA_INK_BLACK, 0xc0a6faU, 70U } },
 		{ { 0xdb2676U, KA_INK_WHITE, 0xa91c5aU, 40U }, { 0xe1488cU, KA_INK_BLACK, 0xee95bcU, 70U } },
 		{ { 0xdc2f3cU, KA_INK_WHITE, 0xaf1d28U, 40U }, { 0xe1505aU, KA_INK_BLACK, 0xee999fU, 70U } },
-		{ { 0xd4690bU, KA_INK_BLACK, 0x934908U, 40U }, { 0xe8730cU, KA_INK_BLACK, 0xf7a65eU, 70U } },
-		{ { 0xa48207U, KA_INK_BLACK, 0x735b05U, 40U }, { 0xf5c518U, KA_INK_BLACK, 0xf6cc32U, 70U } },
-		{ { 0x1e9a53U, KA_INK_BLACK, 0x156b3aU, 40U }, { 0x1f9d55U, KA_INK_BLACK, 0x29cf70U, 70U } },
+		{ { 0xd4690bU, KA_INK_WHITE, 0x934908U, 40U }, { 0xe8730cU, KA_INK_WHITE, 0xf7a65eU, 70U } },
+		{ { 0xa48207U, KA_INK_WHITE, 0x735b05U, 40U }, { 0xf5c518U, KA_INK_WHITE, 0xf6cc32U, 70U } },
+		{ { 0x1e9a53U, KA_INK_WHITE, 0x156b3aU, 40U }, { 0x1f9d55U, KA_INK_WHITE, 0x29cf70U, 70U } },
 		{ { 0x5b6472U, KA_INK_WHITE, 0x4d5460U, 60U }, { 0x798494U, KA_INK_BLACK, 0xb9bfc7U, 90U } }
 	};
 	const uint32_t *row;
