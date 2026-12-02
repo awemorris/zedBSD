@@ -27,12 +27,12 @@ CA_CERTIFICATES_DIR      := $(patsubst %/,%,$(dir $(CA_CERTIFICATES_MAKEFILE)))
 include $(CA_CERTIFICATES_DIR)/../../base/package.mk
 include $(CA_CERTIFICATES_DIR)/../external.mk
 
-# "Certificate data from Mozilla as of: Thu Aug 13 03:12:01 2026 GMT", 121 roots.
-EXT_ca-certificates_VERSION := 2026-08-13
-EXT_ca-certificates_ARCHIVE := cacert-2026-08-13.pem
-EXT_ca-certificates_URL := https://curl.se/ca/cacert-2026-08-13.pem
-EXT_ca-certificates_SIZE := 188900
-EXT_ca-certificates_SHA256 := f66dff1bdf8f96060b8177976f8b7d9254bc89bc4db933d769f7384d28480bc9
+# "Certificate data from Mozilla as of: Thu Nov  5 04:12:01 2026 GMT", 118 roots.
+EXT_ca-certificates_VERSION := 2026-11-05
+EXT_ca-certificates_ARCHIVE := cacert-2026-11-05.pem
+EXT_ca-certificates_URL := https://curl.se/ca/cacert-2026-11-05.pem
+EXT_ca-certificates_SIZE := 200116
+EXT_ca-certificates_SHA256 := 427c064216761a1e72a8b30f0d954d08cb6e4435a82091fb865afd20c8497285
 
 $(eval $(call EXTERNAL_FILE,ca-certificates))
 
