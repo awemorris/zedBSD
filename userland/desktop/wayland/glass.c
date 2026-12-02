@@ -464,6 +464,7 @@ struct kwl_glass {
 	unsigned fallback_tried;
 	unsigned fallback2_tried;
 	unsigned emoji_tried;
+	int ja_face;
 	int emoji_face;
 	/*
 	 * The fallback and the emoji fonts being read by the glyph worker
@@ -2043,14 +2044,9 @@ atlas_create(
 	 */
 	glass->fallback_path = server->fallback_font_path;
 	glass->fallback_tried = 0;
-	glass->fallback2_path = NULL;
-	glass->fallback2_tried = 1U;
-	if (strcmp(kl_tr_language(), "ja") == 0 &&
-	    access(KEILAND_DATADIR "/fonts/keiland-fallback-ja.ttf", R_OK) == 0) {
-		glass->fallback_path = KEILAND_DATADIR "/fonts/keiland-fallback-ja.ttf";
-		glass->fallback2_path = server->fallback_font_path;
-		glass->fallback2_tried = 0U;
-	}
+	glass->ja_face = -1;
+	glass->fallback2_path = KEILAND_DATADIR "/fonts/keiland-fallback-ja.ttf";
+	glass->fallback2_tried = (access(glass->fallback2_path, R_OK) == 0) ? 0U : 1U;
 
 	/* The atlas image at 100 %, transparent where nothing is drawn. */
 	started = kwl_milliseconds();
@@ -4845,6 +4841,8 @@ glass_take_font(
 	}
 
 	/* The fallback font's line, as when it was opened on the first character it had. */
+	if (job->kind == GLASS_JOB_FALLBACK2 && error == 0)
+		glass->ja_face = (int)glass->face_count - 1;
 	if (error != 0) {
 		printf("KWL GLASS no fallback font: path=%s errno=%d\n", path, error);
 	} else {
@@ -4889,8 +4887,8 @@ glass_worker_start(
 		}
 	}
 
-	/* The secondary fallback font (Droid Sans when ui.language == "ja"). */
-	if (glass->fallback2_tried == 0U && glass->fallback2_path != NULL) {
+	/* The Japanese fallback font (VL Gothic) when ui.language == "ja". */
+	if (strcmp(kl_tr_language(), "ja") == 0 && glass->fallback2_tried == 0U && glass->fallback2_path != NULL) {
 		error = glass_ask_font(glass, glass->fallback2_path, GLASS_JOB_FALLBACK2);
 		if (error == 0) {
 			glass->fallback2_tried = 1U;
@@ -5009,14 +5007,37 @@ glass_cache_glyph(
 	 * no outlines (T1-175: every emoji after the first came out empty).
 	 */
 	face = glass->faces[0];
-	id = 0;
-	for (which = 0; which < glass->face_count; which++) {
-		if (glass->emoji_tried != 0U && (int)which == glass->emoji_face)
-			continue;
-		id = truetype_glyph_index(glass->faces[which], codepoint);
-		if (id != 0U) {
-			face = glass->faces[which];
-			break;
+	id = truetype_glyph_index(glass->faces[0], codepoint);
+	which = 0U;
+	if (id == 0U && strcmp(kl_tr_language(), "ja") == 0) {
+		if (glass->ja_face < 0 && glass->fallback2_tried == 0U &&
+		    glass->fallback2_loading == 0U && glass->fallback2_path != NULL) {
+			glass->fallback2_tried = 1U;
+			error = glass_open_face(glass, glass->fallback2_path);
+			if (error == 0) {
+				glass->ja_face = (int)glass->face_count - 1;
+				printf("KWL GLASS fallback font: path=%s faces=%u\n", glass->fallback2_path, glass->face_count);
+			}
+		}
+		if (glass->ja_face >= 0) {
+			id = truetype_glyph_index(glass->faces[glass->ja_face], codepoint);
+			if (id != 0U) {
+				which = (unsigned)glass->ja_face;
+				face = glass->faces[which];
+			}
+		}
+	}
+	if (id == 0U) {
+		for (which = 1U; which < glass->face_count; which++) {
+			if (glass->emoji_tried != 0U && (int)which == glass->emoji_face)
+				continue;
+			if ((int)which == glass->ja_face)
+				continue;
+			id = truetype_glyph_index(glass->faces[which], codepoint);
+			if (id != 0U) {
+				face = glass->faces[which];
+				break;
+			}
 		}
 	}
 
@@ -5040,21 +5061,6 @@ glass_cache_glyph(
 			printf("KWL GLASS no fallback font: path=%s errno=%d\n", glass->fallback_path, error);
 		} else {
 			printf("KWL GLASS fallback font: path=%s faces=%u\n", glass->fallback_path, glass->face_count);
-			which = glass->face_count - 1U;
-			id = truetype_glyph_index(glass->faces[which], codepoint);
-			if (id != 0U)
-				face = glass->faces[which];
-		}
-	}
-
-	/* Still missing: the secondary fallback font (Droid Sans when ui.language == "ja"). */
-	if (id == 0U && glass->fallback2_tried == 0U && glass->fallback2_path != NULL) {
-		glass->fallback2_tried = 1U;
-		error = glass_open_face(glass, glass->fallback2_path);
-		if (error != 0) {
-			printf("KWL GLASS no fallback font: path=%s errno=%d\n", glass->fallback2_path, error);
-		} else {
-			printf("KWL GLASS fallback font: path=%s faces=%u\n", glass->fallback2_path, glass->face_count);
 			which = glass->face_count - 1U;
 			id = truetype_glyph_index(glass->faces[which], codepoint);
 			if (id != 0U)

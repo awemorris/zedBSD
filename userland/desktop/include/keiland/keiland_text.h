@@ -68,6 +68,7 @@ struct kl_text_face {
 struct kl_text {
 	struct kl_text_face faces[KL_TEXT_FACES];
 	int face_count;
+	int ja_tried;
 	int emoji_tried;
 	struct kl_glyph *cache;
 	unsigned cache_size;

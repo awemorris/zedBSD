@@ -138,20 +138,22 @@ kl_text_open(
 		mono = text_mono_path;
 	(void)truetype_open_companions(text->faces[0].face, bold, mono);
 
-	/* One face so far. */
+	/* One face so far (faces[0] = primary). */
 	text->face_count = 1;
 
-	/* The fallback chain: when ui.language == "ja", prefer VL Gothic then Droid Sans fallback. */
+	/*
+	 * Reserve faces[1] for the Japanese fallback (VL Gothic), faces[2]
+	 * for the general fallback (Droid Sans), and faces[3] for Emoji.
+	 * kl_text_open() may run before kl_tr_follow(), so VL Gothic is
+	 * opened here if already "ja" or lazily in text_ensure_ja().
+	 */
 	if (fallback != NULL) {
+		error = text_face_open(&text->faces[2], fallback);
+		if (error == 0)
+			text->face_count = 3;
 		if (strcmp(kl_tr_language(), "ja") == 0) {
-			error = text_face_open(&text->faces[text->face_count], KEILAND_DATADIR "/fonts/keiland-fallback-ja.ttf");
-			if (error == 0)
-				text->face_count++;
-		}
-		if (text->face_count < KL_TEXT_FACES - 1) {
-			error = text_face_open(&text->faces[text->face_count], fallback);
-			if (error == 0)
-				text->face_count++;
+			text->ja_tried = 1;
+			(void)text_face_open(&text->faces[1], KEILAND_DATADIR "/fonts/keiland-fallback-ja.ttf");
 		}
 	}
 
@@ -447,6 +449,19 @@ kl_text_fit(
  * it (the main one, its companion or the emoji one), three dots when none
  * does (the main font's missing-glyph box is never drawn for it).
  */
+/* Lazily opens VL Gothic into faces[1] if ui.language became "ja" after kl_text_open(). */
+static void
+text_ensure_ja(
+	struct kl_text *text)
+{
+	if (text->ja_tried || text->faces[2].face == NULL)
+		return;
+	if (strcmp(kl_tr_language(), "ja") != 0)
+		return;
+	text->ja_tried = 1;
+	(void)text_face_open(&text->faces[1], KEILAND_DATADIR "/fonts/keiland-fallback-ja.ttf");
+}
+
 static const char *
 text_ellipsis(
 	struct kl_text *text)
@@ -454,10 +469,14 @@ text_ellipsis(
 	unsigned glyph_index;
 	int index;
 
+	text_ensure_ja(text);
+
 	/* The main face and its fallbacks. */
 	glyph_index = 0U;
-	for (index = 0; index < text->face_count && glyph_index == 0U; index++)
-		glyph_index = truetype_glyph_index(text->faces[index].face, 0x2026U);
+	for (index = 0; index < KL_TEXT_FACES - 1 && glyph_index == 0U; index++) {
+		if (text->faces[index].face != NULL)
+			glyph_index = truetype_glyph_index(text->faces[index].face, 0x2026U);
+	}
 
 	/* The emoji font, when it is open (it is not opened for this). */
 	if (glyph_index == 0U && text->faces[KL_TEXT_FACES - 1].face != NULL)
@@ -702,12 +721,15 @@ text_glyph(
 		return NULL;
 
 	/* The first face with a glyph for the character, or the main face's missing glyph. */
+	text_ensure_ja(text);
 	face_index = 0;
 	glyph_index = 0U;
 	{
 		int index;
 
-		for (index = 0; index < text->face_count; index++) {
+		for (index = 0; index < KL_TEXT_FACES - 1; index++) {
+			if (text->faces[index].face == NULL)
+				continue;
 			glyph_index = truetype_glyph_index(text->faces[index].face, codepoint);
 			if (glyph_index != 0U) {
 				face_index = index;
