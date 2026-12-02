@@ -2396,7 +2396,7 @@ network_draw_check(
 	}
 }
 
-/* Draws the Disconnect button at the right of the row of the network it is on: an outline, filled blue under the pointer. */
+/* Draws the Disconnect button at the right of the row of the network it is on: subtle pill, accent-filled under the pointer. */
 static void
 network_draw_disconnect(
 	struct kwl_server *server,
@@ -2405,9 +2405,8 @@ network_draw_disconnect(
 	int32_t top,
 	int on_button)
 {
-	static const float dark[4] = { 0.12f, 0.16f, 0.24f, 1.0f };
-	static const float edge[4] = { 0.12f, 0.16f, 0.24f, 0.28f };
-	static const float face[4] = { 1.0f, 1.0f, 1.0f, 0.92f };
+	static const float dark[4] = { 0.12f, 0.16f, 0.24f, 0.72f };
+	static const float rest_face[4] = { 0.12f, 0.16f, 0.24f, 0.08f };
 	float blue[4];
 	float on_blue[4];
 	const float *ink;
@@ -2415,24 +2414,25 @@ network_draw_disconnect(
 	int32_t x;
 	int32_t y;
 	int32_t height;
+	float radius;
 
 	/* The button's rectangle. */
 	x = network_view.menu_x + NETWORK_MENU_WIDTH - 10 - NETWORK_DISCONNECT_WIDTH;
 	y = top + NETWORK_DISCONNECT_INSET;
 	height = row->height - 2 * NETWORK_DISCONNECT_INSET;
+	radius = (float)height / 2.0f;
 
-	/* Its face: the accent the user chose under the pointer (as it is), else white within a thin edge. */
+	/* Its face: the accent the user chose under the pointer (as it is), else a subtle translucent pill. */
 	ink = dark;
 	kept = server->keep_colours;
 	if (on_button) {
 		kwl_accent_colour(server, server->dark, KWL_ACCENT_FILL, 1.0f, blue);
 		kwl_accent_colour(server, server->dark, KWL_ACCENT_INK, 1.0f, on_blue);
 		kept = kwl_accent_as_is(server);
-		glass_draw_solid(server, command, (float)x, (float)y, (float)NETWORK_DISCONNECT_WIDTH, (float)height, 6.0f, blue);
+		glass_draw_solid(server, command, (float)x, (float)y, (float)NETWORK_DISCONNECT_WIDTH, (float)height, radius, blue);
 		ink = on_blue;
 	} else {
-		glass_draw_solid(server, command, (float)x, (float)y, (float)NETWORK_DISCONNECT_WIDTH, (float)height, 6.0f, edge);
-		glass_draw_solid(server, command, (float)(x + 1), (float)(y + 1), (float)(NETWORK_DISCONNECT_WIDTH - 2), (float)(height - 2), 5.0f, face);
+		glass_draw_solid(server, command, (float)x, (float)y, (float)NETWORK_DISCONNECT_WIDTH, (float)height, radius, rest_face);
 	}
 
 	/* Its icon, the cross of leaving, in the middle (the tests name the button Disconnect). */

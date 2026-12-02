@@ -3040,6 +3040,10 @@ keyboard_key_event(
 		}
 	}
 
+	/* Compositor's own popups (e.g. Wi-Fi password field) take OSK keys when open. */
+	if (server->glass && kwl_network_key(server, code, state))
+		return;
+
 	/* The focused application hears it. */
 	kwl_seat_key_deliver(server, time, code, state);
 }
