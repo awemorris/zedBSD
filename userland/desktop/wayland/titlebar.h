@@ -43,6 +43,7 @@
 
 /* A page's reload (since version 6): a square with the reload icon, beside the navigation. */
 #define KWL_CONTROL_RELOAD		17U
+#define KWL_CONTROL_MENU		18U
 
 /* The controls' priorities: the order they give way in when the room runs short. */
 #define KWL_PRIORITY_PRIMARY		0U

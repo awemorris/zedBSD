@@ -268,16 +268,17 @@ kl_titlebar_add_control(
 		return EINVAL;
 	if (role == 0U || priority > TITLEBAR_PRIORITY_LAST)
 		return EINVAL;
-	if (role > TITLEBAR_ROLE_LAST && role != KL_CONTROL_RELOAD)
+	if (role > TITLEBAR_ROLE_LAST && role != KL_CONTROL_RELOAD && role != KL_CONTROL_MENU)
 		return EINVAL;
 
 	/*
-	 * A compositor older than the reload role (version 6) is sent a generic
+	 * A compositor older than the reload/menu role is sent a generic
 	 * control instead, which it shows with its label.
 	 */
 	shown = role;
 	version = wl_proxy_get_version((struct wl_proxy *)titlebar->proxy);
-	if (role == KL_CONTROL_RELOAD && version < TITLEBAR_VERSION_RELOAD)
+	if ((role == KL_CONTROL_RELOAD && version < TITLEBAR_VERSION_RELOAD) ||
+	    (role == KL_CONTROL_MENU && version < TITLEBAR_VERSION_PROGRESS))
 		shown = KL_CONTROL_GENERIC;
 
 	/* A new ID. */

@@ -78,6 +78,12 @@ struct kl_titlebar;
  */
 #define KL_CONTROL_RELOAD		17U
 
+/*
+ * A window's overflow/app menu (KL_VERSION 116): a round button with the
+ * three-dot ("...") icon on the right side of the titlebar.
+ */
+#define KL_CONTROL_MENU		18U
+
 /* The controls' priorities: the order they give way in when the room runs short. */
 #define KL_PRIORITY_PRIMARY	0U
 #define KL_PRIORITY_NORMAL	1U

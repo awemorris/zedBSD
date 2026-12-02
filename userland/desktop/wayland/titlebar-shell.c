@@ -3017,6 +3017,8 @@ shell_icon(
 		return GLASS_ICON_PLUS;
 	case KWL_CONTROL_RELOAD:
 		return GLASS_ICON_RELOAD;
+	case KWL_CONTROL_MENU:
+		return GLASS_ICON_OVERFLOW;
 	default:
 		break;
 	}

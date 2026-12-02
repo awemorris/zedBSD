@@ -32,6 +32,7 @@
  */
 #define TITLEBAR_ROLE_LAST		16U
 #define TITLEBAR_ROLE_LAST_RELOAD	KWL_CONTROL_RELOAD
+#define TITLEBAR_ROLE_LAST_MENU		KWL_CONTROL_MENU
 #define TITLEBAR_PRIORITY_LAST		2U
 #define TITLEBAR_MODE_LAST		3U
 #define TITLEBAR_FLAGS_ALL		7U
@@ -1008,6 +1009,8 @@ titlebar_add_control(
 	last = TITLEBAR_ROLE_LAST;
 	if (titlebar->version >= TITLEBAR_RELOAD_VERSION)
 		last = TITLEBAR_ROLE_LAST_RELOAD;
+	if (titlebar->version >= TITLEBAR_PROGRESS_VERSION)
+		last = TITLEBAR_ROLE_LAST_MENU;
 	if (role == 0U || role > last || priority > TITLEBAR_PRIORITY_LAST) {
 		error = titlebar_fail(titlebar, ERROR_INVALID_VALUE, "an unknown role or priority");
 		return error;
