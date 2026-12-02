@@ -120,8 +120,8 @@
 /* The whole token that makes the GPU device a renderer. */
 #define STAGE_VK_OFF_TOKEN		"nvrtx.vk=0"
 
-/* The whole token that asks for the video decoder's channel. */
-#define STAGE_VIDEO_TOKEN		"nvrtx.video=1"
+/* The whole token that turns off the video decoder's channel. */
+#define STAGE_VIDEO_OFF_TOKEN		"nvrtx.video=0"
 
 /* The whole token that asks for the video encoder's self-test. */
 #define STAGE_NVENC_TEST_TOKEN		"nvrtx.nvenc.test=1"
@@ -393,21 +393,17 @@ nvrtx_stage_work_wanted(void)
 }
 
 /*
- * Reports whether the boot asked for the video decoder's channel
- * (nvrtx.video=1), which the renderer's video decode runs on.
+ * Reports whether the video decoder's channel is wanted (default on;
+ * nvrtx.video=0 turns it off), which the renderer's video decode runs on.
  */
 bool
 nvrtx_stage_video_wanted(void)
 {
-	bool present;
+	/* Looks for nvrtx.video=0 among the boot parameters. */
+	if (stage_token_present(STAGE_VIDEO_OFF_TOKEN))
+		return false;
 
-	/* Looks for nvrtx.video=1 among the boot parameters. */
-	present = stage_token_present(STAGE_VIDEO_TOKEN);
-	if (present)
-		return true;
-
-	/* Without it the GPU device decodes no video. */
-	return false;
+	return true;
 }
 
 /*
