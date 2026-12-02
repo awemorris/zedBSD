@@ -746,6 +746,11 @@ kwl_seat_button_shell(
 	if (taken)
 		return 1;
 
+	/* A release for a button pressed on a client surface always goes to that surface. */
+	if (state == 0U && server->press_surface != NULL &&
+	    button == server->press_button)
+		return 0;
+
 	/* While a popup holds the grab, a press outside its chain closes the popups (popup.c). */
 	taken = kwl_popup_button(server, button, state);
 	if (taken)
