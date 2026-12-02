@@ -13,7 +13,7 @@
 UNIFONT_MAKEFILE := $(lastword $(MAKEFILE_LIST))
 UNIFONT_DIR := $(patsubst %/,%,$(dir $(UNIFONT_MAKEFILE)))
 include $(UNIFONT_DIR)/../../../base/package.mk
-include $(UNIFONT_DIR)/../../external.mk
+include $(UNIFONT_DIR)/../../../packages/external.mk
 
 # GNU Unifont 15.0.06 (unifont_jp-15.0.06.ttf).
 EXT_unifont_VERSION := 15.0.06
@@ -35,7 +35,7 @@ build: unifont
 # ---------------------------------------------------------------- packaging
 
 $(eval $(call USERLAND_PACKAGE,unifont,GNU Unifont core font,*,n,package,,y,\
-	packages/fonts,fonts/unifont,,0644,custom,\
+	desktop,desktop/fonts/unifont,,0644,custom,\
 	/usr/share/fonts/unifont.ttf=$(EXT_unifont_DISTFILE) \
 	/usr/share/licenses/unifont/OFL-1.1.txt=$(UNIFONT_LICENSE)))
 

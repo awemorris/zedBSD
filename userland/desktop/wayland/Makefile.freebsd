@@ -178,4 +178,4 @@ KEILAND_FREEBSD_ALL += $(KEILAND_FREEBSD_BUILD)/share/fonts/keiland-emoji.ttf
 
 KEILAND_FREEBSD_INSTALL += share/fonts/keiland-emoji.ttf
 
-$(eval $(call KEILAND_FREEBSD_DATA,share/licenses/noto-color-emoji/OFL-1.1.txt,userland/packages/fonts/noto-color-emoji/OFL-1.1.txt))
+$(eval $(call KEILAND_FREEBSD_DATA,share/licenses/noto-color-emoji/OFL-1.1.txt,userland/desktop/fonts/noto-color-emoji/OFL-1.1.txt))

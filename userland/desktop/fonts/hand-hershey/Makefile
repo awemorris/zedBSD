@@ -13,7 +13,7 @@
 HAND_HERSHEY_MAKEFILE := $(lastword $(MAKEFILE_LIST))
 HAND_HERSHEY_DIR := $(patsubst %/,%,$(dir $(HAND_HERSHEY_MAKEFILE)))
 include $(HAND_HERSHEY_DIR)/../../../base/package.mk
-include $(HAND_HERSHEY_DIR)/../../external.mk
+include $(HAND_HERSHEY_DIR)/../../../packages/external.mk
 
 # The four parts of the Usenet distribution, as compress(1) files.
 HAND_HERSHEY_URL := https://ftp.isc.org/pub/usenet/comp.sources.unix/volume4/hershey
@@ -64,6 +64,6 @@ hand-hershey: $(HAND_HERSHEY_TEMPLATES)
 # ---------------------------------------------------------------- packaging
 
 $(eval $(call USERLAND_PACKAGE,hand-hershey,Handwriting templates,*,n,package,,y,\
-	packages/fonts,fonts/hand-hershey,,0644,package,\
+	desktop,desktop/fonts/hand-hershey,,0644,package,\
 	/usr/share/keiland/hand/hershey.txt=$(HAND_HERSHEY_TEMPLATES) \
 	/usr/share/licenses/hand-hershey/NOTICE=$(HAND_HERSHEY_NOTICE)))
