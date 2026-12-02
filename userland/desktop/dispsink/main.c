@@ -22,6 +22,7 @@
 #include <compat/crypto/rand.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <math.h>
 #include <netinet/in.h>
 #include <poll.h>
 #include <stdarg.h>
@@ -36,6 +37,8 @@
 #define DISPSINK_DEFAULT_H	1080U
 #define DISPSINK_POST_OFFER	0x6473706fU
 #define DISPSINK_CURSOR_HIDE_MS	1500ULL
+#define DISPSINK_DBLCLICK_MS	400ULL
+#define DISPSINK_DBLCLICK_PX	8.0
 
 #define DISPSINK_BG		KL_RGB(0x181c20U)
 #define DISPSINK_CARD_BG	KL_RGB(0x222830U)
@@ -398,7 +401,7 @@ draw_waiting_screen(
 		int tx = (int)cx + 28;
 		int ty = (int)cy + 46;
 		int max_w = (int)cw - 56;
-		const char *title = "DisplaySink (Display Mode)";
+		const char *title = "DisplaySync TV";
 
 		(void)kl_text_draw_fit(text, &c, tx, ty, title, 22U, 1, max_w, DISPSINK_TEXT);
 		snprintf(line1, sizeof(line1), "Device: %s (%ux%u)",
@@ -406,7 +409,7 @@ draw_waiting_screen(
 		(void)kl_text_draw_fit(text, &c, tx, ty + 38, line1, 15U, 0, max_w, DISPSINK_MUTED);
 		snprintf(line2, sizeof(line2), "Verification code: %s", st->fingerprint);
 		(void)kl_text_draw_fit(text, &c, tx, ty + 74, line2, 18U, 1, max_w, DISPSINK_ACCENT);
-		snprintf(line3, sizeof(line3), "Waiting for DisplaySink (PC mode) on UDP %u...",
+		snprintf(line3, sizeof(line3), "Waiting for DisplaySync TV on UDP %u...",
 			 (unsigned)NETDISP_DISCOVERY_PORT);
 		(void)kl_text_draw_fit(text, &c, tx, ty + 114, line3, 14U, 0, max_w, DISPSINK_MUTED);
 	}
@@ -661,6 +664,9 @@ main(
 	int running;
 	int cursor_hidden = 0;
 	uint64_t last_motion_ms = 0ULL;
+	uint64_t last_click_ms = 0ULL;
+	double last_click_x = 0.0;
+	double last_click_y = 0.0;
 	int rc;
 
 	memset(&adv, 0, sizeof(adv));
@@ -694,7 +700,7 @@ main(
 
 	memset(&wopts, 0, sizeof(wopts));
 	wopts.application = "dispsink";
-	wopts.title = "DisplaySink (Display Mode)";
+	wopts.title = "DisplaySync TV";
 	wopts.width = win_w;
 	wopts.height = win_h;
 	wopts.fullscreen = fullscreen;
@@ -783,6 +789,22 @@ main(
 						}
 					}
 					continue;
+				}
+				if (ev.input.kind == KL_WINDOW_BUTTON &&
+				    ev.input.code == KL_BUTTON_LEFT &&
+				    ev.input.pressed != 0) {
+					uint64_t now_ms = dispsink_now_ms();
+					if (last_click_ms != 0ULL &&
+					    now_ms - last_click_ms <= DISPSINK_DBLCLICK_MS &&
+					    fabs(ev.input.x - last_click_x) <= DISPSINK_DBLCLICK_PX &&
+					    fabs(ev.input.y - last_click_y) <= DISPSINK_DBLCLICK_PX) {
+						kl_window_set_fullscreen(win, !kl_window_fullscreen(win));
+						last_click_ms = 0ULL;
+					} else {
+						last_click_ms = now_ms;
+						last_click_x = ev.input.x;
+						last_click_y = ev.input.y;
+					}
 				}
 				if (session != NULL) {
 					if (ev.input.kind == KL_WINDOW_MOTION) {
