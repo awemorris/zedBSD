@@ -507,12 +507,8 @@ sh_error(
 		sh_raise(SH_EX_ERROR);
 	}
 
-	/* Writes the message, named after the shell and the line. */
+	/* Writes the message (Solaris 10 Bourne shell style: no prefix). */
 	fflush(stdout);
-	if (sh_option[SH_OPT_INTERACTIVE])
-		fprintf(stderr, "sh: ");
-	else
-		fprintf(stderr, "%s: %d: ", sh_arg0, sh_command_line);
 	va_start(arguments, format);
 	vfprintf(stderr, format, arguments);
 	va_end(arguments);
@@ -533,12 +529,8 @@ sh_warn(
 {
 	va_list arguments;
 
-	/* Writes the message, named after the shell and the line. */
+	/* Writes the message (Solaris 10 Bourne shell style: no prefix). */
 	fflush(stdout);
-	if (sh_option[SH_OPT_INTERACTIVE])
-		fprintf(stderr, "sh: ");
-	else
-		fprintf(stderr, "%s: %d: ", sh_arg0, sh_command_line);
 	va_start(arguments, format);
 	vfprintf(stderr, format, arguments);
 	va_end(arguments);

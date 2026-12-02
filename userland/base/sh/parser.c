@@ -1767,6 +1767,13 @@ syntax_error(
 	int token)
 {
 	/* The end of the input is reported as such; a word by its text. */
+	if (!sh_option[SH_OPT_INTERACTIVE] && sh_arg0 != NULL) {
+		if (token == T_EOF)
+			sh_error("%s: syntax error at line %d: unexpected end of file", sh_arg0, sh_command_line);
+		if (token == T_WORD)
+			sh_error("%s: syntax error at line %d: `%s' unexpected", sh_arg0, sh_command_line, parser->word->raw);
+		sh_error("%s: syntax error at line %d: `%s' unexpected", sh_arg0, sh_command_line, token_names[token]);
+	}
 	if (token == T_EOF)
 		sh_error("syntax error: unexpected end of file");
 	if (token == T_WORD)
