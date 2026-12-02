@@ -579,10 +579,12 @@ welcome_intro(
 	if (app->install_offered != 0)
 		bottom = welcome_install(app, canvas, x, bottom + WELCOME_CARD_GAP, width);
 
-	/* Display language card on the first Welcome page, narrow and centered. */
+	/* Display language card on the first Welcome page, narrow, centered, and lowered for visual balance. */
 	card_w = width < 280 ? width : 280;
 	card_x = x + (width - card_w) / 2;
-	bottom = se_languages_display_draw(app, canvas, card_x, bottom + WELCOME_CARD_GAP, card_w, WELCOME_LANG_FIRST);
+	bottom = se_languages_display_draw(app, canvas, card_x,
+					   bottom + WELCOME_CARD_GAP + (app->install_offered != 0 ? 16 : 44),
+					   card_w, WELCOME_LANG_FIRST);
 
 	/* The edge below. */
 	return bottom;
