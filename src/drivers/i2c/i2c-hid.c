@@ -1290,7 +1290,7 @@ publish(
 	identity.id.vendor = device->vendor;
 	identity.id.product = device->product;
 	identity.id.version = device->version;
-	identity.flags = HID_INPUT_TOUCH_ONLY;
+	identity.flags = device->touch.pad ? HID_INPUT_TOUCH_ONLY : HID_INPUT_MAIN_LATER;
 
 	/* Registers it. */
 	error = drv_hid_input_publish(device->hidinput, &identity);
