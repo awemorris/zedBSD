@@ -777,7 +777,7 @@
 +#endif  // UI_OZONE_PLATFORM_KEILAND_KEILAND_NATIVE_PIXMAP_H_
 --- /dev/null
 +++ b/ui/ozone/platform/keiland/keiland_screen.cc
-@@ -0,0 +1,176 @@
+@@ -0,0 +1,211 @@
 +// Copyright 2026 The Chromium Authors and zedBSD Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -789,6 +789,7 @@
 +#include <wayland-client.h>
 +
 +#include <algorithm>
++#include <cmath>
 +#include <string>
 +
 +#include "ui/display/display.h"
@@ -899,14 +900,48 @@
 +
 +}  // namespace
 +
++static KeilandScreen* g_screen_instance = nullptr;
++
 +KeilandScreen::KeilandScreen() {
-+  const gfx::Size size = QueryWaylandOutputSize();
-+  display::Display display(kDisplayId, gfx::Rect(0, 0, size.width(), size.height()));
-+  display.set_device_scale_factor(1.0f);
++  pixel_size_ = QueryWaylandOutputSize();
++  display::Display display(kDisplayId);
++  display.SetScaleAndBounds(
++      1.0f, gfx::Rect(0, 0, pixel_size_.width(), pixel_size_.height()));
 +  display_list_.AddDisplay(display, display::DisplayList::Type::PRIMARY);
++  g_screen_instance = this;
 +}
 +
-+KeilandScreen::~KeilandScreen() = default;
++KeilandScreen::~KeilandScreen() {
++  if (g_screen_instance == this) {
++    g_screen_instance = nullptr;
++  }
++}
++
++// static
++KeilandScreen* KeilandScreen::GetInstance() {
++  return g_screen_instance;
++}
++
++// static
++float KeilandScreen::GetCurrentScale() {
++  if (!g_screen_instance) {
++    return 1.0f;
++  }
++  return g_screen_instance->GetPrimaryDisplay().device_scale_factor();
++}
++
++void KeilandScreen::SetDeviceScaleFactor(float scale) {
++  if (scale <= 0.0f) {
++    return;
++  }
++  display::Display display = GetPrimaryDisplay();
++  if (std::abs(display.device_scale_factor() - scale) < 0.001f) {
++    return;
++  }
++  display.SetScaleAndBounds(
++      scale, gfx::Rect(0, 0, pixel_size_.width(), pixel_size_.height()));
++  display_list_.UpdateDisplay(display, display::DisplayList::Type::PRIMARY);
++}
 +
 +const std::vector<display::Display>& KeilandScreen::GetAllDisplays() const {
 +  return display_list_.displays();
@@ -956,7 +991,7 @@
 +}  // namespace ui
 --- /dev/null
 +++ b/ui/ozone/platform/keiland/keiland_screen.h
-@@ -0,0 +1,49 @@
+@@ -0,0 +1,55 @@
 +// Copyright 2026 The Chromium Authors and zedBSD Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -967,6 +1002,7 @@
 +#include <vector>
 +
 +#include "ui/display/display_list.h"
++#include "ui/gfx/geometry/size.h"
 +#include "ui/ozone/public/platform_screen.h"
 +
 +namespace ui {
@@ -998,8 +1034,13 @@
 +  void RemoveObserver(display::DisplayObserver* observer) override;
 +
 +  static void UpdateCursorScreenPoint(const gfx::Point& point);
++  static KeilandScreen* GetInstance();
++  static float GetCurrentScale();
++
++  void SetDeviceScaleFactor(float scale);
 +
 + private:
++  gfx::Size pixel_size_;
 +  display::DisplayList display_list_;
 +};
 +
@@ -1746,7 +1787,7 @@
 +#endif  // UI_OZONE_PLATFORM_KEILAND_KEILAND_TITLEBAR_H_
 --- /dev/null
 +++ b/ui/ozone/platform/keiland/keiland_window.cc
-@@ -0,0 +1,1252 @@
+@@ -0,0 +1,1301 @@
 +// Copyright 2026 The Chromium Authors and zedBSD Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -1767,6 +1808,7 @@
 +
 +#include <algorithm>
 +#include <atomic>
++#include <cmath>
 +
 +#include "base/command_line.h"
 +#include "base/functional/bind.h"
@@ -1907,11 +1949,18 @@
 +  options.display = display_name.c_str();
 +  options.title = "Chromium";
 +  options.application = kApplicationId;
++  const float scale = KeilandScreen::GetCurrentScale();
 +  options.width = properties.bounds.width() > 0
-+                      ? static_cast<uint32_t>(properties.bounds.width())
++                      ? static_cast<uint32_t>(std::max(
++                            1L, std::lround(static_cast<double>(
++                                                properties.bounds.width()) /
++                                            scale)))
 +                      : kDefaultWidth;
 +  options.height = properties.bounds.height() > 0
-+                       ? static_cast<uint32_t>(properties.bounds.height())
++                       ? static_cast<uint32_t>(std::max(
++                             1L, std::lround(static_cast<double>(
++                                                 properties.bounds.height()) /
++                                             scale)))
 +                       : kDefaultHeight;
 +  options.present = presents_frames ? KL_PRESENT_SHM : KL_PRESENT_NONE;
 +  options.role = KL_WINDOW_ROLE_TOPLEVEL;
@@ -2187,6 +2236,21 @@
 +}
 +
 +bool KeilandWindow::Initialize() {
++  kl_window_follow_scale(window_);
++  const unsigned scale_96 = kl_window_scale(window_);
++  if (scale_96 > 0U) {
++    if (KeilandScreen* screen = KeilandScreen::GetInstance()) {
++      screen->SetDeviceScaleFactor(static_cast<float>(scale_96) / 96.0f);
++    }
++  }
++  uint32_t width = 0;
++  uint32_t height = 0;
++  kl_window_size(window_, &width, &height);
++  if (width > 0U && height > 0U) {
++    bounds_ =
++        gfx::Rect(0, 0, static_cast<int>(width), static_cast<int>(height));
++  }
++
 +  BindWaylandGlobals();
 +  titlebar_ = KeilandTitlebar::Create(
 +      this, display_, kl_window_toplevel(window_),
@@ -2520,6 +2584,32 @@
 +    case KL_WINDOW_RESIZE:
 +      HandleResize();
 +      break;
++    case KL_WINDOW_SCALE: {
++      const unsigned scale_96 =
++          input.code > 0U ? input.code : kl_window_scale(window_);
++      if (scale_96 > 0U) {
++        if (KeilandScreen* screen = KeilandScreen::GetInstance()) {
++          screen->SetDeviceScaleFactor(static_cast<float>(scale_96) / 96.0f);
++        }
++      }
++      uint32_t width = 0;
++      uint32_t height = 0;
++      kl_window_size(window_, &width, &height);
++      if (width > 0U && height > 0U) {
++        const gfx::Rect bounds(0, 0, static_cast<int>(width),
++                               static_cast<int>(height));
++        if (bounds != bounds_) {
++          bounds_ = bounds;
++          base::WeakPtr<KeilandWindow> alive = weak_ptr_factory_.GetWeakPtr();
++          delegate_->OnBoundsChanged({/*origin changed=*/false});
++          if (!alive) {
++            break;
++          }
++          delegate_->OnDamageRect(gfx::Rect(bounds_.size()));
++        }
++      }
++      break;
++    }
 +    case KL_WINDOW_CLOSE:
 +      delegate_->OnCloseRequest();
 +      break;
