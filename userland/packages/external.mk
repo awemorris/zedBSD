@@ -173,7 +173,7 @@ packages-meson-cross: $(EXTERNAL_MESON_STAMP)
 # it depends on is read from that package's Makefile, where it is one line.
 EXTERNAL_DEPENDS_OF = $(if $(filter undefined,$(origin EXT_$(1)_DEPENDS)),\
 	$(shell sed -n 's/^EXT_$(1)_DEPENDS :=//p' \
-		$(wildcard $(EXTERNAL_ROOT)/userland/packages/*/$(1)/Makefile)),\
+		$(wildcard $(EXTERNAL_ROOT)/userland/packages/$(1)/Makefile)),\
 	$(EXT_$(1)_DEPENDS))
 EXTERNAL_CLOSURE = $(if $(strip $(1)),$(sort $(1) $(call \
 	EXTERNAL_CLOSURE,$(foreach dependency,$(1),$(call EXTERNAL_DEPENDS_OF,$(dependency))))))

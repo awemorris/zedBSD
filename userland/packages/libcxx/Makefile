@@ -11,9 +11,9 @@
 # searches both (src/rtld/rtld.c).
 LIBCXX_MAKEFILE := $(lastword $(MAKEFILE_LIST))
 LIBCXX_DIR := $(patsubst %/,%,$(dir $(LIBCXX_MAKEFILE)))
-include $(LIBCXX_DIR)/../../../base/package.mk
-include $(LIBCXX_DIR)/../../external.mk
-include $(LIBCXX_DIR)/../../../../mk/toolchain-llvm/version.mk
+include $(LIBCXX_DIR)/../../base/package.mk
+include $(LIBCXX_DIR)/../external.mk
+include $(LIBCXX_DIR)/../../../mk/toolchain-llvm/version.mk
 
 # The compiler's own source is the source here; nothing is fetched again.
 # The package patches a copy of it (external.mk), never the toolchain's tree.
@@ -132,7 +132,7 @@ libcxx: $(LIBCXX_STAGED)
 	@:
 
 $(eval $(call USERLAND_PACKAGE,libcxx,LLVM C++ runtime,*,n,package,,y,\
-	packages/devel,devel/libcxx,))
+	packages/devel,libcxx,))
 
 PACKAGE_INPUTS += $(if $(filter libcxx,$(USER_PROGRAMS)),\
 	$(LIBCXX_UNWIND) $(LIBCXX_CXXABI) $(LIBCXX_CXX) \

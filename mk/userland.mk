@@ -35,7 +35,6 @@ ALL_PROGRAM_MAKEFILES := $(sort \
 	$(wildcard userland/desktop/*/Makefile) \
 	$(wildcard userland/desktop/*/*/Makefile) \
 	$(wildcard userland/packages/*/Makefile) \
-	$(wildcard userland/packages/*/*/Makefile) \
 	$(wildcard userland/x11/*/Makefile) \
 	$(wildcard userland/tests/*/Makefile))
 ALL_PROGRAM_MAKEFILES := $(filter-out %/build-%/Makefile,$(ALL_PROGRAM_MAKEFILES))
@@ -242,7 +241,7 @@ EXTERNAL_PROGRAM_STAMPS := $(foreach d,$(EXTERNAL_PROGRAM_DIRS),$(BUILD)/package
 
 .PHONY: packages-cross-toolchain
 packages-cross-toolchain:
-	@$(MAKE) -C userland/packages/libs/zlib $(SUBMAKE_CONFIG) packages-cross-toolchain
+	@$(MAKE) -C userland/packages/pkgconf $(SUBMAKE_CONFIG) packages-cross-toolchain
 
 $(EXTERNAL_PROGRAM_STAMPS): | packages-cross-toolchain
 

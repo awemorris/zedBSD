@@ -8,8 +8,8 @@
 # pkg-config as a link to it, as the build tools look for either name.
 PKGCONF_MAKEFILE := $(lastword $(MAKEFILE_LIST))
 PKGCONF_DIR := $(patsubst %/,%,$(dir $(PKGCONF_MAKEFILE)))
-include $(PKGCONF_DIR)/../../../base/package.mk
-include $(PKGCONF_DIR)/../../external.mk
+include $(PKGCONF_DIR)/../../base/package.mk
+include $(PKGCONF_DIR)/../external.mk
 
 # 3.0.10 was the latest release when recorded.  Size and digest are the
 # upstream bytes as measured; the SHA-512 of the same bytes is the one
@@ -73,7 +73,7 @@ pkgconf: $(PKGCONF_CHECKED)
 # licence.  The library's own headers and .pc file are for programs that
 # link libpkgconf, which nothing on the system does, so they stay out.
 $(eval $(call USERLAND_PACKAGE,pkgconf,pkg-config for builds on the system,*,n,package,,y,\
-	packages/devel,devel/pkgconf,))
+	packages/devel,pkgconf,))
 
 PACKAGE_INPUTS += $(if $(filter pkgconf,$(USER_PROGRAMS)),\
 	$(PKGCONF_CHECKED) $(PKGCONF_LICENSE))

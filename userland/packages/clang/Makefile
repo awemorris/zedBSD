@@ -16,9 +16,9 @@
 # they are meant to sit on.
 CLANG_MAKEFILE := $(lastword $(MAKEFILE_LIST))
 CLANG_DIR := $(patsubst %/,%,$(dir $(CLANG_MAKEFILE)))
-include $(CLANG_DIR)/../../../base/package.mk
-include $(CLANG_DIR)/../../external.mk
-include $(CLANG_DIR)/../../../../mk/toolchain-llvm/version.mk
+include $(CLANG_DIR)/../../base/package.mk
+include $(CLANG_DIR)/../external.mk
+include $(CLANG_DIR)/../../../mk/toolchain-llvm/version.mk
 
 # The cross compiler's own source; the toolchain build extracts it.  This
 # package patches a copy of it (external.mk), never the toolchain's tree.
@@ -206,7 +206,7 @@ clang: $(CLANG_STAGED)
 # The compiler needs the C++ runtime it was built against, so choosing it
 # chooses that too.
 $(eval $(call USERLAND_PACKAGE,clang,clang compiler,*,n,package,,y,\
-	packages/lang,lang/clang,devel/libcxx))
+	packages/lang,clang,libcxx))
 
 # What the image carries.
 #

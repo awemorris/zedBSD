@@ -24,8 +24,8 @@
 CA_CERTIFICATES_MAKEFILE := $(lastword $(MAKEFILE_LIST))
 CA_CERTIFICATES_DIR      := $(patsubst %/,%,$(dir $(CA_CERTIFICATES_MAKEFILE)))
 
-include $(CA_CERTIFICATES_DIR)/../../../base/package.mk
-include $(CA_CERTIFICATES_DIR)/../../external.mk
+include $(CA_CERTIFICATES_DIR)/../../base/package.mk
+include $(CA_CERTIFICATES_DIR)/../external.mk
 
 # "Certificate data from Mozilla as of: Thu Aug 13 03:12:01 2026 GMT", 121 roots.
 EXT_ca-certificates_VERSION := 2026-08-13
@@ -55,7 +55,7 @@ $(eval \
 		, \
 		y, \
 		packages/security, \
-		security/ca-certificates, \
+		ca-certificates, \
 		, \
 		0644, \
 		custom, \

@@ -11,8 +11,8 @@
 # cross build of the interpreter into its stage (ws126-p002).
 PYTHON3_MAKEFILE := $(lastword $(MAKEFILE_LIST))
 PYTHON3_DIR := $(patsubst %/,%,$(dir $(PYTHON3_MAKEFILE)))
-include $(PYTHON3_DIR)/../../../base/package.mk
-include $(PYTHON3_DIR)/../../external.mk
+include $(PYTHON3_DIR)/../../base/package.mk
+include $(PYTHON3_DIR)/../external.mk
 
 # 3.15.0 was not released yet when this was recorded (rc3 only), so the
 # latest bugfix release of 3.14.  Size and digest are the upstream bytes as
@@ -207,7 +207,7 @@ python3-image: $(PYTHON3_IMAGE_STAMP)
 # (ssl, hashlib) and the CA bundle ssl reads by default.  Off by default
 # (D3, as vim and Emacs).
 $(eval $(call USERLAND_PACKAGE,python3,Python 3 interpreter,*,n,package,,y,\
-	packages/lang,lang/python3,libs/zlib security/openssl security/ca-certificates))
+	packages/lang,python3,libs/zlib security/openssl ca-certificates))
 
 PACKAGE_INPUTS += $(if $(filter python3,$(USER_PROGRAMS)),\
 	$(PYTHON3_IMAGE_STAMP) $(PYTHON3_LICENSE))
