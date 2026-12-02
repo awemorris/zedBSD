@@ -550,9 +550,13 @@ cursor_present(
 	present.pSwapchains = &cursor->output.swapchain;
 	present.pImageIndices = &image;
 	mark = kwl_cycles();
+#if defined(__linux__) || defined(__FreeBSD__)
 	pthread_mutex_lock(cursor->queue_lock);
+#endif
 	presented = vkQueuePresentKHR(cursor->queue, &present);
+#if defined(__linux__) || defined(__FreeBSD__)
 	pthread_mutex_unlock(cursor->queue_lock);
+#endif
 
 	/* The time in the present, its waits for the queue's and the device's locks included (ws213-p001 review-1 H3). */
 	spent = kwl_cycles() - mark;

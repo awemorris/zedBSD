@@ -105,6 +105,9 @@ struct i915_session {
 	/* Nonzero once the GPU core began to stop the session. */
 	unsigned stopping;
 
+	/* Nonzero for the display-lease compositor session, prioritized on RCS0. */
+	unsigned priority;
+
 	/*
 	 * The requests queued, running, reserved, or whose callback has not
 	 * returned yet.  Drain and stop wait for it to reach zero.

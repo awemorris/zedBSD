@@ -6003,27 +6003,25 @@ compose_op_run(
 		submit.pCommandBuffers = buffers;
 	}
 
-	/* The submission, timed for KWL PERF rec, and the presents after it, under the queue's lock. */
+	/* The submission, timed for KWL PERF rec, under the queue's lock. */
 	kwl_queue_lock(compose);
 	mark = kwl_cycles();
 	result = vkQueueSubmit(compose->queue, 1U, &submit, slot->fence);
 	outcome->submit_cycles = kwl_cycles() - mark;
 	outcome->queued_us = kwl_log_us();
+	kwl_queue_unlock(compose);
 	if (result != VK_SUCCESS) {
-		kwl_queue_unlock(compose);
 		outcome->result = result;
 		return;
 	}
 
 	/* A layer's picture presents nothing. */
 	if (job->kind != KWL_RENDER_FRAME) {
-		kwl_queue_unlock(compose);
 		outcome->run_cycles = kwl_cycles() - start;
 		return;
 	}
 
 	if (compose->headless) {
-		kwl_queue_unlock(compose);
 		if (vkWaitForFences(compose->device, 1U, &slot->fence, VK_TRUE,
 				    UINT64_MAX) == VK_SUCCESS) {
 			(void)kwl_rdp_encode_and_send(compose->rdp,
@@ -6057,6 +6055,7 @@ compose_op_run(
 	present_fence.pFences = &job->present_fence;
 	if (job->present_fence != VK_NULL_HANDLE)
 		present.pNext = &present_fence;
+	kwl_queue_lock(compose);
 	outcome->present_result = vkQueuePresentKHR(compose->queue, &present);
 
 	/* Each head's image to its display after the commands. */

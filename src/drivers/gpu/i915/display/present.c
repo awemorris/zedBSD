@@ -483,6 +483,7 @@ drv_i915_present_display_present(
 		mutex_unlock(&rd->mutex);
 		return EINVAL;
 	}
+	((struct i915_session *)session)->priority = 1U;
 
 	/* The resident output of this generation, still connected (a connector's identity). */
 	(void)drv_i915_display_resident_identity(display, &display_id, &generation, &connected);
@@ -717,6 +718,7 @@ drv_i915_present_display_release(
 		mutex_unlock(&rd->mutex);
 		return EINVAL;
 	}
+	((struct i915_session *)session)->priority = 1U;
 
 	error = i915_present_release_locked(owner_device);
 
@@ -1029,6 +1031,7 @@ drv_i915_present_lease_close(
 	mutex_lock(&rd->mutex);
 
 	if (rd->owner == session) {
+		((struct i915_session *)session)->priority = 0U;
 		kern_logf("i915: resident display: the lease owner closed without releasing it\n");
 		(void)i915_present_release_locked(device);
 	}
@@ -2331,6 +2334,8 @@ i915_present_release_locked(
 	    stop);
 
 	/* The panel is free. */
+	if (rd->owner != NULL)
+		((struct i915_session *)rd->owner)->priority = 0U;
 	rd->owner = NULL;
 	rd->lease = 0U;
 	i915_cursor_release(device->display);

@@ -98,15 +98,38 @@ drv_i915_request_queue(
 	struct i915_engine *engine,
 	struct i915_request *request)
 {
-	/* Links the request at the tail: the queue is first in, first out across every session. */
-	request->next = NULL;
-	if (engine->queue_tail == NULL) {
+	/*
+	 * Prioritizes display-lease (compositor) requests ahead of background
+	 * client requests while keeping FIFO order within each priority tier.
+	 */
+	if (request->session != NULL && request->session->priority != 0U &&
+	    engine->queue_head != NULL &&
+	    (engine->queue_head->session == NULL ||
+	     engine->queue_head->session->priority == 0U)) {
+		request->next = engine->queue_head;
 		engine->queue_head = request;
-	} else {
-		engine->queue_tail->next = request;
-	}
+	} else if (request->session != NULL && request->session->priority != 0U &&
+	    engine->queue_head != NULL) {
+		struct i915_request *prev = engine->queue_head;
 
-	engine->queue_tail = request;
+		while (prev->next != NULL &&
+		       prev->next->session != NULL &&
+		       prev->next->session->priority != 0U)
+			prev = prev->next;
+		request->next = prev->next;
+		prev->next = request;
+		if (request->next == NULL)
+			engine->queue_tail = request;
+	} else {
+		request->next = NULL;
+		if (engine->queue_tail == NULL) {
+			engine->queue_head = request;
+		} else {
+			engine->queue_tail->next = request;
+		}
+
+		engine->queue_tail = request;
+	}
 
 	/* The pending count keeps drain and stop waiting until the completion has run. */
 	if (request->session != NULL)
