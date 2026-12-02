@@ -1746,7 +1746,7 @@
 +#endif  // UI_OZONE_PLATFORM_KEILAND_KEILAND_TITLEBAR_H_
 --- /dev/null
 +++ b/ui/ozone/platform/keiland/keiland_window.cc
-@@ -0,0 +1,1243 @@
+@@ -0,0 +1,1252 @@
 +// Copyright 2026 The Chromium Authors and zedBSD Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -2711,14 +2711,9 @@
 +  }
 +  const gfx::Rect bounds(0, 0, static_cast<int>(width),
 +                         static_cast<int>(height));
-+
-+  base::WeakPtr<KeilandWindow> alive = weak_ptr_factory_.GetWeakPtr();
-+  if (bounds != bounds_) {
++  const bool bounds_changed = bounds != bounds_;
++  if (bounds_changed) {
 +    bounds_ = bounds;
-+    delegate_->OnBoundsChanged({/*origin changed=*/false});
-+    if (!alive) {
-+      return;
-+    }
 +  }
 +
 +  const bool fullscreen = kl_window_fullscreen(window_) != 0;
@@ -2727,12 +2722,26 @@
 +      fullscreen ? PlatformWindowState::kFullScreen
 +                 : (maximized ? PlatformWindowState::kMaximized
 +                              : PlatformWindowState::kNormal);
-+  if (new_state != window_state_) {
++  const bool state_changed = new_state != window_state_;
++
++  base::WeakPtr<KeilandWindow> alive = weak_ptr_factory_.GetWeakPtr();
++  if (state_changed) {
 +    fullscreen_ = fullscreen;
 +    UpdateWindowState(new_state);
 +    if (!alive) {
 +      return;
 +    }
++  }
++
++  if (bounds_changed) {
++    delegate_->OnBoundsChanged({/*origin changed=*/false});
++    if (!alive) {
++      return;
++    }
++  }
++
++  if (bounds_changed || state_changed) {
++    delegate_->OnDamageRect(gfx::Rect(bounds_.size()));
 +  }
 +}
 +
