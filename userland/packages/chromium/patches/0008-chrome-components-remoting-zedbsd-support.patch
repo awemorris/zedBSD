@@ -5733,3 +5733,23 @@
    return kOsLinux;
  #elif BUILDFLAG(IS_ANDROID)
    return kOsAndroid;
+--- a/chrome/browser/ui/views/frame/app_menu_button.cc
++++ b/chrome/browser/ui/views/frame/app_menu_button.cc
+@@ -56,10 +56,13 @@
+   // in certain cases (e.g. content-fullscreen). In this case, use the fallback
+   // anchor instead.
+   auto* const elements = BrowserElementsViews::From(this);
+-  CHECK(elements);
+-  auto* const element = elements->GetElement(kFallbackPopupAnchorElementId);
+-  CHECK(element);
+-  return views::BubbleAnchor(element);
++  if (elements) {
++    if (auto* const element =
++            elements->GetElement(kFallbackPopupAnchorElementId)) {
++      return views::BubbleAnchor(element);
++    }
++  }
++  return views::BubbleAnchor(this);
+ }
+ 
+ bool AppMenuButton::IsDrawn() const {
