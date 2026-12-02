@@ -238,7 +238,7 @@ se_display_draw(
 	y = display_rotation(app, canvas, x, y, width);
 	y = display_light(app, canvas, x, y, width);
 
-	/* Discovered network displays (LAN mikuterm instances). */
+	/* Discovered network displays (LAN DisplaySync TV instances). */
 	{
 		size_t ncount = display->network_count;
 		int card_h;
@@ -283,7 +283,7 @@ se_display_draw(
 			card_h = DISPLAY_TITLED + (int)rows * DISPLAY_ROW + DISPLAY_PAD;
 			ny = se_card_begin(app, canvas, x, y, width, card_h,
 					   kl_tr("Network Displays"),
-					   kl_tr("Connect to a device running mikuterm on the local network."));
+					   kl_tr("Connect to a device running DisplaySync TV on the local network."));
 			if (ncount == 0U) {
 				(void)kl_text_draw_fit(app->text, canvas, x + DISPLAY_PAD,
 						       ny + 24,

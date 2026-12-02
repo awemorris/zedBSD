@@ -408,7 +408,7 @@ msg	Connect Network Display	ネットワークディスプレイに接続
 # userland/desktop/settings/page-display.c:285
 msg	Network Displays	ネットワークディスプレイ
 # userland/desktop/settings/page-display.c:286
-msg	Connect to a device running mikuterm on the local network.	ローカルネットワーク上の mikuterm 端末に接続します。
+msg	Connect to a device running DisplaySync TV on the local network.	ローカルネットワーク上の DisplaySync TV 端末に接続します。
 # userland/desktop/settings/page-display.c:290
 msg	No network displays found.	ネットワークディスプレイが見つかりません。
 # userland/desktop/settings/page-display.c:311, userland/desktop/settings/page-network.c:778, userland/desktop/settings/page-network.c:1399
