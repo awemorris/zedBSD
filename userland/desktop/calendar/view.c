@@ -858,9 +858,16 @@ view_ground(
 	const uint32_t *from;
 	uint32_t *to;
 	size_t row;
+	int pixel_width;
+	int pixel_height;
+	unsigned scale;
 	int differ;
 	int same;
 	int error;
+
+	pixel_width = style->canvas->width;
+	pixel_height = style->canvas->height;
+	scale = style->canvas->scale;
 
 	/* The colours and the cards of the picture now. */
 	colors[0] = CAL_COLOR_GROUND_TOP;
@@ -877,8 +884,9 @@ view_ground(
 	/* The picture kept, when it was made for the same. */
 	same = 0;
 	if (view->ground_valid &&
-	    view->ground.width == width &&
-	    view->ground.height == height &&
+	    view->ground.width == pixel_width &&
+	    view->ground.height == pixel_height &&
+	    view->ground_scale == scale &&
 	    view->ground_glass == view->glass)
 		same = 1;
 	if (same) {
@@ -895,9 +903,9 @@ view_ground(
 	/* Made again otherwise: its pixels at the size, a canvas on them, the ground and the cards drawn on it. */
 	if (!same) {
 		view->ground_valid = 0;
-		if (view->ground.width != width || view->ground.height != height) {
+		if (view->ground.width != pixel_width || view->ground.height != pixel_height) {
 			kl_image_release(&view->ground);
-			error = kl_image_create(&view->ground, width, height);
+			error = kl_image_create(&view->ground, pixel_width, pixel_height);
 			if (error != 0) {
 				view_ground_draw(view, style, layout, width, height);
 				return;
@@ -905,11 +913,12 @@ view_ground(
 		}
 
 		/* The canvas on the picture. */
-		error = kl_canvas_init(&canvas, view->ground.pixels, view->ground.stride, width, height);
+		error = kl_canvas_init(&canvas, view->ground.pixels, view->ground.stride, pixel_width, pixel_height);
 		if (error != 0) {
 			view_ground_draw(view, style, layout, width, height);
 			return;
 		}
+		kl_canvas_set_scale(&canvas, scale);
 
 		/* Drawn, and kept for these. */
 		picture_style = *style;
@@ -917,6 +926,7 @@ view_ground(
 		view_ground_draw(view, &picture_style, layout, width, height);
 		kl_canvas_release(&canvas);
 		view->ground_valid = 1;
+		view->ground_scale = scale;
 		view->ground_glass = view->glass;
 		memcpy(view->ground_colors, colors, sizeof(colors));
 		memcpy(view->ground_cards, cards, sizeof(cards));
@@ -924,10 +934,10 @@ view_ground(
 
 	/* The part of the picture within the clip and the window. */
 	clip = style->canvas->clip;
-	if (clip.x + clip.width > width)
-		clip.width = width - clip.x;
-	if (clip.y + clip.height > height)
-		clip.height = height - clip.y;
+	if (clip.x + clip.width > pixel_width)
+		clip.width = pixel_width - clip.x;
+	if (clip.y + clip.height > pixel_height)
+		clip.height = pixel_height - clip.y;
 	if (clip.width <= 0 || clip.height <= 0)
 		return;
 

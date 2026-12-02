@@ -466,7 +466,9 @@ cal_input(
 	 */
 	if (event->kind != KL_WINDOW_MOTION &&
 	    event->kind != KL_WINDOW_LEAVE &&
-	    event->kind != KL_WINDOW_BUTTON)
+	    event->kind != KL_WINDOW_BUTTON &&
+	    event->kind != KL_WINDOW_RESIZE &&
+	    event->kind != KL_WINDOW_SCALE)
 		cal_dirty(calendar, "input");
 
 	/* Each kind of input. */
@@ -785,10 +787,15 @@ cal_draw(
 	animating_before = calendar->animating;
 	calendar->animating = 0;
 	if (desk_only && !calendar->lit_changed) {
+		struct kl_rect desk_part;
+
 		/* Drawn and shown within the desk calendar's area alone (ws210-p014: the whole window was shown for each of its frames). */
 		cal_view_draw_desk(&calendar->view, &calendar->style, now_us);
 		drawn = kl_clock_us();
-		status = kl_window_present_part(calendar->window, calendar->pixels, (size_t)calendar->width, &calendar->view.desk_area);
+		desk_part = calendar->view.desk_area;
+		if (calendar->scale != KL_SCALE_BASE)
+			cal_part_pixels(calendar, &calendar->view.desk_area, 1U, &desk_part);
+		status = kl_window_present_part(calendar->window, calendar->pixels, (size_t)calendar->width, &desk_part);
 		if (status == EAGAIN)
 			calendar->resized = 1;
 		cal_slow_frame(calendar, started, drawn, &calendar->view.desk_area, 1U, "desk");

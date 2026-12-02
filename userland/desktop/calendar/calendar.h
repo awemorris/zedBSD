@@ -197,6 +197,7 @@ struct cal_view {
 	struct kl_image ground;
 	int ground_valid;
 	int ground_glass;
+	unsigned ground_scale;
 	struct kl_rect ground_cards[3];
 	kl_color ground_colors[CAL_GROUND_COLORS];
 
