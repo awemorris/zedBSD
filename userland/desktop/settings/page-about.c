@@ -85,19 +85,19 @@ se_about_draw(
 
 	/* This computer: the values that could be read. */
 	count = 0;
-	count = about_add(rows, count, "Computer name", about->host);
-	count = about_add(rows, count, "Processor", about->processor);
+	count = about_add(rows, count, kl_tr("Computer name"), about->host);
+	count = about_add(rows, count, kl_tr("Processor"), about->processor);
 	text[0] = '\0';
 	if (about->cores > 0U)
 		(void)snprintf(text, sizeof(text), "%u", about->cores);
-	count = about_add(rows, count, "Processors", text);
-	count = about_add(rows, count, "Graphics", about->graphics);
-	count = about_add(rows, count, "Display", about->display);
+	count = about_add(rows, count, kl_tr("Processors"), text);
+	count = about_add(rows, count, kl_tr("Graphics"), about->graphics);
+	count = about_add(rows, count, kl_tr("Display"), about->display);
 	memory[0] = '\0';
 	if (about->memory_known)
 		about_memory(about->memory_total, about->memory_free, memory, sizeof(memory));
-	count = about_add(rows, count, "Memory", memory);
-	y = about_card(app, canvas, x, y + ABOUT_CARD_GAP, width, "This computer", rows, count);
+	count = about_add(rows, count, kl_tr("Memory"), memory);
+	y = about_card(app, canvas, x, y + ABOUT_CARD_GAP, width, kl_tr("This computer"), rows, count);
 
 	/* The memory follows the machine's monitor from now (ws089-p013). */
 	if (app->monitor == NULL && app->system != NULL) {
@@ -110,12 +110,12 @@ se_about_draw(
 	system = ZEDBSD_OS_NAME;
 	if (about->system[0] != '\0')
 		system = about->system;
-	count = about_add(rows, count, "Operating system", system);
-	count = about_add(rows, count, "Kernel", about->kernel);
-	count = about_add(rows, count, "Architecture", about->machine);
+	count = about_add(rows, count, kl_tr("Operating system"), system);
+	count = about_add(rows, count, kl_tr("Kernel"), about->kernel);
+	count = about_add(rows, count, kl_tr("Architecture"), about->machine);
 	about_uptime(app->now, text, sizeof(text));
-	count = about_add(rows, count, "Up for", text);
-	y = about_card(app, canvas, x, y + ABOUT_CARD_GAP, width, "Software", rows, count);
+	count = about_add(rows, count, kl_tr("Up for"), text);
+	y = about_card(app, canvas, x, y + ABOUT_CARD_GAP, width, kl_tr("Software"), rows, count);
 
 	/* The Welcome again (ws164-p002). */
 	y += ABOUT_CARD_GAP;

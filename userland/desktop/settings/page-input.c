@@ -121,8 +121,8 @@ se_mouse_draw(
 	card = input_saving(app, canvas, x, top, width);
 
 	/* The card, then what it applies to. */
-	y = input_pointer_card(app, canvas, x, card, width, "Pointer", INPUT_SPEED, INPUT_ACCEL, INPUT_NATURAL, app->look.mouse_natural, "The content moves the way the wheel turns.");
-	y = input_note(app, canvas, x, y + INPUT_GAP, width, "These apply to a mouse. A touch pad has its own page; a touch screen or a tablet places the pointer where it is touched.");
+	y = input_pointer_card(app, canvas, x, card, width, kl_tr("Pointer"), INPUT_SPEED, INPUT_ACCEL, INPUT_NATURAL, app->look.mouse_natural, kl_tr("The content moves the way the wheel turns."));
+	y = input_note(app, canvas, x, y + INPUT_GAP, width, kl_tr("These apply to a mouse. A touch pad has its own page; a touch screen or a tablet places the pointer where it is touched."));
 
 	/* The edge below the cards. */
 	return y;
@@ -147,13 +147,13 @@ se_touchpad_draw(
 	card = input_saving(app, canvas, x, top, width);
 
 	/* The card, then the gestures the touch pad knows (WS159 taps, WS142 gestures). */
-	y = input_pointer_card(app, canvas, x, card, width, "Pointer", INPUT_PAD_SPEED, INPUT_PAD_ACCEL, INPUT_PAD_NATURAL, app->look.touchpad_natural, "The content moves with two fingers, as on a phone.");
+	y = input_pointer_card(app, canvas, x, card, width, kl_tr("Pointer"), INPUT_PAD_SPEED, INPUT_PAD_ACCEL, INPUT_PAD_NATURAL, app->look.touchpad_natural, kl_tr("The content moves with two fingers, as on a phone."));
 	top = y + INPUT_GAP;
-	y = se_card_begin(app, canvas, x, top, width, se_card_height(4, 1), "Gestures", NULL);
-	y = se_row_value(app, canvas, x, y, width, "Click", "Tap with one finger", 0);
-	y = se_row_value(app, canvas, x, y, width, "Scroll", "Move two fingers", 0);
-	y = se_row_value(app, canvas, x, y, width, "Switch windows", "Tap with three fingers", 0);
-	(void)se_row_value(app, canvas, x, y, width, "Wiseview, the desktop", "Two fingers in from an edge", 1);
+	y = se_card_begin(app, canvas, x, top, width, se_card_height(4, 1), kl_tr("Gestures"), NULL);
+	y = se_row_value(app, canvas, x, y, width, kl_tr("Click"), kl_tr("Tap with one finger"), 0);
+	y = se_row_value(app, canvas, x, y, width, kl_tr("Scroll"), kl_tr("Move two fingers"), 0);
+	y = se_row_value(app, canvas, x, y, width, kl_tr("Switch windows"), kl_tr("Tap with three fingers"), 0);
+	(void)se_row_value(app, canvas, x, y, width, kl_tr("Wiseview, the desktop"), kl_tr("Two fingers in from an edge"), 1);
 	y = top + se_card_height(4, 1);
 
 	/* The edge below the cards. */
@@ -181,7 +181,7 @@ se_keyboard_draw(
 
 	/* The card of the repeat: its rate, then its delay. */
 	height = se_card_height(0, 1) + 2 * INPUT_BLOCK;
-	y = se_card_begin(app, canvas, x, card, width, height, "Key Repeat", NULL);
+	y = se_card_begin(app, canvas, x, card, width, height, kl_tr("Key Repeat"), NULL);
 	y = input_slider_block(app, canvas, input_slider_of(INPUT_RATE), x, y, width);
 	y = input_slider_block(app, canvas, input_slider_of(INPUT_DELAY), x, y, width);
 
@@ -249,7 +249,7 @@ se_keyboard_layout_draw(
 	for (i = 0; i < INPUT_LAYOUT_COUNT; i++) {
 		if (i > 0)
 			kl_canvas_line(canvas, (float)(x + INPUT_PAD), (float)y - 0.5f, (float)(x + width - INPUT_PAD), (float)y - 0.5f, 1.0f, SE_COLOR_SEPARATOR);
-		(void)kl_text_draw_fit(app->text, canvas, x + INPUT_PAD + 2, y + 10 + line.ascent, layout_names[i], INPUT_TEXT_TITLE, 1, width - 120, SE_COLOR_TEXT);
+		(void)kl_text_draw_fit(app->text, canvas, x + INPUT_PAD + 2, y + 10 + line.ascent, kl_tr(layout_names[i]), INPUT_TEXT_TITLE, 1, width - 120, SE_COLOR_TEXT);
 		se_toggle_draw(app, canvas, x + width - INPUT_PAD - 44, y + 10, app->look.keyboard_layout == i, enabled, base_index + i);
 		y += 48;
 	}
@@ -287,14 +287,14 @@ se_sound_draw(
 	/* The volume's card: its label and value, the slider, the words at its ends, then the mute switch. */
 	available = se_sound_available(app);
 	height = se_card_height(0, 1) + INPUT_BLOCK + 56;
-	y = se_card_begin(app, canvas, x, card, width, height, "Volume", NULL);
+	y = se_card_begin(app, canvas, x, card, width, height, kl_tr("Volume"), NULL);
 	kl_text_metrics(app->text, INPUT_TEXT_TITLE, &line);
-	(void)kl_text_draw_fit(app->text, canvas, x + INPUT_PAD + 2, y + line.ascent, "Output volume", INPUT_TEXT_TITLE, 1, width / 2, SE_COLOR_TEXT);
+	(void)kl_text_draw_fit(app->text, canvas, x + INPUT_PAD + 2, y + line.ascent, kl_tr("Output volume"), INPUT_TEXT_TITLE, 1, width / 2, SE_COLOR_TEXT);
 	if (available == 0) {
 		/* Without a sound output there is no volume to show (ws089-p012 C4). */
 		(void)snprintf(value, sizeof(value), "%s", "\xe2\x80\x94");
 	} else if (app->sound.muted) {
-		(void)snprintf(value, sizeof(value), "%s", "Muted");
+		(void)snprintf(value, sizeof(value), "%s", kl_tr("Muted"));
 	} else {
 		(void)snprintf(value, sizeof(value), "%d%%", app->sound.value);
 	}
@@ -306,28 +306,28 @@ se_sound_draw(
 
 	/* The ends' words. */
 	kl_text_metrics(app->text, INPUT_TEXT_SMALL, &line);
-	(void)kl_text_draw(app->text, canvas, x + INPUT_PAD + 2, y + 62 + line.ascent, "Quiet", 5U, INPUT_TEXT_SMALL, 0, SE_COLOR_TEXT_FAINT);
-	value_width = kl_text_width(app->text, "Loud", 4U, INPUT_TEXT_SMALL, 0);
-	(void)kl_text_draw(app->text, canvas, x + width - INPUT_PAD - value_width, y + 62 + line.ascent, "Loud", 4U, INPUT_TEXT_SMALL, 0, SE_COLOR_TEXT_FAINT);
+	(void)kl_text_draw(app->text, canvas, x + INPUT_PAD + 2, y + 62 + line.ascent, kl_tr("Quiet"), strlen(kl_tr("Quiet")), INPUT_TEXT_SMALL, 0, SE_COLOR_TEXT_FAINT);
+	value_width = kl_text_width(app->text, kl_tr("Loud"), strlen(kl_tr("Loud")), INPUT_TEXT_SMALL, 0);
+	(void)kl_text_draw(app->text, canvas, x + width - INPUT_PAD - value_width, y + 62 + line.ascent, kl_tr("Loud"), strlen(kl_tr("Loud")), INPUT_TEXT_SMALL, 0, SE_COLOR_TEXT_FAINT);
 	y += INPUT_BLOCK;
 
 	/* Mute: its label and line at the left, the switch at the right. */
 	kl_text_metrics(app->text, INPUT_TEXT_TITLE, &line);
 	kl_canvas_line(canvas, (float)(x + INPUT_PAD), (float)y - 0.5f, (float)(x + width - INPUT_PAD), (float)y - 0.5f, 1.0f, SE_COLOR_SEPARATOR);
-	(void)kl_text_draw_fit(app->text, canvas, x + INPUT_PAD + 2, y + 10 + line.ascent, "Mute", INPUT_TEXT_TITLE, 1, width / 2, SE_COLOR_TEXT);
-	(void)kl_text_draw_fit(app->text, canvas, x + INPUT_PAD + 2, y + 32 + line.ascent, "No sound plays while it is on.", INPUT_TEXT_SMALL, 0, width - 120, SE_COLOR_TEXT_SECONDARY);
+	(void)kl_text_draw_fit(app->text, canvas, x + INPUT_PAD + 2, y + 10 + line.ascent, kl_tr("Mute"), INPUT_TEXT_TITLE, 1, width / 2, SE_COLOR_TEXT);
+	(void)kl_text_draw_fit(app->text, canvas, x + INPUT_PAD + 2, y + 32 + line.ascent, kl_tr("No sound plays while it is on."), INPUT_TEXT_SMALL, 0, width - 120, SE_COLOR_TEXT_SECONDARY);
 	se_toggle_draw(app, canvas, x + width - INPUT_PAD - 44, y + 16, app->sound.muted, available, SE_SOUND_MUTE);
 
 	/* The output's card: the service's state and selectable output devices. */
 	card += height + INPUT_GAP;
 	running = se_sound_running(app);
-	service = "Not running";
+	service = kl_tr("Not running");
 	if (!app->sound.live)
-		service = "Not available on this desktop";
+		service = kl_tr("Not available on this desktop");
 	else if (running != 0 && !app->sound.state.device)
-		service = "Running, no sound output";
+		service = kl_tr("Running, no sound output");
 	else if (running != 0)
-		service = "Running";
+		service = kl_tr("Running");
 	{
 		size_t out_count;
 		size_t in_count;
@@ -452,11 +452,11 @@ se_sound_draw(
 	}
 
 	/* What the volume is, and why it cannot be changed now. */
-	note = "The system bar's volume icon changes the same volume.";
+	note = kl_tr("The system bar's volume icon changes the same volume.");
 	if (!app->sound.live)
-		note = "The sound is set from this desktop's own settings.";
+		note = kl_tr("The sound is set from this desktop's own settings.");
 	else if (!available)
-		note = "The volume can be changed when the sound service runs with a sound output.";
+		note = kl_tr("The volume can be changed when the sound service runs with a sound output.");
 	y = input_note(app, canvas, x, card + height + INPUT_GAP, width, note);
 
 	/* The edge below the cards. */
@@ -612,14 +612,20 @@ input_value_text(
 			value = INPUT_ACCEL_MIN;
 		if (value > INPUT_ACCEL_MAX)
 			value = INPUT_ACCEL_MAX;
-		(void)snprintf(text, size, "%s", input_accel_words[value]);
+		(void)snprintf(text, size, "%s", kl_tr(input_accel_words[value]));
 		break;
-	case INPUT_RATE:
-		(void)snprintf(text, size, "%d a second", value);
+	case INPUT_RATE: {
+		char num[16];
+		(void)snprintf(num, sizeof(num), "%d", value);
+		(void)kl_tr_format(text, size, kl_tr("{1} a second"), num, (const char *)NULL);
 		break;
-	default:
-		(void)snprintf(text, size, "%d ms", value);
+	}
+	default: {
+		char num[16];
+		(void)snprintf(num, sizeof(num), "%d", value);
+		(void)kl_tr_format(text, size, kl_tr("{1} ms"), num, (const char *)NULL);
 		break;
+	}
 	}
 }
 
@@ -643,7 +649,7 @@ input_slider_block(
 	/* The label at the left, the value at the right. */
 	number = *input_value(app, slider->index);
 	kl_text_metrics(app->text, INPUT_TEXT_TITLE, &line);
-	(void)kl_text_draw_fit(app->text, canvas, x + INPUT_PAD + 2, y + line.ascent, slider->label, INPUT_TEXT_TITLE, 1, width / 2, SE_COLOR_TEXT);
+	(void)kl_text_draw_fit(app->text, canvas, x + INPUT_PAD + 2, y + line.ascent, kl_tr(slider->label), INPUT_TEXT_TITLE, 1, width / 2, SE_COLOR_TEXT);
 	input_value_text(slider->index, number, value, sizeof(value));
 	value_width = kl_text_width(app->text, value, strlen(value), INPUT_TEXT_TITLE, 0);
 	(void)kl_text_draw(app->text, canvas, x + width - INPUT_PAD - value_width, y + line.ascent, value, strlen(value), INPUT_TEXT_TITLE, 0, SE_COLOR_TEXT_SECONDARY);
@@ -657,9 +663,13 @@ input_slider_block(
 
 	/* The ends' words. */
 	kl_text_metrics(app->text, INPUT_TEXT_SMALL, &line);
-	(void)kl_text_draw(app->text, canvas, x + INPUT_PAD + 2, y + 62 + line.ascent, slider->left, strlen(slider->left), INPUT_TEXT_SMALL, 0, SE_COLOR_TEXT_FAINT);
-	value_width = kl_text_width(app->text, slider->right, strlen(slider->right), INPUT_TEXT_SMALL, 0);
-	(void)kl_text_draw(app->text, canvas, x + width - INPUT_PAD - value_width, y + 62 + line.ascent, slider->right, strlen(slider->right), INPUT_TEXT_SMALL, 0, SE_COLOR_TEXT_FAINT);
+	{
+		const char *left = kl_tr(slider->left);
+		const char *right = kl_tr(slider->right);
+		(void)kl_text_draw(app->text, canvas, x + INPUT_PAD + 2, y + 62 + line.ascent, left, strlen(left), INPUT_TEXT_SMALL, 0, SE_COLOR_TEXT_FAINT);
+		value_width = kl_text_width(app->text, right, strlen(right), INPUT_TEXT_SMALL, 0);
+		(void)kl_text_draw(app->text, canvas, x + width - INPUT_PAD - value_width, y + 62 + line.ascent, right, strlen(right), INPUT_TEXT_SMALL, 0, SE_COLOR_TEXT_FAINT);
+	}
 
 	/* The edge below the block. */
 	return y + INPUT_BLOCK;
@@ -698,7 +708,7 @@ input_pointer_card(
 	/* Natural scrolling: its label and line at the left, the switch at the right. */
 	kl_text_metrics(app->text, INPUT_TEXT_TITLE, &line);
 	kl_canvas_line(canvas, (float)(x + INPUT_PAD), (float)y - 0.5f, (float)(x + width - INPUT_PAD), (float)y - 0.5f, 1.0f, SE_COLOR_SEPARATOR);
-	(void)kl_text_draw_fit(app->text, canvas, x + INPUT_PAD + 2, y + 10 + line.ascent, "Natural scrolling", INPUT_TEXT_TITLE, 1, width / 2, SE_COLOR_TEXT);
+	(void)kl_text_draw_fit(app->text, canvas, x + INPUT_PAD + 2, y + 10 + line.ascent, kl_tr("Natural scrolling"), INPUT_TEXT_TITLE, 1, width / 2, SE_COLOR_TEXT);
 	(void)kl_text_draw_fit(app->text, canvas, x + INPUT_PAD + 2, y + 32 + line.ascent, line_text, INPUT_TEXT_SMALL, 0, width - 120, SE_COLOR_TEXT_SECONDARY);
 	enabled = 0;
 	if (app->look.writable)
@@ -746,7 +756,7 @@ input_saving(
 	/* The last failure, or the lack of a home. */
 	text = app->look.message;
 	if (text[0] == '\0' && !app->look.writable)
-		text = "These settings cannot be changed on this desktop.";
+		text = kl_tr("These settings cannot be changed on this desktop.");
 	if (text[0] == '\0')
 		return top;
 

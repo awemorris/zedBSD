@@ -45,7 +45,7 @@ se_storage_analyze(
 	if (root == NULL)
 		root = storage->home;
 	if (root[0] == '\0') {
-		(void)snprintf(storage->message, sizeof(storage->message), "%s", "There is no home folder to analyse.");
+		(void)snprintf(storage->message, sizeof(storage->message), "%s", kl_tr("There is no home folder to analyse."));
 		storage->message_bad = 1;
 		app->dirty = 1;
 		return;
@@ -58,7 +58,7 @@ se_storage_analyze(
 	se_log("STORAGE analyze root=%s error=%d", storage->root, error);
 	storage->message[0] = '\0';
 	if (error != 0) {
-		(void)snprintf(storage->message, sizeof(storage->message), "The folder could not be read (%s).", strerror(error));
+		(void)kl_tr_format(storage->message, sizeof(storage->message), kl_tr("The folder could not be read ({1})."), strerror(error), (const char *)NULL);
 		storage->message_bad = 1;
 	}
 
@@ -102,7 +102,7 @@ se_storage_empty_trash(
 		error = se_trash_empty_start(&storage->trash, storage->trash_path);
 	se_log("STORAGE empty-trash path=%s error=%d", storage->trash_path, error);
 	if (error != 0) {
-		(void)snprintf(storage->message, sizeof(storage->message), "The Trash could not be emptied (%s).", strerror(error));
+		(void)kl_tr_format(storage->message, sizeof(storage->message), kl_tr("The Trash could not be emptied ({1})."), strerror(error), (const char *)NULL);
 		storage->message_bad = 1;
 	}
 
@@ -162,9 +162,9 @@ se_storage_poll(
 		se_trash_finish(&storage->trash);
 		se_log("STORAGE emptied removed=%llu errno=%d", (unsigned long long)removed, error);
 		storage->message_bad = 0;
-		(void)snprintf(storage->message, sizeof(storage->message), "%s", "The Trash is empty.");
+		(void)snprintf(storage->message, sizeof(storage->message), "%s", kl_tr("The Trash is empty."));
 		if (error != 0) {
-			(void)snprintf(storage->message, sizeof(storage->message), "Some items could not be removed from the Trash (%s).", strerror(error));
+			(void)kl_tr_format(storage->message, sizeof(storage->message), kl_tr("Some items could not be removed from the Trash ({1})."), strerror(error), (const char *)NULL);
 			storage->message_bad = 1;
 		}
 

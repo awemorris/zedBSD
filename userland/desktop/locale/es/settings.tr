@@ -1,8 +1,9 @@
+# The settings domain's texts in es (mk/tools/tr.py update).
 # userland/desktop/locale/settings.keys:3, userland/desktop/settings/ui.c:586
 msg	Settings	Ajustes
 # userland/desktop/locale/settings.keys:4
 msg	Change how {1} looks and works.	Cambiar el aspecto y el funcionamiento de {1}.
-# userland/desktop/locale/settings.keys:5
+# userland/desktop/locale/settings.keys:5, userland/desktop/settings/page-network.c:176, userland/desktop/settings/page-network.c:416
 msg	Wi-Fi	Wi-Fi
 # userland/desktop/locale/settings.keys:6
 msg	Join wireless networks and turn the radio on or off.	Unirse a redes inalámbricas y activar o desactivar la radio.
@@ -10,7 +11,7 @@ msg	Join wireless networks and turn the radio on or off.	Unirse a redes inalámb
 msg	Ethernet	Ethernet
 # userland/desktop/locale/settings.keys:8
 msg	Wired connections and their addresses.	Conexiones por cable y sus direcciones.
-# userland/desktop/locale/settings.keys:9
+# userland/desktop/locale/settings.keys:9, userland/desktop/settings/page-bluetooth.c:110, userland/desktop/settings/page-bluetooth.c:453
 msg	Bluetooth	Bluetooth
 # userland/desktop/locale/settings.keys:10
 msg	Pair and connect wireless devices.	Emparejar y conectar dispositivos inalámbricos.
@@ -38,7 +39,7 @@ msg	Choose which applications may notify you.	Elegir qué aplicaciones pueden en
 msg	Sound	Sonido
 # userland/desktop/locale/settings.keys:22
 msg	Volume and the sound output.	Volumen y salida de sonido.
-# userland/desktop/locale/settings.keys:23
+# userland/desktop/locale/settings.keys:23, userland/desktop/settings/page-about.c:95
 msg	Display	Pantalla
 # userland/desktop/locale/settings.keys:24
 msg	Arrange the displays and set their resolution and brightness.	Organizar las pantallas y ajustar su resolución y brillo.
@@ -64,7 +65,7 @@ msg	Mouse	Ratón
 msg	Pointer speed, acceleration and scrolling.	Velocidad del puntero, aceleración y desplazamiento.
 # userland/desktop/locale/settings.keys:35
 msg	Touchpad	Panel táctil
-# userland/desktop/locale/settings.keys:36
+# userland/desktop/locale/settings.keys:36, userland/desktop/settings/page-printers.c:99, userland/desktop/settings/page-printers.c:390
 msg	Printers	Impresoras
 # userland/desktop/locale/settings.keys:37
 msg	Add and manage printers.	Añadir y administrar impresoras.
@@ -162,41 +163,255 @@ msg	Calendar	Calendario
 msg	Phone	Teléfono
 # userland/desktop/locale/settings.keys:89, userland/desktop/settings/page-notifications.c:96
 msg	Browser	Navegador
-# userland/desktop/locale/settings.keys:91, userland/desktop/settings/page-input.c:335
+# userland/desktop/locale/settings.keys:91, userland/desktop/settings/page-input.c:350
 msg	Output Device	Dispositivo de salida
-# userland/desktop/locale/settings.keys:92, userland/desktop/settings/page-input.c:367
+# userland/desktop/locale/settings.keys:92, userland/desktop/settings/page-input.c:382
 msg	Input Device	Dispositivo de entrada
-# userland/desktop/locale/settings.keys:93, userland/desktop/settings/page-input.c:336
+# userland/desktop/locale/settings.keys:93, userland/desktop/settings/page-input.c:351
 msg	Sound service	Servicio de sonido
-# userland/desktop/locale/settings.keys:94, userland/desktop/settings/page-input.c:338, userland/desktop/settings/page-input.c:369
+# userland/desktop/locale/settings.keys:94, userland/desktop/settings/page-bluetooth.c:781, userland/desktop/settings/page-input.c:353
 msg	Device	Dispositivo
-# userland/desktop/locale/settings.keys:95, userland/desktop/settings/page-input.c:338
+# userland/desktop/locale/settings.keys:95, userland/desktop/settings/page-input.c:353
 msg	No output devices	Sin dispositivos de salida
-# userland/desktop/locale/settings.keys:96, userland/desktop/settings/page-input.c:369
+# userland/desktop/locale/settings.keys:96, userland/desktop/settings/page-input.c:384
 msg	No input devices	Sin dispositivos de entrada
-# userland/desktop/locale/settings.keys:97, userland/desktop/settings/page-input.c:401
+# userland/desktop/locale/settings.keys:97, userland/desktop/settings/page-input.c:416
 msg	Audio Format	Formato de audio
-# userland/desktop/locale/settings.keys:98, userland/desktop/settings/page-input.c:403
+# userland/desktop/locale/settings.keys:98, userland/desktop/settings/page-input.c:418
 msg	Format	Formato
-# userland/desktop/locale/settings.keys:99, userland/desktop/settings/page-input.c:403
+# userland/desktop/locale/settings.keys:99, userland/desktop/settings/page-input.c:418
 msg	No audio formats	Sin formatos de audio
+# userland/desktop/locale/settings.keys:101
+msg	Chinese (Pinyin)	Chino (Pinyin)
+# userland/desktop/locale/settings.keys:102
+msg	Simple Pinyin input method: type pinyin and choose a character.	Método de entrada Pinyin simple: escriba pinyin y elija un carácter.
+# userland/desktop/locale/settings.keys:104
+msg	Pointer speed	Velocidad del puntero
+# userland/desktop/locale/settings.keys:105
+msg	Slow	Lento
+# userland/desktop/locale/settings.keys:106
+msg	Fast	Rápido
+# userland/desktop/locale/settings.keys:107
+msg	Repeat rate	Velocidad de repetición
+# userland/desktop/locale/settings.keys:108
+msg	Delay before repeat	Retardo antes de repetir
+# userland/desktop/locale/settings.keys:109
+msg	Short	Corto
+# userland/desktop/locale/settings.keys:110
+msg	Long	Largo
+# userland/desktop/locale/settings.keys:111
+msg	Acceleration	Aceleración
+# userland/desktop/locale/settings.keys:112, userland/desktop/settings/page-network.c:420, userland/desktop/settings/page-network.c:1007
+msg	None	Ninguno
+# userland/desktop/locale/settings.keys:113
+msg	Mild	Suave
+# userland/desktop/locale/settings.keys:114
+msg	Medium	Media
+# userland/desktop/locale/settings.keys:115
+msg	Strong	Fuerte
+# userland/desktop/locale/settings.keys:116
+msg	English (US)	Inglés (EE. UU.)
+# userland/desktop/locale/settings.keys:117
+msg	English (US, International)	Inglés (EE. UU. internacional)
+# userland/desktop/locale/settings.keys:118
+msg	French (AZERTY)	Francés (AZERTY)
+# userland/desktop/locale/settings.keys:119
+msg	Spanish	Español
+# userland/desktop/locale/settings.keys:120
+msg	German	Alemán
+# userland/desktop/locale/settings.keys:121
+msg	Japanese (JIS)	Japonés (JIS)
+# userland/desktop/locale/settings.keys:123
+msg	Files here	Archivos aquí
+# userland/desktop/locale/settings.keys:124
+msg	Other folders	Otras carpetas
+# userland/desktop/locale/settings.keys:126
+msg	Address	Dirección
+# userland/desktop/locale/settings.keys:127, userland/desktop/settings/page-remote-desktop.c:106, userland/desktop/settings/page-sharing.c:100
+msg	Port	Puerto
+# userland/desktop/locale/settings.keys:128
+msg	Path or queue	Ruta o cola
+# userland/desktop/locale/settings.keys:129
+msg	Name	Nombre
+# userland/desktop/locale/settings.keys:133
+msg	Audio	Audio
+# userland/desktop/locale/settings.keys:134
+msg	Computer	Ordenador
+# userland/desktop/locale/settings.keys:136, userland/desktop/settings/page-network.c:1179
+msg	IPv4 address	Dirección IPv4
+# userland/desktop/locale/settings.keys:137, userland/desktop/settings/page-network.c:1180
+msg	Subnet mask	Máscara de subred
+# userland/desktop/locale/settings.keys:138, userland/desktop/settings/page-wired.c:100
+msg	IPv4 router	Router IPv4
+# userland/desktop/locale/settings.keys:139
+msg	DNS server 1	Servidor DNS 1
+# userland/desktop/locale/settings.keys:140
+msg	DNS server 2	Servidor DNS 2
+# userland/desktop/locale/settings.keys:141
+msg	Optional	Opcional
+# userland/desktop/locale/settings.keys:142
+msg	From DHCP when empty	Por DHCP si está vacío
+# userland/desktop/settings/dialog.c:489, userland/desktop/settings/page-display.c:278, userland/desktop/settings/page-network.c:876
+msg	Cancel	Cancelar
+# userland/desktop/settings/dialog.c:491, userland/desktop/settings/welcome.c:260
+msg	Close	Cerrar
+# userland/desktop/settings/dialog.c:503, userland/desktop/settings/dialog.c:504, userland/desktop/settings/welcome.c:250
+msg	Back	Atrás
+# userland/desktop/settings/network.c:381, userland/desktop/settings/network.c:431, userland/desktop/settings/page-network.c:1400
+msg	Connecting to {1}...	Conectando a {1}...
+# userland/desktop/settings/network.c:405, userland/desktop/settings/network.c:708
+msg	The key of {1} must be 8 to 63 characters.	La clave de {1} debe tener entre 8 y 63 caracteres.
+# userland/desktop/settings/network.c:650, userland/desktop/settings/network.c:848
+msg	The network could not do that ({1}).	La red no pudo realizar esa acción ({1}).
+# userland/desktop/settings/network.c:705
+msg	Connected to {1}.	Conectado a {1}.
+# userland/desktop/settings/network.c:711
+msg	The key of {1} could not be saved, or the network not joined.	No se pudo guardar la clave de {1} o unirse a la red.
+# userland/desktop/settings/network.c:714
+msg	{1} has no saved key.	{1} no tiene clave guardada.
+# userland/desktop/settings/network.c:718
+msg	{1} did not accept the key. Check the key and try again.	{1} no aceptó la clave. Compruébela e inténtelo de nuevo.
+# userland/desktop/settings/network.c:722
+msg	{1} is not in reach.	{1} está fuera de alcance.
+# userland/desktop/settings/network.c:726
+msg	Wi-Fi is off. Turn it on to join {1}.	El Wi-Fi está desactivado. Actívelo para unirse a {1}.
+# userland/desktop/settings/network.c:730
+msg	This account may not control Wi-Fi, so it cannot join {1}. Ask an administrator to add it to the network group.	Esta cuenta no puede controlar el Wi-Fi, por lo que no puede unirse a {1}. Pida a un administrador que la añada al grupo network.
+# userland/desktop/settings/network.c:734
+msg	Could not join {1} ({2}).	No se pudo unir a {1} ({2}).
+# userland/desktop/settings/network.c:757
+msg	Network settings are not available on this desktop.	La configuración de red no está disponible en este escritorio.
+# userland/desktop/settings/network.c:831
+msg	Wait for the network to answer, then try again.	Espere a que responda la red e inténtelo de nuevo.
+# userland/desktop/settings/page-about.c:88
+msg	Computer name	Nombre del equipo
+# userland/desktop/settings/page-about.c:89
+msg	Processor	Procesador
+# userland/desktop/settings/page-about.c:93
+msg	Processors	Procesadores
+# userland/desktop/settings/page-about.c:94, userland/desktop/settings/page-display.c:817
+msg	Graphics	Gráficos
+# userland/desktop/settings/page-about.c:99
+msg	Memory	Memoria
+# userland/desktop/settings/page-about.c:100
+msg	This computer	Este equipo
+# userland/desktop/settings/page-about.c:113
+msg	Operating system	Sistema operativo
+# userland/desktop/settings/page-about.c:114
+msg	Kernel	Núcleo
+# userland/desktop/settings/page-about.c:115
+msg	Architecture	Arquitectura
+# userland/desktop/settings/page-about.c:117
+msg	Up for	Tiempo activo
+# userland/desktop/settings/page-about.c:118
+msg	Software	Software
 # userland/desktop/settings/page-about.c:122
 msg	Show Welcome again	Mostrar de nuevo la bienvenida
+# userland/desktop/settings/page-bluetooth.c:111
+msg	This desktop has no Bluetooth.	Este escritorio no tiene Bluetooth.
+# userland/desktop/settings/page-bluetooth.c:386
+msg	It did not work.	No funcionó.
+# userland/desktop/settings/page-bluetooth.c:405
+msg	The phone did not take the pairing. On the phone, remove this computer from its Bluetooth devices, then press Use as phone again.	El teléfono no aceptó el emparejamiento. En el teléfono, elimine este equipo de sus dispositivos Bluetooth y vuelva a pulsar Usar como teléfono.
+# userland/desktop/settings/page-bluetooth.c:459
+msg	Another program answers the pairing questions.	Otro programa responde a las solicitudes de emparejamiento.
+# userland/desktop/settings/page-bluetooth.c:461, userland/desktop/settings/page-bluetooth.c:528
+msg	Looking for devices...	Buscando dispositivos...
+# userland/desktop/settings/page-bluetooth.c:526
+msg	Other Devices	Otros dispositivos
+# userland/desktop/settings/page-bluetooth.c:527
+msg	Devices nearby that can be paired.	Dispositivos cercanos que pueden emparejarse.
+# userland/desktop/settings/page-bluetooth.c:530
+msg	My Devices	Mis dispositivos
+# userland/desktop/settings/page-bluetooth.c:531
+msg	The devices paired with this computer.	Dispositivos emparejados con este equipo.
+# userland/desktop/settings/page-bluetooth.c:532
+msg	No device is paired.	No hay ningún dispositivo emparejado.
+# userland/desktop/settings/page-bluetooth.c:567
+msg	  Battery {1}	  Batería {1}
+# userland/desktop/settings/page-bluetooth.c:571
+msg	  Connected	  Conectado
+# userland/desktop/settings/page-bluetooth.c:574
+msg	  Paired the old, less safe way	  Emparejado con el método antiguo menos seguro
+# userland/desktop/settings/page-bluetooth.c:592, userland/desktop/settings/page-bluetooth.c:593
+msg	Pair	Emparejar
+# userland/desktop/settings/page-bluetooth.c:598, userland/desktop/settings/page-bluetooth.c:599, userland/desktop/settings/page-bluetooth.c:617
+msg	Use as phone	Usar como teléfono
+# userland/desktop/settings/page-bluetooth.c:603, userland/desktop/settings/page-bluetooth.c:604, userland/desktop/settings/page-printers.c:406
+msg	Remove	Eliminar
+# userland/desktop/settings/page-bluetooth.c:606, userland/desktop/settings/page-display.c:275, userland/desktop/settings/page-display.c:317
+msg	Connect	Conectar
+# userland/desktop/settings/page-bluetooth.c:608, userland/desktop/settings/page-display.c:306
+msg	Disconnect	Desconectar
+# userland/desktop/settings/page-bluetooth.c:619
+msg	Stop using as phone	Dejar de usar como teléfono
+# userland/desktop/settings/page-bluetooth.c:628
+msg	Also use contacts	Usar también contactos
+# userland/desktop/settings/page-bluetooth.c:630
+msg	Also use calls	Usar también llamadas
+# userland/desktop/settings/page-bluetooth.c:737
+msg	Bluetooth could not be asked.	No se pudo consultar a Bluetooth.
+# userland/desktop/settings/page-bluetooth.c:747, userland/desktop/settings/page-bluetooth.c:768
+msg	Bluetooth is not available on this computer.	Bluetooth no está disponible en este equipo.
+# userland/desktop/settings/page-bluetooth.c:752
+msg	No Bluetooth adapter was found.	No se encontró ningún adaptador Bluetooth.
+# userland/desktop/settings/page-bluetooth.c:754
+msg	Bluetooth is starting...	Iniciando Bluetooth...
+# userland/desktop/settings/page-bluetooth.c:756
+msg	Bluetooth is off.	Bluetooth está desactivado.
+# userland/desktop/settings/page-bluetooth.c:758
+msg	Bluetooth is on.	Bluetooth está activado.
+# userland/desktop/settings/page-bluetooth.c:760
+msg	The adapter's firmware is missing.	Falta el firmware del adaptador.
+# userland/desktop/settings/page-bluetooth.c:762
+msg	This adapter is not supported.	Este adaptador no es compatible.
+# userland/desktop/settings/page-bluetooth.c:916
+msg	The phone could not be asked.	No se pudo consultar al teléfono.
+# userland/desktop/settings/page-bluetooth.c:943
+msg	The phone's switch could not be changed.	No se pudo cambiar el interruptor del teléfono.
+# userland/desktop/settings/page-bluetooth.c:945
+msg	The phone is another account's.	Este teléfono pertenece a otra cuenta.
+# userland/desktop/settings/page-bluetooth.c:947
+msg	Bluetooth cannot do that here yet.	Bluetooth aún no puede hacer eso aquí.
+# userland/desktop/settings/page-bluetooth.c:955
+msg	The phone is used for messages.	El teléfono se usa para mensajes.
+# userland/desktop/settings/page-bluetooth.c:958
+msg	The phone is no longer used.	El teléfono ya no se usa.
+# userland/desktop/settings/page-bluetooth.c:976
+msg	Not used as phone	No se usa como teléfono
+# userland/desktop/settings/page-bluetooth.c:981
+msg	Allow access to messages on the phone	Permitir el acceso a los mensajes del teléfono
+# userland/desktop/settings/page-bluetooth.c:984
+msg	The phone does not share its messages	El teléfono no comparte sus mensajes
+# userland/desktop/settings/page-bluetooth.c:987
+msg	Another account's phone	Teléfono de otra cuenta
+# userland/desktop/settings/page-bluetooth.c:993
+msg	Allow access to contacts on the phone	Permitir el acceso a los contactos del teléfono
+# userland/desktop/settings/page-bluetooth.c:995
+msg	Contacts connecting...	Conectando contactos...
+# userland/desktop/settings/page-bluetooth.c:997
+msg	Contacts connected	Contactos conectados
+# userland/desktop/settings/page-bluetooth.c:999
+msg	Contacts not available	Contactos no disponibles
+# userland/desktop/settings/page-bluetooth.c:1005
+msg	Messages connected	Mensajes conectados
+# userland/desktop/settings/page-bluetooth.c:1007
+msg	Messages connecting...	Conectando mensajes...
+# userland/desktop/settings/page-bluetooth.c:1009
+msg	Messages not connected	Mensajes no conectados
+# userland/desktop/settings/page-bluetooth.c:1016
+msg	Used as phone (messages while you are signed in here)	Usado como teléfono (mensajes mientras está conectado)
+# userland/desktop/settings/page-bluetooth.c:1017
+msg	Used as phone (not connected)	Usado como teléfono (no conectado)
 # userland/desktop/settings/page-display.c:254
 msg	Connect Network Display	Conectar pantalla de red
-# userland/desktop/settings/page-display.c:275, userland/desktop/settings/page-display.c:317
-msg	Connect	Conectar
-# userland/desktop/settings/page-display.c:278
-msg	Cancel	Cancelar
 # userland/desktop/settings/page-display.c:285
 msg	Network Displays	Pantallas de red
 # userland/desktop/settings/page-display.c:286
 msg	Connect to a device running mikuterm on the local network.	Conectarse a un dispositivo con mikuterm en la red local.
 # userland/desktop/settings/page-display.c:290
 msg	No network displays found.	No se encontraron pantallas de red.
-# userland/desktop/settings/page-display.c:306
-msg	Disconnect	Desconectar
-# userland/desktop/settings/page-display.c:311
+# userland/desktop/settings/page-display.c:311, userland/desktop/settings/page-network.c:778, userland/desktop/settings/page-network.c:1399
 msg	Connecting...	Conectando...
 # userland/desktop/settings/page-display.c:659, userland/desktop/settings/page-display.c:1387
 msg	The brightness could not be changed.	No se pudo cambiar el brillo.
@@ -228,8 +443,6 @@ msg	The displays could not be changed.	No se pudieron cambiar las pantallas.
 msg	Screen	Pantalla
 # userland/desktop/settings/page-display.c:816
 msg	Mode	Modo
-# userland/desktop/settings/page-display.c:817
-msg	Graphics	Gráficos
 # userland/desktop/settings/page-display.c:844
 msg	Extend spreads the desktop over the displays. Mirror shows it on each.	Extender reparte el escritorio entre las pantallas. Duplicar lo muestra en cada una.
 # userland/desktop/settings/page-display.c:846
@@ -240,7 +453,7 @@ msg	Extend	Extender
 msg	Mirror	Duplicar
 # userland/desktop/settings/page-display.c:855
 msg	With one display both show the same.	Con una sola pantalla ambos muestran lo mismo.
-# userland/desktop/settings/page-display.c:867, userland/desktop/settings/page-display.c:868, userland/desktop/settings/page-languages.c:202
+# userland/desktop/settings/page-display.c:867, userland/desktop/settings/page-display.c:868, userland/desktop/settings/page-languages.c:220
 msg	Apply	Aplicar
 # userland/desktop/settings/page-display.c:869, userland/desktop/settings/page-display.c:870, userland/desktop/settings/page-display.c:2544
 msg	Revert	Revertir
@@ -346,6 +559,34 @@ msg	Personalization	Personalización
 msg	Devices	Dispositivos
 # userland/desktop/settings/page-home.c:65
 msg	System	Sistema
+# userland/desktop/settings/page-input.c:124, userland/desktop/settings/page-input.c:150
+msg	Pointer	Puntero
+# userland/desktop/settings/page-input.c:124
+msg	The content moves the way the wheel turns.	El contenido se mueve en la dirección de la rueda.
+# userland/desktop/settings/page-input.c:125
+msg	These apply to a mouse. A touch pad has its own page; a touch screen or a tablet places the pointer where it is touched.	Se aplican al ratón. El panel táctil tiene su propia página; la pantalla táctil coloca el puntero donde se toca.
+# userland/desktop/settings/page-input.c:150
+msg	The content moves with two fingers, as on a phone.	El contenido se mueve con dos dedos, como en un teléfono.
+# userland/desktop/settings/page-input.c:152
+msg	Gestures	Gestos
+# userland/desktop/settings/page-input.c:153
+msg	Click	Clic
+# userland/desktop/settings/page-input.c:153
+msg	Tap with one finger	Tocar con un dedo
+# userland/desktop/settings/page-input.c:154
+msg	Scroll	Desplazar
+# userland/desktop/settings/page-input.c:154
+msg	Move two fingers	Mover dos dedos
+# userland/desktop/settings/page-input.c:155
+msg	Switch windows	Cambiar de ventana
+# userland/desktop/settings/page-input.c:155
+msg	Tap with three fingers	Tocar con tres dedos
+# userland/desktop/settings/page-input.c:156
+msg	Wiseview, the desktop	Wiseview, el escritorio
+# userland/desktop/settings/page-input.c:156
+msg	Two fingers in from an edge	Dos dedos desde un borde
+# userland/desktop/settings/page-input.c:184
+msg	Key Repeat	Repetición de teclas
 # userland/desktop/settings/page-input.c:195
 msg	Modifier Keys	Teclas modificadoras
 # userland/desktop/settings/page-input.c:199
@@ -356,44 +597,222 @@ msg	Swap Left Ctrl and Caps Lock	Intercambiar Ctrl izquierdo y Bloq Mayús
 msg	Alt Super Swapping	Intercambio Alt / Super
 # userland/desktop/settings/page-input.c:206
 msg	Swap Alt and Super	Intercambiar Alt y Super
-# userland/desktop/settings/page-input.c:225
-msg	Keyboard Layout	Distribución del teclado
-# userland/desktop/settings/page-input.c:239
+# userland/desktop/settings/page-input.c:215
 msg	Applications started from now on repeat keys this way.	Las aplicaciones iniciadas desde ahora repetirán las teclas así.
+# userland/desktop/settings/page-input.c:245
+msg	Keyboard Layout	Distribución del teclado
+# userland/desktop/settings/page-input.c:290
+msg	Volume	Volumen
+# userland/desktop/settings/page-input.c:292
+msg	Output volume	Volumen de salida
+# userland/desktop/settings/page-input.c:297
+msg	Muted	Silenciado
+# userland/desktop/settings/page-input.c:309, userland/desktop/settings/page-input.c:309
+msg	Quiet	Bajo
+# userland/desktop/settings/page-input.c:310, userland/desktop/settings/page-input.c:310, userland/desktop/settings/page-input.c:311
+msg	Loud	Alto
+# userland/desktop/settings/page-input.c:317
+msg	Mute	Silenciar
+# userland/desktop/settings/page-input.c:318
+msg	No sound plays while it is on.	No se reproduce sonido mientras está activado.
+# userland/desktop/settings/page-input.c:324
+msg	Not running	Detenido
+# userland/desktop/settings/page-input.c:326, userland/desktop/settings/page-network.c:402
+msg	Not available on this desktop	No disponible en este escritorio
+# userland/desktop/settings/page-input.c:328
+msg	Running, no sound output	En ejecución, sin salida de audio
+# userland/desktop/settings/page-input.c:330, userland/desktop/settings/page-remote-desktop.c:96, userland/desktop/settings/page-sharing.c:90
+msg	Running	En ejecución
+# userland/desktop/settings/page-input.c:455
+msg	The system bar's volume icon changes the same volume.	El icono de volumen de la barra del sistema cambia el mismo volumen.
+# userland/desktop/settings/page-input.c:457
+msg	The sound is set from this desktop's own settings.	El sonido se configura desde los ajustes de este escritorio.
+# userland/desktop/settings/page-input.c:459
+msg	The volume can be changed when the sound service runs with a sound output.	El volumen se puede cambiar cuando el servicio de sonido funciona con una salida.
+# userland/desktop/settings/page-input.c:620
+msg	{1} a second	{1} por segundo
+# userland/desktop/settings/page-input.c:626
+msg	{1} ms	{1} ms
+# userland/desktop/settings/page-input.c:711
+msg	Natural scrolling	Desplazamiento natural
+# userland/desktop/settings/page-input.c:759, userland/desktop/settings/page-look.c:449
+msg	These settings cannot be changed on this desktop.	Estos ajustes no se pueden cambiar en este escritorio.
 # userland/desktop/settings/page-languages.c:113
 msg	Input method	Método de entrada
 # userland/desktop/settings/page-languages.c:113
 msg	What the keyboard types through. The change applies at once.	A través de qué escribe el teclado. El cambio se aplica de inmediato.
-# userland/desktop/settings/page-languages.c:128
+# userland/desktop/settings/page-languages.c:151
 msg	Display language	Idioma de pantalla
-# userland/desktop/settings/page-languages.c:128
+# userland/desktop/settings/page-languages.c:151
 msg	The language of the desktop's words. The change applies at once.	El idioma de los textos del escritorio. El cambio se aplica al instante.
-# userland/desktop/settings/page-languages.c:183
+# userland/desktop/settings/page-languages.c:201
 msg	Login screen	Pantalla de inicio de sesión
-# userland/desktop/settings/page-languages.c:183
+# userland/desktop/settings/page-languages.c:201
 msg	The language of the login screen, for everyone on this computer.	El idioma de la pantalla de inicio de sesión, para todos.
-# userland/desktop/settings/page-languages.c:184
+# userland/desktop/settings/page-languages.c:202
 msg	Not set (English)	Sin definir (inglés)
-# userland/desktop/settings/page-languages.c:187
+# userland/desktop/settings/page-languages.c:205
 msg	Now	Actual
-# userland/desktop/settings/page-languages.c:314
+# userland/desktop/settings/page-languages.c:332
 msg	Changed. The login screen uses it from the next time it shows.	Cambiado. La pantalla de inicio lo usará la próxima vez.
-# userland/desktop/settings/page-languages.c:326, userland/desktop/settings/page-languages.c:545
+# userland/desktop/settings/page-languages.c:344, userland/desktop/settings/page-languages.c:563
 msg	The change could not be made.	No se pudo realizar el cambio.
-# userland/desktop/settings/page-languages.c:454
+# userland/desktop/settings/page-languages.c:472
 msg	The change could not be asked.	No se pudo solicitar el cambio.
-# userland/desktop/settings/page-languages.c:466, userland/desktop/settings/page-remote-desktop.c:100
+# userland/desktop/settings/page-languages.c:484, userland/desktop/settings/page-remote-desktop.c:100, userland/desktop/settings/page-sharing.c:94
 msg	Changing...	Cambiando...
-# userland/desktop/settings/page-languages.c:500
+# userland/desktop/settings/page-languages.c:518
 msg	The login screen's language was changed.	Se cambió el idioma de la pantalla de inicio de sesión.
-# userland/desktop/settings/page-languages.c:536
+# userland/desktop/settings/page-languages.c:554
 msg	Only an administrator can change the login screen's language.	Solo un administrador puede cambiar el idioma de la pantalla de inicio.
-# userland/desktop/settings/page-languages.c:539
+# userland/desktop/settings/page-languages.c:557
 msg	Your password is wrong.	Su contraseña es incorrecta.
-# userland/desktop/settings/page-languages.c:542
+# userland/desktop/settings/page-languages.c:560, userland/desktop/settings/page-remote-desktop.c:297, userland/desktop/settings/page-remote-desktop.c:324
 msg	Another change is under way. Try again in a moment.	Hay otro cambio en curso. Inténtelo en un momento.
-# userland/desktop/settings/page-look.c:605
+# userland/desktop/settings/page-look.c:122
+msg	Dark appearance	Apariencia oscura
+# userland/desktop/settings/page-look.c:124
+msg	Dark windows and desktop, easier on the eyes at night.	Ventanas y escritorio oscuros, más cómodos de noche.
+# userland/desktop/settings/page-look.c:133
+msg	Windows	Ventanas
+# userland/desktop/settings/page-look.c:133
+msg	How much of the desktop shows through the windows.	Cuánto del escritorio se transparenta a través de las ventanas.
+# userland/desktop/settings/page-look.c:135
+msg	Window opacity	Opacidad de ventanas
+# userland/desktop/settings/page-look.c:151
+msg	See-through	Transparente
+# userland/desktop/settings/page-look.c:152
+msg	Opaque	Opaco
+# userland/desktop/settings/page-look.c:161
+msg	Frosted glass	Cristal esmerilado
+# userland/desktop/settings/page-look.c:163
+msg	The windows' panels show the desktop blurred behind them. Off makes them solid.	Los paneles muestran el escritorio difuminado detrás. Desactivado los hace sólidos.
+# userland/desktop/settings/page-look.c:244
+msg	Reading the disks...	Leyendo los discos...
+# userland/desktop/settings/page-look.c:251
+msg	No disk could be read.	No se pudo leer ningún disco.
+# userland/desktop/settings/page-look.c:554
+msg	Disk at {1}	Disco en {1}
+# userland/desktop/settings/page-look.c:573
+msg	{1} used of {2}  ·  {3} available	{1} usados de {2}  ·  {3} disponibles
+# userland/desktop/settings/page-look.c:609
 msg	Accent color	Color de énfasis
+# userland/desktop/settings/page-network.c:184
+msg	Keys are kept in your account and used again when a network is in reach.	Las claves se guardan en su cuenta y se reutilizan cuando una red está al alcance.
+# userland/desktop/settings/page-network.c:230
+msg	No wired interface	Sin interfaz cableada
+# userland/desktop/settings/page-network.c:230
+msg	This computer has no Ethernet port, or its driver is not there.	Este equipo no tiene puerto Ethernet o falta su controlador.
+# userland/desktop/settings/page-network.c:398
+msg	Connection Status	Estado de la conexión
+# userland/desktop/settings/page-network.c:402, userland/desktop/settings/page-network.c:404, userland/desktop/settings/page-network.c:406
+msg	Internet	Internet
+# userland/desktop/settings/page-network.c:402, userland/desktop/settings/page-network.c:404
+msg	Unknown	Desconocido
+# userland/desktop/settings/page-network.c:404
+msg	The network service is not running	El servicio de red no está en ejecución
+# userland/desktop/settings/page-network.c:406, userland/desktop/settings/page-network.c:448, userland/desktop/settings/page-network.c:780
+msg	Connected	Conectado
+# userland/desktop/settings/page-network.c:406
+msg	Online	En línea
+# userland/desktop/settings/page-network.c:408, userland/desktop/settings/page-network.c:450, userland/desktop/settings/page-network.c:950
+msg	Not connected	No conectado
+# userland/desktop/settings/page-network.c:408
+msg	No network in use	Sin red en uso
+# userland/desktop/settings/page-network.c:416, userland/desktop/settings/page-network.c:418, userland/desktop/settings/page-network.c:420
+msg	Active network	Red activa
+# userland/desktop/settings/page-network.c:418, userland/desktop/settings/page-network.c:448, userland/desktop/settings/page-network.c:450
+msg	Wired	Cableado
+# userland/desktop/settings/page-network.c:431, userland/desktop/settings/page-network.c:960, userland/desktop/settings/page-network.c:1161
+msg	No address	Sin dirección
+# userland/desktop/settings/page-network.c:443
+msg	IP address	Dirección IP
+# userland/desktop/settings/page-network.c:574
+msg	Networks	Redes
+# userland/desktop/settings/page-network.c:576
+msg	Wi-Fi Networks	Redes Wi-Fi
+# userland/desktop/settings/page-network.c:577
+msg	Connect to available wireless networks.	Conectar a redes inalámbricas disponibles.
+# userland/desktop/settings/page-network.c:579
+msg	Searching...	Buscando...
+# userland/desktop/settings/page-network.c:588, userland/desktop/settings/page-network.c:1392
+msg	This computer has no Wi-Fi radio.	Este equipo no tiene radio Wi-Fi.
+# userland/desktop/settings/page-network.c:591, userland/desktop/settings/page-network.c:1394
+msg	Wi-Fi is off.	El Wi-Fi está desactivado.
+# userland/desktop/settings/page-network.c:595
+msg	No networks in reach.	No hay redes al alcance.
+# userland/desktop/settings/page-network.c:598
+msg	No networks found yet.	Aún no se encontraron redes.
+# userland/desktop/settings/page-network.c:628, userland/desktop/settings/page-network.c:628
+msg	All Wi-Fi networks	Todas las redes Wi-Fi
+# userland/desktop/settings/page-network.c:772
+msg	Open	Abierta
+# userland/desktop/settings/page-network.c:774
+msg	Secured	Segura
+# userland/desktop/settings/page-network.c:776
+msg	Saved	Guardada
+# userland/desktop/settings/page-network.c:873
+msg	Show	Mostrar
+# userland/desktop/settings/page-network.c:875
+msg	Hide	Ocultar
+# userland/desktop/settings/page-network.c:877, userland/desktop/settings/page-network.c:880
+msg	Join	Unirse
+# userland/desktop/settings/page-network.c:894
+msg	Key (8 to 63 characters)	Clave (8 a 63 caracteres)
+# userland/desktop/settings/page-network.c:933
+msg	Ethernet / LAN	Ethernet / LAN
+# userland/desktop/settings/page-network.c:933
+msg	Wired network connection.	Conexión de red cableada.
+# userland/desktop/settings/page-network.c:937
+msg	No wired interface.	No hay interfaz cableada.
+# userland/desktop/settings/page-network.c:966, userland/desktop/settings/page-network.c:1149
+msg	Ethernet ({1})	Ethernet ({1})
+# userland/desktop/settings/page-network.c:967, userland/desktop/settings/page-network.c:972, userland/desktop/settings/page-updates.c:244
+msg	Details	Detalles
+# userland/desktop/settings/page-network.c:1003
+msg	DNS	DNS
+# userland/desktop/settings/page-network.c:1003
+msg	The servers that find names on the internet.	Los servidores que resuelven nombres en Internet.
+# userland/desktop/settings/page-network.c:1007
+msg	Servers	Servidores
+# userland/desktop/settings/page-network.c:1015
+msg	Server {1}	Servidor {1}
+# userland/desktop/settings/page-network.c:1041
+msg	Network Activity	Actividad de red
+# userland/desktop/settings/page-network.c:1041
+msg	The graph shows every interface's traffic since this window opened.	El gráfico muestra el tráfico de cada interfaz desde que se abrió esta ventana.
+# userland/desktop/settings/page-network.c:1046, userland/desktop/settings/page-network.c:1046
+msg	Download	Descarga
+# userland/desktop/settings/page-network.c:1050, userland/desktop/settings/page-network.c:1050
+msg	Upload	Subida
+# userland/desktop/settings/page-network.c:1053
+msg	Since the computer started	Desde el inicio
+# userland/desktop/settings/page-network.c:1159, userland/desktop/settings/page-network.c:1161, userland/desktop/settings/page-network.c:1163
+msg	Status	Estado
+# userland/desktop/settings/page-network.c:1163
+msg	No cable	Sin cable
+# userland/desktop/settings/page-network.c:1165
+msg	Down	Inactivo
+# userland/desktop/settings/page-network.c:1170
+msg	Link speed	Velocidad de enlace
+# userland/desktop/settings/page-network.c:1181
+msg	Hardware address	Dirección física
+# userland/desktop/settings/page-network.c:1185
+msg	MTU	MTU
+# userland/desktop/settings/page-network.c:1187
+msg	Received	Recibidos
+# userland/desktop/settings/page-network.c:1189
+msg	Sent	Enviados
+# userland/desktop/settings/page-network.c:1385
+msg	Wi-Fi settings are not available on this desktop.	Los ajustes de Wi-Fi no están disponibles en este escritorio.
+# userland/desktop/settings/page-network.c:1387, userland/desktop/settings/wired.c:264
+msg	The network service is not running.	El servicio de red no está en ejecución.
+# userland/desktop/settings/page-network.c:1396
+msg	Looking for a saved network.	Buscando una red guardada.
+# userland/desktop/settings/page-network.c:1403
+msg	Connected.	Conectado.
+# userland/desktop/settings/page-network.c:1409
+msg	On, and not connected.	Activado, sin conexión.
 # userland/desktop/settings/page-notifications.c:84
 msg	Applications	Aplicaciones
 # userland/desktop/settings/page-notifications.c:84
@@ -430,30 +849,82 @@ msg	2 hours	2 horas
 msg	1 hour	1 hora
 # userland/desktop/settings/page-power.c:268
 plural	{1} minute	{1} minutes	{1} minuto	{1} minutos
+# userland/desktop/settings/page-printers.c:100
+msg	This desktop cannot print.	Este escritorio no puede imprimir.
+# userland/desktop/settings/page-printers.c:318
+msg	Done.	Hecho.
+# userland/desktop/settings/page-printers.c:321
+msg	The printer is changed.	Se actualizó la impresora.
+# userland/desktop/settings/page-printers.c:328
+msg	The printer is added.	Se añadió la impresora.
+# userland/desktop/settings/page-printers.c:337
+msg	That printer is already added, or is not known.	Esa impresora ya está añadida o no se reconoce.
+# userland/desktop/settings/page-printers.c:340
+msg	There are too many printers or jobs.	Hay demasiadas impresoras o trabajos.
+# userland/desktop/settings/page-printers.c:343
+msg	The printers could not be changed.	No se pudieron cambiar las impresoras.
+# userland/desktop/settings/page-printers.c:390
+msg	The printers this account prints to.	Las impresoras que usa esta cuenta.
+# userland/desktop/settings/page-printers.c:392
+msg	No printer is added yet.	Aún no se añadió ninguna impresora.
+# userland/desktop/settings/page-printers.c:409, userland/desktop/settings/page-printers.c:410, userland/desktop/settings/page-wired.c:112
+msg	Edit	Editar
+# userland/desktop/settings/page-printers.c:413
+msg	Default	Predeterminada
+# userland/desktop/settings/page-printers.c:417, userland/desktop/settings/page-printers.c:418
+msg	Make Default	Hacer predeterminada
+# userland/desktop/settings/page-printers.c:450
+msg	Add a Printer	Añadir impresora
+# userland/desktop/settings/page-printers.c:450
+msg	Its address on the network, and how it takes documents.	Su dirección en la red y cómo recibe documentos.
+# userland/desktop/settings/page-printers.c:453
+msg	Protocol	Protocolo
+# userland/desktop/settings/page-printers.c:468, userland/desktop/settings/page-printers.c:469
+msg	Add Printer	Añadir impresora
+# userland/desktop/settings/page-printers.c:498
+msg	Print Jobs	Trabajos de impresión
+# userland/desktop/settings/page-printers.c:498
+msg	What was sent to the printers lately.	Lo enviado recientemente a las impresoras.
+# userland/desktop/settings/page-printers.c:500
+msg	Nothing was printed yet.	Aún no se imprimió nada.
+# userland/desktop/settings/page-printers.c:643
+msg	Edit a Printer	Editar impresora
+# userland/desktop/settings/page-printers.c:653, userland/desktop/settings/page-printers.c:654
+msg	Save	Guardar
+# userland/desktop/settings/page-printers.c:739
+msg	Check the address and the port.	Compruebe la dirección y el puerto.
+# userland/desktop/settings/page-printers.c:752
+msg	Waiting	En espera
+# userland/desktop/settings/page-printers.c:754
+msg	Sending	Enviando
+# userland/desktop/settings/page-printers.c:756
+msg	Printing	Imprimiendo
+# userland/desktop/settings/page-printers.c:758
+msg	Done	Hecho
+# userland/desktop/settings/page-printers.c:760
+msg	Cancelled	Cancelado
+# userland/desktop/settings/page-printers.c:767
+msg	Failed	Error
+# userland/desktop/settings/page-printers.c:768
+msg	Failed ({1})	Error ({1})
 # userland/desktop/settings/page-remote-desktop.c:78
 msg	Remote Desktop	Escritorio remoto
 # userland/desktop/settings/page-remote-desktop.c:78
 msg	Other computers may connect to this desktop with RDP.	Otros equipos pueden conectarse a este escritorio mediante RDP.
 # userland/desktop/settings/page-remote-desktop.c:81
 msg	Remote Desktop (RDP)	Escritorio remoto (RDP)
-# userland/desktop/settings/page-remote-desktop.c:82
+# userland/desktop/settings/page-remote-desktop.c:82, userland/desktop/settings/page-sharing.c:75
 msg	Turned on, it also starts with the computer.	Activado, también se inicia con el equipo.
 # userland/desktop/settings/page-remote-desktop.c:84
 msg	Remote Desktop is set by this desktop's own tools.	El escritorio remoto se configura con las herramientas de este escritorio.
 # userland/desktop/settings/page-remote-desktop.c:86
 msg	The RDP server is not installed on this computer.	El servidor RDP no está instalado en este equipo.
-# userland/desktop/settings/page-remote-desktop.c:88
+# userland/desktop/settings/page-remote-desktop.c:88, userland/desktop/settings/page-sharing.c:81
 msg	Only an administrator (a member of wheel) can change this.	Solo un administrador (miembro de wheel) puede cambiar esto.
-# userland/desktop/settings/page-remote-desktop.c:94
+# userland/desktop/settings/page-remote-desktop.c:94, userland/desktop/settings/page-sharing.c:88
 msg	Stopped	Detenido
-# userland/desktop/settings/page-remote-desktop.c:96
-msg	Running	En ejecución
-# userland/desktop/settings/page-remote-desktop.c:98
+# userland/desktop/settings/page-remote-desktop.c:98, userland/desktop/settings/page-sharing.c:92
 msg	Not installed	No instalado
-# userland/desktop/settings/page-remote-desktop.c:105, userland/desktop/settings/page-updates.c:239
-msg	Status	Estado
-# userland/desktop/settings/page-remote-desktop.c:106
-msg	Port	Puerto
 # userland/desktop/settings/page-remote-desktop.c:107
 msg	Connect to	Conectar a
 # userland/desktop/settings/page-remote-desktop.c:121
@@ -478,37 +949,133 @@ msg	Update	Actualizar
 msg	Register	Registrar
 # userland/desktop/settings/page-remote-desktop.c:140
 msg	Account password	Contraseña de la cuenta
+# userland/desktop/settings/page-remote-desktop.c:294
+msg	Only an administrator (a member of wheel) can change Remote Desktop.	Solo un administrador (miembro de wheel) puede cambiar el Escritorio remoto.
+# userland/desktop/settings/page-remote-desktop.c:300
+msg	This desktop cannot change Remote Desktop.	Este escritorio no puede cambiar el Escritorio remoto.
+# userland/desktop/settings/page-remote-desktop.c:303
+msg	Remote Desktop could not be changed.	No se pudo cambiar el Escritorio remoto.
+# userland/desktop/settings/page-remote-desktop.c:316
+msg	User registered for Remote Desktop.	Usuario registrado para Escritorio remoto.
+# userland/desktop/settings/page-remote-desktop.c:320
+msg	Incorrect password.	Contraseña incorrecta.
+# userland/desktop/settings/page-remote-desktop.c:328
+msg	This desktop cannot register Remote Desktop users.	Este escritorio no puede registrar usuarios de Escritorio remoto.
+# userland/desktop/settings/page-remote-desktop.c:332
+msg	Could not register user for Remote Desktop.	No se pudo registrar al usuario para Escritorio remoto.
+# userland/desktop/settings/page-sharing.c:70
+msg	Remote Login	Inicio de sesión remoto
+# userland/desktop/settings/page-sharing.c:70
+msg	Other computers may log in here with SSH.	Otros equipos pueden iniciar sesión aquí mediante SSH.
+# userland/desktop/settings/page-sharing.c:74
+msg	Remote Login (SSH)	Inicio de sesión remoto (SSH)
+# userland/desktop/settings/page-sharing.c:77
+msg	Remote Login is set by this desktop's own tools.	El inicio de sesión remoto se configura con las herramientas de este escritorio.
+# userland/desktop/settings/page-sharing.c:79
+msg	The SSH server is not installed on this computer.	El servidor SSH no está instalado en este equipo.
+# userland/desktop/settings/page-sharing.c:102, userland/desktop/settings/page-sharing.c:104
+msg	Host key	Clave de host
+# userland/desktop/settings/page-sharing.c:104
+msg	Made when the server first starts	Generada al iniciar el servidor por primera vez
+# userland/desktop/settings/page-sharing.c:105
+msg	Log in with	Iniciar sesión con
+# userland/desktop/settings/page-sharing.c:119
+msg	Cloud storage	Almacenamiento en la nube
+# userland/desktop/settings/page-sharing.c:122
+msg	OneDrive and {1}'s own storage come in a later version of {2}.	OneDrive y el almacenamiento propio de {1} llegarán en una futura versión de {2}.
+# userland/desktop/settings/page-sharing.c:154, userland/desktop/settings/page-sharing.c:234
+msg	This desktop cannot change Remote Login.	Este escritorio no puede cambiar el inicio de sesión remoto.
+# userland/desktop/settings/page-sharing.c:228
+msg	Only an administrator (a member of wheel) can change Remote Login.	Solo un administrador (miembro de wheel) puede cambiar el inicio de sesión remoto.
+# userland/desktop/settings/page-sharing.c:237
+msg	Remote Login could not be changed.	No se pudo cambiar el inicio de sesión remoto.
+# userland/desktop/settings/page-sharing.c:280
+msg	Not connected to a network	Sin conexión a la red
+# userland/desktop/settings/page-storage.c:178
+msg	Your home folder	Su carpeta personal
+# userland/desktop/settings/page-storage.c:179
+msg	Folder use	Uso de carpetas
+# userland/desktop/settings/page-storage.c:183
+msg	Analyze	Analizar
+# userland/desktop/settings/page-storage.c:185
+msg	Stop	Detener
+# userland/desktop/settings/page-storage.c:191, userland/desktop/settings/page-storage.c:191
+msg	Up	Subir
+# userland/desktop/settings/page-storage.c:195, userland/desktop/settings/page-storage.c:298
+msg	files	archivos
+# userland/desktop/settings/page-storage.c:197, userland/desktop/settings/page-storage.c:300
+msg	file	archivo
+# userland/desktop/settings/page-storage.c:203
+msg	Counting... {1} in {2} {3}	Contando... {1} en {2} {3}
+# userland/desktop/settings/page-storage.c:206, userland/desktop/settings/page-storage.c:304
+msg	{1} in {2} {3}	{1} en {2} {3}
+# userland/desktop/settings/page-storage.c:209
+msg	Stopped: {1} in {2} {3} counted	Detenido: {1} en {2} {3} contados
+# userland/desktop/settings/page-storage.c:212
+msg	Analyze counts how much each folder takes.	Analizar calcula cuánto ocupa cada carpeta.
+# userland/desktop/settings/page-storage.c:293
+msg	Trash	Papelera
+# userland/desktop/settings/page-storage.c:293
+msg	What Files moved to the Trash.	Elementos movidos a la papelera desde Files.
+# userland/desktop/settings/page-storage.c:307
+msg	Counting...	Contando...
+# userland/desktop/settings/page-storage.c:309, userland/desktop/settings/storage.c:165
+msg	The Trash is empty.	La papelera está vacía.
+# userland/desktop/settings/page-storage.c:311
+msg	Emptying the Trash...	Vaciando la papelera...
+# userland/desktop/settings/page-storage.c:319, userland/desktop/settings/page-storage.c:319
+msg	Empty	Vaciar
+# userland/desktop/settings/page-storage.c:321, userland/desktop/settings/page-storage.c:322
+msg	Empty Trash	Vaciar papelera
+# userland/desktop/settings/page-storage.c:332
+msg	Empty the Trash? Its items are removed for good.	¿Vaciar la papelera? Sus elementos se eliminarán para siempre.
+# userland/desktop/settings/page-storage.c:376
+msg	Recent items	Elementos recientes
+# userland/desktop/settings/page-storage.c:376
+msg	The files applications opened lately, shown in Files' Recents.	Archivos abiertos recientemente, mostrados en Recientes de Files.
+# userland/desktop/settings/page-storage.c:377
+msg	Keep recent items	Guardar elementos recientes
+# userland/desktop/settings/page-storage.c:382
+msg	Turning this off clears the list.	Al desactivarlo se borra la lista.
 # userland/desktop/settings/page-updates.c:57
 msg	Not checked yet.	Aún no comprobado.
-# userland/desktop/settings/page-updates.c:78
+# userland/desktop/settings/page-updates.c:81
 msg	Could not start update action.	No se pudo iniciar la actualización.
-# userland/desktop/settings/page-updates.c:90
-msg	Checking for updates...	Buscando actualizaciones...
 # userland/desktop/settings/page-updates.c:93
+msg	Checking for updates...	Buscando actualizaciones...
+# userland/desktop/settings/page-updates.c:96
 msg	Starting update...	Iniciando actualización...
-# userland/desktop/settings/page-updates.c:180
-msg	Update action was cancelled or failed.	La actualización se canceló o falló.
-# userland/desktop/settings/page-updates.c:182
-msg	Update action failed.	La actualización falló.
-# userland/desktop/settings/page-updates.c:185
+# userland/desktop/settings/page-updates.c:112, userland/desktop/settings/page-updates.c:137, userland/desktop/settings/page-updates.c:188
 msg	System is up to date.	El sistema está actualizado.
-# userland/desktop/settings/page-updates.c:190
+# userland/desktop/settings/page-updates.c:116
+msg	Update available: {1}	Actualización disponible: {1}
+# userland/desktop/settings/page-updates.c:126
+msg	Checking release...	Comprobando versión...
+# userland/desktop/settings/page-updates.c:128
+msg	Downloading {1}...	Descargando {1}...
+# userland/desktop/settings/page-updates.c:130
+msg	Staging update...	Preparando actualización...
+# userland/desktop/settings/page-updates.c:132
+msg	Applying update...	Aplicando actualización...
+# userland/desktop/settings/page-updates.c:142, userland/desktop/settings/page-updates.c:193
 msg	Update installed. Restart to finish.	Actualización instalada. Reinicie para finalizar.
-# userland/desktop/settings/page-updates.c:235
-msg	System Update	Actualización del sistema
-# userland/desktop/settings/page-updates.c:236
-msg	Check for and install base-system updates.	Buscar e instalar actualizaciones del sistema base.
-# userland/desktop/settings/page-updates.c:237
-msg	Package	Paquete
+# userland/desktop/settings/page-updates.c:183
+msg	Update action was cancelled or failed.	La actualización se canceló o falló.
+# userland/desktop/settings/page-updates.c:185
+msg	Update action failed.	La actualización falló.
 # userland/desktop/settings/page-updates.c:238
-msg	Installed	Instalado
+msg	System Update	Actualización del sistema
+# userland/desktop/settings/page-updates.c:239
+msg	Check for and install base-system updates.	Buscar e instalar actualizaciones del sistema base.
+# userland/desktop/settings/page-updates.c:240
+msg	Package	Paquete
 # userland/desktop/settings/page-updates.c:241
-msg	Details	Detalles
-# userland/desktop/settings/page-updates.c:246, userland/desktop/settings/page-updates.c:248
+msg	Installed	Instalado
+# userland/desktop/settings/page-updates.c:249, userland/desktop/settings/page-updates.c:251
 msg	Restart Now	Reiniciar ahora
-# userland/desktop/settings/page-updates.c:250, userland/desktop/settings/page-updates.c:253
+# userland/desktop/settings/page-updates.c:253, userland/desktop/settings/page-updates.c:256
 msg	Install Update	Instalar actualización
-# userland/desktop/settings/page-updates.c:251, userland/desktop/settings/page-updates.c:255, userland/desktop/settings/page-updates.c:257
+# userland/desktop/settings/page-updates.c:254, userland/desktop/settings/page-updates.c:258, userland/desktop/settings/page-updates.c:260
 msg	Check for Updates	Buscar actualizaciones
 # userland/desktop/settings/page-users-admin.c:160
 msg	Manage users	Administrar usuarios
@@ -520,8 +1087,6 @@ msg	Security keys	Llaves de seguridad
 msg	Sign in and unlock with a FIDO2 security key, plugged in or held to the reader.	Inicie sesión y desbloquee con una llave FIDO2 conectada o acercada al lector.
 # userland/desktop/settings/page-users-keys.c:482
 msg	This desktop cannot use security keys here.	Este escritorio no puede usar llaves de seguridad aquí.
-# userland/desktop/settings/page-users-keys.c:498, userland/desktop/settings/page-users-keys.c:501
-msg	Remove	Eliminar
 # userland/desktop/settings/page-users-keys.c:506, userland/desktop/settings/page-users-keys.c:508
 msg	Add Key	Añadir llave
 # userland/desktop/settings/page-users-keys.c:513
@@ -571,42 +1136,82 @@ msg	Security Keys	Llaves de seguridad
 # userland/desktop/settings/page-users.c:359
 msg	Users on this computer	Usuarios en este equipo
 # userland/desktop/settings/page-users.c:361
-msg	None	Ninguno
-# userland/desktop/settings/page-users.c:361
 msg	No other accounts to show.	No hay otras cuentas que mostrar.
+# userland/desktop/settings/page-wired.c:89
+msg	IP ({1})	IP ({1})
+# userland/desktop/settings/page-wired.c:96
+msg	IPv4 configured by	IPv4 configurado por
+# userland/desktop/settings/page-wired.c:104, userland/desktop/settings/page-wired.c:138, userland/desktop/settings/page-wired.c:424
+msg	IPv6 address	Dirección IPv6
+# userland/desktop/settings/page-wired.c:110, userland/desktop/settings/page-wired.c:148
+msg	IPv6 router	Router IPv6
+# userland/desktop/settings/page-wired.c:115, userland/desktop/settings/page-wired.c:115
+msg	Use DHCP	Usar DHCP
+# userland/desktop/settings/page-wired.c:121
+msg	DHCP gives the address by itself; a static one is typed here.	DHCP asigna la dirección automáticamente; una estática se escribe aquí.
+# userland/desktop/settings/page-wired.c:124, userland/desktop/settings/page-wired.c:125, userland/desktop/settings/page-wired.c:435
+msg	DHCP	DHCP
+# userland/desktop/settings/page-wired.c:126
+msg	Static	Estática
+# userland/desktop/settings/page-wired.c:127
+msg	Configure	Configurar
+# userland/desktop/settings/page-wired.c:357, userland/desktop/settings/page-wired.c:357
+msg	From DHCP	Por DHCP
+# userland/desktop/settings/page-wired.c:421
+msg	IPv6 link-local	IPv6 enlace local
+# userland/desktop/settings/page-wired.c:437
+msg	Static address	Dirección estática
+# userland/desktop/settings/page-wired.c:443
+msg	Not known	Desconocido
+# userland/desktop/settings/search.c:285
+msg	Nothing matches "{1}".	Nada coincide con "{1}".
 # userland/desktop/settings/search.c:529
 msg	Coming in a later version	Disponible en una versión posterior
+# userland/desktop/settings/storage.c:48
+msg	There is no home folder to analyse.	No hay carpeta personal que analizar.
+# userland/desktop/settings/storage.c:61
+msg	The folder could not be read ({1}).	No se pudo leer la carpeta ({1}).
+# userland/desktop/settings/storage.c:105
+msg	The Trash could not be emptied ({1}).	No se pudo vaciar la papelera ({1}).
+# userland/desktop/settings/storage.c:167
+msg	Some items could not be removed from the Trash ({1}).	Algunos elementos no se pudieron eliminar de la papelera ({1}).
 # userland/desktop/settings/titlebar.c:227
 msg	Search settings	Buscar en ajustes
 # userland/desktop/settings/ui.c:589
 msg	Search	Buscar
-# userland/desktop/settings/welcome.c:163, userland/desktop/settings/welcome.c:164
+# userland/desktop/settings/welcome.c:167, userland/desktop/settings/welcome.c:168
 msg	Skip	Omitir
-# userland/desktop/settings/welcome.c:245, userland/desktop/settings/welcome.c:246
-msg	Back	Atrás
-# userland/desktop/settings/welcome.c:251
+# userland/desktop/settings/welcome.c:256
 msg	Next	Siguiente
-# userland/desktop/settings/welcome.c:253
+# userland/desktop/settings/welcome.c:258
 msg	Start using {1}	Empezar a usar {1}
-# userland/desktop/settings/welcome.c:255
-msg	Close	Cerrar
-# userland/desktop/settings/welcome.c:396
+# userland/desktop/settings/welcome.c:427
 msg	Files could not be opened. Open it from App Home.	No se pudo abrir Archivos. Ábralo desde App Home.
-# userland/desktop/settings/welcome.c:410
+# userland/desktop/settings/welcome.c:441
 msg	The installer could not be started. Open it from App Home.	No se pudo iniciar el instalador. Ábralo desde App Home.
-# userland/desktop/settings/welcome.c:534
+# userland/desktop/settings/welcome.c:568
 msg	Welcome to {1}, {2}	Bienvenido a {1}, {2}
-# userland/desktop/settings/welcome.c:541
-msg	Let's set up a few things. You can change each of them later in Settings.	Configuremos algunas cosas. Podrá cambiarlas más adelante en Ajustes.
-# userland/desktop/settings/welcome.c:570
-msg	{1} is running from its install image. You can install it to this PC's disk now, or later from App Home.	{1} se ejecuta desde su imagen de instalación. Puede instalarlo en el disco ahora o más tarde desde App Home.
 # userland/desktop/settings/welcome.c:575
+msg	Let's set up a few things. You can change each of them later in Settings.	Configuremos algunas cosas. Podrá cambiarlas más adelante en Ajustes.
+# userland/desktop/settings/welcome.c:611
+msg	{1} is running from its install image. You can install it to this PC's disk now, or later from App Home.	{1} se ejecuta desde su imagen de instalación. Puede instalarlo en el disco ahora o más tarde desde App Home.
+# userland/desktop/settings/welcome.c:616
 msg	Install to this PC	Instalar en este PC
-# userland/desktop/settings/welcome.c:604
+# userland/desktop/settings/welcome.c:645
 msg	There is no scale to choose now. Press Next to go on.	No hay escala que elegir ahora. Pulse Siguiente para continuar.
-# userland/desktop/settings/welcome.c:754
+# userland/desktop/settings/welcome.c:795
 msg	Try the key again, or press Next and connect later in Settings.	Pruebe la clave de nuevo o pulse Siguiente y conéctese después en Ajustes.
-# userland/desktop/settings/welcome.c:763
+# userland/desktop/settings/welcome.c:804
 msg	No Wi-Fi and no wired connection were found. Press Next to go on; Settings > Ethernet or Wi-Fi connects later.	No se encontró conexión Wi-Fi ni por cable. Pulse Siguiente; Ajustes > Ethernet o Wi-Fi conecta después.
-# userland/desktop/settings/welcome.c:824
+# userland/desktop/settings/welcome.c:865
 msg	The Welcome could not be marked as done; it will show again at the next login. Press again to go on.	No se pudo marcar la bienvenida como completada; volverá a mostrarse al iniciar sesión. Pulse de nuevo para continuar.
+# userland/desktop/settings/wired.c:252
+msg	Only a member of the network group may change the wired settings.	Solo un miembro del grupo network puede cambiar los ajustes cableados.
+# userland/desktop/settings/wired.c:255
+msg	The network service did not accept these values. Check them and try again.	El servicio de red no aceptó estos valores. Compruébelos e inténtelo de nuevo.
+# userland/desktop/settings/wired.c:258
+msg	This desktop cannot change the wired settings.	Este escritorio no puede cambiar los ajustes cableados.
+# userland/desktop/settings/wired.c:261
+msg	Another network change is under way. Try again in a moment.	Hay otro cambio de red en curso. Inténtelo de nuevo en un momento.
+# userland/desktop/settings/wired.c:267
+msg	The settings could not be applied.	No se pudieron aplicar los ajustes.

@@ -291,16 +291,16 @@ se_remote_desktop_result(
 			break;
 		case EPERM:
 		case EACCES:
-			(void)snprintf(rdp->message, sizeof(rdp->message), "%s", "Only an administrator (a member of wheel) can change Remote Desktop.");
+			(void)snprintf(rdp->message, sizeof(rdp->message), "%s", kl_tr("Only an administrator (a member of wheel) can change Remote Desktop."));
 			break;
 		case EBUSY:
-			(void)snprintf(rdp->message, sizeof(rdp->message), "%s", "Another change is under way. Try again in a moment.");
+			(void)snprintf(rdp->message, sizeof(rdp->message), "%s", kl_tr("Another change is under way. Try again in a moment."));
 			break;
 		case ENOTSUP:
-			(void)snprintf(rdp->message, sizeof(rdp->message), "%s", "This desktop cannot change Remote Desktop.");
+			(void)snprintf(rdp->message, sizeof(rdp->message), "%s", kl_tr("This desktop cannot change Remote Desktop."));
 			break;
 		default:
-			(void)snprintf(rdp->message, sizeof(rdp->message), "%s", "Remote Desktop could not be changed.");
+			(void)snprintf(rdp->message, sizeof(rdp->message), "%s", kl_tr("Remote Desktop could not be changed."));
 			break;
 		}
 		return 1;
@@ -313,23 +313,23 @@ se_remote_desktop_result(
 		app->dirty = 1;
 		switch (error) {
 		case 0:
-			(void)snprintf(rdp->user_message, sizeof(rdp->user_message), "%s", "User registered for Remote Desktop.");
+			(void)snprintf(rdp->user_message, sizeof(rdp->user_message), "%s", kl_tr("User registered for Remote Desktop."));
 			rdp->user_message_bad = 0;
 			break;
 		case EACCES:
-			(void)snprintf(rdp->user_message, sizeof(rdp->user_message), "%s", "Incorrect password.");
+			(void)snprintf(rdp->user_message, sizeof(rdp->user_message), "%s", kl_tr("Incorrect password."));
 			rdp->user_message_bad = 1;
 			break;
 		case EBUSY:
-			(void)snprintf(rdp->user_message, sizeof(rdp->user_message), "%s", "Another change is under way. Try again in a moment.");
+			(void)snprintf(rdp->user_message, sizeof(rdp->user_message), "%s", kl_tr("Another change is under way. Try again in a moment."));
 			rdp->user_message_bad = 1;
 			break;
 		case ENOTSUP:
-			(void)snprintf(rdp->user_message, sizeof(rdp->user_message), "%s", "This desktop cannot register Remote Desktop users.");
+			(void)snprintf(rdp->user_message, sizeof(rdp->user_message), "%s", kl_tr("This desktop cannot register Remote Desktop users."));
 			rdp->user_message_bad = 1;
 			break;
 		default:
-			(void)snprintf(rdp->user_message, sizeof(rdp->user_message), "%s", "Could not register user for Remote Desktop.");
+			(void)snprintf(rdp->user_message, sizeof(rdp->user_message), "%s", kl_tr("Could not register user for Remote Desktop."));
 			rdp->user_message_bad = 1;
 			break;
 		}

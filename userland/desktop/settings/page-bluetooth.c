@@ -107,8 +107,8 @@ se_bluetooth_draw(
 	bluetooth->drawn_count = 0U;
 	available = bluetooth_available(app);
 	if (!available) {
-		y = se_card_begin(app, canvas, x, top, width, 64 + 50, "Bluetooth", NULL);
-		(void)kl_text_draw_fit(app->text, canvas, x + BLUETOOTH_PAD, y + 24, "This desktop has no Bluetooth.", BLUETOOTH_TEXT_ROW, 0, width - 40, SE_COLOR_TEXT_SECONDARY);
+		y = se_card_begin(app, canvas, x, top, width, 64 + 50, kl_tr("Bluetooth"), NULL);
+		(void)kl_text_draw_fit(app->text, canvas, x + BLUETOOTH_PAD, y + 24, kl_tr("This desktop has no Bluetooth."), BLUETOOTH_TEXT_ROW, 0, width - 40, SE_COLOR_TEXT_SECONDARY);
 		return top + 64 + 50;
 	}
 
@@ -374,7 +374,7 @@ se_bluetooth_result(
 		for (index = 0; index < sizeof(done) / sizeof(done[0]); index++) {
 			same = strcmp(bluetooth->doing, done[index].doing);
 			if (same == 0)
-				(void)snprintf(bluetooth->message, sizeof(bluetooth->message), "%s", done[index].words);
+				(void)snprintf(bluetooth->message, sizeof(bluetooth->message), "%s", kl_tr(done[index].words));
 		}
 
 		/* The page's answer. */
@@ -383,10 +383,10 @@ se_bluetooth_result(
 
 	/* Failed: why. */
 	bluetooth->message_bad = 1;
-	(void)snprintf(bluetooth->message, sizeof(bluetooth->message), "%s", "It did not work.");
+	(void)snprintf(bluetooth->message, sizeof(bluetooth->message), "%s", kl_tr("It did not work."));
 	for (index = 0; index < sizeof(failed) / sizeof(failed[0]); index++) {
 		if (failed[index].error == error)
-			(void)snprintf(bluetooth->message, sizeof(bluetooth->message), "%s", failed[index].words);
+			(void)snprintf(bluetooth->message, sizeof(bluetooth->message), "%s", kl_tr(failed[index].words));
 	}
 
 	/* A connection that failed is not a pairing refused: its own words (ws143-p007, T1-593). */
@@ -394,7 +394,7 @@ se_bluetooth_result(
 	if (same == 0) {
 		for (index = 0; index < sizeof(connect_failed) / sizeof(connect_failed[0]); index++) {
 			if (connect_failed[index].error == error)
-				(void)snprintf(bluetooth->message, sizeof(bluetooth->message), "%s", connect_failed[index].words);
+				(void)snprintf(bluetooth->message, sizeof(bluetooth->message), "%s", kl_tr(connect_failed[index].words));
 		}
 	}
 
@@ -402,7 +402,7 @@ se_bluetooth_result(
 	same = strcmp(bluetooth->doing, "pair-phone");
 	if (same == 0 && (error == ECONNREFUSED || error == ETIMEDOUT)) {
 		(void)snprintf(bluetooth->message, sizeof(bluetooth->message), "%s",
-		    "The phone did not take the pairing. On the phone, remove this computer from its Bluetooth devices, then press Use as phone again.");
+		    kl_tr("The phone did not take the pairing. On the phone, remove this computer from its Bluetooth devices, then press Use as phone again."));
 	}
 
 	/* Succeeded: the answer was the page's. */
@@ -450,15 +450,15 @@ bluetooth_power_card(
 
 	/* The card. */
 	height = 64 + 64;
-	y = se_card_begin(app, canvas, x, top, width, height, "Bluetooth", named);
+	y = se_card_begin(app, canvas, x, top, width, height, kl_tr("Bluetooth"), named);
 
 	/* The state in words, and the switch when the service can turn the controller off. */
 	(void)kl_text_draw_fit(app->text, canvas, x + BLUETOOTH_PAD, y + 22, bluetooth_state_words(state), BLUETOOTH_TEXT_ROW, 1, width - 120, SE_COLOR_TEXT);
 	note = "";
 	if (state->reachable && state->state == KL_BLUETOOTH_ON && (state->flags & KL_BLUETOOTH_ANSWERS) == 0U)
-		note = "Another program answers the pairing questions.";
+		note = kl_tr("Another program answers the pairing questions.");
 	if ((state->flags & KL_BLUETOOTH_SCANNING) != 0U && note[0] == '\0')
-		note = "Looking for devices...";
+		note = kl_tr("Looking for devices...");
 	(void)kl_text_draw_fit(app->text, canvas, x + BLUETOOTH_PAD, y + 44, note, BLUETOOTH_TEXT_SUB, 0, width - 120, SE_COLOR_TEXT_SECONDARY);
 	switchable = state->reachable && (state->features & KL_BLUETOOTH_CAN_POWER) != 0U && state->state != KL_BLUETOOTH_NONE;
 	if (switchable) {
@@ -523,13 +523,13 @@ bluetooth_list(
 	}
 
 	/* The card. */
-	title = "Other Devices";
-	subtitle = "Devices nearby that can be paired.";
-	empty = "Looking for devices...";
+	title = kl_tr("Other Devices");
+	subtitle = kl_tr("Devices nearby that can be paired.");
+	empty = kl_tr("Looking for devices...");
 	if (paired) {
-		title = "My Devices";
-		subtitle = "The devices paired with this computer.";
-		empty = "No device is paired.";
+		title = kl_tr("My Devices");
+		subtitle = kl_tr("The devices paired with this computer.");
+		empty = kl_tr("No device is paired.");
 	}
 
 	/* Its height: a row a device, or the line that says there is none. */
@@ -561,14 +561,17 @@ bluetooth_list(
 		/* The name, and the line under it. */
 		(void)kl_text_draw_fit(app->text, canvas, x + BLUETOOTH_PAD, y + 22, device->name, BLUETOOTH_TEXT_ROW, 1, width / 2, SE_COLOR_TEXT);
 		battery[0] = '\0';
-		if (device->battery >= 0)
-			(void)snprintf(battery, sizeof(battery), "  Battery %d%%", device->battery);
+		if (device->battery >= 0) {
+			char pct[16];
+			(void)snprintf(pct, sizeof(pct), "%d%%", device->battery);
+			(void)kl_tr_format(battery, sizeof(battery), kl_tr("  Battery {1}"), pct, (const char *)NULL);
+		}
 		connected = "";
 		if ((device->flags & KL_BLUETOOTH_CONNECTED) != 0U)
-			connected = "  Connected";
+			connected = kl_tr("  Connected");
 		legacy = "";
 		if ((device->flags & KL_BLUETOOTH_LEGACY) != 0U)
-			legacy = "  Paired the old, less safe way";
+			legacy = kl_tr("  Paired the old, less safe way");
 		written = snprintf(line, sizeof(line), "%s%s%s%s", bluetooth_kind_words(device->kind), connected, battery, legacy);
 		if (!paired)
 			written = snprintf(line, sizeof(line), "%s  %s", bluetooth_kind_words(device->kind), device->address);
@@ -586,23 +589,23 @@ bluetooth_list(
 		/* Pair, or Remove and Connect or Disconnect, from the right. */
 		right = x + width - BLUETOOTH_PAD;
 		if (!paired) {
-			button = se_button_width(app, "Pair");
-			(void)se_button_draw(app, canvas, right - button, y + 10, "Pair", 1, enabled, BLUETOOTH_PAIR_FIRST + (int)drawn);
+			button = se_button_width(app, kl_tr("Pair"));
+			(void)se_button_draw(app, canvas, right - button, y + 10, kl_tr("Pair"), 1, enabled, BLUETOOTH_PAIR_FIRST + (int)drawn);
 			right -= button + 10;
 
 			/* A phone may be paired as the user's at once (ws197-p004c). */
 			if (phone_offered && device->kind == KL_BLUETOOTH_KIND_PHONE && device->type == KL_BLUETOOTH_BREDR) {
-				button = se_button_width(app, "Use as phone");
-				(void)se_button_draw(app, canvas, right - button, y + 10, "Use as phone", 0, enabled, BLUETOOTH_PHONE_FIRST + (int)drawn);
+				button = se_button_width(app, kl_tr("Use as phone"));
+				(void)se_button_draw(app, canvas, right - button, y + 10, kl_tr("Use as phone"), 0, enabled, BLUETOOTH_PHONE_FIRST + (int)drawn);
 				right -= button + 10;
 			}
 		} else {
-			button = se_button_width(app, "Remove");
-			(void)se_button_draw(app, canvas, right - button, y + 10, "Remove", 0, enabled, BLUETOOTH_FORGET_FIRST + (int)drawn);
+			button = se_button_width(app, kl_tr("Remove"));
+			(void)se_button_draw(app, canvas, right - button, y + 10, kl_tr("Remove"), 0, enabled, BLUETOOTH_FORGET_FIRST + (int)drawn);
 			right -= button + 10;
-			label = "Connect";
+			label = kl_tr("Connect");
 			if ((device->flags & KL_BLUETOOTH_CONNECTED) != 0U)
-				label = "Disconnect";
+				label = kl_tr("Disconnect");
 			hid_kind = bluetooth_hid_kind(device);
 			if (connectable && hid_kind) {
 				button = se_button_width(app, label);
@@ -611,9 +614,9 @@ bluetooth_list(
 			}
 
 			/* A phone's switch: used for messages or not (ws197-p004c). */
-			label = "Use as phone";
+			label = kl_tr("Use as phone");
 			if (used && app->bluetooth.phone_link.enabled)
-				label = "Stop using as phone";
+				label = kl_tr("Stop using as phone");
 			if (phone_offered && (used || device->kind == KL_BLUETOOTH_KIND_PHONE) && device->type == KL_BLUETOOTH_BREDR) {
 				button = se_button_width(app, label);
 				(void)se_button_draw(app, canvas, right - button, y + 10, label, 0, enabled && bluetooth->phone_step == SE_PHONE_STEP_NONE,
@@ -622,9 +625,9 @@ bluetooth_list(
 				/* Existing phones acquire contacts, then calls (ws197-p006), only through this explicit action. */
 				more = NULL;
 				if ((capabilities & KL_SYSTEM_HAS_PHONE_CONTACTS) != 0U && (bluetooth->phone_link.profiles & KL_PHONE_PROFILE_CONTACTS) == 0U)
-					more = "Also use contacts";
+					more = kl_tr("Also use contacts");
 				else if ((capabilities & KL_SYSTEM_HAS_PHONE_HF) != 0U && (bluetooth->phone_link.profiles & KL_PHONE_PROFILE_CALLS) == 0U)
-					more = "Also use calls";
+					more = kl_tr("Also use calls");
 				if (more != NULL && used && bluetooth->phone_link.enabled) {
 					button = se_button_width(app, more);
 					(void)se_button_draw(app, canvas, right - button, y + 10, more, 0, enabled && bluetooth->phone_step == SE_PHONE_STEP_NONE, BLUETOOTH_CONTACTS_FIRST + (int)drawn);
@@ -731,7 +734,7 @@ bluetooth_asked(
 	/* Refused at once. */
 	bluetooth->request = 0U;
 	bluetooth->message_bad = 1;
-	(void)snprintf(bluetooth->message, sizeof(bluetooth->message), "%s", "Bluetooth could not be asked.");
+	(void)snprintf(bluetooth->message, sizeof(bluetooth->message), "%s", kl_tr("Bluetooth could not be asked."));
 }
 
 /* The words of the state. */
@@ -741,28 +744,28 @@ bluetooth_state_words(
 {
 	/* No service. */
 	if (!state->reachable)
-		return "Bluetooth is not available on this computer.";
+		return kl_tr("Bluetooth is not available on this computer.");
 
 	/* Each state. */
 	switch (state->state) {
 	case KL_BLUETOOTH_NONE:
-		return "No Bluetooth adapter was found.";
+		return kl_tr("No Bluetooth adapter was found.");
 	case KL_BLUETOOTH_STARTING:
-		return "Bluetooth is starting...";
+		return kl_tr("Bluetooth is starting...");
 	case KL_BLUETOOTH_OFF:
-		return "Bluetooth is off.";
+		return kl_tr("Bluetooth is off.");
 	case KL_BLUETOOTH_ON:
-		return "Bluetooth is on.";
+		return kl_tr("Bluetooth is on.");
 	case KL_BLUETOOTH_FIRMWARE:
-		return "The adapter's firmware is missing.";
+		return kl_tr("The adapter's firmware is missing.");
 	case KL_BLUETOOTH_UNSUPPORTED:
-		return "This adapter is not supported.";
+		return kl_tr("This adapter is not supported.");
 	default:
 		break;
 	}
 
 	/* Any other. */
-	return "Bluetooth is not available on this computer.";
+	return kl_tr("Bluetooth is not available on this computer.");
 }
 
 /* The words of a device's kind. */
@@ -774,8 +777,8 @@ bluetooth_kind_words(
 
 	/* A known kind. */
 	if (kind < sizeof(words) / sizeof(words[0]))
-		return words[kind];
-	return "Device";
+		return kl_tr(words[kind]);
+	return kl_tr("Device");
 }
 
 /*
@@ -910,7 +913,7 @@ bluetooth_phone_link(
 	bluetooth->phone_step = SE_PHONE_STEP_NONE;
 	bluetooth->phone_request = 0U;
 	bluetooth->message_bad = 1;
-	(void)snprintf(bluetooth->message, sizeof(bluetooth->message), "%s", "The phone could not be asked.");
+	(void)snprintf(bluetooth->message, sizeof(bluetooth->message), "%s", kl_tr("The phone could not be asked."));
 }
 
 /*
@@ -937,11 +940,11 @@ bluetooth_phone_result(
 	/* Failed: stopped there (the link's state shows what is). */
 	if (error != 0) {
 		bluetooth->message_bad = 1;
-		(void)snprintf(bluetooth->message, sizeof(bluetooth->message), "%s", "The phone's switch could not be changed.");
+		(void)snprintf(bluetooth->message, sizeof(bluetooth->message), "%s", kl_tr("The phone's switch could not be changed."));
 		if (error == EACCES)
-			(void)snprintf(bluetooth->message, sizeof(bluetooth->message), "%s", "The phone is another account's.");
+			(void)snprintf(bluetooth->message, sizeof(bluetooth->message), "%s", kl_tr("The phone is another account's."));
 		if (error == ENOTCONN || error == ENOTSUP)
-			(void)snprintf(bluetooth->message, sizeof(bluetooth->message), "%s", "Bluetooth cannot do that here yet.");
+			(void)snprintf(bluetooth->message, sizeof(bluetooth->message), "%s", kl_tr("Bluetooth cannot do that here yet."));
 		return 1;
 	}
 
@@ -949,10 +952,10 @@ bluetooth_phone_result(
 	bluetooth->message_bad = 0;
 	if (bluetooth->phone_on) {
 		se_look_set_number(app, BLUETOOTH_PHONE_SETTING, BLUETOOTH_PHONE_BLUETOOTH, BLUETOOTH_PHONE_NONE);
-		(void)snprintf(bluetooth->message, sizeof(bluetooth->message), "%s", "The phone is used for messages.");
+		(void)snprintf(bluetooth->message, sizeof(bluetooth->message), "%s", kl_tr("The phone is used for messages."));
 	} else {
 		se_look_set_number(app, BLUETOOTH_PHONE_SETTING, BLUETOOTH_PHONE_NONE, BLUETOOTH_PHONE_NONE);
-		(void)snprintf(bluetooth->message, sizeof(bluetooth->message), "%s", "The phone is no longer used.");
+		(void)snprintf(bluetooth->message, sizeof(bluetooth->message), "%s", kl_tr("The phone is no longer used."));
 	}
 
 	/* Succeeded: the answer was the switch's. */
@@ -970,46 +973,46 @@ bluetooth_phone_words(
 	/* Not used for messages. */
 	link = &app->bluetooth.phone_link;
 	if (!link->enabled)
-		return "Not used as phone";
+		return kl_tr("Not used as phone");
 
 	/* Why its messages do not work. */
 	same = strcmp(link->why, "permission");
 	if (same == 0)
-		return "Allow access to messages on the phone";
+		return kl_tr("Allow access to messages on the phone");
 	same = strcmp(link->why, "no-mas");
 	if (same == 0)
-		return "The phone does not share its messages";
+		return kl_tr("The phone does not share its messages");
 	same = strcmp(link->why, "not-owner");
 	if (same == 0)
-		return "Another account's phone";
+		return kl_tr("Another account's phone");
 
 	/* Contacts permission and connection status belong to the same phone row. */
 	if ((link->profiles & KL_PHONE_PROFILE_CONTACTS) != 0U) {
 		same = strcmp(link->contacts_why, "permission");
 		if (same == 0)
-			return "Allow access to contacts on the phone";
+			return kl_tr("Allow access to contacts on the phone");
 		if (link->contacts == BLUETOOTH_MESSAGES_CONNECTING)
-			return "Contacts connecting...";
+			return kl_tr("Contacts connecting...");
 		if (link->contacts == BLUETOOTH_MESSAGES_READY)
-			return "Contacts connected";
+			return kl_tr("Contacts connected");
 		if (link->contacts == BLUETOOTH_MESSAGES_FAILED)
-			return "Contacts not available";
+			return kl_tr("Contacts not available");
 	}
 
 	/* Each state of its messages. */
 	switch (link->messages) {
 	case BLUETOOTH_MESSAGES_READY:
-		return "Messages connected";
+		return kl_tr("Messages connected");
 	case BLUETOOTH_MESSAGES_CONNECTING:
-		return "Messages connecting...";
+		return kl_tr("Messages connecting...");
 	case BLUETOOTH_MESSAGES_FAILED:
-		return "Messages not connected";
+		return kl_tr("Messages not connected");
 	default:
 		break;
 	}
 
 	/* Off: not near, or not yet. */
 	if (!link->present)
-		return "Used as phone (messages while you are signed in here)";
-	return "Used as phone (not connected)";
+		return kl_tr("Used as phone (messages while you are signed in here)");
+	return kl_tr("Used as phone (not connected)");
 }

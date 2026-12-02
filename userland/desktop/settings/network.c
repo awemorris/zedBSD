@@ -376,8 +376,11 @@ se_network_join(
 	network_ask(app, KL_NETWORK_JOIN, ssid, SE_JOIN_CONNECT);
 
 	/* A join sent or waiting says so (a refusal has said why instead). */
-	if (network->request == KL_NETWORK_JOIN || network->pending_request == KL_NETWORK_JOIN)
-		network_message(app, 0, "Connecting to %s...", ssid);
+	if (network->request == KL_NETWORK_JOIN || network->pending_request == KL_NETWORK_JOIN) {
+		char msg[256];
+		(void)kl_tr_format(msg, sizeof(msg), kl_tr("Connecting to {1}..."), ssid, (const char *)NULL);
+		network_message(app, 0, "%s", msg);
+	}
 }
 
 /*
@@ -398,7 +401,9 @@ se_network_join_key(
 	network = &app->network;
 	length = strlen(key);
 	if (length < KL_NETWORK_KEY_MIN || length > KL_NETWORK_KEY_MAX) {
-		network_message(app, 1, "The key of %s must be 8 to 63 characters.", ssid);
+		char msg[256];
+		(void)kl_tr_format(msg, sizeof(msg), kl_tr("The key of {1} must be 8 to 63 characters."), ssid, (const char *)NULL);
+		network_message(app, 1, "%s", msg);
 		return;
 	}
 
@@ -421,8 +426,11 @@ se_network_join_key(
 	network_ask(app, SE_NETWORK_SAVE_KEY, ssid, SE_JOIN_KEY);
 
 	/* A join under way or waiting says so (a refusal has said why instead). */
-	if (network->request == SE_NETWORK_SAVE_KEY || network->pending_request == SE_NETWORK_SAVE_KEY)
-		network_message(app, 0, "Connecting to %s...", ssid);
+	if (network->request == SE_NETWORK_SAVE_KEY || network->pending_request == SE_NETWORK_SAVE_KEY) {
+		char msg[256];
+		(void)kl_tr_format(msg, sizeof(msg), kl_tr("Connecting to {1}..."), ssid, (const char *)NULL);
+		network_message(app, 0, "%s", msg);
+	}
 }
 
 /*
@@ -637,8 +645,10 @@ network_outcome(
 
 	/* Anything else that failed says so. */
 	if (error != 0) {
+		char msg[256];
 		network->join_step = SE_JOIN_NONE;
-		network_message(app, 1, "The network could not do that (%s).", strerror(error));
+		(void)kl_tr_format(msg, sizeof(msg), kl_tr("The network could not do that ({1})."), strerror(error), (const char *)NULL);
+		network_message(app, 1, "%s", msg);
 		return;
 	}
 
@@ -692,29 +702,37 @@ network_join_outcome(
 		}
 
 		/* Joined. */
-		network_message(app, 0, "Connected to %s.", network->join_ssid);
+		(void)kl_tr_format(reason, sizeof(reason), kl_tr("Connected to {1}."), network->join_ssid, (const char *)NULL);
+		network_message(app, 0, "%s", reason);
 	} else if (error == EINVAL && request == SE_NETWORK_SAVE_KEY) {
-		network_message(app, 1, "The key of %s must be 8 to 63 characters.", network->join_ssid);
+		(void)kl_tr_format(reason, sizeof(reason), kl_tr("The key of {1} must be 8 to 63 characters."), network->join_ssid, (const char *)NULL);
+		network_message(app, 1, "%s", reason);
 	} else if (error == EIO && request == SE_NETWORK_SAVE_KEY) {
-		network_message(app, 1, "The key of %s could not be saved, or the network not joined.", network->join_ssid);
+		(void)kl_tr_format(reason, sizeof(reason), kl_tr("The key of {1} could not be saved, or the network not joined."), network->join_ssid, (const char *)NULL);
+		network_message(app, 1, "%s", reason);
 	} else if (error == ENOENT) {
-		network_message(app, 1, "%s has no saved key.", network->join_ssid);
+		(void)kl_tr_format(reason, sizeof(reason), kl_tr("{1} has no saved key."), network->join_ssid, (const char *)NULL);
+		network_message(app, 1, "%s", reason);
 	} else if (error == EACCES) {
 		/* The network refused the key during its handshake (ws005-p020, q631). */
-		network_message(app, 1, "%s did not accept the key. Check the key and try again.", network->join_ssid);
+		(void)kl_tr_format(reason, sizeof(reason), kl_tr("{1} did not accept the key. Check the key and try again."), network->join_ssid, (const char *)NULL);
+		network_message(app, 1, "%s", reason);
 	} else if (error == ENETUNREACH) {
 		/* No radio sees the network. */
-		network_message(app, 1, "%s is not in reach.", network->join_ssid);
+		(void)kl_tr_format(reason, sizeof(reason), kl_tr("{1} is not in reach."), network->join_ssid, (const char *)NULL);
+		network_message(app, 1, "%s", reason);
 	} else if (error == EPERM && network->state.wifi == KL_WIFI_OFF) {
 		/* networkd refuses a join while Wi-Fi is off. */
-		network_message(app, 1, "Wi-Fi is off. Turn it on to join %s.", network->join_ssid);
+		(void)kl_tr_format(reason, sizeof(reason), kl_tr("Wi-Fi is off. Turn it on to join {1}."), network->join_ssid, (const char *)NULL);
+		network_message(app, 1, "%s", reason);
 	} else if (error == EPERM) {
 		/* Only root and the network group may control Wi-Fi (2026-10-02, ws005-p019). */
-		network_message(app, 1, "This account may not control Wi-Fi, so it cannot join %s. Ask an administrator to add it to the network group.", network->join_ssid);
+		(void)kl_tr_format(reason, sizeof(reason), kl_tr("This account may not control Wi-Fi, so it cannot join {1}. Ask an administrator to add it to the network group."), network->join_ssid, (const char *)NULL);
+		network_message(app, 1, "%s", reason);
 	} else {
 		/* Any other failure names its reason. */
-		(void)snprintf(reason, sizeof(reason), "Could not join %%s (%s).", strerror(error));
-		network_message(app, 1, reason, network->join_ssid);
+		(void)kl_tr_format(reason, sizeof(reason), kl_tr("Could not join {1} ({2})."), network->join_ssid, strerror(error), (const char *)NULL);
+		network_message(app, 1, "%s", reason);
 	}
 }
 
@@ -736,7 +754,7 @@ network_ask(
 	/* Without the desktop's network nothing is sent or kept. */
 	network = &app->network;
 	if (network->live == 0) {
-		network_message(app, 1, "%s", "Network settings are not available on this desktop.");
+		network_message(app, 1, "%s", kl_tr("Network settings are not available on this desktop."));
 		return;
 	}
 
@@ -810,7 +828,7 @@ network_send(
 	/* One request at a time. */
 	network = &app->network;
 	if (network->request != SE_NETWORK_NONE) {
-		network_message(app, 1, "%s", "Wait for the network to answer, then try again.");
+		network_message(app, 1, "%s", kl_tr("Wait for the network to answer, then try again."));
 		return;
 	}
 
@@ -823,10 +841,12 @@ network_send(
 
 	/* A request the library refused is said at once. */
 	if (error != 0) {
+		char msg[256];
 		se_log("NETWORK request=%u refused errno=%d", request, error);
 		se_field_clear(&network->join_key);
 		network->join_step = SE_JOIN_NONE;
-		network_message(app, 1, "The network could not do that (%s).", strerror(error));
+		(void)kl_tr_format(msg, sizeof(msg), kl_tr("The network could not do that ({1})."), strerror(error), (const char *)NULL);
+		network_message(app, 1, "%s", msg);
 		return;
 	}
 

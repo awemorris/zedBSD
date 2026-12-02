@@ -173,7 +173,7 @@ se_wifi_page_draw(
 	/* The switch's card: the Wi-Fi's state in words and the switch, at the position asked while it waits (BUG-183). */
 	network = &app->network;
 	on = se_network_wifi_on(network);
-	(void)network_header(app, canvas, x, top, width, NETWORK_HEADER + 8, "Wi-Fi", network_wifi_words(&app->network));
+	(void)network_header(app, canvas, x, top, width, NETWORK_HEADER + 8, kl_tr("Wi-Fi"), network_wifi_words(&app->network));
 	se_toggle_draw(app, canvas, x + width - NETWORK_PAD - 44, top + 20, on, network->state.wifi != KL_WIFI_ABSENT, NETWORK_WIFI_SWITCH);
 
 	/* The networks around, under the switch's card. */
@@ -181,7 +181,7 @@ se_wifi_page_draw(
 
 	/* A note on where the keys are kept. */
 	kl_text_metrics(app->text, NETWORK_TEXT_SMALL, &line);
-	(void)snprintf(words, sizeof(words), "%s", "Keys are kept in your account and used again when a network is in reach.");
+	(void)snprintf(words, sizeof(words), "%s", kl_tr("Keys are kept in your account and used again when a network is in reach."));
 	(void)kl_text_draw_fit(app->text, canvas, x + 4, y + 14 + line.ascent, words, NETWORK_TEXT_SMALL, 0, width - 8, SE_COLOR_TEXT_SECONDARY);
 
 	/* The edge below the note. */
@@ -227,7 +227,7 @@ se_ethernet_page_draw(
 
 	/* A machine without one says so. */
 	if (shown == 0) {
-		(void)network_header(app, canvas, x, y + NETWORK_GAP, width, NETWORK_HEADER, "No wired interface", "This computer has no Ethernet port, or its driver is not there.");
+		(void)network_header(app, canvas, x, y + NETWORK_GAP, width, NETWORK_HEADER, kl_tr("No wired interface"), kl_tr("This computer has no Ethernet port, or its driver is not there."));
 		y += NETWORK_GAP + NETWORK_HEADER;
 	}
 
@@ -395,17 +395,17 @@ network_status_card(
 	height = se_card_height(0, 1) + NETWORK_TILE_HEIGHT;
 	if (columns == 2)
 		height += NETWORK_TILE_HEIGHT + 12;
-	y = se_card_begin(app, canvas, x, top, width, height, "Connection Status", NULL);
+	y = se_card_begin(app, canvas, x, top, width, height, kl_tr("Connection Status"), NULL);
 
 	/* Internet: whether an interface is up with an address. */
 	if (network->live == 0) {
-		network_tile(app, canvas, x + NETWORK_PAD, y, tile_width, SE_GLYPH_GLOBE, "Internet", "Unknown", "Not available on this desktop", 0);
+		network_tile(app, canvas, x + NETWORK_PAD, y, tile_width, SE_GLYPH_GLOBE, kl_tr("Internet"), kl_tr("Unknown"), kl_tr("Not available on this desktop"), 0);
 	} else if (network->state.reachable == 0) {
-		network_tile(app, canvas, x + NETWORK_PAD, y, tile_width, SE_GLYPH_GLOBE, "Internet", "Unknown", "The network service is not running", 0);
+		network_tile(app, canvas, x + NETWORK_PAD, y, tile_width, SE_GLYPH_GLOBE, kl_tr("Internet"), kl_tr("Unknown"), kl_tr("The network service is not running"), 0);
 	} else if (network->state.connected != 0) {
-		network_tile(app, canvas, x + NETWORK_PAD, y, tile_width, SE_GLYPH_GLOBE, "Internet", "Connected", "Online", 1);
+		network_tile(app, canvas, x + NETWORK_PAD, y, tile_width, SE_GLYPH_GLOBE, kl_tr("Internet"), kl_tr("Connected"), kl_tr("Online"), 1);
 	} else {
-		network_tile(app, canvas, x + NETWORK_PAD, y, tile_width, SE_GLYPH_GLOBE, "Internet", "Not connected", "No network in use", -1);
+		network_tile(app, canvas, x + NETWORK_PAD, y, tile_width, SE_GLYPH_GLOBE, kl_tr("Internet"), kl_tr("Not connected"), kl_tr("No network in use"), -1);
 	}
 
 	/* The network in use: the Wi-Fi's SSID or the wired interface. */
@@ -413,11 +413,11 @@ network_status_card(
 	if (network->state.kind == KL_NETWORK_WIFI)
 		glyph = SE_GLYPH_WIFI;
 	if (network->state.kind == KL_NETWORK_WIFI) {
-		network_tile(app, canvas, x + NETWORK_PAD + (tile_width + 12), y, tile_width, glyph, "Active network", network->state.ssid, "Wi-Fi", 0);
+		network_tile(app, canvas, x + NETWORK_PAD + (tile_width + 12), y, tile_width, glyph, kl_tr("Active network"), network->state.ssid, kl_tr("Wi-Fi"), 0);
 	} else if (network->state.kind == KL_NETWORK_WIRED) {
-		network_tile(app, canvas, x + NETWORK_PAD + (tile_width + 12), y, tile_width, glyph, "Active network", network->state.interface, "Wired", 0);
+		network_tile(app, canvas, x + NETWORK_PAD + (tile_width + 12), y, tile_width, glyph, kl_tr("Active network"), network->state.interface, kl_tr("Wired"), 0);
 	} else {
-		network_tile(app, canvas, x + NETWORK_PAD + (tile_width + 12), y, tile_width, glyph, "Active network", "None", "-", 0);
+		network_tile(app, canvas, x + NETWORK_PAD + (tile_width + 12), y, tile_width, glyph, kl_tr("Active network"), kl_tr("None"), "-", 0);
 	}
 
 	/* The address of the interface in use (its IPv4 address and prefix). */
@@ -428,7 +428,7 @@ network_status_card(
 		(void)snprintf(address, sizeof(address), "%s", link->address);
 		(void)snprintf(detail, sizeof(detail), "IPv4 /%u", network_prefix(link->netmask));
 	} else {
-		(void)snprintf(address, sizeof(address), "%s", "No address");
+		(void)snprintf(address, sizeof(address), "%s", kl_tr("No address"));
 		(void)snprintf(detail, sizeof(detail), "%s", "-");
 	}
 
@@ -440,14 +440,14 @@ network_status_card(
 	}
 
 	/* The address. */
-	network_tile(app, canvas, third, y, tile_width, SE_GLYPH_DISK, "IP address", address, detail, 0);
+	network_tile(app, canvas, third, y, tile_width, SE_GLYPH_DISK, kl_tr("IP address"), address, detail, 0);
 
 	/* The wired interface: its link and name. */
 	wired = network_link(network, network->state.wired);
 	if (network->state.wired[0] != '\0' && wired != NULL) {
-		network_tile(app, canvas, third + tile_width + 12, y, tile_width, SE_GLYPH_ETHERNET, "Wired", "Connected", wired->name, 1);
+		network_tile(app, canvas, third + tile_width + 12, y, tile_width, SE_GLYPH_ETHERNET, kl_tr("Wired"), kl_tr("Connected"), wired->name, 1);
 	} else {
-		network_tile(app, canvas, third + tile_width + 12, y, tile_width, SE_GLYPH_ETHERNET, "Wired", "Not connected", "-", -1);
+		network_tile(app, canvas, third + tile_width + 12, y, tile_width, SE_GLYPH_ETHERNET, kl_tr("Wired"), kl_tr("Not connected"), "-", -1);
 	}
 
 	/* The edge below the card. */
@@ -571,12 +571,12 @@ network_wifi_card(
 	 * follows the scans by itself (ws089-p021): "Searching..." stands until
 	 * the first scan comes.
 	 */
-	title = "Networks";
+	title = kl_tr("Networks");
 	if (compact != 0)
-		title = "Wi-Fi Networks";
-	subtitle = "Connect to available wireless networks.";
+		title = kl_tr("Wi-Fi Networks");
+	subtitle = kl_tr("Connect to available wireless networks.");
 	if (on != 0 && network->scan_count == 0 && network->scan_received == 0)
-		subtitle = "Searching...";
+		subtitle = kl_tr("Searching...");
 	y = network_header(app, canvas, x, top, width, height, title, subtitle);
 	if (compact != 0) {
 		switch_on = se_network_wifi_on(network);
@@ -585,17 +585,17 @@ network_wifi_card(
 
 	/* Without the radio, while it is off, or with nothing listed, a line of words. */
 	if (network->state.wifi == KL_WIFI_ABSENT) {
-		(void)kl_text_draw_fit(app->text, canvas, x + NETWORK_PAD + 2, y + 22, "This computer has no Wi-Fi radio.", NETWORK_TEXT_ROW, 0, width - 2 * NETWORK_PAD, SE_COLOR_TEXT_SECONDARY);
+		(void)kl_text_draw_fit(app->text, canvas, x + NETWORK_PAD + 2, y + 22, kl_tr("This computer has no Wi-Fi radio."), NETWORK_TEXT_ROW, 0, width - 2 * NETWORK_PAD, SE_COLOR_TEXT_SECONDARY);
 		y += 36;
 	} else if (on == 0) {
-		(void)kl_text_draw_fit(app->text, canvas, x + NETWORK_PAD + 2, y + 22, "Wi-Fi is off.", NETWORK_TEXT_ROW, 0, width - 2 * NETWORK_PAD, SE_COLOR_TEXT_SECONDARY);
+		(void)kl_text_draw_fit(app->text, canvas, x + NETWORK_PAD + 2, y + 22, kl_tr("Wi-Fi is off."), NETWORK_TEXT_ROW, 0, width - 2 * NETWORK_PAD, SE_COLOR_TEXT_SECONDARY);
 		y += 36;
 	} else if (shown == 0 && network->scan_received != 0) {
 		/* A scan came back empty: nothing is in reach. */
-		(void)kl_text_draw_fit(app->text, canvas, x + NETWORK_PAD + 2, y + 22, "No networks in reach.", NETWORK_TEXT_ROW, 0, width - 2 * NETWORK_PAD, SE_COLOR_TEXT_SECONDARY);
+		(void)kl_text_draw_fit(app->text, canvas, x + NETWORK_PAD + 2, y + 22, kl_tr("No networks in reach."), NETWORK_TEXT_ROW, 0, width - 2 * NETWORK_PAD, SE_COLOR_TEXT_SECONDARY);
 		y += 36;
 	} else if (shown == 0) {
-		(void)kl_text_draw_fit(app->text, canvas, x + NETWORK_PAD + 2, y + 22, "No networks found yet.", NETWORK_TEXT_ROW, 0, width - 2 * NETWORK_PAD, SE_COLOR_TEXT_SECONDARY);
+		(void)kl_text_draw_fit(app->text, canvas, x + NETWORK_PAD + 2, y + 22, kl_tr("No networks found yet."), NETWORK_TEXT_ROW, 0, width - 2 * NETWORK_PAD, SE_COLOR_TEXT_SECONDARY);
 		y += 36;
 	}
 
@@ -625,7 +625,7 @@ network_wifi_card(
 		lit = se_ui_lit(app, SE_HIT_CONTROL, NETWORK_WIFI_ALL);
 		if (lit != 0)
 			kl_canvas_round(canvas, (float)all.x, (float)all.y, (float)all.width, (float)all.height, 10.0f, SE_COLOR_HOVER);
-		(void)kl_text_draw(app->text, canvas, all.x + 12, kl_text_center(14U, all.y, all.height), "All Wi-Fi networks", strlen("All Wi-Fi networks"), 14U, 0, SE_COLOR_TEXT);
+		(void)kl_text_draw(app->text, canvas, all.x + 12, kl_text_center(14U, all.y, all.height), kl_tr("All Wi-Fi networks"), strlen(kl_tr("All Wi-Fi networks")), 14U, 0, SE_COLOR_TEXT);
 		se_glyph_draw(canvas, SE_GLYPH_CHEVRON, (float)(all.x + all.width) - 26.0f, (float)all.y + 10.0f, 16.0f, SE_COLOR_TEXT_SECONDARY);
 		se_ui_hit(app, &all, SE_HIT_CONTROL, NETWORK_WIFI_ALL);
 		y += 40;
@@ -769,15 +769,15 @@ network_row_draw(
 
 	/* The state in words. */
 	saved = network_saved(network, row->ssid);
-	state = "Open";
+	state = kl_tr("Open");
 	if (row->secured != 0)
-		state = "Secured";
+		state = kl_tr("Secured");
 	if (saved != 0)
-		state = "Saved";
+		state = kl_tr("Saved");
 	if (joining != 0)
-		state = "Connecting...";
+		state = kl_tr("Connecting...");
 	if (current != 0)
-		state = "Connected";
+		state = kl_tr("Connected");
 
 	/* The colours: the accent's for the network in use. */
 	ink = SE_COLOR_TEXT_SECONDARY;
@@ -870,14 +870,14 @@ network_key_draw(
 	/* The buttons at the right, from the right: Cancel, Join, Show. */
 	network = &app->network;
 	right = x + width - 6;
-	reveal = "Show";
+	reveal = kl_tr("Show");
 	if (network->key_shown != 0)
-		reveal = "Hide";
-	cancel = se_button_width(app, "Cancel");
-	join = se_button_width(app, "Join");
+		reveal = kl_tr("Hide");
+	cancel = se_button_width(app, kl_tr("Cancel"));
+	join = se_button_width(app, kl_tr("Join"));
 	show = se_button_width(app, reveal);
-	(void)se_button_draw(app, canvas, right - cancel, y + 10, "Cancel", 0, 1, NETWORK_KEY_CANCEL);
-	(void)se_button_draw(app, canvas, right - cancel - 8 - join, y + 10, "Join", 1, network->key.length >= KL_NETWORK_KEY_MIN, NETWORK_KEY_JOIN);
+	(void)se_button_draw(app, canvas, right - cancel, y + 10, kl_tr("Cancel"), 0, 1, NETWORK_KEY_CANCEL);
+	(void)se_button_draw(app, canvas, right - cancel - 8 - join, y + 10, kl_tr("Join"), 1, network->key.length >= KL_NETWORK_KEY_MIN, NETWORK_KEY_JOIN);
 	(void)se_button_draw(app, canvas, right - cancel - 8 - join - 8 - show, y + 10, reveal, 0, 1, NETWORK_KEY_SHOW);
 
 	/* The field, which has the keyboard while the line is open. */
@@ -891,7 +891,7 @@ network_key_draw(
 	kind = SE_FIELD_SECRET;
 	if (network->key_shown != 0)
 		kind = SE_FIELD_PLAIN;
-	(void)se_field_draw(app, canvas, &network->key, &field, "Key (8 to 63 characters)", kind, 1);
+	(void)se_field_draw(app, canvas, &network->key, &field, kl_tr("Key (8 to 63 characters)"), kind, 1);
 }
 
 /* Draws the card of the wired interfaces: each one's link, name and address, and Details. Returns the edge below it. */
@@ -930,11 +930,11 @@ network_ethernet_card(
 	height = NETWORK_HEADER + 8 + 58 + 10;
 	if (rows > 1)
 		height += (rows - 1) * 58;
-	y = network_header(app, canvas, x, top, width, height, "Ethernet / LAN", "Wired network connection.");
+	y = network_header(app, canvas, x, top, width, height, kl_tr("Ethernet / LAN"), kl_tr("Wired network connection."));
 
 	/* A machine without one says so. */
 	if (rows == 0) {
-		(void)kl_text_draw_fit(app->text, canvas, x + NETWORK_PAD + 2, y + 24, "No wired interface.", NETWORK_TEXT_ROW, 0, width - 2 * NETWORK_PAD, SE_COLOR_TEXT_SECONDARY);
+		(void)kl_text_draw_fit(app->text, canvas, x + NETWORK_PAD + 2, y + 24, kl_tr("No wired interface."), NETWORK_TEXT_ROW, 0, width - 2 * NETWORK_PAD, SE_COLOR_TEXT_SECONDARY);
 		return top + height;
 	}
 
@@ -947,29 +947,29 @@ network_ethernet_card(
 
 		/* Its state in words and colour. */
 		link = &network->links[index];
-		status = "Not connected";
+		status = kl_tr("Not connected");
 		status_color = SE_COLOR_TEXT_FAINT;
 		status_ink = SE_COLOR_TEXT_SECONDARY;
 		if (link->running != 0 && link->address[0] != '\0') {
-			status = "Connected";
+			status = kl_tr("Connected");
 			status_color = SE_COLOR_GOOD;
 			status_ink = SE_COLOR_GOOD;
 		}
 
 		/* Its address ("No address" for none). */
-		address = "No address";
+		address = kl_tr("No address");
 		if (link->address[0] != '\0')
 			address = link->address;
 
 		/* The line. */
 		se_glyph_draw(canvas, SE_GLYPH_MONITOR, (float)x + NETWORK_PAD + 2.0f, (float)y + 14.0f, 28.0f, SE_COLOR_ICON);
-		(void)snprintf(name, sizeof(name), "Ethernet (%s)", link->name);
-		button = se_button_width(app, "Details");
+		(void)kl_tr_format(name, sizeof(name), kl_tr("Ethernet ({1})"), link->name, (const char *)NULL);
+		button = se_button_width(app, kl_tr("Details"));
 		(void)kl_text_draw_fit(app->text, canvas, x + NETWORK_PAD + 44, y + 18, name, NETWORK_TEXT_ROW, 1, width - 2 * NETWORK_PAD - 56 - button, SE_COLOR_TEXT);
 		se_dot_draw(canvas, (float)x + NETWORK_PAD + 48.5f, (float)y + 32.0f, status_color);
 		(void)kl_text_draw_fit(app->text, canvas, x + NETWORK_PAD + 58, y + 37, status, NETWORK_TEXT_SUB, 0, width - 2 * NETWORK_PAD - 70 - button, status_ink);
 		(void)kl_text_draw_fit(app->text, canvas, x + NETWORK_PAD + 44, y + 54, address, NETWORK_TEXT_SMALL, 0, width - 2 * NETWORK_PAD - 56 - button, SE_COLOR_TEXT_SECONDARY);
-		(void)se_button_draw(app, canvas, x + width - NETWORK_PAD - button, y + 12, "Details", 0, 1, NETWORK_ETHERNET);
+		(void)se_button_draw(app, canvas, x + width - NETWORK_PAD - button, y + 12, kl_tr("Details"), 0, 1, NETWORK_ETHERNET);
 		y += 58;
 		rows++;
 	}
@@ -1000,17 +1000,19 @@ network_dns_card(
 	if (rows == 0)
 		rows = 1;
 	height = se_card_height(rows, 1) + 20;
-	y = se_card_begin(app, canvas, x, top, width, height, "DNS", "The servers that find names on the internet.");
+	y = se_card_begin(app, canvas, x, top, width, height, kl_tr("DNS"), kl_tr("The servers that find names on the internet."));
 
 	/* The servers, or the absence of any. */
 	if (network->dns_count == 0) {
-		(void)se_row_value(app, canvas, x, y, width, "Servers", "None", 1);
+		(void)se_row_value(app, canvas, x, y, width, kl_tr("Servers"), kl_tr("None"), 1);
 		return top + height;
 	}
 
 	/* A row each server. */
 	for (index = 0; index < network->dns_count; index++) {
-		(void)snprintf(label, sizeof(label), "Server %u", (unsigned)(index + 1U));
+		char num[16];
+		(void)snprintf(num, sizeof(num), "%u", (unsigned)(index + 1U));
+		(void)kl_tr_format(label, sizeof(label), kl_tr("Server {1}"), num, (const char *)NULL);
 		y = se_row_value(app, canvas, x, y, width, label, network->dns[index], index + 1U == network->dns_count);
 	}
 
@@ -1036,19 +1038,19 @@ network_usage_card(
 	/* The card. */
 	network = &app->network;
 	height = NETWORK_HEADER + NETWORK_GRAPH_HEIGHT + 34;
-	y = network_header(app, canvas, x, top, width, height, "Network Activity", "The graph shows every interface's traffic since this window opened.");
+	y = network_header(app, canvas, x, top, width, height, kl_tr("Network Activity"), kl_tr("The graph shows every interface's traffic since this window opened."));
 
 	/* The legend at the left: received and sent since the computer started. */
 	legend = 190;
 	se_dot_draw(canvas, (float)x + NETWORK_PAD + 6.0f, (float)y + 22.0f, NETWORK_COLOR_DOWN);
-	(void)kl_text_draw(app->text, canvas, x + NETWORK_PAD + 18, y + 27, "Download", 8U, 14U, 0, SE_COLOR_TEXT_SECONDARY);
+	(void)kl_text_draw(app->text, canvas, x + NETWORK_PAD + 18, y + 27, kl_tr("Download"), strlen(kl_tr("Download")), 14U, 0, SE_COLOR_TEXT_SECONDARY);
 	se_bytes_text(network->received_total, total, sizeof(total));
 	(void)kl_text_draw(app->text, canvas, x + NETWORK_PAD + 104, y + 27, total, strlen(total), 14U, 1, SE_COLOR_TEXT);
 	se_dot_draw(canvas, (float)x + NETWORK_PAD + 6.0f, (float)y + 52.0f, NETWORK_COLOR_UP);
-	(void)kl_text_draw(app->text, canvas, x + NETWORK_PAD + 18, y + 57, "Upload", 6U, 14U, 0, SE_COLOR_TEXT_SECONDARY);
+	(void)kl_text_draw(app->text, canvas, x + NETWORK_PAD + 18, y + 57, kl_tr("Upload"), strlen(kl_tr("Upload")), 14U, 0, SE_COLOR_TEXT_SECONDARY);
 	se_bytes_text(network->sent_total, total, sizeof(total));
 	(void)kl_text_draw(app->text, canvas, x + NETWORK_PAD + 104, y + 57, total, strlen(total), 14U, 1, SE_COLOR_TEXT);
-	(void)kl_text_draw_fit(app->text, canvas, x + NETWORK_PAD, y + 84, "Since the computer started", NETWORK_TEXT_SMALL, 0, legend - 8, SE_COLOR_TEXT_FAINT);
+	(void)kl_text_draw_fit(app->text, canvas, x + NETWORK_PAD, y + 84, kl_tr("Since the computer started"), NETWORK_TEXT_SMALL, 0, legend - 8, SE_COLOR_TEXT_FAINT);
 
 	/* The graph to its right. */
 	network_graph(canvas, network, x + NETWORK_PAD + legend, y + 4, width - 2 * NETWORK_PAD - legend, NETWORK_GRAPH_HEIGHT);
@@ -1144,7 +1146,7 @@ network_link_card(
 	int y;
 
 	/* The card, titled with the interface's name. */
-	(void)snprintf(title, sizeof(title), "Ethernet (%s)", link->name);
+	(void)kl_tr_format(title, sizeof(title), kl_tr("Ethernet ({1})"), link->name, (const char *)NULL);
 	height = se_card_height(8, 1);
 	y = se_card_begin(app, canvas, x, top, width, height, title, NULL);
 
@@ -1154,18 +1156,18 @@ network_link_card(
 	 * the interface still held), or down.
 	 */
 	if (link->running != 0 && link->address[0] != '\0') {
-		y = se_row_value(app, canvas, x, y, width, "Status", "Connected", 0);
+		y = se_row_value(app, canvas, x, y, width, kl_tr("Status"), kl_tr("Connected"), 0);
 	} else if (link->running != 0) {
-		y = se_row_value(app, canvas, x, y, width, "Status", "No address", 0);
+		y = se_row_value(app, canvas, x, y, width, kl_tr("Status"), kl_tr("No address"), 0);
 	} else if (link->up != 0) {
-		y = se_row_value(app, canvas, x, y, width, "Status", "No cable", 0);
+		y = se_row_value(app, canvas, x, y, width, kl_tr("Status"), kl_tr("No cable"), 0);
 	} else {
-		y = se_row_value(app, canvas, x, y, width, "Status", "Down", 0);
+		y = se_row_value(app, canvas, x, y, width, kl_tr("Status"), kl_tr("Down"), 0);
 	}
 
 	/* The speed the link was brought up at, as its driver last heard it (BUG-222). */
 	network_speed_text(link->link_mbps, number, sizeof(number));
-	y = se_row_value(app, canvas, x, y, width, "Link speed", number, 0);
+	y = se_row_value(app, canvas, x, y, width, kl_tr("Link speed"), number, 0);
 
 	/* The addresses ("-" for none). */
 	address = "-";
@@ -1174,17 +1176,17 @@ network_link_card(
 	netmask = "-";
 	if (link->netmask[0] != '\0')
 		netmask = link->netmask;
-	y = se_row_value(app, canvas, x, y, width, "IPv4 address", address, 0);
-	y = se_row_value(app, canvas, x, y, width, "Subnet mask", netmask, 0);
-	y = se_row_value(app, canvas, x, y, width, "Hardware address", link->hardware, 0);
+	y = se_row_value(app, canvas, x, y, width, kl_tr("IPv4 address"), address, 0);
+	y = se_row_value(app, canvas, x, y, width, kl_tr("Subnet mask"), netmask, 0);
+	y = se_row_value(app, canvas, x, y, width, kl_tr("Hardware address"), link->hardware, 0);
 
 	/* The MTU and the counters. */
 	(void)snprintf(number, sizeof(number), "%u", link->mtu);
-	y = se_row_value(app, canvas, x, y, width, "MTU", number, 0);
+	y = se_row_value(app, canvas, x, y, width, kl_tr("MTU"), number, 0);
 	se_bytes_text(link->received_bytes, number, sizeof(number));
-	y = se_row_value(app, canvas, x, y, width, "Received", number, 0);
+	y = se_row_value(app, canvas, x, y, width, kl_tr("Received"), number, 0);
 	se_bytes_text(link->sent_bytes, number, sizeof(number));
-	(void)se_row_value(app, canvas, x, y, width, "Sent", number, 1);
+	(void)se_row_value(app, canvas, x, y, width, kl_tr("Sent"), number, 1);
 
 	/* The edge below the card. */
 	return top + height;
@@ -1380,29 +1382,29 @@ network_wifi_words(
 {
 	/* A desktop without Keiland's system extension, the daemon out of reach, then each state. */
 	if (network->live == 0)
-		return "Wi-Fi settings are not available on this desktop.";
+		return kl_tr("Wi-Fi settings are not available on this desktop.");
 	if (network->state.reachable == 0)
-		return "The network service is not running.";
+		return kl_tr("The network service is not running.");
 
 	/* Each state of the radio. */
 	switch (network->state.wifi) {
 	case KL_WIFI_ABSENT:
-		return "This computer has no Wi-Fi radio.";
+		return kl_tr("This computer has no Wi-Fi radio.");
 	case KL_WIFI_OFF:
-		return "Wi-Fi is off.";
+		return kl_tr("Wi-Fi is off.");
 	case KL_WIFI_SEARCHING:
-		return "Looking for a saved network.";
+		return kl_tr("Looking for a saved network.");
 	case KL_WIFI_CONNECTING:
 		if (network->state.ssid[0] == '\0')
-			return "Connecting...";
-		(void)snprintf(network->wifi_words, sizeof(network->wifi_words), "Connecting to %s...", network->state.ssid);
+			return kl_tr("Connecting...");
+		(void)kl_tr_format(network->wifi_words, sizeof(network->wifi_words), kl_tr("Connecting to {1}..."), network->state.ssid, (const char *)NULL);
 		return network->wifi_words;
 	case KL_WIFI_CONNECTED:
-		return "Connected.";
+		return kl_tr("Connected.");
 	default:
 		break;
 	}
 
 	/* On, and left unconnected. */
-	return "On, and not connected.";
+	return kl_tr("On, and not connected.");
 }

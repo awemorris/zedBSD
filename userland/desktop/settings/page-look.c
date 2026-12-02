@@ -119,9 +119,9 @@ se_appearance_draw(
 		enabled = 1;
 	y = se_card_begin(app, canvas, x, card, width, LOOK_DARK_HEIGHT, NULL, NULL);
 	kl_text_metrics(app->text, LOOK_TEXT_TITLE, &line);
-	(void)kl_text_draw_fit(app->text, canvas, x + LOOK_PAD + 2, y + line.ascent, "Dark appearance", LOOK_TEXT_TITLE, 1, width / 2, SE_COLOR_TEXT);
+	(void)kl_text_draw_fit(app->text, canvas, x + LOOK_PAD + 2, y + line.ascent, kl_tr("Dark appearance"), LOOK_TEXT_TITLE, 1, width / 2, SE_COLOR_TEXT);
 	kl_text_metrics(app->text, LOOK_TEXT_SMALL, &line);
-	(void)kl_text_draw_fit(app->text, canvas, x + LOOK_PAD + 2, y + 24 + line.ascent, "Dark windows and desktop, easier on the eyes at night.", LOOK_TEXT_SMALL, 0, width - 2 * LOOK_PAD - LOOK_SWITCH_WIDTH - 16, SE_COLOR_TEXT_SECONDARY);
+	(void)kl_text_draw_fit(app->text, canvas, x + LOOK_PAD + 2, y + 24 + line.ascent, kl_tr("Dark windows and desktop, easier on the eyes at night."), LOOK_TEXT_SMALL, 0, width - 2 * LOOK_PAD - LOOK_SWITCH_WIDTH - 16, SE_COLOR_TEXT_SECONDARY);
 	se_toggle_draw(app, canvas, x + width - LOOK_PAD - LOOK_SWITCH_WIDTH, card + (LOOK_DARK_HEIGHT - LOOK_SWITCH_HEIGHT) / 2, app->look.dark, enabled, LOOK_DARK);
 	card += LOOK_DARK_HEIGHT + LOOK_GAP;
 
@@ -130,9 +130,9 @@ se_appearance_draw(
 
 	/* The card of the windows: a title, a line, the slider with its value, and the frosted glass's switch (BUG-214). */
 	height = 150 + LOOK_FROSTED_HEIGHT;
-	y = se_card_begin(app, canvas, x, card, width, height, "Windows", "How much of the desktop shows through the windows.");
+	y = se_card_begin(app, canvas, x, card, width, height, kl_tr("Windows"), kl_tr("How much of the desktop shows through the windows."));
 	kl_text_metrics(app->text, LOOK_TEXT_TITLE, &line);
-	(void)kl_text_draw_fit(app->text, canvas, x + LOOK_PAD + 2, y + line.ascent, "Window opacity", LOOK_TEXT_TITLE, 1, width / 2, SE_COLOR_TEXT);
+	(void)kl_text_draw_fit(app->text, canvas, x + LOOK_PAD + 2, y + line.ascent, kl_tr("Window opacity"), LOOK_TEXT_TITLE, 1, width / 2, SE_COLOR_TEXT);
 
 	/* The value at the right, as the slider shows it (the contents' opacity; the panels are the switch's). */
 	(void)snprintf(value, sizeof(value), "%d%%", app->look.opacity);
@@ -147,16 +147,20 @@ se_appearance_draw(
 
 	/* The ends' words under the slider. */
 	kl_text_metrics(app->text, LOOK_TEXT_SMALL, &line);
-	(void)kl_text_draw(app->text, canvas, x + LOOK_PAD + 2, y + 66 + line.ascent, "See-through", strlen("See-through"), LOOK_TEXT_SMALL, 0, SE_COLOR_TEXT_FAINT);
-	value_width = kl_text_width(app->text, "Opaque", strlen("Opaque"), LOOK_TEXT_SMALL, 0);
-	(void)kl_text_draw(app->text, canvas, x + width - LOOK_PAD - value_width, y + 66 + line.ascent, "Opaque", strlen("Opaque"), LOOK_TEXT_SMALL, 0, SE_COLOR_TEXT_FAINT);
+	{
+		const char *left = kl_tr("See-through");
+		const char *right = kl_tr("Opaque");
+		(void)kl_text_draw(app->text, canvas, x + LOOK_PAD + 2, y + 66 + line.ascent, left, strlen(left), LOOK_TEXT_SMALL, 0, SE_COLOR_TEXT_FAINT);
+		value_width = kl_text_width(app->text, right, strlen(right), LOOK_TEXT_SMALL, 0);
+		(void)kl_text_draw(app->text, canvas, x + width - LOOK_PAD - value_width, y + 66 + line.ascent, right, strlen(right), LOOK_TEXT_SMALL, 0, SE_COLOR_TEXT_FAINT);
+	}
 
 	/* The frosted glass: its name, a line, and the switch (on: the panels show the desktop blurred; off: solid). */
 	y += 100;
 	kl_text_metrics(app->text, LOOK_TEXT_TITLE, &line);
-	(void)kl_text_draw_fit(app->text, canvas, x + LOOK_PAD + 2, y + line.ascent, "Frosted glass", LOOK_TEXT_TITLE, 1, width / 2, SE_COLOR_TEXT);
+	(void)kl_text_draw_fit(app->text, canvas, x + LOOK_PAD + 2, y + line.ascent, kl_tr("Frosted glass"), LOOK_TEXT_TITLE, 1, width / 2, SE_COLOR_TEXT);
 	kl_text_metrics(app->text, LOOK_TEXT_SMALL, &line);
-	(void)kl_text_draw_fit(app->text, canvas, x + LOOK_PAD + 2, y + 24 + line.ascent, "The windows' panels show the desktop blurred behind them. Off makes them solid.", LOOK_TEXT_SMALL, 0, width - 2 * LOOK_PAD - LOOK_SWITCH_WIDTH - 16, SE_COLOR_TEXT_SECONDARY);
+	(void)kl_text_draw_fit(app->text, canvas, x + LOOK_PAD + 2, y + 24 + line.ascent, kl_tr("The windows' panels show the desktop blurred behind them. Off makes them solid."), LOOK_TEXT_SMALL, 0, width - 2 * LOOK_PAD - LOOK_SWITCH_WIDTH - 16, SE_COLOR_TEXT_SECONDARY);
 	se_toggle_draw(app, canvas, x + width - LOOK_PAD - LOOK_SWITCH_WIDTH, y + 8, app->look.frosted, enabled, LOOK_FROSTED);
 
 	/* The edge below the cards. */
@@ -237,14 +241,14 @@ se_storage_draw(
 	known = se_machine_known(app, KL_MACHINE_FILESYSTEMS);
 	offered = se_machine_offered(app);
 	if (!known && offered) {
-		y = look_note(app, canvas, x, top, width, "Reading the disks...");
+		y = look_note(app, canvas, x, top, width, kl_tr("Reading the disks..."));
 		y = se_storage_cards(app, canvas, x, y + LOOK_GAP, width);
 		return y;
 	}
 
 	/* None can be read. */
 	if (app->look.volume_count == 0U) {
-		y = look_note(app, canvas, x, top, width, "No disk could be read.");
+		y = look_note(app, canvas, x, top, width, kl_tr("No disk could be read."));
 		y = se_storage_cards(app, canvas, x, y + LOOK_GAP, width);
 		return y;
 	}
@@ -442,7 +446,7 @@ look_message(
 	/* The message kept, or the lack of a home. */
 	text = app->look.message;
 	if (text[0] == '\0' && !app->look.writable)
-		text = "These settings cannot be changed on this desktop.";
+		text = kl_tr("These settings cannot be changed on this desktop.");
 	if (text[0] == '\0')
 		return top;
 
@@ -547,7 +551,7 @@ look_volume(
 
 	/* The card, named by where the file system is. */
 	height = 118;
-	(void)snprintf(title, sizeof(title), "Disk at %s", volume->path);
+	(void)kl_tr_format(title, sizeof(title), kl_tr("Disk at {1}"), volume->path, (const char *)NULL);
 	y = se_card_begin(app, canvas, x, top, width, height, title, NULL);
 
 	/* The bar: the share used in the accent, red when nearly full. */
@@ -566,7 +570,7 @@ look_volume(
 	se_bytes_text(volume->used, used, sizeof(used));
 	se_bytes_text(volume->total, total, sizeof(total));
 	se_bytes_text(volume->available, available, sizeof(available));
-	(void)snprintf(line, sizeof(line), "%s used of %s  \xc2\xb7  %s available", used, total, available);
+	(void)kl_tr_format(line, sizeof(line), kl_tr("{1} used of {2}  \xc2\xb7  {3} available"), used, total, available, (const char *)NULL);
 	(void)kl_text_draw_fit(app->text, canvas, x + LOOK_PAD + 2, y + LOOK_BAR_HEIGHT + 26, line, LOOK_TEXT_SMALL, 0, bar, SE_COLOR_TEXT_SECONDARY);
 
 	/* The edge below the card. */

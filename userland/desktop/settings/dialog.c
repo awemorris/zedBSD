@@ -486,9 +486,9 @@ se_dialog_draw(
 	}
 
 	/* Cancel (Close at the end, which has no step's button, or the step's own word), pressable while busy only when the work can be cancelled. */
-	cancel = "Cancel";
+	cancel = kl_tr("Cancel");
 	if (dialog->primary[0] == '\0')
-		cancel = "Close";
+		cancel = kl_tr("Close");
 	if (dialog->cancel[0] != '\0')
 		cancel = dialog->cancel;
 	if (!dialog->final) {
@@ -500,8 +500,8 @@ se_dialog_draw(
 
 	/* Back, on the left, when the step offers it. */
 	if (dialog->can_back) {
-		button = se_button_width(app, "Back");
-		(void)se_button_draw(app, canvas, card.x + DIALOG_PAD, y, "Back", 0, !dialog->busy, DIALOG_BACK);
+		button = se_button_width(app, kl_tr("Back"));
+		(void)se_button_draw(app, canvas, card.x + DIALOG_PAD, y, kl_tr("Back"), 0, !dialog->busy, DIALOG_BACK);
 	}
 }
 

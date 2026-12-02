@@ -96,8 +96,8 @@ se_printers_draw(
 	printers = &app->printers;
 	available = printers_available(app);
 	if (!available) {
-		y = se_card_begin(app, canvas, x, top, width, 64 + 50, "Printers", NULL);
-		(void)kl_text_draw_fit(app->text, canvas, x + 20, y + 24, "This desktop cannot print.", PRINTERS_TEXT_ROW, 0, width - 40, SE_COLOR_TEXT_SECONDARY);
+		y = se_card_begin(app, canvas, x, top, width, 64 + 50, kl_tr("Printers"), NULL);
+		(void)kl_text_draw_fit(app->text, canvas, x + 20, y + 24, kl_tr("This desktop cannot print."), PRINTERS_TEXT_ROW, 0, width - 40, SE_COLOR_TEXT_SECONDARY);
 		return top + 64 + 50;
 	}
 
@@ -315,17 +315,17 @@ se_printers_result(
 	switch (error) {
 	case 0:
 		printers->message_bad = 0;
-		(void)snprintf(printers->message, sizeof(printers->message), "%s", "Done.");
+		(void)snprintf(printers->message, sizeof(printers->message), "%s", kl_tr("Done."));
 		edited = strcmp(printers->doing, "edit");
 		if (edited == 0) {
-			(void)snprintf(printers->message, sizeof(printers->message), "%s", "The printer is changed.");
+			(void)snprintf(printers->message, sizeof(printers->message), "%s", kl_tr("The printer is changed."));
 			printers->editing = 0U;
 		}
 
 		/* An addition empties the form. */
 		added = strcmp(printers->doing, "add");
 		if (added == 0) {
-			(void)snprintf(printers->message, sizeof(printers->message), "%s", "The printer is added.");
+			(void)snprintf(printers->message, sizeof(printers->message), "%s", kl_tr("The printer is added."));
 			se_field_clear(&printers->fields[PRINTERS_ADDRESS]);
 			se_field_clear(&printers->fields[PRINTERS_PORT]);
 			se_field_clear(&printers->fields[PRINTERS_PATH]);
@@ -334,13 +334,13 @@ se_printers_result(
 		/* Its line. */
 		break;
 	case EINVAL:
-		(void)snprintf(printers->message, sizeof(printers->message), "%s", "That printer is already added, or is not known.");
+		(void)snprintf(printers->message, sizeof(printers->message), "%s", kl_tr("That printer is already added, or is not known."));
 		break;
 	case EBUSY:
-		(void)snprintf(printers->message, sizeof(printers->message), "%s", "There are too many printers or jobs.");
+		(void)snprintf(printers->message, sizeof(printers->message), "%s", kl_tr("There are too many printers or jobs."));
 		break;
 	default:
-		(void)snprintf(printers->message, sizeof(printers->message), "%s", "The printers could not be changed.");
+		(void)snprintf(printers->message, sizeof(printers->message), "%s", kl_tr("The printers could not be changed."));
 		break;
 	}
 
@@ -387,9 +387,9 @@ printers_list(
 	height = 64 + 40;
 	if (count > 0U)
 		height = 64 + (int)count * PRINTERS_ROW + 8;
-	y = se_card_begin(app, canvas, x, top, width, height, "Printers", "The printers this account prints to.");
+	y = se_card_begin(app, canvas, x, top, width, height, kl_tr("Printers"), kl_tr("The printers this account prints to."));
 	if (count == 0U) {
-		(void)kl_text_draw_fit(app->text, canvas, x + 20, y + 22, "No printer is added yet.", PRINTERS_TEXT_ROW, 0, width - 40, SE_COLOR_TEXT_SECONDARY);
+		(void)kl_text_draw_fit(app->text, canvas, x + 20, y + 22, kl_tr("No printer is added yet."), PRINTERS_TEXT_ROW, 0, width - 40, SE_COLOR_TEXT_SECONDARY);
 		return top + height;
 	}
 
@@ -403,18 +403,19 @@ printers_list(
 		(void)kl_text_draw_fit(app->text, canvas, x + 20, y + 22, list[index].name, PRINTERS_TEXT_ROW, 1, width / 2, SE_COLOR_TEXT);
 		(void)snprintf(line, sizeof(line), "%s:%u  %s  %s", list[index].host, list[index].port, protocol, list[index].path);
 		(void)kl_text_draw_fit(app->text, canvas, x + 20, y + 42, line, PRINTERS_TEXT_SUB, 0, width / 2, SE_COLOR_TEXT_SECONDARY);
-		button = se_button_width(app, "Remove");
-		(void)se_button_draw(app, canvas, right - button, y + 10, "Remove", 0, enabled, PRINTERS_REMOVE_FIRST + (int)index);
+		button = se_button_width(app, kl_tr("Remove"));
+		(void)se_button_draw(app, canvas, right - button, y + 10, kl_tr("Remove"), 0, enabled, PRINTERS_REMOVE_FIRST + (int)index);
 		right -= button + 10;
-		button = se_button_width(app, "Edit");
-		(void)se_button_draw(app, canvas, right - button, y + 10, "Edit", 0, enabled, PRINTERS_EDIT_FIRST + (int)index);
+		button = se_button_width(app, kl_tr("Edit"));
+		(void)se_button_draw(app, canvas, right - button, y + 10, kl_tr("Edit"), 0, enabled, PRINTERS_EDIT_FIRST + (int)index);
 		right -= button + 10;
 		if ((list[index].flags & KL_PRINTER_DEFAULT) != 0U) {
-			button = kl_text_width(app->text, "Default", strlen("Default"), PRINTERS_TEXT_SUB, 1);
-			(void)kl_text_draw(app->text, canvas, right - button, y + 32, "Default", strlen("Default"), PRINTERS_TEXT_SUB, 1, SE_COLOR_GOOD);
+			const char *def = kl_tr("Default");
+			button = kl_text_width(app->text, def, strlen(def), PRINTERS_TEXT_SUB, 1);
+			(void)kl_text_draw(app->text, canvas, right - button, y + 32, def, strlen(def), PRINTERS_TEXT_SUB, 1, SE_COLOR_GOOD);
 		} else {
-			button = se_button_width(app, "Make Default");
-			(void)se_button_draw(app, canvas, right - button, y + 10, "Make Default", 0, enabled, PRINTERS_DEFAULT_FIRST + (int)index);
+			button = se_button_width(app, kl_tr("Make Default"));
+			(void)se_button_draw(app, canvas, right - button, y + 10, kl_tr("Make Default"), 0, enabled, PRINTERS_DEFAULT_FIRST + (int)index);
 		}
 
 		/* The next row. */
@@ -446,10 +447,10 @@ printers_form(
 	/* The card. */
 	printers = &app->printers;
 	height = 64 + 48 + SE_PRINTER_FIELDS * PRINTERS_FIELD_ROW + 56;
-	y = se_card_begin(app, canvas, x, top, width, height, "Add a Printer", "Its address on the network, and how it takes documents.");
+	y = se_card_begin(app, canvas, x, top, width, height, kl_tr("Add a Printer"), kl_tr("Its address on the network, and how it takes documents."));
 
 	/* The protocol: IPP or LPD. */
-	(void)kl_text_draw_fit(app->text, canvas, x + 20, kl_text_center(PRINTERS_TEXT_ROW, y + 6, 36), "Protocol", PRINTERS_TEXT_ROW, 0, PRINTERS_FIELD_X - 30, SE_COLOR_TEXT);
+	(void)kl_text_draw_fit(app->text, canvas, x + 20, kl_text_center(PRINTERS_TEXT_ROW, y + 6, 36), kl_tr("Protocol"), PRINTERS_TEXT_ROW, 0, PRINTERS_FIELD_X - 30, SE_COLOR_TEXT);
 	enabled = printers->request == 0U;
 	left = x + PRINTERS_FIELD_X;
 	button = se_button_draw(app, canvas, left, y + 6, "IPP", printers->protocol != KL_PRINTER_LPD, enabled, PRINTERS_IPP);
@@ -464,8 +465,8 @@ printers_form(
 
 	/* Add Printer at the right, when an address is typed. */
 	enabled = printers->request == 0U && printers->fields[PRINTERS_ADDRESS].length > 0U;
-	button = se_button_width(app, "Add Printer");
-	(void)se_button_draw(app, canvas, x + width - 20 - button, y + 10, "Add Printer", 1, enabled, PRINTERS_ADD);
+	button = se_button_width(app, kl_tr("Add Printer"));
+	(void)se_button_draw(app, canvas, x + width - 20 - button, y + 10, kl_tr("Add Printer"), 1, enabled, PRINTERS_ADD);
 
 	/* The edge below the card. */
 	return top + height;
@@ -494,9 +495,9 @@ printers_jobs(
 	height = 64 + 40;
 	if (count > 0U)
 		height = 64 + (int)count * PRINTERS_JOB_ROW + 8;
-	y = se_card_begin(app, canvas, x, top, width, height, "Print Jobs", "What was sent to the printers lately.");
+	y = se_card_begin(app, canvas, x, top, width, height, kl_tr("Print Jobs"), kl_tr("What was sent to the printers lately."));
 	if (count == 0U) {
-		(void)kl_text_draw_fit(app->text, canvas, x + 20, y + 22, "Nothing was printed yet.", PRINTERS_TEXT_ROW, 0, width - 40, SE_COLOR_TEXT_SECONDARY);
+		(void)kl_text_draw_fit(app->text, canvas, x + 20, y + 22, kl_tr("Nothing was printed yet."), PRINTERS_TEXT_ROW, 0, width - 40, SE_COLOR_TEXT_SECONDARY);
 		return top + height;
 	}
 
@@ -507,8 +508,8 @@ printers_jobs(
 		(void)snprintf(line, sizeof(line), "%s  %s", printers_printer_name(app, jobs[index - 1U].printer), printers_state_name(&jobs[index - 1U]));
 		(void)kl_text_draw_fit(app->text, canvas, x + 20, y + 36, line, PRINTERS_TEXT_SUB, 0, width - 160, SE_COLOR_TEXT_SECONDARY);
 		if (jobs[index - 1U].state < KL_PRINT_DONE) {
-			button = se_button_width(app, "Cancel");
-			(void)se_button_draw(app, canvas, x + width - 20 - button, y + 6, "Cancel", 0, enabled, PRINTERS_CANCEL_FIRST + (int)index - 1);
+			button = se_button_width(app, kl_tr("Cancel"));
+			(void)se_button_draw(app, canvas, x + width - 20 - button, y + 6, kl_tr("Cancel"), 0, enabled, PRINTERS_CANCEL_FIRST + (int)index - 1);
 		}
 
 		/* The next row. */
@@ -537,7 +538,7 @@ printers_field_draw(
 
 	/* The label. */
 	printers = &app->printers;
-	(void)kl_text_draw_fit(app->text, canvas, x + 20, kl_text_center(PRINTERS_TEXT_ROW, y + 8, 36), printers_labels[index], PRINTERS_TEXT_ROW, 0, PRINTERS_FIELD_X - 30, SE_COLOR_TEXT);
+	(void)kl_text_draw_fit(app->text, canvas, x + 20, kl_text_center(PRINTERS_TEXT_ROW, y + 8, 36), kl_tr(printers_labels[index]), PRINTERS_TEXT_ROW, 0, PRINTERS_FIELD_X - 30, SE_COLOR_TEXT);
 
 	/* The field's place; a click gives it the keyboard. */
 	box.x = x + PRINTERS_FIELD_X;
@@ -639,7 +640,7 @@ printers_editor(
 
 	/* The card. */
 	height = 64 + SE_PRINTER_EDIT_FIELDS * PRINTERS_FIELD_ROW + 56;
-	y = se_card_begin(app, canvas, x, top, width, height, "Edit a Printer", title);
+	y = se_card_begin(app, canvas, x, top, width, height, kl_tr("Edit a Printer"), title);
 
 	/* The fields: the name, the path or queue. */
 	for (field = PRINTERS_EDIT_NAME; field <= PRINTERS_EDIT_PATH; field++) {
@@ -649,9 +650,9 @@ printers_editor(
 
 	/* Save at the right, Cancel beside it. */
 	enabled = printers->request == 0U;
-	button = se_button_width(app, "Save");
-	(void)se_button_draw(app, canvas, x + width - 20 - button, y + 10, "Save", 1, enabled, PRINTERS_SAVE);
-	(void)se_button_draw(app, canvas, x + width - 20 - button - 10 - se_button_width(app, "Cancel"), y + 10, "Cancel", 0, 1, PRINTERS_CLOSE);
+	button = se_button_width(app, kl_tr("Save"));
+	(void)se_button_draw(app, canvas, x + width - 20 - button, y + 10, kl_tr("Save"), 1, enabled, PRINTERS_SAVE);
+	(void)se_button_draw(app, canvas, x + width - 20 - button - 10 - se_button_width(app, kl_tr("Cancel")), y + 10, kl_tr("Cancel"), 0, 1, PRINTERS_CLOSE);
 
 	/* The edge below the card. */
 	return top + height;
@@ -735,7 +736,7 @@ printers_asked(
 	/* Refused at once. */
 	printers->request = 0U;
 	printers->message_bad = 1;
-	(void)snprintf(printers->message, sizeof(printers->message), "%s", "Check the address and the port.");
+	(void)snprintf(printers->message, sizeof(printers->message), "%s", kl_tr("Check the address and the port."));
 }
 
 /* The words of a job's state. */
@@ -748,23 +749,23 @@ printers_state_name(
 	/* By the state. */
 	switch (job->state) {
 	case KL_PRINT_QUEUED:
-		return "Waiting";
+		return kl_tr("Waiting");
 	case KL_PRINT_SENDING:
-		return "Sending";
+		return kl_tr("Sending");
 	case KL_PRINT_WAITING:
-		return "Printing";
+		return kl_tr("Printing");
 	case KL_PRINT_DONE:
-		return "Done";
+		return kl_tr("Done");
 	case KL_PRINT_CANCELLED:
-		return "Cancelled";
+		return kl_tr("Cancelled");
 	default:
 		break;
 	}
 
 	/* Failed, with its word. */
 	if (job->detail[0] == '\0')
-		return "Failed";
-	(void)snprintf(text, sizeof(text), "Failed (%s)", job->detail);
+		return kl_tr("Failed");
+	(void)kl_tr_format(text, sizeof(text), kl_tr("Failed ({1})"), job->detail, (const char *)NULL);
 	return text;
 }
 

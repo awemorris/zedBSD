@@ -175,39 +175,43 @@ storage_use_card(
 	height = 64 + 50 + 36 + (int)rows * STORAGE_ROW + 16;
 	shown = view->root;
 	if (shown[0] == '\0')
-		shown = "Your home folder";
-	y = se_card_begin(app, canvas, x, top, width, height, "Folder use", shown);
+		shown = kl_tr("Your home folder");
+	y = se_card_begin(app, canvas, x, top, width, height, kl_tr("Folder use"), shown);
 
 	/* Analyze or Stop, and Up while the folder is below the home. */
 	right = x + width - STORAGE_PAD;
-	label = "Analyze";
+	label = kl_tr("Analyze");
 	if (view->state == SE_SCAN_RUNNING)
-		label = "Stop";
+		label = kl_tr("Stop");
 	button = se_button_width(app, label);
 	(void)se_button_draw(app, canvas, right - button, y + 6, label, 1, 1, STORAGE_ANALYZE);
 	differs = strcmp(storage->root, storage->home);
 	up = storage->root[0] != '\0' && storage->home[0] != '\0' && differs != 0;
 	if (up)
-		(void)se_button_draw(app, canvas, right - button - 8 - se_button_width(app, "Up"), y + 6, "Up", 0, view->state != SE_SCAN_RUNNING, STORAGE_UP);
+		(void)se_button_draw(app, canvas, right - button - 8 - se_button_width(app, kl_tr("Up")), y + 6, kl_tr("Up"), 0, view->state != SE_SCAN_RUNNING, STORAGE_UP);
 
 	/* What is counted so far, or what to do. */
 	se_bytes_text(view->bytes, size, sizeof(size));
-	noun = "files";
+	noun = kl_tr("files");
 	if (view->files == 1U)
-		noun = "file";
-	switch (view->state) {
-	case SE_SCAN_RUNNING:
-		(void)snprintf(line, sizeof(line), "Counting... %s in %llu %s", size, (unsigned long long)view->files, noun);
-		break;
-	case SE_SCAN_DONE:
-		(void)snprintf(line, sizeof(line), "%s in %llu %s", size, (unsigned long long)view->files, noun);
-		break;
-	case SE_SCAN_STOPPED:
-		(void)snprintf(line, sizeof(line), "Stopped: %s in %llu %s counted", size, (unsigned long long)view->files, noun);
-		break;
-	default:
-		(void)snprintf(line, sizeof(line), "%s", "Analyze counts how much each folder takes.");
-		break;
+		noun = kl_tr("file");
+	{
+		char count[32];
+		(void)snprintf(count, sizeof(count), "%llu", (unsigned long long)view->files);
+		switch (view->state) {
+		case SE_SCAN_RUNNING:
+			(void)kl_tr_format(line, sizeof(line), kl_tr("Counting... {1} in {2} {3}"), size, count, noun, (const char *)NULL);
+			break;
+		case SE_SCAN_DONE:
+			(void)kl_tr_format(line, sizeof(line), kl_tr("{1} in {2} {3}"), size, count, noun, (const char *)NULL);
+			break;
+		case SE_SCAN_STOPPED:
+			(void)kl_tr_format(line, sizeof(line), kl_tr("Stopped: {1} in {2} {3} counted"), size, count, noun, (const char *)NULL);
+			break;
+		default:
+			(void)snprintf(line, sizeof(line), "%s", kl_tr("Analyze counts how much each folder takes."));
+			break;
+		}
 	}
 
 	/* A failure to start says why instead, in red. */
@@ -241,7 +245,7 @@ storage_use_card(
 		ink = SE_COLOR_TEXT;
 		if (!group->folder)
 			ink = SE_COLOR_TEXT_SECONDARY;
-		(void)kl_text_draw_fit(app->text, canvas, x + STORAGE_PAD, y + 16, group->name, STORAGE_TEXT_ROW, 0, bar - 120, ink);
+		(void)kl_text_draw_fit(app->text, canvas, x + STORAGE_PAD, y + 16, group->folder ? group->name : kl_tr(group->name), STORAGE_TEXT_ROW, 0, bar - 120, ink);
 		(void)kl_text_draw_fit(app->text, canvas, right - 110, y + 16, size, STORAGE_TEXT_ROW, 0, 110, SE_COLOR_TEXT_SECONDARY);
 		kl_canvas_round(canvas, (float)(x + STORAGE_PAD), (float)(y + 24), (float)bar, (float)STORAGE_BAR, 3.0f, SE_COLOR_RAIL);
 		kl_canvas_round(canvas, (float)(x + STORAGE_PAD), (float)(y + 24), (float)bar * share, (float)STORAGE_BAR, 3.0f, SE_COLOR_ACCENT);
@@ -286,32 +290,36 @@ storage_trash_card(
 	storage = &app->storage;
 	view = &storage->trash_view;
 	height = 64 + 50 + 30;
-	y = se_card_begin(app, canvas, x, top, width, height, "Trash", "What Files moved to the Trash.");
+	y = se_card_begin(app, canvas, x, top, width, height, kl_tr("Trash"), kl_tr("What Files moved to the Trash."));
 
 	/* Its size, or what it does now. */
 	empty = view->files == 0U && view->group_count <= 1U;
 	se_bytes_text(view->bytes, size, sizeof(size));
-	noun = "files";
+	noun = kl_tr("files");
 	if (view->files == 1U)
-		noun = "file";
-	(void)snprintf(line, sizeof(line), "%s in %llu %s", size, (unsigned long long)view->files, noun);
+		noun = kl_tr("file");
+	{
+		char count[32];
+		(void)snprintf(count, sizeof(count), "%llu", (unsigned long long)view->files);
+		(void)kl_tr_format(line, sizeof(line), kl_tr("{1} in {2} {3}"), size, count, noun, (const char *)NULL);
+	}
 	if (view->state == SE_SCAN_RUNNING)
-		(void)snprintf(line, sizeof(line), "%s", "Counting...");
+		(void)snprintf(line, sizeof(line), "%s", kl_tr("Counting..."));
 	else if (empty)
-		(void)snprintf(line, sizeof(line), "%s", "The Trash is empty.");
+		(void)snprintf(line, sizeof(line), "%s", kl_tr("The Trash is empty."));
 	if (storage->trash.started)
-		(void)snprintf(line, sizeof(line), "%s", "Emptying the Trash...");
+		(void)snprintf(line, sizeof(line), "%s", kl_tr("Emptying the Trash..."));
 	(void)kl_text_draw_fit(app->text, canvas, x + STORAGE_PAD, kl_text_center(STORAGE_TEXT_ROW, y + 6, 36), line, STORAGE_TEXT_ROW, 0, width / 2, SE_COLOR_TEXT);
 
 	/* Empty Trash, or its confirmation. */
 	right = x + width - STORAGE_PAD;
 	if (storage->confirming) {
-		button = se_button_width(app, "Cancel");
-		(void)se_button_draw(app, canvas, right - button, y + 6, "Cancel", 0, 1, STORAGE_CANCEL);
-		(void)se_button_draw(app, canvas, right - button - 8 - se_button_width(app, "Empty"), y + 6, "Empty", 1, 1, STORAGE_CONFIRM);
+		button = se_button_width(app, kl_tr("Cancel"));
+		(void)se_button_draw(app, canvas, right - button, y + 6, kl_tr("Cancel"), 0, 1, STORAGE_CANCEL);
+		(void)se_button_draw(app, canvas, right - button - 8 - se_button_width(app, kl_tr("Empty")), y + 6, kl_tr("Empty"), 1, 1, STORAGE_CONFIRM);
 	} else {
-		button = se_button_width(app, "Empty Trash");
-		(void)se_button_draw(app, canvas, right - button, y + 6, "Empty Trash", 0, !empty && !storage->trash.started && view->state != SE_SCAN_RUNNING, STORAGE_EMPTY);
+		button = se_button_width(app, kl_tr("Empty Trash"));
+		(void)se_button_draw(app, canvas, right - button, y + 6, kl_tr("Empty Trash"), 0, !empty && !storage->trash.started && view->state != SE_SCAN_RUNNING, STORAGE_EMPTY);
 	}
 
 	/* The line under them. */
@@ -321,7 +329,7 @@ storage_trash_card(
 	ink = SE_COLOR_TEXT_SECONDARY;
 	line[0] = '\0';
 	if (storage->confirming) {
-		(void)snprintf(line, sizeof(line), "%s", "Empty the Trash? Its items are removed for good.");
+		(void)snprintf(line, sizeof(line), "%s", kl_tr("Empty the Trash? Its items are removed for good."));
 		ink = SE_COLOR_BAD;
 	} else if (storage->message[0] != '\0' && view->state != SE_SCAN_IDLE) {
 		(void)snprintf(line, sizeof(line), "%s", storage->message);
@@ -365,13 +373,13 @@ storage_recent_card(
 
 	/* The card, its switch and its label. */
 	height = 64 + 50 + 30;
-	y = se_card_begin(app, canvas, x, top, width, height, "Recent items", "The files applications opened lately, shown in Files' Recents.");
-	(void)kl_text_draw_fit(app->text, canvas, x + STORAGE_PAD, kl_text_center(STORAGE_TEXT_ROW, y + 6, 36), "Keep recent items", STORAGE_TEXT_ROW, 0, width / 2, SE_COLOR_TEXT);
+	y = se_card_begin(app, canvas, x, top, width, height, kl_tr("Recent items"), kl_tr("The files applications opened lately, shown in Files' Recents."));
+	(void)kl_text_draw_fit(app->text, canvas, x + STORAGE_PAD, kl_text_center(STORAGE_TEXT_ROW, y + 6, 36), kl_tr("Keep recent items"), STORAGE_TEXT_ROW, 0, width / 2, SE_COLOR_TEXT);
 	se_toggle_draw(app, canvas, x + width - STORAGE_PAD - 44, y + 16, storage->recent_keep, 1, STORAGE_RECENT);
 	y += 50;
 
 	/* What the switch does, or why it did not. */
-	line = "Turning this off clears the list.";
+	line = kl_tr("Turning this off clears the list.");
 	ink = SE_COLOR_TEXT_SECONDARY;
 	if (storage->recent_message[0] != '\0') {
 		line = storage->recent_message;

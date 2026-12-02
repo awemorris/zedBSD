@@ -109,11 +109,11 @@ updates_handle_list_line(struct se_updates *u, const char *line)
 	    strcmp(pkg, "base-system") == 0) {
 		if (strcmp(next, "up") == 0) {
 			u->state = SE_UPDATES_UP_TO_DATE;
-			snprintf(u->status, sizeof(u->status), "%s", "System is up to date.");
+			snprintf(u->status, sizeof(u->status), "%s", kl_tr("System is up to date."));
 		} else {
 			u->state = SE_UPDATES_AVAILABLE;
 			snprintf(u->available, sizeof(u->available), "%s", next);
-			snprintf(u->status, sizeof(u->status), "Update available: %s", next);
+			kl_tr_format(u->status, sizeof(u->status), kl_tr("Update available: {1}"), next, (const char *)NULL);
 		}
 	}
 }
@@ -123,23 +123,23 @@ updates_handle_upgrade_line(struct se_updates *u, const char *line)
 {
 	if (strncmp(line, "STEP ", 5) == 0) {
 		if (strcmp(line + 5, "checking") == 0)
-			snprintf(u->status, sizeof(u->status), "%s", "Checking release...");
+			snprintf(u->status, sizeof(u->status), "%s", kl_tr("Checking release..."));
 		else if (strncmp(line + 5, "downloading ", 12) == 0)
-			snprintf(u->status, sizeof(u->status), "Downloading %s...", line + 17);
+			kl_tr_format(u->status, sizeof(u->status), kl_tr("Downloading {1}..."), line + 17, (const char *)NULL);
 		else if (strcmp(line + 5, "staging") == 0)
-			snprintf(u->status, sizeof(u->status), "%s", "Staging update...");
+			snprintf(u->status, sizeof(u->status), "%s", kl_tr("Staging update..."));
 		else if (strcmp(line + 5, "applying") == 0)
-			snprintf(u->status, sizeof(u->status), "%s", "Applying update...");
+			snprintf(u->status, sizeof(u->status), "%s", kl_tr("Applying update..."));
 		else
 			snprintf(u->status, sizeof(u->status), "%s", line + 5);
 	} else if (strcmp(line, "DONE up-to-date") == 0) {
 		u->state = SE_UPDATES_UP_TO_DATE;
-		snprintf(u->status, sizeof(u->status), "%s", "System is up to date.");
+		snprintf(u->status, sizeof(u->status), "%s", kl_tr("System is up to date."));
 	} else if (strcmp(line, "DONE reboot-required") == 0) {
 		u->state = SE_UPDATES_DONE;
 		u->reboot_required = 1;
 		updates_read_version(u);
-		snprintf(u->status, sizeof(u->status), "%s", "Update installed. Restart to finish.");
+		snprintf(u->status, sizeof(u->status), "%s", kl_tr("Update installed. Restart to finish."));
 	}
 }
 

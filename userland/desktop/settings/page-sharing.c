@@ -67,42 +67,42 @@ se_sharing_draw(
 	state = &sharing->state;
 	capable = (kl_system_capabilities(app->system) & KL_SYSTEM_HAS_SHARING) != 0U;
 	height = se_card_height(4, 1) + 56 + 18;
-	y = se_card_begin(app, canvas, x, top, width, height, "Remote Login", "Other computers may log in here with SSH.");
+	y = se_card_begin(app, canvas, x, top, width, height, kl_tr("Remote Login"), kl_tr("Other computers may log in here with SSH."));
 
 	/* The switch: on while it starts with the system; only for root and wheel. */
 	kl_text_metrics(app->text, SHARING_TEXT_TITLE, &line);
-	(void)kl_text_draw_fit(app->text, canvas, x + SHARING_PAD + 2, y + 10 + line.ascent, "Remote Login (SSH)", SHARING_TEXT_TITLE, 1, width / 2, SE_COLOR_TEXT);
-	note = "Turned on, it also starts with the computer.";
+	(void)kl_text_draw_fit(app->text, canvas, x + SHARING_PAD + 2, y + 10 + line.ascent, kl_tr("Remote Login (SSH)"), SHARING_TEXT_TITLE, 1, width / 2, SE_COLOR_TEXT);
+	note = kl_tr("Turned on, it also starts with the computer.");
 	if (!capable)
-		note = "Remote Login is set by this desktop's own tools.";
+		note = kl_tr("Remote Login is set by this desktop's own tools.");
 	else if (!state->available)
-		note = "The SSH server is not installed on this computer.";
+		note = kl_tr("The SSH server is not installed on this computer.");
 	else if (!state->allowed)
-		note = "Only an administrator (a member of wheel) can change this.";
+		note = kl_tr("Only an administrator (a member of wheel) can change this.");
 	(void)kl_text_draw_fit(app->text, canvas, x + SHARING_PAD + 2, y + 32 + line.ascent, note, SHARING_TEXT_SMALL, 0, width - 120, SE_COLOR_TEXT_SECONDARY);
 	enabled = capable && state->available && state->allowed && sharing->request == 0U;
 	se_toggle_draw(app, canvas, x + width - SHARING_PAD - 44, y + 16, state->enabled, enabled, SHARING_SWITCH);
 	y += 56;
 
 	/* Whether it runs, its port, the key, and how to reach it. */
-	status = "Stopped";
+	status = kl_tr("Stopped");
 	if (state->running)
-		status = "Running";
+		status = kl_tr("Running");
 	if (!state->available)
-		status = "Not installed";
+		status = kl_tr("Not installed");
 	if (sharing->request != 0U)
-		status = "Changing...";
+		status = kl_tr("Changing...");
 	(void)snprintf(port, sizeof(port), "%u", state->port);
 	if (state->port == 0U)
 		(void)snprintf(port, sizeof(port), "%s", "-");
 	sharing_address(app, address, sizeof(address));
-	y = se_row_value(app, canvas, x, y, width, "Status", status, 0);
-	y = se_row_value(app, canvas, x, y, width, "Port", port, 0);
+	y = se_row_value(app, canvas, x, y, width, kl_tr("Status"), status, 0);
+	y = se_row_value(app, canvas, x, y, width, kl_tr("Port"), port, 0);
 	if (state->fingerprint[0] != '\0')
-		y = se_row_value(app, canvas, x, y, width, "Host key", state->fingerprint, 0);
+		y = se_row_value(app, canvas, x, y, width, kl_tr("Host key"), state->fingerprint, 0);
 	else
-		y = se_row_value(app, canvas, x, y, width, "Host key", "Made when the server first starts", 0);
-	(void)se_row_value(app, canvas, x, y, width, "Log in with", address, 1);
+		y = se_row_value(app, canvas, x, y, width, kl_tr("Host key"), kl_tr("Made when the server first starts"), 0);
+	(void)se_row_value(app, canvas, x, y, width, kl_tr("Log in with"), address, 1);
 
 	/* The last answer, under the card. */
 	y = top + height;
@@ -116,8 +116,12 @@ se_sharing_draw(
 
 	/* What comes later. */
 	top = y + SHARING_GAP;
-	y = se_card_begin(app, canvas, x, top, width, 64 + 40, "Cloud storage", NULL);
-	(void)kl_text_draw_fit(app->text, canvas, x + SHARING_PAD + 2, y + 18, "OneDrive and " ZEDBSD_OS_NAME "'s own storage come in a later version of " ZEDBSD_OS_NAME ".", SHARING_TEXT_SMALL, 0, width - 2 * SHARING_PAD, SE_COLOR_TEXT_SECONDARY);
+	y = se_card_begin(app, canvas, x, top, width, 64 + 40, kl_tr("Cloud storage"), NULL);
+	{
+		char cloud[256];
+		(void)kl_tr_format(cloud, sizeof(cloud), kl_tr("OneDrive and {1}'s own storage come in a later version of {2}."), ZEDBSD_OS_NAME, ZEDBSD_OS_NAME, (const char *)NULL);
+		(void)kl_text_draw_fit(app->text, canvas, x + SHARING_PAD + 2, y + 18, cloud, SHARING_TEXT_SMALL, 0, width - 2 * SHARING_PAD, SE_COLOR_TEXT_SECONDARY);
+	}
 
 	/* The edge below the cards. */
 	return top + 64 + 40;
@@ -147,7 +151,7 @@ se_sharing_press(
 	sharing->message[0] = '\0';
 	if (error != 0) {
 		sharing->request = 0U;
-		(void)snprintf(sharing->message, sizeof(sharing->message), "%s", "This desktop cannot change Remote Login.");
+		(void)snprintf(sharing->message, sizeof(sharing->message), "%s", kl_tr("This desktop cannot change Remote Login."));
 		sharing->message_bad = 1;
 	}
 
@@ -221,16 +225,16 @@ se_sharing_result(
 		break;
 	case EPERM:
 	case EACCES:
-		(void)snprintf(sharing->message, sizeof(sharing->message), "%s", "Only an administrator (a member of wheel) can change Remote Login.");
+		(void)snprintf(sharing->message, sizeof(sharing->message), "%s", kl_tr("Only an administrator (a member of wheel) can change Remote Login."));
 		break;
 	case EBUSY:
-		(void)snprintf(sharing->message, sizeof(sharing->message), "%s", "Another change is under way. Try again in a moment.");
+		(void)snprintf(sharing->message, sizeof(sharing->message), "%s", kl_tr("Another change is under way. Try again in a moment."));
 		break;
 	case ENOTSUP:
-		(void)snprintf(sharing->message, sizeof(sharing->message), "%s", "This desktop cannot change Remote Login.");
+		(void)snprintf(sharing->message, sizeof(sharing->message), "%s", kl_tr("This desktop cannot change Remote Login."));
 		break;
 	default:
-		(void)snprintf(sharing->message, sizeof(sharing->message), "%s", "Remote Login could not be changed.");
+		(void)snprintf(sharing->message, sizeof(sharing->message), "%s", kl_tr("Remote Login could not be changed."));
 		break;
 	}
 
@@ -273,7 +277,7 @@ sharing_address(
 
 	/* Without an address there is no way in yet. */
 	if (address == NULL) {
-		(void)snprintf(text, size, "%s", "Not connected to a network");
+		(void)snprintf(text, size, "%s", kl_tr("Not connected to a network"));
 		return;
 	}
 

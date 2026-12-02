@@ -97,3 +97,46 @@ msg	No input devices
 msg	Audio Format
 msg	Format
 msg	No audio formats
+# Languages page (page-languages.c languages_choices).
+msg	Chinese (Pinyin)
+msg	Simple Pinyin input method: type pinyin and choose a character.
+# Input pages (page-input.c).
+msg	Pointer speed
+msg	Slow
+msg	Fast
+msg	Repeat rate
+msg	Delay before repeat
+msg	Short
+msg	Long
+msg	Acceleration
+msg	None
+msg	Mild
+msg	Medium
+msg	Strong
+msg	English (US)
+msg	English (US, International)
+msg	French (AZERTY)
+msg	Spanish
+msg	German
+msg	Japanese (JIS)
+# Storage scan groups (storage-scan.c).
+msg	Files here
+msg	Other folders
+# Printers page (page-printers.c printers_labels).
+msg	Address
+msg	Port
+msg	Path or queue
+msg	Name
+# Bluetooth page (page-bluetooth.c bluetooth_kind_words).
+msg	Keyboard
+msg	Mouse
+msg	Audio
+msg	Computer
+# Wired page (page-wired.c wired_labels, wired_placeholders).
+msg	IPv4 address
+msg	Subnet mask
+msg	IPv4 router
+msg	DNS server 1
+msg	DNS server 2
+msg	Optional
+msg	From DHCP when empty

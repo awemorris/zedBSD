@@ -86,45 +86,45 @@ se_wired_card(
 	wired = &app->wired;
 	differs = strcmp(wired->interface, link->name);
 	editing = wired->interface[0] != '\0' && differs == 0;
-	(void)snprintf(title, sizeof(title), "IP (%s)", link->name);
+	(void)kl_tr_format(title, sizeof(title), kl_tr("IP ({1})"), link->name, (const char *)NULL);
 	which = (size_t)(link - app->network.links);
 
 	/* Not edited: how it is configured, its router, the IPv6, and Edit (Use DHCP for a static one). */
 	if (!editing) {
 		height = se_card_height(2 + wired_inet6_lines(link), 1) + 56;
 		y = se_card_begin(app, canvas, x, top, width, height, title, NULL);
-		y = se_row_value(app, canvas, x, y, width, "IPv4 configured by", wired_mode_text(link->wired_mode), 0);
+		y = se_row_value(app, canvas, x, y, width, kl_tr("IPv4 configured by"), wired_mode_text(link->wired_mode), 0);
 		router = "-";
 		if (link->router[0] != '\0')
 			router = link->router;
-		y = se_row_value(app, canvas, x, y, width, "IPv4 router", router, 0);
+		y = se_row_value(app, canvas, x, y, width, kl_tr("IPv4 router"), router, 0);
 
 		/* Each IPv6 address (or none), and the IPv6 router. */
 		if (link->inet6_count == 0U)
-			y = se_row_value(app, canvas, x, y, width, "IPv6 address", "None", 0);
+			y = se_row_value(app, canvas, x, y, width, kl_tr("IPv6 address"), kl_tr("None"), 0);
 		for (address = 0U; address < link->inet6_count && address < KL_NETWORK_INET6_COUNT; address++)
 			y = se_row_value(app, canvas, x, y, width, wired_inet6_label(link->inet6[address]), link->inet6[address], 0);
 		router = "-";
 		if (link->router6[0] != '\0')
 			router = link->router6;
-		y = se_row_value(app, canvas, x, y, width, "IPv6 router", router, 1);
+		y = se_row_value(app, canvas, x, y, width, kl_tr("IPv6 router"), router, 1);
 		right = x + width - WIRED_PAD;
-		button = se_button_width(app, "Edit");
-		(void)se_button_draw(app, canvas, right - button, y + 10, "Edit", 0, app->network.live, WIRED_EDIT_FIRST + (int)which);
+		button = se_button_width(app, kl_tr("Edit"));
+		(void)se_button_draw(app, canvas, right - button, y + 10, kl_tr("Edit"), 0, app->network.live, WIRED_EDIT_FIRST + (int)which);
 		if (link->wired_mode == KL_WIRED_STATIC)
-			(void)se_button_draw(app, canvas, right - button - 8 - se_button_width(app, "Use DHCP"), y + 10, "Use DHCP", 0, app->network.live, WIRED_USE_DHCP_FIRST + (int)which);
+			(void)se_button_draw(app, canvas, right - button - 8 - se_button_width(app, kl_tr("Use DHCP")), y + 10, kl_tr("Use DHCP"), 0, app->network.live, WIRED_USE_DHCP_FIRST + (int)which);
 		return top + height;
 	}
 
 	/* Edited: the choice, the fields, the IPv6, the buttons and the message. */
 	height = 64 + 56 + SE_WIRED_FIELDS * WIRED_ROW + wired_inet6_lines(link) * WIRED_INET6_ROW + 10 + 60 + WIRED_MESSAGE_LINE;
-	y = se_card_begin(app, canvas, x, top, width, height, title, "DHCP gives the address by itself; a static one is typed here.");
+	y = se_card_begin(app, canvas, x, top, width, height, title, kl_tr("DHCP gives the address by itself; a static one is typed here."));
 
 	/* DHCP or a static address, the chosen one in the accent. */
-	button = se_button_width(app, "DHCP");
-	(void)se_button_draw(app, canvas, x + WIRED_FIELD_X, y + 10, "DHCP", wired->mode == KL_WIRED_DHCP, !wired->asked, WIRED_DHCP);
-	(void)se_button_draw(app, canvas, x + WIRED_FIELD_X + button + 8, y + 10, "Static", wired->mode == KL_WIRED_STATIC, !wired->asked, WIRED_STATIC);
-	(void)kl_text_draw_fit(app->text, canvas, x + WIRED_PAD, kl_text_center(WIRED_TEXT_ROW, y + 8, 36), "Configure", WIRED_TEXT_ROW, 0, WIRED_FIELD_X - 30, SE_COLOR_TEXT);
+	button = se_button_width(app, kl_tr("DHCP"));
+	(void)se_button_draw(app, canvas, x + WIRED_FIELD_X, y + 10, kl_tr("DHCP"), wired->mode == KL_WIRED_DHCP, !wired->asked, WIRED_DHCP);
+	(void)se_button_draw(app, canvas, x + WIRED_FIELD_X + button + 8, y + 10, kl_tr("Static"), wired->mode == KL_WIRED_STATIC, !wired->asked, WIRED_STATIC);
+	(void)kl_text_draw_fit(app->text, canvas, x + WIRED_PAD, kl_text_center(WIRED_TEXT_ROW, y + 8, 36), kl_tr("Configure"), WIRED_TEXT_ROW, 0, WIRED_FIELD_X - 30, SE_COLOR_TEXT);
 	y += 56;
 
 	/* Each field (the address, mask and router faint with DHCP). */
@@ -135,7 +135,7 @@ se_wired_card(
 
 	/* The IPv6 as the card shows it unedited, its labels faint: the network gives it, it is not edited here. */
 	if (link->inet6_count == 0U) {
-		wired_inet6_line(app, canvas, x, y, width, "IPv6 address", "None");
+		wired_inet6_line(app, canvas, x, y, width, kl_tr("IPv6 address"), kl_tr("None"));
 		y += WIRED_INET6_ROW;
 	}
 	for (address = 0U; address < link->inet6_count && address < KL_NETWORK_INET6_COUNT; address++) {
@@ -145,14 +145,14 @@ se_wired_card(
 	router = "-";
 	if (link->router6[0] != '\0')
 		router = link->router6;
-	wired_inet6_line(app, canvas, x, y, width, "IPv6 router", router);
+	wired_inet6_line(app, canvas, x, y, width, kl_tr("IPv6 router"), router);
 	y += WIRED_INET6_ROW + 10;
 
 	/* Apply and Cancel at the right. */
 	right = x + width - WIRED_PAD;
-	button = se_button_width(app, "Cancel");
-	(void)se_button_draw(app, canvas, right - button, y + 12, "Cancel", 0, 1, WIRED_CANCEL);
-	(void)se_button_draw(app, canvas, right - button - 8 - se_button_width(app, "Apply"), y + 12, "Apply", 1, !wired->asked, WIRED_APPLY);
+	button = se_button_width(app, kl_tr("Cancel"));
+	(void)se_button_draw(app, canvas, right - button, y + 12, kl_tr("Cancel"), 0, 1, WIRED_CANCEL);
+	(void)se_button_draw(app, canvas, right - button - 8 - se_button_width(app, kl_tr("Apply")), y + 12, kl_tr("Apply"), 1, !wired->asked, WIRED_APPLY);
 	y += 60;
 
 	/* The message (red when it tells of a failure). */
@@ -341,7 +341,7 @@ wired_field_draw(
 	label = SE_COLOR_TEXT;
 	if (!counts)
 		label = SE_COLOR_TEXT_FAINT;
-	(void)kl_text_draw_fit(app->text, canvas, x + WIRED_PAD, kl_text_center(WIRED_TEXT_ROW, y + 8, 36), wired_labels[index], WIRED_TEXT_ROW, 0, WIRED_FIELD_X - 30, label);
+	(void)kl_text_draw_fit(app->text, canvas, x + WIRED_PAD, kl_text_center(WIRED_TEXT_ROW, y + 8, 36), kl_tr(wired_labels[index]), WIRED_TEXT_ROW, 0, WIRED_FIELD_X - 30, label);
 
 	/* The box's place; a click on it gives it the keyboard. */
 	box.x = x + WIRED_FIELD_X;
@@ -354,7 +354,7 @@ wired_field_draw(
 	if (!counts) {
 		kl_canvas_round(canvas, (float)box.x, (float)box.y, (float)box.width, (float)box.height, 8.0f, SE_COLOR_SEPARATOR);
 		kl_canvas_round_border(canvas, (float)box.x, (float)box.y, (float)box.width, (float)box.height, 8.0f, 1.0f, SE_COLOR_SEPARATOR);
-		(void)kl_text_draw(app->text, canvas, box.x + 12, kl_text_center(WIRED_TEXT_ROW, box.y, box.height), "From DHCP", strlen("From DHCP"), WIRED_TEXT_ROW, 0, SE_COLOR_TEXT_FAINT);
+		(void)kl_text_draw(app->text, canvas, box.x + 12, kl_text_center(WIRED_TEXT_ROW, box.y, box.height), kl_tr("From DHCP"), strlen(kl_tr("From DHCP")), WIRED_TEXT_ROW, 0, SE_COLOR_TEXT_FAINT);
 		return;
 	}
 
@@ -362,7 +362,7 @@ wired_field_draw(
 	focused = 0;
 	if (wired->focus == index)
 		focused = 1;
-	(void)se_field_draw(app, canvas, field, &box, wired_placeholders[index], SE_FIELD_PLAIN, focused);
+	(void)se_field_draw(app, canvas, field, &box, (index >= 2) ? kl_tr(wired_placeholders[index]) : wired_placeholders[index], SE_FIELD_PLAIN, focused);
 }
 
 /* Counts the IPv6 lines of a card: each address (one saying "None" without any) and the router. */
@@ -418,10 +418,10 @@ wired_inet6_label(
 			local = 1;
 	}
 	if (local)
-		return "IPv6 link-local";
+		return kl_tr("IPv6 link-local");
 
 	/* Succeeded: an address beyond the link. */
-	return "IPv6 address";
+	return kl_tr("IPv6 address");
 }
 
 /* Says how a wired interface is configured, in words. */
@@ -432,13 +432,13 @@ wired_mode_text(
 	/* Each mode. */
 	switch (mode) {
 	case KL_WIRED_DHCP:
-		return "DHCP";
+		return kl_tr("DHCP");
 	case KL_WIRED_STATIC:
-		return "Static address";
+		return kl_tr("Static address");
 	default:
 		break;
 	}
 
 	/* Not known (disabled, or a desktop that does not say). */
-	return "Not known";
+	return kl_tr("Not known");
 }

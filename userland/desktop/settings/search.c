@@ -282,7 +282,7 @@ se_search_draw(
 	header.glyph = SE_GLYPH_GRID;
 	header.name = "Search Results";
 	if (app->search.count == 0U) {
-		(void)snprintf(summary, sizeof(summary), "Nothing matches \"%s\".", app->search.query);
+		(void)kl_tr_format(summary, sizeof(summary), kl_tr("Nothing matches \"{1}\"."), app->search.query, (const char *)NULL);
 	} else if (app->search.count == 1U) {
 		(void)snprintf(summary, sizeof(summary), "1 result for \"%s\".", app->search.query);
 	} else {

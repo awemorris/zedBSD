@@ -249,22 +249,22 @@ se_wired_outcome(
 	switch (error) {
 	case EPERM:
 	case EACCES:
-		message = "Only a member of the network group may change the wired settings.";
+		message = kl_tr("Only a member of the network group may change the wired settings.");
 		break;
 	case EINVAL:
-		message = "The network service did not accept these values. Check them and try again.";
+		message = kl_tr("The network service did not accept these values. Check them and try again.");
 		break;
 	case ENOTSUP:
-		message = "This desktop cannot change the wired settings.";
+		message = kl_tr("This desktop cannot change the wired settings.");
 		break;
 	case EBUSY:
-		message = "Another network change is under way. Try again in a moment.";
+		message = kl_tr("Another network change is under way. Try again in a moment.");
 		break;
 	case ENODEV:
-		message = "The network service is not running.";
+		message = kl_tr("The network service is not running.");
 		break;
 	default:
-		message = "The settings could not be applied.";
+		message = kl_tr("The settings could not be applied.");
 		break;
 	}
 

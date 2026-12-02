@@ -1,8 +1,9 @@
+# The settings domain's texts in zh (mk/tools/tr.py update).
 # userland/desktop/locale/settings.keys:3, userland/desktop/settings/ui.c:586
 msg	Settings	设置
 # userland/desktop/locale/settings.keys:4
 msg	Change how {1} looks and works.	更改 {1} 的外观与工作方式。
-# userland/desktop/locale/settings.keys:5
+# userland/desktop/locale/settings.keys:5, userland/desktop/settings/page-network.c:176, userland/desktop/settings/page-network.c:416
 msg	Wi-Fi	Wi-Fi
 # userland/desktop/locale/settings.keys:6
 msg	Join wireless networks and turn the radio on or off.	加入无线网络并开启或关闭无线功能。
@@ -10,7 +11,7 @@ msg	Join wireless networks and turn the radio on or off.	加入无线网络并�
 msg	Ethernet	以太网
 # userland/desktop/locale/settings.keys:8
 msg	Wired connections and their addresses.	有线连接及其地址。
-# userland/desktop/locale/settings.keys:9
+# userland/desktop/locale/settings.keys:9, userland/desktop/settings/page-bluetooth.c:110, userland/desktop/settings/page-bluetooth.c:453
 msg	Bluetooth	蓝牙
 # userland/desktop/locale/settings.keys:10
 msg	Pair and connect wireless devices.	配对并连接无线设备。
@@ -38,7 +39,7 @@ msg	Choose which applications may notify you.	选择允许发送通知的应用�
 msg	Sound	声音
 # userland/desktop/locale/settings.keys:22
 msg	Volume and the sound output.	音量和音频输出。
-# userland/desktop/locale/settings.keys:23
+# userland/desktop/locale/settings.keys:23, userland/desktop/settings/page-about.c:95
 msg	Display	显示
 # userland/desktop/locale/settings.keys:24
 msg	Arrange the displays and set their resolution and brightness.	排列显示器并设置分辨率和亮度。
@@ -64,7 +65,7 @@ msg	Mouse	鼠标
 msg	Pointer speed, acceleration and scrolling.	指针速度、加速和滚动。
 # userland/desktop/locale/settings.keys:35
 msg	Touchpad	触控板
-# userland/desktop/locale/settings.keys:36
+# userland/desktop/locale/settings.keys:36, userland/desktop/settings/page-printers.c:99, userland/desktop/settings/page-printers.c:390
 msg	Printers	打印机
 # userland/desktop/locale/settings.keys:37
 msg	Add and manage printers.	添加和管理打印机。
@@ -162,41 +163,255 @@ msg	Calendar	日历
 msg	Phone	电话
 # userland/desktop/locale/settings.keys:89, userland/desktop/settings/page-notifications.c:96
 msg	Browser	浏览器
-# userland/desktop/locale/settings.keys:91, userland/desktop/settings/page-input.c:335
+# userland/desktop/locale/settings.keys:91, userland/desktop/settings/page-input.c:350
 msg	Output Device	输出设备
-# userland/desktop/locale/settings.keys:92, userland/desktop/settings/page-input.c:367
+# userland/desktop/locale/settings.keys:92, userland/desktop/settings/page-input.c:382
 msg	Input Device	输入设备
-# userland/desktop/locale/settings.keys:93, userland/desktop/settings/page-input.c:336
+# userland/desktop/locale/settings.keys:93, userland/desktop/settings/page-input.c:351
 msg	Sound service	音频服务
-# userland/desktop/locale/settings.keys:94, userland/desktop/settings/page-input.c:338, userland/desktop/settings/page-input.c:369
+# userland/desktop/locale/settings.keys:94, userland/desktop/settings/page-bluetooth.c:781, userland/desktop/settings/page-input.c:353
 msg	Device	设备
-# userland/desktop/locale/settings.keys:95, userland/desktop/settings/page-input.c:338
+# userland/desktop/locale/settings.keys:95, userland/desktop/settings/page-input.c:353
 msg	No output devices	无输出设备
-# userland/desktop/locale/settings.keys:96, userland/desktop/settings/page-input.c:369
+# userland/desktop/locale/settings.keys:96, userland/desktop/settings/page-input.c:384
 msg	No input devices	无输入设备
-# userland/desktop/locale/settings.keys:97, userland/desktop/settings/page-input.c:401
+# userland/desktop/locale/settings.keys:97, userland/desktop/settings/page-input.c:416
 msg	Audio Format	音频格式
-# userland/desktop/locale/settings.keys:98, userland/desktop/settings/page-input.c:403
+# userland/desktop/locale/settings.keys:98, userland/desktop/settings/page-input.c:418
 msg	Format	格式
-# userland/desktop/locale/settings.keys:99, userland/desktop/settings/page-input.c:403
+# userland/desktop/locale/settings.keys:99, userland/desktop/settings/page-input.c:418
 msg	No audio formats	无音频格式
+# userland/desktop/locale/settings.keys:101
+msg	Chinese (Pinyin)	中文（拼音）
+# userland/desktop/locale/settings.keys:102
+msg	Simple Pinyin input method: type pinyin and choose a character.	简易拼音输入法：输入拼音并选择汉字。
+# userland/desktop/locale/settings.keys:104
+msg	Pointer speed	指针速度
+# userland/desktop/locale/settings.keys:105
+msg	Slow	慢
+# userland/desktop/locale/settings.keys:106
+msg	Fast	快
+# userland/desktop/locale/settings.keys:107
+msg	Repeat rate	重复速率
+# userland/desktop/locale/settings.keys:108
+msg	Delay before repeat	重复前延迟
+# userland/desktop/locale/settings.keys:109
+msg	Short	短
+# userland/desktop/locale/settings.keys:110
+msg	Long	长
+# userland/desktop/locale/settings.keys:111
+msg	Acceleration	加速度
+# userland/desktop/locale/settings.keys:112, userland/desktop/settings/page-network.c:420, userland/desktop/settings/page-network.c:1007
+msg	None	无
+# userland/desktop/locale/settings.keys:113
+msg	Mild	弱
+# userland/desktop/locale/settings.keys:114
+msg	Medium	中
+# userland/desktop/locale/settings.keys:115
+msg	Strong	强
+# userland/desktop/locale/settings.keys:116
+msg	English (US)	英语（美国）
+# userland/desktop/locale/settings.keys:117
+msg	English (US, International)	英语（美国国际）
+# userland/desktop/locale/settings.keys:118
+msg	French (AZERTY)	法语（AZERTY）
+# userland/desktop/locale/settings.keys:119
+msg	Spanish	西班牙语
+# userland/desktop/locale/settings.keys:120
+msg	German	德语
+# userland/desktop/locale/settings.keys:121
+msg	Japanese (JIS)	日语（JIS）
+# userland/desktop/locale/settings.keys:123
+msg	Files here	此处的文件
+# userland/desktop/locale/settings.keys:124
+msg	Other folders	其他文件夹
+# userland/desktop/locale/settings.keys:126
+msg	Address	地址
+# userland/desktop/locale/settings.keys:127, userland/desktop/settings/page-remote-desktop.c:106, userland/desktop/settings/page-sharing.c:100
+msg	Port	端口
+# userland/desktop/locale/settings.keys:128
+msg	Path or queue	路径或队列
+# userland/desktop/locale/settings.keys:129
+msg	Name	名称
+# userland/desktop/locale/settings.keys:133
+msg	Audio	音频
+# userland/desktop/locale/settings.keys:134
+msg	Computer	电脑
+# userland/desktop/locale/settings.keys:136, userland/desktop/settings/page-network.c:1179
+msg	IPv4 address	IPv4 地址
+# userland/desktop/locale/settings.keys:137, userland/desktop/settings/page-network.c:1180
+msg	Subnet mask	子网掩码
+# userland/desktop/locale/settings.keys:138, userland/desktop/settings/page-wired.c:100
+msg	IPv4 router	IPv4 路由器
+# userland/desktop/locale/settings.keys:139
+msg	DNS server 1	DNS 服务器 1
+# userland/desktop/locale/settings.keys:140
+msg	DNS server 2	DNS 服务器 2
+# userland/desktop/locale/settings.keys:141
+msg	Optional	可选
+# userland/desktop/locale/settings.keys:142
+msg	From DHCP when empty	留空时由 DHCP 获取
+# userland/desktop/settings/dialog.c:489, userland/desktop/settings/page-display.c:278, userland/desktop/settings/page-network.c:876
+msg	Cancel	取消
+# userland/desktop/settings/dialog.c:491, userland/desktop/settings/welcome.c:260
+msg	Close	关闭
+# userland/desktop/settings/dialog.c:503, userland/desktop/settings/dialog.c:504, userland/desktop/settings/welcome.c:250
+msg	Back	返回
+# userland/desktop/settings/network.c:381, userland/desktop/settings/network.c:431, userland/desktop/settings/page-network.c:1400
+msg	Connecting to {1}...	正在连接到 {1}...
+# userland/desktop/settings/network.c:405, userland/desktop/settings/network.c:708
+msg	The key of {1} must be 8 to 63 characters.	{1} 的密钥必须为 8 至 63 个字符。
+# userland/desktop/settings/network.c:650, userland/desktop/settings/network.c:848
+msg	The network could not do that ({1}).	网络无法执行该操作（{1}）。
+# userland/desktop/settings/network.c:705
+msg	Connected to {1}.	已连接到 {1}。
+# userland/desktop/settings/network.c:711
+msg	The key of {1} could not be saved, or the network not joined.	无法保存 {1} 的密钥或无法加入网络。
+# userland/desktop/settings/network.c:714
+msg	{1} has no saved key.	{1} 没有已保存的密钥。
+# userland/desktop/settings/network.c:718
+msg	{1} did not accept the key. Check the key and try again.	{1} 未接受该密钥。请检查密钥后重试。
+# userland/desktop/settings/network.c:722
+msg	{1} is not in reach.	{1} 不在信号范围内。
+# userland/desktop/settings/network.c:726
+msg	Wi-Fi is off. Turn it on to join {1}.	Wi-Fi 已关闭。请开启以加入 {1}。
+# userland/desktop/settings/network.c:730
+msg	This account may not control Wi-Fi, so it cannot join {1}. Ask an administrator to add it to the network group.	此账户无权控制 Wi-Fi，因此无法加入 {1}。请让管理员将其添加到 network 组。
+# userland/desktop/settings/network.c:734
+msg	Could not join {1} ({2}).	无法加入 {1}（{2}）。
+# userland/desktop/settings/network.c:757
+msg	Network settings are not available on this desktop.	此桌面环境中无法使用网络设置。
+# userland/desktop/settings/network.c:831
+msg	Wait for the network to answer, then try again.	请等待网络响应后重试。
+# userland/desktop/settings/page-about.c:88
+msg	Computer name	电脑名称
+# userland/desktop/settings/page-about.c:89
+msg	Processor	处理器
+# userland/desktop/settings/page-about.c:93
+msg	Processors	处理器数
+# userland/desktop/settings/page-about.c:94, userland/desktop/settings/page-display.c:817
+msg	Graphics	图形
+# userland/desktop/settings/page-about.c:99
+msg	Memory	内存
+# userland/desktop/settings/page-about.c:100
+msg	This computer	这台电脑
+# userland/desktop/settings/page-about.c:113
+msg	Operating system	操作系统
+# userland/desktop/settings/page-about.c:114
+msg	Kernel	内核
+# userland/desktop/settings/page-about.c:115
+msg	Architecture	架构
+# userland/desktop/settings/page-about.c:117
+msg	Up for	运行时间
+# userland/desktop/settings/page-about.c:118
+msg	Software	软件
 # userland/desktop/settings/page-about.c:122
 msg	Show Welcome again	再次显示欢迎界面
+# userland/desktop/settings/page-bluetooth.c:111
+msg	This desktop has no Bluetooth.	此桌面没有蓝牙。
+# userland/desktop/settings/page-bluetooth.c:386
+msg	It did not work.	操作失败。
+# userland/desktop/settings/page-bluetooth.c:405
+msg	The phone did not take the pairing. On the phone, remove this computer from its Bluetooth devices, then press Use as phone again.	手机未接受配对。请在手机的蓝牙设备中移除此电脑，然后再次点击“用作手机”。
+# userland/desktop/settings/page-bluetooth.c:459
+msg	Another program answers the pairing questions.	另一个程序正在响应配对请求。
+# userland/desktop/settings/page-bluetooth.c:461, userland/desktop/settings/page-bluetooth.c:528
+msg	Looking for devices...	正在搜索设备...
+# userland/desktop/settings/page-bluetooth.c:526
+msg	Other Devices	其他设备
+# userland/desktop/settings/page-bluetooth.c:527
+msg	Devices nearby that can be paired.	附近可配对的设备。
+# userland/desktop/settings/page-bluetooth.c:530
+msg	My Devices	我的设备
+# userland/desktop/settings/page-bluetooth.c:531
+msg	The devices paired with this computer.	已与此电脑配对的设备。
+# userland/desktop/settings/page-bluetooth.c:532
+msg	No device is paired.	没有已配对的设备。
+# userland/desktop/settings/page-bluetooth.c:567
+msg	  Battery {1}	  电量 {1}
+# userland/desktop/settings/page-bluetooth.c:571
+msg	  Connected	  已连接
+# userland/desktop/settings/page-bluetooth.c:574
+msg	  Paired the old, less safe way	  以旧的较不安全方式配对
+# userland/desktop/settings/page-bluetooth.c:592, userland/desktop/settings/page-bluetooth.c:593
+msg	Pair	配对
+# userland/desktop/settings/page-bluetooth.c:598, userland/desktop/settings/page-bluetooth.c:599, userland/desktop/settings/page-bluetooth.c:617
+msg	Use as phone	用作手机
+# userland/desktop/settings/page-bluetooth.c:603, userland/desktop/settings/page-bluetooth.c:604, userland/desktop/settings/page-printers.c:406
+msg	Remove	移除
+# userland/desktop/settings/page-bluetooth.c:606, userland/desktop/settings/page-display.c:275, userland/desktop/settings/page-display.c:317
+msg	Connect	连接
+# userland/desktop/settings/page-bluetooth.c:608, userland/desktop/settings/page-display.c:306
+msg	Disconnect	断开连接
+# userland/desktop/settings/page-bluetooth.c:619
+msg	Stop using as phone	停止用作手机
+# userland/desktop/settings/page-bluetooth.c:628
+msg	Also use contacts	同时使用联系人
+# userland/desktop/settings/page-bluetooth.c:630
+msg	Also use calls	同时使用通话
+# userland/desktop/settings/page-bluetooth.c:737
+msg	Bluetooth could not be asked.	无法请求蓝牙服务。
+# userland/desktop/settings/page-bluetooth.c:747, userland/desktop/settings/page-bluetooth.c:768
+msg	Bluetooth is not available on this computer.	此电脑不支持蓝牙。
+# userland/desktop/settings/page-bluetooth.c:752
+msg	No Bluetooth adapter was found.	未找到蓝牙适配器。
+# userland/desktop/settings/page-bluetooth.c:754
+msg	Bluetooth is starting...	正在启动蓝牙...
+# userland/desktop/settings/page-bluetooth.c:756
+msg	Bluetooth is off.	蓝牙已关闭。
+# userland/desktop/settings/page-bluetooth.c:758
+msg	Bluetooth is on.	蓝牙已开启。
+# userland/desktop/settings/page-bluetooth.c:760
+msg	The adapter's firmware is missing.	缺少适配器固件。
+# userland/desktop/settings/page-bluetooth.c:762
+msg	This adapter is not supported.	不支持此适配器。
+# userland/desktop/settings/page-bluetooth.c:916
+msg	The phone could not be asked.	无法请求手机。
+# userland/desktop/settings/page-bluetooth.c:943
+msg	The phone's switch could not be changed.	无法切换手机开关。
+# userland/desktop/settings/page-bluetooth.c:945
+msg	The phone is another account's.	此手机属于其他账户。
+# userland/desktop/settings/page-bluetooth.c:947
+msg	Bluetooth cannot do that here yet.	蓝牙在此尚不支持该操作。
+# userland/desktop/settings/page-bluetooth.c:955
+msg	The phone is used for messages.	手机已用于接收消息。
+# userland/desktop/settings/page-bluetooth.c:958
+msg	The phone is no longer used.	已停止使用该手机。
+# userland/desktop/settings/page-bluetooth.c:976
+msg	Not used as phone	未用作手机
+# userland/desktop/settings/page-bluetooth.c:981
+msg	Allow access to messages on the phone	允许访问手机上的消息
+# userland/desktop/settings/page-bluetooth.c:984
+msg	The phone does not share its messages	手机未共享其消息
+# userland/desktop/settings/page-bluetooth.c:987
+msg	Another account's phone	其他账户的手机
+# userland/desktop/settings/page-bluetooth.c:993
+msg	Allow access to contacts on the phone	允许访问手机上的联系人
+# userland/desktop/settings/page-bluetooth.c:995
+msg	Contacts connecting...	正在连接联系人...
+# userland/desktop/settings/page-bluetooth.c:997
+msg	Contacts connected	联系人已连接
+# userland/desktop/settings/page-bluetooth.c:999
+msg	Contacts not available	联系人不可用
+# userland/desktop/settings/page-bluetooth.c:1005
+msg	Messages connected	消息已连接
+# userland/desktop/settings/page-bluetooth.c:1007
+msg	Messages connecting...	正在连接消息...
+# userland/desktop/settings/page-bluetooth.c:1009
+msg	Messages not connected	消息未连接
+# userland/desktop/settings/page-bluetooth.c:1016
+msg	Used as phone (messages while you are signed in here)	用作手机（登录期间同步消息）
+# userland/desktop/settings/page-bluetooth.c:1017
+msg	Used as phone (not connected)	用作手机（未连接）
 # userland/desktop/settings/page-display.c:254
 msg	Connect Network Display	连接网络显示器
-# userland/desktop/settings/page-display.c:275, userland/desktop/settings/page-display.c:317
-msg	Connect	连接
-# userland/desktop/settings/page-display.c:278
-msg	Cancel	取消
 # userland/desktop/settings/page-display.c:285
 msg	Network Displays	网络显示器
 # userland/desktop/settings/page-display.c:286
 msg	Connect to a device running mikuterm on the local network.	连接到局域网上运行 mikuterm 的设备。
 # userland/desktop/settings/page-display.c:290
 msg	No network displays found.	未找到网络显示器。
-# userland/desktop/settings/page-display.c:306
-msg	Disconnect	断开连接
-# userland/desktop/settings/page-display.c:311
+# userland/desktop/settings/page-display.c:311, userland/desktop/settings/page-network.c:778, userland/desktop/settings/page-network.c:1399
 msg	Connecting...	正在连接...
 # userland/desktop/settings/page-display.c:659, userland/desktop/settings/page-display.c:1387
 msg	The brightness could not be changed.	无法更改亮度。
@@ -228,8 +443,6 @@ msg	The displays could not be changed.	无法更改显示器设置。
 msg	Screen	屏幕
 # userland/desktop/settings/page-display.c:816
 msg	Mode	模式
-# userland/desktop/settings/page-display.c:817
-msg	Graphics	图形
 # userland/desktop/settings/page-display.c:844
 msg	Extend spreads the desktop over the displays. Mirror shows it on each.	扩展模式将桌面延伸至多个显示器；镜像模式在每个显示器上显示相同内容。
 # userland/desktop/settings/page-display.c:846
@@ -240,7 +453,7 @@ msg	Extend	扩展
 msg	Mirror	镜像
 # userland/desktop/settings/page-display.c:855
 msg	With one display both show the same.	只有一个显示器时，两者效果相同。
-# userland/desktop/settings/page-display.c:867, userland/desktop/settings/page-display.c:868, userland/desktop/settings/page-languages.c:202
+# userland/desktop/settings/page-display.c:867, userland/desktop/settings/page-display.c:868, userland/desktop/settings/page-languages.c:220
 msg	Apply	应用
 # userland/desktop/settings/page-display.c:869, userland/desktop/settings/page-display.c:870, userland/desktop/settings/page-display.c:2544
 msg	Revert	还原
@@ -346,6 +559,34 @@ msg	Personalization	个性化
 msg	Devices	设备
 # userland/desktop/settings/page-home.c:65
 msg	System	系统
+# userland/desktop/settings/page-input.c:124, userland/desktop/settings/page-input.c:150
+msg	Pointer	指针
+# userland/desktop/settings/page-input.c:124
+msg	The content moves the way the wheel turns.	内容随滚轮转动方向滚动。
+# userland/desktop/settings/page-input.c:125
+msg	These apply to a mouse. A touch pad has its own page; a touch screen or a tablet places the pointer where it is touched.	这些设置适用于鼠标。触控板有单独的页面；触摸屏或数位板会在触摸位置定位指针。
+# userland/desktop/settings/page-input.c:150
+msg	The content moves with two fingers, as on a phone.	像手机一样用双指滑动内容。
+# userland/desktop/settings/page-input.c:152
+msg	Gestures	手势
+# userland/desktop/settings/page-input.c:153
+msg	Click	点击
+# userland/desktop/settings/page-input.c:153
+msg	Tap with one finger	单指轻触
+# userland/desktop/settings/page-input.c:154
+msg	Scroll	滚动
+# userland/desktop/settings/page-input.c:154
+msg	Move two fingers	双指移动
+# userland/desktop/settings/page-input.c:155
+msg	Switch windows	切换窗口
+# userland/desktop/settings/page-input.c:155
+msg	Tap with three fingers	三指轻触
+# userland/desktop/settings/page-input.c:156
+msg	Wiseview, the desktop	Wiseview（桌面概览）
+# userland/desktop/settings/page-input.c:156
+msg	Two fingers in from an edge	从边缘双指滑入
+# userland/desktop/settings/page-input.c:184
+msg	Key Repeat	按键重复
 # userland/desktop/settings/page-input.c:195
 msg	Modifier Keys	修饰键
 # userland/desktop/settings/page-input.c:199
@@ -356,44 +597,222 @@ msg	Swap Left Ctrl and Caps Lock	交换左 Ctrl 键与 Caps Lock 键
 msg	Alt Super Swapping	交换 Alt 与 Super
 # userland/desktop/settings/page-input.c:206
 msg	Swap Alt and Super	交换 Alt 键与 Super 键
-# userland/desktop/settings/page-input.c:225
-msg	Keyboard Layout	键盘布局
-# userland/desktop/settings/page-input.c:239
+# userland/desktop/settings/page-input.c:215
 msg	Applications started from now on repeat keys this way.	此后启动的应用程序将按此方式重复按键。
+# userland/desktop/settings/page-input.c:245
+msg	Keyboard Layout	键盘布局
+# userland/desktop/settings/page-input.c:290
+msg	Volume	音量
+# userland/desktop/settings/page-input.c:292
+msg	Output volume	输出音量
+# userland/desktop/settings/page-input.c:297
+msg	Muted	已静音
+# userland/desktop/settings/page-input.c:309, userland/desktop/settings/page-input.c:309
+msg	Quiet	小
+# userland/desktop/settings/page-input.c:310, userland/desktop/settings/page-input.c:310, userland/desktop/settings/page-input.c:311
+msg	Loud	大
+# userland/desktop/settings/page-input.c:317
+msg	Mute	静音
+# userland/desktop/settings/page-input.c:318
+msg	No sound plays while it is on.	开启后将不播放任何声音。
+# userland/desktop/settings/page-input.c:324
+msg	Not running	未运行
+# userland/desktop/settings/page-input.c:326, userland/desktop/settings/page-network.c:402
+msg	Not available on this desktop	此桌面不可用
+# userland/desktop/settings/page-input.c:328
+msg	Running, no sound output	运行中，无音频输出
+# userland/desktop/settings/page-input.c:330, userland/desktop/settings/page-remote-desktop.c:96, userland/desktop/settings/page-sharing.c:90
+msg	Running	正在运行
+# userland/desktop/settings/page-input.c:455
+msg	The system bar's volume icon changes the same volume.	系统栏中的音量图标调整同一音量。
+# userland/desktop/settings/page-input.c:457
+msg	The sound is set from this desktop's own settings.	声音由此桌面的自有设置控制。
+# userland/desktop/settings/page-input.c:459
+msg	The volume can be changed when the sound service runs with a sound output.	当音频服务运行且有音频输出时可调节音量。
+# userland/desktop/settings/page-input.c:620
+msg	{1} a second	每秒 {1} 次
+# userland/desktop/settings/page-input.c:626
+msg	{1} ms	{1} 毫秒
+# userland/desktop/settings/page-input.c:711
+msg	Natural scrolling	自然滚动
+# userland/desktop/settings/page-input.c:759, userland/desktop/settings/page-look.c:449
+msg	These settings cannot be changed on this desktop.	此桌面无法更改这些设置。
 # userland/desktop/settings/page-languages.c:113
 msg	Input method	输入法
 # userland/desktop/settings/page-languages.c:113
 msg	What the keyboard types through. The change applies at once.	键盘使用的输入方式。更改立即生效。
-# userland/desktop/settings/page-languages.c:128
+# userland/desktop/settings/page-languages.c:151
 msg	Display language	显示语言
-# userland/desktop/settings/page-languages.c:128
+# userland/desktop/settings/page-languages.c:151
 msg	The language of the desktop's words. The change applies at once.	桌面界面文字的语言。更改立即生效。
-# userland/desktop/settings/page-languages.c:183
+# userland/desktop/settings/page-languages.c:201
 msg	Login screen	登录屏幕
-# userland/desktop/settings/page-languages.c:183
+# userland/desktop/settings/page-languages.c:201
 msg	The language of the login screen, for everyone on this computer.	此计算机上所有用户的登录屏幕语言。
-# userland/desktop/settings/page-languages.c:184
+# userland/desktop/settings/page-languages.c:202
 msg	Not set (English)	未设置（英文）
-# userland/desktop/settings/page-languages.c:187
+# userland/desktop/settings/page-languages.c:205
 msg	Now	当前
-# userland/desktop/settings/page-languages.c:314
+# userland/desktop/settings/page-languages.c:332
 msg	Changed. The login screen uses it from the next time it shows.	已更改。登录屏幕将在下次显示时使用此语言。
-# userland/desktop/settings/page-languages.c:326, userland/desktop/settings/page-languages.c:545
+# userland/desktop/settings/page-languages.c:344, userland/desktop/settings/page-languages.c:563
 msg	The change could not be made.	无法完成更改。
-# userland/desktop/settings/page-languages.c:454
+# userland/desktop/settings/page-languages.c:472
 msg	The change could not be asked.	无法请求更改。
-# userland/desktop/settings/page-languages.c:466, userland/desktop/settings/page-remote-desktop.c:100
+# userland/desktop/settings/page-languages.c:484, userland/desktop/settings/page-remote-desktop.c:100, userland/desktop/settings/page-sharing.c:94
 msg	Changing...	正在更改...
-# userland/desktop/settings/page-languages.c:500
+# userland/desktop/settings/page-languages.c:518
 msg	The login screen's language was changed.	已更改登录屏幕语言。
-# userland/desktop/settings/page-languages.c:536
+# userland/desktop/settings/page-languages.c:554
 msg	Only an administrator can change the login screen's language.	只有管理员才能更改登录屏幕语言。
-# userland/desktop/settings/page-languages.c:539
+# userland/desktop/settings/page-languages.c:557
 msg	Your password is wrong.	密码错误。
-# userland/desktop/settings/page-languages.c:542
+# userland/desktop/settings/page-languages.c:560, userland/desktop/settings/page-remote-desktop.c:297, userland/desktop/settings/page-remote-desktop.c:324
 msg	Another change is under way. Try again in a moment.	另一项更改正在进行中，请稍后重试。
-# userland/desktop/settings/page-look.c:605
+# userland/desktop/settings/page-look.c:122
+msg	Dark appearance	深色外观
+# userland/desktop/settings/page-look.c:124
+msg	Dark windows and desktop, easier on the eyes at night.	深色窗口和桌面，夜间更护眼。
+# userland/desktop/settings/page-look.c:133
+msg	Windows	窗口
+# userland/desktop/settings/page-look.c:133
+msg	How much of the desktop shows through the windows.	桌面透过窗口显示的程度。
+# userland/desktop/settings/page-look.c:135
+msg	Window opacity	窗口不透明度
+# userland/desktop/settings/page-look.c:151
+msg	See-through	半透明
+# userland/desktop/settings/page-look.c:152
+msg	Opaque	不透明
+# userland/desktop/settings/page-look.c:161
+msg	Frosted glass	磨砂玻璃
+# userland/desktop/settings/page-look.c:163
+msg	The windows' panels show the desktop blurred behind them. Off makes them solid.	窗口面板会模糊显示背后的桌面。关闭则为纯色。
+# userland/desktop/settings/page-look.c:244
+msg	Reading the disks...	正在读取磁盘...
+# userland/desktop/settings/page-look.c:251
+msg	No disk could be read.	无法读取任何磁盘。
+# userland/desktop/settings/page-look.c:554
+msg	Disk at {1}	位于 {1} 的磁盘
+# userland/desktop/settings/page-look.c:573
+msg	{1} used of {2}  ·  {3} available	已使用 {1}（共 {2}） ·  可用 {3}
+# userland/desktop/settings/page-look.c:609
 msg	Accent color	强调色
+# userland/desktop/settings/page-network.c:184
+msg	Keys are kept in your account and used again when a network is in reach.	密钥保存在您的账户中，在网络进入范围时自动复用。
+# userland/desktop/settings/page-network.c:230
+msg	No wired interface	无有线接口
+# userland/desktop/settings/page-network.c:230
+msg	This computer has no Ethernet port, or its driver is not there.	此电脑没有以太网端口或缺少驱动程序。
+# userland/desktop/settings/page-network.c:398
+msg	Connection Status	连接状态
+# userland/desktop/settings/page-network.c:402, userland/desktop/settings/page-network.c:404, userland/desktop/settings/page-network.c:406
+msg	Internet	互联网
+# userland/desktop/settings/page-network.c:402, userland/desktop/settings/page-network.c:404
+msg	Unknown	未知
+# userland/desktop/settings/page-network.c:404
+msg	The network service is not running	网络服务未运行
+# userland/desktop/settings/page-network.c:406, userland/desktop/settings/page-network.c:448, userland/desktop/settings/page-network.c:780
+msg	Connected	已连接
+# userland/desktop/settings/page-network.c:406
+msg	Online	在线
+# userland/desktop/settings/page-network.c:408, userland/desktop/settings/page-network.c:450, userland/desktop/settings/page-network.c:950
+msg	Not connected	未连接
+# userland/desktop/settings/page-network.c:408
+msg	No network in use	未使用网络
+# userland/desktop/settings/page-network.c:416, userland/desktop/settings/page-network.c:418, userland/desktop/settings/page-network.c:420
+msg	Active network	当前网络
+# userland/desktop/settings/page-network.c:418, userland/desktop/settings/page-network.c:448, userland/desktop/settings/page-network.c:450
+msg	Wired	有线
+# userland/desktop/settings/page-network.c:431, userland/desktop/settings/page-network.c:960, userland/desktop/settings/page-network.c:1161
+msg	No address	无地址
+# userland/desktop/settings/page-network.c:443
+msg	IP address	IP 地址
+# userland/desktop/settings/page-network.c:574
+msg	Networks	网络
+# userland/desktop/settings/page-network.c:576
+msg	Wi-Fi Networks	Wi-Fi 网络
+# userland/desktop/settings/page-network.c:577
+msg	Connect to available wireless networks.	连接到可用的无线网络。
+# userland/desktop/settings/page-network.c:579
+msg	Searching...	正在搜索...
+# userland/desktop/settings/page-network.c:588, userland/desktop/settings/page-network.c:1392
+msg	This computer has no Wi-Fi radio.	此电脑没有 Wi-Fi 无线网卡。
+# userland/desktop/settings/page-network.c:591, userland/desktop/settings/page-network.c:1394
+msg	Wi-Fi is off.	Wi-Fi 已关闭。
+# userland/desktop/settings/page-network.c:595
+msg	No networks in reach.	附近没有可用网络。
+# userland/desktop/settings/page-network.c:598
+msg	No networks found yet.	尚未找到网络。
+# userland/desktop/settings/page-network.c:628, userland/desktop/settings/page-network.c:628
+msg	All Wi-Fi networks	所有 Wi-Fi 网络
+# userland/desktop/settings/page-network.c:772
+msg	Open	开放
+# userland/desktop/settings/page-network.c:774
+msg	Secured	已加密
+# userland/desktop/settings/page-network.c:776
+msg	Saved	已保存
+# userland/desktop/settings/page-network.c:873
+msg	Show	显示
+# userland/desktop/settings/page-network.c:875
+msg	Hide	隐藏
+# userland/desktop/settings/page-network.c:877, userland/desktop/settings/page-network.c:880
+msg	Join	加入
+# userland/desktop/settings/page-network.c:894
+msg	Key (8 to 63 characters)	密钥（8 至 63 个字符）
+# userland/desktop/settings/page-network.c:933
+msg	Ethernet / LAN	以太网 / 局域网
+# userland/desktop/settings/page-network.c:933
+msg	Wired network connection.	有线网络连接。
+# userland/desktop/settings/page-network.c:937
+msg	No wired interface.	无有线接口。
+# userland/desktop/settings/page-network.c:966, userland/desktop/settings/page-network.c:1149
+msg	Ethernet ({1})	以太网 ({1})
+# userland/desktop/settings/page-network.c:967, userland/desktop/settings/page-network.c:972, userland/desktop/settings/page-updates.c:244
+msg	Details	详细信息
+# userland/desktop/settings/page-network.c:1003
+msg	DNS	DNS
+# userland/desktop/settings/page-network.c:1003
+msg	The servers that find names on the internet.	用于解析互联网域名的服务器。
+# userland/desktop/settings/page-network.c:1007
+msg	Servers	服务器
+# userland/desktop/settings/page-network.c:1015
+msg	Server {1}	服务器 {1}
+# userland/desktop/settings/page-network.c:1041
+msg	Network Activity	网络活动
+# userland/desktop/settings/page-network.c:1041
+msg	The graph shows every interface's traffic since this window opened.	图表显示自打开此窗口以来各接口的流量。
+# userland/desktop/settings/page-network.c:1046, userland/desktop/settings/page-network.c:1046
+msg	Download	下载
+# userland/desktop/settings/page-network.c:1050, userland/desktop/settings/page-network.c:1050
+msg	Upload	上传
+# userland/desktop/settings/page-network.c:1053
+msg	Since the computer started	自开机以来
+# userland/desktop/settings/page-network.c:1159, userland/desktop/settings/page-network.c:1161, userland/desktop/settings/page-network.c:1163
+msg	Status	状态
+# userland/desktop/settings/page-network.c:1163
+msg	No cable	未插网线
+# userland/desktop/settings/page-network.c:1165
+msg	Down	已断开
+# userland/desktop/settings/page-network.c:1170
+msg	Link speed	链路速度
+# userland/desktop/settings/page-network.c:1181
+msg	Hardware address	硬件地址
+# userland/desktop/settings/page-network.c:1185
+msg	MTU	MTU
+# userland/desktop/settings/page-network.c:1187
+msg	Received	已接收
+# userland/desktop/settings/page-network.c:1189
+msg	Sent	已发送
+# userland/desktop/settings/page-network.c:1385
+msg	Wi-Fi settings are not available on this desktop.	此桌面无法使用 Wi-Fi 设置。
+# userland/desktop/settings/page-network.c:1387, userland/desktop/settings/wired.c:264
+msg	The network service is not running.	网络服务未运行。
+# userland/desktop/settings/page-network.c:1396
+msg	Looking for a saved network.	正在查找已保存的网络。
+# userland/desktop/settings/page-network.c:1403
+msg	Connected.	已连接。
+# userland/desktop/settings/page-network.c:1409
+msg	On, and not connected.	已开启，未连接。
 # userland/desktop/settings/page-notifications.c:84
 msg	Applications	应用程序
 # userland/desktop/settings/page-notifications.c:84
@@ -430,30 +849,82 @@ msg	2 hours	2 小时
 msg	1 hour	1 小时
 # userland/desktop/settings/page-power.c:268
 plural	{1} minute	{1} minutes	{1} 分钟
+# userland/desktop/settings/page-printers.c:100
+msg	This desktop cannot print.	此桌面无法打印。
+# userland/desktop/settings/page-printers.c:318
+msg	Done.	完成。
+# userland/desktop/settings/page-printers.c:321
+msg	The printer is changed.	打印机已更新。
+# userland/desktop/settings/page-printers.c:328
+msg	The printer is added.	打印机已添加。
+# userland/desktop/settings/page-printers.c:337
+msg	That printer is already added, or is not known.	该打印机已添加或无法识别。
+# userland/desktop/settings/page-printers.c:340
+msg	There are too many printers or jobs.	打印机或打印任务过多。
+# userland/desktop/settings/page-printers.c:343
+msg	The printers could not be changed.	无法更改打印机。
+# userland/desktop/settings/page-printers.c:390
+msg	The printers this account prints to.	此账户使用的打印机。
+# userland/desktop/settings/page-printers.c:392
+msg	No printer is added yet.	尚未添加打印机。
+# userland/desktop/settings/page-printers.c:409, userland/desktop/settings/page-printers.c:410, userland/desktop/settings/page-wired.c:112
+msg	Edit	编辑
+# userland/desktop/settings/page-printers.c:413
+msg	Default	默认
+# userland/desktop/settings/page-printers.c:417, userland/desktop/settings/page-printers.c:418
+msg	Make Default	设为默认
+# userland/desktop/settings/page-printers.c:450
+msg	Add a Printer	添加打印机
+# userland/desktop/settings/page-printers.c:450
+msg	Its address on the network, and how it takes documents.	网络地址及文档接收方式。
+# userland/desktop/settings/page-printers.c:453
+msg	Protocol	协议
+# userland/desktop/settings/page-printers.c:468, userland/desktop/settings/page-printers.c:469
+msg	Add Printer	添加打印机
+# userland/desktop/settings/page-printers.c:498
+msg	Print Jobs	打印任务
+# userland/desktop/settings/page-printers.c:498
+msg	What was sent to the printers lately.	最近发送到打印机的任务。
+# userland/desktop/settings/page-printers.c:500
+msg	Nothing was printed yet.	尚无打印记录。
+# userland/desktop/settings/page-printers.c:643
+msg	Edit a Printer	编辑打印机
+# userland/desktop/settings/page-printers.c:653, userland/desktop/settings/page-printers.c:654
+msg	Save	保存
+# userland/desktop/settings/page-printers.c:739
+msg	Check the address and the port.	请检查地址和端口。
+# userland/desktop/settings/page-printers.c:752
+msg	Waiting	等待中
+# userland/desktop/settings/page-printers.c:754
+msg	Sending	正在发送
+# userland/desktop/settings/page-printers.c:756
+msg	Printing	正在打印
+# userland/desktop/settings/page-printers.c:758
+msg	Done	已完成
+# userland/desktop/settings/page-printers.c:760
+msg	Cancelled	已取消
+# userland/desktop/settings/page-printers.c:767
+msg	Failed	失败
+# userland/desktop/settings/page-printers.c:768
+msg	Failed ({1})	失败（{1}）
 # userland/desktop/settings/page-remote-desktop.c:78
 msg	Remote Desktop	远程桌面
 # userland/desktop/settings/page-remote-desktop.c:78
 msg	Other computers may connect to this desktop with RDP.	其他计算机可通过 RDP 连接到此桌面。
 # userland/desktop/settings/page-remote-desktop.c:81
 msg	Remote Desktop (RDP)	远程桌面 (RDP)
-# userland/desktop/settings/page-remote-desktop.c:82
+# userland/desktop/settings/page-remote-desktop.c:82, userland/desktop/settings/page-sharing.c:75
 msg	Turned on, it also starts with the computer.	开启后也会随计算机启动。
 # userland/desktop/settings/page-remote-desktop.c:84
 msg	Remote Desktop is set by this desktop's own tools.	远程桌面由此桌面自身工具设置。
 # userland/desktop/settings/page-remote-desktop.c:86
 msg	The RDP server is not installed on this computer.	此计算机未安装 RDP 服务器。
-# userland/desktop/settings/page-remote-desktop.c:88
+# userland/desktop/settings/page-remote-desktop.c:88, userland/desktop/settings/page-sharing.c:81
 msg	Only an administrator (a member of wheel) can change this.	只有管理员（wheel 组成员）才能更改此项。
-# userland/desktop/settings/page-remote-desktop.c:94
+# userland/desktop/settings/page-remote-desktop.c:94, userland/desktop/settings/page-sharing.c:88
 msg	Stopped	已停止
-# userland/desktop/settings/page-remote-desktop.c:96
-msg	Running	正在运行
-# userland/desktop/settings/page-remote-desktop.c:98
+# userland/desktop/settings/page-remote-desktop.c:98, userland/desktop/settings/page-sharing.c:92
 msg	Not installed	未安装
-# userland/desktop/settings/page-remote-desktop.c:105, userland/desktop/settings/page-updates.c:239
-msg	Status	状态
-# userland/desktop/settings/page-remote-desktop.c:106
-msg	Port	端口
 # userland/desktop/settings/page-remote-desktop.c:107
 msg	Connect to	连接到
 # userland/desktop/settings/page-remote-desktop.c:121
@@ -478,37 +949,133 @@ msg	Update	更新
 msg	Register	注册
 # userland/desktop/settings/page-remote-desktop.c:140
 msg	Account password	账户密码
+# userland/desktop/settings/page-remote-desktop.c:294
+msg	Only an administrator (a member of wheel) can change Remote Desktop.	仅管理员（wheel 组成员）可更改远程桌面。
+# userland/desktop/settings/page-remote-desktop.c:300
+msg	This desktop cannot change Remote Desktop.	此桌面无法更改远程桌面。
+# userland/desktop/settings/page-remote-desktop.c:303
+msg	Remote Desktop could not be changed.	无法更改远程桌面。
+# userland/desktop/settings/page-remote-desktop.c:316
+msg	User registered for Remote Desktop.	已为远程桌面注册用户。
+# userland/desktop/settings/page-remote-desktop.c:320
+msg	Incorrect password.	密码错误。
+# userland/desktop/settings/page-remote-desktop.c:328
+msg	This desktop cannot register Remote Desktop users.	此桌面无法注册远程桌面用户。
+# userland/desktop/settings/page-remote-desktop.c:332
+msg	Could not register user for Remote Desktop.	无法为远程桌面注册用户。
+# userland/desktop/settings/page-sharing.c:70
+msg	Remote Login	远程登录
+# userland/desktop/settings/page-sharing.c:70
+msg	Other computers may log in here with SSH.	其他电脑可通过 SSH 登录到此电脑。
+# userland/desktop/settings/page-sharing.c:74
+msg	Remote Login (SSH)	远程登录 (SSH)
+# userland/desktop/settings/page-sharing.c:77
+msg	Remote Login is set by this desktop's own tools.	远程登录由此桌面的自有工具管理。
+# userland/desktop/settings/page-sharing.c:79
+msg	The SSH server is not installed on this computer.	此电脑未安装 SSH 服务器。
+# userland/desktop/settings/page-sharing.c:102, userland/desktop/settings/page-sharing.c:104
+msg	Host key	主机密钥
+# userland/desktop/settings/page-sharing.c:104
+msg	Made when the server first starts	首次启动服务器时生成
+# userland/desktop/settings/page-sharing.c:105
+msg	Log in with	登录方式
+# userland/desktop/settings/page-sharing.c:119
+msg	Cloud storage	云存储
+# userland/desktop/settings/page-sharing.c:122
+msg	OneDrive and {1}'s own storage come in a later version of {2}.	OneDrive 和 {1} 自有存储将在后续版本的 {2} 中提供。
+# userland/desktop/settings/page-sharing.c:154, userland/desktop/settings/page-sharing.c:234
+msg	This desktop cannot change Remote Login.	此桌面无法更改远程登录。
+# userland/desktop/settings/page-sharing.c:228
+msg	Only an administrator (a member of wheel) can change Remote Login.	仅管理员（wheel 组成员）可更改远程登录。
+# userland/desktop/settings/page-sharing.c:237
+msg	Remote Login could not be changed.	无法更改远程登录。
+# userland/desktop/settings/page-sharing.c:280
+msg	Not connected to a network	未连接到网络
+# userland/desktop/settings/page-storage.c:178
+msg	Your home folder	主文件夹
+# userland/desktop/settings/page-storage.c:179
+msg	Folder use	文件夹占用
+# userland/desktop/settings/page-storage.c:183
+msg	Analyze	分析
+# userland/desktop/settings/page-storage.c:185
+msg	Stop	停止
+# userland/desktop/settings/page-storage.c:191, userland/desktop/settings/page-storage.c:191
+msg	Up	上一级
+# userland/desktop/settings/page-storage.c:195, userland/desktop/settings/page-storage.c:298
+msg	files	个文件
+# userland/desktop/settings/page-storage.c:197, userland/desktop/settings/page-storage.c:300
+msg	file	个文件
+# userland/desktop/settings/page-storage.c:203
+msg	Counting... {1} in {2} {3}	正在统计... {1}（{2} {3}）
+# userland/desktop/settings/page-storage.c:206, userland/desktop/settings/page-storage.c:304
+msg	{1} in {2} {3}	{1}（{2} {3}）
+# userland/desktop/settings/page-storage.c:209
+msg	Stopped: {1} in {2} {3} counted	已停止：已统计 {1}（{2} {3}）
+# userland/desktop/settings/page-storage.c:212
+msg	Analyze counts how much each folder takes.	“分析”可统计每个文件夹占用的空间。
+# userland/desktop/settings/page-storage.c:293
+msg	Trash	废纸篓
+# userland/desktop/settings/page-storage.c:293
+msg	What Files moved to the Trash.	Files 移入废纸篓的项目。
+# userland/desktop/settings/page-storage.c:307
+msg	Counting...	正在统计...
+# userland/desktop/settings/page-storage.c:309, userland/desktop/settings/storage.c:165
+msg	The Trash is empty.	废纸篓为空。
+# userland/desktop/settings/page-storage.c:311
+msg	Emptying the Trash...	正在清空废纸篓...
+# userland/desktop/settings/page-storage.c:319, userland/desktop/settings/page-storage.c:319
+msg	Empty	清空
+# userland/desktop/settings/page-storage.c:321, userland/desktop/settings/page-storage.c:322
+msg	Empty Trash	清空废纸篓
+# userland/desktop/settings/page-storage.c:332
+msg	Empty the Trash? Its items are removed for good.	确定清空废纸篓？其中的项目将被永久删除。
+# userland/desktop/settings/page-storage.c:376
+msg	Recent items	最近使用的项目
+# userland/desktop/settings/page-storage.c:376
+msg	The files applications opened lately, shown in Files' Recents.	最近由应用打开的文件，显示在 Files 的“最近”中。
+# userland/desktop/settings/page-storage.c:377
+msg	Keep recent items	保留最近使用的项目
+# userland/desktop/settings/page-storage.c:382
+msg	Turning this off clears the list.	关闭此项将清空列表。
 # userland/desktop/settings/page-updates.c:57
 msg	Not checked yet.	尚未检查。
-# userland/desktop/settings/page-updates.c:78
+# userland/desktop/settings/page-updates.c:81
 msg	Could not start update action.	无法启动更新操作。
-# userland/desktop/settings/page-updates.c:90
-msg	Checking for updates...	正在检查更新...
 # userland/desktop/settings/page-updates.c:93
+msg	Checking for updates...	正在检查更新...
+# userland/desktop/settings/page-updates.c:96
 msg	Starting update...	正在开始更新...
-# userland/desktop/settings/page-updates.c:180
-msg	Update action was cancelled or failed.	更新操作已取消或失败。
-# userland/desktop/settings/page-updates.c:182
-msg	Update action failed.	更新操作失败。
-# userland/desktop/settings/page-updates.c:185
+# userland/desktop/settings/page-updates.c:112, userland/desktop/settings/page-updates.c:137, userland/desktop/settings/page-updates.c:188
 msg	System is up to date.	系统已是最新。
-# userland/desktop/settings/page-updates.c:190
+# userland/desktop/settings/page-updates.c:116
+msg	Update available: {1}	有可用更新：{1}
+# userland/desktop/settings/page-updates.c:126
+msg	Checking release...	正在检查版本...
+# userland/desktop/settings/page-updates.c:128
+msg	Downloading {1}...	正在下载 {1}...
+# userland/desktop/settings/page-updates.c:130
+msg	Staging update...	正在暂存更新...
+# userland/desktop/settings/page-updates.c:132
+msg	Applying update...	正在应用更新...
+# userland/desktop/settings/page-updates.c:142, userland/desktop/settings/page-updates.c:193
 msg	Update installed. Restart to finish.	更新已安装。请重启以完成。
-# userland/desktop/settings/page-updates.c:235
-msg	System Update	系统更新
-# userland/desktop/settings/page-updates.c:236
-msg	Check for and install base-system updates.	检查并安装基础系统更新。
-# userland/desktop/settings/page-updates.c:237
-msg	Package	软件包
+# userland/desktop/settings/page-updates.c:183
+msg	Update action was cancelled or failed.	更新操作已取消或失败。
+# userland/desktop/settings/page-updates.c:185
+msg	Update action failed.	更新操作失败。
 # userland/desktop/settings/page-updates.c:238
-msg	Installed	已安装
+msg	System Update	系统更新
+# userland/desktop/settings/page-updates.c:239
+msg	Check for and install base-system updates.	检查并安装基础系统更新。
+# userland/desktop/settings/page-updates.c:240
+msg	Package	软件包
 # userland/desktop/settings/page-updates.c:241
-msg	Details	详细信息
-# userland/desktop/settings/page-updates.c:246, userland/desktop/settings/page-updates.c:248
+msg	Installed	已安装
+# userland/desktop/settings/page-updates.c:249, userland/desktop/settings/page-updates.c:251
 msg	Restart Now	立即重启
-# userland/desktop/settings/page-updates.c:250, userland/desktop/settings/page-updates.c:253
+# userland/desktop/settings/page-updates.c:253, userland/desktop/settings/page-updates.c:256
 msg	Install Update	安装更新
-# userland/desktop/settings/page-updates.c:251, userland/desktop/settings/page-updates.c:255, userland/desktop/settings/page-updates.c:257
+# userland/desktop/settings/page-updates.c:254, userland/desktop/settings/page-updates.c:258, userland/desktop/settings/page-updates.c:260
 msg	Check for Updates	检查更新
 # userland/desktop/settings/page-users-admin.c:160
 msg	Manage users	管理用户
@@ -520,8 +1087,6 @@ msg	Security keys	安全密钥
 msg	Sign in and unlock with a FIDO2 security key, plugged in or held to the reader.	使用插入或靠近读卡器的 FIDO2 安全密钥登录和解锁。
 # userland/desktop/settings/page-users-keys.c:482
 msg	This desktop cannot use security keys here.	此桌面无法在此使用安全密钥。
-# userland/desktop/settings/page-users-keys.c:498, userland/desktop/settings/page-users-keys.c:501
-msg	Remove	移除
 # userland/desktop/settings/page-users-keys.c:506, userland/desktop/settings/page-users-keys.c:508
 msg	Add Key	添加密钥
 # userland/desktop/settings/page-users-keys.c:513
@@ -571,42 +1136,82 @@ msg	Security Keys	安全密钥
 # userland/desktop/settings/page-users.c:359
 msg	Users on this computer	此计算机上的用户
 # userland/desktop/settings/page-users.c:361
-msg	None	无
-# userland/desktop/settings/page-users.c:361
 msg	No other accounts to show.	没有其他可显示的账户。
+# userland/desktop/settings/page-wired.c:89
+msg	IP ({1})	IP（{1}）
+# userland/desktop/settings/page-wired.c:96
+msg	IPv4 configured by	IPv4 配置方式
+# userland/desktop/settings/page-wired.c:104, userland/desktop/settings/page-wired.c:138, userland/desktop/settings/page-wired.c:424
+msg	IPv6 address	IPv6 地址
+# userland/desktop/settings/page-wired.c:110, userland/desktop/settings/page-wired.c:148
+msg	IPv6 router	IPv6 路由器
+# userland/desktop/settings/page-wired.c:115, userland/desktop/settings/page-wired.c:115
+msg	Use DHCP	使用 DHCP
+# userland/desktop/settings/page-wired.c:121
+msg	DHCP gives the address by itself; a static one is typed here.	DHCP 会自动分配地址；静态地址可在此输入。
+# userland/desktop/settings/page-wired.c:124, userland/desktop/settings/page-wired.c:125, userland/desktop/settings/page-wired.c:435
+msg	DHCP	DHCP
+# userland/desktop/settings/page-wired.c:126
+msg	Static	静态
+# userland/desktop/settings/page-wired.c:127
+msg	Configure	配置
+# userland/desktop/settings/page-wired.c:357, userland/desktop/settings/page-wired.c:357
+msg	From DHCP	由 DHCP 获取
+# userland/desktop/settings/page-wired.c:421
+msg	IPv6 link-local	IPv6 链路本地
+# userland/desktop/settings/page-wired.c:437
+msg	Static address	静态地址
+# userland/desktop/settings/page-wired.c:443
+msg	Not known	未知
+# userland/desktop/settings/search.c:285
+msg	Nothing matches "{1}".	没有与“{1}”匹配的结果。
 # userland/desktop/settings/search.c:529
 msg	Coming in a later version	将在后续版本中提供
+# userland/desktop/settings/storage.c:48
+msg	There is no home folder to analyse.	没有可分析的主文件夹。
+# userland/desktop/settings/storage.c:61
+msg	The folder could not be read ({1}).	无法读取文件夹（{1}）。
+# userland/desktop/settings/storage.c:105
+msg	The Trash could not be emptied ({1}).	无法清空废纸篓（{1}）。
+# userland/desktop/settings/storage.c:167
+msg	Some items could not be removed from the Trash ({1}).	部分项目无法从废纸篓中移除（{1}）。
 # userland/desktop/settings/titlebar.c:227
 msg	Search settings	搜索设置
 # userland/desktop/settings/ui.c:589
 msg	Search	搜索
-# userland/desktop/settings/welcome.c:163, userland/desktop/settings/welcome.c:164
+# userland/desktop/settings/welcome.c:167, userland/desktop/settings/welcome.c:168
 msg	Skip	跳过
-# userland/desktop/settings/welcome.c:245, userland/desktop/settings/welcome.c:246
-msg	Back	返回
-# userland/desktop/settings/welcome.c:251
+# userland/desktop/settings/welcome.c:256
 msg	Next	下一步
-# userland/desktop/settings/welcome.c:253
+# userland/desktop/settings/welcome.c:258
 msg	Start using {1}	开始使用 {1}
-# userland/desktop/settings/welcome.c:255
-msg	Close	关闭
-# userland/desktop/settings/welcome.c:396
+# userland/desktop/settings/welcome.c:427
 msg	Files could not be opened. Open it from App Home.	无法打开文件管理器。请从应用主屏幕打开。
-# userland/desktop/settings/welcome.c:410
+# userland/desktop/settings/welcome.c:441
 msg	The installer could not be started. Open it from App Home.	无法启动安装程序。请从应用主屏幕打开。
-# userland/desktop/settings/welcome.c:534
+# userland/desktop/settings/welcome.c:568
 msg	Welcome to {1}, {2}	欢迎使用 {1}，{2}
-# userland/desktop/settings/welcome.c:541
-msg	Let's set up a few things. You can change each of them later in Settings.	让我们先进行一些基本设置。您稍后可在“设置”中更改它们。
-# userland/desktop/settings/welcome.c:570
-msg	{1} is running from its install image. You can install it to this PC's disk now, or later from App Home.	{1} 正在从安装镜像运行。您现在即可将其安装到此电脑的磁盘上，或稍后从应用主屏幕安装。
 # userland/desktop/settings/welcome.c:575
+msg	Let's set up a few things. You can change each of them later in Settings.	让我们先进行一些基本设置。您稍后可在“设置”中更改它们。
+# userland/desktop/settings/welcome.c:611
+msg	{1} is running from its install image. You can install it to this PC's disk now, or later from App Home.	{1} 正在从安装镜像运行。您现在即可将其安装到此电脑的磁盘上，或稍后从应用主屏幕安装。
+# userland/desktop/settings/welcome.c:616
 msg	Install to this PC	安装到此电脑
-# userland/desktop/settings/welcome.c:604
+# userland/desktop/settings/welcome.c:645
 msg	There is no scale to choose now. Press Next to go on.	当前没有可选的缩放比例。请按“下一步”继续。
-# userland/desktop/settings/welcome.c:754
+# userland/desktop/settings/welcome.c:795
 msg	Try the key again, or press Next and connect later in Settings.	请重试密钥，或按“下一步”稍后在“设置”中连接。
-# userland/desktop/settings/welcome.c:763
+# userland/desktop/settings/welcome.c:804
 msg	No Wi-Fi and no wired connection were found. Press Next to go on; Settings > Ethernet or Wi-Fi connects later.	未发现 Wi-Fi 或有线连接。请按“下一步”继续；稍后可在“设置 > 以太网”或“Wi-Fi”中连接。
-# userland/desktop/settings/welcome.c:824
+# userland/desktop/settings/welcome.c:865
 msg	The Welcome could not be marked as done; it will show again at the next login. Press again to go on.	无法将欢迎界面标记为已完成；下次登录时将再次显示。请再次按以继续。
+# userland/desktop/settings/wired.c:252
+msg	Only a member of the network group may change the wired settings.	仅 network 组成员可更改有线设置。
+# userland/desktop/settings/wired.c:255
+msg	The network service did not accept these values. Check them and try again.	网络服务未接受这些值。请检查后重试。
+# userland/desktop/settings/wired.c:258
+msg	This desktop cannot change the wired settings.	此桌面无法更改有线设置。
+# userland/desktop/settings/wired.c:261
+msg	Another network change is under way. Try again in a moment.	另一项网络更改正在进行中。请稍后重试。
+# userland/desktop/settings/wired.c:267
+msg	The settings could not be applied.	无法应用设置。
