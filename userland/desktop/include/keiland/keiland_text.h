@@ -27,7 +27,7 @@ struct truetype_face;
  * colour emoji font (KL_TEXT_EMOJI, opened the first time a character neither
  * of the others has is drawn).
  */
-#define KL_TEXT_FACES		3
+#define KL_TEXT_FACES		4
 #define KL_TEXT_EMOJI		"/usr/share/fonts/keiland-emoji.ttf"
 
 /*

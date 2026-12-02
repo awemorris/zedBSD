@@ -141,15 +141,18 @@ kl_text_open(
 	/* One face so far. */
 	text->face_count = 1;
 
-	/* The fallback, used only when it opens (prefer Japanese font when ui.language == "ja"). */
+	/* The fallback chain: when ui.language == "ja", prefer VL Gothic then Droid Sans fallback. */
 	if (fallback != NULL) {
-		error = ENOENT;
-		if (strcmp(kl_tr_language(), "ja") == 0)
-			error = text_face_open(&text->faces[1], KEILAND_DATADIR "/fonts/keiland-fallback-ja.ttf");
-		if (error != 0)
-			error = text_face_open(&text->faces[1], fallback);
-		if (error == 0)
-			text->face_count = 2;
+		if (strcmp(kl_tr_language(), "ja") == 0) {
+			error = text_face_open(&text->faces[text->face_count], KEILAND_DATADIR "/fonts/keiland-fallback-ja.ttf");
+			if (error == 0)
+				text->face_count++;
+		}
+		if (text->face_count < KL_TEXT_FACES - 1) {
+			error = text_face_open(&text->faces[text->face_count], fallback);
+			if (error == 0)
+				text->face_count++;
+		}
 	}
 
 	/* Succeeded: text can be measured and drawn. */
@@ -449,15 +452,16 @@ text_ellipsis(
 	struct kl_text *text)
 {
 	unsigned glyph_index;
+	int index;
 
-	/* The main face and its companion. */
-	glyph_index = truetype_glyph_index(text->faces[0].face, 0x2026U);
-	if (glyph_index == 0U && text->face_count > 1)
-		glyph_index = truetype_glyph_index(text->faces[1].face, 0x2026U);
+	/* The main face and its fallbacks. */
+	glyph_index = 0U;
+	for (index = 0; index < text->face_count && glyph_index == 0U; index++)
+		glyph_index = truetype_glyph_index(text->faces[index].face, 0x2026U);
 
 	/* The emoji font, when it is open (it is not opened for this). */
-	if (glyph_index == 0U && text->faces[2].face != NULL)
-		glyph_index = truetype_glyph_index(text->faces[2].face, 0x2026U);
+	if (glyph_index == 0U && text->faces[KL_TEXT_FACES - 1].face != NULL)
+		glyph_index = truetype_glyph_index(text->faces[KL_TEXT_FACES - 1].face, 0x2026U);
 
 	/* The ellipsis when a font has it. */
 	if (glyph_index != 0U)
@@ -699,24 +703,30 @@ text_glyph(
 
 	/* The first face with a glyph for the character, or the main face's missing glyph. */
 	face_index = 0;
-	glyph_index = truetype_glyph_index(text->faces[0].face, codepoint);
-	if (glyph_index == 0U && text->face_count > 1) {
-		glyph_index = truetype_glyph_index(text->faces[1].face, codepoint);
-		if (glyph_index != 0U)
-			face_index = 1;
+	glyph_index = 0U;
+	{
+		int index;
+
+		for (index = 0; index < text->face_count; index++) {
+			glyph_index = truetype_glyph_index(text->faces[index].face, codepoint);
+			if (glyph_index != 0U) {
+				face_index = index;
+				break;
+			}
+		}
 	}
 
 	/* Neither has it: the emoji font, opened the first time (a program without one draws the main font's box). */
 	if (glyph_index == 0U && !text->emoji_tried) {
 		text->emoji_tried = 1;
-		(void)text_face_open(&text->faces[2], KEILAND_DATADIR "/fonts/keiland-emoji.ttf");
+		(void)text_face_open(&text->faces[KL_TEXT_FACES - 1], KEILAND_DATADIR "/fonts/keiland-emoji.ttf");
 	}
 
 	/* The emoji font's glyph, when it has the character. */
-	if (glyph_index == 0U && text->faces[2].face != NULL) {
-		glyph_index = truetype_glyph_index(text->faces[2].face, codepoint);
+	if (glyph_index == 0U && text->faces[KL_TEXT_FACES - 1].face != NULL) {
+		glyph_index = truetype_glyph_index(text->faces[KL_TEXT_FACES - 1].face, codepoint);
 		if (glyph_index != 0U)
-			face_index = 2;
+			face_index = KL_TEXT_FACES - 1;
 	}
 
 	/* The key: glyph (16 bits), size (8), face (2) and weight (1), with the top bit set (zero marks an empty slot). */
@@ -800,7 +810,7 @@ text_render(
 	int width;
 
 	/* A colour glyph of the emoji font. */
-	if (face_index == 2) {
+	if (face_index == KL_TEXT_FACES - 1) {
 		error = text_render_color(text, glyph_index, pixels, glyph);
 		return error;
 	}
@@ -920,8 +930,8 @@ text_render_color(
 	int error;
 
 	/* The glyph's colours at the size (the face's size changes with it). */
-	error = kl_color_glyph(text->faces[2].face, glyph_index, pixels, &image);
-	text->faces[2].pixels = pixels;
+	error = kl_color_glyph(text->faces[KL_TEXT_FACES - 1].face, glyph_index, pixels, &image);
+	text->faces[KL_TEXT_FACES - 1].pixels = pixels;
 	if (error != 0)
 		return error;
 
