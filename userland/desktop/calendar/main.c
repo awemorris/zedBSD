@@ -93,6 +93,10 @@ struct cal_window {
 	/* The left button was last pressed over a day's cell alone: its release there draws the cell alone (a widget pressed elsewhere is drawn again with the whole window). */
 	int pressed_cell;
 
+	/* Touch drag state for dragging a kind card or memo onto a date. */
+	int touch_drag;
+	int32_t touch_id;
+
 	/* Why the whole window is to be drawn, for the log of a slow frame (NULL: nothing told). */
 	const char *why;
 	int resized;
@@ -540,16 +544,44 @@ cal_input(
 		if (taken == KL_UI_AXIS_FLUNG)
 			cal_log("KINETIC fling source=finger");
 		break;
-	case KL_WINDOW_TOUCH_DOWN:
-		(void)kl_ui_touch_down(calendar->ui, event->id, event->time_us, event->arrival_us, cal_units(calendar->scale, event->x), cal_units(calendar->scale, event->y));
+	case KL_WINDOW_TOUCH_DOWN: {
+		double tx = cal_units(calendar->scale, event->x);
+		double ty = cal_units(calendar->scale, event->y);
+		if (!calendar->touch_drag && cal_view_drag_begin(&calendar->view, tx, ty)) {
+			calendar->touch_drag = 1;
+			calendar->touch_id = event->id;
+			cal_dirty(calendar, "touch_drag");
+		} else {
+			(void)kl_ui_touch_down(calendar->ui, event->id, event->time_us, event->arrival_us, tx, ty);
+		}
 		break;
-	case KL_WINDOW_TOUCH_MOTION:
-		(void)kl_ui_touch_motion(calendar->ui, event->id, event->time_us, event->arrival_us, cal_units(calendar->scale, event->x), cal_units(calendar->scale, event->y));
+	}
+	case KL_WINDOW_TOUCH_MOTION: {
+		double tx = cal_units(calendar->scale, event->x);
+		double ty = cal_units(calendar->scale, event->y);
+		if (calendar->touch_drag && event->id == calendar->touch_id) {
+			if (cal_view_drag_move(&calendar->view, tx, ty))
+				cal_dirty(calendar, "touch_drag");
+		} else {
+			(void)kl_ui_touch_motion(calendar->ui, event->id, event->time_us, event->arrival_us, tx, ty);
+		}
 		break;
+	}
 	case KL_WINDOW_TOUCH_UP:
-		(void)kl_ui_touch_up(calendar->ui, event->id, event->time_us, event->arrival_us);
+		if (calendar->touch_drag && event->id == calendar->touch_id) {
+			cal_view_drag_end(&calendar->view, calendar->view.drag_x, calendar->view.drag_y, event->arrival_us, 0);
+			calendar->touch_drag = 0;
+			cal_dirty(calendar, "touch_drag");
+		} else {
+			(void)kl_ui_touch_up(calendar->ui, event->id, event->time_us, event->arrival_us);
+		}
 		break;
 	case KL_WINDOW_TOUCH_CANCEL:
+		if (calendar->touch_drag) {
+			cal_view_drag_end(&calendar->view, calendar->view.drag_x, calendar->view.drag_y, event->arrival_us, 1);
+			calendar->touch_drag = 0;
+			cal_dirty(calendar, "touch_drag");
+		}
 		(void)kl_ui_touch_cancel(calendar->ui, event->arrival_us);
 		break;
 	case KL_WINDOW_KEY:

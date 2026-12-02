@@ -110,7 +110,6 @@
 #define CAL_ID_NEXT		2U
 #define CAL_ID_TODAY		3U
 #define CAL_ID_SEGMENT		4U
-#define CAL_ID_SEARCH		5U
 #define CAL_ID_MORE		6U
 #define CAL_ID_PLACE		7U
 #define CAL_ID_LIST		8U
@@ -182,8 +181,8 @@ struct view_layout {
 };
 
 /* The places of the sidebar. */
-static const char *const view_places[] = { "Month View", "Today", "Search", "Settings" };
-static const enum kl_icon view_place_icons[] = { KL_ICON_GRID, KL_ICON_RECENTS, KL_ICON_SEARCH, KL_ICON_TILES };
+static const char *const view_places[] = { "Month View", "Today" };
+static const enum kl_icon view_place_icons[] = { KL_ICON_GRID, KL_ICON_RECENTS };
 
 /* The kinds of event of the panel, in the icons' order, with what each holds and its calendar. */
 static const char *const view_kinds[] = { "Work", "Personal", "Study", "Family" };
@@ -230,8 +229,6 @@ static void view_note_icon(struct kl_canvas *canvas, float x, float y, float siz
 static int view_words(const struct kl_style *style, const char *text, int x, int y, int width, unsigned pixels, kl_color color, int draw);
 static void view_ghost(struct cal_view *view, struct kl_ui *ui, const struct kl_style *style);
 static size_t view_day(const struct cal_view *view, const struct cal_date *date, struct view_entry *entries, size_t size);
-static int view_matches(const struct cal_view *view, const char *title);
-static int view_contains(const char *text, const char *part);
 static void view_select(struct cal_view *view, const struct cal_date *date, uint64_t now_us);
 static void view_show(struct cal_view *view, const struct cal_date *date, uint64_t now_us);
 static void view_drop(struct cal_view *view, enum cal_list list, const struct cal_date *date, uint64_t now_us);
@@ -494,6 +491,7 @@ cal_view_draw(
 	int same;
 
 	/* What a click in the frame may change of what was drawn before it (the panel is drawn before the months). */
+	view->drag_source_count = 0U;
 	selected = view->selected;
 	hidden = view->hidden;
 	edit_index = view->edit_index;
@@ -1017,7 +1015,7 @@ view_sidebar(
 
 	/* The places. */
 	y = area->y + 64;
-	for (i = 0; i < 4; i++) {
+	for (i = 0; i < 2; i++) {
 		/* One place; Month View is the one shown. */
 		row.x = area->x + 8;
 		row.y = y;
@@ -1033,13 +1031,9 @@ view_sidebar(
 		if (!clicked)
 			continue;
 
-		/* Today goes to today, Search to the search field, Settings is not in the mock. */
+		/* Today goes to today. */
 		if (i == 1)
 			cal_view_action(view, CAL_ACTION_TODAY, now_us);
-		else if (i == 2)
-			kl_ui_set_focus(ui, CAL_ID_SEARCH, 0U);
-		else if (i == 3)
-			view_notice(view, "Calendar's settings are not in this version yet.", now_us);
 	}
 
 	/* The calendars: a box of its color each, filled while shown; a click shows or hides it. */
@@ -1134,7 +1128,6 @@ view_topbar(
 {
 	struct kl_rect button;
 	struct kl_rect segment;
-	struct kl_rect field;
 	enum kl_icon chevron;
 	kl_color ink;
 	unsigned hits[3];
@@ -1233,15 +1226,6 @@ view_topbar(
 		kl_canvas_circle(style->canvas, (float)button.x + 16.0f, (float)button.y + 16.0f, 16.0f, style->theme->hover);
 	for (i = 0; i < 3; i++)
 		kl_canvas_circle(style->canvas, (float)button.x + 9.0f + 7.0f * (float)i, (float)button.y + 16.0f, 1.8f, style->theme->icon);
-
-	/* The search before it, when it does not reach the views. */
-	field.width = 180;
-	field.height = 32;
-	field.x = button.x - 8 - field.width;
-	field.y = middle - 16;
-	if (field.x > segment.x + segment.width + 12)
-		(void)kl_field(ui, style, CAL_ID_SEARCH, &field, &view->search, "Search events...");
-
 }
 
 /*
@@ -1411,7 +1395,6 @@ view_cell(
 	size_t i;
 	int weekday;
 	int today;
-	int matched;
 	int y;
 
 	/* The weekend's grounds. */
@@ -1545,15 +1528,10 @@ view_cell(
 			continue;
 		}
 
-		/* Its colors: its calendar's tint and the text's, fainter when the search does not match it. */
+		/* Its colors: its calendar's tint and the text's. */
 		color = cal_list_color(entries[i].list);
-		matched = view_matches(view, entries[i].title);
 		tint = (color & 0xffffffU) | 0x30000000U;
 		ink = style->theme->text;
-		if (!matched) {
-			tint = (color & 0xffffffU) | 0x12000000U;
-			ink = style->theme->text_faint;
-		}
 
 		/* The pill, a dot of its color, the title. */
 		kl_canvas_round(style->canvas, (float)cell->x + 5.0f, (float)y, (float)cell->width - 10.0f, (float)CAL_PILL, 6.0f, tint);
@@ -1575,8 +1553,13 @@ view_cell(
 
 	/* The target of a drag: a ring and a tint. */
 	if (view->dragging >= 0 && view->drag_moved) {
-		/* The cell under the pointer. */
-		kl_ui_pointer(ui, &px, &py);
+		/* The cell under the pointer or active touch. */
+		if (view->touch_drag) {
+			px = view->drag_x;
+			py = view->drag_y;
+		} else {
+			kl_ui_pointer(ui, &px, &py);
+		}
 		if (px >= cell->x &&
 		    px < cell->x + cell->width &&
 		    py >= cell->y &&
@@ -2144,8 +2127,18 @@ view_drag_source(
 	double distance;
 	unsigned hit;
 
+	/* Remember this card's bounds for touch drag initiation. */
+	if (view->drag_source_count < CAL_DRAG_SOURCES_MAX) {
+		view->drag_sources[view->drag_source_count].rect = *rect;
+		view->drag_sources[view->drag_source_count].kind = kind;
+		view->drag_source_count++;
+	}
+
 	/* The card, and a press on it starting a drag (none other under way). */
 	hit = kl_ui_hit(ui, id, (uint32_t)kind, rect);
+	if (view->touch_drag)
+		return hit;
+
 	kl_ui_pointer(ui, &px, &py);
 	if ((hit & KL_HIT_ACTIVE) != 0U && view->dragging < 0) {
 		view->dragging = kind;
@@ -2467,8 +2460,13 @@ view_ghost(
 	if (view->dragging < 0 || !view->drag_moved)
 		return;
 
-	/* The card under the pointer's corner. */
-	kl_ui_pointer(ui, &px, &py);
+	/* The card under the pointer's or touch's corner. */
+	if (view->touch_drag) {
+		px = view->drag_x;
+		py = view->drag_y;
+	} else {
+		kl_ui_pointer(ui, &px, &py);
+	}
 	x = (float)px - 20.0f;
 	y = (float)py - 20.0f;
 	kl_canvas_shadow(style->canvas, x, y + 3.0f, 132.0f, 44.0f, 12.0f, 10.0f, style->theme->shadow);
@@ -2566,64 +2564,6 @@ view_day(
 
 	/* The number found. */
 	return found;
-}
-
-/*
- * Reports whether an event's title matches the search (all do while it is
- * empty).
- */
-static int
-view_matches(
-	const struct cal_view *view,
-	const char *title)
-{
-	int held;
-
-	/* An empty search matches everything. */
-	if (view->search.length == 0U)
-		return 1;
-
-	/* The words in the title. */
-	held = view_contains(title, view->search.text);
-	return held;
-}
-
-/*
- * Reports whether a text holds a part, the case of ASCII letters ignored.
- */
-static int
-view_contains(
-	const char *text,
-	const char *part)
-{
-	size_t length;
-	size_t i;
-	size_t j;
-	int a;
-	int b;
-
-	/* Each place the part could start. */
-	length = strlen(part);
-	for (i = 0; text[i] != '\0' || length == 0U; i++) {
-		/* The bytes from there, matched one by one in lower case. */
-		for (j = 0; j < length; j++) {
-			a = (unsigned char)text[i + j];
-			b = (unsigned char)part[j];
-			if (a >= 'A' && a <= 'Z')
-				a += 'a' - 'A';
-			if (b >= 'A' && b <= 'Z')
-				b += 'a' - 'A';
-			if (a != b)
-				break;
-		}
-
-		/* Every byte of the part matched. */
-		if (j == length)
-			return 1;
-	}
-
-	/* Not held. */
-	return 0;
 }
 
 /*
@@ -3335,4 +3275,89 @@ view_ease(
 
 	/* The cubic's value. */
 	return t * t * (3.0f - 2.0f * t);
+}
+
+/*
+ * Starts a touch drag if (x, y) is over a drag-source card (event kind or
+ * memo). Returns 1 if captured, 0 otherwise.
+ */
+int
+cal_view_drag_begin(
+	struct cal_view *view,
+	double x,
+	double y)
+{
+	const struct kl_rect *rect;
+	size_t i;
+
+	if (view->dragging >= 0)
+		return 0;
+
+	for (i = 0; i < view->drag_source_count; i++) {
+		rect = &view->drag_sources[i].rect;
+		if (x >= rect->x &&
+		    x < rect->x + rect->width &&
+		    y >= rect->y &&
+		    y < rect->y + rect->height) {
+			view->dragging = view->drag_sources[i].kind;
+			view->drag_moved = 0;
+			view->touch_drag = 1;
+			view->drag_from_x = x;
+			view->drag_from_y = y;
+			view->drag_x = x;
+			view->drag_y = y;
+			return 1;
+		}
+	}
+
+	return 0;
+}
+
+/*
+ * Updates an active touch drag position. Returns 1 if the view needs redraw.
+ */
+int
+cal_view_drag_move(
+	struct cal_view *view,
+	double x,
+	double y)
+{
+	double distance;
+
+	if (!view->touch_drag || view->dragging < 0)
+		return 0;
+
+	view->drag_x = x;
+	view->drag_y = y;
+	distance = fabs(x - view->drag_from_x) + fabs(y - view->drag_from_y);
+	if (distance > CAL_DRAG_START)
+		view->drag_moved = 1;
+
+	return view->drag_moved;
+}
+
+/*
+ * Ends an active touch drag (or cancels it when cancel != 0).
+ */
+int
+cal_view_drag_end(
+	struct cal_view *view,
+	double x,
+	double y,
+	uint64_t now_us,
+	int cancel)
+{
+	int kind;
+
+	if (!view->touch_drag || view->dragging < 0)
+		return 0;
+
+	kind = view->dragging;
+	if (!cancel)
+		view_let_go(view, kind, x, y, now_us);
+
+	view->dragging = -1;
+	view->drag_moved = 0;
+	view->touch_drag = 0;
+	return 1;
 }

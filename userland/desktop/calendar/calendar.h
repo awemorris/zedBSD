@@ -81,6 +81,7 @@ struct cal_item {
 
 /* What a drag of the memo is (a kind of event's is its index). */
 #define CAL_DRAG_MEMO		4
+#define CAL_DRAG_SOURCES_MAX	8U
 
 /* The views of the middle: the months, a week, a day. */
 #define CAL_MODE_MONTH		0
@@ -101,6 +102,12 @@ struct cal_item {
 struct cal_cell {
 	struct kl_rect rect;
 	struct cal_date date;
+};
+
+/* A card of the frame drawn that may be dragged onto a date. */
+struct cal_drag_source {
+	struct kl_rect rect;
+	int kind;
 };
 
 /*
@@ -154,7 +161,6 @@ struct cal_view {
 	struct kl_scroll scroll;
 	int scroll_to;
 	int scroll_glide;
-	struct kl_field search;
 	unsigned hidden;
 
 	int reduce_motion;
@@ -167,8 +173,13 @@ struct cal_view {
 	struct cal_date sink_date;
 	int dragging;
 	int drag_moved;
+	int touch_drag;
 	double drag_from_x;
 	double drag_from_y;
+	double drag_x;
+	double drag_y;
+	struct cal_drag_source drag_sources[CAL_DRAG_SOURCES_MAX];
+	size_t drag_source_count;
 
 	struct kl_text_area memo;
 
@@ -248,6 +259,9 @@ int cal_view_wait(const struct cal_view *view, uint64_t now_us);
 int cal_view_animating(const struct cal_view *view);
 int cal_view_desk_only(const struct cal_view *view);
 int cal_view_cell_at(const struct cal_view *view, double x, double y, struct kl_rect *rect);
+int cal_view_drag_begin(struct cal_view *view, double x, double y);
+int cal_view_drag_move(struct cal_view *view, double x, double y);
+int cal_view_drag_end(struct cal_view *view, double x, double y, uint64_t now_us, int cancel);
 void cal_view_draw_desk(struct cal_view *view, const struct kl_style *style, uint64_t now_us);
 
 /* The log for the tests (main.c, and the host tests' own). */
