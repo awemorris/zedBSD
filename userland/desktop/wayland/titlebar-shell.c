@@ -555,11 +555,19 @@ kwl_titlebar_button(
 		return 1;
 	}
 
-	/* A press on a suggestion puts its text in the field, which keeps the keyboard (ws127-p010). */
+	/* A press on a suggestion submits its text immediately (without re-querying). */
 	suggestion = shell_suggest_at(server->pointer_x, server->pointer_y);
 	if (suggestion >= 0) {
+		size_t length = strlen(shell_titlebar.suggestions.texts[suggestion]);
+		if (length > KWL_TITLEBAR_TEXT_MAX)
+			length = KWL_TITLEBAR_TEXT_MAX;
+		memcpy(shell_titlebar.field.text, shell_titlebar.suggestions.texts[suggestion], length);
+		shell_titlebar.field.text[length] = '\0';
+		shell_titlebar.field.length = length;
+		shell_titlebar.field.cursor = length;
+		shell_titlebar.field.anchor = length;
 		shell_titlebar.suggestion_pressed = 1;
-		shell_suggest_apply(server, suggestion);
+		shell_field_done(server, KWL_TEXT_SUBMITTED);
 		return 1;
 	}
 
@@ -580,10 +588,31 @@ kwl_titlebar_button(
 
 	/* No control of a window on top is under the press. */
 	if (hit == NULL) {
+		struct kwl_titlebar_model *focus_model;
+		struct kwl_object *focus_titlebar;
+
+		/* Dismiss any client menu on the focused titlebar when clicking elsewhere. */
+		if (server->focus != NULL &&
+		    shell_mode(server->focus, &focus_model, &focus_titlebar) == KWL_TITLEBAR_CONTROLS)
+			kwl_titlebar_send_activated(focus_titlebar, 0U, 0U, "dismiss");
+
 		/* A press anywhere but on the field ends its editing, and goes on to what it is on. */
 		if (shell_titlebar.field.surface != NULL)
 			shell_field_done(server, KWL_TEXT_LEFT);
 		return 0;
+	}
+
+	/* Dismiss client menus when pressing any titlebar control other than KL_CONTROL_MENU. */
+	{
+		struct kwl_titlebar_model *hit_model;
+		struct kwl_object *hit_titlebar;
+		const struct kwl_titlebar_control *hit_control;
+
+		if (shell_mode(hit->surface, &hit_model, &hit_titlebar) == KWL_TITLEBAR_CONTROLS) {
+			hit_control = kwl_titlebar_control(&hit_model->shown, hit->id);
+			if (hit_control == NULL || hit_control->role != KWL_CONTROL_MENU)
+				kwl_titlebar_send_activated(hit_titlebar, 0U, 0U, "dismiss");
+		}
 	}
 
 	/* A press outside the field (on another control) ends its editing too. */

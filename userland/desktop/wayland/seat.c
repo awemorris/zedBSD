@@ -680,11 +680,10 @@ kwl_seat_button_shell(
 		server->buttons_down &= ~bit;
 	}
 
-	/* A matching physical release retires the authorization for future requests. */
-	if (state == 0U && button == server->press_button) {
-		server->press_surface = NULL;
-		server->press_button = 0U;
-	}
+	/*
+	 * A matching physical release is retired after delivery (kwl_seat_button_deliver)
+	 * so that a release over the titlebar/bar still reaches the pressed surface.
+	 */
 
 	/* Canceled operations retain no client release destination. */
 	window = server->interactive_window;
@@ -785,10 +784,17 @@ kwl_seat_button_deliver(
 	struct kwl_object *target;
 	uint32_t serial;
 
-	/* The ordinary event goes to the current pointer surface. */
+	/* The ordinary event goes to the current pointer surface, or the pressed surface on release. */
 	server->pointer_taken = 0U;
 	kwl_seat_pointer_update(server);
 	target = server->pointer_surface;
+	if (target == NULL && state == 0U &&
+	    server->press_surface != NULL && button == server->press_button)
+		target = server->press_surface;
+	if (state == 0U && button == server->press_button) {
+		server->press_surface = NULL;
+		server->press_button = 0U;
+	}
 	if (target == NULL)
 		return;
 
