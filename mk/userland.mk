@@ -35,7 +35,6 @@ ALL_PROGRAM_MAKEFILES := $(sort \
 	$(wildcard userland/desktop/*/Makefile) \
 	$(wildcard userland/desktop/*/*/Makefile) \
 	$(wildcard userland/packages/*/Makefile) \
-	$(wildcard userland/packages/*/*/Makefile) \
 	$(wildcard userland/x11/*/Makefile) \
 	$(wildcard userland/tests/*/Makefile))
 ALL_PROGRAM_MAKEFILES := $(filter-out %/build-%/Makefile,$(ALL_PROGRAM_MAKEFILES))
@@ -242,7 +241,7 @@ EXTERNAL_PROGRAM_STAMPS := $(foreach d,$(EXTERNAL_PROGRAM_DIRS),$(BUILD)/package
 
 .PHONY: packages-cross-toolchain
 packages-cross-toolchain:
-	@$(MAKE) -C userland/packages/devel/pkgconf $(SUBMAKE_CONFIG) packages-cross-toolchain
+	@$(MAKE) -C userland/packages/pkgconf $(SUBMAKE_CONFIG) packages-cross-toolchain
 
 $(EXTERNAL_PROGRAM_STAMPS): | packages-cross-toolchain
 
@@ -251,20 +250,6 @@ $(EXTERNAL_PROGRAM_STAMPS): | packages-cross-toolchain
 # make has to be finished by then; otherwise the two makes fetch, extract
 # and build the same tree at the same time.  These follow the packages'
 # EXT_<name>_DEPENDS and the stages their Makefiles name.
-$(BUILD)/packages/openssh/.stamp:       $(BUILD)/packages/openssl/.stamp
-$(BUILD)/packages/curl/.stamp:          $(BUILD)/packages/openssl/.stamp $(BUILD)/packages/zlib/.stamp
-$(BUILD)/packages/python3/.stamp:       $(BUILD)/packages/openssl/.stamp $(BUILD)/packages/zlib/.stamp
 $(BUILD)/packages/clang/.stamp:         $(BUILD)/packages/libcxx/.stamp
-$(BUILD)/packages/libpng/.stamp:        $(BUILD)/packages/zlib/.stamp
-$(BUILD)/packages/libtiff/.stamp:       $(BUILD)/packages/zlib/.stamp $(BUILD)/packages/libjpeg-turbo/.stamp
-$(BUILD)/packages/freetype/.stamp:      $(BUILD)/packages/zlib/.stamp $(BUILD)/packages/libpng/.stamp
-$(BUILD)/packages/fontconfig/.stamp:    $(BUILD)/packages/freetype/.stamp $(BUILD)/packages/expat/.stamp
-$(BUILD)/packages/glib/.stamp:          $(BUILD)/packages/libffi/.stamp $(BUILD)/packages/pcre2/.stamp $(BUILD)/packages/zlib/.stamp
-$(BUILD)/packages/graphene/.stamp:      $(BUILD)/packages/glib/.stamp
-$(BUILD)/packages/gdk-pixbuf/.stamp:    $(BUILD)/packages/glib/.stamp $(BUILD)/packages/libpng/.stamp $(BUILD)/packages/libjpeg-turbo/.stamp $(BUILD)/packages/libtiff/.stamp
-$(BUILD)/packages/harfbuzz/.stamp:      $(BUILD)/packages/glib/.stamp $(BUILD)/packages/freetype/.stamp $(BUILD)/packages/libcxx/.stamp
-$(BUILD)/packages/cairo/.stamp:         $(BUILD)/packages/pixman/.stamp $(BUILD)/packages/freetype/.stamp $(BUILD)/packages/fontconfig/.stamp $(BUILD)/packages/libpng/.stamp $(BUILD)/packages/zlib/.stamp $(BUILD)/packages/glib/.stamp
-$(BUILD)/packages/pango/.stamp:         $(BUILD)/packages/glib/.stamp $(BUILD)/packages/fribidi/.stamp $(BUILD)/packages/harfbuzz/.stamp $(BUILD)/packages/fontconfig/.stamp $(BUILD)/packages/freetype/.stamp $(BUILD)/packages/cairo/.stamp
-$(BUILD)/packages/libxkbcommon/.stamp:  $(BUILD)/packages/xkeyboard-config/.stamp
-$(BUILD)/packages/gtk4/.stamp:          $(BUILD)/packages/glib/.stamp $(BUILD)/packages/cairo/.stamp $(BUILD)/packages/pango/.stamp $(BUILD)/packages/harfbuzz/.stamp $(BUILD)/packages/fribidi/.stamp $(BUILD)/packages/fontconfig/.stamp $(BUILD)/packages/freetype/.stamp $(BUILD)/packages/gdk-pixbuf/.stamp $(BUILD)/packages/libpng/.stamp $(BUILD)/packages/libtiff/.stamp $(BUILD)/packages/libjpeg-turbo/.stamp $(BUILD)/packages/libepoxy/.stamp $(BUILD)/packages/libxkbcommon/.stamp $(BUILD)/packages/graphene/.stamp $(BUILD)/packages/libwayland/.stamp $(BUILD)/packages/wayland-protocols/.stamp
+$(BUILD)/packages/emacs/.stamp:         $(BUILD)/packages/curses/.stamp
 $(BUILD)/packages/chromium/.stamp:      $(BUILD)/packages/libkeiland/.stamp $(BUILD)/packages/libvulkan/.stamp $(BUILD)/packages/libwayland/.stamp

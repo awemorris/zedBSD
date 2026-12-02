@@ -1,0 +1,23 @@
+Teach build-aux/config.sub and configure the zedBSD operating system name.
+
+--- a/build-aux/config.sub
++++ b/build-aux/config.sub
+@@ -1768,6 +1768,7 @@
+ 	     | onefs* | tirtos* | phoenix* | fuchsia* | redox* | bme* \
+ 	     | midnightbsd* | amdhsa* | unleashed* | emscripten* | wasi* \
+ 	     | nsk* | powerunix* | genode* | zvmoe* | qnx* | emx* | zephyr* \
++	     | zedbsd* \
+ 	     | fiwix* | mlibc* | cos* | mbr* | ironclad* )
+ 		;;
+ 	# This one is extra strict with allowed versions
+--- a/configure
++++ b/configure
+@@ -8762,7 +8762,7 @@
+   ;;
+ 
+   ## FreeBSD ports
+-  *-*-freebsd* )
++  *-*-freebsd* | *-*-zedbsd* )
+     opsys=freebsd
+   ;;
+ 

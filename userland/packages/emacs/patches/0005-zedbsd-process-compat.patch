@@ -1,0 +1,30 @@
+Disable FreeBSD-specific ifr_hwaddr and TIOCFLUSH workarounds on zedBSD.
+
+zedBSD's struct ifreq.ifr_hwaddr is a raw uint8_t[8] rather than a
+struct sockaddr, and zedBSD does not define FWRITE for TIOCFLUSH.
+
+--- a/src/process.c
++++ b/src/process.c
+@@ -4515,7 +4515,7 @@
+   res = Fcons (elt, res);
+ 
+   elt = Qnil;
+-#if defined (SIOCGIFHWADDR) && defined (HAVE_STRUCT_IFREQ_IFR_HWADDR)
++#if defined (SIOCGIFHWADDR) && defined (HAVE_STRUCT_IFREQ_IFR_HWADDR) && !defined (__ZEDBSD__)
+   if (ioctl (s, SIOCGIFHWADDR, &rq) == 0)
+     {
+       Lisp_Object hwaddr = make_uninit_vector (6);
+@@ -6839,11 +6839,13 @@
+ 		     here).  The same bytes will be seen again in a
+ 		     later read(2), without the CRs.  */
+ 
++#ifndef __ZEDBSD__
+ 		  if (errno == EAGAIN)
+ 		    {
+ 		      int flags = FWRITE;
+ 		      ioctl (p->outfd, TIOCFLUSH, &flags);
+ 		    }
++#endif
+ #endif /* BROKEN_PTY_READ_AFTER_EAGAIN */
+ 
+ 		  /* Put what we should have written in write_queue.  */

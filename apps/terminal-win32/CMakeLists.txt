@@ -350,8 +350,8 @@ set(MIKUTERM_SHARE
 	"licenses/Mahora-LICENSE.txt=${MIKUTERM_ROOT}/userland/desktop/fonts/Mahora-LICENSE.txt"
 	"licenses/JetBrainsMono-OFL.txt=${MIKUTERM_ROOT}/userland/desktop/fonts/JetBrainsMono-OFL.txt"
 	"licenses/DroidSansFallback-LICENSE.txt=${MIKUTERM_ROOT}/userland/desktop/fonts/DroidSansFallback-LICENSE.txt"
-	"licenses/NotoColorEmoji-OFL-1.1.txt=${MIKUTERM_ROOT}/userland/packages/fonts/noto-color-emoji/OFL-1.1.txt"
-	"licenses/Unifont-OFL-1.1.txt=${MIKUTERM_ROOT}/userland/packages/fonts/unifont/OFL-1.1.txt"
+	"licenses/NotoColorEmoji-OFL-1.1.txt=${MIKUTERM_ROOT}/userland/desktop/fonts/noto-color-emoji/OFL-1.1.txt"
+	"licenses/Unifont-OFL-1.1.txt=${MIKUTERM_ROOT}/userland/desktop/fonts/unifont/OFL-1.1.txt"
 	"licenses/Unicode-License-V3.txt=${MIKUTERM_ROOT}/userland/base/licenses/browser/Unicode-License-V3"
 	"licenses/TRE-LICENSE.txt=${MIKUTERM_ROOT}/src/libc/regex/LICENSE")
 
@@ -363,7 +363,7 @@ set(MIKUTERM_FOLDER_FILES
 	"fonts/README.txt=${MIKUTERM_DIR}/files/fonts/README.txt")
 
 # Noto Color Emoji, as its package records it (version, address, SHA-256).
-set(MIKUTERM_NOTO_PACKAGE ${MIKUTERM_ROOT}/userland/packages/fonts/noto-color-emoji/Makefile)
+set(MIKUTERM_NOTO_PACKAGE ${MIKUTERM_ROOT}/userland/desktop/fonts/noto-color-emoji/Makefile)
 file(STRINGS ${MIKUTERM_NOTO_PACKAGE} noto_archive REGEX "^EXT_noto-color-emoji_ARCHIVE := ")
 file(STRINGS ${MIKUTERM_NOTO_PACKAGE} noto_url REGEX "^EXT_noto-color-emoji_URL := ")
 file(STRINGS ${MIKUTERM_NOTO_PACKAGE} noto_sha256 REGEX "^EXT_noto-color-emoji_SHA256 := ")
@@ -384,7 +384,7 @@ add_custom_command(OUTPUT ${MIKUTERM_NOTO_FILE}
 	VERBATIM)
 
 # GNU Unifont, as its package records it (version, address, SHA-256).
-set(MIKUTERM_UNIFONT_PACKAGE ${MIKUTERM_ROOT}/userland/packages/fonts/unifont/Makefile)
+set(MIKUTERM_UNIFONT_PACKAGE ${MIKUTERM_ROOT}/userland/desktop/fonts/unifont/Makefile)
 file(STRINGS ${MIKUTERM_UNIFONT_PACKAGE} unifont_archive REGEX "^EXT_unifont_ARCHIVE := ")
 file(STRINGS ${MIKUTERM_UNIFONT_PACKAGE} unifont_url REGEX "^EXT_unifont_URL := ")
 file(STRINGS ${MIKUTERM_UNIFONT_PACKAGE} unifont_sha256 REGEX "^EXT_unifont_SHA256 := ")

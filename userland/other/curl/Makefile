@@ -130,7 +130,7 @@ curl: $(CURL_STAGED)
 
 # Choosing curl chooses what it is built against and the CA bundle it reads.
 $(eval $(call USERLAND_PACKAGE,curl,curl and libcurl,*,n,package,,y,\
-	packages/network,network/curl,security/openssl libs/zlib security/ca-certificates))
+	packages/network,network/curl,security/openssl libs/zlib ca-certificates))
 
 PACKAGE_INPUTS += $(if $(filter curl,$(USER_PROGRAMS)),\
 	$(CURL_LIBRARY) $(CURL_PROGRAM) $(CURL_PC) \

@@ -192,7 +192,7 @@ MAKE_ICO := $(BROWSER_WIN32_OBJ)/host/make-ico
 MAKE_ICO_SOURCES = apps/browser-win32/tools/make-ico.c apps/browser-win32/tools/ico.c \
 	userland/desktop/wayland/icons.c userland/desktop/picture/png-write.c $(LIBZ_COMPAT_SOURCES)
 
-CA_CERTIFICATES_PACKAGE := userland/packages/security/ca-certificates/Makefile
+CA_CERTIFICATES_PACKAGE := userland/packages/ca-certificates/Makefile
 CA_CERTIFICATES_ARCHIVE := $(shell sed -n 's/^EXT_ca-certificates_ARCHIVE := //p' $(CA_CERTIFICATES_PACKAGE))
 CA_CERTIFICATES_URL := $(shell sed -n 's/^EXT_ca-certificates_URL := //p' $(CA_CERTIFICATES_PACKAGE))
 CA_CERTIFICATES_SHA256 := $(shell sed -n 's/^EXT_ca-certificates_SHA256 := //p' $(CA_CERTIFICATES_PACKAGE))
@@ -208,7 +208,7 @@ OMNIGRAMMATON_LICENSES = \
 	DroidSansFallback-LICENSE.txt=userland/desktop/fonts/DroidSansFallback-LICENSE.txt \
 	WHATWG-entities.txt=userland/base/licenses/browser/WHATWG-entities \
 	Unicode-License-V3.txt=userland/base/licenses/browser/Unicode-License-V3 \
-	ca-certificates-MPL-2.0.txt=userland/packages/security/ca-certificates/MPL-2.0.txt
+	ca-certificates-MPL-2.0.txt=userland/packages/ca-certificates/MPL-2.0.txt
 OMNIGRAMMATON_LICENSE_COPIES := $(foreach pair,$(OMNIGRAMMATON_LICENSES),$(BROWSER_WIN32_DIST)/share/licenses/$(word 1,$(subst =, ,$(pair))))
 
 OMNIGRAMMATON_ZIP := $(BROWSER_WIN32_BUILD)/OmniGrammaton-$(OMNIGRAMMATON_VERSION)-$(WIN32_NAME).zip
