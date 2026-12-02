@@ -25,8 +25,8 @@
 #include "threads.h"
 #include "../picture/color-glyph.h"
 
-/* The fonts the worker can be given (the look's first font, its fallback and the colour emoji font). */
-#define KWL_GLYPH_FONTS		3U
+/* The fonts the worker can be given (first font, fallback, Japanese fallback and colour emoji font). */
+#define KWL_GLYPH_FONTS		4U
 
 /* The most bytes of a font file the worker reads. */
 #define KWL_GLYPH_FILE_MAX	(16U * 1024U * 1024U)
