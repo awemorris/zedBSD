@@ -2921,12 +2921,23 @@ window_pointer_button(
 {
 	struct kl_window *window;
 	struct kl_window_event *event;
+	uint32_t bit;
 
-	/* Only over the window's own surface. */
+	/* Only over the window's own surface, or the release of a button pressed there. */
 	(void)pointer;
 	window = data;
-	if (!window->pointer_ours)
-		return;
+	bit = 0U;
+	if (button >= KL_BUTTON_LEFT && button - KL_BUTTON_LEFT < 32U)
+		bit = 1U << (button - KL_BUTTON_LEFT);
+	if (state == WL_POINTER_BUTTON_STATE_PRESSED) {
+		if (!window->pointer_ours)
+			return;
+		window->pointer_buttons |= bit;
+	} else {
+		if (!window->pointer_ours && (window->pointer_buttons & bit) == 0U)
+			return;
+		window->pointer_buttons &= ~bit;
+	}
 
 	/* The button as an input at the compositor's time; its serial may set a selection. */
 	window->serial = serial;

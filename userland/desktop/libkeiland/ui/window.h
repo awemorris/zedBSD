@@ -414,6 +414,7 @@ struct kl_window {
 	 * chooser's window): their input is not the window's.
 	 */
 	int pointer_ours;
+	uint32_t pointer_buttons;
 	int keyboard_ours;
 	int32_t foreign[KEIUI_WINDOW_FOREIGN];
 	unsigned foreign_count;

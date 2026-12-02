@@ -788,7 +788,7 @@ kwl_seat_button_deliver(
 	server->pointer_taken = 0U;
 	kwl_seat_pointer_update(server);
 	target = server->pointer_surface;
-	if (target == NULL && state == 0U &&
+	if (state == 0U &&
 	    server->press_surface != NULL && button == server->press_button)
 		target = server->press_surface;
 	if (state == 0U && button == server->press_button) {

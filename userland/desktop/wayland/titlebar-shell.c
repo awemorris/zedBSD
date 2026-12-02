@@ -632,6 +632,16 @@ kwl_titlebar_button(
 	server->dirty = 1;
 
 	/*
+	 * Buttons (such as the menu, back, forward, reload, tab close) do not
+	 * start a window move on drag, so a tap-and-move right after opening a
+	 * menu moves the pointer into the menu instead of dragging the window.
+	 */
+	if (hit->kind == KIND_BUTTON || hit->kind == KIND_FACE ||
+	    hit->kind == KIND_TAB_CLOSE || hit->kind == KIND_NEW_TAB ||
+	    hit->kind == KIND_SCROLL)
+		return 1;
+
+	/*
 	 * Any other control than a field waits to be a click or a move, as the
 	 * search field does: a press anywhere on the title bar that goes far
 	 * enough moves the window (BUG-178, ws099-p030).
