@@ -22,11 +22,11 @@ computers with touch displays.
 
 ---
 
-## Current Work Map
+## Current Status
 
-Powered by [Awesome Plan](https://github.com/awemorris/AwesomePlan/)
-
-![Work Map](plan/cockpit-map.svg)
+- Under UAT for the production release `27.01`.
+- UAT images are publicly available.
+- Once installed, you can upgrade UAT rootfs via `Settings`.
 
 ---
 
@@ -41,10 +41,10 @@ Main targets:
 
 | Name     | HAL CPU  | HAL BSP  | Vendor       | Board Name     | CPU Arch  | CPU Model        | GPU Arch         | GPU Model        |
 |----------|----------|----------|--------------|----------------|-----------|------------------|------------------|------------------|
-| vf2      | riscv64  | vf2      | StarFive     | Vision Five 2  | RV64GC    | StarFive JH7110  | PowerVR Rogue    | IMG BXE-4-32 MC1 |
+| x86_64   | x86_64   | pcat     | Generic      | PC             | x86_64    | Intel/AMD        | Intel/NVIDIA/AMD | Intel/NVIDIA/AMD |
 | rpi5     | arm64    | rpi5     | Raspberry Pi | Raspberry Pi 5 | Armv8     | Arm Cortex-A76   | VideoCore        | VideoCore VII    |
 | rpi4     | arm64    | rpi4     | Raspberry Pi | Raspberry Pi 4 | Armv8     | Arm Cortex-A72   | VideoCore        | VideoCore VI     |
-| x86_64   | x86_64   | pcat     | Generic      | PC             | x86_64    | Intel/AMD        | Intel/NVIDIA/AMD | Intel/NVIDIA/AMD |
+| vf2      | riscv64  | vf2      | StarFive     | Vision Five 2  | RV64GC    | StarFive JH7110  | PowerVR Rogue    | IMG BXE-4-32 MC1 |
 
 Retro and minor PC targets:
 

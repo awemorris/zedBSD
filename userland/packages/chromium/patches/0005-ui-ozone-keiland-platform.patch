@@ -1787,7 +1787,7 @@
 +#endif  // UI_OZONE_PLATFORM_KEILAND_KEILAND_TITLEBAR_H_
 --- /dev/null
 +++ b/ui/ozone/platform/keiland/keiland_window.cc
-@@ -0,0 +1,1301 @@
+@@ -0,0 +1,1350 @@
 +// Copyright 2026 The Chromium Authors and zedBSD Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -1805,6 +1805,18 @@
 +#include <sys/mman.h>
 +#include <unistd.h>
 +#include <wayland-client.h>
++
++extern "C" {
++extern const struct wl_interface wp_viewporter_interface;
++void wp_viewporter_destroy(struct wp_viewporter* wp_viewporter);
++struct wp_viewport* wp_viewporter_get_viewport(
++    struct wp_viewporter* wp_viewporter,
++    struct wl_surface* surface);
++void wp_viewport_destroy(struct wp_viewport* wp_viewport);
++void wp_viewport_set_destination(struct wp_viewport* wp_viewport,
++                                 int32_t width,
++                                 int32_t height);
++}
 +
 +#include <algorithm>
 +#include <atomic>
@@ -1840,6 +1852,15 @@
 +constexpr char kApplicationId[] = "org.chromium.Chromium";
 +constexpr uint32_t kDefaultWidth = 1024;
 +constexpr uint32_t kDefaultHeight = 768;
++
++int ScaleToLogical(int pixels, int minimum) {
++  const float scale = KeilandScreen::GetCurrentScale();
++  if (scale <= 0.0f) {
++    return std::max(minimum, pixels);
++  }
++  return std::max(
++      minimum, static_cast<int>(std::lround(static_cast<double>(pixels) / scale)));
++}
 +
 +// The software compositor's frames are shown by libkeiland's shared memory
 +// presenter; the GPU's by its own swapchain on the window's surface.
@@ -2017,6 +2038,9 @@
 +    if (wl_subsurface_) {
 +      wl_subsurface_destroy(wl_subsurface_.ExtractAsDangling());
 +    }
++    if (sub_viewport_) {
++      wp_viewport_destroy(sub_viewport_.ExtractAsDangling());
++    }
 +    if (sub_surface_) {
 +      wl_surface_destroy(sub_surface_.ExtractAsDangling());
 +    }
@@ -2043,6 +2067,9 @@
 +  }
 +  if (wl_shm_) {
 +    wl_shm_destroy(wl_shm_.ExtractAsDangling());
++  }
++  if (wp_viewporter_) {
++    wp_viewporter_destroy(wp_viewporter_.ExtractAsDangling());
 +  }
 +  if (wl_subcompositor_) {
 +    wl_subcompositor_destroy(wl_subcompositor_.ExtractAsDangling());
@@ -2202,6 +2229,9 @@
 +    } else if (strcmp(interface, wl_shm_interface.name) == 0) {
 +      self->wl_shm_ = static_cast<wl_shm*>(
 +          wl_registry_bind(registry, name, &wl_shm_interface, 1U));
++    } else if (strcmp(interface, wp_viewporter_interface.name) == 0) {
++      self->wp_viewporter_ = static_cast<wp_viewporter*>(
++          wl_registry_bind(registry, name, &wp_viewporter_interface, 1U));
 +    } else if (strcmp(interface, wl_seat_interface.name) == 0) {
 +      self->wl_seat_ = static_cast<wl_seat*>(
 +          wl_registry_bind(registry, name, &wl_seat_interface,
@@ -2286,13 +2316,18 @@
 +    return false;
 +  }
 +  wl_subsurface_set_desync(wl_subsurface_);
++  if (parent_->wp_viewporter_) {
++    sub_viewport_ =
++        wp_viewporter_get_viewport(parent_->wp_viewporter_, sub_surface_);
++  }
 +  const int max_x = std::max(0, parent_->bounds_.width() - bounds_.width());
 +  const int max_y = std::max(0, parent_->bounds_.height() - bounds_.height());
 +  const int rel_x = std::clamp(bounds_.x() - parent_->bounds_.x(), 0, max_x);
 +  const int rel_y = std::clamp(bounds_.y() - parent_->bounds_.y(), 0, max_y);
 +  bounds_.set_origin(gfx::Point(parent_->bounds_.x() + rel_x,
 +                                parent_->bounds_.y() + rel_y));
-+  wl_subsurface_set_position(wl_subsurface_, rel_x, rel_y);
++  wl_subsurface_set_position(wl_subsurface_, ScaleToLogical(rel_x, 0),
++                             ScaleToLogical(rel_y, 0));
 +  wl_surface_commit(sub_surface_);
 +  wl_surface_commit(kl_window_surface(parent_->window_));
 +  wl_display_flush(display_);
@@ -2852,6 +2887,11 @@
 +           static_cast<size_t>(size.GetArea()) * sizeof(uint32_t));
 +    wl_surface_attach(sub_surface_, shm_buffer_, 0, 0);
 +    wl_surface_damage(sub_surface_, 0, 0, size.width(), size.height());
++    if (sub_viewport_) {
++      wp_viewport_set_destination(sub_viewport_,
++                                  ScaleToLogical(size.width(), 1),
++                                  ScaleToLogical(size.height(), 1));
++    }
 +    wl_surface_commit(sub_surface_);
 +    Flush();
 +    return;
@@ -2892,7 +2932,8 @@
 +        wl_subsurface_set_desync(wl_subsurface_);
 +        const int rel_x = bounds_.x() - parent_->bounds_.x();
 +        const int rel_y = bounds_.y() - parent_->bounds_.y();
-+        wl_subsurface_set_position(wl_subsurface_, rel_x, rel_y);
++        wl_subsurface_set_position(wl_subsurface_, ScaleToLogical(rel_x, 0),
++                                   ScaleToLogical(rel_y, 0));
 +        wl_surface_commit(kl_window_surface(parent_->window_));
 +      }
 +    }
@@ -2900,6 +2941,11 @@
 +      wl_surface_attach(sub_surface_, shm_buffer_, 0, 0);
 +      wl_surface_damage(sub_surface_, 0, 0, shm_size_.width(),
 +                        shm_size_.height());
++      if (sub_viewport_) {
++        wp_viewport_set_destination(sub_viewport_,
++                                    ScaleToLogical(shm_size_.width(), 1),
++                                    ScaleToLogical(shm_size_.height(), 1));
++      }
 +    }
 +    wl_surface_commit(sub_surface_);
 +    Flush();
@@ -2946,7 +2992,8 @@
 +    }
 +    bounds_ = clamped;
 +    if (wl_subsurface_ && parent_->window_) {
-+      wl_subsurface_set_position(wl_subsurface_, rel_x, rel_y);
++      wl_subsurface_set_position(wl_subsurface_, ScaleToLogical(rel_x, 0),
++                                 ScaleToLogical(rel_y, 0));
 +      wl_surface_commit(kl_window_surface(parent_->window_));
 +      Flush();
 +    }
@@ -3045,6 +3092,10 @@
 +  return !parent_;
 +}
 +
++bool KeilandWindow::ShouldWindowContentsBeTransparent() const {
++  return parent_ != nullptr;
++}
++
 +void KeilandWindow::SetCursor(scoped_refptr<PlatformCursor> cursor) {}
 +
 +void KeilandWindow::MoveCursorTo(const gfx::Point& location) {}
@@ -3091,7 +3142,7 @@
 +}  // namespace ui
 --- /dev/null
 +++ b/ui/ozone/platform/keiland/keiland_window.h
-@@ -0,0 +1,211 @@
+@@ -0,0 +1,216 @@
 +// Copyright 2026 The Chromium Authors and zedBSD Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -3127,6 +3178,8 @@
 +struct wl_subcompositor;
 +struct wl_subsurface;
 +struct wl_surface;
++struct wp_viewport;
++struct wp_viewporter;
 +
 +namespace ui {
 +
@@ -3178,6 +3231,7 @@
 +  void Deactivate() override;
 +  void SetUseNativeFrame(bool use_native_frame) override;
 +  bool ShouldUseNativeFrame() const override;
++  bool ShouldWindowContentsBeTransparent() const override;
 +  void SetCursor(scoped_refptr<PlatformCursor> cursor) override;
 +  void MoveCursorTo(const gfx::Point& location) override;
 +  void ConfineCursorToBounds(const gfx::Rect& bounds) override;
@@ -3266,6 +3320,7 @@
 +  raw_ptr<wl_compositor> wl_compositor_ = nullptr;
 +  raw_ptr<wl_subcompositor> wl_subcompositor_ = nullptr;
 +  raw_ptr<wl_shm> wl_shm_ = nullptr;
++  raw_ptr<wp_viewporter> wp_viewporter_ = nullptr;
 +  raw_ptr<wl_seat> wl_seat_ = nullptr;
 +  raw_ptr<wl_pointer> wl_pointer_ = nullptr;
 +  std::vector<KeilandWindow*> subsurface_children_;
@@ -3274,6 +3329,7 @@
 +  // Subsurface state (when parent_ != nullptr).
 +  raw_ptr<wl_surface> sub_surface_ = nullptr;
 +  raw_ptr<wl_subsurface> wl_subsurface_ = nullptr;
++  raw_ptr<wp_viewport> sub_viewport_ = nullptr;
 +  raw_ptr<wl_shm_pool> shm_pool_ = nullptr;
 +  raw_ptr<wl_buffer> shm_buffer_ = nullptr;
 +  int shm_fd_ = -1;
