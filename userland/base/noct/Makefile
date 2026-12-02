@@ -12,7 +12,6 @@ include $(NOCT_DIR)../package.mk
 include $(NOCT_DIR)../../../mk/build-jobs.mk
 
 REPO_ROOT ?= $(abspath $(NOCT_DIR)../..)
-REPO_HASH ?= d6f0f9b4f7debb4a3c8dd3ba0415665a94d561ae
 BUILD ?= $(REPO_ROOT)/build/$(PLATFORM)
 
 ARCH ?= $(strip \
@@ -53,15 +52,11 @@ NOCT_CFLAGS := $(filter-out -Werror -fno-pic -fno-pie,$(CFLAGS)) -fPIE
 NOCT_JIT := $(if $(filter riscv64,$(ARCH)),OFF,ON)
 
 NOCT_SRC := $(abspath $(NOCT_DIR)noct)
-NOCT_BUILD_DIR := $(NOCT_SRC)/build-zedbsd-$(ARCH)
+NOCT_BUILD_DIR := $(BUILD)/packages/noct/build-zedbsd-$(ARCH)
 NOCT_ARTIFACT := $(NOCT_BUILD_DIR)/noct
 
 NOCT_BIN := $(BUILD)/bin/noct
 NOCT_MAN := $(BUILD)/share/man/man1/noct.1
-
-DISTFILE := $(abspath $(NOCT_DIR)distfiles)/NoctLang-$(REPO_HASH).tar.gz
-PATCHES := $(sort $(wildcard $(abspath $(NOCT_DIR)patches)/*.patch))
-PATCH_STAMP := $(NOCT_SRC)/.patched
 
 $(eval $(call USERLAND_PACKAGE,noct,noct,*,n,package,,y,base,base/noct,desktop/libegl desktop/libglesv2,0755,custom))
 
@@ -76,23 +71,10 @@ PACKAGE_FILES += \
 .PHONY: noct
 noct: $(NOCT_BIN) $(NOCT_MAN)
 
-patch: $(PATCH_STAMP)
+patch:
+	@:
 
-$(DISTFILE):
-	@mkdir -p $(dir $@)
-	curl --fail --location --output $@ "https://codeload.github.com/awemorris/NoctLang/tar.gz/$(REPO_HASH)"
-
-$(PATCH_STAMP): $(DISTFILE) $(PATCHES)
-	@rm -rf $(NOCT_SRC)
-	@mkdir -p $(NOCT_SRC)
-	tar -xzf $(DISTFILE) --strip-components=1 -C $(NOCT_SRC)
-	@for p in $(PATCHES); do \
-		echo "Applying patch $$p..."; \
-		patch -d $(NOCT_SRC) -p1 < "$$p"; \
-	done
-	@touch $@
-
-$(NOCT_ARTIFACT): $(PATCH_STAMP)
+$(NOCT_ARTIFACT): $(NOCT_SRC)/CMakeLists.txt
 	@mkdir -p $(BUILD)/dynamic
 	@test -f $(BUILD)/dynamic/libEGL.so || $(MAKE) -C $(REPO_ROOT)/userland/desktop/libegl
 	@test -f $(BUILD)/dynamic/libGLESv2.so || $(MAKE) -C $(REPO_ROOT)/userland/desktop/libglesv2

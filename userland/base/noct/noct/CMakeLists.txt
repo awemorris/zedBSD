@@ -756,9 +756,15 @@ if(NOCT_ENABLE_ACCEL)
       ${NOCT_FOUNDATION_FRAMEWORK}
       ${NOCT_METAL_FRAMEWORK}
     )
+  elseif(NOCT_TARGET_ZEDBSD)
+    target_link_libraries(
+      noct
+      PUBLIC
+      EGL
+      GLESv2
+    )
   elseif(   CMAKE_SYSTEM_NAME STREQUAL "Linux"
-         OR CMAKE_SYSTEM_NAME STREQUAL "FreeBSD"
-	 OR NOCT_TARGET_ZEDBSD)
+         OR CMAKE_SYSTEM_NAME STREQUAL "FreeBSD")
     find_package(PkgConfig REQUIRED)
     pkg_check_modules(NOCT_EGL REQUIRED IMPORTED_TARGET egl)
     pkg_check_modules(NOCT_GLESV2 REQUIRED IMPORTED_TARGET glesv2)
