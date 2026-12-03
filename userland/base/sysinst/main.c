@@ -23,6 +23,7 @@
 #include <string.h>
 #include <sys/file.h>
 #include <sys/stat.h>
+#include <syslog.h>
 #include <unistd.h>
 
 static void
@@ -323,6 +324,7 @@ su_cmd_upgrade(int prereleases, int force, int dry_run, const char *pkg_name)
 	err = payload_download(stdout, -1, latest.tag);
 	if (err != 0) {
 		fprintf(stderr, "sysinst: download failed: %s\n", strerror(err));
+		syslog(LOG_ERR, "sysinst: download failed: %s", strerror(err));
 		close(root_fd);
 		return 1;
 	}
@@ -330,6 +332,7 @@ su_cmd_upgrade(int prereleases, int force, int dry_run, const char *pkg_name)
 	err = payload_load(&payload, &index, index_text, sizeof(index_text));
 	if (err != 0) {
 		fprintf(stderr, "sysinst: payload load failed: %s\n", strerror(err));
+		syslog(LOG_ERR, "sysinst: payload load failed: %s", strerror(err));
 		close(root_fd);
 		return 1;
 	}
@@ -354,6 +357,7 @@ su_cmd_upgrade(int prereleases, int force, int dry_run, const char *pkg_name)
 		size_t gz_len = 0U;
 		uint8_t *tar = NULL;
 		size_t tar_len = 0U;
+		uint64_t limit = index.unit[u].bytes + (uint64_t)index.unit[u].entries * 1024ULL + 4096ULL;
 
 		snprintf(member_name, sizeof(member_name), "units/%s.tar.gz", index.unit[u].name);
 		if (payload_find(&payload, member_name, &m) != 0)
@@ -365,7 +369,7 @@ su_cmd_upgrade(int prereleases, int force, int dry_run, const char *pkg_name)
 		close(ufd);
 		if (err != 0)
 			break;
-		err = unpack_gunzip(gz, gz_len, 512ULL * 1024ULL * 1024ULL, &tar, &tar_len);
+		err = unpack_gunzip(gz, gz_len, limit, &tar, &tar_len);
 		free(gz);
 		if (err != 0)
 			break;
@@ -378,6 +382,7 @@ su_cmd_upgrade(int prereleases, int force, int dry_run, const char *pkg_name)
 
 	if (err != 0) {
 		fprintf(stderr, "sysinst: stage failed: %s\n", strerror(err));
+		syslog(LOG_ERR, "sysinst: stage failed: %s", strerror(err));
 		free(ctx.ops);
 		close(root_fd);
 		return 1;
@@ -398,6 +403,7 @@ su_cmd_upgrade(int prereleases, int force, int dry_run, const char *pkg_name)
 	free(ctx.ops);
 	if (err != 0) {
 		fprintf(stderr, "sysinst: apply failed: %s\n", strerror(err));
+		syslog(LOG_ERR, "sysinst: apply failed: %s", strerror(err));
 		close(root_fd);
 		return 1;
 	}
