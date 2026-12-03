@@ -1695,7 +1695,8 @@ amdrdna_mode_current(
 int
 amdrdna_mode_set(
 	struct amdrdna_device *device,
-	const struct amdrdna_timing *timing);
+	const struct amdrdna_timing *timing,
+	uint32_t stride);
 
 int
 amdrdna_mode_replan(

@@ -420,7 +420,7 @@ hotplug_there(
 		amdrdna_mark("A13 plug: the new monitor shows none of its modes here; the output stays off");
 		return ERANGE;
 	}
-	error = amdrdna_mode_set(device, &preferred);
+	error = amdrdna_mode_set(device, &preferred, 0U);
 
 	/* The compositor learns of the new mode by the topology, whatever the set did. */
 	amdrdna_display_topology_move(device);

@@ -290,7 +290,7 @@ static void power_fault(struct amdrdna_device *device, const char *why);
 static int power_watch_start(struct amdrdna_device *device);
 static void power_watch(void *argument);
 static int smu_message(struct amdrdna_device *device, uint32_t message, uint32_t argument, uint32_t *answer);
-static void smu_hang_mark(struct amdrdna_device *device, uint32_t message);
+static void smu_hang_mark(struct amdrdna_device *device, uint32_t message, bool link_lost);
 static int smu_message_held(struct amdrdna_device *device, uint32_t message, uint32_t argument, uint32_t *answer);
 static uint32_t smu_wait_answer(struct amdrdna_device *device);
 static uint32_t thermal_read(struct amdrdna_device *device, uint32_t offset);
@@ -1074,10 +1074,17 @@ power_fan_duty(
 
 	/* The power side's state. */
 	thermal = &device->thermal;
+	if (thermal->hung)
+		return EIO;
 
 	/* The duty word for that percentage of the controller's full duty. */
 	limits = thermal_read(device, AMDRDNA_THM_REG_FAN_LIMITS);
 	old = thermal_read(device, AMDRDNA_THM_REG_FAN_DUTY);
+	if (limits == 0xffffffffU || old == 0xffffffffU) {
+		thermal->hung = true;
+		amdrdna_mark("A4 fail: link lost (0xffffffff)");
+		return EIO;
+	}
 	error = amdrdna_fan_duty_word(old, limits, percent, &word);
 	if (error != 0) {
 		amdrdna_mark("A4 fail: the fan controller has no full duty (limits 0x%08x)", (unsigned)limits);
@@ -2482,9 +2489,15 @@ smu_message_held(
 	/* After the first message, the previous answer must have come. */
 	if (thermal->first_sent) {
 		word = smu_wait_answer(device);
+		if (word == 0xffffffffU) {
+			thermal->hung = true;
+			smu_hang_mark(device, message, true);
+			return EIO;
+		}
 		if (word == 0U) {
+			thermal->hung = true;
 			amdrdna_mark("smu: no answer to the previous message before 0x%x", (unsigned)message);
-			smu_hang_mark(device, message);
+			smu_hang_mark(device, message, false);
 			return ETIMEDOUT;
 		}
 	}
@@ -2517,6 +2530,10 @@ smu_message_held(
 		error = ETIMEDOUT;
 		thermal->hung = true;
 		break;
+	case 0xffffffffU:
+		error = EIO;
+		thermal->hung = true;
+		break;
 	default:
 		error = EIO;
 		thermal->hung = true;
@@ -2527,7 +2544,7 @@ smu_message_held(
 	if (error != 0) {
 		amdrdna_mark("smu: message 0x%x answered 0x%x (%d)", (unsigned)message, (unsigned)word, error);
 		if (thermal->hung)
-			smu_hang_mark(device, message);
+			smu_hang_mark(device, message, word == 0xffffffffU);
 		return error;
 	}
 
@@ -2553,10 +2570,16 @@ smu_message_held(
 static void
 smu_hang_mark(
 	struct amdrdna_device *device,
-	uint32_t message)
+	uint32_t message,
+	bool link_lost)
 {
 	uint32_t handshake[SMU_HANG_HANDSHAKES];
 	unsigned sample;
+
+	if (link_lost) {
+		amdrdna_mark("smu: link lost (0xffffffff) at 0x%x; skipping hang MMIO dump", (unsigned)message);
+		return;
+	}
 
 	/* The mailbox, the firmware's state word and the hub's memory state. */
 	amdrdna_mark("smu: hung at 0x%x: mailbox message 0x%x argument 0x%x answer 0x%x, firmware 0x%08x, display memory state 0x%08x",
@@ -2587,10 +2610,10 @@ smu_wait_answer(
 	uint32_t word;
 	unsigned poll;
 
-	/* Looks, then sleeps, until the word is set. */
+	/* Looks, then sleeps, until the word is set (0xffffffff means device/link lost). */
 	word = 0U;
 	for (poll = 0U; poll < SMU_ANSWER_POLLS; poll++) {
-		/* Stops at the answer. */
+		/* Stops at the answer or link loss. */
 		word = amdrdna_block_read(device, AMDRDNA_BLOCK_SMU, AMDRDNA_SMU_WINDOW_MAILBOX, AMDRDNA_SMU_REG_RESPONSE);
 		if (word != 0U)
 			break;

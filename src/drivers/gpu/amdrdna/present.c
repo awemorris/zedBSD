@@ -676,19 +676,26 @@ present_present(
 	times[1] = sched_ticks();
 
 	/*
-	 * Checks the lease and picks the surface under the display lock; a
-	 * frame of another size sets a mode of its size first.
+	 * Checks the lease, generation and device state first; a frame of another
+	 * size sets a mode of its size (and stride) before admitting the surface.
 	 */
 	mutex_lock(&node->display_lock);
 
-	error = present_admit(node, session, resource, request, blob, &address);
-	resize = false;
-	if (error == 0) {
-		if (request->width != device->display.width || request->height != device->display.height)
-			resize = true;
+	error = 0;
+	if (node->owner != session || node->lease != request->lease) {
+		error = EINVAL;
+	} else if (request->generation != PRESENT_GENERATION) {
+		error = ESTALE;
+	} else if (node->broken != 0 || node->stopped != 0) {
+		error = EIO;
+	} else {
+		resize = (request->width != device->display.width ||
+		    request->height != device->display.height);
+		if (resize)
+			error = present_resize(node, request);
+		if (error == 0)
+			error = present_admit(node, session, resource, request, blob, &address);
 	}
-	if (resize)
-		error = present_resize(node, request);
 
 	mutex_unlock(&node->display_lock);
 
@@ -1386,7 +1393,8 @@ present_resize(
 	/* The mode set, in the display's order. */
 	mutex_lock(&device->display.mode_lock);
 
-	error = amdrdna_mode_set(device, &timing);
+	error = amdrdna_mode_set(device, &timing,
+	    ((request->flags & GPU_DISPLAY_PRESENT_BLOB) != 0U) ? request->stride : 0U);
 
 	mutex_unlock(&device->display.mode_lock);
 
@@ -1421,10 +1429,12 @@ present_firmware_mode(
 
 	error = 0;
 	if (display->mode_known) {
+		uint32_t fw_stride = (node->device->gop.pitch_word + 1U) * PRESENT_PIXEL_BYTES;
 		if (display->mode.width != display->firmware_mode.width ||
 		    display->mode.height != display->firmware_mode.height ||
-		    display->mode.pixel_khz != display->firmware_mode.pixel_khz)
-			error = amdrdna_mode_set(node->device, &display->firmware_mode);
+		    display->mode.pixel_khz != display->firmware_mode.pixel_khz ||
+		    display->stride != fw_stride)
+			error = amdrdna_mode_set(node->device, &display->firmware_mode, fw_stride);
 	}
 
 	mutex_unlock(&display->mode_lock);

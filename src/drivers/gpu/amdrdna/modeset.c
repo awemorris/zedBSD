@@ -341,18 +341,18 @@ static const struct modeset_range {
 };
 
 static int modeset_pipe(struct amdrdna_device *device, struct modeset_pipe *pipe);
-static int modeset_input(struct amdrdna_device *device, const struct amdrdna_timing *timing, struct amdrdna_mode_plan_input *input);
+static int modeset_input(struct amdrdna_device *device, const struct amdrdna_timing *timing, uint32_t pitch_pixels, struct amdrdna_mode_plan_input *input);
 static void modeset_listed(const struct amdrdna_sink *sink, struct amdrdna_timing *timing);
 static bool modeset_good(const struct modeset_check *check);
 static int modeset_bios_clock(struct amdrdna_device *device, uint32_t pll, uint32_t clock, uint32_t *khz);
 static uint32_t modeset_divider(uint32_t id);
 static void modeset_timing_now(struct amdrdna_device *device, const struct modeset_pipe *pipe, struct amdrdna_timing *timing);
 static const struct amdrdna_timing *modeset_other(struct amdrdna_device *device, const struct modeset_pipe *pipe, const struct amdrdna_timing *now);
-static int modeset_switch(struct amdrdna_device *device, const struct modeset_pipe *pipe, const struct amdrdna_timing *timing, const struct amdrdna_mode_plan *plan, uint32_t reference_khz);
+static int modeset_switch(struct amdrdna_device *device, const struct modeset_pipe *pipe, const struct amdrdna_timing *timing, const struct amdrdna_mode_plan *plan, uint32_t reference_khz, uint32_t pitch_pixels);
 static void modeset_timing(struct amdrdna_device *device, const struct modeset_pipe *pipe, const struct amdrdna_timing *timing);
 static void modeset_sizes(struct amdrdna_device *device, const struct modeset_pipe *pipe, const struct amdrdna_timing *timing);
 static void modeset_sync(struct amdrdna_device *device, const struct modeset_pipe *pipe, const struct amdrdna_timing *timing, const struct amdrdna_mode_plan *plan);
-static void modeset_plane(struct amdrdna_device *device, const struct modeset_pipe *pipe, const struct amdrdna_mode_plan *plan);
+static void modeset_plane(struct amdrdna_device *device, const struct modeset_pipe *pipe, const struct amdrdna_mode_plan *plan, uint32_t pitch_pixels);
 static void modeset_marks(struct amdrdna_device *device, const struct amdrdna_mode_plan *plan, uint32_t reference_khz);
 static int modeset_routine(struct amdrdna_device *device, unsigned routine, uint32_t *words, const char *what);
 static int modeset_output(struct amdrdna_device *device, const struct modeset_pipe *pipe, uint32_t action, uint32_t pixel_10khz);
@@ -401,7 +401,7 @@ amdrdna_a12_mode(
 	if (error != 0)
 		return error;
 	modeset_timing_now(device, &pipe, &firmware);
-	error = modeset_input(device, &firmware, &input);
+	error = modeset_input(device, &firmware, 0U, &input);
 	if (error != 0)
 		return error;
 	amdrdna_mark("A12 clocks reference=%ukHz return=%ukHz fabric=%ukHz display=%ukHz pipe=%ukHz memory=%uMT/s",
@@ -421,7 +421,7 @@ amdrdna_a12_mode(
 
 	/* One: the same mode, the plane's fields, the watermarks and the global sync from the plan, under the update lock. */
 	modeset_lock(device, &pipe, true);
-	modeset_plane(device, &pipe, &plan);
+	modeset_plane(device, &pipe, &plan, 0U);
 	modeset_marks(device, &plan, input.reference_khz);
 	modeset_sync(device, &pipe, &firmware, &plan);
 	modeset_lock(device, &pipe, false);
@@ -459,7 +459,7 @@ amdrdna_a12_mode(
 	error = amdrdna_mode_plan(&input, &plan);
 	if (error != 0)
 		return error;
-	error = modeset_switch(device, &pipe, other, &plan, input.reference_khz);
+	error = modeset_switch(device, &pipe, other, &plan, input.reference_khz, 0U);
 	modeset_look(device, &pipe, other, MODESET_LOOK_FRAMES, &check);
 	amdrdna_mark("A12 mode %ux%u@%u.%03u pclk=%ukHz start=%u frames=%u underflow=%u/%u crc=%08x/%08x error=%d",
 	    other->width,
@@ -498,10 +498,10 @@ amdrdna_a12_mode(
 	if (step != 0)
 		return step;
 	if (error != 0) {
-		(void)modeset_switch(device, &pipe, &firmware, &plan, input.reference_khz);
+		(void)modeset_switch(device, &pipe, &firmware, &plan, input.reference_khz, 0U);
 		return error;
 	}
-	error = modeset_switch(device, &pipe, &firmware, &plan, input.reference_khz);
+	error = modeset_switch(device, &pipe, &firmware, &plan, input.reference_khz, 0U);
 	modeset_look(device, &pipe, &firmware, MODESET_LOOK_FRAMES, &check);
 
 	/* Reports a return that failed. */
@@ -703,7 +703,8 @@ amdrdna_mode_current(
 int
 amdrdna_mode_set(
 	struct amdrdna_device *device,
-	const struct amdrdna_timing *timing)
+	const struct amdrdna_timing *timing,
+	uint32_t stride)
 {
 	struct amdrdna_display *display;
 	struct amdrdna_timing now;
@@ -711,6 +712,8 @@ amdrdna_mode_set(
 	struct amdrdna_mode_plan plan;
 	struct modeset_check check;
 	struct modeset_pipe pipe;
+	uint32_t pitch_pixels;
+	uint32_t effective_stride;
 	bool good;
 	int error;
 
@@ -723,16 +726,24 @@ amdrdna_mode_set(
 	if (error != 0)
 		return error;
 
-	/* A mode the frames hold: its rows in the stride, its lines in a frame. */
-	if ((uint64_t)timing->width * MODESET_PIXEL_BYTES > display->stride ||
-	    (uint64_t)display->stride * timing->height > display->frame_bytes) {
-		amdrdna_mark("mode set refused: %ux%u is larger than the frames", timing->width, timing->height);
+	if (stride != 0U && (stride % MODESET_PIXEL_BYTES) != 0U)
+		return EINVAL;
+	pitch_pixels = (stride != 0U) ? (stride / MODESET_PIXEL_BYTES) : (device->gop.pitch_word + 1U);
+	if (pitch_pixels == 0U)
+		return EINVAL;
+	effective_stride = pitch_pixels * MODESET_PIXEL_BYTES;
+
+	/* A mode the frames hold: its rows in the active stride, its lines in a frame. */
+	if ((uint64_t)timing->width * MODESET_PIXEL_BYTES > effective_stride ||
+	    (uint64_t)effective_stride * timing->height > display->frame_bytes) {
+		amdrdna_mark("mode set refused: %ux%u (stride %u) is larger than the frames",
+		    timing->width, timing->height, (unsigned)effective_stride);
 		return ERANGE;
 	}
 
 	/* The memory clock stays where it is while the mode changes; the plan at the board's clocks. */
 	amdrdna_memory_display_hold(device);
-	error = modeset_input(device, timing, &input);
+	error = modeset_input(device, timing, pitch_pixels, &input);
 	if (error != 0)
 		return error;
 	error = amdrdna_mode_plan(&input, &plan);
@@ -743,13 +754,14 @@ amdrdna_mode_set(
 	}
 
 	/* The whole sequence, then a look at the picture. */
-	error = modeset_switch(device, &pipe, timing, &plan, input.reference_khz);
+	error = modeset_switch(device, &pipe, timing, &plan, input.reference_khz, pitch_pixels);
 	modeset_look(device, &pipe, timing, MODESET_GOOD_FRAMES, &check);
 
 	/* The timing generator runs the new mode whatever happened; the output is lit. */
 	display->mode = *timing;
 	display->width = timing->width;
 	display->height = timing->height;
+	display->stride = effective_stride;
 	display->refresh_millihz = timing->refresh_millihz;
 	display->output_dark = false;
 
@@ -825,7 +837,7 @@ amdrdna_mode_replan(
 
 	/* The plan of the mode shown. */
 	modeset_timing_now(device, &pipe, &now);
-	error = modeset_input(device, &now, &input);
+	error = modeset_input(device, &now, 0U, &input);
 	if (error != 0)
 		return error;
 	error = amdrdna_mode_plan(&input, plan);
@@ -838,7 +850,7 @@ amdrdna_mode_replan(
 
 	/* The plane's fields, the watermarks and the global sync, under the update lock, then a look. */
 	modeset_lock(device, &pipe, true);
-	modeset_plane(device, &pipe, plan);
+	modeset_plane(device, &pipe, plan, 0U);
 	modeset_marks(device, plan, input.reference_khz);
 	modeset_sync(device, &pipe, &now, plan);
 	modeset_lock(device, &pipe, false);
@@ -965,13 +977,14 @@ static int
 modeset_input(
 	struct amdrdna_device *device,
 	const struct amdrdna_timing *timing,
+	uint32_t pitch_pixels,
 	struct amdrdna_mode_plan_input *input)
 {
 	int error;
 
 	/* The mode and the surface (the plane's pitch word counts one less). */
 	*input = (struct amdrdna_mode_plan_input){ 0 };
-	amdrdna_mode_timing_input(timing, device->gop.pitch_word + 1U, input);
+	amdrdna_mode_timing_input(timing, (pitch_pixels != 0U) ? pitch_pixels : (device->gop.pitch_word + 1U), input);
 
 	/* The clocks, and those the display's part of the memory clock's levels works with instead. */
 	error = amdrdna_mode_clocks(device, input);
@@ -1147,7 +1160,7 @@ modeset_other(
 	int error;
 
 	/* The clocks once (the timing is replaced per mode). */
-	error = modeset_input(device, now, &input);
+	error = modeset_input(device, now, 0U, &input);
 	if (error != 0)
 		return NULL;
 
@@ -1205,7 +1218,8 @@ modeset_switch(
 	const struct modeset_pipe *pipe,
 	const struct amdrdna_timing *timing,
 	const struct amdrdna_mode_plan *plan,
-	uint32_t reference_khz)
+	uint32_t reference_khz,
+	uint32_t pitch_pixels)
 {
 	struct amdrdna_pixel_clock_command clock;
 	uint32_t words[AMDRDNA_COMMAND_WORDS];
@@ -1219,6 +1233,7 @@ modeset_switch(
 	/* The picture blanked and the transmitter off. */
 	pixel_10khz = (timing->pixel_khz + 5U) / 10U;
 	modeset_blank(device, pipe, true);
+	modeset_note(device, pipe, "transmitter_off");
 	error = modeset_output(device, pipe, MODESET_TRANSMITTER_OFF, pixel_10khz);
 
 	/* The timing generator stopped at the end of the blank's first line, and its vertical generator. */
@@ -1250,6 +1265,7 @@ modeset_switch(
 	clock.flags = MODESET_CLOCK_FLAGS;
 	clock.generator = (uint8_t)pipe->timing;
 	amdrdna_command_pixel_clock(words, &clock);
+	modeset_note(device, pipe, "clock_routine");
 	step = modeset_routine(device, MODESET_CLOCK_ROUTINE, words, "pixel clock");
 	if (error == 0)
 		error = step;
@@ -1258,7 +1274,7 @@ modeset_switch(
 	/* The timing, the sizes, the plane, the watermarks and the global sync. */
 	modeset_timing(device, pipe, timing);
 	modeset_sizes(device, pipe, timing);
-	modeset_plane(device, pipe, plan);
+	modeset_plane(device, pipe, plan, pitch_pixels);
 	modeset_marks(device, plan, reference_khz);
 	modeset_sync(device, pipe, timing, plan);
 
@@ -1445,10 +1461,15 @@ static void
 modeset_plane(
 	struct amdrdna_device *device,
 	const struct modeset_pipe *pipe,
-	const struct amdrdna_mode_plan *plan)
+	const struct amdrdna_mode_plan *plan,
+	uint32_t pitch_pixels)
 {
 	uint32_t word;
 	uint32_t delivery;
+
+	/* Program active surface pitch when specified (register stores pitch - 1 pixels). */
+	if (pitch_pixels != 0U)
+		modeset_write(device, AMDRDNA_DCN_PLANE_PITCH, pipe->plane, pitch_pixels - 1U);
 
 	/* The debug word's "dv" mode off, and ready at or after the sync. */
 	modeset_write(device, AMDRDNA_DCN_PLANE_REQUEST_DEBUG, pipe->plane, MODESET_PLANE_DEBUG);
