@@ -15,6 +15,7 @@
 #include "../../desktop/installer/admin/release.h"
 #include "../../desktop/installer/admin/unpack.h"
 
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
@@ -247,6 +248,69 @@ su_on_unpacked_entry(void *context, const char *path, enum unpack_kind kind, uin
 }
 
 static int
+su_clear_dir_fd(int dir_fd)
+{
+	int dup_fd;
+	DIR *dir;
+	struct dirent *ent;
+	int err = 0;
+
+	dup_fd = dup(dir_fd);
+	if (dup_fd < 0)
+		return errno;
+	dir = fdopendir(dup_fd);
+	if (dir == NULL) {
+		err = errno;
+		close(dup_fd);
+		return err;
+	}
+	while ((ent = readdir(dir)) != NULL) {
+		struct stat st;
+
+		if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0)
+			continue;
+		if (fstatat(dir_fd, ent->d_name, &st, AT_SYMLINK_NOFOLLOW) != 0) {
+			if (errno == ENOENT)
+				continue;
+			err = errno;
+			break;
+		}
+		if (S_ISDIR(st.st_mode)) {
+			int sub_fd = openat(dir_fd, ent->d_name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+			if (sub_fd < 0) {
+				err = errno;
+				break;
+			}
+			err = su_clear_dir_fd(sub_fd);
+			close(sub_fd);
+			if (err != 0)
+				break;
+			if (unlinkat(dir_fd, ent->d_name, AT_REMOVEDIR) != 0) {
+				err = errno;
+				break;
+			}
+		} else {
+			if (unlinkat(dir_fd, ent->d_name, 0) != 0) {
+				err = errno;
+				break;
+			}
+		}
+	}
+	closedir(dir);
+	return err;
+}
+
+static void
+su_clear_stage_tree(int root_fd)
+{
+	int fd = openat(root_fd, "var/db/sysinst/work/stage/tree", O_RDONLY | O_DIRECTORY);
+	if (fd >= 0) {
+		(void)su_clear_dir_fd(fd);
+		close(fd);
+	}
+}
+
+static int
 su_ensure_dirs(int root_fd)
 {
 	static const char *const dirs[] = {
@@ -446,6 +510,14 @@ su_cmd_upgrade(int prereleases, int force, int dry_run, const char *pkg_name)
 		close(root_fd);
 		return 1;
 	}
+	err = su_clear_dir_fd(stage_fd);
+	if (err != 0) {
+		fprintf(stderr, "sysinst: stage clean failed: %s\n", strerror(err));
+		syslog(LOG_ERR, "sysinst: stage clean failed: %s", strerror(err));
+		close(stage_fd);
+		close(root_fd);
+		return 1;
+	}
 
 	memset(&ctx, 0, sizeof(ctx));
 	ctx.root_fd = root_fd;
@@ -527,6 +599,8 @@ su_cmd_upgrade(int prereleases, int force, int dry_run, const char *pkg_name)
 	(void)su_version_write(root_fd, "var/db/sysinst/version", &next_ver);
 	(void)su_records_write_unit_version(root_fd, SYSINST_BASE_PKG, latest.tag);
 	(void)unlinkat(root_fd, "var/db/sysinst/work/journal", 0);
+	(void)unlinkat(root_fd, "var/db/sysinst/work/stage/vmunix", 0);
+	su_clear_stage_tree(root_fd);
 	sync();
 
 	printf("DONE reboot-required\n");
