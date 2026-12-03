@@ -691,11 +691,12 @@ resource_image_layout(
 		block_linear = true;
 	}
 
-	/* A colour image of one level not asked to be block linear: pitch linear. */
+	/* A colour image of one level not asked to be block linear: pitch linear (with tail room for TEX prefetch). */
 	if (image->levels == 1U && !block_linear) {
 		row = image->width * nvrtx_vk_format_bytes(image->format);
 		image->pitch = (row + NVRTX_VK_PITCH_ALIGN - 1U) & ~(NVRTX_VK_PITCH_ALIGN - 1U);
 		image->bytes = (uint64_t)image->pitch * image->height;
+		image->bytes += image->pitch > NVRTX_GSP_PAGE_SIZE ? image->pitch : NVRTX_GSP_PAGE_SIZE;
 		image->level_offset[0] = 0U;
 		image->level_pitch[0] = image->pitch;
 		image->layer_bytes = image->bytes;
@@ -725,10 +726,10 @@ resource_image_layout(
 			slices >>= 1;
 	}
 
-	/* The layers one after another, each the levels' bytes (whole GOBs, so whole one-GOB blocks). */
+	/* The layers one after another, each the levels' bytes (whole GOBs, so whole one-GOB blocks), plus tail room for TEX prefetch. */
 	image->pitch = image->level_pitch[0];
 	image->layer_bytes = at;
-	image->bytes = at * image->layers;
+	image->bytes = at * image->layers + NVRTX_GSP_PAGE_SIZE;
 
 	/* Whole pages for a depth kind (no other resource may share them). */
 	if (image->kind != 0U)
