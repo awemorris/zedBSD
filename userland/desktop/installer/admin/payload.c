@@ -385,6 +385,31 @@ payload_releases(
  * The input's end (or any line on it) stops it.  Returns 0 or the error
  * reported.
  */
+/* Ensures `PAYLOAD_DIRECTORY` (and `/run` if needed) exists as an owner-owned 0700 directory. */
+static int
+payload_directory(void)
+{
+	struct stat status;
+	int error;
+
+	if (strncmp(PAYLOAD_DIRECTORY, "/run/", 5U) == 0) {
+		if (mkdir("/run", 0755) != 0 && errno != EEXIST)
+			return errno;
+	}
+
+	if (mkdir(PAYLOAD_DIRECTORY, 0700) != 0 && errno != EEXIST)
+		return errno;
+
+	if (lstat(PAYLOAD_DIRECTORY, &status) != 0)
+		return errno;
+	if (!S_ISDIR(status.st_mode) || status.st_uid != (uid_t)PAYLOAD_OWNER ||
+	    (status.st_mode & 07777) != 0700)
+		return EPERM;
+
+	error = 0;
+	return error;
+}
+
 int
 payload_download(
 	FILE *output,
@@ -403,6 +428,12 @@ payload_download(
 	(void)unlink(PAYLOAD_INDEX);
 	(void)unlink(PAYLOAD_INDEX_NEW);
 	payload_forget_licenses();
+
+	error = payload_directory();
+	if (error != 0) {
+		payload_fail(output, "download", error, "the download directory cannot be prepared");
+		return error;
+	}
 
 	/* The settings. */
 	fprintf(output, "STEP 1 3 release\n");

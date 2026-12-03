@@ -249,6 +249,7 @@ static int
 su_ensure_dirs(int root_fd)
 {
 	static const char *const dirs[] = {
+		"run",
 		"var",
 		"var/db",
 		"var/db/sysinst",
@@ -263,6 +264,8 @@ su_ensure_dirs(int root_fd)
 		if (mkdirat(root_fd, dirs[i], 0755) != 0 && errno != EEXIST)
 			return errno;
 	}
+	if (mkdirat(root_fd, "run/installer-helper", 0700) != 0 && errno != EEXIST)
+		return errno;
 	return 0;
 }
 

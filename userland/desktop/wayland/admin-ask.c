@@ -191,6 +191,7 @@ struct admin_view {
 	uint64_t first_ms;
 	int focus;
 	int pressed;
+	int hover;
 	unsigned armed_drawn;
 	char who[KWL_TITLE_MAX];
 	unsigned wrapped;
@@ -777,12 +778,20 @@ int
 kwl_admin_ask_motion(
 	struct kwl_server *server)
 {
+	int hit;
+	int hover;
+
 	/* Only while it shows and the screen is not locked. */
 	if (!admin_state.view.open || server->locked)
 		return 0;
 
-	/* Succeeded: the next frame lights what is under the pointer. */
-	server->dirty = 1;
+	/* Only redraw when the dialog is armed and the hovered button changes. */
+	if (admin_armed()) {
+		hit = admin_hit(server, server->pointer_x, server->pointer_y);
+		hover = hit >= 0 ? hit : ADMIN_NONE;
+		if (hover != admin_state.view.hover)
+			server->dirty = 1;
+	}
 	return 1;
 }
 
@@ -921,6 +930,7 @@ kwl_admin_ask_draw(
 	if (!armed)
 		opacity = progress * 0.45f;
 	hover = admin_hit(server, server->pointer_x, server->pointer_y);
+	admin_state.view.hover = armed ? (hover >= 0 ? hover : ADMIN_NONE) : ADMIN_NONE;
 	for (choice = ADMIN_ALLOW; choice <= ADMIN_CANCEL; choice++) {
 		lit = 0;
 		if (armed &&
@@ -1679,6 +1689,7 @@ admin_open(
 	view->opened_ms = kwl_milliseconds();
 	view->focus = ADMIN_CANCEL;
 	view->pressed = ADMIN_NONE;
+	view->hover = ADMIN_NONE;
 	admin_who(&admin_state.current, view->who, sizeof(view->who));
 
 	/* No client has the keyboard or the pointer while it shows (seat.c), and the cursor is the compositor's arrow. */

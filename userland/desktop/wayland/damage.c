@@ -134,15 +134,20 @@ kwl_damage_pointer(
 	 * was drawn with changes only the cursor.
 	 */
 	if (server->glass) {
-		calm = kwl_glass_pointer_calm(server, old_x, old_y);
-		if (calm)
-			calm = kwl_glass_pointer_calm(server, server->pointer_x, server->pointer_y);
-		if (!calm)
-			calm = kwl_hover_damage(server);
+		if (kwl_admin_ask_showing()) {
+			/* seat.c intercepts all pointer motion for admin-ask; underlying glass hover does not change. */
+			calm = 1;
+		} else {
+			calm = kwl_glass_pointer_calm(server, old_x, old_y);
+			if (calm)
+				calm = kwl_glass_pointer_calm(server, server->pointer_x, server->pointer_y);
+			if (!calm)
+				calm = kwl_hover_damage(server);
 
-		/* A window being moved has marked its old and new places itself (shell.c). */
-		if (!calm)
-			calm = kwl_glass_drag_measured(server);
+			/* A window being moved has marked its old and new places itself (shell.c). */
+			if (!calm)
+				calm = kwl_glass_drag_measured(server);
+		}
 		if (!calm) {
 			server->pointer_moved = 1U;
 			server->dirty = 1;
