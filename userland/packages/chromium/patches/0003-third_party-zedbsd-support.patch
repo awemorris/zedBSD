@@ -36175,3 +36175,17 @@
      return nullptr;
  }
  
+--- a/third_party/skia/src/gpu/ganesh/vk/GrVkCommandBuffer.h
++++ b/third_party/skia/src/gpu/ganesh/vk/GrVkCommandBuffer.h
+@@ -339,7 +339,10 @@ public:
+     void addFinishedProc(sk_sp<skgpu::RefCntedCallback> finishedProc);
+ 
+     void callFinishedProcs() {
+-        fFinishedProcs.clear();
++        // Swap out fFinishedProcs before invoking callbacks: a finished proc may
++        // re-entrantly flush, add finished procs, or release this command buffer.
++        skia_private::TArray<sk_sp<skgpu::RefCntedCallback>> procs;
++        fFinishedProcs.swap(procs);
+     }
+ 
+     void recycleSecondaryCommandBuffers(GrVkCommandPool* cmdPool);
