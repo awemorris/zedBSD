@@ -675,13 +675,16 @@ main(int argc, char **argv)
 		return 2;
 	}
 
-	if (su_become_root() != 0)
-		return 1;
+	lock_fd = -1;
+	if (strcmp(argv[1], "list-upgrade") != 0) {
+		if (su_become_root() != 0)
+			return 1;
 
-	lock_fd = su_take_lock();
-	if (lock_fd < 0) {
-		fprintf(stderr, "sysinst: another instance is running\n");
-		return 4;
+		lock_fd = su_take_lock();
+		if (lock_fd < 0) {
+			fprintf(stderr, "sysinst: another instance is running\n");
+			return 4;
+		}
 	}
 
 	for (i = 2; i < argc; i++) {
@@ -709,6 +712,7 @@ main(int argc, char **argv)
 		rc = 2;
 	}
 
-	close(lock_fd);
+	if (lock_fd >= 0)
+		close(lock_fd);
 	return rc;
 }
