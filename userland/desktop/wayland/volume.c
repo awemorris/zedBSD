@@ -771,6 +771,7 @@ kwl_volume_draw_popup(
 			int active = (row->kind == VOLUME_ROW_OUTPUT)
 			    ? (row->id == volume_view.state.output_id)
 			    : (row->id == volume_view.state.input_id);
+			kwl_hover_probe(server, volume_view.popup_x, row->top, VOLUME_POPUP_WIDTH, row->height);
 			if (hovered) {
 				static const float hover_bg[4] = { 0.12f, 0.16f, 0.24f, 0.08f };
 				glass_draw_solid(server, command, (float)(left - 6), (float)row->top + 1.0f, (float)(width + 12), (float)row->height - 2.0f, 8.0f, hover_bg);
@@ -784,6 +785,7 @@ kwl_volume_draw_popup(
 			}
 			glass_draw_text(server, command, SIZE_BAR, left + 22, row->top + 20, row->label, width - 22, dark);
 		} else if (row->kind == VOLUME_ROW_SETTINGS) {
+			kwl_hover_probe(server, volume_view.popup_x, row->top, VOLUME_POPUP_WIDTH, row->height);
 			if (hovered) {
 				static const float hover_bg[4] = { 0.12f, 0.16f, 0.24f, 0.08f };
 				glass_draw_solid(server, command, (float)(left - 6), (float)row->top + 1.0f, (float)(width + 12), (float)row->height - 2.0f, 8.0f, hover_bg);

@@ -720,14 +720,13 @@ int
 kwl_network_motion(
 	struct kwl_server *server)
 {
+	(void)server;
+
 	/* A closed menu does not follow the pointer. */
 	if (!network_view.open)
 		return 0;
 
-	/* The lit row may have changed. */
-	server->dirty = 1;
-
-	/* Succeeded: the motion was the menu's. */
+	/* Succeeded: the motion was the menu's; hover probes drive any redraw. */
 	return 1;
 }
 
@@ -1667,8 +1666,16 @@ network_draw_row_in(
 	/* The lit row is a band of the accent with its ink, as they are (not the network it is on: only its button acts). */
 	memcpy(ink, dark, sizeof(ink));
 	current = network_is_current(row);
-	if (current && network_view.connecting[0] == '\0')
+	if (current && network_view.connecting[0] == '\0') {
 		over = 0;
+		kwl_hover_probe(server,
+		    network_view.menu_x + NETWORK_MENU_WIDTH - 10 - NETWORK_DISCONNECT_WIDTH,
+		    top + NETWORK_DISCONNECT_INSET,
+		    NETWORK_DISCONNECT_WIDTH,
+		    row->height - 2 * NETWORK_DISCONNECT_INSET);
+	} else if (row->kind == NETWORK_ROW_SWITCH || row->kind == NETWORK_ROW_AP || row->kind == NETWORK_ROW_CURRENT) {
+		kwl_hover_probe(server, network_view.menu_x, top, NETWORK_MENU_WIDTH, row->height);
+	}
 	if (over) {
 		kwl_accent_colour(server, server->dark, KWL_ACCENT_FILL, 1.0f, blue);
 		kwl_accent_colour(server, server->dark, KWL_ACCENT_INK, 1.0f, ink);

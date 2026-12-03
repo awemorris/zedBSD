@@ -2255,13 +2255,13 @@ glass_still(
 	if (open)
 		return 0;
 	open = (unsigned)kwl_network_is_open();
-	if (open)
+	if (open && !hover)
 		return 0;
 	open = (unsigned)kwl_bluetooth_is_open();
-	if (open)
+	if (open && !hover)
 		return 0;
 	open = (unsigned)kwl_volume_is_open();
-	if (open)
+	if (open && !hover)
 		return 0;
 	open = (unsigned)kwl_status_panel_is_open();
 	if (open && !hover)

@@ -240,8 +240,13 @@ kwl_bluetooth_draw_menu(
 
 	/* Each row, the one under the pointer lit when it acts. */
 	over = bar_row_at(server->pointer_x, server->pointer_y);
-	for (index = 0; index < bar_view.row_count; index++)
-		bar_draw_row(server, command, &bar_view.rows[index], bar_view.menu_y + bar_view.rows[index].y, over == &bar_view.rows[index]);
+	for (index = 0; index < bar_view.row_count; index++) {
+		const struct bar_row *row = &bar_view.rows[index];
+		int32_t row_top = bar_view.menu_y + row->y;
+		if (bar_acts(row))
+			kwl_hover_probe(server, bar_view.menu_x, row_top, BAR_MENU_WIDTH, row->height);
+		bar_draw_row(server, command, row, row_top, over == row);
+	}
 }
 
 /*
@@ -394,10 +399,11 @@ int
 kwl_bluetooth_motion(
 	struct kwl_server *server)
 {
+	(void)server;
+
 	/* A closed menu does not follow the pointer. */
 	if (!bar_view.open)
 		return 0;
-	server->dirty = 1;
 	return 1;
 }
 
