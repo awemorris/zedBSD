@@ -85,19 +85,33 @@ terminfo_load(
 	}
 
 	/* Handles the directory availability. */
-	if (directory == NULL || *directory == '\0')
-		directory = "/lib/terminfo";
+	if (directory != NULL && *directory != '\0') {
+		length = snprintf(path, sizeof(path), "%s/%s.zti", directory, name);
+		if (length < 0 || (size_t)length >= sizeof(path)) {
+			errno = ENAMETOOLONG;
+			return -1;
+		}
+		stream = fopen(path, "r");
+	} else {
+		static const char *const defaults[] = {
+			"/share/terminfo",
+			"/lib/terminfo",
+			"/usr/share/terminfo",
+		};
+		size_t d;
 
-	length = snprintf(path, sizeof(path), "%s/%s.zti", directory, name);
-
-	/* Checks the current data length. */
-	if (length < 0 || (size_t)length >= sizeof(path)) {
-		errno = ENAMETOOLONG;
-
-		/* Reports operation failure. */
-		return -1;
+		stream = NULL;
+		for (d = 0U; d < sizeof(defaults) / sizeof(defaults[0]); d++) {
+			length = snprintf(path, sizeof(path), "%s/%s.zti", defaults[d], name);
+			if (length < 0 || (size_t)length >= sizeof(path)) {
+				errno = ENAMETOOLONG;
+				return -1;
+			}
+			stream = fopen(path, "r");
+			if (stream != NULL)
+				break;
+		}
 	}
-	stream = fopen(path, "r");
 
 	/* Handles the stream availability. */
 	if (stream == NULL)

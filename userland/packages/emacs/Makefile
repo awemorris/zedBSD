@@ -103,6 +103,13 @@ $(EMACS_STAGED): $(EMACS_CONFIGURED)
 	$(EMACS_SUBMAKE) -C '$(EXT_emacs_BUILDDIR)' install-arch-indep \
 		DESTDIR='$(EXT_emacs_STAGEDIR)' \
 		$(EMACS_MAKE_FLAGS) EMACS='$(EMACS_HOST_BIN)'
+	$(EMACS_SUBMAKE) -C '$(EXT_emacs_BUILDDIR)/lib-src' install \
+		DESTDIR='$(EXT_emacs_STAGEDIR)' \
+		$(EMACS_MAKE_FLAGS)
+	for bin in '$(EXT_emacs_STAGEDIR)'/usr/libexec/emacs/30.2/*/hexl \
+	           '$(EXT_emacs_STAGEDIR)'/usr/libexec/emacs/30.2/*/movemail; do \
+		test ! -f "$$bin" || '$(EXTERNAL_LLVM_BIN)/llvm-strip' --strip-unneeded "$$bin"; \
+	done
 	mkdir -p '$(EXT_emacs_STAGEDIR)/usr/bin'
 	cp -f '$(EXT_emacs_BUILDDIR)/src/emacs' '$(EXT_emacs_STAGEDIR)/usr/bin/emacs-30.2'
 	ln -sf emacs-30.2 '$(EXT_emacs_STAGEDIR)/usr/bin/emacs'
@@ -132,4 +139,5 @@ PACKAGE_FILES += $(if $(filter emacs,$(USER_PROGRAMS)),\
 	--file $(PACKAGE_BINDIR)/emacs=$(EXT_emacs_STAGEDIR)/usr/bin/emacs-30.2 \
 	--mode $(PACKAGE_BINDIR)/emacs=0755 \
 	--subtree /usr/share/emacs=$(EXT_emacs_STAGEDIR)/usr/share/emacs \
+	--subtree /usr/libexec/emacs=$(EXT_emacs_STAGEDIR)/usr/libexec/emacs \
 	--file /usr/share/licenses/emacs/COPYING=$(EMACS_LICENSE))
