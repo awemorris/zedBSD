@@ -105,7 +105,6 @@ CONFIG_USERLAND_PROGRAMS          += \
 	ed \
 	efiboot \
 	egrep \
-	emacs \
 	env \
 	etc \
 	expand \
@@ -314,4 +313,7 @@ CONFIG_USERLAND_PROGRAMS          += \
 	noto-color-emoji \
 	ca-certificates \
 	mview \
-	zgears
+	zgears \
+	chromium \
+	clang \
+	emacs
