@@ -422,6 +422,30 @@ static const struct i915_xd_pll_desc i915_xd9_plls[] = {
  * Values referenced: Intel Kaby Lake PRM Volume 12, Display Engine (the
  * three pipes, the display buffer's size, the eight watermark levels).
  */
+/*
+ * The VBT DVO port, DDC pin, and AUX channel numbering of display 9
+ * (Skylake / Kaby Lake / Coffee Lake / Comet Lake).
+ */
+static const struct i915_xd_vbt_dvo_row i915_xd9_vbt_dvo[] = {
+	{ 0U, { I915_XD_DVO_HDMI_A, I915_XD_DVO_DP_A, I915_XD_DVO_NONE } },
+	{ 1U, { I915_XD_DVO_HDMI_B, I915_XD_DVO_DP_B, I915_XD_DVO_NONE } },
+	{ 2U, { I915_XD_DVO_HDMI_C, I915_XD_DVO_DP_C, I915_XD_DVO_NONE } },
+	{ 3U, { I915_XD_DVO_HDMI_D, I915_XD_DVO_DP_D, I915_XD_DVO_NONE } },
+	{ 4U, { I915_XD_DVO_HDMI_E, I915_XD_DVO_DP_E, I915_XD_DVO_CRT } },
+};
+
+static const uint8_t i915_xd9_vbt_ddc[] = { 0U, 0U, 0U, 0U, 2U, 1U, 3U };
+
+static const uint8_t i915_xd9_vbt_aux[] = {
+	I915_XD_VBT_AUX_A, I915_XD_VBT_AUX_B, I915_XD_VBT_AUX_C, I915_XD_VBT_AUX_D, I915_XD_VBT_AUX_E
+};
+
+static const struct i915_xd_vbt_maps i915_xd9_vbt_maps = {
+	i915_xd9_vbt_dvo, sizeof(i915_xd9_vbt_dvo) / sizeof(i915_xd9_vbt_dvo[0]),
+	i915_xd9_vbt_ddc, sizeof(i915_xd9_vbt_ddc) / sizeof(i915_xd9_vbt_ddc[0]),
+	i915_xd9_vbt_aux, sizeof(i915_xd9_vbt_aux) / sizeof(i915_xd9_vbt_aux[0])
+};
+
 #define I915_XD9_ROW(name, kind, pch, ids, power_class, buffers) {				\
 		name,							\
 		kind,							\
@@ -467,7 +491,7 @@ static const struct i915_xd_pll_desc i915_xd9_plls[] = {
 		0U,							\
 		NULL,							\
 		0U,							\
-		NULL,							\
+		&i915_xd9_vbt_maps,					\
 		I915_XD_FIA_SINGLE,					\
 		NULL,							\
 		NULL,							\

@@ -1048,6 +1048,8 @@ i915_xd_vbt_dvo_ddi(
 
 	/* Looks for the code among each DDI's codes. */
 	maps = platform->vbt_maps;
+	if (maps == NULL)
+		return I915_XD_VBT_NONE;
 	for (row = 0U; row < maps->ndvo; row++) {
 		for (slot = 0U; slot < sizeof(maps->dvo[row].codes); slot++) {
 			if (maps->dvo[row].codes[slot] == code)
@@ -1077,6 +1079,8 @@ i915_xd_vbt_ddc_pin(
 
 	/* Looks for the GMBUS pin the code stands for. */
 	maps = platform->vbt_maps;
+	if (maps == NULL)
+		return 0U;
 	for (pin = 0U; pin < maps->nddc; pin++) {
 		if (maps->ddc[pin] == code)
 			return (uint8_t)pin;
@@ -1104,6 +1108,8 @@ i915_xd_vbt_aux_ch(
 
 	/* Looks for the channel the code stands for. */
 	maps = platform->vbt_maps;
+	if (maps == NULL)
+		return I915_XD_VBT_NONE;
 	for (channel = 0U; channel < maps->naux; channel++) {
 		if (maps->aux[channel] == code)
 			return (uint8_t)channel;
