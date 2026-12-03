@@ -123,6 +123,7 @@
  * again is not given the engine forever.
  */
 #define I915_WORKER_VIDEO_HANG_LIMIT	3U
+#define I915_WORKER_RENDER_HANG_LIMIT	8U
 
 /*
  * Why a pass of the worker loop returned: a stop was asked for, a
@@ -247,6 +248,21 @@ struct i915_worker {
 	int video_index;
 
 	/*
+	 * Nonzero once the render engine is stopped for good: its engine reset
+	 * failed, or it hung more than I915_WORKER_RENDER_HANG_LIMIT times.  It
+	 * is written under the IRQ lock.
+	 */
+	int render_dead;
+
+	/*
+	 * How many times a request on the render engine hung or failed, and up
+	 * to which of those hangs an engine reset has ended the engine's access
+	 * to the retained records.
+	 */
+	unsigned render_hangs;
+	unsigned render_recovered;
+
+	/*
 	 * Nonzero once the video engine is stopped for good: its engine reset
 	 * failed, or it hung more than I915_WORKER_VIDEO_HANG_LIMIT times.  No
 	 * video context is attached and no video request runs from then on,
@@ -321,8 +337,10 @@ static int i915_worker_emit(struct i915_gt_request *rq, uint64_t batch_va, int h
 static int i915_worker_wait(struct i915_worker *worker, int gt_index, struct i915_gt_request *rq, uint64_t batch_va, uint32_t label);
 static struct i915_worker_context *i915_worker_find(struct i915_worker *worker, const struct i915_context *context);
 static int i915_worker_context_fill(struct i915_device *device, struct i915_worker_context *record, int gt_index, uint32_t sw_id, struct i915_context *context);
+static void i915_worker_render_hung(struct i915_worker *worker, struct i915_worker_context *record, int error);
 static void i915_worker_video_hung(struct i915_worker *worker, struct i915_worker_context *record, int error);
-static int i915_worker_video_reset(struct i915_worker *worker);
+static int i915_worker_engine_reset(struct i915_worker *worker, int gt_index);
+static void i915_worker_render_reclaim(struct i915_device *device);
 static void i915_worker_context_release(struct i915_device *device, struct i915_worker_context *record);
 
 /*
@@ -703,6 +721,13 @@ drv_i915_worker_context_create(
 	if (worker == NULL || worker->serving == 0)
 		return ENODEV;
 
+	/* A render engine stopped for good takes no new context. */
+	if (worker->render_dead != 0)
+		return EIO;
+
+	/* Frees any retained render records whose hang an engine reset has recovered. */
+	i915_worker_render_reclaim(device);
+
 	/* Finds a free context record; a retained one is not free. */
 	record = NULL;
 	for (index = 0U; index < I915_WORKER_CONTEXTS; index++) {
@@ -855,12 +880,70 @@ drv_i915_worker_context_destroy(
 	if (record != NULL && worker->serving != 0)
 		i915_worker_context_release(device, record);
 
-	/* A video context's end also frees the records whose hang an engine reset has recovered. */
-	if (worker != NULL && context->engine != NULL && context->engine->index == I915_ENGINE_VCS0)
-		drv_i915_worker_video_reclaim(device);
+	/* A context's end also frees any retained records whose hang an engine reset has recovered. */
+	if (worker != NULL && context->engine != NULL) {
+		if (context->engine->index == I915_ENGINE_RCS0)
+			i915_worker_render_reclaim(device);
+		else if (context->engine->index == I915_ENGINE_VCS0)
+			drv_i915_worker_video_reclaim(device);
+	}
 
 	/* The session context has no hardware context any more. */
 	context->created = 0U;
+}
+
+/*
+ * Frees the retained records of one engine table whose hang an engine reset
+ * has recovered.
+ */
+static void
+i915_worker_reclaim_table(
+	struct i915_device *device,
+	struct i915_worker_context *table,
+	unsigned count,
+	unsigned recovered,
+	const char *engine_name)
+{
+	struct i915_worker_context *record;
+	unsigned index;
+
+	for (index = 0U; index < count; index++) {
+		record = &table[index];
+
+		/* A record no hang retained, or one retained after the last reset, stays as it is. */
+		if (record->retained == 0U || record->retained > recovered)
+			continue;
+
+		/* Says which record goes, then frees it. */
+		kern_logf("i915: %s: context sw_id=%u retained by hang %u freed after the engine reset\n",
+		    engine_name,
+		    record->ce.sw_id,
+		    record->retained);
+		i915_worker_context_release(device, record);
+	}
+}
+
+/*
+ * Frees the render records a hang retained once an engine reset has ended the
+ * engine's access to them.
+ */
+static void
+i915_worker_render_reclaim(
+	struct i915_device *device)
+{
+	struct i915_worker *worker;
+	unsigned recovered;
+	unsigned long irq;
+
+	worker = device->worker;
+	if (worker == NULL)
+		return;
+
+	irq = spin_lock_irqsave(&device->irq_lock);
+	recovered = worker->render_recovered;
+	spin_unlock_irqrestore(&device->irq_lock, irq);
+
+	i915_worker_reclaim_table(device, worker->contexts, I915_WORKER_CONTEXTS, recovered, "render");
 }
 
 /*
@@ -876,10 +959,8 @@ drv_i915_worker_video_reclaim(
 	struct i915_device *device)
 {
 	struct i915_worker *worker;
-	struct i915_worker_context *record;
 	unsigned recovered;
 	unsigned long irq;
-	unsigned index;
 
 	/* A device without a worker retains nothing. */
 	worker = device->worker;
@@ -893,20 +974,8 @@ drv_i915_worker_video_reclaim(
 
 	spin_unlock_irqrestore(&device->irq_lock, irq);
 
-	/* Frees each retained record whose hang was recovered. */
-	for (index = 0U; index < I915_WORKER_VIDEO_CONTEXTS; index++) {
-		record = &worker->video_contexts[index];
-
-		/* A record no hang retained, or one retained after the last reset, stays as it is. */
-		if (record->retained == 0U || record->retained > recovered)
-			continue;
-
-		/* Says which record goes, then frees it. */
-		kern_logf("i915: video: context sw_id=%u retained by hang %u freed after the engine reset\n",
-		    record->ce.sw_id,
-		    record->retained);
-		i915_worker_context_release(device, record);
-	}
+	i915_worker_reclaim_table(device, worker->video_contexts, I915_WORKER_VIDEO_CONTEXTS, recovered, "video");
+	i915_worker_render_reclaim(device);
 }
 
 /*
@@ -1133,7 +1202,7 @@ drv_i915_worker_engine_reset(
 		return ENODEV;
 
 	/* Resets and resumes VCS0. */
-	error = i915_worker_video_reset(worker);
+	error = i915_worker_engine_reset(worker, worker->video_index);
 	if (error != 0)
 		return error;
 
@@ -1719,11 +1788,16 @@ i915_worker_run(
 	}
 
 	/*
-	 * The video engine runs nothing once it is stopped for good, nor on a
-	 * GT without it.  The stop is ECANCELED, not EIO: nothing ran, so the
+	 * An engine runs nothing once it is stopped for good, nor on a GT
+	 * without it.  The stop is ECANCELED, not EIO: nothing ran, so the
 	 * caller must not take it for a hang of its own request.
 	 */
-	if (context->engine->index == I915_ENGINE_VCS0) {
+	if (context->engine->index == I915_ENGINE_RCS0) {
+		if (gt_index < 0)
+			return ENODEV;
+		if (worker->render_dead != 0)
+			return ECANCELED;
+	} else if (context->engine->index == I915_ENGINE_VCS0) {
 		if (gt_index < 0)
 			return ENODEV;
 		if (worker->video_dead != 0)
@@ -1814,9 +1888,13 @@ i915_worker_run(
 	/* The engine is done with it, whichever way it ended. */
 	drv_i915_rps_busy_end(&device->gt.init.rps);
 
-	/* A video request that hung or failed retains its context and has the video engine reset. */
-	if (error != 0 && context->engine->index == I915_ENGINE_VCS0)
-		i915_worker_video_hung(worker, record, error);
+	/* A request that hung or failed retains its context and has its engine reset. */
+	if (error != 0) {
+		if (context->engine->index == I915_ENGINE_RCS0)
+			i915_worker_render_hung(worker, record, error);
+		else if (context->engine->index == I915_ENGINE_VCS0)
+			i915_worker_video_hung(worker, record, error);
+	}
 
 	/* A request that did not end reports why. */
 	if (error != 0)
@@ -1961,9 +2039,9 @@ i915_worker_wait(
 			return EIO;
 	}
 
-	/* XXX: unimplemented path -- a hang.  No reset, no recovery: the request fails and the log says so. */
-	kern_logf("i915: resident shim: XXX request seqno=%u batch_va=0x%llx did not complete in %u ms "
-	    "(no recovery path; hwsp=%u last_csb=%08x:%08x)\n",
+	/* Reports the hang before i915_worker_run() dumps and resets the engine. */
+	kern_logf("i915: resident shim: request seqno=%u batch_va=0x%llx did not complete in %u ms "
+	    "(hwsp=%u last_csb=%08x:%08x)\n",
 	    label,
 	    (unsigned long long)batch_va,
 	    (unsigned)timeout_ms,
@@ -2153,11 +2231,47 @@ i915_worker_context_fill(
  * the retained records stay until then.  The live count keeps the worker
  * while a record is retained.
  */
+/* Resets and resumes one GT engine with nothing running on it. */
+static int
+i915_worker_engine_reset(
+	struct i915_worker *worker,
+	int gt_index)
+{
+	struct i915_device *device;
+	int error;
+
+	/* Resets the engine alone, drops what it held and resumes it. */
+	device = worker->device;
+	error = drv_i915_engine_reset(
+		&device->gt.engines,
+		&device->gt.init,
+		&device->gt.info,
+		(unsigned)gt_index,
+		&device->gt.mmio,
+		&device->gt.uncore_lock);
+	if (error != 0)
+		return error;
+
+	return 0;
+}
+
+/*
+ * Handles a failed or timed-out request on one engine: retains the hung
+ * context record, dumps the engine registers before reset, resets the engine,
+ * and marks the engine dead if the hang limit is reached or the reset fails.
+ */
 static void
-i915_worker_video_hung(
+i915_worker_engine_hung(
 	struct i915_worker *worker,
 	struct i915_worker_context *record,
-	int error)
+	int error,
+	int gt_index,
+	unsigned hang_limit,
+	const char *engine_name,
+	const char *dump_label,
+	unsigned *hangs,
+	unsigned *recovered,
+	int *dead)
 {
 	struct i915_device *device;
 	unsigned long irq;
@@ -2180,87 +2294,106 @@ i915_worker_video_hung(
 	 */
 	irq = spin_lock_irqsave(&device->irq_lock);
 
-	worker->video_hangs++;
-	hang = worker->video_hangs;
+	(*hangs)++;
+	hang = *hangs;
 	record->retained = hang;
 	record->owner = NULL;
 
 	spin_unlock_irqrestore(&device->irq_lock, irq);
 
 	/* The log the tests and the reader of a hang look for. */
-	kern_logf("i915: video: request failed (error %d); hang %u, context sw_id=%u retained\n",
+	kern_logf("i915: %s: request failed (error %d); hang %u, context sw_id=%u retained\n",
+	    engine_name,
 	    error,
 	    hang,
 	    sw_id);
 
 	/* The engine's registers as the hang left them, before the reset clears them. */
-	drv_i915_engine_dump(&device->gt.engines.ge[worker->video_index],
-	    &device->gt.engines.el[worker->video_index],
+	drv_i915_engine_dump(&device->gt.engines.ge[gt_index],
+	    &device->gt.engines.el[gt_index],
 	    &device->gt.mmio,
-	    "video hang");
+	    dump_label);
 
-	/* A stream that hangs the engine again and again stops video for good. */
-	if (hang > I915_WORKER_VIDEO_HANG_LIMIT) {
+	/* A stream that hangs the engine again and again stops the engine for good. */
+	if (hang > hang_limit) {
 		irq = spin_lock_irqsave(&device->irq_lock);
 
-		worker->video_dead = 1;
+		*dead = 1;
 
 		spin_unlock_irqrestore(&device->irq_lock, irq);
 
-		/* Tells the reader of the log why video stopped. */
-		kern_logf("i915: video: %u hangs; video engine stopped until a checked reset\n", hang);
+		kern_logf("i915: %s: %u hangs; %s engine stopped until a checked reset\n",
+		    engine_name,
+		    hang,
+		    engine_name);
 		return;
 	}
 
 	/* Resets and resumes the engine. */
-	reset_error = i915_worker_video_reset(worker);
+	reset_error = i915_worker_engine_reset(worker, gt_index);
 
-	/* A reset that failed leaves the engine stopped, and video with it. */
+	/* A reset that failed leaves the engine stopped. */
 	if (reset_error != 0) {
 		irq = spin_lock_irqsave(&device->irq_lock);
 
-		worker->video_dead = 1;
+		*dead = 1;
 
 		spin_unlock_irqrestore(&device->irq_lock, irq);
 
-		/* Tells the reader of the log why video stopped. */
-		kern_logf("i915: video: engine reset failed (rc=%d); video engine stopped until a checked reset\n", reset_error);
+		kern_logf("i915: %s: engine reset failed (rc=%d); %s engine stopped until a checked reset\n",
+		    engine_name,
+		    reset_error,
+		    engine_name);
 		return;
 	}
 
 	/* The reset ended the engine's access to the records of this hang and of every earlier one. */
 	irq = spin_lock_irqsave(&device->irq_lock);
 
-	worker->video_recovered = hang;
+	*recovered = hang;
 
 	spin_unlock_irqrestore(&device->irq_lock, irq);
 
-	/* Tells the reader of the log that video goes on. */
-	kern_logf("i915: video: engine reset after hang %u; video takes work again\n", hang);
+	kern_logf("i915: %s: engine reset after hang %u; %s takes work again\n",
+	    engine_name,
+	    hang,
+	    engine_name);
 }
 
-/* Resets and resumes the video decode engine VCS0 with nothing running on it. */
-static int
-i915_worker_video_reset(
-	struct i915_worker *worker)
+static void
+i915_worker_render_hung(
+	struct i915_worker *worker,
+	struct i915_worker_context *record,
+	int error)
 {
-	struct i915_device *device;
-	int error;
+	i915_worker_engine_hung(worker,
+	    record,
+	    error,
+	    worker->render_index,
+	    I915_WORKER_RENDER_HANG_LIMIT,
+	    "render",
+	    "render hang",
+	    &worker->render_hangs,
+	    &worker->render_recovered,
+	    &worker->render_dead);
+}
 
-	/* Resets the engine alone, drops what it held and resumes it. */
-	device = worker->device;
-	error = drv_i915_engine_reset(
-		&device->gt.engines,
-		&device->gt.init,
-		&device->gt.info,
-		(unsigned)worker->video_index,
-		&device->gt.mmio,
-		&device->gt.uncore_lock);
-	if (error != 0)
-		return error;
-
-	/* Succeeded: VCS0 takes work again. */
-	return 0;
+static void
+i915_worker_video_hung(
+	struct i915_worker *worker,
+	struct i915_worker_context *record,
+	int error)
+{
+	i915_worker_engine_hung(worker,
+	    record,
+	    error,
+	    worker->video_index,
+	    I915_WORKER_VIDEO_HANG_LIMIT,
+	    "video",
+	    "video hang",
+	    &worker->video_hangs,
+	    &worker->video_recovered,
+	    &worker->video_dead);
 }
 
 /*
