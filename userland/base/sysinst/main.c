@@ -271,6 +271,110 @@ su_ensure_dirs(int root_fd)
 }
 
 static int
+su_write_all(int fd, const uint8_t *buf, size_t len)
+{
+	size_t off = 0U;
+
+	while (off < len) {
+		ssize_t w = write(fd, buf + off, len - off);
+		if (w < 0) {
+			if (errno == EINTR)
+				continue;
+			return errno;
+		}
+		if (w == 0)
+			return EIO;
+		off += (size_t)w;
+	}
+	return 0;
+}
+
+static int
+su_apply_boot_kernel(int root_fd, struct payload *payload, const struct installer_index *index)
+{
+	const struct payload_member *km;
+	uint8_t buf[8192];
+	uint64_t remaining;
+	unsigned b;
+	int kfd;
+	int out_fd;
+	int err = 0;
+
+	if (payload_find(payload, "boot/vmunix", &km) != 0)
+		return 0;
+
+	for (b = 0U; b < index->boot_count; b++) {
+		if (strcmp(index->boot[b].name, "boot/vmunix") == 0 ||
+		    strcmp(index->boot[b].place, "/boot/vmunix") == 0) {
+			if (km->bytes != index->boot[b].bytes) {
+				err = EFBIG;
+				fprintf(stderr, "sysinst: kernel size mismatch\n");
+				syslog(LOG_ERR, "sysinst: kernel size mismatch");
+				return err;
+			}
+			break;
+		}
+	}
+
+	err = payload_open(payload, "boot/vmunix", km->bytes, &kfd);
+	if (err != 0) {
+		fprintf(stderr, "sysinst: kernel open failed: %s\n", strerror(err));
+		syslog(LOG_ERR, "sysinst: kernel open failed: %s", strerror(err));
+		return err;
+	}
+
+	out_fd = openat(root_fd, "var/db/sysinst/work/stage/vmunix",
+	    O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0644);
+	if (out_fd < 0) {
+		err = errno;
+		close(kfd);
+		fprintf(stderr, "sysinst: kernel stage open failed: %s\n", strerror(err));
+		syslog(LOG_ERR, "sysinst: kernel stage open failed: %s", strerror(err));
+		return err;
+	}
+
+	remaining = km->bytes;
+	while (remaining > 0U) {
+		size_t chunk = (remaining < sizeof(buf)) ? (size_t)remaining : sizeof(buf);
+		ssize_t r = read(kfd, buf, chunk);
+		if (r < 0) {
+			if (errno == EINTR)
+				continue;
+			err = errno;
+			break;
+		}
+		if (r == 0) {
+			err = EIO;
+			break;
+		}
+		err = su_write_all(out_fd, buf, (size_t)r);
+		if (err != 0)
+			break;
+		remaining -= (uint64_t)r;
+	}
+	close(kfd);
+
+	if (err == 0 && fsync(out_fd) != 0)
+		err = errno;
+	close(out_fd);
+
+	if (err != 0) {
+		(void)unlinkat(root_fd, "var/db/sysinst/work/stage/vmunix", 0);
+		fprintf(stderr, "sysinst: kernel extract failed: %s\n", strerror(err));
+		syslog(LOG_ERR, "sysinst: kernel extract failed: %s", strerror(err));
+		return err;
+	}
+
+	err = su_kernel_apply(root_fd, "var/db/sysinst/work/stage/vmunix");
+	if (err != 0) {
+		fprintf(stderr, "sysinst: kernel apply failed: %s\n", strerror(err));
+		syslog(LOG_ERR, "sysinst: kernel apply failed: %s", strerror(err));
+		return err;
+	}
+	return 0;
+}
+
+static int
 su_cmd_upgrade(int prereleases, int force, int dry_run, const char *pkg_name)
 {
 	int root_fd;
@@ -409,25 +513,10 @@ su_cmd_upgrade(int prereleases, int force, int dry_run, const char *pkg_name)
 	}
 
 	/* Extract boot/vmunix from payload if present and apply with .old backup. */
-	{
-		const struct payload_member *km;
-		if (payload_find(&payload, "boot/vmunix", &km) == 0) {
-			int kfd;
-			if (payload_open(&payload, "boot/vmunix", km->bytes, &kfd) == 0) {
-				int out_fd = openat(root_fd, "var/db/sysinst/work/stage/vmunix",
-				    O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0644);
-				if (out_fd >= 0) {
-					uint8_t buf[8192];
-					ssize_t r;
-					while ((r = read(kfd, buf, sizeof(buf))) > 0)
-						(void)write(out_fd, buf, (size_t)r);
-					(void)fsync(out_fd);
-					close(out_fd);
-					(void)su_kernel_apply(root_fd, "var/db/sysinst/work/stage/vmunix");
-				}
-				close(kfd);
-			}
-		}
+	err = su_apply_boot_kernel(root_fd, &payload, &index);
+	if (err != 0) {
+		close(root_fd);
+		return 1;
 	}
 
 	memset(&next_ver, 0, sizeof(next_ver));
