@@ -56,6 +56,7 @@ struct kwl_power_dialog {
 	unsigned enabled;
 	int focus;
 	int pressed;
+	int hover;
 	char source[8];
 };
 

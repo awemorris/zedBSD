@@ -10519,13 +10519,15 @@ glass_motion_take(
 	 * window's own area only the cursor is, damage.c), unless no hover the
 	 * scene was drawn with changes.
 	 */
-	calm = kwl_glass_pointer_calm(server, server->pointer_x, server->pointer_y);
-	if (!calm)
-		calm = kwl_hover_damage(server);
-	if (!calm)
-		calm = drag_measured(server);
-	if (!calm)
-		server->dirty = 1;
+	if (!kwl_power_dialog_showing(server)) {
+		calm = kwl_glass_pointer_calm(server, server->pointer_x, server->pointer_y);
+		if (!calm)
+			calm = kwl_hover_damage(server);
+		if (!calm)
+			calm = drag_measured(server);
+		if (!calm)
+			server->dirty = 1;
+	}
 
 	/* The login screen lights its buttons under the pointer, and takes the motion. */
 	if (server->greeter) {

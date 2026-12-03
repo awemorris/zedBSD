@@ -99,6 +99,7 @@ kwl_power_dialog_open(
 	dialog->start_ms = kwl_milliseconds();
 	dialog->focus = KWL_POWER_CANCEL;
 	dialog->pressed = -1;
+	dialog->hover = -1;
 	(void)snprintf(dialog->source, sizeof(dialog->source), "%s", source);
 	server->dirty = 1;
 	printf("KWL POWER dialog open source=%s poweroff=%u restart=%u\n", dialog->source, poweroff, restart);
@@ -240,12 +241,20 @@ int
 kwl_power_dialog_motion(
 	struct kwl_server *server)
 {
+	struct kwl_power_layout layout;
+	int hit;
+	int hover;
+
 	/* Only while it shows. */
 	if (!server->power_dialog.open)
 		return 0;
 
-	/* Succeeded: drawn again with the button under the pointer lit. */
-	server->dirty = 1;
+	/* Only redraw when the hovered button changes. */
+	kwl_power_layout((int32_t)server->width, (int32_t)server->height, &layout);
+	hit = kwl_power_hit(&layout, server->pointer_x, server->pointer_y);
+	hover = (hit >= 0) ? hit : -1;
+	if (hover != server->power_dialog.hover)
+		server->dirty = 1;
 	return 1;
 }
 
@@ -356,6 +365,7 @@ kwl_power_dialog_draw(
 
 	/* The buttons, the one under the pointer (or pressed, or the keys' choice) lit. */
 	hover = kwl_power_hit(&layout, server->pointer_x, server->pointer_y);
+	dialog->hover = (hover >= 0) ? hover : -1;
 	for (choice = 0; choice < KWL_POWER_CHOICES; choice++) {
 		lit = 0;
 		if (choice == hover || choice == dialog->pressed || choice == dialog->focus)
