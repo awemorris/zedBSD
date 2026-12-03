@@ -2980,12 +2980,404 @@
  #include "base/observer_list.h"
  #include "base/strings/string_util.h"
  #include "base/strings/stringprintf.h"
-@@ -68,7 +69,30 @@
+@@ -30,6 +31,32 @@
+ #include "services/device/hid/hid_service_fuchsia.h"
+ #elif BUILDFLAG(IS_ANDROID)
+ #include "services/device/hid/hid_service_android.h"
++#elif BUILDFLAG(IS_ZEDBSD)
++#include <dirent.h>
++#include <errno.h>
++#include <fcntl.h>
++#include <string.h>
++#include <sys/ioctl.h>
++#include <uapi/hidraw.h>
++#include <unistd.h>
++
++#include <set>
++#include <tuple>
++#include <utility>
++
++#include "base/compiler_specific.h"
++#include "base/containers/span.h"
++#include "base/files/file_descriptor_watcher_posix.h"
++#include "base/files/scoped_file.h"
++#include "base/memory/ref_counted_memory.h"
++#include "base/posix/eintr_wrapper.h"
++#include "base/task/thread_pool.h"
++#include "base/threading/scoped_blocking_call.h"
++#include "base/threading/sequence_bound.h"
++#include "base/time/time.h"
++#include "base/timer/timer.h"
++#include "services/device/hid/hid_device_info.h"
++#endif
+ 
+ namespace device {
+ 
+@@ -67,7 +94,391 @@
  // static
  constexpr base::TaskTraits HidService::kBlockingTaskTraits;
  
 -// static
 +namespace {
++
++#if BUILDFLAG(IS_ZEDBSD)
++
++class HidConnectionZedBsd : public HidConnection {
++ public:
++  HidConnectionZedBsd(
++      scoped_refptr<HidDeviceInfo> device_info,
++      base::ScopedFD fd,
++      scoped_refptr<base::SequencedTaskRunner> blocking_task_runner,
++      bool allow_protected_reports,
++      bool allow_fido_reports)
++      : HidConnection(device_info, allow_protected_reports, allow_fido_reports) {
++    helper_ = base::SequenceBound<BlockingTaskRunnerHelper>(
++        std::move(blocking_task_runner), std::move(fd), device_info,
++        weak_factory_.GetWeakPtr(),
++        base::SequencedTaskRunner::GetCurrentDefault());
++  }
++
++  HidConnectionZedBsd(const HidConnectionZedBsd&) = delete;
++  HidConnectionZedBsd& operator=(const HidConnectionZedBsd&) = delete;
++
++ private:
++  friend class base::RefCountedThreadSafe<HidConnectionZedBsd>;
++
++  class BlockingTaskRunnerHelper {
++   public:
++    BlockingTaskRunnerHelper(
++        base::ScopedFD fd,
++        scoped_refptr<HidDeviceInfo> device_info,
++        base::WeakPtr<HidConnectionZedBsd> connection,
++        scoped_refptr<base::SequencedTaskRunner> task_runner)
++        : fd_(std::move(fd)),
++          connection_(connection),
++          origin_task_runner_(std::move(task_runner)) {
++      report_buffer_size_ = device_info->max_input_report_size() + 1;
++      has_report_id_ = device_info->has_report_id();
++
++      file_watcher_ = base::FileDescriptorWatcher::WatchReadable(
++          fd_.get(),
++          base::BindRepeating(
++              &BlockingTaskRunnerHelper::OnFileCanReadWithoutBlocking,
++              base::Unretained(this)));
++    }
++
++    BlockingTaskRunnerHelper(const BlockingTaskRunnerHelper&) = delete;
++    BlockingTaskRunnerHelper& operator=(const BlockingTaskRunnerHelper&) =
++        delete;
++
++    ~BlockingTaskRunnerHelper() {
++      DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++    }
++
++    bool Write(scoped_refptr<base::RefCountedBytes> buffer) {
++      DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++      base::ScopedBlockingCall scoped_blocking_call(
++          FROM_HERE, base::BlockingType::MAY_BLOCK);
++
++      ssize_t result =
++          HANDLE_EINTR(write(fd_.get(), buffer->data(), buffer->size()));
++      if (result < 0) {
++        HID_PLOG(EVENT) << "Write failed";
++        return false;
++      }
++      if (static_cast<size_t>(result) != buffer->size()) {
++        HID_LOG(EVENT) << "Incomplete HID write: " << result
++                       << " != " << buffer->size();
++      }
++      return true;
++    }
++
++   private:
++    void OnFileCanReadWithoutBlocking() {
++      DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++
++      auto buffer =
++          base::MakeRefCounted<base::RefCountedBytes>(report_buffer_size_);
++      base::span<uint8_t> data = buffer->as_vector();
++      size_t length = report_buffer_size_;
++      if (!has_report_id_) {
++        data[0] = 0;
++        data = data.subspan(1u);
++        length--;
++      }
++
++      ssize_t bytes_read = HANDLE_EINTR(read(fd_.get(), data.data(), length));
++      if (bytes_read < 0) {
++        if (errno != EAGAIN) {
++          HID_PLOG(EVENT) << "Read failed";
++          file_watcher_.reset();
++        }
++        return;
++      }
++      if (!has_report_id_) {
++        bytes_read++;
++      }
++
++      origin_task_runner_->PostTask(
++          FROM_HERE, base::BindOnce(&HidConnectionZedBsd::ProcessInputReport,
++                                    connection_, buffer, bytes_read));
++    }
++
++    SEQUENCE_CHECKER(sequence_checker_);
++    base::ScopedFD fd_;
++    size_t report_buffer_size_;
++    bool has_report_id_;
++    base::WeakPtr<HidConnectionZedBsd> connection_;
++    const scoped_refptr<base::SequencedTaskRunner> origin_task_runner_;
++    std::unique_ptr<base::FileDescriptorWatcher::Controller> file_watcher_;
++  };
++
++  ~HidConnectionZedBsd() override = default;
++
++  void PlatformClose() override { helper_.Reset(); }
++
++  void PlatformWrite(scoped_refptr<base::RefCountedBytes> buffer,
++                     WriteCallback callback) override {
++    helper_.AsyncCall(&BlockingTaskRunnerHelper::Write)
++        .WithArgs(std::move(buffer))
++        .Then(std::move(callback));
++  }
++
++  void PlatformGetFeatureReport(uint8_t report_id,
++                                ReadCallback callback) override {
++    std::move(callback).Run(false, nullptr, 0);
++  }
++
++  void PlatformSendFeatureReport(scoped_refptr<base::RefCountedBytes> buffer,
++                                 WriteCallback callback) override {
++    std::move(callback).Run(false);
++  }
++
++  base::SequenceBound<BlockingTaskRunnerHelper> helper_;
++  base::WeakPtrFactory<HidConnectionZedBsd> weak_factory_{this};
++};
++
++class HidServiceZedBsd : public HidService {
++ public:
++  HidServiceZedBsd()
++      : task_runner_(base::SequencedTaskRunner::GetCurrentDefault()),
++        blocking_task_runner_(
++            base::ThreadPool::CreateSequencedTaskRunner(kBlockingTaskTraits)) {
++    ScheduleScan(true);
++    poll_timer_.Start(FROM_HERE, base::Seconds(1),
++                      base::BindRepeating(&HidServiceZedBsd::ScheduleScan,
++                                          weak_factory_.GetWeakPtr(), false));
++  }
++
++  ~HidServiceZedBsd() override {
++    DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++  }
++
++  void Connect(const std::string& device_guid,
++               bool allow_protected_reports,
++               bool allow_fido_reports,
++               ConnectCallback callback) override {
++    DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++
++    const auto& map_entry = devices().find(device_guid);
++    if (map_entry == devices().end()) {
++      base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
++          FROM_HERE, base::BindOnce(std::move(callback), nullptr));
++      return;
++    }
++
++    auto params = std::make_unique<ConnectParams>(
++        map_entry->second, allow_protected_reports, allow_fido_reports,
++        std::move(callback));
++    scoped_refptr<base::SequencedTaskRunner> blocking_runner =
++        params->blocking_task_runner;
++    blocking_runner->PostTask(
++        FROM_HERE, base::BindOnce(&HidServiceZedBsd::OpenOnBlockingThread,
++                                  std::move(params)));
++  }
++
++  base::WeakPtr<HidService> GetWeakPtr() override {
++    return weak_factory_.GetWeakPtr();
++  }
++
++ private:
++  struct ConnectParams {
++    ConnectParams(scoped_refptr<HidDeviceInfo> device_info,
++                  bool allow_protected_reports,
++                  bool allow_fido_reports,
++                  ConnectCallback callback)
++        : device_info(std::move(device_info)),
++          allow_protected_reports(allow_protected_reports),
++          allow_fido_reports(allow_fido_reports),
++          callback(std::move(callback)),
++          task_runner(base::SequencedTaskRunner::GetCurrentDefault()),
++          blocking_task_runner(base::ThreadPool::CreateSequencedTaskRunner(
++              kBlockingTaskTraits)) {}
++    ~ConnectParams() = default;
++
++    scoped_refptr<HidDeviceInfo> device_info;
++    bool allow_protected_reports;
++    bool allow_fido_reports;
++    ConnectCallback callback;
++    scoped_refptr<base::SequencedTaskRunner> task_runner;
++    scoped_refptr<base::SequencedTaskRunner> blocking_task_runner;
++    base::ScopedFD fd;
++  };
++
++  void ScheduleScan(bool initial) {
++    DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++    if (scan_in_flight_)
++      return;
++    scan_in_flight_ = true;
++    blocking_task_runner_->PostTask(
++        FROM_HERE,
++        base::BindOnce(&HidServiceZedBsd::EnumerateOnBlockingThread,
++                       weak_factory_.GetWeakPtr(), task_runner_, initial));
++  }
++
++  static void EnumerateOnBlockingThread(
++      base::WeakPtr<HidServiceZedBsd> service,
++      scoped_refptr<base::SequencedTaskRunner> task_runner,
++      bool initial) {
++    base::ScopedBlockingCall scoped_blocking_call(
++        FROM_HERE, base::BlockingType::MAY_BLOCK);
++
++    std::vector<scoped_refptr<HidDeviceInfo>> found;
++    DIR* dir = opendir("/dev/input");
++    if (dir != nullptr) {
++      struct dirent* entry;
++      while ((entry = readdir(dir)) != nullptr) {
++        if (UNSAFE_TODO(strncmp(entry->d_name, "hidraw", 6)) != 0)
++          continue;
++
++        std::string node_path = std::string("/dev/input/") + entry->d_name;
++        base::ScopedFD fd(
++            HANDLE_EINTR(open(node_path.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC)));
++        if (!fd.is_valid())
++          continue;
++
++        struct hidraw_info info;
++        UNSAFE_TODO(memset(&info, 0, sizeof(info)));
++        if (ioctl(fd.get(), HIDRAW_GET_INFO, &info) < 0)
++          continue;
++
++        struct hidraw_descriptor desc;
++        UNSAFE_TODO(memset(&desc, 0, sizeof(desc)));
++        if (ioctl(fd.get(), HIDRAW_GET_DESCRIPTOR, &desc) < 0 ||
++            desc.size == 0 || desc.size > HIDRAW_DESCRIPTOR_MAX) {
++          continue;
++        }
++
++        struct hidraw_text name;
++        UNSAFE_TODO(memset(&name, 0, sizeof(name)));
++        std::string product_name;
++        if (ioctl(fd.get(), HIDRAW_GET_NAME, &name) == 0) {
++          name.value[sizeof(name.value) - 1] = '\0';
++          product_name = name.value;
++        }
++
++        struct hidraw_text phys;
++        UNSAFE_TODO(memset(&phys, 0, sizeof(phys)));
++        std::string physical_id = node_path;
++        if (ioctl(fd.get(), HIDRAW_GET_PHYS, &phys) == 0) {
++          phys.value[sizeof(phys.value) - 1] = '\0';
++          if (phys.value[0] != '\0')
++            physical_id = phys.value;
++        }
++
++        mojom::HidBusType bus_type = mojom::HidBusType::kHIDBusTypeUnknown;
++        if (info.bus == HIDRAW_BUS_USB)
++          bus_type = mojom::HidBusType::kHIDBusTypeUSB;
++
++        auto device_info = base::MakeRefCounted<HidDeviceInfo>(
++            node_path, physical_id, info.vendor, info.product, product_name,
++            std::string(), bus_type,
++            base::span<const uint8_t>(desc.value, desc.size), node_path);
++        found.push_back(std::move(device_info));
++      }
++      closedir(dir);
++    }
++
++    task_runner->PostTask(
++        FROM_HERE, base::BindOnce(&HidServiceZedBsd::OnDevicesEnumerated,
++                                  service, std::move(found), initial));
++  }
++
++  void OnDevicesEnumerated(std::vector<scoped_refptr<HidDeviceInfo>> found,
++                           bool initial) {
++    DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++    scan_in_flight_ = false;
++
++    std::set<std::string> current_nodes;
++    for (const auto& info : found) {
++      current_nodes.insert(info->device_node());
++    }
++
++    std::vector<std::string> removed;
++    for (const auto& node : known_nodes_) {
++      if (!current_nodes.contains(node))
++        removed.push_back(node);
++    }
++    for (const auto& node : removed) {
++      known_nodes_.erase(node);
++      RemoveDevice(node);
++    }
++
++    for (auto& info : found) {
++      std::string node = info->device_node();
++      if (!known_nodes_.contains(node)) {
++        known_nodes_.insert(node);
++        AddDevice(std::move(info));
++      }
++    }
++
++    if (initial) {
++      FirstEnumerationComplete();
++    }
++  }
++
++  static void OpenOnBlockingThread(std::unique_ptr<ConnectParams> params) {
++    base::ScopedBlockingCall scoped_blocking_call(
++        FROM_HERE, base::BlockingType::MAY_BLOCK);
++    scoped_refptr<base::SequencedTaskRunner> task_runner = params->task_runner;
++
++    const std::string& path = params->device_info->device_node();
++    base::ScopedFD fd(
++        HANDLE_EINTR(open(path.c_str(), O_RDWR | O_NONBLOCK | O_CLOEXEC)));
++    if (!fd.is_valid() && errno == EACCES) {
++      HID_LOG(EVENT)
++          << "Access denied opening device read-write, trying read-only.";
++      fd.reset(
++          HANDLE_EINTR(open(path.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC)));
++    }
++    if (!fd.is_valid()) {
++      HID_PLOG(EVENT) << "Failed to open '" << path << "'";
++      task_runner->PostTask(
++          FROM_HERE, base::BindOnce(std::move(params->callback), nullptr));
++      return;
++    }
++
++    params->fd = std::move(fd);
++    task_runner->PostTask(FROM_HERE,
++                          base::BindOnce(&HidServiceZedBsd::FinishOpen,
++                                         std::move(params)));
++  }
++
++  static void FinishOpen(std::unique_ptr<ConnectParams> params) {
++    DCHECK(params->fd.is_valid());
++    std::move(params->callback)
++        .Run(base::MakeRefCounted<HidConnectionZedBsd>(
++            std::move(params->device_info), std::move(params->fd),
++            std::move(params->blocking_task_runner),
++            params->allow_protected_reports, params->allow_fido_reports));
++  }
++
++  const scoped_refptr<base::SequencedTaskRunner> task_runner_;
++  const scoped_refptr<base::SequencedTaskRunner> blocking_task_runner_;
++  std::set<std::string> known_nodes_;
++  bool scan_in_flight_ = false;
++  base::RepeatingTimer poll_timer_;
++  base::WeakPtrFactory<HidServiceZedBsd> weak_factory_{this};
++};
++
++#else
 +
 +class HidServiceEmpty : public HidService {
 + public:
@@ -3007,14 +3399,19 @@
 +  base::WeakPtrFactory<HidServiceEmpty> weak_factory_{this};
 +};
 +
++#endif  // BUILDFLAG(IS_ZEDBSD)
++
 +}  // namespace
 +
  std::unique_ptr<HidService> HidService::Create() {
  #if (BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)) && defined(USE_UDEV)
    return std::make_unique<HidServiceLinux>();
-@@ -81,7 +105,7 @@
+@@ -79,8 +490,10 @@
+   return std::make_unique<HidServiceFuchsia>();
  #elif BUILDFLAG(IS_ANDROID)
    return std::make_unique<HidServiceAndroid>();
++#elif BUILDFLAG(IS_ZEDBSD)
++  return std::make_unique<HidServiceZedBsd>();
  #else
 -  return nullptr;
 +  return std::make_unique<HidServiceEmpty>();
