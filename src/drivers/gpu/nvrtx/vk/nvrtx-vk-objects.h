@@ -94,6 +94,9 @@ struct nvrtx_vk_memory {
 	uint64_t va;
 	void *backing;
 	bool attached;
+	uint8_t *page_kind;
+	uint16_t *page_refs;
+	uint64_t page_count;
 };
 
 /*
@@ -203,7 +206,6 @@ struct nvrtx_vk_image {
 	bool depth;
 	bool stencil;
 	uint32_t kind;
-	bool kinded;
 	bool tiled;
 	bool video;
 	uint64_t plane_offset[2];
@@ -740,6 +742,9 @@ int nvrtx_vk_buffer_address(const struct nvrtx_vk_buffer *buffer, uint64_t *va, 
 /* Finds a set's descriptor of a binding and element (NULL outside the set's layout). */
 const struct nvrtx_vk_descriptor_slot *nvrtx_vk_descriptor_find(const struct nvrtx_vk_descriptor_set *set, uint32_t binding, uint32_t element);
 int nvrtx_vk_image_address(const struct nvrtx_vk_image *image, uint64_t *va, uint8_t **cpu);
+int nvrtx_vk_memory_acquire_kind(struct nvrtx_vk_session *session, struct nvrtx_vk_memory *memory, uint64_t offset, uint64_t bytes, uint32_t kind);
+int nvrtx_vk_memory_ensure_kind(struct nvrtx_vk_session *session, struct nvrtx_vk_memory *memory, uint64_t offset, uint64_t bytes, uint32_t kind);
+int nvrtx_vk_memory_release_kind(struct nvrtx_vk_session *session, struct nvrtx_vk_memory *memory, uint64_t offset, uint64_t bytes, uint32_t kind);
 int nvrtx_vk_buffer_cpu(struct nvrtx_vk_session *session, const struct nvrtx_vk_buffer *buffer, uint8_t **cpu);
 int nvrtx_vk_image_cpu(struct nvrtx_vk_session *session, const struct nvrtx_vk_image *image, uint8_t **cpu);
 

@@ -5625,7 +5625,7 @@ execute_depth_target(
 	uint32_t layer,
 	struct nvrtx_exec_target *target)
 {
-	const struct nvrtx_vk_memory *memory;
+	struct nvrtx_vk_memory *memory;
 	uint64_t va;
 	uint64_t offset;
 	uint32_t width;
@@ -5644,13 +5644,12 @@ execute_depth_target(
 	if (error != 0)
 		return error;
 
-	/* The pages of the format's kind, once. */
-	if (image->kind != 0U && !image->kinded) {
+	/* Ensure the image's pages have its depth kind (restoring any aliased page if needed). */
+	if (image->kind != 0U && image->memory != NULL) {
 		memory = image->memory->payload;
-		error = nvrtx_vk_memory_kind(session->owner, memory->backing, image->offset, va, image->bytes, image->kind);
+		error = nvrtx_vk_memory_ensure_kind(session, memory, image->offset, image->bytes, image->kind);
 		if (error != 0)
 			return error;
-		image->kinded = true;
 	}
 
 	/* Succeeded: the target has its depth target, and its stencil when the format has one. */

@@ -401,6 +401,213 @@ memory_bind(
  * Binds a buffer or an image to an allocation at an offset: the resource
  * takes a reference to the allocation's object.
  */
+/* Ensures `memory` has its lazy per-page kind and refcount tables allocated. */
+static int
+memory_ensure_kind_table(
+	struct nvrtx_vk_memory *memory)
+{
+	uint64_t count;
+
+	if (memory->page_kind != NULL && memory->page_refs != NULL)
+		return 0;
+
+	count = memory->bytes / NVRTX_VK_KIND_ALIGN;
+	if (count == 0U || (memory->bytes % NVRTX_VK_KIND_ALIGN) != 0U)
+		return EINVAL;
+
+	if (memory->page_kind == NULL) {
+		memory->page_kind = kern_calloc((size_t)count, sizeof(*memory->page_kind));
+		if (memory->page_kind == NULL)
+			return ENOMEM;
+	}
+	if (memory->page_refs == NULL) {
+		memory->page_refs = kern_calloc((size_t)count, sizeof(*memory->page_refs));
+		if (memory->page_refs == NULL)
+			return ENOMEM;
+	}
+	memory->page_count = count;
+	return 0;
+}
+
+/* Validates a page-aligned kind range and converts byte offsets to page indices. */
+static int
+memory_kind_range(
+	const struct nvrtx_vk_memory *memory,
+	uint64_t offset,
+	uint64_t bytes,
+	uint64_t *first_out,
+	uint64_t *end_out)
+{
+	if ((offset % NVRTX_VK_KIND_ALIGN) != 0U || (bytes % NVRTX_VK_KIND_ALIGN) != 0U)
+		return EINVAL;
+	if (offset > memory->bytes || bytes > memory->bytes - offset)
+		return EINVAL;
+	*first_out = offset / NVRTX_VK_KIND_ALIGN;
+	*end_out = *first_out + bytes / NVRTX_VK_KIND_ALIGN;
+	return 0;
+}
+
+/* Remaps any pages in `[first, end)` whose current PTE kind differs from `kind`. */
+static int
+memory_apply_kind(
+	struct nvrtx_vk_session *session,
+	struct nvrtx_vk_memory *memory,
+	uint64_t first,
+	uint64_t end,
+	uint32_t kind,
+	bool only_unreferenced)
+{
+	bool idled;
+	uint64_t p;
+	int error;
+
+	idled = false;
+	p = first;
+	while (p < end) {
+		uint64_t run_start;
+		uint64_t run_end;
+		uint64_t i;
+
+		if (memory->page_kind[p] == (uint8_t)kind ||
+		    (only_unreferenced && memory->page_refs[p] != 0U)) {
+			p++;
+			continue;
+		}
+		run_start = p;
+		while (p < end &&
+		       memory->page_kind[p] != (uint8_t)kind &&
+		       (!only_unreferenced || memory->page_refs[p] == 0U)) {
+			p++;
+		}
+		run_end = p;
+
+		if (!idled) {
+			error = nvrtx_vk_gpu_idle(session->owner);
+			if (error != 0)
+				return error;
+			idled = true;
+		}
+
+		error = nvrtx_vk_memory_kind(
+			session->owner,
+			memory->backing,
+			run_start * NVRTX_VK_KIND_ALIGN,
+			memory->va + run_start * NVRTX_VK_KIND_ALIGN,
+			(run_end - run_start) * NVRTX_VK_KIND_ALIGN,
+			kind);
+		if (error != 0)
+			return error;
+
+		for (i = run_start; i < run_end; i++)
+			memory->page_kind[i] = (uint8_t)kind;
+	}
+	return 0;
+}
+
+/* Acquires a depth-kind reference on `[offset, offset + bytes)` and sets PTE kinds as needed. */
+int
+nvrtx_vk_memory_acquire_kind(
+	struct nvrtx_vk_session *session,
+	struct nvrtx_vk_memory *memory,
+	uint64_t offset,
+	uint64_t bytes,
+	uint32_t kind)
+{
+	uint64_t first;
+	uint64_t end;
+	uint64_t p;
+	int error;
+
+	if (kind == 0U || bytes == 0U)
+		return 0;
+	if (!memory->attached || memory->system)
+		return EINVAL;
+
+	error = memory_kind_range(memory, offset, bytes, &first, &end);
+	if (error != 0)
+		return error;
+
+	error = memory_ensure_kind_table(memory);
+	if (error != 0)
+		return error;
+
+	for (p = first; p < end; p++) {
+		if (memory->page_refs[p] == UINT16_MAX)
+			return EOVERFLOW;
+	}
+
+	error = memory_apply_kind(session, memory, first, end, kind, false);
+	if (error != 0)
+		return error;
+
+	for (p = first; p < end; p++)
+		memory->page_refs[p]++;
+	return 0;
+}
+
+/* Ensures `[offset, offset + bytes)` has PTE `kind` without incrementing refcounts. */
+int
+nvrtx_vk_memory_ensure_kind(
+	struct nvrtx_vk_session *session,
+	struct nvrtx_vk_memory *memory,
+	uint64_t offset,
+	uint64_t bytes,
+	uint32_t kind)
+{
+	uint64_t first;
+	uint64_t end;
+	int error;
+
+	if (kind == 0U || bytes == 0U)
+		return 0;
+	if (!memory->attached || memory->system)
+		return EINVAL;
+
+	error = memory_kind_range(memory, offset, bytes, &first, &end);
+	if (error != 0)
+		return error;
+
+	error = memory_ensure_kind_table(memory);
+	if (error != 0)
+		return error;
+
+	return memory_apply_kind(session, memory, first, end, kind, false);
+}
+
+/* Releases a depth-kind reference on `[offset, offset + bytes)`, resetting unreferenced pages to pitch. */
+int
+nvrtx_vk_memory_release_kind(
+	struct nvrtx_vk_session *session,
+	struct nvrtx_vk_memory *memory,
+	uint64_t offset,
+	uint64_t bytes,
+	uint32_t kind)
+{
+	uint64_t first;
+	uint64_t end;
+	uint64_t p;
+	int error;
+
+	if (kind == 0U || bytes == 0U)
+		return 0;
+	if (memory->page_kind == NULL || memory->page_refs == NULL)
+		return 0;
+
+	error = memory_kind_range(memory, offset, bytes, &first, &end);
+	if (error != 0)
+		return error;
+
+	for (p = first; p < end; p++) {
+		if (memory->page_refs[p] > 0U)
+			memory->page_refs[p]--;
+	}
+
+	if (!memory->attached || memory->system)
+		return 0;
+
+	return memory_apply_kind(session, memory, first, end, NVRTX_MMU_KIND_PITCH, true);
+}
+
 static int
 memory_bind_to(
 	struct nvrtx_vk_session *session,
@@ -409,7 +616,7 @@ memory_bind_to(
 	uint64_t offset,
 	bool image)
 {
-	const struct nvrtx_vk_memory *storage;
+	struct nvrtx_vk_memory *storage;
 	struct nvrtx_vk_buffer *buffer;
 	struct nvrtx_vk_image *picture;
 	struct nvrtx_vk_object **holder;
@@ -489,20 +696,17 @@ memory_bind_to(
 	 * src/nouveau/vulkan/nvk_image.c (nvk_image_plane_bind: the kind given
 	 * at the bind).
 	 */
-	if (image && picture->kind != 0U && !picture->kinded) {
-		error = nvrtx_vk_memory_kind(session->owner, storage->backing, offset, storage->va + offset, bytes, picture->kind);
+	if (image && picture->kind != 0U) {
+		error = nvrtx_vk_memory_acquire_kind(session, storage, offset, bytes, picture->kind);
 		if (error != 0)
 			return error;
-		picture->kinded = true;
 	}
 
 	/* The resource holds the allocation while it lives. */
 	error = nvrtx_vk_object_retain(memory);
 	if (error != 0) {
-		if (image && picture->kinded) {
-			(void)nvrtx_vk_memory_kind(session->owner, storage->backing, offset, storage->va + offset, bytes, NVRTX_MMU_KIND_PITCH);
-			picture->kinded = false;
-		}
+		if (image && picture->kind != 0U)
+			(void)nvrtx_vk_memory_release_kind(session, storage, offset, bytes, picture->kind);
 		return error;
 	}
 
@@ -594,7 +798,9 @@ memory_destroy(
 	if (memory->attached)
 		nvrtx_vk_memory_detach(session->owner, memory->backing, memory->va, memory->bytes);
 
-	/* The record. */
+	/* The record and its per-page kind state. */
+	kern_free(memory->page_kind);
+	kern_free(memory->page_refs);
 	kern_free(memory);
 
 	/* Succeeded: the allocation is gone. */

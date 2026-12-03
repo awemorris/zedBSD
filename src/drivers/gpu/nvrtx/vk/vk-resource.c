@@ -1453,23 +1453,18 @@ resource_image_destroy(
 	struct nvrtx_vk_session *session,
 	void *payload)
 {
-	const struct nvrtx_vk_memory *memory;
+	struct nvrtx_vk_memory *memory;
 	struct nvrtx_vk_image *image;
-	uint64_t va;
-	uint8_t *cpu;
 	int error;
 
 	image = payload;
 
-	/* The stencil image's pages back to the pitch kind, while its memory is still there. */
-	if (image->kinded) {
+	/* Release this image's depth-kind pages; only unreferenced pages return to pitch. */
+	if (image->kind != 0U && image->memory != NULL) {
 		memory = image->memory->payload;
-		error = nvrtx_vk_image_address(image, &va, &cpu);
-		if (error == 0)
-			error = nvrtx_vk_memory_kind(session->owner, memory->backing, image->offset, va, image->bytes, NVRTX_MMU_KIND_PITCH);
+		error = nvrtx_vk_memory_release_kind(session, memory, image->offset, image->bytes, image->kind);
 		if (error != 0)
 			kern_logf("nvrtx: vk: a stencil image's pages kept their kind (%d)\n", error);
-		image->kinded = false;
 	}
 
 	/* The memory may go with it when nothing else holds the memory. */
