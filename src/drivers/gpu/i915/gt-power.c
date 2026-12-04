@@ -1552,15 +1552,16 @@ i915_rps_tick(
 		return;
 	}
 
-	/* Busier than the up threshold, idler than the down one, or neither. */
+	/* Busier than 75% goes up; only step down after sustained low load (< 40% once interval >= 8 ms) so 60fps inter-frame gaps stay boosted. */
 	events = 0U;
 	if (elapsed != 0U &&
-	    100U * busy_delta > (uint64_t)rps->up_threshold * elapsed &&
+	    100U * busy_delta > 75U * elapsed &&
 	    rps->cur_freq < rps->max_softlimit) {
 		events = I915_RPS_UP_THRESHOLD;
 		rps->up_events++;
 	} else if (elapsed != 0U &&
-	    100U * busy_delta < (uint64_t)rps->down_threshold * elapsed &&
+	    rps->interval_ms >= 8U &&
+	    100U * busy_delta < 40U * elapsed &&
 	    rps->cur_freq > rps->min_softlimit) {
 		events = I915_RPS_DOWN_THRESHOLD;
 		rps->down_events++;
