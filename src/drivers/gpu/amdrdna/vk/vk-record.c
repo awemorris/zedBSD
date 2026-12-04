@@ -1977,7 +1977,7 @@ record_barrier(
 	/* The memory barriers. */
 	(void)drv_i915_wire_read_u32(reader);
 	count = drv_i915_wire_read_u64(reader);
-	if (reader->error != 0 || count > AMDRDNA_VK_REGIONS_MAX)
+	if (reader->error != 0 || count > 4096U)
 		return EINVAL;
 	for (index = 0U; index < count; index++)
 		i915_vkc_dec_VkMemoryBarrier(reader, &session->arena, &memory);
@@ -1985,7 +1985,7 @@ record_barrier(
 	/* The buffer barriers. */
 	(void)drv_i915_wire_read_u32(reader);
 	count = drv_i915_wire_read_u64(reader);
-	if (reader->error != 0 || count > AMDRDNA_VK_REGIONS_MAX)
+	if (reader->error != 0 || count > 4096U)
 		return EINVAL;
 	for (index = 0U; index < count; index++)
 		i915_vkc_dec_VkBufferMemoryBarrier(reader, &session->arena, &buffer);
@@ -1993,7 +1993,7 @@ record_barrier(
 	/* The image barriers. */
 	(void)drv_i915_wire_read_u32(reader);
 	count = drv_i915_wire_read_u64(reader);
-	if (reader->error != 0 || count > AMDRDNA_VK_REGIONS_MAX)
+	if (reader->error != 0 || count > 4096U)
 		return EINVAL;
 	for (index = 0U; index < count; index++)
 		i915_vkc_dec_VkImageMemoryBarrier(reader, &session->arena, &image);

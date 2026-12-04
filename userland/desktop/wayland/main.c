@@ -1561,6 +1561,7 @@ service_cleanup(
 	/* Window mode's frame in flight finishes before the clients it holds go; the capture answers what waits. */
 	kwl_compose_quiesce(server);
 	kwl_shot_close(server);
+	kwl_screenshot_close(server);
 
 	/* Each client cleanup closes both user-received and still-kernel-queued rights. */
 	while (server->clients != NULL)

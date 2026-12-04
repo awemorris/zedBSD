@@ -598,7 +598,7 @@ scanout_facts(
 
 	/* What may be drawn over it, a screenshot waiting, a refusal of it. */
 	facts->overlay = (unsigned)scanout_overlay(server, top);
-	facts->shot = (unsigned)kwl_shot_waiting();
+	facts->shot = (unsigned)(kwl_shot_waiting() || kwl_screenshot_waiting());
 	if (server->scanout_refused == top)
 		facts->refused = 1U;
 }

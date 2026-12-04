@@ -4285,6 +4285,7 @@ compose_record(
 
 	/* A test image's capture copies the finished image (shot.c; nothing elsewhere). */
 	kwl_shot_record(server, command, compose->output.images[image]);
+	kwl_screenshot_record(server, command, compose->output.images[image]);
 
 	/* The heads' pictures: the desktop copied (mirror, from the turn image when it turns), or the wallpaper (extended). */
 	kwl_heads_record(server, command, target, kwl_compose_target_layout(compose));
@@ -4948,7 +4949,7 @@ compose_may_draw(
 		return 0;
 
 	/* No test's screen capture waiting for a frame. */
-	waiting = kwl_shot_waiting();
+	waiting = kwl_shot_waiting() || kwl_screenshot_waiting();
 	if (waiting)
 		return 0;
 
@@ -5418,6 +5419,7 @@ compose_completed(
 
 	/* A test image's capture sends the frame it copied (shot.c). */
 	kwl_shot_complete(server);
+	kwl_screenshot_complete(server);
 	if (server->log_frames) {
 		printf("KWL LAT reaped frame=%llu drawing=%llu at_us=%llu\n", (unsigned long long)slot->number, (unsigned long long)compose->drawings_done,
 		       (unsigned long long)kwl_log_us());

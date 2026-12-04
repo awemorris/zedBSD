@@ -1368,6 +1368,7 @@ void kwl_output_resolution_report(struct kwl_server *server, const char *key, un
 
 /* The capture's copy of a frame's swapchain image (shot.c, ws173-p002). */
 void kwl_shot_record(struct kwl_server *server, struct kwl_list *command, VkImage image);
+void kwl_screenshot_record(struct kwl_server *server, struct kwl_list *command, VkImage image);
 
 /* A part of an image drawn as a quad (uv: left, top, right, bottom) at a place and size of the desktop (compose.c). */
 void kwl_compose_image_quad(struct kwl_server *server, struct kwl_list *command, const struct kwl_import *import, int32_t x, int32_t y, uint32_t width, uint32_t height, const float *uv);

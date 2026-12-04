@@ -637,8 +637,11 @@ amdrdna_vk_texture_descriptors(
 	const struct amdrdna_vk_image *image;
 	const struct amdrdna_vk_sampler *sampler;
 	struct amdrdna_vk_image plane;
+	struct amdrdna_vk_image level_part;
 	uint64_t va;
 	uint8_t *cpu;
+	uint32_t width;
+	uint32_t height;
 	uint32_t slices;
 	uint32_t aspect;
 	int error;
@@ -688,14 +691,21 @@ amdrdna_vk_texture_descriptors(
 	va += (uint64_t)view->base_layer * image->slice_bytes;
 
 	/*
-	 * The two descriptors; the image's from the start of the first
-	 * layer's mip chain, with the view's levels, type and layers (or the
-	 * 3D image's depth).
+	 * Linear (SW_MODE=0) images on GFX10 do not support hardware mipmap
+	 * chains; point the descriptor directly at view->base_level as a
+	 * single-level image so sampling never reads an unaligned mip offset.
 	 */
-	error = amdrdna_vk_image_descriptor(va, image->width, image->height, view->format, view->swizzle, image_words);
+	width = image->width;
+	height = image->height;
+	if (amdrdna_vk_image_level(image, view->base_level, &level_part) == 0) {
+		va += level_part.offset - image->offset;
+		width = level_part.width;
+		height = level_part.height;
+	}
+	error = amdrdna_vk_image_descriptor(va, width, height, view->format, view->swizzle, image_words);
 	if (error != 0)
 		return error;
-	amdrdna_vk_image_descriptor_levels(image_words, view->base_level, view->base_level + view->level_count - 1U, image->levels);
+	amdrdna_vk_image_descriptor_levels(image_words, 0U, 0U, 1U);
 	slices = view->layer_count;
 	if (view->type == VK_IMAGE_VIEW_TYPE_3D)
 		slices = image->slices;
