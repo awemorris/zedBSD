@@ -20,7 +20,7 @@ override ZEDBSD_NIGHTLY_BASE_ASSET := zedbsd-nightly-base-winq-a10-1.zip
 override ZEDBSD_NIGHTLY_BASE_SHA256 := 962f79263b46581bffb2aae61b0109096e8a21e2476c3008518397fb962cb149
 
 ZEDBSD_NIGHTLY_FETCH ?= curl --fail --location --silent --show-error
-ZEDBSD_NIGHTLY_BASE_URL := https://github.com/awemorris/zedBSD/releases/download/$(ZEDBSD_NIGHTLY_BASE_TAG)/$(ZEDBSD_NIGHTLY_BASE_ASSET)
+ZEDBSD_NIGHTLY_BASE_URL ?= https://pub-963f6fc4b65f454bbbe43eb2389d3a1b.r2.dev/cache/$(ZEDBSD_NIGHTLY_BASE_ASSET)
 ZEDBSD_NIGHTLY_BASE_ARCHIVE := $(abspath build/releases/$(ZEDBSD_NIGHTLY_BASE_ASSET))
 ZEDBSD_NIGHTLY_IMAGE ?= $(BUILD)/hdd-image.img
 ZEDBSD_NIGHTLY_ZIP ?= $(BUILD)/zedbsd-nightly.zip

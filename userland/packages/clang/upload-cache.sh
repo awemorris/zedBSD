@@ -58,6 +58,6 @@ echo "Creating $ARCHIVE..."
 tar -czf "$ARCHIVE.tmp" -C "$CLANG_WORK" stage src/llvm/LICENSE.TXT
 mv -f "$ARCHIVE.tmp" "$ARCHIVE"
 
-echo "Uploading $ASSET to release $TAG ($REPO)..."
-gh release upload "$TAG" "$ARCHIVE" --repo "$REPO" --clobber
+echo "Uploading $ASSET to R2 cache..."
+python3 "$REPO_ROOT/mk/tools/release/r2.py" upload "$ARCHIVE" "cache/$ASSET"
 echo "Done: $ASSET"

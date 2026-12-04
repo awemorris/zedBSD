@@ -43,7 +43,7 @@
 #define RELEASE_CONFIG_MAX	4096U
 
 /* The project's releases, newest first, as the API lists them (pre-releases among them). */
-#define RELEASE_DEFAULT_API	"https://api.github.com/repos/awemorris/zedBSD/releases?per_page=100"
+#define RELEASE_DEFAULT_API	"https://pub-963f6fc4b65f454bbbe43eb2389d3a1b.r2.dev/releases.json"
 
 /* The most releases offered. */
 #define RELEASE_LIST_MAX	32U

@@ -72,7 +72,7 @@ jobs:
           version=$(sed -n 's/^EXT_chromium_VERSION := //p' userland/packages/chromium/Makefile | head -n 1)
           patch_level=$(sed -n 's/^EXT_chromium_PATCH_LEVEL := //p' userland/packages/chromium/Makefile | head -n 1)
           asset="zedbsd-chromium-${version}-${patch_level}-${arch}.tar.gz"
-          url="https://github.com/${GITHUB_REPOSITORY}/releases/download/rev-0/${asset}"
+          url="https://pub-963f6fc4b65f454bbbe43eb2389d3a1b.r2.dev/cache/${asset}"
           if curl -fsSL "$url" -o "$RUNNER_TEMP/${asset}"; then
             work="build/packages-${arch}/chromium"
             mkdir -p "$work/src" "$work/build" "build/distfiles"
@@ -86,7 +86,7 @@ jobs:
             touch "$work/build/.zedbsd-built"
             touch "$work/stage/.zedbsd-staged"
           else
-            echo "Chromium cache asset ${asset} not found in rev-0; skipping."
+            echo "Chromium cache asset ${asset} not found in R2 cache; skipping."
             if grep -Eq '^[[:space:]]*chromium([[:space:]]|$)' "mk/platform-${PLATFORM}/defaults.mk"; then
               echo "error: chromium is enabled for ${PLATFORM} but ${asset} could not be downloaded" >&2
               exit 1
@@ -182,6 +182,24 @@ jobs:
           pattern: system-*
           merge-multiple: true
           path: artifacts
+
+      - name: Checkout R2 release helper
+        if: ${{ secrets.R2_ACCESS_KEY_ID != '' && secrets.R2_SECRET_ACCESS_KEY != '' }}
+        uses: actions/checkout@v4
+        with:
+          sparse-checkout: mk/tools/release
+
+      - name: Publish release to Cloudflare R2
+        if: ${{ secrets.R2_ACCESS_KEY_ID != '' && secrets.R2_SECRET_ACCESS_KEY != '' }}
+        env:
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+        run: |
+          python3 mk/tools/release/r2.py publish-release \
+            --tag "nightly-${{ github.run_number }}" \
+            --name "Nightly Build ${{ github.run_number }}" \
+            --prerelease \
+            artifacts/*.img.gz artifacts/zedbsd-system-*.tar
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2

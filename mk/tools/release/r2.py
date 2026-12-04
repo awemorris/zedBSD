@@ -1,0 +1,261 @@
+#!/usr/bin/env python3
+"""Upload build caches and OS releases to Cloudflare R2 (S3 API) and update releases.json."""
+
+import argparse
+import datetime
+import hashlib
+import hmac
+import json
+import os
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+import xml.etree.ElementTree as ET
+
+DEFAULT_ENDPOINT = "https://feed805b419c4c174a5118a4df81e2b6.r2.cloudflarestorage.com"
+DEFAULT_BUCKET = "zedbsd-releases"
+DEFAULT_PUBLIC_URL = "https://pub-963f6fc4b65f454bbbe43eb2389d3a1b.r2.dev"
+MULTIPART_THRESHOLD = 32 * 1024 * 1024
+PART_SIZE = 32 * 1024 * 1024
+RELEASES_JSON_LIMIT = 32
+
+
+def sign(key: bytes, msg: str) -> bytes:
+    return hmac.new(key, msg.encode("utf-8"), hashlib.sha256).digest()
+
+
+class R2Client:
+    """Minimal SigV4 S3 client for Cloudflare R2 using Python stdlib only."""
+
+    def __init__(self, access_key: str, secret_key: str, endpoint: str, bucket: str, public_url: str):
+        parsed = urllib.parse.urlparse(endpoint.rstrip("/"))
+        self.scheme = parsed.scheme or "https"
+        self.host = parsed.netloc
+        self.access_key = access_key
+        self.secret_key = secret_key
+        self.bucket = bucket
+        self.public_url = public_url.rstrip("/")
+
+    def _request(
+        self,
+        method: str,
+        key: str,
+        query: str = "",
+        body: bytes = b"",
+        content_type: str | None = None,
+        extra_headers: dict[str, str] | None = None,
+    ) -> tuple[int, dict[str, str], bytes]:
+        now = datetime.datetime.now(datetime.timezone.utc)
+        amz_date = now.strftime("%Y%m%dT%H%M%SZ")
+        date_stamp = now.strftime("%Y%m%d")
+
+        quoted_key = urllib.parse.quote(key.lstrip("/"), safe="/-_.~")
+        canonical_uri = f"/{self.bucket}/{quoted_key}" if quoted_key else f"/{self.bucket}"
+        payload_hash = hashlib.sha256(body).hexdigest()
+
+        headers = {
+            "host": self.host,
+            "x-amz-content-sha256": payload_hash,
+            "x-amz-date": amz_date,
+        }
+        if content_type:
+            headers["content-type"] = content_type
+        if extra_headers:
+            for k, v in extra_headers.items():
+                headers[k.lower()] = v
+
+        sorted_keys = sorted(headers.keys())
+        canonical_headers = "".join(f"{k}:{headers[k]}\n" for k in sorted_keys)
+        signed_headers = ";".join(sorted_keys)
+        canonical_req = f"{method}\n{canonical_uri}\n{query}\n{canonical_headers}\n{signed_headers}\n{payload_hash}"
+
+        scope = f"{date_stamp}/auto/s3/aws4_request"
+        string_to_sign = (
+            f"AWS4-HMAC-SHA256\n{amz_date}\n{scope}\n"
+            + hashlib.sha256(canonical_req.encode("utf-8")).hexdigest()
+        )
+        k_date = sign(("AWS4" + self.secret_key).encode("utf-8"), date_stamp)
+        k_region = sign(k_date, "auto")
+        k_service = sign(k_region, "s3")
+        k_signing = sign(k_service, "aws4_request")
+        signature = hmac.new(k_signing, string_to_sign.encode("utf-8"), hashlib.sha256).hexdigest()
+
+        auth = (
+            f"AWS4-HMAC-SHA256 Credential={self.access_key}/{scope}, "
+            f"SignedHeaders={signed_headers}, Signature={signature}"
+        )
+        req_headers = {k: v for k, v in headers.items() if k != "host"}
+        req_headers["Authorization"] = auth
+
+        url = f"{self.scheme}://{self.host}{canonical_uri}"
+        if query:
+            url = f"{url}?{query}"
+
+        req = urllib.request.Request(url, data=body if method in ("PUT", "POST") else None, headers=req_headers, method=method)
+        try:
+            with urllib.request.urlopen(req, timeout=300) as resp:
+                return resp.status, {k.lower(): v for k, v in resp.headers.items()}, resp.read()
+        except urllib.error.HTTPError as err:
+            err_body = err.read().decode("utf-8", errors="replace")
+            raise RuntimeError(f"S3 {method} {canonical_uri}?{query} failed: {err.code} {err_body}") from err
+
+    def get_object_optional(self, key: str) -> bytes | None:
+        try:
+            _, _, data = self._request("GET", key)
+            return data
+        except RuntimeError as err:
+            if " 404 " in str(err) or "NoSuchKey" in str(err):
+                return None
+            raise
+
+    def put_bytes(self, key: str, data: bytes, content_type: str = "application/octet-stream", cache_control: str | None = None) -> None:
+        extra = {"cache-control": cache_control} if cache_control else None
+        self._request("PUT", key, body=data, content_type=content_type, extra_headers=extra)
+
+    def upload_file(self, path: str, key: str, content_type: str = "application/octet-stream") -> tuple[int, str]:
+        size = os.path.getsize(path)
+        sha256 = hashlib.sha256()
+        with open(path, "rb") as f:
+            while True:
+                chunk = f.read(1024 * 1024)
+                if not chunk:
+                    break
+                sha256.update(chunk)
+        digest = sha256.hexdigest()
+
+        if size <= MULTIPART_THRESHOLD:
+            with open(path, "rb") as f:
+                self.put_bytes(key, f.read(), content_type=content_type)
+            return size, digest
+
+        # Multipart upload for large tarballs / images.
+        _, _, init_xml = self._request("POST", key, query="uploads=", content_type=content_type)
+        root = ET.fromstring(init_xml)
+        ns = ""
+        if root.tag.startswith("{"):
+            ns = root.tag.split("}", 1)[0] + "}"
+        upload_id_el = root.find(f"{ns}UploadId")
+        if upload_id_el is None or not upload_id_el.text:
+            raise RuntimeError(f"Missing UploadId in response: {init_xml!r}")
+        upload_id = upload_id_el.text
+        q_upload_id = urllib.parse.quote(upload_id, safe="")
+
+        parts: list[tuple[int, str]] = []
+        try:
+            with open(path, "rb") as f:
+                part_num = 1
+                while True:
+                    chunk = f.read(PART_SIZE)
+                    if not chunk:
+                        break
+                    query = f"partNumber={part_num}&uploadId={q_upload_id}"
+                    _, resp_headers, _ = self._request("PUT", key, query=query, body=chunk)
+                    etag = resp_headers.get("etag", "")
+                    if not etag:
+                        raise RuntimeError(f"Missing ETag for part {part_num}")
+                    parts.append((part_num, etag))
+                    print(f"  uploaded {key} part {part_num} ({len(chunk)} bytes)", flush=True)
+                    part_num += 1
+
+            xml_parts = "".join(
+                f"<Part><PartNumber>{num}</PartNumber><ETag>{etag}</ETag></Part>"
+                for num, etag in parts
+            )
+            complete_body = f"<CompleteMultipartUpload>{xml_parts}</CompleteMultipartUpload>".encode("utf-8")
+            self._request("POST", key, query=f"uploadId={q_upload_id}", body=complete_body, content_type="application/xml")
+        except Exception:
+            try:
+                self._request("DELETE", key, query=f"uploadId={q_upload_id}")
+            except Exception:
+                pass
+            raise
+
+        return size, digest
+
+
+def build_client(args: argparse.Namespace) -> R2Client:
+    access_key = os.environ.get("R2_ACCESS_KEY_ID", "")
+    secret_key = os.environ.get("R2_SECRET_ACCESS_KEY", "")
+    if not access_key or not secret_key:
+        raise SystemExit("error: R2_ACCESS_KEY_ID and R2_SECRET_ACCESS_KEY must be set")
+    endpoint = os.environ.get("R2_ENDPOINT", DEFAULT_ENDPOINT)
+    bucket = os.environ.get("R2_BUCKET", DEFAULT_BUCKET)
+    public_url = os.environ.get("R2_PUBLIC_URL", DEFAULT_PUBLIC_URL)
+    return R2Client(access_key, secret_key, endpoint, bucket, public_url)
+
+
+def cmd_upload(args: argparse.Namespace) -> int:
+    client = build_client(args)
+    size, digest = client.upload_file(args.file, args.key)
+    print(f"Uploaded {args.file} -> {client.public_url}/{args.key} (size={size}, sha256={digest})")
+    return 0
+
+
+def cmd_publish_release(args: argparse.Namespace) -> int:
+    client = build_client(args)
+    assets = []
+    for path in args.files:
+        name = os.path.basename(path)
+        key = f"releases/{args.tag}/{name}"
+        print(f"Uploading {path} -> {key}...", flush=True)
+        size, digest = client.upload_file(path, key)
+        assets.append(
+            {
+                "name": name,
+                "size": size,
+                "digest": f"sha256:{digest}",
+                "browser_download_url": f"{client.public_url}/{key}",
+            }
+        )
+
+    existing_raw = client.get_object_optional("releases.json")
+    if existing_raw:
+        releases = json.loads(existing_raw.decode("utf-8"))
+        if not isinstance(releases, list):
+            releases = []
+    else:
+        releases = []
+
+    entry = {
+        "tag_name": args.tag,
+        "name": args.name or args.tag,
+        "published_at": args.published_at,
+        "draft": False,
+        "prerelease": bool(args.prerelease),
+        "assets": assets,
+    }
+    releases = [r for r in releases if r.get("tag_name") != args.tag]
+    releases.append(entry)
+    releases.sort(key=lambda r: r.get("published_at", ""), reverse=True)
+    releases = releases[:RELEASES_JSON_LIMIT]
+
+    payload = json.dumps(releases, indent=2).encode("utf-8")
+    client.put_bytes("releases.json", payload, content_type="application/json", cache_control="max-age=60")
+    print(f"Updated {client.public_url}/releases.json ({len(releases)} releases)")
+    return 0
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    sub = parser.add_subparsers(dest="cmd", required=True)
+
+    p_up = sub.add_parser("upload", help="Upload one file to R2")
+    p_up.add_argument("file", help="Local file path")
+    p_up.add_argument("key", help="Destination object key in bucket")
+    p_up.set_defaults(func=cmd_upload)
+
+    p_rel = sub.add_parser("publish-release", help="Upload release assets and update releases.json")
+    p_rel.add_argument("--tag", required=True)
+    p_rel.add_argument("--name", default="")
+    p_rel.add_argument("--published-at", default=datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
+    p_rel.add_argument("--prerelease", action="store_true")
+    p_rel.add_argument("files", nargs="+")
+    p_rel.set_defaults(func=cmd_publish_release)
+
+    args = parser.parse_args()
+    return args.func(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -87,7 +87,7 @@ LLVM_SOURCE := $(REPO_ROOT)/build/llvm-source
 LLVM_BUILD := $(REPO_ROOT)/build/llvm-build
 LLVM_INSTALL := $(REPO_ROOT)/build/llvm
 
-LLVM_CACHE_URL := https://github.com/awemorris/zedBSD/releases/download/$(ZEDBSD_LLVM_CACHE_TAG)/$(ZEDBSD_LLVM_CACHE_ASSET)
+LLVM_CACHE_URL ?= https://pub-963f6fc4b65f454bbbe43eb2389d3a1b.r2.dev/cache/$(ZEDBSD_LLVM_CACHE_ASSET)
 LLVM_CACHE_ARCHIVE := $(REPO_ROOT)/build/releases/$(ZEDBSD_LLVM_CACHE_ASSET)
 
 LLVM_DISTRIBUTION_COMPONENTS := clang;clang-resource-headers;lld;llvm-ar;llvm-ranlib;llvm-nm;llvm-objcopy;llvm-objdump;llvm-readelf;llvm-strip

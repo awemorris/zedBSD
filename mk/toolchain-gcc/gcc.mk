@@ -220,7 +220,7 @@ $(GCC_INSTALL)/.zedbsd-$(GCC_TARGET):
 # the asset from this tree's build/gcc.
 #
 
-GCC_CACHE_URL := https://github.com/awemorris/zedBSD/releases/download/$(ZEDBSD_GCC_CACHE_TAG)/$(ZEDBSD_GCC_CACHE_ASSET)
+GCC_CACHE_URL ?= https://pub-963f6fc4b65f454bbbe43eb2389d3a1b.r2.dev/cache/$(ZEDBSD_GCC_CACHE_ASSET)
 GCC_CACHE_ARCHIVE := $(REPO_ROOT)/build/releases/$(ZEDBSD_GCC_CACHE_ASSET)
 GCC_STAMP := $(GCC_INSTALL)/.zedbsd-$(GCC_TARGET)
 
