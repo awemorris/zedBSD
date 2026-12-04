@@ -212,7 +212,7 @@ $(LIBC_OUT_DIR)/libzedbsd-compiler-rt.o: $(LIBC_OUT_DIR)/libzedbsd-compiler-rt.a
 BUILTIN_OBJS := $(patsubst %.c,$(LIBC_OBJ_DIR)/builtins/%.o,$(LLVM_BUILTIN_NAMES))
 $(BUILTIN_OBJS): $(LIBC_OBJ_DIR)/builtins/%.o: $(LLVM_BUILTIN_DIR)/%.c
 	@mkdir -p $(dir $@)
-	$(CC) $(LIBC_STATIC_CFLAGS) -Wno-unused-parameter -I$(LLVM_BUILTIN_DIR) -c $< -o $@
+	$(CC) $(filter-out -fno-pic -fno-pie,$(LIBC_STATIC_CFLAGS)) -fPIC -Wno-unused-parameter -I$(LLVM_BUILTIN_DIR) -c $< -o $@
 
 $(LIBC_OUT_DIR)/libclang_rt.builtins.a: $(BUILTIN_OBJS)
 	@mkdir -p $(dir $@)
