@@ -48,6 +48,7 @@
  * (skl_mocs_table).
  */
 #define GEN9_MOCS_UNCACHED_INDEX		0U
+#define GEN9_MOCS_L3_WB_INDEX			61U
 
 /*
  * The URB of Gen9 is allocated per stage with 3DSTATE_URB_VS, _HS, _DS and

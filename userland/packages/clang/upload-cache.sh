@@ -26,9 +26,9 @@ REPO_ROOT="$(CDPATH= cd -- "$SCRIPT_DIR/../../.." && pwd)"
 MAKEFILE="$SCRIPT_DIR/Makefile"
 VERSION_MK="$REPO_ROOT/mk/toolchain-llvm/version.mk"
 
-VERSION="$(sed -n 's/^ZEDBSD_LLVM_VERSION := //p' "$VERSION_MK" | head -n 1)"
-LLVM_PATCH_LEVEL="$(sed -n 's/^ZEDBSD_LLVM_PATCH_LEVEL := //p' "$VERSION_MK" | head -n 1)"
-CLANG_PATCH_LEVEL="$(sed -n 's/^CLANG_PATCH_LEVEL := //p' "$MAKEFILE" | head -n 1)"
+VERSION="$(sed -n -E 's/^(override )?ZEDBSD_LLVM_VERSION := //p' "$VERSION_MK" | head -n 1)"
+LLVM_PATCH_LEVEL="$(sed -n -E 's/^(override )?ZEDBSD_LLVM_PATCH_LEVEL := //p' "$VERSION_MK" | head -n 1)"
+CLANG_PATCH_LEVEL="$(sed -n -E 's/^(override )?CLANG_PATCH_LEVEL := //p' "$MAKEFILE" | head -n 1)"
 if [ -z "$VERSION" ] || [ -z "$LLVM_PATCH_LEVEL" ] || [ -z "$CLANG_PATCH_LEVEL" ]; then
 	echo "error: failed to read Clang/LLVM version or patch level" >&2
 	exit 1

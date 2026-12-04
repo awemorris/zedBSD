@@ -1263,7 +1263,27 @@ drv_i915_xd9_panel_set_mode(
 	if (width == flip->active_width && height == flip->active_height && !flip->panel_is_off)
 		return 0;
 
-	(void)drv_i915_xd9_panel_off(device);
+	if (!flip->panel_is_off) {
+		if (flip->armed != 0U)
+			(void)i915_xd9_flip_latch(flip, flip->armed);
+
+		drv_i915_xd_pipe_source(&flip->io, flip->readout.pipe, width, height);
+		if (width != flip->native_width || height != flip->native_height)
+			drv_i915_xd9_scaler_on(&flip->io, flip->readout.pipe, flip->native_width, flip->native_height);
+		else
+			drv_i915_xd9_scaler_off(&flip->io, flip->readout.pipe);
+
+		drv_i915_xd_io_write(&flip->io, I915_XD9_PLANE_SIZE(flip->readout.pipe),
+		    ((height - 1U) << I915_XD9_PLANE_SIZE_HEIGHT_SHIFT) | (width - 1U));
+
+		flip->active_width = width;
+		flip->active_height = height;
+		kern_logf("i915: xd9-panel: active mode %ux%u (native %ux%u, plane_sz=0x%08x)\n",
+		    width, height, flip->native_width, flip->native_height,
+		    drv_i915_xd_io_read(&flip->io, I915_XD9_PLANE_SIZE(flip->readout.pipe)));
+		return 0;
+	}
+
 	flip->active_width = width;
 	flip->active_height = height;
 	error = drv_i915_xd9_panel_on(device);
@@ -1345,12 +1365,10 @@ drv_i915_xd9_flip_release(
 	if (!flip->ready)
 		return 0;
 
-	/* Shows the firmware's surface again, once it is on the plane. */
-	error = i915_xd9_flip_restore(flip);
-	if (flip->active_width != flip->native_width || flip->active_height != flip->native_height) {
-		flip->armed = 0U;
+	/* Restores native scaler/plane size before flipping back the firmware's surface. */
+	if (flip->active_width != flip->native_width || flip->active_height != flip->native_height)
 		(void)drv_i915_xd9_panel_set_mode(device, flip->native_width, flip->native_height);
-	}
+	error = i915_xd9_flip_restore(flip);
 
 	/* The waits need the interrupt no longer, and the session's space no longer names the buffers. */
 	i915_xd9_flip_irq_disable(flip);

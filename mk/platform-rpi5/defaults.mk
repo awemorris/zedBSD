@@ -309,4 +309,5 @@ CONFIG_USERLAND_PROGRAMS          += \
 	ca-certificates \
 	mview \
 	zgears \
-	emacs
+	emacs \
+	clang

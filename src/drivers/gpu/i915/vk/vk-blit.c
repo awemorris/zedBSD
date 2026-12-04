@@ -661,8 +661,8 @@ i915_blit_record(
 	uint32_t mocs;
 	int error;
 
-	/* A copy runs the copy kernel and a fill the fill kernel; every surface is uncached. */
-	mocs = drv_i915_gfx_mocs_uncached(space->batch->graphics_ver);
+	/* A copy runs the copy kernel and a fill the fill kernel; source/state use cached MOCS, target uses display MOCS. */
+	mocs = drv_i915_gfx_mocs_cached(space->batch->graphics_ver);
 	kernel = i915_blit_fill_kernel;
 	if (src != NULL)
 		kernel = i915_blit_copy_kernel;
@@ -725,7 +725,7 @@ i915_blit_record_resolve(
 	int error;
 
 	/* Refuses a destination rectangle outside its surface. */
-	mocs = drv_i915_gfx_mocs_uncached(space->batch->graphics_ver);
+	mocs = drv_i915_gfx_mocs_cached(space->batch->graphics_ver);
 	error = i915_blit_check_rect(dst, dst_rect);
 	if (error != 0)
 		return error;
@@ -829,8 +829,8 @@ i915_blit_write_state(
 	surface[I915_GFX_BINDING_TABLE / 4U] = I915_GFX_RSS_TARGET;
 	surface[I915_GFX_BINDING_TABLE / 4U + 1U] = I915_GFX_RSS_TEXTURE;
 
-	/* Describes the destination. */
-	error = drv_i915_gfx_surface_write_gen(&surface[I915_GFX_RSS_TARGET / 4U], dst, mocs, graphics_ver);
+	/* Describes the destination (display-safe MOCS in case it is scanned out). */
+	error = drv_i915_gfx_surface_write_gen(&surface[I915_GFX_RSS_TARGET / 4U], dst, drv_i915_gfx_mocs_display(graphics_ver), graphics_ver);
 	if (error != 0)
 		return error;
 

@@ -1018,7 +1018,9 @@ uint32_t
 drv_i915_gfx_mocs_cached(
 	unsigned graphics_ver)
 {
-	/* Gen9's and Gen11's: unchanged. */
+	/* Gen9 uses L3 WB + LLC UC (index 61) so textures/buffers hit L3 without LLC incoherency. */
+	if (graphics_ver == 9U)
+		return GEN12_MOCS(GEN9_MOCS_L3_WB_INDEX);
 	if (graphics_ver < 12U)
 		return GEN12_MOCS(GEN9_MOCS_UNCACHED_INDEX);
 
@@ -1039,7 +1041,9 @@ uint32_t
 drv_i915_gfx_mocs_display(
 	unsigned graphics_ver)
 {
-	/* Gen9's and Gen11's: unchanged. */
+	/* Gen9 uses L3 WB + LLC UC (index 61); L3 is flushed at submission end before scanout. */
+	if (graphics_ver == 9U)
+		return GEN12_MOCS(GEN9_MOCS_L3_WB_INDEX);
 	if (graphics_ver < 12U)
 		return GEN12_MOCS(GEN9_MOCS_UNCACHED_INDEX);
 

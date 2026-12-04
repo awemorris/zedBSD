@@ -1407,9 +1407,10 @@ drv_i915_xd9_scaler_on(
 	uint32_t dst_width,
 	uint32_t dst_height)
 {
+	/* PS_WIN_SZ is the arming register for PS_CTRL and PS_WIN_POS on Gen9. */
+	drv_i915_xd_io_write(io, I915_XD_PS_CTRL(pipe, 0U), I915_XD_PS_CTRL_ENABLE);
 	drv_i915_xd_io_write(io, I915_XD_PS_WIN_POS(pipe, 0U), 0U);
 	drv_i915_xd_io_write(io, I915_XD_PS_WIN_SZ(pipe, 0U), (dst_width << 16) | dst_height);
-	drv_i915_xd_io_write(io, I915_XD_PS_CTRL(pipe, 0U), I915_XD_PS_CTRL_ENABLE);
 }
 
 /*
