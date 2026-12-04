@@ -3,7 +3,7 @@
 # build tree that the package is made in.
 
 target_os = "zedbsd"
-target_cpu = "x64"
+target_cpu = "@TARGET_CPU@"
 is_debug = false
 dcheck_always_on = false
 is_clang = true

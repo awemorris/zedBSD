@@ -28,6 +28,10 @@ $(eval $(call EXTERNAL_SOURCE,chromium))
 # build machine's.
 CHROMIUM_GN := $(EXT_chromium_SRCDIR)/buildtools/linux64/gn
 CHROMIUM_LLVM := $(patsubst %/,%,$(dir $(EXTERNAL_LLVM_BIN)))
+CHROMIUM_TARGET_CPU := $(strip \
+	$(if $(filter x86_64,$(ARCHITECTURE)),x64,\
+	$(if $(filter arm64,$(ARCHITECTURE)),arm64,\
+	$(if $(filter riscv64,$(ARCHITECTURE)),riscv64,))))
 CHROMIUM_ARGS := $(EXT_chromium_BUILDDIR)/args.gn
 CHROMIUM_TARGETS ?= chrome
 CHROMIUM_GENERATED := $(EXT_chromium_BUILDDIR)/.zedbsd-gn-gen
@@ -52,6 +56,7 @@ CHROMIUM_RUNTIME_FILES := \
 $(CHROMIUM_ARGS): $(CHROMIUM_DIR)/args.gn.in $(EXT_chromium_SRCSTAMP) $(CHROMIUM_MAKEFILE)
 	@mkdir -p '$(EXT_chromium_BUILDDIR)'
 	sed -e 's|@LLVM@|$(CHROMIUM_LLVM)|' \
+		-e 's|@TARGET_CPU@|$(CHROMIUM_TARGET_CPU)|' \
 		-e 's|@SYSROOT@|$(EXTERNAL_SYSROOT)|' \
 		-e 's|@DYNAMIC@|$(EXTERNAL_DYNAMIC)|' \
 		'$(CHROMIUM_DIR)/args.gn.in' > '$@.tmp'
@@ -130,7 +135,7 @@ chromium:
 
 build: chromium
 
-$(eval $(call USERLAND_PACKAGE,chromium,Chromium web browser,x86_64,n,package,,y,\
+$(eval $(call USERLAND_PACKAGE,chromium,Chromium web browser,x86_64 arm64 riscv64,n,package,,y,\
 	packages,chromium,desktop/libkeiland desktop/libvulkan desktop/libwayland))
 
 PACKAGE_INPUTS += $(if $(filter chromium,$(USER_PROGRAMS)),\

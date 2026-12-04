@@ -1588,7 +1588,7 @@
          "android/video_frame_extractor.cc",
 --- /dev/null
 +++ b/media/filters/zedbsd_vulkan_video_decoder.cc
-@@ -0,0 +1,636 @@
+@@ -0,0 +1,638 @@
 +// Copyright 2026 The Chromium Authors and zedBSD Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -2185,8 +2185,10 @@
 +      task_runner_, weak_factory_.GetWeakPtr(), shared_image_interface_,
 +      std::move(image), std::move(held));
 +
++  gpu::SyncToken sync_token = shared_image->creation_sync_token();
++  shared_image_interface_->VerifySyncToken(sync_token);
 +  scoped_refptr<VideoFrame> frame = VideoFrame::WrapSharedImage(
-+      PIXEL_FORMAT_NV12, shared_image, shared_image->creation_sync_token(),
++      PIXEL_FORMAT_NV12, shared_image, sync_token,
 +      std::move(release), visible_rect,
 +      config_.aspect_ratio().GetNaturalSize(visible_rect),
 +      base::Microseconds(time_us));
@@ -2961,12 +2963,16 @@
            cwd=source_root,
 --- a/v8/tools/metagen/metagen.py
 +++ b/v8/tools/metagen/metagen.py
-@@ -357,6 +357,8 @@
+@@ -357,6 +357,12 @@
    # The driver places builtin headers after libc++ and before the SDK.
    # In cl-mode, libc++ must arrive as -I to precede the resource dir.
    flags.append(f"-resource-dir={resource_dir}")
 +  if any("zedbsd" in f for f in raw_flags):
 +    flags.extend(["-isystem", os.path.join(resource_dir, "include")])
++    for f in raw_flags:
++      if f.startswith("--sysroot="):
++        flags.extend(["-isystem", os.path.join(f.split("=", 1)[1], "usr", "include")])
++        break
  
    verbose_print(f"Harvesting class hierarchy from "
                  f"{os.path.relpath(driver_path, v8_root)} ({flags_source})...")
@@ -2980,10 +2986,11 @@
  #include "base/observer_list.h"
  #include "base/strings/string_util.h"
  #include "base/strings/stringprintf.h"
-@@ -30,6 +31,32 @@
+@@ -30,7 +31,32 @@
  #include "services/device/hid/hid_service_fuchsia.h"
  #elif BUILDFLAG(IS_ANDROID)
  #include "services/device/hid/hid_service_android.h"
+-#endif
 +#elif BUILDFLAG(IS_ZEDBSD)
 +#include <dirent.h>
 +#include <errno.h>
@@ -3416,5 +3423,74 @@
 -  return nullptr;
 +  return std::make_unique<HidServiceEmpty>();
  #endif
+ }
+ 
+--- a/v8/src/base/cpu/cpu-riscv.cc
++++ b/v8/src/base/cpu/cpu-riscv.cc
+@@ -5,6 +5,7 @@
+ #include "src/base/cpu/cpu.h"
+ 
+ #if V8_OS_LINUX
++#include <asm/unistd.h>
+ #include <linux/auxvec.h>  // AT_HWCAP
+ #include <sys/auxv.h>      // getauxval()
+ #endif
+@@ -12,7 +13,6 @@
+ #include <unistd.h>  // sysconf()
+ #endif
+ 
+-#include <asm/unistd.h>
+ #include <ctype.h>
+ #include <limits.h>
+ #include <stdio.h>
+@@ -26,7 +26,9 @@
+ #include "src/base/platform/wrappers.h"
+ 
+ #ifdef V8_HOST_ARCH_RISCV64
++#if V8_OS_LINUX
+ #include <asm/hwprobe.h>
++#endif
+ #include <riscv_vector.h>
+ // The __riscv_vlenb intrinsic is only available when compiling with the RVV
+ // extension enabled. Use the 'target' attribute to tell the compiler to
+@@ -122,6 +124,9 @@
+   if (HasListItem(mmu, "sv57")) {
+     riscv_mmu_ = RV_MMU_MODE::kRiscvSV57;
+   }
++#elif defined(V8_OS_ZEDBSD)
++  has_fpu_ = true;
++  has_rvc_ = true;
+ #endif
+   if (has_rvv_) {
+     vlen_ = vlen_intrinsic();
+--- a/v8/src/codegen/riscv/cpu-riscv.cc
++++ b/v8/src/codegen/riscv/cpu-riscv.cc
+@@ -4,7 +4,11 @@
+ 
+ // CPU specific code for arm independent of OS goes here.
+ 
++#if defined(__ZEDBSD__)
++#include <sys/cachectl.h>
++#else
+ #include <sys/syscall.h>
++#endif
+ #include <unistd.h>
+ 
+ #include "src/codegen/cpu-features.h"
+@@ -15,12 +19,16 @@
+ void CpuFeatures::FlushICache(void* start, size_t size) {
+ #if !defined(USE_SIMULATOR)
+   char* end = reinterpret_cast<char*>(start) + size;
++#if defined(__ZEDBSD__)
++  __riscv_flush_icache(start, end, 0);
++#else
+   // SYS_riscv_flush_icache is a symbolic constant used in user-space code to
+   // identify the flush_icache system call, while __NR_riscv_flush_icache is the
+   // corresponding system call number used in the kernel to dispatch the system
+   // call.
+   // The flag set to zero will flush all cpu cores.
+   syscall(__NR_riscv_flush_icache, start, end, 0);
++#endif
+ #endif  // !USE_SIMULATOR.
  }
  

@@ -1787,7 +1787,7 @@
 +#endif  // UI_OZONE_PLATFORM_KEILAND_KEILAND_TITLEBAR_H_
 --- /dev/null
 +++ b/ui/ozone/platform/keiland/keiland_window.cc
-@@ -0,0 +1,1360 @@
+@@ -0,0 +1,1362 @@
 +// Copyright 2026 The Chromium Authors and zedBSD Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.

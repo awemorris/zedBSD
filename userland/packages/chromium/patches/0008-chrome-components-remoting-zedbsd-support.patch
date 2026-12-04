@@ -5769,3 +5769,174 @@
  }
  
  bool AppMenuButton::IsDrawn() const {
+--- a/chrome/browser/ui/views/frame/browser_desktop_window_tree_host_linux.h
++++ b/chrome/browser/ui/views/frame/browser_desktop_window_tree_host_linux.h
+@@ -16,6 +16,9 @@
+ #if BUILDFLAG(USE_DBUS)
+ #include "chrome/browser/ui/views/frame/dbus_appmenu.h"
+ #endif
++#if BUILDFLAG(IS_ZEDBSD)
++class KeilandTitlebarController;
++#endif
+ 
+ class BrowserWidget;
+ class BrowserView;
+@@ -106,6 +109,9 @@
+   // xids to the same menu bar.
+   std::unique_ptr<DbusAppmenu> dbus_appmenu_;
+ #endif
++#if BUILDFLAG(IS_ZEDBSD)
++  std::unique_ptr<KeilandTitlebarController> keiland_titlebar_;
++#endif
+ 
+   base::ScopedObservation<ui::LinuxUi, ui::DeviceScaleFactorObserver>
+       scale_observation_{this};
+--- a/chrome/browser/ui/views/frame/browser_view.cc
++++ b/chrome/browser/ui/views/frame/browser_view.cc
+@@ -163,6 +163,9 @@
+ #include "chrome/browser/ui/views/frame/app_menu_button.h"
+ #include "chrome/browser/ui/views/frame/browser_frame_view.h"
+ #include "chrome/browser/ui/views/frame/browser_native_widget.h"
++#if BUILDFLAG(IS_ZEDBSD)
++#include "chrome/browser/ui/views/frame/keiland_titlebar_controller.h"
++#endif
+ #include "chrome/browser/ui/views/frame/browser_widget.h"
+ #include "chrome/browser/ui/views/frame/contents_container_view.h"
+ #include "chrome/browser/ui/views/frame/contents_separator.h"
+@@ -1120,6 +1123,12 @@
+ }
+ 
+ BrowserView::~BrowserView() {
++#if BUILDFLAG(IS_ZEDBSD)
++  if (keiland_titlebar_) {
++    keiland_titlebar_->OnBrowserViewDestroying();
++    keiland_titlebar_ = nullptr;
++  }
++#endif
+   // Remove the layout manager to avoid dangling. This needs to be earlier than
+   // other cleanups that destroy views referenced in the layout manager.
+   SetLayoutManager(nullptr);
+@@ -2377,6 +2386,11 @@
+ }
+ 
+ void BrowserView::SetFocusToLocationBar(bool is_user_initiated) {
++#if BUILDFLAG(IS_ZEDBSD)
++  if (keiland_titlebar_ && keiland_titlebar_->FocusLocation()) {
++    return;
++  }
++#endif
+   // On Windows, changing focus to the location bar causes the browser window to
+   // become active. This can steal focus if the user has another window open
+   // already. On Chrome OS, changing focus makes a view believe it has a focus
+@@ -2404,6 +2418,11 @@
+   if (reload_button) {
+     reload_button->ChangeMode(mode, force);
+   }
++#if BUILDFLAG(IS_ZEDBSD)
++  if (keiland_titlebar_) {
++    keiland_titlebar_->OnToolbarStateChanged();
++  }
++#endif
+ }
+ 
+ void BrowserView::UpdateToolbar(content::WebContents* contents) {
+@@ -2415,15 +2434,25 @@
+        multi_contents_view_->contents_container_views()) {
+     contents_container->mini_toolbar()->UpdateContents();
+   }
++#if BUILDFLAG(IS_ZEDBSD)
++  if (keiland_titlebar_) {
++    keiland_titlebar_->OnToolbarStateChanged();
++  }
++#endif
+ }
+ 
+ bool BrowserView::UpdateToolbarSecurityState() {
++  bool result = false;
+   // We may end up here during destruction.
+   if (toolbar_) {
+-    return toolbar_->UpdateSecurityState();
++    result = toolbar_->UpdateSecurityState();
+   }
+-
+-  return false;
++#if BUILDFLAG(IS_ZEDBSD)
++  if (keiland_titlebar_) {
++    keiland_titlebar_->OnToolbarStateChanged();
++  }
++#endif
++  return result;
+ }
+ 
+ void BrowserView::UpdateCustomTabBarVisibility(bool visible, bool animate) {
+@@ -3092,6 +3121,11 @@
+ }
+ 
+ bool BrowserView::IsToolbarVisible() const {
++#if BUILDFLAG(IS_ZEDBSD)
++  if (keiland_titlebar_ && keiland_titlebar_->HidesToolbar()) {
++    return false;
++  }
++#endif
+ #if BUILDFLAG(IS_MAC)
+   // Immersive full screen makes it possible to display the toolbar when
+   // kShowFullscreenToolbar is not set.
+@@ -3119,6 +3153,11 @@
+ }
+ 
+ bool BrowserView::IsLocationBarVisible() const {
++#if BUILDFLAG(IS_ZEDBSD)
++  if (keiland_titlebar_) {
++    return true;
++  }
++#endif
+   return WindowFeatureController::From(browser_)->SupportsWindowFeature(
+              WindowFeatureController::WindowFeature::kFeatureLocationBar) &&
+          GetLocationBar()->IsVisible();
+@@ -3235,6 +3274,11 @@
+ }
+ 
+ void BrowserView::ShowAppMenu() {
++#if BUILDFLAG(IS_ZEDBSD)
++  if (keiland_titlebar_ && keiland_titlebar_->ShowAppMenu()) {
++    return;
++  }
++#endif
+   auto* control = ToolbarButtonProvider::From(browser_)->GetAppMenuControl();
+   if (!control) {
+     return;
+--- a/chrome/browser/ui/views/frame/browser_view.h
++++ b/chrome/browser/ui/views/frame/browser_view.h
+@@ -86,6 +86,9 @@
+ class ExclusiveAccessBubbleViewsContext;
+ class GlobalErrorService;
+ class InfoBarContainerView;
++#if BUILDFLAG(IS_ZEDBSD)
++class KeilandTitlebarController;
++#endif
+ class LocationBarView;
+ class MultiContentsView;
+ class OrganizerTrayView;
+@@ -602,6 +605,11 @@
+       DownloadCloseType dialog_type,
+       base::OnceCallback<void(bool)> callback) override;
+   void ShowAppMenu() override;
++#if BUILDFLAG(IS_ZEDBSD)
++  void SetKeilandTitlebar(KeilandTitlebarController* titlebar) {
++    keiland_titlebar_ = titlebar;
++  }
++#endif
+   content::KeyboardEventProcessingResult PreHandleKeyboardEvent(
+       const input::NativeWebKeyboardEvent& event) override;
+   void PreHandleDragUpdate(const content::DropData& drop_data,
+@@ -1412,6 +1420,10 @@
+       tab_strip_web_apps_reparented_state_;
+ 
+   mutable base::WeakPtrFactory<BrowserView> weak_ptr_factory_{this};
++
++#if BUILDFLAG(IS_ZEDBSD)
++  raw_ptr<KeilandTitlebarController> keiland_titlebar_ = nullptr;
++#endif
+ };
+ 
+ #endif  // CHROME_BROWSER_UI_VIEWS_FRAME_BROWSER_VIEW_H_

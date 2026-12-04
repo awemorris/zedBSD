@@ -148,11 +148,13 @@
      asmflags += [ "-fPIC" ]
      cflags += [ "-fPIC" ]
      ldflags += [ "-fPIC" ]
-@@ -1012,6 +1017,9 @@
+@@ -1012,6 +1017,11 @@
    }
    if (rust_abi_target != "") {
      rustflags += [ "--target=$rust_abi_target" ]
-+    if (rust_abi_target == "x86_64-unknown-zedbsd") {
++    if (rust_abi_target == "x86_64-unknown-zedbsd" ||
++        rust_abi_target == "aarch64-unknown-zedbsd" ||
++        rust_abi_target == "riscv64-unknown-zedbsd") {
 +      rustflags += [ "-Zunstable-options" ]
 +    }
    }
@@ -199,6 +201,48 @@
        cpu_abi_cflags += [ "--target=x86_64-unknown-linux-gnu" ]
        cpu_abi_ldflags += [ "--target=x86_64-unknown-linux-gnu" ]
      } else {
+@@ -94,7 +105,18 @@
+       "-mfloat-abi=$arm_float_abi",
+     ]
+   } else if (current_cpu == "arm64") {
+-    if (is_clang && !is_android && !is_fuchsia && !is_chromeos_device) {
++    if (is_zedbsd) {
++      cpu_abi_cflags += [
++        "--target=aarch64-unknown-zedbsd",
++        "-DKERN_USER_ABI_LP64",
++        "-ftls-model=global-dynamic",
++      ]
++      cpu_abi_ldflags += [
++        "--target=aarch64-unknown-zedbsd",
++        "-L$zedbsd_dynamic_dir",
++        "-Wl,-rpath-link,$zedbsd_dynamic_dir",
++      ]
++    } else if (is_clang && !is_android && !is_fuchsia && !is_chromeos_device) {
+       cpu_abi_cflags += [ "--target=aarch64-linux-gnu" ]
+       cpu_abi_ldflags += [ "--target=aarch64-linux-gnu" ]
+     }
+@@ -352,7 +374,20 @@
+       cpu_abi_ldflags += [ "-m64" ]
+     }
+   } else if (current_cpu == "riscv64") {
+-    if (is_clang && !is_android) {
++    if (is_zedbsd) {
++      cpu_abi_cflags += [
++        "--target=riscv64-unknown-zedbsd",
++        "-DKERN_USER_ABI_LP64",
++        "-mno-relax",
++        "-ftls-model=global-dynamic",
++      ]
++      cpu_abi_ldflags += [
++        "--target=riscv64-unknown-zedbsd",
++        "-L$zedbsd_dynamic_dir",
++        "-Wl,-rpath-link,$zedbsd_dynamic_dir",
++        "-Wl,-z,undefs",
++      ]
++    } else if (is_clang && !is_android) {
+       cpu_abi_cflags += [ "--target=riscv64-linux-gnu" ]
+       cpu_abi_ldflags += [ "--target=riscv64-linux-gnu" ]
+     }
 --- a/build/config/linux/BUILD.gn
 +++ b/build/config/linux/BUILD.gn
 @@ -40,7 +40,7 @@
@@ -234,15 +278,19 @@
  }
 --- a/build/config/rust.gni
 +++ b/build/config/rust.gni
-@@ -228,7 +228,14 @@
+@@ -228,7 +228,18 @@
  # (see '*_toolchain_supports_platform above') to enable experimentation with
  # other toolchains.
  rust_abi_target = ""
 -if (is_linux || is_chromeos) {
 +if (is_zedbsd) {
-+  # A target of its own (build/rust/x86_64-unknown-zedbsd.json).
++  # A target of its own (build/rust/*-unknown-zedbsd.json).
 +  if (current_cpu == "x64") {
 +    rust_abi_target = "x86_64-unknown-zedbsd"
++  } else if (current_cpu == "arm64") {
++    rust_abi_target = "aarch64-unknown-zedbsd"
++  } else if (current_cpu == "riscv64") {
++    rust_abi_target = "riscv64-unknown-zedbsd"
 +  } else {
 +    assert(false, "Architecture not supported")
 +  }
@@ -304,7 +352,7 @@
      flag_parser = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
 --- a/build/rust/gni_impl/libclang_args.gni
 +++ b/build/rust/gni_impl/libclang_args.gni
-@@ -36,10 +36,30 @@
+@@ -36,10 +36,32 @@
  # says the wrong thing. We point it to our clang's resource dir which will
  # make it behave consistently with our other command line flags and allows
  # system headers to be found.
@@ -334,6 +382,8 @@
 +  _libclang_extra_args += [
 +    "-D__ZEDBSD__=1",
 +    "-D__unix__=1",
++    "-isystem",
++    rebase_path("$target_sysroot/usr/include", root_build_dir),
 +  ]
 +}
  
@@ -345,7 +395,7 @@
      # output of `--print-cfg`.  If so, then consider also passing extra `args`
      # (derived from `rustflags` maybe?).
      args = [rustc_path, "--print=cfg", f"--target={target}"]
-+    if target == "x86_64-unknown-zedbsd":
++    if target.endswith("-unknown-zedbsd"):
 +        args.append("-Zunstable-options")
 +
 +    env = os.environ.copy()
@@ -376,7 +426,23 @@
      # (but do this _after_ the `_SaveRustEnvAndFlags` call above).
 --- a/build/rust/known-target-triples.txt
 +++ b/build/rust/known-target-triples.txt
-@@ -41,5 +41,6 @@
+@@ -17,6 +17,7 @@
+ aarch64-pc-windows-msvc
+ aarch64-unknown-fuchsia
+ aarch64-unknown-linux-gnu
++aarch64-unknown-zedbsd
+ arm64e-apple-ios
+ arm-unknown-linux-gnueabi
+ arm-unknown-linux-gnueabihf
+@@ -31,6 +32,7 @@
+ loongarch64-unknown-linux-gnu
+ riscv64-linux-android
+ riscv64gc-unknown-linux-gnu
++riscv64-unknown-zedbsd
+ thumbv7neon-linux-androideabi
+ thumbv7neon-unknown-linux-gnueabihf
+ x86_64-apple-darwin
+@@ -41,5 +43,6 @@
  x86_64-pc-windows-msvc
  x86_64-unknown-fuchsia
  x86_64-unknown-linux-gnu
@@ -414,6 +480,72 @@
      "//third_party/rust-toolchain/lib/rustlib/src/rust/library/std/src/os/windows/raw.rs",
      "//third_party/rust-toolchain/lib/rustlib/src/rust/library/std/src/os/windows/thread.rs",
      "//third_party/rust-toolchain/lib/rustlib/src/rust/library/std/src/os/xous/ffi.rs",
+--- /dev/null
++++ b/build/rust/aarch64-unknown-zedbsd.json
+@@ -0,0 +1,33 @@
++{
++  "abi-return-struct-as-int": true,
++  "arch": "aarch64",
++  "crt-objects-fallback": "false",
++  "crt-static-respected": true,
++  "data-layout": "e-m:e-p270:32:32-p271:32:32-p272:64:64-i8:8:32-i16:16:32-i64:64-i128:128-n32:64-S128-Fn32",
++  "default-dwarf-version": 2,
++  "dynamic-linking": true,
++  "features": "+v8a",
++  "has-rpath": true,
++  "has-thread-local": true,
++  "linker-flavor": "gnu-cc",
++  "llvm-target": "aarch64-unknown-zedbsd",
++  "max-atomic-width": 128,
++  "os": "zedbsd",
++  "plt-by-default": false,
++  "position-independent-executables": true,
++  "relro-level": "full",
++  "stack-probes": {
++    "kind": "inline"
++  },
++  "supported-sanitizers": [
++    "address",
++    "memory",
++    "thread",
++    "cfi"
++  ],
++  "target-family": [
++    "unix"
++  ],
++  "target-pointer-width": 64,
++  "tls-model": "global-dynamic"
++}
+--- /dev/null
++++ b/build/rust/riscv64-unknown-zedbsd.json
+@@ -0,0 +1,27 @@
++{
++  "abi-return-struct-as-int": true,
++  "arch": "riscv64",
++  "code-model": "medium",
++  "cpu": "generic-rv64",
++  "crt-objects-fallback": "false",
++  "crt-static-respected": true,
++  "data-layout": "e-m:e-p:64:64-i64:64-i128:128-n32:64-S128",
++  "default-dwarf-version": 2,
++  "dynamic-linking": true,
++  "features": "+m,+a,+f,+d,+c,+zicsr,+zifencei",
++  "has-rpath": true,
++  "has-thread-local": true,
++  "linker-flavor": "gnu-cc",
++  "llvm-abiname": "lp64d",
++  "llvm-target": "riscv64-unknown-zedbsd",
++  "max-atomic-width": 64,
++  "os": "zedbsd",
++  "plt-by-default": false,
++  "position-independent-executables": true,
++  "relro-level": "full",
++  "target-family": [
++    "unix"
++  ],
++  "target-pointer-width": 64,
++  "tls-model": "global-dynamic"
++}
 --- /dev/null
 +++ b/build/rust/x86_64-unknown-zedbsd.json
 @@ -0,0 +1,42 @@
@@ -462,14 +594,28 @@
 \ No newline at end of file
 --- /dev/null
 +++ b/build/toolchain/zedbsd/BUILD.gn
-@@ -0,0 +1,10 @@
+@@ -0,0 +1,24 @@
 +import("//build/toolchain/gcc_toolchain.gni")
 +
-+# zedBSD's x86-64 programs, compiled by zedBSD's clang (clang_base_path)
++# zedBSD's programs, compiled by zedBSD's clang (clang_base_path)
 +# against zedBSD's sysroot (target_sysroot).
 +clang_toolchain("clang_x64") {
 +  toolchain_args = {
 +    current_cpu = "x64"
++    current_os = "zedbsd"
++  }
++}
++
++clang_toolchain("clang_arm64") {
++  toolchain_args = {
++    current_cpu = "arm64"
++    current_os = "zedbsd"
++  }
++}
++
++clang_toolchain("clang_riscv64") {
++  toolchain_args = {
++    current_cpu = "riscv64"
 +    current_os = "zedbsd"
 +  }
 +}

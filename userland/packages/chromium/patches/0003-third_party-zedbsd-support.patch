@@ -7573,7 +7573,7 @@
 +#define HAVE_ELF_AUX_INFO 0
 +#define HAVE_FCNTL 1
 +#define HAVE_GETADDRINFO 0
-+#define HAVE_GETAUXVAL 1
++#define HAVE_GETAUXVAL 0
 +#define HAVE_GETENV 1
 +#define HAVE_GETHRTIME 0
 +#define HAVE_GETOPT 1
@@ -17147,7 +17147,7 @@
 +#define HAVE_BIGENDIAN 0
 +#define HAVE_FAST_UNALIGNED 0
 +#define HAVE_ARPA_INET_H 0
-+#define HAVE_ASM_HWPROBE_H 1
++#define HAVE_ASM_HWPROBE_H 0
 +#define HAVE_ASM_TYPES_H 1
 +#define HAVE_CDIO_PARANOIA_H 0
 +#define HAVE_CDIO_PARANOIA_PARANOIA_H 0
@@ -17200,7 +17200,7 @@
 +#define HAVE_ELF_AUX_INFO 0
 +#define HAVE_FCNTL 1
 +#define HAVE_GETADDRINFO 0
-+#define HAVE_GETAUXVAL 1
++#define HAVE_GETAUXVAL 0
 +#define HAVE_GETENV 1
 +#define HAVE_GETHRTIME 0
 +#define HAVE_GETOPT 1
@@ -36189,3 +36189,310 @@
      }
  
      void recycleSecondaryCommandBuffers(GrVkCommandPool* cmdPool);
+--- a/third_party/zlib/BUILD.gn
++++ b/third_party/zlib/BUILD.gn
+@@ -129,6 +129,8 @@
+       defines += [ "ARMV8_OS_FUCHSIA" ]
+     } else if (is_win) {
+       defines += [ "ARMV8_OS_WINDOWS" ]
++    } else if (is_zedbsd) {
++      defines += [ "ARMV8_OS_ZEDBSD" ]
+     } else {
+       assert(false, "Unsupported ARM OS")
+     }
+--- a/third_party/zlib/cpu_features.c
++++ b/third_party/zlib/cpu_features.c
+@@ -39,7 +39,8 @@
+ #ifndef CPU_NO_SIMD
+ 
+ #if defined(ARMV8_OS_ANDROID) || defined(ARMV8_OS_LINUX) || \
+-    defined(ARMV8_OS_FUCHSIA) || defined(ARMV8_OS_IOS)
++    defined(ARMV8_OS_FUCHSIA) || defined(ARMV8_OS_IOS) || \
++    defined(ARMV8_OS_ZEDBSD)
+ #include <pthread.h>
+ #endif
+ 
+@@ -69,7 +70,7 @@
+ #if defined(ARMV8_OS_ANDROID) || defined(ARMV8_OS_LINUX) || \
+     defined(ARMV8_OS_MACOS) || defined(ARMV8_OS_FUCHSIA) || \
+     defined(X86_NOT_WINDOWS) || defined(ARMV8_OS_IOS) || \
+-    defined(RISCV_RVV)
++    defined(ARMV8_OS_ZEDBSD) || defined(RISCV_RVV)
+ #if !defined(ARMV8_OS_MACOS)
+ // _cpu_check_features() doesn't need to do anything on mac/arm since all
+ // features are known at build time, so don't call it.
+@@ -144,6 +145,9 @@
+     len = sizeof(val);
+     arm_cpu_enable_pmull = sysctlbyname("hw.optional.arm.FEAT_PMULL", &val, &len, 0, 0) == 0
+                && val != 0;
++#elif defined(ARMV8_OS_ZEDBSD)
++    arm_cpu_enable_crc32 = 0;
++    arm_cpu_enable_pmull = 0;
+ #endif
+ }
+ #endif
+--- a/third_party/webrtc/rtc_base/platform_thread.cc
++++ b/third_party/webrtc/rtc_base/platform_thread.cc
+@@ -50,10 +50,10 @@
+ #if defined(WEBRTC_WIN)
+   return SetThreadPriority(GetCurrentThread(),
+                            Win32PriorityFromThreadPriority(priority)) != FALSE;
+-#elif defined(WEBRTC_FUCHSIA) || \
++#elif defined(WEBRTC_FUCHSIA) || defined(__ZEDBSD__) || \
+     (defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__))
+-  // Setting thread priorities is not supported in NaCl, Fuchsia or Emscripten
+-  // without pthreads.
++  // Setting thread priorities is not supported in NaCl, Fuchsia, zedBSD or
++  // Emscripten without pthreads.
+   return true;
+ #elif defined(WEBRTC_CHROMIUM_BUILD) && defined(WEBRTC_LINUX)
+   // TODO(tommi): Switch to the same mechanism as Chromium uses for changing
+--- a/third_party/webrtc/rtc_base/physical_socket_server.cc
++++ b/third_party/webrtc/rtc_base/physical_socket_server.cc
+@@ -765,7 +765,7 @@
+       *slevel = IPPROTO_IP;
+       *sopt = IP_DONTFRAGMENT;
+       break;
+-#elif defined(WEBRTC_MAC) || defined(BSD)
++#elif defined(WEBRTC_MAC) || defined(BSD) || defined(__ZEDBSD__)
+       RTC_LOG(LS_WARNING) << "Socket::OPT_DONTFRAGMENT not supported.";
+       return -1;
+ #elif defined(WEBRTC_POSIX)
+--- a/third_party/dav1d/libdav1d/src/cpu.c
++++ b/third_party/dav1d/libdav1d/src/cpu.c
+@@ -53,7 +53,7 @@
+ #endif
+ #endif
+ 
+-#if HAVE_GETAUXVAL || HAVE_ELF_AUX_INFO
++#if (HAVE_GETAUXVAL || HAVE_ELF_AUX_INFO) && !defined(__ZEDBSD__)
+ #include <sys/auxv.h>
+ #endif
+ 
+@@ -114,9 +114,9 @@
+ }
+ 
+ COLD unsigned long dav1d_getauxval(unsigned long type) {
+-#if HAVE_GETAUXVAL
++#if HAVE_GETAUXVAL && !defined(__ZEDBSD__)
+     return getauxval(type);
+-#elif HAVE_ELF_AUX_INFO
++#elif HAVE_ELF_AUX_INFO && !defined(__ZEDBSD__)
+     unsigned long aux = 0;
+     int ret = elf_aux_info(type, &aux, sizeof(aux));
+     if (ret != 0)
+--- a/third_party/dav1d/libdav1d/src/arm/cpu.c
++++ b/third_party/dav1d/libdav1d/src/arm/cpu.c
+@@ -32,7 +32,7 @@
+ #include "src/cpu.h"
+ #include "src/arm/cpu.h"
+ 
+-#if HAVE_GETAUXVAL || HAVE_ELF_AUX_INFO
++#if (HAVE_GETAUXVAL || HAVE_ELF_AUX_INFO) && !defined(__ZEDBSD__)
+ #include <sys/auxv.h>
+ 
+ #if ARCH_AARCH64
+--- a/third_party/dav1d/libdav1d/src/riscv/cpu.c
++++ b/third_party/dav1d/libdav1d/src/riscv/cpu.c
+@@ -32,7 +32,7 @@
+ #include "src/cpu.h"
+ #include "src/riscv/cpu.h"
+ 
+-#if HAVE_GETAUXVAL || HAVE_ELF_AUX_INFO
++#if (HAVE_GETAUXVAL || HAVE_ELF_AUX_INFO) && !defined(__ZEDBSD__)
+ #include <sys/auxv.h>
+ #define HWCAP_RVV (1 << ('v' - 'a'))
+ #endif
+@@ -41,7 +41,7 @@
+ 
+ COLD unsigned dav1d_get_cpu_flags_riscv(void) {
+     unsigned flags = dav1d_get_default_cpu_flags();
+-#if HAVE_GETAUXVAL || HAVE_ELF_AUX_INFO
++#if (HAVE_GETAUXVAL || HAVE_ELF_AUX_INFO) && !defined(__ZEDBSD__)
+     unsigned long hw_cap = dav1d_getauxval(AT_HWCAP);
+     flags |= (hw_cap & HWCAP_RVV) && dav1d_has_compliant_rvv() ? DAV1D_RISCV_CPU_FLAG_V : 0;
+ #endif
+--- a/third_party/libvpx/source/libvpx/vpx_ports/aarch64_cpudetect.c
++++ b/third_party/libvpx/source/libvpx/vpx_ports/aarch64_cpudetect.c
+@@ -207,7 +207,16 @@
+   return flags;
+ }
+ 
+-#else  // end __Fuchsia__
++#elif defined(__ZEDBSD__)
++static int arm_get_cpu_caps(void) {
++  int flags = 0;
++#if HAVE_NEON
++  flags |= HAS_NEON;  // Neon is mandatory in Armv8.0-A.
++#endif  // HAVE_NEON
++  return flags;
++}
++
++#else  // end __ZEDBSD__
+ #error \
+     "Runtime CPU detection selected, but no CPU detection method available" \
+ "for your platform. Rerun configure with --disable-runtime-cpu-detect."
+--- a/third_party/libaom/source/libaom/aom_ports/aarch64_cpudetect.c
++++ b/third_party/libaom/source/libaom/aom_ports/aarch64_cpudetect.c
+@@ -206,7 +206,16 @@
+   return flags;
+ }
+ 
+-#else  // end __Fuchsia__
++#elif defined(__ZEDBSD__)
++static int arm_get_cpu_caps(void) {
++  int flags = 0;
++#if HAVE_NEON
++  flags |= HAS_NEON;  // Neon is mandatory in Armv8.0-A.
++#endif  // HAVE_NEON
++  return flags;
++}
++
++#else  // end __ZEDBSD__
+ #error \
+     "Runtime CPU detection selected, but no CPU detection method " \
+ "available for your platform. Rerun cmake with -DCONFIG_RUNTIME_CPU_DETECT=0."
+--- a/third_party/libaom/source/libaom/aom_ports/riscv_cpudetect.c
++++ b/third_party/libaom/source/libaom/aom_ports/riscv_cpudetect.c
+@@ -17,7 +17,7 @@
+ 
+ #include "aom_ports/riscv.h"
+ 
+-#if CONFIG_RUNTIME_CPU_DETECT
++#if CONFIG_RUNTIME_CPU_DETECT && !defined(__ZEDBSD__)
+ 
+ #include <sys/auxv.h>
+ 
+--- a/third_party/sqlite/dev/sqlite3_shim.c
++++ b/third_party/sqlite/dev/sqlite3_shim.c
+@@ -9,6 +9,10 @@
+ // other SQLite libraries loaded by the system libraries. This only matters when
+ // using the component build, where our SQLite's symbols are visible to the
+ // dynamic library loader.
++#if defined(__ZEDBSD__)
++#include <alloca.h>
++#endif
++
+ #include "third_party/sqlite/src/amalgamation_dev/rename_exports.h"
+ 
+ #include "third_party/sqlite/sqlite3_shim_fixups.h"
+--- a/third_party/sqlite/src/amalgamation/sqlite3.c
++++ b/third_party/sqlite/src/amalgamation/sqlite3.c
+@@ -1,3 +1,6 @@
++#if defined(__ZEDBSD__)
++#include <alloca.h>
++#endif
+ /******************************************************************************
+ ** This file is an amalgamation of many separate C source files from SQLite
+ ** version 3.54.1.  By combining all the individual C code files into this
+--- a/third_party/zlib/contrib/minizip/ioapi.c
++++ b/third_party/zlib/contrib/minizip/ioapi.c
+@@ -14,7 +14,7 @@
+         #define _CRT_SECURE_NO_WARNINGS
+ #endif
+ 
+-#if defined(__APPLE__) || defined(__Fuchsia__) || defined(IOAPI_NO_64) || defined(__HAIKU__) || defined(MINIZIP_FOPEN_NO_64) || (defined(__ANDROID_API__) && __ANDROID_API__ < 24)
++#if defined(__APPLE__) || defined(__Fuchsia__) || defined(IOAPI_NO_64) || defined(__HAIKU__) || defined(MINIZIP_FOPEN_NO_64) || (defined(__ANDROID_API__) && __ANDROID_API__ < 24) || defined(__ZEDBSD__)
+ /* In darwin and perhaps other BSD variants off_t is a 64 bit value, hence no need for specific 64 bit functions */
+ #define FOPEN_FUNC(filename, mode) fopen(filename, mode)
+ #define FTELLO_FUNC(stream) ftello(stream)
+--- a/third_party/cpuinfo/src/src/init.c
++++ b/third_party/cpuinfo/src/src/init.c
+@@ -12,6 +12,12 @@
+ #include "TargetConditionals.h"
+ #endif
+ 
++#if defined(__ZEDBSD__) && (CPUINFO_ARCH_ARM || CPUINFO_ARCH_ARM64)
++struct cpuinfo_arm_isa cpuinfo_isa = {0};
++#elif defined(__ZEDBSD__) && (CPUINFO_ARCH_RISCV32 || CPUINFO_ARCH_RISCV64)
++struct cpuinfo_riscv_isa cpuinfo_isa = {0};
++#endif
++
+ #if defined(_WIN32) || defined(__CYGWIN__)
+ static INIT_ONCE init_guard = INIT_ONCE_STATIC_INIT;
+ #elif !defined(__EMSCRIPTEN__) || defined(__EMSCRIPTEN_PTHREADS__)
+--- a/third_party/boringssl/src/crypto/cpu_aarch64_linux.cc
++++ b/third_party/boringssl/src/crypto/cpu_aarch64_linux.cc
+@@ -64,3 +64,12 @@
+ }
+ 
+ #endif  // OPENSSL_AARCH64 && OPENSSL_LINUX && !OPENSSL_STATIC_ARMCAP
++
++#if defined(OPENSSL_AARCH64) && defined(__ZEDBSD__) && \
++    !defined(OPENSSL_STATIC_ARMCAP) && !defined(OPENSSL_NO_ASM)
++
++void bssl::OPENSSL_cpuid_setup() {
++  bssl::OPENSSL_armcap_P |= ARMV7_NEON;
++}
++
++#endif
+--- a/third_party/xnnpack/src/src/configs/hardware-config.c
++++ b/third_party/xnnpack/src/src/configs/hardware-config.c
+@@ -38,7 +38,7 @@
+ #include "HAP_power.h"  // NOLINT - part of the hexagon SDK
+ #endif
+ 
+-#if XNN_ARCH_RISCV
++#if XNN_ARCH_RISCV && !defined(__ZEDBSD__)
+ #include <inttypes.h>
+ #include <sys/auxv.h>
+ 
+@@ -198,7 +198,7 @@
+ }
+ #endif  // XNN_ENABLE_CPUINFO && XNN_ARCH_ARM
+ 
+-#if XNN_ARCH_RISCV
++#if XNN_ARCH_RISCV && !defined(__ZEDBSD__)
+ 
+ #include <unistd.h>
+ #include <sys/syscall.h>
+@@ -398,7 +398,7 @@
+   FARF(ALWAYS, "HEXAGON CLKFREQHZ %d\n", clkFreqHz);
+ #endif  // XNN_ARCH_HEXAGON
+ 
+-  #if XNN_ARCH_RISCV
++  #if XNN_ARCH_RISCV && !defined(__ZEDBSD__)
+     // TODO: Use cpuinfo when fp16 detect works
+     const long hwcap = getauxval(AT_HWCAP);
+     xnn_log_debug("getauxval(AT_HWCAP) = %08lX", hwcap);
+--- a/third_party/highway/src/hwy/targets.cc
++++ b/third_party/highway/src/hwy/targets.cc
+@@ -688,6 +688,7 @@
+ static int64_t DetectTargets() {
+   int64_t bits = 0;
+ 
++#if defined(AT_HWCAP)
+   const CapBits hw = getauxval(AT_HWCAP);
+ 
+   if ((hw & COMPAT_HWCAP_ISA_V) == COMPAT_HWCAP_ISA_V) {
+@@ -717,6 +718,7 @@
+       bits |= HWY_RVV;
+     }
+   }
++#endif
+ 
+   return bits;
+ }
+--- a/third_party/highway/src/hwy/detect_targets.h
++++ b/third_party/highway/src/hwy/detect_targets.h
+@@ -346,7 +346,8 @@
+ #ifndef HWY_BROKEN_RVV  // allow override
+ // HWY_RVV fails to compile with GCC < 13 or Clang < 16.
+ #if HWY_ARCH_RISCV &&                                     \
+-    ((HWY_COMPILER_CLANG && HWY_COMPILER_CLANG < 1600) || \
++    (defined(__ZEDBSD__) ||                               \
++     (HWY_COMPILER_CLANG && HWY_COMPILER_CLANG < 1600) || \
+      (HWY_COMPILER_GCC_ACTUAL && HWY_COMPILER_GCC_ACTUAL < 1300))
+ #define HWY_BROKEN_RVV (HWY_RVV)
+ #else
+--- a/third_party/ffmpeg/ffmpeg_generated.gni
++++ b/third_party/ffmpeg/ffmpeg_generated.gni
+@@ -16,7 +16,7 @@
+ ffmpeg_c_deps = []
+ ffmpeg_asm_deps = []
+ 
+-use_linux_config = is_linux || is_chromeos || is_fuchsia
++use_linux_config = is_linux || is_chromeos || is_fuchsia || is_zedbsd
+ 
+ ffmpeg_asm_deps += [
+   "libavcodec/x86/sbrdsp.asm",
