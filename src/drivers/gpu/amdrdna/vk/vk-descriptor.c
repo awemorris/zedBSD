@@ -795,6 +795,55 @@ amdrdna_vk_texel_format(
 }
 
 /*
+ * Vertex buffer formats: VkFormat, GFX10_FORMAT code, channel count, and
+ * byte stride per element.
+ *
+ * Values referenced: Mesa 25.0.7 src/amd/registers/gfx10-rsrc.json
+ * (enum GFX10_FORMAT) and src/amd/common/ac_formats.c.
+ */
+static const struct descriptor_storage_format descriptor_vertex_formats[] = {
+	{ VK_FORMAT_R8_UNORM, 1U, 1U, 1U },
+	{ VK_FORMAT_R8_SNORM, 2U, 1U, 1U },
+	{ VK_FORMAT_R8_UINT, 5U, 1U, 1U },
+	{ VK_FORMAT_R8_SINT, 6U, 1U, 1U },
+	{ VK_FORMAT_R16_UNORM, 7U, 1U, 2U },
+	{ VK_FORMAT_R16_SNORM, 8U, 1U, 2U },
+	{ VK_FORMAT_R16_UINT, 11U, 1U, 2U },
+	{ VK_FORMAT_R16_SINT, 12U, 1U, 2U },
+	{ VK_FORMAT_R16_SFLOAT, 13U, 1U, 2U },
+	{ VK_FORMAT_R8G8_UNORM, 14U, 2U, 2U },
+	{ VK_FORMAT_R8G8_SNORM, 15U, 2U, 2U },
+	{ VK_FORMAT_R8G8_UINT, 18U, 2U, 2U },
+	{ VK_FORMAT_R8G8_SINT, 19U, 2U, 2U },
+	{ VK_FORMAT_R32_UINT, 20U, 1U, 4U },
+	{ VK_FORMAT_R32_SINT, 21U, 1U, 4U },
+	{ VK_FORMAT_R32_SFLOAT, 22U, 1U, 4U },
+	{ VK_FORMAT_R16G16_UNORM, 23U, 2U, 4U },
+	{ VK_FORMAT_R16G16_SNORM, 24U, 2U, 4U },
+	{ VK_FORMAT_R16G16_UINT, 27U, 2U, 4U },
+	{ VK_FORMAT_R16G16_SINT, 28U, 2U, 4U },
+	{ VK_FORMAT_R16G16_SFLOAT, 29U, 2U, 4U },
+	{ VK_FORMAT_R8G8B8A8_UNORM, 56U, 4U, 4U },
+	{ VK_FORMAT_R8G8B8A8_SNORM, 57U, 4U, 4U },
+	{ VK_FORMAT_R8G8B8A8_UINT, 60U, 4U, 4U },
+	{ VK_FORMAT_R8G8B8A8_SINT, 61U, 4U, 4U },
+	{ VK_FORMAT_R32G32_UINT, 62U, 2U, 8U },
+	{ VK_FORMAT_R32G32_SINT, 63U, 2U, 8U },
+	{ VK_FORMAT_R32G32_SFLOAT, 64U, 2U, 8U },
+	{ VK_FORMAT_R16G16B16A16_UNORM, 65U, 4U, 8U },
+	{ VK_FORMAT_R16G16B16A16_SNORM, 66U, 4U, 8U },
+	{ VK_FORMAT_R16G16B16A16_UINT, 69U, 4U, 8U },
+	{ VK_FORMAT_R16G16B16A16_SINT, 70U, 4U, 8U },
+	{ VK_FORMAT_R16G16B16A16_SFLOAT, 71U, 4U, 8U },
+	{ VK_FORMAT_R32G32B32_UINT, 72U, 3U, 12U },
+	{ VK_FORMAT_R32G32B32_SINT, 73U, 3U, 12U },
+	{ VK_FORMAT_R32G32B32_SFLOAT, 74U, 3U, 12U },
+	{ VK_FORMAT_R32G32B32A32_UINT, 75U, 4U, 16U },
+	{ VK_FORMAT_R32G32B32A32_SINT, 76U, 4U, 16U },
+	{ VK_FORMAT_R32G32B32A32_SFLOAT, 77U, 4U, 16U },
+};
+
+/*
  * Reports the buffer descriptor format of a vertex attribute format, its
  * channels and its bytes; false for a format the executor does not fetch.
  */
@@ -805,52 +854,18 @@ amdrdna_vk_vertex_format(
 	uint32_t *components,
 	uint32_t *bytes)
 {
-	/* Floats, unsigned integers and four unorm bytes. */
-	switch (format) {
-	case VK_FORMAT_R32_SFLOAT:
-		*code = AMDRDNA_GFX10_VERTEX_FLOAT1;
-		*components = 1U;
-		break;
-	case VK_FORMAT_R32G32_SFLOAT:
-		*code = AMDRDNA_GFX10_VERTEX_FLOAT2;
-		*components = 2U;
-		break;
-	case VK_FORMAT_R32G32B32_SFLOAT:
-		*code = AMDRDNA_GFX10_VERTEX_FLOAT3;
-		*components = 3U;
-		break;
-	case VK_FORMAT_R32G32B32A32_SFLOAT:
-		*code = AMDRDNA_GFX10_VERTEX_FLOAT4;
-		*components = 4U;
-		break;
-	case VK_FORMAT_R32_UINT:
-		*code = AMDRDNA_GFX10_VERTEX_UINT1;
-		*components = 1U;
-		break;
-	case VK_FORMAT_R32G32_UINT:
-		*code = AMDRDNA_GFX10_VERTEX_UINT2;
-		*components = 2U;
-		break;
-	case VK_FORMAT_R32G32B32_UINT:
-		*code = AMDRDNA_GFX10_VERTEX_UINT3;
-		*components = 3U;
-		break;
-	case VK_FORMAT_R32G32B32A32_UINT:
-		*code = AMDRDNA_GFX10_VERTEX_UINT4;
-		*components = 4U;
-		break;
-	case VK_FORMAT_R8G8B8A8_UNORM:
-		*code = AMDRDNA_GFX10_VERTEX_UNORM8X4;
-		*components = 4U;
-		*bytes = 4U;
-		return true;
-	default:
-		return false;
+	size_t index;
+
+	for (index = 0U; index < sizeof(descriptor_vertex_formats) / sizeof(descriptor_vertex_formats[0]); index++) {
+		if (descriptor_vertex_formats[index].format == format) {
+			*code = descriptor_vertex_formats[index].code;
+			*components = descriptor_vertex_formats[index].channels;
+			*bytes = descriptor_vertex_formats[index].bytes;
+			return true;
+		}
 	}
 
-	/* Succeeded: four bytes a channel. */
-	*bytes = *components * 4U;
-	return true;
+	return false;
 }
 
 /*

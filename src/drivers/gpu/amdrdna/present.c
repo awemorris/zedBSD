@@ -701,9 +701,17 @@ present_present(
 
 	/* Reports a frame the lease or the display does not take. */
 	if (error != 0) {
+		uint32_t disp_w = device->display.width;
+		uint32_t disp_h = device->display.height;
+		uint32_t disp_s = device->display.stride;
+		uint64_t node_lease = node->lease;
+		unsigned same_owner = (node->owner == session) ? 1U : 0U;
 		mutex_unlock(&node->present_lock);
-		amdrdna_mark("present refused (%d): blob %u stride %u offset %llu %ux%u", error, (unsigned)blob, (unsigned)request->stride,
-			  (unsigned long long)request->offset, (unsigned)request->width, (unsigned)request->height);
+		amdrdna_mark("present refused (%d): blob %u kind %u stride %u/%u offset %llu %ux%u/%ux%u owner %u lease %llu/%llu",
+		    error, (unsigned)blob, (unsigned)resource->kind, (unsigned)request->stride, (unsigned)disp_s,
+		    (unsigned long long)request->offset, (unsigned)request->width, (unsigned)request->height,
+		    (unsigned)disp_w, (unsigned)disp_h, same_owner,
+		    (unsigned long long)request->lease, (unsigned long long)node_lease);
 		return error;
 	}
 
@@ -1429,7 +1437,9 @@ present_firmware_mode(
 
 	error = 0;
 	if (display->mode_known) {
-		uint32_t fw_stride = (node->device->gop.pitch_word + 1U) * PRESENT_PIXEL_BYTES;
+		uint32_t fw_stride = (node->device->gop.loader_stride != 0U) ?
+		    (node->device->gop.loader_stride * PRESENT_PIXEL_BYTES) :
+		    ((node->device->gop.pitch_word + 1U) * PRESENT_PIXEL_BYTES);
 		if (display->mode.width != display->firmware_mode.width ||
 		    display->mode.height != display->firmware_mode.height ||
 		    display->mode.pixel_khz != display->firmware_mode.pixel_khz ||

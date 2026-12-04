@@ -558,8 +558,8 @@ drv_i915_rps_init_gen9(
 	if (rps->pcode_ok == 0)
 		rps->efficient_freq = rps->rp1_freq;
 
-	/* The frequency is requested once and not followed. */
-	rps->fixed = 1;
+	/* Dynamic RPS follows the busy time via the timer on Gen9 as well. */
+	rps->fixed = 0;
 }
 
 /*

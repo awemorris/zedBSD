@@ -975,6 +975,16 @@ sink_limit(
 		break;
 	}
 
+	/* The firmware already lit its mode on this link; do not underestimate below it. */
+	if (device->gop.h_total != 0U && device->gop.v_total != 0U && device->display.refresh_millihz != 0U) {
+		uint64_t fw_khz = ((uint64_t)device->gop.h_total * device->gop.v_total *
+		    device->display.refresh_millihz + 500000ULL) / 1000000ULL;
+		if (fw_khz > limit)
+			limit = (uint32_t)fw_khz;
+	}
+	if (device->display.mode_known && device->display.firmware_mode.pixel_khz > limit)
+		limit = device->display.firmware_mode.pixel_khz;
+
 	/* The sink's own range limit. */
 	if (sink->edid.max_pixel_khz != 0U && sink->edid.max_pixel_khz < limit)
 		limit = sink->edid.max_pixel_khz;
@@ -1007,7 +1017,7 @@ sink_carried(
 	clock_error = amdrdna_mode_clocks(device, &input);
 	if (clock_error != 0)
 		amdrdna_mark("A10 note: the board's clocks were not read (%d); the signal's limit alone decides", clock_error);
-	pitch = device->gop.pitch_word + 1U;
+	pitch = (device->gop.loader_stride != 0U) ? device->gop.loader_stride : (device->gop.pitch_word + 1U);
 
 	/* Each listed mode. */
 	for (at = 0U; at < sink->edid.mode_count; at++) {
@@ -1020,9 +1030,8 @@ sink_carried(
 
 		/* The frames hold its rows and lines (once they exist). */
 		if (display->frame_bytes != 0U) {
-			if ((uint64_t)mode->width * SINK_PIXEL_BYTES > display->stride)
-				continue;
-			if ((uint64_t)display->stride * mode->height > display->frame_bytes)
+			uint64_t mode_stride = (uint64_t)mode->width * SINK_PIXEL_BYTES;
+			if (mode_stride * mode->height > display->frame_bytes)
 				continue;
 		}
 

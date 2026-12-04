@@ -330,6 +330,7 @@ relight_transmitter(
 	if (action == RELIGHT_TRANSMITTER_ON) {
 		command.lanes = RELIGHT_LANES;
 		command.symbol_10khz = pixel_10khz;
+		command.front_ends = (uint8_t)(1U << device->gop.output_front);
 	} else {
 		command.connector_id = (uint8_t)(sink->connector.connector_object & 255U);
 	}

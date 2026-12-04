@@ -321,5 +321,4 @@ CONFIG_USERLAND_PROGRAMS          += \
 	mview \
 	zgears \
 	chromium \
-	clang \
 	emacs

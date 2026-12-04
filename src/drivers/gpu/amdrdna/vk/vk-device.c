@@ -1001,16 +1001,8 @@ device_format_features(
 	}
 
 	/* The vertex formats. */
-	switch (format) {
-	case VK_FORMAT_R32_SFLOAT:
-	case VK_FORMAT_R32G32_SFLOAT:
-	case VK_FORMAT_R32G32B32_SFLOAT:
-	case VK_FORMAT_R32G32B32A32_SFLOAT:
+	if (amdrdna_vk_vertex_format(format, &code, &components, &bytes))
 		properties->bufferFeatures = VK_FORMAT_FEATURE_VERTEX_BUFFER_BIT;
-		break;
-	default:
-		break;
-	}
 
 	/*
 	 * The storage formats: a storage image's, copied, and a colour

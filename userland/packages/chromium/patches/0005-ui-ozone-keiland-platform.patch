@@ -1787,7 +1787,7 @@
 +#endif  // UI_OZONE_PLATFORM_KEILAND_KEILAND_TITLEBAR_H_
 --- /dev/null
 +++ b/ui/ozone/platform/keiland/keiland_window.cc
-@@ -0,0 +1,1350 @@
+@@ -0,0 +1,1360 @@
 +// Copyright 2026 The Chromium Authors and zedBSD Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -2269,9 +2269,19 @@
 +  kl_window_follow_scale(window_);
 +  const unsigned scale_96 = kl_window_scale(window_);
 +  if (scale_96 > 0U) {
-+    if (KeilandScreen* screen = KeilandScreen::GetInstance()) {
-+      screen->SetDeviceScaleFactor(static_cast<float>(scale_96) / 96.0f);
-+    }
++    /* Defer until CreatePlatformWindow returns so platform_window_ is set. */
++    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
++        FROM_HERE,
++        base::BindOnce(
++            [](base::WeakPtr<KeilandWindow> self, unsigned scale) {
++              if (!self) {
++                return;
++              }
++              if (KeilandScreen* screen = KeilandScreen::GetInstance()) {
++                screen->SetDeviceScaleFactor(static_cast<float>(scale) / 96.0f);
++              }
++            },
++            weak_ptr_factory_.GetWeakPtr(), scale_96));
 +  }
 +  uint32_t width = 0;
 +  uint32_t height = 0;

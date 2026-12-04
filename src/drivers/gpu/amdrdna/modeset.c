@@ -728,7 +728,8 @@ amdrdna_mode_set(
 
 	if (stride != 0U && (stride % MODESET_PIXEL_BYTES) != 0U)
 		return EINVAL;
-	pitch_pixels = (stride != 0U) ? (stride / MODESET_PIXEL_BYTES) : (device->gop.pitch_word + 1U);
+	pitch_pixels = (stride != 0U) ? (stride / MODESET_PIXEL_BYTES) :
+	    ((device->gop.loader_stride != 0U) ? device->gop.loader_stride : (device->gop.pitch_word + 1U));
 	if (pitch_pixels == 0U)
 		return EINVAL;
 	effective_stride = pitch_pixels * MODESET_PIXEL_BYTES;
@@ -1259,7 +1260,7 @@ modeset_switch(
 	 */
 	clock = (struct amdrdna_pixel_clock_command){ 0 };
 	clock.pixel_100hz = timing->pixel_khz * 10U;
-	clock.pll = (uint8_t)MODESET_FIRST_PHY_PLL;
+	clock.pll = (uint8_t)(MODESET_FIRST_PHY_PLL + pipe->sink->connector.transmitter);
 	clock.encoder_object = (uint8_t)(pipe->sink->connector.encoder_object & 255U);
 	clock.mode = (uint8_t)pipe->mode;
 	clock.flags = MODESET_CLOCK_FLAGS;
@@ -1673,6 +1674,7 @@ modeset_output(
 	if (action == MODESET_TRANSMITTER_ON) {
 		transmitter.lanes = MODESET_LANES;
 		transmitter.symbol_10khz = pixel_10khz;
+		transmitter.front_ends = (uint8_t)(1U << device->gop.output_front);
 	} else {
 		transmitter.connector_id = (uint8_t)(pipe->sink->connector.connector_object & 255U);
 	}
