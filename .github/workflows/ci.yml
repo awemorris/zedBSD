@@ -184,17 +184,19 @@ jobs:
           path: artifacts
 
       - name: Checkout R2 release helper
-        if: ${{ secrets.R2_ACCESS_KEY_ID != '' && secrets.R2_SECRET_ACCESS_KEY != '' }}
         uses: actions/checkout@v4
         with:
           sparse-checkout: mk/tools/release
 
       - name: Publish release to Cloudflare R2
-        if: ${{ secrets.R2_ACCESS_KEY_ID != '' && secrets.R2_SECRET_ACCESS_KEY != '' }}
         env:
           R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
         run: |
+          if [ -z "$R2_ACCESS_KEY_ID" ] || [ -z "$R2_SECRET_ACCESS_KEY" ]; then
+            echo "R2 secrets not set; skipping R2 upload."
+            exit 0
+          fi
           python3 mk/tools/release/r2.py publish-release \
             --tag "nightly-${{ github.run_number }}" \
             --name "Nightly Build ${{ github.run_number }}" \
