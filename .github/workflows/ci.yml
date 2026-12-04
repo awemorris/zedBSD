@@ -169,6 +169,11 @@ jobs:
     needs:
       - build-os
     steps:
+      - name: Checkout R2 release helper
+        uses: actions/checkout@v4
+        with:
+          sparse-checkout: mk/tools/release
+
       - name: Download the disk images
         uses: actions/download-artifact@v4
         with:
@@ -182,11 +187,6 @@ jobs:
           pattern: system-*
           merge-multiple: true
           path: artifacts
-
-      - name: Checkout R2 release helper
-        uses: actions/checkout@v4
-        with:
-          sparse-checkout: mk/tools/release
 
       - name: Publish release to Cloudflare R2
         env:
