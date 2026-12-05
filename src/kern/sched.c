@@ -1588,6 +1588,8 @@ sched_wait_task(
 
 	/* Consumes an earlier notification without sleeping. */
 	cpu = sched_cpu_state(thread->sched.cpu);
+	if (cpu->sleep_switching != NULL)
+		complete_sleep_switch(cpu);
 	ignored = spin_lock_irqsave(&cpu->lock);
 
 	(void)ignored;
@@ -1712,6 +1714,8 @@ sched_sleep(
 
 	/* Publishes the sleep, with the deadline on the sleep queue. */
 	cpu = sched_cpu_state(thread->sched.cpu);
+	if (cpu->sleep_switching != NULL)
+		complete_sleep_switch(cpu);
 	ignored = spin_lock_irqsave(&cpu->lock);
 
 	(void)ignored;
@@ -1755,6 +1759,8 @@ sched_sleep_locked(
 
 	/* Publishes the sleep before dropping the condition lock. */
 	cpu = sched_cpu_state(thread->sched.cpu);
+	if (cpu->sleep_switching != NULL)
+		complete_sleep_switch(cpu);
 	spin_lock(&cpu->lock);
 	sleep_arm_locked(cpu, thread, timeout_tick);
 	spin_unlock(condition_lock);
@@ -1794,6 +1800,8 @@ sched_sleep_locked_interruptible(
 	/* Not the idle thread, which has nothing to switch to and would stay on the sleep queue. */
 	refuse_idle_sleep(thread, "sched_sleep_locked_interruptible", __builtin_return_address(0));
 	cpu = sched_cpu_state(thread->sched.cpu);
+	if (cpu->sleep_switching != NULL)
+		complete_sleep_switch(cpu);
 	spin_lock(&cpu->lock);
 
 	/*
@@ -1853,6 +1861,8 @@ sched_sleep_locked_notify(
 
 	/* Publishes the sleep before dropping the condition lock. */
 	cpu = sched_cpu_state(thread->sched.cpu);
+	if (cpu->sleep_switching != NULL)
+		complete_sleep_switch(cpu);
 	spin_lock(&cpu->lock);
 	sleep_arm_locked(cpu, thread, timeout_tick);
 	spin_unlock(condition_lock);
@@ -1976,6 +1986,7 @@ sched_idle(
 	/* Runs queued work, then halts until the next interrupt. */
 	for (;;) {
 		(void)hal_irq_disable();
+		complete_handoff(sched_cpu_state(cpu));
 		if (sched_has_runnable())
 			sched_switch();
 		if (curthread != idle)
@@ -3972,6 +3983,16 @@ complete_sleep_switch(
 
 	if (pending != 0)
 		sched_wakeup(thread);
+}
+
+void
+sched_complete_switch(void)
+{
+	struct sched_cpu *cpu;
+
+	cpu = sched_cpu_state(hal_cpu_current());
+	complete_retired(cpu);
+	complete_handoff(cpu);
 }
 
 static void

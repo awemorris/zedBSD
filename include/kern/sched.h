@@ -297,6 +297,9 @@ void
 sched_awake_from_sleep(
 	struct thread *thread);
 
+void
+sched_complete_switch(void);
+
 uint64_t
 sched_ticks(void);
 

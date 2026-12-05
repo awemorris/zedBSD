@@ -822,6 +822,7 @@ kernel_thread_trampoline(
 	struct thread *thread;
 
 	thread = argument;
+	sched_complete_switch();
 	thread->kernel_entry(thread->kernel_arg);
 	thread_exit(0);
 }
