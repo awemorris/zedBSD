@@ -2882,8 +2882,16 @@ i915_record_command(
 		if (cmdbuf != NULL) {
 			if (scratch.overflow != 0)
 				cmdbuf->overflow = 1;
-			for (idx = 0U; idx < scratch.op_count; idx++)
+			for (idx = 0U; idx < scratch.op_count; idx++) {
 				i915_cmdbuf_ref_op(cmdbuf, &scratch.ops[idx]);
+				if (opcode == GPU_OP_CMD_BEGIN_QUERY ||
+				    opcode == GPU_OP_CMD_END_QUERY ||
+				    opcode == GPU_OP_CMD_RESET_QUERY_POOL) {
+					struct i915_gfx_op *dst_op = i915_command_op(cmdbuf, scratch.ops[idx].kind);
+					if (cmdbuf->overflow == 0)
+						*dst_op = scratch.ops[idx];
+				}
+			}
 		}
 		if (!scratch.is_scratch && scratch.ops != NULL)
 			kern_free(scratch.ops);
