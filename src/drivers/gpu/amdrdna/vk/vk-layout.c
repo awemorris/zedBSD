@@ -41,7 +41,7 @@
 /* The largest SPIR-V module, the most sets one allocation hands out, and the most items of one update. */
 #define LAYOUT_SHADER_BYTES		(256U * 1024U)
 #define LAYOUT_ALLOCATED_SETS		64U
-#define LAYOUT_UPDATE_ITEMS		64U
+#define LAYOUT_UPDATE_ITEMS		4096U
 
 static int layout_create_shader(struct amdrdna_vk_session *session, struct i915_wire_reader *reader, struct i915_wire_writer *reply);
 static int layout_create_set_layout(struct amdrdna_vk_session *session, struct i915_wire_reader *reader, struct i915_wire_writer *reply);
