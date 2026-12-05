@@ -1211,8 +1211,10 @@ layout_set_dynamic(
 
 	/* Each one's first offset, by binding number (past the most a bind gives, at that most). */
 	next = 0U;
+	set->dynamic_total = 0U;
 	for (index = 0U; index < AMDRDNA_VK_BINDINGS_MAX; index++) {
 		set->dynamic_first[index] = (uint8_t)next;
+		set->dynamic_total += set->dynamic[index];
 		next += set->dynamic[index];
 		if (next > AMDRDNA_VK_DYNAMIC_MAX)
 			next = AMDRDNA_VK_DYNAMIC_MAX;

@@ -202,8 +202,17 @@ amdrdna_vk_record_route(
 	}
 
 	/* Reads the record to its end; a record that does not decode leaves the stream unreadable. */
-	kern_memset(record, 0, sizeof(*record));
-	record->opcode = opcode;
+	if (opcode == GPU_OP_CMD_DRAW || opcode == GPU_OP_CMD_DRAW_INDEXED ||
+	    opcode == GPU_OP_CMD_BIND_DESCRIPTOR_SETS) {
+		record->opcode = opcode;
+		record->object_count = 0U;
+		record->regions = NULL;
+		record->region_count = 0U;
+		record->colours = NULL;
+	} else {
+		kern_memset(record, 0, sizeof(*record));
+		record->opcode = opcode;
+	}
 	if (amdrdna_vk_video_recorded(opcode)) {
 		refused = amdrdna_vk_video_record(session, command, opcode, reader, record);
 	} else {
@@ -1462,7 +1471,6 @@ record_dynamic_offsets(
 	uint32_t offset;
 	uint32_t wanted;
 	uint32_t index;
-	uint32_t binding;
 
 	/* The offsets, each kept while the record has room. */
 	(void)drv_i915_wire_read_u32(reader);
@@ -1486,8 +1494,7 @@ record_dynamic_offsets(
 		if (record->objects[index] == NULL)
 			continue;
 		set = record->objects[index]->payload;
-		for (binding = 0U; binding < AMDRDNA_VK_BINDINGS_MAX; binding++)
-			wanted += set->dynamic[binding];
+		wanted += set->dynamic_total;
 	}
 
 	/* One offset for each. */

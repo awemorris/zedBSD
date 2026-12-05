@@ -412,6 +412,7 @@ struct amdrdna_vk_descriptor_set {
 	uint16_t count[AMDRDNA_VK_BINDINGS_MAX];
 	uint8_t dynamic[AMDRDNA_VK_BINDINGS_MAX];
 	uint8_t dynamic_first[AMDRDNA_VK_BINDINGS_MAX];
+	uint32_t dynamic_total;
 };
 
 /* The dynamic offsets one bind of descriptor sets gives at most (the reported dynamic uniform and storage buffers). */

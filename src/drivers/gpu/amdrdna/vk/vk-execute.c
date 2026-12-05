@@ -309,6 +309,9 @@ struct execute_state {
 	const struct amdrdna_vk_descriptor_set *kernel_sets[AMDRDNA_VK_SETS_MAX];
 	uint32_t kernel_dynamic[AMDRDNA_VK_SETS_MAX][AMDRDNA_VK_DYNAMIC_MAX];
 	const struct amdrdna_vk_pipeline *drawn_pipeline;
+	const struct amdrdna_vk_pipeline *drawn_sets_pipeline;
+	uint32_t drawn_vertex_sets;
+	uint32_t drawn_fragment_sets;
 	uint32_t drawn_viewport[6];
 	int32_t drawn_scissor[4];
 	uint32_t drawn_culling[AMDRDNA_GFX10_NGG_CULL_USER_SGPRS - AMDRDNA_GFX10_NGG_USER_SGPRS];
@@ -322,6 +325,7 @@ struct execute_state {
 	struct amdrdna_vk_depth_stencil drawn_depth;
 	bool fixed_written;
 	uint32_t sets_changed;
+	uint32_t dynamic_sets_changed;
 	bool buffers_changed;
 	uint32_t push_changed_from;
 	struct amdrdna_vk_video_query video_query;
@@ -397,7 +401,7 @@ static void execute_barrier(struct amdrdna_vk_execute *execute);
 static int execute_record(struct amdrdna_vk_session *session, struct amdrdna_vk_execute *execute, struct execute_state *state, const struct amdrdna_vk_record *record);
 static void execute_bind(struct execute_state *state, const struct amdrdna_vk_record *record);
 static int execute_video(struct amdrdna_vk_session *session, struct amdrdna_vk_execute *execute, struct execute_state *state, const struct amdrdna_vk_record *record);
-static void execute_bind_sets(const struct amdrdna_vk_record *record, const struct amdrdna_vk_descriptor_set **sets, uint32_t (*dynamic)[AMDRDNA_VK_DYNAMIC_MAX], uint32_t *changed);
+static void execute_bind_sets(const struct amdrdna_vk_record *record, const struct amdrdna_vk_descriptor_set **sets, uint32_t (*dynamic)[AMDRDNA_VK_DYNAMIC_MAX], uint32_t *changed, uint32_t *dynamic_changed);
 static uint32_t execute_dynamic(const struct amdrdna_vk_descriptor_set *set, const uint32_t *offsets, uint32_t binding, uint32_t element);
 static void execute_bind_dynamic(struct execute_state *state, const struct amdrdna_vk_record *record);
 static void execute_bind_stencil(struct execute_state *state, const struct amdrdna_vk_record *record);
@@ -420,8 +424,9 @@ static int execute_draw_fixed(struct amdrdna_vk_execute *execute, struct execute
 static void execute_draw_dynamic(const struct execute_state *state, const struct amdrdna_vk_pipeline *pipeline, uint32_t *bias, uint32_t *constants, struct amdrdna_vk_depth_stencil *depth);
 static int execute_clear_attachments(struct amdrdna_vk_execute *execute, struct execute_state *state, const struct amdrdna_vk_record *record);
 static uint32_t execute_program_sets(const struct amdrdna_gfx10_program *program);
-static int execute_draw_tables(struct amdrdna_vk_execute *execute, const struct execute_state *state, const struct amdrdna_vk_pipeline *pipeline, struct execute_tables *tables);
+static int execute_draw_tables(struct amdrdna_vk_execute *execute, struct execute_state *state, const struct amdrdna_vk_pipeline *pipeline, struct execute_tables *tables);
 static int execute_table_copy(struct amdrdna_vk_execute *execute, const struct amdrdna_gfx10_program *program, const struct execute_state *state, const uint8_t *earlier, uint8_t **cpu, uint64_t *va);
+static int execute_table_dynamic(struct amdrdna_vk_execute *execute, const struct amdrdna_gfx10_program *program, const struct execute_state *state, const uint8_t *earlier, uint8_t **cpu, uint64_t *va);
 static int execute_draw_end(struct amdrdna_vk_execute *execute, struct execute_state *state, const struct amdrdna_vk_record *record, const struct execute_tables *tables);
 static int execute_draw_call(struct amdrdna_vk_execute *execute, const struct execute_state *state, const struct amdrdna_vk_record *record);
 static int execute_pass_view(const struct amdrdna_vk_framebuffer *framebuffer, uint32_t attachment, const struct amdrdna_vk_view **view);
@@ -1256,7 +1261,7 @@ execute_bind(
 		state->scissor_set = true;
 		break;
 	case GPU_OP_CMD_BIND_DESCRIPTOR_SETS:
-		execute_bind_sets(record, state->sets, state->dynamic, &state->sets_changed);
+		execute_bind_sets(record, state->sets, state->dynamic, &state->sets_changed, &state->dynamic_sets_changed);
 		break;
 	case GPU_OP_CMD_BIND_VERTEX_BUFFERS:
 		for (index = 0U; index < record->object_count; index++) {
@@ -1319,7 +1324,7 @@ execute_bind_kernel(
 		return;
 	}
 	changed = 0U;
-	execute_bind_sets(record, state->kernel_sets, state->kernel_dynamic, &changed);
+	execute_bind_sets(record, state->kernel_sets, state->kernel_dynamic, &changed, NULL);
 }
 
 /*
@@ -1335,16 +1340,17 @@ execute_bind_sets(
 	const struct amdrdna_vk_record *record,
 	const struct amdrdna_vk_descriptor_set **sets,
 	uint32_t (*dynamic)[AMDRDNA_VK_DYNAMIC_MAX],
-	uint32_t *changed)
+	uint32_t *changed,
+	uint32_t *dynamic_changed)
 {
 	const struct amdrdna_vk_descriptor_set *set;
-	uint32_t offsets[AMDRDNA_VK_DYNAMIC_MAX];
 	uint32_t number;
 	uint32_t index;
 	uint32_t binding;
 	uint32_t taken;
 	uint32_t next;
-	int compared;
+	uint32_t value;
+	bool diff;
 
 	/* Each set held, its dynamic offsets taken in order. */
 	next = 0U;
@@ -1354,23 +1360,35 @@ execute_bind_sets(
 		set = record->objects[index]->payload;
 		number = record->first + index;
 
-		/* The set's offsets, the rest none. */
-		kern_memset(offsets, 0, sizeof(offsets));
-		taken = 0U;
-		for (binding = 0U; binding < AMDRDNA_VK_BINDINGS_MAX; binding++)
-			taken += set->dynamic[binding];
-		for (binding = 0U; binding < taken && binding < AMDRDNA_VK_DYNAMIC_MAX; binding++) {
-			if (next + binding < record->values[1] && next + binding < AMDRDNA_VK_DYNAMIC_MAX)
-				offsets[binding] = record->dynamic[next + binding];
+		taken = set->dynamic_total;
+		diff = false;
+		if (sets[number] != set) {
+			*changed |= 1U << number;
+			sets[number] = set;
+			for (binding = 0U; binding < taken && binding < AMDRDNA_VK_DYNAMIC_MAX; binding++) {
+				value = (next + binding < record->values[1] && next + binding < AMDRDNA_VK_DYNAMIC_MAX)
+				    ? record->dynamic[next + binding] : 0U;
+				dynamic[number][binding] = value;
+			}
+			for (; binding < AMDRDNA_VK_DYNAMIC_MAX; binding++)
+				dynamic[number][binding] = 0U;
+		} else {
+			for (binding = 0U; binding < taken && binding < AMDRDNA_VK_DYNAMIC_MAX; binding++) {
+				value = (next + binding < record->values[1] && next + binding < AMDRDNA_VK_DYNAMIC_MAX)
+				    ? record->dynamic[next + binding] : 0U;
+				if (dynamic[number][binding] != value) {
+					dynamic[number][binding] = value;
+					diff = true;
+				}
+			}
+			if (diff) {
+				if (dynamic_changed != NULL)
+					*dynamic_changed |= 1U << number;
+				else
+					*changed |= 1U << number;
+			}
 		}
 		next += taken;
-
-		/* What changed. */
-		compared = kern_memcmp(dynamic[number], offsets, sizeof(offsets));
-		if (sets[number] != set || compared != 0)
-			*changed |= 1U << number;
-		sets[number] = set;
-		kern_memcpy(dynamic[number], offsets, sizeof(offsets));
 	}
 }
 
@@ -2822,7 +2840,7 @@ execute_program_sets(
 static int
 execute_draw_tables(
 	struct amdrdna_vk_execute *execute,
-	const struct execute_state *state,
+	struct execute_state *state,
 	const struct amdrdna_vk_pipeline *pipeline,
 	struct execute_tables *tables)
 {
@@ -2842,22 +2860,35 @@ execute_draw_tables(
 	/* Each program's table is the last draw's while the sets it reads did not change. */
 	vertex_kept = false;
 	fragment_kept = false;
+	if (state->drawn_sets_pipeline != pipeline) {
+		state->drawn_vertex_sets = execute_program_sets(vertex);
+		state->drawn_fragment_sets = execute_program_sets(fragment);
+		state->drawn_sets_pipeline = pipeline;
+	}
 	if (state->target_written && state->drawn_pipeline == pipeline) {
-		vertex_sets = execute_program_sets(vertex);
-		fragment_sets = execute_program_sets(fragment);
+		vertex_sets = state->drawn_vertex_sets;
+		fragment_sets = state->drawn_fragment_sets;
 		if ((state->sets_changed & vertex_sets) == 0U && !state->buffers_changed)
 			vertex_kept = true;
 		if ((state->sets_changed & fragment_sets) == 0U)
 			fragment_kept = true;
 	}
 
-	/* The vertex program's: kept, copied, or new with its vertex input. */
-	if (vertex_kept && state->push_changed_from >= vertex->push_bytes) {
+	/* The vertex program's: kept, copied, dynamic-updated, or new with its vertex input. */
+	if (vertex_kept &&
+	    ((state->dynamic_sets_changed & vertex_sets) == 0U || (vertex->uniform_used == 0U && vertex->storage_used == 0U)) &&
+	    state->push_changed_from >= vertex->push_bytes) {
 		tables->vertex_cpu = drawn->vertex_cpu;
 		tables->vertex_va = drawn->vertex_va;
 		tables->instance_mask = drawn->instance_mask;
-	} else if (vertex_kept) {
+	} else if (vertex_kept &&
+		   ((state->dynamic_sets_changed & vertex_sets) == 0U || (vertex->uniform_used == 0U && vertex->storage_used == 0U))) {
 		error = execute_table_copy(execute, vertex, state, drawn->vertex_cpu, &tables->vertex_cpu, &tables->vertex_va);
+		if (error != 0)
+			return error;
+		tables->instance_mask = drawn->instance_mask;
+	} else if (vertex_kept) {
+		error = execute_table_dynamic(execute, vertex, state, drawn->vertex_cpu, &tables->vertex_cpu, &tables->vertex_va);
 		if (error != 0)
 			return error;
 		tables->instance_mask = drawn->instance_mask;
@@ -2870,12 +2901,19 @@ execute_draw_tables(
 		execute_vertex_input(execute, pipeline, state, tables->vertex_cpu, &tables->instance_mask);
 	}
 
-	/* The pixel program's: kept, copied, or new. */
-	if (fragment_kept && state->push_changed_from >= fragment->push_bytes) {
+	/* The pixel program's: kept, copied, dynamic-updated, or new. */
+	if (fragment_kept &&
+	    ((state->dynamic_sets_changed & fragment_sets) == 0U || (fragment->uniform_used == 0U && fragment->storage_used == 0U)) &&
+	    state->push_changed_from >= fragment->push_bytes) {
 		tables->fragment_cpu = drawn->fragment_cpu;
 		tables->fragment_va = drawn->fragment_va;
-	} else if (fragment_kept) {
+	} else if (fragment_kept &&
+		   ((state->dynamic_sets_changed & fragment_sets) == 0U || (fragment->uniform_used == 0U && fragment->storage_used == 0U))) {
 		error = execute_table_copy(execute, fragment, state, drawn->fragment_cpu, &tables->fragment_cpu, &tables->fragment_va);
+		if (error != 0)
+			return error;
+	} else if (fragment_kept) {
+		error = execute_table_dynamic(execute, fragment, state, drawn->fragment_cpu, &tables->fragment_cpu, &tables->fragment_va);
 		if (error != 0)
 			return error;
 	} else {
@@ -2919,6 +2957,66 @@ execute_table_copy(
 }
 
 /*
+ * Copies an earlier resource table of the same program and updates only the
+ * push constants (if changed) and buffer descriptors whose dynamic offsets may
+ * have changed.
+ */
+static int
+execute_table_dynamic(
+	struct amdrdna_vk_execute *execute,
+	const struct amdrdna_gfx10_program *program,
+	const struct execute_state *state,
+	const uint8_t *earlier,
+	uint8_t **cpu,
+	uint64_t *va)
+{
+	const struct amdrdna_vk_descriptor_set *set;
+	const struct amdrdna_gfx10_binding *binding;
+	uint32_t words[4];
+	uint32_t bytes;
+	uint32_t index;
+	int error;
+
+	error = execute_table(execute, program, false, cpu, va);
+	if (error != 0)
+		return error;
+	bytes = (program->table_bytes + EXECUTE_TABLE_ALIGN) & ~(EXECUTE_TABLE_ALIGN - 1U);
+	kern_memcpy(*cpu, earlier, bytes);
+	if (state->push_changed_from < program->push_bytes)
+		kern_memcpy(*cpu, state->push, program->push_bytes);
+
+	for (index = 0U; index < program->storage_used; index++) {
+		binding = &program->storage[index];
+		if ((state->dynamic_sets_changed & (1U << binding->set)) == 0U)
+			continue;
+		set = state->sets[binding->set];
+		if (set == NULL)
+			return EINVAL;
+		error = execute_buffer_slot(amdrdna_vk_set_slot(set, binding->binding, binding->element),
+					    execute_dynamic(set, state->dynamic[binding->set], binding->binding, binding->element), 0U, words);
+		if (error != 0)
+			return error;
+		execute_put_words(*cpu, binding->table_offset, words, 4U);
+	}
+
+	for (index = 0U; index < program->uniform_used; index++) {
+		binding = &program->uniforms[index];
+		if ((state->dynamic_sets_changed & (1U << binding->set)) == 0U)
+			continue;
+		set = state->sets[binding->set];
+		if (set == NULL)
+			return EINVAL;
+		error = execute_buffer_slot(amdrdna_vk_set_slot(set, binding->binding, binding->element),
+					    execute_dynamic(set, state->dynamic[binding->set], binding->binding, binding->element), binding->size, words);
+		if (error != 0)
+			return error;
+		execute_put_words(*cpu, binding->table_offset, words, 4U);
+	}
+
+	return 0;
+}
+
+/*
  * Writes a draw's packets after its state and counts it; the tables it
  * used are kept for the next draw of the same.
  */
@@ -2944,6 +3042,7 @@ execute_draw_end(
 	/* Its tables. */
 	state->drawn_tables = *tables;
 	state->sets_changed = 0U;
+	state->dynamic_sets_changed = 0U;
 	state->buffers_changed = false;
 	state->push_changed_from = AMDRDNA_VK_PUSH_BYTES;
 
