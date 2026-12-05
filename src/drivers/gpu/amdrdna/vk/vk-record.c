@@ -34,11 +34,18 @@
 
 #include "drivers/gpu/i915/vk/vk-codec.inc"
 
-/* The records a command buffer's array starts with; it doubles as it fills. */
-#define RECORD_FIRST_CAPACITY		64U
+/* The wire buffer a command buffer starts with (16 KiB) and its cap (64 MiB); it doubles as it fills. */
+#define RECORD_WIRE_FIRST		16384U
+#define RECORD_WIRE_MAX			(64U * 1024U * 1024U)
+#define RECORD_HELD_FIRST		32U
+#define RECORD_HELD_MAX			(1024U * 1024U)
+#define RECORD_MRU_SIZE			8U
 
-/* The most records one command buffer keeps. */
-#define RECORD_MAX			524288U
+struct record_mru {
+	uint64_t id[RECORD_MRU_SIZE];
+	struct amdrdna_vk_object *obj[RECORD_MRU_SIZE];
+	uint32_t next;
+};
 
 /* The words of a clear colour's union on the wire: its tag, then four words. */
 #define RECORD_COLOUR_TAG		2U
@@ -60,24 +67,24 @@
  */
 #define RECORD_UPDATE_BYTES		65536U
 
-static int record_decode(struct amdrdna_vk_session *session, uint32_t opcode, struct i915_wire_reader *reader, struct amdrdna_vk_record *record, uint8_t *push);
-static int record_hold(struct amdrdna_vk_session *session, struct amdrdna_vk_record *record, enum i915_vk_object_kind kind, uint64_t identity);
-static int record_pipeline(struct amdrdna_vk_session *session, struct i915_wire_reader *reader, struct amdrdna_vk_record *record);
+static int record_decode(struct amdrdna_vk_session *session, uint32_t opcode, struct i915_wire_reader *reader, struct amdrdna_vk_record *record, uint8_t *push, struct record_mru *mru);
+static int record_hold(struct amdrdna_vk_session *session, struct amdrdna_vk_record *record, enum i915_vk_object_kind kind, uint64_t identity, struct record_mru *mru);
+static int record_pipeline(struct amdrdna_vk_session *session, struct i915_wire_reader *reader, struct amdrdna_vk_record *record, struct record_mru *mru);
 static int record_viewport(struct amdrdna_vk_session *session, struct i915_wire_reader *reader, struct amdrdna_vk_record *record);
 static int record_scissor(struct amdrdna_vk_session *session, struct i915_wire_reader *reader, struct amdrdna_vk_record *record);
-static int record_sets(struct amdrdna_vk_session *session, struct i915_wire_reader *reader, struct amdrdna_vk_record *record);
-static int record_vertices(struct amdrdna_vk_session *session, struct i915_wire_reader *reader, struct amdrdna_vk_record *record);
-static int record_indices(struct amdrdna_vk_session *session, struct i915_wire_reader *reader, struct amdrdna_vk_record *record);
+static int record_sets(struct amdrdna_vk_session *session, struct i915_wire_reader *reader, struct amdrdna_vk_record *record, struct record_mru *mru);
+static int record_vertices(struct amdrdna_vk_session *session, struct i915_wire_reader *reader, struct amdrdna_vk_record *record, struct record_mru *mru);
+static int record_indices(struct amdrdna_vk_session *session, struct i915_wire_reader *reader, struct amdrdna_vk_record *record, struct record_mru *mru);
 static int record_draw(struct i915_wire_reader *reader, struct amdrdna_vk_record *record);
 static int record_draw_indexed(struct i915_wire_reader *reader, struct amdrdna_vk_record *record);
 static int record_dispatch(struct i915_wire_reader *reader, struct amdrdna_vk_record *record);
-static int record_copy(struct amdrdna_vk_session *session, uint32_t opcode, struct i915_wire_reader *reader, struct amdrdna_vk_record *record);
-static int record_clear(struct amdrdna_vk_session *session, uint32_t opcode, struct i915_wire_reader *reader, struct amdrdna_vk_record *record);
-static int record_query_reset(struct amdrdna_vk_session *session, struct i915_wire_reader *reader, struct amdrdna_vk_record *record);
-static int record_timestamp(struct amdrdna_vk_session *session, struct i915_wire_reader *reader, struct amdrdna_vk_record *record);
-static int record_indirect(struct amdrdna_vk_session *session, uint32_t opcode, struct i915_wire_reader *reader, struct amdrdna_vk_record *record);
-static int record_buffer_write(struct amdrdna_vk_session *session, uint32_t opcode, struct i915_wire_reader *reader, struct amdrdna_vk_record *record);
-static int record_query_copy(struct amdrdna_vk_session *session, struct i915_wire_reader *reader, struct amdrdna_vk_record *record);
+static int record_copy(struct amdrdna_vk_session *session, uint32_t opcode, struct i915_wire_reader *reader, struct amdrdna_vk_record *record, struct record_mru *mru);
+static int record_clear(struct amdrdna_vk_session *session, uint32_t opcode, struct i915_wire_reader *reader, struct amdrdna_vk_record *record, struct record_mru *mru);
+static int record_query_reset(struct amdrdna_vk_session *session, struct i915_wire_reader *reader, struct amdrdna_vk_record *record, struct record_mru *mru);
+static int record_timestamp(struct amdrdna_vk_session *session, struct i915_wire_reader *reader, struct amdrdna_vk_record *record, struct record_mru *mru);
+static int record_indirect(struct amdrdna_vk_session *session, uint32_t opcode, struct i915_wire_reader *reader, struct amdrdna_vk_record *record, struct record_mru *mru);
+static int record_buffer_write(struct amdrdna_vk_session *session, uint32_t opcode, struct i915_wire_reader *reader, struct amdrdna_vk_record *record, struct record_mru *mru);
+static int record_query_copy(struct amdrdna_vk_session *session, struct i915_wire_reader *reader, struct amdrdna_vk_record *record, struct record_mru *mru);
 static int record_colour(struct i915_wire_reader *reader, uint32_t *words);
 static int record_barrier(struct amdrdna_vk_session *session, struct i915_wire_reader *reader);
 static int record_push(struct i915_wire_reader *reader, struct amdrdna_vk_record *record, uint8_t *bytes);
@@ -87,7 +94,7 @@ static int record_copy_slices(uint32_t opcode, struct amdrdna_vk_record *record,
 static int record_region_slices(uint32_t opcode, const struct amdrdna_vk_image *source, const struct amdrdna_vk_image *destination, const void *region, uint32_t *slices);
 static uint32_t record_layers(const struct amdrdna_vk_image *image, const VkImageSubresourceLayers *layers);
 static void record_region_slice(uint32_t opcode, const struct amdrdna_vk_image *image, void *region, uint32_t slice);
-static int record_begin_pass(struct amdrdna_vk_session *session, struct i915_wire_reader *reader, struct amdrdna_vk_record *record);
+static int record_begin_pass(struct amdrdna_vk_session *session, struct i915_wire_reader *reader, struct amdrdna_vk_record *record, struct record_mru *mru);
 static int record_line_width(struct i915_wire_reader *reader);
 static int record_depth_bias(struct i915_wire_reader *reader, struct amdrdna_vk_record *record);
 static int record_blend_constants(struct i915_wire_reader *reader, struct amdrdna_vk_record *record);
@@ -95,7 +102,10 @@ static int record_stencil(struct i915_wire_reader *reader, struct amdrdna_vk_rec
 static int record_dynamic_offsets(struct i915_wire_reader *reader, struct amdrdna_vk_record *record);
 static int record_clear_attachments(struct amdrdna_vk_session *session, struct i915_wire_reader *reader, struct amdrdna_vk_record *record);
 static int record_clear_attachment(struct i915_wire_reader *reader, struct amdrdna_vk_record *record);
-static int record_room(struct amdrdna_vk_command_buffer *command, uint32_t opcode);
+static int record_wire_room(struct amdrdna_vk_command_buffer *command, size_t bytes);
+static int record_held_add(struct amdrdna_vk_command_buffer *command, struct amdrdna_vk_object *object, uint64_t identity);
+static int record_hold_command(struct amdrdna_vk_session *session, struct amdrdna_vk_command_buffer *command, enum i915_vk_object_kind kind, uint64_t identity);
+static int record_skip_hot(struct amdrdna_vk_session *session, struct amdrdna_vk_command_buffer *command, uint32_t opcode, struct i915_wire_reader *reader, bool *skipped);
 static void record_drop(struct amdrdna_vk_record *record);
 
 /*
@@ -112,11 +122,14 @@ amdrdna_vk_record_route(
 	int *handled)
 {
 	struct amdrdna_vk_command_buffer *command;
-	struct amdrdna_vk_record *record;
 	struct amdrdna_vk_record aside;
 	uint8_t push[AMDRDNA_VK_PUSH_BYTES];
-	uint8_t *bytes;
 	uint64_t identity;
+	size_t start;
+	size_t body;
+	size_t total;
+	uint32_t obj_idx;
+	bool skipped;
 	int refused;
 	int room;
 
@@ -179,60 +192,51 @@ amdrdna_vk_record_route(
 	if (reader->error != 0)
 		return EINVAL;
 
-	/* A command buffer that is recording keeps the record; another one's records are read and let go. */
+	/* A command buffer that is recording keeps the wire stream; another one's records are read and let go. */
 	command = amdrdna_vk_payload(session, I915_VK_OBJ_COMMAND_BUFFER, identity);
 	if (command != NULL && command->state != AMDRDNA_VK_COMMAND_RECORDING)
 		command = NULL;
 
-	/*
-	 * A kept record is read straight into its place at the end of the
-	 * command buffer's array, a push constant record's bytes into theirs:
-	 * nothing is copied after it is read.  Without room it is read aside.
-	 */
-	record = &aside;
-	bytes = push;
-	room = 0;
-	if (command != NULL && opcode != GPU_OP_CMD_SET_LINE_WIDTH && opcode != GPU_OP_CMD_SET_DEPTH_BOUNDS) {
-		room = record_room(command, opcode);
-		if (room == 0) {
-			record = &command->records[command->record_count];
-			if (opcode == GPU_OP_CMD_PUSH_CONSTANTS)
-				bytes = command->push_bytes + command->push_used;
+	start = reader->offset;
+	skipped = false;
+	refused = 0;
+	if (command != NULL && !amdrdna_vk_video_recorded(opcode)) {
+		refused = record_skip_hot(session, command, opcode, reader, &skipped);
+		if (refused == EINVAL || reader->error != 0)
+			return EINVAL;
+	}
+
+	if (!skipped) {
+		kern_memset(&aside, 0, sizeof(aside));
+		aside.opcode = opcode;
+		if (amdrdna_vk_video_recorded(opcode)) {
+			refused = amdrdna_vk_video_record(session, command, opcode, reader, &aside);
+		} else {
+			refused = record_decode(session, opcode, reader, &aside, push, NULL);
 		}
-	}
-
-	/* Reads the record to its end; a record that does not decode leaves the stream unreadable. */
-	if (opcode == GPU_OP_CMD_DRAW || opcode == GPU_OP_CMD_DRAW_INDEXED ||
-	    opcode == GPU_OP_CMD_BIND_DESCRIPTOR_SETS) {
-		record->opcode = opcode;
-		record->object_count = 0U;
-		record->regions = NULL;
-		record->region_count = 0U;
-		record->colours = NULL;
-	} else {
-		kern_memset(record, 0, sizeof(*record));
-		record->opcode = opcode;
-	}
-	if (amdrdna_vk_video_recorded(opcode)) {
-		refused = amdrdna_vk_video_record(session, command, opcode, reader, record);
-	} else {
-		refused = record_decode(session, opcode, reader, record, bytes);
-	}
-	if (refused == EINVAL || reader->error != 0) {
-		record_drop(record);
-		return EINVAL;
-	}
-
-	/* A record of no recording command buffer is let go. */
-	if (command == NULL) {
-		record_drop(record);
-		return 0;
+		if (refused == EINVAL || reader->error != 0) {
+			record_drop(&aside);
+			return EINVAL;
+		}
+		if (command == NULL) {
+			record_drop(&aside);
+			return 0;
+		}
+		if (refused == 0) {
+			for (obj_idx = 0U; obj_idx < aside.object_count; obj_idx++) {
+				if (aside.objects[obj_idx] == NULL)
+					continue;
+				refused = record_held_add(command, aside.objects[obj_idx], 0ULL);
+				if (refused != 0)
+					break;
+			}
+		}
+		record_drop(&aside);
 	}
 
 	/* A refused record fails the recording. */
 	if (refused != 0) {
 		kern_logf("amdrdna: vk: a recorded command %u is not run (%d)\n", (unsigned)opcode, refused);
-		record_drop(record);
 		if (command->error == 0)
 			command->error = refused;
 		return 0;
@@ -242,20 +246,19 @@ amdrdna_vk_record_route(
 	if (opcode == GPU_OP_CMD_SET_LINE_WIDTH || opcode == GPU_OP_CMD_SET_DEPTH_BOUNDS)
 		return 0;
 
-	/* A record that had no room fails the recording. */
+	/* Append [opcode][raw wire body] into the command buffer's wire stream. */
+	body = reader->offset - start;
+	total = sizeof(uint32_t) + body;
+	room = record_wire_room(command, total);
 	if (room != 0) {
-		record_drop(record);
 		if (command->error == 0)
 			command->error = room;
 		return 0;
 	}
-
-	/* The record, read in its place, is the command buffer's now; a push constant record's bytes are too. */
-	if (opcode == GPU_OP_CMD_PUSH_CONSTANTS) {
-		record->push_at = command->push_used;
-		command->push_used += record->count;
-	}
-	command->record_count++;
+	kern_memcpy(command->wire + command->wire_used, &opcode, sizeof(uint32_t));
+	if (body != 0U)
+		kern_memcpy(command->wire + command->wire_used + sizeof(uint32_t), reader->base + start, body);
+	command->wire_used += (uint32_t)total;
 
 	/* Succeeded: the command is recorded, or its command buffer remembers why not. */
 	return 0;
@@ -273,14 +276,15 @@ record_decode(
 	uint32_t opcode,
 	struct i915_wire_reader *reader,
 	struct amdrdna_vk_record *record,
-	uint8_t *push)
+	uint8_t *push,
+	struct record_mru *mru)
 {
 	int error;
 
 	/* The arguments of each command. */
 	switch (opcode) {
 	case GPU_OP_CMD_BIND_PIPELINE:
-		error = record_pipeline(session, reader, record);
+		error = record_pipeline(session, reader, record, mru);
 		break;
 	case GPU_OP_CMD_SET_VIEWPORT:
 		error = record_viewport(session, reader, record);
@@ -308,13 +312,13 @@ record_decode(
 		error = record_stencil(reader, record);
 		break;
 	case GPU_OP_CMD_BIND_DESCRIPTOR_SETS:
-		error = record_sets(session, reader, record);
+		error = record_sets(session, reader, record, mru);
 		break;
 	case GPU_OP_CMD_BIND_VERTEX_BUFFERS:
-		error = record_vertices(session, reader, record);
+		error = record_vertices(session, reader, record, mru);
 		break;
 	case GPU_OP_CMD_BIND_INDEX_BUFFER:
-		error = record_indices(session, reader, record);
+		error = record_indices(session, reader, record, mru);
 		break;
 	case GPU_OP_CMD_DRAW:
 		error = record_draw(reader, record);
@@ -332,11 +336,11 @@ record_decode(
 	case GPU_OP_CMD_COPY_BUFFER_TO_IMAGE:
 	case GPU_OP_CMD_COPY_IMAGE_TO_BUFFER:
 	case GPU_OP_CMD_RESOLVE_IMAGE:
-		error = record_copy(session, opcode, reader, record);
+		error = record_copy(session, opcode, reader, record, mru);
 		break;
 	case GPU_OP_CMD_CLEAR_COLOR_IMAGE:
 	case GPU_OP_CMD_CLEAR_DEPTH_STENCIL_IMAGE:
-		error = record_clear(session, opcode, reader, record);
+		error = record_clear(session, opcode, reader, record, mru);
 		break;
 	case GPU_OP_CMD_CLEAR_ATTACHMENTS:
 		error = record_clear_attachments(session, reader, record);
@@ -348,25 +352,25 @@ record_decode(
 		error = record_push(reader, record, push);
 		break;
 	case GPU_OP_CMD_BEGIN_RENDER_PASS:
-		error = record_begin_pass(session, reader, record);
+		error = record_begin_pass(session, reader, record, mru);
 		break;
 	case GPU_OP_CMD_RESET_QUERY_POOL:
-		error = record_query_reset(session, reader, record);
+		error = record_query_reset(session, reader, record, mru);
 		break;
 	case GPU_OP_CMD_WRITE_TIMESTAMP:
-		error = record_timestamp(session, reader, record);
+		error = record_timestamp(session, reader, record, mru);
 		break;
 	case GPU_OP_CMD_DRAW_INDIRECT:
 	case GPU_OP_CMD_DRAW_INDEXED_INDIRECT:
 	case GPU_OP_CMD_DISPATCH_INDIRECT:
-		error = record_indirect(session, opcode, reader, record);
+		error = record_indirect(session, opcode, reader, record, mru);
 		break;
 	case GPU_OP_CMD_FILL_BUFFER:
 	case GPU_OP_CMD_UPDATE_BUFFER:
-		error = record_buffer_write(session, opcode, reader, record);
+		error = record_buffer_write(session, opcode, reader, record, mru);
 		break;
 	case GPU_OP_CMD_COPY_QUERY_POOL_RESULTS:
-		error = record_query_copy(session, reader, record);
+		error = record_query_copy(session, reader, record, mru);
 		break;
 	default:
 		error = 0;
@@ -390,21 +394,43 @@ record_hold(
 	struct amdrdna_vk_session *session,
 	struct amdrdna_vk_record *record,
 	enum i915_vk_object_kind kind,
-	uint64_t identity)
+	uint64_t identity,
+	struct record_mru *mru)
 {
 	struct amdrdna_vk_object *object;
+	uint32_t idx;
 	int error;
 
 	/* A null handle names nothing. */
 	if (identity == 0U)
 		return 0;
 
+	if (record->object_count >= AMDRDNA_VK_VERTEX_BINDINGS_MAX)
+		return ENOTSUP;
+
+	if (mru != NULL) {
+		for (idx = 0U; idx < RECORD_MRU_SIZE; idx++) {
+			if (mru->id[idx] == identity && mru->obj[idx] != NULL) {
+				record->objects[record->object_count] = mru->obj[idx];
+				record->object_count++;
+				return 0;
+			}
+		}
+		object = amdrdna_vk_object_find(session, kind, identity);
+		if (object == NULL)
+			return ENOENT;
+		mru->id[mru->next] = identity;
+		mru->obj[mru->next] = object;
+		mru->next = (mru->next + 1U) % RECORD_MRU_SIZE;
+		record->objects[record->object_count] = object;
+		record->object_count++;
+		return 0;
+	}
+
 	/* A known object, while the record has room for it. */
 	object = amdrdna_vk_object_find(session, kind, identity);
 	if (object == NULL)
 		return ENOENT;
-	if (record->object_count >= AMDRDNA_VK_VERTEX_BINDINGS_MAX)
-		return ENOTSUP;
 
 	/* The record holds it. */
 	error = amdrdna_vk_object_retain(object);
@@ -426,7 +452,8 @@ static int
 record_pipeline(
 	struct amdrdna_vk_session *session,
 	struct i915_wire_reader *reader,
-	struct amdrdna_vk_record *record)
+	struct amdrdna_vk_record *record,
+	struct record_mru *mru)
 {
 	const struct amdrdna_vk_pipeline *bound;
 	uint32_t point;
@@ -446,7 +473,7 @@ record_pipeline(
 	record->values[0] = point;
 
 	/* The record holds a known pipeline. */
-	error = record_hold(session, record, I915_VK_OBJ_PIPELINE, pipeline);
+	error = record_hold(session, record, I915_VK_OBJ_PIPELINE, pipeline, mru);
 	if (error != 0)
 		return error;
 	if (record->object_count == 0U)
@@ -626,7 +653,8 @@ static int
 record_sets(
 	struct amdrdna_vk_session *session,
 	struct i915_wire_reader *reader,
-	struct amdrdna_vk_record *record)
+	struct amdrdna_vk_record *record,
+	struct record_mru *mru)
 {
 	uint64_t count;
 	uint64_t index;
@@ -658,7 +686,7 @@ record_sets(
 
 		/* Object i is set first + i; a null set holds nothing and leaves its slot as it was. */
 		record->object_count = (uint32_t)index;
-		error = record_hold(session, record, I915_VK_OBJ_DESCRIPTOR_SET, identity);
+		error = record_hold(session, record, I915_VK_OBJ_DESCRIPTOR_SET, identity, mru);
 		if (error != 0)
 			refused = error;
 		record->object_count = (uint32_t)index + 1U;
@@ -688,7 +716,8 @@ static int
 record_vertices(
 	struct amdrdna_vk_session *session,
 	struct i915_wire_reader *reader,
-	struct amdrdna_vk_record *record)
+	struct amdrdna_vk_record *record,
+	struct record_mru *mru)
 {
 	uint64_t count;
 	uint64_t offsets;
@@ -711,7 +740,7 @@ record_vertices(
 		identity = drv_i915_wire_read_u64(reader);
 		if (refused != 0)
 			continue;
-		error = record_hold(session, record, I915_VK_OBJ_BUFFER, identity);
+		error = record_hold(session, record, I915_VK_OBJ_BUFFER, identity, mru);
 		if (error != 0)
 			refused = error;
 		else if (identity == 0U)
@@ -749,7 +778,8 @@ static int
 record_indices(
 	struct amdrdna_vk_session *session,
 	struct i915_wire_reader *reader,
-	struct amdrdna_vk_record *record)
+	struct amdrdna_vk_record *record,
+	struct record_mru *mru)
 {
 	uint64_t identity;
 	int error;
@@ -766,7 +796,7 @@ record_indices(
 		return ENOTSUP;
 
 	/* The record holds the buffer. */
-	error = record_hold(session, record, I915_VK_OBJ_BUFFER, identity);
+	error = record_hold(session, record, I915_VK_OBJ_BUFFER, identity, mru);
 	if (error != 0)
 		return error;
 	if (record->object_count != 1U)
@@ -859,7 +889,8 @@ record_copy(
 	struct amdrdna_vk_session *session,
 	uint32_t opcode,
 	struct i915_wire_reader *reader,
-	struct amdrdna_vk_record *record)
+	struct amdrdna_vk_record *record,
+	struct record_mru *mru)
 {
 	const struct amdrdna_vk_image *image;
 	const struct amdrdna_vk_image *source_image;
@@ -957,9 +988,9 @@ record_copy(
 
 	/* The record holds both resources, which must be known. */
 	refused = 0;
-	error = record_hold(session, record, source_kind, source);
+	error = record_hold(session, record, source_kind, source, mru);
 	if (error == 0)
-		error = record_hold(session, record, destination_kind, destination);
+		error = record_hold(session, record, destination_kind, destination, mru);
 	if (error == 0 && record->object_count != 2U)
 		error = ENOENT;
 	if (error != 0)
@@ -1373,7 +1404,8 @@ record_clear(
 	struct amdrdna_vk_session *session,
 	uint32_t opcode,
 	struct i915_wire_reader *reader,
-	struct amdrdna_vk_record *record)
+	struct amdrdna_vk_record *record,
+	struct record_mru *mru)
 {
 	const struct amdrdna_vk_image *image;
 	VkImageSubresourceRange *ranges;
@@ -1424,7 +1456,7 @@ record_clear(
 		return ENOMEM;
 
 	/* The record holds the known image. */
-	error = record_hold(session, record, I915_VK_OBJ_IMAGE, identity);
+	error = record_hold(session, record, I915_VK_OBJ_IMAGE, identity, mru);
 	if (error == 0 && record->object_count != 1U)
 		error = ENOENT;
 	if (error != 0)
@@ -1647,7 +1679,8 @@ static int
 record_query_reset(
 	struct amdrdna_vk_session *session,
 	struct i915_wire_reader *reader,
-	struct amdrdna_vk_record *record)
+	struct amdrdna_vk_record *record,
+	struct record_mru *mru)
 {
 	const struct amdrdna_vk_query_pool *pool;
 	uint64_t identity;
@@ -1663,7 +1696,7 @@ record_query_reset(
 		return EINVAL;
 
 	/* The record holds the known pool. */
-	error = record_hold(session, record, I915_VK_OBJ_QUERY_POOL, identity);
+	error = record_hold(session, record, I915_VK_OBJ_QUERY_POOL, identity, mru);
 	if (error == 0 && record->object_count != 1U)
 		error = ENOENT;
 	if (error != 0)
@@ -1702,7 +1735,8 @@ record_indirect(
 	struct amdrdna_vk_session *session,
 	uint32_t opcode,
 	struct i915_wire_reader *reader,
-	struct amdrdna_vk_record *record)
+	struct amdrdna_vk_record *record,
+	struct record_mru *mru)
 {
 	const struct amdrdna_vk_buffer *buffer;
 	uint64_t identity;
@@ -1731,7 +1765,7 @@ record_indirect(
 	record->count = bytes;
 
 	/* The record holds the buffer, which must be known. */
-	error = record_hold(session, record, I915_VK_OBJ_BUFFER, identity);
+	error = record_hold(session, record, I915_VK_OBJ_BUFFER, identity, mru);
 	if (error == 0 && record->object_count != 1U)
 		error = ENOENT;
 	if (error != 0)
@@ -1764,7 +1798,8 @@ record_buffer_write(
 	struct amdrdna_vk_session *session,
 	uint32_t opcode,
 	struct i915_wire_reader *reader,
-	struct amdrdna_vk_record *record)
+	struct amdrdna_vk_record *record,
+	struct record_mru *mru)
 {
 	const struct amdrdna_vk_buffer *buffer;
 	uint64_t identity;
@@ -1800,7 +1835,7 @@ record_buffer_write(
 	}
 
 	/* The record holds the buffer, which must be known. */
-	error = record_hold(session, record, I915_VK_OBJ_BUFFER, identity);
+	error = record_hold(session, record, I915_VK_OBJ_BUFFER, identity, mru);
 	if (error == 0 && record->object_count != 1U)
 		error = ENOENT;
 	if (error != 0)
@@ -1838,7 +1873,8 @@ static int
 record_query_copy(
 	struct amdrdna_vk_session *session,
 	struct i915_wire_reader *reader,
-	struct amdrdna_vk_record *record)
+	struct amdrdna_vk_record *record,
+	struct record_mru *mru)
 {
 	const struct amdrdna_vk_query_pool *pool;
 	const struct amdrdna_vk_buffer *buffer;
@@ -1861,11 +1897,11 @@ record_query_copy(
 		return EINVAL;
 
 	/* The record holds the known pool and buffer. */
-	error = record_hold(session, record, I915_VK_OBJ_QUERY_POOL, pool_identity);
+	error = record_hold(session, record, I915_VK_OBJ_QUERY_POOL, pool_identity, mru);
 	if (error == 0 && record->object_count != 1U)
 		error = ENOENT;
 	if (error == 0)
-		error = record_hold(session, record, I915_VK_OBJ_BUFFER, buffer_identity);
+		error = record_hold(session, record, I915_VK_OBJ_BUFFER, buffer_identity, mru);
 	if (error == 0 && record->object_count != 2U)
 		error = ENOENT;
 	if (error != 0)
@@ -1909,7 +1945,8 @@ static int
 record_timestamp(
 	struct amdrdna_vk_session *session,
 	struct i915_wire_reader *reader,
-	struct amdrdna_vk_record *record)
+	struct amdrdna_vk_record *record,
+	struct record_mru *mru)
 {
 	const struct amdrdna_vk_query_pool *pool;
 	uint64_t identity;
@@ -1924,7 +1961,7 @@ record_timestamp(
 		return EINVAL;
 
 	/* The record holds the known pool. */
-	error = record_hold(session, record, I915_VK_OBJ_QUERY_POOL, identity);
+	error = record_hold(session, record, I915_VK_OBJ_QUERY_POOL, identity, mru);
 	if (error == 0 && record->object_count != 1U)
 		error = ENOENT;
 	if (error != 0)
@@ -2069,7 +2106,8 @@ static int
 record_begin_pass(
 	struct amdrdna_vk_session *session,
 	struct i915_wire_reader *reader,
-	struct amdrdna_vk_record *record)
+	struct amdrdna_vk_record *record,
+	struct record_mru *mru)
 {
 	struct amdrdna_vk_clear_colours *colours;
 	uint64_t present;
@@ -2140,9 +2178,9 @@ record_begin_pass(
 		return EINVAL;
 
 	/* The record holds the known pass and framebuffer. */
-	error = record_hold(session, record, I915_VK_OBJ_RENDER_PASS, pass);
+	error = record_hold(session, record, I915_VK_OBJ_RENDER_PASS, pass, mru);
 	if (error == 0)
-		error = record_hold(session, record, I915_VK_OBJ_FRAMEBUFFER, framebuffer);
+		error = record_hold(session, record, I915_VK_OBJ_FRAMEBUFFER, framebuffer, mru);
 	if (error == 0 && record->object_count != 2U)
 		error = ENOENT;
 	if (error != 0)
@@ -2163,56 +2201,285 @@ record_begin_pass(
  * lacks it.  Returns ENOMEM when a run cannot grow.
  */
 static int
-record_room(
+record_wire_room(
 	struct amdrdna_vk_command_buffer *command,
-	uint32_t opcode)
+	size_t bytes)
 {
-	struct amdrdna_vk_record *grown;
-	uint8_t *grown_bytes;
+	uint8_t *grown;
+	size_t need;
 	uint32_t capacity;
 
-	/* Grows a full array. */
-	if (command->record_count == command->record_capacity) {
-		if (command->record_capacity >= RECORD_MAX)
+	if (bytes > RECORD_WIRE_MAX || (size_t)command->wire_used > RECORD_WIRE_MAX - bytes)
+		return ENOMEM;
+	need = (size_t)command->wire_used + bytes;
+	if (need <= command->wire_capacity)
+		return 0;
+
+	capacity = command->wire_capacity != 0U ? command->wire_capacity : RECORD_WIRE_FIRST;
+	while ((size_t)capacity < need) {
+		if (capacity >= RECORD_WIRE_MAX)
 			return ENOMEM;
-		capacity = RECORD_FIRST_CAPACITY;
-		if (command->record_capacity != 0U)
-			capacity = command->record_capacity * 2U;
+		capacity = (capacity <= RECORD_WIRE_MAX / 2U) ? (capacity * 2U) : RECORD_WIRE_MAX;
+	}
+	grown = kern_malloc(capacity);
+	if (grown == NULL)
+		return ENOMEM;
+	if (command->wire_used != 0U)
+		kern_memcpy(grown, command->wire, command->wire_used);
+	if (command->wire != NULL)
+		kern_free(command->wire);
+	command->wire = grown;
+	command->wire_capacity = capacity;
+	return 0;
+}
+
+static int
+record_held_add(
+	struct amdrdna_vk_command_buffer *command,
+	struct amdrdna_vk_object *object,
+	uint64_t identity)
+{
+	struct amdrdna_vk_object **grown;
+	uint32_t capacity;
+	uint32_t idx;
+	int error;
+
+	if (identity != 0ULL) {
+		for (idx = 0U; idx < RECORD_MRU_SIZE; idx++) {
+			if (command->mru_id[idx] == identity && command->mru_obj[idx] == object)
+				return 0;
+		}
+	}
+
+	if (command->held_count == command->held_capacity) {
+		if (command->held_capacity >= RECORD_HELD_MAX)
+			return ENOMEM;
+		capacity = command->held_capacity != 0U ? command->held_capacity * 2U : RECORD_HELD_FIRST;
 		grown = kern_malloc((size_t)capacity * sizeof(*grown));
 		if (grown == NULL)
 			return ENOMEM;
-		if (command->record_count != 0U)
-			kern_memcpy(grown, command->records, (size_t)command->record_count * sizeof(*grown));
-		if (command->records != NULL)
-			kern_free(command->records);
-		command->records = grown;
-		command->record_capacity = capacity;
+		if (command->held_count != 0U)
+			kern_memcpy(grown, command->held, (size_t)command->held_count * sizeof(*grown));
+		if (command->held != NULL)
+			kern_free(command->held);
+		command->held = grown;
+		command->held_capacity = capacity;
 	}
 
-	/* Only a push constant record takes push bytes. */
-	if (opcode != GPU_OP_CMD_PUSH_CONSTANTS)
-		return 0;
-
-	/* Grows a run without room for the most bytes one record has. */
-	if (AMDRDNA_VK_PUSH_BYTES > command->push_capacity - command->push_used) {
-		if (command->push_capacity >= RECORD_MAX * AMDRDNA_VK_PUSH_BYTES)
-			return ENOMEM;
-		capacity = RECORD_FIRST_CAPACITY * AMDRDNA_VK_PUSH_BYTES;
-		if (command->push_capacity != 0U)
-			capacity = command->push_capacity * 2U;
-		grown_bytes = kern_malloc(capacity);
-		if (grown_bytes == NULL)
-			return ENOMEM;
-		if (command->push_used != 0U)
-			kern_memcpy(grown_bytes, command->push_bytes, command->push_used);
-		if (command->push_bytes != NULL)
-			kern_free(command->push_bytes);
-		command->push_bytes = grown_bytes;
-		command->push_capacity = capacity;
+	error = amdrdna_vk_object_retain(object);
+	if (error != 0)
+		return error;
+	command->held[command->held_count++] = object;
+	if (identity != 0ULL) {
+		command->mru_id[command->mru_next] = identity;
+		command->mru_obj[command->mru_next] = object;
+		command->mru_next = (command->mru_next + 1U) % RECORD_MRU_SIZE;
 	}
-
-	/* Succeeded: the next record, and its push bytes, have their place. */
 	return 0;
+}
+
+static int
+record_hold_command(
+	struct amdrdna_vk_session *session,
+	struct amdrdna_vk_command_buffer *command,
+	enum i915_vk_object_kind kind,
+	uint64_t identity)
+{
+	struct amdrdna_vk_object *object;
+	uint32_t idx;
+
+	if (identity == 0ULL)
+		return 0;
+	for (idx = 0U; idx < RECORD_MRU_SIZE; idx++) {
+		if (command->mru_id[idx] == identity && command->mru_obj[idx] != NULL)
+			return 0;
+	}
+	object = amdrdna_vk_object_find(session, kind, identity);
+	if (object == NULL)
+		return ENOENT;
+	return record_held_add(command, object, identity);
+}
+
+static int
+record_skip_bytes(
+	struct i915_wire_reader *reader,
+	size_t bytes)
+{
+	if (bytes > reader->size - reader->offset) {
+		reader->error = EINVAL;
+		return EINVAL;
+	}
+	reader->offset += bytes;
+	return 0;
+}
+
+static int
+record_skip_hot(
+	struct amdrdna_vk_session *session,
+	struct amdrdna_vk_command_buffer *command,
+	uint32_t opcode,
+	struct i915_wire_reader *reader,
+	bool *skipped)
+{
+	uint64_t count;
+	uint64_t extra;
+	uint64_t index;
+	uint64_t identity;
+	uint32_t size;
+	int refused;
+	int error;
+
+	*skipped = true;
+	switch (opcode) {
+	case GPU_OP_CMD_DRAW:
+		return record_skip_bytes(reader, 16U);
+	case GPU_OP_CMD_DRAW_INDEXED:
+		return record_skip_bytes(reader, 20U);
+	case GPU_OP_CMD_BIND_PIPELINE:
+		(void)drv_i915_wire_read_u32(reader);
+		identity = drv_i915_wire_read_u64(reader);
+		if (reader->error != 0)
+			return EINVAL;
+		return record_hold_command(session, command, I915_VK_OBJ_PIPELINE, identity);
+	case GPU_OP_CMD_BIND_DESCRIPTOR_SETS:
+		(void)drv_i915_wire_read_u32(reader);
+		(void)drv_i915_wire_read_u64(reader);
+		(void)drv_i915_wire_read_u32(reader);
+		(void)drv_i915_wire_read_u32(reader);
+		count = drv_i915_wire_read_u64(reader);
+		if (reader->error != 0 || count > AMDRDNA_VK_REGIONS_MAX)
+			return EINVAL;
+		refused = 0;
+		for (index = 0U; index < count; index++) {
+			identity = drv_i915_wire_read_u64(reader);
+			if (refused == 0) {
+				error = record_hold_command(session, command, I915_VK_OBJ_DESCRIPTOR_SET, identity);
+				if (error != 0)
+					refused = error;
+			}
+		}
+		(void)drv_i915_wire_read_u32(reader);
+		extra = drv_i915_wire_read_u64(reader);
+		if (reader->error != 0 || extra > AMDRDNA_VK_REGIONS_MAX)
+			return EINVAL;
+		if (record_skip_bytes(reader, (size_t)extra * 4U) != 0)
+			return EINVAL;
+		return refused;
+	case GPU_OP_CMD_PUSH_CONSTANTS:
+		(void)drv_i915_wire_read_u64(reader);
+		(void)drv_i915_wire_read_u32(reader);
+		(void)drv_i915_wire_read_u32(reader);
+		size = drv_i915_wire_read_u32(reader);
+		count = drv_i915_wire_read_u64(reader);
+		if (reader->error != 0 || count != size || size > AMDRDNA_VK_PUSH_BYTES)
+			return EINVAL;
+		return record_skip_bytes(reader, size);
+	case GPU_OP_CMD_BIND_VERTEX_BUFFERS:
+		(void)drv_i915_wire_read_u32(reader);
+		(void)drv_i915_wire_read_u32(reader);
+		count = drv_i915_wire_read_u64(reader);
+		if (reader->error != 0 || count > AMDRDNA_VK_REGIONS_MAX)
+			return EINVAL;
+		refused = 0;
+		for (index = 0U; index < count; index++) {
+			identity = drv_i915_wire_read_u64(reader);
+			if (refused == 0) {
+				error = record_hold_command(session, command, I915_VK_OBJ_BUFFER, identity);
+				if (error != 0)
+					refused = error;
+			}
+		}
+		extra = drv_i915_wire_read_u64(reader);
+		if (reader->error != 0 || extra > AMDRDNA_VK_REGIONS_MAX)
+			return EINVAL;
+		if (record_skip_bytes(reader, (size_t)extra * 8U) != 0)
+			return EINVAL;
+		return refused;
+	case GPU_OP_CMD_BIND_INDEX_BUFFER:
+		identity = drv_i915_wire_read_u64(reader);
+		if (record_skip_bytes(reader, 12U) != 0)
+			return EINVAL;
+		return record_hold_command(session, command, I915_VK_OBJ_BUFFER, identity);
+	default:
+		*skipped = false;
+		return 0;
+	}
+}
+
+int
+amdrdna_vk_record_next(
+	struct amdrdna_vk_session *session,
+	struct amdrdna_vk_command_buffer *command,
+	const uint8_t *wire,
+	uint32_t wire_used,
+	uint32_t *offset,
+	struct amdrdna_vk_record *record,
+	uint8_t *push,
+	struct amdrdna_vk_object **mru_obj,
+	uint64_t *mru_id,
+	uint32_t *mru_next)
+{
+	struct i915_wire_reader reader;
+	struct record_mru mru;
+	uint32_t opcode;
+	int error;
+
+	reader.base = wire;
+	reader.size = wire_used;
+	reader.offset = *offset;
+	reader.error = 0;
+
+	opcode = drv_i915_wire_read_u32(&reader);
+	if (reader.error != 0)
+		return EINVAL;
+
+	if (opcode == GPU_OP_CMD_DRAW || opcode == GPU_OP_CMD_DRAW_INDEXED ||
+	    opcode == GPU_OP_CMD_BIND_DESCRIPTOR_SETS) {
+		record->opcode = opcode;
+		record->object_count = 0U;
+		record->regions = NULL;
+		record->region_count = 0U;
+		record->colours = NULL;
+	} else {
+		kern_memset(record, 0, sizeof(*record));
+		record->opcode = opcode;
+	}
+
+	if (amdrdna_vk_video_recorded(opcode)) {
+		error = amdrdna_vk_video_record(session, command, opcode, &reader, record);
+		*offset = (uint32_t)reader.offset;
+		return error;
+	}
+
+	kern_memcpy(mru.id, mru_id, sizeof(mru.id));
+	kern_memcpy(mru.obj, mru_obj, sizeof(mru.obj));
+	mru.next = *mru_next;
+	error = record_decode(session, opcode, &reader, record, push, &mru);
+	kern_memcpy(mru_id, mru.id, sizeof(mru.id));
+	kern_memcpy(mru_obj, mru.obj, sizeof(mru.obj));
+	*mru_next = mru.next;
+	if (opcode == GPU_OP_CMD_PUSH_CONSTANTS)
+		record->push_at = 0U;
+	*offset = (uint32_t)reader.offset;
+	return error;
+}
+
+void
+amdrdna_vk_record_drop(
+	struct amdrdna_vk_record *record)
+{
+	if (amdrdna_vk_video_recorded(record->opcode)) {
+		record_drop(record);
+		return;
+	}
+	if (record->regions != NULL) {
+		kern_free(record->regions);
+		record->regions = NULL;
+	}
+	if (record->colours != NULL) {
+		kern_free(record->colours);
+		record->colours = NULL;
+	}
 }
 
 /* Lets a record that is not kept go: its objects and its run of regions. */

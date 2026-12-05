@@ -2390,8 +2390,16 @@ video_record_coding(
 		error = video_hold(session, record, I915_VK_OBJ_VIDEO_SESSION, session_id, &video->session);
 		if (error == 0 && parameters_id != 0U)
 			error = video_hold(session, record, I915_VK_OBJ_VIDEO_SESSION_PARAMETERS, parameters_id, &video->parameters);
+		if (error == 0) {
+			command->video_session = video->session;
+			command->video_parameters = video->parameters;
+		}
 	} else {
 		error = video_scope(command, record, video);
+		if (error == 0 && opcode == GPU_OP_CMD_END_VIDEO_CODING) {
+			command->video_session = NULL;
+			command->video_parameters = NULL;
+		}
 	}
 
 	/* Propagates a refused hold. */
@@ -2510,31 +2518,16 @@ video_scope(
 	struct amdrdna_vk_record *record,
 	struct video_record *video)
 {
-	const struct video_record *begin;
-	const struct amdrdna_vk_record *earlier;
-	uint32_t index;
 	int error;
 
-	/* The last begin or end, from the newest record back. */
-	begin = NULL;
-	for (index = command->record_count; index > 0U; index--) {
-		earlier = &command->records[index - 1U];
-		if (earlier->opcode == GPU_OP_CMD_END_VIDEO_CODING)
-			break;
-		if (earlier->opcode == GPU_OP_CMD_BEGIN_VIDEO_CODING) {
-			begin = earlier->regions;
-			break;
-		}
-	}
-
 	/* Outside a scope, or a scope that kept no session. */
-	if (begin == NULL || begin->session == NULL)
+	if (command->video_session == NULL)
 		return EINVAL;
 
 	/* The scope's session, and its parameters when the begin names them. */
-	error = video_keep(record, begin->session, &video->session);
-	if (error == 0 && begin->parameters != NULL)
-		error = video_keep(record, begin->parameters, &video->parameters);
+	error = video_keep(record, command->video_session, &video->session);
+	if (error == 0 && command->video_parameters != NULL)
+		error = video_keep(record, command->video_parameters, &video->parameters);
 	if (error != 0)
 		return error;
 

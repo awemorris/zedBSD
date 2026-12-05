@@ -110,24 +110,20 @@ void
 amdrdna_vk_command_reset(
 	struct amdrdna_vk_command_buffer *command)
 {
-	struct amdrdna_vk_record *record;
 	uint32_t index;
-	uint32_t object;
 
-	/* Each record's objects and runs. */
-	for (index = 0U; index < command->record_count; index++) {
-		record = &command->records[index];
-		for (object = 0U; object < record->object_count; object++)
-			(void)amdrdna_vk_object_release(record->objects[object]);
-		if (record->regions != NULL)
-			kern_free(record->regions);
-		if (record->colours != NULL)
-			kern_free(record->colours);
-	}
+	/* Release the deduplicated objects held by this recording. */
+	for (index = 0U; index < command->held_count; index++)
+		(void)amdrdna_vk_object_release(command->held[index]);
 
-	/* The arrays stay for the next recording; the state and the error start over. */
-	command->record_count = 0U;
-	command->push_used = 0U;
+	/* The buffers stay for the next recording; the state and the error start over. */
+	command->held_count = 0U;
+	command->wire_used = 0U;
+	kern_memset(command->mru_id, 0, sizeof(command->mru_id));
+	kern_memset(command->mru_obj, 0, sizeof(command->mru_obj));
+	command->mru_next = 0U;
+	command->video_session = NULL;
+	command->video_parameters = NULL;
 	command->state = AMDRDNA_VK_COMMAND_INITIAL;
 	command->error = 0;
 }
@@ -540,12 +536,12 @@ command_destroy(
 
 	command = payload;
 
-	/* The records, the arrays and the command buffer. */
+	/* The held objects, the buffers and the command buffer. */
 	amdrdna_vk_command_reset(command);
-	if (command->records != NULL)
-		kern_free(command->records);
-	if (command->push_bytes != NULL)
-		kern_free(command->push_bytes);
+	if (command->wire != NULL)
+		kern_free(command->wire);
+	if (command->held != NULL)
+		kern_free(command->held);
 	kern_free(command);
 
 	/* Succeeded: the command buffer is gone. */

@@ -649,21 +649,26 @@ struct amdrdna_vk_record {
 };
 
 /*
- * A VkCommandBuffer: the pool it came from (only compared), its state, its
- * records in order (a growing array), the bytes of its push constant
- * records one after another (a growing run, push_used of push_capacity in
- * use) and the first error its recording met, which its End reports.  Both
- * runs stay for the next recording.
+ * A VkCommandBuffer: the pool it came from (only compared), its state, the
+ * raw wire stream of its recorded commands (wire_used of wire_capacity in
+ * use), the deduplicated objects held for the recording's lifetime (with
+ * an 8-entry MRU lookup cache) and the first error its recording met, which
+ * its End reports.  Both buffers stay for the next recording.
  */
 struct amdrdna_vk_command_buffer {
 	const void *pool;
 	uint32_t state;
-	struct amdrdna_vk_record *records;
-	uint32_t record_count;
-	uint32_t record_capacity;
-	uint8_t *push_bytes;
-	uint32_t push_used;
-	uint32_t push_capacity;
+	uint8_t *wire;
+	uint32_t wire_used;
+	uint32_t wire_capacity;
+	struct amdrdna_vk_object **held;
+	uint32_t held_count;
+	uint32_t held_capacity;
+	uint64_t mru_id[8];
+	struct amdrdna_vk_object *mru_obj[8];
+	uint32_t mru_next;
+	struct amdrdna_vk_object *video_session;
+	struct amdrdna_vk_object *video_parameters;
 	int error;
 };
 
@@ -674,6 +679,8 @@ int amdrdna_vk_target_route(struct amdrdna_vk_session *session, uint32_t opcode,
 int amdrdna_vk_pipeline_route(struct amdrdna_vk_session *session, uint32_t opcode, uint32_t requested, struct i915_wire_reader *reader, struct i915_wire_writer *reply, int *handled);
 int amdrdna_vk_command_route(struct amdrdna_vk_session *session, uint32_t opcode, uint32_t requested, struct i915_wire_reader *reader, struct i915_wire_writer *reply, int *handled);
 int amdrdna_vk_record_route(struct amdrdna_vk_session *session, uint32_t opcode, uint32_t requested, struct i915_wire_reader *reader, struct i915_wire_writer *reply, int *handled);
+int amdrdna_vk_record_next(struct amdrdna_vk_session *session, struct amdrdna_vk_command_buffer *command, const uint8_t *wire, uint32_t wire_used, uint32_t *offset, struct amdrdna_vk_record *record, uint8_t *push, struct amdrdna_vk_object **mru_obj, uint64_t *mru_id, uint32_t *mru_next);
+void amdrdna_vk_record_drop(struct amdrdna_vk_record *record);
 void amdrdna_vk_command_reset(struct amdrdna_vk_command_buffer *command);
 int amdrdna_vk_video_route(struct amdrdna_vk_session *session, uint32_t opcode, uint32_t requested, struct i915_wire_reader *reader, struct i915_wire_writer *reply, int *handled);
 bool amdrdna_vk_video_recorded(uint32_t opcode);

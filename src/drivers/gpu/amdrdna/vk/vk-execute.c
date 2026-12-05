@@ -495,7 +495,12 @@ amdrdna_vk_execute(
 	const struct amdrdna_vk_command_pool *pool;
 	struct amdrdna_vk_execute *execute;
 	struct execute_state *state;
-	uint32_t index;
+	struct amdrdna_vk_record rec;
+	struct amdrdna_vk_object *mru_obj[8];
+	uint64_t mru_id[8];
+	uint8_t push_buf[AMDRDNA_VK_PUSH_BYTES];
+	uint32_t mru_next;
+	uint32_t offset;
 	int error;
 
 	/*
@@ -507,7 +512,7 @@ amdrdna_vk_execute(
 		return command->error;
 	if (command->state != AMDRDNA_VK_COMMAND_EXECUTABLE)
 		return EINVAL;
-	if (command->record_count == 0U)
+	if (command->wire_used == 0U)
 		return 0;
 
 	/* The session's run and programs. */
@@ -520,22 +525,28 @@ amdrdna_vk_execute(
 	if (state == NULL)
 		return ENOMEM;
 
-	/* The push constant records' bytes. */
-	state->push_bytes = command->push_bytes;
+	/* Push constant bytes are decoded inline into push_buf per record. */
+	state->push_bytes = push_buf;
+	kern_memset(mru_obj, 0, sizeof(mru_obj));
+	kern_memset(mru_id, 0, sizeof(mru_id));
+	mru_next = 0U;
 
 	/* The queue of the command buffer's family: a compute queue for the compute family. */
 	pool = command->pool;
 	execute->kernel_queue = (pool != NULL && pool->family == AMDRDNA_VK_FAMILY_COMPUTE);
 
-	/* Each record in order, the indirect buffer started over when it fills. */
+	/* Each wire record in order, the indirect buffer started over when it fills. */
+	command->video_session = NULL;
+	command->video_parameters = NULL;
 	error = execute_start(session, execute);
-	for (index = 0U; error == 0 && index < command->record_count; index++) {
-		error = execute_room(session, execute, state);
-		if (error != 0)
-			break;
-		error = execute_record(session, execute, state, &command->records[index]);
-		if (error != 0)
-			break;
+	offset = 0U;
+	while (error == 0 && offset < command->wire_used) {
+		error = amdrdna_vk_record_next(session, command, command->wire, command->wire_used, &offset, &rec, push_buf, mru_obj, mru_id, &mru_next);
+		if (error == 0)
+			error = execute_room(session, execute, state);
+		if (error == 0)
+			error = execute_record(session, execute, state, &rec);
+		amdrdna_vk_record_drop(&rec);
 	}
 
 	/* The rest of the indirect buffer, put on its queue; the next buffer is the graphics queue's unless said. */
