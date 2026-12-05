@@ -2266,6 +2266,8 @@ glass_still(
 	open = (unsigned)kwl_status_panel_is_open();
 	if (open && !hover)
 		return 0;
+	if ((server->switcher.on || server->apps_bar.state == KWL_APPS_SHOWN) && !hover)
+		return 0;
 
 	/* Still. */
 	return 1;
