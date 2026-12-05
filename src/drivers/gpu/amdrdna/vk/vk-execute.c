@@ -2498,7 +2498,6 @@ execute_draw(
 	}
 
 	/* The two programs' resource tables. */
-	execute_barrier(execute);
 	error = execute_draw_tables(execute, state, pipeline, &tables);
 	if (error != 0)
 		return error;

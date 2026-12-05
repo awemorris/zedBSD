@@ -1074,8 +1074,6 @@ power_fan_duty(
 
 	/* The power side's state. */
 	thermal = &device->thermal;
-	if (thermal->hung)
-		return EIO;
 
 	/* The duty word for that percentage of the controller's full duty. */
 	limits = thermal_read(device, AMDRDNA_THM_REG_FAN_LIMITS);
@@ -2477,6 +2475,7 @@ smu_message_held(
 {
 	struct amdrdna_thermal *thermal;
 	uint32_t word;
+	unsigned attempt;
 	int error;
 
 	/* The power side's state. */
@@ -2502,14 +2501,21 @@ smu_message_held(
 		}
 	}
 
-	/* Clears the answer, writes the argument, then the message. */
-	amdrdna_block_write(device, AMDRDNA_BLOCK_SMU, AMDRDNA_SMU_WINDOW_MAILBOX, AMDRDNA_SMU_REG_RESPONSE, 0U);
-	amdrdna_block_write(device, AMDRDNA_BLOCK_SMU, AMDRDNA_SMU_WINDOW_MAILBOX, AMDRDNA_SMU_REG_ARGUMENT, argument);
-	amdrdna_block_write(device, AMDRDNA_BLOCK_SMU, AMDRDNA_SMU_WINDOW_MAILBOX, AMDRDNA_SMU_REG_MESSAGE, message);
-	thermal->first_sent = true;
+	/* Sends the message, retrying briefly if the unit reports busy. */
+	for (attempt = 0U; attempt < 3U; attempt++) {
+		/* Clears the answer and flushes the posted write before writing the message. */
+		amdrdna_block_write(device, AMDRDNA_BLOCK_SMU, AMDRDNA_SMU_WINDOW_MAILBOX, AMDRDNA_SMU_REG_RESPONSE, 0U);
+		(void)amdrdna_block_read(device, AMDRDNA_BLOCK_SMU, AMDRDNA_SMU_WINDOW_MAILBOX, AMDRDNA_SMU_REG_RESPONSE);
+		amdrdna_block_write(device, AMDRDNA_BLOCK_SMU, AMDRDNA_SMU_WINDOW_MAILBOX, AMDRDNA_SMU_REG_ARGUMENT, argument);
+		amdrdna_block_write(device, AMDRDNA_BLOCK_SMU, AMDRDNA_SMU_WINDOW_MAILBOX, AMDRDNA_SMU_REG_MESSAGE, message);
+		thermal->first_sent = true;
 
-	/* Waits for the answer and turns it into an error. */
-	word = smu_wait_answer(device);
+		/* Waits for the answer and turns it into an error. */
+		word = smu_wait_answer(device);
+		if (word != SMU_ANSWER_BUSY)
+			break;
+		kern_usleep_range(SMU_POLL_US, SMU_POLL_US + SMU_POLL_US / 4U);
+	}
 	switch (word) {
 	case SMU_ANSWER_OK:
 		error = 0;
@@ -2602,28 +2608,49 @@ smu_hang_mark(
 	    (unsigned)handshake[3]);
 }
 
-/* Waits for a nonzero answer word, each millisecond for 2 s; 0 when none came. */
+/* Reports whether word is one of the firmware's mailbox answer codes. */
+static bool
+smu_answer_known(
+	uint32_t word)
+{
+	return word == SMU_ANSWER_OK ||
+	       word == SMU_ANSWER_FAILED ||
+	       word == SMU_ANSWER_UNKNOWN ||
+	       word == SMU_ANSWER_PREREQUISITE ||
+	       word == SMU_ANSWER_BUSY;
+}
+
+/* Waits for a valid answer word, each millisecond for 2 s; 0 when none came. */
 static uint32_t
 smu_wait_answer(
 	struct amdrdna_device *device)
 {
 	uint32_t word;
 	unsigned poll;
+	bool logged;
 
-	/* Looks, then sleeps, until the word is set (0xffffffff means device/link lost). */
+	/* Looks, then sleeps, until a valid answer or confirmed link loss arrives. */
 	word = 0U;
+	logged = false;
 	for (poll = 0U; poll < SMU_ANSWER_POLLS; poll++) {
-		/* Stops at the answer or link loss. */
 		word = amdrdna_block_read(device, AMDRDNA_BLOCK_SMU, AMDRDNA_SMU_WINDOW_MAILBOX, AMDRDNA_SMU_REG_RESPONSE);
-		if (word != 0U)
-			break;
+		if (smu_answer_known(word))
+			return word;
+		if (word == 0xffffffffU) {
+			word = amdrdna_block_read(device, AMDRDNA_BLOCK_SMU, AMDRDNA_SMU_WINDOW_MAILBOX, AMDRDNA_SMU_REG_RESPONSE);
+			if (word == 0xffffffffU)
+				return word;
+		} else if (word != 0U && !logged) {
+			amdrdna_mark("smu: ignoring spurious response 0x%x (poll %u)", (unsigned)word, poll);
+			logged = true;
+		}
 
 		/* Sleeps one step. */
 		kern_usleep_range(SMU_POLL_US, SMU_POLL_US + SMU_POLL_US / 4U);
 	}
 
-	/* The answer, or 0. */
-	return word;
+	/* Timed out waiting for a valid answer. */
+	return 0U;
 }
 
 /* Reads one register of the thermal block. */
