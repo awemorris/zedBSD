@@ -509,12 +509,16 @@ kwl_power_menu_draw(
 			kwl_accent_colour(server, 0U, KWL_ACCENT_FILL, 0.20f, fill);
 			glass_draw_solid(server, command, (float)(power_view.menu_x + 6), (float)top, (float)(POWER_MENU_WIDTH - 12), (float)row->height, POWER_ROW_LIT_RADIUS, fill);
 		}
-		glass_draw_text(server, command, SIZE_TITLE, power_view.menu_x + 14, baseline, row->label, POWER_MENU_WIDTH - 48, dark);
 		if (row->strategy == power_view.current_strategy) {
 			float accent[4];
+			int32_t middle = top + row->height / 2;
 			kwl_accent_colour(server, 0U, KWL_ACCENT_INK, 1.0f, accent);
-			glass_draw_text(server, command, SIZE_TITLE, power_view.menu_x + POWER_MENU_WIDTH - 30, baseline, "\xe2\x9c\x93", 20, accent);
+			if (glass_glyph_advance(server, SIZE_BAR, GLASS_CHECK_GLYPH) > 0)
+				glass_draw_glyph(server, command, SIZE_BAR, GLASS_CHECK_GLYPH, power_view.menu_x + 14, baseline, accent);
+			else
+				glass_draw_solid(server, command, (float)(power_view.menu_x + 15), (float)(middle - 4), 8.0f, 8.0f, 2.0f, accent);
 		}
+		glass_draw_text(server, command, SIZE_TITLE, power_view.menu_x + 34, baseline, row->label, POWER_MENU_WIDTH - 48, dark);
 	}
 }
 
