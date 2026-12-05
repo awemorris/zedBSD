@@ -131,6 +131,7 @@ amdrdna_vk_record_route(
 	case GPU_OP_CMD_SET_SCISSOR:
 	case GPU_OP_CMD_SET_LINE_WIDTH:
 	case GPU_OP_CMD_SET_DEPTH_BIAS:
+	case GPU_OP_CMD_SET_DEPTH_BOUNDS:
 	case GPU_OP_CMD_SET_BLEND_CONSTANTS:
 	case GPU_OP_CMD_SET_STENCIL_COMPARE_MASK:
 	case GPU_OP_CMD_SET_STENCIL_WRITE_MASK:
@@ -191,7 +192,7 @@ amdrdna_vk_record_route(
 	record = &aside;
 	bytes = push;
 	room = 0;
-	if (command != NULL && opcode != GPU_OP_CMD_SET_LINE_WIDTH && opcode != GPU_OP_CMD_PIPELINE_BARRIER) {
+	if (command != NULL && opcode != GPU_OP_CMD_SET_LINE_WIDTH && opcode != GPU_OP_CMD_SET_DEPTH_BOUNDS) {
 		room = record_room(command, opcode);
 		if (room == 0) {
 			record = &command->records[command->record_count];
@@ -229,7 +230,7 @@ amdrdna_vk_record_route(
 	}
 
 	/* Commands that change nothing a submission runs are not kept. */
-	if (opcode == GPU_OP_CMD_SET_LINE_WIDTH || opcode == GPU_OP_CMD_PIPELINE_BARRIER)
+	if (opcode == GPU_OP_CMD_SET_LINE_WIDTH || opcode == GPU_OP_CMD_SET_DEPTH_BOUNDS)
 		return 0;
 
 	/* A record that had no room fails the recording. */
@@ -280,6 +281,11 @@ record_decode(
 		break;
 	case GPU_OP_CMD_SET_LINE_WIDTH:
 		error = record_line_width(reader);
+		break;
+	case GPU_OP_CMD_SET_DEPTH_BOUNDS:
+		(void)drv_i915_wire_read_u32(reader);
+		(void)drv_i915_wire_read_u32(reader);
+		error = reader->error != 0 ? EINVAL : 0;
 		break;
 	case GPU_OP_CMD_SET_DEPTH_BIAS:
 		error = record_depth_bias(reader, record);
@@ -388,7 +394,7 @@ record_hold(
 	object = amdrdna_vk_object_find(session, kind, identity);
 	if (object == NULL)
 		return ENOENT;
-	if (record->object_count >= AMDRDNA_VK_SETS_MAX)
+	if (record->object_count >= AMDRDNA_VK_VERTEX_BINDINGS_MAX)
 		return ENOTSUP;
 
 	/* The record holds it. */

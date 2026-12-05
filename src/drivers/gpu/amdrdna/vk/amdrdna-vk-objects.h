@@ -319,8 +319,8 @@ struct amdrdna_vk_sampler {
 #define AMDRDNA_VK_SETS_MAX		4U
 
 /* The vertex buffers and attributes a pipeline reads. */
-#define AMDRDNA_VK_VERTEX_BINDINGS_MAX	4U
-#define AMDRDNA_VK_VERTEX_ATTRIBUTES_MAX	8U
+#define AMDRDNA_VK_VERTEX_BINDINGS_MAX	16U
+#define AMDRDNA_VK_VERTEX_ATTRIBUTES_MAX	16U
 
 /* The sampled images one program reads (each an image and a sampler descriptor in its resource table). */
 #define AMDRDNA_VK_TEXTURES_MAX		16U
@@ -633,7 +633,7 @@ struct amdrdna_vk_clear_colours {
  */
 struct amdrdna_vk_record {
 	uint32_t opcode;
-	struct amdrdna_vk_object *objects[AMDRDNA_VK_SETS_MAX];
+	struct amdrdna_vk_object *objects[AMDRDNA_VK_VERTEX_BINDINGS_MAX];
 	uint32_t object_count;
 	uint64_t offsets[AMDRDNA_VK_VERTEX_BINDINGS_MAX];
 	uint32_t first;

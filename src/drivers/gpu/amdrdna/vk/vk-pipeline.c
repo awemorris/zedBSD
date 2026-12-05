@@ -65,14 +65,18 @@
 /* The dynamic states a draw takes from its command buffer (a bit each, 1 << VkDynamicState). */
 #define PIPELINE_DYNAMIC_TAKEN		((1U << VK_DYNAMIC_STATE_VIEWPORT) | (1U << VK_DYNAMIC_STATE_SCISSOR) | \
 					 (1U << VK_DYNAMIC_STATE_LINE_WIDTH) | (1U << VK_DYNAMIC_STATE_DEPTH_BIAS) | \
-					 (1U << VK_DYNAMIC_STATE_BLEND_CONSTANTS) | (1U << VK_DYNAMIC_STATE_STENCIL_COMPARE_MASK) | \
-					 (1U << VK_DYNAMIC_STATE_STENCIL_WRITE_MASK) | (1U << VK_DYNAMIC_STATE_STENCIL_REFERENCE))
+					 (1U << VK_DYNAMIC_STATE_BLEND_CONSTANTS) | (1U << VK_DYNAMIC_STATE_DEPTH_BOUNDS) | \
+					 (1U << VK_DYNAMIC_STATE_STENCIL_COMPARE_MASK) | (1U << VK_DYNAMIC_STATE_STENCIL_WRITE_MASK) | \
+					 (1U << VK_DYNAMIC_STATE_STENCIL_REFERENCE))
 
 /* The modules of a pipeline being made: the vertex and fragment modules, or the compute module. */
 struct pipeline_build {
 	const struct amdrdna_vk_shader *vertex_module;
 	const struct amdrdna_vk_shader *fragment_module;
 	const struct amdrdna_vk_shader *kernel_module;
+	const VkSpecializationInfo *vertex_spec;
+	const VkSpecializationInfo *fragment_spec;
+	const VkSpecializationInfo *kernel_spec;
 	uint32_t colour_exports;
 	uint32_t view_mask;
 	uint32_t dispatch_base;
@@ -89,7 +93,7 @@ static void pipeline_decode_blend(struct amdrdna_vk_session *session, struct i91
 static void pipeline_decode_dynamic(struct amdrdna_vk_session *session, struct i915_wire_reader *reader, struct amdrdna_vk_pipeline *pipeline);
 static int pipeline_compile(struct amdrdna_vk_session *session, struct amdrdna_vk_pipeline *pipeline, struct pipeline_build *build);
 static int pipeline_compile_view(struct amdrdna_vk_session *session, struct amdrdna_vk_pipeline *pipeline, struct pipeline_build *build, uint32_t view);
-static int pipeline_compile_stage(const struct amdrdna_vk_shader *module, enum drv_gpu_shader_stage stage, const struct amdrdna_gfx10_compile_options *options, struct amdrdna_vk_program *program);
+static int pipeline_compile_stage(const struct amdrdna_vk_shader *module, const VkSpecializationInfo *spec, enum drv_gpu_shader_stage stage, const struct amdrdna_gfx10_compile_options *options, struct amdrdna_vk_program *program);
 static int pipeline_bindings(const struct amdrdna_gfx10_program *program);
 static uint32_t pipeline_colour_exports(const struct amdrdna_vk_render_pass *pass, bool alpha_to_coverage);
 static void pipeline_program(struct amdrdna_vk_program *program, uint8_t *cpu, uint64_t va);
@@ -316,14 +320,13 @@ pipeline_decode_kernel(
 	if ((info.flags & VK_PIPELINE_CREATE_DISPATCH_BASE_BIT) != 0U)
 		build->dispatch_base = 1U;
 
-	/* The compute stage of a known module, without specialization constants. */
+	/* The compute stage of a known module. */
 	if (info.stage.stage != VK_SHADER_STAGE_COMPUTE_BIT)
-		return ENOTSUP;
-	if (info.stage.pSpecializationInfo != NULL && info.stage.pSpecializationInfo->mapEntryCount != 0U)
 		return ENOTSUP;
 	build->kernel_module = amdrdna_vk_payload(session, I915_VK_OBJ_SHADER_MODULE, (uint64_t)(uintptr_t)info.stage.module);
 	if (build->kernel_module == NULL)
 		return ENOTSUP;
+	build->kernel_spec = info.stage.pSpecializationInfo;
 
 	/* Succeeded: the pipeline's module is in the build. */
 	return 0;
@@ -542,18 +545,14 @@ pipeline_decode_stages(
 		if (reader->error != 0)
 			return EINVAL;
 
-		/* Specialization constants are not taken. */
-		if (stage.pSpecializationInfo != NULL && stage.pSpecializationInfo->mapEntryCount != 0U) {
-			refused = ENOTSUP;
-			continue;
-		}
-
-		/* The vertex and the fragment stage keep their modules. */
+		/* The vertex and the fragment stage keep their modules and specializations. */
 		module = amdrdna_vk_payload(session, I915_VK_OBJ_SHADER_MODULE, (uint64_t)(uintptr_t)stage.module);
 		if (stage.stage == VK_SHADER_STAGE_VERTEX_BIT) {
 			build->vertex_module = module;
+			build->vertex_spec = stage.pSpecializationInfo;
 		} else if (stage.stage == VK_SHADER_STAGE_FRAGMENT_BIT) {
 			build->fragment_module = module;
+			build->fragment_spec = stage.pSpecializationInfo;
 		} else {
 			kern_logf("amdrdna: vk: pipeline stage 0x%x is not run\n", (unsigned)stage.stage);
 			refused = ENOTSUP;
@@ -824,7 +823,7 @@ pipeline_compile_view(
 	options.descriptor_arrays = 1U;
 	options.color_exports = build->colour_exports;
 	options.view = view;
-	error = pipeline_compile_stage(build->fragment_module, DRV_GPU_STAGE_FRAGMENT, &options, &pipeline->fragment);
+	error = pipeline_compile_stage(build->fragment_module, build->fragment_spec, DRV_GPU_STAGE_FRAGMENT, &options, &pipeline->fragment);
 	if (error != 0)
 		return error;
 	if (pipeline->fragment.compiled->primitive_id_attribute != AMDRDNA_GFX10_NO_ATTRIBUTE)
@@ -836,7 +835,7 @@ pipeline_compile_view(
 		options.primitive_shader = 1U;
 	if (geometry == AMDRDNA_VK_GEOMETRY_CULLING && options.primitive_shader != 0U)
 		options.primitive_culling = 1U;
-	error = pipeline_compile_stage(build->vertex_module, DRV_GPU_STAGE_VERTEX, &options, &pipeline->vertex);
+	error = pipeline_compile_stage(build->vertex_module, build->vertex_spec, DRV_GPU_STAGE_VERTEX, &options, &pipeline->vertex);
 	if (error != 0)
 		return error;
 
@@ -915,7 +914,7 @@ pipeline_compile_kernel(
 	kern_memset(&options, 0, sizeof(options));
 	options.descriptor_arrays = 1U;
 	options.dispatch_base = build->dispatch_base;
-	error = pipeline_compile_stage(build->kernel_module, DRV_GPU_STAGE_COMPUTE, &options, &pipeline->kernel);
+	error = pipeline_compile_stage(build->kernel_module, build->kernel_spec, DRV_GPU_STAGE_COMPUTE, &options, &pipeline->kernel);
 	if (error != 0)
 		return error;
 	error = pipeline_bindings(pipeline->kernel.compiled);
@@ -933,22 +932,151 @@ pipeline_compile_kernel(
 }
 
 /*
+ * Patches SPIR-V specialization constants (OpDecorate SpecId, OpSpecConstant*)
+ * into plain OpConstant* in a freshly allocated copy of module->words.
+ */
+static int
+pipeline_specialize(
+	const struct amdrdna_vk_shader *module,
+	const VkSpecializationInfo *spec,
+	uint32_t **out_words)
+{
+	uint32_t *words;
+	uint32_t *spec_ids;
+	uint32_t bound;
+	uint32_t at;
+	uint32_t count;
+	uint32_t opcode;
+	uint32_t id;
+	uint32_t sid;
+	uint32_t index;
+	const VkSpecializationMapEntry *entry;
+	const uint8_t *data;
+	uint32_t word_val;
+
+	*out_words = NULL;
+	if (spec == NULL || spec->mapEntryCount == 0U)
+		return 0;
+	if (module->word_count < 5U)
+		return EINVAL;
+
+	words = kern_malloc((size_t)module->word_count * 4U);
+	if (words == NULL)
+		return ENOMEM;
+	kern_memcpy(words, module->words, (size_t)module->word_count * 4U);
+
+	bound = words[3];
+	if (bound == 0U || bound > 65536U) {
+		kern_free(words);
+		return ENOTSUP;
+	}
+	spec_ids = kern_malloc((size_t)bound * sizeof(uint32_t));
+	if (spec_ids == NULL) {
+		kern_free(words);
+		return ENOMEM;
+	}
+	for (index = 0U; index < bound; index++)
+		spec_ids[index] = 0xffffffffU;
+
+	for (at = 5U; at < module->word_count; at += count) {
+		opcode = words[at] & 0xffffU;
+		count = words[at] >> 16;
+		if (count == 0U || count > module->word_count - at) {
+			kern_free(spec_ids);
+			kern_free(words);
+			return EINVAL;
+		}
+		if (opcode == 71U /* OpDecorate */ && count == 4U && words[at + 2U] == 1U /* SpecId */) {
+			id = words[at + 1U];
+			if (id < bound)
+				spec_ids[id] = words[at + 3U];
+			words[at] = (1U << 16) | 0U; /* OpNop */
+			words[at + 1U] = (1U << 16) | 0U;
+			words[at + 2U] = (1U << 16) | 0U;
+			words[at + 3U] = (1U << 16) | 0U;
+		} else if (opcode == 48U /* OpSpecConstantTrue */ || opcode == 49U /* OpSpecConstantFalse */) {
+			if (count < 3U) {
+				kern_free(spec_ids);
+				kern_free(words);
+				return EINVAL;
+			}
+			id = words[at + 2U];
+			sid = (id < bound) ? spec_ids[id] : 0xffffffffU;
+			opcode = (opcode == 48U) ? 41U /* OpConstantTrue */ : 42U /* OpConstantFalse */;
+			for (index = 0U; sid != 0xffffffffU && index < spec->mapEntryCount; index++) {
+				entry = &spec->pMapEntries[index];
+				if (entry->constantID == sid && spec->pData != NULL &&
+				    entry->offset <= spec->dataSize && entry->size <= spec->dataSize - entry->offset &&
+				    entry->size >= 4U) {
+					data = (const uint8_t *)spec->pData + entry->offset;
+					kern_memcpy(&word_val, data, 4U);
+					opcode = (word_val != 0U) ? 41U : 42U;
+					break;
+				}
+			}
+			words[at] = (count << 16) | opcode;
+		} else if (opcode == 50U /* OpSpecConstant */) {
+			if (count < 4U) {
+				kern_free(spec_ids);
+				kern_free(words);
+				return EINVAL;
+			}
+			id = words[at + 2U];
+			sid = (id < bound) ? spec_ids[id] : 0xffffffffU;
+			for (index = 0U; sid != 0xffffffffU && index < spec->mapEntryCount; index++) {
+				entry = &spec->pMapEntries[index];
+				if (entry->constantID == sid && spec->pData != NULL &&
+				    entry->offset <= spec->dataSize && entry->size <= spec->dataSize - entry->offset &&
+				    entry->size <= (count - 3U) * 4U) {
+					data = (const uint8_t *)spec->pData + entry->offset;
+					kern_memcpy(&words[at + 3U], data, entry->size);
+					break;
+				}
+			}
+			words[at] = (count << 16) | 43U /* OpConstant */;
+		} else if (opcode == 51U /* OpSpecConstantComposite */) {
+			words[at] = (count << 16) | 44U /* OpConstantComposite */;
+		} else if (opcode == 52U /* OpSpecConstantOp */) {
+			kern_logf("amdrdna: vk: OpSpecConstantOp is not supported\n");
+			kern_free(spec_ids);
+			kern_free(words);
+			return ENOTSUP;
+		}
+	}
+
+	kern_free(spec_ids);
+	*out_words = words;
+	return 0;
+}
+
+/*
  * Compiles one module for a stage into a program, with its register
  * values; the reason of a refusal is shown.
  */
 static int
 pipeline_compile_stage(
 	const struct amdrdna_vk_shader *module,
+	const VkSpecializationInfo *spec,
 	enum drv_gpu_shader_stage stage,
 	const struct amdrdna_gfx10_compile_options *options,
 	struct amdrdna_vk_program *program)
 {
 	struct amdrdna_gfx10_diagnostic diagnostic;
+	uint32_t *patched;
+	const uint32_t *words;
 	int error;
+
+	patched = NULL;
+	error = pipeline_specialize(module, spec, &patched);
+	if (error != 0)
+		return error;
+	words = (patched != NULL) ? patched : module->words;
 
 	/* Compiled for GFX10. */
 	kern_memset(&diagnostic, 0, sizeof(diagnostic));
-	error = amdrdna_gfx10_compile(module->words, module->word_count, stage, options, &program->compiled, &diagnostic);
+	error = amdrdna_gfx10_compile(words, module->word_count, stage, options, &program->compiled, &diagnostic);
+	if (patched != NULL)
+		kern_free(patched);
 	if (error != 0) {
 		kern_logf("amdrdna: vk: a stage %u module of %u words did not compile (%d at %u: %s)\n",
 			  (unsigned)stage,

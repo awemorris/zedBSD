@@ -1157,6 +1157,9 @@ execute_record(
 	case GPU_OP_CMD_CLEAR_ATTACHMENTS:
 		error = execute_views(execute, state, record);
 		break;
+	case GPU_OP_CMD_PIPELINE_BARRIER:
+		execute_barrier(execute);
+		break;
 	case GPU_OP_CMD_BEGIN_RENDER_PASS:
 		error = execute_begin_pass(session, execute, state, record);
 		break;
@@ -1585,6 +1588,7 @@ execute_dispatch(
 		return error;
 
 	/* The kernel with its table, the workgroups, and the barrier after them. */
+	execute_barrier(execute);
 	amdrdna_vk_state_kernel(&execute->pm4, &pipeline->kernel, table_va);
 	amdrdna_vk_pm4_dispatch(&execute->pm4, record->values[0], record->values[1], record->values[2]);
 	execute_barrier(execute);
@@ -2489,6 +2493,7 @@ execute_draw(
 	}
 
 	/* The two programs' resource tables. */
+	execute_barrier(execute);
 	error = execute_draw_tables(execute, state, pipeline, &tables);
 	if (error != 0)
 		return error;
@@ -5502,6 +5507,7 @@ execute_quad(
 	amdrdna_vk_state_depth(&execute->pm4, &depth);
 
 	/* The programs, two triangles. */
+	execute_barrier(execute);
 	amdrdna_vk_state_programs(&execute->pm4, vertex, fragment, vertex_va, fragment_va, 0U, 0U, 0U, NULL);
 	error = amdrdna_vk_state_draw(&execute->pm4,
 				     VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST,
