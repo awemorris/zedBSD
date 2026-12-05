@@ -40,7 +40,7 @@
 #define AMDRDNA_VK_OBJECT_BUCKETS		1024U
 
 /* The most live objects one session holds. */
-#define AMDRDNA_VK_OBJECT_LIMIT		4096U
+#define AMDRDNA_VK_OBJECT_LIMIT		65536U
 
 /* The scratch one command decodes its records into. */
 #define AMDRDNA_VK_ARENA_BYTES		(256U * 1024U)

@@ -38,7 +38,7 @@
 #define RECORD_FIRST_CAPACITY		64U
 
 /* The most records one command buffer keeps. */
-#define RECORD_MAX			65536U
+#define RECORD_MAX			524288U
 
 /* The words of a clear colour's union on the wire: its tag, then four words. */
 #define RECORD_COLOUR_TAG		2U
