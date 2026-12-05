@@ -213,6 +213,7 @@ int drv_i915_gfx_window(struct i915_render_session *session, struct i915_gfx_ses
 int drv_i915_gfx_op_begin(struct i915_render_session *session, struct i915_gfx_session *work, struct i915_gfx_op_space *space);
 int drv_i915_gfx_op_end(struct i915_render_session *session, struct i915_gfx_session *work, int error);
 int drv_i915_gfx_flush(struct i915_render_session *session, struct i915_gfx_session *work);
+void drv_i915_gfx_pass_barrier(struct i915_gfx_session *work);
 
 /*
  * Ends a batch, makes it visible to the GPU and runs it to its end on one

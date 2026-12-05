@@ -2777,6 +2777,21 @@ drv_i915_gfx_emit_flush(
 				    I915_CMD_PIPE_CONTROL_FLUSH_ENABLE);
 }
 
+void
+drv_i915_gfx_emit_pass_barrier(
+	struct i915_gfx_batch *batch)
+{
+	drv_i915_batch_pipe_control(batch,
+				    I915_CMD_PIPE_CONTROL_CS_STALL |
+				    I915_CMD_PIPE_CONTROL_RENDER_TARGET_CACHE_FLUSH |
+				    I915_CMD_PIPE_CONTROL_DEPTH_CACHE_FLUSH |
+				    I915_CMD_PIPE_CONTROL_DC_FLUSH_ENABLE |
+				    I915_CMD_PIPE_CONTROL_FLUSH_ENABLE |
+				    I915_CMD_PIPE_CONTROL_TEXTURE_CACHE_INVALIDATE |
+				    I915_CMD_PIPE_CONTROL_STATE_CACHE_INVALIDATE |
+				    I915_CMD_PIPE_CONTROL_CONST_CACHE_INVALIDATE);
+}
+
 /*
  * Ends a batch: I915_CMD_MI_BATCH_BUFFER_END, and one I915_CMD_MI_NOOP that keeps the batch
  * a whole number of quadwords.

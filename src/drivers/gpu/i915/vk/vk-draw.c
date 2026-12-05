@@ -657,6 +657,17 @@ drv_i915_gfx_flush(
 	return 0;
 }
 
+void
+drv_i915_gfx_pass_barrier(
+	struct i915_gfx_session *work)
+{
+	if (work == NULL || work->ops_pending == 0U)
+		return;
+	drv_i915_gfx_emit_pass_barrier(&work->cursor);
+	work->last_surf_valid = 0;
+	work->last_dyn_valid = 0;
+}
+
 /*
  * Ends a batch and runs it to its end on one of the session's engine contexts.
  */

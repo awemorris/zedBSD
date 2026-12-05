@@ -308,6 +308,7 @@ void drv_i915_gfx_emit_draw(struct i915_gfx_batch *batch, uint32_t width, uint32
 void drv_i915_gfx_emit_draw_pipelined(struct i915_gfx_batch *batch, uint32_t width, uint32_t height, const struct i915_gfx_primitive *primitive);
 void drv_i915_gfx_emit_draw_pipelined_rel(struct i915_gfx_batch *batch, uint32_t width, uint32_t height, const struct i915_gfx_primitive *primitive, uint32_t surf_rel, uint32_t dyn_rel, int emit_vs_gs, int emit_rect, int emit_surf_dyn);
 void drv_i915_gfx_emit_flush(struct i915_gfx_batch *batch);
+void drv_i915_gfx_emit_pass_barrier(struct i915_gfx_batch *batch);
 void drv_i915_gfx_emit_batch_end(struct i915_gfx_batch *batch);
 
 #endif

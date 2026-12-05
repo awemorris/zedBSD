@@ -5082,6 +5082,8 @@ i915_command_run_op(
 		error = i915_execute_color_resolve(session, state);
 		if (error == 0)
 			error = i915_execute_depth_resolve(session, state);
+		if (error == 0 && session->gfx != NULL)
+			drv_i915_gfx_pass_barrier(session->gfx);
 		state->pass = NULL;
 		state->framebuffer = NULL;
 		break;
@@ -5268,6 +5270,10 @@ i915_command_buffer_execute(
 			error = i915_execute_views(session, &state, &scratch_ops[0]);
 			error = i915_draw_refusal_skipped(session, sends, error);
 			continue;
+		}
+		if (opcode == GPU_OP_CMD_PIPELINE_BARRIER) {
+			drv_i915_gfx_pass_barrier(session->gfx);
+			/* Skip barrier payload via i915_record_decode_ops below. */
 		}
 		if (opcode == GPU_OP_CMD_BIND_DESCRIPTOR_SETS) {
 			uint32_t bind_point = drv_i915_wire_read_u32(&wire);
