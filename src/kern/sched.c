@@ -124,6 +124,7 @@ sched_wake_latency_report(void)
 
 #define SCHED_MIGRATING 0x00000001U
 #define SCHED_WAKE_PENDING 0x00000002U
+#define SCHED_SLEEP_SWITCHING 0x00000004U
 #define SCHED_ONLINE_TIMEOUT 10000000U
 
 /*
@@ -302,6 +303,7 @@ struct sched_cpu {
 	 * the lock.
 	 */
 	struct thread *handoff;
+	struct thread *sleep_switching;
 	hal_cpu_id_t handoff_target;
 	unsigned handoff_retried;
 
@@ -503,6 +505,8 @@ static void wake_move(struct thread *thread, struct sched_cpu *old_cpu, hal_cpu_
 static hal_cpu_id_t place_spill_target_locked(struct sched_cpu *cpu, const struct thread *thread);
 static int place_spill(void);
 static void complete_handoff(struct sched_cpu *cpu);
+static void complete_sleep_switch(struct sched_cpu *cpu);
+static void sleep_arm_locked(struct sched_cpu *cpu, struct thread *thread, uint64_t timeout_tick);
 static void handoff_back_locked(struct sched_cpu *cpu, struct thread *thread);
 static int place_table_valid(const struct sched_cpu_place *places, unsigned count);
 static int steal_deferred(hal_cpu_id_t self);
@@ -823,8 +827,8 @@ sched_wakeup(
 		spin_unlock_irqrestore(&cpu->lock, irq);
 	}
 
-	/* A migrating thread takes the wakeup with it. */
-	if ((thread->sched.need_migrate & SCHED_MIGRATING) != 0) {
+	/* A migrating or mid-switch thread takes the wakeup with it. */
+	if ((thread->sched.need_migrate & (SCHED_MIGRATING | SCHED_SLEEP_SWITCHING)) != 0) {
 		thread->sched.need_migrate |= SCHED_WAKE_PENDING;
 		spin_unlock_irqrestore(&cpu->lock, irq);
 		return;
@@ -1598,8 +1602,7 @@ sched_wait_task(
 	/* Sleeps without a deadline. */
 	if (thread->state != THREAD_RUNNING)
 		HAL_FATAL("waiting task is not running");
-	thread->state = THREAD_SLEEPING;
-	thread->sched.wakeup_tick = 0;
+	sleep_arm_locked(cpu, thread, 0);
 	spin_unlock(&cpu->lock);
 	switch_without_enqueue();
 	if (enabled)
@@ -1642,7 +1645,7 @@ sched_notify_task(
 	}
 
 	/* Wakes a sleeper; otherwise remembers the notification. */
-	if ((thread->sched.need_migrate & SCHED_MIGRATING) != 0) {
+	if ((thread->sched.need_migrate & (SCHED_MIGRATING | SCHED_SLEEP_SWITCHING)) != 0) {
 		thread->sched.need_migrate |= SCHED_WAKE_PENDING;
 		thread->notify_pending = 1;
 	} else if (thread->state == THREAD_SLEEPING) {
@@ -1712,10 +1715,7 @@ sched_sleep(
 	ignored = spin_lock_irqsave(&cpu->lock);
 
 	(void)ignored;
-	thread->state = THREAD_SLEEPING;
-	thread->sched.wakeup_tick = timeout_tick;
-	if (timeout_tick != 0)
-		queue_append(&cpu->sleep, thread, SCHED_QUEUE_SLEEP);
+	sleep_arm_locked(cpu, thread, timeout_tick);
 	spin_unlock(&cpu->lock);
 	switch_without_enqueue();
 	if (enabled)
@@ -1756,10 +1756,7 @@ sched_sleep_locked(
 	/* Publishes the sleep before dropping the condition lock. */
 	cpu = sched_cpu_state(thread->sched.cpu);
 	spin_lock(&cpu->lock);
-	thread->state = THREAD_SLEEPING;
-	thread->sched.wakeup_tick = timeout_tick;
-	if (timeout_tick != 0)
-		queue_append(&cpu->sleep, thread, SCHED_QUEUE_SLEEP);
+	sleep_arm_locked(cpu, thread, timeout_tick);
 	spin_unlock(condition_lock);
 	spin_unlock(&cpu->lock);
 	switch_without_enqueue();
@@ -1814,10 +1811,7 @@ sched_sleep_locked_interruptible(
 	}
 
 	/* Publishes the sleep before dropping the condition lock. */
-	thread->state = THREAD_SLEEPING;
-	thread->sched.wakeup_tick = timeout_tick;
-	if (timeout_tick != 0)
-		queue_append(&cpu->sleep, thread, SCHED_QUEUE_SLEEP);
+	sleep_arm_locked(cpu, thread, timeout_tick);
 	spin_unlock(condition_lock);
 	spin_unlock(&cpu->lock);
 	switch_without_enqueue();
@@ -1860,10 +1854,7 @@ sched_sleep_locked_notify(
 	/* Publishes the sleep before dropping the condition lock. */
 	cpu = sched_cpu_state(thread->sched.cpu);
 	spin_lock(&cpu->lock);
-	thread->state = THREAD_SLEEPING;
-	thread->sched.wakeup_tick = timeout_tick;
-	if (timeout_tick != 0)
-		queue_append(&cpu->sleep, thread, SCHED_QUEUE_SLEEP);
+	sleep_arm_locked(cpu, thread, timeout_tick);
 	spin_unlock(condition_lock);
 	spin_unlock(&cpu->lock);
 
@@ -3450,6 +3441,20 @@ switch_without_enqueue(
 	cpu = sched_cpu_state(id);
 	irq = spin_lock_irqsave(&cpu->lock);
 
+	/* If a wakeup arrived while switching to sleep, resume immediately. */
+	if (current != NULL && cpu->sleep_switching == current &&
+	    (current->sched.need_migrate & SCHED_WAKE_PENDING) != 0) {
+		cpu->sleep_switching = NULL;
+		current->sched.need_migrate &= ~(SCHED_SLEEP_SWITCHING | SCHED_WAKE_PENDING);
+		queue_remove_thread(cpu, current);
+		current->state = THREAD_RUNNING;
+		current->sched.wakeup_tick = 0;
+		spin_unlock_irqrestore(&cpu->lock, irq);
+		if (enabled)
+			hal_irq_enable();
+		return;
+	}
+
 	/* Without queued work a running thread keeps the CPU; else idle runs. */
 	next = pick_next_locked(cpu);
 	if (next == NULL) {
@@ -3933,6 +3938,43 @@ place_spill(
  * run queue.
  */
 static void
+sleep_arm_locked(
+	struct sched_cpu *cpu,
+	struct thread *thread,
+	uint64_t timeout_tick)
+{
+	thread->state = THREAD_SLEEPING;
+	thread->sched.wakeup_tick = timeout_tick;
+	thread->sched.need_migrate |= SCHED_SLEEP_SWITCHING;
+	cpu->sleep_switching = thread;
+	if (timeout_tick != 0)
+		queue_append(&cpu->sleep, thread, SCHED_QUEUE_SLEEP);
+}
+
+static void
+complete_sleep_switch(
+	struct sched_cpu *cpu)
+{
+	struct thread *thread;
+	unsigned long irq;
+	unsigned pending;
+
+	irq = spin_lock_irqsave(&cpu->lock);
+	thread = cpu->sleep_switching;
+	if (thread == NULL) {
+		spin_unlock_irqrestore(&cpu->lock, irq);
+		return;
+	}
+	cpu->sleep_switching = NULL;
+	pending = thread->sched.need_migrate & SCHED_WAKE_PENDING;
+	thread->sched.need_migrate &= ~(SCHED_SLEEP_SWITCHING | SCHED_WAKE_PENDING);
+	spin_unlock_irqrestore(&cpu->lock, irq);
+
+	if (pending != 0)
+		sched_wakeup(thread);
+}
+
+static void
 complete_handoff(
 	struct sched_cpu *cpu)
 {
@@ -3944,6 +3986,8 @@ complete_handoff(
 	uint64_t until;
 	int online;
 	int error;
+
+	complete_sleep_switch(cpu);
 
 	/* Takes the seat's thread, if any. */
 	irq = spin_lock_irqsave(&cpu->lock);
