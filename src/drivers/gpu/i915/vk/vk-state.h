@@ -278,6 +278,7 @@ uint32_t drv_i915_gfx_mocs_cached(unsigned graphics_ver);
 uint32_t drv_i915_gfx_mocs_display(unsigned graphics_ver);
 int drv_i915_gfx_write_state(uint8_t *page, const struct i915_gfx_draw_state *state, const struct i915_gfx_kernels *kernels, const struct i915_gfx_image *target, uint32_t mocs);
 int drv_i915_gfx_write_state_gen(uint8_t *page, const struct i915_gfx_draw_state *state, const struct i915_gfx_kernels *kernels, const struct i915_gfx_image *target, uint32_t mocs, unsigned graphics_ver);
+int drv_i915_gfx_write_state_packed(uint32_t *surface, uint32_t surf_rel, uint32_t *dynamic, uint32_t dyn_rel, uint8_t *vs_push, uint8_t *ps_push, uint8_t *gs_push, const struct i915_gfx_draw_state *state, const struct i915_gfx_kernels *kernels, const struct i915_gfx_image *target, uint32_t mocs, unsigned graphics_ver);
 int drv_i915_gfx_write_push(uint8_t *data, const struct i915_gfx_draw_state *state, const struct i915_gfx_push_layout *layout);
 int drv_i915_gfx_surface_write(uint32_t *rss, const struct i915_gfx_surface *surface, uint32_t mocs);
 int drv_i915_gfx_surface_write_gen(uint32_t *rss, const struct i915_gfx_surface *surface, uint32_t mocs, unsigned graphics_ver);
@@ -287,6 +288,8 @@ void drv_i915_gfx_instruction_heap_clear(uint8_t *window);
 void drv_i915_gfx_instruction_heap_clear_gen(uint8_t *window, unsigned graphics_ver);
 
 void drv_i915_gfx_emit_context_setup(struct i915_gfx_batch *batch, uint64_t state_va, uint64_t instruction_va, uint64_t general_va, uint32_t mocs);
+void drv_i915_gfx_emit_state_base_address(struct i915_gfx_batch *batch, uint64_t state_va, uint64_t instruction_va, uint64_t general_va, uint32_t mocs);
+void drv_i915_gfx_emit_state_base_address_ex(struct i915_gfx_batch *batch, uint64_t surface, uint64_t dynamic, uint64_t instruction_va, uint64_t general_va, uint32_t mocs);
 uint32_t drv_i915_gfx_topology(const struct i915_gfx_pipeline *pipeline);
 uint32_t drv_i915_gfx_topology_vertices(uint32_t topology);
 int drv_i915_gfx_emit_vertex_input(struct i915_gfx_batch *batch, const struct i915_gfx_draw_state *state, const struct i915_gfx_kernels *kernels, uint32_t mocs);
@@ -302,6 +305,9 @@ void drv_i915_gfx_emit_pixel_shader(struct i915_gfx_batch *batch, const struct i
 void drv_i915_gfx_emit_ps_blend(struct i915_gfx_batch *batch, const struct i915_gfx_pipeline *pipeline);
 void drv_i915_gfx_emit_primitive(struct i915_gfx_batch *batch, uint32_t width, uint32_t height, const struct i915_gfx_primitive *primitive);
 void drv_i915_gfx_emit_draw(struct i915_gfx_batch *batch, uint32_t width, uint32_t height, const struct i915_gfx_primitive *primitive);
+void drv_i915_gfx_emit_draw_pipelined(struct i915_gfx_batch *batch, uint32_t width, uint32_t height, const struct i915_gfx_primitive *primitive);
+void drv_i915_gfx_emit_draw_pipelined_rel(struct i915_gfx_batch *batch, uint32_t width, uint32_t height, const struct i915_gfx_primitive *primitive, uint32_t surf_rel, uint32_t dyn_rel, int emit_vs_gs, int emit_rect, int emit_surf_dyn);
+void drv_i915_gfx_emit_flush(struct i915_gfx_batch *batch);
 void drv_i915_gfx_emit_batch_end(struct i915_gfx_batch *batch);
 
 #endif

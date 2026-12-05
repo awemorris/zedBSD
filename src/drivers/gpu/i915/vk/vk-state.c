@@ -414,11 +414,11 @@ static void i915_state_push_alloc(struct i915_gfx_batch *batch);
 static int i915_state_emit_urb_gen9(struct i915_gfx_batch *batch, uint32_t vs_entry_size, uint32_t gs_entry_size);
 static void i915_state_vf_invalidate(struct i915_gfx_batch *batch, uint32_t flags, uint64_t post_sync_va);
 static void i915_state_null_surface_write(uint32_t *rss, uint32_t width, uint32_t height);
-static int i915_state_write_targets(uint32_t *surface, const struct i915_gfx_draw_state *state, const struct i915_gfx_image *target, uint32_t mocs, unsigned graphics_ver);
+static int i915_state_write_targets(uint32_t *surface, uint32_t surf_rel, const struct i915_gfx_draw_state *state, const struct i915_gfx_image *target, uint32_t mocs, unsigned graphics_ver);
 static uint32_t i915_state_dynamic_offset(const struct i915_gfx_draw_state *state, uint32_t set, uint32_t binding, uint32_t element);
 static uint32_t i915_sampler_mip_filter(uint32_t mipmap_mode);
-static int i915_state_write_surfaces(uint32_t *surface, uint32_t *dynamic, const struct i915_gfx_draw_state *state, const struct i915_gfx_kernels *kernels, const struct i915_gfx_image *target, uint32_t mocs, unsigned graphics_ver);
-static int i915_state_write_textures(uint32_t *surface, uint32_t *dynamic, const struct i915_gfx_draw_state *state, const struct i915_state_textures *textures, uint32_t mocs, unsigned graphics_ver);
+static int i915_state_write_surfaces(uint32_t *surface, uint32_t surf_rel, uint32_t *dynamic, uint32_t dyn_rel, const struct i915_gfx_draw_state *state, const struct i915_gfx_kernels *kernels, const struct i915_gfx_image *target, uint32_t mocs, unsigned graphics_ver);
+static int i915_state_write_textures(uint32_t *surface, uint32_t surf_rel, uint32_t *dynamic, uint32_t dyn_rel, const struct i915_gfx_draw_state *state, const struct i915_state_textures *textures, uint32_t mocs, unsigned graphics_ver);
 static int i915_state_viewport_source(const struct i915_gfx_draw_state *state, const uint32_t **viewport, const VkRect2D **scissor);
 static void i915_state_write_viewport(uint32_t *dynamic, const uint32_t *viewport, const VkRect2D *scissor);
 static void i915_state_write_blend(uint32_t *dynamic, const struct i915_gfx_draw_state *state, const struct i915_gfx_image *target);
@@ -561,9 +561,15 @@ drv_i915_gfx_write_state(
  * Writes the state of a draw as drv_i915_gfx_write_state() does, in the form
  * of the graphics version (9 for Gen9, any other the Gen12 one).
  */
-int
-drv_i915_gfx_write_state_gen(
-	uint8_t *page,
+static int
+i915_state_write_common(
+	uint32_t *surface,
+	uint32_t surf_rel,
+	uint32_t *dynamic,
+	uint32_t dyn_rel,
+	uint8_t *vs_push,
+	uint8_t *ps_push,
+	uint8_t *gs_push,
 	const struct i915_gfx_draw_state *state,
 	const struct i915_gfx_kernels *kernels,
 	const struct i915_gfx_image *target,
@@ -572,17 +578,10 @@ drv_i915_gfx_write_state_gen(
 {
 	const uint32_t *viewport;
 	const VkRect2D *scissor;
-	uint32_t *surface;
-	uint32_t *dynamic;
 	int error;
 
-	/* Locates the two heaps and clears the whole slot. */
-	surface = (uint32_t *)(void *)(page + I915_GFX_SURFACE_HEAP);
-	dynamic = (uint32_t *)(void *)(page + I915_GFX_DYNAMIC_HEAP);
-	kern_memset(page, 0, I915_GFX_SLOT_BYTES);
-
 	/* Writes the binding table, the surfaces and the samplers. */
-	error = i915_state_write_surfaces(surface, dynamic, state, kernels, target, mocs, graphics_ver);
+	error = i915_state_write_surfaces(surface, surf_rel, dynamic, dyn_rel, state, kernels, target, mocs, graphics_ver);
 	if (error != 0)
 		return error;
 
@@ -595,23 +594,71 @@ drv_i915_gfx_write_state_gen(
 	i915_state_write_viewport(dynamic, viewport, scissor);
 	i915_state_write_blend(dynamic, state, target);
 
-	/* Fills the vertex stage's push data. */
-	error = i915_state_write_push(page + I915_GFX_PUSH_BUFFER, state, &kernels->vs_push);
+	/* Fills the vertex, pixel, and geometry stages' push data. */
+	error = i915_state_write_push(vs_push, state, &kernels->vs_push);
 	if (error != 0)
 		return error;
-
-	/* Fills the pixel stage's push data. */
-	error = i915_state_write_push(page + I915_GFX_PS_PUSH_BUFFER, state, &kernels->ps_push);
+	error = i915_state_write_push(ps_push, state, &kernels->ps_push);
 	if (error != 0)
 		return error;
+	if (gs_push != NULL) {
+		error = i915_state_write_push(gs_push, state, &kernels->gs_push);
+		if (error != 0)
+			return error;
+	}
 
-	/* Fills the geometry stage's push data, when the draw has a geometry kernel (an empty layout writes nothing). */
-	error = i915_state_write_push(page + I915_GFX_GS_PUSH_BUFFER, state, &kernels->gs_push);
-	if (error != 0)
-		return error;
-
-	/* Succeeded: the state object holds everything the batch points at. */
 	return 0;
+}
+
+int
+drv_i915_gfx_write_state_packed(
+	uint32_t *surface,
+	uint32_t surf_rel,
+	uint32_t *dynamic,
+	uint32_t dyn_rel,
+	uint8_t *vs_push,
+	uint8_t *ps_push,
+	uint8_t *gs_push,
+	const struct i915_gfx_draw_state *state,
+	const struct i915_gfx_kernels *kernels,
+	const struct i915_gfx_image *target,
+	uint32_t mocs,
+	unsigned graphics_ver)
+{
+	kern_memset(surface, 0, I915_GFX_SURF_STRIDE);
+	kern_memset(dynamic, 0, I915_GFX_DYN_STRIDE);
+	return i915_state_write_common(surface, surf_rel, dynamic, dyn_rel,
+				       vs_push, ps_push, gs_push,
+				       state, kernels, target, mocs, graphics_ver);
+}
+
+int
+drv_i915_gfx_write_state_gen(
+	uint8_t *page,
+	const struct i915_gfx_draw_state *state,
+	const struct i915_gfx_kernels *kernels,
+	const struct i915_gfx_image *target,
+	uint32_t mocs,
+	unsigned graphics_ver)
+{
+	uint32_t *surface;
+	uint32_t *dynamic;
+
+	/* Locates the two heaps and clears only the used slot regions in the common case. */
+	surface = (uint32_t *)(void *)(page + I915_GFX_SURFACE_HEAP);
+	dynamic = (uint32_t *)(void *)(page + I915_GFX_DYNAMIC_HEAP);
+	if (kernels->vs_samplers != 0U || kernels->gs_samplers != 0U || kernels->ps_samplers > 4U) {
+		kern_memset(page, 0, I915_GFX_SLOT_BYTES);
+	} else {
+		kern_memset(page + I915_GFX_SURFACE_HEAP, 0, I915_GFX_RSS_EXTRA_TARGET + 3U * I915_GFX_RSS_BYTES);
+		kern_memset(page + I915_GFX_DYNAMIC_HEAP, 0, I915_GFX_DYN_BORDER + 4U * I915_GFX_BORDER_BYTES);
+	}
+
+	return i915_state_write_common(surface, 0U, dynamic, 0U,
+				       page + I915_GFX_PUSH_BUFFER,
+				       page + I915_GFX_PS_PUSH_BUFFER,
+				       page + I915_GFX_GS_PUSH_BUFFER,
+				       state, kernels, target, mocs, graphics_ver);
 }
 
 /*
@@ -1073,6 +1120,71 @@ drv_i915_gfx_mocs_display(
  * Procedure referenced: Mesa 25.0.7 src/intel/vulkan/genX_init_state.c
  * (init_render_queue_state).
  */
+/*
+ * Programs STATE_BASE_ADDRESS for the current slot without switching pipeline
+ * mode or invalidating caches.
+ */
+void
+drv_i915_gfx_emit_state_base_address_ex(
+	struct i915_gfx_batch *batch,
+	uint64_t surface,
+	uint64_t dynamic,
+	uint64_t instruction_va,
+	uint64_t general_va,
+	uint32_t mocs)
+{
+	uint64_t instruction;
+	uint32_t base_dwords;
+	int gen9;
+
+	instruction = instruction_va;
+
+	gen9 = (batch->graphics_ver == GEN9_GRAPHICS_VER);
+	base_dwords = gen9 ? GEN9_STATE_BASE_ADDRESS_DWORDS : GEN12_STATE_BASE_ADDRESS_DWORDS;
+
+	drv_i915_batch_emit(batch, GEN12_CMD_HEADER(GEN12_CMD_STATE_BASE_ADDRESS, base_dwords));
+	drv_i915_batch_emit(batch, 1U | (mocs << 4) | ((uint32_t)general_va & 0xfffff000U));
+	drv_i915_batch_emit(batch, (uint32_t)(general_va >> 32));
+	drv_i915_batch_emit(batch, mocs << 16);
+	drv_i915_batch_emit(batch, 1U | (mocs << 4) | ((uint32_t)surface & 0xfffff000U));
+	drv_i915_batch_emit(batch, (uint32_t)(surface >> 32));
+	drv_i915_batch_emit(batch, 1U | (mocs << 4) | ((uint32_t)dynamic & 0xfffff000U));
+	drv_i915_batch_emit(batch, (uint32_t)(dynamic >> 32));
+	drv_i915_batch_emit(batch, 1U | (mocs << 4));
+	drv_i915_batch_emit(batch, 0U);
+	drv_i915_batch_emit(batch, 1U | (GEN12_MOCS(I915_MOCS_WRITEBACK_INDEX) << 4) | ((uint32_t)instruction & 0xfffff000U));
+	drv_i915_batch_emit(batch, (uint32_t)(instruction >> 32));
+	drv_i915_batch_emit(batch, 1U | (0xfffffU << 12));
+	drv_i915_batch_emit(batch, 1U | (0xfffffU << 12));
+	drv_i915_batch_emit(batch, 1U | (0xfffffU << 12));
+	drv_i915_batch_emit(batch, 1U | (0xfffffU << 12));
+	drv_i915_batch_emit(batch, 1U | (mocs << 4) | ((uint32_t)surface & 0xfffff000U));
+	drv_i915_batch_emit(batch, (uint32_t)(surface >> 32));
+	drv_i915_batch_emit(batch, (4096U / 64U - 1U) << 12);
+
+	if (gen9 == 0) {
+		drv_i915_batch_emit(batch, 1U | (mocs << 4));
+		drv_i915_batch_emit(batch, 0U);
+		drv_i915_batch_emit(batch, 0U);
+	}
+}
+
+void
+drv_i915_gfx_emit_state_base_address(
+	struct i915_gfx_batch *batch,
+	uint64_t state_va,
+	uint64_t instruction_va,
+	uint64_t general_va,
+	uint32_t mocs)
+{
+	drv_i915_gfx_emit_state_base_address_ex(batch,
+						state_va + I915_GFX_SURFACE_HEAP,
+						state_va + I915_GFX_DYNAMIC_HEAP,
+						instruction_va,
+						general_va,
+						mocs);
+}
+
 void
 drv_i915_gfx_emit_context_setup(
 	struct i915_gfx_batch *batch,
@@ -1081,41 +1193,23 @@ drv_i915_gfx_emit_context_setup(
 	uint64_t general_va,
 	uint32_t mocs)
 {
-	uint64_t surface;
-	uint64_t dynamic;
-	uint64_t instruction;
 	uint32_t index;
 	uint32_t pattern;
 	uint32_t select;
-	uint32_t base_dwords;
 	int gen9;
 	int pre12;
 
-	/* Locates the three heaps the state bases name. */
-	surface = state_va + I915_GFX_SURFACE_HEAP;
-	dynamic = state_va + I915_GFX_DYNAMIC_HEAP;
-	instruction = instruction_va;
-
-	/* Notes whether the batch is built for Gen9, or for a version before Gen12 (Gen9 or Gen11). */
-	gen9 = 0;
-	if (batch->graphics_ver == GEN9_GRAPHICS_VER)
-		gen9 = 1;
-	pre12 = 0;
-	if (batch->graphics_ver < 12U)
-		pre12 = 1;
+	/* Notes whether the batch is built for Gen9 or a version before Gen12 (Gen9 or Gen11). */
+	gen9 = (batch->graphics_ver == GEN9_GRAPHICS_VER);
+	pre12 = (batch->graphics_ver < 12U);
 
 	/*
-	 * Chooses the pipeline select and the base address packet's length:
-	 * Gen12 also masks in and sets the media sampler DOP clock gate, the
-	 * versions before only the selection; Gen9 has no bindless sampler
-	 * base.
+	 * Chooses the pipeline select: Gen12 also masks in and sets the media
+	 * sampler DOP clock gate, the versions before only the selection.
 	 */
 	select = GEN12_PIPELINE_SELECT_DWORD(GEN12_PIPELINE_SELECT_3D);
-	base_dwords = GEN12_STATE_BASE_ADDRESS_DWORDS;
 	if (pre12 != 0)
 		select = (GEN12_CMD_PIPELINE_SELECT << 16) | GEN9_PIPELINE_SELECT_MASK | GEN12_PIPELINE_SELECT_3D;
-	if (gen9 != 0)
-		base_dwords = GEN9_STATE_BASE_ADDRESS_DWORDS;
 
 	/* Flushes and stalls before the pipeline is switched to 3D. */
 	drv_i915_batch_pipe_control(batch,
@@ -1163,32 +1257,7 @@ drv_i915_gfx_emit_context_setup(
 	 * bindless surface heap over the surface heap and, on Gen12, no
 	 * bindless sampler heap.
 	 */
-	drv_i915_batch_emit(batch, GEN12_CMD_HEADER(GEN12_CMD_STATE_BASE_ADDRESS, base_dwords));
-	drv_i915_batch_emit(batch, 1U | (mocs << 4) | ((uint32_t)general_va & 0xfffff000U));
-	drv_i915_batch_emit(batch, (uint32_t)(general_va >> 32));
-	drv_i915_batch_emit(batch, mocs << 16);
-	drv_i915_batch_emit(batch, 1U | (mocs << 4) | ((uint32_t)surface & 0xfffff000U));
-	drv_i915_batch_emit(batch, (uint32_t)(surface >> 32));
-	drv_i915_batch_emit(batch, 1U | (mocs << 4) | ((uint32_t)dynamic & 0xfffff000U));
-	drv_i915_batch_emit(batch, (uint32_t)(dynamic >> 32));
-	drv_i915_batch_emit(batch, 1U | (mocs << 4));
-	drv_i915_batch_emit(batch, 0U);
-	drv_i915_batch_emit(batch, 1U | (GEN12_MOCS(I915_MOCS_WRITEBACK_INDEX) << 4) | ((uint32_t)instruction & 0xfffff000U));
-	drv_i915_batch_emit(batch, (uint32_t)(instruction >> 32));
-	drv_i915_batch_emit(batch, 1U | (0xfffffU << 12));
-	drv_i915_batch_emit(batch, 1U | (0xfffffU << 12));
-	drv_i915_batch_emit(batch, 1U | (0xfffffU << 12));
-	drv_i915_batch_emit(batch, 1U | (0xfffffU << 12));
-	drv_i915_batch_emit(batch, 1U | (mocs << 4) | ((uint32_t)surface & 0xfffff000U));
-	drv_i915_batch_emit(batch, (uint32_t)(surface >> 32));
-	drv_i915_batch_emit(batch, (4096U / 64U - 1U) << 12);
-
-	/* The bindless sampler heap's base and size, which Gen11 and Gen12 have. */
-	if (gen9 == 0) {
-		drv_i915_batch_emit(batch, 1U | (mocs << 4));
-		drv_i915_batch_emit(batch, 0U);
-		drv_i915_batch_emit(batch, 0U);
-	}
+	drv_i915_gfx_emit_state_base_address(batch, state_va, instruction_va, general_va, mocs);
 
 	/*
 	 * Invalidates the caches that may hold state from before the new bases,
@@ -2531,12 +2600,18 @@ drv_i915_gfx_emit_primitive(
  * primitive wrote through is flushed after it.  A random-access primitive
  * reads its vertices through the index buffer programmed before it.
  */
-void
-drv_i915_gfx_emit_draw(
+static void
+i915_gfx_emit_draw_impl(
 	struct i915_gfx_batch *batch,
 	uint32_t width,
 	uint32_t height,
-	const struct i915_gfx_primitive *primitive)
+	const struct i915_gfx_primitive *primitive,
+	uint32_t surf_rel,
+	uint32_t dyn_rel,
+	int emit_vs_gs,
+	int emit_rect,
+	int emit_surf_dyn,
+	int sync)
 {
 	uint32_t access;
 	uint32_t indirect;
@@ -2544,24 +2619,32 @@ drv_i915_gfx_emit_draw(
 	uint32_t base;
 
 	/* Points the pixel, the vertex and the geometry stage at their samplers and binding tables. */
-	drv_i915_batch_pointer(batch, GEN12_CMD_3DSTATE_SAMPLER_STATE_POINTERS_PS, I915_GFX_DYN_SAMPLER);
-	drv_i915_batch_pointer(batch, GEN12_CMD_3DSTATE_BINDING_TABLE_POINTERS_PS, I915_GFX_BINDING_TABLE);
-	drv_i915_batch_pointer(batch, GEN12_CMD_3DSTATE_SAMPLER_STATE_POINTERS_VS, I915_GFX_DYN_VS_SAMPLER);
-	drv_i915_batch_pointer(batch, GEN12_CMD_3DSTATE_BINDING_TABLE_POINTERS_VS, I915_GFX_VS_BINDING_TABLE);
-	drv_i915_batch_pointer(batch, GEN12_CMD_3DSTATE_SAMPLER_STATE_POINTERS_GS, I915_GFX_DYN_GS_SAMPLER);
-	drv_i915_batch_pointer(batch, GEN12_CMD_3DSTATE_BINDING_TABLE_POINTERS_GS, I915_GFX_GS_BINDING_TABLE);
+	if (emit_surf_dyn != 0) {
+		drv_i915_batch_pointer(batch, GEN12_CMD_3DSTATE_SAMPLER_STATE_POINTERS_PS, dyn_rel + I915_GFX_DYN_SAMPLER);
+		drv_i915_batch_pointer(batch, GEN12_CMD_3DSTATE_BINDING_TABLE_POINTERS_PS, surf_rel + I915_GFX_BINDING_TABLE);
+	}
+	if (emit_vs_gs != 0) {
+		drv_i915_batch_pointer(batch, GEN12_CMD_3DSTATE_SAMPLER_STATE_POINTERS_VS, I915_GFX_DYN_VS_SAMPLER);
+		drv_i915_batch_pointer(batch, GEN12_CMD_3DSTATE_BINDING_TABLE_POINTERS_VS, I915_GFX_VS_BINDING_TABLE);
+		drv_i915_batch_pointer(batch, GEN12_CMD_3DSTATE_SAMPLER_STATE_POINTERS_GS, I915_GFX_DYN_GS_SAMPLER);
+		drv_i915_batch_pointer(batch, GEN12_CMD_3DSTATE_BINDING_TABLE_POINTERS_GS, I915_GFX_GS_BINDING_TABLE);
+	}
 
-	/* Limits drawing to the target. */
-	drv_i915_batch_emit(batch, GEN12_CMD_HEADER(GEN12_CMD_3DSTATE_DRAWING_RECTANGLE, GEN12_3DSTATE_DRAWING_RECTANGLE_DWORDS));
-	drv_i915_batch_emit(batch, 0U);
-	drv_i915_batch_emit(batch, (width - 1U) | ((height - 1U) << 16));
-	drv_i915_batch_emit(batch, 0U);
+	if (emit_rect != 0) {
+		/* Limits drawing to the target. */
+		drv_i915_batch_emit(batch, GEN12_CMD_HEADER(GEN12_CMD_3DSTATE_DRAWING_RECTANGLE, GEN12_3DSTATE_DRAWING_RECTANGLE_DWORDS));
+		drv_i915_batch_emit(batch, 0U);
+		drv_i915_batch_emit(batch, (width - 1U) | ((height - 1U) << 16));
+		drv_i915_batch_emit(batch, 0U);
+	}
 
-	/* Syncs the pixel pipeline before the primitive. */
-	drv_i915_batch_pipe_control(batch,
-				    I915_CMD_PIPE_CONTROL_CS_STALL |
-				    PIPE_CONTROL_STALL_AT_SCOREBOARD |
-				    PIPE_CONTROL_DEPTH_STALL_ENABLE);
+	if (sync != 0) {
+		/* Syncs the pixel pipeline before the primitive. */
+		drv_i915_batch_pipe_control(batch,
+					    I915_CMD_PIPE_CONTROL_CS_STALL |
+					    PIPE_CONTROL_STALL_AT_SCOREBOARD |
+					    PIPE_CONTROL_DEPTH_STALL_ENABLE);
+	}
 
 	/* An indexed draw fetches its vertices at random through the index buffer. */
 	access = 0U;
@@ -2636,7 +2719,56 @@ drv_i915_gfx_emit_draw(
 		drv_i915_batch_emit(batch, 0U);
 	}
 
-	/* Flushes what the primitive wrote. */
+	if (sync != 0) {
+		/* Flushes what the primitive wrote. */
+		drv_i915_batch_pipe_control(batch,
+					    I915_CMD_PIPE_CONTROL_CS_STALL |
+					    I915_CMD_PIPE_CONTROL_RENDER_TARGET_CACHE_FLUSH |
+					    I915_CMD_PIPE_CONTROL_DEPTH_CACHE_FLUSH |
+					    I915_CMD_PIPE_CONTROL_DC_FLUSH_ENABLE |
+					    I915_CMD_PIPE_CONTROL_FLUSH_ENABLE);
+	}
+}
+
+void
+drv_i915_gfx_emit_draw(
+	struct i915_gfx_batch *batch,
+	uint32_t width,
+	uint32_t height,
+	const struct i915_gfx_primitive *primitive)
+{
+	i915_gfx_emit_draw_impl(batch, width, height, primitive, 0U, 0U, 1, 1, 1, 1);
+}
+
+void
+drv_i915_gfx_emit_draw_pipelined(
+	struct i915_gfx_batch *batch,
+	uint32_t width,
+	uint32_t height,
+	const struct i915_gfx_primitive *primitive)
+{
+	i915_gfx_emit_draw_impl(batch, width, height, primitive, 0U, 0U, 1, 1, 1, 0);
+}
+
+void
+drv_i915_gfx_emit_draw_pipelined_rel(
+	struct i915_gfx_batch *batch,
+	uint32_t width,
+	uint32_t height,
+	const struct i915_gfx_primitive *primitive,
+	uint32_t surf_rel,
+	uint32_t dyn_rel,
+	int emit_vs_gs,
+	int emit_rect,
+	int emit_surf_dyn)
+{
+	i915_gfx_emit_draw_impl(batch, width, height, primitive, surf_rel, dyn_rel, emit_vs_gs, emit_rect, emit_surf_dyn, 0);
+}
+
+void
+drv_i915_gfx_emit_flush(
+	struct i915_gfx_batch *batch)
+{
 	drv_i915_batch_pipe_control(batch,
 				    I915_CMD_PIPE_CONTROL_CS_STALL |
 				    I915_CMD_PIPE_CONTROL_RENDER_TARGET_CACHE_FLUSH |
@@ -3188,7 +3320,9 @@ i915_image_surface_write(
 static int
 i915_state_write_surfaces(
 	uint32_t *surface,
+	uint32_t surf_rel,
 	uint32_t *dynamic,
+	uint32_t dyn_rel,
 	const struct i915_gfx_draw_state *state,
 	const struct i915_gfx_kernels *kernels,
 	const struct i915_gfx_image *target,
@@ -3200,7 +3334,7 @@ i915_state_write_surfaces(
 
 	/* Points the render targets' binding table entries at the levels and layers their views write. */
 	/* The colour targets take the entry of a surface the display may scan out. */
-	error = i915_state_write_targets(surface, state, target, drv_i915_gfx_mocs_display(graphics_ver), graphics_ver);
+	error = i915_state_write_targets(surface, surf_rel, state, target, drv_i915_gfx_mocs_display(graphics_ver), graphics_ver);
 	if (error != 0)
 		return error;
 
@@ -3214,7 +3348,7 @@ i915_state_write_surfaces(
 	textures.sampler = I915_GFX_DYN_SAMPLER;
 	textures.border = I915_GFX_DYN_BORDER;
 	textures.stage = "fragment";
-	error = i915_state_write_textures(surface, dynamic, state, &textures, mocs, graphics_ver);
+	error = i915_state_write_textures(surface, surf_rel, dynamic, dyn_rel, state, &textures, mocs, graphics_ver);
 	if (error != 0)
 		return error;
 
@@ -3228,7 +3362,7 @@ i915_state_write_surfaces(
 	textures.sampler = I915_GFX_DYN_VS_SAMPLER;
 	textures.border = I915_GFX_DYN_VS_BORDER;
 	textures.stage = "vertex";
-	error = i915_state_write_textures(surface, dynamic, state, &textures, mocs, graphics_ver);
+	error = i915_state_write_textures(surface, surf_rel, dynamic, dyn_rel, state, &textures, mocs, graphics_ver);
 	if (error != 0)
 		return error;
 
@@ -3242,7 +3376,7 @@ i915_state_write_surfaces(
 	textures.sampler = I915_GFX_DYN_GS_SAMPLER;
 	textures.border = I915_GFX_DYN_GS_BORDER;
 	textures.stage = "geometry";
-	error = i915_state_write_textures(surface, dynamic, state, &textures, mocs, graphics_ver);
+	error = i915_state_write_textures(surface, surf_rel, dynamic, dyn_rel, state, &textures, mocs, graphics_ver);
 	if (error != 0)
 		return error;
 
@@ -3261,7 +3395,9 @@ i915_state_write_surfaces(
 static int
 i915_state_write_textures(
 	uint32_t *surface,
+	uint32_t surf_rel,
 	uint32_t *dynamic,
+	uint32_t dyn_rel,
 	const struct i915_gfx_draw_state *state,
 	const struct i915_state_textures *textures,
 	uint32_t mocs,
@@ -3309,7 +3445,7 @@ i915_state_write_textures(
 
 		/* The texture's surface state, which its binding table entry points at. */
 		rss = textures->rss + texture * I915_GFX_RSS_BYTES;
-		surface[textures->binding_table / 4U + 1U + texture] = rss;
+		surface[textures->binding_table / 4U + 1U + texture] = surf_rel + rss;
 
 		/*
 		 * A uniform texel buffer: a buffer surface read with ld, which
@@ -3379,7 +3515,7 @@ i915_state_write_textures(
 		drv_i915_gfx_sampler_write(&dynamic[state_offset / 4U], sampler);
 		drv_i915_gfx_sampler_border_write(&dynamic[state_offset / 4U],
 						  &dynamic[border / 4U],
-						  border,
+						  dyn_rel + border,
 						  sampler);
 	}
 
@@ -3482,6 +3618,7 @@ i915_state_target_view(
 static int
 i915_state_write_targets(
 	uint32_t *surface,
+	uint32_t surf_rel,
 	const struct i915_gfx_draw_state *state,
 	const struct i915_gfx_image *target,
 	uint32_t mocs,
@@ -3499,7 +3636,7 @@ i915_state_write_targets(
 		rss = I915_GFX_RSS_TARGET;
 		if (slot != 0U)
 			rss = I915_GFX_RSS_EXTRA_TARGET + (slot - 1U) * I915_GFX_RSS_BYTES;
-		surface[I915_GFX_BINDING_TABLE / 4U + I915_SHADER_RT_BTI(slot)] = rss;
+		surface[I915_GFX_BINDING_TABLE / 4U + I915_SHADER_RT_BTI(slot)] = surf_rel + rss;
 
 		/* The slot's view, or for a test's state the given target as slot 0. */
 		view = i915_state_target_view(state, slot);

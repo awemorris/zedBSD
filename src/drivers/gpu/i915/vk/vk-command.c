@@ -47,7 +47,12 @@
  * the bound only keeps a runaway recording from taking the kernel's memory
  * (one operation is a few hundred bytes).
  */
-#define I915_GFX_MAX_OPS	65536U
+#define I915_GFX_MAX_OPS	524288U
+#define I915_GFX_WIRE_FIRST	16384U
+#define I915_GFX_WIRE_MAX	(64U * 1024U * 1024U)
+#define I915_GFX_REFS_FIRST	32U
+#define I915_GFX_REFS_MAX	(1024U * 1024U)
+#define I915_GFX_MRU_SIZE	8U
 
 /* The most queries one recorded reset clears (six dwords each, within one operation's room). */
 #define I915_QUERY_RESET_CHUNK	64U
@@ -127,8 +132,28 @@ struct i915_gfx_cmdbuf {
 	 */
 	int stale;
 
-	/* The recorded operations, in recording order; NULL until the first operation. */
+	/* The recorded operations, in recording order; NULL until the first operation (video/scratch). */
 	struct i915_gfx_op *ops;
+
+	/* Raw wire stream for graphics/compute commands, decoded at submit time. */
+	uint8_t *wire;
+	uint32_t wire_used;
+	uint32_t wire_capacity;
+
+	/* Deduplicated object pointers referenced by the wire stream (for forget). */
+	void **refs;
+	uint32_t ref_count;
+	uint32_t ref_capacity;
+	void *mru_ref[I915_GFX_MRU_SIZE];
+	uint32_t mru_ref_next;
+
+	/* 8-entry MRU lookup cache for wire object identity resolution. */
+	uint64_t mru_id[I915_GFX_MRU_SIZE];
+	void *mru_obj[I915_GFX_MRU_SIZE];
+	uint32_t mru_next;
+
+	/* Nonzero when ops points to a stack scratch array. */
+	int is_scratch;
 };
 
 /*
@@ -163,6 +188,7 @@ static int i915_command_buffers_free(struct i915_render_session *session, struct
 static int i915_command_buffer_begin(struct i915_render_session *session, struct i915_wire_reader *reader, struct i915_wire_writer *reply);
 static int i915_command_buffer_end(struct i915_render_session *session, struct i915_wire_reader *reader, struct i915_wire_writer *reply);
 static struct i915_gfx_op *i915_command_op(struct i915_gfx_cmdbuf *cmdbuf, enum i915_gfx_op_kind kind);
+static void *i915_lookup_mru(struct i915_render_session *session, struct i915_gfx_cmdbuf *cmdbuf, enum i915_vk_object_kind kind, uint64_t identity);
 static void i915_command_ops_clear(struct i915_gfx_cmdbuf *cmdbuf);
 static int i915_record_video(struct i915_render_session *session, struct i915_gfx_cmdbuf *cmdbuf, uint32_t opcode, struct i915_wire_reader *reader);
 static uint32_t i915_command_op_mark(const struct i915_gfx_cmdbuf *cmdbuf);
@@ -488,7 +514,12 @@ i915_command_buffer_release(
 	/* Withdraws the identity, then frees the operations' records, the operation list and the buffer. */
 	drv_i915_object_remove(session, I915_VK_OBJ_COMMAND_BUFFER, cmdbuf->identity);
 	i915_command_ops_clear(cmdbuf);
-	kern_free(cmdbuf->ops);
+	if (cmdbuf->ops != NULL && !cmdbuf->is_scratch)
+		kern_free(cmdbuf->ops);
+	if (cmdbuf->wire != NULL)
+		kern_free(cmdbuf->wire);
+	if (cmdbuf->refs != NULL)
+		kern_free(cmdbuf->refs);
 	kern_free(cmdbuf);
 }
 
@@ -896,8 +927,15 @@ i915_command_ops_clear(
 		}
 	}
 
-	/* The list is empty. */
+	/* The list and wire stream are empty. */
 	cmdbuf->op_count = 0U;
+	cmdbuf->wire_used = 0U;
+	cmdbuf->ref_count = 0U;
+	kern_memset(cmdbuf->mru_ref, 0, sizeof(cmdbuf->mru_ref));
+	cmdbuf->mru_ref_next = 0U;
+	kern_memset(cmdbuf->mru_id, 0, sizeof(cmdbuf->mru_id));
+	kern_memset(cmdbuf->mru_obj, 0, sizeof(cmdbuf->mru_obj));
+	cmdbuf->mru_next = 0U;
 }
 
 /* Empties a command buffer one of whose operations names the object being destroyed (a visit of drv_i915_object_each). */
@@ -911,10 +949,14 @@ i915_command_forget_one(
 	uint32_t index;
 	int names;
 
-	/* Whether one of its operations names it. */
+	/* Whether one of its referenced objects or video operations names it. */
 	cmdbuf = object;
 	forget = argument;
 	names = 0;
+	for (index = 0U; index < cmdbuf->ref_count && !names; index++) {
+		if (cmdbuf->refs[index] == forget->object)
+			names = 1;
+	}
 	for (index = 0U; index < cmdbuf->op_count && !names; index++)
 		names = drv_i915_gfx_op_names(&cmdbuf->ops[index], forget->object);
 	if (!names)
@@ -1048,14 +1090,16 @@ i915_command_grow(
 		return ENOMEM;
 	}
 
-	/* Moves the recorded operations over and frees the old list. */
+	/* Moves the recorded operations over and frees the old list if heap-allocated. */
 	if (cmdbuf->op_count != 0U)
 		kern_memcpy(ops, cmdbuf->ops, (size_t)cmdbuf->op_count * sizeof(*ops));
-	kern_free(cmdbuf->ops);
+	if (!cmdbuf->is_scratch)
+		kern_free(cmdbuf->ops);
 
 	/* The buffer records into the larger list from now on. */
 	cmdbuf->ops = ops;
 	cmdbuf->op_capacity = capacity;
+	cmdbuf->is_scratch = 0;
 
 	/* Succeeded: the list has room for more operations. */
 	return 0;
@@ -1887,7 +1931,7 @@ i915_record_bind_vertex(
 		op = i915_command_op(cmdbuf, I915_GFX_OP_BIND_VERTEX_BUFFER);
 		op->u.vertex.binding = first + (uint32_t)index;
 		identity = drv_i915_wire_read_u64(reader);
-		op->u.vertex.buffer = drv_i915_object_lookup(session, I915_VK_OBJ_BUFFER, identity);
+		op->u.vertex.buffer = i915_lookup_mru(session, cmdbuf, I915_VK_OBJ_BUFFER, identity);
 	}
 
 	/* Refuses an offset array of another length. */
@@ -1949,7 +1993,7 @@ i915_record_bind_descriptor_sets(
 		op->u.descriptor.bind_point = bind_point;
 		op->u.descriptor.set = first + (uint32_t)index;
 		identity = drv_i915_wire_read_u64(reader);
-		op->u.descriptor.dset = drv_i915_object_lookup(session, I915_VK_OBJ_DESCRIPTOR_SET, identity);
+		op->u.descriptor.dset = i915_lookup_mru(session, cmdbuf, I915_VK_OBJ_DESCRIPTOR_SET, identity);
 
 		/* Says so when the identity names no set of the session: the draws that sample it are refused. */
 		if (op->u.descriptor.dset == NULL)
@@ -2018,63 +2062,32 @@ i915_record_dynamic_offsets(
 	const struct i915_gfx_dsl *layout;
 	struct i915_gfx_op *op;
 	uint32_t set;
-	uint32_t binding;
 	uint32_t entry;
 	uint32_t next;
 	uint32_t count;
-	uint32_t type;
-	uint32_t elements;
-	uint32_t element;
 
-	/* Walks the sets in order and each set's bindings by number. */
+	/* Walks the sets in order using precomputed dynamic bindings on each layout. */
 	next = 0U;
 	for (set = 0U; set < set_count; set++) {
-		/* A set that is unknown or has no layout has no dynamic buffers. */
 		op = i915_command_op_at(cmdbuf, first_op + set);
-		layout = NULL;
-		if (op->u.descriptor.dset != NULL)
-			layout = op->u.descriptor.dset->layout;
+		layout = (op->u.descriptor.dset != NULL) ? op->u.descriptor.dset->layout : NULL;
 		if (layout == NULL)
 			continue;
-
-		/* Gives each dynamic buffer, lowest binding number first and each of its elements in order, the next offset. */
-		for (binding = 0U; binding < I915_GFX_MAX_BINDINGS; binding++) {
-			for (entry = 0U; entry < layout->count; entry++) {
-				/* Only the layout's dynamic uniform or storage buffer of this number takes offsets. */
-				if (layout->bindings[entry].binding != binding)
-					continue;
-				type = layout->bindings[entry].type;
-				if (type != VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC &&
-				    type != VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC)
-					continue;
-
-				/* One offset to each array element (a layout filled by hand gives one). */
-				elements = layout->bindings[entry].descriptors;
-				if (elements == 0U)
-					elements = 1U;
-				for (element = 0U; element < elements; element++) {
-					/* Refuses a bind with fewer offsets than dynamic buffers. */
-					if (next >= offset_count) {
-						kern_logf("i915: vk: vkCmdBindDescriptorSets: %u dynamic offsets for more dynamic buffers\n", offset_count);
-						return EINVAL;
-					}
-
-					/* Refuses more dynamic buffers in one set than a bind keeps. */
-					count = op->u.descriptor.dynamic_count;
-					if (count >= I915_GFX_MAX_DYNAMIC_BUFFERS) {
-						kern_logf("i915: vk: XXX vkCmdBindDescriptorSets: more than %u dynamic buffers in one set\n",
-							  I915_GFX_MAX_DYNAMIC_BUFFERS);
-						return ENOTSUP;
-					}
-
-					/* Keeps the binding's element (as binding + element * I915_GFX_MAX_BINDINGS) and its offset. */
-					op->u.descriptor.dynamic_bindings[count] = binding + element * I915_GFX_MAX_BINDINGS;
-					op->u.descriptor.dynamic_offsets[count] = offsets[next];
-					op->u.descriptor.dynamic_count = count + 1U;
-					next++;
-				}
-			}
+		if (layout->dynamic_overflow != 0U) {
+			kern_logf("i915: vk: XXX vkCmdBindDescriptorSets: more than %u dynamic buffers in one set\n",
+				  I915_GFX_MAX_DYNAMIC_BUFFERS);
+			return ENOTSUP;
 		}
+		count = layout->dynamic_count;
+		if (count > offset_count - next) {
+			kern_logf("i915: vk: vkCmdBindDescriptorSets: %u dynamic offsets for more dynamic buffers\n", offset_count);
+			return EINVAL;
+		}
+		for (entry = 0U; entry < count; entry++) {
+			op->u.descriptor.dynamic_bindings[entry] = layout->dynamic_bindings[entry];
+			op->u.descriptor.dynamic_offsets[entry] = offsets[next++];
+		}
+		op->u.descriptor.dynamic_count = count;
 	}
 
 	/* Refuses a bind with more offsets than dynamic buffers. */
@@ -2212,7 +2225,7 @@ i915_record_bind_index(
 	/* Records the buffer, the offset and the index type. */
 	op = i915_command_op(cmdbuf, I915_GFX_OP_BIND_INDEX_BUFFER);
 	identity = drv_i915_wire_read_u64(reader);
-	op->u.index.buffer = drv_i915_object_lookup(session, I915_VK_OBJ_BUFFER, identity);
+	op->u.index.buffer = i915_lookup_mru(session, cmdbuf, I915_VK_OBJ_BUFFER, identity);
 	op->u.index.offset = drv_i915_wire_read_u64(reader);
 	op->u.index.type = drv_i915_wire_read_u32(reader);
 
@@ -2365,21 +2378,273 @@ i915_record_copy_buffer(
  * Returns ENOTSUP for a recording the module does not implement.
  */
 static int
-i915_record_command(
+i915_wire_room(
+	struct i915_gfx_cmdbuf *cmdbuf,
+	size_t bytes)
+{
+	uint8_t *grown;
+	size_t need;
+	uint32_t capacity;
+
+	if (bytes > I915_GFX_WIRE_MAX || (size_t)cmdbuf->wire_used > I915_GFX_WIRE_MAX - bytes)
+		return ENOMEM;
+	need = (size_t)cmdbuf->wire_used + bytes;
+	if (need <= cmdbuf->wire_capacity)
+		return 0;
+
+	capacity = cmdbuf->wire_capacity != 0U ? cmdbuf->wire_capacity : I915_GFX_WIRE_FIRST;
+	while ((size_t)capacity < need) {
+		if (capacity >= I915_GFX_WIRE_MAX)
+			return ENOMEM;
+		capacity = (capacity <= I915_GFX_WIRE_MAX / 2U) ? (capacity * 2U) : I915_GFX_WIRE_MAX;
+	}
+	grown = kern_malloc(capacity);
+	if (grown == NULL)
+		return ENOMEM;
+	if (cmdbuf->wire_used != 0U)
+		kern_memcpy(grown, cmdbuf->wire, cmdbuf->wire_used);
+	if (cmdbuf->wire != NULL)
+		kern_free(cmdbuf->wire);
+	cmdbuf->wire = grown;
+	cmdbuf->wire_capacity = capacity;
+	return 0;
+}
+
+static void
+i915_cmdbuf_ref_add(
+	struct i915_gfx_cmdbuf *cmdbuf,
+	void *object)
+{
+	void **grown;
+	uint32_t capacity;
+	uint32_t idx;
+
+	if (cmdbuf == NULL || object == NULL || cmdbuf->is_scratch)
+		return;
+	for (idx = 0U; idx < I915_GFX_MRU_SIZE; idx++) {
+		if (cmdbuf->mru_ref[idx] == object)
+			return;
+	}
+	if (cmdbuf->ref_count == cmdbuf->ref_capacity) {
+		if (cmdbuf->ref_capacity >= I915_GFX_REFS_MAX) {
+			cmdbuf->overflow = 1;
+			return;
+		}
+		capacity = cmdbuf->ref_capacity != 0U ? cmdbuf->ref_capacity * 2U : I915_GFX_REFS_FIRST;
+		grown = kern_malloc((size_t)capacity * sizeof(*grown));
+		if (grown == NULL) {
+			cmdbuf->overflow = 1;
+			return;
+		}
+		if (cmdbuf->ref_count != 0U)
+			kern_memcpy(grown, cmdbuf->refs, (size_t)cmdbuf->ref_count * sizeof(*grown));
+		if (cmdbuf->refs != NULL)
+			kern_free(cmdbuf->refs);
+		cmdbuf->refs = grown;
+		cmdbuf->ref_capacity = capacity;
+	}
+	cmdbuf->refs[cmdbuf->ref_count++] = object;
+	cmdbuf->mru_ref[cmdbuf->mru_ref_next] = object;
+	cmdbuf->mru_ref_next = (cmdbuf->mru_ref_next + 1U) % I915_GFX_MRU_SIZE;
+}
+
+static void
+i915_cmdbuf_ref_op(
+	struct i915_gfx_cmdbuf *cmdbuf,
+	const struct i915_gfx_op *op)
+{
+	switch (op->kind) {
+	case I915_GFX_OP_QUERY_BEGIN:
+	case I915_GFX_OP_QUERY_END:
+	case I915_GFX_OP_QUERY_RESET:
+	case I915_GFX_OP_WRITE_TIMESTAMP:
+		i915_cmdbuf_ref_add(cmdbuf, op->u.query.pool);
+		break;
+	case I915_GFX_OP_COPY_BUFFER_TO_IMAGE:
+	case I915_GFX_OP_COPY_IMAGE_TO_BUFFER:
+		i915_cmdbuf_ref_add(cmdbuf, op->u.copy.buffer);
+		i915_cmdbuf_ref_add(cmdbuf, op->u.copy.image);
+		break;
+	case I915_GFX_OP_COPY_IMAGE:
+	case I915_GFX_OP_BLIT_IMAGE:
+	case I915_GFX_OP_RESOLVE_IMAGE:
+		i915_cmdbuf_ref_add(cmdbuf, op->u.image_copy.src);
+		i915_cmdbuf_ref_add(cmdbuf, op->u.image_copy.dst);
+		break;
+	case I915_GFX_OP_CLEAR_IMAGE:
+		i915_cmdbuf_ref_add(cmdbuf, op->u.clear_image.image);
+		break;
+	case I915_GFX_OP_CLEAR_DEPTH_IMAGE:
+		i915_cmdbuf_ref_add(cmdbuf, op->u.clear_depth.image);
+		break;
+	case I915_GFX_OP_BEGIN_PASS:
+		i915_cmdbuf_ref_add(cmdbuf, op->u.begin.pass);
+		i915_cmdbuf_ref_add(cmdbuf, op->u.begin.framebuffer);
+		break;
+	case I915_GFX_OP_BIND_PIPELINE:
+		i915_cmdbuf_ref_add(cmdbuf, op->u.pipeline);
+		break;
+	case I915_GFX_OP_BIND_VERTEX_BUFFER:
+		i915_cmdbuf_ref_add(cmdbuf, op->u.vertex.buffer);
+		break;
+	case I915_GFX_OP_BIND_INDEX_BUFFER:
+		i915_cmdbuf_ref_add(cmdbuf, op->u.index.buffer);
+		break;
+	case I915_GFX_OP_BIND_DESCRIPTOR_SET:
+		i915_cmdbuf_ref_add(cmdbuf, op->u.descriptor.dset);
+		break;
+	case I915_GFX_OP_COPY_BUFFER:
+		i915_cmdbuf_ref_add(cmdbuf, op->u.buffer_copy.src);
+		i915_cmdbuf_ref_add(cmdbuf, op->u.buffer_copy.dst);
+		break;
+	case I915_GFX_OP_FILL_BUFFER:
+	case I915_GFX_OP_UPDATE_BUFFER:
+		i915_cmdbuf_ref_add(cmdbuf, op->u.fill.buffer);
+		break;
+	case I915_GFX_OP_COPY_QUERY_RESULTS:
+		i915_cmdbuf_ref_add(cmdbuf, op->u.query_copy.pool);
+		i915_cmdbuf_ref_add(cmdbuf, op->u.query_copy.buffer);
+		break;
+	case I915_GFX_OP_DRAW_INDIRECT:
+		i915_cmdbuf_ref_add(cmdbuf, op->u.draw_indirect.buffer);
+		break;
+	case I915_GFX_OP_DISPATCH_INDIRECT:
+		i915_cmdbuf_ref_add(cmdbuf, op->u.dispatch_indirect.buffer);
+		break;
+	default:
+		break;
+	}
+}
+
+static int
+i915_record_skip_bytes(
+	struct i915_wire_reader *reader,
+	size_t bytes)
+{
+	if (bytes > reader->size - reader->offset) {
+		reader->error = EINVAL;
+		return EINVAL;
+	}
+	reader->offset += bytes;
+	return 0;
+}
+
+static void *
+i915_lookup_mru(
 	struct i915_render_session *session,
+	struct i915_gfx_cmdbuf *cmdbuf,
+	enum i915_vk_object_kind kind,
+	uint64_t identity)
+{
+	void *object;
+	uint32_t idx;
+
+	if (identity == 0ULL)
+		return NULL;
+	if (cmdbuf != NULL) {
+		for (idx = 0U; idx < I915_GFX_MRU_SIZE; idx++) {
+			if (cmdbuf->mru_id[idx] == identity)
+				return cmdbuf->mru_obj[idx];
+		}
+	}
+	object = drv_i915_object_lookup(session, kind, identity);
+	if (cmdbuf != NULL && object != NULL) {
+		cmdbuf->mru_id[cmdbuf->mru_next] = identity;
+		cmdbuf->mru_obj[cmdbuf->mru_next] = object;
+		cmdbuf->mru_next = (cmdbuf->mru_next + 1U) % I915_GFX_MRU_SIZE;
+	}
+	return object;
+}
+
+static int
+i915_record_skip_hot(
+	struct i915_render_session *session,
+	struct i915_gfx_cmdbuf *cmdbuf,
+	uint32_t opcode,
+	struct i915_wire_reader *reader,
+	int *skipped)
+{
+	uint64_t count;
+	uint64_t extra;
+	uint64_t index;
+	uint64_t identity;
+	uint32_t size;
+
+	*skipped = 1;
+	switch (opcode) {
+	case GPU_OP_CMD_DRAW:
+		return i915_record_skip_bytes(reader, 16U);
+	case GPU_OP_CMD_DRAW_INDEXED:
+		return i915_record_skip_bytes(reader, 20U);
+	case GPU_OP_CMD_BIND_PIPELINE:
+		(void)drv_i915_wire_read_u32(reader);
+		identity = drv_i915_wire_read_u64(reader);
+		if (reader->error != 0)
+			return EINVAL;
+		i915_cmdbuf_ref_add(cmdbuf, i915_lookup_mru(session, cmdbuf, I915_VK_OBJ_PIPELINE, identity));
+		return 0;
+	case GPU_OP_CMD_BIND_DESCRIPTOR_SETS:
+		(void)drv_i915_wire_read_u32(reader);
+		(void)drv_i915_wire_read_u64(reader);
+		(void)drv_i915_wire_read_u32(reader);
+		(void)drv_i915_wire_read_u32(reader);
+		count = drv_i915_wire_read_u64(reader);
+		if (reader->error != 0 || count > I915_GFX_MAX_SETS)
+			return EINVAL;
+		for (index = 0U; index < count; index++) {
+			identity = drv_i915_wire_read_u64(reader);
+			i915_cmdbuf_ref_add(cmdbuf, i915_lookup_mru(session, cmdbuf, I915_VK_OBJ_DESCRIPTOR_SET, identity));
+		}
+		(void)drv_i915_wire_read_u32(reader);
+		extra = drv_i915_wire_read_u64(reader);
+		if (reader->error != 0 || extra > I915_GFX_MAX_DYNAMIC_OFFSETS)
+			return EINVAL;
+		return i915_record_skip_bytes(reader, (size_t)extra * 4U);
+	case GPU_OP_CMD_PUSH_CONSTANTS:
+		(void)drv_i915_wire_read_u64(reader);
+		(void)drv_i915_wire_read_u32(reader);
+		(void)drv_i915_wire_read_u32(reader);
+		size = drv_i915_wire_read_u32(reader);
+		count = drv_i915_wire_read_u64(reader);
+		if (reader->error != 0 || count != size || size > 128U)
+			return EINVAL;
+		return i915_record_skip_bytes(reader, size);
+	case GPU_OP_CMD_BIND_VERTEX_BUFFERS:
+		(void)drv_i915_wire_read_u32(reader);
+		(void)drv_i915_wire_read_u32(reader);
+		count = drv_i915_wire_read_u64(reader);
+		if (reader->error != 0 || count > 64U)
+			return EINVAL;
+		for (index = 0U; index < count; index++) {
+			identity = drv_i915_wire_read_u64(reader);
+			i915_cmdbuf_ref_add(cmdbuf, i915_lookup_mru(session, cmdbuf, I915_VK_OBJ_BUFFER, identity));
+		}
+		extra = drv_i915_wire_read_u64(reader);
+		if (reader->error != 0 || extra > 64U)
+			return EINVAL;
+		return i915_record_skip_bytes(reader, (size_t)extra * 8U);
+	case GPU_OP_CMD_BIND_INDEX_BUFFER:
+		identity = drv_i915_wire_read_u64(reader);
+		if (i915_record_skip_bytes(reader, 12U) != 0)
+			return EINVAL;
+		i915_cmdbuf_ref_add(cmdbuf, i915_lookup_mru(session, cmdbuf, I915_VK_OBJ_BUFFER, identity));
+		return 0;
+	default:
+		*skipped = 0;
+		return 0;
+	}
+}
+
+static int
+i915_record_decode_ops(
+	struct i915_render_session *session,
+	struct i915_gfx_cmdbuf *cmdbuf,
 	uint32_t opcode,
 	struct i915_wire_reader *reader)
 {
-	struct i915_gfx_cmdbuf *cmdbuf;
 	struct i915_gfx_op *op;
 	uint64_t identity;
 	int error;
-
-	/* Decodes the command buffer the recording names. */
-	identity = drv_i915_wire_read_u64(reader);
-	cmdbuf = drv_i915_object_lookup(session, I915_VK_OBJ_COMMAND_BUFFER, identity);
-	if (reader->error != 0)
-		return EINVAL;
 
 	/* Records the operation the opcode names. */
 	switch (opcode) {
@@ -2396,7 +2661,7 @@ i915_record_command(
 		op = i915_command_op(cmdbuf, I915_GFX_OP_BIND_PIPELINE);
 		(void)drv_i915_wire_read_u32(reader);
 		identity = drv_i915_wire_read_u64(reader);
-		op->u.pipeline = drv_i915_object_lookup(session, I915_VK_OBJ_PIPELINE, identity);
+		op->u.pipeline = i915_lookup_mru(session, cmdbuf, I915_VK_OBJ_PIPELINE, identity);
 		break;
 	case GPU_OP_CMD_SET_VIEWPORT:
 		/* vkCmdSetViewport */
@@ -2567,7 +2832,79 @@ i915_record_command(
 	if (reader->error != 0)
 		return EINVAL;
 
-	/* Succeeded: the operation is recorded. */
+	/* Succeeded: the operation is decoded. */
+	return 0;
+}
+
+/*
+ * Records one vkCmd* into the command buffer's wire stream (video commands
+ * still go into video ops).  Returns ENOTSUP for an unknown opcode.
+ */
+static int
+i915_record_command(
+	struct i915_render_session *session,
+	uint32_t opcode,
+	struct i915_wire_reader *reader)
+{
+	struct i915_gfx_op scratch_ops[8];
+	struct i915_gfx_cmdbuf scratch;
+	struct i915_gfx_cmdbuf *cmdbuf;
+	uint64_t identity;
+	size_t start;
+	size_t body;
+	size_t total;
+	uint32_t idx;
+	int skipped;
+	int error;
+
+	/* Decodes the command buffer the recording names. */
+	identity = drv_i915_wire_read_u64(reader);
+	cmdbuf = drv_i915_object_lookup(session, I915_VK_OBJ_COMMAND_BUFFER, identity);
+	if (reader->error != 0)
+		return EINVAL;
+
+	/* Video coding commands (vk-video.c) still keep their video ops. */
+	if (opcode >= GPU_OP_CMD_BEGIN_VIDEO_CODING && opcode <= GPU_OP_CMD_ENCODE_VIDEO)
+		return i915_record_video(session, cmdbuf, opcode, reader);
+
+	start = reader->offset;
+	skipped = 0;
+	error = i915_record_skip_hot(session, cmdbuf, opcode, reader, &skipped);
+	if (error != 0)
+		return error;
+
+	if (!skipped) {
+		kern_memset(&scratch, 0, sizeof(scratch));
+		scratch.ops = scratch_ops;
+		scratch.op_capacity = 8U;
+		scratch.is_scratch = 1;
+		error = i915_record_decode_ops(session, &scratch, opcode, reader);
+		if (cmdbuf != NULL) {
+			if (scratch.overflow != 0)
+				cmdbuf->overflow = 1;
+			for (idx = 0U; idx < scratch.op_count; idx++)
+				i915_cmdbuf_ref_op(cmdbuf, &scratch.ops[idx]);
+		}
+		if (!scratch.is_scratch && scratch.ops != NULL)
+			kern_free(scratch.ops);
+		if (error != 0)
+			return error;
+	}
+
+	if (cmdbuf == NULL || cmdbuf->overflow != 0 ||
+	    opcode == GPU_OP_CMD_SET_LINE_WIDTH || opcode == GPU_OP_CMD_SET_DEPTH_BOUNDS)
+		return 0;
+
+	body = reader->offset - start;
+	total = sizeof(uint32_t) + body;
+	if (i915_wire_room(cmdbuf, total) != 0) {
+		cmdbuf->overflow = 1;
+		return 0;
+	}
+	kern_memcpy(cmdbuf->wire + cmdbuf->wire_used, &opcode, sizeof(uint32_t));
+	if (body != 0U)
+		kern_memcpy(cmdbuf->wire + cmdbuf->wire_used + sizeof(uint32_t), reader->base + start, body);
+	cmdbuf->wire_used += (uint32_t)total;
 	return 0;
 }
 
@@ -4707,177 +5044,333 @@ i915_execute_update_buffer(
  * the list and is logged with where it stopped.
  */
 static int
+i915_command_run_op(
+	struct i915_render_session *session,
+	struct i915_gfx_draw_state *state,
+	const struct i915_gfx_op *op)
+{
+	uint64_t sends;
+	int error;
+
+	error = 0;
+
+	/* Runs or tracks the operation by its kind. */
+	switch (op->kind) {
+	case I915_GFX_OP_COPY_BUFFER_TO_IMAGE:
+	case I915_GFX_OP_COPY_IMAGE_TO_BUFFER:
+		error = i915_execute_buffer_image_copy(session, op);
+		break;
+	case I915_GFX_OP_BEGIN_PASS:
+		state->pass = op->u.begin.pass;
+		state->framebuffer = op->u.begin.framebuffer;
+		state->area = op->u.begin.area;
+		error = i915_execute_clear(session, op);
+		break;
+	case I915_GFX_OP_COPY_IMAGE:
+		error = i915_execute_image_copy(session, op);
+		break;
+	case I915_GFX_OP_BLIT_IMAGE:
+		error = i915_execute_image_blit(session, op);
+		break;
+	case I915_GFX_OP_RESOLVE_IMAGE:
+		error = i915_execute_image_resolve(session, op);
+		break;
+	case I915_GFX_OP_CLEAR_IMAGE:
+		error = i915_execute_clear_image(session, op);
+		break;
+	case I915_GFX_OP_END_PASS:
+		error = i915_execute_color_resolve(session, state);
+		if (error == 0)
+			error = i915_execute_depth_resolve(session, state);
+		state->pass = NULL;
+		state->framebuffer = NULL;
+		break;
+	case I915_GFX_OP_BIND_PIPELINE:
+		i915_execute_bind_pipeline(state, op);
+		break;
+	case I915_GFX_OP_BIND_VERTEX_BUFFER:
+		/* A binding past the tracked ones is ignored. */
+		if (op->u.vertex.binding < I915_GFX_MAX_VERTEX_BINDINGS) {
+			state->vertex[op->u.vertex.binding].buffer = op->u.vertex.buffer;
+			state->vertex[op->u.vertex.binding].offset = op->u.vertex.offset;
+			state->vb_gen++;
+		}
+		break;
+	case I915_GFX_OP_BIND_DESCRIPTOR_SET:
+		i915_execute_bind_set(state, op);
+		break;
+	case I915_GFX_OP_PUSH_CONSTANTS:
+		kern_memcpy(state->push + op->u.push.offset, op->u.push.bytes, op->u.push.size);
+		break;
+	case I915_GFX_OP_CLEAR_ATTACHMENT:
+		error = i915_execute_views(session, state, op);
+		break;
+	case I915_GFX_OP_DRAW:
+	case I915_GFX_OP_DRAW_INDEXED:
+		sends = session->gpu_sends;
+		error = i915_execute_views(session, state, op);
+		error = i915_draw_refusal_skipped(session, sends, error);
+		break;
+	case I915_GFX_OP_BIND_INDEX_BUFFER:
+		state->index.buffer = op->u.index.buffer;
+		state->index.offset = op->u.index.offset;
+		state->index.type = op->u.index.type;
+		state->ib_gen++;
+		break;
+	case I915_GFX_OP_SET_VIEWPORT:
+		kern_memcpy(state->viewport, op->u.viewport, sizeof(state->viewport));
+		state->viewport_set = 1;
+		state->dyn_gen++;
+		break;
+	case I915_GFX_OP_SET_SCISSOR:
+		state->scissor = op->u.scissor;
+		state->scissor_set = 1;
+		state->dyn_gen++;
+		break;
+	case I915_GFX_OP_SET_BLEND_CONSTANTS:
+		kern_memcpy(state->blend_constants, op->u.blend_constants, sizeof(state->blend_constants));
+		state->blend_constants_set = 1;
+		state->dyn_gen++;
+		break;
+	case I915_GFX_OP_COPY_BUFFER:
+		error = i915_execute_buffer_copy(session, op);
+		break;
+	case I915_GFX_OP_QUERY_BEGIN:
+	case I915_GFX_OP_QUERY_RESET:
+		error = drv_i915_gfx_query_execute(session, op);
+		break;
+	case I915_GFX_OP_QUERY_END:
+		error = drv_i915_gfx_query_execute(session, op);
+		if (error == 0)
+			error = i915_execute_query_views(session, state, op);
+		break;
+	case I915_GFX_OP_SET_STENCIL:
+		i915_execute_set_stencil(state, op);
+		break;
+	case I915_GFX_OP_SET_DEPTH_BIAS:
+		kern_memcpy(state->depth_bias, op->u.depth_bias, sizeof(state->depth_bias));
+		state->depth_bias_set = 1;
+		break;
+	case I915_GFX_OP_CLEAR_DEPTH_IMAGE:
+		error = i915_execute_clear_depth_image(session, op);
+		break;
+	case I915_GFX_OP_DRAW_INDIRECT:
+		sends = session->gpu_sends;
+		error = i915_execute_views(session, state, op);
+		error = i915_draw_refusal_skipped(session, sends, error);
+		break;
+	case I915_GFX_OP_FILL_BUFFER:
+		error = i915_execute_fill_buffer(session, op);
+		break;
+	case I915_GFX_OP_UPDATE_BUFFER:
+		error = i915_execute_update_buffer(session, op);
+		break;
+	case I915_GFX_OP_WRITE_TIMESTAMP:
+		error = drv_i915_gfx_query_execute(session, op);
+		break;
+	case I915_GFX_OP_COPY_QUERY_RESULTS:
+		error = drv_i915_gfx_query_copy(session, op);
+		break;
+	case I915_GFX_OP_DISPATCH:
+		error = i915_execute_dispatch(session, state, op);
+		break;
+	case I915_GFX_OP_DISPATCH_INDIRECT:
+		error = i915_execute_dispatch_indirect(session, state, op);
+		break;
+	case I915_GFX_OP_VIDEO_BEGIN:
+	case I915_GFX_OP_VIDEO_CONTROL:
+	case I915_GFX_OP_VIDEO_DECODE:
+	case I915_GFX_OP_VIDEO_ENCODE:
+	case I915_GFX_OP_VIDEO_END:
+		/* A video command on the graphics family breaks the API's rules: the submission is lost. */
+		kern_logf("i915: vk: video command submitted on the graphics queue family\n");
+		error = EIO;
+		break;
+	default:
+		error = EINVAL;
+		break;
+	}
+
+	return error;
+}
+
+static int
 i915_command_buffer_execute(
 	struct i915_render_session *session,
 	struct i915_gfx_cmdbuf *cmdbuf)
 {
 	struct i915_gfx_draw_state state;
-	const struct i915_gfx_op *op;
-	uint64_t sends;
+	struct i915_gfx_op scratch_ops[8];
+	struct i915_gfx_cmdbuf scratch;
+	struct i915_wire_reader wire;
+	uint32_t opcode;
 	uint32_t index;
 	unsigned kind;
 	int error;
 
+	if (cmdbuf->wire_used == 0U)
+		return 0;
+
 	/* Starts with nothing bound. */
 	kern_memset(&state, 0, sizeof(state));
+	if (session->gfx != NULL) {
+		session->gfx->last_vb_valid = 0;
+		session->gfx->last_ib_valid = 0;
+		session->gfx->last_surf_valid = 0;
+		session->gfx->last_dyn_valid = 0;
+	}
+	kern_memset(&scratch, 0, sizeof(scratch));
+	scratch.ops = scratch_ops;
+	scratch.op_capacity = 8U;
+	scratch.is_scratch = 1;
+
+	wire.base = cmdbuf->wire;
+	wire.size = cmdbuf->wire_used;
+	wire.offset = 0U;
+	wire.error = 0;
+
 	error = 0;
-
-	/* Runs the operations until one fails. */
-	for (index = 0U; index < cmdbuf->op_count && error == 0; index++) {
-		op = &cmdbuf->ops[index];
-
-		/* Runs or tracks the operation by its kind. */
-		switch (op->kind) {
-		case I915_GFX_OP_COPY_BUFFER_TO_IMAGE:
-		case I915_GFX_OP_COPY_IMAGE_TO_BUFFER:
-			error = i915_execute_buffer_image_copy(session, op);
-			break;
-		case I915_GFX_OP_BEGIN_PASS:
-			state.pass = op->u.begin.pass;
-			state.framebuffer = op->u.begin.framebuffer;
-			state.area = op->u.begin.area;
-			error = i915_execute_clear(session, op);
-			break;
-		case I915_GFX_OP_COPY_IMAGE:
-			error = i915_execute_image_copy(session, op);
-			break;
-		case I915_GFX_OP_BLIT_IMAGE:
-			error = i915_execute_image_blit(session, op);
-			break;
-		case I915_GFX_OP_RESOLVE_IMAGE:
-			error = i915_execute_image_resolve(session, op);
-			break;
-		case I915_GFX_OP_CLEAR_IMAGE:
-			error = i915_execute_clear_image(session, op);
-			break;
-		case I915_GFX_OP_END_PASS:
-			error = i915_execute_color_resolve(session, &state);
-			if (error == 0)
-				error = i915_execute_depth_resolve(session, &state);
-			state.pass = NULL;
-			state.framebuffer = NULL;
-			break;
-		case I915_GFX_OP_BIND_PIPELINE:
-			i915_execute_bind_pipeline(&state, op);
-			break;
-		case I915_GFX_OP_BIND_VERTEX_BUFFER:
-			/* A binding past the tracked ones is ignored. */
-			if (op->u.vertex.binding < I915_GFX_MAX_VERTEX_BINDINGS) {
-				state.vertex[op->u.vertex.binding].buffer = op->u.vertex.buffer;
-				state.vertex[op->u.vertex.binding].offset = op->u.vertex.offset;
-			}
-
-			break;
-		case I915_GFX_OP_BIND_DESCRIPTOR_SET:
-			i915_execute_bind_set(&state, op);
-			break;
-		case I915_GFX_OP_PUSH_CONSTANTS:
-			kern_memcpy(state.push + op->u.push.offset, op->u.push.bytes, op->u.push.size);
-			break;
-		case I915_GFX_OP_CLEAR_ATTACHMENT:
-			error = i915_execute_views(session, &state, op);
-			break;
-		case I915_GFX_OP_DRAW:
-		case I915_GFX_OP_DRAW_INDEXED:
-			sends = session->gpu_sends;
-			error = i915_execute_views(session, &state, op);
-			error = i915_draw_refusal_skipped(session, sends, error);
-			break;
-		case I915_GFX_OP_BIND_INDEX_BUFFER:
-			state.index.buffer = op->u.index.buffer;
-			state.index.offset = op->u.index.offset;
-			state.index.type = op->u.index.type;
-			break;
-		case I915_GFX_OP_SET_VIEWPORT:
-			kern_memcpy(state.viewport, op->u.viewport, sizeof(state.viewport));
-			state.viewport_set = 1;
-			break;
-		case I915_GFX_OP_SET_SCISSOR:
-			state.scissor = op->u.scissor;
-			state.scissor_set = 1;
-			break;
-		case I915_GFX_OP_SET_BLEND_CONSTANTS:
-			kern_memcpy(state.blend_constants, op->u.blend_constants, sizeof(state.blend_constants));
-			state.blend_constants_set = 1;
-			break;
-		case I915_GFX_OP_COPY_BUFFER:
-			error = i915_execute_buffer_copy(session, op);
-			break;
-		case I915_GFX_OP_QUERY_BEGIN:
-		case I915_GFX_OP_QUERY_RESET:
-			error = drv_i915_gfx_query_execute(session, op);
-			break;
-		case I915_GFX_OP_QUERY_END:
-			error = drv_i915_gfx_query_execute(session, op);
-			if (error == 0)
-				error = i915_execute_query_views(session, &state, op);
-			break;
-		case I915_GFX_OP_SET_STENCIL:
-			i915_execute_set_stencil(&state, op);
-			break;
-		case I915_GFX_OP_SET_DEPTH_BIAS:
-			kern_memcpy(state.depth_bias, op->u.depth_bias, sizeof(state.depth_bias));
-			state.depth_bias_set = 1;
-			break;
-		case I915_GFX_OP_CLEAR_DEPTH_IMAGE:
-			error = i915_execute_clear_depth_image(session, op);
-			break;
-		case I915_GFX_OP_DRAW_INDIRECT:
-			sends = session->gpu_sends;
-			error = i915_execute_views(session, &state, op);
-			error = i915_draw_refusal_skipped(session, sends, error);
-			break;
-		case I915_GFX_OP_FILL_BUFFER:
-			error = i915_execute_fill_buffer(session, op);
-			break;
-		case I915_GFX_OP_UPDATE_BUFFER:
-			error = i915_execute_update_buffer(session, op);
-			break;
-		case I915_GFX_OP_WRITE_TIMESTAMP:
-			error = drv_i915_gfx_query_execute(session, op);
-			break;
-		case I915_GFX_OP_COPY_QUERY_RESULTS:
-			error = drv_i915_gfx_query_copy(session, op);
-			break;
-		case I915_GFX_OP_DISPATCH:
-			error = i915_execute_dispatch(session, &state, op);
-			break;
-		case I915_GFX_OP_DISPATCH_INDIRECT:
-			error = i915_execute_dispatch_indirect(session, &state, op);
-			break;
-		case I915_GFX_OP_VIDEO_BEGIN:
-		case I915_GFX_OP_VIDEO_CONTROL:
-		case I915_GFX_OP_VIDEO_DECODE:
-		case I915_GFX_OP_VIDEO_ENCODE:
-		case I915_GFX_OP_VIDEO_END:
-			/* A video command on the graphics family breaks the API's rules: the submission is lost. */
-			kern_logf("i915: vk: video command submitted on the graphics queue family\n");
-			error = EIO;
-			break;
-		default:
+	while (error == 0 && wire.offset < wire.size) {
+		opcode = drv_i915_wire_read_u32(&wire);
+		if (wire.error != 0) {
 			error = EINVAL;
 			break;
 		}
+		if (opcode == GPU_OP_CMD_DRAW_INDEXED) {
+			uint64_t sends;
+			scratch_ops[0].kind = I915_GFX_OP_DRAW_INDEXED;
+			scratch_ops[0].u.draw_indexed.index_count = drv_i915_wire_read_u32(&wire);
+			scratch_ops[0].u.draw_indexed.instance_count = drv_i915_wire_read_u32(&wire);
+			scratch_ops[0].u.draw_indexed.first_index = drv_i915_wire_read_u32(&wire);
+			scratch_ops[0].u.draw_indexed.vertex_offset = (int32_t)drv_i915_wire_read_u32(&wire);
+			scratch_ops[0].u.draw_indexed.first_instance = drv_i915_wire_read_u32(&wire);
+			if (wire.error != 0) {
+				error = EINVAL;
+				break;
+			}
+			sends = session->gpu_sends;
+			error = i915_execute_views(session, &state, &scratch_ops[0]);
+			error = i915_draw_refusal_skipped(session, sends, error);
+			continue;
+		}
+		if (opcode == GPU_OP_CMD_DRAW) {
+			uint64_t sends;
+			scratch_ops[0].kind = I915_GFX_OP_DRAW;
+			scratch_ops[0].u.draw.vertex_count = drv_i915_wire_read_u32(&wire);
+			scratch_ops[0].u.draw.instance_count = drv_i915_wire_read_u32(&wire);
+			scratch_ops[0].u.draw.first_vertex = drv_i915_wire_read_u32(&wire);
+			scratch_ops[0].u.draw.first_instance = drv_i915_wire_read_u32(&wire);
+			if (wire.error != 0) {
+				error = EINVAL;
+				break;
+			}
+			sends = session->gpu_sends;
+			error = i915_execute_views(session, &state, &scratch_ops[0]);
+			error = i915_draw_refusal_skipped(session, sends, error);
+			continue;
+		}
+		if (opcode == GPU_OP_CMD_BIND_DESCRIPTOR_SETS) {
+			uint32_t bind_point = drv_i915_wire_read_u32(&wire);
+			uint64_t set_count;
+			uint32_t first;
+			uint64_t dyn_count;
+			uint32_t s;
+			uint32_t next_off = 0U;
+			struct i915_gfx_dset *bound_sets[I915_GFX_MAX_SETS];
+			uint32_t dyn_offsets[I915_GFX_MAX_DYNAMIC_OFFSETS];
+
+			(void)drv_i915_wire_read_u64(&wire);
+			first = drv_i915_wire_read_u32(&wire);
+			(void)drv_i915_wire_read_u32(&wire);
+			set_count = drv_i915_wire_read_u64(&wire);
+			if (wire.error != 0 || set_count > I915_GFX_MAX_SETS) {
+				error = EINVAL;
+				break;
+			}
+			for (s = 0U; s < (uint32_t)set_count; s++) {
+				uint64_t sid = drv_i915_wire_read_u64(&wire);
+				bound_sets[s] = i915_lookup_mru(session, &scratch, I915_VK_OBJ_DESCRIPTOR_SET, sid);
+				if (bound_sets[s] == NULL)
+					i915_command_unknown_set(first + s, sid);
+			}
+			(void)drv_i915_wire_read_u32(&wire);
+			dyn_count = drv_i915_wire_read_u64(&wire);
+			if (wire.error != 0 || dyn_count > I915_GFX_MAX_DYNAMIC_OFFSETS) {
+				error = EINVAL;
+				break;
+			}
+			for (s = 0U; s < (uint32_t)dyn_count; s++)
+				dyn_offsets[s] = drv_i915_wire_read_u32(&wire);
+			if (wire.error != 0) {
+				error = EINVAL;
+				break;
+			}
+			for (s = 0U; s < (uint32_t)set_count; s++) {
+				uint32_t dst_set = first + s;
+				struct i915_gfx_dset *dset = bound_sets[s];
+				const struct i915_gfx_dsl *layout = (dset != NULL) ? dset->layout : NULL;
+				uint32_t dcount = (layout != NULL) ? layout->dynamic_count : 0U;
+				uint32_t d;
+
+				if (layout != NULL && layout->dynamic_overflow != 0U) {
+					error = ENOTSUP;
+					break;
+				}
+				if (dcount > (uint32_t)dyn_count - next_off) {
+					error = EINVAL;
+					break;
+				}
+				if (dst_set < I915_GFX_MAX_SETS) {
+					if (bind_point == VK_PIPELINE_BIND_POINT_COMPUTE) {
+						state.compute_dset[dst_set] = dset;
+						state.compute_dynamic_count[dst_set] = dcount;
+						for (d = 0U; d < dcount; d++) {
+							state.compute_dynamic_bindings[dst_set][d] = layout->dynamic_bindings[d];
+							state.compute_dynamic_offsets[dst_set][d] = dyn_offsets[next_off + d];
+						}
+					} else {
+						if (state.dset[dst_set] != dset) {
+							state.dset[dst_set] = dset;
+							state.dset_gen++;
+						}
+						state.dynamic_count[dst_set] = dcount;
+						for (d = 0U; d < dcount; d++) {
+							state.dynamic_bindings[dst_set][d] = layout->dynamic_bindings[d];
+							state.dynamic_offsets[dst_set][d] = dyn_offsets[next_off + d];
+						}
+					}
+				}
+				next_off += dcount;
+			}
+			if (error == 0 && next_off != (uint32_t)dyn_count)
+				error = EINVAL;
+			continue;
+		}
+		scratch.op_count = 0U;
+		scratch.overflow = 0;
+		error = i915_record_decode_ops(session, &scratch, opcode, &wire);
+		if (error == 0 && scratch.overflow != 0)
+			error = ENOMEM;
+		for (index = 0U; error == 0 && index < scratch.op_count; index++)
+			error = i915_command_run_op(session, &state, &scratch.ops[index]);
+		if (error != 0) {
+			kind = (scratch.op_count != 0U && index > 0U) ? (unsigned)scratch.ops[index - 1U].kind : 0U;
+			kern_logf("i915: vk: command buffer stopped at opcode %u op %u of %u (kind %u): error %d\n",
+				  (unsigned)opcode,
+				  index,
+				  scratch.op_count,
+				  kind,
+				  error);
+		}
+		if (!scratch.is_scratch && scratch.ops != NULL) {
+			kern_free(scratch.ops);
+			scratch.ops = scratch_ops;
+			scratch.op_capacity = 8U;
+			scratch.is_scratch = 1;
+		}
 	}
 
-	/*
-	 * Says where the list stopped.  The index has already moved past the
-	 * failed operation, so the kind logged is the failed one's.
-	 */
-	if (error != 0) {
-		kind = 0U;
-		if (index != 0U)
-			kind = (unsigned)cmdbuf->ops[index - 1U].kind;
-		kern_logf("i915: vk: command buffer stopped at operation %u of %u (kind %u): error %d\n",
-			  index,
-			  cmdbuf->op_count,
-			  kind,
-			  error);
-		return error;
-	}
-
-	/* Succeeded: every operation is recorded. */
-	return 0;
+	return error;
 }
 
 /*
@@ -5189,7 +5682,10 @@ i915_execute_bind_set(
 	}
 
 	/* Any other bind point is the graphics one; a bound set brings its dynamic offsets. */
-	state->dset[set] = op->u.descriptor.dset;
+	if (state->dset[set] != op->u.descriptor.dset) {
+		state->dset[set] = op->u.descriptor.dset;
+		state->dset_gen++;
+	}
 	state->dynamic_count[set] = op->u.descriptor.dynamic_count;
 	kern_memcpy(state->dynamic_bindings[set],
 		    op->u.descriptor.dynamic_bindings,

@@ -47,12 +47,23 @@
 
 #include <stdint.h>
 
-/* The size of one operation's slot, and how many slots the state object has. */
+/* The size of one operation's slot, and how many legacy slots the state object has. */
 #define I915_GFX_SLOT_BYTES		0x4000U
-#define I915_GFX_SLOTS			1024U
+#define I915_GFX_SLOTS			256U
 
-/* The size of the state object. */
-#define I915_GFX_STATE_BYTES		(I915_GFX_SLOTS * I915_GFX_SLOT_BYTES)
+/* Packed fast-path state arena sizes (surface + dynamic fit in 64KB windows for STATE_BASE_ADDRESS). */
+#define I915_GFX_PACK_WINDOW_BYTES	0x10000U
+#define I915_GFX_SURF_STRIDE		0x0580U
+#define I915_GFX_DYN_STRIDE		0x0500U
+#define I915_GFX_SURF_ARENA_OFFSET	(I915_GFX_SLOTS * I915_GFX_SLOT_BYTES)
+#define I915_GFX_SURF_ARENA_BYTES	(16U * 1024U * 1024U)
+#define I915_GFX_DYN_ARENA_OFFSET	(I915_GFX_SURF_ARENA_OFFSET + I915_GFX_SURF_ARENA_BYTES)
+#define I915_GFX_DYN_ARENA_BYTES	(16U * 1024U * 1024U)
+#define I915_GFX_PUSH_ARENA_OFFSET	(I915_GFX_DYN_ARENA_OFFSET + I915_GFX_DYN_ARENA_BYTES)
+#define I915_GFX_PUSH_ARENA_BYTES	(8U * 1024U * 1024U)
+
+/* The total size of the state object. */
+#define I915_GFX_STATE_BYTES		(I915_GFX_PUSH_ARENA_OFFSET + I915_GFX_PUSH_ARENA_BYTES)
 
 /*
  * The surface state base, and the offsets from it: the binding table, the
@@ -200,7 +211,7 @@ i915_gfx_kernel_layout(
  * into, and the room one operation may take at most; an operation that
  * does not find that much room left first runs what is recorded.
  */
-#define I915_GFX_BATCH_BYTES		(2U * 1024U * 1024U)
+#define I915_GFX_BATCH_BYTES		(8U * 1024U * 1024U)
 #define I915_GFX_OP_MAX_DWORDS		4096U
 
 /*

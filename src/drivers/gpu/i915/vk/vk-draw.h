@@ -69,6 +69,46 @@ struct i915_gfx_session {
 	/* How many operations the batch holds that have not run yet. */
 	uint32_t ops_pending;
 
+	/* Cached 3D pipeline and URB state for the open batch (reset on flush). */
+	const struct i915_gfx_pipeline *last_pipeline;
+	const struct i915_gfx_image *last_depth;
+	const struct i915_gfx_framebuffer *last_framebuffer;
+	uint64_t last_window_va;
+	uint32_t last_urb_entry_size;
+	uint32_t last_gs_urb_entry_size;
+	uint32_t last_ps_has_uav;
+	uint32_t last_width;
+	uint32_t last_height;
+	const struct i915_gfx_image *last_target;
+	uint32_t last_vb_gen;
+	uint32_t last_ib_gen;
+	uint32_t last_dset_gen;
+	uint32_t last_dyn_gen;
+	int last_indexed;
+	int last_vb_valid;
+	int last_ib_valid;
+	int last_surf_valid;
+	int last_dyn_valid;
+	uint64_t cur_surf_base_va;
+	uint64_t cur_dyn_base_va;
+	uint32_t cur_surf_rel;
+	uint32_t cur_dyn_rel;
+
+	/* Packed fast-path state arena cursors and cached STATE_BASE_ADDRESS bases. */
+	uint32_t surf_win;
+	uint32_t surf_rel;
+	uint32_t dyn_win;
+	uint32_t dyn_rel;
+	uint32_t push_off;
+	uint32_t op_surf_advance;
+	uint32_t op_dyn_advance;
+	uint32_t op_push_advance;
+	int op_is_packed;
+	uint64_t last_surf_base;
+	uint64_t last_dyn_base;
+	uint64_t last_inst_base;
+	uint64_t last_gen_base;
+
 	/*
 	 * Nonzero when a rectangle that has not run yet may have written a
 	 * buffer: a draw that copies uniform data on the CPU runs the batch
@@ -145,6 +185,16 @@ struct i915_gfx_op_space {
 	/* The slot. */
 	uint8_t *slot;
 	uint64_t slot_va;
+	uint64_t surf_base_va;
+	uint64_t dyn_base_va;
+	uint64_t vs_push_va;
+	uint64_t ps_push_va;
+	uint64_t gs_push_va;
+	uint64_t scratch_va;
+	uint32_t surf_rel;
+	uint32_t dyn_rel;
+	int packed;
+	int surf_dyn_cached;
 
 	/* The instruction window, and where its kernels start in it. */
 	uint8_t *window;

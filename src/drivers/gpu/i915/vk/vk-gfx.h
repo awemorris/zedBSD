@@ -381,6 +381,11 @@ struct i915_gfx_dsl {
 		uint32_t stages;
 		uint32_t descriptors;
 	} bindings[I915_GFX_MAX_LAYOUT_BINDINGS];
+
+	/* Precomputed dynamic buffer bindings in ascending (binding, element) order. */
+	uint32_t dynamic_count;
+	uint32_t dynamic_bindings[I915_GFX_MAX_DYNAMIC_BUFFERS];
+	uint32_t dynamic_overflow;
 };
 
 /*
@@ -1132,6 +1137,12 @@ struct i915_gfx_draw_state {
 	/* The depth bias vkCmdSetDepthBias set (constant, clamp, slope as float bits); valid once depth_bias_set is nonzero. */
 	uint32_t depth_bias[3];
 	int depth_bias_set;
+
+	/* Monotonic generation counters per command buffer execution for batch state caching. */
+	uint32_t vb_gen;
+	uint32_t ib_gen;
+	uint32_t dset_gen;
+	uint32_t dyn_gen;
 };
 
 /*

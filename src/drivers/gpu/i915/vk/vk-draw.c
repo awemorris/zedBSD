@@ -63,7 +63,7 @@ static int i915_draw_writes_storage(const struct i915_gfx_kernels *kernels);
 static int i915_draw_geometry_check(const struct i915_gfx_pipeline *pipeline, const struct i915_gfx_kernels *kernels);
 static int i915_draw_scratch_grow(struct i915_render_session *session, struct i915_gfx_session *work, const struct i915_gfx_kernels *kernels);
 static void i915_draw_object_destroy(struct i915_render_session *session, struct i915_gem_object *object);
-static int i915_draw_build_batch(struct i915_gfx_batch *batch, const struct i915_gfx_op_space *space, const struct i915_gfx_draw_state *state, const struct i915_gfx_kernels *kernels, const struct i915_gfx_image *target, const struct i915_gfx_image *depth, uint32_t mocs, const struct i915_gfx_draw_args *args);
+static int i915_draw_build_batch(struct i915_gfx_session *work, struct i915_gfx_batch *batch, const struct i915_gfx_op_space *space, const struct i915_gfx_draw_state *state, const struct i915_gfx_kernels *kernels, const struct i915_gfx_image *target, const struct i915_gfx_image *depth, uint32_t mocs, const struct i915_gfx_draw_args *args);
 static void i915_gfx_frame_stat(struct i915_render_session *session, struct i915_gfx_session *work);
 
 /*
@@ -370,10 +370,161 @@ drv_i915_gfx_op_begin(
 	/* Hands the next slot and the batch to the operation, which starts here. */
 	space->slot = (uint8_t *)work->state->address + (uint64_t)work->slot_next * I915_GFX_SLOT_BYTES;
 	space->slot_va = work->state->va + (uint64_t)work->slot_next * I915_GFX_SLOT_BYTES;
+	space->surf_base_va = space->slot_va + I915_GFX_SURFACE_HEAP;
+	space->dyn_base_va = space->slot_va + I915_GFX_DYNAMIC_HEAP;
+	space->vs_push_va = space->slot_va + I915_GFX_PUSH_BUFFER;
+	space->ps_push_va = space->slot_va + I915_GFX_PS_PUSH_BUFFER;
+	space->gs_push_va = space->slot_va + I915_GFX_GS_PUSH_BUFFER;
+	space->scratch_va = space->slot_va + I915_GFX_SCRATCH;
+	space->surf_rel = 0U;
+	space->dyn_rel = 0U;
+	space->packed = 0;
+	space->surf_dyn_cached = 0;
 	space->batch = &work->cursor;
 	work->op_start = work->cursor.count;
+	work->op_is_packed = 0;
+	work->last_surf_base = 0U;
+	work->last_dyn_base = 0U;
+	work->last_pipeline = NULL;
+	work->last_depth = NULL;
+	work->last_framebuffer = NULL;
+	work->last_urb_entry_size = 0U;
+	work->last_width = 0U;
+	work->last_height = 0U;
+	work->last_target = NULL;
+	work->last_vb_valid = 0;
+	work->last_ib_valid = 0;
+	work->last_surf_valid = 0;
+	work->last_dyn_valid = 0;
 
 	/* Succeeded: the operation may write its slot and its commands. */
+	return 0;
+}
+
+static int
+i915_draw_packed_begin(
+	struct i915_render_session *session,
+	struct i915_gfx_session *work,
+	const struct i915_gfx_kernels *kernels,
+	int want_reuse,
+	struct i915_gfx_op_space *space,
+	uint32_t **surface_out,
+	uint32_t **dynamic_out,
+	uint8_t **vs_push_out,
+	uint8_t **ps_push_out,
+	uint8_t **gs_push_out)
+{
+	uint32_t vs_sz;
+	uint32_t ps_sz;
+	uint32_t gs_sz;
+	uint32_t push_total;
+	uint32_t surf_win;
+	uint32_t surf_rel;
+	uint32_t dyn_win;
+	uint32_t dyn_rel;
+	uint32_t surf_off;
+	uint32_t dyn_off;
+	uint32_t push_off;
+	uint8_t *base_ptr;
+	int reuse;
+	int full;
+	int error;
+
+	vs_sz = (kernels->vs_push.regs * 32U + 63U) & ~63U;
+	ps_sz = (kernels->ps_push.regs * 32U + 63U) & ~63U;
+	gs_sz = (kernels->gs_code != NULL) ? ((kernels->gs_push.regs * 32U + 63U) & ~63U) : 0U;
+	if (vs_sz == 0U)
+		vs_sz = 64U;
+	if (ps_sz == 0U)
+		ps_sz = 64U;
+	if (kernels->gs_code != NULL && gs_sz == 0U)
+		gs_sz = 64U;
+	push_total = vs_sz + ps_sz + gs_sz;
+
+	reuse = want_reuse && work->open && work->last_surf_valid && work->last_dyn_valid;
+
+	surf_win = work->surf_win;
+	surf_rel = work->surf_rel;
+	dyn_win = work->dyn_win;
+	dyn_rel = work->dyn_rel;
+	if (!reuse) {
+		if (surf_rel + I915_GFX_SURF_STRIDE > I915_GFX_PACK_WINDOW_BYTES) {
+			surf_win++;
+			surf_rel = 0U;
+		}
+		if (dyn_rel + I915_GFX_DYN_STRIDE > I915_GFX_PACK_WINDOW_BYTES) {
+			dyn_win++;
+			dyn_rel = 0U;
+		}
+	}
+
+	full = 0;
+	if ((!reuse && (uint64_t)(surf_win + 1U) * I915_GFX_PACK_WINDOW_BYTES > I915_GFX_SURF_ARENA_BYTES) ||
+	    (!reuse && (uint64_t)(dyn_win + 1U) * I915_GFX_PACK_WINDOW_BYTES > I915_GFX_DYN_ARENA_BYTES) ||
+	    work->push_off + push_total > I915_GFX_PUSH_ARENA_BYTES ||
+	    work->cursor.capacity - work->cursor.count < I915_GFX_OP_MAX_DWORDS) {
+		full = 1;
+	}
+
+	if (full && work->open)
+		work->stat_full++;
+
+	if (full || !work->open) {
+		error = drv_i915_gfx_flush(session, work);
+		if (error != 0)
+			return error;
+		surf_win = 0U;
+		surf_rel = 0U;
+		dyn_win = 0U;
+		dyn_rel = 0U;
+		reuse = 0;
+	}
+
+	push_off = I915_GFX_PUSH_ARENA_OFFSET + work->push_off;
+	base_ptr = (uint8_t *)work->state->address;
+	*vs_push_out = base_ptr + push_off;
+	*ps_push_out = base_ptr + push_off + vs_sz;
+	*gs_push_out = (gs_sz != 0U) ? (base_ptr + push_off + vs_sz + ps_sz) : NULL;
+
+	space->slot = base_ptr;
+	space->slot_va = work->state->va;
+	space->vs_push_va = work->state->va + push_off;
+	space->ps_push_va = work->state->va + push_off + vs_sz;
+	space->gs_push_va = (gs_sz != 0U) ? (work->state->va + push_off + vs_sz + ps_sz) : 0U;
+	space->scratch_va = work->state->va + I915_GFX_SCRATCH;
+	space->packed = 1;
+	space->surf_dyn_cached = reuse;
+	space->batch = &work->cursor;
+
+	if (reuse) {
+		*surface_out = NULL;
+		*dynamic_out = NULL;
+		space->surf_base_va = work->cur_surf_base_va;
+		space->dyn_base_va = work->cur_dyn_base_va;
+		space->surf_rel = work->cur_surf_rel;
+		space->dyn_rel = work->cur_dyn_rel;
+		work->op_surf_advance = 0U;
+		work->op_dyn_advance = 0U;
+	} else {
+		surf_off = I915_GFX_SURF_ARENA_OFFSET + surf_win * I915_GFX_PACK_WINDOW_BYTES + surf_rel;
+		dyn_off = I915_GFX_DYN_ARENA_OFFSET + dyn_win * I915_GFX_PACK_WINDOW_BYTES + dyn_rel;
+		*surface_out = (uint32_t *)(void *)(base_ptr + surf_off);
+		*dynamic_out = (uint32_t *)(void *)(base_ptr + dyn_off);
+		space->surf_base_va = work->state->va + I915_GFX_SURF_ARENA_OFFSET + (uint64_t)surf_win * I915_GFX_PACK_WINDOW_BYTES;
+		space->dyn_base_va = work->state->va + I915_GFX_DYN_ARENA_OFFSET + (uint64_t)dyn_win * I915_GFX_PACK_WINDOW_BYTES;
+		space->surf_rel = surf_rel;
+		space->dyn_rel = dyn_rel;
+		work->surf_win = surf_win;
+		work->surf_rel = surf_rel;
+		work->dyn_win = dyn_win;
+		work->dyn_rel = dyn_rel;
+		work->op_surf_advance = I915_GFX_SURF_STRIDE;
+		work->op_dyn_advance = I915_GFX_DYN_STRIDE;
+	}
+	work->op_push_advance = push_total;
+	work->op_is_packed = 1;
+	work->op_start = work->cursor.count;
+
 	return 0;
 }
 
@@ -405,8 +556,14 @@ drv_i915_gfx_op_end(
 		return error;
 	}
 
-	/* The operation keeps its slot and waits in the batch. */
-	work->slot_next++;
+	/* The operation keeps its slot/arena space and waits in the batch. */
+	if (work->op_is_packed != 0) {
+		work->surf_rel += work->op_surf_advance;
+		work->dyn_rel += work->op_dyn_advance;
+		work->push_off += work->op_push_advance;
+	} else {
+		work->slot_next++;
+	}
 	work->ops_pending++;
 
 	/* Outside a submission the operation runs at once. */
@@ -442,6 +599,9 @@ drv_i915_gfx_flush(
 		return 0;
 	}
 
+	/* Flushes all draws in the batch before ending it. */
+	drv_i915_gfx_emit_flush(&work->cursor);
+
 	/* Runs the batch to its end on the session's render context, timing it for the frame timing. */
 	start = drv_i915_perf_now();
 	error = drv_i915_gfx_batch_run(session, &work->cursor, work->batch->va, I915_ENGINE_RCS0);
@@ -456,6 +616,36 @@ drv_i915_gfx_flush(
 	work->slot_next = 0U;
 	work->ops_pending = 0U;
 	work->transfer_pending = 0;
+	work->last_pipeline = NULL;
+	work->last_depth = NULL;
+	work->last_framebuffer = NULL;
+	work->last_window_va = 0U;
+	work->last_urb_entry_size = 0U;
+	work->last_width = 0U;
+	work->last_height = 0U;
+	work->last_target = NULL;
+	work->last_vb_valid = 0;
+	work->last_ib_valid = 0;
+	work->last_surf_valid = 0;
+	work->last_dyn_valid = 0;
+	work->last_gs_urb_entry_size = 0U;
+	work->last_ps_has_uav = 0U;
+	work->last_width = 0U;
+	work->last_height = 0U;
+	work->last_target = NULL;
+	work->last_vb_valid = 0;
+	work->last_ib_valid = 0;
+	work->last_surf_valid = 0;
+	work->last_dyn_valid = 0;
+	work->surf_win = 0U;
+	work->surf_rel = 0U;
+	work->dyn_win = 0U;
+	work->dyn_rel = 0U;
+	work->push_off = 0U;
+	work->last_surf_base = 0U;
+	work->last_dyn_base = 0U;
+	work->last_inst_base = 0U;
+	work->last_gen_base = 0U;
 
 	/* Reports a batch that failed on the GPU. */
 	if (error != 0) {
@@ -622,15 +812,63 @@ drv_i915_gfx_draw(
 	/* Points the stages at where the window has the kernels. */
 	kernels.offsets = space.kernels;
 
-	/* Takes the draw's slot and its room in the batch. */
-	error = drv_i915_gfx_op_begin(session, work, &space);
-	if (error != 0)
-		return error;
+	/* Takes the draw's state space (packed arena in the common case) and its room in the batch. */
+	if (kernels.vs_samplers == 0U && kernels.gs_samplers == 0U && kernels.ps_samplers <= 4U) {
+		uint32_t *surface_ptr;
+		uint32_t *dynamic_ptr;
+		uint8_t *vs_push_ptr;
+		uint8_t *ps_push_ptr;
+		uint8_t *gs_push_ptr;
+		int want_reuse;
 
-	/* Writes the heaps into the slot, then the draw's commands into the batch. */
-	error = drv_i915_gfx_write_state_gen(space.slot, state, &kernels, target, mocs, work->cursor.graphics_ver);
+		want_reuse = (work->cursor.count != 0U &&
+			      work->last_pipeline == state->pipeline &&
+			      work->last_window_va == space.window_va &&
+			      work->last_ps_has_uav == kernels.ps_has_uav &&
+			      work->last_dset_gen == state->dset_gen &&
+			      work->last_dyn_gen == state->dyn_gen &&
+			      work->last_framebuffer == state->framebuffer &&
+			      work->last_target == target);
+
+		error = i915_draw_packed_begin(session, work, &kernels, want_reuse, &space,
+					       &surface_ptr, &dynamic_ptr,
+					       &vs_push_ptr, &ps_push_ptr, &gs_push_ptr);
+		if (error != 0)
+			return error;
+
+		if (space.surf_dyn_cached != 0) {
+			error = drv_i915_gfx_write_push(vs_push_ptr, state, &kernels.vs_push);
+			if (error == 0)
+				error = drv_i915_gfx_write_push(ps_push_ptr, state, &kernels.ps_push);
+			if (error == 0 && gs_push_ptr != NULL)
+				error = drv_i915_gfx_write_push(gs_push_ptr, state, &kernels.gs_push);
+		} else {
+			error = drv_i915_gfx_write_state_packed(surface_ptr, space.surf_rel,
+								dynamic_ptr, space.dyn_rel,
+								vs_push_ptr, ps_push_ptr, gs_push_ptr,
+								state, &kernels, target, mocs, work->cursor.graphics_ver);
+			if (error == 0) {
+				work->cur_surf_base_va = space.surf_base_va;
+				work->cur_dyn_base_va = space.dyn_base_va;
+				work->cur_surf_rel = space.surf_rel;
+				work->cur_dyn_rel = space.dyn_rel;
+				work->last_dset_gen = state->dset_gen;
+				work->last_dyn_gen = state->dyn_gen;
+				work->last_target = target;
+				work->last_surf_valid = 1;
+				work->last_dyn_valid = 1;
+			}
+		}
+	} else {
+		error = drv_i915_gfx_op_begin(session, work, &space);
+		if (error != 0)
+			return error;
+
+		error = drv_i915_gfx_write_state_gen(space.slot, state, &kernels, target, mocs, work->cursor.graphics_ver);
+	}
 	if (error == 0) {
-		error = i915_draw_build_batch(space.batch,
+		error = i915_draw_build_batch(work,
+					      space.batch,
 					      &space,
 					      state,
 					      &kernels,
@@ -1018,6 +1256,7 @@ i915_draw_scratch_grow(
  */
 static int
 i915_draw_build_batch(
+	struct i915_gfx_session *work,
 	struct i915_gfx_batch *batch,
 	const struct i915_gfx_op_space *space,
 	const struct i915_gfx_draw_state *state,
@@ -1037,22 +1276,70 @@ i915_draw_build_batch(
 	uint32_t samples;
 	uint32_t sample_mask;
 	uint32_t streamout;
+	int first_in_batch;
+	int same_pipeline;
 	int error;
 
-	/* Switches to 3D, programs the state bases and the once-per-context state. */
+	first_in_batch = (batch->count == 0U);
+	same_pipeline = (!first_in_batch &&
+			 work->last_pipeline == state->pipeline &&
+			 work->last_window_va == space->window_va &&
+			 work->last_ps_has_uav == kernels->ps_has_uav);
+
+	/* Switches to 3D and programs the once-per-context state on the first op, or updates state bases when needed. */
 	state_va = space->slot_va;
-	drv_i915_gfx_emit_context_setup(batch, state_va, space->window_va, kernels->scratch_base, mocs);
+	if (first_in_batch) {
+		drv_i915_gfx_emit_context_setup(batch, state_va, space->window_va, kernels->scratch_base, mocs);
+		if (space->packed != 0) {
+			drv_i915_gfx_emit_state_base_address_ex(batch,
+								space->surf_base_va,
+								space->dyn_base_va,
+								space->window_va,
+								kernels->scratch_base,
+								mocs);
+		}
+		work->last_surf_base = space->surf_base_va;
+		work->last_dyn_base = space->dyn_base_va;
+		work->last_inst_base = space->window_va;
+		work->last_gen_base = kernels->scratch_base;
+	} else if (space->surf_base_va != work->last_surf_base ||
+		   space->dyn_base_va != work->last_dyn_base ||
+		   space->window_va != work->last_inst_base ||
+		   kernels->scratch_base != work->last_gen_base) {
+		drv_i915_gfx_emit_state_base_address_ex(batch,
+							space->surf_base_va,
+							space->dyn_base_va,
+							space->window_va,
+							kernels->scratch_base,
+							mocs);
+		work->last_surf_base = space->surf_base_va;
+		work->last_dyn_base = space->dyn_base_va;
+		work->last_inst_base = space->window_va;
+		work->last_gen_base = kernels->scratch_base;
+	}
 
-	/* Programs the vertex buffers and elements. */
-	error = drv_i915_gfx_emit_vertex_input(batch, state, kernels, mocs);
-	if (error != 0)
-		return error;
+	/* Programs the vertex buffers and elements only when VB bindings, pipeline, or indexed mode change. */
+	if (first_in_batch ||
+	    !work->last_vb_valid ||
+	    work->last_vb_gen != state->vb_gen ||
+	    !same_pipeline ||
+	    work->last_indexed != args->indexed) {
+		error = drv_i915_gfx_emit_vertex_input(batch, state, kernels, mocs);
+		if (error != 0)
+			return error;
+		work->last_vb_gen = state->vb_gen;
+		work->last_indexed = args->indexed;
+		work->last_vb_valid = 1;
+	}
 
-	/* Programs the index buffer an indexed draw reads its vertices through. */
-	if (args->indexed != 0) {
+	/* Programs the index buffer only when IB binding changes. */
+	if (args->indexed != 0 &&
+	    (first_in_batch || !work->last_ib_valid || work->last_ib_gen != state->ib_gen)) {
 		error = drv_i915_gfx_emit_index_buffer(batch, state, mocs);
 		if (error != 0)
 			return error;
+		work->last_ib_gen = state->ib_gen;
+		work->last_ib_valid = 1;
 	}
 
 	/*
@@ -1073,102 +1360,107 @@ i915_draw_build_batch(
 		slots = kernels->vs_input_count;
 	entry_size = (slots + 3U) / 4U;
 
-	/* Allocates the push constants and the URB, the geometry stage's entries of its kernel's size. */
-	error = drv_i915_gfx_emit_urb(batch, entry_size, kernels->gs_urb_entry_size);
-	if (error != 0) {
-		kern_logf("i915: vk: draw refused: the geometry stage's URB entries (%u x 64 bytes) leave room for fewer than two\n",
-			  kernels->gs_urb_entry_size);
-		return error;
+	/* Allocates the push constants and the URB only when entry sizes change. */
+	if (first_in_batch ||
+	    entry_size != work->last_urb_entry_size ||
+	    kernels->gs_urb_entry_size != work->last_gs_urb_entry_size) {
+		error = drv_i915_gfx_emit_urb(batch, entry_size, kernels->gs_urb_entry_size);
+		if (error != 0) {
+			kern_logf("i915: vk: draw refused: the geometry stage's URB entries (%u x 64 bytes) leave room for fewer than two\n",
+				  kernels->gs_urb_entry_size);
+			return error;
+		}
+		work->last_urb_entry_size = entry_size;
+		work->last_gs_urb_entry_size = kernels->gs_urb_entry_size;
 	}
 
 	/* Points the vertex, the geometry and the pixel stage at their push data. */
 	drv_i915_gfx_emit_constants(batch,
-				    state_va + I915_GFX_PUSH_BUFFER,
+				    space->vs_push_va,
 				    kernels->vs_push_regs,
-				    state_va + I915_GFX_GS_PUSH_BUFFER,
+				    space->gs_push_va,
 				    kernels->gs_push_regs,
-				    state_va + I915_GFX_PS_PUSH_BUFFER,
+				    space->ps_push_va,
 				    kernels->ps_push_regs,
 				    mocs);
 
-	/* Points the pipeline at the colour calc, blend, viewport and scissor state. */
-	drv_i915_batch_pointer(batch, GEN12_CMD_3DSTATE_CC_STATE_POINTERS, I915_GFX_DYN_COLOR_CALC | 1U);
-	drv_i915_batch_pointer(batch, GEN12_CMD_3DSTATE_BLEND_STATE_POINTERS, I915_GFX_DYN_BLEND | 1U);
-	drv_i915_batch_pointer(batch, GEN12_CMD_3DSTATE_VIEWPORT_STATE_POINTERS_CC, I915_GFX_DYN_CC_VIEWPORT);
-	drv_i915_batch_pointer(batch, GEN12_CMD_3DSTATE_VIEWPORT_STATE_POINTERS_SF_CLIP, I915_GFX_DYN_SF_CLIP_VIEWPORT);
-	drv_i915_batch_pointer(batch, GEN12_CMD_3DSTATE_SCISSOR_STATE_POINTERS, I915_GFX_DYN_SCISSOR);
+	/* Points the pipeline at the colour calc, blend, viewport and scissor state when dynamic heap changed. */
+	if (space->surf_dyn_cached == 0) {
+		drv_i915_batch_pointer(batch, GEN12_CMD_3DSTATE_CC_STATE_POINTERS, (space->dyn_rel + I915_GFX_DYN_COLOR_CALC) | 1U);
+		drv_i915_batch_pointer(batch, GEN12_CMD_3DSTATE_BLEND_STATE_POINTERS, (space->dyn_rel + I915_GFX_DYN_BLEND) | 1U);
+		drv_i915_batch_pointer(batch, GEN12_CMD_3DSTATE_VIEWPORT_STATE_POINTERS_CC, space->dyn_rel + I915_GFX_DYN_CC_VIEWPORT);
+		drv_i915_batch_pointer(batch, GEN12_CMD_3DSTATE_VIEWPORT_STATE_POINTERS_SF_CLIP, space->dyn_rel + I915_GFX_DYN_SF_CLIP_VIEWPORT);
+		drv_i915_batch_pointer(batch, GEN12_CMD_3DSTATE_SCISSOR_STATE_POINTERS, space->dyn_rel + I915_GFX_DYN_SCISSOR);
 
-	/* Points it at the coarse pixel state, which only Gen12 has. */
-	if (batch->graphics_ver >= 12U)
-		drv_i915_batch_pointer(batch, GEN12_CMD_3DSTATE_CPS_POINTERS, I915_GFX_DYN_CPS);
-
-	/*
-	 * Disables the binding table pool, so no state of another context
-	 * leaks in.
-	 *
-	 * Procedure referenced: Mesa 25.0.7 src/intel/vulkan/genX_init_state.c
-	 * (init_render_queue_state).
-	 */
-	drv_i915_batch_emit(batch, GEN12_CMD_HEADER(GEN12_CMD_3DSTATE_BINDING_TABLE_POOL_ALLOC, GEN12_3DSTATE_BINDING_TABLE_POOL_ALLOC_DWORDS));
-	drv_i915_batch_emit(batch, mocs);
-	drv_i915_batch_emit(batch, 0U);
-	drv_i915_batch_emit(batch, 0U);
-
-	/*
-	 * Takes the pipeline's samples per pixel and the ones it writes; a
-	 * pipeline no create decoded (the executor's own tests build theirs)
-	 * has no samples recorded and writes its one sample.
-	 */
-	samples = state->pipeline->samples;
-	sample_mask = state->pipeline->sample_mask;
-	if (samples == 0U) {
-		samples = 1U;
-		sample_mask = 1U;
+		/* Points it at the coarse pixel state, which only Gen12 has. */
+		if (batch->graphics_ver >= 12U)
+			drv_i915_batch_pointer(batch, GEN12_CMD_3DSTATE_CPS_POINTERS, space->dyn_rel + I915_GFX_DYN_CPS);
 	}
 
-	/* Renders the samples at the pixel centre, writing the ones the mask names. */
-	drv_i915_batch_emit(batch, GEN12_CMD_HEADER(GEN12_CMD_3DSTATE_MULTISAMPLE, GEN12_3DSTATE_MULTISAMPLE_DWORDS));
-	drv_i915_batch_emit(batch, drv_i915_gfx_samples_log2(samples) << GEN12_MULTISAMPLE_COUNT_SHIFT);
-	drv_i915_batch_emit(batch, GEN12_CMD_HEADER(GEN12_CMD_3DSTATE_SAMPLE_MASK, GEN12_3DSTATE_SAMPLE_MASK_DWORDS));
-	drv_i915_batch_emit(batch, sample_mask & ((1U << samples) - 1U));
-
-	/* Enables the vertex shader and neither tessellation stage. */
-	drv_i915_gfx_emit_vertex_shader(batch, kernels);
-	drv_i915_batch_zero(batch, GEN12_CMD_3DSTATE_HS, GEN12_3DSTATE_HS_DWORDS);
-	drv_i915_batch_zero(batch, GEN12_CMD_3DSTATE_TE, GEN12_3DSTATE_TE_DWORDS);
-	drv_i915_batch_zero(batch, GEN12_CMD_3DSTATE_DS, GEN12_3DSTATE_DS_DWORDS);
-
 	/*
-	 * No stream output; a discarding pipeline's primitives stop there, so
-	 * its draws run the vertex shader (and its stores) and rasterize nothing.
+	 * Disables the binding table pool and tessellation once per batch, and
+	 * programs pipeline-invariant stage state only when the pipeline changes.
 	 */
-	streamout = 0U;
-	if (state->pipeline->rasterizer_discard != 0U)
-		streamout = GEN12_STREAMOUT_RENDERING_DISABLE;
-	drv_i915_batch_emit(batch, GEN12_CMD_HEADER(GEN12_CMD_3DSTATE_STREAMOUT, GEN12_3DSTATE_STREAMOUT_DWORDS));
-	drv_i915_batch_emit(batch, streamout);
-	drv_i915_batch_emit(batch, 0U);
-	drv_i915_batch_emit(batch, 0U);
-	drv_i915_batch_emit(batch, 0U);
+	if (first_in_batch) {
+		drv_i915_batch_emit(batch, GEN12_CMD_HEADER(GEN12_CMD_3DSTATE_BINDING_TABLE_POOL_ALLOC, GEN12_3DSTATE_BINDING_TABLE_POOL_ALLOC_DWORDS));
+		drv_i915_batch_emit(batch, mocs);
+		drv_i915_batch_emit(batch, 0U);
+		drv_i915_batch_emit(batch, 0U);
+		drv_i915_batch_zero(batch, GEN12_CMD_3DSTATE_HS, GEN12_3DSTATE_HS_DWORDS);
+		drv_i915_batch_zero(batch, GEN12_CMD_3DSTATE_TE, GEN12_3DSTATE_TE_DWORDS);
+		drv_i915_batch_zero(batch, GEN12_CMD_3DSTATE_DS, GEN12_3DSTATE_DS_DWORDS);
+		if (batch->graphics_ver >= 12U)
+			drv_i915_batch_zero(batch, GEN12_CMD_3DSTATE_PRIMITIVE_REPLICATION, GEN12_3DSTATE_PRIMITIVE_REPLICATION_DWORDS);
+	}
 
-	/* The geometry kernel when the pipeline has one. */
-	drv_i915_gfx_emit_geometry_shader(batch, kernels);
+	if (!same_pipeline) {
+		samples = state->pipeline->samples;
+		sample_mask = state->pipeline->sample_mask;
+		if (samples == 0U) {
+			samples = 1U;
+			sample_mask = 1U;
+		}
 
-	/* No primitive replication, which only Gen12 has. */
-	if (batch->graphics_ver >= 12U)
-		drv_i915_batch_zero(batch, GEN12_CMD_3DSTATE_PRIMITIVE_REPLICATION, GEN12_3DSTATE_PRIMITIVE_REPLICATION_DWORDS);
+		drv_i915_batch_emit(batch, GEN12_CMD_HEADER(GEN12_CMD_3DSTATE_MULTISAMPLE, GEN12_3DSTATE_MULTISAMPLE_DWORDS));
+		drv_i915_batch_emit(batch, drv_i915_gfx_samples_log2(samples) << GEN12_MULTISAMPLE_COUNT_SHIFT);
+		drv_i915_batch_emit(batch, GEN12_CMD_HEADER(GEN12_CMD_3DSTATE_SAMPLE_MASK, GEN12_3DSTATE_SAMPLE_MASK_DWORDS));
+		drv_i915_batch_emit(batch, sample_mask & ((1U << samples) - 1U));
 
-	/* Programs the clipper, setup and rasterizer, then the pixel stage. */
-	drv_i915_gfx_emit_raster(batch, state, kernels);
-	drv_i915_gfx_emit_pixel_shader(batch, kernels);
+		drv_i915_gfx_emit_vertex_shader(batch, kernels);
 
-	/* Declares a writeable render target and how it blends. */
-	drv_i915_gfx_emit_ps_blend(batch, state->pipeline);
+		streamout = 0U;
+		if (state->pipeline->rasterizer_discard != 0U)
+			streamout = GEN12_STREAMOUT_RENDERING_DISABLE;
+		drv_i915_batch_emit(batch, GEN12_CMD_HEADER(GEN12_CMD_3DSTATE_STREAMOUT, GEN12_3DSTATE_STREAMOUT_DWORDS));
+		drv_i915_batch_emit(batch, streamout);
+		drv_i915_batch_emit(batch, 0U);
+		drv_i915_batch_emit(batch, 0U);
+		drv_i915_batch_emit(batch, 0U);
 
-	/* Programs the depth test and buffer. */
-	error = drv_i915_gfx_emit_depth(batch, state, depth, state_va + I915_GFX_SCRATCH, mocs);
-	if (error != 0)
-		return error;
+		drv_i915_gfx_emit_geometry_shader(batch, kernels);
+		drv_i915_gfx_emit_raster(batch, state, kernels);
+		drv_i915_gfx_emit_pixel_shader(batch, kernels);
+		drv_i915_gfx_emit_ps_blend(batch, state->pipeline);
+
+		work->last_pipeline = state->pipeline;
+		work->last_window_va = space->window_va;
+		work->last_ps_has_uav = kernels->ps_has_uav;
+	} else if (state->pipeline->dynamic_depth_bias != 0) {
+		drv_i915_gfx_emit_raster(batch, state, kernels);
+	}
+
+	/* Programs the depth test and buffer only when depth/pipeline/framebuffer changes. */
+	if (first_in_batch ||
+	    !same_pipeline ||
+	    depth != work->last_depth ||
+	    state->framebuffer != work->last_framebuffer ||
+	    state->pipeline->stencil_test != 0U) {
+		error = drv_i915_gfx_emit_depth(batch, state, depth, space->scratch_va, mocs);
+		if (error != 0)
+			return error;
+		work->last_depth = depth;
+		work->last_framebuffer = state->framebuffer;
+	}
 
 	/*
 	 * Describes the primitives of the pipeline's topology (the vertex input
@@ -1202,7 +1494,13 @@ i915_draw_build_batch(
 		width = 1U;
 	if (height == 0U)
 		height = 1U;
-	drv_i915_gfx_emit_draw(batch, width, height, &primitive);
+	drv_i915_gfx_emit_draw_pipelined_rel(batch, width, height, &primitive,
+					    space->surf_rel, space->dyn_rel,
+					    !space->packed,
+					    first_in_batch || width != work->last_width || height != work->last_height,
+					    space->surf_dyn_cached == 0);
+	work->last_width = width;
+	work->last_height = height;
 
 	/* Succeeded: the draw's commands are in the batch. */
 	return 0;

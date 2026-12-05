@@ -122,6 +122,41 @@ drv_i915_gfx_create_dsl(
 			dsl->bindings[dsl->count].descriptors = info.pBindings[index].descriptorCount;
 			dsl->count++;
 		}
+		{
+			uint32_t binding;
+			uint32_t entry;
+			uint32_t elem;
+			uint32_t elems;
+			uint32_t dtype;
+
+			dsl->dynamic_count = 0U;
+			dsl->dynamic_overflow = 0U;
+			for (binding = 0U; binding < I915_GFX_MAX_BINDINGS; binding++) {
+				for (entry = 0U; entry < dsl->count; entry++) {
+					if (dsl->bindings[entry].binding != binding)
+						continue;
+					dtype = dsl->bindings[entry].type;
+					if (dtype != VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC &&
+					    dtype != VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC)
+						continue;
+					elems = dsl->bindings[entry].descriptors;
+					if (elems == 0U)
+						elems = 1U;
+					for (elem = 0U; elem < elems; elem++) {
+						if (dsl->dynamic_count >= I915_GFX_MAX_DYNAMIC_BUFFERS) {
+							dsl->dynamic_overflow = 1U;
+							break;
+						}
+						dsl->dynamic_bindings[dsl->dynamic_count++] =
+						    binding + elem * I915_GFX_MAX_BINDINGS;
+					}
+					if (dsl->dynamic_overflow != 0U)
+						break;
+				}
+				if (dsl->dynamic_overflow != 0U)
+					break;
+			}
+		}
 	}
 
 	/* Publishes the layout and answers; a refused or failed layout is reported there. */
