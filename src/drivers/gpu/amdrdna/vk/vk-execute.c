@@ -2012,6 +2012,15 @@ execute_part(
  * the clear value) and the clear stencil (replaced by the test) with the
  * first quad (or a quad of its own writing no colour).
  */
+static int32_t
+execute_clamp_end(int32_t offset, uint32_t extent, uint32_t limit)
+{
+	int64_t end;
+
+	end = (int64_t)offset + (int64_t)extent;
+	return (end > (int64_t)limit) ? (int32_t)limit : (int32_t)end;
+}
+
 static int
 execute_begin_pass(
 	struct amdrdna_vk_session *session,
@@ -2122,12 +2131,8 @@ execute_begin_pass(
 		return 0;
 
 	/* The clear's area, within the framebuffer and the targets. */
-	x1 = state->area.offset.x + (int32_t)state->area.extent.width;
-	y1 = state->area.offset.y + (int32_t)state->area.extent.height;
-	if (x1 > (int32_t)state->width)
-		x1 = (int32_t)state->width;
-	if (y1 > (int32_t)state->height)
-		y1 = (int32_t)state->height;
+	x1 = execute_clamp_end(state->area.offset.x, state->area.extent.width, state->width);
+	y1 = execute_clamp_end(state->area.offset.y, state->area.extent.height, state->height);
 	if (state->area.offset.x < 0 || state->area.offset.y < 0 || x1 <= state->area.offset.x || y1 <= state->area.offset.y)
 		return 0;
 
@@ -2397,10 +2402,12 @@ execute_clear_attachments(
 	/* Each rectangle within the render area and the targets. */
 	rects = record->regions;
 	for (index = 0U; index < record->region_count; index++) {
+		int32_t ax1;
+		int32_t ay1;
 		x0 = rects[index].rect.offset.x;
 		y0 = rects[index].rect.offset.y;
-		x1 = x0 + (int32_t)rects[index].rect.extent.width;
-		y1 = y0 + (int32_t)rects[index].rect.extent.height;
+		x1 = execute_clamp_end(x0, rects[index].rect.extent.width, state->width);
+		y1 = execute_clamp_end(y0, rects[index].rect.extent.height, state->height);
 		if (x0 < state->area.offset.x)
 			x0 = state->area.offset.x;
 		if (y0 < state->area.offset.y)
@@ -2409,14 +2416,12 @@ execute_clear_attachments(
 			x0 = 0;
 		if (y0 < 0)
 			y0 = 0;
-		if (x1 > state->area.offset.x + (int32_t)state->area.extent.width)
-			x1 = state->area.offset.x + (int32_t)state->area.extent.width;
-		if (y1 > state->area.offset.y + (int32_t)state->area.extent.height)
-			y1 = state->area.offset.y + (int32_t)state->area.extent.height;
-		if (x1 > (int32_t)state->width)
-			x1 = (int32_t)state->width;
-		if (y1 > (int32_t)state->height)
-			y1 = (int32_t)state->height;
+		ax1 = execute_clamp_end(state->area.offset.x, state->area.extent.width, state->width);
+		ay1 = execute_clamp_end(state->area.offset.y, state->area.extent.height, state->height);
+		if (x1 > ax1)
+			x1 = ax1;
+		if (y1 > ay1)
+			y1 = ay1;
 		if (x1 <= x0 || y1 <= y0)
 			continue;
 
@@ -2504,8 +2509,8 @@ execute_draw(
 		scissor = &state->scissor;
 	x0 = scissor->offset.x;
 	y0 = scissor->offset.y;
-	x1 = x0 + (int32_t)scissor->extent.width;
-	y1 = y0 + (int32_t)scissor->extent.height;
+	x1 = execute_clamp_end(x0, scissor->extent.width, state->width);
+	y1 = execute_clamp_end(y0, scissor->extent.height, state->height);
 	if (x0 < 0)
 		x0 = 0;
 	if (y0 < 0)
@@ -5137,12 +5142,8 @@ execute_pass_resolves(
 	pass = state->pass;
 	if (pass == NULL || state->width == 0U || state->height == 0U)
 		return 0;
-	x1 = state->area.offset.x + (int32_t)state->area.extent.width;
-	y1 = state->area.offset.y + (int32_t)state->area.extent.height;
-	if (x1 > (int32_t)state->width)
-		x1 = (int32_t)state->width;
-	if (y1 > (int32_t)state->height)
-		y1 = (int32_t)state->height;
+	x1 = execute_clamp_end(state->area.offset.x, state->area.extent.width, state->width);
+	y1 = execute_clamp_end(state->area.offset.y, state->area.extent.height, state->height);
 	if (state->area.offset.x < 0 || state->area.offset.y < 0 || x1 <= state->area.offset.x || y1 <= state->area.offset.y)
 		return 0;
 

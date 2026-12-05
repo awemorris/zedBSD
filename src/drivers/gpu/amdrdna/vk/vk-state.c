@@ -921,9 +921,13 @@ amdrdna_vk_state_viewport(
 	x1 = state_ceil(width < 0 ? x : x + width);
 	y0 = state_floor(height < 0 ? y + height : y);
 	y1 = state_ceil(height < 0 ? y : y + height);
-	amdrdna_vk_pm4_set_context(pm4, AMDRDNA_CX_VIEWPORT_SCISSOR,
-				state_clamp(x0) | (state_clamp(y0) << AMDRDNA_CX_SCISSOR_Y_SHIFT) | AMDRDNA_CX_SCISSOR_NO_WINDOW_OFFSET);
-	amdrdna_vk_pm4_set_context(pm4, AMDRDNA_CX_VIEWPORT_SCISSOR + 4U, state_clamp(x1) | (state_clamp(y1) << AMDRDNA_CX_SCISSOR_Y_SHIFT));
+	{
+		uint32_t scissor_words[2];
+
+		scissor_words[0] = state_clamp(x0) | (state_clamp(y0) << AMDRDNA_CX_SCISSOR_Y_SHIFT) | AMDRDNA_CX_SCISSOR_NO_WINDOW_OFFSET;
+		scissor_words[1] = state_clamp(x1) | (state_clamp(y1) << AMDRDNA_CX_SCISSOR_Y_SHIFT);
+		amdrdna_vk_pm4_set_context_run(pm4, AMDRDNA_CX_VIEWPORT_SCISSOR, scissor_words, 2U);
+	}
 }
 
 /* Writes the scissor: the pixels from (x0, y0) up to, not including, (x1, y1). */
