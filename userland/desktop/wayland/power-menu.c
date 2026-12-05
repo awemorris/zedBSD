@@ -70,11 +70,47 @@ static struct {
 	uint64_t init_ms;
 	int boot_settled;
 	int loaded;
+	int io_busy;
+	int pending_set;
+	uint32_t pending_strategy;
+	int pending_save;
+	int pending_get;
+	int pending_reconcile;
+	uint32_t pending_wanted;
 } power_view = {
 	.ac_strategy = KERN_THERMAL_STRATEGY_PERFORMANCE,
 	.battery_strategy = KERN_THERMAL_STRATEGY_BALANCED,
 	.current_strategy = KERN_THERMAL_STRATEGY_BALANCED,
 	.last_source = KL_BACKEND_POWER_SOURCE_UNKNOWN
+};
+
+enum power_job_kind {
+	POWER_JOB_GET = 0,
+	POWER_JOB_SET,
+	POWER_JOB_RECONCILE
+};
+
+struct power_io_job {
+	struct kwl_lane_job lane;
+	enum power_job_kind kind;
+	uint32_t strategy;
+	uint32_t ac_strategy;
+	uint32_t battery_strategy;
+	uint32_t last_set_gen;
+	int save_conf;
+	int rc;
+	uint32_t out_strategy;
+	uint32_t out_gen;
+};
+
+static void power_io_run(struct kwl_lane_job *lane);
+static void power_io_done(void *context, struct kwl_lane_job *lane);
+static void power_io_drop(struct kwl_lane_job *lane);
+
+static const struct kwl_lane_ops power_io_ops = {
+	power_io_run,
+	power_io_done,
+	power_io_drop
 };
 
 static const char *
@@ -158,8 +194,9 @@ power_conf_load(
 }
 
 static void
-power_conf_save(
-	void)
+power_conf_save_values(
+	uint32_t ac_strategy,
+	uint32_t battery_strategy)
 {
 	char folder[POWER_PATH_MAX];
 	char path[POWER_PATH_MAX];
@@ -179,14 +216,15 @@ power_conf_save(
 	if (fp == NULL)
 		return;
 	(void)fprintf(fp, "ac=%s\nbattery=%s\n",
-		      power_strategy_name(power_view.ac_strategy),
-		      power_strategy_name(power_view.battery_strategy));
+		      power_strategy_name(ac_strategy),
+		      power_strategy_name(battery_strategy));
 	(void)fclose(fp);
 	(void)rename(tmp, path);
 }
 
-static uint32_t
-power_get_kernel_strategy(
+static int
+power_get_kernel_strategy_sync(
+	uint32_t *strategy_out,
 	uint32_t *gen_out)
 {
 	struct thermal_strategy req;
@@ -194,16 +232,18 @@ power_get_kernel_strategy(
 
 	fd = open("/dev/thermal", O_RDONLY);
 	if (fd < 0)
-		return power_view.current_strategy;
+		return -1;
 	memset(&req, 0, sizeof(req));
 	if (ioctl(fd, KERN_THERMAL_GET_STRATEGY, &req) < 0) {
 		(void)close(fd);
-		return power_view.current_strategy;
+		return -1;
 	}
 	(void)close(fd);
+	if (strategy_out != NULL)
+		*strategy_out = req.value;
 	if (gen_out != NULL)
 		*gen_out = req.generation;
-	return req.value;
+	return 0;
 }
 
 static void
@@ -224,27 +264,168 @@ power_sync_etc_conf(
 	(void)close(fd);
 }
 
-static void
-power_apply_strategy(
-	uint32_t strategy)
+static int
+power_set_kernel_strategy_sync(
+	uint32_t strategy,
+	uint32_t *gen_out)
 {
 	struct thermal_strategy req;
 	int fd;
 	int rc;
 
-	power_view.current_strategy = strategy;
 	fd = open("/dev/thermal", O_RDWR);
 	if (fd < 0)
-		return;
+		return -1;
 	memset(&req, 0, sizeof(req));
 	req.value = strategy;
 	rc = ioctl(fd, KERN_THERMAL_SET_STRATEGY, &req);
 	if (rc == 0) {
-		power_view.last_set_gen = req.generation;
+		if (gen_out != NULL)
+			*gen_out = req.generation;
 		power_sync_etc_conf(strategy);
 	}
 	printf("KWL POWER thermal set strategy=%u rc=%d gen=%u\n", strategy, rc, req.generation);
 	(void)close(fd);
+	return rc;
+}
+
+static void
+power_io_run(
+	struct kwl_lane_job *lane)
+{
+	struct power_io_job *job = (struct power_io_job *)lane;
+	uint32_t kstrat = job->strategy;
+	uint32_t kgen = 0U;
+
+	job->rc = -1;
+	job->out_strategy = job->strategy;
+	job->out_gen = 0U;
+	if (job->kind == POWER_JOB_GET) {
+		if (power_get_kernel_strategy_sync(&kstrat, &kgen) == 0) {
+			job->rc = 0;
+			job->out_strategy = kstrat;
+			job->out_gen = kgen;
+		}
+		return;
+	}
+	if (job->kind == POWER_JOB_RECONCILE) {
+		if (power_get_kernel_strategy_sync(&kstrat, &kgen) == 0) {
+			if (kgen != job->last_set_gen && kstrat != job->strategy) {
+				if (power_set_kernel_strategy_sync(job->strategy, &kgen) == 0) {
+					job->rc = 0;
+					job->out_strategy = job->strategy;
+					job->out_gen = kgen;
+					return;
+				}
+			}
+			job->rc = 0;
+			job->out_strategy = kstrat;
+			job->out_gen = kgen;
+		}
+		return;
+	}
+	if (power_set_kernel_strategy_sync(job->strategy, &kgen) == 0) {
+		job->rc = 0;
+		job->out_strategy = job->strategy;
+		job->out_gen = kgen;
+	} else if (power_get_kernel_strategy_sync(&kstrat, &kgen) == 0) {
+		job->out_strategy = kstrat;
+		job->out_gen = kgen;
+	}
+	if (job->save_conf)
+		power_conf_save_values(job->ac_strategy, job->battery_strategy);
+}
+
+static void
+power_io_dispatch(
+	struct kwl_server *server,
+	enum power_job_kind kind,
+	uint32_t strategy,
+	int save_conf)
+{
+	struct power_io_job *job;
+	int error;
+
+	if (power_view.io_busy) {
+		if (kind == POWER_JOB_SET) {
+			power_view.pending_set = 1;
+			power_view.pending_strategy = strategy;
+			if (save_conf)
+				power_view.pending_save = 1;
+		} else if (kind == POWER_JOB_RECONCILE) {
+			power_view.pending_reconcile = 1;
+			power_view.pending_wanted = strategy;
+		} else {
+			power_view.pending_get = 1;
+		}
+		return;
+	}
+
+	job = calloc(1U, sizeof(*job));
+	if (job == NULL)
+		return;
+	job->kind = kind;
+	job->strategy = strategy;
+	job->ac_strategy = power_view.ac_strategy;
+	job->battery_strategy = power_view.battery_strategy;
+	job->last_set_gen = power_view.last_set_gen;
+	job->save_conf = save_conf;
+
+	power_view.io_busy = 1;
+	error = kwl_io_device_submit(server, &job->lane, &power_io_ops, 0U);
+	if (error != 0) {
+		power_io_run(&job->lane);
+		power_io_done(server, &job->lane);
+	}
+}
+
+static void
+power_io_done(
+	void *context,
+	struct kwl_lane_job *lane)
+{
+	struct kwl_server *server = context;
+	struct power_io_job *job = (struct power_io_job *)lane;
+
+	power_view.io_busy = 0;
+	if (job->rc == 0) {
+		if (job->kind == POWER_JOB_SET ||
+		    (job->kind == POWER_JOB_RECONCILE && job->out_strategy == job->strategy))
+			power_view.last_set_gen = job->out_gen;
+		if (power_view.current_strategy != job->out_strategy) {
+			power_view.current_strategy = job->out_strategy;
+			server->dirty = 1;
+		}
+	} else if (job->out_gen != 0U && power_view.current_strategy != job->out_strategy) {
+		power_view.current_strategy = job->out_strategy;
+		server->dirty = 1;
+	}
+	free(job);
+
+	if (power_view.pending_set) {
+		uint32_t strat = power_view.pending_strategy;
+		int save = power_view.pending_save;
+		power_view.pending_set = 0;
+		power_view.pending_save = 0;
+		power_view.pending_reconcile = 0;
+		power_view.pending_get = 0;
+		power_io_dispatch(server, POWER_JOB_SET, strat, save);
+	} else if (power_view.pending_reconcile) {
+		uint32_t wanted = power_view.pending_wanted;
+		power_view.pending_reconcile = 0;
+		power_view.pending_get = 0;
+		power_io_dispatch(server, POWER_JOB_RECONCILE, wanted, 0);
+	} else if (power_view.pending_get) {
+		power_view.pending_get = 0;
+		power_io_dispatch(server, POWER_JOB_GET, 0U, 0);
+	}
+}
+
+static void
+power_io_drop(
+	struct kwl_lane_job *lane)
+{
+	free(lane);
 }
 
 static void
@@ -323,10 +504,12 @@ kwl_power_menu_init(
 	power_view.init_ms = kwl_milliseconds();
 	if (server->power.source == KL_BACKEND_POWER_SOURCE_AC) {
 		power_view.last_source = KL_BACKEND_POWER_SOURCE_AC;
-		power_apply_strategy(power_view.ac_strategy);
+		power_io_dispatch(server, POWER_JOB_SET, power_view.ac_strategy, 0);
 	} else if (server->power.source == KL_BACKEND_POWER_SOURCE_BATTERY) {
 		power_view.last_source = KL_BACKEND_POWER_SOURCE_BATTERY;
-		power_apply_strategy(power_view.battery_strategy);
+		power_io_dispatch(server, POWER_JOB_SET, power_view.battery_strategy, 0);
+	} else {
+		power_io_dispatch(server, POWER_JOB_GET, 0U, 0);
 	}
 }
 
@@ -335,8 +518,6 @@ kwl_power_menu_tick(
 	struct kwl_server *server)
 {
 	uint32_t wanted;
-	uint32_t kgen = 0U;
-	uint32_t kstrat;
 
 	if (power_view.boot_settled)
 		return;
@@ -348,9 +529,7 @@ kwl_power_menu_tick(
 		return;
 	wanted = (server->power.source == KL_BACKEND_POWER_SOURCE_AC) ?
 	    power_view.ac_strategy : power_view.battery_strategy;
-	kstrat = power_get_kernel_strategy(&kgen);
-	if (kgen != power_view.last_set_gen && kstrat != wanted)
-		power_apply_strategy(wanted);
+	power_io_dispatch(server, POWER_JOB_RECONCILE, wanted, 0);
 }
 
 void
@@ -359,8 +538,6 @@ kwl_power_menu_source_changed(
 	unsigned source)
 {
 	uint32_t wanted;
-	uint32_t kgen = 0U;
-	uint32_t kstrat;
 
 	power_conf_load();
 	if (source != KL_BACKEND_POWER_SOURCE_AC &&
@@ -370,17 +547,12 @@ kwl_power_menu_source_changed(
 	    power_view.ac_strategy : power_view.battery_strategy;
 	if (source == power_view.last_source) {
 		/* Re-apply once if boot-time rc `thermal restore` raced past init. */
-		if (kwl_milliseconds() - power_view.init_ms < 15000U) {
-			kstrat = power_get_kernel_strategy(&kgen);
-			if (kgen != power_view.last_set_gen && kstrat != wanted)
-				power_apply_strategy(wanted);
-		}
+		if (kwl_milliseconds() - power_view.init_ms < 15000U)
+			power_io_dispatch(server, POWER_JOB_RECONCILE, wanted, 0);
 		return;
 	}
 	power_view.last_source = source;
-	if (wanted != power_view.current_strategy ||
-	    power_get_kernel_strategy(NULL) != wanted)
-		power_apply_strategy(wanted);
+	power_io_dispatch(server, POWER_JOB_SET, wanted, 0);
 	server->dirty = 1;
 }
 
@@ -406,7 +578,7 @@ kwl_power_menu_open(
 	unsigned slot)
 {
 	power_conf_load();
-	power_view.current_strategy = power_get_kernel_strategy(NULL);
+	power_io_dispatch(server, POWER_JOB_GET, 0U, 0);
 	kwl_bar_popups_dismiss(server, KWL_BAR_POPUP_POWER, "other");
 	power_view.output = slot;
 	power_view.open = 1U;
@@ -550,8 +722,7 @@ kwl_power_menu_button(
 			power_view.ac_strategy = row->strategy;
 		else
 			power_view.battery_strategy = row->strategy;
-		power_apply_strategy(row->strategy);
-		power_conf_save();
+		power_io_dispatch(server, POWER_JOB_SET, row->strategy, 1);
 		kwl_power_menu_dismiss(server, "select");
 	}
 	return 1;

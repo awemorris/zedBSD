@@ -1289,12 +1289,19 @@ send_icr(
 	uint32_t apic_id,
 	uint32_t low)
 {
+	bool enabled;
 	int error;
+
+	/* Keeps an interrupt on this CPU from overwriting ICR_HIGH mid-write. */
+	enabled = hal_irq_disable();
 
 	/* Requires the earlier command to complete before overwriting the ICR. */
 	error = wait_icr();
-	if (error != HAL_OK)
+	if (error != HAL_OK) {
+		if (enabled)
+			hal_irq_enable();
 		return error;
+	}
 
 	/* Writes destination before the delivery command. */
 	write_reg(LAPIC_ICR_HIGH, apic_id << 24);
@@ -1302,6 +1309,9 @@ send_icr(
 
 	/* Waits for completion of the newly issued command. */
 	error = wait_icr();
+
+	if (enabled)
+		hal_irq_enable();
 
 	/* Returns the delivery-completion result. */
 	return error;
