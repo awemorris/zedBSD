@@ -341,11 +341,15 @@ struct ghci_fault_record {
 	uint32_t irq_status;
 	uint32_t status;
 	uint32_t fault_info;
+	uint32_t fault_session;
 	uint64_t fault_address;
 	uint32_t session_active;
 	uint32_t rptr;
 	uint64_t fence;
 	int hang;
+	uint32_t burst_info[GHCI_FAULT_RECORDS];
+	uint32_t burst_session[GHCI_FAULT_RECORDS];
+	unsigned burst_count;
 };
 
 /*
@@ -859,6 +863,7 @@ struct ghci_device {
 	struct ghci_allocation *fence_page;
 	struct ghci_allocation *caps_answer;
 	struct ghci_allocation *fault_ring;
+	struct ghci_allocation *prot_table;
 	uint64_t fault_seq;
 	struct ghci_allocation *quarantined;
 
@@ -1046,6 +1051,7 @@ void ghci_memory_unhold(struct ghci_device *device, struct ghci_allocation *allo
 int ghci_resource_add(struct ghci_device *device, struct ghci_session *session, struct ghci_allocation *allocation, int blob, uint32_t flags, struct ghci_resource **result);
 
 void ghci_vm_init(struct ghci_device *device);
+int ghci_vm_arm_prot(struct ghci_device *device);
 int ghci_vm_mmu_start(struct ghci_device *device);
 void ghci_vm_fini(struct ghci_device *device);
 int ghci_vm_open(struct ghci_device *device, void *owner, struct ghci_vm **result);
@@ -1053,12 +1059,12 @@ void ghci_vm_close(struct ghci_device *device, struct ghci_vm *vm);
 int ghci_vm_map(struct ghci_device *device, struct ghci_vm *vm, struct ghci_allocation *allocation, uint32_t flags, struct ghci_mapping **result);
 void ghci_vm_unmap(struct ghci_device *device, struct ghci_mapping *mapping);
 int ghci_vm_reclaim(struct ghci_device *device);
-int ghci_vm_find_culprits(struct ghci_device *device, uint32_t fault_info, uint32_t active, int halted, uint64_t fence);
+int ghci_vm_find_culprits(struct ghci_device *device, uint32_t fault_info, uint32_t fault_session, uint32_t active, int halted, uint64_t fence);
 void ghci_vm_mark_lost(struct ghci_device *device, uint64_t fence);
 void ghci_vm_after_reset(struct ghci_device *device);
 int ghci_vm_replay(struct ghci_device *device);
 int ghci_vm_replay_tables(struct ghci_device *device);
-uint32_t ghci_vm_active_mask(struct ghci_device *device);
+uint32_t ghci_vm_active_count(struct ghci_device *device);
 void ghci_vm_settle(struct ghci_device *device);
 unsigned ghci_vm_take_dead(struct ghci_device *device, void **owners, unsigned capacity);
 void ghci_vm_isolate(struct ghci_device *device, struct ghci_vm *vm);

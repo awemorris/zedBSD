@@ -1,0 +1,584 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * The battery row's 2nd-level power-strategy menu (opened from status-panel.c),
+ * and automatic AC / battery default strategy switching with per-source user
+ * preference persistence in ~/.config/keiland/power.conf.
+ */
+
+#include "kwl.h"
+#include "glass.h"
+#include "uapi/thermal.h"
+#include <keiland/keiland.h>
+
+#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/ioctl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#define POWER_MENU_WIDTH	236
+#define POWER_MENU_PADDING	8
+#define POWER_MENU_GAP		2
+#define POWER_MENU_RADIUS	16.0f
+#define POWER_MENU_MARGIN	8
+#define POWER_ROW_TITLE_HEIGHT	30
+#define POWER_ROW_ITEM_HEIGHT	36
+#define POWER_ROW_LIT_RADIUS	10.0f
+#define POWER_KEY_ESC		1U
+
+#define POWER_CONF_FOLDER	".config/keiland"
+#define POWER_CONF_FILE		"power.conf"
+#define POWER_PATH_MAX		512U
+
+enum power_row_kind {
+	POWER_ROW_TITLE = 0,
+	POWER_ROW_SEPARATOR,
+	POWER_ROW_STRATEGY
+};
+
+struct power_row {
+	enum power_row_kind kind;
+	uint32_t strategy;
+	const char *label;
+	int32_t y;
+	int32_t height;
+};
+
+static struct {
+	unsigned open;
+	unsigned output;
+	int32_t menu_x;
+	int32_t menu_y;
+	int32_t menu_height;
+	struct power_row rows[6];
+	unsigned row_count;
+	int32_t hover_y;
+	unsigned ac_strategy;
+	unsigned battery_strategy;
+	unsigned current_strategy;
+	unsigned last_source;
+	uint32_t last_set_gen;
+	uint64_t init_ms;
+	int boot_settled;
+	int loaded;
+} power_view = {
+	.ac_strategy = KERN_THERMAL_STRATEGY_PERFORMANCE,
+	.battery_strategy = KERN_THERMAL_STRATEGY_BALANCED,
+	.current_strategy = KERN_THERMAL_STRATEGY_BALANCED,
+	.last_source = KL_BACKEND_POWER_SOURCE_UNKNOWN
+};
+
+static const char *
+power_strategy_name(
+	uint32_t strategy)
+{
+	switch (strategy) {
+	case KERN_THERMAL_STRATEGY_POWERSAVE:
+		return "powersave";
+	case KERN_THERMAL_STRATEGY_PERFORMANCE:
+		return "performance";
+	case KERN_THERMAL_STRATEGY_BALANCED:
+	default:
+		return "balanced";
+	}
+}
+
+static int
+power_strategy_from_name(
+	const char *name,
+	unsigned *out)
+{
+	if (strcmp(name, "powersave") == 0) {
+		*out = KERN_THERMAL_STRATEGY_POWERSAVE;
+		return 1;
+	}
+	if (strcmp(name, "balanced") == 0) {
+		*out = KERN_THERMAL_STRATEGY_BALANCED;
+		return 1;
+	}
+	if (strcmp(name, "performance") == 0) {
+		*out = KERN_THERMAL_STRATEGY_PERFORMANCE;
+		return 1;
+	}
+	return 0;
+}
+
+static void
+power_conf_paths(
+	char *folder,
+	size_t folder_size,
+	char *path,
+	size_t path_size)
+{
+	const char *home;
+
+	home = getenv("HOME");
+	if (home == NULL || home[0] == '\0')
+		home = "/tmp";
+	(void)snprintf(folder, folder_size, "%s/%s", home, POWER_CONF_FOLDER);
+	(void)snprintf(path, path_size, "%s/%s", folder, POWER_CONF_FILE);
+}
+
+static void
+power_conf_load(
+	void)
+{
+	char folder[POWER_PATH_MAX];
+	char path[POWER_PATH_MAX];
+	char line[128];
+	FILE *fp;
+
+	if (power_view.loaded)
+		return;
+	power_view.loaded = 1;
+	power_conf_paths(folder, sizeof(folder), path, sizeof(path));
+	fp = fopen(path, "r");
+	if (fp == NULL)
+		return;
+	while (fgets(line, (int)sizeof(line), fp) != NULL) {
+		size_t len = strlen(line);
+		unsigned val;
+		while (len > 0U && (line[len - 1U] == '\n' || line[len - 1U] == '\r' || line[len - 1U] == ' '))
+			line[--len] = '\0';
+		if (strncmp(line, "ac=", 3U) == 0 && power_strategy_from_name(line + 3U, &val))
+			power_view.ac_strategy = val;
+		else if (strncmp(line, "battery=", 8U) == 0 && power_strategy_from_name(line + 8U, &val))
+			power_view.battery_strategy = val;
+	}
+	(void)fclose(fp);
+}
+
+static void
+power_conf_save(
+	void)
+{
+	char folder[POWER_PATH_MAX];
+	char path[POWER_PATH_MAX];
+	char tmp[POWER_PATH_MAX];
+	FILE *fp;
+	const char *home;
+
+	home = getenv("HOME");
+	if (home == NULL || home[0] == '\0')
+		home = "/tmp";
+	(void)snprintf(folder, sizeof(folder), "%s/.config", home);
+	(void)mkdir(folder, 0755);
+	power_conf_paths(folder, sizeof(folder), path, sizeof(path));
+	(void)mkdir(folder, 0755);
+	(void)snprintf(tmp, sizeof(tmp), "%s.tmp", path);
+	fp = fopen(tmp, "w");
+	if (fp == NULL)
+		return;
+	(void)fprintf(fp, "ac=%s\nbattery=%s\n",
+		      power_strategy_name(power_view.ac_strategy),
+		      power_strategy_name(power_view.battery_strategy));
+	(void)fclose(fp);
+	(void)rename(tmp, path);
+}
+
+static uint32_t
+power_get_kernel_strategy(
+	uint32_t *gen_out)
+{
+	struct thermal_strategy req;
+	int fd;
+
+	fd = open("/dev/thermal", O_RDONLY);
+	if (fd < 0)
+		return power_view.current_strategy;
+	memset(&req, 0, sizeof(req));
+	if (ioctl(fd, KERN_THERMAL_GET_STRATEGY, &req) < 0) {
+		(void)close(fd);
+		return power_view.current_strategy;
+	}
+	(void)close(fd);
+	if (gen_out != NULL)
+		*gen_out = req.generation;
+	return req.value;
+}
+
+static void
+power_sync_etc_conf(
+	uint32_t strategy)
+{
+	char line[64];
+	int len;
+	int fd;
+
+	len = snprintf(line, sizeof(line), "strategy %s\n", power_strategy_name(strategy));
+	if (len <= 0 || (size_t)len >= sizeof(line))
+		return;
+	fd = open("/etc/thermal.conf", O_WRONLY | O_TRUNC);
+	if (fd < 0)
+		return;
+	(void)write(fd, line, (size_t)len);
+	(void)close(fd);
+}
+
+static void
+power_apply_strategy(
+	uint32_t strategy)
+{
+	struct thermal_strategy req;
+	int fd;
+	int rc;
+
+	power_view.current_strategy = strategy;
+	fd = open("/dev/thermal", O_RDWR);
+	if (fd < 0)
+		return;
+	memset(&req, 0, sizeof(req));
+	req.value = strategy;
+	rc = ioctl(fd, KERN_THERMAL_SET_STRATEGY, &req);
+	if (rc == 0) {
+		power_view.last_set_gen = req.generation;
+		power_sync_etc_conf(strategy);
+	}
+	printf("KWL POWER thermal set strategy=%u rc=%d gen=%u\n", strategy, rc, req.generation);
+	(void)close(fd);
+}
+
+static void
+power_add_row(
+	enum power_row_kind kind,
+	uint32_t strategy,
+	const char *label,
+	int32_t *top,
+	int32_t height)
+{
+	struct power_row *row;
+
+	if (power_view.row_count >= (unsigned)(sizeof(power_view.rows) / sizeof(power_view.rows[0])))
+		return;
+	row = &power_view.rows[power_view.row_count++];
+	row->kind = kind;
+	row->strategy = strategy;
+	row->label = label;
+	row->y = *top;
+	row->height = height;
+	*top += height + POWER_MENU_GAP;
+}
+
+static void
+power_layout(
+	struct kwl_server *server)
+{
+	struct kwl_plane_rect output;
+	int32_t top;
+	int32_t right;
+
+	(void)kwl_output_rect(server, power_view.output, &output);
+	right = output.x + (int32_t)output.width - POWER_MENU_MARGIN;
+	power_view.menu_x = right - POWER_MENU_WIDTH;
+	if (power_view.menu_x < output.x + POWER_MENU_MARGIN)
+		power_view.menu_x = output.x + POWER_MENU_MARGIN;
+	power_view.menu_y = output.y + KWL_GLASS_BAR + 8;
+
+	power_view.row_count = 0U;
+	top = POWER_MENU_PADDING;
+	power_add_row(POWER_ROW_TITLE, 0U, kl_tr("Power Mode"), &top, POWER_ROW_TITLE_HEIGHT);
+	power_add_row(POWER_ROW_SEPARATOR, 0U, "", &top, 7);
+	power_add_row(POWER_ROW_STRATEGY, KERN_THERMAL_STRATEGY_POWERSAVE, kl_tr("Power Saving"), &top, POWER_ROW_ITEM_HEIGHT);
+	power_add_row(POWER_ROW_STRATEGY, KERN_THERMAL_STRATEGY_BALANCED, kl_tr("Balanced"), &top, POWER_ROW_ITEM_HEIGHT);
+	power_add_row(POWER_ROW_STRATEGY, KERN_THERMAL_STRATEGY_PERFORMANCE, kl_tr("Performance"), &top, POWER_ROW_ITEM_HEIGHT);
+	power_view.menu_height = top + POWER_MENU_PADDING - POWER_MENU_GAP;
+}
+
+static const struct power_row *
+power_row_at(
+	int32_t x,
+	int32_t y)
+{
+	unsigned index;
+
+	if (!power_view.open)
+		return NULL;
+	if (x < power_view.menu_x || x >= power_view.menu_x + POWER_MENU_WIDTH)
+		return NULL;
+	for (index = 0U; index < power_view.row_count; index++) {
+		const struct power_row *row = &power_view.rows[index];
+		int32_t top = power_view.menu_y + row->y;
+		if (row->kind != POWER_ROW_STRATEGY)
+			continue;
+		if (y >= top && y < top + row->height)
+			return row;
+	}
+	return NULL;
+}
+
+void
+kwl_power_menu_init(
+	struct kwl_server *server)
+{
+	power_conf_load();
+	power_view.init_ms = kwl_milliseconds();
+	if (server->power.source == KL_BACKEND_POWER_SOURCE_AC) {
+		power_view.last_source = KL_BACKEND_POWER_SOURCE_AC;
+		power_apply_strategy(power_view.ac_strategy);
+	} else if (server->power.source == KL_BACKEND_POWER_SOURCE_BATTERY) {
+		power_view.last_source = KL_BACKEND_POWER_SOURCE_BATTERY;
+		power_apply_strategy(power_view.battery_strategy);
+	}
+}
+
+void
+kwl_power_menu_tick(
+	struct kwl_server *server)
+{
+	uint32_t wanted;
+	uint32_t kgen = 0U;
+	uint32_t kstrat;
+
+	if (power_view.boot_settled)
+		return;
+	if (kwl_milliseconds() - power_view.init_ms < 3000U)
+		return;
+	power_view.boot_settled = 1;
+	if (server->power.source != KL_BACKEND_POWER_SOURCE_AC &&
+	    server->power.source != KL_BACKEND_POWER_SOURCE_BATTERY)
+		return;
+	wanted = (server->power.source == KL_BACKEND_POWER_SOURCE_AC) ?
+	    power_view.ac_strategy : power_view.battery_strategy;
+	kstrat = power_get_kernel_strategy(&kgen);
+	if (kgen != power_view.last_set_gen && kstrat != wanted)
+		power_apply_strategy(wanted);
+}
+
+void
+kwl_power_menu_source_changed(
+	struct kwl_server *server,
+	unsigned source)
+{
+	uint32_t wanted;
+	uint32_t kgen = 0U;
+	uint32_t kstrat;
+
+	power_conf_load();
+	if (source != KL_BACKEND_POWER_SOURCE_AC &&
+	    source != KL_BACKEND_POWER_SOURCE_BATTERY)
+		return;
+	wanted = (source == KL_BACKEND_POWER_SOURCE_AC) ?
+	    power_view.ac_strategy : power_view.battery_strategy;
+	if (source == power_view.last_source) {
+		/* Re-apply once if boot-time rc `thermal restore` raced past init. */
+		if (kwl_milliseconds() - power_view.init_ms < 15000U) {
+			kstrat = power_get_kernel_strategy(&kgen);
+			if (kgen != power_view.last_set_gen && kstrat != wanted)
+				power_apply_strategy(wanted);
+		}
+		return;
+	}
+	power_view.last_source = source;
+	if (wanted != power_view.current_strategy ||
+	    power_get_kernel_strategy(NULL) != wanted)
+		power_apply_strategy(wanted);
+	server->dirty = 1;
+}
+
+const char *
+kwl_power_menu_strategy_label(
+	void)
+{
+	power_conf_load();
+	switch (power_view.current_strategy) {
+	case KERN_THERMAL_STRATEGY_POWERSAVE:
+		return kl_tr("Power Saving");
+	case KERN_THERMAL_STRATEGY_PERFORMANCE:
+		return kl_tr("Performance");
+	case KERN_THERMAL_STRATEGY_BALANCED:
+	default:
+		return kl_tr("Balanced");
+	}
+}
+
+void
+kwl_power_menu_open(
+	struct kwl_server *server,
+	unsigned slot)
+{
+	power_conf_load();
+	power_view.current_strategy = power_get_kernel_strategy(NULL);
+	kwl_bar_popups_dismiss(server, KWL_BAR_POPUP_POWER, "other");
+	power_view.output = slot;
+	power_view.open = 1U;
+	power_view.hover_y = -1;
+	server->dirty = 1;
+}
+
+void
+kwl_power_menu_dismiss(
+	struct kwl_server *server,
+	const char *via)
+{
+	(void)via;
+	if (!power_view.open)
+		return;
+	power_view.open = 0U;
+	server->dirty = 1;
+}
+
+void
+kwl_power_menu_close(
+	void)
+{
+	power_view.open = 0U;
+}
+
+int
+kwl_power_menu_is_open(
+	void)
+{
+	return power_view.open ? 1 : 0;
+}
+
+unsigned
+kwl_power_menu_open_output(
+	void)
+{
+	if (!power_view.open)
+		return KWL_PLANE_SLOTS;
+	return power_view.output;
+}
+
+void
+kwl_power_menu_draw(
+	struct kwl_server *server,
+	struct kwl_list *command)
+{
+	static const float dark[4] = { 0.12f, 0.16f, 0.24f, 1.0f };
+	static const float soft[4] = { 0.40f, 0.46f, 0.56f, 1.0f };
+	static const float line[4] = { 0.12f, 0.16f, 0.24f, 0.16f };
+	struct glass_shape shape;
+	const struct power_row *over;
+	unsigned index;
+
+	if (!power_view.open || power_view.output != server->view_output)
+		return;
+	power_layout(server);
+
+	glass_shape_init(&shape, (float)power_view.menu_x, (float)power_view.menu_y + 6.0f, (float)POWER_MENU_WIDTH, (float)power_view.menu_height);
+	shape.quad[0] -= 40.0f;
+	shape.quad[1] -= 40.0f;
+	shape.quad[2] += 80.0f;
+	shape.quad[3] += 80.0f;
+	shape.mode = MODE_SHADOW;
+	shape.radius = POWER_MENU_RADIUS;
+	shape.soft = 18.0f;
+	shape.color[0] = 0.10f;
+	shape.color[1] = 0.18f;
+	shape.color[2] = 0.35f;
+	shape.color[3] = 0.24f;
+	glass_shape_draw(server, command, &shape);
+
+	glass_shape_init(&shape, (float)power_view.menu_x, (float)power_view.menu_y, (float)POWER_MENU_WIDTH, (float)power_view.menu_height);
+	shape.mode = MODE_GLASS;
+	shape.radius = POWER_MENU_RADIUS;
+	shape.color[0] = 1.0f;
+	shape.color[1] = 1.0f;
+	shape.color[2] = 1.0f;
+	shape.color[3] = 0.86f;
+	shape.edge = 0.85f;
+	glass_shape_draw(server, command, &shape);
+
+	over = power_row_at(server->pointer_x, server->pointer_y);
+	for (index = 0U; index < power_view.row_count; index++) {
+		const struct power_row *row = &power_view.rows[index];
+		int32_t top = power_view.menu_y + row->y;
+		int32_t baseline = top + row->height / 2 + 5;
+
+		if (row->kind == POWER_ROW_SEPARATOR) {
+			glass_draw_solid(server, command, (float)(power_view.menu_x + 12), (float)(top + row->height / 2), (float)(POWER_MENU_WIDTH - 24), 1.0f, 0.0f, line);
+			continue;
+		}
+		if (row->kind == POWER_ROW_TITLE) {
+			glass_draw_text(server, command, SIZE_BAR, power_view.menu_x + 14, baseline, row->label, POWER_MENU_WIDTH - 28, soft);
+			continue;
+		}
+		kwl_hover_probe(server, power_view.menu_x, top, POWER_MENU_WIDTH, row->height);
+		if (over == row) {
+			float fill[4];
+			kwl_accent_colour(server, 0U, KWL_ACCENT_FILL, 0.20f, fill);
+			glass_draw_solid(server, command, (float)(power_view.menu_x + 6), (float)top, (float)(POWER_MENU_WIDTH - 12), (float)row->height, POWER_ROW_LIT_RADIUS, fill);
+		}
+		glass_draw_text(server, command, SIZE_TITLE, power_view.menu_x + 14, baseline, row->label, POWER_MENU_WIDTH - 48, dark);
+		if (row->strategy == power_view.current_strategy) {
+			float accent[4];
+			kwl_accent_colour(server, 0U, KWL_ACCENT_INK, 1.0f, accent);
+			glass_draw_text(server, command, SIZE_TITLE, power_view.menu_x + POWER_MENU_WIDTH - 30, baseline, "\xe2\x9c\x93", 20, accent);
+		}
+	}
+}
+
+int
+kwl_power_menu_button(
+	struct kwl_server *server,
+	uint32_t button,
+	uint32_t state)
+{
+	const struct power_row *row;
+
+	if (!power_view.open)
+		return 0;
+	if (state == 0U)
+		return 1;
+	if (server->pointer_x < power_view.menu_x ||
+	    server->pointer_x >= power_view.menu_x + POWER_MENU_WIDTH ||
+	    server->pointer_y < power_view.menu_y ||
+	    server->pointer_y >= power_view.menu_y + power_view.menu_height) {
+		kwl_power_menu_dismiss(server, "outside");
+		return 1;
+	}
+	row = power_row_at(server->pointer_x, server->pointer_y);
+	if (row != NULL && button == KWL_BUTTON_LEFT) {
+		if (server->power.source == KL_BACKEND_POWER_SOURCE_AC)
+			power_view.ac_strategy = row->strategy;
+		else
+			power_view.battery_strategy = row->strategy;
+		power_apply_strategy(row->strategy);
+		power_conf_save();
+		kwl_power_menu_dismiss(server, "select");
+	}
+	return 1;
+}
+
+int
+kwl_power_menu_key(
+	struct kwl_server *server,
+	uint32_t key,
+	uint32_t state)
+{
+	if (!power_view.open)
+		return 0;
+	if (key == POWER_KEY_ESC && state != 0U) {
+		kwl_power_menu_dismiss(server, "key");
+		kwl_bar_popups_esc_suppress();
+	}
+	return 1;
+}
+
+int
+kwl_power_menu_motion(
+	struct kwl_server *server)
+{
+	const struct power_row *over;
+	int32_t y;
+
+	if (!power_view.open)
+		return 0;
+	over = power_row_at(server->pointer_x, server->pointer_y);
+	y = (over != NULL) ? over->y : -1;
+	if (y != power_view.hover_y) {
+		power_view.hover_y = y;
+		server->dirty = 1;
+	}
+	return 1;
+}

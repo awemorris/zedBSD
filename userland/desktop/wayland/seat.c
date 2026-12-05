@@ -1249,6 +1249,9 @@ kwl_seat_key(
 		taken = kwl_bluetooth_key(server, key, state);
 		if (taken)
 			return;
+		taken = kwl_power_menu_key(server, key, state);
+		if (taken)
+			return;
 		taken = kwl_arrange_key(server, key, state);
 		if (taken)
 			return;

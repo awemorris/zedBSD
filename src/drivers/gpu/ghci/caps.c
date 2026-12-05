@@ -650,9 +650,23 @@ decode_words(
 	caps->fmt0 = words[GHCI_CAPS_WORD_FMT0];
 	caps->native_isa = words[GHCI_CAPS_WORD_NATIVE_ISA_ID];
 	caps->gclk_hz = words[GHCI_CAPS_WORD_GCLK_HZ];
+	caps->timestamp_hz = words[GHCI_CAPS_WORD_TIMESTAMP_HZ];
 	caps->device_version = words[GHCI_CAPS_WORD_DEVICE_VERSION];
 	caps->cache_config = words[GHCI_CAPS_WORD_MEM_CACHE_CFG];
 	caps->prot_caps = words[GHCI_CAPS_WORD_PROT_CAPS];
+	caps->session_limits = words[GHCI_CAPS_WORD_SESSION_LIMITS];
+	caps->desc_limits = words[GHCI_CAPS_WORD_DESC_LIMITS];
+	caps->tex_limits = words[GHCI_CAPS_WORD_TEX_LIMITS];
+	caps->tex_limits_3d = words[GHCI_CAPS_WORD_TEX_LIMITS_3D];
+	caps->max_sessions = caps->session_limits & 0xFFFFU;
+	if (caps->max_sessions >= GHCI_SESSIONS)
+		caps->max_sessions = GHCI_SESSIONS - 1U;
+	caps->max_mip_levels = caps->tex_limits & 0xFU;
+	if (caps->max_mip_levels == 0U)
+		caps->max_mip_levels = 13U;
+	caps->max_array_layers = ((caps->tex_limits >> 4) & 0xFFFU) + 1U;
+	caps->max_tex_extent = (caps->tex_limits >> 16) & 0xFFFFU;
+	caps->max_tex_depth_3d = caps->tex_limits_3d & 0xFFFFU;
 	caps->disp_info = words[GHCI_CAPS_WORD_DISP_PCLK_INFO];
 	caps->disp_clock_min = words[GHCI_CAPS_WORD_DISP_PCLK_MIN];
 	caps->disp_clock_max = words[GHCI_CAPS_WORD_DISP_PCLK_MAX];
@@ -679,10 +693,8 @@ decode_words(
 	/* Reads the shader unit count from DEVICE_CAPS. */
 	caps->num_su = (caps->device_caps >> GHCI_CAP_NUM_SU_SHIFT) & 0xFFU;
 
-	/* A MAX_MRT of 0 reads as one colour attachment. */
+	/* Colour attachment count (0 on compute-only GPUs). */
 	caps->max_mrt = (caps->feature >> GHCI_FEATURE_MAX_MRT_SHIFT) & 0xFU;
-	if (caps->max_mrt == 0U)
-		caps->max_mrt = 1U;
 
 	/* EXT_CAP_FMT0's copy of the colour attachments, for the log; MAX_MRT stays the authority. */
 	caps->max_color = (caps->fmt0 >> GHCI_FMT0_MAX_COLOR_SHIFT) & GHCI_FMT0_MAX_COLOR_MASK;

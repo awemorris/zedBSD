@@ -24,7 +24,7 @@
 #include "ghci-regs.h"
 
 /* The largest client session number. */
-#define SESSION_MAX			15U
+#define SESSION_MAX			30U
 
 /* The topologies the pipeline state accepts: POINT to TRIANGLE_STRIP, and PATCH_LIST with tessellation. */
 #define TOPOLOGY_MAX			4U
@@ -1550,7 +1550,8 @@ ghci_cmd_disp_event_setup(
 	out[0] = ghci_cmd_header(GHCI_OP_DISP_EVENT_SETUP, GHCI_DW_DISP_EVENT_SETUP, flags);
 	out[1] = display;
 	put64(&out[2], ring);
-	out[4] = capacity | (mask << GHCI_DISP_EVENT_MASK_SHIFT);
+	out[4] = capacity | (mask << GHCI_DISP_EVENT_MASK_SHIFT) |
+	    (((flags & GHCI_DISP_EVENT_ENABLE) != 0U && mask != 0U) ? (1U << 20) : 0U);
 	put64(&out[5], comp->pa);
 
 	/* Succeeded: seven dwords. */
@@ -1710,7 +1711,7 @@ ghci_texture_desc_encode(
 	store32(out, GHCI_TEX_SLICE_PITCH, desc->slice_pitch);
 	store8(out, GHCI_TEX_SAMPLES, desc->samples);
 	store8(out, GHCI_TEX_DIMENSION, desc->dimension);
-	store16(out, GHCI_TEX_FLAGS, desc->flags & (GHCI_TEX_FLAG_TILED | GHCI_TEX_FLAG_SRGB));
+	store16(out, GHCI_TEX_FLAGS, desc->flags & (GHCI_TEX_FLAG_TILED | GHCI_TEX_FLAG_STENCIL_ASPECT | GHCI_TEX_FLAG_ROW_ALIGN_MASK | GHCI_TEX_FLAG_ARRAY));
 	store32(out, GHCI_TEX_SWIZZLE, desc->swizzle);
 
 	/* Succeeded: the descriptor is written. */

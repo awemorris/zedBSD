@@ -249,7 +249,7 @@ kwl_status_panel_button(
 			return 0;
 
 		/* Whether a popup opened from the pill is currently up. */
-		other = kwl_network_is_open() || kwl_bluetooth_is_open() || kwl_volume_is_open();
+		other = kwl_network_is_open() || kwl_bluetooth_is_open() || kwl_volume_is_open() || kwl_power_menu_is_open();
 
 		/* Alt+click on the pill dismisses any open popup; otherwise it goes to network details. */
 		alt = kwl_input_alt_held(server);
@@ -409,6 +409,8 @@ kwl_bar_popups_dismiss(
 		kwl_arrange_menu_dismiss(server, via);
 	if (keep != KWL_BAR_POPUP_NOTIFY_LOG)
 		kwl_notify_log_dismiss(server, via);
+	if (keep != KWL_BAR_POPUP_POWER)
+		kwl_power_menu_dismiss(server, via);
 }
 
 /*
@@ -432,6 +434,8 @@ kwl_bar_popups_dismiss_output(
 		kwl_bluetooth_dismiss(server, via);
 	if (kwl_arrange_menu_open_output() == slot)
 		kwl_arrange_menu_dismiss(server, via);
+	if (kwl_power_menu_open_output() == slot)
+		kwl_power_menu_dismiss(server, via);
 }
 
 /*
@@ -452,7 +456,7 @@ kwl_bar_popups_bar_press(
 	if (state == 0U)
 		return 0;
 	if (!kwl_status_panel_is_open() && !kwl_volume_is_open() &&
-	    !kwl_network_is_open() && !kwl_bluetooth_is_open())
+	    !kwl_network_is_open() && !kwl_bluetooth_is_open() && !kwl_power_menu_is_open())
 		return 0;
 	if (server->pointer_output >= KWL_PLANE_SLOTS)
 		return 0;
@@ -819,6 +823,11 @@ status_act(
 		printf("KWL STATUS act name=input\n");
 		kwl_ime_panel_next(server);
 		break;
+	case STATUS_ROW_BATTERY:
+		status_close(server, "item");
+		printf("KWL STATUS act name=battery-more\n");
+		kwl_power_menu_open(server, status_view.output);
+		break;
 	case STATUS_ROW_SETTINGS: {
 		struct kwl_client *client;
 		struct kwl_object *surface;
@@ -1030,7 +1039,7 @@ status_draw_row(
 		glass_draw_text(server, command, SIZE_TITLE, row->x + row->width - 24 - width, row->y + 36, state, 60, dark);
 		break;
 	case STATUS_ROW_BATTERY:
-		/* The battery's charge, and whether it charges or is plugged in. */
+		/* The battery's charge, and whether it charges or is plugged in, with a chevron for the power menu. */
 		(void)snprintf(percent, sizeof(percent), "%d%%", server->power.percent);
 		glass_draw_text(server, command, SIZE_TITLE, row->x + 14, row->y + 28, kl_tr("Battery"), row->width - 120, dark);
 		if (server->power.charging != 0U)
@@ -1038,7 +1047,8 @@ status_draw_row(
 		else if (server->power.source == KL_BACKEND_POWER_SOURCE_AC)
 			(void)snprintf(percent, sizeof(percent), "%d%% %s", server->power.percent, kl_tr("Plugged in"));
 		width = glass_text_width(server, SIZE_BAR, percent);
-		glass_draw_text(server, command, SIZE_BAR, row->x + row->width - 14 - width, row->y + 28, percent, row->width / 2, soft);
+		glass_draw_text(server, command, SIZE_BAR, row->x + row->width - STATUS_MORE_WIDTH - 4 - width, row->y + 28, percent, row->width / 2, soft);
+		glass_draw_text(server, command, SIZE_TITLE, row->x + row->width - STATUS_MORE_WIDTH + 12, row->y + row->height / 2 + 8, "\xe2\x80\xba", STATUS_MORE_WIDTH, dark);
 		break;
 	case STATUS_ROW_SETTINGS:
 		glass_draw_text(server, command, SIZE_TITLE, row->x + 14, row->y + row->height / 2 + 6, kl_tr("Settings"), row->width - 48, dark);

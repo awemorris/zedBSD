@@ -907,9 +907,10 @@ kwl_glass_draw(
 	/* The suggestions under a titlebar's field with the keyboard (titlebar-shell.c, ws127-p010). */
 	kwl_titlebar_draw_suggestions(server, command);
 
-	/* The network's menu, when open (network.c), and Bluetooth's (bluetooth-bar.c). */
+	/* The network's menu, when open (network.c), Bluetooth's (bluetooth-bar.c), and Power's (power-menu.c). */
 	kwl_network_draw_menu(server, command);
 	kwl_bluetooth_draw_menu(server, command);
+	kwl_power_menu_draw(server, command);
 
 	/*
 	 * The arrangement menu, when it shows (arrange-shell.c), on the scene
@@ -1022,6 +1023,7 @@ kwl_glass_draw_head(
 	kwl_menu_draw_popups(server, command);
 	kwl_network_draw_menu(server, command);
 	kwl_bluetooth_draw_menu(server, command);
+	kwl_power_menu_draw(server, command);
 	kwl_arrange_draw(server, command);
 	kwl_volume_draw_popup(server, command);
 	kwl_status_panel_draw(server, command);
@@ -1231,6 +1233,13 @@ kwl_glass_button(
 	open = kwl_bluetooth_is_open();
 	if (cover == NULL || remote || open) {
 		pressed = kwl_bluetooth_button(server, button, state);
+		if (pressed)
+			return 1;
+	}
+
+	open = kwl_power_menu_is_open();
+	if (cover == NULL || remote || open) {
+		pressed = kwl_power_menu_button(server, button, state);
 		if (pressed)
 			return 1;
 	}
@@ -2028,6 +2037,9 @@ kwl_glass_title_at(
 	open = kwl_bluetooth_is_open();
 	if (open)
 		return NULL;
+	open = kwl_power_menu_is_open();
+	if (open)
+		return NULL;
 	open = kwl_volume_is_open();
 	if (open)
 		return NULL;
@@ -2258,6 +2270,9 @@ glass_still(
 	if (open && !hover)
 		return 0;
 	open = (unsigned)kwl_bluetooth_is_open();
+	if (open && !hover)
+		return 0;
+	open = (unsigned)kwl_power_menu_is_open();
 	if (open && !hover)
 		return 0;
 	open = (unsigned)kwl_volume_is_open();
@@ -3498,6 +3513,7 @@ kwl_glass_tick(
 
 	/* Bluetooth's menu: the answer to its request, and its end with the lock (bluetooth-bar.c, ws143-p006). */
 	kwl_bluetooth_bar_tick(server);
+	kwl_power_menu_tick(server);
 
 	/* What audiod reported (volume.c). */
 	kwl_volume_tick(server);
@@ -5400,6 +5416,9 @@ home_bar_passes(
 	if (open)
 		return 1;
 	open = kwl_bluetooth_is_open();
+	if (open)
+		return 1;
+	open = kwl_power_menu_is_open();
 	if (open)
 		return 1;
 
@@ -10585,6 +10604,9 @@ glass_motion_take(
 	if (taken)
 		return 1;
 	taken = kwl_bluetooth_motion(server);
+	if (taken)
+		return 1;
+	taken = kwl_power_menu_motion(server);
 	if (taken)
 		return 1;
 

@@ -964,7 +964,7 @@ emit_texture(
 	kern_memset(&extra, 0, sizeof(extra));
 	extra.textured = 1;
 	extra.texture = sample->slot;
-	extra.sampler = sample->sampler;
+	extra.sampler = (funct3 == GSI1_F3_TEXF) ? 0U : sample->sampler;
 	extra.offset_u = sample->offset[0];
 	extra.offset_v = sample->offset[1];
 	extra.offset_w = sample->offset[2];

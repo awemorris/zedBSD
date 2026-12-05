@@ -3105,7 +3105,8 @@ enum kwl_bar_popup {
 	KWL_BAR_POPUP_NETWORK,
 	KWL_BAR_POPUP_BLUETOOTH,
 	KWL_BAR_POPUP_ARRANGE,
-	KWL_BAR_POPUP_NOTIFY_LOG
+	KWL_BAR_POPUP_NOTIFY_LOG,
+	KWL_BAR_POPUP_POWER
 };
 
 void kwl_status_panel_place(struct kwl_server *server, unsigned slot, int32_t x, int32_t top, int32_t width, int32_t right);
@@ -3115,6 +3116,18 @@ int kwl_status_panel_key(struct kwl_server *server, uint32_t key, uint32_t state
 int kwl_status_panel_is_open(void);
 void kwl_status_panel_dismiss(struct kwl_server *server, const char *via);
 unsigned kwl_status_panel_open_output(void);
+void kwl_power_menu_init(struct kwl_server *server);
+void kwl_power_menu_tick(struct kwl_server *server);
+void kwl_power_menu_source_changed(struct kwl_server *server, unsigned source);
+const char *kwl_power_menu_strategy_label(void);
+void kwl_power_menu_open(struct kwl_server *server, unsigned slot);
+void kwl_power_menu_dismiss(struct kwl_server *server, const char *via);
+void kwl_power_menu_close(void);
+int kwl_power_menu_is_open(void);
+unsigned kwl_power_menu_open_output(void);
+int kwl_power_menu_button(struct kwl_server *server, uint32_t button, uint32_t state);
+int kwl_power_menu_key(struct kwl_server *server, uint32_t key, uint32_t state);
+int kwl_power_menu_motion(struct kwl_server *server);
 void kwl_arrange_menu_dismiss(struct kwl_server *server, const char *via);
 unsigned kwl_arrange_menu_open_output(void);
 void kwl_notify_log_dismiss(struct kwl_server *server, const char *via);

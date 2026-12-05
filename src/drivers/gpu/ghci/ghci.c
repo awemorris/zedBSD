@@ -111,7 +111,9 @@ ghci_device_start(
 		return error;
 
 	/* The local memory of a discrete GPU, the boot framebuffer in it, and the local window. */
-	(void)ghci_memory_local_start(device);
+	error = ghci_memory_local_start(device);
+	if (error != 0)
+		return error;
 
 	/* The display's record, and a boot display the firmware left running, which keeps running. */
 	error = ghci_display_attach(device);
@@ -739,10 +741,10 @@ choose_policy(
 	 * space) keeps the sessions apart; the executor is offered all the
 	 * same, and the log says so.
 	 */
-	if (!walker)
+	if (!walker && !protection)
 		kern_logf("ghci: %s: GPU memory isolation: none (flat)\n", device->name);
-	else if (!protection)
-		kern_logf("ghci: %s: GPU memory isolation: shared VA (PROT=0)\n", device->name);
+	else if (!walker && protection)
+		kern_logf("ghci: %s: GPU memory isolation: PROT (physical range)\n", device->name);
 }
 
 /* Fills the operations table and registers the device with the GPU core. */

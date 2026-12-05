@@ -49,6 +49,7 @@
 #define GHCI_REG_IRQ_ENABLE		0x03CU
 #define GHCI_REG_WDT_CYCLES		0x048U
 #define GHCI_REG_SESSION_ACTIVE		0x058U
+#define GHCI_REG_FAULT_SESSION		0x05CU
 #define GHCI_REG_MEM_VRAM_BASE		0x100U
 #define GHCI_REG_MEM_VRAM_SIZE		0x108U
 #define GHCI_REG_MEM_FW_VRAM_BASE	0x110U
@@ -56,6 +57,12 @@
 #define GHCI_REG_MEM_HOST_LIMIT		0x120U
 #define GHCI_REG_MEM_WINDOW_SIZE	0x128U
 #define GHCI_REG_MEM_WINDOW_CTRL	0x130U
+#define GHCI_REG_PROT_CAPS		0x1D0U
+#define GHCI_REG_PROT_TABLE_BYTES	0x1D4U
+#define GHCI_REG_PROT_TABLE_LO		0x1D8U
+#define GHCI_REG_PROT_TABLE_HI		0x1DCU
+
+#define GHCI_PROT_TABLE_ENABLE		(1U << 0)
 
 /* MEM_WINDOW_CTRL[0]: the host-visible local window is open. */
 #define GHCI_MEM_WINDOW_ENABLE		(1U << 0)
@@ -159,7 +166,7 @@
 #define GHCI_CAPS_WORD_DEVICE_VERSION	11U
 #define GHCI_CAPS_WORD_MEM_CACHE_CFG	12U
 #define GHCI_CAPS_WORD_PROT_CAPS	13U
-#define GHCI_CAPS_WORD_RESERVED_14	14U
+#define GHCI_CAPS_WORD_SESSION_LIMITS	14U
 #define GHCI_CAPS_WORD_FMT_LIMITS	15U
 #define GHCI_CAPS_WORD_FMT_FIRST	16U
 #define GHCI_CAPS_WORD_FMT_COUNT	17U
@@ -384,8 +391,6 @@
 #define GHCI_FAULT_KIND_MASK		0xFU
 #define GHCI_FAULT_UNIT_SHIFT		4U
 #define GHCI_FAULT_UNIT_MASK		0xFU
-#define GHCI_FAULT_SESSION_SHIFT	8U
-#define GHCI_FAULT_SESSION_MASK		0xFFU
 #define GHCI_FAULT_STAGE_SHIFT		16U
 #define GHCI_FAULT_STAGE_MASK		0xFU
 #define GHCI_FAULT_SYNDROME_SHIFT	20U
@@ -448,8 +453,8 @@
 #define GHCI_PAGE_BYTES			4096U
 #define GHCI_CHUNK_BYTES		(2U * 1024U * 1024U)
 
-/* The sessions of a GPU: 0 is the driver's, 1 to 15 are clients'. */
-#define GHCI_SESSIONS			16U
+/* The sessions of a GPU: 0 is the driver's, 1 to 30 are clients'. */
+#define GHCI_SESSIONS			31U
 
 /* The 2 MiB chunks of the 32-bit GPU address range, the most the driver uses. */
 #define GHCI_CHUNKS			2048U
@@ -504,6 +509,7 @@ struct ghci_caps {
 	uint32_t fmt0;
 	uint32_t native_isa;
 	uint32_t gclk_hz;
+	uint32_t timestamp_hz;
 	uint32_t resident_warps;
 	uint32_t lane_registers;
 	uint32_t num_su;
@@ -515,6 +521,15 @@ struct ghci_caps {
 	uint32_t device_version;
 	uint32_t cache_config;
 	uint32_t prot_caps;
+	uint32_t session_limits;
+	uint32_t desc_limits;
+	uint32_t tex_limits;
+	uint32_t tex_limits_3d;
+	uint32_t max_sessions;
+	uint32_t max_mip_levels;
+	uint32_t max_array_layers;
+	uint32_t max_tex_extent;
+	uint32_t max_tex_depth_3d;
 	uint32_t disp_info;
 	uint32_t disp_clock_min;
 	uint32_t disp_clock_max;

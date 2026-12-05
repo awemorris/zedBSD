@@ -129,6 +129,7 @@ WAYLAND_FREEBSD_SOURCES := \
 	userland/desktop/wayland/admin-ask.c \
 	userland/desktop/wayland/bluetooth-bar.c \
 	userland/desktop/wayland/status-panel.c \
+	userland/desktop/wayland/power-menu.c \
 	userland/desktop/wayland/machine-shell.c \
 	userland/desktop/wayland/machine-wait.c \
 	userland/desktop/wayland/language-file.c \

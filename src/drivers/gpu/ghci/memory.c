@@ -471,8 +471,10 @@ ghci_memory_local_start(
 	/* Discrete needs UMA clear, local memory and a walker (the flat GPU names memory by bus addresses). */
 	discrete = ghci_caps_has(&device->caps, GHCI_HAS_DISCRETE);
 	walker = ghci_caps_has(&device->caps, GHCI_HAS_HW_WALKER);
-	if (discrete && !walker)
-		kern_logf("ghci: %s: local memory not used without a page-table walker\n", device->name);
+	if (discrete && !walker) {
+		kern_logf("ghci: %s: local memory present without a page-table walker\n", device->name);
+		return ENXIO;
+	}
 
 	/* Local memory is handed out in pages, from a MEM_VRAM_BASE on a page. */
 	aligned = (device->caps.local_base & (GHCI_PAGE_BYTES - 1U)) == 0U;

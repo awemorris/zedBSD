@@ -624,7 +624,7 @@ create_image_view(
 /*
  * Checks an image view (its image of the session, bound, the subresource
  * range within it, a format the hardware takes, no cube array, no
- * stencil aspect alone of a combined format) and fills its record.
+ * stencil-only input attachment) and fills its record.
  * Returns the VkResult, or LAYOUT_INVALID for a view no valid client
  * makes.
  */
@@ -639,7 +639,6 @@ image_view_admit(
 	uint64_t va;
 	uint32_t levels;
 	uint32_t layers;
-	uint32_t traits;
 	uint32_t bytes;
 	uint32_t block;
 	uint32_t result;
@@ -684,11 +683,16 @@ image_view_admit(
 	if (result != (uint32_t)VK_SUCCESS)
 		return result;
 
-	/* A texture descriptor reads depth and stencil interleaved: the stencil alone of a combined format is not taken. */
-	(void)ghci_vk_format_traits(info->format, &traits);
-	if ((traits & GHCI_VK_FORMAT_DEPTH) != 0U && info->subresourceRange.aspectMask == VK_IMAGE_ASPECT_STENCIL_BIT) {
-		kern_logf("ghci: %s: vk: a view of the stencil aspect alone refused\n", session->device->name);
-		return (uint32_t)VK_ERROR_FORMAT_NOT_SUPPORTED;
+	/* Input attachments are lowered by gsi1-image without GHCI_TEX_FLAG_STENCIL_ASPECT. */
+	if ((image->usage & VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT) != 0U &&
+	    info->subresourceRange.aspectMask == VK_IMAGE_ASPECT_STENCIL_BIT) {
+		uint32_t traits;
+
+		(void)ghci_vk_format_traits(info->format, &traits);
+		if ((traits & GHCI_VK_FORMAT_DEPTH) != 0U) {
+			kern_logf("ghci: %s: vk: a stencil-only input attachment view refused\n", session->device->name);
+			return (uint32_t)VK_ERROR_FORMAT_NOT_SUPPORTED;
+		}
 	}
 
 	/* The record: the image, the range, and the address of its first level and layer. */
@@ -795,7 +799,6 @@ image_view_descriptors(
 	struct ghci_vk_image_view *view)
 {
 	struct ghci_texture_desc desc;
-	uint32_t traits;
 	uint32_t depth;
 	uint32_t slice;
 	uint32_t dimension;
@@ -843,9 +846,14 @@ image_view_descriptors(
 	desc.slice_pitch = slice;
 	desc.samples = view->samples;
 	desc.dimension = dimension;
-	(void)ghci_vk_format_traits(info->format, &traits);
-	if ((traits & GHCI_VK_FORMAT_SRGB) != 0U)
-		desc.flags = GHCI_TEX_FLAG_SRGB;
+	if (view->samples == 1U && image->layout.attachment != 0U)
+		desc.flags |= GHCI_TEX_FLAG_ROW_ALIGN_LOG2(1U);
+	if (view->aspect == VK_IMAGE_ASPECT_STENCIL_BIT)
+		desc.flags |= GHCI_TEX_FLAG_STENCIL_ASPECT;
+	if (info->viewType == VK_IMAGE_VIEW_TYPE_1D_ARRAY ||
+	    info->viewType == VK_IMAGE_VIEW_TYPE_2D_ARRAY ||
+	    info->viewType == VK_IMAGE_VIEW_TYPE_CUBE_ARRAY)
+		desc.flags |= GHCI_TEX_FLAG_ARRAY;
 	desc.swizzle = swizzle_of(info->components.r, 0U);
 	desc.swizzle |= swizzle_of(info->components.g, 1U) << LAYOUT_SWIZZLE_SHIFT;
 	desc.swizzle |= swizzle_of(info->components.b, 2U) << (2U * LAYOUT_SWIZZLE_SHIFT);
@@ -856,8 +864,10 @@ image_view_descriptors(
 
 	/* The single descriptor: one level, a cube as its six layers, the components as they are. */
 	desc.mip_levels = 1U;
-	if (dimension == LAYOUT_DIMENSION_CUBE)
+	if (dimension == LAYOUT_DIMENSION_CUBE) {
 		desc.dimension = LAYOUT_DIMENSION_2D;
+		desc.flags |= GHCI_TEX_FLAG_ARRAY;
+	}
 	desc.swizzle = swizzle_of(VK_COMPONENT_SWIZZLE_IDENTITY, 0U);
 	desc.swizzle |= swizzle_of(VK_COMPONENT_SWIZZLE_IDENTITY, 1U) << LAYOUT_SWIZZLE_SHIFT;
 	desc.swizzle |= swizzle_of(VK_COMPONENT_SWIZZLE_IDENTITY, 2U) << (2U * LAYOUT_SWIZZLE_SHIFT);
@@ -1005,8 +1015,9 @@ buffer_view_admit(
 	texture.depth = 1U;
 	texture.format = ghci_vk_format_hw(info->format);
 	texture.mip_levels = 1U;
-	texture.row_pitch = GSI1_ABI_TEXEL_BUFFER_WIDTH * bytes;
-	texture.slice_pitch = texture.row_pitch * texture.height;
+	texture.row_pitch = texture.width * bytes;
+	texture.slice_pitch = (texture.row_pitch * texture.height + GHCI_LAYOUT_ALIGN - 1U) /
+	    GHCI_LAYOUT_ALIGN * GHCI_LAYOUT_ALIGN;
 	texture.samples = 1U;
 	texture.dimension = LAYOUT_DIMENSION_2D;
 	texture.swizzle = swizzle_of(VK_COMPONENT_SWIZZLE_IDENTITY, 0U);

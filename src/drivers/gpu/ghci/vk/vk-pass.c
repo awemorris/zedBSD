@@ -391,6 +391,8 @@ pass_subpass(
 	if (description->inputAttachmentCount != 0U && (description->pInputAttachments == NULL
 		|| ghci_vk_decoded_count(session, description->pInputAttachments) != description->inputAttachmentCount))
 		return EINVAL;
+	if (session->device->caps.max_mrt == 0U && session->device->caps.fmt_limits == 0U)
+		return ENOTSUP;
 	if (description->colorAttachmentCount > GHCI_VK_COLOR_ATTACHMENTS || description->colorAttachmentCount > session->device->caps.max_mrt)
 		return ENOTSUP;
 	if (description->inputAttachmentCount > GHCI_GSI1_INPUT_ATTACHMENTS)

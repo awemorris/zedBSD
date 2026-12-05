@@ -599,10 +599,16 @@ prepare_attributes(
 		base += components;
 	}
 
-	/* The fetcher writes 60 registers at most. */
-	if (base > GSI1_ABI_ATTRIBUTE_REGISTERS) {
-		error = gsi1_refuse(lowering, ENOTSUP, "the attributes take more than 60 registers");
-		return error;
+	/* The fetcher writes 60 registers at most, bounded by the shader unit's register limit. */
+	{
+		uint32_t limit = GSI1_ABI_ATTRIBUTE_REGISTERS;
+
+		if (lowering->register_limit != 0U && lowering->register_limit < limit)
+			limit = lowering->register_limit;
+		if (base > limit) {
+			error = gsi1_refuse(lowering, ENOTSUP, "the attributes take more than the shader unit registers");
+			return error;
+		}
 	}
 
 	/* Succeeded: the attributes have their registers. */

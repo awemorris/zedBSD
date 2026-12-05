@@ -1541,7 +1541,8 @@ ring_place(
 		return error;
 
 	/* The gate: waited through, or only a free ring with the room now. */
-	walker = ghci_caps_has(&gpu->caps, GHCI_HAS_HW_WALKER);
+	walker = ghci_caps_has(&gpu->caps, GHCI_HAS_HW_WALKER) ||
+	    ghci_caps_has(&gpu->caps, GHCI_HAS_PROT);
 	if (wait) {
 		for (;;) {
 			gate = ghci_cp_enter(gpu, 0U, 1);

@@ -449,10 +449,13 @@ gsi1_ir_sources(
 		if (instruction->src[1] > DRV_GPU_IR_TEXTURE_MAX_PARAMS)
 			return -1;
 
-		/* Lists the parameters. */
+		/* Lists the parameters, plus the optional predicate. */
 		for (index = 0U; index < instruction->src[1]; index++)
 			sources[index] = instruction->src[0] + index;
-		return (int)instruction->src[1];
+		count = instruction->src[1];
+		if (instruction->op == DRV_GPU_IR_IMAGE_READ && instruction->component != 0U)
+			sources[count++] = instruction->src[2];
+		return (int)count;
 	case DRV_GPU_IR_IMAGE_WRITE:
 		/* The src[1] coordinates from src[0], then the four texel values from src[2]. */
 		if (instruction->src[1] == 0U)
@@ -460,12 +463,15 @@ gsi1_ir_sources(
 		if (instruction->src[1] > 4U)
 			return -1;
 
-		/* Lists the coordinates, then the texel. */
+		/* Lists the coordinates, the texel, plus the optional predicate. */
 		for (index = 0U; index < instruction->src[1]; index++)
 			sources[index] = instruction->src[0] + index;
 		for (index = 0U; index < 4U; index++)
 			sources[instruction->src[1] + index] = instruction->src[2] + index;
-		return (int)(instruction->src[1] + 4U);
+		count = instruction->src[1] + 4U;
+		if (instruction->component != 0U)
+			sources[count++] = instruction->src[3];
+		return (int)count;
 	case DRV_GPU_IR_LOAD_STORAGE:
 	case DRV_GPU_IR_LOAD_SHARED:
 		/* The offset, and the predicate of a guarded load. */
@@ -3192,9 +3198,18 @@ build_program(
 	program->flags = lowering->flags;
 	program->color_outputs = lowering->color_outputs;
 
-	/* A compute program's shared memory and workgroup. */
+	/* A compute program's shared memory and workgroup (power-of-two LDS bytes). */
 	if (ir->stage == DRV_GPU_STAGE_COMPUTE) {
-		program->lds_bytes = ir->shared_bytes;
+		uint32_t lds = ir->shared_bytes;
+
+		if (lds != 0U) {
+			uint32_t p2 = 1U;
+
+			while (p2 < lds && p2 < (1U << 31))
+				p2 <<= 1;
+			lds = p2;
+		}
+		program->lds_bytes = lds;
 		program->local_size[0] = ir->local_size[0];
 		program->local_size[1] = ir->local_size[1];
 		program->local_size[2] = ir->local_size[2];

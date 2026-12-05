@@ -43,7 +43,7 @@
 #define LIMIT_IMAGE_EDGE		16384U
 #define LIMIT_IMAGE_EDGE_3D		2048U
 #define LIMIT_IMAGE_LAYERS		2048U
-#define LIMIT_IMAGE_LEVELS		15U
+#define LIMIT_IMAGE_LEVELS		13U
 #define LIMIT_IMAGE_LEVELS_3D		12U
 #define LIMIT_CUBE_FACES		6U
 #define LIMIT_UNIFORM_RANGE		65536U
@@ -193,46 +193,49 @@ ghci_vk_caps_features(
 	/* Every feature not named below is false. */
 	kern_memset(features, 0, sizeof(*features));
 
-	/* The ones every GHCI GPU has: the compiler's bounds checks, 32-bit indices, the PSO's depth clamp. */
-	features->robustBufferAccess = VK_TRUE;
-	features->fullDrawIndexUint32 = VK_TRUE;
-	features->depthClamp = VK_TRUE;
-	features->depthBiasClamp = VK_TRUE;
-	features->fillModeNonSolid = VK_TRUE;
-	features->occlusionQueryPrecise = VK_TRUE;
-	features->vertexPipelineStoresAndAtomics = VK_TRUE;
-	features->fragmentStoresAndAtomics = VK_TRUE;
+	/* Graphics features require graphics units (FMT_LIMITS != 0 or MAX_MRT != 0). */
+	{
+		int has_gfx = (caps->fmt_limits != 0U || caps->max_mrt != 0U);
+		features->robustBufferAccess = VK_TRUE;
+		features->fullDrawIndexUint32 = has_gfx ? VK_TRUE : VK_FALSE;
+		features->depthClamp = has_gfx ? VK_TRUE : VK_FALSE;
+		features->depthBiasClamp = has_gfx ? VK_TRUE : VK_FALSE;
+		features->fillModeNonSolid = VK_FALSE;
+		features->occlusionQueryPrecise = has_gfx ? VK_TRUE : VK_FALSE;
+		features->vertexPipelineStoresAndAtomics = has_gfx ? VK_TRUE : VK_FALSE;
+		features->fragmentStoresAndAtomics = has_gfx ? VK_TRUE : VK_FALSE;
 
-	/* Indirect draws (CAP_INDIRECT_DRAW). */
-	indirect = ghci_caps_has(caps, GHCI_HAS_INDIRECT_DRAW);
-	if (indirect) {
-		features->multiDrawIndirect = VK_TRUE;
-		features->drawIndirectFirstInstance = VK_TRUE;
+		/* Indirect draws (CAP_INDIRECT_DRAW). */
+		indirect = ghci_caps_has(caps, GHCI_HAS_INDIRECT_DRAW);
+		if (has_gfx && indirect) {
+			features->multiDrawIndirect = VK_TRUE;
+			features->drawIndirectFirstInstance = VK_TRUE;
+		}
+
+		/* Dual-source blending, logic operations and blending per attachment. */
+		dual = ghci_caps_has(caps, GHCI_HAS_DUAL_SOURCE);
+		logic = ghci_caps_has(caps, GHCI_HAS_LOGIC_OP);
+		blend = ghci_caps_has(caps, GHCI_HAS_MRT_BLEND);
+		if (has_gfx && dual)
+			features->dualSrcBlend = VK_TRUE;
+		if (has_gfx && logic)
+			features->logicOp = VK_TRUE;
+		if (has_gfx && blend)
+			features->independentBlend = VK_TRUE;
+
+		/* ETC2 and EAC, which include sRGB formats and so need the sRGB bit too. */
+		etc2 = ghci_caps_has(caps, GHCI_HAS_ETC2);
+		srgb = ghci_caps_has(caps, GHCI_HAS_SRGB);
+		if (etc2 && srgb)
+			features->textureCompressionETC2 = VK_TRUE;
+
+		/* The geometry shader and tessellation, where the device has them and the compiler builds them. */
+		stages = ghci_vk_caps_stages(caps, COMPILED_STAGES);
+		if (has_gfx && (stages & GHCI_STAGE_GEOMETRY_SHADER) != 0U)
+			features->geometryShader = VK_TRUE;
+		if (has_gfx && (stages & GHCI_STAGE_TESSELLATION) != 0U)
+			features->tessellationShader = VK_TRUE;
 	}
-
-	/* Dual-source blending, logic operations and blending per attachment. */
-	dual = ghci_caps_has(caps, GHCI_HAS_DUAL_SOURCE);
-	logic = ghci_caps_has(caps, GHCI_HAS_LOGIC_OP);
-	blend = ghci_caps_has(caps, GHCI_HAS_MRT_BLEND);
-	if (dual)
-		features->dualSrcBlend = VK_TRUE;
-	if (logic)
-		features->logicOp = VK_TRUE;
-	if (blend)
-		features->independentBlend = VK_TRUE;
-
-	/* ETC2 and EAC, which include sRGB formats and so need the sRGB bit too. */
-	etc2 = ghci_caps_has(caps, GHCI_HAS_ETC2);
-	srgb = ghci_caps_has(caps, GHCI_HAS_SRGB);
-	if (etc2 && srgb)
-		features->textureCompressionETC2 = VK_TRUE;
-
-	/* The geometry shader and tessellation, where the device has them and the compiler builds them. */
-	stages = ghci_vk_caps_stages(caps, COMPILED_STAGES);
-	if ((stages & GHCI_STAGE_GEOMETRY_SHADER) != 0U)
-		features->geometryShader = VK_TRUE;
-	if ((stages & GHCI_STAGE_TESSELLATION) != 0U)
-		features->tessellationShader = VK_TRUE;
 }
 
 /*
@@ -258,25 +261,26 @@ ghci_vk_caps_limits(
 
 	/* What the capability block decides. */
 	kern_memset(limits, 0, sizeof(*limits));
-	attachments = caps->max_mrt;
-	if (attachments == 0U)
-		attachments = 1U;
+	attachments = (caps->fmt_limits != 0U || caps->max_mrt != 0U)
+	    ? (caps->max_mrt != 0U ? caps->max_mrt : 1U) : 0U;
 	shared = caps->lds_bytes;
 	if (shared > LIMIT_SHARED_BYTES)
 		shared = LIMIT_SHARED_BYTES;
 	samples = ghci_vk_caps_sample_counts(caps);
-	clock = caps->gclk_hz;
+	clock = caps->timestamp_hz != 0U ? caps->timestamp_hz : caps->gclk_hz;
 	if (clock == 0U)
 		clock = LIMIT_DEFAULT_CLOCK_HZ;
 	dual = ghci_caps_has(caps, GHCI_HAS_DUAL_SOURCE);
 	indirect = ghci_caps_has(caps, GHCI_HAS_INDIRECT_DRAW);
 
-	/* Images, buffers and allocations. */
-	limits->maxImageDimension1D = LIMIT_IMAGE_EDGE;
-	limits->maxImageDimension2D = LIMIT_IMAGE_EDGE;
-	limits->maxImageDimension3D = LIMIT_IMAGE_EDGE_3D;
-	limits->maxImageDimensionCube = LIMIT_IMAGE_EDGE;
-	limits->maxImageArrayLayers = LIMIT_IMAGE_LAYERS;
+	/* Images, buffers and allocations (bounded by CMD_QUERY_CAPS Words 27 & 31). */
+	limits->maxImageDimension1D = caps->max_tex_extent < LIMIT_IMAGE_EDGE ? caps->max_tex_extent : LIMIT_IMAGE_EDGE;
+	limits->maxImageDimension2D = limits->maxImageDimension1D;
+	limits->maxImageDimension3D = caps->max_tex_depth_3d != 0U && caps->max_tex_depth_3d < LIMIT_IMAGE_EDGE_3D
+	    ? caps->max_tex_depth_3d : LIMIT_IMAGE_EDGE_3D;
+	limits->maxImageDimensionCube = limits->maxImageDimension1D;
+	limits->maxImageArrayLayers = caps->max_array_layers != 0U && caps->max_array_layers < LIMIT_IMAGE_LAYERS
+	    ? caps->max_array_layers : LIMIT_IMAGE_LAYERS;
 
 	/* An image type the texture unit lacks has no size, and without arrays an image has one layer. */
 	array = ghci_caps_has(caps, GHCI_HAS_TEX_ARRAY);
@@ -316,15 +320,15 @@ ghci_vk_caps_limits(
 	limits->maxDescriptorSetInputAttachments = LIMIT_INPUT_ATTACHMENTS;
 
 	/* Vertex input, the varyings and the fragment outputs (the geometry and tessellation stages below). */
-	limits->maxVertexInputAttributes = LIMIT_ATTRIBUTES;
-	limits->maxVertexInputBindings = LIMIT_ATTRIBUTES;
+	limits->maxVertexInputAttributes = (caps->fmt_limits != 0U || caps->max_mrt != 0U) ? LIMIT_ATTRIBUTES : 0U;
+	limits->maxVertexInputBindings = (caps->fmt_limits != 0U || caps->max_mrt != 0U) ? LIMIT_ATTRIBUTES : 0U;
 	limits->maxVertexInputAttributeOffset = LIMIT_ATTRIBUTE_OFFSET;
 	limits->maxVertexInputBindingStride = LIMIT_BINDING_STRIDE;
 	limits->maxVertexOutputComponents = LIMIT_VARYING_COMPONENTS;
 	limits->maxFragmentInputComponents = LIMIT_VARYING_COMPONENTS;
 	limits->maxFragmentOutputAttachments = attachments;
 	limits->maxFragmentDualSrcAttachments = 0U;
-	if (dual)
+	if ((caps->fmt_limits != 0U || caps->max_mrt != 0U) && dual)
 		limits->maxFragmentDualSrcAttachments = 1U;
 	limits->maxFragmentCombinedOutputResources = attachments + LIMIT_STAGE_SLOTS + LIMIT_STAGE_STORAGE_IMAGES;
 
@@ -343,8 +347,8 @@ ghci_vk_caps_limits(
 	limits->subTexelPrecisionBits = LIMIT_SUBPIXEL_BITS;
 	limits->mipmapPrecisionBits = LIMIT_SUBPIXEL_BITS;
 	limits->maxDrawIndexedIndexValue = 0xFFFFFFFFU;
-	limits->maxDrawIndirectCount = 1U;
-	if (indirect)
+	limits->maxDrawIndirectCount = (caps->fmt_limits != 0U || caps->max_mrt != 0U) ? 1U : 0U;
+	if ((caps->fmt_limits != 0U || caps->max_mrt != 0U) && indirect)
 		limits->maxDrawIndirectCount = 0xFFFFFFFFU;
 	ghci_vk_set_float(&limits->maxSamplerLodBias, F32_FIFTEEN);
 	ghci_vk_set_float(&limits->maxSamplerAnisotropy, F32_ONE);
@@ -376,10 +380,10 @@ ghci_vk_caps_limits(
 	limits->maxFramebufferWidth = LIMIT_IMAGE_EDGE;
 	limits->maxFramebufferHeight = LIMIT_IMAGE_EDGE;
 	limits->maxFramebufferLayers = LIMIT_FRAMEBUFFER_LAYERS;
-	limits->framebufferColorSampleCounts = samples;
-	limits->framebufferDepthSampleCounts = samples;
-	limits->framebufferStencilSampleCounts = samples;
-	limits->framebufferNoAttachmentsSampleCounts = samples;
+	limits->framebufferColorSampleCounts = (caps->fmt_limits != 0U || caps->max_mrt != 0U) ? samples : VK_SAMPLE_COUNT_1_BIT;
+	limits->framebufferDepthSampleCounts = (caps->fmt_limits != 0U || caps->max_mrt != 0U) ? samples : VK_SAMPLE_COUNT_1_BIT;
+	limits->framebufferStencilSampleCounts = (caps->fmt_limits != 0U || caps->max_mrt != 0U) ? samples : VK_SAMPLE_COUNT_1_BIT;
+	limits->framebufferNoAttachmentsSampleCounts = (caps->fmt_limits != 0U || caps->max_mrt != 0U) ? samples : VK_SAMPLE_COUNT_1_BIT;
 	limits->maxColorAttachments = attachments;
 	limits->sampledImageColorSampleCounts = samples;
 	limits->sampledImageIntegerSampleCounts = VK_SAMPLE_COUNT_1_BIT;
@@ -482,11 +486,10 @@ ghci_vk_caps_family(
 	const struct ghci_caps *caps,
 	VkQueueFamilyProperties *family)
 {
-	(void)caps;
-
 	/* The ring is the queue. */
 	kern_memset(family, 0, sizeof(*family));
-	family->queueFlags = VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT | VK_QUEUE_TRANSFER_BIT;
+	family->queueFlags = ((caps->fmt_limits != 0U || caps->max_mrt != 0U) ? VK_QUEUE_GRAPHICS_BIT : 0U) |
+	    VK_QUEUE_COMPUTE_BIT | VK_QUEUE_TRANSFER_BIT;
 	family->queueCount = 1U;
 	family->timestampValidBits = 64U;
 	family->minImageTransferGranularity.width = 1U;
@@ -599,19 +602,23 @@ ghci_vk_caps_image_format(
 			return (uint32_t)VK_ERROR_FORMAT_NOT_SUPPORTED;
 	}
 
-	/* The extent, the levels and the layers of each type. */
-	properties->maxExtent.width = LIMIT_IMAGE_EDGE;
+	/* The extent, the levels and the layers of each type (bounded by Words 27 & 31). */
+	properties->maxExtent.width = caps->max_tex_extent < LIMIT_IMAGE_EDGE ? caps->max_tex_extent : LIMIT_IMAGE_EDGE;
 	properties->maxExtent.height = 1U;
 	properties->maxExtent.depth = 1U;
-	properties->maxMipLevels = LIMIT_IMAGE_LEVELS;
-	properties->maxArrayLayers = LIMIT_IMAGE_LAYERS;
+	properties->maxMipLevels = caps->max_mip_levels < LIMIT_IMAGE_LEVELS ? caps->max_mip_levels : LIMIT_IMAGE_LEVELS;
+	properties->maxArrayLayers = caps->max_array_layers != 0U && caps->max_array_layers < LIMIT_IMAGE_LAYERS
+	    ? caps->max_array_layers : LIMIT_IMAGE_LAYERS;
 	if (type == VK_IMAGE_TYPE_2D) {
-		properties->maxExtent.height = LIMIT_IMAGE_EDGE;
+		properties->maxExtent.height = properties->maxExtent.width;
 	} else if (type == VK_IMAGE_TYPE_3D) {
-		properties->maxExtent.width = LIMIT_IMAGE_EDGE_3D;
-		properties->maxExtent.height = LIMIT_IMAGE_EDGE_3D;
-		properties->maxExtent.depth = LIMIT_IMAGE_EDGE_3D;
-		properties->maxMipLevels = LIMIT_IMAGE_LEVELS_3D;
+		uint32_t d3d = caps->max_tex_depth_3d != 0U && caps->max_tex_depth_3d < LIMIT_IMAGE_EDGE_3D
+		    ? caps->max_tex_depth_3d : LIMIT_IMAGE_EDGE_3D;
+		properties->maxExtent.width = d3d < properties->maxExtent.width ? d3d : properties->maxExtent.width;
+		properties->maxExtent.height = properties->maxExtent.width;
+		properties->maxExtent.depth = properties->maxExtent.width;
+		properties->maxMipLevels = caps->max_mip_levels < LIMIT_IMAGE_LEVELS_3D
+		    ? caps->max_mip_levels : LIMIT_IMAGE_LEVELS_3D;
 		properties->maxArrayLayers = 1U;
 	} else if (type != VK_IMAGE_TYPE_1D) {
 		kern_memset(properties, 0, sizeof(*properties));

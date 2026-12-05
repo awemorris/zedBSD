@@ -63,6 +63,7 @@ enum recovery_outcome {
  */
 struct halt_reading {
 	uint32_t fault_info;
+	uint32_t fault_session;
 	uint32_t active;
 	uint64_t fence;
 	int halted;
@@ -506,13 +507,24 @@ recover_once(
 
 	/* Halts the processor (unless it faulted) and reads what it latched; a fault the register lost is the interrupt's. */
 	halt_and_read(device, &fault_seen, &reading);
-	for (index = 0U; index < count && reading.fault_info == 0U; index++)
+	for (index = 0U; index < count && reading.fault_info == 0U; index++) {
 		reading.fault_info = records[index].fault_info;
+		reading.fault_session = records[index].fault_session;
+	}
 
-	/* The sessions whose work caused the fault, when it was a session's. */
+	/* The sessions whose work caused the fault, when it was a session's (including burst faults). */
 	culprits = 0;
-	if (count != 0U)
-		culprits = ghci_vm_find_culprits(device, reading.fault_info, reading.active, reading.halted, reading.fence);
+	if (count != 0U) {
+		unsigned b;
+
+		culprits += ghci_vm_find_culprits(device, reading.fault_info, reading.fault_session, reading.active, reading.halted, reading.fence);
+		for (index = 0U; index < count; index++) {
+			if (records[index].fault_info != 0U)
+				culprits += ghci_vm_find_culprits(device, records[index].fault_info, records[index].fault_session, reading.active, reading.halted, reading.fence);
+			for (b = 0U; b < records[index].burst_count; b++)
+				culprits += ghci_vm_find_culprits(device, records[index].burst_info[b], records[index].burst_session[b], reading.active, reading.halted, reading.fence);
+		}
+	}
 
 	/* Faults no session caused that come too often lose the device. */
 	storm = count_storm(device, count, culprits);
@@ -545,8 +557,11 @@ recover_once(
 	ghci_display_recover_count(device);
 	mutex_unlock(&device->display_lock);
 
-	/* Step 6: the sessions settle, the ring runs again, and a fence of the driver's must come back. */
+	/* Step 6: the sessions settle, PROT is re-armed while idle, the ring runs again, and a fence of the driver's must come back. */
 	ghci_vm_after_reset(device);
+	error = ghci_vm_arm_prot(device);
+	if (error != 0)
+		return check_failed(device, "PROT table arm failed");
 	placing(device, 1, fault_seen);
 	ghci_cp_run(device);
 	error = fence_back(device);
@@ -669,6 +684,7 @@ halt_and_read(
 	/* What the device latched; the stage and the syndrome are logged raw. */
 	status = ghci_read(device, GHCI_REG_STATUS);
 	fault_info = ghci_read(device, GHCI_REG_FAULT_INFO);
+	reading->fault_session = ghci_read(device, GHCI_REG_FAULT_SESSION) & 0xFFFFU;
 	session_active = ghci_read(device, GHCI_REG_SESSION_ACTIVE);
 	fault_address = ghci_read(device, GHCI_REG_FAULT_ADDR_LO);
 	fault_address |= (uint64_t)ghci_read(device, GHCI_REG_FAULT_ADDR_HI) << 32;
@@ -679,7 +695,7 @@ halt_and_read(
 	    (unsigned)fault_info,
 	    (unsigned)(fault_info & GHCI_FAULT_KIND_MASK),
 	    (unsigned)((fault_info >> GHCI_FAULT_UNIT_SHIFT) & GHCI_FAULT_UNIT_MASK),
-	    (unsigned)((fault_info >> GHCI_FAULT_SESSION_SHIFT) & GHCI_FAULT_SESSION_MASK),
+	    (unsigned)reading->fault_session,
 	    (unsigned long long)fault_address,
 	    (unsigned)session_active,
 	    (unsigned long long)fence);
@@ -970,10 +986,11 @@ last_check(
 	/* No fault is latched, and only session 0 runs. */
 	fault_info = ghci_read(device, GHCI_REG_FAULT_INFO);
 	active = ghci_read(device, GHCI_REG_SESSION_ACTIVE);
-	walker = ghci_caps_has(&device->caps, GHCI_HAS_HW_WALKER);
+	walker = ghci_caps_has(&device->caps, GHCI_HAS_HW_WALKER) ||
+	    ghci_caps_has(&device->caps, GHCI_HAS_PROT);
 	if (fault_info != 0U)
 		return EIO;
-	if (walker && active != ghci_vm_active_mask(device))
+	if (walker && active != ghci_vm_active_count(device))
 		return EIO;
 
 	/* Opens the gate unless a fault came since the halt. */
@@ -1285,8 +1302,15 @@ core_reset(
 	ghci_display_recover_count(device);
 	mutex_unlock(&device->display_lock);
 
-	/* The sessions settle (the isolated ones retire), the ring runs, and a fence of the driver's comes back. */
+	/* The sessions settle (the isolated ones retire), PROT is re-armed while idle, the ring runs, and a fence of the driver's comes back. */
 	ghci_vm_after_reset(device);
+	error = ghci_vm_arm_prot(device);
+	if (error != 0) {
+		lose(device, "PROT table arm failed");
+		mutex_unlock(&device->cp_lock);
+		mutex_unlock(&device->lock);
+		return EIO;
+	}
 	placing(device, 1, fault_seen);
 	ghci_cp_run(device);
 	error = fence_back(device);

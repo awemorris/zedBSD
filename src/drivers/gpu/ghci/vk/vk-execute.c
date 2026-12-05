@@ -3131,6 +3131,9 @@ subpass_begin(
 		load = pass_load(attachment, exec->pass.subpass, attachment->load);
 		if (clear != NULL)
 			load = (clear->colors & (1U << index)) != 0U ? (uint32_t)VK_ATTACHMENT_LOAD_OP_CLEAR : (uint32_t)VK_ATTACHMENT_LOAD_OP_LOAD;
+		if ((exec->pass.area[2] == 0U || exec->pass.area[3] == 0U) &&
+		    load == (uint32_t)VK_ATTACHMENT_LOAD_OP_CLEAR)
+			load = (uint32_t)VK_ATTACHMENT_LOAD_OP_LOAD;
 		store = pass_store(attachment, exec->pass.subpass, attachment->store);
 		if (index != 0U && references->resolve[index] != VK_ATTACHMENT_UNUSED)
 			store = (uint32_t)VK_ATTACHMENT_STORE_OP_STORE;
@@ -3160,12 +3163,18 @@ subpass_begin(
 		load = pass_load(attachment, exec->pass.subpass, attachment->load);
 		if (clear != NULL)
 			load = clear->depth ? (uint32_t)VK_ATTACHMENT_LOAD_OP_CLEAR : (uint32_t)VK_ATTACHMENT_LOAD_OP_LOAD;
+		if ((exec->pass.area[2] == 0U || exec->pass.area[3] == 0U) &&
+		    load == (uint32_t)VK_ATTACHMENT_LOAD_OP_CLEAR)
+			load = (uint32_t)VK_ATTACHMENT_LOAD_OP_LOAD;
 		desc.depth_stencil.ops = load | (pass_store(attachment, exec->pass.subpass, attachment->store) << 2);
 		if (load == (uint32_t)VK_ATTACHMENT_LOAD_OP_CLEAR)
 			flags |= GHCI_CLEAR_DEPTH;
 		load = pass_load(attachment, exec->pass.subpass, attachment->stencil_load);
 		if (clear != NULL)
 			load = clear->stencil ? (uint32_t)VK_ATTACHMENT_LOAD_OP_CLEAR : (uint32_t)VK_ATTACHMENT_LOAD_OP_LOAD;
+		if ((exec->pass.area[2] == 0U || exec->pass.area[3] == 0U) &&
+		    load == (uint32_t)VK_ATTACHMENT_LOAD_OP_CLEAR)
+			load = (uint32_t)VK_ATTACHMENT_LOAD_OP_LOAD;
 		desc.depth_stencil.ops |= (load << 4) | (pass_store(attachment, exec->pass.subpass, attachment->stencil_store) << 6);
 		stencil = attachment->format >= (uint32_t)VK_FORMAT_S8_UINT && attachment->format <= (uint32_t)VK_FORMAT_D32_SFLOAT_S8_UINT;
 		if (load == (uint32_t)VK_ATTACHMENT_LOAD_OP_CLEAR && stencil)
@@ -3181,7 +3190,8 @@ subpass_begin(
 
 	/* Colour 0's resolve: the description's (the others after the subpass). */
 	at = references->resolve[0];
-	if (references->color_count != 0U && at != VK_ATTACHMENT_UNUSED) {
+	if (exec->pass.area[2] != 0U && exec->pass.area[3] != 0U &&
+	    references->color_count != 0U && at != VK_ATTACHMENT_UNUSED) {
 		error = view_of(exec, at, &view);
 		if (error != 0)
 			return;
@@ -3280,7 +3290,8 @@ subpass_end(
 	/* The resolves of colours 1 to 7. */
 	references = &exec->pass.pass->references[exec->pass.subpass];
 	has = has_blitter(exec);
-	for (index = 1U; index < references->color_count; index++) {
+	for (index = 1U; index < references->color_count &&
+	    exec->pass.area[2] != 0U && exec->pass.area[3] != 0U; index++) {
 		if (references->resolve[index] == VK_ATTACHMENT_UNUSED || references->color[index] == VK_ATTACHMENT_UNUSED)
 			continue;
 		if (view_of(exec, references->color[index], &source) != 0 || view_of(exec, references->resolve[index], &destination) != 0)
@@ -3339,7 +3350,9 @@ subpass_end(
 	}
 
 	/* The resolve of the depth/stencil attachment's sample 0. */
-	if (references->depth_resolve != VK_ATTACHMENT_UNUSED && references->depth != VK_ATTACHMENT_UNUSED)
+	if (exec->pass.area[2] != 0U && exec->pass.area[3] != 0U &&
+	    references->depth_resolve != VK_ATTACHMENT_UNUSED &&
+	    references->depth != VK_ATTACHMENT_UNUSED)
 		subpass_resolve_depth(exec, references, barrier_placed);
 }
 
@@ -3950,6 +3963,8 @@ clear_slice(
 	whole[3] = target->height;
 	if (area == NULL)
 		area = whole;
+	if (area[2] == 0U || area[3] == 0U)
+		return;
 	put(exec, words, ghci_cmd_begin_render_pass(words, desc_va, area, 0U, value[0], value[1], flags));
 	put(exec, words, ghci_cmd_end_render_pass(words));
 }
@@ -4528,7 +4543,10 @@ copy_image(
 		if ((source->format == (uint32_t)VK_FORMAT_D24_UNORM_S8_UINT || source->format == (uint32_t)VK_FORMAT_D32_SFLOAT_S8_UINT)
 			&& region.layers[0].aspectMask != (uint32_t)(VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT))
 			one_aspect = 1;
-		if (number == GPU_OP_CMD_COPY_IMAGE && (!blitter || one_aspect)) {
+		if (number == GPU_OP_CMD_COPY_IMAGE &&
+		    (!blitter || one_aspect ||
+		     source->layout.block != destination->layout.block ||
+		     source->layout.samples > 1U || destination->layout.samples > 1U)) {
 			meta_image_copy(exec, source, source_base, destination, destination_base, &region, region.extent);
 			continue;
 		}
@@ -4562,8 +4580,13 @@ copy_image(
 			transfer.dst.y = (uint32_t)region.offsets[2][1];
 			transfer.format = ghci_vk_format_hw(source->format);
 
-			/* A blit's corners and formats. */
+			/* A blit's corners and formats (zero-extent blits are no-ops). */
 			if (number == GPU_OP_CMD_BLIT_IMAGE) {
+				if (region.offsets[0][0] == region.offsets[1][0] ||
+				    region.offsets[0][1] == region.offsets[1][1] ||
+				    region.offsets[2][0] == region.offsets[3][0] ||
+				    region.offsets[2][1] == region.offsets[3][1])
+					continue;
 				transfer.src_x1 = (uint32_t)region.offsets[1][0];
 				transfer.src_y1 = (uint32_t)region.offsets[1][1];
 				transfer.dst_x1 = (uint32_t)region.offsets[3][0];
@@ -4844,9 +4867,9 @@ meta_texture(
 	desc.slice_pitch = ghci_layout_layer_stride(&image->layout);
 	desc.samples = image->layout.samples;
 	desc.dimension = META_DIMENSION_2D;
-	(void)ghci_vk_format_traits(image->format, &traits);
-	if ((traits & GHCI_VK_FORMAT_SRGB) != 0U)
-		desc.flags = GHCI_TEX_FLAG_SRGB;
+	if (image->layout.samples == 1U && image->layout.attachment != 0U)
+		desc.flags |= GHCI_TEX_FLAG_ROW_ALIGN_LOG2(1U);
+	(void)traits;
 	desc.swizzle = META_SWIZZLE_IDENTITY;
 	(void)ghci_texture_desc_encode(out, &desc);
 }
@@ -4879,9 +4902,9 @@ meta_texture_3d(
 	desc.slice_pitch = ghci_layout_plane(&image->layout, level);
 	desc.samples = 1U;
 	desc.dimension = META_DIMENSION_3D;
-	(void)ghci_vk_format_traits(image->format, &traits);
-	if ((traits & GHCI_VK_FORMAT_SRGB) != 0U)
-		desc.flags = GHCI_TEX_FLAG_SRGB;
+	if (image->layout.samples == 1U && image->layout.attachment != 0U)
+		desc.flags |= GHCI_TEX_FLAG_ROW_ALIGN_LOG2(1U);
+	(void)traits;
 	desc.swizzle = META_SWIZZLE_IDENTITY;
 	(void)ghci_texture_desc_encode(out, &desc);
 }
@@ -5835,7 +5858,7 @@ event_write(
 
 	/* The fence on the word the host reads. */
 	bus = object->as.event.block->allocation->bus + object->as.event.offset;
-	put(exec, words, ghci_cmd_fence(words, bus, value, GHCI_FENCE_FLAG_MEM_WRITE));
+	put(exec, words, ghci_cmd_fence(words, bus, value, GHCI_FENCE_FLAG_MEM_WRITE | GHCI_FENCE_FLAG_HOST_FLUSH));
 	if (value == 0U)
 		return;
 
@@ -5845,7 +5868,7 @@ event_write(
 		return;
 	private_bus = exec->chunk_block->allocation->bus + (uint64_t)(private_view - exec->chunk_block->allocation->view);
 	exec->events[index].private_bus = private_bus;
-	put(exec, words, ghci_cmd_fence(words, private_bus, 1U, GHCI_FENCE_FLAG_MEM_WRITE));
+	put(exec, words, ghci_cmd_fence(words, private_bus, 1U, GHCI_FENCE_FLAG_MEM_WRITE | GHCI_FENCE_FLAG_HOST_FLUSH));
 }
 
 /*
@@ -6041,7 +6064,7 @@ query(
 		else if ((stage & (VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT)) != 0U)
 			when = 1U;
 		put(exec, words, ghci_cmd_write_timestamp(words, 0U, pool->va + (uint64_t)first * QUERY_SLOT_BYTES, when));
-		put(exec, words, ghci_cmd_fence(words, pool->bus + (uint64_t)first * QUERY_SLOT_BYTES + 8U, 1U, GHCI_FENCE_FLAG_MEM_WRITE));
+		put(exec, words, ghci_cmd_fence(words, pool->bus + (uint64_t)first * QUERY_SLOT_BYTES + 8U, 1U, GHCI_FENCE_FLAG_MEM_WRITE | GHCI_FENCE_FLAG_HOST_FLUSH));
 		break;
 	case GPU_OP_CMD_RESET_QUERY_POOL:
 		if (count == 0U || !transfer_allowed(exec))

@@ -696,6 +696,9 @@ scanout_overlay(
 	showing = kwl_bluetooth_is_open();
 	if (showing)
 		return 1;
+	showing = kwl_power_menu_is_open();
+	if (showing)
+		return 1;
 	showing = kwl_bluetooth_ask_showing();
 	if (showing)
 		return 1;

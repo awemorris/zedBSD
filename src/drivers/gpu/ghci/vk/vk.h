@@ -1171,7 +1171,7 @@ void ghci_vk_heap_retire(struct ghci_vk_device *device, struct ghci_vk_heap_bloc
 void ghci_vk_heap_reclaim(struct ghci_vk_session *session, struct ghci_vk_device *device);
 void ghci_vk_heap_fini(struct ghci_vk_session *session, struct ghci_vk_device *device);
 void ghci_vk_memory_release(struct ghci_vk_session *session, struct ghci_vk_object *object);
-void ghci_vk_image_layout(uint32_t width, uint32_t height, uint32_t depth, uint32_t levels, uint32_t layers, uint32_t samples, uint32_t texel_bytes, uint32_t block, struct ghci_layout_image *layout);
+void ghci_vk_image_layout(uint32_t width, uint32_t height, uint32_t depth, uint32_t levels, uint32_t layers, uint32_t samples, uint32_t texel_bytes, uint32_t block, uint32_t attachment, struct ghci_layout_image *layout);
 
 /* vk-layout.c: samplers, views, descriptor sets and their layouts, and the hardware tables of a draw. */
 int ghci_vk_bound_va(struct ghci_vk_session *session, uint64_t memory, uint64_t offset, uint64_t *va);

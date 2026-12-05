@@ -107,6 +107,8 @@ struct ghci_arena {
 
 static enum ghci_gate enter_ring(struct ghci_device *device);
 static int has_walker(const struct ghci_device *device);
+static int has_prot(const struct ghci_device *device);
+static int has_isolation(const struct ghci_device *device);
 static uint32_t free_slot(const struct ghci_device *device);
 static int tables_take(struct ghci_device *device, uint64_t bytes, uint32_t align, int locked, struct ghci_tables **result);
 static void tables_give(struct ghci_device *device, struct ghci_tables *tables);
@@ -140,7 +142,7 @@ ghci_vm_init(
 	int walker;
 
 	/* No number and no chunk is in use. */
-	walker = has_walker(device);
+	walker = has_isolation(device);
 	for (slot = 0U; slot < GHCI_SESSIONS; slot++)
 		device->vm[slot] = NULL;
 	kern_memset(device->chunk_owner, 0, sizeof(device->chunk_owner));
@@ -223,8 +225,8 @@ ghci_vm_open(
 
 	(void)ghci_vm_reclaim(device);
 
-	/* Without a walker a session is a number only; nothing is placed. */
-	if (!has_walker(device)) {
+	/* Without isolation a session is a number only; nothing is placed. */
+	if (!has_isolation(device)) {
 		irq = spin_lock_irqsave(&device->irq_lock);
 
 		lost = device->state == GHCI_STATE_LOST;
@@ -284,7 +286,9 @@ ghci_vm_open(
 		 * per-session initial table of the bring-up).
 		 */
 		start = device->ring.wptr;
-		(void)ghci_cmd_session_open(packet, slot, 0U, vm->root->address, vm->root->bytes);
+		(void)ghci_cmd_session_open(packet, slot, 0U,
+		    vm->root != NULL ? vm->root->address : 0U,
+		    vm->root != NULL ? vm->root->bytes : 0U);
 		error = ghci_cp_place(device, packet, GHCI_DW_SESSION_OPEN);
 		if (error == 0)
 			error = ghci_cp_place_fence(device, NULL, start, &ticket);
@@ -383,7 +387,7 @@ ghci_vm_close(
 		}
 
 		/* Without a walker the close waits only for the work placed until now. */
-		if (vm->flat) {
+		if (vm->flat || (!has_walker(device) && vm->session == 0U)) {
 			mutex_lock(&device->cp_lock);
 
 			current_ticket(device, &ticket);
@@ -509,10 +513,12 @@ ghci_vm_map(
 		mapping->flags = LOCAL_MAP_FLAGS | (flags & GHCI_VM_FLAG_EXEC);
 	if ((flags & GHCI_VM_MAP_NO_WRITE) != 0U)
 		mapping->flags &= ~GHCI_VM_FLAG_WRITE;
+	if (!has_walker(device))
+		mapping->flags &= (GHCI_VM_FLAG_READ | GHCI_VM_FLAG_WRITE);
 	mapping->state = GHCI_MAPPING_LIVE;
 
-	/* The page the processor writes the map's and the unmap's records to, with a walker. */
-	if (!vm->flat) {
+	/* The page the processor writes the map's and the unmap's records to (skipped for flat or PROT session 0). */
+	if (!vm->flat && (has_walker(device) || vm->session != 0U)) {
 		error = ghci_memory_alloc(device, GHCI_PAGE_BYTES, 0U, &mapping->record);
 		if (error != 0) {
 			kern_free(mapping);
@@ -533,7 +539,7 @@ ghci_vm_map(
 	offered = NULL;
 	arena = NULL;
 	va = 0U;
-	if (vm->flat) {
+	if (vm->flat || (!has_walker(device) && vm->session == 0U)) {
 		for (;;) {
 			gate = enter_ring(device);
 			if (gate == GHCI_GATE_LOST) {
@@ -569,8 +575,10 @@ ghci_vm_map(
 				break;
 			}
 
-			/* Addresses in a chunk of the session's, kept over the tries. */
-			if (arena == NULL) {
+			/* Addresses in a chunk of the session's (or physical bus address for PROT). */
+			if (!has_walker(device)) {
+				mapping->va = allocation->bus;
+			} else if (arena == NULL) {
 				error = va_take(device, vm, mapping->bytes, &va, &arena);
 				if (error != 0) {
 					ghci_cp_leave(device);
@@ -730,7 +738,7 @@ ghci_vm_unmap(
 		}
 
 		/* Without a walker the mapping waits for the work placed until now. */
-		if (vm->flat) {
+		if (vm->flat || (!has_walker(device) && vm->session == 0U)) {
 			mutex_lock(&device->cp_lock);
 
 			current_ticket(device, &mapping->ticket);
@@ -851,21 +859,23 @@ int
 ghci_vm_find_culprits(
 	struct ghci_device *device,
 	uint32_t fault_info,
+	uint32_t fault_session,
 	uint32_t active,
 	int halted,
 	uint64_t fence)
 {
 	struct ghci_submit_entry *entry;
 	struct ghci_vm *vm;
-	enum ghci_ticket_state state;
 	uint32_t kind;
 	uint32_t unit;
 	uint32_t session;
-	uint32_t slot;
 	unsigned index;
 	int attributable;
 	int passed;
 	int found;
+
+	(void)active;
+	(void)halted;
 
 	/*
 	 * Values referenced: amaterrace-gpu d9252e4 docs/ghci.md (section
@@ -876,18 +886,17 @@ ghci_vm_find_culprits(
 	 */
 	kind = fault_info & GHCI_FAULT_KIND_MASK;
 	unit = (fault_info >> GHCI_FAULT_UNIT_SHIFT) & GHCI_FAULT_UNIT_MASK;
-	session = (fault_info >> GHCI_FAULT_SESSION_SHIFT) & GHCI_FAULT_SESSION_MASK;
-	attributable = kind == GHCI_FAULT_KIND_WATCHDOG;
-	if (unit != GHCI_UNIT_CP &&
-	    (kind == GHCI_FAULT_KIND_INVALID_OP ||
-	     kind == GHCI_FAULT_KIND_PROT_FAULT ||
-	     kind == GHCI_FAULT_KIND_PAGE_FAULT ||
-	     kind == GHCI_FAULT_KIND_PERM_FAULT))
-		attributable = 1;
+	(void)unit;
+	session = fault_session & 0xFFFFU;
+	attributable = kind == GHCI_FAULT_KIND_WATCHDOG ||
+	    kind == GHCI_FAULT_KIND_INVALID_OP ||
+	    kind == GHCI_FAULT_KIND_PROT_FAULT ||
+	    kind == GHCI_FAULT_KIND_PAGE_FAULT ||
+	    kind == GHCI_FAULT_KIND_PERM_FAULT;
 
-	/* Without a walker every session runs as session 0: the first submission not done is the culprit's. */
+	/* Without isolation every session runs as session 0: the first submission not done is the culprit's. */
 	found = 0;
-	if (!has_walker(device)) {
+	if (!has_isolation(device)) {
 		if (!attributable)
 			return 0;
 		for (index = 0U; index < device->submit_count; index++) {
@@ -912,38 +921,6 @@ ghci_vm_find_culprits(
 	if (attributable && session != 0U && session < GHCI_SESSIONS) {
 		vm = device->vm[session];
 		if (vm != NULL && (vm->state == GHCI_VM_OPEN || vm->state == GHCI_VM_REPLAY_WAIT)) {
-			vm_fault(device, vm);
-			found++;
-		}
-	}
-
-	/*
-	 * With the walker a client session's fault ends only that session,
-	 * whatever CAP_PROT says, and the record read first names one fault
-	 * alone: a session the processor confirmed open that is no longer
-	 * active faulted too.  Read only of a halted processor, and only when
-	 * the first fault was a session's: after a fault of the device's own
-	 * the fault stays the device's, and is counted towards the storm.
-	 *
-	 * Values referenced: lumiere-gpu 875e54b3 ghci.md (section 3.3, a
-	 * client session's fault regardless of CAP_PROT clears its
-	 * SESSION_ACTIVE bit and leaves the processor running).
-	 */
-	if (!halted)
-		return found;
-	if (!attributable)
-		return found;
-	for (slot = 1U; slot < GHCI_SESSIONS; slot++) {
-		/* An open session the processor confirmed opening. */
-		vm = device->vm[slot];
-		if (vm == NULL || vm->state != GHCI_VM_OPEN)
-			continue;
-		state = ghci_cp_ticket(device, &vm->open_ticket);
-		if (state != GHCI_TICKET_DONE)
-			continue;
-
-		/* No longer active: it faulted. */
-		if ((active & (1U << slot)) == 0U) {
 			vm_fault(device, vm);
 			found++;
 		}
@@ -1076,15 +1053,19 @@ ghci_vm_replay(
 	uint32_t start;
 	int error;
 
-	/* Nothing is in a GPU without a walker. */
-	if (!has_walker(device))
+	/* Nothing is in a GPU without isolation. */
+	if (!has_isolation(device))
 		return 0;
 
-	/* The MMU and the fault log ring the reset turned off. */
+	/* Re-arms MMU if walker (PROT table was already armed while IDLE before ghci_cp_run). */
 	start = device->ring.wptr;
-	(void)ghci_cmd_mmu_enable(packet, device->vm0.root->address, device->vm0.root->bytes);
-	error = ghci_cp_place(device, packet, GHCI_DW_MMU_ENABLE);
+	error = 0;
+	if (has_walker(device)) {
+		(void)ghci_cmd_mmu_enable(packet, device->vm0.root->address, device->vm0.root->bytes);
+		error = ghci_cp_place(device, packet, GHCI_DW_MMU_ENABLE);
+	}
 	if (error == 0) {
+		kern_memset(device->fault_ring->view, 0, device->fault_ring->bytes);
 		(void)ghci_cmd_fault_log_setup(packet, device->fault_ring->bus, GHCI_FAULT_RING_ENTRIES);
 		error = ghci_cp_place(device, packet, GHCI_DW_FAULT_LOG_SETUP);
 		device->fault_seq = 1U;
@@ -1096,15 +1077,19 @@ ghci_vm_replay(
 		if (vm == NULL || (slot != 0U && vm->state != GHCI_VM_REPLAY_WAIT))
 			continue;
 
-		/* The session opens again with its initial table (session 0 is always open). */
+		/* The session opens again with its initial table (0 for PROT; session 0 is always open). */
 		if (slot != 0U) {
-			(void)ghci_cmd_session_open(packet, vm->session, 0U, vm->root->address, vm->root->bytes);
+			(void)ghci_cmd_session_open(packet, vm->session, 0U,
+			    vm->root != NULL ? vm->root->address : 0U,
+			    vm->root != NULL ? vm->root->bytes : 0U);
 			error = ghci_cp_place(device, packet, GHCI_DW_SESSION_OPEN);
 		}
 
-		/* Its live mappings, each with its record to read. */
+		/* Its live mappings, each with its record to read (PROT session 0 bypasses PROT_TABLE). */
 		for (mapping = vm->mappings; mapping != NULL && error == 0; mapping = mapping->next) {
 			if (mapping->state != GHCI_MAPPING_LIVE)
+				continue;
+			if (!has_walker(device) && slot == 0U)
 				continue;
 			record_clear(mapping->record);
 			error = place_map(device, vm, mapping, NULL);
@@ -1158,8 +1143,8 @@ ghci_vm_replay_tables(
 	int placed;
 	int error;
 
-	/* Nothing is in a GPU without a walker. */
-	if (!has_walker(device))
+	/* Nothing is in a GPU without isolation. */
+	if (!has_isolation(device))
 		return 0;
 
 	for (pass = 0U; pass < REPLAY_PASSES; pass++) {
@@ -1242,6 +1227,36 @@ ghci_vm_replay_tables(
  * Returns 0, ENOMEM, ETIMEDOUT when a fence did not come, or EIO for
  * sizes the driver cannot use.
  */
+/*
+ * Allocates and arms PROT_TABLE while the CP is IDLE (before ghci_cp_run).
+ */
+int
+ghci_vm_arm_prot(
+	struct ghci_device *device)
+{
+	uint32_t prot_bytes;
+	int error;
+
+	if (!has_prot(device))
+		return 0;
+
+	if (device->prot_table == NULL) {
+		prot_bytes = ghci_read(device, GHCI_REG_PROT_TABLE_BYTES);
+		if (prot_bytes != 0U) {
+			error = ghci_memory_alloc(device, prot_bytes, 0U, &device->prot_table);
+			if (error != 0)
+				return ENOMEM;
+		}
+	}
+
+	if (device->prot_table != NULL) {
+		kern_memset(device->prot_table->view, 0, device->prot_table->bytes);
+		ghci_write(device, GHCI_REG_PROT_TABLE_HI, (uint32_t)(device->prot_table->bus >> 32));
+		ghci_write(device, GHCI_REG_PROT_TABLE_LO, (uint32_t)device->prot_table->bus | GHCI_PROT_TABLE_ENABLE);
+	}
+	return 0;
+}
+
 int
 ghci_vm_mmu_start(
 	struct ghci_device *device)
@@ -1253,9 +1268,30 @@ ghci_vm_mmu_start(
 	uint32_t start;
 	int error;
 
-	/* A GPU without a walker runs with the MMU off. */
-	if (!has_walker(device))
+	/* A GPU without isolation runs with MMU and PROT off. */
+	if (!has_isolation(device))
 		return 0;
+
+	/* PROT mode: PROT_TABLE was armed while IDLE; enable the fault log ring. */
+	if (!has_walker(device)) {
+		error = ghci_memory_alloc(device, GHCI_PAGE_BYTES, 0U, &device->fault_ring);
+		if (error != 0)
+			return ENOMEM;
+
+		mutex_lock(&device->cp_lock);
+		start = device->ring.wptr;
+		(void)ghci_cmd_fault_log_setup(packet, device->fault_ring->bus, GHCI_FAULT_RING_ENTRIES);
+		error = ghci_cp_place(device, packet, GHCI_DW_FAULT_LOG_SETUP);
+		if (error == 0)
+			error = ghci_cp_place_fence(device, NULL, start, &ticket);
+		if (error == 0)
+			ghci_cp_doorbell(device);
+		device->fault_seq = 1U;
+		mutex_unlock(&device->cp_lock);
+		if (error == 0)
+			error = ghci_cp_await_fence(device, ticket.seq, GHCI_LIVENESS_MS);
+		return error != 0 ? ETIMEDOUT : 0;
+	}
 
 	/* The sizes, written to a page of host memory. */
 	error = ghci_memory_alloc(device, GHCI_PAGE_BYTES, 0U, &info);
@@ -1341,30 +1377,29 @@ ghci_vm_mmu_start(
 }
 
 /*
- * Reports the sessions the processor should show active after a replay:
- * session 0 and every session waiting or open.  The caller holds the
- * device's lock.
+ * Reports the number of open/waiting client sessions the processor should
+ * show in SESSION_ACTIVE after a replay (excluding Session 0).  The caller
+ * holds the device's lock.
  */
 uint32_t
-ghci_vm_active_mask(
+ghci_vm_active_count(
 	struct ghci_device *device)
 {
 	struct ghci_vm *vm;
-	uint32_t mask;
+	uint32_t count;
 	uint32_t slot;
 
-	/* Session 0 always. */
-	mask = 1U;
+	count = 0U;
 	for (slot = 1U; slot < GHCI_SESSIONS; slot++) {
 		vm = device->vm[slot];
 		if (vm == NULL || vm->flat)
 			continue;
 		if (vm->state == GHCI_VM_REPLAY_WAIT || vm->state == GHCI_VM_OPEN)
-			mask |= 1U << vm->session;
+			count++;
 	}
 
-	/* Succeeded: the mask. */
-	return mask;
+	/* Succeeded: the count. */
+	return count;
 }
 
 /*
@@ -1473,15 +1508,34 @@ has_walker(
 	return ghci_caps_has(&device->caps, GHCI_HAS_HW_WALKER);
 }
 
-/* Finds a free session number 1 to 15.  Returns it, or 0 when none is free. */
+static int
+has_prot(
+	const struct ghci_device *device)
+{
+	return !has_walker(device) && ghci_caps_has(&device->caps, GHCI_HAS_PROT);
+}
+
+static int
+has_isolation(
+	const struct ghci_device *device)
+{
+	return has_walker(device) || ghci_caps_has(&device->caps, GHCI_HAS_PROT);
+}
+
+/* Finds a free session number 1 to max_sessions.  Returns it, or 0 when none is free. */
 static uint32_t
 free_slot(
 	const struct ghci_device *device)
 {
+	uint32_t limit;
 	uint32_t slot;
 
+	limit = device->caps.max_sessions;
+	if (limit == 0U || limit >= GHCI_SESSIONS)
+		limit = GHCI_SESSIONS - 1U;
+
 	/* The lowest number whose session retired. */
-	for (slot = 1U; slot < GHCI_SESSIONS; slot++) {
+	for (slot = 1U; slot <= limit; slot++) {
 		if (device->vm[slot] == NULL)
 			return slot;
 	}

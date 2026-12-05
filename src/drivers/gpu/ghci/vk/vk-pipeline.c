@@ -1277,7 +1277,7 @@ graphics_check(
 		return pipeline_refuse(session, "a graphics pipeline without a vertex stage");
 	if (request->topology > (uint32_t)VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN)
 		return pipeline_refuse(session, "an adjacency or patch topology");
-	if ((uint32_t)request->raster.polygonMode > (uint32_t)VK_POLYGON_MODE_POINT)
+	if ((uint32_t)request->raster.polygonMode != (uint32_t)VK_POLYGON_MODE_FILL)
 		return pipeline_refuse(session, "a polygon mode the hardware has not");
 
 	/* One sample, or four with multisampling (two have no standard positions). */
@@ -1291,7 +1291,9 @@ graphics_check(
 	if (request->depth_stencil != 0U && request->depth.depthBoundsTestEnable != VK_FALSE)
 		return pipeline_refuse(session, "a depth bounds test");
 
-	/* At most MAX_MRT colour attachments. */
+	/* At most MAX_MRT colour attachments (0 on compute-only GPUs). */
+	if (caps->max_mrt == 0U && caps->fmt_limits == 0U)
+		return pipeline_refuse(session, "graphics pipeline on compute-only device");
 	if (subpass->color_count > caps->max_mrt || request->blend_state.attachmentCount > caps->max_mrt)
 		return pipeline_refuse(session, "more colour attachments than MAX_MRT");
 

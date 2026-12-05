@@ -176,6 +176,7 @@ void kwl_status_panel_draw(struct kwl_server *server, struct kwl_list *command);
 /* Bluetooth's icon in the system bar and its menu, and the pairing's window over everything (bluetooth-bar.c, bluetooth-ask.c, ws143-p006). */
 void kwl_bluetooth_draw_icon(struct kwl_server *server, struct kwl_list *command, int32_t x, int32_t top, const float *ink);
 void kwl_bluetooth_draw_menu(struct kwl_server *server, struct kwl_list *command);
+void kwl_power_menu_draw(struct kwl_server *server, struct kwl_list *command);
 void kwl_bluetooth_ask_draw(struct kwl_server *server, struct kwl_list *command);
 
 /* App Home under the desktop layer (home.c). */

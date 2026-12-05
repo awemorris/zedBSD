@@ -671,6 +671,7 @@ power_apply(
 
 	/* A low battery is warned of (notify-system.c, ws156-p003). */
 	kwl_notify_battery(server);
+	kwl_power_menu_source_changed(server, state->source);
 }
 
 /* Reads the power's state on the device I/O thread. */

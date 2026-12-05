@@ -329,6 +329,7 @@ main(
 
 	/* The power as the backend knows it now, for the bar's battery. */
 	kwl_power_read(&server);
+	kwl_power_menu_init(&server);
 	step_start = startup_step("power", step_start);
 
 	/* Takes the OS's seat resources before Vulkan opens the display. */
@@ -1598,6 +1599,7 @@ service_cleanup(
 
 	/* The daemons' connections the bar follows, each with its thread (network.c, media.c, volume.c). */
 	kwl_network_close();
+	kwl_power_menu_close();
 	kwl_media_close();
 	kwl_volume_close(server);
 

@@ -51,6 +51,7 @@ struct ghci_layout_image {
 	uint32_t levels;
 	uint32_t layers;
 	uint32_t samples;
+	uint32_t attachment;
 };
 
 /* Reports the extent of a level of a dimension: max(1, size >> level). */
@@ -88,17 +89,19 @@ ghci_layout_row(
 	uint32_t width;
 	uint32_t bytes;
 
-	/* Whole 4x4 blocks of a compressed format, a multisampled image's pixels with their samples, or texels. */
+	/* Whole 4x4 blocks of a compressed format, a multisampled image's pixels with their samples, an attachment's even-texel row, or texels. */
 	width = ghci_layout_extent(image->width, level);
 	if (image->block)
 		bytes = (width + 3u) / 4u * image->texel_bytes;
 	else if (image->samples > 1u)
 		bytes = (width + 1u) / 2u * 2u * image->samples * image->texel_bytes;
+	else if (image->attachment)
+		bytes = (width + 1u) / 2u * 2u * image->texel_bytes;
 	else
 		bytes = width * image->texel_bytes;
 
-	/* Succeeded: the row, aligned. */
-	return (bytes + GHCI_LAYOUT_ALIGN - 1u) / GHCI_LAYOUT_ALIGN * GHCI_LAYOUT_ALIGN;
+	/* Succeeded: linear rows are packed in texels (atg_tu ROW_ALIGN_LOG2 == 0). */
+	return bytes;
 }
 
 /* Reports the bytes of one plane (one slice) of a level. */
@@ -114,8 +117,9 @@ ghci_layout_plane(
 	if (image->block)
 		rows = (rows + 3u) / 4u;
 
-	/* Succeeded: the plane. */
-	return rows * ghci_layout_row(image, level);
+	/* Succeeded: the plane, rounded up to the alignment. */
+	rows = rows * ghci_layout_row(image, level);
+	return (rows + GHCI_LAYOUT_ALIGN - 1u) / GHCI_LAYOUT_ALIGN * GHCI_LAYOUT_ALIGN;
 }
 
 /* Reports the bytes of a level: one plane, or d_l of a 3D image, rounded up to the alignment. */

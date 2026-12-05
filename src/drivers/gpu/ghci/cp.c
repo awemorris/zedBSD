@@ -165,6 +165,11 @@ ghci_cp_start(
 	device->state = GHCI_STATE_RUNNING;
 
 	spin_unlock_irqrestore(&device->irq_lock, irq);
+	error = ghci_vm_arm_prot(device);
+	if (error != 0) {
+		(void)ghci_cp_stop(device);
+		return error;
+	}
 	ghci_cp_run(device);
 
 	/* One fence must be written, with its interrupt unless the device is polled. */
@@ -636,7 +641,8 @@ ghci_cp_place_fence(
 
 	/* The fence of the next sequence. */
 	seq = device->fence_placed + 1U;
-	(void)ghci_cmd_fence(packet, device->fence_page->bus, seq, GHCI_FENCE_FLAG_MEM_WRITE | GHCI_FENCE_FLAG_IRQ);
+	(void)ghci_cmd_fence(packet, device->fence_page->bus, seq,
+	    GHCI_FENCE_FLAG_MEM_WRITE | GHCI_FENCE_FLAG_IRQ | GHCI_FENCE_FLAG_HOST_FLUSH);
 	for (index = 0U; index < GHCI_DW_FENCE; index++)
 		ring_store(device, device->ring.wptr + index, packet[index]);
 	device->ring.wptr = (device->ring.wptr + GHCI_DW_FENCE) % device->ring.dwords;
@@ -757,7 +763,8 @@ ghci_cp_submit_placed(
 	if (vm != NULL)
 		session = vm->session;
 	start = device->ring.wptr;
-	walker = ghci_caps_has(&device->caps, GHCI_HAS_HW_WALKER);
+	walker = ghci_caps_has(&device->caps, GHCI_HAS_HW_WALKER) ||
+	    ghci_caps_has(&device->caps, GHCI_HAS_PROT);
 	error = 0;
 	if (walker) {
 		(void)ghci_cmd_bind_session(bind, session);
@@ -1154,6 +1161,10 @@ release_memory(
 	int error;
 
 	/* Each run, if it was taken; one that cannot be given back is kept in the quarantine. */
+	error = ghci_memory_free(device, device->prot_table);
+	if (error != 0)
+		ghci_memory_quarantine(device, device->prot_table);
+	device->prot_table = NULL;
 	error = ghci_memory_free(device, device->fault_ring);
 	if (error != 0)
 		ghci_memory_quarantine(device, device->fault_ring);
@@ -1400,8 +1411,8 @@ fault_ring_take(
 
 	spin_unlock_irqrestore(&device->irq_lock, irq);
 
-	/* Each record written since, up to one ring's worth. */
-	for (taken = 0U; taken < GHCI_FAULT_RING_ENTRIES; taken++) {
+	/* Each record written since, up to one ring's worth (without dropping uncaptured records). */
+	for (taken = 0U; taken < GHCI_FAULT_RING_ENTRIES && record->burst_count < GHCI_FAULT_RECORDS; taken++) {
 		/* The record's slot; the ring was set up with its first sequence 1. */
 		slot = (uint32_t)((expected - 1U) % GHCI_FAULT_RING_ENTRIES);
 		base = slot * GHCI_FAULT_RECORD_BYTES;
@@ -1414,20 +1425,30 @@ fault_ring_take(
 		if (seq != expected)
 			break;
 
-		/* The first record fills a fault the registers did not latch. */
+		/* The first record fills a fault the registers did not latch; all records are kept for burst recovery. */
 		if (record->fault_info == 0U) {
 			record->fault_info = word[GHCI_FAULT_RECORD_INFO / 4U];
+			record->fault_session = word[GHCI_FAULT_RECORD_SESSION / 4U];
 			record->fault_address = word[GHCI_FAULT_RECORD_ADDRESS / 4U];
 			record->fault_address |= (uint64_t)word[GHCI_FAULT_RECORD_ADDRESS / 4U + 1U] << 32;
 		}
+		if (record->burst_count < GHCI_FAULT_RECORDS) {
+			record->burst_info[record->burst_count] = word[GHCI_FAULT_RECORD_INFO / 4U];
+			record->burst_session[record->burst_count] = word[GHCI_FAULT_RECORD_SESSION / 4U];
+			record->burst_count++;
+		}
 
 		/* The session the processor names, for the log. */
-		kern_logf("ghci: %s: fault record %llu: session %u, fault %08x at %llx\n",
-		    device->name,
-		    (unsigned long long)seq,
-		    (unsigned)word[GHCI_FAULT_RECORD_SESSION / 4U],
-		    (unsigned)word[GHCI_FAULT_RECORD_INFO / 4U],
-		    (unsigned long long)record->fault_address);
+		{
+			uint64_t rec_addr = word[GHCI_FAULT_RECORD_ADDRESS / 4U] |
+			    ((uint64_t)word[GHCI_FAULT_RECORD_ADDRESS / 4U + 1U] << 32);
+			kern_logf("ghci: %s: fault record %llu: session %u, fault %08x at %llx\n",
+			    device->name,
+			    (unsigned long long)seq,
+			    (unsigned)word[GHCI_FAULT_RECORD_SESSION / 4U],
+			    (unsigned)word[GHCI_FAULT_RECORD_INFO / 4U],
+			    (unsigned long long)rec_addr);
+		}
 		expected++;
 	}
 
@@ -1460,6 +1481,7 @@ record_fault(
 	record.irq_status = irq_status;
 	record.status = ghci_read(device, GHCI_REG_STATUS);
 	record.fault_info = ghci_read(device, GHCI_REG_FAULT_INFO);
+	record.fault_session = ghci_read(device, GHCI_REG_FAULT_SESSION) & 0xFFFFU;
 	record.fault_address = ghci_read(device, GHCI_REG_FAULT_ADDR_LO);
 	high = ghci_read(device, GHCI_REG_FAULT_ADDR_HI);
 	record.fault_address |= (uint64_t)high << 32;

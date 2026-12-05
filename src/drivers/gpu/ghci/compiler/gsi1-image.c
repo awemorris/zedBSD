@@ -116,10 +116,10 @@ static const struct gsi1_format gsi1_formats[] = {
 	{ 43U, 4U, GSI1_NUMBER_SRGB, { 8U, 8U, 8U, 8U }, { 0U, 8U, 16U, 24U }, 0U },
 	{ 44U, 4U, GSI1_NUMBER_UNORM, { 8U, 8U, 8U, 8U }, { 16U, 8U, 0U, 24U }, 0U },
 	{ 50U, 4U, GSI1_NUMBER_SRGB, { 8U, 8U, 8U, 8U }, { 16U, 8U, 0U, 24U }, 0U },
-	{ 51U, 4U, GSI1_NUMBER_UNORM, { 8U, 8U, 8U, 8U }, { 0U, 8U, 16U, 24U }, 0U },
+	{ 51U, 4U, GSI1_NUMBER_UNORM, { 8U, 8U, 8U, 8U }, { 0U, 8U, 16U, 24U }, 1U },
 	{ 52U, 4U, GSI1_NUMBER_SNORM, { 8U, 8U, 8U, 8U }, { 0U, 8U, 16U, 24U }, 0U },
-	{ 55U, 4U, GSI1_NUMBER_UINT, { 8U, 8U, 8U, 8U }, { 0U, 8U, 16U, 24U }, 0U },
-	{ 56U, 4U, GSI1_NUMBER_SINT, { 8U, 8U, 8U, 8U }, { 0U, 8U, 16U, 24U }, 0U },
+	{ 55U, 4U, GSI1_NUMBER_UINT, { 8U, 8U, 8U, 8U }, { 0U, 8U, 16U, 24U }, 1U },
+	{ 56U, 4U, GSI1_NUMBER_SINT, { 8U, 8U, 8U, 8U }, { 0U, 8U, 16U, 24U }, 1U },
 	{ 57U, 4U, GSI1_NUMBER_SRGB, { 8U, 8U, 8U, 8U }, { 0U, 8U, 16U, 24U }, 0U },
 	{ 64U, 4U, GSI1_NUMBER_UNORM, { 10U, 10U, 10U, 2U }, { 0U, 10U, 20U, 30U }, 0U },
 	{ 68U, 4U, GSI1_NUMBER_UINT, { 10U, 10U, 10U, 2U }, { 0U, 10U, 20U, 30U }, 0U },
@@ -272,6 +272,12 @@ gsi1_image_lower(
 			gsi1_emit_exec(lowering, GSI1_EXEC_AND, component);
 		}
 
+		/* A read: zero dst for out-of-bounds lanes before narrowing EXEC to inside. */
+		if (instruction->op == DRV_GPU_IR_IMAGE_READ && inside != GSI1_NO_OPERAND) {
+			for (component = 0U; component < 4U; component++)
+				gsi1_emit_move(lowering, dst + component, GSI1_ZERO);
+		}
+
 		/* The texel inside the image. */
 		if (inside != GSI1_NO_OPERAND)
 			gsi1_emit_exec(lowering, GSI1_EXEC_AND, inside);
@@ -290,11 +296,7 @@ gsi1_image_lower(
 		return 0;
 	}
 
-	/* A read: zero where the texel is outside, then the words and their components. */
-	if (inside != GSI1_NO_OPERAND) {
-		for (component = 0U; component < 4U; component++)
-			gsi1_emit_move(lowering, dst + component, GSI1_ZERO);
-	}
+	/* A read: the words and their components. */
 	error = load_texel(lowering, format, address, words);
 	if (error != 0)
 		return error;
@@ -704,13 +706,26 @@ load_texel(
 	uint32_t shift;
 	int error;
 
-	/* Each word of the texel (lw takes the word the address is in). */
+	/* Each word of the texel (align sub-word reads down to 4 bytes before lw). */
 	count = (format->bytes + 3U) / 4U;
-	for (index = 0U; index < count; index++) {
-		error = gsi1_scratch(lowering, &words[index]);
+	if (format->bytes < 4U) {
+		uint32_t aligned;
+
+		error = gsi1_scratch(lowering, &words[0]);
 		if (error != 0)
 			return error;
-		gsi1_emit(lowering, gsi1_encode_i(GSI1_OP_LOAD, GSI1_F3_LW, words[index], address, (int32_t)(4U * index), 0U));
+		error = gsi1_scratch(lowering, &aligned);
+		if (error != 0)
+			return error;
+		gsi1_emit_alu_immediate(lowering, GSI1_F3_AND, aligned, address, -4);
+		gsi1_emit(lowering, gsi1_encode_i(GSI1_OP_LOAD, GSI1_F3_LW, words[0], aligned, 0, 0U));
+	} else {
+		for (index = 0U; index < count; index++) {
+			error = gsi1_scratch(lowering, &words[index]);
+			if (error != 0)
+				return error;
+			gsi1_emit(lowering, gsi1_encode_i(GSI1_OP_LOAD, GSI1_F3_LW, words[index], address, (int32_t)(4U * index), 0U));
+		}
 	}
 
 	/* A whole-word texel is as loaded. */

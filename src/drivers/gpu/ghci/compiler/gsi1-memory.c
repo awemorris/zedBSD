@@ -338,16 +338,23 @@ gsi1_buffer_address(
 	if (error != 0)
 		return error;
 
-	/* The clamp: the offset of the buffer's last word is its bytes less four. */
+	/* The clamp: the 4-byte-aligned offset of the buffer's last word, or 0 if bytes < 4. */
 	if (clamp != 0) {
+		uint32_t mask;
+
 		error = gsi1_resource_field(lowering, binding, GSI1_FIELD_BYTES, &bytes);
 		if (error != 0)
 			return error;
+		error = gsi1_scratch(lowering, &mask);
+		if (error != 0)
+			return error;
 
-		/* minu(offset, minu(bytes - 4, bytes)): a range under a word does not wrap. */
+		gsi1_emit_alu_immediate(lowering, GSI1_F3_SLTU, mask, bytes, 4);
+		gsi1_emit_alu_immediate(lowering, GSI1_F3_XOR, mask, mask, -1);
 		gsi1_emit_alu_immediate(lowering, GSI1_F3_ADD, reg, bytes, -4);
-		gsi1_emit_alu(lowering, GSI1_F3_MINU, GSI1_F7_MINMAX, reg, reg, bytes);
+		gsi1_emit_alu(lowering, GSI1_F3_AND, GSI1_F7_BASE, reg, reg, mask);
 		gsi1_emit_alu(lowering, GSI1_F3_MINU, GSI1_F7_MINMAX, reg, offset, reg);
+		gsi1_emit_alu_immediate(lowering, GSI1_F3_AND, reg, reg, -4);
 		offset = reg;
 	}
 
