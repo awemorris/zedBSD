@@ -437,8 +437,13 @@ cpux86_hwp_status_ack(
 	if ((events & ~CPUX86_HWP_STATUS_DEFINED) != 0U)
 		return EINVAL;
 
-	/* Succeeded: 0 at the events to clear, 1 at the other events, 0 at the reserved bits. */
-	*raw = (uint64_t)(CPUX86_HWP_STATUS_DEFINED & ~events);
+	/*
+	 * Succeeded: all defined IA32_HWP_STATUS bits are R/WC0 (write 0 to
+	 * clear), while bits 3..5 are reserved on Skylake/Kaby Lake and #GP if
+	 * written as 1.  Writing 0 acknowledges all seen events safely across
+	 * every HWP generation.
+	 */
+	*raw = 0ULL;
 	return 0;
 }
 
