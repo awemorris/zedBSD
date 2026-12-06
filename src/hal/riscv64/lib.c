@@ -48,8 +48,8 @@
  * Linux v6.12 drivers/char/hw_random/jh7110-trng.c (TRNG register offsets
  * 0x00, 0x04, 0x08, 0x10, 0x14, 0x20 and control/status bits).
  */
-#define JH7110_STGCRG_BASE		0x10230000ULL
-#define JH7110_STGCRG_SIZE		0x10000ULL
+#define JH7110_STGCRG_BASE		RISCV64_JH7110_STGCRG_BASE
+#define JH7110_STGCRG_SIZE		RISCV64_JH7110_STGCRG_SIZE
 #define JH7110_STGCLK_SEC_AHB_OFF	(15U * 4U)
 #define JH7110_STGCLK_SEC_MISC_OFF	(16U * 4U)
 #define JH7110_CRG_CLK_ENABLE		0x80000000U

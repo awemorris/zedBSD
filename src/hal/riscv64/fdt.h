@@ -126,6 +126,10 @@ struct riscv64_fdt_info {
 	uint64_t initrd_end;
 };
 
+/* StarFive JH7110 STG clock/reset controller (for jh7110-trng clock/reset setup). */
+#define RISCV64_JH7110_STGCRG_BASE	0x10230000ULL
+#define RISCV64_JH7110_STGCRG_SIZE	0x10000ULL
+
 int
 riscv64_fdt_parse(
 	const void *blob,

@@ -1841,6 +1841,13 @@ map_hal_devices(
 	if (info->ccache_size != 0)
 		map_device_blocks(info->ccache_base, info->ccache_size);
 
+	/* The hardware true random-number generator and its STG clock/reset controller. */
+	if (info->trng_base != 0ULL) {
+		map_device_blocks(info->trng_base,
+				  info->trng_size != 0ULL ? info->trng_size : 0x10000ULL);
+		map_device_blocks(RISCV64_JH7110_STGCRG_BASE, RISCV64_JH7110_STGCRG_SIZE);
+	}
+
 	/* Without a screen there is nothing more to map. */
 	framebuffer = riscv64_boot_framebuffer();
 	if (framebuffer == NULL)
