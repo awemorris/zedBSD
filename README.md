@@ -365,7 +365,7 @@ zedBSD stays under zlib as its long-term license.  Improvements to the
 open-hardware system stay freely usable.
 
 Our hardware projects:
-- [Amaterrace GPU](https://github.com/awemorris/amaterrace-gpu)
+- [Lumiere GPU](https://github.com/awemorris/lumiere-gpu)
 - [Sukuna RISC](https://github.com/awemorris/sukuna-risc)
 
 My goal is to provide $50 tablets and $30 SBCs to resource-limited
