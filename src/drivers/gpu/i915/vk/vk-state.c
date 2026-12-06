@@ -2618,11 +2618,13 @@ i915_gfx_emit_draw_impl(
 	uint32_t extended;
 	uint32_t base;
 
-	/* Points the pixel, the vertex and the geometry stage at their samplers and binding tables. */
-	if (emit_surf_dyn != 0) {
+	/* Points the pixel, the vertex and the geometry stage at their samplers and binding tables.
+	 * On Gen9 and Gen11, 3DSTATE_CONSTANT_PS takes effect only at the next
+	 * 3DSTATE_BINDING_TABLE_POINTERS_PS, so emit it even when surf/dyn are cached. */
+	if (emit_surf_dyn != 0)
 		drv_i915_batch_pointer(batch, GEN12_CMD_3DSTATE_SAMPLER_STATE_POINTERS_PS, dyn_rel + I915_GFX_DYN_SAMPLER);
+	if (emit_surf_dyn != 0 || batch->graphics_ver < 12U)
 		drv_i915_batch_pointer(batch, GEN12_CMD_3DSTATE_BINDING_TABLE_POINTERS_PS, surf_rel + I915_GFX_BINDING_TABLE);
-	}
 	if (emit_vs_gs != 0) {
 		drv_i915_batch_pointer(batch, GEN12_CMD_3DSTATE_SAMPLER_STATE_POINTERS_VS, I915_GFX_DYN_VS_SAMPLER);
 		drv_i915_batch_pointer(batch, GEN12_CMD_3DSTATE_BINDING_TABLE_POINTERS_VS, I915_GFX_VS_BINDING_TABLE);
