@@ -277,6 +277,7 @@ powervr_vk_memory_chain(
 {
 	/* Nothing chained: a plain allocation. */
 	chain->exported = false;
+	chain->export_types = 0;
 	chain->imported = 0;
 	if (!present)
 		return 0;
@@ -286,6 +287,7 @@ powervr_vk_memory_chain(
 		if (value == 0 || (value & ~POWERVR_VK_EXTERNAL_HANDLES) != 0)
 			return ENOTSUP;
 		chain->exported = true;
+		chain->export_types = value;
 		return 0;
 	}
 
@@ -409,12 +411,14 @@ allocate_storage(
 
 	/*
 	 * The session's mapping of it; the mapping takes the reference.  Memory
-	 * only the GPU reaches (device-local, not shared) goes through the
-	 * system level cache; anything the processor or another device reads
-	 * goes around it.
+	 * only the GPU reaches (device-local, not shared outside the GPU) goes
+	 * through the system level cache; anything the processor or another
+	 * device reads (DMA-BUF or host-visible) goes around it.
 	 */
 	shareable = 0;
-	if (chain->exported || chain->imported != 0)
+	if (chain->exported && (chain->export_types & ~POWERVR_VK_EXTERNAL_OPAQUE_FD) != 0)
+		shareable = 1;
+	if (chain->imported != 0 && !buffer->gpu_cached)
 		shareable = 1;
 	mappable = 1;
 	if (POWERVR_DEVICE_MEMORY_CACHED && type == POWERVR_VK_MEMORY_DEVICE && !shareable) {

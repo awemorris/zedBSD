@@ -2880,7 +2880,7 @@ video_copy(
 	uint64_t source;
 	uint64_t destination;
 	uint64_t image_address;
-	uint32_t row_bytes;
+	uint32_t width;
 	uint32_t rows;
 	uint32_t done;
 	uint32_t piece;
@@ -2895,19 +2895,20 @@ video_copy(
 	if (error != 0)
 		return error;
 
-	/* Each plane: its rows of the coded width, no more than the image's or the pitches hold. */
+	/* Each plane: its texels of the coded size, copied from linear pool into the image's tiling. */
 	for (plane = 0; plane < 2U; plane++) {
-		row_bytes = result->width;
-		if (row_bytes > image->planes[plane].layout.row_pitch)
-			row_bytes = image->planes[plane].layout.row_pitch;
-		if (row_bytes > state->pitch)
-			row_bytes = state->pitch;
-		row_bytes &= ~3U;
+		width = result->width;
 		rows = result->height;
-		if (plane == 1U)
+		if (plane == 1U) {
+			width = (width + 1U) / 2U;
 			rows = (rows + 1U) / 2U;
+		}
+		if (width > image->planes[plane].width)
+			width = image->planes[plane].width;
 		if (rows > image->planes[plane].height)
 			rows = image->planes[plane].height;
+		if (width * image->planes[plane].format->texel_bytes > state->pitch)
+			width = state->pitch / image->planes[plane].format->texel_bytes;
 
 		/* Where the plane starts in the pool's picture and in the image. */
 		source = picture->resource->address;
@@ -2920,13 +2921,15 @@ video_copy(
 			piece = rows - done;
 			if (piece > VIDEO_COPY_ROWS)
 				piece = VIDEO_COPY_ROWS;
-			error = powervr_vk_transfer_rows(session,
-							 source + (uint64_t)done * state->pitch,
-							 state->pitch,
-							 destination + (uint64_t)done * image->planes[plane].layout.row_pitch,
-							 image->planes[plane].layout.row_pitch,
-							 row_bytes,
-							 piece);
+			error = powervr_vk_transfer_plane(session,
+							  source + (uint64_t)done * state->pitch,
+							  state->pitch,
+							  destination,
+							  &image->planes[plane],
+							  image->shape.linear,
+							  done,
+							  width,
+							  piece);
 			if (error != 0)
 				return error;
 		}

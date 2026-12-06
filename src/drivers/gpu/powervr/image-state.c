@@ -724,13 +724,13 @@ powervr_image_lay_out_planes(
 	if (shape->width > POWERVR_IMAGE_EDGE_MAX || shape->height > POWERVR_IMAGE_EDGE_MAX)
 		return EINVAL;
 
-	/* The luma plane: R8 texels of the image's edges, linear. */
+	/* The luma plane: R8 texels of the image's edges, in the requested tiling. */
 	plane_shape.width = shape->width;
 	plane_shape.height = shape->height;
 	plane_shape.depth = 1;
 	plane_shape.levels = 1;
 	plane_shape.layers = 1;
-	plane_shape.linear = true;
+	plane_shape.linear = shape->linear;
 	plane_shape.volume = false;
 	planes[0].format = powervr_format_find(VK_FORMAT_R8_UNORM);
 	planes[0].width = shape->width;

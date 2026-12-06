@@ -1101,7 +1101,7 @@ plane_view(
 	     info->subresourceRange.layerCount != VK_REMAINING_ARRAY_LAYERS))
 		return EINVAL;
 
-	/* The plane as a linear image of its own, at its offset. */
+	/* The plane in the image's own tiling, at its offset. */
 	shape->format = plane->format;
 	shape->layout = &plane->layout;
 	shape->address += plane->offset;
@@ -1112,7 +1112,7 @@ plane_view(
 	shape->level_count = 1;
 	shape->base_layer = 0;
 	shape->layer_count = 1;
-	shape->linear = true;
+	shape->linear = image->shape.linear;
 
 	/* Succeeded: the plane's shape. */
 	return 0;
