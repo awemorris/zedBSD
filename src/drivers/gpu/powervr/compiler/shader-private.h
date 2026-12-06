@@ -58,11 +58,14 @@ struct shader_spirv_id {
 	uint8_t dimension;
 	uint8_t arrayed;
 	uint8_t multisampled;
+	uint8_t row_major;
 	uint32_t type;
 	uint32_t count;
 	uint32_t first;
 	uint32_t scalars;
 	uint32_t stride;
+	uint32_t matrix_stride;
+	uint32_t element_stride;
 	uint32_t storage;
 	uint32_t location;
 	uint32_t component;
@@ -90,9 +93,11 @@ struct shader_spirv_id {
 struct shader_spirv_member {
 	uint32_t type;
 	uint32_t offset;
+	uint32_t matrix_stride;
 	uint32_t builtin;
 	uint32_t has_builtin;
 	uint32_t scalar_offset;
+	uint8_t row_major;
 };
 
 /* One member decoration, kept until its struct type is read. */

@@ -3211,7 +3211,7 @@ reads_register(
 		if (operation->kind == MACHINE_PACK && source == 0)
 			span = operation->immediate;
 		if (operation->kind == MACHINE_SAMPLE && source == 1)
-			span = 2;
+			span = operation->immediate != 0 ? POWERVR_IR_TEXTURE_WORDS(operation->immediate) : 2U;
 		first = operation->source[source].index;
 		if (reg.index >= first && reg.index < first + span)
 			return 1;

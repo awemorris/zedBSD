@@ -227,6 +227,8 @@
 #define IMAGE_OPERAND_SAMPLE		0x40U
 #define IMAGE_OPERANDS_WITHOUT_IDS	0x7c00U
 
+#define DECORATION_ROW_MAJOR		4U
+#define DECORATION_COL_MAJOR		5U
 #define DECORATION_ARRAY_STRIDE		6U
 #define DECORATION_MATRIX_STRIDE	7U
 #define DECORATION_BUILT_IN		11U
@@ -484,6 +486,7 @@ int shader_spirv_reader_function(struct shader_spirv_reader *reader, uint32_t fu
 int shader_spirv_reader_instruction(struct shader_spirv_reader *reader, const uint32_t *words, uint32_t length);
 uint32_t shader_spirv_scalar_count(struct shader_spirv_reader *reader, uint32_t type);
 uint32_t shader_spirv_byte_size(struct shader_spirv_reader *reader, uint32_t type);
+uint32_t shader_spirv_byte_size_layout(struct shader_spirv_reader *reader, uint32_t type, uint32_t matrix_stride, uint8_t row_major);
 int shader_spirv_find_block(struct shader_spirv_reader *reader, uint32_t label, uint32_t *at);
 uint32_t shader_spirv_new_value(struct shader_spirv_reader *reader, uint32_t width);
 void shader_spirv_emit(struct shader_spirv_reader *reader, uint32_t opcode, uint32_t destination, const struct powervr_ir_operand *a, const struct powervr_ir_operand *b, const struct powervr_ir_operand *c, uint32_t immediate, uint32_t immediate_2);

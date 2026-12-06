@@ -1771,12 +1771,12 @@ level_edges(
 	power = 1;
 	while (power < *width)
 		power <<= 1;
-	if (power != *padded_width)
+	if (power > *padded_width)
 		return ENOTSUP;
 	power = 1;
 	while (power < *height)
 		power <<= 1;
-	if (power != padded_height)
+	if (power > padded_height)
 		return ENOTSUP;
 
 	/* A volume's level's depth twiddles as its padded depth too. */
@@ -1787,7 +1787,7 @@ level_edges(
 		power = 1;
 		while (power < level_depth(image, level))
 			power <<= 1;
-		if (power != padded_depth)
+		if (power > padded_depth)
 			return ENOTSUP;
 	}
 
@@ -1849,6 +1849,11 @@ image_surface(
 	surface->row_pitch = image->layout.row_pitch;
 	surface->padded_width = image->layout.padded_width;
 	if (level != 0) {
+		uint32_t padded_height = image->layout.padded_height >> level;
+		if (padded_height == 0)
+			padded_height = 1;
+		surface->width = padded;
+		surface->height = padded_height;
 		surface->padded_width = padded;
 		surface->row_pitch = padded * image->format->texel_bytes;
 	}
@@ -1928,8 +1933,8 @@ image_view(
 		level_layout->bytes = level_layout->layer_bytes;
 		view->layout = level_layout;
 		view->address = address + image->layout.level_offset[level];
-		view->width = width;
-		view->height = height;
+		view->width = padded;
+		view->height = level_layout->padded_height;
 		view->image_levels = 1;
 	}
 

@@ -19,10 +19,12 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include <kern/clock.h>
 #include <kern/kcrt.h>
 #include <kern/klog.h>
 #include <kern/kmem.h>
 #include <kern/lock.h>
+#include <kern/sched.h>
 #include <uapi/errno.h>
 
 #include "drivers/gpu/powervr/transfer-job.h"
@@ -190,7 +192,8 @@ transfer_run(
 	if (error != 0)
 		return error;
 
-	/* The memory the session's last transfer kept mapped, else new memory, mapped. */
+	/* Reap finished jobs first, then take kept memory or map anew (reap-waiting once on ENOBUFS). */
+	powervr_render_jobs_reap(render, session, 0);
 	memory = transfer_keep_take(render, session);
 	if (memory == NULL) {
 		memory = kern_calloc(1, sizeof(*memory));
@@ -198,6 +201,19 @@ transfer_run(
 			return ENOMEM;
 
 		error = transfer_map(render, session, memory);
+		if (error == ENOBUFS) {
+			transfer_release(render, session, memory);
+			powervr_render_jobs_reap(render, session, 1);
+			memory = transfer_keep_take(render, session);
+			if (memory == NULL) {
+				memory = kern_calloc(1, sizeof(*memory));
+				if (memory == NULL)
+					return ENOMEM;
+				error = transfer_map(render, session, memory);
+			} else {
+				error = 0;
+			}
+		}
 		if (error != 0) {
 			transfer_release(render, session, memory);
 			return error;
@@ -479,11 +495,23 @@ transfer_one(
 	/* The command, its kick, its wait; the wait says the transfer stage. */
 	kern_memset(memory->command, 0, sizeof(memory->command));
 	powervr_transfer_command(&memory->regs, memory->command);
-	mutex_lock(&render->core->lock);
-
-	error = powervr_session_kick_transfer(render, session, memory->command, kick->waits, kick->wait_count, &value);
-
-	mutex_unlock(&render->core->lock);
+	{
+		uint64_t deadline = sched_ticks() + kern_ms_to_ticks(POWERVR_DEADLINE_MS);
+		mutex_lock(&render->core->lock);
+		for (;;) {
+			error = powervr_session_kick_transfer(render, session, memory->command, kick->waits, kick->wait_count, &value);
+			if (error != EBUSY)
+				break;
+			mutex_unlock(&render->core->lock);
+			if (sched_ticks() >= deadline) {
+				mutex_lock(&render->core->lock);
+				break;
+			}
+			sched_sleep(sched_ticks() + kern_ms_to_ticks(1U));
+			mutex_lock(&render->core->lock);
+		}
+		mutex_unlock(&render->core->lock);
+	}
 
 	if (error != 0)
 		return error;

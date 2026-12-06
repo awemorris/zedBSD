@@ -560,7 +560,11 @@ reader_type(
 				member->builtin = decoration->value;
 				member->has_builtin = 1;
 			} else if (decoration->decoration == DECORATION_MATRIX_STRIDE) {
-				reader->ids[member->type].stride = decoration->value;
+				member->matrix_stride = decoration->value;
+			} else if (decoration->decoration == DECORATION_ROW_MAJOR) {
+				member->row_major = 1;
+			} else if (decoration->decoration == DECORATION_COL_MAJOR) {
+				member->row_major = 0;
 			}
 		}
 		break;
@@ -707,21 +711,44 @@ shader_spirv_scalar_count(
 	return reader->ids[type].scalars;
 }
 
+/* Works out a type's size in buffer memory, from its words, strides and layout. */
+uint32_t
+shader_spirv_byte_size_layout(
+	struct shader_spirv_reader *reader,
+	uint32_t type,
+	uint32_t matrix_stride,
+	uint8_t row_major)
+{
+	struct shader_spirv_id *id;
+	const struct shader_spirv_member *member;
+	uint32_t lines;
+
+	/* An array, matrix or struct uses its strides and offsets; anything else four bytes a word. */
+	if (type >= reader->bound)
+		return 0;
+	id = &reader->ids[type];
+	if (id->type_kind == TYPE_ARRAY && id->stride != 0)
+		return id->stride * id->count;
+	if (id->type_kind == TYPE_ARRAY)
+		return shader_spirv_byte_size_layout(reader, id->type, matrix_stride, row_major) * id->count;
+	if (id->type_kind == TYPE_MATRIX && matrix_stride != 0) {
+		lines = row_major != 0 ? reader->ids[id->type].count : id->count;
+		return matrix_stride * lines;
+	}
+	if (id->type_kind == TYPE_STRUCT && id->count != 0) {
+		member = &reader->members[id->first + id->count - 1U];
+		return member->offset + shader_spirv_byte_size_layout(reader, member->type, member->matrix_stride, member->row_major);
+	}
+	return id->scalars * 4U;
+}
+
 /* Works out a type's size in buffer memory, from its words and strides. */
 uint32_t
 shader_spirv_byte_size(
 	struct shader_spirv_reader *reader,
 	uint32_t type)
 {
-	struct shader_spirv_id *id;
-
-	/* An array with a stride is its stride times its length; anything else four bytes a word. */
-	if (type >= reader->bound)
-		return 0;
-	id = &reader->ids[type];
-	if (id->type_kind == TYPE_ARRAY && id->stride != 0)
-		return id->stride * id->count;
-	return id->scalars * 4U;
+	return shader_spirv_byte_size_layout(reader, type, 0, 0);
 }
 
 /* Finds where a block's label is. */

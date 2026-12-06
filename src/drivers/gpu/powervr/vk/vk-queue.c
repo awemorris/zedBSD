@@ -167,7 +167,7 @@ _Static_assert(QUEUE_PDS_OFFSET == POWERVR_PROGRAM_HEAP_START && QUEUE_PDS_BYTES
  * on loading what the one before stored), so 64 jobs take 64 times that many draws.
  * The jobs are made for each command buffer, as many as it needs.
  */
-#define QUEUE_JOBS_MAX			64U
+#define QUEUE_JOBS_MAX			512U
 
 /*
  * Whether a submission returns once it kicked its work (1, the default),

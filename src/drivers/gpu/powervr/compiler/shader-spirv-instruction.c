@@ -442,6 +442,9 @@ reader_access_chain(
 				pointer.offset += member->scalar_offset * 4U;
 			} else if (memory != 0) {
 				pointer.offset += member->offset;
+				pointer.matrix_stride = member->matrix_stride;
+				pointer.row_major = member->row_major;
+				pointer.element_stride = 0;
 			} else {
 				pointer.offset += member->scalar_offset;
 			}
@@ -483,11 +486,23 @@ reader_access_chain(
 		    type->type_kind != TYPE_MATRIX)
 			return ENOTSUP;
 		if (memory != 0) {
-			stride = type->stride;
-			if (type->type_kind == TYPE_VECTOR)
-				stride = 4;
-			if (stride == 0)
-				stride = shader_spirv_byte_size(reader, type->type);
+			if (type->type_kind == TYPE_VECTOR) {
+				stride = pointer.element_stride != 0 ? pointer.element_stride : 4U;
+				pointer.element_stride = 0;
+			} else if (type->type_kind == TYPE_MATRIX) {
+				if (pointer.row_major != 0) {
+					uint32_t row_stride = pointer.matrix_stride != 0 ? pointer.matrix_stride : type->count * 4U;
+					stride = 4U;
+					pointer.element_stride = row_stride;
+				} else {
+					stride = pointer.matrix_stride != 0 ? pointer.matrix_stride : reader->ids[type->type].count * 4U;
+					pointer.element_stride = 0;
+				}
+			} else {
+				stride = type->stride;
+				if (stride == 0)
+					stride = shader_spirv_byte_size_layout(reader, type->type, pointer.matrix_stride, pointer.row_major);
+			}
 		} else {
 			stride = shader_spirv_scalar_count(reader, type->type);
 		}
@@ -533,6 +548,83 @@ reader_access_chain(
 	return reader->error;
 }
 
+/* Computes the byte offset of each scalar component of a memory-backed type. */
+static int
+layout_scalar_offsets(
+	struct shader_spirv_reader *reader,
+	uint32_t type_id,
+	uint32_t base_offset,
+	uint32_t matrix_stride,
+	uint8_t row_major,
+	uint32_t element_stride,
+	uint32_t *offsets,
+	uint32_t capacity,
+	uint32_t *written)
+{
+	const struct shader_spirv_id *id;
+	const struct shader_spirv_member *member;
+	uint32_t step;
+	uint32_t cols;
+	uint32_t rows;
+	uint32_t mstride;
+	uint32_t astride;
+	uint32_t index;
+	int error;
+
+	if (type_id >= reader->bound)
+		return EINVAL;
+	id = &reader->ids[type_id];
+	switch (id->type_kind) {
+	case TYPE_BOOL:
+	case TYPE_INT:
+	case TYPE_FLOAT:
+		if (*written >= capacity)
+			return EINVAL;
+		offsets[(*written)++] = base_offset;
+		return 0;
+	case TYPE_VECTOR:
+		step = element_stride != 0 ? element_stride : 4U;
+		for (index = 0; index < id->count; index++) {
+			error = layout_scalar_offsets(reader, id->type, base_offset + index * step, 0, 0, 0, offsets, capacity, written);
+			if (error != 0)
+				return error;
+		}
+		return 0;
+	case TYPE_MATRIX:
+		if (id->type >= reader->bound)
+			return EINVAL;
+		cols = id->count;
+		rows = reader->ids[id->type].count;
+		mstride = matrix_stride != 0 ? matrix_stride : (row_major != 0 ? cols * 4U : rows * 4U);
+		for (index = 0; index < cols; index++) {
+			uint32_t col_offset = base_offset + (row_major != 0 ? index * 4U : index * mstride);
+			uint32_t col_elem_stride = row_major != 0 ? mstride : 4U;
+			error = layout_scalar_offsets(reader, id->type, col_offset, 0, 0, col_elem_stride, offsets, capacity, written);
+			if (error != 0)
+				return error;
+		}
+		return 0;
+	case TYPE_ARRAY:
+		astride = id->stride != 0 ? id->stride : shader_spirv_byte_size_layout(reader, id->type, matrix_stride, row_major);
+		for (index = 0; index < id->count; index++) {
+			error = layout_scalar_offsets(reader, id->type, base_offset + index * astride, matrix_stride, row_major, 0, offsets, capacity, written);
+			if (error != 0)
+				return error;
+		}
+		return 0;
+	case TYPE_STRUCT:
+		for (index = 0; index < id->count; index++) {
+			member = &reader->members[id->first + index];
+			error = layout_scalar_offsets(reader, member->type, base_offset + member->offset, member->matrix_stride, member->row_major, 0, offsets, capacity, written);
+			if (error != 0)
+				return error;
+		}
+		return 0;
+	default:
+		return ENOTSUP;
+	}
+}
+
 /* Reads the words a pointer names into a new result. */
 static int
 reader_load(
@@ -547,6 +639,9 @@ reader_load(
 	struct powervr_ir_operand *operands;
 	struct powervr_ir_operand test;
 	struct shader_spirv_id *source;
+	uint32_t byte_offsets[COMPOSITE_MAX];
+	uint32_t written;
+	uint32_t word_index;
 	uint32_t count;
 	uint32_t index;
 	uint32_t element;
@@ -603,9 +698,11 @@ reader_load(
 		}
 		break;
 	case STORAGE_PUSH_CONSTANT:
-		/* Words of the push constant request. */
-		if ((source->offset & 3U) != 0)
-			return ENOTSUP;
+		/* Words of the push constant request, at each scalar's layout offset. */
+		written = 0;
+		error = layout_scalar_offsets(reader, type, source->offset, source->matrix_stride, source->row_major, source->element_stride, byte_offsets, count, &written);
+		if (error != 0 || written != count)
+			return error != 0 ? error : EINVAL;
 		if (reader->push_request >= POWERVR_SHADER_REQUESTS) {
 			error = shader_spirv_request_add(reader, POWERVR_SHADER_REQUEST_PUSH_CONSTANTS, 0, 0, 0, 0, &request);
 			if (error != 0)
@@ -613,9 +710,12 @@ reader_load(
 			reader->push_request = request;
 		}
 		for (index = 0; index < count; index++) {
-			operands[index] = shader_spirv_shared_word(reader, reader->push_request, source->offset / 4U + index);
-			if (source->offset / 4U + index + 1U > reader->push_words)
-				reader->push_words = source->offset / 4U + index + 1U;
+			if ((byte_offsets[index] & 3U) != 0)
+				return ENOTSUP;
+			word_index = byte_offsets[index] / 4U;
+			operands[index] = shader_spirv_shared_word(reader, reader->push_request, word_index);
+			if (word_index + 1U > reader->push_words)
+				reader->push_words = word_index + 1U;
 		}
 		break;
 	case STORAGE_UNIFORM:
@@ -629,7 +729,16 @@ reader_load(
 			break;
 		}
 
-		/* Loads from the buffer, word by word; workgroup memory, which other tasks write, around the caches. */
+		/* Loads from the buffer, word by word at layout offsets; workgroup memory around the caches. */
+		if (source->storage == STORAGE_WORKGROUP) {
+			for (index = 0; index < count; index++)
+				byte_offsets[index] = index * 4U;
+		} else {
+			written = 0;
+			error = layout_scalar_offsets(reader, type, 0, source->matrix_stride, source->row_major, source->element_stride, byte_offsets, count, &written);
+			if (error != 0 || written != count)
+				return error != 0 ? error : EINVAL;
+		}
 		error = reader_memory_address(reader, source, address);
 		if (error != 0)
 			return error;
@@ -638,8 +747,8 @@ reader_load(
 			flags = POWERVR_IR_BYPASS;
 		for (index = 0; index < count; index++) {
 			offset = address[2];
-			if (index != 0) {
-				word = shader_spirv_constant_operand(index * 4U);
+			if (byte_offsets[index] != 0) {
+				word = shader_spirv_constant_operand(byte_offsets[index]);
 				offset = shader_spirv_emit_value(reader, POWERVR_IR_INTEGER_ADD, &address[2], &word, NULL);
 			}
 			operands[index] = memory_load(reader, address, &offset, flags);
@@ -690,6 +799,8 @@ store_words(
 	struct powervr_ir_operand old;
 	struct powervr_ir_operand test;
 	struct shader_spirv_id *target;
+	uint32_t byte_offsets[COMPOSITE_MAX];
+	uint32_t written;
 	uint32_t index;
 	uint32_t element;
 	uint32_t value;
@@ -728,15 +839,24 @@ store_words(
 	case STORAGE_UNIFORM:
 	case STORAGE_STORAGE_BUFFER:
 	case STORAGE_WORKGROUP:
-		/* Stores to the buffer or the workgroup memory, word by word. */
+		/* Stores to the buffer or the workgroup memory, word by word at layout offsets. */
+		if (target->storage == STORAGE_WORKGROUP) {
+			for (index = 0; index < count; index++)
+				byte_offsets[index] = index * 4U;
+		} else {
+			written = 0;
+			error = layout_scalar_offsets(reader, target->type, 0, target->matrix_stride, target->row_major, target->element_stride, byte_offsets, count, &written);
+			if (error != 0 || written != count)
+				return error != 0 ? error : EINVAL;
+		}
 		error = reader_memory_address(reader, target, address);
 		if (error != 0)
 			return error;
 		reader->program->stores = 1;
 		for (index = 0; index < count; index++) {
 			offset = address[2];
-			if (index != 0) {
-				word = shader_spirv_constant_operand(index * 4U);
+			if (byte_offsets[index] != 0) {
+				word = shader_spirv_constant_operand(byte_offsets[index]);
 				offset = shader_spirv_emit_value(reader, POWERVR_IR_INTEGER_ADD, &address[2], &word, NULL);
 			}
 			memory_store(reader, address, &offset, operands[index]);
