@@ -867,19 +867,10 @@ buffer_image_run(
 			work->request.extract_shift = extract_shift;
 			if (image->plane_count != 0) {
 				error = plane_source(image, copy->imageSubresource.aspectMask, &work->view);
-				if (error == 0 && work->view.linear) {
+				if (error == 0)
 					error = plane_words(&work->view, &work->level_layout, &per_word);
-					if (error == 0)
-						texels = work->view.format;
-				} else if (error == 0) {
-					work->level_layout = *work->view.layout;
-					work->view.layout = &work->level_layout;
-					texels = powervr_transfer_raw_format(work->view.format->texel_bytes);
-					if (texels == NULL)
-						error = ENOTSUP;
-					else
-						work->view.format = texels;
-				}
+				if (error == 0)
+					texels = work->view.format;
 			} else {
 				error = image_view(image, copy->imageSubresource.mipLevel, first + index, &work->view, &work->level_layout, &work->request.source_z);
 			}
@@ -1319,78 +1310,6 @@ powervr_vk_transfer_rows(
 	return 0;
 }
 
-/*
- * Copies rows of a linear source plane into one plane of a multi-planar
- * image (linear or twiddled), using the plane's texel size.
- */
-int
-powervr_vk_transfer_plane(
-	struct powervr_vk_session *session,
-	uint64_t source,
-	uint32_t source_pitch,
-	uint64_t destination,
-	const struct powervr_image_plane *plane,
-	bool destination_linear,
-	uint32_t dst_y,
-	uint32_t width,
-	uint32_t rows)
-{
-	struct transfer_work *work;
-	const struct powervr_format *format;
-	uint32_t texel_bytes;
-	int error;
-
-	if (plane == NULL || plane->format == NULL || width == 0 || rows == 0 || rows > BUFFER_ROWS_MAX)
-		return EINVAL;
-	texel_bytes = plane->format->texel_bytes;
-	if (texel_bytes == 0 || (source_pitch % texel_bytes) != 0 || width * texel_bytes > source_pitch)
-		return EINVAL;
-	if (width > plane->width || dst_y + rows > plane->height)
-		return EINVAL;
-
-	format = powervr_transfer_raw_format(texel_bytes);
-	if (format == NULL)
-		return ENOTSUP;
-
-	work = kern_calloc(1, sizeof(*work));
-	if (work == NULL)
-		return ENOMEM;
-
-	work->layout.row_pitch = source_pitch;
-	work->layout.padded_width = source_pitch / texel_bytes;
-	work->layout.padded_height = rows;
-	work->layout.padded_depth = 1;
-	work->layout.layer_bytes = (uint64_t)source_pitch * rows;
-	work->layout.bytes = work->layout.layer_bytes;
-	work->view.format = format;
-	work->view.layout = &work->layout;
-	work->view.address = source;
-	work->view.width = width;
-	work->view.height = rows;
-	work->view.image_levels = 1;
-	work->view.level_count = 1;
-	work->view.layer_count = 1;
-	work->view.linear = 1;
-
-	work->request.kind = POWERVR_TRANSFER_COPY;
-	work->request.destination.format = format;
-	work->request.destination.address = destination;
-	work->request.destination.width = plane->width;
-	work->request.destination.height = plane->height;
-	work->request.destination.linear = destination_linear;
-	work->request.destination.row_pitch = plane->layout.row_pitch;
-	work->request.destination.padded_width = plane->layout.padded_width;
-	work->request.area.x = 0;
-	work->request.area.y = dst_y;
-	work->request.area.width = width;
-	work->request.area.height = rows;
-	work->request.source = &work->view;
-
-	error = run_one(session, &work->request, false);
-	kern_free(work);
-	return error;
-}
-
 /* Holds an object of a kind for a record, refusing an unknown one. */
 static int
 hold(
@@ -1757,7 +1676,7 @@ plane_source(
 	view->image_levels = 1;
 	view->level_count = 1;
 	view->layer_count = 1;
-	view->linear = image->shape.linear;
+	view->linear = true;
 
 	/* Succeeded: the plane's view. */
 	return 0;

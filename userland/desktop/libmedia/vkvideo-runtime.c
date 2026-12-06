@@ -1934,6 +1934,8 @@ vkvideo_firmware(
 	if (properties.vendorID == VKVIDEO_FIRMWARE_VENDOR) {
 		video->flight_limit = VKVIDEO_FLIGHTS;
 		video->skip_failed = 1;
+	} else if (properties.vendorID == 0x1010U) {
+		video->flight_limit = VKVIDEO_FLIGHTS;
 	}
 }
 

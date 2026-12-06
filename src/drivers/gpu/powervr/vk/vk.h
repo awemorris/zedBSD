@@ -436,7 +436,6 @@ int powervr_vk_transfer_depth_resolve(struct powervr_vk_session *session, const 
 
 /* Copies rows of 32-bit words between two linear places, each of its own pitch, on the transfer context (a video decode's output). */
 int powervr_vk_transfer_rows(struct powervr_vk_session *session, uint64_t source, uint32_t source_pitch, uint64_t destination, uint32_t destination_pitch, uint32_t row_bytes, uint32_t rows);
-int powervr_vk_transfer_plane(struct powervr_vk_session *session, uint64_t source, uint32_t source_pitch, uint64_t destination, const struct powervr_image_plane *plane, bool destination_linear, uint32_t dst_y, uint32_t width, uint32_t rows);
 
 int powervr_vk_render_jobs(const struct powervr_vk_command_buffer *command, struct powervr_render_job *jobs, uint32_t room, uint32_t *count);
 

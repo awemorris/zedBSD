@@ -314,6 +314,7 @@ struct drv_powervr_video_decode {
 	int32_t setup;
 	uint32_t references;
 	uint32_t active;
+	uint32_t busy_pictures;
 };
 
 /* A decode's status: the picture is there, or it could not be decoded. */

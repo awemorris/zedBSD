@@ -225,6 +225,8 @@ struct video_pool_picture {
 	struct powervr_buffer *buffer;
 	struct powervr_resource *resource;
 	uint64_t chroma_offset;
+	bool copy_active;
+	uint32_t copy_value;
 };
 
 /*
@@ -2648,6 +2650,31 @@ video_run_decode(
 		job.references |= 1U << (uint32_t)video->slots[index].index;
 	job.active = state->active;
 
+	/* Avoid pool pictures whose async GPU copy is still in flight. */
+	if (state->count > 0) {
+		uint32_t busy_count = 0;
+		for (index = 0; index < state->count; index++) {
+			if (!state->pool[index].copy_active)
+				continue;
+			if (powervr_session_point_reached(session->owner, POWERVR_POINT_TRANSFER, state->pool[index].copy_value)) {
+				state->pool[index].copy_active = false;
+			} else {
+				job.busy_pictures |= 1U << index;
+				busy_count++;
+			}
+		}
+		if (busy_count > 2U) {
+			error = powervr_session_point_wait(session->owner, session->owner->last_kind, session->owner->last_value, POWERVR_PROGRESS_MS);
+			if (error != 0) {
+				powervr_vk_query_report(session, VIDEO_STATUS_ERROR);
+				return error;
+			}
+			for (index = 0; index < state->count; index++)
+				state->pool[index].copy_active = false;
+			job.busy_pictures = 0;
+		}
+	}
+
 	/* The engine decodes and waits. */
 	error = ops->decode(state->stream, &job, &result);
 	if (error != 0) {
@@ -2668,6 +2695,11 @@ video_run_decode(
 
 	/* The pool's picture into the output image. */
 	error = video_copy(session, state, (uint32_t)result.index, image, &result);
+	if (error == 0 && (uint32_t)result.index < state->count &&
+	    session->owner->last_kind == POWERVR_POINT_TRANSFER) {
+		state->pool[result.index].copy_active = true;
+		state->pool[result.index].copy_value = session->owner->last_value;
+	}
 	if (error != 0) {
 		powervr_vk_query_report(session, VIDEO_STATUS_ERROR);
 		kern_logf("powervr: vk: video: a picture's copy did not run (%d)\n", error);
@@ -2880,7 +2912,7 @@ video_copy(
 	uint64_t source;
 	uint64_t destination;
 	uint64_t image_address;
-	uint32_t width;
+	uint32_t row_bytes;
 	uint32_t rows;
 	uint32_t done;
 	uint32_t piece;
@@ -2895,20 +2927,19 @@ video_copy(
 	if (error != 0)
 		return error;
 
-	/* Each plane: its texels of the coded size, copied from linear pool into the image's tiling. */
+	/* Each plane: its rows of the coded width, no more than the image's or the pitches hold. */
 	for (plane = 0; plane < 2U; plane++) {
-		width = result->width;
+		row_bytes = result->width;
+		if (row_bytes > image->planes[plane].layout.row_pitch)
+			row_bytes = image->planes[plane].layout.row_pitch;
+		if (row_bytes > state->pitch)
+			row_bytes = state->pitch;
+		row_bytes &= ~3U;
 		rows = result->height;
-		if (plane == 1U) {
-			width = (width + 1U) / 2U;
+		if (plane == 1U)
 			rows = (rows + 1U) / 2U;
-		}
-		if (width > image->planes[plane].width)
-			width = image->planes[plane].width;
 		if (rows > image->planes[plane].height)
 			rows = image->planes[plane].height;
-		if (width * image->planes[plane].format->texel_bytes > state->pitch)
-			width = state->pitch / image->planes[plane].format->texel_bytes;
 
 		/* Where the plane starts in the pool's picture and in the image. */
 		source = picture->resource->address;
@@ -2921,15 +2952,13 @@ video_copy(
 			piece = rows - done;
 			if (piece > VIDEO_COPY_ROWS)
 				piece = VIDEO_COPY_ROWS;
-			error = powervr_vk_transfer_plane(session,
-							  source + (uint64_t)done * state->pitch,
-							  state->pitch,
-							  destination,
-							  &image->planes[plane],
-							  image->shape.linear,
-							  done,
-							  width,
-							  piece);
+			error = powervr_vk_transfer_rows(session,
+							 source + (uint64_t)done * state->pitch,
+							 state->pitch,
+							 destination + (uint64_t)done * image->planes[plane].layout.row_pitch,
+							 image->planes[plane].layout.row_pitch,
+							 row_bytes,
+							 piece);
 			if (error != 0)
 				return error;
 		}

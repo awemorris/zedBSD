@@ -1222,8 +1222,13 @@ blob_make(
 			return EINVAL;
 		error = powervr_vk_memory_buffer(session->vk, request->blob_id, request->bytes, &buffer);
 
-		/* Memory the system level cache holds lines of: no other view of its pages. */
-		if (error == 0 && buffer->gpu_cached) {
+		/*
+		 * Memory the system level cache holds lines of: no host or
+		 * cross-device view of its pages; an intra-GPU opaque blob
+		 * keeps the same cached GPU mapping.
+		 */
+		if (error == 0 && buffer->gpu_cached &&
+		    (request->flags & (GPU_BLOB_MAPPABLE | GPU_BLOB_CROSS_DEVICE)) != 0U) {
 			powervr_buffer_put(render, buffer);
 			return EINVAL;
 		}
@@ -1248,7 +1253,7 @@ blob_make(
 	if ((request->flags & GPU_BLOB_MAPPABLE) != 0U)
 		mappable = 1;
 	shareable = 0;
-	if ((request->flags & GPU_BLOB_SHAREABLE) != 0U)
+	if ((request->flags & GPU_BLOB_SHAREABLE) != 0U && !buffer->gpu_cached)
 		shareable = 1;
 	error = resource_make(session, buffer, mappable, shareable, &resource);
 	powervr_buffer_put(render, buffer);

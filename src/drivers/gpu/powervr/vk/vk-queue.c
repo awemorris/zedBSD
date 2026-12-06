@@ -960,7 +960,7 @@ build_command_buffer(
 			 * running, the session's last work.
 			 */
 			error = run_flush(build);
-			if (error == 0)
+			if (error == 0 && build->session->owner->last_kind != POWERVR_POINT_TRANSFER)
 				error = order_after(build, POWERVR_POINT_NONE);
 			if (error == 0) {
 				build->sent++;

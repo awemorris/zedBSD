@@ -571,6 +571,8 @@ decode_locked(
 	 */
 	mask = (uint32_t)((1ULL << video->count) - 1U);
 	taken = vpu_slots_taken(&video->slots, job->references, job->active, job->setup);
+	if ((mask & ~(taken | job->busy_pictures)) != 0U)
+		taken |= job->busy_pictures & mask;
 	error = drv_wave5_display_flags(video->instance, taken, mask & ~taken, NULL);
 	if (error == ETIMEDOUT)
 		return recover(video, error);
