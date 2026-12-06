@@ -231,7 +231,7 @@ powervr_fragment_command(
 	 * ISP_DBIAS_BASE: addr 2..39 shifted by 2).
 	 */
 	put64(command, POWERVR_FRAGMENT_SCISSOR_BASE, setup->scissor_table & 0xfffffffffcULL);
-	put64(command, POWERVR_FRAGMENT_BORDER_TABLE, setup->border_table & 0xfffffffffcULL);
+	put64(command, POWERVR_FRAGMENT_BORDER_TABLE, (setup->border_table >> 2) & 0x3fffffffffULL);
 	put64(command, POWERVR_FRAGMENT_DBIAS_BASE, setup->dbias_table & 0xfffffffffcULL);
 
 	/*
@@ -303,7 +303,7 @@ powervr_geometry_command(
 
 	/* The stream, the texture unit's border colours and the primitive control. */
 	powervr_geometry_stream(command, setup->stream);
-	put64(command, POWERVR_GEOMETRY_BORDER_TABLE, setup->border_table & 0xfffffffffcULL);
+	put64(command, POWERVR_GEOMETRY_BORDER_TABLE, (setup->border_table >> 2) & 0x3fffffffffULL);
 	put32(command, POWERVR_GEOMETRY_PPP_CONTROL, PPP_WCLAMP_FIXED_POINT);
 
 	/* The tiling control: done at the stream's end, the region header stride. */

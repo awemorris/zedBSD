@@ -149,7 +149,7 @@ static int read_headers(struct file_content_lease *lease, unsigned elf_class, st
 static int copy_segment_snapshot(struct file_content_lease *lease, struct vmspace *vm, uintptr_t destination, off_t source, size_t size);
 static int load_segment_snapshot(struct file_content_lease *lease, struct vmspace *vm, uintptr_t destination, off_t source, size_t size, uint32_t prot);
 #if defined(HAL_ARCH_X86_64) || defined(HAL_ARCH_I386) || defined(HAL_ARCH_M68K) || \
-    defined(HAL_ARCH_PPC32) || defined(HAL_ARCH_PPC64)
+    defined(HAL_ARCH_PPC32) || defined(HAL_ARCH_PPC64) || defined(HAL_ARCH_RISCV64) || defined(HAL_ARCH_RISCV64)
 static int load_static_tls(struct file_content_lease *, struct vmspace *, const struct normalized_program *, uintptr_t *);
 #endif
 static int validate_and_load(struct file_content_lease *lease, struct vmspace *vm, unsigned elf_class, enum elf_load_role role, struct normalized_image *image);
@@ -883,7 +883,7 @@ load_segment_snapshot(
 }
 
 #if defined(HAL_ARCH_X86_64) || defined(HAL_ARCH_I386) || defined(HAL_ARCH_M68K) || \
-    defined(HAL_ARCH_PPC32) || defined(HAL_ARCH_PPC64)
+    defined(HAL_ARCH_PPC32) || defined(HAL_ARCH_PPC64) || defined(HAL_ARCH_RISCV64)
 /* Builds a private initial block and a VM-owned immutable thread template. */
 static int
 load_static_tls(
@@ -1408,7 +1408,7 @@ validate_and_load(
 	/* The runtime linker owns dynamic TLS; static images start with a ready TP. */
 	if (tls != NULL && role == ELF_LOAD_MAIN && interp_count == 0) {
 #if defined(HAL_ARCH_X86_64) || defined(HAL_ARCH_I386) || defined(HAL_ARCH_M68K) || \
-    defined(HAL_ARCH_PPC32) || defined(HAL_ARCH_PPC64)
+    defined(HAL_ARCH_PPC32) || defined(HAL_ARCH_PPC64) || defined(HAL_ARCH_RISCV64) || defined(HAL_ARCH_RISCV64)
 		error = load_static_tls(lease, vm, tls, &image->thread_pointer);
 #else
 		error = ENOEXEC;

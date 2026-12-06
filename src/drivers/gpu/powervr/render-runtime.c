@@ -26,9 +26,11 @@
 #include <stdint.h>
 
 #include <drivers/gpu/gpu.h>
+#include <kern/clock.h>
 #include <kern/kcrt.h>
 #include <kern/klog.h>
 #include <kern/lock.h>
+#include <kern/sched.h>
 #include <uapi/errno.h>
 #include <uapi/gpu.h>
 #include <uapi/gpu-job.h>
@@ -527,26 +529,35 @@ refusal(
 	unsigned room)
 {
 	unsigned long enabled;
+	uint64_t deadline;
+	uint64_t now;
 	int error;
 
-	/* The flags and the ring's use, under the queue lock. */
-	enabled = spin_lock_irqsave(&render->queue_lock);
+	/* Wait boundedly while the ring has less than room free, matching send_waiting. */
+	deadline = sched_ticks() + kern_ms_to_ticks(POWERVR_DEADLINE_MS);
+	for (;;) {
+		/* The flags and the ring's use, under the queue lock. */
+		enabled = spin_lock_irqsave(&render->queue_lock);
 
-	error = 0;
-	if (render->faulted || session->stopping || session->lost || session->isolated) {
-		error = EIO;
-		powervr_render_refusal_log(render, session, "submit");
-	} else if (session->pending_count + session->reserved + room > POWERVR_RENDER_PENDING) {
-		error = EBUSY;
+		error = 0;
+		if (render->faulted || session->stopping || session->lost || session->isolated) {
+			error = EIO;
+			powervr_render_refusal_log(render, session, "submit");
+		} else if (session->pending_count + session->reserved + room > POWERVR_RENDER_PENDING) {
+			error = EBUSY;
+		}
+
+		spin_unlock_irqrestore(&render->queue_lock, enabled);
+
+		if (error != EBUSY)
+			return error;
+
+		now = sched_ticks();
+		if (now >= deadline)
+			return EBUSY;
+
+		sched_sleep(now + kern_ms_to_ticks(1U));
 	}
-
-	spin_unlock_irqrestore(&render->queue_lock, enabled);
-
-	if (error != 0)
-		return error;
-
-	/* Succeeded: the session takes work. */
-	return 0;
 }
 
 /* Runs a frame through the session's executor, made by the first frame. */

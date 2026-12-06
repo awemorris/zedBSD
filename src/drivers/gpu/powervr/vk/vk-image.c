@@ -498,10 +498,8 @@ flat_check(
 {
 	uint32_t allowed;
 
-	/* No flag but cube compatibility (and a storage image's mutable format, storage_check), and a depth of one. */
-	allowed = VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT;
-	if ((info->usage & VK_IMAGE_USAGE_STORAGE_BIT) != 0)
-		allowed |= VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
+	/* No flag but cube compatibility and mutable format (which vk-device.c advertises for 2D images), and a depth of one. */
+	allowed = VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT | VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
 	if ((info->flags & ~allowed) != 0)
 		return ENOTSUP;
 	if (info->extent.depth != 1)

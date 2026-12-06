@@ -264,9 +264,12 @@ shader_spirv_reader_layout_interface(
 	for (index = 0; index < POWERVR_SHADER_OUTPUTS; index++)
 		reader->pixel_tile_request[index] = POWERVR_SHADER_NO_REG;
 	for (;;) {
-		/* Finds the unplaced located interface variable of the lowest location. */
+		/* Finds the unplaced located interface variable of the lowest location (smooth before flat for vertex outputs). */
 		best = 0;
 		for (index = 1; index < reader->bound; index++) {
+			int id_flat;
+			int best_flat;
+
 			id = &reader->ids[index];
 			if (id->kind != ID_POINTER || id->variable != index || (id->flags & FLAG_LOCATION) == 0)
 				continue;
@@ -274,7 +277,9 @@ shader_spirv_reader_layout_interface(
 				continue;
 			if ((done[index / 32U] & (1U << (index % 32U))) != 0)
 				continue;
-			if (best == 0 || id->location < reader->ids[best].location)
+			id_flat = reader->stage == POWERVR_SHADER_VERTEX && id->storage == STORAGE_OUTPUT && (id->flags & FLAG_FLAT) != 0;
+			best_flat = best != 0 && reader->stage == POWERVR_SHADER_VERTEX && reader->ids[best].storage == STORAGE_OUTPUT && (reader->ids[best].flags & FLAG_FLAT) != 0;
+			if (best == 0 || (!id_flat && best_flat) || (id_flat == best_flat && id->location < reader->ids[best].location))
 				best = index;
 		}
 		if (best == 0)
@@ -452,6 +457,51 @@ shader_spirv_reader_entry_prologue(
 				for (component = 0; component < words; component++) {
 					shader_spirv_emit(reader, POWERVR_IR_ITERATE, id->first + component, NULL, NULL, NULL, id->interface + component * 4U, 0);
 					reader->shader->instructions[reader->shader->instruction_count - 1U].flags = POWERVR_IR_LINEAR;
+				}
+				continue;
+			}
+			if (reader->stage == POWERVR_SHADER_VERTEX &&
+			    reader->key != NULL &&
+			    id->location < POWERVR_SHADER_INPUTS &&
+			    reader->key->attribute_formats[id->location] == 81U) {
+				struct powervr_ir_operand raw_word;
+				struct powervr_ir_operand mask16;
+				struct powervr_ir_operand shift16;
+				struct powervr_ir_operand comp;
+				uint32_t raw_id;
+
+				raw_id = shader_spirv_new_value(reader, 1U);
+				shader_spirv_emit(reader, POWERVR_IR_INPUT, raw_id, NULL, NULL, NULL, id->interface, 0);
+				raw_word = shader_spirv_value_operand(raw_id, 0);
+				mask16 = shader_spirv_constant_operand(0xffffU);
+				shift16 = shader_spirv_constant_operand(16U);
+				if (words > 0U)
+					shader_spirv_emit(reader, POWERVR_IR_BIT_AND, id->first + 0U, &raw_word, &mask16, NULL, 0, 0);
+				if (words > 1U)
+					shader_spirv_emit(reader, POWERVR_IR_SHIFT_RIGHT, id->first + 1U, &raw_word, &shift16, NULL, 0, 0);
+				for (component = 2U; component < words && component < 4U; component++) {
+					comp = shader_spirv_constant_operand(component == 3U ? 1U : 0U);
+					shader_spirv_emit(reader, POWERVR_IR_MOVE, id->first + component, &comp, NULL, NULL, 0, 0);
+				}
+				continue;
+			}
+			if (reader->stage == POWERVR_SHADER_VERTEX &&
+			    reader->key != NULL &&
+			    id->location < POWERVR_SHADER_INPUTS &&
+			    reader->key->attribute_formats[id->location] == 37U) {
+				struct powervr_ir_operand raw_word;
+				struct powervr_ir_operand unpacked;
+				uint32_t raw_id;
+				uint32_t value_id;
+
+				raw_id = shader_spirv_new_value(reader, 1U);
+				shader_spirv_emit(reader, POWERVR_IR_INPUT, raw_id, NULL, NULL, NULL, id->interface, 0);
+				raw_word = shader_spirv_value_operand(raw_id, 0);
+				value_id = shader_spirv_new_value(reader, 4U);
+				shader_spirv_emit(reader, POWERVR_IR_UNPACK_CHANNELS, value_id, &raw_word, NULL, NULL, POWERVR_IR_PACK_U8888, 4U);
+				for (component = 0; component < words && component < 4U; component++) {
+					unpacked = shader_spirv_value_operand(value_id, component);
+					shader_spirv_emit(reader, POWERVR_IR_MOVE, id->first + component, &unpacked, NULL, NULL, 0, 0);
 				}
 				continue;
 			}
@@ -1928,10 +1978,14 @@ attribute_words(
 		return 0;
 
 	/*
-	 * The 32-bit formats, R32 to R32G32B32A32 each as UINT, SINT and
-	 * SFLOAT in turn: one word a channel, copied as it is.  Other formats
-	 * need the shader to convert them; outside the subset for now.
+	 * R8G8B8A8_UNORM (37) is fetched as 1 raw 32-bit word and unpacked in
+	 * the vertex shader.  The 32-bit formats, R32 to R32G32B32A32 each as
+	 * UINT, SINT and SFLOAT in turn: one word a channel, copied as it is.
 	 */
+	if (format == 37U || format == 81U) {
+		*format_words = words > 0U ? 1U : 0U;
+		return 0;
+	}
 	if (format < FORMAT_R32_UINT || format > FORMAT_R32G32B32A32_SFLOAT)
 		return ENOTSUP;
 	*format_words = (format - FORMAT_R32_UINT) / 3U + 1U;
@@ -1962,8 +2016,9 @@ attribute_one(
 		return FLOAT_ONE;
 	format = reader->key->attribute_formats[location];
 
-	/* A 32-bit UINT or SINT format (two of each three from R32_UINT on). */
-	if (format >= FORMAT_R32_UINT && format <= FORMAT_R32G32B32A32_SFLOAT && (format - FORMAT_R32_UINT) % 3U != 2U)
+	/* A 32-bit UINT or SINT format (two of each three from R32_UINT on), or R16G16_UINT (81). */
+	if (format == 81U ||
+	    (format >= FORMAT_R32_UINT && format <= FORMAT_R32G32B32A32_SFLOAT && (format - FORMAT_R32_UINT) % 3U != 2U))
 		return 1;
 	return FLOAT_ONE;
 }
