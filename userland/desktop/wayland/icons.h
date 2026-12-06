@@ -58,6 +58,7 @@ enum glass_icon {
 	GLASS_ICON_WIFI_2,
 	GLASS_ICON_WIFI_3,
 	GLASS_ICON_WIFI_4,
+	GLASS_ICON_WIRED,
 	/* The system bar's Bluetooth (ws143-p006): the rune. */
 	GLASS_ICON_BLUETOOTH,
 	/*

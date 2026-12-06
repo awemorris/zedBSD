@@ -1579,18 +1579,7 @@ network_draw_wired(
 	int32_t middle,
 	const float *ink)
 {
-	/* The upper box, and the stem from it. */
-	glass_draw_solid(server, command, (float)(x + 5), (float)(middle - 9), 8.0f, 6.0f, 1.5f, ink);
-	glass_draw_solid(server, command, (float)(x + 8), (float)(middle - 3), 2.0f, 3.0f, 0.0f, ink);
-
-	/* The bar across, and the legs down. */
-	glass_draw_solid(server, command, (float)(x + 2), (float)middle, 14.0f, 2.0f, 0.0f, ink);
-	glass_draw_solid(server, command, (float)(x + 2), (float)middle, 2.0f, 3.0f, 0.0f, ink);
-	glass_draw_solid(server, command, (float)(x + 14), (float)middle, 2.0f, 3.0f, 0.0f, ink);
-
-	/* The two lower boxes. */
-	glass_draw_solid(server, command, (float)(x - 1), (float)(middle + 3), 8.0f, 6.0f, 1.5f, ink);
-	glass_draw_solid(server, command, (float)(x + 11), (float)(middle + 3), 8.0f, 6.0f, 1.5f, ink);
+	glass_draw_icon(server, command, GLASS_ICON_WIRED, x, middle - 10, 20U, ink);
 }
 
 /*

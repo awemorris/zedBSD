@@ -364,6 +364,17 @@ static const struct icon_part icon_parts[GLASS_ICON_COUNT][ICON_PARTS] = {
 		{ ICON_ARC, 12.0f, 19.0f, 14.3f, 225.0f, 90.0f, 0.0f },
 		{ ICON_END, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f }
 	},
+	/* Wired network: a box above two, joined by lines. */
+	{
+		{ ICON_BOX, 8.5f, 3.5f, 15.5f, 8.5f, 1.2f, 0.0f },
+		{ ICON_SEGMENT, 12.0f, 8.5f, 12.0f, 12.5f, 0.0f, 0.0f },
+		{ ICON_SEGMENT, 6.5f, 12.5f, 17.5f, 12.5f, 0.0f, 0.0f },
+		{ ICON_SEGMENT, 6.5f, 12.5f, 6.5f, 15.5f, 0.0f, 0.0f },
+		{ ICON_SEGMENT, 17.5f, 12.5f, 17.5f, 15.5f, 0.0f, 0.0f },
+		{ ICON_BOX, 3.0f, 15.5f, 10.0f, 20.5f, 1.2f, 0.0f },
+		{ ICON_BOX, 14.0f, 15.5f, 21.0f, 20.5f, 1.2f, 0.0f },
+		{ ICON_END, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f }
+	},
 	/* Bluetooth (ws143-p006): the rune, a stem with two arrowheads on its right and the cross that runs back through it. */
 	{
 		{ ICON_SEGMENT, 12.0f, 3.5f, 12.0f, 20.5f, 0.0f, 0.0f },
