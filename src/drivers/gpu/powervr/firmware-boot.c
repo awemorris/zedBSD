@@ -269,7 +269,7 @@ static void watch_thread(void *argument);
 #endif
 
 #ifndef DUST_POWER_BY_HOST
-#define DUST_POWER_BY_HOST		0
+#define DUST_POWER_BY_HOST		1
 #endif
 
 /*
