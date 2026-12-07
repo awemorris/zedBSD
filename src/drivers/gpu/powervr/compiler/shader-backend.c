@@ -268,6 +268,14 @@ static void note_reference(struct shader_backend *backend, unsigned value, unsig
 static int allocate(const struct powervr_ir_shader *shader, struct shader_backend *backend);
 static void compact_temporaries(struct powervr_shader_program *program, struct shader_backend *backend);
 static void propagate_copies(struct powervr_ir_shader *shader);
+static void coalesce_copies(struct powervr_ir_shader *shader);
+static int coalesce_copy(struct powervr_ir_shader *shader, unsigned at);
+static int instruction_uses_value(const struct powervr_ir_instruction *instruction, unsigned value);
+static void mark_branch_targets(const struct shader_backend *backend, uint32_t *target_bits);
+static int is_branch_target(const uint32_t *target_bits, unsigned index);
+static void compact_folded_operations(struct shader_backend *backend);
+static void defer_sample_waits(struct shader_backend *backend);
+static int writes_register_range(const struct shader_machine_operation *operation, struct shader_machine_register base, unsigned count);
 static void simplify_products(struct powervr_ir_shader *shader);
 static void hoist_addends(struct powervr_ir_shader *shader, uint32_t stage);
 static void alias_shared(const struct powervr_ir_shader *shader, const struct powervr_shader_program *program, struct shader_backend *backend);
@@ -295,7 +303,7 @@ static void shared_store(struct powervr_ir_instruction *instruction, unsigned va
 static void drop_unread(struct powervr_ir_shader *shader, struct shader_uniform *uniform, const uint8_t *candidates);
 static int end_on_last(const struct powervr_shader_program *program, const struct shader_backend *backend);
 static void fold_moves(const struct powervr_shader_program *program, struct shader_backend *backend, unsigned output_base);
-static int fold_move(struct shader_backend *backend, unsigned at, unsigned output_base);
+static int fold_move(struct shader_backend *backend, unsigned at, unsigned output_base, const uint32_t *target_bits);
 static int simple_kind(unsigned kind);
 static void merge_iterates(const struct powervr_shader_program *program, struct shader_backend *backend);
 static void reuse_immediates(struct shader_backend *backend);
@@ -314,7 +322,7 @@ static int pairs_with(const struct shader_machine_operation *first, const struct
 static int writes_register(const struct shader_machine_operation *operation, struct shader_machine_register reg);
 static int pack_constant(const struct powervr_ir_instruction *instruction, uint32_t *packed);
 static int pack_channels_fit(uint32_t format, uint32_t channels);
-static int repeated_immediate(const struct shader_backend *backend, unsigned at);
+static int repeated_immediate(const struct shader_backend *backend, unsigned at, const uint32_t *target_bits);
 static unsigned temporary_block(unsigned index);
 static int reads_register(const struct shader_machine_operation *operation, struct shader_machine_register reg);
 static int same_register(struct shader_machine_register a, struct shader_machine_register b);
@@ -500,6 +508,7 @@ shader_backend_build(
 	merge_iterates(program, backend);
 	reuse_immediates(backend);
 	unpack_in_place(program, backend);
+	defer_sample_waits(backend);
 	if (POWERVR_SHADER_PAIR != 0)
 		pair_operations(backend);
 
@@ -544,7 +553,7 @@ compact_temporaries(
 	struct shader_backend *backend)
 {
 	static const unsigned starts[3] = { TEMP_EMC, TEMP_SCRATCH, TEMP_COORDINATES };
-	unsigned ends[3] = { TEMP_SCRATCH, TEMP_COORDINATES, TEMP_COORDINATES + TEMP_BLOCK_PLAIN };
+	unsigned ends[3] = { TEMP_EMC, TEMP_SCRATCH, TEMP_COORDINATES };
 	struct shader_machine_operation *operation;
 	struct shader_machine_register *reg;
 	unsigned used[3];
@@ -554,8 +563,9 @@ compact_temporaries(
 	unsigned index;
 	unsigned slot;
 	unsigned block;
+	unsigned span;
 
-	/* The blocks any operation names. */
+	/* The blocks any operation names, and the highest temporary used in each. */
 	for (block = 0; block < 3U; block++)
 		used[block] = 0;
 	for (index = 0; index < backend->operation_count; index++) {
@@ -566,8 +576,13 @@ compact_temporaries(
 				continue;
 			block = temporary_block(reg->index);
 			used[block] = 1;
-			if (block == 2U && reg->index >= ends[2])
-				ends[2] = reg->index + 1U;
+			span = 1U;
+			if (slot == 3U && operation->kind == MACHINE_SAMPLE)
+				span = operation->immediate != 0 ? POWERVR_IR_TEXTURE_WORDS(operation->immediate) : 2U;
+			else if (slot == 2U && (operation->kind == MACHINE_LOAD || operation->kind == MACHINE_STORE || operation->kind == MACHINE_ATOMIC))
+				span = operation->kind == MACHINE_STORE ? 3U : 2U;
+			if (reg->index + span > ends[block])
+				ends[block] = reg->index + span;
 		}
 	}
 
@@ -732,6 +747,9 @@ compile_program(
 	propagate_copies(shader);
 	remove_dead_writes(shader);
 	fuse_multiply_adds(shader, stage);
+	propagate_copies(shader);
+	remove_dead_writes(shader);
+	coalesce_copies(shader);
 	propagate_copies(shader);
 	remove_dead_writes(shader);
 
@@ -1738,10 +1756,18 @@ end_on_last(
 	const struct shader_backend *backend)
 {
 	const struct shader_machine_operation *last;
+	unsigned index;
 
-	/* A fragment program without branches, with an operation. */
-	if (program->stage != POWERVR_SHADER_FRAGMENT || backend->control_flow != 0 || backend->operation_count == 0)
+	/* A fragment program with an operation and nothing branching past it. */
+	if (program->stage != POWERVR_SHADER_FRAGMENT || backend->operation_count == 0)
 		return 0;
+	if (backend->control_flow != 0) {
+		for (index = 0; index < backend->operation_count; index++) {
+			if (backend->operations[index].kind == MACHINE_BRANCH &&
+			    backend->operations[index].target >= backend->operation_count)
+				return 0;
+		}
+	}
 
 	/* A move, an immediate or a sum of products, on the enabled instances. */
 	last = &backend->operations[backend->operation_count - 1U];
@@ -1765,6 +1791,145 @@ end_on_last(
  * read the source instead, until either is written again.  The move
  * itself goes when nothing reads it any more (remove_dead_writes).
  */
+/* Reports whether an instruction reads or writes a value. */
+static int
+instruction_uses_value(
+	const struct powervr_ir_instruction *instruction,
+	unsigned value)
+{
+	unsigned source;
+
+	if (instruction->destination == value)
+		return 1;
+	for (source = 0; source < POWERVR_IR_SOURCES; source++) {
+		if (instruction->source[source].kind == POWERVR_IR_OPERAND_VALUE &&
+		    instruction->source[source].value == value)
+			return 1;
+	}
+	return 0;
+}
+
+/*
+ * Coalesces a plain one-word move (dst = src) when src is only live
+ * within an enclosing block that dst does not touch and the move
+ * post-dominates src's references, renaming src to dst.
+ */
+static int
+coalesce_copy(
+	struct powervr_ir_shader *shader,
+	unsigned at)
+{
+	struct powervr_ir_instruction *instruction;
+	unsigned dst;
+	unsigned src;
+	unsigned first_ref;
+	unsigned last_ref;
+	unsigned scan;
+	unsigned check_start;
+	unsigned if_bal;
+	unsigned loop_depth;
+	unsigned source;
+	unsigned opcode;
+
+	instruction = &shader->instructions[at];
+	if (instruction->opcode != POWERVR_IR_MOVE || instruction->flags != 0 ||
+	    instruction->source[0].modifiers != 0 || instruction->source[0].kind != POWERVR_IR_OPERAND_VALUE)
+		return 0;
+	dst = instruction->destination;
+	src = instruction->source[0].value;
+	if (dst == 0 || src == 0 || dst == src || dst >= shader->value_count || src >= shader->value_count)
+		return 0;
+	if (shader->values[dst].width != 1 || shader->values[src].width != 1)
+		return 0;
+
+	/* Finds src's full reference span and ensures it is not an aliased input/shared/iterate. */
+	first_ref = UINT32_MAX;
+	last_ref = 0;
+	for (scan = 0; scan < shader->instruction_count; scan++) {
+		if (!instruction_uses_value(&shader->instructions[scan], src))
+			continue;
+		opcode = shader->instructions[scan].opcode;
+		if (shader->instructions[scan].destination == src &&
+		    (opcode == POWERVR_IR_SHARED || opcode == POWERVR_IR_ITERATE || opcode == POWERVR_IR_INPUT))
+			return 0;
+		if (first_ref == UINT32_MAX)
+			first_ref = scan;
+		last_ref = scan;
+	}
+	if (first_ref == UINT32_MAX || first_ref >= at || last_ref != at)
+		return 0;
+
+	/* Walks backward from at to first_ref to verify control-flow post-dominance and find check_start. */
+	check_start = first_ref;
+	if_bal = 0;
+	loop_depth = 0;
+	for (scan = at; scan > first_ref; scan--) {
+		opcode = shader->instructions[scan - 1U].opcode;
+		if (opcode == POWERVR_IR_END_IF) {
+			if_bal++;
+		} else if (opcode == POWERVR_IR_IF) {
+			if (if_bal > 0) {
+				if_bal--;
+			} else {
+				check_start = scan - 1U;
+			}
+		} else if (opcode == POWERVR_IR_ELSE) {
+			if (if_bal == 0)
+				return 0;
+		} else if (opcode == POWERVR_IR_END_LOOP) {
+			loop_depth++;
+		} else if (opcode == POWERVR_IR_LOOP) {
+			if (loop_depth == 0)
+				return 0;
+			loop_depth--;
+		} else if (opcode == POWERVR_IR_BREAK || opcode == POWERVR_IR_CONTINUE || opcode == POWERVR_IR_LOOP_CONTINUE) {
+			if (loop_depth == 0)
+				return 0;
+		}
+	}
+	if (loop_depth != 0)
+		return 0;
+
+	/* Dst must not be read or written anywhere in [check_start, at - 1]. */
+	for (scan = check_start; scan < at; scan++) {
+		if (instruction_uses_value(&shader->instructions[scan], dst))
+			return 0;
+	}
+
+	/* Renames src to dst across [first_ref, at]. */
+	for (scan = first_ref; scan <= at; scan++) {
+		instruction = &shader->instructions[scan];
+		if (instruction->destination == src)
+			instruction->destination = (uint16_t)dst;
+		for (source = 0; source < POWERVR_IR_SOURCES; source++) {
+			if (instruction->source[source].kind == POWERVR_IR_OPERAND_VALUE &&
+			    instruction->source[source].value == src)
+				instruction->source[source].value = (uint16_t)dst;
+		}
+	}
+	return 1;
+}
+
+/* Iteratively coalesces phi-copy moves across the shader's intermediate form. */
+static void
+coalesce_copies(
+	struct powervr_ir_shader *shader)
+{
+	unsigned pass;
+	unsigned at;
+	unsigned changed;
+
+	for (pass = 0; pass < 8U; pass++) {
+		changed = 0;
+		for (at = 0; at < shader->instruction_count; at++) {
+			if (coalesce_copy(shader, at))
+				changed = 1;
+		}
+		if (changed == 0)
+			break;
+	}
+}
+
 static void
 propagate_copies(
 	struct powervr_ir_shader *shader)
@@ -2443,22 +2608,88 @@ free_constant(
  * and its wait followed by the iterate of the next coefficient set into
  * the next register become one iterate of both, the second's wait kept.
  */
+#define TARGET_BIT_WORDS		((SHADER_MACHINE_OPERATIONS + 31U) / 32U)
+
+/* Marks every operation index that a branch targets. */
+static void
+mark_branch_targets(
+	const struct shader_backend *backend,
+	uint32_t *target_bits)
+{
+	unsigned index;
+	unsigned target;
+
+	for (index = 0; index < TARGET_BIT_WORDS; index++)
+		target_bits[index] = 0;
+	if (backend->control_flow == 0)
+		return;
+	for (index = 0; index < backend->operation_count; index++) {
+		if (backend->operations[index].kind != MACHINE_BRANCH)
+			continue;
+		target = backend->operations[index].target;
+		if (target < backend->operation_count)
+			target_bits[target >> 5] |= 1U << (target & 31U);
+	}
+}
+
+/* Reports whether an operation index is a branch target. */
+static int
+is_branch_target(
+	const uint32_t *target_bits,
+	unsigned index)
+{
+	return (target_bits[index >> 5] & (1U << (index & 31U))) != 0;
+}
+
+/* Closes up folded operations and remaps branch targets. */
+static void
+compact_folded_operations(
+	struct shader_backend *backend)
+{
+	unsigned at;
+	unsigned kept;
+
+	kept = 0;
+	for (at = 0; at < backend->operation_count; at++) {
+		backend->group_first[at] = (uint16_t)kept;
+		if (backend->operations[at].kind == MACHINE_FOLDED)
+			continue;
+		if (kept != at)
+			backend->operations[kept] = backend->operations[at];
+		kept++;
+	}
+	if (kept == backend->operation_count)
+		return;
+	if (backend->control_flow != 0) {
+		for (at = 0; at < kept; at++) {
+			if (backend->operations[at].kind != MACHINE_BRANCH)
+				continue;
+			if (backend->operations[at].target >= backend->operation_count)
+				backend->operations[at].target = kept;
+			else
+				backend->operations[at].target = backend->group_first[backend->operations[at].target];
+		}
+	}
+	backend->operation_count = kept;
+}
+
 static void
 merge_iterates(
 	const struct powervr_shader_program *program,
 	struct shader_backend *backend)
 {
+	uint32_t target_bits[TARGET_BIT_WORDS];
 	struct shader_machine_operation *first;
 	const struct shader_machine_operation *wait;
 	const struct shader_machine_operation *next;
 	unsigned words;
 	unsigned at;
 	unsigned last;
-	unsigned kept;
 
-	/* Fragment programs without branches only (no branch targets to keep). */
-	if (program->stage != POWERVR_SHADER_FRAGMENT || backend->control_flow != 0)
+	/* Fragment programs only. */
+	if (program->stage != POWERVR_SHADER_FRAGMENT)
 		return;
+	mark_branch_targets(backend, target_bits);
 
 	/* Each iterate takes the iterates that follow it (each with its wait after it), marking them and the waits between folded. */
 	for (at = 0; at < backend->operation_count; at++) {
@@ -2467,6 +2698,8 @@ merge_iterates(
 			continue;
 		last = at;
 		while (last + 3U < backend->operation_count) {
+			if (is_branch_target(target_bits, last + 1U) || is_branch_target(target_bits, last + 2U) || is_branch_target(target_bits, last + 3U))
+				break;
 			wait = &backend->operations[last + 1U];
 			next = &backend->operations[last + 2U];
 			words = first->variant + 1U;
@@ -2486,69 +2719,57 @@ merge_iterates(
 	}
 
 	/* The rest close up. */
-	kept = 0;
-	for (at = 0; at < backend->operation_count; at++) {
-		if (backend->operations[at].kind == MACHINE_FOLDED)
-			continue;
-		if (kept != at)
-			backend->operations[kept] = backend->operations[at];
-		kept++;
-	}
-	backend->operation_count = kept;
+	compact_folded_operations(backend);
 }
 
 /*
- * In a program without branches, drops an immediate into a register that
- * already holds that value from the last immediate into it, nothing
- * having written it since (the reader names a constant operand by
- * an immediate into the scratch temporary at each use, four in a row
- * for a vector scaled by one constant).
+ * Drops an immediate or shared/constant move into a register that already
+ * holds that value from the last load into it within the same basic block.
  */
 static void
 reuse_immediates(
 	struct shader_backend *backend)
 {
+	uint32_t target_bits[TARGET_BIT_WORDS];
 	unsigned at;
-	unsigned kept;
 
-	/* Programs without branches only (no paths join). */
-	if (backend->control_flow != 0)
-		return;
+	mark_branch_targets(backend, target_bits);
 
-	/* Each repeated immediate is marked folded, then the rest close up. */
+	/* Each repeated immediate or shared load is marked folded, then the rest close up. */
 	for (at = 0; at < backend->operation_count; at++) {
-		if (repeated_immediate(backend, at))
+		if (repeated_immediate(backend, at, target_bits))
 			backend->operations[at].kind = MACHINE_FOLDED;
 	}
-	kept = 0;
-	for (at = 0; at < backend->operation_count; at++) {
-		if (backend->operations[at].kind == MACHINE_FOLDED)
-			continue;
-		if (kept != at)
-			backend->operations[kept] = backend->operations[at];
-		kept++;
-	}
-	backend->operation_count = kept;
+	compact_folded_operations(backend);
 }
 
-/* Reports whether the immediate at an index writes the value its register holds from an earlier immediate. */
+/* Reports whether the immediate or shared/constant move at an index writes the value its register already holds. */
 static int
 repeated_immediate(
 	const struct shader_backend *backend,
-	unsigned at)
+	unsigned at,
+	const uint32_t *target_bits)
 {
 	const struct shader_machine_operation *immediate;
 	const struct shader_machine_operation *other;
 	unsigned before;
+	int is_shared_move;
 
-	/* A plain immediate into a temporary. */
+	/* A plain immediate or shared/constant move into a temporary. */
 	immediate = &backend->operations[at];
-	if (immediate->kind != MACHINE_IMMEDIATE || immediate->end != 0 || immediate->condition != POWERVR_USC_RUN_ENABLED ||
+	if (immediate->end != 0 || immediate->condition != POWERVR_USC_RUN_ENABLED ||
 	    immediate->destination[0].bank != POWERVR_USC_BANK_TEMPORARY)
 		return 0;
+	is_shared_move = immediate->kind == MACHINE_MOVE && immediate->variant == 0 && immediate->modifiers[0] == 0 &&
+	    (immediate->source[0].bank == POWERVR_USC_BANK_SHARED ||
+	     (immediate->source[0].bank == POWERVR_USC_BANK_SPECIAL && immediate->source[0].index < SPECIAL_PIXEL_OUTPUT));
+	if (immediate->kind != MACHINE_IMMEDIATE && !is_shared_move)
+		return 0;
 
-	/* Back to the last write of its register: through simple operations, waits and vertex writes that leave it. */
+	/* Back to the last write of its register within the same basic block. */
 	for (before = at; before > 0; before--) {
+		if (is_branch_target(target_bits, before))
+			return 0;
 		other = &backend->operations[before - 1U];
 		if (other->kind == MACHINE_FOLDED || other->kind == MACHINE_WAIT || other->kind == MACHINE_VERTEX_WRITE)
 			continue;
@@ -2556,37 +2777,43 @@ repeated_immediate(
 			return 0;
 		if (same_register(other->destination[1], immediate->destination[0]))
 			return 0;
-		if (same_register(other->destination[0], immediate->destination[0]))
-			return other->kind == MACHINE_IMMEDIATE && other->immediate == immediate->immediate &&
-			       other->condition == POWERVR_USC_RUN_ENABLED;
+		if (same_register(other->destination[0], immediate->destination[0])) {
+			if (immediate->kind == MACHINE_IMMEDIATE)
+				return other->kind == MACHINE_IMMEDIATE && other->immediate == immediate->immediate &&
+				       other->condition == POWERVR_USC_RUN_ENABLED;
+			return other->kind == MACHINE_MOVE && other->variant == 0 && other->modifiers[0] == 0 &&
+			       other->condition == POWERVR_USC_RUN_ENABLED &&
+			       same_register(other->source[0], immediate->source[0]);
+		}
 	}
 	return 0;
 }
 
 /*
- * In a fragment program without branches, unpacks the colour already in
- * a pixel output register from the register itself under the overlap
- * check, where it was moved into a temporary first (a group a
- * blended pixel).
+ * Unpacks the colour already in a pixel output register from the register
+ * itself under the overlap check, where it was moved into a temporary first.
  */
 static void
 unpack_in_place(
 	const struct powervr_shader_program *program,
 	struct shader_backend *backend)
 {
+	uint32_t target_bits[TARGET_BIT_WORDS];
 	struct shader_machine_operation *move;
 	struct shader_machine_operation *unpack;
 	unsigned at;
 	unsigned next;
-	unsigned kept;
 	int read;
 
-	/* Fragment programs without branches only (no branch targets to keep). */
-	if (program->stage != POWERVR_SHADER_FRAGMENT || backend->control_flow != 0)
+	/* Fragment programs only. */
+	if (program->stage != POWERVR_SHADER_FRAGMENT)
 		return;
+	mark_branch_targets(backend, target_bits);
 
 	/* A checked move out of a pixel output register into a temporary only the unpack after it reads. */
 	for (at = 0; at + 1U < backend->operation_count; at++) {
+		if (is_branch_target(target_bits, at + 1U))
+			continue;
 		move = &backend->operations[at];
 		unpack = &backend->operations[at + 1U];
 		if (move->kind != MACHINE_MOVE || move->variant != 1 || move->modifiers[0] != 0 || move->source[0].bank != POWERVR_USC_BANK_SPECIAL ||
@@ -2596,6 +2823,13 @@ unpack_in_place(
 			continue;
 		read = 0;
 		for (next = at + 2U; next < backend->operation_count; next++) {
+			if (is_branch_target(target_bits, next) ||
+			    backend->operations[next].kind == MACHINE_BRANCH ||
+			    backend->operations[next].kind == MACHINE_CONDITION ||
+			    backend->operations[next].kind == MACHINE_TEST_ZERO) {
+				read = 1;
+				break;
+			}
 			if (reads_register(&backend->operations[next], move->destination[0])) {
 				read = 1;
 				break;
@@ -2611,15 +2845,7 @@ unpack_in_place(
 	}
 
 	/* The rest close up. */
-	kept = 0;
-	for (at = 0; at < backend->operation_count; at++) {
-		if (backend->operations[at].kind == MACHINE_FOLDED)
-			continue;
-		if (kept != at)
-			backend->operations[kept] = backend->operations[at];
-		kept++;
-	}
-	backend->operation_count = kept;
+	compact_folded_operations(backend);
 }
 
 /*
@@ -2870,6 +3096,7 @@ static void
 pair_operations(
 	struct shader_backend *backend)
 {
+	uint32_t target_bits[TARGET_BIT_WORDS];
 	struct shader_machine_operation moved;
 	struct shader_machine_operation *first;
 	struct powervr_usc_group group;
@@ -2880,11 +3107,9 @@ pair_operations(
 	unsigned swap;
 	size_t size;
 
-	/* Programs without branches only (moving operations keeps no branch targets). */
-	if (backend->control_flow != 0)
-		return;
+	mark_branch_targets(backend, target_bits);
 
-	/* Each operation not yet in a pair looks ahead for one to pair with. */
+	/* Each operation not yet in a pair looks ahead within its basic block for one to pair with. */
 	for (at = 0; at + 1U < backend->operation_count; at++) {
 		first = &backend->operations[at];
 		if (!pairable(first) || first->end != 0)
@@ -2892,6 +3117,8 @@ pair_operations(
 		found = backend->operation_count;
 		swap = 0;
 		for (next = at + 1U; next < backend->operation_count && next <= at + PAIR_WINDOW; next++) {
+			if (is_branch_target(target_bits, next))
+				break;
 			/*
 			 * One that pairs, commutes with the first and with all
 			 * between, and whose pair encodes, the first in phase 0 or,
@@ -3077,33 +3304,126 @@ temporary_block(
  * were moved side by side for the pack after being computed, a move a
  * word a pixel).
  */
+/* Reports whether an operation writes any register in [base, base + count). */
+static int
+writes_register_range(
+	const struct shader_machine_operation *operation,
+	struct shader_machine_register base,
+	unsigned count)
+{
+	unsigned slot;
+	unsigned span;
+	struct shader_machine_register dst;
+
+	for (slot = 0; slot < 2U; slot++) {
+		dst = operation->destination[slot];
+		if (dst.bank != base.bank)
+			continue;
+		span = 1U;
+		if (slot == 0 && (operation->kind == MACHINE_SAMPLE || operation->kind == MACHINE_ITERATE_SAMPLE))
+			span = operation->half != 0 ? 2U : 4U;
+		else if (slot == 0 && operation->kind == MACHINE_ITERATE)
+			span = operation->variant + 1U;
+		if (dst.index + span > base.index && dst.index < base.index + count)
+			return 1;
+	}
+	return 0;
+}
+
+/*
+ * Defers each sample's wait (WDF) forward past independent ALU operations
+ * and subsequent samples until its result is read or overwritten, or
+ * merges it into a later wait, allowing multiple samples to overlap.
+ */
+static void
+defer_sample_waits(
+	struct shader_backend *backend)
+{
+	uint32_t target_bits[TARGET_BIT_WORDS];
+	struct shader_machine_operation *sample;
+	struct shader_machine_operation *next_op;
+	struct shader_machine_register dst;
+	unsigned count;
+	unsigned at;
+	unsigned pos;
+	unsigned word;
+	int conflict;
+
+	mark_branch_targets(backend, target_bits);
+
+	for (at = backend->operation_count; at > 1U; at--) {
+		unsigned wait_idx = at - 1U;
+		if (backend->operations[wait_idx].kind != MACHINE_WAIT || backend->operations[wait_idx].end != 0)
+			continue;
+		if (is_branch_target(target_bits, wait_idx))
+			continue;
+		sample = &backend->operations[wait_idx - 1U];
+		if (sample->kind != MACHINE_SAMPLE &&
+		    !(sample->kind == MACHINE_ITERATE_SAMPLE && sample->variant == 0))
+			continue;
+		dst = sample->destination[0];
+		if (dst.bank != POWERVR_USC_BANK_TEMPORARY)
+			continue;
+		count = sample->half != 0 ? 2U : 4U;
+
+		/* Slides wait_idx forward past independent operations until a conflict or another wait. */
+		pos = wait_idx;
+		while (pos + 1U < backend->operation_count) {
+			if (is_branch_target(target_bits, pos + 1U))
+				break;
+			next_op = &backend->operations[pos + 1U];
+			if (next_op->kind == MACHINE_WAIT) {
+				/* Merged into the later wait. */
+				backend->operations[pos].kind = MACHINE_FOLDED;
+				break;
+			}
+			if (next_op->kind == MACHINE_BRANCH || next_op->kind == MACHINE_CONDITION ||
+			    next_op->kind == MACHINE_TEST_ZERO || next_op->kind == MACHINE_END ||
+			    next_op->kind == MACHINE_VERTEX_END || next_op->kind == MACHINE_FEEDBACK ||
+			    next_op->kind == MACHINE_LOAD || next_op->kind == MACHINE_STORE ||
+			    next_op->kind == MACHINE_ATOMIC || next_op->kind == MACHINE_ITERATE_SAMPLE ||
+			    next_op->end != 0)
+				break;
+			conflict = writes_register_range(next_op, dst, count);
+			for (word = 0; word < count && !conflict; word++) {
+				struct shader_machine_register r = { dst.bank, (uint16_t)(dst.index + word) };
+				if (reads_register(next_op, r))
+					conflict = 1;
+			}
+			if (conflict)
+				break;
+			/* Swaps WAIT forward with next_op. */
+			{
+				struct shader_machine_operation tmp = backend->operations[pos];
+				backend->operations[pos] = backend->operations[pos + 1U];
+				backend->operations[pos + 1U] = tmp;
+			}
+			pos++;
+		}
+	}
+	compact_folded_operations(backend);
+}
+
 static void
 fold_moves(
 	const struct powervr_shader_program *program,
 	struct shader_backend *backend,
 	unsigned output_base)
 {
+	uint32_t target_bits[TARGET_BIT_WORDS];
 	unsigned at;
-	unsigned kept;
 
-	/* Fragment programs without branches only (no branch targets to keep). */
-	if (program->stage != POWERVR_SHADER_FRAGMENT || backend->control_flow != 0)
+	/* Fragment programs only. */
+	if (program->stage != POWERVR_SHADER_FRAGMENT)
 		return;
+	mark_branch_targets(backend, target_bits);
 
 	/* Each move that can fold is marked folded, then the rest close up. */
 	for (at = 0; at < backend->operation_count; at++) {
-		if (fold_move(backend, at, output_base))
+		if (fold_move(backend, at, output_base, target_bits))
 			backend->operations[at].kind = MACHINE_FOLDED;
 	}
-	kept = 0;
-	for (at = 0; at < backend->operation_count; at++) {
-		if (backend->operations[at].kind == MACHINE_FOLDED)
-			continue;
-		if (kept != at)
-			backend->operations[kept] = backend->operations[at];
-		kept++;
-	}
-	backend->operation_count = kept;
+	compact_folded_operations(backend);
 }
 
 /* Folds the move at an index into the operation that computed its source; reports whether it did (output_base: the first colour temporary). */
@@ -3111,7 +3431,8 @@ static int
 fold_move(
 	struct shader_backend *backend,
 	unsigned at,
-	unsigned output_base)
+	unsigned output_base,
+	const uint32_t *target_bits)
 {
 	struct shader_machine_operation *move;
 	struct shader_machine_operation *producer;
@@ -3127,15 +3448,19 @@ fold_move(
 		return 0;
 	source = move->source[0];
 	destination = move->destination[0];
-	if (source.bank != POWERVR_USC_BANK_TEMPORARY || destination.bank != POWERVR_USC_BANK_TEMPORARY || same_register(source, destination))
+	if (source.bank != POWERVR_USC_BANK_TEMPORARY || destination.bank != POWERVR_USC_BANK_TEMPORARY)
 		return 0;
+	if (same_register(source, destination))
+		return 1;
 
 	/* A colour's temporary (read after the program ends) is never the source. */
 	if (source.index >= output_base)
 		return 0;
 
-	/* The operation that last wrote the source: a simple one, or an iterate of one word; only simple ones, iterates or waits in between, away from both registers. */
+	/* The operation that last wrote the source within the same basic block. */
 	for (found = at; found > 0; found--) {
+		if (is_branch_target(target_bits, found))
+			return 0;
 		other = &backend->operations[found - 1U];
 		if (other->kind == MACHINE_FOLDED)
 			continue;
@@ -3154,13 +3479,17 @@ fold_move(
 	    producer->condition != POWERVR_USC_RUN_ENABLED || reads_register(producer, destination))
 		return 0;
 
-	/* Nothing after the move reads the source before writing it. */
+	/* Nothing after the move reads the source before writing it (within the basic block). */
 	for (next = at + 1U; next < backend->operation_count; next++) {
+		if (is_branch_target(target_bits, next))
+			return 0;
 		other = &backend->operations[next];
 		if (reads_register(other, source))
 			return 0;
 		if (same_register(other->destination[0], source))
 			break;
+		if (other->kind == MACHINE_BRANCH || other->kind == MACHINE_CONDITION || other->kind == MACHINE_TEST_ZERO)
+			return 0;
 	}
 
 	/* Succeeded: the producer writes the move's destination. */
@@ -3294,6 +3623,11 @@ dead_write(
 		return 0;
 	if (value == 0 || value >= shader->value_count || shader->values[value].width != 1)
 		return 0;
+
+	/* A self-move without modifiers is a no-op. */
+	if (opcode == POWERVR_IR_MOVE && instruction->flags == 0 && instruction->source[0].modifiers == 0 &&
+	    instruction->source[0].kind == POWERVR_IR_OPERAND_VALUE && instruction->source[0].value == value)
+		return 1;
 
 	/* A value nothing reads anywhere. */
 	if (value_references(shader, value, &writes, &writer) == 0)
