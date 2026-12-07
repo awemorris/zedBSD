@@ -1469,7 +1469,10 @@ render_import(
 
 	/* A new handle, mapped into this session, holding the buffer on its own. */
 	powervr_buffer_retain(render, shared->buffer);
-	error = resource_make(session, shared->buffer, 1, 1, &resource);
+	if (shared->buffer->gpu_cached && flags == 0U)
+		error = resource_make(session, shared->buffer, 0, 0, &resource);
+	else
+		error = resource_make(session, shared->buffer, 1, 1, &resource);
 	powervr_buffer_put(render, shared->buffer);
 	if (error != 0)
 		return error;

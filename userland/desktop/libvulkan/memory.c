@@ -1077,8 +1077,7 @@ memory_allocate(
 
 		/* Only the explicit public reference-bearing handle requests the opaque native route. */
 		export = (const VkExportMemoryAllocateInfo *)next;
-		if (export->handleTypes == VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT &&
-		    owner->object.context->external_memory_type == VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT)
+		if (export->handleTypes == VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT)
 			external_type = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT;
 	}
 
