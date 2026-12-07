@@ -218,7 +218,7 @@
          mEnabledDeviceExtensions.push_back(VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
      }
  
-+#if !defined(ANGLE_USE_VULKAN_NULL_DISPLAY)
++#if !defined(ANGLE_USE_VULKAN_NULL_DISPLAY) || defined(__ZEDBSD__)
      if (mFeatures.supportsIncrementalPresent.enabled)
      {
          mEnabledDeviceExtensions.push_back(VK_KHR_INCREMENTAL_PRESENT_EXTENSION_NAME);

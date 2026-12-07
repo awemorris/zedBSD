@@ -171,7 +171,19 @@ kwl_schedule(
 			/* A commit whose image is still being drawn waits for a later pass. */
 			ready = kwl_fence_ready(server, surface);
 			if (ready) {
-				if (!(server->overlay_active && surface == server->overlay_surface))
+				int occluded_parent = server->overlay_active &&
+					!server->overlay_below &&
+					server->overlay_parent != NULL &&
+					surface == server->overlay_parent &&
+					server->overlay_parent->fullscreen &&
+					server->overlay_dst_x == 0 &&
+					server->overlay_dst_y == 0 &&
+					server->compose != NULL &&
+					server->overlay_dst_w == server->compose->mode_width &&
+					server->overlay_dst_h == server->compose->mode_height;
+
+				if (!(server->overlay_active && surface == server->overlay_surface) &&
+				    !occluded_parent)
 					adopted_other = 1;
 				adopt_commit(server, surface);
 			}

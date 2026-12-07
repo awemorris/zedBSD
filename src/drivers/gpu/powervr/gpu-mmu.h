@@ -134,7 +134,7 @@ struct powervr_gpu_mmu {
  * and the ranges taken in it, kept sorted.  Every range is followed by
  * one unmapped page, so an overrun faults instead of reaching the next.
  */
-#define POWERVR_GPU_SPACE_RANGES	512U
+#define POWERVR_GPU_SPACE_RANGES	4096U
 
 struct powervr_gpu_range {
 	uint64_t start;

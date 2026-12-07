@@ -1522,8 +1522,8 @@ video_pool_make(
 		if (error != 0)
 			break;
 		error = powervr_resource_make(render_session, picture->buffer, 1, 0, &picture->resource);
+		powervr_buffer_put(render_session->render, picture->buffer);
 		if (error != 0) {
-			powervr_buffer_put(render_session->render, picture->buffer);
 			picture->buffer = NULL;
 			break;
 		}

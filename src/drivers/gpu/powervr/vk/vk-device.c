@@ -523,7 +523,7 @@ limits(
 	limit->maxUniformBufferRange = 16384;
 	limit->maxStorageBufferRange = 1U << 27;
 	limit->maxPushConstantsSize = 128;
-	limit->maxMemoryAllocationCount = 256;
+	limit->maxMemoryAllocationCount = 4096;
 	limit->maxSamplerAllocationCount = 4000;
 	limit->bufferImageGranularity = 1;
 	limit->maxBoundDescriptorSets = POWERVR_VK_SETS_MAX;

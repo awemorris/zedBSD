@@ -215,10 +215,12 @@ kwl_subsurface_applied(
 	for (child = surface->sub_children; child != NULL; child = child->sub_next) {
 		/* The position set for this commit. */
 		if (child->sub_moved) {
-			child->sub_x = child->sub_pending_x;
-			child->sub_y = child->sub_pending_y;
 			child->sub_moved = 0;
-			surface->client->server->dirty = 1;
+			if (child->sub_x != child->sub_pending_x || child->sub_y != child->sub_pending_y) {
+				child->sub_x = child->sub_pending_x;
+				child->sub_y = child->sub_pending_y;
+				surface->client->server->dirty = 1;
+			}
 		}
 
 		/* A synchronized child's cached commit shows with its parent. */

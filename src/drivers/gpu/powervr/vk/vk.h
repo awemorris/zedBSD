@@ -43,15 +43,15 @@ struct powervr_vk_executor;
 
 /* The scratch one command decodes its records into, and the most live objects of a session. */
 #define POWERVR_VK_ARENA_BYTES		(128U * 1024U)
-#define POWERVR_VK_OBJECT_LIMIT		1024U
+#define POWERVR_VK_OBJECT_LIMIT		16384U
 
 /*
  * The buckets a session's published identities are found by: the
- * compositor's session holds hundreds of objects, and every
+ * compositor's and browser's sessions hold thousands of objects, and every
  * recorded command finds its objects, so a walk of one list cost the
  * End of a frame's command buffer about 10 ms on the VisionFive 2.
  */
-#define POWERVR_VK_OBJECT_BUCKETS	256U
+#define POWERVR_VK_OBJECT_BUCKETS	1024U
 
 /*
  * The memory types: device local only (type 0) and host visible and

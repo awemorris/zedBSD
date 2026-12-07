@@ -127,12 +127,17 @@ kwl_viewport_commit(
 	/* Nothing changed since the last commit. */
 	if (!surface->viewport_changed)
 		return;
+	surface->viewport_changed = 0;
+
+	if (memcmp(surface->source, surface->pending_source, sizeof(surface->source)) == 0 &&
+	    memcmp(surface->destination, surface->pending_destination, sizeof(surface->destination)) == 0 &&
+	    surface->buffer_scale == surface->pending_buffer_scale)
+		return;
 
 	/* The pending source, destination and buffer scale become the surface's. */
 	memcpy(surface->source, surface->pending_source, sizeof(surface->source));
 	memcpy(surface->destination, surface->pending_destination, sizeof(surface->destination));
 	surface->buffer_scale = surface->pending_buffer_scale;
-	surface->viewport_changed = 0;
 	surface->client->server->dirty = 1;
 	printf("KWL VIEWPORT surface=%u source=%d,%d,%d,%d destination=%d,%d buffer_scale=%u\n", surface->id,
 	       surface->source[0], surface->source[1], surface->source[2], surface->source[3],

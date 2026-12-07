@@ -57,7 +57,7 @@
  * is one physically contiguous run, which may not be found when memory is
  * fragmented (the allocation then fails as out of device memory).
  */
-#define POWERVR_RENDER_RESOURCES	256U
+#define POWERVR_RENDER_RESOURCES	4096U
 #define POWERVR_RENDER_MAX_BYTES	0x40000000ULL
 #define POWERVR_RENDER_PENDING		64U
 

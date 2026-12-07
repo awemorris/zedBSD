@@ -3578,6 +3578,16 @@
    for (OverlayStrategy strategy : available_strategies_) {
      switch (strategy) {
        case OverlayStrategy::kFullscreen:
+@@ -426,6 +431,9 @@
+       surface_iterator->overlay_handled =
+           ozone_surface_iterator->overlay_handled;
+       surface_iterator->display_rect = ozone_surface_iterator->display_rect;
++#if BUILDFLAG(IS_ZEDBSD)
++      surface_iterator->uv_rect = ozone_surface_iterator->crop_rect;
++#endif
+     }
+   }
+ }
 --- a/components/viz/service/display/skia_renderer.cc
 +++ b/components/viz/service/display/skia_renderer.cc
 @@ -2892,13 +2892,18 @@

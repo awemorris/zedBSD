@@ -20,7 +20,7 @@
 #define GPU_DISPLAY_OPS_KNOWN_FLAGS	(DRV_GPU_DISPLAY_UNGATED | DRV_GPU_DISPLAY_ROTATE_180)
 
 /* Every flag of gpu_display_plane_state.flags a commit may carry. */
-#define GPU_DISPLAY_PLANE_KNOWN_FLAGS	(GPU_DISPLAY_PLANE_SHOWN | GPU_DISPLAY_PLANE_IMAGE | GPU_DISPLAY_PLANE_ROTATE_180)
+#define GPU_DISPLAY_PLANE_KNOWN_FLAGS	(GPU_DISPLAY_PLANE_SHOWN | GPU_DISPLAY_PLANE_IMAGE | GPU_DISPLAY_PLANE_ROTATE_180 | GPU_DISPLAY_PLANE_BELOW)
 
 /*
  * Checks the flags of a backend's display operations at registration.
@@ -70,7 +70,8 @@ gpu_display_present_flags_check(
 /*
  * Checks one commit plane's flags, without the backend.
  *
- * Only the primary may be turned, and only while it is shown.
+ * Only the primary may be turned, only overlays may stack below, and either
+ * applies only while the plane is shown.
  */
 static inline int
 gpu_display_plane_flags_check(
@@ -80,6 +81,14 @@ gpu_display_plane_flags_check(
 	/* Refuses a flag the commit does not define. */
 	if ((flags & ~GPU_DISPLAY_PLANE_KNOWN_FLAGS) != 0U)
 		return EINVAL;
+
+	/* Only shown overlays may stack below the primary. */
+	if ((flags & GPU_DISPLAY_PLANE_BELOW) != 0U) {
+		if (plane == GPU_DISPLAY_PLANE_PRIMARY)
+			return EINVAL;
+		if ((flags & GPU_DISPLAY_PLANE_SHOWN) == 0U)
+			return EINVAL;
+	}
 
 	/* An unturned plane needs nothing more. */
 	if ((flags & GPU_DISPLAY_PLANE_ROTATE_180) == 0U)
@@ -93,7 +102,7 @@ gpu_display_plane_flags_check(
 	if ((flags & GPU_DISPLAY_PLANE_SHOWN) == 0U)
 		return EINVAL;
 
-	/* Succeeded: the turn applies to the shown primary. */
+	/* Succeeded: the flags apply to this plane. */
 	return 0;
 }
 

@@ -311,6 +311,7 @@ static void display_overlay_image_retire(struct wsi_display_image *image);
 static void display_overlay_ready_wait_locked(struct wsi_display_plane *plane, uint64_t ticket);
 static void display_overlay_unretire_locked(struct wsi_display_overlay *overlay, struct wsi_display_image *image);
 static void display_overlay_record_locked(struct wsi_display_overlay *overlay, VkBool32 shown, struct wsi_display_image *image, uint64_t sequence);
+static void display_direct_overlay_record_locked(struct wsi_display_plane *plane, VkBool32 shown, struct wsi_display_image *image, uint64_t sequence);
 static VkBool32 display_overlay_reap_locked(struct wsi_display_plane *plane, VkBool32 every);
 static void display_overlay_adopted_locked(struct wsi_display_plane *plane, uint64_t adopted);
 static VkResult display_overlay_wait(struct wsi_display_plane *plane, uint64_t sequence, uint64_t timeout);
@@ -2678,17 +2679,13 @@ display_primary_commit(
 	for (at = 0U; at + 1U < count; at++) {
 		if (at + 1U == direct_at) {
 			struct wsi_display_image *next_active;
-			struct wsi_display_image *prev_active;
 
 			next_active = plane->direct_overlay.shown != VK_FALSE ? plane->direct_overlay.staged : NULL;
-			prev_active = plane->direct_overlay.active;
 			if (request.planes[direct_at].result == GPU_DISPLAY_PLANE_APPLIED) {
-				if (prev_active != NULL) {
-					prev_active->retire_sequence = request.sequence;
-					prev_active->retire_next = plane->overlays[0].retiring;
-					plane->overlays[0].retiring = prev_active;
-				}
-				plane->direct_overlay.active = next_active;
+				display_direct_overlay_record_locked(plane,
+								     plane->direct_overlay.shown,
+								     next_active,
+								     request.sequence);
 				if (!plane->direct_overlay.shown && plane->direct_overlay.staged != NULL)
 					plane->direct_overlay.staged->holds--;
 				if (direct_serial > plane->overlays[0].recorded_serial)
@@ -3580,6 +3577,43 @@ display_overlay_record_locked(
 }
 
 /*
+ * Updates direct overlay active/retiring state without duplicating list entries
+ * when the same buffer is committed repeatedly or reused before adoption.
+ */
+static void
+display_direct_overlay_record_locked(
+	struct wsi_display_plane *plane,
+	VkBool32 shown,
+	struct wsi_display_image *image,
+	uint64_t sequence)
+{
+	struct wsi_display_overlay *overlay;
+	struct wsi_display_image *prev_active;
+
+	overlay = &plane->overlays[0];
+	prev_active = plane->direct_overlay.active;
+	if (shown != VK_FALSE && prev_active == image) {
+		if (image != NULL)
+			image->holds--;
+		return;
+	}
+	if (prev_active != NULL) {
+		if (prev_active->retire_sequence != 0U)
+			display_overlay_unretire_locked(overlay, prev_active);
+		prev_active->retire_sequence = sequence;
+		prev_active->retire_next = overlay->retiring;
+		overlay->retiring = prev_active;
+	}
+	if (shown != VK_FALSE && image != NULL) {
+		if (image->retire_sequence != 0U)
+			display_overlay_unretire_locked(overlay, image);
+		plane->direct_overlay.active = image;
+	} else {
+		plane->direct_overlay.active = NULL;
+	}
+}
+
+/*
  * Lets go of the retiring images whose replacement is adopted, or of every
  * one; the caller holds display_overlay_mutex.  Reports whether one went.
  */
@@ -4086,8 +4120,13 @@ vkDestroyOverlayBufferZEDBSD(
 	image = (struct wsi_display_image *)(uintptr_t)handle;
 	lease = vulkan_wsi_swapchain_display_lease != NULL ? vulkan_wsi_swapchain_display_lease(swapchain) : NULL;
 	if (lease != NULL && lease->plane != NULL) {
+		int need_hide;
+
 		plane = lease->plane;
-		if (plane->direct_overlay.active == image) {
+		pthread_mutex_lock(&display_overlay_mutex);
+		need_hide = plane->direct_overlay.active == image;
+		pthread_mutex_unlock(&display_overlay_mutex);
+		if (need_hide) {
 			VkOverlayPresentZEDBSD hide;
 
 			memset(&hide, 0, sizeof(hide));
@@ -4105,6 +4144,15 @@ vkDestroyOverlayBufferZEDBSD(
 		pthread_mutex_unlock(&display_overlay_mutex);
 		if (target != 0U)
 			(void)display_overlay_wait(plane, target, 1000000000ULL);
+		pthread_mutex_lock(&display_overlay_mutex);
+		(void)display_overlay_reap_locked(plane, VK_FALSE);
+		if (plane->direct_overlay.active == image) {
+			image->holds--;
+			plane->direct_overlay.active = NULL;
+		}
+		if (image->retire_sequence != 0U)
+			display_overlay_unretire_locked(&plane->overlays[0], image);
+		pthread_mutex_unlock(&display_overlay_mutex);
 	}
 	display_destroy_image(image);
 }
@@ -4172,12 +4220,10 @@ vkCommitOverlayZEDBSD(
 	struct wsi_display_lease *lease;
 	struct wsi_display_plane *plane;
 	struct wsi_display_image *image;
-	struct wsi_display_image *prev_active;
 	struct gpu_display_commit request;
 	VkRect2D src;
 	VkRect2D dst;
 	uint64_t serial;
-	uint64_t ticket;
 	VkResult error;
 	int status;
 	int native_error;
@@ -4226,22 +4272,15 @@ vkCommitOverlayZEDBSD(
 
 	plane->overlays[0].serial++;
 	serial = plane->overlays[0].serial;
-	ticket = __atomic_add_fetch(&plane->primary_issued, 1U, __ATOMIC_ACQ_REL);
 
 	display_overlay_request(&request, plane);
 	request.generation = lease->generation;
-	request.count = 2U;
+	request.count = 1U;
 
-	/* Plane 0 keeps the currently displayed primary image. */
-	request.planes[0].plane = GPU_DISPLAY_PLANE_PRIMARY;
-	request.planes[0].flags = GPU_DISPLAY_PLANE_SHOWN;
-	request.planes[0].serial = ticket;
-	request.planes[0].wait_fd = -1;
-
-	/* Plane 1 sets or hides the external overlay buffer. */
-	display_overlay_state(&request.planes[1], 1U, serial, pPresent->shown, image, &src, &dst);
+	/* Plane 1 sets or hides the external overlay buffer while keeping the primary plane untouched. */
+	display_overlay_state(&request.planes[0], 1U, serial, pPresent->shown, image, &src, &dst);
 	if (pPresent->shown != VK_FALSE && pPresent->belowPrimary != VK_FALSE)
-		request.planes[1].flags |= GPU_DISPLAY_PLANE_BELOW;
+		request.planes[0].flags |= GPU_DISPLAY_PLANE_BELOW;
 	if (image != NULL)
 		image->holds++;
 
@@ -4257,14 +4296,8 @@ vkCommitOverlayZEDBSD(
 	}
 
 	display_overlay_adopted_locked(plane, request.adopted);
-	if (request.planes[1].result == GPU_DISPLAY_PLANE_APPLIED) {
-		prev_active = plane->direct_overlay.active;
-		if (prev_active != NULL) {
-			prev_active->retire_sequence = request.sequence;
-			prev_active->retire_next = plane->overlays[0].retiring;
-			plane->overlays[0].retiring = prev_active;
-		}
-		plane->direct_overlay.active = pPresent->shown != VK_FALSE ? image : NULL;
+	if (request.planes[0].result == GPU_DISPLAY_PLANE_APPLIED) {
+		display_direct_overlay_record_locked(plane, pPresent->shown, image, request.sequence);
 		if (pPresent->shown == VK_FALSE && image != NULL)
 			image->holds--;
 		if (serial > plane->overlays[0].recorded_serial)

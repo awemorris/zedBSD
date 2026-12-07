@@ -80,7 +80,10 @@ static const struct flags_case plane_cases[] = {
 	{"overlay turned", 1U, GPU_DISPLAY_PLANE_SHOWN | GPU_DISPLAY_PLANE_ROTATE_180, 0U, EINVAL},
 	{"last overlay turned", GPU_DISPLAY_OVERLAY_MAX, GPU_DISPLAY_PLANE_SHOWN | GPU_DISPLAY_PLANE_ROTATE_180, 0U,
 	 EINVAL},
-	{"unknown 8", 0U, GPU_DISPLAY_PLANE_SHOWN | 8U, 0U, EINVAL},
+	{"primary below", 0U, GPU_DISPLAY_PLANE_SHOWN | GPU_DISPLAY_PLANE_BELOW, 0U, EINVAL},
+	{"overlay below", 1U, GPU_DISPLAY_PLANE_SHOWN | GPU_DISPLAY_PLANE_BELOW, 0U, 0},
+	{"overlay hidden and below", 1U, GPU_DISPLAY_PLANE_BELOW, 0U, EINVAL},
+	{"unknown 16", 0U, GPU_DISPLAY_PLANE_SHOWN | 16U, 0U, EINVAL},
 };
 
 /* The commit plane turn cases: a checked plane's flags against each backend. */

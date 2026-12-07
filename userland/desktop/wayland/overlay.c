@@ -149,6 +149,8 @@ overlay_disable(
 
 	if (!server->overlay_active && server->overlay_surface == NULL) {
 		overlay_release_held(server);
+		kwl_timer_disarm(&server->timers, &server->overlay_vblank_timer);
+		kwl_callbacks_done(&server->overlay_pending_callbacks);
 		return;
 	}
 
@@ -553,6 +555,7 @@ kwl_overlay_pass(
 	float uv[4];
 	int same_geom;
 	int fast_path;
+	int keep_partial;
 	unsigned below;
 
 	overlay_reap_waiting(server);
@@ -670,7 +673,10 @@ kwl_overlay_pass(
 
 	if (!server->dirty && !server->damaged && same_geom &&
 	    buf->overlay_handle == server->overlay_last_handle &&
-	    cand->committed_callbacks == NULL)
+	    cand->committed_callbacks == NULL &&
+	    !( !below && top->fullscreen && dst_x == 0 && dst_y == 0 &&
+	       dst_w == compose->mode_width && dst_h == compose->mode_height &&
+	       top->committed_callbacks != NULL ))
 		return 0;
 
 	memset(&present, 0, sizeof(present));
@@ -714,6 +720,19 @@ kwl_overlay_pass(
 			cand->committed_callbacks = NULL;
 			overlay_schedule_vblank(server);
 		}
+		if (!below && cand != top && top->fullscreen &&
+		    dst_x == 0 && dst_y == 0 &&
+		    dst_w == compose->mode_width && dst_h == compose->mode_height &&
+		    top->committed_callbacks != NULL) {
+			struct kwl_object **tail;
+
+			tail = &server->overlay_pending_callbacks;
+			while (*tail != NULL)
+				tail = &(*tail)->callback_next;
+			*tail = top->committed_callbacks;
+			top->committed_callbacks = NULL;
+			overlay_schedule_vblank(server);
+		}
 
 		server->dirty = 0;
 		server->damaged = 0;
@@ -735,6 +754,11 @@ kwl_overlay_pass(
 		       cand->id, below, src_w, src_h, src_x, src_y, dst_w, dst_h, dst_x, dst_y);
 	}
 
+	keep_partial = (same_geom &&
+			server->overlay_active &&
+			server->overlay_primary_skip_done &&
+			server->damaged &&
+			!server->dirty);
 	overlay_hold_buffer(server, buf);
 	server->overlay_active = 1U;
 	server->overlay_below = below;
@@ -754,7 +778,8 @@ kwl_overlay_pass(
 	server->overlay_src_w = src_w;
 	server->overlay_src_h = src_h;
 	server->overlay_last_handle = buf->overlay_handle;
-	server->dirty = 1;
+	if (!keep_partial)
+		server->dirty = 1;
 	return 0;
 }
 
@@ -840,6 +865,32 @@ overlay_destroy_handles_in_list(
 			cur->overlay_handle = 0U;
 		}
 		cur = retiring ? cur->retire_next : cur->next;
+	}
+}
+
+/* Releases overlay surface state and unlinks client frame callbacks on disconnect. */
+void
+kwl_overlay_client_gone(
+	struct kwl_server *server,
+	struct kwl_client *client)
+{
+	struct kwl_object **link;
+	struct kwl_object *callback;
+
+	if (server == NULL || client == NULL)
+		return;
+	if (server->overlay_surface != NULL && server->overlay_surface->client == client)
+		overlay_disable(server, "client-gone");
+	link = &server->overlay_pending_callbacks;
+	while (*link != NULL) {
+		callback = *link;
+		if (callback->client != client) {
+			link = &callback->callback_next;
+			continue;
+		}
+		*link = callback->callback_next;
+		callback->callback_next = NULL;
+		kwl_object_destroy(callback);
 	}
 }
 

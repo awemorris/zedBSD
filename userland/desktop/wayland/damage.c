@@ -195,10 +195,60 @@ kwl_damage_commit(
 	if (surface->cursor_role && kwl_cursor_plane_takes(server))
 		return;
 
+	/* Steady-state hardware overlay frames update plane 1 without forcing primary composition. */
+	if (server->overlay_active &&
+	    surface == server->overlay_surface &&
+	    previous != NULL &&
+	    surface->current != NULL) {
+		kwl_buffer_size(previous, &old_width, &old_height);
+		kwl_buffer_size(surface->current, &width, &height);
+		if (old_width == width && old_height == height)
+			return;
+	}
+
+	/* A fullscreen window covered by an opaque top-plane overlay is occluded. */
+	if (server->overlay_active &&
+	    !server->overlay_below &&
+	    server->overlay_parent != NULL &&
+	    surface == server->overlay_parent &&
+	    server->overlay_parent->fullscreen &&
+	    server->overlay_dst_x == 0 &&
+	    server->overlay_dst_y == 0 &&
+	    server->compose != NULL &&
+	    server->overlay_dst_w == server->compose->mode_width &&
+	    server->overlay_dst_h == server->compose->mode_height &&
+	    previous != NULL &&
+	    surface->current != NULL) {
+		kwl_buffer_size(previous, &old_width, &old_height);
+		kwl_buffer_size(surface->current, &width, &height);
+		if (old_width == width && old_height == height)
+			return;
+	}
+
 	/* A first image, an image taken away, or a sub-surface's, a popup's or a cursor's: everything. */
 	if (previous == NULL || surface->current == NULL || surface->sub_role != NULL || surface->cursor_role) {
 		server->dirty = 1;
 		return;
+	}
+
+	/* A fullscreen toplevel covers the output; narrow committed damage to its damaged region when possible. */
+	if (surface->fullscreen &&
+	    surface->role != NULL &&
+	    surface->role->top != NULL &&
+	    surface->mapped &&
+	    surface->committed_damaged) {
+		kwl_buffer_size(previous, &old_width, &old_height);
+		kwl_buffer_size(surface->current, &width, &height);
+		if (old_width == width && old_height == height) {
+			kwl_surface_size(surface, &width, &height);
+			rect[0] = surface->x;
+			rect[1] = surface->y;
+			rect[2] = surface->x + (int32_t)width;
+			rect[3] = surface->y + (int32_t)height;
+			damage_client_part(surface, rect);
+			damage_add(server, rect[0], rect[1], rect[2], rect[3]);
+			return;
+		}
 	}
 
 	/* Only a mapped toplevel's window, not covering the output, is drawn alone. */

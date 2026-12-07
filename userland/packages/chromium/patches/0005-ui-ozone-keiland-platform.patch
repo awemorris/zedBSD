@@ -4049,7 +4049,7 @@
 +#endif  // UI_OZONE_PLATFORM_KEILAND_KEILAND_WINDOW_MANAGER_H_
 --- /dev/null
 +++ b/ui/ozone/platform/keiland/ozone_platform_keiland.cc
-@@ -0,0 +1,270 @@
+@@ -0,0 +1,292 @@
 +// Copyright 2026 The Chromium Authors and zedBSD Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -4117,7 +4117,7 @@
 +      c.overlay_handled = false;
 +      if (c.format != viz::MultiPlaneFormat::kNV12 ||
 +          c.plane_z_order < -1 || c.opacity != 1.0f ||
-+          !c.rounded_corners.IsEmpty() ||
++          (c.plane_z_order >= 0 && !c.rounded_corners.IsEmpty()) ||
 +          c.buffer_size.IsEmpty() || c.crop_rect.IsEmpty()) {
 +        continue;
 +      }
@@ -4126,18 +4126,39 @@
 +              gfx::OVERLAY_TRANSFORM_NONE) {
 +        continue;
 +      }
-+      const gfx::Rect dst = gfx::ToNearestRect(c.display_rect);
-+      if (c.clip_rect.has_value() && !c.clip_rect->Contains(dst)) {
-+        continue;
++      gfx::RectF display_rect = c.display_rect;
++      gfx::RectF crop_rect = c.crop_rect;
++      if (c.clip_rect.has_value()) {
++        if (display_rect.IsEmpty()) {
++          continue;
++        }
++        gfx::RectF clipped = display_rect;
++        clipped.Intersect(gfx::RectF(*c.clip_rect));
++        if (clipped.IsEmpty()) {
++          continue;
++        }
++        if (clipped != display_rect) {
++          const float scale_x = crop_rect.width() / display_rect.width();
++          const float scale_y = crop_rect.height() / display_rect.height();
++          crop_rect = gfx::RectF(
++              crop_rect.x() + (clipped.x() - display_rect.x()) * scale_x,
++              crop_rect.y() + (clipped.y() - display_rect.y()) * scale_y,
++              clipped.width() * scale_x, clipped.height() * scale_y);
++          display_rect = clipped;
++        }
++      }
++      gfx::Rect dst = gfx::ToNearestRect(display_rect);
++      if (c.clip_rect.has_value()) {
++        dst.Intersect(*c.clip_rect);
 +      }
 +      if (dst.IsEmpty() || dst.x() < 0 || dst.y() < 0 ||
-+          dst.width() > 4096 || dst.height() > 4096) {
++          dst.width() > 4096 || dst.height() > 4096 || crop_rect.IsEmpty()) {
 +        continue;
 +      }
 +      const uint32_t src_w = static_cast<uint32_t>(std::max(
-+          1.0f, std::round(c.crop_rect.width() * c.buffer_size.width())));
++          1.0f, std::round(crop_rect.width() * c.buffer_size.width())));
 +      const uint32_t src_h = static_cast<uint32_t>(std::max(
-+          1.0f, std::round(c.crop_rect.height() * c.buffer_size.height())));
++          1.0f, std::round(crop_rect.height() * c.buffer_size.height())));
 +      const uint32_t dst_w = static_cast<uint32_t>(dst.width());
 +      const uint32_t dst_h = static_cast<uint32_t>(dst.height());
 +      if (src_w > 4096U || src_h > 4096U ||
@@ -4145,6 +4166,7 @@
 +          dst_h * 3U < src_h || dst_h > src_h * 10U) {
 +        continue;
 +      }
++      c.crop_rect = crop_rect;
 +      c.display_rect = gfx::RectF(dst);
 +      c.overlay_handled = true;
 +    }

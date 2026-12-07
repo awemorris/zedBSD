@@ -49,5 +49,6 @@ exec /usr/lib/chromium/chrome \
 	--ignore-gpu-blocklist \
 	--no-first-run \
 	--no-default-browser-check \
+	--hide-crash-restore-bubble \
 	--user-data-dir="${HOME:-/tmp}/.config/chromium" \
 	"$@"

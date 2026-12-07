@@ -692,6 +692,7 @@ kwl_client_destroy(
 	 */
 	client->fatal = 1;
 	kwl_compose_client_gone(server, client);
+	kwl_overlay_client_gone(server, client);
 	quiesced = kwl_milliseconds();
 	printf("KWL CLEANUP client=%llu objects=%u unread_fds=%u\n", (unsigned long long)client->number, client->object_count, client->right_count);
 
