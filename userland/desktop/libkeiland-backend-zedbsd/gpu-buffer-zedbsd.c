@@ -165,6 +165,9 @@ kl_backend_gpu_request(
 	if (error == 0)
 		error = buffer_import(host, buffer, &layout, descriptor);
 
+	if (error == 0)
+		kwl_zedbsd_buffer_attach_scanout(buffer, descriptor, bytes + 8U, length);
+
 	/* Closes the request-owned descriptor before reporting an import failure. */
 	close(descriptor);
 	if (error != 0) {
@@ -558,6 +561,8 @@ buffer_image(
 	memset(&create, 0, sizeof(create));
 	create.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
 	create.pNext = &external;
+	if (format == VK_FORMAT_G8_B8R8_2PLANE_420_UNORM)
+		create.flags = VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT | VK_IMAGE_CREATE_EXTENDED_USAGE_BIT;
 	create.imageType = VK_IMAGE_TYPE_2D;
 	create.format = format;
 	create.extent.width = image->width;
@@ -586,9 +591,10 @@ buffer_image(
 	/* The client's layout must be the one this image has: same memory type, rows and offset. */
 	vkGetImageMemoryRequirements(device->device, *created, &requirements);
 
-	/* Selects the color plane whose rows must match the client description. */
+	/* Selects the color or primary luma plane whose rows must match the client description. */
 	memset(&subresource, 0, sizeof(subresource));
-	subresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+	subresource.aspectMask = (format == VK_FORMAT_G8_B8R8_2PLANE_420_UNORM) ?
+				 VK_IMAGE_ASPECT_PLANE_0_BIT : VK_IMAGE_ASPECT_COLOR_BIT;
 
 	/* Queries a linear image's rows (an optimal image has none to ask) and refuses a mismatched client allocation. */
 	memset(&layout, 0, sizeof(layout));

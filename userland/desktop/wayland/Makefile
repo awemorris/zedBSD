@@ -103,6 +103,7 @@ KEILAND_SOURCES := \
 	userland/desktop/wayland/game.c \
 	userland/desktop/wayland/scanout.c \
 	userland/desktop/wayland/scanout-rules.c \
+	userland/desktop/wayland/overlay.c \
 	userland/desktop/wayland/activation.c \
 	userland/desktop/wayland/theme.c \
 	userland/desktop/wayland/panels.c \

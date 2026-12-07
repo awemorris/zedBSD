@@ -391,5 +391,6 @@ VkResult vulkan_wsi_shared_image_import(struct VkDevice_T *device, int fd, const
  */
 extern VkResult vulkan_wsi_shared_image_import_format(struct VkDevice_T *device, int fd, VkFormat format, const VkAllocationCallbacks *allocator, VkImage *image, VkDeviceMemory *memory, struct gpu_image_descriptor *descriptor) __attribute__((weak));
 extern VkResult vulkan_wsi_swapchain_image_memory(struct VkDevice_T *device, VkImage image, VkDeviceMemory *memory, struct gpu_image_descriptor *descriptor) __attribute__((weak));
+extern void *vulkan_wsi_swapchain_display_lease(VkSwapchainKHR swapchain) __attribute__((weak));
 
 #endif

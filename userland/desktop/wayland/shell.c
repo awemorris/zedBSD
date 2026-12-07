@@ -4220,15 +4220,23 @@ draw_body_part(
 	}
 
 	/* As opaque as asked; a whole window, and an opaque image, fully. */
-	shape.opacity = server->window_opacity;
-	if (whole)
-		shape.opacity = 1.0f;
-	shape.mode = MODE_IMAGE;
-	shape.radius = radius;
-	shape.set = kwl_compose_image_set(server, image, shape.quad[2], shape.quad[3], shape.uv);
-	if (image->draw == KWL_DRAW_OPAQUE)
-		shape.opaque = 1.0f;
-	glass_shape_draw(server, command, &shape);
+	if (server->overlay_active && server->overlay_surface == surface) {
+		/* DC8200 overlay plane renders this video surface directly above primary. */
+	} else if (image->nv12) {
+		kwl_compose_image_quad(server, command, image, body->x, body->y, (uint32_t)shown_width, (uint32_t)shown_height, shape.uv);
+	} else {
+		shape.opacity = server->window_opacity;
+		if (whole)
+			shape.opacity = 1.0f;
+		shape.mode = MODE_IMAGE;
+		shape.radius = radius;
+		shape.set = kwl_compose_image_set(server, image, shape.quad[2], shape.quad[3], shape.uv);
+		if (image->draw == KWL_DRAW_OPAQUE)
+			shape.opaque = 1.0f;
+		glass_shape_draw(server, command, &shape);
+		if (server->overlay_active && server->overlay_below && surface == server->overlay_parent)
+			kwl_compose_underlay_punch(server, command, image, body->x, body->y, (uint32_t)shown_width, (uint32_t)shown_height, shape.uv);
+	}
 
 	/* The sub-surfaces above the image. */
 	kwl_subsurface_draw(server, command, surface, (float)body->x, (float)body->y, scale_x, scale_y, 1U);
@@ -11507,4 +11515,23 @@ lock_idle_fired(
 
 	/* Succeeded: the session locks (a session that cannot lock is not armed again). */
 	(void)kwl_lock(server, "idle");
+}
+
+/* Exposes a glass window body's screen rectangle for hardware overlay placement. */
+void
+kwl_glass_body_rect(
+	struct kwl_server *server,
+	const struct kwl_object *surface,
+	int32_t *x,
+	int32_t *y,
+	uint32_t *width,
+	uint32_t *height)
+{
+	struct shell_rect body;
+
+	body_rect(server, surface, &body);
+	*x = body.x;
+	*y = body.y;
+	*width = (body.width > 0) ? (uint32_t)body.width : 0U;
+	*height = (body.height > 0) ? (uint32_t)body.height : 0U;
 }

@@ -6103,3 +6103,22 @@ swapchain_reclaim(
 	/* Succeeded: an image came free. */
 	return VK_SUCCESS;
 }
+
+/*
+ * Returns the display lease of a swapchain targeting the direct display
+ * platform, or NULL for any other swapchain.
+ */
+void *
+vulkan_wsi_swapchain_display_lease(
+	VkSwapchainKHR swapchain)
+{
+	struct vulkan_swapchain *chain;
+
+	chain = swapchain_get(swapchain);
+	if (chain == NULL)
+		return NULL;
+	if (chain->surface == NULL || chain->surface->platform != &vulkan_wsi_display_platform)
+		return NULL;
+
+	return chain->lease;
+}

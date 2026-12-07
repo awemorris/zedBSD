@@ -1841,13 +1841,43 @@ check_image(
 	const struct gpu_image_descriptor *image)
 {
 	uint64_t bytes;
+	uint64_t uv_offset;
+	uint64_t chroma_bytes;
+	uint32_t colorspace;
 
-	/* Only the two four-byte linear colour layouts, of a non-empty size. */
+	/* Linear RGB32 or two-plane linear NV12, matching the buffer's byte count. */
+	if (image->tiling != GPU_IMAGE_LINEAR || image->allocation_bytes != buffer->bytes)
+		return ENOTSUP;
+	if (image->format == GPU_PIXEL_NV12) {
+		if ((image->layout_parameter & ~GPU_IMAGE_NV12_KNOWN_MASK) != 0U)
+			return EINVAL;
+		colorspace = (image->layout_parameter & GPU_IMAGE_NV12_COLORSPACE_MASK) >> GPU_IMAGE_NV12_COLORSPACE_SHIFT;
+		if (colorspace > GPU_IMAGE_NV12_BT2020)
+			return EINVAL;
+		if (image->width < 2U ||
+		    image->height < 2U ||
+		    (image->width & 1U) != 0U ||
+		    (image->height & 1U) != 0U ||
+		    image->height > UINT32_MAX / 2U)
+			return EINVAL;
+		if (image->stride < image->width || (image->stride & 3U) != 0U)
+			return EINVAL;
+		if ((image->offset & 3U) != 0U || image->offset > buffer->bytes)
+			return EINVAL;
+		uv_offset = (uint64_t)(image->layout_parameter & GPU_IMAGE_NV12_UV_OFFSET_MASK) << GPU_IMAGE_NV12_UV_OFFSET_SHIFT;
+		if (uv_offset == 0U)
+			uv_offset = (uint64_t)image->stride * image->height;
+		chroma_bytes = (uint64_t)image->stride * (image->height / 2U);
+		if (uv_offset < (uint64_t)image->stride * image->height ||
+		    uv_offset > buffer->bytes - image->offset ||
+		    chroma_bytes > buffer->bytes - image->offset - uv_offset)
+			return EINVAL;
+		return 0;
+	}
+
 	if (image->width == 0U || image->height == 0U || image->width > UINT32_MAX / 4U)
 		return EINVAL;
 	if (image->format != GPU_PIXEL_BGRA8888 && image->format != GPU_PIXEL_RGBA8888)
-		return ENOTSUP;
-	if (image->tiling != GPU_IMAGE_LINEAR || image->allocation_bytes != buffer->bytes)
 		return ENOTSUP;
 
 	/* Rows of whole pixels, and every row inside the allocation. */

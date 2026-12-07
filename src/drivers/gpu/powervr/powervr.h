@@ -179,6 +179,33 @@ struct drv_powervr_dc_frame {
 };
 
 /*
+ * Overlay plane 0 state for the display controller (NV12 two-plane or
+ * packed RGB32).  All physical addresses must lie below 4 GiB.
+ */
+struct drv_powervr_dc_overlay {
+	uint8_t shown;
+	uint8_t below_primary;
+	uint8_t nv12;
+	uint8_t rgba;
+	uint8_t colorspace;
+	uint8_t full_range;
+	uint64_t y_physical;
+	uint64_t uv_physical;
+	uint32_t y_stride;
+	uint32_t uv_stride;
+	uint32_t fb_width;
+	uint32_t fb_height;
+	uint32_t src_x;
+	uint32_t src_y;
+	uint32_t src_width;
+	uint32_t src_height;
+	uint32_t dst_x;
+	uint32_t dst_y;
+	uint32_t dst_width;
+	uint32_t dst_height;
+};
+
+/*
  * Turns on the HDMI panel's vertical-blank interrupt and starts counting
  * the panel's frames for the life of the system.
  *
@@ -210,6 +237,19 @@ int drv_powervr_dc_frame_fits(uint32_t width, uint32_t height, uint32_t stride);
  * interrupts off; must not be called with it held.
  */
 int drv_powervr_dc_commit(const struct drv_powervr_dc_frame *frame, uint64_t *base);
+
+/*
+ * Commits primary and/or overlay plane 0 atomically under a single
+ * panel shadow-register hold.  primary == NULL with primary_shown != 0
+ * restores the loader's framebuffer on the primary plane.
+ */
+int drv_powervr_dc_commit_planes(
+	int primary_set,
+	int primary_shown,
+	const struct drv_powervr_dc_frame *primary,
+	int overlay_set,
+	const struct drv_powervr_dc_overlay *overlay,
+	uint64_t *base);
 
 /*
  * Where the last commit was written in its frame (the display's flip

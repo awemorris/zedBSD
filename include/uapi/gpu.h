@@ -106,7 +106,25 @@
 #define GPU_CAPSET_MAX			256U
 #define GPU_PIXEL_BGRA8888		1U
 #define GPU_PIXEL_RGBA8888		2U
+#define GPU_PIXEL_NV12			3U
 #define GPU_RESOURCE_USAGE_STORAGE	1U
+
+/*
+ * Layout variant for GPU_PIXEL_NV12 linear images (gpu_image_descriptor.layout_parameter):
+ *   bits [23:0]:  UV plane offset relative to the Y plane in 64-byte units
+ *                 (0 means tightly packed at stride * height)
+ *   bits [27:24]: YUV color space (GPU_IMAGE_NV12_BT*)
+ *   bit  [28]:    full-range flag (GPU_IMAGE_NV12_FULL_RANGE)
+ */
+#define GPU_IMAGE_NV12_UV_OFFSET_MASK	0x00ffffffU
+#define GPU_IMAGE_NV12_UV_OFFSET_SHIFT	6U
+#define GPU_IMAGE_NV12_COLORSPACE_SHIFT	24U
+#define GPU_IMAGE_NV12_COLORSPACE_MASK	0x0f000000U
+#define GPU_IMAGE_NV12_BT601		0U
+#define GPU_IMAGE_NV12_BT709		1U
+#define GPU_IMAGE_NV12_BT2020		2U
+#define GPU_IMAGE_NV12_FULL_RANGE	0x10000000U
+#define GPU_IMAGE_NV12_KNOWN_MASK	0x1fffffffU
 
 #define GPU_GET_INFO			_IOWR('G', 0, struct gpu_info)
 #define GPU_RESOURCE_CREATE		_IOWR('G', 1, struct gpu_resource_create)

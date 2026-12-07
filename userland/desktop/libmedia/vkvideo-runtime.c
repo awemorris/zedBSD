@@ -170,6 +170,7 @@ struct vkvideo_functions {
 	PFN_vkGetDeviceProcAddr vkGetDeviceProcAddr;
 	PFN_vkGetDeviceQueue vkGetDeviceQueue;
 	PFN_vkGetImageMemoryRequirements vkGetImageMemoryRequirements;
+	PFN_vkGetImageSubresourceLayout vkGetImageSubresourceLayout;
 	PFN_vkGetInstanceProcAddr vkGetInstanceProcAddr;
 	PFN_vkGetPhysicalDeviceFeatures2KHR vkGetPhysicalDeviceFeatures2KHR;
 	PFN_vkGetPhysicalDeviceMemoryProperties vkGetPhysicalDeviceMemoryProperties;
@@ -314,6 +315,7 @@ static const struct vkvideo_symbol vkvideo_symbols[] = {
 	{"vkGetDeviceProcAddr", offsetof(struct vkvideo_functions, vkGetDeviceProcAddr), 1},
 	{"vkGetDeviceQueue", offsetof(struct vkvideo_functions, vkGetDeviceQueue), 0},
 	{"vkGetImageMemoryRequirements", offsetof(struct vkvideo_functions, vkGetImageMemoryRequirements), 0},
+	{"vkGetImageSubresourceLayout", offsetof(struct vkvideo_functions, vkGetImageSubresourceLayout), 0},
 	{"vkGetInstanceProcAddr", offsetof(struct vkvideo_functions, vkGetInstanceProcAddr), 1},
 	{"vkGetPhysicalDeviceFeatures2KHR", offsetof(struct vkvideo_functions, vkGetPhysicalDeviceFeatures2KHR), 1},
 	{"vkGetPhysicalDeviceMemoryProperties", offsetof(struct vkvideo_functions, vkGetPhysicalDeviceMemoryProperties), 1},
@@ -1177,7 +1179,8 @@ vkvideo_picture(
 		memset(&external, 0, sizeof(external));
 		external.sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO;
 		external.pNext = &video->profile_list;
-		external.handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT;
+		external.handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT |
+				       VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT;
 		image.pNext = &external;
 		image.flags = VKVIDEO_PLANE_FLAGS;
 	}
@@ -1949,8 +1952,8 @@ vkvideo_device(
 	 * selected physical device; the last two export the images of pictures
 	 * the GPU holds, and are enabled only for them.
 	 */
-	static const char *const h264_extensions[] = {VK_KHR_SYNCHRONIZATION_2_EXTENSION_NAME, VK_KHR_VIDEO_QUEUE_EXTENSION_NAME, VK_KHR_VIDEO_DECODE_QUEUE_EXTENSION_NAME, VK_KHR_VIDEO_DECODE_H264_EXTENSION_NAME, VK_KHR_EXTERNAL_MEMORY_EXTENSION_NAME, VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME};
-	static const char *const h265_extensions[] = {VK_KHR_SYNCHRONIZATION_2_EXTENSION_NAME, VK_KHR_VIDEO_QUEUE_EXTENSION_NAME, VK_KHR_VIDEO_DECODE_QUEUE_EXTENSION_NAME, VK_KHR_VIDEO_DECODE_H265_EXTENSION_NAME, VK_KHR_EXTERNAL_MEMORY_EXTENSION_NAME, VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME};
+	static const char *const h264_extensions[] = {VK_KHR_SYNCHRONIZATION_2_EXTENSION_NAME, VK_KHR_VIDEO_QUEUE_EXTENSION_NAME, VK_KHR_VIDEO_DECODE_QUEUE_EXTENSION_NAME, VK_KHR_VIDEO_DECODE_H264_EXTENSION_NAME, VK_KHR_EXTERNAL_MEMORY_EXTENSION_NAME, VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME, VK_KHR_GET_MEMORY_REQUIREMENTS_2_EXTENSION_NAME, VK_KHR_DEDICATED_ALLOCATION_EXTENSION_NAME};
+	static const char *const h265_extensions[] = {VK_KHR_SYNCHRONIZATION_2_EXTENSION_NAME, VK_KHR_VIDEO_QUEUE_EXTENSION_NAME, VK_KHR_VIDEO_DECODE_QUEUE_EXTENSION_NAME, VK_KHR_VIDEO_DECODE_H265_EXTENSION_NAME, VK_KHR_EXTERNAL_MEMORY_EXTENSION_NAME, VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME, VK_KHR_GET_MEMORY_REQUIREMENTS_2_EXTENSION_NAME, VK_KHR_DEDICATED_ALLOCATION_EXTENSION_NAME};
 	const char *const *extensions;
 	unsigned exporting;
 	VkPhysicalDevice devices[32];
@@ -2032,7 +2035,7 @@ vkvideo_device(
 		matched = 0U;
 		exporting = 0U;
 		if (result == VK_SUCCESS) {
-			for (extension = 0U; extension < 6U; extension++) {
+			for (extension = 0U; extension < 8U; extension++) {
 				for (candidate = 0U; candidate < extension_count; candidate++) {
 					comparison = strcmp(available[candidate].extensionName, extensions[extension]);
 					if (comparison != 0)
@@ -2051,9 +2054,9 @@ vkvideo_device(
 			}
 		}
 
-		/* Both exporting extensions, or none. */
+		/* All exporting extensions, or none. */
 		video->gpu_extensions = 0;
-		if (exporting == 2U)
+		if (exporting == 4U)
 			video->gpu_extensions = 1;
 
 		/* Release temporary extension enumeration before deciding whether this device is admitted. */
@@ -2102,7 +2105,7 @@ vkvideo_device(
 		info.pQueueCreateInfos = queue;
 		info.enabledExtensionCount = 4U;
 		if (video->gpu)
-			info.enabledExtensionCount = 6U;
+			info.enabledExtensionCount = 8U;
 		info.ppEnabledExtensionNames = extensions;
 		result = video->fn.vkCreateDevice(video->physical, &info, NULL, &video->device);
 		if (result == VK_ERROR_OUT_OF_HOST_MEMORY || result == VK_ERROR_OUT_OF_DEVICE_MEMORY)
@@ -2889,13 +2892,18 @@ vkvideo_gpu_export(
 	uint32_t slot,
 	const VkMemoryRequirements *requirements)
 {
+	VkMemoryDedicatedAllocateInfo dedicated;
 	VkExportMemoryAllocateInfo export_info;
 	VkMemoryAllocateInfo info;
 	VkMemoryGetFdInfoKHR get;
+	VkImageSubresource subresource;
+	VkSubresourceLayout plane0;
+	VkSubresourceLayout plane1;
 	VkResult result;
 	uint32_t index;
 	int chosen;
 	int fd;
+	int scanout_fd;
 	int error;
 
 	/* A device-local type the image takes, else any it takes. */
@@ -2915,10 +2923,28 @@ vkvideo_gpu_export(
 	if (chosen < 0)
 		return ENODEV;
 
-	/* The allocation, exportable. */
+	/* Query linear Y and UV plane strides and offsets directly from the VkImage. */
+	memset(&plane0, 0, sizeof(plane0));
+	memset(&plane1, 0, sizeof(plane1));
+	memset(&subresource, 0, sizeof(subresource));
+	subresource.aspectMask = VK_IMAGE_ASPECT_PLANE_0_BIT;
+	video->fn.vkGetImageSubresourceLayout(video->device, video->image[slot], &subresource, &plane0);
+	subresource.aspectMask = VK_IMAGE_ASPECT_PLANE_1_BIT;
+	video->fn.vkGetImageSubresourceLayout(video->device, video->image[slot], &subresource, &plane1);
+
+	/*
+	 * Dedicated allocation exportable both as OPAQUE_FD (shader sampling
+	 * fallback) and DMA_BUF_BIT_EXT (SLC-bypassed <4 GiB contiguous
+	 * scanout image capability for DC8200 overlay).
+	 */
+	memset(&dedicated, 0, sizeof(dedicated));
+	dedicated.sType = VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO;
+	dedicated.image = video->image[slot];
 	memset(&export_info, 0, sizeof(export_info));
 	export_info.sType = VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO;
-	export_info.handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT;
+	export_info.pNext = &dedicated;
+	export_info.handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT |
+				  VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT;
 	memset(&info, 0, sizeof(info));
 	info.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
 	info.pNext = &export_info;
@@ -2930,7 +2956,7 @@ vkvideo_gpu_export(
 		return error;
 	}
 
-	/* Its handle, kept in the record until the record's last reference. */
+	/* OPAQUE_FD handle for Chromium Vulkan shader sampling fallback. */
 	memset(&get, 0, sizeof(get));
 	get.sType = VK_STRUCTURE_TYPE_MEMORY_GET_FD_INFO_KHR;
 	get.memory = video->image_memory[slot];
@@ -2942,12 +2968,24 @@ vkvideo_gpu_export(
 		return error;
 	}
 
-	/* The record keeps it, with the memory's size and type. */
+	/* Scanout image capability fd via DMA_BUF_BIT_EXT (best-effort if supported). */
+	scanout_fd = -1;
+	get.handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT;
+	result = video->vkGetMemoryFdKHR(video->device, &get, &scanout_fd);
+	if (result != VK_SUCCESS)
+		scanout_fd = -1;
+
+	/* The record keeps both handles, memory metadata, and real Y/UV plane layouts. */
 	video->gpu_slots->fd[slot] = fd;
+	video->gpu_slots->scanout_fd[slot] = scanout_fd;
 	video->gpu_slots->memory_bytes = requirements->size;
 	video->gpu_slots->memory_type = (uint32_t)chosen;
+	video->gpu_slots->y_stride = (uint32_t)plane0.rowPitch;
+	video->gpu_slots->uv_stride = (uint32_t)plane1.rowPitch;
+	video->gpu_slots->y_offset = (uint64_t)plane0.offset;
+	video->gpu_slots->uv_offset = (uint64_t)plane1.offset;
 
-	/* Succeeded: the image's memory and its handle. */
+	/* Succeeded: the image's memory and its handles. */
 	return 0;
 }
 

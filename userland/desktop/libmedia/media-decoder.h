@@ -96,6 +96,19 @@ struct media_gpu_picture {
 	int full_range;
 };
 
+/*
+ * Scanout-eligible NV12 plane metadata for a picture the GPU holds:
+ * scanout_fd is the cross-device image capability fd (-1 if not available),
+ * alongside real Y and UV subresource strides and offsets.
+ */
+struct media_gpu_scanout {
+	int scanout_fd;
+	uint32_t y_stride;
+	uint32_t uv_stride;
+	uint64_t y_offset;
+	uint64_t uv_offset;
+};
+
 /* Native availability is unconditional; per-track open reports device and profile admission. */
 int media_codec_load(void);
 const char *media_codec_reason(void);
@@ -140,5 +153,8 @@ void media_scaler_free(struct media_scaler *scaler);
 
 /* Describes a picture the GPU holds: 0, or ENOTSUP for a picture in the CPU's memory. */
 int media_frame_gpu(const struct media_frame *frame, struct media_gpu_picture *gpu);
+
+/* Describes scanout image capability fd and Y/UV plane layout of a GPU picture, or ENOTSUP. */
+int media_frame_gpu_scanout(const struct media_frame *frame, struct media_gpu_scanout *scanout);
 
 #endif

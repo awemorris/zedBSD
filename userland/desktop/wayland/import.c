@@ -227,9 +227,70 @@ import_image(
 	struct kwl_import *import)
 {
 	VkImageViewCreateInfo view;
-	VkDescriptorImageInfo image_info;
-	VkWriteDescriptorSet write;
+	VkDescriptorImageInfo image_info[2];
+	VkWriteDescriptorSet writes[2];
 	VkResult status;
+
+	/* Multi-planar NV12 images expose Y (R8) and UV (R8G8) views to the YUV shader. */
+	if (format == VK_FORMAT_G8_B8R8_2PLANE_420_UNORM) {
+		import->nv12 = 1U;
+
+		memset(&view, 0, sizeof(view));
+		view.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+		view.image = import->image;
+		view.viewType = VK_IMAGE_VIEW_TYPE_2D;
+		view.format = VK_FORMAT_R8_UNORM;
+		view.subresourceRange.aspectMask = VK_IMAGE_ASPECT_PLANE_0_BIT;
+		view.subresourceRange.levelCount = 1U;
+		view.subresourceRange.layerCount = 1U;
+		status = vkCreateImageView(compose->device, &view, NULL, &import->view);
+		if (status != VK_SUCCESS)
+			return status;
+
+		view.format = VK_FORMAT_R8G8_UNORM;
+		view.subresourceRange.aspectMask = VK_IMAGE_ASPECT_PLANE_1_BIT;
+		status = vkCreateImageView(compose->device, &view, NULL, &import->view_uv);
+		if (status != VK_SUCCESS)
+			return status;
+
+		if (compose->layout_count < KWL_LAYOUTS_MAX) {
+			compose->layouts[compose->layout_count] = import;
+			compose->layout_count++;
+			import->layout_pending = 1U;
+		} else {
+			status = import_layout(compose, import);
+			if (status != VK_SUCCESS)
+				return status;
+		}
+
+		status = kwl_compose_nv12_set_get(compose, &import->set);
+		if (status != VK_SUCCESS)
+			return status;
+
+		memset(image_info, 0, sizeof(image_info));
+		image_info[0].sampler = compose->linear_sampler;
+		image_info[0].imageView = import->view;
+		image_info[0].imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+		image_info[1].sampler = compose->linear_sampler;
+		image_info[1].imageView = import->view_uv;
+		image_info[1].imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+
+		memset(writes, 0, sizeof(writes));
+		writes[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+		writes[0].dstSet = import->set;
+		writes[0].dstBinding = 0U;
+		writes[0].descriptorCount = 1U;
+		writes[0].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+		writes[0].pImageInfo = &image_info[0];
+		writes[1].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+		writes[1].dstSet = import->set;
+		writes[1].dstBinding = 1U;
+		writes[1].descriptorCount = 1U;
+		writes[1].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+		writes[1].pImageInfo = &image_info[1];
+		vkUpdateDescriptorSets(compose->device, 2U, writes, 0U, NULL);
+		return VK_SUCCESS;
+	}
 
 	/* The view the shader samples. */
 	memset(&view, 0, sizeof(view));
@@ -266,20 +327,20 @@ import_image(
 		return status;
 
 	/* Describes the sampler and view bound to the retained descriptor set. */
-	memset(&image_info, 0, sizeof(image_info));
-	image_info.sampler = compose->sampler;
-	image_info.imageView = import->view;
-	image_info.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+	memset(&image_info[0], 0, sizeof(image_info[0]));
+	image_info[0].sampler = compose->sampler;
+	image_info[0].imageView = import->view;
+	image_info[0].imageLayout = VK_IMAGE_LAYOUT_GENERAL;
 
 	/* Bind the sampled image to the buffer's descriptor set. */
-	memset(&write, 0, sizeof(write));
-	write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-	write.dstSet = import->set;
-	write.dstBinding = 0U;
-	write.descriptorCount = 1U;
-	write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-	write.pImageInfo = &image_info;
-	vkUpdateDescriptorSets(compose->device, 1U, &write, 0U, NULL);
+	memset(&writes[0], 0, sizeof(writes[0]));
+	writes[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+	writes[0].dstSet = import->set;
+	writes[0].dstBinding = 0U;
+	writes[0].descriptorCount = 1U;
+	writes[0].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+	writes[0].pImageInfo = &image_info[0];
+	vkUpdateDescriptorSets(compose->device, 1U, &writes[0], 0U, NULL);
 
 	/* And the same image sampled linearly. */
 	status = kwl_compose_linear_set(compose, import);
@@ -429,14 +490,20 @@ import_release(
 	struct kwl_import *import)
 {
 	/* Each object, in the reverse order of its making. */
-	if (import->set != VK_NULL_HANDLE)
-		kwl_compose_set_put(compose, import->set);
+	if (import->set != VK_NULL_HANDLE) {
+		if (import->nv12)
+			kwl_compose_nv12_set_put(compose, import->set);
+		else
+			kwl_compose_set_put(compose, import->set);
+	}
 
 	/* Returns the spare descriptor for linear sampling. */
 	if (import->linear_set != VK_NULL_HANDLE)
 		kwl_compose_set_put(compose, import->linear_set);
 
-	/* Destroys the view before its image. */
+	/* Destroys the views before their image. */
+	if (import->view_uv != VK_NULL_HANDLE)
+		vkDestroyImageView(compose->device, import->view_uv, NULL);
 	if (import->view != VK_NULL_HANDLE)
 		vkDestroyImageView(compose->device, import->view, NULL);
 

@@ -77,6 +77,7 @@
 
 /* Bound the buffers that hold a descriptor set at once. */
 #define KWL_DESCRIPTOR_MAX	512U
+#define KWL_NV12_DESCRIPTOR_MAX	64U
 
 /* The window-mode background, a dark blue-grey (0x20, 0x30, 0x40). */
 #define KWL_BACKGROUND_RED	(32.0f / 255.0f)
@@ -97,11 +98,13 @@ struct kwl_import {
 	VkImage image;
 	VkDeviceMemory memory;
 	VkImageView view;
+	VkImageView view_uv;
 	VkDescriptorSet set;
 	/* The same image sampled linearly, for drawing it smaller (Wiseview). */
 	VkDescriptorSet linear_set;
 	uint32_t width;
 	uint32_t height;
+	uint32_t nv12;
 	enum kwl_draw draw;
 	/*
 	 * A host-written image (wl_shm, the arrow, the glass look's pictures):
@@ -684,6 +687,9 @@ struct kwl_compose {
 	VkDescriptorSetLayout set_layout;
 	VkPipelineLayout layout;
 	VkPipeline pipelines[2];
+	VkDescriptorSetLayout nv12_set_layout;
+	VkPipelineLayout nv12_layout;
+	VkPipeline nv12_pipeline;
 	VkSampler sampler;
 	/*
 	 * A quad's two triangles, (0,0) (1,0) (0,1) and (0,1) (1,0) (1,1), as a
@@ -881,6 +887,8 @@ struct kwl_compose {
 	/* Descriptor sets images gave back, for the next images (kwl_compose_set_get). */
 	VkDescriptorSet spare_sets[KWL_DESCRIPTOR_MAX];
 	unsigned spare_count;
+	VkDescriptorSet nv12_spare_sets[KWL_NV12_DESCRIPTOR_MAX];
+	unsigned nv12_spare_count;
 	/*
 	 * Whether the frame's fence is exported as an fd the event loop polls
 	 * (VK_KHR_external_fence_fd); without it the loop asks the fence's
@@ -1271,6 +1279,8 @@ VkDescriptorSet kwl_layers_anim_picture(struct kwl_server *server, float uv[4]);
 /* Descriptor sets of the image layout, reused rather than freed (compose.c). */
 VkResult kwl_compose_set_get(struct kwl_compose *compose, VkDescriptorSet *result);
 void kwl_compose_set_put(struct kwl_compose *compose, VkDescriptorSet set);
+VkResult kwl_compose_nv12_set_get(struct kwl_compose *compose, VkDescriptorSet *result);
+void kwl_compose_nv12_set_put(struct kwl_compose *compose, VkDescriptorSet set);
 int kwl_output_switch(struct kwl_server *server, VkDisplayKHR target);
 int kwl_output_move(struct kwl_server *server, const VkDisplayKHR *candidates, const unsigned char *clear_kept, unsigned count, kwl_display_fn *then, void *context);
 int kwl_output_reopen_mode(struct kwl_server *server, uint32_t width, uint32_t height, uint32_t refresh, kwl_display_fn *then, void *context);
@@ -1372,6 +1382,7 @@ void kwl_screenshot_record(struct kwl_server *server, struct kwl_list *command, 
 
 /* A part of an image drawn as a quad (uv: left, top, right, bottom) at a place and size of the desktop (compose.c). */
 void kwl_compose_image_quad(struct kwl_server *server, struct kwl_list *command, const struct kwl_import *import, int32_t x, int32_t y, uint32_t width, uint32_t height, const float *uv);
+void kwl_compose_underlay_punch(struct kwl_server *server, struct kwl_list *command, const struct kwl_import *import, int32_t x, int32_t y, uint32_t width, uint32_t height, const float *uv);
 
 /* The glass look's wallpaper at the desktop's size, or NULL (glass.c). */
 const struct kwl_import *kwl_glass_wallpaper(struct kwl_server *server);

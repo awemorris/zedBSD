@@ -1,0 +1,867 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * Hardware NV12 overlay routing (DC8200 plane 1 alongside the Vulkan primary
+ * swapchain) for unoccluded video subsurfaces and fullscreen video surfaces.
+ */
+
+#include "desktop.h"
+#include "compose.h"
+#include "extras.h"
+#include "menu.h"
+
+#include <uapi/gpu.h>
+#include <uapi/gpu-display.h>
+#include "include/libc/vulkan/vulkan_zedbsd.h"
+
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+
+#define OVERLAY_VBLANK_PERIOD_MS	16U
+
+struct overlay_rect {
+	int32_t x;
+	int32_t y;
+	uint32_t width;
+	uint32_t height;
+};
+
+static void overlay_reap_waiting(struct kwl_server *server);
+static void overlay_hold_buffer(struct kwl_server *server, struct kwl_object *buffer);
+static void overlay_release_held(struct kwl_server *server);
+static void overlay_disable(struct kwl_server *server, const char *reason);
+static void overlay_vblank_fired(void *context, struct kwl_timer *timer);
+static int overlay_global_blocked(struct kwl_server *server, struct kwl_object *top);
+static int overlay_rects_overlap(const struct overlay_rect *a, const struct overlay_rect *b);
+static int overlay_subsurface_rect(struct kwl_server *server, struct kwl_object *top, struct kwl_object *target, struct overlay_rect *rect);
+static int overlay_sibling_occluded(struct kwl_server *server, struct kwl_object *top, struct kwl_object *cand, const struct overlay_rect *cand_rect);
+static struct kwl_object *overlay_find_candidate(struct kwl_server *server, struct kwl_object *top, struct overlay_rect *rect_out);
+static void overlay_destroy_handles_in_list(VkSwapchainKHR swapchain, struct kwl_object *list, int retiring);
+
+/* Clears stale waiting buffers whose hardware scanout reference has completed. */
+static void
+overlay_reap_waiting(
+	struct kwl_server *server)
+{
+	VkSwapchainKHR swapchain;
+	unsigned keep;
+	unsigned index;
+
+	swapchain = VK_NULL_HANDLE;
+	if (server->compose != NULL)
+		swapchain = server->compose->output.swapchain;
+
+	keep = 0U;
+	for (index = 0U; index < server->overlay_waiting_count; index++) {
+		struct kwl_object *buf;
+
+		buf = server->overlay_waiting_buffers[index];
+		if (buf == NULL)
+			continue;
+		if (swapchain == VK_NULL_HANDLE ||
+		    buf->overlay_handle == 0U ||
+		    vkOverlayBufferInUseZEDBSD(swapchain, buf->overlay_handle) == VK_FALSE) {
+			kwl_buffer_put(buf);
+			continue;
+		}
+		server->overlay_waiting_buffers[keep] = buf;
+		keep++;
+	}
+	server->overlay_waiting_count = keep;
+}
+
+/* Acquires an overlay scanout hold on the newly presented buffer. */
+static void
+overlay_hold_buffer(
+	struct kwl_server *server,
+	struct kwl_object *buffer)
+{
+	struct kwl_object *old;
+
+	if (buffer == server->overlay_held_buffer)
+		return;
+
+	old = server->overlay_held_buffer;
+	server->overlay_held_buffer = NULL;
+
+	if (old != NULL) {
+		overlay_reap_waiting(server);
+		if (server->overlay_waiting_count < KWL_OVERLAY_WAIT_MAX) {
+			server->overlay_waiting_buffers[server->overlay_waiting_count] = old;
+			server->overlay_waiting_count++;
+		} else {
+			kwl_buffer_put(old);
+		}
+	}
+
+	if (buffer != NULL) {
+		buffer->holds++;
+		server->overlay_held_buffer = buffer;
+	}
+}
+
+/* Releases the current and waiting overlay buffer holds. */
+static void
+overlay_release_held(
+	struct kwl_server *server)
+{
+	unsigned index;
+
+	if (server->overlay_held_buffer != NULL) {
+		struct kwl_object *old;
+
+		old = server->overlay_held_buffer;
+		server->overlay_held_buffer = NULL;
+		overlay_reap_waiting(server);
+		if (server->overlay_waiting_count < KWL_OVERLAY_WAIT_MAX &&
+		    server->compose != NULL &&
+		    server->compose->output.swapchain != VK_NULL_HANDLE &&
+		    old->overlay_handle != 0U &&
+		    vkOverlayBufferInUseZEDBSD(server->compose->output.swapchain, old->overlay_handle) != VK_FALSE) {
+			server->overlay_waiting_buffers[server->overlay_waiting_count] = old;
+			server->overlay_waiting_count++;
+		} else {
+			kwl_buffer_put(old);
+		}
+	}
+
+	overlay_reap_waiting(server);
+	if (server->compose == NULL || server->compose->output.swapchain == VK_NULL_HANDLE) {
+		for (index = 0U; index < server->overlay_waiting_count; index++)
+			kwl_buffer_put(server->overlay_waiting_buffers[index]);
+		server->overlay_waiting_count = 0U;
+	}
+}
+
+/* Hides the hardware overlay plane and asks for a primary redraw. */
+static void
+overlay_disable(
+	struct kwl_server *server,
+	const char *reason)
+{
+	VkOverlayPresentZEDBSD hide;
+
+	if (!server->overlay_active && server->overlay_surface == NULL) {
+		overlay_release_held(server);
+		return;
+	}
+
+	if (server->compose != NULL &&
+	    server->compose->output_open &&
+	    !server->compose->headless &&
+	    server->compose->output.swapchain != VK_NULL_HANDLE) {
+		memset(&hide, 0, sizeof(hide));
+		hide.shown = VK_FALSE;
+		hide.acquireFenceFd = -1;
+		(void)vkScheduleOverlayZEDBSD(server->compose->output.swapchain, &hide);
+	}
+
+	if (server->overlay_active && reason != NULL)
+		printf("KWL OVERLAY active=0 reason=%s\n", reason);
+
+	server->overlay_active = 0U;
+	server->overlay_below = 0U;
+	server->overlay_primary_skip_done = 0U;
+	server->overlay_surface = NULL;
+	server->overlay_parent = NULL;
+	server->overlay_last_handle = 0U;
+	overlay_release_held(server);
+	kwl_timer_disarm(&server->timers, &server->overlay_vblank_timer);
+	kwl_callbacks_done(&server->overlay_pending_callbacks);
+	server->dirty = 1;
+}
+
+/* Reaps retired overlay buffers and completes frame callbacks on vblank cadence. */
+static void
+overlay_vblank_fired(
+	void *context,
+	struct kwl_timer *timer)
+{
+	struct kwl_server *server;
+
+	(void)timer;
+	server = context;
+	overlay_reap_waiting(server);
+	if (server->overlay_pending_callbacks != NULL)
+		kwl_callbacks_done(&server->overlay_pending_callbacks);
+}
+
+/* Schedules vblank completion for callbacks collected on standalone overlay flips. */
+static void
+overlay_schedule_vblank(
+	struct kwl_server *server)
+{
+	uint64_t now;
+	uint64_t due;
+	uint64_t period;
+
+	if (server->overlay_vblank_timer.fire == NULL)
+		kwl_timer_init(&server->overlay_vblank_timer, "overlay-vblank", overlay_vblank_fired);
+
+	period = OVERLAY_VBLANK_PERIOD_MS;
+	if (server->refresh >= 1000U) {
+		period = 1000000U / server->refresh;
+		if (period == 0U)
+			period = 1U;
+	}
+
+	now = kwl_milliseconds();
+	due = server->overlay_last_cb_ms + period;
+	if (due <= now)
+		due = now + 1U;
+	server->overlay_last_cb_ms = due;
+	kwl_timer_set(server, &server->overlay_vblank_timer, due);
+}
+
+/* Checks compositor UI overlays, popups, and active transitions that occlude overlay planes. */
+static int
+overlay_global_blocked(
+	struct kwl_server *server,
+	struct kwl_object *top)
+{
+	struct kwl_client *client;
+	struct kwl_object *surface;
+
+	if (server->scanout != NULL || server->scanout_entering != NULL)
+		return 1;
+	if (kwl_glass_overlay(server))
+		return 1;
+	if (kwl_menu_is_open() ||
+	    kwl_network_is_open() ||
+	    kwl_bluetooth_is_open() ||
+	    kwl_power_menu_is_open() ||
+	    kwl_bluetooth_ask_showing() ||
+	    kwl_volume_is_open() ||
+	    kwl_status_panel_is_open() ||
+	    kwl_power_dialog_showing(server) ||
+	    kwl_admin_ask_showing())
+		return 1;
+	if (kwl_ime_popup_showing(server))
+		return 1;
+	if (server->switcher.on || server->locked || server->anim != NULL || server->transition != NULL)
+		return 1;
+	if (kwl_shot_waiting() || kwl_screenshot_waiting())
+		return 1;
+
+	/* Any active client popup sits above toplevels and requires shader composition. */
+	for (client = server->clients; client != NULL; client = client->next) {
+		if (client->fatal)
+			continue;
+		for (surface = client->objects; surface != NULL; surface = surface->next) {
+			if (surface->kind != KWL_SURFACE || surface->dead || surface->current == NULL)
+				continue;
+			if (surface->role != NULL && surface->role->top != NULL && surface->role->top->kind == KWL_POPUP)
+				return 1;
+			(void)top;
+		}
+	}
+
+	return 0;
+}
+
+static int
+overlay_rects_overlap(
+	const struct overlay_rect *a,
+	const struct overlay_rect *b)
+{
+	int64_t ax2;
+	int64_t ay2;
+	int64_t bx2;
+	int64_t by2;
+
+	ax2 = (int64_t)a->x + (int64_t)a->width;
+	ay2 = (int64_t)a->y + (int64_t)a->height;
+	bx2 = (int64_t)b->x + (int64_t)b->width;
+	by2 = (int64_t)b->y + (int64_t)b->height;
+	if (ax2 <= (int64_t)b->x || bx2 <= (int64_t)a->x)
+		return 0;
+	if (ay2 <= (int64_t)b->y || by2 <= (int64_t)a->y)
+		return 0;
+	return 1;
+}
+
+static void
+overlay_window_transform(
+	struct kwl_server *server,
+	struct kwl_object *top,
+	int32_t *win_x,
+	int32_t *win_y,
+	float *scale_x,
+	float *scale_y)
+{
+	uint32_t body_w;
+	uint32_t body_h;
+	uint32_t top_w;
+	uint32_t top_h;
+
+	if (!server->glass) {
+		*win_x = top->x;
+		*win_y = top->y;
+		*scale_x = 1.0f;
+		*scale_y = 1.0f;
+		return;
+	}
+
+	kwl_glass_body_rect(server, top, win_x, win_y, &body_w, &body_h);
+	kwl_surface_size(top, &top_w, &top_h);
+	if (top_w == 0U || top_h == 0U || body_w == 0U || body_h == 0U) {
+		*scale_x = 1.0f;
+		*scale_y = 1.0f;
+		return;
+	}
+	*scale_x = (float)body_w / (float)top_w;
+	*scale_y = (float)body_h / (float)top_h;
+}
+
+static int
+overlay_subsurface_rect(
+	struct kwl_server *server,
+	struct kwl_object *top,
+	struct kwl_object *target,
+	struct overlay_rect *rect)
+{
+	struct kwl_object *chain[16];
+	struct kwl_object *cur;
+	int32_t win_x;
+	int32_t win_y;
+	float scale_x;
+	float scale_y;
+	float fx;
+	float fy;
+	uint32_t w;
+	uint32_t h;
+	unsigned depth;
+	unsigned i;
+
+	overlay_window_transform(server, top, &win_x, &win_y, &scale_x, &scale_y);
+	fx = (float)win_x;
+	fy = (float)win_y;
+
+	if (target != top) {
+		depth = 0U;
+		cur = target;
+		while (cur != NULL && cur != top) {
+			if (depth >= 16U || cur->sub_parent == NULL)
+				return 0;
+			chain[depth++] = cur;
+			cur = cur->sub_parent;
+		}
+		if (cur != top)
+			return 0;
+		for (i = depth; i > 0U; i--) {
+			cur = chain[i - 1U];
+			fx += (float)cur->sub_x * scale_x;
+			fy += (float)cur->sub_y * scale_y;
+		}
+	}
+
+	kwl_surface_size(target, &w, &h);
+	if (w == 0U || h == 0U) {
+		if (target->current == NULL || target->current->import == NULL)
+			return 0;
+		w = target->current->import->width;
+		h = target->current->import->height;
+	}
+	if (w == 0U || h == 0U)
+		return 0;
+
+	rect->x = (int32_t)(fx + (fx >= 0.0f ? 0.5f : -0.5f));
+	rect->y = (int32_t)(fy + (fy >= 0.0f ? 0.5f : -0.5f));
+	rect->width = (uint32_t)((float)w * scale_x + 0.5f);
+	rect->height = (uint32_t)((float)h * scale_y + 0.5f);
+	if (rect->width == 0U || rect->height == 0U)
+		return 0;
+	return 1;
+}
+
+static int
+overlay_sibling_occluded_walk(
+	struct kwl_server *server,
+	struct kwl_object *top,
+	struct kwl_object *parent,
+	struct kwl_object *cand,
+	const struct overlay_rect *cand_rect,
+	int *seen_cand,
+	unsigned depth)
+{
+	struct kwl_object *child;
+
+	if (depth >= 16U)
+		return 1;
+
+	for (child = parent->sub_children; child != NULL; child = child->sub_next) {
+		if (child->dead)
+			continue;
+		if (child == cand) {
+			*seen_cand = 1;
+			/* Children stacked above cand itself also occlude it. */
+			if (overlay_sibling_occluded_walk(server, top, child, cand, cand_rect, seen_cand, depth + 1U))
+				return 1;
+			continue;
+		}
+		if (child->sub_above != 0U) {
+			if (*seen_cand && child->current != NULL) {
+				struct overlay_rect sib_rect;
+
+				if (!overlay_subsurface_rect(server, top, child, &sib_rect))
+					return 1;
+				if (overlay_rects_overlap(cand_rect, &sib_rect))
+					return 1;
+			}
+			if (overlay_sibling_occluded_walk(server, top, child, cand, cand_rect, seen_cand, depth + 1U))
+				return 1;
+		}
+	}
+	return 0;
+}
+
+static int
+overlay_sibling_occluded(
+	struct kwl_server *server,
+	struct kwl_object *top,
+	struct kwl_object *cand,
+	const struct overlay_rect *cand_rect)
+{
+	int seen;
+
+	if (cand == top) {
+		struct kwl_object *child;
+
+		for (child = top->sub_children; child != NULL; child = child->sub_next) {
+			if (!child->dead && child->sub_above != 0U && child->current != NULL)
+				return 1;
+		}
+		return 0;
+	}
+
+	if (cand != top && cand->sub_above == 0U)
+		return 0;
+
+	seen = 0;
+	return overlay_sibling_occluded_walk(server, top, top, cand, cand_rect, &seen, 0U);
+}
+
+static struct kwl_object *
+overlay_find_nv12_subsurface_pass(
+	struct kwl_object *parent,
+	unsigned want_above,
+	unsigned depth)
+{
+	struct kwl_object *child;
+	struct kwl_object *found;
+
+	if (depth >= 16U)
+		return NULL;
+
+	for (child = parent->sub_children; child != NULL; child = child->sub_next) {
+		if (child->dead)
+			continue;
+		if ((want_above != 0U) ? (child->sub_above == 0U) : (child->sub_above != 0U))
+			continue;
+		if (child->current != NULL &&
+		    child->current->import != NULL &&
+		    child->current->import->nv12 &&
+		    child->current->has_scanout_desc &&
+		    child->current->scanout_fd >= 0)
+			return child;
+		found = overlay_find_nv12_subsurface_pass(child, want_above, depth + 1U);
+		if (found != NULL)
+			return found;
+	}
+	return NULL;
+}
+
+static struct kwl_object *
+overlay_find_nv12_subsurface(
+	struct kwl_object *parent,
+	unsigned depth)
+{
+	struct kwl_object *found;
+
+	(void)depth;
+	found = overlay_find_nv12_subsurface_pass(parent, 1U, 0U);
+	if (found != NULL)
+		return found;
+	return overlay_find_nv12_subsurface_pass(parent, 0U, 0U);
+}
+
+static struct kwl_object *
+overlay_find_candidate(
+	struct kwl_server *server,
+	struct kwl_object *top,
+	struct overlay_rect *rect_out)
+{
+	struct kwl_object *cand;
+
+	if (top == NULL || top->dead || !top->mapped || top->minimized)
+		return NULL;
+
+	cand = overlay_find_nv12_subsurface(top, 0U);
+	if (cand == NULL &&
+	    top->fullscreen &&
+	    top->current != NULL &&
+	    top->current->import != NULL &&
+	    top->current->import->nv12 &&
+	    top->current->has_scanout_desc &&
+	    top->current->scanout_fd >= 0)
+		cand = top;
+
+	if (cand == NULL)
+		return NULL;
+
+	if (!overlay_subsurface_rect(server, top, cand, rect_out))
+		return NULL;
+
+	if (overlay_sibling_occluded(server, top, cand, rect_out))
+		return NULL;
+
+	return cand;
+}
+
+int
+kwl_overlay_pass(
+	struct kwl_server *server,
+	struct kwl_object *top,
+	unsigned had_other_dirty)
+{
+	struct kwl_compose *compose;
+	struct kwl_object *cand;
+	struct kwl_object *buf;
+	struct overlay_rect logical_rect;
+	struct gpu_image_descriptor desc;
+	VkOverlayCapsZEDBSD caps;
+	VkOverlayPresentZEDBSD present;
+	VkSwapchainKHR swapchain;
+	VkResult res;
+	unsigned phys_scale;
+	int32_t dst_x;
+	int32_t dst_y;
+	uint32_t dst_w;
+	uint32_t dst_h;
+	uint32_t buf_w;
+	uint32_t buf_h;
+	uint32_t src_x;
+	uint32_t src_y;
+	uint32_t src_w;
+	uint32_t src_h;
+	float uv[4];
+	int same_geom;
+	int fast_path;
+	unsigned below;
+
+	overlay_reap_waiting(server);
+
+	compose = server->compose;
+	if (compose == NULL ||
+	    !compose->output_open ||
+	    compose->headless ||
+	    compose->output.swapchain == VK_NULL_HANDLE ||
+	    !server->windowed ||
+	    server->sleep_hold ||
+	    compose->rotation != 0U) {
+		overlay_disable(server, "output-unavailable");
+		return 0;
+	}
+
+	swapchain = compose->output.swapchain;
+	if (!server->overlay_caps_valid) {
+		memset(&caps, 0, sizeof(caps));
+		res = vkQueryOverlayCapsZEDBSD(swapchain, &caps);
+		server->overlay_caps_valid = 1U;
+		if (res == VK_SUCCESS) {
+			server->overlay_supported = caps.supported ? 1U : 0U;
+			server->overlay_formats = caps.formats;
+			server->overlay_max_src_w = caps.maxSrcWidth;
+			server->overlay_max_src_h = caps.maxSrcHeight;
+			server->overlay_max_dst_w = caps.maxDstWidth;
+			server->overlay_max_dst_h = caps.maxDstHeight;
+		} else {
+			server->overlay_supported = 0U;
+		}
+	}
+
+	if (!server->overlay_supported || (server->overlay_formats & GPU_DISPLAY_FORMAT_NV12) == 0U)
+		return 0;
+
+	if (overlay_global_blocked(server, top)) {
+		overlay_disable(server, "occluded");
+		return 0;
+	}
+
+	cand = overlay_find_candidate(server, top, &logical_rect);
+	if (cand == NULL) {
+		overlay_disable(server, "no-candidate");
+		return 0;
+	}
+
+	below = (cand != top && cand->sub_above == 0U) ? 1U : 0U;
+	if (!below && server->glass && !server->bar_hidden && !top->fullscreen && logical_rect.y < KWL_GLASS_TOP) {
+		overlay_disable(server, "top-bar");
+		return 0;
+	}
+
+	phys_scale = (server->scale120 != 0U) ? server->scale120 : KWL_SCALE_ONE;
+	dst_x = (int32_t)(((int64_t)logical_rect.x * (int64_t)phys_scale + (int64_t)(KWL_SCALE_ONE / 2U)) / (int64_t)KWL_SCALE_ONE);
+	dst_y = (int32_t)(((int64_t)logical_rect.y * (int64_t)phys_scale + (int64_t)(KWL_SCALE_ONE / 2U)) / (int64_t)KWL_SCALE_ONE);
+	dst_w = (uint32_t)(((uint64_t)logical_rect.width * (uint64_t)phys_scale + (uint64_t)(KWL_SCALE_ONE / 2U)) / (uint64_t)KWL_SCALE_ONE);
+	dst_h = (uint32_t)(((uint64_t)logical_rect.height * (uint64_t)phys_scale + (uint64_t)(KWL_SCALE_ONE / 2U)) / (uint64_t)KWL_SCALE_ONE);
+
+	if (dst_x < 0 || dst_y < 0 ||
+	    dst_w < 2U || dst_h < 2U ||
+	    (uint32_t)dst_x + dst_w > compose->mode_width ||
+	    (uint32_t)dst_y + dst_h > compose->mode_height ||
+	    dst_w > server->overlay_max_dst_w ||
+	    dst_h > server->overlay_max_dst_h) {
+		overlay_disable(server, "dst-bounds");
+		return 0;
+	}
+
+	buf = cand->current;
+	buf_w = buf->import->width;
+	buf_h = buf->import->height;
+	kwl_viewport_source(cand, uv);
+	src_x = ((uint32_t)(uv[0] * (float)buf_w + 0.5f)) & ~1U;
+	src_y = ((uint32_t)(uv[1] * (float)buf_h + 0.5f)) & ~1U;
+	src_w = ((uint32_t)((uv[2] - uv[0]) * (float)buf_w + 0.5f)) & ~1U;
+	src_h = ((uint32_t)((uv[3] - uv[1]) * (float)buf_h + 0.5f)) & ~1U;
+	if (src_w == 0U)
+		src_w = buf_w;
+	if (src_h == 0U)
+		src_h = buf_h;
+
+	if (src_w < 2U || src_h < 2U ||
+	    src_x + src_w > buf_w ||
+	    src_y + src_h > buf_h ||
+	    src_w > server->overlay_max_src_w ||
+	    src_h > server->overlay_max_src_h ||
+	    dst_w * 3U < src_w || dst_w > src_w * 10U ||
+	    dst_h * 3U < src_h || dst_h > src_h * 10U) {
+		overlay_disable(server, "src-scale");
+		return 0;
+	}
+
+	/* Nothing changed for the overlay or desktop. */
+	same_geom = server->overlay_active &&
+		    server->overlay_surface == cand &&
+		    below == server->overlay_below &&
+		    dst_x == server->overlay_dst_x &&
+		    dst_y == server->overlay_dst_y &&
+		    dst_w == server->overlay_dst_w &&
+		    dst_h == server->overlay_dst_h &&
+		    src_x == server->overlay_src_x &&
+		    src_y == server->overlay_src_y &&
+		    src_w == server->overlay_src_w &&
+		    src_h == server->overlay_src_h;
+
+	if (buf->overlay_handle == 0U) {
+		memcpy(&desc, buf->scanout_desc, sizeof(desc));
+		res = vkImportOverlayBufferZEDBSD(compose->device, swapchain, buf->scanout_fd, &desc, &buf->overlay_handle);
+		if (res != VK_SUCCESS || buf->overlay_handle == 0U) {
+			overlay_disable(server, "import-failed");
+			return 0;
+		}
+	}
+
+	if (!server->dirty && !server->damaged && same_geom &&
+	    buf->overlay_handle == server->overlay_last_handle &&
+	    cand->committed_callbacks == NULL)
+		return 0;
+
+	memset(&present, 0, sizeof(present));
+	present.bufferHandle = buf->overlay_handle;
+	present.shown = VK_TRUE;
+	present.srcX = src_x;
+	present.srcY = src_y;
+	present.srcWidth = src_w;
+	present.srcHeight = src_h;
+	present.dstX = (uint32_t)dst_x;
+	present.dstY = (uint32_t)dst_y;
+	present.dstWidth = dst_w;
+	present.dstHeight = dst_h;
+	present.acquireFenceFd = -1;
+	present.belowPrimary = below ? VK_TRUE : VK_FALSE;
+
+	fast_path = same_geom &&
+		    !had_other_dirty &&
+		    !server->damaged &&
+		    compose->in_flight == 0U &&
+		    server->overlay_primary_skip_done;
+
+	if (fast_path) {
+		if (buf->overlay_handle != server->overlay_last_handle) {
+			res = vkCommitOverlayZEDBSD(swapchain, &present);
+			if (res != VK_SUCCESS) {
+				overlay_disable(server, "commit-failed");
+				return 0;
+			}
+			server->overlay_last_handle = buf->overlay_handle;
+		}
+		overlay_hold_buffer(server, buf);
+
+		if (cand->committed_callbacks != NULL) {
+			struct kwl_object **tail;
+
+			tail = &server->overlay_pending_callbacks;
+			while (*tail != NULL)
+				tail = &(*tail)->callback_next;
+			*tail = cand->committed_callbacks;
+			cand->committed_callbacks = NULL;
+			overlay_schedule_vblank(server);
+		}
+
+		server->dirty = 0;
+		server->damaged = 0;
+		server->overlay_active = 1U;
+		server->overlay_below = below;
+		server->overlay_surface = cand;
+		server->overlay_parent = (cand != top) ? cand->sub_parent : NULL;
+		return 1;
+	}
+
+	res = vkScheduleOverlayZEDBSD(swapchain, &present);
+	if (res != VK_SUCCESS) {
+		overlay_disable(server, "schedule-failed");
+		return 0;
+	}
+
+	if (!same_geom || !server->overlay_active) {
+		printf("KWL OVERLAY active=1 surface=%u below=%u src=%ux%u+%u+%u dst=%ux%u%+d%+d\n",
+		       cand->id, below, src_w, src_h, src_x, src_y, dst_w, dst_h, dst_x, dst_y);
+	}
+
+	overlay_hold_buffer(server, buf);
+	server->overlay_active = 1U;
+	server->overlay_below = below;
+	server->overlay_primary_skip_done = 1U;
+	server->overlay_surface = cand;
+	server->overlay_parent = (cand != top) ? cand->sub_parent : NULL;
+	server->overlay_log_x = logical_rect.x;
+	server->overlay_log_y = logical_rect.y;
+	server->overlay_log_w = logical_rect.width;
+	server->overlay_log_h = logical_rect.height;
+	server->overlay_dst_x = dst_x;
+	server->overlay_dst_y = dst_y;
+	server->overlay_dst_w = dst_w;
+	server->overlay_dst_h = dst_h;
+	server->overlay_src_x = src_x;
+	server->overlay_src_y = src_y;
+	server->overlay_src_w = src_w;
+	server->overlay_src_h = src_h;
+	server->overlay_last_handle = buf->overlay_handle;
+	server->dirty = 1;
+	return 0;
+}
+
+void
+kwl_overlay_init_buffer(
+	struct kwl_object *object)
+{
+	if (object == NULL)
+		return;
+	object->scanout_fd = -1;
+	object->has_scanout_desc = 0U;
+	object->overlay_handle = 0U;
+}
+
+void
+kwl_overlay_buffer_gone(
+	struct kwl_server *server,
+	struct kwl_object *buffer)
+{
+	unsigned index;
+
+	if (server == NULL || buffer == NULL)
+		return;
+
+	if (server->overlay_held_buffer == buffer) {
+		server->overlay_held_buffer = NULL;
+		overlay_disable(server, "buffer-gone");
+	}
+	for (index = 0U; index < server->overlay_waiting_count; index++) {
+		if (server->overlay_waiting_buffers[index] == buffer)
+			server->overlay_waiting_buffers[index] = NULL;
+	}
+}
+
+void
+kwl_overlay_buffer_release(
+	struct kwl_server *server,
+	struct kwl_object *buffer)
+{
+	if (buffer == NULL)
+		return;
+
+	if (buffer->overlay_handle != 0U &&
+	    server != NULL &&
+	    server->compose != NULL &&
+	    server->compose->output.swapchain != VK_NULL_HANDLE) {
+		vkDestroyOverlayBufferZEDBSD(server->compose->output.swapchain, buffer->overlay_handle);
+		buffer->overlay_handle = 0U;
+	}
+
+	if (buffer->has_scanout_desc && buffer->scanout_fd >= 0) {
+		close(buffer->scanout_fd);
+		buffer->scanout_fd = -1;
+	}
+	buffer->has_scanout_desc = 0U;
+}
+
+void
+kwl_overlay_surface_gone(
+	struct kwl_server *server,
+	struct kwl_object *surface)
+{
+	if (server == NULL || surface == NULL)
+		return;
+
+	if (server->overlay_surface == surface)
+		overlay_disable(server, "surface-gone");
+}
+
+static void
+overlay_destroy_handles_in_list(
+	VkSwapchainKHR swapchain,
+	struct kwl_object *list,
+	int retiring)
+{
+	struct kwl_object *cur;
+
+	cur = list;
+	while (cur != NULL) {
+		if (cur->overlay_handle != 0U) {
+			if (swapchain != VK_NULL_HANDLE)
+				vkDestroyOverlayBufferZEDBSD(swapchain, cur->overlay_handle);
+			cur->overlay_handle = 0U;
+		}
+		cur = retiring ? cur->retire_next : cur->next;
+	}
+}
+
+void
+kwl_overlay_output_closed(
+	struct kwl_server *server)
+{
+	struct kwl_client *client;
+	VkSwapchainKHR swapchain;
+
+	if (server == NULL)
+		return;
+
+	swapchain = VK_NULL_HANDLE;
+	if (server->compose != NULL)
+		swapchain = server->compose->output.swapchain;
+
+	overlay_disable(server, "output-closed");
+	server->overlay_caps_valid = 0U;
+	server->overlay_supported = 0U;
+
+	for (client = server->clients; client != NULL; client = client->next)
+		overlay_destroy_handles_in_list(swapchain, client->objects, 0);
+	overlay_destroy_handles_in_list(swapchain, server->retiring, 1);
+}

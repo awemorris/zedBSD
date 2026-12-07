@@ -776,6 +776,32 @@ draw_image(
 	struct glass_shape shape;
 	uint32_t width;
 	uint32_t height;
+	float uv[4];
+
+	/* Skip Vulkan composition while DC8200 hardware overlay plane displays this surface. */
+	if (server->overlay_active && server->overlay_surface == surface)
+		return;
+
+	/* NV12 video frames always use the two-plane YUV shader when composed with Vulkan. */
+	if (image->nv12) {
+		uint32_t dst_w;
+		uint32_t dst_h;
+
+		kwl_surface_size(surface, &width, &height);
+		if (width == 0U || height == 0U) {
+			width = image->width;
+			height = image->height;
+		}
+		dst_w = (uint32_t)((float)width * scale_x + 0.5f);
+		dst_h = (uint32_t)((float)height * scale_y + 0.5f);
+		if (dst_w == 0U)
+			dst_w = width;
+		if (dst_h == 0U)
+			dst_h = height;
+		kwl_viewport_source(surface, uv);
+		kwl_compose_image_quad(server, command, image, (int32_t)x, (int32_t)y, dst_w, dst_h, uv);
+		return;
+	}
 
 	/* The plain look draws it unscaled. */
 	if (!server->glass) {

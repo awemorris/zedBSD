@@ -158,6 +158,17 @@ struct wsi_display_plane {
 
 	VkBool32 watching;
 	VkBool32 watch_stop;
+
+	/* External overlay staging for VK_ZEDBSD_display_overlay (plane 1). */
+	struct {
+		VkBool32 dirty;
+		VkBool32 shown;
+		VkBool32 below_primary;
+		struct wsi_display_image *staged;
+		struct wsi_display_image *active;
+		VkRect2D source;
+		VkRect2D destination;
+	} direct_overlay;
 };
 
 /*
@@ -1310,6 +1321,15 @@ display_release_native(
 				overlay->front = NULL;
 			}
 		}
+		if (plane->direct_overlay.staged != NULL) {
+			plane->direct_overlay.staged->holds--;
+			plane->direct_overlay.staged = NULL;
+		}
+		if (plane->direct_overlay.active != NULL) {
+			plane->direct_overlay.active->holds--;
+			plane->direct_overlay.active = NULL;
+		}
+		plane->direct_overlay.dirty = VK_FALSE;
 		(void)display_overlay_reap_locked(plane, VK_TRUE);
 
 		pthread_mutex_unlock(&display_overlay_mutex);
@@ -1357,12 +1377,13 @@ display_release_native(
 	return VK_SUCCESS;
 }
 
-/* Imports a GPU allocation into the display open while preserving authoritative layout. */
+/* Imports a GPU allocation into the display open while verifying its layout. */
 static VkResult
-display_import_image(
+display_import_image_mode(
 	void *private_lease,
 	int fd,
 	const struct gpu_image_descriptor *descriptor,
+	VkBool32 overlay_import,
 	void **result)
 {
 	struct wsi_display_lease *lease;
@@ -1417,7 +1438,28 @@ display_import_image(
 	}
 
 	/* A claimed row layout cannot reinterpret the descriptor retained by the kernel. */
-	mismatch = memcmp(&image->imported.image, descriptor, sizeof(*descriptor));
+	if (overlay_import == VK_FALSE) {
+		mismatch = memcmp(&image->imported.image, descriptor, sizeof(*descriptor));
+	} else {
+		const struct gpu_image_descriptor *k = &image->imported.image;
+
+		mismatch = (k->version != descriptor->version ||
+			    k->size != descriptor->size ||
+			    k->width != descriptor->width ||
+			    k->height != descriptor->height ||
+			    k->format != descriptor->format ||
+			    k->stride != descriptor->stride ||
+			    k->offset != descriptor->offset ||
+			    k->tiling != descriptor->tiling ||
+			    k->memory_type != descriptor->memory_type ||
+			    k->allocation_bytes < descriptor->allocation_bytes);
+		if (!mismatch && k->format == GPU_PIXEL_NV12) {
+			if ((descriptor->layout_parameter & ~GPU_IMAGE_NV12_KNOWN_MASK) != 0U ||
+			    (k->layout_parameter & GPU_IMAGE_NV12_UV_OFFSET_MASK) !=
+				(descriptor->layout_parameter & GPU_IMAGE_NV12_UV_OFFSET_MASK))
+				mismatch = 1;
+		}
+	}
 	if (mismatch != 0) {
 		memset(&destroy, 0, sizeof(destroy));
 		destroy.version = GPU_ABI_VERSION;
@@ -1437,6 +1479,17 @@ display_import_image(
 
 	/* Succeeded: the swapchain owns an independent native alias without CPU pixel storage. */
 	return VK_SUCCESS;
+}
+
+/* Imports a GPU allocation into the display open while preserving authoritative layout. */
+static VkResult
+display_import_image(
+	void *private_lease,
+	int fd,
+	const struct gpu_image_descriptor *descriptor,
+	void **result)
+{
+	return display_import_image_mode(private_lease, fd, descriptor, VK_FALSE, result);
 }
 
 /* Presents an already completed image when no explicit shared dependency was requested. */
@@ -2553,6 +2606,25 @@ display_primary_commit(
 		taken[count - 1U] = index;
 		count++;
 	}
+	/* Append staged external direct overlay on plane 1 if no Vulkan overlay swapchain took it. */
+	uint32_t direct_at = UINT32_MAX;
+	uint64_t direct_serial = 0U;
+	if (count == 1U && plane->overlay_count >= 1U && plane->direct_overlay.dirty != VK_FALSE) {
+		plane->overlays[0].serial++;
+		direct_serial = plane->overlays[0].serial;
+		direct_at = count;
+		count++;
+		display_overlay_state(&request.planes[direct_at],
+				      1U,
+				      direct_serial,
+				      plane->direct_overlay.shown,
+				      plane->direct_overlay.staged,
+				      &plane->direct_overlay.source,
+				      &plane->direct_overlay.destination);
+		if (plane->direct_overlay.shown != VK_FALSE &&
+		    plane->direct_overlay.below_primary != VK_FALSE)
+			request.planes[direct_at].flags |= GPU_DISPLAY_PLANE_BELOW;
+	}
 	request.count = count;
 
 	/* Records the primary and the changes at once; the adoption is waited for below. */
@@ -2574,6 +2646,14 @@ display_primary_commit(
 
 		/* Every taken change is dropped, and its chain reports why. */
 		for (at = 0U; at + 1U < count; at++) {
+			if (at + 1U == direct_at) {
+				if (plane->direct_overlay.staged != NULL) {
+					plane->direct_overlay.staged->holds--;
+					plane->direct_overlay.staged = NULL;
+				}
+				plane->direct_overlay.dirty = VK_FALSE;
+				continue;
+			}
 			overlay = &plane->overlays[taken[at]];
 			display_overlay_log(taken[at] + 1U, overlay->hold.serial, ticket, overlay->hold.min_primary, "commit", why, (int)dropped, 0U, plane->adopted, overlay->hold.call_ns);
 			display_overlay_drop_locked(overlay, dropped);
@@ -2596,6 +2676,30 @@ display_primary_commit(
 	/* Each taken change is recorded, or was overtaken by a later one. */
 	display_overlay_adopted_locked(plane, request.adopted);
 	for (at = 0U; at + 1U < count; at++) {
+		if (at + 1U == direct_at) {
+			struct wsi_display_image *next_active;
+			struct wsi_display_image *prev_active;
+
+			next_active = plane->direct_overlay.shown != VK_FALSE ? plane->direct_overlay.staged : NULL;
+			prev_active = plane->direct_overlay.active;
+			if (request.planes[direct_at].result == GPU_DISPLAY_PLANE_APPLIED) {
+				if (prev_active != NULL) {
+					prev_active->retire_sequence = request.sequence;
+					prev_active->retire_next = plane->overlays[0].retiring;
+					plane->overlays[0].retiring = prev_active;
+				}
+				plane->direct_overlay.active = next_active;
+				if (!plane->direct_overlay.shown && plane->direct_overlay.staged != NULL)
+					plane->direct_overlay.staged->holds--;
+				if (direct_serial > plane->overlays[0].recorded_serial)
+					plane->overlays[0].recorded_serial = direct_serial;
+			} else if (plane->direct_overlay.staged != NULL) {
+				plane->direct_overlay.staged->holds--;
+			}
+			plane->direct_overlay.staged = NULL;
+			plane->direct_overlay.dirty = VK_FALSE;
+			continue;
+		}
 		/* The plane follows a recorded change, whose image hold passes to the plane. */
 		overlay = &plane->overlays[taken[at]];
 		hold = &overlay->hold;
@@ -3864,4 +3968,335 @@ display_overlay_log(
 
 	/* Succeeded: the line is written. */
 	return;
+}
+
+/* Waits on an explicit acquire fence fd (if valid) before staging/committing an overlay buffer. */
+static void
+display_direct_wait_fence(
+	int fence_fd)
+{
+	struct pollfd pfd;
+	int status;
+
+	if (fence_fd < 0)
+		return;
+	pfd.fd = fence_fd;
+	pfd.events = POLLIN;
+	pfd.revents = 0;
+	do {
+		status = poll(&pfd, 1, 100);
+	} while (status < 0 && errno == EINTR);
+}
+
+/* Queries hardware overlay plane 1 limits and supported pixel formats for a display swapchain. */
+VkResult
+vkQueryOverlayCapsZEDBSD(
+	VkSwapchainKHR swapchain,
+	VkOverlayCapsZEDBSD *pCaps)
+{
+	struct wsi_display_lease *lease;
+	struct wsi_display_plane *plane;
+	struct gpu_display_overlay_info info;
+	int status;
+
+	if (pCaps == NULL)
+		return VK_ERROR_INITIALIZATION_FAILED;
+	memset(pCaps, 0, sizeof(*pCaps));
+
+	if (vulkan_wsi_swapchain_display_lease == NULL)
+		return VK_ERROR_FEATURE_NOT_PRESENT;
+	lease = vulkan_wsi_swapchain_display_lease(swapchain);
+	if (lease == NULL || lease->plane == NULL)
+		return VK_ERROR_FEATURE_NOT_PRESENT;
+
+	plane = lease->plane;
+	if (plane->overlay_count < 1U)
+		return VK_SUCCESS;
+
+	memset(&info, 0, sizeof(info));
+	info.version = GPU_ABI_VERSION;
+	info.size = sizeof(info);
+	info.display_id = plane->display;
+	info.generation = lease->generation;
+	info.plane = 1U;
+	status = ioctl(plane->connection->fd, GPU_DISPLAY_OVERLAY_INFO, &info);
+	if (status != 0)
+		return VK_SUCCESS;
+
+	pCaps->supported = 1U;
+	pCaps->formats = info.formats;
+	pCaps->maxSrcWidth = info.max_src_width;
+	pCaps->maxSrcHeight = info.max_src_height;
+	pCaps->maxDstWidth = info.max_dst_width;
+	pCaps->maxDstHeight = info.max_dst_height;
+	pCaps->scaleFlags = info.flags;
+	return VK_SUCCESS;
+}
+
+/* Imports an external GPU image capability fd onto the display device for overlay plane 1. */
+VkResult
+vkImportOverlayBufferZEDBSD(
+	VkDevice device,
+	VkSwapchainKHR swapchain,
+	int fd,
+	const struct gpu_image_descriptor *pDescriptor,
+	uint64_t *pHandle)
+{
+	struct wsi_display_lease *lease;
+	struct wsi_display_image *image;
+	void *imported;
+	VkResult result;
+
+	(void)device;
+	if (pHandle == NULL || pDescriptor == NULL || fd < 0)
+		return VK_ERROR_INITIALIZATION_FAILED;
+	*pHandle = 0U;
+
+	if (vulkan_wsi_swapchain_display_lease == NULL)
+		return VK_ERROR_FEATURE_NOT_PRESENT;
+	lease = vulkan_wsi_swapchain_display_lease(swapchain);
+	if (lease == NULL || lease->plane == NULL || lease->plane->overlay_count < 1U)
+		return VK_ERROR_FEATURE_NOT_PRESENT;
+
+	imported = NULL;
+	result = display_import_image_mode(lease, fd, pDescriptor, VK_TRUE, &imported);
+	if (result != VK_SUCCESS)
+		return result;
+
+	image = imported;
+	image->overlay = 1U;
+	image->claim = lease->plane;
+	*pHandle = (uint64_t)(uintptr_t)image;
+	return VK_SUCCESS;
+}
+
+/* Releases an imported external overlay buffer after ensuring hardware no longer reads it. */
+void
+vkDestroyOverlayBufferZEDBSD(
+	VkSwapchainKHR swapchain,
+	uint64_t handle)
+{
+	struct wsi_display_lease *lease;
+	struct wsi_display_plane *plane;
+	struct wsi_display_image *image;
+	uint64_t target;
+
+	if (handle == 0U)
+		return;
+	image = (struct wsi_display_image *)(uintptr_t)handle;
+	lease = vulkan_wsi_swapchain_display_lease != NULL ? vulkan_wsi_swapchain_display_lease(swapchain) : NULL;
+	if (lease != NULL && lease->plane != NULL) {
+		plane = lease->plane;
+		if (plane->direct_overlay.active == image) {
+			VkOverlayPresentZEDBSD hide;
+
+			memset(&hide, 0, sizeof(hide));
+			hide.acquireFenceFd = -1;
+			(void)vkCommitOverlayZEDBSD(swapchain, &hide);
+		}
+		pthread_mutex_lock(&display_overlay_mutex);
+		if (plane->direct_overlay.staged == image) {
+			image->holds--;
+			plane->direct_overlay.staged = NULL;
+			plane->direct_overlay.dirty = VK_FALSE;
+		}
+		(void)display_overlay_reap_locked(plane, VK_FALSE);
+		target = image->retire_sequence;
+		pthread_mutex_unlock(&display_overlay_mutex);
+		if (target != 0U)
+			(void)display_overlay_wait(plane, target, 1000000000ULL);
+	}
+	display_destroy_image(image);
+}
+
+/* Stages an external overlay update to be committed atomically with the next primary frame. */
+VkResult
+vkScheduleOverlayZEDBSD(
+	VkSwapchainKHR swapchain,
+	const VkOverlayPresentZEDBSD *pPresent)
+{
+	struct wsi_display_lease *lease;
+	struct wsi_display_plane *plane;
+	struct wsi_display_image *image;
+	struct wsi_display_image *prev_staged;
+
+	if (pPresent == NULL)
+		return VK_ERROR_INITIALIZATION_FAILED;
+	if (vulkan_wsi_swapchain_display_lease == NULL)
+		return VK_ERROR_FEATURE_NOT_PRESENT;
+	lease = vulkan_wsi_swapchain_display_lease(swapchain);
+	if (lease == NULL || lease->plane == NULL || lease->plane->overlay_count < 1U)
+		return VK_ERROR_FEATURE_NOT_PRESENT;
+
+	if (pPresent->shown != VK_FALSE) {
+		if (pPresent->bufferHandle == 0U)
+			return VK_ERROR_INITIALIZATION_FAILED;
+		display_direct_wait_fence(pPresent->acquireFenceFd);
+		image = (struct wsi_display_image *)(uintptr_t)pPresent->bufferHandle;
+	} else {
+		image = NULL;
+	}
+
+	plane = lease->plane;
+	pthread_mutex_lock(&display_overlay_mutex);
+
+	prev_staged = plane->direct_overlay.staged;
+	if (image != NULL)
+		image->holds++;
+	if (prev_staged != NULL)
+		prev_staged->holds--;
+
+	plane->direct_overlay.dirty = VK_TRUE;
+	plane->direct_overlay.shown = pPresent->shown;
+	plane->direct_overlay.below_primary = pPresent->belowPrimary;
+	plane->direct_overlay.staged = image;
+	plane->direct_overlay.source.offset.x = (int32_t)pPresent->srcX;
+	plane->direct_overlay.source.offset.y = (int32_t)pPresent->srcY;
+	plane->direct_overlay.source.extent.width = pPresent->srcWidth;
+	plane->direct_overlay.source.extent.height = pPresent->srcHeight;
+	plane->direct_overlay.destination.offset.x = (int32_t)pPresent->dstX;
+	plane->direct_overlay.destination.offset.y = (int32_t)pPresent->dstY;
+	plane->direct_overlay.destination.extent.width = pPresent->dstWidth;
+	plane->direct_overlay.destination.extent.height = pPresent->dstHeight;
+
+	pthread_mutex_unlock(&display_overlay_mutex);
+	return VK_SUCCESS;
+}
+
+/* Commits an external overlay frame immediately while keeping the current primary image, waiting for vblank adoption. */
+VkResult
+vkCommitOverlayZEDBSD(
+	VkSwapchainKHR swapchain,
+	const VkOverlayPresentZEDBSD *pPresent)
+{
+	struct wsi_display_lease *lease;
+	struct wsi_display_plane *plane;
+	struct wsi_display_image *image;
+	struct wsi_display_image *prev_active;
+	struct gpu_display_commit request;
+	VkRect2D src;
+	VkRect2D dst;
+	uint64_t serial;
+	uint64_t ticket;
+	VkResult error;
+	int status;
+	int native_error;
+
+	if (pPresent == NULL)
+		return VK_ERROR_INITIALIZATION_FAILED;
+	if (vulkan_wsi_swapchain_display_lease == NULL)
+		return VK_ERROR_FEATURE_NOT_PRESENT;
+	lease = vulkan_wsi_swapchain_display_lease(swapchain);
+	if (lease == NULL || lease->plane == NULL || lease->plane->overlay_count < 1U)
+		return VK_ERROR_FEATURE_NOT_PRESENT;
+
+	if (pPresent->shown != VK_FALSE) {
+		if (pPresent->bufferHandle == 0U)
+			return VK_ERROR_INITIALIZATION_FAILED;
+		display_direct_wait_fence(pPresent->acquireFenceFd);
+		image = (struct wsi_display_image *)(uintptr_t)pPresent->bufferHandle;
+	} else {
+		image = NULL;
+	}
+
+	plane = lease->plane;
+	src.offset.x = (int32_t)pPresent->srcX;
+	src.offset.y = (int32_t)pPresent->srcY;
+	src.extent.width = pPresent->srcWidth;
+	src.extent.height = pPresent->srcHeight;
+	dst.offset.x = (int32_t)pPresent->dstX;
+	dst.offset.y = (int32_t)pPresent->dstY;
+	dst.extent.width = pPresent->dstWidth;
+	dst.extent.height = pPresent->dstHeight;
+
+	pthread_mutex_lock(&display_mutex);
+	if (plane->front == NULL) {
+		pthread_mutex_unlock(&display_mutex);
+		return VK_ERROR_NOT_PERMITTED_EXT;
+	}
+
+	pthread_mutex_lock(&display_overlay_mutex);
+
+	/* Standalone commit supersedes any earlier staged direct overlay update. */
+	if (plane->direct_overlay.staged != NULL) {
+		plane->direct_overlay.staged->holds--;
+		plane->direct_overlay.staged = NULL;
+	}
+	plane->direct_overlay.dirty = VK_FALSE;
+
+	plane->overlays[0].serial++;
+	serial = plane->overlays[0].serial;
+	ticket = __atomic_add_fetch(&plane->primary_issued, 1U, __ATOMIC_ACQ_REL);
+
+	display_overlay_request(&request, plane);
+	request.generation = lease->generation;
+	request.count = 2U;
+
+	/* Plane 0 keeps the currently displayed primary image. */
+	request.planes[0].plane = GPU_DISPLAY_PLANE_PRIMARY;
+	request.planes[0].flags = GPU_DISPLAY_PLANE_SHOWN;
+	request.planes[0].serial = ticket;
+	request.planes[0].wait_fd = -1;
+
+	/* Plane 1 sets or hides the external overlay buffer. */
+	display_overlay_state(&request.planes[1], 1U, serial, pPresent->shown, image, &src, &dst);
+	if (pPresent->shown != VK_FALSE && pPresent->belowPrimary != VK_FALSE)
+		request.planes[1].flags |= GPU_DISPLAY_PLANE_BELOW;
+	if (image != NULL)
+		image->holds++;
+
+	status = ioctl(plane->connection->fd, GPU_DISPLAY_COMMIT, &request);
+	native_error = errno;
+	if (status != 0) {
+		if (image != NULL)
+			image->holds--;
+		error = display_error(native_error);
+		pthread_mutex_unlock(&display_overlay_mutex);
+		pthread_mutex_unlock(&display_mutex);
+		return error;
+	}
+
+	display_overlay_adopted_locked(plane, request.adopted);
+	if (request.planes[1].result == GPU_DISPLAY_PLANE_APPLIED) {
+		prev_active = plane->direct_overlay.active;
+		if (prev_active != NULL) {
+			prev_active->retire_sequence = request.sequence;
+			prev_active->retire_next = plane->overlays[0].retiring;
+			plane->overlays[0].retiring = prev_active;
+		}
+		plane->direct_overlay.active = pPresent->shown != VK_FALSE ? image : NULL;
+		if (pPresent->shown == VK_FALSE && image != NULL)
+			image->holds--;
+		if (serial > plane->overlays[0].recorded_serial)
+			plane->overlays[0].recorded_serial = serial;
+	} else if (image != NULL) {
+		image->holds--;
+	}
+	(void)display_overlay_reap_locked(plane, VK_FALSE);
+
+	pthread_mutex_unlock(&display_overlay_mutex);
+	pthread_mutex_unlock(&display_mutex);
+	return VK_SUCCESS;
+}
+
+/* Reports whether hardware scanout or staging still retains a reference on an imported overlay buffer. */
+VkBool32
+vkOverlayBufferInUseZEDBSD(
+	VkSwapchainKHR swapchain,
+	uint64_t handle)
+{
+	struct wsi_display_lease *lease;
+	struct wsi_display_image *image;
+	VkBool32 in_use;
+
+	if (handle == 0U)
+		return VK_FALSE;
+	image = (struct wsi_display_image *)(uintptr_t)handle;
+	lease = vulkan_wsi_swapchain_display_lease != NULL ? vulkan_wsi_swapchain_display_lease(swapchain) : NULL;
+	pthread_mutex_lock(&display_overlay_mutex);
+	if (lease != NULL && lease->plane != NULL)
+		(void)display_overlay_reap_locked(lease->plane, VK_FALSE);
+	in_use = image->holds != 0U ? VK_TRUE : VK_FALSE;
+	pthread_mutex_unlock(&display_overlay_mutex);
+	return in_use;
 }

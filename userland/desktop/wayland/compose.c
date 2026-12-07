@@ -723,6 +723,7 @@ kwl_compose_output_let_go(
 
 	/* The images held of the swapchains about to go. */
 	compose = server->compose;
+	kwl_overlay_output_closed(server);
 	kwl_compose_forget(server, 1U, (1U << KWL_HEADS) - 1U);
 
 	/* The heads go with the output (their swapchains, surfaces and displays in heads, for the display thread). */
@@ -1310,6 +1311,12 @@ kwl_compose_close(
 		if (compose->pass_load != VK_NULL_HANDLE)
 			vkDestroyRenderPass(compose->device, compose->pass_load, NULL);
 		compose->pass_load = VK_NULL_HANDLE;
+		if (compose->nv12_layout != VK_NULL_HANDLE)
+			vkDestroyPipelineLayout(compose->device, compose->nv12_layout, NULL);
+		compose->nv12_layout = VK_NULL_HANDLE;
+		if (compose->nv12_set_layout != VK_NULL_HANDLE)
+			vkDestroyDescriptorSetLayout(compose->device, compose->nv12_set_layout, NULL);
+		compose->nv12_set_layout = VK_NULL_HANDLE;
 		vkDestroyPipelineLayout(compose->device, compose->layout, NULL);
 		vkDestroyDescriptorSetLayout(compose->device, compose->set_layout, NULL);
 		vkDestroySampler(compose->device, compose->sampler, NULL);
@@ -2195,6 +2202,7 @@ compose_objects(
 	struct kwl_compose *compose)
 {
 	VkDescriptorSetLayoutBinding binding;
+	VkDescriptorSetLayoutBinding nv12_bindings[2];
 	VkDescriptorSetLayoutCreateInfo set_layout;
 	VkPushConstantRange range;
 	VkPipelineLayoutCreateInfo layout;
@@ -2237,6 +2245,27 @@ compose_objects(
 	if (result != VK_SUCCESS)
 		return result;
 
+	/* Two sampled images (Y and UV) for the NV12 fragment shader. */
+	memset(nv12_bindings, 0, sizeof(nv12_bindings));
+	nv12_bindings[0].binding = 0U;
+	nv12_bindings[0].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+	nv12_bindings[0].descriptorCount = 1U;
+	nv12_bindings[0].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+	nv12_bindings[1].binding = 1U;
+	nv12_bindings[1].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+	nv12_bindings[1].descriptorCount = 1U;
+	nv12_bindings[1].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+	set_layout.bindingCount = 2U;
+	set_layout.pBindings = nv12_bindings;
+	result = vkCreateDescriptorSetLayout(compose->device, &set_layout, NULL, &compose->nv12_set_layout);
+	if (result != VK_SUCCESS)
+		return result;
+	layout.pSetLayouts = &compose->nv12_set_layout;
+	result = vkCreatePipelineLayout(compose->device, &layout, NULL, &compose->nv12_layout);
+	if (result != VK_SUCCESS)
+		return result;
+	layout.pSetLayouts = &compose->set_layout;
+
 	/* Nearest sampling at the edge: a window drawn at its own size is copied pixel for pixel. */
 	memset(&sampler, 0, sizeof(sampler));
 	sampler.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
@@ -2268,7 +2297,7 @@ compose_objects(
 	/* A descriptor set for each imported buffer, freed with it. */
 	memset(&pool_size, 0, sizeof(pool_size));
 	pool_size.type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-	pool_size.descriptorCount = KWL_DESCRIPTOR_MAX;
+	pool_size.descriptorCount = KWL_DESCRIPTOR_MAX * 2U;
 	memset(&pool, 0, sizeof(pool));
 	pool.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
 	pool.flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT;
@@ -2472,8 +2501,20 @@ compose_pass(
 	result = compose_pipeline(compose, KWL_DRAW_OPAQUE, vertex, fragment, compose->layout, NULL, &compose->pipelines[KWL_DRAW_OPAQUE]);
 	if (result == VK_SUCCESS)
 		result = compose_pipeline(compose, KWL_DRAW_ALPHA, vertex, fragment, compose->layout, NULL, &compose->pipelines[KWL_DRAW_ALPHA]);
-	vkDestroyShaderModule(compose->device, vertex, NULL);
 	vkDestroyShaderModule(compose->device, fragment, NULL);
+	if (result == VK_SUCCESS) {
+		VkShaderModule nv12_fragment;
+
+		nv12_fragment = VK_NULL_HANDLE;
+		module.codeSize = sizeof(kwl_quad_nv12_frag);
+		module.pCode = kwl_quad_nv12_frag;
+		result = vkCreateShaderModule(compose->device, &module, NULL, &nv12_fragment);
+		if (result == VK_SUCCESS) {
+			result = compose_pipeline(compose, KWL_DRAW_OPAQUE, vertex, nv12_fragment, compose->nv12_layout, NULL, &compose->nv12_pipeline);
+			vkDestroyShaderModule(compose->device, nv12_fragment, NULL);
+		}
+	}
+	vkDestroyShaderModule(compose->device, vertex, NULL);
 	if (result != VK_SUCCESS)
 		return result;
 
@@ -2609,6 +2650,9 @@ compose_pipelines_destroy(
 			vkDestroyPipeline(compose->device, compose->pipelines[index], NULL);
 		compose->pipelines[index] = VK_NULL_HANDLE;
 	}
+	if (compose->nv12_pipeline != VK_NULL_HANDLE)
+		vkDestroyPipeline(compose->device, compose->nv12_pipeline, NULL);
+	compose->nv12_pipeline = VK_NULL_HANDLE;
 
 	/* The glass look's fallback pipeline. */
 	if (compose->panel_pipeline != VK_NULL_HANDLE)
@@ -3449,6 +3493,50 @@ kwl_compose_set_put(
 }
 
 /*
+ * Gives out a two-plane NV12 descriptor set (spare or new from the pool).
+ */
+VkResult
+kwl_compose_nv12_set_get(
+	struct kwl_compose *compose,
+	VkDescriptorSet *result)
+{
+	VkDescriptorSetAllocateInfo set;
+	VkResult status;
+
+	if (compose->nv12_spare_count != 0U) {
+		compose->nv12_spare_count--;
+		*result = compose->nv12_spare_sets[compose->nv12_spare_count];
+		return VK_SUCCESS;
+	}
+
+	memset(&set, 0, sizeof(set));
+	set.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+	set.descriptorPool = compose->descriptors;
+	set.descriptorSetCount = 1U;
+	set.pSetLayouts = &compose->nv12_set_layout;
+	status = vkAllocateDescriptorSets(compose->device, &set, result);
+	return status;
+}
+
+/*
+ * Returns an NV12 descriptor set to the spare list for reuse.
+ */
+void
+kwl_compose_nv12_set_put(
+	struct kwl_compose *compose,
+	VkDescriptorSet set)
+{
+	if (set != VK_NULL_HANDLE && set == compose->bound_set)
+		kwl_compose_bind_forget(compose);
+
+	if (set == VK_NULL_HANDLE || compose->nv12_spare_count == KWL_NV12_DESCRIPTOR_MAX)
+		return;
+
+	compose->nv12_spare_sets[compose->nv12_spare_count] = set;
+	compose->nv12_spare_count++;
+}
+
+/*
  * Gives an image a second descriptor set with the linear sampler, for
  * drawing it smaller than its size (Wiseview).  The set is freed with the
  * image's own.
@@ -3680,6 +3768,58 @@ compose_quad_part(
 	compose_quad_place(server, command, import, place, uv);
 }
 
+static void compose_quad_place(struct kwl_server *server, struct kwl_list *command, const struct kwl_import *import, const float *place, const float *uv);
+static void compose_quad_place_mode(struct kwl_server *server, struct kwl_list *command, const struct kwl_import *import, const float *place, const float *uv, int force_opaque);
+
+void
+kwl_compose_underlay_punch(
+	struct kwl_server *server,
+	struct kwl_list *command,
+	const struct kwl_import *import,
+	int32_t x,
+	int32_t y,
+	uint32_t width,
+	uint32_t height,
+	const float *uv)
+{
+	static const float full_uv[4] = { 0.0f, 0.0f, 1.0f, 1.0f };
+	const float *src_uv;
+	float place[4];
+	float sub_uv[4];
+	int32_t x0;
+	int32_t y0;
+	int32_t x1;
+	int32_t y1;
+	float fw;
+	float fh;
+
+	if (import == NULL || import->nv12 || width == 0U || height == 0U ||
+	    !server->overlay_active || !server->overlay_below)
+		return;
+
+	x0 = x > server->overlay_log_x ? x : server->overlay_log_x;
+	y0 = y > server->overlay_log_y ? y : server->overlay_log_y;
+	x1 = (x + (int32_t)width) < (server->overlay_log_x + (int32_t)server->overlay_log_w) ?
+	     (x + (int32_t)width) : (server->overlay_log_x + (int32_t)server->overlay_log_w);
+	y1 = (y + (int32_t)height) < (server->overlay_log_y + (int32_t)server->overlay_log_h) ?
+	     (y + (int32_t)height) : (server->overlay_log_y + (int32_t)server->overlay_log_h);
+	if (x1 <= x0 || y1 <= y0)
+		return;
+
+	src_uv = uv != NULL ? uv : full_uv;
+	fw = (float)width;
+	fh = (float)height;
+	place[0] = (float)x0;
+	place[1] = (float)y0;
+	place[2] = (float)(x1 - x0);
+	place[3] = (float)(y1 - y0);
+	sub_uv[0] = src_uv[0] + (src_uv[2] - src_uv[0]) * ((float)(x0 - x) / fw);
+	sub_uv[1] = src_uv[1] + (src_uv[3] - src_uv[1]) * ((float)(y0 - y) / fh);
+	sub_uv[2] = src_uv[0] + (src_uv[2] - src_uv[0]) * ((float)(x1 - x) / fw);
+	sub_uv[3] = src_uv[1] + (src_uv[3] - src_uv[1]) * ((float)(y1 - y) / fh);
+	compose_quad_place_mode(server, command, import, place, sub_uv, 1);
+}
+
 /*
  * Draws a part of an image as a quad at a place and size of the plane
  * (left, top, width, height, which may lie between units: the pointer's
@@ -3693,7 +3833,21 @@ compose_quad_place(
 	const float *place,
 	const float *uv)
 {
+	compose_quad_place_mode(server, command, import, place, uv, 0);
+}
+
+static void
+compose_quad_place_mode(
+	struct kwl_server *server,
+	struct kwl_list *command,
+	const struct kwl_import *import,
+	const float *place,
+	const float *uv,
+	int force_opaque)
+{
 	VkDescriptorSet set;
+	VkPipeline pipeline;
+	VkPipelineLayout layout;
 	float constants[8];
 	float plane[4];
 	float quad[4];
@@ -3701,6 +3855,7 @@ compose_quad_place(
 	float height;
 	uint64_t pixels;
 	int visible;
+	unsigned alpha;
 
 	/* The output drawn: the anchor, or a head's part of the plane. */
 	memcpy(plane, place, sizeof(plane));
@@ -3725,16 +3880,29 @@ compose_quad_place(
 	constants[3] = 2.0f * (quad[1] + quad[3]) / height - 1.0f;
 	memcpy(&constants[4], uv, 4U * sizeof(float));
 
-	/* The image sampled a texel a pixel, or smoothly where the scale stretches it. */
-	set = kwl_compose_image_set(server, import, plane[2], plane[3], uv);
+	/* NV12 imports use the two-plane YUV shader; RGBA/BGRA imports choose nearest or linear sampling. */
+	if (import->nv12) {
+		pipeline = server->compose->nv12_pipeline;
+		layout = server->compose->nv12_layout;
+		set = import->set;
+		alpha = 0U;
+	} else {
+		enum kwl_draw draw_mode;
+
+		draw_mode = force_opaque ? KWL_DRAW_OPAQUE : import->draw;
+		pipeline = server->compose->pipelines[draw_mode];
+		layout = server->compose->layout;
+		set = kwl_compose_image_set(server, import, plane[2], plane[3], uv);
+		alpha = (draw_mode == KWL_DRAW_ALPHA);
+	}
 
 	/* The pipeline for the window's way of drawing, its image, and the strip. */
-	kwl_compose_count_draw(server, server->compose->pipelines[import->draw], set, 0U);
-	pixels = kwl_compose_count_pixels(server, quad[0], quad[1], quad[2], quad[3], import->draw == KWL_DRAW_ALPHA);
+	kwl_compose_count_draw(server, pipeline, set, 0U);
+	pixels = kwl_compose_count_pixels(server, quad[0], quad[1], quad[2], quad[3], alpha);
 	kwl_compose_count_kind(server, KWL_COUNT_QUAD, pixels);
 	kwl_batch_flush(server, command);
-	kwl_compose_bind(server, command, server->compose->pipelines[import->draw], server->compose->layout, set);
-	kwl_list_push_constants(command, server->compose->layout, VK_SHADER_STAGE_VERTEX_BIT, 0U, sizeof(constants), constants);
+	kwl_compose_bind(server, command, pipeline, layout, set);
+	kwl_list_push_constants(command, layout, VK_SHADER_STAGE_VERTEX_BIT, 0U, sizeof(constants), constants);
 	kwl_compose_clip_draw(server, command, quad[0], quad[1], quad[2], quad[3], KWL_QUAD_VERTICES);
 	kwl_compose_count_commands(server, 1U, 1U);
 }
@@ -4242,7 +4410,25 @@ compose_record(
 			for (index = 0; index < count; index++) {
 				/* A window between its sub-surfaces below and above it (subsurface.c). */
 				kwl_subsurface_draw(server, command, windows[index], (float)windows[index]->x, (float)windows[index]->y, 1.0f, 1.0f, 0U);
-				kwl_compose_surface_quad(server, command, windows[index], surface_image(windows[index]), windows[index]->x, windows[index]->y);
+				if (!(server->overlay_active && server->overlay_surface == windows[index])) {
+					const struct kwl_import *win_img;
+
+					win_img = surface_image(windows[index]);
+					kwl_compose_surface_quad(server, command, windows[index], win_img, windows[index]->x, windows[index]->y);
+					if (server->overlay_active && server->overlay_below && windows[index] == server->overlay_parent && win_img != NULL) {
+						uint32_t ww;
+						uint32_t wh;
+						float wuv[4];
+
+						kwl_surface_size(windows[index], &ww, &wh);
+						if (ww == 0U || wh == 0U) {
+							ww = win_img->width;
+							wh = win_img->height;
+						}
+						kwl_viewport_source(windows[index], wuv);
+						kwl_compose_underlay_punch(server, command, win_img, windows[index]->x, windows[index]->y, ww, wh, wuv);
+					}
+				}
 				kwl_subsurface_draw(server, command, windows[index], (float)windows[index]->x, (float)windows[index]->y, 1.0f, 1.0f, 1U);
 			}
 

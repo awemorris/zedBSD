@@ -351,8 +351,10 @@ media_gpu_slots_create(
 	/* The context's reference, and no handle yet. */
 	slots->refs = 1U;
 	slots->count = count;
-	for (index = 0U; index < MEDIA_GPU_SLOTS; index++)
+	for (index = 0U; index < MEDIA_GPU_SLOTS; index++) {
 		slots->fd[index] = -1;
+		slots->scanout_fd[index] = -1;
+	}
 
 	/* Succeeded: the context fills the handles and holds the first reference. */
 	return slots;
@@ -436,8 +438,10 @@ media_gpu_slots_unref(
 		return;
 
 	/* The last one closes the handles and frees the record. */
-	for (index = 0U; index < MEDIA_GPU_SLOTS; index++)
+	for (index = 0U; index < MEDIA_GPU_SLOTS; index++) {
 		media_os_close_descriptor(slots->fd[index]);
+		media_os_close_descriptor(slots->scanout_fd[index]);
+	}
 
 	/* The record itself. */
 	media_os_mutex_destroy(&slots->lock);
@@ -478,6 +482,32 @@ media_picture_gpu(
 	gpu->full_range = picture->full_range;
 
 	/* Succeeded: gpu describes the picture. */
+	return 0;
+}
+
+/*
+ * Describes scanout image capability fd and NV12 plane offsets/strides
+ * for a picture held on the GPU.
+ */
+int
+media_picture_gpu_scanout(
+	const void *object,
+	struct media_gpu_scanout *scanout)
+{
+	const struct media_picture *picture;
+	struct media_gpu_slots *slots;
+
+	picture = object;
+	slots = picture->gpu;
+	if (slots == NULL || slots->scanout_fd[picture->gpu_slot] < 0 || slots->y_stride == 0U)
+		return ENOTSUP;
+
+	memset(scanout, 0, sizeof(*scanout));
+	scanout->scanout_fd = slots->scanout_fd[picture->gpu_slot];
+	scanout->y_stride = slots->y_stride;
+	scanout->uv_stride = slots->uv_stride;
+	scanout->y_offset = slots->y_offset;
+	scanout->uv_offset = slots->uv_offset;
 	return 0;
 }
 

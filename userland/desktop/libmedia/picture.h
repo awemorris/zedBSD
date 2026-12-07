@@ -20,6 +20,7 @@
 
 struct media_picture_pool;
 struct media_gpu_picture;
+struct media_gpu_scanout;
 
 /*
  * The images of one Vulkan Video context whose pictures the GPU holds
@@ -39,10 +40,15 @@ struct media_gpu_slots {
 	uint64_t identity;
 	unsigned count;
 	int fd[MEDIA_GPU_SLOTS];
+	int scanout_fd[MEDIA_GPU_SLOTS];
 	uint64_t memory_bytes;
 	uint32_t memory_type;
 	uint32_t image_width;
 	uint32_t image_height;
+	uint32_t y_stride;
+	uint32_t uv_stride;
+	uint64_t y_offset;
+	uint64_t uv_offset;
 };
 
 /* One refcounted linear NV12 picture; its pool survives decoder close until this picture is released. */
@@ -73,6 +79,7 @@ void media_gpu_slots_hold(struct media_picture *picture, struct media_gpu_slots 
 uint32_t media_gpu_slots_held(struct media_gpu_slots *slots);
 void media_gpu_slots_unref(struct media_gpu_slots *slots);
 int media_picture_gpu(const void *picture, struct media_gpu_picture *gpu);
+int media_picture_gpu_scanout(const void *picture, struct media_gpu_scanout *scanout);
 struct media_picture *media_picture_pool_get(struct media_picture_pool *pool);
 void media_picture_pool_close(struct media_picture_pool *pool);
 void media_picture_ref(struct media_picture *picture);

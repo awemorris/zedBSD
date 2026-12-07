@@ -49,8 +49,14 @@ vulkan_dedicated_check(
 	 * depends on.
 	 */
 	if (described->tiling == GPU_IMAGE_LINEAR) {
-		if (image->tiling != VK_IMAGE_TILING_LINEAR || image->layout_tiling != 0U)
+		if (described->format == GPU_PIXEL_NV12) {
+			if ((image->tiling != VK_IMAGE_TILING_LINEAR &&
+			     image->tiling != VK_IMAGE_TILING_OPTIMAL) ||
+			    image->layout_tiling != 0U)
+				return VK_ERROR_INVALID_EXTERNAL_HANDLE;
+		} else if (image->tiling != VK_IMAGE_TILING_LINEAR || image->layout_tiling != 0U) {
 			return VK_ERROR_INVALID_EXTERNAL_HANDLE;
+		}
 	} else {
 		if (image->tiling != VK_IMAGE_TILING_OPTIMAL)
 			return VK_ERROR_INVALID_EXTERNAL_HANDLE;
@@ -78,7 +84,7 @@ vulkan_dedicated_check(
 	if (image->extent.depth != 1U)
 		return VK_ERROR_INVALID_EXTERNAL_HANDLE;
 
-	/* The image's format has the described byte order (read as unorm or sRGB). */
+	/* The image's format has the described byte order (read as unorm, sRGB, or NV12). */
 	format_matches = 0;
 	if (described->format == GPU_PIXEL_BGRA8888) {
 		/* Blue, green, red, alpha in memory. */
@@ -87,6 +93,11 @@ vulkan_dedicated_check(
 	} else if (described->format == GPU_PIXEL_RGBA8888) {
 		/* Red, green, blue, alpha in memory. */
 		if (image->format == VK_FORMAT_R8G8B8A8_UNORM || image->format == VK_FORMAT_R8G8B8A8_SRGB)
+			format_matches = 1;
+	} else if (described->format == GPU_PIXEL_NV12) {
+		if (image->format == VK_FORMAT_G8_B8R8_2PLANE_420_UNORM &&
+		    (described->width & 1U) == 0U &&
+		    (described->height & 1U) == 0U)
 			format_matches = 1;
 	}
 

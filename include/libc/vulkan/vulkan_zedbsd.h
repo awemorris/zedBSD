@@ -58,6 +58,46 @@ typedef struct VkDisplayEdidPropertiesZEDBSD {
     uint8_t edid[VK_ZEDBSD_DISPLAY_EDID_MAX];
 } VkDisplayEdidPropertiesZEDBSD;
 
+/*
+ * External scanout overlay helpers (VK_ZEDBSD_display_overlay) allowing the
+ * desktop compositor to route linear NV12/RGB32 client buffers directly to
+ * display controller overlay planes alongside a primary VkSwapchainKHR.
+ */
+#define VK_ZEDBSD_display_overlay 1
+
+typedef struct VkOverlayCapsZEDBSD {
+    uint32_t supported;
+    uint32_t formats;
+    uint32_t maxSrcWidth;
+    uint32_t maxSrcHeight;
+    uint32_t maxDstWidth;
+    uint32_t maxDstHeight;
+    uint32_t scaleFlags;
+} VkOverlayCapsZEDBSD;
+
+typedef struct VkOverlayPresentZEDBSD {
+    uint64_t bufferHandle;
+    VkBool32 shown;
+    uint32_t srcX;
+    uint32_t srcY;
+    uint32_t srcWidth;
+    uint32_t srcHeight;
+    uint32_t dstX;
+    uint32_t dstY;
+    uint32_t dstWidth;
+    uint32_t dstHeight;
+    int acquireFenceFd;
+    VkBool32 belowPrimary;
+} VkOverlayPresentZEDBSD;
+
+struct gpu_image_descriptor;
+VkResult vkQueryOverlayCapsZEDBSD(VkSwapchainKHR swapchain, VkOverlayCapsZEDBSD *pCaps);
+VkResult vkImportOverlayBufferZEDBSD(VkDevice device, VkSwapchainKHR swapchain, int fd, const struct gpu_image_descriptor *pDescriptor, uint64_t *pHandle);
+void vkDestroyOverlayBufferZEDBSD(VkSwapchainKHR swapchain, uint64_t handle);
+VkResult vkScheduleOverlayZEDBSD(VkSwapchainKHR swapchain, const VkOverlayPresentZEDBSD *pPresent);
+VkResult vkCommitOverlayZEDBSD(VkSwapchainKHR swapchain, const VkOverlayPresentZEDBSD *pPresent);
+VkBool32 vkOverlayBufferInUseZEDBSD(VkSwapchainKHR swapchain, uint64_t handle);
+
 #ifdef __cplusplus
 }
 #endif

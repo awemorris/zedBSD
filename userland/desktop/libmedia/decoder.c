@@ -669,6 +669,22 @@ media_decoder_gpu_hold(
 	return decoder_gpu_hold;
 }
 
+#include "picture.h"
+
+/*
+ * Describes scanout image capability fd and Y/UV plane layout of a GPU picture.
+ */
+int
+media_frame_gpu_scanout(
+	const struct media_frame *frame,
+	struct media_gpu_scanout *scanout)
+{
+	if (frame == NULL || frame->ops->picture_gpu == NULL)
+		return ENOTSUP;
+
+	return media_picture_gpu_scanout(frame->picture, scanout);
+}
+
 /*
  * Describes a picture the GPU holds.
  */

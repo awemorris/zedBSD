@@ -55,5 +55,7 @@ size_t kwl_gpu_buffer_wire_bytes(void);
 int kwl_gpu_buffer_decode(const unsigned char *bytes, size_t size, const struct kwl_gpu_limits *limits, struct kwl_buffer_layout *layout);
 /* Reports the memory handle type of a zedBSD image capability. */
 VkExternalMemoryHandleTypeFlagBits kwl_gpu_buffer_handle_type(void);
+/* Records scanout capability metadata and fd on a newly imported buffer. */
+void kwl_zedbsd_buffer_attach_scanout(struct kl_backend_resource *buffer, int fd, const unsigned char *desc_bytes, size_t desc_size);
 
 #endif

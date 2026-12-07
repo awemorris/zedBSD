@@ -236,10 +236,84 @@
 #define DC_CONFIG_FORMAT_SHIFT	26U
 #define DC_CONFIG_FORMAT_MASK	0x3fU
 #define DC_CONFIG_FORMAT_XRGB	5U
+#define DC_CONFIG_FORMAT_ARGB	6U
 #define DC_CONFIG_SWIZZLE_SHIFT	23U
 #define DC_CONFIG_SWIZZLE_MASK	0x3U
 #define DC_CONFIG_SWIZZLE_ARGB	0U
 #define DC_CONFIG_SWIZZLE_ABGR	2U
+
+/*
+ * Overlay plane 0 registers and configuration bit fields for DC8200.
+ *
+ * Values referenced:
+ * StarFive Linux JH7110_VisionFive2_6.12.y_devel 4cecf169f38e
+ * drivers/gpu/drm/verisilicon/vs_dc_hw.h (overlay offsets, FORMAT_NV12
+ * = 17, FORMAT_A8R8G8B8 = 6, COLOR_SPACE_601/709/2020) and vs_dc_hw.c
+ * (DC_OVERLAY_CONFIG bits, BLEND_PREMULTI/BLEND_PIXEL_NONE, scaler and
+ * YUV-to-RGB coefficient tables).
+ */
+#define DC_OVERLAY_CONFIG		0x1540U
+#define DC_OVERLAY_BLEND_CONFIG		0x1580U
+#define DC_OVERLAY_ADDRESS		0x15c0U
+#define DC_OVERLAY_STRIDE		0x1600U
+#define DC_OVERLAY_TOP_LEFT		0x1640U
+#define DC_OVERLAY_BOTTOM_RIGHT		0x1680U
+#define DC_OVERLAY_SRC_GLOBAL_COLOR	0x16c0U
+#define DC_OVERLAY_DST_GLOBAL_COLOR	0x1700U
+#define DC_OVERLAY_COLOR_KEY		0x1740U
+#define DC_OVERLAY_COLOR_KEY_HIGH	0x1780U
+#define DC_OVERLAY_SIZE			0x17c0U
+#define DC_OVERLAY_U_ADDRESS		0x1840U
+#define DC_OVERLAY_V_ADDRESS		0x1880U
+#define DC_OVERLAY_U_STRIDE		0x18c0U
+#define DC_OVERLAY_V_STRIDE		0x1900U
+#define DC_OVERLAY_SCALE_FACTOR_X	0x1a40U
+#define DC_OVERLAY_SCALE_FACTOR_Y	0x1a80U
+#define DC_OVERLAY_H_FILTER_COEF_INDEX	0x1ac0U
+#define DC_OVERLAY_H_FILTER_COEF_DATA	0x1b00U
+#define DC_OVERLAY_V_FILTER_COEF_INDEX	0x1b40U
+#define DC_OVERLAY_V_FILTER_COEF_DATA	0x1b80U
+#define DC_OVERLAY_INIT_OFFSET		0x1bc0U
+#define DC_OVERLAY_SCALE_CONFIG		0x1c00U
+#define DC_OVERLAY_ROI_ORIGIN		0x1d00U
+#define DC_OVERLAY_ROI_SIZE		0x1d40U
+#define DC_OVERLAY_WATER_MARK		0x1dc0U
+#define DC_OVERLAY_YUVTORGB_COEF0	0x1ec0U
+#define DC_OVERLAY_YUVTORGB_COEF1	0x1f00U
+#define DC_OVERLAY_YUVTORGB_COEF2	0x1f40U
+#define DC_OVERLAY_YUVTORGB_COEF3	0x1f80U
+#define DC_OVERLAY_YUVTORGB_COEF4	0x1fc0U
+#define DC_OVERLAY_YUVTORGB_COEFD0	0x2000U
+#define DC_OVERLAY_YUVTORGB_COEFD1	0x2040U
+#define DC_OVERLAY_YUVTORGB_COEFD2	0x2080U
+#define DC_OVERLAY_Y_CLAMP_BOUND	0x22c0U
+#define DC_OVERLAY_UV_CLAMP_BOUND	0x2300U
+#define DC_OVERLAY_CONFIG_EX		0x2540U
+
+#define DC_OVERLAY_FORMAT_ARGB8888	6U
+#define DC_OVERLAY_FORMAT_NV12		17U
+#define DC_OVERLAY_YUV601		0U
+#define DC_OVERLAY_YUV709		1U
+#define DC_OVERLAY_YUV2020		3U
+#define DC_OVERLAY_CFG_YUV_SHIFT	5U
+#define DC_OVERLAY_CFG_SWIZZLE_SHIFT	13U
+#define DC_OVERLAY_CFG_FORMAT_SHIFT	16U
+#define DC_OVERLAY_CFG_ROI_ENABLE	(1U << 22)
+#define DC_OVERLAY_CFG_ENABLE		(1U << 24)
+#define DC_OVERLAY_CFG_RGB_BYPASS	(1U << 29)
+#define DC_OVERLAY_CFG_YUV_ENABLE	(1U << 30)
+#define DC_OVERLAY_CFG_COMMIT		(1U << 31)
+#define DC_OVERLAY_SCALE_TAPS		0x33U
+#define DC_OVERLAY_SCALE_ENABLE		(1U << 8)
+#define DC_OVERLAY_BLEND_PREMULTI	0x3450U
+#define DC_OVERLAY_BLEND_OPAQUE		0x3548U
+#define DC_OVERLAY_GLOBAL_OPAQUE	0xff000000U
+#define DC_OVERLAY_SCALE_INIT_OFFSET	0x80008000U
+#define DC_OVERLAY_ZPOS_ABOVE_PRIMARY	1U
+#define DC_OVERLAY_HEIGHT_SHIFT		15U
+#define DC_OVERLAY_COORD_SHIFT		16U
+#define DC_OVERLAY_COEF_COUNT		132U
+#define DC_OVERLAY_YUV_SIZE		16U
 
 /*
  * How long the vertical blanks may stop before a wait for them gives up
@@ -384,6 +458,119 @@ static volatile unsigned dc_fatal;
  * commit, read by its caller under the display's mutex after it.
  */
 static struct drv_powervr_dc_commit_note dc_last_commit;
+static int dc_overlay_scale_loaded;
+
+static const uint32_t overlay_hor_kernel[DC_OVERLAY_COEF_COUNT] = {
+	0x00000000U, 0x20000000U, 0x00002000U, 0x00000000U,
+	0x00000000U, 0x00000000U, 0x23fd1c03U, 0x00000000U,
+	0x00000000U, 0x00000000U, 0x181f0000U, 0x000027e1U,
+	0x00000000U, 0x00000000U, 0x00000000U, 0x2b981468U,
+	0x00000000U, 0x00000000U, 0x00000000U, 0x10f00000U,
+	0x00002f10U, 0x00000000U, 0x00000000U, 0x00000000U,
+	0x32390dc7U, 0x00000000U, 0x00000000U, 0x00000000U,
+	0x0af50000U, 0x0000350bU, 0x00000000U, 0x00000000U,
+	0x00000000U, 0x3781087fU, 0x00000000U, 0x00000000U,
+	0x00000000U, 0x06660000U, 0x0000399aU, 0x00000000U,
+	0x00000000U, 0x00000000U, 0x3b5904a7U, 0x00000000U,
+	0x00000000U, 0x00000000U, 0x033c0000U, 0x00003cc4U,
+	0x00000000U, 0x00000000U, 0x00000000U, 0x3de1021fU,
+	0x00000000U, 0x00000000U, 0x00000000U, 0x01470000U,
+	0x00003eb9U, 0x00000000U, 0x00000000U, 0x00000000U,
+	0x3f5300adU, 0x00000000U, 0x00000000U, 0x00000000U,
+	0x00480000U, 0x00003fb8U, 0x00000000U, 0x00000000U,
+	0x00000000U, 0x3fef0011U, 0x00000000U, 0x00000000U,
+	0x00000000U, 0x00000000U, 0x00004000U, 0x00000000U,
+	0x00000000U, 0x00000000U, 0x20002000U, 0x00000000U,
+	0x00000000U, 0x00000000U, 0x1c030000U, 0x000023fdU,
+	0x00000000U, 0x00000000U, 0x00000000U, 0x27e1181fU,
+	0x00000000U, 0x00000000U, 0x00000000U, 0x14680000U,
+	0x00002b98U, 0x00000000U, 0x00000000U, 0x00000000U,
+	0x2f1010f0U, 0x00000000U, 0x00000000U, 0x00000000U,
+	0x0dc70000U, 0x00003239U, 0x00000000U, 0x00000000U,
+	0x00000000U, 0x350b0af5U, 0x00000000U, 0x00000000U,
+	0x00000000U, 0x087f0000U, 0x00003781U, 0x00000000U,
+	0x00000000U, 0x00000000U, 0x399a0666U, 0x00000000U,
+	0x00000000U, 0x00000000U, 0x04a70000U, 0x00003b59U,
+	0x00000000U, 0x00000000U, 0x00000000U, 0x3cc4033cU,
+	0x00000000U, 0x00000000U, 0x00000000U, 0x021f0000U,
+};
+
+static const uint32_t overlay_ver_kernel[DC_OVERLAY_COEF_COUNT] = {
+	0x00000000U, 0x20000000U, 0x00002000U, 0x00000000U,
+	0x00000000U, 0x00000000U, 0x23fd1c03U, 0x00000000U,
+	0x00000000U, 0x00000000U, 0x181f0000U, 0x000027e1U,
+	0x00000000U, 0x00000000U, 0x00000000U, 0x2b981468U,
+	0x00000000U, 0x00000000U, 0x00000000U, 0x10f00000U,
+	0x00002f10U, 0x00000000U, 0x00000000U, 0x00000000U,
+	0x32390dc7U, 0x00000000U, 0x00000000U, 0x00000000U,
+	0x0af50000U, 0x0000350bU, 0x00000000U, 0x00000000U,
+	0x00000000U, 0x3781087fU, 0x00000000U, 0x00000000U,
+	0x00000000U, 0x06660000U, 0x0000399aU, 0x00000000U,
+	0x00000000U, 0x00000000U, 0x3b5904a7U, 0x00000000U,
+	0x00000000U, 0x00000000U, 0x033c0000U, 0x00003cc4U,
+	0x00000000U, 0x00000000U, 0x00000000U, 0x3de1021fU,
+	0x00000000U, 0x00000000U, 0x00000000U, 0x01470000U,
+	0x00003eb9U, 0x00000000U, 0x00000000U, 0x00000000U,
+	0x3f5300adU, 0x00000000U, 0x00000000U, 0x00000000U,
+	0x00480000U, 0x00003fb8U, 0x00000000U, 0x00000000U,
+	0x00000000U, 0x3fef0011U, 0x00000000U, 0x00000000U,
+	0x00000000U, 0x00000000U, 0x00004000U, 0x00000000U,
+	0xcdcd0000U, 0xfdfdfdfdU, 0xababababU, 0xababababU,
+	0x00000000U, 0x00000000U, 0x5ff5f456U, 0x000f5f58U,
+	0x02cc6c78U, 0x02cc0c28U, 0xfeeefeeeU, 0xfeeefeeeU,
+	0xfeeefeeeU, 0xfeeefeeeU, 0xfeeefeeeU, 0xfeeefeeeU,
+	0xfeeefeeeU, 0xfeeefeeeU, 0xfeeefeeeU, 0xfeeefeeeU,
+	0xfeeefeeeU, 0xfeeefeeeU, 0xfeeefeeeU, 0xfeeefeeeU,
+	0xfeeefeeeU, 0xfeeefeeeU, 0xfeeefeeeU, 0xfeeefeeeU,
+	0xfeeefeeeU, 0xfeeefeeeU, 0xfeeefeeeU, 0xfeeefeeeU,
+	0xfeeefeeeU, 0xfeeefeeeU, 0xfeeefeeeU, 0xfeeefeeeU,
+	0xfeeefeeeU, 0xfeeefeeeU, 0xfeeefeeeU, 0xfeeefeeeU,
+	0xfeeefeeeU, 0xfeeefeeeU, 0xfeeefeeeU, 0xfeeefeeeU,
+	0xfeeefeeeU, 0xfeeefeeeU, 0xfeeefeeeU, 0xfeeefeeeU,
+	0xfeeefeeeU, 0xfeeefeeeU, 0xfeeefeeeU, 0xfeeefeeeU,
+};
+
+static const int32_t yuv601_lim[DC_OVERLAY_YUV_SIZE] = {
+	1196, 0, 1640, 1196,
+	-404, -836, 1196, 2076,
+	0, -916224, 558336, -1202944,
+	64, 940, 64, 960
+};
+
+static const int32_t yuv709_lim[DC_OVERLAY_YUV_SIZE] = {
+	1196, 0, 1844, 1196,
+	-220, -548, 1196, 2172,
+	0, -1020672, 316672, -1188608,
+	64, 940, 64, 960
+};
+
+static const int32_t yuv2020_lim[DC_OVERLAY_YUV_SIZE] = {
+	1196, 0, 1724, 1196,
+	-192, -668, 1196, 2200,
+	0, -959232, 363776, -1202944,
+	64, 940, 64, 960
+};
+
+static const int32_t yuv601_full[DC_OVERLAY_YUV_SIZE] = {
+	1024, 0, 1436, 1024,
+	-352, -731, 1024, 1815,
+	0, -735232, 554496, -929280,
+	0, 1023, 0, 1023
+};
+
+static const int32_t yuv709_full[DC_OVERLAY_YUV_SIZE] = {
+	1024, 0, 1613, 1024,
+	-192, -479, 1024, 1900,
+	0, -825856, 343552, -972800,
+	0, 1023, 0, 1023
+};
+
+static const int32_t yuv2020_full[DC_OVERLAY_YUV_SIZE] = {
+	1024, 0, 1510, 1024,
+	-168, -585, 1024, 1927,
+	0, -773120, 385536, -986624,
+	0, 1023, 0, 1023
+};
 
 static uint32_t read_control(const struct dc_adoption *adoption, uint32_t offset);
 static uint32_t read_display(const struct dc_adoption *adoption, uint32_t offset);
@@ -394,6 +581,10 @@ static void watch_scan(struct dc_adoption *adoption, uint32_t extra_offset);
 static void log_outcome(const struct dc_adoption *adoption);
 static void write_control(const struct dc_adoption *adoption, uint32_t offset, uint32_t value);
 static void write_plane(const struct dc_adoption *adoption, const struct powervr_dc_plane *plane);
+static void overlay_load_yuv(const struct dc_adoption *adoption, const int32_t *table);
+static void overlay_load_scale(const struct dc_adoption *adoption);
+static uint32_t overlay_scale_factor(uint32_t src, uint32_t dst);
+static void write_overlay(const struct dc_adoption *adoption, const struct drv_powervr_dc_overlay *overlay);
 static void blank_interrupt(int irq, kern_irq_ack_t acknowledge, void *argument);
 static int commit_early(const struct dc_blanks *blanks, uint64_t sequence);
 static void dc_phase(const struct dc_blanks *blanks, uint64_t *since_us, uint64_t *period_us);
@@ -697,9 +888,11 @@ drv_powervr_dc_restore_fatal(
 		}
 	}
 
-	/* Writes the plane as the probe read it and lets the panel take it at its next frame. */
+	/* Writes the plane as the probe read it and disables any active overlay before returning to the text console. */
 	plane = &adoption->state.planes[adoption->plane];
 	write_plane(adoption, plane);
+	write_display(adoption, DC_OVERLAY_CONFIG, 0U);
+	write_display(adoption, DC_OVERLAY_CONFIG, DC_OVERLAY_CFG_COMMIT);
 
 	/* Releases the lock when it was taken. */
 	if (locked)
@@ -864,11 +1057,29 @@ drv_powervr_dc_commit(
 	const struct drv_powervr_dc_frame *frame,
 	uint64_t *base)
 {
+	return drv_powervr_dc_commit_planes(1, 1, frame, 0, NULL, base);
+}
+
+/*
+ * Commits primary and/or overlay plane 0 atomically under one panel hold
+ * and reports the vertical-blank sequence read after releasing the hold.
+ */
+int
+drv_powervr_dc_commit_planes(
+	int primary_set,
+	int primary_shown,
+	const struct drv_powervr_dc_frame *primary,
+	int overlay_set,
+	const struct drv_powervr_dc_overlay *overlay,
+	uint64_t *base)
+{
 	const struct dc_adoption *adoption;
 	struct powervr_dc_plane plane;
 	unsigned long enabled;
 	uint32_t format;
 	uint32_t swizzle;
+	uint32_t step;
+	uint32_t panel;
 	int early;
 
 	/* Only the controller whose screen can be taken over. */
@@ -876,37 +1087,54 @@ drv_powervr_dc_commit(
 	if (!adoption->probed || adoption->verdict != POWERVR_DC_GO)
 		return ENODEV;
 
-	/* Starts from the plane as the loader set it up; that is the framebuffer's commit. */
+	/* Validates and builds primary state outside the commit lock. */
 	plane = adoption->state.planes[adoption->plane];
+	if (primary_set) {
+		if (!primary_shown) {
+			plane.extra &= ~POWERVR_DC_EXTRA_ENABLED;
+		} else {
+			if (primary != NULL) {
+				if (primary->physical > DC_ADDRESS_LIMIT)
+					return EINVAL;
 
-	/*
-	 * A frame changes only the address and the byte order: the extent and
-	 * the pitch are the loader's, which the caller checked the frame has.
-	 * The alpha byte is ignored, as the loader's blending is kept.
-	 */
-	if (frame != NULL) {
-		if (frame->physical > 0xffffffffULL)
-			return EINVAL;
+				swizzle = DC_CONFIG_SWIZZLE_ARGB;
+				if (primary->rgba)
+					swizzle = DC_CONFIG_SWIZZLE_ABGR;
 
-		swizzle = DC_CONFIG_SWIZZLE_ARGB;
-		if (frame->rgba)
-			swizzle = DC_CONFIG_SWIZZLE_ABGR;
-
-		format = DC_CONFIG_FORMAT_XRGB;
-		plane.address = (uint32_t)frame->physical;
-		plane.config &= ~(DC_CONFIG_FORMAT_MASK << DC_CONFIG_FORMAT_SHIFT);
-		plane.config &= ~(DC_CONFIG_SWIZZLE_MASK << DC_CONFIG_SWIZZLE_SHIFT);
-		plane.config |= format << DC_CONFIG_FORMAT_SHIFT;
-		plane.config |= swizzle << DC_CONFIG_SWIZZLE_SHIFT;
+				format = (overlay != NULL && overlay->shown && overlay->below_primary) ?
+					 DC_CONFIG_FORMAT_ARGB : DC_CONFIG_FORMAT_XRGB;
+				plane.address = (uint32_t)primary->physical;
+				plane.config &= ~(DC_CONFIG_FORMAT_MASK << DC_CONFIG_FORMAT_SHIFT);
+				plane.config &= ~(DC_CONFIG_SWIZZLE_MASK << DC_CONFIG_SWIZZLE_SHIFT);
+				plane.config |= format << DC_CONFIG_FORMAT_SHIFT;
+				plane.config |= swizzle << DC_CONFIG_SWIZZLE_SHIFT;
+			}
+			if (overlay != NULL && overlay->shown && overlay->below_primary) {
+				plane.config &= ~(DC_CONFIG_FORMAT_MASK << DC_CONFIG_FORMAT_SHIFT);
+				plane.config |= DC_CONFIG_FORMAT_ARGB << DC_CONFIG_FORMAT_SHIFT;
+				plane.blend = DC_OVERLAY_BLEND_PREMULTI;
+				plane.extra = (plane.extra & ~(0x7U << 16)) | (1U << 16);
+			}
+		}
 	}
 
-	/*
-	 * Writes the plane under the commit lock with interrupts off, so a
-	 * fatal stop on another CPU either comes first and is seen here, or
-	 * waits for this commit and writes after it.  The sequence is read
-	 * after the panel's hold is let go: a blank that came while the
-	 * registers were written does not count for the commit.
-	 */
+	if (overlay_set) {
+		if (overlay == NULL)
+			return EINVAL;
+		if (overlay->shown) {
+			if (overlay->y_physical > DC_ADDRESS_LIMIT)
+				return EINVAL;
+			if (overlay->nv12 && overlay->uv_physical > DC_ADDRESS_LIMIT)
+				return EINVAL;
+			if (overlay->dst_width == 0U || overlay->dst_height == 0U ||
+			    overlay->src_width == 0U || overlay->src_height == 0U)
+				return EINVAL;
+		}
+	}
+
+	step = DC_UNIT_STEP * adoption->plane;
+	panel = DC_PANEL_EXTRA + DC_UNIT_STEP * DC_HDMI_PANEL;
+
 	enabled = spin_lock_irqsave(&dc_commit_lock);
 
 	if (drv_powervr_dc_fatal()) {
@@ -914,7 +1142,25 @@ drv_powervr_dc_commit(
 		return ENXIO;
 	}
 
-	write_plane(adoption, &plane);
+	/* Holds shadow registers back and drops active commit bits so re-setting them forms clean edges. */
+	write_display(adoption, panel, adoption->panel_extra | DC_PANEL_EXTRA_HOLD);
+	if (primary_set) {
+		write_display(adoption, DC_PLANE_EXTRA + step, plane.extra & ~POWERVR_DC_EXTRA_COMMIT);
+		write_display(adoption, DC_PLANE_ADDRESS + step, plane.address);
+		write_display(adoption, DC_PLANE_STRIDE + step, plane.stride);
+		write_display(adoption, DC_PLANE_CONFIG + step, plane.config);
+		write_display(adoption, DC_PLANE_SIZE + step, plane.size);
+		write_display(adoption, DC_PLANE_TOP_LEFT + step, plane.top_left);
+		write_display(adoption, DC_PLANE_BOTTOM_RIGHT + step, plane.bottom_right);
+		write_display(adoption, DC_PLANE_BACKGROUND + step, plane.background);
+		write_display(adoption, DC_PLANE_BLEND + step, plane.blend);
+	}
+	if (overlay_set)
+		write_overlay(adoption, overlay);
+	if (primary_set)
+		write_display(adoption, DC_PLANE_EXTRA + step, plane.extra | POWERVR_DC_EXTRA_COMMIT);
+	write_display(adoption, panel, adoption->panel_extra & ~DC_PANEL_EXTRA_HOLD);
+
 	*base = atomic_u64_load_acquire(&board_blanks.sequence);
 	early = commit_early(&board_blanks, *base);
 	dc_phase(&board_blanks, &dc_last_commit.since_us, &dc_last_commit.period_us);
@@ -925,7 +1171,7 @@ drv_powervr_dc_commit(
 
 	spin_unlock_irqrestore(&dc_commit_lock, enabled);
 
-	/* Succeeded: the plane takes the commit at one of the next blanks. */
+	/* Succeeded: the planes take the commit at one of the next blanks. */
 	return 0;
 }
 
@@ -1402,6 +1648,173 @@ write_plane(
 	/* Commits the plane and lets the panel take it. */
 	write_display(adoption, DC_PLANE_EXTRA + step, plane->extra | POWERVR_DC_EXTRA_COMMIT);
 	write_display(adoption, panel, adoption->panel_extra & ~DC_PANEL_EXTRA_HOLD);
+}
+
+/* Loads a 16-entry YUV-to-RGB matrix and clamp bounds onto overlay plane 0. */
+static void
+overlay_load_yuv(
+	const struct dc_adoption *adoption,
+	const int32_t *table)
+{
+	write_display(adoption, DC_OVERLAY_YUVTORGB_COEF0,
+		      ((uint32_t)table[0] & 0xffffU) | ((uint32_t)table[1] << 16));
+	write_display(adoption, DC_OVERLAY_YUVTORGB_COEF1,
+		      ((uint32_t)table[2] & 0xffffU) | ((uint32_t)table[3] << 16));
+	write_display(adoption, DC_OVERLAY_YUVTORGB_COEF2,
+		      ((uint32_t)table[4] & 0xffffU) | ((uint32_t)table[5] << 16));
+	write_display(adoption, DC_OVERLAY_YUVTORGB_COEF3,
+		      ((uint32_t)table[6] & 0xffffU) | ((uint32_t)table[7] << 16));
+	write_display(adoption, DC_OVERLAY_YUVTORGB_COEF4, (uint32_t)table[8]);
+	write_display(adoption, DC_OVERLAY_YUVTORGB_COEFD0, (uint32_t)table[9]);
+	write_display(adoption, DC_OVERLAY_YUVTORGB_COEFD1, (uint32_t)table[10]);
+	write_display(adoption, DC_OVERLAY_YUVTORGB_COEFD2, (uint32_t)table[11]);
+	write_display(adoption, DC_OVERLAY_Y_CLAMP_BOUND,
+		      (uint32_t)table[12] | ((uint32_t)table[13] << 16));
+	write_display(adoption, DC_OVERLAY_UV_CLAMP_BOUND,
+		      (uint32_t)table[14] | ((uint32_t)table[15] << 16));
+}
+
+/* Loads horizontal and vertical polyphase scaler kernels once on overlay plane 0. */
+static void
+overlay_load_scale(
+	const struct dc_adoption *adoption)
+{
+	uint32_t index;
+
+	write_display(adoption, DC_OVERLAY_SCALE_CONFIG, DC_OVERLAY_SCALE_TAPS);
+	write_display(adoption, DC_OVERLAY_INIT_OFFSET, DC_OVERLAY_SCALE_INIT_OFFSET);
+	write_display(adoption, DC_OVERLAY_H_FILTER_COEF_INDEX, 0U);
+	for (index = 0U; index < DC_OVERLAY_COEF_COUNT; index++)
+		write_display(adoption, DC_OVERLAY_H_FILTER_COEF_DATA, overlay_hor_kernel[index]);
+	write_display(adoption, DC_OVERLAY_V_FILTER_COEF_INDEX, 0U);
+	for (index = 0U; index < DC_OVERLAY_COEF_COUNT; index++)
+		write_display(adoption, DC_OVERLAY_V_FILTER_COEF_DATA, overlay_ver_kernel[index]);
+}
+
+/* Computes 16.16 fixed-point source-to-destination scale step on DC8200. */
+static uint32_t
+overlay_scale_factor(
+	uint32_t src,
+	uint32_t dst)
+{
+	if (src > 1U && dst > 1U)
+		return ((src - 1U) << 16) / (dst - 1U);
+	return 1U << 16;
+}
+
+/*
+ * Writes overlay plane 0 registers under dc_commit_lock and DC_PANEL_EXTRA_HOLD,
+ * leaving DC_OVERLAY_CFG_COMMIT high so the panel takes it on the next vblank.
+ */
+static void
+write_overlay(
+	const struct dc_adoption *adoption,
+	const struct drv_powervr_dc_overlay *overlay)
+{
+	const int32_t *yuv_table;
+	uint32_t config;
+	uint32_t yuv_space;
+	uint32_t swizzle;
+	uint32_t scale_cfg;
+	uint32_t factor_x;
+	uint32_t factor_y;
+
+	/* Clear commit bit first so re-setting it below is a clean edge. */
+	config = read_display(adoption, DC_OVERLAY_CONFIG);
+	write_display(adoption, DC_OVERLAY_CONFIG, config & ~DC_OVERLAY_CFG_COMMIT);
+
+	if (!overlay->shown) {
+		write_display(adoption, DC_OVERLAY_CONFIG, 0U);
+		write_display(adoption, DC_OVERLAY_CONFIG, DC_OVERLAY_CFG_COMMIT);
+		return;
+	}
+
+	if (!dc_overlay_scale_loaded) {
+		overlay_load_scale(adoption);
+		dc_overlay_scale_loaded = 1;
+	}
+
+	write_display(adoption, DC_OVERLAY_ADDRESS, (uint32_t)overlay->y_physical);
+	write_display(adoption, DC_OVERLAY_STRIDE, overlay->y_stride);
+	if (overlay->nv12) {
+		write_display(adoption, DC_OVERLAY_U_ADDRESS, (uint32_t)overlay->uv_physical);
+		write_display(adoption, DC_OVERLAY_U_STRIDE, overlay->uv_stride);
+	} else {
+		write_display(adoption, DC_OVERLAY_U_ADDRESS, 0U);
+		write_display(adoption, DC_OVERLAY_U_STRIDE, 0U);
+	}
+	write_display(adoption, DC_OVERLAY_V_ADDRESS, 0U);
+	write_display(adoption, DC_OVERLAY_V_STRIDE, 0U);
+	write_display(adoption, DC_OVERLAY_WATER_MARK, 0U);
+	write_display(adoption, DC_OVERLAY_COLOR_KEY, 0U);
+	write_display(adoption, DC_OVERLAY_COLOR_KEY_HIGH, 0U);
+
+	if (overlay->src_x == 0U && overlay->src_y == 0U) {
+		write_display(adoption, DC_OVERLAY_SIZE,
+			      overlay->src_width | (overlay->src_height << DC_OVERLAY_HEIGHT_SHIFT));
+	} else {
+		write_display(adoption, DC_OVERLAY_SIZE,
+			      overlay->fb_width | (overlay->fb_height << DC_OVERLAY_HEIGHT_SHIFT));
+		write_display(adoption, DC_OVERLAY_ROI_ORIGIN,
+			      overlay->src_x | (overlay->src_y << DC_OVERLAY_COORD_SHIFT));
+		write_display(adoption, DC_OVERLAY_ROI_SIZE,
+			      overlay->src_width | (overlay->src_height << DC_OVERLAY_COORD_SHIFT));
+	}
+
+	write_display(adoption, DC_OVERLAY_TOP_LEFT,
+		      overlay->dst_x | (overlay->dst_y << DC_OVERLAY_HEIGHT_SHIFT));
+	write_display(adoption, DC_OVERLAY_BOTTOM_RIGHT,
+		      (overlay->dst_x + overlay->dst_width) |
+		      ((overlay->dst_y + overlay->dst_height) << DC_OVERLAY_HEIGHT_SHIFT));
+
+	scale_cfg = DC_OVERLAY_SCALE_TAPS;
+	if (overlay->src_width != overlay->dst_width || overlay->src_height != overlay->dst_height) {
+		factor_x = overlay_scale_factor(overlay->src_width, overlay->dst_width);
+		factor_y = overlay_scale_factor(overlay->src_height, overlay->dst_height);
+		write_display(adoption, DC_OVERLAY_SCALE_FACTOR_X, factor_x);
+		write_display(adoption, DC_OVERLAY_SCALE_FACTOR_Y, factor_y);
+		scale_cfg |= DC_OVERLAY_SCALE_ENABLE;
+	} else {
+		write_display(adoption, DC_OVERLAY_SCALE_FACTOR_X, 1U << 16);
+		write_display(adoption, DC_OVERLAY_SCALE_FACTOR_Y, 1U << 16);
+	}
+	write_display(adoption, DC_OVERLAY_SCALE_CONFIG, scale_cfg);
+
+	write_display(adoption, DC_OVERLAY_SRC_GLOBAL_COLOR, DC_OVERLAY_GLOBAL_OPAQUE);
+	write_display(adoption, DC_OVERLAY_DST_GLOBAL_COLOR, DC_OVERLAY_GLOBAL_OPAQUE);
+	write_display(adoption, DC_OVERLAY_BLEND_CONFIG,
+		      overlay->nv12 ? DC_OVERLAY_BLEND_OPAQUE : DC_OVERLAY_BLEND_PREMULTI);
+	write_display(adoption, DC_OVERLAY_CONFIG_EX,
+		      (overlay->below_primary ? 0U : DC_OVERLAY_ZPOS_ABOVE_PRIMARY) |
+		      (DC_HDMI_PANEL << 3));
+
+	config = DC_OVERLAY_CFG_ENABLE;
+	if (overlay->src_x != 0U || overlay->src_y != 0U)
+		config |= DC_OVERLAY_CFG_ROI_ENABLE;
+
+	if (overlay->nv12) {
+		yuv_space = DC_OVERLAY_YUV601;
+		yuv_table = overlay->full_range ? yuv601_full : yuv601_lim;
+		if (overlay->colorspace == 1U) {
+			yuv_space = DC_OVERLAY_YUV709;
+			yuv_table = overlay->full_range ? yuv709_full : yuv709_lim;
+		} else if (overlay->colorspace == 2U) {
+			yuv_space = DC_OVERLAY_YUV2020;
+			yuv_table = overlay->full_range ? yuv2020_full : yuv2020_lim;
+		}
+		overlay_load_yuv(adoption, yuv_table);
+		config |= DC_OVERLAY_CFG_YUV_ENABLE |
+			  (DC_OVERLAY_FORMAT_NV12 << DC_OVERLAY_CFG_FORMAT_SHIFT) |
+			  (yuv_space << DC_OVERLAY_CFG_YUV_SHIFT);
+	} else {
+		swizzle = overlay->rgba ? DC_CONFIG_SWIZZLE_ABGR : DC_CONFIG_SWIZZLE_ARGB;
+		config |= DC_OVERLAY_CFG_RGB_BYPASS |
+			  (DC_OVERLAY_FORMAT_ARGB8888 << DC_OVERLAY_CFG_FORMAT_SHIFT) |
+			  (swizzle << DC_OVERLAY_CFG_SWIZZLE_SHIFT);
+	}
+
+	write_display(adoption, DC_OVERLAY_CONFIG, config);
+	write_display(adoption, DC_OVERLAY_CONFIG, config | DC_OVERLAY_CFG_COMMIT);
 }
 
 /*

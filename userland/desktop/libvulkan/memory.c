@@ -119,27 +119,104 @@ vkAllocateMemory(
 	    !(owner->enabled_extensions & VULKAN_DEVICE_EXTERNAL_MEMORY_FD))
 		return VK_ERROR_EXTENSION_NOT_PRESENT;
 
-	/* The guest export interface supports only the reference-bearing opaque fd type. */
-	if ((types & ~VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT) != 0U)
+	/* The guest export interface supports OPAQUE_FD and DMA_BUF_BIT_EXT. */
+	if ((types & ~(VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT |
+		       VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT)) != 0U)
 		return VK_ERROR_INVALID_EXTERNAL_HANDLE;
 
-	/* Import requires that same handle type and an actual caller-owned descriptor. */
+	/* Import requires one of the supported handle types and an actual caller-owned descriptor. */
 	if (import != NULL &&
-	    (import->handleType != VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT ||
+	    ((import->handleType != VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT &&
+	      import->handleType != VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT) ||
 	     import->fd < 0))
 		return VK_ERROR_INVALID_EXTERNAL_HANDLE;
 
-	/* Import uses the retained allocation; export allocates native shareable storage once. */
-	if (import != NULL)
-		status = memory_import_fd(owner, info, allocator, import->fd, memory);
-	else
+	/* Import uses the retained allocation; DMA_BUF export uses DMA32 contiguous placement. */
+	if (import != NULL) {
+		if (import->handleType == VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT)
+			status = memory_import_image_fd(owner, info, allocator, import->fd, memory);
+		else
+			status = memory_import_fd(owner, info, allocator, import->fd, memory);
+	} else if ((types & VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT) != 0U) {
+		struct gpu_placement placement;
+
+		memset(&placement, 0, sizeof(placement));
+		placement.flags = GPU_PLACEMENT_DMA32 | GPU_PLACEMENT_CONTIGUOUS;
+		placement.alignment = VULKAN_MEMORY_PAGE;
+		placement.max_dma_address = 0xffffffffULL;
+		status = vulkan_memory_allocate_placed(device, info, allocator, &placement, memory);
+	} else {
 		status = vulkan_memory_allocate(device, info, allocator, types != 0U, memory);
+	}
 	if (status != VK_SUCCESS)
 		return status;
 
 	/* Re-export permission follows the public allocation declaration, including imported memory. */
 	storage = vulkan_memory(*memory);
 	storage->export_types = types;
+
+	/* Snapshot dedicated scanout descriptor when allocating DMA_BUF-exportable image memory. */
+	if (import == NULL &&
+	    dedicated != VK_FALSE &&
+	    (types & VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT) != 0U) {
+		VkImage ded_handle = memory_dedicated_image(info);
+		struct vulkan_image *ded_image = vulkan_image(ded_handle);
+
+		if (ded_image != NULL) {
+			memset(&storage->dedicated_desc, 0, sizeof(storage->dedicated_desc));
+			storage->dedicated_desc.version = GPU_ABI_VERSION;
+			storage->dedicated_desc.size = sizeof(storage->dedicated_desc);
+			storage->dedicated_desc.width = ded_image->extent.width;
+			storage->dedicated_desc.height = ded_image->extent.height;
+			storage->dedicated_desc.tiling = GPU_IMAGE_LINEAR;
+			storage->dedicated_desc.usage =
+			    (ded_image->usage & 255U) != 0U ?
+			    (ded_image->usage & 255U) : VK_IMAGE_USAGE_SAMPLED_BIT;
+			if (ded_image->format == VK_FORMAT_G8_B8R8_2PLANE_420_UNORM) {
+				VkImageSubresource sub;
+				VkSubresourceLayout p0;
+				VkSubresourceLayout p1;
+
+				memset(&sub, 0, sizeof(sub));
+				memset(&p0, 0, sizeof(p0));
+				memset(&p1, 0, sizeof(p1));
+				sub.aspectMask = VK_IMAGE_ASPECT_PLANE_0_BIT;
+				vkGetImageSubresourceLayout(device, ded_handle, &sub, &p0);
+				sub.aspectMask = VK_IMAGE_ASPECT_PLANE_1_BIT;
+				vkGetImageSubresourceLayout(device, ded_handle, &sub, &p1);
+				if (p0.rowPitch <= UINT32_MAX &&
+				    p1.offset >= p0.offset &&
+				    ((p1.offset - p0.offset) & 63U) == 0U &&
+				    ((p1.offset - p0.offset) >> 6U) <= GPU_IMAGE_NV12_UV_OFFSET_MASK) {
+					storage->dedicated_desc.format = GPU_PIXEL_NV12;
+					storage->dedicated_desc.offset = p0.offset;
+					storage->dedicated_desc.stride = (uint32_t)p0.rowPitch;
+					storage->dedicated_desc.layout_parameter = (uint32_t)((p1.offset - p0.offset) >> GPU_IMAGE_NV12_UV_OFFSET_SHIFT);
+					storage->has_dedicated_desc = VK_TRUE;
+				}
+			} else if (ded_image->format == VK_FORMAT_B8G8R8A8_UNORM ||
+				   ded_image->format == VK_FORMAT_B8G8R8A8_SRGB ||
+				   ded_image->format == VK_FORMAT_R8G8B8A8_UNORM ||
+				   ded_image->format == VK_FORMAT_R8G8B8A8_SRGB) {
+				VkImageSubresource sub;
+				VkSubresourceLayout col;
+
+				memset(&sub, 0, sizeof(sub));
+				memset(&col, 0, sizeof(col));
+				sub.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+				vkGetImageSubresourceLayout(device, ded_handle, &sub, &col);
+				if (col.rowPitch <= UINT32_MAX) {
+					storage->dedicated_desc.format =
+						(ded_image->format == VK_FORMAT_B8G8R8A8_UNORM ||
+						 ded_image->format == VK_FORMAT_B8G8R8A8_SRGB) ?
+						GPU_PIXEL_BGRA8888 : GPU_PIXEL_RGBA8888;
+					storage->dedicated_desc.offset = col.offset;
+					storage->dedicated_desc.stride = (uint32_t)col.rowPitch;
+					storage->has_dedicated_desc = VK_TRUE;
+				}
+			}
+		}
+	}
 
 	/* Succeeded: only a successful import consumes the caller's original fd. */
 	return VK_SUCCESS;
@@ -169,7 +246,8 @@ vkGetMemoryFdKHR(
 	if (owner == NULL ||
 	    pGetFdInfo == NULL ||
 	    pGetFdInfo->sType != VK_STRUCTURE_TYPE_MEMORY_GET_FD_INFO_KHR ||
-	    pGetFdInfo->handleType != VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT)
+	    (pGetFdInfo->handleType != VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT &&
+	     pGetFdInfo->handleType != VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT))
 		return VK_ERROR_INVALID_EXTERNAL_HANDLE;
 
 	/* Descriptor export requires the extension enabled on this logical device. */
@@ -190,8 +268,18 @@ vkGetMemoryFdKHR(
 	memory = vulkan_memory(pGetFdInfo->memory);
 	if (memory == NULL ||
 	    memory->object.parent != &owner->object ||
-	    !(memory->export_types & VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT))
+	    !(memory->export_types & pGetFdInfo->handleType))
 		return VK_ERROR_INVALID_EXTERNAL_HANDLE;
+
+	/* DMA_BUF export returns a scanout-verified GPU_RESOURCE_EXPORT image capability. */
+	if (pGetFdInfo->handleType == VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT) {
+		struct gpu_image_descriptor img_desc;
+
+		if (memory->has_dedicated_desc == VK_FALSE)
+			return VK_ERROR_INVALID_EXTERNAL_HANDLE;
+		img_desc = memory->dedicated_desc;
+		return vulkan_memory_image_fd(owner, pGetFdInfo->memory, &img_desc, pFd);
+	}
 
 	/* The immutable envelope carries native allocation compatibility, never a renderer-local handle. */
 	memset(&identity, 0, sizeof(identity));
@@ -1075,10 +1163,12 @@ memory_allocate(
 		if (next->sType != VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO)
 			continue;
 
-		/* Only the explicit public reference-bearing handle requests the opaque native route. */
+		/* Only explicit OPAQUE-only requests skip cross-device DMA_BUF placement. */
 		export = (const VkExportMemoryAllocateInfo *)next;
 		if (export->handleTypes == VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT)
 			external_type = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT;
+		else if ((export->handleTypes & VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT) != 0U)
+			external_type = VULKAN_EXTERNAL_MEMORY_DMABUF;
 	}
 
 	/* CPU-visible and shared allocations reserve whole pages without changing public bounds. */
@@ -1489,9 +1579,10 @@ memory_dedicated_check(
 	/* The renderer's memory requirements of that image. */
 	vkGetImageMemoryRequirements((VkDevice)device, image, &requirements);
 
-	/* The renderer's layout of its one color subresource. */
+	/* The renderer's layout of its subresource (plane 0 for multi-planar NV12). */
 	memset(&subresource, 0, sizeof(subresource));
-	subresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+	subresource.aspectMask = object->format == VK_FORMAT_G8_B8R8_2PLANE_420_UNORM ?
+				 VK_IMAGE_ASPECT_PLANE_0_BIT : VK_IMAGE_ASPECT_COLOR_BIT;
 	vkGetImageSubresourceLayout((VkDevice)device, image, &subresource, &layout);
 
 	/* The image, its memory and its rows against the capability. */

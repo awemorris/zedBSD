@@ -14,8 +14,12 @@
  */
 
 #include "kwl.h"
+#include "userland/desktop/libkeiland-backend-zedbsd/gpu-zedbsd.h"
 
+#include <uapi/gpu.h>
 #include <errno.h>
+#include <string.h>
+#include <unistd.h>
 
 static struct kl_backend_resource *host_create(struct kl_backend_resource *parent, uint32_t id, unsigned role, uint32_t version);
 static struct kl_backend_resource *host_create_server(struct kl_backend_resource *parent, unsigned role, uint32_t version);
@@ -403,4 +407,38 @@ host_log_frames(
 
 	/* Not asked for. */
 	return 0;
+}
+
+/* Saves NV12 scanout capability metadata and descriptor for hardware overlay import. */
+void
+kwl_zedbsd_buffer_attach_scanout(
+	struct kl_backend_resource *buffer,
+	int fd,
+	const unsigned char *desc_bytes,
+	size_t desc_size)
+{
+	struct kwl_object *object;
+	struct gpu_image_descriptor desc;
+	int dup_fd;
+
+	if (buffer == NULL || fd < 0 || desc_bytes == NULL || desc_size != sizeof(desc))
+		return;
+
+	object = host_object(buffer);
+	if (object == NULL)
+		return;
+
+	memcpy(&desc, desc_bytes, sizeof(desc));
+	if (desc.format != GPU_PIXEL_NV12)
+		return;
+
+	dup_fd = dup(fd);
+	if (dup_fd < 0)
+		return;
+
+	if (object->scanout_fd >= 0)
+		close(object->scanout_fd);
+	memcpy(object->scanout_desc, desc_bytes, sizeof(desc));
+	object->has_scanout_desc = 1U;
+	object->scanout_fd = dup_fd;
 }

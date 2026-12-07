@@ -112,6 +112,7 @@ kwl_create(
 	object = calloc(1, sizeof(*object));
 	if (object == NULL)
 		return NULL;
+	kwl_overlay_init_buffer(object);
 
 	/* Client-list ownership lasts until normal retirement or disconnect cleanup. */
 	object->client = client;
@@ -464,8 +465,10 @@ kwl_object_destroy(
 	/* A surface and its content type (content-type.c), and the game mode that shows it (scanout.c). */
 	if (object->kind == KWL_SURFACE || object->kind == KWL_CONTENT_TYPE)
 		kwl_content_type_object_gone(object);
-	if (object->kind == KWL_SURFACE)
+	if (object->kind == KWL_SURFACE) {
 		kwl_scanout_surface_gone(object->client->server, object);
+		kwl_overlay_surface_gone(object->client->server, object);
+	}
 	if (object->kind == KWL_SURFACE || object->kind == KWL_GAME_SURFACE)
 		kwl_game_object_gone(object);
 
@@ -1009,9 +1012,11 @@ object_free(
 	struct kwl_client *client;
 	struct kwl_server *server;
 
-	/* A buffer that held a lent image is no longer named by the game mode (scanout.c). */
-	if (object->kind == KWL_BUFFER)
+	/* A buffer that held a lent image or hardware overlay is no longer active. */
+	if (object->kind == KWL_BUFFER) {
 		kwl_scanout_buffer_gone(object);
+		kwl_overlay_buffer_gone(object->client->server, object);
+	}
 
 	/* Retired IDs can coexist with a newly created object of the same numeric ID. */
 	client = object->client;
@@ -1054,6 +1059,8 @@ object_release(
 	/* Window mode's Vulkan image goes with the buffer, outside a walk (KWL PERF pass vk_outside_max_us, ws213-p004). */
 	mark = kwl_cycles();
 	before = kwl_microseconds();
+	if (object->kind == KWL_BUFFER)
+		kwl_overlay_buffer_release(server, object);
 	kwl_import_destroy_with(server->compose, object);
 	between = kwl_microseconds();
 	cleanup_import_us += between - before;

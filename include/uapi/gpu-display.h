@@ -43,6 +43,7 @@
 #define GPU_DISPLAY_ROTATE_180		4096U
 #define GPU_DISPLAY_FORMAT_BGRA8888	1U
 #define GPU_DISPLAY_FORMAT_RGBA8888	2U
+#define GPU_DISPLAY_FORMAT_NV12		4U
 #define GPU_DISPLAY_MODE_ENUMERATE	0U
 #define GPU_DISPLAY_MODE_VALIDATE	1U
 #define GPU_DISPLAY_PRESENT_FIFO	1U
@@ -69,6 +70,7 @@
 #define GPU_DISPLAY_PLANE_SHOWN		1U	/* in the list; clear: hidden, no image read or borrowed */
 #define GPU_DISPLAY_PLANE_IMAGE		2U	/* handle to format name a new image; clear: keep the image */
 #define GPU_DISPLAY_PLANE_ROTATE_180	4U	/* primary only, with SHOWN: as GPU_DISPLAY_PRESENT_ROTATE_180 */
+#define GPU_DISPLAY_PLANE_BELOW		8U	/* overlay only, with SHOWN: stack below primary */
 
 /* gpu_display_plane_state.result (output). */
 #define GPU_DISPLAY_PLANE_APPLIED	1U

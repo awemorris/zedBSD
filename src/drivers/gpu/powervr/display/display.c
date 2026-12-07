@@ -98,7 +98,7 @@
 #define POWERVR_DISPLAY_REFRESH		60000U
 
 /* The resources one session may hold, and the largest one (64 MiB). */
-#define POWERVR_DISPLAY_RESOURCES	16U
+#define POWERVR_DISPLAY_RESOURCES	128U
 #define POWERVR_DISPLAY_RESOURCE_BYTES	(64ULL << 20)
 
 /* The page resources are allocated in, and the framebuffer's view is made in. */
@@ -141,8 +141,9 @@
 #define POWERVR_DISPLAY_SCAN_STRIDE_MAX	65535U
 #define POWERVR_DISPLAY_SCAN_LIMIT	0x100000000ULL
 
-/* How many buffers one presentation or release can let go of: two for each of up to four plane changes. */
-#define POWERVR_DISPLAY_FREED_MAX	8U
+/* How many buffers one presentation or release can let go of. */
+#define POWERVR_DISPLAY_FREED_MAX	16U
+#define POWERVR_DISPLAY_OVERLAY_MAX_EDGE 4096U
 
 /*
  * The cursor plane's images: 64 x 64 ARGB, below 4 GiB, written through
@@ -188,10 +189,22 @@ struct powervr_display_resource {
 	struct powervr_flip_hold hold;
 
 	/*
+	 * Extra holds from multi-plane commit staging and overlay plane
+	 * lifetimes, protected by display->mutex.
+	 */
+	uint32_t extra_pins;
+
+	/*
 	 * Nonzero when the controller may scan the imported buffer itself;
-	 * frame then says where and how.  Fixed at import.
+	 * frame then says where and how; NV12 imports also populate UV plane
+	 * metadata.  Fixed at import.
 	 */
 	int direct;
+	int overlay_nv12;
+	uint64_t uv_offset;
+	uint32_t uv_stride;
+	uint8_t yuv_colorspace;
+	uint8_t yuv_full_range;
 	struct drv_powervr_dc_frame frame;
 
 	struct powervr_display_session *owner;
@@ -272,6 +285,29 @@ struct powervr_display {
 	struct wait_queue flip_done;
 
 	/*
+	 * Multi-plane commit state (GPU_DISPLAY_COMMIT / GPU_DISPLAY_COMMIT_WAIT)
+	 * protected by display->mutex.
+	 */
+	uint64_t adopted_sequence;
+	uint64_t inflight_sequence;
+	uint64_t inflight_base;
+	uint64_t pending_sequence;
+	int waiter_active;
+	int commit_lost;
+	struct {
+		int has_state;
+		int shown;
+		int dirty;
+		uint64_t serial;
+		struct powervr_display_resource *resource;
+		struct drv_powervr_dc_frame frame;
+		struct drv_powervr_dc_overlay overlay;
+	} staged[2];
+	struct powervr_display_resource *overlay_active;
+	struct powervr_display_resource *overlay_retire;
+	int primary_below;
+
+	/*
 	 * The flip report, under the mutex: since report_tick, the frames
 	 * scanned directly, how many commits counted as early, how many blanks
 	 * each waited from its commit to its taking, where in its frame each
@@ -322,6 +358,9 @@ static int output_claim(void *device, void *session, struct gpu_display_claim *r
 static int output_release(void *device, void *session, const struct gpu_display_release *request);
 static int output_present(void *device, void *session, void *resource, struct gpu_display_present *request);
 static int output_wait(void *device, void *session, struct gpu_display_wait *request);
+static int output_adoption_wait(void *device, void *session, uint64_t lease, uint64_t *sequence, uint64_t *adopted);
+static int output_commit(void *device, void *session, void *const *objects, struct gpu_display_commit *request);
+static int output_overlay_info(void *device, void *session, struct gpu_display_overlay_info *request);
 static int output_device(void *device, void *session, struct gpu_device_info *info);
 static int output_constraints(void *device, void *session, struct gpu_scanout_constraints *request);
 static int import_image(void *device, void *session, const struct gpu_image_descriptor *image, const struct drv_gpu_scanout_backing *backing, void **result);
@@ -333,15 +372,19 @@ static void cursor_off(struct powervr_display *display);
 
 /* The display operations of the node. */
 static const struct drv_gpu_display_ops display_operations = {
+	.flags = DRV_GPU_DISPLAY_UNGATED,
 	.query = output_query,
 	.mode = output_mode,
 	.claim = output_claim,
 	.release = output_release,
 	.present = output_present,
 	.wait = output_wait,
+	.adoption_wait = output_adoption_wait,
+	.commit = output_commit,
 	.cursor_set = output_cursor_set,
 	.cursor_move = output_cursor_move,
 	.cursor_hide = output_cursor_hide,
+	.overlay_info = output_overlay_info,
 };
 
 /* The scanout operations: the node's role, its constraints, and the import that waits for the render node. */
@@ -387,6 +430,12 @@ static int change_plane(struct powervr_display *display, struct powervr_display_
 static int await_plane(struct powervr_display *display, struct powervr_display_resource **freed, unsigned *count);
 static int settle_lost(struct powervr_display *display, struct powervr_display_resource **freed, unsigned *count);
 static void wait_flip_over(struct powervr_display *display);
+static void extra_retain(struct powervr_display_resource *resource);
+static void extra_drop_locked(struct powervr_display_resource *resource, struct powervr_display_resource **freed, unsigned *count);
+static void commit_settle_locked(struct powervr_display *display, struct powervr_display_resource **freed, unsigned *count);
+static int commit_kick_locked(struct powervr_display *display, struct powervr_display_resource **freed, unsigned *count);
+static int commit_wait_inflight_locked(struct powervr_display *display, struct powervr_display_resource **freed, unsigned *count);
+static int commit_plane_stage(struct powervr_display *display, struct powervr_display_session *session, void *object, const struct gpu_display_plane_state *state, struct powervr_display_resource **freed, unsigned *count);
 static uint64_t flip_now_us(void);
 static void flip_count(struct powervr_display *display, const struct drv_powervr_dc_commit_note *note, uint64_t committed_us, uint64_t reached);
 static void flip_report(struct powervr_display *display);
@@ -647,12 +696,17 @@ resource_destroy(
 	struct powervr_display *display;
 	struct powervr_display_session *session;
 	struct powervr_display_resource *resource;
+	struct powervr_display_resource *freed[POWERVR_DISPLAY_FREED_MAX];
 	uint64_t sequence;
+	unsigned count;
+	int free_now;
 	int now;
 
 	display = device;
 	session = private_session;
 	resource = private_resource;
+	count = 0U;
+	free_now = 0;
 
 	/*
 	 * Gives the resource's place in the session's limit back, and frees
@@ -664,14 +718,19 @@ resource_destroy(
 		sequence = drv_powervr_dc_sequence();
 	mutex_lock(&display->mutex);
 
+	commit_settle_locked(display, freed, &count);
 	if (session->resources != 0U)
 		session->resources--;
 	now = powervr_flip_destroy(&display->flip, &resource->hold, sequence);
+	if (now && resource->extra_pins == 0U)
+		free_now = 1;
 
 	mutex_unlock(&display->mutex);
 
+	free_resources(freed, count);
+
 	/* Frees a resource nothing on the screen reads. */
-	if (now)
+	if (free_now)
 		free_resource(resource);
 }
 
@@ -792,11 +851,11 @@ output_query(
 	request->generation = POWERVR_DISPLAY_GENERATION;
 	request->flags = GPU_DISPLAY_CONNECTED | GPU_DISPLAY_FIFO | GPU_DISPLAY_BLOB;
 
-	/* The cursor plane, when the controller is the driver's (counting frames). */
+	/* The cursor and overlay planes, when the controller is the driver's (counting frames). */
 	if (!display->scanout)
 		display_scanout_start(display);
 	if (display->scanout)
-		request->flags |= GPU_DISPLAY_HAS_CURSOR;
+		request->flags |= GPU_DISPLAY_HAS_CURSOR | GPU_DISPLAY_HAS_OVERLAYS;
 	mutex_lock(&display->mutex);
 
 	if (display->owner != NULL && display->sequence != 0U)
@@ -804,8 +863,8 @@ output_query(
 
 	mutex_unlock(&display->mutex);
 
-	/* One plane, the two packed formats, and the largest frame taken. */
-	request->plane_count = 1U;
+	/* Primary plus hardware overlay when scanout is ready, the packed formats, and the largest frame taken. */
+	request->plane_count = display->scanout ? 2U : 1U;
 	request->formats = GPU_DISPLAY_FORMAT_BGRA8888 | GPU_DISPLAY_FORMAT_RGBA8888;
 	request->max_frame_bytes = POWERVR_DISPLAY_RESOURCE_BYTES;
 
@@ -920,6 +979,16 @@ output_claim(
 	display->lease = display->next_lease;
 	display->next_lease++;
 	display->sequence = 0U;
+	display->adopted_sequence = 0U;
+	display->inflight_sequence = 0U;
+	display->inflight_base = 0U;
+	display->pending_sequence = 0U;
+	display->waiter_active = 0;
+	display->commit_lost = 0;
+	kern_memset(display->staged, 0, sizeof(display->staged));
+	display->overlay_active = NULL;
+	display->overlay_retire = NULL;
+	display->primary_below = 0;
 	request->lease = display->lease;
 
 	/* Lets the lease scan buffers directly only when the boot asked for the test. */
@@ -1030,15 +1099,23 @@ output_present(
 	mutex_lock(&display->mutex);
 
 	wait_flip_over(display);
+	commit_settle_locked(display, freed, &count);
 	if (display->owner != session || display->lease != request->lease) {
 		mutex_unlock(&display->mutex);
+		free_resources(freed, count);
 		return EBUSY;
 	}
 
 	if (request->generation != POWERVR_DISPLAY_GENERATION) {
 		mutex_unlock(&display->mutex);
+		free_resources(freed, count);
 		return ESTALE;
 	}
+
+	/* Keep staged primary state in sync when present() replaces it. */
+	extra_drop_locked(display->staged[0].resource, freed, &count);
+	display->staged[0].resource = NULL;
+	display->staged[0].dirty = 0;
 
 	/* Refuses the frame while the output stays lost; a taken write-back ends that. */
 	error = settle_lost(display, freed, &count);
@@ -1082,6 +1159,7 @@ output_present(
 	/* Counts the frame shown. */
 	if (error == 0) {
 		display->sequence++;
+		display->adopted_sequence = display->sequence;
 		display->present_tick = sched_ticks();
 		request->sequence = display->sequence;
 	}
@@ -1110,10 +1188,19 @@ output_wait(
 	struct gpu_display_wait *request)
 {
 	struct powervr_display *display;
+	struct powervr_display_resource *freed[POWERVR_DISPLAY_FREED_MAX];
+	unsigned count;
+	uint64_t deadline;
+	uint64_t timeout_ticks;
+	uint64_t observed;
+	int timed_out;
+	int error;
 
 	display = device;
+	count = 0U;
+	error = 0;
 
-	/* Reads the lease's count under the mutex. */
+	/* Reads/waits for adoption of request->sequence under the mutex. */
 	mutex_lock(&display->mutex);
 
 	if (display->owner != session || display->lease != request->lease) {
@@ -1131,14 +1218,71 @@ output_wait(
 		return EAGAIN;
 	}
 
-	request->completed_sequence = display->sequence;
-	request->present_time_ns = kern_ticks_to_ns(display->present_tick);
-	request->generation = POWERVR_DISPLAY_GENERATION;
+	commit_settle_locked(display, freed, &count);
+	if (!display->flipping && display->pending_sequence > display->adopted_sequence)
+		error = commit_kick_locked(display, freed, &count);
+
+	if (error == 0 && request->sequence > display->adopted_sequence) {
+		if (request->timeout_ns == 0U) {
+			error = EAGAIN;
+		} else {
+			timeout_ticks = request->timeout_ns;
+			if (timeout_ticks > KERN_NSEC_PER_SEC)
+				timeout_ticks = KERN_NSEC_PER_SEC;
+			timeout_ticks = kern_ns_to_ticks(timeout_ticks);
+			if (timeout_ticks == 0U)
+				timeout_ticks = 1U;
+			deadline = sched_ticks() + timeout_ticks;
+			while (display->adopted_sequence < request->sequence) {
+				if (display->owner != session || display->lease != request->lease) {
+					error = EBUSY;
+					break;
+				}
+				if (display->commit_lost) {
+					error = ETIMEDOUT;
+					break;
+				}
+				commit_settle_locked(display, freed, &count);
+				if (!display->flipping && display->pending_sequence > display->adopted_sequence) {
+					error = commit_kick_locked(display, freed, &count);
+					if (error != 0)
+						break;
+				}
+				if (display->adopted_sequence >= request->sequence)
+					break;
+				if (display->flipping && display->inflight_sequence != 0U && !display->waiter_active) {
+					error = commit_wait_inflight_locked(display, freed, &count);
+					if (error != 0)
+						break;
+					continue;
+				}
+				if ((int64_t)(sched_ticks() - deadline) >= 0) {
+					error = ETIMEDOUT;
+					break;
+				}
+				observed = waitq_sequence(&display->flip_done);
+				timed_out = mutex_wait(&display->mutex, &display->flip_done, observed, 1, timeout_ticks);
+				if (timed_out != 0 && display->adopted_sequence < request->sequence) {
+					commit_settle_locked(display, freed, &count);
+					if (display->adopted_sequence < request->sequence) {
+						error = ETIMEDOUT;
+						break;
+					}
+				}
+			}
+		}
+	}
+
+	if (error == 0) {
+		request->completed_sequence = display->adopted_sequence;
+		request->present_time_ns = kern_ticks_to_ns(display->present_tick);
+		request->generation = POWERVR_DISPLAY_GENERATION;
+	}
 
 	mutex_unlock(&display->mutex);
 
-	/* Succeeded: every frame up to the sequence is on the screen. */
-	return 0;
+	free_resources(freed, count);
+	return error;
 }
 
 /* Describes the node as a display-only device; the render node is not named before it registers. */
@@ -1182,11 +1326,13 @@ output_constraints(
 	 * CPU reads an import, so it needs no placement of its own.
 	 */
 	request->flags = GPU_SCANOUT_COPY | GPU_SCANOUT_SHARED | GPU_SCANOUT_FOREIGN;
-	request->formats = GPU_DISPLAY_FORMAT_BGRA8888 | GPU_DISPLAY_FORMAT_RGBA8888;
-	request->stride_alignment = POWERVR_DISPLAY_PIXEL_BYTES;
-	request->offset_alignment = POWERVR_DISPLAY_PIXEL_BYTES;
-	request->placement = 0U;
-	request->max_dma_address = 0U;
+	request->formats = GPU_DISPLAY_FORMAT_BGRA8888 |
+			   GPU_DISPLAY_FORMAT_RGBA8888 |
+			   GPU_DISPLAY_FORMAT_NV12;
+	request->stride_alignment = POWERVR_DISPLAY_SCAN_ALIGNMENT;
+	request->offset_alignment = POWERVR_DISPLAY_SCAN_ALIGNMENT;
+	request->placement = GPU_PLACEMENT_DMA32 | GPU_PLACEMENT_CONTIGUOUS;
+	request->max_dma_address = POWERVR_DISPLAY_SCAN_LIMIT - 1U;
 
 	/* Succeeded: the constraints of the copied route. */
 	return 0;
@@ -1210,6 +1356,9 @@ import_image(
 	struct powervr_display_resource *resource;
 	struct powervr_buffer *buffer;
 	uint64_t bytes;
+	uint64_t uv_offset;
+	uint64_t chroma_bytes;
+	uint32_t colorspace;
 	int error;
 
 	display = device;
@@ -1218,15 +1367,38 @@ import_image(
 	/* Owns nothing on failure. */
 	*result = NULL;
 
-	/* A linear image of whole pixels in one of the two packed formats. */
-	if (image->format != GPU_PIXEL_RGBA8888 && image->format != GPU_PIXEL_BGRA8888)
-		return ENOTSUP;
+	/* Linear RGB32 or linear two-plane NV12. */
 	if (image->tiling != GPU_IMAGE_LINEAR)
 		return ENOTSUP;
-	if ((image->stride % POWERVR_DISPLAY_PIXEL_BYTES) != 0U || (image->offset % POWERVR_DISPLAY_PIXEL_BYTES) != 0U)
-		return EINVAL;
-	if (image->width == 0U || image->height == 0U || (uint64_t)image->stride < (uint64_t)image->width * POWERVR_DISPLAY_PIXEL_BYTES)
-		return EINVAL;
+	if (image->format != GPU_PIXEL_RGBA8888 &&
+	    image->format != GPU_PIXEL_BGRA8888 &&
+	    image->format != GPU_PIXEL_NV12)
+		return ENOTSUP;
+
+	if (image->format == GPU_PIXEL_NV12) {
+		if ((image->layout_parameter & ~GPU_IMAGE_NV12_KNOWN_MASK) != 0U)
+			return EINVAL;
+		colorspace = (image->layout_parameter & GPU_IMAGE_NV12_COLORSPACE_MASK) >> GPU_IMAGE_NV12_COLORSPACE_SHIFT;
+		if (colorspace > GPU_IMAGE_NV12_BT2020)
+			return EINVAL;
+		if (image->width < 2U ||
+		    image->height < 2U ||
+		    (image->width & 1U) != 0U ||
+		    (image->height & 1U) != 0U)
+			return EINVAL;
+		if ((image->stride & 3U) != 0U ||
+		    (image->offset & 3U) != 0U ||
+		    image->stride < image->width)
+			return EINVAL;
+	} else {
+		if ((image->stride % POWERVR_DISPLAY_PIXEL_BYTES) != 0U ||
+		    (image->offset % POWERVR_DISPLAY_PIXEL_BYTES) != 0U)
+			return EINVAL;
+		if (image->width == 0U ||
+		    image->height == 0U ||
+		    (uint64_t)image->stride < (uint64_t)image->width * POWERVR_DISPLAY_PIXEL_BYTES)
+			return EINVAL;
+	}
 
 	/* Only a live export of the render node; the lookup takes a reference. */
 	error = powervr_render_lookup(image, backing, &buffer);
@@ -1235,7 +1407,19 @@ import_image(
 
 	/* Every row inside the buffer as allocated. */
 	bytes = powervr_buffer_bytes(buffer);
-	if (image->offset > bytes || (uint64_t)image->stride * image->height > bytes - image->offset) {
+	if (image->format == GPU_PIXEL_NV12) {
+		uv_offset = (uint64_t)(image->layout_parameter & GPU_IMAGE_NV12_UV_OFFSET_MASK) << GPU_IMAGE_NV12_UV_OFFSET_SHIFT;
+		if (uv_offset == 0U)
+			uv_offset = (uint64_t)image->stride * image->height;
+		chroma_bytes = (uint64_t)image->stride * (image->height / 2U);
+		if (image->offset > bytes ||
+		    uv_offset < (uint64_t)image->stride * image->height ||
+		    uv_offset > bytes - image->offset ||
+		    chroma_bytes > bytes - image->offset - uv_offset) {
+			powervr_buffer_release(buffer);
+			return EINVAL;
+		}
+	} else if (image->offset > bytes || (uint64_t)image->stride * image->height > bytes - image->offset) {
 		powervr_buffer_release(buffer);
 		return EINVAL;
 	}
@@ -1557,17 +1741,55 @@ end_lease(
 	struct powervr_display_resource **freed,
 	unsigned *count)
 {
+	struct drv_powervr_dc_overlay hidden_overlay;
+	uint64_t base;
+	uint64_t reached;
+	int need_restore;
 	int error;
 
 	/* Lets a change under way, and a lost output's write-back, finish first. */
 	error = 0;
 	wait_flip_over(display);
+	commit_settle_locked(display, freed, count);
 	if (display->flip.committing)
 		error = await_plane(display, freed, count);
 
-	/* Points the plane back at the framebuffer, which the console draws on. */
-	if (error == 0 && display->flip.front != NULL)
-		error = change_plane(display, NULL, freed, count);
+	/* Drops any staged plane holds that never went to hardware. */
+	extra_drop_locked(display->staged[0].resource, freed, count);
+	extra_drop_locked(display->staged[1].resource, freed, count);
+	display->staged[0].resource = NULL;
+	display->staged[1].resource = NULL;
+
+	/* Restores the loader framebuffer and hides any active overlay before returning to text console. */
+	need_restore = (display->flip.front != NULL) ||
+		       (display->overlay_active != NULL) ||
+		       display->staged[1].shown;
+	if (error == 0 && need_restore) {
+		kern_memset(&hidden_overlay, 0, sizeof(hidden_overlay));
+		if (display->scanout) {
+			error = drv_powervr_dc_commit_planes(1, 1, NULL, 1, &hidden_overlay, &base);
+			if (error == 0) {
+				powervr_flip_commit(&display->flip, NULL, base);
+				if (display->overlay_active != NULL) {
+					display->overlay_retire = display->overlay_active;
+					display->overlay_active = NULL;
+				}
+				display->inflight_sequence = display->sequence + 1U;
+				display->inflight_base = base;
+				display->flipping = 1;
+				error = commit_wait_inflight_locked(display, freed, count);
+				if (error != 0)
+					(void)drv_powervr_dc_wait(base + POWERVR_FLIP_LATCH_BLANKS, &reached);
+			}
+		}
+	}
+
+	extra_drop_locked(display->overlay_active, freed, count);
+	extra_drop_locked(display->overlay_retire, freed, count);
+	display->overlay_active = NULL;
+	display->overlay_retire = NULL;
+	display->primary_below = 0;
+	kern_memset(display->staged, 0, sizeof(display->staged));
 
 	/* Keeps the buffers held when the controller did not take the framebuffer back. */
 	if (error != 0) {
@@ -1808,12 +2030,24 @@ static void
 wait_flip_over(
 	struct powervr_display *display)
 {
+	struct powervr_display_resource *freed[POWERVR_DISPLAY_FREED_MAX];
+	unsigned count;
 	uint64_t observed;
 
-	/* Sleeps until the change's thread is back under the mutex and done. */
+	/* Drives any non-blocking commit to completion first, or sleeps behind another waiter. */
+	count = 0U;
 	while (display->flipping) {
+		if (display->inflight_sequence != 0U && !display->waiter_active) {
+			(void)commit_wait_inflight_locked(display, freed, &count);
+			continue;
+		}
 		observed = waitq_sequence(&display->flip_done);
 		(void)mutex_wait(&display->mutex, &display->flip_done, observed, 0, 0);
+	}
+	if (count != 0U) {
+		mutex_unlock(&display->mutex);
+		free_resources(freed, count);
+		mutex_lock(&display->mutex);
 	}
 }
 
@@ -1950,16 +2184,542 @@ collect_freed(
 	struct powervr_display_resource **freed,
 	unsigned *count)
 {
+	struct powervr_display_resource *resource;
 	unsigned index;
 
-	/* Appends each one while the list has room; the list is sized for the worst case. */
+	/* Appends each one whose extra pins have also cleared; the list is sized for the worst case. */
 	for (index = 0; index < taken_count; index++) {
 		if (*count >= POWERVR_DISPLAY_FREED_MAX)
 			break;
 
-		freed[*count] = resource_of_hold(taken[index]);
+		resource = resource_of_hold(taken[index]);
+		if (resource->extra_pins != 0U)
+			continue;
+		freed[*count] = resource;
 		(*count)++;
 	}
+}
+
+/* Retains a resource on behalf of staged or active multi-plane state under display->mutex. */
+static void
+extra_retain(
+	struct powervr_display_resource *resource)
+{
+	if (resource != NULL)
+		resource->extra_pins++;
+}
+
+/* Drops one extra pin under display->mutex and queues the resource for free if destroyed and unheld. */
+static void
+extra_drop_locked(
+	struct powervr_display_resource *resource,
+	struct powervr_display_resource **freed,
+	unsigned *count)
+{
+	if (resource == NULL)
+		return;
+	if (resource->extra_pins != 0U)
+		resource->extra_pins--;
+	if (resource->extra_pins == 0U &&
+	    resource->hold.destroyed &&
+	    resource->hold.holds == 0 &&
+	    *count < POWERVR_DISPLAY_FREED_MAX) {
+		freed[*count] = resource;
+		(*count)++;
+	}
+}
+
+/* Retires an in-flight multi-plane commit if its latch blank has already passed. */
+static void
+commit_settle_locked(
+	struct powervr_display *display,
+	struct powervr_display_resource **freed,
+	unsigned *count)
+{
+	struct powervr_flip_hold *taken[2];
+	uint64_t reached;
+	unsigned taken_count;
+
+	if (!display->flipping || display->inflight_sequence == 0U)
+		return;
+	reached = drv_powervr_dc_sequence();
+	if (!powervr_flip_due(display->inflight_base, reached))
+		return;
+
+	if (display->flip.committing) {
+		taken_count = powervr_flip_taken(&display->flip, reached, taken);
+		collect_freed(taken, taken_count, freed, count);
+	}
+	if (display->overlay_retire != NULL) {
+		extra_drop_locked(display->overlay_retire, freed, count);
+		display->overlay_retire = NULL;
+	}
+	if (display->inflight_sequence > display->adopted_sequence)
+		display->adopted_sequence = display->inflight_sequence;
+	display->inflight_sequence = 0U;
+	display->flipping = 0;
+	waitq_wake_all(&display->flip_done);
+}
+
+/* Kicks the latest staged multi-plane changes onto the display controller under display->mutex. */
+static int
+commit_kick_locked(
+	struct powervr_display *display,
+	struct powervr_display_resource **freed,
+	unsigned *count)
+{
+	const struct drv_powervr_dc_frame *primary_frame;
+	const struct drv_powervr_dc_overlay *overlay_state;
+	struct powervr_display_resource *overlay_next;
+	struct powervr_flip_hold *primary_hold;
+	uint64_t base;
+	int primary_set;
+	int primary_shown;
+	int overlay_set;
+	int want_below;
+	int error;
+
+	if (display->flipping || display->commit_lost)
+		return display->commit_lost ? ENXIO : 0;
+	if (display->pending_sequence <= display->adopted_sequence)
+		return 0;
+
+	primary_set = display->staged[0].dirty;
+	overlay_set = display->staged[1].dirty;
+	if (!primary_set && !overlay_set) {
+		if (display->pending_sequence > display->adopted_sequence)
+			display->adopted_sequence = display->pending_sequence;
+		return 0;
+	}
+
+	want_below = (display->staged[1].has_state &&
+		      display->staged[1].shown &&
+		      display->staged[1].overlay.below_primary) ? 1 : 0;
+	if (want_below != display->primary_below && !primary_set)
+		primary_set = 1;
+
+	primary_shown = display->staged[0].has_state ? display->staged[0].shown : 1;
+	if (primary_set && primary_shown) {
+		if (display->staged[0].resource != NULL)
+			primary_frame = &display->staged[0].frame;
+		else if (display->flip.front != NULL)
+			primary_frame = &resource_of_hold(display->flip.front)->frame;
+		else
+			primary_frame = NULL;
+	} else {
+		primary_frame = NULL;
+	}
+	overlay_state = (overlay_set || want_below) ? &display->staged[1].overlay : NULL;
+
+	error = drv_powervr_dc_commit_planes(primary_set,
+					     primary_shown,
+					     primary_frame,
+					     overlay_set,
+					     overlay_state,
+					     &base);
+	if (error != 0) {
+		display->commit_lost = 1;
+		return ENXIO;
+	}
+	if (primary_set)
+		display->primary_below = want_below;
+
+	if (primary_set) {
+		primary_hold = (primary_shown && display->staged[0].resource != NULL) ?
+			       &display->staged[0].resource->hold : NULL;
+		powervr_flip_commit(&display->flip, primary_hold, base);
+		display->staged[0].dirty = 0;
+	}
+	if (overlay_set) {
+		overlay_next = (overlay_state->shown && display->staged[1].resource != NULL) ?
+			       display->staged[1].resource : NULL;
+		extra_retain(overlay_next);
+		if (display->overlay_retire != NULL) {
+			extra_drop_locked(display->overlay_retire, freed, count);
+			display->overlay_retire = NULL;
+		}
+		display->overlay_retire = display->overlay_active;
+		display->overlay_active = overlay_next;
+		display->staged[1].dirty = 0;
+	}
+
+	display->inflight_sequence = display->pending_sequence;
+	display->inflight_base = base;
+	display->flipping = 1;
+	return 0;
+}
+
+/* Waits under display->mutex (releasing it while sleeping) until the current in-flight commit latches. */
+static int
+commit_wait_inflight_locked(
+	struct powervr_display *display,
+	struct powervr_display_resource **freed,
+	unsigned *count)
+{
+	struct powervr_flip_hold *taken[2];
+	uint64_t target;
+	uint64_t seq;
+	uint64_t reached;
+	uint64_t observed;
+	unsigned taken_count;
+	int error;
+
+	commit_settle_locked(display, freed, count);
+	if (!display->flipping)
+		return 0;
+
+	if (display->inflight_sequence == 0U || display->waiter_active) {
+		observed = waitq_sequence(&display->flip_done);
+		(void)mutex_wait(&display->mutex, &display->flip_done, observed, 0, 0);
+		return 0;
+	}
+
+	target = display->inflight_base + POWERVR_FLIP_LATCH_BLANKS;
+	seq = display->inflight_sequence;
+	display->waiter_active = 1;
+	mutex_unlock(&display->mutex);
+
+	error = drv_powervr_dc_wait(target, &reached);
+
+	mutex_lock(&display->mutex);
+	display->waiter_active = 0;
+	if (error == 0) {
+		if (display->flip.committing) {
+			taken_count = powervr_flip_taken(&display->flip, reached, taken);
+			collect_freed(taken, taken_count, freed, count);
+		}
+		if (display->overlay_retire != NULL) {
+			extra_drop_locked(display->overlay_retire, freed, count);
+			display->overlay_retire = NULL;
+		}
+		if (seq > display->adopted_sequence)
+			display->adopted_sequence = seq;
+		display->inflight_sequence = 0U;
+		display->flipping = 0;
+		waitq_wake_all(&display->flip_done);
+		return 0;
+	}
+
+	powervr_flip_lose(&display->flip, reached);
+	display->commit_lost = 1;
+	display->inflight_sequence = 0U;
+	display->flipping = 0;
+	waitq_wake_all(&display->flip_done);
+	return ETIMEDOUT;
+}
+
+/* Validates and stages one plane's state for output_commit() under display->mutex. */
+static int
+commit_plane_stage(
+	struct powervr_display *display,
+	struct powervr_display_session *session,
+	void *object,
+	const struct gpu_display_plane_state *state,
+	struct powervr_display_resource **freed,
+	unsigned *count)
+{
+	struct powervr_display_resource *resource;
+	struct powervr_display_resource *old_res;
+	struct powervr_display_resource *new_res;
+	int has_image;
+	int shown;
+	uint32_t max_w;
+	uint32_t max_h;
+
+	if (state->plane >= 2U)
+		return EINVAL;
+	if (state->plane == 1U && (!display->scanout || !drv_powervr_dc_scanout_ready()))
+		return EINVAL;
+
+	shown = (state->flags & GPU_DISPLAY_PLANE_SHOWN) != 0U;
+	has_image = (state->flags & GPU_DISPLAY_PLANE_IMAGE) != 0U;
+	resource = NULL;
+	if (has_image) {
+		resource = object;
+		if (resource == NULL || resource->owner != session)
+			return ESTALE;
+		if (resource->buffer == NULL)
+			return EINVAL;
+		if (state->width != resource->image.width ||
+		    state->height != resource->image.height ||
+		    state->format != resource->image.format ||
+		    state->stride != resource->image.stride ||
+		    state->offset != resource->image.offset)
+			return EINVAL;
+		if (!resource->direct)
+			return EINVAL;
+	} else {
+		resource = display->staged[state->plane].resource;
+		if (shown && resource == NULL) {
+			if (state->plane == 0U && display->flip.front != NULL)
+				resource = resource_of_hold(display->flip.front);
+			else
+				return EINVAL;
+		}
+	}
+
+	if (state->plane == 0U) {
+		if (shown) {
+			if ((state->flags & GPU_DISPLAY_PLANE_ROTATE_180) != 0U)
+				return EOPNOTSUPP;
+			if (resource->image.format != GPU_PIXEL_BGRA8888 &&
+			    resource->image.format != GPU_PIXEL_RGBA8888)
+				return EINVAL;
+			if (!drv_powervr_dc_frame_fits(resource->image.width,
+						       resource->image.height,
+						       resource->image.stride))
+				return EINVAL;
+			if (state->src_x != 0U || state->src_y != 0U ||
+			    state->src_width != display->screen.width ||
+			    state->src_height != display->screen.height ||
+			    state->dst_x != 0U || state->dst_y != 0U ||
+			    state->dst_width != display->screen.width ||
+			    state->dst_height != display->screen.height)
+				return EINVAL;
+		}
+		if ((state->flags & GPU_DISPLAY_PLANE_BELOW) != 0U)
+			return EINVAL;
+	} else if (shown) {
+		if ((state->flags & GPU_DISPLAY_PLANE_ROTATE_180) != 0U)
+			return EINVAL;
+		if (resource->image.format != GPU_PIXEL_BGRA8888 &&
+		    resource->image.format != GPU_PIXEL_RGBA8888 &&
+		    resource->image.format != GPU_PIXEL_NV12)
+			return EINVAL;
+		if (state->src_width == 0U || state->src_height == 0U ||
+		    state->dst_width == 0U || state->dst_height == 0U)
+			return EINVAL;
+		max_w = display->screen.width;
+		max_h = display->screen.height;
+		if (state->src_width > POWERVR_DISPLAY_OVERLAY_MAX_EDGE ||
+		    state->src_height > POWERVR_DISPLAY_OVERLAY_MAX_EDGE)
+			return ENOSPC;
+		if (state->dst_x > max_w || state->dst_width > max_w - state->dst_x ||
+		    state->dst_y > max_h || state->dst_height > max_h - state->dst_y)
+			return EINVAL;
+		if ((uint64_t)state->dst_width * 3U < state->src_width ||
+		    (uint64_t)state->dst_height * 3U < state->src_height ||
+		    state->dst_width > (uint64_t)state->src_width * 10U ||
+		    state->dst_height > (uint64_t)state->src_height * 10U)
+			return ENOSPC;
+		if (resource->image.format == GPU_PIXEL_NV12 &&
+		    ((state->src_x & 1U) != 0U || (state->src_y & 1U) != 0U ||
+		     (state->src_width & 1U) != 0U || (state->src_height & 1U) != 0U))
+			return EINVAL;
+	}
+
+	/* Drop stale serial updates after all validation passes; caller handles result. */
+	if (state->serial != 0U &&
+	    display->staged[state->plane].serial != 0U &&
+	    state->serial <= display->staged[state->plane].serial)
+		return EALREADY;
+
+	if (state->serial != 0U)
+		display->staged[state->plane].serial = state->serial;
+	display->staged[state->plane].has_state = 1;
+	display->staged[state->plane].shown = shown;
+	display->staged[state->plane].dirty = 1;
+
+	if (has_image || !shown) {
+		old_res = display->staged[state->plane].resource;
+		new_res = shown ? resource : NULL;
+		if (new_res != old_res) {
+			extra_retain(new_res);
+			extra_drop_locked(old_res, freed, count);
+			display->staged[state->plane].resource = new_res;
+		}
+	}
+
+	if (state->plane == 0U && shown) {
+		display->staged[0].frame = resource->frame;
+	} else if (state->plane == 1U) {
+		kern_memset(&display->staged[1].overlay, 0, sizeof(display->staged[1].overlay));
+		display->staged[1].overlay.shown = shown ? 1U : 0U;
+		if (shown) {
+			display->staged[1].overlay.nv12 = resource->overlay_nv12 ? 1U : 0U;
+			display->staged[1].overlay.below_primary = (state->flags & GPU_DISPLAY_PLANE_BELOW) ? 1U : 0U;
+			display->staged[1].overlay.rgba = (resource->image.format == GPU_PIXEL_RGBA8888) ? 1U : 0U;
+			display->staged[1].overlay.colorspace = resource->yuv_colorspace;
+			display->staged[1].overlay.full_range = resource->yuv_full_range;
+			display->staged[1].overlay.y_physical = resource->frame.physical;
+			display->staged[1].overlay.uv_physical = resource->frame.physical + resource->uv_offset;
+			display->staged[1].overlay.y_stride = resource->frame.stride;
+			display->staged[1].overlay.uv_stride = resource->uv_stride;
+			display->staged[1].overlay.fb_width = resource->frame.width;
+			display->staged[1].overlay.fb_height = resource->frame.height;
+			display->staged[1].overlay.src_x = state->src_x;
+			display->staged[1].overlay.src_y = state->src_y;
+			display->staged[1].overlay.src_width = state->src_width;
+			display->staged[1].overlay.src_height = state->src_height;
+			display->staged[1].overlay.dst_x = state->dst_x;
+			display->staged[1].overlay.dst_y = state->dst_y;
+			display->staged[1].overlay.dst_width = state->dst_width;
+			display->staged[1].overlay.dst_height = state->dst_height;
+		}
+	}
+
+	return 0;
+}
+
+/*
+ * Records plane updates for the lease atomically without blocking for the next
+ * vertical blank (GPU_DISPLAY_COMMIT); callers pass GPU_DISPLAY_COMMIT_WAIT to
+ * wait for adoption.
+ */
+static int
+output_commit(
+	void *device,
+	void *private_session,
+	void *const *objects,
+	struct gpu_display_commit *request)
+{
+	struct powervr_display *display;
+	struct powervr_display_session *session;
+	struct powervr_display_resource *freed[POWERVR_DISPLAY_FREED_MAX];
+	unsigned count;
+	uint32_t index;
+	uint32_t applied;
+	int plane_error;
+	int error;
+
+	display = device;
+	session = private_session;
+	count = 0U;
+
+	if (request->generation != POWERVR_DISPLAY_GENERATION)
+		return ESTALE;
+	if (request->count == 0U || request->count > 2U)
+		return EINVAL;
+
+	mutex_lock(&display->mutex);
+
+	if (display->owner != session || display->lease != request->lease) {
+		mutex_unlock(&display->mutex);
+		return EBUSY;
+	}
+	if (display->commit_lost) {
+		mutex_unlock(&display->mutex);
+		return ENXIO;
+	}
+
+	commit_settle_locked(display, freed, &count);
+
+	error = 0;
+	applied = 0U;
+	for (index = 0U; index < request->count; index++) {
+		plane_error = commit_plane_stage(display, session, objects[index], &request->planes[index], freed, &count);
+		if (plane_error == EALREADY) {
+			request->planes[index].result = GPU_DISPLAY_PLANE_DROPPED;
+		} else if (plane_error != 0) {
+			error = plane_error;
+			break;
+		} else {
+			request->planes[index].result = GPU_DISPLAY_PLANE_APPLIED;
+			applied++;
+		}
+	}
+
+	if (error == 0) {
+		if (applied != 0U) {
+			display->sequence++;
+			display->pending_sequence = display->sequence;
+			display->present_tick = sched_ticks();
+		}
+		request->sequence = display->sequence;
+		request->adopted = display->adopted_sequence;
+		error = commit_kick_locked(display, freed, &count);
+	}
+
+	mutex_unlock(&display->mutex);
+
+	free_resources(freed, count);
+	return error;
+}
+
+/* Waits until the commit at *sequence (or a later one) has latched on the output. */
+static int
+output_adoption_wait(
+	void *device,
+	void *private_session,
+	uint64_t lease,
+	uint64_t *sequence,
+	uint64_t *adopted)
+{
+	struct powervr_display *display;
+	struct powervr_display_session *session;
+	struct powervr_display_resource *freed[POWERVR_DISPLAY_FREED_MAX];
+	unsigned count;
+	int error;
+
+	display = device;
+	session = private_session;
+	count = 0U;
+	error = 0;
+
+	mutex_lock(&display->mutex);
+
+	while (display->adopted_sequence < *sequence) {
+		if (display->owner != session || display->lease != lease) {
+			error = EBUSY;
+			break;
+		}
+		if (display->commit_lost) {
+			error = ETIMEDOUT;
+			break;
+		}
+		commit_settle_locked(display, freed, &count);
+		if (!display->flipping && display->pending_sequence > display->adopted_sequence) {
+			error = commit_kick_locked(display, freed, &count);
+			if (error != 0)
+				break;
+		}
+		if (display->adopted_sequence >= *sequence)
+			break;
+		error = commit_wait_inflight_locked(display, freed, &count);
+		if (error != 0)
+			break;
+	}
+
+	if (error == 0 && adopted != NULL)
+		*adopted = display->adopted_sequence;
+
+	mutex_unlock(&display->mutex);
+
+	free_resources(freed, count);
+	return error;
+}
+
+/* Reports overlay plane 1 limits and supported pixel formats (GPU_DISPLAY_OVERLAY_INFO). */
+static int
+output_overlay_info(
+	void *device,
+	void *session,
+	struct gpu_display_overlay_info *request)
+{
+	struct powervr_display *display;
+
+	(void)session;
+	display = device;
+
+	if (request->display_id != POWERVR_DISPLAY_ID)
+		return ENOENT;
+	if (request->generation != POWERVR_DISPLAY_GENERATION)
+		return ESTALE;
+	if (!display->scanout || request->plane != 1U)
+		return EINVAL;
+
+	request->max_src_width = POWERVR_DISPLAY_OVERLAY_MAX_EDGE;
+	request->max_src_height = POWERVR_DISPLAY_OVERLAY_MAX_EDGE;
+	request->max_dst_width = display->screen.width;
+	request->max_dst_height = display->screen.height;
+	request->flags = GPU_DISPLAY_OVERLAY_SCALE_UP |
+			 GPU_DISPLAY_OVERLAY_SCALE_DOWN_X |
+			 GPU_DISPLAY_OVERLAY_SCALE_DOWN_Y;
+	request->formats = GPU_DISPLAY_FORMAT_BGRA8888 |
+			   GPU_DISPLAY_FORMAT_RGBA8888 |
+			   GPU_DISPLAY_FORMAT_NV12;
+
+	return 0;
 }
 
 /* Finds the resource a hold is embedded in. */
@@ -2013,15 +2773,16 @@ check_direct_scan(
 	uint64_t index;
 	uint64_t first;
 	uint64_t end;
+	uint64_t uv_offset;
+	uint64_t span_bytes;
 
 	/* Starts as copied. */
 	resource->direct = 0;
+	resource->overlay_nv12 = 0;
 
-	/* The image must start at the buffer's first byte. */
-	if (image->offset != 0U)
+	/* Image start and row pitch must obey the controller's 32-byte alignment and 16-bit stride limit. */
+	if ((image->offset % POWERVR_DISPLAY_SCAN_ALIGNMENT) != 0U)
 		return;
-
-	/* Rows the plane's pitch register holds, on 32-byte boundaries. */
 	if ((image->stride % POWERVR_DISPLAY_SCAN_ALIGNMENT) != 0U)
 		return;
 	if (image->stride > POWERVR_DISPLAY_SCAN_STRIDE_MAX)
@@ -2037,17 +2798,31 @@ check_direct_scan(
 			return;
 	}
 
-	/* Every row below 4 GiB, which the plane's address register reaches. */
-	end = first + (uint64_t)image->stride * image->height;
+	if (image->format == GPU_PIXEL_NV12) {
+		uv_offset = (uint64_t)(image->layout_parameter & GPU_IMAGE_NV12_UV_OFFSET_MASK) << GPU_IMAGE_NV12_UV_OFFSET_SHIFT;
+		if (uv_offset == 0U)
+			uv_offset = (uint64_t)image->stride * image->height;
+		if ((uv_offset % POWERVR_DISPLAY_SCAN_ALIGNMENT) != 0U)
+			return;
+		span_bytes = uv_offset + (uint64_t)image->stride * (image->height / 2U);
+		resource->overlay_nv12 = 1;
+		resource->uv_offset = uv_offset;
+		resource->uv_stride = image->stride;
+		resource->yuv_colorspace = (uint8_t)((image->layout_parameter & GPU_IMAGE_NV12_COLORSPACE_MASK) >> GPU_IMAGE_NV12_COLORSPACE_SHIFT);
+		resource->yuv_full_range = (image->layout_parameter & GPU_IMAGE_NV12_FULL_RANGE) != 0U ? 1U : 0U;
+	} else {
+		span_bytes = (uint64_t)image->stride * image->height;
+	}
+
+	/* Every plane row inside the run and below 4 GiB, which the plane's address registers reach. */
+	if (image->offset + span_bytes > backing->page_count * backing->page_bytes)
+		return;
+	end = first + image->offset + span_bytes;
 	if (end > POWERVR_DISPLAY_SCAN_LIMIT || end < first)
 		return;
 
-	/* Every row inside the run. */
-	if ((uint64_t)image->stride * image->height > backing->page_count * backing->page_bytes)
-		return;
-
-	/* The plane can scan the buffer at its first page. */
-	resource->frame.physical = first;
+	/* The plane can scan the buffer directly at first + image->offset. */
+	resource->frame.physical = first + image->offset;
 	resource->frame.stride = image->stride;
 	resource->frame.width = image->width;
 	resource->frame.height = image->height;

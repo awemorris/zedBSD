@@ -18,6 +18,7 @@
 #include <vulkan/vulkan.h>
 #include <vulkan/vulkan_wayland.h>
 #include "include/libc/vulkan/vulkan_zedbsd.h"
+#include <uapi/gpu.h>
 #include <uapi/gpu-op.h>
 #include "version.h"
 
@@ -474,6 +475,12 @@ struct vulkan_memory {
 	 * import compared stays the description of what is bound.
 	 */
 	uint64_t dedicated_image;
+	/*
+	 * Cached scanout descriptor for dedicated DMA_BUF-exportable allocations,
+	 * queried once at vkAllocateMemory time for vkGetMemoryFdKHR(DMA_BUF_BIT_EXT).
+	 */
+	VkBool32 has_dedicated_desc;
+	struct gpu_image_descriptor dedicated_desc;
 };
 
 /* Retains ordinary image properties required by resource and WSI operations. */

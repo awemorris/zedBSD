@@ -950,6 +950,26 @@ kwl_ime_popup_draw(
 	}
 }
 
+/* Reports whether any input-method candidate popup is currently visible. */
+int
+kwl_ime_popup_showing(
+	const struct kwl_server *server)
+{
+	struct kwl_ime *ime;
+	unsigned i;
+
+	ime = server->ime;
+	if (ime == NULL || !ime->activated || ime->active == NULL)
+		return 0;
+	if (kwl_admin_ask_showing())
+		return 0;
+	for (i = 0; i < sizeof(ime->popups) / sizeof(ime->popups[0]); i++) {
+		if (ime->popups[i] != NULL)
+			return 1;
+	}
+	return 0;
+}
+
 /*
  * Gives the width the indicator takes in the system bar: none without an
  * input method that has told its language.

@@ -628,24 +628,43 @@
 +#endif  // UI_OZONE_PLATFORM_KEILAND_KEILAND_INPUT_METHOD_CONTEXT_H_
 --- /dev/null
 +++ b/ui/ozone/platform/keiland/keiland_native_pixmap.cc
-@@ -0,0 +1,88 @@
+@@ -0,0 +1,144 @@
 +// Copyright 2026 The Chromium Authors and zedBSD Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
 +
 +#include "ui/ozone/platform/keiland/keiland_native_pixmap.h"
 +
++#include <unistd.h>
++
++#include <atomic>
 +#include <utility>
++#include <variant>
 +
 +#include "base/check_op.h"
++#include "base/files/scoped_file.h"
++#include "base/posix/eintr_wrapper.h"
++#include "ui/gfx/geometry/rect_conversions.h"
 +#include "ui/gfx/gpu_fence_handle.h"
++#include "ui/gfx/overlay_plane_data.h"
++#include "ui/gfx/overlay_transform.h"
++#include "ui/ozone/platform/keiland/keiland_window_manager.h"
 +
 +namespace ui {
 +
-+KeilandNativePixmap::KeilandNativePixmap(const gfx::Size& size,
++namespace {
++std::atomic<uint32_t> g_next_pixmap_id{1};
++}  // namespace
++
++KeilandNativePixmap::KeilandNativePixmap(KeilandWindowManager* manager,
++                                         const gfx::Size& size,
 +                                         viz::SharedImageFormat format,
 +                                         gfx::NativePixmapHandle handle)
-+    : size_(size), format_(format), handle_(std::move(handle)) {}
++    : manager_(manager),
++      unique_id_(g_next_pixmap_id.fetch_add(1, std::memory_order_relaxed)),
++      size_(size),
++      format_(format),
++      handle_(std::move(handle)) {}
 +
 +KeilandNativePixmap::~KeilandNativePixmap() = default;
 +
@@ -702,14 +721,51 @@
 +}
 +
 +uint32_t KeilandNativePixmap::GetUniqueId() const {
-+  return 0;
++  return unique_id_;
 +}
 +
 +bool KeilandNativePixmap::ScheduleOverlayPlane(
 +    gfx::AcceleratedWidget widget,
 +    const gfx::OverlayPlaneData& overlay_plane_data,
 +    gfx::GpuFenceHandle acquire_fence) {
-+  return false;
++  if (!manager_ || format_ != viz::MultiPlaneFormat::kNV12 ||
++      handle_.planes.size() != 2 || !handle_.planes[1].fd.is_valid() ||
++      overlay_plane_data.z_order < -1) {
++    return false;
++  }
++  if (!std::holds_alternative<gfx::OverlayTransform>(
++          overlay_plane_data.plane_transform) ||
++      std::get<gfx::OverlayTransform>(overlay_plane_data.plane_transform) !=
++          gfx::OVERLAY_TRANSFORM_NONE) {
++    return false;
++  }
++  const gfx::Rect dst = gfx::ToNearestRect(overlay_plane_data.display_bounds);
++  if (dst.IsEmpty()) {
++    return false;
++  }
++
++  base::ScopedFD fd(HANDLE_EINTR(dup(handle_.planes[1].fd.get())));
++  if (!fd.is_valid()) {
++    return false;
++  }
++
++  KeilandWindowManager::OverlayParams params;
++  params.pixmap_id = unique_id_;
++  params.coded_size = size_;
++  params.y_stride = handle_.planes[0].stride;
++  params.y_offset = handle_.planes[0].offset;
++  params.uv_offset = handle_.planes[1].offset;
++  params.allocation_bytes = handle_.planes[0].size;
++  params.memory_type = static_cast<uint32_t>(
++      handle_.modifier & gfx::NativePixmapHandle::kZedBsdMemoryTypeMask);
++  params.display_bounds = dst;
++  params.crop_rect = overlay_plane_data.crop_rect;
++  params.color_space = overlay_plane_data.color_space;
++  params.z_order = overlay_plane_data.z_order;
++  params.scanout_fd = std::move(fd);
++  params.acquire_fence = std::move(acquire_fence);
++  manager_->ScheduleOverlay(widget, std::move(params));
++  return true;
 +}
 +
 +gfx::NativePixmapHandle KeilandNativePixmap::ExportHandle() const {
@@ -719,7 +775,7 @@
 +}  // namespace ui
 --- /dev/null
 +++ b/ui/ozone/platform/keiland/keiland_native_pixmap.h
-@@ -0,0 +1,55 @@
+@@ -0,0 +1,61 @@
 +// Copyright 2026 The Chromium Authors and zedBSD Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -727,6 +783,7 @@
 +#ifndef UI_OZONE_PLATFORM_KEILAND_KEILAND_NATIVE_PIXMAP_H_
 +#define UI_OZONE_PLATFORM_KEILAND_KEILAND_NATIVE_PIXMAP_H_
 +
++#include "base/memory/raw_ptr.h"
 +#include "components/viz/common/resources/shared_image_format.h"
 +#include "ui/gfx/geometry/size.h"
 +#include "ui/gfx/native_pixmap.h"
@@ -734,13 +791,16 @@
 +
 +namespace ui {
 +
++class KeilandWindowManager;
++
 +// A buffer another process made and sent as a handle (a decoder's picture in
 +// GPU memory): the GPU imports it through Vulkan
-+// (VulkanImplementationKeiland), so the pixmap only keeps the handle.  It is
-+// never mapped and never scanned out.
++// (VulkanImplementationKeiland), and plane 1 can carry a scanout capability fd
++// for DC8200 hardware video overlay presentation on Keiland.
 +class KeilandNativePixmap : public gfx::NativePixmap {
 + public:
-+  KeilandNativePixmap(const gfx::Size& size,
++  KeilandNativePixmap(KeilandWindowManager* manager,
++                      const gfx::Size& size,
 +                      viz::SharedImageFormat format,
 +                      gfx::NativePixmapHandle handle);
 +
@@ -767,6 +827,8 @@
 + private:
 +  ~KeilandNativePixmap() override;
 +
++  raw_ptr<KeilandWindowManager> manager_;
++  const uint32_t unique_id_;
 +  const gfx::Size size_;
 +  const viz::SharedImageFormat format_;
 +  const gfx::NativePixmapHandle handle_;
@@ -1248,8 +1310,8 @@
 +               << "a decoder's picture";
 +    return nullptr;
 +  }
-+  auto pixmap = base::MakeRefCounted<KeilandNativePixmap>(size, format,
-+                                                          std::move(handle));
++  auto pixmap = base::MakeRefCounted<KeilandNativePixmap>(
++      manager_.get(), size, format, std::move(handle));
 +  if (!pixmap->AreDmaBufFdsValid()) {
 +    return nullptr;
 +  }
@@ -1787,7 +1849,7 @@
 +#endif  // UI_OZONE_PLATFORM_KEILAND_KEILAND_TITLEBAR_H_
 --- /dev/null
 +++ b/ui/ozone/platform/keiland/keiland_window.cc
-@@ -0,0 +1,1362 @@
+@@ -0,0 +1,1664 @@
 +// Copyright 2026 The Chromium Authors and zedBSD Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -1803,7 +1865,9 @@
 +#include <stdio.h>
 +#include <string.h>
 +#include <sys/mman.h>
++#include <uapi/gpu.h>
 +#include <unistd.h>
++#include <vulkan/vulkan.h>
 +#include <wayland-client.h>
 +
 +extern "C" {
@@ -1813,9 +1877,24 @@
 +    struct wp_viewporter* wp_viewporter,
 +    struct wl_surface* surface);
 +void wp_viewport_destroy(struct wp_viewport* wp_viewport);
++void wp_viewport_set_source(struct wp_viewport* wp_viewport,
++                            wl_fixed_t x,
++                            wl_fixed_t y,
++                            wl_fixed_t width,
++                            wl_fixed_t height);
 +void wp_viewport_set_destination(struct wp_viewport* wp_viewport,
 +                                 int32_t width,
 +                                 int32_t height);
++extern const struct wl_interface kl_gpu_buffer_v1_interface;
++void kl_gpu_buffer_v1_destroy(struct kl_gpu_buffer_v1* object);
++struct wl_buffer* kl_gpu_buffer_v1_create_buffer(
++    struct kl_gpu_buffer_v1* object,
++    int fd,
++    struct wl_array* metadata);
++void kl_gpu_buffer_v1_set_acquire_fence(struct kl_gpu_buffer_v1* object,
++                                        struct wl_surface* surface,
++                                        int fd,
++                                        uint64_t generation);
 +}
 +
 +#include <algorithm>
@@ -2071,6 +2150,24 @@
 +  if (wp_viewporter_) {
 +    wp_viewporter_destroy(wp_viewporter_.ExtractAsDangling());
 +  }
++  if (video_wl_subsurface_) {
++    wl_subsurface_destroy(video_wl_subsurface_.ExtractAsDangling());
++  }
++  if (video_viewport_) {
++    wp_viewport_destroy(video_viewport_.ExtractAsDangling());
++  }
++  if (video_subsurface_) {
++    wl_surface_destroy(video_subsurface_.ExtractAsDangling());
++  }
++  for (auto& entry : video_buffers_) {
++    if (entry.buffer) {
++      wl_buffer_destroy(entry.buffer.ExtractAsDangling());
++    }
++  }
++  video_buffers_.clear();
++  if (kl_gpu_buffer_v1_) {
++    kl_gpu_buffer_v1_destroy(kl_gpu_buffer_v1_.ExtractAsDangling());
++  }
 +  if (wl_subcompositor_) {
 +    wl_subcompositor_destroy(wl_subcompositor_.ExtractAsDangling());
 +  }
@@ -2107,7 +2204,18 @@
 +                                wl_fixed_t sy) {
 +    auto* self = static_cast<KeilandWindow*>(data);
 +    self->OnSubsurfacePointerLeave();
++    self->pointer_over_video_ = false;
 +    if (!surface) {
++      return;
++    }
++    if (surface == self->video_subsurface_) {
++      const float scale = KeilandScreen::GetCurrentScale() > 0.0f
++                              ? KeilandScreen::GetCurrentScale()
++                              : 1.0f;
++      self->pointer_over_video_ = true;
++      self->OnSubsurfacePointerEnter(
++          self->video_dst_rect_.x() + wl_fixed_to_double(sx) * scale,
++          self->video_dst_rect_.y() + wl_fixed_to_double(sy) * scale);
 +      return;
 +    }
 +    for (KeilandWindow* child : self->subsurface_children_) {
@@ -2125,6 +2233,10 @@
 +                                uint32_t serial,
 +                                wl_surface* surface) {
 +    auto* self = static_cast<KeilandWindow*>(data);
++    if (self->pointer_over_video_ && surface == self->video_subsurface_) {
++      self->pointer_over_video_ = false;
++      return;
++    }
 +    if (self->pointer_child_ &&
 +        self->pointer_child_->wayland_surface() == surface) {
 +      self->OnSubsurfacePointerLeave();
@@ -2137,6 +2249,16 @@
 +                                 wl_fixed_t sx,
 +                                 wl_fixed_t sy) {
 +    auto* self = static_cast<KeilandWindow*>(data);
++    if (self->pointer_over_video_) {
++      const float scale = KeilandScreen::GetCurrentScale() > 0.0f
++                              ? KeilandScreen::GetCurrentScale()
++                              : 1.0f;
++      self->OnSubsurfacePointerMotion(
++          static_cast<uint64_t>(time) * 1000ULL,
++          self->video_dst_rect_.x() + wl_fixed_to_double(sx) * scale,
++          self->video_dst_rect_.y() + wl_fixed_to_double(sy) * scale);
++      return;
++    }
 +    if (self->pointer_child_) {
 +      self->pointer_child_->OnSubsurfacePointerMotion(
 +          static_cast<uint64_t>(time) * 1000ULL, wl_fixed_to_double(sx),
@@ -2151,6 +2273,16 @@
 +                                 uint32_t button,
 +                                 uint32_t state) {
 +    auto* self = static_cast<KeilandWindow*>(data);
++    if (self->pointer_over_video_) {
++      const int kl_btn = WaylandButtonToKl(button);
++      if (kl_btn) {
++        self->OnSubsurfacePointerButton(
++            static_cast<uint64_t>(time) * 1000ULL,
++            static_cast<uint32_t>(kl_btn),
++            state == WL_POINTER_BUTTON_STATE_PRESSED);
++      }
++      return;
++    }
 +    if (self->pointer_child_) {
 +      const int kl_btn = WaylandButtonToKl(button);
 +      if (kl_btn) {
@@ -2168,6 +2300,14 @@
 +                               uint32_t axis,
 +                               wl_fixed_t value) {
 +    auto* self = static_cast<KeilandWindow*>(data);
++    if (self->pointer_over_video_) {
++      const double v = wl_fixed_to_double(value);
++      const double dx = (axis == WL_POINTER_AXIS_HORIZONTAL_SCROLL) ? v : 0.0;
++      const double dy = (axis == WL_POINTER_AXIS_VERTICAL_SCROLL) ? v : 0.0;
++      self->OnSubsurfacePointerAxis(
++          static_cast<uint64_t>(time) * 1000ULL, dx, dy);
++      return;
++    }
 +    if (self->pointer_child_) {
 +      const double v = wl_fixed_to_double(value);
 +      const double dx = (axis == WL_POINTER_AXIS_HORIZONTAL_SCROLL) ? v : 0.0;
@@ -2232,6 +2372,10 @@
 +    } else if (strcmp(interface, wp_viewporter_interface.name) == 0) {
 +      self->wp_viewporter_ = static_cast<wp_viewporter*>(
 +          wl_registry_bind(registry, name, &wp_viewporter_interface, 1U));
++    } else if (strcmp(interface, kl_gpu_buffer_v1_interface.name) == 0) {
++      self->kl_gpu_buffer_v1_ = static_cast<kl_gpu_buffer_v1*>(
++          wl_registry_bind(registry, name, &kl_gpu_buffer_v1_interface,
++                           std::min(version, 3U)));
 +    } else if (strcmp(interface, wl_seat_interface.name) == 0) {
 +      self->wl_seat_ = static_cast<wl_seat*>(
 +          wl_registry_bind(registry, name, &wl_seat_interface,
@@ -3149,10 +3293,230 @@
 +  Flush();
 +}
 +
++namespace {
++
++void OnVideoBufferRelease(void* data, wl_buffer* buffer);
++
++constexpr wl_buffer_listener kVideoBufferListener = {
++    OnVideoBufferRelease,
++};
++
++void OnVideoBufferRelease(void* data, wl_buffer* buffer) {
++  auto* windows =
++      static_cast<std::vector<KeilandWindow::VideoOverlayBuffer>*>(data);
++  if (!windows) {
++    return;
++  }
++  for (auto it = windows->begin(); it != windows->end(); ++it) {
++    if (it->buffer == buffer) {
++      it->busy = false;
++      if (it->retired) {
++        wl_buffer_destroy(it->buffer.ExtractAsDangling());
++        windows->erase(it);
++      }
++      break;
++    }
++  }
++}
++
++uint32_t ComputeNv12LayoutParameter(uint64_t y_offset,
++                                    uint64_t uv_offset,
++                                    const gfx::ColorSpace& color_space) {
++  uint32_t param = 0U;
++  if (uv_offset >= y_offset) {
++    const uint64_t diff = (uv_offset - y_offset) >> GPU_IMAGE_NV12_UV_OFFSET_SHIFT;
++    if (diff <= GPU_IMAGE_NV12_UV_OFFSET_MASK) {
++      param |= static_cast<uint32_t>(diff);
++    }
++  }
++  uint32_t cs = GPU_IMAGE_NV12_BT709;
++  switch (color_space.GetMatrixID()) {
++    case gfx::ColorSpace::MatrixID::SMPTE170M:
++    case gfx::ColorSpace::MatrixID::SMPTE240M:
++      cs = GPU_IMAGE_NV12_BT601;
++      break;
++    case gfx::ColorSpace::MatrixID::BT2020_NCL:
++      cs = GPU_IMAGE_NV12_BT2020;
++      break;
++    default:
++      cs = GPU_IMAGE_NV12_BT709;
++      break;
++  }
++  param |= (cs << GPU_IMAGE_NV12_COLORSPACE_SHIFT);
++  if (color_space.GetRangeID() == gfx::ColorSpace::RangeID::FULL) {
++    param |= GPU_IMAGE_NV12_FULL_RANGE;
++  }
++  return param;
++}
++
++}  // namespace
++
++void KeilandWindow::ScheduleVideoOverlay(
++    KeilandWindowManager::OverlayParams params) {
++  if (parent_ || !window_ || !kl_gpu_buffer_v1_ || !wl_compositor_ ||
++      !wl_subcompositor_ || !params.scanout_fd.is_valid() ||
++      params.coded_size.IsEmpty() || params.display_bounds.IsEmpty()) {
++    return;
++  }
++
++  const bool first_create = !video_subsurface_;
++  if (!video_subsurface_) {
++    video_subsurface_ = wl_compositor_create_surface(wl_compositor_);
++    if (!video_subsurface_) {
++      return;
++    }
++    video_wl_subsurface_ = wl_subcompositor_get_subsurface(
++        wl_subcompositor_, video_subsurface_, kl_window_surface(window_));
++    if (!video_wl_subsurface_) {
++      wl_surface_destroy(video_subsurface_.ExtractAsDangling());
++      return;
++    }
++    wl_subsurface_set_desync(video_wl_subsurface_);
++    wl_subsurface_place_above(video_wl_subsurface_, kl_window_surface(window_));
++    if (wp_viewporter_) {
++      video_viewport_ =
++          wp_viewporter_get_viewport(wp_viewporter_, video_subsurface_);
++    }
++  }
++
++  wl_buffer* buffer = nullptr;
++  for (auto& entry : video_buffers_) {
++    if (entry.pixmap_id == params.pixmap_id && !entry.retired) {
++      buffer = entry.buffer;
++      entry.busy = true;
++      break;
++    }
++  }
++
++  if (!buffer) {
++    for (auto it = video_buffers_.begin(); it != video_buffers_.end();) {
++      if (video_buffers_.size() < 24) {
++        break;
++      }
++      if (!it->busy) {
++        wl_buffer_destroy(it->buffer.ExtractAsDangling());
++        it = video_buffers_.erase(it);
++      } else {
++        it->retired = true;
++        ++it;
++      }
++    }
++
++    struct gpu_image_descriptor desc = {};
++    desc.version = GPU_ABI_VERSION;
++    desc.size = sizeof(desc);
++    desc.width = static_cast<uint32_t>(params.coded_size.width());
++    desc.height = static_cast<uint32_t>(params.coded_size.height());
++    desc.format = GPU_PIXEL_NV12;
++    desc.stride = params.y_stride;
++    desc.offset = params.y_offset;
++    desc.allocation_bytes = params.allocation_bytes;
++    desc.memory_type = params.memory_type;
++    desc.tiling = GPU_IMAGE_LINEAR;
++    desc.layout_parameter = ComputeNv12LayoutParameter(
++        params.y_offset, params.uv_offset, params.color_space);
++    desc.usage = VK_IMAGE_USAGE_SAMPLED_BIT;
++
++    struct wl_array metadata;
++    metadata.size = sizeof(desc);
++    metadata.alloc = sizeof(desc);
++    metadata.data = &desc;
++
++    buffer = kl_gpu_buffer_v1_create_buffer(
++        kl_gpu_buffer_v1_, params.scanout_fd.get(), &metadata);
++    if (!buffer) {
++      return;
++    }
++    wl_buffer_add_listener(buffer, &kVideoBufferListener, &video_buffers_);
++    video_buffers_.push_back(
++        VideoOverlayBuffer{params.pixmap_id, buffer, /*busy=*/true,
++                           /*retired=*/false});
++  }
++
++  const bool geom_changed =
++      first_create || !video_overlay_shown_ ||
++      video_dst_rect_ != params.display_bounds ||
++      video_z_order_ != params.z_order;
++  video_dst_rect_ = params.display_bounds;
++  video_z_order_ = params.z_order;
++  video_overlay_shown_ = true;
++
++  if (geom_changed) {
++    wl_subsurface_set_position(video_wl_subsurface_,
++                               ScaleToLogical(video_dst_rect_.x(), 0),
++                               ScaleToLogical(video_dst_rect_.y(), 0));
++    if (video_z_order_ < 0) {
++      wl_subsurface_place_below(video_wl_subsurface_,
++                                kl_window_surface(window_));
++    } else {
++      wl_subsurface_place_above(video_wl_subsurface_,
++                                kl_window_surface(window_));
++    }
++  }
++
++  if (video_viewport_) {
++    if (params.crop_rect != gfx::RectF(0.f, 0.f, 1.f, 1.f)) {
++      const double sx =
++          std::max(0.0, static_cast<double>(params.crop_rect.x()) *
++                            params.coded_size.width());
++      const double sy =
++          std::max(0.0, static_cast<double>(params.crop_rect.y()) *
++                            params.coded_size.height());
++      const double sw =
++          std::max(2.0, static_cast<double>(params.crop_rect.width()) *
++                            params.coded_size.width());
++      const double sh =
++          std::max(2.0, static_cast<double>(params.crop_rect.height()) *
++                            params.coded_size.height());
++      wp_viewport_set_source(video_viewport_, wl_fixed_from_double(sx),
++                             wl_fixed_from_double(sy), wl_fixed_from_double(sw),
++                             wl_fixed_from_double(sh));
++    } else {
++      wp_viewport_set_source(video_viewport_, wl_fixed_from_int(-1),
++                             wl_fixed_from_int(-1), wl_fixed_from_int(-1),
++                             wl_fixed_from_int(-1));
++    }
++    wp_viewport_set_destination(
++        video_viewport_, ScaleToLogical(video_dst_rect_.width(), 1),
++        ScaleToLogical(video_dst_rect_.height(), 1));
++  }
++
++  if (!params.acquire_fence.is_null()) {
++    base::ScopedFD fence_fd = params.acquire_fence.Release();
++    if (fence_fd.is_valid()) {
++      kl_gpu_buffer_v1_set_acquire_fence(kl_gpu_buffer_v1_, video_subsurface_,
++                                         fence_fd.get(), 1ULL);
++    }
++  }
++
++  wl_surface_attach(video_subsurface_, buffer, 0, 0);
++  wl_surface_damage_buffer(video_subsurface_, 0, 0, params.coded_size.width(),
++                           params.coded_size.height());
++  wl_surface_commit(video_subsurface_);
++  if (geom_changed) {
++    wl_surface_commit(kl_window_surface(window_));
++  }
++  Flush();
++}
++
++void KeilandWindow::HideVideoOverlay() {
++  if (!video_overlay_shown_ || !video_subsurface_) {
++    return;
++  }
++  video_overlay_shown_ = false;
++  pointer_over_video_ = false;
++  wl_surface_attach(video_subsurface_, nullptr, 0, 0);
++  wl_surface_commit(video_subsurface_);
++  if (window_) {
++    wl_surface_commit(kl_window_surface(window_));
++  }
++  Flush();
++}
++
 +}  // namespace ui
 --- /dev/null
 +++ b/ui/ozone/platform/keiland/keiland_window.h
-@@ -0,0 +1,216 @@
+@@ -0,0 +1,237 @@
 +// Copyright 2026 The Chromium Authors and zedBSD Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -3172,9 +3536,11 @@
 +#include "ui/gfx/geometry/point_f.h"
 +#include "ui/gfx/geometry/rect.h"
 +#include "ui/gfx/native_ui_types.h"
++#include "ui/ozone/platform/keiland/keiland_window_manager.h"
 +#include "ui/platform_window/platform_window.h"
 +#include "ui/platform_window/platform_window_delegate.h"
 +
++struct kl_gpu_buffer_v1;
 +struct kl_window;
 +struct kl_window_event;
 +struct wl_buffer;
@@ -3276,6 +3642,15 @@
 +  void OnSubsurfacePointerMotion(uint64_t time_us, double x, double y);
 +  void OnSubsurfacePointerButton(uint64_t time_us, uint32_t button, bool pressed);
 +  void OnSubsurfacePointerAxis(uint64_t time_us, double dx, double dy);
++  void ScheduleVideoOverlay(KeilandWindowManager::OverlayParams params);
++  void HideVideoOverlay();
++
++  struct VideoOverlayBuffer {
++    uint32_t pixmap_id = 0;
++    raw_ptr<wl_buffer> buffer = nullptr;
++    bool busy = false;
++    bool retired = false;
++  };
 +
 + private:
 +  friend struct KeilandWaylandCallbacks;
@@ -3331,10 +3706,20 @@
 +  raw_ptr<wl_subcompositor> wl_subcompositor_ = nullptr;
 +  raw_ptr<wl_shm> wl_shm_ = nullptr;
 +  raw_ptr<wp_viewporter> wp_viewporter_ = nullptr;
++  raw_ptr<kl_gpu_buffer_v1> kl_gpu_buffer_v1_ = nullptr;
 +  raw_ptr<wl_seat> wl_seat_ = nullptr;
 +  raw_ptr<wl_pointer> wl_pointer_ = nullptr;
 +  std::vector<KeilandWindow*> subsurface_children_;
 +  raw_ptr<KeilandWindow> pointer_child_ = nullptr;
++  bool pointer_over_video_ = false;
++
++  raw_ptr<wl_surface> video_subsurface_ = nullptr;
++  raw_ptr<wl_subsurface> video_wl_subsurface_ = nullptr;
++  raw_ptr<wp_viewport> video_viewport_ = nullptr;
++  std::vector<VideoOverlayBuffer> video_buffers_;
++  gfx::Rect video_dst_rect_;
++  int video_z_order_ = 0;
++  bool video_overlay_shown_ = false;
 +
 +  // Subsurface state (when parent_ != nullptr).
 +  raw_ptr<wl_surface> sub_surface_ = nullptr;
@@ -3371,7 +3756,7 @@
 +#endif  // UI_OZONE_PLATFORM_KEILAND_KEILAND_WINDOW_H_
 --- /dev/null
 +++ b/ui/ozone/platform/keiland/keiland_window_manager.cc
-@@ -0,0 +1,129 @@
+@@ -0,0 +1,167 @@
 +// Copyright 2026 The Chromium Authors and zedBSD Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -3500,10 +3885,48 @@
 +  ReleasePixelBuffer(std::move(pixels));
 +}
 +
++KeilandWindowManager::OverlayParams::OverlayParams() = default;
++KeilandWindowManager::OverlayParams::OverlayParams(OverlayParams&&) = default;
++KeilandWindowManager::OverlayParams&
++KeilandWindowManager::OverlayParams::operator=(OverlayParams&&) = default;
++KeilandWindowManager::OverlayParams::~OverlayParams() = default;
++
++void KeilandWindowManager::ScheduleOverlay(gfx::AcceleratedWidget widget,
++                                           OverlayParams params) {
++  task_runner_->PostTask(
++      FROM_HERE,
++      base::BindOnce(&KeilandWindowManager::ScheduleOverlayOnWindowThread,
++                     base::Unretained(this), widget, std::move(params)));
++}
++
++void KeilandWindowManager::HideOverlay(gfx::AcceleratedWidget widget) {
++  task_runner_->PostTask(
++      FROM_HERE,
++      base::BindOnce(&KeilandWindowManager::HideOverlayOnWindowThread,
++                     base::Unretained(this), widget));
++}
++
++void KeilandWindowManager::ScheduleOverlayOnWindowThread(
++    gfx::AcceleratedWidget widget,
++    OverlayParams params) {
++  KeilandWindow* window = GetWindow(widget);
++  if (window) {
++    window->ScheduleVideoOverlay(std::move(params));
++  }
++}
++
++void KeilandWindowManager::HideOverlayOnWindowThread(
++    gfx::AcceleratedWidget widget) {
++  KeilandWindow* window = GetWindow(widget);
++  if (window) {
++    window->HideVideoOverlay();
++  }
++}
++
 +}  // namespace ui
 --- /dev/null
 +++ b/ui/ozone/platform/keiland/keiland_window_manager.h
-@@ -0,0 +1,88 @@
+@@ -0,0 +1,120 @@
 +// Copyright 2026 The Chromium Authors and zedBSD Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -3514,11 +3937,16 @@
 +#include <map>
 +#include <vector>
 +
++#include "base/files/scoped_file.h"
 +#include "base/memory/raw_ptr.h"
 +#include "base/synchronization/lock.h"
 +#include "base/task/single_thread_task_runner.h"
 +#include "base/thread_annotations.h"
++#include "ui/gfx/color_space.h"
++#include "ui/gfx/geometry/rect.h"
++#include "ui/gfx/geometry/rect_f.h"
 +#include "ui/gfx/geometry/size.h"
++#include "ui/gfx/gpu_fence_handle.h"
 +#include "ui/gfx/native_ui_types.h"
 +
 +struct wl_display;
@@ -3569,6 +3997,30 @@
 +                    const gfx::Size& size,
 +                    std::vector<uint32_t> pixels);
 +
++  struct OverlayParams {
++    OverlayParams();
++    OverlayParams(OverlayParams&&);
++    OverlayParams& operator=(OverlayParams&&);
++    ~OverlayParams();
++
++    uint32_t pixmap_id = 0;
++    gfx::Size coded_size;
++    uint32_t y_stride = 0;
++    uint64_t y_offset = 0;
++    uint64_t uv_offset = 0;
++    uint64_t allocation_bytes = 0;
++    uint32_t memory_type = 0;
++    gfx::Rect display_bounds;
++    gfx::RectF crop_rect;
++    gfx::ColorSpace color_space;
++    int z_order = 0;
++    base::ScopedFD scanout_fd;
++    gfx::GpuFenceHandle acquire_fence;
++  };
++
++  void ScheduleOverlay(gfx::AcceleratedWidget widget, OverlayParams params);
++  void HideOverlay(gfx::AcceleratedWidget widget);
++
 + private:
 +  struct Entry {
 +    raw_ptr<KeilandWindow> window;
@@ -3579,6 +4031,9 @@
 +  void PresentOnWindowThread(gfx::AcceleratedWidget widget,
 +                             const gfx::Size& size,
 +                             std::vector<uint32_t> pixels);
++  void ScheduleOverlayOnWindowThread(gfx::AcceleratedWidget widget,
++                                     OverlayParams params);
++  void HideOverlayOnWindowThread(gfx::AcceleratedWidget widget);
 +  void ReleasePixelBuffer(std::vector<uint32_t> pixels);
 +
 +  scoped_refptr<base::SingleThreadTaskRunner> task_runner_;
@@ -3594,7 +4049,7 @@
 +#endif  // UI_OZONE_PLATFORM_KEILAND_KEILAND_WINDOW_MANAGER_H_
 --- /dev/null
 +++ b/ui/ozone/platform/keiland/ozone_platform_keiland.cc
-@@ -0,0 +1,173 @@
+@@ -0,0 +1,270 @@
 +// Copyright 2026 The Chromium Authors and zedBSD Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -3613,6 +4068,8 @@
 +#include "ui/events/ozone/layout/keyboard_layout_engine_manager.h"
 +#include "ui/events/ozone/layout/stub/stub_keyboard_layout_engine.h"
 +#include "ui/events/platform/platform_event_source.h"
++#include "ui/gfx/geometry/rect_conversions.h"
++#include "ui/gfx/switches.h"
 +#include "ui/ozone/common/bitmap_cursor_factory.h"
 +#include "ui/ozone/common/stub_overlay_manager.h"
 +#include "ui/ozone/platform/keiland/keiland_input_method_context.h"
@@ -3621,7 +4078,10 @@
 +#include "ui/ozone/platform/keiland/keiland_window.h"
 +#include "ui/ozone/platform/keiland/keiland_window_manager.h"
 +#include "ui/ozone/public/gpu_platform_support_host.h"
++#include "ui/ozone/public/hardware_capabilities.h"
 +#include "ui/ozone/public/input_controller.h"
++#include "ui/ozone/public/overlay_candidates_ozone.h"
++#include "ui/ozone/public/overlay_manager_ozone.h"
 +#include "ui/ozone/public/ozone_platform.h"
 +#include "ui/ozone/public/stub_input_controller.h"
 +#include "ui/ozone/public/system_input_injector.h"
@@ -3642,6 +4102,84 @@
 +      delete;
 +
 +  ~KeilandPlatformEventSource() override = default;
++};
++
++class KeilandOverlayCandidates : public OverlayCandidatesOzone {
++ public:
++  KeilandOverlayCandidates() = default;
++  ~KeilandOverlayCandidates() override = default;
++
++  void CheckOverlaySupport(OverlaySurfaceCandidateList* surfaces) override {
++    if (!surfaces) {
++      return;
++    }
++    for (auto& c : *surfaces) {
++      c.overlay_handled = false;
++      if (c.format != viz::MultiPlaneFormat::kNV12 ||
++          c.plane_z_order < -1 || c.opacity != 1.0f ||
++          !c.rounded_corners.IsEmpty() ||
++          c.buffer_size.IsEmpty() || c.crop_rect.IsEmpty()) {
++        continue;
++      }
++      if (!std::holds_alternative<gfx::OverlayTransform>(c.transform) ||
++          std::get<gfx::OverlayTransform>(c.transform) !=
++              gfx::OVERLAY_TRANSFORM_NONE) {
++        continue;
++      }
++      const gfx::Rect dst = gfx::ToNearestRect(c.display_rect);
++      if (c.clip_rect.has_value() && !c.clip_rect->Contains(dst)) {
++        continue;
++      }
++      if (dst.IsEmpty() || dst.x() < 0 || dst.y() < 0 ||
++          dst.width() > 4096 || dst.height() > 4096) {
++        continue;
++      }
++      const uint32_t src_w = static_cast<uint32_t>(std::max(
++          1.0f, std::round(c.crop_rect.width() * c.buffer_size.width())));
++      const uint32_t src_h = static_cast<uint32_t>(std::max(
++          1.0f, std::round(c.crop_rect.height() * c.buffer_size.height())));
++      const uint32_t dst_w = static_cast<uint32_t>(dst.width());
++      const uint32_t dst_h = static_cast<uint32_t>(dst.height());
++      if (src_w > 4096U || src_h > 4096U ||
++          dst_w * 3U < src_w || dst_w > src_w * 10U ||
++          dst_h * 3U < src_h || dst_h > src_h * 10U) {
++        continue;
++      }
++      c.display_rect = gfx::RectF(dst);
++      c.overlay_handled = true;
++    }
++  }
++
++  void ObserveHardwareCapabilities(
++      HardwareCapabilitiesCallback receive_callback) override {
++    HardwareCapabilities caps;
++    caps.is_valid = true;
++    caps.num_overlay_capable_planes = 2;
++    caps.has_independent_cursor_plane = false;
++    caps.supported_shared_image_formats = {viz::MultiPlaneFormat::kNV12};
++    receive_callback.Run(std::move(caps));
++  }
++};
++
++class KeilandOverlayManager : public OverlayManagerOzone {
++ public:
++  explicit KeilandOverlayManager(KeilandWindowManager* manager)
++      : manager_(manager) {}
++  ~KeilandOverlayManager() override = default;
++
++  std::unique_ptr<OverlayCandidatesOzone> CreateOverlayCandidates(
++      gfx::AcceleratedWidget w) override {
++    return std::make_unique<KeilandOverlayCandidates>();
++  }
++
++  void ScheduleOverlayPlaneHide(gfx::AcceleratedWidget w) override {
++    if (manager_) {
++      manager_->HideOverlay(w);
++    }
++  }
++
++ private:
++  raw_ptr<KeilandWindowManager> manager_;
 +};
 +
 +class OzonePlatformKeiland : public OzonePlatform {
@@ -3699,6 +4237,7 @@
 +    static const OzonePlatform::PlatformRuntimeProperties properties = [] {
 +      OzonePlatform::PlatformRuntimeProperties value;
 +      value.supports_native_pixmaps = true;
++      value.supports_overlays = features::IsZedBsdHardwareVideoOverlayEnabled();
 +      return value;
 +    }();
 +    return properties;
@@ -3730,7 +4269,12 @@
 +    keyboard_layout_engine_ = std::make_unique<StubKeyboardLayoutEngine>();
 +    KeyboardLayoutEngineManager::SetKeyboardLayoutEngine(
 +        keyboard_layout_engine_.get());
-+    overlay_manager_ = std::make_unique<StubOverlayManager>();
++    if (features::IsZedBsdHardwareVideoOverlayEnabled()) {
++      overlay_manager_ =
++          std::make_unique<KeilandOverlayManager>(window_manager_.get());
++    } else {
++      overlay_manager_ = std::make_unique<StubOverlayManager>();
++    }
 +    input_controller_ = std::make_unique<StubInputController>();
 +    cursor_factory_ = std::make_unique<BitmapCursorFactory>();
 +    gpu_platform_support_host_.reset(CreateStubGpuPlatformSupportHost());
@@ -3747,6 +4291,14 @@
 +      }
 +      surface_factory_ =
 +          std::make_unique<KeilandSurfaceFactory>(window_manager_.get());
++    }
++    if (!overlay_manager_) {
++      if (features::IsZedBsdHardwareVideoOverlayEnabled()) {
++        overlay_manager_ =
++            std::make_unique<KeilandOverlayManager>(window_manager_.get());
++      } else {
++        overlay_manager_ = std::make_unique<StubOverlayManager>();
++      }
 +    }
 +  }
 +
@@ -4035,3 +4587,15 @@
 +}  // namespace ui
 +
 +#endif  // UI_OZONE_PLATFORM_KEILAND_VULKAN_IMPLEMENTATION_KEILAND_H_
+--- a/ui/ozone/public/overlay_manager_ozone.h
++++ b/ui/ozone/public/overlay_manager_ozone.h
+@@ -23,6 +23,9 @@
+   virtual std::unique_ptr<OverlayCandidatesOzone> CreateOverlayCandidates(
+       gfx::AcceleratedWidget w) = 0;
+ 
++  // Hides any active overlay surfaces previously scheduled for `w`.
++  virtual void ScheduleOverlayPlaneHide(gfx::AcceleratedWidget w) {}
++
+   bool allow_sync_and_real_buffer_page_flip_testing() const {
+     return allow_sync_and_real_buffer_page_flip_testing_;
+   }

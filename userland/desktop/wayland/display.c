@@ -118,6 +118,8 @@ kwl_schedule(
 	int showing;
 	int asked;
 	int error;
+	int had_other_dirty;
+	int adopted_other;
 
 	/* An OS-paused display cannot compose or present until authority returns. */
 	if (server->os_paused != 0)
@@ -154,6 +156,8 @@ kwl_schedule(
 
 	/* Every committed surface takes its new image. */
 	part = kwl_cycles();
+	had_other_dirty = (server->dirty || server->damaged);
+	adopted_other = 0;
 	for (client = server->clients; client != NULL; client = client->next) {
 		if (client->fatal)
 			continue;
@@ -166,8 +170,11 @@ kwl_schedule(
 
 			/* A commit whose image is still being drawn waits for a later pass. */
 			ready = kwl_fence_ready(server, surface);
-			if (ready)
+			if (ready) {
+				if (!(server->overlay_active && surface == server->overlay_surface))
+					adopted_other = 1;
 				adopt_commit(server, surface);
+			}
 		}
 	}
 
@@ -231,6 +238,10 @@ kwl_schedule(
 	part = kwl_cycles();
 	kwl_cursor_plane_update(server);
 	server->perf.cursor_cycles += kwl_cycles() - part;
+
+	/* Route unoccluded NV12 video frames to DC8200 hardware overlay; skip primary redraw on fast path. */
+	if (kwl_overlay_pass(server, top, (unsigned)(had_other_dirty || adopted_other)))
+		return;
 
 	/*
 	 * An output turned to another size shows its old frame until its

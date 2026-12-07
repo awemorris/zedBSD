@@ -85,39 +85,78 @@ kwl_gpu_buffer_decode(
 	if (image.tiling == 0U)
 		return EINVAL;
 
-	/* One of the two four-channel formats, in its byte order. */
+	/* One of the supported pixel formats. */
 	if (image.format == GPU_PIXEL_BGRA8888) {
 		format = VK_FORMAT_B8G8R8A8_UNORM;
 	} else if (image.format == GPU_PIXEL_RGBA8888) {
 		format = VK_FORMAT_R8G8B8A8_UNORM;
+	} else if (image.format == GPU_PIXEL_NV12) {
+		format = VK_FORMAT_G8_B8R8_2PLANE_420_UNORM;
 	} else {
 		return EINVAL;
 	}
 
-	/* Rows of whole pixels, at least as long as a row of the image. */
-	row_bytes = (uint64_t)image.width * 4U;
-	if (image.stride < row_bytes)
-		return EINVAL;
+	if (image.format == GPU_PIXEL_NV12) {
+		uint64_t uv_offset;
+		uint64_t y_rows;
+		uint64_t uv_rows;
+		uint32_t colorspace;
 
-	/* Refuses a row ending in part of a four-byte pixel. */
-	if ((image.stride % 4U) != 0U)
-		return EINVAL;
+		if (image.tiling != GPU_IMAGE_LINEAR)
+			return EINVAL;
+		if (image.width < 2U || image.height < 2U ||
+		    (image.width & 1U) != 0U || (image.height & 1U) != 0U)
+			return EINVAL;
+		if ((image.layout_parameter & ~GPU_IMAGE_NV12_KNOWN_MASK) != 0U)
+			return EINVAL;
+		colorspace = (image.layout_parameter & GPU_IMAGE_NV12_COLORSPACE_MASK) >>
+			     GPU_IMAGE_NV12_COLORSPACE_SHIFT;
+		if (colorspace > GPU_IMAGE_NV12_BT2020)
+			return EINVAL;
 
-	/* The last row ends inside the allocation (no value here can overflow 64 bits but the offset). */
-	rows_bytes = (uint64_t)image.stride * (uint64_t)(image.height - 1U) + row_bytes;
-	if (image.offset > UINT64_MAX - rows_bytes)
-		return EINVAL;
+		row_bytes = (uint64_t)image.width;
+		if (image.stride < row_bytes || (image.stride % 4U) != 0U)
+			return EINVAL;
 
-	/*
-	 * A linear image's last pixel ends inside the allocation.  Another
-	 * layout's placement is its device's (the kernel checked it against the
-	 * allocation when the image went out); its start is inside here.
-	 */
-	end = image.offset + rows_bytes;
-	if (image.tiling == GPU_IMAGE_LINEAR && end > image.allocation_bytes)
-		return EINVAL;
-	if (image.tiling != GPU_IMAGE_LINEAR && image.offset >= image.allocation_bytes)
-		return EINVAL;
+		y_rows = (uint64_t)image.stride * (uint64_t)(image.height - 1U) + row_bytes;
+		uv_offset = (uint64_t)(image.layout_parameter & GPU_IMAGE_NV12_UV_OFFSET_MASK) <<
+			    GPU_IMAGE_NV12_UV_OFFSET_SHIFT;
+		if (uv_offset < y_rows)
+			return EINVAL;
+		uv_rows = (uint64_t)image.stride * (uint64_t)((image.height / 2U) - 1U) + row_bytes;
+		if (image.offset > UINT64_MAX - uv_offset)
+			return EINVAL;
+		if (image.offset + uv_offset > UINT64_MAX - uv_rows)
+			return EINVAL;
+		end = image.offset + uv_offset + uv_rows;
+		if (end > image.allocation_bytes)
+			return EINVAL;
+	} else {
+		/* Rows of whole pixels, at least as long as a row of the image. */
+		row_bytes = (uint64_t)image.width * 4U;
+		if (image.stride < row_bytes)
+			return EINVAL;
+
+		/* Refuses a row ending in part of a four-byte pixel. */
+		if ((image.stride % 4U) != 0U)
+			return EINVAL;
+
+		/* The last row ends inside the allocation (no value here can overflow 64 bits but the offset). */
+		rows_bytes = (uint64_t)image.stride * (uint64_t)(image.height - 1U) + row_bytes;
+		if (image.offset > UINT64_MAX - rows_bytes)
+			return EINVAL;
+
+		/*
+		 * A linear image's last pixel ends inside the allocation.  Another
+		 * layout's placement is its device's (the kernel checked it against the
+		 * allocation when the image went out); its start is inside here.
+		 */
+		end = image.offset + rows_bytes;
+		if (image.tiling == GPU_IMAGE_LINEAR && end > image.allocation_bytes)
+			return EINVAL;
+		if (image.tiling != GPU_IMAGE_LINEAR && image.offset >= image.allocation_bytes)
+			return EINVAL;
+	}
 
 	/* An image of another layout is read with exactly its uses, sampling among them. */
 	if (image.tiling != GPU_IMAGE_LINEAR && (image.usage & VK_IMAGE_USAGE_SAMPLED_BIT) == 0U)

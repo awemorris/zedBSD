@@ -588,6 +588,11 @@ struct kwl_object {
 	uint64_t commit_order;
 	/* A buffer's Vulkan image for window mode. */
 	struct kwl_import *import;
+	/* Scanout-capable GPU buffer metadata and duplicated fd for hardware overlay import. */
+	int scanout_fd;
+	unsigned has_scanout_desc;
+	unsigned char scanout_desc[64];
+	uint64_t overlay_handle;
 	/* The OS module retains buffer descriptors or protocol params until final object retirement. */
 	void *gpu_private;
 	/* A gone client's buffer waiting in the server's retiring list (objects.c, BUG-239): the next one. */
@@ -2436,6 +2441,39 @@ struct kwl_server {
 	 * pass.
 	 */
 	unsigned schedule_left;
+	/* Hardware NV12 overlay plane routing state (overlay.c). */
+#define KWL_OVERLAY_WAIT_MAX 8U
+	unsigned overlay_caps_valid;
+	unsigned overlay_supported;
+	uint32_t overlay_formats;
+	uint32_t overlay_max_src_w;
+	uint32_t overlay_max_src_h;
+	uint32_t overlay_max_dst_w;
+	uint32_t overlay_max_dst_h;
+	unsigned overlay_active;
+	unsigned overlay_below;
+	unsigned overlay_primary_skip_done;
+	struct kwl_object *overlay_surface;
+	struct kwl_object *overlay_parent;
+	struct kwl_object *overlay_held_buffer;
+	struct kwl_object *overlay_waiting_buffers[KWL_OVERLAY_WAIT_MAX];
+	unsigned overlay_waiting_count;
+	int32_t overlay_log_x;
+	int32_t overlay_log_y;
+	uint32_t overlay_log_w;
+	uint32_t overlay_log_h;
+	int32_t overlay_dst_x;
+	int32_t overlay_dst_y;
+	uint32_t overlay_dst_w;
+	uint32_t overlay_dst_h;
+	uint32_t overlay_src_x;
+	uint32_t overlay_src_y;
+	uint32_t overlay_src_w;
+	uint32_t overlay_src_h;
+	uint64_t overlay_last_handle;
+	uint64_t overlay_last_cb_ms;
+	struct kwl_object *overlay_pending_callbacks;
+	struct kwl_timer overlay_vblank_timer;
 };
 
 /*
@@ -2624,6 +2662,15 @@ void kwl_scanout_present_wait(void);
 void kwl_scanout_surface_gone(struct kwl_server *server, struct kwl_object *surface);
 void kwl_scanout_client_gone(struct kwl_server *server, struct kwl_client *client);
 int kwl_scanout_cursor_hidden(struct kwl_server *server);
+/* Hardware NV12 overlay routing (overlay.c). */
+int kwl_overlay_pass(struct kwl_server *server, struct kwl_object *top, unsigned had_other_dirty);
+void kwl_overlay_init_buffer(struct kwl_object *object);
+void kwl_overlay_buffer_gone(struct kwl_server *server, struct kwl_object *buffer);
+void kwl_overlay_buffer_release(struct kwl_server *server, struct kwl_object *buffer);
+void kwl_overlay_surface_gone(struct kwl_server *server, struct kwl_object *surface);
+void kwl_overlay_output_closed(struct kwl_server *server);
+void kwl_glass_body_rect(struct kwl_server *server, const struct kwl_object *surface, int32_t *x, int32_t *y, uint32_t *width, uint32_t *height);
+int kwl_ime_popup_showing(const struct kwl_server *server);
 void kwl_shot_open(struct kwl_server *server);
 void kwl_shot_close(struct kwl_server *server);
 void kwl_shot_tick(struct kwl_server *server);

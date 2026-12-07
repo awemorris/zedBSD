@@ -574,6 +574,23 @@
  
    if (usage.Has(SHARED_IMAGE_USAGE_CPU_WRITE_ONLY) &&
        gmb_type != gfx::NATIVE_PIXMAP) {
+@@ -298,6 +305,16 @@
+   bool require_gpu_fence_sync =
+       used_by_multiple &&
+       (gl_overlay_requires_fence_sync || used_by_vulkan || used_by_webgpu);
++#if BUILDFLAG(IS_ZEDBSD)
++  // Read-only NV12 video frames are already finished by video_copy() before export.
++  if (format == viz::MultiPlaneFormat::kNV12 && used_by_overlay &&
++      !usage.HasAny(SHARED_IMAGE_USAGE_DISPLAY_WRITE |
++                    SHARED_IMAGE_USAGE_RASTER_WRITE |
++                    SHARED_IMAGE_USAGE_GLES2_WRITE |
++                    SHARED_IMAGE_USAGE_WEBGPU_WRITE)) {
++    require_gpu_fence_sync = false;
++  }
++#endif
+ 
+   if (require_gpu_fence_sync) {
+     if (used_by_vulkan && !CanVulkanSynchronizeGpuFence()) {
 --- a/gpu/command_buffer/service/shared_image/shared_image_factory.cc
 +++ b/gpu/command_buffer/service/shared_image/shared_image_factory.cc
 @@ -91,6 +91,11 @@
@@ -939,7 +956,7 @@
 +  if (plane >= 2 || handle.planes.size() != 2 ||
 +      (handle.modifier & ~gfx::NativePixmapHandle::kZedBsdMemoryTypeMask) !=
 +          gfx::NativePixmapHandle::kZedBsdVulkanOpaqueModifier ||
-+      !handle.planes[plane].fd.is_valid() || handle.planes[0].size == 0 ||
++      !handle.planes[0].fd.is_valid() || handle.planes[0].size == 0 ||
 +      image_size.IsEmpty() || image_size.width() % 2 != 0 ||
 +      image_size.height() % 2 != 0) {
 +    LOG(ERROR) << "Not a decoder's picture: plane " << plane << " of "
@@ -980,9 +997,9 @@
 +    return nullptr;
 +  }
 +
-+  // An import of the memory, not dedicated: the fd is the decoder's memory,
-+  // not an image of its own.  A successful import takes the duplicate.
-+  int fd = HANDLE_EINTR(dup(handle.planes[plane].fd.get()));
++  // An import of the memory, not dedicated: plane 0 carries the decoder's
++  // OPAQUE_FD memory; plane 1 may carry a separate DMA_BUF scanout fd.
++  int fd = HANDLE_EINTR(dup(handle.planes[0].fd.get()));
 +  if (fd < 0) {
 +    PLOG(ERROR) << "dup";
 +    vkDestroyImage(vk_device, vk_image, nullptr);
@@ -1588,7 +1605,7 @@
          "android/video_frame_extractor.cc",
 --- /dev/null
 +++ b/media/filters/zedbsd_vulkan_video_decoder.cc
-@@ -0,0 +1,638 @@
+@@ -0,0 +1,668 @@
 +// Copyright 2026 The Chromium Authors and zedBSD Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -1623,6 +1640,7 @@
 +#include "ui/gfx/color_space.h"
 +#include "ui/gfx/gpu_memory_buffer_handle.h"
 +#include "ui/gfx/native_pixmap_handle.h"
++#include "ui/gfx/switches.h"
 +
 +namespace media {
 +
@@ -1681,6 +1699,14 @@
 +  int full_range;
 +};
 +
++struct ZbGpuScanout {
++  int scanout_fd;
++  uint32_t y_stride;
++  uint32_t uv_stride;
++  uint64_t y_offset;
++  uint64_t uv_offset;
++};
++
 +// libmedia's colour matrices (MEDIA_COLOUR_*).
 +constexpr unsigned kMediaColour601 = 0U;
 +constexpr unsigned kMediaColour709 = 1U;
@@ -1708,6 +1734,7 @@
 +  // Pictures in GPU memory; absent from an older libmedia.
 +  void (*decoder_gpu_pictures)(unsigned) = nullptr;
 +  int (*frame_gpu)(const struct media_frame*, ZbGpuPicture*) = nullptr;
++  int (*frame_gpu_scanout)(const struct media_frame*, ZbGpuScanout*) = nullptr;
 +};
 +
 +const LibMediaApi* GetLibMedia() {
@@ -1747,6 +1774,8 @@
 +            dlsym(h, "media_decoder_gpu_pictures"));
 +    a->frame_gpu = reinterpret_cast<decltype(a->frame_gpu)>(
 +        dlsym(h, "media_frame_gpu"));
++    a->frame_gpu_scanout = reinterpret_cast<decltype(a->frame_gpu_scanout)>(
++        dlsym(h, "media_frame_gpu_scanout"));
 +    a->loaded = a->codec_load && a->decoder_open && a->decoder_send &&
 +                a->decoder_receive && a->decoder_picture && a->decoder_flush &&
 +                a->decoder_close && a->frame_free && a->frame_size &&
@@ -2114,29 +2143,49 @@
 +    return nullptr;
 +  }
 +
-+  // The image's SharedImage, made the first time: both planes are the image's
-+  // one memory, whose type the modifier carries.
++  // The image's SharedImage, made the first time: plane 0 holds the OPAQUE_FD
++  // for Vulkan shader sampling, and plane 1 holds the DMA_BUF scanout fd when
++  // DC8200 hardware overlay is enabled (with real Y/UV strides & offsets).
 +  scoped_refptr<gpu::ClientSharedImage>& shared_image =
 +      shared_images_[gpu.slot];
 +  if (!shared_image || shared_image->size() != coded_size) {
++    const LibMediaApi* api = GetLibMedia();
++    ZbGpuScanout scanout = {
++        -1,
++        gpu.image_width,
++        gpu.image_width,
++        0,
++        static_cast<uint64_t>(gpu.image_width) * gpu.image_height,
++    };
++    const bool use_overlay_scanout =
++        features::IsZedBsdHardwareVideoOverlayEnabled() &&
++        api->frame_gpu_scanout &&
++        api->frame_gpu_scanout(picture, &scanout) == 0 &&
++        scanout.scanout_fd >= 0;
++
 +    gfx::NativePixmapHandle handle;
-+    for (int plane = 0; plane < 2; plane++) {
-+      base::ScopedFD fd(HANDLE_EINTR(dup(gpu.fd)));
-+      if (!fd.is_valid()) {
-+        PLOG(ERROR) << "dup";
-+        return nullptr;
-+      }
-+      handle.planes.emplace_back(gpu.image_width, 0, gpu.memory_bytes,
-+                                 std::move(fd));
++    base::ScopedFD y_fd(HANDLE_EINTR(dup(gpu.fd)));
++    base::ScopedFD uv_fd(HANDLE_EINTR(
++        dup(use_overlay_scanout ? scanout.scanout_fd : gpu.fd)));
++    if (!y_fd.is_valid() || !uv_fd.is_valid()) {
++      PLOG(ERROR) << "dup";
++      return nullptr;
 +    }
++    handle.planes.emplace_back(scanout.y_stride, scanout.y_offset,
++                               gpu.memory_bytes, std::move(y_fd));
++    handle.planes.emplace_back(scanout.uv_stride, scanout.uv_offset,
++                               gpu.memory_bytes, std::move(uv_fd));
 +    handle.modifier =
 +        gfx::NativePixmapHandle::kZedBsdVulkanOpaqueModifier |
 +        (gpu.memory_type & gfx::NativePixmapHandle::kZedBsdMemoryTypeMask);
++    gpu::SharedImageUsageSet usage(gpu::SHARED_IMAGE_USAGE_DISPLAY_READ |
++                                   gpu::SHARED_IMAGE_USAGE_RASTER_READ);
++    if (use_overlay_scanout) {
++      usage |= gpu::SHARED_IMAGE_USAGE_SCANOUT;
++    }
 +    shared_image = shared_image_interface_->CreateSharedImage(
 +        {viz::MultiPlaneFormat::kNV12, coded_size,
-+         PictureColorSpace(config_, gpu.colour, gpu.full_range != 0),
-+         gpu::SharedImageUsageSet(gpu::SHARED_IMAGE_USAGE_DISPLAY_READ |
-+                                  gpu::SHARED_IMAGE_USAGE_RASTER_READ),
++         PictureColorSpace(config_, gpu.colour, gpu.full_range != 0), usage,
 +         "ZedBsdVideoPicture"},
 +        gfx::GpuMemoryBufferHandle(std::move(handle)));
 +    if (!shared_image) {
@@ -2185,10 +2234,8 @@
 +      task_runner_, weak_factory_.GetWeakPtr(), shared_image_interface_,
 +      std::move(image), std::move(held));
 +
-+  gpu::SyncToken sync_token = shared_image->creation_sync_token();
-+  shared_image_interface_->VerifySyncToken(sync_token);
 +  scoped_refptr<VideoFrame> frame = VideoFrame::WrapSharedImage(
-+      PIXEL_FORMAT_NV12, shared_image, sync_token,
++      PIXEL_FORMAT_NV12, shared_image, shared_image->creation_sync_token(),
 +      std::move(release), visible_rect,
 +      config_.aspect_ratio().GetNaturalSize(visible_rect),
 +      base::Microseconds(time_us));
@@ -3494,3 +3541,308 @@
  #endif  // !USE_SIMULATOR.
  }
  
+--- a/components/viz/service/display/output_surface.h
++++ b/components/viz/service/display/output_surface.h
+@@ -150,6 +150,8 @@
+     // True when SkiaRenderer allocates and maintains a buffer queue of images
+     // for the root render pass.
+     bool renderer_allocates_images = false;
++    // True when SkiaOutputDeviceVulkan forwards video overlays to Ozone.
++    bool supports_vulkan_overlays = false;
+     // Wayland only: determines whether BufferQueue needs a background image to
+     // be stacked below an AcceleratedWidget to make a widget opaque.
+     bool needs_background_image = false;
+--- a/components/viz/service/display/overlay_processor_interface.cc
++++ b/components/viz/service/display/overlay_processor_interface.cc
+@@ -137,7 +137,8 @@
+ #if !BUILDFLAG(IS_CASTOS)
+   // In tests and Ozone/X11, we do not expect a buffer queue for the root
+   // render pass. For CastOS, we always need OverlayProcessorOzone.
+-  if (!capabilities.renderer_allocates_images) {
++  if (!capabilities.renderer_allocates_images &&
++      !capabilities.supports_vulkan_overlays) {
+     return std::make_unique<OverlayProcessorStub>();
+   }
+ #endif  // #if !BUILDFLAG(IS_CASTOS)
+--- a/components/viz/service/display/overlay_processor_ozone.cc
++++ b/components/viz/service/display/overlay_processor_ozone.cc
+@@ -207,6 +207,11 @@
+     : overlay_candidates_(std::move(overlay_candidates)),
+       available_strategies_(std::move(available_strategies)),
+       pixmap_provider_(std::move(pixmap_provider)) {
++#if BUILDFLAG(IS_ZEDBSD)
++  // Shader-composited 1080p NV12 can run below 0.3x vsync before overlay
++  // promotion, which would otherwise deadlock the temporal power model.
++  prioritization_config_.damage_rate_threshold = false;
++#endif
+   for (OverlayStrategy strategy : available_strategies_) {
+     switch (strategy) {
+       case OverlayStrategy::kFullscreen:
+--- a/components/viz/service/display/skia_renderer.cc
++++ b/components/viz/service/display/skia_renderer.cc
+@@ -2892,13 +2892,18 @@
+   std::vector<gpu::SyncToken> sync_tokens;
+ 
+ #if !BUILDFLAG(IS_WIN)
+-  DCHECK(output_surface_->capabilities().renderer_allocates_images);
++  DCHECK(output_surface_->capabilities().renderer_allocates_images ||
++         output_surface_->capabilities().supports_vulkan_overlays);
+ #endif
+ 
+   bool has_primary_plane_overlay = false;
+ 
+   for (auto& overlay : current_frame()->overlay_list) {
+     if (overlay.is_root_render_pass) {
++      if (!output_surface_->capabilities().renderer_allocates_images) {
++        has_primary_plane_overlay = true;
++        continue;
++      }
+       CHECK(output_surface_->capabilities().renderer_allocates_images);
+ 
+       auto root_pass_backing =
+--- a/components/viz/service/display_embedder/skia_output_device_vulkan.cc
++++ b/components/viz/service/display_embedder/skia_output_device_vulkan.cc
+@@ -14,6 +14,8 @@
+ #include "build/build_config.h"
+ #include "gpu/command_buffer/service/memory_tracking.h"
+ #include "gpu/command_buffer/service/shared_context_state.h"
++#include "gpu/command_buffer/service/shared_image/shared_image_factory.h"
++#include "gpu/command_buffer/service/shared_image/shared_image_representation.h"
+ #include "gpu/command_buffer/service/vulkan_context_provider.h"
+ #include "gpu/vulkan/vulkan_fence_helper.h"
+ #include "gpu/vulkan/vulkan_function_pointers.h"
+@@ -34,9 +36,17 @@
+ #include "third_party/skia/include/gpu/ganesh/vk/GrVkBackendSurface.h"
+ #include "third_party/skia/include/gpu/ganesh/vk/GrVkTypes.h"
+ #include "third_party/skia/include/gpu/vk/VulkanMutableTextureState.h"
++#include "ui/gfx/geometry/rect_conversions.h"
++#include "ui/gfx/native_pixmap.h"
++#include "ui/gfx/overlay_plane_data.h"
+ #include "ui/gfx/presentation_feedback.h"
+ #include "ui/gl/gl_switches.h"
+ 
++#if BUILDFLAG(IS_OZONE)
++#include "ui/ozone/public/overlay_manager_ozone.h"
++#include "ui/ozone/public/ozone_platform.h"
++#endif
++
+ #if BUILDFLAG(IS_ANDROID)
+ #include "gpu/ipc/common/gpu_surface_lookup.h"
+ #include "ui/gl/android/scoped_a_native_window.h"
+@@ -45,15 +55,22 @@
+ 
+ namespace viz {
+ 
++struct SkiaOutputDeviceVulkan::ActiveOverlay {
++  std::unique_ptr<gpu::OverlayImageRepresentation> representation;
++  std::unique_ptr<gpu::OverlayImageRepresentation::ScopedReadAccess> access;
++};
++
+ // static
+ std::unique_ptr<SkiaOutputDeviceVulkan> SkiaOutputDeviceVulkan::Create(
+     gpu::VulkanContextProvider* context_provider,
++    gpu::SharedImageRepresentationFactory* representation_factory,
+     gpu::SurfaceHandle surface_handle,
+     gpu::MemoryTracker* memory_tracker,
+     DidSwapBufferCompleteCallback did_swap_buffer_complete_callback) {
+   auto output_device = std::make_unique<SkiaOutputDeviceVulkan>(
+-      base::PassKey<SkiaOutputDeviceVulkan>(), context_provider, surface_handle,
+-      memory_tracker, did_swap_buffer_complete_callback);
++      base::PassKey<SkiaOutputDeviceVulkan>(), context_provider,
++      representation_factory, surface_handle, memory_tracker,
++      did_swap_buffer_complete_callback);
+   if (!output_device->Initialize()) [[unlikely]] {
+     return nullptr;
+   }
+@@ -63,6 +80,7 @@
+ SkiaOutputDeviceVulkan::SkiaOutputDeviceVulkan(
+     base::PassKey<SkiaOutputDeviceVulkan>,
+     gpu::VulkanContextProvider* context_provider,
++    gpu::SharedImageRepresentationFactory* representation_factory,
+     gpu::SurfaceHandle surface_handle,
+     gpu::MemoryTracker* memory_tracker,
+     DidSwapBufferCompleteCallback did_swap_buffer_complete_callback)
+@@ -71,11 +89,16 @@
+                        memory_tracker,
+                        did_swap_buffer_complete_callback),
+       context_provider_(context_provider),
++      representation_factory_(representation_factory),
+       surface_handle_(surface_handle) {}
+ 
+ SkiaOutputDeviceVulkan::~SkiaOutputDeviceVulkan() {
+   DCHECK(!scoped_write_);
+ 
++  pending_overlay_accesses_.clear();
++  submitted_overlay_accesses_.clear();
++  presented_overlay_accesses_.clear();
++
+   for (const auto& sk_surface_size_pair : sk_surface_size_pairs_) {
+     memory_type_tracker_->TrackMemFree(sk_surface_size_pair.bytes_allocated);
+   }
+@@ -145,6 +168,19 @@
+ 
+   StartSwapBuffers({});
+ 
++#if BUILDFLAG(IS_OZONE)
++  if (!scheduled_overlays_this_frame_ && has_active_overlay_) {
++    if (auto* overlay_manager =
++            ui::OzonePlatform::GetInstance()->GetOverlayManager()) {
++      overlay_manager->ScheduleOverlayPlaneHide(surface_handle_);
++    }
++    has_active_overlay_ = false;
++  }
++  scheduled_overlays_this_frame_ = false;
++  submitted_overlay_accesses_ = std::move(pending_overlay_accesses_);
++  pending_overlay_accesses_.clear();
++#endif
++
+   if (is_new_swap_chain_ && rect == gfx::Rect(vulkan_surface_->image_size()))
+       [[unlikely]] {
+     is_new_swap_chain_ = false;
+@@ -324,6 +360,12 @@
+     capabilities_.orientation_mode = OutputSurface::OrientationMode::kLogic;
+ #endif
+   capabilities_.damage_area_from_skia_output_device = true;
++#if BUILDFLAG(IS_OZONE)
++  capabilities_.supports_vulkan_overlays =
++      ui::OzonePlatform::GetInstance()
++          ->GetPlatformRuntimeProperties()
++          .supports_overlays;
++#endif
+ 
+   const auto surface_format = vulkan_surface_->surface_format().format;
+   DCHECK(surface_format == VK_FORMAT_B8G8R8A8_UNORM ||
+@@ -376,8 +418,66 @@
+   return true;
+ }
+ 
++void SkiaOutputDeviceVulkan::ScheduleOverlays(
++    SkiaOutputSurface::OverlayList overlays) {
++#if BUILDFLAG(IS_OZONE)
++  if (!representation_factory_) {
++    return;
++  }
++  pending_overlay_accesses_.clear();
++  bool any_scheduled = false;
++  for (const auto& overlay : overlays) {
++    if (overlay.is_solid_color || overlay.is_root_render_pass ||
++        overlay.mailbox.IsZero()) {
++      continue;
++    }
++    auto rep = representation_factory_->ProduceOverlay(overlay.mailbox);
++    if (!rep) {
++      continue;
++    }
++    auto access = rep->BeginScopedReadAccess();
++    if (!access) {
++      continue;
++    }
++    auto pixmap = access->GetNativePixmap();
++    if (!pixmap) {
++      continue;
++    }
++    gfx::OverlayPlaneData plane_data;
++    plane_data.z_order = overlay.plane_z_order;
++    plane_data.plane_transform = overlay.transform;
++    plane_data.display_bounds = overlay.display_rect;
++    plane_data.crop_rect = overlay.uv_rect;
++    plane_data.enable_blend = !overlay.is_opaque;
++    plane_data.damage_rect = gfx::ToEnclosedRect(overlay.damage_rect);
++    plane_data.opacity = overlay.opacity;
++    plane_data.priority_hint = overlay.priority_hint;
++    plane_data.rounded_corners = overlay.rounded_corners;
++    plane_data.color_space = overlay.color_space;
++    plane_data.hdr_metadata = overlay.hdr_metadata;
++    const bool ok = pixmap->ScheduleOverlayPlane(
++        surface_handle_, plane_data, access->TakeAcquireFence());
++    if (ok) {
++      pending_overlay_accesses_.push_back(
++          ActiveOverlay{std::move(rep), std::move(access)});
++      any_scheduled = true;
++    }
++  }
++  scheduled_overlays_this_frame_ = any_scheduled;
++  if (any_scheduled) {
++    has_active_overlay_ = true;
++  }
++#endif
++}
++
+ void SkiaOutputDeviceVulkan::OnPostSubBufferFinished(OutputSurfaceFrame frame,
+                                                      gfx::SwapResult result) {
++#if BUILDFLAG(IS_OZONE)
++  if (result != gfx::SwapResult::SWAP_FAILED) {
++    presented_overlay_accesses_ = std::move(submitted_overlay_accesses_);
++  }
++  submitted_overlay_accesses_.clear();
++#endif
+   if (result == gfx::SwapResult::SWAP_ACK) [[likely]] {
+     auto image_index = vulkan_surface_->swap_chain()->current_image_index();
+     FinishSwapBuffers(gfx::SwapCompletionResult(result),
+--- a/components/viz/service/display_embedder/skia_output_device_vulkan.h
++++ b/components/viz/service/display_embedder/skia_output_device_vulkan.h
+@@ -18,6 +18,8 @@
+ #include "gpu/vulkan/vulkan_swap_chain.h"
+ 
+ namespace gpu {
++class OverlayImageRepresentation;
++class SharedImageRepresentationFactory;
+ class VulkanSurface;
+ class VulkanContextProvider;
+ }
+@@ -29,6 +31,7 @@
+   SkiaOutputDeviceVulkan(
+       base::PassKey<SkiaOutputDeviceVulkan>,
+       gpu::VulkanContextProvider* context_provider,
++      gpu::SharedImageRepresentationFactory* representation_factory,
+       gpu::SurfaceHandle surface_handle,
+       gpu::MemoryTracker* memory_tracker,
+       DidSwapBufferCompleteCallback did_swap_buffer_complete_callback);
+@@ -40,6 +43,7 @@
+ 
+   static std::unique_ptr<SkiaOutputDeviceVulkan> Create(
+       gpu::VulkanContextProvider* context_provider,
++      gpu::SharedImageRepresentationFactory* representation_factory,
+       gpu::SurfaceHandle surface_handle,
+       gpu::MemoryTracker* memory_tracker,
+       DidSwapBufferCompleteCallback did_swap_buffer_complete_callback);
+@@ -58,6 +62,7 @@
+   SkSurface* BeginPaint(
+       std::vector<GrBackendSemaphore>* end_semaphores) override;
+   void EndPaint() override;
++  void ScheduleOverlays(SkiaOutputSurface::OverlayList overlays) override;
+ 
+  private:
+   struct SkSurfaceSizePair {
+@@ -76,10 +81,18 @@
+                                gfx::SwapResult result);
+ 
+   const raw_ptr<gpu::VulkanContextProvider> context_provider_;
++  const raw_ptr<gpu::SharedImageRepresentationFactory> representation_factory_;
+ 
+   const gpu::SurfaceHandle surface_handle_;
+   std::unique_ptr<gpu::VulkanSurface> vulkan_surface_;
+ 
++  struct ActiveOverlay;
++  std::vector<ActiveOverlay> pending_overlay_accesses_;
++  std::vector<ActiveOverlay> submitted_overlay_accesses_;
++  std::vector<ActiveOverlay> presented_overlay_accesses_;
++  bool scheduled_overlays_this_frame_ = false;
++  bool has_active_overlay_ = false;
++
+   std::optional<gpu::VulkanSwapChain::ScopedWrite> scoped_write_;
+ 
+ #if DCHECK_IS_ON()
+--- a/components/viz/service/display_embedder/skia_output_surface_impl_on_gpu.cc
++++ b/components/viz/service/display_embedder/skia_output_surface_impl_on_gpu.cc
+@@ -2107,8 +2107,8 @@
+   std::unique_ptr<SkiaOutputDeviceVulkan> output_device;
+   if (!gpu_preferences_.disable_vulkan_surface) {
+     output_device = SkiaOutputDeviceVulkan::Create(
+-        vulkan_context_provider_, dependency_->GetSurfaceHandle(),
+-        shared_gpu_deps_->memory_tracker(),
++        vulkan_context_provider_, shared_image_representation_factory_.get(),
++        dependency_->GetSurfaceHandle(), shared_gpu_deps_->memory_tracker(),
+         GetDidSwapBuffersCompleteCallback());
+   }
+   if (MayFallBackToSkiaOutputDeviceX11()) {

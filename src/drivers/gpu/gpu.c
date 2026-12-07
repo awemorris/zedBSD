@@ -209,6 +209,8 @@ struct gpu_resource {
 	uint64_t mapping_offset;
 	struct drv_gpu_mapping mapping;
 	struct kernel_handle *scanout_source;
+	uint32_t image_format;
+	uint32_t layout_parameter;
 
 	/*
 	 * The ungated display operations using the resource now (the session's
@@ -6155,13 +6157,27 @@ gpu_commit_plane_check(
 		return 0;
 	}
 
-	/* A new image is a packed RGB32 image in a known byte order, with its source rectangle inside it. */
+	/* A new image is packed RGB32 or two-plane linear NV12, with its source rectangle inside it. */
 	if (state->handle == 0U || state->width == 0U || state->height == 0U)
 		return EINVAL;
-	if (state->format != GPU_PIXEL_BGRA8888 && state->format != GPU_PIXEL_RGBA8888)
+	if (state->format != GPU_PIXEL_BGRA8888 &&
+	    state->format != GPU_PIXEL_RGBA8888 &&
+	    state->format != GPU_PIXEL_NV12)
 		return EINVAL;
-	if (state->width > UINT32_MAX / 4U || state->stride < state->width * 4U || (state->stride & 3U) != 0U)
-		return EINVAL;
+	if (state->format == GPU_PIXEL_NV12) {
+		if ((state->width & 1U) != 0U ||
+		    (state->height & 1U) != 0U ||
+		    state->width < 2U ||
+		    state->height < 2U)
+			return EINVAL;
+		if (state->stride < state->width || (state->stride & 3U) != 0U)
+			return EINVAL;
+	} else {
+		if (state->width > UINT32_MAX / 4U ||
+		    state->stride < state->width * 4U ||
+		    (state->stride & 3U) != 0U)
+			return EINVAL;
+	}
 	if (state->src_x > state->width || state->src_width > state->width - state->src_x)
 		return EINVAL;
 	if (state->src_y > state->height || state->src_height > state->height - state->src_y)
@@ -6220,11 +6236,37 @@ gpu_commit_record(
 			break;
 		}
 
-		/* Every row of the image lies inside the storage. */
-		image_bytes = (uint64_t)state->stride * state->height;
-		if (state->offset > resources[index]->bytes || image_bytes > resources[index]->bytes - state->offset) {
-			error = EINVAL;
-			break;
+		/* Every plane row lies inside the storage. */
+		if (state->format == GPU_PIXEL_NV12) {
+			uint64_t uv_offset;
+			uint64_t param_uv;
+			uint64_t chroma_bytes;
+
+			if (resources[index]->kind == GPU_RESOURCE_SCANOUT &&
+			    resources[index]->image_format != GPU_PIXEL_NV12) {
+				error = EINVAL;
+				break;
+			}
+			uv_offset = (uint64_t)state->stride * state->height;
+			if (resources[index]->image_format == GPU_PIXEL_NV12) {
+				param_uv = (uint64_t)(resources[index]->layout_parameter & GPU_IMAGE_NV12_UV_OFFSET_MASK) << GPU_IMAGE_NV12_UV_OFFSET_SHIFT;
+				if (param_uv != 0U)
+					uv_offset = param_uv;
+			}
+			chroma_bytes = (uint64_t)state->stride * (state->height / 2U);
+			if (state->offset > resources[index]->bytes ||
+			    uv_offset < (uint64_t)state->stride * state->height ||
+			    uv_offset > resources[index]->bytes - state->offset ||
+			    chroma_bytes > resources[index]->bytes - state->offset - uv_offset) {
+				error = EINVAL;
+				break;
+			}
+		} else {
+			image_bytes = (uint64_t)state->stride * state->height;
+			if (state->offset > resources[index]->bytes || image_bytes > resources[index]->bytes - state->offset) {
+				error = EINVAL;
+				break;
+			}
 		}
 	}
 
@@ -6643,8 +6685,8 @@ gpu_constraints_ioctl(
 	    (request.placement & ~(GPU_PLACEMENT_DMA32 | GPU_PLACEMENT_CONTIGUOUS | GPU_PLACEMENT_COHERENT)) != 0U)
 		return EIO;
 
-	/* Packed formats are the only image descriptions accepted by the present ABI. */
-	if ((request.formats & ~(GPU_DISPLAY_FORMAT_BGRA8888 | GPU_DISPLAY_FORMAT_RGBA8888)) != 0U)
+	/* Published scanout pixel formats accepted by the display ABI. */
+	if ((request.formats & ~(GPU_DISPLAY_FORMAT_BGRA8888 | GPU_DISPLAY_FORMAT_RGBA8888 | GPU_DISPLAY_FORMAT_NV12)) != 0U)
 		return EIO;
 
 	/* A copy route requires storage allocation and upload before ordinary presentation. */
@@ -6699,7 +6741,9 @@ gpu_layouts_ioctl(
 	/* The ABI, a known format of full colour depth, a size, known uses and a display for a scanout. */
 	if (request.version != GPU_ABI_VERSION || request.size != sizeof(request))
 		return EINVAL;
-	if (request.format != GPU_PIXEL_BGRA8888 && request.format != GPU_PIXEL_RGBA8888)
+	if (request.format != GPU_PIXEL_BGRA8888 &&
+	    request.format != GPU_PIXEL_RGBA8888 &&
+	    request.format != GPU_PIXEL_NV12)
 		return EOPNOTSUPP;
 	if (request.width == 0U || request.height == 0U)
 		return EINVAL;
@@ -6951,6 +6995,9 @@ gpu_image_validate(
 	const struct gpu_image_descriptor *image)
 {
 	uint64_t bytes;
+	uint64_t uv_offset;
+	uint64_t chroma_bytes;
+	uint32_t colorspace;
 	int error;
 
 	/* The sharing contract has one fixed public metadata layout. */
@@ -6965,10 +7012,17 @@ gpu_image_validate(
 	if (resource->kind != GPU_RESOURCE_BLOB || image->allocation_bytes != resource->bytes)
 		return EINVAL;
 
-	/* Linear rows have no variant; a layout of the device's own needs a device that names layouts. */
+	/* Linear rows have no variant except NV12; a layout of the device's own needs a device that names layouts. */
 	if (image->tiling == GPU_IMAGE_LINEAR) {
-		if (image->layout_parameter != 0U)
+		if (image->format == GPU_PIXEL_NV12) {
+			if ((image->layout_parameter & ~GPU_IMAGE_NV12_KNOWN_MASK) != 0U)
+				return EINVAL;
+			colorspace = (image->layout_parameter & GPU_IMAGE_NV12_COLORSPACE_MASK) >> GPU_IMAGE_NV12_COLORSPACE_SHIFT;
+			if (colorspace > GPU_IMAGE_NV12_BT2020)
+				return EINVAL;
+		} else if (image->layout_parameter != 0U) {
 			return EINVAL;
+		}
 	} else if (device->ops->layouts == NULL) {
 		return EOPNOTSUPP;
 	}
@@ -6981,15 +7035,41 @@ gpu_image_validate(
 	if (image->usage == 0U || (image->usage & ~255U) != 0U)
 		return EINVAL;
 
+	/* Only published four-byte RGB32 channel orders and linear two-plane NV12 have a defined scanout encoding. */
+	if (image->format != GPU_PIXEL_RGBA8888 &&
+	    image->format != GPU_PIXEL_BGRA8888 &&
+	    image->format != GPU_PIXEL_NV12)
+		return EOPNOTSUPP;
+
+	if (image->format == GPU_PIXEL_NV12) {
+		if (image->tiling != GPU_IMAGE_LINEAR)
+			return EOPNOTSUPP;
+		if (image->width < 2U ||
+		    image->height < 2U ||
+		    (image->width & 1U) != 0U ||
+		    (image->height & 1U) != 0U ||
+		    image->height > UINT32_MAX / 2U)
+			return EINVAL;
+		if (image->stride < image->width || (image->stride & 3U) != 0U)
+			return EINVAL;
+		if (image->offset > UINT32_MAX || image->offset > resource->bytes)
+			return EINVAL;
+		uv_offset = (uint64_t)(image->layout_parameter & GPU_IMAGE_NV12_UV_OFFSET_MASK) << GPU_IMAGE_NV12_UV_OFFSET_SHIFT;
+		if (uv_offset == 0U)
+			uv_offset = (uint64_t)image->stride * image->height;
+		chroma_bytes = (uint64_t)image->stride * (image->height / 2U);
+		if (uv_offset < (uint64_t)image->stride * image->height ||
+		    uv_offset > resource->bytes - image->offset ||
+		    chroma_bytes > resource->bytes - image->offset - uv_offset)
+			return EINVAL;
+		return 0;
+	}
+
 	/* Width multiplication must fit before the row pitch is compared. */
 	if (image->width == 0U ||
 	    image->width > UINT32_MAX / 4U ||
 	    image->height == 0U)
 		return EINVAL;
-
-	/* Only the two published four-byte channel orders have a defined scanout encoding. */
-	if (image->format != GPU_PIXEL_RGBA8888 && image->format != GPU_PIXEL_BGRA8888)
-		return EOPNOTSUPP;
 
 	/* Every visible row and its padding belong to the same aligned allocation. */
 	if (image->stride < image->width * 4U || (image->stride & 3U) != 0U)
@@ -7405,6 +7485,8 @@ gpu_import_ioctl(
 	request.handle = resource->handle;
 	request.resource_id = resource_id;
 	request.image = shared->image;
+	resource->image_format = shared->image.format;
+	resource->layout_parameter = shared->image.layout_parameter;
 	if (foreign != 0)
 		resource->scanout_source = handle;
 	else
