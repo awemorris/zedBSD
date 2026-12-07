@@ -1,0 +1,96 @@
+--- a/cc/trees/damage_tracker.cc
++++ b/cc/trees/damage_tracker.cc
+@@ -410,6 +410,27 @@
+ 
+   gfx::Rect visible_rect_in_target_space =
+       layer->GetEnclosingVisibleRectInTargetSpace();
++  // Occluded layers are culled from the emitted quad list, so ignore updates
++  // confined to regions completely hidden behind opaque content.
++  const bool check_occlusion =
++      layer->draws_content() && !layer->visible_layer_rect().IsEmpty() &&
++      !layer->ViewTransitionResourceId().IsValid() &&
++      !layer->render_target()->CopyOfOutputRequired() &&
++      !layer->render_target()->Filters().HasReferenceFilter() &&
++      !layer->layer_tree_impl()->settings().trees_in_viz_in_viz_process &&
++      layer->draw_properties().occlusion_in_content_space.HasOcclusion();
++  gfx::Rect unoccluded_layer_rect = layer->visible_layer_rect();
++  if (check_occlusion) {
++    unoccluded_layer_rect =
++        layer->draw_properties()
++            .occlusion_in_content_space.GetUnoccludedContentRect(
++                layer->visible_layer_rect());
++  }
++  const bool layer_completely_occluded =
++      check_occlusion && unoccluded_layer_rect.IsEmpty();
++  if (layer_completely_occluded) {
++    visible_rect_in_target_space = gfx::Rect();
++  }
+   data.Update(visible_rect_in_target_space, mailbox_id_);
+ 
+   gfx::Rect view_transition_content_surface_damage_rect;
+@@ -422,7 +443,10 @@
+             layer, id_to_render_surface_map);
+   }
+ 
+-  if (layer_is_new || layer->LayerPropertyChanged()) {
++  const bool newly_unoccluded = !layer_is_new && !layer_completely_occluded &&
++                                old_visible_rect_in_target_space.IsEmpty() &&
++                                !visible_rect_in_target_space.IsEmpty();
++  if (layer_is_new || layer->LayerPropertyChanged() || newly_unoccluded) {
+     DamageReasonSet reasons = layer->GetDamageReasons();
+     if (layer_is_new) {
+       reasons.Put(DamageReason::kUntracked);
+@@ -440,8 +464,8 @@
+     // only affected by the layer's damaged area, which could be empty.
+     gfx::Rect damage_rect =
+         gfx::UnionRects(layer->update_rect(), layer->GetDamageRect());
+-    // Clip the damage to the visible layer.
+-    damage_rect.Intersect(layer->visible_layer_rect());
++    // Clip the damage to the visible unoccluded layer.
++    damage_rect.Intersect(unoccluded_layer_rect);
+     // if this is a view transition layer, the damage from the corresponding
+     // live content surface should propagate to the layer's parent surface.
+     // |view_transition_content_surface_damage_rect| is in the layer's space.
+@@ -481,7 +505,7 @@
+         layer->transform_tree_index() != transform_id;
+   }
+ 
+-  if (layer_is_new || !layer->update_rect().IsEmpty() ||
++  if (layer_is_new || newly_unoccluded || !layer->update_rect().IsEmpty() ||
+       layer->LayerPropertyChangedNotFromPropertyTrees() ||
+       !layer->GetDamageRect().IsEmpty() || property_change_on_non_target_node ||
+       !view_transition_content_surface_damage_rect.IsEmpty()) {
+@@ -513,6 +537,20 @@
+ 
+   gfx::Rect surface_rect_in_target_space =
+       gfx::ToEnclosingRect(render_surface->DrawableContentRect());
++  // Ignore updates on descendant render surfaces that are completely occluded
++  // by opaque content above them (e.g., hidden effects behind fullscreen video).
++  const bool check_rs_occlusion =
++      !render_surface->CopyOfOutputRequired() &&
++      !render_surface->Filters().HasReferenceFilter() &&
++      !render_surface->BackdropFilters().HasFilterThatMovesPixels() &&
++      !render_surface->ViewTransitionElementResourceId().IsValid() &&
++      render_surface->occlusion_in_content_space().HasOcclusion();
++  if (check_rs_occlusion &&
++      render_surface->occlusion_in_content_space()
++          .GetUnoccludedContentRect(render_surface->content_rect())
++          .IsEmpty()) {
++    surface_rect_in_target_space = gfx::Rect();
++  }
+   data.Update(surface_rect_in_target_space, mailbox_id_);
+   contributing_surfaces_.emplace_back(render_surface,
+                                       surface_rect_in_target_space);
+@@ -530,8 +568,11 @@
+                                   {DamageReason::kUntracked});
+   }
+ 
++  const bool rs_newly_unoccluded = !surface_is_new &&
++                                   old_surface_rect.IsEmpty() &&
++                                   !surface_rect_in_target_space.IsEmpty();
+   if (surface_is_new || render_surface->SurfacePropertyChanged() ||
+-      render_surface->AncestorPropertyChanged()) {
++      render_surface->AncestorPropertyChanged() || rs_newly_unoccluded) {
+     DamageReasonSet reasons =
+         render_surface->damage_tracker()->GetDamageReasons();
+     if (surface_is_new) {

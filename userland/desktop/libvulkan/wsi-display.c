@@ -2507,6 +2507,8 @@ display_present_primary(
 			if (hold->held != VK_FALSE && hold->min_primary <= ticket)
 				takes = VK_TRUE;
 		}
+		if (plane->overlay_count >= 1U && plane->direct_overlay.dirty != VK_FALSE)
+			takes = VK_TRUE;
 
 		pthread_mutex_unlock(&display_overlay_mutex);
 	}

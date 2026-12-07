@@ -98,6 +98,8 @@
 #define DC_PLANE_TOP_LEFT	0x24d8U
 #define DC_PLANE_BOTTOM_RIGHT	0x24e0U
 #define DC_PLANE_BACKGROUND	0x1528U
+#define DC_PLANE_SRC_GLOBAL_COLOR	0x2500U
+#define DC_PLANE_DST_GLOBAL_COLOR	0x2508U
 #define DC_PLANE_BLEND		0x2510U
 #define DC_PANEL_CONFIG		0x1418U
 #define DC_PANEL_EXTRA		0x2518U
@@ -459,6 +461,8 @@ static volatile unsigned dc_fatal;
  */
 static struct drv_powervr_dc_commit_note dc_last_commit;
 static int dc_overlay_scale_loaded;
+static uint32_t dc_committed_plane_extra;
+static int dc_committed_plane_extra_set;
 
 static const uint32_t overlay_hor_kernel[DC_OVERLAY_COEF_COUNT] = {
 	0x00000000U, 0x20000000U, 0x00002000U, 0x00000000U,
@@ -1153,7 +1157,11 @@ drv_powervr_dc_commit_planes(
 		write_display(adoption, DC_PLANE_TOP_LEFT + step, plane.top_left);
 		write_display(adoption, DC_PLANE_BOTTOM_RIGHT + step, plane.bottom_right);
 		write_display(adoption, DC_PLANE_BACKGROUND + step, plane.background);
+		write_display(adoption, DC_PLANE_SRC_GLOBAL_COLOR + step, DC_OVERLAY_GLOBAL_OPAQUE);
+		write_display(adoption, DC_PLANE_DST_GLOBAL_COLOR + step, DC_OVERLAY_GLOBAL_OPAQUE);
 		write_display(adoption, DC_PLANE_BLEND + step, plane.blend);
+		dc_committed_plane_extra = plane.extra;
+		dc_committed_plane_extra_set = 1;
 	}
 	if (overlay_set)
 		write_overlay(adoption, overlay);
@@ -1643,7 +1651,11 @@ write_plane(
 	write_display(adoption, DC_PLANE_TOP_LEFT + step, plane->top_left);
 	write_display(adoption, DC_PLANE_BOTTOM_RIGHT + step, plane->bottom_right);
 	write_display(adoption, DC_PLANE_BACKGROUND + step, plane->background);
+	write_display(adoption, DC_PLANE_SRC_GLOBAL_COLOR + step, DC_OVERLAY_GLOBAL_OPAQUE);
+	write_display(adoption, DC_PLANE_DST_GLOBAL_COLOR + step, DC_OVERLAY_GLOBAL_OPAQUE);
 	write_display(adoption, DC_PLANE_BLEND + step, plane->blend);
+	dc_committed_plane_extra = plane->extra;
+	dc_committed_plane_extra_set = 1;
 
 	/* Commits the plane and lets the panel take it. */
 	write_display(adoption, DC_PLANE_EXTRA + step, plane->extra | POWERVR_DC_EXTRA_COMMIT);
@@ -2152,6 +2164,7 @@ drv_powervr_dc_cursor(
 	uint32_t config;
 	uint32_t hot_x;
 	uint32_t hot_y;
+	uint32_t plane_extra;
 
 	/* Only the controller whose screen is the driver's, and an image it can name. */
 	adoption = &board_adoption;
@@ -2196,8 +2209,9 @@ drv_powervr_dc_cursor(
 	}
 
 	/* Holds the shadowed registers back, then the cursor, then the commit edge and the release. */
+	plane_extra = dc_committed_plane_extra_set ? dc_committed_plane_extra : plane->extra;
 	write_display(adoption, panel, adoption->panel_extra | DC_PANEL_EXTRA_HOLD);
-	write_display(adoption, DC_PLANE_EXTRA + step, plane->extra & ~POWERVR_DC_EXTRA_COMMIT);
+	write_display(adoption, DC_PLANE_EXTRA + step, plane_extra & ~POWERVR_DC_EXTRA_COMMIT);
 	config = read_display(adoption, DC_CURSOR_CONFIG + base);
 	if (shown) {
 		write_display(adoption, DC_CURSOR_ADDRESS + base, (uint32_t)physical);
@@ -2207,7 +2221,7 @@ drv_powervr_dc_cursor(
 		config = (config & ~DC_CURSOR_HIDDEN_CLEAR) | DC_CURSOR_HIDDEN_SET;
 	}
 	write_display(adoption, DC_CURSOR_CONFIG + base, config);
-	write_display(adoption, DC_PLANE_EXTRA + step, plane->extra | POWERVR_DC_EXTRA_COMMIT);
+	write_display(adoption, DC_PLANE_EXTRA + step, plane_extra | POWERVR_DC_EXTRA_COMMIT);
 	write_display(adoption, panel, adoption->panel_extra & ~DC_PANEL_EXTRA_HOLD);
 
 	spin_unlock_irqrestore(&dc_commit_lock, enabled);

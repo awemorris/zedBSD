@@ -1100,6 +1100,8 @@ output_present(
 
 	wait_flip_over(display);
 	commit_settle_locked(display, freed, &count);
+	if (display->flipping != 0 && !display->commit_lost)
+		(void)commit_wait_inflight_locked(display, freed, &count);
 	if (display->owner != session || display->lease != request->lease) {
 		mutex_unlock(&display->mutex);
 		free_resources(freed, count);
@@ -1116,6 +1118,8 @@ output_present(
 	extra_drop_locked(display->staged[0].resource, freed, &count);
 	display->staged[0].resource = NULL;
 	display->staged[0].dirty = 0;
+	display->staged[0].has_state = 1;
+	display->staged[0].shown = 1;
 
 	/* Refuses the frame while the output stays lost; a taken write-back ends that. */
 	error = settle_lost(display, freed, &count);
@@ -1901,8 +1905,18 @@ change_plane(
 		hold = &resource->hold;
 	}
 
-	/* Writes the commit; a fatal stop refuses it. */
-	error = drv_powervr_dc_commit(frame, &base);
+	/* Writes the commit while preserving any active below-primary overlay; a fatal stop refuses it. */
+	{
+		const struct drv_powervr_dc_overlay *active_overlay;
+		int want_below;
+
+		active_overlay = (display->staged[1].has_state && display->staged[1].shown) ?
+				 &display->staged[1].overlay : NULL;
+		want_below = (active_overlay != NULL && active_overlay->below_primary) ? 1 : 0;
+		error = drv_powervr_dc_commit_planes(1, 1, frame, 0, active_overlay, &base);
+		if (error == 0)
+			display->primary_below = want_below;
+	}
 	if (error != 0)
 		return ENXIO;
 
@@ -1982,9 +1996,19 @@ await_plane(
 	frame = NULL;
 	if (front != NULL)
 		frame = &resource_of_hold(front)->frame;
-	error = drv_powervr_dc_commit(frame, &base);
-	if (error == 0)
-		powervr_flip_commit(&display->flip, front, base);
+	{
+		const struct drv_powervr_dc_overlay *active_overlay;
+		int want_below;
+
+		active_overlay = (display->staged[1].has_state && display->staged[1].shown) ?
+				 &display->staged[1].overlay : NULL;
+		want_below = (active_overlay != NULL && active_overlay->below_primary) ? 1 : 0;
+		error = drv_powervr_dc_commit_planes(1, 1, frame, 0, active_overlay, &base);
+		if (error == 0) {
+			display->primary_below = want_below;
+			powervr_flip_commit(&display->flip, front, base);
+		}
+	}
 
 	return ENXIO;
 }
@@ -2325,8 +2349,12 @@ commit_kick_locked(
 		display->primary_below = want_below;
 
 	if (primary_set) {
-		primary_hold = (primary_shown && display->staged[0].resource != NULL) ?
-			       &display->staged[0].resource->hold : NULL;
+		if (primary_shown)
+			primary_hold = display->staged[0].resource != NULL ?
+				       &display->staged[0].resource->hold :
+				       display->flip.front;
+		else
+			primary_hold = NULL;
 		powervr_flip_commit(&display->flip, primary_hold, base);
 		display->staged[0].dirty = 0;
 	}
