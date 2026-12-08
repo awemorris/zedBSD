@@ -330,7 +330,7 @@ struct i915_display_irq {
  * was given, so a stale presentation after a release is refused.
  */
 struct i915_resident_display {
-	/* Serializes the lease, the sequence and the active flag. */
+	/* Serializes the lease, the sequence and the active flag (not the adoption: adopt_lock). */
 	struct mutex mutex;
 
 	/* Nonzero once the mutex is initialized. */
@@ -343,8 +343,27 @@ struct i915_resident_display {
 	uint64_t lease;
 	uint64_t next_lease;
 
-	/* Completed presentations of the current lease. */
+	/*
+	 * The output's count of presentations: one number for each, from 1,
+	 * never going back (a claim does not reset it), as the interface's
+	 * sequence is one count an output.  lease_frames counts the current
+	 * lease's presentations only (its first frame's log, its release's).
+	 */
 	uint64_t sequence;
+	uint64_t lease_frames;
+
+	/*
+	 * The adoption, under adopt_lock (the vblank interrupt takes it):
+	 * the newest presented number whose flip was armed and not yet seen
+	 * latched, the surface that flip shows, and the highest number adopted
+	 * with every lower one.  adopted never goes back and never passes
+	 * sequence; the vblank of the resident pipe moves it to armed_sequence
+	 * once the plane's live surface is armed_surf.
+	 */
+	struct spinlock adopt_lock;
+	uint64_t armed_sequence;
+	uint32_t armed_surf;
+	uint64_t adopted;
 
 	/* The tick of the last completed presentation. */
 	uint64_t present_tick;

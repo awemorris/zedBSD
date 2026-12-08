@@ -261,6 +261,9 @@ mutex_init(
 	return 0;
 }
 
+/* A test's look at every mutex as it is taken (NULL: none); see host-test.h. */
+void (*i915_host_mutex_hook)(struct mutex *mutex);
+
 /*
  * Takes a mutex; the single-threaded host has nobody to wait for, so a
  * held mutex is a self-deadlock.
@@ -272,6 +275,10 @@ mutex_lock(
 	/* A held mutex would never be released. */
 	if (mutex->locked != 0U)
 		i915_host_lock_error("mutex taken twice", mutex->guard.name);
+
+	/* A test that looks at the locks held when a mutex is taken. */
+	if (i915_host_mutex_hook != NULL)
+		i915_host_mutex_hook(mutex);
 
 	mutex->locked = 1U;
 }

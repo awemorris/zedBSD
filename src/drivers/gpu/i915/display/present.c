@@ -168,6 +168,15 @@
 #define I915_PRESENT_DIRECT_PIXEL_BYTES	4U
 
 /*
+ * The longest one display wait waits (one second, the interface's cap),
+ * the step of a wait shorter than a flip's own wait, and that wait's bound
+ * (I915_XD_PICTURE_FLIP_EVENT_MS of xd-picture.c), all in microseconds.
+ */
+#define I915_PRESENT_WAIT_MAX_US	1000000U
+#define I915_PRESENT_WAIT_STEP_US	1000U
+#define I915_PRESENT_WAIT_FLIP_US	100000U
+
+/*
  * How many lines the log gives to the changes between zero-copy and
  * copied frames in a boot, after which the changes are only counted in
  * the timing lines.
@@ -212,6 +221,9 @@ static int i915_present_flip(struct i915_display *display, int publish);
 static void i915_present_hold_end(struct i915_display *display);
 static void i915_present_clear_stale(struct i915_display *display, struct i915_scanout *back, uint32_t width, uint32_t height, uint32_t scale);
 static int i915_present_latch(struct i915_device *device);
+static void i915_present_adopt_after(struct i915_display *display, uint64_t sequence, int latched);
+static int i915_present_wait_adopted(struct i915_device *device, uint64_t target, uint64_t timeout_ns);
+static int i915_present_flip_stuck(struct i915_display *display);
 static void i915_cursor_init(struct i915_display *display);
 static int i915_cursor_check(struct i915_display *display, void *session, uint64_t lease, uint64_t generation);
 static int i915_cursor_ensure_buffers(struct i915_device *device, struct i915_display_cursor *cursor);
@@ -453,6 +465,7 @@ drv_i915_present_display_present(
 	int connected;
 	int owns_head;
 	int must_wait;
+	int latched;
 	int error;
 
 	owner_device = device;
@@ -518,6 +531,10 @@ drv_i915_present_display_present(
 		return error;
 	}
 
+	/* That flip's latch adopts the previous presentation's number (a stuck flip latched nothing). */
+	if (!i915_present_flip_stuck(display))
+		drv_i915_present_adopt_latched(rd);
+
 	/* How long the wait took, for the shared frames' timing. */
 	wait_ns = drv_i915_perf_now() - waited;
 
@@ -543,12 +560,15 @@ drv_i915_present_display_present(
 	 * be off the plane by then, so the flip latches first.  A zero-copy
 	 * flip that does not latch gives zero-copy flips up.
 	 */
+	latched = 0;
 	if (error == 0) {
 		must_wait = drv_i915_present_direct_must_wait(display, direct);
 		if (must_wait) {
 			waited = drv_i915_perf_now();
 			error = i915_present_latch(owner_device);
 			wait_ns += drv_i915_perf_now() - waited;
+			if (error == 0)
+				latched = 1;
 			if (error != 0 &&
 			    direct != NULL &&
 			    direct->shown)
@@ -560,15 +580,21 @@ drv_i915_present_display_present(
 	if (error == 0 && direct != NULL)
 		drv_i915_present_direct_time(display, direct, wait_ns);
 
-	/* A completed presentation: the panel shows this node's frames, and the sequence advances. */
+	/*
+	 * A completed presentation: the panel shows this node's frames, the
+	 * output's count and the lease's advance, and the number is adopted
+	 * now when its flip latched already, else at that flip's vblank.
+	 */
 	if (error == 0) {
 		rd->active = 1;
 		rd->sequence++;
+		rd->lease_frames++;
 		rd->present_tick = sched_ticks();
 		request->sequence = rd->sequence;
+		i915_present_adopt_after(display, rd->sequence, latched);
 
-		/* The first frame names the route it took. */
-		if (rd->sequence == 1U) {
+		/* The lease's first frame names the route it took. */
+		if (rd->lease_frames == 1U) {
 			route = "copied, CPU copy";
 			if (direct != NULL && direct->shown) {
 				route = "shared, zero-copy";
@@ -606,12 +632,18 @@ drv_i915_present_display_present(
 }
 
 /*
- * Reports the completed sequence of the lease (the display wait operation).
+ * Waits until a number of the lease is adopted (the display wait
+ * operation).
  *
- * The newest presentation completes when its flip latches: the wait waits
- * for that (FIFO).  Returns 0, EINVAL for a session that does
- * not hold the lease or a sequence not presented yet, EAGAIN before the
- * first presentation, or EIO when the flip did not latch.
+ * A number at or below the adopted one is answered at once, from what the
+ * vblank and the presentations recorded, without a register read.  Else a
+ * zero timeout_ns is EAGAIN, and any other waits at most timeout_ns (one
+ * second at most) for the armed flip to latch.  Returns 0 with the highest
+ * adopted number, the time of the newest presentation and the generation;
+ * EINVAL for a session that does not hold the lease or a number not
+ * presented yet, EAGAIN before the lease's first presentation or for a
+ * zero timeout_ns, ETIMEDOUT when the time ran out, or EIO when the flip
+ * did not latch.
  */
 int
 drv_i915_present_display_wait(
@@ -624,6 +656,7 @@ drv_i915_present_display_wait(
 	struct i915_resident_display *rd;
 	uint32_t display_id;
 	uint64_t generation;
+	uint64_t adopted;
 	int connected;
 	int owns_head;
 	int error;
@@ -647,35 +680,249 @@ drv_i915_present_display_wait(
 	drv_i915_present_lease_init(owner_device->display);
 	mutex_lock(&rd->mutex);
 
-	/* Only the lease holder waits, and only for a sequence it presented. */
+	/* Only the lease holder waits, and only for a number the output gave. */
 	if (rd->owner != session || rd->lease != request->lease || request->sequence > rd->sequence) {
 		mutex_unlock(&rd->mutex);
 		return EINVAL;
 	}
 
-	/* Nothing has been presented yet. */
-	if (rd->sequence == 0U) {
+	/* Nothing has been presented on the lease yet. */
+	if (rd->lease_frames == 0U) {
 		mutex_unlock(&rd->mutex);
 		return EAGAIN;
 	}
 
-	/* The newest presentation's flip latches; the tick it did so at is its completion. */
-	error = i915_present_latch(owner_device);
-	if (error != 0) {
-		mutex_unlock(&rd->mutex);
-		return error;
+	/* A number not adopted yet: not at all with a zero timeout, else at most the timeout. */
+	adopted = drv_i915_present_adopt_read(rd);
+	if (request->sequence > adopted) {
+		if (request->timeout_ns == 0U) {
+			mutex_unlock(&rd->mutex);
+			return EAGAIN;
+		}
+
+		error = i915_present_wait_adopted(owner_device, request->sequence, request->timeout_ns);
+		if (error != 0) {
+			mutex_unlock(&rd->mutex);
+			return error;
+		}
+		adopted = drv_i915_present_adopt_read(rd);
 	}
 
-	/* The newest sequence, the tick it completed at, and the generation. */
-	request->completed_sequence = rd->sequence;
+	/* The adopted number, the tick of the newest presentation, and the generation. */
+	request->completed_sequence = adopted;
 	request->present_time_ns = kern_ticks_to_ns(rd->present_tick);
 	(void)drv_i915_display_resident_identity(display, &display_id, &generation, &connected);
 	request->generation = generation;
 
 	mutex_unlock(&rd->mutex);
 
-	/* Succeeded: the sequence has completed. */
+	/* Succeeded: the number is adopted. */
 	return 0;
+}
+
+/*
+ * Reports the adoption of a presented number (the display adoption wait
+ * operation of the ungated presentation).
+ *
+ * The i915's present waits for the flips it owes before it returns (the
+ * previous frame's latch, and a zero-copy frame's own), as before the
+ * presentation was ungated; so this answers at once: the number stays, and
+ * *adopted (when asked) is the highest number adopted now.  The second
+ * output's lease presents only once the head's previous flip latched and
+ * reports its own number as adopted.  Returns 0, or EBUSY when the lease is
+ * not this session's (it ended since the present).
+ */
+int
+drv_i915_present_display_adoption_wait(
+	void *device,
+	void *session,
+	uint64_t lease,
+	uint64_t *sequence,
+	uint64_t *adopted)
+{
+	struct i915_device *owner_device;
+	struct i915_display *display;
+	struct i915_resident_display *rd;
+	int owns_head;
+
+	owner_device = device;
+	display = owner_device->display;
+	rd = &display->rd;
+
+	/* The second output answers with the number it presented. */
+	owns_head = drv_i915_head_owns(display, session, lease);
+	if (owns_head) {
+		if (adopted != NULL)
+			*adopted = *sequence;
+		return 0;
+	}
+
+	/* The resident output's lease, under its mutex. */
+	drv_i915_present_lease_init(display);
+	mutex_lock(&rd->mutex);
+
+	/* A lease that ended since the present. */
+	if (rd->owner != session || rd->lease != lease) {
+		mutex_unlock(&rd->mutex);
+		return EBUSY;
+	}
+
+	/* The highest number adopted now; the number itself stays. */
+	if (adopted != NULL)
+		*adopted = drv_i915_present_adopt_read(rd);
+
+	mutex_unlock(&rd->mutex);
+
+	/* Succeeded: answered without waiting. */
+	return 0;
+}
+
+/*
+ * Records a presented number in the adoption: adopted at once when its
+ * flip latched already (or no flip was armed for it), else armed with the
+ * surface that flip shows, for the vblank to adopt.
+ */
+void
+drv_i915_present_adopt_note(
+	struct i915_resident_display *rd,
+	uint64_t sequence,
+	int armed,
+	uint32_t surf)
+{
+	unsigned long irq;
+
+	/* The record, under the adoption's lock. */
+	irq = spin_lock_irqsave(&rd->adopt_lock);
+
+	rd->armed_sequence = sequence;
+	rd->armed_surf = surf & I915_XD_PLANE_SURF_ADDRESS;
+	if (!armed && sequence > rd->adopted)
+		rd->adopted = sequence;
+
+	spin_unlock_irqrestore(&rd->adopt_lock, irq);
+}
+
+/* Adopts the armed number: its flip was seen latched by a wait for it. */
+void
+drv_i915_present_adopt_latched(
+	struct i915_resident_display *rd)
+{
+	unsigned long irq;
+
+	/* The armed number, never going back. */
+	irq = spin_lock_irqsave(&rd->adopt_lock);
+
+	if (rd->armed_sequence > rd->adopted)
+		rd->adopted = rd->armed_sequence;
+
+	spin_unlock_irqrestore(&rd->adopt_lock, irq);
+}
+
+/*
+ * Tells whether an armed number waits for its latch: the vblank reads the
+ * plane's live surface only then.
+ */
+int
+drv_i915_present_adopt_pending(
+	struct i915_resident_display *rd)
+{
+	unsigned long irq;
+	int pending;
+
+	/* Armed past the adopted number. */
+	irq = spin_lock_irqsave(&rd->adopt_lock);
+
+	pending = (rd->armed_sequence > rd->adopted);
+
+	spin_unlock_irqrestore(&rd->adopt_lock, irq);
+
+	/* Reports it. */
+	return pending;
+}
+
+/*
+ * Adopts the armed number when the plane's live surface, read at a
+ * vblank, is the one its flip armed.  Returns 1 when it adopted.
+ */
+int
+drv_i915_present_adopt_live(
+	struct i915_resident_display *rd,
+	uint32_t live)
+{
+	unsigned long irq;
+	int moved;
+
+	/* The armed surface on the plane adopts the armed number. */
+	irq = spin_lock_irqsave(&rd->adopt_lock);
+
+	moved = 0;
+	if (rd->armed_sequence > rd->adopted &&
+	    (live & I915_XD_PLANE_SURF_ADDRESS) == rd->armed_surf) {
+		rd->adopted = rd->armed_sequence;
+		moved = 1;
+	}
+
+	spin_unlock_irqrestore(&rd->adopt_lock, irq);
+
+	/* Reports whether it moved. */
+	return moved;
+}
+
+/* Reports the highest number adopted with every lower one. */
+uint64_t
+drv_i915_present_adopt_read(
+	struct i915_resident_display *rd)
+{
+	unsigned long irq;
+	uint64_t adopted;
+
+	/* Read under the adoption's lock (the vblank moves it). */
+	irq = spin_lock_irqsave(&rd->adopt_lock);
+
+	adopted = rd->adopted;
+
+	spin_unlock_irqrestore(&rd->adopt_lock, irq);
+
+	/* Reports it. */
+	return adopted;
+}
+
+/*
+ * Hears a vblank of a pipe (from the display interrupt): on the resident
+ * output's pipe, with a presented number armed, the plane's live surface
+ * says whether that flip latched.  An armed flip holds the vblank
+ * interrupt's reference until it is retired, so the vblank that latches it
+ * comes here.  Nothing is read without an armed number.
+ */
+void
+drv_i915_present_vblank(
+	struct i915_display *display,
+	unsigned pipe)
+{
+	struct i915_resident_display *rd;
+	struct i915_xd_picture *pic;
+	uint32_t live;
+	int pending;
+
+	rd = &display->rd;
+
+	/* No lease was ever taken, or no panel is up. */
+	if (!rd->inited || !display->resident_up)
+		return;
+
+	/* Another pipe's vblank. */
+	pic = &display->xd.pictures.screen[I915_XD_PICTURE_RESIDENT];
+	if (pic->config.pipe != pipe)
+		return;
+
+	/* Nothing waits for a latch. */
+	pending = drv_i915_present_adopt_pending(rd);
+	if (!pending)
+		return;
+
+	/* The plane's live surface adopts the armed number when it is the armed one. */
+	live = drv_i915_xd_io_read(&display->xd.io, I915_XD_PLANE_SURFLIVE(pipe));
+	(void)drv_i915_present_adopt_live(rd, live);
 }
 
 /*
@@ -997,8 +1244,9 @@ drv_i915_present_lease_init(
 	if (rd->inited)
 		return;
 
-	/* The mutex, and lease numbers from 1. */
+	/* The mutex, the adoption's lock, and lease numbers from 1. */
 	(void)mutex_init(&rd->mutex, LOCK_RANK_DEVICE, "i915-resident-display");
+	spin_init(&rd->adopt_lock, LOCK_RANK_DEVICE, "i915-resident-adopt");
 	rd->next_lease = 1U;
 	rd->inited = 1;
 }
@@ -2330,7 +2578,7 @@ i915_present_release_locked(
 
 	kern_logf("i915: resident display: lease %llu released after %llu frame(s) (stop %s)\n",
 	    (unsigned long long)rd->lease,
-	    (unsigned long long)rd->sequence,
+	    (unsigned long long)rd->lease_frames,
 	    stop);
 
 	/* The panel is free. */
@@ -2784,6 +3032,99 @@ i915_present_clear_stale(
 	/* Black under the frame, visible to the display and to the GPU's copy. */
 	kern_memset(back->cpu, 0, back->size);
 	drv_i915_scanout_publish(back);
+}
+
+/*
+ * Records a completed presentation's number in the adoption: adopted now
+ * when its flip latched already (`latched`), when no flip is armed (the
+ * frame replaced one an armed flip shows, or the vsync is off), else armed
+ * with the surface the flip shows.  The caller holds the lease mutex.
+ */
+static void
+i915_present_adopt_after(
+	struct i915_display *display,
+	uint64_t sequence,
+	int latched)
+{
+	struct i915_xd_picture *pic;
+	uint32_t surf;
+	int armed;
+
+	/* The flip the worker left armed, if any. */
+	pic = &display->xd.pictures.screen[I915_XD_PICTURE_RESIDENT];
+	armed = 0;
+	surf = 0U;
+	if (!I915_PRESENT_NO_VSYNC && !latched && display->resident_up && pic->flip.armed) {
+		armed = 1;
+		surf = pic->flip.pending;
+	}
+
+	/* The record. */
+	drv_i915_present_adopt_note(&display->rd, sequence, armed, surf);
+}
+
+/* Tells whether the resident output's flip never latched (stuck): its waits return without a latch. */
+static int
+i915_present_flip_stuck(
+	struct i915_display *display)
+{
+	/* The resident screen's flip state. */
+	return display->xd.pictures.screen[I915_XD_PICTURE_RESIDENT].flip.stuck;
+}
+
+/*
+ * Waits, the lease mutex held, until a number is adopted, at most
+ * timeout_ns and one second: with time for a flip's own wait, the armed
+ * flip's latch (which adopts the armed number); with less, steps of a
+ * millisecond for the vblank to adopt it.  Returns 0, ETIMEDOUT, or EIO
+ * when the flip did not latch.
+ */
+static int
+i915_present_wait_adopted(
+	struct i915_device *device,
+	uint64_t target,
+	uint64_t timeout_ns)
+{
+	struct i915_resident_display *rd;
+	uint64_t left_us;
+	uint64_t adopted;
+	int error;
+
+	rd = &device->display->rd;
+
+	/* The time the call may wait, at most a second. */
+	left_us = timeout_ns / 1000U;
+	if (left_us > I915_PRESENT_WAIT_MAX_US)
+		left_us = I915_PRESENT_WAIT_MAX_US;
+
+	/* Until the number is adopted or the time is spent. */
+	for (;;) {
+		adopted = drv_i915_present_adopt_read(rd);
+		if (adopted >= target)
+			return 0;
+		if (left_us == 0U)
+			return ETIMEDOUT;
+
+		/* Time for the flip's own wait: its latch adopts the armed number. */
+		if (left_us >= I915_PRESENT_WAIT_FLIP_US) {
+			error = i915_present_latch(device);
+			if (error != 0)
+				return error;
+			if (i915_present_flip_stuck(device->display))
+				return EIO;
+			drv_i915_present_adopt_latched(rd);
+			left_us -= I915_PRESENT_WAIT_FLIP_US;
+			continue;
+		}
+
+		/* Less: a step, for the vblank to adopt it. */
+		kern_usleep_range(I915_PRESENT_WAIT_STEP_US, I915_PRESENT_WAIT_STEP_US + I915_PRESENT_WAIT_STEP_US / 4U);
+		if (left_us > I915_PRESENT_WAIT_STEP_US) {
+			left_us -= I915_PRESENT_WAIT_STEP_US;
+		} else {
+			left_us = 0U;
+		}
+	}
 }
 
 /*

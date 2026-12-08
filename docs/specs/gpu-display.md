@@ -175,7 +175,8 @@ extent lies inside the resource. There is no partial update or damage rectangle.
 
 Each present on a lease, and each commit, is given the next number of a
 non-zero increasing count, returned in `sequence`. A number has meaning only
-with the lease that returned it; most drivers restart the count with a new lease,
+with the lease that returned it; most drivers restart the count with a new lease
+(the i915 node does not: its count is one for the output and never goes back),
 so a program does not compare numbers across leases.
 
 A frame is **adopted** when the display has taken it to be shown, or a later frame
@@ -187,10 +188,12 @@ and the output's `generation`. With `GPU_DISPLAY_VIRTUAL_CLOCK` the time is the
 virtual clock's, not a monitor's refresh. A not-yet-adopted sequence gives
 `EAGAIN` with a zero timeout and `ETIMEDOUT` when the time runs out; the lease
 ending during the wait is `EBUSY`. The usual driver-defined differences: a call
-waits at most one second on drivers that wait (ghci, VideoCore); a driver whose
+waits at most one second on drivers that wait (ghci, VideoCore, i915); a driver whose
 presents return only once adopted answers at once and ignores `timeout_ns`; the
-i915 node first waits for the lease's newest flip to latch and fails with `EIO`
-if it does not; whether a signal ends the wait is driver-defined.
+i915 node answers a number already adopted at once without reading the hardware,
+gives `EAGAIN` for a zero `timeout_ns`, and otherwise waits for the armed flip to
+latch and fails with `EIO` if it never does (a stuck flip); whether a signal ends
+the wait is driver-defined.
 
 Where the call returns is therefore decided by the output. On an output whose
 presents return only once adopted, `GPU_DISPLAY_WAIT` for that number answers at
@@ -431,8 +434,11 @@ declares ungated presentation (`DRV_GPU_DISPLAY_UNGATED`): `GPU_DISPLAY_PRESENT`
 they then pin only the resource they name, and only while the driver callback
 runs. `GPU_DISPLAY_COMMIT`, `GPU_DISPLAY_REFRESH`, `GPU_DISPLAY_EVENTS`,
 `GPU_DISPLAY_FENCE` and `GPU_DISPLAY_FENCE_CANCEL` always run outside it. An
-ungated request still checks the open's and device's recorded failure. See
-[the device interface](gpu-interface.md) for the general rules.
+ungated request still checks the open's and device's recorded failure. The i915
+node is ungated but its `GPU_DISPLAY_PRESENT` still waits, under the lease, for the
+flip of the frame before it (and a zero-copy frame for its own flip) before it
+returns, as it did under admission; its adoption wait therefore answers at once.
+See [the device interface](gpu-interface.md) for the general rules.
 
 ## 12. User-visible side effects
 

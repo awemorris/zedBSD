@@ -29,6 +29,7 @@
 #include "interrupts.h"
 #include "hpd.h"
 #include "display-power.h"
+#include "present.h"
 #include <kern/kcrt.h>
 
 #include "../i915.h"
@@ -1224,6 +1225,7 @@ i915_gen8_de_pipe_irq_handler(
 	struct i915_display_irq *d,
 	unsigned pipe)
 {
+	struct i915_display *display;
 	unsigned long flags;
 	uint32_t iir;
 	uint32_t fault_errors;
@@ -1271,6 +1273,10 @@ i915_gen8_de_pipe_irq_handler(
 
 			spin_unlock_irqrestore(&d->vbl->lock, flags);
 		}
+
+		/* The resident output's armed presentation may have latched at this vblank (its adoption). */
+		display = container_of(d, struct i915_display, irq);
+		drv_i915_present_vblank(display, pipe);
 	}
 
 	/* Counts a completed flip. */
