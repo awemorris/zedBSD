@@ -955,6 +955,8 @@ int
 kwl_ime_popup_showing(
 	const struct kwl_server *server)
 {
+	const struct kwl_import *image;
+	struct kwl_object *surface;
 	struct kwl_ime *ime;
 	unsigned i;
 
@@ -964,7 +966,20 @@ kwl_ime_popup_showing(
 	if (kwl_admin_ask_showing())
 		return 0;
 	for (i = 0; i < sizeof(ime->popups) / sizeof(ime->popups[0]); i++) {
-		if (ime->popups[i] != NULL)
+		if (ime->popups[i] == NULL)
+			continue;
+
+		/*
+		 * Only a popup that is drawn (a live surface with an image, as
+		 * ime_popup_draw_one draws it): the input method keeps its popup
+		 * while a text field is served, empty when there are no
+		 * candidates, and an empty one covers nothing.
+		 */
+		surface = ime->popups[i]->surface;
+		if (surface == NULL || surface->dead)
+			continue;
+		image = kwl_compose_surface_image(surface);
+		if (image != NULL)
 			return 1;
 	}
 	return 0;
