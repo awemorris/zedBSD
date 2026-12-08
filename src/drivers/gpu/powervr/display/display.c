@@ -361,6 +361,16 @@ struct powervr_display {
 	int primary_below;
 
 	/*
+	 * The overlay's counts since it was last shown, under the mutex, which
+	 * the log gives when it is hidden: the shown states recorded, those a
+	 * later state replaced before they were written (never shown), and
+	 * the shown states written to the controller.
+	 */
+	uint64_t overlay_records;
+	uint64_t overlay_replaced;
+	uint64_t overlay_writes;
+
+	/*
 	 * The kicker thread: writes a change staged while a commit was in
 	 * flight once that commit is taken, so a commit returns without
 	 * waiting and none is left staged.  Sleeps on flip_done.  NULL when it
@@ -1084,6 +1094,9 @@ output_claim(
 	kern_memset(&display->overlay_hw, 0, sizeof(display->overlay_hw));
 	display->overlay_active = NULL;
 	display->primary_below = 0;
+	display->overlay_records = 0U;
+	display->overlay_replaced = 0U;
+	display->overlay_writes = 0U;
 	request->lease = display->lease;
 
 	/* Lets the lease scan buffers directly only when the boot asked for the test. */
@@ -2511,6 +2524,19 @@ overlay_written_locked(
 		display->overlay_active = next;
 	}
 
+	/* Counts a shown state written, and says the counts when the overlay is hidden. */
+	if (display->staged[1].overlay.shown) {
+		display->overlay_writes++;
+	} else if (display->overlay_hw.shown && POWERVR_DEBUG) {
+		kern_logf("powervr: display overlay hidden: %llu state(s) recorded, %llu replaced before written, %llu written\n",
+			  (unsigned long long)display->overlay_records,
+			  (unsigned long long)display->overlay_replaced,
+			  (unsigned long long)display->overlay_writes);
+		display->overlay_records = 0U;
+		display->overlay_replaced = 0U;
+		display->overlay_writes = 0U;
+	}
+
 	/* The controller shows the state from now on. */
 	display->overlay_hw = display->staged[1].overlay;
 	display->staged[1].dirty = 0;
@@ -2989,6 +3015,13 @@ commit_plane_stage(
 	    display->staged[state->plane].serial != 0U &&
 	    state->serial <= display->staged[state->plane].serial)
 		return EALREADY;
+
+	/* Counts a shown overlay state, and one it replaces before that was written. */
+	if (state->plane == 1U && shown) {
+		display->overlay_records++;
+		if (display->staged[1].dirty && display->staged[1].shown)
+			display->overlay_replaced++;
+	}
 
 	if (state->serial != 0U)
 		display->staged[state->plane].serial = state->serial;

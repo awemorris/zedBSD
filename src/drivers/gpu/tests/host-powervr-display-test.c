@@ -604,9 +604,12 @@ test_reset(
 	void)
 {
 	struct powervr_display *display;
+	int verbose;
 
-	/* The controller counts blanks and takes commits. */
-	memset(&sim, 0, sizeof(sim) - sizeof(sim.verbose));
+	/* The controller counts blanks and takes commits; -v stays. */
+	verbose = sim.verbose;
+	memset(&sim, 0, sizeof(sim));
+	sim.verbose = verbose;
 	sim.ready = 1;
 	sim.sequence = 100U;
 	sim.ticks = 1000U;
