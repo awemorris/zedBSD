@@ -19,6 +19,17 @@
  * nothing added.  When a session closes, the firmware cleans its targets
  * and lists up before their memory goes; when it cannot, or the core may
  * still run the session's work, they stay with the core until a reset.
+ *
+ * A target's firmware records go only once no render kicked on it is
+ * outstanding (the 3D of the last render on each half has ended) and the
+ * firmware acknowledged their cleanup, as Linux frees a render target
+ * data set only when the last job that names it has been freed
+ * (drivers/gpu/drm/imagination pvr_job.c pvr_job_release puts the job's
+ * HWRT data; pvr_hwrt.c pvr_hwrt_dataset_release then sends the cleanup).
+ * The firmware's cleanup answer alone did not suffice: a target evicted
+ * while a render on it was still queued was freed, and the firmware then
+ * wrote the half's cleanup count (its executed count, at the render's
+ * end) into the freed block, a page fault of its own that lost the device.
  */
 
 #include <stddef.h>
@@ -122,6 +133,11 @@ struct powervr_targets {
 	struct powervr_target *kept[TARGETS_MAX];
 	unsigned count;
 	uint64_t renders;
+
+	/* The targets made and evicted, and the evictions that waited for a render, for the session's end line. */
+	unsigned made;
+	unsigned evicted;
+	unsigned waited;
 };
 
 static int list_make(struct powervr_render *render, struct powervr_session *session, uint32_t pages, struct powervr_target *owner, struct powervr_free_list *list);
@@ -134,7 +150,9 @@ static int target_make(struct powervr_render *render, struct powervr_session *se
 static int target_region_headers(struct powervr_session *session, uint64_t bytes, struct powervr_resource **result);
 static int target_memory(struct powervr_session *session, uint64_t bytes, struct powervr_resource **result);
 static void target_records(struct powervr_target *target, uint32_t global_list);
-static int target_cleanup(struct powervr_render *render, struct powervr_target *target);
+static int target_cleanup(struct powervr_render *render, struct powervr_session *session, struct powervr_target *target);
+static int target_outstanding(const struct powervr_session *session, const struct powervr_target *target);
+static int target_settle(struct powervr_render *render, struct powervr_session *session, struct powervr_target *target);
 static void target_destroy(struct powervr_render *render, struct powervr_session *session, struct powervr_target *target);
 static void target_discard(struct powervr_render *render, struct powervr_session *session, struct powervr_target *target);
 static void resource_discard(struct powervr_render *render, struct powervr_session *session, struct powervr_resource *resource);
@@ -277,6 +295,7 @@ powervr_session_target(
 	unsigned oldest;
 	unsigned index;
 	uint64_t started;
+	int busy;
 	int error;
 
 	/* The session's targets, made by its first render. */
@@ -314,17 +333,33 @@ powervr_session_target(
 		return 0;
 	}
 
-	/* Every slot taken: the least recently used target goes, once the firmware lets it go. */
+	/*
+	 * Every slot taken: the least recently used target no render still
+	 * uses goes; when every one is in use, the least recently used goes
+	 * once its renders end.  Then the firmware lets it go.
+	 */
 	started = powervr_timing_now();
 	if (targets->count == TARGETS_MAX) {
-		oldest = 0;
-		for (index = 1; index < targets->count; index++) {
-			if (targets->kept[index]->used < targets->kept[oldest]->used)
+		oldest = TARGETS_MAX;
+		for (index = 0; index < targets->count; index++) {
+			busy = target_outstanding(session, targets->kept[index]);
+			if (busy)
+				continue;
+			if (oldest == TARGETS_MAX || targets->kept[index]->used < targets->kept[oldest]->used)
 				oldest = index;
 		}
-		error = target_cleanup(render, targets->kept[oldest]);
+		if (oldest == TARGETS_MAX) {
+			oldest = 0;
+			for (index = 1; index < targets->count; index++) {
+				if (targets->kept[index]->used < targets->kept[oldest]->used)
+					oldest = index;
+			}
+			targets->waited++;
+		}
+		error = target_cleanup(render, session, targets->kept[oldest]);
 		if (error != 0)
 			return error;
+		targets->evicted++;
 		target_destroy(render, session, targets->kept[oldest]);
 		targets->count--;
 		targets->kept[oldest] = targets->kept[targets->count];
@@ -341,6 +376,7 @@ powervr_session_target(
 	target->used = targets->renders;
 	targets->kept[targets->count] = target;
 	targets->count++;
+	targets->made++;
 	*result = target;
 	return 0;
 }
@@ -405,7 +441,7 @@ powervr_session_targets_cleanup(
 
 	/* Each target. */
 	for (index = 0; index < targets->count; index++) {
-		error = target_cleanup(render, targets->kept[index]);
+		error = target_cleanup(render, session, targets->kept[index]);
 		if (error != 0)
 			return error;
 	}
@@ -435,6 +471,11 @@ powervr_session_targets_destroy(
 	targets = session->targets;
 	if (targets == NULL)
 		return;
+
+	/* Diagnostics: how often the session's frame shapes outnumbered its targets. */
+	if (POWERVR_DEBUG && targets->evicted != 0U)
+		kern_logf("powervr: session context 0x%x render targets: %u made, %u evicted, %u waited for a render\n",
+			  (unsigned)session->identity, targets->made, targets->evicted, targets->waited);
 
 	/* Each target, then the global list. */
 	for (index = 0; index < targets->count; index++)
@@ -880,6 +921,7 @@ target_records(
 static int
 target_cleanup(
 	struct powervr_render *render,
+	struct powervr_session *session,
 	struct powervr_target *target)
 {
 	unsigned half;
@@ -888,6 +930,11 @@ target_cleanup(
 	/* Already cleaned up. */
 	if (target->cleaned)
 		return 0;
+
+	/* No render kicked on it may still be queued or running: its end writes the target's records. */
+	error = target_settle(render, session, target);
+	if (error != 0)
+		return error;
 
 	/* Each half, the last first. */
 	for (half = 2U; half > 0U; half--) {
@@ -904,6 +951,66 @@ target_cleanup(
 	/* Succeeded: the firmware no longer uses the target. */
 	target->local.cleaned = 1;
 	target->cleaned = 1;
+	return 0;
+}
+
+/*
+ * Reports whether a render kicked on a target has not ended yet: the 3D
+ * of the last render on either half not reached on the session's render
+ * timeline.
+ */
+static int
+target_outstanding(
+	const struct powervr_session *session,
+	const struct powervr_target *target)
+{
+	unsigned half;
+	int reached;
+
+	/* Each half's last render. */
+	for (half = 0U; half < 2U; half++) {
+		if (target->half_fragment[half] == 0U)
+			continue;
+		reached = powervr_session_point_reached(session, POWERVR_POINT_FRAGMENT, target->half_fragment[half]);
+		if (!reached)
+			return 1;
+	}
+
+	/* No render on it is outstanding. */
+	return 0;
+}
+
+/*
+ * Waits for the renders kicked on a target to end, at most the progress
+ * bound for each half; EBUSY when one did not (the target then stays).  A
+ * lost session's renders never end, and the firmware no longer runs them:
+ * nothing is waited for.
+ */
+static int
+target_settle(
+	struct powervr_render *render,
+	struct powervr_session *session,
+	struct powervr_target *target)
+{
+	unsigned half;
+	int error;
+
+	/* A lost session or device runs nothing more. */
+	if (session->lost || render->lost)
+		return 0;
+
+	/* Each half's last render. */
+	for (half = 0U; half < 2U; half++) {
+		if (target->half_fragment[half] == 0U)
+			continue;
+		error = powervr_session_point_wait(session, POWERVR_POINT_FRAGMENT, target->half_fragment[half], POWERVR_PROGRESS_MS);
+		if (error != 0) {
+			kern_logf("powervr: a render on a render target did not end (%d); the target stays\n", error);
+			return EBUSY;
+		}
+	}
+
+	/* Succeeded: no render on the target is outstanding. */
 	return 0;
 }
 
