@@ -560,6 +560,7 @@ KERN_SOURCES += \
 	src/drivers/gpu/i915/display/xd-dp.c \
 	src/drivers/gpu/i915/display/xd-pipe.c \
 	src/drivers/gpu/i915/display/xd-dbuf.c \
+	src/drivers/gpu/i915/display/xd-planes.c \
 	src/drivers/gpu/i915/display/xd-core.c \
 	src/drivers/gpu/i915/display/xd-takeover.c \
 	src/drivers/gpu/i915/display/xd-screen.c \

@@ -988,6 +988,22 @@
 #define I915_XD_BUF_CFG_START			0x00000fffU
 
 /*
+ * Plane n (1 to 5) of a pipe: every register of the first plane has its
+ * copy for plane n 0x100 * (n - 1) above it (control, stride, position,
+ * size, surface, offset, live surface, colour control, chroma upsampler,
+ * watermarks, buffer range).
+ *
+ * Values referenced: Linux v6.8.12 drivers/gpu/drm/i915/i915_reg.h
+ * (_PLANE_CTL_1_A and _PLANE_CTL_2_A, _PLANE_SURF_1_A and _PLANE_SURF_2_A,
+ * _PLANE_SURFLIVE_1_A and _PLANE_SURFLIVE_2_A, _PLANE_BUF_CFG_1_A and
+ * _PLANE_BUF_CFG_2_A, _MMIO_PLANE), and Linux v6.8.12
+ * drivers/gpu/drm/i915/display/skl_watermark_regs.h (_PLANE_WM_1_A_0 and
+ * _PLANE_WM_2_A_0, _PLANE_WM_TRANS_1_A and _PLANE_WM_TRANS_2_A).
+ */
+#define I915_XD_PLANE_STEP			0x100U
+#define I915_XD_PLANE_N(reg, plane)		((reg) + I915_XD_PLANE_STEP * ((plane) - 1U))
+
+/*
  * The first plane's watermarks: one word per level (eight on display
  * 12, six on display 13), the transition watermark, and display 13's
  * hardware SAGV watermark and its transition; the cursor's buffer
