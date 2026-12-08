@@ -54,7 +54,13 @@
  * blur targets, and a target made again for each costs firmware
  * commands a job.
  */
-#define TARGETS_MAX			8U
+#ifndef POWERVR_TARGETS_MAX
+#define POWERVR_TARGETS_MAX		8U
+#endif
+#define TARGETS_MAX			POWERVR_TARGETS_MAX
+
+/* Diagnostics: the distinct frame shapes a session's end line counts, at most. */
+#define TARGET_SHAPES_NOTED		64U
 
 /*
  * How long a cleanup of a target or a list may stay busy: this many
@@ -107,6 +113,9 @@ struct powervr_target {
 	uint64_t used;
 	unsigned cleaned;
 
+	/* The memory the target holds: its buffers, its local list's pages and its firmware block. */
+	uint64_t bytes;
+
 	/*
 	 * The half the next render takes; renders alternate between the two
 	 * (each with its own macrolist and region headers), as Mesa
@@ -134,10 +143,22 @@ struct powervr_targets {
 	unsigned count;
 	uint64_t renders;
 
-	/* The targets made and evicted, and the evictions that waited for a render, for the session's end line. */
+	/*
+	 * Diagnostics for the session's end line: the targets made and
+	 * evicted, the evictions that waited for a render, the distinct frame
+	 * shapes asked for (the first TARGET_SHAPES_NOTED of them noted), the
+	 * memory the kept targets hold now and at most, all the targets made
+	 * held, and the time making them took (microseconds).
+	 */
 	unsigned made;
 	unsigned evicted;
 	unsigned waited;
+	unsigned shapes;
+	struct powervr_target_shape shape_notes[TARGET_SHAPES_NOTED];
+	uint64_t kept_bytes;
+	uint64_t kept_peak;
+	uint64_t made_bytes;
+	uint64_t make_us;
 };
 
 static int list_make(struct powervr_render *render, struct powervr_session *session, uint32_t pages, struct powervr_target *owner, struct powervr_free_list *list);
@@ -152,6 +173,8 @@ static int target_memory(struct powervr_session *session, uint64_t bytes, struct
 static void target_records(struct powervr_target *target, uint32_t global_list);
 static int target_cleanup(struct powervr_render *render, struct powervr_session *session, struct powervr_target *target);
 static int target_outstanding(const struct powervr_session *session, const struct powervr_target *target);
+static void note_shape(struct powervr_targets *targets, const struct powervr_target_shape *shape);
+static uint64_t target_now_us(void);
 static int target_settle(struct powervr_render *render, struct powervr_session *session, struct powervr_target *target);
 static void target_destroy(struct powervr_render *render, struct powervr_session *session, struct powervr_target *target);
 static void target_discard(struct powervr_render *render, struct powervr_session *session, struct powervr_target *target);
@@ -295,6 +318,7 @@ powervr_session_target(
 	unsigned oldest;
 	unsigned index;
 	uint64_t started;
+	uint64_t made_started;
 	int busy;
 	int error;
 
@@ -317,6 +341,9 @@ powervr_session_target(
 			return error;
 		targets->global_made = 1;
 	}
+
+	/* Diagnostics: the distinct shapes asked for. */
+	note_shape(targets, shape);
 
 	/* A kept target of the same shape. */
 	targets->renders++;
@@ -360,6 +387,7 @@ powervr_session_target(
 		if (error != 0)
 			return error;
 		targets->evicted++;
+		targets->kept_bytes -= targets->kept[oldest]->bytes;
 		target_destroy(render, session, targets->kept[oldest]);
 		targets->count--;
 		targets->kept[oldest] = targets->kept[targets->count];
@@ -367,10 +395,16 @@ powervr_session_target(
 	}
 
 	/* A new target. */
+	made_started = target_now_us();
 	error = target_make(render, session, shape, &target);
 	powervr_timing_add(POWERVR_TIMING_TARGET_MAKE, started);
 	if (error != 0)
 		return error;
+	targets->make_us += target_now_us() - made_started;
+	targets->made_bytes += target->bytes;
+	targets->kept_bytes += target->bytes;
+	if (targets->kept_bytes > targets->kept_peak)
+		targets->kept_peak = targets->kept_bytes;
 
 	/* Kept, as the most recently used. */
 	target->used = targets->renders;
@@ -472,10 +506,12 @@ powervr_session_targets_destroy(
 	if (targets == NULL)
 		return;
 
-	/* Diagnostics: how often the session's frame shapes outnumbered its targets. */
-	if (POWERVR_DEBUG && targets->evicted != 0U)
-		kern_logf("powervr: session context 0x%x render targets: %u made, %u evicted, %u waited for a render\n",
-			  (unsigned)session->identity, targets->made, targets->evicted, targets->waited);
+	/* Diagnostics: how often the session's frame shapes outnumbered its targets, and what the targets cost. */
+	if (POWERVR_DEBUG && targets->made != 0U)
+		kern_logf("powervr: session context 0x%x render targets: %u made, %u evicted, %u waited for a render; %u shapes, kept %llu KiB at most, %llu KiB made, %llu us making (limit %u)\n",
+			  (unsigned)session->identity, targets->made, targets->evicted, targets->waited, targets->shapes,
+			  (unsigned long long)(targets->kept_peak >> 10), (unsigned long long)(targets->made_bytes >> 10),
+			  (unsigned long long)targets->make_us, (unsigned)TARGETS_MAX);
 
 	/* Each target, then the global list. */
 	for (index = 0; index < targets->count; index++)
@@ -791,6 +827,11 @@ target_make(
 	if (error != 0)
 		goto fail;
 
+	/* What the target holds: its buffers, its local list's pages and its firmware block. */
+	target->bytes = 2U * target->layout.macrolist_bytes + 2U * target->layout.region_header_bytes +
+			target->layout.vertex_heap_bytes + target->layout.tail_bytes +
+			(uint64_t)POWERVR_FREE_LIST_LOCAL_PAGES * POWERVR_PM_PAGE_BYTES + POWERVR_MIPS_PAGE_BYTES;
+
 	/* The firmware's block of both halves and their shared record. */
 	mutex_lock(&render->core->lock);
 
@@ -952,6 +993,55 @@ target_cleanup(
 	target->local.cleaned = 1;
 	target->cleaned = 1;
 	return 0;
+}
+
+/* Diagnostics: the fine counter in microseconds, or the scheduler's clock without it. */
+static uint64_t
+target_now_us(
+	void)
+{
+	uint64_t counter;
+	uint64_t frequency;
+	uint64_t us;
+	bool ok;
+
+	/* The fine counter, split so the product cannot overflow. */
+	ok = kern_rtc_read_counter(&counter, &frequency);
+	if (ok && frequency != 0U) {
+		us = (counter / frequency) * 1000000U + (counter % frequency) * 1000000U / frequency;
+		return us;
+	}
+
+	/* Succeeded: the scheduler's clock. */
+	us = kern_ticks_to_ns(sched_ticks()) / 1000U;
+	return us;
+}
+
+/* Diagnostics: counts a frame shape not asked for before (the first TARGET_SHAPES_NOTED are noted). */
+static void
+note_shape(
+	struct powervr_targets *targets,
+	const struct powervr_target_shape *shape)
+{
+	const struct powervr_target_shape *noted;
+	unsigned index;
+	unsigned limit;
+
+	/* A shape among the noted ones is not new. */
+	limit = targets->shapes;
+	if (limit > TARGET_SHAPES_NOTED)
+		limit = TARGET_SHAPES_NOTED;
+	for (index = 0U; index < limit; index++) {
+		noted = &targets->shape_notes[index];
+		if (noted->width == shape->width && noted->height == shape->height &&
+		    noted->samples == shape->samples && noted->layers == shape->layers)
+			return;
+	}
+
+	/* A new one: noted while there is room, counted always (past the room it may count one again). */
+	if (targets->shapes < TARGET_SHAPES_NOTED)
+		targets->shape_notes[targets->shapes] = *shape;
+	targets->shapes++;
 }
 
 /*
