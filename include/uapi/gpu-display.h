@@ -425,14 +425,15 @@ struct gpu_display_plane_state {
  * nothing changed.  ESTALE for an old generation, EBUSY when the lease is not
  * this open's (also when it ends while the call waits), ENXIO when
  * disconnected.  ETIMEDOUT when the adoption did not come: the output keeps
- * every borrowed image and counts as lost; the lease's later commits and
- * presents fail with ENXIO until the output counts refreshes again, when
- * the latest recorded state is shown and adopted as usual.  Releasing the
- * lease or closing the open lets the images go (the output then shows what
- * the driver leaves: the text console, which the first flip of the system
- * ended, does not draw on it again).  A record made while an earlier one
- * is not yet shown is shown after it without a further call; a later
- * record may replace it first.
+ * every borrowed image, the lease's later commits and presents fail with
+ * EBUSY, and releasing the lease or closing the open lets the images go
+ * (the output then shows what the driver leaves: the text console, which
+ * the first flip of the system ended, does not draw on it again).  The
+ * drivers differ here: powervr fails them with ENXIO only until the output
+ * counts refreshes again, then shows the latest recorded state and adopts
+ * it as usual.  A record made while an earlier one is not yet shown is
+ * shown after it without a further call; a later record may replace it
+ * first.
  */
 struct gpu_display_commit {
 	uint32_t version;
