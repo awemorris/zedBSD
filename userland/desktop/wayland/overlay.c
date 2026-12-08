@@ -466,6 +466,8 @@ overlay_find_nv12_subsurface_pass(
 			continue;
 		if ((want_above != 0U) ? (child->sub_above == 0U) : (child->sub_above != 0U))
 			continue;
+		if (child->overlay_refused)
+			continue;
 		if (child->current != NULL &&
 		    child->current->import != NULL &&
 		    child->current->import->nv12 &&
@@ -506,6 +508,7 @@ overlay_find_candidate(
 
 	cand = overlay_find_nv12_subsurface(top, 0U);
 	if (cand == NULL &&
+	    !top->overlay_refused &&
 	    top->fullscreen &&
 	    top->current != NULL &&
 	    top->current->import != NULL &&
@@ -584,6 +587,7 @@ kwl_overlay_pass(
 			server->overlay_max_src_h = caps.maxSrcHeight;
 			server->overlay_max_dst_w = caps.maxDstWidth;
 			server->overlay_max_dst_h = caps.maxDstHeight;
+			server->overlay_below_ok = caps.belowPrimary ? 1U : 0U;
 		} else {
 			server->overlay_supported = 0U;
 		}
@@ -604,6 +608,12 @@ kwl_overlay_pass(
 	}
 
 	below = (cand != top && cand->sub_above == 0U) ? 1U : 0U;
+
+	/* A video below its window needs an output that stacks the overlay below the primary. */
+	if (below && !server->overlay_below_ok) {
+		overlay_disable(server, "no-below");
+		return 0;
+	}
 	if (!below && server->glass && !server->bar_hidden && !top->fullscreen && logical_rect.y < KWL_GLASS_TOP) {
 		overlay_disable(server, "top-bar");
 		return 0;
@@ -662,10 +672,17 @@ kwl_overlay_pass(
 		    src_w == server->overlay_src_w &&
 		    src_h == server->overlay_src_h;
 
+	/*
+	 * A buffer the display cannot import (its limit on imports, or a
+	 * buffer it cannot scan) makes its surface composed from then on:
+	 * trying every frame swapped the overlay and the composition frame by
+	 * frame when only some of a video's buffers could be imported.
+	 */
 	if (buf->overlay_handle == 0U) {
 		memcpy(&desc, buf->scanout_desc, sizeof(desc));
 		res = vkImportOverlayBufferZEDBSD(compose->device, swapchain, buf->scanout_fd, &desc, &buf->overlay_handle);
 		if (res != VK_SUCCESS || buf->overlay_handle == 0U) {
+			cand->overlay_refused = 1U;
 			overlay_disable(server, "import-failed");
 			return 0;
 		}
@@ -693,8 +710,15 @@ kwl_overlay_pass(
 	present.acquireFenceFd = -1;
 	present.belowPrimary = below ? VK_TRUE : VK_FALSE;
 
+	/*
+	 * The fast path commits the overlay alone and draws nothing: only when
+	 * nothing else asked for a frame, now as well as before the commits
+	 * were taken (a step after them, such as the cursor plane's, may have
+	 * asked for one, which clearing the request lost).
+	 */
 	fast_path = same_geom &&
 		    !had_other_dirty &&
+		    !server->dirty &&
 		    !server->damaged &&
 		    compose->in_flight == 0U &&
 		    server->overlay_primary_skip_done;
@@ -702,7 +726,12 @@ kwl_overlay_pass(
 	if (fast_path) {
 		if (buf->overlay_handle != server->overlay_last_handle) {
 			res = vkCommitOverlayZEDBSD(swapchain, &present);
+
+			/* A frame still being written is committed on a later pass. */
+			if (res == VK_NOT_READY)
+				return 1;
 			if (res != VK_SUCCESS) {
+				cand->overlay_refused = 1U;
 				overlay_disable(server, "commit-failed");
 				return 0;
 			}
@@ -734,8 +763,6 @@ kwl_overlay_pass(
 			overlay_schedule_vblank(server);
 		}
 
-		server->dirty = 0;
-		server->damaged = 0;
 		server->overlay_active = 1U;
 		server->overlay_below = below;
 		server->overlay_surface = cand;
@@ -743,8 +770,15 @@ kwl_overlay_pass(
 		return 1;
 	}
 
+	/*
+	 * A refusal of the last scheduled state (or of this one) makes the
+	 * surface composed from now on; a frame still being written waits.
+	 */
 	res = vkScheduleOverlayZEDBSD(swapchain, &present);
+	if (res == VK_NOT_READY)
+		return 0;
 	if (res != VK_SUCCESS) {
+		cand->overlay_refused = 1U;
 		overlay_disable(server, "schedule-failed");
 		return 0;
 	}

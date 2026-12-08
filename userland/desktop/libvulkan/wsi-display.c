@@ -119,6 +119,15 @@ struct wsi_display_plane {
 	struct vulkan_allocator allocator;
 	struct wsi_display_connection *connection;
 	struct wsi_display_image *front;
+
+	/*
+	 * The primary images a recorded commit replaced (display_primary_commit),
+	 * linked through retire_next, each keeping its hold until the record
+	 * numbered its retire_sequence is adopted: the output may scan it until
+	 * then, so an acquire must not hand it out to be drawn.  display_mutex
+	 * protects the list and these images' retire fields.
+	 */
+	struct wsi_display_image *primary_retiring;
 	uint64_t identifier;
 	uint64_t display;
 	_Alignas(8) uint64_t frame;
@@ -161,6 +170,11 @@ struct wsi_display_plane {
 
 	/* External overlay staging for VK_ZEDBSD_display_overlay (plane 1). */
 	struct {
+		/*
+		 * A refusal of the scheduled overlay the next schedule or commit
+		 * reports, once (VK_SUCCESS for none).
+		 */
+		VkResult failed;
 		VkBool32 dirty;
 		VkBool32 shown;
 		VkBool32 below_primary;
@@ -323,6 +337,13 @@ static uint64_t display_overlay_now(void);
 static void display_overlay_log(uint32_t plane, uint64_t serial, uint64_t ticket, uint64_t min_primary, const char *path, const char *why, int result, uint64_t sequence, uint64_t adopted, uint64_t call_ns);
 
 static VkResult display_layouts(void *private_lease, struct gpu_image_layouts *request);
+static void display_primary_retire_locked(struct wsi_display_plane *plane, struct wsi_display_image *image, uint64_t sequence);
+static void display_primary_reap_locked(struct wsi_display_plane *plane, uint64_t adopted, VkBool32 every);
+static void display_primary_forget_locked(struct wsi_display_plane *plane, struct wsi_display_image *image);
+static uint64_t display_plane_adopted(struct wsi_display_plane *plane);
+static VkResult display_overlay_refusal(int native_error);
+static VkBool32 display_direct_fence_ready(int fence_fd);
+static VkResult display_direct_failed_take_locked(struct wsi_display_plane *plane);
 
 /* Future window-system adapters implement this same private presentation boundary. */
 const struct vulkan_wsi_platform_ops vulkan_wsi_display_platform = {
@@ -338,6 +359,51 @@ const struct vulkan_wsi_platform_ops vulkan_wsi_display_platform = {
 	NULL, NULL, NULL,
 	NULL, display_layouts
 };
+
+/*
+ * Gives the placement an exported image needs for an overlay plane of a
+ * display paired with the physical device to scan it.
+ *
+ * Each paired output with overlay planes names its placement in its scanout
+ * constraints (a display controller that reads one contiguous run below
+ * 4 GiB, or none at all); the union of them is the answer, the lowest DMA
+ * limit included.  An output that does not answer adds nothing, so a
+ * platform without such a display allocates as usual.
+ */
+void
+vulkan_wsi_display_overlay_placement(
+	struct VkPhysicalDevice_T *physical,
+	struct gpu_placement *placement)
+{
+	struct vulkan_wsi_output output;
+	struct gpu_scanout_constraints constraints;
+	uint32_t count;
+	uint32_t index;
+	VkResult error;
+
+	/* No placement unless a display asks for one. */
+	memset(placement, 0, sizeof(*placement));
+	count = 0U;
+	error = vulkan_wsi_display_query(physical, UINT32_MAX, &count, NULL);
+	if (error != VK_SUCCESS)
+		return;
+
+	/* Each paired output with overlay planes adds its placement. */
+	for (index = 0U; index < count; index++) {
+		error = vulkan_wsi_display_query(physical, index, &count, &output);
+		if (error != VK_SUCCESS)
+			continue;
+		if ((output.flags & VULKAN_WSI_OUTPUT_OVERLAYS) == 0U)
+			continue;
+		error = display_constraints_query(physical, &output, &constraints);
+		if (error != VK_SUCCESS)
+			continue;
+		placement->flags |= constraints.placement;
+		if (constraints.max_dma_address != 0U &&
+		    (placement->max_dma_address == 0U || constraints.max_dma_address < placement->max_dma_address))
+			placement->max_dma_address = constraints.max_dma_address;
+	}
+}
 
 /*
  * Queries paired native output discovery through its independent cached display open.
@@ -1307,6 +1373,8 @@ display_release_native(
 			__atomic_sub_fetch(&plane->front->holds, 1U, __ATOMIC_RELEASE);
 			plane->front = NULL;
 		}
+		if (status == 0)
+			display_primary_reap_locked(plane, 0U, VK_TRUE);
 
 		/* The output no longer reads any overlay image, whatever the release reported. */
 		pthread_mutex_lock(&display_overlay_mutex);
@@ -1632,6 +1700,9 @@ display_present_image_sync(
 	if (previous != NULL)
 		__atomic_sub_fetch(&previous->holds, 1U, __ATOMIC_RELEASE);
 
+	/* The frame is taken, so no earlier commit's primary is scanned any more. */
+	display_primary_reap_locked(lease->plane, 0U, VK_TRUE);
+
 	/* The completed sequence describes selection, not reuse of the newly selected allocation. */
 	*sequence = request.sequence;
 
@@ -1706,6 +1777,7 @@ display_destroy_image(
 		/* A later successful replacement must not dereference this retired wrapper. */
 		if (plane->front == image)
 			plane->front = NULL;
+		display_primary_forget_locked(plane, image);
 	}
 
 	/* Native destruction consumes only this alias, never the kernel's separate scanout reference. */
@@ -2014,6 +2086,7 @@ display_present_native(
 		__atomic_sub_fetch(&lease->plane->front->holds, 1U, __ATOMIC_RELEASE);
 		lease->plane->front = NULL;
 	}
+	display_primary_reap_locked(lease->plane, 0U, VK_TRUE);
 
 	*sequence = request.sequence;
 
@@ -2536,10 +2609,20 @@ display_present_primary(
  * Commits a primary image together with the held overlay changes its ticket
  * takes, then waits for the adoption as a synchronized selection does.
  *
- * A commit the output refuses for an overlay's sake (ENOSPC, EINVAL)
- * drops every taken change, whose chains are then out of date, and
- * leaves the primary unshown, so the screen keeps its earlier,
- * complete picture; the present itself still succeeds.
+ * A commit the output refuses for an overlay's sake (ENOSPC, EINVAL,
+ * EOPNOTSUPP) drops every taken change, whose chains are then out of date.
+ * When it carried the external overlay (vkScheduleOverlayZEDBSD), the
+ * refusal is kept for the overlay's caller, whose next schedule or commit
+ * reports it (so the compositor composes the video itself), and the
+ * primary is shown alone, over the overlay the output still shows;
+ * otherwise the primary is left unshown, so the screen keeps its earlier,
+ * complete picture.  The present itself succeeds either way.
+ *
+ * The image the primary replaced keeps its hold until the record is
+ * adopted (display_primary_retire_locked): the output scans it until then,
+ * and releasing it at the commit let an acquire hand it out to be drawn
+ * while it was still on the screen.  An adoption that does not come in a
+ * second reports the surface lost (the output, not the device).
  */
 static VkResult
 display_primary_commit(
@@ -2557,6 +2640,7 @@ display_primary_commit(
 	struct wsi_display_image *previous;
 	const struct gpu_image_descriptor *descriptor;
 	VkRect2D whole;
+	uint64_t adopted;
 	uint32_t taken[GPU_DISPLAY_OVERLAY_MAX];
 	uint32_t count;
 	uint32_t index;
@@ -2580,6 +2664,10 @@ display_primary_commit(
 		pthread_mutex_unlock(&display_mutex);
 		return VK_ERROR_OUT_OF_HOST_MEMORY;
 	}
+
+	/* Primary images of adopted records are no longer scanned. */
+	adopted = display_plane_adopted(plane);
+	display_primary_reap_locked(plane, adopted, VK_FALSE);
 
 	/* The taken changes are ready, and the commit names them with the primary. */
 	pthread_mutex_lock(&display_overlay_mutex);
@@ -2638,14 +2726,16 @@ display_primary_commit(
 	if (status != 0) {
 		/* An overlay the output cannot show keeps the earlier picture; any other refusal is the primary's too. */
 		why = "error";
-		dropped = display_error(native_error);
+		dropped = display_overlay_refusal(native_error);
 		if (native_error == ENOSPC) {
 			why = "nospace";
-			dropped = VK_ERROR_OUT_OF_DATE_KHR;
 		} else if (native_error == EINVAL) {
 			why = "invalid";
-			dropped = VK_ERROR_OUT_OF_DATE_KHR;
+		} else if (native_error == EOPNOTSUPP) {
+			why = "unsupported";
 		}
+		if (dropped == VK_SUCCESS)
+			dropped = display_error(native_error);
 
 		/* Every taken change is dropped, and its chain reports why. */
 		for (at = 0U; at + 1U < count; at++) {
@@ -2655,6 +2745,10 @@ display_primary_commit(
 					plane->direct_overlay.staged = NULL;
 				}
 				plane->direct_overlay.dirty = VK_FALSE;
+
+				/* The overlay's caller hears of the refusal at its next schedule or commit. */
+				if (dropped == VK_ERROR_OUT_OF_DATE_KHR)
+					plane->direct_overlay.failed = dropped;
 				continue;
 			}
 			overlay = &plane->overlays[taken[at]];
@@ -2668,8 +2762,18 @@ display_primary_commit(
 
 		vulkan_wsi_image_notify();
 
+		/* Without the refused external overlay the primary is shown alone, over what the overlay shows now. */
+		if (dropped == VK_ERROR_OUT_OF_DATE_KHR && direct_at != UINT32_MAX) {
+			error = display_present_image_sync(lease, image, VK_PRESENT_MODE_FIFO_KHR, sequence, wait_fd, wait_generation);
+			if (error != VK_SUCCESS)
+				return error;
+
+			/* Succeeded: the primary is shown; the overlay's caller composes the video from now on. */
+			return VK_SUCCESS;
+		}
+
 		/* The primary is not shown; its chain goes on unless the refusal was its own. */
-		if (native_error == ENOSPC || native_error == EINVAL)
+		if (dropped == VK_ERROR_OUT_OF_DATE_KHR)
 			return VK_SUCCESS;
 
 		/* Reports why the primary could not be shown. */
@@ -2729,7 +2833,11 @@ display_primary_commit(
 		previous = plane->front;
 		__atomic_add_fetch(&image->holds, 1U, __ATOMIC_RELEASE);
 		plane->front = image;
-		if (previous != NULL)
+
+		/* The replaced image is scanned until this record is adopted; its hold goes then. */
+		if (previous != NULL && previous != image)
+			display_primary_retire_locked(plane, previous, request.sequence);
+		else if (previous != NULL)
 			__atomic_sub_fetch(&previous->holds, 1U, __ATOMIC_RELEASE);
 	}
 	*sequence = request.sequence;
@@ -2737,13 +2845,21 @@ display_primary_commit(
 	/* The present returns once the output shows the record, as a synchronized selection does. */
 	error = display_overlay_wait(plane, request.sequence, 1000000000ULL);
 
+	/* The images of every adopted record are free now; others wait for a later adoption. */
+	adopted = display_plane_adopted(plane);
+	display_primary_reap_locked(plane, adopted, VK_FALSE);
+
 	pthread_mutex_unlock(&display_mutex);
 
 	vulkan_wsi_image_notify();
 
-	/* An adoption that did not come in a second loses the output as a selection's would. */
+	/*
+	 * An adoption that did not come in a second (the output stopped its
+	 * refreshes) loses the surface as a selection's would: the device is
+	 * not lost, and a device-lost report ended the compositor.
+	 */
 	if (error == VK_TIMEOUT || error == VK_NOT_READY)
-		return VK_ERROR_DEVICE_LOST;
+		return VK_ERROR_SURFACE_LOST_KHR;
 
 	/* Reports a lost lease or output during the wait. */
 	if (error != VK_SUCCESS)
@@ -4006,22 +4122,181 @@ display_overlay_log(
 	return;
 }
 
-/* Waits on an explicit acquire fence fd (if valid) before staging/committing an overlay buffer. */
+/*
+ * Retires a primary image a recorded commit replaced: it keeps its hold
+ * until the record numbered sequence is adopted.  The caller holds
+ * display_mutex.
+ */
 static void
-display_direct_wait_fence(
+display_primary_retire_locked(
+	struct wsi_display_plane *plane,
+	struct wsi_display_image *image,
+	uint64_t sequence)
+{
+	/* An image already retiring keeps its place; the extra hold goes now. */
+	if (image->retire_sequence != 0U) {
+		__atomic_sub_fetch(&image->holds, 1U, __ATOMIC_RELEASE);
+		if (sequence > image->retire_sequence)
+			image->retire_sequence = sequence;
+		return;
+	}
+
+	/* The image joins the plane's retiring primaries with the hold it had as the front. */
+	image->retire_sequence = sequence;
+	image->retire_next = plane->primary_retiring;
+	plane->primary_retiring = image;
+}
+
+/*
+ * Lets go of the retiring primary images whose record is adopted, or of
+ * every one (the output took a later frame, or the claim ended).  The
+ * caller holds display_mutex.
+ */
+static void
+display_primary_reap_locked(
+	struct wsi_display_plane *plane,
+	uint64_t adopted,
+	VkBool32 every)
+{
+	struct wsi_display_image **link;
+	struct wsi_display_image *image;
+
+	/* Unlinks each image the output no longer scans. */
+	link = &plane->primary_retiring;
+	while (*link != NULL) {
+		image = *link;
+		if (every == VK_FALSE && image->retire_sequence > adopted) {
+			link = &image->retire_next;
+			continue;
+		}
+		*link = image->retire_next;
+		image->retire_next = NULL;
+		image->retire_sequence = 0U;
+		__atomic_sub_fetch(&image->holds, 1U, __ATOMIC_RELEASE);
+	}
+}
+
+/*
+ * Takes a primary image out of the plane's retiring ones without its hold,
+ * as its wrapper is destroyed; the kernel keeps the buffer while it is
+ * scanned.  The caller holds display_mutex.
+ */
+static void
+display_primary_forget_locked(
+	struct wsi_display_plane *plane,
+	struct wsi_display_image *image)
+{
+	struct wsi_display_image **link;
+
+	/* Overlay images are never on the primary's list. */
+	if (image->overlay != 0U)
+		return;
+
+	/* Finds and unlinks it. */
+	link = &plane->primary_retiring;
+	while (*link != NULL && *link != image)
+		link = &(*link)->retire_next;
+	if (*link == NULL)
+		return;
+	*link = image->retire_next;
+	image->retire_next = NULL;
+	image->retire_sequence = 0U;
+}
+
+/* Reads the highest record number the output reported adopted. */
+static uint64_t
+display_plane_adopted(
+	struct wsi_display_plane *plane)
+{
+	uint64_t adopted;
+
+	/* The overlay lock protects the number. */
+	pthread_mutex_lock(&display_overlay_mutex);
+
+	adopted = plane->adopted;
+
+	pthread_mutex_unlock(&display_overlay_mutex);
+
+	/* Succeeded: the number. */
+	return adopted;
+}
+
+/*
+ * Gives what a refused overlay state reports to its caller: an overlay the
+ * output cannot show (beyond its limits, not accepted, or below the
+ * primary on an output that cannot stack it so) is out of date, and the
+ * caller composes it instead; VK_SUCCESS for any other refusal, which is
+ * the output's.
+ */
+static VkResult
+display_overlay_refusal(
+	int native_error)
+{
+	/* Beyond the overlay's limits. */
+	if (native_error == ENOSPC)
+		return VK_ERROR_OUT_OF_DATE_KHR;
+
+	/* A state the output does not accept. */
+	if (native_error == EINVAL)
+		return VK_ERROR_OUT_OF_DATE_KHR;
+
+	/* A stacking the output does not have. */
+	if (native_error == EOPNOTSUPP)
+		return VK_ERROR_OUT_OF_DATE_KHR;
+
+	/* Not the overlay's: the caller maps it as the output's. */
+	return VK_SUCCESS;
+}
+
+/*
+ * Reports whether an overlay frame's acquire fence is done: no fence (-1),
+ * or one readable now.  Nothing is waited for and the fence stays the
+ * caller's.  A fence that reports an error or a hang-up counts as done, as
+ * the compositor's own check of a commit's fences does.
+ */
+static VkBool32
+display_direct_fence_ready(
 	int fence_fd)
 {
-	struct pollfd pfd;
+	struct pollfd check;
 	int status;
 
+	/* No fence: the caller made sure the frame is complete. */
 	if (fence_fd < 0)
-		return;
-	pfd.fd = fence_fd;
-	pfd.events = POLLIN;
-	pfd.revents = 0;
+		return VK_TRUE;
+
+	/* The fence's state now, asked again after a signal. */
+	check.fd = fence_fd;
+	check.events = POLLIN;
+	check.revents = 0;
 	do {
-		status = poll(&pfd, 1, 100);
+		status = poll(&check, 1, 0);
 	} while (status < 0 && errno == EINTR);
+
+	/* Still being written. */
+	if (status == 0)
+		return VK_FALSE;
+
+	/* Succeeded: done, failed or unreadable, which is not waited for. */
+	return VK_TRUE;
+}
+
+/*
+ * Reports a refusal of the scheduled overlay kept for the caller, once.
+ * The caller holds display_overlay_mutex.
+ */
+static VkResult
+display_direct_failed_take_locked(
+	struct wsi_display_plane *plane)
+{
+	VkResult failed;
+
+	/* The refusal goes to one call. */
+	failed = plane->direct_overlay.failed;
+	plane->direct_overlay.failed = VK_SUCCESS;
+
+	/* Reports the refusal, or VK_SUCCESS for none. */
+	return failed;
 }
 
 /* Queries hardware overlay plane 1 limits and supported pixel formats for a display swapchain. */
@@ -4065,7 +4340,12 @@ vkQueryOverlayCapsZEDBSD(
 	pCaps->maxSrcHeight = info.max_src_height;
 	pCaps->maxDstWidth = info.max_dst_width;
 	pCaps->maxDstHeight = info.max_dst_height;
-	pCaps->scaleFlags = info.flags;
+	pCaps->scaleFlags = info.flags & ~GPU_DISPLAY_OVERLAY_BELOW;
+
+	/* Only an output that stacks the overlay below the primary takes belowPrimary. */
+	pCaps->belowPrimary = VK_FALSE;
+	if ((info.flags & GPU_DISPLAY_OVERLAY_BELOW) != 0U)
+		pCaps->belowPrimary = VK_TRUE;
 	return VK_SUCCESS;
 }
 
@@ -4106,7 +4386,17 @@ vkImportOverlayBufferZEDBSD(
 	return VK_SUCCESS;
 }
 
-/* Releases an imported external overlay buffer after ensuring hardware no longer reads it. */
+/*
+ * Releases an imported external overlay buffer.
+ *
+ * The output may still show it, or a scheduled state may name it: the
+ * library forgets it at once (a staged state naming it is dropped, and the
+ * plane's record of it goes), and the kernel keeps the buffer itself until
+ * the plane let it go and that was taken (the display's resource outlives
+ * its destruction while the plane holds it).  Hiding it first with a
+ * commit of its own showed the primary's hole black until the next
+ * primary, and made the caller wait up to two seconds.
+ */
 void
 vkDestroyOverlayBufferZEDBSD(
 	VkSwapchainKHR swapchain,
@@ -4115,51 +4405,56 @@ vkDestroyOverlayBufferZEDBSD(
 	struct wsi_display_lease *lease;
 	struct wsi_display_plane *plane;
 	struct wsi_display_image *image;
-	uint64_t target;
 
 	if (handle == 0U)
 		return;
 	image = (struct wsi_display_image *)(uintptr_t)handle;
-	lease = vulkan_wsi_swapchain_display_lease != NULL ? vulkan_wsi_swapchain_display_lease(swapchain) : NULL;
-	if (lease != NULL && lease->plane != NULL) {
-		int need_hide;
+	lease = NULL;
+	if (vulkan_wsi_swapchain_display_lease != NULL)
+		lease = vulkan_wsi_swapchain_display_lease(swapchain);
 
+	/* The plane forgets every reference it has to the image. */
+	if (lease != NULL && lease->plane != NULL) {
 		plane = lease->plane;
 		pthread_mutex_lock(&display_overlay_mutex);
-		need_hide = plane->direct_overlay.active == image;
-		pthread_mutex_unlock(&display_overlay_mutex);
-		if (need_hide) {
-			VkOverlayPresentZEDBSD hide;
 
-			memset(&hide, 0, sizeof(hide));
-			hide.acquireFenceFd = -1;
-			(void)vkCommitOverlayZEDBSD(swapchain, &hide);
-		}
-		pthread_mutex_lock(&display_overlay_mutex);
 		if (plane->direct_overlay.staged == image) {
 			image->holds--;
 			plane->direct_overlay.staged = NULL;
 			plane->direct_overlay.dirty = VK_FALSE;
 		}
-		(void)display_overlay_reap_locked(plane, VK_FALSE);
-		target = image->retire_sequence;
-		pthread_mutex_unlock(&display_overlay_mutex);
-		if (target != 0U)
-			(void)display_overlay_wait(plane, target, 1000000000ULL);
-		pthread_mutex_lock(&display_overlay_mutex);
-		(void)display_overlay_reap_locked(plane, VK_FALSE);
 		if (plane->direct_overlay.active == image) {
 			image->holds--;
 			plane->direct_overlay.active = NULL;
 		}
 		if (image->retire_sequence != 0U)
 			display_overlay_unretire_locked(&plane->overlays[0], image);
+
 		pthread_mutex_unlock(&display_overlay_mutex);
 	}
+
+	/*
+	 * The wrapper goes; the kernel keeps the buffer while the output reads
+	 * it.  It is no overlay swapchain's image, so the swapchain's retire
+	 * (which reads its claim, possibly gone with the swapchain) is skipped.
+	 */
+	pthread_mutex_lock(&display_overlay_mutex);
+
+	image->overlay = 0U;
+	image->claim = NULL;
+
+	pthread_mutex_unlock(&display_overlay_mutex);
+
 	display_destroy_image(image);
 }
 
-/* Stages an external overlay update to be committed atomically with the next primary frame. */
+/*
+ * Stages an external overlay update to be committed atomically with the
+ * next primary frame.  VK_NOT_READY when the frame's acquire fence is not
+ * done yet (nothing is staged; the caller asks again later), and
+ * VK_ERROR_OUT_OF_DATE_KHR once when the output refused the last scheduled
+ * state (the caller composes the video instead).
+ */
 VkResult
 vkScheduleOverlayZEDBSD(
 	VkSwapchainKHR swapchain,
@@ -4169,6 +4464,8 @@ vkScheduleOverlayZEDBSD(
 	struct wsi_display_plane *plane;
 	struct wsi_display_image *image;
 	struct wsi_display_image *prev_staged;
+	VkBool32 ready;
+	VkResult failed;
 
 	if (pPresent == NULL)
 		return VK_ERROR_INITIALIZATION_FAILED;
@@ -4178,17 +4475,29 @@ vkScheduleOverlayZEDBSD(
 	if (lease == NULL || lease->plane == NULL || lease->plane->overlay_count < 1U)
 		return VK_ERROR_FEATURE_NOT_PRESENT;
 
+	image = NULL;
 	if (pPresent->shown != VK_FALSE) {
 		if (pPresent->bufferHandle == 0U)
 			return VK_ERROR_INITIALIZATION_FAILED;
-		display_direct_wait_fence(pPresent->acquireFenceFd);
+		ready = display_direct_fence_ready(pPresent->acquireFenceFd);
+		if (ready == VK_FALSE)
+			return VK_NOT_READY;
 		image = (struct wsi_display_image *)(uintptr_t)pPresent->bufferHandle;
-	} else {
-		image = NULL;
 	}
 
 	plane = lease->plane;
 	pthread_mutex_lock(&display_overlay_mutex);
+
+	/* A refused earlier state is reported to a state that shows the overlay; hiding it always goes. */
+	if (pPresent->shown != VK_FALSE) {
+		failed = display_direct_failed_take_locked(plane);
+		if (failed != VK_SUCCESS) {
+			pthread_mutex_unlock(&display_overlay_mutex);
+			return failed;
+		}
+	} else {
+		plane->direct_overlay.failed = VK_SUCCESS;
+	}
 
 	prev_staged = plane->direct_overlay.staged;
 	if (image != NULL)
@@ -4213,7 +4522,19 @@ vkScheduleOverlayZEDBSD(
 	return VK_SUCCESS;
 }
 
-/* Commits an external overlay frame immediately while keeping the current primary image, waiting for vblank adoption. */
+/*
+ * Commits an external overlay frame while keeping the current primary
+ * image, without waiting for the output to show it.
+ *
+ * The kernel records the state at once and shows it from the next refresh
+ * it can: a state recorded while an earlier one is not yet shown follows
+ * it without another call (a later state may replace it first).  The
+ * image it replaced stays in use (vkOverlayBufferInUseZEDBSD) until the
+ * record is adopted.  VK_NOT_READY when the frame's acquire fence is not
+ * done yet; VK_ERROR_OUT_OF_DATE_KHR when the output cannot show the
+ * state (or refused the last scheduled one), and the caller composes the
+ * video instead.
+ */
 VkResult
 vkCommitOverlayZEDBSD(
 	VkSwapchainKHR swapchain,
@@ -4226,6 +4547,8 @@ vkCommitOverlayZEDBSD(
 	VkRect2D src;
 	VkRect2D dst;
 	uint64_t serial;
+	VkBool32 ready;
+	VkResult failed;
 	VkResult error;
 	int status;
 	int native_error;
@@ -4238,13 +4561,14 @@ vkCommitOverlayZEDBSD(
 	if (lease == NULL || lease->plane == NULL || lease->plane->overlay_count < 1U)
 		return VK_ERROR_FEATURE_NOT_PRESENT;
 
+	image = NULL;
 	if (pPresent->shown != VK_FALSE) {
 		if (pPresent->bufferHandle == 0U)
 			return VK_ERROR_INITIALIZATION_FAILED;
-		display_direct_wait_fence(pPresent->acquireFenceFd);
+		ready = display_direct_fence_ready(pPresent->acquireFenceFd);
+		if (ready == VK_FALSE)
+			return VK_NOT_READY;
 		image = (struct wsi_display_image *)(uintptr_t)pPresent->bufferHandle;
-	} else {
-		image = NULL;
 	}
 
 	plane = lease->plane;
@@ -4264,6 +4588,16 @@ vkCommitOverlayZEDBSD(
 	}
 
 	pthread_mutex_lock(&display_overlay_mutex);
+
+	/* A refused earlier scheduled state is reported first. */
+	if (pPresent->shown != VK_FALSE) {
+		failed = display_direct_failed_take_locked(plane);
+		if (failed != VK_SUCCESS) {
+			pthread_mutex_unlock(&display_overlay_mutex);
+			pthread_mutex_unlock(&display_mutex);
+			return failed;
+		}
+	}
 
 	/* Standalone commit supersedes any earlier staged direct overlay update. */
 	if (plane->direct_overlay.staged != NULL) {
@@ -4291,7 +4625,9 @@ vkCommitOverlayZEDBSD(
 	if (status != 0) {
 		if (image != NULL)
 			image->holds--;
-		error = display_error(native_error);
+		error = display_overlay_refusal(native_error);
+		if (error == VK_SUCCESS)
+			error = display_error(native_error);
 		pthread_mutex_unlock(&display_overlay_mutex);
 		pthread_mutex_unlock(&display_mutex);
 		return error;
@@ -4314,24 +4650,79 @@ vkCommitOverlayZEDBSD(
 	return VK_SUCCESS;
 }
 
-/* Reports whether hardware scanout or staging still retains a reference on an imported overlay buffer. */
+/*
+ * Reports whether the output still shows, or may still show, an imported
+ * overlay buffer, or a staged state names it.
+ *
+ * A buffer a recorded state replaced is in use until that record is
+ * adopted; the kernel is asked (without waiting) whether it is, so the
+ * buffer goes back as soon as the output no longer reads it rather than
+ * at the caller's next commit.
+ */
 VkBool32
 vkOverlayBufferInUseZEDBSD(
 	VkSwapchainKHR swapchain,
 	uint64_t handle)
 {
 	struct wsi_display_lease *lease;
+	struct wsi_display_plane *plane;
 	struct wsi_display_image *image;
+	struct gpu_display_wait request;
+	uint64_t target;
 	VkBool32 in_use;
+	int status;
 
 	if (handle == 0U)
 		return VK_FALSE;
 	image = (struct wsi_display_image *)(uintptr_t)handle;
-	lease = vulkan_wsi_swapchain_display_lease != NULL ? vulkan_wsi_swapchain_display_lease(swapchain) : NULL;
+	lease = NULL;
+	if (vulkan_wsi_swapchain_display_lease != NULL)
+		lease = vulkan_wsi_swapchain_display_lease(swapchain);
+	plane = NULL;
+	if (lease != NULL)
+		plane = lease->plane;
+
+	/* The record whose adoption frees a retiring buffer, when the claim does not know it adopted yet. */
+	target = 0U;
 	pthread_mutex_lock(&display_overlay_mutex);
-	if (lease != NULL && lease->plane != NULL)
-		(void)display_overlay_reap_locked(lease->plane, VK_FALSE);
-	in_use = image->holds != 0U ? VK_TRUE : VK_FALSE;
+
+	if (plane != NULL) {
+		(void)display_overlay_reap_locked(plane, VK_FALSE);
+		if (image->retire_sequence > plane->adopted)
+			target = image->retire_sequence;
+	}
+
 	pthread_mutex_unlock(&display_overlay_mutex);
+
+	/* Asks the kernel without waiting; its answer raises the claim's adopted number. */
+	if (target != 0U) {
+		memset(&request, 0, sizeof(request));
+		request.version = GPU_ABI_VERSION;
+		request.size = sizeof(request);
+		request.lease = plane->identifier;
+		request.sequence = target;
+		request.timeout_ns = 0U;
+		status = ioctl(plane->connection->fd, GPU_DISPLAY_WAIT, &request);
+		if (status == 0) {
+			pthread_mutex_lock(&display_overlay_mutex);
+
+			display_overlay_adopted_locked(plane, request.completed_sequence);
+
+			pthread_mutex_unlock(&display_overlay_mutex);
+		}
+	}
+
+	/* In use while any hold is left after the adopted records let theirs go. */
+	pthread_mutex_lock(&display_overlay_mutex);
+
+	if (plane != NULL)
+		(void)display_overlay_reap_locked(plane, VK_FALSE);
+	in_use = VK_FALSE;
+	if (image->holds != 0U)
+		in_use = VK_TRUE;
+
+	pthread_mutex_unlock(&display_overlay_mutex);
+
+	/* Reports whether the buffer is still the output's. */
 	return in_use;
 }

@@ -10,6 +10,7 @@
  */
 
 #include "internal.h"
+#include "wsi-internal.h"
 #include <uapi/gpu-scanout.h>
 
 #include <uapi/gpu.h>
@@ -72,6 +73,7 @@ vkAllocateMemory(
 	const VkBaseInStructure *next;
 	const VkImportMemoryFdInfoKHR *import;
 	const VkExportMemoryAllocateInfo *export;
+	struct gpu_placement placement;
 	VkExternalMemoryHandleTypeFlags types;
 	VkBool32 dedicated;
 	VkResult status;
@@ -131,20 +133,26 @@ vkAllocateMemory(
 	     import->fd < 0))
 		return VK_ERROR_INVALID_EXTERNAL_HANDLE;
 
-	/* Import uses the retained allocation; BLOB_FD export uses DMA32 contiguous placement. */
+	/*
+	 * Import uses the retained allocation.  A BLOB_FD export is placed as
+	 * the overlay planes of the displays paired with the device need it
+	 * (one contiguous run below 4 GiB for the VisionFive 2's controller,
+	 * nothing for a display that reads any pages); without such a need it
+	 * is an ordinary shared allocation, as on a platform without overlays.
+	 */
 	if (import != NULL) {
 		if (import->handleType == VK_EXTERNAL_MEMORY_HANDLE_TYPE_BLOB_FD_BIT_ZEDBSD)
 			status = memory_import_image_fd(owner, info, allocator, import->fd, memory);
 		else
 			status = memory_import_fd(owner, info, allocator, import->fd, memory);
 	} else if ((types & VK_EXTERNAL_MEMORY_HANDLE_TYPE_BLOB_FD_BIT_ZEDBSD) != 0U) {
-		struct gpu_placement placement;
-
-		memset(&placement, 0, sizeof(placement));
-		placement.flags = GPU_PLACEMENT_DMA32 | GPU_PLACEMENT_CONTIGUOUS;
-		placement.alignment = VULKAN_MEMORY_PAGE;
-		placement.max_dma_address = 0xffffffffULL;
-		status = vulkan_memory_allocate_placed(device, info, allocator, &placement, memory);
+		vulkan_wsi_display_overlay_placement(owner->physical, &placement);
+		if (placement.flags != 0U) {
+			placement.alignment = VULKAN_MEMORY_PAGE;
+			status = vulkan_memory_allocate_placed(device, info, allocator, &placement, memory);
+		} else {
+			status = vulkan_memory_allocate(device, info, allocator, VK_TRUE, memory);
+		}
 	} else {
 		status = vulkan_memory_allocate(device, info, allocator, types != 0U, memory);
 	}

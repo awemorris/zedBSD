@@ -593,6 +593,12 @@ struct kwl_object {
 	unsigned has_scanout_desc;
 	unsigned char scanout_desc[64];
 	uint64_t overlay_handle;
+	/*
+	 * A surface whose video the overlay plane could not take (its import
+	 * or a commit was refused): it is composed from then on, rather than
+	 * tried again every frame and switched between the two (overlay.c).
+	 */
+	unsigned overlay_refused;
 	/* The OS module retains buffer descriptors or protocol params until final object retirement. */
 	void *gpu_private;
 	/* A gone client's buffer waiting in the server's retiring list (objects.c, BUG-239): the next one. */
@@ -2450,6 +2456,8 @@ struct kwl_server {
 	uint32_t overlay_max_src_h;
 	uint32_t overlay_max_dst_w;
 	uint32_t overlay_max_dst_h;
+	/* The output stacks the overlay below the primary (VkOverlayCapsZEDBSD.belowPrimary). */
+	unsigned overlay_below_ok;
 	unsigned overlay_active;
 	unsigned overlay_below;
 	unsigned overlay_primary_skip_done;
