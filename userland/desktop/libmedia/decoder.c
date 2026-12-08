@@ -699,7 +699,7 @@ media_frame_gpu_scanout_image(
 	if (frame == NULL || frame->ops->picture_gpu == NULL || image == NULL)
 		return ENOTSUP;
 
-	/* The kernel's description with the picture's colour. */
+	/* The kernel's description. */
 	error = media_picture_gpu_scanout_image(frame->picture, image);
 	if (error != 0)
 		return error;

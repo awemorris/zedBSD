@@ -423,22 +423,37 @@ i915_vkc_read_float(
 
 /*
  * Skips the one optional external-memory declaration libvulkan may chain to
- * a buffer or an image.
+ * a buffer or an image, keeping the layout record an image's declaration
+ * may chain (reader->layout_tiling and layout_parameter, 0 for none).
  */
 void
 i915_vkc_skip_external_chain(
 	struct i915_wire_reader *reader)
 {
 	uint64_t present;
+	uint64_t chained;
+
+	/* No layout record unless this declaration chains one. */
+	reader->layout_tiling = 0U;
+	reader->layout_parameter = 0U;
 
 	/* Reads whether a declaration follows (wire.c: [present], then the record). */
 	present = drv_i915_wire_read_u64(reader);
 	if (present == 0U)
 		return;
 
-	/* Skips the record: [sType][pNext = 0][handle types]. */
+	/* The record: [sType][pNext], the layout record when pNext is 1, then [handle types]. */
 	(void)drv_i915_wire_read_u32(reader);
-	(void)drv_i915_wire_read_u64(reader);
+	chained = drv_i915_wire_read_u64(reader);
+	if (chained != 0U) {
+		/* The layout record: [sType][pNext = 0][tiling][parameter]. */
+		(void)drv_i915_wire_read_u32(reader);
+		chained = drv_i915_wire_read_u64(reader);
+		if (chained != 0U)
+			reader->error = 1;
+		reader->layout_tiling = drv_i915_wire_read_u32(reader);
+		reader->layout_parameter = drv_i915_wire_read_u32(reader);
+	}
 	(void)drv_i915_wire_read_u32(reader);
 }
 

@@ -513,8 +513,9 @@ media_picture_gpu_scanout(
 
 /*
  * Gives the description the kernel recorded for a GPU picture's scanout
- * capability, with the picture's colour space and range (MEDIA_COLOUR_*
- * are GPU_IMAGE_NV12_BT*).
+ * capability, unchanged: an importer compares what it is handed with the
+ * kernel's record, so the picture's colour space and range go separately
+ * (media_gpu_picture), until the export records them.
  */
 int
 media_picture_gpu_scanout_image(
@@ -530,14 +531,8 @@ media_picture_gpu_scanout_image(
 	if (slots == NULL || slots->scanout_fd[picture->gpu_slot] < 0)
 		return ENOTSUP;
 
-	/* The kernel's description, with this picture's colour. */
+	/* Succeeded: the kernel's description, to hand on with the capability. */
 	*image = slots->scanout_image[picture->gpu_slot];
-	image->layout_parameter &= ~(GPU_IMAGE_NV12_COLORSPACE_MASK | GPU_IMAGE_NV12_FULL_RANGE);
-	image->layout_parameter |= (picture->colour << GPU_IMAGE_NV12_COLORSPACE_SHIFT) & GPU_IMAGE_NV12_COLORSPACE_MASK;
-	if (picture->full_range != 0)
-		image->layout_parameter |= GPU_IMAGE_NV12_FULL_RANGE;
-
-	/* Succeeded: the description to hand on with the capability. */
 	return 0;
 }
 

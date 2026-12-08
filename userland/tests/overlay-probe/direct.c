@@ -499,12 +499,14 @@ direct_open(
 {
 	static const char *const instance_names[] = {
 		VK_KHR_SURFACE_EXTENSION_NAME,
-		VK_KHR_DISPLAY_EXTENSION_NAME
+		VK_KHR_DISPLAY_EXTENSION_NAME,
+		VK_EXT_DISPLAY_SURFACE_COUNTER_EXTENSION_NAME
 	};
 	static const char *const device_names[] = {
 		VK_KHR_SWAPCHAIN_EXTENSION_NAME,
 		VK_EXT_DISPLAY_CONTROL_EXTENSION_NAME
 	};
+	VkExtensionProperties extensions[64];
 	VkApplicationInfo application;
 	VkInstanceCreateInfo instance;
 	VkDeviceQueueCreateInfo queue;
@@ -518,10 +520,25 @@ direct_open(
 	float priority;
 	uint32_t count;
 	uint32_t index;
+	uint32_t instance_count;
+	uint32_t device_count;
+	int match;
 	VkResult status;
 
-	/* The instance with direct displays. */
+	/* The surface counters the display control depends on, when offered. */
 	memset(state, 0, sizeof(*state));
+	instance_count = 2U;
+	count = sizeof(extensions) / sizeof(extensions[0]);
+	status = vkEnumerateInstanceExtensionProperties(NULL, &count, extensions);
+	if (status != VK_SUCCESS && status != VK_INCOMPLETE)
+		return status;
+	for (index = 0U; index < count; index++) {
+		match = strcmp(extensions[index].extensionName, VK_EXT_DISPLAY_SURFACE_COUNTER_EXTENSION_NAME);
+		if (match == 0)
+			instance_count = 3U;
+	}
+
+	/* The instance with direct displays. */
 	memset(&application, 0, sizeof(application));
 	application.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
 	application.pApplicationName = "overlay-probe";
@@ -529,7 +546,7 @@ direct_open(
 	memset(&instance, 0, sizeof(instance));
 	instance.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
 	instance.pApplicationInfo = &application;
-	instance.enabledExtensionCount = 2U;
+	instance.enabledExtensionCount = instance_count;
 	instance.ppEnabledExtensionNames = instance_names;
 	status = vkCreateInstance(&instance, NULL, &state->instance);
 	if (status != VK_SUCCESS)
@@ -554,6 +571,19 @@ direct_open(
 		return VK_ERROR_INITIALIZATION_FAILED;
 	state->family = index;
 
+	/* The display control, when offered with the surface counters. */
+	device_count = 1U;
+	count = sizeof(extensions) / sizeof(extensions[0]);
+	status = vkEnumerateDeviceExtensionProperties(state->physical, NULL, &count, extensions);
+	if (status != VK_SUCCESS && status != VK_INCOMPLETE)
+		return status;
+	for (index = 0U; index < count; index++) {
+		match = strcmp(extensions[index].extensionName, VK_EXT_DISPLAY_CONTROL_EXTENSION_NAME);
+		if (match == 0 && instance_count == 3U)
+			device_count = 2U;
+	}
+	printf("OVERLAY extensions surface-counter=%u display-control=%u\n", instance_count - 2U, device_count - 1U);
+
 	/* The device with the swapchain and the display control. */
 	priority = 1.0f;
 	memset(&queue, 0, sizeof(queue));
@@ -565,7 +595,7 @@ direct_open(
 	device.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
 	device.queueCreateInfoCount = 1U;
 	device.pQueueCreateInfos = &queue;
-	device.enabledExtensionCount = 2U;
+	device.enabledExtensionCount = device_count;
 	device.ppEnabledExtensionNames = device_names;
 	status = vkCreateDevice(state->physical, &device, NULL, &state->device);
 	if (status != VK_SUCCESS)

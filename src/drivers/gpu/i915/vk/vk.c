@@ -241,6 +241,8 @@ drv_i915_render_execute(
 	reader.size = bytes;
 	reader.offset = 0U;
 	reader.error = 0;
+	reader.layout_tiling = 0U;
+	reader.layout_parameter = 0U;
 
 	/* Bounds the replies against the selected region; a stream without one has no room. */
 	writer.base = reply;

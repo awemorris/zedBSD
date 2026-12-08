@@ -94,6 +94,14 @@ struct i915_wire_reader {
 
 	/* Nonzero after a read ran past the end or the stream was refused. */
 	int error;
+
+	/*
+	 * The layout record (a GPU_IMAGE_* tiling and its parameter) the last
+	 * external-memory declaration read chained, 0 for none: an image
+	 * created with it is placed as it names (i915_vkc_skip_external_chain).
+	 */
+	uint32_t layout_tiling;
+	uint32_t layout_parameter;
 };
 
 /*

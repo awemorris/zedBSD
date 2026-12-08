@@ -117,11 +117,22 @@ drv_i915_gfx_create_image(
 	if (reader->error != 0)
 		return EINVAL;
 
-	/* Decides whether the image has a layout the executor supports: an NV12 picture is the video decoder's. */
+	/*
+	 * Decides whether the image has a layout the executor supports: an NV12
+	 * picture is the video decoder's; a layout record (an import of a
+	 * shared picture) names only the decoder's Y tiles of an optimal NV12
+	 * picture, checked against its CbCr offset once it is laid out.
+	 */
 	if (info.format == VK_FORMAT_G8_B8R8_2PLANE_420_UNORM)
 		supported = i915_gfx_video_image_supported(session, &info);
 	else
 		supported = i915_gfx_image_supported(&info);
+	if (reader->layout_tiling != 0U) {
+		if (info.format != VK_FORMAT_G8_B8R8_2PLANE_420_UNORM ||
+		    info.tiling != VK_IMAGE_TILING_OPTIMAL ||
+		    reader->layout_tiling != GPU_IMAGE_INTEL_TILE_Y)
+			supported = 0;
+	}
 
 	/* Refuses any other image by name, and allocates a supported one. */
 	image = NULL;
@@ -157,6 +168,17 @@ drv_i915_gfx_create_image(
 		if ((info.flags & VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT) != 0U)
 			image->cube = 1U;
 		(void)drv_i915_gfx_image_layout(image);
+
+		/* A layout record names the CbCr offset the picture has here, or the image is refused. */
+		if (reader->layout_tiling != 0U &&
+		    (reader->layout_parameter & GPU_IMAGE_NV12_UV_OFFSET_MASK) != (uint32_t)(image->chroma_offset >> GPU_IMAGE_NV12_UV_OFFSET_SHIFT)) {
+			kern_logf("i915: vk: XXX vkCreateImage refused: a layout record's CbCr offset %u x 64 is not the picture's %llu\n",
+				  reader->layout_parameter & GPU_IMAGE_NV12_UV_OFFSET_MASK,
+				  (unsigned long long)image->chroma_offset);
+			kern_free(image);
+			image = NULL;
+			error = ENOTSUP;
+		}
 	}
 
 	/* Publishes the image and answers; a refused or failed image is reported there. */
