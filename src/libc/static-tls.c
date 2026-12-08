@@ -62,14 +62,15 @@ __rtld_thread_alloc(
 		return -1;
 	if (prefix.distance < prefix.memory_size)
 		return -1;
-	if (prefix.distance > KERN_TLS_MEMORY_MAX + KERN_TLS_ALIGN_MAX)
+	if (prefix.distance > KERN_TLS_MEMORY_MAX + KERN_TLS_ALIGN_MAX +
+	    KERN_TLS_STATIC_GAP)
 		return -1;
 	if (prefix.template_size != 0 && prefix.template_address == 0)
 		return -1;
 
 	/* Places the control block and the block the way exec placed the first. */
-	kern_tls_static_layout(prefix.distance, STATIC_TLS_PAGE_SIZE,
-	    KERN_TLS_STATIC_VARIANT, &layout);
+	kern_tls_static_layout(prefix.distance, prefix.memory_size,
+	    STATIC_TLS_PAGE_SIZE, KERN_TLS_STATIC_VARIANT, &layout);
 	mapping = mmap(NULL, layout.mapping_size, PROT_READ | PROT_WRITE,
 	    MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
 	if (mapping == MAP_FAILED)

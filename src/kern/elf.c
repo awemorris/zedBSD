@@ -918,9 +918,9 @@ load_static_tls(
 #endif
 	/* Places the control block and the block the way the C library does. */
 	distance = kern_tls_static_distance(tls->vaddr, tls->memsz, alignment,
-	    KERN_TLS_STATIC_VARIANT);
-	kern_tls_static_layout(distance, PAGE_SIZE, KERN_TLS_STATIC_VARIANT,
-	    &layout);
+	    KERN_TLS_STATIC_GAP, KERN_TLS_STATIC_VARIANT);
+	kern_tls_static_layout(distance, (size_t)tls->memsz, PAGE_SIZE,
+	    KERN_TLS_STATIC_VARIANT, &layout);
 	template_size = ((size_t)tls->filesz + PAGE_SIZE - 1U) &
 	    ~(size_t)(PAGE_SIZE - 1U);
 	template_address = 0;
