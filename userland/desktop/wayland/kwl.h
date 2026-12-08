@@ -2488,6 +2488,16 @@ struct kwl_server {
 	 * usual.  Not the refusal's latch (overlay_refused).
 	 */
 	uint64_t overlay_lost_handle;
+
+	/*
+	 * What the clients were last told the overlay can show
+	 * (kl_gpu_buffer_v1.overlay_caps), valid once told: a client offers
+	 * its video for the overlay, and cuts a hole for it, only while told
+	 * an NV12 overlay.  A client with a surface refused the overlay is told
+	 * nothing can be shown, as the surface is composed from then on.
+	 */
+	unsigned overlay_told_valid;
+	struct kl_backend_gpu_overlay_caps overlay_told;
 	uint64_t overlay_last_cb_ms;
 	struct kwl_object *overlay_pending_callbacks;
 	struct kwl_timer overlay_vblank_timer;
@@ -2691,6 +2701,7 @@ struct kwl_frame_slot;
 void kwl_overlay_frame_take(struct kwl_server *server, struct kwl_frame_slot *slot);
 void kwl_overlay_frame_done(struct kwl_server *server, struct kwl_frame_slot *slot, int result);
 void kwl_overlay_lost(struct kwl_server *server);
+void kwl_overlay_caps_bind(struct kwl_server *server, struct kwl_object *factory);
 void kwl_glass_body_rect(struct kwl_server *server, const struct kwl_object *surface, int32_t *x, int32_t *y, uint32_t *width, uint32_t *height);
 int kwl_ime_popup_showing(const struct kwl_server *server);
 void kwl_shot_open(struct kwl_server *server);

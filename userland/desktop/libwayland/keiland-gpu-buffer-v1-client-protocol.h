@@ -34,6 +34,24 @@ struct kl_gpu_buffer_v1;
 
 struct kl_gpu_buffer_v1;
 extern const struct wl_interface kl_gpu_buffer_v1_interface;
+
+/*
+ * The compositor tells a factory bound at version 4 what its overlay plane
+ * can show, at the binding and whenever it changes: the display formats
+ * (GPU_DISPLAY_FORMAT_* bits, 0 when the overlay shows nothing for this
+ * client), flags (KL_GPU_BUFFER_V1_OVERLAY_BELOW) and the largest source
+ * and destination in pixels.  A client offers its video for the overlay,
+ * and cuts a hole for it, only while told an NV12 overlay; a client bound
+ * at an earlier version is told nothing and knows no overlay.
+ */
+#define KL_GPU_BUFFER_V1_OVERLAY_CAPS 0U
+#define KL_GPU_BUFFER_V1_OVERLAY_CAPS_SINCE_VERSION 4U
+#define KL_GPU_BUFFER_V1_OVERLAY_BELOW 1U
+struct kl_gpu_buffer_v1_listener {
+	void (*overlay_caps)(void *data, struct kl_gpu_buffer_v1 *object, uint32_t formats, uint32_t flags, uint32_t max_src_width, uint32_t max_src_height, uint32_t max_dst_width, uint32_t max_dst_height);
+};
+
+int kl_gpu_buffer_v1_add_listener(struct kl_gpu_buffer_v1 *object, const struct kl_gpu_buffer_v1_listener *listener, void *data);
 #define KL_GPU_BUFFER_V1_DESTROY 0U
 void kl_gpu_buffer_v1_destroy(struct kl_gpu_buffer_v1 *object);
 #define KL_GPU_BUFFER_V1_CREATE_BUFFER 1U

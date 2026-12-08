@@ -41,6 +41,10 @@ an opaque metadata array; GPU identity, bounds, immutable metadata and import
 permissions are checked by the compositor/GPU layers. Revision two adds
 `set_acquire_fence(surface, fd, generation_hi, generation_lo)`: a kernel fence
 and its payload generation that the surface's next commit waits for.
+Revision three adds `set_alpha`, and revision four the factory's event
+`overlay_caps(formats, flags, max_src_width, max_src_height, max_dst_width,
+max_dst_height)`: what the compositor's overlay plane can show for the client
+(`kl_gpu_buffer_v1_add_listener`).
 
 [API-PROVENANCE.md](API-PROVENANCE.md) records pinned
 upstream interface facts, hashes, selected scope, limitations and notices.

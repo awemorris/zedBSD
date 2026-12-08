@@ -1129,6 +1129,9 @@ bind_global(
 			error = kl_backend_gpu_bind(kwl_gpu_host(), kwl_gpu_resource(object));
 			if (error != 0)
 				return error;
+
+			/* It learns what the overlay can show, as the others were told (overlay.c). */
+			kwl_overlay_caps_bind(registry->client->server, object);
 		}
 
 		/* wl_shm bindings learn the formats they may use. */

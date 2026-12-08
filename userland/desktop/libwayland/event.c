@@ -157,6 +157,7 @@ wlc_event_dispatch(
 	const struct wl_seat_listener *wl_seat_callbacks;
 	const struct wl_pointer_listener *wl_pointer_callbacks;
 	const struct wl_keyboard_listener *wl_keyboard_callbacks;
+	const struct kl_gpu_buffer_v1_listener *kl_gpu_buffer_v1_callbacks;
 
 	/* Captures listener metadata while retaining the exact queued generation. */
 	proxy = event->proxy;
@@ -712,6 +713,27 @@ wlc_event_dispatch(
 			/* Delivers payload ownership according to this callback contract. */
 			event->delivered = 1;
 			wl_keyboard_callbacks->repeat_info(data, (struct wl_keyboard *)proxy, arguments[0].i, arguments[1].i);
+			return 0;
+		default:
+			return EPROTO;
+		}
+	}
+
+	/* Dispatches kl_gpu_buffer_v1 events through the exact published callback types. */
+	same = strcmp(proxy->interface->name, "kl_gpu_buffer_v1");
+	if (same == 0) {
+		kl_gpu_buffer_v1_callbacks = listener;
+
+		/* Selects the callback using the stable protocol event opcode. */
+		switch (event->opcode) {
+		case 0:
+			/* An optional listener slot deliberately ignores this event. */
+			if (kl_gpu_buffer_v1_callbacks->overlay_caps == NULL)
+				return 0;
+
+			/* Delivers payload ownership according to this callback contract. */
+			event->delivered = 1;
+			kl_gpu_buffer_v1_callbacks->overlay_caps(data, (struct kl_gpu_buffer_v1 *)proxy, arguments[0].u, arguments[1].u, arguments[2].u, arguments[3].u, arguments[4].u, arguments[5].u);
 			return 0;
 		default:
 			return EPROTO;

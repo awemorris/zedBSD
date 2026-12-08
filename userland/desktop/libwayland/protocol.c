@@ -904,10 +904,19 @@ static const struct wl_message kl_gpu_buffer_v1_requests[] = {
 	{ "set_alpha", "3ou", kl_gpu_buffer_v1_requests_3_types },
 };
 
+/*
+ * Preserves the wire opcode order for kl_gpu_buffer_v1 events: overlay_caps
+ * (version 4) carries formats, flags and the largest source and
+ * destination of the compositor's overlay plane.
+ */
+static const struct wl_message kl_gpu_buffer_v1_events[] = {
+	{ "overlay_caps", "4uuuuuu", NULL },
+};
+
 /* Exposes the immutable selected kl_gpu_buffer_v1 protocol description. */
 const struct wl_interface kl_gpu_buffer_v1_interface = {
-	"kl_gpu_buffer_v1", 3, 4, kl_gpu_buffer_v1_requests,
-	0, NULL
+	"kl_gpu_buffer_v1", 4, 4, kl_gpu_buffer_v1_requests,
+	1, kl_gpu_buffer_v1_events
 };
 
 /*
@@ -3489,6 +3498,26 @@ kl_gpu_buffer_v1_set_alpha(
 	arguments[0].o = (struct wl_object *)buffer;
 	arguments[1].u = alpha;
 	wl_proxy_marshal_array_flags((struct wl_proxy *)object, 3U, NULL, 0, 0, arguments);
+}
+
+/*
+ * Installs the listener for kl_gpu_buffer_v1 events (version 4).
+ */
+int
+kl_gpu_buffer_v1_add_listener(
+	struct kl_gpu_buffer_v1 *object,
+	const struct kl_gpu_buffer_v1_listener *listener,
+	void *data)
+{
+	int error;
+
+	/* Associates typed callbacks with the proxy event stream. */
+	error = wl_proxy_add_listener((struct wl_proxy *)object, (void (**)(void))listener, data);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: subsequent events use this listener. */
+	return 0;
 }
 
 /*
