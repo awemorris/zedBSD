@@ -13,8 +13,12 @@ $(IMAGE_HOST): mk/tools/zedimage-host.c
 	@mkdir -p $(dir $@)
 	$(HOST_CC) -std=c11 -O2 -Wall -Wextra -Werror $< -o $@
 
-ROOT_MIB ?= 1024
-ROOT_INODES ?= 65536
+# The root holds Chromium (about 350 MiB) and the user's home, whose browser
+# profile and cache take some hundred MiB more: 1 GiB left too little room.
+# 4 GiB fits an 8 GB card; the inodes are the image tool's most (512 groups
+# of 256), for the many small files of a browser cache.
+ROOT_MIB ?= 4096
+ROOT_INODES ?= 131072
 
 ROOT_IMAGE := $(BUILD)/ufs-root.img
 $(ROOT_IMAGE): $(BUILD)/rootfs/.stamp $(IMAGE_HOST)
