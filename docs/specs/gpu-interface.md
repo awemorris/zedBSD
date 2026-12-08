@@ -400,7 +400,7 @@ display may use renderer images directly. libvulkan reads exact values: 1, 3,
 7 or 15 select the opaque-descriptor external memory type; 3, 7 and 15 give a
 strict queue; 7 and 15 give quiescence; a native Vulkan device needs 7 or 15,
 `bytes` 168 or 176 and the node's `JOB` and `JOB_CAPACITY` bits. Any other value
-(or any other `bytes`) leaves the DMA-BUF default and no native device. Every
+(or any other `bytes`) leaves the `BLOB_FD` default and no native device. Every
 native driver reports vendor flags 7.
 
 Native flags: `VIDEO_DECODE_H264` (1), `SYNC_COMMAND` (2, `GPU_COMMAND` runs at

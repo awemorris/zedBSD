@@ -211,10 +211,10 @@ vulkan_wsi_shared_image_create_layout(
 	if ((features & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT) == 0U)
 		return VK_ERROR_FORMAT_NOT_SUPPORTED;
 
-	/* Only the renderer sees this external-memory declaration, never a guest dma-buf API. */
+	/* Only the renderer sees this external-memory declaration, never a guest blob-fd API. */
 	memset(&external, 0, sizeof(external));
 	external.sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO;
-	external.handle_types = VULKAN_EXTERNAL_MEMORY_DMABUF;
+	external.handle_types = VULKAN_EXTERNAL_MEMORY_BLOBFD;
 	if (device->object.context->xml_version == VK_MAKE_VERSION(1, 4, 343) &&
 	    device->object.context->copy_display == VK_FALSE)
 		external.handle_types = VULKAN_EXTERNAL_MEMORY_OPAQUE;
@@ -492,7 +492,7 @@ vulkan_wsi_shared_image_import_format(
 	/* The receiver creates its own external-compatible image in a separate renderer namespace. */
 	memset(&external, 0, sizeof(external));
 	external.sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO;
-	external.handle_types = VULKAN_EXTERNAL_MEMORY_DMABUF;
+	external.handle_types = VULKAN_EXTERNAL_MEMORY_BLOBFD;
 	if (device->object.context->xml_version == VK_MAKE_VERSION(1, 4, 343) &&
 	    device->object.context->copy_display == VK_FALSE)
 		external.handle_types = VULKAN_EXTERNAL_MEMORY_OPAQUE;

@@ -317,7 +317,88 @@
  
 --- a/third_party/blink/renderer/modules/media_capabilities/media_capabilities.cc
 +++ b/third_party/blink/renderer/modules/media_capabilities/media_capabilities.cc
-@@ -1514,6 +1514,13 @@
+@@ -4,6 +4,7 @@
+ 
+ #include "third_party/blink/renderer/modules/media_capabilities/media_capabilities.h"
+ 
++#include <algorithm>
+ #include <memory>
+ #include <optional>
+ #include <sstream>
+@@ -50,6 +51,7 @@
+ #include "third_party/blink/renderer/core/execution_context/navigator_base.h"
+ #include "third_party/blink/renderer/core/frame/local_dom_window.h"
+ #include "third_party/blink/renderer/core/frame/local_frame.h"
++#include "third_party/blink/renderer/core/fullscreen/fullscreen.h"
+ #include "third_party/blink/renderer/core/html/parser/html_parser_idioms.h"
+ #include "third_party/blink/renderer/core/inspector/console_message.h"
+ #include "third_party/blink/renderer/modules/encryptedmedia/encrypted_media_utils.h"
+@@ -72,6 +74,7 @@
+ #include "third_party/blink/renderer/platform/peerconnection/webrtc_util.h"
+ #include "third_party/blink/renderer/platform/runtime_enabled_features.h"
+ #include "third_party/blink/renderer/platform/webrtc/webrtc_video_utils.h"
++#include "third_party/blink/renderer/platform/widget/frame_widget.h"
+ #include "third_party/blink/renderer/platform/wtf/functional.h"
+ #include "third_party/blink/renderer/platform/wtf/text/strcat.h"
+ #include "third_party/blink/renderer/platform/wtf/text/string_to_number.h"
+@@ -806,6 +809,41 @@
+   }
+ }
+ 
++#if BUILDFLAG(IS_ZEDBSD)
++bool IsFullscreenForVideoResolutionCap(ScriptState* script_state) {
++  if (Fullscreen::HasFullscreenElements()) {
++    return true;
++  }
++  ExecutionContext* execution_context = ExecutionContext::From(script_state);
++  auto* window = DynamicTo<LocalDOMWindow>(execution_context);
++  if (!window || !window->GetFrame()) {
++    return false;
++  }
++  if (FrameWidget* widget = window->GetFrame()->GetWidgetForLocalRoot()) {
++    if (widget->DisplayMode() == mojom::blink::DisplayMode::kFullscreen) {
++      return true;
++    }
++  }
++  return false;
++}
++
++bool IsVideoConfigWithinZedBsdCap(const VideoConfiguration* video_config,
++                                  bool is_fullscreen) {
++  if (!media::IsZedBsdVideoResolutionCapEnabled()) {
++    return true;
++  }
++  const uint32_t max_dim =
++      std::max(video_config->width(), video_config->height());
++  const uint32_t min_dim =
++      std::min(video_config->width(), video_config->height());
++  const double fps = video_config->framerate();
++  if (is_fullscreen) {
++    return max_dim <= 1280U && min_dim <= 720U && fps <= 61.0;
++  }
++  return max_dim <= 854U && min_dim <= 480U && fps <= 31.0;
++}
++#endif  // BUILDFLAG(IS_ZEDBSD)
++
+ }  // anonymous namespace
+ 
+ const char MediaCapabilities::kWebrtcDecodeSmoothIfPowerEfficientParamName[] =
+@@ -878,6 +916,14 @@
+   // Validation errors should return above.
+   DCHECK(message.empty());
+ 
++#if BUILDFLAG(IS_ZEDBSD)
++  if (config->hasVideo() &&
++      !IsVideoConfigWithinZedBsdCap(
++          config->video(), IsFullscreenForVideoResolutionCap(script_state))) {
++    return CreateResolvedPromiseToDecodingInfoWith(false, script_state, config);
++  }
++#endif
++
+   if (is_webrtc) {
+     UseCounter::Count(ExecutionContext::From(script_state),
+                       WebFeature::kMediaCapabilitiesDecodingInfoWebrtc);
+@@ -1514,6 +1560,13 @@
        decoding_config->hasKeySystemConfiguration()
            ? media::EncryptionScheme::kCenc
            : media::EncryptionScheme::kUnencrypted;
@@ -331,6 +412,7 @@
    media::VideoDecoderConfig::AlphaMode alpha_mode =
        media::VideoDecoderConfig::AlphaMode::kIsOpaque;
  
+
 --- a/third_party/blink/renderer/platform/BUILD.gn
 +++ b/third_party/blink/renderer/platform/BUILD.gn
 @@ -2006,7 +2006,7 @@

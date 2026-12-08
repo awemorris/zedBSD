@@ -129,7 +129,7 @@ vulkan_writer_init(
 {
 	/* Starts with no allocation so empty writers always have cheap cleanup. */
 	memset(writer, 0, sizeof(*writer));
-	writer->external_memory_type = VULKAN_EXTERNAL_MEMORY_DMABUF;
+	writer->external_memory_type = VULKAN_EXTERNAL_MEMORY_BLOBFD;
 
 	/* Succeeded: the writer can grow as command parameters are encoded. */
 	return;

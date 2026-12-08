@@ -476,8 +476,8 @@ struct vulkan_memory {
 	 */
 	uint64_t dedicated_image;
 	/*
-	 * Cached scanout descriptor for dedicated DMA_BUF-exportable allocations,
-	 * queried once at vkAllocateMemory time for vkGetMemoryFdKHR(DMA_BUF_BIT_EXT).
+	 * Cached scanout descriptor for dedicated BLOB_FD-exportable allocations,
+	 * queried once at vkAllocateMemory time for vkGetMemoryFdKHR(BLOB_FD).
 	 */
 	VkBool32 has_dedicated_desc;
 	struct gpu_image_descriptor dedicated_desc;
@@ -522,7 +522,7 @@ struct vulkan_image {
 };
 
 /* Renderer external-storage declaration; never exposed as a guest fd ABI. */
-#define VULKAN_EXTERNAL_MEMORY_DMABUF 0x200U
+#define VULKAN_EXTERNAL_MEMORY_BLOBFD 0x200U
 #define VULKAN_EXTERNAL_MEMORY_OPAQUE 0x1U
 
 /* Private WSI creation chain following the pinned Vulkan declaration layout. */

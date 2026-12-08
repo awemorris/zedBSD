@@ -21,6 +21,7 @@
  */
 
 #include <vulkan/vulkan.h>
+#include <vulkan/vulkan_zedbsd.h>
 
 #include <stdint.h>
 #include <stdio.h>
@@ -147,7 +148,7 @@ make_image(
 	/* The external declaration a window system's shared image carries. */
 	memset(&declaration, 0, sizeof(declaration));
 	declaration.sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO;
-	declaration.handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT;
+	declaration.handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_BLOB_FD_BIT_ZEDBSD;
 
 	/* The image. */
 	memset(&info, 0, sizeof(info));

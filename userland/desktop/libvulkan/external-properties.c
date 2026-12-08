@@ -182,7 +182,7 @@ vkGetPhysicalDeviceImageFormatProperties2KHR(
 			&pImageFormatProperties->imageFormatProperties);
 	} else if (external->handleType != VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT ||
 	           !(physical->object.context->capabilities & GPU_CAP_ALLOCATION_SHARE)) {
-		/* The guest never promises Linux dma-buf or an unavailable kernel share primitive. */
+		/* The guest never promises a foreign fd or an unavailable kernel share primitive. */
 		status = VK_ERROR_FORMAT_NOT_SUPPORTED;
 	} else {
 		/* Native allocation restrictions remain authoritative after handle-type translation. */
@@ -367,7 +367,7 @@ vkGetPhysicalDeviceExternalBufferPropertiesKHR(
 			memset(&properties, 0, sizeof(properties));
 	}
 
-	/* The public result mentions only guest OPAQUE_FD, never the renderer's dma-buf. */
+	/* The public result mentions only guest OPAQUE_FD, never the renderer's blob-fd. */
 	pExternalBufferProperties->externalMemoryProperties = properties;
 
 	/* Succeeded: unsupported profiles remain explicitly unavailable. */
@@ -486,7 +486,7 @@ external_memory_profile(
 		return;
 	}
 
-	/* A guest export retains the same allocation; it does not produce a Linux dma-buf. */
+	/* A guest export retains the same allocation; it does not produce a foreign handle fd. */
 	properties->externalMemoryFeatures &= VK_EXTERNAL_MEMORY_FEATURE_EXPORTABLE_BIT | VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT;
 	if (properties->exportFromImportedHandleTypes & native_type)
 		properties->exportFromImportedHandleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT;
@@ -689,8 +689,8 @@ external_native_type(
 	if (context->external_memory_type == VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT)
 		return VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT;
 
-	/* Succeeded: stock renderers retain their supported DMA-backed subset. */
-	return VULKAN_EXTERNAL_MEMORY_DMABUF;
+	/* Succeeded: stock renderers retain their supported BLOB_FD subset. */
+	return VULKAN_EXTERNAL_MEMORY_BLOBFD;
 }
 
 /* Checks a video decode picture locally and asks the renderer for its limits. */

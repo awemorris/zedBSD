@@ -22,6 +22,8 @@
 #include "media-private.h"
 #include "media-os.h"
 
+#include <vulkan/vulkan_zedbsd.h>
+
 #include <errno.h>
 #include <stddef.h>
 #include <stdlib.h>
@@ -1180,7 +1182,7 @@ vkvideo_picture(
 		external.sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO;
 		external.pNext = &video->profile_list;
 		external.handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT |
-				       VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT;
+				       VK_EXTERNAL_MEMORY_HANDLE_TYPE_BLOB_FD_BIT_ZEDBSD;
 		image.pNext = &external;
 		image.flags = VKVIDEO_PLANE_FLAGS;
 	}
@@ -2934,7 +2936,7 @@ vkvideo_gpu_export(
 
 	/*
 	 * Dedicated allocation exportable both as OPAQUE_FD (shader sampling
-	 * fallback) and DMA_BUF_BIT_EXT (SLC-bypassed <4 GiB contiguous
+	 * fallback) and BLOB_FD (SLC-bypassed <4 GiB contiguous
 	 * scanout image capability for DC8200 overlay).
 	 */
 	memset(&dedicated, 0, sizeof(dedicated));
@@ -2944,7 +2946,7 @@ vkvideo_gpu_export(
 	export_info.sType = VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO;
 	export_info.pNext = &dedicated;
 	export_info.handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT |
-				  VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT;
+				  VK_EXTERNAL_MEMORY_HANDLE_TYPE_BLOB_FD_BIT_ZEDBSD;
 	memset(&info, 0, sizeof(info));
 	info.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
 	info.pNext = &export_info;
@@ -2968,9 +2970,9 @@ vkvideo_gpu_export(
 		return error;
 	}
 
-	/* Scanout image capability fd via DMA_BUF_BIT_EXT (best-effort if supported). */
+	/* Scanout image capability fd via BLOB_FD (best-effort if supported). */
 	scanout_fd = -1;
-	get.handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT;
+	get.handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_BLOB_FD_BIT_ZEDBSD;
 	result = video->vkGetMemoryFdKHR(video->device, &get, &scanout_fd);
 	if (result != VK_SUCCESS)
 		scanout_fd = -1;

@@ -161,7 +161,7 @@ void media_os_file_close(struct media_os_file *file);
 
 /*
  * Closes a descriptor that came with a GPU picture (POSIX only: the
- * dma-buf or opaque fd of VK_KHR_external_memory_fd).  Windows never makes
+ * blob-fd or opaque fd of VK_KHR_external_memory_fd).  Windows never makes
  * such a picture, so its implementation does nothing.  A negative value
  * does nothing.
  */

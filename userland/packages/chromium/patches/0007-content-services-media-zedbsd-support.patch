@@ -998,7 +998,7 @@
 +  }
 +
 +  // An import of the memory, not dedicated: plane 0 carries the decoder's
-+  // OPAQUE_FD memory; plane 1 may carry a separate DMA_BUF scanout fd.
++  // OPAQUE_FD memory; plane 1 may carry a separate BLOB_FD scanout fd.
 +  int fd = HANDLE_EINTR(dup(handle.planes[0].fd.get()));
 +  if (fd < 0) {
 +    PLOG(ERROR) << "dup";
@@ -2144,7 +2144,7 @@
 +  }
 +
 +  // The image's SharedImage, made the first time: plane 0 holds the OPAQUE_FD
-+  // for Vulkan shader sampling, and plane 1 holds the DMA_BUF scanout fd when
++  // for Vulkan shader sampling, and plane 1 holds the BLOB_FD scanout fd when
 +  // DC8200 hardware overlay is enabled (with real Y/UV strides & offsets).
 +  scoped_refptr<gpu::ClientSharedImage>& shared_image =
 +      shared_images_[gpu.slot];
@@ -3856,3 +3856,49 @@
          GetDidSwapBuffersCompleteCallback());
    }
    if (MayFallBackToSkiaOutputDeviceX11()) {
+--- a/media/base/media_switches.cc
++++ b/media/base/media_switches.cc
+@@ -2082,4 +2082,19 @@
+   return false;
+ }
+ 
++#if BUILDFLAG(IS_ZEDBSD)
++// Caps video decoding capability reporting on VisionFive 2 (windowed <=
++// 480p30, fullscreen <= 720p60) so ABR stays within hardware comfort limits.
++BASE_FEATURE(kZedBsdVideoResolutionCap,
++#if defined(__riscv)
++             base::FEATURE_ENABLED_BY_DEFAULT);
++#else
++             base::FEATURE_DISABLED_BY_DEFAULT);
++#endif
++
++bool IsZedBsdVideoResolutionCapEnabled() {
++  return base::FeatureList::IsEnabled(kZedBsdVideoResolutionCap);
++}
++#endif  // BUILDFLAG(IS_ZEDBSD)
++
+ }  // namespace media
+--- a/media/base/media_switches.h
++++ b/media/base/media_switches.h
+@@ -568,6 +568,10 @@
+ MEDIA_EXPORT BASE_DECLARE_FEATURE(kVaapiVp9SModeHWEncoding);
+ #endif  // defined(ARCH_CPU_X86_FAMILY) && BUILDFLAG(IS_CHROMEOS)
+ 
++#if BUILDFLAG(IS_ZEDBSD)
++MEDIA_EXPORT BASE_DECLARE_FEATURE(kZedBsdVideoResolutionCap);
++#endif  // BUILDFLAG(IS_ZEDBSD)
++
+ // switches::autoplay namespace.
+ MEDIA_EXPORT std::string GetEffectiveAutoplayPolicy(
+     const base::CommandLine& command_line);
+@@ -642,6 +646,10 @@
+ MEDIA_EXPORT base::TimeDelta GetAecAddedDelay();
+ MEDIA_EXPORT int GetAecDelayNumFilters();
+ #endif  // BUILDFLAG(SYSTEM_LOOPBACK_AS_AEC_REFERENCE)
++
++#if BUILDFLAG(IS_ZEDBSD)
++MEDIA_EXPORT bool IsZedBsdVideoResolutionCapEnabled();
++#endif  // BUILDFLAG(IS_ZEDBSD)
+ }  // namespace media
+ 
+ #endif  // MEDIA_BASE_MEDIA_SWITCHES_H_

@@ -167,8 +167,8 @@ struct powervr_vk_memory {
 
 /*
  * The handle types an allocation may be exported by: an opaque file
- * descriptor and a dma-buf (VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT
- * and _DMA_BUF_BIT_EXT).
+ * descriptor and a blob fd (VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT
+ * and _BLOB_FD_BIT_ZEDBSD).
  */
 #define POWERVR_VK_EXTERNAL_OPAQUE_FD	0x1U
 #define POWERVR_VK_EXTERNAL_HANDLES	0x201U

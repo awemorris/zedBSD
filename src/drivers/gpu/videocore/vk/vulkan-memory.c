@@ -109,7 +109,7 @@ bcm2711_vulkan_memory_blob(
 	if ((request->flags & GPU_BLOB_SHAREABLE) != 0 && memory->external_type == 0)
 		return EINVAL;
 
-	/* A native share marker is a protocol hint; it does not promise a Linux dma-buf descriptor. */
+	/* A native share marker is a protocol hint; it does not promise a foreign blob-fd descriptor. */
 	error = placement_requirements(placement, &limit, &alignment);
 	if (error != 0)
 		return error;

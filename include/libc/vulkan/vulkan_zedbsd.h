@@ -36,6 +36,9 @@
 extern "C" {
 #endif
 
+/* zedBSD alias for blob-fd export/import (preserves Vulkan 0x200 handle bit). */
+#define VK_EXTERNAL_MEMORY_HANDLE_TYPE_BLOB_FD_BIT_ZEDBSD 0x00000200
+
 #define VK_STRUCTURE_TYPE_IMAGE_LAYOUT_ZEDBSD ((VkStructureType)0x7a650001)
 
 typedef struct VkImageLayoutZEDBSD {

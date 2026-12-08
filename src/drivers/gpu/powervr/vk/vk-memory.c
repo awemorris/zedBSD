@@ -264,7 +264,7 @@ allocate(
 
 /*
  * Classifies an allocation's one extension: none, an export declaration
- * of a handle type the session shares by (an opaque or a dma-buf
+ * of a handle type the session shares by (an opaque or a blob-fd
  * handle), or an import of a blob of the session's by its identifier.
  * ENOTSUP for any other extension, EINVAL for a malformed one.
  */
@@ -413,7 +413,7 @@ allocate_storage(
 	 * The session's mapping of it; the mapping takes the reference.  Memory
 	 * only the GPU reaches (device-local, not shared outside the GPU) goes
 	 * through the system level cache; anything the processor or another
-	 * device reads (DMA-BUF or host-visible) goes around it.
+	 * device reads (BLOB_FD or host-visible) goes around it.
 	 */
 	shareable = 0;
 	if (chain->exported && (chain->export_types & ~POWERVR_VK_EXTERNAL_OPAQUE_FD) != 0)

@@ -57,7 +57,7 @@ The core/direct-display selection remains 155 commands; the complete public
 library now contains 157 commands. The independent dispatch maintenance tool
 reads the separate maintained Wayland header in addition to `vulkan_core.h`.
 The extra private external-image/memory chain encoding is implementation code,
-not a public advertisement of external-memory extensions or a guest dma-buf ABI.
+not a public advertisement of external-memory extensions or a guest blob-fd ABI.
 The [official Wayland extension](https://docs.vulkan.org/refpages/latest/refpages/source/VK_KHR_wayland_surface.html)
 requires MAILBOX support as well as the implemented FIFO path.
 
@@ -78,10 +78,10 @@ The complete public command set is now 170: the existing 157 commands plus seven
 Core Vulkan remains 1.0; adding these KHR entry points does not advertise 1.1.
 
 The guest public handle type is `OPAQUE_FD`. It retains a zedBSD kernel object
-and does not expose a Linux dma-buf or sync-file ABI. The internal Venus
+and does not expose a foreign handle or sync-file ABI. The internal Venus
 allocation export/import protocol remains a backend implementation detail.
 
-Stock renderer contexts translate public OPAQUE memory to native DMA_BUF and
+Stock renderer contexts translate public OPAQUE memory to native BLOB_FD and
 report only the native buffer/image profiles that actually support that type.
 An optional paired proxy/server renderer negotiates native OPAQUE allocation
 sharing through an exact 168-byte Venus capset: little-endian magic
@@ -92,7 +92,7 @@ extension, not an upstream Venus capability or an additional Vulkan command.
 A negotiated context uses native OPAQUE consistently for public allocation,
 buffer/image creation and external capability queries. Native OPAQUE blobs are
 SHAREABLE; public host-visible allocations additionally request MAPPABLE.
-Explicit private WSI images continue using native DMA_BUF with CROSS_DEVICE,
+Explicit private WSI images continue using native BLOB_FD with CROSS_DEVICE,
 including on negotiated contexts. No new Vulkan core version or dedicated
 allocation extension is advertised. Dedicated-only native profiles return no
 external buffer capability and `VK_ERROR_FORMAT_NOT_SUPPORTED` for external

@@ -33,7 +33,7 @@
 
 /*
  * The handle types an allocation may be exported by: an opaque file
- * descriptor and a dma-buf.
+ * descriptor and a blob fd.
  */
 #define EXTERNAL_HANDLES	0x201U
 

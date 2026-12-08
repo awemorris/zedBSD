@@ -119,25 +119,25 @@ vkAllocateMemory(
 	    !(owner->enabled_extensions & VULKAN_DEVICE_EXTERNAL_MEMORY_FD))
 		return VK_ERROR_EXTENSION_NOT_PRESENT;
 
-	/* The guest export interface supports OPAQUE_FD and DMA_BUF_BIT_EXT. */
+	/* The guest export interface supports OPAQUE_FD and BLOB_FD. */
 	if ((types & ~(VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT |
-		       VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT)) != 0U)
+		       VK_EXTERNAL_MEMORY_HANDLE_TYPE_BLOB_FD_BIT_ZEDBSD)) != 0U)
 		return VK_ERROR_INVALID_EXTERNAL_HANDLE;
 
 	/* Import requires one of the supported handle types and an actual caller-owned descriptor. */
 	if (import != NULL &&
 	    ((import->handleType != VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT &&
-	      import->handleType != VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT) ||
+	      import->handleType != VK_EXTERNAL_MEMORY_HANDLE_TYPE_BLOB_FD_BIT_ZEDBSD) ||
 	     import->fd < 0))
 		return VK_ERROR_INVALID_EXTERNAL_HANDLE;
 
-	/* Import uses the retained allocation; DMA_BUF export uses DMA32 contiguous placement. */
+	/* Import uses the retained allocation; BLOB_FD export uses DMA32 contiguous placement. */
 	if (import != NULL) {
-		if (import->handleType == VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT)
+		if (import->handleType == VK_EXTERNAL_MEMORY_HANDLE_TYPE_BLOB_FD_BIT_ZEDBSD)
 			status = memory_import_image_fd(owner, info, allocator, import->fd, memory);
 		else
 			status = memory_import_fd(owner, info, allocator, import->fd, memory);
-	} else if ((types & VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT) != 0U) {
+	} else if ((types & VK_EXTERNAL_MEMORY_HANDLE_TYPE_BLOB_FD_BIT_ZEDBSD) != 0U) {
 		struct gpu_placement placement;
 
 		memset(&placement, 0, sizeof(placement));
@@ -155,10 +155,10 @@ vkAllocateMemory(
 	storage = vulkan_memory(*memory);
 	storage->export_types = types;
 
-	/* Snapshot dedicated scanout descriptor when allocating DMA_BUF-exportable image memory. */
+	/* Snapshot dedicated scanout descriptor when allocating BLOB_FD-exportable image memory. */
 	if (import == NULL &&
 	    dedicated != VK_FALSE &&
-	    (types & VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT) != 0U) {
+	    (types & VK_EXTERNAL_MEMORY_HANDLE_TYPE_BLOB_FD_BIT_ZEDBSD) != 0U) {
 		VkImage ded_handle = memory_dedicated_image(info);
 		struct vulkan_image *ded_image = vulkan_image(ded_handle);
 
@@ -247,7 +247,7 @@ vkGetMemoryFdKHR(
 	    pGetFdInfo == NULL ||
 	    pGetFdInfo->sType != VK_STRUCTURE_TYPE_MEMORY_GET_FD_INFO_KHR ||
 	    (pGetFdInfo->handleType != VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT &&
-	     pGetFdInfo->handleType != VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT))
+	     pGetFdInfo->handleType != VK_EXTERNAL_MEMORY_HANDLE_TYPE_BLOB_FD_BIT_ZEDBSD))
 		return VK_ERROR_INVALID_EXTERNAL_HANDLE;
 
 	/* Descriptor export requires the extension enabled on this logical device. */
@@ -271,8 +271,8 @@ vkGetMemoryFdKHR(
 	    !(memory->export_types & pGetFdInfo->handleType))
 		return VK_ERROR_INVALID_EXTERNAL_HANDLE;
 
-	/* DMA_BUF export returns a scanout-verified GPU_RESOURCE_EXPORT image capability. */
-	if (pGetFdInfo->handleType == VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT) {
+	/* BLOB_FD export returns a scanout-verified GPU_RESOURCE_EXPORT image capability. */
+	if (pGetFdInfo->handleType == VK_EXTERNAL_MEMORY_HANDLE_TYPE_BLOB_FD_BIT_ZEDBSD) {
 		struct gpu_image_descriptor img_desc;
 
 		if (memory->has_dedicated_desc == VK_FALSE)
@@ -319,7 +319,7 @@ vkGetMemoryFdPropertiesKHR(
 	int fd,
 	VkMemoryFdPropertiesKHR *pMemoryFdProperties)
 {
-	/* No Linux dma-buf or other queryable foreign fd type is advertised by this implementation. */
+	/* No queryable foreign fd type is advertised by this implementation. */
 	(void)device;
 	(void)handleType;
 	(void)fd;
@@ -1156,19 +1156,19 @@ memory_allocate(
 	if (status != VK_SUCCESS)
 		return status;
 
-	/* Private scanout retains DMA_BUF; public OPAQUE follows the negotiated renderer profile. */
-	external_type = VULKAN_EXTERNAL_MEMORY_DMABUF;
+	/* Private scanout retains BLOB_FD; public OPAQUE follows the negotiated renderer profile. */
+	external_type = VULKAN_EXTERNAL_MEMORY_BLOBFD;
 	for (next = pAllocateInfo->pNext; next != NULL; next = next->pNext) {
 		/* Other allocation extensions do not choose an export representation. */
 		if (next->sType != VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO)
 			continue;
 
-		/* Only explicit OPAQUE-only requests skip cross-device DMA_BUF placement. */
+		/* Only explicit OPAQUE-only requests skip cross-device BLOB_FD placement. */
 		export = (const VkExportMemoryAllocateInfo *)next;
 		if (export->handleTypes == VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT)
 			external_type = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT;
-		else if ((export->handleTypes & VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT) != 0U)
-			external_type = VULKAN_EXTERNAL_MEMORY_DMABUF;
+		else if ((export->handleTypes & VK_EXTERNAL_MEMORY_HANDLE_TYPE_BLOB_FD_BIT_ZEDBSD) != 0U)
+			external_type = VULKAN_EXTERNAL_MEMORY_BLOBFD;
 	}
 
 	/* CPU-visible and shared allocations reserve whole pages without changing public bounds. */
@@ -1247,7 +1247,7 @@ memory_allocate(
 		vulkan_write_u64(&writer, 0U);
 		vulkan_write_u32(&writer, imported);
 	} else if (shared != VK_FALSE) {
-		/* This renderer-only export type is not a guest dma-buf interface. */
+		/* This renderer-only export type is not a guest blob-fd interface. */
 		vulkan_write_u32(&writer, VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO);
 		vulkan_write_u64(&writer, 0U);
 		vulkan_write_u32(&writer, external_type);
@@ -1354,7 +1354,7 @@ memory_export(
 	flags = GPU_BLOB_MAPPABLE;
 	if (shared != VK_FALSE) {
 		flags = GPU_BLOB_SHAREABLE;
-		if (allocation->external_type == VULKAN_EXTERNAL_MEMORY_DMABUF)
+		if (allocation->external_type == VULKAN_EXTERNAL_MEMORY_BLOBFD)
 			flags |= GPU_BLOB_CROSS_DEVICE;
 
 		/* Host-visible allocations allow later explicit mapping without mapping them during export. */

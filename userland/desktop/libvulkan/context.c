@@ -98,7 +98,7 @@ vulkan_context_open(
 	/* Makes every acquisition failure safe for the common close path. */
 	memset(context, 0, sizeof(*context));
 	context->fd = -1;
-	context->external_memory_type = VULKAN_EXTERNAL_MEMORY_DMABUF;
+	context->external_memory_type = VULKAN_EXTERNAL_MEMORY_BLOBFD;
 
 	/* Retains the exact selected node for independent display-session opens. */
 	if (path == NULL)
@@ -195,7 +195,7 @@ vulkan_context_open(
 
 	/*
 	 * An exact vendor suffix identifies the paired renderer's raw OPAQUE support.
-	 * Stock, unknown and future capset layouts retain the proven DMA-BUF subset.
+	 * Stock, unknown and future capset layouts retain the proven BLOB_FD subset.
 	 * The native renderer's longer record keeps the same vendor suffix and
 	 * appends its own word after it.
 	 */
