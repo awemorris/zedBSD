@@ -1013,9 +1013,10 @@ void powervr_render_retired(struct powervr_render *render, struct powervr_sessio
 extern void powervr_render_check(struct powervr_render *render) __attribute__((weak));
 
 /*
- * Prints what the firmware knows of a context reset: its recovery
- * records, its trace's tail and the context's record.  Weak: only a
- * kernel built with CONFIG_POWERVR_HWR_DUMP has it (firmware-hwr.c).
+ * Prints what the firmware knows of a context reset or a lost device: its
+ * recovery records, its trace's tail and the context's record (none for
+ * a lost device).  Weak: a kernel without firmware-hwr.c (the PowerVR
+ * driver's build list names it) goes on without the report.
  */
 extern void powervr_hwr_dump(struct powervr_core *core, const struct powervr_object *context_record) __attribute__((weak));
 

@@ -962,6 +962,7 @@ KERN_SOURCES += \
 	src/drivers/gpu/powervr/firmware-memory.c \
 	src/drivers/gpu/powervr/firmware-file.c \
 	src/drivers/gpu/powervr/firmware-boot.c \
+	src/drivers/gpu/powervr/firmware-hwr.c \
 	src/drivers/gpu/powervr/commands.c \
 	src/drivers/gpu/powervr/coherency.c \
 	src/drivers/gpu/powervr/gpu-mmu.c \

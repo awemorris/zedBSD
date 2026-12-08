@@ -6,11 +6,10 @@
  */
 
 /*
- * What the firmware knows of a context reset: its hardware
- * recovery records, the last words of its trace, and the reset context's
- * firmware record.  Built only into a kernel with CONFIG_POWERVR_HWR_DUMP
- * (the desktop test kernels); the reset path calls it through a weak
- * symbol.
+ * What the firmware knows of a context reset or a lost device: its
+ * hardware recovery records, the last words of its trace, and the reset
+ * context's firmware record.  Built with the PowerVR driver; the reset and
+ * device-lost paths call it through a weak symbol.
  *
  * Values referenced:
  * Linux v7.3 drivers/gpu/drm/imagination/pvr_rogue_fwif.h and
