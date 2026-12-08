@@ -352,6 +352,17 @@ fork_region(
  * the VM locks, from *cursor on: up to VM_FORK_BATCH pages go into batch
  * (*count of them), and *cursor moves past them.  Returns 0, or the error
  * of the page it stopped at (the pages before it stay in the batch).
+ *
+ * A page that still maps the file's cached page (a private file or exec
+ * mapping not yet written) is passed over before anything is allocated for
+ * it: the child shares the region's object or snapshot and maps that page
+ * by its own first fault, which finds the same cached page the parent
+ * maps, and its first write copies it as the parent's would.  Nothing of
+ * the parent's changes, so its PTE stays as it is.  Only the pages the
+ * region already copied on write are the process's own and are shared
+ * copy-on-write here.  A process that maps a large file therefore forks at
+ * the cost of its private pages, not of every file page it has touched,
+ * which matters most to a fork that is followed at once by exec.
  */
 static int
 fork_batch_share(
@@ -371,28 +382,27 @@ fork_batch_share(
 
 	/* Shares each page until the batch is full or the region ends. */
 	while (*cursor != NULL && *count < VM_FORK_BATCH) {
-		/* Makes the child's mapping descriptor. */
+		/* Takes the next page of the region. */
 		source_page = *cursor;
 		next_page = source_page->next;
+
+		/* A page of the file's cache is left to the child's own fault. */
+		if (source_page->object_page != NULL) {
+			*cursor = next_page;
+			continue;
+		}
+
+		/* A private mapping without its backing cannot be shared. */
+		if (source_page->private_page == NULL)
+			return EFAULT;
+
+		/* Makes the child's mapping descriptor. */
 		copy_page = vm_page_alloc_metadata();
 		if (copy_page == NULL)
 			return ENOMEM;
 		copy_page->vm = copy;
 		copy_page->region = copy_region;
 		copy_page->address = source_page->address;
-
-		/* MAP_SHARED pages remain lazy in the child. */
-		if (source_page->object_page != NULL) {
-			vm_page_free_metadata(copy_page);
-			*cursor = next_page;
-			continue;
-		}
-
-		/* A private mapping without its backing cannot be shared. */
-		if (source_page->private_page == NULL) {
-			vm_page_free_metadata(copy_page);
-			return EFAULT;
-		}
 
 		/* Shares the page; a failure has released what the page took. */
 		error = fork_share_page(source,
