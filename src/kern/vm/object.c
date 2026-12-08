@@ -81,6 +81,15 @@ uint64_t object_registry_generation VM_OBJECT_DATA;
 uint64_t object_use_generation VM_OBJECT_DATA;
 
 /*
+ * The cache's eviction floor: the rank of the last object it evicted.
+ *
+ * It only ever increases under the registry lock.  An object admitted or
+ * referenced takes the floor as its credit, so its rank starts above that
+ * of the object evicted last.
+ */
+uint64_t object_cache_floor VM_OBJECT_DATA;
+
+/*
  * How many registry entries exist only because the page cache asked for them.
  *
  * These are bounded by VM_OBJECT_CACHE_OBJECTS: an optional admission is
@@ -398,8 +407,9 @@ retry_mapping:
 	/*
 	 * A file object that its last mapping is leaving stays as a cache
 	 * object, so the next process that maps the same file finds its pages;
-	 * the least recently used cache object makes room when the cache is
-	 * full.  An object without a read handle cannot be kept.
+	 * the cache object that is cheapest to lose makes room when the cache
+	 * is full (vm_object_cache_evict_one).  An object without a read
+	 * handle cannot be kept.
 	 */
 	if (!anonymous && error == 0 &&
 	    (object->flags & VM_OBJECT_CACHE_REFERENCE) == 0 &&
@@ -422,7 +432,7 @@ retry_mapping:
 	    destroyable && !vm_object_inode_unnamed(object->inode)) {
 		object->flags |= VM_OBJECT_CACHE_REFERENCE;
 		cache_objects++;
-		object->last_use = ++object_use_generation;
+		vm_object_cache_mark_used_locked(object);
 	}
 	if (!anonymous && error == 0 && vm_object_cache_retainable(object)) {
 		object->flags &= ~VM_OBJECT_DETACHING;
@@ -627,7 +637,7 @@ retry_lookup:
 	}
 
 	object->registry_generation = ++object_registry_generation;
-	object->last_use = ++object_use_generation;
+	vm_object_cache_mark_used_locked(object);
 
 	/* Publishes the new object with the inode's current end of file. */
 	vm_object_initialize_eof_locked(object, inode);
@@ -1182,7 +1192,7 @@ object_reference_locked(
 	refcount_get(&object->refs);
 
 	/* Marks the object as the most recently used for the cache's eviction. */
-	object->last_use = ++object_use_generation;
+	vm_object_cache_mark_used_locked(object);
 
 	/* Reports the reference published with its registry ownership. */
 	return 0;

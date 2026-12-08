@@ -744,14 +744,41 @@ vm_object_cache_discard_inode(
 }
 
 /*
+ * Gives an object admitted or referenced the cache's current standing: the
+ * newest use stamp and the eviction floor as its credit.  The caller holds
+ * the registry lock.
+ */
+void
+vm_object_cache_mark_used_locked(
+	struct vm_object *object)
+{
+	object->last_use = ++object_use_generation;
+	object->cache_credit = object_cache_floor;
+}
+
+/*
  * Unlinks one idle cache under the registry lock, then closes it outside locks.
+ *
+ * The cache holds at most VM_OBJECT_CACHE_OBJECTS objects, a bound on the
+ * file handles it keeps open, not on memory: its pages are given back
+ * under memory pressure by the reclaim passes.  So the object evicted for
+ * room is the one cheapest to lose, ranked as in GreedyDual: its credit
+ * (the eviction floor when it was last used) plus the pages it holds,
+ * which a later use would read again, plus one for reopening it.  The
+ * lowest rank goes, the least recently used of equal ranks first, and the
+ * floor rises to that rank.  A large file outlives many evictions of
+ * small ones, yet an idle one still goes once the floor has passed it,
+ * and an object the reclaim passes emptied costs only its reopening.
  */
 int
 vm_object_cache_evict_one(
 	struct mount *mount)
 {
 	struct vm_object *object;
-	struct vm_object *oldest;
+	struct vm_object *cheapest;
+	uint64_t cheapest_rank;
+	uint64_t rank;
+	unsigned long irq;
 	bool enabled;
 	int unlinked;
 	int idle;
@@ -761,7 +788,8 @@ vm_object_cache_evict_one(
 	 * intact.
 	 */
 	enabled = vm_object_registry_lock();
-	oldest = NULL;
+	cheapest = NULL;
+	cheapest_rank = 0;
 
 	for (object = shared_objects; object != NULL; object = object->next) {
 		/* Skips an object anything still owns. */
@@ -775,13 +803,29 @@ vm_object_cache_evict_one(
 		    object->write_file->f_path.p_mount != mount))
 			continue;
 
-		/* Remembers the least recently used of the evictable objects. */
-		if (oldest == NULL || object->last_use < oldest->last_use)
-			oldest = object;
+		/* Ranks the object by its credit and the pages it would lose. */
+		irq = spin_lock_irqsave(&object->lock);
+
+		rank = object->cache_credit + object->resident_pages + 1U;
+
+		spin_unlock_irqrestore(&object->lock, irq);
+
+		/* Remembers the cheapest, and of equal ones the least recently used. */
+		if (cheapest == NULL || rank < cheapest_rank) {
+			cheapest = object;
+			cheapest_rank = rank;
+		} else if (rank == cheapest_rank &&
+			   object->last_use < cheapest->last_use) {
+			cheapest = object;
+		}
 	}
 
-	/* Takes the least recently used object out of the registry. */
-	object = oldest;
+	/* Raises the floor to the rank of the object it takes. */
+	if (cheapest != NULL && cheapest_rank > object_cache_floor)
+		object_cache_floor = cheapest_rank;
+
+	/* Takes the cheapest object out of the registry. */
+	object = cheapest;
 	unlinked = 1;
 	if (object != NULL)
 		unlinked = vm_object_unlink_locked(object);

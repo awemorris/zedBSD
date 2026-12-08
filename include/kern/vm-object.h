@@ -145,9 +145,17 @@ struct vm_object {
 
 	/*
 	 * When the object was last admitted or referenced, as a count under
-	 * the registry lock; the cache evicts the idle object with the lowest.
+	 * the registry lock; it breaks ties between equally cheap cache
+	 * objects, the least recently used going first.
 	 */
 	uint64_t last_use;
+
+	/*
+	 * The cache's eviction floor when the object was last admitted or
+	 * referenced, under the registry lock.  With the pages the object
+	 * holds it ranks the object for eviction (object-cache.c).
+	 */
+	uint64_t cache_credit;
 	/*
 	 * One registry reference plus one reference for every mapped region.
 	 */
@@ -205,6 +213,9 @@ struct vm_object {
 
 	/* The resident pages, a balanced tree by offset; the only way to find them. */
 	struct vm_object_page *page_index;
+
+	/* How many pages page_index holds, under the object lock. */
+	unsigned resident_pages;
 	struct vm_object_page *dirty_pages;
 
 	/*

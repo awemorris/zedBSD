@@ -528,6 +528,7 @@ vm_object_page_index_insert(
 	page->index_right = NULL;
 	page->index_height = 1;
 	object->page_index = page_index_insert(object->page_index, page);
+	object->resident_pages++;
 
 	/* A file page becomes a candidate of the clock, the last the hand reaches. */
 	if ((object->flags & VM_OBJECT_ANONYMOUS) == 0) {
@@ -553,6 +554,9 @@ vm_object_page_index_remove(
 	 * Removes the key and clears links before another owner can reuse them.
 	 */
 	object->page_index = page_index_remove(object->page_index, page);
+	if (object->resident_pages == 0)
+		HAL_FATAL("VM object resident page count underflow");
+	object->resident_pages--;
 	page->index_left = NULL;
 	page->index_right = NULL;
 	page->index_height = 0;

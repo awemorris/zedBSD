@@ -94,6 +94,15 @@ extern uint64_t object_registry_generation;
 extern uint64_t object_use_generation;
 
 /*
+ * The cache's eviction floor: the rank of the last object it evicted.
+ *
+ * It only ever increases under the registry lock.  An object admitted or
+ * referenced takes the floor as its credit, so its rank starts above that
+ * of the object evicted last.
+ */
+extern uint64_t object_cache_floor;
+
+/*
  * How many registry entries exist only because the page cache asked for them.
  *
  * These are bounded by VM_OBJECT_CACHE_OBJECTS: an optional admission is
@@ -188,6 +197,7 @@ ssize_t vm_object_file_read_fallback(void *argument, off_t offset, void *buffer,
  * clean object pages.
  */
 int vm_object_cache_evict_one(struct mount *mount);
+void vm_object_cache_mark_used_locked(struct vm_object *object);
 int vm_object_mount_reserved(const struct vm_object *object);
 void vm_object_cache_discard_prepared(struct vm_object_page **pages, unsigned count);
 size_t vm_object_clock_reclaim(size_t target);
