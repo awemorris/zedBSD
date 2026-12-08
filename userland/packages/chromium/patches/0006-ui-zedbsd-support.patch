@@ -442,7 +442,7 @@
    // File descriptor for the underlying memory object (usually dmabuf).
    base::ScopedFD fd;
  #elif BUILDFLAG(IS_FUCHSIA)
-@@ -70,6 +70,15 @@
+@@ -70,6 +70,25 @@
    static constexpr uint64_t kNoModifier = 0x00ffffffffffffffULL;
    static constexpr uint64_t kLinearModifier = 0x0ULL;
  
@@ -453,12 +453,22 @@
 +  // an import must name.  The vendor byte is not a DRM vendor.
 +  static constexpr uint64_t kZedBsdVulkanOpaqueModifier = 0x7a00000000000000ULL;
 +  static constexpr uint64_t kZedBsdMemoryTypeMask = 0xffULL;
++  // A picture whose second plane is its scanout capability carries, in bits
++  // 8 to 39, the tiling of the capability's image description as the kernel
++  // recorded it at the export (gpu_image_descriptor.tiling: linear rows, or
++  // a vendor's tiles such as Intel's Y tiles); 0 there: no description, and
++  // the picture is not shown on an overlay.
++  static constexpr uint64_t kZedBsdScanoutTilingShift = 8;
++  static constexpr uint64_t kZedBsdScanoutTilingMask = 0xffffffffULL << 8;
++  // The bits a zedBSD modifier carries beside its vendor byte.
++  static constexpr uint64_t kZedBsdModifierParamMask =
++      kZedBsdMemoryTypeMask | kZedBsdScanoutTilingMask;
 +#endif
 +
    NativePixmapHandle();
    NativePixmapHandle(NativePixmapHandle&& other);
  
-@@ -79,7 +88,7 @@
+@@ -79,7 +98,7 @@
  
    std::vector<NativePixmapPlane> planes;
  
@@ -923,20 +933,18 @@
    declare_args() {
 --- a/ui/gfx/switches.cc
 +++ b/ui/gfx/switches.cc
-@@ -7,6 +7,12 @@
+@@ -7,6 +7,10 @@
  #include "base/command_line.h"
  #include "build/build_config.h"
  
 +#if BUILDFLAG(IS_ZEDBSD)
 +#include <dlfcn.h>
-+#include <string.h>
-+#include <sys/utsname.h>
 +#endif
 +
  namespace switches {
  
  // Scale factor to apply to every animation duration. Must be >= 0.0. This will
-@@ -80,4 +86,30 @@
+@@ -80,4 +84,34 @@
  #if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
  BASE_FEATURE(kAsyncFontconfigInitialization, base::FEATURE_ENABLED_BY_DEFAULT);
  #endif
@@ -944,17 +952,21 @@
 +#if BUILDFLAG(IS_ZEDBSD)
 +BASE_FEATURE(kZedBsdHardwareVideoOverlay, base::FEATURE_ENABLED_BY_DEFAULT);
 +
++// Whether a decoder's pictures may be offered for the compositor's overlay
++// plane at all: the feature is on and the system's libmedia and libvulkan
++// describe a picture's scanout capability and the display's overlay.
++// Whether a picture is shown on the overlay is decided frame by frame
++// (KeilandOverlayCandidates) by what the compositor tells the window it can
++// show (kl_gpu_buffer_v1.overlay_caps), so on a display without an overlay
++// Chromium composes its video itself, as on any other system.
 +bool IsZedBsdHardwareVideoOverlayEnabled() {
 +  if (!base::FeatureList::IsEnabled(kZedBsdHardwareVideoOverlay)) {
 +    return false;
 +  }
 +  static const bool kCapable = []() {
-+    struct utsname uts = {};
-+    if (uname(&uts) != 0 || strcmp(uts.machine, "riscv64") != 0) {
-+      return false;
-+    }
 +    void* media_handle = dlopen("/lib/libmedia.so", RTLD_LAZY | RTLD_LOCAL);
-+    if (!media_handle || !dlsym(media_handle, "media_frame_gpu_scanout")) {
++    if (!media_handle || !dlsym(media_handle, "media_frame_gpu_scanout") ||
++        !dlsym(media_handle, "media_frame_gpu_scanout_image")) {
 +      return false;
 +    }
 +    void* vk_handle = dlopen("/lib/libvulkan.so", RTLD_LAZY | RTLD_LOCAL);

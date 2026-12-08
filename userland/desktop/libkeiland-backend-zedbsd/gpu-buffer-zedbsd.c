@@ -64,8 +64,8 @@ uint32_t
 kl_backend_gpu_global_version(
 	void)
 {
-	/* Succeeded: revision three adds premultiplied alpha. */
-	return 3U;
+	/* Succeeded: revision three adds premultiplied alpha, four the overlay's capabilities. */
+	return 4U;
 }
 
 /*
@@ -354,6 +354,43 @@ kl_backend_gpu_bind(
 	(void)factory;
 
 	/* Succeeded: this factory needs no bind event. */
+	return 0;
+}
+
+/*
+ * Tells a factory bound at revision four or later what the overlay can
+ * show: the overlay_caps event (formats, flags, the largest source and
+ * destination).  An earlier factory is told nothing.
+ */
+int
+kl_backend_gpu_overlay_caps(
+	const struct kl_backend_protocol_host *host,
+	struct kl_backend_resource *factory,
+	const struct kl_backend_gpu_overlay_caps *caps)
+{
+	uint32_t words[6];
+	uint32_t version;
+	int error;
+
+	/* A factory of revision three or earlier has no such event. */
+	version = host->resource_version(factory);
+	if (version < 4U)
+		return 0;
+
+	/* The event's arguments in wire order. */
+	words[0] = caps->formats;
+	words[1] = caps->flags;
+	words[2] = caps->max_src_width;
+	words[3] = caps->max_src_height;
+	words[4] = caps->max_dst_width;
+	words[5] = caps->max_dst_height;
+
+	/* The factory's first event (opcode 0), queued for the client. */
+	error = host->emit(factory, 0U, words, sizeof(words));
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the client is told. */
 	return 0;
 }
 

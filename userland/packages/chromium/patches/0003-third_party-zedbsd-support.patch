@@ -159,7 +159,26 @@
 +}  // namespace angle
 --- a/third_party/angle/src/libANGLE/renderer/vulkan/ContextVk.cpp
 +++ b/third_party/angle/src/libANGLE/renderer/vulkan/ContextVk.cpp
-@@ -7128,7 +7128,13 @@
+@@ -7109,14 +7109,15 @@
+ 
+     getRenderer()->getMemoryAllocationTracker()->logMemoryStatsOnError();
+ 
+-    // Command buffers maybe left in limbo state, we need to reset them.
++    // Command buffers maybe left in limbo state, we need to reset them.  An
++    // error early in initialize() comes before the command buffers are made.
+     vk::SecondaryCommandBufferCollector collector;
+-    if (!mOutsideRenderPassCommands->empty())
++    if (mOutsideRenderPassCommands != nullptr && !mOutsideRenderPassCommands->empty())
+     {
+         mLastFlushedQueueSerial = mOutsideRenderPassCommands->getQueueSerial();
+         mOutsideRenderPassCommands->abandon(this, &collector);
+     }
+-    if (mRenderPassCommands->started())
++    if (mRenderPassCommands != nullptr && mRenderPassCommands->started())
+     {
+         mLastFlushedQueueSerial = mRenderPassCommands->getQueueSerial();
+         mRenderPassCommands->abandon(this, &collector);
+@@ -7128,7 +7129,13 @@
      mComputeDirtyBits |= mNewComputeCommandBufferDirtyBits;
  
      mOutsideRenderPassSerialFactory.reset();
@@ -304,507 +323,6 @@
    return kLinuxX86_64;
  #elif BUILDFLAG(IS_IOS)
    return "iPhone";
---- a/third_party/blink/renderer/core/html/media/html_media_element.cc
-+++ b/third_party/blink/renderer/core/html/media/html_media_element.cc
-@@ -41,6 +41,7 @@
- #include "base/strings/to_string.h"
- #include "base/synchronization/lock.h"
- #include "base/time/time.h"
-+#include "build/build_config.h"
- #include "cc/layers/layer.h"
- #include "media/base/media_content_type.h"
- #include "media/base/media_switches.h"
-@@ -132,6 +133,11 @@
- #include "ui/accessibility/accessibility_features.h"
- #include "ui/display/screen_info.h"
- 
-+#if BUILDFLAG(IS_ZEDBSD)
-+#include "third_party/blink/renderer/core/dom/events/native_event_listener.h"
-+#include "third_party/blink/renderer/core/frame/local_frame_view.h"
-+#endif
-+
- #ifndef LOG_MEDIA_EVENTS
- // Default to not logging events because so many are generated they can
- // overwhelm the rest of the logging.
-@@ -379,6 +385,248 @@
- 
- }  // anonymous namespace
- 
-+#if BUILDFLAG(IS_ZEDBSD)
-+class HTMLMediaElement::DeferredLoadPlayHelper final
-+    : public NativeEventListener,
-+      public LocalFrameView::LifecycleNotificationObserver {
-+ public:
-+  explicit DeferredLoadPlayHelper(HTMLMediaElement* element)
-+      : element_(element),
-+        safety_timer_(
-+            element->GetDocument().GetTaskRunner(TaskType::kInternalMedia),
-+            this,
-+            &DeferredLoadPlayHelper::OnSafetyTimerFired) {}
-+
-+  void Schedule(bool from_autoplay_attribute) {
-+    if (satisfied_ || !element_) {
-+      return;
-+    }
-+    pending_attribute_autoplay_ |= from_autoplay_attribute;
-+    pending_method_play_ |= !from_autoplay_attribute;
-+
-+    // Arm the safety timeout once when deferral begins so a hung external
-+    // resource never blocks playback beyond kZedBsdDeferMediaPlayTimeout.
-+    if (!safety_timer_.IsActive()) {
-+      safety_timer_.StartOneShot(kZedBsdDeferMediaPlayTimeout, FROM_HERE);
-+    }
-+
-+    Document& doc = element_->GetDocument();
-+    if (!doc.LoadEventFinished() && !window_load_fired_) {
-+      AttachWindowLoadListener(doc);
-+      return;
-+    }
-+    SchedulePostLifecycleResume(doc);
-+  }
-+
-+  void AppendMethodPromiseResolvers(
-+      HeapVector<Member<ScriptPromiseResolverBase>>& resolvers) {
-+    deferred_promise_resolvers_.append_range(resolvers);
-+    resolvers.clear();
-+  }
-+
-+  void MoveMethodPromiseResolversTo(
-+      HeapVector<Member<ScriptPromiseResolverBase>>& dest) {
-+    dest.append_range(deferred_promise_resolvers_);
-+    deferred_promise_resolvers_.clear();
-+  }
-+
-+  void ClearPromiseResolvers() { deferred_promise_resolvers_.clear(); }
-+
-+  bool HasPendingPlay() const {
-+    return pending_method_play_ || pending_attribute_autoplay_ ||
-+           !deferred_promise_resolvers_.empty();
-+  }
-+
-+  bool Satisfied() const { return satisfied_; }
-+
-+  void DidMoveToNewDocument(Document& new_doc) {
-+    Cancel(/*mark_satisfied=*/false);
-+    satisfied_ = false;
-+    window_load_fired_ = false;
-+    safety_timer_.MoveToNewTaskRunner(
-+        new_doc.GetTaskRunner(TaskType::kInternalMedia));
-+  }
-+
-+  void Cancel(bool mark_satisfied) {
-+    safety_timer_.Stop();
-+    resume_task_handle_.Cancel();
-+    DetachWindowLoadListener();
-+    DetachPostLifecycleObserver();
-+    pending_method_play_ = false;
-+    pending_attribute_autoplay_ = false;
-+    if (mark_satisfied) {
-+      satisfied_ = true;
-+    }
-+  }
-+
-+  void Invoke(ExecutionContext*, Event*) final {
-+    window_load_fired_ = true;
-+    DetachWindowLoadListener();
-+    if (!element_ || satisfied_ || !HasPendingPlay()) {
-+      return;
-+    }
-+    // LoadEventFinished() flips to true right after window.load handlers
-+    // return; wait one post-load lifecycle pass so initial page layout and
-+    // paint complete before startup video decode contends for CPU/GPU.
-+    SchedulePostLifecycleResume(element_->GetDocument());
-+  }
-+
-+  void DidFinishPostLifecycleSteps(const LocalFrameView& view) final {
-+    if (observed_view_ == &view) {
-+      observed_view_.Clear();
-+    }
-+    waiting_for_post_lifecycle_ = false;
-+    if (!element_ || satisfied_ || !HasPendingPlay()) {
-+      return;
-+    }
-+    Document& doc = element_->GetDocument();
-+    if (!doc.LoadEventFinished() && !window_load_fired_) {
-+      AttachWindowLoadListener(doc);
-+      return;
-+    }
-+    // Post via kMediaElementEvent because RunPostLifecycleSteps() holds
-+    // InvalidationDisallowedScope while PlayInternal() updates styles/controls.
-+    if (!resume_task_handle_.IsActive()) {
-+      resume_task_handle_ = PostCancellableTask(
-+          *doc.GetTaskRunner(TaskType::kMediaElementEvent), FROM_HERE,
-+          BindOnce(&DeferredLoadPlayHelper::FinishDeferredPlay,
-+                   WrapWeakPersistent(this)));
-+    }
-+  }
-+
-+  static DeferredLoadPlayHelper* Find(const HTMLMediaElement* element) {
-+    auto it = Map().find(element);
-+    return it != Map().end() ? it->value.Get() : nullptr;
-+  }
-+
-+  static DeferredLoadPlayHelper* Ensure(HTMLMediaElement* element) {
-+    MapType& map = Map();
-+    auto it = map.find(element);
-+    if (it != map.end()) {
-+      return it->value.Get();
-+    }
-+    auto* helper = MakeGarbageCollected<DeferredLoadPlayHelper>(element);
-+    map.insert(element, helper);
-+    return helper;
-+  }
-+
-+  static void Remove(const HTMLMediaElement* element) {
-+    MapType& map = Map();
-+    auto it = map.find(element);
-+    if (it == map.end()) {
-+      return;
-+    }
-+    it->value->Cancel(/*mark_satisfied=*/true);
-+    it->value->ClearPromiseResolvers();
-+    map.erase(it);
-+  }
-+
-+  void Trace(Visitor* visitor) const final {
-+    visitor->Trace(element_);
-+    visitor->Trace(observed_window_);
-+    visitor->Trace(observed_view_);
-+    visitor->Trace(safety_timer_);
-+    visitor->Trace(deferred_promise_resolvers_);
-+    NativeEventListener::Trace(visitor);
-+    LocalFrameView::LifecycleNotificationObserver::Trace(visitor);
-+  }
-+
-+ private:
-+  static constexpr base::TimeDelta kZedBsdDeferMediaPlayTimeout =
-+      base::Milliseconds(2800);
-+
-+  using MapType =
-+      HeapHashMap<WeakMember<const HTMLMediaElement>,
-+                  Member<DeferredLoadPlayHelper>>;
-+
-+  static MapType& Map() {
-+    using MapHolder = DisallowNewWrapper<MapType>;
-+    DEFINE_STATIC_LOCAL(Persistent<MapHolder>, holder,
-+                        (MakeGarbageCollected<MapHolder>()));
-+    return holder->Value();
-+  }
-+
-+  void AttachWindowLoadListener(Document& doc) {
-+    if (waiting_for_window_load_) {
-+      return;
-+    }
-+    LocalDOMWindow* window = doc.domWindow();
-+    if (!window) {
-+      SchedulePostLifecycleResume(doc);
-+      return;
-+    }
-+    observed_window_ = window;
-+    observed_window_->addEventListener(event_type_names::kLoad, this,
-+                                       /*use_capture=*/false);
-+    waiting_for_window_load_ = true;
-+  }
-+
-+  void DetachWindowLoadListener() {
-+    if (observed_window_ && waiting_for_window_load_) {
-+      observed_window_->removeEventListener(event_type_names::kLoad, this,
-+                                            /*use_capture=*/false);
-+    }
-+    observed_window_.Clear();
-+    waiting_for_window_load_ = false;
-+  }
-+
-+  void SchedulePostLifecycleResume(Document& doc) {
-+    if (waiting_for_post_lifecycle_ || resume_task_handle_.IsActive()) {
-+      return;
-+    }
-+    LocalFrameView* view = doc.View();
-+    if (view && !view->ShouldThrottleRendering()) {
-+      observed_view_ = view;
-+      waiting_for_post_lifecycle_ = true;
-+      view->RequestOneShotPostLifecycleNotification(
-+          this,
-+          LocalFrameView::PostLifecycleNotificationBehavior::kFireWhenThrottled);
-+      view->ScheduleAnimation();
-+      return;
-+    }
-+    resume_task_handle_ = PostCancellableTask(
-+        *doc.GetTaskRunner(TaskType::kMediaElementEvent), FROM_HERE,
-+        BindOnce(&DeferredLoadPlayHelper::FinishDeferredPlay,
-+                 WrapWeakPersistent(this)));
-+  }
-+
-+  void DetachPostLifecycleObserver() {
-+    if (observed_view_ && waiting_for_post_lifecycle_) {
-+      observed_view_->CancelOneShotPostLifecycleNotification(this);
-+    }
-+    observed_view_.Clear();
-+    waiting_for_post_lifecycle_ = false;
-+  }
-+
-+  void OnSafetyTimerFired(TimerBase*) { FinishDeferredPlay(); }
-+
-+  void FinishDeferredPlay() {
-+    if (!element_ || element_->is_disposing_) {
-+      Cancel(/*mark_satisfied=*/true);
-+      ClearPromiseResolvers();
-+      return;
-+    }
-+    const bool run_method = pending_method_play_;
-+    const bool run_attr = pending_attribute_autoplay_;
-+    Cancel(/*mark_satisfied=*/true);
-+    element_->ResumeDeferredLoadPlay(run_method, run_attr);
-+  }
-+
-+  WeakMember<HTMLMediaElement> element_;
-+  WeakMember<LocalDOMWindow> observed_window_;
-+  WeakMember<LocalFrameView> observed_view_;
-+  HeapTaskRunnerTimer<DeferredLoadPlayHelper> safety_timer_;
-+  TaskHandle resume_task_handle_;
-+  HeapVector<Member<ScriptPromiseResolverBase>> deferred_promise_resolvers_;
-+  bool waiting_for_window_load_ = false;
-+  bool waiting_for_post_lifecycle_ = false;
-+  bool window_load_fired_ = false;
-+  bool pending_attribute_autoplay_ = false;
-+  bool pending_method_play_ = false;
-+  bool satisfied_ = false;
-+};
-+#endif  // BUILDFLAG(IS_ZEDBSD)
-+
- // static
- MIMETypeRegistry::SupportsType HTMLMediaElement::GetSupportsType(
-     const ContentType& content_type) {
-@@ -498,6 +746,9 @@
-   // See Document::isDelayingLoadEvent().
-   // Also see http://crbug.com/275223 for more details.
-   is_disposing_ = true;
-+#if BUILDFLAG(IS_ZEDBSD)
-+  DeferredLoadPlayHelper::Remove(this);
-+#endif
-   ClearMediaPlayerAndAudioSourceProviderClientWithoutLocking();
- 
-   progress_event_timer_.Shutdown();
-@@ -525,6 +776,11 @@
-       GetDocument().GetTaskRunner(TaskType::kInternalMedia));
-   removed_from_document_timer_.MoveToNewTaskRunner(
-       GetDocument().GetTaskRunner(TaskType::kInternalMedia));
-+#if BUILDFLAG(IS_ZEDBSD)
-+  if (DeferredLoadPlayHelper* helper = DeferredLoadPlayHelper::Find(this)) {
-+    helper->DidMoveToNewDocument(GetDocument());
-+  }
-+#endif
- 
-   autoplay_policy_->DidMoveToNewDocument(old_document);
- 
-@@ -1125,6 +1381,17 @@
-   StopPeriodicTimers();
-   load_timer_.Stop();
-   CancelDeferredLoad();
-+#if BUILDFLAG(IS_ZEDBSD)
-+  if (DeferredLoadPlayHelper* helper = DeferredLoadPlayHelper::Find(this)) {
-+    if (helper->HasPendingPlay()) {
-+      helper->MoveMethodPromiseResolversTo(play_promise_resolvers_);
-+      helper->Cancel(/*mark_satisfied=*/false);
-+      RejectPlayPromises(DOMExceptionCode::kAbortError,
-+                         "The play() request was interrupted by a new load "
-+                         "request. https://goo.gl/LdLk22");
-+    }
-+  }
-+#endif
-   if (RuntimeEnabledFeatures::LazyLoadVideoAndAudioEnabled()) {
-     lazy_media_load_state_ = LazyMediaLoadState::kNone;
-     LazyMediaHelper::StopMonitoring(this);
-@@ -2497,6 +2764,12 @@
-         ScheduleNotifyPlaying();
-     }
- 
-+#if BUILDFLAG(IS_ZEDBSD)
-+    if (can_autoplay_ && paused_ && Autoplay() &&
-+        ShouldDeferPlayUntilLoad()) {
-+      ScheduleDeferPlayUntilLoad(/*from_autoplay_attribute=*/true);
-+    } else
-+#endif
-     if (autoplay_policy_->RequestAutoplayByAttribute()) {
-       SetPaused(false);
-       SetShowPosterFlag(false);
-@@ -3192,6 +3465,19 @@
- 
-   DCHECK(!exception_code.has_value());
- 
-+#if BUILDFLAG(IS_ZEDBSD)
-+  if (paused_ && ShouldDeferPlayUntilLoad()) {
-+    ScheduleDeferPlayUntilLoad(/*from_autoplay_attribute=*/false);
-+    return std::nullopt;
-+  }
-+  if (DeferredLoadPlayHelper* helper = DeferredLoadPlayHelper::Find(this)) {
-+    if (helper->HasPendingPlay()) {
-+      helper->MoveMethodPromiseResolversTo(play_promise_resolvers_);
-+      helper->Cancel(/*mark_satisfied=*/true);
-+    }
-+  }
-+#endif
-+
-   PlayInternal();
- 
-   return std::nullopt;
-@@ -3272,6 +3558,15 @@
- 
-     ScheduleRejectPlayPromises(PauseReasonToPlayPromiseError(pause_reason));
-   }
-+#if BUILDFLAG(IS_ZEDBSD)
-+  if (DeferredLoadPlayHelper* helper = DeferredLoadPlayHelper::Find(this)) {
-+    if (helper->HasPendingPlay()) {
-+      helper->MoveMethodPromiseResolversTo(play_promise_resolvers_);
-+      helper->Cancel(/*mark_satisfied=*/false);
-+      ScheduleRejectPlayPromises(PauseReasonToPlayPromiseError(pause_reason));
-+    }
-+  }
-+#endif
- 
-   UpdatePlayState(pause_reason);
- }
-@@ -4415,6 +4710,10 @@
- void HTMLMediaElement::ContextDestroyed() {
-   DVLOG(3) << "contextDestroyed(" << static_cast<void*>(this) << ")";
- 
-+#if BUILDFLAG(IS_ZEDBSD)
-+  DeferredLoadPlayHelper::Remove(this);
-+#endif
-+
-   // Close the async event queue so that no events are enqueued.
-   CancelPendingEventsAndCallbacks();
- 
-@@ -4499,6 +4798,14 @@
-   if (async_event_queue_->HasPendingEvents())
-     return true;
- 
-+#if BUILDFLAG(IS_ZEDBSD)
-+  if (DeferredLoadPlayHelper* helper = DeferredLoadPlayHelper::Find(this)) {
-+    if (helper->HasPendingPlay()) {
-+      return true;
-+    }
-+  }
-+#endif
-+
-   return false;
- }
- 
-@@ -5065,6 +5372,15 @@
-   play_promise_reject_list_.append_range(deferred_play_promise_resolvers_);
-   deferred_play_promise_resolvers_.clear();
- 
-+#if BUILDFLAG(IS_ZEDBSD)
-+  if (DeferredLoadPlayHelper* helper = DeferredLoadPlayHelper::Find(this)) {
-+    if (helper->HasPendingPlay()) {
-+      helper->MoveMethodPromiseResolversTo(play_promise_reject_list_);
-+      helper->Cancel(/*mark_satisfied=*/false);
-+    }
-+  }
-+#endif
-+
-   RejectPlayPromisesInternal(code, message);
- }
- 
-@@ -5317,6 +5633,72 @@
-   }
- }
- 
-+#if BUILDFLAG(IS_ZEDBSD)
-+bool HTMLMediaElement::ShouldDeferPlayUntilLoad() const {
-+  if (!media::IsZedBsdDeferMediaPlayUntilLoadEnabled() ||
-+      !IsHTMLVideoElement()) {
-+    return false;
-+  }
-+  if (DeferredLoadPlayHelper* helper = DeferredLoadPlayHelper::Find(this)) {
-+    if (helper->Satisfied()) {
-+      return false;
-+    }
-+  }
-+  Document& doc = GetDocument();
-+  LocalFrame* frame = doc.GetFrame();
-+  if (!frame || !doc.domWindow()) {
-+    return false;
-+  }
-+  if (LocalFrame::HasTransientUserActivation(frame)) {
-+    return false;
-+  }
-+  LocalFrameView* view = doc.View();
-+  return !doc.LoadEventFinished() || (view && view->NeedsLayout());
-+}
-+
-+void HTMLMediaElement::ScheduleDeferPlayUntilLoad(bool from_autoplay_attribute) {
-+  DeferredLoadPlayHelper* helper = DeferredLoadPlayHelper::Ensure(this);
-+  if (!from_autoplay_attribute) {
-+    helper->AppendMethodPromiseResolvers(play_promise_resolvers_);
-+  }
-+  helper->Schedule(from_autoplay_attribute);
-+}
-+
-+void HTMLMediaElement::CancelDeferPlayUntilLoad(bool mark_satisfied) {
-+  if (DeferredLoadPlayHelper* helper = DeferredLoadPlayHelper::Find(this)) {
-+    helper->Cancel(mark_satisfied);
-+  }
-+}
-+
-+void HTMLMediaElement::ResumeDeferredLoadPlay(bool run_method, bool run_attr) {
-+  if (is_disposing_ || !GetExecutionContext() || !GetDocument().GetFrame()) {
-+    return;
-+  }
-+  if (run_method) {
-+    if (DeferredLoadPlayHelper* helper = DeferredLoadPlayHelper::Find(this)) {
-+      helper->MoveMethodPromiseResolversTo(play_promise_resolvers_);
-+    }
-+    std::optional<DOMExceptionCode> code = Play();
-+    if (code) {
-+      RejectPlayPromises(code.value(), GetPlayErrorMessage(code.value()));
-+    }
-+    return;
-+  }
-+  if (run_attr && can_autoplay_ && paused_ && Autoplay() &&
-+      ready_state_ >= kHaveEnoughData) {
-+    if (autoplay_policy_->RequestAutoplayByAttribute()) {
-+      SetPaused(false);
-+      SetShowPosterFlag(false);
-+      GetCueTimeline().InvokeTimeMarchesOn();
-+      ScheduleNamedEvent(event_type_names::kPlay);
-+      ScheduleNotifyPlaying();
-+      can_autoplay_ = false;
-+      UpdatePlayState();
-+    }
-+  }
-+}
-+#endif
-+
- String HTMLMediaElement::GetPlayErrorMessage(DOMExceptionCode code) const {
-   switch (code) {
-     case DOMExceptionCode::kNotAllowedError:
---- a/third_party/blink/renderer/core/html/media/html_media_element.h
-+++ b/third_party/blink/renderer/core/html/media/html_media_element.h
-@@ -37,6 +37,7 @@
- #include "base/thread_annotations.h"
- #include "base/time/time.h"
- #include "base/timer/elapsed_timer.h"
-+#include "build/build_config.h"
- #include "media/mojo/mojom/media_player.mojom-blink.h"
- #include "media/renderers/remote_playback_client_wrapper.h"
- #include "third_party/blink/public/platform/web_audio_source_provider_impl.h"
-@@ -743,6 +744,15 @@
-   // visibility state was unknown (is_frame_hidden_ was nullopt).
-   void ProcessDeferredPlay();
- 
-+#if BUILDFLAG(IS_ZEDBSD)
-+  class DeferredLoadPlayHelper;
-+  friend class DeferredLoadPlayHelper;
-+  bool ShouldDeferPlayUntilLoad() const;
-+  void ScheduleDeferPlayUntilLoad(bool from_autoplay_attribute);
-+  void CancelDeferPlayUntilLoad(bool mark_satisfied);
-+  void ResumeDeferredLoadPlay(bool run_method, bool run_attr);
-+#endif
-+
-   // Returns the error message for a rejected promise `play()` promise.
-   String GetPlayErrorMessage(DOMExceptionCode code) const;
- 
 --- a/third_party/blink/renderer/core/layout/build.gni
 +++ b/third_party/blink/renderer/core/layout/build.gni
 @@ -736,7 +736,7 @@
@@ -37079,3 +36597,91 @@
  
  ffmpeg_asm_deps += [
    "libavcodec/x86/sbrdsp.asm",
+--- a/third_party/angle/src/libANGLE/Context.h
++++ b/third_party/angle/src/libANGLE/Context.h
+@@ -1126,6 +1126,11 @@
+ 
+     // Current/lost context flags
+     bool mHasBeenCurrent;
++    // The back end could not set the context up (a lost device, or no
++    // memory): the context has no vertex array and the back end's command
++    // buffers may be missing, so it can never be made current, and it is torn
++    // down without the back end (see makeCurrent and onDestroy).
++    bool mBackendInitFailed = false;
+     const bool mSurfacelessSupported;
+     egl::Surface *mCurrentDrawSurface;
+     egl::Surface *mCurrentReadSurface;
+--- a/third_party/angle/src/libANGLE/Context.cpp
++++ b/third_party/angle/src/libANGLE/Context.cpp
+@@ -886,7 +886,11 @@
+ 
+     mState.initializeZeroTextures(this, mZeroTextures);
+ 
+-    ANGLE_CONTEXT_TRY(mImplementation->initialize(mDisplay->getImageLoadContext()));
++    if (mImplementation->initialize(mDisplay->getImageLoadContext()) != angle::Result::Continue)
++    {
++        mBackendInitFailed = true;
++        return;
++    }
+ 
+     // Add context into the share group
+     mState.getShareGroup()->addSharedContext(this);
+@@ -934,7 +938,13 @@
+ 
+ egl::Error Context::onDestroy(const egl::ThreadSafeDisplay *display)
+ {
+-    if (!mHasBeenCurrent)
++    // A context whose back end failed to initialize is released as one that
++    // was never current: its back end's state is partial and its destruction
++    // would reach command buffers that were never made.  The default
++    // resources made before the failure (the zero textures, the default
++    // framebuffer) are left unreleased, as releasing them goes through the
++    // back end too.
++    if (!mHasBeenCurrent || mBackendInitFailed)
+     {
+         // Shared objects and ShareGroup must be released regardless.
+         releaseSharedObjects();
+@@ -1089,9 +1099,29 @@
+         ANGLE_TRY(drawSurface->getUserSize(display, &width, &height));
+     }
+ 
++    if (mBackendInitFailed)
++    {
++        // The context is being destroyed (Display::destroyContext makes it
++        // current first): let that through without touching the back end.
++        if (isDestroyed())
++        {
++            return egl::NoError();
++        }
++        return egl::Error(EGL_CONTEXT_LOST, "The context's back end failed to initialize.");
++    }
++
+     if (!mHasBeenCurrent)
+     {
+         initializeDefaultResources();
++        if (mBackendInitFailed)
++        {
++            // The back end could not be set up (for instance on a lost
++            // device): the context stays unusable and is not made current.
++            // Before, makeCurrent succeeded here and the first draw or
++            // upload read the vertex array that was never bound.
++            markContextLost(GraphicsResetStatus::UnknownContextReset);
++            return egl::Error(EGL_CONTEXT_LOST, "The context's back end failed to initialize.");
++        }
+         initRendererString();
+         initVendorString();
+         initVersionStrings();
+@@ -1132,6 +1162,13 @@
+ egl::Error Context::unMakeCurrent()
+ {
+     egl::ThreadSafeDisplay *display = mDisplay;
++
++    // Only the destruction of a context whose back end failed to initialize
++    // makes it current (makeCurrent): nothing of the back end to undo.
++    if (mBackendInitFailed)
++    {
++        return egl::NoError();
++    }
+     ANGLE_TRY(angle::ResultToEGL(mImplementation->onUnMakeCurrent(this)));
+ 
+     ANGLE_TRY(unsetDefaultFramebuffer());

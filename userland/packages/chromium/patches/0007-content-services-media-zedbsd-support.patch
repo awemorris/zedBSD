@@ -954,7 +954,7 @@
 +  // A decoder's picture: two planes over one memory, of a type the handle
 +  // names.
 +  if (plane >= 2 || handle.planes.size() != 2 ||
-+      (handle.modifier & ~gfx::NativePixmapHandle::kZedBsdMemoryTypeMask) !=
++      (handle.modifier & ~gfx::NativePixmapHandle::kZedBsdModifierParamMask) !=
 +          gfx::NativePixmapHandle::kZedBsdVulkanOpaqueModifier ||
 +      !handle.planes[0].fd.is_valid() || handle.planes[0].size == 0 ||
 +      image_size.IsEmpty() || image_size.width() % 2 != 0 ||
@@ -1605,7 +1605,7 @@
          "android/video_frame_extractor.cc",
 --- /dev/null
 +++ b/media/filters/zedbsd_vulkan_video_decoder.cc
-@@ -0,0 +1,668 @@
+@@ -0,0 +1,699 @@
 +// Copyright 2026 The Chromium Authors and zedBSD Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -1613,6 +1613,7 @@
 +#include "media/filters/zedbsd_vulkan_video_decoder.h"
 +
 +#include <dlfcn.h>
++#include <uapi/gpu.h>
 +#include <unistd.h>
 +
 +#include <cerrno>
@@ -1735,6 +1736,9 @@
 +  void (*decoder_gpu_pictures)(unsigned) = nullptr;
 +  int (*frame_gpu)(const struct media_frame*, ZbGpuPicture*) = nullptr;
 +  int (*frame_gpu_scanout)(const struct media_frame*, ZbGpuScanout*) = nullptr;
++  // The scanout capability's image description as the kernel recorded it.
++  int (*frame_gpu_scanout_image)(const struct media_frame*,
++                                 struct gpu_image_descriptor*) = nullptr;
 +};
 +
 +const LibMediaApi* GetLibMedia() {
@@ -1776,6 +1780,9 @@
 +        dlsym(h, "media_frame_gpu"));
 +    a->frame_gpu_scanout = reinterpret_cast<decltype(a->frame_gpu_scanout)>(
 +        dlsym(h, "media_frame_gpu_scanout"));
++    a->frame_gpu_scanout_image =
++        reinterpret_cast<decltype(a->frame_gpu_scanout_image)>(
++            dlsym(h, "media_frame_gpu_scanout_image"));
 +    a->loaded = a->codec_load && a->decoder_open && a->decoder_send &&
 +                a->decoder_receive && a->decoder_picture && a->decoder_flush &&
 +                a->decoder_close && a->frame_free && a->frame_size &&
@@ -2144,8 +2151,12 @@
 +  }
 +
 +  // The image's SharedImage, made the first time: plane 0 holds the OPAQUE_FD
-+  // for Vulkan shader sampling, and plane 1 holds the BLOB_FD scanout fd when
-+  // DC8200 hardware overlay is enabled (with real Y/UV strides & offsets).
++  // for Vulkan shader sampling, and plane 1 holds the BLOB_FD scanout
++  // capability when the picture may go to the compositor's overlay.  Its
++  // description (the kernel's, from the export) gives the planes' stride and
++  // offsets and, in the modifier, its tiling (linear rows, or Intel's Y
++  // tiles), which the compositor's display compares with the kernel's: a
++  // picture without a description is not offered for the overlay.
 +  scoped_refptr<gpu::ClientSharedImage>& shared_image =
 +      shared_images_[gpu.slot];
 +  if (!shared_image || shared_image->size() != coded_size) {
@@ -2157,11 +2168,31 @@
 +        0,
 +        static_cast<uint64_t>(gpu.image_width) * gpu.image_height,
 +    };
++    struct gpu_image_descriptor scanout_image = {};
 +    const bool use_overlay_scanout =
 +        features::IsZedBsdHardwareVideoOverlayEnabled() &&
-+        api->frame_gpu_scanout &&
++        api->frame_gpu_scanout && api->frame_gpu_scanout_image &&
 +        api->frame_gpu_scanout(picture, &scanout) == 0 &&
-+        scanout.scanout_fd >= 0;
++        scanout.scanout_fd >= 0 &&
++        api->frame_gpu_scanout_image(picture, &scanout_image) == 0 &&
++        scanout_image.format == GPU_PIXEL_NV12 && scanout_image.tiling != 0;
++    uint64_t tiling_bits = 0;
++    if (use_overlay_scanout) {
++      // The description's stride and offsets: the Y plane, and the CbCr
++      // plane at the description's CbCr offset (in 64-byte units).
++      scanout.y_stride = scanout_image.stride;
++      scanout.uv_stride = scanout_image.stride;
++      scanout.y_offset = scanout_image.offset;
++      scanout.uv_offset =
++          scanout_image.offset +
++          (static_cast<uint64_t>(scanout_image.layout_parameter &
++                                 GPU_IMAGE_NV12_UV_OFFSET_MASK)
++           << GPU_IMAGE_NV12_UV_OFFSET_SHIFT);
++      tiling_bits =
++          (static_cast<uint64_t>(scanout_image.tiling)
++           << gfx::NativePixmapHandle::kZedBsdScanoutTilingShift) &
++          gfx::NativePixmapHandle::kZedBsdScanoutTilingMask;
++    }
 +
 +    gfx::NativePixmapHandle handle;
 +    base::ScopedFD y_fd(HANDLE_EINTR(dup(gpu.fd)));
@@ -2176,7 +2207,7 @@
 +    handle.planes.emplace_back(scanout.uv_stride, scanout.uv_offset,
 +                               gpu.memory_bytes, std::move(uv_fd));
 +    handle.modifier =
-+        gfx::NativePixmapHandle::kZedBsdVulkanOpaqueModifier |
++        gfx::NativePixmapHandle::kZedBsdVulkanOpaqueModifier | tiling_bits |
 +        (gpu.memory_type & gfx::NativePixmapHandle::kZedBsdMemoryTypeMask);
 +    gpu::SharedImageUsageSet usage(gpu::SHARED_IMAGE_USAGE_DISPLAY_READ |
 +                                   gpu::SHARED_IMAGE_USAGE_RASTER_READ);
@@ -3858,7 +3889,7 @@
    if (MayFallBackToSkiaOutputDeviceX11()) {
 --- a/media/base/media_switches.cc
 +++ b/media/base/media_switches.cc
-@@ -2082,4 +2082,32 @@
+@@ -2082,4 +2082,19 @@
    return false;
  }
  
@@ -3875,45 +3906,132 @@
 +bool IsZedBsdVideoResolutionCapEnabled() {
 +  return base::FeatureList::IsEnabled(kZedBsdVideoResolutionCap);
 +}
-+
-+// Defers initial non-user-gesture <video> playback until page load and
-+// initial layout complete so startup decode does not contend with page load.
-+BASE_FEATURE(kZedBsdDeferMediaPlayUntilLoad,
-+#if defined(__riscv)
-+             base::FEATURE_ENABLED_BY_DEFAULT);
-+#else
-+             base::FEATURE_DISABLED_BY_DEFAULT);
-+#endif
-+
-+bool IsZedBsdDeferMediaPlayUntilLoadEnabled() {
-+  return base::FeatureList::IsEnabled(kZedBsdDeferMediaPlayUntilLoad);
-+}
 +#endif  // BUILDFLAG(IS_ZEDBSD)
 +
  }  // namespace media
 --- a/media/base/media_switches.h
 +++ b/media/base/media_switches.h
-@@ -568,6 +568,11 @@
+@@ -568,6 +568,10 @@
  MEDIA_EXPORT BASE_DECLARE_FEATURE(kVaapiVp9SModeHWEncoding);
  #endif  // defined(ARCH_CPU_X86_FAMILY) && BUILDFLAG(IS_CHROMEOS)
  
 +#if BUILDFLAG(IS_ZEDBSD)
 +MEDIA_EXPORT BASE_DECLARE_FEATURE(kZedBsdVideoResolutionCap);
-+MEDIA_EXPORT BASE_DECLARE_FEATURE(kZedBsdDeferMediaPlayUntilLoad);
 +#endif  // BUILDFLAG(IS_ZEDBSD)
 +
  // switches::autoplay namespace.
  MEDIA_EXPORT std::string GetEffectiveAutoplayPolicy(
      const base::CommandLine& command_line);
-@@ -642,6 +647,11 @@
+@@ -642,6 +646,10 @@
  MEDIA_EXPORT base::TimeDelta GetAecAddedDelay();
  MEDIA_EXPORT int GetAecDelayNumFilters();
  #endif  // BUILDFLAG(SYSTEM_LOOPBACK_AS_AEC_REFERENCE)
 +
 +#if BUILDFLAG(IS_ZEDBSD)
 +MEDIA_EXPORT bool IsZedBsdVideoResolutionCapEnabled();
-+MEDIA_EXPORT bool IsZedBsdDeferMediaPlayUntilLoadEnabled();
 +#endif  // BUILDFLAG(IS_ZEDBSD)
  }  // namespace media
  
  #endif  // MEDIA_BASE_MEDIA_SWITCHES_H_
+--- a/gpu/ipc/service/gpu_channel_manager.cc
++++ b/gpu/ipc/service/gpu_channel_manager.cc
+@@ -80,9 +80,45 @@
+ #include "gpu/vulkan/vulkan_fence_helper.h"
+ #endif
+ 
++#if BUILDFLAG(IS_ZEDBSD) && BUILDFLAG(ENABLE_VULKAN)
++#include "gpu/vulkan/vulkan_function_pointers.h"
++#endif
++
+ namespace gpu {
+ 
+ namespace {
++
++#if BUILDFLAG(IS_ZEDBSD) && BUILDFLAG(ENABLE_VULKAN)
++// Reports whether the Vulkan device under the compositor is lost.
++//
++// On zedBSD the GPU runs in the browser's process and Skia draws on ANGLE's
++// VkDevice (VulkanFromANGLE).  When the present or Skia sees
++// VK_ERROR_DEVICE_LOST, ANGLE itself may not have seen it, and the shared
++// context would be made again on the same lost device.  ANGLE then fails to
++// set the new context up, and the context cannot be used.  The device is
++// asked directly: an unsignaled fence's status is VK_NOT_READY on a live
++// device and VK_ERROR_DEVICE_LOST on a lost one, without a queue and without
++// waiting.  A device that cannot make the fence is taken as lost too.
++bool IsZedBsdVulkanDeviceLost(VulkanContextProvider* provider) {
++  if (!provider || !provider->GetDeviceQueue()) {
++    return false;
++  }
++  VkDevice device = provider->GetDeviceQueue()->GetVulkanDevice();
++  if (device == VK_NULL_HANDLE) {
++    return false;
++  }
++
++  VkFenceCreateInfo info = {};
++  info.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
++  VkFence fence = VK_NULL_HANDLE;
++  if (vkCreateFence(device, &info, nullptr, &fence) != VK_SUCCESS) {
++    return true;
++  }
++  VkResult status = vkGetFenceStatus(device, fence);
++  vkDestroyFence(device, fence, nullptr);
++  return status == VK_ERROR_DEVICE_LOST;
++}
++#endif  // BUILDFLAG(IS_ZEDBSD) && BUILDFLAG(ENABLE_VULKAN)
+ #if BUILDFLAG(IS_ANDROID)
+ // Amount of time we expect the GPU to stay powered up without being used.
+ const int kMaxGpuIdleTimeMs = 40;
+@@ -921,6 +957,19 @@
+   SharedContextState::ClearForCurrentThread();
+   shared_context_state_.reset();
+ 
++#if BUILDFLAG(IS_ZEDBSD) && BUILDFLAG(ENABLE_VULKAN)
++  // After a context loss, do not make the shared context again on a lost
++  // device (see IsZedBsdVulkanDeviceLost).  The in-process GPU cannot make a
++  // new device under ANGLE, so the failure is fatal: the browser goes on with
++  // software compositing instead of retrying on the same device.
++  if (context_lost_count_ > 0 &&
++      IsZedBsdVulkanDeviceLost(vulkan_context_provider_)) {
++    LOG(ERROR) << "ContextResult::kFatalFailure: the Vulkan device is lost.";
++    *result = ContextResult::kFatalFailure;
++    return nullptr;
++  }
++#endif
++
+   scoped_refptr<gl::GLSurface> surface = default_offscreen_surface();
+   bool use_virtualized_gl_contexts = false;
+ #if BUILDFLAG(IS_MAC)
+@@ -993,12 +1042,33 @@
+          gl::GetGLImplementation() == gl::kGLImplementationStubGL);
+ 
+   if (!context->MakeCurrent(surface.get())) {
++#if BUILDFLAG(IS_ZEDBSD)
++    // After a context loss a context that cannot be made current is one
++    // ANGLE could not set up (a lost device, or no memory): retrying would
++    // fail the same way, and the browser would retry without end.
++    if (context_lost_count_ > 0) {
++      LOG(ERROR) << "ContextResult::kFatalFailure: failed to make context "
++                    "current after a context loss";
++      *result = ContextResult::kFatalFailure;
++      return nullptr;
++    }
++#endif
+     LOG(ERROR)
+         << "ContextResult::kTransientFailure, failed to make context current";
+     *result = ContextResult::kTransientFailure;
+     return nullptr;
+   }
+ 
++#if BUILDFLAG(IS_ZEDBSD)
++  // A new context on a display whose device was lost reports the reset.
++  if (context_lost_count_ > 0 &&
++      context->CheckStickyGraphicsResetStatus() != GL_NO_ERROR) {
++    LOG(ERROR) << "ContextResult::kFatalFailure: the new context is lost.";
++    *result = ContextResult::kFatalFailure;
++    return nullptr;
++  }
++#endif
++
+   // TODO(penghuang): https://crbug.com/899735 Handle device lost for Vulkan.
+   auto shared_context_state = base::MakeRefCounted<SharedContextState>(
+       std::move(share_group), std::move(surface), std::move(context),

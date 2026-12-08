@@ -49,14 +49,8 @@ vulkan_dedicated_check(
 	 * depends on.
 	 */
 	if (described->tiling == GPU_IMAGE_LINEAR) {
-		if (described->format == GPU_PIXEL_NV12) {
-			if ((image->tiling != VK_IMAGE_TILING_LINEAR &&
-			     image->tiling != VK_IMAGE_TILING_OPTIMAL) ||
-			    image->layout_tiling != 0U)
-				return VK_ERROR_INVALID_EXTERNAL_HANDLE;
-		} else if (image->tiling != VK_IMAGE_TILING_LINEAR || image->layout_tiling != 0U) {
+		if (image->tiling != VK_IMAGE_TILING_LINEAR || image->layout_tiling != 0U)
 			return VK_ERROR_INVALID_EXTERNAL_HANDLE;
-		}
 	} else {
 		if (image->tiling != VK_IMAGE_TILING_OPTIMAL)
 			return VK_ERROR_INVALID_EXTERNAL_HANDLE;

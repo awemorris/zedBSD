@@ -113,11 +113,38 @@ uint32_t kl_backend_gpu_global_version(void);
 /* Tells a newly bound factory what it needs first (the dma-buf formats). */
 int kl_backend_gpu_bind(const struct kl_backend_protocol_host *host, struct kl_backend_resource *factory);
 
+/*
+ * What the compositor's output can show on its overlay plane, as a client
+ * that places video on a subsurface needs to know before it cuts a hole
+ * for the video: the display formats (GPU_DISPLAY_FORMAT_* bits, none when
+ * there is no overlay), KL_BACKEND_GPU_OVERLAY_BELOW when the plane can be
+ * stacked below the primary, and the largest source and destination.
+ */
+struct kl_backend_gpu_overlay_caps {
+	uint32_t formats;
+	uint32_t flags;
+	uint32_t max_src_width;
+	uint32_t max_src_height;
+	uint32_t max_dst_width;
+	uint32_t max_dst_height;
+};
+
+/* The overlay plane can be stacked below the primary (an underlay). */
+#define KL_BACKEND_GPU_OVERLAY_BELOW	1U
+
 /* Carries out a request of the factory or of a GPU object: 0, EAGAIN for a fd still on its way, or an errno that ends the client. */
 int kl_backend_gpu_request(const struct kl_backend_protocol_host *host, struct kl_backend_resource *resource, uint32_t opcode, const unsigned char *bytes, size_t size);
 
 /* Takes a buffer's own acquire fence before a surface's commit moves its fences (Linux and FreeBSD). */
 void kl_backend_gpu_commit(const struct kl_backend_protocol_host *host, struct kl_backend_resource *surface, struct kl_backend_resource *buffer);
+
+/*
+ * Tells a factory what the overlay can show now (all zeros: nothing): 0,
+ * or an errno that ends the client.  A factory bound at a version without
+ * the event, and a protocol without it, are told nothing: their clients
+ * know no overlay.
+ */
+int kl_backend_gpu_overlay_caps(const struct kl_backend_protocol_host *host, struct kl_backend_resource *factory, const struct kl_backend_gpu_overlay_caps *caps);
 
 /* Lets go of the backend's record of a resource the compositor frees. */
 void kl_backend_gpu_resource_free(const struct kl_backend_protocol_host *host, struct kl_backend_resource *resource);

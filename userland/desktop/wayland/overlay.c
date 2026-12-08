@@ -46,6 +46,12 @@ static void overlay_destroy_handles_in_list(VkSwapchainKHR swapchain, struct kwl
 static void overlay_schedule(struct kwl_server *server, const VkOverlayPresentZEDBSD *present, struct kwl_object *buffer);
 static void overlay_pending_drop(struct kwl_server *server);
 static int overlay_state_carried(const struct kwl_compose *compose);
+static void overlay_caps_now(const struct kwl_server *server, unsigned available, struct kl_backend_gpu_overlay_caps *caps);
+static int overlay_client_refused(const struct kwl_client *client);
+static void overlay_caps_tell(struct kwl_client *client, struct kwl_object *factory, const struct kl_backend_gpu_overlay_caps *told);
+static void overlay_caps_tell_client(struct kwl_server *server, struct kwl_client *client);
+static void overlay_caps_publish(struct kwl_server *server, unsigned available);
+static void overlay_refuse(struct kwl_server *server, struct kwl_object *surface, const char *reason);
 
 /* Clears stale waiting buffers whose hardware scanout reference has completed. */
 static void
@@ -576,6 +582,7 @@ kwl_overlay_pass(
 	    !server->windowed ||
 	    server->sleep_hold ||
 	    compose->rotation != 0U) {
+		overlay_caps_publish(server, 0U);
 		overlay_disable(server, "output-unavailable");
 		return 0;
 	}
@@ -597,6 +604,9 @@ kwl_overlay_pass(
 			server->overlay_supported = 0U;
 		}
 	}
+
+	/* The clients learn what the output can show, when it changed. */
+	overlay_caps_publish(server, 1U);
 
 	if (!server->overlay_supported || (server->overlay_formats & GPU_DISPLAY_FORMAT_NV12) == 0U)
 		return 0;
@@ -697,8 +707,7 @@ kwl_overlay_pass(
 		memcpy(&desc, buf->scanout_desc, sizeof(desc));
 		res = vkImportOverlayBufferZEDBSD(compose->device, swapchain, buf->scanout_fd, &desc, &buf->overlay_handle);
 		if (res != VK_SUCCESS || buf->overlay_handle == 0U) {
-			cand->overlay_refused = 1U;
-			overlay_disable(server, "import-failed");
+			overlay_refuse(server, cand, "import-failed");
 			return 0;
 		}
 	}
@@ -770,8 +779,7 @@ kwl_overlay_pass(
 				res = VK_SUCCESS;
 			}
 			if (res != VK_SUCCESS) {
-				cand->overlay_refused = 1U;
-				overlay_disable(server, "commit-failed");
+				overlay_refuse(server, cand, "commit-failed");
 				return 0;
 			}
 			server->overlay_last_handle = buf->overlay_handle;
@@ -1004,6 +1012,9 @@ kwl_overlay_output_closed(
 	server->overlay_caps_valid = 0U;
 	server->overlay_supported = 0U;
 
+	/* Until the next output's capabilities are known, the clients know no overlay. */
+	overlay_caps_publish(server, 0U);
+
 	for (client = server->clients; client != NULL; client = client->next)
 		overlay_destroy_handles_in_list(swapchain, client->objects, 0);
 	overlay_destroy_handles_in_list(swapchain, server->retiring, 1);
@@ -1110,10 +1121,8 @@ kwl_overlay_frame_done(
 	}
 
 	/* A refusal: the video is composed. */
-	if (result != VK_SUCCESS && result != VK_NOT_READY && server->overlay_surface != NULL) {
-		server->overlay_surface->overlay_refused = 1U;
-		overlay_disable(server, "schedule-failed");
-	}
+	if (result != VK_SUCCESS && result != VK_NOT_READY && server->overlay_surface != NULL)
+		overlay_refuse(server, server->overlay_surface, "schedule-failed");
 }
 
 /*
@@ -1167,4 +1176,171 @@ overlay_state_carried(
 
 	/* Succeeded: no state is still to be scheduled. */
 	return 0;
+}
+
+/*
+ * Tells a newly bound kl_gpu_buffer_v1 what the overlay can show, as the
+ * clients bound before it were last told (nothing, until the output's
+ * capabilities are known).
+ */
+void
+kwl_overlay_caps_bind(
+	struct kwl_server *server,
+	struct kwl_object *factory)
+{
+	struct kl_backend_gpu_overlay_caps told;
+	int refused;
+
+	/* What the others were told, or nothing yet. */
+	memset(&told, 0, sizeof(told));
+	if (server->overlay_told_valid)
+		told = server->overlay_told;
+
+	/* A client with a refused surface is told nothing can be shown. */
+	refused = overlay_client_refused(factory->client);
+	if (refused)
+		memset(&told, 0, sizeof(told));
+
+	/* The new factory alone. */
+	overlay_caps_tell(factory->client, factory, &told);
+}
+
+/*
+ * Works out what the output's overlay can show for the clients: nothing
+ * unless the output is usable for it now (available) and has an NV12
+ * overlay.
+ */
+static void
+overlay_caps_now(
+	const struct kwl_server *server,
+	unsigned available,
+	struct kl_backend_gpu_overlay_caps *caps)
+{
+	/* Nothing, unless the checks below find an NV12 overlay. */
+	memset(caps, 0, sizeof(*caps));
+	if (!available || !server->overlay_caps_valid || !server->overlay_supported)
+		return;
+	if ((server->overlay_formats & GPU_DISPLAY_FORMAT_NV12) == 0U)
+		return;
+
+	/* The output's overlay as vkQueryOverlayCapsZEDBSD reported it. */
+	caps->formats = server->overlay_formats;
+	if (server->overlay_below_ok)
+		caps->flags |= KL_BACKEND_GPU_OVERLAY_BELOW;
+	caps->max_src_width = server->overlay_max_src_w;
+	caps->max_src_height = server->overlay_max_src_h;
+	caps->max_dst_width = server->overlay_max_dst_w;
+	caps->max_dst_height = server->overlay_max_dst_h;
+}
+
+/* Reports whether a client has a surface refused the overlay (composed from then on). */
+static int
+overlay_client_refused(
+	const struct kwl_client *client)
+{
+	const struct kwl_object *object;
+
+	/* Each of the client's objects, for a refused surface. */
+	for (object = client->objects; object != NULL; object = object->next) {
+		if (object->kind == KWL_SURFACE && object->overlay_refused)
+			return 1;
+	}
+
+	/* None refused. */
+	return 0;
+}
+
+/* Sends the overlay's capabilities to one factory; a client that cannot take the event is failed. */
+static void
+overlay_caps_tell(
+	struct kwl_client *client,
+	struct kwl_object *factory,
+	const struct kl_backend_gpu_overlay_caps *told)
+{
+	int error;
+
+	/* The backend encodes the event for the factory's version (none before revision four). */
+	error = kl_backend_gpu_overlay_caps(kwl_gpu_host(), kwl_gpu_resource(factory), told);
+	if (error != 0)
+		kwl_client_fail(client);
+}
+
+/* Tells every kl_gpu_buffer_v1 of a client what the overlay can show for it. */
+static void
+overlay_caps_tell_client(
+	struct kwl_server *server,
+	struct kwl_client *client)
+{
+	struct kl_backend_gpu_overlay_caps told;
+	struct kwl_object *object;
+	int refused;
+
+	/* What the output can show, or nothing for a client with a refused surface. */
+	memset(&told, 0, sizeof(told));
+	if (server->overlay_told_valid)
+		told = server->overlay_told;
+	refused = overlay_client_refused(client);
+	if (refused)
+		memset(&told, 0, sizeof(told));
+
+	/* Each factory the client bound. */
+	for (object = client->objects; object != NULL; object = object->next) {
+		if (object->kind == KWL_FACTORY)
+			overlay_caps_tell(client, object, &told);
+	}
+}
+
+/*
+ * Tells the clients what the overlay can show when it changed (the
+ * output's capabilities became known, the output became unusable for the
+ * overlay or usable again, or it closed).
+ */
+static void
+overlay_caps_publish(
+	struct kwl_server *server,
+	unsigned available)
+{
+	struct kl_backend_gpu_overlay_caps caps;
+	struct kwl_client *client;
+	int same;
+
+	/* Nothing to tell when the clients already know it. */
+	overlay_caps_now(server, available, &caps);
+	same = memcmp(&caps, &server->overlay_told, sizeof(caps));
+	if (server->overlay_told_valid && same == 0)
+		return;
+
+	/* The new capabilities, as the next bound factory is told too. */
+	server->overlay_told = caps;
+	server->overlay_told_valid = 1U;
+	printf("KWL OVERLAY caps formats=%u below=%u\n", caps.formats, caps.flags & KL_BACKEND_GPU_OVERLAY_BELOW);
+
+	/* Every client that is still connected. */
+	for (client = server->clients; client != NULL; client = client->next) {
+		if (!client->fatal)
+			overlay_caps_tell_client(server, client);
+	}
+}
+
+/*
+ * Has a surface composed from then on, as the overlay refused it, and
+ * tells its client the overlay shows nothing for it, so that it stops
+ * offering its video for the overlay and cutting a hole for it.
+ */
+static void
+overlay_refuse(
+	struct kwl_server *server,
+	struct kwl_object *surface,
+	const char *reason)
+{
+	struct kwl_client *client;
+
+	/* The latch, and the overlay's state gone. */
+	client = surface->client;
+	surface->overlay_refused = 1U;
+	overlay_disable(server, reason);
+
+	/* The client learns it (overlay_caps_tell_client sends nothing for a refused one). */
+	if (client != NULL && !client->fatal)
+		overlay_caps_tell_client(server, client);
 }

@@ -216,6 +216,25 @@ kl_backend_gpu_request(
 }
 
 /*
+ * Tells a factory nothing of the overlay: zwp_linux_dmabuf_v1 has no
+ * event for it, and its clients place no video on an overlay plane.
+ */
+int
+kl_backend_gpu_overlay_caps(
+	const struct kl_backend_protocol_host *host,
+	struct kl_backend_resource *factory,
+	const struct kl_backend_gpu_overlay_caps *caps)
+{
+	/* The protocol carries no overlay capabilities. */
+	(void)host;
+	(void)factory;
+	(void)caps;
+
+	/* Succeeded: nothing to tell. */
+	return 0;
+}
+
+/*
  * Releases a parameter or buffer's retained plane descriptor.
  */
 void

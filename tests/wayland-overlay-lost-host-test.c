@@ -550,3 +550,44 @@ kwl_power_menu_is_open(
 	/* Not shown. */
 	return 0;
 }
+
+/* The backend's table is not used: the overlay's capabilities go nowhere. */
+const struct kl_backend_protocol_host *
+kwl_gpu_host(
+	void)
+{
+	/* No table. */
+	return NULL;
+}
+
+/* The object as the backend sees it. */
+struct kl_backend_resource *
+kwl_gpu_resource(
+	struct kwl_object *object)
+{
+	/* The same object. */
+	return (struct kl_backend_resource *)object;
+}
+
+/* The overlay's capabilities are not told in these cases (no clients). */
+int
+kl_backend_gpu_overlay_caps(
+	const struct kl_backend_protocol_host *host,
+	struct kl_backend_resource *factory,
+	const struct kl_backend_gpu_overlay_caps *caps)
+{
+	(void)host;
+	(void)factory;
+	(void)caps;
+
+	/* Told. */
+	return 0;
+}
+
+/* No client fails. */
+void
+kwl_client_fail(
+	struct kwl_client *client)
+{
+	(void)client;
+}

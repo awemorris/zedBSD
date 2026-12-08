@@ -148,11 +148,15 @@ global interface in the compositor.
 | **v1** | Basic GPU buffer construction: passes the exported `handle_fd`, width, height, stride, and pixel format. Commits are assumed completed upon submission. |
 | **v2** | **Acquire Fences**: Introduces asynchronous presentation. The client can attach a synchronization fence (`set_acquire_fence`) so the compositor waits for GPU rendering completion before sampling. |
 | **v3** | **Premultiplied Alpha**: Adds `set_alpha` support (`KL_GPU_BUFFER_V1_ALPHA_PREMULTIPLIED` vs opaque) enabling translucent window compositing. |
+| **v4** | **Overlay Capabilities**: Adds the first event, `overlay_caps(formats, flags, max_src_width, max_src_height, max_dst_width, max_dst_height)`: what the compositor's overlay plane can show for this client (`GPU_DISPLAY_FORMAT_*` bits, `KL_GPU_BUFFER_V1_OVERLAY_BELOW` when it can be stacked below the desktop, the largest source and destination). Sent at the binding and whenever it changes; all zeros means no overlay. |
 
 ### Protocol Flow
 
 1. **Registry Binding**:
-   The client binds to `kl_gpu_buffer_v1` during display setup.
+   The client binds to `kl_gpu_buffer_v1` during display setup. A client bound
+   at revision 4 is told the overlay's capabilities right away (all zeros until
+   the compositor knows its output) and again when they change; a client bound
+   at an earlier revision is told nothing and must treat the overlay as absent.
 2. **Buffer Creation**:
    The client invokes `kl_gpu_buffer_v1_create_buffer(factory, handle_fd, &metadata)`.
    The marshaller passes `handle_fd` as ancillary data. The compositor adopts
@@ -205,6 +209,13 @@ zedBSD's Vulkan implementation integrates natively with Wayland through
      put the picture on the overlay, below the desktop (`belowPrimary`) or over
      it; `libvulkan` commits the frame and the picture together with
      `GPU_DISPLAY_COMMIT` (see [the display specification](../specs/gpu-display.md#9-planes-and-commits)).
+   - A client offers its video for the overlay (and cuts the hole for it) only
+     while `kl_gpu_buffer_v1.overlay_caps` tells it an NV12 overlay. The
+     compositor tells nothing (all zeros) while its output has no NV12 overlay
+     or cannot use it (no output, turned, closed), and tells a client nothing
+     once the overlay refused one of its surfaces (that surface is composed
+     from then on). Chromium (`0005`) follows it, so on outputs without an
+     overlay (RTX, RDNA, QEMU) it composes its video itself as before.
    - The kernel driver decides whether its planes carry it: a picture the planes
      cannot take is refused (`EINVAL`, `ENOSPC`) and the compositor composes it
      itself. The VisionFive 2's DC8200 and, on display 13, the i915 resident
