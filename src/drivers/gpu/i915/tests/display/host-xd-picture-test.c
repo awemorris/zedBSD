@@ -91,6 +91,11 @@ struct i915_xd_pt_backend {
 };
 
 static struct i915_xd_pictures i915_xd_pt_pictures;
+
+/* The order of the overlay update's writes the test watches: each register written, in turn. */
+#define I915_XD_PT_LOG			64U
+static uint32_t i915_xd_pt_log[I915_XD_PT_LOG];
+static unsigned i915_xd_pt_logged;
 static struct i915_xd_pt_backend i915_xd_pt_model;
 static struct i915_xd_pt_backend i915_xd_pt_other;
 
@@ -133,6 +138,10 @@ static void i915_xd_pt_test_frames(void);
 static void i915_xd_pt_test_planes(void);
 static void i915_xd_pt_no_latch(uint32_t offset, uint32_t value, void *context);
 static void i915_xd_pt_test_words(void);
+static void i915_xd_pt_test_overlay(void);
+static void i915_xd_pt_log_write(uint32_t offset, uint32_t value, void *context);
+static int i915_xd_pt_logged_at(uint32_t offset, unsigned nth);
+static void i915_xd_pt_log_rules(void);
 
 /*
  * Runs the families in order: the refusals, the panel's life, a second
@@ -153,6 +162,7 @@ main(void)
 	i915_xd_pt_test_frames();
 	i915_xd_pt_test_planes();
 	i915_xd_pt_test_words();
+	i915_xd_pt_test_overlay();
 
 	/* Reports the tally. */
 	status = i915_host_report("xd_picture_host_test");
@@ -1364,4 +1374,190 @@ i915_xd_pt_no_latch(
 	(void)value;
 	(void)context;
 	i915_xd_fake_set(0x702acU, I915_XD_PT_SURF_FRAME2);
+}
+
+/* Records a watched register's write, in turn. */
+static void
+i915_xd_pt_log_write(
+	uint32_t offset,
+	uint32_t value,
+	void *context)
+{
+	(void)value;
+	(void)context;
+	if (i915_xd_pt_logged < I915_XD_PT_LOG)
+		i915_xd_pt_log[i915_xd_pt_logged++] = offset;
+}
+
+/* The turn of a register's nth write since the log was cleared, or -1. */
+static int
+i915_xd_pt_logged_at(
+	uint32_t offset,
+	unsigned nth)
+{
+	unsigned index;
+	unsigned seen;
+
+	seen = 0U;
+	for (index = 0U; index < i915_xd_pt_logged; index++) {
+		if (i915_xd_pt_log[index] != offset)
+			continue;
+		if (seen == nth)
+			return (int)index;
+		seen++;
+	}
+	return -1;
+}
+
+/* Watches the arming surfaces of planes 1, 2 and 4 and both scalers' controls and window sizes of pipe A. */
+static void
+i915_xd_pt_log_rules(void)
+{
+	i915_xd_fake_rule_call(0x7019cU, i915_xd_pt_log_write, NULL);
+	i915_xd_fake_rule_call(0x7029cU, i915_xd_pt_log_write, NULL);
+	i915_xd_fake_rule_call(0x7049cU, i915_xd_pt_log_write, NULL);
+	i915_xd_fake_rule_call(0x68180U, i915_xd_pt_log_write, NULL);
+	i915_xd_fake_rule_call(0x68174U, i915_xd_pt_log_write, NULL);
+	i915_xd_fake_rule_call(0x68280U, i915_xd_pt_log_write, NULL);
+	i915_xd_fake_rule_call(0x68274U, i915_xd_pt_log_write, NULL);
+}
+
+/*
+ * O1-O9: an update of several planes on the 5330's panel (the overlay's
+ * arrangements, xd-planes.c's updates): a 640x360 linear picture under
+ * the desktop, twice enlarged (the desktop to plane 2 with premultiplied
+ * alpha and its planned range, the scaler bound before the planes, the
+ * planes armed in an order no range overlaps); judged by the frame
+ * counter; a flip of the desktop alone keeps plane 2, its alpha and its
+ * planned range; the picture over the desktop (the other scaler attached
+ * before, the first let go after every plane); and back to the desktop
+ * alone on plane 1 with its own plan's range; a refused update writes
+ * nothing.
+ */
+static void
+i915_xd_pt_test_overlay(void)
+{
+	struct i915_xd_picture_config config;
+	struct i915_xd_picture_status status;
+	struct i915_xd_picture_flip flip;
+	struct i915_xd_pictures *pictures;
+	struct i915_xd_planes_input input;
+	struct i915_xd_planes_request request;
+	struct i915_xd_planes_state now;
+	struct i915_xd_planes_state next;
+	struct i915_xd_planes_plan plan;
+	struct i915_xd_ddb screen;
+	uint32_t width;
+	uint32_t height;
+	uint32_t plane1_buf;
+	unsigned refused;
+	unsigned writes;
+	int surf1;
+	int surf2;
+	int surf4;
+	int idle;
+	int error;
+	static struct i915_xd_planes_update update;
+
+	/* The panel lit on its buffer A, every plane's surface latching as written, the frame counter at 600. */
+	(void)i915_xd_pt_setup();
+	pictures = &i915_xd_pt_pictures;
+	i915_xd_fake_rule_mirror(0x7029cU, 0xffffffffU, 0x702acU, 0, 0U);
+	i915_xd_fake_rule_mirror(0x7049cU, 0xffffffffU, 0x704acU, 0, 0U);
+	i915_xd_pt_panel_config(&config);
+	error = drv_i915_xd_picture_prepare(pictures, I915_XD_PICTURE_RESIDENT, &config, &i915_xd_pt_model.hooks);
+	if (error == 0)
+		error = drv_i915_xd_picture_light(pictures, I915_XD_PICTURE_RESIDENT);
+	i915_xd_fake_set(0x70040U, 600U);
+	plane1_buf = i915_xd_fake_get(0x7027cU);
+	i915_xd_pt_log_rules();
+
+	/* The pipe's part of a plan, and the picture under the desktop, 640x360 twice enlarged at (320,180). */
+	error = drv_i915_xd_picture_planes_input(pictures, I915_XD_PICTURE_RESIDENT, &input, &screen, &width, &height);
+	i915_host_check(error == I915_XD_PICTURE_OK && width == 1920U && height == 1080U && screen.end != 0U && input.wm.levels != 0U &&
+			input.cdclk_khz == 179200U && input.pipe_ddb.end > screen.end,
+			"O1: a lit screen gives its pipe's part of a plan and its buffer's own range");
+	memset(&now, 0, sizeof(now));
+	memset(&request, 0, sizeof(request));
+	request.shown = 1;
+	request.below = 1;
+	request.pitch = 640U;
+	request.surf = 0x02000000U;
+	request.uv_offset = 640U * 384U;
+	request.src_width = 640U;
+	request.src_height = 360U;
+	request.dst_x = 320U;
+	request.dst_y = 180U;
+	request.dst_width = 1280U;
+	request.dst_height = 720U;
+	request.colorspace = I915_XD_PLANES_BT709;
+	refused = drv_i915_xd_planes_build(&input, &screen, 0U, width, height, &now, &request, &update, &next, &plan);
+	i915_xd_pt_logged = 0U;
+	error = drv_i915_xd_picture_planes_update(pictures, I915_XD_PICTURE_RESIDENT, &update, 0U, 0U, 0, &flip);
+	surf1 = i915_xd_pt_logged_at(0x7019cU, 0U);
+	surf2 = i915_xd_pt_logged_at(0x7029cU, 0U);
+	surf4 = i915_xd_pt_logged_at(0x7049cU, 0U);
+	i915_host_check(refused == I915_XD_PLANES_OK && error == I915_XD_PICTURE_OK && flip.result == I915_XD_PICTURE_FLIP_ARMED &&
+			i915_xd_fake_get(0x70180U) == 0x81000000U && i915_xd_fake_get(0x70480U) == 0x81080000U &&
+			i915_xd_fake_get(0x70280U) == 0x94000000U && i915_xd_fake_get(0x702ccU) == 0x00002020U &&
+			i915_xd_fake_get(0x7029cU) == I915_XD_PT_SURF_A && i915_xd_fake_get(0x701c8U) == 0x80009000U &&
+			i915_xd_fake_get(0x68180U) == 0x82000000U && i915_xd_fake_get(0x7018cU) == 0U && i915_xd_fake_get(0x7048cU) == 0x00b40140U,
+			"O2: under the desktop: CbCr on plane 1 at the pipe's origin (scaled), Y on plane 4 at (320,180), the desktop on plane 2 premultiplied, scaler 0 bound to plane 1");
+	i915_host_check(i915_xd_fake_get(0x7037cU) == ((uint32_t)(update.desktop_ddb.end - 1U) << 16 | update.desktop_ddb.start) &&
+			i915_xd_fake_get(0x7027cU) != plane1_buf && i915_xd_fake_get(0x7057cU) != 0U,
+			"O3: plane 2 takes the desktop's planned range, plane 1 and plane 4 the picture's");
+	i915_host_check(i915_xd_pt_logged_at(0x68180U, 0U) >= 0 && i915_xd_pt_logged_at(0x68174U, 0U) >= 0 &&
+			i915_xd_pt_logged_at(0x68174U, 0U) < surf1 && surf1 >= 0 && surf1 < surf4 && surf4 < surf2,
+			"O4: the scaler's control and window before any plane; plane 1 shrinks first, then plane 4, then the desktop's plane 2");
+
+	/* Judged by the frame counter: pending in frame 600, latched in 601. */
+	idle = drv_i915_xd_picture_flip_poll(pictures, I915_XD_PICTURE_RESIDENT);
+	i915_xd_fake_set(0x70040U, 601U);
+	i915_host_check(idle == 0 && drv_i915_xd_picture_flip_poll(pictures, I915_XD_PICTURE_RESIDENT) == 1, "O5: the update keeps the desktop's buffer: pending in its frame, latched in the next");
+
+	/* A flip of the desktop alone stays on plane 2 with its alpha and its planned range. */
+	error = drv_i915_xd_picture_flip_nowait(pictures, I915_XD_PICTURE_RESIDENT, I915_XD_PT_SURF_B, &flip);
+	idle = drv_i915_xd_picture_flip_poll(pictures, I915_XD_PICTURE_RESIDENT);
+	drv_i915_xd_picture_status(pictures, I915_XD_PICTURE_RESIDENT, &status);
+	i915_host_check(error == I915_XD_PICTURE_OK && idle == 1 && status.plane_index == 2U && i915_xd_fake_get(0x7029cU) == I915_XD_PT_SURF_B &&
+			i915_xd_fake_get(0x702ccU) == 0x00002020U && i915_xd_fake_get(0x70180U) == 0x81000000U &&
+			i915_xd_fake_get(0x7037cU) == ((uint32_t)(update.desktop_ddb.end - 1U) << 16 | update.desktop_ddb.start),
+			"O6: a flip of the desktop alone: plane 2, premultiplied, its planned range; the picture's plane 1 untouched");
+
+	/* Over the desktop: the CbCr half moves to plane 2, so scaler 1 is bound before the planes and scaler 0 let go after them. */
+	now = next;
+	request.below = 0;
+	refused = drv_i915_xd_planes_build(&input, &screen, 0U, width, height, &now, &request, &update, &next, &plan);
+	i915_xd_pt_logged = 0U;
+	error = drv_i915_xd_picture_planes_update(pictures, I915_XD_PICTURE_RESIDENT, &update, 0U, 0U, 0, &flip);
+	surf1 = i915_xd_pt_logged_at(0x7019cU, 0U);
+	surf2 = i915_xd_pt_logged_at(0x7029cU, 0U);
+	surf4 = i915_xd_pt_logged_at(0x7049cU, 0U);
+	i915_host_check(refused == I915_XD_PLANES_OK && error == I915_XD_PICTURE_OK && i915_xd_fake_get(0x70180U) == 0x94000000U &&
+			i915_xd_fake_get(0x701ccU) == 0x00002000U && i915_xd_fake_get(0x70280U) == 0x81000000U && i915_xd_fake_get(0x68280U) == 0x84000000U &&
+			i915_xd_fake_get(0x68180U) == 0U && i915_xd_fake_get(0x7019cU) == I915_XD_PT_SURF_B,
+			"O7: over the desktop: the desktop on plane 1 opaque on its buffer B, the CbCr half on plane 2 through scaler 1, scaler 0 off");
+	i915_host_check(i915_xd_pt_logged_at(0x68274U, 0U) >= 0 && i915_xd_pt_logged_at(0x68274U, 0U) < surf1 && i915_xd_pt_logged_at(0x68274U, 0U) < surf2 &&
+			i915_xd_pt_logged_at(0x68174U, 0U) > surf1 && i915_xd_pt_logged_at(0x68174U, 0U) > surf2 && i915_xd_pt_logged_at(0x68174U, 0U) > surf4,
+			"O8: the new scaler is armed before every plane, the old one let go after every plane");
+
+	/* Back to the desktop alone, while that update is still armed: refused, nothing written. */
+	now = next;
+	refused = drv_i915_xd_planes_build(&input, &screen, 0U, width, height, &now, NULL, &update, &next, &plan);
+	writes = i915_xd_fake_writes();
+	error = drv_i915_xd_picture_planes_update(pictures, I915_XD_PICTURE_RESIDENT, &update, 0U, 0U, 0, &flip);
+	i915_host_check(refused == I915_XD_PLANES_OK && error == I915_XD_PICTURE_NOT_READY && i915_xd_fake_writes() == writes,
+			"O9: an update while one is armed is refused and writes nothing");
+
+	/* Once latched: the desktop alone on plane 1 on its own range, the picture's planes off, scaler 1 let go. */
+	i915_xd_fake_set(0x70040U, 602U);
+	(void)drv_i915_xd_picture_flip_poll(pictures, I915_XD_PICTURE_RESIDENT);
+	i915_xd_pt_logged = 0U;
+	error = drv_i915_xd_picture_planes_update(pictures, I915_XD_PICTURE_RESIDENT, &update, 0U, 0U, 0, &flip);
+	drv_i915_xd_picture_status(pictures, I915_XD_PICTURE_RESIDENT, &status);
+	i915_host_check(error == I915_XD_PICTURE_OK && status.plane_index == 1U && i915_xd_fake_get(0x70280U) == 0U && i915_xd_fake_get(0x70480U) == 0U &&
+			i915_xd_fake_get(0x7027cU) == plane1_buf && i915_xd_fake_get(0x7037cU) == 0U && i915_xd_fake_get(0x68280U) == 0U &&
+			i915_xd_fake_get(0x7029cU) == 0U && i915_xd_fake_get(0x701ccU) == 0x00002000U &&
+			i915_xd_pt_logged_at(0x68274U, 0U) > i915_xd_pt_logged_at(0x7019cU, 0U),
+			"O10: the desktop alone on plane 1 with its own plan's range, planes 2 and 4 off with no range, scaler 1 let go after the planes");
 }

@@ -29,6 +29,7 @@
 #include "xd-io.h"
 #include "xd-output.h"
 #include "xd-pipe.h"
+#include "xd-planes.h"
 #include "xd-platform.h"
 #include "xd-screen.h"
 #include "xd-tc.h"
@@ -328,6 +329,27 @@ struct i915_xd_picture {
 	unsigned commits;
 	unsigned errors;
 	const char *first_error;
+
+	/*
+	 * The watermarks and range the screen's buffer has from an update of
+	 * several planes (wm_planned nonzero: the levels, the watermarks, the
+	 * range), in place of its own plan's; every flip of the buffer
+	 * writes them until an update without a picture gives the plan's
+	 * back.  A prepare clears them with the rest.
+	 */
+	int wm_planned;
+	unsigned wm_planned_levels;
+	struct i915_xd_plane_wm wm_planned_wm;
+	struct i915_xd_ddb wm_planned_ddb;
+
+	/*
+	 * The update of several planes being armed, and the order of its
+	 * arms; set only inside drv_i915_xd_picture_planes_update().
+	 * planes_overlapped counts the updates whose ranges crossed.
+	 */
+	const struct i915_xd_planes_update *planes_update;
+	unsigned planes_order[I915_XD_PLANES_PIPE_PLANES];
+	unsigned planes_overlapped;
 };
 
 /*
@@ -373,6 +395,8 @@ int drv_i915_xd_picture_flip_frame(struct i915_xd_pictures *pictures, unsigned s
 int drv_i915_xd_picture_flip_poll(struct i915_xd_pictures *pictures, unsigned screen);
 int drv_i915_xd_picture_plane_place(struct i915_xd_pictures *pictures, unsigned screen, unsigned index, int premultiplied);
 int drv_i915_xd_picture_flip_words(struct i915_xd_pictures *pictures, unsigned screen, struct i915_xd_picture_flip *result);
+int drv_i915_xd_picture_planes_input(struct i915_xd_pictures *pictures, unsigned screen, struct i915_xd_planes_input *input, struct i915_xd_ddb *screen_ddb, uint32_t *width, uint32_t *height);
+int drv_i915_xd_picture_planes_update(struct i915_xd_pictures *pictures, unsigned screen, const struct i915_xd_planes_update *update, uint32_t surface, uint32_t pitch, int rgbx, struct i915_xd_picture_flip *result);
 int drv_i915_xd_picture_flip_wait(struct i915_xd_pictures *pictures, unsigned screen);
 int drv_i915_xd_picture_flip_settle(struct i915_xd_pictures *pictures, unsigned screen);
 int drv_i915_xd_picture_brightness(struct i915_xd_pictures *pictures, unsigned screen, uint32_t level, uint32_t max);

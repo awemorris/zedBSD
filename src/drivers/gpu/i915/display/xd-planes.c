@@ -47,7 +47,29 @@
 /* The most display buffer slices a platform has. */
 #define I915_XD_PLANES_SLICES		4U
 
+/* The pipe scalers a display 11 to 13 pipe has; an update binds the picture to one of them. */
+#define I915_XD_PLANES_SCALERS		2U
+
+/* The Y plane of an NV12 picture on display 13 (plane 5 is kept for a second picture). */
+#define I915_XD_PLANES_Y_PLANE		4U
+
+/*
+ * The alignment of a linear surface, the CbCr half of a linear NV12
+ * picture included (256 KiB).
+ *
+ * Value referenced: Linux v6.8.12 drivers/gpu/drm/i915/display/intel_fb.c
+ * (intel_linear_alignment, intel_surf_alignment: a semi-planar CbCr plane
+ * of a linear framebuffer on display 12 and later).
+ */
+#define I915_XD_PLANES_LINEAR_ALIGN	0x40000U
+
 static unsigned i915_xd_planes_shape(const struct i915_xd_planes_input *input);
+static void i915_xd_planes_add(struct i915_xd_planes_update *update, uint32_t offset, uint32_t value);
+static void i915_xd_planes_add_pair(struct i915_xd_planes_update *update, unsigned pipe, unsigned plane, const struct i915_xd_planes_nv12_words *words, int uv);
+static void i915_xd_planes_add_arm(struct i915_xd_planes_update *update, unsigned plane, int desktop, uint32_t ctl, uint32_t surf, const struct i915_xd_ddb *ddb);
+static void i915_xd_planes_add_wm(struct i915_xd_planes_update *update, unsigned plane, const struct i915_xd_plane_wm *wm, const struct i915_xd_ddb *ddb);
+static int i915_xd_planes_in(unsigned plane, const struct i915_xd_planes_state *state);
+static int i915_xd_planes_overlaps(const struct i915_xd_ddb *range, const struct i915_xd_ddb *ranges, unsigned plane);
 static uint64_t i915_xd_planes_adjust(uint64_t rate, const struct i915_xd_planes_surface *surface);
 static uint64_t i915_xd_planes_relative(const struct i915_xd_planes_surface *surface);
 static void i915_xd_planes_fit(struct i915_xd_wm_level *level, const struct i915_xd_ddb *ddb);
@@ -420,8 +442,9 @@ static const uint32_t i915_xd_planes_preoff[3] = { 0x1800U, 0x0000U, 0x1800U };
  * chroma upsampler (the Y plane named, MPEG-2 siting), the stride (64-byte
  * units linear, 128-byte tiles), the size of the source in luma pixels for
  * both, the positions (the CbCr plane at the origin under a scaler, the
- * Y plane where the picture is shown), the surfaces (on a page) with the
- * rest of each half's start and the source's origin in the offsets, and
+ * Y plane where the picture is shown), the surfaces (the Y half on a
+ * page, a linear CbCr half on 256 KiB) with the rest of each half's start
+ * and the source's origin in the offsets, and
  * the input CSC.  Returns 0, or EINVAL for planes the pair cannot be, an
  * odd or empty source, a pitch not of the layout's unit, a surface off a
  * page, or a Y-tiled CbCr half not on a row of tiles.
@@ -494,7 +517,7 @@ drv_i915_xd_planes_nv12_words(
 	words->y_surf = picture->surf;
 	words->y_offset = (picture->src_y << 16) | picture->src_x;
 
-	/* The CbCr half: a page in a linear picture (the rest in rows and pairs), a row of tiles in a tiled one. */
+	/* The CbCr half: 256 KiB in a linear picture (the rest in rows and pairs), a row of tiles in a tiled one. */
 	uv_start = picture->surf + picture->uv_offset;
 	if (picture->tiled) {
 		if ((picture->uv_offset % (picture->pitch * 32U)) != 0U)
@@ -502,7 +525,7 @@ drv_i915_xd_planes_nv12_words(
 		words->uv_surf = uv_start;
 		words->uv_offset = ((picture->src_y / 2U) << 16) | (picture->src_x / 2U);
 	} else {
-		words->uv_surf = uv_start & ~0xfffU;
+		words->uv_surf = uv_start & ~(I915_XD_PLANES_LINEAR_ALIGN - 1U);
 		rest = uv_start - words->uv_surf;
 		words->uv_offset = (((rest / picture->pitch) + picture->src_y / 2U) << 16) | (((rest % picture->pitch) / 2U) + picture->src_x / 2U);
 	}
@@ -650,6 +673,336 @@ drv_i915_xd_planes_refusal_name(
 }
 
 /*
+ * Makes an update of a pipe's planes from the arrangement they have now
+ * to the one a picture asks for: none when it is hidden (request NULL or
+ * not shown), under when it stacks below the screen's buffer, over
+ * otherwise.  For a shown picture the planes are planned together (the
+ * screen's buffer at the screen's size, the picture's two halves at its
+ * source and shown sizes, in the order of their planes) and the picture's
+ * words made; the screen's buffer takes the plan's watermarks and range,
+ * and premultiplied alpha under a picture.  A scaled picture binds the
+ * scaler it had when it stays on the same CbCr plane, and the other one
+ * when it moves (the one it leaves is let go after the planes), so no
+ * binding moves within one update.  The planes the arrangement leaves are
+ * turned off with no watermarks and no range.  The screen's own plan's
+ * range of its buffer (screen_ddb) is the buffer's range with no picture.
+ * Nothing is written.  Returns I915_XD_PLANES_OK with the update and the
+ * arrangement it leaves (next), or a plan's refusal, or
+ * I915_XD_PLANES_WORDS when the picture's or the scaler's words cannot
+ * be made; nothing is to be written then.
+ *
+ * Procedure referenced: Linux v6.8.12 drivers/gpu/drm/i915/display/intel_display.c
+ * (icl_check_nv12_planes: the Y plane takes the CbCr plane's words),
+ * display/skl_scaler.c (intel_atomic_setup_scaler, skl_detach_scaler),
+ * display/intel_atomic_plane.c (skl_crtc_planes_update_arm).
+ */
+unsigned
+drv_i915_xd_planes_build(
+	const struct i915_xd_planes_input *pipe_input,
+	const struct i915_xd_ddb *screen_ddb,
+	unsigned pipe,
+	uint32_t screen_width,
+	uint32_t screen_height,
+	const struct i915_xd_planes_state *now,
+	const struct i915_xd_planes_request *request,
+	struct i915_xd_planes_update *update,
+	struct i915_xd_planes_state *next,
+	struct i915_xd_planes_plan *plan)
+{
+	static const struct i915_xd_plane_wm no_wm;
+	static const struct i915_xd_ddb no_ddb;
+	struct i915_xd_planes_input input;
+	struct i915_xd_planes_nv12 picture;
+	struct i915_xd_planes_nv12_words words;
+	struct i915_xd_planes_scaler scaler;
+	struct i915_xd_planes_surface *surface;
+	unsigned now_desktop;
+	unsigned uv_index;
+	unsigned y_index;
+	unsigned desktop_index;
+	unsigned leaving[3];
+	unsigned plane;
+	unsigned index;
+	unsigned refused;
+	int error;
+
+	/* Nothing made yet. */
+	kern_memset(update, 0, sizeof(*update));
+	kern_memset(next, 0, sizeof(*next));
+	kern_memset(plan, 0, sizeof(*plan));
+
+	/* A lit pipe whose arrangement was never changed has the screen's buffer on plane 1. */
+	now_desktop = now->desktop_plane;
+	if (now_desktop == 0U)
+		now_desktop = 1U;
+
+	/* A hidden picture: the screen's buffer alone on plane 1, opaque, on the screen's own plan. */
+	if (request == NULL || !request->shown) {
+		next->arrangement = I915_XD_PLANES_NONE;
+		next->desktop_plane = 1U;
+		update->desktop_plane = 1U;
+		update->desktop_ddb = *screen_ddb;
+	} else {
+		/* Under or over the screen's buffer: the planes each arrangement puts things on. */
+		next->arrangement = I915_XD_PLANES_OVER;
+		next->uv_plane = 2U;
+		next->desktop_plane = 1U;
+		uv_index = 1U;
+		desktop_index = 0U;
+		if (request->below) {
+			next->arrangement = I915_XD_PLANES_UNDER;
+			next->uv_plane = 1U;
+			next->desktop_plane = 2U;
+			uv_index = 0U;
+			desktop_index = 1U;
+		}
+		next->y_plane = I915_XD_PLANES_Y_PLANE;
+		y_index = 2U;
+
+		/* The plan's surfaces in the order of their planes: the screen's buffer and the picture's halves. */
+		input = *pipe_input;
+		input.count = 3U;
+		surface = &input.surface[desktop_index];
+		kern_memset(surface, 0, sizeof(*surface));
+		surface->plane = next->desktop_plane;
+		surface->src_width = screen_width;
+		surface->src_height = screen_height;
+		surface->dst_width = screen_width;
+		surface->dst_height = screen_height;
+		surface->cpp = 4U;
+		surface->layout = I915_XD_WM_LINEAR;
+		surface = &input.surface[uv_index];
+		kern_memset(surface, 0, sizeof(*surface));
+		surface->plane = next->uv_plane;
+		surface->src_width = request->src_width;
+		surface->src_height = request->src_height;
+		surface->dst_width = request->dst_width;
+		surface->dst_height = request->dst_height;
+		surface->cpp = 2U;
+		surface->layout = I915_XD_WM_LINEAR;
+		if (request->tiled)
+			surface->layout = I915_XD_WM_Y_TILED;
+		surface->chroma = 1;
+		input.surface[y_index] = *surface;
+		input.surface[y_index].plane = next->y_plane;
+		input.surface[y_index].cpp = 1U;
+		input.surface[y_index].chroma = 0;
+
+		/* The plan: the running display must carry the three planes. */
+		refused = drv_i915_xd_planes_plan(&input, plan);
+		if (refused != I915_XD_PLANES_OK)
+			return refused;
+
+		/* The picture's words: the pair, at the origin of the pipe under a scaler. */
+		kern_memset(&picture, 0, sizeof(picture));
+		picture.uv_plane = next->uv_plane;
+		picture.y_plane = next->y_plane;
+		picture.tiled = request->tiled;
+		picture.pitch = request->pitch;
+		picture.surf = request->surf;
+		picture.uv_offset = request->uv_offset;
+		picture.src_x = request->src_x;
+		picture.src_y = request->src_y;
+		picture.src_width = request->src_width;
+		picture.src_height = request->src_height;
+		picture.dst_x = request->dst_x;
+		picture.dst_y = request->dst_y;
+		if (request->src_width != request->dst_width || request->src_height != request->dst_height)
+			picture.scaled = 1;
+		picture.colorspace = request->colorspace;
+		picture.full_range = request->full_range;
+		error = drv_i915_xd_planes_nv12_words(pipe_input->platform, &picture, &words);
+		if (error != 0)
+			return I915_XD_PLANES_WORDS;
+
+		/* A scaled picture keeps its scaler on the same CbCr plane and takes the other one when it moves. */
+		next->scaled = picture.scaled;
+		if (next->scaled) {
+			next->scaler = 0U;
+			if (now->scaled && now->uv_plane == next->uv_plane) {
+				next->scaler = now->scaler;
+			} else if (now->scaled) {
+				next->scaler = (now->scaler + 1U) % I915_XD_PLANES_SCALERS;
+			}
+
+			error = drv_i915_xd_planes_scaler_words(next->uv_plane, request->src_width, request->src_height, request->dst_x, request->dst_y, request->dst_width, request->dst_height, &scaler);
+			if (error != 0)
+				return I915_XD_PLANES_WORDS;
+		}
+
+		/* The screen's buffer: the plan's watermarks and range, premultiplied over a picture below it. */
+		update->desktop_plane = next->desktop_plane;
+		update->premultiplied = request->below;
+		update->planned = 1;
+		update->wm_levels = plan->wm_levels;
+		update->desktop_wm = plan->wm[desktop_index];
+		update->desktop_ddb = plan->ddb[desktop_index];
+		update->tiled = request->tiled;
+
+		/* The picture's halves: their watermarks and ranges, their words that do not arm. */
+		i915_xd_planes_add_wm(update, next->uv_plane, &plan->wm[uv_index], &plan->ddb[uv_index]);
+		i915_xd_planes_add_wm(update, next->y_plane, &plan->wm[y_index], &plan->ddb[y_index]);
+		i915_xd_planes_add_pair(update, pipe, next->uv_plane, &words, 1);
+		i915_xd_planes_add_pair(update, pipe, next->y_plane, &words, 0);
+
+		/* The scaler's phases go with the words that do not arm; its binding and window inside the window. */
+		if (next->scaled) {
+			i915_xd_planes_add(update, I915_XD_PS_VPHASE(pipe, next->scaler), scaler.vphase);
+			i915_xd_planes_add(update, I915_XD_PS_HPHASE(pipe, next->scaler), scaler.hphase);
+			update->attach[0].offset = I915_XD_PS_CTRL(pipe, next->scaler);
+			update->attach[0].value = scaler.ctrl;
+			update->attach[1].offset = I915_XD_PS_WIN_POS(pipe, next->scaler);
+			update->attach[1].value = scaler.win_pos;
+			update->attach[2].offset = I915_XD_PS_WIN_SZ(pipe, next->scaler);
+			update->attach[2].value = scaler.win_sz;
+			update->attach_count = 3U;
+		}
+
+		/* The picture's halves are armed with their control words and surfaces. */
+		i915_xd_planes_add_arm(update, next->uv_plane, 0, words.uv_ctl, words.uv_surf, &plan->ddb[uv_index]);
+		i915_xd_planes_add_arm(update, next->y_plane, 0, words.y_ctl, words.y_surf, &plan->ddb[y_index]);
+	}
+
+	/* The screen's buffer is armed too (its words are the screen's). */
+	i915_xd_planes_add_arm(update, update->desktop_plane, 1, 0U, 0U, &update->desktop_ddb);
+
+	/* Every plane the arrangement leaves goes off, with no watermarks and no range. */
+	leaving[0] = now->uv_plane;
+	leaving[1] = now->y_plane;
+	leaving[2] = now_desktop;
+	for (index = 0U; index < 3U; index++) {
+		plane = leaving[index];
+		if (plane == 0U)
+			continue;
+		if (i915_xd_planes_in(plane, next))
+			continue;
+
+		/* The upsampler of an HDR plane off with the other words, the plane off with the arms. */
+		if (plane <= I915_XD_PLANE_HDR_LAST)
+			i915_xd_planes_add(update, I915_XD_PLANE_N(I915_XD_PLANE_CUS_CTL(pipe), plane), 0U);
+		i915_xd_planes_add_wm(update, plane, &no_wm, &no_ddb);
+		i915_xd_planes_add_arm(update, plane, 0, 0U, 0U, &no_ddb);
+	}
+
+	/* A scaler the picture no longer reads through is let go after the planes. */
+	if (now->scaled && (!next->scaled || next->scaler != now->scaler)) {
+		update->detach[0].offset = I915_XD_PS_CTRL(pipe, now->scaler);
+		update->detach[0].value = 0U;
+		update->detach[1].offset = I915_XD_PS_WIN_POS(pipe, now->scaler);
+		update->detach[1].value = 0U;
+		update->detach[2].offset = I915_XD_PS_WIN_SZ(pipe, now->scaler);
+		update->detach[2].value = 0U;
+		update->detach_count = 3U;
+	}
+
+	/* Succeeded: the update and the arrangement it leaves. */
+	return I915_XD_PLANES_OK;
+}
+
+/*
+ * Orders an update's arms so that no plane takes a range of the display
+ * buffer another plane still has: from the ranges the planes have now
+ * (now, by plane number), each step arms the first plane whose new range
+ * overlaps no other plane's, which then has its new range.  When no plane
+ * can go (the ranges cross), the rest go in their own order.  Fills order
+ * with indexes into arm and returns how many arms had to go overlapping
+ * (0 for an update whose every arm found its place).
+ *
+ * Procedure referenced: Linux v6.8.12 drivers/gpu/drm/i915/display/intel_atomic_plane.c
+ * (skl_crtc_planes_update_arm, skl_next_plane_to_commit),
+ * display/skl_watermark.c (skl_ddb_allocation_overlaps).
+ */
+unsigned
+drv_i915_xd_planes_arm_order(
+	const struct i915_xd_ddb *now,
+	const struct i915_xd_planes_arm *arm,
+	unsigned count,
+	unsigned *order)
+{
+	struct i915_xd_ddb ranges[I915_XD_PLANES_PIPE_PLANES + 1U];
+	unsigned placed[I915_XD_PLANES_PIPE_PLANES];
+	unsigned done;
+	unsigned index;
+	unsigned forced;
+	int found;
+	int overlaps;
+
+	/* The ranges now; nothing placed. */
+	for (index = 0U; index <= I915_XD_PLANES_PIPE_PLANES; index++)
+		ranges[index] = now[index];
+	for (index = 0U; index < I915_XD_PLANES_PIPE_PLANES; index++)
+		placed[index] = 0U;
+	done = 0U;
+	forced = 0U;
+
+	/* One arm a step, the first whose new range is free of every other plane's. */
+	while (done < count) {
+		found = 0;
+		for (index = 0U; index < count; index++) {
+			if (placed[index])
+				continue;
+			overlaps = i915_xd_planes_overlaps(&arm[index].ddb, ranges, arm[index].plane);
+			if (overlaps)
+				continue;
+
+			/* This plane goes next and has its new range from here. */
+			order[done] = index;
+			done++;
+			placed[index] = 1U;
+			ranges[arm[index].plane] = arm[index].ddb;
+			found = 1;
+			break;
+		}
+
+		/* Crossing ranges: the rest go as they come. */
+		if (!found) {
+			for (index = 0U; index < count; index++) {
+				if (placed[index])
+					continue;
+				order[done] = index;
+				done++;
+				placed[index] = 1U;
+				ranges[arm[index].plane] = arm[index].ddb;
+				forced++;
+			}
+		}
+	}
+
+	/* Succeeded: the order, and the arms that had to overlap. */
+	return forced;
+}
+
+/*
+ * Reads the range of the display buffer each universal plane of a pipe
+ * has now (now, by plane number; index 0 is left empty).  Read between
+ * updates, after the last one latched, the words are the ones in use.
+ */
+void
+drv_i915_xd_planes_ddb_read(
+	struct i915_xd_io *io,
+	unsigned pipe,
+	struct i915_xd_ddb *now)
+{
+	uint32_t word;
+	unsigned plane;
+
+	/* Index 0 names no plane. */
+	now[0].start = 0U;
+	now[0].end = 0U;
+
+	/* Each plane's range: no range for a zero word, else the start and the last block. */
+	for (plane = 1U; plane <= I915_XD_PLANES_PIPE_PLANES; plane++) {
+		word = drv_i915_xd_io_read(io, I915_XD_PLANE_N(I915_XD_PLANE_BUF_CFG(pipe), plane));
+		now[plane].start = 0U;
+		now[plane].end = 0U;
+		if (word == 0U)
+			continue;
+		now[plane].start = (uint16_t)i915_xd_field_get(I915_XD_BUF_CFG_START, word);
+		now[plane].end = (uint16_t)(i915_xd_field_get(I915_XD_BUF_CFG_END, word) + 1U);
+	}
+}
+
+/*
  * Tells whether the plan takes the surfaces: one to three, each on a
  * plane of the pipe with a non-empty source and destination, bytes per
  * pixel, a known layout, and memory that names its levels.
@@ -765,4 +1118,177 @@ i915_xd_planes_div_round_up(
 
 	/* Succeeded: the quotient, rounded up. */
 	return (uint32_t)((numerator + denominator - 1U) / denominator);
+}
+
+/* Adds a word that does not arm to an update's list (the list is sized for the most an update writes). */
+static void
+i915_xd_planes_add(
+	struct i915_xd_planes_update *update,
+	uint32_t offset,
+	uint32_t value)
+{
+	/* A full list takes no more. */
+	if (update->noarm_count >= I915_XD_PLANES_WRITES)
+		return;
+
+	/* Succeeded: one more word. */
+	update->noarm[update->noarm_count].offset = offset;
+	update->noarm[update->noarm_count].value = value;
+	update->noarm_count++;
+}
+
+/*
+ * Adds the words of one half of an NV12 picture that do not arm (uv
+ * nonzero: the CbCr half, with its upsampler and input CSC): the stride,
+ * the position, the size, no colour key and an opaque plane alpha, the
+ * offset, no auxiliary surface, and the colour control.
+ *
+ * Procedure referenced: Linux v6.8.12 drivers/gpu/drm/i915/display/skl_universal_plane.c
+ * (icl_plane_update_noarm, icl_program_input_csc).
+ */
+static void
+i915_xd_planes_add_pair(
+	struct i915_xd_planes_update *update,
+	unsigned pipe,
+	unsigned plane,
+	const struct i915_xd_planes_nv12_words *words,
+	int uv)
+{
+	unsigned index;
+
+	/* The stride both halves share, the half's position, the source's size. */
+	i915_xd_planes_add(update, I915_XD_PLANE_N(I915_XD_PLANE_STRIDE(pipe), plane), words->stride);
+	if (uv) {
+		i915_xd_planes_add(update, I915_XD_PLANE_N(I915_XD_PLANE_POS(pipe), plane), words->uv_pos);
+	} else {
+		i915_xd_planes_add(update, I915_XD_PLANE_N(I915_XD_PLANE_POS(pipe), plane), words->y_pos);
+	}
+	i915_xd_planes_add(update, I915_XD_PLANE_N(I915_XD_PLANE_SIZE(pipe), plane), words->size);
+
+	/* No colour key, the plane opaque. */
+	i915_xd_planes_add(update, I915_XD_PLANE_N(I915_XD_PLANE_KEYVAL(pipe), plane), 0U);
+	i915_xd_planes_add(update, I915_XD_PLANE_N(I915_XD_PLANE_KEYMSK(pipe), plane), 0U);
+	i915_xd_planes_add(update, I915_XD_PLANE_N(I915_XD_PLANE_KEYMAX(pipe), plane), I915_XD_PLANE_KEYMAX_ALPHA);
+
+	/* The half's offset, no auxiliary surface. */
+	if (uv) {
+		i915_xd_planes_add(update, I915_XD_PLANE_N(I915_XD_PLANE_OFFSET(pipe), plane), words->uv_offset);
+	} else {
+		i915_xd_planes_add(update, I915_XD_PLANE_N(I915_XD_PLANE_OFFSET(pipe), plane), words->y_offset);
+	}
+	i915_xd_planes_add(update, I915_XD_PLANE_N(I915_XD_PLANE_AUX_DIST(pipe), plane), 0U);
+
+	/* The colour control both halves share. */
+	i915_xd_planes_add(update, I915_XD_PLANE_N(I915_XD_PLANE_COLOR_CTL(pipe), plane), words->color_ctl);
+
+	/* The Y half has no upsampler and no input CSC of its own. */
+	if (!uv)
+		return;
+
+	/* The CbCr half's upsampler, naming the Y plane. */
+	i915_xd_planes_add(update, I915_XD_PLANE_N(I915_XD_PLANE_CUS_CTL(pipe), plane), words->cus_ctl);
+
+	/* Its input CSC: the coefficients, the pre-offsets and the post-offsets. */
+	for (index = 0U; index < 6U; index++)
+		i915_xd_planes_add(update, I915_XD_PLANE_N(I915_XD_PLANE_INPUT_CSC_COEFF(pipe, index), plane), words->csc[index]);
+	for (index = 0U; index < 3U; index++)
+		i915_xd_planes_add(update, I915_XD_PLANE_N(I915_XD_PLANE_INPUT_CSC_PREOFF(pipe, index), plane), words->preoff[index]);
+	for (index = 0U; index < 3U; index++)
+		i915_xd_planes_add(update, I915_XD_PLANE_N(I915_XD_PLANE_INPUT_CSC_POSTOFF(pipe, index), plane), words->postoff[index]);
+}
+
+/* Adds a plane's arming to an update: the screen's buffer, or a plane's control word and surface. */
+static void
+i915_xd_planes_add_arm(
+	struct i915_xd_planes_update *update,
+	unsigned plane,
+	int desktop,
+	uint32_t ctl,
+	uint32_t surf,
+	const struct i915_xd_ddb *ddb)
+{
+	struct i915_xd_planes_arm *arm;
+
+	/* A pipe's planes are armed once each at most. */
+	if (update->arm_count >= I915_XD_PLANES_PIPE_PLANES)
+		return;
+
+	/* Succeeded: one more arm. */
+	arm = &update->arm[update->arm_count];
+	arm->plane = plane;
+	arm->desktop = desktop;
+	arm->ctl = ctl;
+	arm->surf = surf;
+	arm->ddb = *ddb;
+	update->arm_count++;
+}
+
+/* Adds a plane's watermarks and range to an update. */
+static void
+i915_xd_planes_add_wm(
+	struct i915_xd_planes_update *update,
+	unsigned plane,
+	const struct i915_xd_plane_wm *wm,
+	const struct i915_xd_ddb *ddb)
+{
+	struct i915_xd_planes_wm_write *write;
+
+	/* A pipe's planes have one entry each at most. */
+	if (update->wm_count >= I915_XD_PLANES_PIPE_PLANES)
+		return;
+
+	/* Succeeded: one more plane's watermarks. */
+	write = &update->wm[update->wm_count];
+	write->plane = plane;
+	write->wm = *wm;
+	write->ddb = *ddb;
+	update->wm_count++;
+}
+
+/* Tells whether an arrangement puts something on a plane. */
+static int
+i915_xd_planes_in(
+	unsigned plane,
+	const struct i915_xd_planes_state *state)
+{
+	/* The picture's halves and the screen's buffer. */
+	if (plane == state->uv_plane)
+		return 1;
+	if (plane == state->y_plane)
+		return 1;
+	if (plane == state->desktop_plane)
+		return 1;
+
+	/* Succeeded: the plane is free. */
+	return 0;
+}
+
+/*
+ * Tells whether a range overlaps the range of any plane but one (ranges
+ * by plane number); an empty range overlaps nothing.
+ */
+static int
+i915_xd_planes_overlaps(
+	const struct i915_xd_ddb *range,
+	const struct i915_xd_ddb *ranges,
+	unsigned plane)
+{
+	unsigned other;
+
+	/* An empty range. */
+	if (range->end <= range->start)
+		return 0;
+
+	/* Each other plane's range that is not empty. */
+	for (other = 1U; other <= I915_XD_PLANES_PIPE_PLANES; other++) {
+		if (other == plane)
+			continue;
+		if (ranges[other].end <= ranges[other].start)
+			continue;
+		if (range->start < ranges[other].end && ranges[other].start < range->end)
+			return 1;
+	}
+
+	/* Succeeded: the range is free. */
+	return 0;
 }

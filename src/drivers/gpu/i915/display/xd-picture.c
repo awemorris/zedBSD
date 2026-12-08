@@ -180,6 +180,7 @@ static long i915_xd_picture_update_vblank_sleep(void *context, long ticks);
 static void i915_xd_picture_update_irq_off(void *context);
 static void i915_xd_picture_update_irq_on(void *context);
 static void i915_xd_picture_update_arm(void *context);
+static void i915_xd_picture_update_arm_planes(void *context);
 static void i915_xd_picture_update_arm_event(void *context);
 static void i915_xd_picture_update_error(void *context, const char *what);
 
@@ -1161,6 +1162,242 @@ drv_i915_xd_picture_flip_words(
 		return I915_XD_PICTURE_ERRORS;
 
 	/* Succeeded: the update latches with the next frame. */
+	return I915_XD_PICTURE_OK;
+}
+
+/*
+ * Fills what a plan of several planes of a lit screen's pipe is computed
+ * from (drv_i915_xd_planes_plan(), drv_i915_xd_planes_build()): the
+ * platform, the memory's watermark levels and latencies, the mode's
+ * pixel rate, line total and lines of the vertical blank, the frame start
+ * delay, the pipe's share of the display buffer and the cursor's part as
+ * the screen's own plan has them, the running CD clock and the memory
+ * bandwidth the screen was given for one plane (the caller lowers it for
+ * more); no surfaces.  Also gives the screen's own range for its buffer
+ * and the buffer's size.  Returns I915_XD_PICTURE_OK, or
+ * I915_XD_PICTURE_NOT_READY for a screen that is not lit.
+ */
+int
+drv_i915_xd_picture_planes_input(
+	struct i915_xd_pictures *pictures,
+	unsigned screen,
+	struct i915_xd_planes_input *input,
+	struct i915_xd_ddb *screen_ddb,
+	uint32_t *width,
+	uint32_t *height)
+{
+	struct i915_xd_picture *pic;
+	unsigned level;
+
+	/* Nothing filled yet; only a lit screen has a plan. */
+	kern_memset(input, 0, sizeof(*input));
+	pic = i915_xd_picture_of(pictures, screen);
+	if (pic == NULL || !pic->prepared || !pic->out.lit)
+		return I915_XD_PICTURE_NOT_READY;
+
+	/* The memory's watermarks as the screen was prepared with them. */
+	input->platform = pictures->platform;
+	input->wm.levels = pic->config.wm_levels;
+	for (level = 0U; level < I915_XD_WM_LEVELS; level++)
+		input->wm.latency_us[level] = pic->config.wm_latency[level];
+	input->wm.ipc = 0;
+	if (pic->config.wm_ipc)
+		input->wm.ipc = 1;
+	input->wm.sagv_block_us = pic->config.sagv_block_us;
+
+	/* The mode as the plan has it, and the pipe's frame start delay. */
+	input->pixel_khz = pic->plan.pixel_khz;
+	input->htotal = (uint32_t)pic->plan.mode.htotal;
+	input->vblank_lines = (uint32_t)(pic->plan.mode.vtotal - pic->plan.mode.vdisplay);
+	input->frame_start_delay = pic->out.frame_start_delay;
+
+	/* The pipe's share, the cursor's part at its end, the running CD clock and the bandwidth for one plane. */
+	input->pipe_ddb = pic->plan.pipe_ddb;
+	input->cursor_blocks = (uint16_t)(pic->plan.cursor_ddb.end - pic->plan.cursor_ddb.start);
+	input->cdclk_khz = pic->config.cdclk.cdclk_khz;
+	input->qgv_mbps = pic->config.qgv_mbps;
+
+	/* The screen's own range for its buffer, and the buffer's size. */
+	*screen_ddb = pic->plan.plane_ddb;
+	*width = pic->config.fb_width;
+	*height = pic->config.fb_height;
+
+	/* Succeeded: the pipe's part of a plan. */
+	return I915_XD_PICTURE_OK;
+}
+
+/*
+ * Arms an update of several planes of a lit screen's pipe without
+ * waiting (drv_i915_xd_planes_build() made it): the screen's buffer goes
+ * to the update's plane with its alpha and watermarks, on a new buffer
+ * (surface, at pitch, 0 for the configuration's, and byte order rgbx) or
+ * on the one it shows (surface 0, or the one shown); then, before the
+ * window that lands in one frame, the display page table's switch for Y
+ * tiles, the other planes' watermarks and ranges and the words that do
+ * not arm, and inside it the scaler attached, the planes armed in an
+ * order where no new range overlaps one a plane still has, and the
+ * scaler let go.  The update latches at the next vertical blank: judged by
+ * the new buffer's live surface, or by the frame counter when the buffer
+ * stays.  Refused as drv_i915_xd_picture_flip_words() refuses
+ * (I915_XD_PICTURE_NOT_READY, nothing written), and for a new buffer the
+ * plane cannot scan at that pitch.  Returns I915_XD_PICTURE_OK with the
+ * result I915_XD_PICTURE_FLIP_ARMED, or I915_XD_PICTURE_ERRORS for an
+ * error during the update.
+ *
+ * Procedure referenced: Linux v6.8.12 drivers/gpu/drm/i915/display/intel_display.c
+ * (intel_atomic_commit_tail, commit_pipe_pre_planes,
+ * commit_pipe_post_planes: the watermarks and the planes' words before
+ * the update, the scalers detached after the planes),
+ * display/intel_atomic_plane.c (skl_crtc_planes_update_arm),
+ * display/skl_universal_plane.c (icl_plane_update_arm: the scaler before
+ * the plane's control word and surface), display/intel_dpt_common.c
+ * (intel_dpt_configure).
+ */
+int
+drv_i915_xd_picture_planes_update(
+	struct i915_xd_pictures *pictures,
+	unsigned screen,
+	const struct i915_xd_planes_update *update,
+	uint32_t surface,
+	uint32_t pitch,
+	int rgbx,
+	struct i915_xd_picture_flip *result)
+{
+	const struct i915_xd_backend *backend;
+	struct i915_xd_picture *pic;
+	struct i915_xd_picture_flip flip;
+	struct i915_xd_ddb now[I915_XD_PLANES_PIPE_PLANES + 1U];
+	const struct i915_xd_planes_wm_write *wm;
+	unsigned refused;
+	unsigned before;
+	unsigned levels;
+	unsigned overlapped;
+	unsigned index;
+	uint32_t target;
+	int retained;
+	int domain;
+	int dc_off;
+	int lit;
+	int error;
+
+	/* Nothing written yet. */
+	kern_memset(&flip, 0, sizeof(flip));
+	flip.result = I915_XD_PICTURE_FLIP_REFUSED;
+	pic = i915_xd_picture_of(pictures, screen);
+	if (pic == NULL || pic->backend == NULL || update == NULL) {
+		if (result != NULL)
+			*result = flip;
+		return I915_XD_PICTURE_NOT_READY;
+	}
+	backend = pic->backend;
+
+	/* The buffer the screen shows after the update: a new one, or the one it shows. */
+	target = surface;
+	if (target == 0U)
+		target = pic->flip.current;
+	flip.old_surf = pic->flip.current;
+	flip.new_surf = target;
+
+	/* The refusals of an update that changes words. */
+	retained = i915_xd_picture_is_retained(pictures, screen);
+	lit = (pic->prepared && pic->out.lit && pic->plane_armed);
+	refused = drv_i915_xd_flip_refused_update(&pic->flip, lit, retained, target, 1);
+	if (refused != I915_XD_FLIP_OK || backend->vblank_get == NULL || backend->wait_event == NULL) {
+		if (result != NULL)
+			*result = flip;
+		return I915_XD_PICTURE_NOT_READY;
+	}
+
+	/* A new buffer at the configuration's pitch, or its own, that the plane can scan. */
+	if (pitch == 0U)
+		pitch = pic->config.fb_pitch;
+	if (target != pic->flip.current) {
+		error = drv_i915_xd_plane_check(pic->config.fb_fourcc, pic->config.fb_modifier, pic->config.fb_width, pic->config.fb_height, pitch, target);
+		if (error != 0) {
+			if (result != NULL)
+				*result = flip;
+			return I915_XD_PICTURE_NOT_READY;
+		}
+	}
+
+	/* Out of DC states for the update. */
+	domain = i915_xd_picture_dc_domain(pic);
+	dc_off = backend->power_get(backend->ctx, domain);
+	if (dc_off == 0) {
+		if (result != NULL)
+			*result = flip;
+		return I915_XD_PICTURE_NOT_READY;
+	}
+
+	/* The screen's operation; the update's generation and the pipe as it is now. */
+	pictures->current = screen;
+	pic->flip.gen++;
+	flip.gen = pic->flip.gen;
+	flip.live_before = i915_xd_picture_live(pic);
+	flip.frame_before = drv_i915_xd_pipe_frame(&pic->window, pic->config.pipe);
+
+	/* The screen's buffer on its plane, with its alpha and its watermarks and range. */
+	pic->plane.index = update->desktop_plane;
+	pic->plane.premultiplied = update->premultiplied;
+	pic->wm_planned = update->planned;
+	pic->wm_planned_levels = update->wm_levels;
+	pic->wm_planned_wm = update->desktop_wm;
+	pic->wm_planned_ddb = update->desktop_ddb;
+
+	/*
+	 * A new buffer is judged by its live surface; the one shown by the
+	 * frame counter.  From here both buffers may be read by the display
+	 * until the latch is known.
+	 */
+	if (target != pic->flip.current) {
+		i915_xd_picture_plane_fill(pic, target, pitch, rgbx);
+		drv_i915_xd_flip_arm(&pic->flip, target);
+	} else {
+		drv_i915_xd_plane_words(pictures->platform, &pic->plane);
+		drv_i915_xd_flip_arm_words(&pic->flip, flip.frame_before);
+	}
+	flip.plane_ctl = pic->plane.ctl;
+	before = pic->errors;
+
+	/* The order of the arms, from the ranges the planes have now. */
+	drv_i915_xd_planes_ddb_read(&pic->window, pic->config.pipe, now);
+	overlapped = drv_i915_xd_planes_arm_order(now, update->arm, update->arm_count, pic->planes_order);
+	if (overlapped != 0U)
+		pic->planes_overlapped++;
+
+	/* A plane that reads Y tiles reads them through the GGTT: the display page table goes off first. */
+	if (update->tiled)
+		(void)drv_i915_xd_planes_dpt_off(&pic->window);
+
+	/* The other planes' watermarks and ranges; a plane turned off gets none at every level. */
+	levels = update->wm_levels;
+	if (levels == 0U)
+		levels = pic->plan.wm_levels;
+	for (index = 0U; index < update->wm_count; index++) {
+		wm = &update->wm[index];
+		drv_i915_xd_wm_write_plane_n(&pic->window, pictures->platform, pic->config.pipe, wm->plane, levels, &wm->wm, 0, &wm->ddb);
+	}
+
+	/* The other planes' words that do not arm, the scaler's phases among them. */
+	for (index = 0U; index < update->noarm_count; index++)
+		drv_i915_xd_io_write(&pic->window, update->noarm[index].offset, update->noarm[index].value);
+
+	/* The screen's buffer's words, then every arm in one frame, the event armed. */
+	pic->planes_update = update;
+	i915_xd_picture_plane_flip(pic);
+	pic->planes_update = NULL;
+	pic->flip_event_ref = 1;
+	flip.update_errors = (int)(pic->errors - before);
+	backend->power_put_async(backend->ctx, domain, dc_off, I915_XD_PICTURE_DC_OFF_DELAY_MS);
+	flip.result = I915_XD_PICTURE_FLIP_ARMED;
+
+	/* Reports the details. */
+	if (result != NULL)
+		*result = flip;
+	if (flip.update_errors != 0)
+		return I915_XD_PICTURE_ERRORS;
+
+	/* Succeeded: the update latches at the next vertical blank. */
 	return I915_XD_PICTURE_OK;
 }
 
@@ -2323,11 +2560,20 @@ i915_xd_picture_plane_fill(
 	drv_i915_xd_plane_words(pic->pictures->platform, plane);
 }
 
-/* Writes a screen's plane's watermarks and its part of the display buffer as the plan found them. */
+/*
+ * Writes a screen's plane's watermarks and its part of the display buffer
+ * as the plan found them, or as an update of several planes planned them.
+ */
 static void
 i915_xd_picture_plane_wm(
 	struct i915_xd_picture *pic)
 {
+	/* Beside a picture: the levels, the transition and the range the update planned. */
+	if (pic->wm_planned) {
+		drv_i915_xd_wm_write_plane_n(&pic->window, pic->pictures->platform, pic->config.pipe, drv_i915_xd_plane_index(&pic->plane), pic->wm_planned_levels, &pic->wm_planned_wm, 0, &pic->wm_planned_ddb);
+		return;
+	}
+
 	/* The levels, the transition, the SAGV pair (not used: SAGV stays off) and the range. */
 	drv_i915_xd_wm_write_plane_n(&pic->window, pic->pictures->platform, pic->config.pipe, drv_i915_xd_plane_index(&pic->plane), pic->plan.wm_levels, &pic->plan.wm, 0, &pic->plan.plane_ddb);
 }
@@ -2371,7 +2617,9 @@ i915_xd_picture_plane_on(
  * Flips a lit screen's plane to its plane's new buffer: the words that do
  * not arm and the watermarks, then the arming writes as an update that
  * lands in one frame (out of the lines before the vertical blank,
- * interrupts off), the completion event armed for the next blank.
+ * interrupts off), the completion event armed for the next blank.  Inside
+ * an update of several planes (planes_update) the arming writes are that
+ * update's.
  */
 static void
 i915_xd_picture_plane_flip(
@@ -2403,6 +2651,8 @@ i915_xd_picture_plane_flip(
 	hooks.irq_off = i915_xd_picture_update_irq_off;
 	hooks.irq_on = i915_xd_picture_update_irq_on;
 	hooks.arm = i915_xd_picture_update_arm;
+	if (pic->planes_update != NULL)
+		hooks.arm = i915_xd_picture_update_arm_planes;
 	hooks.arm_event = i915_xd_picture_update_arm_event;
 	hooks.error = i915_xd_picture_update_error;
 	hooks.context = pic;
@@ -4219,6 +4469,47 @@ i915_xd_picture_update_arm(
 	/* The arming writes. */
 	pic = context;
 	drv_i915_xd_plane_arm(&pic->window, &pic->plane);
+}
+
+/*
+ * Writes the arms of an update of several planes inside its window: the
+ * scaler attached, each plane's control word and surface in the update's
+ * order (the screen's buffer's own words when its turn comes), then the
+ * scaler let go.
+ */
+static void
+i915_xd_picture_update_arm_planes(
+	void *context)
+{
+	const struct i915_xd_planes_update *update;
+	const struct i915_xd_planes_arm *arm;
+	struct i915_xd_picture *pic;
+	unsigned index;
+	unsigned pipe;
+
+	/* The update being armed. */
+	pic = context;
+	update = pic->planes_update;
+	pipe = pic->config.pipe;
+
+	/* A scaler a plane reads through from this update, before the plane. */
+	for (index = 0U; index < update->attach_count; index++)
+		drv_i915_xd_io_write(&pic->window, update->attach[index].offset, update->attach[index].value);
+
+	/* Each plane in its order: the control word, then the surface that arms it. */
+	for (index = 0U; index < update->arm_count; index++) {
+		arm = &update->arm[pic->planes_order[index]];
+		if (arm->desktop) {
+			drv_i915_xd_plane_arm(&pic->window, &pic->plane);
+			continue;
+		}
+		drv_i915_xd_io_write(&pic->window, I915_XD_PLANE_N(I915_XD_PLANE_CTL(pipe), arm->plane), arm->ctl);
+		drv_i915_xd_io_write(&pic->window, I915_XD_PLANE_N(I915_XD_PLANE_SURF(pipe), arm->plane), arm->surf);
+	}
+
+	/* A scaler no plane reads through any more, after every plane has its words. */
+	for (index = 0U; index < update->detach_count; index++)
+		drv_i915_xd_io_write(&pic->window, update->detach[index].offset, update->detach[index].value);
 }
 
 /* Arms the flip's completion event for the pipe's next vertical blank. */

@@ -184,7 +184,134 @@ struct i915_xd_planes_scaler {
 	uint32_t hphase;
 };
 
+/*
+ * How a pipe's planes are arranged for an NV12 overlay: none (the
+ * screen's buffer alone on plane 1, opaque), under (the picture's CbCr
+ * half on plane 1 and its Y half on plane 4, the screen's buffer above
+ * on plane 2 with premultiplied alpha), over (the screen's buffer on
+ * plane 1, opaque, the picture above it on plane 2 and plane 4).  The
+ * universal planes stack by their number, plane 1 lowest.
+ */
+#define I915_XD_PLANES_NONE		0U
+#define I915_XD_PLANES_UNDER		1U
+#define I915_XD_PLANES_OVER		2U
+
+/* The universal planes of a pipe, numbered from 1 (a table by plane number leaves index 0 unused). */
+#define I915_XD_PLANES_PIPE_PLANES	5U
+
+/* The most register writes an update keeps in its list of words that do not arm. */
+#define I915_XD_PLANES_WRITES		48U
+
+/* Why a build was refused besides the plan's refusals: the picture's words or the scaler's could not be made. */
+#define I915_XD_PLANES_WORDS		5U
+
+/*
+ * The arrangement of a pipe's planes as the last update left it: which
+ * arrangement, the planes of the picture's halves and of the screen's
+ * buffer (0: none), and the scaler (0 or 1) bound to the CbCr plane when
+ * the picture is scaled.  Zero is the arrangement of a newly lit pipe
+ * but for desktop_plane, which a lit pipe has on plane 1.
+ */
+struct i915_xd_planes_state {
+	unsigned arrangement;
+	unsigned uv_plane;
+	unsigned y_plane;
+	unsigned desktop_plane;
+	int scaled;
+	unsigned scaler;
+};
+
+/*
+ * The picture an update shows, or hides (shown 0: every other field is
+ * unused): where it lies (the Y half's GGTT address on a page, its pitch,
+ * whether in Y tiles, the CbCr half's offset from the Y half), the source
+ * rectangle in luma pixels and where it is shown, whether it stacks below
+ * the screen's buffer, its colour space (I915_XD_PLANES_BT*) and range.
+ */
+struct i915_xd_planes_request {
+	int shown;
+	int below;
+	int tiled;
+	uint32_t pitch;
+	uint32_t surf;
+	uint32_t uv_offset;
+	uint32_t src_x;
+	uint32_t src_y;
+	uint32_t src_width;
+	uint32_t src_height;
+	uint32_t dst_x;
+	uint32_t dst_y;
+	uint32_t dst_width;
+	uint32_t dst_height;
+	unsigned colorspace;
+	int full_range;
+};
+
+/* One register write of an update. */
+struct i915_xd_planes_write {
+	uint32_t offset;
+	uint32_t value;
+};
+
+/*
+ * One plane's arming in an update: the plane, whether it is the screen's
+ * buffer (whose words the screen keeps: ctl and surf are then unused),
+ * its control word and surface (both 0 to turn it off), and the range of
+ * the display buffer it has once armed.
+ */
+struct i915_xd_planes_arm {
+	unsigned plane;
+	int desktop;
+	uint32_t ctl;
+	uint32_t surf;
+	struct i915_xd_ddb ddb;
+};
+
+/* One plane's watermarks and range in an update, written with the words that do not arm it. */
+struct i915_xd_planes_wm_write {
+	unsigned plane;
+	struct i915_xd_plane_wm wm;
+	struct i915_xd_ddb ddb;
+};
+
+/*
+ * An update of a pipe's planes, as drv_i915_xd_planes_build() makes it
+ * and a screen writes it (drv_i915_xd_picture_planes_update()).
+ *
+ * The screen's buffer goes to desktop_plane, with premultiplied alpha or
+ * not; its watermarks and range are the update's (planned nonzero) or the
+ * screen's own plan's.  Before the window that lands in one frame go the
+ * display page table's switch (tiled), every other plane's watermarks and
+ * range, and the words that do not arm (the scaler's phases among them).
+ * Inside it, in this order: the scaler attached (attach), the planes
+ * armed in an order where no plane's new range overlaps a range another
+ * plane still has (drv_i915_xd_planes_arm_order()), and the scaler let go
+ * (detach), once every plane that read through it has its new words.
+ */
+struct i915_xd_planes_update {
+	unsigned desktop_plane;
+	int premultiplied;
+	int planned;
+	unsigned wm_levels;
+	struct i915_xd_plane_wm desktop_wm;
+	struct i915_xd_ddb desktop_ddb;
+	int tiled;
+	unsigned wm_count;
+	struct i915_xd_planes_wm_write wm[I915_XD_PLANES_PIPE_PLANES];
+	unsigned noarm_count;
+	struct i915_xd_planes_write noarm[I915_XD_PLANES_WRITES];
+	unsigned attach_count;
+	struct i915_xd_planes_write attach[3];
+	unsigned arm_count;
+	struct i915_xd_planes_arm arm[I915_XD_PLANES_PIPE_PLANES];
+	unsigned detach_count;
+	struct i915_xd_planes_write detach[3];
+};
+
 unsigned drv_i915_xd_planes_plan(const struct i915_xd_planes_input *input, struct i915_xd_planes_plan *plan);
+unsigned drv_i915_xd_planes_build(const struct i915_xd_planes_input *pipe_input, const struct i915_xd_ddb *screen_ddb, unsigned pipe, uint32_t screen_width, uint32_t screen_height, const struct i915_xd_planes_state *now, const struct i915_xd_planes_request *request, struct i915_xd_planes_update *update, struct i915_xd_planes_state *next, struct i915_xd_planes_plan *plan);
+unsigned drv_i915_xd_planes_arm_order(const struct i915_xd_ddb *now, const struct i915_xd_planes_arm *arm, unsigned count, unsigned *order);
+void drv_i915_xd_planes_ddb_read(struct i915_xd_io *io, unsigned pipe, struct i915_xd_ddb *now);
 int drv_i915_xd_planes_nv12_words(const struct i915_xd_platform *platform, const struct i915_xd_planes_nv12 *picture, struct i915_xd_planes_nv12_words *words);
 uint16_t drv_i915_xd_planes_scaler_phase(unsigned sub, uint32_t scale, int cosited);
 int drv_i915_xd_planes_scaler_words(unsigned plane, uint32_t src_width, uint32_t src_height, uint32_t dst_x, uint32_t dst_y, uint32_t dst_width, uint32_t dst_height, struct i915_xd_planes_scaler *scaler);

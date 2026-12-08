@@ -92,6 +92,10 @@ static void i915_hp_test_write(void);
 static void i915_hp_test_nv12_words(void);
 static void i915_hp_test_scaler(void);
 static void i915_hp_test_dpt(void);
+static void i915_hp_test_build(void);
+static void i915_hp_request(struct i915_xd_planes_request *request, int below, int tiled, uint32_t sw, uint32_t sh, uint32_t dw, uint32_t dh);
+static int i915_hp_arm_index(const struct i915_xd_planes_update *update, unsigned plane);
+static int i915_hp_order_holds(const struct i915_xd_ddb *now, const struct i915_xd_planes_update *update, const unsigned *order);
 
 /* Runs the families. */
 int
@@ -108,6 +112,7 @@ main(void)
 	i915_hp_test_nv12_words();
 	i915_hp_test_scaler();
 	i915_hp_test_dpt();
+	i915_hp_test_build();
 
 	/* Reports the tally. */
 	status = i915_host_report("host_xd_planes_test");
@@ -641,17 +646,22 @@ i915_hp_test_nv12_words(void)
 	error = drv_i915_xd_planes_nv12_words(platform, &picture, &words);
 	i915_host_check(error == 0 && words.uv_ctl == 0x81000000U && words.y_ctl == 0x81080000U && words.stride == 0x14U &&
 			words.uv_surf == 0xbe200000U && words.uv_offset == 0U,
-			"N4: linear: no tiling bits, 20 units of 64 bytes, the CbCr surface at its page");
+			"N4: linear: no tiling bits, 20 units of 64 bytes, the CbCr surface on its 256 KiB");
 
-	/* Linear with the CbCr half right after 360 rows of 640: a page and then one row and 192 pairs. */
+	/* Linear with the CbCr half right after 360 rows of 640: its 256 KiB, then 360 rows. */
 	picture.pitch = 640U;
 	picture.src_width = 640U;
 	picture.src_height = 360U;
 	picture.uv_offset = 640U * 360U;
 	picture.scaled = 1;
 	error = drv_i915_xd_planes_nv12_words(platform, &picture, &words);
-	i915_host_check(error == 0 && words.uv_surf == 0xbe138000U && words.uv_offset == 0x000100c0U && words.uv_pos == 0U && words.y_pos == 0x00b40140U,
-			"N5: the CbCr half off a page: its page, then the rest in rows and CbCr pairs; under a scaler the CbCr plane at the origin");
+	i915_host_check(error == 0 && words.uv_surf == 0xbe100000U && words.uv_offset == 0x01680000U && words.uv_pos == 0U && words.y_pos == 0x00b40140U,
+			"N5: a linear CbCr half off 256 KiB: its 256 KiB, then the rest in rows and CbCr pairs; under a scaler the CbCr plane at the origin");
+	picture.uv_offset = 640U * 360U + 640U + 128U;
+	error = drv_i915_xd_planes_nv12_words(platform, &picture, &words);
+	i915_host_check(error == 0 && words.uv_surf == 0xbe100000U && words.uv_offset == 0x01690040U,
+			"N5b: and one row and 64 CbCr pairs further");
+	picture.uv_offset = 640U * 360U;
 
 	/* The other colour spaces, full range, the Y half on plane 5. */
 	picture.colorspace = I915_XD_PLANES_BT601;
@@ -725,4 +735,210 @@ i915_hp_test_dpt(void)
 	i915_xd_fake_set(0x42084U, 0x00000012U);
 	old = drv_i915_xd_planes_dpt_off(&io);
 	i915_host_check(old == 0x12U && i915_xd_fake_get(0x42084U) == 0x40000012U, "D1: CHICKEN_MISC_2 gets bit 30, keeping the rest");
+}
+
+/* A picture request: 4:2:0 at (320,180) of the pipe, BT.709 limited. */
+static void
+i915_hp_request(
+	struct i915_xd_planes_request *request,
+	int below,
+	int tiled,
+	uint32_t sw,
+	uint32_t sh,
+	uint32_t dw,
+	uint32_t dh)
+{
+	memset(request, 0, sizeof(*request));
+	request->shown = 1;
+	request->below = below;
+	request->tiled = tiled;
+	request->pitch = tiled ? ((sw + 127U) / 128U) * 128U : ((sw + 63U) / 64U) * 64U;
+	request->surf = 0xbe400000U;
+	request->uv_offset = request->pitch * ((sh + 31U) / 32U) * 32U;
+	request->src_width = sw;
+	request->src_height = sh;
+	request->dst_x = 320U;
+	request->dst_y = 180U;
+	request->dst_width = dw;
+	request->dst_height = dh;
+	request->colorspace = I915_XD_PLANES_BT709;
+}
+
+/* The index of a plane's arm in an update, or -1. */
+static int
+i915_hp_arm_index(
+	const struct i915_xd_planes_update *update,
+	unsigned plane)
+{
+	unsigned index;
+
+	for (index = 0U; index < update->arm_count; index++) {
+		if (update->arm[index].plane == plane)
+			return (int)index;
+	}
+	return -1;
+}
+
+/*
+ * Replays an order of arms from the ranges now: each arm's new range must
+ * overlap no range another plane has at its turn.
+ */
+static int
+i915_hp_order_holds(
+	const struct i915_xd_ddb *now,
+	const struct i915_xd_planes_update *update,
+	const unsigned *order)
+{
+	struct i915_xd_ddb ranges[I915_XD_PLANES_PIPE_PLANES + 1U];
+	const struct i915_xd_planes_arm *arm;
+	unsigned index;
+	unsigned other;
+
+	memcpy(ranges, now, sizeof(ranges));
+	for (index = 0U; index < update->arm_count; index++) {
+		arm = &update->arm[order[index]];
+		for (other = 1U; other <= I915_XD_PLANES_PIPE_PLANES; other++) {
+			if (other == arm->plane || arm->ddb.end <= arm->ddb.start || ranges[other].end <= ranges[other].start)
+				continue;
+			if (arm->ddb.start < ranges[other].end && ranges[other].start < arm->ddb.end)
+				return 0;
+		}
+		ranges[arm->plane] = arm->ddb;
+	}
+	return 1;
+}
+
+/*
+ * B1-B10: the updates of the overlay's arrangements on the 5330's panel
+ * (the plan of S04 for each picture): none to under (the desktop to plane
+ * 2 premultiplied on its planned range, the picture's halves armed on
+ * planes 1 and 4, the arms in an order no range overlaps), under to over
+ * scaled (scaler 0 attached for plane 2, nothing detached), over to under
+ * scaled (the other scaler attached for plane 1, the first let go after
+ * the planes), under to none (planes 2 and 4 off before the desktop takes
+ * plane 1's whole range back, the scaler let go), a shrink past the
+ * running CD clock refused with nothing made, crossing ranges forced.
+ */
+static void
+i915_hp_test_build(void)
+{
+	const struct i915_xd_platform *platform;
+	struct i915_xd_planes_input input;
+	struct i915_xd_planes_request request;
+	struct i915_xd_planes_state now;
+	struct i915_xd_planes_state next;
+	struct i915_xd_planes_update update;
+	struct i915_xd_planes_plan plan;
+	struct i915_xd_ddb screen;
+	struct i915_xd_ddb ranges[I915_XD_PLANES_PIPE_PLANES + 1U];
+	struct i915_xd_planes_arm crossing[2];
+	unsigned order[I915_XD_PLANES_PIPE_PLANES];
+	unsigned refused;
+	unsigned forced;
+	int uv;
+	int y;
+	int desktop;
+
+	platform = i915_hp_platform();
+	if (platform == NULL)
+		return;
+	i915_hp_input(&input, platform, 138700U, 1111U);
+	screen.start = 0U;
+	screen.end = 4060U;
+
+	/* None (a newly lit pipe) to a 1280x720 Y-tiled picture under the desktop, 1:1. */
+	memset(&now, 0, sizeof(now));
+	i915_hp_request(&request, 1, 1, 1280U, 720U, 1280U, 720U);
+	refused = drv_i915_xd_planes_build(&input, &screen, 0U, 1920U, 1080U, &now, &request, &update, &next, &plan);
+	uv = i915_hp_arm_index(&update, 1U);
+	y = i915_hp_arm_index(&update, 4U);
+	desktop = i915_hp_arm_index(&update, 2U);
+	i915_host_check(refused == I915_XD_PLANES_OK && next.arrangement == I915_XD_PLANES_UNDER && next.uv_plane == 1U && next.y_plane == 4U &&
+			next.desktop_plane == 2U && !next.scaled && update.desktop_plane == 2U && update.premultiplied && update.planned && update.tiled &&
+			update.desktop_ddb.start == 226U && update.desktop_ddb.end == 3654U,
+			"B1: none to under: the desktop to plane 2, premultiplied, on its planned range 226..3654; Y tiles");
+	i915_host_check(update.arm_count == 3U && uv >= 0 && y >= 0 && desktop >= 0 && update.arm[desktop].desktop &&
+			update.arm[uv].ctl == 0x81001000U && update.arm[y].ctl == 0x81081000U && update.arm[y].surf == 0xbe400000U &&
+			update.arm[uv].ddb.end == 226U && update.arm[y].ddb.start == 3654U && update.attach_count == 0U && update.detach_count == 0U &&
+			update.wm_count == 2U,
+			"B2: the CbCr half on plane 1 and the Y half on plane 4 with their ranges and words; no scaler; plane 1 is not turned off");
+
+	/* Their order from plane 1's whole range now. */
+	memset(ranges, 0, sizeof(ranges));
+	ranges[1] = screen;
+	forced = drv_i915_xd_planes_arm_order(ranges, update.arm, update.arm_count, order);
+	i915_host_check(forced == 0U && order[0] == (unsigned)uv && i915_hp_order_holds(ranges, &update, order),
+			"B3: plane 1 shrinks first, then no arm's range meets another's");
+
+	/* Under to over, 640x360 linear enlarged twice: scaler 0 for plane 2. */
+	now = next;
+	ranges[1] = update.arm[uv].ddb;
+	ranges[2] = update.desktop_ddb;
+	ranges[4] = update.arm[y].ddb;
+	i915_hp_request(&request, 0, 0, 640U, 360U, 1280U, 720U);
+	refused = drv_i915_xd_planes_build(&input, &screen, 0U, 1920U, 1080U, &now, &request, &update, &next, &plan);
+	forced = drv_i915_xd_planes_arm_order(ranges, update.arm, update.arm_count, order);
+	i915_host_check(refused == I915_XD_PLANES_OK && next.arrangement == I915_XD_PLANES_OVER && next.uv_plane == 2U && next.desktop_plane == 1U &&
+			next.scaled && next.scaler == 0U && !update.premultiplied && update.desktop_plane == 1U && update.arm_count == 3U &&
+			update.attach_count == 3U && update.attach[0].offset == 0x68180U && update.attach[0].value == 0x84000000U &&
+			update.attach[2].offset == 0x68174U && update.detach_count == 0U && forced == 0U && i915_hp_order_holds(ranges, &update, order),
+			"B4: under to over scaled: desktop on plane 1 opaque, scaler 0 bound to plane 2 before the arms, nothing let go, no range met");
+
+	/* Over to under, still scaled: the CbCr plane moves, so scaler 1 is attached and scaler 0 let go. */
+	now = next;
+	ranges[1] = update.desktop_ddb;
+	ranges[2] = update.arm[i915_hp_arm_index(&update, 2U)].ddb;
+	ranges[4] = update.arm[i915_hp_arm_index(&update, 4U)].ddb;
+	i915_hp_request(&request, 1, 0, 640U, 360U, 1280U, 720U);
+	refused = drv_i915_xd_planes_build(&input, &screen, 0U, 1920U, 1080U, &now, &request, &update, &next, &plan);
+	forced = drv_i915_xd_planes_arm_order(ranges, update.arm, update.arm_count, order);
+	i915_host_check(refused == I915_XD_PLANES_OK && next.arrangement == I915_XD_PLANES_UNDER && next.scaled && next.scaler == 1U &&
+			update.attach_count == 3U && update.attach[0].offset == 0x68280U && update.attach[0].value == 0x82000000U &&
+			update.detach_count == 3U && update.detach[0].offset == 0x68180U && update.detach[0].value == 0U &&
+			update.detach[2].offset == 0x68174U && forced == 0U && i915_hp_order_holds(ranges, &update, order),
+			"B5: over to under scaled: the other scaler (1) bound to plane 1 first, scaler 0 let go after the planes");
+	i915_host_check(update.noarm_count != 0U && update.noarm[update.noarm_count - 2U].offset == 0x68288U &&
+			update.noarm[update.noarm_count - 1U].offset == 0x68294U,
+			"B6: the new scaler's phases go with the words that do not arm");
+
+	/* Under to none: planes 2 and 4 off, the desktop back on plane 1's whole range after them, the scaler let go. */
+	now = next;
+	ranges[1] = update.arm[i915_hp_arm_index(&update, 1U)].ddb;
+	ranges[2] = update.desktop_ddb;
+	ranges[4] = update.arm[i915_hp_arm_index(&update, 4U)].ddb;
+	refused = drv_i915_xd_planes_build(&input, &screen, 0U, 1920U, 1080U, &now, NULL, &update, &next, &plan);
+	forced = drv_i915_xd_planes_arm_order(ranges, update.arm, update.arm_count, order);
+	desktop = i915_hp_arm_index(&update, 1U);
+	i915_host_check(refused == I915_XD_PLANES_OK && next.arrangement == I915_XD_PLANES_NONE && next.desktop_plane == 1U && !next.scaled &&
+			update.desktop_plane == 1U && !update.premultiplied && !update.planned && update.arm_count == 3U && desktop >= 0 &&
+			update.arm[desktop].desktop && update.arm[desktop].ddb.end == 4060U &&
+			update.arm[i915_hp_arm_index(&update, 2U)].ctl == 0U && update.arm[i915_hp_arm_index(&update, 4U)].surf == 0U &&
+			update.wm_count == 2U && update.wm[0].ddb.end == 0U && update.detach_count == 3U && update.detach[0].offset == 0x68280U,
+			"B7: under to none: the desktop on plane 1 on the screen's range, planes 2 and 4 off with no range, scaler 1 let go");
+	i915_host_check(forced == 0U && order[2] == (unsigned)desktop && i915_hp_order_holds(ranges, &update, order) &&
+			update.noarm_count == 1U && update.noarm[0].offset == 0x702c8U && update.noarm[0].value == 0U,
+			"B8: the planes turned off go first, the desktop's whole range last; plane 2's upsampler off");
+
+	/* A 1080p picture shrunk to 854x480 needs more CD clock than runs: refused, nothing made. */
+	memset(&now, 0, sizeof(now));
+	i915_hp_request(&request, 1, 1, 1920U, 1080U, 854U, 480U);
+	refused = drv_i915_xd_planes_build(&input, &screen, 0U, 1920U, 1080U, &now, &request, &update, &next, &plan);
+	i915_host_check(refused == I915_XD_PLANES_CDCLK && update.arm_count == 0U && update.noarm_count == 0U && update.wm_count == 0U,
+			"B9: a shrink past the running CD clock is refused before anything is made");
+
+	/* Two ranges that each take the other's: they go as they come, counted. */
+	memset(ranges, 0, sizeof(ranges));
+	ranges[1].start = 0U;
+	ranges[1].end = 100U;
+	ranges[2].start = 100U;
+	ranges[2].end = 200U;
+	memset(crossing, 0, sizeof(crossing));
+	crossing[0].plane = 1U;
+	crossing[0].ddb.start = 100U;
+	crossing[0].ddb.end = 200U;
+	crossing[1].plane = 2U;
+	crossing[1].ddb.start = 0U;
+	crossing[1].ddb.end = 100U;
+	forced = drv_i915_xd_planes_arm_order(ranges, crossing, 2U, order);
+	i915_host_check(forced == 2U && order[0] == 0U && order[1] == 1U, "B10: crossing ranges go in their own order, counted");
 }
