@@ -41,6 +41,7 @@
 
 #include "drivers/platform/pcat/graphics/backend.h"
 
+#include <drivers/gpu/gpu.h>
 #include <drivers/pci/pci.h>
 #include <kern/backlight.h>
 #include <kern/clock.h>
@@ -906,6 +907,19 @@ drv_i915_gt_display_unbind_run(
 }
 
 /*
+ * Stands in for drv_gpu_display_overlay_lost(): the core's display events
+ * are not modelled on the host, so the tell goes nowhere.
+ *
+ * Weak, so a test that counts the tells defines its own.
+ */
+__attribute__((weak)) void
+drv_gpu_display_overlay_lost(
+	struct drv_gpu_device *device)
+{
+	UNUSED_PARAMETER(device);
+}
+
+/*
  * Stands in for drv_i915_gem_share_put(): the session objects are not modelled on the host.
  *
  * Weak, as drv_i915_gt_clflush()'s stand-in is.
@@ -1504,8 +1518,10 @@ drv_i915_worker_serve_window(
 
 /*
  * Stands in for drv_i915_worker_sync_display(): the device worker is not modelled on the host.
+ *
+ * Weak, so a test that serves the display's items on the asking thread defines its own.
  */
-int
+__attribute__((weak)) int
 drv_i915_worker_sync_display(
 	struct i915_device *device,
 	enum i915_worker_sync_kind kind,

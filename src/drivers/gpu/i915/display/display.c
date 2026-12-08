@@ -193,8 +193,12 @@ static void i915_display_edid_log(struct i915_display *display, int panel, const
  * a zero-copy frame for its own) as it did under admission; so the
  * adoption wait answers at once with the highest adopted number.  The
  * numbers are one count of the output that never goes back (a claim does
- * not reset it), adopted at the vblank that latches their flip.  There is
- * no commit and no overlay yet.
+ * not reset it), adopted at the vblank that latches their flip.  The
+ * commit and the overlay plane's limits are the overlay's (overlay.c): on
+ * display 13 the resident output has one NV12 overlay plane, shown under
+ * the desktop (DRV_GPU_DISPLAY_PLANE_BELOW) or over it; a commit, like a
+ * present, waits under the lease mutex for the update before it and
+ * returns once its own is armed.
  */
 static const struct drv_gpu_display_ops i915_display_ops = {
 	i915_display_query,
@@ -210,9 +214,9 @@ static const struct drv_gpu_display_ops i915_display_ops = {
 	drv_i915_present_cursor_move,
 	drv_i915_present_cursor_hide,
 	drv_i915_present_display_adoption_wait,
-	DRV_GPU_DISPLAY_UNGATED,
-	NULL,
-	NULL,
+	DRV_GPU_DISPLAY_UNGATED | DRV_GPU_DISPLAY_PLANE_BELOW,
+	drv_i915_overlay_display_commit,
+	drv_i915_overlay_display_info,
 	NULL,
 	i915_display_edid
 };
@@ -2021,6 +2025,7 @@ i915_display_query(
 	unsigned kind;
 	int resident;
 	int connected;
+	int available;
 	int port;
 	int error;
 	int size_error;
@@ -2071,6 +2076,13 @@ i915_display_query(
 	request->plane_count = 1U;
 	request->formats = GPU_DISPLAY_FORMAT_BGRA8888 | GPU_DISPLAY_FORMAT_RGBA8888;
 	request->max_frame_bytes = I915_DISPLAY_MAX_FRAME_BYTES;
+
+	/* An NV12 overlay plane beside the primary, while the output offers it (overlay.c). */
+	available = drv_i915_overlay_available(display);
+	if (available) {
+		request->flags |= GPU_DISPLAY_HAS_OVERLAYS;
+		request->plane_count = 2U;
+	}
 
 	/* The panel's own mode is the current, preferred and largest one. */
 	request->current_width = width;
@@ -2272,7 +2284,11 @@ i915_display_claim(
 	rd->lease = rd->next_lease;
 	rd->next_lease++;
 	rd->lease_frames = 0U;
+	rd->lease_commits = 0U;
 	request->lease = rd->lease;
+
+	/* The new lease's overlay serials count from 1, as its commits' do. */
+	drv_i915_overlay_claim(owner_device->display);
 
 	/*
 	 * A moved output that failed failed only the lease that lit it:

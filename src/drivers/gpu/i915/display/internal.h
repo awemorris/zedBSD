@@ -40,6 +40,7 @@
 #include "../workqueue.h"
 #include "display-internal.h"
 #include "display-power.h"
+#include "overlay.h"
 #include "present-direct.h"
 #include "xd-dp.h"
 #include "xd.h"
@@ -1289,6 +1290,9 @@ struct i915_display {
 
 	/* The zero-copy flips of the resident output (present.c). */
 	struct i915_present_direct direct;
+
+	/* The overlay plane of the resident output (overlay.c). */
+	struct i915_overlay overlay;
 
 	/* The second output. */
 	struct i915_display_head head;

@@ -352,17 +352,24 @@ struct i915_resident_display {
 	uint64_t sequence;
 	uint64_t lease_frames;
 
+	/* The current lease's commits recorded (display/overlay.c); with lease_frames, its records. */
+	uint64_t lease_commits;
+
 	/*
 	 * The adoption, under adopt_lock (the vblank interrupt takes it):
 	 * the newest presented number whose flip was armed and not yet seen
 	 * latched, the surface that flip shows, and the highest number adopted
 	 * with every lower one.  adopted never goes back and never passes
 	 * sequence; the vblank of the resident pipe moves it to armed_sequence
-	 * once the plane's live surface is armed_surf.
+	 * once the plane's live surface is armed_surf, or, for an update that
+	 * kept the desktop's buffer (armed_by_frame), once the pipe's frame
+	 * counter has moved past armed_frame.
 	 */
 	struct spinlock adopt_lock;
 	uint64_t armed_sequence;
 	uint32_t armed_surf;
+	int armed_by_frame;
+	uint32_t armed_frame;
 	uint64_t adopted;
 
 	/* The tick of the last completed presentation. */

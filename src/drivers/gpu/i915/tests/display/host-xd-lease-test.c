@@ -123,7 +123,7 @@ i915_hl_setup(void)
 	drv_i915_display_bind_ops(&i915_hl_device, &i915_hl_ops);
 }
 
-/* L1-L3: the table declares the ungated presentation and its adoption wait, and no commit yet. */
+/* L1-L3: the table declares the ungated presentation and its adoption wait, the commit and the overlay. */
 static void
 i915_hl_test_table(void)
 {
@@ -135,8 +135,9 @@ i915_hl_test_table(void)
 		return;
 	i915_host_check((ops->flags & DRV_GPU_DISPLAY_UNGATED) != 0U && ops->adoption_wait != NULL,
 	    "L2: presentation is ungated, with its adoption wait (the core's rule: both or neither)");
-	i915_host_check(ops->commit == NULL && ops->overlay_info == NULL && ops->cursor_set != NULL,
-	    "L3: no commit and no overlay yet; the cursor's three operations are there");
+	i915_host_check(ops->commit != NULL && ops->overlay_info != NULL && (ops->flags & DRV_GPU_DISPLAY_PLANE_BELOW) != 0U &&
+	    ops->cursor_set != NULL,
+	    "L3: the commit and the overlay's limits, a picture below the primary; the cursor's three operations are there");
 }
 
 /*
