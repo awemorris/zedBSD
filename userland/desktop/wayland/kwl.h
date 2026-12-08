@@ -2479,6 +2479,15 @@ struct kwl_server {
 	uint32_t overlay_src_w;
 	uint32_t overlay_src_h;
 	uint64_t overlay_last_handle;
+
+	/*
+	 * The overlay handle of the video buffer the output showed when it took
+	 * the overlay off by itself (kwl_overlay_lost), zero for none: that
+	 * buffer is composed rather than shown on the overlay again, so a
+	 * paused video stays on screen; the next buffer goes to the overlay as
+	 * usual.  Not the refusal's latch (overlay_refused).
+	 */
+	uint64_t overlay_lost_handle;
 	uint64_t overlay_last_cb_ms;
 	struct kwl_object *overlay_pending_callbacks;
 	struct kwl_timer overlay_vblank_timer;
@@ -2681,6 +2690,7 @@ void kwl_overlay_output_closed(struct kwl_server *server);
 struct kwl_frame_slot;
 void kwl_overlay_frame_take(struct kwl_server *server, struct kwl_frame_slot *slot);
 void kwl_overlay_frame_done(struct kwl_server *server, struct kwl_frame_slot *slot, int result);
+void kwl_overlay_lost(struct kwl_server *server);
 void kwl_glass_body_rect(struct kwl_server *server, const struct kwl_object *surface, int32_t *x, int32_t *y, uint32_t *width, uint32_t *height);
 int kwl_ime_popup_showing(const struct kwl_server *server);
 void kwl_shot_open(struct kwl_server *server);

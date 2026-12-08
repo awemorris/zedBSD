@@ -53,6 +53,7 @@ static VkBool32 node_name(const char *name);
 static uint64_t renderer_identity(struct wsi_display_inventory *inventory, struct VkPhysicalDevice_T *physical);
 static int node_hotplug_register(struct wsi_display_node *node, int *fd);
 static void node_fence_cancel(struct wsi_display_node *node, int fd);
+static int node_overlay_open(struct wsi_display_node *node, int *fd);
 static VkBool32 node_is_display(struct wsi_display_node *node, uint64_t renderer);
 
 /*
@@ -296,6 +297,7 @@ vulkan_wsi_display_node_hotplug(
 		/* The entry owns the descriptor from here. */
 		entries[registered].node = node->info.device_id;
 		entries[registered].fd = fd;
+		entries[registered].overlay = VK_FALSE;
 		registered++;
 	}
 
@@ -312,6 +314,97 @@ vulkan_wsi_display_node_hotplug(
 
 	/* Succeeded: the entries hold one registration for each node that reports hotplug. */
 	*count = registered;
+	return VK_SUCCESS;
+}
+
+/*
+ * Opens every display node of this renderer for an overlay-lost fence.
+ *
+ * The kernel tells each open of a node that one of its outputs took an
+ * overlay picture off by itself (GPU_DISPLAY_EVENT_OVERLAY_LOST), and the
+ * reply that tells it consumes it for that open only, so the fence's opens
+ * are its own: neither the presenting lease's open nor another fence's
+ * sees its observation.  Each open's present topology is acknowledged at
+ * once, so that it becomes POLLPRI-ready only for what comes after.  A node
+ * without display events, or one already withdrawn, is skipped.  On a
+ * failure every open made here is closed again.
+ */
+VkResult
+vulkan_wsi_display_node_overlay_lost(
+	struct VkPhysicalDevice_T *physical,
+	uint32_t capacity,
+	struct vulkan_sync_event_fence *entries,
+	uint32_t *count)
+{
+	struct wsi_display_inventory *inventory;
+	struct wsi_display_node *node;
+	uint64_t renderer;
+	uint32_t opened;
+	uint32_t index;
+	VkBool32 display;
+	VkResult error;
+	int native_error;
+	int fd;
+
+	/* Nothing is open until a node answers. */
+	*count = 0U;
+
+	/* The cached inventory names the nodes and their paths. */
+	error = inventory_get(physical->instance, &inventory);
+	if (error != VK_SUCCESS)
+		return error;
+
+	/* Opens every display node of the renderer, in identity order. */
+	renderer = renderer_identity(inventory, physical);
+	opened = 0U;
+	error = VK_SUCCESS;
+	for (node = inventory->nodes; node != NULL; node = node->next) {
+		/* Another renderer's outputs and render-only nodes lose no overlay of this device. */
+		display = node_is_display(node, renderer);
+		if (display == VK_FALSE)
+			continue;
+
+		/* The caller sized the entries by the node count, which does not change. */
+		if (opened == capacity) {
+			error = VK_ERROR_UNKNOWN;
+			break;
+		}
+
+		/* An open of the node of the fence's own, its topology acknowledged. */
+		native_error = node_overlay_open(node, &fd);
+		if (native_error == EOPNOTSUPP || native_error == ENODEV || native_error == ENOENT) {
+			/* A node without display events, or a withdrawn one, tells of no lost overlay. */
+			continue;
+		} else if (native_error == ENOMEM ||
+			   native_error == EMFILE ||
+			   native_error == ENFILE) {
+			/* The process's descriptors or memory ran out. */
+			error = VK_ERROR_OUT_OF_HOST_MEMORY;
+			break;
+		} else if (native_error != 0) {
+			/* Any other refusal leaves the node unable to tell of a lost overlay. */
+			error = VK_ERROR_UNKNOWN;
+			break;
+		}
+
+		/* The entry owns the open from here. */
+		entries[opened].node = node->info.device_id;
+		entries[opened].fd = fd;
+		entries[opened].overlay = VK_TRUE;
+		opened++;
+	}
+
+	/* A failure closes what was opened. */
+	if (error != VK_SUCCESS) {
+		for (index = 0U; index < opened; index++)
+			close(entries[index].fd);
+
+		/* Reports why the opens failed. */
+		return error;
+	}
+
+	/* Succeeded: the entries hold one open for each node that tells of lost overlays. */
+	*count = opened;
 	return VK_SUCCESS;
 }
 
@@ -795,6 +888,59 @@ node_hotplug_register(
 
 	/* Succeeded: the caller owns the descriptor of the registered fence. */
 	*fd = request.fd;
+	return 0;
+}
+
+/*
+ * Opens a display node for an overlay-lost fence and acknowledges the
+ * topology it reports now, so that the open is POLLPRI-ready only for a
+ * lost overlay or a later change.  Returns 0 with the descriptor, or the
+ * errno of the open or of the node's refusal (EOPNOTSUPP for a node
+ * without display events).
+ */
+static int
+node_overlay_open(
+	struct wsi_display_node *node,
+	int *fd)
+{
+	struct gpu_display_events request;
+	uint64_t sequence;
+	int descriptor;
+	int status;
+	int error;
+
+	/* An open of the node of its own: the lost overlays its replies tell are told to it alone. */
+	descriptor = open(node->path, O_RDONLY | O_CLOEXEC);
+	if (descriptor < 0)
+		return errno;
+
+	/* The topology now, which this open has not seen yet. */
+	memset(&request, 0, sizeof(request));
+	request.version = GPU_ABI_VERSION;
+	request.size = sizeof(request);
+	status = ioctl(descriptor, GPU_DISPLAY_EVENTS, &request);
+	if (status != 0) {
+		error = errno;
+		close(descriptor);
+		return error;
+	}
+
+	/* Acknowledges it, so that only what comes later wakes the open. */
+	sequence = request.sequence;
+	memset(&request, 0, sizeof(request));
+	request.version = GPU_ABI_VERSION;
+	request.size = sizeof(request);
+	request.flags = GPU_DISPLAY_EVENT_ACK;
+	request.ack_sequence = sequence;
+	status = ioctl(descriptor, GPU_DISPLAY_EVENTS, &request);
+	if (status != 0) {
+		error = errno;
+		close(descriptor);
+		return error;
+	}
+
+	/* Succeeded: the caller owns the open. */
+	*fd = descriptor;
 	return 0;
 }
 

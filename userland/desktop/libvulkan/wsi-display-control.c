@@ -26,6 +26,18 @@
  * at the registration and signals the fence at the first boundary the driver
  * reports after it.  The fence is observed and waited for like a hotplug
  * fence's registrations.
+ *
+ * An overlay-lost fence (zedBSD's device event
+ * VK_DEVICE_EVENT_TYPE_DISPLAY_OVERLAY_LOST_ZEDBSD) holds an open of each
+ * display node of the renderer of its own, POLLPRI-ready when an output of
+ * the node took an overlay picture off by itself (a display power cycle,
+ * the end of the display's window, a mode change): the compositor, which
+ * may draw nothing while a paused video shows on the overlay, then
+ * composes again what the overlay showed.  The observation reads the
+ * node's display events on that open (which tells each open once) and
+ * acknowledges a topology change it reads there, so that the open wakes
+ * only for what comes after; the presenting lease's open and other fences
+ * see their own copies of the event.
  */
 
 #include "wsi-internal.h"
@@ -34,9 +46,11 @@
 #include <errno.h>
 #include <poll.h>
 #include <string.h>
+#include <sys/ioctl.h>
 #include <unistd.h>
 
 static VkResult event_fence_create(VkDevice device_handle, const VkAllocationCallbacks *allocator, VkFence *fence, struct vulkan_sync **sync);
+static VkBool32 event_overlay_signaled(int fd);
 static VkResult event_refresh_register(struct VkPhysicalDevice_T *physical, struct vulkan_display *display, int *fd, uint64_t *node);
 
 /*
@@ -138,13 +152,17 @@ vkDisplayPowerControlEXT(
 }
 
 /*
- * Registers a fence signaled when a display of the device is plugged or unplugged.
+ * Registers a fence signaled when a display of the device is plugged or
+ * unplugged, or (VK_DEVICE_EVENT_TYPE_DISPLAY_OVERLAY_LOST_ZEDBSD) when an
+ * output of the device took an overlay picture off by itself.
  *
  * Every display node of the renderer that reports topology events gets a
- * kernel registration now; the fence is signaled once one of them is, and
- * stays signaled until it is reset.  A client registers a new fence before
- * it enumerates the displays again, so a change between the two is not
- * missed.  A renderer without such a node gets a fence nothing signals.
+ * kernel registration now (an open of its own for a lost overlay); the
+ * fence is signaled once one of them is, and stays signaled until it is
+ * reset.  A client registers a new fence before it enumerates the displays
+ * again, or composes again what an overlay showed, so an event between the
+ * two is not missed.  A renderer without such a node gets a fence nothing
+ * signals.
  */
 VKAPI_ATTR VkResult VKAPI_CALL
 vkRegisterDeviceEventEXT(
@@ -160,7 +178,7 @@ vkRegisterDeviceEventEXT(
 	uint32_t count;
 	VkResult error;
 
-	/* Resolves the device; the hotplug is the only device event. */
+	/* Resolves the device; the hotplug and the lost overlay are its device events. */
 	owner = vulkan_device(device);
 	if (owner == NULL ||
 	    pDeviceEventInfo == NULL ||
@@ -169,7 +187,8 @@ vkRegisterDeviceEventEXT(
 
 	/* A foreign record or another event type names nothing this library reports. */
 	if (pDeviceEventInfo->sType != VK_STRUCTURE_TYPE_DEVICE_EVENT_INFO_EXT ||
-	    pDeviceEventInfo->deviceEvent != VK_DEVICE_EVENT_TYPE_DISPLAY_HOTPLUG_EXT)
+	    (pDeviceEventInfo->deviceEvent != VK_DEVICE_EVENT_TYPE_DISPLAY_HOTPLUG_EXT &&
+	     pDeviceEventInfo->deviceEvent != VK_DEVICE_EVENT_TYPE_DISPLAY_OVERLAY_LOST_ZEDBSD))
 		return VK_ERROR_UNKNOWN;
 
 	/* The registrations needed: one for each display node of the renderer. */
@@ -184,6 +203,8 @@ vkRegisterDeviceEventEXT(
 
 	/* No other thread knows the fence yet, so the field needs no lock. */
 	sync->event = VULKAN_SYNC_EVENT_HOTPLUG;
+	if (pDeviceEventInfo->deviceEvent == VK_DEVICE_EVENT_TYPE_DISPLAY_OVERLAY_LOST_ZEDBSD)
+		sync->event = VULKAN_SYNC_EVENT_OVERLAY_LOST;
 
 	/* A renderer without display nodes has no registration to hold. */
 	if (capacity == 0U)
@@ -197,8 +218,11 @@ vkRegisterDeviceEventEXT(
 		return VK_ERROR_OUT_OF_HOST_MEMORY;
 	}
 
-	/* Asks each display node for a fence its next topology change signals. */
-	error = vulkan_wsi_display_node_hotplug(owner->physical, capacity, entries, &count);
+	/* Asks each display node for a fence its next topology change signals, or opens it for its lost overlays. */
+	if (sync->event == VULKAN_SYNC_EVENT_OVERLAY_LOST)
+		error = vulkan_wsi_display_node_overlay_lost(owner->physical, capacity, entries, &count);
+	else
+		error = vulkan_wsi_display_node_hotplug(owner->physical, capacity, entries, &count);
 	if (error != VK_SUCCESS) {
 		vulkan_free(&sync->object.allocator, entries);
 		vkDestroyFence(device, *pFence, pAllocator);
@@ -293,6 +317,7 @@ vkRegisterDisplayEventEXT(
 	/* The fence owns the registration until it is destroyed. */
 	entry->node = node;
 	entry->fd = fd;
+	entry->overlay = VK_FALSE;
 	sync->event_fences = entry;
 	sync->event_fence_count = 1U;
 
@@ -340,10 +365,19 @@ vulkan_display_event_signaled(
 {
 	struct pollfd descriptor;
 	uint32_t index;
+	VkBool32 lost;
 	int ready;
 
 	/* Looks at each registration without waiting. */
 	for (index = 0U; index < sync->event_fence_count; index++) {
+		/* An overlay-lost open is read, not only looked at. */
+		if (sync->event_fences[index].overlay) {
+			lost = event_overlay_signaled(sync->event_fences[index].fd);
+			if (lost)
+				return VK_TRUE;
+			continue;
+		}
+
 		descriptor.fd = sync->event_fences[index].fd;
 		descriptor.events = POLLIN;
 		descriptor.revents = 0;
@@ -392,9 +426,12 @@ vulkan_display_event_reset_locked(
 	if (!fired)
 		return;
 
-	/* Withdraws the registrations a node has not signaled yet. */
-	for (index = 0U; index < sync->event_fence_count; index++)
+	/* Withdraws the registrations a node has not signaled yet; an overlay-lost open registered nothing. */
+	for (index = 0U; index < sync->event_fence_count; index++) {
+		if (sync->event_fences[index].overlay)
+			continue;
 		vulkan_wsi_display_node_fence_cancel(device->physical, sync->event_fences[index].node, sync->event_fences[index].fd);
+	}
 
 	/* The signaled event is not replayed after the reset. */
 	sync->event = VULKAN_SYNC_EVENT_SPENT;
@@ -424,7 +461,8 @@ vulkan_display_event_finish(
 	/* Withdraws and closes every registration; a spent fence's withdrawals answer that nothing is left. */
 	device = (struct VkDevice_T *)sync->object.parent;
 	for (index = 0U; index < sync->event_fence_count; index++) {
-		vulkan_wsi_display_node_fence_cancel(device->physical, sync->event_fences[index].node, sync->event_fences[index].fd);
+		if (!sync->event_fences[index].overlay)
+			vulkan_wsi_display_node_fence_cancel(device->physical, sync->event_fences[index].node, sync->event_fences[index].fd);
 		close(sync->event_fences[index].fd);
 	}
 
@@ -435,6 +473,71 @@ vulkan_display_event_finish(
 
 	/* Succeeded: no node holds a registration of the destroyed fence. */
 	return;
+}
+
+/*
+ * Reads an overlay-lost open without waiting: true when its node told of a
+ * lost overlay, or when the open failed or its node went (which ends the
+ * wait as a hotplug registration's error does).  A topology change read
+ * there is acknowledged on that open alone, so that it does not wake the
+ * wait again; the presenting lease's open keeps its own.  The caller holds
+ * the device mutex, so one observation reads the open at a time.
+ */
+static VkBool32
+event_overlay_signaled(
+	int fd)
+{
+	struct gpu_display_events request;
+	struct pollfd descriptor;
+	uint64_t sequence;
+	int ready;
+	int status;
+
+	/* Nothing to read unless the node has something to tell. */
+	descriptor.fd = fd;
+	descriptor.events = POLLPRI;
+	descriptor.revents = 0;
+	ready = poll(&descriptor, 1U, 0);
+	if (ready <= 0)
+		return VK_FALSE;
+
+	/* A failed or withdrawn node ends the wait. */
+	if ((descriptor.revents & (POLLERR | POLLHUP | POLLNVAL)) != 0)
+		return VK_TRUE;
+	if ((descriptor.revents & POLLPRI) == 0)
+		return VK_FALSE;
+
+	/* The events the node has for this open, which the reply tells once. */
+	memset(&request, 0, sizeof(request));
+	request.version = GPU_ABI_VERSION;
+	request.size = sizeof(request);
+	status = ioctl(fd, GPU_DISPLAY_EVENTS, &request);
+	if (status != 0)
+		return VK_TRUE;
+
+	/* A lost overlay is the event. */
+	if ((request.events & GPU_DISPLAY_EVENT_OVERLAY_LOST) != 0U)
+		return VK_TRUE;
+
+	/* A topology change alone is acknowledged on this open, which follows nothing else. */
+	if ((request.events & GPU_DISPLAY_EVENT_CHANGE) != 0U) {
+		sequence = request.sequence;
+		memset(&request, 0, sizeof(request));
+		request.version = GPU_ABI_VERSION;
+		request.size = sizeof(request);
+		request.flags = GPU_DISPLAY_EVENT_ACK;
+		request.ack_sequence = sequence;
+		status = ioctl(fd, GPU_DISPLAY_EVENTS, &request);
+		if (status != 0)
+			return VK_TRUE;
+
+		/* A loss that came between the two replies is told by the second. */
+		if ((request.events & GPU_DISPLAY_EVENT_OVERLAY_LOST) != 0U)
+			return VK_TRUE;
+	}
+
+	/* Succeeded: no overlay was lost. */
+	return VK_FALSE;
 }
 
 /* Creates one unsignaled ordinary fence for an event registration. */

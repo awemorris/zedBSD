@@ -63,10 +63,25 @@ typedef struct VkDisplayEdidPropertiesZEDBSD {
 
 /*
  * External scanout overlay helpers (VK_ZEDBSD_display_overlay) allowing the
- * desktop compositor to route linear NV12/RGB32 client buffers directly to
- * display controller overlay planes alongside a primary VkSwapchainKHR.
+ * desktop compositor to route NV12/RGB32 client buffers directly to display
+ * controller overlay planes alongside a primary VkSwapchainKHR.
+ *
+ * An output may take the overlay picture off by itself (a display power
+ * cycle, the end of the display's window, a mode change, a reset), which
+ * leaves the primary's hole showing nothing until a state shows the
+ * overlay again.  This is not a refusal: the overlay is not out of date,
+ * and a later state may show it again.  The next vkScheduleOverlayZEDBSD
+ * or vkCommitOverlayZEDBSD on an output of the same display node reports
+ * it once with VK_SUBOPTIMAL_KHR, having taken its state as usual (the
+ * kernel tells the loss for the node, not for one output).  A compositor that
+ * draws nothing meanwhile (a paused video) learns it from the device event
+ * VK_DEVICE_EVENT_TYPE_DISPLAY_OVERLAY_LOST_ZEDBSD of vkRegisterDeviceEventEXT
+ * (VK_EXT_display_control), whose fence is signaled when an output of the
+ * device took an overlay picture off by itself after the registration, and
+ * composes again what the overlay showed.
  */
 #define VK_ZEDBSD_display_overlay 1
+#define VK_DEVICE_EVENT_TYPE_DISPLAY_OVERLAY_LOST_ZEDBSD ((VkDeviceEventTypeEXT)0x7a650100)
 
 /*
  * The overlay plane's abilities on the swapchain's output.  scaleFlags are

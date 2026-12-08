@@ -1518,7 +1518,8 @@ sync_fence_status(
 		if (sync->external == NULL &&
 		    !sync->software_signaled &&
 		    (sync->event == VULKAN_SYNC_EVENT_HOTPLUG ||
-		     sync->event == VULKAN_SYNC_EVENT_REFRESH))
+		     sync->event == VULKAN_SYNC_EVENT_REFRESH ||
+		     sync->event == VULKAN_SYNC_EVENT_OVERLAY_LOST))
 			fired = vulkan_display_event_signaled(sync);
 
 		/* An observed display event stays signaled until the fence is reset. */
@@ -1722,7 +1723,8 @@ sync_fences_wait(
 						descriptor_count++;
 					}
 				} else if (sync->event == VULKAN_SYNC_EVENT_HOTPLUG ||
-					   sync->event == VULKAN_SYNC_EVENT_REFRESH) {
+					   sync->event == VULKAN_SYNC_EVENT_REFRESH ||
+					   sync->event == VULKAN_SYNC_EVENT_OVERLAY_LOST) {
 					/* The kernel registrations signal it. */
 					event_pending = VK_TRUE;
 				}
@@ -1871,7 +1873,8 @@ sync_fences_wait(
 				event_pending = VK_FALSE;
 				if (sync->external == NULL &&
 				    (sync->event == VULKAN_SYNC_EVENT_HOTPLUG ||
-				     sync->event == VULKAN_SYNC_EVENT_REFRESH))
+				     sync->event == VULKAN_SYNC_EVENT_REFRESH ||
+				     sync->event == VULKAN_SYNC_EVENT_OVERLAY_LOST))
 					event_pending = VK_TRUE;
 
 				pthread_mutex_unlock(&device->mutex);
@@ -1939,10 +1942,16 @@ sync_wait_events(
 {
 	uint32_t index;
 
-	/* The kernel makes each descriptor readable at its event (a topology change or a refresh boundary). */
+	/*
+	 * The kernel makes each descriptor readable at its event (a topology
+	 * change or a refresh boundary), and an overlay-lost open POLLPRI-ready
+	 * when the node tells of a lost overlay.
+	 */
 	for (index = 0; index < sync->event_fence_count; index++) {
 		descriptors[descriptor_count].fd = sync->event_fences[index].fd;
 		descriptors[descriptor_count].events = POLLIN;
+		if (sync->event_fences[index].overlay)
+			descriptors[descriptor_count].events = POLLPRI;
 		descriptors[descriptor_count].revents = 0;
 		descriptor_count++;
 	}

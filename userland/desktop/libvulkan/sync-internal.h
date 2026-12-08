@@ -21,6 +21,8 @@ enum vulkan_sync_event {
 	VULKAN_SYNC_EVENT_NONE = 0,
 	VULKAN_SYNC_EVENT_HOTPLUG,
 	VULKAN_SYNC_EVENT_REFRESH,
+	/* An output of the device took an overlay picture off by itself (zedBSD's device event). */
+	VULKAN_SYNC_EVENT_OVERLAY_LOST,
 	/* Signaled once and reset since: it observes nothing again. */
 	VULKAN_SYNC_EVENT_SPENT
 };
@@ -31,10 +33,17 @@ enum vulkan_sync_event {
  * returned.  The kernel signals the descriptor at the event (the node's
  * topology change, or the display's refresh boundary), and with an error
  * when the node is withdrawn or fails.
+ *
+ * An overlay-lost registration (overlay true) is instead an open of the
+ * node of its own: POLLPRI makes it ready when the node tells of a lost
+ * overlay (or of a topology change, which the observation acknowledges on
+ * that open alone and does not count), and nothing is registered with the
+ * kernel to withdraw.
  */
 struct vulkan_sync_event_fence {
 	uint64_t node;
 	int fd;
+	VkBool32 overlay;
 };
 
 /* A device mutex protects the software payload of one ordinary sync object. */
@@ -61,7 +70,9 @@ struct vulkan_sync {
 	/*
 	 * The kernel registrations of a display-event fence: for a HOTPLUG
 	 * fence one for each display node of the renderer that reports topology
-	 * events, for a REFRESH fence one on the display's node.  They are
+	 * events, for a REFRESH fence one on the display's node, for an
+	 * OVERLAY_LOST fence an open of each display node of the renderer that
+	 * reports display events.  They are
 	 * filled before the fence is handed to the application and stay until
 	 * the fence is destroyed, so a wait may read them without the device
 	 * mutex; a reset withdraws them from the kernel but keeps the

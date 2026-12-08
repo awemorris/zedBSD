@@ -133,6 +133,7 @@ static int output_internal(const struct kwl_compose *compose, unsigned index);
 static int output_index(const struct kwl_compose *compose, VkDisplayKHR display);
 static void *output_hotplug_run(void *argument);
 static VkResult output_hotplug_register(struct kwl_hotplug *hotplug, VkFence *fence);
+static VkResult output_overlay_lost_register(struct kwl_hotplug *hotplug, VkFence *fence);
 static void output_hotplug_note(struct kwl_hotplug *hotplug, unsigned notes, VkResult result);
 static void output_hotplug_without(struct kwl_server *server);
 static int output_follow_held(struct kwl_server *server);
@@ -341,6 +342,10 @@ kwl_output_hotplug_take(
 	/* The thread ended on a failure (a registration refused, the device lost): no hotplug is followed from now on. */
 	if ((notes & KWL_HOTPLUG_NOTE_UNAVAILABLE) != 0U)
 		printf("KWL OUTPUT hotplug unavailable result=%d wakes=%u\n", (int)result, wakes);
+
+	/* The output took an overlay off by itself: what it showed is composed again. */
+	if ((notes & KWL_HOTPLUG_NOTE_OVERLAY_LOST) != 0U)
+		kwl_overlay_lost(server);
 
 	/* Succeeded: the follow owed runs now (the notes made it owed without a wake of their own). */
 	kwl_output_follow(server);
@@ -1563,12 +1568,14 @@ output_hotplug_run(
 	void *argument)
 {
 	struct kwl_hotplug *hotplug;
-	VkFence fences[2];
+	VkFence fences[3];
 	VkFence fence;
+	VkFence lost;
 	VkFence next;
 	VkResult result;
 	VkResult stopped;
 	VkResult signaled;
+	uint32_t count;
 
 	/* The first fence; without it the thread ends, and the displays are read once all the same. */
 	hotplug = argument;
@@ -1578,15 +1585,25 @@ output_hotplug_run(
 		return NULL;
 	}
 
+	/* The overlay-lost fence, which a device without zedBSD's event does without. */
+	result = output_overlay_lost_register(hotplug, &lost);
+	if (result != VK_SUCCESS)
+		printf("KWL OVERLAY lost-event unavailable result=%d\n", (int)result);
+
 	/* The first fence told: the main thread reads the displays as they are now. */
 	output_hotplug_note(hotplug, KWL_HOTPLUG_NOTE_FIRST, VK_SUCCESS);
 
 	/* Each wait, until the stop or a failure. */
 	for (;;) {
-		/* The hotplug fence or the stop fence, whichever signals first, with no time limit. */
+		/* The hotplug fence, the stop fence or the overlay-lost fence, whichever signals first, with no time limit. */
 		fences[0] = fence;
 		fences[1] = hotplug->stop;
-		result = vkWaitForFences(hotplug->device, 2U, fences, VK_FALSE, UINT64_MAX);
+		count = 2U;
+		if (lost != VK_NULL_HANDLE) {
+			fences[2] = lost;
+			count = 3U;
+		}
+		result = vkWaitForFences(hotplug->device, count, fences, VK_FALSE, UINT64_MAX);
 
 		/* Counted for the tests: the thread wakes only for a hotplug and the stop. */
 		pthread_mutex_lock(&hotplug->lock);
@@ -1606,6 +1623,19 @@ output_hotplug_run(
 		if (stopped == VK_SUCCESS)
 			break;
 
+		/* A lost overlay: the next fence first, so that a loss while the main thread composes is not missed. */
+		if (lost != VK_NULL_HANDLE) {
+			signaled = vkGetFenceStatus(hotplug->device, lost);
+			if (signaled == VK_SUCCESS) {
+				result = output_overlay_lost_register(hotplug, &next);
+				vkDestroyFence(hotplug->device, lost, NULL);
+				lost = next;
+				if (result != VK_SUCCESS)
+					printf("KWL OVERLAY lost-event unavailable result=%d\n", (int)result);
+				output_hotplug_note(hotplug, KWL_HOTPLUG_NOTE_OVERLAY_LOST, VK_SUCCESS);
+			}
+		}
+
 		/* Not the hotplug either: the wait again. */
 		signaled = vkGetFenceStatus(hotplug->device, fence);
 		if (signaled != VK_SUCCESS)
@@ -1618,6 +1648,8 @@ output_hotplug_run(
 
 		/* Without the next fence the hotplug is told and the thread ends. */
 		if (result != VK_SUCCESS) {
+			if (lost != VK_NULL_HANDLE)
+				vkDestroyFence(hotplug->device, lost, NULL);
 			output_hotplug_note(hotplug, KWL_HOTPLUG_NOTE_SIGNAL | KWL_HOTPLUG_NOTE_UNAVAILABLE, result);
 			return NULL;
 		}
@@ -1626,8 +1658,10 @@ output_hotplug_run(
 		output_hotplug_note(hotplug, KWL_HOTPLUG_NOTE_SIGNAL, VK_SUCCESS);
 	}
 
-	/* Succeeded: the last fence goes with the thread. */
+	/* Succeeded: the last fences go with the thread. */
 	vkDestroyFence(hotplug->device, fence, NULL);
+	if (lost != VK_NULL_HANDLE)
+		vkDestroyFence(hotplug->device, lost, NULL);
 	return NULL;
 }
 
@@ -1655,6 +1689,35 @@ output_hotplug_register(
 	}
 
 	/* Succeeded: the fence signals at the next change of the displays. */
+	return VK_SUCCESS;
+}
+
+/*
+ * Registers an overlay-lost fence of the device (zedBSD's device event of
+ * VK_EXT_display_control): it signals when an output of the device took an
+ * overlay picture off by itself.  Returns the registration's result; fence
+ * is VK_NULL_HANDLE on a failure (a device without the event).
+ */
+static VkResult
+output_overlay_lost_register(
+	struct kwl_hotplug *hotplug,
+	VkFence *fence)
+{
+	VkDeviceEventInfoEXT event;
+	VkResult result;
+
+	/* The overlay-lost event. */
+	memset(&event, 0, sizeof(event));
+	event.sType = VK_STRUCTURE_TYPE_DEVICE_EVENT_INFO_EXT;
+	event.deviceEvent = VK_DEVICE_EVENT_TYPE_DISPLAY_OVERLAY_LOST_ZEDBSD;
+	*fence = VK_NULL_HANDLE;
+	result = hotplug->register_device_event(hotplug->device, &event, NULL, fence);
+	if (result != VK_SUCCESS) {
+		*fence = VK_NULL_HANDLE;
+		return result;
+	}
+
+	/* Succeeded: the fence signals at the next lost overlay. */
 	return VK_SUCCESS;
 }
 
