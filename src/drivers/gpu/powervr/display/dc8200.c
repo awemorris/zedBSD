@@ -314,7 +314,11 @@
 #define DC_OVERLAY_ZPOS_ABOVE_PRIMARY	1U
 #define DC_OVERLAY_HEIGHT_SHIFT		15U
 #define DC_OVERLAY_COORD_SHIFT		16U
-#define DC_OVERLAY_COEF_COUNT		132U
+/*
+ * Filter coefficient RAM holds 128 32-bit words; writing past 127 wraps and
+ * overwrites phase-0 weights at words 0..3 with trailing zeros.
+ */
+#define DC_OVERLAY_COEF_COUNT		128U
 #define DC_OVERLAY_YUV_SIZE		16U
 
 /*
@@ -464,7 +468,12 @@ static int dc_overlay_scale_loaded;
 static uint32_t dc_committed_plane_extra;
 static int dc_committed_plane_extra_set;
 
-static const uint32_t overlay_hor_kernel[DC_OVERLAY_COEF_COUNT] = {
+/*
+ * Symmetric 9-tap Q14 Lanczos-1 polyphase filter weights (32 subpixel phases,
+ * 17 stored half-phases in words 0..76 plus mirrored extension through word
+ * 127 so the 128-word coefficient RAM is cleanly initialized without wrap).
+ */
+static const uint32_t overlay_filter_kernel[DC_OVERLAY_COEF_COUNT] = {
 	0x00000000U, 0x20000000U, 0x00002000U, 0x00000000U,
 	0x00000000U, 0x00000000U, 0x23fd1c03U, 0x00000000U,
 	0x00000000U, 0x00000000U, 0x181f0000U, 0x000027e1U,
@@ -484,54 +493,19 @@ static const uint32_t overlay_hor_kernel[DC_OVERLAY_COEF_COUNT] = {
 	0x00480000U, 0x00003fb8U, 0x00000000U, 0x00000000U,
 	0x00000000U, 0x3fef0011U, 0x00000000U, 0x00000000U,
 	0x00000000U, 0x00000000U, 0x00004000U, 0x00000000U,
-	0x00000000U, 0x00000000U, 0x20002000U, 0x00000000U,
-	0x00000000U, 0x00000000U, 0x1c030000U, 0x000023fdU,
-	0x00000000U, 0x00000000U, 0x00000000U, 0x27e1181fU,
-	0x00000000U, 0x00000000U, 0x00000000U, 0x14680000U,
-	0x00002b98U, 0x00000000U, 0x00000000U, 0x00000000U,
-	0x2f1010f0U, 0x00000000U, 0x00000000U, 0x00000000U,
-	0x0dc70000U, 0x00003239U, 0x00000000U, 0x00000000U,
-	0x00000000U, 0x350b0af5U, 0x00000000U, 0x00000000U,
-	0x00000000U, 0x087f0000U, 0x00003781U, 0x00000000U,
-	0x00000000U, 0x00000000U, 0x399a0666U, 0x00000000U,
-	0x00000000U, 0x00000000U, 0x04a70000U, 0x00003b59U,
-	0x00000000U, 0x00000000U, 0x00000000U, 0x3cc4033cU,
-	0x00000000U, 0x00000000U, 0x00000000U, 0x021f0000U,
-};
-
-static const uint32_t overlay_ver_kernel[DC_OVERLAY_COEF_COUNT] = {
-	0x00000000U, 0x20000000U, 0x00002000U, 0x00000000U,
-	0x00000000U, 0x00000000U, 0x23fd1c03U, 0x00000000U,
-	0x00000000U, 0x00000000U, 0x181f0000U, 0x000027e1U,
-	0x00000000U, 0x00000000U, 0x00000000U, 0x2b981468U,
-	0x00000000U, 0x00000000U, 0x00000000U, 0x10f00000U,
-	0x00002f10U, 0x00000000U, 0x00000000U, 0x00000000U,
-	0x32390dc7U, 0x00000000U, 0x00000000U, 0x00000000U,
-	0x0af50000U, 0x0000350bU, 0x00000000U, 0x00000000U,
-	0x00000000U, 0x3781087fU, 0x00000000U, 0x00000000U,
-	0x00000000U, 0x06660000U, 0x0000399aU, 0x00000000U,
-	0x00000000U, 0x00000000U, 0x3b5904a7U, 0x00000000U,
-	0x00000000U, 0x00000000U, 0x033c0000U, 0x00003cc4U,
-	0x00000000U, 0x00000000U, 0x00000000U, 0x3de1021fU,
-	0x00000000U, 0x00000000U, 0x00000000U, 0x01470000U,
-	0x00003eb9U, 0x00000000U, 0x00000000U, 0x00000000U,
-	0x3f5300adU, 0x00000000U, 0x00000000U, 0x00000000U,
-	0x00480000U, 0x00003fb8U, 0x00000000U, 0x00000000U,
-	0x00000000U, 0x3fef0011U, 0x00000000U, 0x00000000U,
-	0x00000000U, 0x00000000U, 0x00004000U, 0x00000000U,
-	0xcdcd0000U, 0xfdfdfdfdU, 0xababababU, 0xababababU,
-	0x00000000U, 0x00000000U, 0x5ff5f456U, 0x000f5f58U,
-	0x02cc6c78U, 0x02cc0c28U, 0xfeeefeeeU, 0xfeeefeeeU,
-	0xfeeefeeeU, 0xfeeefeeeU, 0xfeeefeeeU, 0xfeeefeeeU,
-	0xfeeefeeeU, 0xfeeefeeeU, 0xfeeefeeeU, 0xfeeefeeeU,
-	0xfeeefeeeU, 0xfeeefeeeU, 0xfeeefeeeU, 0xfeeefeeeU,
-	0xfeeefeeeU, 0xfeeefeeeU, 0xfeeefeeeU, 0xfeeefeeeU,
-	0xfeeefeeeU, 0xfeeefeeeU, 0xfeeefeeeU, 0xfeeefeeeU,
-	0xfeeefeeeU, 0xfeeefeeeU, 0xfeeefeeeU, 0xfeeefeeeU,
-	0xfeeefeeeU, 0xfeeefeeeU, 0xfeeefeeeU, 0xfeeefeeeU,
-	0xfeeefeeeU, 0xfeeefeeeU, 0xfeeefeeeU, 0xfeeefeeeU,
-	0xfeeefeeeU, 0xfeeefeeeU, 0xfeeefeeeU, 0xfeeefeeeU,
-	0xfeeefeeeU, 0xfeeefeeeU, 0xfeeefeeeU, 0xfeeefeeeU,
+	0x00000000U, 0x00000000U, 0x3fef0000U, 0x00000011U,
+	0x00000000U, 0x00000000U, 0x00000000U, 0x00483fb8U,
+	0x00000000U, 0x00000000U, 0x00000000U, 0x3f530000U,
+	0x000000adU, 0x00000000U, 0x00000000U, 0x00000000U,
+	0x01473eb9U, 0x00000000U, 0x00000000U, 0x00000000U,
+	0x3de10000U, 0x0000021fU, 0x00000000U, 0x00000000U,
+	0x00000000U, 0x033c3cc4U, 0x00000000U, 0x00000000U,
+	0x00000000U, 0x3b590000U, 0x000004a7U, 0x00000000U,
+	0x00000000U, 0x00000000U, 0x0666399aU, 0x00000000U,
+	0x00000000U, 0x00000000U, 0x37810000U, 0x0000087fU,
+	0x00000000U, 0x00000000U, 0x00000000U, 0x0af5350bU,
+	0x00000000U, 0x00000000U, 0x00000000U, 0x32390000U,
+	0x00000dc7U, 0x00000000U, 0x00000000U, 0x00000000U,
 };
 
 static const int32_t yuv601_lim[DC_OVERLAY_YUV_SIZE] = {
@@ -1691,16 +1665,20 @@ static void
 overlay_load_scale(
 	const struct dc_adoption *adoption)
 {
+	static const uint32_t coef_regs[2][2] = {
+		{ DC_OVERLAY_H_FILTER_COEF_INDEX, DC_OVERLAY_H_FILTER_COEF_DATA },
+		{ DC_OVERLAY_V_FILTER_COEF_INDEX, DC_OVERLAY_V_FILTER_COEF_DATA },
+	};
+	uint32_t axis;
 	uint32_t index;
 
 	write_display(adoption, DC_OVERLAY_SCALE_CONFIG, DC_OVERLAY_SCALE_TAPS);
 	write_display(adoption, DC_OVERLAY_INIT_OFFSET, DC_OVERLAY_SCALE_INIT_OFFSET);
-	write_display(adoption, DC_OVERLAY_H_FILTER_COEF_INDEX, 0U);
-	for (index = 0U; index < DC_OVERLAY_COEF_COUNT; index++)
-		write_display(adoption, DC_OVERLAY_H_FILTER_COEF_DATA, overlay_hor_kernel[index]);
-	write_display(adoption, DC_OVERLAY_V_FILTER_COEF_INDEX, 0U);
-	for (index = 0U; index < DC_OVERLAY_COEF_COUNT; index++)
-		write_display(adoption, DC_OVERLAY_V_FILTER_COEF_DATA, overlay_ver_kernel[index]);
+	for (axis = 0U; axis < 2U; axis++) {
+		write_display(adoption, coef_regs[axis][0], 0U);
+		for (index = 0U; index < DC_OVERLAY_COEF_COUNT; index++)
+			write_display(adoption, coef_regs[axis][1], overlay_filter_kernel[index]);
+	}
 }
 
 /* Computes 16.16 fixed-point source-to-destination scale step on DC8200. */
