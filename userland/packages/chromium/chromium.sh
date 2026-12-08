@@ -38,6 +38,16 @@ fi
 export LANG="${CHROMIUM_LOCALE}"
 export LANGUAGE="${CHROMIUM_LANG}"
 
+# Chromium reads only the last --enable-features, so every feature goes in
+# one list.  On the small riscv64 boards (the VisionFive 2) the compositor
+# keeps tiles outside the viewport only within 500 pixels of it instead of
+# 3000 (Chromium's own SmallerInterestArea): less raster work and memory for
+# what is not on the screen, at the cost of blank tiles in a fast scroll.
+CHROMIUM_FEATURES="Vulkan,VulkanFromANGLE,DefaultANGLEVulkan"
+case "$(uname -m 2>/dev/null)" in
+riscv64) CHROMIUM_FEATURES="${CHROMIUM_FEATURES},SmallerInterestArea" ;;
+esac
+
 exec /usr/lib/chromium/chrome \
 	--lang="${CHROMIUM_LANG}" \
 	--in-process-gpu \
@@ -45,7 +55,7 @@ exec /usr/lib/chromium/chrome \
 	--use-gl=angle \
 	--use-angle=vulkan \
 	--use-vulkan=native \
-	--enable-features=Vulkan,VulkanFromANGLE,DefaultANGLEVulkan \
+	--enable-features="${CHROMIUM_FEATURES}" \
 	--ignore-gpu-blocklist \
 	--no-first-run \
 	--no-default-browser-check \
