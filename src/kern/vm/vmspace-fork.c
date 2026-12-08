@@ -53,6 +53,8 @@ static int fork_region(struct vmspace *source, struct vmspace *copy, struct vm_r
 static int fork_batch_share(struct vmspace *source, struct vmspace *copy, struct vm_region *source_region, struct vm_region *copy_region, struct vm_page **cursor, struct vmspace_fork_entry *batch, unsigned *count, struct vm_private_page **wait_backing);
 static int fork_share_page(struct vmspace *source, struct vm_region *source_region, struct vm_region *copy_region, struct vm_page *source_page, struct vm_page *copy_page, struct vmspace_fork_entry *entry, struct vm_private_page **wait_backing);
 static int fork_batch_map(struct vmspace *source, struct vmspace *copy, struct vmspace_fork_entry *batch, unsigned count);
+static unsigned fork_run_end(const struct vmspace_fork_entry *batch, unsigned first, unsigned count, uintptr_t *start, size_t *size);
+static int fork_entry_map(struct vmspace *copy, struct vmspace_fork_entry *entry);
 static void fork_batch_release(struct vmspace *source, struct vm_region *source_region, struct vmspace_fork_entry *batch, unsigned count);
 
 /*
@@ -543,6 +545,19 @@ fork_share_page(
  * no VM lock held.  The pages are BUSY, so nothing moves them meanwhile.
  * Returns 0, or ENOMEM when a PTE could not be changed (the pages after it
  * are left unmapped).
+ *
+ * The parent's PTEs are made read-only a run of adjacent pages at a time
+ * rather than a page at a time.  A protection change ends with the TLB
+ * shootdown of every hart that runs the parent, which costs far more than
+ * the PTEs themselves on a machine whose remote flush goes through the
+ * firmware, and the change of a run needs one.  The order is the same as
+ * a page at a time: hal_space_prot returns only once no hart can write a
+ * page of the run through a stale writable entry, and the child's PTE of a
+ * page is made only after that.  A parent thread that writes a page of the
+ * run before the change returns writes the frame the child is about to
+ * share, as it could while the batch was being shared under the locks: the
+ * child takes the memory as it is at some moment during fork, and every
+ * later write of the parent faults and copies the page.
  */
 static int
 fork_batch_map(
@@ -552,41 +567,47 @@ fork_batch_map(
 	unsigned count)
 {
 	struct vmspace_fork_entry *entry;
+	uintptr_t run_start;
+	size_t run_size;
+	unsigned run_end;
 	unsigned index;
 	int status;
 	int map_error;
 
-	/* Maps each resident page the parent had mapped. */
+	/* Maps each resident page the parent had mapped, a run at a time. */
 	map_error = 0;
-	for (index = 0; index < count; index++) {
+	index = 0;
+	while (index < count && map_error == 0) {
+		/* A page the parent did not map is left to the child's first fault. */
 		entry = &batch[index];
-		if (map_error != 0 ||
-		    !entry->resident ||
-		    !entry->source_mapped)
+		if (!entry->resident || !entry->source_mapped) {
+			index++;
 			continue;
-
-		/* Makes the parent's PTE read-only, unless the child got its own copy. */
-		if (!entry->eager) {
-			status = hal_space_prot(source->space,
-						(void *)entry->page_address,
-						PAGE_SIZE,
-						entry->cow_prot);
-			if (status != HAL_OK) {
-				map_error = ENOMEM;
-				continue;
-			}
 		}
 
-		/* Maps the child read-only so the first write faults. */
-		status = hal_space_map(copy->space,
-				       (void *)entry->page_address,
-				       entry->physical,
-				       PAGE_SIZE,
-				       entry->cow_prot);
-		if (status != HAL_OK)
+		/* An outright copy is the child's alone: the parent's PTE stays. */
+		if (entry->eager) {
+			map_error = fork_entry_map(copy, entry);
+			index++;
+			continue;
+		}
+
+		/* Makes the parent's PTEs of the run read-only and flushes them. */
+		run_end = fork_run_end(batch, index, count, &run_start, &run_size);
+		status = hal_space_prot(source->space,
+					(void *)run_start,
+					run_size,
+					entry->cow_prot);
+		if (status != HAL_OK) {
 			map_error = ENOMEM;
-		else
-			entry->child_mapped = 1;
+			break;
+		}
+
+		/* Maps the child's pages of the run now that the parent's are read-only. */
+		while (index < run_end && map_error == 0) {
+			map_error = fork_entry_map(copy, &batch[index]);
+			index++;
+		}
 	}
 
 	/* Reports a PTE that could not be changed. */
@@ -594,6 +615,81 @@ fork_batch_map(
 		return map_error;
 
 	/* Succeeded: every page is mapped in both. */
+	return 0;
+}
+
+/*
+ * Finds the run of a batch that starts at entry first: the entries after it
+ * that are shared copy-on-write, mapped by the parent with the same
+ * protection, and adjacent to the pages before them.  The run's pages need
+ * not come in address order (a region lists its newest page first), only
+ * each next to the range of those before it.  Reports the index past the
+ * run, and the run's range in *start and *size.
+ */
+static unsigned
+fork_run_end(
+	const struct vmspace_fork_entry *batch,
+	unsigned first,
+	unsigned count,
+	uintptr_t *start,
+	size_t *size)
+{
+	const struct vmspace_fork_entry *entry;
+	uintptr_t low;
+	uintptr_t high;
+	unsigned index;
+
+	/* The run starts as the first page alone. */
+	low = batch[first].page_address;
+	high = low + PAGE_SIZE;
+
+	/* Takes each next page that extends the range at either end. */
+	for (index = first + 1; index < count; index++) {
+		entry = &batch[index];
+		if (!entry->resident ||
+		    !entry->source_mapped ||
+		    entry->eager ||
+		    entry->cow_prot != batch[first].cow_prot)
+			break;
+		if (entry->page_address + PAGE_SIZE == low)
+			low = entry->page_address;
+		else if (entry->page_address == high)
+			high += PAGE_SIZE;
+		else
+			break;
+	}
+
+	/* Reports the run. */
+	*start = low;
+	*size = high - low;
+	return index;
+}
+
+/*
+ * Maps one page of a batch in the child, read-only unless it is an outright
+ * copy, so that the first write of a shared page faults.  Returns 0, or
+ * ENOMEM when the PTE could not be made.
+ */
+static int
+fork_entry_map(
+	struct vmspace *copy,
+	struct vmspace_fork_entry *entry)
+{
+	int status;
+
+	/* Makes the child's PTE. */
+	status = hal_space_map(copy->space,
+			       (void *)entry->page_address,
+			       entry->physical,
+			       PAGE_SIZE,
+			       entry->cow_prot);
+	if (status != HAL_OK)
+		return ENOMEM;
+
+	/* MAPPED goes on the child's page when the batch is released. */
+	entry->child_mapped = 1;
+
+	/* Succeeded: the child maps the page. */
 	return 0;
 }
 
