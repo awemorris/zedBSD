@@ -45,6 +45,7 @@ static struct kwl_object *overlay_find_candidate(struct kwl_server *server, stru
 static void overlay_destroy_handles_in_list(VkSwapchainKHR swapchain, struct kwl_object *list, int retiring);
 static void overlay_schedule(struct kwl_server *server, const VkOverlayPresentZEDBSD *present, struct kwl_object *buffer);
 static void overlay_pending_drop(struct kwl_server *server);
+static int overlay_state_carried(const struct kwl_compose *compose);
 
 /* Clears stale waiting buffers whose hardware scanout reference has completed. */
 static void
@@ -559,6 +560,8 @@ kwl_overlay_pass(
 	uint32_t src_h;
 	float uv[4];
 	int same_geom;
+	int video_only;
+	int carried;
 	int fast_path;
 	int keep_partial;
 	unsigned below;
@@ -713,18 +716,35 @@ kwl_overlay_pass(
 	present.belowPrimary = below ? VK_TRUE : VK_FALSE;
 
 	/*
-	 * The fast path commits the overlay alone and draws nothing: only when
-	 * nothing else asked for a frame, now as well as before the commits
-	 * were taken (a step after them, such as the cursor plane's, may have
-	 * asked for one, which clearing the request lost).
+	 * Only the video's frame changed: nothing else asked for a frame, now
+	 * as well as before the commits were taken (a step after them, such as
+	 * the cursor plane's, may have asked for one, which clearing the
+	 * request lost), and the overlay's place is the one shown.
 	 */
-	fast_path = same_geom &&
-		    !had_other_dirty &&
-		    !compose->overlay_pending_valid &&
-		    !server->dirty &&
-		    !server->damaged &&
-		    compose->in_flight == 0U &&
-		    server->overlay_primary_skip_done;
+	video_only = same_geom &&
+		     !had_other_dirty &&
+		     !server->dirty &&
+		     !server->damaged &&
+		     server->overlay_primary_skip_done;
+
+	/*
+	 * The fast path commits the overlay alone and draws nothing.  A frame
+	 * in flight is no obstacle unless it carries an overlay state of its
+	 * own, which its present schedules later and which would then replace
+	 * this newer video frame.
+	 */
+	carried = overlay_state_carried(compose);
+	fast_path = video_only && !carried;
+
+	/*
+	 * A video frame that comes while a frame carrying an overlay state is
+	 * in flight waits for it, rather than drawing a frame of its own: each
+	 * such frame was still in flight when the next video frame came, so a
+	 * 60 fps video kept the compositor composing every frame.  The pass
+	 * after that frame's completion commits the newest video frame alone.
+	 */
+	if (video_only && carried)
+		return 1;
 
 	if (fast_path) {
 		if (buf->overlay_handle != server->overlay_last_handle) {
@@ -1071,4 +1091,28 @@ kwl_overlay_frame_done(
 		server->overlay_surface->overlay_refused = 1U;
 		overlay_disable(server, "schedule-failed");
 	}
+}
+
+/*
+ * Reports whether an overlay state waits for a frame or goes with a frame
+ * in flight (its schedule is still to come).
+ */
+static int
+overlay_state_carried(
+	const struct kwl_compose *compose)
+{
+	unsigned index;
+
+	/* A state no frame took yet. */
+	if (compose->overlay_pending_valid)
+		return 1;
+
+	/* A frame in flight that carries one. */
+	for (index = 0U; index < KWL_FRAME_SLOTS; index++) {
+		if (compose->slots[index].flying && compose->slots[index].overlay_valid)
+			return 1;
+	}
+
+	/* Succeeded: no state is still to be scheduled. */
+	return 0;
 }
