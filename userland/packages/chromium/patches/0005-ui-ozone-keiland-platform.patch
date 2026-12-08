@@ -628,7 +628,7 @@
 +#endif  // UI_OZONE_PLATFORM_KEILAND_KEILAND_INPUT_METHOD_CONTEXT_H_
 --- /dev/null
 +++ b/ui/ozone/platform/keiland/keiland_native_pixmap.cc
-@@ -0,0 +1,144 @@
+@@ -0,0 +1,153 @@
 +// Copyright 2026 The Chromium Authors and zedBSD Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -743,6 +743,14 @@
 +  if (dst.IsEmpty()) {
 +    return false;
 +  }
++  // The scanout capability's tiling (the decoder put it in the modifier); a
++  // picture without one is not shown on the overlay.
++  const uint32_t tiling = static_cast<uint32_t>(
++      (handle_.modifier & gfx::NativePixmapHandle::kZedBsdScanoutTilingMask) >>
++      gfx::NativePixmapHandle::kZedBsdScanoutTilingShift);
++  if (tiling == 0) {
++    return false;
++  }
 +
 +  base::ScopedFD fd(HANDLE_EINTR(dup(handle_.planes[1].fd.get())));
 +  if (!fd.is_valid()) {
@@ -758,6 +766,7 @@
 +  params.allocation_bytes = handle_.planes[0].size;
 +  params.memory_type = static_cast<uint32_t>(
 +      handle_.modifier & gfx::NativePixmapHandle::kZedBsdMemoryTypeMask);
++  params.tiling = tiling;
 +  params.display_bounds = dst;
 +  params.crop_rect = overlay_plane_data.crop_rect;
 +  params.color_space = overlay_plane_data.color_space;
@@ -1303,7 +1312,7 @@
 +    gfx::NativePixmapHandle handle) {
 +  // The planes of one Vulkan memory of a picture the decoder keeps.
 +  if (format != viz::MultiPlaneFormat::kNV12 || handle.planes.size() != 2 ||
-+      (handle.modifier & ~gfx::NativePixmapHandle::kZedBsdMemoryTypeMask) !=
++      (handle.modifier & ~gfx::NativePixmapHandle::kZedBsdModifierParamMask) !=
 +          gfx::NativePixmapHandle::kZedBsdVulkanOpaqueModifier) {
 +    LOG(ERROR) << "keiland: a native pixmap of " << format.ToString()
 +               << " with " << handle.planes.size() << " planes is not "
@@ -1849,7 +1858,7 @@
 +#endif  // UI_OZONE_PLATFORM_KEILAND_KEILAND_TITLEBAR_H_
 --- /dev/null
 +++ b/ui/ozone/platform/keiland/keiland_window.cc
-@@ -0,0 +1,1664 @@
+@@ -0,0 +1,1727 @@
 +// Copyright 2026 The Chromium Authors and zedBSD Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -1895,6 +1904,22 @@
 +                                        struct wl_surface* surface,
 +                                        int fd,
 +                                        uint64_t generation);
++// Version 4: the compositor's overlay_caps event (libwayland's
++// keiland-gpu-buffer-v1-client-protocol.h).
++struct kl_gpu_buffer_v1_listener {
++  void (*overlay_caps)(void* data,
++                       struct kl_gpu_buffer_v1* object,
++                       uint32_t formats,
++                       uint32_t flags,
++                       uint32_t max_src_width,
++                       uint32_t max_src_height,
++                       uint32_t max_dst_width,
++                       uint32_t max_dst_height);
++};
++int kl_gpu_buffer_v1_add_listener(
++    struct kl_gpu_buffer_v1* object,
++    const struct kl_gpu_buffer_v1_listener* listener,
++    void* data);
 +}
 +
 +#include <algorithm>
@@ -2373,9 +2398,19 @@
 +      self->wp_viewporter_ = static_cast<wp_viewporter*>(
 +          wl_registry_bind(registry, name, &wp_viewporter_interface, 1U));
 +    } else if (strcmp(interface, kl_gpu_buffer_v1_interface.name) == 0) {
++      // Version 4 tells what the compositor's overlay can show; bound at an
++      // earlier version (an older compositor or libwayland) the window is
++      // told nothing and offers no video for the overlay.
++      const uint32_t bound = std::min(
++          {version, 4U,
++           static_cast<uint32_t>(kl_gpu_buffer_v1_interface.version)});
 +      self->kl_gpu_buffer_v1_ = static_cast<kl_gpu_buffer_v1*>(
 +          wl_registry_bind(registry, name, &kl_gpu_buffer_v1_interface,
-+                           std::min(version, 3U)));
++                           bound));
++      if (self->kl_gpu_buffer_v1_ && bound >= 4U) {
++        kl_gpu_buffer_v1_add_listener(self->kl_gpu_buffer_v1_,
++                                      &kGpuBufferListener, self);
++      }
 +    } else if (strcmp(interface, wl_seat_interface.name) == 0) {
 +      self->wl_seat_ = static_cast<wl_seat*>(
 +          wl_registry_bind(registry, name, &wl_seat_interface,
@@ -2389,6 +2424,35 @@
 +  static void OnRegistryGlobalRemove(void* data,
 +                                     wl_registry* registry,
 +                                     uint32_t name) {}
++
++  static void OnOverlayCaps(void* data,
++                            kl_gpu_buffer_v1* object,
++                            uint32_t formats,
++                            uint32_t flags,
++                            uint32_t max_src_width,
++                            uint32_t max_src_height,
++                            uint32_t max_dst_width,
++                            uint32_t max_dst_height) {
++    auto* self = static_cast<KeilandWindow*>(data);
++    self->overlay_caps_.formats = formats;
++    self->overlay_caps_.below = (flags & kOverlayCapsBelow) != 0U;
++    self->overlay_caps_.max_src_width = max_src_width;
++    self->overlay_caps_.max_src_height = max_src_height;
++    self->overlay_caps_.max_dst_width = max_dst_width;
++    self->overlay_caps_.max_dst_height = max_dst_height;
++    self->has_overlay_caps_ = true;
++    if (self->widget_ != gfx::kNullAcceleratedWidget) {
++      self->manager_->SetOverlayCaps(self->widget_, self->overlay_caps_);
++    }
++  }
++
++  // KL_GPU_BUFFER_V1_OVERLAY_BELOW: the overlay can be stacked below the
++  // window.
++  static constexpr uint32_t kOverlayCapsBelow = 1U;
++
++  static constexpr kl_gpu_buffer_v1_listener kGpuBufferListener = {
++      OnOverlayCaps,
++  };
 +
 +  static constexpr wl_registry_listener kRegistryListener = {
 +      OnRegistryGlobal,
@@ -2441,6 +2505,10 @@
 +      base::BindRepeating(&KeilandWindow::Flush,
 +                          weak_ptr_factory_.GetWeakPtr()));
 +  widget_ = manager_->AddWindow(this, display_, kl_window_surface(window_));
++  // Told at the binding (above), before the widget existed.
++  if (has_overlay_caps_) {
++    manager_->SetOverlayCaps(widget_, overlay_caps_);
++  }
 +
 +  reader_ = std::make_unique<KeilandEventReader>(
 +      display_, base::SingleThreadTaskRunner::GetCurrentDefault(),
@@ -3355,7 +3423,8 @@
 +    KeilandWindowManager::OverlayParams params) {
 +  if (parent_ || !window_ || !kl_gpu_buffer_v1_ || !wl_compositor_ ||
 +      !wl_subcompositor_ || !params.scanout_fd.is_valid() ||
-+      params.coded_size.IsEmpty() || params.display_bounds.IsEmpty()) {
++      params.tiling == 0 || params.coded_size.IsEmpty() ||
++      params.display_bounds.IsEmpty()) {
 +    return;
 +  }
 +
@@ -3412,7 +3481,10 @@
 +    desc.offset = params.y_offset;
 +    desc.allocation_bytes = params.allocation_bytes;
 +    desc.memory_type = params.memory_type;
-+    desc.tiling = GPU_IMAGE_LINEAR;
++    // The picture's tiling as the kernel recorded it at the export (linear
++    // rows, or Intel's Y tiles): the compositor's display compares the
++    // description with the kernel's.
++    desc.tiling = params.tiling;
 +    desc.layout_parameter = ComputeNv12LayoutParameter(
 +        params.y_offset, params.uv_offset, params.color_space);
 +    desc.usage = VK_IMAGE_USAGE_SAMPLED_BIT;
@@ -3516,7 +3588,7 @@
 +}  // namespace ui
 --- /dev/null
 +++ b/ui/ozone/platform/keiland/keiland_window.h
-@@ -0,0 +1,237 @@
+@@ -0,0 +1,241 @@
 +// Copyright 2026 The Chromium Authors and zedBSD Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -3720,6 +3792,10 @@
 +  gfx::Rect video_dst_rect_;
 +  int video_z_order_ = 0;
 +  bool video_overlay_shown_ = false;
++  // What the compositor last told the overlay can show (version 4 of
++  // kl_gpu_buffer_v1), handed to the manager for the overlay candidates.
++  bool has_overlay_caps_ = false;
++  KeilandWindowManager::OverlayCaps overlay_caps_;
 +
 +  // Subsurface state (when parent_ != nullptr).
 +  raw_ptr<wl_surface> sub_surface_ = nullptr;
@@ -3756,7 +3832,7 @@
 +#endif  // UI_OZONE_PLATFORM_KEILAND_KEILAND_WINDOW_H_
 --- /dev/null
 +++ b/ui/ozone/platform/keiland/keiland_window_manager.cc
-@@ -0,0 +1,167 @@
+@@ -0,0 +1,190 @@
 +// Copyright 2026 The Chromium Authors and zedBSD Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -3825,6 +3901,29 @@
 +    }
 +  }
 +  return nullptr;
++}
++
++void KeilandWindowManager::SetOverlayCaps(gfx::AcceleratedWidget widget,
++                                          const OverlayCaps& caps) {
++  DCHECK(task_runner_->BelongsToCurrentThread());
++  base::AutoLock hold(lock_);
++  auto it = windows_.find(widget);
++  if (it == windows_.end()) {
++    return;
++  }
++  it->second.overlay_caps = caps;
++  it->second.has_overlay_caps = true;
++}
++
++bool KeilandWindowManager::GetOverlayCaps(gfx::AcceleratedWidget widget,
++                                          OverlayCaps* caps) {
++  base::AutoLock hold(lock_);
++  auto it = windows_.find(widget);
++  if (it == windows_.end() || !it->second.has_overlay_caps) {
++    return false;
++  }
++  *caps = it->second.overlay_caps;
++  return true;
 +}
 +
 +bool KeilandWindowManager::GetSurface(gfx::AcceleratedWidget widget,
@@ -3926,7 +4025,7 @@
 +}  // namespace ui
 --- /dev/null
 +++ b/ui/ozone/platform/keiland/keiland_window_manager.h
-@@ -0,0 +1,120 @@
+@@ -0,0 +1,147 @@
 +// Copyright 2026 The Chromium Authors and zedBSD Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -4010,6 +4109,9 @@
 +    uint64_t uv_offset = 0;
 +    uint64_t allocation_bytes = 0;
 +    uint32_t memory_type = 0;
++    // The scanout capability's tiling (gpu_image_descriptor.tiling), as the
++    // kernel recorded it at the export; never 0.
++    uint32_t tiling = 0;
 +    gfx::Rect display_bounds;
 +    gfx::RectF crop_rect;
 +    gfx::ColorSpace color_space;
@@ -4021,11 +4123,35 @@
 +  void ScheduleOverlay(gfx::AcceleratedWidget widget, OverlayParams params);
 +  void HideOverlay(gfx::AcceleratedWidget widget);
 +
++  // What the overlay plane of a window's compositor can show for it, as the
++  // compositor last told the window (kl_gpu_buffer_v1.overlay_caps): the
++  // display formats (GPU_DISPLAY_FORMAT_* bits, none when nothing can be
++  // shown), whether the plane can be stacked below the window, and the
++  // largest source and destination in pixels.
++  struct OverlayCaps {
++    uint32_t formats = 0;
++    bool below = false;
++    uint32_t max_src_width = 0;
++    uint32_t max_src_height = 0;
++    uint32_t max_dst_width = 0;
++    uint32_t max_dst_height = 0;
++  };
++
++  // On the window's thread: the capabilities the compositor told the window.
++  void SetOverlayCaps(gfx::AcceleratedWidget widget, const OverlayCaps& caps);
++
++  // On any thread: the widget's overlay capabilities; false when its
++  // compositor told none (an older compositor, or not yet told), which
++  // means nothing can be shown on an overlay.
++  bool GetOverlayCaps(gfx::AcceleratedWidget widget, OverlayCaps* caps);
++
 + private:
 +  struct Entry {
 +    raw_ptr<KeilandWindow> window;
 +    raw_ptr<wl_display> display;
 +    raw_ptr<wl_surface> surface;
++    bool has_overlay_caps = false;
++    OverlayCaps overlay_caps;
 +  };
 +
 +  void PresentOnWindowThread(gfx::AcceleratedWidget widget,
@@ -4049,12 +4175,14 @@
 +#endif  // UI_OZONE_PLATFORM_KEILAND_KEILAND_WINDOW_MANAGER_H_
 --- /dev/null
 +++ b/ui/ozone/platform/keiland/ozone_platform_keiland.cc
-@@ -0,0 +1,292 @@
+@@ -0,0 +1,327 @@
 +// Copyright 2026 The Chromium Authors and zedBSD Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
 +
 +#include "ui/ozone/platform/keiland/ozone_platform_keiland.h"
++
++#include <uapi/gpu-display.h>
 +
 +#include <memory>
 +
@@ -4104,19 +4232,39 @@
 +  ~KeilandPlatformEventSource() override = default;
 +};
 +
++// Decides which of a window's quads the compositor's overlay plane shows.
++//
++// Only an NV12 video is offered, and only while the window's compositor
++// tells it an NV12 overlay (kl_gpu_buffer_v1.overlay_caps); an underlay
++// (z order below 0) also needs the plane to stack below the window.  The
++// limits are the compositor's: the largest source and destination it told,
++// a downscale of less than three times, an upscale of at most ten, and an
++// NV12 source of at least 20 by 16 pixels.  A quad the compositor's checks
++// would refuse would have its hole cut and then be composed by the
++// compositor, so a candidate it would not take is composed by Chromium.
 +class KeilandOverlayCandidates : public OverlayCandidatesOzone {
 + public:
-+  KeilandOverlayCandidates() = default;
++  KeilandOverlayCandidates(KeilandWindowManager* manager,
++                           gfx::AcceleratedWidget widget)
++      : manager_(manager), widget_(widget) {}
 +  ~KeilandOverlayCandidates() override = default;
 +
 +  void CheckOverlaySupport(OverlaySurfaceCandidateList* surfaces) override {
 +    if (!surfaces) {
 +      return;
 +    }
++    KeilandWindowManager::OverlayCaps caps;
++    const bool told =
++        manager_ && manager_->GetOverlayCaps(widget_, &caps) &&
++        (caps.formats & GPU_DISPLAY_FORMAT_NV12) != 0U;
 +    for (auto& c : *surfaces) {
 +      c.overlay_handled = false;
++      if (!told) {
++        continue;
++      }
 +      if (c.format != viz::MultiPlaneFormat::kNV12 ||
 +          c.plane_z_order < -1 || c.opacity != 1.0f ||
++          (c.plane_z_order < 0 && !caps.below) ||
 +          (c.plane_z_order >= 0 && !c.rounded_corners.IsEmpty()) ||
 +          c.buffer_size.IsEmpty() || c.crop_rect.IsEmpty()) {
 +        continue;
@@ -4151,8 +4299,7 @@
 +      if (c.clip_rect.has_value()) {
 +        dst.Intersect(*c.clip_rect);
 +      }
-+      if (dst.IsEmpty() || dst.x() < 0 || dst.y() < 0 ||
-+          dst.width() > 4096 || dst.height() > 4096 || crop_rect.IsEmpty()) {
++      if (dst.IsEmpty() || dst.x() < 0 || dst.y() < 0 || crop_rect.IsEmpty()) {
 +        continue;
 +      }
 +      const uint32_t src_w = static_cast<uint32_t>(std::max(
@@ -4161,9 +4308,11 @@
 +          1.0f, std::round(crop_rect.height() * c.buffer_size.height())));
 +      const uint32_t dst_w = static_cast<uint32_t>(dst.width());
 +      const uint32_t dst_h = static_cast<uint32_t>(dst.height());
-+      if (src_w > 4096U || src_h > 4096U ||
-+          dst_w * 3U < src_w || dst_w > src_w * 10U ||
-+          dst_h * 3U < src_h || dst_h > src_h * 10U) {
++      if (src_w > caps.max_src_width || src_h > caps.max_src_height ||
++          dst_w > caps.max_dst_width || dst_h > caps.max_dst_height ||
++          src_w < kMinNv12SourceWidth || src_h < kMinNv12SourceHeight ||
++          dst_w * 3U <= src_w || dst_w > src_w * 10U ||
++          dst_h * 3U <= src_h || dst_h > src_h * 10U) {
 +        continue;
 +      }
 +      c.crop_rect = crop_rect;
@@ -4172,6 +4321,9 @@
 +    }
 +  }
 +
++  // The display's planes: a primary and one overlay.  Whether the overlay
++  // shows a candidate is decided candidate by candidate (CheckOverlaySupport)
++  // from what the compositor tells now, as the capabilities are read once.
 +  void ObserveHardwareCapabilities(
 +      HardwareCapabilitiesCallback receive_callback) override {
 +    HardwareCapabilities caps;
@@ -4181,6 +4333,15 @@
 +    caps.supported_shared_image_formats = {viz::MultiPlaneFormat::kNV12};
 +    receive_callback.Run(std::move(caps));
 +  }
++
++ private:
++  // The smallest NV12 source the compositor's display takes (4:2:0, and a
++  // width of 20 for the DC8200's and i915's planes).
++  static constexpr uint32_t kMinNv12SourceWidth = 20U;
++  static constexpr uint32_t kMinNv12SourceHeight = 16U;
++
++  raw_ptr<KeilandWindowManager> manager_;
++  const gfx::AcceleratedWidget widget_;
 +};
 +
 +class KeilandOverlayManager : public OverlayManagerOzone {
@@ -4191,7 +4352,7 @@
 +
 +  std::unique_ptr<OverlayCandidatesOzone> CreateOverlayCandidates(
 +      gfx::AcceleratedWidget w) override {
-+    return std::make_unique<KeilandOverlayCandidates>();
++    return std::make_unique<KeilandOverlayCandidates>(manager_, w);
 +  }
 +
 +  void ScheduleOverlayPlaneHide(gfx::AcceleratedWidget w) override {
