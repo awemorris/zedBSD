@@ -3902,3 +3902,105 @@
  }  // namespace media
  
  #endif  // MEDIA_BASE_MEDIA_SWITCHES_H_
+--- a/gpu/ipc/service/gpu_channel_manager.cc
++++ b/gpu/ipc/service/gpu_channel_manager.cc
+@@ -80,9 +80,45 @@
+ #include "gpu/vulkan/vulkan_fence_helper.h"
+ #endif
+ 
++#if BUILDFLAG(IS_ZEDBSD) && BUILDFLAG(ENABLE_VULKAN)
++#include "gpu/vulkan/vulkan_function_pointers.h"
++#endif
++
+ namespace gpu {
+ 
+ namespace {
++
++#if BUILDFLAG(IS_ZEDBSD) && BUILDFLAG(ENABLE_VULKAN)
++// Reports whether the Vulkan device under the compositor is lost.
++//
++// On zedBSD the GPU runs in the browser's process and Skia draws on ANGLE's
++// VkDevice (VulkanFromANGLE).  When the present or Skia sees
++// VK_ERROR_DEVICE_LOST, ANGLE itself may not have seen it, and the shared
++// context would be made again on the same lost device.  ANGLE then fails to
++// set the new context up, and the context cannot be used.  The device is
++// asked directly: an unsignaled fence's status is VK_NOT_READY on a live
++// device and VK_ERROR_DEVICE_LOST on a lost one, without a queue and without
++// waiting.  A device that cannot make the fence is taken as lost too.
++bool IsZedBsdVulkanDeviceLost(VulkanContextProvider* provider) {
++  if (!provider || !provider->GetDeviceQueue()) {
++    return false;
++  }
++  VkDevice device = provider->GetDeviceQueue()->GetVulkanDevice();
++  if (device == VK_NULL_HANDLE) {
++    return false;
++  }
++
++  VkFenceCreateInfo info = {};
++  info.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
++  VkFence fence = VK_NULL_HANDLE;
++  if (vkCreateFence(device, &info, nullptr, &fence) != VK_SUCCESS) {
++    return true;
++  }
++  VkResult status = vkGetFenceStatus(device, fence);
++  vkDestroyFence(device, fence, nullptr);
++  return status == VK_ERROR_DEVICE_LOST;
++}
++#endif  // BUILDFLAG(IS_ZEDBSD) && BUILDFLAG(ENABLE_VULKAN)
+ #if BUILDFLAG(IS_ANDROID)
+ // Amount of time we expect the GPU to stay powered up without being used.
+ const int kMaxGpuIdleTimeMs = 40;
+@@ -921,6 +957,19 @@
+   SharedContextState::ClearForCurrentThread();
+   shared_context_state_.reset();
+ 
++#if BUILDFLAG(IS_ZEDBSD) && BUILDFLAG(ENABLE_VULKAN)
++  // After a context loss, do not make the shared context again on a lost
++  // device (see IsZedBsdVulkanDeviceLost).  The in-process GPU cannot make a
++  // new device under ANGLE, so the failure is fatal: the browser goes on with
++  // software compositing instead of retrying on the same device.
++  if (context_lost_count_ > 0 &&
++      IsZedBsdVulkanDeviceLost(vulkan_context_provider_)) {
++    LOG(ERROR) << "ContextResult::kFatalFailure: the Vulkan device is lost.";
++    *result = ContextResult::kFatalFailure;
++    return nullptr;
++  }
++#endif
++
+   scoped_refptr<gl::GLSurface> surface = default_offscreen_surface();
+   bool use_virtualized_gl_contexts = false;
+ #if BUILDFLAG(IS_MAC)
+@@ -993,12 +1042,33 @@
+          gl::GetGLImplementation() == gl::kGLImplementationStubGL);
+ 
+   if (!context->MakeCurrent(surface.get())) {
++#if BUILDFLAG(IS_ZEDBSD)
++    // After a context loss a context that cannot be made current is one
++    // ANGLE could not set up (a lost device, or no memory): retrying would
++    // fail the same way, and the browser would retry without end.
++    if (context_lost_count_ > 0) {
++      LOG(ERROR) << "ContextResult::kFatalFailure: failed to make context "
++                    "current after a context loss";
++      *result = ContextResult::kFatalFailure;
++      return nullptr;
++    }
++#endif
+     LOG(ERROR)
+         << "ContextResult::kTransientFailure, failed to make context current";
+     *result = ContextResult::kTransientFailure;
+     return nullptr;
+   }
+ 
++#if BUILDFLAG(IS_ZEDBSD)
++  // A new context on a display whose device was lost reports the reset.
++  if (context_lost_count_ > 0 &&
++      context->CheckStickyGraphicsResetStatus() != GL_NO_ERROR) {
++    LOG(ERROR) << "ContextResult::kFatalFailure: the new context is lost.";
++    *result = ContextResult::kFatalFailure;
++    return nullptr;
++  }
++#endif
++
+   // TODO(penghuang): https://crbug.com/899735 Handle device lost for Vulkan.
+   auto shared_context_state = base::MakeRefCounted<SharedContextState>(
+       std::move(share_group), std::move(surface), std::move(context),
