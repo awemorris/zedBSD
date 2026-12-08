@@ -199,6 +199,12 @@ struct bcm2711_display {
 	bool scanout_started;
 	uint32_t refresh_millihz;
 
+	/*
+	 * The flip code stacks an overlay below the primary (the Pi 5's lists),
+	 * set before the display device is published, which then declares it.
+	 */
+	bool overlay_below;
+
 	/* The initial scanout captures the provider ceiling and the sole output bandwidth requirement. */
 	uint32_t max_core_hz;
 	uint32_t console_core_hz;

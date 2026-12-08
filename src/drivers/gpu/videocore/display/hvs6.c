@@ -118,6 +118,7 @@ static int decode_list(struct bcm2712_display *display, uint32_t head);
 static int switch_list(struct bcm2712_display *display, uint32_t head, uint32_t *waited_us);
 static bool valve_service(void *owner);
 static uint64_t median_frame(const uint64_t *counters);
+static void log_colour_state(const struct bcm2712_display *display);
 static bool device_vblank_service(void *owner);
 
 /*
@@ -511,6 +512,12 @@ bcm2712_display_attach_device(
 	display->base.max_core_hz = rate;
 	display->attach_control0 = kern_mmio_read32(display->base.compositor.mapped + bcm2712_display_register_offset(display, BCM2712_HVS_CTRL0));
 
+	/* What the firmware left of the colour conversion, the background and the line buffer, for the overlays. */
+	log_colour_state(display);
+
+	/* The HVS6 lists stack an overlay under the primary; the display device declares it. */
+	display->base.overlay_below = true;
+
 	/* Starts the flip state, then the persistent vertical-blank service that feeds it. */
 	bcm2711_display_flip_init(&display->base);
 	if (!display->base.flip.initialized)
@@ -805,6 +812,55 @@ median_frame(
 
 	/* Reports the middle. */
 	return (frames[BCM2712_VBLANK_TIMED / 2U - 1U] + frames[BCM2712_VBLANK_TIMED / 2U]) / 2U;
+}
+
+/*
+ * Logs what the firmware left in the registers an overlay's picture
+ * depends on, which the driver does not write: the shown channel's second
+ * control word (its background fill) and background colour, the sizes of
+ * the line buffer and the pixel memory, and on D0 the first two of the
+ * eight colour-conversion tables (the red, green and blue words and the
+ * configuration).
+ *
+ * Values referenced: Linux v6.19 drivers/gpu/drm/vc4/vc4_regs.h
+ * (SCALER6_LBM_SIZE, SCALER6_UBM_SIZE, SCALER6D_DISP0_CTRL1,
+ * SCALER6D_DISP0_BGND0, SCALER6D_DISP0_BGND1) and vc4_hvs.c (the D0
+ * colour-conversion registers from 0x200, 0x40 apart).
+ */
+static void
+log_colour_state(
+	const struct bcm2712_display *display)
+{
+	static const uint32_t channel_words[3] = { 0x04U, 0x08U, 0x0cU };
+	static const uint32_t table_words[7] = { 0x00U, 0x04U, 0x10U, 0x14U, 0x20U, 0x24U, 0x0cU };
+	volatile uint8_t *hvs;
+	uint32_t values[7];
+	uint32_t block;
+	uint32_t table;
+	uint32_t index;
+
+	/* The shown channel's background words, then the common sizes. */
+	hvs = display->base.compositor.mapped;
+	block = display->channel_base + display->channel * display->channel_stride;
+	for (index = 0; index < 3U; index++)
+		values[index] = kern_mmio_read32(hvs + block + channel_words[index]);
+	values[3] = kern_mmio_read32(hvs + 0x008U);
+	values[4] = kern_mmio_read32(hvs + 0x00cU);
+	kern_logf("hvs6: version %02x channel %u ctrl1 %08x bgnd %08x %08x lbm %u ubm %u\n",
+		  display->version, display->channel, values[0], values[1], values[2], values[3], values[4]);
+
+	/* C0 keeps its colour conversion elsewhere, which the overlays do not read. */
+	if (display->version != HVS_VERSION_D0)
+		return;
+
+	/* The first two tables: red, then green, then blue, and the configuration word. */
+	for (table = 0; table < 2U; table++) {
+		/* Seven of the table's words. */
+		for (index = 0; index < 7U; index++)
+			values[index] = kern_mmio_read32(hvs + 0x200U + table * 0x40U + table_words[index]);
+		kern_logf("hvs6: csc %u red %08x %08x green %08x %08x blue %08x %08x cfg %08x\n",
+			  table, values[0], values[1], values[2], values[3], values[4], values[5], values[6]);
+	}
 }
 
 /*
