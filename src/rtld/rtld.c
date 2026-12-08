@@ -81,6 +81,29 @@
 #endif
 
 /*
+ * Whether the static TLS area lies above the thread pointer (variant I),
+ * with the control block below it.
+ *
+ * On AArch64 a linker turns an executable's own TLS accesses into fixed
+ * offsets above the thread pointer, past a gap of two words, and an
+ * initial-exec access of a library into a TLS_TPREL64 offset from the
+ * same pointer.  The loader therefore places the static TLS area right
+ * after the control block's reserve and makes the end of the reserve the
+ * thread pointer: the value the kernel puts into TPIDR_EL0 (uapi/tls.h,
+ * KERN_TLS_POINTER_OFFSET).  The runtime_tcb the C library keeps for a
+ * thread is that same value, which the library only passes back to this
+ * loader and to thread_create.  Elsewhere the area lies below the control
+ * block (x86) or every module stays dynamic.
+ *
+ * Values referenced: ELF for the Arm 64-bit Architecture (AArch64),
+ * the thread-local storage section (variant I, the 16-byte TCB at the
+ * thread pointer).
+ */
+#if defined(HAL_ARCH_ARM64)
+#define RTLD_TLS_VARIANT_I	1
+#endif
+
+/*
  * A page of TLSDESC arguments an object needed beyond the ones it holds
  * itself (WS140): each argument's address is written into a descriptor,
  * so a page is never moved, only linked after the last.  The pages go
@@ -295,7 +318,17 @@ struct rtld_tls_module {
 	size_t alignment;
 	struct rtld_object *owner;
 	unsigned active;
-	/* Distance below the thread pointer, zero for a dynamic module. */
+	/*
+	 * The segment's p_vaddr modulo its alignment.  The linker placed the
+	 * variables for a block that starts there modulo the alignment, so
+	 * every block of the module is placed the same way.
+	 */
+	size_t address_offset;
+	/*
+	 * Where a static module's block lies from the thread pointer: the
+	 * distance below it to the block's start on x86 and above it on a
+	 * variant I processor.  Zero for a dynamic module.
+	 */
 	size_t static_offset;
 	unsigned is_static;
 };
@@ -371,14 +404,21 @@ static uint64_t tls_generation;
  * The static TLS area.
  *
  * A linker turns a main executable's access to its own thread-local storage
- * into a fixed displacement below the thread pointer, and it does so whatever
- * model the compiler asked for, because an executable is never loaded at a
- * second address.  Nothing relocates such an access, so the program only
- * works if its TLS block really is there.  The executable and the objects
- * loaded alongside it are therefore given one contiguous block under the
- * thread pointer, laid out once before any relocation is processed.  An
- * object that arrives later through dlopen() cannot join that block and keeps
- * a separately allocated one reached through __tls_get_addr.
+ * into a fixed displacement from the thread pointer (below it on x86, above
+ * it on a variant I processor), and it does so whatever model the compiler
+ * asked for, because an executable is never loaded at a second address.
+ * Nothing relocates such an access, so the program only works if its TLS
+ * block really is there.  The executable and the objects loaded alongside
+ * it are therefore given one contiguous area next to the thread pointer,
+ * laid out once before any relocation is processed.  An object that
+ * arrives later through dlopen() cannot join that area and keeps a
+ * separately allocated block reached through __tls_get_addr.
+ *
+ * static_tls_distance is the area's size: on x86 from the start of the
+ * lowest block up to the thread pointer, on a variant I processor from
+ * the thread pointer to the end of the highest block, the ABI's gap and
+ * the padding between blocks included.  The template holds the area's
+ * initial bytes in the same order, once relocation has filled them in.
  */
 
 static uintptr_t static_tls_distance;
@@ -386,7 +426,7 @@ static void *static_tls_template;
 static size_t static_tls_template_size;
 static size_t static_tls_alignment = 1;
 
-#if defined(HAL_ARCH_X86_64) || defined(HAL_ARCH_I386)
+#if defined(HAL_ARCH_X86_64) || defined(HAL_ARCH_I386) || defined(RTLD_TLS_VARIANT_I)
 static unsigned static_tls_sealed;
 #endif
 
@@ -648,16 +688,22 @@ static void loader_lock(void);
 static uintptr_t current_tid(void);
 static void loader_unlock(void);
 static void *allocate_tls_block(const struct rtld_tls_module *module);
+static void free_tls_block(const struct rtld_tls_module *module, void *block);
 static uintptr_t thread_pointer(void);
+static struct __rtld_tcb *thread_control(void);
+static struct __rtld_tcb *control_of_value(intptr_t value);
 static void layout_static_tls(void);
 static void populate_static_tls_template(void);
 #if defined(HAL_ARCH_X86_64) || defined(HAL_ARCH_I386)
 static uintptr_t static_tls_place(struct rtld_tls_module *module, uintptr_t offset);
 #endif
+#if defined(RTLD_TLS_VARIANT_I)
+static uintptr_t static_tls_place_above(struct rtld_tls_module *module, uintptr_t offset);
+#endif
 static struct rtld_tls_module *tls_module_at(uintptr_t id);
 static uintptr_t tls_module_new_id(void);
 static void dtv_grow(struct __rtld_tcb *tcb, uintptr_t module);
-#if defined(HAL_ARCH_X86_64)
+#if defined(HAL_ARCH_X86_64) || defined(RTLD_TLS_VARIANT_I)
 static uintptr_t static_tls_displacement(const struct rtld_object *owner);
 #endif
 static void initialize_object(struct rtld_object *object);
@@ -828,7 +874,13 @@ __rtld_abi_version(
 }
 
 /*
- * Implements the rtld thread alloc operation.
+ * Allocates a thread's control block, static TLS area and TLS vector.
+ *
+ * What it reports in out is the thread's TLS value, the one thread_create
+ * and thread_self take: the control block's address on x86 and the
+ * thread pointer past the control block's reserve on a variant I
+ * processor (uapi/tls.h).  The C library keeps it as the thread's
+ * runtime_tcb and only hands it back.
  */
 __attribute__((visibility("default"))) int
 __rtld_thread_alloc(
@@ -837,6 +889,7 @@ __rtld_thread_alloc(
 {
 	struct __rtld_tcb *tcb;
 	unsigned char *mapping;
+	unsigned char *area;
 	void **dtv;
 	size_t dtv_count;
 	size_t payload;
@@ -859,7 +912,16 @@ __rtld_thread_alloc(
 	/* Handles the mapping availability. */
 	if (mapping == NULL)
 		return -1;
+
+#if defined(RTLD_TLS_VARIANT_I)
+	/* The control block first; the area starts at the thread pointer past its reserve. */
+	tcb = (struct __rtld_tcb *)mapping;
+	area = mapping + KERN_TLS_TCB_RESERVE;
+#else
+	/* The area first; the control block starts at the thread pointer where it ends. */
 	tcb = (struct __rtld_tcb *)(mapping + payload);
+	area = (unsigned char *)tcb - static_tls_distance;
+#endif
 
 	/*
 	 * The TLS vector: room for every module there is now, at least
@@ -884,7 +946,7 @@ __rtld_thread_alloc(
 
 	/* Anonymous memory leaves .tbss zeroed; only the template is copied. */
 	if (static_tls_template_size != 0) {
-		rtld_memcpy((unsigned char *)tcb - static_tls_distance,
+		rtld_memcpy(area,
 			    static_tls_template, static_tls_template_size);
 	}
 
@@ -907,21 +969,26 @@ __rtld_thread_alloc(
 	tcb->rtld_next = rtld_threads;
 	rtld_threads = tcb;
 	loader_unlock();
-	*out = tcb;
-	/* Reports successful completion. */
+
+	/* Succeeded: the thread's TLS value. */
+	*out = (struct __rtld_tcb *)kern_tls_pointer_from_control((uintptr_t)tcb);
 	return 0;
 }
 
 /*
- * Implements the rtld thread free operation.
+ * Frees a finished thread's control block, static TLS area, TLS vector
+ * and dynamic TLS blocks.
+ *
+ * handle is the TLS value __rtld_thread_alloc reported for the thread.
  */
 __attribute__((visibility("default"))) void
 __rtld_thread_free(
-	struct __rtld_tcb *tcb)
+	struct __rtld_tcb *handle)
 {
 	intptr_t current;
 	uintptr_t id;
 	uintptr_t count;
+	struct __rtld_tcb *tcb;
 	struct __rtld_tcb **link;
 	struct rtld_tls_module *module;
 	void **dtv;
@@ -929,13 +996,14 @@ __rtld_thread_free(
 	size_t dtv_count;
 	size_t retired_count;
 
-	/* Handles the tcb availability. */
+	/* The control block below the thread's TLS value. */
+	tcb = (struct __rtld_tcb *)kern_tls_control_from_pointer((uintptr_t)handle);
 	if (tcb == NULL)
 		return;
-	current = syscall6(KERN_SYS_thread_self, KERN_THREAD_SELF_GET_TLS, 0, 0, 0, 0, 0);
 
-	/* Handles an operation failure. */
-	if (!raw_error(current) && (uintptr_t)current == (uintptr_t)tcb)
+	/* Refuses to free the calling thread's own TLS. */
+	current = syscall6(KERN_SYS_thread_self, KERN_THREAD_SELF_GET_TLS, 0, 0, 0, 0, 0);
+	if (!raw_error(current) && (uintptr_t)current == (uintptr_t)handle)
 		rtld_fatal("attempt to free current thread TLS");
 	loader_lock();
 
@@ -956,7 +1024,7 @@ __rtld_thread_free(
 			/* A block this thread allocated. */
 			if (tcb->dtv[id] != NULL) {
 				module = tls_module_at(id);
-				tls_unmap(tcb->dtv[id], module->memory_size);
+				free_tls_block(module, tcb->dtv[id]);
 			}
 		}
 	}
@@ -995,7 +1063,7 @@ __rtld_thread_attach(
 	if (raw_error(value))
 		return -1;
 
-	/* Validates the current value. */
+	/* A thread without TLS gets it now; tcb is then its TLS value. */
 	if (value == 0) {
 		/* Handles a failed rtld thread alloc operation. */
 		if (__rtld_thread_alloc(pthread_private, &tcb) != 0)
@@ -1015,7 +1083,11 @@ __rtld_thread_attach(
 		/* Reports successful completion. */
 		return 0;
 	}
-	tcb = (struct __rtld_tcb *)(uintptr_t)value;
+
+	/* The control block of the thread's TLS value. */
+	tcb = control_of_value(value);
+	if (tcb == NULL)
+		return -1;
 
 	/* Handles the dtv availability. */
 	if (tcb->dtv == NULL || tcb->pthread_private != NULL)
@@ -1033,15 +1105,15 @@ __attribute__((visibility("default"))) void *
 __rtld_pthread_private(
 	void)
 {
-	uintptr_t value;
+	struct __rtld_tcb *tcb;
 
 	/* The calling thread's control block; a thread without one has no pthread record. */
-	value = thread_pointer();
-	if (value == 0)
+	tcb = thread_control();
+	if (tcb == NULL)
 		return NULL;
 
-	/* Returns the computed result. */
-	return ((struct __rtld_tcb *)value)->pthread_private;
+	/* Reports the thread's pthread record. */
+	return tcb->pthread_private;
 }
 
 /*
@@ -1051,7 +1123,6 @@ __attribute__((visibility("default"))) void *
 __tls_get_addr(
 	const struct __tls_index *index)
 {
-	intptr_t value;
 	struct __rtld_tcb *tcb;
 	struct rtld_tls_module *module;
 	uintptr_t count;
@@ -1067,11 +1138,10 @@ __tls_get_addr(
 	/* The variable's place in its module's block, with the bias taken off. */
 	offset = index->offset + RTLD_DTV_OFFSET;
 
-	/* The calling thread's control block, read without a system call where the processor holds it (BUG-110). */
-	value = (intptr_t)thread_pointer();
-	if (value == 0)
+	/* The calling thread's control block, read without a system call where the processor holds it. */
+	tcb = thread_control();
+	if (tcb == NULL)
 		rtld_fatal("thread has no TLS control block");
-	tcb = (struct __rtld_tcb *)(uintptr_t)value;
 
 	/*
 	 * The module, written before it was marked active.  A zero offset
@@ -1088,9 +1158,15 @@ __tls_get_addr(
 
 	/* A module in the static area is already present in every thread. */
 	if (module->is_static) {
-		/* Returns the computed result. */
+#if defined(RTLD_TLS_VARIANT_I)
+		/* Its block lies static_offset above the thread pointer. */
+		return (unsigned char *)kern_tls_pointer_from_control((uintptr_t)tcb) +
+		       module->static_offset + offset;
+#else
+		/* Its block lies static_offset below the thread pointer. */
 		return (unsigned char *)tcb - module->static_offset +
 		       offset;
+#endif
 	}
 
 	/* A thread without a vector cannot reach a dynamic module. */
@@ -1738,9 +1814,7 @@ __rtld_dlerror(
 
 	value = syscall6(KERN_SYS_thread_self,
 				  KERN_THREAD_SELF_GET_TLS, 0, 0, 0, 0, 0);
-	tcb = raw_error(value) || value == 0
-		? NULL
-		: (struct __rtld_tcb *)(uintptr_t)value;
+	tcb = control_of_value(value);
 
 	/* Handles the tcb availability. */
 	if (tcb != NULL) {
@@ -2161,21 +2235,30 @@ loader_unlock(
 		       KERN_USYNC_WAKE, 0, 0, 1, KERN_USYNC_PRIVATE);
 }
 
-/* Supports the allocate tls block operation. */
+/*
+ * Allocates one thread's dynamic block of a module and fills it with the
+ * module's initial image.
+ *
+ * The block starts address_offset bytes into a fresh mapping, which keeps
+ * the segment's place modulo its alignment (the mapping is a page
+ * boundary and the alignment at most a page).
+ */
 static void *
 allocate_tls_block(
 	const struct rtld_tls_module *module)
 {
+	unsigned char *mapping;
 	void *block;
 
 	/* Handles the module availability. */
 	if (module == NULL || !module->active || module->memory_size == 0)
 		return NULL;
-	block = tls_map(module->memory_size);
+	mapping = tls_map(module->address_offset + module->memory_size);
 
 	/* Handles the block availability. */
-	if (block == NULL)
+	if (mapping == NULL)
 		return NULL;
+	block = mapping + module->address_offset;
 
 	/* Handles the module condition. */
 	if (module->file_size != 0)
@@ -2189,6 +2272,19 @@ allocate_tls_block(
 
 	/* Returns the computed result. */
 	return block;
+}
+
+/* Frees one thread's dynamic block of a module, with the mapping it starts in. */
+static void
+free_tls_block(
+	const struct rtld_tls_module *module,
+	void *block)
+{
+	unsigned char *mapping;
+
+	/* The mapping starts address_offset bytes before the block. */
+	mapping = (unsigned char *)block - module->address_offset;
+	tls_unmap(mapping, module->address_offset + module->memory_size);
 }
 
 /*
@@ -2253,6 +2349,128 @@ tls_module_new_id(
 	return id;
 }
 
+#if defined(RTLD_TLS_VARIANT_I)
+/*
+ * Places the modules loaded at startup above the thread pointer.
+ *
+ * The main executable comes first, right after the ABI's gap and the
+ * padding that keeps its segment's place modulo its alignment, which is
+ * where the linker's local-exec offsets expect it; then every other
+ * module loaded at startup, by id, each at the first place that keeps its
+ * own segment's place modulo its alignment.  A module other than the
+ * executable that no longer fits within KERN_TLS_MEMORY_MAX stays
+ * dynamic: only an initial-exec access needs it in the area, and the
+ * relocation of one refuses a dynamic module by name.
+ *
+ * Values referenced: LLVM 23.1 lld/ELF/InputSection.cpp (getTlsTpOffset:
+ * the executable's block at the gap plus the padding that makes it
+ * congruent to p_vaddr modulo p_align).
+ */
+static void
+layout_static_tls(
+	void)
+{
+	struct rtld_tls_module *module;
+	struct rtld_tls_module *main_module;
+	uintptr_t offset;
+	uintptr_t end;
+	uintptr_t id;
+
+	/* Handles a second pass, which would move blocks already in use. */
+	if (static_tls_sealed)
+		return;
+
+	/* The main program's module first, where the offsets its linker fixed expect it. */
+	offset = KERN_TLS_STATIC_GAP;
+	main_module = NULL;
+	if (main_object != NULL && main_object->tls_module_id != 0) {
+		main_module = tls_module_at(main_object->tls_module_id);
+		end = static_tls_place_above(main_module, offset);
+		if (end == 0)
+			rtld_fatal("static TLS area is too large");
+		offset = end;
+	}
+
+	/* Places every other module loaded at startup, by id. */
+	for (id = 1; id <= tls_module_count; id++) {
+		/* Skips a slot that holds no module, and the main one. */
+		module = tls_module_at(id);
+		if (!module->active || module == main_module)
+			continue;
+
+		/* Places it above the modules placed so far, or leaves it dynamic. */
+		end = static_tls_place_above(module, offset);
+		if (end != 0)
+			offset = end;
+	}
+
+	/* No module is placed after this pass. */
+	static_tls_sealed = 1;
+	static_tls_distance = offset;
+}
+
+/*
+ * Copies each static TLS module's initialized image after relocations run so
+ * RELATIVE pointers inside .tdata are resolved in the template.
+ *
+ * The template starts at the thread pointer, so each module's image goes
+ * static_offset bytes into it; the gap and the padding stay zero.
+ */
+static void
+populate_static_tls_template(
+	void)
+{
+	struct rtld_tls_module *module;
+	unsigned char *image;
+	uintptr_t id;
+
+	/* An area of nothing but the gap needs no template. */
+	if (static_tls_distance <= KERN_TLS_STATIC_GAP)
+		return;
+
+	/* The template is mapped once and never written again. */
+	image = tls_map((size_t)static_tls_distance);
+	if (image == NULL)
+		rtld_fatal("cannot allocate static TLS template");
+
+	/* Copies each placed module's image to its place; the order does not matter. */
+	for (id = 1; id <= tls_module_count; id++) {
+		/* Anonymous memory leaves .tbss and the padding zeroed. */
+		module = tls_module_at(id);
+		if (!module->active || !module->is_static || module->file_size == 0)
+			continue;
+
+		/* Copies its initialized data to its place in the template. */
+		rtld_memcpy(image + module->static_offset,
+			    module->init_image,
+			    module->file_size);
+	}
+
+	/* Publishes the area every new thread gets. */
+	static_tls_template = image;
+	static_tls_template_size = (size_t)static_tls_distance;
+}
+#elif !defined(HAL_ARCH_X86_64) && !defined(HAL_ARCH_I386)
+/*
+ * Leaves every module dynamic.
+ *
+ * Neither the static area below the thread pointer nor the one above it
+ * is built for this processor yet, so a linker's local-exec or
+ * initial-exec offset finds nothing there.
+ */
+static void
+layout_static_tls(
+	void)
+{
+}
+
+/* Has no static area to fill in. */
+static void
+populate_static_tls_template(
+	void)
+{
+}
+#else
 /*
  * Supports the layout static tls operation.
  *
@@ -2261,25 +2479,6 @@ tls_module_new_id(
  * every other module loaded at startup.  The result is a template image of
  * the whole area, which each thread copies into place as it is created.
  */
-#if !defined(HAL_ARCH_X86_64) && !defined(HAL_ARCH_I386)
-static void
-layout_static_tls(
-	void)
-{
-	/*
-	 * A variant I architecture counts upwards from the thread pointer and
-	 * reserves the control block at its base, which the kern_tls_prefix
-	 * contract cannot describe.  The kernel declines static TLS there for
-	 * the same reason, so every module stays dynamic.
-	 */
-}
-
-static void
-populate_static_tls_template(
-	void)
-{
-}
-#else
 static void
 layout_static_tls(
 	void)
@@ -2399,14 +2598,57 @@ static_tls_place(
 }
 #endif
 
-#if defined(HAL_ARCH_X86_64)
+#if defined(RTLD_TLS_VARIANT_I)
+/*
+ * Places one module in the static TLS area above the thread pointer, at
+ * or after offset, the end of the modules placed before it.
+ *
+ * The block starts at the first place that keeps the segment's place
+ * modulo its alignment; the thread pointer is a page boundary, so the
+ * block's variables keep their own alignment.  Reports where the block
+ * ends, or 0 (leaving the module dynamic) when it would not end within
+ * KERN_TLS_MEMORY_MAX.
+ */
+static uintptr_t
+static_tls_place_above(
+	struct rtld_tls_module *module,
+	uintptr_t offset)
+{
+	uintptr_t start;
+
+	/* The padding that puts the block at the segment's place modulo its alignment. */
+	start = offset + ((module->address_offset - offset) &
+			  (uintptr_t)(module->alignment - 1U));
+
+	/* Refuses an end the area cannot reach. */
+	if (start > KERN_TLS_MEMORY_MAX)
+		return 0;
+	if (module->memory_size > KERN_TLS_MEMORY_MAX - start)
+		return 0;
+
+	/* Records the block's place, which every thread shares. */
+	module->static_offset = (size_t)start;
+	module->is_static = 1;
+
+	/* The area is aligned for its most demanding module. */
+	if (module->alignment > static_tls_alignment)
+		static_tls_alignment = module->alignment;
+
+	/* Reports where the next module is placed from. */
+	return start + module->memory_size;
+}
+#endif
+
+#if defined(HAL_ARCH_X86_64) || defined(RTLD_TLS_VARIANT_I)
 
 /*
  * Supports the static tls displacement operation.
  *
- * Reports how far below the thread pointer a module's block sits.  Only a
- * module present in every thread has such a place, so an object that
- * dlopen() added later cannot satisfy an initial-exec access.
+ * Reports where a module's block sits from the thread pointer: how far
+ * below it on x86, as the two's complement, and how far above it on a
+ * variant I processor.  Only a module present in every thread has such a
+ * place, so an object that dlopen() added later cannot satisfy an
+ * initial-exec access.
  */
 static uintptr_t
 static_tls_displacement(
@@ -2423,8 +2665,13 @@ static_tls_displacement(
 	if (!module->is_static)
 		rtld_fatal("initial-exec TLS needs a startup-loaded module");
 
-	/* Returns the computed result. */
+#if defined(RTLD_TLS_VARIANT_I)
+	/* Reports the distance above the thread pointer. */
+	return (uintptr_t)module->static_offset;
+#else
+	/* Reports the distance below the thread pointer. */
 	return (uintptr_t)0 - (uintptr_t)module->static_offset;
+#endif
 }
 
 #endif
@@ -2495,9 +2742,7 @@ clear_loader_error(
 
 	value = syscall6(KERN_SYS_thread_self,
 				  KERN_THREAD_SELF_GET_TLS, 0, 0, 0, 0, 0);
-	tcb = raw_error(value) || value == 0
-		? NULL
-		: (struct __rtld_tcb *)(uintptr_t)value;
+	tcb = control_of_value(value);
 
 	/* Handles the tcb availability. */
 	if (tcb != NULL) {
@@ -2522,9 +2767,7 @@ set_loader_error(
 
 	value = syscall6(KERN_SYS_thread_self,
 				  KERN_THREAD_SELF_GET_TLS, 0, 0, 0, 0, 0);
-	tcb = raw_error(value) || value == 0
-		? NULL
-		: (struct __rtld_tcb *)(uintptr_t)value;
+	tcb = control_of_value(value);
 	buffer = tcb != NULL ? tcb->dlerror_buf : loader_error;
 	capacity = tcb != NULL
 		? sizeof(tcb->dlerror_buf)
@@ -4725,6 +4968,8 @@ register_tls_module(
 			module->file_size = (size_t)object->phdr[i].p_filesz;
 			module->memory_size = (size_t)object->phdr[i].p_memsz;
 			module->alignment = alignment;
+			module->address_offset = (size_t)(object->phdr[i].p_vaddr &
+							  (Elf_Addr)(alignment - 1U));
 			module->owner = object;
 
 			/* Handles the module condition. */
@@ -5131,6 +5376,25 @@ apply_value(
 		if (tls_symbol == NULL || tls_owner->tls_module_id == 0)
 			rtld_fatal("TLS symbol is unavailable");
 		value = (uintptr_t)tls_symbol->st_value + addend;
+		break;
+	case R_AARCH64_TLS_TPREL64:
+		/*
+		 * An initial-exec access: the variable's fixed offset from the
+		 * thread pointer, which only a module of the static area has.
+		 */
+		if (symbol_index == 0) {
+			tls_owner = object;
+			value = 0;
+		} else {
+			tls_symbol = resolve_tls_symbol(object, symbol_index,
+							&tls_owner);
+
+			/* Handles the tls symbol availability. */
+			if (tls_symbol == NULL)
+				rtld_fatal("TLS symbol is unavailable");
+			value = (uintptr_t)tls_symbol->st_value;
+		}
+		value += static_tls_displacement(tls_owner) + addend;
 		break;
 	case R_AARCH64_TLSDESC:
 		install_tlsdesc(object, address, symbol_index, addend);
@@ -6049,6 +6313,14 @@ resolve_tls_symbol(
 
 #if defined(HAL_ARCH_X86_64) || defined(HAL_ARCH_ARM64)
 extern uintptr_t d_tlsdesc_resolver(void);
+#if defined(RTLD_TLS_VARIANT_I)
+/*
+ * The resolver of a descriptor whose variable lies in the static area: it
+ * answers the descriptor's argument, the variable's fixed offset from the
+ * thread pointer, without a call (tlsdesc-arm64.S).
+ */
+extern uintptr_t d_tlsdesc_static(void);
+#endif
 
 /* Supports the install tlsdesc operation. */
 static void
@@ -6092,6 +6364,16 @@ install_tlsdesc(
 	if (offset >= module->memory_size)
 		rtld_fatal("invalid TLSDESC module or offset");
 
+#if defined(RTLD_TLS_VARIANT_I)
+	/* A variable of the static area lies at the same offset from every thread's pointer. */
+	if (module->is_static) {
+		descriptor = (struct rtld_tlsdesc *)address;
+		descriptor->argument = (uintptr_t)module->static_offset + offset;
+		descriptor->resolver = (uintptr_t)d_tlsdesc_static;
+		return;
+	}
+
+#endif
 	/* The argument, in room that grows as the object needs (WS140 U3). */
 	index = tlsdesc_slot(object);
 	index->module = owner->tls_module_id;
@@ -6148,11 +6430,9 @@ unload_object_locked(
 	struct rtld_tls_module *module;
 	rtld_exit_finalizer finalizer;
 	uintptr_t handle_address;
-	size_t tls_size;
 	unsigned i, dependency_count;
 
 	module = NULL;
-	tls_size = 0;
 
 	/* Handles the object availability. */
 	if (object == NULL || !object->active || object->permanent ||
@@ -6208,14 +6488,13 @@ unload_object_locked(
 	if (object->tls_module_id != 0) {
 		/* Process each element required by the operation. */
 		module = tls_module_at(object->tls_module_id);
-		tls_size = module->memory_size;
 		for (tcb = rtld_threads; tcb != NULL; tcb = tcb->rtld_next) {
 			/* Handles the dtv availability. */
 			if (tcb->dtv != NULL &&
 			    object->tls_module_id < tcb->dtv_count &&
 			    tcb->dtv[object->tls_module_id] != NULL) {
-				tls_unmap(tcb->dtv[object->tls_module_id],
-					  tls_size);
+				free_tls_block(module,
+					       tcb->dtv[object->tls_module_id]);
 				tcb->dtv[object->tls_module_id] = NULL;
 				tcb->dtv_generation = tls_generation + 1U;
 			}
@@ -6718,23 +6997,24 @@ setup_premapped_object(
 }
 
 /*
- * Reads the calling thread's thread pointer, the address of its control
- * block (struct __rtld_tcb), or 0 when it has none (BUG-110; on amd64 a
+ * Reads the calling thread's TLS value, or 0 when it has none (on amd64 a
  * thread without one faults instead, as FS then has no base to read at).
  *
- * The kernel keeps the pointer a thread installs (thread_self's SET_TLS, a
- * new thread's thread_create, exec's initial one) in the register the
- * processor gives user TLS, and restores it at every switch, in signal
- * handlers too.  On amd64 that is FS's base, which user code cannot read
- * directly, but every control block begins with its own address
- * (kern_tls_prefix.self, set by exec, by this loader and by the static C
- * library), so %fs:0 is the pointer; on arm64 TPIDR_EL0, on riscv64 tp
- * and on 32-bit ARM TPIDRURO is the pointer.  Elsewhere thread_self is
- * asked.  Reading the register costs nothing,
- * where the system call cost every global-dynamic TLS access about 200 ns.
- * The dynamic process always has a control block before its first code
- * runs: this loader installs one before the entry point, and a new thread
- * gets one at thread_create.
+ * The TLS value is what a thread installs (thread_self's SET_TLS, a new
+ * thread's thread_create, exec's initial one); the kernel keeps it in the
+ * register the processor gives user TLS and restores it at every switch,
+ * in signal handlers too.  It is the ABI's thread pointer, from which
+ * compiled code reaches the static TLS area: on amd64 FS's base, which
+ * user code cannot read directly, but every control block begins with its
+ * own address (kern_tls_prefix.self, set by exec, by this loader and by
+ * the static C library) and there the pointer is the control block, so
+ * %fs:0 is the value; on arm64 TPIDR_EL0, on riscv64 tp and on 32-bit ARM
+ * TPIDRURO.  Elsewhere thread_self is asked.  Reading the register costs
+ * nothing, where the system call cost every global-dynamic TLS access
+ * about 200 ns.  The dynamic process always has a control block before
+ * its first code runs: this loader installs one before the entry point,
+ * and a new thread gets one at thread_create.  thread_control() finds the
+ * control block from the value.
  */
 static uintptr_t
 thread_pointer(
@@ -6783,4 +7063,42 @@ thread_pointer(
 	/* Succeeded: the thread pointer, 0 when the thread has none. */
 	return (uintptr_t)value;
 #endif
+}
+
+/*
+ * Finds the calling thread's control block from its TLS value, or reports
+ * NULL when the thread has none.
+ */
+static struct __rtld_tcb *
+thread_control(
+	void)
+{
+	uintptr_t control;
+
+	/* The control block below the thread pointer, or at it on x86. */
+	control = kern_tls_control_from_pointer(thread_pointer());
+
+	/* Reports the control block, NULL for a thread without one. */
+	return (struct __rtld_tcb *)control;
+}
+
+/*
+ * Finds the control block of a TLS value that thread_self reported, or
+ * reports NULL for a failed call and for a thread without one.
+ */
+static struct __rtld_tcb *
+control_of_value(
+	intptr_t value)
+{
+	uintptr_t control;
+
+	/* A failed call reports no control block. */
+	if (raw_error(value))
+		return NULL;
+
+	/* The control block below the thread pointer, or at it on x86. */
+	control = kern_tls_control_from_pointer((uintptr_t)value);
+
+	/* Reports the control block, NULL for a thread without one. */
+	return (struct __rtld_tcb *)control;
 }

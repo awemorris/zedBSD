@@ -883,8 +883,16 @@ load_segment_snapshot(
 }
 
 #if defined(HAL_ARCH_X86_64) || defined(HAL_ARCH_I386) || defined(HAL_ARCH_M68K) || \
-    defined(HAL_ARCH_PPC32) || defined(HAL_ARCH_PPC64) || defined(HAL_ARCH_RISCV64)
-/* Builds a private initial block and a VM-owned immutable thread template. */
+    defined(HAL_ARCH_PPC32) || defined(HAL_ARCH_PPC64) || defined(HAL_ARCH_RISCV64) || \
+    defined(HAL_ARCH_ARM64)
+/*
+ * Builds a private initial block and a VM-owned immutable thread template.
+ *
+ * thread_pointer receives the first thread's TLS value: the control
+ * block's address, or on AArch64 the thread pointer past the control
+ * block's reserve (kern_tls_pointer_from_control() in uapi/tls.h), which
+ * the hardware layer writes into the register unchanged.
+ */
 static int
 load_static_tls(
 	struct file_content_lease *lease,
@@ -906,11 +914,13 @@ load_static_tls(
 	if (alignment == 0)
 		alignment = 1;
 
-#if KERN_TLS_STATIC_VARIANT == KERN_TLS_VARIANT_I
+#if defined(HAL_ARCH_M68K) || defined(HAL_ARCH_PPC32) || defined(HAL_ARCH_PPC64)
 	/*
-	 * The block starts on a page boundary and the compiled accesses offset
-	 * from the segment's own start, so a segment placed off its alignment
-	 * would leave its variables misaligned.
+	 * The m68k and PowerPC thread pointers are fixed 0x7000 bytes past
+	 * the block's start, which follows the reserve on a page boundary, so
+	 * a segment placed off its alignment would leave its variables
+	 * misaligned.  An AArch64 segment carries the padding that keeps its
+	 * place modulo its alignment in its distance instead.
 	 */
 	if ((tls->vaddr & (uint64_t)(alignment - 1U)) != 0)
 		return ENOEXEC;
@@ -963,7 +973,7 @@ load_static_tls(
 	error = vmspace_copy_to(vm, control, &prefix, sizeof(prefix));
 	if (error != 0)
 		goto free_mapping;
-	*thread_pointer = control;
+	*thread_pointer = kern_tls_pointer_from_control(control);
 	return 0;
 
 free_mapping:
@@ -1408,7 +1418,8 @@ validate_and_load(
 	/* The runtime linker owns dynamic TLS; static images start with a ready TP. */
 	if (tls != NULL && role == ELF_LOAD_MAIN && interp_count == 0) {
 #if defined(HAL_ARCH_X86_64) || defined(HAL_ARCH_I386) || defined(HAL_ARCH_M68K) || \
-    defined(HAL_ARCH_PPC32) || defined(HAL_ARCH_PPC64) || defined(HAL_ARCH_RISCV64) || defined(HAL_ARCH_RISCV64)
+    defined(HAL_ARCH_PPC32) || defined(HAL_ARCH_PPC64) || defined(HAL_ARCH_RISCV64) || \
+    defined(HAL_ARCH_ARM64)
 		error = load_static_tls(lease, vm, tls, &image->thread_pointer);
 #else
 		error = ENOEXEC;

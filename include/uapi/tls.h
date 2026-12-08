@@ -30,11 +30,12 @@
 /*
  * The placement the loader and the C library use on this processor.
  *
- * The m68k and the PowerPC place the block after the reserve.  Every
- * other processor keeps the x86 placement, which is what the C library
- * already gives a thread there.
+ * The m68k, the PowerPC and AArch64 place the block after the reserve,
+ * where their compiled local-exec accesses reach it from the thread
+ * pointer.  Every other processor keeps the x86 placement, which is what
+ * the C library already gives a thread there.
  */
-#if defined(__m68k__) || defined(__powerpc__)
+#if defined(__m68k__) || defined(__powerpc__) || defined(__aarch64__)
 #define KERN_TLS_STATIC_VARIANT	KERN_TLS_VARIANT_I
 #else
 #define KERN_TLS_STATIC_VARIANT	KERN_TLS_VARIANT_II

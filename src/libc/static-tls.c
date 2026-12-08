@@ -30,9 +30,16 @@
  */
 static unsigned static_tls_everywhere;
 
-static uintptr_t static_thread_pointer(void);
+static uintptr_t static_thread_control(void);
 
-/* Allocate a thread from the immutable executable template, never live TLS. */
+/*
+ * Allocates a thread from the immutable executable template, never live TLS.
+ *
+ * What it reports in out is the thread's TLS value, the one thread_create
+ * and thread_self take (kern_tls_pointer_from_control() in uapi/tls.h);
+ * the threads library keeps it as the thread's runtime_tcb and only hands
+ * it back.
+ */
 int
 __rtld_thread_alloc(
 	void *pthread_private,
@@ -42,6 +49,7 @@ __rtld_thread_alloc(
 	struct kern_tls_static_layout layout;
 	struct __rtld_tcb *tcb;
 	intptr_t current;
+	uintptr_t control;
 	void *mapping;
 
 	if (out == NULL)
@@ -52,8 +60,11 @@ __rtld_thread_alloc(
 	    KERN_THREAD_SELF_GET_TLS, 0, 0, 0, 0, 0);
 	if (current < 0)
 		return -1;
-	if (current != 0)
-		prefix = ((struct __rtld_tcb *)(uintptr_t)current)->tls;
+
+	/* The calling thread's control block, below its thread pointer on AArch64. */
+	control = kern_tls_control_from_pointer((uintptr_t)current);
+	if (control != 0)
+		prefix = ((struct __rtld_tcb *)control)->tls;
 
 	/* Bound the clone before rounding or copying its user-owned metadata. */
 	if (prefix.memory_size > KERN_TLS_MEMORY_MAX)
@@ -87,22 +98,33 @@ __rtld_thread_alloc(
 	tcb->tls.mapping_base = (uintptr_t)mapping;
 	tcb->tls.mapping_size = layout.mapping_size;
 	tcb->pthread_private = pthread_private;
-	*out = tcb;
+
+	/* Succeeded: the thread's TLS value. */
+	*out = (struct __rtld_tcb *)kern_tls_pointer_from_control((uintptr_t)tcb);
 	return 0;
 }
 
-/* The terminating thread's joiner/reaper owns this complete mapping. */
+/*
+ * Frees a finished thread's mapping, which its joiner or reaper owns.
+ *
+ * handle is the TLS value __rtld_thread_alloc reported for the thread.
+ */
 void
 __rtld_thread_free(
-	struct __rtld_tcb *tcb)
+	struct __rtld_tcb *handle)
 {
+	struct __rtld_tcb *tcb;
 	intptr_t current;
 
+	/* The control block below the thread's TLS value. */
+	tcb = (struct __rtld_tcb *)kern_tls_control_from_pointer((uintptr_t)handle);
 	if (tcb == NULL)
 		return;
+
+	/* Keeps the calling thread's own mapping. */
 	current = __syscall6(KERN_SYS_thread_self, KERN_THREAD_SELF_GET_TLS,
 	    0, 0, 0, 0, 0);
-	if (current == (intptr_t)(uintptr_t)tcb)
+	if (current == (intptr_t)(uintptr_t)handle)
 		return;
 	(void)munmap((void *)tcb->tls.mapping_base, tcb->tls.mapping_size);
 }
@@ -124,7 +146,7 @@ __rtld_thread_attach(
 	if (value < 0)
 		return -1;
 
-	/* Validates the current value. */
+	/* A thread without TLS gets it now; tcb is then its TLS value. */
 	if (value == 0) {
 		/* Handles a failed rtld thread alloc operation. */
 		if (__rtld_thread_alloc(pthread_private, &tcb) != 0)
@@ -147,7 +169,10 @@ __rtld_thread_attach(
 		/* Reports successful completion. */
 		return 0;
 	}
-	tcb = (struct __rtld_tcb *)(uintptr_t)value;
+	/* The control block of the thread's TLS value. */
+	tcb = (struct __rtld_tcb *)kern_tls_control_from_pointer((uintptr_t)value);
+	if (tcb == NULL)
+		return -1;
 
 	/* Handles the pthread private availability. */
 	if (tcb->pthread_private != NULL)
@@ -171,7 +196,7 @@ __rtld_pthread_private(
 	uintptr_t value;
 
 	/* The calling thread's control block; a thread without one has no pthread record. */
-	value = static_thread_pointer();
+	value = static_thread_control();
 	if (value == 0)
 		return NULL;
 
@@ -207,17 +232,19 @@ __rtld_fork_child(
 }
 
 /*
- * Reads the calling thread's thread pointer (its control block), or 0 when
- * it has none (BUG-110).  Once every thread has a control block, amd64
- * reads the block's first word (kern_tls_prefix.self, its own address) at
- * FS's base, arm64 reads TPIDR_EL0, riscv64 reads tp and 32-bit ARM reads
- * TPIDRURO, as the loader does (src/rtld/rtld.c), and 32-bit PowerPC
- * takes the block's address back from r2, which points 0x7000 past the
- * TLS block after the block's reserve (uapi/tls.h); before that, and on
- * other processors, thread_self is asked, since FS may have no base yet.
+ * Finds the calling thread's control block, or reports 0 when it has
+ * none.  Once every thread has a control block, amd64 reads the block's
+ * first word (kern_tls_prefix.self, its own address) at FS's base;
+ * arm64 reads TPIDR_EL0, riscv reads tp and 32-bit ARM reads TPIDRURO,
+ * the thread's TLS value, from which kern_tls_control_from_pointer()
+ * finds the block (below it on arm64), as the loader does
+ * (src/rtld/rtld.c); 32-bit PowerPC takes the block's address back from
+ * r2, which points 0x7000 past the TLS block after the block's reserve
+ * (uapi/tls.h).  Before that, and on other processors, thread_self is
+ * asked, since FS may have no base yet.
  */
 static uintptr_t
-static_thread_pointer(
+static_thread_control(
 	void)
 {
 	uintptr_t pointer;
@@ -232,10 +259,10 @@ static_thread_pointer(
 		return pointer;
 #elif defined(__aarch64__)
 		__asm__ volatile("mrs %0, tpidr_el0" : "=r"(pointer));
-		return pointer;
+		return kern_tls_control_from_pointer(pointer);
 #elif defined(__riscv)
 		__asm__ volatile("mv %0, tp" : "=r"(pointer));
-		return pointer;
+		return kern_tls_control_from_pointer(pointer);
 #elif defined(__arm__)
 		__asm__ volatile("mrc p15, 0, %0, c13, c0, 3" : "=r"(pointer));
 		return pointer;
@@ -252,12 +279,12 @@ static_thread_pointer(
 #endif
 	}
 
-	/* The kernel's record of the thread pointer. */
+	/* The kernel's record of the thread's TLS value. */
 	value = __syscall6(KERN_SYS_thread_self, KERN_THREAD_SELF_GET_TLS, 0, 0, 0, 0, 0);
 	if (value <= 0)
 		return 0;
 
-	/* Succeeded: the thread pointer. */
-	pointer = (uintptr_t)value;
+	/* Succeeded: the control block of that value. */
+	pointer = kern_tls_control_from_pointer((uintptr_t)value);
 	return pointer;
 }

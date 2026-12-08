@@ -40,4 +40,18 @@ d_tlsdesc_resolver:
 	add sp, sp, #160
 	ret
 	.size d_tlsdesc_resolver,.-d_tlsdesc_resolver
+
+	/*
+	 * The resolver of a variable in the static TLS area, which lies at
+	 * the same offset from every thread's pointer: the loader stored
+	 * that offset as the descriptor's argument, the word after the
+	 * resolver, and the offset is the answer.
+	 */
+	.globl d_tlsdesc_static
+	.hidden d_tlsdesc_static
+	.type d_tlsdesc_static,%function
+d_tlsdesc_static:
+	ldr x0, [x0, #8]
+	ret
+	.size d_tlsdesc_static,.-d_tlsdesc_static
 	.section .note.GNU-stack,"",%progbits

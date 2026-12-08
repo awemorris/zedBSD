@@ -12,7 +12,7 @@ rules around it ([rules](../style.md)).
 
 - [C interfaces and compatibility profile](c-compatibility-profile.md):
   feature selectors, ABI boundaries and conformance limits.
-- [Executable TLS](executable-tls.md): static `PT_TLS` layout on x86 and m68k.
+- [Executable TLS](executable-tls.md): the static TLS area of static and dynamic executables (x86 variant II; m68k, PowerPC and arm64 variant I) and the thread's TLS value.
 - [Console, graphics and system controls](control-devices.md): the
   operations of the console, graphics and system device nodes.
 - [Input events (evdev)](evdev.md): `/dev/input/eventN` and its producers.
