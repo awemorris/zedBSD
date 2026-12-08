@@ -478,9 +478,18 @@ struct vulkan_memory {
 	/*
 	 * Cached scanout descriptor for dedicated BLOB_FD-exportable allocations,
 	 * queried once at vkAllocateMemory time for vkGetMemoryFdKHR(BLOB_FD).
+	 * An NV12 picture's names no layout (tiling 0): the kernel answers the
+	 * layout the renderer laid the bound picture out in.
 	 */
 	VkBool32 has_dedicated_desc;
 	struct gpu_image_descriptor dedicated_desc;
+	/*
+	 * The description the kernel recorded at the last BLOB_FD export (with
+	 * the layout it named and the device's identity), which
+	 * vkGetMemoryImageDescriptorZEDBSD gives the exporter to hand on.
+	 */
+	VkBool32 has_exported_desc;
+	struct gpu_image_descriptor exported_desc;
 };
 
 /* Retains ordinary image properties required by resource and WSI operations. */

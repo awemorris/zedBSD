@@ -190,4 +190,77 @@ gpu_image_held_for_commit(
 	return &held->image;
 }
 
+/*
+ * Checks a backend's answer to an export's NV12 picture that named no
+ * layout (tiling 0, drv_gpu_layout_ops.describe_image): it may set the
+ * layout, the stride, the offset and the CbCr offset of the picture it laid
+ * out, nothing else; the colour space and range bits stay the exporter's.
+ * Returns 0, or EIO for a backend that broke the contract.
+ */
+static inline int
+gpu_image_described_check(
+	const struct gpu_image_descriptor *asked,
+	const struct gpu_image_descriptor *answer)
+{
+	uint32_t kept_bits;
+
+	/* A layout named, the picture's own fields unchanged. */
+	if (answer->tiling == 0U)
+		return EIO;
+	if (answer->version != asked->version ||
+	    answer->size != asked->size ||
+	    answer->width != asked->width ||
+	    answer->height != asked->height ||
+	    answer->format != asked->format ||
+	    answer->allocation_bytes != asked->allocation_bytes ||
+	    answer->memory_type != asked->memory_type ||
+	    answer->usage != asked->usage ||
+	    answer->device_id != asked->device_id)
+		return EIO;
+
+	/* Only the CbCr offset of the layout parameter is the backend's. */
+	kept_bits = GPU_IMAGE_NV12_KNOWN_MASK & ~GPU_IMAGE_NV12_UV_OFFSET_MASK;
+	if ((answer->layout_parameter & ~GPU_IMAGE_NV12_KNOWN_MASK) != 0U ||
+	    (answer->layout_parameter & kept_bits) != (asked->layout_parameter & kept_bits))
+		return EIO;
+
+	/* Succeeded: the answer describes the asked picture. */
+	return 0;
+}
+
+/*
+ * Answers GPU_IMAGE_LAYOUTS with linear rows for a device of these
+ * capabilities: drawn and sampled by a renderer (GPU_CAP_COMMAND), shared
+ * by a sharing device (GPU_CAP_SHARE), shown by its display when one is
+ * asked about (GPU_CAP_DISPLAY); nothing when that misses a use asked for.
+ * This is the core's answer for a device that names no layouts, and the
+ * one a backend gives for an image it lays out in linear rows.
+ */
+static inline void
+gpu_layouts_linear(
+	uint32_t capabilities,
+	struct gpu_image_layouts *request)
+{
+	uint32_t flags;
+
+	/* The uses the device's operations give linear rows. */
+	flags = 0U;
+	if ((capabilities & GPU_CAP_COMMAND) != 0U)
+		flags |= GPU_LAYOUT_RENDER | GPU_LAYOUT_SAMPLE;
+	if ((capabilities & GPU_CAP_SHARE) != 0U)
+		flags |= GPU_LAYOUT_SHARE;
+	if (request->display_id != 0U && (capabilities & GPU_CAP_DISPLAY) != 0U)
+		flags |= GPU_LAYOUT_SCANOUT;
+
+	/* No layout has every use asked for. */
+	if ((flags & request->uses) != request->uses)
+		return;
+
+	/* Linear rows, the one layout every device shares. */
+	request->entry[0].tiling = GPU_IMAGE_LINEAR;
+	request->entry[0].parameter = 0U;
+	request->entry[0].flags = flags;
+	request->count = 1U;
+}
+
 #endif /* DRIVERS_GPU_IMAGE_CHECK_H */

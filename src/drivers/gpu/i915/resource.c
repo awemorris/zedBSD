@@ -19,11 +19,13 @@
  */
 
 #include "i915.h"
+#include "image-layout.h"
 #include "memory.h"
 #include "ppgtt.h"
 #include "resource.h"
 #include "session.h"
 #include "vk/vk.h"
+#include "display/overlay.h"
 #include <kern/kcrt.h>
 
 #include <drivers/gpu/gpu.h>
@@ -46,6 +48,9 @@ static int i915_resource_map(void *opaque, void *private_session, void *private_
 static int i915_share_export(void *opaque, void *private_session, void *private_object, const struct gpu_image_descriptor *image, void **result);
 static void i915_share_release(void *opaque, void *shared);
 static int i915_share_import(void *opaque, void *private_session, void *shared, uint32_t flags, void **result, uint32_t *resource_id);
+static int i915_share_describe(void *opaque, void *private_session, void *private_object, struct gpu_image_descriptor *image);
+static int i915_image_layout(void *opaque, const struct gpu_image_descriptor *image, uint64_t *bytes);
+static int i915_image_layouts(void *opaque, void *private_session, struct gpu_image_layouts *request);
 
 /*
  * The sharing operations of the node.
@@ -59,6 +64,19 @@ static const struct drv_gpu_share_ops i915_share_ops = {
 	i915_share_import,
 	NULL,
 	NULL
+};
+
+/*
+ * The image layouts the node names (image-layout.h): NV12 in Y tiles, the
+ * video decoder's, then linear rows; RGB in linear rows only, exactly as
+ * the core answers a device without layouts.  An exported NV12 picture
+ * that names no layout is described by the picture the Vulkan executor
+ * bound to the allocation.
+ */
+static const struct drv_gpu_layout_ops i915_layout_ops = {
+	i915_image_layout,
+	i915_image_layouts,
+	i915_share_describe
 };
 
 /*
@@ -78,8 +96,9 @@ drv_i915_resource_bind_ops(
 	ops->blob_create = i915_blob_create;
 	ops->resource_map = i915_resource_map;
 
-	/* Sharing between the opens of the node. */
+	/* Sharing between the opens of the node, and the layouts of what is shared. */
 	ops->share = &i915_share_ops;
+	ops->layouts = &i915_layout_ops;
 }
 
 /* Allocates a storage object and binds it into the session's address space. */
@@ -437,6 +456,80 @@ i915_share_export(
 	*result = source;
 
 	/* Succeeded: the core holds the export until it releases it. */
+	return 0;
+}
+
+/*
+ * Describes an exported NV12 picture by the picture the Vulkan executor
+ * bound to the object's allocation: its layout (Y tiles for an optimal
+ * picture, linear rows for a linear one), pitch, offset and CbCr offset.
+ * ENOENT without such a picture, EINVAL when it is not the one described.
+ */
+static int
+i915_share_describe(
+	void *opaque,
+	void *private_session,
+	void *private_object,
+	struct gpu_image_descriptor *image)
+{
+	struct i915_device *device;
+	int error;
+
+	UNUSED_PARAMETER(private_session);
+
+	/* The executor knows the pictures bound to the object's allocation. */
+	device = opaque;
+	error = drv_i915_render_describe_nv12(device->vk, private_object, image);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the description names the picture. */
+	return 0;
+}
+
+/* Reports the bytes an NV12 picture in Y tiles takes; the node shares no other layout of its own. */
+static int
+i915_image_layout(
+	void *opaque,
+	const struct gpu_image_descriptor *image,
+	uint64_t *bytes)
+{
+	int error;
+
+	UNUSED_PARAMETER(opaque);
+
+	/* The Y rows and the CbCr rows in whole tile rows. */
+	error = i915_image_layout_bytes(image, bytes);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the picture's bytes from its offset. */
+	return 0;
+}
+
+/*
+ * Answers GPU_IMAGE_LAYOUTS: NV12 in Y tiles then linear rows, shown when
+ * the display offers its NV12 overlay; RGB as the core answers.
+ */
+static int
+i915_image_layouts(
+	void *opaque,
+	void *private_session,
+	struct gpu_image_layouts *request)
+{
+	struct i915_device *device;
+	int scanout_nv12;
+
+	UNUSED_PARAMETER(private_session);
+
+	/* Whether the display shows NV12 on its overlay now. */
+	device = opaque;
+	scanout_nv12 = 0;
+	if (device->display != NULL)
+		scanout_nv12 = drv_i915_overlay_available(device->display);
+
+	/* Succeeded: the node's layouts, fastest first. */
+	i915_image_layouts_answer(device->gpu_ops.capabilities, scanout_nv12, request);
 	return 0;
 }
 

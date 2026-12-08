@@ -512,6 +512,36 @@ media_picture_gpu_scanout(
 }
 
 /*
+ * Gives the description the kernel recorded for a GPU picture's scanout
+ * capability, with the picture's colour space and range (MEDIA_COLOUR_*
+ * are GPU_IMAGE_NV12_BT*).
+ */
+int
+media_picture_gpu_scanout_image(
+	const void *object,
+	struct gpu_image_descriptor *image)
+{
+	const struct media_picture *picture;
+	struct media_gpu_slots *slots;
+
+	/* Only a picture whose image has a scanout capability. */
+	picture = object;
+	slots = picture->gpu;
+	if (slots == NULL || slots->scanout_fd[picture->gpu_slot] < 0)
+		return ENOTSUP;
+
+	/* The kernel's description, with this picture's colour. */
+	*image = slots->scanout_image[picture->gpu_slot];
+	image->layout_parameter &= ~(GPU_IMAGE_NV12_COLORSPACE_MASK | GPU_IMAGE_NV12_FULL_RANGE);
+	image->layout_parameter |= (picture->colour << GPU_IMAGE_NV12_COLORSPACE_SHIFT) & GPU_IMAGE_NV12_COLORSPACE_MASK;
+	if (picture->full_range != 0)
+		image->layout_parameter |= GPU_IMAGE_NV12_FULL_RANGE;
+
+	/* Succeeded: the description to hand on with the capability. */
+	return 0;
+}
+
+/*
  * Convert colour and scale a retained linear picture into the caller's ARGB canvas.
  */
 int

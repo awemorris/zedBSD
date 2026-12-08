@@ -264,6 +264,13 @@ struct gpu_command_wait {
  * by K on export; import returns the authoritative stored description.
  * tiling names the layout (GPU_IMAGE_*) and layout_parameter the variant
  * the layout's definition gives it; a linear image has 0 there.
+ * An NV12 picture exported with tiling 0 asks the device for the layout
+ * the picture bound to the allocation has: the export's reply names it,
+ * with the stride, the offset and the CbCr offset of that picture (the
+ * colour space and range bits stay the exporter's).  A device that names no
+ * layouts of its own takes the exporter's stride and offsets as linear
+ * rows; one that names layouts refuses the export (EOPNOTSUPP, or ENOENT
+ * without a picture bound) when it cannot say.
  */
 struct gpu_image_descriptor {
 	uint32_t version;

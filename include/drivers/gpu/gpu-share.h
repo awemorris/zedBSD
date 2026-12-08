@@ -50,8 +50,8 @@ struct drv_gpu_share_ops {
 };
 
 /*
- * The image layouts a device names besides linear rows (optional, both
- * operations together; drv_gpu_ops.layouts).  A display-only node has them
+ * The image layouts a device names besides linear rows (optional, the
+ * first two operations together; drv_gpu_ops.layouts).  A display-only node has them
  * as a renderer does, since it may scan out a layout another device wrote.
  *
  * image_layout(device, image, bytes) checks a description whose tiling is
@@ -66,6 +66,17 @@ struct drv_gpu_share_ops {
  * names, and the core checks the answer.  A layout listed other than
  * linear rows must be one image_layout accepts.
  *
+ * describe_image(device, session, object, image) is optional: it fills in
+ * an exported NV12 picture that names no layout (tiling 0) from the
+ * picture the device laid out in the allocation the session's object
+ * stores: the layout (GPU_IMAGE_*), the stride, the offset and the CbCr
+ * offset bits of layout_parameter; the colour space and range bits and
+ * every other field stay as given (the core checks).  ENOENT when no such
+ * picture is bound to the allocation, EINVAL when the one bound is not the
+ * picture described; the export fails with it.  Without it, such an export
+ * fails (EOPNOTSUPP): the device cannot say which of its layouts the
+ * picture has.  It runs without the core's locks and touches no hardware.
+ *
  * A display presenting a blob of a layout other than linear rows bounds
  * and lays the image out by what its own export or import recorded; the
  * core's check of the present request's stride and height says nothing
@@ -74,6 +85,7 @@ struct drv_gpu_share_ops {
 struct drv_gpu_layout_ops {
 	int (*image_layout)(void *, const struct gpu_image_descriptor *, uint64_t *);
 	int (*image_layouts)(void *, void *, struct gpu_image_layouts *);
+	int (*describe_image)(void *, void *, void *, struct gpu_image_descriptor *);
 };
 
 /*

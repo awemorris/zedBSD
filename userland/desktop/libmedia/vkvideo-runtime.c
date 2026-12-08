@@ -253,6 +253,13 @@ struct vkvideo_runtime {
 	int gpu;
 	struct media_gpu_slots *gpu_slots;
 	PFN_vkGetMemoryFdKHR vkGetMemoryFdKHR;
+
+	/*
+	 * The description the kernel recorded at a BLOB_FD export
+	 * (vkGetMemoryImageDescriptorZEDBSD), NULL in a libvulkan without it:
+	 * then no scanout capability is handed on, as its layout is unknown.
+	 */
+	VkResult (*vkGetMemoryImageDescriptorZEDBSD)(VkDevice, VkDeviceMemory, struct gpu_image_descriptor *);
 	struct vkvideo_flight flight[VKVIDEO_FLIGHTS];
 	uint32_t tickets;
 	struct vkvideo_result results[VKVIDEO_RESULTS];
@@ -363,7 +370,8 @@ static int vkvideo_family(struct vkvideo_runtime *video);
 static int vkvideo_formats(struct vkvideo_runtime *video, VkImageUsageFlags usage);
 static int vkvideo_formats_flags(struct vkvideo_runtime *video, VkImageUsageFlags usage, VkImageCreateFlags flags);
 static void vkvideo_gpu_capabilities(struct vkvideo_runtime *video);
-static int vkvideo_gpu_export(struct vkvideo_runtime *video, uint32_t slot, const VkMemoryRequirements *requirements);
+static int vkvideo_gpu_export(struct vkvideo_runtime *video, uint32_t slot, const VkMemoryRequirements *requirements, int *scanout);
+static void vkvideo_gpu_scanout(struct vkvideo_runtime *video, uint32_t slot);
 static int vkvideo_submit_gpu(struct vkvideo_runtime *video, struct vkvideo_flight *flight);
 static int vkvideo_capabilities(struct vkvideo_runtime *video);
 static int vkvideo_allocate(struct vkvideo_runtime *video, const VkMemoryRequirements *requirements, int host, VkDeviceMemory *memory, int *coherent);
@@ -1169,6 +1177,7 @@ vkvideo_picture(
 	uint32_t families[2];
 	VkMemoryRequirements requirements;
 	VkResult result;
+	int scanout;
 	int error;
 
 	/* The image: NV12, optimal, the decoder's output and reference picture, of the profile. */
@@ -1219,8 +1228,9 @@ vkvideo_picture(
 
 	/* Its memory, bound; exported when the GPU holds its pictures. */
 	video->fn.vkGetImageMemoryRequirements(video->device, video->image[slot], &requirements);
+	scanout = 0;
 	if (video->gpu) {
-		error = vkvideo_gpu_export(video, slot, &requirements);
+		error = vkvideo_gpu_export(video, slot, &requirements, &scanout);
 	} else {
 		error = vkvideo_allocate(video, &requirements, 0, &video->image_memory[slot], NULL);
 	}
@@ -1233,6 +1243,10 @@ vkvideo_picture(
 		error = vkvideo_failed(result, "vkBindImageMemory");
 		return error;
 	}
+
+	/* The scanout capability, once the picture is bound: the kernel describes the picture the memory holds. */
+	if (scanout)
+		vkvideo_gpu_scanout(video, slot);
 
 	/* Its view. */
 	memset(&view, 0, sizeof(view));
@@ -1975,6 +1989,7 @@ vkvideo_device(
 	int error;
 	float priority;
 	PFN_vkVoidFunction address;
+	media_os_function symbol;
 
 	/* The codec's decode extension among the required ones. */
 	extensions = h264_extensions;
@@ -2126,6 +2141,10 @@ vkvideo_device(
 		if (video->gpu) {
 			address = video->fn.vkGetDeviceProcAddr(video->device, "vkGetMemoryFdKHR");
 			memcpy(&video->vkGetMemoryFdKHR, &address, sizeof(address));
+
+			/* The description of a scanout capability, which zedBSD's libvulkan exports by name. */
+			symbol = media_os_library_symbol(vkvideo_library, "vkGetMemoryImageDescriptorZEDBSD");
+			memcpy(&video->vkGetMemoryImageDescriptorZEDBSD, &symbol, sizeof(symbol));
 			if (video->vkGetMemoryFdKHR == NULL) {
 				media_log("Vulkan Video: no vkGetMemoryFdKHR; pictures are read back");
 				video->gpu = 0;
@@ -2886,13 +2905,15 @@ vkvideo_gpu_capabilities(
 /*
  * Allocates a picture's image memory exportable as an opaque fd, and
  * exports it into the images' record (with its size and type, the same
- * for every image).
+ * for every image); scanout says the memory may also be exported as a
+ * scanout capability (vkvideo_gpu_scanout, once the picture is bound).
  */
 static int
 vkvideo_gpu_export(
 	struct vkvideo_runtime *video,
 	uint32_t slot,
-	const VkMemoryRequirements *requirements)
+	const VkMemoryRequirements *requirements,
+	int *scanout)
 {
 	VkMemoryDedicatedAllocateInfo dedicated;
 	VkExportMemoryAllocateInfo export_info;
@@ -2905,8 +2926,6 @@ vkvideo_gpu_export(
 	uint32_t index;
 	int chosen;
 	int fd;
-	int scanout;
-	int scanout_fd;
 	int error;
 
 	/* A device-local type the image takes, else any it takes. */
@@ -2957,11 +2976,11 @@ vkvideo_gpu_export(
 	info.allocationSize = requirements->size;
 	info.memoryTypeIndex = (uint32_t)chosen;
 	result = video->fn.vkAllocateMemory(video->device, &info, NULL, &video->image_memory[slot]);
-	scanout = 1;
+	*scanout = 1;
 	if (result != VK_SUCCESS) {
 		export_info.handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT;
 		result = video->fn.vkAllocateMemory(video->device, &info, NULL, &video->image_memory[slot]);
-		scanout = 0;
+		*scanout = 0;
 	}
 	if (result != VK_SUCCESS) {
 		error = vkvideo_failed(result, "vkAllocateMemory export");
@@ -2980,18 +2999,9 @@ vkvideo_gpu_export(
 		return error;
 	}
 
-	/* Scanout image capability fd via BLOB_FD (best-effort if supported). */
-	scanout_fd = -1;
-	if (scanout) {
-		get.handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_BLOB_FD_BIT_ZEDBSD;
-		result = video->vkGetMemoryFdKHR(video->device, &get, &scanout_fd);
-		if (result != VK_SUCCESS)
-			scanout_fd = -1;
-	}
-
-	/* The record keeps both handles, memory metadata, and real Y/UV plane layouts. */
+	/* The record keeps the handle, memory metadata, and real Y/UV plane layouts; the scanout capability comes once the picture is bound. */
 	video->gpu_slots->fd[slot] = fd;
-	video->gpu_slots->scanout_fd[slot] = scanout_fd;
+	video->gpu_slots->scanout_fd[slot] = -1;
 	video->gpu_slots->memory_bytes = requirements->size;
 	video->gpu_slots->memory_type = (uint32_t)chosen;
 	video->gpu_slots->y_stride = (uint32_t)plane0.rowPitch;
@@ -3001,6 +3011,53 @@ vkvideo_gpu_export(
 
 	/* Succeeded: the image's memory and its handles. */
 	return 0;
+}
+
+/*
+ * Exports a bound picture's memory as a scanout image capability
+ * (BLOB_FD), best effort, with the description the kernel recorded for it:
+ * the layout the renderer laid the picture out in, which the picture's
+ * plane layouts do not promise for an optimal image.  Without either (a
+ * kernel that cannot name the layout, a libvulkan without the description)
+ * the picture has no scanout capability and is composed.
+ */
+static void
+vkvideo_gpu_scanout(
+	struct vkvideo_runtime *video,
+	uint32_t slot)
+{
+	VkMemoryGetFdInfoKHR get;
+	struct gpu_image_descriptor image;
+	VkResult result;
+	int scanout_fd;
+
+	/* The description is needed to hand the capability on. */
+	if (video->vkGetMemoryImageDescriptorZEDBSD == NULL)
+		return;
+
+	/* The capability. */
+	memset(&get, 0, sizeof(get));
+	get.sType = VK_STRUCTURE_TYPE_MEMORY_GET_FD_INFO_KHR;
+	get.memory = video->image_memory[slot];
+	get.handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_BLOB_FD_BIT_ZEDBSD;
+	scanout_fd = -1;
+	result = video->vkGetMemoryFdKHR(video->device, &get, &scanout_fd);
+	if (result != VK_SUCCESS)
+		return;
+
+	/* Its description, as the kernel recorded it. */
+	memset(&image, 0, sizeof(image));
+	result = video->vkGetMemoryImageDescriptorZEDBSD(video->device, video->image_memory[slot], &image);
+	if (result != VK_SUCCESS) {
+		media_os_close_descriptor(scanout_fd);
+		return;
+	}
+
+	/* Succeeded: the record keeps both. */
+	video->gpu_slots->scanout_fd[slot] = scanout_fd;
+	video->gpu_slots->scanout_image[slot] = image;
+	if (slot == 0U)
+		media_log("Vulkan Video: scanout pictures tiling 0x%x stride %u CbCr at %u x 64", image.tiling, image.stride, image.layout_parameter & GPU_IMAGE_NV12_UV_OFFSET_MASK);
 }
 
 /*

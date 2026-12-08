@@ -669,6 +669,7 @@ static int gpu_image_validate(struct drv_gpu_device *device, struct gpu_resource
 static int gpu_image_layout_bytes(struct drv_gpu_device *device, const struct gpu_image_descriptor *image, uint64_t limit);
 static int gpu_layouts_ioctl(struct gpu_session *session, uintptr_t argument);
 static void gpu_layouts_default(struct drv_gpu_device *device, struct gpu_image_layouts *request);
+static int gpu_image_export_describe(struct drv_gpu_device *device, struct gpu_session *session, struct gpu_resource *resource, struct gpu_image_descriptor *image);
 static int gpu_layouts_check(const struct drv_gpu_device *device, const struct gpu_image_layouts *request);
 static bool gpu_layout_named(uint32_t tiling, uint32_t parameter);
 static void gpu_shared_release(void *object);
@@ -6881,26 +6882,8 @@ gpu_layouts_default(
 	struct drv_gpu_device *device,
 	struct gpu_image_layouts *request)
 {
-	uint32_t flags;
-
-	/* The uses the device's operations give linear rows. */
-	flags = 0U;
-	if ((device->ops->capabilities & GPU_CAP_COMMAND) != 0U)
-		flags |= GPU_LAYOUT_RENDER | GPU_LAYOUT_SAMPLE;
-	if ((device->ops->capabilities & GPU_CAP_SHARE) != 0U)
-		flags |= GPU_LAYOUT_SHARE;
-	if (request->display_id != 0U && (device->ops->capabilities & GPU_CAP_DISPLAY) != 0U)
-		flags |= GPU_LAYOUT_SCANOUT;
-
-	/* No layout has every use asked for. */
-	if ((flags & request->uses) != request->uses)
-		return;
-
-	/* Linear rows, the one layout every device shares. */
-	request->entry[0].tiling = GPU_IMAGE_LINEAR;
-	request->entry[0].parameter = 0U;
-	request->entry[0].flags = flags;
-	request->count = 1U;
+	/* Succeeded: linear rows with the uses the device's operations give them. */
+	gpu_layouts_linear(device->ops->capabilities, request);
 }
 
 /*
@@ -7048,6 +7031,58 @@ gpu_scanout_import(
 		return error;
 
 	/* Succeeded: the core retains the source handle until after native resource destruction. */
+	return 0;
+}
+
+/*
+ * Gives an exported NV12 picture that names no layout (tiling 0) the
+ * layout its device laid it out in: the backend's answer for the image
+ * bound to the allocation (drv_gpu_layout_ops.describe_image), or linear
+ * rows with the exporter's stride and offsets on a device that names no
+ * layouts of its own (every image it lays out is in linear rows).
+ * EOPNOTSUPP from a device that names layouts but cannot say which one a
+ * picture has; the backend's refusal (no picture bound) as it gave it.
+ * Any other description goes on as it is.
+ */
+static int
+gpu_image_export_describe(
+	struct drv_gpu_device *device,
+	struct gpu_session *session,
+	struct gpu_resource *resource,
+	struct gpu_image_descriptor *image)
+{
+	struct gpu_image_descriptor asked;
+	int error;
+
+	/* A description that names its layout, or not an NV12 picture's. */
+	if (image->tiling != 0U || image->format != GPU_PIXEL_NV12)
+		return 0;
+
+	/* A device without layouts of its own lays the picture out in linear rows. */
+	if (device->ops->layouts == NULL) {
+		image->tiling = GPU_IMAGE_LINEAR;
+		return 0;
+	}
+
+	/* A device with layouts must say which one. */
+	if (device->ops->layouts->describe_image == NULL)
+		return EOPNOTSUPP;
+
+	/* The backend describes the picture bound to the allocation. */
+	asked = *image;
+	error = device->ops->layouts->describe_image(device->private_data,
+						     session->backend,
+						     resource->object,
+						     image);
+	if (error != 0)
+		return error;
+
+	/* The answer may name only the layout and where the picture lies. */
+	error = gpu_image_described_check(&asked, image);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the description names the picture's layout. */
 	return 0;
 }
 
@@ -7345,6 +7380,11 @@ gpu_export_ioctl(
 
 	/* A globally unique but foreign handle does not grant source ownership. */
 	error = gpu_resource_lookup(session, request.handle, &resource);
+	if (error != 0)
+		return error;
+
+	/* An NV12 picture that names no layout gets the one its device laid it out in. */
+	error = gpu_image_export_describe(device, session, resource, &request.image);
 	if (error != 0)
 		return error;
 

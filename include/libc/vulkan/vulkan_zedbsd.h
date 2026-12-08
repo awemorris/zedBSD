@@ -130,6 +130,17 @@ VkResult vkScheduleOverlayZEDBSD(VkSwapchainKHR swapchain, const VkOverlayPresen
 VkResult vkCommitOverlayZEDBSD(VkSwapchainKHR swapchain, const VkOverlayPresentZEDBSD *pPresent);
 VkBool32 vkOverlayBufferInUseZEDBSD(VkSwapchainKHR swapchain, uint64_t handle);
 
+/*
+ * The description the kernel recorded at a memory's last BLOB_FD export
+ * (vkGetMemoryFdKHR with VK_EXTERNAL_MEMORY_HANDLE_TYPE_BLOB_FD_BIT_ZEDBSD):
+ * the picture's layout as the renderer named it, its stride, offsets and
+ * colour bits.  A program that hands the capability on (a decoder's picture
+ * to a compositor) hands this description with it, as the importer's
+ * display checks it against the kernel's.  VK_ERROR_FEATURE_NOT_PRESENT
+ * before such an export.
+ */
+VkResult vkGetMemoryImageDescriptorZEDBSD(VkDevice device, VkDeviceMemory memory, struct gpu_image_descriptor *pDescriptor);
+
 #ifdef __cplusplus
 }
 #endif

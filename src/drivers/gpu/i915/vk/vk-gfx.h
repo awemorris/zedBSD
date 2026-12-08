@@ -35,6 +35,7 @@
 #define DRIVERS_GPU_I915_VK_VK_GFX_H
 
 #include <libc/vulkan/vulkan_core.h>
+#include "../image-layout.h"
 
 #include <stdint.h>
 
@@ -175,6 +176,16 @@ struct i915_gfx_memory {
 
 	/* The blob's object; NULL until the blob arrives and after it leaves. */
 	struct i915_gem_object *object;
+
+	/*
+	 * The NV12 pictures bound to the allocation, and where the first one
+	 * lies: an export of the blob describes it when it is the only one
+	 * (drv_i915_render_describe_nv12).  The record outlives the image, as
+	 * the picture outlives it in the memory.  vk->memories_lock protects
+	 * both.
+	 */
+	uint32_t nv12_count;
+	struct i915_nv12_layout nv12;
 };
 
 /*
