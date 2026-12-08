@@ -238,7 +238,13 @@ struct i915_xd_screen {
  * until the pipe latches it), the one it replaces, whether a flip is
  * armed, whether one never completed (stuck: every later flip is refused
  * and both buffers stay the display's until the screen stops), and the
- * generation of the last flip.
+ * generation of the last flip.  An update armed with a new surface
+ * latches when the witness plane's live surface is that surface; one
+ * that changes only words (a plane's position, colour control, buffer
+ * range) or only turns planes off has no new surface, and latches when
+ * the pipe's frame counter has moved past the frame it was armed in
+ * (by_frame, frame).  missed counts the updates whose writes crossed a
+ * vertical blank (they may have landed in two frames).
  */
 struct i915_xd_flip {
 	uint32_t current;
@@ -247,6 +253,9 @@ struct i915_xd_flip {
 	int armed;
 	int stuck;
 	unsigned gen;
+	int by_frame;
+	uint32_t frame;
+	unsigned missed;
 };
 
 /* Why a flip is refused: the screen is not lit, retained, busy, stuck, the same buffer, an unaligned one. */
@@ -357,6 +366,12 @@ void drv_i915_xd_flip_arm(struct i915_xd_flip *flip, uint32_t surface);
 unsigned drv_i915_xd_flip_judge(struct i915_xd_flip *flip, int event_error, uint32_t live);
 int drv_i915_xd_flip_idle(struct i915_xd_flip *flip, uint32_t live);
 int drv_i915_xd_flip_settled(struct i915_xd_flip *flip, int event_error, uint32_t live);
+unsigned drv_i915_xd_flip_refused_update(const struct i915_xd_flip *flip, int lit, int retained, uint32_t surface, int words);
+void drv_i915_xd_flip_arm_words(struct i915_xd_flip *flip, uint32_t frame);
+int drv_i915_xd_flip_idle_at(struct i915_xd_flip *flip, uint32_t live, uint32_t frame);
+unsigned drv_i915_xd_flip_judge_at(struct i915_xd_flip *flip, int event_error, uint32_t live, uint32_t frame);
+void drv_i915_xd_flip_note_window(struct i915_xd_flip *flip, int crossed);
+int drv_i915_xd_flip_errno(unsigned refused);
 int drv_i915_xd_screen_run_verdict(const struct i915_xd_run_outcome *outcome, struct i915_xd_run_result *result);
 
 #endif /* DRIVERS_GPU_I915_DISPLAY_XD_SCREEN_H */

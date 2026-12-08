@@ -51,7 +51,6 @@ static unsigned i915_xd_planes_shape(const struct i915_xd_planes_input *input);
 static uint64_t i915_xd_planes_adjust(uint64_t rate, const struct i915_xd_planes_surface *surface);
 static uint64_t i915_xd_planes_relative(const struct i915_xd_planes_surface *surface);
 static void i915_xd_planes_fit(struct i915_xd_wm_level *level, const struct i915_xd_ddb *ddb);
-static uint32_t i915_xd_planes_word(const struct i915_xd_wm_level *level);
 static uint32_t i915_xd_planes_div_round_up(uint64_t numerator, uint64_t denominator);
 
 /*
@@ -389,36 +388,11 @@ drv_i915_xd_planes_write(
 	const struct i915_xd_planes_input *input,
 	const struct i915_xd_planes_plan *plan)
 {
-	const struct i915_xd_plane_wm *wm;
-	const struct i915_xd_ddb *ddb;
 	unsigned index;
-	unsigned level;
-	unsigned plane;
-	uint32_t word;
 
-	/* Each plane of the plan. */
-	for (index = 0U; index < plan->count; index++) {
-		plane = input->surface[index].plane;
-		wm = &plan->wm[index];
-		ddb = &plan->ddb[index];
-
-		/* The levels and the transition. */
-		for (level = 0U; level < plan->wm_levels && level < I915_XD_WM_LEVELS; level++)
-			drv_i915_xd_io_write(io, I915_XD_PLANE_N(I915_XD_PLANE_WM(pipe, level), plane), i915_xd_planes_word(&wm->level[level]));
-		drv_i915_xd_io_write(io, I915_XD_PLANE_N(I915_XD_PLANE_WM_TRANS(pipe), plane), i915_xd_planes_word(&wm->trans));
-
-		/* The hardware SAGV levels. */
-		if (platform->hw_sagv_wm) {
-			drv_i915_xd_io_write(io, I915_XD_PLANE_N(I915_XD_PLANE_WM_SAGV(pipe), plane), i915_xd_planes_word(&wm->sagv));
-			drv_i915_xd_io_write(io, I915_XD_PLANE_N(I915_XD_PLANE_WM_SAGV_TRANS(pipe), plane), i915_xd_planes_word(&wm->sagv_trans));
-		}
-
-		/* The buffer range (end less one; none is 0). */
-		word = 0U;
-		if (ddb->end != 0U)
-			word = i915_xd_field_put(I915_XD_BUF_CFG_END, ddb->end - 1U) | i915_xd_field_put(I915_XD_BUF_CFG_START, ddb->start);
-		drv_i915_xd_io_write(io, I915_XD_PLANE_N(I915_XD_PLANE_BUF_CFG(pipe), plane), word);
-	}
+	/* Each plane of the plan, on its own plane's words. */
+	for (index = 0U; index < plan->count; index++)
+		drv_i915_xd_wm_write_plane_n(io, platform, pipe, input->surface[index].plane, plan->wm_levels, &plan->wm[index], 0, &plan->ddb[index]);
 }
 
 /* Names a refusal for the log. */
@@ -545,24 +519,6 @@ i915_xd_planes_fit(
 	level->blocks = 0U;
 	level->lines = 0U;
 	level->min_ddb = 0U;
-}
-
-/* Encodes a watermark level as its register word. */
-static uint32_t
-i915_xd_planes_word(
-	const struct i915_xd_wm_level *level)
-{
-	uint32_t word;
-
-	/* The blocks and the lines, the enable and the lines ignored. */
-	word = i915_xd_field_put(I915_XD_WM_BLOCKS, level->blocks) | i915_xd_field_put(I915_XD_WM_LINES, level->lines);
-	if (level->enable)
-		word |= I915_XD_WM_ENABLE;
-	if (level->ignore_lines)
-		word |= I915_XD_WM_IGNORE_LINES;
-
-	/* Succeeded: the word. */
-	return word;
 }
 
 /* Divides, rounding up (0 for a zero divisor). */

@@ -40,6 +40,9 @@
 #define I915_XD_PICTURE_RESIDENT	0U
 #define I915_XD_PICTURE_HEAD		1U
 
+/* The universal planes of a pipe a screen's buffer may be put on (1 to 5). */
+#define I915_XD_PICTURE_PLANES		5U
+
 /*
  * The device's port PLLs, by their select number: the two combo PLLs,
  * the Thunderbolt PLL the Type-C ports share, and the four Type-C ports'
@@ -153,7 +156,8 @@ struct i915_xd_picture_config {
  * buffer the plan gave; what the CD clock and the bandwidth need; the
  * display kept out of DC states, the power held for the pipe, the
  * display buffer now; a dark not confirmed or a screen retained; the
- * flips; the user's brightness; the commits and their errors.
+ * flips (with the updates whose writes crossed a blank, and the plane
+ * the buffer is on); the user's brightness; the commits and their errors.
  */
 struct i915_xd_picture_status {
 	int prepared;
@@ -202,6 +206,8 @@ struct i915_xd_picture_status {
 	int flip_pending;
 	int flip_stuck;
 	unsigned flip_gen;
+	unsigned flip_missed;
+	unsigned plane_index;
 	int flip_event_ref;
 	unsigned events_cancelled;
 	uint32_t backlight_min;
@@ -365,6 +371,8 @@ int drv_i915_xd_picture_flip(struct i915_xd_pictures *pictures, unsigned screen,
 int drv_i915_xd_picture_flip_nowait(struct i915_xd_pictures *pictures, unsigned screen, uint32_t surface, struct i915_xd_picture_flip *result);
 int drv_i915_xd_picture_flip_frame(struct i915_xd_pictures *pictures, unsigned screen, uint32_t surface, uint32_t pitch, int rgbx, struct i915_xd_picture_flip *result);
 int drv_i915_xd_picture_flip_poll(struct i915_xd_pictures *pictures, unsigned screen);
+int drv_i915_xd_picture_plane_place(struct i915_xd_pictures *pictures, unsigned screen, unsigned index, int premultiplied);
+int drv_i915_xd_picture_flip_words(struct i915_xd_pictures *pictures, unsigned screen, struct i915_xd_picture_flip *result);
 int drv_i915_xd_picture_flip_wait(struct i915_xd_pictures *pictures, unsigned screen);
 int drv_i915_xd_picture_flip_settle(struct i915_xd_pictures *pictures, unsigned screen);
 int drv_i915_xd_picture_brightness(struct i915_xd_pictures *pictures, unsigned screen, uint32_t level, uint32_t max);

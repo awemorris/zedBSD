@@ -889,7 +889,8 @@ drv_i915_present_adopt_read(
 
 /*
  * Hears a vblank of a pipe (from the display interrupt): on the resident
- * output's pipe, with a presented number armed, the plane's live surface
+ * output's pipe, with a presented number armed, the live surface of the
+ * plane the desktop is on
  * says whether that flip latched.  An armed flip holds the vblank
  * interrupt's reference until it is retired, so the vblank that latches it
  * comes here.  Nothing is read without an armed number.
@@ -921,7 +922,7 @@ drv_i915_present_vblank(
 		return;
 
 	/* The plane's live surface adopts the armed number when it is the armed one. */
-	live = drv_i915_xd_io_read(&display->xd.io, I915_XD_PLANE_SURFLIVE(pipe));
+	live = drv_i915_xd_io_read(&display->xd.io, I915_XD_PLANE_N(I915_XD_PLANE_SURFLIVE(pipe), drv_i915_xd_plane_index(&pic->plane)));
 	(void)drv_i915_present_adopt_live(rd, live);
 }
 

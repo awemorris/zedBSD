@@ -695,10 +695,11 @@ drv_i915_xd_flip_arm(
 	struct i915_xd_flip *flip,
 	uint32_t surface)
 {
-	/* The buffers (the caller counted the flip's generation when it passed the refusals). */
+	/* The buffers (the caller counted the flip's generation when it passed the refusals); the new surface tells the latch. */
 	flip->old = flip->current;
 	flip->pending = surface;
 	flip->armed = 1;
+	flip->by_frame = 0;
 }
 
 /*
@@ -777,6 +778,167 @@ drv_i915_xd_flip_settled(
 	flip->current = flip->pending;
 	flip->armed = 0;
 	return 0;
+}
+
+/*
+ * Tells why an update of a screen's planes is refused, as
+ * drv_i915_xd_flip_refused() does a flip's, but for an update that also
+ * changes words (words nonzero: a plane moved, its colour control or
+ * range changed, a plane turned on or off), which is not refused for
+ * naming the buffer already displayed.
+ */
+unsigned
+drv_i915_xd_flip_refused_update(
+	const struct i915_xd_flip *flip,
+	int lit,
+	int retained,
+	uint32_t surface,
+	int words)
+{
+	unsigned refused;
+
+	/* The flip's refusals. */
+	refused = drv_i915_xd_flip_refused(flip, lit, retained, surface);
+
+	/* The same buffer is an update when its words change. */
+	if (refused == I915_XD_FLIP_SAME && words)
+		return I915_XD_FLIP_OK;
+
+	/* Reports the refusal, or none. */
+	return refused;
+}
+
+/*
+ * Records an update armed without a new surface (words only, or planes
+ * turned off) in a frame of the pipe: it latches when the frame counter
+ * has moved past that frame.  The buffer displayed stays the current
+ * one, and the display may read it and the previous one until then.
+ */
+void
+drv_i915_xd_flip_arm_words(
+	struct i915_xd_flip *flip,
+	uint32_t frame)
+{
+	/* The buffers stay; the frame tells the latch. */
+	flip->old = flip->current;
+	flip->pending = flip->current;
+	flip->armed = 1;
+	flip->by_frame = 1;
+	flip->frame = frame;
+}
+
+/*
+ * Tells whether no update is pending, as drv_i915_xd_flip_idle() does,
+ * judging an update without a new surface by the pipe's frame counter
+ * (frame, read now) and one with a new surface by the witness plane's
+ * live surface (live).  Returns 1 when none is pending (a stuck one
+ * included), 0 while the armed update waits for its vertical blank.
+ */
+int
+drv_i915_xd_flip_idle_at(
+	struct i915_xd_flip *flip,
+	uint32_t live,
+	uint32_t frame)
+{
+	int idle;
+
+	/* An update with a new surface: its live surface. */
+	if (!flip->by_frame) {
+		idle = drv_i915_xd_flip_idle(flip, live);
+		return idle;
+	}
+
+	/* Nothing armed, or an update that will never complete. */
+	if (!flip->armed || flip->stuck)
+		return 1;
+
+	/* The pipe is still in the frame the update was armed in. */
+	if (frame == flip->frame)
+		return 0;
+
+	/* Succeeded: the update latched at the blank after its frame. */
+	flip->armed = 0;
+	flip->by_frame = 0;
+	return 1;
+}
+
+/*
+ * Judges an update whose event was waited for, as drv_i915_xd_flip_judge()
+ * does a flip, judging an update without a new surface by the frame
+ * counter: done when it moved past the arming frame, stuck when the
+ * event did not come or the frame did not move.  Returns
+ * I915_XD_FLIP_DONE, _NOT_LATCHED or _TIMEOUT.
+ */
+unsigned
+drv_i915_xd_flip_judge_at(
+	struct i915_xd_flip *flip,
+	int event_error,
+	uint32_t live,
+	uint32_t frame)
+{
+	unsigned judged;
+
+	/* An update with a new surface: its live surface. */
+	if (!flip->by_frame) {
+		judged = drv_i915_xd_flip_judge(flip, event_error, live);
+		return judged;
+	}
+
+	/* No event: the completion may still come; both buffers stay. */
+	if (event_error != 0) {
+		flip->stuck = 1;
+		return I915_XD_FLIP_TIMEOUT;
+	}
+
+	/* The event came in the arming frame. */
+	if (frame == flip->frame) {
+		flip->stuck = 1;
+		return I915_XD_FLIP_NOT_LATCHED;
+	}
+
+	/* Succeeded: the update latched. */
+	flip->armed = 0;
+	flip->by_frame = 0;
+	return I915_XD_FLIP_DONE;
+}
+
+/* Counts an update whose writes crossed a vertical blank (the update's report said so). */
+void
+drv_i915_xd_flip_note_window(
+	struct i915_xd_flip *flip,
+	int crossed)
+{
+	/* One more update that missed its window. */
+	if (crossed)
+		flip->missed++;
+}
+
+/*
+ * Reports the error a refused flip or update gives its caller: EBUSY while
+ * one is armed, after one stuck (the display keeps both buffers until the
+ * screen stops or the lease ends) and on a retained screen; ENXIO when the
+ * screen is not lit; EALREADY for the buffer already displayed; EINVAL
+ * for a surface off a page; 0 for none.
+ */
+int
+drv_i915_xd_flip_errno(
+	unsigned refused)
+{
+	/* Each refusal. */
+	switch (refused) {
+	case I915_XD_FLIP_OK:
+		return 0;
+	case I915_XD_FLIP_BUSY:
+	case I915_XD_FLIP_STUCK:
+	case I915_XD_FLIP_RETAINED:
+		return EBUSY;
+	case I915_XD_FLIP_NOT_LIT:
+		return ENXIO;
+	case I915_XD_FLIP_SAME:
+		return EALREADY;
+	default:
+		return EINVAL;
+	}
 }
 
 /*

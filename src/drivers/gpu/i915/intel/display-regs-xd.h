@@ -1677,7 +1677,10 @@
  * Values referenced: Linux v6.8.12 drivers/gpu/drm/i915/i915_reg.h
  * (_PLANE_KEYVAL_1_A, _PLANE_KEYMSK_1_A, PLANE_KEYMSK_ALPHA_ENABLE,
  * _PLANE_KEYMAX_1_A, PLANE_KEYMAX_ALPHA_MASK, _PLANE_AUX_DIST_1_A,
- * _PLANE_CUS_CTL_1_A, PLANE_COLOR_PLANE_GAMMA_DISABLE).
+ * _PLANE_CUS_CTL_1_A, PLANE_COLOR_PLANE_GAMMA_DISABLE,
+ * PLANE_COLOR_ALPHA_SW_PREMULTIPLY), and the HDR planes, which alone have a
+ * chroma upsampler (display/skl_universal_plane.c icl_hdr_plane_mask:
+ * planes 1 to 3).
  */
 #define I915_XD_PLANE_KEYVAL(pipe)		(0x70194U + I915_XD_PIPE_STRIDE * (pipe))
 #define I915_XD_PLANE_KEYMSK(pipe)		(0x70198U + I915_XD_PIPE_STRIDE * (pipe))
@@ -1687,5 +1690,7 @@
 #define I915_XD_PLANE_AUX_DIST(pipe)		(0x701c0U + I915_XD_PIPE_STRIDE * (pipe))
 #define I915_XD_PLANE_CUS_CTL(pipe)		(0x701c8U + I915_XD_PIPE_STRIDE * (pipe))
 #define I915_XD_PLANE_COLOR_GAMMA_OFF		0x00002000U
+#define I915_XD_PLANE_COLOR_ALPHA_PREMULTIPLIED	0x00000020U
+#define I915_XD_PLANE_HDR_LAST			3U
 
 #endif /* DRIVERS_GPU_I915_INTEL_DISPLAY_REGS_XD_H */
