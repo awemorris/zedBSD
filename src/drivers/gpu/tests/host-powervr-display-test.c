@@ -757,7 +757,7 @@ test_overlay(
 	objects[0] = resource;
 
 	/* The backend's commit. */
-	error = output_commit(&board_display, session, objects, &request);
+	error = output_commit(&board_display, session, objects, NULL, &request);
 	*sequence = request.sequence;
 
 	/* Reports the backend's answer. */
@@ -791,7 +791,7 @@ test_hide(
 	objects[0] = NULL;
 
 	/* The backend's commit. */
-	error = output_commit(&board_display, session, objects, &request);
+	error = output_commit(&board_display, session, objects, NULL, &request);
 	*sequence = request.sequence;
 
 	/* Reports the backend's answer. */

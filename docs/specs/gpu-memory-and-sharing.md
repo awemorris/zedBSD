@@ -118,6 +118,14 @@ rows with the uses its capabilities give; the nvrtx driver is the one in the
 tree that names its own (NVIDIA block linear, `GPU_IMAGE_NV_BLOCK_LINEAR`). A
 `tiling` value has the layout family in its high 16 bits (`GPU_IMAGE_FAMILY_*`)
 and the layout in the low 16; `GPU_IMAGE_LINEAR` (1) is common to every device.
+`GPU_IMAGE_INTEL_TILE_Y` is Intel's legacy Y tiles (128 bytes by 32 rows, stride
+a multiple of 128, offset of 4 KiB); an NV12 picture in it keeps the linear
+NV12's `layout_parameter` (CbCr offset, colour space, range) with the CbCr half on
+a row of tiles. The export checks an NV12 picture's parameter and shape in every
+layout, bounds a linear one by its rows and any other by the bytes the device's
+layout says it takes. A display commit hands the backend the descriptor each
+imported image carried; a plane of a layout other than linear rows must name its
+descriptor's stride and offset. No driver exports Intel's layout yet.
 Which display generations take an image is still the answer of
 `GPU_DISPLAY_CONSTRAINTS`.
 

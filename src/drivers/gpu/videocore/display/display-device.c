@@ -129,7 +129,7 @@ static int shared_frame(struct display_device *controller, const struct display_
 static int copy_present(struct display_device *controller, struct display_session *session, const struct display_resource *resource, struct gpu_display_present *request);
 static int output_adoption_wait(void *opaque, void *private_session, uint64_t lease, uint64_t *sequence, uint64_t *adopted);
 static void lease_owner(struct display_session *session, uint64_t lease, struct bcm2711_flip_owner *owner);
-static int output_commit(void *opaque, void *private_session, void *const *objects, struct gpu_display_commit *request);
+static int output_commit(void *opaque, void *private_session, void *const *objects, const struct gpu_image_descriptor *const *images, struct gpu_display_commit *request);
 static int commit_change(struct display_device *controller, struct display_session *session, void *object, const struct gpu_display_plane_state *state, struct bcm2711_flip_change *change);
 static int output_overlay_info(void *opaque, void *private_session, struct gpu_display_overlay_info *request);
 static int output_cursor_set(void *opaque, void *private_session, void *private_resource, const struct gpu_display_cursor_image *request);
@@ -1233,6 +1233,7 @@ output_commit(
 	void *opaque,
 	void *private_session,
 	void *const *objects,
+	const struct gpu_image_descriptor *const *images,
 	struct gpu_display_commit *request)
 {
 	struct display_device *controller;
@@ -1243,6 +1244,9 @@ output_commit(
 	uint64_t adopted;
 	uint32_t index;
 	int error;
+
+	/* The HVS scans linear rows only; the planes' words describe them, not the descriptors. */
+	(void)images;
 
 	/* Only the lease's own open changes its planes, on the output generation it leases. */
 	controller = opaque;

@@ -250,9 +250,9 @@ struct gpu_display_present {
  * ENXIO when disconnected.  An output whose presents return only once
  * adopted answers at once.  These are the framework's terms; the drivers
  * still differ (the reference, gpu-display and gpu-drivers, says which):
- * only bcm2711 and ghci cap a call at a second, only bcm2711 ends the wait
- * on a signal, and venus refuses another open's lease with EPERM, i915
- * with EINVAL.
+ * only bcm2711, ghci and i915 cap a call at a second, only bcm2711 ends
+ * the wait on a signal, and venus refuses another open's lease with
+ * EPERM, i915 with EINVAL.
  */
 struct gpu_display_wait {
 	uint32_t version;

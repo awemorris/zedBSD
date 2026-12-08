@@ -99,6 +99,18 @@
 #define GPU_IMAGE_NV_BLOCK_HEIGHT_MASK	0x0000000fU
 #define GPU_IMAGE_NV_KIND_SHIFT		8U
 #define GPU_IMAGE_NV_KIND_MASK		0x0000ff00U
+
+/*
+ * Intel's legacy Y tiles: tiles of 4 KiB, 128 bytes by 32 rows, each tile
+ * eight columns of 16 bytes by 32 rows, the tiles in rows stride bytes
+ * apart; stride is a multiple of 128, offset a multiple of 4 KiB, and an
+ * image takes stride * (height rounded up to 32) bytes.  An RGB image has
+ * layout_parameter 0.  An NV12 picture's layout_parameter is the linear
+ * NV12's (the CbCr offset in 64-byte units, the colour space, the full
+ * range): its CbCr half lies a multiple of stride * 32 bytes after the
+ * Y half and takes stride * (height / 2 rounded up to 32) bytes.
+ */
+#define GPU_IMAGE_INTEL_TILE_Y		0x00030001U
 #define GPU_HANDLE_CLOEXEC		1U
 #define GPU_HANDLE_CLOFORK		2U
 #define GPU_COPY_MAX			65536U

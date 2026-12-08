@@ -44,6 +44,7 @@
 #include <limits.h>
 #include <stddef.h>
 #include "gpu-display-flags.h"
+#include "gpu-image-check.h"
 
 /* How long a stop sleeps while a worker leaves, before it reaps again, in milliseconds (a tick at least). */
 #define GPU_WORKER_EXIT_POLL_MS 1U
@@ -211,6 +212,14 @@ struct gpu_resource {
 	struct kernel_handle *scanout_source;
 	uint32_t image_format;
 	uint32_t layout_parameter;
+
+	/*
+	 * The descriptor the import carried (has_image: the resource was
+	 * imported from a shared allocation with one), which a commit hands
+	 * the display backend with the plane that names the resource.
+	 */
+	struct gpu_image_descriptor image;
+	int has_image;
 
 	/*
 	 * The ungated display operations using the resource now (the session's
@@ -6207,6 +6216,7 @@ gpu_commit_record(
 	struct drv_gpu_device *device;
 	struct gpu_resource *resources[1 + GPU_DISPLAY_OVERLAY_MAX];
 	void *objects[1 + GPU_DISPLAY_OVERLAY_MAX];
+	const struct gpu_image_descriptor *images[1 + GPU_DISPLAY_OVERLAY_MAX];
 	const struct gpu_display_plane_state *state;
 	uint64_t image_bytes;
 	uint32_t index;
@@ -6222,6 +6232,7 @@ gpu_commit_record(
 	/* Pins each named image and checks it lies inside native shared storage. */
 	kern_memset(resources, 0, sizeof(resources));
 	kern_memset(objects, 0, sizeof(objects));
+	kern_memset(images, 0, sizeof(images));
 	pinned = 0;
 	for (index = 0; index < request->count; index++) {
 		/* A plane keeping its image names no storage. */
@@ -6235,6 +6246,8 @@ gpu_commit_record(
 			break;
 		pinned++;
 		objects[index] = resources[index]->object;
+		if (resources[index]->has_image)
+			images[index] = &resources[index]->image;
 
 		/* Planes show native shared allocations, never ordinary copied storage. */
 		if (resources[index]->kind != GPU_RESOURCE_BLOB && resources[index]->kind != GPU_RESOURCE_SCANOUT) {
@@ -6244,29 +6257,20 @@ gpu_commit_record(
 
 		/* Every plane row lies inside the storage. */
 		if (state->format == GPU_PIXEL_NV12) {
-			uint64_t uv_offset;
-			uint64_t param_uv;
-			uint64_t chroma_bytes;
-
 			if (resources[index]->kind == GPU_RESOURCE_SCANOUT &&
 			    resources[index]->image_format != GPU_PIXEL_NV12) {
 				error = EINVAL;
 				break;
 			}
-			uv_offset = (uint64_t)state->stride * state->height;
-			if (resources[index]->image_format == GPU_PIXEL_NV12) {
-				param_uv = (uint64_t)(resources[index]->layout_parameter & GPU_IMAGE_NV12_UV_OFFSET_MASK) << GPU_IMAGE_NV12_UV_OFFSET_SHIFT;
-				if (param_uv != 0U)
-					uv_offset = param_uv;
-			}
-			chroma_bytes = (uint64_t)state->stride * (state->height / 2U);
-			if (state->offset > resources[index]->bytes ||
-			    uv_offset < (uint64_t)state->stride * state->height ||
-			    uv_offset > resources[index]->bytes - state->offset ||
-			    chroma_bytes > resources[index]->bytes - state->offset - uv_offset) {
-				error = EINVAL;
+
+			/* Linear rows by the stride; a device layout by its descriptor (gpu-image-check.h). */
+			error = gpu_commit_nv12_check(state,
+			    resources[index]->bytes,
+			    resources[index]->image_format == GPU_PIXEL_NV12,
+			    resources[index]->layout_parameter,
+			    images[index]);
+			if (error != 0)
 				break;
-			}
 		} else {
 			image_bytes = (uint64_t)state->stride * state->height;
 			if (state->offset > resources[index]->bytes || image_bytes > resources[index]->bytes - state->offset) {
@@ -6278,7 +6282,7 @@ gpu_commit_record(
 
 	/* The backend records every plane at once, or none. */
 	if (error == 0)
-		error = device->ops->display->commit(device->private_data, session->backend, (void *const *)objects, request);
+		error = device->ops->display->commit(device->private_data, session->backend, (void *const *)objects, images, request);
 
 	/* The backend holds its own references now; every pin ends. */
 	for (index = 0; index < request->count && pinned != 0U; index++) {
@@ -7001,9 +7005,7 @@ gpu_image_validate(
 	const struct gpu_image_descriptor *image)
 {
 	uint64_t bytes;
-	uint64_t uv_offset;
-	uint64_t chroma_bytes;
-	uint32_t colorspace;
+	int device_layout;
 	int error;
 
 	/* The sharing contract has one fixed public metadata layout. */
@@ -7018,17 +7020,10 @@ gpu_image_validate(
 	if (resource->kind != GPU_RESOURCE_BLOB || image->allocation_bytes != resource->bytes)
 		return EINVAL;
 
-	/* Linear rows have no variant except NV12; a layout of the device's own needs a device that names layouts. */
+	/* Linear rows have no variant except NV12's (checked below); a layout of the device's own needs a device that names layouts. */
 	if (image->tiling == GPU_IMAGE_LINEAR) {
-		if (image->format == GPU_PIXEL_NV12) {
-			if ((image->layout_parameter & ~GPU_IMAGE_NV12_KNOWN_MASK) != 0U)
-				return EINVAL;
-			colorspace = (image->layout_parameter & GPU_IMAGE_NV12_COLORSPACE_MASK) >> GPU_IMAGE_NV12_COLORSPACE_SHIFT;
-			if (colorspace > GPU_IMAGE_NV12_BT2020)
-				return EINVAL;
-		} else if (image->layout_parameter != 0U) {
+		if (image->format != GPU_PIXEL_NV12 && image->layout_parameter != 0U)
 			return EINVAL;
-		}
 	} else if (device->ops->layouts == NULL) {
 		return EOPNOTSUPP;
 	}
@@ -7047,27 +7042,22 @@ gpu_image_validate(
 	    image->format != GPU_PIXEL_NV12)
 		return EOPNOTSUPP;
 
+	/*
+	 * NV12: linear rows bounded by the stride, a layout of the device's
+	 * own (its tiles) by the bytes the device says it takes, which count
+	 * the last rows of tiles the rows' sum would miss.
+	 */
 	if (image->format == GPU_PIXEL_NV12) {
-		if (image->tiling != GPU_IMAGE_LINEAR)
-			return EOPNOTSUPP;
-		if (image->width < 2U ||
-		    image->height < 2U ||
-		    (image->width & 1U) != 0U ||
-		    (image->height & 1U) != 0U ||
-		    image->height > UINT32_MAX / 2U)
-			return EINVAL;
-		if (image->stride < image->width || (image->stride & 3U) != 0U)
-			return EINVAL;
-		if (image->offset > UINT32_MAX || image->offset > resource->bytes)
-			return EINVAL;
-		uv_offset = (uint64_t)(image->layout_parameter & GPU_IMAGE_NV12_UV_OFFSET_MASK) << GPU_IMAGE_NV12_UV_OFFSET_SHIFT;
-		if (uv_offset == 0U)
-			uv_offset = (uint64_t)image->stride * image->height;
-		chroma_bytes = (uint64_t)image->stride * (image->height / 2U);
-		if (uv_offset < (uint64_t)image->stride * image->height ||
-		    uv_offset > resource->bytes - image->offset ||
-		    chroma_bytes > resource->bytes - image->offset - uv_offset)
-			return EINVAL;
+		error = gpu_image_nv12_check(image, resource->bytes, &device_layout);
+		if (error != 0)
+			return error;
+		if (!device_layout)
+			return 0;
+		error = gpu_image_layout_bytes(device, image, resource->bytes - image->offset);
+		if (error != 0)
+			return error;
+
+		/* Succeeded: the device's layout keeps the picture inside this allocation. */
 		return 0;
 	}
 
@@ -7493,6 +7483,8 @@ gpu_import_ioctl(
 	request.image = shared->image;
 	resource->image_format = shared->image.format;
 	resource->layout_parameter = shared->image.layout_parameter;
+	resource->image = shared->image;
+	resource->has_image = 1;
 	if (foreign != 0)
 		resource->scanout_source = handle;
 	else
