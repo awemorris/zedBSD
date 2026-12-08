@@ -14,6 +14,8 @@
 
 #include <uapi/gpu-display.h>
 
+struct gpu_image_descriptor;
+
 /*
  * Immutable display operations shared by every instance of one GPU backend.
  * The core passes validated kernel request copies and resolves presentation
@@ -89,12 +91,17 @@ struct drv_gpu_display_ops {
 	 * checked request from a writable open (defined flags, distinct planes,
 	 * the primary named for COMMIT_WAIT, every named image inside its
 	 * storage) with objects[i] the pinned storage of planes[i] when it names
-	 * an IMAGE (NULL otherwise); it records without waiting, fills each
-	 * plane's result, sequence and adopted, and the core waits through
-	 * adoption_wait for COMMIT_WAIT.  overlay_info gets a checked request from
-	 * a readable open.
+	 * an IMAGE (NULL otherwise) and images[i] the descriptor its import
+	 * carried (the tiling, stride, offset and layout parameter the exporting
+	 * device gave; NULL for a plane without an image or storage without a
+	 * descriptor), valid while the callback runs; a plane of a layout other
+	 * than linear rows names its descriptor's stride and offset, and the
+	 * backend bounds it by the layout.  It records without waiting, fills
+	 * each plane's result, sequence and adopted, and the core waits through
+	 * adoption_wait for COMMIT_WAIT.  overlay_info gets a checked request
+	 * from a readable open.
 	 */
-	int (*commit)(void *, void *, void *const *, struct gpu_display_commit *);
+	int (*commit)(void *, void *, void *const *, const struct gpu_image_descriptor *const *, struct gpu_display_commit *);
 	int (*overlay_info)(void *, void *, struct gpu_display_overlay_info *);
 
 	/*

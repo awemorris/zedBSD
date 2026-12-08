@@ -38,6 +38,7 @@ struct i915_context;
 struct i915_device;
 struct i915_engine;
 struct i915_ppgtt;
+struct i915_overlay_request;
 struct i915_present_direct_request;
 struct i915_session;
 
@@ -93,6 +94,13 @@ struct i915_worker_present {
 
 	/* A shared frame of the resident output that may be scanned out directly; NULL for any other. */
 	struct i915_present_direct_request *direct;
+
+	/*
+	 * A commit of the resident output's planes (display/overlay.h): the
+	 * overlay picture to show or hide, with the frame above as the
+	 * desktop's new buffer when one is named; NULL for a presentation.
+	 */
+	struct i915_overlay_request *commit;
 };
 
 int drv_i915_worker_create(struct i915_device *device);

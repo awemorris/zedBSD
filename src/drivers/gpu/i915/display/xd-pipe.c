@@ -944,8 +944,9 @@ drv_i915_xd_plane_check(
  * Fills the control words of a plane of linear XRGB8888: the enable and
  * the format, the R, G, B, X byte order for a buffer laid out so (the
  * format tables' XBGR8888), on display 13 one arbiter slot (a 4-byte
- * pixel); the colour control with the plane gamma off (the format has no
- * alpha).
+ * pixel); the colour control with the plane gamma off, and the alpha
+ * byte ignored or, for a plane with premultiplied alpha, blended (as
+ * glk_plane_color_ctl_alpha does for a premultiplied blend).
  *
  * Procedure referenced: Linux v6.8.12 drivers/gpu/drm/i915/display/skl_universal_plane.c
  * (skl_plane_ctl, skl_plane_ctl_format, adlp_plane_ctl_arb_slots,
@@ -963,16 +964,34 @@ drv_i915_xd_plane_words(
 	if (platform->display_ver == 13U)
 		plane->ctl |= i915_xd_field_put(I915_XD_PLANE_CTL_ARB_SLOTS, 1U);
 
-	/* The colour control. */
+	/* The colour control; a premultiplied alpha blends the plane over those below. */
 	plane->color_ctl = I915_XD_PLANE_COLOR_GAMMA_OFF;
+	if (plane->premultiplied)
+		plane->color_ctl |= I915_XD_PLANE_COLOR_ALPHA_PREMULTIPLIED;
 }
 
 /*
- * Writes the words of the first plane that do not arm an update: the
+ * Reports which plane a plane's words go to: its index, 1 to 5 (an index
+ * of 0 is the first plane).
+ */
+unsigned
+drv_i915_xd_plane_index(
+	const struct i915_xd_plane *plane)
+{
+	/* The first plane unless another is named. */
+	if (plane->index == 0U)
+		return 1U;
+
+	/* Succeeded: the plane named. */
+	return plane->index;
+}
+
+/*
+ * Writes the words of the plane (plane->index) that do not arm an update: the
  * stride in 64-byte units, the position, the size (less one), the
  * colour key (none) with the plane alpha, the offset (0), the auxiliary
- * distance (no auxiliary surface), the chroma upsampler (off) and the
- * colour control.  The pipe's watermarks follow (the caller's).
+ * distance (no auxiliary surface), the chroma upsampler (off; only the
+ * HDR planes have one) and the colour control.  The pipe's watermarks follow (the caller's).
  *
  * Procedure referenced: Linux v6.8.12 drivers/gpu/drm/i915/display/skl_universal_plane.c
  * (icl_plane_update_noarm, skl_plane_keymsk, skl_plane_keymax).
@@ -984,31 +1003,34 @@ drv_i915_xd_plane_noarm(
 {
 	uint32_t keymsk;
 	unsigned pipe;
+	unsigned index;
 
 	/* The stride, the position and the size. */
 	pipe = plane->pipe;
+	index = drv_i915_xd_plane_index(plane);
 	drv_i915_xd_io_step(io, "xd-pipe plane");
-	drv_i915_xd_io_write(io, I915_XD_PLANE_STRIDE(pipe), i915_xd_field_put(I915_XD_PLANE_STRIDE_UNITS, plane->pitch / I915_XD_PLANE_PITCH_UNIT));
-	drv_i915_xd_io_write(io, I915_XD_PLANE_POS(pipe), i915_xd_pipe_pair(plane->x, plane->y));
-	drv_i915_xd_io_write(io, I915_XD_PLANE_SIZE(pipe), i915_xd_pipe_pair(plane->width - 1U, plane->height - 1U));
+	drv_i915_xd_io_write(io, I915_XD_PLANE_N(I915_XD_PLANE_STRIDE(pipe), index), i915_xd_field_put(I915_XD_PLANE_STRIDE_UNITS, plane->pitch / I915_XD_PLANE_PITCH_UNIT));
+	drv_i915_xd_io_write(io, I915_XD_PLANE_N(I915_XD_PLANE_POS(pipe), index), i915_xd_pipe_pair(plane->x, plane->y));
+	drv_i915_xd_io_write(io, I915_XD_PLANE_N(I915_XD_PLANE_SIZE(pipe), index), i915_xd_pipe_pair(plane->width - 1U, plane->height - 1U));
 
 	/* No colour key; a translucent plane enables the constant alpha. */
 	keymsk = 0U;
 	if (plane->alpha < 0xffU)
 		keymsk |= I915_XD_PLANE_KEYMSK_ALPHA;
-	drv_i915_xd_io_write(io, I915_XD_PLANE_KEYVAL(pipe), 0U);
-	drv_i915_xd_io_write(io, I915_XD_PLANE_KEYMSK(pipe), keymsk);
-	drv_i915_xd_io_write(io, I915_XD_PLANE_KEYMAX(pipe), i915_xd_field_put(I915_XD_PLANE_KEYMAX_ALPHA, plane->alpha));
+	drv_i915_xd_io_write(io, I915_XD_PLANE_N(I915_XD_PLANE_KEYVAL(pipe), index), 0U);
+	drv_i915_xd_io_write(io, I915_XD_PLANE_N(I915_XD_PLANE_KEYMSK(pipe), index), keymsk);
+	drv_i915_xd_io_write(io, I915_XD_PLANE_N(I915_XD_PLANE_KEYMAX(pipe), index), i915_xd_field_put(I915_XD_PLANE_KEYMAX_ALPHA, plane->alpha));
 
-	/* The offset, the auxiliary distance, the upsampler and the colour control. */
-	drv_i915_xd_io_write(io, I915_XD_PLANE_OFFSET(pipe), 0U);
-	drv_i915_xd_io_write(io, I915_XD_PLANE_AUX_DIST(pipe), 0U);
-	drv_i915_xd_io_write(io, I915_XD_PLANE_CUS_CTL(pipe), 0U);
-	drv_i915_xd_io_write(io, I915_XD_PLANE_COLOR_CTL(pipe), plane->color_ctl);
+	/* The offset, the auxiliary distance, the upsampler of an HDR plane and the colour control. */
+	drv_i915_xd_io_write(io, I915_XD_PLANE_N(I915_XD_PLANE_OFFSET(pipe), index), 0U);
+	drv_i915_xd_io_write(io, I915_XD_PLANE_N(I915_XD_PLANE_AUX_DIST(pipe), index), 0U);
+	if (index <= I915_XD_PLANE_HDR_LAST)
+		drv_i915_xd_io_write(io, I915_XD_PLANE_N(I915_XD_PLANE_CUS_CTL(pipe), index), 0U);
+	drv_i915_xd_io_write(io, I915_XD_PLANE_N(I915_XD_PLANE_COLOR_CTL(pipe), index), plane->color_ctl);
 }
 
 /*
- * Arms an update of the first plane: the control word just before the
+ * Arms an update of the plane (plane->index): the control word just before the
  * surface address, whose write arms the update (a disabled plane's
  * control word arms by itself, so the two go together).
  *
@@ -1020,26 +1042,25 @@ drv_i915_xd_plane_arm(
 	struct i915_xd_io *io,
 	const struct i915_xd_plane *plane)
 {
+	unsigned index;
+
 	/* The control word, then the surface. */
-	drv_i915_xd_io_write(io, I915_XD_PLANE_CTL(plane->pipe), plane->ctl);
-	drv_i915_xd_io_write(io, I915_XD_PLANE_SURF(plane->pipe), plane->surf);
+	index = drv_i915_xd_plane_index(plane);
+	drv_i915_xd_io_write(io, I915_XD_PLANE_N(I915_XD_PLANE_CTL(plane->pipe), index), plane->ctl);
+	drv_i915_xd_io_write(io, I915_XD_PLANE_N(I915_XD_PLANE_SURF(plane->pipe), index), plane->surf);
 }
 
 /*
  * Starts turning the first plane off: its chroma upsampler.  The pipe's
  * watermarks follow (the caller's), then drv_i915_xd_plane_off_arm().
- *
- * Procedure referenced: Linux v6.8.12 drivers/gpu/drm/i915/display/skl_universal_plane.c
- * (icl_plane_disable_arm).
  */
 void
 drv_i915_xd_plane_off_noarm(
 	struct i915_xd_io *io,
 	unsigned pipe)
 {
-	/* The upsampler. */
-	drv_i915_xd_io_step(io, "xd-pipe plane off");
-	drv_i915_xd_io_write(io, I915_XD_PLANE_CUS_CTL(pipe), 0U);
+	/* The first plane. */
+	drv_i915_xd_plane_off_noarm_n(io, pipe, 1U);
 }
 
 /* Turns the first plane off: a zero control word, armed by a zero surface. */
@@ -1048,9 +1069,8 @@ drv_i915_xd_plane_off_arm(
 	struct i915_xd_io *io,
 	unsigned pipe)
 {
-	/* The control word, then the surface. */
-	drv_i915_xd_io_write(io, I915_XD_PLANE_CTL(pipe), 0U);
-	drv_i915_xd_io_write(io, I915_XD_PLANE_SURF(pipe), 0U);
+	/* The first plane. */
+	drv_i915_xd_plane_off_arm_n(io, pipe, 1U);
 }
 
 /* Reads the surface the first plane scans out now. */
@@ -1061,8 +1081,56 @@ drv_i915_xd_plane_live(
 {
 	uint32_t live;
 
+	/* The first plane's. */
+	live = drv_i915_xd_plane_live_n(io, pipe, 1U);
+
+	/* Succeeded: its address. */
+	return live;
+}
+
+/*
+ * Starts turning a plane (1 to 5) off: the chroma upsampler of an HDR
+ * plane.  The pipe's watermarks follow (the caller's), then
+ * drv_i915_xd_plane_off_arm_n().
+ *
+ * Procedure referenced: Linux v6.8.12 drivers/gpu/drm/i915/display/skl_universal_plane.c
+ * (icl_plane_disable_arm).
+ */
+void
+drv_i915_xd_plane_off_noarm_n(
+	struct i915_xd_io *io,
+	unsigned pipe,
+	unsigned index)
+{
+	/* The upsampler, which only an HDR plane has. */
+	drv_i915_xd_io_step(io, "xd-pipe plane off");
+	if (index <= I915_XD_PLANE_HDR_LAST)
+		drv_i915_xd_io_write(io, I915_XD_PLANE_N(I915_XD_PLANE_CUS_CTL(pipe), index), 0U);
+}
+
+/* Turns a plane (1 to 5) off: a zero control word, armed by a zero surface. */
+void
+drv_i915_xd_plane_off_arm_n(
+	struct i915_xd_io *io,
+	unsigned pipe,
+	unsigned index)
+{
+	/* The control word, then the surface. */
+	drv_i915_xd_io_write(io, I915_XD_PLANE_N(I915_XD_PLANE_CTL(pipe), index), 0U);
+	drv_i915_xd_io_write(io, I915_XD_PLANE_N(I915_XD_PLANE_SURF(pipe), index), 0U);
+}
+
+/* Reads the surface a plane (1 to 5) scans out now. */
+uint32_t
+drv_i915_xd_plane_live_n(
+	struct i915_xd_io *io,
+	unsigned pipe,
+	unsigned index)
+{
+	uint32_t live;
+
 	/* The live surface. */
-	live = drv_i915_xd_io_read(io, I915_XD_PLANE_SURFLIVE(pipe));
+	live = drv_i915_xd_io_read(io, I915_XD_PLANE_N(I915_XD_PLANE_SURFLIVE(pipe), index));
 
 	/* Succeeded: its address. */
 	return live;

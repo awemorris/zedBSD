@@ -168,6 +168,57 @@ drv_i915_render_blob_attach(
 }
 
 /*
+ * Describes an exported NV12 picture by the picture bound to the
+ * allocation whose storage the blob is (i915_nv12_describe).
+ *
+ * ENOENT when no allocation of the device has the blob as its storage or
+ * none has an NV12 picture bound, EINVAL when more than one picture is
+ * bound (it cannot be told which the export means) or the one bound is not
+ * the picture described.
+ */
+int
+drv_i915_render_describe_nv12(
+	struct i915_render_device *vk,
+	struct i915_gem_object *object,
+	struct gpu_image_descriptor *image)
+{
+	struct i915_gfx_memory *memory;
+	struct i915_nv12_layout layout;
+	uint32_t count;
+	int error;
+
+	/* The allocation the blob stores, and its pictures. */
+	kern_memset(&layout, 0, sizeof(layout));
+	mutex_lock(&vk->memories_lock);
+
+	count = 0U;
+	for (memory = vk->memories; memory != NULL; memory = memory->next) {
+		/* Stops at the allocation whose storage the blob is. */
+		if (memory->object == object) {
+			count = memory->nv12_count;
+			layout = memory->nv12;
+			break;
+		}
+	}
+
+	mutex_unlock(&vk->memories_lock);
+
+	/* No picture to describe, or more than one. */
+	if (count == 0U)
+		return ENOENT;
+	if (count != 1U)
+		return EINVAL;
+
+	/* The picture's layout and place. */
+	error = i915_nv12_describe(&layout, image);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the description names the bound picture. */
+	return 0;
+}
+
+/*
  * Makes a blob the storage of an allocation found on the list; the caller
  * holds the list's lock.  Returns ENOENT for no allocation, EINVAL for one
  * that has storage or is larger than the blob.
@@ -688,6 +739,23 @@ i915_gfx_bind_image(
 	/* Refuses an image that runs past the end of the allocation. */
 	if (image->bytes > memory->size - offset)
 		return EINVAL;
+
+	/* An NV12 picture: an export of the allocation describes where it lies. */
+	if (image->planar != 0U && image->format == VK_FORMAT_G8_B8R8_2PLANE_420_UNORM) {
+		mutex_lock(&memory->vk->memories_lock);
+
+		if (memory->nv12_count == 0U) {
+			memory->nv12.linear = image->linear;
+			memory->nv12.width = image->width;
+			memory->nv12.height = image->height;
+			memory->nv12.pitch = image->pitch;
+			memory->nv12.offset = offset;
+			memory->nv12.chroma_offset = image->chroma_offset;
+		}
+		memory->nv12_count++;
+
+		mutex_unlock(&memory->vk->memories_lock);
+	}
 
 	/* Succeeded: the image lives in the allocation from the offset on. */
 	image->memory = memory;

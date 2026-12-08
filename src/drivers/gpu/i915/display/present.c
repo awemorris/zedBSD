@@ -84,7 +84,17 @@
  * the LLC (the MOCS of a target the display may scan out), and has
  * completed when it is presented (the display operation's contract).
  *
- * XXX: one plane an output, one lease an output; a requested mode smaller
+ * Beside the desktop, the overlay plane (overlay.c) may show a picture
+ * under it or over it; under one, the desktop is on the second plane with
+ * premultiplied alpha and the watermarks the overlay's plan gave it.  A
+ * presentation keeps that arrangement: it flips the plane the desktop is
+ * on, and every frame keeps its alpha (a copied one too; a buffer of an
+ * ended lease is cleared to opaque black).  A commit of the planes goes
+ * as a shared frame does: its desktop frame, when it names one, is scanned
+ * out where it lies or copied, and shown with the picture in one update
+ * (drv_i915_present_commit()).
+ *
+ * XXX: one desktop plane an output, one lease an output; a requested mode smaller
  * than the panel is shown scaled and centred, the display is never
  * re-timed.  A shared frame the CPU wrote through a cached mapping is
  * shown zero-copy as memory holds it, which the copy did not depend on.
@@ -167,6 +177,18 @@
 /* The bytes of a pixel of the plane and of a frame. */
 #define I915_PRESENT_DIRECT_PIXEL_BYTES	4U
 
+/* An opaque black pixel of a panel buffer (B, G, R 0 and A 255). */
+#define I915_PRESENT_OPAQUE_BLACK	0xff000000U
+
+/*
+ * The longest one display wait waits (one second, the interface's cap),
+ * the step of a wait shorter than a flip's own wait, and that wait's bound
+ * (I915_XD_PICTURE_FLIP_EVENT_MS of xd-picture.c), all in microseconds.
+ */
+#define I915_PRESENT_WAIT_MAX_US	1000000U
+#define I915_PRESENT_WAIT_STEP_US	1000U
+#define I915_PRESENT_WAIT_FLIP_US	100000U
+
 /*
  * How many lines the log gives to the changes between zero-copy and
  * copied frames in a boot, after which the changes are only counted in
@@ -200,6 +222,7 @@ struct i915_present_blit {
 
 static int i915_present_release_locked(struct i915_device *device);
 static int i915_present_blit_build(void *ctx, uint64_t dst_va, uint32_t width, uint32_t height, uint32_t pitch, uint64_t *batch_va);
+static int i915_present_blit_prepare(void *session, void *object, const struct gpu_display_present *request, struct i915_present_blit *blit);
 static int i915_present_shared(struct i915_device *device, void *session, void *object, struct gpu_display_present *request, int head, struct i915_present_direct_request *direct);
 static int i915_present_head(struct i915_device *device, void *session, void *object, struct gpu_display_present *request);
 static int i915_present_head_wait(struct i915_device *device, void *session, struct gpu_display_wait *request);
@@ -207,11 +230,16 @@ static int i915_present_window_retry(struct i915_display *display, int error, in
 static int i915_present_unplug_take(struct i915_display *display);
 static int i915_present_window_serve(void *ctx);
 static void i915_present_check_frame(struct i915_display *display, const struct i915_worker_present *frame, struct i915_scanout *back, unsigned index);
+static int i915_present_copy_blob(struct i915_display *display, const struct i915_worker_present *frame, struct i915_scanout *back);
+static int i915_present_commit_frame(struct i915_display *display, const struct i915_worker_present *frame);
 static struct i915_scanout *i915_present_target(struct i915_display *display, int *flip);
 static int i915_present_flip(struct i915_display *display, int publish);
 static void i915_present_hold_end(struct i915_display *display);
 static void i915_present_clear_stale(struct i915_display *display, struct i915_scanout *back, uint32_t width, uint32_t height, uint32_t scale);
 static int i915_present_latch(struct i915_device *device);
+static void i915_present_adopt_after(struct i915_display *display, uint64_t sequence, int latched);
+static int i915_present_wait_adopted(struct i915_device *device, uint64_t target, uint64_t timeout_ns);
+static int i915_present_flip_stuck(struct i915_display *display);
 static void i915_cursor_init(struct i915_display *display);
 static int i915_cursor_check(struct i915_display *display, void *session, uint64_t lease, uint64_t generation);
 static int i915_cursor_ensure_buffers(struct i915_device *device, struct i915_display_cursor *cursor);
@@ -220,6 +248,7 @@ static void i915_cursor_pipe_up(struct i915_display *display);
 static void i915_cursor_pipe_down(struct i915_display *display);
 static void i915_cursor_release(struct i915_display *display);
 static int i915_present_direct_bind(struct i915_display *display, struct i915_gem_object *source, unsigned first_page, unsigned pages, uint32_t stride, int rgbx, struct i915_present_direct_slot **bound);
+static void i915_present_direct_take(struct i915_display *display, struct i915_present_direct_request *request, int idle, struct i915_present_direct_slot **taken);
 static struct i915_present_direct_slot *i915_present_direct_victim(struct i915_display *display);
 static void i915_present_direct_release(struct i915_display *display, struct i915_present_direct_slot *slot);
 static void i915_present_direct_release_unshown(struct i915_display *display, int ending);
@@ -453,6 +482,7 @@ drv_i915_present_display_present(
 	int connected;
 	int owns_head;
 	int must_wait;
+	int latched;
 	int error;
 
 	owner_device = device;
@@ -510,6 +540,15 @@ drv_i915_present_display_present(
 		return error;
 	}
 
+	/*
+	 * An update that never latched keeps every image the output borrowed;
+	 * the lease's later presentations are refused until it ends.
+	 */
+	if (i915_present_flip_stuck(display)) {
+		mutex_unlock(&rd->mutex);
+		return EBUSY;
+	}
+
 	/* FIFO: the flip the previous presentation armed latches before this frame takes the buffer it leaves. */
 	waited = drv_i915_perf_now();
 	error = i915_present_latch(owner_device);
@@ -517,6 +556,10 @@ drv_i915_present_display_present(
 		mutex_unlock(&rd->mutex);
 		return error;
 	}
+
+	/* That flip's latch adopts the previous presentation's number (a stuck flip latched nothing). */
+	if (!i915_present_flip_stuck(display))
+		drv_i915_present_adopt_latched(rd);
 
 	/* How long the wait took, for the shared frames' timing. */
 	wait_ns = drv_i915_perf_now() - waited;
@@ -543,12 +586,15 @@ drv_i915_present_display_present(
 	 * be off the plane by then, so the flip latches first.  A zero-copy
 	 * flip that does not latch gives zero-copy flips up.
 	 */
+	latched = 0;
 	if (error == 0) {
 		must_wait = drv_i915_present_direct_must_wait(display, direct);
 		if (must_wait) {
 			waited = drv_i915_perf_now();
 			error = i915_present_latch(owner_device);
 			wait_ns += drv_i915_perf_now() - waited;
+			if (error == 0)
+				latched = 1;
 			if (error != 0 &&
 			    direct != NULL &&
 			    direct->shown)
@@ -560,15 +606,21 @@ drv_i915_present_display_present(
 	if (error == 0 && direct != NULL)
 		drv_i915_present_direct_time(display, direct, wait_ns);
 
-	/* A completed presentation: the panel shows this node's frames, and the sequence advances. */
+	/*
+	 * A completed presentation: the panel shows this node's frames, the
+	 * output's count and the lease's advance, and the number is adopted
+	 * now when its flip latched already, else at that flip's vblank.
+	 */
 	if (error == 0) {
 		rd->active = 1;
 		rd->sequence++;
+		rd->lease_frames++;
 		rd->present_tick = sched_ticks();
 		request->sequence = rd->sequence;
+		i915_present_adopt_after(display, rd->sequence, latched);
 
-		/* The first frame names the route it took. */
-		if (rd->sequence == 1U) {
+		/* The lease's first frame names the route it took. */
+		if (rd->lease_frames == 1U) {
 			route = "copied, CPU copy";
 			if (direct != NULL && direct->shown) {
 				route = "shared, zero-copy";
@@ -606,12 +658,18 @@ drv_i915_present_display_present(
 }
 
 /*
- * Reports the completed sequence of the lease (the display wait operation).
+ * Waits until a number of the lease is adopted (the display wait
+ * operation).
  *
- * The newest presentation completes when its flip latches: the wait waits
- * for that (FIFO).  Returns 0, EINVAL for a session that does
- * not hold the lease or a sequence not presented yet, EAGAIN before the
- * first presentation, or EIO when the flip did not latch.
+ * A number at or below the adopted one is answered at once, from what the
+ * vblank and the presentations recorded, without a register read.  Else a
+ * zero timeout_ns is EAGAIN, and any other waits at most timeout_ns (one
+ * second at most) for the armed flip to latch.  Returns 0 with the highest
+ * adopted number, the time of the newest presentation and the generation;
+ * EINVAL for a session that does not hold the lease or a number not
+ * presented yet, EAGAIN before the lease's first presentation or for a
+ * zero timeout_ns, ETIMEDOUT when the time ran out, or EIO when the flip
+ * did not latch.
  */
 int
 drv_i915_present_display_wait(
@@ -624,6 +682,7 @@ drv_i915_present_display_wait(
 	struct i915_resident_display *rd;
 	uint32_t display_id;
 	uint64_t generation;
+	uint64_t adopted;
 	int connected;
 	int owns_head;
 	int error;
@@ -647,35 +706,486 @@ drv_i915_present_display_wait(
 	drv_i915_present_lease_init(owner_device->display);
 	mutex_lock(&rd->mutex);
 
-	/* Only the lease holder waits, and only for a sequence it presented. */
+	/* Only the lease holder waits, and only for a number the output gave. */
 	if (rd->owner != session || rd->lease != request->lease || request->sequence > rd->sequence) {
 		mutex_unlock(&rd->mutex);
 		return EINVAL;
 	}
 
-	/* Nothing has been presented yet. */
-	if (rd->sequence == 0U) {
+	/* Nothing has been presented or committed on the lease yet. */
+	if (rd->lease_frames == 0U && rd->lease_commits == 0U) {
 		mutex_unlock(&rd->mutex);
 		return EAGAIN;
 	}
 
-	/* The newest presentation's flip latches; the tick it did so at is its completion. */
-	error = i915_present_latch(owner_device);
-	if (error != 0) {
-		mutex_unlock(&rd->mutex);
-		return error;
+	/* A number not adopted yet: not at all with a zero timeout, else at most the timeout. */
+	adopted = drv_i915_present_adopt_read(rd);
+	if (request->sequence > adopted) {
+		if (request->timeout_ns == 0U) {
+			mutex_unlock(&rd->mutex);
+			return EAGAIN;
+		}
+
+		error = i915_present_wait_adopted(owner_device, request->sequence, request->timeout_ns);
+		if (error != 0) {
+			mutex_unlock(&rd->mutex);
+			return error;
+		}
+		adopted = drv_i915_present_adopt_read(rd);
 	}
 
-	/* The newest sequence, the tick it completed at, and the generation. */
-	request->completed_sequence = rd->sequence;
+	/* The adopted number, the tick of the newest presentation, and the generation. */
+	request->completed_sequence = adopted;
 	request->present_time_ns = kern_ticks_to_ns(rd->present_tick);
 	(void)drv_i915_display_resident_identity(display, &display_id, &generation, &connected);
 	request->generation = generation;
 
 	mutex_unlock(&rd->mutex);
 
-	/* Succeeded: the sequence has completed. */
+	/* Succeeded: the number is adopted. */
 	return 0;
+}
+
+/*
+ * Reports the adoption of a presented number (the display adoption wait
+ * operation of the ungated presentation).
+ *
+ * The i915's present waits for the flips it owes before it returns (the
+ * previous frame's latch, and a zero-copy frame's own), as before the
+ * presentation was ungated; so this answers at once: the number stays, and
+ * *adopted (when asked) is the highest number adopted now.  The second
+ * output's lease presents only once the head's previous flip latched and
+ * reports its own number as adopted.  Returns 0, or EBUSY when the lease is
+ * not this session's (it ended since the present).
+ */
+int
+drv_i915_present_display_adoption_wait(
+	void *device,
+	void *session,
+	uint64_t lease,
+	uint64_t *sequence,
+	uint64_t *adopted)
+{
+	struct i915_device *owner_device;
+	struct i915_display *display;
+	struct i915_resident_display *rd;
+	int owns_head;
+
+	owner_device = device;
+	display = owner_device->display;
+	rd = &display->rd;
+
+	/* The second output answers with the number it presented. */
+	owns_head = drv_i915_head_owns(display, session, lease);
+	if (owns_head) {
+		if (adopted != NULL)
+			*adopted = *sequence;
+		return 0;
+	}
+
+	/* The resident output's lease, under its mutex. */
+	drv_i915_present_lease_init(display);
+	mutex_lock(&rd->mutex);
+
+	/* A lease that ended since the present. */
+	if (rd->owner != session || rd->lease != lease) {
+		mutex_unlock(&rd->mutex);
+		return EBUSY;
+	}
+
+	/* The highest number adopted now; the number itself stays. */
+	if (adopted != NULL)
+		*adopted = drv_i915_present_adopt_read(rd);
+
+	mutex_unlock(&rd->mutex);
+
+	/* Succeeded: answered without waiting. */
+	return 0;
+}
+
+/*
+ * Queues a commit of the resident output's planes to the worker and waits
+ * for it (display/overlay.c, the lease mutex held): first the latch of the
+ * update the previous record armed (FIFO, as a presentation), which
+ * adopts its number; then the overlay picture, with the desktop's new
+ * frame when the primary names an image (object, the plane's state
+ * primary), in one update the worker writes inside the window (entering
+ * it first when needed).  A desktop frame scanned out directly, or one a
+ * copy took the plane from, latches before the call returns, as for a
+ * presentation (*latched is then nonzero).  Returns 0, or the latch's,
+ * the copy's preparation's or the worker's error (ENOSPC, EINVAL or
+ * EBUSY from the update: nothing was written).
+ */
+int
+drv_i915_present_commit(
+	struct i915_device *device,
+	void *session,
+	void *object,
+	const struct gpu_display_plane_state *primary,
+	struct i915_overlay_request *overlay,
+	int *latched)
+{
+	struct i915_display *display;
+	struct i915_session *owner;
+	struct gpu_display_present present;
+	struct i915_present_direct_request shared;
+	struct i915_present_blit blit;
+	struct i915_worker_present item;
+	int must_wait;
+	int error;
+
+	display = device->display;
+	owner = session;
+	*latched = 0;
+
+	/* FIFO: the update the previous record armed latches before this one is written. */
+	error = i915_present_latch(device);
+	if (error != 0)
+		return error;
+
+	/* That latch adopts the previous record's number (a stuck update latched nothing). */
+	if (!i915_present_flip_stuck(display))
+		drv_i915_present_adopt_latched(&display->rd);
+
+	/* The worker's item: the overlay picture. */
+	kern_memset(&item, 0, sizeof(item));
+	item.commit = overlay;
+
+	/* The desktop's new frame, described as a presentation of a shared blob names one. */
+	if (object != NULL) {
+		kern_memset(&present, 0, sizeof(present));
+		present.width = primary->width;
+		present.height = primary->height;
+		present.stride = primary->stride;
+		present.format = primary->format;
+		present.offset = primary->offset;
+		present.flags = GPU_DISPLAY_PRESENT_BLOB;
+		drv_i915_present_direct_describe(display, &shared, object, &present);
+
+		/* The copy, should the plane not scan the frame where it lies. */
+		error = i915_present_blit_prepare(session, object, &present, &blit);
+		if (error != 0)
+			return error;
+
+		item.width = primary->width;
+		item.height = primary->height;
+		item.context = &owner->contexts[I915_ENGINE_RCS0];
+		item.vm = owner->vm;
+		item.build = i915_present_blit_build;
+		item.build_ctx = &blit;
+		item.direct = &shared;
+	}
+
+	/* The worker writes the update inside the window. */
+	error = drv_i915_worker_sync_display(device, I915_WORKER_SYNC_PRESENT_BLOB, &item);
+	if (error != 0)
+		return error;
+
+	/* Nothing else waits without a new desktop frame. */
+	if (object == NULL)
+		return 0;
+
+	/* A desktop frame scanned out directly, or one a copy took the plane from, latches first. */
+	must_wait = drv_i915_present_direct_must_wait(display, &shared);
+	if (must_wait) {
+		error = i915_present_latch(device);
+		if (error != 0) {
+			if (shared.shown)
+				drv_i915_present_direct_disable(display, "a zero-copy flip did not latch");
+			return error;
+		}
+		*latched = 1;
+	}
+
+	/* Succeeded: the update is armed, or latched. */
+	return 0;
+}
+
+/*
+ * Numbers a completed record of the resident output (a presentation's or
+ * a commit's, the lease mutex held): the panel shows this node's frames,
+ * the output's count moves on, and the number is adopted now when its
+ * update latched already (latched), else at that update's vblank.
+ * Returns the number.
+ */
+uint64_t
+drv_i915_present_record(
+	struct i915_display *display,
+	int latched)
+{
+	struct i915_resident_display *rd;
+
+	rd = &display->rd;
+
+	/* The output's count, its time, and the adoption. */
+	rd->active = 1;
+	rd->sequence++;
+	rd->present_tick = sched_ticks();
+	i915_present_adopt_after(display, rd->sequence, latched);
+
+	/* Succeeded: the record's number. */
+	return rd->sequence;
+}
+
+/*
+ * Waits, the lease mutex held, for the update the last record armed to
+ * latch, and adopts its number (a stuck update latched nothing).  Returns
+ * 0, or EIO when it did not latch.
+ */
+int
+drv_i915_present_settle(
+	struct i915_device *device)
+{
+	int error;
+
+	/* The latch, as the next record would wait for it. */
+	error = i915_present_latch(device);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the number is adopted. */
+	if (!i915_present_flip_stuck(device->display))
+		drv_i915_present_adopt_latched(&device->display->rd);
+	return 0;
+}
+
+/* Tells whether presentations wait for the vertical blank (a build without I915_PRESENT_NO_VSYNC). */
+int
+drv_i915_present_waits_vsync(void)
+{
+	/* The build option. */
+	if (I915_PRESENT_NO_VSYNC)
+		return 0;
+
+	/* Succeeded: FIFO, one update a vertical blank. */
+	return 1;
+}
+
+/* Tells whether an update of the resident output never latched (stuck): the lease's later records are refused. */
+int
+drv_i915_present_stuck(
+	struct i915_display *display)
+{
+	int stuck;
+
+	/* The resident screen's flip state. */
+	stuck = i915_present_flip_stuck(display);
+
+	/* Succeeded: whether it is stuck. */
+	return stuck;
+}
+
+/*
+ * Records a presented number in the adoption: adopted at once when its
+ * flip latched already (or no flip was armed for it), else armed with the
+ * surface that flip shows, for the vblank to adopt.
+ */
+void
+drv_i915_present_adopt_note(
+	struct i915_resident_display *rd,
+	uint64_t sequence,
+	int armed,
+	uint32_t surf)
+{
+	unsigned long irq;
+
+	/* The record, under the adoption's lock. */
+	irq = spin_lock_irqsave(&rd->adopt_lock);
+
+	rd->armed_sequence = sequence;
+	rd->armed_surf = surf & I915_XD_PLANE_SURF_ADDRESS;
+	rd->armed_by_frame = 0;
+	if (!armed && sequence > rd->adopted)
+		rd->adopted = sequence;
+
+	spin_unlock_irqrestore(&rd->adopt_lock, irq);
+}
+
+/* Adopts the armed number: its flip was seen latched by a wait for it. */
+void
+drv_i915_present_adopt_latched(
+	struct i915_resident_display *rd)
+{
+	unsigned long irq;
+
+	/* The armed number, never going back. */
+	irq = spin_lock_irqsave(&rd->adopt_lock);
+
+	if (rd->armed_sequence > rd->adopted)
+		rd->adopted = rd->armed_sequence;
+
+	spin_unlock_irqrestore(&rd->adopt_lock, irq);
+}
+
+/*
+ * Tells whether an armed number waits for its latch: the vblank reads the
+ * plane's live surface only then.
+ */
+int
+drv_i915_present_adopt_pending(
+	struct i915_resident_display *rd)
+{
+	unsigned long irq;
+	int pending;
+
+	/* Armed past the adopted number. */
+	irq = spin_lock_irqsave(&rd->adopt_lock);
+
+	pending = (rd->armed_sequence > rd->adopted);
+
+	spin_unlock_irqrestore(&rd->adopt_lock, irq);
+
+	/* Reports it. */
+	return pending;
+}
+
+/*
+ * Adopts the armed number when the plane's live surface, read at a
+ * vblank, is the one its flip armed.  Returns 1 when it adopted.
+ */
+int
+drv_i915_present_adopt_live(
+	struct i915_resident_display *rd,
+	uint32_t live)
+{
+	unsigned long irq;
+	int moved;
+
+	/* The armed surface on the plane adopts the armed number. */
+	irq = spin_lock_irqsave(&rd->adopt_lock);
+
+	moved = 0;
+	if (rd->armed_sequence > rd->adopted &&
+	    !rd->armed_by_frame &&
+	    (live & I915_XD_PLANE_SURF_ADDRESS) == rd->armed_surf) {
+		rd->adopted = rd->armed_sequence;
+		moved = 1;
+	}
+
+	spin_unlock_irqrestore(&rd->adopt_lock, irq);
+
+	/* Reports whether it moved. */
+	return moved;
+}
+
+/*
+ * Records a number whose update kept the desktop's buffer (a commit that
+ * changed only other planes or words), armed in a frame of the pipe: the
+ * vblank adopts it once the frame counter has moved past that frame.
+ */
+void
+drv_i915_present_adopt_note_frame(
+	struct i915_resident_display *rd,
+	uint64_t sequence,
+	uint32_t frame)
+{
+	unsigned long irq;
+
+	/* The record, under the adoption's lock. */
+	irq = spin_lock_irqsave(&rd->adopt_lock);
+
+	rd->armed_sequence = sequence;
+	rd->armed_surf = 0U;
+	rd->armed_by_frame = 1;
+	rd->armed_frame = frame;
+
+	spin_unlock_irqrestore(&rd->adopt_lock, irq);
+}
+
+/*
+ * Adopts the armed number of an update judged by the frame counter when
+ * the counter, read at a vblank, has moved past the frame it was armed
+ * in.  Returns 1 when it adopted.
+ */
+int
+drv_i915_present_adopt_frame(
+	struct i915_resident_display *rd,
+	uint32_t frame)
+{
+	unsigned long irq;
+	int moved;
+
+	/* A frame past the arming frame adopts the armed number. */
+	irq = spin_lock_irqsave(&rd->adopt_lock);
+
+	moved = 0;
+	if (rd->armed_sequence > rd->adopted &&
+	    rd->armed_by_frame &&
+	    frame != rd->armed_frame) {
+		rd->adopted = rd->armed_sequence;
+		moved = 1;
+	}
+
+	spin_unlock_irqrestore(&rd->adopt_lock, irq);
+
+	/* Reports whether it moved. */
+	return moved;
+}
+
+/* Reports the highest number adopted with every lower one. */
+uint64_t
+drv_i915_present_adopt_read(
+	struct i915_resident_display *rd)
+{
+	unsigned long irq;
+	uint64_t adopted;
+
+	/* Read under the adoption's lock (the vblank moves it). */
+	irq = spin_lock_irqsave(&rd->adopt_lock);
+
+	adopted = rd->adopted;
+
+	spin_unlock_irqrestore(&rd->adopt_lock, irq);
+
+	/* Reports it. */
+	return adopted;
+}
+
+/*
+ * Hears a vblank of a pipe (from the display interrupt): on the resident
+ * output's pipe, with a presented number armed, the live surface of the
+ * plane the desktop is on
+ * says whether that flip latched.  An armed flip holds the vblank
+ * interrupt's reference until it is retired, so the vblank that latches it
+ * comes here.  Nothing is read without an armed number.
+ */
+void
+drv_i915_present_vblank(
+	struct i915_display *display,
+	unsigned pipe)
+{
+	struct i915_resident_display *rd;
+	struct i915_xd_picture *pic;
+	uint32_t live;
+	uint32_t frame;
+	int pending;
+
+	rd = &display->rd;
+
+	/* No lease was ever taken, or no panel is up. */
+	if (!rd->inited || !display->resident_up)
+		return;
+
+	/* Another pipe's vblank. */
+	pic = &display->xd.pictures.screen[I915_XD_PICTURE_RESIDENT];
+	if (pic->config.pipe != pipe)
+		return;
+
+	/* Nothing waits for a latch. */
+	pending = drv_i915_present_adopt_pending(rd);
+	if (!pending)
+		return;
+
+	/* An update that kept the desktop's buffer: the frame counter past its frame adopts it. */
+	if (rd->armed_by_frame) {
+		frame = drv_i915_xd_pipe_frame(&display->xd.io, pipe);
+		(void)drv_i915_present_adopt_frame(rd, frame);
+		return;
+	}
+
+	/* The plane's live surface adopts the armed number when it is the armed one. */
+	live = drv_i915_xd_io_read(&display->xd.io, I915_XD_PLANE_N(I915_XD_PLANE_SURFLIVE(pipe), drv_i915_xd_plane_index(&pic->plane)));
+	(void)drv_i915_present_adopt_live(rd, live);
 }
 
 /*
@@ -997,8 +1507,9 @@ drv_i915_present_lease_init(
 	if (rd->inited)
 		return;
 
-	/* The mutex, and lease numbers from 1. */
+	/* The mutex, the adoption's lock, and lease numbers from 1. */
 	(void)mutex_init(&rd->mutex, LOCK_RANK_DEVICE, "i915-resident-display");
+	spin_init(&rd->adopt_lock, LOCK_RANK_DEVICE, "i915-resident-adopt");
 	rd->next_lease = 1U;
 	rd->inited = 1;
 }
@@ -1585,11 +2096,15 @@ drv_i915_present_frame(
 		for (x = 0U; x < frame->width * scale; x++) {
 			pixel = src[x / scale];
 
-			/* The scanout is XRGB8888 (B G R X in memory): RGBA swaps R and B, BGRA is the same order. */
+			/*
+			 * The scanout is B G R A in memory: RGBA swaps R and B, BGRA is
+			 * the same order.  The alpha stays: the plane reads it as X
+			 * alone, and blends with it over a picture below.
+			 */
 			if (!frame->bgra)
-				pixel = ((pixel & 0xffU) << 16) | (pixel & 0xff00U) | ((pixel >> 16) & 0xffU);
+				pixel = ((pixel & 0xffU) << 16) | (pixel & 0xff00ff00U) | ((pixel >> 16) & 0xffU);
 
-			row[x] = pixel & 0x00ffffffU;
+			row[x] = pixel;
 		}
 	}
 
@@ -1615,8 +2130,11 @@ drv_i915_present_frame(
  * panel buffers are mapped into the presenting session's address space
  * (once), the copy into the back buffer is built, run in the session's
  * context, and the panel flips.  The first copied frames are read back
- * for the log.  Returns 0, EIO when the panel is not up or the flip
- * failed, or the mapping's, the builder's or the batch's error.
+ * for the log.  A commit of the planes (frame->commit) shows its frame, if
+ * it names one, with the overlay picture in one update instead
+ * (i915_present_commit_frame()).  Returns 0, EIO when the panel is not up
+ * or the flip failed, or the mapping's, the builder's or the batch's
+ * error.
  */
 int
 drv_i915_present_blob_frame(
@@ -1625,16 +2143,21 @@ drv_i915_present_blob_frame(
 {
 	struct i915_display *display;
 	struct i915_scanout *back;
-	struct i915_scanout *first;
-	uint64_t batch_va;
-	uint64_t start;
-	uint32_t scale;
-	unsigned index;
 	int flip;
 	int error;
 	int flip_error;
 
 	display = device->display;
+
+	/* A commit of the planes is one update of the desktop and the overlay. */
+	if (frame->commit != NULL) {
+		error = i915_present_commit_frame(display, frame);
+		if (error != 0)
+			return error;
+
+		/* Succeeded: the update is armed. */
+		return 0;
+	}
 
 	/* The buffer the frame goes into, and whether the panel must flip to it. */
 	back = i915_present_target(display, &flip);
@@ -1658,47 +2181,10 @@ drv_i915_present_blob_frame(
 		}
 	}
 
-	/* Makes both buffers addressable in the session's space. */
-	error = drv_i915_scanout_map_panel(display, frame->vm);
+	/* The GPU copies the frame into the back buffer. */
+	error = i915_present_copy_blob(display, frame, back);
 	if (error != 0)
 		return error;
-
-	/* The largest whole factor that fits both directions, as the copy scales. */
-	scale = 0U;
-	if (frame->width != 0U && frame->height != 0U) {
-		scale = back->width / frame->width;
-		if (back->height / frame->height < scale)
-			scale = back->height / frame->height;
-	}
-
-	/* A buffer of the ended lease is cleared if the frame leaves it showing. */
-	i915_present_clear_stale(display, back, frame->width, frame->height, scale);
-
-	/* Which of the two the back buffer is. */
-	first = drv_i915_lcd_resident_buffer(display, 0U);
-	index = 1U;
-	if (back == first)
-		index = 0U;
-
-	/* Builds the copy and runs it in the session's context, timing both. */
-	start = drv_i915_perf_now();
-	batch_va = 0U;
-	error = frame->build(frame->build_ctx, display->window.map_va[index], back->width, back->height, back->pitch, &batch_va);
-	if (error == 0)
-		error = drv_i915_worker_run_batch(device, frame->context, batch_va);
-	drv_i915_perf_add(&device->perf, I915_PERF_PRESENT_COPY, start);
-	if (frame->direct != NULL)
-		frame->direct->copy_ns = drv_i915_perf_now() - start;
-
-	/* The first frames, as the CPU reads them after the GPU (source and panel buffer). */
-	if (error == 0 && display->window.presents < I915_PRESENT_CHECKED_FRAMES)
-		i915_present_check_frame(display, frame, back, index);
-
-	/* Reports a copy that failed. */
-	if (error != 0) {
-		kern_logf("i915: resident display: the GPU copy into the panel buffer failed: %d\n", error);
-		return error;
-	}
 
 	/*
 	 * Shows the buffer.  Only the GPU wrote it, through an uncached
@@ -1729,8 +2215,9 @@ drv_i915_present_hold_released(
 	if (device->display == NULL)
 		return;
 
-	/* Succeeded: only the frame the output holds stays bound. */
+	/* Only the frame the output holds stays bound, and no overlay picture the planes do not show. */
 	drv_i915_present_direct_unshown(device->display);
+	drv_i915_overlay_unshown(device->display);
 }
 
 /*
@@ -2062,45 +2549,15 @@ drv_i915_present_direct_show(
 {
 	struct i915_present_direct *direct;
 	struct i915_present_direct_slot *slot;
-	struct i915_scanout *first;
 	struct i915_xd_picture_flip result;
-	const char *reason;
-	unsigned first_page;
-	unsigned pages;
-	int rgbx;
 	int armed;
-	int error;
 
 	direct = &display->direct;
-	direct->frames++;
 
-	/* The presenting thread found a reason already. */
-	if (request->reason != NULL)
+	/* The frame's slot, or the reason it is copied. */
+	i915_present_direct_take(display, request, idle, &slot);
+	if (slot == NULL)
 		return 0;
-
-	/* A flip still armed may latch a slot's surface any time: nothing is bound or given back. */
-	if (!idle) {
-		request->reason = "flip-pending";
-		return 0;
-	}
-
-	/* No flip is armed: the frame the last flip left is no longer read. */
-	direct->leaving_surf = 0U;
-
-	/* The plane's extent is the panel buffers' (the output's mode). */
-	first = &display->resident_buf[0];
-	reason = drv_i915_present_direct_check(&request->frame, first->width, first->height, &first_page, &pages, &rgbx);
-	if (reason != NULL) {
-		request->reason = reason;
-		return 0;
-	}
-
-	/* The frame's pages in the display window. */
-	error = i915_present_direct_bind(display, request->source, first_page, pages, request->frame.stride, rgbx, &slot);
-	if (error != 0) {
-		request->reason = "ggtt";
-		return 0;
-	}
 
 	/* The plane shows this frame already (a swapchain of one image): nothing to flip. */
 	if (slot->surf == direct->shown_surf) {
@@ -2313,6 +2770,10 @@ i915_present_release_locked(
 	/* A light the lease switched off comes back first. */
 	drv_i915_display_power_restore_locked(device);
 
+	/* The lease's overlay picture leaves the planes before the output holds its last picture. */
+	if (rd->active)
+		drv_i915_overlay_lease_end(device);
+
 	/* The panel shows this node's frames: the worker stops it. */
 	error = 0;
 	if (rd->active) {
@@ -2330,7 +2791,7 @@ i915_present_release_locked(
 
 	kern_logf("i915: resident display: lease %llu released after %llu frame(s) (stop %s)\n",
 	    (unsigned long long)rd->lease,
-	    (unsigned long long)rd->sequence,
+	    (unsigned long long)rd->lease_frames,
 	    stop);
 
 	/* The panel is free. */
@@ -2406,6 +2867,54 @@ i915_present_blit_build(
 }
 
 /*
+ * Describes the GPU copy of a shared frame (as the GPU and the CPU see
+ * it) and makes its kernels and the session's objects, on the asking
+ * thread.  Returns 0, EINVAL for a session without an executor or a blob
+ * not in its space, or the preparation's error.
+ */
+static int
+i915_present_blit_prepare(
+	void *session,
+	void *object,
+	const struct gpu_display_present *request,
+	struct i915_present_blit *blit)
+{
+	struct i915_session *owner;
+	struct i915_gem_object *storage;
+	int error;
+
+	owner = session;
+	storage = object;
+
+	/* The frame as the GPU and the CPU see it. */
+	kern_memset(blit, 0, sizeof(*blit));
+	blit->vk = owner->vk;
+	blit->src.va = 0U;
+	if (storage->va != 0U)
+		blit->src.va = storage->va + request->offset;
+
+	blit->src.width = request->width;
+	blit->src.height = request->height;
+	blit->src.pitch = request->stride;
+	blit->cpu = (const uint32_t *)(const void *)((const uint8_t *)kern_pmem_to_kernel(storage->run.paddr) + request->offset);
+	blit->src.format = VK_FORMAT_R8G8B8A8_UNORM;
+	if (request->format == GPU_PIXEL_BGRA8888)
+		blit->src.format = VK_FORMAT_B8G8R8A8_UNORM;
+
+	/* A session without an executor, or a blob not in its space, cannot be copied. */
+	if (blit->vk == NULL || blit->src.va == 0U)
+		return EINVAL;
+
+	/* Makes the copy's kernels and objects. */
+	error = drv_i915_gfx_rect_prepare(blit->vk);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the copy can be built. */
+	return 0;
+}
+
+/*
  * Presents an imported blob through the GPU copy, on the resident output
  * or on the second output (head); a resident frame described for direct
  * scanout (direct, else NULL) may be flipped to where it lies instead.
@@ -2423,35 +2932,14 @@ i915_present_shared(
 	struct i915_present_direct_request *direct)
 {
 	struct i915_session *owner;
-	struct i915_gem_object *storage;
 	struct i915_present_blit blit;
 	struct i915_worker_present item;
 	int error;
 
 	owner = session;
-	storage = object;
 
-	/* The frame as the GPU and the CPU see it. */
-	kern_memset(&blit, 0, sizeof(blit));
-	blit.vk = owner->vk;
-	blit.src.va = 0U;
-	if (storage->va != 0U)
-		blit.src.va = storage->va + request->offset;
-
-	blit.src.width = request->width;
-	blit.src.height = request->height;
-	blit.src.pitch = request->stride;
-	blit.cpu = (const uint32_t *)(const void *)((const uint8_t *)kern_pmem_to_kernel(storage->run.paddr) + request->offset);
-	blit.src.format = VK_FORMAT_R8G8B8A8_UNORM;
-	if (request->format == GPU_PIXEL_BGRA8888)
-		blit.src.format = VK_FORMAT_B8G8R8A8_UNORM;
-
-	/* A session without an executor, or a blob not in its space, cannot be copied. */
-	if (blit.vk == NULL || blit.src.va == 0U)
-		return EINVAL;
-
-	/* Makes the copy's kernels and objects. */
-	error = drv_i915_gfx_rect_prepare(blit.vk);
+	/* The copy's description, kernels and objects. */
+	error = i915_present_blit_prepare(session, object, request, &blit);
 	if (error != 0)
 		return error;
 
@@ -2494,8 +2982,9 @@ i915_present_window_serve(
 	drv_i915_display_refresh_up(display, 1);
 	i915_cursor_pipe_up(display);
 
-	/* The lit plane shows the first panel buffer, in the driver's byte order. */
+	/* The lit plane shows the first panel buffer, in the driver's byte order, and no picture beside it. */
 	drv_i915_present_direct_begin(display);
+	drv_i915_overlay_window_begin(display);
 
 	/* Surveys the registers of the first picture, once in a start. */
 	drv_i915_survey_window_open(display);
@@ -2506,7 +2995,12 @@ i915_present_window_serve(
 	/* Serves everything until the window is to be left. */
 	drv_i915_worker_serve_window(display->device);
 
-	/* The plane leaves the frames scanned out directly, keeping the last picture, and they go back. */
+	/*
+	 * The overlay picture goes first and the desktop is alone on the first
+	 * plane, opaque, as the stop expects; then the plane leaves the frames
+	 * scanned out directly, keeping the last picture, and they go back.
+	 */
+	drv_i915_overlay_window_end(display);
 	drv_i915_present_direct_end(display);
 
 	/* Ends a survey the window left half done, while the pipe still runs. */
@@ -2521,6 +3015,166 @@ i915_present_window_serve(
 	drv_i915_display_refresh_up(display, 0);
 
 	/* The window was served. */
+	return 0;
+}
+
+/*
+ * Copies a shared frame into a panel buffer with the GPU: both panel
+ * buffers mapped into the presenting session's space (once), a buffer of
+ * the ended lease cleared if the frame leaves it showing, the copy built
+ * and run in the session's context (timed), the first copied frames read
+ * back for the log.  Returns 0, or the mapping's, the builder's or the
+ * batch's error.
+ */
+static int
+i915_present_copy_blob(
+	struct i915_display *display,
+	const struct i915_worker_present *frame,
+	struct i915_scanout *back)
+{
+	struct i915_device *device;
+	struct i915_scanout *first;
+	uint64_t batch_va;
+	uint64_t start;
+	uint32_t scale;
+	unsigned index;
+	int error;
+
+	device = display->device;
+
+	/* Makes both buffers addressable in the session's space. */
+	error = drv_i915_scanout_map_panel(display, frame->vm);
+	if (error != 0)
+		return error;
+
+	/* The largest whole factor that fits both directions, as the copy scales. */
+	scale = 0U;
+	if (frame->width != 0U && frame->height != 0U) {
+		scale = back->width / frame->width;
+		if (back->height / frame->height < scale)
+			scale = back->height / frame->height;
+	}
+
+	/* A buffer of the ended lease is cleared if the frame leaves it showing. */
+	i915_present_clear_stale(display, back, frame->width, frame->height, scale);
+
+	/* Which of the two the back buffer is. */
+	first = drv_i915_lcd_resident_buffer(display, 0U);
+	index = 1U;
+	if (back == first)
+		index = 0U;
+
+	/* Builds the copy and runs it in the session's context, timing both. */
+	start = drv_i915_perf_now();
+	batch_va = 0U;
+	error = frame->build(frame->build_ctx, display->window.map_va[index], back->width, back->height, back->pitch, &batch_va);
+	if (error == 0)
+		error = drv_i915_worker_run_batch(device, frame->context, batch_va);
+	drv_i915_perf_add(&device->perf, I915_PERF_PRESENT_COPY, start);
+	if (frame->direct != NULL)
+		frame->direct->copy_ns = drv_i915_perf_now() - start;
+
+	/* The first frames, as the CPU reads them after the GPU (source and panel buffer). */
+	if (error == 0 && display->window.presents < I915_PRESENT_CHECKED_FRAMES)
+		i915_present_check_frame(display, frame, back, index);
+
+	/* Reports a copy that failed. */
+	if (error != 0) {
+		kern_logf("i915: resident display: the GPU copy into the panel buffer failed: %d\n", error);
+		return error;
+	}
+
+	/* Succeeded: the frame is in the buffer. */
+	return 0;
+}
+
+/*
+ * Shows a commit of the planes from inside the window: the desktop's new
+ * frame, when the commit names one, where it lies when the plane can scan
+ * it (its slot), else copied into the back buffer; then the overlay
+ * picture and the desktop in one update of the planes
+ * (drv_i915_overlay_frame()).  The presenting thread waited for the
+ * flip before, so none is armed.  A refused update changes nothing on the
+ * screen (a slot bound or a copy made stays for the next).  Returns 0, or
+ * the copy's or the update's error.
+ */
+static int
+i915_present_commit_frame(
+	struct i915_display *display,
+	const struct i915_worker_present *frame)
+{
+	struct i915_present_direct *direct;
+	struct i915_present_direct_slot *slot;
+	struct i915_scanout *back;
+	uint32_t surface;
+	uint32_t pitch;
+	uint32_t plane_ctl;
+	int rgbx;
+	int copied;
+	int idle;
+	int flip;
+	int error;
+
+	direct = &display->direct;
+	slot = NULL;
+	back = NULL;
+	surface = 0U;
+	pitch = 0U;
+	rgbx = 0;
+	copied = 0;
+
+	/* Only a lit panel takes an update. */
+	if (!display->resident_up)
+		return EIO;
+
+	/* The desktop's new frame: where it lies, or copied into the buffer the panel does not show. */
+	if (frame->direct != NULL) {
+		i915_present_hold_end(display);
+		idle = drv_i915_xd_picture_flip_poll(&display->xd.pictures, I915_XD_PICTURE_RESIDENT);
+		i915_present_direct_take(display, frame->direct, idle, &slot);
+		if (slot != NULL) {
+			surface = slot->surf;
+			pitch = slot->stride;
+			rgbx = slot->rgbx;
+		} else {
+			back = i915_present_target(display, &flip);
+			if (back == NULL || !flip)
+				return EIO;
+			error = i915_present_copy_blob(display, frame, back);
+			if (error != 0)
+				return error;
+			surface = (uint32_t)back->surf;
+			copied = 1;
+		}
+	}
+
+	/* The overlay picture and the desktop in one update; a refusal leaves the screen as it was. */
+	plane_ctl = 0U;
+	error = drv_i915_overlay_frame(display, frame->commit, surface, pitch, rgbx, &plane_ctl);
+	if (error != 0)
+		return error;
+
+	/* The desktop's buffer changed hands as a flip's does. */
+	if (slot != NULL) {
+		if (slot->surf != direct->shown_surf) {
+			direct->leaving_surf = direct->shown_surf;
+			direct->shown_surf = slot->surf;
+			i915_present_direct_log_order(display, plane_ctl);
+		}
+		direct->flips++;
+		slot->used = direct->flips;
+		frame->direct->shown = 1;
+	} else if (copied) {
+		display->resident_front ^= 1U;
+		display->lk.flips_done++;
+		drv_i915_present_direct_left(display, plane_ctl);
+	}
+
+	/* Succeeded: one more presentation of the desktop, when the commit named a frame. */
+	if (frame->direct != NULL) {
+		drv_i915_present_direct_path(display, frame->direct);
+		display->window.presents++;
+	}
 	return 0;
 }
 
@@ -2756,6 +3410,9 @@ i915_present_clear_stale(
 	uint32_t height,
 	uint32_t scale)
 {
+	uint32_t *row;
+	uint32_t x;
+	uint32_t y;
 	unsigned bit;
 	int covered;
 
@@ -2781,9 +3438,118 @@ i915_present_clear_stale(
 	if (covered)
 		return;
 
-	/* Black under the frame, visible to the display and to the GPU's copy. */
-	kern_memset(back->cpu, 0, back->size);
+	/*
+	 * Opaque black under the frame, visible to the display and to the
+	 * GPU's copy: a desktop blended over a picture below shows black there,
+	 * not the picture.
+	 */
+	for (y = 0U; y < back->height; y++) {
+		row = back->cpu + (uint64_t)y * (back->pitch / 4U);
+
+		/* Every pixel of the row. */
+		for (x = 0U; x < back->width; x++)
+			row[x] = I915_PRESENT_OPAQUE_BLACK;
+	}
 	drv_i915_scanout_publish(back);
+}
+
+/*
+ * Records a completed presentation's number in the adoption: adopted now
+ * when its flip latched already (`latched`), when no flip is armed (the
+ * frame replaced one an armed flip shows, or the vsync is off), else armed
+ * with the surface the flip shows.  The caller holds the lease mutex.
+ */
+static void
+i915_present_adopt_after(
+	struct i915_display *display,
+	uint64_t sequence,
+	int latched)
+{
+	struct i915_xd_picture *pic;
+	uint32_t surf;
+	int armed;
+
+	/* The flip the worker left armed, if any. */
+	pic = &display->xd.pictures.screen[I915_XD_PICTURE_RESIDENT];
+	armed = 0;
+	surf = 0U;
+	if (!I915_PRESENT_NO_VSYNC && !latched && display->resident_up && pic->flip.armed) {
+		armed = 1;
+		surf = pic->flip.pending;
+	}
+
+	/* An update armed without a new buffer is adopted by the frame counter. */
+	if (armed && pic->flip.by_frame) {
+		drv_i915_present_adopt_note_frame(&display->rd, sequence, pic->flip.frame);
+		return;
+	}
+
+	/* The record. */
+	drv_i915_present_adopt_note(&display->rd, sequence, armed, surf);
+}
+
+/* Tells whether the resident output's flip never latched (stuck): its waits return without a latch. */
+static int
+i915_present_flip_stuck(
+	struct i915_display *display)
+{
+	/* The resident screen's flip state. */
+	return display->xd.pictures.screen[I915_XD_PICTURE_RESIDENT].flip.stuck;
+}
+
+/*
+ * Waits, the lease mutex held, until a number is adopted, at most
+ * timeout_ns and one second: with time for a flip's own wait, the armed
+ * flip's latch (which adopts the armed number); with less, steps of a
+ * millisecond for the vblank to adopt it.  Returns 0, ETIMEDOUT, or EIO
+ * when the flip did not latch.
+ */
+static int
+i915_present_wait_adopted(
+	struct i915_device *device,
+	uint64_t target,
+	uint64_t timeout_ns)
+{
+	struct i915_resident_display *rd;
+	uint64_t left_us;
+	uint64_t adopted;
+	int error;
+
+	rd = &device->display->rd;
+
+	/* The time the call may wait, at most a second. */
+	left_us = timeout_ns / 1000U;
+	if (left_us > I915_PRESENT_WAIT_MAX_US)
+		left_us = I915_PRESENT_WAIT_MAX_US;
+
+	/* Until the number is adopted or the time is spent. */
+	for (;;) {
+		adopted = drv_i915_present_adopt_read(rd);
+		if (adopted >= target)
+			return 0;
+		if (left_us == 0U)
+			return ETIMEDOUT;
+
+		/* Time for the flip's own wait: its latch adopts the armed number. */
+		if (left_us >= I915_PRESENT_WAIT_FLIP_US) {
+			error = i915_present_latch(device);
+			if (error != 0)
+				return error;
+			if (i915_present_flip_stuck(device->display))
+				return EIO;
+			drv_i915_present_adopt_latched(rd);
+			left_us -= I915_PRESENT_WAIT_FLIP_US;
+			continue;
+		}
+
+		/* Less: a step, for the vblank to adopt it. */
+		kern_usleep_range(I915_PRESENT_WAIT_STEP_US, I915_PRESENT_WAIT_STEP_US + I915_PRESENT_WAIT_STEP_US / 4U);
+		if (left_us > I915_PRESENT_WAIT_STEP_US) {
+			left_us -= I915_PRESENT_WAIT_STEP_US;
+		} else {
+			left_us = 0U;
+		}
+	}
 }
 
 /*
@@ -2813,11 +3579,14 @@ i915_present_latch(
 	error = drv_i915_xd_picture_flip_wait(&device->display->xd.pictures, I915_XD_PICTURE_RESIDENT);
 	drv_i915_perf_add(&device->perf, I915_PERF_PRESENT_FLIP, start);
 
-	/* Reports a flip that did not latch. */
-	if (error != 0)
+	/* Reports a flip that did not latch; one a commit armed gives the overlays up. */
+	if (error != 0) {
+		drv_i915_overlay_latch_failed(device->display);
 		return error;
+	}
 
 	/* Succeeded: no flip is pending any more. */
+	device->display->overlay.armed = 0;
 	return 0;
 }
 
@@ -3464,6 +4233,66 @@ i915_present_direct_bind(
 	slot->used = display->direct.flips;
 	*bound = slot;
 	return 0;
+}
+
+/*
+ * Finds or binds the slot of a shared frame the plane can scan out where
+ * it lies (counted among the frames seen), or says why the frame is
+ * copied: the presenting thread's reason, a flip still armed (idle zero),
+ * the direct scanout check, or no room in the display window.  With no
+ * flip armed, the frame the last flip left is no longer read.  *taken is
+ * the slot, or NULL with request->reason set.
+ */
+static void
+i915_present_direct_take(
+	struct i915_display *display,
+	struct i915_present_direct_request *request,
+	int idle,
+	struct i915_present_direct_slot **taken)
+{
+	struct i915_present_direct *direct;
+	struct i915_present_direct_slot *slot;
+	struct i915_scanout *first;
+	const char *reason;
+	unsigned first_page;
+	unsigned pages;
+	int rgbx;
+	int error;
+
+	*taken = NULL;
+	direct = &display->direct;
+	direct->frames++;
+
+	/* The presenting thread found a reason already. */
+	if (request->reason != NULL)
+		return;
+
+	/* A flip still armed may latch a slot's surface any time: nothing is bound or given back. */
+	if (!idle) {
+		request->reason = "flip-pending";
+		return;
+	}
+
+	/* No flip is armed: the frame the last flip left is no longer read. */
+	direct->leaving_surf = 0U;
+
+	/* The plane's extent is the panel buffers' (the output's mode). */
+	first = &display->resident_buf[0];
+	reason = drv_i915_present_direct_check(&request->frame, first->width, first->height, &first_page, &pages, &rgbx);
+	if (reason != NULL) {
+		request->reason = reason;
+		return;
+	}
+
+	/* The frame's pages in the display window. */
+	error = i915_present_direct_bind(display, request->source, first_page, pages, request->frame.stride, rgbx, &slot);
+	if (error != 0) {
+		request->reason = "ggtt";
+		return;
+	}
+
+	/* Succeeded: the frame's slot. */
+	*taken = slot;
 }
 
 /*

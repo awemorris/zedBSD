@@ -168,14 +168,18 @@ struct i915_xd_pipe_misc {
 };
 
 /*
- * The first plane of a pipe: the source size and pitch of its buffer,
- * its position on the pipe, the buffer's GGTT address, the plane alpha
- * (0xff opaque), the byte order of the buffer's pixels (rgbx nonzero:
- * R, G, B, X in memory; zero: B, G, R, X), and the control words
+ * A universal plane of a pipe that shows a desktop's buffer: which plane
+ * it is (index 1 to 5; 0 is the first plane), the source size and pitch
+ * of its buffer, its position on the pipe, the buffer's GGTT address,
+ * the plane alpha (0xff opaque), the byte order of the buffer's pixels
+ * (rgbx nonzero: R, G, B, X in memory; zero: B, G, R, X), whether its
+ * per-pixel alpha is premultiplied and blends over the planes below
+ * (zero: the alpha byte is ignored), and the control words
  * drv_i915_xd_plane_words() fills.
  */
 struct i915_xd_plane {
 	unsigned pipe;
+	unsigned index;
 	uint32_t width;
 	uint32_t height;
 	uint32_t pitch;
@@ -184,6 +188,7 @@ struct i915_xd_plane {
 	uint32_t surf;
 	uint8_t alpha;
 	int rgbx;
+	int premultiplied;
 	uint32_t ctl;
 	uint32_t color_ctl;
 };
@@ -252,6 +257,10 @@ void drv_i915_xd_plane_arm(struct i915_xd_io *io, const struct i915_xd_plane *pl
 void drv_i915_xd_plane_off_noarm(struct i915_xd_io *io, unsigned pipe);
 void drv_i915_xd_plane_off_arm(struct i915_xd_io *io, unsigned pipe);
 uint32_t drv_i915_xd_plane_live(struct i915_xd_io *io, unsigned pipe);
+unsigned drv_i915_xd_plane_index(const struct i915_xd_plane *plane);
+void drv_i915_xd_plane_off_noarm_n(struct i915_xd_io *io, unsigned pipe, unsigned index);
+void drv_i915_xd_plane_off_arm_n(struct i915_xd_io *io, unsigned pipe, unsigned index);
+uint32_t drv_i915_xd_plane_live_n(struct i915_xd_io *io, unsigned pipe, unsigned index);
 void drv_i915_xd9_edp_configure(struct i915_xd_io *io, unsigned pipe, const struct i915_display_mode *mode, const struct i915_xd_dp_m_n *m_n);
 void drv_i915_xd9_edp_func(struct i915_xd_io *io, unsigned pipe, unsigned lanes, const struct i915_display_mode *mode);
 void drv_i915_xd9_scaler_on(struct i915_xd_io *io, unsigned pipe, uint32_t dst_width, uint32_t dst_height);

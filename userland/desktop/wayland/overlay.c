@@ -640,7 +640,17 @@ kwl_overlay_pass(
 		return 0;
 	}
 
+	/*
+	 * The buffer the output showed when it took the overlay off by itself
+	 * is composed (kwl_overlay_lost): a paused video stays on screen
+	 * without trying the overlay again; a new buffer goes to the overlay.
+	 */
 	buf = cand->current;
+	if (server->overlay_lost_handle != 0U) {
+		if (buf->overlay_handle == server->overlay_lost_handle)
+			return 0;
+		server->overlay_lost_handle = 0U;
+	}
 	buf_w = buf->import->width;
 	buf_h = buf->import->height;
 	kwl_viewport_source(cand, uv);
@@ -753,6 +763,12 @@ kwl_overlay_pass(
 			/* A frame still being written is committed on a later pass. */
 			if (res == VK_NOT_READY)
 				return 1;
+
+			/* The output had taken the overlay off by itself: this commit shows it again. */
+			if (res == VK_SUBOPTIMAL_KHR) {
+				printf("KWL OVERLAY lost told=commit\n");
+				res = VK_SUCCESS;
+			}
 			if (res != VK_SUCCESS) {
 				cand->overlay_refused = 1U;
 				overlay_disable(server, "commit-failed");
@@ -984,6 +1000,7 @@ kwl_overlay_output_closed(
 
 	overlay_disable(server, "output-closed");
 	overlay_pending_drop(server);
+	server->overlay_lost_handle = 0U;
 	server->overlay_caps_valid = 0U;
 	server->overlay_supported = 0U;
 
@@ -1086,11 +1103,46 @@ kwl_overlay_frame_done(
 	kwl_buffer_put(slot->overlay_buffer);
 	slot->overlay_buffer = NULL;
 
+	/* The output had taken the overlay off by itself: this state shows it again, which is no refusal. */
+	if (result == VK_SUBOPTIMAL_KHR) {
+		printf("KWL OVERLAY lost told=schedule\n");
+		return;
+	}
+
 	/* A refusal: the video is composed. */
 	if (result != VK_SUCCESS && result != VK_NOT_READY && server->overlay_surface != NULL) {
 		server->overlay_surface->overlay_refused = 1U;
 		overlay_disable(server, "schedule-failed");
 	}
+}
+
+/*
+ * Composes again what the overlay showed, after the output took it off by
+ * itself (the device's overlay-lost event): the primary's hole would show
+ * nothing until a state shows the overlay again, which a paused video
+ * never asks for.
+ *
+ * The overlay's state goes (a hiding is scheduled with the next frame) and
+ * the whole output is drawn, with the video composed; the surface is not
+ * refused, so its next buffer goes to the overlay again, while the buffer
+ * that was shown stays composed (overlay_lost_handle).
+ */
+void
+kwl_overlay_lost(
+	struct kwl_server *server)
+{
+	/* Nothing was shown on the overlay: nothing to compose again. */
+	if (!server->overlay_active) {
+		printf("KWL OVERLAY lost active=0\n");
+		return;
+	}
+
+	/* The shown buffer is composed from now on, and the output drawn whole. */
+	printf("KWL OVERLAY lost active=1 surface=%u\n", server->overlay_surface != NULL ? server->overlay_surface->id : 0U);
+	server->overlay_lost_handle = server->overlay_last_handle;
+	overlay_disable(server, "lost");
+	server->dirty = 1;
+	kwl_thread_wake(server->wake[1]);
 }
 
 /*

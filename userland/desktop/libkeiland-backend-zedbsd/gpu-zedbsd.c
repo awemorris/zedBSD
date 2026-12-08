@@ -40,10 +40,11 @@ kwl_gpu_buffer_wire_bytes(
  *
  * Nothing of the description reaches Vulkan before it is known to be an
  * image Vulkan can make: a nonzero size within the device's largest image,
- * one of the two four-channel formats, rows of at least the width, an
- * image that starts inside the allocation (and, in linear rows, ends inside
- * it; another layout is sampled with exactly its described uses), and a
- * memory type the device has.  Returns EINVAL for anything else.
+ * one of the two four-channel formats or an NV12 picture, rows of at least
+ * the width, an image that starts inside the allocation (and, in linear
+ * rows, ends inside it; another layout, such as a decoder's Y-tiled
+ * picture, is sampled with exactly its described uses), and a memory type
+ * the device has.  Returns EINVAL for anything else.
  */
 int
 kwl_gpu_buffer_decode(
@@ -102,8 +103,6 @@ kwl_gpu_buffer_decode(
 		uint64_t uv_rows;
 		uint32_t colorspace;
 
-		if (image.tiling != GPU_IMAGE_LINEAR)
-			return EINVAL;
 		if (image.width < 2U || image.height < 2U ||
 		    (image.width & 1U) != 0U || (image.height & 1U) != 0U)
 			return EINVAL;
@@ -113,6 +112,18 @@ kwl_gpu_buffer_decode(
 			     GPU_IMAGE_NV12_COLORSPACE_SHIFT;
 		if (colorspace > GPU_IMAGE_NV12_BT2020)
 			return EINVAL;
+
+		/*
+		 * A picture in a layout of its device's own (a decoder's Y tiles):
+		 * its rows are the device's, which the kernel bounded by the
+		 * allocation at the export; it starts inside the allocation.
+		 */
+		if (image.tiling != GPU_IMAGE_LINEAR) {
+			if (image.offset >= image.allocation_bytes)
+				return EINVAL;
+			if (image.stride < image.width)
+				return EINVAL;
+		}
 
 		row_bytes = (uint64_t)image.width;
 		if (image.stride < row_bytes || (image.stride % 4U) != 0U)
@@ -129,7 +140,7 @@ kwl_gpu_buffer_decode(
 		if (image.offset + uv_offset > UINT64_MAX - uv_rows)
 			return EINVAL;
 		end = image.offset + uv_offset + uv_rows;
-		if (end > image.allocation_bytes)
+		if (image.tiling == GPU_IMAGE_LINEAR && end > image.allocation_bytes)
 			return EINVAL;
 	} else {
 		/* Rows of whole pixels, at least as long as a row of the image. */

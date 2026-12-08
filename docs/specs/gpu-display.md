@@ -175,7 +175,8 @@ extent lies inside the resource. There is no partial update or damage rectangle.
 
 Each present on a lease, and each commit, is given the next number of a
 non-zero increasing count, returned in `sequence`. A number has meaning only
-with the lease that returned it; most drivers restart the count with a new lease,
+with the lease that returned it; most drivers restart the count with a new lease
+(the i915 node does not: its count is one for the output and never goes back),
 so a program does not compare numbers across leases.
 
 A frame is **adopted** when the display has taken it to be shown, or a later frame
@@ -187,10 +188,12 @@ and the output's `generation`. With `GPU_DISPLAY_VIRTUAL_CLOCK` the time is the
 virtual clock's, not a monitor's refresh. A not-yet-adopted sequence gives
 `EAGAIN` with a zero timeout and `ETIMEDOUT` when the time runs out; the lease
 ending during the wait is `EBUSY`. The usual driver-defined differences: a call
-waits at most one second on drivers that wait (ghci, VideoCore); a driver whose
+waits at most one second on drivers that wait (ghci, VideoCore, i915); a driver whose
 presents return only once adopted answers at once and ignores `timeout_ns`; the
-i915 node first waits for the lease's newest flip to latch and fails with `EIO`
-if it does not; whether a signal ends the wait is driver-defined.
+i915 node answers a number already adopted at once without reading the hardware,
+gives `EAGAIN` for a zero `timeout_ns`, and otherwise waits for the armed flip to
+latch and fails with `EIO` if it never does (a stuck flip); whether a signal ends
+the wait is driver-defined.
 
 Where the call returns is therefore decided by the output. On an output whose
 presents return only once adopted, `GPU_DISPLAY_WAIT` for that number answers at
@@ -271,6 +274,14 @@ kind that advances a `generation`) through `GPU_DISPLAY_EVENTS` and `poll`.
 - The acknowledgement belongs to the open file description. The kernel records an
   observation or acknowledgement only after the reply was copied out. Notifications
   may coalesce or repeat; the sequence is not an output generation.
+- `events` also carries `GPU_DISPLAY_EVENT_OVERLAY_LOST` when the driver took
+  an overlay picture off by itself since the last reply of this open that
+  reported it (not for a commit that hid it: a window's end, a relight, an
+  output that went, the overlays given up). The reply consumes it (it needs no
+  acknowledgement), it moves no `sequence` and signals no
+  `GPU_DISPLAY_FENCE_HOTPLUG` registration, and `poll` with `POLLPRI` reports it
+  until a reply did. It asks the lease holder to compose what the overlay
+  showed; a later commit may show it again. The i915 node raises it.
 - The request runs outside the admission, so it works while another thread of the
   same open presents or waits.
 
@@ -352,9 +363,11 @@ driver may also answer it for an output without the plane.
 ## 9. Planes and commits
 
 `GPU_DISPLAY_COMMIT` changes several planes of one leased output at once. Only
-drivers with a commit operation support it; in the tree that is the Raspberry Pi
-VideoCore display (bcm2711), which has two overlays; any other node fails with
-`EOPNOTSUPP`. The same holds for `GPU_DISPLAY_OVERLAY_INFO`.
+drivers with a commit operation support it; in the tree those are the Raspberry
+Pi VideoCore display (bcm2711), which has two overlays, the VisionFive 2's
+PowerVR node (one overlay) and the i915 node's resident output (one NV12
+overlay on display 13, see below); any other node fails with `EOPNOTSUPP`. The
+same holds for `GPU_DISPLAY_OVERLAY_INFO`.
 
 - **Planes.** Plane 0 (`GPU_DISPLAY_PLANE_PRIMARY`) shows the whole output,
   unscaled. Planes 1 to `plane_count - 1` are overlays, at most
@@ -408,6 +421,36 @@ VideoCore display (bcm2711), which has two overlays; any other node fails with
   `EBUSY` until the lease is released or the open closed. If the reply cannot be
   copied out the planes have already been recorded.
 
+**i915.** The resident output of a display 13 (Alder Lake-P) node has one overlay
+plane (`plane_count` 2, `GPU_DISPLAY_HAS_OVERLAYS`) unless the kernel is built with
+`I915_DISPLAY_NO_OVERLAYS` or `I915_PRESENT_NO_VSYNC`, or the boot gave it up; the
+second output (head) has none (`GPU_DISPLAY_OVERLAY_INFO` on it is `ENOENT`, a
+commit on its lease `EOPNOTSUPP`). The overlay shows an NV12 picture of up to
+4096 by 4320 luma pixels, in linear rows (a stride of 64-byte units) or in Intel's
+Y tiles (`GPU_IMAGE_INTEL_TILE_Y`), described by the descriptor its import
+carried: the plane names that descriptor's `stride` and `offset`, the Y half
+starts on a page, a Y-tiled CbCr half on a row of tiles. The source is even, at
+least 20 by 2; a scaled one at least 16 by 16 shown at least 8 by 8 and shrunk
+less than three times each way (`EINVAL` otherwise). It shows under the primary
+(`GPU_DISPLAY_PLANE_BELOW`: the primary is then blended over it with its
+premultiplied alpha) or over it. Whether the running display carries it (its
+buffer, the CD clock, which the driver never raises, and the memory bandwidth)
+is known only at the commit: `ENOSPC`, nothing changed (a 1080p picture shrunk
+to 854 by 480 on the 5330's panel, for one). The primary is never hidden and
+shows the whole output from a frame at least its size. A commit, like a present,
+waits under the lease for the update before it and returns once its own is armed
+(a primary frame scanned out directly waits for its own latch), so `adopted` is
+usually below `sequence`; `COMMIT_WAIT` and `GPU_DISPLAY_WAIT` then wait for the
+vertical blank. A presentation of the primary alone keeps the overlay. The
+driver takes the picture off at the lease's end (before the output holds the
+last primary for the next lease) and at the window's end, and raises
+`GPU_DISPLAY_EVENT_OVERLAY_LOST` for the latter (section 6). An update that does
+not latch keeps every image, refuses the lease's later commits and presents with
+`EBUSY`, and gives the overlays up for the boot (later commits naming the overlay
+fail with `ENOSPC`). The descriptor's colour space 0 (BT.601) is shown as BT.709
+limited range for now, as the compositor's own NV12 composition shows it, since
+no producer names the colour space yet.
+
 ## 10. Legacy whole-frame present
 
 `GPU_PRESENT` (writable open, `GPU_CAP_PRESENT`) shows one complete frame on the
@@ -431,8 +474,12 @@ declares ungated presentation (`DRV_GPU_DISPLAY_UNGATED`): `GPU_DISPLAY_PRESENT`
 they then pin only the resource they name, and only while the driver callback
 runs. `GPU_DISPLAY_COMMIT`, `GPU_DISPLAY_REFRESH`, `GPU_DISPLAY_EVENTS`,
 `GPU_DISPLAY_FENCE` and `GPU_DISPLAY_FENCE_CANCEL` always run outside it. An
-ungated request still checks the open's and device's recorded failure. See
-[the device interface](gpu-interface.md) for the general rules.
+ungated request still checks the open's and device's recorded failure. The i915
+node is ungated but its `GPU_DISPLAY_PRESENT` and `GPU_DISPLAY_COMMIT` still wait,
+under the lease, for the flip of the record before them (and a zero-copy frame for
+its own flip) before they return, as presentations did under admission; its
+adoption wait therefore answers at once.
+See [the device interface](gpu-interface.md) for the general rules.
 
 ## 12. User-visible side effects
 

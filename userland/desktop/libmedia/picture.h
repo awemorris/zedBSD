@@ -8,6 +8,7 @@
 #ifndef LIBMEDIA_PICTURE_H
 #define LIBMEDIA_PICTURE_H
 #include "media-os.h"
+#include <uapi/gpu.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -49,6 +50,9 @@ struct media_gpu_slots {
 	uint32_t uv_stride;
 	uint64_t y_offset;
 	uint64_t uv_offset;
+
+	/* Each scanout capability's description, as the kernel recorded it at the export (valid with its fd). */
+	struct gpu_image_descriptor scanout_image[MEDIA_GPU_SLOTS];
 };
 
 /* One refcounted linear NV12 picture; its pool survives decoder close until this picture is released. */
@@ -80,6 +84,7 @@ uint32_t media_gpu_slots_held(struct media_gpu_slots *slots);
 void media_gpu_slots_unref(struct media_gpu_slots *slots);
 int media_picture_gpu(const void *picture, struct media_gpu_picture *gpu);
 int media_picture_gpu_scanout(const void *picture, struct media_gpu_scanout *scanout);
+int media_picture_gpu_scanout_image(const void *picture, struct gpu_image_descriptor *image);
 struct media_picture *media_picture_pool_get(struct media_picture_pool *pool);
 void media_picture_pool_close(struct media_picture_pool *pool);
 void media_picture_ref(struct media_picture *picture);

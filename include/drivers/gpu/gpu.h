@@ -273,6 +273,17 @@ void drv_gpu_capacity_changed(struct drv_gpu_device *device);
 void drv_gpu_display_changed(struct drv_gpu_device *device, uint64_t sequence);
 
 /*
+ * Tells the display sessions that the display took an overlay picture off
+ * by itself (not for a commit that hid it): every open reports
+ * GPU_DISPLAY_EVENT_OVERLAY_LOST in its next GPU_DISPLAY_EVENTS reply and
+ * is POLLPRI-ready until then, without a new topology sequence and
+ * without signaling a hotplug registration.  It takes only the core's
+ * registry lock, so it may run in a thread or an interrupt handler; a NULL
+ * wrapper (before publication or after withdrawal) tells nobody.
+ */
+void drv_gpu_display_overlay_lost(struct drv_gpu_device *device);
+
+/*
  * Publishes a refresh boundary of one output of the device.
  *
  * The backend calls it, while the output is armed (the display refresh_arm

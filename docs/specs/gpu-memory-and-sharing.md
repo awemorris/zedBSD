@@ -114,10 +114,22 @@ and `display_id` (0 unless `GPU_LAYOUT_SCANOUT` is asked, which needs a display)
 `count` and the entries must be zero. Each answer entry gives `tiling`,
 `parameter` and `flags` (`GPU_LAYOUT_RENDER`, `SAMPLE`, `SCANOUT`, `SHARE`), at
 most `GPU_IMAGE_LAYOUTS_MAX` (16). A device that names no layouts answers linear
-rows with the uses its capabilities give; the nvrtx driver is the one in the
-tree that names its own (NVIDIA block linear, `GPU_IMAGE_NV_BLOCK_LINEAR`). A
+rows with the uses its capabilities give. The nvrtx driver names its own
+(NVIDIA block linear, `GPU_IMAGE_NV_BLOCK_LINEAR`); the i915 driver offers NV12 in
+`GPU_IMAGE_INTEL_TILE_Y` (with the video decoder's CbCr offset) and then linear
+rows, and answers RGB exactly as a device without layouts does (linear rows), so
+a swapchain's choice of layout is the same on it. A
 `tiling` value has the layout family in its high 16 bits (`GPU_IMAGE_FAMILY_*`)
 and the layout in the low 16; `GPU_IMAGE_LINEAR` (1) is common to every device.
+`GPU_IMAGE_INTEL_TILE_Y` is Intel's legacy Y tiles (128 bytes by 32 rows, stride
+a multiple of 128, offset of 4 KiB); an NV12 picture in it keeps the linear
+NV12's `layout_parameter` (CbCr offset, colour space, range) with the CbCr half on
+a row of tiles. The export checks an NV12 picture's parameter and shape in every
+layout, bounds a linear one by its rows and any other by the bytes the device's
+layout says it takes. A display commit hands the backend the descriptor each
+imported image carried; a plane of a layout other than linear rows must name its
+descriptor's stride and offset. The i915 driver exports Intel's layout for an
+optimal NV12 picture (below).
 Which display generations take an image is still the answer of
 `GPU_DISPLAY_CONSTRAINTS`.
 
@@ -213,7 +225,17 @@ blob's size, `memory_type` below 32, `usage` a nonzero mask of the eight Vulkan
 or a layout the device names (see `GPU_IMAGE_LAYOUTS`; a device that names none
 answers `EOPNOTSUPP` for anything but linear), in which case the device says how
 many bytes the image takes and the image must fit. Linear rows must fit
-(`offset + stride * height` within the blob).
+(`offset + stride * height` within the blob). An NV12 picture (`GPU_PIXEL_NV12`)
+may be exported with `tiling` 0: the device then names the layout of the picture
+its renderer bound to the blob's allocation and fills in `tiling`, `stride`,
+`offset` and the CbCr offset of `layout_parameter` (the colour space and range
+stay the exporter's), and the reply carries that description. libvulkan exports
+a dedicated NV12 allocation so, as an optimal picture's plane layouts promise
+nothing about its rows. A device that names no layouts takes the given stride
+and offsets as linear rows; one that names layouts but cannot say refuses
+(`EOPNOTSUPP`, or `ENOENT` when no picture is bound, `EINVAL` when the bound one is
+not the picture described). On i915 an optimal picture is
+`GPU_IMAGE_INTEL_TILE_Y`, a linear one linear rows.
 
 **`GPU_RESOURCE_IMPORT`** (open W). Needs `SHARE` or a display driver with an
 import operation. Inputs: `fd` and `flags`; everything else, including the

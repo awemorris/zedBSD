@@ -648,9 +648,11 @@ struct kwl_frame_told {
 
 /*
  * The hotplug thread (output-switch.c): it waits with no time limit for the
- * hotplug fence it registered and for the stop fence, and tells the main
- * thread of the display hotplug.  One instance lives in the compositor's
- * state from the device's opening to its close.
+ * hotplug fence it registered, for the overlay-lost fence (zedBSD's device
+ * event, when the device has it) and for the stop fence, and tells the main
+ * thread of the display hotplug and of an overlay the output took off by
+ * itself.  One instance lives in the compositor's state from the device's
+ * opening to its close.
  *
  * Under lock: the notes not taken yet (KWL_HOTPLUG_NOTE_*), the result of
  * a registration or a wait that ended the thread, how many times the
@@ -675,10 +677,16 @@ struct kwl_hotplug {
 	unsigned started;
 };
 
-/* The hotplug thread's notes: the first fence registered, a hotplug signaled (the next fence registered first), and its end on a failure. */
+/*
+ * The hotplug thread's notes: the first fence registered, a hotplug
+ * signaled (the next fence registered first), its end on a failure, and
+ * an overlay the output took off by itself (the next overlay-lost fence
+ * registered first).
+ */
 #define KWL_HOTPLUG_NOTE_FIRST		1U
 #define KWL_HOTPLUG_NOTE_SIGNAL		2U
 #define KWL_HOTPLUG_NOTE_UNAVAILABLE	4U
+#define KWL_HOTPLUG_NOTE_OVERLAY_LOST	8U
 
 struct kwl_compose {
 	VkInstance instance;

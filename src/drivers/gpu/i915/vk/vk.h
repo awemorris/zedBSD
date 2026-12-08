@@ -21,6 +21,7 @@
 #include <stdint.h>
 
 struct gpu_capset;
+struct gpu_image_descriptor;
 struct i915_device;
 struct i915_session;
 struct i915_gem_object;
@@ -48,6 +49,7 @@ void drv_i915_render_video_request(int requested);
  * executor defines both.
  */
 int drv_i915_render_blob_attach(struct i915_render_device *vk, struct i915_session *gpu, uint64_t blob_id, struct i915_gem_object *object);
+int drv_i915_render_describe_nv12(struct i915_render_device *vk, struct i915_gem_object *object, struct gpu_image_descriptor *image);
 void drv_i915_render_blob_detach(struct i915_render_device *vk, struct i915_gem_object *object);
 
 #endif

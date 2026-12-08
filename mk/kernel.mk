@@ -504,6 +504,7 @@ KERN_SOURCES += \
 	src/drivers/gpu/i915/display/interrupts.c \
 	src/drivers/gpu/i915/display/output.c \
 	src/drivers/gpu/i915/display/present.c \
+	src/drivers/gpu/i915/display/overlay.c \
 	src/drivers/gpu/i915/display/vga.c \
 	src/drivers/gpu/i915/display/resident.c \
 	src/drivers/gpu/i915/display/scanout.c \
@@ -560,6 +561,7 @@ KERN_SOURCES += \
 	src/drivers/gpu/i915/display/xd-dp.c \
 	src/drivers/gpu/i915/display/xd-pipe.c \
 	src/drivers/gpu/i915/display/xd-dbuf.c \
+	src/drivers/gpu/i915/display/xd-planes.c \
 	src/drivers/gpu/i915/display/xd-core.c \
 	src/drivers/gpu/i915/display/xd-takeover.c \
 	src/drivers/gpu/i915/display/xd-screen.c \

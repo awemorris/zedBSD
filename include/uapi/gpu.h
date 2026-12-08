@@ -99,6 +99,18 @@
 #define GPU_IMAGE_NV_BLOCK_HEIGHT_MASK	0x0000000fU
 #define GPU_IMAGE_NV_KIND_SHIFT		8U
 #define GPU_IMAGE_NV_KIND_MASK		0x0000ff00U
+
+/*
+ * Intel's legacy Y tiles: tiles of 4 KiB, 128 bytes by 32 rows, each tile
+ * eight columns of 16 bytes by 32 rows, the tiles in rows stride bytes
+ * apart; stride is a multiple of 128, offset a multiple of 4 KiB, and an
+ * image takes stride * (height rounded up to 32) bytes.  An RGB image has
+ * layout_parameter 0.  An NV12 picture's layout_parameter is the linear
+ * NV12's (the CbCr offset in 64-byte units, the colour space, the full
+ * range): its CbCr half lies a multiple of stride * 32 bytes after the
+ * Y half and takes stride * (height / 2 rounded up to 32) bytes.
+ */
+#define GPU_IMAGE_INTEL_TILE_Y		0x00030001U
 #define GPU_HANDLE_CLOEXEC		1U
 #define GPU_HANDLE_CLOFORK		2U
 #define GPU_COPY_MAX			65536U
@@ -252,6 +264,13 @@ struct gpu_command_wait {
  * by K on export; import returns the authoritative stored description.
  * tiling names the layout (GPU_IMAGE_*) and layout_parameter the variant
  * the layout's definition gives it; a linear image has 0 there.
+ * An NV12 picture exported with tiling 0 asks the device for the layout
+ * the picture bound to the allocation has: the export's reply names it,
+ * with the stride, the offset and the CbCr offset of that picture (the
+ * colour space and range bits stay the exporter's).  A device that names no
+ * layouts of its own takes the exporter's stride and offsets as linear
+ * rows; one that names layouts refuses the export (EOPNOTSUPP, or ENOENT
+ * without a picture bound) when it cannot say.
  */
 struct gpu_image_descriptor {
 	uint32_t version;

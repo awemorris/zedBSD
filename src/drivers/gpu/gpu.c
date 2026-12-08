@@ -44,6 +44,7 @@
 #include <limits.h>
 #include <stddef.h>
 #include "gpu-display-flags.h"
+#include "gpu-image-check.h"
 
 /* How long a stop sleeps while a worker leaves, before it reaps again, in milliseconds (a tick at least). */
 #define GPU_WORKER_EXIT_POLL_MS 1U
@@ -164,6 +165,14 @@ struct drv_gpu_device {
 	struct thread *refresh_watcher;
 	unsigned refresh_stopping;
 	uint32_t refresh_turn;
+
+	/*
+	 * How many times the display took an overlay picture off by itself
+	 * (drv_gpu_display_overlay_lost); the registry lock protects it.  It
+	 * only grows, and an open whose count of it seen is behind reports
+	 * GPU_DISPLAY_EVENT_OVERLAY_LOST.
+	 */
+	uint64_t overlay_lost;
 };
 
 /* The display commit ABI's sizes are the same for every userspace word size. */
@@ -211,6 +220,13 @@ struct gpu_resource {
 	struct kernel_handle *scanout_source;
 	uint32_t image_format;
 	uint32_t layout_parameter;
+
+	/*
+	 * The descriptor the import carried (none: the resource was not
+	 * imported from a shared allocation with one), which a commit hands
+	 * the display backend with the plane that names the resource.
+	 */
+	struct gpu_image_held held;
 
 	/*
 	 * The ungated display operations using the resource now (the session's
@@ -328,6 +344,14 @@ struct gpu_session {
 	/* The registry lock protects per-open observation and successful acknowledgement. */
 	uint64_t topology_observed;
 	uint64_t topology_acknowledged;
+
+	/*
+	 * The device's count of overlay pictures the display took off by
+	 * itself that this open has been told of (the registry lock protects
+	 * it): the open starts at the count of its open, and a display-event
+	 * reply that reports the loss moves it to the count it read.
+	 */
+	uint64_t overlay_lost_seen;
 
 	/*
 	 * The display-event fences of this open; the registry lock protects them.
@@ -645,6 +669,7 @@ static int gpu_image_validate(struct drv_gpu_device *device, struct gpu_resource
 static int gpu_image_layout_bytes(struct drv_gpu_device *device, const struct gpu_image_descriptor *image, uint64_t limit);
 static int gpu_layouts_ioctl(struct gpu_session *session, uintptr_t argument);
 static void gpu_layouts_default(struct drv_gpu_device *device, struct gpu_image_layouts *request);
+static int gpu_image_export_describe(struct drv_gpu_device *device, struct gpu_session *session, struct gpu_resource *resource, struct gpu_image_descriptor *image);
 static int gpu_layouts_check(const struct drv_gpu_device *device, const struct gpu_image_layouts *request);
 static bool gpu_layout_named(uint32_t tiling, uint32_t parameter);
 static void gpu_shared_release(void *object);
@@ -1179,6 +1204,36 @@ drv_gpu_display_changed(
 
 	/* Succeeded: no registration of an older sequence is left armed. */
 	return;
+}
+
+/*
+ * Tells the display-event readers that the display took an overlay
+ * picture off by itself.
+ *
+ * Every open of the device then reports GPU_DISPLAY_EVENT_OVERLAY_LOST in
+ * its next display-event reply and is POLLPRI-ready until it does, but no
+ * topology sequence moves and no hotplug registration is signaled: the
+ * outputs did not change.
+ */
+void
+drv_gpu_display_overlay_lost(
+	struct drv_gpu_device *device)
+{
+	unsigned long irq;
+
+	/* A backend before publication or after withdrawal has no open to tell. */
+	if (device == NULL)
+		return;
+
+	/* One more loss the opens have not been told of. */
+	irq = spin_lock_irqsave(&gpu_registry_lock);
+
+	device->overlay_lost++;
+
+	spin_unlock_irqrestore(&gpu_registry_lock, irq);
+
+	/* The opens waiting for POLLPRI observe it. */
+	poll_notify();
 }
 
 /*
@@ -1925,6 +1980,7 @@ gpu_open(
 			session->servicing = GPU_SERVICE_SPENT;
 			session->next_open = device->open_sessions;
 			device->open_sessions = session;
+			session->overlay_lost_seen = device->overlay_lost;
 		}
 
 		spin_unlock_irqrestore(&gpu_registry_lock, irq);
@@ -1968,6 +2024,7 @@ gpu_open(
 
 	session->next_open = device->open_sessions;
 	device->open_sessions = session;
+	session->overlay_lost_seen = device->overlay_lost;
 	device->opening--;
 	waitq_wake_all(&device->capacity_waitq);
 
@@ -2956,10 +3013,12 @@ gpu_poll(
 		if (error != 0) {
 			*revents |= POLLERR;
 		} else {
-			/* A concurrent ACK may clear only the sequence that its own copyout confirmed. */
+			/* A concurrent ACK may clear only the sequence that its own copyout confirmed; a lost overlay is untold until a reply reports it. */
 			irq = spin_lock_irqsave(&gpu_registry_lock);
 
 			if (sequence > session->topology_acknowledged)
+				*revents |= POLLPRI;
+			if (session->device->overlay_lost > session->overlay_lost_seen)
 				*revents |= POLLPRI;
 
 			spin_unlock_irqrestore(&gpu_registry_lock, irq);
@@ -3017,6 +3076,7 @@ gpu_events_ioctl(
 	struct gpu_display_events request;
 	uint64_t sequence;
 	uint64_t acknowledged;
+	uint64_t overlay_lost;
 	unsigned long irq;
 	int error;
 
@@ -3063,6 +3123,7 @@ gpu_events_ioctl(
 	acknowledged = session->topology_acknowledged;
 	if (request.ack_sequence > session->topology_observed || request.ack_sequence > sequence)
 		error = EINVAL;
+	overlay_lost = session->device->overlay_lost;
 
 	spin_unlock_irqrestore(&gpu_registry_lock, irq);
 
@@ -3079,6 +3140,10 @@ gpu_events_ioctl(
 	if (sequence > acknowledged)
 		request.events = GPU_DISPLAY_EVENT_CHANGE;
 
+	/* An overlay picture the display took off since this open was last told, which the reply tells. */
+	if (overlay_lost > session->overlay_lost_seen)
+		request.events |= GPU_DISPLAY_EVENT_OVERLAY_LOST;
+
 	/* A failed user copy may have partial bytes but can never consume notification state. */
 	error = copyout(&request, argument, sizeof(request));
 	if (error != 0)
@@ -3093,6 +3158,10 @@ gpu_events_ioctl(
 	/* A racing newer event is never acknowledged through this older exact sequence. */
 	if (request.ack_sequence > session->topology_acknowledged)
 		session->topology_acknowledged = request.ack_sequence;
+
+	/* The losses this reply told are told; a later one stays untold. */
+	if (overlay_lost > session->overlay_lost_seen)
+		session->overlay_lost_seen = overlay_lost;
 
 	spin_unlock_irqrestore(&gpu_registry_lock, irq);
 
@@ -6207,6 +6276,7 @@ gpu_commit_record(
 	struct drv_gpu_device *device;
 	struct gpu_resource *resources[1 + GPU_DISPLAY_OVERLAY_MAX];
 	void *objects[1 + GPU_DISPLAY_OVERLAY_MAX];
+	const struct gpu_image_descriptor *images[1 + GPU_DISPLAY_OVERLAY_MAX];
 	const struct gpu_display_plane_state *state;
 	uint64_t image_bytes;
 	uint32_t index;
@@ -6222,6 +6292,7 @@ gpu_commit_record(
 	/* Pins each named image and checks it lies inside native shared storage. */
 	kern_memset(resources, 0, sizeof(resources));
 	kern_memset(objects, 0, sizeof(objects));
+	kern_memset(images, 0, sizeof(images));
 	pinned = 0;
 	for (index = 0; index < request->count; index++) {
 		/* A plane keeping its image names no storage. */
@@ -6235,6 +6306,7 @@ gpu_commit_record(
 			break;
 		pinned++;
 		objects[index] = resources[index]->object;
+		images[index] = gpu_image_held_for_commit(&resources[index]->held);
 
 		/* Planes show native shared allocations, never ordinary copied storage. */
 		if (resources[index]->kind != GPU_RESOURCE_BLOB && resources[index]->kind != GPU_RESOURCE_SCANOUT) {
@@ -6244,29 +6316,20 @@ gpu_commit_record(
 
 		/* Every plane row lies inside the storage. */
 		if (state->format == GPU_PIXEL_NV12) {
-			uint64_t uv_offset;
-			uint64_t param_uv;
-			uint64_t chroma_bytes;
-
 			if (resources[index]->kind == GPU_RESOURCE_SCANOUT &&
 			    resources[index]->image_format != GPU_PIXEL_NV12) {
 				error = EINVAL;
 				break;
 			}
-			uv_offset = (uint64_t)state->stride * state->height;
-			if (resources[index]->image_format == GPU_PIXEL_NV12) {
-				param_uv = (uint64_t)(resources[index]->layout_parameter & GPU_IMAGE_NV12_UV_OFFSET_MASK) << GPU_IMAGE_NV12_UV_OFFSET_SHIFT;
-				if (param_uv != 0U)
-					uv_offset = param_uv;
-			}
-			chroma_bytes = (uint64_t)state->stride * (state->height / 2U);
-			if (state->offset > resources[index]->bytes ||
-			    uv_offset < (uint64_t)state->stride * state->height ||
-			    uv_offset > resources[index]->bytes - state->offset ||
-			    chroma_bytes > resources[index]->bytes - state->offset - uv_offset) {
-				error = EINVAL;
+
+			/* Linear rows by the stride; a device layout by its descriptor (gpu-image-check.h). */
+			error = gpu_commit_nv12_check(state,
+			    resources[index]->bytes,
+			    resources[index]->image_format == GPU_PIXEL_NV12,
+			    resources[index]->layout_parameter,
+			    images[index]);
+			if (error != 0)
 				break;
-			}
 		} else {
 			image_bytes = (uint64_t)state->stride * state->height;
 			if (state->offset > resources[index]->bytes || image_bytes > resources[index]->bytes - state->offset) {
@@ -6278,7 +6341,7 @@ gpu_commit_record(
 
 	/* The backend records every plane at once, or none. */
 	if (error == 0)
-		error = device->ops->display->commit(device->private_data, session->backend, (void *const *)objects, request);
+		error = device->ops->display->commit(device->private_data, session->backend, (void *const *)objects, images, request);
 
 	/* The backend holds its own references now; every pin ends. */
 	for (index = 0; index < request->count && pinned != 0U; index++) {
@@ -6819,26 +6882,8 @@ gpu_layouts_default(
 	struct drv_gpu_device *device,
 	struct gpu_image_layouts *request)
 {
-	uint32_t flags;
-
-	/* The uses the device's operations give linear rows. */
-	flags = 0U;
-	if ((device->ops->capabilities & GPU_CAP_COMMAND) != 0U)
-		flags |= GPU_LAYOUT_RENDER | GPU_LAYOUT_SAMPLE;
-	if ((device->ops->capabilities & GPU_CAP_SHARE) != 0U)
-		flags |= GPU_LAYOUT_SHARE;
-	if (request->display_id != 0U && (device->ops->capabilities & GPU_CAP_DISPLAY) != 0U)
-		flags |= GPU_LAYOUT_SCANOUT;
-
-	/* No layout has every use asked for. */
-	if ((flags & request->uses) != request->uses)
-		return;
-
-	/* Linear rows, the one layout every device shares. */
-	request->entry[0].tiling = GPU_IMAGE_LINEAR;
-	request->entry[0].parameter = 0U;
-	request->entry[0].flags = flags;
-	request->count = 1U;
+	/* Succeeded: linear rows with the uses the device's operations give them. */
+	gpu_layouts_linear(device->ops->capabilities, request);
 }
 
 /*
@@ -6990,6 +7035,58 @@ gpu_scanout_import(
 }
 
 /*
+ * Gives an exported NV12 picture that names no layout (tiling 0) the
+ * layout its device laid it out in: the backend's answer for the image
+ * bound to the allocation (drv_gpu_layout_ops.describe_image), or linear
+ * rows with the exporter's stride and offsets on a device that names no
+ * layouts of its own (every image it lays out is in linear rows).
+ * EOPNOTSUPP from a device that names layouts but cannot say which one a
+ * picture has; the backend's refusal (no picture bound) as it gave it.
+ * Any other description goes on as it is.
+ */
+static int
+gpu_image_export_describe(
+	struct drv_gpu_device *device,
+	struct gpu_session *session,
+	struct gpu_resource *resource,
+	struct gpu_image_descriptor *image)
+{
+	struct gpu_image_descriptor asked;
+	int error;
+
+	/* A description that names its layout, or not an NV12 picture's. */
+	if (image->tiling != 0U || image->format != GPU_PIXEL_NV12)
+		return 0;
+
+	/* A device without layouts of its own lays the picture out in linear rows. */
+	if (device->ops->layouts == NULL) {
+		image->tiling = GPU_IMAGE_LINEAR;
+		return 0;
+	}
+
+	/* A device with layouts must say which one. */
+	if (device->ops->layouts->describe_image == NULL)
+		return EOPNOTSUPP;
+
+	/* The backend describes the picture bound to the allocation. */
+	asked = *image;
+	error = device->ops->layouts->describe_image(device->private_data,
+						     session->backend,
+						     resource->object,
+						     image);
+	if (error != 0)
+		return error;
+
+	/* The answer may name only the layout and where the picture lies. */
+	error = gpu_image_described_check(&asked, image);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the description names the picture's layout. */
+	return 0;
+}
+
+/*
  * Validates the complete image extent before an export reaches the
  * backend: linear rows by their stride, any other layout by the bytes the
  * exporting device says it takes.
@@ -7001,9 +7098,7 @@ gpu_image_validate(
 	const struct gpu_image_descriptor *image)
 {
 	uint64_t bytes;
-	uint64_t uv_offset;
-	uint64_t chroma_bytes;
-	uint32_t colorspace;
+	int device_layout;
 	int error;
 
 	/* The sharing contract has one fixed public metadata layout. */
@@ -7018,17 +7113,10 @@ gpu_image_validate(
 	if (resource->kind != GPU_RESOURCE_BLOB || image->allocation_bytes != resource->bytes)
 		return EINVAL;
 
-	/* Linear rows have no variant except NV12; a layout of the device's own needs a device that names layouts. */
+	/* Linear rows have no variant except NV12's (checked below); a layout of the device's own needs a device that names layouts. */
 	if (image->tiling == GPU_IMAGE_LINEAR) {
-		if (image->format == GPU_PIXEL_NV12) {
-			if ((image->layout_parameter & ~GPU_IMAGE_NV12_KNOWN_MASK) != 0U)
-				return EINVAL;
-			colorspace = (image->layout_parameter & GPU_IMAGE_NV12_COLORSPACE_MASK) >> GPU_IMAGE_NV12_COLORSPACE_SHIFT;
-			if (colorspace > GPU_IMAGE_NV12_BT2020)
-				return EINVAL;
-		} else if (image->layout_parameter != 0U) {
+		if (image->format != GPU_PIXEL_NV12 && image->layout_parameter != 0U)
 			return EINVAL;
-		}
 	} else if (device->ops->layouts == NULL) {
 		return EOPNOTSUPP;
 	}
@@ -7047,27 +7135,22 @@ gpu_image_validate(
 	    image->format != GPU_PIXEL_NV12)
 		return EOPNOTSUPP;
 
+	/*
+	 * NV12: linear rows bounded by the stride, a layout of the device's
+	 * own (its tiles) by the bytes the device says it takes, which count
+	 * the last rows of tiles the rows' sum would miss.
+	 */
 	if (image->format == GPU_PIXEL_NV12) {
-		if (image->tiling != GPU_IMAGE_LINEAR)
-			return EOPNOTSUPP;
-		if (image->width < 2U ||
-		    image->height < 2U ||
-		    (image->width & 1U) != 0U ||
-		    (image->height & 1U) != 0U ||
-		    image->height > UINT32_MAX / 2U)
-			return EINVAL;
-		if (image->stride < image->width || (image->stride & 3U) != 0U)
-			return EINVAL;
-		if (image->offset > UINT32_MAX || image->offset > resource->bytes)
-			return EINVAL;
-		uv_offset = (uint64_t)(image->layout_parameter & GPU_IMAGE_NV12_UV_OFFSET_MASK) << GPU_IMAGE_NV12_UV_OFFSET_SHIFT;
-		if (uv_offset == 0U)
-			uv_offset = (uint64_t)image->stride * image->height;
-		chroma_bytes = (uint64_t)image->stride * (image->height / 2U);
-		if (uv_offset < (uint64_t)image->stride * image->height ||
-		    uv_offset > resource->bytes - image->offset ||
-		    chroma_bytes > resource->bytes - image->offset - uv_offset)
-			return EINVAL;
+		error = gpu_image_nv12_check(image, resource->bytes, &device_layout);
+		if (error != 0)
+			return error;
+		if (!device_layout)
+			return 0;
+		error = gpu_image_layout_bytes(device, image, resource->bytes - image->offset);
+		if (error != 0)
+			return error;
+
+		/* Succeeded: the device's layout keeps the picture inside this allocation. */
 		return 0;
 	}
 
@@ -7300,13 +7383,17 @@ gpu_export_ioctl(
 	if (error != 0)
 		return error;
 
+	/* An NV12 picture that names no layout gets the one its device laid it out in. */
+	error = gpu_image_export_describe(device, session, resource, &request.image);
+	if (error != 0)
+		return error;
+
 	/* Validate and stamp immutable metadata before the backend retains it. */
 	error = gpu_image_validate(device, resource, &request.image);
 	if (error != 0)
 		return error;
 
 	/* Allocation metadata is independent from the process-local source handle. */
-	request.image.device_id = device->identity;
 	shared = kern_calloc(1U, sizeof(*shared));
 	if (shared == NULL)
 		return ENOMEM;
@@ -7320,7 +7407,7 @@ gpu_export_ioctl(
 
 	/* The payload finalizer now owns the device hold on every remaining path. */
 	shared->device = device;
-	shared->image = request.image;
+	gpu_image_export_keep(&shared->image, &request.image, device->identity);
 	error = device->ops->share->export_resource(
 		device->private_data,
 		session->backend,
@@ -7493,6 +7580,7 @@ gpu_import_ioctl(
 	request.image = shared->image;
 	resource->image_format = shared->image.format;
 	resource->layout_parameter = shared->image.layout_parameter;
+	gpu_image_held_import(&resource->held, &shared->image);
 	if (foreign != 0)
 		resource->scanout_source = handle;
 	else

@@ -430,7 +430,7 @@ static int output_release(void *device, void *session, const struct gpu_display_
 static int output_present(void *device, void *session, void *resource, struct gpu_display_present *request);
 static int output_wait(void *device, void *session, struct gpu_display_wait *request);
 static int output_adoption_wait(void *device, void *session, uint64_t lease, uint64_t *sequence, uint64_t *adopted);
-static int output_commit(void *device, void *session, void *const *objects, struct gpu_display_commit *request);
+static int output_commit(void *device, void *session, void *const *objects, const struct gpu_image_descriptor *const *images, struct gpu_display_commit *request);
 static int output_overlay_info(void *device, void *session, struct gpu_display_overlay_info *request);
 static int output_device(void *device, void *session, struct gpu_device_info *info);
 static int output_constraints(void *device, void *session, struct gpu_scanout_constraints *request);
@@ -3087,6 +3087,7 @@ output_commit(
 	void *device,
 	void *private_session,
 	void *const *objects,
+	const struct gpu_image_descriptor *const *images,
 	struct gpu_display_commit *request)
 {
 	struct powervr_display *display;
@@ -3103,6 +3104,9 @@ output_commit(
 	display = device;
 	session = private_session;
 	count = 0U;
+
+	/* The DC8200 scans linear rows only; the NV12 layout comes from the plane's own words and the import, not the descriptors. */
+	(void)images;
 
 	if (request->generation != POWERVR_DISPLAY_GENERATION)
 		return ESTALE;

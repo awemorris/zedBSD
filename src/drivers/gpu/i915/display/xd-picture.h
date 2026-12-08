@@ -29,6 +29,7 @@
 #include "xd-io.h"
 #include "xd-output.h"
 #include "xd-pipe.h"
+#include "xd-planes.h"
 #include "xd-platform.h"
 #include "xd-screen.h"
 #include "xd-tc.h"
@@ -39,6 +40,9 @@
 #define I915_XD_PICTURE_SCREENS		2U
 #define I915_XD_PICTURE_RESIDENT	0U
 #define I915_XD_PICTURE_HEAD		1U
+
+/* The universal planes of a pipe a screen's buffer may be put on (1 to 5). */
+#define I915_XD_PICTURE_PLANES		5U
 
 /*
  * The device's port PLLs, by their select number: the two combo PLLs,
@@ -153,7 +157,8 @@ struct i915_xd_picture_config {
  * buffer the plan gave; what the CD clock and the bandwidth need; the
  * display kept out of DC states, the power held for the pipe, the
  * display buffer now; a dark not confirmed or a screen retained; the
- * flips; the user's brightness; the commits and their errors.
+ * flips (with the updates whose writes crossed a blank, and the plane
+ * the buffer is on); the user's brightness; the commits and their errors.
  */
 struct i915_xd_picture_status {
 	int prepared;
@@ -202,6 +207,8 @@ struct i915_xd_picture_status {
 	int flip_pending;
 	int flip_stuck;
 	unsigned flip_gen;
+	unsigned flip_missed;
+	unsigned plane_index;
 	int flip_event_ref;
 	unsigned events_cancelled;
 	uint32_t backlight_min;
@@ -322,6 +329,27 @@ struct i915_xd_picture {
 	unsigned commits;
 	unsigned errors;
 	const char *first_error;
+
+	/*
+	 * The watermarks and range the screen's buffer has from an update of
+	 * several planes (wm_planned nonzero: the levels, the watermarks, the
+	 * range), in place of its own plan's; every flip of the buffer
+	 * writes them until an update without a picture gives the plan's
+	 * back.  A prepare clears them with the rest.
+	 */
+	int wm_planned;
+	unsigned wm_planned_levels;
+	struct i915_xd_plane_wm wm_planned_wm;
+	struct i915_xd_ddb wm_planned_ddb;
+
+	/*
+	 * The update of several planes being armed, and the order of its
+	 * arms; set only inside drv_i915_xd_picture_planes_update().
+	 * planes_overlapped counts the updates whose ranges crossed.
+	 */
+	const struct i915_xd_planes_update *planes_update;
+	unsigned planes_order[I915_XD_PLANES_PIPE_PLANES];
+	unsigned planes_overlapped;
 };
 
 /*
@@ -365,6 +393,10 @@ int drv_i915_xd_picture_flip(struct i915_xd_pictures *pictures, unsigned screen,
 int drv_i915_xd_picture_flip_nowait(struct i915_xd_pictures *pictures, unsigned screen, uint32_t surface, struct i915_xd_picture_flip *result);
 int drv_i915_xd_picture_flip_frame(struct i915_xd_pictures *pictures, unsigned screen, uint32_t surface, uint32_t pitch, int rgbx, struct i915_xd_picture_flip *result);
 int drv_i915_xd_picture_flip_poll(struct i915_xd_pictures *pictures, unsigned screen);
+int drv_i915_xd_picture_plane_place(struct i915_xd_pictures *pictures, unsigned screen, unsigned index, int premultiplied);
+int drv_i915_xd_picture_flip_words(struct i915_xd_pictures *pictures, unsigned screen, struct i915_xd_picture_flip *result);
+int drv_i915_xd_picture_planes_input(struct i915_xd_pictures *pictures, unsigned screen, struct i915_xd_planes_input *input, struct i915_xd_ddb *screen_ddb, uint32_t *width, uint32_t *height);
+int drv_i915_xd_picture_planes_update(struct i915_xd_pictures *pictures, unsigned screen, const struct i915_xd_planes_update *update, uint32_t surface, uint32_t pitch, int rgbx, struct i915_xd_picture_flip *result);
 int drv_i915_xd_picture_flip_wait(struct i915_xd_pictures *pictures, unsigned screen);
 int drv_i915_xd_picture_flip_settle(struct i915_xd_pictures *pictures, unsigned screen);
 int drv_i915_xd_picture_brightness(struct i915_xd_pictures *pictures, unsigned screen, uint32_t level, uint32_t max);

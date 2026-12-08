@@ -648,6 +648,26 @@ drv_i915_xd_wm_write_plane(
 	int use_sagv,
 	const struct i915_xd_ddb *ddb)
 {
+	/* The first plane's. */
+	drv_i915_xd_wm_write_plane_n(io, platform, pipe, 1U, levels, wm, use_sagv, ddb);
+}
+
+/*
+ * Writes the watermarks and the allocation of a plane (1 to 5) as
+ * drv_i915_xd_wm_write_plane() does the first plane's: plane n's words
+ * are the first plane's, 0x100 * (n - 1) above.
+ */
+void
+drv_i915_xd_wm_write_plane_n(
+	struct i915_xd_io *io,
+	const struct i915_xd_platform *platform,
+	unsigned pipe,
+	unsigned plane,
+	unsigned levels,
+	const struct i915_xd_plane_wm *wm,
+	int use_sagv,
+	const struct i915_xd_ddb *ddb)
+{
 	const struct i915_xd_wm_level *level;
 	unsigned index;
 
@@ -656,23 +676,23 @@ drv_i915_xd_wm_write_plane(
 		level = &wm->level[index];
 		if (index == 0U && use_sagv)
 			level = &wm->sagv;
-		i915_xd_wm_write_level(io, I915_XD_PLANE_WM(pipe, index), level);
+		i915_xd_wm_write_level(io, I915_XD_PLANE_N(I915_XD_PLANE_WM(pipe, index), plane), level);
 	}
 
 	/* The transition. */
 	level = &wm->trans;
 	if (use_sagv)
 		level = &wm->sagv_trans;
-	i915_xd_wm_write_level(io, I915_XD_PLANE_WM_TRANS(pipe), level);
+	i915_xd_wm_write_level(io, I915_XD_PLANE_N(I915_XD_PLANE_WM_TRANS(pipe), plane), level);
 
 	/* The hardware SAGV levels. */
 	if (platform->hw_sagv_wm) {
-		i915_xd_wm_write_level(io, I915_XD_PLANE_WM_SAGV(pipe), &wm->sagv);
-		i915_xd_wm_write_level(io, I915_XD_PLANE_WM_SAGV_TRANS(pipe), &wm->sagv_trans);
+		i915_xd_wm_write_level(io, I915_XD_PLANE_N(I915_XD_PLANE_WM_SAGV(pipe), plane), &wm->sagv);
+		i915_xd_wm_write_level(io, I915_XD_PLANE_N(I915_XD_PLANE_WM_SAGV_TRANS(pipe), plane), &wm->sagv_trans);
 	}
 
 	/* The buffer range. */
-	i915_xd_ddb_write(io, I915_XD_PLANE_BUF_CFG(pipe), ddb);
+	i915_xd_ddb_write(io, I915_XD_PLANE_N(I915_XD_PLANE_BUF_CFG(pipe), plane), ddb);
 }
 
 /*

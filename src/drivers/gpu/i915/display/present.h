@@ -29,6 +29,7 @@
 
 struct i915_device;
 struct i915_display;
+struct i915_resident_display;
 struct i915_worker_present;
 struct gpu_display_cursor_hide;
 struct gpu_display_cursor_image;
@@ -54,6 +55,32 @@ int drv_i915_present_cut(struct i915_device *device);
 /* The present, wait, release and cursor operations of the node's display (private data: the device). */
 int drv_i915_present_display_present(void *device, void *session, void *object, struct gpu_display_present *request);
 int drv_i915_present_display_wait(void *device, void *session, struct gpu_display_wait *request);
+int drv_i915_present_display_adoption_wait(void *device, void *session, uint64_t lease, uint64_t *sequence, uint64_t *adopted);
+
+/* The adoption of the resident output's numbers (the vblank moves it; the host test drives it). */
+void drv_i915_present_adopt_note(struct i915_resident_display *rd, uint64_t sequence, int armed, uint32_t surf);
+void drv_i915_present_adopt_latched(struct i915_resident_display *rd);
+int drv_i915_present_adopt_pending(struct i915_resident_display *rd);
+int drv_i915_present_adopt_live(struct i915_resident_display *rd, uint32_t live);
+uint64_t drv_i915_present_adopt_read(struct i915_resident_display *rd);
+void drv_i915_present_adopt_note_frame(struct i915_resident_display *rd, uint64_t sequence, uint32_t frame);
+int drv_i915_present_adopt_frame(struct i915_resident_display *rd, uint32_t frame);
+
+/*
+ * A commit of the resident output's planes (display/overlay.c, the lease
+ * mutex held): the previous update's latch, the primary's new frame (or
+ * none) and the overlay picture queued to the worker as one update, and
+ * the record's number.  The worker's side shows the frame with the
+ * update.
+ */
+struct gpu_display_plane_state;
+struct i915_overlay_request;
+int drv_i915_present_commit(struct i915_device *device, void *session, void *object, const struct gpu_display_plane_state *primary, struct i915_overlay_request *overlay, int *latched);
+uint64_t drv_i915_present_record(struct i915_display *display, int latched);
+int drv_i915_present_settle(struct i915_device *device);
+int drv_i915_present_waits_vsync(void);
+int drv_i915_present_stuck(struct i915_display *display);
+void drv_i915_present_vblank(struct i915_display *display, unsigned pipe);
 int drv_i915_present_display_release(void *device, void *session, const struct gpu_display_release *request);
 int drv_i915_present_cursor_set(void *device, void *session, void *object, const struct gpu_display_cursor_image *request);
 int drv_i915_present_cursor_move(void *device, void *session, const struct gpu_display_cursor_move *request);

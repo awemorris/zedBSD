@@ -157,4 +157,19 @@ int media_frame_gpu(const struct media_frame *frame, struct media_gpu_picture *g
 /* Describes scanout image capability fd and Y/UV plane layout of a GPU picture, or ENOTSUP. */
 int media_frame_gpu_scanout(const struct media_frame *frame, struct media_gpu_scanout *scanout);
 
+/*
+ * Gives the image description of a GPU picture's scanout capability (the
+ * fd media_frame_gpu_scanout gives): the one the kernel recorded at the
+ * export, with the picture's layout as the renderer named it (tiling: Y
+ * tiles on i915, linear rows elsewhere), its stride, offset and CbCr
+ * offset, unchanged.  A program handing the picture on (a Wayland buffer's
+ * metadata) hands this description, not one of its own: the importers
+ * (the compositor's display and its renderer) compare it with the
+ * kernel's.  The picture's colour space and range are media_frame_gpu's
+ * (the description's colour bits are the export's, 0 for now).  0, or
+ * ENOTSUP without a scanout capability.
+ */
+struct gpu_image_descriptor;
+int media_frame_gpu_scanout_image(const struct media_frame *frame, struct gpu_image_descriptor *image);
+
 #endif

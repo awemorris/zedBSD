@@ -179,10 +179,26 @@ static void i915_display_edid_log(struct i915_display *display, int panel, const
  * present path, and the topology sequence by the hotplug path, which
  * moves it when a connector is connected or disconnected.
  * Power and refresh check the display here and are done by
- * the display control (control.c).  The cursor plane is not used yet
- * so the cursor operations are absent.  Presents
- * wait under the open's admission (no DRV_GPU_DISPLAY_UNGATED).  Every
- * output's EDID is given as its sink sent it.  The table never changes.
+ * the display control (control.c).  The cursor plane's three operations
+ * are the present path's.  Every output's EDID is given as its sink sent
+ * it.  The table never changes.
+ *
+ * Presentation is ungated (DRV_GPU_DISPLAY_UNGATED): present, wait and
+ * the cursor run outside the open's admission, at the same time as each
+ * other and as the admitted claim, release, mode, power and refresh; the
+ * lease mutex and the cursor's mutex order them (the lease's, then the
+ * cursor's).  Unlike the framework's wording, which has an ungated present
+ * record the frame and leave the wait to the adoption wait, the i915's
+ * present still waits, under the lease mutex, for the flip before it (and
+ * a zero-copy frame for its own) as it did under admission; so the
+ * adoption wait answers at once with the highest adopted number.  The
+ * numbers are one count of the output that never goes back (a claim does
+ * not reset it), adopted at the vblank that latches their flip.  The
+ * commit and the overlay plane's limits are the overlay's (overlay.c): on
+ * display 13 the resident output has one NV12 overlay plane, shown under
+ * the desktop (DRV_GPU_DISPLAY_PLANE_BELOW) or over it; a commit, like a
+ * present, waits under the lease mutex for the update before it and
+ * returns once its own is armed.
  */
 static const struct drv_gpu_display_ops i915_display_ops = {
 	i915_display_query,
@@ -197,10 +213,10 @@ static const struct drv_gpu_display_ops i915_display_ops = {
 	drv_i915_present_cursor_set,
 	drv_i915_present_cursor_move,
 	drv_i915_present_cursor_hide,
-	NULL,
-	0,
-	NULL,
-	NULL,
+	drv_i915_present_display_adoption_wait,
+	DRV_GPU_DISPLAY_UNGATED | DRV_GPU_DISPLAY_PLANE_BELOW,
+	drv_i915_overlay_display_commit,
+	drv_i915_overlay_display_info,
 	NULL,
 	i915_display_edid
 };
@@ -2009,6 +2025,7 @@ i915_display_query(
 	unsigned kind;
 	int resident;
 	int connected;
+	int available;
 	int port;
 	int error;
 	int size_error;
@@ -2059,6 +2076,13 @@ i915_display_query(
 	request->plane_count = 1U;
 	request->formats = GPU_DISPLAY_FORMAT_BGRA8888 | GPU_DISPLAY_FORMAT_RGBA8888;
 	request->max_frame_bytes = I915_DISPLAY_MAX_FRAME_BYTES;
+
+	/* An NV12 overlay plane beside the primary, while the output offers it (overlay.c). */
+	available = drv_i915_overlay_available(display);
+	if (available) {
+		request->flags |= GPU_DISPLAY_HAS_OVERLAYS;
+		request->plane_count = 2U;
+	}
 
 	/* The panel's own mode is the current, preferred and largest one. */
 	request->current_width = width;
@@ -2250,12 +2274,21 @@ i915_display_claim(
 		return EBUSY;
 	}
 
-	/* The session holds a new lease with no presentation yet. */
+	/*
+	 * The session holds a new lease with no presentation yet.  The
+	 * output's count goes on from the last lease's (one count an output,
+	 * never going back), so a flip of the last lease that latches now
+	 * adopts a number below every number of this lease.
+	 */
 	rd->owner = session;
 	rd->lease = rd->next_lease;
 	rd->next_lease++;
-	rd->sequence = 0U;
+	rd->lease_frames = 0U;
+	rd->lease_commits = 0U;
 	request->lease = rd->lease;
+
+	/* The new lease's overlay serials count from 1, as its commits' do. */
+	drv_i915_overlay_claim(owner_device->display);
 
 	/*
 	 * A moved output that failed failed only the lease that lit it:
@@ -2267,10 +2300,14 @@ i915_display_claim(
 
 	spin_unlock_irqrestore(&owner_device->irq_lock, irq);
 
-	mutex_unlock(&rd->mutex);
-
-	/* Mirrors the lease owner for lock-free cursor validation against primary vblank waits. */
+	/*
+	 * The cursor's copy of the lease changes with the lease, under the
+	 * lease mutex: an ungated cursor request never sees the new lease
+	 * holder without the cursor's lease, nor the old one's after it.
+	 */
 	drv_i915_present_cursor_claim(owner_device->display, session, request->lease);
+
+	mutex_unlock(&rd->mutex);
 
 	kern_logf("i915: resident display: lease %llu claimed\n", (unsigned long long)request->lease);
 

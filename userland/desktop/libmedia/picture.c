@@ -512,6 +512,31 @@ media_picture_gpu_scanout(
 }
 
 /*
+ * Gives the description the kernel recorded for a GPU picture's scanout
+ * capability, unchanged: an importer compares what it is handed with the
+ * kernel's record, so the picture's colour space and range go separately
+ * (media_gpu_picture), until the export records them.
+ */
+int
+media_picture_gpu_scanout_image(
+	const void *object,
+	struct gpu_image_descriptor *image)
+{
+	const struct media_picture *picture;
+	struct media_gpu_slots *slots;
+
+	/* Only a picture whose image has a scanout capability. */
+	picture = object;
+	slots = picture->gpu;
+	if (slots == NULL || slots->scanout_fd[picture->gpu_slot] < 0)
+		return ENOTSUP;
+
+	/* Succeeded: the kernel's description, to hand on with the capability. */
+	*image = slots->scanout_image[picture->gpu_slot];
+	return 0;
+}
+
+/*
  * Convert colour and scale a retained linear picture into the caller's ARGB canvas.
  */
 int

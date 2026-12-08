@@ -19,6 +19,7 @@
 #define GPU_CAP_DISPLAY_EVENTS		4096U
 #define GPU_CAP_DISPLAY_CONTROL		32768U
 #define GPU_DISPLAY_EVENT_CHANGE	1U
+#define GPU_DISPLAY_EVENT_OVERLAY_LOST	2U
 #define GPU_DISPLAY_EVENT_ACK		1U
 #define GPU_DISPLAY_CONNECTED		1U
 #define GPU_DISPLAY_VIRTUAL_CLOCK	2U
@@ -122,6 +123,12 @@
  * remain POLLPRI-ready. Copyout failure never acknowledges or records observation.
  * Acknowledgement belongs to the open description shared by dup and SCM_RIGHTS.
  * Notifications may coalesce or repeat; sequence is not an output generation.
+ * events (output): CHANGE while the sequence is past the acknowledged one;
+ * OVERLAY_LOST when the display took an overlay picture off by itself (not
+ * for a commit that hid it) since this open's last reply that reported it,
+ * which the reply consumes: it moves no sequence and signals no HOTPLUG
+ * fence, wakes POLLPRI until a reply reports it, and asks the lease holder
+ * to compose what the overlay showed (the next commit may show it again).
  */
 struct gpu_display_events {
 	uint32_t version;
@@ -250,9 +257,9 @@ struct gpu_display_present {
  * ENXIO when disconnected.  An output whose presents return only once
  * adopted answers at once.  These are the framework's terms; the drivers
  * still differ (the reference, gpu-display and gpu-drivers, says which):
- * only bcm2711 and ghci cap a call at a second, only bcm2711 ends the wait
- * on a signal, and venus refuses another open's lease with EPERM, i915
- * with EINVAL.
+ * only bcm2711, ghci and i915 cap a call at a second, only bcm2711 ends
+ * the wait on a signal, and venus refuses another open's lease with
+ * EPERM, i915 with EINVAL.
  */
 struct gpu_display_wait {
 	uint32_t version;

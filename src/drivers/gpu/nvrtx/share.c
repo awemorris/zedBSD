@@ -108,7 +108,8 @@ const struct drv_gpu_scanout_ops nvrtx_scanout_ops = {
  */
 const struct drv_gpu_layout_ops nvrtx_layout_ops = {
 	share_image_layout,
-	share_image_layouts
+	share_image_layouts,
+	NULL
 };
 
 /*

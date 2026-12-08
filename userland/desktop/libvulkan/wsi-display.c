@@ -38,6 +38,14 @@ struct wsi_display_connection {
 	uint64_t device_identifier;
 	uint32_t capabilities;
 	int fd;
+
+	/*
+	 * How many times a reply of this open told that an output of the node
+	 * took an overlay picture off by itself (GPU_DISPLAY_EVENT_OVERLAY_LOST):
+	 * each plane on the open reports the ones it has not reported yet to
+	 * its next overlay schedule or commit.  display_overlay_mutex protects it.
+	 */
+	uint64_t overlay_lost;
 };
 
 /*
@@ -175,6 +183,13 @@ struct wsi_display_plane {
 		 * reports, once (VK_SUCCESS for none).
 		 */
 		VkResult failed;
+
+		/*
+		 * The connection's overlay_lost this plane last reported: a larger
+		 * count there is a lost overlay the next schedule or commit
+		 * reports, once, with VK_SUBOPTIMAL_KHR.
+		 */
+		uint64_t lost_seen;
 		VkBool32 dirty;
 		VkBool32 shown;
 		VkBool32 below_primary;
@@ -288,6 +303,9 @@ static int display_overlay_log_on;
 
 static VkResult display_progress(void *private_lease);
 static int display_wait_descriptor(void *private_lease);
+static void display_overlay_lost_note(struct wsi_display_connection *connection);
+static void display_overlay_events_take(struct wsi_display_connection *connection);
+static VkBool32 display_direct_lost_take_locked(struct wsi_display_plane *plane);
 static VkResult display_capabilities(struct vulkan_surface *surface, struct VkPhysicalDevice_T *physical, VkSurfaceCapabilitiesKHR *capabilities);
 static VkResult display_formats(struct vulkan_surface *surface, struct VkPhysicalDevice_T *physical, uint32_t *count, VkSurfaceFormatKHR *formats);
 static VkResult display_present_modes(struct vulkan_surface *surface, struct VkPhysicalDevice_T *physical, uint32_t *count, VkPresentModeKHR *modes);
@@ -1200,6 +1218,13 @@ display_claim_native(
 		plane->next = display_planes;
 		display_planes = plane;
 
+		/* An overlay lost before the claim is not this claim's to report. */
+		pthread_mutex_lock(&display_overlay_mutex);
+
+		plane->direct_overlay.lost_seen = plane->connection->overlay_lost;
+
+		pthread_mutex_unlock(&display_overlay_mutex);
+
 		/* The output's overlay planes, as many as one commit can name. */
 		plane->overlay_count = output.overlay_count;
 		if (plane->overlay_count > GPU_DISPLAY_OVERLAY_MAX)
@@ -1960,6 +1985,7 @@ display_connection_create(
 
 	/* Native import checks immutable allocation device identity before any scanout can use this fd. */
 	connection->references = 1U;
+	connection->overlay_lost = 0U;
 	connection->next = display_connections;
 	display_connections = connection;
 	*result = connection;
@@ -2281,6 +2307,7 @@ display_progress(
 	struct gpu_display_events request;
 	struct pollfd descriptors[2];
 	uint64_t sequence;
+	VkBool32 lost;
 	VkResult error;
 	int status;
 
@@ -2330,11 +2357,18 @@ display_progress(
 		return error;
 	}
 
+	/* A reply tells a lost overlay once; it is kept for the planes on the open. */
+	lost = VK_FALSE;
+	if ((request.events & GPU_DISPLAY_EVENT_OVERLAY_LOST) != 0U)
+		lost = VK_TRUE;
+
 	/* Inventory refresh checks the saved surface generation before any acknowledgement. */
 	sequence = request.sequence;
 	error = display_validate_surface(lease->surface, lease->device->physical);
 	if (error != VK_SUCCESS) {
 		pthread_mutex_unlock(&display_event_mutex);
+		if (lost)
+			display_overlay_lost_note(lease->plane->connection);
 		return error;
 	}
 
@@ -2348,13 +2382,101 @@ display_progress(
 	if (status != 0) {
 		error = display_error(errno);
 		pthread_mutex_unlock(&display_event_mutex);
+		if (lost)
+			display_overlay_lost_note(lease->plane->connection);
 		return error;
 	}
 
+	/* A loss between the two replies is told by the acknowledgement's. */
+	if ((request.events & GPU_DISPLAY_EVENT_OVERLAY_LOST) != 0U)
+		lost = VK_TRUE;
+
 	pthread_mutex_unlock(&display_event_mutex);
+
+	/* The planes on the open report a lost overlay to their next overlay call. */
+	if (lost)
+		display_overlay_lost_note(lease->plane->connection);
 
 	/* Succeeded: this open no longer repeatedly wakes for the acknowledged inventory. */
 	return VK_SUCCESS;
+}
+
+/*
+ * Counts a lost overlay a reply of the connection's open told, for each
+ * plane on the open to report once.  Takes display_overlay_mutex, so the
+ * caller holds no display_event_mutex.
+ */
+static void
+display_overlay_lost_note(
+	struct wsi_display_connection *connection)
+{
+	/* One more loss the planes have not reported. */
+	pthread_mutex_lock(&display_overlay_mutex);
+
+	connection->overlay_lost++;
+
+	pthread_mutex_unlock(&display_overlay_mutex);
+}
+
+/*
+ * Reads the display events of the connection's open without waiting, when
+ * it has some, and counts a lost overlay they tell.  Only the
+ * non-destructive query is made: a topology change stays for the
+ * acquisition's observation (display_progress) to inventory and
+ * acknowledge.  The caller holds none of the display locks.
+ */
+static void
+display_overlay_events_take(
+	struct wsi_display_connection *connection)
+{
+	struct gpu_display_events request;
+	struct pollfd descriptor;
+	int ready;
+	int status;
+
+	/* Nothing to read unless the open has something to tell. */
+	descriptor.fd = connection->fd;
+	descriptor.events = POLLPRI;
+	descriptor.revents = 0;
+	ready = poll(&descriptor, 1, 0);
+	if (ready <= 0 || (descriptor.revents & POLLPRI) == 0)
+		return;
+
+	/* The query, serialized with the acquisition's. */
+	pthread_mutex_lock(&display_event_mutex);
+
+	memset(&request, 0, sizeof(request));
+	request.version = GPU_ABI_VERSION;
+	request.size = sizeof(request);
+	status = ioctl(connection->fd, GPU_DISPLAY_EVENTS, &request);
+
+	pthread_mutex_unlock(&display_event_mutex);
+
+	/* A failed query tells nothing; the next call asks again. */
+	if (status != 0)
+		return;
+
+	/* The lost overlay the reply told. */
+	if ((request.events & GPU_DISPLAY_EVENT_OVERLAY_LOST) != 0U)
+		display_overlay_lost_note(connection);
+}
+
+/*
+ * Reports, once, that an output of the plane's node took an overlay
+ * picture off by itself since the plane last reported it.  The caller holds
+ * display_overlay_mutex.
+ */
+static VkBool32
+display_direct_lost_take_locked(
+	struct wsi_display_plane *plane)
+{
+	/* Nothing lost since the last report. */
+	if (plane->direct_overlay.lost_seen == plane->connection->overlay_lost)
+		return VK_FALSE;
+
+	/* Succeeded: reported now, not again. */
+	plane->direct_overlay.lost_seen = plane->connection->overlay_lost;
+	return VK_TRUE;
 }
 
 /*
@@ -4451,9 +4573,12 @@ vkDestroyOverlayBufferZEDBSD(
 /*
  * Stages an external overlay update to be committed atomically with the
  * next primary frame.  VK_NOT_READY when the frame's acquire fence is not
- * done yet (nothing is staged; the caller asks again later), and
+ * done yet (nothing is staged; the caller asks again later),
  * VK_ERROR_OUT_OF_DATE_KHR once when the output refused the last scheduled
- * state (the caller composes the video instead).
+ * state (the caller composes the video instead), and VK_SUBOPTIMAL_KHR once,
+ * with the state staged, when an output of the node took an overlay
+ * picture off by itself since the last report (not a refusal: the caller
+ * composes what the overlay showed until a state shows it again).
  */
 VkResult
 vkScheduleOverlayZEDBSD(
@@ -4465,6 +4590,7 @@ vkScheduleOverlayZEDBSD(
 	struct wsi_display_image *image;
 	struct wsi_display_image *prev_staged;
 	VkBool32 ready;
+	VkBool32 lost;
 	VkResult failed;
 
 	if (pPresent == NULL)
@@ -4485,7 +4611,10 @@ vkScheduleOverlayZEDBSD(
 		image = (struct wsi_display_image *)(uintptr_t)pPresent->bufferHandle;
 	}
 
+	/* A lost overlay the open has to tell is counted first. */
 	plane = lease->plane;
+	display_overlay_events_take(plane->connection);
+
 	pthread_mutex_lock(&display_overlay_mutex);
 
 	/* A refused earlier state is reported to a state that shows the overlay; hiding it always goes. */
@@ -4518,7 +4647,16 @@ vkScheduleOverlayZEDBSD(
 	plane->direct_overlay.destination.extent.width = pPresent->dstWidth;
 	plane->direct_overlay.destination.extent.height = pPresent->dstHeight;
 
+	/* An overlay the output took off by itself since the last report, reported with the staged state. */
+	lost = display_direct_lost_take_locked(plane);
+
 	pthread_mutex_unlock(&display_overlay_mutex);
+
+	/* Staged, after a lost overlay: the caller composes what it showed until a state shows it again. */
+	if (lost)
+		return VK_SUBOPTIMAL_KHR;
+
+	/* Succeeded: the next primary present takes the state. */
 	return VK_SUCCESS;
 }
 
@@ -4533,7 +4671,9 @@ vkScheduleOverlayZEDBSD(
  * record is adopted.  VK_NOT_READY when the frame's acquire fence is not
  * done yet; VK_ERROR_OUT_OF_DATE_KHR when the output cannot show the
  * state (or refused the last scheduled one), and the caller composes the
- * video instead.
+ * video instead; VK_SUBOPTIMAL_KHR once, with the state committed, when an
+ * output of the node took an overlay picture off by itself since the last
+ * report.
  */
 VkResult
 vkCommitOverlayZEDBSD(
@@ -4548,6 +4688,7 @@ vkCommitOverlayZEDBSD(
 	VkRect2D dst;
 	uint64_t serial;
 	VkBool32 ready;
+	VkBool32 lost;
 	VkResult failed;
 	VkResult error;
 	int status;
@@ -4580,6 +4721,9 @@ vkCommitOverlayZEDBSD(
 	dst.offset.y = (int32_t)pPresent->dstY;
 	dst.extent.width = pPresent->dstWidth;
 	dst.extent.height = pPresent->dstHeight;
+
+	/* A lost overlay the open has to tell is counted first. */
+	display_overlay_events_take(plane->connection);
 
 	pthread_mutex_lock(&display_mutex);
 	if (plane->front == NULL) {
@@ -4645,8 +4789,17 @@ vkCommitOverlayZEDBSD(
 	}
 	(void)display_overlay_reap_locked(plane, VK_FALSE);
 
+	/* An overlay the output took off by itself since the last report, reported with the commit. */
+	lost = display_direct_lost_take_locked(plane);
+
 	pthread_mutex_unlock(&display_overlay_mutex);
 	pthread_mutex_unlock(&display_mutex);
+
+	/* Committed, after a lost overlay: the caller composes what it showed until a state shows it again. */
+	if (lost)
+		return VK_SUBOPTIMAL_KHR;
+
+	/* Succeeded: the output records the state. */
 	return VK_SUCCESS;
 }
 

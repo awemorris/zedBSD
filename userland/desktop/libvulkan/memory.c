@@ -192,11 +192,20 @@ vkAllocateMemory(
 				vkGetImageSubresourceLayout(device, ded_handle, &sub, &p0);
 				sub.aspectMask = VK_IMAGE_ASPECT_PLANE_1_BIT;
 				vkGetImageSubresourceLayout(device, ded_handle, &sub, &p1);
+				/*
+				 * The picture's layout is the renderer's to name (an
+				 * optimal picture's rows are not the plane layouts'
+				 * promise): tiling 0 asks the kernel at the export,
+				 * and the plane layouts are the rows of a device that
+				 * names no layouts of its own.  A kernel that cannot
+				 * name it refuses the export: no scanout capability.
+				 */
 				if (p0.rowPitch <= UINT32_MAX &&
 				    p1.offset >= p0.offset &&
 				    ((p1.offset - p0.offset) & 63U) == 0U &&
 				    ((p1.offset - p0.offset) >> 6U) <= GPU_IMAGE_NV12_UV_OFFSET_MASK) {
 					storage->dedicated_desc.format = GPU_PIXEL_NV12;
+					storage->dedicated_desc.tiling = 0U;
 					storage->dedicated_desc.offset = p0.offset;
 					storage->dedicated_desc.stride = (uint32_t)p0.rowPitch;
 					storage->dedicated_desc.layout_parameter = (uint32_t)((p1.offset - p0.offset) >> GPU_IMAGE_NV12_UV_OFFSET_SHIFT);
@@ -286,7 +295,16 @@ vkGetMemoryFdKHR(
 		if (memory->has_dedicated_desc == VK_FALSE)
 			return VK_ERROR_INVALID_EXTERNAL_HANDLE;
 		img_desc = memory->dedicated_desc;
-		return vulkan_memory_image_fd(owner, pGetFdInfo->memory, &img_desc, pFd);
+		status = vulkan_memory_image_fd(owner, pGetFdInfo->memory, &img_desc, pFd);
+		if (status != VK_SUCCESS)
+			return status;
+
+		/* The description the kernel recorded, with the layout it named, for the exporter to hand on. */
+		memory->exported_desc = img_desc;
+		memory->has_exported_desc = VK_TRUE;
+
+		/* Succeeded: the caller owns the image capability. */
+		return VK_SUCCESS;
 	}
 
 	/* The immutable envelope carries native allocation compatibility, never a renderer-local handle. */
@@ -316,6 +334,42 @@ vkGetMemoryFdKHR(
 		return status;
 
 	/* Succeeded: dup, SCM_RIGHTS, close and process exit preserve ordinary reference semantics. */
+	return VK_SUCCESS;
+}
+
+/*
+ * Gives the description the kernel recorded for the allocation's last
+ * BLOB_FD export: the picture's layout as the renderer named it (Intel's Y
+ * tiles for an optimal NV12 picture on i915, linear rows elsewhere), its
+ * stride, offsets and colour bits, which the exporter hands on with the
+ * capability (a Wayland buffer's metadata).  VK_ERROR_FEATURE_NOT_PRESENT
+ * before such an export.  The caller does not race it with an export of
+ * the same memory.
+ */
+VkResult
+vkGetMemoryImageDescriptorZEDBSD(
+	VkDevice device,
+	VkDeviceMemory handle,
+	struct gpu_image_descriptor *pDescriptor)
+{
+	struct VkDevice_T *owner;
+	struct vulkan_memory *memory;
+
+	/* Only this device's memory. */
+	owner = vulkan_device(device);
+	memory = vulkan_memory(handle);
+	if (owner == NULL ||
+	    pDescriptor == NULL ||
+	    memory == NULL ||
+	    memory->object.parent != &owner->object)
+		return VK_ERROR_UNKNOWN;
+
+	/* No image capability was exported yet. */
+	if (memory->has_exported_desc == VK_FALSE)
+		return VK_ERROR_FEATURE_NOT_PRESENT;
+
+	/* Succeeded: the recorded description. */
+	*pDescriptor = memory->exported_desc;
 	return VK_SUCCESS;
 }
 
@@ -748,8 +802,8 @@ vulkan_memory_image_fd(
 
 	vulkan_context_unlock(device->object.context);
 
-	/* An image the device cannot share so is unsupported, not a lack of memory; no capability was made. */
-	if (status != 0 && (error == EOPNOTSUPP || error == ENOTSUP || error == EINVAL))
+	/* An image the device cannot share so (or a picture it cannot name) is unsupported, not a lack of memory; no capability was made. */
+	if (status != 0 && (error == EOPNOTSUPP || error == ENOTSUP || error == EINVAL || error == ENOENT))
 		return VK_ERROR_FEATURE_NOT_PRESENT;
 
 	/* Failed export leaves no caller-owned capability to release. */

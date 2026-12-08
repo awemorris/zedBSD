@@ -198,6 +198,34 @@ zedBSD's Vulkan implementation integrates natively with Wayland through
    - Page flips occur at the display controller level via `GPU_DISPLAY_PRESENT`
      synchronized with hardware VBLANK, achieving bare-metal performance,
      ultra-low latency, and Variable Refresh Rate (VRR) support.
+5. **Video Overlays (Underlay)**:
+   - A decoded NV12 picture can be shown by a hardware overlay plane instead of
+     being composed: the compositor punches a transparent hole (premultiplied
+     alpha 0) into its frame and asks `libvulkan`'s zedBSD display extension to
+     put the picture on the overlay, below the desktop (`belowPrimary`) or over
+     it; `libvulkan` commits the frame and the picture together with
+     `GPU_DISPLAY_COMMIT` (see [the display specification](../specs/gpu-display.md#9-planes-and-commits)).
+   - The kernel driver decides whether its planes carry it: a picture the planes
+     cannot take is refused (`EINVAL`, `ENOSPC`) and the compositor composes it
+     itself. The VisionFive 2's DC8200 and, on display 13, the i915 resident
+     output offer an overlay; on i915 a picture below the desktop is scanned out
+     by the lowest universal plane (its two NV12 halves on planes 1 and 4) with
+     the desktop moved above it with premultiplied alpha, since Intel's planes
+     stack by their number.
+   - When the driver takes a picture off by itself (a window's end, an output
+     that went), `GPU_DISPLAY_EVENTS` reports `GPU_DISPLAY_EVENT_OVERLAY_LOST`
+     and wakes `POLLPRI` without a topology change, so the lease holder can
+     compose what the overlay showed without re-reading its outputs.
+     `libvulkan` reads it in two ways: the next overlay schedule or commit
+     reports it once with `VK_SUBOPTIMAL_KHR` (the state is taken; this is
+     not the refusal's `VK_ERROR_OUT_OF_DATE_KHR`), and a fence registered
+     for the zedBSD device event `VK_DEVICE_EVENT_TYPE_DISPLAY_OVERLAY_LOST_ZEDBSD`
+     (an open of the node of its own, which `poll`s for `POLLPRI`) is
+     signaled. The compositor's hotplug thread waits for that fence beside the
+     hotplug fence, so a compositor that draws nothing (a paused video) is
+     woken: it drops the overlay's state without marking the surface refused,
+     draws the whole output with the shown buffer composed, and puts the
+     surface's next buffer on the overlay again.
 
 ---
 

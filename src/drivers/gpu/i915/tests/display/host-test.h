@@ -68,6 +68,14 @@ struct kern_backlight_ops;
 extern const struct kern_backlight_ops *i915_host_backlight_ops;
 extern void *i915_host_backlight_context;
 
+struct mutex;
+
+/*
+ * Called with each mutex a tested path takes, before it is marked held
+ * (NULL: nothing is called): a test sees which other locks are held then.
+ */
+extern void (*i915_host_mutex_hook)(struct mutex *mutex);
+
 void i915_host_check(int passed, const char *what);
 unsigned i915_host_checks(void);
 unsigned i915_host_failures(void);

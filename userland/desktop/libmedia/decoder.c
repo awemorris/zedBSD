@@ -686,6 +686,29 @@ media_frame_gpu_scanout(
 }
 
 /*
+ * Gives the image description of a GPU picture's scanout capability.
+ */
+int
+media_frame_gpu_scanout_image(
+	const struct media_frame *frame,
+	struct gpu_image_descriptor *image)
+{
+	int error;
+
+	/* A back end without GPU pictures has no capability to describe. */
+	if (frame == NULL || frame->ops->picture_gpu == NULL || image == NULL)
+		return ENOTSUP;
+
+	/* The kernel's description. */
+	error = media_picture_gpu_scanout_image(frame->picture, image);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the description. */
+	return 0;
+}
+
+/*
  * Describes a picture the GPU holds.
  */
 int
