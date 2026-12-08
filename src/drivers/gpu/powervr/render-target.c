@@ -52,10 +52,13 @@
  * The most render targets a session keeps, one a framebuffer size: a
  * compositor's frame renders to its output, its windows' layers and its
  * blur targets, and a target made again for each costs firmware
- * commands a job.
+ * commands a job.  A browser's GPU process renders to about 36 sizes in
+ * a page load (tiles, layers, video frames); 32 kept ones (about 150 KiB
+ * each, 4.8 MiB a session at most) remake a few of them, where 8 remade
+ * one at about every render and sometimes waited for a render to end.
  */
 #ifndef POWERVR_TARGETS_MAX
-#define POWERVR_TARGETS_MAX		8U
+#define POWERVR_TARGETS_MAX		32U
 #endif
 #define TARGETS_MAX			POWERVR_TARGETS_MAX
 
