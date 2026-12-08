@@ -328,6 +328,28 @@ struct powervr_note_color {
 	uint32_t load_op;
 };
 
+/*
+ * Diagnostics: a short note of each of a session's newest render jobs, in
+ * a ring, with the fragment timeline's kicked value when the job was built
+ * (its own fragment value follows it): a reset's report finds the job the
+ * fragment timeline stopped at, which is not the newest one when several
+ * were queued.
+ */
+#define POWERVR_JOB_BRIEFS	16U
+
+struct powervr_job_brief {
+	uint64_t serial;
+	uint32_t fragment_before;
+	uint32_t area[4];
+	uint32_t color_vk_format;
+	uint32_t color_width;
+	uint32_t color_height;
+	uint64_t color_address;
+	uint32_t draw_count;
+	const void *first_pipeline;
+	uint64_t first_image;
+};
+
 struct powervr_job_note {
 	uint64_t serial;
 	uint32_t area[4];
@@ -402,6 +424,8 @@ struct powervr_session {
 	struct powervr_resource *deferred;
 	struct powervr_resource *all;
 	struct powervr_job_note note;
+	struct powervr_job_brief briefs[POWERVR_JOB_BRIEFS];
+	uint32_t brief_next;
 	struct powervr_resource *border_table;
 	struct powervr_marker markers[POWERVR_RENDER_PENDING];
 	unsigned reserved;
@@ -678,6 +702,7 @@ struct powervr_render_job;
 struct powervr_render_draw;
 void powervr_session_note_job(struct powervr_session *session, const struct powervr_render_job *job, const struct powervr_render_draw *prefix, uint32_t prefix_count);
 void powervr_session_describe_job(struct powervr_session *session);
+void powervr_session_describe_briefs(const struct powervr_session *session, uint32_t fragment_done);
 uint64_t powervr_session_border_table(const struct powervr_session *session);
 int powervr_resource_make_region_headers(struct powervr_session *session, struct powervr_buffer *buffer, struct powervr_resource **result);
 int powervr_resource_make_free_list(struct powervr_session *session, struct powervr_buffer *buffer, struct powervr_resource **result);

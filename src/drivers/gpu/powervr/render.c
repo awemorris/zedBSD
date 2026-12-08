@@ -2302,6 +2302,7 @@ powervr_session_note_job(
 	uint32_t prefix_count)
 {
 	struct powervr_job_note *note;
+	struct powervr_job_brief *brief;
 	const struct powervr_render_draw *draw;
 	uint32_t index;
 	uint32_t count;
@@ -2327,6 +2328,25 @@ powervr_session_note_job(
 		note->colors[index].load_op = job->colors[index].load_op;
 	}
 
+	/* The short note in the ring, with the fragment timeline's value before the job's kick. */
+	brief = &session->briefs[session->brief_next];
+	session->brief_next = (session->brief_next + 1U) % POWERVR_JOB_BRIEFS;
+	kern_memset(brief, 0, sizeof(*brief));
+	brief->serial = note->serial;
+	if (session->render_context != NULL)
+		brief->fragment_before = session->render_context->fragment.submitted;
+	brief->area[0] = job->area.x;
+	brief->area[1] = job->area.y;
+	brief->area[2] = job->area.width;
+	brief->area[3] = job->area.height;
+	if (job->color_count != 0U) {
+		brief->color_address = job->colors[0].surface.address;
+		brief->color_vk_format = job->colors[0].surface.format != NULL ? job->colors[0].surface.format->vk_format : 0;
+		brief->color_width = job->colors[0].surface.width;
+		brief->color_height = job->colors[0].surface.height;
+	}
+	brief->draw_count = job->draw_count + prefix_count;
+
 	/* The draws, the load draws first. */
 	note->prefix = prefix_count;
 	count = job->draw_count + prefix_count;
@@ -2339,6 +2359,47 @@ powervr_session_note_job(
 		note->draws[index].scissor_width = draw->scissor.extent.width;
 		note->draws[index].scissor_height = draw->scissor.extent.height;
 		note_textures(&note->draws[index], draw);
+	}
+
+	/* The short note's first draw: its pipeline and its first texture's address word. */
+	if (count != 0U) {
+		brief->first_pipeline = note->draws[0].pipeline;
+		if (note->draws[0].texture_count != 0U)
+			brief->first_image = note->draws[0].textures[0].image[0];
+	}
+}
+
+/*
+ * Prints the short notes of a reset session's render jobs around the
+ * fragment value the core reached: the job after it is the one the reset
+ * stopped (the fragment timeline moves by two a render).  The core's lock
+ * is held.
+ */
+void
+powervr_session_describe_briefs(
+	const struct powervr_session *session,
+	uint32_t fragment_done)
+{
+	const struct powervr_job_brief *brief;
+	uint32_t index;
+	int32_t distance;
+
+	/* The ring, oldest first; only the jobs kicked just before and after the value reached. */
+	for (index = 0U; index < POWERVR_JOB_BRIEFS; index++) {
+		brief = &session->briefs[(session->brief_next + index) % POWERVR_JOB_BRIEFS];
+		if (brief->serial == 0U)
+			continue;
+		distance = (int32_t)(brief->fragment_before - fragment_done);
+		if (distance < -4 || distance > 4)
+			continue;
+		kern_logf("powervr: job %llu%s: fragment after %u, area %u,%u %ux%u, colour 0x%llx format %u %ux%u, %u draw(s), first pipeline %p image 0x%llx\n",
+			  (unsigned long long)brief->serial,
+			  brief->fragment_before == fragment_done ? " (the reset one)" : "",
+			  (unsigned)brief->fragment_before,
+			  (unsigned)brief->area[0], (unsigned)brief->area[1], (unsigned)brief->area[2], (unsigned)brief->area[3],
+			  (unsigned long long)brief->color_address, (unsigned)brief->color_vk_format,
+			  (unsigned)brief->color_width, (unsigned)brief->color_height,
+			  (unsigned)brief->draw_count, brief->first_pipeline, (unsigned long long)brief->first_image);
 	}
 }
 

@@ -84,11 +84,35 @@ struct powervr_object {
  * run of the general part, and give it back when they go.  Once the
  * firmware runs, blocks come and go only under the core's lock.
  */
+/*
+ * Diagnostics: one block of the heap, for a firmware page fault's report:
+ * its place, its size, who made it (the caller's return address, which
+ * the kernel's symbols name) and, once freed, the tick it went at.
+ */
+#define POWERVR_HEAP_NOTES		128U
+#define POWERVR_HEAP_FREED_NOTES	32U
+
+struct powervr_heap_note {
+	uint32_t heap_offset;
+	uint32_t size;
+	uintptr_t caller;
+	uint64_t tick;
+};
+
 struct powervr_heap {
 	struct powervr_object table;
 	uint64_t pages[POWERVR_HEAP_MAP_WORDS];
 	unsigned bus_bits;
 	uint64_t dma_limit;
+
+	/*
+	 * The live blocks (size 0: a free slot; a block that finds none is
+	 * not noted) and the newest freed ones, a ring; under the same lock as
+	 * the blocks themselves.
+	 */
+	struct powervr_heap_note live[POWERVR_HEAP_NOTES];
+	struct powervr_heap_note freed[POWERVR_HEAP_FREED_NOTES];
+	uint32_t freed_next;
 };
 
 /*
@@ -265,6 +289,12 @@ int powervr_object_create(struct powervr_heap *heap, uint32_t size, uint32_t hea
 
 /* Unmaps a block and returns its memory; a block that was never made is left alone. */
 void powervr_object_destroy(struct powervr_heap *heap, struct powervr_object *object);
+
+/*
+ * Diagnostics: says which block of the heap holds a firmware processor
+ * address, live or among the newest freed, and who made it.
+ */
+void powervr_heap_describe(const struct powervr_heap *heap, uint64_t address);
 
 /*
  * Returns a block's memory without touching the page table, for a block

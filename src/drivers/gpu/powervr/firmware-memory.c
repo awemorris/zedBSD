@@ -19,6 +19,8 @@
 #include "drivers/gpu/powervr/powervr-private.h"
 #include "drivers/gpu/powervr/mips-table.h"
 #include <kern/kcrt.h>
+#include <kern/klog.h>
+#include <kern/sched.h>
 #include <uapi/errno.h>
 
 static int make_run(struct powervr_heap *heap, uint32_t size, struct powervr_object *object);
@@ -26,6 +28,8 @@ static void drop_run(struct powervr_object *object);
 static void clear_view(volatile uint8_t *view, uint32_t size);
 static int place_block(struct powervr_heap *heap, uint32_t size, uint32_t heap_offset, uint32_t *placed);
 static void release_place(struct powervr_heap *heap, uint32_t heap_offset, uint32_t size);
+static void note_made(struct powervr_heap *heap, uint32_t heap_offset, uint32_t size, uintptr_t caller);
+static void note_freed(struct powervr_heap *heap, uint32_t heap_offset);
 
 /*
  * Sets up the heap and its empty page table.
@@ -104,8 +108,9 @@ powervr_object_create(
 		return error;
 	}
 
-	/* Succeeded: the block is mapped and zeroed. */
+	/* Succeeded: the block is mapped and zeroed, and noted for a fault's report. */
 	object->heap_offset = placed;
+	note_made(heap, placed, rounded, (uintptr_t)__builtin_return_address(0));
 	return 0;
 }
 
@@ -131,6 +136,58 @@ powervr_object_destroy(
 	powervr_mips_unmap((volatile uint32_t *)heap->table.view, heap_offset, size);
 	drop_run(object);
 	release_place(heap, heap_offset, size);
+	note_freed(heap, heap_offset);
+}
+
+/*
+ * Says which block of the heap holds a firmware processor address, live or
+ * among the newest freed, and who made it.  The caller holds the core's
+ * lock.
+ */
+void
+powervr_heap_describe(
+	const struct powervr_heap *heap,
+	uint64_t address)
+{
+	const struct powervr_heap_note *note;
+	uint32_t heap_offset;
+	uint32_t index;
+	int found;
+
+	/* Only an address in the processor's window of the heap is one of its blocks. */
+	if ((address & ~(uint64_t)(POWERVR_HEAP_BYTES - 1U)) != POWERVR_HEAP_PROCESSOR_BASE) {
+		kern_logf("powervr: heap: address 0x%llx is outside the firmware heap's window 0x%x\n",
+			  (unsigned long long)address, (unsigned)POWERVR_HEAP_PROCESSOR_BASE);
+		return;
+	}
+	heap_offset = (uint32_t)(address & (POWERVR_HEAP_BYTES - 1U));
+
+	/* A live block that holds it. */
+	found = 0;
+	for (index = 0U; index < POWERVR_HEAP_NOTES; index++) {
+		note = &heap->live[index];
+		if (note->size == 0U || heap_offset < note->heap_offset || heap_offset - note->heap_offset >= note->size)
+			continue;
+		kern_logf("powervr: heap: offset 0x%x is in a live block at 0x%x of 0x%x bytes made by %p\n",
+			  (unsigned)heap_offset, (unsigned)note->heap_offset, (unsigned)note->size, (void *)note->caller);
+		found = 1;
+	}
+
+	/* Freed blocks that held it, the newest first. */
+	for (index = 0U; index < POWERVR_HEAP_FREED_NOTES; index++) {
+		note = &heap->freed[(heap->freed_next + POWERVR_HEAP_FREED_NOTES - 1U - index) % POWERVR_HEAP_FREED_NOTES];
+		if (note->size == 0U || heap_offset < note->heap_offset || heap_offset - note->heap_offset >= note->size)
+			continue;
+		kern_logf("powervr: heap: offset 0x%x was in a block at 0x%x of 0x%x bytes made by %p, freed %llu ticks ago\n",
+			  (unsigned)heap_offset, (unsigned)note->heap_offset, (unsigned)note->size, (void *)note->caller,
+			  (unsigned long long)(sched_ticks() - note->tick));
+		found = 1;
+	}
+
+	/* Neither: a page the notes do not know. */
+	if (!found)
+		kern_logf("powervr: heap: offset 0x%x is in no noted block (live or among the last %u freed)\n",
+			  (unsigned)heap_offset, (unsigned)POWERVR_HEAP_FREED_NOTES);
 }
 
 /*
@@ -233,6 +290,48 @@ powervr_object_fill(
 	/* Byte stores only: the alias takes no wider access an unaligned source would need. */
 	for (index = 0; index < length; index++)
 		object->view[offset + index] = bytes[index];
+}
+
+/* Notes a block made, in a free slot of the live notes (none: not noted). */
+static void
+note_made(
+	struct powervr_heap *heap,
+	uint32_t heap_offset,
+	uint32_t size,
+	uintptr_t caller)
+{
+	uint32_t index;
+
+	/* The first free slot. */
+	for (index = 0U; index < POWERVR_HEAP_NOTES; index++) {
+		if (heap->live[index].size != 0U)
+			continue;
+		heap->live[index].heap_offset = heap_offset;
+		heap->live[index].size = size;
+		heap->live[index].caller = caller;
+		heap->live[index].tick = sched_ticks();
+		return;
+	}
+}
+
+/* Moves a freed block's note to the freed ring. */
+static void
+note_freed(
+	struct powervr_heap *heap,
+	uint32_t heap_offset)
+{
+	uint32_t index;
+
+	/* Its live note, if it had one. */
+	for (index = 0U; index < POWERVR_HEAP_NOTES; index++) {
+		if (heap->live[index].size == 0U || heap->live[index].heap_offset != heap_offset)
+			continue;
+		heap->freed[heap->freed_next] = heap->live[index];
+		heap->freed[heap->freed_next].tick = sched_ticks();
+		heap->freed_next = (heap->freed_next + 1U) % POWERVR_HEAP_FREED_NOTES;
+		heap->live[index].size = 0U;
+		return;
+	}
 }
 
 /* Takes a contiguous run below the core's limit and its cleared uncached view. */

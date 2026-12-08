@@ -380,6 +380,12 @@ powervr_session_firmware_destroy(
 	struct powervr_render *render,
 	struct powervr_session *session)
 {
+	/* Diagnostics: the session's firmware records go, which the firmware must no longer name. */
+	if (POWERVR_DEBUG)
+		kern_logf("powervr: session context 0x%x memory context 0x%x goes (render lost %u, session lost %u)\n",
+			  (unsigned)session->identity, (unsigned)powervr_object_address(&session->memory_context, 0),
+			  (unsigned)render->lost, (unsigned)session->lost);
+
 	/* The render and transfer contexts first, with the memory the render's switch uses. */
 	powervr_render_context_destroy(render, session);
 	powervr_transfer_context_destroy(render, session);
@@ -2926,6 +2932,9 @@ describe_timelines(
 			  waits, (unsigned)sequence->geometry_waits[0].address, (unsigned)sequence->geometry_waits[0].value,
 			  (unsigned)sequence->geometry_waits[1].address, (unsigned)sequence->geometry_waits[1].value,
 			  (unsigned)sequence->geometry_waits[2].address, (unsigned)sequence->geometry_waits[2].value);
+
+		/* The jobs around the value reached, the reset one among them (the newest job's note is not it when several were queued). */
+		powervr_session_describe_briefs(session, powervr_object_get32(&context->fragment.timeline, POWERVR_SYNC_ADDRESS));
 	}
 
 	/* The transfer context's timeline. */
@@ -3075,6 +3084,7 @@ handle_notice(
 	enum powervr_context_kind kind;
 	uint8_t data[POWERVR_RESET_BYTES];
 	unsigned long enabled;
+	uint64_t fault;
 	uint32_t index;
 	uint32_t word;
 	int named;
@@ -3092,6 +3102,26 @@ handle_notice(
 	if (type == POWERVR_NOTICE_FIRMWARE_FAULT || type == POWERVR_NOTICE_RESTART) {
 		outcome->device_lost = 1;
 		kern_logf("powervr: device lost: firmware notice %u\n", (unsigned)type);
+
+		/*
+		 * Diagnostics: the address the firmware's own page fault was at,
+		 * and the heap's block that holds it, live or freed, with who made
+		 * it; then what the firmware recorded of its recoveries, when the
+		 * kernel has the report.
+		 *
+		 * Values referenced:
+		 * Linux v7.3 drivers/gpu/drm/imagination/pvr_rogue_fwif.h (struct
+		 * rogue_fwif_fwccb_cmd_fw_pagefault_data: fw_fault_addr, a u64 at
+		 * the command's data).
+		 */
+		if (type == POWERVR_NOTICE_FIRMWARE_FAULT) {
+			fault = (uint64_t)powervr_object_get32(buffer, offset + POWERVR_COMMAND_DATA) |
+				((uint64_t)powervr_object_get32(buffer, offset + POWERVR_COMMAND_DATA + 4U) << 32);
+			kern_logf("powervr: firmware page fault at 0x%llx\n", (unsigned long long)fault);
+			powervr_heap_describe(&render->core->firmware.heap, fault);
+		}
+		if (powervr_hwr_dump != NULL)
+			powervr_hwr_dump(render->core, NULL);
 		return;
 	}
 

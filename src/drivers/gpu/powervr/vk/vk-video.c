@@ -1583,6 +1583,12 @@ video_pool_free(
 		return;
 	}
 
+	/* Diagnostics: the pool goes back to the kernel's memory, which others may take next. */
+	if (POWERVR_DEBUG)
+		kern_logf("powervr: vk: video: a pool of %u pictures of %llu bytes goes (session context 0x%x)\n",
+			  (unsigned)state->count, (unsigned long long)powervr_buffer_bytes(state->pool[0].buffer),
+			  (unsigned)render_session->identity);
+
 	/* Each picture's mapping, which drops its buffer. */
 	for (index = 0; index < state->count; index++) {
 		picture = &state->pool[index];
