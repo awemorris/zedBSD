@@ -68,6 +68,13 @@ typedef struct VkDisplayEdidPropertiesZEDBSD {
  */
 #define VK_ZEDBSD_display_overlay 1
 
+/*
+ * The overlay plane's abilities on the swapchain's output.  scaleFlags are
+ * GPU_DISPLAY_OVERLAY_SCALE_*; belowPrimary says the output stacks the
+ * overlay below the primary (VkOverlayPresentZEDBSD.belowPrimary), blending
+ * the primary's premultiplied alpha over it.  Without it a present asking
+ * for belowPrimary is refused (VK_ERROR_OUT_OF_DATE_KHR).
+ */
 typedef struct VkOverlayCapsZEDBSD {
     uint32_t supported;
     uint32_t formats;
@@ -76,8 +83,15 @@ typedef struct VkOverlayCapsZEDBSD {
     uint32_t maxDstWidth;
     uint32_t maxDstHeight;
     uint32_t scaleFlags;
+    VkBool32 belowPrimary;
 } VkOverlayCapsZEDBSD;
 
+/*
+ * One overlay state.  acquireFenceFd is -1, or a fence fd that becomes
+ * readable when the buffer's writes are done; the call only looks at it
+ * (VK_NOT_READY while it is not readable) and never closes it, so the
+ * caller keeps it and asks again.
+ */
 typedef struct VkOverlayPresentZEDBSD {
     uint64_t bufferHandle;
     VkBool32 shown;

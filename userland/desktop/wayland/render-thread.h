@@ -201,6 +201,8 @@ struct kwl_render_job {
 struct kwl_render_outcome {
 	VkResult result;
 	VkResult present_result;
+	/* The scheduling of the overlay state the frame carried (VK_SUCCESS without one). */
+	VkResult overlay_result;
 	unsigned heads[KWL_RENDER_HEADS];
 	VkResult head_results[KWL_RENDER_HEADS];
 	uint64_t replay_cycles;

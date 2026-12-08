@@ -29,6 +29,7 @@
 #include "resolution.h"
 #include "draw-list.h"
 #include "render-thread.h"
+#include "include/libc/vulkan/vulkan_zedbsd.h"
 #include "scene.h"
 
 /* Bound the swapchain images and the buffers one frame may sample. */
@@ -612,6 +613,18 @@ struct kwl_frame_slot {
 	uint64_t layers_generation;
 	unsigned scene_written;
 	unsigned flying;
+
+	/*
+	 * The overlay state the frame carries (overlay.c): the render thread
+	 * schedules it right before the frame's present, so the overlay changes
+	 * with the very frame whose hole matches it.  overlay_buffer holds the
+	 * video's buffer (kwl_buffer_get) until the frame completes, so its
+	 * overlay handle outlives the schedule.  The main thread writes them
+	 * before the frame is given and reads them at its completion.
+	 */
+	unsigned overlay_valid;
+	VkOverlayPresentZEDBSD overlay;
+	struct kwl_object *overlay_buffer;
 };
 
 /*
@@ -718,6 +731,15 @@ struct kwl_compose {
 	 * callbacks), and the slot the drawing being recorded goes into.
 	 */
 	struct kwl_frame_slot slots[KWL_FRAME_SLOTS];
+
+	/*
+	 * The overlay state for the next frame drawn (overlay.c), with a hold
+	 * on its video buffer; the newest replaces an older one.  The main
+	 * thread's alone.
+	 */
+	unsigned overlay_pending_valid;
+	VkOverlayPresentZEDBSD overlay_pending;
+	struct kwl_object *overlay_pending_buffer;
 	unsigned walk_slot;
 	/*
 	 * The display list the drawing writes (draw-list.c, ws213-p003): reset
