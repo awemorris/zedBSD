@@ -43,12 +43,7 @@ export LANGUAGE="${CHROMIUM_LANG}"
 # keeps tiles outside the viewport only within 500 pixels of it instead of
 # 3000 (Chromium's own SmallerInterestArea): less raster work and memory for
 # what is not on the screen, at the cost of blank tiles in a fast scroll.
-#
-# The build's ZedBsdDeferMediaPlayUntilLoad, which held back a video's start
-# until the page had loaded, is switched off: on the VisionFive 2 a page's
-# load took as long with the video held back as without it.
 CHROMIUM_FEATURES="Vulkan,VulkanFromANGLE,DefaultANGLEVulkan"
-CHROMIUM_DISABLED="ZedBsdDeferMediaPlayUntilLoad"
 case "$(uname -m 2>/dev/null)" in
 riscv64) CHROMIUM_FEATURES="${CHROMIUM_FEATURES},SmallerInterestArea" ;;
 esac
@@ -61,7 +56,6 @@ exec /usr/lib/chromium/chrome \
 	--use-angle=vulkan \
 	--use-vulkan=native \
 	--enable-features="${CHROMIUM_FEATURES}" \
-	--disable-features="${CHROMIUM_DISABLED}" \
 	--ignore-gpu-blocklist \
 	--no-first-run \
 	--no-default-browser-check \
