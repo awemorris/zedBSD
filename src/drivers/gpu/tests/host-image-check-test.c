@@ -12,7 +12,8 @@
  * tiles is handed to the device's own bound, whatever the linear sum
  * says; a committed plane in linear rows is bounded as before; one whose
  * descriptor is a device layout must name the descriptor's stride and
- * offset and no more than its picture.
+ * offset and no more than its picture.  The descriptors' way from the
+ * exports of one allocation through the imports to a commit's planes.
  *
  * cc -std=c11 -Wall -Wextra -Werror -Iinclude -Isrc -DKERN_UAPI_NATIVE \
  *    src/drivers/gpu/tests/host-image-check-test.c -o <out> && <out>
@@ -37,6 +38,13 @@ main(void)
 	struct gpu_image_descriptor image;
 	struct gpu_display_plane_state state;
 	uint64_t ytile_bytes;
+	struct gpu_image_descriptor other;
+	struct gpu_image_descriptor first_export;
+	struct gpu_image_descriptor second_export;
+	struct gpu_image_held first_import;
+	struct gpu_image_held second_import;
+	struct gpu_image_held not_imported;
+	const struct gpu_image_descriptor *commit_images[3];
 	int device_layout;
 	int error;
 
@@ -109,6 +117,35 @@ main(void)
 	plane(&state, 1280U, 720U, 1920U, 0U);
 	error = gpu_commit_nv12_check(&state, ytile_bytes, 1, image.layout_parameter, &image);
 	check(error == 0, "C9: a smaller picture in the same tiles is taken");
+
+	/*
+	 * One allocation exported twice, as libmedia exports a decoded picture
+	 * (once for the renderer, once with the display's descriptor): each
+	 * export keeps its own stamped descriptor, each import its export's,
+	 * and a commit hands each plane its resource's descriptor.
+	 */
+	picture(&image, 1920U, 1080U, 1920U, GPU_IMAGE_LINEAR, 0U);
+	picture(&other, 1920U, 1080U, 2048U, GPU_IMAGE_INTEL_TILE_Y, 2048U * 1088U / 64U);
+	gpu_image_export_keep(&first_export, &image, 0x5330U);
+	gpu_image_export_keep(&second_export, &other, 0x5330U);
+	check(first_export.device_id == 0x5330U && image.device_id == 0x5330U && first_export.tiling == GPU_IMAGE_LINEAR &&
+	      second_export.tiling == GPU_IMAGE_INTEL_TILE_Y && second_export.stride == 2048U,
+	      "H1: each export keeps its own descriptor, stamped with the device, and the exporter sees the stamp");
+	memset(&first_import, 0, sizeof(first_import));
+	memset(&second_import, 0, sizeof(second_import));
+	memset(&not_imported, 0, sizeof(not_imported));
+	gpu_image_held_import(&first_import, &first_export);
+	gpu_image_held_import(&second_import, &second_export);
+	memset(&second_export, 0, sizeof(second_export));
+	commit_images[0] = gpu_image_held_for_commit(&first_import);
+	commit_images[1] = gpu_image_held_for_commit(&second_import);
+	commit_images[2] = gpu_image_held_for_commit(&not_imported);
+	check(commit_images[0] != NULL && commit_images[0]->tiling == GPU_IMAGE_LINEAR && commit_images[0]->stride == 1920U &&
+	      commit_images[1] != NULL && commit_images[1]->tiling == GPU_IMAGE_INTEL_TILE_Y && commit_images[1]->stride == 2048U &&
+	      commit_images[1]->layout_parameter == 2048U * 1088U / 64U && commit_images[2] == NULL,
+	      "H2: the commit hands each plane its import's own descriptor (the linear one, the Y-tiled one), none without an import");
+	check(commit_images[1] != &second_export && commit_images[1] == &second_import.image,
+	      "H3: the import's copy stays when the export goes");
 
 	/* Reports the tally. */
 	printf("host-image-check-test: %u checks, %u failures\n", checks, failures);

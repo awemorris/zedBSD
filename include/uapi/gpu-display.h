@@ -19,6 +19,7 @@
 #define GPU_CAP_DISPLAY_EVENTS		4096U
 #define GPU_CAP_DISPLAY_CONTROL		32768U
 #define GPU_DISPLAY_EVENT_CHANGE	1U
+#define GPU_DISPLAY_EVENT_OVERLAY_LOST	2U
 #define GPU_DISPLAY_EVENT_ACK		1U
 #define GPU_DISPLAY_CONNECTED		1U
 #define GPU_DISPLAY_VIRTUAL_CLOCK	2U
@@ -122,6 +123,12 @@
  * remain POLLPRI-ready. Copyout failure never acknowledges or records observation.
  * Acknowledgement belongs to the open description shared by dup and SCM_RIGHTS.
  * Notifications may coalesce or repeat; sequence is not an output generation.
+ * events (output): CHANGE while the sequence is past the acknowledged one;
+ * OVERLAY_LOST when the display took an overlay picture off by itself (not
+ * for a commit that hid it) since this open's last reply that reported it,
+ * which the reply consumes: it moves no sequence and signals no HOTPLUG
+ * fence, wakes POLLPRI until a reply reports it, and asks the lease holder
+ * to compose what the overlay showed (the next commit may show it again).
  */
 struct gpu_display_events {
 	uint32_t version;

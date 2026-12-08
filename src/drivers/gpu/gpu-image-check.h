@@ -135,4 +135,59 @@ gpu_commit_nv12_check(
 	return 0;
 }
 
+/*
+ * The descriptor an imported resource keeps: the one the export it was
+ * imported from carried (has_image nonzero), which a commit hands the
+ * display backend with the plane that names the resource.  Each export
+ * keeps its own descriptor, so two exports of one allocation (one for the
+ * renderer, one for a display) give their imports their own.
+ */
+struct gpu_image_held {
+	struct gpu_image_descriptor image;
+	int has_image;
+};
+
+/*
+ * Keeps an export's descriptor, checked by the caller: the exporting
+ * device's identity is stamped into the request's copy (which goes back to
+ * the exporter) and the export keeps the stamped descriptor for its
+ * imports.
+ */
+static inline void
+gpu_image_export_keep(
+	struct gpu_image_descriptor *kept,
+	struct gpu_image_descriptor *request,
+	uint64_t identity)
+{
+	/* The device the allocation belongs to names it. */
+	request->device_id = identity;
+
+	/* Succeeded: the export keeps the descriptor as the exporter sees it. */
+	*kept = *request;
+}
+
+/* Gives an imported resource the descriptor its export kept. */
+static inline void
+gpu_image_held_import(
+	struct gpu_image_held *held,
+	const struct gpu_image_descriptor *exported)
+{
+	/* Succeeded: the resource keeps a copy, whatever happens to the export. */
+	held->image = *exported;
+	held->has_image = 1;
+}
+
+/* Reports the descriptor a commit hands the backend with a plane naming the resource, or NULL without one. */
+static inline const struct gpu_image_descriptor *
+gpu_image_held_for_commit(
+	const struct gpu_image_held *held)
+{
+	/* Storage that was not imported with a descriptor has none. */
+	if (!held->has_image)
+		return NULL;
+
+	/* Succeeded: the resource's own copy. */
+	return &held->image;
+}
+
 #endif /* DRIVERS_GPU_IMAGE_CHECK_H */

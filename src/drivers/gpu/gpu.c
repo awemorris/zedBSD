@@ -165,6 +165,14 @@ struct drv_gpu_device {
 	struct thread *refresh_watcher;
 	unsigned refresh_stopping;
 	uint32_t refresh_turn;
+
+	/*
+	 * How many times the display took an overlay picture off by itself
+	 * (drv_gpu_display_overlay_lost); the registry lock protects it.  It
+	 * only grows, and an open whose count of it seen is behind reports
+	 * GPU_DISPLAY_EVENT_OVERLAY_LOST.
+	 */
+	uint64_t overlay_lost;
 };
 
 /* The display commit ABI's sizes are the same for every userspace word size. */
@@ -214,12 +222,11 @@ struct gpu_resource {
 	uint32_t layout_parameter;
 
 	/*
-	 * The descriptor the import carried (has_image: the resource was
+	 * The descriptor the import carried (none: the resource was not
 	 * imported from a shared allocation with one), which a commit hands
 	 * the display backend with the plane that names the resource.
 	 */
-	struct gpu_image_descriptor image;
-	int has_image;
+	struct gpu_image_held held;
 
 	/*
 	 * The ungated display operations using the resource now (the session's
@@ -337,6 +344,14 @@ struct gpu_session {
 	/* The registry lock protects per-open observation and successful acknowledgement. */
 	uint64_t topology_observed;
 	uint64_t topology_acknowledged;
+
+	/*
+	 * The device's count of overlay pictures the display took off by
+	 * itself that this open has been told of (the registry lock protects
+	 * it): the open starts at the count of its open, and a display-event
+	 * reply that reports the loss moves it to the count it read.
+	 */
+	uint64_t overlay_lost_seen;
 
 	/*
 	 * The display-event fences of this open; the registry lock protects them.
@@ -1191,6 +1206,36 @@ drv_gpu_display_changed(
 }
 
 /*
+ * Tells the display-event readers that the display took an overlay
+ * picture off by itself.
+ *
+ * Every open of the device then reports GPU_DISPLAY_EVENT_OVERLAY_LOST in
+ * its next display-event reply and is POLLPRI-ready until it does, but no
+ * topology sequence moves and no hotplug registration is signaled: the
+ * outputs did not change.
+ */
+void
+drv_gpu_display_overlay_lost(
+	struct drv_gpu_device *device)
+{
+	unsigned long irq;
+
+	/* A backend before publication or after withdrawal has no open to tell. */
+	if (device == NULL)
+		return;
+
+	/* One more loss the opens have not been told of. */
+	irq = spin_lock_irqsave(&gpu_registry_lock);
+
+	device->overlay_lost++;
+
+	spin_unlock_irqrestore(&gpu_registry_lock, irq);
+
+	/* The opens waiting for POLLPRI observe it. */
+	poll_notify();
+}
+
+/*
  * Signals the refresh registrations of an output that a boundary passed.
  *
  * Each armed registration of the output and generation whose count is older
@@ -1934,6 +1979,7 @@ gpu_open(
 			session->servicing = GPU_SERVICE_SPENT;
 			session->next_open = device->open_sessions;
 			device->open_sessions = session;
+			session->overlay_lost_seen = device->overlay_lost;
 		}
 
 		spin_unlock_irqrestore(&gpu_registry_lock, irq);
@@ -1977,6 +2023,7 @@ gpu_open(
 
 	session->next_open = device->open_sessions;
 	device->open_sessions = session;
+	session->overlay_lost_seen = device->overlay_lost;
 	device->opening--;
 	waitq_wake_all(&device->capacity_waitq);
 
@@ -2965,10 +3012,12 @@ gpu_poll(
 		if (error != 0) {
 			*revents |= POLLERR;
 		} else {
-			/* A concurrent ACK may clear only the sequence that its own copyout confirmed. */
+			/* A concurrent ACK may clear only the sequence that its own copyout confirmed; a lost overlay is untold until a reply reports it. */
 			irq = spin_lock_irqsave(&gpu_registry_lock);
 
 			if (sequence > session->topology_acknowledged)
+				*revents |= POLLPRI;
+			if (session->device->overlay_lost > session->overlay_lost_seen)
 				*revents |= POLLPRI;
 
 			spin_unlock_irqrestore(&gpu_registry_lock, irq);
@@ -3026,6 +3075,7 @@ gpu_events_ioctl(
 	struct gpu_display_events request;
 	uint64_t sequence;
 	uint64_t acknowledged;
+	uint64_t overlay_lost;
 	unsigned long irq;
 	int error;
 
@@ -3072,6 +3122,7 @@ gpu_events_ioctl(
 	acknowledged = session->topology_acknowledged;
 	if (request.ack_sequence > session->topology_observed || request.ack_sequence > sequence)
 		error = EINVAL;
+	overlay_lost = session->device->overlay_lost;
 
 	spin_unlock_irqrestore(&gpu_registry_lock, irq);
 
@@ -3088,6 +3139,10 @@ gpu_events_ioctl(
 	if (sequence > acknowledged)
 		request.events = GPU_DISPLAY_EVENT_CHANGE;
 
+	/* An overlay picture the display took off since this open was last told, which the reply tells. */
+	if (overlay_lost > session->overlay_lost_seen)
+		request.events |= GPU_DISPLAY_EVENT_OVERLAY_LOST;
+
 	/* A failed user copy may have partial bytes but can never consume notification state. */
 	error = copyout(&request, argument, sizeof(request));
 	if (error != 0)
@@ -3102,6 +3157,10 @@ gpu_events_ioctl(
 	/* A racing newer event is never acknowledged through this older exact sequence. */
 	if (request.ack_sequence > session->topology_acknowledged)
 		session->topology_acknowledged = request.ack_sequence;
+
+	/* The losses this reply told are told; a later one stays untold. */
+	if (overlay_lost > session->overlay_lost_seen)
+		session->overlay_lost_seen = overlay_lost;
 
 	spin_unlock_irqrestore(&gpu_registry_lock, irq);
 
@@ -6246,8 +6305,7 @@ gpu_commit_record(
 			break;
 		pinned++;
 		objects[index] = resources[index]->object;
-		if (resources[index]->has_image)
-			images[index] = &resources[index]->image;
+		images[index] = gpu_image_held_for_commit(&resources[index]->held);
 
 		/* Planes show native shared allocations, never ordinary copied storage. */
 		if (resources[index]->kind != GPU_RESOURCE_BLOB && resources[index]->kind != GPU_RESOURCE_SCANOUT) {
@@ -7296,7 +7354,6 @@ gpu_export_ioctl(
 		return error;
 
 	/* Allocation metadata is independent from the process-local source handle. */
-	request.image.device_id = device->identity;
 	shared = kern_calloc(1U, sizeof(*shared));
 	if (shared == NULL)
 		return ENOMEM;
@@ -7310,7 +7367,7 @@ gpu_export_ioctl(
 
 	/* The payload finalizer now owns the device hold on every remaining path. */
 	shared->device = device;
-	shared->image = request.image;
+	gpu_image_export_keep(&shared->image, &request.image, device->identity);
 	error = device->ops->share->export_resource(
 		device->private_data,
 		session->backend,
@@ -7483,8 +7540,7 @@ gpu_import_ioctl(
 	request.image = shared->image;
 	resource->image_format = shared->image.format;
 	resource->layout_parameter = shared->image.layout_parameter;
-	resource->image = shared->image;
-	resource->has_image = 1;
+	gpu_image_held_import(&resource->held, &shared->image);
 	if (foreign != 0)
 		resource->scanout_source = handle;
 	else
