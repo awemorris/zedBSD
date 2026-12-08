@@ -89,6 +89,9 @@ static void i915_hp_test_linux(void);
 static void i915_hp_test_refusals(void);
 static void i915_hp_test_dbuf(void);
 static void i915_hp_test_write(void);
+static void i915_hp_test_nv12_words(void);
+static void i915_hp_test_scaler(void);
+static void i915_hp_test_dpt(void);
 
 /* Runs the families. */
 int
@@ -102,6 +105,9 @@ main(void)
 	i915_hp_test_refusals();
 	i915_hp_test_dbuf();
 	i915_hp_test_write();
+	i915_hp_test_nv12_words();
+	i915_hp_test_scaler();
+	i915_hp_test_dpt();
 
 	/* Reports the tally. */
 	status = i915_host_report("host_xd_planes_test");
@@ -583,4 +589,140 @@ i915_hp_test_write(void)
 	i915_host_check(i915_xd_fake_get(0x70268U) == 0x80000025U && i915_xd_fake_get(0x70358U) == 0x8000c031U &&
 			i915_xd_fake_get(0x7055cU) == 0x80000025U,
 			"X24: the transition, SAGV and SAGV transition words land on their planes");
+}
+
+/*
+ * N1-N9: the words of an NV12 plane pair against the words the 5330
+ * scanned out correctly in S00 (1280x720 at (320,180), BT.709 limited) and
+ * Linux v6.8.12's values (skl_universal_plane.c icl_program_input_csc's
+ * matrices; the CUS, colour control and control bits of i915_reg.h).
+ */
+static void
+i915_hp_test_nv12_words(void)
+{
+	const struct i915_xd_platform *platform;
+	struct i915_xd_planes_nv12 picture;
+	struct i915_xd_planes_nv12_words words;
+	int error;
+
+	platform = i915_hp_platform();
+	if (platform == NULL)
+		return;
+
+	/* The decoder's layout: Y tiles, the CbCr half one row of tiles past 720 rows (736 = 23 * 32). */
+	memset(&picture, 0, sizeof(picture));
+	picture.uv_plane = 1U;
+	picture.y_plane = 4U;
+	picture.tiled = 1;
+	picture.pitch = 1280U;
+	picture.surf = 0xbe400000U;
+	picture.uv_offset = 0xe6000U;
+	picture.src_width = 1280U;
+	picture.src_height = 720U;
+	picture.dst_x = 320U;
+	picture.dst_y = 180U;
+	picture.colorspace = I915_XD_PLANES_BT709;
+	error = drv_i915_xd_planes_nv12_words(platform, &picture, &words);
+	i915_host_check(error == 0 && words.uv_ctl == 0x81001000U && words.y_ctl == 0x81081000U && words.color_ctl == 0x00102000U &&
+			words.cus_ctl == 0x80009000U && words.stride == 0x0000000aU && words.size == 0x02cf04ffU,
+			"N1: Y tiles: the controls, colour control, upsampler, stride (10 tiles), size the 5330 scanned out in S00");
+	i915_host_check(words.uv_pos == 0x00b40140U && words.y_pos == 0x00b40140U && words.uv_surf == 0xbe4e6000U && words.y_surf == 0xbe400000U &&
+			words.uv_offset == 0U && words.y_offset == 0U,
+			"N2: Y tiles: both halves at (320,180), the CbCr half's surface at its row of tiles");
+	i915_host_check(words.csc[0] == 0x7c987800U && words.csc[1] == 0U && words.csc[2] == 0x9ef87800U && words.csc[3] == 0xac000000U &&
+			words.csc[4] == 0x00007800U && words.csc[5] == 0x7ed80000U && words.preoff[0] == 0x1800U && words.preoff[1] == 0U &&
+			words.preoff[2] == 0x1800U && words.postoff[0] == 0U,
+			"N3: BT.709's input CSC and pre-offsets (Linux's matrix)");
+
+	/* Linear, with its CbCr half on a page: the 5330's S00 linear words. */
+	picture.tiled = 0;
+	picture.surf = 0xbe100000U;
+	picture.uv_offset = 0x100000U;
+	error = drv_i915_xd_planes_nv12_words(platform, &picture, &words);
+	i915_host_check(error == 0 && words.uv_ctl == 0x81000000U && words.y_ctl == 0x81080000U && words.stride == 0x14U &&
+			words.uv_surf == 0xbe200000U && words.uv_offset == 0U,
+			"N4: linear: no tiling bits, 20 units of 64 bytes, the CbCr surface at its page");
+
+	/* Linear with the CbCr half right after 360 rows of 640: a page and then one row and 192 pairs. */
+	picture.pitch = 640U;
+	picture.src_width = 640U;
+	picture.src_height = 360U;
+	picture.uv_offset = 640U * 360U;
+	picture.scaled = 1;
+	error = drv_i915_xd_planes_nv12_words(platform, &picture, &words);
+	i915_host_check(error == 0 && words.uv_surf == 0xbe138000U && words.uv_offset == 0x000100c0U && words.uv_pos == 0U && words.y_pos == 0x00b40140U,
+			"N5: the CbCr half off a page: its page, then the rest in rows and CbCr pairs; under a scaler the CbCr plane at the origin");
+
+	/* The other colour spaces, full range, the Y half on plane 5. */
+	picture.colorspace = I915_XD_PLANES_BT601;
+	picture.full_range = 1;
+	picture.y_plane = 5U;
+	error = drv_i915_xd_planes_nv12_words(platform, &picture, &words);
+	i915_host_check(error == 0 && words.csc[0] == 0x7af87800U && words.csc[3] == 0x9ac00000U && words.color_ctl == 0x10102000U &&
+			words.cus_ctl == 0xc0009000U,
+			"N6: BT.601's matrix, full range (range correction off), the upsampler naming plane 5");
+	picture.colorspace = I915_XD_PLANES_BT2020;
+	error = drv_i915_xd_planes_nv12_words(platform, &picture, &words);
+	i915_host_check(error == 0 && words.csc[2] == 0x89287800U && words.csc[5] == 0x7f100000U, "N7: BT.2020's matrix");
+
+	/* Refusals. */
+	picture.y_plane = 3U;
+	i915_host_check(drv_i915_xd_planes_nv12_words(platform, &picture, &words) == EINVAL, "N8: a Y half on plane 3 is refused");
+	picture.y_plane = 4U;
+	picture.uv_plane = 4U;
+	error = drv_i915_xd_planes_nv12_words(platform, &picture, &words);
+	picture.uv_plane = 1U;
+	picture.tiled = 1;
+	picture.pitch = 1280U;
+	picture.uv_offset = 1280U * 16U;
+	i915_host_check(error == EINVAL && drv_i915_xd_planes_nv12_words(platform, &picture, &words) == EINVAL,
+			"N9: a CbCr half on an SDR plane, and a Y-tiled CbCr half off a row of tiles, are refused");
+	picture.uv_offset = 0xe6000U;
+	picture.pitch = 1344U;
+	i915_host_check(drv_i915_xd_planes_nv12_words(platform, &picture, &words) == EINVAL, "N10: a Y-tiled pitch not of 128 bytes is refused");
+	picture.pitch = 1280U;
+	picture.src_width = 1279U;
+	i915_host_check(drv_i915_xd_planes_nv12_words(platform, &picture, &words) == EINVAL, "N11: an odd source is refused");
+}
+
+/*
+ * S1-S5: the scaler's words against the 5330's S00 values (640x360 to
+ * 1280x720 at (320,180)) and Linux's phase (skl_scaler_calc_phase).
+ */
+static void
+i915_hp_test_scaler(void)
+{
+	struct i915_xd_planes_scaler scaler;
+	int error;
+
+	error = drv_i915_xd_planes_scaler_words(1U, 640U, 360U, 320U, 180U, 1280U, 720U, &scaler);
+	i915_host_check(error == 0 && scaler.ctrl == 0x82000000U && scaler.win_pos == 0x014000b4U && scaler.win_sz == 0x050002d0U &&
+			scaler.hphase == 0x3000U && scaler.vphase == 0x3000U,
+			"S1: twice up, bound to plane 1: the 5330's S00 words (phases 0x3000)");
+	error = drv_i915_xd_planes_scaler_words(1U, 1920U, 1080U, 320U, 180U, 1280U, 720U, &scaler);
+	i915_host_check(error == 0 && scaler.hphase == 0x1001U && scaler.vphase == 0x1001U, "S2: 1.5 down: phase 0.25 with the trip bit");
+	error = drv_i915_xd_planes_scaler_words(2U, 1920U, 1080U, 0U, 0U, 1920U, 1080U, &scaler);
+	i915_host_check(error == 0 && scaler.ctrl == 0x84000000U && scaler.hphase == 0x0001U, "S3: 1:1 on plane 2: binding 2, phase 0 tripped");
+	i915_host_check(drv_i915_xd_planes_scaler_phase(2U, 0x10000U, 1) == 0x0001U && drv_i915_xd_planes_scaler_phase(2U, 0x10000U, 0) == 0x3000U,
+			"S4: a subsampled component's co-sited and centred phases at 1:1");
+	i915_host_check(drv_i915_xd_planes_scaler_words(6U, 1U, 1U, 0U, 0U, 1U, 1U, &scaler) == EINVAL &&
+			drv_i915_xd_planes_scaler_words(1U, 0U, 1U, 0U, 0U, 1U, 1U, &scaler) == EINVAL,
+			"S5: a plane past the fifth and an empty rectangle are refused");
+}
+
+/* D1: the DPT switch: bit 30 set, the rest kept, the old value reported. */
+static void
+i915_hp_test_dpt(void)
+{
+	struct i915_xd_io_hooks hooks;
+	struct i915_xd_io io;
+	uint32_t old;
+
+	i915_xd_fake_reset();
+	i915_xd_fake_hooks(&hooks);
+	drv_i915_xd_io_init(&io, NULL, NULL);
+	drv_i915_xd_io_set_hooks(&io, &hooks);
+	i915_xd_fake_set(0x42084U, 0x00000012U);
+	old = drv_i915_xd_planes_dpt_off(&io);
+	i915_host_check(old == 0x12U && i915_xd_fake_get(0x42084U) == 0x40000012U, "D1: CHICKEN_MISC_2 gets bit 30, keeping the rest");
 }

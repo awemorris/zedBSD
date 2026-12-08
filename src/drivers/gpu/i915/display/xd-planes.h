@@ -119,7 +119,76 @@ struct i915_xd_planes_plan {
 	int wm_error;
 };
 
+/* The colour spaces of an NV12 picture's input CSC (as GPU_IMAGE_NV12_BT*). */
+#define I915_XD_PLANES_BT601		0U
+#define I915_XD_PLANES_BT709		1U
+#define I915_XD_PLANES_BT2020		2U
+
+/*
+ * An NV12 picture on a plane pair: the CbCr half's HDR plane (1 to 3) and
+ * the Y half's plane (4 or 5 on display 13), whether it is in Y tiles,
+ * the pitch of both halves, the Y half's GGTT address (on a page) and the
+ * CbCr half's offset from it, the source rectangle (luma pixels, even),
+ * where it is shown (dst), whether a pipe scaler shows it (then the CbCr
+ * plane sits at the pipe's origin), its colour space and whether it is
+ * full range.
+ */
+struct i915_xd_planes_nv12 {
+	unsigned uv_plane;
+	unsigned y_plane;
+	int tiled;
+	uint32_t pitch;
+	uint32_t surf;
+	uint32_t uv_offset;
+	uint32_t src_x;
+	uint32_t src_y;
+	uint32_t src_width;
+	uint32_t src_height;
+	uint32_t dst_x;
+	uint32_t dst_y;
+	int scaled;
+	unsigned colorspace;
+	int full_range;
+};
+
+/*
+ * The words of the pair: the two controls, the shared colour control, the
+ * CbCr plane's chroma upsampler, each half's stride, position, offset and
+ * surface, the shared size, and the CbCr plane's input CSC (coefficients,
+ * pre-offsets, post-offsets).
+ */
+struct i915_xd_planes_nv12_words {
+	uint32_t uv_ctl;
+	uint32_t y_ctl;
+	uint32_t color_ctl;
+	uint32_t cus_ctl;
+	uint32_t stride;
+	uint32_t size;
+	uint32_t uv_pos;
+	uint32_t y_pos;
+	uint32_t uv_offset;
+	uint32_t y_offset;
+	uint32_t uv_surf;
+	uint32_t y_surf;
+	uint32_t csc[6];
+	uint32_t preoff[3];
+	uint32_t postoff[3];
+};
+
+/* A pipe scaler's words: the control, the window's position and size, the vertical and horizontal phases. */
+struct i915_xd_planes_scaler {
+	uint32_t ctrl;
+	uint32_t win_pos;
+	uint32_t win_sz;
+	uint32_t vphase;
+	uint32_t hphase;
+};
+
 unsigned drv_i915_xd_planes_plan(const struct i915_xd_planes_input *input, struct i915_xd_planes_plan *plan);
+int drv_i915_xd_planes_nv12_words(const struct i915_xd_platform *platform, const struct i915_xd_planes_nv12 *picture, struct i915_xd_planes_nv12_words *words);
+uint16_t drv_i915_xd_planes_scaler_phase(unsigned sub, uint32_t scale, int cosited);
+int drv_i915_xd_planes_scaler_words(unsigned plane, uint32_t src_width, uint32_t src_height, uint32_t dst_x, uint32_t dst_y, uint32_t dst_width, uint32_t dst_height, struct i915_xd_planes_scaler *scaler);
+uint32_t drv_i915_xd_planes_dpt_off(struct i915_xd_io *io);
 int drv_i915_xd_planes_allocate(const struct i915_xd_wm_pipe *pipe, const struct i915_xd_ddb *range, uint16_t cursor_blocks, unsigned count, struct i915_xd_plane_wm *wm, const uint64_t *rates, struct i915_xd_ddb *ddb, struct i915_xd_ddb *cursor_ddb, unsigned *level);
 uint32_t drv_i915_xd_planes_dbuf_cdclk(const struct i915_xd_platform *platform, unsigned count, const struct i915_xd_ddb *ddb, const uint32_t *data_kbps);
 void drv_i915_xd_planes_write(struct i915_xd_io *io, const struct i915_xd_platform *platform, unsigned pipe, const struct i915_xd_planes_input *input, const struct i915_xd_planes_plan *plan);

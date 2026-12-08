@@ -921,6 +921,32 @@
 #define I915_XD_PS_WIN_SZ(pipe, scaler)		(0x68174U + 0x800U * (pipe) + 0x100U * (scaler))
 
 /*
+ * A pipe scaler bound to a plane: the control's binding (the plane's
+ * number, 1 to 5; 0 binds the pipe), the vertical and horizontal initial
+ * phases (the Y phase in bits 31:16, the CbCr or RGB phase in bits 15:0,
+ * each in u2.13 with the trip bit), and the display page table's switch
+ * of display 13 (CHICKEN_MISC_2 bit 30: surfaces that are not linear are
+ * read through the GGTT, not a DPT).
+ *
+ * Values referenced: Linux v6.8.12 drivers/gpu/drm/i915/i915_reg.h
+ * (PS_BINDING_MASK, PS_BINDING_PLANE, _PS_VPHASE_1A, _PS_VPHASE_2A,
+ * _PS_HPHASE_1A, _PS_HPHASE_2A, PS_Y_PHASE_MASK, PS_UV_RGB_PHASE_MASK,
+ * PS_PHASE_MASK, PS_PHASE_TRIP, PS_WIN_XPOS_MASK, PS_WIN_XSIZE_MASK,
+ * CHICKEN_MISC_2, CHICKEN_MISC_DISABLE_DPT).
+ */
+#define I915_XD_PS_CTRL_BINDING			0x0e000000U
+#define I915_XD_PS_VPHASE(pipe, scaler)		(0x68188U + 0x800U * (pipe) + 0x100U * (scaler))
+#define I915_XD_PS_HPHASE(pipe, scaler)		(0x68194U + 0x800U * (pipe) + 0x100U * (scaler))
+#define I915_XD_PS_PHASE_Y			0xffff0000U
+#define I915_XD_PS_PHASE_UV_RGB			0x0000ffffU
+#define I915_XD_PS_PHASE_MASK			0x0000fffeU
+#define I915_XD_PS_PHASE_TRIP			0x00000001U
+#define I915_XD_PS_WIN_HIGH			0xffff0000U
+#define I915_XD_PS_WIN_LOW			0x0000ffffU
+#define I915_XD_CHICKEN_MISC_2			0x42084U
+#define I915_XD_CHICKEN_MISC_2_DPT_OFF		0x40000000U
+
+/*
  * A transcoder's data island packets: the control word with the enables
  * of the infoframes (AVI, GCP, VS, GMP, SPD and the HDR metadata's), of
  * the DisplayPort VSC packet and of the picture parameter packet.
@@ -974,6 +1000,37 @@
 #define I915_XD_PLANE_CTL_FORMAT_XRGB8888	0x08U
 #define I915_XD_PLANE_CTL_ORDER_RGBX		0x00100000U
 #define I915_XD_PLANE_CTL_TILING		0x00001c00U
+
+/*
+ * An NV12 picture on a plane pair: the control's NV12 format (bits 27:23)
+ * and Y-tile layout (bits 12:10), the Y plane's bit (the linked Y half);
+ * the chroma upsampler of the CbCr plane (enable, the Y plane it takes:
+ * 0 for plane 4 on display 13, 1 for plane 5; the MPEG-2 siting of a
+ * vertical phase of -0.25); the colour control's input CSC and its range
+ * correction off (full-range input); the input CSC's six coefficient
+ * words, three pre-offsets and three post-offsets of plane 1 of a pipe
+ * (plane n 0x100 * (n - 1) above, I915_XD_PLANE_N).
+ *
+ * Values referenced: Linux v6.8.12 drivers/gpu/drm/i915/i915_reg.h
+ * (PLANE_CTL_FORMAT_NV12, PLANE_CTL_TILED_Y, PLANE_CTL_YUV420_Y_PLANE,
+ * PLANE_CUS_ENABLE, PLANE_CUS_Y_PLANE_4_RKL, PLANE_CUS_Y_PLANE_5_RKL,
+ * PLANE_CUS_VPHASE_SIGN_NEGATIVE, PLANE_CUS_VPHASE_0_25,
+ * PLANE_COLOR_INPUT_CSC_ENABLE, PLANE_COLOR_YUV_RANGE_CORRECTION_DISABLE,
+ * _PLANE_INPUT_CSC_RY_GY_1_A, _PLANE_INPUT_CSC_PREOFF_HI_1_A,
+ * _PLANE_INPUT_CSC_POSTOFF_HI_1_A).
+ */
+#define I915_XD_PLANE_CTL_FORMAT_NV12		0x02U
+#define I915_XD_PLANE_CTL_TILING_Y		0x04U
+#define I915_XD_PLANE_CTL_Y_PLANE		0x00080000U
+#define I915_XD_PLANE_CUS_ENABLE		0x80000000U
+#define I915_XD_PLANE_CUS_Y_PLANE_5		0x40000000U
+#define I915_XD_PLANE_CUS_VPHASE_NEGATIVE	0x00008000U
+#define I915_XD_PLANE_CUS_VPHASE_QUARTER	0x00001000U
+#define I915_XD_PLANE_COLOR_INPUT_CSC		0x00100000U
+#define I915_XD_PLANE_COLOR_RANGE_OFF		0x10000000U
+#define I915_XD_PLANE_INPUT_CSC_COEFF(pipe, index)	(0x701e0U + I915_XD_PIPE_STRIDE * (pipe) + 4U * (index))
+#define I915_XD_PLANE_INPUT_CSC_PREOFF(pipe, index)	(0x701f8U + I915_XD_PIPE_STRIDE * (pipe) + 4U * (index))
+#define I915_XD_PLANE_INPUT_CSC_POSTOFF(pipe, index)	(0x70204U + I915_XD_PIPE_STRIDE * (pipe) + 4U * (index))
 #define I915_XD_PLANE_STRIDE(pipe)		(0x70188U + I915_XD_PIPE_STRIDE * (pipe))
 #define I915_XD_PLANE_STRIDE_UNITS		0x00000fffU
 #define I915_XD_PLANE_POS(pipe)			(0x7018cU + I915_XD_PIPE_STRIDE * (pipe))

@@ -395,6 +395,238 @@ drv_i915_xd_planes_write(
 		drv_i915_xd_wm_write_plane_n(io, platform, pipe, input->surface[index].plane, plan->wm_levels, &plan->wm[index], 0, &plan->ddb[index]);
 }
 
+/*
+ * The input CSC of an HDR plane for each colour space: six coefficient
+ * words (full-range YCbCr to full-range RGB, after the plane's range
+ * correction), and the pre-offsets that centre Cb and Cr.
+ *
+ * Values referenced: Linux v6.8.12 drivers/gpu/drm/i915/display/skl_universal_plane.c
+ * (icl_program_input_csc: input_csc_matrix, PREOFF_YUV_TO_RGB_HI, _ME, _LO,
+ * ROFF, GOFF, BOFF).
+ */
+static const uint32_t i915_xd_planes_csc[3][6] = {
+	{ 0x7af87800U, 0x00000000U, 0x8b287800U, 0x9ac00000U, 0x00007800U, 0x7dd80000U },
+	{ 0x7c987800U, 0x00000000U, 0x9ef87800U, 0xac000000U, 0x00007800U, 0x7ed80000U },
+	{ 0x7bc87800U, 0x00000000U, 0x89287800U, 0xaa880000U, 0x00007800U, 0x7f100000U }
+};
+static const uint32_t i915_xd_planes_preoff[3] = { 0x1800U, 0x0000U, 0x1800U };
+
+/*
+ * Fills the words of an NV12 picture on a plane pair: the CbCr plane's
+ * control (enabled, NV12, linear or Y tiles, no arbiter slot on display
+ * 13 for a 1-byte format) and the Y plane's (the same with its Y-plane
+ * bit), the colour control both share (no plane gamma, the input CSC on,
+ * the range correction off for a full-range picture), the CbCr plane's
+ * chroma upsampler (the Y plane named, MPEG-2 siting), the stride (64-byte
+ * units linear, 128-byte tiles), the size of the source in luma pixels for
+ * both, the positions (the CbCr plane at the origin under a scaler, the
+ * Y plane where the picture is shown), the surfaces (on a page) with the
+ * rest of each half's start and the source's origin in the offsets, and
+ * the input CSC.  Returns 0, or EINVAL for planes the pair cannot be, an
+ * odd or empty source, a pitch not of the layout's unit, a surface off a
+ * page, or a Y-tiled CbCr half not on a row of tiles.
+ *
+ * Procedure referenced: Linux v6.8.12 drivers/gpu/drm/i915/display/skl_universal_plane.c
+ * (skl_plane_ctl, adlp_plane_ctl_arb_slots, glk_plane_color_ctl,
+ * skl_plane_check's cus_ctl, icl_plane_update_noarm, skl_plane_stride,
+ * icl_program_input_csc), display/intel_display.c (icl_check_nv12_planes:
+ * the Y plane's control and colour control, its rectangles).
+ */
+int
+drv_i915_xd_planes_nv12_words(
+	const struct i915_xd_platform *platform,
+	const struct i915_xd_planes_nv12 *picture,
+	struct i915_xd_planes_nv12_words *words)
+{
+	uint32_t uv_start;
+	uint32_t rest;
+	uint32_t unit;
+	unsigned index;
+
+	/* Nothing filled yet. */
+	kern_memset(words, 0, sizeof(*words));
+
+	/* A CbCr HDR plane, a Y plane of display 13, an even source, a known colour space. */
+	if (picture->uv_plane == 0U || picture->uv_plane > I915_XD_PLANE_HDR_LAST)
+		return EINVAL;
+	if (picture->y_plane != 4U && picture->y_plane != 5U)
+		return EINVAL;
+	if (picture->src_width < 2U || picture->src_height < 2U ||
+	    ((picture->src_x | picture->src_y | picture->src_width | picture->src_height) & 1U) != 0U)
+		return EINVAL;
+	if (picture->colorspace > I915_XD_PLANES_BT2020)
+		return EINVAL;
+
+	/* The pitch in the layout's unit, the surface on a page. */
+	unit = 64U;
+	if (picture->tiled)
+		unit = 128U;
+	if (picture->pitch == 0U || (picture->pitch % unit) != 0U || picture->pitch / unit > I915_XD_PLANE_STRIDE_UNITS)
+		return EINVAL;
+	if ((picture->surf & 0xfffU) != 0U)
+		return EINVAL;
+
+	/* The controls: NV12, the layout, the Y half's bit. */
+	words->uv_ctl = I915_XD_PLANE_CTL_ENABLE | i915_xd_field_put(I915_XD_PLANE_CTL_FORMAT, I915_XD_PLANE_CTL_FORMAT_NV12);
+	if (picture->tiled)
+		words->uv_ctl |= i915_xd_field_put(I915_XD_PLANE_CTL_TILING, I915_XD_PLANE_CTL_TILING_Y);
+	if (platform->display_ver == 13U)
+		words->uv_ctl |= i915_xd_field_put(I915_XD_PLANE_CTL_ARB_SLOTS, 0U);
+	words->y_ctl = words->uv_ctl | I915_XD_PLANE_CTL_Y_PLANE;
+
+	/* The colour control both halves share, and the CbCr plane's upsampler. */
+	words->color_ctl = I915_XD_PLANE_COLOR_GAMMA_OFF | I915_XD_PLANE_COLOR_INPUT_CSC;
+	if (picture->full_range)
+		words->color_ctl |= I915_XD_PLANE_COLOR_RANGE_OFF;
+	words->cus_ctl = I915_XD_PLANE_CUS_ENABLE | I915_XD_PLANE_CUS_VPHASE_NEGATIVE | I915_XD_PLANE_CUS_VPHASE_QUARTER;
+	if (picture->y_plane == 5U)
+		words->cus_ctl |= I915_XD_PLANE_CUS_Y_PLANE_5;
+
+	/* The stride, the source's size, the positions. */
+	words->stride = i915_xd_field_put(I915_XD_PLANE_STRIDE_UNITS, picture->pitch / unit);
+	words->size = ((picture->src_height - 1U) << 16) | (picture->src_width - 1U);
+	words->y_pos = (picture->dst_y << 16) | picture->dst_x;
+	words->uv_pos = words->y_pos;
+	if (picture->scaled)
+		words->uv_pos = 0U;
+
+	/* The Y half: its surface and the source's origin. */
+	words->y_surf = picture->surf;
+	words->y_offset = (picture->src_y << 16) | picture->src_x;
+
+	/* The CbCr half: a page in a linear picture (the rest in rows and pairs), a row of tiles in a tiled one. */
+	uv_start = picture->surf + picture->uv_offset;
+	if (picture->tiled) {
+		if ((picture->uv_offset % (picture->pitch * 32U)) != 0U)
+			return EINVAL;
+		words->uv_surf = uv_start;
+		words->uv_offset = ((picture->src_y / 2U) << 16) | (picture->src_x / 2U);
+	} else {
+		words->uv_surf = uv_start & ~0xfffU;
+		rest = uv_start - words->uv_surf;
+		words->uv_offset = (((rest / picture->pitch) + picture->src_y / 2U) << 16) | (((rest % picture->pitch) / 2U) + picture->src_x / 2U);
+	}
+
+	/* The input CSC of the colour space. */
+	for (index = 0U; index < 6U; index++)
+		words->csc[index] = i915_xd_planes_csc[picture->colorspace][index];
+	for (index = 0U; index < 3U; index++)
+		words->preoff[index] = i915_xd_planes_preoff[index];
+
+	/* Succeeded: the words. */
+	return 0;
+}
+
+/*
+ * Reports a scaler's initial phase for a scale (16.16, source over
+ * destination) of a component subsampled by sub (1 or 2), co-sited or
+ * not: half a destination pixel's worth of source from -0.5, in u2.13
+ * with the trip bit for a phase at or past 0.
+ *
+ * Procedure referenced: Linux v6.8.12 drivers/gpu/drm/i915/display/skl_scaler.c
+ * (skl_scaler_calc_phase).
+ */
+uint16_t
+drv_i915_xd_planes_scaler_phase(
+	unsigned sub,
+	uint32_t scale,
+	int cosited)
+{
+	int32_t phase;
+	uint16_t trip;
+
+	/* From -0.5, the co-sited start, half a pixel of the scale. */
+	phase = -0x8000;
+	if (cosited)
+		phase += (int32_t)(((sub - 1U) * 0x8000U) / sub);
+	phase += (int32_t)(scale / (2U * sub));
+
+	/* A negative phase wraps; one at or past 0 trips. */
+	trip = 0U;
+	if (phase < 0) {
+		phase = 0x10000 + phase;
+	} else {
+		trip = I915_XD_PS_PHASE_TRIP;
+	}
+
+	/* Succeeded: u2.13 with the trip bit. */
+	return (uint16_t)((((uint32_t)phase >> 2) & I915_XD_PS_PHASE_MASK) | trip);
+}
+
+/*
+ * Fills a pipe scaler's words for a plane (1 to 5) of an HDR plane's
+ * picture (an RGB plane, or the CbCr plane of an NV12 pair, whose
+ * upsampler leaves the scaler full-resolution samples): enabled, bound to
+ * the plane, the normal mode and the medium filter; the window where the
+ * picture is shown; the CbCr or RGB phase of the scale each way (the Y
+ * phase is not used: 0).  Returns 0, or EINVAL for a plane past the fifth
+ * or an empty rectangle.
+ *
+ * Procedure referenced: Linux v6.8.12 drivers/gpu/drm/i915/display/skl_scaler.c
+ * (skl_program_plane_scaler, intel_atomic_setup_scaler's PS_SCALER_MODE_NORMAL
+ * for an HDR plane).
+ */
+int
+drv_i915_xd_planes_scaler_words(
+	unsigned plane,
+	uint32_t src_width,
+	uint32_t src_height,
+	uint32_t dst_x,
+	uint32_t dst_y,
+	uint32_t dst_width,
+	uint32_t dst_height,
+	struct i915_xd_planes_scaler *scaler)
+{
+	uint32_t hscale;
+	uint32_t vscale;
+
+	/* Nothing filled yet; a plane and a rectangle. */
+	kern_memset(scaler, 0, sizeof(*scaler));
+	if (plane == 0U || plane > I915_XD_PLANES_LAST)
+		return EINVAL;
+	if (src_width == 0U || src_height == 0U || dst_width == 0U || dst_height == 0U)
+		return EINVAL;
+
+	/* Enabled and bound to the plane. */
+	scaler->ctrl = I915_XD_PS_CTRL_ENABLE | i915_xd_field_put(I915_XD_PS_CTRL_BINDING, plane);
+
+	/* The window. */
+	scaler->win_pos = i915_xd_field_put(I915_XD_PS_WIN_HIGH, dst_x) | i915_xd_field_put(I915_XD_PS_WIN_LOW, dst_y);
+	scaler->win_sz = i915_xd_field_put(I915_XD_PS_WIN_HIGH, dst_width) | i915_xd_field_put(I915_XD_PS_WIN_LOW, dst_height);
+
+	/* The phases of the scale each way. */
+	hscale = (uint32_t)(((uint64_t)src_width << 16) / dst_width);
+	vscale = (uint32_t)(((uint64_t)src_height << 16) / dst_height);
+	scaler->hphase = i915_xd_field_put(I915_XD_PS_PHASE_UV_RGB, drv_i915_xd_planes_scaler_phase(1U, hscale, 0));
+	scaler->vphase = i915_xd_field_put(I915_XD_PS_PHASE_UV_RGB, drv_i915_xd_planes_scaler_phase(1U, vscale, 0));
+
+	/* Succeeded: the words. */
+	return 0;
+}
+
+/*
+ * Turns display 13's display page table off for the surfaces that are not
+ * linear (CHICKEN_MISC_2 bit 30, read, changed, written): the planes then
+ * read Y tiles through the GGTT.  Done when a pipe is lit and before a
+ * Y-tiled plane is armed.  Returns the register as it was.
+ *
+ * Procedure referenced: Linux v6.8.12 drivers/gpu/drm/i915/display/intel_dpt_common.c
+ * (intel_dpt_configure, with enable_dpt=0).
+ */
+uint32_t
+drv_i915_xd_planes_dpt_off(
+	struct i915_xd_io *io)
+{
+	uint32_t old;
+
+	/* What it holds, then the bit set and the rest kept. */
+	old = drv_i915_xd_io_read(io, I915_XD_CHICKEN_MISC_2);
+	(void)drv_i915_xd_io_rmw(io, I915_XD_CHICKEN_MISC_2, 0U, I915_XD_CHICKEN_MISC_2_DPT_OFF);
+
+	/* Succeeded: what it held. */
+	return old;
+}
+
 /* Names a refusal for the log. */
 const char *
 drv_i915_xd_planes_refusal_name(
