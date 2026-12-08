@@ -349,6 +349,14 @@ void vulkan_wsi_image_notify(void);
 extern const struct vulkan_wsi_platform_ops vulkan_wsi_display_platform;
 
 VkResult vulkan_wsi_display_query(struct VkPhysicalDevice_T *physical, uint32_t index, uint32_t *count, struct vulkan_wsi_output *output);
+
+/*
+ * Gives the placement an exported image needs for an overlay plane of a
+ * display paired with the physical device to scan it (the union of their
+ * GPU_DISPLAY_CONSTRAINTS placements); a zero placement when none needs
+ * one, or no paired display has overlay planes.
+ */
+void vulkan_wsi_display_overlay_placement(struct VkPhysicalDevice_T *physical, struct gpu_placement *placement);
 void vulkan_wsi_display_edid(struct VkPhysicalDevice_T *physical, const struct vulkan_wsi_output *output, uint8_t *data, uint32_t capacity, uint32_t *length);
 VkResult vulkan_wsi_display_mode_query(struct VkPhysicalDevice_T *physical, const struct vulkan_wsi_output *output, uint32_t index, uint32_t *count, VkDisplayModeParametersKHR *mode);
 VkResult vulkan_wsi_display_mode_validate(struct VkPhysicalDevice_T *physical, const struct vulkan_wsi_output *output, const VkDisplayModeParametersKHR *mode);

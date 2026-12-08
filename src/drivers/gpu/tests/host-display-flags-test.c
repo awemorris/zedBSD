@@ -8,7 +8,9 @@
 /*
  * The display core's flag checks (../gpu-display-flags.h) on the host: the
  * backend's declared flags, a present's flags and a commit plane's flags,
- * for a backend that shows a 180-degree turn and for one that does not.
+ * for a backend that shows a 180-degree turn and for one that does not,
+ * and for one that stacks an overlay below the primary and one that does
+ * not (also the overlay flags the core reports for each).
  */
 
 #include "../gpu-display-flags.h"
@@ -33,7 +35,9 @@ static const struct flags_case ops_cases[] = {
 	{"ungated", 0U, DRV_GPU_DISPLAY_UNGATED, 0U, 0},
 	{"turn", 0U, DRV_GPU_DISPLAY_ROTATE_180, 0U, 0},
 	{"ungated and turn", 0U, DRV_GPU_DISPLAY_UNGATED | DRV_GPU_DISPLAY_ROTATE_180, 0U, 0},
-	{"unknown 4", 0U, 4U, 0U, EINVAL},
+	{"below", 0U, DRV_GPU_DISPLAY_PLANE_BELOW, 0U, 0},
+	{"ungated and below", 0U, DRV_GPU_DISPLAY_UNGATED | DRV_GPU_DISPLAY_PLANE_BELOW, 0U, 0},
+	{"unknown 8", 0U, 8U, 0U, EINVAL},
 	{"turn and unknown", 0U, DRV_GPU_DISPLAY_ROTATE_180 | 0x80000000U, 0U, EINVAL},
 };
 
@@ -96,6 +100,28 @@ static const struct flags_case rotation_cases[] = {
 	 EOPNOTSUPP},
 };
 
+/* The commit plane stacking cases: a checked plane's flags against each backend. */
+static const struct flags_case below_cases[] = {
+	{"above, no mark", 1U, GPU_DISPLAY_PLANE_SHOWN, 0U, 0},
+	{"above, mark", 1U, GPU_DISPLAY_PLANE_SHOWN, DRV_GPU_DISPLAY_PLANE_BELOW, 0},
+	{"below, mark", 1U, GPU_DISPLAY_PLANE_SHOWN | GPU_DISPLAY_PLANE_BELOW,
+	 DRV_GPU_DISPLAY_PLANE_BELOW | DRV_GPU_DISPLAY_UNGATED, 0},
+	{"below, no mark", 1U, GPU_DISPLAY_PLANE_SHOWN | GPU_DISPLAY_PLANE_BELOW, DRV_GPU_DISPLAY_UNGATED, EOPNOTSUPP},
+	{"below, turn mark only", 1U, GPU_DISPLAY_PLANE_SHOWN | GPU_DISPLAY_PLANE_BELOW, DRV_GPU_DISPLAY_ROTATE_180,
+	 EOPNOTSUPP},
+};
+
+/*
+ * The overlay flags the core reports: plane is the backend's own flags,
+ * flags the ops flags, expected the reported flags.
+ */
+static const struct flags_case overlay_cases[] = {
+	{"scales, below", GPU_DISPLAY_OVERLAY_SCALE_UP, DRV_GPU_DISPLAY_PLANE_BELOW, 0U,
+	 GPU_DISPLAY_OVERLAY_SCALE_UP | GPU_DISPLAY_OVERLAY_BELOW},
+	{"scales, no below", GPU_DISPLAY_OVERLAY_SCALE_UP, 0U, 0U, GPU_DISPLAY_OVERLAY_SCALE_UP},
+	{"backend claims below without the mark", GPU_DISPLAY_OVERLAY_BELOW, DRV_GPU_DISPLAY_UNGATED, 0U, 0},
+};
+
 /*
  * The answers that did not match.
  *
@@ -141,6 +167,18 @@ main(void)
 	for (index = 0; index < sizeof(rotation_cases) / sizeof(rotation_cases[0]); index++) {
 		answer = gpu_display_plane_rotation_check(rotation_cases[index].flags, rotation_cases[index].ops_flags);
 		check("rotation", &rotation_cases[index], answer);
+	}
+
+	/* A commit plane's stacking against the backend. */
+	for (index = 0; index < sizeof(below_cases) / sizeof(below_cases[0]); index++) {
+		answer = gpu_display_plane_below_check(below_cases[index].flags, below_cases[index].ops_flags);
+		check("below", &below_cases[index], answer);
+	}
+
+	/* The overlay flags the core reports for each backend. */
+	for (index = 0; index < sizeof(overlay_cases) / sizeof(overlay_cases[0]); index++) {
+		answer = (int)gpu_display_overlay_flags(overlay_cases[index].plane, overlay_cases[index].flags);
+		check("overlay", &overlay_cases[index], answer);
 	}
 
 	/* Reports the tally. */

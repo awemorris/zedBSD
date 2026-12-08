@@ -929,6 +929,9 @@ kwl_compose_draw(
 	slot->start_ms = compose->frame_start_ms;
 	slot->flying = 1U;
 
+	/* The overlay state waiting for a frame goes with this one, its buffer's hold too. */
+	kwl_overlay_frame_take(server, slot);
+
 	/* The job: the output's image and every head's image held, all presented. */
 	memset(&job, 0, sizeof(job));
 	job.number = compose->ready.number;
@@ -5010,6 +5013,8 @@ kwl_compose_submit_quiet(
 	compose->frame_layers_generation = compose->layers.generation;
 	slot = &compose->slots[compose->walk_slot];
 	slot->bake = 1U;
+	slot->overlay_valid = 0U;
+	slot->overlay_buffer = NULL;
 	slot->layers_generation = compose->frame_layers_generation;
 	slot->scene_written = 0U;
 	slot->copies = 0U;
@@ -5554,6 +5559,9 @@ compose_completed(
 	outcome = &message->outcome;
 	slot = &compose->slots[message->job.slot % KWL_FRAME_SLOTS];
 	slot->flying = 0U;
+
+	/* The overlay state the frame carried is done with; a refusal of it composes the video. */
+	kwl_overlay_frame_done(server, slot, outcome->overlay_result);
 	quiet = 0U;
 	if (message->want_kind == KWL_RENDER_LAYER)
 		quiet = 1U;
@@ -6244,6 +6252,15 @@ compose_op_run(
 	if (job->present_fence != VK_NULL_HANDLE)
 		present.pNext = &present_fence;
 	kwl_queue_lock(compose);
+
+	/*
+	 * The overlay state drawn with this frame goes with its present: the
+	 * present that follows is the one that takes it, as nothing else
+	 * presents the output's primary.
+	 */
+	outcome->overlay_result = VK_SUCCESS;
+	if (slot->overlay_valid)
+		outcome->overlay_result = vkScheduleOverlayZEDBSD(compose->output.swapchain, &slot->overlay);
 	outcome->present_result = vkQueuePresentKHR(compose->queue, &present);
 
 	/* Each head's image to its display after the commands. */

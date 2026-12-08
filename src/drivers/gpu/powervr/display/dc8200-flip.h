@@ -135,8 +135,9 @@ unsigned powervr_flip_taken(struct powervr_flip *flip, uint64_t sequence, struct
 void powervr_flip_lose(struct powervr_flip *flip, uint64_t sequence);
 
 /*
- * Lets go of a buffer its owner destroys: reports whether it can be freed
- * now (nothing holds it) or is left to the last hold's drop.
+ * Lets go of a buffer its owner destroys: marks it destroyed and reports
+ * whether the flip still holds it (0) or not (1); the caller frees it now
+ * only when nothing else of its own holds it either.
  */
 int powervr_flip_destroy(struct powervr_flip *flip, struct powervr_flip_hold *buffer, uint64_t sequence);
 

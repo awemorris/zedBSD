@@ -2905,6 +2905,7 @@ vkvideo_gpu_export(
 	uint32_t index;
 	int chosen;
 	int fd;
+	int scanout;
 	int scanout_fd;
 	int error;
 
@@ -2936,8 +2937,11 @@ vkvideo_gpu_export(
 
 	/*
 	 * Dedicated allocation exportable both as OPAQUE_FD (shader sampling
-	 * fallback) and BLOB_FD (SLC-bypassed <4 GiB contiguous
-	 * scanout image capability for DC8200 overlay).
+	 * fallback) and BLOB_FD (the scanout image capability for a display's
+	 * overlay plane, placed as that display needs: on the VisionFive 2 one
+	 * contiguous run below 4 GiB).  The scanout capability is best effort:
+	 * when its placement cannot be had (no such run is free), the picture
+	 * is exported for sampling only and the compositor composes it.
 	 */
 	memset(&dedicated, 0, sizeof(dedicated));
 	dedicated.sType = VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO;
@@ -2953,6 +2957,12 @@ vkvideo_gpu_export(
 	info.allocationSize = requirements->size;
 	info.memoryTypeIndex = (uint32_t)chosen;
 	result = video->fn.vkAllocateMemory(video->device, &info, NULL, &video->image_memory[slot]);
+	scanout = 1;
+	if (result != VK_SUCCESS) {
+		export_info.handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT;
+		result = video->fn.vkAllocateMemory(video->device, &info, NULL, &video->image_memory[slot]);
+		scanout = 0;
+	}
 	if (result != VK_SUCCESS) {
 		error = vkvideo_failed(result, "vkAllocateMemory export");
 		return error;
@@ -2972,10 +2982,12 @@ vkvideo_gpu_export(
 
 	/* Scanout image capability fd via BLOB_FD (best-effort if supported). */
 	scanout_fd = -1;
-	get.handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_BLOB_FD_BIT_ZEDBSD;
-	result = video->vkGetMemoryFdKHR(video->device, &get, &scanout_fd);
-	if (result != VK_SUCCESS)
-		scanout_fd = -1;
+	if (scanout) {
+		get.handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_BLOB_FD_BIT_ZEDBSD;
+		result = video->vkGetMemoryFdKHR(video->device, &get, &scanout_fd);
+		if (result != VK_SUCCESS)
+			scanout_fd = -1;
+	}
 
 	/* The record keeps both handles, memory metadata, and real Y/UV plane layouts. */
 	video->gpu_slots->fd[slot] = fd;

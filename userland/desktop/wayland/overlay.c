@@ -43,6 +43,9 @@ static int overlay_subsurface_rect(struct kwl_server *server, struct kwl_object 
 static int overlay_sibling_occluded(struct kwl_server *server, struct kwl_object *top, struct kwl_object *cand, const struct overlay_rect *cand_rect);
 static struct kwl_object *overlay_find_candidate(struct kwl_server *server, struct kwl_object *top, struct overlay_rect *rect_out);
 static void overlay_destroy_handles_in_list(VkSwapchainKHR swapchain, struct kwl_object *list, int retiring);
+static void overlay_schedule(struct kwl_server *server, const VkOverlayPresentZEDBSD *present, struct kwl_object *buffer);
+static void overlay_pending_drop(struct kwl_server *server);
+static int overlay_state_carried(const struct kwl_compose *compose);
 
 /* Clears stale waiting buffers whose hardware scanout reference has completed. */
 static void
@@ -161,7 +164,7 @@ overlay_disable(
 		memset(&hide, 0, sizeof(hide));
 		hide.shown = VK_FALSE;
 		hide.acquireFenceFd = -1;
-		(void)vkScheduleOverlayZEDBSD(server->compose->output.swapchain, &hide);
+		overlay_schedule(server, &hide, NULL);
 	}
 
 	if (server->overlay_active && reason != NULL)
@@ -466,6 +469,8 @@ overlay_find_nv12_subsurface_pass(
 			continue;
 		if ((want_above != 0U) ? (child->sub_above == 0U) : (child->sub_above != 0U))
 			continue;
+		if (child->overlay_refused)
+			continue;
 		if (child->current != NULL &&
 		    child->current->import != NULL &&
 		    child->current->import->nv12 &&
@@ -506,6 +511,7 @@ overlay_find_candidate(
 
 	cand = overlay_find_nv12_subsurface(top, 0U);
 	if (cand == NULL &&
+	    !top->overlay_refused &&
 	    top->fullscreen &&
 	    top->current != NULL &&
 	    top->current->import != NULL &&
@@ -554,6 +560,8 @@ kwl_overlay_pass(
 	uint32_t src_h;
 	float uv[4];
 	int same_geom;
+	int video_only;
+	int carried;
 	int fast_path;
 	int keep_partial;
 	unsigned below;
@@ -584,6 +592,7 @@ kwl_overlay_pass(
 			server->overlay_max_src_h = caps.maxSrcHeight;
 			server->overlay_max_dst_w = caps.maxDstWidth;
 			server->overlay_max_dst_h = caps.maxDstHeight;
+			server->overlay_below_ok = caps.belowPrimary ? 1U : 0U;
 		} else {
 			server->overlay_supported = 0U;
 		}
@@ -604,6 +613,12 @@ kwl_overlay_pass(
 	}
 
 	below = (cand != top && cand->sub_above == 0U) ? 1U : 0U;
+
+	/* A video below its window needs an output that stacks the overlay below the primary. */
+	if (below && !server->overlay_below_ok) {
+		overlay_disable(server, "no-below");
+		return 0;
+	}
 	if (!below && server->glass && !server->bar_hidden && !top->fullscreen && logical_rect.y < KWL_GLASS_TOP) {
 		overlay_disable(server, "top-bar");
 		return 0;
@@ -662,10 +677,17 @@ kwl_overlay_pass(
 		    src_w == server->overlay_src_w &&
 		    src_h == server->overlay_src_h;
 
+	/*
+	 * A buffer the display cannot import (its limit on imports, or a
+	 * buffer it cannot scan) makes its surface composed from then on:
+	 * trying every frame swapped the overlay and the composition frame by
+	 * frame when only some of a video's buffers could be imported.
+	 */
 	if (buf->overlay_handle == 0U) {
 		memcpy(&desc, buf->scanout_desc, sizeof(desc));
 		res = vkImportOverlayBufferZEDBSD(compose->device, swapchain, buf->scanout_fd, &desc, &buf->overlay_handle);
 		if (res != VK_SUCCESS || buf->overlay_handle == 0U) {
+			cand->overlay_refused = 1U;
 			overlay_disable(server, "import-failed");
 			return 0;
 		}
@@ -693,16 +715,46 @@ kwl_overlay_pass(
 	present.acquireFenceFd = -1;
 	present.belowPrimary = below ? VK_TRUE : VK_FALSE;
 
-	fast_path = same_geom &&
-		    !had_other_dirty &&
-		    !server->damaged &&
-		    compose->in_flight == 0U &&
-		    server->overlay_primary_skip_done;
+	/*
+	 * Only the video's frame changed: nothing else asked for a frame, now
+	 * as well as before the commits were taken (a step after them, such as
+	 * the cursor plane's, may have asked for one, which clearing the
+	 * request lost), and the overlay's place is the one shown.
+	 */
+	video_only = same_geom &&
+		     !had_other_dirty &&
+		     !server->dirty &&
+		     !server->damaged &&
+		     server->overlay_primary_skip_done;
+
+	/*
+	 * The fast path commits the overlay alone and draws nothing.  A frame
+	 * in flight is no obstacle unless it carries an overlay state of its
+	 * own, which its present schedules later and which would then replace
+	 * this newer video frame.
+	 */
+	carried = overlay_state_carried(compose);
+	fast_path = video_only && !carried;
+
+	/*
+	 * A video frame that comes while a frame carrying an overlay state is
+	 * in flight waits for it, rather than drawing a frame of its own: each
+	 * such frame was still in flight when the next video frame came, so a
+	 * 60 fps video kept the compositor composing every frame.  The pass
+	 * after that frame's completion commits the newest video frame alone.
+	 */
+	if (video_only && carried)
+		return 1;
 
 	if (fast_path) {
 		if (buf->overlay_handle != server->overlay_last_handle) {
 			res = vkCommitOverlayZEDBSD(swapchain, &present);
+
+			/* A frame still being written is committed on a later pass. */
+			if (res == VK_NOT_READY)
+				return 1;
 			if (res != VK_SUCCESS) {
+				cand->overlay_refused = 1U;
 				overlay_disable(server, "commit-failed");
 				return 0;
 			}
@@ -734,8 +786,6 @@ kwl_overlay_pass(
 			overlay_schedule_vblank(server);
 		}
 
-		server->dirty = 0;
-		server->damaged = 0;
 		server->overlay_active = 1U;
 		server->overlay_below = below;
 		server->overlay_surface = cand;
@@ -743,11 +793,12 @@ kwl_overlay_pass(
 		return 1;
 	}
 
-	res = vkScheduleOverlayZEDBSD(swapchain, &present);
-	if (res != VK_SUCCESS) {
-		overlay_disable(server, "schedule-failed");
-		return 0;
-	}
+	/*
+	 * The state goes with the next frame drawn, whose hole it matches
+	 * (overlay_schedule); a refusal of it comes back with that frame's
+	 * completion (kwl_overlay_frame_done).
+	 */
+	overlay_schedule(server, &present, buf);
 
 	if (!same_geom || !server->overlay_active) {
 		printf("KWL OVERLAY active=1 surface=%u below=%u src=%ux%u+%u+%u dst=%ux%u%+d%+d\n",
@@ -876,11 +927,34 @@ kwl_overlay_client_gone(
 {
 	struct kwl_object **link;
 	struct kwl_object *callback;
+	struct kwl_frame_slot *slot;
+	unsigned index;
 
 	if (server == NULL || client == NULL)
 		return;
 	if (server->overlay_surface != NULL && server->overlay_surface->client == client)
 		overlay_disable(server, "client-gone");
+
+	/*
+	 * Its buffers' holds that the overlay states waiting for or carried by
+	 * a frame have are put now, as a gone client's buffers are freed
+	 * without waiting for the holds; the frame still schedules its state,
+	 * whose handle lives until the frames in flight are done (the gone
+	 * client's imports retire only then).
+	 */
+	if (server->compose != NULL) {
+		if (server->compose->overlay_pending_valid &&
+		    server->compose->overlay_pending_buffer != NULL &&
+		    server->compose->overlay_pending_buffer->client == client)
+			overlay_pending_drop(server);
+		for (index = 0U; index < KWL_FRAME_SLOTS; index++) {
+			slot = &server->compose->slots[index];
+			if (!slot->overlay_valid || slot->overlay_buffer == NULL || slot->overlay_buffer->client != client)
+				continue;
+			kwl_buffer_put(slot->overlay_buffer);
+			slot->overlay_buffer = NULL;
+		}
+	}
 	link = &server->overlay_pending_callbacks;
 	while (*link != NULL) {
 		callback = *link;
@@ -909,10 +983,136 @@ kwl_overlay_output_closed(
 		swapchain = server->compose->output.swapchain;
 
 	overlay_disable(server, "output-closed");
+	overlay_pending_drop(server);
 	server->overlay_caps_valid = 0U;
 	server->overlay_supported = 0U;
 
 	for (client = server->clients; client != NULL; client = client->next)
 		overlay_destroy_handles_in_list(swapchain, client->objects, 0);
 	overlay_destroy_handles_in_list(swapchain, server->retiring, 1);
+}
+
+/*
+ * Keeps an overlay state for the next frame drawn, replacing an older one
+ * that no frame took, with a hold on its video buffer (none for a hidden
+ * plane).
+ *
+ * Scheduling it at once tied it to whichever primary present came next,
+ * which while a frame was in flight was the frame before: the hole and the
+ * video moved a frame apart, and a video meant below the UI covered it for
+ * a frame.  The frame drawn after this pass carries it instead
+ * (kwl_overlay_frame_take), and the render thread schedules it right
+ * before that frame's present.
+ */
+static void
+overlay_schedule(
+	struct kwl_server *server,
+	const VkOverlayPresentZEDBSD *present,
+	struct kwl_object *buffer)
+{
+	struct kwl_compose *compose;
+
+	/* Replaces the state no frame took, letting its buffer go. */
+	compose = server->compose;
+	overlay_pending_drop(server);
+
+	/* The state and the hold that keeps its handle alive until the frame completes. */
+	kwl_buffer_get(buffer);
+	compose->overlay_pending = *present;
+	compose->overlay_pending_buffer = buffer;
+	compose->overlay_pending_valid = 1U;
+}
+
+/* Lets go of the overlay state no frame took, and of its buffer's hold. */
+static void
+overlay_pending_drop(
+	struct kwl_server *server)
+{
+	struct kwl_compose *compose;
+
+	/* Nothing waits without an output. */
+	compose = server->compose;
+	if (compose == NULL || !compose->overlay_pending_valid)
+		return;
+
+	compose->overlay_pending_valid = 0U;
+	kwl_buffer_put(compose->overlay_pending_buffer);
+	compose->overlay_pending_buffer = NULL;
+}
+
+/*
+ * Gives a frame being given the overlay state waiting for it, with its
+ * buffer's hold; a frame without one carries none.
+ */
+void
+kwl_overlay_frame_take(
+	struct kwl_server *server,
+	struct kwl_frame_slot *slot)
+{
+	struct kwl_compose *compose;
+
+	/* No state waits. */
+	compose = server->compose;
+	slot->overlay_valid = 0U;
+	slot->overlay_buffer = NULL;
+	if (!compose->overlay_pending_valid)
+		return;
+
+	/* The state and the hold move to the frame. */
+	slot->overlay = compose->overlay_pending;
+	slot->overlay_buffer = compose->overlay_pending_buffer;
+	slot->overlay_valid = 1U;
+	compose->overlay_pending_valid = 0U;
+	compose->overlay_pending_buffer = NULL;
+}
+
+/*
+ * Ends a completed frame's overlay state: its buffer's hold goes, and a
+ * state the output refused (or a refusal of the one before) makes the
+ * overlay's surface composed from then on.
+ */
+void
+kwl_overlay_frame_done(
+	struct kwl_server *server,
+	struct kwl_frame_slot *slot,
+	int result)
+{
+	/* A frame that carried no state. */
+	if (!slot->overlay_valid)
+		return;
+
+	/* The hold that kept the handle alive through the schedule. */
+	slot->overlay_valid = 0U;
+	kwl_buffer_put(slot->overlay_buffer);
+	slot->overlay_buffer = NULL;
+
+	/* A refusal: the video is composed. */
+	if (result != VK_SUCCESS && result != VK_NOT_READY && server->overlay_surface != NULL) {
+		server->overlay_surface->overlay_refused = 1U;
+		overlay_disable(server, "schedule-failed");
+	}
+}
+
+/*
+ * Reports whether an overlay state waits for a frame or goes with a frame
+ * in flight (its schedule is still to come).
+ */
+static int
+overlay_state_carried(
+	const struct kwl_compose *compose)
+{
+	unsigned index;
+
+	/* A state no frame took yet. */
+	if (compose->overlay_pending_valid)
+		return 1;
+
+	/* A frame in flight that carries one. */
+	for (index = 0U; index < KWL_FRAME_SLOTS; index++) {
+		if (compose->slots[index].flying && compose->slots[index].overlay_valid)
+			return 1;
+	}
+
+	/* Succeeded: no state is still to be scheduled. */
+	return 0;
 }
