@@ -10,6 +10,10 @@
  */
 
 #include <string.h>
+
+/* The table names the public commands, lost.c's wrappers among them, not their internal names. */
+#define VULKAN_LOST_EXPORTS 1
+
 #include "internal.h"
 
 /*

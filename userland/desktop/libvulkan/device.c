@@ -45,6 +45,7 @@ vkCreateDevice(
 	uint32_t created;
 	size_t bytes;
 	VkResult status;
+	VkResult lost;
 	int mutex_status;
 
 	/* Validates supported capability and native family selection before remote side effects. */
@@ -60,6 +61,18 @@ vkCreateDevice(
 	status = vulkan_core12_device_check(physical, pCreateInfo);
 	if (status != VK_SUCCESS)
 		return status;
+
+	/*
+	 * A device asked for after its namespace's session was lost is made on
+	 * a new session (vulkan_instance_recover), so the loss of one device
+	 * does not stay with every later one.
+	 */
+	lost = __atomic_load_n(&physical->object.context->error, __ATOMIC_ACQUIRE);
+	if (lost != VK_SUCCESS) {
+		status = vulkan_instance_recover(physical);
+		if (status != VK_SUCCESS)
+			return status;
+	}
 
 	/* Uses the logical device's allocator, with the instance policy as its fallback. */
 	status = vulkan_object_alloc(sizeof(*device), __alignof__(struct VkDevice_T), VULKAN_OBJECT_DEVICE, &physical->object, physical->object.context, pAllocator, VK_SYSTEM_ALLOCATION_SCOPE_DEVICE, &object);
@@ -191,6 +204,9 @@ vkCreateDevice(
 		}
 	}
 
+	/* The session counts the device, so a replaced session is shut only after its last one. */
+	vulkan_context_device_add(device->object.context);
+
 	/* The caller sees no partially created logical-device handle. */
 	*pDevice = (VkDevice)device;
 
@@ -207,12 +223,14 @@ vkDestroyDevice(
 	const VkAllocationCallbacks *pAllocator)
 {
 	struct VkDevice_T *owner;
+	struct vulkan_context *context;
 	uint32_t index;
 
 	/* Null device destruction has no local or remote lifetime to consume. */
 	owner = vulkan_device(device);
 	if (owner == NULL)
 		return;
+	context = owner->object.context;
 
 	/* Uses this command's compatible allocation callbacks for device-scoped cleanup. */
 	if (pAllocator != NULL) {
@@ -230,6 +248,9 @@ vkDestroyDevice(
 	/* Consumes the native device only after every private completion reference has retired. */
 	device_destroy_remote(owner);
 	device_finish(owner);
+
+	/* The session has one device fewer; a replaced one is shut after its last. */
+	vulkan_context_device_remove(context);
 
 	/* Succeeded: the device and every implicitly owned queue have been consumed. */
 	return;

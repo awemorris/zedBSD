@@ -11,6 +11,7 @@ LIBVULKAN_SOURCES := \
 	userland/desktop/libvulkan/context.c \
 	userland/desktop/libvulkan/codec.c \
 	userland/desktop/libvulkan/dispatch.c \
+	userland/desktop/libvulkan/lost.c \
 	userland/desktop/libvulkan/instance.c \
 	userland/desktop/libvulkan/version.c \
 	userland/desktop/libvulkan/core11.c \

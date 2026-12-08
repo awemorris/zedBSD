@@ -288,6 +288,42 @@ VkResult
 vulkan_context_close(
 	struct vulkan_context *context)
 {
+	VkResult error;
+	VkResult destroyed;
+	int status;
+
+	/* The session itself goes first. */
+	error = vulkan_context_shut(context);
+
+	/* Destroys only a mutex successfully initialized by this context. */
+	destroyed = VK_SUCCESS;
+	if (context->mutex_ready) {
+		context->mutex_ready = VK_FALSE;
+		status = pthread_mutex_destroy(&context->mutex);
+		if (status != 0)
+			destroyed = VK_ERROR_DEVICE_LOST;
+	}
+
+	/* Reports release failure after consuming the descriptor exactly once. */
+	if (error != VK_SUCCESS)
+		return error;
+	if (destroyed != VK_SUCCESS)
+		return destroyed;
+
+	/* Succeeded: the context owns neither a descriptor nor a synchronization primitive. */
+	return VK_SUCCESS;
+}
+
+/*
+ * Ends the kernel session of a context and its views, keeping the context's
+ * lock: a lost session nothing needs any more goes at once (the kernel
+ * resets a failed GPU only when no open has it), while objects that still
+ * name the context find it lost (error is set) and touch no descriptor.
+ */
+VkResult
+vulkan_context_shut(
+	struct vulkan_context *context)
+{
 	struct vulkan_transport_storage *storage;
 	struct vulkan_notification *notification;
 	int descriptor;
@@ -296,6 +332,15 @@ vulkan_context_close(
 
 	/* What was handed off to the recording thread is sent while the session still exists. */
 	vulkan_sender_drain(context);
+
+	/* A context that ends with its session stays lost for whatever still names it. */
+	if (context->mutex_ready) {
+		status = pthread_mutex_lock(&context->mutex);
+		if (status != 0)
+			abort();
+	}
+	if (__atomic_load_n(&context->error, __ATOMIC_ACQUIRE) == VK_SUCCESS)
+		__atomic_store_n(&context->error, VK_ERROR_DEVICE_LOST, __ATOMIC_RELEASE);
 
 	/* Retains the first release failure while still returning all local ownership. */
 	error = VK_SUCCESS;
@@ -342,20 +387,53 @@ vulkan_context_close(
 			error = VK_ERROR_DEVICE_LOST;
 	}
 
-	/* Destroys only a mutex successfully initialized by this context. */
 	if (context->mutex_ready) {
-		context->mutex_ready = VK_FALSE;
-		status = pthread_mutex_destroy(&context->mutex);
+		status = pthread_mutex_unlock(&context->mutex);
 		if (status != 0)
-			error = VK_ERROR_DEVICE_LOST;
+			abort();
 	}
 
 	/* Reports release failure after consuming the descriptor exactly once. */
 	if (error != VK_SUCCESS)
 		return error;
 
-	/* Succeeded: the context owns neither a descriptor nor a synchronization primitive. */
+	/* Succeeded: the context has no descriptor or view left. */
 	return VK_SUCCESS;
+}
+
+/*
+ * Counts a logical device made on the session.
+ */
+void
+vulkan_context_device_add(
+	struct vulkan_context *context)
+{
+	/* One more device names the session. */
+	__atomic_add_fetch(&context->devices, 1U, __ATOMIC_ACQ_REL);
+}
+
+/*
+ * Counts a logical device of the session gone, and shuts a session a new
+ * one replaced once its last device went: the kernel resets a failed GPU
+ * only when no open has it.
+ */
+void
+vulkan_context_device_remove(
+	struct vulkan_context *context)
+{
+	uint32_t left;
+	VkBool32 replaced;
+	VkResult shut;
+
+	/* The devices still naming the session. */
+	left = __atomic_sub_fetch(&context->devices, 1U, __ATOMIC_ACQ_REL);
+	replaced = __atomic_load_n(&context->replaced, __ATOMIC_ACQUIRE);
+	if (left != 0U || replaced == VK_FALSE)
+		return;
+
+	/* The replaced session's last device went: its descriptor goes; the instance frees the rest. */
+	shut = vulkan_context_shut(context);
+	(void)shut;
 }
 
 /*

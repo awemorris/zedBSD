@@ -15,6 +15,14 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <pthread.h>
+
+/*
+ * The internal names of the public commands whose results lost.c keeps to
+ * the specification's lists after a lost device; before the Vulkan header,
+ * so its declarations take them too.
+ */
+#include "lost-names.h"
+
 #include <vulkan/vulkan.h>
 #include <vulkan/vulkan_wayland.h>
 #include "include/libc/vulkan/vulkan_zedbsd.h"
@@ -672,6 +680,17 @@ void vulkan_device_error(struct VkDevice_T *device, VkResult error);
 struct vulkan_context {
 	int fd;
 	char device_path[262];
+
+	/*
+	 * The logical devices made on the session (atomic), and whether a new
+	 * session replaced this one after its loss (vulkan_instance_recover,
+	 * under the instance's mutex): a replaced session is shut when its
+	 * last device goes, and freed with the instance (replaced_next links
+	 * the instance context's replaced sessions).
+	 */
+	uint32_t devices;
+	VkBool32 replaced;
+	struct vulkan_context *replaced_next;
 	struct vulkan_transport_storage *storage;
 	struct vulkan_notification *notifications;
 	void *reply_mapping;
@@ -749,6 +768,15 @@ struct vulkan_instance_context {
 	struct vulkan_context *context;
 	uint64_t wire_id;
 	struct vulkan_instance_context *next;
+
+	/*
+	 * What the renderer instance was made with, for a new session after a
+	 * loss: the application's versions (its names are not kept) and the
+	 * creation flags; and the sessions a new one replaced.
+	 */
+	VkApplicationInfo application;
+	VkInstanceCreateFlags flags;
+	struct vulkan_context *replaced;
 };
 
 /*
@@ -1068,6 +1096,22 @@ VkResult
 vulkan_context_open(
 	struct vulkan_context *context,
 	const char *path);
+
+VkResult
+vulkan_context_shut(
+	struct vulkan_context *context);
+
+void
+vulkan_context_device_add(
+	struct vulkan_context *context);
+
+void
+vulkan_context_device_remove(
+	struct vulkan_context *context);
+
+VkResult
+vulkan_instance_recover(
+	struct VkPhysicalDevice_T *physical);
 
 VkResult
 vulkan_context_close(

@@ -25,6 +25,7 @@ static VkResult instance_extensions(const VkInstanceCreateInfo *info, uint64_t *
 static VkResult instance_add_context(struct VkInstance_T *instance, const VkInstanceCreateInfo *info, const char *path);
 static VkResult instance_create_remote(struct vulkan_instance_context *link, const VkInstanceCreateInfo *info);
 static VkResult instance_enumerate_remote(struct vulkan_instance_context *link);
+static VkResult instance_attach_remote(struct vulkan_instance_context *link);
 static VkResult physical_load(struct VkPhysicalDevice_T *physical);
 static VkResult physical_load_queues(struct VkPhysicalDevice_T *physical);
 static VkResult physical_load_core11(struct VkPhysicalDevice_T *physical);
@@ -793,6 +794,119 @@ instance_extensions(
 	return VK_SUCCESS;
 }
 
+/*
+ * Moves a physical device's renderer namespace to a new session after its
+ * session was lost, so a logical device made afterwards works again.
+ *
+ * The kernel's session is the unit a GPU fault loses, and every logical
+ * device of the instance shared it: the loss stayed for the life of the
+ * instance.  A new session gets the renderer instance and the physical
+ * devices again under their identities, and the instance's physical
+ * devices name it from now on; the logical devices made before keep the
+ * lost session, which is shut once the last of them goes (at once when
+ * none is left).  VK_ERROR_DEVICE_LOST when no new session can be had
+ * (the GPU is still failed, for example while other opens hold it).
+ */
+VkResult
+vulkan_instance_recover(
+	struct VkPhysicalDevice_T *physical)
+{
+	struct VkInstance_T *instance;
+	struct vulkan_instance_context *link;
+	struct vulkan_context *lost;
+	struct vulkan_context *fresh;
+	VkApplicationInfo application;
+	VkInstanceCreateInfo info;
+	VkResult error;
+	VkResult cleanup;
+	uint32_t index;
+	uint32_t devices;
+	int status;
+
+	instance = physical->instance;
+	link = physical->instance_context;
+	status = pthread_mutex_lock(&instance->mutex);
+	if (status != 0)
+		abort();
+
+	/* Another thread may have recovered the namespace meanwhile. */
+	lost = link->context;
+	error = __atomic_load_n(&lost->error, __ATOMIC_ACQUIRE);
+	if (error == VK_SUCCESS) {
+		status = pthread_mutex_unlock(&instance->mutex);
+		if (status != 0)
+			abort();
+		return VK_SUCCESS;
+	}
+
+	/* A lost session no device needs any more is shut first, so the kernel may reset a failed GPU for the new open. */
+	devices = __atomic_load_n(&lost->devices, __ATOMIC_ACQUIRE);
+	if (devices == 0U)
+		(void)vulkan_context_shut(lost);
+
+	/* The new session, on the same node, of a profile the library uses. */
+	fresh = vulkan_allocate(&instance->object.allocator, sizeof(*fresh), __alignof__(struct vulkan_context), VK_SYSTEM_ALLOCATION_SCOPE_INSTANCE);
+	if (fresh == NULL) {
+		status = pthread_mutex_unlock(&instance->mutex);
+		if (status != 0)
+			abort();
+		return VK_ERROR_OUT_OF_HOST_MEMORY;
+	}
+	error = vulkan_context_open(fresh, lost->device_path);
+	if (error == VK_SUCCESS &&
+	    (fresh->strict_queue == VK_FALSE ||
+	     fresh->native_quiescence == VK_FALSE ||
+	     (fresh->capabilities & (GPU_CAP_JOB | GPU_CAP_JOB_CAPACITY)) != (GPU_CAP_JOB | GPU_CAP_JOB_CAPACITY)))
+		error = VK_ERROR_DEVICE_LOST;
+
+	/* The renderer instance and the physical devices again, under the namespace's identities. */
+	if (error == VK_SUCCESS) {
+		application = link->application;
+		application.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
+		memset(&info, 0, sizeof(info));
+		info.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
+		info.flags = link->flags;
+		info.pApplicationInfo = &application;
+		link->context = fresh;
+		error = instance_create_remote(link, &info);
+		if (error == VK_SUCCESS)
+			error = instance_attach_remote(link);
+		if (error != VK_SUCCESS)
+			link->context = lost;
+	}
+
+	/* No new session: the namespace stays lost. */
+	if (error != VK_SUCCESS) {
+		cleanup = vulkan_context_close(fresh);
+		(void)cleanup;
+		vulkan_free(&instance->object.allocator, fresh);
+		status = pthread_mutex_unlock(&instance->mutex);
+		if (status != 0)
+			abort();
+		return VK_ERROR_DEVICE_LOST;
+	}
+
+	/* The physical devices name the new session; the lost one waits for its devices. */
+	for (index = 0U; index < instance->physical_device_count; index++) {
+		if (instance->physical_devices[index]->instance_context == link)
+			instance->physical_devices[index]->object.context = fresh;
+	}
+	lost->replaced_next = link->replaced;
+	link->replaced = lost;
+	__atomic_store_n(&lost->replaced, VK_TRUE, __ATOMIC_RELEASE);
+	devices = __atomic_load_n(&lost->devices, __ATOMIC_ACQUIRE);
+	if (devices == 0U)
+		(void)vulkan_context_shut(lost);
+	fprintf(stderr, "VULKAN a lost session was replaced: %s\n", lost->device_path);
+
+	status = pthread_mutex_unlock(&instance->mutex);
+	if (status != 0)
+		abort();
+
+	/* Succeeded: devices made from now on use the new session. */
+	return VK_SUCCESS;
+}
+
 /* Opens and initializes one independent renderer namespace. */
 static VkResult
 instance_add_context(
@@ -862,6 +976,14 @@ instance_add_context(
 	link->wire_id = identity.wire_id;
 	link->next = instance->contexts;
 	instance->contexts = link;
+
+	/* What a replacement session's renderer instance is made with after a loss (no names). */
+	link->flags = info->flags;
+	if (info->pApplicationInfo != NULL)
+		link->application = *info->pApplicationInfo;
+	link->application.pNext = NULL;
+	link->application.pApplicationName = NULL;
+	link->application.pEngineName = NULL;
 	status = instance_create_remote(link, info);
 	if (status == VK_SUCCESS) {
 		/* Validates all native physical devices before exposing this namespace. */
@@ -954,6 +1076,91 @@ instance_create_remote(
 		return status;
 
 	/* Succeeded: the checked reply records the new private renderer instance. */
+	return VK_SUCCESS;
+}
+
+/*
+ * Enumerates the renderer's physical devices on a new session under the
+ * identities the namespace already gave them, refusing any other count or
+ * order: the public handles stay the ones the application holds.
+ */
+static VkResult
+instance_attach_remote(
+	struct vulkan_instance_context *link)
+{
+	struct VkInstance_T *instance;
+	struct vulkan_writer writer;
+	struct vulkan_reader reader;
+	uint64_t array_count;
+	uint64_t identity;
+	uint32_t count;
+	uint32_t actual;
+	uint32_t index;
+	VkBool32 present;
+	VkResult status;
+
+	/* The namespace's physical devices, in the order they were enumerated. */
+	instance = link->instance;
+	count = 0U;
+	for (index = 0U; index < instance->physical_device_count; index++) {
+		if (instance->physical_devices[index]->instance_context == link)
+			count++;
+	}
+
+	/* The count first, as the first enumeration asked it. */
+	vulkan_writer_init_for_object(&writer, &instance->object);
+	vulkan_command_begin(&writer, GPU_OP_ENUMERATE_PHYSICAL_DEVICES);
+	vulkan_write_u64(&writer, link->wire_id);
+	vulkan_write_u64(&writer, 1);
+	vulkan_write_u32(&writer, 0);
+	vulkan_write_u64(&writer, 0);
+	status = vulkan_command_execute(link->context, &writer, 28, &reader, VK_TRUE);
+	if (status == VK_SUCCESS) {
+		present = vulkan_reply_pointer(&reader);
+		actual = vulkan_read_u32(&reader);
+		array_count = vulkan_read_u64(&reader);
+		if (!present || array_count != 0 || actual != count)
+			reader.error = VK_ERROR_DEVICE_LOST;
+	}
+	status = vulkan_reply_finish(link->context, &reader, status);
+	if (status != VK_SUCCESS || count == 0U) {
+		vulkan_writer_finish(&writer);
+		return status;
+	}
+
+	/* The identities, which the renderer fills with the same devices. */
+	vulkan_command_begin(&writer, GPU_OP_ENUMERATE_PHYSICAL_DEVICES);
+	vulkan_write_u64(&writer, link->wire_id);
+	vulkan_write_u64(&writer, 1);
+	vulkan_write_u32(&writer, count);
+	vulkan_write_u64(&writer, count);
+	for (index = 0U; index < instance->physical_device_count; index++) {
+		if (instance->physical_devices[index]->instance_context == link)
+			vulkan_write_u64(&writer, instance->physical_devices[index]->object.wire_id);
+	}
+	status = vulkan_command_execute(link->context, &writer, (size_t)count * 8 + 28, &reader, VK_TRUE);
+	if (status == VK_SUCCESS) {
+		present = vulkan_reply_pointer(&reader);
+		actual = vulkan_read_u32(&reader);
+		array_count = vulkan_read_u64(&reader);
+		if (!present || actual != count || array_count != count)
+			reader.error = VK_ERROR_DEVICE_LOST;
+
+		/* The same identities in the same order. */
+		for (index = 0U; index < instance->physical_device_count && reader.error == VK_SUCCESS; index++) {
+			if (instance->physical_devices[index]->instance_context != link)
+				continue;
+			identity = vulkan_read_u64(&reader);
+			if (identity != instance->physical_devices[index]->object.wire_id)
+				reader.error = VK_ERROR_DEVICE_LOST;
+		}
+	}
+	status = vulkan_reply_finish(link->context, &reader, status);
+	vulkan_writer_finish(&writer);
+	if (status != VK_SUCCESS)
+		return status;
+
+	/* Succeeded: the new session knows the namespace's physical devices. */
 	return VK_SUCCESS;
 }
 
@@ -2046,6 +2253,7 @@ instance_finish(
 {
 	struct vulkan_instance_context *link;
 	struct vulkan_instance_context *next;
+	struct vulkan_context *replaced;
 	VkResult cleanup;
 	uint32_t index;
 	int mutex_status;
@@ -2062,6 +2270,15 @@ instance_finish(
 		cleanup = vulkan_context_close(link->context);
 		(void)cleanup;
 		vulkan_free(&instance->object.allocator, link->context);
+
+		/* The sessions a recovery replaced; their devices are gone with the instance's. */
+		while (link->replaced != NULL) {
+			replaced = link->replaced;
+			link->replaced = replaced->replaced_next;
+			cleanup = vulkan_context_close(replaced);
+			(void)cleanup;
+			vulkan_free(&instance->object.allocator, replaced);
+		}
 		vulkan_free(&instance->object.allocator, link);
 		link = next;
 	}
