@@ -133,4 +133,13 @@ struct drv_gpu_display_ops {
  */
 #define DRV_GPU_DISPLAY_ROTATE_180	2U
 
+/*
+ * drv_gpu_display_ops.flags: the backend stacks a shown overlay below the
+ * primary (GPU_DISPLAY_PLANE_BELOW), blending the primary over it with its
+ * premultiplied alpha.  Without it the core refuses BELOW with EOPNOTSUPP
+ * before the backend sees the commit, and GPU_DISPLAY_OVERLAY_INFO does not
+ * report GPU_DISPLAY_OVERLAY_BELOW, so no backend ignores the flag.
+ */
+#define DRV_GPU_DISPLAY_PLANE_BELOW	4U
+
 #endif

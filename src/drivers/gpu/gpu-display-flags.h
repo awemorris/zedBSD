@@ -17,7 +17,7 @@
 #include <stdint.h>
 
 /* Every flag of drv_gpu_display_ops.flags this core honors. */
-#define GPU_DISPLAY_OPS_KNOWN_FLAGS	(DRV_GPU_DISPLAY_UNGATED | DRV_GPU_DISPLAY_ROTATE_180)
+#define GPU_DISPLAY_OPS_KNOWN_FLAGS	(DRV_GPU_DISPLAY_UNGATED | DRV_GPU_DISPLAY_ROTATE_180 | DRV_GPU_DISPLAY_PLANE_BELOW)
 
 /* Every flag of gpu_display_plane_state.flags a commit may carry. */
 #define GPU_DISPLAY_PLANE_KNOWN_FLAGS	(GPU_DISPLAY_PLANE_SHOWN | GPU_DISPLAY_PLANE_IMAGE | GPU_DISPLAY_PLANE_ROTATE_180 | GPU_DISPLAY_PLANE_BELOW)
@@ -123,6 +123,44 @@ gpu_display_plane_rotation_check(
 
 	/* Succeeded: the backend may take the plane's state. */
 	return 0;
+}
+
+/*
+ * Checks a commit plane's stacking against the backend's display operations.
+ *
+ * Called once the request's own fields are checked: an overlay below the
+ * primary reaches only a backend that declares it stacks one so.
+ */
+static inline int
+gpu_display_plane_below_check(
+	uint32_t flags,
+	uint32_t ops_flags)
+{
+	/* An overlay below the primary needs a backend that can stack one there. */
+	if ((flags & GPU_DISPLAY_PLANE_BELOW) != 0U && (ops_flags & DRV_GPU_DISPLAY_PLANE_BELOW) == 0U)
+		return EOPNOTSUPP;
+
+	/* Succeeded: the backend may take the plane's stacking. */
+	return 0;
+}
+
+/*
+ * Gives an overlay's reported flags with the stacking the backend declares:
+ * GPU_DISPLAY_OVERLAY_BELOW exactly when the backend stacks overlays below
+ * the primary, whatever the backend itself wrote.
+ */
+static inline uint32_t
+gpu_display_overlay_flags(
+	uint32_t flags,
+	uint32_t ops_flags)
+{
+	/* The core, not the backend, decides the stacking bit. */
+	flags &= ~GPU_DISPLAY_OVERLAY_BELOW;
+	if ((ops_flags & DRV_GPU_DISPLAY_PLANE_BELOW) != 0U)
+		flags |= GPU_DISPLAY_OVERLAY_BELOW;
+
+	/* Succeeded: the flags the caller sees. */
+	return flags;
 }
 
 #endif

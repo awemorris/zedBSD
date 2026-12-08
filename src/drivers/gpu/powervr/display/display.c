@@ -54,6 +54,18 @@
  * took the screen back.  The release points the plane back at the
  * framebuffer before the console draws again.
  *
+ * A commit (GPU_DISPLAY_COMMIT) changes the primary and the overlay plane
+ * (an NV12 video, above the primary or below it, the primary then blended
+ * over it with its alpha) without waiting: it is written at once when no
+ * commit is in flight, and otherwise staged; the kicker thread writes the
+ * staged state as soon as the commit in flight is taken, and a present
+ * that comes first writes it in its own commit.  A record's number is
+ * adopted only once the state it names was written and taken, so a buffer
+ * the overlay showed is reported free, and freed after its owner destroyed
+ * it, only when the controller no longer reads it.  A commit not taken
+ * because the blanks stopped counts the output lost until they come again;
+ * the staged state is then written back.
+ *
  * The node is registered before the render node, so it is gpu0 and the
  * render node gpu1.  It does not depend on the GPU core: it stays when the
  * core fails to come up.
@@ -84,6 +96,7 @@
 #include <kern/pmem.h>
 #include <kern/sched.h>
 #include <kern/text-display.h>
+#include <kern/thread.h>
 #include <kern/waitq.h>
 #include <uapi/errno.h>
 #include <uapi/gpu.h>
@@ -97,9 +110,17 @@
 /* The refresh reported for the loader's screen, which does not tell its own. */
 #define POWERVR_DISPLAY_REFRESH		60000U
 
-/* The resources one session may hold, and the largest one (64 MiB). */
+/*
+ * The resources one session may hold, and the largest one (64 MiB).  The
+ * count covers imports, which only borrow a render buffer (a video's pool
+ * of pictures, the compositor's images), so it is generous; the runs a
+ * session allocates itself are bounded apart by their bytes (1 GiB, what
+ * the earlier limit of sixteen runs allowed), so the count does not let a
+ * session hold 8 GiB of contiguous memory.
+ */
 #define POWERVR_DISPLAY_RESOURCES	128U
 #define POWERVR_DISPLAY_RESOURCE_BYTES	(64ULL << 20)
+#define POWERVR_DISPLAY_RUN_BYTES	(1ULL << 30)
 
 /* The page resources are allocated in, and the framebuffer's view is made in. */
 #define POWERVR_DISPLAY_PAGE_BYTES	4096U
@@ -169,6 +190,9 @@
  */
 struct powervr_display_session {
 	uint32_t resources;
+
+	/* The bytes of the runs the session allocated (resource_create), against POWERVR_DISPLAY_RUN_BYTES. */
+	uint64_t run_bytes;
 };
 
 /*
@@ -193,6 +217,15 @@ struct powervr_display_resource {
 	 * lifetimes, protected by display->mutex.
 	 */
 	uint32_t extra_pins;
+
+	/*
+	 * The overlay plane's retired list (display->overlay_retired), under
+	 * the mutex: the next resource on it, and whether this one is on it.
+	 * Membership carries one extra pin, dropped when a commit written after
+	 * the resource left the plane is taken.
+	 */
+	struct powervr_display_resource *retire_next;
+	int retiring;
 
 	/*
 	 * Nonzero when the controller may scan the imported buffer itself;
@@ -287,6 +320,16 @@ struct powervr_display {
 	/*
 	 * Multi-plane commit state (GPU_DISPLAY_COMMIT / GPU_DISPLAY_COMMIT_WAIT)
 	 * protected by display->mutex.
+	 *
+	 * adopted_sequence never passes a record whose state is still only
+	 * staged: a staged change is written to the controller (by the commit,
+	 * by the present that folds it in, or by the kicker thread once the
+	 * commit in flight is taken) before its number is adopted.
+	 *
+	 * commit_lost is set when a commit in flight was not seen taken (the
+	 * blanks stopped) or could not be written; lost_reached is the blank
+	 * count then.  It ends once the blanks count past lost_reached again:
+	 * the staged state is written back and adopted as usual.
 	 */
 	uint64_t adopted_sequence;
 	uint64_t inflight_sequence;
@@ -294,6 +337,7 @@ struct powervr_display {
 	uint64_t pending_sequence;
 	int waiter_active;
 	int commit_lost;
+	uint64_t lost_reached;
 	struct {
 		int has_state;
 		int shown;
@@ -303,9 +347,26 @@ struct powervr_display {
 		struct drv_powervr_dc_frame frame;
 		struct drv_powervr_dc_overlay overlay;
 	} staged[2];
+
+	/*
+	 * The overlay plane as written to the controller, under the mutex: its
+	 * state (which decides the primary's blending and stacking whenever the
+	 * primary is written without it), the resource it shows (one extra pin),
+	 * and the resources it showed before, which the controller may still
+	 * read until the commit in flight is taken (each with one extra pin).
+	 */
+	struct drv_powervr_dc_overlay overlay_hw;
 	struct powervr_display_resource *overlay_active;
-	struct powervr_display_resource *overlay_retire;
+	struct powervr_display_resource *overlay_retired;
 	int primary_below;
+
+	/*
+	 * The kicker thread: writes a change staged while a commit was in
+	 * flight once that commit is taken, so a commit returns without
+	 * waiting and none is left staged.  Sleeps on flip_done.  NULL when it
+	 * could not be made; a later ioctl then writes the staged change.
+	 */
+	struct thread *kicker;
 
 	/*
 	 * The flip report, under the mutex: since report_tick, the frames
@@ -372,7 +433,7 @@ static void cursor_off(struct powervr_display *display);
 
 /* The display operations of the node. */
 static const struct drv_gpu_display_ops display_operations = {
-	.flags = DRV_GPU_DISPLAY_UNGATED,
+	.flags = DRV_GPU_DISPLAY_UNGATED | DRV_GPU_DISPLAY_PLANE_BELOW,
 	.query = output_query,
 	.mode = output_mode,
 	.claim = output_claim,
@@ -433,9 +494,17 @@ static void wait_flip_over(struct powervr_display *display);
 static void extra_retain(struct powervr_display_resource *resource);
 static void extra_drop_locked(struct powervr_display_resource *resource, struct powervr_display_resource **freed, unsigned *count);
 static void commit_settle_locked(struct powervr_display *display, struct powervr_display_resource **freed, unsigned *count);
-static int commit_kick_locked(struct powervr_display *display, struct powervr_display_resource **freed, unsigned *count);
+static int commit_kick_locked(struct powervr_display *display);
 static int commit_wait_inflight_locked(struct powervr_display *display, struct powervr_display_resource **freed, unsigned *count);
 static int commit_plane_stage(struct powervr_display *display, struct powervr_display_session *session, void *object, const struct gpu_display_plane_state *state, struct powervr_display_resource **freed, unsigned *count);
+static int commit_staged(const struct powervr_display *display);
+static void commit_lose_locked(struct powervr_display *display, uint64_t sequence, uint64_t reached);
+static int commit_recover_locked(struct powervr_display *display);
+static void overlay_written_locked(struct powervr_display *display);
+static void overlay_retired_drop_locked(struct powervr_display *display, struct powervr_display_resource **freed, unsigned *count);
+static void freed_add(struct powervr_display_resource *resource, struct powervr_display_resource **freed, unsigned *count);
+static void kick_thread(void *argument);
+static int kick_step_locked(struct powervr_display *display, struct powervr_display_resource **freed, unsigned *count);
 static uint64_t flip_now_us(void);
 static void flip_count(struct powervr_display *display, const struct drv_powervr_dc_commit_note *note, uint64_t committed_us, uint64_t reached);
 static void flip_report(struct powervr_display *display);
@@ -456,6 +525,7 @@ drv_powervr_display_attach(
 {
 	struct powervr_display *display;
 	int valid;
+	int kick_error;
 	int error;
 
 	/* Refuses a second node. */
@@ -528,6 +598,18 @@ drv_powervr_display_attach(
 	error = drv_powervr_dc_vblank_start();
 	if (error == 0)
 		display->scanout = 1;
+
+	/*
+	 * Starts the thread that writes a change staged behind a commit in
+	 * flight; without it such a change waits for the lease's next ioctl.
+	 */
+	kick_error = kthread_create(kick_thread, display, SCHED_PRIORITY_DEFAULT, &display->kicker);
+	if (kick_error == 0) {
+		thread_start(display->kicker);
+	} else {
+		display->kicker = NULL;
+		kern_logf("powervr: display: no kicker thread (%d); staged commits wait for the next request\n", kick_error);
+	}
 
 	display->ready = 1;
 	if (POWERVR_DEBUG)
@@ -669,7 +751,8 @@ resource_create(
 	/* Counts the resource against the session's limit. */
 	mutex_lock(&display->mutex);
 
-	if (session->resources >= POWERVR_DISPLAY_RESOURCES) {
+	if (session->resources >= POWERVR_DISPLAY_RESOURCES ||
+	    session->run_bytes > POWERVR_DISPLAY_RUN_BYTES - request->bytes) {
 		mutex_unlock(&display->mutex);
 		(void)kern_pmem_free(&resource->run);
 		kern_free(resource);
@@ -677,6 +760,7 @@ resource_create(
 	}
 
 	session->resources++;
+	session->run_bytes += request->bytes;
 
 	mutex_unlock(&display->mutex);
 
@@ -686,7 +770,15 @@ resource_create(
 	return 0;
 }
 
-/* Frees one resource after the core has dropped every view and pin of it. */
+/*
+ * Frees one resource after the core has dropped every view and pin of it.
+ *
+ * The owner's letting go is always recorded (hold.destroyed), also when
+ * only extra pins hold it (a staged or shown overlay, whose flip holds are
+ * zero): the thread that drops its last flip hold or extra pin then frees
+ * it.  Recording it only when flip holds were left lost such a resource
+ * for good, as nothing else marks it destroyed.
+ */
 static void
 resource_destroy(
 	void *device,
@@ -721,6 +813,8 @@ resource_destroy(
 	commit_settle_locked(display, freed, &count);
 	if (session->resources != 0U)
 		session->resources--;
+	if (resource->buffer == NULL && session->run_bytes >= resource->bytes)
+		session->run_bytes -= resource->bytes;
 	now = powervr_flip_destroy(&display->flip, &resource->hold, sequence);
 	if (now && resource->extra_pins == 0U)
 		free_now = 1;
@@ -985,9 +1079,10 @@ output_claim(
 	display->pending_sequence = 0U;
 	display->waiter_active = 0;
 	display->commit_lost = 0;
+	display->lost_reached = 0U;
 	kern_memset(display->staged, 0, sizeof(display->staged));
+	kern_memset(&display->overlay_hw, 0, sizeof(display->overlay_hw));
 	display->overlay_active = NULL;
-	display->overlay_retire = NULL;
 	display->primary_below = 0;
 	request->lease = display->lease;
 
@@ -1054,6 +1149,14 @@ output_release(
  * directly when it can, and otherwise the CPU copies the frame from the
  * session's run or the imported render buffer onto the framebuffer.
  * ENXIO when the output was lost or a fatal stop took the screen back.
+ *
+ * The frame's number counts as adopted only with every change recorded
+ * before it.  An overlay change staged by a commit (and not yet written,
+ * as a commit was in flight) goes in the frame's own commit, so the two
+ * show from one blank; a change staged while the frame was being taken is
+ * written right after it, and the frame's number is adopted with that
+ * write.  Adopting the number at once dropped such a change: no later
+ * kick wrote it, while the overlay's earlier buffer was reported free.
  */
 static int
 output_present(
@@ -1069,6 +1172,7 @@ output_present(
 	unsigned count;
 	int shared;
 	int direct;
+	int staged;
 	int error;
 
 	display = device;
@@ -1100,8 +1204,19 @@ output_present(
 
 	wait_flip_over(display);
 	commit_settle_locked(display, freed, &count);
-	if (display->flipping != 0 && !display->commit_lost)
-		(void)commit_wait_inflight_locked(display, freed, &count);
+
+	/*
+	 * A lost commit's state is written back first once the blanks count
+	 * again, and taken before the frame; while they do not, the frame is
+	 * refused below as the lost output's.
+	 */
+	if (display->owner == session && display->commit_lost) {
+		error = commit_recover_locked(display);
+		if (error == 0) {
+			(void)commit_kick_locked(display);
+			wait_flip_over(display);
+		}
+	}
 	if (display->owner != session || display->lease != request->lease) {
 		mutex_unlock(&display->mutex);
 		free_resources(freed, count);
@@ -1123,6 +1238,8 @@ output_present(
 
 	/* Refuses the frame while the output stays lost; a taken write-back ends that. */
 	error = settle_lost(display, freed, &count);
+	if (error == 0 && display->commit_lost)
+		error = ENXIO;
 	if (error == 0) {
 		/*
 		 * Points the plane at the buffer itself when it can scan it;
@@ -1155,17 +1272,33 @@ output_present(
 				show_shared_frame(display, resource, request);
 			else
 				show_frame(display, resource, request);
-			if (display->flip.front != NULL)
+
+			/*
+			 * The plane goes back to the framebuffer when a buffer was
+			 * on it, and is written anyway when an overlay change is
+			 * staged, which goes in the same commit.
+			 */
+			if (display->flip.front != NULL || display->staged[1].dirty)
 				error = change_plane(display, NULL, freed, &count);
 		}
 	}
 
-	/* Counts the frame shown. */
+	/*
+	 * Counts the frame shown.  A change staged while it was being taken
+	 * is written now and the number is adopted with it; otherwise every
+	 * change before the frame is on the screen and the number is adopted.
+	 */
 	if (error == 0) {
 		display->sequence++;
-		display->adopted_sequence = display->sequence;
 		display->present_tick = sched_ticks();
 		request->sequence = display->sequence;
+		staged = commit_staged(display);
+		if (staged) {
+			display->pending_sequence = display->sequence;
+			(void)commit_kick_locked(display);
+		} else {
+			display->adopted_sequence = display->sequence;
+		}
 	}
 
 	mutex_unlock(&display->mutex);
@@ -1182,8 +1315,15 @@ output_present(
 }
 
 /*
- * Reports the newest frame shown under the holder's lease.  A frame is on
- * the screen when its presentation returns, so this never waits.
+ * Reports the newest frame shown under the holder's lease, waiting at most
+ * timeout_ns (a second at most) for the adoption of request->sequence: a
+ * commit returns before its adoption, a present once its frame is taken.
+ *
+ * The wait sleeps on flip_done until its absolute deadline; a wakeup or a
+ * wakeup that came before the sleep only makes it look again.  It drives a
+ * commit in flight to its taking when no other thread waits for it, and
+ * writes a change staged behind it.  ENXIO while a lost commit is not
+ * written back (the blanks have not come again).
  */
 static int
 output_wait(
@@ -1197,12 +1337,12 @@ output_wait(
 	uint64_t deadline;
 	uint64_t timeout_ticks;
 	uint64_t observed;
-	int timed_out;
 	int error;
 
 	display = device;
 	count = 0U;
 	error = 0;
+	deadline = 0U;
 
 	/* Reads/waits for adoption of request->sequence under the mutex. */
 	mutex_lock(&display->mutex);
@@ -1222,59 +1362,71 @@ output_wait(
 		return EAGAIN;
 	}
 
-	commit_settle_locked(display, freed, &count);
-	if (!display->flipping && display->pending_sequence > display->adopted_sequence)
-		error = commit_kick_locked(display, freed, &count);
+	/* The deadline of the whole wait, in ticks; one tick at least. */
+	if (request->timeout_ns != 0U) {
+		timeout_ticks = request->timeout_ns;
+		if (timeout_ticks > KERN_NSEC_PER_SEC)
+			timeout_ticks = KERN_NSEC_PER_SEC;
+		timeout_ticks = kern_ns_to_ticks(timeout_ticks);
+		if (timeout_ticks == 0U)
+			timeout_ticks = 1U;
+		deadline = sched_ticks() + timeout_ticks;
+	}
 
-	if (error == 0 && request->sequence > display->adopted_sequence) {
+	/* Looks again after every wakeup until the number is adopted, the lease ends or the time runs out. */
+	for (;;) {
+		/* The lease ended meanwhile. */
+		if (display->owner != session || display->lease != request->lease) {
+			error = EBUSY;
+			break;
+		}
+
+		/* A lost commit is written back once the blanks count again; until then the output is lost. */
+		if (display->commit_lost) {
+			error = commit_recover_locked(display);
+			if (error != 0)
+				break;
+		}
+
+		/* Takes a commit whose blanks passed, and writes what was staged behind it. */
+		commit_settle_locked(display, freed, &count);
+		if (!display->flipping && display->pending_sequence > display->adopted_sequence) {
+			error = commit_kick_locked(display);
+			if (error != 0)
+				break;
+		}
+		if (display->adopted_sequence >= request->sequence)
+			break;
+
+		/* Not adopted, and no time to wait. */
 		if (request->timeout_ns == 0U) {
 			error = EAGAIN;
-		} else {
-			timeout_ticks = request->timeout_ns;
-			if (timeout_ticks > KERN_NSEC_PER_SEC)
-				timeout_ticks = KERN_NSEC_PER_SEC;
-			timeout_ticks = kern_ns_to_ticks(timeout_ticks);
-			if (timeout_ticks == 0U)
-				timeout_ticks = 1U;
-			deadline = sched_ticks() + timeout_ticks;
-			while (display->adopted_sequence < request->sequence) {
-				if (display->owner != session || display->lease != request->lease) {
-					error = EBUSY;
-					break;
-				}
-				if (display->commit_lost) {
-					error = ETIMEDOUT;
-					break;
-				}
-				commit_settle_locked(display, freed, &count);
-				if (!display->flipping && display->pending_sequence > display->adopted_sequence) {
-					error = commit_kick_locked(display, freed, &count);
-					if (error != 0)
-						break;
-				}
-				if (display->adopted_sequence >= request->sequence)
-					break;
-				if (display->flipping && display->inflight_sequence != 0U && !display->waiter_active) {
-					error = commit_wait_inflight_locked(display, freed, &count);
-					if (error != 0)
-						break;
-					continue;
-				}
-				if ((int64_t)(sched_ticks() - deadline) >= 0) {
-					error = ETIMEDOUT;
-					break;
-				}
-				observed = waitq_sequence(&display->flip_done);
-				timed_out = mutex_wait(&display->mutex, &display->flip_done, observed, 1, timeout_ticks);
-				if (timed_out != 0 && display->adopted_sequence < request->sequence) {
-					commit_settle_locked(display, freed, &count);
-					if (display->adopted_sequence < request->sequence) {
-						error = ETIMEDOUT;
-						break;
-					}
-				}
-			}
+			break;
 		}
+
+		/* Waits for the commit in flight itself when no other thread does. */
+		if (display->flipping && display->inflight_sequence != 0U && !display->waiter_active) {
+			error = commit_wait_inflight_locked(display, freed, &count);
+			if (error != 0) {
+				error = ENXIO;
+				break;
+			}
+			continue;
+		}
+
+		/* The time ran out. */
+		if ((int64_t)(sched_ticks() - deadline) >= 0) {
+			error = ETIMEDOUT;
+			break;
+		}
+
+		/*
+		 * Sleeps until a change ends or the deadline.  Its answer is not
+		 * needed: a wakeup, a wakeup before the sleep and the deadline all
+		 * look again, and the deadline is checked above.
+		 */
+		observed = waitq_sequence(&display->flip_done);
+		(void)mutex_wait(&display->mutex, &display->flip_done, observed, deadline, 0U);
 	}
 
 	if (error == 0) {
@@ -1286,7 +1438,13 @@ output_wait(
 	mutex_unlock(&display->mutex);
 
 	free_resources(freed, count);
-	return error;
+
+	/* Reports why the number was not seen adopted. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: every record up to completed_sequence is adopted. */
+	return 0;
 }
 
 /* Describes the node as a display-only device; the render node is not named before it registers. */
@@ -1764,20 +1922,22 @@ end_lease(
 	display->staged[0].resource = NULL;
 	display->staged[1].resource = NULL;
 
-	/* Restores the loader framebuffer and hides any active overlay before returning to text console. */
-	need_restore = (display->flip.front != NULL) ||
-		       (display->overlay_active != NULL) ||
-		       display->staged[1].shown;
+	/*
+	 * Restores the loader framebuffer and hides the overlay before
+	 * returning to the text console; the hidden state is written as a
+	 * staged overlay change, so its buffer retires as any other's.
+	 */
+	need_restore = 0;
+	if (display->flip.front != NULL || display->overlay_active != NULL || display->overlay_hw.shown)
+		need_restore = 1;
 	if (error == 0 && need_restore) {
 		kern_memset(&hidden_overlay, 0, sizeof(hidden_overlay));
 		if (display->scanout) {
 			error = drv_powervr_dc_commit_planes(1, 1, NULL, 1, &hidden_overlay, &base);
 			if (error == 0) {
 				powervr_flip_commit(&display->flip, NULL, base);
-				if (display->overlay_active != NULL) {
-					display->overlay_retire = display->overlay_active;
-					display->overlay_active = NULL;
-				}
+				display->staged[1].overlay = hidden_overlay;
+				overlay_written_locked(display);
 				display->inflight_sequence = display->sequence + 1U;
 				display->inflight_base = base;
 				display->flipping = 1;
@@ -1788,12 +1948,21 @@ end_lease(
 		}
 	}
 
-	extra_drop_locked(display->overlay_active, freed, count);
-	extra_drop_locked(display->overlay_retire, freed, count);
-	display->overlay_active = NULL;
-	display->overlay_retire = NULL;
+	/*
+	 * The overlay's buffers go once the hiding was taken.  When it was not,
+	 * the shown one joins the retired ones, which stay held until a later
+	 * lease's first taken commit: the controller may still read them.
+	 */
+	if (display->overlay_active != NULL) {
+		display->staged[1].resource = NULL;
+		kern_memset(&display->staged[1].overlay, 0, sizeof(display->staged[1].overlay));
+		overlay_written_locked(display);
+	}
+	if (error == 0)
+		overlay_retired_drop_locked(display, freed, count);
 	display->primary_below = 0;
 	kern_memset(display->staged, 0, sizeof(display->staged));
+	kern_memset(&display->overlay_hw, 0, sizeof(display->overlay_hw));
 
 	/* Keeps the buffers held when the controller did not take the framebuffer back. */
 	if (error != 0) {
@@ -1882,6 +2051,12 @@ scan_directly(
  * the mutex and no change is under way; the mutex is let go during the
  * wait.  ENXIO when a fatal stop took the screen back or the output was
  * lost.
+ *
+ * A staged overlay change goes in the same commit, so the frame and the
+ * overlay show from one blank.  Otherwise the primary's blending and
+ * stacking follow the overlay the controller shows (overlay_hw), not the
+ * staged one: blending against a change not yet written made the hole for
+ * an underlay black, or hid the video behind an opaque primary.
  */
 static int
 change_plane(
@@ -1891,10 +2066,12 @@ change_plane(
 	unsigned *count)
 {
 	const struct drv_powervr_dc_frame *frame;
+	const struct drv_powervr_dc_overlay *overlay;
 	struct drv_powervr_dc_commit_note note;
 	struct powervr_flip_hold *hold;
 	uint64_t committed_us;
 	uint64_t base;
+	int overlay_set;
 	int error;
 
 	/* The framebuffer is the loader's plane and takes no hold. */
@@ -1905,20 +2082,25 @@ change_plane(
 		hold = &resource->hold;
 	}
 
-	/* Writes the commit while preserving any active below-primary overlay; a fatal stop refuses it. */
-	{
-		const struct drv_powervr_dc_overlay *active_overlay;
-		int want_below;
+	/* The overlay goes with the frame when a change of it is staged; otherwise the shown one decides the blending. */
+	overlay_set = display->staged[1].dirty;
+	overlay = &display->overlay_hw;
+	if (overlay_set)
+		overlay = &display->staged[1].overlay;
 
-		active_overlay = (display->staged[1].has_state && display->staged[1].shown) ?
-				 &display->staged[1].overlay : NULL;
-		want_below = (active_overlay != NULL && active_overlay->below_primary) ? 1 : 0;
-		error = drv_powervr_dc_commit_planes(1, 1, frame, 0, active_overlay, &base);
-		if (error == 0)
-			display->primary_below = want_below;
-	}
+	/* Writes the commit; a fatal stop refuses it. */
+	error = drv_powervr_dc_commit_planes(1, 1, frame, overlay_set, overlay, &base);
 	if (error != 0)
 		return ENXIO;
+
+	/* The primary now blends over the overlay below it, or not. */
+	display->primary_below = 0;
+	if (overlay->shown && overlay->below_primary)
+		display->primary_below = 1;
+
+	/* The written overlay is the plane's from now on; the buffer it replaced is retired. */
+	if (overlay_set)
+		overlay_written_locked(display);
 
 	/* Holds the buffer from now until the commit after it is taken. */
 	powervr_flip_commit(&display->flip, hold, base);
@@ -1979,10 +2161,15 @@ await_plane(
 	display->flipping = 0;
 	waitq_wake_all(&display->flip_done);
 
-	/* Makes the taken commit the front and collects the buffers that went with the former one. */
+	/*
+	 * Makes the taken commit the front and collects the buffers that went
+	 * with the former one, and the overlay's retired buffers: each left
+	 * the plane at or before this commit.
+	 */
 	if (error == 0) {
 		taken_count = powervr_flip_taken(&display->flip, reached, taken);
 		collect_freed(taken, taken_count, freed, count);
+		overlay_retired_drop_locked(display, freed, count);
 		return 0;
 	}
 
@@ -1991,25 +2178,23 @@ await_plane(
 		  (unsigned long long)reached);
 	powervr_flip_lose(&display->flip, reached);
 
-	/* Writes the front back, so the plane does not stay on a buffer that was not taken. */
+	/*
+	 * Writes the front back, so the plane does not stay on a buffer that
+	 * was not taken, blended against the overlay last written.
+	 */
 	front = display->flip.front;
 	frame = NULL;
 	if (front != NULL)
 		frame = &resource_of_hold(front)->frame;
-	{
-		const struct drv_powervr_dc_overlay *active_overlay;
-		int want_below;
-
-		active_overlay = (display->staged[1].has_state && display->staged[1].shown) ?
-				 &display->staged[1].overlay : NULL;
-		want_below = (active_overlay != NULL && active_overlay->below_primary) ? 1 : 0;
-		error = drv_powervr_dc_commit_planes(1, 1, frame, 0, active_overlay, &base);
-		if (error == 0) {
-			display->primary_below = want_below;
-			powervr_flip_commit(&display->flip, front, base);
-		}
+	error = drv_powervr_dc_commit_planes(1, 1, frame, 0, &display->overlay_hw, &base);
+	if (error == 0) {
+		display->primary_below = 0;
+		if (display->overlay_hw.shown && display->overlay_hw.below_primary)
+			display->primary_below = 1;
+		powervr_flip_commit(&display->flip, front, base);
 	}
 
+	/* Reports the lost output. */
 	return ENXIO;
 }
 
@@ -2043,9 +2228,10 @@ settle_lost(
 	if (!due)
 		return ENXIO;
 
-	/* The plane took the write-back: the output is back. */
+	/* The plane took the write-back: the output is back, and nothing written before it is read. */
 	taken_count = powervr_flip_taken(&display->flip, sequence, taken);
 	collect_freed(taken, taken_count, freed, count);
+	overlay_retired_drop_locked(display, freed, count);
 	return 0;
 }
 
@@ -2211,17 +2397,34 @@ collect_freed(
 	struct powervr_display_resource *resource;
 	unsigned index;
 
-	/* Appends each one whose extra pins have also cleared; the list is sized for the worst case. */
+	/* Appends each one whose extra pins have also cleared. */
 	for (index = 0; index < taken_count; index++) {
-		if (*count >= POWERVR_DISPLAY_FREED_MAX)
-			break;
-
 		resource = resource_of_hold(taken[index]);
 		if (resource->extra_pins != 0U)
 			continue;
-		freed[*count] = resource;
-		(*count)++;
+		freed_add(resource, freed, count);
 	}
+}
+
+/*
+ * Adds a resource to the caller's list of resources to free.  One that
+ * finds the list full is kept, and the log says so, rather than lost
+ * without a word; the list is sized so that no operation fills it.
+ */
+static void
+freed_add(
+	struct powervr_display_resource *resource,
+	struct powervr_display_resource **freed,
+	unsigned *count)
+{
+	/* A full list keeps the resource. */
+	if (*count >= POWERVR_DISPLAY_FREED_MAX) {
+		kern_logf("powervr: display: a released buffer is kept: the list of buffers to free is full\n");
+		return;
+	}
+
+	freed[*count] = resource;
+	(*count)++;
 }
 
 /* Retains a resource on behalf of staged or active multi-plane state under display->mutex. */
@@ -2244,12 +2447,95 @@ extra_drop_locked(
 		return;
 	if (resource->extra_pins != 0U)
 		resource->extra_pins--;
+
+	/* Freed once its owner let it go and nothing on the screen holds it. */
 	if (resource->extra_pins == 0U &&
 	    resource->hold.destroyed &&
-	    resource->hold.holds == 0 &&
-	    *count < POWERVR_DISPLAY_FREED_MAX) {
-		freed[*count] = resource;
-		(*count)++;
+	    resource->hold.holds == 0)
+		freed_add(resource, freed, count);
+}
+
+/* Reports whether a plane change is staged but not yet written to the controller. */
+static int
+commit_staged(
+	const struct powervr_display *display)
+{
+	/* A primary change. */
+	if (display->staged[0].dirty)
+		return 1;
+
+	/* An overlay change. */
+	if (display->staged[1].dirty)
+		return 1;
+
+	/* Nothing staged: the controller has every recorded state. */
+	return 0;
+}
+
+/*
+ * Makes the staged overlay state, just written to the controller, the
+ * plane's: the resource it shows takes an extra pin, and the one shown
+ * before joins the retired list, whose pins go once a commit written at or
+ * after this one is taken.  The caller holds the mutex.
+ */
+static void
+overlay_written_locked(
+	struct powervr_display *display)
+{
+	struct powervr_display_resource *next;
+	struct powervr_display_resource *former;
+
+	/* The resource the written state shows (none for a hidden plane). */
+	next = NULL;
+	if (display->staged[1].overlay.shown)
+		next = display->staged[1].resource;
+
+	/* A new resource on the plane; the former one keeps its pin on the retired list. */
+	former = display->overlay_active;
+	if (next != former) {
+		extra_retain(next);
+		if (former != NULL) {
+			if (former->retiring) {
+				/*
+				 * Already on the list (shown again after a lost
+				 * commit): the list's pin keeps it, so the plane's
+				 * pin goes without freeing it.
+				 */
+				former->extra_pins--;
+			} else {
+				former->retiring = 1;
+				former->retire_next = display->overlay_retired;
+				display->overlay_retired = former;
+			}
+		}
+		display->overlay_active = next;
+	}
+
+	/* The controller shows the state from now on. */
+	display->overlay_hw = display->staged[1].overlay;
+	display->staged[1].dirty = 0;
+}
+
+/*
+ * Lets go of the overlay's retired resources once a commit written after
+ * each left the plane was taken.  The caller holds the mutex.  Resources
+ * that do not fit the caller's list stay on it until the next taking.
+ */
+static void
+overlay_retired_drop_locked(
+	struct powervr_display *display,
+	struct powervr_display_resource **freed,
+	unsigned *count)
+{
+	struct powervr_display_resource *resource;
+
+	/* Unlinks each one while the caller's list has room for it. */
+	while (display->overlay_retired != NULL && *count < POWERVR_DISPLAY_FREED_MAX) {
+		resource = display->overlay_retired;
+		display->overlay_retired = resource->retire_next;
+		resource->retire_next = NULL;
+		resource->retiring = 0;
+		extra_drop_locked(resource, freed, count);
 	}
 }
 
@@ -2270,14 +2556,12 @@ commit_settle_locked(
 	if (!powervr_flip_due(display->inflight_base, reached))
 		return;
 
+	/* The commit is taken: its primary becomes the front, and what it replaced goes. */
 	if (display->flip.committing) {
 		taken_count = powervr_flip_taken(&display->flip, reached, taken);
 		collect_freed(taken, taken_count, freed, count);
 	}
-	if (display->overlay_retire != NULL) {
-		extra_drop_locked(display->overlay_retire, freed, count);
-		display->overlay_retire = NULL;
-	}
+	overlay_retired_drop_locked(display, freed, count);
 	if (display->inflight_sequence > display->adopted_sequence)
 		display->adopted_sequence = display->inflight_sequence;
 	display->inflight_sequence = 0U;
@@ -2285,16 +2569,19 @@ commit_settle_locked(
 	waitq_wake_all(&display->flip_done);
 }
 
-/* Kicks the latest staged multi-plane changes onto the display controller under display->mutex. */
+/*
+ * Kicks the latest staged multi-plane changes onto the display controller
+ * under display->mutex.  The primary's blending follows the overlay the
+ * controller shows after this commit: the staged one when it is written,
+ * the one it shows (overlay_hw) when it is not.  A commit the controller
+ * refuses counts the output lost (commit_lose_locked).
+ */
 static int
 commit_kick_locked(
-	struct powervr_display *display,
-	struct powervr_display_resource **freed,
-	unsigned *count)
+	struct powervr_display *display)
 {
 	const struct drv_powervr_dc_frame *primary_frame;
 	const struct drv_powervr_dc_overlay *overlay_state;
-	struct powervr_display_resource *overlay_next;
 	struct powervr_flip_hold *primary_hold;
 	uint64_t base;
 	int primary_set;
@@ -2303,38 +2590,45 @@ commit_kick_locked(
 	int want_below;
 	int error;
 
-	if (display->flipping || display->commit_lost)
-		return display->commit_lost ? ENXIO : 0;
+	/* One commit at a time; a lost output waits for its recovery. */
+	if (display->flipping)
+		return 0;
+	if (display->commit_lost)
+		return ENXIO;
 	if (display->pending_sequence <= display->adopted_sequence)
 		return 0;
 
+	/* Nothing staged: every recorded number is on the screen already. */
 	primary_set = display->staged[0].dirty;
 	overlay_set = display->staged[1].dirty;
 	if (!primary_set && !overlay_set) {
-		if (display->pending_sequence > display->adopted_sequence)
-			display->adopted_sequence = display->pending_sequence;
+		display->adopted_sequence = display->pending_sequence;
 		return 0;
 	}
 
-	want_below = (display->staged[1].has_state &&
-		      display->staged[1].shown &&
-		      display->staged[1].overlay.below_primary) ? 1 : 0;
-	if (want_below != display->primary_below && !primary_set)
+	/* The overlay after this commit; a change of its stacking rewrites the primary's blending too. */
+	overlay_state = &display->overlay_hw;
+	if (overlay_set)
+		overlay_state = &display->staged[1].overlay;
+	want_below = 0;
+	if (overlay_state->shown && overlay_state->below_primary)
+		want_below = 1;
+	if (want_below != display->primary_below)
 		primary_set = 1;
 
-	primary_shown = display->staged[0].has_state ? display->staged[0].shown : 1;
+	/* The primary's image: the staged one, or the front kept. */
+	primary_shown = 1;
+	if (display->staged[0].has_state)
+		primary_shown = display->staged[0].shown;
+	primary_frame = NULL;
 	if (primary_set && primary_shown) {
 		if (display->staged[0].resource != NULL)
 			primary_frame = &display->staged[0].frame;
 		else if (display->flip.front != NULL)
 			primary_frame = &resource_of_hold(display->flip.front)->frame;
-		else
-			primary_frame = NULL;
-	} else {
-		primary_frame = NULL;
 	}
-	overlay_state = (overlay_set || want_below) ? &display->staged[1].overlay : NULL;
 
+	/* Writes the planes; a refusal loses the output until it can be written again. */
 	error = drv_powervr_dc_commit_planes(primary_set,
 					     primary_shown,
 					     primary_frame,
@@ -2342,35 +2636,29 @@ commit_kick_locked(
 					     overlay_state,
 					     &base);
 	if (error != 0) {
-		display->commit_lost = 1;
+		commit_lose_locked(display, display->pending_sequence, drv_powervr_dc_sequence());
 		return ENXIO;
 	}
-	if (primary_set)
-		display->primary_below = want_below;
 
+	/* The primary written is held from now until the commit after it is taken. */
 	if (primary_set) {
-		if (primary_shown)
-			primary_hold = display->staged[0].resource != NULL ?
-				       &display->staged[0].resource->hold :
-				       display->flip.front;
-		else
-			primary_hold = NULL;
+		display->primary_below = want_below;
+		primary_hold = NULL;
+		if (primary_shown) {
+			if (display->staged[0].resource != NULL)
+				primary_hold = &display->staged[0].resource->hold;
+			else
+				primary_hold = display->flip.front;
+		}
 		powervr_flip_commit(&display->flip, primary_hold, base);
 		display->staged[0].dirty = 0;
 	}
-	if (overlay_set) {
-		overlay_next = (overlay_state->shown && display->staged[1].resource != NULL) ?
-			       display->staged[1].resource : NULL;
-		extra_retain(overlay_next);
-		if (display->overlay_retire != NULL) {
-			extra_drop_locked(display->overlay_retire, freed, count);
-			display->overlay_retire = NULL;
-		}
-		display->overlay_retire = display->overlay_active;
-		display->overlay_active = overlay_next;
-		display->staged[1].dirty = 0;
-	}
 
+	/* The overlay written is the plane's; the one it replaced is retired. */
+	if (overlay_set)
+		overlay_written_locked(display);
+
+	/* In flight until its blanks pass; its number is adopted then. */
 	display->inflight_sequence = display->pending_sequence;
 	display->inflight_base = base;
 	display->flipping = 1;
@@ -2411,15 +2699,20 @@ commit_wait_inflight_locked(
 
 	mutex_lock(&display->mutex);
 	display->waiter_active = 0;
+
+	/* A settle meanwhile (another request saw the blanks) already took it. */
+	if (!display->flipping || display->inflight_sequence != seq) {
+		waitq_wake_all(&display->flip_done);
+		return 0;
+	}
+
+	/* The commit is taken: its primary becomes the front, and what it replaced goes. */
 	if (error == 0) {
 		if (display->flip.committing) {
 			taken_count = powervr_flip_taken(&display->flip, reached, taken);
 			collect_freed(taken, taken_count, freed, count);
 		}
-		if (display->overlay_retire != NULL) {
-			extra_drop_locked(display->overlay_retire, freed, count);
-			display->overlay_retire = NULL;
-		}
+		overlay_retired_drop_locked(display, freed, count);
 		if (seq > display->adopted_sequence)
 			display->adopted_sequence = seq;
 		display->inflight_sequence = 0U;
@@ -2428,12 +2721,167 @@ commit_wait_inflight_locked(
 		return 0;
 	}
 
-	powervr_flip_lose(&display->flip, reached);
-	display->commit_lost = 1;
+	/* The blanks stopped: the output is lost until they come again and the state is written back. */
+	commit_lose_locked(display, seq, reached);
 	display->inflight_sequence = 0U;
 	display->flipping = 0;
 	waitq_wake_all(&display->flip_done);
 	return ETIMEDOUT;
+}
+
+/*
+ * Counts the output lost: a commit was not seen taken (the blanks
+ * stopped) or could not be written.  The caller holds the mutex.
+ *
+ * A primary in flight stays held as unsettled, as the controller may still
+ * take it; the overlay's retired buffers stay held too.  Every staged
+ * plane is marked to be written again whole, and the lost number stays
+ * pending, so the write-back after the recovery (commit_recover_locked)
+ * is an ordinary kick whose taking adopts the number and ends the loss of
+ * the primary (powervr_flip_taken).  Latching the loss until the next
+ * claim refused every later commit and turned one slow blank into a lost
+ * output for the rest of the lease.
+ */
+static void
+commit_lose_locked(
+	struct powervr_display *display,
+	uint64_t sequence,
+	uint64_t reached)
+{
+	/* The primary in flight may still be taken: it stays held. */
+	if (display->flip.committing)
+		powervr_flip_lose(&display->flip, reached);
+
+	/* The output is lost until the blanks pass the count they stopped at. */
+	display->commit_lost = 1;
+	display->lost_reached = reached;
+
+	/* The write-back writes the primary and the overlay again. */
+	if (!display->staged[0].has_state) {
+		display->staged[0].has_state = 1;
+		display->staged[0].shown = 1;
+	}
+	display->staged[0].dirty = 1;
+	if (display->staged[1].has_state)
+		display->staged[1].dirty = 1;
+	if (sequence > display->pending_sequence)
+		display->pending_sequence = sequence;
+}
+
+/*
+ * Ends a lost output once the controller counts blanks again and no fatal
+ * stop took the screen, so the next kick writes the staged state back;
+ * ENXIO while it does not.  The caller holds the mutex and kicks.
+ */
+static int
+commit_recover_locked(
+	struct powervr_display *display)
+{
+	uint64_t reached;
+	int ready;
+
+	/* An output that is not lost needs nothing. */
+	if (!display->commit_lost)
+		return 0;
+
+	/* A fatal stop took the screen back for good. */
+	ready = drv_powervr_dc_scanout_ready();
+	if (!ready)
+		return ENXIO;
+
+	/* No blank came since the loss. */
+	reached = drv_powervr_dc_sequence();
+	if (reached <= display->lost_reached)
+		return ENXIO;
+
+	/* Succeeded: the next kick writes the state back. */
+	display->commit_lost = 0;
+	return 0;
+}
+
+/*
+ * Writes a change staged behind a commit in flight once that commit is
+ * taken: one step of the kicker thread, under the mutex.  Reports whether
+ * it did something (and the thread looks again) or found nothing to do
+ * (and the thread sleeps on flip_done).
+ *
+ * A commit that comes while another is in flight is only staged; without
+ * this nothing wrote it until the next request, which at one overlay
+ * change per frame replaced it first, so every other video frame was not
+ * shown.
+ */
+static int
+kick_step_locked(
+	struct powervr_display *display,
+	struct powervr_display_resource **freed,
+	unsigned *count)
+{
+	int staged;
+
+	/* Nothing for a free screen, or a lost output, which the lease's next request recovers. */
+	if (display->owner == NULL)
+		return 0;
+	if (display->commit_lost)
+		return 0;
+
+	/* Nothing staged, or nothing recorded since the adoption. */
+	staged = commit_staged(display);
+	if (!staged)
+		return 0;
+	if (display->pending_sequence <= display->adopted_sequence)
+		return 0;
+
+	/* A present's change, or a commit another thread waits for, ends with a wakeup of flip_done. */
+	if (display->flipping) {
+		if (display->inflight_sequence == 0U || display->waiter_active)
+			return 0;
+
+		/* Waits for the commit in flight to be taken. */
+		(void)commit_wait_inflight_locked(display, freed, count);
+		return 1;
+	}
+
+	/* Writes the staged change. */
+	(void)commit_kick_locked(display);
+	return 1;
+}
+
+/*
+ * The kicker thread: writes every change staged behind a commit in flight
+ * as soon as that commit is taken, for the life of the system.
+ */
+static void
+kick_thread(
+	void *argument)
+{
+	struct powervr_display *display;
+	struct powervr_display_resource *freed[POWERVR_DISPLAY_FREED_MAX];
+	uint64_t observed;
+	unsigned count;
+	int worked;
+
+	display = argument;
+	mutex_lock(&display->mutex);
+
+	/* Takes a step after every wakeup; sleeps when there is nothing to write. */
+	for (;;) {
+		count = 0U;
+		worked = kick_step_locked(display, freed, &count);
+
+		/* Frees what the step let go of, outside the mutex, then looks again. */
+		if (count != 0U) {
+			mutex_unlock(&display->mutex);
+			free_resources(freed, count);
+			mutex_lock(&display->mutex);
+			continue;
+		}
+		if (worked)
+			continue;
+
+		/* Sleeps until a commit is staged or a change ends; both wake flip_done under the mutex. */
+		observed = waitq_sequence(&display->flip_done);
+		(void)mutex_wait(&display->mutex, &display->flip_done, observed, 0, 0);
+	}
 }
 
 /* Validates and stages one plane's state for output_commit() under display->mutex. */
@@ -2593,6 +3041,13 @@ commit_plane_stage(
  * Records plane updates for the lease atomically without blocking for the next
  * vertical blank (GPU_DISPLAY_COMMIT); callers pass GPU_DISPLAY_COMMIT_WAIT to
  * wait for adoption.
+ *
+ * The record is written at once when no commit is in flight; otherwise it
+ * stays staged and the kicker thread writes it once the commit in flight
+ * is taken (a later record replaces a staged one, which then counts as
+ * replaced by a later state).  A lost output refuses the record (ENXIO)
+ * until the blanks come again; then the staged state, this record's
+ * included, is written back.
  */
 static int
 output_commit(
@@ -2607,7 +3062,9 @@ output_commit(
 	unsigned count;
 	uint32_t index;
 	uint32_t applied;
+	int recover_error;
 	int plane_error;
+	int staged;
 	int error;
 
 	display = device;
@@ -2625,7 +3082,8 @@ output_commit(
 		mutex_unlock(&display->mutex);
 		return EBUSY;
 	}
-	if (display->commit_lost) {
+	recover_error = commit_recover_locked(display);
+	if (recover_error != 0) {
 		mutex_unlock(&display->mutex);
 		return ENXIO;
 	}
@@ -2655,13 +3113,29 @@ output_commit(
 		}
 		request->sequence = display->sequence;
 		request->adopted = display->adopted_sequence;
-		error = commit_kick_locked(display, freed, &count);
+
+		/*
+		 * Writes the record now, or wakes the kicker to write it once the
+		 * commit in flight is taken.  The record stands either way: a
+		 * write the controller refuses loses the output, and the record is
+		 * written back with the rest at the recovery.
+		 */
+		(void)commit_kick_locked(display);
+		staged = commit_staged(display);
+		if (staged)
+			waitq_wake_all(&display->flip_done);
 	}
 
 	mutex_unlock(&display->mutex);
 
 	free_resources(freed, count);
-	return error;
+
+	/* Reports why a plane could not be recorded. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the planes are recorded under request->sequence. */
+	return 0;
 }
 
 /* Waits until the commit at *sequence (or a later one) has latched on the output. */
@@ -2692,14 +3166,19 @@ output_adoption_wait(
 			break;
 		}
 		if (display->commit_lost) {
-			error = ETIMEDOUT;
-			break;
+			error = commit_recover_locked(display);
+			if (error != 0) {
+				error = ETIMEDOUT;
+				break;
+			}
 		}
 		commit_settle_locked(display, freed, &count);
 		if (!display->flipping && display->pending_sequence > display->adopted_sequence) {
-			error = commit_kick_locked(display, freed, &count);
-			if (error != 0)
+			error = commit_kick_locked(display);
+			if (error != 0) {
+				error = ETIMEDOUT;
 				break;
+			}
 		}
 		if (display->adopted_sequence >= *sequence)
 			break;

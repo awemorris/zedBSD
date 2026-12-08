@@ -83,6 +83,7 @@
 #define GPU_DISPLAY_OVERLAY_SCALE_UP	1U	/* dst may be larger than src */
 #define GPU_DISPLAY_OVERLAY_SCALE_DOWN_X 2U	/* dst may be narrower than src */
 #define GPU_DISPLAY_OVERLAY_SCALE_DOWN_Y 4U	/* dst may be lower than src */
+#define GPU_DISPLAY_OVERLAY_BELOW	8U	/* the plane may stack below the primary (GPU_DISPLAY_PLANE_BELOW); without it BELOW is EOPNOTSUPP */
 
 #define GPU_DISPLAY_QUERY		_IOWR('G', 24, struct gpu_display_info)
 #define GPU_DISPLAY_MODE		_IOWR('G', 25, struct gpu_display_mode)
@@ -424,10 +425,14 @@ struct gpu_display_plane_state {
  * nothing changed.  ESTALE for an old generation, EBUSY when the lease is not
  * this open's (also when it ends while the call waits), ENXIO when
  * disconnected.  ETIMEDOUT when the adoption did not come: the output keeps
- * every borrowed image, the lease's later commits and presents fail with
- * EBUSY, and releasing the lease or closing the open lets the images go
- * (the output then shows what the driver leaves: the text console, which
- * the first flip of the system ended, does not draw on it again).
+ * every borrowed image and counts as lost; the lease's later commits and
+ * presents fail with ENXIO until the output counts refreshes again, when
+ * the latest recorded state is shown and adopted as usual.  Releasing the
+ * lease or closing the open lets the images go (the output then shows what
+ * the driver leaves: the text console, which the first flip of the system
+ * ended, does not draw on it again).  A record made while an earlier one
+ * is not yet shown is shown after it without a further call; a later
+ * record may replace it first.
  */
 struct gpu_display_commit {
 	uint32_t version;

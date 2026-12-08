@@ -201,6 +201,10 @@ powervr_flip_lose(
 /*
  * Lets go of a buffer its owner destroys: reports whether it can be freed
  * now or is left to the last hold's drop.
+ *
+ * Destroyed is set either way: the caller may hold the buffer by other
+ * means than the flip's holds (an overlay plane's), and the one that lets
+ * go of the last of those frees it only when the owner let it go.
  */
 int
 powervr_flip_destroy(
@@ -211,12 +215,14 @@ powervr_flip_destroy(
 	/* Records the owner's letting go, with the holds it found. */
 	record(flip, POWERVR_FLIP_DESTROY, buffer, sequence);
 
-	/* A buffer nothing holds goes at once. */
+	/* The owner let it go; whoever drops the last hold frees it. */
+	buffer->destroyed = 1;
+
+	/* A buffer the flip does not hold may go at once, as far as the flip is concerned. */
 	if (buffer->holds == 0)
 		return 1;
 
 	/* The last drop frees it. */
-	buffer->destroyed = 1;
 	return 0;
 }
 

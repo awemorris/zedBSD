@@ -5770,6 +5770,9 @@ gpu_display_ioctl(
 		error = ops->overlay_info(device->private_data, session->backend, &request.overlay_info);
 		if (error != 0)
 			return error;
+
+		/* The stacking below the primary is the backend's declaration, as the commit checks it. */
+		request.overlay_info.flags = gpu_display_overlay_flags(request.overlay_info.flags, ops->flags);
 		break;
 	default:
 		return EOPNOTSUPP;
@@ -5968,9 +5971,12 @@ gpu_commit_ioctl(
 	if (error != 0)
 		return error;
 
-	/* A turned primary reaches only a backend that shows one. */
+	/* A turned primary, or an overlay below it, reaches only a backend that shows one. */
 	for (index = 0; index < request.count; index++) {
 		error = gpu_display_plane_rotation_check(request.planes[index].flags, ops->flags);
+		if (error != 0)
+			return error;
+		error = gpu_display_plane_below_check(request.planes[index].flags, ops->flags);
 		if (error != 0)
 			return error;
 	}
