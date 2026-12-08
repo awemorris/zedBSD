@@ -2678,6 +2678,9 @@ void kwl_overlay_buffer_release(struct kwl_server *server, struct kwl_object *bu
 void kwl_overlay_surface_gone(struct kwl_server *server, struct kwl_object *surface);
 void kwl_overlay_client_gone(struct kwl_server *server, struct kwl_client *client);
 void kwl_overlay_output_closed(struct kwl_server *server);
+struct kwl_frame_slot;
+void kwl_overlay_frame_take(struct kwl_server *server, struct kwl_frame_slot *slot);
+void kwl_overlay_frame_done(struct kwl_server *server, struct kwl_frame_slot *slot, int result);
 void kwl_glass_body_rect(struct kwl_server *server, const struct kwl_object *surface, int32_t *x, int32_t *y, uint32_t *width, uint32_t *height);
 int kwl_ime_popup_showing(const struct kwl_server *server);
 void kwl_shot_open(struct kwl_server *server);
