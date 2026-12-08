@@ -30,12 +30,14 @@
 /*
  * The placement the loader and the C library use on this processor.
  *
- * The m68k, the PowerPC and AArch64 place the block after the reserve,
- * where their compiled local-exec accesses reach it from the thread
- * pointer.  Every other processor keeps the x86 placement, which is what
- * the C library already gives a thread there.
+ * The m68k, the PowerPC, AArch64 and 64-bit RISC-V place the block after
+ * the reserve, where their compiled local-exec accesses reach it from the
+ * thread pointer.  Every other processor keeps the x86 placement, which
+ * is what the C library already gives a thread there (32-bit RISC-V and
+ * 32-bit ARM are variant I processors too, not yet given this placement).
  */
-#if defined(__m68k__) || defined(__powerpc__) || defined(__aarch64__)
+#if defined(__m68k__) || defined(__powerpc__) || defined(__aarch64__) || \
+    (defined(__riscv) && __riscv_xlen == 64)
 #define KERN_TLS_STATIC_VARIANT	KERN_TLS_VARIANT_I
 #else
 #define KERN_TLS_STATIC_VARIANT	KERN_TLS_VARIANT_II
@@ -67,13 +69,14 @@
  * The TLS value is what thread_self(KERN_THREAD_SELF_GET_TLS and
  * KERN_THREAD_SELF_SET_TLS) and thread_create carry, and what the
  * hardware layer writes into the thread-pointer register unchanged on
- * AArch64 (TPIDR_EL0).  There it is the ABI's thread pointer, which
+ * AArch64 (TPIDR_EL0) and 64-bit RISC-V (tp).  There it is the ABI's
+ * thread pointer, which
  * points at the end of the control block's reserve, so user code finds
  * the control block that far below it.  On the other processors the value
  * is the control block's own address; the PowerPC hardware layers add
  * the distance to the ABI's thread pointer themselves.
  */
-#if defined(__aarch64__)
+#if defined(__aarch64__) || (defined(__riscv) && __riscv_xlen == 64)
 #define KERN_TLS_POINTER_OFFSET	KERN_TLS_TCB_RESERVE
 #else
 #define KERN_TLS_POINTER_OFFSET	0U

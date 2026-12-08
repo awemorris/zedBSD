@@ -16,7 +16,7 @@ A thread's mapping holds one static TLS area and one thread control block
 | Variant | Used on | Placement |
 | --- | --- | --- |
 | II | amd64, i386 and the other processors not listed for variant I | The TLS block ends where the TCB starts. The TP register is FS (amd64) or GS (i386) and the first word at the TP is the TP's own address |
-| I | m68k (X68000), PowerPC and arm64 | The TCB sits in a reserve of `KERN_TLS_TCB_RESERVE` (4096) bytes at the start of the mapping; the TLS area starts on the page boundary right after it |
+| I | m68k (X68000), PowerPC, arm64 and riscv64 | The TCB sits in a reserve of `KERN_TLS_TCB_RESERVE` (4096) bytes at the start of the mapping; the TLS area starts on the page boundary right after it |
 
 In variant I the area after the reserve holds, in order, the processor's gap
 (`KERN_TLS_STATIC_GAP`: 16 bytes on arm64, which the AArch64 ABI keeps for
@@ -31,8 +31,10 @@ On the MC68030 there is no TP register: compiled code calls `__m68k_read_tp`
 ([source](../../src/libc/m68k-read-tp.c)), which returns the thread's TCB
 address plus 4096 plus `0x7000` as the TP, as the m68k TLS ABI places the block
 `0x7000` bytes below the TP. The PowerPC TP also points `0x7000` past the
-block. On arm64 the TP (`TPIDR_EL0`) is the end of the reserve, the start of
-the area. On riscv64 and 32-bit ARM the TP is `tp` and `TPIDRURO`.
+block. On arm64 (`TPIDR_EL0`) and riscv64 (`tp`) the TP is the end of the
+reserve, the start of the area. On 32-bit ARM the TP is `TPIDRURO`; 32-bit
+ARM and riscv32 keep the variant II placement for now, although their ABIs
+are variant I.
 
 The first word of the TCB, `struct kern_tls_prefix`, records the mapping, the
 read-only initial template (address and size), the block's memory size and
@@ -48,8 +50,8 @@ The value `thread_create`, `thread_self` (`KERN_THREAD_SELF_GET_TLS` and
 `KERN_THREAD_SELF_SET_TLS`) and `exec` carry is what the hardware layer writes
 into the TP register: unchanged on amd64, arm64 and riscv64, with the ABI's
 bias added on PowerPC (`hal_task(9)`). It is the TCB's address everywhere
-except arm64, where it is the ABI's TP and the TCB lies `KERN_TLS_POINTER_OFFSET`
-(4096) bytes below it. The kernel never converts it; the loader and the C
+except arm64 and riscv64, where it is the ABI's TP and the TCB lies
+`KERN_TLS_POINTER_OFFSET` (4096) bytes below it. The kernel never converts it; the loader and the C
 library do, through `kern_tls_control_from_pointer()` and
 `kern_tls_pointer_from_control()` in [uapi/tls.h](../../include/uapi/tls.h).
 A value of 0 means the thread has no TCB and converts to 0 both ways. The
@@ -85,14 +87,15 @@ the joiner or, for a detached thread, by the reaper.
 The dynamic runtime (`rtld`) owns general-dynamic TLS, `__tls_get_addr` and
 the DTV. A linker turns a dynamic executable's access to its own TLS into a
 fixed offset from the TP as well (lld always relaxes TLS descriptors and
-general-dynamic accesses in an executable, PIE included, on arm64), and an
-executable's access to a library's exported TLS into an initial-exec
-`TLS_TPREL64` (arm64) or `TPOFF64` (amd64) relocation. So `rtld` builds the
+general-dynamic accesses in an executable, PIE included, on arm64; on riscv64
+a PIE's own accesses are local-exec too), and an executable's access to a
+library's exported TLS into an initial-exec `TLS_TPREL64` (arm64, riscv64) or
+`TPOFF64` (amd64) relocation. So `rtld` builds the
 same kind of static area ([source](../../src/rtld/rtld.c)):
 
 - On amd64 and i386 (variant II) the executable's block ends at the TCB and
   the other modules loaded at startup follow below it.
-- On arm64 (variant I) the TCB is at the start of the mapping, the TP at the
+- On arm64 and riscv64 (variant I) the TCB is at the start of the mapping, the TP at the
   end of its reserve, and above the TP the gap, the executable's block at the
   place the linker expects, then every other module loaded at startup, each
   at its segment's `p_vaddr` modulo its alignment. A module other than the

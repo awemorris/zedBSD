@@ -84,22 +84,23 @@
  * Whether the static TLS area lies above the thread pointer (variant I),
  * with the control block below it.
  *
- * On AArch64 a linker turns an executable's own TLS accesses into fixed
- * offsets above the thread pointer, past a gap of two words, and an
- * initial-exec access of a library into a TLS_TPREL64 offset from the
- * same pointer.  The loader therefore places the static TLS area right
- * after the control block's reserve and makes the end of the reserve the
- * thread pointer: the value the kernel puts into TPIDR_EL0 (uapi/tls.h,
- * KERN_TLS_POINTER_OFFSET).  The runtime_tcb the C library keeps for a
+ * On AArch64 and 64-bit RISC-V a linker turns an executable's own TLS
+ * accesses into fixed offsets above the thread pointer (past a gap of two
+ * words on AArch64), and an initial-exec access of a library into a
+ * TLS_TPREL64 offset from the same pointer.  The loader therefore places
+ * the static TLS area right after the control block's reserve and makes
+ * the end of the reserve the thread pointer: the value the kernel puts
+ * into TPIDR_EL0 or tp (uapi/tls.h, KERN_TLS_POINTER_OFFSET).  The runtime_tcb the C library keeps for a
  * thread is that same value, which the library only passes back to this
  * loader and to thread_create.  Elsewhere the area lies below the control
  * block (x86) or every module stays dynamic.
  *
  * Values referenced: ELF for the Arm 64-bit Architecture (AArch64),
  * the thread-local storage section (variant I, the 16-byte TCB at the
- * thread pointer).
+ * thread pointer), and the RISC-V ELF psABI, the thread-local storage
+ * section (variant I, the TLS blocks from tp up).
  */
-#if defined(HAL_ARCH_ARM64)
+#if defined(HAL_ARCH_ARM64) || defined(HAL_ARCH_RISCV64)
 #define RTLD_TLS_VARIANT_I	1
 #endif
 
@@ -5460,9 +5461,9 @@ apply_value(
 	/*
 	 * Applies one 64-bit RISC-V relocation.  A PLT slot and a GOT entry
 	 * both take the symbol's address (the psABI has no GLOB_DAT: a GOT
-	 * entry is an R_RISCV_64).  Every module's TLS is dynamic, so only the
-	 * module and offset pair of the general-dynamic model is accepted;
-	 * an initial-exec TLS_TPREL64 falls to the refusal below.
+	 * entry is an R_RISCV_64).  TLS takes the module and offset pair of
+	 * the general-dynamic model, or the initial-exec TLS_TPREL64 offset
+	 * of a module in the static area.
 	 */
 	switch (type) {
 	case R_RISCV_NONE:
@@ -5510,6 +5511,23 @@ apply_value(
 
 		/* The symbol's offset in its module's block, less the bias. */
 		value = (uintptr_t)tls_symbol->st_value + addend - RTLD_DTV_OFFSET;
+		break;
+	case R_RISCV_TLS_TPREL64:
+		/* The symbol's owner, or the object itself without a symbol. */
+		if (symbol_index == 0) {
+			tls_owner = object;
+			value = 0;
+		} else {
+			tls_symbol = resolve_tls_symbol(object, symbol_index, &tls_owner);
+
+			/* Refuses a symbol that did not resolve. */
+			if (tls_symbol == NULL)
+				rtld_fatal("TLS symbol is unavailable");
+			value = (uintptr_t)tls_symbol->st_value;
+		}
+
+		/* The variable's fixed offset from the thread pointer, without the bias. */
+		value += static_tls_displacement(tls_owner) + addend;
 		break;
 	default:
 		rtld_fatal("unsupported riscv64 relocation");
