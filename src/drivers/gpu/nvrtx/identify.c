@@ -274,6 +274,9 @@ static const struct identify_entry identify_table[] = {
 };
 
 static enum nvrtx_family identify_family(uint32_t architecture);
+static int identify_hex_digit(char character);
+static unsigned identify_place_field(const char *text, size_t length, size_t *position, uint32_t *value);
+static int identify_place_equal(const struct drv_pci_address *a, const struct drv_pci_address *b);
 
 /*
  * Decodes the chip identity from the two identity registers.
@@ -484,6 +487,254 @@ nvrtx_device_info_reset(
 	return ENOENT;
 }
 
+/*
+ * Orders two PCI places by segment, bus, device and function.
+ */
+int
+nvrtx_elect_place_compare(
+	const struct drv_pci_address *a,
+	const struct drv_pci_address *b)
+{
+	/* Orders by segment first. */
+	if (a->segment < b->segment)
+		return -1;
+	if (a->segment > b->segment)
+		return 1;
+
+	/* Then by bus. */
+	if (a->bus < b->bus)
+		return -1;
+	if (a->bus > b->bus)
+		return 1;
+
+	/* Then by device. */
+	if (a->device < b->device)
+		return -1;
+	if (a->device > b->device)
+		return 1;
+
+	/* Then by function. */
+	if (a->function < b->function)
+		return -1;
+	if (a->function > b->function)
+		return 1;
+
+	/* The two places are the same function. */
+	return 0;
+}
+
+/*
+ * Parses a PCI place written as [ssss:]bb:dd.f in hexadecimal.
+ *
+ * The text is a boot parameter's value, so the length is given and no
+ * terminator is assumed.  Both the short form (bus, device, function) and
+ * the long form (segment first) are accepted; a field is at most four
+ * digits for the segment, two for the bus and the device, one for the
+ * function.
+ */
+int
+nvrtx_elect_place_parse(
+	const char *text,
+	size_t length,
+	struct drv_pci_address *place)
+{
+	uint32_t values[4];
+	unsigned digits[4];
+	char separators[3];
+	unsigned fields;
+	size_t position;
+	uint32_t segment;
+	uint32_t bus;
+	uint32_t device;
+	uint32_t function;
+	unsigned first;
+
+	/* Reads the fields and the separators between them. */
+	position = 0U;
+	fields = 0U;
+	for (;;) {
+		/* Reads one run of hexadecimal digits; a field without a digit is not a place. */
+		digits[fields] = identify_place_field(text, length, &position, &values[fields]);
+		if (digits[fields] == 0U)
+			return EINVAL;
+
+		/* A run of more than four digits is wider than any field of a place. */
+		if (digits[fields] > 4U)
+			return EINVAL;
+
+		fields++;
+
+		/* The text ends after the last field. */
+		if (position == length)
+			break;
+
+		/* A fifth field cannot be part of a place. */
+		if (fields == 4U)
+			return EINVAL;
+
+		/* Remembers the separator that follows the field. */
+		separators[fields - 1U] = text[position];
+		position++;
+	}
+
+	/*
+	 * The short form is bus:device.function, the long form is
+	 * segment:bus:device.function.
+	 */
+	if (fields == 3U) {
+		if (separators[0] != ':' || separators[1] != '.')
+			return EINVAL;
+
+		segment = 0U;
+		first = 0U;
+	} else if (fields == 4U) {
+		if (separators[0] != ':' || separators[1] != ':' || separators[2] != '.')
+			return EINVAL;
+
+		/* The segment is at most four digits. */
+		if (digits[0] > 4U)
+			return EINVAL;
+
+		segment = values[0];
+		first = 1U;
+	} else {
+		/* One or two fields cannot name a place. */
+		return EINVAL;
+	}
+
+	/* The bus and the device are two digits at most, the function one. */
+	if (digits[first] > 2U || digits[first + 1U] > 2U || digits[first + 2U] > 1U)
+		return EINVAL;
+
+	bus = values[first];
+	device = values[first + 1U];
+	function = values[first + 2U];
+
+	/* A device number has five bits and a function number three. */
+	if (device > 0x1fU || function > 7U)
+		return EINVAL;
+
+	/* Publishes the place. */
+	place->segment = (uint16_t)segment;
+	place->bus = (uint8_t)bus;
+	place->device = (uint8_t)device;
+	place->function = (uint8_t)function;
+
+	/* Succeeded: the text names a place. */
+	return 0;
+}
+
+/*
+ * Picks the candidate GPU to start, or reports that none is.
+ *
+ * The election exists for the case where the firmware's picture is on a GPU
+ * no driver keeps, so a picture a driver keeps ends it before it starts.
+ * The boot parameter's place wins when it names a candidate; otherwise the
+ * smallest place wins, which a user can predict.
+ */
+int
+nvrtx_elect_pick(
+	const struct drv_pci_address *candidates,
+	unsigned count,
+	enum nvrtx_fb_owner owner,
+	const struct drv_pci_address *primary)
+{
+	unsigned index;
+	unsigned smallest;
+	int order;
+	int same;
+
+	/* A picture some driver keeps is left alone: no other GPU is started for it. */
+	if (owner == NVRTX_FB_OWNER_BOUND)
+		return -1;
+
+	/* Nothing offered itself. */
+	if (count == 0U)
+		return -1;
+
+	/* The boot parameter's place wins when it is one of the candidates. */
+	if (primary != NULL) {
+		for (index = 0U; index < count; index++) {
+			same = identify_place_equal(&candidates[index], primary);
+			if (same != 0)
+				return (int)index;
+		}
+	}
+
+	/* Otherwise the candidate with the smallest place wins. */
+	smallest = 0U;
+	for (index = 1U; index < count; index++) {
+		order = nvrtx_elect_place_compare(&candidates[index], &candidates[smallest]);
+		if (order < 0)
+			smallest = index;
+	}
+
+	/* Reports the smallest place's index. */
+	return (int)smallest;
+}
+
+/*
+ * Classifies the owner of the picture from every PCI function's memory BARs.
+ */
+enum nvrtx_fb_owner
+nvrtx_elect_owner(
+	uint64_t base,
+	uint64_t bytes,
+	const struct nvrtx_elect_window *windows,
+	unsigned count,
+	const struct drv_pci_address *candidates,
+	unsigned candidate_count,
+	struct drv_pci_address *owner_place)
+{
+	unsigned index;
+	unsigned candidate;
+	int same;
+
+	/* Starts without an owner, so every answer but a found owner leaves a clear place. */
+	owner_place->segment = 0U;
+	owner_place->bus = 0U;
+	owner_place->device = 0U;
+	owner_place->function = 0U;
+
+	/* No picture was handed over, so there is nothing to own. */
+	if (bytes == 0U)
+		return NVRTX_FB_OWNER_ABSENT;
+
+	/* Finds the first BAR that holds the picture's first byte. */
+	for (index = 0U; index < count; index++) {
+		/* An empty or unassigned BAR decodes nothing, whatever its base reads. */
+		if (windows[index].size == 0U)
+			continue;
+
+		if (base < windows[index].base)
+			continue;
+
+		/* The subtraction cannot wrap: the base is not below the window's. */
+		if (base - windows[index].base >= windows[index].size)
+			continue;
+
+		/* The function of this BAR decodes the picture. */
+		*owner_place = windows[index].place;
+
+		/* A candidate's own picture is never overwritten, so it counts as kept. */
+		for (candidate = 0U; candidate < candidate_count; candidate++) {
+			same = identify_place_equal(&candidates[candidate], &windows[index].place);
+			if (same != 0)
+				return NVRTX_FB_OWNER_BOUND;
+		}
+
+		/* A function with a driver keeps the picture. */
+		if (windows[index].bound != 0)
+			return NVRTX_FB_OWNER_BOUND;
+
+		/* Reports the function that decodes the picture while no driver is bound to it. */
+		return NVRTX_FB_OWNER_UNBOUND;
+	}
+
+	/* No function decodes the picture's address. */
+	return NVRTX_FB_OWNER_NONE;
+}
+
 /* Maps the architecture field of the identity register to a generation. */
 static enum nvrtx_family
 identify_family(
@@ -509,4 +760,81 @@ identify_family(
 
 	/* Older generations and unknown numbers. */
 	return NVRTX_FAMILY_UNKNOWN;
+}
+
+/* Converts one hexadecimal digit to its value, or -1 for a character that is not one. */
+static int
+identify_hex_digit(
+	char character)
+{
+	/* A decimal digit. */
+	if (character >= '0' && character <= '9')
+		return character - '0';
+
+	/* A lower-case letter digit. */
+	if (character >= 'a' && character <= 'f')
+		return character - 'a' + 10;
+
+	/* An upper-case letter digit. */
+	if (character >= 'A' && character <= 'F')
+		return character - 'A' + 10;
+
+	/* Not a hexadecimal digit. */
+	return -1;
+}
+
+/*
+ * Reads one run of hexadecimal digits from a place's text.
+ *
+ * Returns the number of digits read; more than four digits stop the run
+ * and report five, since no field of a place is wider.
+ */
+static unsigned
+identify_place_field(
+	const char *text,
+	size_t length,
+	size_t *position,
+	uint32_t *value)
+{
+	unsigned digits;
+	int digit;
+
+	/* Accumulates digits until a character that is not one or the end. */
+	digits = 0U;
+	*value = 0U;
+	while (*position < length) {
+		digit = identify_hex_digit(text[*position]);
+		if (digit < 0)
+			break;
+
+		/* A fifth digit is wider than any field of a place. */
+		if (digits == 4U) {
+			digits = 5U;
+			break;
+		}
+
+		*value = (*value << 4) | (uint32_t)digit;
+		digits++;
+		(*position)++;
+	}
+
+	/* Reports how many digits the field had. */
+	return digits;
+}
+
+/* Reports whether two PCI places name the same function. */
+static int
+identify_place_equal(
+	const struct drv_pci_address *a,
+	const struct drv_pci_address *b)
+{
+	int order;
+
+	/* Equal places order as equal. */
+	order = nvrtx_elect_place_compare(a, b);
+	if (order == 0)
+		return 1;
+
+	/* Different functions. */
+	return 0;
 }
