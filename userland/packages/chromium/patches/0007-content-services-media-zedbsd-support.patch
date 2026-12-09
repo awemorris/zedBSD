@@ -795,30 +795,7 @@
      DisableInProcessGpuGraphite(gpu_feature_info_, gpu_preferences_);
    }
  
-@@ -1208,7 +1210,22 @@
-     default_offscreen_surface_ =
-         gl::init::CreateOffscreenGLSurface(gl_display, gfx::Size());
-     if (!default_offscreen_surface_) {
-+#if BUILDFLAG(IS_ZEDBSD)
-+      // The GPU runs in the browser's process, so there is no GPU process to
-+      // give up and restart in software as InitializeAndStartSandbox does.
-+      // GL contexts are made on this surface; without it
-+      // GpuChannelManager::GetSharedContextState refuses the shared context
-+      // (kFatalFailure), and the display compositor and the raster go on in
-+      // software.  WebGL, which needs the same contexts, is turned off.
-+      LOG(ERROR) << "gl::init::CreateOffscreenGLSurface failed: GPU "
-+                    "compositing and WebGL are unavailable";
-+      gpu_feature_info_.status_values[GPU_FEATURE_TYPE_ACCELERATED_WEBGL] =
-+          kGpuFeatureStatusDisabled;
-+      gpu_feature_info_.status_values[GPU_FEATURE_TYPE_ACCELERATED_WEBGL2] =
-+          kGpuFeatureStatusDisabled;
-+#else
-       VLOG(1) << "gl::init::CreateOffscreenGLSurface failed";
-+#endif
-     }
-   }
- 
-@@ -1274,7 +1291,29 @@
+@@ -1274,7 +1276,29 @@
                                           gpu_info_, command_line)) {
      LOG(FATAL) << "All gr_context_type fallbacks exhausted";
    }
@@ -1628,7 +1605,7 @@
          "android/video_frame_extractor.cc",
 --- /dev/null
 +++ b/media/filters/zedbsd_vulkan_video_decoder.cc
-@@ -0,0 +1,724 @@
+@@ -0,0 +1,699 @@
 +// Copyright 2026 The Chromium Authors and zedBSD Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -2099,22 +2076,10 @@
 +        api->frame_free(&picture);
 +        continue;
 +      }
-+      bool taken = false;
-+      frame = WrapGpuPicture(picture, &gpu, time_us, &taken);
-+      if (frame) {
-+        CountPicture(&wrapped_, "in GPU memory");
-+      } else if (!taken) {
-+        // The GPU path could not take it (an import the device refused, an
-+        // image outside the slots): converted on the CPU where libmedia
-+        // maps the picture's memory, else dropped.
-+        frame = CopyPicture(picture, time_us);
-+        api->frame_free(&picture);
-+        CountPicture(&fallen_back_, "in GPU memory converted on the CPU");
-+      }
++      frame = WrapGpuPicture(picture, &gpu, time_us);
 +    } else {
 +      frame = CopyPicture(picture, time_us);
 +      api->frame_free(&picture);
-+      CountPicture(&copied_, "converted on the CPU");
 +    }
 +    if (frame) {
 +      output_cb_.Run(std::move(frame));
@@ -2155,25 +2120,13 @@
 +  return frame;
 +}
 +
-+void ZedBsdVulkanVideoDecoder::CountPicture(size_t* count, const char* path) {
-+  // The first picture of each path, then every 600th, so the log shows
-+  // which way the pictures go.
-+  (*count)++;
-+  if (*count == 1 || *count % 600 == 0) {
-+    LOG(INFO) << "ZedBsdVulkanVideoDecoder: " << *count << " pictures "
-+              << path << " (GPU " << wrapped_ << ", converted "
-+              << copied_ << ", fallen back " << fallen_back_ << ")";
-+  }
-+}
-+
 +scoped_refptr<VideoFrame> ZedBsdVulkanVideoDecoder::WrapGpuPicture(
 +    struct media_frame* picture,
 +    const void* gpu_picture,
-+    int64_t time_us,
-+    bool* taken) {
++    int64_t time_us) {
 +  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-+  // The picture stays the caller's until the frame's release takes it
-+  // (*taken): a picture this cannot wrap goes back for the CPU's way.
++  // The picture is the frame's from here; dropped, it is freed.
++  HeldPicture held(picture);
 +  const ZbGpuPicture& gpu = *static_cast<const ZbGpuPicture*>(gpu_picture);
 +
 +  // The images of a new decoding context get SharedImages of their own; the
@@ -2277,7 +2230,6 @@
 +  // its image decoded into again, once the GPU service has also passed the
 +  // frame's release sync token (copies of the frame).
 +  scoped_refptr<gpu::ClientSharedImage> image = shared_image;
-+  *taken = true;
 +  auto release = base::BindOnce(
 +      [](scoped_refptr<base::SequencedTaskRunner> task_runner,
 +         base::WeakPtr<ZedBsdVulkanVideoDecoder> decoder,
@@ -2311,7 +2263,7 @@
 +                std::move(freed)));
 +      },
 +      task_runner_, weak_factory_.GetWeakPtr(), shared_image_interface_,
-+      std::move(image), HeldPicture(picture));
++      std::move(image), std::move(held));
 +
 +  scoped_refptr<VideoFrame> frame = VideoFrame::WrapSharedImage(
 +      PIXEL_FORMAT_NV12, shared_image, shared_image->creation_sync_token(),
@@ -2355,7 +2307,7 @@
 +}  // namespace media
 --- /dev/null
 +++ b/media/filters/zedbsd_vulkan_video_decoder.h
-@@ -0,0 +1,133 @@
+@@ -0,0 +1,124 @@
 +// Copyright 2026 The Chromium Authors and zedBSD Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -2445,15 +2397,9 @@
 +  bool DrainPictures();
 +  scoped_refptr<VideoFrame> CopyPicture(struct media_frame* picture,
 +                                        int64_t time_us);
-+  // Wraps a picture in GPU memory; *taken says the frame's release took the
-+  // picture (else it is still the caller's when this gives nothing).
 +  scoped_refptr<VideoFrame> WrapGpuPicture(struct media_frame* picture,
 +                                           const void* gpu_picture,
-+                                           int64_t time_us,
-+                                           bool* taken);
-+  // Counts a picture of one way (in GPU memory, converted on the CPU, or
-+  // fallen back to the CPU) and logs the first and every 600th.
-+  void CountPicture(size_t* count, const char* path);
++                                           int64_t time_us);
 +  void OnGpuPictureFreed();
 +
 +  SEQUENCE_CHECKER(sequence_checker_);
@@ -2477,9 +2423,6 @@
 +  uint64_t identity_ = 0;
 +  std::array<scoped_refptr<gpu::ClientSharedImage>, kGpuSlots> shared_images_;
 +  size_t outstanding_ = 0;
-+  size_t wrapped_ = 0;
-+  size_t copied_ = 0;
-+  size_t fallen_back_ = 0;
 +  scoped_refptr<DecoderBuffer> pending_buffer_;
 +  DecodeCB pending_decode_cb_;
 +
@@ -4038,7 +3981,7 @@
  #if BUILDFLAG(IS_ANDROID)
  // Amount of time we expect the GPU to stay powered up without being used.
  const int kMaxGpuIdleTimeMs = 40;
-@@ -921,7 +957,33 @@
+@@ -921,6 +957,19 @@
    SharedContextState::ClearForCurrentThread();
    shared_context_state_.reset();
  
@@ -4056,23 +3999,9 @@
 +#endif
 +
    scoped_refptr<gl::GLSurface> surface = default_offscreen_surface();
-+#if BUILDFLAG(IS_ZEDBSD)
-+  // The in-process GPU goes on when its offscreen surface could not be made
-+  // (GpuInit::InitializeInProcess).  A context cannot be made on no surface
-+  // (GLContext::Initialize reads it): the failure is fatal, and the browser
-+  // composites in software instead.
-+  if (!surface && gl::GetGLImplementation() != gl::kGLImplementationDisabled &&
-+      gl::GetGLImplementation() != gl::kGLImplementationMockGL &&
-+      gl::GetGLImplementation() != gl::kGLImplementationStubGL) {
-+    LOG(ERROR) << "ContextResult::kFatalFailure: no offscreen surface.";
-+    *result = ContextResult::kFatalFailure;
-+    return nullptr;
-+  }
-+#endif
    bool use_virtualized_gl_contexts = false;
  #if BUILDFLAG(IS_MAC)
-   // Virtualize GpuPreference::kLowPower contexts by default on OS X to prevent
-@@ -993,12 +1055,33 @@
+@@ -993,12 +1042,33 @@
           gl::GetGLImplementation() == gl::kGLImplementationStubGL);
  
    if (!context->MakeCurrent(surface.get())) {
