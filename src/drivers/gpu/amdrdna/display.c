@@ -877,6 +877,106 @@ amdrdna_display_flip_wait(
 }
 
 /*
+ * Grows the display's two frames to hold at least bytes, for a mode
+ * larger than the frames: two new frames of the size are taken from the
+ * CPU's pool and cleared to black, the plane is moved to the new frame in
+ * the place of an old one it reads, and the old frames are given back.
+ * Nothing changes when either new frame cannot be taken.  The frames are
+ * never made smaller again.  The caller holds the node's display lock
+ * (when the node exists) and the display's mode lock.
+ *
+ * Returns 0; ENOENT before the takeover made frames; ERANGE for a size
+ * above AMDRDNA_DISPLAY_FRAME_MOST or one the pool does not hold.
+ */
+int
+amdrdna_display_frames_grow(
+	struct amdrdna_device *device,
+	uint64_t bytes)
+{
+	struct amdrdna_display *display;
+	volatile uint32_t *words;
+	uint64_t taken[AMDRDNA_DISPLAY_FRAMES];
+	uint64_t old[AMDRDNA_DISPLAY_FRAMES];
+	uint64_t old_bytes;
+	uint64_t requested;
+	uint64_t at;
+	unsigned long irq;
+	unsigned frame;
+	unsigned shown;
+	int error;
+
+	/* Frames already as large, none to grow, or a size above the most. */
+	display = &device->display;
+	bytes = (bytes + DISPLAY_FRAME_ALIGN - 1U) & ~(DISPLAY_FRAME_ALIGN - 1U);
+	if (bytes <= display->frame_bytes)
+		return 0;
+	if (display->frame_bytes == 0U)
+		return ENOENT;
+	if (bytes > AMDRDNA_DISPLAY_FRAME_MOST)
+		return ERANGE;
+
+	/* Takes the new frames one at a time; a failure gives back what was taken. */
+	for (frame = 0U; frame < AMDRDNA_DISPLAY_FRAMES; frame++) {
+		error = amdrdna_vram_take(device, true, bytes, DISPLAY_FRAME_ALIGN, &taken[frame]);
+		if (error != 0) {
+			while (frame > 0U) {
+				frame--;
+				amdrdna_vram_give(device, true, taken[frame], bytes);
+			}
+			amdrdna_mark("display frames: %lluB each not taken (%d); the frames stay %lluB",
+			    (unsigned long long)bytes, error, (unsigned long long)display->frame_bytes);
+			return ERANGE;
+		}
+	}
+
+	/* Clears the new frames to black and pushes the writes past the host path. */
+	for (frame = 0U; frame < AMDRDNA_DISPLAY_FRAMES; frame++) {
+		words = (volatile uint32_t *)(volatile void *)amdrdna_vram_cpu(device, taken[frame]);
+		for (at = 0U; at < bytes / DISPLAY_PIXEL_BYTES; at++)
+			words[at] = DISPLAY_BLACK;
+	}
+	amdrdna_host_path_flush(device);
+
+	/* Which old frame the plane reads, if one. */
+	irq = spin_lock_irqsave(&display->lock);
+
+	requested = display->requested;
+
+	spin_unlock_irqrestore(&display->lock, irq);
+
+	shown = AMDRDNA_DISPLAY_FRAMES;
+	for (frame = 0U; frame < AMDRDNA_DISPLAY_FRAMES; frame++) {
+		if (requested == amdrdna_display_address(device, display->frames[frame]))
+			shown = frame;
+	}
+
+	/* The new frames take the old ones' places (presentations alternate between the same two places). */
+	old_bytes = display->frame_bytes;
+	for (frame = 0U; frame < AMDRDNA_DISPLAY_FRAMES; frame++) {
+		old[frame] = display->frames[frame];
+		display->frames[frame] = taken[frame];
+	}
+	display->frame_bytes = bytes;
+
+	/* The plane moves off an old frame before it is given back; one that did not move keeps the old frames. */
+	if (shown < AMDRDNA_DISPLAY_FRAMES) {
+		error = amdrdna_display_show(device, amdrdna_display_address(device, display->frames[shown]));
+		if (error != 0) {
+			amdrdna_mark("display frames: the plane did not move to the new frame (%d); the old frames are kept", error);
+			return 0;
+		}
+	}
+
+	/* The old frames go back to the pool. */
+	for (frame = 0U; frame < AMDRDNA_DISPLAY_FRAMES; frame++)
+		amdrdna_vram_give(device, true, old[frame], old_bytes);
+	amdrdna_mark("display frames: grown from %lluB to %lluB each", (unsigned long long)old_bytes, (unsigned long long)bytes);
+
+	/* Succeeded: the frames hold the size. */
+	return 0;
+}
+
+/*
  * Starts or stops publishing each frame's refresh count to the GPU core
  * (a refresh registration of the display is armed or none is).  The frame
  * interrupts themselves are on from the takeover either way.  Any context:

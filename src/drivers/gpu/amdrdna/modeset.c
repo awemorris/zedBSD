@@ -332,6 +332,9 @@
 #define MODESET_SAME_REFRESH_MILLIHZ	500U
 #define MODESET_PIXEL_BYTES		4U
 
+/* The pitch of a frame wider than the firmware's surface: a whole 64 pixels (256 bytes, the stride the present takes). */
+#define MODESET_PITCH_PIXELS		64U
+
 /* What a mode set works with: the output's mode word and the timing generator, plane and pixel processor. */
 struct modeset_pipe {
 	uint32_t mode;
@@ -727,14 +730,16 @@ amdrdna_mode_current(
 }
 
 /*
- * Sets a mode on the firmware's TMDS output by the whole sequence (the
- * picture dark for a third of a second) and makes it the display's mode;
- * the surface, its rows and the frames stay.  The caller holds the node's
- * display lock when the node exists, and the display's mode lock.
+ * Sets a mode on the firmware's TMDS or DisplayPort output by the whole
+ * sequence and makes it the display's mode: the display and pipe clocks
+ * are raised first when the mode needs it, and the frames grown (with
+ * rows of the mode's width) when it is larger than they are.  The caller
+ * holds the node's display lock when the node exists, and the display's
+ * mode lock.
  *
  * Returns 0; ENOENT or ENOTSUP as amdrdna_mode_current() does; ERANGE for
- * a mode larger than the frames or one the plan refuses at the board's
- * clocks; EIO when the picture stops or underflows after the set; or the
+ * a mode larger than the frames grow to or one the plan refuses even at
+ * the raised clocks; EIO when the picture stops or underflows after the set; or the
  * error of a video BIOS routine.
  *
  * Procedure referenced: Linux v6.19
@@ -756,6 +761,7 @@ amdrdna_mode_set(
 	struct modeset_pipe pipe;
 	uint32_t pitch_pixels;
 	uint32_t effective_stride;
+	uint64_t frame_needed;
 	bool good;
 	int error;
 
@@ -774,11 +780,17 @@ amdrdna_mode_set(
 	    ((device->gop.loader_stride != 0U) ? device->gop.loader_stride : (device->gop.pitch_word + 1U));
 	if (pitch_pixels == 0U)
 		return EINVAL;
-	effective_stride = pitch_pixels * MODESET_PIXEL_BYTES;
 
-	/* A mode the frames hold: its rows in the active stride, its lines in a frame. */
+	/* A copied frame wider than the firmware's surface gets rows of its own width. */
+	if (stride == 0U && timing->width > pitch_pixels)
+		pitch_pixels = (timing->width + MODESET_PITCH_PIXELS - 1U) & ~(MODESET_PITCH_PIXELS - 1U);
+	effective_stride = pitch_pixels * MODESET_PIXEL_BYTES;
+	frame_needed = (uint64_t)effective_stride * timing->height;
+
+	/* A mode the frames hold or can grow to: its rows in the active stride, its lines in a frame. */
 	if ((uint64_t)timing->width * MODESET_PIXEL_BYTES > effective_stride ||
-	    (uint64_t)effective_stride * timing->height > display->frame_bytes) {
+	    display->frame_bytes == 0U ||
+	    frame_needed > AMDRDNA_DISPLAY_FRAME_MOST) {
 		amdrdna_mark("mode set refused: %ux%u (stride %u) is larger than the frames",
 		    timing->width, timing->height, (unsigned)effective_stride);
 		return ERANGE;
@@ -800,6 +812,16 @@ amdrdna_mode_set(
 	error = modeset_clocks_raise(device, &input);
 	if (error != 0)
 		return error;
+
+	/* The frames grown when the mode is larger than they are. */
+	if (frame_needed > display->frame_bytes) {
+		error = amdrdna_display_frames_grow(device, frame_needed);
+		if (error != 0) {
+			amdrdna_mark("mode set refused: %ux%u needs frames of %lluB (%d)", timing->width, timing->height,
+			    (unsigned long long)frame_needed, error);
+			return ERANGE;
+		}
+	}
 
 	/* The whole sequence, then a look at the picture. */
 	error = modeset_switch(device, &pipe, timing, &plan, input.reference_khz, pitch_pixels);

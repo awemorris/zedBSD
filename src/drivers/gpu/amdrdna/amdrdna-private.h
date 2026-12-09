@@ -604,6 +604,13 @@ struct amdrdna_hotplug_work {
 #define AMDRDNA_DISPLAY_FRAMES		2U
 
 /*
+ * The largest a display frame grows to for a mode larger than the
+ * firmware's: 64 MiB, which holds 3840x2160 and 4096x2160 at 32 bits a
+ * pixel with room for a wider pitch.
+ */
+#define AMDRDNA_DISPLAY_FRAME_MOST	(64ULL * 1024U * 1024U)
+
+/*
  * The display the driver took over from the firmware (stages A6 to A8).
  *
  * The takeover changes only what the plane fetches and the cursor drawn
@@ -614,9 +621,9 @@ struct amdrdna_hotplug_work {
  * flipped back to when the display is given up, and requested the address
  * the plane was last asked to show.  width, height and refresh_millihz
  * are the mode shown now and stride the rows of every frame (the
- * firmware's surface's); a mode set (modeset.c) changes the mode, never
- * the stride or the frames, so a mode is never larger than the
- * firmware's.  mode is the timing shown now and firmware_mode the one the
+ * firmware's surface's, or a wider mode's); a mode set (modeset.c)
+ * changes the mode and the stride, and grows the frames (never shrinks
+ * them) for a mode larger than they are.  mode is the timing shown now and firmware_mode the one the
  * firmware lit, both read from the timing generator at the first mode
  * set (mode_known); output_dark says a monitor's unplug turned the
  * transmitter off.  mode_lock puts the mode sets and the output's off and
@@ -2028,6 +2035,11 @@ amdrdna_display_topology_move(
 bool
 amdrdna_display_sense(
 	struct amdrdna_device *device);
+
+int
+amdrdna_display_frames_grow(
+	struct amdrdna_device *device,
+	uint64_t bytes);
 
 uint32_t
 amdrdna_display_frame_count(

@@ -258,6 +258,9 @@
 #define SINK_NO_LIMIT_KHZ		4294967295U
 #define SINK_PIXEL_BYTES		4U
 
+/* The pitch a mode wider than the firmware's surface gets: a whole 64 pixels, as the mode set gives it. */
+#define SINK_PITCH_PIXELS		64U
+
 /* The names of the transmitters for the log. */
 static const char transmitter_letters[AMDRDNA_TRANSMITTERS + 1U] = "ABCDEFG";
 
@@ -1247,8 +1250,8 @@ sink_limit(
 
 /*
  * Marks the listed modes the output shows: progressive, with known syncs,
- * inside the signal's limit, held by the display's frames (once stage A6
- * made them) and planned at the clocks the board runs, or at the raised
+ * inside the signal's limit, held by the display's frames or the largest
+ * they grow to (once stage A6 made them) and planned at the clocks the board runs, or at the raised
  * display and pipe clocks a mode set would give the mode.  Without the
  * clocks (their routine failed) the signal's limit alone decides.
  */
@@ -1262,6 +1265,7 @@ sink_carried(
 	const struct amdrdna_display *display;
 	const struct amdrdna_timing *mode;
 	uint32_t pitch;
+	uint32_t mode_pitch;
 	uint32_t display_khz;
 	uint32_t pipe_khz;
 	unsigned at;
@@ -1287,16 +1291,20 @@ sink_carried(
 		if (mode->h_pulse == 0U || mode->v_pulse == 0U)
 			continue;
 
-		/* The frames hold its rows and lines (once they exist). */
+		/* The frames hold its rows and lines, or can grow to (once they exist). */
 		if (display->frame_bytes != 0U) {
 			uint64_t mode_stride = (uint64_t)mode->width * SINK_PIXEL_BYTES;
-			if (mode_stride * mode->height > display->frame_bytes)
+			if (mode_stride * mode->height > display->frame_bytes &&
+			    mode_stride * mode->height > AMDRDNA_DISPLAY_FRAME_MOST)
 				continue;
 		}
 
 		/* The plan at the board's clocks, raised as a mode set would raise them for this mode. */
 		if (clock_error == 0) {
-			amdrdna_mode_timing_input(mode, pitch, &input);
+			mode_pitch = pitch;
+			if (mode->width > mode_pitch)
+				mode_pitch = (mode->width + SINK_PITCH_PIXELS - 1U) & ~(SINK_PITCH_PIXELS - 1U);
+			amdrdna_mode_timing_input(mode, mode_pitch, &input);
 			input.display_khz = display_khz;
 			input.pipe_khz = pipe_khz;
 			error = amdrdna_mode_plan_lifted(device, &input, &plan);
