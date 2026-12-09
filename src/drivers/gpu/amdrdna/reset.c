@@ -761,7 +761,16 @@ reset_post(
  * and the table with the interrupt ring (A2), the display pipe, the
  * secure OS and its programs (A3), the power unit (A4), the engines (A5),
  * and the address spaces and the renderer (A5s).  Memory training (A3t)
- * is not run again.
+ * is not run again.  A DisplayPort output's pipe is lit after the power
+ * unit instead: until its firmware runs again the display clock
+ * generator's reference (the DisplayPort DTO's source) is not set up
+ * again, and the link cannot be trained.  A TMDS output's pixel clock
+ * comes from its PHY's PLL and is lit at once, as before.
+ *
+ * Procedure referenced: Linux v7.2
+ * drivers/gpu/drm/amd/amdgpu/amdgpu_device.c
+ * (amdgpu_device_ip_resume_phase2, then amdgpu_device_ip_resume_phase3:
+ * the display's block resumes after the power unit's).
  *
  * Returns 0, or the error of the stage that failed.
  */
@@ -770,6 +779,7 @@ reset_stages(
 	struct amdrdna_device *device,
 	unsigned reached)
 {
+	bool display_late;
 	int error;
 
 	/* The memory hubs, the table and the interrupt ring. */
@@ -779,8 +789,12 @@ reset_stages(
 			return error;
 	}
 
-	/* The display pipe, which reads through the hubs. */
-	reset_display(device);
+	/* The display pipe, which reads through the hubs; a DisplayPort output's waits for the power unit. */
+	display_late = false;
+	if (device->gop.output_kind == AMDRDNA_OUTPUT_DP && reached >= AMDRDNA_STAGE_A4)
+		display_late = true;
+	if (!display_late)
+		reset_display(device);
 
 	/* Memory training is not run again; the post initialized the memory. */
 	if (reached >= AMDRDNA_STAGE_A3T)
@@ -806,6 +820,10 @@ reset_stages(
 		error = amdrdna_a4_power(device);
 		if (error != 0)
 			return error;
+
+		/* A DisplayPort output's pipe, now that its clocks' reference runs again. */
+		if (display_late)
+			reset_display(device);
 
 		/* The display's part of the memory clock's levels again, when the display is the driver's. */
 		mutex_lock(&device->display.mode_lock);
