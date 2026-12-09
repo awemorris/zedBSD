@@ -56,7 +56,8 @@
 #define LINK_PLL_DTO			11U
 
 /*
- * The fields the link writes in the DIG back end's control (the encoder's
+ * The fields the link writes in the DIG back end's control (the front ends
+ * it takes its stream from, one bit each in bits 14:8; the encoder's
  * mode, bits 18:16, 0 for DisplayPort SST), the front end's control (the
  * start that resets its FIFO, bit 10), the lane configuration (lanes less
  * one), the scrambler control (advance, bit 4; the count of scrambler
@@ -67,7 +68,8 @@
  *
  * Values referenced: Linux v7.2
  * drivers/gpu/drm/amd/include/asic_reg/dcn/dcn_2_0_0_sh_mask.h
- * (DIG0_DIG_BE_CNTL__DIG_MODE, DIG0_DIG_FE_CNTL__DIG_START,
+ * (DIG0_DIG_BE_CNTL__DIG_FE_SOURCE_SELECT, DIG0_DIG_BE_CNTL__DIG_MODE,
+ * DIG0_DIG_FE_CNTL__DIG_START,
  * DP0_DP_CONFIG__DP_UDI_LANES, DP0_DP_DPHY_SCRAM_CNTL__DPHY_SCRAMBLER_ADVANCE,
  * DP0_DP_DPHY_SCRAM_CNTL__DPHY_SCRAMBLER_BS_COUNT,
  * DP0_DP_LINK_CNTL__DP_LINK_TRAINING_COMPLETE, DP0_DP_DPHY_CNTL__DPHY_BYPASS,
@@ -76,6 +78,7 @@
  * __DP_VID_ENHANCED_FRAME_MODE).
  */
 #define LINK_DIG_MODE_FIELD		0x00070000U
+#define LINK_FRONT_SOURCE_SHIFT		8U
 #define LINK_FRONT_START		0x00000400U
 #define LINK_LANES_FIELD		0x00000003U
 #define LINK_SCRAMBLER_ADVANCE		0x00000010U
@@ -166,7 +169,9 @@
  * receiver gets after it is woken (1 ms), the steps and limits of the
  * stream's status waits (10 us; 50 ms on, 102 ms off), and the pauses of
  * the stream's start (1 us after the front end's FIFO reset, 10 us of the
- * steering FIFO's reset, 100 us for the logic to prime).
+ * steering FIFO's reset, 100 us for the logic to prime), and how long a
+ * started stream gets to say it runs (polled each 1 ms for 200 ms, more
+ * than a frame at 24 Hz).
  *
  * Values referenced: Linux v7.2
  * drivers/gpu/drm/amd/display/dc/dio/dcn20/dcn20_stream_encoder.c
@@ -184,6 +189,8 @@
 #define LINK_FRONT_RESET_US		1U
 #define LINK_STEER_RESET_US		10U
 #define LINK_PRIME_US			100U
+#define LINK_STREAM_START_STEP_US	1000U
+#define LINK_STREAM_START_WAIT_US	200000U
 
 /*
  * What the training's operations work on: the device, the output's pipe
@@ -361,14 +368,16 @@ amdrdna_dp_stream_off(
  * with their generator, the FIFOs' resets, then the stream's enable, which
  * the encoder takes at the start of the next frame.
  *
- * Returns 0; EIO when the stream's status did not go off before the start.
+ * Returns 0; EIO when the stream's status did not go off before the start
+ * or did not come on after it.
  *
  * Procedure referenced: Linux v7.2
  * drivers/gpu/drm/amd/display/dc/dio/dcn10/dcn10_stream_encoder.c
  * (enc1_stream_encoder_dp_set_stream_attribute),
  * dio/dcn20/dcn20_stream_encoder.c (enc2_stream_encoder_dp_unblank) and
  * link/link_dpms.c (link_set_dpms_on: the encoder's mode written again
- * before the stream).
+ * before the stream) and dio/dcn10/dcn10_link_encoder.c
+ * (dcn10_link_encoder_connect_dig_be_to_fe).
  */
 int
 amdrdna_dp_stream_on(
@@ -380,11 +389,18 @@ amdrdna_dp_stream_on(
 	uint32_t msa[4];
 	uint32_t word;
 	uint32_t m_value;
+	uint32_t waited;
 	bool stopped;
 
-	/* The back end in DisplayPort SST mode. */
+	/*
+	 * The back end in DisplayPort SST mode, joined to the front end: the
+	 * transmitter routine's disable leaves the join cleared, and without
+	 * it the front end gets no symbol clock and sends nothing.
+	 */
 	word = link_read(device, AMDRDNA_DCN_ENCODER_BACK_CONTROL, pipe->back);
-	link_write(device, AMDRDNA_DCN_ENCODER_BACK_CONTROL, pipe->back, word & ~LINK_DIG_MODE_FIELD);
+	word &= ~LINK_DIG_MODE_FIELD;
+	word |= (1U << pipe->front) << LINK_FRONT_SOURCE_SHIFT;
+	link_write(device, AMDRDNA_DCN_ENCODER_BACK_CONTROL, pipe->back, word);
 
 	/* RGB at 8 bits a component, said again in the MSA's miscellaneous bytes. */
 	link_write(device, AMDRDNA_DCN_DP_PIXEL_FORMAT, pipe->front, LINK_PIXEL_RGB_8);
@@ -437,6 +453,21 @@ amdrdna_dp_stream_on(
 	/* The stream on: video from the start of the next frame. */
 	word = link_read(device, AMDRDNA_DCN_DP_STREAM_CONTROL, pipe->front);
 	link_write(device, AMDRDNA_DCN_DP_STREAM_CONTROL, pipe->front, word | LINK_STREAM_ENABLE);
+
+	/* The stream's status says it runs from the next frame; one that never starts sends the receiver nothing. */
+	for (waited = 0U; waited < LINK_STREAM_START_WAIT_US; waited += LINK_STREAM_START_STEP_US) {
+		word = link_read(device, AMDRDNA_DCN_DP_STREAM_CONTROL, pipe->front);
+		if ((word & LINK_STREAM_STATUS) != 0U)
+			break;
+		kern_usleep_range(LINK_STREAM_START_STEP_US, LINK_STREAM_START_STEP_US * 2U);
+	}
+	if ((word & LINK_STREAM_STATUS) == 0U) {
+		amdrdna_mark("dp stream fail: the stream did not start (control 0x%08x, back end 0x%08x, front end 0x%08x)",
+		    (unsigned)word,
+		    (unsigned)link_read(device, AMDRDNA_DCN_ENCODER_BACK_CONTROL, pipe->back),
+		    (unsigned)link_read(device, AMDRDNA_DCN_ENCODER_FRONT_CONTROL, pipe->front));
+		return EIO;
+	}
 
 	/* Succeeded: the stream runs. */
 	return 0;
