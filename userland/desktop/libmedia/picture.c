@@ -443,6 +443,10 @@ media_gpu_slots_unref(
 		media_os_close_descriptor(slots->scanout_fd[index]);
 	}
 
+	/* The maker's images, which no picture holds any more. */
+	if (slots->retire != NULL)
+		slots->retire(slots->retire_context);
+
 	/* The record itself. */
 	media_os_mutex_destroy(&slots->lock);
 	free(slots);
@@ -752,7 +756,9 @@ static void
 picture_release(
 	struct media_picture *picture)
 {
-	free(picture->luma);
+	/* A picture the GPU holds names its image's mapping, which is not its own. */
+	if (picture->pool->gpu == 0)
+		free(picture->luma);
 	free(picture);
 	return;
 }

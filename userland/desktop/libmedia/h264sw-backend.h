@@ -66,8 +66,12 @@
  *   (their pool lives until its last picture is released).
  * The pictures' operations are picture.h's (media_picture_unref,
  *   media_picture_size, media_picture_scale, media_picture_scaler_free,
- *   media_picture_aspect); picture_gpu is NULL (the pictures are in the
- *   CPU's memory).
+ *   media_picture_aspect, media_picture_gpu).  When the program asked for
+ *   pictures the GPU holds (media_decoder_gpu_pictures) and a GPU gives
+ *   them, a frame is copied into an image of a set instead
+ *   (h264sw-gpu.h), and frames wait in the decoder's output while no
+ *   image is free; otherwise picture_gpu answers ENOTSUP (the pictures are
+ *   in the CPU's memory).
  *
  * The decoder layer (decoder.c) around the back ends keeps the track
  * (with a copy of its private data), the index of the back end in use

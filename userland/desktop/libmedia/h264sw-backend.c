@@ -11,6 +11,7 @@
 
 #include "h264sw-backend.h"
 #include "h264sw-decoder.h"
+#include "h264sw-gpu.h"
 #include "h264sw-nal.h"
 #include "picture.h"
 
@@ -55,6 +56,10 @@ struct h264sw_backend_entry {
  *
  * aspect_num, aspect_den, colour and full_range: what the track says, used
  * where the stream says nothing.
+ *
+ * gpu: the pictures the GPU holds, when the program asked for them and a
+ * GPU gives them (h264sw-gpu.h); the pictures are in the CPU's memory
+ * otherwise.
  */
 struct h264sw_backend {
 	struct media_bitstream bitstream;
@@ -80,6 +85,7 @@ struct h264sw_backend {
 	uint32_t aspect_den;
 	unsigned colour;
 	int full_range;
+	struct h264sw_gpu gpu;
 };
 
 static int h264sw_backend_load(void);
@@ -98,12 +104,13 @@ static void h264sw_backend_take(struct h264sw_backend *backend);
 static void h264sw_backend_keep(struct h264sw_backend *backend);
 static void h264sw_backend_note(struct h264sw_backend *backend, int error);
 static int h264sw_backend_copy(struct h264sw_backend *backend, const struct h264sw_frame *frame, struct media_picture **result);
+static void h264sw_backend_describe(const struct h264sw_backend *backend, const struct h264sw_frame *frame, struct media_picture *picture);
 static int h264sw_backend_pool(struct h264sw_backend *backend, uint32_t width, uint32_t height);
 static void h264sw_backend_clear(struct h264sw_backend *backend);
 
 /*
  * The back end's operations, in the order of struct media_decoder_ops;
- * the pictures are picture.h's, in the CPU's memory.
+ * the pictures are picture.h's, in the CPU's memory or held by the GPU.
  */
 const struct media_decoder_ops media_h264sw_ops = {
 	"h264-software",
@@ -124,7 +131,7 @@ const struct media_decoder_ops media_h264sw_ops = {
 	NULL,
 	NULL,
 	media_picture_aspect,
-	NULL,
+	media_picture_gpu,
 	h264sw_backend_deblock
 };
 
@@ -160,6 +167,9 @@ media_h264sw_open_threads(
 	backend = calloc(1U, sizeof(*backend));
 	if (backend == NULL)
 		return ENOMEM;
+
+	/* The pictures the GPU holds, when the program asked for them. */
+	h264sw_gpu_init(&backend->gpu, media_decoder_gpu_hold());
 
 	/* The track's presentation hints, used where the stream says nothing. */
 	backend->aspect_num = track->aspect_num;
@@ -529,6 +539,7 @@ h264sw_backend_close(
 		media_picture_unref(backend->current);
 	h264sw_decoder_destroy(backend->decoder);
 	media_picture_pool_close(backend->pool);
+	h264sw_gpu_close(&backend->gpu);
 	media_bitstream_close(&backend->bitstream);
 	free(backend->rest);
 	free(backend);
@@ -642,10 +653,14 @@ h264sw_backend_take(
 	struct media_picture *picture;
 	unsigned place;
 	int64_t time_us;
+	int room;
 	int error;
 
-	/* Each frame the decoder has ready, while the queue has room. */
+	/* Each frame the decoder has ready, while the queue has room and a picture the GPU holds has an image. */
 	while (backend->count < H264SW_OUTPUT_MAX) {
+		room = h264sw_gpu_room(&backend->gpu);
+		if (!room)
+			return;
 		frame = h264sw_decoder_output(backend->decoder);
 		if (frame == NULL)
 			return;
@@ -662,8 +677,8 @@ h264sw_backend_take(
 			continue;
 		}
 
-		/* A frame that cannot be shown is dropped. */
-		if (error == EINVAL)
+		/* A frame that cannot be shown is dropped (and one without an image, which the room above rules out). */
+		if (error == EINVAL || error == EAGAIN)
 			continue;
 
 		/* The pool or the memory failed: lasting. */
@@ -761,6 +776,16 @@ h264sw_backend_copy(
 	if (frame->crop_y / 2U + chroma_height > frame->height / 2U)
 		return EINVAL;
 
+	/* A picture the GPU holds, when the program asked for them and a GPU gives them. */
+	error = h264sw_gpu_copy(&backend->gpu, frame, backend->decoder->dpb.size, &picture);
+	if (error == 0) {
+		h264sw_backend_describe(backend, frame, picture);
+		*result = picture;
+		return 0;
+	}
+	if (error != ENODEV)
+		return error;
+
 	/* A pool of the sequence's cropped size. */
 	error = h264sw_backend_pool(backend, frame->crop_width, frame->crop_height);
 	if (error != 0)
@@ -789,6 +814,24 @@ h264sw_backend_copy(
 		}
 	}
 
+	/* Its aspect ratio, colour and range. */
+	h264sw_backend_describe(backend, frame, picture);
+
+	/* Succeeded: the picture holds the frame's cropped samples. */
+	*result = picture;
+	return 0;
+}
+
+/*
+ * Sets a picture's aspect ratio (the frame's when it is known, else the
+ * track's), colour and range (the track's, then the stream's own).
+ */
+static void
+h264sw_backend_describe(
+	const struct h264sw_backend *backend,
+	const struct h264sw_frame *frame,
+	struct media_picture *picture)
+{
 	/* The aspect ratio: the frame's when it is known, else the track's. */
 	picture->aspect_num = 1U;
 	picture->aspect_den = 1U;
@@ -811,10 +854,6 @@ h264sw_backend_copy(
 		else if (frame->matrix_coefficients == 9U || frame->matrix_coefficients == 10U)
 			picture->colour = MEDIA_COLOUR_2020;
 	}
-
-	/* Succeeded: the picture holds the frame's cropped samples. */
-	*result = picture;
-	return 0;
 }
 
 /*

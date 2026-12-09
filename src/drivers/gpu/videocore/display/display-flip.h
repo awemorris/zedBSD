@@ -35,6 +35,15 @@
 /* The primary and the overlays: the planes a commit names. */
 #define BCM2711_FLIP_PLANES (1U + BCM2711_FLIP_OVERLAYS)
 
+/*
+ * The formats of a recorded plane's image (drv_bcm2711_boot_screen.format):
+ * RGB32 with blue or red in the lowest byte, and two-plane NV12 in linear
+ * rows, which only an overlay of a backend that encodes it may show.
+ */
+#define BCM2711_FLIP_FORMAT_BGRA 0U
+#define BCM2711_FLIP_FORMAT_RGBA 1U
+#define BCM2711_FLIP_FORMAT_NV12 2U
+
 /* A shared allocation a recorded plane borrows (buffer.h). */
 struct bcm2711_buffer;
 
@@ -83,14 +92,23 @@ struct bcm2711_flip_primary {
 };
 
 /*
- * One overlay plane: an unscaled part of an image with premultiplied alpha.
- * frame describes the whole image (physical is its first pixel); the
- * source rectangle inside it is shown at the destination rectangle inside
- * the output.  hold is the borrowed allocation, as for the primary.
+ * One overlay plane: an unscaled part of an image with premultiplied alpha,
+ * or of an NV12 picture.  frame describes the whole image (physical is its
+ * first pixel, size every byte the planes read); the source rectangle
+ * inside it is shown at the destination rectangle inside the output.  An
+ * NV12 picture's CbCr rows start chroma_offset bytes after its first
+ * pixel, and colour (GPU_IMAGE_NV12_BT*) and full_range say how its
+ * samples convert.  below stacks the overlay under the primary, which then
+ * lets it through its transparent pixels.  hold is the borrowed
+ * allocation, as for the primary.
  */
 struct bcm2711_flip_overlay {
 	bool shown;
+	bool below;
 	struct drv_bcm2711_boot_screen frame;
+	uint32_t chroma_offset;
+	uint32_t colour;
+	bool full_range;
 	struct bcm2711_buffer *hold;
 	uint32_t src_x;
 	uint32_t src_y;
@@ -105,16 +123,22 @@ struct bcm2711_flip_overlay {
 /*
  * One plane's new state in a commit (GPU_DISPLAY_COMMIT): plane 0 is the
  * primary.  image says frame and hold name a new image (the caller's
- * reference); otherwise the plane keeps its image.  recorded is the
- * outcome: false when a later serial of the plane was recorded before
- * (DROPPED), and the caller then keeps its reference.
+ * reference), with an NV12 picture's chroma_offset, colour and full_range
+ * as in an overlay; otherwise the plane keeps its image.  below stacks an
+ * overlay under the primary.  recorded is the outcome: false when a later
+ * serial of the plane was recorded before (DROPPED), and the caller then
+ * keeps its reference.
  */
 struct bcm2711_flip_change {
 	uint32_t plane;
 	uint64_t serial;
 	bool shown;
+	bool below;
 	bool image;
 	struct drv_bcm2711_boot_screen frame;
+	uint32_t chroma_offset;
+	uint32_t colour;
+	bool full_range;
 	struct bcm2711_buffer *hold;
 	uint32_t src_x;
 	uint32_t src_y;
@@ -195,6 +219,9 @@ struct bcm2711_flip_state {
 	uint64_t frame_sequence;
 	uint64_t adopted_ticks;
 	uint32_t core_hz;
+
+	/* The first list with an NV12 overlay was logged (its words, once a boot). */
+	bool nv12_logged;
 };
 
 /* A caller-owned copy of the state's progress and of its primary plane. */

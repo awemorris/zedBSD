@@ -34,5 +34,6 @@ LIBMEDIA_SOURCES := $(LIBMEDIA_OS_SOURCES) userland/desktop/libmedia/engine.c us
 	userland/desktop/libmedia/h264sw-interp.c userland/desktop/libmedia/h264sw-weight.c \
 	userland/desktop/libmedia/h264sw-recon.c userland/desktop/libmedia/h264sw-deblock.c \
 	userland/desktop/libmedia/h264sw-decoder.c userland/desktop/libmedia/h264sw-backend.c \
+	userland/desktop/libmedia/h264sw-gpu.c userland/desktop/libmedia/h264sw-gpu-vulkan.c \
 	userland/desktop/mediafile/mediafile.c userland/desktop/mediafile/mp4.c userland/desktop/mediafile/mkv.c \
 	userland/desktop/mediafile/ts.c userland/desktop/mediafile/ogg.c userland/desktop/mediafile/avi.c

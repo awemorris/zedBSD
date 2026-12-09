@@ -14,7 +14,9 @@
  * plane names its own unified-pixel-memory handle, the list pointers are
  * the shown channel's LPTRS and DL, the console list is the driver's copy of
  * the firmware's, and the compositor's clock is left as the firmware
- * set it.  Scaled overlays are refused for now.
+ * set it.  The first overlay may also show an NV12 picture at its own size,
+ * and an overlay may lie below the primary (hvs6-planes.h encodes the
+ * planes and stacks them).  Scaled overlays are refused for now.
  *
  * Values referenced: Linux v6.19 drivers/gpu/drm/vc4/vc4_regs.h lines
  * 1350-1407 (the HVS6 plane words) and vc4_plane.c lines 1187-1201,
@@ -41,18 +43,32 @@
 #include <kern/klog.h>
 #include <kern/sched.h>
 #include <uapi/errno.h>
+#include <uapi/gpu-display.h>
 
 #include "drivers/gpu/videocore/bcm2711-private.h"
 #include "drivers/gpu/videocore/buffer.h"
 #include "drivers/gpu/videocore/display/hvs6.h"
+#include "drivers/gpu/videocore/display/hvs6-planes.h"
 
 /* One unscaled HVS6 plane is eight words; a list ends with one terminator word. */
 #define FLIP_PLANE_WORDS 8U
 #define FLIP_LIST_END 0x80000000U
 
-/* The console's elements (the firmware's), the primary, the overlays, the cursor and the terminator. */
+/*
+ * The console's elements (the firmware's), the primary, the largest plane
+ * of each overlay (the first may be an NV12 picture), the cursor and the
+ * terminator: the most words a list takes, which one slot holds.
+ */
 #define FLIP_CONSOLE_MAX_WORDS 64U
-#define FLIP_LIST_MAX_WORDS (FLIP_CONSOLE_MAX_WORDS + (2U + BCM2711_FLIP_OVERLAYS) * FLIP_PLANE_WORDS + 1U)
+#define FLIP_LIST_MAX_WORDS (FLIP_CONSOLE_MAX_WORDS + FLIP_PLANE_WORDS + HVS6_NV12_WORDS + FLIP_PLANE_WORDS + FLIP_PLANE_WORDS + 1U)
+_Static_assert(FLIP_LIST_MAX_WORDS <= BCM2712_HVS_SLOT_WORDS, "the largest list fits a slot");
+_Static_assert(BCM2711_FLIP_OVERLAYS == HVS6_OVERLAYS, "the planes' encoder stacks every overlay");
+
+/* The filter kernel's words follow the third slot, inside the driver's own list memory. */
+_Static_assert(BCM2712_HVS_CONSOLE_WORDS + BCM2711_FLIP_SLOTS * BCM2712_HVS_SLOT_WORDS + HVS6_FILTER_WORDS <= 768U, "the filter kernel fits the driver's lists");
+
+/* The smallest NV12 source a plane shows, on each axis. */
+#define FLIP_NV12_MIN 16U
 
 /* The widest row a plane's unified pixel memory holds, in bytes. */
 #define FLIP_PITCH_MAX 16384U
@@ -85,13 +101,17 @@
 
 static int check_primary(const struct bcm2711_display *display, const struct bcm2711_flip_primary *primary);
 static int encode_plane(const struct drv_bcm2711_boot_screen *extent, const struct drv_bcm2711_boot_screen *frame, uint32_t memory, uint32_t *words);
-static bool console_hidden(const struct bcm2711_display *display, const struct bcm2711_flip_primary *primary);
+static bool console_hidden(const struct bcm2711_display *display, const struct bcm2711_flip_primary *primary, const struct bcm2711_flip_overlay *overlays);
 static uint32_t required_clock(const struct bcm2711_display *display, const struct bcm2711_flip_primary *primary, const struct bcm2711_flip_overlay *overlays);
 static uint64_t read_bandwidth(const struct bcm2711_display *display, const struct bcm2711_flip_primary *primary, const struct bcm2711_flip_overlay *overlays);
 static int view_changes_locked(struct bcm2711_display *display, struct bcm2711_flip_change *changes, uint32_t count, struct bcm2711_flip_primary *primary, struct bcm2711_flip_overlay *overlays, uint32_t *retired);
-static int check_overlay(const struct bcm2711_display *display, const struct bcm2711_flip_overlay *overlay);
+static int check_overlay(const struct bcm2711_display *display, const struct bcm2711_flip_overlay *overlay, uint32_t index);
+static int check_picture(const struct bcm2711_flip_overlay *overlay, uint32_t index);
 static void apply_changes_locked(struct bcm2711_display *display, struct bcm2711_flip_change *changes, uint32_t count, const struct bcm2711_flip_primary *primary, const struct bcm2711_flip_overlay *overlays);
-static uint32_t overlay_words(const struct bcm2711_flip_overlay *overlay, uint32_t index, uint32_t *words);
+static void overlay_view(const struct bcm2711_flip_overlay *overlay, struct hvs6_overlay *view);
+static void plane_places(const struct bcm2711_display *display, struct hvs6_plane_places *places);
+static bool below_shown(const struct bcm2711_flip_overlay *overlays);
+static void log_picture_list(struct bcm2711_display *display, const struct bcm2711_flip_overlay *overlays);
 static bool overlay_scaled(const struct bcm2711_flip_overlay *overlay);
 static int raise_clock(struct bcm2711_display *display, uint32_t required);
 static void lower_clock(struct bcm2711_display *display, uint32_t hz);
@@ -104,6 +124,7 @@ static uint32_t write_list_locked(struct bcm2711_display *display, uint32_t slot
 static void publish_list(struct bcm2711_display *display, uint32_t list, bool fresh);
 static uint32_t slot_list(const struct bcm2711_display *display, uint32_t slot);
 static uint32_t console_list(const struct bcm2711_display *display);
+static uint32_t filter_list(const struct bcm2711_display *display);
 static uint32_t console_words(const struct bcm2711_display *display, uint32_t *words);
 static uint32_t cursor_words(const struct bcm2711_display *display, uint32_t *words);
 static void adopt_slot_locked(struct bcm2711_display *display, uint32_t index, uint32_t current);
@@ -147,6 +168,9 @@ int
 bcm2711_display_flip_attach(
 	struct bcm2711_display *display)
 {
+	uint32_t filter[HVS6_FILTER_WORDS];
+	uint32_t list;
+	uint32_t index;
 	unsigned long enabled;
 	int error;
 
@@ -156,13 +180,24 @@ bcm2711_display_flip_attach(
 	if (display->port >= BCM2711_TIMING_COUNT || display->channel != display->port)
 		return EINVAL;
 
-	/* The register window reaches past the last word of the third list slot. */
+	/* The register window reaches past the last word of the filter kernel, after the third list slot. */
 	if (display->compositor.mapped == NULL)
 		return ENODEV;
-	if (display->compositor.size < BCM2712_HVS_LIST_MEMORY + 4U * (slot_list(display, BCM2711_FLIP_SLOTS - 1U) + BCM2712_HVS_SLOT_WORDS))
+	if (display->compositor.size < BCM2712_HVS_LIST_MEMORY + 4U * (filter_list(display) + HVS6_FILTER_WORDS))
 		return ENODEV;
 	if (display->timing[display->port].mapped == NULL || display->timing[display->port].size < 0x2cU)
 		return ENODEV;
+
+	/*
+	 * The polyphase filter kernel every scaled channel reads (an NV12
+	 * picture's CbCr channel always is), written once into list memory no
+	 * list names yet.
+	 */
+	hvs6_filter_words(filter);
+	list = filter_list(display);
+	for (index = 0; index < HVS6_FILTER_WORDS; index++)
+		kern_mmio_write32(display->compositor.mapped + BCM2712_HVS_LIST_MEMORY + (list + index) * 4U, filter[index]);
+	kern_io_write_barrier();
 
 	/* Claims the boot primary only when no competing display state is present. */
 	enabled = spin_lock_irqsave(&display->flip.guard);
@@ -182,6 +217,17 @@ bcm2711_display_flip_attach(
 	/* Publishes permission to submit only after the hardware ownership check. */
 	display->flip.attached = true;
 	display->flip.core_hz = display->console_core_hz;
+
+	/*
+	 * What the overlays show: RGB32 at its own size (scaling is refused for
+	 * now), below the primary as well as above.  The first overlay also
+	 * shows NV12 at its own size, which is not reported until it scales
+	 * too: a compositor would offer it every video, and most need scaling.
+	 */
+	display->overlay_formats = GPU_DISPLAY_FORMAT_BGRA8888 | GPU_DISPLAY_FORMAT_RGBA8888;
+	display->overlay_scaling = 0;
+	display->overlay_max_src_width = 4096U;
+	display->overlay_below = true;
 
 	spin_unlock_irqrestore(&display->flip.guard, enabled);
 
@@ -361,7 +407,7 @@ bcm2711_display_flip_record(
 	uint32_t attempt;
 	void *mapping;
 	void *console_mapping;
-	bool console_shown;
+	bool hidden;
 	int error;
 
 	/* Rejects unrepresentable geometry before touching ownership or hardware. */
@@ -377,19 +423,6 @@ bcm2711_display_flip_record(
 	if (error != 0)
 		return error;
 
-	/* The frame and, when it shows through, the console are cleaned from this thread. */
-	mapping = kern_pmem_to_kernel(primary->frame.physical);
-	if (mapping == NULL)
-		return EFAULT;
-	console_shown = !console_hidden(display, primary);
-	console_mapping = NULL;
-	if (console_shown) {
-		/* The lower console may have received newer cached text since the takeover. */
-		console_mapping = kern_pmem_to_kernel(display->screen.physical);
-		if (console_mapping == NULL)
-			return EFAULT;
-	}
-
 	/* Images replaced by adopted lists go first, so the waiting room has space. */
 	bcm2711_display_flip_reap(display);
 
@@ -399,6 +432,19 @@ bcm2711_display_flip_record(
 	kern_memcpy(overlays, display->flip.overlays, sizeof(overlays));
 
 	spin_unlock_irqrestore(&display->flip.guard, enabled);
+
+	/* The frame and, when it shows through, the console are cleaned from this thread. */
+	mapping = kern_pmem_to_kernel(primary->frame.physical);
+	if (mapping == NULL)
+		return EFAULT;
+	hidden = console_hidden(display, primary, overlays);
+	console_mapping = NULL;
+	if (!hidden) {
+		/* The lower console may have received newer cached text since the takeover. */
+		console_mapping = kern_pmem_to_kernel(display->screen.physical);
+		if (console_mapping == NULL)
+			return EFAULT;
+	}
 
 	/* Computes the clock the new list needs and the cache work outside the guard. */
 	required = required_clock(display, primary, overlays);
@@ -581,6 +627,7 @@ bcm2711_display_flip_commit(
 	uint32_t attempt;
 	uint32_t index;
 	bool recorded;
+	bool picture_log;
 	void *mapping;
 	int error;
 
@@ -703,11 +750,22 @@ bcm2711_display_flip_commit(
 			(void)publish_locked(display);
 		}
 
+		/* The first state with an NV12 picture is logged once a boot, after the guard. */
+		picture_log = false;
+		if (recorded && !display->flip.nv12_logged && overlays[0].shown && overlays[0].frame.format == BCM2711_FLIP_FORMAT_NV12) {
+			display->flip.nv12_logged = true;
+			picture_log = true;
+		}
+
 		/* The record's number (or the state's, when nothing was recorded) and the adopted one. */
 		*serial = display->flip.state_serial;
 		*adopted = display->flip.adopted_serial;
 
 		spin_unlock_irqrestore(&display->flip.guard, enabled);
+
+		/* The words of the picture's list, for the hardware's first reading of one. */
+		if (picture_log)
+			log_picture_list(display, overlays);
 
 		/* Succeeded: the planes show from the refresh boundary that adopts a list with them. */
 		return 0;
@@ -1448,14 +1506,24 @@ encode_plane(
 	return 0;
 }
 
-/* Tells whether an opaque primary at the origin covers the whole output, so the console cannot show. */
+/*
+ * Tells whether the primary leaves the console out of the list: it covers
+ * the whole output from the origin and is opaque, or an overlay lies below
+ * it.  The primary is then translucent only to show that overlay through
+ * the hole it leaves; outside the hole it is opaque, as a compositor that
+ * stacks a video below draws it, so the console would never show.  The
+ * one decision for the list, its cache work and its bandwidth.
+ */
 static bool
 console_hidden(
 	const struct bcm2711_display *display,
-	const struct bcm2711_flip_primary *primary)
+	const struct bcm2711_flip_primary *primary,
+	const struct bcm2711_flip_overlay *overlays)
 {
-	/* A hidden or translucent primary lets the console through. */
-	if (!primary->shown || primary->premultiplied)
+	bool below;
+
+	/* A hidden primary lets the console through. */
+	if (!primary->shown)
 		return false;
 
 	/* A primary away from the origin or smaller than the output leaves console pixels. */
@@ -1464,8 +1532,17 @@ console_hidden(
 	if (primary->frame.width != display->screen.width || primary->frame.height != display->screen.height)
 		return false;
 
-	/* Succeeded: no console pixel can show. */
-	return true;
+	/* A whole-output opaque primary hides it. */
+	if (!primary->premultiplied)
+		return true;
+
+	/* A translucent one hides it only when it shows an overlay below through its hole. */
+	below = below_shown(overlays);
+	if (below)
+		return true;
+
+	/* Succeeded: the driver's own translucent frame lets the console through. */
+	return false;
 }
 
 /*
@@ -1489,9 +1566,10 @@ required_clock(
 
 /*
  * Computes the bytes per second the HVS reads for a list of these planes:
- * each shown plane's source pixels, four bytes each, every refresh, and a
- * vertically reduced overlay's as many times as its reduction rounded up
- * (it reads that many source rows in one output row's time).
+ * each shown plane's source pixels every refresh, four bytes each for
+ * RGB32 and one and a half for NV12, and a vertically reduced overlay's as
+ * many times as its reduction rounded up (it reads that many source rows
+ * in one output row's time).
  */
 static uint64_t
 read_bandwidth(
@@ -1499,18 +1577,19 @@ read_bandwidth(
 	const struct bcm2711_flip_primary *primary,
 	const struct bcm2711_flip_overlay *overlays)
 {
+	uint64_t bytes;
 	uint64_t pixels;
 	uint64_t rows;
 	uint32_t index;
 	bool hidden;
 
-	/* The primary, and the console when it shows through. */
-	pixels = 0;
+	/* The primary, and the console when it shows through, four bytes a pixel. */
+	bytes = 0;
 	if (primary->shown)
-		pixels = (uint64_t)primary->frame.width * primary->frame.height;
-	hidden = console_hidden(display, primary);
+		bytes = (uint64_t)primary->frame.width * primary->frame.height * 4U;
+	hidden = console_hidden(display, primary, overlays);
 	if (!hidden)
-		pixels += (uint64_t)display->screen.width * display->screen.height;
+		bytes += (uint64_t)display->screen.width * display->screen.height * 4U;
 
 	/* Every shown overlay's source rectangle, times its vertical reduction rounded up. */
 	for (index = 0; index < BCM2711_FLIP_OVERLAYS; index++) {
@@ -1518,11 +1597,18 @@ read_bandwidth(
 		if (!overlays[index].shown)
 			continue;
 		rows = (overlays[index].src_height + overlays[index].dst_height - 1U) / overlays[index].dst_height;
-		pixels += (uint64_t)overlays[index].src_width * overlays[index].src_height * rows;
+		pixels = (uint64_t)overlays[index].src_width * overlays[index].src_height * rows;
+		if (overlays[index].frame.format == BCM2711_FLIP_FORMAT_NV12) {
+			/* A Y byte a pixel and a CbCr pair every four. */
+			bytes += pixels * 3U / 2U;
+		} else {
+			/* Four bytes a pixel. */
+			bytes += pixels * 4U;
+		}
 	}
 
-	/* Four bytes a pixel at the mode's refresh rate. */
-	return pixels * 4U * display->refresh_millihz / 1000U;
+	/* Succeeded: those bytes at the mode's refresh rate. */
+	return bytes * display->refresh_millihz / 1000U;
 }
 
 /*
@@ -1798,9 +1884,10 @@ publish_locked(
 /*
  * Writes a list made from the recorded state into an unused slot.
  *
- * The list is the console (unless an opaque full-screen primary hides it),
- * the primary, the cursor and the terminator, in that order from the bottom.
- * Returns the list's address; the slot records what the list names.
+ * The list is, from the bottom, the console (unless the primary hides it),
+ * the overlays below the primary, the primary, the overlays above it, the
+ * cursor and the terminator (hvs6_list_stack()).  Returns the list's
+ * address; the slot records what the list names.
  */
 static uint32_t
 write_list_locked(
@@ -1809,47 +1896,60 @@ write_list_locked(
 {
 	struct drv_bcm2711_boot_screen extent;
 	struct bcm2711_flip_primary *primary;
+	struct hvs6_list_parts parts;
+	struct hvs6_plane_places places;
+	struct hvs6_overlay view;
+	uint32_t console[FLIP_CONSOLE_MAX_WORDS];
+	uint32_t primary_words[FLIP_PLANE_WORDS];
+	uint32_t cursor[FLIP_PLANE_WORDS];
 	uint32_t words[FLIP_LIST_MAX_WORDS];
 	uint32_t count;
-	uint32_t cursor;
 	uint32_t index;
 	uint32_t list;
 	bool hidden;
 	int error;
 
-	/* The console below everything, unless the primary covers it. */
+	/* The console below everything, unless the primary hides it. */
 	primary = &display->flip.primary;
-	count = 0;
-	hidden = console_hidden(display, primary);
-	if (!hidden)
-		count += console_words(display, words);
+	kern_memset(&parts, 0, sizeof(parts));
+	hidden = console_hidden(display, primary, display->flip.overlays);
+	if (!hidden) {
+		parts.console = console;
+		parts.console_words = console_words(display, console);
+	}
 
 	/* The primary at its place, opaque or with premultiplied alpha; it was checked when recorded. */
 	if (primary->shown) {
 		extent = display->screen;
 		extent.width = primary->frame.width;
 		extent.height = primary->frame.height;
-		error = encode_plane(&extent, &primary->frame, BCM2712_UPM_PRIMARY, words + count);
+		error = encode_plane(&extent, &primary->frame, BCM2712_UPM_PRIMARY, primary_words);
 		if (error != 0)
 			__builtin_trap();
-		words[count + 1U] = (primary->y << 16) | primary->x;
+		primary_words[1] = (primary->y << 16) | primary->x;
 		if (primary->premultiplied) {
 			/* Per-pixel alpha instead of the fixed one, premultiplied. */
-			words[count] &= ~(3U << 18);
-			words[count + 2U] = FLIP_ALPHA_PREMULTIPLIED;
+			primary_words[0] &= ~(3U << 18);
+			primary_words[2] = FLIP_ALPHA_PREMULTIPLIED;
 		}
-		count += FLIP_PLANE_WORDS;
+		parts.primary = primary_words;
 	}
 
-	/* The overlays above the primary, in plane order. */
-	for (index = 0; index < BCM2711_FLIP_OVERLAYS; index++)
-		count += overlay_words(&display->flip.overlays[index], index, words + count);
+	/* Each overlay's plane, in plane order, with where it stacks; each was checked when recorded. */
+	plane_places(display, &places);
+	for (index = 0; index < BCM2711_FLIP_OVERLAYS; index++) {
+		/* A hidden overlay adds no words. */
+		overlay_view(&display->flip.overlays[index], &view);
+		parts.overlay_counts[index] = hvs6_overlay_words(&view, index, &places, parts.overlay_words[index]);
+		parts.overlay_below[index] = view.below;
+	}
 
 	/* The cursor on top, clipped to the output; it adds nothing when hidden or wholly outside. */
-	cursor = cursor_words(display, words + count);
-	count += cursor;
+	parts.cursor = cursor;
+	parts.cursor_words = cursor_words(display, cursor);
 
-	/* The terminator follows every plane. */
+	/* The planes stacked from the bottom, then the terminator. */
+	count = hvs6_list_stack(&parts, words);
 	words[count] = FLIP_LIST_END;
 	count++;
 
@@ -1866,7 +1966,7 @@ write_list_locked(
 	if (primary->shown)
 		display->flip.slots[slot].frame = primary->frame;
 	display->flip.slots[slot].cursor_image = 0;
-	if (cursor != 0)
+	if (parts.cursor_words != 0)
 		display->flip.slots[slot].cursor_image = display->flip.cursor.physical;
 
 	/* Succeeded: the complete list waits in its slot. */
@@ -1931,6 +2031,15 @@ console_list(
 
 	/* Succeeded: its first word. */
 	return hvs6->own_head;
+}
+
+/* Returns the filter kernel's address in list-memory words: right after the third slot. */
+static uint32_t
+filter_list(
+	const struct bcm2711_display *display)
+{
+	/* Succeeded: the word after the last slot's. */
+	return slot_list(display, BCM2711_FLIP_SLOTS);
 }
 
 /*
@@ -2205,13 +2314,17 @@ view_changes_locked(
 			/* A kept image needs one recorded before. */
 			if (change->image) {
 				overlay->frame = change->frame;
+				overlay->chroma_offset = change->chroma_offset;
+				overlay->colour = change->colour;
+				overlay->full_range = change->full_range;
 				overlay->hold = change->hold;
 			} else if (overlay->frame.width == 0) {
 				return EINVAL;
 			}
 
-			/* The overlay's rectangles, checked against its image and the output. */
+			/* The overlay's stacking and rectangles, checked against its image and the output. */
 			overlay->shown = true;
+			overlay->below = change->below;
 			overlay->src_x = change->src_x;
 			overlay->src_y = change->src_y;
 			overlay->src_width = change->src_width;
@@ -2220,7 +2333,7 @@ view_changes_locked(
 			overlay->dst_y = change->dst_y;
 			overlay->dst_width = change->dst_width;
 			overlay->dst_height = change->dst_height;
-			error = check_overlay(display, overlay);
+			error = check_overlay(display, overlay, change->plane - 1U);
 			if (error != 0)
 				return error;
 		} else {
@@ -2249,30 +2362,44 @@ view_changes_locked(
 	return 0;
 }
 
-/* Checks that an overlay shows a part of an encodable image, inside the output and within the scaling limits. */
+/*
+ * Checks that an overlay (index 0 or 1) shows a part of an encodable image,
+ * inside the output and within the scaling limits.
+ */
 static int
 check_overlay(
 	const struct bcm2711_display *display,
-	const struct bcm2711_flip_overlay *overlay)
+	const struct bcm2711_flip_overlay *overlay,
+	uint32_t index)
 {
 	const struct drv_bcm2711_boot_screen *frame;
 	bool overlap;
 	bool scaled;
+	int error;
 
-	/* An encodable image: a known byte order, aligned rows inside the 40 bits a plane names. */
+	/* An encodable image inside the 40 bits a plane names: RGB32 rows, or an NV12 picture. */
 	frame = &overlay->frame;
-	if (frame->format > 1U)
-		return EINVAL;
 	if (frame->width == 0 || frame->width > 4096U || frame->height == 0 || frame->height > 4096U)
 		return EINVAL;
 	if ((frame->physical & 3U) != 0 || frame->physical >= FLIP_ADDRESS_END)
 		return EINVAL;
 	if (frame->size == 0 || frame->size > FLIP_ADDRESS_END - frame->physical)
 		return EINVAL;
-	if (frame->pitch < frame->width * 4U || frame->pitch > FLIP_PITCH_MAX || (frame->pitch & 3U) != 0)
+	if (frame->format == BCM2711_FLIP_FORMAT_NV12) {
+		/* The picture's halves, its pixel memory and its source. */
+		error = check_picture(overlay, index);
+		if (error != 0)
+			return error;
+	} else if (frame->format <= BCM2711_FLIP_FORMAT_RGBA) {
+		/* Aligned four-byte rows inside the image's bytes. */
+		if (frame->pitch < frame->width * 4U || frame->pitch > FLIP_PITCH_MAX || (frame->pitch & 3U) != 0)
+			return EINVAL;
+		if ((uint64_t)frame->pitch * frame->height > frame->size)
+			return EINVAL;
+	} else {
+		/* No other format. */
 		return EINVAL;
-	if ((uint64_t)frame->pitch * frame->height > frame->size)
-		return EINVAL;
+	}
 
 	/* The console is never scanned out from storage that also holds a frame. */
 	overlap = frames_overlap(frame, &display->screen);
@@ -2307,6 +2434,51 @@ check_overlay(
 		return ENOSPC;
 
 	/* Succeeded: the overlay can be encoded into any later list. */
+	return 0;
+}
+
+/*
+ * Checks an NV12 picture an overlay shows: only the first overlay, whose
+ * pixel memory is split between the two halves (so a row is at most
+ * HVS6_NV12_PITCH_MAX bytes); rows of at least the width, on four bytes;
+ * the CbCr rows after the Y rows and inside the image's bytes; a source of
+ * even place and size, at least FLIP_NV12_MIN on each axis, so a CbCr pair
+ * is never split; and a CbCr line that fits the overlay's part of the line
+ * buffer.
+ */
+static int
+check_picture(
+	const struct bcm2711_flip_overlay *overlay,
+	uint32_t index)
+{
+	const struct drv_bcm2711_boot_screen *frame;
+	uint32_t lines;
+
+	/* The first overlay's split pixel memory, and rows that fit it. */
+	frame = &overlay->frame;
+	if (index != 0)
+		return EINVAL;
+	if (frame->pitch < frame->width || frame->pitch > HVS6_NV12_PITCH_MAX || (frame->pitch & 3U) != 0)
+		return EINVAL;
+
+	/* The CbCr rows after the Y rows, every row inside the image's bytes. */
+	if ((overlay->chroma_offset & 3U) != 0 || overlay->chroma_offset < (uint64_t)frame->pitch * frame->height)
+		return EINVAL;
+	if ((uint64_t)overlay->chroma_offset + (uint64_t)frame->pitch * (frame->height / 2U) > frame->size)
+		return EINVAL;
+
+	/* A source of even place and size, never too small. */
+	if (((overlay->src_x | overlay->src_y | overlay->src_width | overlay->src_height) & 1U) != 0)
+		return EINVAL;
+	if (overlay->src_width < FLIP_NV12_MIN || overlay->src_height < FLIP_NV12_MIN)
+		return EINVAL;
+
+	/* The CbCr channel's lines in the overlay's part of the line buffer. */
+	lines = hvs6_nv12_line_buffer_words(overlay->src_width);
+	if (lines > HVS6_LINE_BUFFER_REGION)
+		return ENOSPC;
+
+	/* Succeeded: the picture can be encoded. */
 	return 0;
 }
 
@@ -2354,46 +2526,103 @@ apply_changes_locked(
 	display->flip.planes_generation++;
 }
 
-/*
- * Encodes one overlay's plane: its source rectangle at its destination, with
- * per-pixel premultiplied alpha, unscaled in eight words with the overlay's
- * own pixel memory (index picks it).
- */
-static uint32_t
-overlay_words(
+/* Describes a recorded overlay as the planes' encoder reads it. */
+static void
+overlay_view(
 	const struct bcm2711_flip_overlay *overlay,
-	uint32_t index,
-	uint32_t *words)
+	struct hvs6_overlay *view)
 {
-	uint64_t start;
-	uint32_t order;
-	uint32_t memory;
+	/* The stacking, the image and its halves, and the rectangles. */
+	view->shown = overlay->shown;
+	view->below = overlay->below;
+	view->format = HVS6_FORMAT_BGRA;
+	if (overlay->frame.format == BCM2711_FLIP_FORMAT_RGBA)
+		view->format = HVS6_FORMAT_RGBA;
+	if (overlay->frame.format == BCM2711_FLIP_FORMAT_NV12)
+		view->format = HVS6_FORMAT_NV12;
+	view->physical = overlay->frame.physical;
+	view->pitch = overlay->frame.pitch;
+	view->chroma_offset = overlay->chroma_offset;
+	view->colour = overlay->colour;
+	view->full_range = overlay->full_range;
+	view->src_x = overlay->src_x;
+	view->src_y = overlay->src_y;
+	view->src_width = overlay->src_width;
+	view->src_height = overlay->src_height;
+	view->dst_x = overlay->dst_x;
+	view->dst_y = overlay->dst_y;
+	view->dst_width = overlay->dst_width;
+	view->dst_height = overlay->dst_height;
+}
 
-	/* A hidden overlay adds no plane. */
-	if (!overlay->shown)
-		return 0;
+/*
+ * Names the places the overlays' planes use: each overlay's own pixel
+ * memory for RGB32, the first overlay's part of the line buffer (its first
+ * half) and the filter kernel's list word.
+ */
+static void
+plane_places(
+	const struct bcm2711_display *display,
+	struct hvs6_plane_places *places)
+{
+	/* The pixel memory, the line buffer and the kernel. */
+	places->rgb_memory[0] = BCM2712_UPM_OVERLAY0;
+	places->rgb_memory[1] = BCM2712_UPM_OVERLAY1;
+	places->line_buffer = 0;
+	places->filter = filter_list(display);
+}
 
-	/* The source rectangle starts that many rows and columns into the image. */
-	start = overlay->frame.physical + (uint64_t)overlay->src_y * overlay->frame.pitch + overlay->src_x * 4U;
-	order = 2;
-	if (overlay->frame.format == 1)
-		order = 3;
-	memory = BCM2712_UPM_OVERLAY0;
-	if (index == 1U)
-		memory = BCM2712_UPM_OVERLAY1;
+/* Tells whether a shown overlay of a state lies below the primary. */
+static bool
+below_shown(
+	const struct bcm2711_flip_overlay *overlays)
+{
+	uint32_t index;
 
-	/* The same eight words as the cursor's, at the destination and with the source's size. */
-	words[0] = FLIP_CONTROL_BLENDED | (order << 13);
-	words[1] = (overlay->dst_y << 16) | overlay->dst_x;
-	words[2] = FLIP_ALPHA_PREMULTIPLIED;
-	words[3] = ((overlay->src_height - 1U) << 16) | (overlay->src_width - 1U);
-	words[4] = FLIP_CONTEXT;
-	words[5] = memory | (uint32_t)((start >> 32) & 0xffU);
-	words[6] = (uint32_t)start;
-	words[7] = overlay->frame.pitch;
+	/* Looks for a shown overlay stacked below. */
+	for (index = 0; index < BCM2711_FLIP_OVERLAYS; index++) {
+		/* Only a shown one counts. */
+		if (overlays[index].shown && overlays[index].below)
+			return true;
+	}
 
-	/* Succeeded: one unscaled plane. */
-	return FLIP_PLANE_WORDS;
+	/* Succeeded: none lies below. */
+	return false;
+}
+
+/*
+ * Logs the words of the first NV12 picture's plane a commit recorded, and
+ * where the picture lies, so the hardware's reading of it can be checked
+ * against the encoding; thread context, no lock held.
+ */
+static void
+log_picture_list(
+	struct bcm2711_display *display,
+	const struct bcm2711_flip_overlay *overlays)
+{
+	struct hvs6_plane_places places;
+	struct hvs6_overlay view;
+	uint32_t words[HVS6_OVERLAY_MAX_WORDS];
+	uint32_t count;
+	uint32_t index;
+
+	/* The first overlay's plane as the lists encode it. */
+	plane_places(display, &places);
+	overlay_view(&overlays[0], &view);
+	count = hvs6_overlay_words(&view, 0, &places, words);
+
+	/* The picture, then its words, four to a line. */
+	kern_logf("hvs6: nv12 plane %ux%u pitch %u cbcr +%u colour %u full %u below %u at %u,%u words %u\n",
+		  view.src_width, view.src_height, view.pitch, view.chroma_offset, view.colour,
+		  view.full_range ? 1U : 0U, view.below ? 1U : 0U, view.dst_x, view.dst_y, count);
+	for (index = 0; index < count; index += 4U) {
+		/* Four words, or the last ones. */
+		kern_logf("hvs6: nv12 word %2u: %08x %08x %08x %08x\n", index,
+			  words[index],
+			  index + 1U < count ? words[index + 1U] : 0U,
+			  index + 2U < count ? words[index + 2U] : 0U,
+			  index + 3U < count ? words[index + 3U] : 0U);
+	}
 }
 
 /* Tells whether an overlay is shown at another size than its source. */

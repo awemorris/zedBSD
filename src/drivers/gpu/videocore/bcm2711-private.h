@@ -199,6 +199,18 @@ struct bcm2711_display {
 	bool scanout_started;
 	uint32_t refresh_millihz;
 
+	/*
+	 * What the flip code's overlays can show, set by its attach before the
+	 * display device is published, which reports it (GPU_DISPLAY_OVERLAY_INFO):
+	 * the formats (GPU_DISPLAY_FORMAT_*), the scaling (GPU_DISPLAY_OVERLAY_SCALE_*),
+	 * the widest source a scaled overlay reads (an unscaled one is bounded by
+	 * the output), and whether an overlay may lie below the primary.
+	 */
+	uint32_t overlay_formats;
+	uint32_t overlay_scaling;
+	uint32_t overlay_max_src_width;
+	bool overlay_below;
+
 	/* The initial scanout captures the provider ceiling and the sole output bandwidth requirement. */
 	uint32_t max_core_hz;
 	uint32_t console_core_hz;

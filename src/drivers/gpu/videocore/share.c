@@ -11,6 +11,7 @@
 #include <uapi/errno.h>
 
 #include "drivers/gpu/videocore/share.h"
+#include "drivers/gpu/videocore/share-image.h"
 
 /* One immutable capability keeps its page vector and allocation alive together. */
 struct bcm2711_shared {
@@ -297,33 +298,21 @@ bcm2711_shared_description(
 
 /*
  * Validates the entire linear image and actual native physical extent before import.
+ *
+ * RGB32 rows, or an NV12 picture's two halves (share-image.h), inside the
+ * allocation, in a run below one GiB.
  */
 int
 bcm2711_shared_image(
 	const struct bcm2711_buffer *buffer,
 	const struct gpu_image_descriptor *image)
 {
-	uint64_t bytes;
+	int error;
 
-	/* Both native devices accept only the two complete four-byte linear color layouts. */
-	if (image->width == 0 ||
-	    image->width > UINT32_MAX / 4U ||
-	    image->height == 0)
-		return EINVAL;
-	if (image->format != GPU_PIXEL_BGRA8888 && image->format != GPU_PIXEL_RGBA8888)
-		return ENOTSUP;
-	if (image->tiling != GPU_IMAGE_LINEAR || image->allocation_bytes != buffer->bytes)
-		return ENOTSUP;
-	if (image->stride < image->width * 4U || (image->stride & 3U) != 0)
-		return EINVAL;
-	if ((image->offset & 3U) != 0 || image->offset > buffer->bytes)
-		return EINVAL;
-	bytes = (uint64_t)image->stride * image->height;
-	if (bytes > buffer->bytes - image->offset)
-		return EINVAL;
-	if (buffer->memory.paddr > 0x3fffffffU ||
-	    buffer->memory.size - 1U > 0x3fffffffU - buffer->memory.paddr)
-		return ENOTSUP;
+	/* The layout against the allocation's bytes and its physical run. */
+	error = bcm2711_share_image_check(buffer->bytes, buffer->memory.paddr, buffer->memory.size, image);
+	if (error != 0)
+		return error;
 
 	/* Succeeded: no image row or native DMA address leaves the retained allocation. */
 	return 0;

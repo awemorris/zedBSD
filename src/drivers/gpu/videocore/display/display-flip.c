@@ -29,6 +29,7 @@
 #include <kern/klog.h>
 #include <kern/sched.h>
 #include <uapi/errno.h>
+#include <uapi/gpu-display.h>
 
 #include "drivers/gpu/videocore/bcm2711-private.h"
 #include "drivers/gpu/videocore/buffer.h"
@@ -189,6 +190,16 @@ bcm2711_display_flip_attach(
 	/* Publishes permission to submit only after the hardware ownership check. */
 	display->flip.attached = true;
 	display->flip.core_hz = display->console_core_hz;
+
+	/*
+	 * What the overlays show: RGB32 scaled up or down on either axis, above
+	 * the primary; a vertically scaled overlay's line buffer holds 2048
+	 * pixels, so a source is no wider than that when it may scale.
+	 */
+	display->overlay_formats = GPU_DISPLAY_FORMAT_BGRA8888 | GPU_DISPLAY_FORMAT_RGBA8888;
+	display->overlay_scaling = GPU_DISPLAY_OVERLAY_SCALE_UP | GPU_DISPLAY_OVERLAY_SCALE_DOWN_X | GPU_DISPLAY_OVERLAY_SCALE_DOWN_Y;
+	display->overlay_max_src_width = 2048U;
+	display->overlay_below = false;
 
 	spin_unlock_irqrestore(&display->flip.guard, enabled);
 

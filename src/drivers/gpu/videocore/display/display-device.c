@@ -130,7 +130,8 @@ static int copy_present(struct display_device *controller, struct display_sessio
 static int output_adoption_wait(void *opaque, void *private_session, uint64_t lease, uint64_t *sequence, uint64_t *adopted);
 static void lease_owner(struct display_session *session, uint64_t lease, struct bcm2711_flip_owner *owner);
 static int output_commit(void *opaque, void *private_session, void *const *objects, const struct gpu_image_descriptor *const *images, struct gpu_display_commit *request);
-static int commit_change(struct display_device *controller, struct display_session *session, void *object, const struct gpu_display_plane_state *state, struct bcm2711_flip_change *change);
+static int commit_change(struct display_device *controller, struct display_session *session, void *object, const struct gpu_image_descriptor *image, const struct gpu_display_plane_state *state, struct bcm2711_flip_change *change);
+static int commit_picture(const struct gpu_image_descriptor *image, const struct gpu_display_plane_state *state, struct bcm2711_flip_change *change);
 static int output_overlay_info(void *opaque, void *private_session, struct gpu_display_overlay_info *request);
 static int output_cursor_set(void *opaque, void *private_session, void *private_resource, const struct gpu_display_cursor_image *request);
 static int output_cursor_move(void *opaque, void *private_session, const struct gpu_display_cursor_move *request);
@@ -1245,9 +1246,6 @@ output_commit(
 	uint32_t index;
 	int error;
 
-	/* The HVS scans linear rows only; the planes' words describe them, not the descriptors. */
-	(void)images;
-
 	/* Only the lease's own open changes its planes, on the output generation it leases. */
 	controller = opaque;
 	session = private_session;
@@ -1264,7 +1262,7 @@ output_commit(
 	kern_memset(changes, 0, sizeof(changes));
 	for (index = 0; index < request->count; index++) {
 		/* The plane's flags and rectangles; a named image is described below. */
-		error = commit_change(controller, session, objects[index], &request->planes[index], &changes[index]);
+		error = commit_change(controller, session, objects[index], images[index], &request->planes[index], &changes[index]);
 		if (error != 0)
 			break;
 	}
@@ -1302,24 +1300,34 @@ output_commit(
 	return 0;
 }
 
-/* Describes one plane's state of a commit, taking a reference to a named image. */
+/*
+ * Describes one plane's state of a commit, taking a reference to a named image.
+ *
+ * The image's format is named, never guessed: RGB32 in either byte order,
+ * or (for an overlay) NV12 in linear rows, whose CbCr rows and colour come
+ * from the descriptor its import carried (image, NULL for none).  The flip
+ * state's backend refuses a format it cannot show.
+ */
 static int
 commit_change(
 	struct display_device *controller,
 	struct display_session *session,
 	void *object,
+	const struct gpu_image_descriptor *image,
 	const struct gpu_display_plane_state *state,
 	struct bcm2711_flip_change *change)
 {
 	struct display_resource *resource;
 	uint64_t bytes;
+	int error;
 
-	/* The plane, its serial, whether it shows and its rectangles. */
-	(void)controller;
+	/* The plane, its serial, whether it shows and where it stacks, and its rectangles. */
 	change->plane = state->plane;
 	change->serial = state->serial;
 	if ((state->flags & GPU_DISPLAY_PLANE_SHOWN) != 0U)
 		change->shown = true;
+	if ((state->flags & GPU_DISPLAY_PLANE_BELOW) != 0U)
+		change->below = true;
 	change->src_x = state->src_x;
 	change->src_y = state->src_y;
 	change->src_width = state->src_width;
@@ -1341,7 +1349,26 @@ commit_change(
 		return EINVAL;
 	if (state->stride > 65535U)
 		return EINVAL;
-	bytes = (uint64_t)state->stride * state->height;
+
+	/* The format, and the bytes from the first pixel the planes read: an NV12 picture's run to its last CbCr row. */
+	change->frame = controller->native->screen;
+	if (state->format == GPU_PIXEL_BGRA8888) {
+		change->frame.format = BCM2711_FLIP_FORMAT_BGRA;
+		bytes = (uint64_t)state->stride * state->height;
+	} else if (state->format == GPU_PIXEL_RGBA8888) {
+		change->frame.format = BCM2711_FLIP_FORMAT_RGBA;
+		bytes = (uint64_t)state->stride * state->height;
+	} else if (state->format == GPU_PIXEL_NV12 && state->plane != 0) {
+		/* A picture's CbCr rows and colour, from its descriptor. */
+		change->frame.format = BCM2711_FLIP_FORMAT_NV12;
+		error = commit_picture(image, state, change);
+		if (error != 0)
+			return error;
+		bytes = (uint64_t)change->chroma_offset + (uint64_t)state->stride * (state->height / 2U);
+	} else {
+		/* No other format, and no picture on the primary. */
+		return EINVAL;
+	}
 	if (state->offset > resource->buffer->bytes || bytes > resource->buffer->bytes - state->offset)
 		return EINVAL;
 	if (resource->has_image) {
@@ -1355,22 +1382,62 @@ commit_change(
 
 	/* The image as the flip state reads it. */
 	change->image = true;
-	change->frame = controller->native->screen;
 	change->frame.physical = resource->buffer->memory.paddr + state->offset;
 	change->frame.size = bytes;
 	change->frame.width = state->width;
 	change->frame.height = state->height;
 	change->frame.pitch = state->stride;
 	change->frame.uncached = resource->buffer->uncached;
-	change->frame.format = 0;
-	if (state->format == GPU_PIXEL_RGBA8888)
-		change->frame.format = 1;
 
 	/* The state borrows the allocation with a reference of its own. */
 	bcm2711_buffer_retain(resource->buffer);
 	change->hold = resource->buffer;
 
 	/* Succeeded: the change names its image. */
+	return 0;
+}
+
+/*
+ * Describes an NV12 picture of a commit from the descriptor its import
+ * carried: linear rows only, the CbCr rows where the descriptor puts them
+ * (right after the Y rows when it names no offset, as for a picture with no
+ * descriptor at all), the colour space and range.  The core has checked
+ * that every row lies inside the storage.  Returns 0 or EINVAL.
+ */
+static int
+commit_picture(
+	const struct gpu_image_descriptor *image,
+	const struct gpu_display_plane_state *state,
+	struct bcm2711_flip_change *change)
+{
+	uint64_t offset;
+
+	/* A picture without a descriptor: tightly packed, in the space the compositor's composition shows. */
+	change->chroma_offset = state->stride * state->height;
+	change->colour = GPU_IMAGE_NV12_BT601;
+	change->full_range = false;
+	if (image == NULL)
+		return 0;
+
+	/* A descriptor of another format, or of a layout other than linear rows, says nothing the planes can read. */
+	if (image->format != GPU_PIXEL_NV12 || image->tiling != GPU_IMAGE_LINEAR)
+		return EINVAL;
+
+	/* The CbCr rows, when the descriptor places them. */
+	offset = (uint64_t)(image->layout_parameter & GPU_IMAGE_NV12_UV_OFFSET_MASK) << GPU_IMAGE_NV12_UV_OFFSET_SHIFT;
+	if (offset != 0U) {
+		/* Never inside the Y rows. */
+		if (offset < (uint64_t)state->stride * state->height || offset > UINT32_MAX)
+			return EINVAL;
+		change->chroma_offset = (uint32_t)offset;
+	}
+
+	/* The colour space and range. */
+	change->colour = (image->layout_parameter & GPU_IMAGE_NV12_COLORSPACE_MASK) >> GPU_IMAGE_NV12_COLORSPACE_SHIFT;
+	if ((image->layout_parameter & GPU_IMAGE_NV12_FULL_RANGE) != 0U)
+		change->full_range = true;
+
+	/* Succeeded: the picture's halves and colour. */
 	return 0;
 }
 
@@ -1394,20 +1461,19 @@ output_overlay_info(
 		return EINVAL;
 
 	/*
-	 * A part of an image as large as the output, scaled up or down on
-	 * either axis, shown anywhere inside it.  A vertically scaled overlay's
-	 * line buffer holds 2048 pixels, so the source is no wider than that
-	 * when the overlay may scale (an unscaled one may be wider; the commit
-	 * checks each case).
+	 * A part of an image as large as the output, shown anywhere inside it,
+	 * in the formats and with the scaling the backend's overlays have.  The
+	 * source is no wider than the backend reads (an unscaled one may be
+	 * wider on a backend that scales; the commit checks each case).
 	 */
 	request->max_src_width = controller->native->screen.width;
-	if (request->max_src_width > 2048U)
-		request->max_src_width = 2048U;
+	if (request->max_src_width > controller->native->overlay_max_src_width)
+		request->max_src_width = controller->native->overlay_max_src_width;
 	request->max_src_height = controller->native->screen.height;
 	request->max_dst_width = controller->native->screen.width;
 	request->max_dst_height = controller->native->screen.height;
-	request->flags = GPU_DISPLAY_OVERLAY_SCALE_UP | GPU_DISPLAY_OVERLAY_SCALE_DOWN_X | GPU_DISPLAY_OVERLAY_SCALE_DOWN_Y;
-	request->formats = GPU_DISPLAY_FORMAT_BGRA8888 | GPU_DISPLAY_FORMAT_RGBA8888;
+	request->flags = controller->native->overlay_scaling;
+	request->formats = controller->native->overlay_formats;
 
 	/* Succeeded: the overlay's limits until the mode changes. */
 	return 0;
@@ -1443,6 +1509,10 @@ bind_operations(
 	controller->display_operations.cursor_hide = output_cursor_hide;
 	controller->display_operations.adoption_wait = output_adoption_wait;
 	controller->display_operations.flags = DRV_GPU_DISPLAY_UNGATED;
+	if (controller->native->overlay_below) {
+		/* The backend's lists stack an overlay under the primary. */
+		controller->display_operations.flags |= DRV_GPU_DISPLAY_PLANE_BELOW;
+	}
 	controller->display_operations.commit = output_commit;
 	controller->display_operations.overlay_info = output_overlay_info;
 	controller->display_operations.edid = output_edid;
