@@ -50,6 +50,7 @@
 #define LINK_DPCD_SERVICE		0x201U
 #define LINK_DPCD_LANE_STATUS		0x202U
 #define LINK_DPCD_LANE_STATUS_BYTES	3U
+#define LINK_DPCD_CHECK_BYTES		4U
 #define LINK_DPCD_IRQ_BYTES		5U
 #define LINK_DPCD_LINK_SET		0x100U
 #define LINK_DPCD_LINK_SET_BYTES	2U
@@ -370,6 +371,53 @@ nvrtx_dp_link_on(
 }
 
 /*
+ * Reads the link a sink was trained to before the driver (the firmware's):
+ * the rate code, the lanes and whether enhanced framing is on.
+ *
+ * Returns 0, EINVAL when the sink names no lanes or no rate the source
+ * knows, or the error of the AUX read.
+ */
+int
+nvrtx_dp_link_read(
+	struct nvrtx_gpu *gpu,
+	uint32_t index,
+	struct nvrtx_dp_link *link,
+	int *enhanced)
+{
+	struct link_aux aux;
+	uint8_t set[LINK_DPCD_LINK_SET_BYTES];
+	uint32_t rate_khz;
+	int error;
+
+	/* The AUX channel of this output. */
+	aux.gpu = gpu;
+	aux.display_id = 1U << index;
+	aux.last_reply = 0U;
+	aux.last_status = 0U;
+
+	/* The rate and the lanes the sink was set to. */
+	error = link_aux_read(&aux, LINK_DPCD_LINK_SET, set, LINK_DPCD_LINK_SET_BYTES);
+	if (error != 0)
+		return error;
+
+	link->rate = set[0];
+	link->lanes = (uint32_t)set[1] & LINK_DPCD_LANES_MASK;
+	*enhanced = 0;
+	if (((uint32_t)set[1] & LINK_DPCD_ENHANCED_BIT) != 0U)
+		*enhanced = 1;
+
+	/* A link of no lanes or of a rate the source has no code for is no link. */
+	if (link->lanes != 1U && link->lanes != 2U && link->lanes != 4U)
+		return EINVAL;
+	rate_khz = nvrtx_dp_rate_khz(link->rate);
+	if (rate_khz == 0U)
+		return EINVAL;
+
+	/* Succeeded: the sink's link is known. */
+	return 0;
+}
+
+/*
  * Switches the output's link off: the resource manager is asked for no
  * lanes, at the rate the link had (the lowest when the link was not trained
  * by the driver).  A failure is logged; there is nothing more to do about it.
@@ -477,8 +525,10 @@ nvrtx_dp_stream(
 }
 
 /*
- * Reads the sink's lane status (3 bytes from 0x202) into sink_status and
- * says whether the first lanes are all locked, equalized and aligned.
+ * Reads the sink's lane status and its sink status (4 bytes from 0x202, the
+ * last one's bit 0 set while the sink's receiver is in step with the
+ * stream) into sink_status and says whether the first lanes are all
+ * locked, equalized and aligned.
  *
  * Returns 0 for a trained link, EIO when a lane is not, or the error of the
  * AUX read.
@@ -499,8 +549,8 @@ nvrtx_dp_check(
 	aux.last_reply = 0U;
 	aux.last_status = 0U;
 
-	/* The lane status. */
-	error = link_aux_read(&aux, LINK_DPCD_LANE_STATUS, sink_status, LINK_DPCD_LANE_STATUS_BYTES);
+	/* The lane status and the sink status. */
+	error = link_aux_read(&aux, LINK_DPCD_LANE_STATUS, sink_status, LINK_DPCD_CHECK_BYTES);
 	if (error != 0)
 		return error;
 

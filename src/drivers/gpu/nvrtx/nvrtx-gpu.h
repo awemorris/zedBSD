@@ -604,6 +604,14 @@ struct nvrtx_display_state {
 	struct nvrtx_dp_link dp_link;
 	int dp_link_on;
 	int dp_enhanced;
+	/*
+	 * The link the firmware had trained (dp_firmware_known set once it was
+	 * read), and a request that the next commit train the link again.
+	 */
+	struct nvrtx_dp_link dp_firmware_link;
+	int dp_firmware_enhanced;
+	int dp_firmware_known;
+	int dp_retrain;
 
 	/*
 	 * takeover: the outputs connected, what the lit output's EDID says, and
@@ -1001,6 +1009,7 @@ void nvrtx_display_stop(struct nvrtx_gpu *gpu);
 int nvrtx_dp_probe(struct nvrtx_gpu *gpu, uint32_t index);
 int nvrtx_dp_link_on(struct nvrtx_gpu *gpu, uint32_t index, const struct nvrtx_dp_link *link);
 void nvrtx_dp_link_off(struct nvrtx_gpu *gpu, uint32_t index);
+int nvrtx_dp_link_read(struct nvrtx_gpu *gpu, uint32_t index, struct nvrtx_dp_link *link, int *enhanced);
 int nvrtx_dp_stream(struct nvrtx_gpu *gpu, uint32_t head, uint32_t sor, uint32_t protocol, const struct nvrtx_disp_timing *timing, const struct nvrtx_dp_link *link);
 int nvrtx_dp_check(struct nvrtx_gpu *gpu, uint32_t index, uint32_t lanes, uint8_t *sink_status);
 int nvrtx_dp_irq(struct nvrtx_gpu *gpu, uint32_t index, int *gone, int *retrain);
