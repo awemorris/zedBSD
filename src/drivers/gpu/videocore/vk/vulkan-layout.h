@@ -39,6 +39,8 @@ struct bcm2711_vulkan_set_layout {
 	uint32_t storage;
 	/* The storage images a compute program reads and writes (a 7.1 engine's). */
 	uint32_t images;
+	/* The input attachments a fragment program reads (as images at its pixel). */
+	uint32_t inputs;
 	struct bcm2711_vulkan_binding_layout bindings[BCM2711_VULKAN_LAYOUT_BINDINGS];
 };
 

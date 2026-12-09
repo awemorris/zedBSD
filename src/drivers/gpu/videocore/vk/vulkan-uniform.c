@@ -260,7 +260,7 @@ prepare_word(
 
 			/* Both retained components precede any ordinary numerical binding selection. */
 			if (descriptor->view == NULL ||
-			    descriptor->sampler == NULL ||
+			    (descriptor->sampler == NULL && !descriptor->input) ||
 			    bindings == NULL)
 				return EINVAL;
 		}

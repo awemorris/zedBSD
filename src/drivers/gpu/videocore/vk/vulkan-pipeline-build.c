@@ -714,7 +714,7 @@ vertex_interface(
 				attribute = &pipeline->attributes[candidate];
 		}
 
-		/* Every consumed scalar requires a declared float source; native FIFO packing fills missing format components with zero/one. */
+		/* Every consumed scalar requires a declared source the fetch reads; native FIFO packing fills a 32-bit format's missing components with zero/one. */
 		if (attribute == NULL)
 			return ENOTSUP;
 		components = attribute_components(attribute->format);
@@ -726,7 +726,7 @@ vertex_interface(
 	return 0;
 }
 
-/* Classifies the admitted contiguous 32-bit float vertex formats without performing kernel floating-point arithmetic. */
+/* Classifies the vertex formats the fetch reads without performing kernel floating-point arithmetic. */
 static uint32_t
 attribute_components(
 	VkFormat format)

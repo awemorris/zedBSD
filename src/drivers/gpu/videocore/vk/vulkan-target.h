@@ -47,6 +47,14 @@
  *
  * view_mask is the subpass's views under multiview (bit n: view n, drawn
  * into layer n of each attachment's view), zero for a pass of one view.
+ *
+ * The subpass's input attachments are the attachments it reads at its own
+ * pixel as images: bit n of input_mask is attachment n, and of input_only
+ * the attachments it names only as inputs (not drawn into), which a
+ * framebuffer holds a view of apiece, each from input_initial before the
+ * pass to input_final after it.  input_layout is the layout the subpass
+ * reads each in; colour_subpass_layout and depth_subpass_layout the layout
+ * it uses each colour slot's attachment and its depth/stencil one in.
  */
 struct bcm2711_vulkan_pass {
 	struct bcm2711_vulkan_input_owner owner;
@@ -65,6 +73,20 @@ struct bcm2711_vulkan_pass {
 	bool depth_resolve;
 	VkAttachmentDescription depth_resolved;
 	uint32_t depth_resolve_attachment;
+	/*
+	 * The subpass's input attachments: bit n of input_mask is attachment n,
+	 * of input_only those the subpass names only as inputs; the layout the
+	 * subpass reads each in (input_layout), and an input-only one's layouts
+	 * before and after the pass.
+	 */
+	uint32_t input_mask;
+	uint32_t input_only;
+	VkImageLayout input_layout[BCM2711_VULKAN_PASS_ATTACHMENTS];
+	VkImageLayout input_initial[BCM2711_VULKAN_PASS_ATTACHMENTS];
+	VkImageLayout input_final[BCM2711_VULKAN_PASS_ATTACHMENTS];
+	/* The layout the subpass uses each colour slot's attachment, and the depth/stencil one's, in. */
+	VkImageLayout colour_subpass_layout[BCM2711_VULKAN_PASS_COLOURS];
+	VkImageLayout depth_subpass_layout;
 	uint32_t view_mask;
 	uint32_t count;
 	VkSubpassDependency dependencies[BCM2711_VULKAN_PASS_DEPENDENCIES];
@@ -78,7 +100,9 @@ struct bcm2711_vulkan_pass {
  * (NULL for a slot that resolves nothing), and depth the depth/stencil
  * attachment's view when the pass has one, otherwise NULL, and
  * depth_resolve the view its depth/stencil attachment is resolved into
- * when the pass resolves it, otherwise NULL; each is retained.
+ * when the pass resolves it, otherwise NULL; each is retained.  inputs
+ * holds, by attachment index, the view of each attachment the pass names
+ * only as an input (NULL for the others), also retained.
  */
 struct bcm2711_vulkan_framebuffer {
 	struct bcm2711_vulkan_input_owner owner;
@@ -86,6 +110,8 @@ struct bcm2711_vulkan_framebuffer {
 	struct bcm2711_vulkan_object *resolves[BCM2711_VULKAN_PASS_COLOURS];
 	struct bcm2711_vulkan_object *depth;
 	struct bcm2711_vulkan_object *depth_resolve;
+	/* The view of each attachment the pass names only as an input (by attachment index), retained; NULL for the others. */
+	struct bcm2711_vulkan_object *inputs[BCM2711_VULKAN_PASS_ATTACHMENTS];
 	uint32_t width;
 	uint32_t height;
 };

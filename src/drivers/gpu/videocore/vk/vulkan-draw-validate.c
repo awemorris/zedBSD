@@ -306,11 +306,13 @@ validate_attribute(
 	uint32_t address;
 	uint32_t index;
 	uint32_t components;
+	uint32_t element;
+	uint32_t record;
 	uint32_t first;
 	uint32_t count;
 	int error;
 
-	/* Pipeline creation bounds native binding numbers and admitted float formats. */
+	/* Pipeline creation bounds native binding numbers and admitted formats. */
 	if (attribute->binding >= BCM2711_VULKAN_VERTEX_BINDINGS)
 		return EINVAL;
 	resource = state->vertices[attribute->binding];
@@ -325,33 +327,10 @@ validate_attribute(
 	/* Missing declarations cannot inherit an implicit stride. */
 	if (binding == NULL)
 		return EINVAL;
-	components = 0;
-
-	/* These are the contiguous 32-bit float and integer formats admitted by native pipeline creation. */
-	switch (attribute->format) {
-	case VK_FORMAT_R32_SFLOAT:
-	case VK_FORMAT_R32_SINT:
-	case VK_FORMAT_R32_UINT:
-		components = 1;
-		break;
-	case VK_FORMAT_R32G32_SFLOAT:
-	case VK_FORMAT_R32G32_SINT:
-	case VK_FORMAT_R32G32_UINT:
-		components = 2;
-		break;
-	case VK_FORMAT_R32G32B32_SFLOAT:
-	case VK_FORMAT_R32G32B32_SINT:
-	case VK_FORMAT_R32G32B32_UINT:
-		components = 3;
-		break;
-	case VK_FORMAT_R32G32B32A32_SFLOAT:
-	case VK_FORMAT_R32G32B32A32_SINT:
-	case VK_FORMAT_R32G32B32A32_UINT:
-		components = 4;
-		break;
-	default:
+	/* The formats native pipeline creation admitted, each element of its bytes. */
+	components = bcm2711_vulkan_attribute_fetch(attribute->format, &element, &record);
+	if (components == 0)
 		return ENOTSUP;
-	}
 
 	/*
 	 * The elements the draw fetches: its vertices, or for a per-instance
@@ -381,7 +360,7 @@ validate_attribute(
 	if (bytes > resource->bytes - begin)
 		return EINVAL;
 	begin += bytes;
-	bytes = (uint64_t)(count - 1U) * binding->stride + components * 4U;
+	bytes = (uint64_t)(count - 1U) * binding->stride + element;
 	error = bcm2711_vulkan_resource_backing(resource, begin, bytes, &view, &address, &cpu);
 	if (error != 0)
 		return error;
@@ -582,15 +561,19 @@ validate_texture(
 	struct bcm2711_v3d_view *view;
 	void *cpu;
 	uint32_t address;
+	uint32_t needed;
 	uint32_t slot;
 	int error;
 
-	/* Ordinary sampled images require an initialized exact sampler/view and an implemented read layout. */
-	if (descriptor->view == NULL || descriptor->sampler == NULL)
+	/* An ordinary sampled image has a sampler; an input attachment is read with the device's own. */
+	if (descriptor->view == NULL || (descriptor->sampler == NULL && !descriptor->input))
 		return EINVAL;
 	image_view = descriptor->view->payload;
 	image = image_view->owner.parent->payload;
-	if ((image->usage & VK_IMAGE_USAGE_SAMPLED_BIT) == 0)
+	needed = VK_IMAGE_USAGE_SAMPLED_BIT;
+	if (descriptor->input)
+		needed = VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT;
+	if ((image->usage & needed) == 0)
 		return EINVAL;
 	if (descriptor->image_layout != VK_IMAGE_LAYOUT_GENERAL &&
 	    descriptor->image_layout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL &&
@@ -602,14 +585,20 @@ validate_texture(
 	if (error != 0)
 		return error;
 
-	/* The current implementation has no attachment feedback path: no colour target may be the sampled image or share its storage. */
-	framebuffer = state->pass->objects[1]->payload;
-	for (slot = 0; slot < BCM2711_VULKAN_PASS_COLOURS; slot++) {
-		if (framebuffer->colours[slot] == NULL)
-			continue;
-		error = validate_feedback(image, address, framebuffer->colours[slot]->payload);
-		if (error != 0)
-			return error;
+	/*
+	 * A sampled image may not be a colour target of the pass; an input
+	 * attachment may, as a barrier inside the pass makes what the part
+	 * before it drew visible to the part after it.
+	 */
+	if (!descriptor->input) {
+		framebuffer = state->pass->objects[1]->payload;
+		for (slot = 0; slot < BCM2711_VULKAN_PASS_COLOURS; slot++) {
+			if (framebuffer->colours[slot] == NULL)
+				continue;
+			error = validate_feedback(image, address, framebuffer->colours[slot]->payload);
+			if (error != 0)
+				return error;
+		}
 	}
 
 	/* Succeeded: the borrowed descriptor supplies a complete nonfeedback image/sampler selection. */

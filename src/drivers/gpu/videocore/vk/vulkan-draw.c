@@ -161,9 +161,15 @@ walk_records(
 			selected = true;
 			break;
 		case GPU_OP_CMD_PIPELINE_BARRIER:
+			/* A barrier inside a render pass (validated while recording) ends one native pass of it and starts the next, which loads what the first stored. */
+			if (state->pass != NULL) {
+				selected = true;
+				break;
+			}
+
 			/* Complete serial barriers execute outside a render pass and keep every typed dependency through preparation. */
-			if (state->pass != NULL)
-				return ENOTSUP;
+			if (!bcm2711_vulkan_barrier_full(record))
+				return EINVAL;
 			error = bcm2711_vulkan_barrier_validate((const struct bcm2711_vulkan_barrier *)record, command->owner.device);
 			if (error != 0)
 				return error;

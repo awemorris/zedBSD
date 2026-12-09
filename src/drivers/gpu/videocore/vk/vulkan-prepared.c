@@ -28,6 +28,7 @@ struct bcm2711_vulkan_prepared_chunk {
 static int prepare_event(void *payload, const struct bcm2711_vulkan_draw_state *state, const struct bcm2711_vulkan_record *record);
 static int build_prepared(struct bcm2711_vulkan_prepared *prepared);
 static int snapshot_descriptors(struct bcm2711_vulkan_prepared_event *event, const struct bcm2711_vulkan_draw_state *state);
+static bool draw_reads_cleared(const struct bcm2711_vulkan_prepared_event *event, const struct bcm2711_vulkan_draw_state *state);
 static int release_event(struct bcm2711_vulkan_prepared_event *event);
 static struct bcm2711_vulkan_prepared_event *event_take(struct bcm2711_vulkan_prepared *prepared);
 static int prepare_sets(struct bcm2711_vulkan_prepared *prepared);
@@ -195,6 +196,7 @@ prepare_event(
 	struct bcm2711_vulkan_prepared *prepared;
 	const struct bcm2711_vulkan_framebuffer *framebuffer;
 	struct bcm2711_vulkan_prepared_event *event;
+	struct bcm2711_vulkan_prepared_event *split;
 	int error;
 	int released;
 
@@ -276,6 +278,48 @@ prepare_event(
 		}
 	}
 
+	/* A render pass's first native pass begins unsplit; a clear of its attachments or a barrier inside it splits it. */
+	if (record->opcode == GPU_OP_CMD_BEGIN_RENDER_PASS)
+		prepared->split_seen = false;
+	else if (record->opcode == GPU_OP_CMD_CLEAR_ATTACHMENTS || (record->opcode == GPU_OP_CMD_PIPELINE_BARRIER && state->pass != NULL))
+		prepared->split_seen = true;
+
+	/*
+	 * A draw that reads, as an input attachment, an attachment its render
+	 * pass clears at load draws after a native pass that clears and
+	 * stores it: the load happens before the subpass's first use (Vulkan
+	 * 1.0, 7.4), which the image the draw reads must show.
+	 */
+	if ((record->opcode == GPU_OP_CMD_DRAW || record->opcode == GPU_OP_CMD_DRAW_INDEXED) &&
+	    !prepared->split_seen &&
+	    draw_reads_cleared(event, state)) {
+		if (sizeof(*split) > VULKAN_PREPARED_BYTES - prepared->bytes - sizeof(*event)) {
+			released = release_event(event);
+			if (released != 0)
+				return released;
+			return ENOSPC;
+		}
+		split = event_take(prepared);
+		if (split == NULL) {
+			released = release_event(event);
+			if (released != 0)
+				return released;
+			return ENOMEM;
+		}
+
+		/* The record is the begin record; a barrier inside a pass reads no record of its own. */
+		split->opcode = GPU_OP_CMD_PIPELINE_BARRIER;
+		split->record = state->pass;
+		split->pass = state->pass;
+		if (prepared->last == NULL)
+			prepared->first = split;
+		else
+			prepared->last->next = split;
+		prepared->last = split;
+		prepared->bytes += sizeof(*split);
+		prepared->split_seen = true;
+	}
+
 	/* Only a fully constructed event enters the owned prefix; pending CPU bytes never count an unowned node. */
 	if (prepared->last == NULL) {
 		prepared->first = event;
@@ -289,6 +333,55 @@ prepare_event(
 
 	/* Succeeded: the caller owns one complete immutable CPU preparation point without any native DMA launch. */
 	return 0;
+}
+
+/*
+ * Reports whether a draw reads, as an input attachment, an image that a
+ * colour attachment its render pass clears at load draws into.
+ */
+static bool
+draw_reads_cleared(
+	const struct bcm2711_vulkan_prepared_event *event,
+	const struct bcm2711_vulkan_draw_state *state)
+{
+	const struct bcm2711_vulkan_pass *description;
+	const struct bcm2711_vulkan_framebuffer *framebuffer;
+	const struct bcm2711_vulkan_descriptor *descriptor;
+	const struct bcm2711_vulkan_image_view *view;
+	const struct bcm2711_vulkan_image_view *target;
+	uint32_t set;
+	uint32_t slot;
+	uint32_t colour;
+
+	/* The render pass and framebuffer the draw is in. */
+	description = state->pass->objects[0]->payload;
+	framebuffer = state->pass->objects[1]->payload;
+
+	/* Each consumed input attachment descriptor. */
+	for (set = 0; set < BCM2711_VULKAN_PIPELINE_SETS; set++) {
+		for (slot = 0; slot < BCM2711_VULKAN_LAYOUT_BINDINGS; slot++) {
+			if ((event->used[set] & (1U << slot)) == 0)
+				continue;
+			descriptor = &event->descriptors[set][slot];
+			if (!descriptor->input || descriptor->view == NULL)
+				continue;
+			view = descriptor->view->payload;
+
+			/* A colour slot cleared at load that draws into the same image. */
+			for (colour = 0; colour < description->colour_count; colour++) {
+				if (!description->colour_used[colour] ||
+				    description->colours[colour].loadOp != VK_ATTACHMENT_LOAD_OP_CLEAR ||
+				    framebuffer->colours[colour] == NULL)
+					continue;
+				target = framebuffer->colours[colour]->payload;
+				if (target->owner.parent->payload == view->owner.parent->payload)
+					return true;
+			}
+		}
+	}
+
+	/* Succeeded: no input of the draw is an attachment the pass cleared at load. */
+	return false;
 }
 
 /* Clones each statically consumed descriptor once across all native stage uniform streams. */
