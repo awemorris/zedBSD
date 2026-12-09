@@ -200,7 +200,7 @@
  * The scale of the stream's M and N values: N is fixed at 0x8000 and M is
  * the pixel clock's share of the link's symbol clock in those units.
  *
- * Procedure referenced: Linux v7.2
+ * Values referenced: Linux v7.2
  * drivers/gpu/drm/amd/display/dc/dio/dcn20/dcn20_stream_encoder.c
  * (enc2_stream_encoder_dp_unblank: N is 0x8000 and M is computed from the
  * pixel clock and the link's symbol clock).
@@ -215,7 +215,7 @@
  * fourth.  The start of the active area is the blanking less the front
  * porch.
  *
- * Procedure referenced: Linux v7.2
+ * Values referenced: Linux v7.2
  * drivers/gpu/drm/amd/display/dc/dio/dcn10/dcn10_stream_encoder.c
  * (enc1_stream_encoder_dp_set_stream_attribute: the MSA timing parameters).
  */
@@ -290,10 +290,10 @@ static bool format_lane_levels(const uint8_t adjust[2], unsigned lane, uint8_t *
  */
 unsigned
 amdrdna_dig_mode_kind(
-	uint32_t dig_mode)
+	uint32_t mode_word)
 {
 	/* Names the output kind of each encoder mode the engine uses. */
-	switch (dig_mode) {
+	switch (mode_word) {
 	case FORMAT_DIG_MODE_DP:
 		return AMDRDNA_OUTPUT_DP;
 	case FORMAT_DIG_MODE_DVI:

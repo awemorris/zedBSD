@@ -202,6 +202,19 @@ static const uint16_t mark_set_offsets[AMDRDNA_DISPLAY_PIPES] = {
  * mmOTG0_OTG_CRC0_WINDOWB_Y_CONTROL), the hub arbiter's DRAM state
  * control (mmDCHUBBUB_ARB_DRAM_STATE_CNTL), and the hub's test debug
  * index and data (mmDCHUBBUB_TEST_DEBUG_INDEX, mmDCHUBBUB_TEST_DEBUG_DATA).
+ * The registers the DisplayPort link's stream and training add, from the
+ * same header (stride 0x100 between the encoder's instances, 8 between the
+ * hot-plug lines'): the encoder's pixel format, MSA colorimetry, lane
+ * configuration, steering FIFO, MSA miscellaneous word, video timing, video
+ * N and M, link framing, PHY control, training pattern select, PRBS control
+ * and scrambler control (mmDP0_DP_PIXEL_FORMAT, mmDP0_DP_MSA_COLORIMETRY,
+ * mmDP0_DP_CONFIG, mmDP0_DP_STEER_FIFO, mmDP0_DP_MSA_MISC,
+ * mmDP0_DP_VID_TIMING, mmDP0_DP_VID_N, mmDP0_DP_VID_M,
+ * mmDP0_DP_LINK_FRAMING_CNTL, mmDP0_DP_DPHY_CNTL,
+ * mmDP0_DP_DPHY_TRAINING_PATTERN_SEL, mmDP0_DP_DPHY_PRBS_CNTL,
+ * mmDP0_DP_DPHY_SCRAM_CNTL), the four MSA timing parameter words
+ * (mmDP0_DP_MSA_TIMING_PARAM1 to mmDP0_DP_MSA_TIMING_PARAM4) and the
+ * hot-plug line's detection control (mmHPD0_DC_HPD_CONTROL).
  * derived: the distances are the differences between the offsets of
  * instance 1 and instance 0 in the same header; a scaler register's
  * distance from its pixel processor's control word is the same in all six
@@ -364,7 +377,25 @@ static const struct dcn_place dcn_places[AMDRDNA_DCN_REGISTER_COUNT] = {
 	{ 2U, 0x1b6dU, 0x0080U, NULL },
 	{ 2U, 0x0508U, 0x0000U, NULL },
 	{ 2U, 0x053dU, 0x0000U, NULL },
-	{ 2U, 0x053eU, 0x0000U, NULL }
+	{ 2U, 0x053eU, 0x0000U, NULL },
+	{ 2U, 0x2109U, 0x0100U, NULL },
+	{ 2U, 0x210aU, 0x0100U, NULL },
+	{ 2U, 0x210bU, 0x0100U, NULL },
+	{ 2U, 0x210dU, 0x0100U, NULL },
+	{ 2U, 0x210eU, 0x0100U, NULL },
+	{ 2U, 0x2110U, 0x0100U, NULL },
+	{ 2U, 0x2111U, 0x0100U, NULL },
+	{ 2U, 0x2112U, 0x0100U, NULL },
+	{ 2U, 0x2113U, 0x0100U, NULL },
+	{ 2U, 0x2117U, 0x0100U, NULL },
+	{ 2U, 0x2118U, 0x0100U, NULL },
+	{ 2U, 0x211dU, 0x0100U, NULL },
+	{ 2U, 0x211eU, 0x0100U, NULL },
+	{ 2U, 0x214cU, 0x0100U, NULL },
+	{ 2U, 0x214dU, 0x0100U, NULL },
+	{ 2U, 0x214eU, 0x0100U, NULL },
+	{ 2U, 0x214fU, 0x0100U, NULL },
+	{ 2U, 0x1f16U, 0x0008U, NULL }
 };
 
 /*

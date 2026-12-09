@@ -196,7 +196,7 @@
  * One request: its command, the address it is for, how many bytes it reads
  * or writes, whether it writes, and the bytes of a write.
  */
-struct aux_request {
+struct aux_message {
 	unsigned command;
 	uint32_t address;
 	unsigned length;
@@ -225,8 +225,8 @@ enum aux_outcome {
 
 static int aux_take(struct amdrdna_aux_port *port, uint32_t *saved_pad, bool *pad_changed);
 static void aux_give_back(struct amdrdna_aux_port *port, uint32_t saved_pad, bool pad_changed);
-static enum aux_outcome aux_transaction(struct amdrdna_aux_port *port, const struct aux_request *request, struct aux_reply *reply);
-static int aux_transfer(struct amdrdna_aux_port *port, const struct aux_request *request, struct aux_reply *reply, struct amdrdna_aux_counts *counts, bool *disconnected);
+static enum aux_outcome aux_transaction(struct amdrdna_aux_port *port, const struct aux_message *request, struct aux_reply *reply);
+static int aux_transfer(struct amdrdna_aux_port *port, const struct aux_message *request, struct aux_reply *reply, struct amdrdna_aux_counts *counts, bool *disconnected);
 static int aux_edid_stop(struct amdrdna_aux_port *port, struct amdrdna_aux_counts *counts);
 static void aux_count_clear(struct amdrdna_aux_counts *counts);
 static uint32_t aux_read(struct amdrdna_aux_port *port, enum amdrdna_dcn_register which, unsigned instance);
@@ -249,7 +249,7 @@ amdrdna_aux_native_read(
 	unsigned count,
 	struct amdrdna_aux_counts *counts)
 {
-	struct aux_request request;
+	struct aux_message request;
 	struct aux_reply reply;
 	unsigned done;
 	unsigned want;
@@ -315,7 +315,7 @@ amdrdna_aux_native_write(
 	unsigned count,
 	struct amdrdna_aux_counts *counts)
 {
-	struct aux_request request;
+	struct aux_message request;
 	struct aux_reply reply;
 	unsigned done;
 	unsigned want;
@@ -385,7 +385,7 @@ amdrdna_aux_edid_read(
 	uint8_t *bytes,
 	struct amdrdna_aux_counts *counts)
 {
-	struct aux_request request;
+	struct aux_message request;
 	struct aux_reply reply;
 	uint8_t segment;
 	uint8_t offset;
@@ -602,7 +602,7 @@ aux_give_back(
 static enum aux_outcome
 aux_transaction(
 	struct amdrdna_aux_port *port,
-	const struct aux_request *request,
+	const struct aux_message *request,
 	struct aux_reply *reply)
 {
 	uint8_t header[AMDRDNA_AUX_HEADER_BYTES];
@@ -733,7 +733,7 @@ aux_transaction(
 static int
 aux_transfer(
 	struct amdrdna_aux_port *port,
-	const struct aux_request *request,
+	const struct aux_message *request,
 	struct aux_reply *reply,
 	struct amdrdna_aux_counts *counts,
 	bool *disconnected)
@@ -832,7 +832,7 @@ aux_edid_stop(
 	struct amdrdna_aux_port *port,
 	struct amdrdna_aux_counts *counts)
 {
-	struct aux_request request;
+	struct aux_message request;
 	struct aux_reply reply;
 	bool disconnected;
 	int error;

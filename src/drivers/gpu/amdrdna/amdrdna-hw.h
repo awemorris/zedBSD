@@ -527,6 +527,24 @@ enum amdrdna_dcn_register {
 	AMDRDNA_DCN_HUB_DRAM_STATE,
 	AMDRDNA_DCN_HUB_DEBUG_INDEX,
 	AMDRDNA_DCN_HUB_DEBUG_DATA,
+	AMDRDNA_DCN_DP_PIXEL_FORMAT,
+	AMDRDNA_DCN_DP_MSA_COLORS,
+	AMDRDNA_DCN_DP_LANES,
+	AMDRDNA_DCN_DP_STEER,
+	AMDRDNA_DCN_DP_MSA_MISC,
+	AMDRDNA_DCN_DP_VIDEO_TIMING,
+	AMDRDNA_DCN_DP_VIDEO_N,
+	AMDRDNA_DCN_DP_VIDEO_M,
+	AMDRDNA_DCN_DP_FRAMING,
+	AMDRDNA_DCN_DP_PHY_CONTROL,
+	AMDRDNA_DCN_DP_PATTERN,
+	AMDRDNA_DCN_DP_PRBS,
+	AMDRDNA_DCN_DP_SCRAMBLER,
+	AMDRDNA_DCN_DP_MSA_1,
+	AMDRDNA_DCN_DP_MSA_2,
+	AMDRDNA_DCN_DP_MSA_3,
+	AMDRDNA_DCN_DP_MSA_4,
+	AMDRDNA_DCN_HOTPLUG_LINE,
 	AMDRDNA_DCN_REGISTER_COUNT
 };
 
@@ -2770,6 +2788,41 @@ struct amdrdna_aux_counts {
 	uint16_t short_replies;
 };
 
+/*
+ * What link training needs from the two ends of the link: the receiver's
+ * DPCD (written and read over the AUX channel), the source's transmitter
+ * (the pattern it sends, 1 to 4, or 0 for video; the voltage swing and
+ * pre-emphasis it drives its lanes with), a wait, and a monotonic clock.
+ * Training gives up once the clock passes deadline_us (0 sets no
+ * deadline); each of the calls gives 0 or an error.
+ */
+struct amdrdna_dp_train_ops {
+	void *owner;
+	int (*dpcd_write)(void *owner, uint32_t address, const uint8_t *bytes, unsigned count);
+	int (*dpcd_read)(void *owner, uint32_t address, uint8_t *bytes, unsigned count);
+	int (*set_pattern)(void *owner, unsigned pattern);
+	int (*set_lanes)(void *owner, uint8_t lane_set);
+	void (*wait)(void *owner, uint32_t microseconds);
+	uint64_t (*now_us)(void *owner);
+	uint64_t deadline_us;
+};
+
+/*
+ * How one training ended: whether the link is trained, which of the two
+ * phases failed when it is not (clock recovery or equalization), the lane
+ * setting the lanes were left with, the equalization pattern used, how many
+ * rounds each phase ran, and the six status bytes read last.
+ */
+struct amdrdna_dp_train_result {
+	bool ok;
+	bool cr_failed;
+	uint8_t lane_set;
+	uint8_t pattern;
+	uint16_t cr_loops;
+	uint16_t eq_loops;
+	uint8_t status[6];
+};
+
 struct amdrdna_timing;
 
 int
@@ -2843,6 +2896,13 @@ amdrdna_dp_link_fallback(
 	uint8_t max_lanes,
 	struct amdrdna_dp_link_config *config);
 
+int
+amdrdna_dp_train(
+	const struct amdrdna_dp_train_ops *ops,
+	const struct amdrdna_dp_caps *caps,
+	const struct amdrdna_dp_link_config *config,
+	struct amdrdna_dp_train_result *result);
+
 uint8_t
 amdrdna_dp_lane_set(
 	const uint8_t adjust[2],
@@ -2905,6 +2965,6 @@ amdrdna_aux_reply_kind(
  */
 unsigned
 amdrdna_dig_mode_kind(
-	uint32_t dig_mode);
+	uint32_t mode_word);
 
 #endif
