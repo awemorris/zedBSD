@@ -450,7 +450,7 @@ display_instance(
  * output with a resource, in the order of its id, asks each head which display
  * it drives until one drives this output, then asks the output's resource and
  * protocol.  The first lit output is the one taken over.  Returns 0 (with
- * gop_head_found clear when nothing is lit) or the error of a control.
+ * out_found clear when nothing is lit) or the error of a control.
  *
  * Procedure referenced: Linux v6.19
  * drivers/gpu/drm/nouveau/nvkm/subdev/gsp/rm/r535/disp.c
@@ -504,12 +504,12 @@ nvrtx_display_inherit(
 			    display_protocol_name(nvrtx_get32(params, DISPLAY_OUTPUT_PROTOCOL_AT)));
 
 			/* The first lit output is the one taken over. */
-			if (display->gop_head_found == 0) {
-				display->gop_head_found = 1;
-				display->gop_head = head;
-				display->gop_display_id = display_id;
-				display->gop_sor = nvrtx_get32(params, DISPLAY_OUTPUT_INDEX_AT);
-				display->gop_protocol = nvrtx_get32(params, DISPLAY_OUTPUT_PROTOCOL_AT);
+			if (display->out_found == 0) {
+				display->out_found = 1;
+				display->out_head = head;
+				display->out_display_id = display_id;
+				display->out_sor = nvrtx_get32(params, DISPLAY_OUTPUT_INDEX_AT);
+				display->out_protocol = nvrtx_get32(params, DISPLAY_OUTPUT_PROTOCOL_AT);
 			}
 
 			break;
@@ -604,14 +604,14 @@ nvrtx_display_hdmi(
 	display = &gpu->display;
 
 	/* HDMI on for the display. */
-	nvrtx_disp_first_display_params(params, sizeof(params), display->gop_display_id);
+	nvrtx_disp_first_display_params(params, sizeof(params), display->out_display_id);
 	nvrtx_put32(params, DISPLAY_HDMI_VALUE_AT, 1U);
 	error = display_control(gpu, NVRTX_DISP_CLIENT, DISPLAY_HANDLE_COMMON, DISPLAY_CTL_HDMI_ENABLE, params, sizeof(params));
 	if (error != 0)
 		return error;
 
 	/* The sink's capabilities. */
-	nvrtx_disp_first_display_params(params, sizeof(params), display->gop_display_id);
+	nvrtx_disp_first_display_params(params, sizeof(params), display->out_display_id);
 	nvrtx_put32(params, DISPLAY_HDMI_VALUE_AT, display->sink.caps);
 	error = display_control(gpu, NVRTX_DISP_CLIENT, DISPLAY_HANDLE_COMMON, DISPLAY_CTL_HDMI_SINK_CAPS, params, sizeof(params));
 	if (error != 0)
@@ -667,13 +667,13 @@ nvrtx_display_modes(
 
 	/* The link from the output's connector, with the clock the firmware drives it at. */
 	index = 0U;
-	while (index < 32U && (display->gop_display_id >> index) != 1U)
+	while (index < 32U && (display->out_display_id >> index) != 1U)
 		index++;
 	connector = NVRTX_DISP_CONNECTOR_NONE;
 	if (index < 32U)
 		connector = display->output_connector[index];
 	dual_link = 0;
-	if (display->gop_protocol == DISPLAY_PROTOCOL_TMDS_DUAL)
+	if (display->out_protocol == DISPLAY_PROTOCOL_TMDS_DUAL)
 		dual_link = 1;
 	nvrtx_disp_first_link_caps(connector, dual_link, display->armed[NVRTX_DISP_ARMED_PIXEL_CLOCK] / 1000U, &caps);
 
@@ -853,7 +853,7 @@ display_edid(
 	size = nvrtx_get32(params, DISPLAY_EDID_SIZE_AT);
 	if (size > DISPLAY_EDID_DATA_MAX)
 		size = DISPLAY_EDID_DATA_MAX;
-	if (display->gop_head_found != 0 && display->gop_display_id == (1U << index)) {
+	if (display->out_found != 0 && display->out_display_id == (1U << index)) {
 		/* The bytes GPU_DISPLAY_EDID returns and the mode list is made from. */
 		display->edid_total = size;
 		display->edid_length = size / GPU_EDID_BLOCK_BYTES * GPU_EDID_BLOCK_BYTES;
@@ -1056,12 +1056,12 @@ display_head(
 	}
 
 	/* Keeps the first lit head for takeover. */
-	if (gpu->display.gop_head_found == 0) {
-		gpu->display.gop_head_found = 1;
-		gpu->display.gop_head = head;
-		gpu->display.gop_display_id = display_id;
-		gpu->display.gop_sor = output;
-		gpu->display.gop_protocol = protocol;
+	if (gpu->display.out_found == 0) {
+		gpu->display.out_found = 1;
+		gpu->display.out_head = head;
+		gpu->display.out_display_id = display_id;
+		gpu->display.out_sor = output;
+		gpu->display.out_protocol = protocol;
 	}
 
 	/* Reads the armed raster: active size is blank start less blank end. */

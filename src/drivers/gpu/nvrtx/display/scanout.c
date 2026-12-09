@@ -346,21 +346,21 @@ nvrtx_scanout_start(
 		return error;
 
 	/* Shows nothing anywhere the firmware did not light. */
-	if (display->gop_head_found == 0) {
+	if (display->out_found == 0) {
 		nvrtx_stage_mark("takeover: no head lit by the firmware; nothing committed");
 		return 0;
 	}
 
 	/* The head's first window is the one it shows; the hardware must have it. */
-	display->window = display->gop_head * 2U;
+	display->window = display->out_head * 2U;
 	if ((display->windows_made & (1U << display->window)) == 0U) {
-		nvrtx_stage_mark("takeover fail: window %u of head %u is absent", (unsigned)display->window, (unsigned)display->gop_head);
+		nvrtx_stage_mark("takeover fail: window %u of head %u is absent", (unsigned)display->window, (unsigned)display->out_head);
 		return ENODEV;
 	}
 
 	nvrtx_push_init(&display->window_push, (uint8_t *)display->window_buffers[display->window].dma.address, SCANOUT_PUSH_WORDS);
 	display->window_made = 1;
-	if ((display->cursors_made & (1U << display->gop_head)) != 0U)
+	if ((display->cursors_made & (1U << display->out_head)) != 0U)
 		display->cursor_made = 1;
 
 	/* Reads the armed state for the log and the checks, then the mode from the EDID or the armed timing. */
@@ -393,14 +393,14 @@ nvrtx_scanout_start(
 	own = nvrtx_stage_disp_own_wanted();
 	if (!test && !own) {
 		display->taken = 1;
-		nvrtx_stage_mark("takeover ok: head %u shows the console", (unsigned)display->gop_head);
+		nvrtx_stage_mark("takeover ok: head %u shows the console", (unsigned)display->out_head);
 		return 0;
 	}
 
 	/* The driver's own surface is on the head, without the test's flip and waits: the takeover is done. */
 	if (!test) {
 		display->taken = 1;
-		nvrtx_stage_mark("takeover ok: head %u shows the driver's surface", (unsigned)display->gop_head);
+		nvrtx_stage_mark("takeover ok: head %u shows the driver's surface", (unsigned)display->out_head);
 		return 0;
 	}
 
@@ -418,7 +418,7 @@ nvrtx_scanout_start(
 
 	/* Succeeded: the head shows the driver's surface. */
 	display->taken = 1;
-	nvrtx_stage_mark("takeover ok: head %u shows the driver's surfaces", (unsigned)display->gop_head);
+	nvrtx_stage_mark("takeover ok: head %u shows the driver's surfaces", (unsigned)display->out_head);
 	return 0;
 }
 
@@ -591,7 +591,7 @@ nvrtx_scanout_frame_send(
 			return error;
 
 		/* The viewport's input is the surface's size, its output the mode's visible size. */
-		nvrtx_disp_first_core_view(&display->core_push, display->gop_head, view_in, display->mode.active);
+		nvrtx_disp_first_core_view(&display->core_push, display->out_head, view_in, display->mode.active);
 	}
 
 	/* Room for the frame in the window's buffer. */
@@ -752,12 +752,12 @@ nvrtx_scanout_cursor_start(
 
 	/* The head's cursor channel was made with the others. */
 	if (display->cursor_made == 0) {
-		nvrtx_stage_mark("gpu-device: head %u has no cursor channel", (unsigned)display->gop_head);
+		nvrtx_stage_mark("gpu-device: head %u has no cursor channel", (unsigned)display->out_head);
 		return ENODEV;
 	}
 
 	/* Succeeded: the head's cursor takes a position and an update. */
-	nvrtx_stage_mark("gpu-device channel %04x.%u made", (unsigned)gpu->identity.chip.profile->class_cursor, (unsigned)display->gop_head);
+	nvrtx_stage_mark("gpu-device channel %04x.%u made", (unsigned)gpu->identity.chip.profile->class_cursor, (unsigned)display->out_head);
 	return 0;
 }
 
@@ -800,7 +800,7 @@ nvrtx_scanout_cursor_show(
 	if (error != 0)
 		return error;
 
-	nvrtx_disp_core_cursor_set(&display->core_push, display->gop_head, NVRTX_DISP_HANDLE_VRAM, offset);
+	nvrtx_disp_core_cursor_set(&display->core_push, display->out_head, NVRTX_DISP_HANDLE_VRAM, offset);
 
 	/* The core's update with the cursor, not waited for. */
 	error = scanout_core_send_cursor(gpu);
@@ -861,7 +861,7 @@ nvrtx_scanout_cursor_clear(
 	if (error != 0)
 		return error;
 
-	nvrtx_disp_core_cursor_clear(&display->core_push, display->gop_head);
+	nvrtx_disp_core_cursor_clear(&display->core_push, display->out_head);
 
 	/* The core's update with the cursor, not waited for. */
 	error = scanout_core_send_cursor(gpu);
@@ -931,7 +931,7 @@ nvrtx_scanout_frame_counter(
 	uint32_t position;
 
 	/* The head's raster position: the line in the low half, the frame in the high half. */
-	position = nvrtx_rd32(gpu, SCANOUT_REG_RG_DPCA + gpu->display.gop_head * SCANOUT_RG_STRIDE);
+	position = nvrtx_rd32(gpu, SCANOUT_REG_RG_DPCA + gpu->display.out_head * SCANOUT_RG_STRIDE);
 
 	/* Succeeded: the frame count. */
 	return (position >> NVRTX_DISP_FRAME_COUNT_SHIFT) & NVRTX_DISP_FRAME_COUNT_MASK;
@@ -949,26 +949,26 @@ scanout_read_armed(
 	display = &gpu->display;
 
 	/* An output display-client could not name cannot be kept. */
-	if (display->gop_sor >= SCANOUT_SOR_MAX) {
-		nvrtx_stage_mark("takeover fail: head %u has no output resource (%x)", (unsigned)display->gop_head, (unsigned)display->gop_sor);
+	if (display->out_sor >= SCANOUT_SOR_MAX) {
+		nvrtx_stage_mark("takeover fail: head %u has no output resource (%x)", (unsigned)display->out_head, (unsigned)display->out_sor);
 		return ENODEV;
 	}
 
 	/* Reads each copied method of the head. */
-	head_base = SCANOUT_REG_CORE_ARMED + NVRTX_CORE_HEAD_FIRST + display->gop_head * NVRTX_CORE_HEAD_STRIDE;
+	head_base = SCANOUT_REG_CORE_ARMED + NVRTX_CORE_HEAD_FIRST + display->out_head * NVRTX_CORE_HEAD_STRIDE;
 	for (index = 0U; index < NVRTX_DISP_HEAD_COPIED; index++)
 		display->armed[index] = nvrtx_rd32(gpu, head_base + nvrtx_disp_head_copied[index]);
 
 	/* Reads the output resource's control: its owner heads and protocol. */
-	display->sor_control = nvrtx_rd32(gpu, SCANOUT_REG_CORE_ARMED + NVRTX_CORE_SOR_SET_CONTROL + display->gop_sor * NVRTX_CORE_SOR_STRIDE);
+	display->sor_control = nvrtx_rd32(gpu, SCANOUT_REG_CORE_ARMED + NVRTX_CORE_SOR_SET_CONTROL + display->out_sor * NVRTX_CORE_SOR_STRIDE);
 
 	/* Shows the viewport, the raster and the control that will be sent back. */
 	nvrtx_stage_mark("takeover head %u armed: view %08x raster %08x clock %08x, SOR %u %08x",
-	    (unsigned)display->gop_head,
+	    (unsigned)display->out_head,
 	    (unsigned)display->armed[NVRTX_DISP_ARMED_VIEWPORT_IN],
 	    (unsigned)display->armed[NVRTX_DISP_ARMED_RASTER_SIZE],
 	    (unsigned)display->armed[NVRTX_DISP_ARMED_PIXEL_CLOCK],
-	    (unsigned)display->gop_sor,
+	    (unsigned)display->out_sor,
 	    (unsigned)display->sor_control);
 
 	/*
@@ -977,27 +977,27 @@ scanout_read_armed(
 	 * turn the firmware's picture off.
 	 */
 	if (display->armed[NVRTX_DISP_ARMED_RASTER_SIZE] == 0U) {
-		nvrtx_stage_mark("takeover fail: head %u has no armed raster; the picture is left alone", (unsigned)display->gop_head);
+		nvrtx_stage_mark("takeover fail: head %u has no armed raster; the picture is left alone", (unsigned)display->out_head);
 		return ENODEV;
 	}
 
-	if ((display->sor_control & SCANOUT_SOR_OWNER_MASK & (1U << display->gop_head)) == 0U) {
-		nvrtx_stage_mark("takeover fail: SOR %u is not armed for head %u; the picture is left alone", (unsigned)display->gop_sor, (unsigned)display->gop_head);
+	if ((display->sor_control & SCANOUT_SOR_OWNER_MASK & (1U << display->out_head)) == 0U) {
+		nvrtx_stage_mark("takeover fail: SOR %u is not armed for head %u; the picture is left alone", (unsigned)display->out_sor, (unsigned)display->out_head);
 		return ENODEV;
 	}
 
 	/* A DisplayPort output needs a link training this driver does not do yet. */
-	if (display->gop_protocol != SCANOUT_PROTOCOL_TMDS_A &&
-	    display->gop_protocol != SCANOUT_PROTOCOL_TMDS_B &&
-	    display->gop_protocol != SCANOUT_PROTOCOL_TMDS_DUAL) {
-		nvrtx_stage_mark("takeover: protocol %u is not TMDS; the picture is left alone", (unsigned)display->gop_protocol);
+	if (display->out_protocol != SCANOUT_PROTOCOL_TMDS_A &&
+	    display->out_protocol != SCANOUT_PROTOCOL_TMDS_B &&
+	    display->out_protocol != SCANOUT_PROTOCOL_TMDS_DUAL) {
+		nvrtx_stage_mark("takeover: protocol %u is not TMDS; the picture is left alone", (unsigned)display->out_protocol);
 		return ENODEV;
 	}
 
 	/* The mode the head is set to: the armed raster and clock, the visible size from the blank. */
 	nvrtx_disp_mode_from_armed(display->armed, &display->mode);
 	nvrtx_stage_mark("takeover head %u mode: %ux%u, view out %08x",
-	    (unsigned)display->gop_head,
+	    (unsigned)display->out_head,
 	    (unsigned)(display->mode.active & 0xffffU),
 	    (unsigned)(display->mode.active >> 16),
 	    (unsigned)display->armed[NVRTX_DISP_ARMED_VIEWPORT_OUT]);
@@ -1484,7 +1484,7 @@ scanout_mode(
 	display->first_timing = display->timing;
 	nvrtx_disp_first_mode(&display->timing, &display->mode);
 	nvrtx_stage_mark("takeover head %u mode (%s): %ux%u, total %ux%u, clock %u kHz, output %08x",
-	    (unsigned)display->gop_head,
+	    (unsigned)display->out_head,
 	    source,
 	    (unsigned)display->timing.hdisplay,
 	    (unsigned)display->timing.vdisplay,
@@ -1572,7 +1572,7 @@ scanout_commit(
 	nvrtx_stage_mark("takeover ok: mode set (%ux%u on SOR %u), surface A %ux%u shown",
 	    (unsigned)(display->mode.active & 0xffffU),
 	    (unsigned)(display->mode.active >> 16),
-	    (unsigned)display->gop_sor,
+	    (unsigned)display->out_sor,
 	    (unsigned)display->surfaces[0].width,
 	    (unsigned)display->surfaces[0].height);
 	return 0;
@@ -1637,10 +1637,10 @@ scanout_mode_commit(
 		return error;
 
 	/* The output off; for an HDMI sink the HDMI controls and the infoframes; the output on with the head's mode and the owners. */
-	first.head = display->gop_head;
-	first.sor = display->gop_sor;
-	first.display_id = display->gop_display_id;
-	first.protocol = display->gop_protocol;
+	first.head = display->out_head;
+	first.sor = display->out_sor;
+	first.display_id = display->out_display_id;
+	first.protocol = display->out_protocol;
 	if (first.protocol == SCANOUT_PROTOCOL_TMDS_DUAL) {
 		/* A dual link drives only a clock of 165 MHz or more to a DVI sink; below that, link A alone. */
 		if (display->timing.clock_khz < SCANOUT_DUAL_LINK_KHZ || display->sink.hdmi != 0)
@@ -1667,7 +1667,7 @@ scanout_mode_commit(
 		scanout_step("2: core released with the mode");
 
 	/* The head's output LUT. */
-	nvrtx_disp_first_core_olut(&display->core_push, display->gop_head, display->olut);
+	nvrtx_disp_first_core_olut(&display->core_push, display->out_head, display->olut);
 
 	/* The window's whole image, released with the core; its get is read first. */
 	(void)nvrtx_rd32(gpu, window_user + SCANOUT_USER_GET_AT);
@@ -1726,7 +1726,7 @@ scanout_infoframes(
 	uint32_t index;
 	uint32_t value;
 
-	base = gpu->display.gop_head * SCANOUT_INFOFRAME_STRIDE;
+	base = gpu->display.out_head * SCANOUT_INFOFRAME_STRIDE;
 	nvrtx_disp_first_avi(words);
 
 	/* The AVI frame off, its five words, then on. */
@@ -2217,7 +2217,7 @@ scanout_cursor_write(
 	uint32_t free_entries;
 
 	/* The head's own page of the cursor channels. */
-	user = SCANOUT_REG_CURSOR_USER + gpu->display.gop_head * SCANOUT_CURSOR_USER_STRIDE;
+	user = SCANOUT_REG_CURSOR_USER + gpu->display.out_head * SCANOUT_CURSOR_USER_STRIDE;
 
 	/* Polls the free entries until there are enough or the time is spent. */
 	start = nvrtx_now_us();

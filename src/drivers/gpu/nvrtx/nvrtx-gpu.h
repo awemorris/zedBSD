@@ -542,8 +542,9 @@ struct nvrtx_memory_state {
  *
  * The instance memory is 64 KiB of VRAM the resource manager keeps the
  * display's objects in.  The masks say which heads, windows and outputs the
- * hardware has and which heads the firmware (GOP) lit; the first lit head,
- * its output (SOR) and protocol are what takeover takes over.  The flags say
+ * hardware has and which heads the firmware (GOP) lit; the output the driver
+ * drives (its head, display id, SOR and protocol, found when out_found is
+ * set) is, for now, the first lit head's.  The flags say
  * which resource-manager objects exist, so the stop frees only those.
  *
  * takeover adds the core channel and the head's first window channel (their
@@ -564,11 +565,15 @@ struct nvrtx_display_state {
 	uint32_t window_mask;
 	uint32_t output_mask;
 	uint32_t lit_mask;
-	int gop_head_found;
-	uint32_t gop_head;
-	uint32_t gop_display_id;
-	uint32_t gop_sor;
-	uint32_t gop_protocol;
+	/*
+	 * The output the driver drives: set once the head, display id, SOR and
+	 * protocol of that output are known.
+	 */
+	int out_found;
+	uint32_t out_head;
+	uint32_t out_display_id;
+	uint32_t out_sor;
+	uint32_t out_protocol;
 	int common_made;
 	int root_made;
 
@@ -885,11 +890,20 @@ uint32_t nvrtx_frts_result(struct nvrtx_gpu *gpu);
 
 int nvrtx_rpc_send(struct nvrtx_gpu *gpu, uint32_t function, const uint8_t *payload, size_t length, int with_sequence, uint32_t *sequence);
 int nvrtx_rpc_wait(struct nvrtx_gpu *gpu, uint32_t function, uint32_t sequence, uint32_t timeout_us, size_t *length);
+int nvrtx_rpc_wait_result(struct nvrtx_gpu *gpu, uint32_t function, uint32_t sequence, uint32_t timeout_us, size_t *length, uint32_t *rpc_result);
 void nvrtx_rpc_lock(struct nvrtx_gpu *gpu);
 void nvrtx_rpc_unlock(struct nvrtx_gpu *gpu);
 
 int nvrtx_rm_allocate(struct nvrtx_gpu *gpu, uint32_t parent, uint32_t handle, uint32_t class_number, const uint8_t *parameters, size_t length);
 int nvrtx_rm_control(struct nvrtx_gpu *gpu, uint32_t client, uint32_t object, uint32_t command, const uint8_t *parameters, size_t length, const uint8_t **reply, size_t *reply_length);
+
+/*
+ * Sends a control and returns the resource manager's status in *status (0 for
+ * success) with the reply copied over parameters also when the status is not 0
+ * (the DisplayPort controls' retry time and error are in their reply).
+ * Returns 0 when a reply came, else the transport's error.
+ */
+int nvrtx_rm_control_status(struct nvrtx_gpu *gpu, uint32_t client, uint32_t object, uint32_t command, uint8_t *parameters, size_t length, uint32_t *status);
 int nvrtx_rm_free(struct nvrtx_gpu *gpu, uint32_t object);
 int nvrtx_rm_allocate_in(struct nvrtx_gpu *gpu, uint32_t client, uint32_t parent, uint32_t handle, uint32_t class_number, const uint8_t *parameters, size_t length);
 int nvrtx_rm_free_in(struct nvrtx_gpu *gpu, uint32_t client, uint32_t object);

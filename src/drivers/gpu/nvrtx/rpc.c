@@ -24,6 +24,7 @@
 #include <stdint.h>
 
 #include <kern/clock.h>
+#include <kern/kcrt.h>
 #include <kern/klog.h>
 #include <kern/kmem.h>
 #include <kern/lock.h>
@@ -155,6 +156,8 @@ static int rpc_core_resume(struct nvrtx_gpu *gpu);
 static int rpc_exchange(struct nvrtx_gpu *gpu, uint32_t function, size_t call_length, size_t *reply_length);
 static int rpc_allocate(struct nvrtx_gpu *gpu, uint32_t client, uint32_t parent, uint32_t handle, uint32_t class_number, const uint8_t *parameters, size_t length);
 static int rpc_control(struct nvrtx_gpu *gpu, uint32_t client, uint32_t object, uint32_t command, const uint8_t *parameters, size_t length, const uint8_t **reply, size_t *reply_length);
+static int rpc_control_status(struct nvrtx_gpu *gpu, uint32_t client, uint32_t object, uint32_t command, uint8_t *parameters, size_t length, uint32_t *status);
+static int rpc_exchange_result(struct nvrtx_gpu *gpu, uint32_t function, size_t call_length, size_t *reply_length, uint32_t *rpc_result);
 static int rpc_free(struct nvrtx_gpu *gpu, uint32_t client, uint32_t object);
 static bool rpc_hold(struct nvrtx_gpu *gpu);
 static void rpc_release(struct nvrtx_gpu *gpu, bool taken);
@@ -228,10 +231,6 @@ nvrtx_rpc_send(
  * The reply is matched on its function alone; the sequence is kept for the
  * marks.  The payload is left in gpu->reply with its length.  Returns EIO when
  * the reply carries an error result, ETIMEDOUT when it did not come in time.
- *
- * Procedure referenced: Linux v6.19
- * drivers/gpu/drm/nouveau/nvkm/subdev/gsp/rm/r535/rpc.c (r535_gsp_msg_recv,
- * r535_gsp_rpc_poll).
  */
 int
 nvrtx_rpc_wait(
@@ -240,6 +239,37 @@ nvrtx_rpc_wait(
 	uint32_t sequence,
 	uint32_t timeout_us,
 	size_t *length)
+{
+	int error;
+
+	/* A wait that refuses an error result: the caller wants no result of its own. */
+	error = nvrtx_rpc_wait_result(gpu, function, sequence, timeout_us, length, NULL);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the reply is in gpu->reply. */
+	return 0;
+}
+
+/*
+ * Waits for the reply (or event) of a function and reports the reply's result.
+ *
+ * As nvrtx_rpc_wait, except that when rpc_result is not NULL a reply that
+ * carries an error result is not refused: the result is stored there (0 for
+ * none) and the payload is left in gpu->reply for the caller to read.
+ *
+ * Procedure referenced: Linux v6.19
+ * drivers/gpu/drm/nouveau/nvkm/subdev/gsp/rm/r535/rpc.c (r535_gsp_msg_recv,
+ * r535_gsp_rpc_poll).
+ */
+int
+nvrtx_rpc_wait_result(
+	struct nvrtx_gpu *gpu,
+	uint32_t function,
+	uint32_t sequence,
+	uint32_t timeout_us,
+	size_t *length,
+	uint32_t *rpc_result)
 {
 	uint32_t got_function;
 	uint32_t got_sequence;
@@ -276,6 +306,12 @@ nvrtx_rpc_wait(
 			/* A reply with another number is shown, not refused. */
 			if (sequence != 0U && got_sequence != sequence)
 				nvrtx_stage_mark("rpc %u: reply sequence %u, sent %u", (unsigned)function, (unsigned)got_sequence, (unsigned)sequence);
+
+			/* A caller that wants the result takes it with the payload. */
+			if (rpc_result != NULL) {
+				*rpc_result = result;
+				return 0;
+			}
 
 			if (result != 0U) {
 				nvrtx_stage_mark("rpc %u: result %08x", (unsigned)function, (unsigned)result);
@@ -438,6 +474,40 @@ nvrtx_rm_control(
 }
 
 /*
+ * Sends a control and reports the resource manager's status instead of
+ * refusing it.
+ *
+ * The status is stored in *status (0 for success) and the reply's parameters
+ * are copied over parameters, up to length bytes, also when the status is
+ * not 0: the DisplayPort controls report their retry time and error there.
+ * Returns 0 when a reply came, else the transport's error.  The call takes
+ * the GSP's lock unless its caller holds it.
+ */
+int
+nvrtx_rm_control_status(
+	struct nvrtx_gpu *gpu,
+	uint32_t client,
+	uint32_t object,
+	uint32_t command,
+	uint8_t *parameters,
+	size_t length,
+	uint32_t *status)
+{
+	bool taken;
+	int error;
+
+	/* The call and its reply under the GSP's lock. */
+	taken = rpc_hold(gpu);
+	error = rpc_control_status(gpu, client, object, command, parameters, length, status);
+	rpc_release(gpu, taken);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the status and the reply's parameters are the caller's. */
+	return 0;
+}
+
+/*
  * Frees one object of the driver's client.
  */
 int
@@ -522,6 +592,29 @@ rpc_exchange(
 	size_t call_length,
 	size_t *reply_length)
 {
+	int error;
+
+	/* An exchange that refuses a reply carrying an error result. */
+	error = rpc_exchange_result(gpu, function, call_length, reply_length, NULL);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the reply is in gpu->reply. */
+	return 0;
+}
+
+/*
+ * Sends the call built in gpu->call, waits for its numbered reply and, when
+ * rpc_result is not NULL, reports the reply's result instead of refusing it.
+ */
+static int
+rpc_exchange_result(
+	struct nvrtx_gpu *gpu,
+	uint32_t function,
+	size_t call_length,
+	size_t *reply_length,
+	uint32_t *rpc_result)
+{
 	uint32_t sequence;
 	int error;
 
@@ -535,7 +628,7 @@ rpc_exchange(
 		return error;
 
 	/* Waits for the reply with the same number; a reply that never came marks the firmware as not answering. */
-	error = nvrtx_rpc_wait(gpu, function, sequence, NVRTX_CALL_TIMEOUT_US, reply_length);
+	error = nvrtx_rpc_wait_result(gpu, function, sequence, NVRTX_CALL_TIMEOUT_US, reply_length, rpc_result);
 	if (error == ETIMEDOUT) {
 		gpu->rpc_unanswered = 1;
 		nvrtx_stage_mark("rpc %u: no reply in time; later calls are not waited for", (unsigned)function);
@@ -649,6 +742,70 @@ rpc_control(
 	/* Succeeded: the reply's parameters follow its header. */
 	*reply = gpu->reply + NVRTX_CONTROL_HEADER_BYTES;
 	*reply_length = got - NVRTX_CONTROL_HEADER_BYTES;
+	return 0;
+}
+
+/*
+ * Sends a control and reports its status, with the reply's parameters.
+ *
+ * The status is the control's own, or the reply's result when the control
+ * itself reported none; a reply too short to hold a status carries only the
+ * result.  The reply's parameters are copied over parameters, as many as fit.
+ */
+static int
+rpc_control_status(
+	struct nvrtx_gpu *gpu,
+	uint32_t client,
+	uint32_t object,
+	uint32_t command,
+	uint8_t *parameters,
+	size_t length,
+	uint32_t *status)
+{
+	size_t call_length;
+	size_t got;
+	size_t reply_length;
+	size_t copied;
+	uint32_t rpc_result;
+	uint32_t control_status;
+	int error;
+
+	/* Builds the call. */
+	call_length = nvrtx_control_call(gpu->call, NVRTX_CALL_PAYLOAD_MAX, client, object, command, parameters, length);
+	if (call_length == 0U)
+		return E2BIG;
+
+	/* Sends it and waits for the reply, whatever its result. */
+	rpc_result = 0U;
+	error = rpc_exchange_result(gpu, NVRTX_CALL_CONTROL, call_length, &got, &rpc_result);
+	if (error != 0)
+		return error;
+
+	/* A reply too short to hold a status carries only the result of the call. */
+	if (got < NVRTX_CONTROL_HEADER_BYTES) {
+		if (rpc_result == 0U)
+			return EIO;
+
+		*status = rpc_result;
+		return 0;
+	}
+
+	/* The control's own status is the resource manager's verdict; the reply's result stands in for a missing one. */
+	control_status = nvrtx_get32(gpu->reply, NVRTX_CONTROL_STATUS_AT);
+	if (control_status == 0U)
+		control_status = rpc_result;
+
+	*status = control_status;
+
+	/* Copies the reply's parameters over the caller's, as many as the caller made room for. */
+	reply_length = got - NVRTX_CONTROL_HEADER_BYTES;
+	copied = reply_length;
+	if (copied > length)
+		copied = length;
+
+	kern_memcpy(parameters, gpu->reply + NVRTX_CONTROL_HEADER_BYTES, copied);
+
+	/* Succeeded: a reply came and its status is reported. */
 	return 0;
 }
 
