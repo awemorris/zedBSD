@@ -223,7 +223,11 @@ login and `net wifi session close UID` after the logout, as root; without an
 operand the command concerns the caller. Root may name any account; a member
 of the `network` group may name only itself. At most 8 sessions are listed; a
 further `open` fails with `ENOSPC`, and reopening a listed one makes it the
-newest. The list is empty when `networkd` starts.
+newest. The list is empty when `networkd` starts. After an automatic login
+at boot, `networkd` starts later than the session, so `sessiond` repeats the
+`open` until `networkd` answers, for up to 180 seconds. It sends the `close`
+only once the `open` has been accepted or given up, so the two arrive in
+order.
 
 Closing a session removes that account's store from the candidates. If the
 account owned the policy, the policy goes back to root, the connection ends
