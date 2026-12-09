@@ -808,6 +808,8 @@ amdrdna_sink_verify(
 		if (sink->carried[index])
 			usable++;
 	}
+
+	/* The count of modes the output still shows. */
 	sink->usable_modes = usable;
 
 	/* Says what the proven link leaves of the modes. */

@@ -929,6 +929,8 @@ amdrdna_display_frames_grow(
 				frame--;
 				amdrdna_vram_give(device, true, taken[frame], bytes);
 			}
+
+			/* Says that the frames stay as they are. */
 			amdrdna_mark("display frames: %lluB each not taken (%d); the frames stay %lluB",
 			    (unsigned long long)bytes, error, (unsigned long long)display->frame_bytes);
 			return ERANGE;
