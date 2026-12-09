@@ -79,7 +79,8 @@ enum drv_acpi_resource_kind {
 	DRV_ACPI_RESOURCE_MEMORY = 2,
 	DRV_ACPI_RESOURCE_IRQ = 3,
 	DRV_ACPI_RESOURCE_I2C = 4,
-	DRV_ACPI_RESOURCE_GPIO_INT = 5
+	DRV_ACPI_RESOURCE_GPIO_INT = 5,
+	DRV_ACPI_RESOURCE_BUS = 6
 };
 
 /*
@@ -111,7 +112,10 @@ struct drv_acpi_object;
  * base and length are the range of an I/O or memory resource (the minimum
  * address and the length the descriptor gives; an address space
  * descriptor's translation is not added), and base is the interrupt number
- * of an IRQ, whose length is 1.  descriptor is the tag byte the resource
+ * of an IRQ, whose length is 1.  A bus number range (an address space
+ * descriptor of the bus number type, which a PCI host bridge gives) puts
+ * its first bus in base and the number of buses, from its minimum to its
+ * maximum, in length.  descriptor is the tag byte the resource
  * came from (0x47 an I/O port, 0x86 a fixed 32-bit memory range, and so
  * on), for a driver that cares which form firmware used.  writable says a
  * memory range may be written; producer says an address space descriptor
@@ -216,6 +220,27 @@ typedef int (*drv_acpi_locked_work_t)(void *argument);
  * visitor chose from the positive errno values the walk reports itself.
  */
 typedef int (*drv_acpi_resource_visitor_t)(const struct drv_acpi_resource *resource, void *argument);
+
+/*
+ * One PCI host bridge of the namespace (a PNP0A03 or PNP0A08 device that is
+ * present or functioning), as drv_acpi_pci_root_foreach() reports it.
+ *
+ * segment is its _SEG, zero when it has none.  bus is the number of the
+ * root bus it presents: the first bus of the bus number range of its
+ * _CRS, or its _BBN when the _CRS gives no range, or zero.  last_bus is
+ * the last bus behind it: the end of that range, or 0xff without one.
+ */
+struct drv_acpi_pci_root {
+	uint16_t segment;
+	uint8_t bus;
+	uint8_t last_bus;
+};
+
+/*
+ * A host bridge visitor: zero goes on with the next bridge, anything else
+ * stops the walk and is what the walk reports.
+ */
+typedef int (*drv_acpi_pci_root_visitor_t)(const struct drv_acpi_pci_root *root, void *argument);
 
 int
 drv_acpi_attach(void);
@@ -384,11 +409,18 @@ drv_acpi_resources_walk(
 	void *argument);
 
 /*
- * The resources of a PCI host bridge (the _CRS of the PNP0A03 or PNP0A08
- * device whose _SEG and _BBN name the segment and bus), and those of the
- * motherboard resource devices (PNP0C01, PNP0C02), for the placement of a
- * BAR the firmware left unassigned (acpi-pci-root.c, BUG-210).
+ * The PCI host bridges of the namespace, so that the PCI host can make the
+ * root bus of each; the resources of one of them (the _CRS of the bridge
+ * whose segment and root bus drv_acpi_pci_root_foreach() reports as the
+ * ones asked for); and those of the motherboard resource devices
+ * (PNP0C01, PNP0C02), for the placement of a BAR the firmware left
+ * unassigned (acpi-pci-root.c).
  */
+int
+drv_acpi_pci_root_foreach(
+	drv_acpi_pci_root_visitor_t visitor,
+	void *argument);
+
 int
 drv_acpi_pci_root_resources_walk(
 	uint16_t segment,

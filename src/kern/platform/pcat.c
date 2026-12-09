@@ -301,16 +301,22 @@ kern_platform_init(
 	(void)drv_acpi_walk(NULL, pcat_acpi_dump_visitor, NULL);
 
 	/*
-	 * Gives the memory BARs the firmware left unassigned an address in the
-	 * host bridge's _CRS windows, and attaches the functions that waited
-	 * for it (the 5330's LPSS I2C controllers, whose buses the
-	 * touch pad's I2C-HID probe below needs).  Without a namespace there
-	 * are no windows, and the functions are attached as they are.
+	 * Adds the root buses of the other host bridges the namespace lists
+	 * (a processor with several PCIe root complexes has one for each,
+	 * and its GPU may be behind any of them), then gives the memory BARs
+	 * the firmware left unassigned an address in the _CRS windows of their
+	 * root bus's host bridge, and attaches the functions that waited for
+	 * it (the 5330's LPSS I2C controllers, whose buses the touch pad's
+	 * I2C-HID probe below needs).  Without a namespace there are no other
+	 * host bridges and no windows, and the functions are attached as they
+	 * are.
 	 */
-	if (err == 0)
+	if (err == 0) {
+		drv_pci_pcat_add_acpi_roots();
 		drv_pci_pcat_assign_deferred();
-	else
+	} else {
 		(void)drv_pci_probe_deferred();
+	}
 
 	kern_log_boot_step("the deferred PCI functions are attached");
 	drv_pci_dump();

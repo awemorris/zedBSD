@@ -227,9 +227,14 @@ correspond one to one to the names
 .BR cpuperf ,
 .BR cpuperf.hwp ,
 .BR watchdog ,
-.BR watchdog.stop
+.BR watchdog.stop ,
+.B logo
 and, in a kernel with the desktop thread balancer,
 .BR desktop_balancer .
+The boot loader's
+.B logo
+is passed over by the parser: it is neither checked nor kept, so its
+reader always reports a null pointer.
 .B KERN_BOOT_PARAMETER_COUNT
 is the number of keys and changes with the build.
 .TP

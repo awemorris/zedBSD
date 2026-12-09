@@ -37,8 +37,14 @@ kmsg= login=
 mac0=
 display= display.mode= i915.start= i915.debug= i915.gen9= dc8200.zerocopy=
 cpuperf= cpuperf.hwp= watchdog= watchdog.stop=
+logo=                  (the boot loader's; passed over unchecked)
 desktop_balancer=      (only in a kernel built with the desktop thread balancer)
 ```
+
+`logo=` belongs to the amd64 UEFI loader, which draws the picture it names
+and leaves the token in the line it hands over. The parser knows the name so
+that it is not counted as unknown, and passes it over without checking it,
+keeping it or refusing a second one.
 
 A driver may also read further tokens from the loader's raw line when it
 attaches (`fpga.no-pl-wait=`, `pci.vmd=`, `usbhid.dump=`); the parser does not

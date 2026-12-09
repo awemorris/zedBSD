@@ -11,22 +11,26 @@
  *
  * The Latitude 5330's firmware leaves the 64-bit BAR0 of its LPSS I2C
  * controllers (00:15.0, 00:15.1) at 0, for the operating system to place
- * in the host bridge's window.  The PCI core holds back the attach of such a function
-
- * on the root bus (struct drv_pci_bus_ops's defer_unassigned) until the
- * ACPI namespace is loaded, which comes after the PCI scan.  Then the
- * windows of \_SB.PC00's _CRS are read, the ranges something already
- * decodes are listed (every BAR with an address, every bridge's windows,
- * the motherboard resource devices' _CRS, the ECAM space and the firmware's
- * memory map), each unassigned memory BAR of a waiting function is placed
- * (pci-window.c) and written, and the waiting functions are probed.  A
- * machine without unassigned BARs (QEMU) reads nothing and assigns nothing.
+ * in the host bridge's window.  The PCI core holds back the attach of such
+ * a function on a root bus (struct drv_pci_bus_ops's defer_unassigned)
+ * until the ACPI namespace is loaded, which comes after the PCI scan.
+ * Then the ranges something already decodes are listed (every BAR with an
+ * address, every bridge's windows, the motherboard resource devices' _CRS,
+ * the ECAM space and the firmware's memory map), and for each root bus
+ * with waiting functions the windows of its own host bridge's _CRS are
+ * read (\_SB.PC00's for bus 0; a machine with several PCIe root complexes
+ * has a host bridge, with windows of its own, for each root bus), each
+ * unassigned memory BAR of a waiting function on that root bus is placed
+ * there (pci-window.c) and written, and the waiting functions are probed.
+ * A machine without unassigned BARs (QEMU) reads nothing and assigns
+ * nothing.
  *
  * A driver may also ask for one of its BARs to grow (drv_pci_pcat_grow_bar):
- * the same windows and busy ranges are read, without the function's own
- * BARs and the windows of the bridges above it; those windows grow, or
- * move with the BAR when only that function's BARs are behind them.
- * Nothing of it runs unless a driver asks.
+ * the windows of the host bridge of the function's root bus and the busy
+ * ranges are read, without the function's own BARs and the windows of the
+ * bridges above it; those windows grow, or move with the BAR when only
+ * that function's BARs are behind them.  Nothing of it runs unless a
+ * driver asks.
  */
 
 #include <drivers/acpi/acpi.h>
@@ -81,8 +85,9 @@
 
 /*
  * The state of one assignment pass: the windows the BARs may be placed
- * in, the ranges they must stay clear of, and how many of each could not
- * be kept.  A grow keeps more: the function, its BAR and the sizes, the
+ * in, the ranges they must stay clear of, how many of each could not be
+ * kept, and the root bus whose functions are counted and placed now (NULL
+ * while every function is counted).  A grow keeps more: the function, its BAR and the sizes, the
  * bridges above it with their old windows, whether something else is
  * behind them, the plan (the BAR's place, the windows' span, the other
  * BARs' places) and the range in the way for the log.  It lives for the
@@ -95,6 +100,7 @@ struct assign_state {
 	unsigned busy_count;
 	unsigned dropped;
 	unsigned waiting;
+	struct drv_pci_bus *root;
 	struct drv_pci_device *grown;
 	unsigned index;
 	uint64_t size;
@@ -127,6 +133,10 @@ extern uint32_t bsp_mem_range_count(void) __attribute__((weak));
 extern int bsp_mem_range(uint32_t index, uint64_t *base, uint64_t *size, uint32_t *type) __attribute__((weak));
 
 static int count_visit(struct drv_pci_device *device, void *argument);
+static int root_assign_visit(struct drv_pci_bus *root, void *argument);
+static bool windows_read(struct assign_state *state, struct drv_pci_bus *root);
+static struct drv_pci_bus *root_bus_of(struct drv_pci_device *device);
+static bool on_root(const struct assign_state *state, struct drv_pci_device *device);
 static int window_visit(const struct drv_acpi_resource *resource, void *argument);
 static int system_visit(const struct drv_acpi_resource *resource, void *argument);
 static int device_busy_visit(struct drv_pci_device *device, void *argument);
@@ -176,36 +186,16 @@ drv_pci_pcat_assign_deferred(void)
 	(void)drv_pci_probe_deferred();
 }
 
-/* Reads the windows and the busy ranges, and assigns each unassigned BAR of the waiting functions. */
+/* Reads the busy ranges, and assigns each unassigned BAR of the waiting functions, root bus by root bus. */
 static void
 assign_pass(
 	struct assign_state *state)
 {
-	unsigned index;
-	uint64_t last;
-	int error;
-
 	/* A machine whose firmware assigned every BAR has nothing to do. */
+	state->root = NULL;
 	(void)drv_pci_foreach_device(count_visit, state);
 	if (state->waiting == 0)
 		return;
-
-	/* Reads the windows of the host bridge of segment 0, bus 0. */
-	error = drv_acpi_pci_root_resources_walk(0, 0, window_visit, state);
-	if (error != 0 || state->window_count == 0) {
-		kern_logf("pci: the host bridge's _CRS could not be read (%d); using default window 0x80000000-0xefffffff\n", error);
-		state->windows[0].base = 0x80000000ULL;
-		state->windows[0].length = 0x70000000ULL;
-		state->window_count = 1;
-	}
-
-	/* Names the windows the BARs may take, for the log of the machine. */
-	for (index = 0; index < state->window_count; index++) {
-		last = state->windows[index].base + (state->windows[index].length - 1U);
-		kern_logf("pci: _CRS window 0x%llx-0x%llx\n",
-			  (unsigned long long)state->windows[index].base,
-			  (unsigned long long)last);
-	}
 
 	/* Lists what already decodes addresses: the functions, the chipset, ECAM and the memory map. */
 	(void)drv_pci_foreach_device(device_busy_visit, state);
@@ -215,11 +205,160 @@ assign_pass(
 	if (state->dropped != 0)
 		kern_logf("pci: %u ranges were not kept for the BAR assignment\n", state->dropped);
 
-	/* Places and writes each unassigned BAR of the waiting functions. */
-	(void)drv_pci_foreach_device(assign_visit, state);
+	/* Places the waiting functions of each root bus in the windows of that bus's host bridge. */
+	(void)drv_pci_foreach_bus(root_assign_visit, state);
 }
 
-/* Counts the functions that wait for a BAR. */
+/* Assigns the unassigned BARs of the waiting functions of one root bus, inside its host bridge's windows. */
+static int
+root_assign_visit(
+	struct drv_pci_bus *root,
+	void *argument)
+{
+	struct assign_state *state;
+	bool readable;
+
+	/* Counts the functions of this root bus that wait. */
+	state = argument;
+	state->root = root;
+	state->waiting = 0;
+	(void)drv_pci_foreach_device(count_visit, state);
+	if (state->waiting == 0)
+		return 0;
+
+	/* Reads the windows of the bus's host bridge; without them the bus's BARs stay as they are. */
+	readable = windows_read(state, root);
+	if (!readable)
+		return 0;
+
+	/* Places and writes each unassigned BAR of the bus's waiting functions. */
+	(void)drv_pci_foreach_device(assign_visit, state);
+
+	/* Goes on with the next root bus. */
+	return 0;
+}
+
+/*
+ * Reads the memory windows of the host bridge of a root bus into the
+ * pass's state, and names them in the log.
+ *
+ * Bus 0 of segment 0 without a readable _CRS gets the window a PC/AT
+ * chipset forwards below 4 GiB.  Another root bus has no such default, so
+ * false says its BARs cannot be placed.
+ */
+static bool
+windows_read(
+	struct assign_state *state,
+	struct drv_pci_bus *root)
+{
+	uint16_t segment;
+	uint8_t number;
+	unsigned dropped;
+	unsigned index;
+	uint64_t last;
+	bool windowless;
+	bool first_bus;
+	int error;
+
+	/* Starts the root bus with no window. */
+	segment = drv_pci_bus_segment(root);
+	number = drv_pci_bus_number(root);
+	state->window_count = 0;
+	dropped = state->dropped;
+
+	/* Reads the windows of the host bridge whose segment and root bus are this bus's. */
+	error = drv_acpi_pci_root_resources_walk(segment, number, window_visit, state);
+
+	/* The bridge gives no window when its _CRS cannot be read or names none. */
+	windowless = false;
+	if (error != 0) {
+		windowless = true;
+	} else if (state->window_count == 0) {
+		windowless = true;
+	}
+
+	/* Only bus 0 of segment 0 is the PC/AT chipset's own bus. */
+	first_bus = false;
+	if (segment == 0 && number == 0)
+		first_bus = true;
+
+	/* A root bus other than bus 0 without windows keeps its BARs unassigned. */
+	if (windowless && !first_bus) {
+		kern_logf("pci: %04x:%02x the host bridge's _CRS could not be read (%d); the bus's unassigned BARs stay so\n",
+			  segment,
+			  number,
+			  error);
+		return false;
+	}
+
+	/* Bus 0 without windows uses the default one. */
+	if (windowless) {
+		kern_logf("pci: the host bridge's _CRS could not be read (%d); using default window 0x80000000-0xefffffff\n", error);
+		state->windows[0].base = 0x80000000ULL;
+		state->windows[0].length = 0x70000000ULL;
+		state->window_count = 1;
+	}
+
+	/* Says how many windows did not fit in the table. */
+	if (state->dropped != dropped)
+		kern_logf("pci: %04x:%02x %u _CRS windows were not kept\n", segment, number, state->dropped - dropped);
+
+	/* Names the windows the BARs may take, for the log of the machine. */
+	for (index = 0; index < state->window_count; index++) {
+		last = state->windows[index].base + (state->windows[index].length - 1U);
+		kern_logf("pci: %04x:%02x _CRS window 0x%llx-0x%llx\n",
+			  segment,
+			  number,
+			  (unsigned long long)state->windows[index].base,
+			  (unsigned long long)last);
+	}
+
+	/* Succeeded: the bus has windows for its BARs. */
+	return true;
+}
+
+/* Finds the root bus a function is on or behind. */
+static struct drv_pci_bus *
+root_bus_of(
+	struct drv_pci_device *device)
+{
+	struct drv_pci_bus *bus;
+	struct drv_pci_bus *parent;
+
+	/* Climbs from the function's bus through the buses above it. */
+	bus = drv_pci_device_bus(device);
+	parent = drv_pci_bus_parent(bus);
+	while (parent != NULL) {
+		bus = parent;
+		parent = drv_pci_bus_parent(bus);
+	}
+
+	/* Succeeded: the bus that has no bus above it. */
+	return bus;
+}
+
+/* Tells whether a function belongs to the root bus the pass works on now, or the pass works on every one. */
+static bool
+on_root(
+	const struct assign_state *state,
+	struct drv_pci_device *device)
+{
+	struct drv_pci_bus *root;
+
+	/* A pass over every function takes this one. */
+	if (state->root == NULL)
+		return true;
+
+	/* Otherwise the function's root bus must be the pass's. */
+	root = root_bus_of(device);
+	if (root != state->root)
+		return false;
+
+	/* Succeeded: the function is on the pass's root bus. */
+	return true;
+}
+
+/* Counts the functions that wait for a BAR, on the pass's root bus when it has one. */
 static int
 count_visit(
 	struct drv_pci_device *device,
@@ -227,9 +366,15 @@ count_visit(
 {
 	struct assign_state *state;
 	bool waits;
+	bool here;
+
+	/* Passes over a function of another root bus. */
+	state = argument;
+	here = on_root(state, device);
+	if (!here)
+		return 0;
 
 	/* Counts a function the core held back. */
-	state = argument;
 	waits = drv_pci_device_probe_deferred(device);
 	if (waits)
 		state->waiting++;
@@ -460,7 +605,7 @@ busy_add(
 	state->busy_count++;
 }
 
-/* Assigns each unassigned memory BAR of a waiting function. */
+/* Assigns each unassigned memory BAR of a waiting function of the pass's root bus. */
 static int
 assign_visit(
 	struct drv_pci_device *device,
@@ -470,7 +615,13 @@ assign_visit(
 	unsigned count;
 	unsigned index;
 	bool waits;
+	bool here;
 	int error;
+
+	/* Passes over a function of another root bus. */
+	here = on_root(argument, device);
+	if (!here)
+		return 0;
 
 	/* Passes over a function that does not wait. */
 	waits = drv_pci_device_probe_deferred(device);
@@ -601,7 +752,10 @@ drv_pci_pcat_grow_bar(
 	struct drv_pci_address location;
 	struct drv_pci_bar bar;
 	struct drv_pci_bus *bus;
+	struct drv_pci_bus *root;
 	struct drv_pci_device *bridge;
+	uint16_t root_segment;
+	uint8_t root_number;
 	uint64_t window_base;
 	uint64_t window_limit;
 	uint64_t base;
@@ -658,9 +812,14 @@ drv_pci_pcat_grow_bar(
 			bridge = drv_pci_bus_bridge(bus);
 	}
 
-	/* The host bridge's windows and what else decodes: other functions, other bridges, the chipset, ECAM, the memory map. */
+	/* The host bridge of the function's root bus. */
+	root = root_bus_of(device);
+	root_segment = drv_pci_bus_segment(root);
+	root_number = drv_pci_bus_number(root);
+
+	/* That bridge's windows and what else decodes: other functions, other bridges, the chipset, ECAM, the memory map. */
 	if (error == 0)
-		error = drv_acpi_pci_root_resources_walk(0, 0, window_visit, state);
+		error = drv_acpi_pci_root_resources_walk(root_segment, root_number, window_visit, state);
 	if (error == 0) {
 		(void)drv_pci_foreach_device(grow_busy_visit, state);
 		(void)drv_acpi_system_resources_walk(system_visit, state);

@@ -15,9 +15,10 @@
  * interrupt or connection (DMA, vendor, start and end of dependent
  * functions, a GPIO I/O connection, a serial bus other than I2C) are
  * stepped over.  An address space descriptor of the bus number type is
- * stepped over too.  An I2C serial bus connection and a GPIO interrupt
- * connection (ws159-p002, an I2C-HID touchpad's) are decoded with the
- * path of the controller they name.
+ * decoded as the range of bus numbers a PCI host bridge gives its buses.
+ * An I2C serial bus connection and a GPIO interrupt connection (ws159-p002,
+ * an I2C-HID touchpad's) are decoded with the path of the controller they
+ * name.
  */
 
 #include <kern/kcrt.h>
@@ -96,6 +97,7 @@
  */
 #define ADDRESS_MEMORY		0U
 #define ADDRESS_IO		1U
+#define ADDRESS_BUS		2U
 
 /*
  * The flags of the descriptors: an interrupt that is edge-triggered,
@@ -114,16 +116,20 @@
 
 /*
  * The offsets of the fields of an address space descriptor, counted from
- * its tag byte, by the width of its numbers: the granularity, minimum and
+ * its tag byte, by the width of its numbers: the minimum, maximum and
  * length of the Word, DWord and QWord forms and of the Extended form.
  */
 #define WORD_MINIMUM		8U
+#define WORD_MAXIMUM		10U
 #define WORD_LENGTH		14U
 #define DWORD_MINIMUM		10U
+#define DWORD_MAXIMUM		14U
 #define DWORD_LENGTH		22U
 #define QWORD_MINIMUM		14U
+#define QWORD_MAXIMUM		22U
 #define QWORD_LENGTH		38U
 #define EXTENDED_MINIMUM	16U
+#define EXTENDED_MAXIMUM	24U
 #define EXTENDED_LENGTH		40U
 
 static int resources_parse(const uint8_t *bytes, size_t length, drv_acpi_resource_visitor_t visitor, void *argument);
@@ -132,6 +138,7 @@ static int large_descriptor(const uint8_t *descriptor, size_t length, drv_acpi_r
 static int irq_descriptor(const uint8_t *descriptor, size_t length, drv_acpi_resource_visitor_t visitor, void *argument);
 static int extended_irq_descriptor(const uint8_t *descriptor, size_t length, drv_acpi_resource_visitor_t visitor, void *argument);
 static int address_descriptor(const uint8_t *descriptor, size_t length, drv_acpi_resource_visitor_t visitor, void *argument);
+static int bus_range_descriptor(const uint8_t *descriptor, unsigned width, unsigned minimum, unsigned maximum, unsigned range_length, drv_acpi_resource_visitor_t visitor, void *argument);
 static int gpio_descriptor(const uint8_t *descriptor, size_t length, drv_acpi_resource_visitor_t visitor, void *argument);
 static int serial_bus_descriptor(const uint8_t *descriptor, size_t length, drv_acpi_resource_visitor_t visitor, void *argument);
 static void copy_source(const uint8_t *descriptor, size_t length, size_t offset, size_t end, char *source);
@@ -142,7 +149,8 @@ static uint64_t load_little(const uint8_t *bytes, unsigned width);
  *
  * method names the object that gives the template, "_CRS" when NULL (a
  * driver may ask for _PRS instead).  The visitor sees each I/O range,
- * memory range and interrupt in the template's order.  The walk reports
+ * memory range, bus number range, interrupt and connection in the
+ * template's order.  The walk reports
  * zero after the last resource, the visitor's value when it stops the
  * walk (a negative one by convention), EINVAL when the object is not a
  * buffer, and EIO for a template whose descriptors run past its end.
@@ -488,7 +496,8 @@ extended_irq_descriptor(
 
 /*
  * Visits the range of a Word, DWord, QWord or Extended address space
- * descriptor of memory or I/O (sections 6.4.3.5.1 to 6.4.3.5.4).
+ * descriptor of memory, I/O or bus numbers (sections 6.4.3.5.1 to
+ * 6.4.3.5.4).
  */
 static int
 address_descriptor(
@@ -500,29 +509,34 @@ address_descriptor(
 	struct drv_acpi_resource resource;
 	unsigned width;
 	unsigned minimum;
+	unsigned maximum;
 	unsigned range_length;
 	int stop;
 
-	/* Finds where the form keeps its minimum and its length, and how wide they are. */
+	/* Finds where the form keeps its minimum, maximum and length, and how wide they are. */
 	switch (descriptor[0]) {
 	case LARGE_WORD_ADDRESS:
 		width = 2;
 		minimum = WORD_MINIMUM;
+		maximum = WORD_MAXIMUM;
 		range_length = WORD_LENGTH;
 		break;
 	case LARGE_DWORD_ADDRESS:
 		width = 4;
 		minimum = DWORD_MINIMUM;
+		maximum = DWORD_MAXIMUM;
 		range_length = DWORD_LENGTH;
 		break;
 	case LARGE_QWORD_ADDRESS:
 		width = 8;
 		minimum = QWORD_MINIMUM;
+		maximum = QWORD_MAXIMUM;
 		range_length = QWORD_LENGTH;
 		break;
 	default:
 		width = 8;
 		minimum = EXTENDED_MINIMUM;
+		maximum = EXTENDED_MAXIMUM;
 		range_length = EXTENDED_LENGTH;
 		break;
 	}
@@ -531,7 +545,17 @@ address_descriptor(
 	if (length < range_length + width)
 		return EIO;
 
-	/* A bus number range, or a vendor-defined type, holds no I/O or memory. */
+	/* A bus number range is the buses a PCI host bridge gives its children. */
+	if (descriptor[3] == ADDRESS_BUS) {
+		stop = bus_range_descriptor(descriptor, width, minimum, maximum, range_length, visitor, argument);
+		if (stop != 0)
+			return stop;
+
+		/* Succeeded: the range was visited. */
+		return 0;
+	}
+
+	/* A vendor-defined type holds no I/O or memory. */
 	if (descriptor[3] != ADDRESS_MEMORY && descriptor[3] != ADDRESS_IO)
 		return 0;
 
@@ -551,6 +575,66 @@ address_descriptor(
 	/* A memory range says whether it may be written. */
 	if (descriptor[3] == ADDRESS_MEMORY && (descriptor[5] & MEMORY_WRITABLE) != 0)
 		resource.writable = 1;
+
+	/* Visits the range. */
+	stop = visitor(&resource, argument);
+	if (stop != 0)
+		return stop;
+
+	/* Succeeded: the range was visited. */
+	return 0;
+}
+
+/*
+ * Visits the bus number range of an address space descriptor, whose
+ * fields were found by its form.
+ *
+ * The range runs from the minimum to the maximum, as Linux reads a bridge's
+ * bus range; a descriptor whose maximum lies below its minimum gives its
+ * length field instead, and one with neither gives a single bus.
+ *
+ * Procedure referenced: Linux v6.19 drivers/acpi/resource.c
+ * (acpi_decode_space: the window is minimum to maximum, a bus number range
+ * becomes a bus resource).
+ */
+static int
+bus_range_descriptor(
+	const uint8_t *descriptor,
+	unsigned width,
+	unsigned minimum,
+	unsigned maximum,
+	unsigned range_length,
+	drv_acpi_resource_visitor_t visitor,
+	void *argument)
+{
+	struct drv_acpi_resource resource;
+	uint64_t first;
+	uint64_t last;
+	uint64_t count;
+	int stop;
+
+	/* Reads the first and last bus and the length the descriptor gives. */
+	first = load_little(descriptor + minimum, width);
+	last = load_little(descriptor + maximum, width);
+	count = load_little(descriptor + range_length, width);
+
+	/* The buses from the first to the last, or the length when the maximum is out of order. */
+	if (last >= first) {
+		count = last - first + 1U;
+	} else if (count == 0U) {
+		count = 1U;
+	}
+
+	/* Describes the range. */
+	kern_memset(&resource, 0, sizeof(resource));
+	resource.kind = DRV_ACPI_RESOURCE_BUS;
+	resource.descriptor = descriptor[0];
+	resource.base = first;
+	resource.length = count;
+
+	/* A device that does not consume the range produces it for its children. */
+	if ((descriptor[4] & ADDRESS_CONSUMER) == 0)
+		resource.producer = 1;
 
 	/* Visits the range. */
 	stop = visitor(&resource, argument);
