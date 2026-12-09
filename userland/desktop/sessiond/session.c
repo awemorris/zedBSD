@@ -24,7 +24,10 @@
  * Wi-Fi networks saved in the user's own store are ones networkd joins on its
  * own; after the logout they are not, and what was joined with them ends.
  * The telling runs "net wifi session open|close UID" in the background, so a
- * slow or absent networkd never holds up a login or a logout.
+ * slow or absent networkd never holds up a login or a logout.  The opening
+ * is told again until networkd answers, since networkd starts after the
+ * session of an automatic login at boot, and the closing waits for the
+ * opening, so the two reach networkd in order.
  *
  * The session ends when the script ends (the compositor's Log Out).  Whatever of
  * it is left is ended too: its process group, and every process of the
@@ -110,6 +113,19 @@
 /* The command that tells networkd about the session. */
 #define SESSION_NET_COMMAND	"/sbin/net"
 
+/*
+ * How long the opening of a session is told to networkd again while networkd
+ * does not answer, in seconds, and the longest pause between two tries.
+ * networkd is a late service: after an automatic login it starts when the
+ * desktop has taken the display or 30 seconds later, so the first try at a
+ * login made at boot finds no networkd.
+ */
+#define SESSION_NETWORK_RETRY_SECONDS	180
+#define SESSION_NETWORK_PAUSE_LONGEST	8
+
+/* How long the closing waits for the opening to be told or given up (seconds). */
+#define SESSION_NETWORK_ORDER_SECONDS	15
+
 /* How long the greeter stays on the screen for a session that does not say READY (seconds). */
 #define SESSION_READY_SECONDS	30
 
@@ -119,7 +135,11 @@ static void session_home(struct sessiond_account *account);
 static void session_runtime_clean(const char *directory);
 static void session_child(struct sessiond *daemon, struct sessiond_account *account, const char *directory, int control, int seat);
 static void session_network_group(void);
-static void session_network_notify(const struct sessiond_account *account, const char *change);
+static void session_network_open(const struct sessiond_account *account, int *stop, int *done);
+static void session_network_close(const struct sessiond_account *account, int stop, int done);
+static void session_network_worker_signals(void);
+static void session_network_worker_descriptors(int first, int second);
+static int session_network_tell(const char *change, const char *uid);
 static int session_handoff(struct sessiond *daemon, int control);
 static int session_request(struct sessiond *daemon, struct sessiond_account *account, int control, struct sessiond_exchange *exchange);
 static void session_logout(struct sessiond *daemon, int control);
@@ -151,6 +171,8 @@ sessiond_session_run(
 	int seat_own;
 	int seat_child;
 	int control;
+	int network_stop;
+	int network_done;
 	int leaving;
 	int hung;
 	nfds_t entries;
@@ -227,7 +249,7 @@ sessiond_session_run(
 	sessiond_log("SESSIOND SESSION start user=%s uid=%u pid=%ld runtime=%s", account->passwd.pw_name, (unsigned)account->passwd.pw_uid, (long)child, directory);
 
 	/* networkd may join the user's saved Wi-Fi networks while the session is open. */
-	session_network_notify(account, "open");
+	session_network_open(account, &network_stop, &network_done);
 
 	/* The lock screen as the session starts with it, until its compositor says otherwise. */
 	daemon->session_locked = daemon->session_start_locked;
@@ -375,7 +397,7 @@ sessiond_session_run(
 	session_runtime_clean(directory);
 
 	/* The user's saved Wi-Fi networks are no longer joined, and a connection made with them ends. */
-	session_network_notify(account, "close");
+	session_network_close(account, network_stop, network_done);
 
 	/* A session that never took the display failed to start. */
 	if (!daemon->session_ready)
@@ -926,53 +948,318 @@ session_network_group(
 }
 
 /*
- * Tells networkd that the session opened or closed ("open" or "close"),
- * without waiting for its answer.
+ * Tells networkd that the session opened, again and again until networkd
+ * answers, without waiting for it.
  *
- * A child starts a grandchild that runs the net command and ends at once,
- * so sessiond reaps the child now and the grandchild is init's.  sessiond is
- * root, which networkd lets name the session's account.
+ * A child starts a grandchild, the worker, and ends at once, so sessiond
+ * reaps the child now and the worker is init's.  sessiond is root, which
+ * networkd lets name the session's account.
+ *
+ * networkd may not run yet: after an automatic login at boot it starts
+ * later than the session.  The worker therefore tries again, with growing
+ * pauses, for SESSION_NETWORK_RETRY_SECONDS.  Two pipes keep the opening
+ * and the closing in order.  sessiond holds the writing end of *stop for the
+ * session's life; closing it tells the worker to give up.  The worker holds
+ * the writing end of *done; its end tells the closing that no opening can
+ * reach networkd any more.  Both are -1 when the pipes could not be made.
  */
 static void
-session_network_notify(
+session_network_open(
 	const struct sessiond_account *account,
-	const char *change)
+	int *stop,
+	int *done)
 {
-	char *arguments[6];
+	struct pollfd entry;
 	char uid[16];
 	pid_t child;
 	pid_t worker;
+	time_t start;
+	time_t now;
+	int stop_pipe[2];
+	int done_pipe[2];
+	int pause_seconds;
+	int tries;
+	int told;
+	int ready;
 	int status;
+	int error;
+
+	*stop = -1;
+	*done = -1;
 
 	/* The account's number, as the command takes it. */
 	(void)snprintf(uid, sizeof(uid), "%u", (unsigned)account->passwd.pw_uid);
-	sessiond_log("SESSIOND NETWORK session %s uid=%s", change, uid);
+	sessiond_log("SESSIOND NETWORK session open uid=%s", uid);
+
+	/* The pipe that stops the tries. */
+	error = pipe2(stop_pipe, O_CLOEXEC);
+	if (error != 0) {
+		sessiond_log("SESSIOND NETWORK pipe errno=%d", errno);
+		stop_pipe[0] = -1;
+		stop_pipe[1] = -1;
+	}
+
+	/* The pipe that tells the closing the tries are over. */
+	error = pipe2(done_pipe, O_CLOEXEC);
+	if (error != 0) {
+		sessiond_log("SESSIOND NETWORK pipe errno=%d", errno);
+		done_pipe[0] = -1;
+		done_pipe[1] = -1;
+	}
 
 	/* The child, which only starts the worker. */
 	child = fork();
 	if (child < 0) {
 		sessiond_log("SESSIOND NETWORK fork errno=%d", errno);
+		if (stop_pipe[0] >= 0) {
+			(void)close(stop_pipe[0]);
+			(void)close(stop_pipe[1]);
+		}
+		if (done_pipe[0] >= 0) {
+			(void)close(done_pipe[0]);
+			(void)close(done_pipe[1]);
+		}
 		return;
 	}
 
-	/* The worker runs the command; the child ends at once. */
+	/* The worker tells networkd until it answers; the child ends at once. */
 	if (child == 0) {
 		worker = fork();
-		if (worker == 0) {
-			arguments[0] = "net";
-			arguments[1] = "wifi";
-			arguments[2] = "session";
-			arguments[3] = (char *)change;
-			arguments[4] = uid;
-			arguments[5] = NULL;
-			(void)execv(SESSION_NET_COMMAND, arguments);
-			_exit(127);
+		if (worker != 0)
+			_exit(worker < 0 ? 1 : 0);
+
+		/* The worker keeps only the standard streams and its own ends of the pipes. */
+		session_network_worker_signals();
+		session_network_worker_descriptors(stop_pipe[0], done_pipe[1]);
+
+		/* Tries until networkd answers, the session ends, or the bound passes. */
+		start = time(NULL);
+		pause_seconds = 1;
+		tries = 0;
+		for (;;) {
+			/* Tells networkd once, and stops when it answered (saying so after a retry). */
+			told = session_network_tell("open", uid);
+			tries++;
+			if (told) {
+				if (tries > 1)
+					sessiond_log("SESSIOND NETWORK session open uid=%s told after %d tries", uid, tries);
+				break;
+			}
+
+			/* Gives up after the bound. */
+			now = time(NULL);
+			if (now - start >= SESSION_NETWORK_RETRY_SECONDS) {
+				sessiond_log("SESSIOND NETWORK session open uid=%s not told after %d tries", uid, tries);
+				break;
+			}
+
+			/* Pauses, and stops at once when the session has ended. */
+			entry.fd = stop_pipe[0];
+			entry.events = POLLIN;
+			entry.revents = 0;
+			ready = poll(&entry, 1, pause_seconds * 1000);
+			if (ready > 0) {
+				sessiond_log("SESSIOND NETWORK session open uid=%s given up: the session ended", uid);
+				break;
+			}
+
+			/* The next pause is longer, up to the longest. */
+			pause_seconds *= 2;
+			if (pause_seconds > SESSION_NETWORK_PAUSE_LONGEST)
+				pause_seconds = SESSION_NETWORK_PAUSE_LONGEST;
 		}
-		_exit(worker < 0 ? 1 : 0);
+
+		/* Ending closes the worker's end of the done pipe, which the closing waits for. */
+		_exit(0);
 	}
+
+	/* sessiond keeps the writing end of the stop pipe and the reading end of the done pipe. */
+	if (stop_pipe[0] >= 0)
+		(void)close(stop_pipe[0]);
+	if (done_pipe[1] >= 0)
+		(void)close(done_pipe[1]);
+	*stop = stop_pipe[1];
+	*done = done_pipe[0];
 
 	/* The child is reaped; the worker is left to init. */
 	(void)waitpid(child, &status, 0);
+}
+
+/*
+ * Tells networkd that the session closed, after the opening was told or
+ * given up, without waiting for either.
+ *
+ * Closing stop ends the opening's tries.  The worker that tells the closing
+ * waits for the end of done first, up to SESSION_NETWORK_ORDER_SECONDS, so
+ * a late opening cannot reach networkd after the closing and leave the
+ * session's networks joinable.  stop and done are closed here.
+ */
+static void
+session_network_close(
+	const struct sessiond_account *account,
+	int stop,
+	int done)
+{
+	struct pollfd entry;
+	char uid[16];
+	char byte;
+	pid_t child;
+	pid_t worker;
+	time_t start;
+	time_t now;
+	ssize_t length;
+	int ready;
+	int status;
+
+	/* The account's number, as the command takes it. */
+	(void)snprintf(uid, sizeof(uid), "%u", (unsigned)account->passwd.pw_uid);
+	sessiond_log("SESSIOND NETWORK session close uid=%s", uid);
+
+	/* Ends the opening's tries. */
+	if (stop >= 0)
+		(void)close(stop);
+
+	/* The child, which only starts the worker. */
+	child = fork();
+	if (child < 0) {
+		sessiond_log("SESSIOND NETWORK fork errno=%d", errno);
+		if (done >= 0)
+			(void)close(done);
+		return;
+	}
+
+	/* The worker waits for the opening to be over and tells the closing; the child ends at once. */
+	if (child == 0) {
+		worker = fork();
+		if (worker != 0)
+			_exit(worker < 0 ? 1 : 0);
+
+		/* The worker keeps only the standard streams and the done pipe. */
+		session_network_worker_signals();
+		session_network_worker_descriptors(done, -1);
+
+		/* Waits until no worker of the opening holds the done pipe, within the bound. */
+		start = time(NULL);
+		for (;;) {
+			/* Without the pipe, or after the bound, the closing is told at once. */
+			now = time(NULL);
+			if (done < 0 || now - start >= SESSION_NETWORK_ORDER_SECONDS)
+				break;
+
+			/* Waits a second for the end of the pipe. */
+			entry.fd = done;
+			entry.events = POLLIN;
+			entry.revents = 0;
+			ready = poll(&entry, 1, 1000);
+			if (ready <= 0)
+				continue;
+
+			/* The end of the pipe: the opening is over. */
+			length = read(done, &byte, 1);
+			if (length <= 0)
+				break;
+		}
+
+		/* Tells networkd once; a networkd that does not run holds no session. */
+		(void)session_network_tell("close", uid);
+		_exit(0);
+	}
+
+	/* sessiond needs the done pipe no more. */
+	if (done >= 0)
+		(void)close(done);
+
+	/* The child is reaped; the worker is left to init. */
+	(void)waitpid(child, &status, 0);
+}
+
+/* Gives a worker the default signal actions instead of sessiond's own. */
+static void
+session_network_worker_signals(
+	void)
+{
+	(void)signal(SIGTERM, SIG_DFL);
+	(void)signal(SIGINT, SIG_DFL);
+	(void)signal(SIGCHLD, SIG_DFL);
+	(void)signal(SIGPIPE, SIG_DFL);
+}
+
+/*
+ * Closes every descriptor of a worker but the standard streams and first and
+ * second (-1 for none).
+ *
+ * A worker is a copy of sessiond that does not exec, and lives for minutes:
+ * the descriptors it was born with (the session's control socket, the
+ * seat's sockets, the stop pipe of sessiond's own loop) must not stay open
+ * in it, or their peers would not see them close when sessiond closes them.
+ */
+static void
+session_network_worker_descriptors(
+	int first,
+	int second)
+{
+	long limit;
+	int descriptor;
+
+	/* Finds how many descriptors a process may have. */
+	limit = sysconf(_SC_OPEN_MAX);
+	if (limit <= 0 || limit > 65536L)
+		limit = 1024L;
+
+	/* Closes every one above the standard streams but the two kept. */
+	for (descriptor = 3; descriptor < (int)limit; descriptor++) {
+		if (descriptor == first || descriptor == second)
+			continue;
+		(void)close(descriptor);
+	}
+}
+
+/*
+ * Runs "net wifi session CHANGE UID" once and waits for it.
+ *
+ * Reports 1 when net said networkd took the change, and 0 when net failed,
+ * which is mostly a networkd that does not run yet.
+ */
+static int
+session_network_tell(
+	const char *change,
+	const char *uid)
+{
+	char *arguments[6];
+	pid_t command;
+	pid_t waited;
+	int status;
+
+	/* Runs the command in a child; without a child, networkd was not told. */
+	command = fork();
+	if (command < 0)
+		return 0;
+
+	/* The child becomes the command. */
+	if (command == 0) {
+		arguments[0] = "net";
+		arguments[1] = "wifi";
+		arguments[2] = "session";
+		arguments[3] = (char *)change;
+		arguments[4] = (char *)uid;
+		arguments[5] = NULL;
+		(void)execv(SESSION_NET_COMMAND, arguments);
+		_exit(127);
+	}
+
+	/* Waits for it, through interruptions; a lost child counts as not told. */
+	do {
+		waited = waitpid(command, &status, 0);
+	} while (waited < 0 && errno == EINTR);
+	if (waited != command)
+		return 0;
+
+	/* Reports a command that did not succeed. */
+	if (!WIFEXITED(status) || WEXITSTATUS(status) != 0)
+		return 0;
+
+	/* Succeeded: networkd took the change. */
+	return 1;
 }
 
 /* Writes the session's utmpx record: logged in, or ended. */

@@ -56,6 +56,30 @@ system-wide automation and policy:
    Offer distinct levels of abstraction for automated scripts, administrative
    policy, and low-level debugging.
 
+### 1.1 IPv4 Route Choice With Cable and Wi-Fi on One Subnet
+
+A machine plugged into a network by cable and joined to the same network by
+Wi-Fi has an address on each interface and a connected route to the same
+prefix through each.  The kernel's IPv4 routing table
+([`route.c`](../../src/kern/net/route.c)) chooses as follows:
+
+- **Longest prefix first.**  A more specific route wins whatever its device.
+- **Wired before Wi-Fi between equal prefixes.**  A route through a device
+  without `NET_DEVICE_CAP_WLAN` wins over one through a Wi-Fi device; between
+  two of the same kind the older route stays.  This is the same preference
+  `networkd` applies to the default route and the resolver (a wired
+  connection is preferred to Wi-Fi), applied to the connected routes the
+  kernel adds itself, so the machine's own new connections go by cable.
+- **An answer leaves by the interface that holds its source.**  A packet from
+  one of the machine's addresses (a TCP connection accepted on a listener of
+  every address, a connected UDP socket, a TCP reset) takes a route of the
+  interface that holds that address when it has one to the peer, and only
+  otherwise any route (`route_lookup_source_ref`).  The source of such a packet
+  is always the connection's own address, never the address of whichever
+  device sends it.  So a connection to the cable's address and one to the
+  Wi-Fi's address both work while both links are up.  ICMP echo replies
+  already leave by the device the request came in on.
+
 ---
 
 ## 2. The `networkd` Daemon
@@ -78,7 +102,16 @@ network configuration without manual user intervention.
   requests a DHCP lease, and configures the default gateway.
 - **Managed WLAN**:
   Coordinates background scanning and automatic association with saved SSIDs
-  stored in the encrypted/protected Wi-Fi profile store.
+  stored in the encrypted/protected Wi-Fi profile store. A lost link is
+  joined again on its own. A radio that is up but refuses its scans as down
+  (`ENETDOWN`, as after its firmware stopped) first gets 15 seconds for its
+  driver to start it again (the AX211 driver restarts its firmware after a
+  failure). After that `networkd` takes the radio down and up, as Wi-Fi off and
+  on does. The cycles are 10 seconds apart at first, and the gap doubles up
+  to 5 minutes.
+- **Diagnostics**:
+  The daemon's diagnostic lines go to syslog (`/var/log/messages`). The record
+  of each client admission stays on the standard error it was started with.
 - **Dynamic DNS Resolver**:
   Consolidates nameservers received via DHCPv4 option 6 and IPv6 RDNSS options,
   atomically publishing them to `/etc/resolv.conf`.

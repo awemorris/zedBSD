@@ -6,16 +6,21 @@
  */
 
 /*
- * The address ranges a PCI BAR may be placed in, and those it must stay
- * clear of, as the namespace gives them (BUG-210).
+ * The PCI host bridges of the namespace, the address ranges a PCI BAR may
+ * be placed in, and those it must stay clear of.
  *
- * The host bridge of a PCI segment and bus is the PNP0A03 or PNP0A08
- * device whose _SEG and _BBN (zero when absent) name them; its _CRS lists
- * the windows it forwards to the bus.  The motherboard resource devices
+ * A host bridge is a PNP0A03 or PNP0A08 device.  Its _SEG (zero when
+ * absent) names its segment; the bus number range of its _CRS names the
+ * root bus it presents and the buses behind it, and its _BBN names the
+ * root bus when the _CRS gives no range, as Linux reads them
+ * (drivers/acpi/pci_root.c, acpi_pci_root_add).  A machine may have many:
+ * a processor with several PCIe root complexes gives each its own root
+ * bus, which no bridge on bus 0 leads to.  The rest of its _CRS lists the
+ * windows it forwards to its buses.  The motherboard resource devices
  * (PNP0C01, PNP0C02) list the ranges the chipset decodes itself, which no
  * BAR may take: Intel's hide devices of the PCH there, and keep their _STA
  * at "functioning, not present" (0x08), so a device is passed over only
- * when it is neither present nor functioning.  Both are read with the
+ * when it is neither present nor functioning.  All are read with the
  * resource template walker (acpi-resource.c).
  */
 
@@ -39,6 +44,13 @@
 /* The most motherboard resource devices whose ranges are read. */
 #define SYSTEM_DEVICES_MAX	32U
 
+/* The most host bridges read; a machine with eight sockets of six root complexes each has 48. */
+#define ROOT_BRIDGES_MAX	64U
+
+/* The last segment and the last bus a host bridge can name. */
+#define ROOT_SEGMENT_LAST	0xffffU
+#define ROOT_BUS_LAST		0xffU
+
 /*
  * The kinds of device the namespace walks look for.
  */
@@ -48,12 +60,24 @@ enum device_kind {
 };
 
 /*
- * What the walk for a host bridge looks for, and the bridge it found.
+ * The host bridges the walk found, the first count used.  Like the
+ * motherboard resource devices below, their _STA, _SEG, _BBN and _CRS are
+ * read after the walk, so that a method that makes names of its own does
+ * not change the namespace while it is walked.
  */
-struct root_search {
-	uint16_t segment;
-	uint8_t bus;
-	struct drv_acpi_node *found;
+struct root_list {
+	struct drv_acpi_node *nodes[ROOT_BRIDGES_MAX];
+	unsigned count;
+};
+
+/*
+ * The first bus number range a host bridge's _CRS gives: its first bus
+ * and how many buses it holds, once found is set.
+ */
+struct bus_range {
+	bool found;
+	uint64_t first;
+	uint64_t count;
 };
 
 /*
@@ -66,7 +90,10 @@ struct system_search {
 	unsigned count;
 };
 
+static void root_list_collect(struct root_list *list);
 static int root_visitor(struct drv_acpi_node *node, unsigned depth, void *argument);
+static int root_identify(struct drv_acpi_node *node, struct drv_acpi_pci_root *root);
+static int bus_range_visit(const struct drv_acpi_resource *resource, void *argument);
 static int system_visitor(struct drv_acpi_node *node, unsigned depth, void *argument);
 static bool device_is(struct drv_acpi_node *node, enum device_kind kind);
 static bool identifier_is(const struct drv_acpi_object *object, enum device_kind kind);
@@ -76,10 +103,61 @@ static bool device_in_use(struct drv_acpi_node *node);
 static uint64_t own_integer(struct drv_acpi_node *node, const char *name);
 
 /*
- * Walks the resources of the host bridge of a PCI segment and bus.
+ * Visits every PCI host bridge of the namespace that is present or functioning.
  *
- * Reports ENOENT when the namespace has no such bridge, and otherwise what
- * drv_acpi_resources_walk() reports for its _CRS.
+ * The visitor sees the bridges in the namespace's order; a bridge whose
+ * segment or root bus cannot be a PCI one is passed over.  The walk
+ * reports zero after the last bridge, or the visitor's value when it
+ * stops the walk.
+ */
+int
+drv_acpi_pci_root_foreach(
+	drv_acpi_pci_root_visitor_t visitor,
+	void *argument)
+{
+	struct root_list list;
+	struct drv_acpi_pci_root root;
+	unsigned index;
+	bool in_use;
+	int error;
+	int stop;
+
+	/* Refuses a missing visitor. */
+	if (visitor == NULL)
+		return EINVAL;
+
+	/* Lists the host bridges of the namespace. */
+	root_list_collect(&list);
+
+	/* Reports each bridge in use, with its segment and buses. */
+	for (index = 0; index < list.count; index++) {
+		/* A bridge neither present nor functioning presents no bus. */
+		in_use = device_in_use(list.nodes[index]);
+		if (!in_use)
+			continue;
+
+		/* A bridge whose numbers are out of range is passed over. */
+		error = root_identify(list.nodes[index], &root);
+		if (error != 0)
+			continue;
+
+		/* Hands the bridge to the visitor, which may stop the walk. */
+		stop = visitor(&root, argument);
+		if (stop != 0)
+			return stop;
+	}
+
+	/* Succeeded: the visitor saw every host bridge in use. */
+	return 0;
+}
+
+/*
+ * Walks the resources of the host bridge of a PCI segment and root bus.
+ *
+ * The bridge is the one drv_acpi_pci_root_foreach() reports with that
+ * segment and root bus.  Reports ENOENT when the namespace has no such
+ * bridge, and otherwise what drv_acpi_resources_walk() reports for its
+ * _CRS.
  */
 int
 drv_acpi_pci_root_resources_walk(
@@ -88,29 +166,46 @@ drv_acpi_pci_root_resources_walk(
 	drv_acpi_resource_visitor_t visitor,
 	void *argument)
 {
-	struct drv_acpi_thread storage;
-	struct drv_acpi_thread *thread;
-	struct root_search search;
+	struct root_list list;
+	struct drv_acpi_pci_root root;
+	struct drv_acpi_node *found;
+	unsigned index;
+	bool in_use;
 	int error;
 
 	/* Refuses a missing visitor. */
 	if (visitor == NULL)
 		return EINVAL;
 
-	/* Looks for the bridge with the interpreter held, so the namespace stays as it is. */
-	kern_memset(&search, 0, sizeof(search));
-	search.segment = segment;
-	search.bus = bus;
-	thread = drv_acpi_enter(&storage);
-	(void)drv_acpi_walk(NULL, root_visitor, &search);
-	drv_acpi_leave(thread);
+	/* Lists the host bridges of the namespace. */
+	root_list_collect(&list);
+
+	/* Finds the bridge in use whose segment and root bus are the ones asked for. */
+	found = NULL;
+	for (index = 0; index < list.count; index++) {
+		/* A bridge neither present nor functioning presents no bus. */
+		in_use = device_in_use(list.nodes[index]);
+		if (!in_use)
+			continue;
+
+		/* A bridge whose numbers are out of range is no bridge of a PCI bus. */
+		error = root_identify(list.nodes[index], &root);
+		if (error != 0)
+			continue;
+
+		/* The first bridge of the segment and bus is the one. */
+		if (root.segment == segment && root.bus == bus) {
+			found = list.nodes[index];
+			break;
+		}
+	}
 
 	/* A namespace without the bridge has no windows to give. */
-	if (search.found == NULL)
+	if (found == NULL)
 		return ENOENT;
 
 	/* Walks the bridge's _CRS. */
-	error = drv_acpi_resources_walk(search.found, NULL, visitor, argument);
+	error = drv_acpi_resources_walk(found, NULL, visitor, argument);
 	if (error != 0)
 		return error;
 
@@ -163,17 +258,32 @@ drv_acpi_system_resources_walk(
 	return 0;
 }
 
-/* Stops the walk at the host bridge of the segment and bus looked for. */
+/* Lists the host bridges of the namespace, with the interpreter held so the namespace stays as it is. */
+static void
+root_list_collect(
+	struct root_list *list)
+{
+	struct drv_acpi_thread storage;
+	struct drv_acpi_thread *thread;
+
+	/* Starts with no bridge. */
+	kern_memset(list, 0, sizeof(*list));
+
+	/* Walks the namespace for the bridges. */
+	thread = drv_acpi_enter(&storage);
+	(void)drv_acpi_walk(NULL, root_visitor, list);
+	drv_acpi_leave(thread);
+}
+
+/* Keeps each host bridge, and does not look below one. */
 static int
 root_visitor(
 	struct drv_acpi_node *node,
 	unsigned depth,
 	void *argument)
 {
-	struct root_search *search;
+	struct root_list *list;
 	enum drv_acpi_type type;
-	uint64_t segment;
-	uint64_t bus;
 	bool root;
 
 	UNUSED_PARAMETER(depth);
@@ -188,19 +298,95 @@ root_visitor(
 	if (!root)
 		return 0;
 
-	/* Reads the bridge's segment and bus, zero when it gives none. */
-	segment = own_integer(node, "_SEG");
-	bus = own_integer(node, "_BBN");
-
-	/* Keeps the bridge looked for and ends the walk. */
-	search = argument;
-	if (segment == search->segment && bus == search->bus) {
-		search->found = node;
+	/* Keeps the bridge; a full list ends the walk. */
+	list = argument;
+	list->nodes[list->count] = node;
+	list->count++;
+	if (list->count >= ROOT_BRIDGES_MAX)
 		return -1;
+
+	/* Skips below the bridge: host bridges are not nested. */
+	return 1;
+}
+
+/*
+ * Reads a host bridge's segment, root bus and last bus.
+ *
+ * Reports EINVAL for a segment or a bus that no PCI address can hold.
+ */
+static int
+root_identify(
+	struct drv_acpi_node *node,
+	struct drv_acpi_pci_root *root)
+{
+	struct bus_range range;
+	uint64_t segment;
+	uint64_t first;
+	uint64_t last;
+
+	/* Reads the segment, zero when the bridge gives none. */
+	segment = own_integer(node, "_SEG");
+
+	/* Reads the bus number range of the _CRS; a _CRS that cannot be read gives none. */
+	kern_memset(&range, 0, sizeof(range));
+	(void)drv_acpi_resources_walk(node, NULL, bus_range_visit, &range);
+
+	/*
+	 * The range names the root bus and the last bus.  Without one, _BBN
+	 * (zero when absent) names the root bus, and every bus after it may
+	 * be behind the bridge.
+	 */
+	if (range.found) {
+		first = range.first;
+		last = range.first + (range.count - 1U);
+	} else {
+		first = own_integer(node, "_BBN");
+		last = ROOT_BUS_LAST;
 	}
 
-	/* Skips below another bridge: host bridges are not nested. */
-	return 1;
+	/* Refuses numbers no PCI address holds; a range past the last bus ends at it. */
+	if (segment > ROOT_SEGMENT_LAST)
+		return EINVAL;
+	if (first > ROOT_BUS_LAST)
+		return EINVAL;
+	if (last > ROOT_BUS_LAST || last < first)
+		last = ROOT_BUS_LAST;
+
+	/* Describes the bridge. */
+	root->segment = (uint16_t)segment;
+	root->bus = (uint8_t)first;
+	root->last_bus = (uint8_t)last;
+
+	/* Succeeded: the bridge's numbers are read. */
+	return 0;
+}
+
+/* Keeps the first bus number range of a host bridge's _CRS. */
+static int
+bus_range_visit(
+	const struct drv_acpi_resource *resource,
+	void *argument)
+{
+	struct bus_range *range;
+
+	/* Only a bus number range with buses in it names the bridge's buses. */
+	if (resource->kind != DRV_ACPI_RESOURCE_BUS)
+		return 0;
+	if (resource->length == 0U)
+		return 0;
+
+	/* A range after the first is left as it is. */
+	range = argument;
+	if (range->found)
+		return 0;
+
+	/* Keeps the range. */
+	range->found = true;
+	range->first = resource->base;
+	range->count = resource->length;
+
+	/* Goes on with the next resource. */
+	return 0;
 }
 
 /* Keeps each motherboard resource device in use. */

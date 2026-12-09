@@ -198,8 +198,9 @@ enum intel_ax211_assoc_phase {
 };
 
 /*
- * The commands of the session in the order they are sent: the authentication
- * stage, the association stage, then the rollback's removals.
+ * The commands of the session: the authentication stage, the association
+ * stage, then the rollback's removals, which start with the interface's
+ * disassociation when the association stage marked it associated.
  */
 enum intel_ax211_assoc_step {
 	INTEL_AX211_ASSOC_STEP_NONE = 0,
@@ -221,7 +222,8 @@ enum intel_ax211_assoc_step {
 	INTEL_AX211_ASSOC_STEP_LINK_DEACTIVATE = 16,
 	INTEL_AX211_ASSOC_STEP_LINK_REMOVE = 17,
 	INTEL_AX211_ASSOC_STEP_MAC_REMOVE = 18,
-	INTEL_AX211_ASSOC_STEP_PHY_REMOVE = 19
+	INTEL_AX211_ASSOC_STEP_PHY_REMOVE = 19,
+	INTEL_AX211_ASSOC_STEP_MAC_DISASSOCIATE = 20
 };
 
 /* The command header a command is sent with. */

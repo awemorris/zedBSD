@@ -57,6 +57,11 @@ route_lookup_device_ref(
 	const struct net_device *device,
 	struct net_route *result);
 int
+route_lookup_source_ref(
+	uint32_t destination,
+	uint32_t source,
+	struct net_route *result);
+int
 route_get_ref(
 	unsigned ordinal,
 	struct net_route *result);

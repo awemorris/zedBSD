@@ -688,6 +688,7 @@ udp_send_ipv4(
 	uint16_t checksum;
 	void *payload;
 	int have_route;
+	int lookup;
 	int error;
 
 	/* A specific destination and port. */
@@ -701,9 +702,14 @@ udp_send_ipv4(
 			return -error;
 	}
 
-	/* Takes the bound interface, or the one the route names. */
+	/*
+	 * Takes the bound interface, or the one the route names: for a socket
+	 * with its local address (a connected one), a route of the interface
+	 * that holds the address when it has one.
+	 */
 	have_route = 0;
-	if (route_lookup_ref(destination, &route) == 0)
+	lookup = route_lookup_source_ref(destination, endpoint->inet.local_address, &route);
+	if (lookup == 0)
 		have_route = 1;
 	if (endpoint->inet.ifindex != 0)
 		device = net_device_find_by_index_ref(endpoint->inet.ifindex);
@@ -737,6 +743,13 @@ udp_send_ipv4(
 			goto fail;
 		source = 0;
 	}
+
+	/*
+	 * A socket with its local address sends from it, whichever device
+	 * the route went out of: it is the address the peer answers to.
+	 */
+	if (source != 0 && endpoint->inet.local_address != 0)
+		source = endpoint->inet.local_address;
 
 	/* Broadcasting needs SO_BROADCAST. */
 	if ((destination == INADDR_BROADCAST || destination == broadcast) &&
