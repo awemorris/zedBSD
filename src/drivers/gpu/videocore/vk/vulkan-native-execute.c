@@ -250,6 +250,12 @@ bcm2711_vulkan_native_pass_finish(
 			bcm2711_vulkan_image_set_level_layout(pass->targets[index].image, pass->targets[index].level, pass->targets[index].layer, pass->targets[index].final_layout);
 	}
 
+	/* An attachment the pass only reads moves to its final layout with them. */
+	for (index = 0; index < BCM2711_VULKAN_PASS_ATTACHMENTS; index++) {
+		if (pass->input_images[index] != NULL)
+			bcm2711_vulkan_image_set_level_layout(pass->input_images[index], pass->input_levels[index], pass->input_layers[index], pass->input_final[index]);
+	}
+
 	/* A resolve stored into the pass's raster: the render area's rows into the attachment's layer. */
 	if (pass->resolve_scratch != NULL)
 		resolve_copy(pass, pass->resolve_scratch, pass->resolve_cpu, pass->resolve_pitch, pass->resolve_texel);
@@ -347,6 +353,15 @@ validate_pass(
 		error = validate_resolve(pass, index);
 		if (error != 0)
 			return error;
+	}
+
+	/* An input-only attachment's image starts in the layout the pass names, unless the pass discards it. */
+	for (index = 0; index < BCM2711_VULKAN_PASS_ATTACHMENTS; index++) {
+		if (pass->input_images[index] == NULL)
+			continue;
+		current = bcm2711_vulkan_image_level_layout(pass->input_images[index], pass->input_levels[index], pass->input_layers[index]);
+		if (pass->input_initial[index] != VK_IMAGE_LAYOUT_UNDEFINED && pass->input_initial[index] != current)
+			return EINVAL;
 	}
 
 	/* A loaded or stored depth/stencil image's layer starts in the layout the pass names, unless the pass discards it. */

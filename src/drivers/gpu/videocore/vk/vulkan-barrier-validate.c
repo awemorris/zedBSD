@@ -17,6 +17,9 @@
 /* All admitted operations, compute dispatches included, complete serially; stages of unadvertised features remain refused. */
 #define BARRIER_STAGES (VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT | VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_VERTEX_INPUT_BIT | VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT | VK_PIPELINE_STAGE_HOST_BIT | VK_PIPELINE_STAGE_ALL_GRAPHICS_BIT | VK_PIPELINE_STAGE_ALL_COMMANDS_BIT)
 
+/* The stages a barrier inside a render pass may name: the graphics pipeline's. */
+#define INSIDE_STAGES (VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT | VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_VERTEX_INPUT_BIT | VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT | VK_PIPELINE_STAGE_ALL_GRAPHICS_BIT)
+
 /* Core Vulkan 1.0 access bits have complete stronger serial ordering; feature-dependent extension accesses are not advertised. */
 #define BARRIER_ACCESS 0x1ffffU
 
@@ -70,6 +73,53 @@ bcm2711_vulkan_barrier_validate(
 	}
 
 	/* Succeeded: exact scopes can be implemented by complete serial native retirement and coherent CPU publication. */
+	return 0;
+}
+
+/*
+ * Validates a barrier inside a render pass: a memory or image dependency
+ * of the subpass on itself, which moves no layout and names no buffer
+ * (Vulkan 1.0, 6.6.1 "Subpass Self-dependency").  The render pass's
+ * native pass ends at it and the next one loads what it stored.
+ */
+int
+bcm2711_vulkan_barrier_validate_inside(
+	const struct bcm2711_vulkan_barrier *barrier,
+	struct bcm2711_vulkan_object *device)
+{
+	const struct bcm2711_vulkan_barrier_entry *entry;
+	const struct bcm2711_vulkan_resource *resource;
+	uint32_t index;
+
+	/* The scopes: graphics stages, by region or view-local. */
+	if (barrier->semantic_error != 0)
+		return barrier->semantic_error;
+	if (barrier->count > BCM2711_VULKAN_BARRIERS)
+		return EINVAL;
+	if (barrier->source == 0 || barrier->destination == 0)
+		return EINVAL;
+	if ((barrier->source & ~INSIDE_STAGES) != 0 || (barrier->destination & ~INSIDE_STAGES) != 0)
+		return ENOTSUP;
+	if ((barrier->flags & ~(VK_DEPENDENCY_BY_REGION_BIT | VK_DEPENDENCY_VIEW_LOCAL_BIT)) != 0)
+		return ENOTSUP;
+
+	/* Each entry: a memory dependency, or an image's without a transition or an ownership transfer. */
+	for (index = 0; index < barrier->count; index++) {
+		entry = &barrier->entries[index];
+		if ((entry->source & ~BARRIER_ACCESS) != 0 || (entry->destination & ~BARRIER_ACCESS) != 0)
+			return ENOTSUP;
+		if (entry->object == NULL)
+			continue;
+		if (entry->object->kind != I915_VK_OBJ_IMAGE)
+			return EINVAL;
+		resource = entry->object->payload;
+		if (resource->device != device || resource->memory == NULL)
+			return EINVAL;
+		if (entry->before != entry->after || entry->source_family != entry->destination_family)
+			return EINVAL;
+	}
+
+	/* Succeeded: the barrier ends a native pass of the render pass. */
 	return 0;
 }
 

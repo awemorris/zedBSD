@@ -94,6 +94,7 @@ create_pool(
 	uint32_t uniforms;
 	uint32_t storage;
 	uint32_t images;
+	uint32_t inputs;
 	int error;
 	int retired;
 
@@ -121,12 +122,14 @@ create_pool(
 	 * Capacity represents actual supported binding kinds, including bounded
 	 * sums of repeated type declarations.  A dynamic uniform buffer is a
 	 * uniform buffer.  The other core types are accepted and give no
-	 * capacity, as no set layout of this device can hold them.
+	 * capacity, as no set layout of this device can hold them (an input
+	 * attachment is held only where the layout admits it).
 	 */
 	textures = 0;
 	uniforms = 0;
 	storage = 0;
 	images = 0;
+	inputs = 0;
 	for (index = 0; index < sizes; index++) {
 		type = drv_i915_wire_read_u32(reader);
 		descriptors = drv_i915_wire_read_u32(reader);
@@ -148,6 +151,10 @@ create_pool(
 			if (descriptors > VULKAN_POOL_SETS * 8U - images)
 				return ENOTSUP;
 			images += descriptors;
+		} else if (type == VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT) {
+			if (descriptors > VULKAN_POOL_SETS * 4U - inputs)
+				return ENOTSUP;
+			inputs += descriptors;
 		} else if (type > (uint32_t)VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT) {
 			return ENOTSUP;
 		}
@@ -189,6 +196,7 @@ create_pool(
 	pool->maximum_uniforms = uniforms;
 	pool->maximum_storage = storage;
 	pool->maximum_images = images;
+	pool->maximum_inputs = inputs;
 	error = bcm2711_vulkan_object_publish(session, I915_VK_OBJ_DESCRIPTOR_POOL, identity, pool, release_pool, &object);
 	if (error != 0) {
 		retired = release_pool(session, pool);
@@ -353,7 +361,8 @@ release_pool(
 	    pool->textures != 0 ||
 	    pool->uniforms != 0 ||
 	    pool->storage != 0 ||
-	    pool->images != 0)
+	    pool->images != 0 ||
+	    pool->inputs != 0)
 		__builtin_trap();
 	error = bcm2711_vulkan_object_release(pool->owner.device);
 	kern_free(pool);

@@ -20,11 +20,13 @@ struct bcm2711_vulkan_descriptor_pool {
 	uint32_t maximum_uniforms;
 	uint32_t maximum_storage;
 	uint32_t maximum_images;
+	uint32_t maximum_inputs;
 	uint32_t sets;
 	uint32_t textures;
 	uint32_t uniforms;
 	uint32_t storage;
 	uint32_t images;
+	uint32_t inputs;
 };
 
 /* One initialized binding independently retains its exact sampled view/sampler, storage image view (no sampler), or uniform- or storage-buffer interval. */
@@ -35,6 +37,8 @@ struct bcm2711_vulkan_descriptor {
 	uint64_t offset;
 	uint64_t bytes;
 	VkImageLayout image_layout;
+	/* An input attachment's view, read without a sampler (sampler is NULL). */
+	bool input;
 };
 
 /* One set retains its pool/layout and immutable native bindings even after reset withdraws its public identity. */

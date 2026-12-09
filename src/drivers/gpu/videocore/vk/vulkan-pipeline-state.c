@@ -168,6 +168,9 @@ fetch_state(
 	uint32_t index;
 	uint32_t previous;
 	uint32_t found;
+	uint32_t components;
+	uint32_t bytes;
+	uint32_t record;
 
 	/* The reported sixteen-binding/attribute and offset/stride limits bound exact native fetch declarations. */
 	if (input->sType != VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO ||
@@ -197,14 +200,18 @@ fetch_state(
 		pipeline->bindings[index] = *binding;
 	}
 
-	/* Every declared attribute has one unique finite location, supported raw float representation and declared binding. */
+	/* Every declared attribute has one unique finite location, a format the fetch reads and a declared binding. */
 	for (index = 0; index < input->vertexAttributeDescriptionCount; index++) {
 		attribute = &input->pVertexAttributeDescriptions[index];
 		if (attribute->location >= BCM2711_VULKAN_VERTEX_ATTRIBUTES ||
-		    attribute->offset > 2047U ||
-		    (attribute->offset & 3U) != 0)
+		    attribute->offset > 2047U)
 			return ENOTSUP;
-		if (bcm2711_vulkan_attribute_components(attribute->format) == 0)
+		components = bcm2711_vulkan_attribute_fetch(attribute->format, &bytes, &record);
+		if (components == 0)
+			return ENOTSUP;
+
+		/* A 32-bit format's words are four-byte aligned; a smaller format's elements are read from a copy when unaligned. */
+		if (bytes == components * 4U && (attribute->offset & 3U) != 0)
 			return ENOTSUP;
 		for (previous = 0; previous < index; previous++) {
 			if (input->pVertexAttributeDescriptions[previous].location == attribute->location)
@@ -552,36 +559,131 @@ stencil_face(
 }
 
 /*
- * Tells how many four-byte words a vertex attribute of a format is: the
- * 32-bit float and integer formats, whose words the hardware's fetch passes
- * to the VPM unchanged (as a float attribute's are; an integer shader input
- * reads them as integers).  Zero for any other format.
+ * Tells how many components a vertex attribute of a format has, zero for a
+ * format the fetch does not read (bcm2711_vulkan_attribute_fetch).
  */
 uint32_t
 bcm2711_vulkan_attribute_components(
 	VkFormat format)
 {
-	/* Each format's components. */
+	uint32_t bytes;
+	uint32_t record;
+
+	/* The components of a format the fetch reads. */
+	return bcm2711_vulkan_attribute_fetch(format, &bytes, &record);
+}
+
+/*
+ * Tells how the hardware's fetch reads a vertex attribute of a format: its
+ * components (the return value, zero for a format it does not read), the
+ * bytes of one element and the type and flags of the attribute record
+ * (bits 2 to 7 of the record's fifth byte: the type in bits 2 to 4, signed
+ * in bit 5, normalized in bit 6, read as an integer in bit 7).
+ *
+ * The 32-bit float and integer formats are read as float words, which the
+ * fetch passes to the VPM unchanged (an integer shader input reads them as
+ * integers).  The 8-bit and 16-bit formats of one, two or four components
+ * are read as bytes or shorts (or half floats), which the fetch converts:
+ * normalized (UNORM, SNORM) and scaled (USCALED, SSCALED) ones to floats,
+ * integer ones (UINT, SINT) to 32-bit integers.  The three-component 8-bit
+ * and 16-bit formats, sRGB and packed formats are not read.
+ *
+ * Values referenced: Mesa 26.2.6 src/broadcom/cle/v3d_packet.xml (GL
+ * Shader State Attribute Record: Vec size, Type with half-float 1, float 2,
+ * byte 4 and short 5, Signed int type, Normalized int type, Read as
+ * int/uint) and src/broadcom/vulkan/v3dvx_pipeline.c
+ * (pack_shader_state_attribute_record and get_attr_type).
+ */
+uint32_t
+bcm2711_vulkan_attribute_fetch(
+	VkFormat format,
+	uint32_t *bytes,
+	uint32_t *record)
+{
+	static const uint32_t variants[7] = {
+		/* UNORM, SNORM: normalized, the second signed. */
+		1U << 6,
+		1U << 5 | 1U << 6,
+		/* USCALED, SSCALED: converted to floats as they are. */
+		0,
+		1U << 5,
+		/* UINT, SINT: read as integers. */
+		1U << 7,
+		1U << 5 | 1U << 7,
+		/* SFLOAT: half floats (16-bit formats only). */
+		0,
+	};
+	uint32_t value;
+	uint32_t width;
+	uint32_t components;
+	uint32_t variant;
+
+	/* The 32-bit float and integer formats: float words. */
+	*record = 2U << 2;
 	switch (format) {
 	case VK_FORMAT_R32_SFLOAT:
 	case VK_FORMAT_R32_SINT:
 	case VK_FORMAT_R32_UINT:
+		*bytes = 4;
 		return 1;
 	case VK_FORMAT_R32G32_SFLOAT:
 	case VK_FORMAT_R32G32_SINT:
 	case VK_FORMAT_R32G32_UINT:
+		*bytes = 8;
 		return 2;
 	case VK_FORMAT_R32G32B32_SFLOAT:
 	case VK_FORMAT_R32G32B32_SINT:
 	case VK_FORMAT_R32G32B32_UINT:
+		*bytes = 12;
 		return 3;
 	case VK_FORMAT_R32G32B32A32_SFLOAT:
 	case VK_FORMAT_R32G32B32A32_SINT:
 	case VK_FORMAT_R32G32B32A32_UINT:
+		*bytes = 16;
 		return 4;
 	default:
+		break;
+	}
+
+	/* The 8-bit and 16-bit formats: each group of seven runs UNORM, SNORM, USCALED, SSCALED, UINT, SINT, then sRGB or SFLOAT. */
+	value = (uint32_t)format;
+	if (value >= (uint32_t)VK_FORMAT_R8_UNORM && value < (uint32_t)VK_FORMAT_R8_UNORM + 6U) {
+		width = 1;
+		components = 1;
+		variant = value - (uint32_t)VK_FORMAT_R8_UNORM;
+	} else if (value >= (uint32_t)VK_FORMAT_R8G8_UNORM && value < (uint32_t)VK_FORMAT_R8G8_UNORM + 6U) {
+		width = 1;
+		components = 2;
+		variant = value - (uint32_t)VK_FORMAT_R8G8_UNORM;
+	} else if (value >= (uint32_t)VK_FORMAT_R8G8B8A8_UNORM && value < (uint32_t)VK_FORMAT_R8G8B8A8_UNORM + 6U) {
+		width = 1;
+		components = 4;
+		variant = value - (uint32_t)VK_FORMAT_R8G8B8A8_UNORM;
+	} else if (value >= (uint32_t)VK_FORMAT_R16_UNORM && value < (uint32_t)VK_FORMAT_R16_UNORM + 7U) {
+		width = 2;
+		components = 1;
+		variant = value - (uint32_t)VK_FORMAT_R16_UNORM;
+	} else if (value >= (uint32_t)VK_FORMAT_R16G16_UNORM && value < (uint32_t)VK_FORMAT_R16G16_UNORM + 7U) {
+		width = 2;
+		components = 2;
+		variant = value - (uint32_t)VK_FORMAT_R16G16_UNORM;
+	} else if (value >= (uint32_t)VK_FORMAT_R16G16B16A16_UNORM && value < (uint32_t)VK_FORMAT_R16G16B16A16_UNORM + 7U) {
+		width = 2;
+		components = 4;
+		variant = value - (uint32_t)VK_FORMAT_R16G16B16A16_UNORM;
+	} else {
 		return 0;
 	}
+
+	/* Bytes (type 4), shorts (type 5) or, for SFLOAT, half floats (type 1), with the variant's flags. */
+	*bytes = width * components;
+	if (variant == 6U)
+		*record = 1U << 2;
+	else if (width == 1U)
+		*record = 4U << 2 | variants[variant];
+	else
+		*record = 5U << 2 | variants[variant];
+	return components;
 }
 
 /* Tells the bits of the one a missing fourth component of an attribute format reads, as Vulkan's defaults have it. */

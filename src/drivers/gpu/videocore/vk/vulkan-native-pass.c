@@ -33,10 +33,16 @@ static int prepare_depth(struct bcm2711_vulkan_native_pass *pass, const struct b
 static int prepare_depth_resolve(struct bcm2711_vulkan_native_pass *pass, const struct bcm2711_vulkan_pass *description, const struct bcm2711_vulkan_framebuffer *framebuffer, const struct bcm2711_vulkan_record *record);
 static int prepare_attachments(struct bcm2711_vulkan_native_pass *pass, const struct bcm2711_vulkan_record *clear);
 static int prepare_depth_clear(struct bcm2711_vulkan_native_pass *pass, const struct bcm2711_vulkan_record *clear, uint32_t aspects, bool whole);
+static void depth_clear_bits(const struct bcm2711_vulkan_native_pass *pass, uint32_t depth_word, uint32_t stencil_word, uint32_t aspects, uint32_t *mask, uint32_t *value);
 static uint32_t cut_rect(const struct bcm2711_vulkan_native_pass *pass, const uint32_t *rect, VkRect2D *rects, uint32_t count);
 static uint32_t depth_unorm(uint32_t bits, uint32_t width);
 static bool pass_split(const struct bcm2711_vulkan_prepared_event *begin);
 static bool pass_inside(const struct bcm2711_vulkan_prepared_event *event);
+static bool pass_draws_after(const struct bcm2711_vulkan_prepared_event *event);
+static bool pass_drawn(const struct bcm2711_vulkan_prepared_event *begin, const struct bcm2711_vulkan_prepared_event *event);
+static bool pass_clears(const struct bcm2711_vulkan_prepared_event *begin);
+static bool pass_break(const struct bcm2711_vulkan_prepared_event *event, const struct bcm2711_vulkan_prepared_event *begin);
+static bool pass_skipped(const struct bcm2711_vulkan_prepared_event *event, const struct bcm2711_vulkan_prepared_event *begin);
 static uint32_t pass_samples(const struct bcm2711_vulkan_prepared_event *begin);
 static int depth_clear_layer(struct bcm2711_vulkan_resource *image, uint64_t offset, uint32_t texel, uint32_t mask, uint32_t value);
 static int occlusion_counter(struct bcm2711_vulkan_native_pass *pass, const struct bcm2711_vulkan_prepared_event *event, uint32_t *counter);
@@ -60,7 +66,9 @@ static void prepare_image(struct bcm2711_native_storage *storage, struct bcm2711
  *
  * A vkCmdClearAttachments inside the render pass ends one native pass and
  * starts the next: the first stores every attachment, the clear event
- * begins the second, which clears and then loads them.
+ * begins the second, which clears and then loads them.  So does a
+ * pipeline barrier inside it, when a draw after it may read what came
+ * before it: the barrier event begins the second, which loads them.
  */
 int
 bcm2711_vulkan_native_pass_create(
@@ -90,7 +98,8 @@ bcm2711_vulkan_native_pass_create(
 	    space->native == NULL ||
 	    begin == NULL ||
 	    (begin->opcode != GPU_OP_CMD_BEGIN_RENDER_PASS &&
-	     begin->opcode != GPU_OP_CMD_CLEAR_ATTACHMENTS) ||
+	     begin->opcode != GPU_OP_CMD_CLEAR_ATTACHMENTS &&
+	     begin->opcode != GPU_OP_CMD_PIPELINE_BARRIER) ||
 	    begin->pass == NULL)
 		return EINVAL;
 
@@ -168,7 +177,9 @@ bcm2711_vulkan_native_pass_views(
 	/* The render pass the begin record names. */
 	if (begin == NULL || begin->pass == NULL)
 		return 0;
-	if (begin->opcode != GPU_OP_CMD_BEGIN_RENDER_PASS && begin->opcode != GPU_OP_CMD_CLEAR_ATTACHMENTS)
+	if (begin->opcode != GPU_OP_CMD_BEGIN_RENDER_PASS &&
+	    begin->opcode != GPU_OP_CMD_CLEAR_ATTACHMENTS &&
+	    begin->opcode != GPU_OP_CMD_PIPELINE_BARRIER)
 		return 0;
 	record = begin->pass;
 	if (record->opcode != GPU_OP_CMD_BEGIN_RENDER_PASS ||
@@ -504,6 +515,7 @@ prepare_target(
 	const struct bcm2711_vulkan_record *record;
 	const struct bcm2711_vulkan_pass *description;
 	const struct bcm2711_vulkan_framebuffer *framebuffer;
+	const struct bcm2711_vulkan_image_view *input_view;
 	uint32_t slot;
 	bool continued;
 	int error;
@@ -543,7 +555,7 @@ prepare_target(
 	 * the attachments are in the subpass's layouts and loaded.
 	 */
 	continued = false;
-	if (begin->opcode == GPU_OP_CMD_CLEAR_ATTACHMENTS)
+	if (begin->opcode == GPU_OP_CMD_CLEAR_ATTACHMENTS || begin->opcode == GPU_OP_CMD_PIPELINE_BARRIER)
 		continued = true;
 	pass->state.width = framebuffer->width;
 	pass->state.height = framebuffer->height;
@@ -572,6 +584,28 @@ prepare_target(
 			return error;
 	}
 
+	/* Each input-only attachment's image: not in the tile buffer, but its layout moves from the pass's initial one to its final. */
+	for (slot = 0; slot < description->attachment_count; slot++) {
+		if ((description->input_only & (1U << slot)) == 0)
+			continue;
+		if (framebuffer->inputs[slot] == NULL || framebuffer->inputs[slot]->payload == NULL)
+			return EINVAL;
+		input_view = framebuffer->inputs[slot]->payload;
+		if (input_view->owner.parent == NULL || input_view->owner.parent->kind != I915_VK_OBJ_IMAGE)
+			return EINVAL;
+		pass->input_images[slot] = input_view->owner.parent->payload;
+		pass->input_levels[slot] = input_view->base_level;
+		pass->input_layers[slot] = input_view->base_layer + pass->view;
+
+		/* A part after a split starts in the layout the subpass reads it in, and a part before one leaves it there. */
+		pass->input_initial[slot] = description->input_initial[slot];
+		if (continued)
+			pass->input_initial[slot] = description->input_layout[slot];
+		pass->input_final[slot] = description->input_final[slot];
+		if (split)
+			pass->input_final[slot] = description->input_layout[slot];
+	}
+
 	/* A resolved depth/stencil attachment is resolved by the last native pass of the render pass. */
 	if (description->depth_resolve && !split) {
 		error = prepare_depth_resolve(pass, description, framebuffer, record);
@@ -593,8 +627,8 @@ prepare_target(
 	if (error != 0)
 		return error;
 
-	/* A continued pass first clears what its clear names. */
-	if (continued) {
+	/* A continued pass first clears what its clear names (one begun by a barrier clears nothing). */
+	if (continued && begin->opcode == GPU_OP_CMD_CLEAR_ATTACHMENTS) {
 		error = prepare_attachments(pass, begin->record);
 		if (error != 0)
 			return error;
@@ -694,9 +728,9 @@ prepare_colour(
 	target->initial_layout = attachment->initialLayout;
 	target->final_layout = attachment->finalLayout;
 	if (continued)
-		target->initial_layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+		target->initial_layout = description->colour_subpass_layout[slot];
 	if (split)
-		target->final_layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+		target->final_layout = description->colour_subpass_layout[slot];
 
 	/* The tiles load the target and store it when the attachment is stored, or when a clear splits the pass. */
 	native->output = address;
@@ -753,9 +787,11 @@ prepare_depth(
 	struct bcm2711_vulkan_resource layer_view;
 	struct bcm2711_v3d_view *view;
 	uint32_t address;
+	uint32_t aspects;
 	void *cpu;
 	bool whole;
 	bool clears;
+	bool partial;
 	int error;
 
 	/* The framebuffer's depth/stencil view names the attachment's image. */
@@ -812,6 +848,7 @@ prepare_depth(
 		pass->state.depth_store = 1;
 
 	/* A stored attachment outside a smaller render area keeps its values by being loaded first. */
+	partial = false;
 	whole = false;
 	if (record->area.offset.x == 0 &&
 	    record->area.offset.y == 0 &&
@@ -819,8 +856,9 @@ prepare_depth(
 	    record->area.extent.height == framebuffer->height)
 		whole = true;
 	if (pass->state.depth_store != 0 && !whole) {
-		if (clears)
-			return ENOTSUP;
+		/* The render area of a stored attachment that clears is cleared on the CPU before the tiles load it. */
+		partial = clears;
+		clears = false;
 		pass->state.depth_load = 1;
 	}
 
@@ -830,9 +868,9 @@ prepare_depth(
 	pass->depth_initial_layout = attachment->initialLayout;
 	pass->depth_final_layout = attachment->finalLayout;
 	if (continued)
-		pass->depth_initial_layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+		pass->depth_initial_layout = description->depth_subpass_layout;
 	if (split)
-		pass->depth_final_layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+		pass->depth_final_layout = description->depth_subpass_layout;
 
 	/* An attachment kept in the tile buffer needs no image storage. */
 	if (pass->state.depth_load == 0 && pass->state.depth_store == 0)
@@ -850,6 +888,20 @@ prepare_depth(
 	pass->state.depth_output = address;
 	pass->state.depth_pitch = layer_view.pitch;
 	pass->state.depth_bytes = (uint32_t)layer_view.bytes;
+
+	/* The CPU clear needs the image's coherent alias. */
+	if (partial) {
+		if (pass->depth_cpu == NULL)
+			return ENOTSUP;
+		aspects = 0;
+		if (attachment->loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR)
+			aspects |= VK_IMAGE_ASPECT_DEPTH_BIT;
+		if (attachment->stencilLoadOp == VK_ATTACHMENT_LOAD_OP_CLEAR && pass->state.depth == 1)
+			aspects |= VK_IMAGE_ASPECT_STENCIL_BIT;
+		depth_clear_bits(pass, record->words[description->depth_attachment * 4U], record->words[description->depth_attachment * 4U + 1U], aspects, &pass->depth_mask, &pass->depth_value);
+		pass->depth_rects[0] = record->area;
+		pass->depth_rect_count = 1;
+	}
 
 	/* Succeeded: the tiles move the attachment through its retained image. */
 	return 0;
@@ -1097,10 +1149,16 @@ collect_draws(
 
 	/* Only ordered draw (and query end) events belonging to the same immutable BEGIN record can enter this native pass. */
 	event = begin->next;
-	while (event != NULL && pass_inside(event)) {
+	while (event != NULL && (pass_inside(event) || pass_skipped(event, begin))) {
 		/* A foreign pass pointer cannot extend one native framebuffer's lifetime or command list. */
 		if (event->pass != begin->pass)
 			return EINVAL;
+
+		/* A barrier inside the render pass that does not split it adds nothing to this native pass. */
+		if (pass_skipped(event, begin)) {
+			event = event->next;
+			continue;
+		}
 
 		/* An indirect draw's counts, read now that the work before the pass has retired (the job owns its prepared events). */
 		if (event->opcode != GPU_OP_CMD_END_QUERY) {
@@ -1139,14 +1197,13 @@ collect_draws(
 
 	/* The complete immutable pass must end explicitly before a following pass or transfer may execute. */
 	if (event == NULL ||
-	    (event->opcode != GPU_OP_CMD_END_RENDER_PASS &&
-	     event->opcode != GPU_OP_CMD_CLEAR_ATTACHMENTS) ||
+	    (event->opcode != GPU_OP_CMD_END_RENDER_PASS && !pass_break(event, begin)) ||
 	    event->pass != begin->pass)
 		return EINVAL;
 
-	/* A clear of the attachments starts the native pass that continues this one. */
+	/* A clear of the attachments, or a barrier that splits, starts the native pass that continues this one. */
 	*next = event->next;
-	if (event->opcode == GPU_OP_CMD_CLEAR_ATTACHMENTS)
+	if (pass_break(event, begin))
 		*next = event;
 
 	/* Succeeded: the complete native draw chain owns no borrowed command or descriptor record. */
@@ -1864,27 +1921,7 @@ prepare_depth_clear(
 	} else if (pass->depth == NULL || pass->depth_cpu == NULL || pass->state.depth_load == 0) {
 		return EINVAL;
 	} else {
-		/* D24S8 and X8_D24 keep depth in bits 8 to 31 and stencil in 0 to 7; D16 is a 16-bit depth. */
-		pass->depth_mask = 0;
-		if ((aspects & VK_IMAGE_ASPECT_DEPTH_BIT) != 0)
-			pass->depth_mask |= 0xffffff00U;
-		if ((aspects & VK_IMAGE_ASPECT_STENCIL_BIT) != 0 && pass->state.depth == 1)
-			pass->depth_mask |= 0xffU;
-		pass->depth_value = depth_unorm(clear->words[BCM2711_VULKAN_CLEAR_DEPTH], 24U) << 8 | (clear->words[BCM2711_VULKAN_CLEAR_DEPTH + 1U] & 0xffU);
-		if (pass->state.depth == 3) {
-			pass->depth_mask &= 0xffffU;
-			if ((aspects & VK_IMAGE_ASPECT_DEPTH_BIT) != 0)
-				pass->depth_mask = 0xffffU;
-			pass->depth_value = depth_unorm(clear->words[BCM2711_VULKAN_CLEAR_DEPTH], 16U);
-		}
-
-		/* A D32_SFLOAT pixel is the clear's float itself. */
-		if (pass->state.depth == 4) {
-			pass->depth_mask = 0;
-			if ((aspects & VK_IMAGE_ASPECT_DEPTH_BIT) != 0)
-				pass->depth_mask = 0xffffffffU;
-			pass->depth_value = clear->words[BCM2711_VULKAN_CLEAR_DEPTH];
-		}
+		depth_clear_bits(pass, clear->words[BCM2711_VULKAN_CLEAR_DEPTH], clear->words[BCM2711_VULKAN_CLEAR_DEPTH + 1U], aspects, &pass->depth_mask, &pass->depth_value);
 		pass->depth_rect_count = 0;
 		for (index = 0; pass->depth_mask != 0 && index < clear->count; index++)
 			pass->depth_rect_count = cut_rect(pass, &clear->words[BCM2711_VULKAN_CLEAR_RECT_WORD + index * 4U], pass->depth_rects, pass->depth_rect_count);
@@ -1892,6 +1929,43 @@ prepare_depth_clear(
 
 	/* Succeeded: the attachment is cleared before the draws. */
 	return 0;
+}
+
+/*
+ * Gives the CPU clear of a depth/stencil attachment's pixels: the bits of a
+ * pixel the aspects cleared cover (mask) and the clear values in their
+ * place (value), for the attachment's format.
+ */
+static void
+depth_clear_bits(
+	const struct bcm2711_vulkan_native_pass *pass,
+	uint32_t depth_word,
+	uint32_t stencil_word,
+	uint32_t aspects,
+	uint32_t *mask,
+	uint32_t *value)
+{
+	/* D24S8 and X8_D24 keep depth in bits 8 to 31 and stencil in 0 to 7; D16 is a 16-bit depth. */
+	*mask = 0;
+	if ((aspects & VK_IMAGE_ASPECT_DEPTH_BIT) != 0)
+		*mask |= 0xffffff00U;
+	if ((aspects & VK_IMAGE_ASPECT_STENCIL_BIT) != 0 && pass->state.depth == 1)
+		*mask |= 0xffU;
+	*value = depth_unorm(depth_word, 24U) << 8 | (stencil_word & 0xffU);
+	if (pass->state.depth == 3) {
+		*mask &= 0xffffU;
+		if ((aspects & VK_IMAGE_ASPECT_DEPTH_BIT) != 0)
+			*mask = 0xffffU;
+		*value = depth_unorm(depth_word, 16U);
+	}
+
+	/* A D32_SFLOAT pixel is the clear's float itself. */
+	if (pass->state.depth == 4) {
+		*mask = 0;
+		if ((aspects & VK_IMAGE_ASPECT_DEPTH_BIT) != 0)
+			*mask = 0xffffffffU;
+		*value = depth_word;
+	}
 }
 
 /* Adds the part of a clear rectangle (x, y, width, height) inside the render area to rects, which holds count; returns the new count. */
@@ -1992,7 +2066,7 @@ depth_unorm(
 	return depth;
 }
 
-/* Reports whether the draws after a pass's first event end at a clear of the attachments rather than at the end of the render pass. */
+/* Reports whether the draws after a pass's first event end at a clear of the attachments or a splitting barrier rather than at the end of the render pass. */
 static bool
 pass_split(
 	const struct bcm2711_vulkan_prepared_event *begin)
@@ -2001,13 +2075,11 @@ pass_split(
 
 	/* The pass's draws, up to the event that ends them. */
 	event = begin->next;
-	while (event != NULL && pass_inside(event))
+	while (event != NULL && (pass_inside(event) || pass_skipped(event, begin)))
 		event = event->next;
 
-	/* A clear of the same render pass's attachments splits it. */
-	if (event != NULL &&
-	    event->opcode == GPU_OP_CMD_CLEAR_ATTACHMENTS &&
-	    event->pass == begin->pass)
+	/* A clear of the same render pass's attachments, or a barrier that splits it, splits it. */
+	if (event != NULL && pass_break(event, begin))
 		return true;
 
 	/* Succeeded: the end of the render pass, or a malformed list collect_draws refuses, ends the pass. */
@@ -2023,7 +2095,7 @@ pass_samples(
 
 	/* The pass's draws, up to the event that ends them. */
 	event = begin->next;
-	while (event != NULL && pass_inside(event)) {
+	while (event != NULL && (pass_inside(event) || pass_skipped(event, begin))) {
 		if (event->pipeline != NULL &&
 		    (event->opcode == GPU_OP_CMD_DRAW || event->opcode == GPU_OP_CMD_DRAW_INDEXED) &&
 		    event->pipeline->samples != 0)
@@ -2048,6 +2120,130 @@ pass_inside(
 
 	/* Succeeded: anything else ends the pass's draws. */
 	return false;
+}
+
+/*
+ * Reports whether a draw event lies after event and before the event that
+ * ends the native passes' run of draws in the render pass (a clear of its
+ * attachments, a barrier inside it or its end), query ends skipped.
+ */
+static bool
+pass_draws_after(
+	const struct bcm2711_vulkan_prepared_event *event)
+{
+	const struct bcm2711_vulkan_prepared_event *following;
+
+	/*
+	 * The render pass's own events after event, up to what ends the run.
+	 * The next barrier of the render pass ends it too: nothing is drawn
+	 * between the two, so the later barrier decides for the draw after
+	 * them, and a run of barriers is walked once rather than once each.
+	 */
+	for (following = event->next; following != NULL && following->pass == event->pass; following = following->next) {
+		if (following->opcode == GPU_OP_CMD_DRAW || following->opcode == GPU_OP_CMD_DRAW_INDEXED)
+			return true;
+		if (following->opcode == GPU_OP_CMD_CLEAR_ATTACHMENTS ||
+		    following->opcode == GPU_OP_CMD_END_RENDER_PASS ||
+		    following->opcode == GPU_OP_CMD_PIPELINE_BARRIER)
+			return false;
+	}
+
+	/* Succeeded: no draw follows before the run ends. */
+	return false;
+}
+
+/* Reports whether a draw event lies after begin and before event. */
+static bool
+pass_drawn(
+	const struct bcm2711_vulkan_prepared_event *begin,
+	const struct bcm2711_vulkan_prepared_event *event)
+{
+	const struct bcm2711_vulkan_prepared_event *between;
+
+	/* The events from just after begin up to event. */
+	for (between = begin->next; between != NULL && between != event; between = between->next) {
+		if (between->opcode == GPU_OP_CMD_DRAW || between->opcode == GPU_OP_CMD_DRAW_INDEXED)
+			return true;
+	}
+
+	/* Succeeded: nothing was drawn between them. */
+	return false;
+}
+
+/*
+ * Reports whether the native pass begun at begin clears an attachment
+ * before its draws: a clear of the attachments, or a begin whose render
+ * pass clears a used colour slot or its depth/stencil attachment at load.
+ */
+static bool
+pass_clears(
+	const struct bcm2711_vulkan_prepared_event *begin)
+{
+	const struct bcm2711_vulkan_pass *description;
+	uint32_t slot;
+
+	/* A clear of the attachments clears; a part begun by a barrier loads. */
+	if (begin->opcode == GPU_OP_CMD_CLEAR_ATTACHMENTS)
+		return true;
+	if (begin->opcode != GPU_OP_CMD_BEGIN_RENDER_PASS)
+		return false;
+
+	/* The render pass the begin record names. */
+	if (begin->pass == NULL ||
+	    begin->pass->objects[0] == NULL ||
+	    begin->pass->objects[0]->kind != I915_VK_OBJ_RENDER_PASS)
+		return false;
+	description = begin->pass->objects[0]->payload;
+	if (description == NULL)
+		return false;
+
+	/* A used colour slot cleared at load. */
+	for (slot = 0; slot < description->colour_count; slot++) {
+		if (description->colour_used[slot] && description->colours[slot].loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR)
+			return true;
+	}
+
+	/* The depth/stencil attachment cleared at load. */
+	if (description->depth &&
+	    (description->depth_stencil.loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR ||
+	     description->depth_stencil.stencilLoadOp == VK_ATTACHMENT_LOAD_OP_CLEAR))
+		return true;
+
+	/* Succeeded: the pass loads its attachments. */
+	return false;
+}
+
+/*
+ * Reports whether event ends the native pass begun at begin and starts the
+ * next: a clear of the render pass's attachments always; a barrier inside
+ * it when something is drawn after it and the pass has drawn or cleared
+ * something to make visible.  Any other barrier inside it is skipped.
+ */
+static bool
+pass_break(
+	const struct bcm2711_vulkan_prepared_event *event,
+	const struct bcm2711_vulkan_prepared_event *begin)
+{
+	/* Only the render pass's own events. */
+	if (event == NULL || event->pass != begin->pass)
+		return false;
+	if (event->opcode == GPU_OP_CMD_CLEAR_ATTACHMENTS)
+		return true;
+	if (event->opcode != GPU_OP_CMD_PIPELINE_BARRIER)
+		return false;
+
+	/* A barrier splits only when a draw after it may read what came before it. */
+	return pass_draws_after(event) && (pass_drawn(begin, event) || pass_clears(begin));
+}
+
+/* Reports whether event is a barrier inside the render pass that does not split it. */
+static bool
+pass_skipped(
+	const struct bcm2711_vulkan_prepared_event *event,
+	const struct bcm2711_vulkan_prepared_event *begin)
+{
+	/* A barrier of the render pass that is not a break. */
+	return event->opcode == GPU_OP_CMD_PIPELINE_BARRIER && event->pass == begin->pass && !pass_break(event, begin);
 }
 
 /*

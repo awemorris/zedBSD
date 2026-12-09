@@ -182,6 +182,16 @@ struct drv_gpu_compile_diagnostic {
 #define DRV_GPU_SPIRV_FEATURE_INDIRECT_BLOCKS 0x200000U
 
 /*
+ * With LOWER_INPUT_ATTACHMENTS: a subpassLoad whose coordinate is a
+ * vector of two unsigned 32-bit integers (ANGLE writes a null uvec2) is
+ * rewritten as a signed one is, and the integer types the rewrite needs
+ * are declared when the module lacks them.  Only for a driver whose
+ * render pass makes an input attachment's earlier writes visible at a
+ * barrier inside it (refused otherwise).
+ */
+#define DRV_GPU_SPIRV_FEATURE_LOWER_INPUT_UNSIGNED 0x400000U
+
+/*
  * The bytes of the system storage buffer: the three group counts, and for
  * a pipeline with the DISPATCH_BASE feature the three words of the first
  * group after them.
@@ -219,5 +229,6 @@ void drv_gpu_shader_ir_free(struct drv_gpu_shader_ir *ir);
 void drv_gpu_shader_ir_bind_view(struct drv_gpu_shader_ir *ir, uint32_t view);
 int drv_gpu_spirv_lower_storage_images(const uint32_t *words, size_t word_count, uint32_t **out, size_t *out_count, struct drv_gpu_compile_diagnostic *diagnostic);
 int drv_gpu_spirv_lower_input_attachments(const uint32_t *words, size_t word_count, uint32_t **out, size_t *out_count, struct drv_gpu_compile_diagnostic *diagnostic);
+int drv_gpu_spirv_lower_input_attachments_unsigned(const uint32_t *words, size_t word_count, int unsigned_coordinates, uint32_t **out, size_t *out_count, struct drv_gpu_compile_diagnostic *diagnostic);
 
 #endif /* DRIVERS_GPU_COMPILER_SPIRV_H */

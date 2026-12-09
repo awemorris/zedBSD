@@ -50,6 +50,10 @@ bcm2711_vulkan_layout_type_matches(
 	VkDescriptorType binding,
 	VkDescriptorType wanted)
 {
+	/* An input attachment is read as a sampled image (the shared lowering of subpassLoad), with the device's own sampler. */
+	if (binding == VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT && wanted == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER)
+		return 0;
+
 	/* A binding of another type cannot be read as the kind wanted. */
 	if (binding != wanted &&
 	    (binding != VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC ||

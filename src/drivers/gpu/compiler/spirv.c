@@ -1627,16 +1627,17 @@ drv_gpu_spirv_parse_inputs(
 	int error;
 
 	/* Rewrites the input attachments. */
-	error = drv_gpu_spirv_lower_input_attachments(words,
-						      word_count,
-						      &lowered,
-						      &lowered_count,
-						      diagnostic);
+	error = drv_gpu_spirv_lower_input_attachments_unsigned(words,
+							       word_count,
+							       (features & DRV_GPU_SPIRV_FEATURE_LOWER_INPUT_UNSIGNED) != 0U,
+							       &lowered,
+							       &lowered_count,
+							       diagnostic);
 	if (error != 0)
 		return error;
 
 	/* Parses the module as rewritten, or as it is, with the rest of the features. */
-	rest = features & ~DRV_GPU_SPIRV_FEATURE_LOWER_INPUT_ATTACHMENTS;
+	rest = features & ~(DRV_GPU_SPIRV_FEATURE_LOWER_INPUT_ATTACHMENTS | DRV_GPU_SPIRV_FEATURE_LOWER_INPUT_UNSIGNED);
 	if (lowered == NULL) {
 		error = drv_gpu_shader_parse_features(words, word_count, stage, rest, out, diagnostic);
 	} else {

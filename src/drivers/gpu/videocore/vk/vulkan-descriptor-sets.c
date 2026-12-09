@@ -119,6 +119,7 @@ allocate_sets(
 	uint32_t uniforms;
 	uint32_t storage;
 	uint32_t images;
+	uint32_t inputs;
 	int error;
 	int retired;
 	int retirement_error;
@@ -170,6 +171,7 @@ allocate_sets(
 	uniforms = 0;
 	storage = 0;
 	images = 0;
+	inputs = 0;
 	for (index = 0; index < count; index++) {
 		batch->layouts[index] = bcm2711_vulkan_object_find(session, I915_VK_OBJ_DESCRIPTOR_SET_LAYOUT, batch->layout_ids[index]);
 		if (batch->layouts[index] == NULL || batch->identities[index] == 0)
@@ -181,6 +183,7 @@ allocate_sets(
 		uniforms += layout->uniforms;
 		storage += layout->storage;
 		images += layout->images;
+		inputs += layout->inputs;
 		existing = bcm2711_vulkan_object_find(session, I915_VK_OBJ_DESCRIPTOR_SET, batch->identities[index]);
 		if (existing != NULL)
 			return EEXIST;
@@ -196,11 +199,13 @@ allocate_sets(
 	    pool->uniforms > pool->maximum_uniforms ||
 	    pool->storage > pool->maximum_storage ||
 	    pool->images > pool->maximum_images ||
+	    pool->inputs > pool->maximum_inputs ||
 	    count > pool->maximum_sets - pool->sets ||
 	    textures > pool->maximum_textures - pool->textures ||
 	    uniforms > pool->maximum_uniforms - pool->uniforms ||
 	    storage > pool->maximum_storage - pool->storage ||
-	    images > pool->maximum_images - pool->images) {
+	    images > pool->maximum_images - pool->images ||
+	    inputs > pool->maximum_inputs - pool->inputs) {
 		allocation_reply(reply, VK_ERROR_OUT_OF_POOL_MEMORY, 0, NULL);
 		return 0;
 	}
@@ -391,6 +396,7 @@ prepare_set(
 	pool->uniforms += layout->uniforms;
 	pool->storage += layout->storage;
 	pool->images += layout->images;
+	pool->inputs += layout->inputs;
 	set->charged = true;
 	*created = set;
 
@@ -429,13 +435,15 @@ release_set(
 		    pool->textures < layout->textures ||
 		    pool->uniforms < layout->uniforms ||
 		    pool->storage < layout->storage ||
-		    pool->images < layout->images)
+		    pool->images < layout->images ||
+		    pool->inputs < layout->inputs)
 			__builtin_trap();
 		pool->sets--;
 		pool->textures -= layout->textures;
 		pool->uniforms -= layout->uniforms;
 		pool->storage -= layout->storage;
 		pool->images -= layout->images;
+		pool->inputs -= layout->inputs;
 	}
 
 	/* A pool cannot reach final metadata destruction until all old set charges have retired. */
