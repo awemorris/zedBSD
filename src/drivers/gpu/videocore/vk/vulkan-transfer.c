@@ -878,20 +878,21 @@ integer_blit(
 
 /*
  * Checks a resolve: a multisampled image of a colour format the tile
- * buffer holds into an image of one sample of the same format and size,
- * whole (the tile buffer loads and stores whole tiles).  The samples are
- * averaged, which the tile buffer does for its 8-bit and 16-bit float
- * internal types alone (Mesa 26.2.6 src/broadcom/vulkan/v3dvx_formats.c
- * format_supports_tlb_resolve; it resolves the others with a shader), or
- * an integer format's sample 0 is taken (Vulkan's rule for integer
- * resolves).
+ * buffer holds into an image of one sample of the same format and size.
+ * A whole resolve is one tile pass (the tile buffer loads and stores whole
+ * tiles).  The samples are averaged, which the tile buffer does for its
+ * 8-bit and 16-bit float internal types alone (Mesa 26.2.6
+ * src/broadcom/vulkan/v3dvx_formats.c format_supports_tlb_resolve; it
+ * resolves the others with a shader), or an integer format's sample 0 is
+ * taken (Vulkan's rule for integer resolves).  A resolve of a part of the
+ * image, of a format that filters, draws the part instead
+ * (bcm2711_vulkan_transfer_resolve_whole).
  */
 static int
 resolve_shape(
 	const struct bcm2711_vulkan_transfer *transfer,
 	struct bcm2711_vulkan_resource *images[2])
 {
-	const struct bcm2711_vulkan_transfer_region *region;
 	struct bcm2711_vulkan_colour_target target;
 	int error;
 
@@ -906,21 +907,43 @@ resolve_shape(
 	if (!target.integer && target.type != BCM2711_NATIVE_TYPE_8 && target.type != BCM2711_NATIVE_TYPE_16F)
 		return ENOTSUP;
 
-	/* One region, the whole of both images of one size, from their first level and layer. */
-	region = &transfer->regions[0];
+	/* One region of both images of one size, from their first level and layer. */
 	if (transfer->record.count != 1 ||
+	    transfer->levels[0] != 0 ||
+	    transfer->layers[0] != 0 ||
 	    transfer->levels[1] != 0 ||
 	    transfer->layers[1] != 0 ||
 	    images[0]->width != images[1]->width ||
-	    images[0]->height != images[1]->height ||
-	    region->source[0] != 0 ||
-	    region->source[1] != 0 ||
-	    region->destination[0] != 0 ||
-	    region->destination[1] != 0 ||
-	    region->source[2] != (int32_t)images[0]->width ||
-	    region->source[3] != (int32_t)images[0]->height)
+	    images[0]->height != images[1]->height)
 		return ENOTSUP;
 
-	/* Succeeded: one tile pass resolves the whole image. */
+	/* A part of the image is drawn, averaging each pixel's samples with a linear filter: a format that filters. */
+	if (!bcm2711_vulkan_transfer_resolve_whole(transfer) &&
+	    (target.integer || bcm2711_vulkan_colour_format(images[0]->format)->filter == 0))
+		return ENOTSUP;
+
+	/* Succeeded: one tile pass resolves the whole image, or a draw the part. */
 	return 0;
+}
+
+/*
+ * Tells whether a resolve (one region, checked by resolve_shape) is of the
+ * whole image, which one tile pass resolves.
+ */
+bool
+bcm2711_vulkan_transfer_resolve_whole(
+	const struct bcm2711_vulkan_transfer *transfer)
+{
+	const struct bcm2711_vulkan_transfer_region *region;
+	const struct bcm2711_vulkan_resource *source;
+
+	/* The region from the origin of both images to the source's far corner. */
+	region = &transfer->regions[0];
+	source = transfer->record.objects[0]->payload;
+	return region->source[0] == 0 &&
+	       region->source[1] == 0 &&
+	       region->destination[0] == 0 &&
+	       region->destination[1] == 0 &&
+	       region->source[2] == (int32_t)source->width &&
+	       region->source[3] == (int32_t)source->height;
 }

@@ -96,8 +96,11 @@ bcm2711_vulkan_native_image_create(
 	created->space = space;
 	created->job.kind = BCM2711_V3D_JOB_CL;
 
-	/* A resolve loads the multisampled source's samples into the tile buffer and stores their average. */
-	if (transfer->record.opcode == GPU_OP_CMD_RESOLVE_IMAGE) {
+	/*
+	 * A whole resolve loads the multisampled source's samples into the tile
+	 * buffer and stores their average; a resolve of a part draws it.
+	 */
+	if (transfer->record.opcode == GPU_OP_CMD_RESOLVE_IMAGE && bcm2711_vulkan_transfer_resolve_whole(transfer)) {
 		error = prepare_resolve(created, transfer, source, destination, &remaining);
 		if (error != 0) {
 			released = bcm2711_vulkan_native_pass_release(&created, true);
@@ -501,6 +504,15 @@ prepare_meta(
 	meta->width = destination.width;
 	meta->height = destination.height;
 	meta->filter = transfer->filter;
+
+	/*
+	 * A resolve of a part samples the four-sample source, a texture twice
+	 * as wide and high whose 2x2 blocks are its pixels' samples
+	 * (texture_source), linearly at each block's centre: the destination
+	 * pixel's centre, so each pixel is the average of its four samples.
+	 */
+	if (transfer->record.opcode == GPU_OP_CMD_RESOLVE_IMAGE)
+		meta->filter = VK_FILTER_LINEAR;
 	meta->raw = false;
 	if (transfer->record.opcode == GPU_OP_CMD_COPY_IMAGE)
 		meta->raw = true;

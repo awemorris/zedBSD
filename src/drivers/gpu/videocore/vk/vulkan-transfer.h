@@ -42,4 +42,7 @@ struct bcm2711_vulkan_transfer {
 int bcm2711_vulkan_transfer_dispatch(struct bcm2711_vulkan_session *session, uint32_t opcode, uint32_t requested, struct i915_wire_reader *reader, struct i915_wire_writer *reply, int *handled);
 int bcm2711_vulkan_transfer_validate(const struct bcm2711_vulkan_transfer *transfer, struct bcm2711_vulkan_object *device);
 
+/* Whether a validated resolve is of the whole image (one tile pass) rather than a part (a draw). */
+bool bcm2711_vulkan_transfer_resolve_whole(const struct bcm2711_vulkan_transfer *transfer);
+
 #endif
