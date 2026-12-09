@@ -881,8 +881,8 @@ input_reference_layout(
 /*
  * Checks an attachment the subpass names only as an input: a colour
  * attachment of one sample or four that is read as an image, never loaded
- * into the tile buffer, so its load and store operations are not looked
- * at, from and to layouts the pass tracks.
+ * into the tile buffer, so its load (but a clear) and store operations are
+ * not looked at, from and to layouts the pass tracks.
  */
 static int
 input_only_attachment(
@@ -897,6 +897,14 @@ input_only_attachment(
 	error = bcm2711_vulkan_colour_target(attachment->format, &target);
 	if (error != 0)
 		return error;
+
+	/*
+	 * The attachment is read from its image, never held in the tile
+	 * buffer, so a clear at load (which a first use as an input would
+	 * perform) is not done: it is refused rather than read as old contents.
+	 */
+	if (attachment->loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR)
+		return ENOTSUP;
 
 	/* The layouts before and after the pass. */
 	if (attachment->initialLayout != VK_IMAGE_LAYOUT_UNDEFINED) {
