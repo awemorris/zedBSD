@@ -81,6 +81,8 @@ struct bcm2711_vulkan_prepared {
 	struct bcm2711_vulkan_prepared_chunk *chunks;
 	uint32_t bytes;
 	bool pending;
+	/* While the walk is inside a render pass: whether a split (a clear of its attachments, a barrier inside it, or an implied one) came before. */
+	bool split_seen;
 };
 
 /* Creation/release are serialized; release is permitted only before launch or after completion/reset proves all native DMA retired. */
