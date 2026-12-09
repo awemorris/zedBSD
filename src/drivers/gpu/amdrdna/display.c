@@ -821,8 +821,8 @@ amdrdna_display_flip(
  * drivers/gpu/drm/amd/display/dc/hubp/dcn20/dcn20_hubp.c
  * (hubp2_is_flip_pending).
  *
- * Returns 0 (at once for a blanked plane), or ETIMEDOUT after about six
- * frames.
+ * Returns 0 (at once for a blanked plane or a dark output), or ETIMEDOUT
+ * after about six frames.
  */
 int
 amdrdna_display_flip_wait(
@@ -840,10 +840,15 @@ amdrdna_display_flip_wait(
 
 	/*
 	 * A blanked plane fetches nothing, so it never shows a flip begin: the
-	 * address it was given is taken when it is shown again.
+	 * address it was given is taken when it is shown again.  So does the
+	 * plane while a monitor's unplug keeps the output dark: the timing
+	 * generator blanks the picture, the plane is held in its blank
+	 * (HUBP_IN_BLANK) and reads nothing until the output is lit again.
 	 */
 	display = &device->display;
 	if (display->blanked)
+		return 0;
+	if (display->output_dark)
 		return 0;
 
 	/* The time the flip has to begin. */
