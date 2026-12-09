@@ -1094,6 +1094,8 @@ amdrdna_mode_plan_lifted(
 	uint32_t base_display_khz;
 	uint32_t base_pipe_khz;
 	uint32_t quarters;
+	uint32_t id;
+	uint32_t divider;
 	uint32_t vco_khz;
 	uint32_t ceiling_khz;
 	unsigned count;
@@ -1116,12 +1118,16 @@ amdrdna_mode_plan_lifted(
 	count = 0U;
 	quarters = amdrdna_mode_display_quarters(input->pixel_khz);
 	if (quarters != 0U) {
-		candidates[count] = (uint32_t)((uint64_t)vco_khz * 4U / modeset_divider(modeset_divider_id(quarters)));
+		id = modeset_divider_id(quarters);
+		divider = modeset_divider(id);
+		candidates[count] = (uint32_t)((uint64_t)vco_khz * 4U / divider);
 		count++;
 	}
 	for (at = 0U; at < sizeof(states_mhz) / sizeof(states_mhz[0]); at++) {
 		quarters = (uint32_t)((uint64_t)vco_khz * 4U / (states_mhz[at] * 1000U));
-		candidates[count] = (uint32_t)((uint64_t)vco_khz * 4U / modeset_divider(modeset_divider_id(quarters)));
+		id = modeset_divider_id(quarters);
+		divider = modeset_divider(id);
+		candidates[count] = (uint32_t)((uint64_t)vco_khz * 4U / divider);
 		count++;
 	}
 

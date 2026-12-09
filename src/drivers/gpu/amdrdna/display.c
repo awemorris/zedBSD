@@ -899,6 +899,7 @@ amdrdna_display_frames_grow(
 	uint64_t old[AMDRDNA_DISPLAY_FRAMES];
 	uint64_t old_bytes;
 	uint64_t requested;
+	uint64_t address;
 	uint64_t at;
 	unsigned long irq;
 	unsigned frame;
@@ -946,7 +947,8 @@ amdrdna_display_frames_grow(
 
 	shown = AMDRDNA_DISPLAY_FRAMES;
 	for (frame = 0U; frame < AMDRDNA_DISPLAY_FRAMES; frame++) {
-		if (requested == amdrdna_display_address(device, display->frames[frame]))
+		address = amdrdna_display_address(device, display->frames[frame]);
+		if (requested == address)
 			shown = frame;
 	}
 
@@ -960,7 +962,8 @@ amdrdna_display_frames_grow(
 
 	/* The plane moves off an old frame before it is given back; one that did not move keeps the old frames. */
 	if (shown < AMDRDNA_DISPLAY_FRAMES) {
-		error = amdrdna_display_show(device, amdrdna_display_address(device, display->frames[shown]));
+		address = amdrdna_display_address(device, display->frames[shown]);
+		error = amdrdna_display_show(device, address);
 		if (error != 0) {
 			amdrdna_mark("display frames: the plane did not move to the new frame (%d); the old frames are kept", error);
 			return 0;
