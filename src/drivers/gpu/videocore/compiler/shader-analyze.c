@@ -410,8 +410,7 @@ analyze_instruction(
 
 			/* A loop variable is moved into before its loop and again at its end; it keeps its first definition. */
 			if (scalar->definition != BCM2711_SHADER_ABSENT &&
-			    instruction->op == DRV_GPU_IR_MOVE &&
-			    compiler->ir->stage != DRV_GPU_STAGE_FRAGMENT) {
+			    instruction->op == DRV_GPU_IR_MOVE) {
 				scalar->last_read = compiler->instruction;
 				continue;
 			}
@@ -828,9 +827,10 @@ compute_shape(
 
 /*
  * Checks an operation of the compute lowering in a graphics program: the
- * integer operations in every stage; loops and storage buffer accesses in
- * a vertex program only (a fragment program is scheduled, and the
- * scheduler places no branch; a fragment program's stores would need its
+ * integer operations and loops in every stage (a fragment program with a
+ * loop keeps its source-order words, as the scheduler places no branch;
+ * the 4.2 lowering refuses loops in every stage); storage buffer accesses
+ * in a vertex program only (a fragment program's stores would need its
  * coverage); nothing of a workgroup (built-in ids, shared memory,
  * barriers).  Storage buffer accesses also run in the coordinate variant,
  * so every vertex is stored by the bin, and again by the render for the
@@ -872,11 +872,6 @@ graphics_shape(
 			return bcm2711_shader_fail(compiler, ENOTSUP, "workgroup operation in a graphics program");
 		if (compiler->ir->stage != DRV_GPU_STAGE_VERTEX)
 			return bcm2711_shader_fail(compiler, ENOTSUP, "storage buffer access outside a vertex program");
-		break;
-	case DRV_GPU_IR_LOOP_BEGIN:
-	case DRV_GPU_IR_LOOP_END:
-		if (compiler->ir->stage != DRV_GPU_STAGE_VERTEX)
-			return bcm2711_shader_fail(compiler, ENOTSUP, "loop in a fragment program");
 		break;
 	default:
 		break;
@@ -1074,8 +1069,6 @@ loop_liveness(
 	for (index = 0; index < ir->instruction_count; index++) {
 		instruction = &ir->instructions[index];
 		if (instruction->op == DRV_GPU_IR_LOOP_BEGIN) {
-			if (ir->stage == DRV_GPU_STAGE_FRAGMENT)
-				return bcm2711_shader_fail(compiler, ENOTSUP, "loop in a fragment program");
 			if (depth == BCM2711_SHADER_LOOP_DEPTH)
 				return bcm2711_shader_fail(compiler, ENOTSUP, "loops nest too deeply");
 			starts[depth] = index;
@@ -1091,6 +1084,15 @@ loop_liveness(
 		 */
 		if (instruction->op == DRV_GPU_IR_BARRIER && depth != 0)
 			compiler->binary->barrier_in_loop = 1;
+
+		/*
+		 * A fragment program's loop runs while any lane of the batch
+		 * continues; a lane a discard removed inside the loop is not
+		 * excluded from that condition here, so a discard inside a loop
+		 * is refused.
+		 */
+		if (instruction->op == DRV_GPU_IR_KILL && depth != 0 && ir->stage == DRV_GPU_STAGE_FRAGMENT)
+			return bcm2711_shader_fail(compiler, ENOTSUP, "discard inside a loop of a fragment program");
 		if (instruction->op != DRV_GPU_IR_LOOP_END)
 			continue;
 		if (depth == 0)
