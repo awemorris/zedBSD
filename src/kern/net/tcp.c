@@ -2612,6 +2612,7 @@ tcp_route(
 {
 	struct net_route route;
 	struct net_device *output;
+	uint32_t address;
 	int have_route;
 	int lookup;
 	int error;
@@ -2619,11 +2620,16 @@ tcp_route(
 	/*
 	 * A bound interface wins over the route's device, so the route is
 	 * looked up only without one: a connection remembers the interface of
-	 * its first segment, and every later segment goes by it.
+	 * its first segment, and every later segment goes by it.  A connection
+	 * that already has its local address (one accepted on a listener of
+	 * every address) prefers a route of the interface that holds it, so
+	 * that its segments leave by the interface its peer reached.
 	 */
 	have_route = 0;
 	if (endpoint->tcp.inet.ifindex == 0) {
-		lookup = route_lookup_ref(endpoint->tcp.inet.remote_address, &route);
+		lookup = route_lookup_source_ref(endpoint->tcp.inet.remote_address,
+						 endpoint->tcp.inet.local_address,
+						 &route);
 		if (lookup == 0)
 			have_route = 1;
 	}
@@ -2640,8 +2646,14 @@ tcp_route(
 	if (output == NULL)
 		return ENETUNREACH;
 
-	/* Takes the device's address as the source and remembers the interface. */
-	error = inet_interface_address(output, source, NULL, NULL);
+	/*
+	 * Takes the device's address as the source and remembers the
+	 * interface.  A connection with a local address keeps it as the
+	 * source whichever device sends: it is the address the peer knows the
+	 * connection by, which need not be the device's when the route left
+	 * the interface that holds it.
+	 */
+	error = inet_interface_address(output, &address, NULL, NULL);
 	if (error != 0) {
 		net_device_release(output);
 		return error;
@@ -2649,7 +2661,8 @@ tcp_route(
 
 	endpoint->tcp.inet.ifindex = output->ifindex;
 	if (endpoint->tcp.inet.local_address == 0)
-		endpoint->tcp.inet.local_address = *source;
+		endpoint->tcp.inet.local_address = address;
+	*source = endpoint->tcp.inet.local_address;
 	*device = output;
 	return 0;
 }
@@ -11070,8 +11083,11 @@ tcp_send_reset(
 		return;
 	}
 
-	/* Finds the interface the peer is reached through. */
-	error = route_lookup_ref(addresses->source, &route);
+	/*
+	 * Finds the interface the peer is reached through, the one that holds
+	 * the address the segment came to when it has a route to the peer.
+	 */
+	error = route_lookup_source_ref(addresses->source, addresses->destination, &route);
 	if (error != 0) {
 		packet_buf_free(packet);
 		return;
@@ -11085,11 +11101,14 @@ tcp_send_reset(
 		return;
 	}
 
-	/* Sends it; a reset that is lost is sent again for the next segment. */
+	/*
+	 * Sends it from the address the segment came to, which the checksum
+	 * covers; a reset that is lost is sent again for the next segment.
+	 */
 	checksum = net_checksum_pseudo(addresses->destination, addresses->source, IPPROTO_TCP,
 	    packet->data, packet->length);
 	wire_put16(tcp->checksum, checksum);
-	(void)ipv4_output(device, addresses->source, IPPROTO_TCP, packet);
+	(void)ipv4_output_from(device, addresses->source, IPPROTO_TCP, addresses->destination, packet);
 	net_device_release(device);
 }
 

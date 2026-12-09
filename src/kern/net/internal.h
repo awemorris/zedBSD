@@ -33,6 +33,11 @@ int
 inet_address_is_local(
 	uint32_t address);
 
+int
+inet_address_ifindex(
+	uint32_t address,
+	unsigned *ifindex);
+
 typedef int (*ipv4_input_fn)(struct packet_buf *, uint32_t source, uint32_t destination);
 
 uint16_t

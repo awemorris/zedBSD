@@ -100,7 +100,6 @@ static int inet6_create(int type, int protocol, struct socket **result);
 static int inet6_socket_bind(struct inet_socket *inet, const struct sockaddr *address, socklen_t length);
 static int inet6_socket_connect(struct inet_socket *inet, const struct sockaddr *address, socklen_t length);
 static int inet6_socket_name(struct inet_socket *inet, struct sockaddr *address, socklen_t *length, int peer);
-static int inet_ipv4_address_local(uint32_t local, unsigned *ifindex);
 static int inet_socket_reserved_port_check(const struct inet_socket *inet, uint16_t port);
 static int inet_overlap_ipv4(const struct inet_socket *existing, const struct inet_socket *candidate);
 static int inet_overlap_ipv6(const struct inet_socket *existing, const struct inet_socket *candidate);
@@ -239,6 +238,43 @@ inet_address_is_local(
 }
 
 /*
+ * Finds the live interface an IPv4 address of this host is configured on.
+ *
+ * Reports EADDRNOTAVAIL when no live interface carries the address.
+ */
+int
+inet_address_ifindex(
+	uint32_t address,
+	unsigned *ifindex)
+{
+	bool enabled;
+	bool live;
+	unsigned index;
+
+	/* The interface that has the address. */
+	*ifindex = 0;
+	enabled = interface_lock();
+	for (index = 0; index < NET_DEVICE_MAX; index++) {
+		if (interfaces[index].device == NULL || interfaces[index].address != address)
+			continue;
+		live = net_device_is_live(interfaces[index].device);
+		if (live) {
+			*ifindex = interfaces[index].device->ifindex;
+			break;
+		}
+	}
+
+	interface_unlock(enabled);
+
+	/* None has it. */
+	if (*ifindex == 0)
+		return EADDRNOTAVAIL;
+
+	/* Succeeded: the interface. */
+	return 0;
+}
+
+/*
  * Initializes the internet part of a socket object.
  */
 void
@@ -293,7 +329,7 @@ inet_socket_bind(
 	/* A specific address must be configured on a live interface. */
 	local = net_ntohl(input->sin_addr.s_addr);
 	if (local != INADDR_ANY) {
-		error = inet_ipv4_address_local(local, &ifindex);
+		error = inet_address_ifindex(local, &ifindex);
 		if (error != 0)
 			return error;
 	}
@@ -1803,39 +1839,6 @@ inet6_create(
 #endif
 }
 
-/* Finds the live interface an IPv4 address is configured on (EADDRNOTAVAIL: none). */
-static int
-inet_ipv4_address_local(
-	uint32_t local,
-	unsigned *ifindex)
-{
-	bool enabled;
-	bool live;
-	unsigned index;
-
-	/* The interface that has the address. */
-	*ifindex = 0;
-	enabled = interface_lock();
-	for (index = 0; index < NET_DEVICE_MAX; index++) {
-		if (interfaces[index].device == NULL || interfaces[index].address != local)
-			continue;
-		live = net_device_is_live(interfaces[index].device);
-		if (live) {
-			*ifindex = interfaces[index].device->ifindex;
-			break;
-		}
-	}
-
-	interface_unlock(enabled);
-
-	/* None has it. */
-	if (*ifindex == 0)
-		return EADDRNOTAVAIL;
-
-	/* Succeeded: the interface. */
-	return 0;
-}
-
 /*
  * Tells whether the caller may bind a socket to a port.
  *
@@ -2003,7 +2006,7 @@ inet6_socket_bind(
 		local = inet_socket_unmapped(&input.sin6_addr);
 		ifindex = 0;
 		if (local != INADDR_ANY) {
-			error = inet_ipv4_address_local(local, &ifindex);
+			error = inet_address_ifindex(local, &ifindex);
 			if (error != 0)
 				return error;
 		}
