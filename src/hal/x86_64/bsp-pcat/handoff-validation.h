@@ -56,6 +56,40 @@ enum zbl6_handoff_form
 zbl6_handoff_classify_raw(
 	const void *raw_handoff);
 
+/* Whether a UEFI handoff carries a framebuffer. */
+enum zbl6_framebuffer_handoff {
+	/* The handoff carries no framebuffer. */
+	ZBL6_FRAMEBUFFER_HANDOFF_NONE = 0,
+	/* The handoff carries a framebuffer the HAL must check. */
+	ZBL6_FRAMEBUFFER_HANDOFF_PRESENT,
+	/* The version always carries one, but the flag is clear. */
+	ZBL6_FRAMEBUFFER_HANDOFF_MISSING
+};
+
+/* What the check of a handed-over framebuffer found. */
+enum zbl6_framebuffer_geometry {
+	/* The HAL can map and draw the framebuffer. */
+	ZBL6_FRAMEBUFFER_GEOMETRY_VALID = 0,
+	/* The picture, its rows or its pixel layout are invalid. */
+	ZBL6_FRAMEBUFFER_GEOMETRY_INVALID,
+	/* The picture does not fit the extent, or the extent the window. */
+	ZBL6_FRAMEBUFFER_EXTENT_INVALID
+};
+
+enum zbl6_framebuffer_handoff
+zbl6_uefi_framebuffer_handoff(
+	uint16_t version,
+	uint32_t flags);
+
+enum zbl6_framebuffer_geometry
+zbl6_framebuffer_geometry_check(
+	uint64_t base,
+	uint64_t size,
+	uint32_t width,
+	uint32_t height,
+	uint32_t stride,
+	uint32_t format);
+
 int
 zbl6_uefi_partition_handoff_valid(
 	uint16_t version,

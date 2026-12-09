@@ -155,7 +155,7 @@ prekern_bsp_boot_init(
 	int bios_form;
 	int v5;
 	int v6;
-	int framebuffer_version;
+	enum zbl6_framebuffer_handoff framebuffer_handoff;
 	int uuid_version;
 	int partition_valid;
 	enum zbl6_handoff_form form;
@@ -278,10 +278,6 @@ prekern_bsp_boot_init(
 		}
 	} else {
 		previous_end = 0;
-		framebuffer_version =
-		    raw->version == ZBL6_HANDOFF_V3_VERSION ||
-		    raw->version == ZBL6_HANDOFF_V4_VERSION ||
-		    raw->version == ZBL6_HANDOFF_V5_VERSION || v6;
 		uuid_version = raw->version == ZBL6_HANDOFF_V4_VERSION ||
 		    raw->version == ZBL6_HANDOFF_V5_VERSION || v6;
 
@@ -313,9 +309,13 @@ prekern_bsp_boot_init(
 		    raw_v2->rsdp == 0)
 			HAL_FATAL("invalid amd64 ZBL6 v2 handoff");
 
-		/* Requires the framebuffer flag for versions that carry it. */
-		if (framebuffer_version &&
-		    (raw_v3->flags & ZBL6_HANDOFF_FLAG_FRAMEBUFFER) == 0U)
+		/*
+		 * Requires the framebuffer flag for versions that always carry
+		 * one; version eight may carry none, on a machine whose firmware
+		 * drives no display.
+		 */
+		framebuffer_handoff = zbl6_uefi_framebuffer_handoff(raw->version, raw_v2->flags);
+		if (framebuffer_handoff == ZBL6_FRAMEBUFFER_HANDOFF_MISSING)
 			HAL_FATAL("invalid amd64 framebuffer handoff");
 
 		/* Requires the UUID flag for versions that carry its serial. */
@@ -328,7 +328,9 @@ prekern_bsp_boot_init(
 		boot_kernel_phys_start = raw_v2->kernel_phys_start;
 		boot_kernel_phys_end = raw_v2->kernel_phys_end;
 		boot_kernel_placement_known = 1;
-		if (framebuffer_version) {
+
+		/* Keeps the framebuffer the handoff carries; a bad one stops the boot. */
+		if (framebuffer_handoff == ZBL6_FRAMEBUFFER_HANDOFF_PRESENT) {
 			accept_framebuffer(
 				raw_v3->framebuffer_base,
 				raw_v3->framebuffer_size,
@@ -752,27 +754,16 @@ accept_framebuffer(
 	uint32_t stride,
 	uint32_t format)
 {
-	uint64_t offset;
-	uint64_t required;
+	enum zbl6_framebuffer_geometry geometry;
 
-	/* Derives the large-page offset before validating the extent. */
-	offset = base & 0x1fffffULL;
-
-	/* Validates geometry, format, multiplication, and address overflow. */
-	if (size == 0 ||
-	    base > UINT64_MAX - size ||
-	    width == 0 ||
-	    height == 0 ||
-	    stride < width ||
-	    (format != ZBL6_FRAMEBUFFER_RGBX8888 &&
-	    format != ZBL6_FRAMEBUFFER_BGRX8888) ||
-	    stride > UINT64_MAX / 4U / height)
-		HAL_FATAL("invalid amd64 framebuffer handoff");
-
-	/* Requires the pixel payload inside the supplied mapping window. */
-	required = (uint64_t)stride * height * 4U;
-	if (required > size || size > 0x3e000000ULL - offset)
+	/* Validates geometry, format, multiplication, address overflow, and the mapping window. */
+	geometry = zbl6_framebuffer_geometry_check(base, size, width, height, stride, format);
+	if (geometry == ZBL6_FRAMEBUFFER_EXTENT_INVALID)
 		HAL_FATAL("invalid amd64 framebuffer extent");
+
+	/* Refuses every other invalid framebuffer. */
+	if (geometry != ZBL6_FRAMEBUFFER_GEOMETRY_VALID)
+		HAL_FATAL("invalid amd64 framebuffer handoff");
 
 	/* Preserves the validated framebuffer contract. */
 	boot_framebuffer.physical_base = base;

@@ -294,6 +294,8 @@ efi_main(
 	struct zbl6_handoff_v3 *handoff_common;
 	struct zbl6_framebuffer framebuffer;
 	struct zbl_uefi_framebuffer_mapping framebuffer_mapping;
+	const struct zbl6_framebuffer *handed_framebuffer;
+	const struct zbl_uefi_framebuffer_mapping *handed_mapping;
 	struct zbl6_memory_range_v6 *ranges;
 	struct zbl6_boot_allocation *allocations;
 	transition_fn enter;
@@ -308,6 +310,7 @@ efi_main(
 	int logo_named;
 	int logo_shown;
 	int usable;
+	int framebuffer_present;
 	unsigned attempt;
 	unsigned held;
 	UINT32 wish_width;
@@ -341,15 +344,36 @@ efi_main(
 	zbl_uefi_boot_keys_open(&context.keys, system);
 	(void)zbl_uefi_boot_keys_sample(&context.keys);
 
-	/* Finds the GOP whose framebuffer the kernel receives. */
-	status = boot->LocateProtocol(&EFI_GRAPHICS_OUTPUT_PROTOCOL_GUID, 0, (void **)&gop);
-	if (EFI_ERROR(status))
-		fail_status(&context, "Locate GOP", status);
+	/* No framebuffer is known until a GOP with a usable mode is found. */
+	byte_zero(&framebuffer, sizeof(framebuffer));
+	byte_zero(&framebuffer_mapping, sizeof(framebuffer_mapping));
+	framebuffer_present = 0;
 
-	/* Stops on a GOP whose framebuffer the kernel cannot use. */
-	usable = framebuffer_from_gop(gop, &framebuffer, &framebuffer_mapping);
-	if (!usable)
-		fail_status(&context, "Validate GOP", EFI_UNSUPPORTED);
+	/*
+	 * Finds the GOP whose framebuffer the kernel receives.  A firmware
+	 * that drives no display, as on a machine without a monitor, may have
+	 * none: the boot then goes on without a framebuffer.
+	 */
+	status = boot->LocateProtocol(&EFI_GRAPHICS_OUTPUT_PROTOCOL_GUID, 0, (void **)&gop);
+	if (EFI_ERROR(status)) {
+		console_status(&context, "A64 Locate GOP", status);
+		gop = 0;
+	}
+
+	/* A GOP whose framebuffer the kernel cannot use is left alone, as if there were none. */
+	if (gop != 0) {
+		usable = framebuffer_from_gop(gop, &framebuffer, &framebuffer_mapping);
+		if (usable) {
+			framebuffer_present = 1;
+		} else {
+			console_ascii(&context, "A64 GOP unusable\n");
+			gop = 0;
+		}
+	}
+
+	/* Tells that the boot goes on without a framebuffer, a video mode or a logo. */
+	if (!framebuffer_present)
+		console_ascii(&context, "A64 GOP none: booting without a framebuffer\n");
 
 	/* Finds the loader's own image and the device it was loaded from. */
 	status = boot->HandleProtocol(image, &EFI_LOADED_IMAGE_PROTOCOL_GUID, (void **)&loaded);
@@ -422,7 +446,7 @@ efi_main(
 	}
 
 	/* Without Ctrl, the monitor's EDID names the size that suits it best. */
-	if ((held & ZBL_BOOT_OVERRIDE_KMSG) == 0U) {
+	if (framebuffer_present && (held & ZBL_BOOT_OVERRIDE_KMSG) == 0U) {
 		monitor_known = zbl_uefi_video_monitor_size(boot, gop, &monitor_width, &monitor_height);
 		if (!monitor_known) {
 			monitor_width = 0U;
@@ -430,35 +454,53 @@ efi_main(
 		}
 	}
 
-	/* Sets the mode video= names, else the monitor's, else the wished one when the firmware has it. */
-	status = zbl_uefi_video_select(boot,
-				       gop,
-				       configuration.parameter_record.text,
-				       configuration.parameter_record.length,
-				       monitor_width,
-				       monitor_height,
-				       wish_width,
-				       wish_height);
-	if (EFI_ERROR(status))
-		fail_discovered(&context, &discovered, "Select configured video mode", status);
+	/*
+	 * Sets the mode video= names, else the monitor's, else the wished one
+	 * when the firmware has it.  Without a framebuffer there is no mode to
+	 * set, and video= is ignored rather than stopping a boot without a
+	 * display.
+	 */
+	if (framebuffer_present) {
+		status = zbl_uefi_video_select(boot,
+					       gop,
+					       configuration.parameter_record.text,
+					       configuration.parameter_record.length,
+					       monitor_width,
+					       monitor_height,
+					       wish_width,
+					       wish_height);
+		if (EFI_ERROR(status))
+			fail_discovered(&context, &discovered, "Select configured video mode", status);
+	}
 
 	/* SetMode can replace the framebuffer base, size, stride, and pixel format. */
-	usable = framebuffer_from_gop(gop, &framebuffer, &framebuffer_mapping);
-	if (!usable)
-		fail_discovered(&context, &discovered, "Validate selected GOP", EFI_UNSUPPORTED);
+	if (framebuffer_present) {
+		usable = framebuffer_from_gop(gop, &framebuffer, &framebuffer_mapping);
+		if (!usable)
+			fail_discovered(&context, &discovered, "Validate selected GOP", EFI_UNSUPPORTED);
+	}
 
 	/* Tells which boot keys were seen, after SetMode has cleared the screen. */
 	notice_boot_keys(&context, &configuration, held);
 
-	/* Draws the boot logo (logo=); with it on the screen the progress text stays off. */
-	logo_shown = show_logo(&context, &discovered, &configuration, &framebuffer);
+	/* Draws the boot logo (logo=) on a framebuffer; with it on the screen the progress text stays off. */
+	logo_shown = 0;
+	if (framebuffer_present)
+		logo_shown = show_logo(&context, &discovered, &configuration, &framebuffer);
+
+	/* Keeps the progress text off the logo. */
 	if (logo_shown)
 		context.quiet_console = 1;
 
-	/* A quiet boot (kmsg=quiet) draws no progress blocks. */
+	/*
+	 * A quiet boot (kmsg=quiet) draws no progress blocks.  Neither does a
+	 * boot without a framebuffer, which has nowhere to draw them.
+	 */
 	quiet_boot = zbl_parameter_present(configuration.parameter_record.text,
 					   configuration.parameter_record.length,
 					   "kmsg=quiet");
+	if (!framebuffer_present)
+		quiet_boot = 1;
 
 	/* Reads the configured kernel into its physical home and closes the volume. */
 	load_kernel(&context, &discovered, &configuration, &plan, &kernel_address, &kernel_pages);
@@ -487,12 +529,20 @@ efi_main(
 				      kernel_pages);
 	}
 
+	/* Hands the framebuffer to the bootstrap only when there is one. */
+	handed_framebuffer = 0;
+	handed_mapping = 0;
+	if (framebuffer_present) {
+		handed_framebuffer = &framebuffer;
+		handed_mapping = &framebuffer_mapping;
+	}
+
 	/* Builds the bootstrap page tables and the handoff in the low block. */
 	low_pages_allocated = 1;
 	build_bootstrap(low_address,
 			&plan,
-			&framebuffer,
-			&framebuffer_mapping,
+			handed_framebuffer,
+			handed_mapping,
 			discovered.fat.volume_serial,
 			(uint8_t)discovered.path.style,
 			&configuration.parameter_record,
@@ -772,7 +822,10 @@ efi_main(
 	/* Normalizes the final map; a refusal now can only be shown in the progress panel. */
 	map_result = zbl_uefi_normalize_memory_map_v6(map, map_size, descriptor_size, ranges, MAX_MEMORY_RANGES, &range_count);
 	if (map_result != ZBL_MEMORY_OK) {
-		framebuffer_map_error(&framebuffer, map_result);
+		/* Only a boot with a framebuffer has a panel to show the refusal in. */
+		if (framebuffer_present)
+			framebuffer_map_error(&framebuffer, map_result);
+
 		debug_port("A64 UEFI FINAL MAP REJECTED\n");
 		halt();
 	}
@@ -2880,7 +2933,11 @@ place_kernel(
 	return EFI_NOT_FOUND;
 }
 
-/* Builds the bootstrap page tables, copies the transition and fills the handoff in the low block. */
+/*
+ * Builds the bootstrap page tables, copies the transition and fills the
+ * handoff in the low block.  framebuffer and framebuffer_mapping are both
+ * null on a boot without a framebuffer.
+ */
 static void
 build_bootstrap(
 	uint64_t low_base,
@@ -2966,18 +3023,21 @@ build_bootstrap(
 		    PTE_PRESENT | PTE_WRITE | PTE_LARGE;
 	}
 
-	/* Stops without a checked framebuffer mapping. */
-	if (framebuffer_mapping == 0)
+	/* Stops on a framebuffer without its checked mapping, or a mapping without its framebuffer. */
+	if ((framebuffer == 0 && framebuffer_mapping != 0) ||
+	    (framebuffer != 0 && framebuffer_mapping == 0))
 		halt();
 
-	/* Maps the framebuffer at the top of the kernel window, from PD entry 16. */
-	framebuffer_aligned = framebuffer_mapping->aligned_base;
-	framebuffer_pages = framebuffer_mapping->large_page_count;
-	high_pdpt[511] = (low_base + FRAMEBUFFER_PD_OFFSET) | PTE_PRESENT | PTE_WRITE;
-	for (index = 0; index < framebuffer_pages; index++) {
-		framebuffer_pd[16U + index] =
-		    (framebuffer_aligned + (uint64_t)index * 0x200000ULL) |
-		    PTE_PRESENT | PTE_WRITE | PTE_LARGE;
+	/* Maps the framebuffer, when there is one, at the top of the kernel window, from PD entry 16. */
+	if (framebuffer_mapping != 0) {
+		framebuffer_aligned = framebuffer_mapping->aligned_base;
+		framebuffer_pages = framebuffer_mapping->large_page_count;
+		high_pdpt[511] = (low_base + FRAMEBUFFER_PD_OFFSET) | PTE_PRESENT | PTE_WRITE;
+		for (index = 0; index < framebuffer_pages; index++) {
+			framebuffer_pd[16U + index] =
+			    (framebuffer_aligned + (uint64_t)index * 0x200000ULL) |
+			    PTE_PRESENT | PTE_WRITE | PTE_LARGE;
+		}
 	}
 
 	/* Fills the handoff's identity and what it carries. */
@@ -2986,7 +3046,6 @@ build_bootstrap(
 	common->size = sizeof(*handoff);
 	common->flags = ZBL6_HANDOFF_FLAG_UEFI |
 			ZBL6_HANDOFF_FLAG_MEMORY_MAP |
-			ZBL6_HANDOFF_FLAG_FRAMEBUFFER |
 			ZBL6_HANDOFF_FLAG_BOOT_UUID |
 			ZBL6_HANDOFF_FLAG_BOOT_PARAMETERS |
 			ZBL6_HANDOFF_FLAG_BOOT_ALLOCATIONS;
@@ -3004,13 +3063,19 @@ build_bootstrap(
 	common->kernel_phys_end = plan->physical_end;
 	common->bootstrap_cr3 = low_base + LOW_PML4_OFFSET;
 
-	/* Fills the framebuffer. */
-	common->framebuffer_base = framebuffer->physical_base;
-	common->framebuffer_size = framebuffer->size;
-	common->framebuffer_width = framebuffer->width;
-	common->framebuffer_height = framebuffer->height;
-	common->framebuffer_stride = framebuffer->stride;
-	common->framebuffer_format = framebuffer->format;
+	/*
+	 * Fills the framebuffer, when there is one.  Without one the flag
+	 * stays clear and the cleared block leaves every field zero.
+	 */
+	if (framebuffer != 0) {
+		common->flags |= ZBL6_HANDOFF_FLAG_FRAMEBUFFER;
+		common->framebuffer_base = framebuffer->physical_base;
+		common->framebuffer_size = framebuffer->size;
+		common->framebuffer_width = framebuffer->width;
+		common->framebuffer_height = framebuffer->height;
+		common->framebuffer_stride = framebuffer->stride;
+		common->framebuffer_format = framebuffer->format;
+	}
 
 	/* Fills the boot volume, the parameters and where they came from. */
 	handoff->prefix.common.boot_volume_serial = boot_volume_serial;

@@ -331,15 +331,23 @@ zbl6_handoff_classify(
 		return ZBL6_HANDOFF_FORM_INVALID;
 	}
 
-	/* V8 retains V7 and may carry the firmware's runtime services. */
+	/*
+	 * V8 retains V7 and may carry the firmware's runtime services.  Its
+	 * framebuffer is optional: a firmware that drives no display, as on a
+	 * machine without a monitor, gives the loader none to hand over.
+	 */
 	if (version == ZBL6_HANDOFF_V8_VERSION) {
-		required |= ZBL6_HANDOFF_FLAG_FRAMEBUFFER |
-		    ZBL6_HANDOFF_FLAG_BOOT_UUID | ZBL6_HANDOFF_FLAG_BOOT_PARAMETERS |
+		required |= ZBL6_HANDOFF_FLAG_BOOT_UUID |
+		    ZBL6_HANDOFF_FLAG_BOOT_PARAMETERS |
 		    ZBL6_HANDOFF_FLAG_BOOT_ALLOCATIONS;
+		allowed = required |
+		    ZBL6_HANDOFF_FLAG_FRAMEBUFFER |
+		    ZBL6_HANDOFF_FLAG_UEFI_RUNTIME;
 
-		/* Accepts the exact size with the V7 flags and the optional runtime flag. */
+		/* Accepts the exact size with the V7 flags, and the optional framebuffer and runtime flags. */
 		if (size == ZBL6_HANDOFF_V8_UEFI_SIZE &&
-		    (flags & ~ZBL6_HANDOFF_FLAG_UEFI_RUNTIME) == required)
+		    (flags & required) == required &&
+		    (flags & ~allowed) == 0U)
 			return ZBL6_HANDOFF_FORM_V8_UEFI;
 
 		/* Rejects every other version-eight representation. */
@@ -495,4 +503,91 @@ zbl6_uefi_partition_handoff_valid(
 
 	/* Rejects every unsupported partition-table style. */
 	return 0;
+}
+
+/*
+ * Tells whether a UEFI handoff of a version carries a framebuffer.
+ *
+ * Version two has no framebuffer fields.  Versions three to seven always
+ * carry one, so their framebuffer flag must be set.  Version eight carries
+ * one only when its framebuffer flag is set: a firmware that drives no
+ * display gives the loader no framebuffer to hand over.
+ */
+enum zbl6_framebuffer_handoff
+zbl6_uefi_framebuffer_handoff(
+	uint16_t version,
+	uint32_t flags)
+{
+	int flagged;
+
+	/* Version two has no framebuffer fields at all. */
+	if (version < ZBL6_HANDOFF_V3_VERSION)
+		return ZBL6_FRAMEBUFFER_HANDOFF_NONE;
+
+	/* Reads whether the loader says the framebuffer fields are filled. */
+	flagged = 0;
+	if ((flags & ZBL6_HANDOFF_FLAG_FRAMEBUFFER) != 0U)
+		flagged = 1;
+
+	/* A flagged framebuffer is carried by every version that has the fields. */
+	if (flagged)
+		return ZBL6_FRAMEBUFFER_HANDOFF_PRESENT;
+
+	/* Version eight may leave the framebuffer out. */
+	if (version == ZBL6_HANDOFF_V8_VERSION)
+		return ZBL6_FRAMEBUFFER_HANDOFF_NONE;
+
+	/* Refuses an earlier version that lost the framebuffer it must carry. */
+	return ZBL6_FRAMEBUFFER_HANDOFF_MISSING;
+}
+
+/*
+ * Checks the geometry of a framebuffer a loader handed over.
+ *
+ * The pixels must be 32-bit RGBX or BGRX, the rows at least as wide as the
+ * picture, and the whole picture inside the extent, which must fit the
+ * HAL's framebuffer window from the offset of its base in a 2 MiB page.
+ */
+enum zbl6_framebuffer_geometry
+zbl6_framebuffer_geometry_check(
+	uint64_t base,
+	uint64_t size,
+	uint32_t width,
+	uint32_t height,
+	uint32_t stride,
+	uint32_t format)
+{
+	uint64_t offset;
+	uint64_t required;
+
+	/* Derives the large-page offset before validating the extent. */
+	offset = base & 0x1fffffULL;
+
+	/* Refuses an empty or wrapping extent and an empty picture. */
+	if (size == 0 ||
+	    base > UINT64_MAX - size ||
+	    width == 0 ||
+	    height == 0)
+		return ZBL6_FRAMEBUFFER_GEOMETRY_INVALID;
+
+	/* Refuses rows narrower than the picture. */
+	if (stride < width)
+		return ZBL6_FRAMEBUFFER_GEOMETRY_INVALID;
+
+	/* Refuses a pixel layout the HAL does not draw. */
+	if (format != ZBL6_FRAMEBUFFER_RGBX8888 &&
+	    format != ZBL6_FRAMEBUFFER_BGRX8888)
+		return ZBL6_FRAMEBUFFER_GEOMETRY_INVALID;
+
+	/* Refuses a picture whose byte count overflows. */
+	if (stride > UINT64_MAX / 4U / height)
+		return ZBL6_FRAMEBUFFER_GEOMETRY_INVALID;
+
+	/* Requires the pixel payload inside the supplied mapping window. */
+	required = (uint64_t)stride * height * 4U;
+	if (required > size || size > 0x3e000000ULL - offset)
+		return ZBL6_FRAMEBUFFER_EXTENT_INVALID;
+
+	/* Succeeded: the HAL can map and draw the framebuffer. */
+	return ZBL6_FRAMEBUFFER_GEOMETRY_VALID;
 }

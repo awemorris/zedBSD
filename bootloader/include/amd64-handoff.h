@@ -116,7 +116,17 @@
 #define ZBL6_HANDOFF_V3_FRAMEBUFFER_HEIGHT_OFFSET	84
 #define ZBL6_HANDOFF_V3_FRAMEBUFFER_STRIDE_OFFSET	88
 
-/* What the handoff carries. */
+/*
+ * What the handoff carries.
+ *
+ * A UEFI handoff of versions three to seven always carries the GOP
+ * framebuffer and sets the framebuffer flag.  In version eight the
+ * framebuffer is optional: when the firmware has no GOP with a mode the
+ * kernel can use, as on a machine without a monitor, the UEFI loader
+ * leaves the flag clear and every framebuffer field zero, maps no
+ * framebuffer in the bootstrap tables, and the HAL boots without one.  A
+ * set flag still requires a framebuffer the HAL can map.
+ */
 #define ZBL6_HANDOFF_FLAG_UEFI			(1U << 0)
 #define ZBL6_HANDOFF_FLAG_MEMORY_MAP		(1U << 1)
 #define ZBL6_HANDOFF_FLAG_ACPI_RSDP		(1U << 2)
@@ -353,7 +363,10 @@ struct zbl6_uefi_runtime_handoff {
 	uint32_t reserved;
 } __attribute__((packed));
 
-/* V8 retains the V7 layout and appends the firmware's runtime services. */
+/*
+ * V8 retains the V7 layout and appends the firmware's runtime services.
+ * Unlike V7, it may carry no framebuffer (the framebuffer flag above).
+ */
 struct zbl6_handoff_v8_uefi {
 	struct zbl6_handoff_v5_uefi prefix;
 	struct zbl6_memory_handoff memory;

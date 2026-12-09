@@ -60,6 +60,17 @@ When there is no EDID or no mode fits, a boot with a logo wishes for
 1920x1080 (1080x1920 on a portrait screen), and otherwise the firmware's mode
 stays.  Only modes in a 32-bit RGB or BGR linear layout are taken.
 
+A machine without a display may have no GOP, or a GOP whose mode the kernel
+cannot use (no active mode, a pixel layout other than 32-bit RGB or BGR, or a
+framebuffer the bootstrap tables cannot map), as a firmware does when no
+monitor is connected.  The loader then boots without a framebuffer: it prints
+`A64 GOP none: booting without a framebuffer`, chooses no mode (a `video=`
+token is ignored), draws no logo and no progress blocks, maps no framebuffer,
+and hands the kernel a version-eight handoff whose framebuffer flag is clear.
+The kernel's console then falls back to the VGA text memory, which a machine
+without a monitor does not show; it is reached over the network or a serial
+port.
+
 After validating and loading the configured restricted ELF64 kernel, the
 loader captures a ZBL6 v2 memory map, exits boot services, installs private
 four-level bootstrap page tables, and enters the kernel using the System V
