@@ -393,6 +393,7 @@ amdrdna_a10_sink(
 		link.enhanced = sink->dp_now.enhanced;
 		link.good = sink->dp_now.good;
 		link.from_firmware = true;
+		amdrdna_dp_link_remember(&link);
 		mutex_lock(&device->display.mode_lock);
 		device->display.link = link;
 		mutex_unlock(&device->display.mode_lock);
@@ -730,6 +731,45 @@ amdrdna_sink_preferred(
 
 	/* Succeeded: no; the output shows none. */
 	return false;
+}
+
+/*
+ * Bounds the output's modes by the highest link setting a failed mode set
+ * left proven (rate_lanes, the rate code in bits 15:8 and the lane count in
+ * bits 7:0): the signal's limit and the modes the output shows are worked
+ * out again.  The caller holds the node's display lock and the display's
+ * mode lock (the readers of the record hold the first).
+ */
+void
+amdrdna_sink_verify(
+	struct amdrdna_device *device,
+	uint32_t rate_lanes)
+{
+	struct amdrdna_sink *sink;
+	unsigned usable;
+	unsigned index;
+
+	/* The record the output shows modes from. */
+	sink = &device->sink;
+	if (!sink->ready)
+		return;
+	sink->verified_rate_lanes = rate_lanes;
+
+	/* The limit, then the modes inside it. */
+	sink_limit(device, sink);
+	sink_carried(device, sink);
+	usable = 0U;
+	for (index = 0U; index < sink->edid.mode_count; index++) {
+		if (sink->carried[index])
+			usable++;
+	}
+	sink->usable_modes = usable;
+	amdrdna_mark("A10 note: the output's modes are bounded by link rate 0x%02x x%u: limit=%ukHz modes=%u/%u",
+	    (unsigned)((rate_lanes >> 8) & 0xffU),
+	    (unsigned)(rate_lanes & 0xffU),
+	    (unsigned)sink->limit_khz,
+	    sink->usable_modes,
+	    sink->edid.mode_count);
 }
 
 /*
@@ -1206,6 +1246,7 @@ sink_limit(
 {
 	uint32_t limit;
 	uint32_t dp_limit;
+	uint32_t verified_khz;
 
 	/* No limit until the signal's. */
 	limit = SINK_NO_LIMIT_KHZ;
@@ -1230,6 +1271,13 @@ sink_limit(
 	default:
 		limit = device->vbios_info.boot_display_clock_10khz * 10U;
 		break;
+	}
+
+	/* A setting a mode set failed above is not offered (the highest one seen aligned bounds the modes). */
+	if (sink->verified_rate_lanes != 0U) {
+		verified_khz = amdrdna_dp_verified_khz(sink->verified_rate_lanes);
+		if (verified_khz < limit)
+			limit = verified_khz;
 	}
 
 	/* The firmware already lit its mode on this link; do not underestimate below it. */

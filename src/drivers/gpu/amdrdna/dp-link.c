@@ -606,6 +606,7 @@ amdrdna_dp_link_on(
 				link->enhanced = sink->dp.enhanced_frame;
 				link->good = true;
 				link->trainings++;
+				amdrdna_dp_link_remember(link);
 				link_said(&config, &result, tries, settings);
 				return 0;
 			}
@@ -663,6 +664,7 @@ amdrdna_dp_link_check(
 	/* Every lane used: clock recovered, equalized, symbol-locked, and the lanes aligned. */
 	good = amdrdna_dp_lanes_good(status, link->lanes, true);
 	link->good = good;
+	amdrdna_dp_link_remember(link);
 
 	/* Succeeded: link says how it was found. */
 	return 0;

@@ -2750,6 +2750,8 @@ struct amdrdna_dp_link_now {
  * how many after the receiver asked for it; busy says the link is between
  * being turned off and its stream being turned on, when the receiver's
  * requests for a look at the link are the driver's own doing and ignored.
+ * best_rate and best_lanes are the highest setting that was ever seen
+ * aligned (the firmware's or one the driver trained), 0 until one was.
  */
 struct amdrdna_dp_link {
 	uint8_t rate;
@@ -2761,6 +2763,8 @@ struct amdrdna_dp_link {
 	uint32_t trainings;
 	uint32_t retrains;
 	bool busy;
+	uint8_t best_rate;
+	uint8_t best_lanes;
 };
 
 /* One link setting a mode can be carried on: a rate code and a lane count. */
@@ -2891,6 +2895,18 @@ uint64_t
 amdrdna_dp_link_kbps(
 	uint8_t rate,
 	uint8_t lanes);
+
+void
+amdrdna_dp_link_remember(
+	struct amdrdna_dp_link *link);
+
+uint32_t
+amdrdna_dp_best_rate_lanes(
+	const struct amdrdna_dp_link *link);
+
+uint32_t
+amdrdna_dp_verified_khz(
+	uint32_t rate_lanes);
 
 bool
 amdrdna_dp_link_choose(

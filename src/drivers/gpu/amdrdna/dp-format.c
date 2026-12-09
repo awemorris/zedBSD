@@ -583,6 +583,71 @@ amdrdna_dp_link_kbps(
 }
 
 /*
+ * Notes the link's setting as the highest one seen aligned when it carries
+ * more than the one noted before.  The link is only noted while it is
+ * good.
+ */
+void
+amdrdna_dp_link_remember(
+	struct amdrdna_dp_link *link)
+{
+	uint64_t now_kbps;
+	uint64_t best_kbps;
+
+	/* A link that is not aligned proves nothing. */
+	if (!link->good)
+		return;
+	if (link->lanes == 0U)
+		return;
+
+	/* The setting that carries more is the one kept. */
+	now_kbps = amdrdna_dp_link_kbps(link->rate, link->lanes);
+	best_kbps = amdrdna_dp_link_kbps(link->best_rate, link->best_lanes);
+	if (now_kbps <= best_kbps)
+		return;
+	link->best_rate = link->rate;
+	link->best_lanes = link->lanes;
+}
+
+/*
+ * Gives the highest setting seen aligned as a word with the rate code in
+ * bits 15:8 and the lane count in bits 7:0, or 0 when none was.
+ */
+uint32_t
+amdrdna_dp_best_rate_lanes(
+	const struct amdrdna_dp_link *link)
+{
+	if (link->best_lanes == 0U)
+		return 0U;
+
+	return ((uint32_t)link->best_rate << 8) | link->best_lanes;
+}
+
+/*
+ * Gives the highest pixel clock in kHz a verified setting (a rate code in
+ * bits 15:8 and a lane count in bits 7:0) carries, or 0 for none.
+ */
+uint32_t
+amdrdna_dp_verified_khz(
+	uint32_t rate_lanes)
+{
+	uint64_t kbps;
+	uint8_t rate;
+	uint8_t lanes;
+
+	/* No setting verified. */
+	if (rate_lanes == 0U)
+		return 0U;
+
+	/* The pixels that setting carries a second. */
+	rate = (uint8_t)((rate_lanes >> 8) & 0xffU);
+	lanes = (uint8_t)(rate_lanes & 0xffU);
+	kbps = amdrdna_dp_link_kbps(rate, lanes);
+
+	return (uint32_t)(kbps / FORMAT_BITS_PER_PIXEL);
+}
+
+/*
  * Chooses the lowest link setting that carries a pixel clock.
  *
  * Rates are tried lowest first and, at each rate, one lane before two and

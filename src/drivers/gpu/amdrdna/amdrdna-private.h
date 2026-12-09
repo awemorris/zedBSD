@@ -1867,6 +1867,11 @@ amdrdna_sink_preferred(
 	const struct amdrdna_sink *sink,
 	struct amdrdna_timing *timing);
 
+void
+amdrdna_sink_verify(
+	struct amdrdna_device *device,
+	uint32_t rate_lanes);
+
 /* hotplug.c: stage A13, a change of the monitor. */
 int
 amdrdna_a13_hotplug(

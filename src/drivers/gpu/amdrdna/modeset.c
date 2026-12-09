@@ -395,6 +395,7 @@ static const struct amdrdna_timing *modeset_other(struct amdrdna_device *device,
 static int modeset_switch(struct amdrdna_device *device, const struct modeset_pipe *pipe, const struct amdrdna_timing *timing, const struct amdrdna_mode_plan *plan, uint32_t reference_khz, uint32_t pitch_pixels);
 static int modeset_switch_dp(struct amdrdna_device *device, const struct modeset_pipe *pipe, const struct amdrdna_timing *timing, const struct amdrdna_mode_plan *plan, uint32_t reference_khz, uint32_t pitch_pixels);
 static int modeset_output_dp(struct amdrdna_device *device, const struct modeset_pipe *pipe, const struct amdrdna_timing *now, bool on);
+static void modeset_dp_restore(struct amdrdna_device *device, const struct modeset_pipe *pipe, const struct amdrdna_timing *before);
 static void modeset_stop(struct amdrdna_device *device, const struct modeset_pipe *pipe);
 static void modeset_start(struct amdrdna_device *device, const struct modeset_pipe *pipe);
 static void modeset_program(struct amdrdna_device *device, const struct modeset_pipe *pipe, const struct amdrdna_timing *timing, const struct amdrdna_mode_plan *plan, uint32_t reference_khz, uint32_t pitch_pixels);
@@ -826,6 +827,22 @@ amdrdna_mode_set(
 	/* The whole sequence, then a look at the picture. */
 	error = modeset_switch(device, &pipe, timing, &plan, input.reference_khz, pitch_pixels);
 	modeset_look(device, &pipe, timing, MODESET_GOOD_FRAMES, &check);
+	good = modeset_good(&check);
+
+	/*
+	 * A DisplayPort mode that did not come up leaves the monitor without a
+	 * picture (unlike a TMDS output the link does not come back by itself):
+	 * the mode shown before is set again, once, and the failure reported.
+	 */
+	if (pipe.dp && (error != 0 || !good)) {
+		amdrdna_mark("mode set fail: %ux%u on the DisplayPort link (%d) frames=%u underflow=%u/%u; the mode shown before is set again",
+		    timing->width, timing->height, error, (unsigned)check.frames, (unsigned)check.underflow,
+		    (unsigned)check.timing_underflow);
+		if (error == 0)
+			error = EIO;
+		modeset_dp_restore(device, &pipe, &now);
+		return error;
+	}
 
 	/* The timing generator runs the new mode whatever happened; the output is lit (a DisplayPort output on a trained link). */
 	display->mode = *timing;
@@ -842,7 +859,6 @@ amdrdna_mode_set(
 		amdrdna_mark("mode set fail: %ux%u, a routine failed (%d)", timing->width, timing->height, error);
 		return error;
 	}
-	good = modeset_good(&check);
 	if (!good) {
 		amdrdna_mark("mode set fail: %ux%u frames=%u underflow=%u/%u", timing->width, timing->height, (unsigned)check.frames,
 		    (unsigned)check.underflow, (unsigned)check.timing_underflow);
@@ -1829,6 +1845,71 @@ modeset_output_dp(
 
 	/* Succeeded: the output is lit again. */
 	return 0;
+}
+
+/*
+ * Sets the mode shown before again on a DisplayPort output after a mode
+ * set failed, once: the stream and the link off, the link trained for that
+ * mode, the pipe programmed and the stream on.  A mode that comes back
+ * bounds the output's modes by the highest link setting seen aligned (the
+ * mode that failed needed more) and moves the topology so the compositor
+ * asks again; a mode that does not leaves the output dark, the monitor
+ * still counted as there, so the next plug or presentation tries again.
+ * The caller holds the display's mode lock.
+ */
+static void
+modeset_dp_restore(
+	struct amdrdna_device *device,
+	const struct modeset_pipe *pipe,
+	const struct amdrdna_timing *before)
+{
+	struct amdrdna_display *display;
+	struct amdrdna_dp_link *link;
+	struct amdrdna_mode_plan_input input;
+	struct amdrdna_mode_plan plan;
+	struct modeset_check check;
+	uint32_t pitch_pixels;
+	bool good;
+	int error;
+
+	/* Everything stopped first, the link untrained: the trainings start from nothing. */
+	display = &device->display;
+	link = &display->link;
+	amdrdna_dp_stream_off(device, &pipe->port);
+	(void)amdrdna_dp_link_off(device, &pipe->port, link);
+
+	/* The plan of the mode shown before, on the surface it has (the display's pitch), at the clocks raised already. */
+	pitch_pixels = display->stride / MODESET_PIXEL_BYTES;
+	error = modeset_input(device, before, pitch_pixels, &input);
+	if (error == 0)
+		error = amdrdna_mode_plan_lifted(device, &input, &plan);
+
+	/* The sequence again, on a link trained for that mode, then a look at the picture. */
+	if (error == 0) {
+		error = modeset_switch_dp(device, pipe, before, &plan, input.reference_khz, pitch_pixels);
+		modeset_look(device, pipe, before, MODESET_GOOD_FRAMES, &check);
+		good = modeset_good(&check);
+		if (error == 0 && !good)
+			error = EIO;
+	}
+
+	/* A mode that did not come back: the output dark and the link off. */
+	if (error != 0) {
+		amdrdna_dp_stream_off(device, &pipe->port);
+		(void)amdrdna_dp_link_off(device, &pipe->port, link);
+		display->output_dark = true;
+		amdrdna_mark("mode set fail: the mode shown before, %ux%u, was not set again (%d); the output stays dark",
+		    before->width, before->height, error);
+		return;
+	}
+
+	/* The mode is lit again; the modes the link was not seen to carry are no longer offered. */
+	display->output_dark = false;
+	amdrdna_memory_display_start(device);
+	amdrdna_sink_verify(device, amdrdna_dp_best_rate_lanes(link));
+	amdrdna_display_topology_move(device);
+	amdrdna_mark("mode set note: the mode shown before, %ux%u, is lit again on rate=0x%02x lanes=%u",
+	    before->width, before->height, (unsigned)link->rate, (unsigned)link->lanes);
 }
 
 /* Stops the timing generator at the end of the blank's first line, and its vertical generator. */
