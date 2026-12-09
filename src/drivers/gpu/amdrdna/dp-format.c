@@ -465,6 +465,76 @@ amdrdna_dp_sink_count(
 }
 
 /*
+ * Gives the highest pixel clock, in kHz, a receiver and the source can
+ * carry between them at 24 bits a pixel.
+ *
+ * The link's data rate at the lower of the receiver's and the source's rate
+ * and lane count, over 24 bits; a branch device that converts to TMDS and
+ * names its highest clock cuts it to that clock (a pixel of 24 bits is one
+ * TMDS character).
+ */
+uint32_t
+amdrdna_dp_limit_khz(
+	const struct amdrdna_dp_caps *caps)
+{
+	uint64_t kbps;
+	uint64_t limit;
+	uint8_t rate;
+	uint8_t lanes;
+
+	/* The link both ends can run. */
+	rate = caps->max_rate;
+	if (rate > AMDRDNA_DP_SOURCE_RATE)
+		rate = AMDRDNA_DP_SOURCE_RATE;
+	lanes = caps->max_lanes;
+	if (lanes > AMDRDNA_DP_SOURCE_LANES)
+		lanes = AMDRDNA_DP_SOURCE_LANES;
+
+	/* The pixels that link carries a second. */
+	kbps = amdrdna_dp_link_kbps(rate, lanes);
+	limit = kbps / FORMAT_BITS_PER_PIXEL;
+
+	/* A branch device's TMDS clock, when it names one, is a lower limit. */
+	if (caps->branch && caps->max_tmds_khz != 0U && caps->max_tmds_khz < limit)
+		limit = caps->max_tmds_khz;
+
+	/* The pixel clock the receiver and the source carry. */
+	return (uint32_t)limit;
+}
+
+/*
+ * Decodes the link as found on the receiver.
+ *
+ * rate_lanes is DPCD 0x100 and 0x101 (the rate, then the lane count with the
+ * enhanced framing flag), status is DPCD 0x202 to 0x207.  The link is good
+ * when it has lanes and every one of them is locked and aligned.
+ */
+void
+amdrdna_dp_link_now_decode(
+	const uint8_t rate_lanes[2],
+	const uint8_t status[6],
+	struct amdrdna_dp_link_now *now)
+{
+	unsigned i;
+
+	/* The rate, the lane count, and the framing. */
+	now->rate = rate_lanes[0];
+	now->lanes = rate_lanes[1] & FORMAT_CAPS_LANES_FIELD;
+	now->enhanced = false;
+	if ((rate_lanes[1] & FORMAT_CAPS_ENHANCED) != 0U)
+		now->enhanced = true;
+
+	/* The six status bytes as read. */
+	for (i = 0U; i < 6U; i++)
+		now->status[i] = status[i];
+
+	/* A link with no lanes is no link; otherwise it is good when every lane is locked and aligned. */
+	now->good = false;
+	if (now->lanes != 0U)
+		now->good = amdrdna_dp_lanes_good(status, now->lanes, true);
+}
+
+/*
  * Tells whether every lane a link uses is locked.
  *
  * status is DPCD 0x202 to 0x204.  Clock recovery must be done on each used

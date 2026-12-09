@@ -620,7 +620,8 @@ struct amdrdna_hotplug_work {
  * firmware lit, both read from the timing generator at the first mode
  * set (mode_known); output_dark says a monitor's unplug turned the
  * transmitter off.  mode_lock puts the mode sets and the output's off and
- * on in one order (after the node's locks).  aux_lock lets one AUX or I2C
+ * on in one order (after the node's locks), and keeps link, the DisplayPort
+ * link the driver holds lit.  aux_lock lets one AUX or I2C
  * transfer at a time use the output's pad (the innermost lock: nothing else
  * is taken or waited for while it is held).  The frames and the
  * cursor's image are VRAM of the CPU's pool, the driver's for the GPU's
@@ -658,6 +659,7 @@ struct amdrdna_display {
 	bool output_dark;
 	struct mutex mode_lock;
 	struct mutex aux_lock;
+	struct amdrdna_dp_link link;
 	uint64_t frames[AMDRDNA_DISPLAY_FRAMES];
 	uint64_t frame_bytes;
 	uint64_t cursor_vram;
@@ -828,7 +830,11 @@ struct amdrdna_spaces {
  * the video BIOS's path of the output and the I2C line (1 to 6), the
  * EDID's bytes and decode, how the video BIOS's own I2C read compared
  * (0 the same) and its instructions, a DisplayPort receiver's first
- * capability bytes and whether they were read, the highest pixel clock
+ * capability bytes and whether they were read, what they decode to (dp),
+ * the link found on the receiver (dp_now), what the AUX reads met
+ * (aux_counts), the highest link a training failed above (verified_rate_lanes,
+ * the rate code in bits 15:8 and the lane count in bits 7:0, 0 when none
+ * failed), the highest pixel clock
  * the signal carries, which of the listed modes the output shows (inside
  * that clock, held by the display's frames and planned at the board's
  * clocks) and how many, and the pad word the I2C engine keeps for its
@@ -848,6 +854,10 @@ struct amdrdna_sink {
 	uint8_t dpcd[16];
 	bool dpcd_read;
 	int dpcd_error;
+	struct amdrdna_dp_caps dp;
+	struct amdrdna_dp_link_now dp_now;
+	struct amdrdna_aux_counts aux_counts;
+	uint32_t verified_rate_lanes;
 	uint32_t limit_khz;
 	bool carried[AMDRDNA_EDID_MODES];
 	unsigned usable_modes;

@@ -2624,6 +2624,22 @@ amdrdna_space_id_give(
 #define AMDRDNA_DP_PORT_NO_EDID		4U
 #define AMDRDNA_DP_PORT_DP_DUAL		5U
 
+/*
+ * What the source can drive: the fastest link rate (5.4 Gbit/s a lane, the
+ * rate a 4K mode at 60 Hz of 8 bits a component needs four lanes of) and
+ * the most lanes.  The encoder can run faster, but the driver does not read
+ * the video BIOS's table of the rates a board allows, so it stays within
+ * the rate every board of this family runs.
+ *
+ * Values referenced: VESA DisplayPort Standard 1.4 section 3.5 (the link
+ * rates and lane counts), and Linux v7.2
+ * drivers/gpu/drm/amd/display/dc/dio/dcn20/dcn20_link_encoder.c
+ * (dcn20_link_encoder_get_max_link_cap: the highest rate follows the
+ * video BIOS's encoder capabilities).
+ */
+#define AMDRDNA_DP_SOURCE_RATE		AMDRDNA_DP_RATE_HBR2
+#define AMDRDNA_DP_SOURCE_LANES		4U
+
 /* The bytes of the receiver's capabilities and of a branch device's identity, as the driver reads them. */
 #define AMDRDNA_DP_CAPS_BYTES		16U
 #define AMDRDNA_DP_BRANCH_BYTES		12U
@@ -2698,6 +2714,27 @@ struct amdrdna_dp_link_now {
 	bool good;
 };
 
+/*
+ * The link the driver keeps lit: its rate, lane count and framing, the
+ * voltage swing and pre-emphasis its lanes are driven with, whether it is
+ * trained and was last seen aligned, whether it is the firmware's (not
+ * trained by the driver), how many times it was trained and, of those,
+ * how many after the receiver asked for it; busy says the link is between
+ * being turned off and its stream being turned on, when the receiver's
+ * requests for a look at the link are the driver's own doing and ignored.
+ */
+struct amdrdna_dp_link {
+	uint8_t rate;
+	uint8_t lanes;
+	uint8_t lane_set;
+	bool enhanced;
+	bool good;
+	bool from_firmware;
+	uint32_t trainings;
+	uint32_t retrains;
+	bool busy;
+};
+
 /* One link setting a mode can be carried on: a rate code and a lane count. */
 struct amdrdna_dp_link_config {
 	uint8_t rate;
@@ -2770,6 +2807,16 @@ amdrdna_dp_caps_decode(
 uint8_t
 amdrdna_dp_sink_count(
 	uint8_t byte);
+
+uint32_t
+amdrdna_dp_limit_khz(
+	const struct amdrdna_dp_caps *caps);
+
+void
+amdrdna_dp_link_now_decode(
+	const uint8_t rate_lanes[2],
+	const uint8_t status[6],
+	struct amdrdna_dp_link_now *now);
 
 bool
 amdrdna_dp_lanes_good(
