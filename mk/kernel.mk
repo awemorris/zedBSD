@@ -655,6 +655,7 @@ KERN_SOURCES += \
 	src/drivers/gpu/nvrtx/display/disp-records.c \
 	src/drivers/gpu/nvrtx/display/disp-first.c \
 	src/drivers/gpu/nvrtx/display/scanout.c \
+	src/drivers/gpu/nvrtx/display/dp-format.c \
 	src/drivers/gpu/nvrtx/compiler/sm75/encode.c \
 	src/drivers/gpu/nvrtx/compiler/sm75/operands.c \
 	src/drivers/gpu/nvrtx/compiler/sm75/schedule.c \

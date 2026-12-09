@@ -594,9 +594,172 @@ struct nvrtx_disp_first {
  */
 #define NVRTX_DISP_MODE_SIDE_MAX		8192U
 
+/*
+ * What a DisplayPort sink's receiver capabilities (its DPCD) say, as the
+ * link's choice needs them.
+ *
+ * max_rate is the rate code of the sink's highest link rate (0x06, 0x0a,
+ * 0x14 or 0x1e: the rate in units of 27 MHz of the link symbol clock) and
+ * max_lanes the lanes it takes (1, 2 or 4).  port_type is the type of the
+ * first downstream port when the sink is a branch device (a converter) and
+ * 0 otherwise; dfp_max_tmds_khz is the TMDS clock that port can carry, 0
+ * when the link alone bounds the clock.  A port that is a dual-mode DP++
+ * port is taken as HDMI here; the caller zeroes the clock when the EDID
+ * says the input is a digital DisplayPort one.
+ */
+struct nvrtx_dp_caps {
+	uint32_t revision;
+	uint32_t max_rate;
+	uint32_t max_lanes;
+	int enhanced_framing;
+	int tps3;
+	int tps4;
+	int branch;
+	uint32_t port_type;
+	uint32_t dfp_max_tmds_khz;
+	uint32_t sink_count;
+};
+
+/* One DisplayPort link: the lanes and the rate code. */
+struct nvrtx_dp_link {
+	uint32_t lanes;
+	uint32_t rate;
+};
+
+/* What a single-stream mode needs in the transmitter: the watermark and the blank symbols. */
+struct nvrtx_dp_stream {
+	uint32_t watermark;
+	uint32_t hblank_symbols;
+	uint32_t vblank_symbols;
+};
+
+/*
+ * One AUX transfer through whoever carries it (the resource manager, or a
+ * test's fake sink).
+ *
+ * transfer sends the request code with the address and moves up to *length
+ * bytes (a read fills data, a write takes it); it stores in *length the bytes
+ * moved and in *reply the sink's answer (NVRTX_DP_REPLY_*), and returns 0
+ * when an answer came, or the error when none did.  A length of 0 is an
+ * address-only transaction.  pause_us waits the given microseconds.
+ */
+struct nvrtx_dp_aux_ops {
+	void *context;
+	int (*transfer)(void *context, uint32_t command, uint32_t address,
+			uint8_t *data, uint32_t *length, uint32_t *reply);
+	void (*pause_us)(void *context, uint32_t microseconds);
+};
+
+/*
+ * The answers of an AUX transfer: the sink's acknowledgement, a refusal, a
+ * request to ask again, and the same two for an I2C transaction the sink
+ * forwards.
+ *
+ * Values referenced: VESA DisplayPort 1.4 (AUX reply commands), as
+ * Linux v7.2 include/drm/display/drm_dp.h (DP_AUX_NATIVE_REPLY_*,
+ * DP_AUX_I2C_REPLY_*) shows them.
+ */
+#define NVRTX_DP_REPLY_ACK		0U
+#define NVRTX_DP_REPLY_NACK		1U
+#define NVRTX_DP_REPLY_DEFER		2U
+#define NVRTX_DP_REPLY_I2C_NACK		4U
+#define NVRTX_DP_REPLY_I2C_DEFER	8U
+
+/*
+ * The DisplayPort link rate codes (the sink's 0x001 field), and the rates
+ * the resource manager reports for the source's highest rate.
+ *
+ * Values referenced: VESA DisplayPort 1.4 (DPCD 0x001) as Linux v7.2
+ * include/drm/display/drm_dp.h (DP_LINK_BW_*) shows them; NVIDIA
+ * open-gpu-kernel-modules 570.144 ctrl0073dp.h
+ * (NV0073_CTRL_CMD_DP_GET_CAPS_MAX_LINK_RATE_*).
+ */
+#define NVRTX_DP_RATE_RBR		0x06U
+#define NVRTX_DP_RATE_HBR		0x0aU
+#define NVRTX_DP_RATE_HBR2		0x14U
+#define NVRTX_DP_RATE_HBR3		0x1eU
+
+/*
+ * The controls' fields: the controls of the output resource's assignment, the
+ * AUX channel, the link training and the single-stream setup, and their
+ * parameter lengths.
+ *
+ * Values referenced: NVIDIA open-gpu-kernel-modules 570.144
+ * src/common/sdk/nvidia/inc/ctrl/ctrl0073/ctrl0073dp.h
+ * (NV0073_CTRL_CMD_DP_AUXCH_CTRL, NV0073_CTRL_DP_AUXCH_CTRL_PARAMS,
+ * NV0073_CTRL_CMD_DP_CTRL, NV0073_CTRL_DP_CTRL_PARAMS,
+ * NV0073_CTRL_CMD_DP_CONFIG_STREAM, NV0073_CTRL_CMD_DP_CONFIG_STREAM_PARAMS,
+ * NV0073_CTRL_CMD_DP_SET_LANE_DATA, NV0073_CTRL_DP_LANE_DATA_PARAMS) and
+ * ctrl0073dfp.h (NV0073_CTRL_CMD_DFP_ASSIGN_SOR) as copied in Linux v7.2
+ * drivers/gpu/drm/nouveau/nvkm/subdev/gsp/rm/r535/nvrm/disp.h and
+ * r570/nvrm/disp.h.
+ */
+#define NVRTX_DISP_CTL_ASSIGN_SOR	0x00731152U
+#define NVRTX_DISP_CTL_DP_AUX		0x00731341U
+#define NVRTX_DISP_CTL_DP_TRAIN		0x00731343U
+#define NVRTX_DISP_CTL_DP_LANE_DATA	0x00731346U
+#define NVRTX_DISP_CTL_DP_STREAM	0x00731362U
+#define NVRTX_DISP_CTL_DP_CAPS		0x00731369U
+#define NVRTX_DISP_AUX_BYTES		48U
+#define NVRTX_DISP_TRAIN_BYTES		28U
+#define NVRTX_DISP_STREAM_BYTES		84U
+#define NVRTX_DISP_CAPS_BYTES		64U
+#define NVRTX_DISP_LANE_DATA_BYTES	44U
+
+/* The most bytes one AUX transaction carries. */
+#define NVRTX_DP_AUX_DATA_MAX		16U
+
+/*
+ * The training control's command and data words (what is set, and the lane
+ * count and the rate code).
+ *
+ * Values referenced: NVIDIA open-gpu-kernel-modules 570.144 ctrl0073dp.h
+ * (NV0073_CTRL_DP_CMD_SET_LANE_COUNT, _SET_LINK_BW, _SET_ENHANCED_FRAMING,
+ * _TRAIN_PHY_REPEATER, _NO_LINK_TRAINING; NV0073_CTRL_DP_DATA_SET_LANE_COUNT,
+ * _SET_LINK_BW, _TARGET) as copied in Linux v7.2
+ * drivers/gpu/drm/nouveau/nvkm/subdev/gsp/rm/r535/nvrm/disp.h and
+ * r570/nvrm/disp.h.
+ */
+#define NVRTX_DP_TRAIN_SET_LANES	0x00000001U
+#define NVRTX_DP_TRAIN_SET_RATE		0x00000002U
+#define NVRTX_DP_TRAIN_NO_TRAINING	0x00000040U
+#define NVRTX_DP_TRAIN_SET_ENHANCED	0x00000080U
+#define NVRTX_DP_TRAIN_REPEATER		0x00002000U
+#define NVRTX_DP_TRAIN_RATE_SHIFT	8U
+
+/* The reply of an AUX transfer as its control reports it. */
+struct nvrtx_disp_aux_reply {
+	uint32_t type;
+	uint32_t length;
+	uint32_t retry_ms;
+};
+
+void nvrtx_disp_aux_params(uint8_t *params, uint32_t display_id, uint32_t command, uint32_t address, const uint8_t *data, uint32_t length);
+void nvrtx_disp_aux_result(const uint8_t *params, uint8_t *data, uint32_t capacity, struct nvrtx_disp_aux_reply *reply);
+void nvrtx_disp_dp_train_params(uint8_t *params, uint32_t display_id, uint32_t command, uint32_t data);
+void nvrtx_disp_dp_train_result(const uint8_t *params, uint32_t *error, uint32_t *retry_ms);
+void nvrtx_disp_dp_stream_params(uint8_t *params, uint32_t head, uint32_t sor, uint32_t dp_link, int enhanced, const struct nvrtx_dp_stream *stream);
+void nvrtx_disp_dp_caps_params(uint8_t *params);
+void nvrtx_disp_dp_caps_result(const uint8_t *params, uint32_t *max_link_rate, int *increased_watermark);
+
+/* The DisplayPort sink's record decoding and the link's arithmetic (dp-format.c). */
+int nvrtx_dp_caps_decode(const uint8_t *receiver, size_t receiver_length, const uint8_t *port, size_t port_length, uint8_t sink_count, struct nvrtx_dp_caps *caps);
+uint32_t nvrtx_dp_rate_khz(uint32_t rate);
+uint32_t nvrtx_dp_source_rate(uint32_t max_link_rate_field);
+unsigned nvrtx_dp_link_list(const struct nvrtx_dp_caps *caps, uint32_t source_rate, uint32_t pixel_khz, struct nvrtx_dp_link *list, unsigned capacity);
+int nvrtx_dp_link_carries(const struct nvrtx_dp_link *link, uint32_t pixel_khz);
+int nvrtx_dp_stream_compute(const struct nvrtx_disp_timing *timing, const struct nvrtx_dp_link *link, int enhanced, int increased, struct nvrtx_dp_stream *stream);
+int nvrtx_dp_lanes_ok(const uint8_t *status, uint32_t lanes);
+uint32_t nvrtx_dp_aux_command(int native, int read, int more);
+int nvrtx_dp_aux_read(const struct nvrtx_dp_aux_ops *ops, uint32_t address, uint8_t *data, uint32_t length);
+int nvrtx_dp_aux_write(const struct nvrtx_dp_aux_ops *ops, uint32_t address, const uint8_t *data, uint32_t length);
+int nvrtx_dp_edid_read(const struct nvrtx_dp_aux_ops *ops, uint8_t *edid, uint32_t capacity, uint32_t *length);
+void nvrtx_dp_train_words(const struct nvrtx_dp_link *link, int enhanced, uint32_t *command, uint32_t *data);
+
 void nvrtx_disp_first_core_start(struct nvrtx_push *push);
 void nvrtx_disp_first_core_mode(struct nvrtx_push *push, const struct nvrtx_disp_first *first);
 void nvrtx_disp_first_core_release(struct nvrtx_push *push, uint32_t window_interlock);
+void nvrtx_disp_first_core_off(struct nvrtx_push *push, uint32_t head, uint32_t sor);
 void nvrtx_disp_first_core_view(struct nvrtx_push *push, uint32_t head, uint32_t view_in, uint32_t view_out);
 void nvrtx_disp_first_core_olut(struct nvrtx_push *push, uint32_t head, uint64_t offset);
 void nvrtx_disp_first_window(struct nvrtx_push *push, uint32_t window, const struct nvrtx_disp_surface *surface, uint32_t storage, uint32_t notifier_offset, uint64_t ilut_offset);
