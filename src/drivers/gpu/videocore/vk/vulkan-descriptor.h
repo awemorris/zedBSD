@@ -37,6 +37,8 @@ struct bcm2711_vulkan_descriptor {
 	uint64_t offset;
 	uint64_t bytes;
 	VkImageLayout image_layout;
+	/* An input attachment's view, read without a sampler (sampler is NULL). */
+	bool input;
 };
 
 /* One set retains its pool/layout and immutable native bindings even after reset withdraws its public identity. */

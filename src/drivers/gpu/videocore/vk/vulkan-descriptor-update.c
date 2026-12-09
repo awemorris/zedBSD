@@ -126,6 +126,7 @@ bcm2711_vulkan_descriptor_clone(
 	prepared.offset = source->offset;
 	prepared.bytes = source->bytes;
 	prepared.image_layout = source->image_layout;
+	prepared.input = source->input;
 	*destination = prepared;
 
 	/* Succeeded: later set updates and public identity retirement cannot mutate this snapshot. */
@@ -289,9 +290,10 @@ write_binding(
 			return EINVAL;
 	}
 
-	/* Image descriptors name a sampler (none for a storage image) and a view each, with the view's layout. */
+	/* Image descriptors name a sampler (none for a storage image or an input attachment) and a view each, with the view's layout. */
 	array = drv_i915_wire_read_u64(reader);
-	if (type == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER || type == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE) {
+	if (type == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER || type == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE ||
+	    type == VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT) {
 		if (array != count)
 			return EINVAL;
 		for (entry = 0; entry < count; entry++) {
@@ -346,6 +348,34 @@ write_binding(
 
 			/* A view in another format is a mutable colour image's, sampled as the view's colour format. */
 			if (view->format != resource->format && view->plane == 0 && bcm2711_vulkan_colour_format(view->format) == NULL)
+				return ENOTSUP;
+			if (candidate.image_layout != VK_IMAGE_LAYOUT_GENERAL && candidate.image_layout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
+				return ENOTSUP;
+		}
+
+		/*
+		 * An input attachment names a same-device view of one layer of a
+		 * colour image with input attachment usage, read in the layout
+		 * the subpass reads it in; a depth/stencil one, or a view of
+		 * several layers (a multiview subpass's), is not read.
+		 */
+		if (type == VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT) {
+			candidate.image_layout = image_layouts[entry];
+			candidate.input = true;
+			candidate.view = bcm2711_vulkan_object_find(update->session, I915_VK_OBJ_IMAGE_VIEW, images[entry][1]);
+			if (candidate.view == NULL)
+				return EINVAL;
+			view = candidate.view->payload;
+			resource = view->owner.parent->payload;
+			if (view->owner.device != update->device)
+				return EINVAL;
+			if ((resource->usage & VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT) == 0 || resource->memory == NULL)
+				return EINVAL;
+			if (bcm2711_vulkan_depth_format(resource->format) || view->plane != 0)
+				return ENOTSUP;
+			if (view->format != resource->format && bcm2711_vulkan_colour_format(view->format) == NULL)
+				return ENOTSUP;
+			if ((view->type != VK_IMAGE_VIEW_TYPE_2D && view->type != VK_IMAGE_VIEW_TYPE_2D_ARRAY) || view->layers != 1U)
 				return ENOTSUP;
 			if (candidate.image_layout != VK_IMAGE_LAYOUT_GENERAL && candidate.image_layout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
 				return ENOTSUP;

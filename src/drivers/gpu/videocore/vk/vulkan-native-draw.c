@@ -493,6 +493,27 @@ prepare_textures(
 	return 0;
 }
 
+/*
+ * The sampler an input attachment is read with: its texel at the
+ * fragment's pixel, nearest and clamped, at level 0.
+ *
+ * Procedure referenced: Mesa 26.2.6 src/broadcom/vulkan/v3dv_pipeline.c
+ * (a texel fetch without a sampler is bound to a default sampler state).
+ */
+static const struct bcm2711_vulkan_sampler input_sampler = {
+	.mag = VK_FILTER_NEAREST,
+	.min = VK_FILTER_NEAREST,
+	.u = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+	.v = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+	.w = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+	.mip_linear = 0,
+	.max_lod = 0,
+	.min_lod = 0,
+	.bias = 0,
+	.border = VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK,
+	.compare = VK_FALSE,
+};
+
 /* Converts one actual raster image to strict non-XOR UIF and encodes its exact retained sampler in owned aligned storage. */
 static int
 prepare_texture(
@@ -501,6 +522,7 @@ prepare_texture(
 	uint64_t available,
 	struct bcm2711_vulkan_native_binding *binding)
 {
+	const struct bcm2711_vulkan_sampler *sampler;
 	struct bcm2711_vulkan_image_view *image_view;
 	struct bcm2711_vulkan_resource *image;
 	struct native_texture_source source;
@@ -508,15 +530,18 @@ prepare_texture(
 	uint32_t swap;
 	int error;
 
-	/* Retained typed clones supply both immutable sampler parameters and the actual image dependency. */
-	if (descriptor->view == NULL || descriptor->sampler == NULL)
+	/* Retained typed clones supply the actual image and either the descriptor's sampler or, for an input attachment, the device's own. */
+	if (descriptor->view == NULL || (descriptor->sampler == NULL && !descriptor->input))
 		return EINVAL;
-	if (descriptor->view->kind != I915_VK_OBJ_IMAGE_VIEW || descriptor->sampler->kind != I915_VK_OBJ_SAMPLER)
+	if (descriptor->view->kind != I915_VK_OBJ_IMAGE_VIEW)
 		return EINVAL;
+	if (!descriptor->input && (descriptor->sampler->kind != I915_VK_OBJ_SAMPLER || descriptor->sampler->payload == NULL))
+		return EINVAL;
+	sampler = &input_sampler;
+	if (!descriptor->input)
+		sampler = descriptor->sampler->payload;
 	image_view = descriptor->view->payload;
-	if (image_view == NULL ||
-	    image_view->owner.parent == NULL ||
-	    descriptor->sampler->payload == NULL)
+	if (image_view == NULL || image_view->owner.parent == NULL)
 		return EINVAL;
 	image = image_view->owner.parent->payload;
 	if (image == NULL)
@@ -606,7 +631,7 @@ prepare_texture(
 		if (source.levels > image->levels)
 			source.levels = image->levels;
 	}
-	error = prepare_texture_image(draw, &source, descriptor->sampler->payload, available, binding);
+	error = prepare_texture_image(draw, &source, sampler, available, binding);
 	if (error != 0)
 		return error;
 
