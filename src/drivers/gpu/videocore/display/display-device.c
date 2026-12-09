@@ -1461,20 +1461,19 @@ output_overlay_info(
 		return EINVAL;
 
 	/*
-	 * A part of an image as large as the output, scaled up or down on
-	 * either axis, shown anywhere inside it.  A vertically scaled overlay's
-	 * line buffer holds 2048 pixels, so the source is no wider than that
-	 * when the overlay may scale (an unscaled one may be wider; the commit
-	 * checks each case).
+	 * A part of an image as large as the output, shown anywhere inside it,
+	 * in the formats and with the scaling the backend's overlays have.  The
+	 * source is no wider than the backend reads (an unscaled one may be
+	 * wider on a backend that scales; the commit checks each case).
 	 */
 	request->max_src_width = controller->native->screen.width;
-	if (request->max_src_width > 2048U)
-		request->max_src_width = 2048U;
+	if (request->max_src_width > controller->native->overlay_max_src_width)
+		request->max_src_width = controller->native->overlay_max_src_width;
 	request->max_src_height = controller->native->screen.height;
 	request->max_dst_width = controller->native->screen.width;
 	request->max_dst_height = controller->native->screen.height;
-	request->flags = GPU_DISPLAY_OVERLAY_SCALE_UP | GPU_DISPLAY_OVERLAY_SCALE_DOWN_X | GPU_DISPLAY_OVERLAY_SCALE_DOWN_Y;
-	request->formats = GPU_DISPLAY_FORMAT_BGRA8888 | GPU_DISPLAY_FORMAT_RGBA8888;
+	request->flags = controller->native->overlay_scaling;
+	request->formats = controller->native->overlay_formats;
 
 	/* Succeeded: the overlay's limits until the mode changes. */
 	return 0;

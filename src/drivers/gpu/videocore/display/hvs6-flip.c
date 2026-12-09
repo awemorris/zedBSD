@@ -43,6 +43,7 @@
 #include <kern/klog.h>
 #include <kern/sched.h>
 #include <uapi/errno.h>
+#include <uapi/gpu-display.h>
 
 #include "drivers/gpu/videocore/bcm2711-private.h"
 #include "drivers/gpu/videocore/buffer.h"
@@ -216,6 +217,17 @@ bcm2711_display_flip_attach(
 	/* Publishes permission to submit only after the hardware ownership check. */
 	display->flip.attached = true;
 	display->flip.core_hz = display->console_core_hz;
+
+	/*
+	 * What the overlays show: RGB32 at its own size (scaling is refused for
+	 * now), below the primary as well as above.  The first overlay also
+	 * shows NV12 at its own size, which is not reported until it scales
+	 * too: a compositor would offer it every video, and most need scaling.
+	 */
+	display->overlay_formats = GPU_DISPLAY_FORMAT_BGRA8888 | GPU_DISPLAY_FORMAT_RGBA8888;
+	display->overlay_scaling = 0;
+	display->overlay_max_src_width = 4096U;
+	display->overlay_below = true;
 
 	spin_unlock_irqrestore(&display->flip.guard, enabled);
 

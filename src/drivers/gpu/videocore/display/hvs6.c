@@ -521,9 +521,6 @@ bcm2712_display_attach_device(
 	/* An NV12 overlay's samples need the colour conversion the firmware did not load. */
 	load_colour_tables(display);
 
-	/* The HVS6 lists stack an overlay under the primary; the display device declares it. */
-	display->base.overlay_below = true;
-
 	/* Starts the flip state, then the persistent vertical-blank service that feeds it. */
 	bcm2711_display_flip_init(&display->base);
 	if (!display->base.flip.initialized)
