@@ -570,13 +570,15 @@
      sources += [
        "extensions/system_modal_extension.cc",
        "extensions/system_modal_extension.h",
-@@ -58,6 +58,13 @@
+@@ -58,6 +58,15 @@
      ]
      deps += [ "//ui/base/dragdrop/mojom:mojom_headers" ]
    }
 +
 +  if (is_zedbsd) {
 +    sources += [
++      "extensions/keiland_file_chooser_extension.cc",
++      "extensions/keiland_file_chooser_extension.h",
 +      "extensions/keiland_titlebar_extension.cc",
 +      "extensions/keiland_titlebar_extension.h",
 +    ]
@@ -741,15 +743,23 @@
  #endif
 --- a/ui/shell_dialogs/BUILD.gn
 +++ b/ui/shell_dialogs/BUILD.gn
-@@ -137,7 +137,7 @@
-     ]
-   }
- 
--  if (is_fuchsia) {
-+  if (is_fuchsia || is_zedbsd) {
+@@ -140,6 +140,16 @@
+   if (is_fuchsia) {
      sources += [ "select_file_dialog_fuchsia.cc" ]
    }
++
++  # The Keiland desktop's file chooser, through the owning window's platform
++  # window (the Ozone platform keiland).
++  if (is_zedbsd) {
++    sources += [
++      "select_file_dialog_keiland.cc",
++      "select_file_dialog_keiland.h",
++    ]
++    deps += [ "//ui/platform_window" ]
++  }
  }
+ 
+ test("shell_dialogs_unittests") {
 --- a/ui/views/BUILD.gn
 +++ b/ui/views/BUILD.gn
 @@ -703,7 +703,7 @@
@@ -993,3 +1003,443 @@
  }  // namespace features
  
  #endif  // UI_GFX_SWITCHES_H_
+--- /dev/null
++++ b/ui/platform_window/extensions/keiland_file_chooser_extension.cc
+@@ -0,0 +1,38 @@
++// Copyright 2026 The Chromium Authors and zedBSD Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "ui/platform_window/extensions/keiland_file_chooser_extension.h"
++
++#include "ui/base/class_property.h"
++#include "ui/platform_window/platform_window.h"
++
++DEFINE_UI_CLASS_PROPERTY_TYPE(ui::KeilandFileChooserExtension*)
++
++namespace ui {
++
++DEFINE_UI_CLASS_PROPERTY_KEY(KeilandFileChooserExtension*,
++                             kKeilandFileChooserExtensionKey,
++                             nullptr)
++
++KeilandFileChooserParams::KeilandFileChooserParams() = default;
++KeilandFileChooserParams::KeilandFileChooserParams(
++    const KeilandFileChooserParams&) = default;
++KeilandFileChooserParams& KeilandFileChooserParams::operator=(
++    const KeilandFileChooserParams&) = default;
++KeilandFileChooserParams::~KeilandFileChooserParams() = default;
++
++KeilandFileChooserExtension::~KeilandFileChooserExtension() = default;
++
++void KeilandFileChooserExtension::SetKeilandFileChooserExtension(
++    PlatformWindow* window,
++    KeilandFileChooserExtension* extension) {
++  window->SetProperty(kKeilandFileChooserExtensionKey, extension);
++}
++
++KeilandFileChooserExtension* GetKeilandFileChooserExtension(
++    const PlatformWindow& window) {
++  return window.GetProperty(kKeilandFileChooserExtensionKey);
++}
++
++}  // namespace ui
+--- /dev/null
++++ b/ui/platform_window/extensions/keiland_file_chooser_extension.h
+@@ -0,0 +1,80 @@
++// Copyright 2026 The Chromium Authors and zedBSD Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++// Platform window extension for opening the Keiland desktop's file chooser
++// (the Open and Save As window every application shares) over a window.
++
++#ifndef UI_PLATFORM_WINDOW_EXTENSIONS_KEILAND_FILE_CHOOSER_EXTENSION_H_
++#define UI_PLATFORM_WINDOW_EXTENSIONS_KEILAND_FILE_CHOOSER_EXTENSION_H_
++
++#include <cstddef>
++#include <string>
++#include <vector>
++
++#include "base/component_export.h"
++#include "base/functional/callback.h"
++
++namespace ui {
++
++class PlatformWindow;
++
++// The most filters one chooser offers.
++inline constexpr size_t kKeilandFileChooserFiltersMax = 16;
++
++// What a chooser asks for and starts with.
++struct COMPONENT_EXPORT(PLATFORM_WINDOW) KeilandFileChooserParams {
++  // An existing file to open, a folder and a name to save as, or a folder.
++  enum class Mode { kOpen, kSave, kFolder };
++
++  // A filter: its label and the file name extensions it shows, without
++  // their dots and separated by spaces ("png jpg"); empty shows every file.
++  struct Filter {
++    std::string label;
++    std::string extensions;
++  };
++
++  KeilandFileChooserParams();
++  KeilandFileChooserParams(const KeilandFileChooserParams&);
++  KeilandFileChooserParams& operator=(const KeilandFileChooserParams&);
++  ~KeilandFileChooserParams();
++
++  Mode mode = Mode::kOpen;
++  std::string title;            // UTF-8; empty: the chooser's own
++  std::string folder;           // where it starts; empty or not a folder: home
++  std::string name;             // the name Save starts with
++  std::vector<Filter> filters;  // at most kKeilandFileChooserFiltersMax
++  size_t filter = 0;            // the one chosen first
++};
++
++class COMPONENT_EXPORT(PLATFORM_WINDOW) KeilandFileChooserExtension {
++ public:
++  // The answer, once, posted to the window's thread: whether a path was
++  // chosen, the absolute path (empty when not), and the filter chosen last.
++  // A chooser whose window goes is answered as not chosen.
++  using DoneCallback = base::OnceCallback<
++      void(bool chosen, const std::string& path, size_t filter)>;
++
++  // Opens a chooser over the window.  Returns a closure that closes it
++  // without an answer (it does nothing once the chooser was answered or
++  // the window has gone), or a null closure when no chooser could be opened
++  // (one is open over the window already, or the desktop refused it); then
++  // `done` is not run.
++  virtual base::OnceClosure OpenFileChooser(
++      const KeilandFileChooserParams& params,
++      DoneCallback done) = 0;
++
++ protected:
++  virtual ~KeilandFileChooserExtension();
++  static void SetKeilandFileChooserExtension(
++      PlatformWindow* window,
++      KeilandFileChooserExtension* extension);
++};
++
++COMPONENT_EXPORT(PLATFORM_WINDOW)
++KeilandFileChooserExtension* GetKeilandFileChooserExtension(
++    const PlatformWindow& window);
++
++}  // namespace ui
++
++#endif  // UI_PLATFORM_WINDOW_EXTENSIONS_KEILAND_FILE_CHOOSER_EXTENSION_H_
+--- /dev/null
++++ b/ui/shell_dialogs/select_file_dialog_keiland.cc
+@@ -0,0 +1,235 @@
++// Copyright 2026 The Chromium Authors and zedBSD Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "ui/shell_dialogs/select_file_dialog_keiland.h"
++
++#include <utility>
++
++#include "base/functional/bind.h"
++#include "base/memory/scoped_refptr.h"
++#include "base/strings/string_util.h"
++#include "base/strings/utf_string_conversions.h"
++#include "base/task/single_thread_task_runner.h"
++#include "ui/aura/window.h"
++#include "ui/aura/window_tree_host_platform.h"
++#include "ui/base/l10n/l10n_util.h"
++#include "ui/platform_window/extensions/keiland_file_chooser_extension.h"
++#include "ui/platform_window/platform_window.h"
++#include "ui/shell_dialogs/select_file_policy.h"
++#include "ui/shell_dialogs/selected_file_info.h"
++#include "ui/strings/grit/ui_strings.h"
++
++namespace ui {
++
++namespace {
++
++// The file chooser of the window `owning_window` is in; null when there is
++// none.  Under Ozone every aura host is a WindowTreeHostPlatform.
++KeilandFileChooserExtension* GetFileChooser(gfx::NativeWindow owning_window) {
++  if (!owning_window || !owning_window->GetHost()) {
++    return nullptr;
++  }
++  auto* host =
++      static_cast<aura::WindowTreeHostPlatform*>(owning_window->GetHost());
++  PlatformWindow* platform_window = host->platform_window();
++  if (!platform_window) {
++    return nullptr;
++  }
++  return GetKeilandFileChooserExtension(*platform_window);
++}
++
++std::string DefaultTitle(SelectFileDialog::Type type) {
++  switch (type) {
++    case SelectFileDialog::SELECT_SAVEAS_FILE:
++      return l10n_util::GetStringUTF8(IDS_SAVE_AS_DIALOG_TITLE);
++    case SelectFileDialog::SELECT_OPEN_MULTI_FILE:
++      return l10n_util::GetStringUTF8(IDS_OPEN_FILES_DIALOG_TITLE);
++    case SelectFileDialog::SELECT_UPLOAD_FOLDER:
++      return l10n_util::GetStringUTF8(IDS_SELECT_UPLOAD_FOLDER_DIALOG_TITLE);
++    case SelectFileDialog::SELECT_FOLDER:
++    case SelectFileDialog::SELECT_EXISTING_FOLDER:
++      return l10n_util::GetStringUTF8(IDS_SELECT_FOLDER_DIALOG_TITLE);
++    case SelectFileDialog::SELECT_OPEN_FILE:
++    case SelectFileDialog::SELECT_NONE:
++      break;
++  }
++  return l10n_util::GetStringUTF8(IDS_OPEN_FILE_DIALOG_TITLE);
++}
++
++}  // namespace
++
++SelectFileDialogKeiland::SelectFileDialogKeiland(
++    Listener* listener,
++    std::unique_ptr<SelectFilePolicy> policy)
++    : SelectFileDialog(listener, std::move(policy)) {}
++
++SelectFileDialogKeiland::~SelectFileDialogKeiland() = default;
++
++bool SelectFileDialogKeiland::IsRunning(gfx::NativeWindow owning_window) const {
++  return !close_.is_null() && owner_ == owning_window;
++}
++
++void SelectFileDialogKeiland::ListenerDestroyed() {
++  listener_ = nullptr;
++  owner_ = nullptr;
++  if (close_) {
++    // Closing drops the answer's callback, which holds a reference.
++    scoped_refptr<SelectFileDialogKeiland> keep(this);
++    std::move(close_).Run();
++  }
++}
++
++bool SelectFileDialogKeiland::HasMultipleFileTypeChoicesImpl() {
++  return has_multiple_file_type_choices_;
++}
++
++void SelectFileDialogKeiland::SelectFileImpl(
++    Type type,
++    const std::u16string& title,
++    const base::FilePath& default_path,
++    const FileTypeInfo* file_types,
++    int file_type_index,
++    const base::FilePath::StringType& default_extension,
++    gfx::NativeWindow owning_window,
++    const GURL* caller) {
++  // One chooser at a time; a dialog without a window or a chooser cancels.
++  KeilandFileChooserExtension* extension = GetFileChooser(owning_window);
++  if (close_ || !extension || type == SELECT_NONE) {
++    PostCanceled();
++    return;
++  }
++  has_multiple_file_type_choices_ =
++      file_types && file_types->extensions.size() > 1;
++
++  KeilandFileChooserParams params;
++  switch (type) {
++    case SELECT_SAVEAS_FILE:
++      params.mode = KeilandFileChooserParams::Mode::kSave;
++      break;
++    case SELECT_FOLDER:
++    case SELECT_UPLOAD_FOLDER:
++    case SELECT_EXISTING_FOLDER:
++      params.mode = KeilandFileChooserParams::Mode::kFolder;
++      break;
++    case SELECT_OPEN_FILE:
++    case SELECT_OPEN_MULTI_FILE:
++    case SELECT_NONE:
++      params.mode = KeilandFileChooserParams::Mode::kOpen;
++      break;
++  }
++  params.title = title.empty() ? DefaultTitle(type) : base::UTF16ToUTF8(title);
++
++  // Save starts in the path's folder with its name; the others in the path
++  // (the chooser starts at home when it is not a folder).
++  if (params.mode == KeilandFileChooserParams::Mode::kSave) {
++    if (default_path.IsAbsolute()) {
++      params.folder = default_path.DirName().value();
++    }
++    params.name = default_path.BaseName().value();
++  } else if (default_path.IsAbsolute()) {
++    params.folder = default_path.value();
++  }
++
++  // The file types, each a filter (the chooser has at most
++  // kKeilandFileChooserFiltersMax, the last kept for "All Files").
++  filter_indices_.clear();
++  if (file_types && params.mode != KeilandFileChooserParams::Mode::kFolder) {
++    const bool all_files = file_types->include_all_files;
++    const size_t limit =
++        kKeilandFileChooserFiltersMax - (all_files ? 1u : 0u);
++    for (size_t i = 0; i < file_types->extensions.size() &&
++                       params.filters.size() < limit;
++         ++i) {
++      std::vector<std::string> extensions;
++      std::vector<std::string> patterns;
++      for (const std::string& extension_name : file_types->extensions[i]) {
++        if (extension_name.empty() ||
++            extension_name.find(' ') != std::string::npos) {
++          continue;
++        }
++        extensions.push_back(extension_name);
++        patterns.push_back("*." + extension_name);
++      }
++      if (extensions.empty()) {
++        continue;
++      }
++      KeilandFileChooserParams::Filter filter;
++      if (i < file_types->extension_description_overrides.size()) {
++        filter.label =
++            base::UTF16ToUTF8(file_types->extension_description_overrides[i]);
++      }
++      if (filter.label.empty()) {
++        filter.label = base::JoinString(patterns, ", ");
++      }
++      filter.extensions = base::JoinString(extensions, " ");
++      // `file_type_index` is 1-based.
++      if (static_cast<size_t>(file_type_index) == i + 1) {
++        params.filter = params.filters.size();
++      }
++      params.filters.push_back(std::move(filter));
++      filter_indices_.push_back(static_cast<int>(i + 1));
++    }
++    if (all_files && !params.filters.empty()) {
++      KeilandFileChooserParams::Filter filter;
++      filter.label = l10n_util::GetStringUTF8(IDS_SAVEAS_ALL_FILES);
++      params.filters.push_back(std::move(filter));
++      filter_indices_.push_back(
++          static_cast<int>(file_types->extensions.size() + 1));
++    }
++  }
++
++  // The answer holds a reference until it is told.
++  base::OnceClosure close = extension->OpenFileChooser(
++      params, base::BindOnce(&SelectFileDialogKeiland::OnDone,
++                             base::WrapRefCounted(this)));
++  if (!close) {
++    PostCanceled();
++    return;
++  }
++  type_ = type;
++  close_ = std::move(close);
++  owner_ = owning_window;
++}
++
++void SelectFileDialogKeiland::PostCanceled() {
++  base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
++      FROM_HERE, base::BindOnce(&SelectFileDialogKeiland::NotifyCanceled,
++                                base::WrapRefCounted(this)));
++}
++
++void SelectFileDialogKeiland::NotifyCanceled() {
++  if (listener_) {
++    listener_->FileSelectionCanceled();
++  }
++}
++
++void SelectFileDialogKeiland::OnDone(bool chosen,
++                                     const std::string& path,
++                                     size_t filter) {
++  close_.Reset();
++  owner_ = nullptr;
++  if (!chosen) {
++    NotifyCanceled();
++    return;
++  }
++  if (!listener_) {
++    return;
++  }
++  const SelectedFileInfo file{base::FilePath(path)};
++  if (type_ == SELECT_OPEN_MULTI_FILE) {
++    listener_->MultiFilesSelected({file});
++    return;
++  }
++  const int index =
++      filter < filter_indices_.size() ? filter_indices_[filter] : 1;
++  listener_->FileSelected(file, index);
++}
++
++SelectFileDialog* CreateSelectFileDialog(
++    SelectFileDialog::Listener* listener,
++    std::unique_ptr<SelectFilePolicy> policy) {
++  return new SelectFileDialogKeiland(listener, std::move(policy));
++}
++
++}  // namespace ui
+--- /dev/null
++++ b/ui/shell_dialogs/select_file_dialog_keiland.h
+@@ -0,0 +1,75 @@
++// Copyright 2026 The Chromium Authors and zedBSD Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef UI_SHELL_DIALOGS_SELECT_FILE_DIALOG_KEILAND_H_
++#define UI_SHELL_DIALOGS_SELECT_FILE_DIALOG_KEILAND_H_
++
++#include <stddef.h>
++
++#include <memory>
++#include <string>
++#include <vector>
++
++#include "base/functional/callback.h"
++#include "base/memory/raw_ptr.h"
++#include "ui/shell_dialogs/select_file_dialog.h"
++
++namespace ui {
++
++// The Open and Save As dialog of the Keiland desktop (zedBSD): its file
++// chooser, opened over the owning window through the window's
++// KeilandFileChooserExtension.  The chooser picks one file or one folder.
++// The listener hears every answer from a posted task, once: a path, or a
++// cancel when the user cancels, when the chooser cannot be opened (no
++// owning window, or the desktop refused it) or when the owning window
++// goes first.  After ListenerDestroyed() the chooser is closed and nothing
++// is told.
++class SelectFileDialogKeiland : public SelectFileDialog {
++ public:
++  SelectFileDialogKeiland(Listener* listener,
++                          std::unique_ptr<SelectFilePolicy> policy);
++
++  SelectFileDialogKeiland(const SelectFileDialogKeiland&) = delete;
++  SelectFileDialogKeiland& operator=(const SelectFileDialogKeiland&) = delete;
++
++  // BaseShellDialog:
++  bool IsRunning(gfx::NativeWindow owning_window) const override;
++  void ListenerDestroyed() override;
++
++ protected:
++  ~SelectFileDialogKeiland() override;
++
++  // SelectFileDialog:
++  void SelectFileImpl(Type type,
++                      const std::u16string& title,
++                      const base::FilePath& default_path,
++                      const FileTypeInfo* file_types,
++                      int file_type_index,
++                      const base::FilePath::StringType& default_extension,
++                      gfx::NativeWindow owning_window,
++                      const GURL* caller) override;
++
++ private:
++  bool HasMultipleFileTypeChoicesImpl() override;
++
++  // Posts a cancel for a dialog that could not be shown, and tells it.
++  void PostCanceled();
++  void NotifyCanceled();
++
++  // The chooser's answer.
++  void OnDone(bool chosen, const std::string& path, size_t filter);
++
++  // What the dialog asked for, the file type index (1-based) of each filter
++  // of the chooser, and the closure that closes the chooser open.
++  Type type_ = SELECT_NONE;
++  std::vector<int> filter_indices_;
++  base::OnceClosure close_;
++  // Only compared with IsRunning()'s window, never used.
++  raw_ptr<aura::Window, DisableDanglingPtrDetection> owner_ = nullptr;
++  bool has_multiple_file_type_choices_ = false;
++};
++
++}  // namespace ui
++
++#endif  // UI_SHELL_DIALOGS_SELECT_FILE_DIALOG_KEILAND_H_
