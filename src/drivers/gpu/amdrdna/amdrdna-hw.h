@@ -2704,7 +2704,59 @@ struct amdrdna_dp_link_config {
 	uint8_t lanes;
 };
 
+/*
+ * One AUX channel as the engine sees it: the registers it works through
+ * (the kernel's display registers, or a host test's model of a sink), a wait,
+ * the channel's number, the line whose pad is put in AUX mode, and the
+ * hot-plug line the channel watches.  Every register is named with the
+ * channel (or the pad's line) as its instance.
+ */
+struct amdrdna_aux_port {
+	void *owner;
+	uint32_t (*read)(void *owner, enum amdrdna_dcn_register which, unsigned instance);
+	void (*write)(void *owner, enum amdrdna_dcn_register which, unsigned instance, uint32_t value);
+	void (*wait)(void *owner, uint32_t microseconds);
+	unsigned channel;
+	unsigned pad_line;
+	unsigned hotplug;
+};
+
+/*
+ * What one transfer met on the way to its answer, for the log: native and
+ * I2C defers, timeouts, invalid replies, and replies shorter than asked.
+ */
+struct amdrdna_aux_counts {
+	uint16_t defers;
+	uint16_t i2c_defers;
+	uint16_t timeouts;
+	uint16_t invalid;
+	uint16_t short_replies;
+};
+
 struct amdrdna_timing;
+
+int
+amdrdna_aux_native_read(
+	struct amdrdna_aux_port *port,
+	uint32_t address,
+	uint8_t *bytes,
+	unsigned count,
+	struct amdrdna_aux_counts *counts);
+
+int
+amdrdna_aux_native_write(
+	struct amdrdna_aux_port *port,
+	uint32_t address,
+	const uint8_t *bytes,
+	unsigned count,
+	struct amdrdna_aux_counts *counts);
+
+int
+amdrdna_aux_edid_read(
+	struct amdrdna_aux_port *port,
+	unsigned block,
+	uint8_t *bytes,
+	struct amdrdna_aux_counts *counts);
 
 int
 amdrdna_dp_caps_decode(

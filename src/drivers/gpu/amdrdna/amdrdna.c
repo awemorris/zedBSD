@@ -153,6 +153,7 @@ amdrdna_attach(
 	spin_init(&device->display.lock, LOCK_RANK_DEVICE, "amdrdna display");
 	waitq_init(&device->display.waitq, "amdrdna display");
 	(void)mutex_init(&device->display.mode_lock, LOCK_RANK_DEVICE, "amdrdna mode");
+	(void)mutex_init(&device->display.aux_lock, LOCK_RANK_DEVICE, "amdrdna aux");
 	(void)mutex_init(&device->hotplug_work.lock, LOCK_RANK_DEVICE, "amdrdna hotplug");
 	amdrdna_vcn_init(device);
 	amdrdna_spaces_init(device);

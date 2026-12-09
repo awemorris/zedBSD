@@ -34,6 +34,7 @@
 #include <kern/clock.h>
 #include <kern/kcrt.h>
 #include <kern/kmem.h>
+#include <kern/lock.h>
 #include <uapi/amdrdna.h>
 #include <uapi/errno.h>
 
@@ -160,64 +161,6 @@
 #define PAD_OUTPUT_AFTER_MASK		1U
 
 /*
- * The AUX channel's words: enable (bit 0) in its control; go (0), the
- * start delay (7:4) and the bytes to send (20:16) in its request control;
- * the owner (3:2: 1 software, 2 the micro-controller), ask (16) and give
- * back (17) in its arbitration; acknowledge done (1) in its interrupt
- * control; done (0), the receive timeouts (6:4, 7), the hot-plug
- * disconnect (9), the receive errors (14, 20, 22, 23) and the reply's
- * bytes (28:24) in its status; read (0), the byte (15:8), the index
- * (20:16) and no index step (31) in its data word.
- *
- * Values referenced: Linux v6.19
- * drivers/gpu/drm/amd/include/asic_reg/dcn/dcn_2_0_0_sh_mask.h
- * (DP_AUX0_AUX_CONTROL, DP_AUX0_AUX_SW_CONTROL, DP_AUX0_AUX_ARB_CONTROL,
- * DP_AUX0_AUX_INTERRUPT_CONTROL, DP_AUX0_AUX_SW_STATUS,
- * DP_AUX0_AUX_SW_DATA) and display/dc/dce/dce_aux.c (SW_CAN_ACCESS_AUX 1,
- * DMCU_CAN_ACCESS_AUX 2).
- */
-#define AUX_ENABLE			0x00000001U
-#define AUX_GO				0x00000001U
-#define AUX_DELAY_FIELD			0x000000f0U
-#define AUX_SEND_SHIFT			16U
-#define AUX_SEND_FIELD			0x001f0000U
-#define AUX_OWNER_SHIFT			2U
-#define AUX_OWNER_FIELD			0x3U
-#define AUX_OWNER_SOFTWARE		1U
-#define AUX_OWNER_OTHER			2U
-#define AUX_ASK				0x00010000U
-#define AUX_GIVE_BACK			0x00020000U
-#define AUX_DONE_ACK			0x00000002U
-#define AUX_DONE			0x00000001U
-#define AUX_TIMED_OUT			0x000000f0U
-#define AUX_DISCONNECTED		0x00000200U
-#define AUX_BAD_REPLY			0x00d04000U
-#define AUX_REPLY_SHIFT			24U
-#define AUX_REPLY_FIELD			0x1fU
-#define AUX_DATA_READ			0x00000001U
-#define AUX_DATA_SHIFT			8U
-#define AUX_DATA_FIELD			0x0000ff00U
-#define AUX_INDEX_SHIFT			16U
-#define AUX_NO_STEP			0x80000000U
-
-/*
- * A native AUX read's command nibble (9), a reply's acknowledgement (the
- * high nibble of its first byte 0), the most bytes one request moves (16),
- * and how long it is waited for (10 ms in steps of 10 us).
- *
- * Values referenced: VESA DisplayPort Standard 1.4, section 2.7.4 (the
- * AUX request and reply commands, 16 bytes at most) and Linux v6.19
- * drivers/gpu/drm/amd/display/dc/dce/dce_aux.c (submit_channel_request,
- * read_channel_reply: the header bytes, the index reset, the reply's
- * status in the high nibble).
- */
-#define AUX_NATIVE_READ			0x90U
-#define AUX_REPLY_ACK			0U
-#define AUX_BYTES_MAX			16U
-#define AUX_WAIT_STEPS			1000U
-#define AUX_WAIT_STEP_US		10U
-
-/*
  * The receiver capability bytes the driver reads (the first 16 of the
  * DPCD) and those it names: the revision (0), the highest link rate (1)
  * and the lane count (2, bits 4:0).
@@ -309,7 +252,9 @@ static int i2c_read(struct amdrdna_device *device, unsigned line, uint8_t offset
 static int i2c_take(struct amdrdna_device *device, unsigned line);
 static void i2c_give_back(struct amdrdna_device *device, unsigned line);
 static int i2c_wait(struct amdrdna_device *device);
-static int aux_read(struct amdrdna_device *device, unsigned channel, uint32_t address, uint8_t *bytes, unsigned count);
+static uint32_t sink_aux_read(void *owner, enum amdrdna_dcn_register which, unsigned instance);
+static void sink_aux_write(void *owner, enum amdrdna_dcn_register which, unsigned instance, uint32_t value);
+static void sink_aux_wait(void *owner, uint32_t microseconds);
 static uint32_t sink_read(struct amdrdna_device *device, enum amdrdna_dcn_register which, unsigned instance);
 static void sink_write(struct amdrdna_device *device, enum amdrdna_dcn_register which, unsigned instance, uint32_t value);
 static uint32_t bios_read(void *owner, uint32_t index);
@@ -921,10 +866,23 @@ sink_dpcd(
 	struct amdrdna_device *device,
 	struct amdrdna_sink *sink)
 {
+	struct amdrdna_aux_port port;
+	struct amdrdna_aux_counts counts;
 	int error;
 
-	/* Sixteen bytes from 0. */
-	error = aux_read(device, sink->ddc_line - 1U, 0U, sink->dpcd, DPCD_CAPABILITY_BYTES);
+	/* The channel the path names: the line's, with its pad, watching the output's hot-plug line. */
+	port.owner = device;
+	port.read = sink_aux_read;
+	port.write = sink_aux_write;
+	port.wait = sink_aux_wait;
+	port.channel = sink->ddc_line - 1U;
+	port.pad_line = sink->ddc_line - 1U;
+	port.hotplug = device->gop.output_hotplug;
+
+	/* Sixteen bytes from 0, with the AUX channel held for the read. */
+	mutex_lock(&device->display.aux_lock);
+	error = amdrdna_aux_native_read(&port, 0U, sink->dpcd, DPCD_CAPABILITY_BYTES, &counts);
+	mutex_unlock(&device->display.aux_lock);
 	if (error != 0) {
 		amdrdna_mark("A10 note: no DPCD on AUX %u (%d)", sink->ddc_line - 1U, error);
 		return error;
@@ -1140,10 +1098,15 @@ i2c_read(
 	    count + 3U > I2C_BUFFER_BYTES)
 		return EINVAL;
 
+	/* Holds the AUX lock, so no AUX transfer switches the line's pad while the I2C engine has it. */
+	mutex_lock(&device->display.aux_lock);
+
 	/* The engine. */
 	error = i2c_take(device, line);
-	if (error != 0)
+	if (error != 0) {
+		mutex_unlock(&device->display.aux_lock);
 		return error;
+	}
 
 	/* The first transaction writes the offset and keeps the bus (no stop). */
 	sink_write(device, AMDRDNA_DCN_I2C_TRANSACTION, 0U, I2C_STOP_ON_NACK | I2C_START | (1U << I2C_BYTES_SHIFT));
@@ -1176,8 +1139,9 @@ i2c_read(
 		}
 	}
 
-	/* The engine given back. */
+	/* The engine given back, and the AUX lock released. */
 	i2c_give_back(device, line);
+	mutex_unlock(&device->display.aux_lock);
 	if (error != 0)
 		return error;
 
@@ -1337,120 +1301,6 @@ i2c_wait(
 	return 0;
 }
 
-/*
- * Reads count bytes (16 at most) of the DPCD at address over an AUX
- * channel (0 to 5) with one native read: the channel enabled and won, the
- * request's three header bytes and length, go, the reply's status byte,
- * then its bytes.
- *
- * Returns 0; EBUSY when the micro-controller has the channel; ENXIO when
- * the sink is unplugged; ETIMEDOUT when no reply came; EIO for a reply that
- * was bad or not an acknowledgement.
- *
- * Procedure referenced: Linux v6.19
- * drivers/gpu/drm/amd/display/dc/dce/dce_aux.c (acquire_engine,
- * submit_channel_request, get_channel_status, read_channel_reply,
- * release_engine).
- */
-static int
-aux_read(
-	struct amdrdna_device *device,
-	unsigned channel,
-	uint32_t address,
-	uint8_t *bytes,
-	unsigned count)
-{
-	uint32_t word;
-	uint32_t status;
-	uint32_t replied;
-	unsigned step;
-	unsigned index;
-	int error;
-
-	/* A read one request carries. */
-	if (channel >= AMDRDNA_DISPLAY_PIPES ||
-	    count == 0U ||
-	    count > AUX_BYTES_MAX)
-		return EINVAL;
-
-	/* The channel enabled, then won from the arbitration. */
-	word = sink_read(device, AMDRDNA_DCN_AUX_ARBITRATION, channel);
-	if (((word >> AUX_OWNER_SHIFT) & AUX_OWNER_FIELD) == AUX_OWNER_OTHER)
-		return EBUSY;
-	word = sink_read(device, AMDRDNA_DCN_AUX_CONTROL, channel);
-	if ((word & AUX_ENABLE) == 0U)
-		sink_write(device, AMDRDNA_DCN_AUX_CONTROL, channel, word | AUX_ENABLE);
-	word = sink_read(device, AMDRDNA_DCN_AUX_ARBITRATION, channel);
-	sink_write(device, AMDRDNA_DCN_AUX_ARBITRATION, channel, word | AUX_ASK);
-	word = sink_read(device, AMDRDNA_DCN_AUX_ARBITRATION, channel);
-	if (((word >> AUX_OWNER_SHIFT) & AUX_OWNER_FIELD) != AUX_OWNER_SOFTWARE) {
-		error = EBUSY;
-		goto give_back;
-	}
-
-	/* The last request's done acknowledged; four bytes to send (the header and the length), no delay. */
-	word = sink_read(device, AMDRDNA_DCN_AUX_INTERRUPT_CONTROL, channel);
-	sink_write(device, AMDRDNA_DCN_AUX_INTERRUPT_CONTROL, channel, word | AUX_DONE_ACK);
-	word = sink_read(device, AMDRDNA_DCN_AUX_SEND_CONTROL, channel);
-	word &= ~(AUX_DELAY_FIELD | AUX_SEND_FIELD);
-	word |= 4U << AUX_SEND_SHIFT;
-	sink_write(device, AMDRDNA_DCN_AUX_SEND_CONTROL, channel, word);
-
-	/* The header from index 0 (the command and address bits 19:16, 15:8, 7:0), then the length less one. */
-	sink_write(device, AMDRDNA_DCN_AUX_SEND_DATA, channel,
-	    AUX_NO_STEP | ((AUX_NATIVE_READ | ((address >> 16) & 0xfU)) << AUX_DATA_SHIFT));
-	sink_write(device, AMDRDNA_DCN_AUX_SEND_DATA, channel, ((address >> 8) & 0xffU) << AUX_DATA_SHIFT);
-	sink_write(device, AMDRDNA_DCN_AUX_SEND_DATA, channel, (address & 0xffU) << AUX_DATA_SHIFT);
-	sink_write(device, AMDRDNA_DCN_AUX_SEND_DATA, channel, (count - 1U) << AUX_DATA_SHIFT);
-
-	/* Go, and the wait for done. */
-	word = sink_read(device, AMDRDNA_DCN_AUX_SEND_CONTROL, channel);
-	sink_write(device, AMDRDNA_DCN_AUX_SEND_CONTROL, channel, word | AUX_GO);
-	status = 0U;
-	for (step = 0U; step < AUX_WAIT_STEPS; step++) {
-		status = sink_read(device, AMDRDNA_DCN_AUX_SEND_STATUS, channel);
-		if ((status & AUX_DONE) != 0U)
-			break;
-		kern_usleep_range(AUX_WAIT_STEP_US, AUX_WAIT_STEP_US * 2U);
-	}
-
-	/* How it ended. */
-	replied = (status >> AUX_REPLY_SHIFT) & AUX_REPLY_FIELD;
-	error = 0;
-	if ((status & AUX_DISCONNECTED) != 0U) {
-		error = ENXIO;
-	} else if ((status & AUX_DONE) == 0U || (status & AUX_TIMED_OUT) != 0U) {
-		error = ETIMEDOUT;
-	} else if ((status & AUX_BAD_REPLY) != 0U ||
-		   replied == 0U ||
-		   replied - 1U < count) {
-		error = EIO;
-	}
-
-	/* The reply: its status byte must acknowledge; then the bytes. */
-	if (error == 0) {
-		sink_write(device, AMDRDNA_DCN_AUX_SEND_DATA, channel, AUX_NO_STEP | AUX_DATA_READ);
-		word = sink_read(device, AMDRDNA_DCN_AUX_SEND_DATA, channel);
-		if ((((word & AUX_DATA_FIELD) >> AUX_DATA_SHIFT) >> 4) != AUX_REPLY_ACK)
-			error = EIO;
-	}
-	for (index = 0U; error == 0 && index < count; index++) {
-		word = sink_read(device, AMDRDNA_DCN_AUX_SEND_DATA, channel);
-		bytes[index] = (uint8_t)((word & AUX_DATA_FIELD) >> AUX_DATA_SHIFT);
-	}
-
-give_back:
-	/* The channel given back. */
-	word = sink_read(device, AMDRDNA_DCN_AUX_ARBITRATION, channel);
-	word &= ~AUX_ASK;
-	sink_write(device, AMDRDNA_DCN_AUX_ARBITRATION, channel, word | AUX_GIVE_BACK);
-	if (error != 0)
-		return error;
-
-	/* Succeeded: the bytes are read. */
-	return 0;
-}
-
 /* Names a connector kind for the log. */
 static const char *
 sink_connector_name(
@@ -1507,6 +1357,51 @@ sink_write(
 	if (index == 0U)
 		return;
 	amdrdna_write(device, index, value);
+}
+
+/* A register read of the AUX channel's engine. */
+static uint32_t
+sink_aux_read(
+	void *owner,
+	enum amdrdna_dcn_register which,
+	unsigned instance)
+{
+	struct amdrdna_device *device;
+	uint32_t value;
+
+	/* The device's display register. */
+	device = owner;
+	value = sink_read(device, which, instance);
+
+	/* Succeeded: its value. */
+	return value;
+}
+
+/* A register write of the AUX channel's engine. */
+static void
+sink_aux_write(
+	void *owner,
+	enum amdrdna_dcn_register which,
+	unsigned instance,
+	uint32_t value)
+{
+	struct amdrdna_device *device;
+
+	/* The device's display register. */
+	device = owner;
+	sink_write(device, which, instance, value);
+}
+
+/* A wait of the AUX channel's engine. */
+static void
+sink_aux_wait(
+	void *owner,
+	uint32_t microseconds)
+{
+	UNUSED_PARAMETER(owner);
+
+	/* At least that long. */
+	kern_usleep_range(microseconds, microseconds + microseconds / 8U + 1U);
 }
 
 /* A register read of the video BIOS's routines. */

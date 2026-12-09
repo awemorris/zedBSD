@@ -620,7 +620,9 @@ struct amdrdna_hotplug_work {
  * firmware lit, both read from the timing generator at the first mode
  * set (mode_known); output_dark says a monitor's unplug turned the
  * transmitter off.  mode_lock puts the mode sets and the output's off and
- * on in one order (after the node's locks).  The frames and the
+ * on in one order (after the node's locks).  aux_lock lets one AUX or I2C
+ * transfer at a time use the output's pad (the innermost lock: nothing else
+ * is taken or waited for while it is held).  The frames and the
  * cursor's image are VRAM of the CPU's pool, the driver's for the GPU's
  * lifetime; the cursor has two image slots, so a new image is written
  * into the slot the cursor does not read (cursor_slot is the one it
@@ -655,6 +657,7 @@ struct amdrdna_display {
 	bool mode_known;
 	bool output_dark;
 	struct mutex mode_lock;
+	struct mutex aux_lock;
 	uint64_t frames[AMDRDNA_DISPLAY_FRAMES];
 	uint64_t frame_bytes;
 	uint64_t cursor_vram;
