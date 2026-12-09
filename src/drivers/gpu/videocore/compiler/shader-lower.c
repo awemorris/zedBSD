@@ -17,6 +17,7 @@ static int lower_instruction(struct bcm2711_shader_compiler *compiler, const str
 static int lower_arithmetic(struct bcm2711_shader_compiler *compiler, const struct drv_gpu_shader_ir_inst *instruction, uint32_t destination);
 static int lower_select(struct bcm2711_shader_compiler *compiler, const struct drv_gpu_shader_ir_inst *instruction, uint32_t destination);
 static int lower_kill(struct bcm2711_shader_compiler *compiler, const struct drv_gpu_shader_ir_inst *instruction);
+static int lower_frag_coord(struct bcm2711_shader_compiler *compiler, const struct drv_gpu_shader_ir_inst *instruction, struct bcm2711_shader_value *scalar);
 static int lower_sample(struct bcm2711_shader_compiler *compiler, const struct drv_gpu_shader_ir_inst *instruction);
 static int operands(struct bcm2711_shader_compiler *compiler, uint32_t left, uint32_t right, struct bcm2711_qpu_source *first, struct bcm2711_qpu_source *second);
 static int force_register(struct bcm2711_shader_compiler *compiler, struct bcm2711_qpu_source *source, uint32_t scratch);
@@ -196,6 +197,58 @@ preload_inputs(
 	return 0;
 }
 
+/*
+ * Lowers one component of gl_FragCoord into a new register: x and y are
+ * the pixel's coordinates, z the payload's Z and w the reciprocal of the
+ * payload's W.
+ *
+ * Procedure referenced: Mesa 26.2.6 src/broadcom/compiler/nir_to_vir.c
+ * (emit_fragcoord_input, lines 1017-1024: FXCD, FYCD, the payload's Z and
+ * the reciprocal of its W; the 4.x payload registers, lines 4862-4870: W
+ * in rf0 and Z in rf2).
+ */
+static int
+lower_frag_coord(
+	struct bcm2711_shader_compiler *compiler,
+	const struct drv_gpu_shader_ir_inst *instruction,
+	struct bcm2711_shader_value *scalar)
+{
+	struct bcm2711_qpu_source none;
+	uint32_t destination;
+	int error;
+
+	/* A register of its own, live from here. */
+	error = bcm2711_shader_register(compiler, &destination);
+	if (error != 0)
+		return error;
+	scalar->number = destination;
+	scalar->register_live = 1;
+
+	/* The component. */
+	none = bcm2711_shader_bits(0);
+	switch (instruction->component) {
+	case 0:
+		error = bcm2711_shader_operation(compiler, BCM2711_QPU_PIXEL_X, destination, 0, none, none, 0, 0);
+		break;
+	case 1:
+		error = bcm2711_shader_operation(compiler, BCM2711_QPU_PIXEL_Y, destination, 0, none, none, 0, 0);
+		break;
+	case 2:
+		error = bcm2711_shader_operation(compiler, BCM2711_QPU_MOVE, destination, 0, bcm2711_shader_rf(2), none, 0, 0);
+		break;
+	case 3:
+		error = bcm2711_shader_operation(compiler, BCM2711_QPU_FLOAT_RECIPROCAL, destination, 0, bcm2711_shader_rf(0), none, 0, 0);
+		break;
+	default:
+		return EINVAL;
+	}
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the component is in the register. */
+	return 0;
+}
+
 /* Lowers one already validated scalar instruction without silently discarding unsupported effects. */
 static int
 lower_instruction(
@@ -238,6 +291,11 @@ lower_instruction(
 		scalar->number = 0;
 		return 0;
 	}
+	/* gl_FragCoord is read from the pixel coordinates and the payload where it is loaded. */
+	if (instruction->op == DRV_GPU_IR_LOAD_INPUT &&
+	    compiler->binary->stage == BCM2711_SHADER_FRAGMENT &&
+	    instruction->location == DRV_GPU_SHADER_LOCATION_FRAG_COORD)
+		return lower_frag_coord(compiler, instruction, scalar);
 	if (instruction->op == DRV_GPU_IR_LOAD_INPUT && instruction->location >= 16)
 		return bcm2711_shader_fail(compiler, ENOTSUP, "built-in input with no V3D 4.2 lowering");
 

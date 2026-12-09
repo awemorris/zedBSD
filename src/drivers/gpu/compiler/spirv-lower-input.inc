@@ -29,7 +29,9 @@
  *
  * What is refused (ENOTSUP, with the instruction as the diagnostic): a read
  * whose coordinate is not a vector of two 32-bit signed integers of the
- * module, a read with an image operand other than Sample and those with no
+ * module (or, when the caller asks for it, of two unsigned ones; the
+ * integer types the rewrite needs are then declared if the module lacks
+ * them), a read with an image operand other than Sample and those with no
  * id (which go), and a module without room for the ids the rewrite adds.
  *
  * Values referenced: Khronos SPIR-V 1.6 specification, sections 2.3
@@ -85,7 +87,7 @@
 #define INPUT_READ_EXTRA 22U
 
 /* The most words the declarations of the rewrite add. */
-#define INPUT_DECLARATION_WORDS 32U
+#define INPUT_DECLARATION_WORDS 40U
 
 /*
  * What the lowering knows of a module: the ids of the types and the
@@ -101,9 +103,12 @@ struct drv_gpu_input_lower {
 	uint32_t *type_of;
 	uint32_t float_type;
 	uint32_t int_type;
+	uint32_t uint_type;
 	uint32_t vec4_float;
 	uint32_t vec2_float;
 	uint32_t vec2_int;
+	uint32_t vec2_uint;
+	int unsigned_coordinates;
 	uint32_t input_pointer;
 	uint32_t zero;
 	uint32_t frag_coord;
@@ -142,6 +147,25 @@ drv_gpu_spirv_lower_input_attachments(
 	size_t *out_count,
 	struct drv_gpu_compile_diagnostic *diagnostic)
 {
+	/* A coordinate of signed integers only, as a driver that never asked for more has it. */
+	return drv_gpu_spirv_lower_input_attachments_unsigned(words, word_count, 0, out, out_count, diagnostic);
+}
+
+/*
+ * The same, and a read whose coordinate is a vector of two unsigned
+ * 32-bit integers is rewritten as one of signed integers is when
+ * unsigned_coordinates is not 0; the integer types the rewrite needs are
+ * declared when the module lacks them.
+ */
+int
+drv_gpu_spirv_lower_input_attachments_unsigned(
+	const uint32_t *words,
+	size_t word_count,
+	int unsigned_coordinates,
+	uint32_t **out,
+	size_t *out_count,
+	struct drv_gpu_compile_diagnostic *diagnostic)
+{
 	struct drv_gpu_input_lower *lower;
 	uint32_t index;
 	int found;
@@ -171,6 +195,7 @@ drv_gpu_spirv_lower_input_attachments(
 	lower->code = words;
 	lower->words = (uint32_t)word_count;
 	lower->next_id = words[3];
+	lower->unsigned_coordinates = unsigned_coordinates != 0;
 	lower->subpass = kern_calloc(words[3], sizeof(*lower->subpass));
 	lower->type_of = kern_calloc(words[3], sizeof(*lower->type_of));
 	error = 0;
@@ -270,6 +295,8 @@ drv_gpu_input_lower_scan_one(
 		lower->float_type = word[1];
 	if (opcode == INPUT_OP_TYPE_INT && count >= 4U && word[2] == 32U && word[3] == 1U && lower->int_type == 0U)
 		lower->int_type = word[1];
+	if (opcode == INPUT_OP_TYPE_INT && count >= 4U && word[2] == 32U && word[3] == 0U && lower->uint_type == 0U)
+		lower->uint_type = word[1];
 	if (opcode == INPUT_OP_TYPE_VECTOR && count >= 4U && word[2] != 0U) {
 		if (word[2] == lower->float_type && word[3] == 4U && lower->vec4_float == 0U)
 			lower->vec4_float = word[1];
@@ -277,6 +304,8 @@ drv_gpu_input_lower_scan_one(
 			lower->vec2_float = word[1];
 		if (word[2] == lower->int_type && word[3] == 2U && lower->vec2_int == 0U)
 			lower->vec2_int = word[1];
+		if (word[2] == lower->uint_type && word[3] == 2U && lower->vec2_uint == 0U)
+			lower->vec2_uint = word[1];
 	}
 	if (opcode == INPUT_OP_TYPE_POINTER && count >= 4U && word[2] == INPUT_STORAGE_INPUT &&
 	    word[3] != 0U && word[3] == lower->vec4_float && lower->input_pointer == 0U)
@@ -323,9 +352,15 @@ drv_gpu_input_lower_ids(
 	if (lower->reads == 0U)
 		return 0;
 
-	/* The coordinate's integer type is the module's (a subpassLoad's coordinate is one). */
-	if (lower->int_type == 0U || lower->vec2_int == 0U)
+	/* The coordinate's integer type is the module's; one with unsigned coordinates may lack a signed one, which is declared. */
+	if (!lower->unsigned_coordinates && (lower->int_type == 0U || lower->vec2_int == 0U))
 		return drv_gpu_input_lower_refuse(lower, INPUT_OP_IMAGE_READ, 0U, "input attachment read without a vector of two 32-bit signed integers");
+	if (lower->int_type == 0U)
+		lower->int_type = drv_gpu_input_lower_new_id(lower);
+	if (lower->vec2_int == 0U)
+		lower->vec2_int = drv_gpu_input_lower_new_id(lower);
+	if (lower->int_type == 0U || lower->vec2_int == 0U)
+		return drv_gpu_input_lower_refuse(lower, INPUT_OP_IMAGE_READ, 0U, "no room for the ids of the input attachment reads");
 
 	/* The float types, the zero and the input the fetch's coordinate needs. */
 	if (lower->float_type == 0U)
@@ -386,7 +421,15 @@ drv_gpu_input_lower_declarations(
 	if (lower->reads == 0U)
 		return 0U;
 
-	/* The float types the module lacks: the ids above its bound are the rewrite's. */
+	/* The integer type and its vector, when the module lacks them: the ids above its bound are the rewrite's. */
+	if (lower->int_type >= lower->code[3]) {
+		out[used++] = (4U << 16) | INPUT_OP_TYPE_INT;
+		out[used++] = lower->int_type;
+		out[used++] = 32U;
+		out[used++] = 1U;
+	}
+
+	/* The float types the module lacks. */
 	if (lower->float_type >= lower->code[3]) {
 		out[used++] = (3U << 16) | INPUT_OP_TYPE_FLOAT;
 		out[used++] = lower->float_type;
@@ -402,6 +445,14 @@ drv_gpu_input_lower_declarations(
 		out[used++] = (4U << 16) | INPUT_OP_TYPE_VECTOR;
 		out[used++] = lower->vec2_float;
 		out[used++] = lower->float_type;
+		out[used++] = 2U;
+	}
+
+	/* The vector of two integers, when the module lacks it. */
+	if (lower->vec2_int >= lower->code[3]) {
+		out[used++] = (4U << 16) | INPUT_OP_TYPE_VECTOR;
+		out[used++] = lower->vec2_int;
+		out[used++] = lower->int_type;
 		out[used++] = 2U;
 	}
 
@@ -461,8 +512,11 @@ drv_gpu_input_lower_read(
 		return count;
 	}
 
-	/* The coordinate is the offset of subpassLoad, a vector of two signed integers. */
-	if (word[4] >= lower->code[3] || lower->type_of[word[4]] != lower->vec2_int)
+	/* The coordinate is the offset of subpassLoad, a vector of two signed integers (or unsigned ones when the caller asked for them). */
+	if (word[4] >= lower->code[3])
+		return 0U;
+	if (lower->type_of[word[4]] != lower->vec2_int &&
+	    (!lower->unsigned_coordinates || lower->vec2_uint == 0U || lower->type_of[word[4]] != lower->vec2_uint))
 		return 0U;
 
 	/*
