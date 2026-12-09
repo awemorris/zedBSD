@@ -230,6 +230,13 @@
 /* How many more commits a sync makes while a held range's home is owed (ws073-p051). */
 #define UFS_SYNC_OWED_ROUNDS	2U
 /*
+ * The staging buffers of a mount's scratch pool: the deepest undoing of a
+ * change holds four at once (a directory block and its original, an inode
+ * block and the superblock's summaries), and two more let a writer of file
+ * data's inode go on beside it.
+ */
+#define UFS_SCRATCH_SLOTS	6U
+/*
  * How long the commits may keep failing for want of memory, in milliseconds,
  * before the volume stops taking writes.
  */
@@ -501,6 +508,17 @@ struct ufs_j3 {
 	 * the journal lock.
 	 */
 	uint64_t short_since;
+
+	/*
+	 * A descriptor of the largest size, taken when the journal opens,
+	 * which a close takes when the kernel has no memory for one: a change
+	 * whose undoing finds the transaction full commits in place, and that
+	 * commit must not need fresh memory.  spare_descriptor_busy is set
+	 * while the running or the closed transaction holds it.  Under the
+	 * journal lock.
+	 */
+	uint8_t *spare_descriptor;
+	int spare_descriptor_busy;
 };
 
 /*
@@ -545,15 +563,20 @@ struct ufs_mount_state {
 	struct mutex journal_lock;
 	uint8_t *cg;
 	/*
-	 * A block-sized buffer taken at mount, which an inode block is
-	 * written from when the kernel has no memory for one: the undoing of
-	 * a change that failed for want of memory writes inodes back, and
-	 * must not need fresh memory to do it.  spare_busy is nonzero while a
-	 * writer holds the buffer; it is taken with an atomic exchange, since
-	 * not every writer holds the mount lock.
+	 * The scratch pool: UFS_SCRATCH_SLOTS staging buffers taken at mount,
+	 * each scratch_bytes long (a block, or the superblock when that is
+	 * larger), which the metadata writers fall back on when the kernel
+	 * has no memory for a staging buffer of their own.  The undoing of a
+	 * change that failed for want of memory writes inodes, directory
+	 * blocks, cylinder groups and the superblock's summaries back, and
+	 * must not need fresh memory to do it; one such chain holds at most
+	 * four buffers at once.  Bit n of scratch_busy is set while a writer
+	 * holds slot n; it is set with an atomic exchange, since not every
+	 * writer holds the mount lock.
 	 */
-	uint8_t *spare_block;
-	int spare_busy;
+	uint8_t *scratch[UFS_SCRATCH_SLOTS];
+	size_t scratch_bytes;
+	unsigned scratch_busy;
 	struct buf_view cg_view;
 	unsigned cg_valid;
 	unsigned cg_dirty;
@@ -824,7 +847,7 @@ static int observed_disk_read(struct disk *disk, uint64_t block, uint32_t count,
 static uint64_t ufs_disk_sectors(const struct disk *disk);
 static void ufs_sector_blocks(const struct disk *disk, uint64_t sector, uint32_t count, uint64_t *block, uint32_t *blocks);
 static int ufs_disk_read_view(struct disk *disk, uint64_t sector, uint32_t count, void *buffer, struct buf_view *view);
-static int ufs_buf_write_pinned(struct disk *disk, uint64_t sector, uint32_t count, const void *data, uint64_t pin);
+static int ufs_buf_write_pinned(struct ufs_mount_state *ms, struct disk *disk, uint64_t sector, uint32_t count, const void *data, uint64_t pin);
 static int ufs_buf_unpin(struct disk *disk, uint64_t sector, uint32_t count, uint64_t pin, unsigned *kept);
 static int ufs_buf_writeback_range(struct disk *disk, uint64_t sector, uint32_t count);
 static int ufs_buf_writeback_cached(struct disk *disk, uint64_t sector, uint32_t count);
@@ -845,8 +868,10 @@ static int persist_inode(struct inode *);
 static int reclaim_unlinked_inode(struct inode *inode);
 static int discard_reserved_inode(struct inode *inode);
 static int creation_unlink_group(struct inode *inode);
-static uint8_t *spare_block_take(struct ufs_mount_state *ms);
-static void spare_block_give(struct ufs_mount_state *ms);
+static int scratch_pool_init(struct ufs_mount_state *ms);
+static void scratch_pool_free(struct ufs_mount_state *ms);
+static void *scratch_alloc(struct ufs_mount_state *ms, size_t bytes, int zero);
+static void scratch_free(struct ufs_mount_state *ms, void *buffer);
 static int persist_inode_locked(struct inode *);
 static int prepare_inode_locked(struct inode *inode, uint8_t *block, uint64_t *location);
 static uint64_t inode_fragment(struct inode *inode);
@@ -1073,6 +1098,7 @@ static int j3_finish_commit(struct ufs_mount_state *ms, struct mount *mountp);
 static void j3_commit_failed(struct mount *mountp, struct ufs_j3 *j3, const char *reason, int error);
 static void j3_commit_went_through(struct mount *mountp, struct ufs_j3 *j3);
 static void j3_commit_wait(struct ufs_j3 *j3);
+static void j3_descriptor_free(struct ufs_j3 *j3, uint8_t *descriptor);
 static int j3_commit_now(struct ufs_mount_state *ms, struct mount *mountp);
 static void j3_hook(void *argument);
 static int j3_super_read(struct mount *mountp, uint8_t sector[SECTOR_SIZE]);
@@ -3163,6 +3189,7 @@ ufs_disk_read_view(
  */
 static int
 ufs_buf_write_pinned(
+	struct ufs_mount_state *ms,
 	struct disk *disk,
 	uint64_t sector,
 	uint32_t count,
@@ -3193,16 +3220,16 @@ ufs_buf_write_pinned(
 		return 0;
 	}
 
-	/* Takes the staging the covering blocks are merged in. */
+	/* Takes the staging the covering blocks are merged in, from the scratch pool when memory is short. */
 	bytes = (size_t)blocks * disk->d_block_size;
-	staging = kern_malloc(bytes);
+	staging = scratch_alloc(ms, bytes, 0);
 	if (staging == NULL)
 		return ENOMEM;
 
 	/* Reads the covering blocks as the cache holds them now. */
 	error = observed_disk_read(disk, first, blocks * per_block, staging);
 	if (error != 0) {
-		kern_free(staging);
+		scratch_free(ms, staging);
 		return error;
 	}
 
@@ -3211,7 +3238,7 @@ ufs_buf_write_pinned(
 		    data,
 		    (size_t)count * UFS_SECTOR_SIZE);
 	error = buf_write_pinned(disk, block, blocks, staging, pin);
-	kern_free(staging);
+	scratch_free(ms, staging);
 
 	/* Reports why the merged blocks could not be pinned. */
 	if (error != 0)
@@ -4891,11 +4918,17 @@ static int
 write_super_summaries(
 	struct mount *mountp)
 {
+	struct ufs_mount_state *ms;
 	uint8_t *buffer;
 	int error;
 
-	/* Takes the staging the superblock is written from. */
-	buffer = kern_malloc(UFS_SBLOCK_SIZE);
+	/*
+	 * Takes the staging the superblock is written from, from the scratch
+	 * pool when the kernel has no memory, so that the undoing of a change
+	 * to a cylinder group can still write the summaries back.
+	 */
+	ms = state(mountp);
+	buffer = scratch_alloc(ms, UFS_SBLOCK_SIZE, 0);
 	if (buffer == NULL)
 		return ENOMEM;
 
@@ -4907,7 +4940,8 @@ write_super_summaries(
 			UFS_SBLOCK_SIZE / UFS_SECTOR_SIZE, buffer);
 	}
 
-	kern_free(buffer);
+	/* Gives the staging back. */
+	scratch_free(ms, buffer);
 
 	/* Reports the failure. */
 	if (error != 0)
@@ -7448,40 +7482,130 @@ prepare_inode_locked(
 	return 0;
 }
 
-/* Takes the mount's spare block-sized buffer, or reports NULL while another writer holds it. */
-static uint8_t *
-spare_block_take(
+/* Takes the scratch pool's buffers for a mount being set up. */
+static int
+scratch_pool_init(
 	struct ufs_mount_state *ms)
 {
-	int expected;
-	int taken;
+	unsigned n;
 
-	/* A mount set up without a spare has none to give. */
-	if (ms->spare_block == NULL)
-		return NULL;
+	/* Sizes a slot for a block, or for the superblock when that is larger. */
+	ms->scratch_bytes = ms->super.bsize;
+	if (ms->scratch_bytes < UFS_SBLOCK_SIZE)
+		ms->scratch_bytes = UFS_SBLOCK_SIZE;
+	ms->scratch_busy = 0;
 
-	/* Claims the spare: busy goes from zero to one for one writer only. */
-	expected = 0;
-	taken = __atomic_compare_exchange_n(&ms->spare_busy,
-					    &expected,
-					    1,
-					    0,
-					    __ATOMIC_ACQUIRE,
-					    __ATOMIC_RELAXED);
-	if (!taken)
-		return NULL;
+	/* Takes each slot's buffer. */
+	for (n = 0; n < UFS_SCRATCH_SLOTS; n++) {
+		ms->scratch[n] = kern_malloc(ms->scratch_bytes);
+		if (ms->scratch[n] == NULL)
+			return ENOMEM;
+	}
 
-	/* Succeeded: the spare is the caller's until spare_block_give(). */
-	return ms->spare_block;
+	/* Succeeded: every slot is free. */
+	return 0;
 }
 
-/* Gives the mount's spare buffer back for the next writer short of memory. */
+/* Gives the scratch pool's buffers back with the mount. */
 static void
-spare_block_give(
+scratch_pool_free(
 	struct ufs_mount_state *ms)
 {
-	/* Lets the next writer short of memory take it. */
-	__atomic_store_n(&ms->spare_busy, 0, __ATOMIC_RELEASE);
+	unsigned n;
+
+	/* Frees each slot that was taken; kern_free() ignores an empty one. */
+	for (n = 0; n < UFS_SCRATCH_SLOTS; n++) {
+		kern_free(ms->scratch[n]);
+		ms->scratch[n] = NULL;
+	}
+}
+
+/*
+ * Takes a metadata writer's staging buffer: from the kernel, or, when the
+ * kernel has no memory and the buffer fits a slot, from the mount's
+ * scratch pool.  Reports NULL when neither can give one.  zero asks for the
+ * buffer cleared.  scratch_free() gives either kind back.
+ */
+static void *
+scratch_alloc(
+	struct ufs_mount_state *ms,
+	size_t bytes,
+	int zero)
+{
+	void *buffer;
+	unsigned busy;
+	unsigned wanted;
+	unsigned n;
+	int taken;
+
+	/* Asks the kernel first, so that the pool is left for when memory is short. */
+	if (zero)
+		buffer = kern_calloc(1, bytes);
+	else
+		buffer = kern_malloc(bytes);
+	if (buffer != NULL)
+		return buffer;
+
+	/* A buffer larger than a slot cannot come from the pool. */
+	if (bytes > ms->scratch_bytes)
+		return NULL;
+
+	/* Claims a free slot: its bit goes from clear to set for one writer only. */
+	busy = __atomic_load_n(&ms->scratch_busy, __ATOMIC_RELAXED);
+	for (;;) {
+		/* Finds the first free slot. */
+		for (n = 0; n < UFS_SCRATCH_SLOTS; n++) {
+			if ((busy & (1U << n)) == 0)
+				break;
+		}
+
+		/* Every slot is held: the writer is refused as before. */
+		if (n == UFS_SCRATCH_SLOTS || ms->scratch[n] == NULL)
+			return NULL;
+
+		/* Sets the slot's bit unless another writer changed the set meanwhile. */
+		wanted = busy | (1U << n);
+		taken = __atomic_compare_exchange_n(&ms->scratch_busy,
+						    &busy,
+						    wanted,
+						    0,
+						    __ATOMIC_ACQUIRE,
+						    __ATOMIC_RELAXED);
+		if (taken)
+			break;
+	}
+
+	/* Clears the slot when the caller wants it so. */
+	buffer = ms->scratch[n];
+	if (zero)
+		kern_memset(buffer, 0, bytes);
+
+	/* Succeeded: the slot is the caller's until scratch_free(). */
+	return buffer;
+}
+
+/* Gives a staging buffer from scratch_alloc() back, to the pool or to the kernel. */
+static void
+scratch_free(
+	struct ufs_mount_state *ms,
+	void *buffer)
+{
+	unsigned n;
+
+	/* Nothing was taken. */
+	if (buffer == NULL)
+		return;
+
+	/* A slot of the pool is let go for the next writer short of memory. */
+	for (n = 0; n < UFS_SCRATCH_SLOTS; n++) {
+		if (buffer == ms->scratch[n]) {
+			__atomic_fetch_and(&ms->scratch_busy, ~(1U << n), __ATOMIC_RELEASE);
+			return;
+		}
+	}
+
+	/* Anything else came from the kernel. */
+	kern_free(buffer);
 }
 
 /* Writes one prepared shared-dinode image while preserving mount exclusion. */
@@ -7492,35 +7616,25 @@ persist_inode_locked(
 	struct ufs_mount_state *ms;
 	uint8_t *block;
 	uint64_t fragment;
-	int spare;
 	int error;
 
 	/*
-	 * Takes the staging the inode block is written from, the mount's
-	 * spare when the kernel has no memory for one, so that the undoing
-	 * of a change that failed for want of memory can still write the
-	 * inode back.
+	 * Takes the staging the inode block is written from, from the scratch
+	 * pool when the kernel has no memory, so that the undoing of a change
+	 * that failed for want of memory can still write the inode back.
 	 */
 	ms = state(inode->i_mount);
-	spare = 0;
-	block = kern_malloc(ms->super.bsize);
-	if (block == NULL) {
-		block = spare_block_take(ms);
-		if (block == NULL)
-			return ENOMEM;
-		spare = 1;
-	}
+	block = scratch_alloc(ms, ms->super.bsize, 0);
+	if (block == NULL)
+		return ENOMEM;
 
 	/* Fills it with the inode as it now stands. */
 	error = prepare_inode_locked(inode, block, &fragment);
 	if (error == 0)
 		error = write_block(inode->i_mount, fragment, block);
 
-	/* Gives the staging back, to the mount when it was the spare. */
-	if (spare)
-		spare_block_give(ms);
-	else
-		kern_free(block);
+	/* Gives the staging back. */
+	scratch_free(ms, block);
 
 	/* Reports the failure. */
 	if (error != 0)
@@ -11655,13 +11769,13 @@ dir_add(
 			return EINVAL;
 	}
 
-	/* Takes the staging the directory block is edited in. */
+	/* Takes the staging the directory block is edited in, from the scratch pool when memory is short. */
 	ms = state(directory->i_mount);
-	block = kern_calloc(1, ms->super.bsize);
-	original = kern_malloc(ms->super.bsize);
+	block = scratch_alloc(ms, ms->super.bsize, 1);
+	original = scratch_alloc(ms, ms->super.bsize, 0);
 	if (block == NULL || original == NULL) {
-		kern_free(block);
-		kern_free(original);
+		scratch_free(ms, block);
+		scratch_free(ms, original);
 
 		/* Failed. */
 		return ENOMEM;
@@ -11683,8 +11797,8 @@ dir_add(
 	mutex_unlock(&directory->i_lock);
 
 	/* Gives the staging back. */
-	kern_free(original);
-	kern_free(block);
+	scratch_free(ms, original);
+	scratch_free(ms, block);
 
 	/* Reports the failure. */
 	if (error != 0)
@@ -11915,15 +12029,15 @@ dir_remove(
 	uint16_t prior;
 	int error;
 
-	/* Takes the staging the directory block is edited in. */
+	/* Takes the staging the directory block is edited in, from the scratch pool when memory is short. */
 	ms = state(directory->i_mount);
-	block = kern_malloc(ms->super.bsize);
-	original = kern_malloc(ms->super.bsize);
+	block = scratch_alloc(ms, ms->super.bsize, 0);
+	original = scratch_alloc(ms, ms->super.bsize, 0);
 
 	/* Gives up before touching the volume when there is no staging. */
 	if (block == NULL || original == NULL) {
-		kern_free(block);
-		kern_free(original);
+		scratch_free(ms, block);
+		scratch_free(ms, original);
 
 		/* Failed. */
 		return ENOMEM;
@@ -11957,8 +12071,8 @@ dir_remove(
 	mutex_unlock(&directory->i_lock);
 
 	/* Gives the staging back. */
-	kern_free(original);
-	kern_free(block);
+	scratch_free(ms, original);
+	scratch_free(ms, block);
 
 	/* Reports the failure. */
 	if (error != 0)
@@ -11987,15 +12101,15 @@ dir_replace(
 	uint32_t previous;
 	int error;
 
-	/* Takes the staging the directory block is edited in. */
+	/* Takes the staging the directory block is edited in, from the scratch pool when memory is short. */
 	ms = state(directory->i_mount);
-	block = kern_malloc(ms->super.bsize);
-	original = kern_malloc(ms->super.bsize);
+	block = scratch_alloc(ms, ms->super.bsize, 0);
+	original = scratch_alloc(ms, ms->super.bsize, 0);
 
 	/* Gives up before touching the volume when there is no staging. */
 	if (block == NULL || original == NULL) {
-		kern_free(block);
-		kern_free(original);
+		scratch_free(ms, block);
+		scratch_free(ms, original);
 
 		/* Failed. */
 		return ENOMEM;
@@ -12025,8 +12139,8 @@ dir_replace(
 	mutex_unlock(&directory->i_lock);
 
 	/* Gives the staging back. */
-	kern_free(original);
-	kern_free(block);
+	scratch_free(ms, original);
+	scratch_free(ms, block);
 
 	/* Reports the failure. */
 	if (error != 0)
@@ -18451,7 +18565,7 @@ ufs_state_free(
 	kern_free(ms->j3.extents);
 	kern_free(ms->snapshot_map);
 	kern_free(ms->cg);
-	kern_free(ms->spare_block);
+	scratch_pool_free(ms);
 	kern_free(ms);
 }
 
@@ -18872,14 +18986,14 @@ ufs_mount_steps(
 		return ENOMEM;
 	}
 
-	/* Takes the spare an inode block is written from when memory is short. */
-	ms->spare_block = kern_malloc(ms->super.bsize);
-	if (ms->spare_block == NULL) {
+	/* Takes the scratch pool the metadata writers fall back on when memory is short. */
+	error = scratch_pool_init(ms);
+	if (error != 0) {
 		mountp->m_data = NULL;
 		ufs_state_free(ms);
 
 		/* Failed. */
-		return ENOMEM;
+		return error;
 	}
 
 	/* Walks every cylinder group to rebuild the free counts. */
@@ -22110,7 +22224,7 @@ j3_write(
 	 * sequence, where they wait for its commit; a line a commit being
 	 * written still holds now waits for this one instead.
 	 */
-	error = ufs_buf_write_pinned(mountp->m_disk, lba, count, buffer, j3->sequence);
+	error = ufs_buf_write_pinned(ms, mountp->m_disk, lba, count, buffer, j3->sequence);
 	if (error != 0) {
 		mutex_unlock(&j3->lock);
 		return error;
@@ -22569,8 +22683,14 @@ j3_close_transaction(
 	desc_sectors = (J3_DESC_HEADER + logged * J3_DESC_ENTRY + SECTOR_SIZE - 1U) / SECTOR_SIZE;
 	bytes = (size_t)desc_sectors * SECTOR_SIZE;
 
-	/* Takes the descriptor. */
+	/* Takes the descriptor, the journal's spare when the kernel has no memory for one. */
 	descriptor = kern_malloc(bytes);
+	if (descriptor == NULL &&
+	    j3->spare_descriptor != NULL &&
+	    !j3->spare_descriptor_busy) {
+		descriptor = j3->spare_descriptor;
+		j3->spare_descriptor_busy = 1;
+	}
 	if (descriptor == NULL)
 		return ENOMEM;
 
@@ -22586,7 +22706,7 @@ j3_close_transaction(
 	 */
 	error = j3_commit_payload(mountp, j3, descriptor, desc_sectors);
 	if (error != 0) {
-		kern_free(descriptor);
+		j3_descriptor_free(j3, descriptor);
 		j3_commit_failed(mountp, j3, "a j3 transaction could not be committed", error);
 		return error;
 	}
@@ -22757,7 +22877,7 @@ j3_finish_commit(
 		}
 
 		/* Gives the sealed descriptor back. */
-		kern_free(j3->closed_descriptor);
+		j3_descriptor_free(j3, j3->closed_descriptor);
 		j3->closed_descriptor = NULL;
 		j3->closed_desc_sectors = 0;
 
@@ -22877,6 +22997,26 @@ j3_commit_went_through(
 	/* Says that the commits caught up, and starts the bound afresh for the next shortage. */
 	j3->short_since = 0;
 	kern_logf("ufs: %s: a j3 commit went through again after memory ran short\n", volume);
+}
+
+/* Gives a commit's descriptor back, to the journal when it was the spare; the journal lock is held. */
+static void
+j3_descriptor_free(
+	struct ufs_j3 *j3,
+	uint8_t *descriptor)
+{
+	/* Nothing was taken. */
+	if (descriptor == NULL)
+		return;
+
+	/* The spare is let go for the next close short of memory. */
+	if (descriptor == j3->spare_descriptor) {
+		j3->spare_descriptor_busy = 0;
+		return;
+	}
+
+	/* Anything else came from the kernel. */
+	kern_free(descriptor);
 }
 
 /* Waits, with the journal lock yielded meanwhile, until no commit is being written. */
@@ -24333,6 +24473,14 @@ j3_open(
 		return ENOMEM;
 	}
 
+	/* Takes the descriptor a close falls back on when memory is short. */
+	j3->spare_descriptor_busy = 0;
+	j3->spare_descriptor = kern_malloc((size_t)j3->desc_sectors_max * SECTOR_SIZE);
+	if (j3->spare_descriptor == NULL) {
+		(void)j3_close(mountp, ms, 0);
+		return ENOMEM;
+	}
+
 	/* Starts an empty transaction, with no commit closed or being written. */
 	kern_memset(j3->index, 0, sizeof(unsigned) * 2U * j3->ranges_max);
 	kern_memset(j3->freed, 0, sizeof(uint64_t) * J3_FREED_MAX);
@@ -24440,7 +24588,8 @@ j3_close(
 	kern_free(j3->staging);
 	kern_free(j3->closed_ranges);
 	kern_free(j3->closed_freed);
-	kern_free(j3->closed_descriptor);
+	j3_descriptor_free(j3, j3->closed_descriptor);
+	kern_free(j3->spare_descriptor);
 	kern_free(j3->closed_staging);
 	j3->ranges = NULL;
 	j3->index = NULL;
@@ -24449,6 +24598,8 @@ j3_close(
 	j3->closed_ranges = NULL;
 	j3->closed_freed = NULL;
 	j3->closed_descriptor = NULL;
+	j3->spare_descriptor = NULL;
+	j3->spare_descriptor_busy = 0;
 	j3->closed_staging = NULL;
 	j3->range_count = 0;
 	j3->closed_count = 0;
