@@ -694,9 +694,9 @@ prepare_colour(
 	target->initial_layout = attachment->initialLayout;
 	target->final_layout = attachment->finalLayout;
 	if (continued)
-		target->initial_layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+		target->initial_layout = description->colour_subpass_layout[slot];
 	if (split)
-		target->final_layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+		target->final_layout = description->colour_subpass_layout[slot];
 
 	/* The tiles load the target and store it when the attachment is stored, or when a clear splits the pass. */
 	native->output = address;
@@ -830,9 +830,9 @@ prepare_depth(
 	pass->depth_initial_layout = attachment->initialLayout;
 	pass->depth_final_layout = attachment->finalLayout;
 	if (continued)
-		pass->depth_initial_layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+		pass->depth_initial_layout = description->depth_subpass_layout;
 	if (split)
-		pass->depth_final_layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+		pass->depth_final_layout = description->depth_subpass_layout;
 
 	/* An attachment kept in the tile buffer needs no image storage. */
 	if (pass->state.depth_load == 0 && pass->state.depth_store == 0)

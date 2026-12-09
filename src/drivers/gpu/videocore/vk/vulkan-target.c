@@ -5,7 +5,10 @@
  * SPDX-License-Identifier: Zlib
  */
 
-/* Exact single-subpass render targets keep attachment semantics and native storage ownership independent of command arenas. */
+/*
+ * Exact single-subpass render targets keep attachment semantics and native storage ownership independent of command arenas.
+ * The subpass may read input attachments (as images, at its own pixel) and be the source and destination of a dependency on itself.
+ */
 #include <kern/kcrt.h>
 #include <kern/kmem.h>
 #include <uapi/errno.h>
@@ -15,7 +18,7 @@
 
 /* Conservative whole-job synchronization may cover these graphics/transfer/host stages without advertising compute or optional shader stages. */
 #define VULKAN_PASS_STAGES (VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT | VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_VERTEX_INPUT_BIT | VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT | VK_PIPELINE_STAGE_HOST_BIT | VK_PIPELINE_STAGE_ALL_GRAPHICS_BIT | VK_PIPELINE_STAGE_ALL_COMMANDS_BIT)
-#define VULKAN_PASS_ACCESS (VK_ACCESS_INDIRECT_COMMAND_READ_BIT | VK_ACCESS_INDEX_READ_BIT | VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT | VK_ACCESS_UNIFORM_READ_BIT | VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT | VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_HOST_READ_BIT | VK_ACCESS_HOST_WRITE_BIT | VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT)
+#define VULKAN_PASS_ACCESS (VK_ACCESS_INDIRECT_COMMAND_READ_BIT | VK_ACCESS_INDEX_READ_BIT | VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT | VK_ACCESS_UNIFORM_READ_BIT | VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_INPUT_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT | VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_HOST_READ_BIT | VK_ACCESS_HOST_WRITE_BIT | VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT)
 
 /* One complete decoded creation record contains no application pointer or native owner before validation. */
 union target_record {
@@ -34,6 +37,8 @@ static int build_framebuffer(struct bcm2711_vulkan_framebuffer *framebuffer, str
 static int release_target(struct bcm2711_vulkan_session *session, void *payload);
 static int colour_layout(VkImageLayout layout);
 static int colour_attachment(const VkAttachmentDescription *attachment);
+static int input_reference_layout(VkImageLayout layout);
+static int input_only_attachment(const VkAttachmentDescription *attachment);
 static int decode_attachment(struct i915_wire_reader *reader, VkAttachmentDescription *attachment);
 static int decode_subpass(struct i915_wire_reader *reader, const VkAttachmentDescription *attachments, struct bcm2711_vulkan_pass *pass);
 static int colour_resolve(const VkAttachmentDescription *attachments, uint32_t slot, uint32_t attachment, VkImageLayout layout, uint32_t *named, struct bcm2711_vulkan_pass *pass);
@@ -123,7 +128,7 @@ bcm2711_vulkan_target_dispatch(
  *
  * Both have the same colour slots, each used or not alike and of the same
  * format, the same depth/stencil attachment, or neither has one, and the
- * same views.
+ * same views.  The input attachments are not compared.
  */
 int
 bcm2711_vulkan_pass_compatible(
@@ -352,6 +357,10 @@ decode_pass(
 		pass->view_mask = multiview->pViewMasks[0];
 	}
 
+	/* A subpass of several views reads an input attachment's layer 0 only, so it takes none. */
+	if (pass->view_mask != 0 && pass->input_mask != 0)
+		return ENOTSUP;
+
 	/* Each external dependency is retained for conservative whole-job ordering and cache visibility during native execution. */
 	count = drv_i915_wire_read_u32(reader);
 	array = drv_i915_wire_read_u64(reader);
@@ -504,6 +513,7 @@ pass2_subpass(
 		pass->colour_used[slot] = true;
 		pass->colours[slot] = info->pAttachments[attachment];
 		pass->colour_attachment[slot] = attachment;
+		pass->colour_subpass_layout[slot] = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
 	}
 
 	/* Each colour slot's resolve attachment, when the subpass has them. */
@@ -523,6 +533,7 @@ pass2_subpass(
 	pass->depth = true;
 	pass->depth_stencil = info->pAttachments[attachment];
 	pass->depth_attachment = attachment;
+	pass->depth_subpass_layout = subpass->pDepthStencilAttachment->layout;
 	error = depth_attachment(&pass->depth_stencil);
 	if (error != 0)
 		return error;
@@ -553,22 +564,24 @@ pass2_subpass(
 }
 
 /*
- * Checks one external dependency of a pass's single subpass: from outside
- * into it or from it to outside, with the stages and accesses the
- * conservative whole-job ordering covers (BY_REGION as a stronger
- * whole-target dependency).
+ * Checks one dependency of a pass's single subpass: from outside into it,
+ * from it to outside, or from it to itself (which a barrier inside the
+ * subpass names), with the stages and accesses the conservative whole-job
+ * ordering covers (BY_REGION as a stronger whole-target dependency).
  */
 static int
 pass_dependency(
 	const VkSubpassDependency *dependency)
 {
-	/* Into the subpass or out of it. */
+	/* Into the subpass, out of it, or the subpass on itself (which a barrier inside it names). */
 	if (dependency->srcSubpass == VK_SUBPASS_EXTERNAL) {
 		if (dependency->dstSubpass != 0)
 			return ENOTSUP;
-	} else {
-		if (dependency->srcSubpass != 0 || dependency->dstSubpass != VK_SUBPASS_EXTERNAL)
+	} else if (dependency->srcSubpass == 0) {
+		if (dependency->dstSubpass != VK_SUBPASS_EXTERNAL && dependency->dstSubpass != 0)
 			return ENOTSUP;
+	} else {
+		return ENOTSUP;
 	}
 
 	/* Preserve only supported stage/access semantics, including BY_REGION as a conservatively stronger whole-target dependency. */
@@ -578,7 +591,7 @@ pass_dependency(
 		return ENOTSUP;
 	if ((dependency->srcAccessMask & ~VULKAN_PASS_ACCESS) != 0 || (dependency->dstAccessMask & ~VULKAN_PASS_ACCESS) != 0)
 		return ENOTSUP;
-	if ((dependency->dependencyFlags & ~VK_DEPENDENCY_BY_REGION_BIT) != 0)
+	if ((dependency->dependencyFlags & ~(VK_DEPENDENCY_BY_REGION_BIT | VK_DEPENDENCY_VIEW_LOCAL_BIT)) != 0)
 		return ENOTSUP;
 
 	/* Succeeded: the dependency is one the native pass keeps. */
@@ -587,12 +600,16 @@ pass_dependency(
 
 /*
  * Decodes the pass's one subpass: its input attachments, which the
- * shader reads as images (they take no slot), its colour slots (up to
+ * shader reads as images (they take no slot; a colour attachment may also
+ * be one, in the general layout, and an attachment named only as an input
+ * is a colour one the framebuffer holds a view of), its colour slots (up to
  * four, each an attachment or unused), the resolve attachments of the
  * slots when it has them, and its depth/stencil attachment, with no
  * preserved attachment.  Every attachment is named: once as a colour, a
  * resolve or the depth/stencil one (a colour or a resolve one in the
- * colour attachment layout), or as an input one.
+ * colour attachment layout), or as an input one.  A subpass that names
+ * nothing but inputs, or an input that is a depth/stencil or resolve
+ * attachment, is not drawn here.
  */
 static int
 decode_subpass(
@@ -625,13 +642,21 @@ decode_subpass(
 	inputs = 0;
 	for (slot = 0; slot < count; slot++) {
 		attachment = drv_i915_wire_read_u32(reader);
-		(void)drv_i915_wire_read_u32(reader);
+		layout = drv_i915_wire_read_u32(reader);
 		if (reader->error != 0)
 			return EINVAL;
 		if (attachment == VK_ATTACHMENT_UNUSED)
 			continue;
 		if (attachment >= pass->attachment_count)
 			return ENOTSUP;
+
+		/* The layout it is read in; a second reference to the attachment reads it in the same. */
+		error = input_reference_layout(layout);
+		if (error != 0)
+			return error;
+		if ((inputs & (1U << attachment)) != 0 && pass->input_layout[attachment] != layout)
+			return EINVAL;
+		pass->input_layout[attachment] = layout;
 		inputs |= 1U << attachment;
 	}
 
@@ -657,7 +682,7 @@ decode_subpass(
 		/* A colour attachment of the pass, in its attachment layout during the subpass. */
 		if (attachment >= pass->attachment_count || (named & (1U << attachment)) != 0)
 			return ENOTSUP;
-		if (layout != VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL)
+		if (layout != VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL && layout != VK_IMAGE_LAYOUT_GENERAL)
 			return ENOTSUP;
 		error = colour_attachment(&attachments[attachment]);
 		if (error != 0)
@@ -666,6 +691,7 @@ decode_subpass(
 		pass->colour_used[slot] = true;
 		pass->colours[slot] = attachments[attachment];
 		pass->colour_attachment[slot] = attachment;
+		pass->colour_subpass_layout[slot] = layout;
 	}
 
 	/* The resolve attachments: none, or one for each colour slot (unused or an attachment). */
@@ -701,6 +727,7 @@ decode_subpass(
 		if (error != 0)
 			return error;
 		pass->depth = true;
+		pass->depth_subpass_layout = layout;
 		pass->depth_stencil = attachments[attachment];
 		pass->depth_attachment = attachment;
 		error = depth_attachment(&pass->depth_stencil);
@@ -709,9 +736,32 @@ decode_subpass(
 		named |= 1U << attachment;
 	}
 
+	/* An input is read as a colour image: not the depth/stencil attachment nor a resolve one. */
+	if (pass->depth && (inputs & (1U << pass->depth_attachment)) != 0)
+		return ENOTSUP;
+	for (slot = 0; slot < pass->colour_count; slot++) {
+		if (pass->colour_resolve[slot] && (inputs & (1U << pass->colour_resolve_attachment[slot])) != 0)
+			return ENOTSUP;
+	}
+
 	/* Every attachment is one the subpass names. */
 	if ((named | inputs) != (1U << pass->attachment_count) - 1U)
 		return ENOTSUP;
+
+	/* The inputs; a subpass that only reads (no colour or depth/stencil attachment) is not drawn here. */
+	pass->input_mask = inputs;
+	pass->input_only = inputs & ~named;
+	if (named == 0 && inputs != 0)
+		return ENOTSUP;
+	for (attachment = 0; attachment < pass->attachment_count; attachment++) {
+		if ((pass->input_only & (1U << attachment)) == 0)
+			continue;
+		error = input_only_attachment(&attachments[attachment]);
+		if (error != 0)
+			return error;
+		pass->input_initial[attachment] = attachments[attachment].initialLayout;
+		pass->input_final[attachment] = attachments[attachment].finalLayout;
+	}
 
 	/* No attachment is preserved through the single subpass. */
 	count = drv_i915_wire_read_u32(reader);
@@ -770,8 +820,9 @@ colour_resolve(
 
 /*
  * Finds a pass's samples a pixel from its attachments: every attachment
- * but a resolve's has the same, one or four, and a pass that resolves has
- * four; a pass without attachments has zero (it takes its pipelines').
+ * but a resolve's or an input-only one's (which is read as an image, of
+ * one sample or four) has the same, one or four, and a pass that resolves
+ * has four; a pass without attachments has zero (it takes its pipelines').
  */
 static int
 pass_samples(
@@ -793,7 +844,7 @@ pass_samples(
 	/* The others' samples, all the same. */
 	pass->samples = 0;
 	for (index = 0; index < pass->attachment_count; index++) {
-		if ((resolves & (1U << index)) != 0)
+		if ((resolves & (1U << index)) != 0 || (pass->input_only & (1U << index)) != 0)
 			continue;
 		if (pass->samples == 0)
 			pass->samples = attachments[index].samples;
@@ -808,6 +859,53 @@ pass_samples(
 		return EINVAL;
 
 	/* Succeeded: the pass's samples are known. */
+	return 0;
+}
+
+/* Recognizes the layouts a subpass reads an input attachment in. */
+static int
+input_reference_layout(
+	VkImageLayout layout)
+{
+	/* The general layout, or the shader read-only one. */
+	if (layout != VK_IMAGE_LAYOUT_GENERAL && layout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
+		return ENOTSUP;
+
+	/* Succeeded: the layout is one the subpass reads in. */
+	return 0;
+}
+
+/*
+ * Checks an attachment the subpass names only as an input: a colour
+ * attachment of one sample or four that is read as an image, never loaded
+ * into the tile buffer, so its load and store operations are not looked
+ * at, from and to layouts the pass tracks.
+ */
+static int
+input_only_attachment(
+	const VkAttachmentDescription *attachment)
+{
+	struct bcm2711_vulkan_colour_target target;
+	int error;
+
+	/* One sample or four of a colour attachment format. */
+	if (attachment->flags != 0 || (attachment->samples != VK_SAMPLE_COUNT_1_BIT && attachment->samples != VK_SAMPLE_COUNT_4_BIT))
+		return ENOTSUP;
+	error = bcm2711_vulkan_colour_target(attachment->format, &target);
+	if (error != 0)
+		return error;
+
+	/* The layouts before and after the pass. */
+	if (attachment->initialLayout != VK_IMAGE_LAYOUT_UNDEFINED) {
+		error = colour_layout(attachment->initialLayout);
+		if (error != 0)
+			return error;
+	}
+	error = colour_layout(attachment->finalLayout);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the attachment is one the pass reads as an image. */
 	return 0;
 }
 
