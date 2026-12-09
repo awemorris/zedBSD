@@ -942,6 +942,8 @@ link_transmitter(
 		transmitter.lanes = config->lanes;
 		transmitter.symbol_10khz = (uint32_t)config->rate * 2700U;
 	}
+
+	/* Runs the routine with the command's words. */
 	amdrdna_command_transmitter(words, &transmitter);
 	error = amdrdna_bios_run(device, LINK_TRANSMITTER_ROUTINE, words, AMDRDNA_COMMAND_WORDS, &steps);
 	if (error != 0) {

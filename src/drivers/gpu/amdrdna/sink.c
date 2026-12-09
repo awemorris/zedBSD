@@ -377,6 +377,8 @@ amdrdna_a10_sink(
 		    (unsigned)sink->bios_steps,
 		    dpcd_word);
 	}
+
+	/* Says the receiver's capabilities when its DPCD was read. */
 	if (sink->dpcd_read) {
 		amdrdna_mark("A10 dpcd rev=%u.%u rate=0x%02x lanes=%u",
 		    (unsigned)(sink->dp.revision >> 4),
@@ -387,7 +389,7 @@ amdrdna_a10_sink(
 
 	/* The link the firmware left on the receiver is the one the driver holds until it trains its own. */
 	if (is_dp && sink->dpcd_read) {
-		link = (struct amdrdna_dp_link){ 0 };
+		kern_memset(&link, 0, sizeof(link));
 		link.rate = sink->dp_now.rate;
 		link.lanes = sink->dp_now.lanes;
 		link.enhanced = sink->dp_now.enhanced;
@@ -753,15 +755,20 @@ amdrdna_sink_largest(
 	uint64_t pitch;
 	uint64_t bytes;
 
-	/* Each mode the output shows. */
+	/* Raises the caller's three values to what each mode the output shows needs. */
 	for (at = 0U; at < sink->edid.mode_count; at++) {
+		/* A mode the output does not show asks for nothing. */
 		if (!sink->carried[at])
 			continue;
+
+		/* The mode's frame: a row of a whole 64 pixels, at least the caller's pitch, 4 bytes a pixel. */
 		mode = &sink->edid.modes[at];
 		pitch = ((uint64_t)mode->width + 63U) & ~(uint64_t)63U;
 		if (pitch < pitch_pixels)
 			pitch = pitch_pixels;
 		bytes = pitch * 4U * mode->height;
+
+		/* The largest frame, the widest width and the tallest height so far. */
 		if (bytes > *frame_bytes)
 			*frame_bytes = bytes;
 		if (mode->width > *width)
@@ -802,6 +809,8 @@ amdrdna_sink_verify(
 			usable++;
 	}
 	sink->usable_modes = usable;
+
+	/* Says what the proven link leaves of the modes. */
 	amdrdna_mark("A10 note: the output's modes are bounded by link rate 0x%02x x%u: limit=%ukHz modes=%u/%u",
 	    (unsigned)((rate_lanes >> 8) & 0xffU),
 	    (unsigned)(rate_lanes & 0xffU),
@@ -1078,14 +1087,20 @@ sink_aux_get(
 	int error;
 
 	/* The read, with the AUX channel held for it. */
-	counts = (struct amdrdna_aux_counts){ 0 };
+	kern_memset(&counts, 0, sizeof(counts));
 	mutex_lock(&device->display.aux_lock);
 	error = amdrdna_aux_native_read(port, address, bytes, count, &counts);
 	mutex_unlock(&device->display.aux_lock);
 
 	/* What it met, also when it failed. */
 	sink_aux_counts_add(&sink->aux_counts, &counts);
-	return error;
+
+	/* Reports a failed read. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the bytes are read. */
+	return 0;
 }
 
 /*
@@ -1235,7 +1250,7 @@ sink_edid_aux(
 
 	/* The channel the path names, and the base block with it held. */
 	sink_aux_port(device, sink, &port);
-	counts = (struct amdrdna_aux_counts){ 0 };
+	kern_memset(&counts, 0, sizeof(counts));
 	mutex_lock(&device->display.aux_lock);
 	error = amdrdna_aux_edid_read(&port, 0U, sink->edid_bytes, &counts);
 	mutex_unlock(&device->display.aux_lock);
@@ -1249,7 +1264,7 @@ sink_edid_aux(
 	if (blocks > AMDRDNA_EDID_BLOCKS)
 		blocks = AMDRDNA_EDID_BLOCKS;
 	for (block = 1U; block < blocks; block++) {
-		counts = (struct amdrdna_aux_counts){ 0 };
+		kern_memset(&counts, 0, sizeof(counts));
 		mutex_lock(&device->display.aux_lock);
 		error = amdrdna_aux_edid_read(&port, block, sink->edid_bytes + block * AMDRDNA_EDID_BLOCK_BYTES, &counts);
 		mutex_unlock(&device->display.aux_lock);
@@ -1325,6 +1340,8 @@ sink_limit(
 		if (fw_khz > limit)
 			limit = (uint32_t)fw_khz;
 	}
+
+	/* The mode the firmware lit is carried whatever the signal's limit says. */
 	if (device->display.mode_known && device->display.firmware_mode.pixel_khz > limit)
 		limit = device->display.firmware_mode.pixel_khz;
 
@@ -1354,6 +1371,7 @@ sink_carried(
 	uint32_t mode_pitch;
 	uint32_t display_khz;
 	uint32_t pipe_khz;
+	uint64_t mode_stride;
 	unsigned at;
 	int clock_error;
 	int error;
@@ -1379,7 +1397,7 @@ sink_carried(
 
 		/* The frames hold its rows and lines, or can grow to (once they exist). */
 		if (display->frame_bytes != 0U) {
-			uint64_t mode_stride = (uint64_t)mode->width * SINK_PIXEL_BYTES;
+			mode_stride = (uint64_t)mode->width * SINK_PIXEL_BYTES;
 			if (mode_stride * mode->height > display->frame_bytes &&
 			    mode_stride * mode->height > AMDRDNA_DISPLAY_FRAME_MOST)
 				continue;
