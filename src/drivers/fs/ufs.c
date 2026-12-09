@@ -19733,6 +19733,7 @@ ufs_data_allocate(
 	struct inode_data_extent *extent)
 {
 	struct ufs_mount_state *ms;
+	struct ufs_inode_info *ui;
 	const struct ufs_super *super;
 	uint64_t logical;
 	uint64_t within;
@@ -19741,8 +19742,10 @@ ufs_data_allocate(
 	uint64_t end;
 	uint64_t run;
 	uint64_t fragment;
+	uint64_t blocks;
 	unsigned kind;
 	ssize_t allocated;
+	int record;
 	int error;
 
 	/* Refuses a volume that takes no write, and a run that is not a regular file's. */
@@ -19774,10 +19777,12 @@ ufs_data_allocate(
 	}
 
 	/* The block the run starts in, and where in it. */
+	ui = info(inode);
 	logical = (uint64_t)offset / super->bsize;
 	within = (uint64_t)offset % super->bsize;
 	run = 0;
 	kind = INODE_DATA_MAPPED;
+	record = 0;
 
 	mutex_lock(&inode->i_lock);
 
@@ -19807,8 +19812,18 @@ ufs_data_allocate(
 	/* Any other hole takes its one block; an allocated block is only mapped. */
 	if (error == 0 && run == 0) {
 		if (fragment == 0) {
+			blocks = ui->blocks;
 			error = bmap_ensure(inode, logical, &fragment);
 			kind = INODE_DATA_NEW;
+
+			/*
+			 * A block beneath an indirect block reaches the disk
+			 * through that block's entry alone, so the inode's
+			 * count of blocks has to be written after it, even
+			 * when the hole lies inside the file.
+			 */
+			if (error == 0 && ui->blocks != blocks)
+				record = 1;
 		}
 
 		run = super->bsize - within;
@@ -19819,8 +19834,15 @@ ufs_data_allocate(
 	/* Grows the recorded size to the end of the run, with the pointers. */
 	if (error == 0 && (uint64_t)offset + run > (uint64_t)inode->i_size) {
 		inode->i_size = (off_t)((uint64_t)offset + run);
-		error = persist_inode(inode);
+		record = 1;
 	}
+
+	/*
+	 * Writes the inode with the size and the count of blocks.  A failure
+	 * keeps the blocks: their entries are on the disk already.
+	 */
+	if (error == 0 && record)
+		error = persist_inode(inode);
 
 	/* Maps the run's first block again, wherever the allocation put it. */
 	if (error == 0)
