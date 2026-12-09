@@ -229,6 +229,11 @@
 #define J3_STAGING_SECTORS	128U
 /* How many more commits a sync makes while a held range's home is owed (ws073-p051). */
 #define UFS_SYNC_OWED_ROUNDS	2U
+/*
+ * How long the commits may keep failing for want of memory, in milliseconds,
+ * before the volume stops taking writes.
+ */
+#define J3_SHORT_GRACE_MS	120000U
 /* The slots of the set of freed blocks, a power of two. */
 #define J3_FREED_MAX		16384U
 /* The ordered runs a transaction's table starts with, and the most it grows to. */
@@ -487,6 +492,15 @@ struct ufs_j3 {
 	int closed_ordered_overflow;
 	uint8_t *ordered_zero;
 	struct wait_queue ordered_idle;
+
+	/*
+	 * short_since is the tick, plus one, at which the commits began to
+	 * fail for want of memory, and zero while none is failing so.  Such a
+	 * failure leaves the transaction to be committed again; this bounds
+	 * how long that goes on before the volume stops taking writes.  Under
+	 * the journal lock.
+	 */
+	uint64_t short_since;
 };
 
 /*
@@ -1016,6 +1030,7 @@ static int j3_writeback(struct mount *mountp, const struct ufs_j3 *j3, uint64_t 
 static int j3_durable(struct mount *mountp);
 static unsigned j3_hash(uint64_t key, unsigned size);
 static void j3_range_add(struct ufs_j3 *j3, uint64_t lba, uint32_t count, uint32_t hold);
+static int j3_range_present(const struct ufs_j3 *j3, uint64_t lba, uint32_t count, uint32_t hold);
 static int j3_freed_test(const uint64_t *set, uint64_t fragment);
 static void j3_freed_add(struct ufs_mount_state *ms, uint64_t fragment);
 static int j3_content_freed(const struct ufs_mount_state *ms, uint64_t lba, uint32_t count);
@@ -1030,7 +1045,7 @@ static int j3_ordered_seal_prepare(struct ufs_mount_state *ms, struct mount *mou
 static int j3_ordered_zero(struct mount *mountp, struct ufs_j3 *j3, uint64_t sector, uint32_t count);
 static int j3_ordered_flush_run(struct mount *mountp, uint64_t sector, uint64_t count);
 static void j3_ordered_release(struct ufs_j3 *j3);
-static int j3_room(const struct ufs_j3 *j3, uint32_t count, int hold);
+static int j3_room(const struct ufs_j3 *j3, uint64_t lba, uint32_t count, int hold);
 static int j3_commit_pending(const struct ufs_j3 *j3);
 static int j3_write(struct ufs_mount_state *ms, struct mount *mountp, uint64_t lba, uint32_t count, const void *buffer, const struct io_context *context, int content);
 static int j3_geometry(struct ufs_j3 *j3);
@@ -1043,6 +1058,8 @@ static void j3_unpin_ranges(struct mount *mountp, const struct ufs_j3_range *ran
 static int j3_home_direct(struct mount *mountp, struct ufs_j3 *j3, const struct ufs_j3_range *range, uint64_t cursor);
 static int j3_close_transaction(struct ufs_mount_state *ms, struct mount *mountp, int *closed);
 static int j3_finish_commit(struct ufs_mount_state *ms, struct mount *mountp);
+static void j3_commit_failed(struct mount *mountp, struct ufs_j3 *j3, const char *reason, int error);
+static void j3_commit_went_through(struct mount *mountp, struct ufs_j3 *j3);
 static void j3_commit_wait(struct ufs_j3 *j3);
 static int j3_commit_now(struct ufs_mount_state *ms, struct mount *mountp);
 static void j3_hook(void *argument);
@@ -21174,6 +21191,40 @@ j3_range_add(
 		j3->logged_sectors += count;
 }
 
+/* Asks whether the running transaction already holds a range, which a write of it again leaves as it is. */
+static int
+j3_range_present(
+	const struct ufs_j3 *j3,
+	uint64_t lba,
+	uint32_t count,
+	uint32_t hold)
+{
+	const struct ufs_j3_range *range;
+	unsigned size;
+	unsigned slot;
+	unsigned position;
+
+	/* Probes the index the way j3_range_add() does, up to an empty slot. */
+	size = 2U * j3->ranges_max;
+	slot = j3_hash(lba, size);
+	for (;;) {
+		/* An empty slot ends the probe: the range is not there. */
+		position = j3->index[slot];
+		if (position == 0)
+			return 0;
+
+		/* The same range is already in the transaction. */
+		range = &j3->ranges[position - 1U];
+		if (range->lba == lba &&
+		    range->count == count &&
+		    range->hold == hold)
+			return 1;
+
+		/* Probes the next slot. */
+		slot = (slot + 1U) & (size - 1U);
+	}
+}
+
 /* Asks whether a block is in a set of blocks a transaction freed. */
 static int
 j3_freed_test(
@@ -21806,13 +21857,26 @@ j3_ordered_release(
 	j3->closed_ordered_overflow = 0;
 }
 
-/* Asks whether the running transaction has room for a write of count sectors. */
+/* Asks whether the running transaction has room for a write of count sectors at lba. */
 static int
 j3_room(
 	const struct ufs_j3 *j3,
+	uint64_t lba,
 	uint32_t count,
 	int hold)
 {
+	int present;
+
+	/*
+	 * A range the transaction already holds takes no more of it: the write
+	 * only changes the pinned sectors.  The undoing of a change that
+	 * failed rewrites such ranges, and so needs no commit, which memory
+	 * may be too short for.
+	 */
+	present = j3_range_present(j3, lba, count, (uint32_t)hold);
+	if (present)
+		return 1;
+
 	/* The descriptor lists no more ranges. */
 	if (j3->range_count >= j3->ranges_max)
 		return 0;
@@ -21951,11 +22015,11 @@ j3_write(
 	 * the mount lock, so this rare commit waits for its flushes here.
 	 */
 	error = 0;
-	room = j3_room(j3, count, hold);
+	room = j3_room(j3, lba, count, hold);
 	pending = j3_commit_pending(j3);
 	while (!room && pending && error == 0) {
 		error = j3_commit_now(ms, mountp);
-		room = j3_room(j3, count, hold);
+		room = j3_room(j3, lba, count, hold);
 		pending = j3_commit_pending(j3);
 	}
 
@@ -22439,13 +22503,15 @@ j3_close_transaction(
 
 	/*
 	 * Copies the logged ranges into the slot and lists them.  A copy that
-	 * did not complete leaves the volume unwritable, with the transaction
-	 * still running and pinned.
+	 * did not complete leaves the transaction running and pinned, and the
+	 * slot without a record that seals it, so replay never reads what was
+	 * copied; j3_commit_failed() decides whether a later close may copy it
+	 * again or the volume stops taking writes.
 	 */
 	error = j3_commit_payload(mountp, j3, descriptor, desc_sectors);
 	if (error != 0) {
 		kern_free(descriptor);
-		stop_writing(mountp, "a j3 transaction could not be committed", error);
+		j3_commit_failed(mountp, j3, "a j3 transaction could not be committed", error);
 		return error;
 	}
 
@@ -22517,6 +22583,7 @@ j3_finish_commit(
 	int held_kept;
 	int any_kept;
 	int home_error;
+	int redo;
 	int error;
 
 	/*
@@ -22578,16 +22645,31 @@ j3_finish_commit(
 		}
 	}
 
+	/*
+	 * A home that memory was too short to write keeps the transaction
+	 * closed, as a seal that failed does: the next commit seals it again,
+	 * which writes the same descriptor and record once more, and sends its
+	 * homes again before anything new closes.  Its slot, which the
+	 * transaction after the next one reuses, is then not written over
+	 * before those homes are on the device.
+	 */
+	redo = 0;
+	if (error == 0 && home_error == ENOMEM)
+		redo = 1;
+
 	/* Ends the commit under the journal lock. */
 	mutex_lock(&j3->lock);
 
 	/*
-	 * A commit that did not complete leaves the volume unwritable; the
-	 * closed transaction stays pinned, to be sealed again by the next
-	 * commit or let go when the journal goes out of service.
+	 * A commit that did not complete leaves the closed transaction
+	 * pinned, to be sealed again by the next commit or let go when the
+	 * journal goes out of service; j3_commit_failed() decides whether the
+	 * volume goes on taking writes meanwhile.
 	 */
 	if (error != 0) {
-		stop_writing(mountp, "a j3 commit did not complete", error);
+		j3_commit_failed(mountp, j3, "a j3 commit did not complete", error);
+	} else if (redo) {
+		j3_commit_failed(mountp, j3, "a j3 home block could not be written", home_error);
 	} else {
 		/* Empties the closed side for the next close. */
 		j3->closed_count = 0;
@@ -22613,14 +22695,18 @@ j3_finish_commit(
 			j3->home_owed = 1;
 		else if (!any_kept)
 			j3->home_owed = 0;
+
+		/* Ends a shortage of memory the commits were waiting out. */
+		j3_commit_went_through(mountp, j3);
 	}
 
 	/*
-	 * A home that could not be written leaves the volume unwritable too:
-	 * the commit is durable and the next mount's replay writes the home,
-	 * but no later transaction may be built on the line meanwhile.
+	 * A home that could not be written for any other reason leaves the
+	 * volume unwritable too: the commit is durable and the next mount's
+	 * replay writes the home, but no later transaction may be built on
+	 * the line meanwhile.
 	 */
-	if (home_error != 0)
+	if (home_error != 0 && !redo)
 		stop_writing(mountp, "a j3 home block could not be written", home_error);
 
 	/* The commit is over, sealed or not; a close waiting for it may go on. */
@@ -22638,6 +22724,83 @@ j3_finish_commit(
 
 	/* Succeeded: the transaction is committed and its homes are on their way. */
 	return 0;
+}
+
+/*
+ * Decides what a commit step that failed means for the volume's writes;
+ * the journal lock is held.
+ *
+ * A step refused memory -- the buffer cache could not get a line, or the
+ * kernel a buffer -- never reached the device with anything replay would
+ * take wrongly, and every write it did make is one the next try makes
+ * again with the same bytes: a close leaves the transaction running and
+ * its slot without a record that seals it, and a seal or a home leaves the
+ * transaction closed, to be sealed again and its homes sent again before
+ * anything new closes.  The next commit then simply tries again, and the
+ * volume goes on taking writes until memory has stayed short for
+ * J3_SHORT_GRACE_MS.  Any other failure, a device's error above all,
+ * leaves the disk in a state no later write may build on, and stops the
+ * volume's writes at once.
+ */
+static void
+j3_commit_failed(
+	struct mount *mountp,
+	struct ufs_j3 *j3,
+	const char *reason,
+	int error)
+{
+	uint64_t now;
+	uint64_t grace;
+	const char *volume;
+
+	/* Anything but a want of memory stops the volume's writes. */
+	if (error != ENOMEM) {
+		stop_writing(mountp, reason, error);
+		return;
+	}
+
+	/* Names the disk the volume lives on. */
+	volume = "(no disk)";
+	if (mountp->m_disk != NULL)
+		volume = mountp->m_disk->d_name;
+
+	/* Notes when memory first ran short, once, so that the wait is bounded and the log says why commits lag. */
+	now = sched_ticks();
+	if (j3->short_since == 0) {
+		j3->short_since = now + 1U;
+		kern_logf("ufs: %s: %s for want of memory (error %d); the commit is tried again\n",
+			  volume,
+			  reason,
+			  error);
+		return;
+	}
+
+	/* Stops the volume's writes once memory has stayed short too long. */
+	grace = kern_ms_to_ticks(J3_SHORT_GRACE_MS);
+	if (now + 1U - j3->short_since >= grace)
+		stop_writing(mountp, reason, error);
+}
+
+/* Ends a shortage of memory the commits were waiting out, now that one went through; the journal lock is held. */
+static void
+j3_commit_went_through(
+	struct mount *mountp,
+	struct ufs_j3 *j3)
+{
+	const char *volume;
+
+	/* Nothing was being waited out. */
+	if (j3->short_since == 0)
+		return;
+
+	/* Names the disk the volume lives on. */
+	volume = "(no disk)";
+	if (mountp->m_disk != NULL)
+		volume = mountp->m_disk->d_name;
+
+	/* Says that the commits caught up, and starts the bound afresh for the next shortage. */
+	j3->short_since = 0;
+	kern_logf("ufs: %s: a j3 commit went through again after memory ran short\n", volume);
 }
 
 /* Waits, with the journal lock yielded meanwhile, until no commit is being written. */
@@ -24107,6 +24270,7 @@ j3_open(
 	j3->closed_desc_sectors = 0;
 	j3->closing = 0;
 	j3->home_owed = 0;
+	j3->short_since = 0;
 
 	/*
 	 * Carries the metadata writes from here on, and commits them on the

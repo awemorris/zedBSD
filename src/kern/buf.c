@@ -31,6 +31,8 @@
 #include "kern/klog.h"
 #include "kern/sched.h"
 #include "kern/thread.h"
+#include "kern/vm-lock.h"
+#include "kern/vm-reclaim.h"
 #include <uapi/errno.h>
 #include <kern/kcrt.h>
 #include <hal/hal.h>
@@ -136,6 +138,15 @@
 
 /* How many lines from the LRU tail a miss in a full cache looks at to take one over. */
 #define BUF_RECYCLE_LOOK	8U
+
+/*
+ * How many times a line the caller needs now, refused memory even past the
+ * cap, makes memory and looks again before the refusal is reported.  Each
+ * time frees idle clean lines, writes back a dirty line of the disk, or
+ * waits for the page-out worker at most its short wait, so that the bound
+ * is about two seconds of waiting.
+ */
+#define BUF_NEEDED_RELIEF_TRIES	200U
 
 /*
  * One page of buffer headers.
@@ -536,6 +547,7 @@ static void drop_caller_reference(struct buf *buffer);
 static int read_buffer(struct buf *buffer);
 static int acquire_line(struct disk *disk, uint64_t block, int read_data, struct buf **result);
 static int reference_line(struct disk *disk, uint64_t block, int needed, struct buf **result);
+static void relieve_needed_line(struct disk *disk, size_t line_bytes);
 static int transfer_run(struct disk *disk, uint64_t block, uint64_t remaining, void *data, int write, uint32_t *transferred, const struct io_context *context);
 static int transfer_run_lines(struct disk *disk, uint64_t block, uint64_t remaining, void *data, int write, uint32_t *transferred, const struct io_context *context, struct buf **lines, uint64_t *generations, uint64_t *pages, unsigned limit, int prefetch);
 static void run_record(int prefetch, enum io_stat_event event, uint64_t bytes);
@@ -3219,9 +3231,11 @@ reference_line(
 	unsigned long irq;
 	struct kern_pmem memory;
 	int pressed;
+	unsigned relief;
 
 	candidate = NULL;
 	pressed = 0;
+	relief = 0;
 
 	/* Rejects a missing disk or result, or a disk without a block size. */
 	if (disk == NULL || result == NULL || disk->d_block_size == 0)
@@ -3287,6 +3301,13 @@ reference_line(
 				continue;
 			}
 
+			/* A needed line refused a header even under pressure makes memory and looks again, a bounded number of times. */
+			if (candidate == NULL && needed && relief < BUF_NEEDED_RELIEF_TRIES) {
+				relief++;
+				relieve_needed_line(disk, (size_t)line_bytes);
+				continue;
+			}
+
 			/* Reports that no header could be had even under pressure. */
 			if (candidate == NULL)
 				return ENOMEM;
@@ -3307,6 +3328,13 @@ reference_line(
 			/* A needed line refused for memory goes around once more under pressure. */
 			if (error == ENOMEM && needed && !pressed) {
 				pressed = 1;
+				continue;
+			}
+
+			/* A needed line refused memory even under pressure makes memory and looks again, a bounded number of times. */
+			if (error == ENOMEM && needed && relief < BUF_NEEDED_RELIEF_TRIES) {
+				relief++;
+				relieve_needed_line(disk, (size_t)line_bytes);
 				continue;
 			}
 
@@ -3349,6 +3377,67 @@ reference_line(
 		*result = candidate;
 		return 0;
 	}
+}
+
+/*
+ * Makes memory for a line the caller needs now, after the cache could
+ * neither take over an idle line nor allocate one even past the cap.
+ *
+ * Frees idle clean lines near the LRU tail, whose memory the line can
+ * take; failing that writes back a dirty idle line of the same disk, which
+ * the next look takes over once it is clean; failing that wakes the
+ * page-out worker and waits for memory to be freed, at most the worker's
+ * short wait.  The caller may hold a file system's locks (a journal
+ * commit holds the mount's), so nothing here waits for a file's pages to
+ * be written: the line written back is one of the disk the caller writes
+ * itself, and the wait ends on time when the worker, which frees private
+ * pages to swap first, is held up writing a file.  A caller that owns the
+ * VM metadata lock, which the worker needs, or that runs before threads,
+ * does not wait.
+ */
+static void
+relieve_needed_line(
+	struct disk *disk,
+	size_t line_bytes)
+{
+	struct buf *dirty;
+	size_t freed;
+	int owned;
+	int error;
+
+	/* Frees idle clean lines, whose memory a new line can take. */
+	freed = buf_reclaim(line_bytes, 0);
+	if (freed != 0)
+		return;
+
+	/* Takes a dirty idle line of the disk that no journal pins. */
+	dirty = dirty_reference(disk, 0, disk->d_block_count, 1);
+
+	/* Writes it back, so that the next look takes it over or frees it. */
+	if (dirty != NULL) {
+		error = busy_acquire(dirty);
+		if (error != 0) {
+			drop_caller_reference(dirty);
+			return;
+		}
+
+		error = buf_writeback(dirty);
+		buf_release(dirty);
+		if (error == 0)
+			return;
+	}
+
+	/* Does not wait under the VM metadata lock, which the page-out worker needs. */
+	owned = vm_metadata_owned();
+	if (owned)
+		return;
+
+	/* Does not wait before there are threads to sleep. */
+	if (thread_current() == NULL)
+		return;
+
+	/* Wakes the page-out worker and waits briefly for it to free memory. */
+	vm_reclaim_wait_free();
 }
 
 /* Drops busy ownership before releasing every prepared reference. */
