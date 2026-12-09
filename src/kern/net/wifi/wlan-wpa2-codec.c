@@ -1043,9 +1043,16 @@ eapol_key_fields_valid(
 			return 0;
 		return 1;
 	case WLAN_WPA2_EAPOL_GROUP_MESSAGE_1:
-		/* Group message 1: no nonce, encrypted key data in whole blocks. */
-		if (key->key_length != EAPOL_CCMP_KEY_LENGTH)
-			return 0;
+		/*
+		 * Group message 1: no nonce, encrypted key data in whole blocks.
+		 *
+		 * Key Length is not checked.  The field gives the length of
+		 * the pairwise key, so it has no meaning in the group key
+		 * handshake, where the length of the group key comes from the
+		 * GTK KDE in the key data.  Authenticators differ: hostapd
+		 * sends 0 in an RSN group message 1, others send the cipher's
+		 * key length, and a supplicant must accept both.
+		 */
 		if (key->key_data_length < 24U)
 			return 0;
 		if ((key->key_data_length & 7U) != 0U)
