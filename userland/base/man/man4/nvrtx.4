@@ -49,6 +49,24 @@ has when there is no EDID).
 The driver's own scan-out takes images of linear rows and, unless
 .B nvrtx.disp.bl=0
 is given, blocks in the card's own layout.
+.SS Which card is started
+By default a card is started only when the firmware's picture is on it.
+When the firmware's picture is on a card that this driver does not drive and
+no other driver keeps (an NVIDIA card before Turing, a baseboard controller, a
+card the system has no driver for), or on no card at all, the driver instead
+starts one card of those that showed no picture, so that the machine's RTX card
+is used.
+The choice is made when the root file system is live, after every device has
+been found: the card at the smallest PCI place (segment, bus, device, function)
+is started, or the one named by
+.BR nvrtx.primary .
+When another driver keeps the firmware's picture, for example on a machine with
+an AMD or an Intel graphics device that shows it, no other card is started and
+the machine keeps its display as it is.
+The log lines that begin with
+.B nvrtx: elect:
+say who holds the picture, how many cards offered themselves and which was
+started.
 .PP
 Only the Turing RTX 20 cards (TU102, TU104 and TU106) have been seen working
 on real hardware; the other families start the same way but the driver marks
@@ -69,6 +87,17 @@ Leave every card to the firmware.
 .B nvrtx.gsp=1
 starts the GSP also where the firmware's picture is not on the card or cannot
 be kept.
+.TP
+.BI nvrtx.primary= [ssss:]bb:dd.f
+Name, as a PCI place in hexadecimal, the card to start when the firmware's
+picture is on no card a driver keeps and several cards offered themselves, for
+example
+.BR nvrtx.primary=65:00.0 .
+A place that is not among them is ignored and the smallest place is started.
+Without the parameter the smallest place is started.
+If the started card does not come up, boot with
+.B nvrtx.gsp=0
+to leave every card to the firmware.
 .TP
 .B nvrtx.disp=0
 Stop after reading the display, without taking over the head.
@@ -160,6 +189,17 @@ The card has no usable register window.
 .TP
 .B nvrtx: console no firmware framebuffer
 The firmware left no picture on the card.
+.TP
+.B nvrtx: console done; no firmware picture on %s, offered for the display (%d)
+The card showed no picture and took part in the choice of the card to start.
+.TP
+.B nvrtx: elect: fb at %llx on %02x:%02x.%u %04x:%04x, %s; %u offered
+The choice was made: the firmware's picture was at that address, on that
+function (no driver, or a driver that keeps it) or on no function, and that
+many cards offered themselves.
+.TP
+.B nvrtx: console done; %s elected: the firmware's picture is on no GPU a driver keeps
+The card was chosen and is started.
 .TP
 .B nvrtx: takeover off (nvrtx.disp=0); stopping after display-client
 The boot parameter

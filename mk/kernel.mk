@@ -608,6 +608,7 @@ KERN_SOURCES += \
 	src/drivers/gpu/nvrtx/nvrtx.c \
 	src/drivers/gpu/nvrtx/discover.c \
 	src/drivers/gpu/nvrtx/identify.c \
+	src/drivers/gpu/nvrtx/elect.c \
 	src/drivers/gpu/nvrtx/stage.c \
 	src/drivers/gpu/nvrtx/products.c \
 	src/drivers/gpu/nvrtx/wire.c \

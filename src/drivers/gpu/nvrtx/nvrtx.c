@@ -16,6 +16,11 @@
  * core never suspends the function, and a machine without an NVIDIA GPU is not
  * touched at all.
  *
+ * A chip with no firmware picture on it offers itself to the election of the
+ * GPU to start (elect.c), which chooses one when the picture is on no GPU a
+ * driver keeps, and probes it again; the chosen GPU is then started like a
+ * forced one.
+ *
  * Otherwise (the default) on any Turing, Ampere or Ada chip (GeForce RTX 20,
  * 30 and 40, GTX 16) that shows the firmware's picture, or on any of them with
  * nvrtx.gsp=1, the attach keeps the function and starts a worker thread that
@@ -101,6 +106,9 @@ drv_pci_nvrtx_driver_register(void)
 	};
 	int error;
 
+	/* Prepares the election's lock: registering probes the functions already listed. */
+	nvrtx_elect_init();
+
 	/* Hands probing and binding to PCI. */
 	error = drv_pci_driver_register(&driver);
 	if (error != 0)
@@ -130,6 +138,9 @@ nvrtx_attach(
 	bool allowed;
 	bool gsp_wanted;
 	bool gsp_forced;
+	bool won;
+	bool disp;
+	bool resident;
 	int error;
 
 	UNUSED_PARAMETER(id);
@@ -178,7 +189,19 @@ nvrtx_attach(
 	gsp_wanted = nvrtx_stage_gsp_wanted();
 	gsp_forced = nvrtx_stage_gsp_forced();
 	profile = device.chip.profile;
-	choice = nvrtx_boot_choose(profile, device.gop_on_gpu, gsp_wanted, gsp_forced);
+
+	/*
+	 * A GPU the boot's election chose is started like a forced one: the
+	 * firmware's picture is on no GPU a driver keeps, so there is nothing
+	 * of any driver's to take.
+	 */
+	won = nvrtx_elect_won(&device.address);
+	if (won) {
+		device.elected = 1;
+		nvrtx_stage_mark("console done; %s elected: the firmware's picture is on no GPU a driver keeps", device.chip.name);
+	}
+
+	choice = nvrtx_boot_choose(profile, device.gop_on_gpu, gsp_wanted, gsp_forced || won);
 
 	/* Keeps the function and starts the boot, or marks why the GPU stays with the firmware. */
 	switch (choice) {
@@ -205,7 +228,21 @@ nvrtx_attach(
 		nvrtx_stage_mark("console done; no GSP path for %s yet", device.chip.name);
 		break;
 	case NVRTX_BOOT_LEAVE_NO_PICTURE:
-		nvrtx_stage_mark("console done; no firmware picture on %s, left to the firmware (nvrtx.gsp=1 boots it)", device.chip.name);
+		/*
+		 * A GPU the firmware showed nothing on offers itself to the
+		 * election, which starts one such GPU when no driver keeps the
+		 * firmware's picture; without a display and a resident GPU
+		 * device there is nothing for it to start.
+		 */
+		disp = nvrtx_stage_disp_wanted();
+		resident = nvrtx_stage_resident_wanted();
+		if (disp && resident) {
+			error = nvrtx_elect_offer(&device);
+			nvrtx_stage_mark("console done; no firmware picture on %s, offered for the display (%d)", device.chip.name, error);
+		} else {
+			nvrtx_stage_mark("console done; no firmware picture on %s, left to the firmware (nvrtx.gsp=1 boots it)", device.chip.name);
+		}
+
 		break;
 	}
 

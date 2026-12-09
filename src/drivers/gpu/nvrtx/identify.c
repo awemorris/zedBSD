@@ -277,6 +277,7 @@ static enum nvrtx_family identify_family(uint32_t architecture);
 static int identify_hex_digit(char character);
 static unsigned identify_place_field(const char *text, size_t length, size_t *position, uint32_t *value);
 static int identify_place_equal(const struct drv_pci_address *a, const struct drv_pci_address *b);
+static int identify_word_separator(char character);
 
 /*
  * Decodes the chip identity from the two identity registers.
@@ -735,6 +736,98 @@ nvrtx_elect_owner(
 	return NVRTX_FB_OWNER_NONE;
 }
 
+/*
+ * Reads the value of one name=value word of a boot command line.
+ *
+ * The words are separated by spaces, tabs and line ends, and the name must
+ * be the whole of the word before its equals sign, so nvrtx.primaryx=1 is
+ * not nvrtx.primary.  The first word with the name wins.  A word without a
+ * value, or with a value that does not fit in size bytes with its
+ * terminator, finds nothing.
+ */
+bool
+nvrtx_stage_value_in(
+	const char *line,
+	const char *name,
+	char *out,
+	size_t size)
+{
+	size_t position;
+	size_t start;
+	size_t word_length;
+	size_t name_length;
+	size_t value_length;
+	int separator;
+	int matches;
+
+	/* A boot without a command line has no value. */
+	if (line == NULL || name == NULL || out == NULL || size == 0U)
+		return false;
+
+	/* Measures the name once. */
+	name_length = 0U;
+	while (name[name_length] != '\0')
+		name_length++;
+
+	/* Looks at each word of the line. */
+	position = 0U;
+	while (line[position] != '\0') {
+		/* Steps over the separators between words. */
+		separator = identify_word_separator(line[position]);
+		if (separator != 0) {
+			position++;
+			continue;
+		}
+
+		/* Finds the word's extent. */
+		start = position;
+		while (line[position] != '\0') {
+			separator = identify_word_separator(line[position]);
+			if (separator != 0)
+				break;
+
+			position++;
+		}
+
+		word_length = position - start;
+
+		/* A word is name=value only when the name and an equals sign open it. */
+		if (word_length <= name_length + 1U)
+			continue;
+
+		if (line[start + name_length] != '=')
+			continue;
+
+		matches = 1;
+		for (value_length = 0U; value_length < name_length; value_length++) {
+			if (line[start + value_length] != name[value_length]) {
+				matches = 0;
+				break;
+			}
+		}
+
+		if (matches == 0)
+			continue;
+
+		/* The value must fit with its terminator. */
+		value_length = word_length - name_length - 1U;
+		if (value_length >= size)
+			return false;
+
+		/* Copies the value out. */
+		for (position = 0U; position < value_length; position++)
+			out[position] = line[start + name_length + 1U + position];
+
+		out[value_length] = '\0';
+
+		/* Succeeded: the word's value is in the buffer. */
+		return true;
+	}
+
+	/* The line has no word of that name. */
+	return false;
+}
+
 /* Maps the architecture field of the identity register to a generation. */
 static enum nvrtx_family
 identify_family(
@@ -836,5 +929,20 @@ identify_place_equal(
 		return 1;
 
 	/* Different functions. */
+	return 0;
+}
+
+/* Tells whether a character separates two words of a boot command line. */
+static int
+identify_word_separator(
+	char character)
+{
+	/* A space, a tab and either line end separate the words. */
+	if (character == ' ' || character == '\t')
+		return 1;
+	if (character == '\n' || character == '\r')
+		return 1;
+
+	/* The character belongs to a word. */
 	return 0;
 }

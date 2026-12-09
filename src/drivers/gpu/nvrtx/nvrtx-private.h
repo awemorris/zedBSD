@@ -281,6 +281,11 @@ struct nvrtx_device {
 	uint32_t gop_height;
 	uint32_t gop_stride;
 	uint32_t gop_format;
+	/*
+	 * Nonzero when the boot's election chose this GPU to start although
+	 * the firmware's picture is on no GPU a driver keeps.
+	 */
+	int elected;
 };
 
 /*
@@ -415,6 +420,59 @@ nvrtx_elect_owner(
 	const struct drv_pci_address *candidates,
 	unsigned candidate_count,
 	struct drv_pci_address *owner_place);
+
+/*
+ * Reads the value of one name=value word of a boot command line into out.
+ *
+ * Returns true with the value, or false when the line has no such word or
+ * its value does not fit in size bytes with the terminator.
+ */
+bool
+nvrtx_stage_value_in(
+	const char *line,
+	const char *name,
+	char *out,
+	size_t size);
+
+/*
+ * Reads the value of one name=value boot parameter from the raw command line.
+ */
+bool
+nvrtx_stage_value(
+	const char *name,
+	char *out,
+	size_t size);
+
+/*
+ * Waits for the root file system to be live, for a bounded time.
+ *
+ * Returns 0 once the root is live, or ENOENT when none came.
+ */
+int
+nvrtx_file_root_wait(void);
+
+/*
+ * Registers the election of the GPU to start; called once before the PCI
+ * driver is registered.
+ */
+void
+nvrtx_elect_init(void);
+
+/*
+ * Offers a GPU the attach refused for lack of a firmware picture to the
+ * election.  Returns 0, ENOSPC when the table is full, or the error that kept
+ * the election from starting.
+ */
+int
+nvrtx_elect_offer(
+	struct nvrtx_device *device);
+
+/*
+ * Reports whether the election chose the function at this place.
+ */
+bool
+nvrtx_elect_won(
+	const struct drv_pci_address *place);
 
 /*
  * Finds the product a PCI device ID names.
