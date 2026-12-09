@@ -21,7 +21,7 @@
  *
  *   amdrdna.off=1        the driver does not look at the GPU at all
  *   amdrdna.auto=<stage> the stages up to this one run at boot without
- *                        being asked (A9 when the word is absent, the
+ *                        being asked (A10 when the word is absent, the
  *                        desktop's GPU; amdrdna.auto=A1v runs only the
  *                        stages that read)
  *   amdrdna.train=0      memory training (stage A3t) is skipped
@@ -158,8 +158,8 @@ amdrdna_parameter_off(void)
 /*
  * Reports the last stage the boot runs without being asked.
  *
- * amdrdna.auto=<stage> names it; without the word it is A1v, the last of
- * the stages that only read.
+ * amdrdna.auto=<stage> names it; without the word it is A10, the desktop's
+ * GPU (the stage that reads the sink and shows its modes).
  */
 unsigned
 amdrdna_parameter_auto(void)
@@ -182,8 +182,8 @@ amdrdna_parameter_auto(void)
 			return stage;
 	}
 
-	/* Without the word the boot brings the GPU up as far as the desktop needs. */
-	return AMDRDNA_STAGE_A9;
+	/* Without the word the boot brings the GPU up as far as the desktop needs: the sink read and the modes shown (A10). */
+	return AMDRDNA_STAGE_A10;
 }
 
 /*

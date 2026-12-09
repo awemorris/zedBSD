@@ -1881,6 +1881,14 @@ amdrdna_sink_preferred(
 	struct amdrdna_timing *timing);
 
 void
+amdrdna_sink_largest(
+	const struct amdrdna_sink *sink,
+	uint32_t pitch_pixels,
+	uint64_t *frame_bytes,
+	uint32_t *width,
+	uint32_t *height);
+
+void
 amdrdna_sink_verify(
 	struct amdrdna_device *device,
 	uint32_t rate_lanes);

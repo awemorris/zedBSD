@@ -402,6 +402,10 @@ present_query(
 	const struct amdrdna_sink *sink;
 	struct amdrdna_node *node;
 	struct amdrdna_display *display;
+	struct amdrdna_timing preferred;
+	uint64_t largest_bytes;
+	uint32_t largest_width;
+	uint32_t largest_height;
 	bool connected;
 
 	UNUSED_PARAMETER(session);
@@ -443,7 +447,10 @@ present_query(
 	if (node->powered_off != 0)
 		request->flags |= GPU_DISPLAY_POWERED_OFF;
 
-	/* One plane, the one packed format, and the largest frame: the firmware's surface. */
+	/*
+	 * One plane, the one packed format, and the largest frame: the
+	 * firmware's surface, or the largest mode the sink shows (below).
+	 */
 	request->plane_count = 1U;
 	request->formats = GPU_DISPLAY_FORMAT_BGRA8888;
 	request->max_frame_bytes = display->frame_bytes;
@@ -473,6 +480,19 @@ present_query(
 		}
 		if (sink->edid.name[0] != '\0')
 			kern_strcpy(request->name, sink->edid.name);
+
+		/* The largest the modes shown ask, over the firmware's, and the mode the sink prefers. */
+		largest_bytes = request->max_frame_bytes;
+		largest_width = request->max_width;
+		largest_height = request->max_height;
+		amdrdna_sink_largest(sink, display->stride / 4U, &largest_bytes, &largest_width, &largest_height);
+		request->max_frame_bytes = largest_bytes;
+		request->max_width = largest_width;
+		request->max_height = largest_height;
+		if (amdrdna_sink_preferred(sink, &preferred)) {
+			request->preferred_width = preferred.width;
+			request->preferred_height = preferred.height;
+		}
 	}
 
 	mutex_unlock(&node->display_lock);

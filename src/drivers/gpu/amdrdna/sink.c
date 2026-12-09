@@ -734,6 +734,44 @@ amdrdna_sink_preferred(
 }
 
 /*
+ * Gives the largest frame the output's shown modes need: its size in
+ * bytes (a row is the larger of the firmware's pitch and the mode's width
+ * to a whole 64 pixels, 4 bytes a pixel, as a mode set takes it), its
+ * widest width and its tallest height.  A value is only raised, so the
+ * caller's own (the firmware's) are kept as a floor.
+ */
+void
+amdrdna_sink_largest(
+	const struct amdrdna_sink *sink,
+	uint32_t pitch_pixels,
+	uint64_t *frame_bytes,
+	uint32_t *width,
+	uint32_t *height)
+{
+	const struct amdrdna_timing *mode;
+	unsigned at;
+	uint64_t pitch;
+	uint64_t bytes;
+
+	/* Each mode the output shows. */
+	for (at = 0U; at < sink->edid.mode_count; at++) {
+		if (!sink->carried[at])
+			continue;
+		mode = &sink->edid.modes[at];
+		pitch = ((uint64_t)mode->width + 63U) & ~(uint64_t)63U;
+		if (pitch < pitch_pixels)
+			pitch = pitch_pixels;
+		bytes = pitch * 4U * mode->height;
+		if (bytes > *frame_bytes)
+			*frame_bytes = bytes;
+		if (mode->width > *width)
+			*width = mode->width;
+		if (mode->height > *height)
+			*height = mode->height;
+	}
+}
+
+/*
  * Bounds the output's modes by the highest link setting a failed mode set
  * left proven (rate_lanes, the rate code in bits 15:8 and the lane count in
  * bits 7:0): the signal's limit and the modes the output shows are worked
