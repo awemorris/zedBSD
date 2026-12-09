@@ -21,6 +21,10 @@
 /* The most storage images a layout holds, the queried maxPerStageDescriptorStorageImages. */
 #define VULKAN_LAYOUT_IMAGES 8U
 
+/* The most input attachments a layout, and a pipeline layout's sets together, hold (the queried maxPerStageDescriptorInputAttachments). */
+#define VULKAN_LAYOUT_INPUTS 4U
+
+static bool inputs_admitted(const struct bcm2711_vulkan_session *session);
 static int create_set_layout(struct bcm2711_vulkan_session *session, struct i915_wire_reader *reader, struct i915_wire_writer *reply);
 static int create_pipeline_layout(struct bcm2711_vulkan_session *session, struct i915_wire_reader *reader, struct i915_wire_writer *reply);
 static int creation_header(struct i915_wire_reader *reader, uint32_t expected, uint64_t *device_id);
@@ -79,6 +83,20 @@ bcm2711_vulkan_layout_dispatch(
 	return 0;
 }
 
+/*
+ * Reports whether this device's set layouts may hold input attachments:
+ * a fragment program reads one as an image at its pixel, which a 4.2
+ * engine's compiler cannot yet fetch.
+ */
+static bool
+inputs_admitted(
+	const struct bcm2711_vulkan_session *session)
+{
+	/* Not yet. */
+	(void)session;
+	return false;
+}
+
 /* Copies bounded single-element bindings and independently retains every immutable sampler in canonical binding order. */
 static int
 create_set_layout(
@@ -120,8 +138,9 @@ create_set_layout(
 
 	/*
 	 * Each encoded binding names sampled images, uniform buffers, storage
-	 * buffers or storage images (one each) with only supported stage
-	 * visibility; an array of them takes a slot for each element.
+	 * buffers, storage images or input attachments (one each) with only
+	 * supported stage visibility; an array of them takes a slot for each
+	 * element.
 	 */
 	for (index = 0; index < bindings; index++) {
 		binding.number = drv_i915_wire_read_u32(reader);
@@ -152,6 +171,9 @@ create_set_layout(
 			description.storage += elements;
 		else if (binding.type == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE)
 			description.images += elements;
+		else if (binding.type == VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT && inputs_admitted(session) &&
+			 binding.stages == VK_SHADER_STAGE_FRAGMENT_BIT)
+			description.inputs += elements;
 		else
 			return ENOTSUP;
 
@@ -192,7 +214,8 @@ create_set_layout(
 	if (description.textures > 8 ||
 	    description.uniforms > 4 ||
 	    description.storage > VULKAN_LAYOUT_STORAGE ||
-	    description.images > VULKAN_LAYOUT_IMAGES)
+	    description.images > VULKAN_LAYOUT_IMAGES ||
+	    description.inputs > VULKAN_LAYOUT_INPUTS)
 		return ENOTSUP;
 	error = creation_tail(session, reader, device_id, &device, &identity);
 	if (error != 0)
@@ -273,6 +296,7 @@ create_pipeline_layout(
 	uint32_t uniforms;
 	uint32_t storage;
 	uint32_t images;
+	uint32_t inputs;
 	uint32_t declared_stages;
 	int error;
 	int retired;
@@ -346,6 +370,7 @@ create_pipeline_layout(
 	uniforms = 0;
 	storage = 0;
 	images = 0;
+	inputs = 0;
 	for (index = 0; index < layout->count; index++) {
 		object = bcm2711_vulkan_object_find(session, I915_VK_OBJ_DESCRIPTOR_SET_LAYOUT, identities[index]);
 		if (object == NULL) {
@@ -361,11 +386,13 @@ create_pipeline_layout(
 		uniforms += set->uniforms;
 		storage += set->storage;
 		images += set->images;
+		inputs += set->inputs;
 		if (set->owner.device != device ||
 		    textures > 8 ||
 		    uniforms > 4 ||
 		    storage > VULKAN_LAYOUT_STORAGE ||
-		    images > VULKAN_LAYOUT_IMAGES) {
+		    images > VULKAN_LAYOUT_IMAGES ||
+		    inputs > VULKAN_LAYOUT_INPUTS) {
 			retired = release_pipeline_layout(session, layout);
 			if (retired != 0)
 				return retired;
