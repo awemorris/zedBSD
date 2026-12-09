@@ -759,7 +759,9 @@ display_interrupts_again(
 		status = display_read(device, AMDRDNA_DCN_HOTPLUG_STATUS, display->hotplug);
 		level = amdrdna_hotplug_connected(status);
 		word = display_read(device, AMDRDNA_DCN_HOTPLUG_CONTROL, display->hotplug);
-		display_write(device, AMDRDNA_DCN_HOTPLUG_CONTROL, display->hotplug, amdrdna_hotplug_control_word(word, true, level, true, true));
+		word = amdrdna_hotplug_control_word(word, true, level, true, true);
+		word = amdrdna_hotplug_short_word(word, display->short_on);
+		display_write(device, AMDRDNA_DCN_HOTPLUG_CONTROL, display->hotplug, word);
 	}
 
 	spin_unlock_irqrestore(&display->lock, irq);

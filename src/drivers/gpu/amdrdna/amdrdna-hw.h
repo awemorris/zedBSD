@@ -1915,6 +1915,11 @@ amdrdna_hotplug_control_word(
 	bool acknowledge,
 	bool acknowledge_short);
 
+uint32_t
+amdrdna_hotplug_short_word(
+	uint32_t word,
+	bool short_on);
+
 bool
 amdrdna_hotplug_connected(
 	uint32_t status);
@@ -2740,6 +2745,17 @@ struct amdrdna_dp_link_now {
 	bool enhanced;
 	uint8_t status[6];
 	bool good;
+};
+
+/*
+ * What a DisplayPort receiver's request for attention carries (its short
+ * pulse): the number of sinks behind it, the request vector (the bits it
+ * raised) and the three lane status bytes.
+ */
+struct amdrdna_dp_irq {
+	uint8_t sink_count;
+	uint8_t vector;
+	uint8_t status[3];
 };
 
 /*

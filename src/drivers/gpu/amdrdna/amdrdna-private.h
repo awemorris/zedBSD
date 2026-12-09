@@ -589,11 +589,17 @@ struct amdrdna_node;
  * covers requested, asked_level, finished and result, which the thread and a waiting
  * caller share through the device's state wait queue: the caller sets
  * requested and waits for finished to move, the thread acts and sets
- * result.  Requests that come while one waits are served as one.
+ * result.  Requests that come while one waits are served as one.  A
+ * DisplayPort receiver's short pulse (its request for a look at the link or
+ * at its sinks) sets short_pending under the same lock; the thread takes it
+ * with the line's own request and serves a long pulse's request first, which
+ * reads the receiver again; short_served counts the short pulses acted on.
  */
 struct amdrdna_hotplug_work {
 	struct mutex lock;
 	bool requested;
+	bool short_pending;
+	uint64_t short_served;
 	unsigned asked_level;
 	uint64_t finished;
 	int result;
@@ -656,6 +662,7 @@ struct amdrdna_display {
 	bool interrupts_on;
 	bool blanked;
 	bool has_hotplug;
+	bool short_on;
 	unsigned hotplug;
 	uint64_t console;
 	uint64_t requested;
@@ -1790,7 +1797,7 @@ amdrdna_dp_stream_on(
 	struct amdrdna_device *device,
 	const struct amdrdna_dp_pipe *pipe,
 	const struct amdrdna_timing *timing,
-	const struct amdrdna_dp_link *link);
+	struct amdrdna_dp_link *link);
 
 int
 amdrdna_dp_link_off(
@@ -1810,6 +1817,12 @@ amdrdna_dp_link_check(
 	struct amdrdna_device *device,
 	const struct amdrdna_dp_pipe *pipe,
 	struct amdrdna_dp_link *link);
+
+int
+amdrdna_dp_irq_read(
+	struct amdrdna_device *device,
+	const struct amdrdna_dp_pipe *pipe,
+	struct amdrdna_dp_irq *irq);
 
 /* sink.c: stage A10. */
 int
@@ -1879,6 +1892,10 @@ amdrdna_a13_hotplug(
 
 void
 amdrdna_hotplug_request(
+	struct amdrdna_device *device);
+
+void
+amdrdna_hotplug_short_request(
 	struct amdrdna_device *device);
 
 int
@@ -2040,6 +2057,11 @@ amdrdna_display_topology_move(
 bool
 amdrdna_display_sense(
 	struct amdrdna_device *device);
+
+bool
+amdrdna_display_connected_set(
+	struct amdrdna_device *device,
+	bool connected);
 
 int
 amdrdna_display_frames_grow(

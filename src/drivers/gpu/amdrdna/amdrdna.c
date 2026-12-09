@@ -427,6 +427,7 @@ amdrdna_thread(
 		while (!device->stopping &&
 		    !device->reset.requested &&
 		    !device->hotplug_work.requested &&
+		    !device->hotplug_work.short_pending &&
 		    (device->stage >= device->target ||
 		     device->failed_stage != AMDRDNA_STAGE_NONE)) {
 			sequence = waitq_sequence(&device->state_waitq);
@@ -447,7 +448,7 @@ amdrdna_thread(
 		}
 
 		/* A change of the monitor is acted on between stages too. */
-		if (device->hotplug_work.requested) {
+		if (device->hotplug_work.requested || device->hotplug_work.short_pending) {
 			irq = amdrdna_hotplug_serve(device, irq);
 			spin_unlock_irqrestore(&device->state_lock, irq);
 			continue;

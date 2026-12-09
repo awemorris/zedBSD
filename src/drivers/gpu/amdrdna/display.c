@@ -1563,6 +1563,44 @@ amdrdna_display_sense(
 	return level;
 }
 
+/*
+ * Records whether a monitor is connected when the receiver's own report
+ * says so (a DisplayPort branch device's sink count), apart from the hot-plug
+ * line's level: when it changed, the topology moves on and whoever polls the
+ * GPU device is told.  Returns whether it changed.
+ */
+bool
+amdrdna_display_connected_set(
+	struct amdrdna_device *device,
+	bool connected)
+{
+	struct amdrdna_display *display;
+	unsigned long irq;
+	uint64_t topology;
+	bool changed;
+
+	/* The flag and the sequence, under the interrupt thread's lock. */
+	display = &device->display;
+	irq = spin_lock_irqsave(&display->lock);
+
+	changed = false;
+	if (display->connected != connected) {
+		display->connected = connected;
+		display->topology++;
+		changed = true;
+	}
+	topology = display->topology;
+
+	spin_unlock_irqrestore(&display->lock, irq);
+
+	/* Signals the display-event fences and wakes whoever polls, outside the lock. */
+	if (changed)
+		amdrdna_node_display_changed(device, topology);
+
+	/* Succeeded: whether the flag changed. */
+	return changed;
+}
+
 /* Reports the time in microseconds, from the platform's counter (the tick clock without one). */
 uint64_t
 amdrdna_display_now_us(void)
@@ -1978,9 +2016,14 @@ takeover_save(
 
 	/* The hot-plug line of the encoder the firmware drives, when it names one. */
 	display->has_hotplug = false;
+	display->short_on = false;
 	if (gop->has_output && gop->output_hotplug < AMDRDNA_DISPLAY_PIPES) {
 		display->has_hotplug = true;
 		display->hotplug = gop->output_hotplug;
+
+		/* A DisplayPort receiver asks for attention by short pulses of the line. */
+		if (gop->output_kind == AMDRDNA_OUTPUT_DP)
+			display->short_on = true;
 	}
 
 	/* The firmware lit a monitor: connected, the first topology. */
@@ -2273,7 +2316,9 @@ display_interrupts(
 		status = display_read(device, AMDRDNA_DCN_HOTPLUG_STATUS, display->hotplug);
 		level = amdrdna_hotplug_connected(status);
 		word = display_read(device, AMDRDNA_DCN_HOTPLUG_CONTROL, display->hotplug);
-		display_write(device, AMDRDNA_DCN_HOTPLUG_CONTROL, display->hotplug, amdrdna_hotplug_control_word(word, on, level, true, true));
+		word = amdrdna_hotplug_control_word(word, on, level, true, true);
+		word = amdrdna_hotplug_short_word(word, on && display->short_on);
+		display_write(device, AMDRDNA_DCN_HOTPLUG_CONTROL, display->hotplug, word);
 	}
 
 	spin_unlock_irqrestore(&display->lock, irq);
@@ -2314,8 +2359,10 @@ display_sample_locked(
 /*
  * Takes a hot-plug event: acknowledges it and, for the console's line,
  * reads the line's level, waits for the change away from it, and moves
- * the topology when the monitor came or went.  A short pulse is only
- * acknowledged.
+ * the topology when the monitor came or went.  A short pulse is
+ * acknowledged and, on a DisplayPort output, handed to the bring-up thread
+ * (a pulse the driver's own training or turning off caused is only
+ * acknowledged).
  */
 static void
 display_hotplug(
@@ -2335,7 +2382,7 @@ display_hotplug(
 	if (!display->has_hotplug)
 		return;
 
-	/* A short pulse of the console's line is acknowledged and nothing more. */
+	/* A short pulse of the console's line is acknowledged; a DisplayPort receiver's is acted on. */
 	if (line >= AMDRDNA_HOTPLUG_SHORT_FIRST) {
 		if (line - AMDRDNA_HOTPLUG_SHORT_FIRST != display->hotplug)
 			return;
@@ -2345,6 +2392,10 @@ display_hotplug(
 		display_write(device, AMDRDNA_DCN_HOTPLUG_CONTROL, display->hotplug, amdrdna_hotplug_control_word(word, true, display->connected, false, true));
 
 		spin_unlock_irqrestore(&display->lock, irq);
+
+		/* The pulses the driver's own link work causes answer it; the others are the receiver's. */
+		if (display->short_on && !__atomic_load_n(&display->link.busy, __ATOMIC_ACQUIRE))
+			amdrdna_hotplug_short_request(device);
 		return;
 	}
 

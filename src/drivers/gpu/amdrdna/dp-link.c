@@ -145,6 +145,9 @@
 #define LINK_DPCD_POWER			0x600U
 #define LINK_POWER_ON			0x01U
 #define LINK_DPCD_STATUS		0x202U
+#define LINK_DPCD_IRQ_FIRST		0x200U
+#define LINK_DPCD_IRQ_VECTOR		0x201U
+#define LINK_IRQ_BYTES			6U
 #define LINK_STATUS_BYTES		3U
 
 /*
@@ -386,7 +389,7 @@ amdrdna_dp_stream_on(
 	struct amdrdna_device *device,
 	const struct amdrdna_dp_pipe *pipe,
 	const struct amdrdna_timing *timing,
-	const struct amdrdna_dp_link *link)
+	struct amdrdna_dp_link *link)
 {
 	uint32_t msa[4];
 	uint32_t word;
@@ -436,6 +439,7 @@ amdrdna_dp_stream_on(
 	stopped = link_wait_stream(device, pipe, LINK_STREAM_ON_WAIT_US);
 	if (!stopped) {
 		amdrdna_mark("dp stream fail: the stream's status stayed on before the start");
+		__atomic_store_n(&link->busy, false, __ATOMIC_RELEASE);
 		return EIO;
 	}
 
@@ -468,8 +472,12 @@ amdrdna_dp_stream_on(
 		    (unsigned)word,
 		    (unsigned)link_read(device, AMDRDNA_DCN_ENCODER_BACK_CONTROL, pipe->back),
 		    (unsigned)link_read(device, AMDRDNA_DCN_ENCODER_FRONT_CONTROL, pipe->front));
+		__atomic_store_n(&link->busy, false, __ATOMIC_RELEASE);
 		return EIO;
 	}
+
+	/* The stream runs: the receiver's requests for a look at the link are its own again. */
+	__atomic_store_n(&link->busy, false, __ATOMIC_RELEASE);
 
 	/* Succeeded: the stream runs. */
 	return 0;
@@ -506,6 +514,54 @@ amdrdna_dp_link_off(
 		return error;
 
 	/* Succeeded: the link is off. */
+	return 0;
+}
+
+/*
+ * Reads what a receiver's request for attention carries: the sink count,
+ * the request vector and the lane status (DPCD 0x200 to 0x205), and gives
+ * the vector's bits back to the receiver (written to 0x201) so it can raise
+ * them again.
+ *
+ * Returns 0, or the AUX transfer's error (irq is then not filled).
+ *
+ * Procedure referenced: Linux v7.2
+ * drivers/gpu/drm/amd/display/dc/link/protocols/link_dp_irq_handler.c
+ * (dc_link_dp_handle_link_loss, dp_read_hpd_rx_irq_data,
+ * dp_handle_hpd_rx_irq: the request vector read with the status and
+ * cleared by writing its bits back).
+ */
+int
+amdrdna_dp_irq_read(
+	struct amdrdna_device *device,
+	const struct amdrdna_dp_pipe *pipe,
+	struct amdrdna_dp_irq *irq)
+{
+	uint8_t bytes[LINK_IRQ_BYTES];
+	uint8_t vector;
+	int error;
+
+	/* The six bytes in one transfer. */
+	error = link_dpcd_read(device, pipe, LINK_DPCD_IRQ_FIRST, bytes, LINK_IRQ_BYTES);
+	if (error != 0)
+		return error;
+
+	/* The bits the receiver raised are given back to it. */
+	vector = bytes[1];
+	if (vector != 0U) {
+		error = link_dpcd_write(device, pipe, LINK_DPCD_IRQ_VECTOR, &vector, 1U);
+		if (error != 0)
+			return error;
+	}
+
+	/* What the request carries. */
+	irq->sink_count = amdrdna_dp_sink_count(bytes[0]);
+	irq->vector = vector;
+	irq->status[0] = bytes[2];
+	irq->status[1] = bytes[3];
+	irq->status[2] = bytes[4];
+
+	/* Succeeded: the request is read. */
 	return 0;
 }
 
@@ -573,6 +629,9 @@ amdrdna_dp_link_on(
 	link->good = false;
 	link->from_firmware = false;
 
+	/* The receiver's requests for a look at the link are ignored until the stream runs (they answer the training and the turning off). */
+	__atomic_store_n(&link->busy, true, __ATOMIC_RELEASE);
+
 	/* Each setting in turn, twice at most, until one trains. */
 	settings = 0U;
 	result = (struct amdrdna_dp_train_result){ 0 };
@@ -595,6 +654,7 @@ amdrdna_dp_link_on(
 				/* Any other failure, or a second silence, ends the turning on. */
 				amdrdna_mark("dp link fail: rate=0x%02x lanes=%u, a step failed (%d)", (unsigned)config.rate,
 				    (unsigned)config.lanes, error);
+				__atomic_store_n(&link->busy, false, __ATOMIC_RELEASE);
 				return error;
 			}
 
@@ -635,6 +695,7 @@ amdrdna_dp_link_on(
 
 	/* No setting trained. */
 	amdrdna_mark("dp link fail: no setting trained for %ukHz (%u settings)", (unsigned)pixel_khz, settings);
+	__atomic_store_n(&link->busy, false, __ATOMIC_RELEASE);
 	return EIO;
 }
 
