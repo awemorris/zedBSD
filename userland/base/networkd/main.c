@@ -3955,13 +3955,17 @@ run_due_work(
 	/*
 	 * A cable that stayed out past its grace is taken down as at once
 	 * before: the address and its subnet's route go, so that the network's
-	 * traffic moves to another interface on the same subnet.
+	 * traffic moves to another interface on the same subnet.  The wired
+	 * work then raises it again, as it does after a down at once: a down
+	 * interface cannot report its next cable, and a driver that lost its
+	 * link to a fault of its own takes the down and up to start again.
 	 */
 	while (!armed) {
 		ended = networkd_lan_grace_due(&managed_lan, netutil_monotonic_us(), grace_name);
 		if (!ended)
 			break;
 		lan_take_down(grace_name);
+		lan_work_due = 1;
 	}
 
 	/* The wired work is done first: it is bounded and it is cheap. */

@@ -9,16 +9,28 @@
 
 /*
  * Integrated USB CDC ECM network driver
+ *
+ * Each transfer runs in the staging its host controller reserved for it
+ * at attach where the controller reserves staging, so putting a transfer
+ * back on the bus allocates nothing.  A rearm refused for want of
+ * resources (memory, a busy controller) is not a failure of the device:
+ * the transfer waits, and the adapter's worker asks a poll to try again
+ * each second until it goes.  Only a failure of the device quarantines
+ * the adapter, and a stop that takes every transfer back (the interface
+ * taken down) ends the quarantine.
  */
 
 #include <drivers/usb/usb-cdc-ecm.h>
 #include <drivers/usb/usb-cdc-notification.h>
 #include <drivers/usb/usb.h>
 #include <uapi/errno.h>
+#include <kern/atomic.h>
+#include <kern/clock.h>
 #include <kern/lock.h>
 #include <kern/net/net-device.h>
 #include <kern/net/packet-buf.h>
 #include <kern/sched.h>
+#include <kern/thread.h>
 #include <limits.h>
 #include "kern/klog.h"
 #include "kern/kmem.h"
@@ -55,7 +67,7 @@
 #define ECM_TX_QUEUE_MAX 8U
 #define ECM_TRANSFER_TIMEOUT_MS 5000U
 #define ECM_CONTROL_TIMEOUT_MS 1000U
-#define ECM_REARM_RETRY_MAX 3U
+#define ECM_REARM_WAIT_MS 1000U
 #define ECM_COMPLETION_KINDS 3U
 
 #define ECM_COMPLETION_TX 0U
@@ -86,9 +98,16 @@ struct ecm_adapter {
 	struct drv_usb_urb *tx_urb;
 	struct net_device *net_device;
 	struct spinlock lock;
+	/*
+	 * The buffers the transfers run in: each transfer's own reserved
+	 * staging when the host controller reserves it (buffers_reserved),
+	 * which goes with the transfer and needs no allocation at a
+	 * submission, and otherwise blocks of the driver's.
+	 */
 	uint8_t *notification_buffer;
 	uint8_t *rx_buffer;
 	uint8_t *tx_buffer;
+	unsigned buffers_reserved;
 	unsigned data_alternate;
 	uint16_t bulk_out_max_packet_size;
 	/*
@@ -107,6 +126,11 @@ struct ecm_adapter {
 	unsigned opened;
 	unsigned closing;
 	unsigned stopping;
+	/*
+	 * Set when a transfer failed for a fault of the device, or a stop
+	 * could not take every transfer back; it keeps the adapter down until
+	 * a stop that takes them all back (the interface taken down and up).
+	 */
 	unsigned quarantined;
 	unsigned notification_ready;
 	unsigned rx_ready;
@@ -115,8 +139,29 @@ struct ecm_adapter {
 	unsigned rx_rearm;
 	unsigned notification_rearm_active;
 	unsigned rx_rearm_active;
-	unsigned notification_retries;
-	unsigned rx_retries;
+	/*
+	 * Under the lock: *_rearm_wait is set while a rearm refused for want
+	 * of resources waits for the worker, which clears it and asks a poll
+	 * a second later (a poll does not spin on it); *_starved, while such
+	 * a refusal has been told and the transfer is not back on.
+	 */
+	unsigned notification_rearm_wait;
+	unsigned rx_rearm_wait;
+	unsigned notification_starved;
+	unsigned rx_starved;
+	/*
+	 * Under the lock: the link the device told last (its NetworkConnection
+	 * notification), and whether the driver took the carrier away for a
+	 * quarantine; the next open gives the device's word back.
+	 */
+	unsigned link_reported;
+	unsigned carrier_cleared;
+	/*
+	 * The worker that asks the waiting rearms again, from attach to
+	 * detach; worker_stopping, under the lock, ends it.
+	 */
+	struct thread *worker;
+	unsigned worker_stopping;
 	unsigned tx_busy;
 	/*
 	 * Frames waiting for the transmit transfer, linked through their
@@ -168,6 +213,10 @@ static void ecm_tx_queue_free(struct ecm_adapter *adapter);
 static void ecm_notification_process(struct ecm_adapter *adapter);
 static void ecm_notification_take(struct ecm_adapter *adapter, const struct drv_usb_cdc_notification *notification);
 static int ecm_rearm(struct ecm_adapter *adapter, int notification);
+static void ecm_sleep_ms(unsigned milliseconds);
+static void ecm_worker(void *argument);
+static int ecm_worker_start(struct ecm_adapter *adapter);
+static int ecm_worker_join(struct ecm_adapter *adapter);
 static int ecm_poll_enter(struct ecm_adapter *adapter);
 static void ecm_poll_exit(struct ecm_adapter *adapter);
 static int ecm_take_pending(struct ecm_adapter *adapter, unsigned *pending);
@@ -184,6 +233,7 @@ static void ecm_urbs_free(struct ecm_adapter *adapter);
 static int ecm_urbs_alloc(struct ecm_adapter *adapter);
 static void ecm_buffers_free(struct ecm_adapter *adapter);
 static int ecm_buffers_alloc(struct ecm_adapter *adapter);
+static int ecm_buffers_reserve(struct ecm_adapter *adapter);
 static int ecm_net_device_create(struct ecm_adapter *adapter, const uint8_t mac[6]);
 static int ecm_attach(struct drv_usb_interface *interface, const struct drv_usb_id *id);
 static int ecm_detach(struct drv_usb_interface *interface, unsigned flags);
@@ -1000,11 +1050,17 @@ ecm_stop(
 		adapter->rx_rearm = 0;
 		adapter->notification_rearm_active = 0;
 		adapter->rx_rearm_active = 0;
-		adapter->notification_retries = 0;
-		adapter->rx_retries = 0;
+		adapter->notification_rearm_wait = 0;
+		adapter->rx_rearm_wait = 0;
+		adapter->notification_starved = 0;
+		adapter->rx_starved = 0;
 		adapter->tx_busy = 0;
+
+		/* Every transfer is the driver's again: a quarantine ends with the stop. */
+		adapter->quarantined = 0;
 	} else {
 		adapter->quarantined = 1;
+		adapter->carrier_cleared = 1;
 	}
 
 	adapter->stop_error = error;
@@ -1046,6 +1102,8 @@ ecm_open(
 {
 	struct ecm_adapter *adapter = device->driver_data;
 	unsigned long irq;
+	unsigned restore;
+	unsigned link;
 	int error;
 
 	irq = spin_lock_irqsave(&adapter->lock);
@@ -1085,7 +1143,24 @@ ecm_open(
 		return error;
 	}
 
-	/* Succeeded. */
+	/*
+	 * A carrier the driver took away for a quarantine is the device's
+	 * last word again, now that its transfers run; a link that changed
+	 * meanwhile is told by the notification the device holds.
+	 */
+	irq = spin_lock_irqsave(&adapter->lock);
+
+	restore = adapter->carrier_cleared;
+	adapter->carrier_cleared = 0;
+	link = adapter->link_reported;
+
+	spin_unlock_irqrestore(&adapter->lock, irq);
+
+	/* Gives the carrier back. */
+	if (restore)
+		(void)net_device_set_carrier(device, (int)link);
+
+	/* Succeeded: the transfers are on the bus. */
 	return 0;
 }
 
@@ -1328,6 +1403,16 @@ ecm_notification_take(
 		connected = 0;
 		if (notification->value != 0U)
 			connected = 1;
+
+		/* Keeps the device's word, which supersedes a carrier a quarantine took away. */
+		irq = spin_lock_irqsave(&adapter->lock);
+
+		adapter->link_reported = (unsigned)connected;
+		adapter->carrier_cleared = 0;
+
+		spin_unlock_irqrestore(&adapter->lock, irq);
+
+		/* The carrier follows the device's word. */
 		(void)net_device_set_carrier(adapter->net_device, connected);
 
 		/* A link that went has no speed until the device tells the next one. */
@@ -1369,74 +1454,297 @@ ecm_notification_take(
 	adapter->net_device->link_mbps = mbps;
 }
 
-/* Puts the receive and notification transfers back on. */
+/*
+ * Puts the receive or the notification transfer back on, for the holder
+ * of the right.  A refusal for want of resources (memory for the
+ * transfer, a busy controller) is not a failure of the device: the
+ * transfer waits, and the worker asks a poll to try again a second later,
+ * as long as it takes.  Any other failure quarantines the adapter.
+ */
 static int
 ecm_rearm(
 	struct ecm_adapter *adapter,
 	int notification)
 {
-	struct drv_usb_urb *urb =
-		notification ? adapter->notification_urb : adapter->rx_urb;
-	void *buffer = notification ? (void *)adapter->notification_buffer
-				    : (void *)adapter->rx_buffer;
-	size_t length = notification ? adapter->notification_length : adapter->rx_length;
-	int error = ecm_start_urb(adapter, urb, buffer, length, 0);
-	unsigned long irq = spin_lock_irqsave(&adapter->lock);
-	unsigned *retry = notification ? &adapter->notification_retries
-				       : &adapter->rx_retries;
-	unsigned *pending = notification ? &adapter->notification_rearm
-					 : &adapter->rx_rearm;
-	unsigned *active = notification ? &adapter->notification_rearm_active
-					: &adapter->rx_rearm_active;
-	int retryable = error == EBUSY || error == ENOMEM || error == EAGAIN ||
-			error == ENOBUFS;
-	int retry_scheduled = 0;
-	int quarantine = 0;
-	int stopping = !adapter->ready || !adapter->opened ||
-		       adapter->closing || adapter->stopping;
+	struct drv_usb_urb *urb;
+	struct thread *worker;
+	const char *kind;
+	unsigned long irq;
+	unsigned *pending;
+	unsigned *active;
+	unsigned *wait;
+	unsigned *starved;
+	size_t length;
+	void *buffer;
+	int quarantine;
+	int retryable;
+	int stopping;
+	int starving;
+	int retry;
+	int fed;
+	int error;
 
-	/* Handles the active condition. */
+	/* The transfer, its buffer and its state. */
+	if (notification) {
+		urb = adapter->notification_urb;
+		buffer = adapter->notification_buffer;
+		length = adapter->notification_length;
+		pending = &adapter->notification_rearm;
+		active = &adapter->notification_rearm_active;
+		wait = &adapter->notification_rearm_wait;
+		starved = &adapter->notification_starved;
+		kind = "notification";
+	} else {
+		urb = adapter->rx_urb;
+		buffer = adapter->rx_buffer;
+		length = adapter->rx_length;
+		pending = &adapter->rx_rearm;
+		active = &adapter->rx_rearm_active;
+		wait = &adapter->rx_rearm_wait;
+		starved = &adapter->rx_starved;
+		kind = "receive";
+	}
+
+	/* Puts the transfer back on the bus. */
+	error = ecm_start_urb(adapter, urb, buffer, length, 0);
+
+	/* A refusal for want of resources, which a later try may get past. */
+	retryable = 0;
+	if (error == EBUSY || error == ENOMEM || error == EAGAIN || error == ENOBUFS)
+		retryable = 1;
+
+	/* Settles the rearm: a new request when it waits, and the right. */
+	irq = spin_lock_irqsave(&adapter->lock);
+
+	stopping = 0;
+	if (!adapter->ready || !adapter->opened || adapter->closing || adapter->stopping)
+		stopping = 1;
+	quarantine = 0;
+	starving = 0;
+	retry = 0;
+	fed = 0;
 	if (*active == 0)
 		__builtin_trap();
-
-	/* Checks the operation status. */
 	if (error == 0) {
-		*retry = 0;
+		/* On the bus: a wait that ran ends. */
+		*wait = 0;
+		if (*starved) {
+			*starved = 0;
+			fed = 1;
+		}
 	} else if (stopping) {
-		*retry = 0;
+		/* A rearm racing a close is an orderly end, not a failure. */
 		error = 0;
-	} else if (retryable && *retry < ECM_REARM_RETRY_MAX) {
-		(*retry)++;
+	} else if (retryable) {
+		/* The transfer waits for the worker; the first refusal of a run is told. */
 		*pending = 1;
-		retry_scheduled = 1;
+		*wait = 1;
+		if (!*starved) {
+			*starved = 1;
+			starving = 1;
+		}
+		retry = 1;
 	} else {
+		/* A fault of the device: the adapter stays down until a stop takes every transfer back. */
 		*pending = 0;
+		*wait = 0;
 		adapter->quarantined = 1;
 		adapter->opened = 0;
+		adapter->carrier_cleared = 1;
 		quarantine = 1;
 	}
 
+	/* Gives the right to rearm up. */
 	*active = 0;
+	worker = adapter->worker;
 
 	spin_unlock_irqrestore(&adapter->lock, irq);
 
-	/* Handles the net device availability. */
+	/* Tells a run of refusals and its end, and a quarantine. */
+	if (adapter->net_device != NULL) {
+		if (starving) {
+			kern_logf("usb-cdc-ecm: %s %s transfer waits for resources (%d)\n",
+				  adapter->net_device->name, kind, error);
+		}
+		if (fed) {
+			kern_logf("usb-cdc-ecm: %s %s transfer back on\n",
+				  adapter->net_device->name, kind);
+		}
+		if (quarantine) {
+			kern_logf("usb-cdc-ecm: %s %s transfer failed (%d); quarantined until the interface is taken down\n",
+				  adapter->net_device->name, kind, error);
+		}
+	}
+
+	/* A waiting transfer is asked again by the worker. */
+	if (retry && worker != NULL)
+		kern_thread_wakeup(worker);
+
+	/* A quarantined adapter carries no traffic. */
 	if (quarantine && adapter->net_device != NULL)
 		(void)net_device_set_carrier(adapter->net_device, 0);
 
-	/* Handles the retry scheduled condition. */
-	if (retry_scheduled)
+	/* A retry is asked of the worker. */
+	if (retry)
 		return EAGAIN;
 
-	/* Checks the operation status. */
-	if (quarantine && error == EAGAIN)
-		return EIO;
-
-	/* Reports the failure. */
+	/* Reports a rearm that failed for good. */
 	if (error != 0)
 		return error;
 
-	/* Succeeded. */
+	/* Succeeded: the transfer is on the bus. */
+	return 0;
+}
+
+/* Sleeps the calling thread for about the milliseconds given. */
+static void
+ecm_sleep_ms(
+	unsigned milliseconds)
+{
+	uint64_t ticks;
+	uint64_t now;
+
+	/* At least one tick. */
+	ticks = kern_ms_to_ticks(milliseconds);
+	if (ticks == 0U)
+		ticks = 1U;
+
+	/* Until the tick count passes the deadline. */
+	now = sched_ticks();
+	sched_sleep(now + ticks);
+}
+
+/*
+ * Runs the adapter's worker: while a rearm waits for resources, it asks a
+ * poll to try again each second; otherwise it sleeps until a rearm waits
+ * or the detach ends it.  It allocates nothing.
+ */
+static void
+ecm_worker(
+	void *argument)
+{
+	struct ecm_adapter *adapter;
+	unsigned long irq;
+	unsigned stopping;
+	int waiting;
+
+	/* Until the detach. */
+	adapter = argument;
+	for (;;) {
+		/* Whether a rearm waits, and whether the detach asked the worker to end. */
+		irq = spin_lock_irqsave(&adapter->lock);
+
+		stopping = adapter->worker_stopping;
+		waiting = 0;
+		if (adapter->notification_rearm_wait || adapter->rx_rearm_wait)
+			waiting = 1;
+
+		spin_unlock_irqrestore(&adapter->lock, irq);
+
+		/* The detach ends the worker. */
+		if (stopping)
+			return;
+
+		/* Nothing waits: sleeps until a rearm that waits wakes it (a wake just before is kept). */
+		if (!waiting) {
+			kern_thread_block();
+			continue;
+		}
+
+		/* Gives the resources a second to come back. */
+		ecm_sleep_ms(ECM_REARM_WAIT_MS);
+
+		/* Ends the waits; a rearm that is refused again waits again. */
+		irq = spin_lock_irqsave(&adapter->lock);
+
+		waiting = 0;
+		if (adapter->notification_rearm_wait || adapter->rx_rearm_wait)
+			waiting = 1;
+		adapter->notification_rearm_wait = 0;
+		adapter->rx_rearm_wait = 0;
+
+		spin_unlock_irqrestore(&adapter->lock, irq);
+
+		/* A poll tries the waiting rearms again. */
+		if (waiting)
+			net_device_schedule_poll(adapter->net_device);
+	}
+}
+
+/* Starts the adapter's worker; the attach does it, never a rearm under pressure. */
+static int
+ecm_worker_start(
+	struct ecm_adapter *adapter)
+{
+	struct thread *worker;
+	unsigned long irq;
+	int error;
+
+	/* Creates the thread while memory for its stack is to be had. */
+	error = kthread_create(ecm_worker, adapter, SCHED_PRIORITY_DEFAULT, &worker);
+	if (error != 0)
+		return error;
+
+	/* Publishes it before it runs, so a rearm can wake it. */
+	irq = spin_lock_irqsave(&adapter->lock);
+
+	adapter->worker = worker;
+
+	spin_unlock_irqrestore(&adapter->lock, irq);
+
+	/* Runs it. */
+	thread_start(worker);
+
+	/* Succeeded: the worker waits for a rearm that waits. */
+	return 0;
+}
+
+/* Ends the adapter's worker and collects it. */
+static int
+ecm_worker_join(
+	struct ecm_adapter *adapter)
+{
+	struct thread *worker;
+	unsigned long irq;
+	unsigned state;
+	int error;
+
+	/* Asks it to end. */
+	irq = spin_lock_irqsave(&adapter->lock);
+
+	adapter->worker_stopping = 1;
+	worker = adapter->worker;
+
+	spin_unlock_irqrestore(&adapter->lock, irq);
+
+	/* No worker was started. */
+	if (worker == NULL)
+		return 0;
+
+	/* Wakes it; it sees worker_stopping and leaves. */
+	kern_thread_wakeup(worker);
+
+	/* Yields until it has ended (a zombie waits for thread_wait). */
+	for (;;) {
+		state = atomic_raw_load_acquire((volatile unsigned *)&worker->state);
+		if (state == THREAD_ZOMBIE)
+			break;
+		sched_yield();
+	}
+
+	/* Its end is collected. */
+	error = thread_wait(worker, NULL);
+	if (error != 0)
+		return error;
+
+	/* Takes the worker out of the adapter once it has ended. */
+	irq = spin_lock_irqsave(&adapter->lock);
+
+	adapter->worker = NULL;
+
+	spin_unlock_irqrestore(&adapter->lock, irq);
+
+	/* Succeeded: the worker is gone. */
 	return 0;
 }
 
@@ -1506,28 +1814,46 @@ ecm_restore_pending(
 	spin_unlock_irqrestore(&adapter->lock, irq);
 }
 
-/* Claims the right to re-arm a transfer. */
+/*
+ * Claims the right to re-arm a transfer.  A rearm that waits for
+ * resources is not taken until the worker ends the wait, so a poll for
+ * other work does not try it again within the second.
+ */
 static int
 ecm_take_rearm(
 	struct ecm_adapter *adapter,
 	int notification)
 {
-	unsigned long irq = spin_lock_irqsave(&adapter->lock);
-	unsigned *pending = notification ? &adapter->notification_rearm
-					 : &adapter->rx_rearm;
-	unsigned *active = notification ? &adapter->notification_rearm_active
-					: &adapter->rx_rearm_active;
-	int taken = *pending != 0 && *active == 0;
+	unsigned long irq;
+	unsigned *pending;
+	unsigned *active;
+	unsigned *wait;
+	int taken;
 
-	/* Handles the taken condition. */
-	if (taken) {
+	/* The rearm's state. */
+	if (notification) {
+		pending = &adapter->notification_rearm;
+		active = &adapter->notification_rearm_active;
+		wait = &adapter->notification_rearm_wait;
+	} else {
+		pending = &adapter->rx_rearm;
+		active = &adapter->rx_rearm_active;
+		wait = &adapter->rx_rearm_wait;
+	}
+
+	/* Takes a pending rearm no one else holds and no wait holds back. */
+	irq = spin_lock_irqsave(&adapter->lock);
+
+	taken = 0;
+	if (*pending != 0 && *active == 0 && *wait == 0) {
 		*pending = 0;
 		*active = 1;
+		taken = 1;
 	}
 
 	spin_unlock_irqrestore(&adapter->lock, irq);
 
-	/* Returns the computed result. */
+	/* Whether this caller holds the right. */
 	return taken;
 }
 
@@ -1698,8 +2024,10 @@ ecm_has_poll_work(
 		      (adapter->notification_ready || adapter->rx_ready ||
 		       adapter->tx_ready ||
 		       (adapter->notification_rearm &&
-			!adapter->notification_rearm_active) ||
-		       (adapter->rx_rearm && !adapter->rx_rearm_active));
+			!adapter->notification_rearm_active &&
+			!adapter->notification_rearm_wait) ||
+		       (adapter->rx_rearm && !adapter->rx_rearm_active &&
+			!adapter->rx_rearm_wait));
 
 	spin_unlock_irqrestore(&adapter->lock, irq);
 
@@ -1848,33 +2176,115 @@ static void
 ecm_buffers_free(
 	struct ecm_adapter *adapter)
 {
-	kern_free(adapter->tx_buffer);
-	kern_free(adapter->rx_buffer);
-	kern_free(adapter->notification_buffer);
+	/* Reserved staging goes with its transfer; only the pointers are forgotten. */
+	if (!adapter->buffers_reserved) {
+		kern_free(adapter->tx_buffer);
+		kern_free(adapter->rx_buffer);
+		kern_free(adapter->notification_buffer);
+	}
+
 	adapter->tx_buffer = NULL;
 	adapter->rx_buffer = NULL;
 	adapter->notification_buffer = NULL;
+	adapter->buffers_reserved = 0;
 }
 
-/* Takes the buffers this device needs. */
+/*
+ * Takes the buffers this device needs: each transfer's reserved staging
+ * where the host controller reserves it, and otherwise a block for each.
+ * The transfers exist already.
+ */
 static int
 ecm_buffers_alloc(
 	struct ecm_adapter *adapter)
 {
-	adapter->notification_buffer = kern_malloc(ECM_NOTIFICATION_SIZE);
-	adapter->rx_buffer = kern_malloc(adapter->rx_length);
-	adapter->tx_buffer = kern_malloc(adapter->frame_max);
+	int error;
 
-	/* Handles the notification buffer availability. */
-	if (adapter->notification_buffer != NULL &&
-	    adapter->rx_buffer != NULL && adapter->tx_buffer != NULL) {
-		/* Succeeded. */
+	/* The transfers' own staging, when the host controller reserves it. */
+	error = ecm_buffers_reserve(adapter);
+	if (error == 0)
 		return 0;
-	}
-	ecm_buffers_free(adapter);
 
-	/* Failed. */
-	return ENOMEM;
+	/* A host controller without reservations leaves the buffers to the driver. */
+	if (error != EOPNOTSUPP && error != ENOTSUP)
+		return error;
+
+	/* The notification transfer's. */
+	adapter->notification_buffer = kern_malloc(ECM_NOTIFICATION_SIZE);
+	if (adapter->notification_buffer == NULL) {
+		ecm_buffers_free(adapter);
+		return ENOMEM;
+	}
+
+	/* The receive transfer's. */
+	adapter->rx_buffer = kern_malloc(adapter->rx_length);
+	if (adapter->rx_buffer == NULL) {
+		ecm_buffers_free(adapter);
+		return ENOMEM;
+	}
+
+	/* The transmit transfer's. */
+	adapter->tx_buffer = kern_malloc(adapter->frame_max);
+	if (adapter->tx_buffer == NULL) {
+		ecm_buffers_free(adapter);
+		return ENOMEM;
+	}
+
+	/* Succeeded: each transfer has a block of the driver's. */
+	return 0;
+}
+
+/*
+ * Reserves each transfer's DMA staging once and makes it the transfer's
+ * buffer, so that no submission allocates or copies.  EOPNOTSUPP or
+ * ENOTSUP from the first reservation says the host controller has none.
+ * The buffers are published only when every transfer has its staging.
+ */
+static int
+ecm_buffers_reserve(
+	struct ecm_adapter *adapter)
+{
+	uint8_t *notification_buffer;
+	uint8_t *rx_buffer;
+	uint8_t *tx_buffer;
+	size_t capacity;
+	int error;
+
+	/* The notification transfer's. */
+	error = drv_usb_urb_reserve_transfer(adapter->notification_urb, ECM_NOTIFICATION_SIZE);
+	if (error != 0)
+		return error;
+
+	notification_buffer = drv_usb_urb_reserved_buffer(adapter->notification_urb, &capacity);
+	if (notification_buffer == NULL)
+		return EIO;
+
+	/* The receive transfer's. */
+	error = drv_usb_urb_reserve_transfer(adapter->rx_urb, adapter->rx_length);
+	if (error != 0)
+		return error;
+
+	rx_buffer = drv_usb_urb_reserved_buffer(adapter->rx_urb, &capacity);
+	if (rx_buffer == NULL)
+		return EIO;
+
+	/* The transmit transfer's. */
+	error = drv_usb_urb_reserve_transfer(adapter->tx_urb, adapter->frame_max);
+	if (error != 0)
+		return error;
+
+	tx_buffer = drv_usb_urb_reserved_buffer(adapter->tx_urb, &capacity);
+	if (tx_buffer == NULL)
+		return EIO;
+
+	/* Every transfer runs in its own staging. */
+	adapter->notification_buffer = notification_buffer;
+	adapter->rx_buffer = rx_buffer;
+	adapter->tx_buffer = tx_buffer;
+	adapter->buffers_reserved = 1;
+
+	/* Succeeded: no submission allocates. */
+	return 0;
 }
 
 /* Publishes this device as a network interface. */
@@ -1982,18 +2392,23 @@ ecm_attach(
 	if (error != 0)
 		return error;
 
-	/* Checks the operation status. */
-	error = ecm_buffers_alloc(adapter);
-	if (error != 0)
-		return error;
-
-	/* Checks the operation status. */
+	/* Takes the transfers. */
 	error = ecm_urbs_alloc(adapter);
 	if (error != 0)
 		return error;
 
-	/* Checks the operation status. */
+	/* Gives each transfer its buffer, its reserved staging where there is one. */
+	error = ecm_buffers_alloc(adapter);
+	if (error != 0)
+		return error;
+
+	/* Publishes the network interface. */
 	error = ecm_net_device_create(adapter, mac);
+	if (error != 0)
+		return error;
+
+	/* Starts the worker now, while memory for its stack is to be had. */
+	error = ecm_worker_start(adapter);
 	if (error != 0)
 		return error;
 
@@ -2004,10 +2419,11 @@ ecm_attach(
 		return error;
 	ecm_set_ready(adapter, 1);
 	kern_logf("usb-cdc-ecm: %s mac=%02x:%02x:%02x:%02x:%02x:%02x "
-		   "segment=%u mtu_max=%u rx_urb=%zu\n",
+		   "segment=%u mtu_max=%u rx_urb=%zu reserved=%u\n",
 		   adapter->net_device->name, mac[0], mac[1], mac[2], mac[3],
 		   mac[4], mac[5], binding.max_segment_size,
-		   adapter->net_device->mtu_max, adapter->rx_length);
+		   adapter->net_device->mtu_max, adapter->rx_length,
+		   adapter->buffers_reserved);
 
 	/* Succeeded. */
 	return 0;
@@ -2026,6 +2442,11 @@ ecm_detach(
 	if (adapter == NULL)
 		return 0;
 	ecm_set_ready(adapter, 0);
+
+	/* Ends the worker before the interface it polls goes. */
+	error = ecm_worker_join(adapter);
+	if (error != 0)
+		return error;
 
 	/* Checks the operation status. */
 	error = ecm_stop(adapter);

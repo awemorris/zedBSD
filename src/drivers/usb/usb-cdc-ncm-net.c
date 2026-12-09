@@ -9,16 +9,28 @@
 
 /*
  * Integrated USB CDC NCM network driver
+ *
+ * Each transfer runs in the staging its host controller reserved for it
+ * at attach where the controller reserves staging, so putting a transfer
+ * back on the bus allocates nothing.  A rearm refused for want of
+ * resources (memory, a busy controller) is not a failure of the device:
+ * the transfers wait, and the adapter's worker asks a poll to try again
+ * each second until they go.  Only a failure of the device quarantines
+ * the adapter, and a stop that takes every transfer back (the interface
+ * taken down) ends the quarantine.
  */
 
 #include <drivers/usb/usb-cdc-ncm.h>
 #include <drivers/usb/usb-cdc-notification.h>
 #include <drivers/usb/usb.h>
 #include <uapi/errno.h>
+#include <kern/atomic.h>
+#include <kern/clock.h>
 #include <kern/lock.h>
 #include <kern/net/net-device.h>
 #include <kern/net/packet-buf.h>
 #include <kern/sched.h>
+#include <kern/thread.h>
 #include <limits.h>
 #include "kern/klog.h"
 #include "kern/kmem.h"
@@ -103,7 +115,7 @@
 #define NCM_TX_URBS			2U
 #define NCM_TRANSFER_TIMEOUT_MS		5000U
 #define NCM_CONTROL_TIMEOUT_MS		1000U
-#define NCM_REARM_RETRY_MAX		3U
+#define NCM_REARM_WAIT_MS		1000U
 #define NCM_COMPLETION_KINDS		3U
 
 #define NCM_COMPLETION_TX		0U
@@ -145,13 +157,18 @@ struct ncm_adapter {
 	struct spinlock lock;
 	uint8_t *notification_buffer;
 	/*
-	 * The receive buffers, one more than the receive transfers: each
-	 * transfer fills the one in rx_urb_buffers, and a completed block is
-	 * parsed from its buffer while the transfer goes back on with the
-	 * spare (rx_spare, NULL during the parse), which the parsed buffer
-	 * then becomes.  Only the poll that holds the block and rearms changes
-	 * them.
+	 * Where the host controller reserves each transfer's DMA staging once
+	 * (buffers_reserved), every transfer runs in its own staging: nothing
+	 * is allocated or copied at a submission, and a completed receive
+	 * block is parsed before its transfer goes back on.  Otherwise the
+	 * buffers are the driver's, the receive ones one more than the
+	 * receive transfers: each transfer fills the one in rx_urb_buffers,
+	 * and a completed block is parsed from its buffer while the transfer
+	 * goes back on with the spare (rx_spare, NULL during the parse), which
+	 * the parsed buffer then becomes.  Only the poll that holds the block
+	 * and rearms changes them.
 	 */
+	unsigned buffers_reserved;
 	uint8_t *rx_buffers[NCM_RX_URBS + 1U];
 	uint8_t *rx_urb_buffers[NCM_RX_URBS];
 	uint8_t *rx_spare;
@@ -195,14 +212,40 @@ struct ncm_adapter {
 	unsigned opened;
 	unsigned closing;
 	unsigned stopping;
+	/*
+	 * Set when a transfer failed for a fault of the device, or a stop
+	 * could not take every transfer back; it keeps the adapter down until
+	 * a stop that takes them all back (the interface taken down and up).
+	 */
 	unsigned quarantined;
 	unsigned notification_ready;
 	unsigned notification_rearm;
 	unsigned rx_rearm;
 	unsigned notification_rearm_active;
 	unsigned rx_rearm_active;
-	unsigned notification_retries;
-	unsigned rx_retries;
+	/*
+	 * Under the lock: *_rearm_wait is set while a rearm refused for want
+	 * of resources waits for the worker, which clears it and asks a poll
+	 * a second later (a poll does not spin on it); *_starved, while such
+	 * a refusal has been told and the transfers are not back on.
+	 */
+	unsigned notification_rearm_wait;
+	unsigned rx_rearm_wait;
+	unsigned notification_starved;
+	unsigned rx_starved;
+	/*
+	 * Under the lock: the link the device told last (its NetworkConnection
+	 * notification), and whether the driver took the carrier away for a
+	 * quarantine; the next open gives the device's word back.
+	 */
+	unsigned link_reported;
+	unsigned carrier_cleared;
+	/*
+	 * The worker that asks the waiting rearms again, from attach to
+	 * detach; worker_stopping, under the lock, ends it.
+	 */
+	struct thread *worker;
+	unsigned worker_stopping;
 	/*
 	 * A thread builds and submits transmit blocks (ncm_tx_pump), the only
 	 * one at a time, so the blocks go out in the order of their frames and
@@ -267,6 +310,10 @@ static int ncm_queue_datagram(const void *frame, size_t length, void *argument);
 static void ncm_notification_process(struct ncm_adapter *adapter);
 static void ncm_notification_take(struct ncm_adapter *adapter, const struct drv_usb_cdc_notification *notification);
 static int ncm_rearm(struct ncm_adapter *adapter, int notification);
+static void ncm_sleep_ms(unsigned milliseconds);
+static void ncm_worker(void *argument);
+static int ncm_worker_start(struct ncm_adapter *adapter);
+static int ncm_worker_join(struct ncm_adapter *adapter);
 static unsigned ncm_deliver_queued(struct ncm_adapter *adapter, unsigned budget);
 static int ncm_poll_enter(struct ncm_adapter *adapter);
 static void ncm_poll_exit(struct ncm_adapter *adapter);
@@ -285,6 +332,8 @@ static void ncm_urbs_free(struct ncm_adapter *adapter);
 static int ncm_urbs_alloc(struct ncm_adapter *adapter);
 static void ncm_buffers_free(struct ncm_adapter *adapter);
 static int ncm_buffers_alloc(struct ncm_adapter *adapter);
+static int ncm_buffers_reserve(struct ncm_adapter *adapter);
+static void ncm_rx_put_back(struct ncm_adapter *adapter, unsigned index);
 static int ncm_net_device_create(struct ncm_adapter *adapter, const uint8_t mac[6]);
 static int ncm_attach(struct drv_usb_interface *interface, const struct drv_usb_id *id);
 static int ncm_detach(struct drv_usb_interface *interface, unsigned flags);
@@ -1301,11 +1350,17 @@ ncm_stop(
 		adapter->rx_rearm = 0;
 		adapter->notification_rearm_active = 0;
 		adapter->rx_rearm_active = 0;
-		adapter->notification_retries = 0;
-		adapter->rx_retries = 0;
+		adapter->notification_rearm_wait = 0;
+		adapter->rx_rearm_wait = 0;
+		adapter->notification_starved = 0;
+		adapter->rx_starved = 0;
 		adapter->tx_busy = 0;
+
+		/* Every transfer is the driver's again: a quarantine ends with the stop. */
+		adapter->quarantined = 0;
 	} else {
 		adapter->quarantined = 1;
+		adapter->carrier_cleared = 1;
 	}
 
 	adapter->stop_error = error;
@@ -1347,7 +1402,9 @@ ncm_open(
 {
 	struct ncm_adapter *adapter = device->driver_data;
 	unsigned long irq;
+	unsigned restore;
 	unsigned rearm;
+	unsigned link;
 	int error;
 
 	irq = spin_lock_irqsave(&adapter->lock);
@@ -1413,7 +1470,24 @@ ncm_open(
 		return error;
 	}
 
-	/* Succeeded. */
+	/*
+	 * A carrier the driver took away for a quarantine is the device's
+	 * last word again, now that its transfers run; a link that changed
+	 * meanwhile is told by the notification the device holds.
+	 */
+	irq = spin_lock_irqsave(&adapter->lock);
+
+	restore = adapter->carrier_cleared;
+	adapter->carrier_cleared = 0;
+	link = adapter->link_reported;
+
+	spin_unlock_irqrestore(&adapter->lock, irq);
+
+	/* Gives the carrier back. */
+	if (restore)
+		(void)net_device_set_carrier(device, (int)link);
+
+	/* Succeeded: the transfers are on the bus. */
 	return 0;
 }
 
@@ -1843,6 +1917,16 @@ ncm_notification_take(
 		connected = 0;
 		if (notification->value != 0U)
 			connected = 1;
+
+		/* Keeps the device's word, which supersedes a carrier a quarantine took away. */
+		irq = spin_lock_irqsave(&adapter->lock);
+
+		adapter->link_reported = (unsigned)connected;
+		adapter->carrier_cleared = 0;
+
+		spin_unlock_irqrestore(&adapter->lock, irq);
+
+		/* The carrier follows the device's word. */
 		(void)net_device_set_carrier(adapter->net_device, connected);
 
 		/* A link that went has no speed until the device tells the next one. */
@@ -1884,21 +1968,47 @@ ncm_notification_take(
 	adapter->net_device->link_mbps = mbps;
 }
 
-/* Puts the receive and notification transfers back on. */
+/*
+ * Puts the notification transfer, or the receive transfers, back on, for
+ * the holder of the right.  A refusal for want of resources (memory for the
+ * transfer, a busy controller) is not a failure of the device: the
+ * transfers wait, and the worker asks a poll to try again a second later,
+ * as long as it takes.  Any other failure quarantines the adapter.
+ */
 static int
 ncm_rearm(
 	struct ncm_adapter *adapter,
 	int notification)
 {
-	int error;
+	struct thread *worker;
+	const char *kind;
 	unsigned long irq;
-	unsigned *retry;
 	unsigned *pending;
 	unsigned *active;
+	unsigned *wait;
+	unsigned *starved;
+	int quarantine;
 	int retryable;
-	int retry_scheduled = 0;
-	int quarantine = 0;
 	int stopping;
+	int starving;
+	int retry;
+	int fed;
+	int error;
+
+	/* The rearm's state. */
+	if (notification) {
+		pending = &adapter->notification_rearm;
+		active = &adapter->notification_rearm_active;
+		wait = &adapter->notification_rearm_wait;
+		starved = &adapter->notification_starved;
+		kind = "notification";
+	} else {
+		pending = &adapter->rx_rearm;
+		active = &adapter->rx_rearm_active;
+		wait = &adapter->rx_rearm_wait;
+		starved = &adapter->rx_starved;
+		kind = "receive";
+	}
 
 	/* Puts the notification transfer, or every receive transfer off the bus, back on. */
 	if (notification) {
@@ -1909,76 +2019,243 @@ ncm_rearm(
 		error = ncm_rx_start_idle(adapter);
 	}
 
-	/* Settles the rearm under the lock: its retry count, pending request and right. */
-	irq = spin_lock_irqsave(&adapter->lock);
-	retry = notification ? &adapter->notification_retries
-				       : &adapter->rx_retries;
-	pending = notification ? &adapter->notification_rearm
-			       : &adapter->rx_rearm;
-	active = notification ? &adapter->notification_rearm_active
-			      : &adapter->rx_rearm_active;
-	retryable = error == EBUSY || error == ENOMEM || error == EAGAIN ||
-		    error == ENOBUFS;
-	stopping = !adapter->ready || !adapter->opened ||
-		   adapter->closing || adapter->stopping;
+	/* A refusal for want of resources, which a later try may get past. */
+	retryable = 0;
+	if (error == EBUSY || error == ENOMEM || error == EAGAIN || error == ENOBUFS)
+		retryable = 1;
 
-	/* Handles the active condition. */
+	/* Settles the rearm: a new request when it waits, and the right. */
+	irq = spin_lock_irqsave(&adapter->lock);
+
+	stopping = 0;
+	if (!adapter->ready || !adapter->opened || adapter->closing || adapter->stopping)
+		stopping = 1;
+	quarantine = 0;
+	starving = 0;
+	retry = 0;
+	fed = 0;
 	if (*active == 0)
 		__builtin_trap();
-
-	/* Checks the operation status. */
 	if (error == 0) {
-		/*
-		 * The caller atomically claimed the old rearm request. Preserve
-		 * a new one that an immediately completed submission may
-		 * already have published through another poll.
-		 */
-		*retry = 0;
+		/* On the bus: a wait that ran ends. */
+		*wait = 0;
+		if (*starved) {
+			*starved = 0;
+			fed = 1;
+		}
 	} else if (stopping) {
-		/*
-		 * A poll admitted immediately before close may reach rearm
-		 * after close has withdrawn admission.  This is orderly
-		 * retirement, not a transfer failure and must not quarantine
-		 * the adapter.
-		 */
-		*retry = 0;
+		/* A rearm racing a close is an orderly end, not a failure. */
 		error = 0;
-	} else if (retryable && *retry < NCM_REARM_RETRY_MAX) {
-		(*retry)++;
+	} else if (retryable) {
+		/* The transfers wait for the worker; the first refusal of a run is told. */
 		*pending = 1;
-		retry_scheduled = 1;
+		*wait = 1;
+		if (!*starved) {
+			*starved = 1;
+			starving = 1;
+		}
+		retry = 1;
 	} else {
+		/* A fault of the device: the adapter stays down until a stop takes every transfer back. */
 		*pending = 0;
+		*wait = 0;
 		adapter->quarantined = 1;
 		adapter->opened = 0;
+		adapter->carrier_cleared = 1;
 		quarantine = 1;
 	}
 
+	/* Gives the right to rearm up. */
 	*active = 0;
+	worker = adapter->worker;
 
 	spin_unlock_irqrestore(&adapter->lock, irq);
 
-	/* Handles the net device availability. */
+	/* Tells a run of refusals and its end, and a quarantine. */
+	if (adapter->net_device != NULL) {
+		if (starving) {
+			kern_logf("usb-cdc-ncm: %s %s transfers wait for resources (%d)\n",
+				  adapter->net_device->name, kind, error);
+		}
+		if (fed) {
+			kern_logf("usb-cdc-ncm: %s %s transfers back on\n",
+				  adapter->net_device->name, kind);
+		}
+		if (quarantine) {
+			kern_logf("usb-cdc-ncm: %s %s transfer failed (%d); quarantined until the interface is taken down\n",
+				  adapter->net_device->name, kind, error);
+		}
+	}
+
+	/* Waiting transfers are asked again by the worker. */
+	if (retry && worker != NULL)
+		kern_thread_wakeup(worker);
+
+	/* A quarantined adapter carries no traffic. */
 	if (quarantine && adapter->net_device != NULL)
 		(void)net_device_set_carrier(adapter->net_device, 0);
 
-	/* Handles the retry scheduled condition. */
-	if (retry_scheduled)
+	/* A retry is asked of the worker. */
+	if (retry)
 		return EAGAIN;
 
-	/*
-	 * EAGAIN is the internal retry signal.  Once its bounded budget has
-	 * been exhausted, return a terminal error so the caller cannot
-	 * reschedule the quarantined adapter forever.
-	 */
-	if (quarantine && error == EAGAIN)
-		return EIO;
-
-	/* Reports the failure. */
+	/* Reports a rearm that failed for good. */
 	if (error != 0)
 		return error;
 
-	/* Succeeded. */
+	/* Succeeded: the transfers are on the bus. */
+	return 0;
+}
+
+/* Sleeps the calling thread for about the milliseconds given. */
+static void
+ncm_sleep_ms(
+	unsigned milliseconds)
+{
+	uint64_t ticks;
+	uint64_t now;
+
+	/* At least one tick. */
+	ticks = kern_ms_to_ticks(milliseconds);
+	if (ticks == 0U)
+		ticks = 1U;
+
+	/* Until the tick count passes the deadline. */
+	now = sched_ticks();
+	sched_sleep(now + ticks);
+}
+
+/*
+ * Runs the adapter's worker: while a rearm waits for resources, it asks a
+ * poll to try again each second; otherwise it sleeps until a rearm waits
+ * or the detach ends it.  It allocates nothing.
+ */
+static void
+ncm_worker(
+	void *argument)
+{
+	struct ncm_adapter *adapter;
+	unsigned long irq;
+	unsigned stopping;
+	int waiting;
+
+	/* Until the detach. */
+	adapter = argument;
+	for (;;) {
+		/* Whether a rearm waits, and whether the detach asked the worker to end. */
+		irq = spin_lock_irqsave(&adapter->lock);
+
+		stopping = adapter->worker_stopping;
+		waiting = 0;
+		if (adapter->notification_rearm_wait || adapter->rx_rearm_wait)
+			waiting = 1;
+
+		spin_unlock_irqrestore(&adapter->lock, irq);
+
+		/* The detach ends the worker. */
+		if (stopping)
+			return;
+
+		/* Nothing waits: sleeps until a rearm that waits wakes it (a wake just before is kept). */
+		if (!waiting) {
+			kern_thread_block();
+			continue;
+		}
+
+		/* Gives the resources a second to come back. */
+		ncm_sleep_ms(NCM_REARM_WAIT_MS);
+
+		/* Ends the waits; a rearm that is refused again waits again. */
+		irq = spin_lock_irqsave(&adapter->lock);
+
+		waiting = 0;
+		if (adapter->notification_rearm_wait || adapter->rx_rearm_wait)
+			waiting = 1;
+		adapter->notification_rearm_wait = 0;
+		adapter->rx_rearm_wait = 0;
+
+		spin_unlock_irqrestore(&adapter->lock, irq);
+
+		/* A poll tries the waiting rearms again. */
+		if (waiting)
+			net_device_schedule_poll(adapter->net_device);
+	}
+}
+
+/* Starts the adapter's worker; the attach does it, never a rearm under pressure. */
+static int
+ncm_worker_start(
+	struct ncm_adapter *adapter)
+{
+	struct thread *worker;
+	unsigned long irq;
+	int error;
+
+	/* Creates the thread while memory for its stack is to be had. */
+	error = kthread_create(ncm_worker, adapter, SCHED_PRIORITY_DEFAULT, &worker);
+	if (error != 0)
+		return error;
+
+	/* Publishes it before it runs, so a rearm can wake it. */
+	irq = spin_lock_irqsave(&adapter->lock);
+
+	adapter->worker = worker;
+
+	spin_unlock_irqrestore(&adapter->lock, irq);
+
+	/* Runs it. */
+	thread_start(worker);
+
+	/* Succeeded: the worker waits for a rearm that waits. */
+	return 0;
+}
+
+/* Ends the adapter's worker and collects it. */
+static int
+ncm_worker_join(
+	struct ncm_adapter *adapter)
+{
+	struct thread *worker;
+	unsigned long irq;
+	unsigned state;
+	int error;
+
+	/* Asks it to end. */
+	irq = spin_lock_irqsave(&adapter->lock);
+
+	adapter->worker_stopping = 1;
+	worker = adapter->worker;
+
+	spin_unlock_irqrestore(&adapter->lock, irq);
+
+	/* No worker was started. */
+	if (worker == NULL)
+		return 0;
+
+	/* Wakes it; it sees worker_stopping and leaves. */
+	kern_thread_wakeup(worker);
+
+	/* Yields until it has ended (a zombie waits for thread_wait). */
+	for (;;) {
+		state = atomic_raw_load_acquire((volatile unsigned *)&worker->state);
+		if (state == THREAD_ZOMBIE)
+			break;
+		sched_yield();
+	}
+
+	/* Its end is collected. */
+	error = thread_wait(worker, NULL);
+	if (error != 0)
+		return error;
+
+	/* Takes the worker out of the adapter once it has ended. */
+	irq = spin_lock_irqsave(&adapter->lock);
+
+	adapter->worker = NULL;
+
+	spin_unlock_irqrestore(&adapter->lock, irq);
+
+	/* Succeeded: the worker is gone. */
 	return 0;
 }
 
@@ -2179,45 +2456,62 @@ ncm_restore_pending(
 	spin_unlock_irqrestore(&adapter->lock, irq);
 }
 
-/* Claims the right to re-arm the notification transfer. */
+/*
+ * Claims the right to re-arm the notification transfer.  A rearm that
+ * waits for resources is not taken until the worker ends the wait, so a
+ * poll for other work does not try it again within the second.
+ */
 static int
 ncm_take_notification_rearm(
 	struct ncm_adapter *adapter)
 {
-	unsigned long irq = spin_lock_irqsave(&adapter->lock);
-	int taken = adapter->notification_rearm != 0 &&
-		    adapter->notification_rearm_active == 0;
+	unsigned long irq;
+	int taken;
 
-	/* Handles the taken condition. */
-	if (taken) {
+	/* Takes a pending rearm no one else holds and no wait holds back. */
+	irq = spin_lock_irqsave(&adapter->lock);
+
+	taken = 0;
+	if (adapter->notification_rearm != 0 &&
+	    adapter->notification_rearm_active == 0 &&
+	    adapter->notification_rearm_wait == 0) {
 		adapter->notification_rearm = 0;
 		adapter->notification_rearm_active = 1;
+		taken = 1;
 	}
 
 	spin_unlock_irqrestore(&adapter->lock, irq);
 
-	/* Returns the computed result. */
+	/* Whether this caller holds the right. */
 	return taken;
 }
 
-/* Claims the right to re-arm the receive transfer. */
+/*
+ * Claims the right to re-arm the receive transfers, once the blocks
+ * already parsed have gone up; a rearm that waits for resources is not
+ * taken until the worker ends the wait.
+ */
 static int
 ncm_take_rx_rearm(
 	struct ncm_adapter *adapter)
 {
-	unsigned long irq = spin_lock_irqsave(&adapter->lock);
-	int taken = adapter->rx_rearm != 0 && adapter->rx_rearm_active == 0 &&
-		    adapter->rx_queue_count == 0;
+	unsigned long irq;
+	int taken;
 
-	/* Handles the taken condition. */
-	if (taken) {
+	/* Takes a pending rearm no one else holds and no wait holds back. */
+	irq = spin_lock_irqsave(&adapter->lock);
+
+	taken = 0;
+	if (adapter->rx_rearm != 0 && adapter->rx_rearm_active == 0 &&
+	    adapter->rx_rearm_wait == 0 && adapter->rx_queue_count == 0) {
 		adapter->rx_rearm = 0;
 		adapter->rx_rearm_active = 1;
+		taken = 1;
 	}
 
 	spin_unlock_irqrestore(&adapter->lock, irq);
 
-	/* Returns the computed result. */
+	/* Whether this caller holds the right. */
 	return taken;
 }
 
@@ -2309,11 +2603,12 @@ ncm_poll_notification_completion(
 }
 
 /*
- * Takes the oldest receive transfer, when it has completed: it goes back
- * on at once with the spare buffer, so the device fills the next block
- * while this one is parsed and queued for the stack (the delivery queue
- * is empty here, the poll hands each block up whole before it takes the
- * next).
+ * Takes the oldest receive transfer, when it has completed.  A transfer
+ * in a buffer of the driver's goes back on at once with the spare buffer,
+ * so the device fills the next block while this one is parsed and queued
+ * for the stack (the delivery queue is empty here, the poll hands each
+ * block up whole before it takes the next); one in its own reserved
+ * staging goes back on once its block is parsed.
  */
 static int
 ncm_poll_rx_completion(
@@ -2326,7 +2621,6 @@ ncm_poll_rx_completion(
 	uint8_t *block;
 	unsigned long irq;
 	unsigned index;
-	int rearm;
 	int done;
 	int error;
 
@@ -2357,12 +2651,50 @@ ncm_poll_rx_completion(
 
 	spin_unlock_irqrestore(&adapter->lock, irq);
 
-	/* The block received, and the spare buffer for the transfer's next. */
+	/* The block received. */
 	error = ncm_urb_status_error(drv_usb_urb_status(urb));
 	length = drv_usb_urb_actual_length(urb);
 	block = adapter->rx_urb_buffers[index];
-	adapter->rx_urb_buffers[index] = adapter->rx_spare;
-	adapter->rx_spare = NULL;
+
+	/* A driver's buffer is swapped for the spare, and the transfer goes back on at once. */
+	if (!adapter->buffers_reserved) {
+		adapter->rx_urb_buffers[index] = adapter->rx_spare;
+		adapter->rx_spare = NULL;
+		ncm_rx_put_back(adapter, index);
+	}
+
+	/* Parses the block and queues its datagrams. */
+	if (error == 0) {
+		error = drv_usb_cdc_ncm_parse_ntb16(
+			&adapter->profile, &adapter->rx_state, block, length,
+			ncm_queue_datagram, adapter, &count);
+	}
+
+	/* The parsed block's buffer is the next spare; a transfer's own staging goes back on with it. */
+	if (!adapter->buffers_reserved)
+		adapter->rx_spare = block;
+	else
+		ncm_rx_put_back(adapter, index);
+
+	/* Counts a block that could not be taken as a receive error. */
+	if (error != 0)
+		device->rx_errors++;
+
+	/* Succeeded: a block was taken. */
+	return 1;
+}
+
+/*
+ * Marks a taken receive transfer idle and asks for it to go back on,
+ * arming it when no one else holds the right to rearm.
+ */
+static void
+ncm_rx_put_back(
+	struct ncm_adapter *adapter,
+	unsigned index)
+{
+	unsigned long irq;
+	int rearm;
 
 	/* Asks for the transfer to be armed again. */
 	irq = spin_lock_irqsave(&adapter->lock);
@@ -2376,23 +2708,6 @@ ncm_poll_rx_completion(
 	rearm = ncm_take_rx_rearm(adapter);
 	if (rearm)
 		(void)ncm_rearm(adapter, 0);
-
-	/* Parses the block and queues its datagrams. */
-	if (error == 0) {
-		error = drv_usb_cdc_ncm_parse_ntb16(
-			&adapter->profile, &adapter->rx_state, block, length,
-			ncm_queue_datagram, adapter, &count);
-	}
-
-	/* The parsed block's buffer is the next spare. */
-	adapter->rx_spare = block;
-
-	/* Counts a block that could not be taken as a receive error. */
-	if (error != 0)
-		device->rx_errors++;
-
-	/* Succeeded: a block was taken. */
-	return 1;
 }
 
 /* Asks whether the poll has anything left to do. */
@@ -2407,8 +2722,10 @@ ncm_has_poll_work(
 		       ncm_rx_head_done_locked(adapter) ||
 		       adapter->tx_done != 0 ||
 		       (adapter->notification_rearm &&
-			!adapter->notification_rearm_active) ||
-		       (adapter->rx_rearm && !adapter->rx_rearm_active) ||
+			!adapter->notification_rearm_active &&
+			!adapter->notification_rearm_wait) ||
+		       (adapter->rx_rearm && !adapter->rx_rearm_active &&
+			!adapter->rx_rearm_wait) ||
 		       adapter->rx_queue_count != 0);
 
 	spin_unlock_irqrestore(&adapter->lock, irq);
@@ -2632,6 +2949,18 @@ ncm_buffers_free(
 {
 	unsigned index;
 
+	/* Reserved staging goes with its transfer; only the pointers are forgotten. */
+	if (adapter->buffers_reserved) {
+		for (index = 0; index < NCM_TX_URBS; index++)
+			adapter->tx_buffers[index] = NULL;
+		for (index = 0; index < NCM_RX_URBS; index++)
+			adapter->rx_urb_buffers[index] = NULL;
+		adapter->rx_spare = NULL;
+		adapter->notification_buffer = NULL;
+		adapter->buffers_reserved = 0;
+		return;
+	}
+
 	/* Each buffer once, from the lists that own them. */
 	for (index = 0; index < NCM_TX_URBS; index++) {
 		kern_free(adapter->tx_buffers[index]);
@@ -2655,43 +2984,50 @@ ncm_buffers_free(
 }
 
 /*
- * Takes the buffers this device needs: the notification one, one more
- * receive buffer than receive transfers (the spare), and one block for
- * each transmit transfer.
+ * Takes the buffers this device needs: each transfer's reserved staging
+ * where the host controller reserves it, and otherwise the notification
+ * buffer, one more receive buffer than receive transfers (the spare), and
+ * one block for each transmit transfer.  The transfers exist already.
  */
 static int
 ncm_buffers_alloc(
 	struct ncm_adapter *adapter)
 {
 	unsigned index;
-	int missing;
+	int error;
+
+	/* The transfers' own staging, when the host controller reserves it. */
+	error = ncm_buffers_reserve(adapter);
+	if (error == 0)
+		return 0;
+
+	/* A host controller without reservations leaves the buffers to the driver. */
+	if (error != EOPNOTSUPP && error != ENOTSUP)
+		return error;
 
 	/* The notification buffer. */
-	missing = 0;
 	adapter->notification_buffer = kern_malloc(NCM_NOTIFICATION_SIZE);
-	if (adapter->notification_buffer == NULL)
-		missing = 1;
+	if (adapter->notification_buffer == NULL) {
+		ncm_buffers_free(adapter);
+		return ENOMEM;
+	}
 
 	/* The receive buffers: each transfer's, and the spare last. */
 	for (index = 0; index < adapter->rx_urb_count + 1U; index++) {
 		adapter->rx_buffers[index] = kern_malloc(adapter->profile.ntb_in_max_size);
-		if (adapter->rx_buffers[index] == NULL)
-			missing = 1;
+		if (adapter->rx_buffers[index] == NULL) {
+			ncm_buffers_free(adapter);
+			return ENOMEM;
+		}
 	}
 
 	/* The transmit blocks. */
 	for (index = 0; index < adapter->tx_urb_count; index++) {
 		adapter->tx_buffers[index] = kern_malloc(adapter->profile.ntb_out_max_size);
-		if (adapter->tx_buffers[index] == NULL)
-			missing = 1;
-	}
-
-	/* All of them, or none. */
-	if (missing) {
-		ncm_buffers_free(adapter);
-
-		/* Failed. */
-		return ENOMEM;
+		if (adapter->tx_buffers[index] == NULL) {
+			ncm_buffers_free(adapter);
+			return ENOMEM;
+		}
 	}
 
 	/* Hands each receive transfer its buffer, and keeps the spare. */
@@ -2699,7 +3035,70 @@ ncm_buffers_alloc(
 		adapter->rx_urb_buffers[index] = adapter->rx_buffers[index];
 	adapter->rx_spare = adapter->rx_buffers[adapter->rx_urb_count];
 
-	/* Succeeded. */
+	/* Succeeded: the buffers are the driver's. */
+	return 0;
+}
+
+/*
+ * Reserves each transfer's DMA staging once and makes it the transfer's
+ * buffer, so that no submission allocates or copies.  EOPNOTSUPP or
+ * ENOTSUP from the first reservation says the host controller has none.
+ * The buffers are published only when every transfer has its staging.
+ */
+static int
+ncm_buffers_reserve(
+	struct ncm_adapter *adapter)
+{
+	uint8_t *rx_buffers[NCM_RX_URBS];
+	uint8_t *tx_buffers[NCM_TX_URBS];
+	uint8_t *notification_buffer;
+	size_t capacity;
+	unsigned index;
+	int error;
+
+	/* The notification transfer's. */
+	error = drv_usb_urb_reserve_transfer(adapter->notification_urb, NCM_NOTIFICATION_SIZE);
+	if (error != 0)
+		return error;
+
+	notification_buffer = drv_usb_urb_reserved_buffer(adapter->notification_urb, &capacity);
+	if (notification_buffer == NULL)
+		return EIO;
+
+	/* The receive transfers'. */
+	for (index = 0; index < adapter->rx_urb_count; index++) {
+		/* Reserves one receive block. */
+		error = drv_usb_urb_reserve_transfer(adapter->rx_urbs[index], adapter->profile.ntb_in_max_size);
+		if (error != 0)
+			return error;
+
+		rx_buffers[index] = drv_usb_urb_reserved_buffer(adapter->rx_urbs[index], &capacity);
+		if (rx_buffers[index] == NULL)
+			return EIO;
+	}
+
+	/* The transmit transfers'. */
+	for (index = 0; index < adapter->tx_urb_count; index++) {
+		/* Reserves one transmit block. */
+		error = drv_usb_urb_reserve_transfer(adapter->tx_urbs[index], adapter->profile.ntb_out_max_size);
+		if (error != 0)
+			return error;
+
+		tx_buffers[index] = drv_usb_urb_reserved_buffer(adapter->tx_urbs[index], &capacity);
+		if (tx_buffers[index] == NULL)
+			return EIO;
+	}
+
+	/* Every transfer runs in its own staging; a block is parsed there, so there is no spare. */
+	adapter->notification_buffer = notification_buffer;
+	for (index = 0; index < adapter->rx_urb_count; index++)
+		adapter->rx_urb_buffers[index] = rx_buffers[index];
+	for (index = 0; index < adapter->tx_urb_count; index++)
+		adapter->tx_buffers[index] = tx_buffers[index];
+	adapter->rx_spare = NULL;
+	adapter->buffers_reserved = 1;
+
+	/* Succeeded: no submission allocates. */
 	return 0;
 }
 
@@ -2878,18 +3277,23 @@ ncm_attach(
 	if (error != 0)
 		adapter->tx_urb_count = 1;
 
-	/* Checks the operation status. */
-	error = ncm_buffers_alloc(adapter);
-	if (error != 0)
-		return error;
-
-	/* Checks the operation status. */
+	/* Takes the transfers. */
 	error = ncm_urbs_alloc(adapter);
 	if (error != 0)
 		return error;
 
-	/* Checks the operation status. */
+	/* Gives each transfer its buffer, its reserved staging where there is one. */
+	error = ncm_buffers_alloc(adapter);
+	if (error != 0)
+		return error;
+
+	/* Publishes the network interface. */
 	error = ncm_net_device_create(adapter, mac);
+	if (error != 0)
+		return error;
+
+	/* Starts the worker now, while memory for its stack is to be had. */
+	error = ncm_worker_start(adapter);
 	if (error != 0)
 		return error;
 
@@ -2906,7 +3310,7 @@ ncm_attach(
 	ncm_set_ready(adapter, 1);
 	kern_logf("usb-cdc-ncm: %s mac=%02x:%02x:%02x:%02x:%02x:%02x "
 		   "segment=%u ntb_in=%u ntb_out=%u max_datagram=%u read_back=%u "
-		   "caps=0x%02x mtu_max=%u urbs=%u/%u\n",
+		   "caps=0x%02x mtu_max=%u urbs=%u/%u reserved=%u\n",
 		   adapter->net_device->name, mac[0], mac[1], mac[2], mac[3],
 		   mac[4], mac[5], adapter->max_segment_size,
 		   (unsigned)adapter->profile.ntb_in_max_size,
@@ -2914,7 +3318,7 @@ ncm_attach(
 		   adapter->profile.max_datagram_size,
 		   adapter->max_datagram_read_back, adapter->capabilities,
 		   adapter->net_device->mtu_max, adapter->rx_urb_count,
-		   adapter->tx_urb_count);
+		   adapter->tx_urb_count, adapter->buffers_reserved);
 
 	/* Succeeded. */
 	return 0;
@@ -2933,6 +3337,11 @@ ncm_detach(
 	if (adapter == NULL)
 		return 0;
 	ncm_set_ready(adapter, 0);
+
+	/* Ends the worker before the interface it polls goes. */
+	error = ncm_worker_join(adapter);
+	if (error != 0)
+		return error;
 
 	/* Checks the operation status. */
 	error = ncm_stop(adapter);
