@@ -726,6 +726,25 @@ The bit 1 writes a line
 for each mass storage command, with the time each of its stages took.
 0, the default, describes none.
 The superuser may write it, as 8 bytes.
+.TP
+.BR hw.tryboot " (unsigned 64-bit integer)"
+Whether the next reset boots the board's trial configuration once, on a board
+whose firmware has one.
+On the Raspberry Pi 5 the firmware then reads
+.B tryboot.txt
+in place of
+.B config.txt
+from the boot partition, for that one boot only; a later reset, or a power
+cycle, boots
+.B config.txt
+again.
+A read gives 1 when the next reset is a trial boot and 0 when it is not.
+The superuser writes 1, as 8 bytes, to ask for the trial boot, and 0 to take
+the request back; the request is then made with a normal
+.BR reboot .
+The call fails with
+.B ENODEV
+on a board without a trial boot, or before its firmware interface is ready.
 .SS The network
 .TP
 .BR net.tcp.congestion " (string)"

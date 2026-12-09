@@ -76,6 +76,7 @@ static const struct sysctl_leaf leaves[] = {
 	{{ CTL_HW, HW_DISKSTATS, 0 }, 2, "hw.diskstats"},
 	{{ CTL_HW, HW_GPUTELEMETRY, 0 }, 2, "hw.gputelemetry"},
 	{{ CTL_HW, HW_GPU_STAGES, 0 }, 2, "hw.gpu.powervr.stages"},
+	{{ CTL_HW, HW_TRYBOOT, 0 }, 2, "hw.tryboot"},
 	{{ CTL_KERN, KERN_MSGBUF, 0 }, 2, "kern.msgbuf"},
 	{{ CTL_KERN, KERN_MSGBUF_SIZE, 0 }, 2, "kern.msgbuf_size"},
 	{{ CTL_KERN, KERN_MSGBUF_DROPPED, 0 }, 2, "kern.msgbuf_dropped"},
@@ -136,6 +137,13 @@ static atomic_uint_t gpu_attaching;
 static const struct kern_gpu_start_ops *gpu_start_ops;
 
 /*
+ * The operations behind hw.tryboot, or NULL on a board without a trial
+ * boot.  Installed once by the firmware driver, before the first sysctl
+ * call can need them, and kept for the kernel's lifetime.
+ */
+static const struct kern_tryboot_ops *tryboot_ops;
+
+/*
  * The function behind hw.gpu.powervr.stages, or NULL without the driver.
  * Installed once on the boot thread before user space runs, like
  * gpu_start_ops.
@@ -174,6 +182,7 @@ static struct spinlock gpu_telemetry_lock;
 
 static int sysctl_gpu_start(void *oldp, size_t *oldlenp, const void *newp, size_t newlen, int superuser);
 static int sysctl_usb_trace(void *oldp, size_t *oldlenp, const void *newp, size_t newlen, int superuser);
+static int sysctl_tryboot(void *oldp, size_t *oldlenp, const void *newp, size_t newlen, int superuser);
 static int sysctl_cputimes(void *oldp, size_t *oldlenp, const void *newp, size_t newlen);
 static int sysctl_diskstats(void *oldp, size_t *oldlenp, const void *newp, size_t newlen);
 static int sysctl_tcpstats(void *oldp, size_t *oldlenp, const void *newp, size_t newlen, int superuser);
@@ -327,6 +336,17 @@ kern_gpu_start_ops_set(
 }
 
 /*
+ * Installs the operations behind hw.tryboot.
+ */
+void
+kern_tryboot_ops_set(
+	const struct kern_tryboot_ops *ops)
+{
+	/* Publishes the firmware driver's operations for every later sysctl call. */
+	tryboot_ops = ops;
+}
+
+/*
  * Installs the function behind hw.gpu.powervr.stages.
  */
 void
@@ -406,6 +426,18 @@ kern_sysctl(
 	if (namelen == 2 && name[0] == CTL_HW && name[1] == HW_GPU_START) {
 		error = sysctl_gpu_start(oldp, oldlenp, newp, newlen, superuser);
 		return error;
+	}
+
+	/* Reports or sets whether the next reset boots the trial configuration. */
+	if (namelen == 2 && name[0] == CTL_HW && name[1] == HW_TRYBOOT) {
+		error = sysctl_tryboot(oldp, oldlenp, newp, newlen, superuser);
+
+		/* Reports why the request could not be read or written. */
+		if (error != 0)
+			return error;
+
+		/* Succeeded: the request is reported and any new one is in force. */
+		return 0;
 	}
 
 	/* Reports or sets which USB transfers the log describes. */
@@ -1303,6 +1335,69 @@ sysctl_gpu_start(
 		return error;
 
 	/* Succeeded: the count is reported and any requested start has begun. */
+	return 0;
+}
+
+/*
+ * Reads or writes hw.tryboot.
+ *
+ * A write by the superuser asks the firmware for the trial boot (1) or
+ * takes the request back (0); the read then reports what the firmware
+ * holds.
+ */
+static int
+sysctl_tryboot(
+	void *oldp,
+	size_t *oldlenp,
+	const void *newp,
+	size_t newlen,
+	int superuser)
+{
+	uint64_t request;
+	uint64_t armed;
+	int error;
+
+	/* A length without a value asks for nothing that can be written. */
+	if (newp == NULL && newlen != 0)
+		return EINVAL;
+
+	/* A board without a trial boot has nothing to report or set. */
+	if (tryboot_ops == NULL)
+		return ENODEV;
+
+	/* Hands root's request to the firmware. */
+	if (newp != NULL) {
+		/* Only the superuser may change how the board boots next. */
+		if (!superuser)
+			return EPERM;
+
+		/* The request is one 64-bit word. */
+		if (newlen != sizeof(request))
+			return EINVAL;
+
+		/* The request is 1, "boot the trial next", or 0, "do not". */
+		kern_memcpy(&request, newp, sizeof(request));
+		if (request > 1U)
+			return EINVAL;
+
+		/* Passes the request on to the firmware. */
+		error = tryboot_ops->set(request);
+		if (error != 0)
+			return error;
+	}
+
+	/* Asks the firmware what it holds now. */
+	armed = 0U;
+	error = tryboot_ops->get(&armed);
+	if (error != 0)
+		return error;
+
+	/* Reports the answer to a caller that asked for it. */
+	error = sysctl_output(oldp, oldlenp, &armed, sizeof(armed));
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the request is reported and any new one is in force. */
 	return 0;
 }
 
