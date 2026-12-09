@@ -2125,7 +2125,7 @@ pass_inside(
 /*
  * Reports whether a draw event lies after event and before the event that
  * ends the native passes' run of draws in the render pass (a clear of its
- * attachments or its end), barriers inside it and query ends skipped.
+ * attachments, a barrier inside it or its end), query ends skipped.
  */
 static bool
 pass_draws_after(
@@ -2133,11 +2133,18 @@ pass_draws_after(
 {
 	const struct bcm2711_vulkan_prepared_event *following;
 
-	/* The render pass's own events after event, up to what ends the run. */
+	/*
+	 * The render pass's own events after event, up to what ends the run.
+	 * The next barrier of the render pass ends it too: nothing is drawn
+	 * between the two, so the later barrier decides for the draw after
+	 * them, and a run of barriers is walked once rather than once each.
+	 */
 	for (following = event->next; following != NULL && following->pass == event->pass; following = following->next) {
 		if (following->opcode == GPU_OP_CMD_DRAW || following->opcode == GPU_OP_CMD_DRAW_INDEXED)
 			return true;
-		if (following->opcode == GPU_OP_CMD_CLEAR_ATTACHMENTS || following->opcode == GPU_OP_CMD_END_RENDER_PASS)
+		if (following->opcode == GPU_OP_CMD_CLEAR_ATTACHMENTS ||
+		    following->opcode == GPU_OP_CMD_END_RENDER_PASS ||
+		    following->opcode == GPU_OP_CMD_PIPELINE_BARRIER)
 			return false;
 	}
 
