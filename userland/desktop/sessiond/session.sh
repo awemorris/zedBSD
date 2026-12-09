@@ -12,6 +12,24 @@ for folder in Desktop Documents Downloads Pictures Music Movies; do
 	mkdir -p "$HOME/$folder"
 done
 
+# The same folders for the programs that look them up by their XDG names (as xdg-user-dirs-update writes them):
+# without the file the lookup answers HOME, so a browser would save its downloads there.  Written only when it is
+# missing, so a file the user changed is kept.
+config=${XDG_CONFIG_HOME:-$HOME/.config}
+if [ ! -e "$config/user-dirs.dirs" ]; then
+	mkdir -p "$config"
+	cat > "$config/user-dirs.dirs" <<'EOF'
+# The user's folders by their XDG names, written by the session when it found none.  Each value is
+# "$HOME/<folder>" or an absolute path; edit it to move a folder (the session does not write it again).
+XDG_DESKTOP_DIR="$HOME/Desktop"
+XDG_DOCUMENTS_DIR="$HOME/Documents"
+XDG_DOWNLOAD_DIR="$HOME/Downloads"
+XDG_PICTURES_DIR="$HOME/Pictures"
+XDG_MUSIC_DIR="$HOME/Music"
+XDG_VIDEOS_DIR="$HOME/Movies"
+EOF
+fi
+
 # The compositor, with the wallpaper when the image has one; its socket in the runtime directory.
 picture=
 [ -f /usr/share/keiland/wallpaper.png ] && picture=--wallpaper=/usr/share/keiland/wallpaper.png

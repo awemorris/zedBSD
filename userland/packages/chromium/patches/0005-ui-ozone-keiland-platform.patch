@@ -53,7 +53,7 @@
  GLOzone* HeadlessSurfaceFactory::GetGLOzone(
 --- /dev/null
 +++ b/ui/ozone/platform/keiland/BUILD.gn
-@@ -0,0 +1,72 @@
+@@ -0,0 +1,74 @@
 +# Copyright 2026 The Chromium Authors and zedBSD Authors
 +# Use of this source code is governed by a BSD-style license that can be
 +# found in the LICENSE file.
@@ -71,6 +71,8 @@
 +    "client_native_pixmap_factory_keiland.h",
 +    "keiland_event_reader.cc",
 +    "keiland_event_reader.h",
++    "keiland_file_chooser.cc",
++    "keiland_file_chooser.h",
 +    "keiland_input_method_context.cc",
 +    "keiland_input_method_context.h",
 +    "keiland_native_pixmap.cc",
@@ -1858,13 +1860,14 @@
 +#endif  // UI_OZONE_PLATFORM_KEILAND_KEILAND_TITLEBAR_H_
 --- /dev/null
 +++ b/ui/ozone/platform/keiland/keiland_window.cc
-@@ -0,0 +1,1727 @@
+@@ -0,0 +1,1732 @@
 +// Copyright 2026 The Chromium Authors and zedBSD Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
 +
 +#include "ui/ozone/platform/keiland/keiland_window.h"
 +
++#include "ui/ozone/platform/keiland/keiland_file_chooser.h"
 +#include "ui/ozone/platform/keiland/keiland_input_method_context.h"
 +#include "ui/ozone/platform/keiland/keiland_titlebar.h"
 +
@@ -2160,6 +2163,8 @@
 +    reader_->StopReading();
 +    reader_.reset();
 +  }
++  // Before the connection closes; a chooser still open is answered.
++  file_chooser_.reset();
 +  if (widget_ != gfx::kNullAcceleratedWidget) {
 +    manager_->RemoveWindow(widget_);
 +  }
@@ -2504,6 +2509,8 @@
 +      this, display_, kl_window_toplevel(window_),
 +      base::BindRepeating(&KeilandWindow::Flush,
 +                          weak_ptr_factory_.GetWeakPtr()));
++  file_chooser_ = std::make_unique<KeilandFileChooser>(
++      this, display_, kl_window_toplevel(window_), kApplicationId);
 +  widget_ = manager_->AddWindow(this, display_, kl_window_surface(window_));
 +  // Told at the binding (above), before the widget existed.
 +  if (has_overlay_caps_) {
@@ -3588,7 +3595,7 @@
 +}  // namespace ui
 --- /dev/null
 +++ b/ui/ozone/platform/keiland/keiland_window.h
-@@ -0,0 +1,241 @@
+@@ -0,0 +1,244 @@
 +// Copyright 2026 The Chromium Authors and zedBSD Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -3632,6 +3639,7 @@
 +namespace ui {
 +
 +class KeilandEventReader;
++class KeilandFileChooser;
 +class KeilandInputMethodContext;
 +class KeilandTitlebar;
 +class KeilandWindowManager;
@@ -3823,6 +3831,8 @@
 +  base::flat_map<int32_t, gfx::PointF> touch_points_;
 +
 +  std::unique_ptr<KeilandTitlebar> titlebar_;
++  // The file chooser over this window (a toplevel's only).
++  std::unique_ptr<KeilandFileChooser> file_chooser_;
 +  raw_ptr<KeilandInputMethodContext> text_input_client_ = nullptr;
 +  base::WeakPtrFactory<KeilandWindow> weak_ptr_factory_{this};
 +};
@@ -4782,3 +4792,234 @@
    bool allow_sync_and_real_buffer_page_flip_testing() const {
      return allow_sync_and_real_buffer_page_flip_testing_;
    }
+--- /dev/null
++++ b/ui/ozone/platform/keiland/keiland_file_chooser.cc
+@@ -0,0 +1,143 @@
++// Copyright 2026 The Chromium Authors and zedBSD Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "ui/ozone/platform/keiland/keiland_file_chooser.h"
++
++#include <keiland/keiland_file_chooser.h>
++#include <wayland-client.h>
++
++#include <algorithm>
++#include <cerrno>
++#include <vector>
++
++#include "base/functional/bind.h"
++#include "base/logging.h"
++#include "base/task/single_thread_task_runner.h"
++#include "ui/platform_window/platform_window.h"
++
++namespace ui {
++
++namespace {
++
++constexpr kl_file_chooser_listener kListener = {
++    &KeilandFileChooser::OnDone,
++};
++
++static_assert(kKeilandFileChooserFiltersMax == KL_FILE_CHOOSER_FILTERS_MAX);
++
++unsigned ToChooserMode(KeilandFileChooserParams::Mode mode) {
++  switch (mode) {
++    case KeilandFileChooserParams::Mode::kOpen:
++      return KL_FILE_CHOOSER_OPEN;
++    case KeilandFileChooserParams::Mode::kSave:
++      return KL_FILE_CHOOSER_SAVE;
++    case KeilandFileChooserParams::Mode::kFolder:
++      return KL_FILE_CHOOSER_FOLDER;
++  }
++  return KL_FILE_CHOOSER_OPEN;
++}
++
++// An empty string is "not given" to libkeiland.
++const char* OrNull(const std::string& text) {
++  return text.empty() ? nullptr : text.c_str();
++}
++
++}  // namespace
++
++KeilandFileChooser::KeilandFileChooser(PlatformWindow* window,
++                                       wl_display* display,
++                                       xdg_toplevel* toplevel,
++                                       const char* application)
++    : window_(window),
++      display_(display),
++      toplevel_(toplevel),
++      application_(application) {
++  SetKeilandFileChooserExtension(window_, this);
++}
++
++KeilandFileChooser::~KeilandFileChooser() {
++  SetKeilandFileChooserExtension(window_, nullptr);
++  // The window goes: a chooser still open goes with it, not chosen.
++  if (chooser_) {
++    Answer(false, std::string(), 0);
++  }
++}
++
++base::OnceClosure KeilandFileChooser::OpenFileChooser(
++    const KeilandFileChooserParams& params,
++    DoneCallback done) {
++  if (chooser_) {
++    return base::OnceClosure();
++  }
++
++  // The filters point into `params`; libkeiland copies them.
++  const size_t filter_count =
++      std::min(params.filters.size(), kKeilandFileChooserFiltersMax);
++  std::vector<kl_file_filter> filters(filter_count);
++  for (size_t i = 0; i < filter_count; ++i) {
++    filters[i].label = params.filters[i].label.c_str();
++    filters[i].extensions = OrNull(params.filters[i].extensions);
++  }
++
++  kl_file_chooser_options options = {};
++  options.mode = ToChooserMode(params.mode);
++  options.title = OrNull(params.title);
++  options.application = application_;
++  options.folder = OrNull(params.folder);
++  if (params.mode == KeilandFileChooserParams::Mode::kSave) {
++    options.name = OrNull(params.name);
++  }
++  options.filters = filter_count ? filters.data() : nullptr;
++  options.filter_count = filter_count;
++  options.filter = params.filter < filter_count ? params.filter : 0;
++
++  kl_file_chooser* chooser =
++      kl_file_chooser_open(display_, toplevel_, &options, &kListener, this);
++  if (!chooser) {
++    LOG(ERROR) << "kl_file_chooser_open failed (errno=" << errno << ")";
++    return base::OnceClosure();
++  }
++
++  chooser_ = chooser;
++  done_ = std::move(done);
++  ++serial_;
++  return base::BindOnce(&KeilandFileChooser::Close,
++                        weak_ptr_factory_.GetWeakPtr(), serial_);
++}
++
++// static
++void KeilandFileChooser::OnDone(void* data,
++                                kl_file_chooser* chooser,
++                                unsigned result,
++                                const char* path,
++                                size_t filter) {
++  auto* self = static_cast<KeilandFileChooser*>(data);
++  const bool chosen =
++      result == KL_FILE_CHOOSER_CHOSEN && path != nullptr && path[0] != '\0';
++  // libkeiland lets the chooser be destroyed from its callback; `path` is
++  // copied before.
++  self->Answer(chosen, chosen ? std::string(path) : std::string(), filter);
++}
++
++void KeilandFileChooser::Close(uint32_t serial) {
++  if (!chooser_ || serial != serial_) {
++    return;
++  }
++  kl_file_chooser_destroy(chooser_.ExtractAsDangling());
++  done_.Reset();
++  wl_display_flush(display_);
++}
++
++void KeilandFileChooser::Answer(bool chosen,
++                                const std::string& path,
++                                size_t filter) {
++  kl_file_chooser_destroy(chooser_.ExtractAsDangling());
++  wl_display_flush(display_);
++  if (done_) {
++    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
++        FROM_HERE, base::BindOnce(std::move(done_), chosen, path, filter));
++  }
++}
++
++}  // namespace ui
+--- /dev/null
++++ b/ui/ozone/platform/keiland/keiland_file_chooser.h
+@@ -0,0 +1,82 @@
++// Copyright 2026 The Chromium Authors and zedBSD Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++// Ozone-side implementation of KeilandFileChooserExtension backed by
++// libkeiland's file chooser (kl_file_chooser_open).
++
++#ifndef UI_OZONE_PLATFORM_KEILAND_KEILAND_FILE_CHOOSER_H_
++#define UI_OZONE_PLATFORM_KEILAND_KEILAND_FILE_CHOOSER_H_
++
++#include <cstddef>
++#include <cstdint>
++#include <string>
++
++#include "base/memory/raw_ptr.h"
++#include "base/memory/weak_ptr.h"
++#include "ui/platform_window/extensions/keiland_file_chooser_extension.h"
++
++struct kl_file_chooser;
++struct wl_display;
++struct xdg_toplevel;
++
++namespace ui {
++
++class PlatformWindow;
++
++// The file chooser of one toplevel window: at most one chooser at a time,
++// a window of its own on the window's Wayland connection, hung under the
++// window's title bar.  Its objects live on the connection's default queue,
++// so it runs and answers while the window dispatches (kl_window_dispatch);
++// the answer is posted to the window's thread, so the listener never runs
++// inside a Wayland dispatch.  It must be destroyed before the connection
++// is closed: a chooser still open then is closed and answered as not
++// chosen.
++class KeilandFileChooser : public KeilandFileChooserExtension {
++ public:
++  KeilandFileChooser(PlatformWindow* window,
++                     wl_display* display,
++                     xdg_toplevel* toplevel,
++                     const char* application);
++
++  KeilandFileChooser(const KeilandFileChooser&) = delete;
++  KeilandFileChooser& operator=(const KeilandFileChooser&) = delete;
++
++  ~KeilandFileChooser() override;
++
++  // KeilandFileChooserExtension:
++  base::OnceClosure OpenFileChooser(const KeilandFileChooserParams& params,
++                                    DoneCallback done) override;
++
++  // The listener of kl_file_chooser (libkeiland calls it): the answer, once.
++  static void OnDone(void* data,
++                     kl_file_chooser* chooser,
++                     unsigned result,
++                     const char* path,
++                     size_t filter);
++
++ private:
++  // Closes the chooser `serial` names, without an answer, if it is still
++  // the one open.
++  void Close(uint32_t serial);
++
++  // Destroys the open chooser and posts `done_` with the answer.
++  void Answer(bool chosen, const std::string& path, size_t filter);
++
++  raw_ptr<PlatformWindow> window_;
++  raw_ptr<wl_display> display_;
++  raw_ptr<xdg_toplevel> toplevel_;
++  const char* const application_;
++
++  // The chooser open (null when none), who hears its answer, and its number,
++  // so that a closure of an earlier chooser does not close a later one.
++  raw_ptr<kl_file_chooser> chooser_ = nullptr;
++  DoneCallback done_;
++  uint32_t serial_ = 0;
++
++  base::WeakPtrFactory<KeilandFileChooser> weak_ptr_factory_{this};
++};
++
++}  // namespace ui
++
++#endif  // UI_OZONE_PLATFORM_KEILAND_KEILAND_FILE_CHOOSER_H_
