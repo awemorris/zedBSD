@@ -941,6 +941,8 @@ amdrdna_display_frames_grow(
 		for (at = 0U; at < bytes / DISPLAY_PIXEL_BYTES; at++)
 			words[at] = DISPLAY_BLACK;
 	}
+
+	/* Makes sure the black reached the memory before the plane may read it. */
 	amdrdna_host_path_flush(device);
 
 	/* Which old frame the plane reads, if one. */
@@ -950,6 +952,7 @@ amdrdna_display_frames_grow(
 
 	spin_unlock_irqrestore(&display->lock, irq);
 
+	/* The old frame whose address the plane was last asked to read; none when it reads another surface. */
 	shown = AMDRDNA_DISPLAY_FRAMES;
 	for (frame = 0U; frame < AMDRDNA_DISPLAY_FRAMES; frame++) {
 		address = amdrdna_display_address(device, display->frames[frame]);
@@ -963,6 +966,8 @@ amdrdna_display_frames_grow(
 		old[frame] = display->frames[frame];
 		display->frames[frame] = taken[frame];
 	}
+
+	/* The frames' size is the new one. */
 	display->frame_bytes = bytes;
 
 	/* The plane moves off an old frame before it is given back; one that did not move keeps the old frames. */
@@ -978,6 +983,8 @@ amdrdna_display_frames_grow(
 	/* The old frames go back to the pool. */
 	for (frame = 0U; frame < AMDRDNA_DISPLAY_FRAMES; frame++)
 		amdrdna_vram_give(device, true, old[frame], old_bytes);
+
+	/* Says what the frames grew to. */
 	amdrdna_mark("display frames: grown from %lluB to %lluB each", (unsigned long long)old_bytes, (unsigned long long)bytes);
 
 	/* Succeeded: the frames hold the size. */
@@ -1594,6 +1601,8 @@ amdrdna_display_connected_set(
 		display->topology++;
 		changed = true;
 	}
+
+	/* The topology the waiters are told of. */
 	topology = display->topology;
 
 	spin_unlock_irqrestore(&display->lock, irq);
@@ -2381,6 +2390,7 @@ display_hotplug(
 	uint32_t status;
 	bool level;
 	bool changed;
+	bool busy;
 
 	/* Only the console's line is the driver's. */
 	display = &device->display;
@@ -2391,6 +2401,8 @@ display_hotplug(
 	if (line >= AMDRDNA_HOTPLUG_SHORT_FIRST) {
 		if (line - AMDRDNA_HOTPLUG_SHORT_FIRST != display->hotplug)
 			return;
+
+		/* Acknowledges the pulse, keeping the line's level. */
 		irq = spin_lock_irqsave(&display->lock);
 
 		word = display_read(device, AMDRDNA_DCN_HOTPLUG_CONTROL, display->hotplug);
@@ -2399,7 +2411,8 @@ display_hotplug(
 		spin_unlock_irqrestore(&display->lock, irq);
 
 		/* The pulses the driver's own link work causes answer it; the others are the receiver's. */
-		if (display->short_on && !__atomic_load_n(&display->link.busy, __ATOMIC_ACQUIRE))
+		busy = __atomic_load_n(&display->link.busy, __ATOMIC_ACQUIRE);
+		if (display->short_on && !busy)
 			amdrdna_hotplug_short_request(device);
 		return;
 	}

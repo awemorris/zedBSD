@@ -409,6 +409,7 @@ present_query(
 	uint64_t largest_bytes;
 	uint32_t largest_width;
 	uint32_t largest_height;
+	bool has_preferred;
 	bool connected;
 
 	UNUSED_PARAMETER(session);
@@ -492,7 +493,8 @@ present_query(
 		request->max_frame_bytes = largest_bytes;
 		request->max_width = largest_width;
 		request->max_height = largest_height;
-		if (amdrdna_sink_preferred(sink, &preferred)) {
+		has_preferred = amdrdna_sink_preferred(sink, &preferred);
+		if (has_preferred) {
 			request->preferred_width = preferred.width;
 			request->preferred_height = preferred.height;
 		}
@@ -1460,7 +1462,7 @@ present_firmware_mode(
 	bool firmware;
 	int error;
 
-	/* Only after a mode set of the lease that left another mode. */
+	/* Sets the firmware's mode again unless it already runs (a mode set of the lease may have left another). */
 	display = &node->device->display;
 	mutex_lock(&display->mode_lock);
 
