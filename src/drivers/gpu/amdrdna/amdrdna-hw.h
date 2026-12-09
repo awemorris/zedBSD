@@ -890,12 +890,17 @@ struct amdrdna_vbios_owner {
 	uint16_t product;
 };
 
+/* The display clock's levels a board's power table lists. */
+#define AMDRDNA_POWER_DISPLAY_LEVELS	8U
+
 /*
  * What the board's power table says about temperatures, read while the
  * table is put together for the unit's firmware: the limits of the edge,
  * the hotspot and the memory and the shutdown temperature, all in degrees
- * Celsius, the kind of thermal controller the board has (0 for none), and
- * the features the table asks the firmware to run (low and high words).
+ * Celsius, the kind of thermal controller the board has (0 for none), the
+ * features the table asks the firmware to run (low and high words), and
+ * the display clock's levels in MHz (0 for a level the table leaves
+ * empty), which the display reads when the firmware does not run them.
  */
 struct amdrdna_power_limits {
 	unsigned edge;
@@ -905,6 +910,7 @@ struct amdrdna_power_limits {
 	unsigned controller;
 	uint32_t features_low;
 	uint32_t features_high;
+	uint16_t display_levels_mhz[AMDRDNA_POWER_DISPLAY_LEVELS];
 };
 
 /*
@@ -1804,6 +1810,10 @@ int
 amdrdna_mode_plan(
 	const struct amdrdna_mode_plan_input *input,
 	struct amdrdna_mode_plan *plan);
+
+uint32_t
+amdrdna_mode_display_quarters(
+	uint32_t pixel_khz);
 
 int
 amdrdna_vbios_connector(

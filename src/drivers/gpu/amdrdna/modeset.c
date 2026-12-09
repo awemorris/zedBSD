@@ -254,6 +254,41 @@
 #define MODESET_VCO_DEFAULT_KHZ		3850000U
 
 /*
+ * A change of the clock generator's dividers: the display clock's change
+ * done (bit 19) and the pipe clock's (bit 20), polled every 50 us for up
+ * to 100 ms and every 5 us for up to 500 us as the reference driver does.
+ *
+ * Values referenced: Linux v7.2
+ * drivers/gpu/drm/amd/include/asic_reg/dcn/dcn_2_0_0_sh_mask.h
+ * (DENTIST_DISPCLK_CNTL: DENTIST_DISPCLK_CHG_DONE, DENTIST_DPPCLK_CHG_DONE)
+ * and drivers/gpu/drm/amd/display/dc/clk_mgr/dcn20/dcn20_clk_mgr.c
+ * (dcn20_update_clocks_update_dentist).
+ */
+#define MODESET_DISPLAY_CHANGE_DONE	0x00080000U
+#define MODESET_PIPE_CHANGE_DONE	0x00100000U
+#define MODESET_DISPLAY_CHANGE_STEP_US	50U
+#define MODESET_DISPLAY_CHANGE_WAIT_US	100000U
+#define MODESET_PIPE_CHANGE_STEP_US	5U
+#define MODESET_PIPE_CHANGE_WAIT_US	500U
+
+/*
+ * The power side's messages for the display clock: the hard minimum
+ * (which gives the clock's voltage; the clock in the high 16 bits, MHz in
+ * the low 16), the display clock's number, and the level index that asks
+ * how many levels a clock has.
+ *
+ * Values referenced: Linux v7.2
+ * drivers/gpu/drm/amd/pm/swsmu/inc/pmfw_if/smu_v11_0_ppsmc.h
+ * (PPSMC_MSG_SetHardMinByFreq),
+ * drivers/gpu/drm/amd/pm/swsmu/inc/pmfw_if/smu11_driver_if_navi10.h
+ * (PPCLK_DISPCLK) and drivers/gpu/drm/amd/pm/swsmu/smu11/smu_v11_0.c
+ * (smu_v11_0_display_clock_voltage_request, smu_v11_0_get_dpm_level_count).
+ */
+#define MODESET_SMU_FLOOR		0x1cU
+#define MODESET_SMU_DISPLAY_CLOCK	6U
+#define MODESET_SMU_LEVEL_COUNT		0xffU
+
+/*
  * The video BIOS's clock routine (its place in the command list: 41), its
  * frequency command (0), and the clocks read through it: the data return
  * clock (PLL 0, clock 5) and the memory clock (PLL 1, clock 0).
@@ -349,6 +384,9 @@ static void modeset_listed(const struct amdrdna_sink *sink, struct amdrdna_timin
 static bool modeset_good(const struct modeset_check *check);
 static int modeset_bios_clock(struct amdrdna_device *device, uint32_t pll, uint32_t clock, uint32_t *khz);
 static uint32_t modeset_divider(uint32_t id);
+static uint32_t modeset_divider_id(uint32_t quarters);
+static uint32_t modeset_vco_khz(struct amdrdna_device *device);
+static int modeset_clocks_raise(struct amdrdna_device *device, const struct amdrdna_mode_plan_input *input);
 static void modeset_timing_now(struct amdrdna_device *device, const struct modeset_pipe *pipe, struct amdrdna_timing *timing);
 static const struct amdrdna_timing *modeset_other(struct amdrdna_device *device, const struct modeset_pipe *pipe, const struct amdrdna_timing *now);
 static int modeset_switch(struct amdrdna_device *device, const struct modeset_pipe *pipe, const struct amdrdna_timing *timing, const struct amdrdna_mode_plan *plan, uint32_t reference_khz, uint32_t pitch_pixels);
@@ -599,12 +637,8 @@ amdrdna_mode_clocks(
 	if ((word & MODESET_TIMER_DIVIDER_FIELD) == 2U)
 		input->reference_khz = crystal_khz / 2U;
 
-	/* The display clock generator's VCO: its multiplier (9 integer bits, 16 fraction bits) times 100 MHz. */
-	word = amdrdna_read(device, MODESET_VCO_REGISTER);
-	vco_khz = (word & MODESET_VCO_WHOLE_FIELD) * MODESET_VCO_REFERENCE_KHZ;
-	vco_khz += (uint32_t)(((uint64_t)(word >> MODESET_VCO_FRACTION_SHIFT) * MODESET_VCO_REFERENCE_KHZ) >> 16);
-	if (vco_khz == 0U)
-		vco_khz = MODESET_VCO_DEFAULT_KHZ;
+	/* The display clock generator's VCO. */
+	vco_khz = modeset_vco_khz(device);
 
 	/* The display and pipe clocks: the VCO over each divider (in quarters). */
 	word = modeset_read(device, AMDRDNA_DCN_DISPLAY_CLOCK_DIVIDER, 0U);
@@ -755,12 +789,17 @@ amdrdna_mode_set(
 	error = modeset_input(device, timing, pitch_pixels, &input);
 	if (error != 0)
 		return error;
-	error = amdrdna_mode_plan(&input, &plan);
+	error = amdrdna_mode_plan_lifted(device, &input, &plan);
 	if (error != 0) {
 		amdrdna_mark("mode set refused: the plan refuses %ux%u at %ukHz (%d)", timing->width, timing->height,
 		    (unsigned)timing->pixel_khz, error);
 		return ERANGE;
 	}
+
+	/* The display and pipe clocks the plan was worked out with, raised before anything changes. */
+	error = modeset_clocks_raise(device, &input);
+	if (error != 0)
+		return error;
 
 	/* The whole sequence, then a look at the picture. */
 	error = modeset_switch(device, &pipe, timing, &plan, input.reference_khz, pitch_pixels);
@@ -932,6 +971,167 @@ amdrdna_mode_output(
 	device->display.output_dark = false;
 
 	/* Succeeded: the output is lit again. */
+	return 0;
+}
+
+/*
+ * Reads the levels the power side runs the display clock at (or, when it
+ * does not run them, the levels the board's power table lists) and keeps
+ * the highest as the display clock's ceiling, the clock a mode set may
+ * raise the display and pipe clocks to.  Without either the ceiling stays
+ * 0 and the clocks are never raised.
+ *
+ * Procedure referenced: Linux v7.2
+ * drivers/gpu/drm/amd/pm/swsmu/smu11/navi10_ppt.c
+ * (navi10_set_default_dpm_table: the display clock's table) and
+ * smu11/smu_v11_0.c (smu_v11_0_display_clock_voltage_request: no voltage
+ * request while the display clock's levels are off).
+ */
+void
+amdrdna_mode_clock_levels(
+	struct amdrdna_device *device)
+{
+	const uint16_t *levels;
+	unsigned at;
+	uint32_t count;
+	uint32_t lowest;
+	uint32_t highest;
+	int error;
+
+	/* How many levels, the lowest and the highest. */
+	count = 0U;
+	lowest = 0U;
+	highest = 0U;
+	error = amdrdna_smu_clock_level(device, MODESET_SMU_DISPLAY_CLOCK, MODESET_SMU_LEVEL_COUNT, &count);
+	if (error == 0 && count == 0U)
+		error = EIO;
+	if (error == 0)
+		error = amdrdna_smu_clock_level(device, MODESET_SMU_DISPLAY_CLOCK, 0U, &lowest);
+	if (error == 0)
+		error = amdrdna_smu_clock_level(device, MODESET_SMU_DISPLAY_CLOCK, count - 1U, &highest);
+
+	/* The power side's levels: the highest is the ceiling. */
+	if (error == 0) {
+		device->display.clock_ceiling_khz = highest * 1000U;
+		amdrdna_mark("display clock levels: %u from %u to %uMHz", (unsigned)count, (unsigned)lowest, (unsigned)highest);
+		return;
+	}
+
+	/*
+	 * The power side does not run the display clock's levels (the voltage
+	 * then stays where the firmware left it, as with the reference driver
+	 * when the display clock's levels are off): the board's power table
+	 * lists them, and its highest is the ceiling.
+	 */
+	device->display.clock_ceiling_khz = 0U;
+	if (!device->thermal.table_built) {
+		amdrdna_mark("display clock levels: not read (%d) and no power table; the display clock stays as the firmware set it", error);
+		return;
+	}
+	levels = device->thermal.limits.display_levels_mhz;
+	for (at = 0U; at < AMDRDNA_POWER_DISPLAY_LEVELS; at++) {
+		if (levels[at] > highest)
+			highest = levels[at];
+	}
+	device->display.clock_ceiling_khz = highest * 1000U;
+	amdrdna_mark("display clock levels: the power side's not read (%d); the power table's %u %u %u %u %u %u %u %u MHz",
+	    error,
+	    (unsigned)levels[0],
+	    (unsigned)levels[1],
+	    (unsigned)levels[2],
+	    (unsigned)levels[3],
+	    (unsigned)levels[4],
+	    (unsigned)levels[5],
+	    (unsigned)levels[6],
+	    (unsigned)levels[7]);
+}
+
+/*
+ * Works out the display plan of a plan's input, raising its display and
+ * pipe clocks when the board's are too slow: first to the display clock
+ * the pixel clock needs (at a step of the clock generator), then through
+ * the display clock's states the reference driver plans this engine with,
+ * up to the display clock's ceiling, until the plan takes the mode.  The
+ * input keeps the clocks of the plan that worked (the board's when none
+ * did), which a mode set then raises the board's clocks to.
+ *
+ * Returns 0, or the plan's error at the board's clocks.
+ *
+ * Values referenced: Linux v7.2
+ * drivers/gpu/drm/amd/display/dc/dml/dcn20/dcn20_fpu.c (dcn2_0_soc: the
+ * display clock of each state, 513, 642, 734, 1100 and 1284 MHz).
+ */
+int
+amdrdna_mode_plan_lifted(
+	struct amdrdna_device *device,
+	struct amdrdna_mode_plan_input *input,
+	struct amdrdna_mode_plan *plan)
+{
+	static const uint32_t states_mhz[] = { 513U, 642U, 734U, 1100U, 1284U };
+	uint32_t candidates[1U + sizeof(states_mhz) / sizeof(states_mhz[0])];
+	uint32_t base_display_khz;
+	uint32_t base_pipe_khz;
+	uint32_t quarters;
+	uint32_t vco_khz;
+	uint32_t ceiling_khz;
+	unsigned count;
+	unsigned at;
+	int first_error;
+	int error;
+
+	/* The plan at the board's clocks first. */
+	first_error = amdrdna_mode_plan(input, plan);
+	if (first_error == 0)
+		return 0;
+
+	/* No ceiling: the clocks are not raised. */
+	ceiling_khz = device->display.clock_ceiling_khz;
+	if (ceiling_khz == 0U)
+		return first_error;
+
+	/* The candidates: the step the pixel clock needs, then each state's step that is not slower. */
+	vco_khz = modeset_vco_khz(device);
+	count = 0U;
+	quarters = amdrdna_mode_display_quarters(input->pixel_khz);
+	if (quarters != 0U) {
+		candidates[count] = (uint32_t)((uint64_t)vco_khz * 4U / modeset_divider(modeset_divider_id(quarters)));
+		count++;
+	}
+	for (at = 0U; at < sizeof(states_mhz) / sizeof(states_mhz[0]); at++) {
+		quarters = (uint32_t)((uint64_t)vco_khz * 4U / (states_mhz[at] * 1000U));
+		candidates[count] = (uint32_t)((uint64_t)vco_khz * 4U / modeset_divider(modeset_divider_id(quarters)));
+		count++;
+	}
+
+	/* Each faster candidate within the ceiling, until the plan takes the mode. */
+	base_display_khz = input->display_khz;
+	base_pipe_khz = input->pipe_khz;
+	for (at = 0U; at < count; at++) {
+		if (candidates[at] > ceiling_khz)
+			continue;
+		if (candidates[at] <= base_display_khz && candidates[at] <= base_pipe_khz)
+			continue;
+
+		/* The clocks raised to the candidate (a faster one of the board's stays). */
+		input->display_khz = base_display_khz;
+		if (candidates[at] > input->display_khz)
+			input->display_khz = candidates[at];
+		input->pipe_khz = base_pipe_khz;
+		if (candidates[at] > input->pipe_khz)
+			input->pipe_khz = candidates[at];
+		error = amdrdna_mode_plan(input, plan);
+		if (error == 0)
+			return 0;
+	}
+
+	/* No candidate worked: the board's clocks again, and the plan's answer at them. */
+	input->display_khz = base_display_khz;
+	input->pipe_khz = base_pipe_khz;
+	error = amdrdna_mode_plan(input, plan);
+	if (error != 0)
+		return first_error;
+
+	/* Succeeded: the plan at the board's clocks. */
 	return 0;
 }
 
@@ -1122,6 +1322,150 @@ modeset_divider(
 
 	/* Succeeded: the last range. */
 	return 248U + 264U * (id - 0x7eU);
+}
+
+/*
+ * Gives the clock generator's divider id of a divider in quarters: the id
+ * of the largest divider the generator has that is not larger, so the
+ * clock is not slower than asked.
+ *
+ * Procedure referenced: Linux v7.2
+ * drivers/gpu/drm/amd/display/dc/clk_mgr/dcn20/dcn20_clk_mgr.c
+ * (dentist_get_did_from_divider).
+ */
+static uint32_t
+modeset_divider_id(
+	uint32_t quarters)
+{
+	/* Below the first range: its first id. */
+	if (quarters < 8U)
+		return 0x08U;
+
+	/* One id a quarter, two quarters an id, four quarters an id. */
+	if (quarters < 64U)
+		return quarters;
+	if (quarters < 128U)
+		return 0x40U + (quarters - 64U) / 2U;
+	if (quarters < 248U)
+		return 0x60U + (quarters - 128U) / 4U;
+
+	/* Succeeded: the last range's first id. */
+	return 0x7eU;
+}
+
+/* Reads the display clock generator's VCO: its multiplier (9 integer bits, 16 fraction bits) times 100 MHz. */
+static uint32_t
+modeset_vco_khz(
+	struct amdrdna_device *device)
+{
+	uint32_t word;
+	uint32_t vco_khz;
+
+	/* The multiplier's whole and fraction parts times the reference. */
+	word = amdrdna_read(device, MODESET_VCO_REGISTER);
+	vco_khz = (word & MODESET_VCO_WHOLE_FIELD) * MODESET_VCO_REFERENCE_KHZ;
+	vco_khz += (uint32_t)(((uint64_t)(word >> MODESET_VCO_FRACTION_SHIFT) * MODESET_VCO_REFERENCE_KHZ) >> 16);
+	if (vco_khz == 0U)
+		vco_khz = MODESET_VCO_DEFAULT_KHZ;
+
+	/* Succeeded: the VCO. */
+	return vco_khz;
+}
+
+/*
+ * Raises the board's display and pipe clocks to a plan input's, when they
+ * are slower: the display clock's voltage first (the power side's floor;
+ * a refusal is only said, the voltage then stays where the firmware left
+ * it), then the display clock's divider and the pipe clock's, each waited
+ * for.  Clocks are never lowered here.  Returns 0, or EIO when a divider's
+ * change did not finish.
+ *
+ * Procedure referenced: Linux v7.2
+ * drivers/gpu/drm/amd/display/dc/clk_mgr/dcn20/dcn20_clk_mgr.c
+ * (dcn2_update_clocks: the voltage by the display clock before the
+ * dividers; dcn20_update_clocks_update_dentist).
+ */
+static int
+modeset_clocks_raise(
+	struct amdrdna_device *device,
+	const struct amdrdna_mode_plan_input *input)
+{
+	struct amdrdna_mode_plan_input now;
+	uint32_t vco_khz;
+	uint32_t display_id;
+	uint32_t pipe_id;
+	uint32_t word;
+	uint32_t mhz;
+	unsigned waited;
+	int floor_error;
+	int error;
+
+	/* The clocks the board runs now; nothing to do when they are as fast. */
+	now = (struct amdrdna_mode_plan_input){ 0 };
+	error = amdrdna_mode_clocks(device, &now);
+	if (error != 0)
+		return error;
+	if (input->display_khz <= now.display_khz && input->pipe_khz <= now.pipe_khz)
+		return 0;
+
+	/* The voltage of the faster clock, in whole MHz. */
+	mhz = input->display_khz;
+	if (input->pipe_khz > mhz)
+		mhz = input->pipe_khz;
+	mhz = (mhz + 999U) / 1000U;
+	floor_error = amdrdna_smu_message(device, MODESET_SMU_FLOOR, (MODESET_SMU_DISPLAY_CLOCK << 16) | mhz, NULL);
+	if (floor_error != 0)
+		amdrdna_mark("display clocks note: the display clock's floor of %uMHz was refused (%d)", (unsigned)mhz, floor_error);
+
+	/* The dividers of the two clocks (the VCO in quarters over each clock, rounded to the nearest). */
+	vco_khz = modeset_vco_khz(device);
+	display_id = modeset_divider_id((uint32_t)(((uint64_t)vco_khz * 4U + input->display_khz / 2U) / input->display_khz));
+	pipe_id = modeset_divider_id((uint32_t)(((uint64_t)vco_khz * 4U + input->pipe_khz / 2U) / input->pipe_khz));
+
+	/* The display clock's divider, then its change waited for. */
+	if (input->display_khz > now.display_khz) {
+		word = modeset_read(device, AMDRDNA_DCN_DISPLAY_CLOCK_DIVIDER, 0U);
+		word &= ~MODESET_DISPLAY_DIVIDER_FIELD;
+		modeset_write(device, AMDRDNA_DCN_DISPLAY_CLOCK_DIVIDER, 0U, word | display_id);
+		for (waited = 0U; waited < MODESET_DISPLAY_CHANGE_WAIT_US; waited += MODESET_DISPLAY_CHANGE_STEP_US) {
+			kern_usleep_range(MODESET_DISPLAY_CHANGE_STEP_US, MODESET_DISPLAY_CHANGE_STEP_US * 2U);
+			word = modeset_read(device, AMDRDNA_DCN_DISPLAY_CLOCK_DIVIDER, 0U);
+			if ((word & MODESET_DISPLAY_CHANGE_DONE) != 0U)
+				break;
+		}
+		if ((word & MODESET_DISPLAY_CHANGE_DONE) == 0U) {
+			amdrdna_mark("display clocks fail: the display clock's change did not finish (0x%08x)", (unsigned)word);
+			return EIO;
+		}
+	}
+
+	/* The pipe clock's divider, then its change waited for. */
+	if (input->pipe_khz > now.pipe_khz) {
+		word = modeset_read(device, AMDRDNA_DCN_DISPLAY_CLOCK_DIVIDER, 0U);
+		word &= ~(MODESET_PIPE_DIVIDER_FIELD << MODESET_PIPE_DIVIDER_SHIFT);
+		modeset_write(device, AMDRDNA_DCN_DISPLAY_CLOCK_DIVIDER, 0U, word | (pipe_id << MODESET_PIPE_DIVIDER_SHIFT));
+		for (waited = 0U; waited < MODESET_PIPE_CHANGE_WAIT_US; waited += MODESET_PIPE_CHANGE_STEP_US) {
+			kern_usleep_range(MODESET_PIPE_CHANGE_STEP_US, MODESET_PIPE_CHANGE_STEP_US * 2U);
+			word = modeset_read(device, AMDRDNA_DCN_DISPLAY_CLOCK_DIVIDER, 0U);
+			if ((word & MODESET_PIPE_CHANGE_DONE) != 0U)
+				break;
+		}
+		if ((word & MODESET_PIPE_CHANGE_DONE) == 0U) {
+			amdrdna_mark("display clocks fail: the pipe clock's change did not finish (0x%08x)", (unsigned)word);
+			return EIO;
+		}
+	}
+
+	/* Says what the clocks run at now. */
+	amdrdna_mark("display clocks raised: display %u -> %ukHz, pipe %u -> %ukHz, word 0x%08x",
+	    (unsigned)now.display_khz,
+	    (unsigned)input->display_khz,
+	    (unsigned)now.pipe_khz,
+	    (unsigned)input->pipe_khz,
+	    (unsigned)word);
+
+	/* Succeeded: the clocks are raised. */
+	return 0;
 }
 
 /* Reads the timing the timing generator runs: its totals, blanks, syncs and polarities, and the measured refresh. */

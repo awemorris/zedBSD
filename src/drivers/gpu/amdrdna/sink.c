@@ -318,6 +318,9 @@ amdrdna_a10_sink(
 	bool is_dp;
 	int error;
 
+	/* The display clock's levels, which say which modes a raised display clock carries. */
+	amdrdna_mode_clock_levels(device);
+
 	/* The sink, read into the device's record and published. */
 	sink = &device->sink;
 	error = amdrdna_sink_read(device, sink);
@@ -1245,7 +1248,8 @@ sink_limit(
 /*
  * Marks the listed modes the output shows: progressive, with known syncs,
  * inside the signal's limit, held by the display's frames (once stage A6
- * made them) and planned at the clocks the board runs.  Without the
+ * made them) and planned at the clocks the board runs, or at the raised
+ * display and pipe clocks a mode set would give the mode.  Without the
  * clocks (their routine failed) the signal's limit alone decides.
  */
 static void
@@ -1258,6 +1262,8 @@ sink_carried(
 	const struct amdrdna_display *display;
 	const struct amdrdna_timing *mode;
 	uint32_t pitch;
+	uint32_t display_khz;
+	uint32_t pipe_khz;
 	unsigned at;
 	int clock_error;
 	int error;
@@ -1269,6 +1275,8 @@ sink_carried(
 	if (clock_error != 0)
 		amdrdna_mark("A10 note: the board's clocks were not read (%d); the signal's limit alone decides", clock_error);
 	pitch = (device->gop.loader_stride != 0U) ? device->gop.loader_stride : (device->gop.pitch_word + 1U);
+	display_khz = input.display_khz;
+	pipe_khz = input.pipe_khz;
 
 	/* Each listed mode. */
 	for (at = 0U; at < sink->edid.mode_count; at++) {
@@ -1286,10 +1294,12 @@ sink_carried(
 				continue;
 		}
 
-		/* The plan at the board's clocks. */
+		/* The plan at the board's clocks, raised as a mode set would raise them for this mode. */
 		if (clock_error == 0) {
 			amdrdna_mode_timing_input(mode, pitch, &input);
-			error = amdrdna_mode_plan(&input, &plan);
+			input.display_khz = display_khz;
+			input.pipe_khz = pipe_khz;
+			error = amdrdna_mode_plan_lifted(device, &input, &plan);
 			if (error != 0)
 				continue;
 		}

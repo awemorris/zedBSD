@@ -621,7 +621,10 @@ struct amdrdna_hotplug_work {
  * set (mode_known); output_dark says a monitor's unplug turned the
  * transmitter off.  mode_lock puts the mode sets and the output's off and
  * on in one order (after the node's locks), and keeps link, the DisplayPort
- * link the driver holds lit.  aux_lock lets one AUX or I2C
+ * link the driver holds lit.  clock_ceiling_khz is the highest level the
+ * power side runs the display clock at (read once by stage A10, 0 when
+ * unknown): a mode set raises the display and pipe clocks up to it, never
+ * lowers them.  aux_lock lets one AUX or I2C
  * transfer at a time use the output's pad (the innermost lock: nothing else
  * is taken or waited for while it is held).  The frames and the
  * cursor's image are VRAM of the CPU's pool, the driver's for the GPU's
@@ -660,6 +663,7 @@ struct amdrdna_display {
 	struct mutex mode_lock;
 	struct mutex aux_lock;
 	struct amdrdna_dp_link link;
+	uint32_t clock_ceiling_khz;
 	uint64_t frames[AMDRDNA_DISPLAY_FRAMES];
 	uint64_t frame_bytes;
 	uint64_t cursor_vram;
@@ -1721,6 +1725,16 @@ int
 amdrdna_mode_output(
 	struct amdrdna_device *device,
 	bool on);
+
+void
+amdrdna_mode_clock_levels(
+	struct amdrdna_device *device);
+
+int
+amdrdna_mode_plan_lifted(
+	struct amdrdna_device *device,
+	struct amdrdna_mode_plan_input *input,
+	struct amdrdna_mode_plan *plan);
 
 void
 amdrdna_timing_crc_window(
