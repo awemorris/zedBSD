@@ -40,6 +40,15 @@
 #define VULKAN_TEXTURES 8U
 
 /*
+ * The input attachments a fragment program reads, the least Vulkan
+ * allows.
+ *
+ * Value referenced: Mesa 26.2.6 src/broadcom/vulkan/v3dv_limits.h
+ * (MAX_INPUT_ATTACHMENTS).
+ */
+#define VULKAN_INPUT_ATTACHMENTS 4U
+
+/*
  * The compute interface of V3D 7.1: storage buffers a stage reads (as many
  * as a set layout holds), the shader compiler's workgroup ceiling (128
  * invocations, which the common SPIR-V frontend admits at most), its
@@ -780,6 +789,12 @@ device_properties(
 	limits->maxColorAttachments = 1;
 	if ((layout & 15U) == 7U)
 		limits->maxColorAttachments = BCM2711_NATIVE_PASS_TARGETS;
+
+	/* A 7.1 engine's fragment programs read input attachments (a 4.2 engine's compiler cannot yet fetch them). */
+	if ((layout & 15U) == 7U) {
+		limits->maxPerStageDescriptorInputAttachments = VULKAN_INPUT_ATTACHMENTS;
+		limits->maxDescriptorSetInputAttachments = VULKAN_INPUT_ATTACHMENTS;
+	}
 	limits->framebufferColorSampleCounts = VK_SAMPLE_COUNT_1_BIT;
 	limits->framebufferDepthSampleCounts = VK_SAMPLE_COUNT_1_BIT;
 	limits->framebufferStencilSampleCounts = VK_SAMPLE_COUNT_1_BIT;

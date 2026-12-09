@@ -11,6 +11,7 @@
 #include <uapi/errno.h>
 
 #include "drivers/gpu/videocore/vk/vulkan-layout.h"
+#include "drivers/gpu/videocore/vk/vulkan-resource.h"
 
 /* The shader compiler exposes finite vertex, fragment and compute descriptor and push interfaces. */
 #define VULKAN_LAYOUT_STAGES (VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT)
@@ -92,9 +93,8 @@ static bool
 inputs_admitted(
 	const struct bcm2711_vulkan_session *session)
 {
-	/* Not yet. */
-	(void)session;
-	return false;
+	/* A 7.1 engine's compiler fetches them. */
+	return bcm2711_vulkan_engine_71(session);
 }
 
 /* Copies bounded single-element bindings and independently retains every immutable sampler in canonical binding order. */
