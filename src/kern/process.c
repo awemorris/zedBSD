@@ -1843,6 +1843,15 @@ out:
 			(void)atomic_u64_fetch_add_relaxed(
 			    &event->parent->child_system_ticks, child_system_ticks);
 			process_free_mem(child);
+
+			/*
+			 * The child's address space went to the reaper when
+			 * its last thread ended.  Freeing what is still queued
+			 * here, in the parent's own context, means a parent that
+			 * reaps a child and starts the next one finds the
+			 * child's memory already given back.
+			 */
+			(void)vmspace_reap_pending();
 		}
 	}
 
@@ -2469,14 +2478,12 @@ process_thread_retired(
 	int autoreap;
 	int final_cleanup;
 	int last;
-	int waited;
 
 	/* Starts assuming this is the last thread and nothing to notify. */
 	parent = NULL;
 	dead_vmspace = NULL;
 	real_uid = 0;
 	notify = 0;
-	waited = 0;
 	autoreap = 0;
 	final_cleanup = 0;
 	last = 1;
@@ -2515,19 +2522,14 @@ process_thread_retired(
 			real_uid = process->cred->ruid;
 
 		/*
-		 * No task can enter this address space again.  A parent asleep
-		 * in wait is about to reap the zombie, and the reap frees the
-		 * space in the parent's own context, while it would only wait;
-		 * otherwise only wait-visible metadata stays in the zombie
-		 * instead of pinning all user mappings until the parent reaps
-		 * it, and the reaper frees the space on whichever CPU.
+		 * No task can enter this address space again, so the zombie
+		 * keeps only what wait reports.  A parent asleep in wait may be
+		 * waiting for another child and not reap this one for a long
+		 * time; keeping the space until then would pin every page and
+		 * swap slot of a killed process.  The reaper frees it instead.
 		 */
-		if (notify && !autoreap && parent->child_waitq.head != NULL)
-			waited = 1;
-		if (!waited) {
-			dead_vmspace = process->vmspace;
-			process->vmspace = NULL;
-		}
+		dead_vmspace = process->vmspace;
+		process->vmspace = NULL;
 
 		/* How the child ended, for the parent's SIGCHLD. */
 		if (notify) {

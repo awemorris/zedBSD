@@ -43,6 +43,19 @@
 #define stats				vm_reclaim_counters
 
 /*
+ * How long one out-of-memory decision stands, in seconds.  Within it no
+ * other process is killed, so the memory of the last victim has time to
+ * come back.
+ */
+#define VM_OOM_DECISION_SECONDS		10U
+
+/*
+ * How many decisions in a row wait for a process that is already dying and
+ * still holds memory, before the killer gives up on it and kills another.
+ */
+#define VM_OOM_DYING_WAITS		3U
+
+/*
  * Guards the page-out worker's state and the two wait queues below.
  */
 struct spinlock pageout_lock;
@@ -81,7 +94,17 @@ int pageout_requested;
 static size_t free_snapshot_pages;
 static size_t free_snapshot_taken;
 
+/*
+ * When the out-of-memory killer last decided, in scheduler ticks, whether
+ * it has decided at all, and how many decisions in a row waited for a
+ * dying process instead of killing.  Guarded by pageout_lock.
+ */
+static uint64_t oom_decided_ticks;
+static int oom_decided;
+static unsigned oom_dying_waits;
+
 static size_t vm_free_pages_exact(void);
+static void vm_oom_sample(struct process *process, uint64_t *mapped, int *dying);
 static void pageout_worker(void *argument);
 
 /*
@@ -225,7 +248,17 @@ vm_reclaim_pageout_kick(
 
 /*
  * Kills the process with the most mapped memory, sparing init and the
- * kernel.  Reports whether one was killed.
+ * kernel.  Reports whether memory is on its way back: a process was killed,
+ * or one killed earlier is still giving its memory back and is waited for.
+ *
+ * Every fault that waits long enough for a frame calls this, so several may
+ * call at once.  One decision is made per VM_OOM_DECISION_SECONDS; a caller
+ * inside that time waits for the last decision to take effect instead of
+ * killing again.  A process that is already exiting or has a SIGKILL
+ * pending is never chosen: killing it again frees nothing.  While such a
+ * process still holds memory, the killer waits for it, at most
+ * VM_OOM_DYING_WAITS decisions in a row, before it kills the next one, so
+ * one burst of pressure does not kill a chain of processes.
  */
 int
 vm_oom_kill(
@@ -235,19 +268,53 @@ vm_oom_kill(
 	struct process *victim;
 	uint64_t largest;
 	uint64_t mapped;
+	uint64_t now;
+	uint64_t interval;
+	uint64_t dying_largest;
+	unsigned long irq;
+	unsigned waits;
 	pid_t cursor;
+	pid_t dying_pid;
+	int dying;
+	int recent;
 
-	/* Walks every process for the largest address space. */
+	/* Claims this decision unless another caller made one recently. */
+	now = sched_ticks();
+	interval = kern_ms_to_ticks((uint64_t)VM_OOM_DECISION_SECONDS * 1000U);
+	irq = spin_lock_irqsave(&pageout_lock);
+	recent = oom_decided && now - oom_decided_ticks < interval;
+	if (!recent) {
+		oom_decided = 1;
+		oom_decided_ticks = now;
+	}
+	spin_unlock_irqrestore(&pageout_lock, irq);
+
+	/* The last decision's memory is still on its way: waits for it. */
+	if (recent)
+		return 1;
+
+	/*
+	 * Walks every process for the largest address space, setting aside
+	 * the ones already on their way out.
+	 */
 	victim = NULL;
 	largest = 0;
+	dying_pid = 0;
+	dying_largest = 0;
 	cursor = 1;
 	process = process_find_next_ref(cursor);
 	while (process != NULL) {
 		cursor = process->pid;
-		mapped = 0;
-		if (process->vmspace != NULL)
-			mapped = process->vmspace->mapped_virtual_bytes;
-		if (mapped > largest) {
+		vm_oom_sample(process, &mapped, &dying);
+
+		/* Remembers the dying process that still holds the most. */
+		if (dying) {
+			if (mapped > dying_largest) {
+				dying_pid = process->pid;
+				dying_largest = mapped;
+			}
+			process_release(process);
+		} else if (mapped > largest) {
 			if (victim != NULL)
 				process_release(victim);
 			victim = process;
@@ -258,6 +325,25 @@ vm_oom_kill(
 
 		/* Moves to the next process by PID. */
 		process = process_find_next_ref(cursor);
+	}
+
+	/* Counts how many decisions in a row have waited for a dying one. */
+	irq = spin_lock_irqsave(&pageout_lock);
+	waits = oom_dying_waits;
+	if (dying_pid != 0 && (victim == NULL || waits < VM_OOM_DYING_WAITS))
+		oom_dying_waits = waits + 1U;
+	else
+		oom_dying_waits = 0;
+	spin_unlock_irqrestore(&pageout_lock, irq);
+
+	/* Waits for a killed process that still holds memory. */
+	if (dying_pid != 0 && (victim == NULL || waits < VM_OOM_DYING_WAITS)) {
+		kern_logf("kern: out of memory: waiting for pid %ld to exit "
+		    "(%llu bytes mapped)\n", (long)dying_pid,
+		    (unsigned long long)dying_largest);
+		if (victim != NULL)
+			process_release(victim);
+		return 1;
 	}
 
 	/* Reports that no process could be chosen. */
@@ -356,4 +442,36 @@ pageout_worker(
 		if (failed)
 			kern_usleep_range(5000U, 10000U);
 	}
+}
+
+/*
+ * Reads, under the process lock, how much a process maps and whether it is
+ * already on its way out: exiting, a zombie, or with a SIGKILL pending.
+ */
+static void
+vm_oom_sample(
+	struct process *process,
+	uint64_t *mapped,
+	int *dying)
+{
+	unsigned long irq;
+
+	*mapped = 0;
+	*dying = 0;
+
+	/* The lock keeps the address space from being detached and freed. */
+	irq = spin_lock_irqsave(&process->lock);
+
+	if (process->vmspace != NULL)
+		*mapped = process->vmspace->mapped_virtual_bytes;
+
+	/* A process that is ending gives its memory back without help. */
+	if (process->state == PROCESS_EXITING ||
+	    process->state == PROCESS_ZOMBIE ||
+	    process->state == PROCESS_DEAD)
+		*dying = 1;
+	if (signal_process_kill_pending_locked(process))
+		*dying = 1;
+
+	spin_unlock_irqrestore(&process->lock, irq);
 }

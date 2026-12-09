@@ -123,6 +123,14 @@ signal_kill_pending(
 	const struct thread *thread);
 
 /*
+ * Reports whether a SIGKILL is pending for the process as a whole.
+ * Caller holds process->lock.
+ */
+int
+signal_process_kill_pending_locked(
+	const struct process *process);
+
+/*
  * Caller holds thread->proc->lock.
  */
 int

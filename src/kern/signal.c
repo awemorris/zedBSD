@@ -401,6 +401,28 @@ signal_kill_pending(
 }
 
 /*
+ * Reports whether a SIGKILL is pending for the process as a whole.
+ */
+int
+signal_process_kill_pending_locked(
+	const struct process *process)
+{
+	sigset_t kill;
+
+	/* No process has no signals. */
+	if (process == NULL)
+		return 0;
+
+	/* Reports the unmaskable kill. */
+	kill = SIGNAL_BIT(SIGKILL);
+	if ((process->signal_pending & kill) != 0)
+		return 1;
+
+	/* Succeeded: no kill is pending. */
+	return 0;
+}
+
+/*
  * Runs the return-to-user policy: termination, stops, and signal delivery.
  */
 void
