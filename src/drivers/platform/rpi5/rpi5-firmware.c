@@ -20,7 +20,9 @@
  * The HAL used the same mailbox to set up the framebuffer before the kernel
  * started; it uses it again only to turn the board off or reset it.  In the
  * kernel the GPU, its display and video decoder, and the HDMI audio ask the
- * firmware about the clocks it owns, possibly from different threads.  One
+ * firmware about the clocks it owns, possibly from different threads, and
+ * hw.tryboot asks it for a trial boot on the next reset (the firmware then
+ * reads tryboot.txt instead of config.txt, once).  One
  * request is in flight at a time: a busy word keeps a second caller from
  * overwriting a request the firmware is reading.
  *
@@ -38,6 +40,7 @@
 #include <kern/kcrt.h>
 #include <kern/klog.h>
 #include <kern/pmem.h>
+#include <kern/sysctl.h>
 #include <uapi/errno.h>
 
 #include "drivers/platform/rpi5/rpi5-firmware.h"
@@ -68,6 +71,17 @@
 #define MAILBOX_POLL_US			10U
 #define MAILBOX_POLL_MAX_US		20U
 #define MAILBOX_POLL_LIMIT		100000U
+
+/*
+ * The firmware's reboot flags, which the next reset reads, and the flag
+ * that makes that reset boot tryboot.txt.  The values are those of the
+ * Raspberry Pi Linux tree (include/soc/bcm2835/raspberrypi-firmware.h,
+ * RPI_FIRMWARE_GET_REBOOT_FLAGS and RPI_FIRMWARE_SET_REBOOT_FLAGS; its
+ * drivers/firmware/raspberrypi.c sets bit 0 for "reboot 0 tryboot").
+ */
+#define PROPERTY_TAG_GET_REBOOT_FLAGS	0x00030064U
+#define PROPERTY_TAG_SET_REBOOT_FLAGS	0x00038064U
+#define REBOOT_FLAG_TRYBOOT		0x00000001U
 
 /* How far the mailbox's preparation has come (firmware_state). */
 #define FIRMWARE_STATE_ABSENT		0U
@@ -113,6 +127,18 @@ static volatile unsigned firmware_state;
  * overwriting the buffer the firmware is reading.
  */
 static volatile unsigned busy;
+
+static int tryboot_get(uint64_t *armed);
+static int tryboot_set(uint64_t armed);
+
+/*
+ * What hw.tryboot reaches through this driver: the firmware's tryboot flag.
+ * Handed to the kernel once the mailbox is ready, and constant after.
+ */
+static const struct kern_tryboot_ops firmware_tryboot_ops = {
+	tryboot_get,
+	tryboot_set,
+};
 
 static int prepare_mailbox(const struct drv_fdt *fdt);
 static int claim_buffer(void);
@@ -171,6 +197,9 @@ drv_rpi5_firmware_init(
 	 * acquire sees both filled.
 	 */
 	atomic_raw_store_release(&firmware_state, FIRMWARE_STATE_READY);
+
+	/* Lets root ask for a trial boot on the next reset through hw.tryboot. */
+	kern_tryboot_ops_set(&firmware_tryboot_ops);
 
 	/* Succeeded: requests may now be sent. */
 	return 0;
@@ -572,5 +601,59 @@ read_answer(
 		values[index] = message[DRV_RPI5_FIRMWARE_WORD_VALUES + index];
 
 	/* Succeeded: values holds the answer. */
+	return 0;
+}
+
+/* Reports whether the firmware's reboot flags ask for tryboot.txt on the next reset. */
+static int
+tryboot_get(
+	uint64_t *armed)
+{
+	uint32_t values[1];
+	uint32_t answered;
+	int error;
+
+	/* Asks the firmware for its reboot flags. */
+	values[0] = 0;
+	error = drv_rpi5_firmware_property(PROPERTY_TAG_GET_REBOOT_FLAGS, values, 1, 1, &answered);
+	if (error != 0)
+		return error;
+
+	/* Refuses an answer too short to hold the flags. */
+	if (answered < 4U)
+		return EIO;
+
+	/* Reports the tryboot flag alone. */
+	*armed = 0;
+	if ((values[0] & REBOOT_FLAG_TRYBOOT) != 0)
+		*armed = 1;
+
+	/* Succeeded: armed holds the flag. */
+	return 0;
+}
+
+/* Sets or clears the firmware's tryboot flag for the next reset. */
+static int
+tryboot_set(
+	uint64_t armed)
+{
+	uint32_t values[1];
+	uint32_t answered;
+	int error;
+
+	/* The flags word: tryboot alone, or nothing. */
+	values[0] = 0;
+	if (armed != 0)
+		values[0] = REBOOT_FLAG_TRYBOOT;
+
+	/* Hands the flags to the firmware, which reads them at the next reset. */
+	error = drv_rpi5_firmware_property(PROPERTY_TAG_SET_REBOOT_FLAGS, values, 1, 1, &answered);
+	if (error != 0)
+		return error;
+
+	/* Leaves a trace of how the next reset will boot. */
+	kern_logf("rpi5-firmware: the next reset %s tryboot.txt\n", armed != 0 ? "boots" : "does not boot");
+
+	/* Succeeded: the next reset boots as asked. */
 	return 0;
 }

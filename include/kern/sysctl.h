@@ -27,8 +27,28 @@ struct kern_gpu_start_ops {
 	int (*start)(void);
 };
 
+/*
+ * What a firmware driver lets root do with the board's trial boot
+ * (hw.tryboot).
+ *
+ * A driver whose firmware can boot a trial configuration once on the next
+ * reset hands these to the kernel once, when its firmware interface is
+ * ready.  The operations live as long as the kernel.
+ */
+struct kern_tryboot_ops {
+	/* Reports whether the next reset boots the trial configuration. */
+	int (*get)(uint64_t *armed);
+
+	/* Asks for the trial boot on the next reset (1) or takes it back (0). */
+	int (*set)(uint64_t armed);
+};
+
 void
 sysctl_init(void);
+
+void
+kern_tryboot_ops_set(
+	const struct kern_tryboot_ops *ops);
 
 /*
  * Counts a GPU device whose driver has attached it and will publish its node
