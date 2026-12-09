@@ -1531,14 +1531,23 @@ build_depth(
 	struct bcm2711_vulkan_resource *image;
 	int error;
 
-	/* The same-device view's image has the pass's depth format, attachment usage, memory and size. */
+	/*
+	 * The same-device view's image has the pass's depth format, attachment
+	 * usage, memory and size.  Its aspects do not matter: an attachment
+	 * view of a depth/stencil image (a stencil-only one, as Skia makes,
+	 * too) uses both its depth and stencil.
+	 *
+	 * Procedure referenced: the Vulkan 1.0 specification (section 11.5,
+	 * VkImageSubresourceRange: when an image view of a depth/stencil image
+	 * is used as a depth/stencil framebuffer attachment, the aspectMask is
+	 * ignored and both depth and stencil image subresources are used).
+	 */
 	pass = framebuffer->owner.parent->payload;
 	view = framebuffer->depth->payload;
 	image = view->owner.parent->payload;
 	if (view->owner.device != device)
 		return EINVAL;
 	if (pass->depth_stencil.format != view->format ||
-	    view->stencil ||
 	    image->memory == NULL ||
 	    image->samples != pass->samples ||
 	    (image->usage & VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT) == 0)
@@ -1568,14 +1577,13 @@ build_depth_resolve(
 	struct bcm2711_vulkan_resource *image;
 	int error;
 
-	/* The same-device view's image has the pass's depth format, one sample, attachment usage, memory and size. */
+	/* The same-device view's image has the pass's depth format, one sample, attachment usage, memory and size (any aspects, as build_depth). */
 	pass = framebuffer->owner.parent->payload;
 	view = framebuffer->depth_resolve->payload;
 	image = view->owner.parent->payload;
 	if (view->owner.device != device)
 		return EINVAL;
 	if (pass->depth_resolved.format != view->format ||
-	    view->stencil ||
 	    image->memory == NULL ||
 	    image->samples != VK_SAMPLE_COUNT_1_BIT ||
 	    (image->usage & VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT) == 0)
