@@ -21,7 +21,8 @@
  * back, waits for the boot loader, runs the video BIOS's post on the
  * driver's runner, and sets the GPU up again as far as the stages had
  * (the memory hubs and the table, the display pipe, the secure OS and
- * its programs, the power unit, the engines and the address spaces).
+ * its programs, the power unit, the engines and the address spaces; a
+ * DisplayPort output's display pipe after the power unit).
  * Memory training is not run again: the post initializes the memory.
  *
  * The boot reset is allowed by amdrdna.reset=1, as is the recovery the
