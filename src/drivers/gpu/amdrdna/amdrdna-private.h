@@ -1729,6 +1729,67 @@ amdrdna_timing_crc_window(
 	uint32_t width,
 	uint32_t height);
 
+/*
+ * The parts of the firmware's DisplayPort output a link and its stream are
+ * driven through: the DIG back end (the link's registers) and front end
+ * (the stream's), the PHY (the transmitter), the AUX channel, the
+ * hot-plug line, the connector's and the encoder's object identifiers for
+ * the video BIOS, and the timing generator the stream follows.
+ */
+struct amdrdna_dp_pipe {
+	unsigned back;
+	unsigned front;
+	unsigned phy;
+	unsigned aux;
+	unsigned hotplug;
+	uint8_t connector_id;
+	uint8_t encoder_object;
+	unsigned timing;
+};
+
+/* dp-link.c: a DisplayPort output's link and stream (the caller holds the display's mode lock). */
+int
+amdrdna_dp_pipe_of(
+	struct amdrdna_device *device,
+	struct amdrdna_dp_pipe *pipe);
+
+int
+amdrdna_dp_pixel_clock(
+	struct amdrdna_device *device,
+	const struct amdrdna_dp_pipe *pipe,
+	uint32_t pixel_khz);
+
+void
+amdrdna_dp_stream_off(
+	struct amdrdna_device *device,
+	const struct amdrdna_dp_pipe *pipe);
+
+int
+amdrdna_dp_stream_on(
+	struct amdrdna_device *device,
+	const struct amdrdna_dp_pipe *pipe,
+	const struct amdrdna_timing *timing,
+	const struct amdrdna_dp_link *link);
+
+int
+amdrdna_dp_link_off(
+	struct amdrdna_device *device,
+	const struct amdrdna_dp_pipe *pipe,
+	struct amdrdna_dp_link *link);
+
+int
+amdrdna_dp_link_on(
+	struct amdrdna_device *device,
+	const struct amdrdna_dp_pipe *pipe,
+	uint32_t pixel_khz,
+	struct amdrdna_dp_link *link);
+
+int
+amdrdna_dp_link_check(
+	struct amdrdna_device *device,
+	const struct amdrdna_dp_pipe *pipe,
+	struct amdrdna_dp_link *link);
+
 /* sink.c: stage A10. */
 int
 amdrdna_a10_sink(
