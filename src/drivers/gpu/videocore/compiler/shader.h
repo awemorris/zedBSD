@@ -23,14 +23,15 @@
  * gl_ViewIndex, which a graphics program reads as a uniform
  * (BCM2711_SHADER_VIEW_INDEX) instead of the frontend's bound constant, so
  * one program serves every view, and an input attachment read (rewritten
- * as a texel fetch) whose coordinate is two unsigned integers.  Every
- * parse of a program for this backend asks for the same.
+ * as a texel fetch) whose coordinate is two unsigned integers.  A module
+ * of several functions (Skia's shaders have them) has its calls inlined
+ * first.  Every parse of a program for this backend asks for the same.
  */
 #define BCM2711_SHADER_SPIRV_FEATURES (DRV_GPU_SPIRV_FEATURE_SAMPLER_ARRAYS | DRV_GPU_SPIRV_FEATURE_BUFFER_ARRAYS | \
 				       DRV_GPU_SPIRV_FEATURE_STORAGE_IMAGE | DRV_GPU_SPIRV_FEATURE_COMPUTE_IMAGES | \
 				       DRV_GPU_SPIRV_FEATURE_IMAGE_ARRAYS | DRV_GPU_SPIRV_FEATURE_FRAG_DEPTH | \
 				       DRV_GPU_SPIRV_FEATURE_VIEW_INDEX | DRV_GPU_SPIRV_FEATURE_LOWER_INPUT_ATTACHMENTS | \
-				       DRV_GPU_SPIRV_FEATURE_LOWER_INPUT_UNSIGNED)
+				       DRV_GPU_SPIRV_FEATURE_LOWER_INPUT_UNSIGNED | DRV_GPU_SPIRV_FEATURE_INLINE_CALLS)
 
 /* Thirty-two scalar interface words leave room for expression registers in a two-thread shader. */
 #define BCM2711_SHADER_INTERFACE_WORDS 32U
