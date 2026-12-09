@@ -160,6 +160,14 @@ The HAL manages page tables and hardware address translations:
     next task context.
 - **Thread Local Storage (TLS)**:
   - `hal_task_set_tls(task, tls_ptr)` and `hal_task_get_tls(task)`.
+  - The HAL writes the value into the thread-pointer register unchanged on
+    x86_64, arm64 and riscv64 (`hal_task(9)`); the PowerPC layers add the
+    ABI's bias. On arm64 and riscv64 the value userland installs is the ABI's
+    thread pointer, and the loader and the C library keep the thread's control block
+    `KERN_TLS_TCB_RESERVE` bytes below it. That conversion lives in userland
+    (`kern_tls_control_from_pointer()` in `include/uapi/tls.h`), so the HAL
+    and the kernel only carry the value. The placement is in
+    [executable TLS](../specs/executable-tls.md).
 - **Registers & Debugging**:
   - `hal_task_user_regs()`: Accesses user-mode register state during syscalls or traps.
   - `hal_task_set_instruction_trap()`: Enables single-step execution.
