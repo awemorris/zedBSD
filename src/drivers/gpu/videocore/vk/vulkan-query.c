@@ -1032,7 +1032,7 @@ format_properties(
 	}
 #endif
 
-	/* The scalar frontend consumes bounded 32-bit float and integer attributes rather than foreign GPU vertex format encodings. */
+	/* The vertex fetch reads the 32-bit float and integer formats and the 8-bit and 16-bit ones of one, two or four components (bcm2711_vulkan_attribute_fetch). */
 	if (bcm2711_vulkan_attribute_components(format) != 0)
 		properties->bufferFeatures = VK_FORMAT_FEATURE_VERTEX_BUFFER_BIT;
 

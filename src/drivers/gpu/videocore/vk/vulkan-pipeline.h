@@ -138,8 +138,11 @@ struct bcm2711_vulkan_pipeline {
 int bcm2711_vulkan_pipeline_dispatch(struct bcm2711_vulkan_session *session, uint32_t opcode, uint32_t requested, struct i915_wire_reader *reader, struct i915_wire_writer *reply, int *handled);
 int bcm2711_vulkan_pipeline_state(struct bcm2711_vulkan_pipeline *pipeline, const VkGraphicsPipelineCreateInfo *info);
 
-/* The four-byte words of a vertex attribute format the fetch reads (32-bit floats or integers), zero for another format. */
+/* The components of a vertex attribute format the fetch reads, zero for another format. */
 uint32_t bcm2711_vulkan_attribute_components(VkFormat format);
+
+/* The same, with the bytes of one element and the attribute record's type and flags (bits 2 to 7 of its fifth byte). */
+uint32_t bcm2711_vulkan_attribute_fetch(VkFormat format, uint32_t *bytes, uint32_t *record);
 
 /* The bits of the one a missing fourth component of a vertex attribute format reads: 1.0 for floats, 1 for integers. */
 uint32_t bcm2711_vulkan_attribute_one(VkFormat format);

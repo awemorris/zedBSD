@@ -186,11 +186,11 @@ bcm2711_native_attribute_encode(
 	if (capacity < BCM2711_NATIVE_ATTRIBUTE_BYTES)
 		return ENOSPC;
 
-	/* Float fetches require naturally aligned, nonzero native storage. */
+	/* Fetches require four-byte aligned, nonzero native storage. */
 	if (attribute->address == 0 || (attribute->address & 3U) != 0)
 		return EINVAL;
 
-	/* Only the admitted scalar-to-four-component float formats are represented. */
+	/* Only the admitted one-to-four-component formats are represented. */
 	if (attribute->components == 0 || attribute->components > 4U)
 		return EINVAL;
 
@@ -210,17 +210,24 @@ bcm2711_native_attribute_encode(
 	if (attribute->divisor > 0xffffU)
 		return EINVAL;
 
-	/* A four-component vector is encoded as zero; type two selects float without integer conversion. */
+	/* The type and flags occupy bits 2 to 7 of the fifth byte. */
+	if ((attribute->format & ~0xfcU) != 0)
+		return EINVAL;
+
+	/*
+	 * A four-component vector is encoded as zero; the format's type and
+	 * flags, or type two (float without integer conversion).
+	 */
 	kern_memset(bytes, 0, BCM2711_NATIVE_ATTRIBUTE_BYTES);
 	write_word(bytes, attribute->address);
-	bytes[4] = (uint8_t)((attribute->components & 3U) | 8U);
+	bytes[4] = (uint8_t)((attribute->components & 3U) | (attribute->format != 0 ? attribute->format : 8U));
 	bytes[5] = (uint8_t)(attribute->coordinate_values | (attribute->vertex_values << 4));
 	bytes[6] = (uint8_t)attribute->divisor;
 	bytes[7] = (uint8_t)(attribute->divisor >> 8);
 	write_word(bytes + 8, attribute->stride);
 	write_word(bytes + 12, attribute->maximum_index);
 
-	/* Succeeded: the record fetches floats per vertex or per divisor instances, with no integer interpretation. */
+	/* Succeeded: the record fetches its format per vertex or per divisor instances. */
 	return 0;
 }
 

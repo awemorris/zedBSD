@@ -23,12 +23,19 @@
 /* One job's aggregate native staging includes page padding and every draw's independently uploaded inputs. */
 #define NATIVE_DRAW_BYTES (256ULL * 1024U * 1024U)
 
-/* One canonical location contributes leading float scalars from a checked coherent source, then Vulkan default components. */
+/*
+ * One canonical location contributes leading float scalars from a checked
+ * coherent source, then Vulkan default components; or, for an 8-bit or
+ * 16-bit format, its whole elements, which the fetch converts (record is
+ * then the attribute record's type and flags, and bytes an element's).
+ */
 struct native_fetch {
 	const uint8_t *cpu;
 	uint32_t stride;
 	uint32_t source_components;
 	uint32_t components;
+	uint32_t bytes;
+	uint32_t record;
 	/* The bits a missing fourth component reads (bcm2711_vulkan_attribute_one). */
 	uint32_t one;
 };
@@ -115,10 +122,11 @@ static int vertex_base(struct bcm2711_vulkan_native_draw *draw);
 static int prepare_fetch(struct bcm2711_vulkan_native_draw *draw, const struct bcm2711_vulkan_prepared_event *event, uint64_t available, struct bcm2711_native_attribute attributes[BCM2711_VULKAN_VERTEX_ATTRIBUTES]);
 static int prepare_indices(struct bcm2711_vulkan_native_draw *draw, const struct bcm2711_vulkan_prepared_event *event);
 static int direct_fetch(const struct bcm2711_vulkan_prepared_event *event, uint32_t location, uint32_t components, struct bcm2711_native_attribute *attribute);
+static uint32_t packed_bytes(const struct native_fetch *fetch);
 static int pack_fetch(struct bcm2711_vulkan_native_draw *draw, const struct bcm2711_vulkan_prepared_event *event, uint64_t available, const uint32_t *locations, const uint32_t *widths, uint32_t count, uint32_t first, uint32_t vertices, struct bcm2711_native_attribute attributes[BCM2711_VULKAN_VERTEX_ATTRIBUTES]);
 static int resolve_fetch(const struct bcm2711_vulkan_prepared_event *event, uint32_t location, uint32_t components, uint32_t first, uint32_t vertices, struct native_fetch *fetch);
 static int index_range(const struct bcm2711_vulkan_prepared_event *event, uint32_t *low, uint32_t *high);
-static int format_components(VkFormat format, uint32_t *components);
+static int format_components(VkFormat format, uint32_t *components, uint32_t *bytes, uint32_t *record);
 static void write_word(uint8_t *destination, uint32_t word);
 
 /*
@@ -1472,6 +1480,8 @@ direct_fetch(
 	uint64_t maximum;
 	uint32_t address;
 	uint32_t source_components;
+	uint32_t element;
+	uint32_t record;
 	uint32_t index;
 	int error;
 
@@ -1499,7 +1509,7 @@ direct_fetch(
 	}
 	if (binding == NULL)
 		return EINVAL;
-	error = format_components(description->format, &source_components);
+	error = format_components(description->format, &source_components, &element, &record);
 	if (error != 0)
 		return error;
 
@@ -1507,7 +1517,7 @@ direct_fetch(
 	if (components > source_components)
 		return ENOTSUP;
 
-	/* The hardware reads whole aligned floats. */
+	/* The hardware reads elements at four-byte aligned addresses and strides here. */
 	begin = event->offsets[description->binding];
 	if (begin > resource->bytes || description->offset > resource->bytes - begin)
 		return EINVAL;
@@ -1516,7 +1526,7 @@ direct_fetch(
 		return ENOTSUP;
 
 	/* At least the first element lies inside the buffer's current storage. */
-	bytes = source_components * 4U;
+	bytes = element;
 	if (bytes > resource->bytes - begin)
 		return EINVAL;
 	error = bcm2711_vulkan_resource_backing(resource, begin, bytes, &view, &address, &cpu);
@@ -1537,12 +1547,29 @@ direct_fetch(
 	attribute->components = source_components;
 	attribute->coordinate_values = components;
 	attribute->vertex_values = components;
+	attribute->format = record;
 	attribute->divisor = 0;
 	if (binding->inputRate == VK_VERTEX_INPUT_RATE_INSTANCE)
 		attribute->divisor = 1;
 
 	/* Succeeded: the record reads the location from the user's buffer. */
 	return 0;
+}
+
+/*
+ * Tells the bytes one location takes in a packed vertex: four a scalar the
+ * shader reads, or an 8-bit or 16-bit format's element rounded up to four.
+ */
+static uint32_t
+packed_bytes(
+	const struct native_fetch *fetch)
+{
+	/* A converted element, aligned for the next location. */
+	if (fetch->bytes != fetch->source_components * 4U)
+		return (fetch->bytes + 3U) & ~3U;
+
+	/* Succeeded: one word a scalar the shader reads. */
+	return fetch->components * 4U;
 }
 
 /* Packs canonical float inputs once, supplying missing format components and rebasing the copied first vertex to zero. */
@@ -1577,7 +1604,7 @@ pack_fetch(
 		error = resolve_fetch(event, locations[index], widths[index], first, vertices, &fetch[index]);
 		if (error != 0)
 			return error;
-		stride += widths[index] * 4U;
+		stride += packed_bytes(&fetch[index]);
 	}
 
 	/* Zero-input shaders need no fetch allocation; the independently uploaded defaults still exist. */
@@ -1592,6 +1619,14 @@ pack_fetch(
 			offset = 0;
 			for (index = 0; index < count; index++) {
 				source = fetch[index].cpu + (size_t)item * fetch[index].stride;
+
+				/* An 8-bit or 16-bit format's element, as it is, then zero up to four bytes. */
+				if (fetch[index].bytes != fetch[index].source_components * 4U) {
+					kern_memset(destination + (size_t)item * stride + offset, 0, packed_bytes(&fetch[index]));
+					kern_memcpy(destination + (size_t)item * stride + offset, source, fetch[index].bytes);
+					offset += packed_bytes(&fetch[index]);
+					continue;
+				}
 				for (scalar = 0; scalar < fetch[index].components; scalar++) {
 					/* Missing float format components follow Vulkan's zero/one defaults instead of reading neighbouring attributes. */
 					if (scalar < fetch[index].source_components)
@@ -1614,7 +1649,11 @@ pack_fetch(
 			attributes[index].components = fetch[index].components;
 			attributes[index].coordinate_values = fetch[index].components;
 			attributes[index].vertex_values = fetch[index].components;
-			offset += fetch[index].components * 4U;
+			if (fetch[index].bytes != fetch[index].source_components * 4U) {
+				attributes[index].components = fetch[index].source_components;
+				attributes[index].format = fetch[index].record;
+			}
+			offset += packed_bytes(&fetch[index]);
 		}
 
 		/* Complete packed values become device-visible before record construction. */
@@ -1663,6 +1702,8 @@ resolve_fetch(
 		fetch->stride = 24;
 		fetch->source_components = components;
 		fetch->components = components;
+		fetch->bytes = components * 4U;
+		fetch->record = 0;
 		return 0;
 	}
 
@@ -1690,10 +1731,14 @@ resolve_fetch(
 	/* Only per-vertex float fetch is implemented; absent declarations cannot provide an implicit stride. */
 	if (binding == NULL || binding->inputRate != VK_VERTEX_INPUT_RATE_VERTEX)
 		return EINVAL;
-	error = format_components(attribute->format, &fetch->source_components);
+	error = format_components(attribute->format, &fetch->source_components, &fetch->bytes, &fetch->record);
 	fetch->one = bcm2711_vulkan_attribute_one(attribute->format);
 	if (error != 0)
 		return error;
+
+	/* An 8-bit or 16-bit format's elements are copied whole, so the shader reads none of its missing components. */
+	if (fetch->bytes != fetch->source_components * 4U && components > fetch->source_components)
+		return ENOTSUP;
 
 	/* The first packed vertex is applied before packing; every last complete source format remains inside logical resource bytes. */
 	if (vertices == 0)
@@ -1706,7 +1751,7 @@ resolve_fetch(
 	if (bytes > resource->bytes - begin)
 		return EINVAL;
 	begin += bytes;
-	bytes = (uint64_t)(vertices - 1U) * binding->stride + fetch->source_components * 4U;
+	bytes = (uint64_t)(vertices - 1U) * binding->stride + fetch->bytes;
 	error = bcm2711_vulkan_resource_backing(resource, begin, bytes, &view, &address, &cpu);
 	if (error != 0)
 		return error;
@@ -1722,10 +1767,12 @@ resolve_fetch(
 static int
 format_components(
 	VkFormat format,
-	uint32_t *components)
+	uint32_t *components,
+	uint32_t *bytes,
+	uint32_t *record)
 {
-	/* Every admitted format contributes a finite number of four-byte scalar words. */
-	*components = bcm2711_vulkan_attribute_components(format);
+	/* Every admitted format has one to four components, of four bytes or (8-bit and 16-bit formats) fewer. */
+	*components = bcm2711_vulkan_attribute_fetch(format, bytes, record);
 	if (*components == 0)
 		return ENOTSUP;
 

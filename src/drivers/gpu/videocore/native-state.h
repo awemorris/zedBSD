@@ -37,7 +37,7 @@ struct bcm2711_native_shader {
 	uint32_t vpm_bytes;
 };
 
-/* One native float attribute describes a checked logical fetch interval and the exact leading scalar consumption. */
+/* One native attribute describes a checked logical fetch interval, its format and the exact leading scalar consumption. */
 struct bcm2711_native_attribute {
 	uint32_t address;
 	uint32_t stride;
@@ -47,6 +47,12 @@ struct bcm2711_native_attribute {
 	uint32_t vertex_values;
 	/* Zero: one element per vertex; n: one element per n instances. */
 	uint32_t divisor;
+	/*
+	 * The record's type and flags, bits 2 to 7 of its fifth byte (Mesa's
+	 * GL Shader State Attribute Record: type, signed, normalized, read as
+	 * an integer); zero reads float words (type 2).
+	 */
+	uint32_t format;
 };
 
 /*
