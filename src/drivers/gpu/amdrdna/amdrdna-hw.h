@@ -2595,4 +2595,12 @@ amdrdna_space_id_give(
 	struct amdrdna_space_ids *ids,
 	uint32_t id);
 
+/*
+ * Translates the display engine's encoder mode to the driver's output kind
+ * (AMDRDNA_OUTPUT_*).
+ */
+unsigned
+amdrdna_dig_mode_kind(
+	uint32_t dig_mode);
+
 #endif
