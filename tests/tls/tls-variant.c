@@ -74,6 +74,7 @@ static pthread_cond_t dl_opened = PTHREAD_COND_INITIALIZER;
 static int dl_ready;
 #endif
 
+static unsigned long opaque_address(const void *pointer);
 static int check_own(const char *who, int changed);
 static void change_own(void);
 static void on_signal(int number);
@@ -209,13 +210,13 @@ check_own(
 		printf("%s: FAIL tls_data=%#llx\n", who, (unsigned long long)tls_data);
 		bad = 1;
 	}
-	if (((uintptr_t)&tls_data & 31U) != 0) {
+	if ((opaque_address(&tls_data) & 31U) != 0) {
 		printf("%s: FAIL tls_data misaligned at %p\n", who, (void *)&tls_data);
 		bad = 1;
 	}
 
 	/* The zero-filled block and its alignment. */
-	if (((uintptr_t)tls_zero & 63U) != 0) {
+	if ((opaque_address(tls_zero) & 63U) != 0) {
 		printf("%s: FAIL tls_zero misaligned at %p\n", who, (void *)tls_zero);
 		bad = 1;
 	}
@@ -482,3 +483,21 @@ early_thread_main(
 	return (void *)(intptr_t)bad;
 }
 #endif
+
+/*
+ * Reports an address the compiler cannot reason about, so that a check of
+ * a variable's alignment is made at run time rather than folded away from
+ * the alignment the declaration promises.
+ */
+static unsigned long
+opaque_address(
+	const void *pointer)
+{
+	unsigned long address;
+
+	address = (unsigned long)pointer;
+	__asm__ volatile("" : "+r"(address));
+
+	/* Reports the address as it is. */
+	return address;
+}

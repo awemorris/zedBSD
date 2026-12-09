@@ -37,6 +37,7 @@ static __thread int *tls_needed_pointer = &tls_needed_target;
  */
 static __thread unsigned char tls_needed_zero[100] __attribute__((aligned(64)));
 
+static unsigned long opaque_address(const void *pointer);
 int tls_needed_check(void);
 void tls_needed_set(long long value);
 long long tls_needed_get(void);
@@ -65,7 +66,7 @@ tls_needed_check(
 	}
 
 	/* The block's alignment. */
-	if (((unsigned long)tls_needed_zero & 63UL) != 0)
+	if ((opaque_address(tls_needed_zero) & 63UL) != 0)
 		return 4;
 
 	/* Succeeded: every value is the initial one. */
@@ -92,4 +93,22 @@ tls_needed_get(
 {
 	/* Reports the stored value. */
 	return tls_needed_data;
+}
+
+/*
+ * Reports an address the compiler cannot reason about, so that a check of
+ * a variable's alignment is made at run time rather than folded away from
+ * the alignment the declaration promises.
+ */
+static unsigned long
+opaque_address(
+	const void *pointer)
+{
+	unsigned long address;
+
+	address = (unsigned long)pointer;
+	__asm__ volatile("" : "+r"(address));
+
+	/* Reports the address as it is. */
+	return address;
 }

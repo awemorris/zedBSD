@@ -19,6 +19,7 @@ static __thread long long tls_dl_data = 0x7766554433221100LL;
  */
 static __thread unsigned char tls_dl_zero[48] __attribute__((aligned(32)));
 
+static unsigned long opaque_address(const void *pointer);
 int tls_dl_check(void);
 void tls_dl_set(long long value);
 long long tls_dl_get(void);
@@ -43,7 +44,7 @@ tls_dl_check(
 	}
 
 	/* The block's alignment. */
-	if (((unsigned long)tls_dl_zero & 31UL) != 0)
+	if ((opaque_address(tls_dl_zero) & 31UL) != 0)
 		return 3;
 
 	/* Succeeded: every value is the initial one. */
@@ -70,4 +71,22 @@ tls_dl_get(
 {
 	/* Reports the stored value. */
 	return tls_dl_data;
+}
+
+/*
+ * Reports an address the compiler cannot reason about, so that a check of
+ * a variable's alignment is made at run time rather than folded away from
+ * the alignment the declaration promises.
+ */
+static unsigned long
+opaque_address(
+	const void *pointer)
+{
+	unsigned long address;
+
+	address = (unsigned long)pointer;
+	__asm__ volatile("" : "+r"(address));
+
+	/* Reports the address as it is. */
+	return address;
 }
