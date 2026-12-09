@@ -515,6 +515,7 @@ prepare_target(
 	const struct bcm2711_vulkan_record *record;
 	const struct bcm2711_vulkan_pass *description;
 	const struct bcm2711_vulkan_framebuffer *framebuffer;
+	const struct bcm2711_vulkan_image_view *input_view;
 	uint32_t slot;
 	bool continued;
 	int error;
@@ -581,6 +582,28 @@ prepare_target(
 		error = prepare_depth(pass, description, framebuffer, record, continued, split);
 		if (error != 0)
 			return error;
+	}
+
+	/* Each input-only attachment's image: not in the tile buffer, but its layout moves from the pass's initial one to its final. */
+	for (slot = 0; slot < description->attachment_count; slot++) {
+		if ((description->input_only & (1U << slot)) == 0)
+			continue;
+		if (framebuffer->inputs[slot] == NULL || framebuffer->inputs[slot]->payload == NULL)
+			return EINVAL;
+		input_view = framebuffer->inputs[slot]->payload;
+		if (input_view->owner.parent == NULL || input_view->owner.parent->kind != I915_VK_OBJ_IMAGE)
+			return EINVAL;
+		pass->input_images[slot] = input_view->owner.parent->payload;
+		pass->input_levels[slot] = input_view->base_level;
+		pass->input_layers[slot] = input_view->base_layer + pass->view;
+
+		/* A part after a split starts in the layout the subpass reads it in, and a part before one leaves it there. */
+		pass->input_initial[slot] = description->input_initial[slot];
+		if (continued)
+			pass->input_initial[slot] = description->input_layout[slot];
+		pass->input_final[slot] = description->input_final[slot];
+		if (split)
+			pass->input_final[slot] = description->input_layout[slot];
 	}
 
 	/* A resolved depth/stencil attachment is resolved by the last native pass of the render pass. */

@@ -105,6 +105,17 @@ struct bcm2711_vulkan_native_pass {
 	VkImageLayout depth_initial_layout;
 	VkImageLayout depth_final_layout;
 	/*
+	 * Each input-only attachment's image (by attachment index, NULL for the
+	 * others), the level and layer the framebuffer's view names, and the
+	 * layouts the pass checks it is in and leaves it in; the image is the
+	 * pending primary's, like a colour target's.
+	 */
+	struct bcm2711_vulkan_resource *input_images[BCM2711_VULKAN_PASS_ATTACHMENTS];
+	uint32_t input_levels[BCM2711_VULKAN_PASS_ATTACHMENTS];
+	uint32_t input_layers[BCM2711_VULKAN_PASS_ATTACHMENTS];
+	VkImageLayout input_initial[BCM2711_VULKAN_PASS_ATTACHMENTS];
+	VkImageLayout input_final[BCM2711_VULKAN_PASS_ATTACHMENTS];
+	/*
 	 * The attachment a resolved depth/stencil attachment's sample 0 is
 	 * stored into, held and committed like the depth/stencil attachment's
 	 * own; NULL for a pass that resolves none.  The tiles store whole

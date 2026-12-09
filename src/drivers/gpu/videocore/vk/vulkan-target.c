@@ -45,6 +45,8 @@ static int colour_resolve(const VkAttachmentDescription *attachments, uint32_t s
 static int pass_samples(const VkAttachmentDescription *attachments, struct bcm2711_vulkan_pass *pass);
 static int build_colour(struct bcm2711_vulkan_framebuffer *framebuffer, struct bcm2711_vulkan_object *device, uint32_t slot);
 static int release_views(struct bcm2711_vulkan_framebuffer *framebuffer, uint32_t count);
+static int release_inputs(struct bcm2711_vulkan_framebuffer *framebuffer, uint32_t count);
+static int check_input(const struct bcm2711_vulkan_framebuffer *framebuffer, struct bcm2711_vulkan_object *device, uint32_t index);
 static int depth_attachment(VkAttachmentDescription *attachment);
 static int depth_layout(VkImageLayout layout);
 static int depth_edge_layout(VkImageLayout layout);
@@ -241,6 +243,7 @@ create_target(
 			kern_memcpy(framebuffer->resolves, record.framebuffer.resolves, sizeof(framebuffer->resolves));
 			framebuffer->depth = record.framebuffer.depth;
 			framebuffer->depth_resolve = record.framebuffer.depth_resolve;
+			kern_memcpy(framebuffer->inputs, record.framebuffer.inputs, sizeof(framebuffer->inputs));
 		}
 	}
 
@@ -1020,6 +1023,12 @@ decode_framebuffer(
 	if (pass->depth_resolve)
 		framebuffer->depth_resolve = views[pass->depth_resolve_attachment];
 
+	/* An attachment the pass names only as an input has its view held too. */
+	for (index = 0; index < pass->attachment_count; index++) {
+		if ((pass->input_only & (1U << index)) != 0)
+			framebuffer->inputs[index] = views[index];
+	}
+
 	/* The extent is the single-layer one native passes render. */
 	if (framebuffer->width == 0 ||
 	    framebuffer->height == 0 ||
@@ -1038,6 +1047,7 @@ build_framebuffer(
 {
 	struct bcm2711_vulkan_pass *pass;
 	uint32_t slot;
+	uint32_t index;
 	int error;
 	int retired;
 
@@ -1098,7 +1108,66 @@ build_framebuffer(
 		}
 	}
 
+	/* Each input-only attachment's view, in attachment order; a failure gives back the ones taken and everything before them. */
+	for (index = 0; index < BCM2711_VULKAN_PASS_ATTACHMENTS; index++) {
+		if (framebuffer->inputs[index] == NULL)
+			continue;
+		error = check_input(framebuffer, device, index);
+		if (error == 0)
+			error = bcm2711_vulkan_object_retain(framebuffer->inputs[index]);
+		if (error != 0) {
+			retired = release_inputs(framebuffer, index);
+			if (retired != 0)
+				return retired;
+			retired = release_views(framebuffer, pass->colour_count);
+			if (retired != 0)
+				return retired;
+			if (framebuffer->depth != NULL) {
+				retired = bcm2711_vulkan_object_release(framebuffer->depth);
+				if (retired != 0)
+					return retired;
+			}
+			if (framebuffer->depth_resolve != NULL) {
+				retired = bcm2711_vulkan_object_release(framebuffer->depth_resolve);
+				if (retired != 0)
+					return retired;
+			}
+			retired = bcm2711_vulkan_object_release(framebuffer->owner.parent);
+			if (retired != 0)
+				return retired;
+			return error;
+		}
+	}
+
 	/* Succeeded: the caller now owns every borrowed graph edge and must publish or release them. */
+	return 0;
+}
+
+/* Checks one input-only attachment's view against the device, the pass's usage and the framebuffer's extent. */
+static int
+check_input(
+	const struct bcm2711_vulkan_framebuffer *framebuffer,
+	struct bcm2711_vulkan_object *device,
+	uint32_t index)
+{
+	const struct bcm2711_vulkan_pass *pass;
+	const struct bcm2711_vulkan_image_view *view;
+	const struct bcm2711_vulkan_resource *image;
+
+	/* The same-device view's image is bound, readable as an input attachment, and large enough. */
+	pass = framebuffer->owner.parent->payload;
+	view = framebuffer->inputs[index]->payload;
+	image = view->owner.parent->payload;
+	if (view->owner.device != device)
+		return EINVAL;
+	if (image->memory == NULL || (image->usage & VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT) == 0)
+		return EINVAL;
+	if (framebuffer->width > image->width || framebuffer->height > image->height)
+		return EINVAL;
+	if (!view_layers(pass, view))
+		return EINVAL;
+
+	/* Succeeded: the view can be held as an input of the pass. */
 	return 0;
 }
 
@@ -1197,6 +1266,30 @@ release_views(
 	return first;
 }
 
+/* Releases the input-only attachment views of the first count attachments, keeping the first native error. */
+static int
+release_inputs(
+	struct bcm2711_vulkan_framebuffer *framebuffer,
+	uint32_t count)
+{
+	uint32_t index;
+	int first;
+	int retired;
+
+	/* Every retained view retires even when an earlier one failed. */
+	first = 0;
+	for (index = 0; index < count && index < BCM2711_VULKAN_PASS_ATTACHMENTS; index++) {
+		if (framebuffer->inputs[index] == NULL)
+			continue;
+		retired = bcm2711_vulkan_object_release(framebuffer->inputs[index]);
+		if (retired != 0 && first == 0)
+			first = retired;
+	}
+
+	/* Succeeded unless a release failed. */
+	return first;
+}
+
 /* Withdraws only a target's public identity while dependent command/pipeline/prepared owners keep its complete graph. */
 static int
 destroy_target(
@@ -1263,6 +1356,9 @@ release_target(
 			if (retired != 0 && error == 0)
 				error = retired;
 		}
+		retired = release_inputs(framebuffer, BCM2711_VULKAN_PASS_ATTACHMENTS);
+		if (retired != 0 && error == 0)
+			error = retired;
 	}
 
 	/* All dependencies and payload storage retire even if an independent native view enters VA quarantine. */

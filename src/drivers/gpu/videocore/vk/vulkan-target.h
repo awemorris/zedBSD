@@ -100,7 +100,9 @@ struct bcm2711_vulkan_pass {
  * (NULL for a slot that resolves nothing), and depth the depth/stencil
  * attachment's view when the pass has one, otherwise NULL, and
  * depth_resolve the view its depth/stencil attachment is resolved into
- * when the pass resolves it, otherwise NULL; each is retained.
+ * when the pass resolves it, otherwise NULL; each is retained.  inputs
+ * holds, by attachment index, the view of each attachment the pass names
+ * only as an input (NULL for the others), also retained.
  */
 struct bcm2711_vulkan_framebuffer {
 	struct bcm2711_vulkan_input_owner owner;
@@ -108,6 +110,8 @@ struct bcm2711_vulkan_framebuffer {
 	struct bcm2711_vulkan_object *resolves[BCM2711_VULKAN_PASS_COLOURS];
 	struct bcm2711_vulkan_object *depth;
 	struct bcm2711_vulkan_object *depth_resolve;
+	/* The view of each attachment the pass names only as an input (by attachment index), retained; NULL for the others. */
+	struct bcm2711_vulkan_object *inputs[BCM2711_VULKAN_PASS_ATTACHMENTS];
 	uint32_t width;
 	uint32_t height;
 };
