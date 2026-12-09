@@ -168,6 +168,21 @@ release_inside(
 }
 
 /*
+ * Reports whether a barrier record is a full node (one with a dependency
+ * array), not the small node of a barrier inside a render pass: only a
+ * full one may be read as a struct bcm2711_vulkan_barrier.
+ */
+bool
+bcm2711_vulkan_barrier_full(
+	const struct bcm2711_vulkan_record *record)
+{
+	/* A full node is the one whose release returns its dependencies. */
+	return record != NULL &&
+	       record->opcode == GPU_OP_CMD_PIPELINE_BARRIER &&
+	       record->node.release == release_barrier;
+}
+
+/*
  * Makes serialized coherent host/native writes visible and commits the complete admitted image layout transition set.
  */
 int
@@ -193,7 +208,7 @@ bcm2711_vulkan_barrier_run(
 	int error;
 
 	/* Prepared graph ownership supplies the same immutable derived node until native retirement. */
-	if (record == NULL || record->opcode != GPU_OP_CMD_PIPELINE_BARRIER)
+	if (!bcm2711_vulkan_barrier_full(record))
 		return EINVAL;
 	barrier = (const struct bcm2711_vulkan_barrier *)record;
 

@@ -168,6 +168,8 @@ walk_records(
 			}
 
 			/* Complete serial barriers execute outside a render pass and keep every typed dependency through preparation. */
+			if (!bcm2711_vulkan_barrier_full(record))
+				return EINVAL;
 			error = bcm2711_vulkan_barrier_validate((const struct bcm2711_vulkan_barrier *)record, command->owner.device);
 			if (error != 0)
 				return error;
