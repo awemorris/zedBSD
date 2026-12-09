@@ -12,6 +12,19 @@
  * guarded by a spin lock that also disables interrupts.  Lookups choose
  * the longest matching prefix and hand back a copy with its own device
  * reference.  The route ioctls add, delete, and enumerate entries.
+ *
+ * Between routes of the same prefix length, one through a wired device
+ * wins over one through a Wi-Fi device (a wired connection is preferred
+ * to Wi-Fi, as networkd prefers its default route), then the older one.
+ * A machine on one network by cable and by Wi-Fi then has two connected
+ * routes to the same subnet, and its own traffic goes by cable.
+ *
+ * A packet from one of this host's own addresses (a TCP connection's
+ * segments, a reset) asks with route_lookup_source_ref, which takes a
+ * route of the interface that holds the address when it has one: an
+ * answer to a peer leaves by the interface the peer reached, so that a
+ * cable and a Wi-Fi link to one subnet each keep their own connections
+ * (the strong host model of RFC 1122 section 3.3.4.2, for sending).
  */
 
 #include "kern/net/route.h"
@@ -19,6 +32,7 @@
 #include "kern/net/net-device.h"
 #include "kern/atomic.h"
 #include "kern/uaccess.h"
+#include "internal.h"
 #include <kern/kcrt.h>
 
 #include <uapi/netinet.h>
@@ -55,6 +69,8 @@ static int sockaddr_address(const struct sockaddr *address, uint32_t *result);
 static void set_sockaddr(struct sockaddr *address, uint32_t value);
 static int route_delete_request(uint32_t network, uint32_t netmask, struct net_device *device);
 static int route_lookup_matching(uint32_t destination, const struct net_device *device, struct net_route *result);
+static bool route_better(const struct net_route *candidate, unsigned prefix, const struct net_route *best, unsigned best_prefix);
+static unsigned route_device_rank(const struct net_device *device);
 
 /*
  * Empties the routing table.
@@ -338,6 +354,49 @@ route_lookup_device_ref(
 		return error;
 
 	/* Reports the found route. */
+	return 0;
+}
+
+/*
+ * Finds the route to a destination for a packet from one of this host's addresses.
+ *
+ * The routes of the interface that holds the source are asked first, so
+ * that an answer leaves by the interface its question reached; when that
+ * interface has none to the destination, or the source is no longer any
+ * interface's (or is unspecified), every route is asked.
+ */
+int
+route_lookup_source_ref(
+	uint32_t destination,
+	uint32_t source,
+	struct net_route *result)
+{
+	struct net_device *owner;
+	unsigned ifindex;
+	int error;
+
+	/* The interface that holds the source, when one does. */
+	owner = NULL;
+	if (source != 0) {
+		error = inet_address_ifindex(source, &ifindex);
+		if (error == 0)
+			owner = net_device_find_by_index_ref(ifindex);
+	}
+
+	/* A route of that interface, when it has one to the destination. */
+	if (owner != NULL) {
+		error = route_lookup_matching(destination, owner, result);
+		net_device_release(owner);
+		if (error == 0)
+			return 0;
+	}
+
+	/* Any route, as for a packet with no source of its own yet. */
+	error = route_lookup_matching(destination, NULL, result);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the route, with its device's reference the caller's. */
 	return 0;
 }
 
@@ -647,6 +706,7 @@ route_lookup_matching(
 {
 	const struct net_route *best;
 	bool enabled;
+	bool better;
 	unsigned best_prefix;
 	unsigned best_index;
 	unsigned index;
@@ -666,7 +726,8 @@ route_lookup_matching(
 	 * lookup runs twice, and a reference taken and dropped on each route
 	 * that matches costs two passes through the device registry's lock
 	 * apiece.  A best route whose device is going away falls back to the
-	 * full search below.
+	 * full search below.  Between equal prefixes a wired device's route
+	 * wins over a Wi-Fi device's, then the one earlier in the table.
 	 */
 	enabled = route_lock();
 	best_index = ROUTE_MAX;
@@ -678,7 +739,10 @@ route_lookup_matching(
 			continue;
 		prefix = 0;
 		(void)mask_prefix(routes[index].netmask, &prefix);
-		if (best_index == ROUTE_MAX || prefix > best_prefix) {
+		better = true;
+		if (best_index != ROUTE_MAX)
+			better = route_better(&routes[index], prefix, &routes[best_index], best_prefix);
+		if (better) {
 			best_index = index;
 			best_prefix = prefix;
 		}
@@ -694,7 +758,7 @@ route_lookup_matching(
 		}
 	}
 
-	/* Keeps the matching live route with the longest prefix. */
+	/* Keeps the matching live route with the longest prefix, the wired one between equals. */
 	best_prefix = 0;
 	for (index = 0; index < ROUTE_MAX; index++) {
 		prefix = 0;
@@ -706,7 +770,10 @@ route_lookup_matching(
 		if (!net_device_ref_live(routes[index].device))
 			continue;
 		(void)mask_prefix(routes[index].netmask, &prefix);
-		if (best == NULL || prefix > best_prefix) {
+		better = true;
+		if (best != NULL)
+			better = route_better(&routes[index], prefix, best, best_prefix);
+		if (better) {
 			if (best != NULL)
 				net_device_release(best->device);
 			best = &routes[index];
@@ -728,4 +795,57 @@ route_lookup_matching(
 
 	/* Reports the found route. */
 	return 0;
+}
+
+/*
+ * Tells whether a matching route (prefix: its length) is to be chosen over
+ * the best one found so far: a longer prefix, or the same one through a
+ * device that ranks before the best one's.
+ */
+static bool
+route_better(
+	const struct net_route *candidate,
+	unsigned prefix,
+	const struct net_route *best,
+	unsigned best_prefix)
+{
+	unsigned candidate_rank;
+	unsigned best_rank;
+
+	/* The longer prefix is the more specific route. */
+	if (prefix > best_prefix)
+		return true;
+	if (prefix < best_prefix)
+		return false;
+
+	/* Between equal prefixes, the device kind decides; the earlier route stays on a tie. */
+	candidate_rank = route_device_rank(candidate->device);
+	best_rank = route_device_rank(best->device);
+	if (candidate_rank < best_rank)
+		return true;
+
+	/* The best one so far stays. */
+	return false;
+}
+
+/*
+ * Ranks a route's device between routes of equal prefixes: a wired device
+ * (0) before a Wi-Fi one (1).  The capabilities are set before the device
+ * is published and never change, and a route holds its device, so the
+ * route lock is enough to read them.
+ */
+static unsigned
+route_device_rank(
+	const struct net_device *device)
+{
+	/* A route without a device is never chosen over one with it. */
+	if (device == NULL)
+		return 2U;
+
+	/* Wi-Fi after the wire. */
+	if ((device->capabilities & NET_DEVICE_CAP_WLAN) != 0)
+		return 1U;
+
+	/* A wired device, or the loopback. */
+	return 0U;
 }
