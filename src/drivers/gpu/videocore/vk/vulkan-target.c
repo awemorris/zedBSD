@@ -713,17 +713,28 @@ decode_subpass(
 			return error;
 	}
 
-	/* The depth/stencil attachment, when the subpass has one. */
+	/*
+	 * The depth/stencil attachment, when the subpass has one.  A reference
+	 * to VK_ATTACHMENT_UNUSED names none, as no reference does.
+	 *
+	 * Procedure referenced: the Vulkan 1.0 specification (section 7.1,
+	 * VkSubpassDescription: the attachment of pDepthStencilAttachment may
+	 * be VK_ATTACHMENT_UNUSED, and then no depth/stencil attachment is used
+	 * in the subpass).
+	 */
 	array = drv_i915_wire_read_u64(reader);
 	if (reader->error != 0)
 		return EINVAL;
 	if (array != 0 && array != 1)
 		return ENOTSUP;
+	attachment = VK_ATTACHMENT_UNUSED;
 	if (array == 1) {
 		attachment = drv_i915_wire_read_u32(reader);
 		layout = drv_i915_wire_read_u32(reader);
 		if (reader->error != 0)
 			return EINVAL;
+	}
+	if (attachment != VK_ATTACHMENT_UNUSED) {
 		if (attachment >= pass->attachment_count || (named & (1U << attachment)) != 0)
 			return ENOTSUP;
 		error = depth_layout(layout);
