@@ -11,12 +11,14 @@
  * pixel valve's vertical blank, and the publication of the display device.
  *
  * The firmware keeps the mode: the driver writes neither the compositor's
- * control, output buffers and colour conversion nor the pixel valves'
- * timing nor the HDMI encoders.  It writes only display-list memory past
- * the firmware's own lists, the list pointer of the channel the firmware
- * shows, and the pixel valve's vertical-blank interrupt enable.  Every wait
- * is bounded, and a list the hardware does not take is replaced by the
- * firmware's again.
+ * control and output buffers nor the pixel valves' timing nor the HDMI
+ * encoders.  It writes only display-list memory past the firmware's own
+ * lists, the list pointer of the channel the firmware shows, the pixel
+ * valve's vertical-blank interrupt enable, and, on D0, the YUV-to-RGB
+ * conversion tables when the firmware left them empty (an NV12 overlay is
+ * converted through them; the RGB planes are not).  Every wait is bounded,
+ * and a list the hardware does not take is replaced by the firmware's
+ * again.
  *
  * Values referenced: Linux v6.19 drivers/gpu/drm/vc4/vc4_regs.h lines
  * 543-741 (the HVS6 registers of C0 and D0), 1350-1407 (the HVS6 plane
@@ -119,6 +121,7 @@ static int switch_list(struct bcm2712_display *display, uint32_t head, uint32_t 
 static bool valve_service(void *owner);
 static uint64_t median_frame(const uint64_t *counters);
 static void log_colour_state(const struct bcm2712_display *display);
+static void load_colour_tables(const struct bcm2712_display *display);
 static bool device_vblank_service(void *owner);
 
 /*
@@ -515,6 +518,9 @@ bcm2712_display_attach_device(
 	/* What the firmware left of the colour conversion, the background and the line buffer, for the overlays. */
 	log_colour_state(display);
 
+	/* An NV12 overlay's samples need the colour conversion the firmware did not load. */
+	load_colour_tables(display);
+
 	/* The HVS6 lists stack an overlay under the primary; the display device declares it. */
 	display->base.overlay_below = true;
 
@@ -861,6 +867,47 @@ log_colour_state(
 		kern_logf("hvs6: csc %u red %08x %08x green %08x %08x blue %08x %08x cfg %08x\n",
 			  table, values[0], values[1], values[2], values[3], values[4], values[5], values[6]);
 	}
+}
+
+/*
+ * Loads D0's eight colour-conversion tables with BT.709 limited range
+ * (every table the same, whatever number a plane names), when the firmware
+ * left the first one empty: an NV12 overlay is converted through them.
+ * The console's RGB plane does not use them.
+ *
+ * Values referenced: Linux v6.19 drivers/gpu/drm/vc4/vc4_hvs.c
+ * (vc6_hvs_hw_init, the D0 branch: the words of each table).
+ */
+static void
+load_colour_tables(
+	const struct bcm2712_display *display)
+{
+	static const uint32_t words[10][2] = {
+		{ 0x00U, 0x1f002566U }, { 0x04U, 0x00003994U }, { 0x08U, 0xfff00000U },
+		{ 0x0cU, 0x00000001U }, { 0x10U, 0x18002566U }, { 0x14U, 0xf927eee2U },
+		{ 0x18U, 0xfff00000U }, { 0x20U, 0x18002566U }, { 0x24U, 0x43d80000U },
+		{ 0x28U, 0xfff00000U } };
+	volatile uint8_t *hvs;
+	uint32_t table;
+	uint32_t index;
+	uint32_t loaded;
+
+	/* Only D0 has the tables here, and only an empty first table is loaded. */
+	if (display->version != HVS_VERSION_D0)
+		return;
+	hvs = display->base.compositor.mapped;
+	loaded = kern_mmio_read32(hvs + 0x200U + 0x0cU);
+	if (loaded != 0)
+		return;
+
+	/* Each table's ten words. */
+	for (table = 0; table < 8U; table++) {
+		/* The same BT.709 limited-range conversion in every table. */
+		for (index = 0; index < 10U; index++)
+			kern_mmio_write32(hvs + 0x200U + table * 0x40U + words[index][0], words[index][1]);
+	}
+	kern_io_write_barrier();
+	kern_logf("hvs6: colour-conversion tables loaded (BT.709 limited)\n");
 }
 
 /*
