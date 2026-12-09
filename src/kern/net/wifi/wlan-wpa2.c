@@ -336,8 +336,8 @@ wlan_wpa2_engine_receive_eapol(
 	 * Parses the key frame.
 	 *
 	 * Once the controlled port is open, a frame that does not parse is
-	 * dropped and the installed keys stay in use, as a key frame whose
-	 * MIC fails is dropped: the authenticator retransmits a rekey message
+	 * dropped and the installed keys stay in use, as a group message 1
+	 * whose MIC fails is: the authenticator retransmits a rekey message
 	 * and deauthenticates the station when its retries run out, so one
 	 * bad frame need not end a working association.  Before the port
 	 * opens, the handshake still fails at once.
