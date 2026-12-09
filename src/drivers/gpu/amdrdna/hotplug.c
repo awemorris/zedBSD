@@ -462,6 +462,8 @@ hotplug_there(
 			amdrdna_mark("A13 plug: the converter has no display behind it; the output stays off");
 			return 0;
 		}
+
+		/* A DisplayPort receiver that answered counts as a monitor that is there. */
 		if (device->gop.output_kind == AMDRDNA_OUTPUT_DP)
 			(void)amdrdna_display_connected_set(device, true);
 	}
@@ -477,6 +479,8 @@ hotplug_there(
 			amdrdna_mark("A13 plug: the output did not come on (%d)", error);
 			return error;
 		}
+
+		/* Says that the output came on again. */
 		amdrdna_mark("A13 plug: the output is lit again in %ux%u@%u.%03u (edid=%d %s)",
 		    now.width,
 		    now.height,
@@ -493,6 +497,8 @@ hotplug_there(
 		amdrdna_mark("A13 plug: the new monitor shows none of its modes here; the output stays off");
 		return ERANGE;
 	}
+
+	/* Sets the new monitor's preferred mode. */
 	error = amdrdna_mode_set(device, &preferred, 0U);
 
 	/* The compositor learns of the new mode by the topology, whatever the set did. */
@@ -501,6 +507,8 @@ hotplug_there(
 		amdrdna_mark("A13 plug: the new monitor's mode %ux%u was not set (%d)", preferred.width, preferred.height, error);
 		return error;
 	}
+
+	/* Says which monitor is shown now. */
 	amdrdna_mark("A13 plug: another monitor, now %ux%u@%u.%03u",
 	    preferred.width,
 	    preferred.height,
@@ -600,8 +608,12 @@ hotplug_short(
 	    verdict,
 	    error);
 
-	/* Succeeded or failed: the receiver's next request tries again. */
-	return error;
+	/* Reports a step that failed; the receiver's next request tries again. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the request is dealt with. */
+	return 0;
 }
 
 /*

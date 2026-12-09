@@ -1066,12 +1066,18 @@ amdrdna_mode_clock_levels(
 		amdrdna_mark("display clock levels: not read (%d) and no power table; the display clock stays as the firmware set it", error);
 		return;
 	}
+
+	/* Takes the highest level of the power table as the ceiling. */
 	levels = device->thermal.limits.display_levels_mhz;
 	for (at = 0U; at < AMDRDNA_POWER_DISPLAY_LEVELS; at++) {
 		if (levels[at] > highest)
 			highest = levels[at];
 	}
+
+	/* The highest of them is the ceiling. */
 	device->display.clock_ceiling_khz = highest * 1000U;
+
+	/* Says which levels the ceiling comes from. */
 	amdrdna_mark("display clock levels: the power side's not read (%d); the power table's %u %u %u %u %u %u %u %u MHz",
 	    error,
 	    (unsigned)levels[0],
@@ -1139,6 +1145,8 @@ amdrdna_mode_plan_lifted(
 		candidates[count] = (uint32_t)((uint64_t)vco_khz * 4U / divider);
 		count++;
 	}
+
+	/* Each state's display clock, as the step of the generator at or above it. */
 	for (at = 0U; at < sizeof(states_mhz) / sizeof(states_mhz[0]); at++) {
 		quarters = (uint32_t)((uint64_t)vco_khz * 4U / (states_mhz[at] * 1000U));
 		id = modeset_divider_id(quarters);
@@ -1436,6 +1444,8 @@ modeset_clocks_raise(
 {
 	struct amdrdna_mode_plan_input now;
 	uint32_t vco_khz;
+	uint32_t display_quarters;
+	uint32_t pipe_quarters;
 	uint32_t display_id;
 	uint32_t pipe_id;
 	uint32_t word;
@@ -1445,7 +1455,7 @@ modeset_clocks_raise(
 	int error;
 
 	/* The clocks the board runs now; nothing to do when they are as fast. */
-	now = (struct amdrdna_mode_plan_input){ 0 };
+	kern_memset(&now, 0, sizeof(now));
 	error = amdrdna_mode_clocks(device, &now);
 	if (error != 0)
 		return error;
@@ -1463,8 +1473,10 @@ modeset_clocks_raise(
 
 	/* The dividers of the two clocks (the VCO in quarters over each clock, rounded to the nearest). */
 	vco_khz = modeset_vco_khz(device);
-	display_id = modeset_divider_id((uint32_t)(((uint64_t)vco_khz * 4U + input->display_khz / 2U) / input->display_khz));
-	pipe_id = modeset_divider_id((uint32_t)(((uint64_t)vco_khz * 4U + input->pipe_khz / 2U) / input->pipe_khz));
+	display_quarters = (uint32_t)(((uint64_t)vco_khz * 4U + input->display_khz / 2U) / input->display_khz);
+	display_id = modeset_divider_id(display_quarters);
+	pipe_quarters = (uint32_t)(((uint64_t)vco_khz * 4U + input->pipe_khz / 2U) / input->pipe_khz);
+	pipe_id = modeset_divider_id(pipe_quarters);
 
 	/* The display clock's divider, then its change waited for. */
 	if (input->display_khz > now.display_khz) {
@@ -1477,6 +1489,8 @@ modeset_clocks_raise(
 			if ((word & MODESET_DISPLAY_CHANGE_DONE) != 0U)
 				break;
 		}
+
+		/* A change that never finished fails the raise. */
 		if ((word & MODESET_DISPLAY_CHANGE_DONE) == 0U) {
 			amdrdna_mark("display clocks fail: the display clock's change did not finish (0x%08x)", (unsigned)word);
 			return EIO;
@@ -1494,6 +1508,8 @@ modeset_clocks_raise(
 			if ((word & MODESET_PIPE_CHANGE_DONE) != 0U)
 				break;
 		}
+
+		/* A change that never finished fails the raise. */
 		if ((word & MODESET_PIPE_CHANGE_DONE) == 0U) {
 			amdrdna_mark("display clocks fail: the pipe clock's change did not finish (0x%08x)", (unsigned)word);
 			return EIO;
@@ -1761,6 +1777,8 @@ modeset_switch_dp(
 		    carried_kbps >= (uint64_t)timing->pixel_khz * 24U)
 			keep = true;
 	}
+
+	/* A link that is not kept is turned off, and the step is noted. */
 	error = 0;
 	if (!keep)
 		error = amdrdna_dp_link_off(device, &pipe->port, link);
@@ -1791,6 +1809,8 @@ modeset_switch_dp(
 		if (error == 0)
 			error = step;
 	}
+
+	/* Two frames for the monitor to lock, then the picture. */
 	(void)modeset_frames(device, pipe, 2U);
 	modeset_blank(device, pipe, false);
 	modeset_note(device, pipe, "shown");
@@ -1869,6 +1889,7 @@ modeset_dp_restore(
 	struct amdrdna_mode_plan plan;
 	struct modeset_check check;
 	uint32_t pitch_pixels;
+	uint32_t best_rate_lanes;
 	bool good;
 	int error;
 
@@ -1906,7 +1927,8 @@ modeset_dp_restore(
 	/* The mode is lit again; the modes the link was not seen to carry are no longer offered. */
 	display->output_dark = false;
 	amdrdna_memory_display_start(device);
-	amdrdna_sink_verify(device, amdrdna_dp_best_rate_lanes(link));
+	best_rate_lanes = amdrdna_dp_best_rate_lanes(link);
+	amdrdna_sink_verify(device, best_rate_lanes);
 	amdrdna_display_topology_move(device);
 	amdrdna_mark("mode set note: the mode shown before, %ux%u, is lit again on rate=0x%02x lanes=%u",
 	    before->width, before->height, (unsigned)link->rate, (unsigned)link->lanes);
