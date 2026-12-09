@@ -574,7 +574,11 @@ display_clock_set(
 	/* A DisplayPort output's clock is the DisplayPort DTO, not a PHY PLL. */
 	if (device->gop.output_kind == AMDRDNA_OUTPUT_DP) {
 		error = display_clock_set_dp(device);
-		return error;
+		if (error != 0)
+			return error;
+
+		/* Succeeded: the DisplayPort DTO runs. */
+		return 0;
 	}
 
 	/* The output's path in the video BIOS: its PHY and its encoder. */
@@ -628,27 +632,30 @@ static int
 display_clock_set_dp(
 	struct amdrdna_device *device)
 {
+	const struct amdrdna_sink *sink;
 	struct amdrdna_dp_pipe port;
 	struct amdrdna_display *display;
 	int error;
 
 	/* The receiver and its path are read first (the AUX channel is taken again by the read). */
-	if (amdrdna_sink_ready(device) == NULL) {
+	sink = amdrdna_sink_ready(device);
+	if (sink == NULL) {
 		error = amdrdna_a10_sink(device);
 		if (error != 0) {
 			amdrdna_mark("reset: display fail: the output's path not read (%d)", error);
 			return error;
 		}
 	}
+
+	/* The output's parts, which the DTO and the AUX channel belong to. */
 	error = amdrdna_dp_pipe_of(device, &port);
 	if (error != 0) {
 		amdrdna_mark("reset: display fail: the DisplayPort output's parts are not known (%d)", error);
 		return error;
 	}
 
-	/* The DTO, and the link of before dropped: the transmitter is off after the post. */
+	/* Sets the DTO, and drops the link of before: the transmitter is off after the post. */
 	display = &device->display;
-
 	mutex_lock(&display->mode_lock);
 
 	error = amdrdna_dp_pixel_clock(device, &port, device->reset.pipe.pixel_khz);

@@ -159,8 +159,13 @@ amdrdna_a11_relight(
 	} else if (device->gop.output_kind == AMDRDNA_OUTPUT_HDMI) {
 		mode = RELIGHT_MODE_HDMI;
 	} else if (device->gop.output_kind == AMDRDNA_OUTPUT_DP) {
+		/* A DisplayPort output is re-lit by its own sequence. */
 		error = relight_dp(device, sink);
-		return error;
+		if (error != 0)
+			return error;
+
+		/* Succeeded: the DisplayPort output is lit again. */
+		return 0;
 	} else {
 		amdrdna_mark("A11 note: output kind %u is neither TMDS nor DisplayPort SST", device->gop.output_kind);
 		return ENOTSUP;
@@ -323,6 +328,7 @@ relight_dp(
 		return error;
 	}
 
+	/* Holds the display's mode lock over the sequence: the link and the stream are the mode lock's. */
 	mutex_lock(&display->mode_lock);
 
 	error = amdrdna_mode_current(device, &now);
