@@ -62,6 +62,27 @@ static int firmware_read_image(struct nvrtx_gpu *gpu, struct firmware_file *open
 static struct mount *firmware_root_wait(void);
 
 /*
+ * Waits for the root file system to be live, for a bounded time.
+ *
+ * The wait is the firmware reads' own, which the root's mount ends.
+ */
+int
+nvrtx_file_root_wait(void)
+{
+	struct mount *root;
+
+	/* Waits for the root and gives the reference straight back. */
+	root = firmware_root_wait();
+	if (root == NULL)
+		return ENOENT;
+
+	mount_release(root);
+
+	/* Succeeded: the root file system is live. */
+	return 0;
+}
+
+/*
  * Reads a small firmware file whole into kernel memory.
  *
  * Returns ENOENT when the file is absent (the firmware package is not

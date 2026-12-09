@@ -29,6 +29,15 @@
  * core releases around the window's first image.  Nothing is shown anywhere
  * but on the head the firmware lit (the firmware's output is the only output
  * the driver scans out).
+ *
+ * A DisplayPort output is taken once its sink and the link the firmware
+ * trained are read.  The resource manager does not take that link without
+ * training it, so the first commit takes the output off its head, trains the
+ * link again (the firmware's lanes and rate first) and sets up the stream
+ * before the mode goes back on; then the sink is asked whether it takes the
+ * stream (its lanes and its receiver), and the link trained once more when it
+ * does not.  A commit that fails is made again in the firmware's own mode,
+ * so the console comes back.
  */
 
 #include <stdbool.h>
@@ -36,6 +45,7 @@
 #include <stdint.h>
 
 #include <kern/clock.h>
+#include <kern/kcrt.h>
 #include <kern/kmem.h>
 #include <uapi/errno.h>
 
@@ -178,6 +188,41 @@
 #define SCANOUT_PROTOCOL_TMDS_DUAL	5U
 
 /*
+ * The protocols of a DisplayPort output (its first or second link).
+ *
+ * Values referenced: NVIDIA open-gpu-doc classes/display/clc57d.h
+ * (NVC57D_SOR_SET_CONTROL_PROTOCOL_DP_A, _DP_B).
+ */
+#define SCANOUT_PROTOCOL_DP_A		8U
+#define SCANOUT_PROTOCOL_DP_B		9U
+
+/*
+ * A DisplayPort output's checks: the links a training tries at most, how
+ * long the stream is given to run before the sink is asked about it, and
+ * the sink status's bit for a receiver in step with the stream.
+ *
+ * Value referenced: VESA DisplayPort 1.4 (DPCD 0x205, RECEIVE_PORT_0_STATUS)
+ * as Linux v7.2 include/drm/display/drm_dp.h (DP_RECEIVE_PORT_0_STATUS)
+ * shows it.
+ */
+#define SCANOUT_DP_LINKS		9U
+#define SCANOUT_DP_SETTLE_US		50000U
+#define SCANOUT_DP_IN_STEP		0x01U
+
+/*
+ * A SOR's registers read for the log after a DisplayPort commit: its state,
+ * and its link's control (the second link's 0x80 further on).
+ *
+ * Values referenced: Linux v7.2
+ * drivers/gpu/drm/nouveau/nvkm/engine/disp/tu102.c (tu102_sor_dp_links,
+ * 0x61c10c) and gv100.c (the SOR's 0x61c000 capability read).
+ */
+#define SCANOUT_REG_SOR_STATE		0x61c000U
+#define SCANOUT_REG_SOR_DP_LINK		0x61c10cU
+#define SCANOUT_SOR_REG_STRIDE		0x800U
+#define SCANOUT_SOR_LINK_B		0x80U
+
+/*
  * The clock from which a dual-link TMDS output uses both links.
  *
  * Value referenced: Linux v6.19 drivers/gpu/drm/nouveau/dispnv50/disp.c
@@ -279,6 +324,12 @@ static int scanout_mode(struct nvrtx_gpu *gpu);
 static int scanout_luts(struct nvrtx_gpu *gpu);
 static int scanout_commit(struct nvrtx_gpu *gpu);
 static int scanout_mode_commit(struct nvrtx_gpu *gpu, const struct nvrtx_disp_surface *surface, int takeover);
+static int scanout_is_dp(const struct nvrtx_display_state *display);
+static uint32_t scanout_output_index(const struct nvrtx_display_state *display);
+static int scanout_dp_link(struct nvrtx_gpu *gpu);
+static int scanout_dp_train(struct nvrtx_gpu *gpu, uint32_t index);
+static int scanout_dp_verify(struct nvrtx_gpu *gpu);
+static int scanout_dp_first(struct nvrtx_gpu *gpu, int committed);
 static int scanout_window_wind(struct nvrtx_gpu *gpu);
 static void scanout_infoframes(struct nvrtx_gpu *gpu);
 static int scanout_release_core(struct nvrtx_gpu *gpu, uint32_t window_interlock, const char *what);
@@ -346,21 +397,21 @@ nvrtx_scanout_start(
 		return error;
 
 	/* Shows nothing anywhere the firmware did not light. */
-	if (display->gop_head_found == 0) {
+	if (display->out_found == 0) {
 		nvrtx_stage_mark("takeover: no head lit by the firmware; nothing committed");
 		return 0;
 	}
 
 	/* The head's first window is the one it shows; the hardware must have it. */
-	display->window = display->gop_head * 2U;
+	display->window = display->out_head * 2U;
 	if ((display->windows_made & (1U << display->window)) == 0U) {
-		nvrtx_stage_mark("takeover fail: window %u of head %u is absent", (unsigned)display->window, (unsigned)display->gop_head);
+		nvrtx_stage_mark("takeover fail: window %u of head %u is absent", (unsigned)display->window, (unsigned)display->out_head);
 		return ENODEV;
 	}
 
 	nvrtx_push_init(&display->window_push, (uint8_t *)display->window_buffers[display->window].dma.address, SCANOUT_PUSH_WORDS);
 	display->window_made = 1;
-	if ((display->cursors_made & (1U << display->gop_head)) != 0U)
+	if ((display->cursors_made & (1U << display->out_head)) != 0U)
 		display->cursor_made = 1;
 
 	/* Reads the armed state for the log and the checks, then the mode from the EDID or the armed timing. */
@@ -393,14 +444,14 @@ nvrtx_scanout_start(
 	own = nvrtx_stage_disp_own_wanted();
 	if (!test && !own) {
 		display->taken = 1;
-		nvrtx_stage_mark("takeover ok: head %u shows the console", (unsigned)display->gop_head);
+		nvrtx_stage_mark("takeover ok: head %u shows the console", (unsigned)display->out_head);
 		return 0;
 	}
 
 	/* The driver's own surface is on the head, without the test's flip and waits: the takeover is done. */
 	if (!test) {
 		display->taken = 1;
-		nvrtx_stage_mark("takeover ok: head %u shows the driver's surface", (unsigned)display->gop_head);
+		nvrtx_stage_mark("takeover ok: head %u shows the driver's surface", (unsigned)display->out_head);
 		return 0;
 	}
 
@@ -418,7 +469,7 @@ nvrtx_scanout_start(
 
 	/* Succeeded: the head shows the driver's surface. */
 	display->taken = 1;
-	nvrtx_stage_mark("takeover ok: head %u shows the driver's surfaces", (unsigned)display->gop_head);
+	nvrtx_stage_mark("takeover ok: head %u shows the driver's surfaces", (unsigned)display->out_head);
 	return 0;
 }
 
@@ -591,7 +642,7 @@ nvrtx_scanout_frame_send(
 			return error;
 
 		/* The viewport's input is the surface's size, its output the mode's visible size. */
-		nvrtx_disp_first_core_view(&display->core_push, display->gop_head, view_in, display->mode.active);
+		nvrtx_disp_first_core_view(&display->core_push, display->out_head, view_in, display->mode.active);
 	}
 
 	/* Room for the frame in the window's buffer. */
@@ -752,12 +803,12 @@ nvrtx_scanout_cursor_start(
 
 	/* The head's cursor channel was made with the others. */
 	if (display->cursor_made == 0) {
-		nvrtx_stage_mark("gpu-device: head %u has no cursor channel", (unsigned)display->gop_head);
+		nvrtx_stage_mark("gpu-device: head %u has no cursor channel", (unsigned)display->out_head);
 		return ENODEV;
 	}
 
 	/* Succeeded: the head's cursor takes a position and an update. */
-	nvrtx_stage_mark("gpu-device channel %04x.%u made", (unsigned)gpu->identity.chip.profile->class_cursor, (unsigned)display->gop_head);
+	nvrtx_stage_mark("gpu-device channel %04x.%u made", (unsigned)gpu->identity.chip.profile->class_cursor, (unsigned)display->out_head);
 	return 0;
 }
 
@@ -800,7 +851,7 @@ nvrtx_scanout_cursor_show(
 	if (error != 0)
 		return error;
 
-	nvrtx_disp_core_cursor_set(&display->core_push, display->gop_head, NVRTX_DISP_HANDLE_VRAM, offset);
+	nvrtx_disp_core_cursor_set(&display->core_push, display->out_head, NVRTX_DISP_HANDLE_VRAM, offset);
 
 	/* The core's update with the cursor, not waited for. */
 	error = scanout_core_send_cursor(gpu);
@@ -861,7 +912,7 @@ nvrtx_scanout_cursor_clear(
 	if (error != 0)
 		return error;
 
-	nvrtx_disp_core_cursor_clear(&display->core_push, display->gop_head);
+	nvrtx_disp_core_cursor_clear(&display->core_push, display->out_head);
 
 	/* The core's update with the cursor, not waited for. */
 	error = scanout_core_send_cursor(gpu);
@@ -931,7 +982,7 @@ nvrtx_scanout_frame_counter(
 	uint32_t position;
 
 	/* The head's raster position: the line in the low half, the frame in the high half. */
-	position = nvrtx_rd32(gpu, SCANOUT_REG_RG_DPCA + gpu->display.gop_head * SCANOUT_RG_STRIDE);
+	position = nvrtx_rd32(gpu, SCANOUT_REG_RG_DPCA + gpu->display.out_head * SCANOUT_RG_STRIDE);
 
 	/* Succeeded: the frame count. */
 	return (position >> NVRTX_DISP_FRAME_COUNT_SHIFT) & NVRTX_DISP_FRAME_COUNT_MASK;
@@ -945,30 +996,32 @@ scanout_read_armed(
 	struct nvrtx_display_state *display;
 	uint32_t head_base;
 	uint32_t index;
+	int dp;
+	int error;
 
 	display = &gpu->display;
 
 	/* An output display-client could not name cannot be kept. */
-	if (display->gop_sor >= SCANOUT_SOR_MAX) {
-		nvrtx_stage_mark("takeover fail: head %u has no output resource (%x)", (unsigned)display->gop_head, (unsigned)display->gop_sor);
+	if (display->out_sor >= SCANOUT_SOR_MAX) {
+		nvrtx_stage_mark("takeover fail: head %u has no output resource (%x)", (unsigned)display->out_head, (unsigned)display->out_sor);
 		return ENODEV;
 	}
 
 	/* Reads each copied method of the head. */
-	head_base = SCANOUT_REG_CORE_ARMED + NVRTX_CORE_HEAD_FIRST + display->gop_head * NVRTX_CORE_HEAD_STRIDE;
+	head_base = SCANOUT_REG_CORE_ARMED + NVRTX_CORE_HEAD_FIRST + display->out_head * NVRTX_CORE_HEAD_STRIDE;
 	for (index = 0U; index < NVRTX_DISP_HEAD_COPIED; index++)
 		display->armed[index] = nvrtx_rd32(gpu, head_base + nvrtx_disp_head_copied[index]);
 
 	/* Reads the output resource's control: its owner heads and protocol. */
-	display->sor_control = nvrtx_rd32(gpu, SCANOUT_REG_CORE_ARMED + NVRTX_CORE_SOR_SET_CONTROL + display->gop_sor * NVRTX_CORE_SOR_STRIDE);
+	display->sor_control = nvrtx_rd32(gpu, SCANOUT_REG_CORE_ARMED + NVRTX_CORE_SOR_SET_CONTROL + display->out_sor * NVRTX_CORE_SOR_STRIDE);
 
 	/* Shows the viewport, the raster and the control that will be sent back. */
 	nvrtx_stage_mark("takeover head %u armed: view %08x raster %08x clock %08x, SOR %u %08x",
-	    (unsigned)display->gop_head,
+	    (unsigned)display->out_head,
 	    (unsigned)display->armed[NVRTX_DISP_ARMED_VIEWPORT_IN],
 	    (unsigned)display->armed[NVRTX_DISP_ARMED_RASTER_SIZE],
 	    (unsigned)display->armed[NVRTX_DISP_ARMED_PIXEL_CLOCK],
-	    (unsigned)display->gop_sor,
+	    (unsigned)display->out_sor,
 	    (unsigned)display->sor_control);
 
 	/*
@@ -977,27 +1030,46 @@ scanout_read_armed(
 	 * turn the firmware's picture off.
 	 */
 	if (display->armed[NVRTX_DISP_ARMED_RASTER_SIZE] == 0U) {
-		nvrtx_stage_mark("takeover fail: head %u has no armed raster; the picture is left alone", (unsigned)display->gop_head);
+		nvrtx_stage_mark("takeover fail: head %u has no armed raster; the picture is left alone", (unsigned)display->out_head);
 		return ENODEV;
 	}
 
-	if ((display->sor_control & SCANOUT_SOR_OWNER_MASK & (1U << display->gop_head)) == 0U) {
-		nvrtx_stage_mark("takeover fail: SOR %u is not armed for head %u; the picture is left alone", (unsigned)display->gop_sor, (unsigned)display->gop_head);
+	if ((display->sor_control & SCANOUT_SOR_OWNER_MASK & (1U << display->out_head)) == 0U) {
+		nvrtx_stage_mark("takeover fail: SOR %u is not armed for head %u; the picture is left alone", (unsigned)display->out_sor, (unsigned)display->out_head);
 		return ENODEV;
 	}
 
-	/* A DisplayPort output needs a link training this driver does not do yet. */
-	if (display->gop_protocol != SCANOUT_PROTOCOL_TMDS_A &&
-	    display->gop_protocol != SCANOUT_PROTOCOL_TMDS_B &&
-	    display->gop_protocol != SCANOUT_PROTOCOL_TMDS_DUAL) {
-		nvrtx_stage_mark("takeover: protocol %u is not TMDS; the picture is left alone", (unsigned)display->gop_protocol);
+	/* A DisplayPort output is taken only with its sink and the firmware's link read; nothing else but TMDS is taken. */
+	dp = scanout_is_dp(display);
+	if (dp != 0) {
+		index = scanout_output_index(display);
+		if (index >= 32U || display->output_dp[index].max_lanes == 0U) {
+			nvrtx_stage_mark("takeover dp: the sink of output %x was not read; the picture is left alone", (unsigned)display->out_display_id);
+			return ENODEV;
+		}
+
+		error = nvrtx_dp_link_read(gpu, index, &display->dp_firmware_link, &display->dp_firmware_enhanced);
+		if (error != 0) {
+			nvrtx_stage_mark("takeover dp: the firmware's link was not read (%d); the picture is left alone", error);
+			return ENODEV;
+		}
+
+		display->dp_firmware_known = 1;
+		nvrtx_stage_mark("takeover dp: the firmware's link is rate %02x on %u lanes, framing %d",
+		    (unsigned)display->dp_firmware_link.rate,
+		    (unsigned)display->dp_firmware_link.lanes,
+		    display->dp_firmware_enhanced);
+	} else if (display->out_protocol != SCANOUT_PROTOCOL_TMDS_A &&
+		   display->out_protocol != SCANOUT_PROTOCOL_TMDS_B &&
+		   display->out_protocol != SCANOUT_PROTOCOL_TMDS_DUAL) {
+		nvrtx_stage_mark("takeover: protocol %u is neither TMDS nor DisplayPort; the picture is left alone", (unsigned)display->out_protocol);
 		return ENODEV;
 	}
 
 	/* The mode the head is set to: the armed raster and clock, the visible size from the blank. */
 	nvrtx_disp_mode_from_armed(display->armed, &display->mode);
 	nvrtx_stage_mark("takeover head %u mode: %ux%u, view out %08x",
-	    (unsigned)display->gop_head,
+	    (unsigned)display->out_head,
 	    (unsigned)(display->mode.active & 0xffffU),
 	    (unsigned)(display->mode.active >> 16),
 	    (unsigned)display->armed[NVRTX_DISP_ARMED_VIEWPORT_OUT]);
@@ -1484,7 +1556,7 @@ scanout_mode(
 	display->first_timing = display->timing;
 	nvrtx_disp_first_mode(&display->timing, &display->mode);
 	nvrtx_stage_mark("takeover head %u mode (%s): %ux%u, total %ux%u, clock %u kHz, output %08x",
-	    (unsigned)display->gop_head,
+	    (unsigned)display->out_head,
 	    source,
 	    (unsigned)display->timing.hdisplay,
 	    (unsigned)display->timing.vdisplay,
@@ -1546,6 +1618,7 @@ scanout_commit(
 	struct nvrtx_gpu *gpu)
 {
 	struct nvrtx_display_state *display;
+	int dp;
 	int error;
 
 	display = &gpu->display;
@@ -1561,10 +1634,13 @@ scanout_commit(
 	if (error != 0)
 		return error;
 
-	/* The mode and the first surface. */
+	/* The mode and the first surface; a DisplayPort output's stream is checked, and the commit made again when it must be. */
 	error = scanout_mode_commit(gpu, &display->surfaces[0], 1);
 	if (error == EIO)
 		nvrtx_stage_mark("takeover fail: the first commit was not confirmed");
+	dp = scanout_is_dp(display);
+	if (dp != 0)
+		error = scanout_dp_first(gpu, error);
 	if (error != 0)
 		return error;
 
@@ -1572,7 +1648,7 @@ scanout_commit(
 	nvrtx_stage_mark("takeover ok: mode set (%ux%u on SOR %u), surface A %ux%u shown",
 	    (unsigned)(display->mode.active & 0xffffU),
 	    (unsigned)(display->mode.active >> 16),
-	    (unsigned)display->gop_sor,
+	    (unsigned)display->out_sor,
 	    (unsigned)display->surfaces[0].width,
 	    (unsigned)display->surfaces[0].height);
 	return 0;
@@ -1607,11 +1683,13 @@ scanout_mode_commit(
 	uint32_t notifier;
 	uint32_t window_user;
 	int failed;
+	int dp;
 	int error;
 
 	display = &gpu->display;
 	window_user = scanout_window_user(display->window);
 	failed = 0;
+	dp = scanout_is_dp(display);
 
 	/* A running display: the cursor's update finished, room in the core and the window for the whole commit. */
 	if (takeover == 0) {
@@ -1630,6 +1708,13 @@ scanout_mode_commit(
 			return error;
 	}
 
+	/* A DisplayPort output's link carries the mode and its stream is set up before the core has it. */
+	if (dp != 0) {
+		error = scanout_dp_link(gpu);
+		if (error != 0)
+			return error;
+	}
+
 	/* The window's notifier, cleared before the commit. */
 	notifier = scanout_next_notifier(gpu);
 	error = scanout_notifier_reset(gpu, notifier);
@@ -1637,10 +1722,10 @@ scanout_mode_commit(
 		return error;
 
 	/* The output off; for an HDMI sink the HDMI controls and the infoframes; the output on with the head's mode and the owners. */
-	first.head = display->gop_head;
-	first.sor = display->gop_sor;
-	first.display_id = display->gop_display_id;
-	first.protocol = display->gop_protocol;
+	first.head = display->out_head;
+	first.sor = display->out_sor;
+	first.display_id = display->out_display_id;
+	first.protocol = display->out_protocol;
 	if (first.protocol == SCANOUT_PROTOCOL_TMDS_DUAL) {
 		/* A dual link drives only a clock of 165 MHz or more to a DVI sink; below that, link A alone. */
 		if (display->timing.clock_khz < SCANOUT_DUAL_LINK_KHZ || display->sink.hdmi != 0)
@@ -1648,7 +1733,7 @@ scanout_mode_commit(
 	}
 	first.mode = display->mode;
 	first.view_in = (surface->height << 16) | (surface->width & 0xffffU);
-	if (display->sink.hdmi != 0) {
+	if (display->sink.hdmi != 0 && dp == 0) {
 		error = nvrtx_display_hdmi(gpu);
 		if (error != 0)
 			return error;
@@ -1667,7 +1752,7 @@ scanout_mode_commit(
 		scanout_step("2: core released with the mode");
 
 	/* The head's output LUT. */
-	nvrtx_disp_first_core_olut(&display->core_push, display->gop_head, display->olut);
+	nvrtx_disp_first_core_olut(&display->core_push, display->out_head, display->olut);
 
 	/* The window's whole image, released with the core; its get is read first. */
 	(void)nvrtx_rd32(gpu, window_user + SCANOUT_USER_GET_AT);
@@ -1708,6 +1793,302 @@ scanout_mode_commit(
 	return 0;
 }
 
+/* Whether the output driven is a DisplayPort one. */
+static int
+scanout_is_dp(
+	const struct nvrtx_display_state *display)
+{
+	/* Either link of the output resource. */
+	if (display->out_protocol == SCANOUT_PROTOCOL_DP_A || display->out_protocol == SCANOUT_PROTOCOL_DP_B)
+		return 1;
+
+	/* Any other protocol. */
+	return 0;
+}
+
+/* The index (the bit) of the output driven, 32 when no output is named. */
+static uint32_t
+scanout_output_index(
+	const struct nvrtx_display_state *display)
+{
+	uint32_t index;
+
+	/* The one bit of the display id. */
+	for (index = 0U; index < 32U; index++) {
+		if (display->out_display_id == (1U << index))
+			return index;
+	}
+
+	/* No output. */
+	return 32U;
+}
+
+/*
+ * Gets a DisplayPort output's link ready for the display's mode before the
+ * core is given it: the first commit trains the link the firmware left (the
+ * resource manager does not take that link without training it), as does a
+ * commit whose mode the link cannot carry or one after a check asked for it
+ * (dp_retrain) (scanout_dp_train()); then the stream is set up for the mode
+ * over the link.  Returns 0 or the error of the step that failed.
+ *
+ * Procedure referenced: Linux v7.2 drivers/gpu/drm/nouveau/dispnv50/disp.c
+ * (nv50_sor_atomic_enable: the link trained and the stream set up before
+ * the core's update).
+ */
+static int
+scanout_dp_link(
+	struct nvrtx_gpu *gpu)
+{
+	struct nvrtx_display_state *display;
+	uint32_t index;
+	uint32_t clock;
+	int carries;
+	int train;
+	int error;
+
+	display = &gpu->display;
+	index = scanout_output_index(display);
+	clock = display->timing.clock_khz;
+	if (index >= 32U)
+		return ENODEV;
+
+	/* Whether the link is trained again. */
+	train = 0;
+	if (display->dp_link_on == 0) {
+		/* The driver has not trained it (the firmware's link is not taken without training). */
+		train = 1;
+	} else if (display->dp_retrain != 0) {
+		/* A check found the sink not taking the stream over it. */
+		train = 1;
+	} else {
+		/* The link does not carry the mode. */
+		carries = nvrtx_dp_link_carries(&display->dp_link, clock);
+		if (carries == 0)
+			train = 1;
+	}
+
+	/* The link trained for the mode. */
+	if (train != 0) {
+		error = scanout_dp_train(gpu, index);
+		if (error != 0)
+			return error;
+	}
+
+	/* The stream of the mode over the link. */
+	error = nvrtx_dp_stream(gpu, display->out_head, display->out_sor, display->out_protocol, &display->timing, &display->dp_link);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the link and the stream are the mode's. */
+	return 0;
+}
+
+/*
+ * Trains a DisplayPort output's link for the display's mode: the links that
+ * carry it are listed first (the output's last link at the head of the list
+ * when it carries the mode, then the most lanes at the lowest rate up), and
+ * nothing is changed when there is none; then the output is taken off its
+ * head (a core release: the picture goes dark), the link switched off, and
+ * the list tried in order until one trains.  The commit that follows puts
+ * the output back on.  Returns 0, ERANGE when no link carries the mode, EIO
+ * when none trained, or the error of the core's release.
+ *
+ * Procedure referenced: Linux v7.2 drivers/gpu/drm/nouveau/nouveau_dp.c
+ * (nouveau_dp_train: the links tried in turn) and
+ * drivers/gpu/drm/nouveau/dispnv50/disp.c (nv50_sor_atomic_disable,
+ * nv50_sor_atomic_enable: the output off before its link is trained).
+ */
+static int
+scanout_dp_train(
+	struct nvrtx_gpu *gpu,
+	uint32_t index)
+{
+	struct nvrtx_display_state *display;
+	struct nvrtx_dp_link list[SCANOUT_DP_LINKS];
+	struct nvrtx_dp_link listed[SCANOUT_DP_LINKS];
+	struct nvrtx_dp_link last;
+	uint32_t clock;
+	unsigned count;
+	unsigned found;
+	unsigned tried;
+	int known;
+	int carries;
+	int error;
+
+	display = &gpu->display;
+	clock = display->timing.clock_khz;
+
+	/* The output's last link: the driver's, else the firmware's. */
+	known = 0;
+	if (display->dp_link_on != 0) {
+		last = display->dp_link;
+		known = 1;
+	} else if (display->dp_firmware_known != 0) {
+		last = display->dp_firmware_link;
+		known = 1;
+	}
+
+	/* The links that carry the mode, the last one first and not again. */
+	count = 0U;
+	carries = 0;
+	if (known != 0)
+		carries = nvrtx_dp_link_carries(&last, clock);
+	if (carries != 0) {
+		list[0] = last;
+		count = 1U;
+	}
+
+	found = nvrtx_dp_link_list(&display->output_dp[index], display->dp_source_rate, clock, listed, SCANOUT_DP_LINKS - 1U);
+	for (tried = 0U; tried < found; tried++) {
+		if (count == 1U && listed[tried].rate == list[0].rate && listed[tried].lanes == list[0].lanes)
+			continue;
+
+		list[count] = listed[tried];
+		count++;
+	}
+
+	if (count == 0U) {
+		nvrtx_stage_mark("dp link fail: output %x: no link carries %u kHz; nothing changed", (unsigned)display->out_display_id, (unsigned)clock);
+		return ERANGE;
+	}
+
+	/* The output off its head, then its link off. */
+	nvrtx_disp_first_core_off(&display->core_push, display->out_head, display->out_sor);
+	error = scanout_release_core(gpu, 0U, NULL);
+	if (error != 0)
+		return error;
+
+	nvrtx_dp_link_off(gpu, index);
+	display->dp_retrain = 0;
+
+	/* Each link in turn. */
+	for (tried = 0U; tried < count; tried++) {
+		error = nvrtx_dp_link_on(gpu, index, &list[tried]);
+		if (error == 0)
+			return 0;
+	}
+
+	/* No link trained. */
+	nvrtx_stage_mark("dp link fail: output %x: none of %u links trained for %u kHz", (unsigned)display->out_display_id, count, (unsigned)clock);
+	return EIO;
+}
+
+/*
+ * Checks that a DisplayPort output's sink takes the stream after a commit:
+ * the head's frames go on, every lane is still locked and aligned, and the
+ * sink's receiver is in step with the stream.  The sink's bytes, the frames
+ * and the SOR's registers are in the log either way.  Returns 0, EIO when a
+ * lane or the frames are wrong, EAGAIN when the receiver is not in step, or
+ * the error of the sink's read.
+ *
+ * None of these proves the picture is on the monitor (a converter can say
+ * all is well on a dark screen); they only find the failures they can.
+ */
+static int
+scanout_dp_verify(
+	struct nvrtx_gpu *gpu)
+{
+	struct nvrtx_display_state *display;
+	uint8_t state[4];
+	uint32_t index;
+	uint32_t before;
+	uint32_t frames;
+	uint32_t sor_base;
+	uint32_t link_at;
+	int error;
+
+	display = &gpu->display;
+	index = scanout_output_index(display);
+	if (index >= 32U)
+		return ENODEV;
+
+	/* The frames the head scans out over a short wait. */
+	before = nvrtx_scanout_frame_counter(gpu);
+	kern_usleep_range(SCANOUT_DP_SETTLE_US, SCANOUT_DP_SETTLE_US);
+	frames = (nvrtx_scanout_frame_counter(gpu) - before) & NVRTX_DISP_FRAME_COUNT_MASK;
+
+	/* The sink's lanes and its receiver. */
+	kern_memset(state, 0, sizeof(state));
+	error = nvrtx_dp_check(gpu, index, display->dp_link.lanes, state);
+	sor_base = SCANOUT_REG_SOR_STATE + display->out_sor * SCANOUT_SOR_REG_STRIDE;
+	link_at = SCANOUT_REG_SOR_DP_LINK + display->out_sor * SCANOUT_SOR_REG_STRIDE;
+	if (display->out_protocol == SCANOUT_PROTOCOL_DP_B)
+		link_at += SCANOUT_SOR_LINK_B;
+	nvrtx_stage_mark("dp stream head=%u sor=%u sink=%02x lanes=%02x %02x align=%02x frames=%u",
+	    (unsigned)display->out_head, (unsigned)display->out_sor,
+	    (unsigned)state[3], (unsigned)state[0], (unsigned)state[1], (unsigned)state[2], (unsigned)frames);
+	nvrtx_stage_mark("dp stream sor %08x link %08x", (unsigned)nvrtx_rd32(gpu, sor_base), (unsigned)nvrtx_rd32(gpu, link_at));
+	if (error != 0)
+		return error;
+
+	/* No frames: the head is not running. */
+	if (frames == 0U)
+		return EIO;
+
+	/* A receiver out of step. */
+	if ((state[3] & SCANOUT_DP_IN_STEP) == 0U)
+		return EAGAIN;
+
+	/* Succeeded: as far as the sink says, it takes the stream. */
+	return 0;
+}
+
+/*
+ * Finishes the first commit on a DisplayPort output (committed is that
+ * commit's error): a commit that went through is checked
+ * (scanout_dp_verify()) and, when the sink does not take the stream, made
+ * again over a link trained again; a receiver still out of step is only
+ * noted.  A commit that failed is made again in the firmware's own mode
+ * over a trained link (its own link first), so the console comes back.
+ * Returns 0 when the head shows the console, else the error of the last
+ * commit (the firmware's picture is then lost).
+ */
+static int
+scanout_dp_first(
+	struct nvrtx_gpu *gpu,
+	int committed)
+{
+	struct nvrtx_display_state *display;
+	int error;
+
+	display = &gpu->display;
+
+	/* A commit that went through, checked, and made again over a new link when the sink does not take it. */
+	if (committed == 0) {
+		error = scanout_dp_verify(gpu);
+		if (error == 0)
+			return 0;
+
+		nvrtx_stage_mark("takeover dp: the sink does not take the stream (%d); training the link again", error);
+		display->dp_retrain = 1;
+		committed = scanout_mode_commit(gpu, &display->surfaces[0], 0);
+		if (committed == 0) {
+			error = scanout_dp_verify(gpu);
+			if (error != 0)
+				nvrtx_stage_mark("dp stream not in sync (%d); the commit is left as it is", error);
+			return 0;
+		}
+	}
+
+	/* The firmware's own mode over a trained link, its own first. */
+	nvrtx_stage_mark("takeover dp: the commit failed (%d); the firmware's mode again", committed);
+	nvrtx_disp_first_timing_from_armed(display->armed, &display->timing);
+	nvrtx_disp_first_mode(&display->timing, &display->mode);
+	display->first_timing = display->timing;
+	display->modes.count = 0U;
+	display->dp_retrain = 1;
+	error = scanout_mode_commit(gpu, &display->surfaces[0], 0);
+	if (error != 0) {
+		nvrtx_stage_mark("takeover dp: the firmware's picture is lost (%d)", error);
+		return error;
+	}
+
+	(void)scanout_dp_verify(gpu);
+
+	/* Succeeded: the console is on the head in the firmware's mode. */
+	return 0;
+}
+
 /*
  * Writes the lit head's HDMI infoframes as an HDMI enable does: the AVI
  * frame of the RGB picture, and the vendor frame turned off (a mode without
@@ -1726,7 +2107,7 @@ scanout_infoframes(
 	uint32_t index;
 	uint32_t value;
 
-	base = gpu->display.gop_head * SCANOUT_INFOFRAME_STRIDE;
+	base = gpu->display.out_head * SCANOUT_INFOFRAME_STRIDE;
 	nvrtx_disp_first_avi(words);
 
 	/* The AVI frame off, its five words, then on. */
@@ -2217,7 +2598,7 @@ scanout_cursor_write(
 	uint32_t free_entries;
 
 	/* The head's own page of the cursor channels. */
-	user = SCANOUT_REG_CURSOR_USER + gpu->display.gop_head * SCANOUT_CURSOR_USER_STRIDE;
+	user = SCANOUT_REG_CURSOR_USER + gpu->display.out_head * SCANOUT_CURSOR_USER_STRIDE;
 
 	/* Polls the free entries until there are enough or the time is spent. */
 	start = nvrtx_now_us();

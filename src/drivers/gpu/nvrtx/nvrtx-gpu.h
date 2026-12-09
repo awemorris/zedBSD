@@ -542,8 +542,9 @@ struct nvrtx_memory_state {
  *
  * The instance memory is 64 KiB of VRAM the resource manager keeps the
  * display's objects in.  The masks say which heads, windows and outputs the
- * hardware has and which heads the firmware (GOP) lit; the first lit head,
- * its output (SOR) and protocol are what takeover takes over.  The flags say
+ * hardware has and which heads the firmware (GOP) lit; the output the driver
+ * drives (its head, display id, SOR and protocol, found when out_found is
+ * set) is, for now, the first lit head's.  The flags say
  * which resource-manager objects exist, so the stop frees only those.
  *
  * takeover adds the core channel and the head's first window channel (their
@@ -564,11 +565,15 @@ struct nvrtx_display_state {
 	uint32_t window_mask;
 	uint32_t output_mask;
 	uint32_t lit_mask;
-	int gop_head_found;
-	uint32_t gop_head;
-	uint32_t gop_display_id;
-	uint32_t gop_sor;
-	uint32_t gop_protocol;
+	/*
+	 * The output the driver drives: set once the head, display id, SOR and
+	 * protocol of that output are known.
+	 */
+	int out_found;
+	uint32_t out_head;
+	uint32_t out_display_id;
+	uint32_t out_sor;
+	uint32_t out_protocol;
 	int common_made;
 	int root_made;
 
@@ -587,10 +592,34 @@ struct nvrtx_display_state {
 	uint32_t output_connector[32];
 
 	/*
+	 * DisplayPort: the source's highest link rate (a rate code) and whether
+	 * its transmitter takes the larger watermark, as the resource manager
+	 * reports them; each DisplayPort output's sink as the detect read it
+	 * (indexed like output_or); the link the output is trained to, and the
+	 * framing it was trained with.
+	 */
+	uint32_t dp_source_rate;
+	int dp_increased_watermark;
+	struct nvrtx_dp_caps output_dp[32];
+	struct nvrtx_dp_link dp_link;
+	int dp_link_on;
+	int dp_enhanced;
+	/*
+	 * The link the firmware had trained (dp_firmware_known set once it was
+	 * read), and a request that the next commit train the link again.
+	 */
+	struct nvrtx_dp_link dp_firmware_link;
+	int dp_firmware_enhanced;
+	int dp_firmware_known;
+	int dp_retrain;
+
+	/*
 	 * takeover: the outputs connected, what the lit output's EDID says, and
 	 * the LUTs' VRAM.
 	 */
 	uint32_t connected_mask;
+	/* The outputs a detect step failed on (they are not driven). */
+	uint32_t unusable_mask;
 	struct nvrtx_disp_sink sink;
 	struct nvrtx_disp_timing timing;
 	int timing_from_edid;
@@ -885,11 +914,20 @@ uint32_t nvrtx_frts_result(struct nvrtx_gpu *gpu);
 
 int nvrtx_rpc_send(struct nvrtx_gpu *gpu, uint32_t function, const uint8_t *payload, size_t length, int with_sequence, uint32_t *sequence);
 int nvrtx_rpc_wait(struct nvrtx_gpu *gpu, uint32_t function, uint32_t sequence, uint32_t timeout_us, size_t *length);
+int nvrtx_rpc_wait_result(struct nvrtx_gpu *gpu, uint32_t function, uint32_t sequence, uint32_t timeout_us, size_t *length, uint32_t *rpc_result);
 void nvrtx_rpc_lock(struct nvrtx_gpu *gpu);
 void nvrtx_rpc_unlock(struct nvrtx_gpu *gpu);
 
 int nvrtx_rm_allocate(struct nvrtx_gpu *gpu, uint32_t parent, uint32_t handle, uint32_t class_number, const uint8_t *parameters, size_t length);
 int nvrtx_rm_control(struct nvrtx_gpu *gpu, uint32_t client, uint32_t object, uint32_t command, const uint8_t *parameters, size_t length, const uint8_t **reply, size_t *reply_length);
+
+/*
+ * Sends a control and returns the resource manager's status in *status (0 for
+ * success) with the reply copied over parameters also when the status is not 0
+ * (the DisplayPort controls' retry time and error are in their reply).
+ * Returns 0 when a reply came, else the transport's error.
+ */
+int nvrtx_rm_control_status(struct nvrtx_gpu *gpu, uint32_t client, uint32_t object, uint32_t command, uint8_t *parameters, size_t length, uint32_t *status);
 int nvrtx_rm_free(struct nvrtx_gpu *gpu, uint32_t object);
 int nvrtx_rm_allocate_in(struct nvrtx_gpu *gpu, uint32_t client, uint32_t parent, uint32_t handle, uint32_t class_number, const uint8_t *parameters, size_t length);
 int nvrtx_rm_free_in(struct nvrtx_gpu *gpu, uint32_t client, uint32_t object);
@@ -964,7 +1002,17 @@ int nvrtx_display_inherit(struct nvrtx_gpu *gpu);
 int nvrtx_display_detect(struct nvrtx_gpu *gpu);
 int nvrtx_display_hdmi(struct nvrtx_gpu *gpu);
 void nvrtx_display_modes(struct nvrtx_gpu *gpu);
+int nvrtx_display_edid_rm(struct nvrtx_gpu *gpu, uint32_t index, uint8_t *edid, uint32_t capacity, uint32_t *length);
+void nvrtx_display_edid_keep(struct nvrtx_gpu *gpu, uint32_t index, const uint8_t *edid, uint32_t size, const char *source);
 void nvrtx_display_stop(struct nvrtx_gpu *gpu);
+
+int nvrtx_dp_probe(struct nvrtx_gpu *gpu, uint32_t index);
+int nvrtx_dp_link_on(struct nvrtx_gpu *gpu, uint32_t index, const struct nvrtx_dp_link *link);
+void nvrtx_dp_link_off(struct nvrtx_gpu *gpu, uint32_t index);
+int nvrtx_dp_link_read(struct nvrtx_gpu *gpu, uint32_t index, struct nvrtx_dp_link *link, int *enhanced);
+int nvrtx_dp_stream(struct nvrtx_gpu *gpu, uint32_t head, uint32_t sor, uint32_t protocol, const struct nvrtx_disp_timing *timing, const struct nvrtx_dp_link *link);
+int nvrtx_dp_check(struct nvrtx_gpu *gpu, uint32_t index, uint32_t lanes, uint8_t *sink_status);
+int nvrtx_dp_irq(struct nvrtx_gpu *gpu, uint32_t index, int *gone, int *retrain);
 
 int nvrtx_scanout_start(struct nvrtx_gpu *gpu);
 int nvrtx_scanout_frame(struct nvrtx_gpu *gpu, const struct nvrtx_disp_surface *surface);

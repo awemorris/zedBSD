@@ -103,6 +103,68 @@
 #define RECORDS_ASSIGN_SOR_MAX		4U
 
 /*
+ * The DisplayPort controls' fields (570.144's layout of the controls the
+ * output resource, the AUX channel, the training and the stream use).  The
+ * AUX channel's parameters are the 535 layout, which the 570 header does not
+ * list.
+ *
+ * Values referenced: NVIDIA open-gpu-kernel-modules 570.144
+ * src/common/sdk/nvidia/inc/ctrl/ctrl0073/ctrl0073dp.h
+ * (NV0073_CTRL_DP_AUXCH_CTRL_PARAMS, NV0073_CTRL_DP_CTRL_PARAMS,
+ * NV0073_CTRL_CMD_DP_CONFIG_STREAM_PARAMS, NV0073_CTRL_CMD_DP_GET_CAPS_PARAMS)
+ * as copied in Linux v7.2
+ * drivers/gpu/drm/nouveau/nvkm/subdev/gsp/rm/r535/nvrm/disp.h and
+ * r570/nvrm/disp.h.
+ */
+#define RECORDS_AUX_DISPLAY_AT		4U
+#define RECORDS_AUX_ADDRONLY_AT		8U
+#define RECORDS_AUX_COMMAND_AT		12U
+#define RECORDS_AUX_ADDRESS_AT		16U
+#define RECORDS_AUX_DATA_AT		20U
+#define RECORDS_AUX_SIZE_AT		36U
+#define RECORDS_AUX_REPLY_AT		40U
+#define RECORDS_AUX_RETRY_AT		44U
+#define RECORDS_TRAIN_DISPLAY_AT	4U
+#define RECORDS_TRAIN_COMMAND_AT	8U
+#define RECORDS_TRAIN_DATA_AT		12U
+#define RECORDS_TRAIN_ERROR_AT		16U
+#define RECORDS_TRAIN_RETRY_AT		20U
+#define RECORDS_STREAM_HEAD_AT		4U
+#define RECORDS_STREAM_SOR_AT		8U
+#define RECORDS_STREAM_LINK_AT		12U
+#define RECORDS_STREAM_OVERRIDE_AT	16U
+#define RECORDS_STREAM_MST_AT		17U
+#define RECORDS_STREAM_HBLANK_AT	24U
+#define RECORDS_STREAM_VBLANK_AT	28U
+#define RECORDS_STREAM_FORMAT_AT	32U
+#define RECORDS_STREAM_ENHANCED_AT	68U
+#define RECORDS_STREAM_TU_AT		72U
+#define RECORDS_STREAM_WATERMARK_AT	76U
+#define RECORDS_CAPS_SOR_AT		4U
+#define RECORDS_CAPS_RATE_AT		8U
+#define RECORDS_CAPS_INCREASED_AT	26U
+#define RECORDS_CAPS_RATE_MASK		0x7U
+
+/*
+ * An AUX request's size field counts one less than the bytes moved, and an
+ * address-only request names no byte; the stream's transfer unit is 64
+ * symbols, and the one sink-to-source color format is RGB.
+ *
+ * Procedure referenced: Linux v7.2
+ * drivers/gpu/drm/nouveau/nvkm/subdev/gsp/rm/r535/disp.c (r535_dp_aux_xfer,
+ * r535_sor_dp_sst).
+ */
+#define RECORDS_AUX_SIZE_BIAS		1U
+#define RECORDS_STREAM_TU_SIZE		64U
+#define RECORDS_STREAM_COLOR_RGB	0U
+
+/*
+ * The request code of an address-only AUX transaction as the resource manager
+ * takes it: an I2C write without more to come.
+ */
+#define RECORDS_AUX_ADDRESS_ONLY_CMD	0U
+
+/*
  * The windows the core's bounds and owners name: at most 8 on the Turing
  * display.
  *
@@ -647,6 +709,193 @@ nvrtx_disp_assign_sor_result(
 
 	/* No SOR drives the display. */
 	return NVRTX_DISP_SOR_NONE;
+}
+
+/*
+ * Writes an AUX transaction's request: the display, the request code, the
+ * address and, for a write, the bytes.
+ *
+ * A request without bytes is an address-only one, which the resource manager
+ * takes as an I2C write without more to come, flagged address-only.  The
+ * size field counts one less than the bytes moved.
+ *
+ * Procedure referenced: Linux v7.2
+ * drivers/gpu/drm/nouveau/nvkm/subdev/gsp/rm/r535/disp.c (r535_dp_aux_xfer).
+ */
+void
+nvrtx_disp_aux_params(
+	uint8_t *params,
+	uint32_t display_id,
+	uint32_t command,
+	uint32_t address,
+	const uint8_t *data,
+	uint32_t length)
+{
+	uint32_t index;
+
+	/* Every field not named is zero: the first sub-device, no reply yet. */
+	records_clear(params, NVRTX_DISP_AUX_BYTES);
+	nvrtx_put32(params, RECORDS_AUX_DISPLAY_AT, display_id);
+	nvrtx_put32(params, RECORDS_AUX_ADDRESS_AT, address);
+
+	/* An address-only request names its address and nothing moves. */
+	if (length == 0U) {
+		params[RECORDS_AUX_ADDRONLY_AT] = 1U;
+		nvrtx_put32(params, RECORDS_AUX_COMMAND_AT, RECORDS_AUX_ADDRESS_ONLY_CMD);
+		return;
+	}
+
+	/* A request moves up to the most one transaction carries. */
+	if (length > NVRTX_DP_AUX_DATA_MAX)
+		length = NVRTX_DP_AUX_DATA_MAX;
+
+	nvrtx_put32(params, RECORDS_AUX_COMMAND_AT, command);
+	nvrtx_put32(params, RECORDS_AUX_SIZE_AT, length - RECORDS_AUX_SIZE_BIAS);
+
+	/* The bytes of a write, which the command's request type tells from a read. */
+	if (data != NULL) {
+		for (index = 0U; index < length; index++)
+			params[RECORDS_AUX_DATA_AT + index] = data[index];
+	}
+}
+
+/*
+ * Reads an AUX transaction's reply: the sink's answer type, the bytes that
+ * moved and how long the resource manager asks to wait before it is asked
+ * again.  The bytes are copied to data, as many as capacity holds.
+ */
+void
+nvrtx_disp_aux_result(
+	const uint8_t *params,
+	uint8_t *data,
+	uint32_t capacity,
+	struct nvrtx_disp_aux_reply *reply)
+{
+	uint32_t length;
+	uint32_t index;
+
+	/* The three words of the reply. */
+	reply->type = nvrtx_get32(params, RECORDS_AUX_REPLY_AT);
+	reply->length = nvrtx_get32(params, RECORDS_AUX_SIZE_AT);
+	reply->retry_ms = nvrtx_get32(params, RECORDS_AUX_RETRY_AT);
+
+	/* The bytes that came, bounded by what the record holds and the caller took. */
+	length = reply->length;
+	if (length > NVRTX_DP_AUX_DATA_MAX)
+		length = NVRTX_DP_AUX_DATA_MAX;
+	if (length > capacity)
+		length = capacity;
+
+	for (index = 0U; index < length; index++)
+		data[index] = params[RECORDS_AUX_DATA_AT + index];
+}
+
+/*
+ * Writes a link training control: the display, what to set and its lane count
+ * and rate, the target being the sink itself.
+ *
+ * Procedure referenced: Linux v7.2
+ * drivers/gpu/drm/nouveau/nvkm/subdev/gsp/rm/r535/disp.c
+ * (r535_dp_train_target).
+ */
+void
+nvrtx_disp_dp_train_params(
+	uint8_t *params,
+	uint32_t display_id,
+	uint32_t command,
+	uint32_t data)
+{
+	/* Every field not named is zero: the first sub-device, no error, no retry time. */
+	records_clear(params, NVRTX_DISP_TRAIN_BYTES);
+	nvrtx_put32(params, RECORDS_TRAIN_DISPLAY_AT, display_id);
+	nvrtx_put32(params, RECORDS_TRAIN_COMMAND_AT, command);
+	nvrtx_put32(params, RECORDS_TRAIN_DATA_AT, data);
+}
+
+/*
+ * Reads a link training control's reply: the error the training ended with
+ * (0 for none) and how long the resource manager asks to wait before it is
+ * asked again.
+ */
+void
+nvrtx_disp_dp_train_result(
+	const uint8_t *params,
+	uint32_t *error,
+	uint32_t *retry_ms)
+{
+	/* The two words of the reply. */
+	*error = nvrtx_get32(params, RECORDS_TRAIN_ERROR_AT);
+	*retry_ms = nvrtx_get32(params, RECORDS_TRAIN_RETRY_AT);
+}
+
+/*
+ * Writes the single-stream setup of a head on a DisplayPort output: the head,
+ * the output resource, which of its links, the blank symbols and the
+ * watermark.
+ *
+ * Procedure referenced: Linux v7.2
+ * drivers/gpu/drm/nouveau/nvkm/subdev/gsp/rm/r535/disp.c (r535_sor_dp_sst).
+ */
+void
+nvrtx_disp_dp_stream_params(
+	uint8_t *params,
+	uint32_t head,
+	uint32_t sor,
+	uint32_t dp_link,
+	int enhanced,
+	const struct nvrtx_dp_stream *stream)
+{
+	/* Every field not named is zero: not multistream, no audio on the right panel. */
+	records_clear(params, NVRTX_DISP_STREAM_BYTES);
+	nvrtx_put32(params, RECORDS_STREAM_HEAD_AT, head);
+	nvrtx_put32(params, RECORDS_STREAM_SOR_AT, sor);
+	nvrtx_put32(params, RECORDS_STREAM_LINK_AT, dp_link);
+
+	/* The symbols the transmitter's own calculation would otherwise decide are given. */
+	params[RECORDS_STREAM_OVERRIDE_AT] = 1U;
+	nvrtx_put32(params, RECORDS_STREAM_HBLANK_AT, stream->hblank_symbols);
+	nvrtx_put32(params, RECORDS_STREAM_VBLANK_AT, stream->vblank_symbols);
+	nvrtx_put32(params, RECORDS_STREAM_FORMAT_AT, RECORDS_STREAM_COLOR_RGB);
+
+	/* The single stream's framing, transfer unit and watermark. */
+	if (enhanced != 0)
+		params[RECORDS_STREAM_ENHANCED_AT] = 1U;
+
+	nvrtx_put32(params, RECORDS_STREAM_TU_AT, RECORDS_STREAM_TU_SIZE);
+	nvrtx_put32(params, RECORDS_STREAM_WATERMARK_AT, stream->watermark);
+}
+
+/*
+ * Writes the request for the source's DisplayPort capabilities: every output
+ * resource, which the resource manager takes as the all-ones index.
+ */
+void
+nvrtx_disp_dp_caps_params(
+	uint8_t *params)
+{
+	/* The first sub-device and every output resource. */
+	records_clear(params, NVRTX_DISP_CAPS_BYTES);
+	nvrtx_put32(params, RECORDS_CAPS_SOR_AT, 0xffffffffU);
+}
+
+/*
+ * Reads the source's DisplayPort capabilities: its highest link rate (the
+ * resource manager's field, 1 for the lowest to 4 for the highest) and whether
+ * its transmitter takes a larger watermark.
+ */
+void
+nvrtx_disp_dp_caps_result(
+	const uint8_t *params,
+	uint32_t *max_link_rate,
+	int *increased_watermark)
+{
+	/* The rate field is the low three bits of its word. */
+	*max_link_rate = nvrtx_get32(params, RECORDS_CAPS_RATE_AT) & RECORDS_CAPS_RATE_MASK;
+
+	/* The flag is one byte. */
+	*increased_watermark = 0;
+	if (params[RECORDS_CAPS_INCREASED_AT] != 0U)
+		*increased_watermark = 1;
 }
 
 /*

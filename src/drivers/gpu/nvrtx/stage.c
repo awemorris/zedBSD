@@ -30,6 +30,13 @@
  *                         stages that write never run); nvrtx.gsp=1 also
  *                         boots the GSP when the firmware's picture is
  *                         not on the GPU or cannot be kept (a test run)
+ *   nvrtx.primary=<[ssss:]bb:dd.f>
+ *                         when the firmware's picture is on no GPU a driver
+ *                         keeps (a GPU the driver does not drive, a
+ *                         baseboard controller, none), the GPU at this
+ *                         PCI place (hexadecimal) is the one started; with
+ *                         no such parameter, or a place that is not among
+ *                         the GPUs offered, the smallest place is
  *   nvrtx.disp=0          the driver stops after the display's readout
  *                         (display-client) instead of taking the firmware's
  *                         head over
@@ -654,6 +661,32 @@ nvrtx_stage_mark(
 
 	/* Succeeded: the stage diagnostic has reached the kernel log. */
 	return;
+}
+
+/*
+ * Reads the value of one name=value boot parameter from the raw command line.
+ */
+bool
+nvrtx_stage_value(
+	const char *name,
+	char *out,
+	size_t size)
+{
+	const char *line;
+	bool found;
+
+	/* A boot without a command line has no parameter. */
+	line = stage_command_line();
+	if (line == NULL)
+		return false;
+
+	/* Finds the word and copies its value. */
+	found = nvrtx_stage_value_in(line, name, out, size);
+	if (found)
+		return true;
+
+	/* The line has no such parameter. */
+	return false;
 }
 
 /* Finds the raw boot command line, or NULL when the boot gave none. */

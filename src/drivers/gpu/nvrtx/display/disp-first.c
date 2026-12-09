@@ -337,6 +337,33 @@ nvrtx_disp_first_core_release(
 }
 
 /*
+ * Writes the methods that take an output off its head, without a release: no
+ * display on the head and no owner of the output resource.
+ *
+ * The release that makes the change take (nvrtx_disp_first_core_release)
+ * follows; a head's raster is left as it was.
+ *
+ * Procedure referenced: Linux v6.19 drivers/gpu/drm/nouveau/dispnv50/disp.c
+ * (the first commit's output off, as nvrtx_disp_first_core_mode writes it).
+ */
+void
+nvrtx_disp_first_core_off(
+	struct nvrtx_push *push,
+	uint32_t head,
+	uint32_t sor)
+{
+	uint32_t head_base;
+	uint32_t sor_method;
+
+	head_base = NVRTX_CORE_HEAD_FIRST + head * NVRTX_CORE_HEAD_STRIDE;
+	sor_method = NVRTX_CORE_SOR_SET_CONTROL + sor * NVRTX_CORE_SOR_STRIDE;
+
+	/* The output off: no display on the head, no owner of the SOR. */
+	nvrtx_push_one(push, head_base + NVRTX_HEAD_DISPLAY_ID, 0U);
+	nvrtx_push_one(push, sor_method, 0U);
+}
+
+/*
  * Writes a head's view without a release, for a Volta or later head: the
  * viewport's input size (the picture the windows show) and its output size (the
  * mode's visible size), each width in bits 15:0 and height in 31:16.  An input

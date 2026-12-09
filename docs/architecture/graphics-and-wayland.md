@@ -318,7 +318,35 @@ regardless of client IPC load:
 
 ---
 
-## 7. Related Documents
+## 7. Which GPU shows the desktop when there are several
+
+`/dev/gpu0` is the first GPU device that registers, and `sessiond` waits for
+`/dev/gpu0` and shows the graphical login on it. A machine with several GPUs
+therefore needs one rule for which GPU's driver starts first, and the rule
+follows the firmware's picture: the display the firmware lit (UEFI GOP) is the
+one the desktop continues on.
+
+- A driver that keeps the firmware's picture (the GPU that decodes the
+  framebuffer address the loader handed over) takes it over and registers the
+  GPU device. Other GPUs are left to the firmware.
+- The `nvrtx` driver (NVIDIA RTX, Turing and later) refuses to bind a GPU that
+  shows no firmware picture, but offers it to an election that is held when
+  the root file system is live, after every PCI function has been found.
+  The election starts one offered GPU only when the firmware's picture is on
+  no GPU any driver keeps: the framebuffer is on a function with no driver
+  bound (an older NVIDIA GPU, a baseboard controller, a GPU the system has no
+  driver for), on no function, or was not handed over. When another driver
+  keeps the picture, nothing is started and the machine's display is
+  unchanged.
+- Among the offered GPUs the boot parameter `nvrtx.primary=[ssss:]bb:dd.f`
+  names the one to start (hexadecimal PCI place); without it, or when it is not
+  among them, the smallest (segment, bus, device, function) is started.
+  `nvrtx.gsp=1` still starts every RTX the way it did, and `nvrtx.gsp=0`
+  leaves every RTX to the firmware.
+
+---
+
+## 8. Related Documents
 
 - [Kernel, HAL and driver boundaries](kernel-and-hal.md)
 - [Session management and graphical login](session-management.md)
