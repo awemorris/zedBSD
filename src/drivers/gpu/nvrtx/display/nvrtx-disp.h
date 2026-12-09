@@ -434,6 +434,9 @@ uint32_t nvrtx_disp_band_color(uint32_t band);
 #define NVRTX_DISP_DEVICE			0xde1d0000U
 #define NVRTX_DISP_SUBDEVICE			0x5d1d0000U
 
+/* The common display object under the device: the display controls go to it (its handle is the driver's name for it). */
+#define NVRTX_DISP_COMMON			0x00730000U
+
 /*
  * The window-immediate class, the event class, and the windows a Turing
  * display has.

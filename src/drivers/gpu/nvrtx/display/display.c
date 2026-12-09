@@ -66,7 +66,6 @@
 #define DISPLAY_CTL_ACTIVE		0x0073010cU
 #define DISPLAY_CTL_OUTPUT_INFO		0x0073028bU
 #define DISPLAY_CTL_CONNECTOR_DATA	0x00730250U
-#define DISPLAY_CTL_DP_CAPS		0x00731369U
 #define DISPLAY_CTL_SET_NOTIFICATION	0x20800301U
 #define DISPLAY_CTL_CONNECT_STATE	0x00730108U
 #define DISPLAY_CTL_DFP_INFO		0x00731140U
@@ -94,8 +93,6 @@
 #define DISPLAY_CONNECTOR_DATA_BYTES	72U
 #define DISPLAY_CONNECTOR_COUNT_AT	16U
 #define DISPLAY_CONNECTOR_TYPE_AT	24U
-#define DISPLAY_DP_CAPS_BYTES		64U
-#define DISPLAY_DP_CAPS_SOR_AT		4U
 #define DISPLAY_CONNECT_STATE_BYTES	16U
 #define DISPLAY_CONNECT_MASK_AT		8U
 #define DISPLAY_DFP_INFO_BYTES		16U
@@ -164,7 +161,7 @@
  * class/clc570.h (NVC570_DISPLAY).
  */
 #define DISPLAY_CLASS_COMMON		0x0073U
-#define DISPLAY_HANDLE_COMMON		0x00730000U
+#define DISPLAY_HANDLE_COMMON		NVRTX_DISP_COMMON
 #define DISPLAY_HANDLE_ROOT		0xc5700000U
 
 /*
@@ -215,6 +212,8 @@ static int display_counts(struct nvrtx_gpu *gpu);
 static int display_outputs(struct nvrtx_gpu *gpu);
 static int display_event(struct nvrtx_gpu *gpu, uint32_t handle, uint32_t notify, int *made);
 static int display_edid(struct nvrtx_gpu *gpu, uint32_t index);
+static void display_dp_source(struct nvrtx_gpu *gpu);
+static void display_dp_link_caps(const struct nvrtx_display_state *display, uint32_t index, struct gpu_link_caps *caps);
 static void display_readout(struct nvrtx_gpu *gpu);
 static void display_head(struct nvrtx_gpu *gpu, uint32_t head, uint32_t display_id);
 static const char *display_protocol_name(uint32_t protocol);
@@ -523,8 +522,12 @@ nvrtx_display_inherit(
 /*
  * Detects the connected outputs (the takeover stage): each output with a
  * resource is asked whether a sink is connected; a connected one is asked its
- * flat-panel information, and a connected TMDS output its EDID, which for the
- * lit output gives the preferred timing and the HDMI facts.
+ * flat-panel information, a connected TMDS output its EDID and a connected
+ * DisplayPort output its capabilities and EDID (nvrtx_dp_probe), which for
+ * the lit output gives the preferred timing and the HDMI facts.  An output
+ * a step failed on is logged and left out (unusable_mask) and the next one
+ * is asked: one sink that does not answer does not cost the others.
+ * Returns 0.
  *
  * Procedure referenced: Linux v6.19
  * drivers/gpu/drm/nouveau/nvkm/subdev/gsp/rm/r535/disp.c
@@ -551,12 +554,15 @@ nvrtx_display_detect(
 		if (display->output_type[index] == DISPLAY_TYPE_NONE)
 			continue;
 
-		/* Whether a sink is connected. */
+		/* Whether a sink is connected; an output that cannot be asked is not driven, and the others go on. */
 		kern_memset(params, 0, sizeof(params));
 		nvrtx_put32(params, DISPLAY_CONNECT_MASK_AT, display_id);
 		error = display_control(gpu, NVRTX_DISP_CLIENT, DISPLAY_HANDLE_COMMON, DISPLAY_CTL_CONNECT_STATE, params, DISPLAY_CONNECT_STATE_BYTES);
-		if (error != 0)
-			return error;
+		if (error != 0) {
+			nvrtx_stage_mark("takeover detect: output %x: the connect state failed (%d); the output is left out", (unsigned)display_id, error);
+			display->unusable_mask |= display_id;
+			continue;
+		}
 
 		if ((nvrtx_get32(params, DISPLAY_CONNECT_MASK_AT) & display_id) == 0U)
 			continue;
@@ -566,8 +572,11 @@ nvrtx_display_detect(
 		/* The flat panel's information. */
 		nvrtx_disp_first_display_params(params, DISPLAY_DFP_INFO_BYTES, display_id);
 		error = display_control(gpu, NVRTX_DISP_CLIENT, DISPLAY_HANDLE_COMMON, DISPLAY_CTL_DFP_INFO, params, DISPLAY_DFP_INFO_BYTES);
-		if (error != 0)
-			return error;
+		if (error != 0) {
+			nvrtx_stage_mark("takeover detect: output %x: the flat panel information failed (%d); the output is left out", (unsigned)display_id, error);
+			display->unusable_mask |= display_id;
+			continue;
+		}
 
 		/* A TMDS sink's EDID. */
 		protocol = display->output_protocol[index];
@@ -575,13 +584,28 @@ nvrtx_display_detect(
 		    protocol == DISPLAY_PROTOCOL_TMDS_B ||
 		    protocol == DISPLAY_PROTOCOL_TMDS_DUAL) {
 			error = display_edid(gpu, index);
-			if (error != 0)
-				return error;
+			if (error != 0) {
+				nvrtx_stage_mark("takeover detect: output %x: the EDID failed (%d); the output is left out", (unsigned)display_id, error);
+				display->unusable_mask |= display_id;
+			}
+
+			continue;
+		}
+
+		/* A DisplayPort sink: its capabilities, its count and its EDID. */
+		if (protocol == DISPLAY_PROTOCOL_DP_A || protocol == DISPLAY_PROTOCOL_DP_B) {
+			error = nvrtx_dp_probe(gpu, index);
+			if (error == ENODEV)
+				display->connected_mask &= ~display_id;
+			if (error != 0) {
+				nvrtx_stage_mark("takeover detect: output %x: the DisplayPort sink could not be read (%d); the output is left out", (unsigned)display_id, error);
+				display->unusable_mask |= display_id;
+			}
 		}
 	}
 
 	/* Succeeded: the connected outputs are known. */
-	nvrtx_stage_mark("takeover connected %x", (unsigned)display->connected_mask);
+	nvrtx_stage_mark("takeover connected %x, left out %x", (unsigned)display->connected_mask, (unsigned)display->unusable_mask);
 	return 0;
 }
 
@@ -676,6 +700,11 @@ nvrtx_display_modes(
 	if (display->out_protocol == DISPLAY_PROTOCOL_TMDS_DUAL)
 		dual_link = 1;
 	nvrtx_disp_first_link_caps(connector, dual_link, display->armed[NVRTX_DISP_ARMED_PIXEL_CLOCK] / 1000U, &caps);
+
+	/* A DisplayPort output's link is the lanes and the rate both ends take, and what its downstream port carries. */
+	if ((display->out_protocol == DISPLAY_PROTOCOL_DP_A || display->out_protocol == DISPLAY_PROTOCOL_DP_B) &&
+	    index < 32U && display->output_dp[index].max_lanes != 0U)
+		display_dp_link_caps(display, index, &caps);
 
 	/* The list, the default first. */
 	(void)gpu_modes_build(edid, &caps, NULL, NULL, &display->modes);
@@ -799,13 +828,8 @@ display_outputs(
 			display->output_connector[index] = nvrtx_get32(params, DISPLAY_CONNECTOR_TYPE_AT);
 
 		/* A DisplayPort output's capabilities, for any SOR. */
-		if (protocol == DISPLAY_PROTOCOL_DP_A || protocol == DISPLAY_PROTOCOL_DP_B) {
-			kern_memset(params, 0, sizeof(params));
-			nvrtx_put32(params, DISPLAY_DP_CAPS_SOR_AT, 0xffffffffU);
-			error = display_control(gpu, NVRTX_DISP_CLIENT, DISPLAY_HANDLE_COMMON, DISPLAY_CTL_DP_CAPS, params, DISPLAY_DP_CAPS_BYTES);
-			if (error != 0)
-				return error;
-		}
+		if (protocol == DISPLAY_PROTOCOL_DP_A || protocol == DISPLAY_PROTOCOL_DP_B)
+			display_dp_source(gpu);
 
 		nvrtx_stage_mark("display output %x: %s %u %s, connector %x",
 		    (unsigned)display_id,
@@ -820,21 +844,58 @@ display_outputs(
 }
 
 /*
- * Reads one connected TMDS output's EDID; for the output whose id takeover
- * takes over, keeps its bytes (whole blocks, at most GPU_DISPLAY_EDID_MAX),
- * its preferred timing and its sink's facts.
+ * Reads one connected TMDS output's EDID through the resource manager and
+ * keeps it as nvrtx_display_edid_keep() says.
  */
 static int
 display_edid(
 	struct nvrtx_gpu *gpu,
 	uint32_t index)
 {
-	struct nvrtx_display_state *display;
-	uint8_t *params;
+	uint8_t *edid;
 	uint32_t size;
 	int error;
 
-	display = &gpu->display;
+	/* The EDID's room. */
+	edid = kern_calloc(1U, DISPLAY_EDID_DATA_MAX);
+	if (edid == NULL)
+		return ENOMEM;
+
+	/* Asks for the EDID. */
+	size = 0U;
+	error = nvrtx_display_edid_rm(gpu, index, edid, DISPLAY_EDID_DATA_MAX, &size);
+	if (error != 0) {
+		kern_free(edid);
+		return error;
+	}
+
+	nvrtx_display_edid_keep(gpu, index, edid, size, "rm");
+	kern_free(edid);
+
+	/* Succeeded: the EDID was read. */
+	return 0;
+}
+
+/*
+ * Asks the resource manager for an output's EDID and copies what it sent
+ * (at most capacity bytes) to edid; *length is the number of bytes copied.
+ * Returns 0 or the error of the control.
+ *
+ * Procedure referenced: Linux v6.19
+ * drivers/gpu/drm/nouveau/nvkm/subdev/gsp/rm/r535/disp.c
+ * (r535_tmds_edid_get).
+ */
+int
+nvrtx_display_edid_rm(
+	struct nvrtx_gpu *gpu,
+	uint32_t index,
+	uint8_t *edid,
+	uint32_t capacity,
+	uint32_t *length)
+{
+	uint8_t *params;
+	uint32_t size;
+	int error;
 
 	/* The parameters are 2 KiB of EDID and more. */
 	params = kern_calloc(1U, DISPLAY_EDID_BYTES);
@@ -849,36 +910,130 @@ display_edid(
 		return error;
 	}
 
-	/* The lit output's EDID gives the mode and the sink. */
+	/* The bytes it sent, as many as the caller has room for. */
 	size = nvrtx_get32(params, DISPLAY_EDID_SIZE_AT);
 	if (size > DISPLAY_EDID_DATA_MAX)
 		size = DISPLAY_EDID_DATA_MAX;
-	if (display->out_found != 0 && display->out_display_id == (1U << index)) {
-		/* The bytes GPU_DISPLAY_EDID returns and the mode list is made from. */
-		display->edid_total = size;
-		display->edid_length = size / GPU_EDID_BLOCK_BYTES * GPU_EDID_BLOCK_BYTES;
-		if (display->edid_length > GPU_DISPLAY_EDID_MAX)
-			display->edid_length = GPU_DISPLAY_EDID_MAX;
-		kern_memcpy(display->edid, params + DISPLAY_EDID_DATA_AT, display->edid_length);
+	if (size > capacity)
+		size = capacity;
 
-		error = nvrtx_disp_first_edid_timing(params + DISPLAY_EDID_DATA_AT, size, &display->timing);
-		if (error == 0)
-			display->timing_from_edid = 1;
-		nvrtx_disp_first_edid_sink(params + DISPLAY_EDID_DATA_AT, size, &display->sink);
-		nvrtx_stage_mark("takeover EDID %x: %u bytes, preferred %ux%u at %u kHz, %s%s",
-		    (unsigned)(1U << index),
-		    (unsigned)size,
-		    (unsigned)display->timing.hdisplay,
-		    (unsigned)display->timing.vdisplay,
-		    (unsigned)display->timing.clock_khz,
-		    display->sink.hdmi != 0 ? "HDMI" : "DVI",
-		    display->sink.audio != 0 ? " with audio" : "");
-	}
-
+	kern_memcpy(edid, params + DISPLAY_EDID_DATA_AT, size);
+	*length = size;
 	kern_free(params);
 
-	/* Succeeded: the EDID was read. */
+	/* Succeeded: the EDID is the caller's. */
 	return 0;
+}
+
+/*
+ * Keeps an output's EDID: for the output whose id takeover takes over, the
+ * bytes (whole blocks, at most GPU_DISPLAY_EDID_MAX), its preferred timing and
+ * its sink's facts; for any other output nothing is kept.  source says where
+ * the bytes came from, for the log.
+ */
+void
+nvrtx_display_edid_keep(
+	struct nvrtx_gpu *gpu,
+	uint32_t index,
+	const uint8_t *edid,
+	uint32_t size,
+	const char *source)
+{
+	struct nvrtx_display_state *display;
+	int error;
+
+	display = &gpu->display;
+
+	/* Only the lit output's EDID gives the mode and the sink. */
+	if (display->out_found == 0 || display->out_display_id != (1U << index))
+		return;
+
+	/* The bytes GPU_DISPLAY_EDID returns and the mode list is made from. */
+	display->edid_total = size;
+	display->edid_length = size / GPU_EDID_BLOCK_BYTES * GPU_EDID_BLOCK_BYTES;
+	if (display->edid_length > GPU_DISPLAY_EDID_MAX)
+		display->edid_length = GPU_DISPLAY_EDID_MAX;
+	kern_memcpy(display->edid, edid, display->edid_length);
+
+	error = nvrtx_disp_first_edid_timing(edid, size, &display->timing);
+	if (error == 0)
+		display->timing_from_edid = 1;
+	nvrtx_disp_first_edid_sink(edid, size, &display->sink);
+	nvrtx_stage_mark("takeover EDID %x: %u bytes, preferred %ux%u at %u kHz, %s%s (%s)",
+	    (unsigned)(1U << index),
+	    (unsigned)size,
+	    (unsigned)display->timing.hdisplay,
+	    (unsigned)display->timing.vdisplay,
+	    (unsigned)display->timing.clock_khz,
+	    display->sink.hdmi != 0 ? "HDMI" : "DVI",
+	    display->sink.audio != 0 ? " with audio" : "",
+	    source);
+}
+
+/*
+ * Reads the source's DisplayPort capabilities from the resource manager and
+ * keeps the highest link rate and the watermark limit.  A source that cannot
+ * say (the control fails, or the rate field names none) is taken to have
+ * the 5.4 Gbit/s rate, and the log says so.
+ */
+static void
+display_dp_source(
+	struct nvrtx_gpu *gpu)
+{
+	struct nvrtx_display_state *display;
+	uint8_t params[NVRTX_DISP_CAPS_BYTES];
+	uint32_t field;
+	uint32_t rate;
+	int increased;
+	int error;
+
+	display = &gpu->display;
+
+	/* Asks for every SOR's capabilities. */
+	nvrtx_disp_dp_caps_params(params);
+	error = display_control(gpu, NVRTX_DISP_CLIENT, DISPLAY_HANDLE_COMMON, NVRTX_DISP_CTL_DP_CAPS, params, NVRTX_DISP_CAPS_BYTES);
+	field = 0U;
+	increased = 0;
+	if (error == 0)
+		nvrtx_disp_dp_caps_result(params, &field, &increased);
+
+	/* The rate code of the field. */
+	rate = nvrtx_dp_source_rate(field);
+	if (rate == 0U) {
+		nvrtx_stage_mark("display: the DisplayPort source rate is unknown (control %d, field %u); taking HBR2", error, (unsigned)field);
+		rate = NVRTX_DP_RATE_HBR2;
+	}
+
+	display->dp_source_rate = rate;
+	display->dp_increased_watermark = increased;
+}
+
+/*
+ * Makes the link capabilities of a DisplayPort output: the lanes and the
+ * symbol clock both ends take (the lower rate of the sink and the source),
+ * and the clock the sink's downstream port carries when it is a converter.
+ */
+static void
+display_dp_link_caps(
+	const struct nvrtx_display_state *display,
+	uint32_t index,
+	struct gpu_link_caps *caps)
+{
+	uint32_t rate;
+
+	/* The lower of the two ends' highest rates. */
+	rate = display->output_dp[index].max_rate;
+	if (display->dp_source_rate != 0U && display->dp_source_rate < rate)
+		rate = display->dp_source_rate;
+
+	caps->kind = GPU_LINK_DP;
+	caps->flags = 0U;
+	caps->tmds_max_khz = 0U;
+	caps->dp_lanes = display->output_dp[index].max_lanes;
+	caps->dp_symbol_khz = nvrtx_dp_rate_khz(rate);
+	caps->pixel_max_khz = display->output_dp[index].dfp_max_tmds_khz;
+	caps->width_max = NVRTX_DISP_MODE_SIDE_MAX;
+	caps->height_max = NVRTX_DISP_MODE_SIDE_MAX;
 }
 
 /* Makes an event object for one notification of the display's subdevice and asks for it each time. */

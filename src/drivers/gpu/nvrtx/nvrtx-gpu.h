@@ -592,10 +592,26 @@ struct nvrtx_display_state {
 	uint32_t output_connector[32];
 
 	/*
+	 * DisplayPort: the source's highest link rate (a rate code) and whether
+	 * its transmitter takes the larger watermark, as the resource manager
+	 * reports them; each DisplayPort output's sink as the detect read it
+	 * (indexed like output_or); the link the output is trained to, and the
+	 * framing it was trained with.
+	 */
+	uint32_t dp_source_rate;
+	int dp_increased_watermark;
+	struct nvrtx_dp_caps output_dp[32];
+	struct nvrtx_dp_link dp_link;
+	int dp_link_on;
+	int dp_enhanced;
+
+	/*
 	 * takeover: the outputs connected, what the lit output's EDID says, and
 	 * the LUTs' VRAM.
 	 */
 	uint32_t connected_mask;
+	/* The outputs a detect step failed on (they are not driven). */
+	uint32_t unusable_mask;
 	struct nvrtx_disp_sink sink;
 	struct nvrtx_disp_timing timing;
 	int timing_from_edid;
@@ -978,7 +994,16 @@ int nvrtx_display_inherit(struct nvrtx_gpu *gpu);
 int nvrtx_display_detect(struct nvrtx_gpu *gpu);
 int nvrtx_display_hdmi(struct nvrtx_gpu *gpu);
 void nvrtx_display_modes(struct nvrtx_gpu *gpu);
+int nvrtx_display_edid_rm(struct nvrtx_gpu *gpu, uint32_t index, uint8_t *edid, uint32_t capacity, uint32_t *length);
+void nvrtx_display_edid_keep(struct nvrtx_gpu *gpu, uint32_t index, const uint8_t *edid, uint32_t size, const char *source);
 void nvrtx_display_stop(struct nvrtx_gpu *gpu);
+
+int nvrtx_dp_probe(struct nvrtx_gpu *gpu, uint32_t index);
+int nvrtx_dp_link_on(struct nvrtx_gpu *gpu, uint32_t index, const struct nvrtx_dp_link *link);
+void nvrtx_dp_link_off(struct nvrtx_gpu *gpu, uint32_t index);
+int nvrtx_dp_stream(struct nvrtx_gpu *gpu, uint32_t head, uint32_t sor, uint32_t protocol, const struct nvrtx_disp_timing *timing, const struct nvrtx_dp_link *link);
+int nvrtx_dp_check(struct nvrtx_gpu *gpu, uint32_t index, uint32_t lanes, uint8_t *sink_status);
+int nvrtx_dp_irq(struct nvrtx_gpu *gpu, uint32_t index, int *gone, int *retrain);
 
 int nvrtx_scanout_start(struct nvrtx_gpu *gpu);
 int nvrtx_scanout_frame(struct nvrtx_gpu *gpu, const struct nvrtx_disp_surface *surface);
