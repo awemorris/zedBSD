@@ -1037,7 +1037,7 @@ session_network_open(
 		pause_seconds = 1;
 		tries = 0;
 		for (;;) {
-			/* Tells networkd once. */
+			/* Tells networkd once, and stops when it answered (saying so after a retry). */
 			told = session_network_tell("open", uid);
 			tries++;
 			if (told) {
@@ -1230,10 +1230,12 @@ session_network_tell(
 	pid_t waited;
 	int status;
 
-	/* Runs the command. */
+	/* Runs the command in a child; without a child, networkd was not told. */
 	command = fork();
 	if (command < 0)
 		return 0;
+
+	/* The child becomes the command. */
 	if (command == 0) {
 		arguments[0] = "net";
 		arguments[1] = "wifi";
@@ -1245,7 +1247,7 @@ session_network_tell(
 		_exit(127);
 	}
 
-	/* Waits for it, through interruptions. */
+	/* Waits for it, through interruptions; a lost child counts as not told. */
 	do {
 		waited = waitpid(command, &status, 0);
 	} while (waited < 0 && errno == EINTR);

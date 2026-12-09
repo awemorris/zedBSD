@@ -8242,6 +8242,7 @@ prepare_wlan_radio(
 	size_t *output_length)
 {
 	int reuse_snapshot;
+	int error;
 
 	radio->ready = 0;
 	if (radio->observation_error != 0 || radio->stop_flags != 0U) {
@@ -8268,15 +8269,17 @@ prepare_wlan_radio(
 	    radio->snapshot_generation != 0U &&
 	    radio->snapshot_generation != radio->consumed_snapshot_generation;
 	if (radio->scan_state != WLAN_SCAN_RUNNING && !reuse_snapshot) {
-		if (run_wifi_append(radio->interface, "search-start", output,
-		    capacity, output_length) != 0) {
-			/* A radio refused as down is cycled once the driver had its chance. */
-			if (errno != ENETDOWN)
-				return -1;
-			if (cycle_down_wlan_radio(radio, output, capacity,
-			    output_length) != 0)
-				return -1;
+		/* Starts the scan; a radio refused as down is cycled once its driver had its chance. */
+		error = run_wifi_append(radio->interface, "search-start",
+		    output, capacity, output_length);
+		if (error != 0 && errno == ENETDOWN) {
+			error = cycle_down_wlan_radio(radio, output, capacity,
+			    output_length);
 		}
+
+		/* Reports a scan that did not start. */
+		if (error != 0)
+			return -1;
 		radio->scan_state = WLAN_SCAN_RUNNING;
 	}
 
@@ -8307,19 +8310,30 @@ cycle_down_wlan_radio(
 	size_t capacity,
 	size_t *output_length)
 {
+	static const char *const steps[] = { "down", "up", "search-start" };
+	uint64_t grace;
 	uint64_t now;
+	size_t index;
 	int saved;
+	int error;
 
-	/* Notes the first refusal and leaves the driver its grace. */
+	/* Notes the first refusal. */
 	now = netutil_monotonic_us();
 	if (wlan_down_since == 0U) {
 		wlan_down_since = now;
 		fprintf(stderr, "networkd: %s: Wi-Fi radio is down while up; "
 		    "cycling it if it stays so\n", radio->interface);
 	}
-	if (now - wlan_down_since <
-	    (uint64_t)NETWORKD_WLAN_CYCLE_GRACE_SECONDS * 1000000ULL ||
-	    now < wlan_cycle_not_before) {
+
+	/* Leaves the driver its grace after the first refusal. */
+	grace = (uint64_t)NETWORKD_WLAN_CYCLE_GRACE_SECONDS * 1000000ULL;
+	if (now - wlan_down_since < grace) {
+		errno = ENETDOWN;
+		return -1;
+	}
+
+	/* Leaves the pause after the last cycle. */
+	if (now < wlan_cycle_not_before) {
 		errno = ENETDOWN;
 		return -1;
 	}
@@ -8335,29 +8349,19 @@ cycle_down_wlan_radio(
 		wlan_cycle_pause_seconds = NETWORKD_WLAN_CYCLE_PAUSE_LONGEST;
 
 	/* Takes the radio down and up, and starts the scan. */
-	if (run_wifi_append(radio->interface, "down", output, capacity,
-	    output_length) != 0) {
-		saved = errno != 0 ? errno : EIO;
-		fprintf(stderr, "networkd: %s: Wi-Fi radio down: %s\n",
-		    radio->interface, strerror(saved));
-		errno = saved;
-		return -1;
-	}
-	if (run_wifi_append(radio->interface, "up", output, capacity,
-	    output_length) != 0) {
-		saved = errno != 0 ? errno : EIO;
-		fprintf(stderr, "networkd: %s: Wi-Fi radio up: %s\n",
-		    radio->interface, strerror(saved));
-		errno = saved;
-		return -1;
-	}
-	if (run_wifi_append(radio->interface, "search-start", output,
-	    capacity, output_length) != 0) {
-		saved = errno != 0 ? errno : EIO;
-		fprintf(stderr, "networkd: %s: Wi-Fi scan after the cycle: %s\n",
-		    radio->interface, strerror(saved));
-		errno = saved;
-		return -1;
+	for (index = 0U; index < sizeof(steps) / sizeof(steps[0]); index++) {
+		error = run_wifi_append(radio->interface, steps[index], output,
+		    capacity, output_length);
+
+		/* A step that fails ends the cycle; the next pause tries again. */
+		if (error != 0) {
+			saved = errno != 0 ? errno : EIO;
+			fprintf(stderr, "networkd: %s: Wi-Fi radio cycle: %s: "
+			    "%s\n", radio->interface, steps[index],
+			    strerror(saved));
+			errno = saved;
+			return -1;
+		}
 	}
 
 	/* Succeeded: the radio scans again. */
@@ -11207,13 +11211,18 @@ syslog_stream_write(
 
 	/* Gathers the bytes into lines and passes each whole line on. */
 	for (index = 0; index < length; index++) {
+		/* A byte of the line is kept, unless it fills the buffer. */
 		if (bytes[index] != '\n') {
 			syslog_line[syslog_line_length++] = bytes[index];
 			if (syslog_line_length < sizeof(syslog_line) - 1U)
 				continue;
 		}
+
+		/* An empty line is not passed on. */
 		if (syslog_line_length == 0U)
 			continue;
+
+		/* Passes the line, or the full buffer, to syslog. */
 		syslog_line[syslog_line_length] = '\0';
 		syslog(LOG_NOTICE, "%s", syslog_line);
 		syslog_line_length = 0U;
