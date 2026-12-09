@@ -57,12 +57,17 @@ address spaces for the sessions, and the registration of the GPU device
 take over the display the firmware lit, its cursor, and register the GPU
 device with its display,
 .IP A9 8
-the first draws of the Vulkan executor on the card; the last stage that the
-boot runs by default.
+the first draws of the Vulkan executor on the card,
+.IP A5c 8
+the queue reset notice,
+.IP A10 8
+the display sink: the monitor's EDID, and on a DisplayPort output the
+receiver's capabilities, which give the modes the display offers; the last
+stage that the boot runs by default.
 .PP
-The stages A5c and A10 to A13 (queue reset notice, display sink, re-lighting
-the firmware's HDMI or DVI output, a test mode set on it, and a test of a
-monitor going away and coming back) run only when
+The stages A11 to A13 (re-lighting the firmware's HDMI, DVI or DisplayPort
+output, a test mode set on it, and a test of a monitor going away and
+coming back) run only when
 .B amdrdna.auto=
 names them.
 .PP
@@ -71,7 +76,8 @@ A card whose bring-up reaches the registration is counted in
 .B hw.gpu.attaching
 until its node
 .BI /dev/gpu N
-is published, so that the graphical login waits for the display.
+is published (and, when the bring-up runs A10, until the monitor is read),
+so that the graphical login waits for the display and its modes.
 By default the node is a display and a renderer for the Vulkan command stream
 of the user space library, and uses the card's video engine.
 See
@@ -179,7 +185,8 @@ they are not described here.
 .SH SYSCTL
 .TP
 .B hw.gpu.attaching
-Counts the card while its bring-up has not yet published the node.
+Counts the card while its bring-up has not yet published the node (or,
+when it runs A10, read the monitor).
 .PP
 The driver reports no
 .B hw.gputelemetry
