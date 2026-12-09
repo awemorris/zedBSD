@@ -53,6 +53,14 @@ struct media_gpu_slots {
 
 	/* Each scanout capability's description, as the kernel recorded it at the export (valid with its fd). */
 	struct gpu_image_descriptor scanout_image[MEDIA_GPU_SLOTS];
+
+	/*
+	 * Called with retire_context once the last reference went and the
+	 * handles are closed, for a maker whose images outlive its context
+	 * (NULL: nothing to do).  Set by the maker before the first picture.
+	 */
+	void (*retire)(void *context);
+	void *retire_context;
 };
 
 /* One refcounted linear NV12 picture; its pool survives decoder close until this picture is released. */
@@ -69,7 +77,11 @@ struct media_picture {
 	int full_range;
 	uint8_t *luma;
 	uint8_t *chroma;
-	/* The image the picture holds when the GPU holds it (luma and chroma are then NULL), and its window. */
+	/*
+	 * The image the picture holds when the GPU holds it, and its window;
+	 * luma and chroma are then NULL, or the image's mapping (the pool's,
+	 * never freed with the picture) when its maker names one.
+	 */
 	struct media_gpu_slots *gpu;
 	unsigned gpu_slot;
 	uint32_t gpu_x;
