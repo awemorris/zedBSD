@@ -297,7 +297,7 @@ amdrdna_dp_pixel_clock(
 	int error;
 
 	/* The clock on the DTO, for this timing generator, the encoder and DisplayPort. */
-	clock = (struct amdrdna_pixel_clock_command){ 0 };
+	kern_memset(&clock, 0, sizeof(clock));
 	clock.pixel_100hz = pixel_khz * 10U;
 	clock.pll = LINK_PLL_DTO;
 	clock.encoder_object = pipe->encoder_object;
@@ -395,6 +395,8 @@ amdrdna_dp_stream_on(
 	uint32_t word;
 	uint32_t m_value;
 	uint32_t waited;
+	uint32_t back_word;
+	uint32_t front_word;
 	bool stopped;
 
 	/*
@@ -467,11 +469,15 @@ amdrdna_dp_stream_on(
 			break;
 		kern_usleep_range(LINK_STREAM_START_STEP_US, LINK_STREAM_START_STEP_US * 2U);
 	}
+
+	/* A stream that never started is reported with the registers that say why. */
 	if ((word & LINK_STREAM_STATUS) == 0U) {
+		back_word = link_read(device, AMDRDNA_DCN_ENCODER_BACK_CONTROL, pipe->back);
+		front_word = link_read(device, AMDRDNA_DCN_ENCODER_FRONT_CONTROL, pipe->front);
 		amdrdna_mark("dp stream fail: the stream did not start (control 0x%08x, back end 0x%08x, front end 0x%08x)",
 		    (unsigned)word,
-		    (unsigned)link_read(device, AMDRDNA_DCN_ENCODER_BACK_CONTROL, pipe->back),
-		    (unsigned)link_read(device, AMDRDNA_DCN_ENCODER_FRONT_CONTROL, pipe->front));
+		    (unsigned)back_word,
+		    (unsigned)front_word);
 		__atomic_store_n(&link->busy, false, __ATOMIC_RELEASE);
 		return EIO;
 	}
@@ -622,6 +628,8 @@ amdrdna_dp_link_on(
 		    (unsigned)pixel_khz);
 		return ERANGE;
 	}
+
+	/* A setting the boot line names replaces the chosen one. */
 	link_forced(max_rate, max_lanes, pixel_khz, &config);
 
 	/* The whole turning on has a deadline; the link is not good until a setting trains. */
@@ -634,7 +642,7 @@ amdrdna_dp_link_on(
 
 	/* Each setting in turn, twice at most, until one trains. */
 	settings = 0U;
-	result = (struct amdrdna_dp_train_result){ 0 };
+	kern_memset(&result, 0, sizeof(result));
 	for (;;) {
 		settings++;
 		for (tries = 1U; tries <= LINK_TRIES; tries++) {
@@ -675,6 +683,8 @@ amdrdna_dp_link_on(
 			link_said(&config, &result, tries, settings);
 			(void)link_transmitter(device, pipe, LINK_TRANSMITTER_OFF, LINK_MODE_DP, NULL);
 			link_pattern_reset(device, pipe);
+
+			/* Gives up the tries when the time is spent, and otherwise pauses before the next one. */
 			now_us = amdrdna_display_now_us();
 			if (now_us > deadline_us)
 				break;
@@ -763,6 +773,8 @@ link_train_once(
 	error = link_dpcd_read(device, pipe, LINK_DPCD_POWER, &power, 1U);
 	if (error != 0)
 		return error;
+
+	/* Wakes a receiver that is not in D0. */
 	if (power != LINK_POWER_ON) {
 		power = LINK_POWER_ON;
 		error = link_dpcd_write(device, pipe, LINK_DPCD_POWER, &power, 1U);
@@ -920,7 +932,7 @@ link_transmitter(
 	int error;
 
 	/* The PHY, the action and the hot-plug line; the link setting when one is given. */
-	transmitter = (struct amdrdna_transmitter_command){ 0 };
+	kern_memset(&transmitter, 0, sizeof(transmitter));
 	transmitter.phy = (uint8_t)pipe->phy;
 	transmitter.action = action;
 	transmitter.mode = mode_or_levels;
@@ -994,7 +1006,7 @@ link_dpcd_read(
 
 	/* The read, with the channel held for it. */
 	link_aux_port(device, pipe, &port);
-	counts = (struct amdrdna_aux_counts){ 0 };
+	kern_memset(&counts, 0, sizeof(counts));
 	mutex_lock(&device->display.aux_lock);
 	error = amdrdna_aux_native_read(&port, address, bytes, count, &counts);
 	mutex_unlock(&device->display.aux_lock);
@@ -1022,7 +1034,7 @@ link_dpcd_write(
 
 	/* The write, with the channel held for it. */
 	link_aux_port(device, pipe, &port);
-	counts = (struct amdrdna_aux_counts){ 0 };
+	kern_memset(&counts, 0, sizeof(counts));
 	mutex_lock(&device->display.aux_lock);
 	error = amdrdna_aux_native_write(&port, address, bytes, count, &counts);
 	mutex_unlock(&device->display.aux_lock);
@@ -1053,7 +1065,7 @@ link_wait_stream(
 		kern_usleep_range(LINK_STEP_US, LINK_STEP_US * 2U);
 	}
 
-	/* Succeeded: no; the status stayed on. */
+	/* The status stayed on past the limit. */
 	return false;
 }
 

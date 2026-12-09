@@ -605,6 +605,8 @@ amdrdna_dp_link_remember(
 	best_kbps = amdrdna_dp_link_kbps(link->best_rate, link->best_lanes);
 	if (now_kbps <= best_kbps)
 		return;
+
+	/* Notes the setting as the best seen so far. */
 	link->best_rate = link->rate;
 	link->best_lanes = link->lanes;
 }
@@ -617,9 +619,11 @@ uint32_t
 amdrdna_dp_best_rate_lanes(
 	const struct amdrdna_dp_link *link)
 {
+	/* No setting was seen aligned. */
 	if (link->best_lanes == 0U)
 		return 0U;
 
+	/* The best setting as the rate code over the lane count. */
 	return ((uint32_t)link->best_rate << 8) | link->best_lanes;
 }
 
@@ -644,6 +648,7 @@ amdrdna_dp_verified_khz(
 	lanes = (uint8_t)(rate_lanes & 0xffU);
 	kbps = amdrdna_dp_link_kbps(rate, lanes);
 
+	/* The pixel clock the verified setting carries. */
 	return (uint32_t)(kbps / FORMAT_BITS_PER_PIXEL);
 }
 
@@ -1042,6 +1047,8 @@ amdrdna_dp_dto_ok(
 	} else {
 		difference = pixel_khz - phase_khz;
 	}
+
+	/* The distance the programmed clock may be off by. */
 	tolerance = pixel_khz / FORMAT_DTO_TOLERANCE;
 
 	/* A clock further off than a thousandth is not the one asked. */

@@ -116,12 +116,22 @@ amdrdna_dp_train(
 	struct amdrdna_dp_train_result *result)
 {
 	uint8_t off;
+	unsigned index;
 	bool locked;
 	int error;
 	int off_error;
 
+	/* Starts the result empty: nothing trained, no rounds run, no status read. */
+	result->ok = false;
+	result->cr_failed = false;
+	result->lane_set = 0U;
+	result->pattern = 0U;
+	result->cr_loops = 0U;
+	result->eq_loops = 0U;
+	for (index = 0U; index < TRAIN_STATUS_BYTES; index++)
+		result->status[index] = 0U;
+
 	/* A setting the link cannot have is refused before anything is sent. */
-	*result = (struct amdrdna_dp_train_result){ 0 };
 	if (config->lanes == 0U || config->lanes > TRAIN_LANES_MAX || config->rate == 0U)
 		return EINVAL;
 
@@ -138,6 +148,8 @@ amdrdna_dp_train(
 	/* Training off, whatever the end was; its own error does not hide the first. */
 	off = TRAIN_PATTERN_OFF;
 	off_error = ops->dpcd_write(ops->owner, TRAIN_ADDRESS_PATTERN, &off, 1U);
+
+	/* Reports the failure that came first, then the failure of switching training off. */
 	if (error != 0)
 		return error;
 	if (off_error != 0)
@@ -171,20 +183,28 @@ train_write_levels(
 	uint8_t bytes[1U + TRAIN_LANES_MAX];
 	unsigned count;
 	unsigned lane;
+	int error;
 
-	/* The bytes: the pattern when there is one, the setting for each lane. */
+	/* The pattern byte, when the address takes one. */
 	count = 0U;
 	if (with_pattern) {
 		bytes[count] = pattern_byte;
 		count++;
 	}
+
+	/* The setting for each lane. */
 	for (lane = 0U; lane < lanes; lane++) {
 		bytes[count] = lane_set;
 		count++;
 	}
 
-	/* The write. */
-	return ops->dpcd_write(ops->owner, address, bytes, count);
+	/* Writes the bytes to the receiver. */
+	error = ops->dpcd_write(ops->owner, address, bytes, count);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the receiver has the pattern and the lanes' setting. */
+	return 0;
 }
 
 /*
@@ -232,7 +252,12 @@ train_start(
 	error = ops->set_lanes(ops->owner, *lane_set);
 	if (error != 0)
 		return error;
-	return train_write_levels(ops, TRAIN_ADDRESS_PATTERN, true, TRAIN_PATTERN_1_BYTE, *lane_set, config->lanes);
+	error = train_write_levels(ops, TRAIN_ADDRESS_PATTERN, true, TRAIN_PATTERN_1_BYTE, *lane_set, config->lanes);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: both ends are set for the clock recovery pattern. */
+	return 0;
 }
 
 /* Keeps the status bytes just read as the result's last. */
@@ -259,9 +284,15 @@ train_late(
 	if (ops->deadline_us == 0U)
 		return false;
 
-	/* The clock against the deadline. */
+	/* Reads the clock to set against the deadline. */
 	now = ops->now_us(ops->owner);
-	return now > ops->deadline_us;
+
+	/* A clock past the deadline means the time is up. */
+	if (now > ops->deadline_us)
+		return true;
+
+	/* The deadline is still ahead. */
+	return false;
 }
 
 /*
@@ -295,6 +326,8 @@ train_clock(
 			result->cr_failed = true;
 			return 0;
 		}
+
+		/* Counts the round about to begin. */
 		result->cr_loops = (uint16_t)loop;
 
 		/* The receiver's time to lock, and then its status. */

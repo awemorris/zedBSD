@@ -294,6 +294,8 @@ amdrdna_aux_native_read(
 			if (shorts > AUX_SHORT_TRIES)
 				return EIO;
 		}
+
+		/* Moves on by the bytes the reply carried. */
 		done += reply.count;
 	}
 
@@ -361,6 +363,8 @@ amdrdna_aux_native_write(
 			if (shorts > AUX_SHORT_TRIES)
 				return EIO;
 		}
+
+		/* Moves on by the bytes the receiver took. */
 		done += written;
 	}
 
@@ -458,6 +462,8 @@ amdrdna_aux_edid_read(
 			if (shorts > AUX_SHORT_TRIES)
 				error = EIO;
 		}
+
+		/* Moves on by the bytes the reply carried. */
 		done += reply.count;
 	}
 
@@ -799,6 +805,8 @@ aux_transfer(
 			port->wait(port->owner, AUX_DEFER_WAIT_US);
 			continue;
 		}
+
+		/* An I2C bridge that defers is asked again after a shorter wait, up to its limit. */
 		if (kind == AMDRDNA_AUX_REPLY_I2C_DEFER) {
 			i2c_defers++;
 			if (counts != NULL)
