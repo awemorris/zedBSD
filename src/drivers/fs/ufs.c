@@ -544,6 +544,16 @@ struct ufs_mount_state {
 	struct mutex lock;
 	struct mutex journal_lock;
 	uint8_t *cg;
+	/*
+	 * A block-sized buffer taken at mount, which an inode block is
+	 * written from when the kernel has no memory for one: the undoing of
+	 * a change that failed for want of memory writes inodes back, and
+	 * must not need fresh memory to do it.  spare_busy is nonzero while a
+	 * writer holds the buffer; it is taken with an atomic exchange, since
+	 * not every writer holds the mount lock.
+	 */
+	uint8_t *spare_block;
+	int spare_busy;
 	struct buf_view cg_view;
 	unsigned cg_valid;
 	unsigned cg_dirty;
@@ -835,6 +845,8 @@ static int persist_inode(struct inode *);
 static int reclaim_unlinked_inode(struct inode *inode);
 static int discard_reserved_inode(struct inode *inode);
 static int creation_unlink_group(struct inode *inode);
+static uint8_t *spare_block_take(struct ufs_mount_state *ms);
+static void spare_block_give(struct ufs_mount_state *ms);
 static int persist_inode_locked(struct inode *);
 static int prepare_inode_locked(struct inode *inode, uint8_t *block, uint64_t *location);
 static uint64_t inode_fragment(struct inode *inode);
@@ -7436,26 +7448,79 @@ prepare_inode_locked(
 	return 0;
 }
 
+/* Takes the mount's spare block-sized buffer, or reports NULL while another writer holds it. */
+static uint8_t *
+spare_block_take(
+	struct ufs_mount_state *ms)
+{
+	int expected;
+	int taken;
+
+	/* A mount set up without a spare has none to give. */
+	if (ms->spare_block == NULL)
+		return NULL;
+
+	/* Claims the spare: busy goes from zero to one for one writer only. */
+	expected = 0;
+	taken = __atomic_compare_exchange_n(&ms->spare_busy,
+					    &expected,
+					    1,
+					    0,
+					    __ATOMIC_ACQUIRE,
+					    __ATOMIC_RELAXED);
+	if (!taken)
+		return NULL;
+
+	/* Succeeded: the spare is the caller's until spare_block_give(). */
+	return ms->spare_block;
+}
+
+/* Gives the mount's spare buffer back for the next writer short of memory. */
+static void
+spare_block_give(
+	struct ufs_mount_state *ms)
+{
+	/* Lets the next writer short of memory take it. */
+	__atomic_store_n(&ms->spare_busy, 0, __ATOMIC_RELEASE);
+}
+
 /* Writes one prepared shared-dinode image while preserving mount exclusion. */
 static int
 persist_inode_locked(
 	struct inode *inode)
 {
+	struct ufs_mount_state *ms;
 	uint8_t *block;
 	uint64_t fragment;
+	int spare;
 	int error;
 
-	/* Takes the staging the inode block is written from. */
-	block = kern_malloc(state(inode->i_mount)->super.bsize);
-	if (block == NULL)
-		return ENOMEM;
+	/*
+	 * Takes the staging the inode block is written from, the mount's
+	 * spare when the kernel has no memory for one, so that the undoing
+	 * of a change that failed for want of memory can still write the
+	 * inode back.
+	 */
+	ms = state(inode->i_mount);
+	spare = 0;
+	block = kern_malloc(ms->super.bsize);
+	if (block == NULL) {
+		block = spare_block_take(ms);
+		if (block == NULL)
+			return ENOMEM;
+		spare = 1;
+	}
 
 	/* Fills it with the inode as it now stands. */
 	error = prepare_inode_locked(inode, block, &fragment);
 	if (error == 0)
 		error = write_block(inode->i_mount, fragment, block);
 
-	kern_free(block);
+	/* Gives the staging back, to the mount when it was the spare. */
+	if (spare)
+		spare_block_give(ms);
+	else
+		kern_free(block);
 
 	/* Reports the failure. */
 	if (error != 0)
@@ -18386,6 +18451,7 @@ ufs_state_free(
 	kern_free(ms->j3.extents);
 	kern_free(ms->snapshot_map);
 	kern_free(ms->cg);
+	kern_free(ms->spare_block);
 	kern_free(ms);
 }
 
@@ -18799,6 +18865,16 @@ ufs_mount_steps(
 
 	/* Takes the buffer every cylinder group is read into. */
 	if (ms->cg == NULL) {
+		mountp->m_data = NULL;
+		ufs_state_free(ms);
+
+		/* Failed. */
+		return ENOMEM;
+	}
+
+	/* Takes the spare an inode block is written from when memory is short. */
+	ms->spare_block = kern_malloc(ms->super.bsize);
+	if (ms->spare_block == NULL) {
 		mountp->m_data = NULL;
 		ufs_state_free(ms);
 
