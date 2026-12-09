@@ -11,6 +11,9 @@
 
 #include <drivers/pci/pci-pcat.h>
 #include <drivers/pci/pci.h>
+#if CONFIG_DRIVER_ACPI
+#include <drivers/acpi/acpi.h>
+#endif
 #include <uapi/errno.h>
 #include <kern/pmem.h>
 #include "kern/klog.h"
@@ -53,6 +56,29 @@
 #define VTD_PMEN_EPM 0x80000000U
 #define VTD_PMEN_PRS 0x00000001U
 
+/*
+ * A PCI-to-PCI bridge's header type, and the registers of its secondary
+ * and subordinate bus numbers (PCI-to-PCI Bridge Architecture
+ * Specification, the type 1 configuration header).
+ */
+#define PCAT_HEADER_TYPE_MASK 0x7fU
+#define PCAT_HEADER_TYPE_BRIDGE 0x01U
+#define PCAT_BRIDGE_SECONDARY 0x19U
+#define PCAT_BRIDGE_SUBORDINATE 0x1aU
+
+#if CONFIG_DRIVER_ACPI
+/*
+ * A search for a bus number among the buses the PCI core already has: the
+ * segment and the bus, and whether a root bus or a bridge already
+ * presents it.
+ */
+struct pcat_bus_search {
+	uint16_t segment;
+	uint8_t number;
+	bool taken;
+};
+#endif
+
 static volatile unsigned config_lock;
 static struct drv_dma_device *pcat_dma;
 static uint32_t pci_small_mmio_next = 0xf0800000U;
@@ -68,6 +94,14 @@ struct pcat_bar_mapping {
 };
 
 static struct pcat_bar_mapping *bar_mappings;
+
+/*
+ * The widest DMA address a driver may declare on a root bus of this host,
+ * in bits.  drv_pci_pcat_init() reads the DMA remapping units once and
+ * sets it before the first root bus is made; every root bus made later
+ * takes the same value.
+ */
+static unsigned pcat_dma_limit;
 
 #if defined(__x86_64__)
 extern int amd64_acpi_ecam_address(uint16_t, uint8_t, uint8_t, uint8_t, uint64_t *);
@@ -89,6 +123,12 @@ static int pcat_map_bar(void *context, struct drv_pci_device *device, const stru
 static void pcat_unmap_bar(void *context, struct drv_pci_mapping *mapping);
 static int pcat_allocate_irqs(void *context, struct drv_pci_device *device, enum drv_pci_irq_type type, unsigned minimum, unsigned maximum, struct drv_pci_irq *irqs, unsigned *count);
 static void pcat_free_irqs(void *context, struct drv_pci_device *device, struct drv_pci_irq *irqs, unsigned count);
+#if CONFIG_DRIVER_ACPI
+static int acpi_root_visit(const struct drv_acpi_pci_root *root, void *argument);
+static bool bus_taken(uint16_t segment, uint8_t number);
+static int root_bus_taken_visit(struct drv_pci_bus *bus, void *argument);
+static int bridge_bus_taken_visit(struct drv_pci_device *device, void *argument);
+#endif
 
 /* Device operation and registration tables. */
 static const struct drv_pci_bus_ops pcat_bus_ops = {
@@ -163,7 +203,8 @@ drv_pci_pcat_init(
 	}
 
 	/* Lets a driver declare a wider DMA address where nothing remaps or guards memory. */
-	error = drv_pci_bus_set_dma_limit_bits(root, pcat_dma_limit_bits());
+	pcat_dma_limit = pcat_dma_limit_bits();
+	error = drv_pci_bus_set_dma_limit_bits(root, pcat_dma_limit);
 	if (error != 0)
 		return error;
 
@@ -173,6 +214,42 @@ drv_pci_pcat_init(
 	/* Returns the computed result. */
 	return function_result;
 }
+
+#if CONFIG_DRIVER_ACPI
+/*
+ * Adds the root bus of every other host bridge the ACPI namespace lists, and scans it.
+ *
+ * drv_pci_pcat_init() makes only the root bus of segment 0, bus 0, and
+ * the buses behind its bridges.  A processor with several PCIe root
+ * complexes presents a root bus for each, which no bridge on bus 0 leads
+ * to and only the namespace names.  Once the namespace is loaded, each
+ * host bridge whose root bus the core does not have yet -- as a root bus,
+ * or as a bus behind a bridge -- gets one, and the functions found there
+ * are attached; those with an unassigned memory BAR wait for
+ * drv_pci_pcat_assign_deferred() like those of bus 0.  A segment other
+ * than 0 is reached only through ECAM, so a bridge of a segment the MCFG
+ * table does not cover is passed over.
+ *
+ * Procedure referenced: Linux v6.19 drivers/acpi/pci_root.c
+ * (acpi_pci_root_add: a root bus for every PNP0A03 or PNP0A08 device,
+ * numbered by its _SEG and the bus range of its _CRS).
+ */
+void
+drv_pci_pcat_add_acpi_roots(
+	void)
+{
+	int error;
+
+	/* A host that did not come up has no DMA owner to give the buses. */
+	if (pcat_dma == NULL)
+		return;
+
+	/* Makes the root bus of each host bridge the core does not have yet. */
+	error = drv_acpi_pci_root_foreach(acpi_root_visit, NULL);
+	if (error != 0)
+		kern_logf("pci: the ACPI host bridges could not be listed (%d)\n", error);
+}
+#endif
 
 /*
  * Reports the widest DMA address a driver may declare for its function:
@@ -851,3 +928,159 @@ pcat_free_irqs(
 /*
  * PC/AT PCI
  */
+
+#if CONFIG_DRIVER_ACPI
+/* Makes and scans the root bus of one ACPI host bridge, unless the core has the bus already. */
+static int
+acpi_root_visit(
+	const struct drv_acpi_pci_root *root,
+	void *argument)
+{
+	struct drv_pci_address first;
+	struct drv_pci_bus *bus;
+	uint64_t ecam;
+	bool taken;
+	int error;
+
+	/* The walk carries nothing for the visitor. */
+	(void)argument;
+
+	/* A bus that is already a root bus, or behind a bridge, is not made twice. */
+	taken = bus_taken(root->segment, root->bus);
+	if (taken)
+		return 0;
+
+	/* Passes over a segment other than 0 that ECAM does not reach; segment 0 is read through ports as well. */
+	if (root->segment != 0U) {
+		first.segment = root->segment;
+		first.bus = root->bus;
+		first.device = 0;
+		first.function = 0;
+		error = ecam_function_address(&first, &ecam);
+		if (error != 0) {
+			kern_logf("pci: host bridge %04x:%02x-%02x passed over: no ECAM for its segment (%d)\n",
+				  root->segment,
+				  root->bus,
+				  root->last_bus,
+				  error);
+			return 0;
+		}
+	}
+
+	/* Makes the root bus; a failure leaves the bridge's buses out and goes on. */
+	error = drv_pci_bus_create_root(root->segment, root->bus, &pcat_bus_ops, NULL, pcat_dma, &bus);
+	if (error != 0) {
+		kern_logf("pci: root bus %04x:%02x could not be made (%d)\n", root->segment, root->bus, error);
+		return 0;
+	}
+
+	/* Lets a driver on it declare the same DMA width as on bus 0. */
+	error = drv_pci_bus_set_dma_limit_bits(bus, pcat_dma_limit);
+	if (error != 0)
+		kern_logf("pci: root bus %04x:%02x keeps the default DMA width (%d)\n", root->segment, root->bus, error);
+
+	/* Finds the functions of the bus and of the buses behind its bridges, and attaches them. */
+	kern_logf("pci: root bus %04x:%02x of the ACPI host bridge of buses %02x-%02x\n",
+		  root->segment,
+		  root->bus,
+		  root->bus,
+		  root->last_bus);
+	error = drv_pci_bus_scan_tree(bus);
+	if (error != 0)
+		kern_logf("pci: root bus %04x:%02x scan failed (%d)\n", root->segment, root->bus, error);
+
+	/* Goes on with the next host bridge. */
+	return 0;
+}
+
+/* Tells whether the core already has a bus: a root bus of that number, or one inside a bridge's bus range. */
+static bool
+bus_taken(
+	uint16_t segment,
+	uint8_t number)
+{
+	struct pcat_bus_search search;
+
+	/* Looks among the root buses, then among the ranges of the bridges. */
+	search.segment = segment;
+	search.number = number;
+	search.taken = false;
+	(void)drv_pci_foreach_bus(root_bus_taken_visit, &search);
+	if (!search.taken)
+		(void)drv_pci_foreach_device(bridge_bus_taken_visit, &search);
+
+	/* Succeeded: whether some bus or bridge has the number. */
+	return search.taken;
+}
+
+/* Notes a root bus of the segment and number looked for. */
+static int
+root_bus_taken_visit(
+	struct drv_pci_bus *bus,
+	void *argument)
+{
+	struct pcat_bus_search *search;
+	uint16_t segment;
+	uint8_t number;
+
+	/* Reads the root bus's segment and number. */
+	search = argument;
+	segment = drv_pci_bus_segment(bus);
+	number = drv_pci_bus_number(bus);
+
+	/* The same segment and number is the bus looked for; the search ends. */
+	if (segment == search->segment && number == search->number) {
+		search->taken = true;
+		return 1;
+	}
+
+	/* Goes on with the next root bus. */
+	return 0;
+}
+
+/* Notes a bridge of the segment whose secondary to subordinate range holds the number looked for. */
+static int
+bridge_bus_taken_visit(
+	struct drv_pci_device *device,
+	void *argument)
+{
+	struct pcat_bus_search *search;
+	struct drv_pci_address location;
+	uint8_t header_type;
+	uint8_t secondary;
+	uint8_t subordinate;
+	int error;
+
+	/* Passes over a function of another segment. */
+	search = argument;
+	drv_pci_device_address(device, &location);
+	if (location.segment != search->segment)
+		return 0;
+
+	/* Only a PCI-to-PCI bridge leads to other buses. */
+	header_type = drv_pci_device_header_type(device);
+	if ((header_type & PCAT_HEADER_TYPE_MASK) != PCAT_HEADER_TYPE_BRIDGE)
+		return 0;
+
+	/* Reads the buses behind the bridge; one that cannot be read leads nowhere known. */
+	error = drv_pci_device_config_read8(device, PCAT_BRIDGE_SECONDARY, &secondary);
+	if (error != 0)
+		return 0;
+	error = drv_pci_device_config_read8(device, PCAT_BRIDGE_SUBORDINATE, &subordinate);
+	if (error != 0)
+		return 0;
+
+	/* A bridge without a secondary bus leads nowhere yet. */
+	if (secondary == 0U)
+		return 0;
+
+	/* A number inside the bridge's range is behind it; the search ends. */
+	if (search->number >= secondary && search->number <= subordinate) {
+		search->taken = true;
+		return 1;
+	}
+
+	/* Goes on with the next function. */
+	return 0;
+}
+#endif

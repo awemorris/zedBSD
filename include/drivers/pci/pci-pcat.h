@@ -17,9 +17,18 @@ int
 drv_pci_pcat_init(void);
 
 /*
+ * Adds the root buses of the ACPI host bridges other than the one of bus
+ * 0 (a processor with several PCIe root complexes has one for each), once
+ * the namespace is loaded, and scans them (pci-pcat.c).
+ */
+void
+drv_pci_pcat_add_acpi_roots(void);
+
+/*
  * Assigns the memory BARs the firmware left unassigned, once the ACPI
- * namespace is loaded, and attaches the functions that waited for them
- * (pci-pcat-assign.c, BUG-210).
+ * namespace is loaded, inside the windows of the host bridge of each
+ * function's root bus, and attaches the functions that waited for them
+ * (pci-pcat-assign.c).
  */
 void
 drv_pci_pcat_assign_deferred(void);

@@ -62,6 +62,13 @@ static const struct parameter_name parameter_names[KERN_BOOT_PARAMETER_COUNT] = 
 	PARAMETER_NAME("cpuperf.hwp"),
 	PARAMETER_NAME("watchdog"),
 	PARAMETER_NAME("watchdog.stop"),
+	/*
+	 * logo= names the picture the boot loader draws; the loader keeps it
+	 * in the line it hands over.  The kernel knows the name only so that
+	 * the token is not counted as unknown: the parse passes it over
+	 * without checking or keeping its value.
+	 */
+	PARAMETER_NAME("logo"),
 #if defined(CONFIG_KERN_DESKTOP_BALANCER) && CONFIG_KERN_DESKTOP_BALANCER
 	PARAMETER_NAME("desktop_balancer"),
 #endif
@@ -272,6 +279,15 @@ kern_boot_parameters_parse(
 			record_unknown(parameters,
 				       parameters->storage + token_start,
 				       equal - token_start);
+			position = next;
+			continue;
+		}
+
+		/*
+		 * A parameter of the boot loader's is neither checked nor kept:
+		 * however the loader's own line has it, the kernel boots.
+		 */
+		if (key == KERN_BOOT_PARAMETER_LOGO) {
 			position = next;
 			continue;
 		}
