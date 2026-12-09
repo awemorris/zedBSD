@@ -371,6 +371,10 @@ write_binding(
 				return EINVAL;
 			if ((resource->usage & VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT) == 0 || resource->memory == NULL)
 				return EINVAL;
+
+			/* A multisampled image is read as a raster of its samples, which a pixel's fetch does not address. */
+			if (resource->samples != VK_SAMPLE_COUNT_1_BIT)
+				return ENOTSUP;
 			if (bcm2711_vulkan_depth_format(resource->format) || view->plane != 0)
 				return ENOTSUP;
 			if (view->format != resource->format && bcm2711_vulkan_colour_format(view->format) == NULL)
