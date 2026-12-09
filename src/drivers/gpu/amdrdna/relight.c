@@ -6,8 +6,8 @@
  */
 
 /*
- * Stage A11: the re-light of the firmware's TMDS output (DVI or HDMI)
- * in the same mode.
+ * Stage A11: the re-light of the firmware's output (TMDS: DVI or HDMI,
+ * or DisplayPort SST) in the same mode.
  *
  * The timing generator keeps running and keeps its timing, the plane and
  * the clocks; the picture is blanked at the timing generator, the
@@ -16,9 +16,9 @@
  * the transmitter turned on again by the routines, as a mode set does,
  * then the picture is shown again.  The timing generator's CRC of the
  * picture before and after, its frame counter and the underflow bits say
- * how it went.  A DisplayPort output is not re-lit here (its link
- * training is the DisplayPort part, host-tested until a DisplayPort sink
- * is attached).
+ * how it went.  A DisplayPort output has its stream turned off, its link
+ * turned off and trained again on the receiver, and its stream turned on
+ * again (the DisplayPort part, dp-link.c), under the display's mode lock.
  */
 
 #include <stdbool.h>
@@ -88,6 +88,7 @@ struct relight_crc {
 	uint32_t blue;
 };
 
+static int relight_dp(struct amdrdna_device *device, const struct amdrdna_sink *sink);
 static int relight_routine(struct amdrdna_device *device, unsigned routine, uint32_t *words, const char *what, uint32_t *steps);
 static void relight_transmitter(struct amdrdna_device *device, const struct amdrdna_sink *sink, uint32_t action, uint32_t mode, uint32_t pixel_10khz, uint32_t *words);
 static bool relight_frames(struct amdrdna_device *device, unsigned frames);
@@ -102,7 +103,8 @@ static void relight_write(struct amdrdna_device *device, enum amdrdna_dcn_regist
  * pixel_khz is the running timing's pixel clock; 0 takes the mode shown
  * (modeset.c), else works it out from the totals and the refresh stage A6
  * measured (a caller that runs before A6, the reset, measures the clock
- * itself).  Returns 0; ENOTSUP for an output that is not TMDS; ENOENT before stage
+ * itself); a DisplayPort output is re-lit in the mode shown.  Returns 0;
+ * ENOTSUP for an output that is neither TMDS nor DisplayPort SST; ENOENT before stage
  * A10 read the output's path; or the error of the routine that failed
  * (the transmitter is turned on again and the picture shown either way).
  *
@@ -156,9 +158,11 @@ amdrdna_a11_relight(
 		mode = RELIGHT_MODE_DVI;
 	} else if (device->gop.output_kind == AMDRDNA_OUTPUT_HDMI) {
 		mode = RELIGHT_MODE_HDMI;
+	} else if (device->gop.output_kind == AMDRDNA_OUTPUT_DP) {
+		error = relight_dp(device, sink);
+		return error;
 	} else {
-		amdrdna_mark("A11 note: output kind %u is not TMDS; the DisplayPort re-light waits for a DisplayPort sink",
-		    device->gop.output_kind);
+		amdrdna_mark("A11 note: output kind %u is neither TMDS nor DisplayPort SST", device->gop.output_kind);
 		return ENOTSUP;
 	}
 
@@ -263,6 +267,133 @@ amdrdna_a11_relight(
 	    (unsigned)(pixel_10khz * 10U),
 	    (unsigned long long)(dark_us / 1000U),
 	    (unsigned)total_steps,
+	    (unsigned)(frame_after - frame_before),
+	    same ? "same" : "differs",
+	    (unsigned)after.red_green,
+	    (unsigned)after.blue,
+	    (unsigned)underflow,
+	    (unsigned)timing_underflow);
+
+	/* Succeeded: the output is lit again. */
+	return 0;
+}
+
+/*
+ * Re-lights a DisplayPort output in the mode shown: the picture blanked,
+ * the stream and the link turned off, the receiver left without a signal a
+ * while, the link trained again for the mode's pixel clock, the stream
+ * turned on and the picture shown.  Holds the display's mode lock over the
+ * sequence (the link and the stream are the mode lock's).
+ *
+ * Returns 0; ENOENT or ENOTSUP when the output's parts are not known; or
+ * the error of the step that failed (the output then stays dark).
+ *
+ * Procedure referenced: Linux v7.2
+ * drivers/gpu/drm/amd/display/dc/link/link_dpms.c (link_set_dpms_off,
+ * link_set_dpms_on: the stream off, the link off, the link trained and the
+ * stream on, unblank).
+ */
+static int
+relight_dp(
+	struct amdrdna_device *device,
+	const struct amdrdna_sink *sink)
+{
+	struct amdrdna_dp_pipe port;
+	struct amdrdna_display *display;
+	struct amdrdna_dp_link *link;
+	struct amdrdna_timing now;
+	struct relight_crc before;
+	struct relight_crc after;
+	uint32_t refresh_millihz;
+	uint32_t underflow;
+	uint32_t timing_underflow;
+	uint32_t frame_before;
+	uint32_t frame_after;
+	uint64_t dark_from;
+	uint64_t dark_us;
+	bool same;
+	int error;
+
+	/* The output's parts, and the mode shown. */
+	display = &device->display;
+	link = &display->link;
+	error = amdrdna_dp_pipe_of(device, &port);
+	if (error != 0) {
+		amdrdna_mark("A11 fail: the DisplayPort output's parts are not known (%d)", error);
+		return error;
+	}
+
+	mutex_lock(&display->mode_lock);
+
+	error = amdrdna_mode_current(device, &now);
+	if (error != 0) {
+		mutex_unlock(&display->mode_lock);
+		amdrdna_mark("A11 fail: the mode shown is not known (%d)", error);
+		return error;
+	}
+
+	/* The picture's CRC and the frame counter before. */
+	relight_crc(device, &before);
+	frame_before = relight_read(device, AMDRDNA_DCN_TIMING_FRAME_COUNT, device->gop.timing);
+
+	/* The picture blanked, the stream and the link off. */
+	relight_blank(device, true);
+	amdrdna_dp_stream_off(device, &port);
+	error = amdrdna_dp_link_off(device, &port, link);
+	dark_from = amdrdna_display_now_us();
+
+	/* The receiver without a signal for a while. */
+	kern_usleep_range(RELIGHT_DARK_US, RELIGHT_DARK_US + RELIGHT_STEP_US);
+
+	/* The link trained again for the mode's pixel clock, then the stream on it. */
+	if (error == 0)
+		error = amdrdna_dp_link_on(device, &port, now.pixel_khz, link);
+	if (error == 0)
+		error = amdrdna_dp_stream_on(device, &port, &now, link);
+	dark_us = amdrdna_display_now_us() - dark_from;
+
+	/* Two frames for the receiver to lock, then the picture shown (a failed link keeps it dark) and two more frames. */
+	if (error == 0) {
+		(void)relight_frames(device, 2U);
+		relight_blank(device, false);
+		(void)relight_frames(device, 2U);
+		display->output_dark = false;
+	} else {
+		display->output_dark = true;
+	}
+
+	/* The CRC, the frame counter and the underflow after. */
+	relight_crc(device, &after);
+	frame_after = relight_read(device, AMDRDNA_DCN_TIMING_FRAME_COUNT, device->gop.timing);
+	underflow = amdrdna_display_underflow(device, &timing_underflow);
+	same = false;
+	if (before.red_green == after.red_green && before.blue == after.blue)
+		same = true;
+	refresh_millihz = now.refresh_millihz;
+
+	mutex_unlock(&display->mode_lock);
+
+	/* Reports a step that failed. */
+	if (error != 0) {
+		amdrdna_mark("A11 fail: the DisplayPort re-light failed (%d); the output stays dark, frames %u", error,
+		    (unsigned)(frame_after - frame_before));
+		return error;
+	}
+
+	/* Says how it went. */
+	if (!same)
+		amdrdna_mark("A11 note: the picture's crc before was %08x/%08x", (unsigned)before.red_green, (unsigned)before.blue);
+	amdrdna_mark("A11 ok relit %ux%u@%u.%03u DP phy=%u dig=%u rate=0x%02x lanes=%u pclk=%ukHz dark=%llums frames=%u crc=%s %08x/%08x underflow=%u/%u",
+	    now.width,
+	    now.height,
+	    (unsigned)(refresh_millihz / 1000U),
+	    (unsigned)(refresh_millihz % 1000U),
+	    sink->connector.transmitter,
+	    port.front,
+	    (unsigned)link->rate,
+	    (unsigned)link->lanes,
+	    (unsigned)now.pixel_khz,
+	    (unsigned long long)(dark_us / 1000U),
 	    (unsigned)(frame_after - frame_before),
 	    same ? "same" : "differs",
 	    (unsigned)after.red_green,

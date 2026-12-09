@@ -96,6 +96,7 @@
 #define FORMAT_HOTPLUG_ON_CONNECT	0x00000100U
 #define FORMAT_HOTPLUG_INTERRUPT_ON	0x00010000U
 #define FORMAT_HOTPLUG_SHORT_ACKNOWLEDGE 0x00100000U
+#define FORMAT_HOTPLUG_SHORT_INTERRUPT_ON 0x01000000U
 #define FORMAT_HOTPLUG_LEVEL		0x00000010U
 
 /*
@@ -422,6 +423,30 @@ amdrdna_flip_interrupt_word(
 	/* The acknowledgement, when asked for. */
 	if (acknowledge)
 		word |= FORMAT_FLIP_ACKNOWLEDGE;
+
+	/* Succeeded: the word to write. */
+	return word;
+}
+
+/*
+ * Gives a hot-plug line's control word with the interrupt of a DisplayPort
+ * receiver's short pulse on or off (the other bits as they are): a
+ * receiver asks for attention by a short pulse of the line, which the
+ * line's plug and unplug interrupt does not report.
+ *
+ * Values referenced: Linux v7.2
+ * drivers/gpu/drm/amd/include/asic_reg/dcn/dcn_2_0_0_sh_mask.h
+ * (HPD0_DC_HPD_INT_CONTROL: DC_HPD_RX_INT_EN).
+ */
+uint32_t
+amdrdna_hotplug_short_word(
+	uint32_t word,
+	bool short_on)
+{
+	/* The short pulse's interrupt off, then on when asked for. */
+	word &= ~FORMAT_HOTPLUG_SHORT_INTERRUPT_ON;
+	if (short_on)
+		word |= FORMAT_HOTPLUG_SHORT_INTERRUPT_ON;
 
 	/* Succeeded: the word to write. */
 	return word;

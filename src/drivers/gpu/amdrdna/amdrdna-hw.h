@@ -527,6 +527,24 @@ enum amdrdna_dcn_register {
 	AMDRDNA_DCN_HUB_DRAM_STATE,
 	AMDRDNA_DCN_HUB_DEBUG_INDEX,
 	AMDRDNA_DCN_HUB_DEBUG_DATA,
+	AMDRDNA_DCN_DP_PIXEL_FORMAT,
+	AMDRDNA_DCN_DP_MSA_COLORS,
+	AMDRDNA_DCN_DP_LANES,
+	AMDRDNA_DCN_DP_STEER,
+	AMDRDNA_DCN_DP_MSA_MISC,
+	AMDRDNA_DCN_DP_VIDEO_TIMING,
+	AMDRDNA_DCN_DP_VIDEO_N,
+	AMDRDNA_DCN_DP_VIDEO_M,
+	AMDRDNA_DCN_DP_FRAMING,
+	AMDRDNA_DCN_DP_PHY_CONTROL,
+	AMDRDNA_DCN_DP_PATTERN,
+	AMDRDNA_DCN_DP_PRBS,
+	AMDRDNA_DCN_DP_SCRAMBLER,
+	AMDRDNA_DCN_DP_MSA_1,
+	AMDRDNA_DCN_DP_MSA_2,
+	AMDRDNA_DCN_DP_MSA_3,
+	AMDRDNA_DCN_DP_MSA_4,
+	AMDRDNA_DCN_HOTPLUG_LINE,
 	AMDRDNA_DCN_REGISTER_COUNT
 };
 
@@ -872,12 +890,17 @@ struct amdrdna_vbios_owner {
 	uint16_t product;
 };
 
+/* The display clock's levels a board's power table lists. */
+#define AMDRDNA_POWER_DISPLAY_LEVELS	8U
+
 /*
  * What the board's power table says about temperatures, read while the
  * table is put together for the unit's firmware: the limits of the edge,
  * the hotspot and the memory and the shutdown temperature, all in degrees
- * Celsius, the kind of thermal controller the board has (0 for none), and
- * the features the table asks the firmware to run (low and high words).
+ * Celsius, the kind of thermal controller the board has (0 for none), the
+ * features the table asks the firmware to run (low and high words), and
+ * the display clock's levels in MHz (0 for a level the table leaves
+ * empty), which the display reads when the firmware does not run them.
  */
 struct amdrdna_power_limits {
 	unsigned edge;
@@ -887,6 +910,7 @@ struct amdrdna_power_limits {
 	unsigned controller;
 	uint32_t features_low;
 	uint32_t features_high;
+	uint16_t display_levels_mhz[AMDRDNA_POWER_DISPLAY_LEVELS];
 };
 
 /*
@@ -1787,6 +1811,10 @@ amdrdna_mode_plan(
 	const struct amdrdna_mode_plan_input *input,
 	struct amdrdna_mode_plan *plan);
 
+uint32_t
+amdrdna_mode_display_quarters(
+	uint32_t pixel_khz);
+
 int
 amdrdna_vbios_connector(
 	const uint8_t *image,
@@ -1886,6 +1914,11 @@ amdrdna_hotplug_control_word(
 	bool connected,
 	bool acknowledge,
 	bool acknowledge_short);
+
+uint32_t
+amdrdna_hotplug_short_word(
+	uint32_t word,
+	bool short_on);
 
 bool
 amdrdna_hotplug_connected(
@@ -2594,5 +2627,386 @@ void
 amdrdna_space_id_give(
 	struct amdrdna_space_ids *ids,
 	uint32_t id);
+
+/*
+ * The link rates of a DisplayPort receiver, as the code its DPCD uses: the
+ * rate of one lane in units of 270 Mbit/s (1.62, 2.7, 5.4 and 8.1 Gbit/s).
+ * The symbol clock of a rate is its code times 27 000 kHz.
+ *
+ * Values referenced: Linux v7.2 include/drm/display/drm_dp.h
+ * (DP_LINK_BW_1_62, DP_LINK_BW_2_7, DP_LINK_BW_5_4, DP_LINK_BW_8_1).
+ */
+#define AMDRDNA_DP_RATE_RBR		0x06U
+#define AMDRDNA_DP_RATE_HBR		0x0aU
+#define AMDRDNA_DP_RATE_HBR2		0x14U
+#define AMDRDNA_DP_RATE_HBR3		0x1eU
+
+/*
+ * What kind of device a branch device's downstream port holds, as the
+ * receiver's DPCD names it (the detailed capabilities' numbering; the
+ * coarse numbering is translated to it).
+ *
+ * Values referenced: Linux v7.2 include/drm/display/drm_dp.h
+ * (DP_DS_PORT_TYPE_DP, DP_DS_PORT_TYPE_VGA, DP_DS_PORT_TYPE_DVI,
+ * DP_DS_PORT_TYPE_HDMI, DP_DS_PORT_TYPE_NON_EDID, DP_DS_PORT_TYPE_DP_DUALMODE).
+ */
+#define AMDRDNA_DP_PORT_DP		0U
+#define AMDRDNA_DP_PORT_VGA		1U
+#define AMDRDNA_DP_PORT_DVI		2U
+#define AMDRDNA_DP_PORT_HDMI		3U
+#define AMDRDNA_DP_PORT_NO_EDID		4U
+#define AMDRDNA_DP_PORT_DP_DUAL		5U
+
+/*
+ * What the source can drive: the fastest link rate (5.4 Gbit/s a lane, the
+ * rate a 4K mode at 60 Hz of 8 bits a component needs four lanes of) and
+ * the most lanes.  The encoder can run faster, but the driver does not read
+ * the video BIOS's table of the rates a board allows, so it stays within
+ * the rate every board of this family runs.
+ *
+ * Values referenced: VESA DisplayPort Standard 1.4 section 3.5 (the link
+ * rates and lane counts), and Linux v7.2
+ * drivers/gpu/drm/amd/display/dc/dio/dcn20/dcn20_link_encoder.c
+ * (dcn20_link_encoder_get_max_link_cap: the highest rate follows the
+ * video BIOS's encoder capabilities).
+ */
+#define AMDRDNA_DP_SOURCE_RATE		AMDRDNA_DP_RATE_HBR2
+#define AMDRDNA_DP_SOURCE_LANES		4U
+
+/* The bytes of the receiver's capabilities and of a branch device's identity, as the driver reads them. */
+#define AMDRDNA_DP_CAPS_BYTES		16U
+#define AMDRDNA_DP_BRANCH_BYTES		12U
+
+/*
+ * The commands of an AUX request: a native read or write of the receiver's
+ * DPCD, and an I2C read or write carried over AUX (with the middle-of-
+ * transaction flag to keep the bus held between requests).
+ *
+ * Values referenced: Linux v7.2 include/drm/display/drm_dp.h
+ * (DP_AUX_NATIVE_WRITE, DP_AUX_NATIVE_READ, DP_AUX_I2C_WRITE,
+ * DP_AUX_I2C_READ, DP_AUX_I2C_MOT).
+ */
+#define AMDRDNA_AUX_NATIVE_WRITE	0x8U
+#define AMDRDNA_AUX_NATIVE_READ		0x9U
+#define AMDRDNA_AUX_I2C_WRITE		0x0U
+#define AMDRDNA_AUX_I2C_READ		0x1U
+#define AMDRDNA_AUX_I2C_MOT		0x4U
+
+/* The most bytes one AUX request carries, and the bytes of an AUX request's header. */
+#define AMDRDNA_AUX_REQUEST_BYTES	16U
+#define AMDRDNA_AUX_HEADER_BYTES	4U
+
+/* What the first byte of an AUX reply says about the request. */
+enum amdrdna_aux_reply {
+	AMDRDNA_AUX_REPLY_ACK,
+	AMDRDNA_AUX_REPLY_NACK,
+	AMDRDNA_AUX_REPLY_DEFER,
+	AMDRDNA_AUX_REPLY_I2C_NACK,
+	AMDRDNA_AUX_REPLY_I2C_DEFER,
+	AMDRDNA_AUX_REPLY_INVALID
+};
+
+/*
+ * What a DisplayPort receiver says it can do, decoded from its DPCD: the
+ * link it runs, the stream's frame and training patterns it takes, how long
+ * it wants between a training step and its status, and what a branch
+ * device's first downstream port is.  raw holds the 16 bytes the decode
+ * read (the extended capabilities' when the receiver has them).
+ */
+struct amdrdna_dp_caps {
+	uint8_t raw[16];
+	uint8_t revision;
+	uint8_t max_rate;
+	uint8_t max_lanes;
+	bool enhanced_frame;
+	bool tps3;
+	bool tps4;
+	bool downspread;
+	bool extended;
+	uint8_t aux_interval;
+	bool branch;
+	uint8_t port_type;
+	bool detailed;
+	uint32_t max_tmds_khz;
+	uint8_t max_bpc_code;
+	uint8_t sink_count;
+	uint8_t oui[3];
+	char branch_id[7];
+};
+
+/*
+ * The link as it was found on the receiver (the firmware's, before the
+ * driver trains one): its rate, its lane count and framing, the six status
+ * bytes, and whether every lane was locked and aligned.
+ */
+struct amdrdna_dp_link_now {
+	uint8_t rate;
+	uint8_t lanes;
+	bool enhanced;
+	uint8_t status[6];
+	bool good;
+};
+
+/*
+ * What a DisplayPort receiver's request for attention carries (its short
+ * pulse): the number of sinks behind it, the request vector (the bits it
+ * raised) and the three lane status bytes.
+ */
+struct amdrdna_dp_irq {
+	uint8_t sink_count;
+	uint8_t vector;
+	uint8_t status[3];
+};
+
+/*
+ * The link the driver keeps lit: its rate, lane count and framing, the
+ * voltage swing and pre-emphasis its lanes are driven with, whether it is
+ * trained and was last seen aligned, whether it is the firmware's (not
+ * trained by the driver), how many times it was trained and, of those,
+ * how many after the receiver asked for it; busy says the link is between
+ * being turned off and its stream being turned on, when the receiver's
+ * requests for a look at the link are the driver's own doing and ignored.
+ * best_rate and best_lanes are the highest setting that was ever seen
+ * aligned (the firmware's or one the driver trained), 0 until one was.
+ */
+struct amdrdna_dp_link {
+	uint8_t rate;
+	uint8_t lanes;
+	uint8_t lane_set;
+	bool enhanced;
+	bool good;
+	bool from_firmware;
+	uint32_t trainings;
+	uint32_t retrains;
+	bool busy;
+	uint8_t best_rate;
+	uint8_t best_lanes;
+};
+
+/* One link setting a mode can be carried on: a rate code and a lane count. */
+struct amdrdna_dp_link_config {
+	uint8_t rate;
+	uint8_t lanes;
+};
+
+/*
+ * One AUX channel as the engine sees it: the registers it works through
+ * (the kernel's display registers, or a host test's model of a sink), a wait,
+ * the channel's number, the line whose pad is put in AUX mode, and the
+ * hot-plug line the channel watches.  Every register is named with the
+ * channel (or the pad's line) as its instance.
+ */
+struct amdrdna_aux_port {
+	void *owner;
+	uint32_t (*read)(void *owner, enum amdrdna_dcn_register which, unsigned instance);
+	void (*write)(void *owner, enum amdrdna_dcn_register which, unsigned instance, uint32_t value);
+	void (*wait)(void *owner, uint32_t microseconds);
+	unsigned channel;
+	unsigned pad_line;
+	unsigned hotplug;
+};
+
+/*
+ * What one transfer met on the way to its answer, for the log: native and
+ * I2C defers, timeouts, invalid replies, and replies shorter than asked.
+ */
+struct amdrdna_aux_counts {
+	uint16_t defers;
+	uint16_t i2c_defers;
+	uint16_t timeouts;
+	uint16_t invalid;
+	uint16_t short_replies;
+};
+
+/*
+ * What link training needs from the two ends of the link: the receiver's
+ * DPCD (written and read over the AUX channel), the source's transmitter
+ * (the pattern it sends, 1 to 4, or 0 for video; the voltage swing and
+ * pre-emphasis it drives its lanes with), a wait, and a monotonic clock.
+ * Training gives up once the clock passes deadline_us (0 sets no
+ * deadline); each of the calls gives 0 or an error.
+ */
+struct amdrdna_dp_train_ops {
+	void *owner;
+	int (*dpcd_write)(void *owner, uint32_t address, const uint8_t *bytes, unsigned count);
+	int (*dpcd_read)(void *owner, uint32_t address, uint8_t *bytes, unsigned count);
+	int (*set_pattern)(void *owner, unsigned pattern);
+	int (*set_lanes)(void *owner, uint8_t lane_set);
+	void (*wait)(void *owner, uint32_t microseconds);
+	uint64_t (*now_us)(void *owner);
+	uint64_t deadline_us;
+};
+
+/*
+ * How one training ended: whether the link is trained, which of the two
+ * phases failed when it is not (clock recovery or equalization), the lane
+ * setting the lanes were left with, the equalization pattern used, how many
+ * rounds each phase ran, and the six status bytes read last.
+ */
+struct amdrdna_dp_train_result {
+	bool ok;
+	bool cr_failed;
+	uint8_t lane_set;
+	uint8_t pattern;
+	uint16_t cr_loops;
+	uint16_t eq_loops;
+	uint8_t status[6];
+};
+
+struct amdrdna_timing;
+
+int
+amdrdna_aux_native_read(
+	struct amdrdna_aux_port *port,
+	uint32_t address,
+	uint8_t *bytes,
+	unsigned count,
+	struct amdrdna_aux_counts *counts);
+
+int
+amdrdna_aux_native_write(
+	struct amdrdna_aux_port *port,
+	uint32_t address,
+	const uint8_t *bytes,
+	unsigned count,
+	struct amdrdna_aux_counts *counts);
+
+int
+amdrdna_aux_edid_read(
+	struct amdrdna_aux_port *port,
+	unsigned block,
+	uint8_t *bytes,
+	struct amdrdna_aux_counts *counts);
+
+int
+amdrdna_dp_caps_decode(
+	const uint8_t base[16],
+	const uint8_t *extended,
+	const uint8_t *ports,
+	size_t port_bytes,
+	const uint8_t *branch,
+	struct amdrdna_dp_caps *caps);
+
+uint8_t
+amdrdna_dp_sink_count(
+	uint8_t byte);
+
+uint32_t
+amdrdna_dp_limit_khz(
+	const struct amdrdna_dp_caps *caps);
+
+void
+amdrdna_dp_link_now_decode(
+	const uint8_t rate_lanes[2],
+	const uint8_t status[6],
+	struct amdrdna_dp_link_now *now);
+
+bool
+amdrdna_dp_lanes_good(
+	const uint8_t status[3],
+	unsigned lanes,
+	bool need_eq);
+
+uint64_t
+amdrdna_dp_link_kbps(
+	uint8_t rate,
+	uint8_t lanes);
+
+void
+amdrdna_dp_link_remember(
+	struct amdrdna_dp_link *link);
+
+uint32_t
+amdrdna_dp_best_rate_lanes(
+	const struct amdrdna_dp_link *link);
+
+uint32_t
+amdrdna_dp_verified_khz(
+	uint32_t rate_lanes);
+
+bool
+amdrdna_dp_link_choose(
+	uint8_t max_rate,
+	uint8_t max_lanes,
+	uint32_t pixel_khz,
+	struct amdrdna_dp_link_config *config);
+
+bool
+amdrdna_dp_link_fallback(
+	bool cr_failed,
+	uint8_t max_rate,
+	uint8_t max_lanes,
+	struct amdrdna_dp_link_config *config);
+
+int
+amdrdna_dp_train(
+	const struct amdrdna_dp_train_ops *ops,
+	const struct amdrdna_dp_caps *caps,
+	const struct amdrdna_dp_link_config *config,
+	struct amdrdna_dp_train_result *result);
+
+uint8_t
+amdrdna_dp_lane_set(
+	const uint8_t adjust[2],
+	unsigned lanes);
+
+bool
+amdrdna_dp_cr_done(
+	const uint8_t status[3],
+	unsigned lanes);
+
+bool
+amdrdna_dp_eq_done(
+	const uint8_t status[3],
+	unsigned lanes);
+
+uint32_t
+amdrdna_dp_cr_wait_us(
+	uint8_t revision,
+	uint8_t interval);
+
+uint32_t
+amdrdna_dp_eq_wait_us(
+	uint8_t interval);
+
+uint8_t
+amdrdna_dp_eq_pattern(
+	const struct amdrdna_dp_caps *caps);
+
+void
+amdrdna_dp_msa_words(
+	const struct amdrdna_timing *timing,
+	uint32_t words[4]);
+
+uint32_t
+amdrdna_dp_vid_m(
+	uint32_t pixel_khz,
+	uint8_t rate);
+
+bool
+amdrdna_dp_dto_ok(
+	uint32_t phase,
+	uint32_t modulo,
+	uint32_t rate_word,
+	uint32_t pixel_khz);
+
+unsigned
+amdrdna_aux_header(
+	unsigned command,
+	uint32_t address,
+	unsigned length,
+	uint8_t out[4]);
+
+enum amdrdna_aux_reply
+amdrdna_aux_reply_kind(
+	uint8_t byte);
+
+/*
+ * Translates the display engine's encoder mode to the driver's output kind
+ * (AMDRDNA_OUTPUT_*).
+ */
+unsigned
+amdrdna_dig_mode_kind(
+	uint32_t mode_word);
 
 #endif

@@ -821,8 +821,8 @@ amdrdna_display_flip(
  * drivers/gpu/drm/amd/display/dc/hubp/dcn20/dcn20_hubp.c
  * (hubp2_is_flip_pending).
  *
- * Returns 0 (at once for a blanked plane), or ETIMEDOUT after about six
- * frames.
+ * Returns 0 (at once for a blanked plane or a dark output), or ETIMEDOUT
+ * after about six frames.
  */
 int
 amdrdna_display_flip_wait(
@@ -840,10 +840,15 @@ amdrdna_display_flip_wait(
 
 	/*
 	 * A blanked plane fetches nothing, so it never shows a flip begin: the
-	 * address it was given is taken when it is shown again.
+	 * address it was given is taken when it is shown again.  So does the
+	 * plane while a monitor's unplug keeps the output dark: the timing
+	 * generator blanks the picture, the plane is held in its blank
+	 * (HUBP_IN_BLANK) and reads nothing until the output is lit again.
 	 */
 	display = &device->display;
 	if (display->blanked)
+		return 0;
+	if (display->output_dark)
 		return 0;
 
 	/* The time the flip has to begin. */
@@ -873,6 +878,109 @@ amdrdna_display_flip_wait(
 	}
 
 	/* Succeeded: the plane reads the surface. */
+	return 0;
+}
+
+/*
+ * Grows the display's two frames to hold at least bytes, for a mode
+ * larger than the frames: two new frames of the size are taken from the
+ * CPU's pool and cleared to black, the plane is moved to the new frame in
+ * the place of an old one it reads, and the old frames are given back.
+ * Nothing changes when either new frame cannot be taken.  The frames are
+ * never made smaller again.  The caller holds the node's display lock
+ * (when the node exists) and the display's mode lock.
+ *
+ * Returns 0; ENOENT before the takeover made frames; ERANGE for a size
+ * above AMDRDNA_DISPLAY_FRAME_MOST or one the pool does not hold.
+ */
+int
+amdrdna_display_frames_grow(
+	struct amdrdna_device *device,
+	uint64_t bytes)
+{
+	struct amdrdna_display *display;
+	volatile uint32_t *words;
+	uint64_t taken[AMDRDNA_DISPLAY_FRAMES];
+	uint64_t old[AMDRDNA_DISPLAY_FRAMES];
+	uint64_t old_bytes;
+	uint64_t requested;
+	uint64_t address;
+	uint64_t at;
+	unsigned long irq;
+	unsigned frame;
+	unsigned shown;
+	int error;
+
+	/* Frames already as large, none to grow, or a size above the most. */
+	display = &device->display;
+	bytes = (bytes + DISPLAY_FRAME_ALIGN - 1U) & ~(DISPLAY_FRAME_ALIGN - 1U);
+	if (bytes <= display->frame_bytes)
+		return 0;
+	if (display->frame_bytes == 0U)
+		return ENOENT;
+	if (bytes > AMDRDNA_DISPLAY_FRAME_MOST)
+		return ERANGE;
+
+	/* Takes the new frames one at a time; a failure gives back what was taken. */
+	for (frame = 0U; frame < AMDRDNA_DISPLAY_FRAMES; frame++) {
+		error = amdrdna_vram_take(device, true, bytes, DISPLAY_FRAME_ALIGN, &taken[frame]);
+		if (error != 0) {
+			while (frame > 0U) {
+				frame--;
+				amdrdna_vram_give(device, true, taken[frame], bytes);
+			}
+			amdrdna_mark("display frames: %lluB each not taken (%d); the frames stay %lluB",
+			    (unsigned long long)bytes, error, (unsigned long long)display->frame_bytes);
+			return ERANGE;
+		}
+	}
+
+	/* Clears the new frames to black and pushes the writes past the host path. */
+	for (frame = 0U; frame < AMDRDNA_DISPLAY_FRAMES; frame++) {
+		words = (volatile uint32_t *)(volatile void *)amdrdna_vram_cpu(device, taken[frame]);
+		for (at = 0U; at < bytes / DISPLAY_PIXEL_BYTES; at++)
+			words[at] = DISPLAY_BLACK;
+	}
+	amdrdna_host_path_flush(device);
+
+	/* Which old frame the plane reads, if one. */
+	irq = spin_lock_irqsave(&display->lock);
+
+	requested = display->requested;
+
+	spin_unlock_irqrestore(&display->lock, irq);
+
+	shown = AMDRDNA_DISPLAY_FRAMES;
+	for (frame = 0U; frame < AMDRDNA_DISPLAY_FRAMES; frame++) {
+		address = amdrdna_display_address(device, display->frames[frame]);
+		if (requested == address)
+			shown = frame;
+	}
+
+	/* The new frames take the old ones' places (presentations alternate between the same two places). */
+	old_bytes = display->frame_bytes;
+	for (frame = 0U; frame < AMDRDNA_DISPLAY_FRAMES; frame++) {
+		old[frame] = display->frames[frame];
+		display->frames[frame] = taken[frame];
+	}
+	display->frame_bytes = bytes;
+
+	/* The plane moves off an old frame before it is given back; one that did not move keeps the old frames. */
+	if (shown < AMDRDNA_DISPLAY_FRAMES) {
+		address = amdrdna_display_address(device, display->frames[shown]);
+		error = amdrdna_display_show(device, address);
+		if (error != 0) {
+			amdrdna_mark("display frames: the plane did not move to the new frame (%d); the old frames are kept", error);
+			return 0;
+		}
+	}
+
+	/* The old frames go back to the pool. */
+	for (frame = 0U; frame < AMDRDNA_DISPLAY_FRAMES; frame++)
+		amdrdna_vram_give(device, true, old[frame], old_bytes);
+	amdrdna_mark("display frames: grown from %lluB to %lluB each", (unsigned long long)old_bytes, (unsigned long long)bytes);
+
+	/* Succeeded: the frames hold the size. */
 	return 0;
 }
 
@@ -1460,6 +1568,44 @@ amdrdna_display_sense(
 	return level;
 }
 
+/*
+ * Records whether a monitor is connected when the receiver's own report
+ * says so (a DisplayPort branch device's sink count), apart from the hot-plug
+ * line's level: when it changed, the topology moves on and whoever polls the
+ * GPU device is told.  Returns whether it changed.
+ */
+bool
+amdrdna_display_connected_set(
+	struct amdrdna_device *device,
+	bool connected)
+{
+	struct amdrdna_display *display;
+	unsigned long irq;
+	uint64_t topology;
+	bool changed;
+
+	/* The flag and the sequence, under the interrupt thread's lock. */
+	display = &device->display;
+	irq = spin_lock_irqsave(&display->lock);
+
+	changed = false;
+	if (display->connected != connected) {
+		display->connected = connected;
+		display->topology++;
+		changed = true;
+	}
+	topology = display->topology;
+
+	spin_unlock_irqrestore(&display->lock, irq);
+
+	/* Signals the display-event fences and wakes whoever polls, outside the lock. */
+	if (changed)
+		amdrdna_node_display_changed(device, topology);
+
+	/* Succeeded: whether the flag changed. */
+	return changed;
+}
+
 /* Reports the time in microseconds, from the platform's counter (the tick clock without one). */
 uint64_t
 amdrdna_display_now_us(void)
@@ -1875,9 +2021,14 @@ takeover_save(
 
 	/* The hot-plug line of the encoder the firmware drives, when it names one. */
 	display->has_hotplug = false;
+	display->short_on = false;
 	if (gop->has_output && gop->output_hotplug < AMDRDNA_DISPLAY_PIPES) {
 		display->has_hotplug = true;
 		display->hotplug = gop->output_hotplug;
+
+		/* A DisplayPort receiver asks for attention by short pulses of the line. */
+		if (gop->output_kind == AMDRDNA_OUTPUT_DP)
+			display->short_on = true;
 	}
 
 	/* The firmware lit a monitor: connected, the first topology. */
@@ -2170,7 +2321,9 @@ display_interrupts(
 		status = display_read(device, AMDRDNA_DCN_HOTPLUG_STATUS, display->hotplug);
 		level = amdrdna_hotplug_connected(status);
 		word = display_read(device, AMDRDNA_DCN_HOTPLUG_CONTROL, display->hotplug);
-		display_write(device, AMDRDNA_DCN_HOTPLUG_CONTROL, display->hotplug, amdrdna_hotplug_control_word(word, on, level, true, true));
+		word = amdrdna_hotplug_control_word(word, on, level, true, true);
+		word = amdrdna_hotplug_short_word(word, on && display->short_on);
+		display_write(device, AMDRDNA_DCN_HOTPLUG_CONTROL, display->hotplug, word);
 	}
 
 	spin_unlock_irqrestore(&display->lock, irq);
@@ -2211,8 +2364,10 @@ display_sample_locked(
 /*
  * Takes a hot-plug event: acknowledges it and, for the console's line,
  * reads the line's level, waits for the change away from it, and moves
- * the topology when the monitor came or went.  A short pulse is only
- * acknowledged.
+ * the topology when the monitor came or went.  A short pulse is
+ * acknowledged and, on a DisplayPort output, handed to the bring-up thread
+ * (a pulse the driver's own training or turning off caused is only
+ * acknowledged).
  */
 static void
 display_hotplug(
@@ -2232,7 +2387,7 @@ display_hotplug(
 	if (!display->has_hotplug)
 		return;
 
-	/* A short pulse of the console's line is acknowledged and nothing more. */
+	/* A short pulse of the console's line is acknowledged; a DisplayPort receiver's is acted on. */
 	if (line >= AMDRDNA_HOTPLUG_SHORT_FIRST) {
 		if (line - AMDRDNA_HOTPLUG_SHORT_FIRST != display->hotplug)
 			return;
@@ -2242,6 +2397,10 @@ display_hotplug(
 		display_write(device, AMDRDNA_DCN_HOTPLUG_CONTROL, display->hotplug, amdrdna_hotplug_control_word(word, true, display->connected, false, true));
 
 		spin_unlock_irqrestore(&display->lock, irq);
+
+		/* The pulses the driver's own link work causes answer it; the others are the receiver's. */
+		if (display->short_on && !__atomic_load_n(&display->link.busy, __ATOMIC_ACQUIRE))
+			amdrdna_hotplug_short_request(device);
 		return;
 	}
 

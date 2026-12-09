@@ -536,6 +536,7 @@ readout_output(
 	uint32_t back;
 	uint32_t front_bits;
 	uint32_t front;
+	uint32_t mode_word;
 	unsigned output;
 	unsigned bit;
 	unsigned source;
@@ -570,11 +571,12 @@ readout_output(
 		if (source != gop->timing)
 			continue;
 
-		/* Records the encoder, its front end, its kind and its hot-plug line. */
+		/* Records the encoder, its front end, its kind (its mode, translated) and its hot-plug line. */
 		gop->has_output = true;
 		gop->output = output;
 		gop->output_front = front;
-		gop->output_kind = (back >> READOUT_ENCODER_MODE_SHIFT) & READOUT_ENCODER_MODE_FIELD;
+		mode_word = (back >> READOUT_ENCODER_MODE_SHIFT) & READOUT_ENCODER_MODE_FIELD;
+		gop->output_kind = amdrdna_dig_mode_kind(mode_word);
 		gop->output_hotplug = (back >> READOUT_ENCODER_HOTPLUG_SHIFT) & READOUT_ENCODER_HOTPLUG_FIELD;
 		break;
 	}

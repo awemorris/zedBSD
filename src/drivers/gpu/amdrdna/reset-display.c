@@ -112,6 +112,7 @@ static uint32_t display_listed_khz(struct amdrdna_device *device, uint32_t refre
 static int display_power(struct amdrdna_device *device);
 static void display_write_back(struct amdrdna_device *device);
 static int display_clock_set(struct amdrdna_device *device);
+static int display_clock_set_dp(struct amdrdna_device *device);
 static int display_start(struct amdrdna_device *device);
 static void display_interrupts_again(struct amdrdna_device *device);
 static void display_underflow_clear(struct amdrdna_device *device);
@@ -570,6 +571,12 @@ display_clock_set(
 	uint32_t mode;
 	int error;
 
+	/* A DisplayPort output's clock is the DisplayPort DTO, not a PHY PLL. */
+	if (device->gop.output_kind == AMDRDNA_OUTPUT_DP) {
+		error = display_clock_set_dp(device);
+		return error;
+	}
+
 	/* The output's path in the video BIOS: its PHY and its encoder. */
 	error = amdrdna_vbios_connector(device->vbios, device->vbios_bytes, &device->vbios_info, device->gop.output, &connector);
 	if (error != 0) {
@@ -583,7 +590,7 @@ display_clock_set(
 	} else if (device->gop.output_kind == AMDRDNA_OUTPUT_HDMI) {
 		mode = DISPLAY_MODE_HDMI;
 	} else {
-		amdrdna_mark("reset: display fail: output kind %u is not TMDS", device->gop.output_kind);
+		amdrdna_mark("reset: display fail: output kind %u is neither TMDS nor DisplayPort SST", device->gop.output_kind);
 		return ENOTSUP;
 	}
 
@@ -599,6 +606,60 @@ display_clock_set(
 	error = amdrdna_bios_run(device, DISPLAY_CLOCK_ROUTINE, words, AMDRDNA_COMMAND_WORDS, &steps);
 	if (error != 0) {
 		amdrdna_mark("reset: display fail: the pixel clock routine failed (%d)", error);
+		return error;
+	}
+
+	/* Succeeded: the pixel clock runs. */
+	return 0;
+}
+
+/*
+ * Sets the pixel clock of the kept timing on the DisplayPort DTO of a
+ * DisplayPort output, by the video BIOS's routine, and drops the link the
+ * driver held before the reset (the post turned the transmitter off; stage
+ * A11 trains the link again).  The output's path is read first when stage
+ * A10 has not run.
+ *
+ * Procedure referenced: Linux v7.2
+ * drivers/gpu/drm/amd/display/dc/dce/dce_clock_source.c
+ * (dcn20_program_pix_clk: a DisplayPort signal's clock source is the DP DTO).
+ */
+static int
+display_clock_set_dp(
+	struct amdrdna_device *device)
+{
+	struct amdrdna_dp_pipe port;
+	struct amdrdna_display *display;
+	int error;
+
+	/* The receiver and its path are read first (the AUX channel is taken again by the read). */
+	if (amdrdna_sink_ready(device) == NULL) {
+		error = amdrdna_a10_sink(device);
+		if (error != 0) {
+			amdrdna_mark("reset: display fail: the output's path not read (%d)", error);
+			return error;
+		}
+	}
+	error = amdrdna_dp_pipe_of(device, &port);
+	if (error != 0) {
+		amdrdna_mark("reset: display fail: the DisplayPort output's parts are not known (%d)", error);
+		return error;
+	}
+
+	/* The DTO, and the link of before dropped: the transmitter is off after the post. */
+	display = &device->display;
+
+	mutex_lock(&display->mode_lock);
+
+	error = amdrdna_dp_pixel_clock(device, &port, device->reset.pipe.pixel_khz);
+	display->link.good = false;
+	display->link.from_firmware = false;
+
+	mutex_unlock(&display->mode_lock);
+
+	/* Reports a clock that did not run. */
+	if (error != 0) {
+		amdrdna_mark("reset: display fail: the DisplayPort pixel clock failed (%d)", error);
 		return error;
 	}
 
@@ -698,7 +759,9 @@ display_interrupts_again(
 		status = display_read(device, AMDRDNA_DCN_HOTPLUG_STATUS, display->hotplug);
 		level = amdrdna_hotplug_connected(status);
 		word = display_read(device, AMDRDNA_DCN_HOTPLUG_CONTROL, display->hotplug);
-		display_write(device, AMDRDNA_DCN_HOTPLUG_CONTROL, display->hotplug, amdrdna_hotplug_control_word(word, true, level, true, true));
+		word = amdrdna_hotplug_control_word(word, true, level, true, true);
+		word = amdrdna_hotplug_short_word(word, display->short_on);
+		display_write(device, AMDRDNA_DCN_HOTPLUG_CONTROL, display->hotplug, word);
 	}
 
 	spin_unlock_irqrestore(&display->lock, irq);
