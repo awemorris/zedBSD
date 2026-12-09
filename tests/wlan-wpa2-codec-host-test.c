@@ -155,12 +155,17 @@ run_case(
 		return 1;
 	}
 
+	/* A refused frame has nothing more to compare. */
+	if (error != 0) {
+		printf("ok %s\n", item->name);
+		return 0;
+	}
+
 	/* An accepted frame must be classified as group message 1 with its fields. */
-	if (error == 0 &&
-	    (key.message != WLAN_WPA2_EAPOL_GROUP_MESSAGE_1 ||
-	     key.key_length != item->key_length ||
-	     key.replay_counter != 2U ||
-	     key.key_data_length != FRAME_KEY_DATA_LENGTH)) {
+	if (key.message != WLAN_WPA2_EAPOL_GROUP_MESSAGE_1 ||
+	    key.key_length != item->key_length ||
+	    key.replay_counter != 2U ||
+	    key.key_data_length != FRAME_KEY_DATA_LENGTH) {
 		printf("FAIL %s: parsed fields differ\n", item->name);
 		return 1;
 	}
