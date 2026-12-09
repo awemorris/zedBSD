@@ -99,6 +99,7 @@ static int prepare_textures(struct bcm2711_vulkan_native_draw *draw, const struc
 static int prepare_texture(struct bcm2711_vulkan_native_draw *draw, const struct bcm2711_vulkan_descriptor *descriptor, uint64_t available, struct bcm2711_vulkan_native_binding *binding);
 static int texture_source(struct bcm2711_vulkan_resource *image, uint32_t plane, uint32_t swap, struct native_texture_source *source);
 static int stencil_source(struct native_texture_source *source);
+static int view_source(struct native_texture_source *source, VkFormat format);
 static uint32_t stencil_swizzle(uint32_t selector);
 static bool conversion_supported(const struct native_texture_source *source, uint32_t address);
 static int prepare_texture_image(struct bcm2711_vulkan_native_draw *draw, const struct native_texture_source *texture_source, const struct bcm2711_vulkan_sampler *source, uint64_t available, struct bcm2711_vulkan_native_binding *binding);
@@ -530,6 +531,13 @@ prepare_texture(
 	error = texture_source(image, image_view->plane, swap, &source);
 	if (error != 0)
 		return error;
+
+	/* A mutable colour image's view in another format of its texel's size reads the same raster as that format. */
+	if (image_view->plane == 0 && image_view->format != image->format) {
+		error = view_source(&source, image_view->format);
+		if (error != 0)
+			return error;
+	}
 
 	/* The view's swizzle. */
 	source.swizzle[0] = (uint32_t)image_view->components.r;
@@ -1841,6 +1849,33 @@ stencil_source(
 	}
 
 	/* Succeeded: the source reads the stencil byte in red. */
+	return 0;
+}
+
+/*
+ * Turns a colour image's source into the source of a view of it in another
+ * colour format of the same texel size: the same raster, sampled as the
+ * view's format with its own red and blue order.
+ */
+static int
+view_source(
+	struct native_texture_source *source,
+	VkFormat format)
+{
+	const struct bcm2711_vulkan_colour_format *colour;
+	int error;
+
+	/* A colour format of the texel's size. */
+	colour = bcm2711_vulkan_colour_format(format);
+	if (colour == NULL || colour->bytes != source->texel_bytes)
+		return EINVAL;
+	source->texel = colour->texel;
+	source->swap = colour->swap;
+	error = bcm2711_native_texel_layout(source->texel, &source->texel_bytes, &source->type);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the source reads the raster as the view's format. */
 	return 0;
 }
 

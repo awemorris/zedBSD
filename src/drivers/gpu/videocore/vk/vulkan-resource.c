@@ -35,27 +35,36 @@
  */
 #define VULKAN_BUFFER_USAGE (VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | \
 			     VK_BUFFER_USAGE_UNIFORM_TEXEL_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_TEXEL_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT)
+
+/*
+ * A colour image may declare input attachment usage, as GL layers declare it
+ * on every colour image they may fetch from a framebuffer; a subpass that
+ * reads an input attachment is refused where its descriptor set layout is
+ * created (it has no input attachment binding), not here.
+ */
 #define VULKAN_IMAGE_USAGE (VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | \
-			    VK_IMAGE_USAGE_STORAGE_BIT)
+			    VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT)
 
 /*
  * A depth/stencil image is used as an attachment, transient or not; the
  * tile buffer loads and stores it.  Its depth may be sampled.  Transfer
  * usage is accepted: such an image is cleared, copied to and from buffers
- * and images of its format, and blitted unscaled.
+ * and images of its format, and blitted unscaled.  Input attachment usage
+ * is accepted as a colour image's is.
  */
 #define VULKAN_DEPTH_USAGE (VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT | \
-			    VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT)
+			    VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | \
+			    VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT)
 
-/* The usage a multisampled image may have: an attachment, copied and resolved, and sampled a sample at a time. */
+/* The usage a multisampled image may have: an attachment (input usage as above), copied and resolved, and sampled a sample at a time. */
 #define VULKAN_MULTISAMPLE_USAGE (VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | \
 				  VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | \
-				  VK_IMAGE_USAGE_SAMPLED_BIT)
+				  VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT)
 
 /* The create flags a two-plane picture may carry so its planes can be viewed in their own formats. */
 #define VULKAN_IMAGE_PLANE_FLAGS (VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT | VK_IMAGE_CREATE_EXTENDED_USAGE_BIT)
 
-/* The create flags an image may carry: a picture's, and a colour image's cube views. */
+/* The create flags an image may carry: a picture's, a colour image's views of another format, and its cube views. */
 #define VULKAN_IMAGE_FLAGS (VULKAN_IMAGE_PLANE_FLAGS | VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT)
 
 static int create_buffer(struct bcm2711_vulkan_session *session, struct i915_wire_reader *reader, struct i915_wire_writer *reply);
@@ -948,12 +957,13 @@ create_image(
 	 * A multisampled image (on a 7.1 engine) is a one-level, one-layer
 	 * optimally tiled 2D attachment of a colour format the tile buffer
 	 * holds or of a depth/stencil format, copied and resolved, and
-	 * sampled only by a fetch of one sample.
+	 * sampled only by a fetch of one sample.  A colour one may be mutable
+	 * (checked below with the other colour images).
 	 */
 	if (info.samples == VK_SAMPLE_COUNT_4_BIT) {
 		if (!bcm2711_vulkan_engine_71(session) || info.imageType != VK_IMAGE_TYPE_2D)
 			return ENOTSUP;
-		if (info.flags != 0 ||
+		if ((info.flags & ~(uint32_t)VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT) != 0 ||
 		    info.mipLevels != 1 ||
 		    info.arrayLayers != 1 ||
 		    info.tiling != VK_IMAGE_TILING_OPTIMAL ||
@@ -1003,15 +1013,18 @@ create_image(
 	}
 
 	/*
-	 * Only an NV12 picture's plane views and a mutable storage image's
-	 * storage views (checked below with its usage) reinterpret the image's
-	 * format; a colour image may be viewed as a cube when its layers are
-	 * square and come in sixes (Vulkan's rules for CUBE_COMPATIBLE).
+	 * Only an NV12 picture's plane views and a mutable colour image's views
+	 * reinterpret the image's format: a mutable colour image may be viewed
+	 * as any colour format of its texel's size (Vulkan's compatible
+	 * formats; GL layers make every RGBA8 image mutable to view it as sRGB
+	 * too).  A depth/stencil image is never mutable (checked above).  A
+	 * colour image may be viewed as a cube when its layers are square and
+	 * come in sixes (Vulkan's rules for CUBE_COMPATIBLE).
 	 */
 	cube = false;
 	if (!nv12 && (info.flags & VULKAN_IMAGE_PLANE_FLAGS) != 0 && (info.flags & VULKAN_IMAGE_PLANE_FLAGS) != VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT)
 		return ENOTSUP;
-	if (!nv12 && (info.flags & VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT) != 0 && (info.usage & VK_IMAGE_USAGE_STORAGE_BIT) == 0)
+	if (!nv12 && (info.flags & VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT) != 0 && colour == NULL)
 		return ENOTSUP;
 	if ((info.flags & VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT) != 0) {
 		if (nv12 ||
@@ -1161,8 +1174,8 @@ volume_shape(
 
 	/*
 	 * A colour image of slices, with no layers or samples of its own and
-	 * no flag but a storage image's mutable format (which the image's
-	 * checks take as a 2D image's).
+	 * no flag but a mutable format (which the image's checks take as a
+	 * 2D image's).
 	 */
 	if (colour == NULL ||
 	    (info->flags & ~(uint32_t)VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT) != 0 ||

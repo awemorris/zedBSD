@@ -343,7 +343,9 @@ write_binding(
 				return EINVAL;
 			if ((resource->usage & VK_IMAGE_USAGE_SAMPLED_BIT) == 0 || resource->memory == NULL)
 				return EINVAL;
-			if (view->format != resource->format && view->plane == 0)
+
+			/* A view in another format is a mutable colour image's, sampled as the view's colour format. */
+			if (view->format != resource->format && view->plane == 0 && bcm2711_vulkan_colour_format(view->format) == NULL)
 				return ENOTSUP;
 			if (candidate.image_layout != VK_IMAGE_LAYOUT_GENERAL && candidate.image_layout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
 				return ENOTSUP;

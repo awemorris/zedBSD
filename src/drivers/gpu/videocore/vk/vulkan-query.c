@@ -552,12 +552,17 @@ image_query(
 	if (tiling == VK_IMAGE_TILING_LINEAR)
 		features = formats.linearTilingFeatures;
 	known_usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
-		      VK_IMAGE_USAGE_STORAGE_BIT;
+		      VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT;
 
-	/* A depth/stencil format is an attachment, which may declare transfer usage as image creation accepts; a colour format is never one. */
+	/*
+	 * A depth/stencil format is an attachment, which may declare transfer
+	 * and input usage as image creation accepts; a colour format is never
+	 * one.
+	 */
 	if ((features & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT) != 0) {
 		known_usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT |
-			      VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+			      VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
+			      VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT;
 	}
 	/*
 	 * An optimally tiled colour image has array layers and may be viewed
@@ -582,6 +587,9 @@ image_query(
 		status = VK_ERROR_FORMAT_NOT_SUPPORTED;
 	if ((usage & VK_IMAGE_USAGE_STORAGE_BIT) != 0 && (features & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT) == 0)
 		status = VK_ERROR_FORMAT_NOT_SUPPORTED;
+	if ((usage & VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT) != 0 &&
+	    (features & (VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT | VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT)) == 0)
+		status = VK_ERROR_FORMAT_NOT_SUPPORTED;
 	if ((features & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT) == 0) {
 		if ((usage & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) != 0 && (features & VK_FORMAT_FEATURE_TRANSFER_SRC_BIT) == 0)
 			status = VK_ERROR_FORMAT_NOT_SUPPORTED;
@@ -591,8 +599,7 @@ image_query(
 	/*
 	 * A 3D image (on a 7.1 engine, whose compiler reads 3D coordinates) is
 	 * an optimally tiled colour image, sampled, copied and stored into but
-	 * not drawn into, with no create flag but the mutable format of a
-	 * storage image (checked below).
+	 * not drawn into, with no create flag but a mutable format.
 	 */
 	volume = false;
 	if (type == VK_IMAGE_TYPE_3D) {
@@ -610,11 +617,11 @@ image_query(
 	    usage == 0 ||
 	    (usage & ~known_usage) != 0)
 		status = VK_ERROR_FORMAT_NOT_SUPPORTED;
-	/* A layered image may be cube compatible; a 7.1 engine's storage image of a storage format mutable, viewed as another of its size. */
+	/* A layered image may be cube compatible; a colour image mutable, viewed as another colour format of its texel's size. */
 	allowed = 0;
 	if (layered)
 		allowed = VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT;
-	if (layered && compute_engine(session) && (usage & VK_IMAGE_USAGE_STORAGE_BIT) != 0 && bcm2711_vulkan_storage_texel(format) != 0)
+	if (bcm2711_vulkan_colour_format(format) != NULL)
 		allowed |= VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
 	if ((flags & ~allowed) != 0)
 		status = VK_ERROR_FORMAT_NOT_SUPPORTED;
@@ -668,13 +675,13 @@ image_query(
 		 * A 7.1 engine's 2D attachment of an optimally tiled colour format
 		 * it draws into, or of a depth/stencil format, has four samples
 		 * too, sampled a sample at a time or not (one level and one layer,
-		 * which image creation asks of a multisampled image); a storage
-		 * image has one.
+		 * which image creation asks of a multisampled image, a colour one
+		 * mutable or not); a storage image has one.
 		 */
 		if (compute_engine(session) &&
 		    type == VK_IMAGE_TYPE_2D &&
 		    tiling == VK_IMAGE_TILING_OPTIMAL &&
-		    flags == 0 &&
+		    (flags & ~(uint32_t)VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT) == 0 &&
 		    (usage & VK_IMAGE_USAGE_STORAGE_BIT) == 0 &&
 		    (features & (VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT | VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT)) != 0)
 			properties.sampleCounts |= VK_SAMPLE_COUNT_4_BIT;
