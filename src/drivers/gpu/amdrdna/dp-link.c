@@ -165,7 +165,8 @@
 
 /*
  * The time limits: the whole of one link's turning on (2 s), the tries at
- * one link setting (2) with the pause between them (10 ms), the wait a
+ * one link setting (2) with the pause between them (10 ms, or 100 ms when
+ * the receiver did not answer its AUX channel), the wait a
  * receiver gets after it is woken (1 ms), the steps and limits of the
  * stream's status waits (10 us; 50 ms on, 102 ms off), and the pauses of
  * the stream's start (1 us after the front end's FIFO reset, 10 us of the
@@ -182,6 +183,7 @@
 #define LINK_DEADLINE_US		2000000U
 #define LINK_TRIES			2U
 #define LINK_RETRY_PAUSE_US		10000U
+#define LINK_AUX_PAUSE_US		100000U
 #define LINK_WAKE_US			1000U
 #define LINK_STEP_US			10U
 #define LINK_STREAM_ON_WAIT_US		50000U
@@ -516,7 +518,7 @@ amdrdna_dp_link_off(
  * Returns 0 with link holding the trained setting; ENOENT without a read
  * receiver; ERANGE when no setting carries the clock; EIO when no setting
  * trained; or the error of an AUX transfer or a video BIOS routine (the
- * link is left off).
+ * link is left off; an AUX timeout is first tried once more).
  *
  * Procedure referenced: Linux v7.2
  * drivers/gpu/drm/amd/display/dc/link/link_dpms.c (link_set_dpms_on,
@@ -581,6 +583,16 @@ amdrdna_dp_link_on(
 			if (error != 0) {
 				(void)link_transmitter(device, pipe, LINK_TRANSMITTER_OFF, LINK_MODE_DP, NULL);
 				link_pattern_reset(device, pipe);
+
+				/* A receiver that did not answer (a converter busy with its own output) gets the second try after a pause. */
+				if (error == ETIMEDOUT && tries < LINK_TRIES) {
+					amdrdna_mark("dp link note: rate=0x%02x lanes=%u, the receiver did not answer; trying again",
+					    (unsigned)config.rate, (unsigned)config.lanes);
+					kern_usleep_range(LINK_AUX_PAUSE_US, LINK_AUX_PAUSE_US + LINK_STEP_US);
+					continue;
+				}
+
+				/* Any other failure, or a second silence, ends the turning on. */
 				amdrdna_mark("dp link fail: rate=0x%02x lanes=%u, a step failed (%d)", (unsigned)config.rate,
 				    (unsigned)config.lanes, error);
 				return error;
