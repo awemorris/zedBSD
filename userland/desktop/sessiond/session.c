@@ -138,6 +138,7 @@ static void session_network_group(void);
 static void session_network_open(const struct sessiond_account *account, int *stop, int *done);
 static void session_network_close(const struct sessiond_account *account, int stop, int done);
 static void session_network_worker_signals(void);
+static void session_network_worker_descriptors(int first, int second);
 static int session_network_tell(const char *change, const char *uid);
 static int session_handoff(struct sessiond *daemon, int control);
 static int session_request(struct sessiond *daemon, struct sessiond_account *account, int control, struct sessiond_exchange *exchange);
@@ -1027,12 +1028,9 @@ session_network_open(
 		if (worker != 0)
 			_exit(worker < 0 ? 1 : 0);
 
-		/* The worker keeps only its own ends of the pipes. */
+		/* The worker keeps only the standard streams and its own ends of the pipes. */
 		session_network_worker_signals();
-		if (stop_pipe[1] >= 0)
-			(void)close(stop_pipe[1]);
-		if (done_pipe[0] >= 0)
-			(void)close(done_pipe[0]);
+		session_network_worker_descriptors(stop_pipe[0], done_pipe[1]);
 
 		/* Tries until networkd answers, the session ends, or the bound passes. */
 		start = time(NULL);
@@ -1135,7 +1133,10 @@ session_network_close(
 		worker = fork();
 		if (worker != 0)
 			_exit(worker < 0 ? 1 : 0);
+
+		/* The worker keeps only the standard streams and the done pipe. */
 		session_network_worker_signals();
+		session_network_worker_descriptors(done, -1);
 
 		/* Waits until no worker of the opening holds the done pipe, within the bound. */
 		start = time(NULL);
@@ -1181,6 +1182,36 @@ session_network_worker_signals(
 	(void)signal(SIGINT, SIG_DFL);
 	(void)signal(SIGCHLD, SIG_DFL);
 	(void)signal(SIGPIPE, SIG_DFL);
+}
+
+/*
+ * Closes every descriptor of a worker but the standard streams and first and
+ * second (-1 for none).
+ *
+ * A worker is a copy of sessiond that does not exec, and lives for minutes:
+ * the descriptors it was born with (the session's control socket, the
+ * seat's sockets, the stop pipe of sessiond's own loop) must not stay open
+ * in it, or their peers would not see them close when sessiond closes them.
+ */
+static void
+session_network_worker_descriptors(
+	int first,
+	int second)
+{
+	long limit;
+	int descriptor;
+
+	/* Finds how many descriptors a process may have. */
+	limit = sysconf(_SC_OPEN_MAX);
+	if (limit <= 0 || limit > 65536L)
+		limit = 1024L;
+
+	/* Closes every one above the standard streams but the two kept. */
+	for (descriptor = 3; descriptor < (int)limit; descriptor++) {
+		if (descriptor == first || descriptor == second)
+			continue;
+		(void)close(descriptor);
+	}
 }
 
 /*

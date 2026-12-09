@@ -25,6 +25,16 @@
 #define AX211_ASSOC_RESOURCE_SESSION 0x40U
 
 /*
+ * Not an object but a state of the interface: the firmware was told it is
+ * associated.  The rollback tells it the interface is not associated any
+ * more before anything is removed, as a disconnection does, so that no
+ * state of the association stays behind in the firmware for the next
+ * interface of the same number.  The firmware failed at the next session's
+ * time reservation when an associated interface was removed outright.
+ */
+#define AX211_ASSOC_RESOURCE_MAC_ASSOCIATED 0x80U
+
+/*
  * The field values of the association commands.
  *
  * - Actions: 1 adds, 2 modifies and 3 removes an object; the same three
@@ -1338,6 +1348,10 @@ ax211_assoc_command_encode(
 	case INTEL_AX211_ASSOC_STEP_STATION_UPDATE:
 		ax211_assoc_station_config_encode(state, 1, command);
 		break;
+	case INTEL_AX211_ASSOC_STEP_MAC_DISASSOCIATE:
+		ax211_assoc_mac_config_encode(state, AX211_ASSOC_ACTION_MODIFY,
+					      0, command);
+		break;
 	case INTEL_AX211_ASSOC_STEP_SESSION_REMOVE:
 		ax211_assoc_session_encode(state, AX211_ASSOC_ACTION_REMOVE,
 					   command);
@@ -1835,7 +1849,11 @@ static enum intel_ax211_assoc_step
 ax211_assoc_rollback_step(
 	uint32_t resources)
 {
-	/* The time reservation is removed first. */
+	/* An associated interface is first told it is not associated. */
+	if ((resources & AX211_ASSOC_RESOURCE_MAC_ASSOCIATED) != 0U)
+		return INTEL_AX211_ASSOC_STEP_MAC_DISASSOCIATE;
+
+	/* Then the time reservation is removed. */
 	if ((resources & AX211_ASSOC_RESOURCE_SESSION) != 0U)
 		return INTEL_AX211_ASSOC_STEP_SESSION_REMOVE;
 
@@ -1987,6 +2005,10 @@ ax211_assoc_mark_uncertain(
 		if (state->session_ended == 0U)
 			state->resources |= AX211_ASSOC_RESOURCE_SESSION;
 		break;
+	case INTEL_AX211_ASSOC_STEP_MAC_ASSOCIATE:
+		/* The firmware may have taken the interface as associated. */
+		state->resources |= AX211_ASSOC_RESOURCE_MAC_ASSOCIATED;
+		break;
 	default:
 		break;
 	}
@@ -2023,6 +2045,12 @@ ax211_assoc_mark_success(
 		if (state->session_ended == 0U)
 			state->resources |= AX211_ASSOC_RESOURCE_SESSION;
 		break;
+	case INTEL_AX211_ASSOC_STEP_MAC_ASSOCIATE:
+		state->resources |= AX211_ASSOC_RESOURCE_MAC_ASSOCIATED;
+		break;
+	case INTEL_AX211_ASSOC_STEP_MAC_DISASSOCIATE:
+		state->resources &= ~AX211_ASSOC_RESOURCE_MAC_ASSOCIATED;
+		break;
 	case INTEL_AX211_ASSOC_STEP_SESSION_REMOVE:
 		state->resources &= ~AX211_ASSOC_RESOURCE_SESSION;
 		state->session_ended = 1U;
@@ -2050,7 +2078,6 @@ ax211_assoc_mark_success(
 	case INTEL_AX211_ASSOC_STEP_RECEIVE_CHAINS:
 	case INTEL_AX211_ASSOC_STEP_LINK_ASSIGN:
 	case INTEL_AX211_ASSOC_STEP_STATION_UPDATE:
-	case INTEL_AX211_ASSOC_STEP_MAC_ASSOCIATE:
 	case INTEL_AX211_ASSOC_STEP_LINK_ASSOCIATE:
 	default:
 		break;
@@ -2115,6 +2142,7 @@ ax211_assoc_advance(
 		state->active_sequence = 0U;
 		state->deadline = 0U;
 		return INTEL_AX211_ASSOC_COMPLETE;
+	case INTEL_AX211_ASSOC_STEP_MAC_DISASSOCIATE:
 	case INTEL_AX211_ASSOC_STEP_SESSION_REMOVE:
 	case INTEL_AX211_ASSOC_STEP_QUEUE_REMOVE:
 	case INTEL_AX211_ASSOC_STEP_STATION_REMOVE:
