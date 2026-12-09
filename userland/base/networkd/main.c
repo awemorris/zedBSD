@@ -99,6 +99,20 @@
 #define NETWORKD_WLAN_CONNECT_SECONDS	35U
 #define NETWORKD_WLAN_DHCP_SECONDS	10U
 #define NETWORKD_WLAN_RESCAN_SECONDS	5U
+
+/*
+ * The cycling of a radio whose driver refuses its scans as down (ENETDOWN)
+ * though the radio is up, as after its firmware stopped.  The driver gets
+ * NETWORKD_WLAN_CYCLE_GRACE_SECONDS to start the radio again by itself;
+ * after that the radio is taken down and up, as the user's Wi-Fi off and on
+ * does, at most once per pause, which doubles from the first to the longest.
+ */
+#define NETWORKD_WLAN_CYCLE_GRACE_SECONDS	15U
+#define NETWORKD_WLAN_CYCLE_PAUSE_FIRST	10U
+#define NETWORKD_WLAN_CYCLE_PAUSE_LONGEST	300U
+
+/* The longest diagnostic line networkd passes to syslog at once. */
+#define NETWORKD_SYSLOG_LINE_MAX	512U
 #define NETWORKD_WLAN_ATTEMPTS	4U
 #define NETWORKD_WIFI_STATUS_RESERVE	256U
 
@@ -401,6 +415,30 @@ static unsigned retirement_retry_seconds = NETWORKD_WLAN_RESCAN_SECONDS;
 static size_t automatic_candidate_skip;
 
 /*
+ * When the radios were first seen refusing scans as down, on the monotonic
+ * clock in microseconds (0: they were not), when they may be cycled next,
+ * and the pause after that.  A scan that starts clears all three.  Only the
+ * event loop touches them.
+ */
+static uint64_t wlan_down_since;
+static uint64_t wlan_cycle_not_before;
+static unsigned wlan_cycle_pause_seconds = NETWORKD_WLAN_CYCLE_PAUSE_FIRST;
+
+/*
+ * The standard error networkd was started with.
+ *
+ * networkd's diagnostics go to syslog through the stream that replaces
+ * stderr at the start, so they are kept in /var/log/messages with their
+ * time.  The record of each client's admission stays on this stream: one
+ * is written for every connection and would crowd the system log.
+ */
+static FILE *auth_record_stream;
+
+/* The part of a diagnostic line not yet passed to syslog, and its length. */
+static char syslog_line[NETWORKD_SYSLOG_LINE_MAX];
+static size_t syslog_line_length;
+
+/*
  * The accounts whose login sessions are open, the oldest first.
  *
  * sessiond announces a session when it opens and when it closes (ws005-p024,
@@ -483,6 +521,9 @@ static void wifi_work_end(void);
 static void recover_managed_connection(void);
 static void retry_managed_retirement(void);
 static void schedule_retirement_retry(void);
+static void stderr_to_syslog(void);
+static int syslog_stream_write(void *, const char *, int);
+static int cycle_down_wlan_radio(struct networkd_wlan_radio *, char *, size_t, size_t *);
 
 static int scan_group_record(char *line, struct networkd_group_scan *scan);
 static int validate_network_group_database(void);
@@ -719,6 +760,9 @@ main(
 	(void)signal(SIGTERM, handle_signal);
 	(void)signal(SIGINT, handle_signal);
 	status = 0;
+
+	/* Keeps the diagnostics in the system log. */
+	stderr_to_syslog();
 	networkd_managed_wlan_init(&managed_wlan);
 	networkd_sleep_init(&sleep_state);
 	networkd_confirmed_init(&confirmed);
@@ -4578,14 +4622,14 @@ write_auth_log(
 
 	/* Checks the current data length. */
 	if (length < 0 || (size_t)length > sizeof(record) - 2U) {
-		(void)fputs(fallback, stderr);
+		(void)fputs(fallback, auth_record_stream);
 
 		/* Returns the computed result. */
 		return;
 	}
 	record[length++] = '\n';
 	record[length] = '\0';
-	(void)fputs(record, stderr);
+	(void)fputs(record, auth_record_stream);
 }
 
 /* Obtains immutable credentials for the connected Unix-domain peer. */
@@ -8198,6 +8242,7 @@ prepare_wlan_radio(
 	size_t *output_length)
 {
 	int reuse_snapshot;
+	int error;
 
 	radio->ready = 0;
 	if (radio->observation_error != 0 || radio->stop_flags != 0U) {
@@ -8224,12 +8269,104 @@ prepare_wlan_radio(
 	    radio->snapshot_generation != 0U &&
 	    radio->snapshot_generation != radio->consumed_snapshot_generation;
 	if (radio->scan_state != WLAN_SCAN_RUNNING && !reuse_snapshot) {
-		if (run_wifi_append(radio->interface, "search-start", output,
-		    capacity, output_length) != 0)
+		/* Starts the scan; a radio refused as down is cycled once its driver had its chance. */
+		error = run_wifi_append(radio->interface, "search-start",
+		    output, capacity, output_length);
+		if (error != 0 && errno == ENETDOWN) {
+			error = cycle_down_wlan_radio(radio, output, capacity,
+			    output_length);
+		}
+
+		/* Reports a scan that did not start. */
+		if (error != 0)
 			return -1;
 		radio->scan_state = WLAN_SCAN_RUNNING;
 	}
+
+	/* A scan that starts ends any cycling and its pauses. */
+	wlan_down_since = 0U;
+	wlan_cycle_not_before = 0U;
+	wlan_cycle_pause_seconds = NETWORKD_WLAN_CYCLE_PAUSE_FIRST;
 	radio->ready = 1;
+	return 0;
+}
+
+/*
+ * Takes a radio that refuses its scan as down (ENETDOWN) down and up, and
+ * starts the scan again.
+ *
+ * The radio is administratively up, so the refusal says its driver
+ * stopped it, as when the firmware failed.  The driver first gets
+ * NETWORKD_WLAN_CYCLE_GRACE_SECONDS to start it again by itself; after
+ * that the cycle is what the user's Wi-Fi off and on does, which loads the
+ * firmware again.  Cycles are at least a pause apart, and the pause doubles.
+ * Reports 0 when the scan started, and -1 with errno otherwise (ENETDOWN
+ * while the cycle waits).
+ */
+static int
+cycle_down_wlan_radio(
+	struct networkd_wlan_radio *radio,
+	char *output,
+	size_t capacity,
+	size_t *output_length)
+{
+	static const char *const steps[] = { "down", "up", "search-start" };
+	uint64_t grace;
+	uint64_t now;
+	size_t index;
+	int saved;
+	int error;
+
+	/* Notes the first refusal. */
+	now = netutil_monotonic_us();
+	if (wlan_down_since == 0U) {
+		wlan_down_since = now;
+		fprintf(stderr, "networkd: %s: Wi-Fi radio is down while up; "
+		    "cycling it if it stays so\n", radio->interface);
+	}
+
+	/* Leaves the driver its grace after the first refusal. */
+	grace = (uint64_t)NETWORKD_WLAN_CYCLE_GRACE_SECONDS * 1000000ULL;
+	if (now - wlan_down_since < grace) {
+		errno = ENETDOWN;
+		return -1;
+	}
+
+	/* Leaves the pause after the last cycle. */
+	if (now < wlan_cycle_not_before) {
+		errno = ENETDOWN;
+		return -1;
+	}
+
+	/* Plans the next cycle a longer pause ahead. */
+	wlan_cycle_not_before = now +
+	    (uint64_t)wlan_cycle_pause_seconds * 1000000ULL;
+	fprintf(stderr, "networkd: %s: Wi-Fi radio down while up; taking it "
+	    "down and up (next cycle not before %u seconds)\n",
+	    radio->interface, wlan_cycle_pause_seconds);
+	wlan_cycle_pause_seconds *= 2U;
+	if (wlan_cycle_pause_seconds > NETWORKD_WLAN_CYCLE_PAUSE_LONGEST)
+		wlan_cycle_pause_seconds = NETWORKD_WLAN_CYCLE_PAUSE_LONGEST;
+
+	/* Takes the radio down and up, and starts the scan. */
+	for (index = 0U; index < sizeof(steps) / sizeof(steps[0]); index++) {
+		error = run_wifi_append(radio->interface, steps[index], output,
+		    capacity, output_length);
+
+		/* A step that fails ends the cycle; the next pause tries again. */
+		if (error != 0) {
+			saved = errno != 0 ? errno : EIO;
+			fprintf(stderr, "networkd: %s: Wi-Fi radio cycle: %s: "
+			    "%s\n", radio->interface, steps[index],
+			    strerror(saved));
+			errno = saved;
+			return -1;
+		}
+	}
+
+	/* Succeeded: the radio scans again. */
+	fprintf(stderr, "networkd: %s: Wi-Fi radio scans again after the "
+	    "cycle\n", radio->interface);
 	return 0;
 }
 
@@ -11031,4 +11168,66 @@ lan_configure_apply(
 
 	/* Succeeded: the configuration is in effect (or on its way, through the policy). */
 	return 0;
+}
+
+/*
+ * Replaces stderr with a stream that passes each line to syslog.
+ *
+ * networkd is started by init with the console, or nothing, as its
+ * standard error, where its diagnostics were lost.  The original stream is
+ * kept for the admission records.  Without the new stream, everything stays
+ * on the original one.
+ */
+static void
+stderr_to_syslog(
+	void)
+{
+	FILE *stream;
+
+	/* Keeps the original stream for the admission records. */
+	auth_record_stream = stderr;
+
+	/* Opens the stream that writes to syslog, a line at a time. */
+	stream = funopen(NULL, NULL, syslog_stream_write, NULL, NULL);
+	if (stream == NULL)
+		return;
+	(void)setvbuf(stream, NULL, _IOLBF, 0);
+	stderr = stream;
+}
+
+/*
+ * Passes the bytes written to the replaced stderr to syslog, a line at a
+ * time; a line longer than the buffer is passed in pieces.
+ */
+static int
+syslog_stream_write(
+	void *cookie,
+	const char *bytes,
+	int length)
+{
+	int index;
+
+	(void)cookie;
+
+	/* Gathers the bytes into lines and passes each whole line on. */
+	for (index = 0; index < length; index++) {
+		/* A byte of the line is kept, unless it fills the buffer. */
+		if (bytes[index] != '\n') {
+			syslog_line[syslog_line_length++] = bytes[index];
+			if (syslog_line_length < sizeof(syslog_line) - 1U)
+				continue;
+		}
+
+		/* An empty line is not passed on. */
+		if (syslog_line_length == 0U)
+			continue;
+
+		/* Passes the line, or the full buffer, to syslog. */
+		syslog_line[syslog_line_length] = '\0';
+		syslog(LOG_NOTICE, "%s", syslog_line);
+		syslog_line_length = 0U;
+	}
+
+	/* Succeeded: every byte was taken. */
+	return length;
 }

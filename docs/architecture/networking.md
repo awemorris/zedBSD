@@ -78,7 +78,16 @@ network configuration without manual user intervention.
   requests a DHCP lease, and configures the default gateway.
 - **Managed WLAN**:
   Coordinates background scanning and automatic association with saved SSIDs
-  stored in the encrypted/protected Wi-Fi profile store.
+  stored in the encrypted/protected Wi-Fi profile store. A lost link is
+  joined again on its own. A radio that is up but refuses its scans as down
+  (`ENETDOWN`, as after its firmware stopped) first gets 15 seconds for its
+  driver to start it again (the AX211 driver restarts its firmware after a
+  failure). After that `networkd` takes the radio down and up, as Wi-Fi off and
+  on does. The cycles are 10 seconds apart at first, and the gap doubles up
+  to 5 minutes.
+- **Diagnostics**:
+  The daemon's diagnostic lines go to syslog (`/var/log/messages`). The record
+  of each client admission stays on the standard error it was started with.
 - **Dynamic DNS Resolver**:
   Consolidates nameservers received via DHCPv4 option 6 and IPv6 RDNSS options,
   atomically publishing them to `/etc/resolv.conf`.

@@ -332,7 +332,19 @@ wlan_wpa2_engine_receive_eapol(
 		return error;
 	}
 
+	/*
+	 * Parses the key frame.
+	 *
+	 * Once the controlled port is open, a frame that does not parse is
+	 * dropped and the installed keys stay in use, as a group message 1
+	 * whose MIC fails is: the authenticator retransmits a rekey message
+	 * and deauthenticates the station when its retries run out, so one
+	 * bad frame need not end a working association.  Before the port
+	 * opens, the handshake still fails at once.
+	 */
 	error = wlan_wpa2_eapol_key_parse(frame, length, &key);
+	if (error != 0 && engine->authorized)
+		return EBADMSG;
 	if (error != 0) {
 		error = fail(engine, error);
 		return error;
@@ -1953,7 +1965,16 @@ group_message_1(
 		return error;
 	}
 
+	/*
+	 * Drops a message whose MIC does not verify.
+	 *
+	 * IEEE 802.11 has the supplicant discard such a frame silently: it
+	 * proves nothing about the authenticator, and the installed group key
+	 * stays valid until a verified rekey replaces it.
+	 */
 	error = eapol_mic_valid(engine, frame, length, key->mic);
+	if (error == EACCES)
+		return EBADMSG;
 	if (error == 0)
 		error = message_3_digest(frame, length, digest);
 

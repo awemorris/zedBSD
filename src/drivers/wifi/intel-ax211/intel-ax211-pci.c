@@ -5683,13 +5683,23 @@ ax211_pci_key_fail_closed(
 	if (stop_error != 0) {
 		controller->quarantined = 1U;
 		ax211_pci_stop_defer_locked(controller, stop_error);
-
-		/* Reports the unproven stop; no resource absence is claimed. */
-		return stop_error;
+	} else {
+		controller->quarantined = 0U;
 	}
 
+	/*
+	 * The device is still up: as after a poll recovery, the retirement
+	 * thread starts the epoch again, after the deferred stop when one is
+	 * owed and within the same bound on restarts.  Without it, scans and
+	 * joins fail with ENETDOWN until the user cycles the interface.
+	 */
+	ax211_pci_reopen_request_locked(controller);
+
+	/* Reports the unproven stop; no resource absence is claimed. */
+	if (stop_error != 0)
+		return stop_error;
+
 	/* Reports the error, or EIO for none, after a proven stop. */
-	controller->quarantined = 0U;
 	if (error != 0)
 		return error;
 
