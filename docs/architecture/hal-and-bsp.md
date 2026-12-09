@@ -150,6 +150,25 @@ The HAL manages page tables and hardware address translations:
   - `hal_pmem_p2v(pa)`: Translates physical addresses within the direct-mapped
     kernel physical memory window.
 
+- **Placement on arm64** (`src/hal/arm64/page.c`): the two allocators differ in
+  where they look, not only in their limits.
+  - `hal_pmem_alloc_limited()` (device memory, a limit and a boundary) always
+    searches from the bottom of RAM up to the caller's limit.
+  - `hal_pmem_alloc()` (memory only the CPUs touch) searches RAM above the first
+    GiB first and falls back to the whole of RAM. On the Raspberry Pi 4 and 5
+    the V3D, the display and the firmware mailbox reach only the first GiB
+    (their drivers ask for `0x3fffffff`), so kernel, user and page-cache pages
+    are kept out of it while other RAM lasts.
+  - Until `arm64_space_init()` has switched to the final tables, every
+    allocation comes from the bottom: locore.S's boot tables map only the first
+    GiB (`ARM64_BOOT_RAM_LIMIT`), and a board's early code writes the
+    page-table pages it allocates then (the Pi 5 maps its peripherals above
+    64 GiB before the switch) through that map. The space code calls
+    `arm64_page_tables_live()` right after the switch, before the secondary
+    CPUs start. An allocation before the switch that does not lie inside the
+    boot map stops the kernel with `HAL_FATAL` instead of a silent translation
+    fault before the exception vectors exist.
+
 ### 2.6 Tasks and Context Switching (`hal_task_*`)
 
 - **Task Lifecycle**:

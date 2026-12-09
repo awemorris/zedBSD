@@ -25,9 +25,6 @@
 /* The most bytes of the firmware's device tree the parser may read. */
 #define ARM64_FDT_READ_LIMIT (2U * 1024U * 1024U)
 
-/* The RAM locore.S maps for the boot: the first gigabyte. */
-#define BOOT_RAM_LIMIT 0x40000000UL
-
 /*
  * Brings the boot CPU from locore.S to kernel_entry().
  *
@@ -66,7 +63,7 @@ arm64_cmain(
 		HAL_FATAL("missing firmware FDT");
 
 	/* The boot tables map only the first gigabyte of RAM, where the tree must lie. */
-	if (fdt_phys >= BOOT_RAM_LIMIT - ARM64_FDT_READ_LIMIT)
+	if (fdt_phys >= ARM64_BOOT_RAM_LIMIT - ARM64_FDT_READ_LIMIT)
 		HAL_FATAL("firmware FDT above the boot map");
 
 	/* Parses the tree through the direct map. */

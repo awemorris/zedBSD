@@ -144,6 +144,16 @@
 #define FORMAT_UNIT_BOARD_BYTES			196U
 
 /*
+ * Where the table the unit's firmware takes lists the display clock's
+ * levels: eight 16-bit frequencies in MHz.
+ *
+ * Value referenced: Linux v7.2
+ * drivers/gpu/drm/amd/pm/swsmu/inc/pmfw_if/smu11_driver_if_navi10.h
+ * (PPTable_t, packed: FreqTableDispclk, NUM_DISPCLK_DPM_LEVELS).
+ */
+#define FORMAT_UNIT_DISPLAY_LEVELS_AT		436U
+
+/*
  * The board table in the video BIOS: the one layout Navi 10 and Navi 14
  * use (format 4, content 5), its length, and where its board part starts
  * (right after the common header).
@@ -609,6 +619,10 @@ amdrdna_power_table_build(
 	limits->controller = power[FORMAT_POWER_CONTROLLER_AT];
 	limits->features_low = amdrdna_le32(table, FORMAT_UNIT_FEATURES_AT);
 	limits->features_high = amdrdna_le32(table, FORMAT_UNIT_FEATURES_AT + 4U);
+
+	/* Reads the display clock's levels. */
+	for (at = 0U; at < AMDRDNA_POWER_DISPLAY_LEVELS; at++)
+		limits->display_levels_mhz[at] = (uint16_t)amdrdna_le16(table, FORMAT_UNIT_DISPLAY_LEVELS_AT + 2U * at);
 
 	/* Succeeded: the table is ready for the firmware. */
 	return 0;

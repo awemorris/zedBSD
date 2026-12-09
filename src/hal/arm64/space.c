@@ -348,6 +348,9 @@ arm64_space_init(
 	arm64_flush_tlb();
 	arm64_percpu_current()->current_space = HAL_SPACE_SYS;
 
+	/* Every page of RAM is reachable now, so fresh pages may come from above the first GiB. */
+	arm64_page_tables_live();
+
 	/* The early console paints the framebuffer through its window from now on. */
 	if (fb_window.state == ARM64_FB_WINDOW_HELD)
 		arm64_framebuffer_move((volatile uint8_t *)fb_window.address, fb_window.cached);

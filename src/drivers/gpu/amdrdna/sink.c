@@ -34,6 +34,7 @@
 #include <kern/clock.h>
 #include <kern/kcrt.h>
 #include <kern/kmem.h>
+#include <kern/lock.h>
 #include <uapi/amdrdna.h>
 #include <uapi/errno.h>
 
@@ -160,76 +161,49 @@
 #define PAD_OUTPUT_AFTER_MASK		1U
 
 /*
- * The AUX channel's words: enable (bit 0) in its control; go (0), the
- * start delay (7:4) and the bytes to send (20:16) in its request control;
- * the owner (3:2: 1 software, 2 the micro-controller), ask (16) and give
- * back (17) in its arbitration; acknowledge done (1) in its interrupt
- * control; done (0), the receive timeouts (6:4, 7), the hot-plug
- * disconnect (9), the receive errors (14, 20, 22, 23) and the reply's
- * bytes (28:24) in its status; read (0), the byte (15:8), the index
- * (20:16) and no index step (31) in its data word.
+ * The places in the receiver's DPCD the driver reads: its capabilities
+ * (16 bytes), a downstream port's description (16 bytes, or 4 when the
+ * receiver gives no detailed ones), the link as set (the rate and the lane
+ * count), the sink count and what follows it (6 bytes), the link's lane
+ * status (6 bytes), a branch device's identity (12 bytes), and the extended
+ * capabilities (16 bytes, which replace the first 16 when the receiver says
+ * it has them).
  *
- * Values referenced: Linux v6.19
- * drivers/gpu/drm/amd/include/asic_reg/dcn/dcn_2_0_0_sh_mask.h
- * (DP_AUX0_AUX_CONTROL, DP_AUX0_AUX_SW_CONTROL, DP_AUX0_AUX_ARB_CONTROL,
- * DP_AUX0_AUX_INTERRUPT_CONTROL, DP_AUX0_AUX_SW_STATUS,
- * DP_AUX0_AUX_SW_DATA) and display/dc/dce/dce_aux.c (SW_CAN_ACCESS_AUX 1,
- * DMCU_CAN_ACCESS_AUX 2).
+ * Values referenced: Linux v7.2 include/drm/display/drm_dp.h
+ * (DP_DPCD_REV, DP_DOWNSTREAM_PORT_0, DP_LINK_BW_SET, DP_LANE_COUNT_SET,
+ * DP_SINK_COUNT, DP_LANE0_1_STATUS, DP_BRANCH_OUI, DP_DP13_DPCD_REV).
  */
-#define AUX_ENABLE			0x00000001U
-#define AUX_GO				0x00000001U
-#define AUX_DELAY_FIELD			0x000000f0U
-#define AUX_SEND_SHIFT			16U
-#define AUX_SEND_FIELD			0x001f0000U
-#define AUX_OWNER_SHIFT			2U
-#define AUX_OWNER_FIELD			0x3U
-#define AUX_OWNER_SOFTWARE		1U
-#define AUX_OWNER_OTHER			2U
-#define AUX_ASK				0x00010000U
-#define AUX_GIVE_BACK			0x00020000U
-#define AUX_DONE_ACK			0x00000002U
-#define AUX_DONE			0x00000001U
-#define AUX_TIMED_OUT			0x000000f0U
-#define AUX_DISCONNECTED		0x00000200U
-#define AUX_BAD_REPLY			0x00d04000U
-#define AUX_REPLY_SHIFT			24U
-#define AUX_REPLY_FIELD			0x1fU
-#define AUX_DATA_READ			0x00000001U
-#define AUX_DATA_SHIFT			8U
-#define AUX_DATA_FIELD			0x0000ff00U
-#define AUX_INDEX_SHIFT			16U
-#define AUX_NO_STEP			0x80000000U
-
-/*
- * A native AUX read's command nibble (9), a reply's acknowledgement (the
- * high nibble of its first byte 0), the most bytes one request moves (16),
- * and how long it is waited for (10 ms in steps of 10 us).
- *
- * Values referenced: VESA DisplayPort Standard 1.4, section 2.7.4 (the
- * AUX request and reply commands, 16 bytes at most) and Linux v6.19
- * drivers/gpu/drm/amd/display/dc/dce/dce_aux.c (submit_channel_request,
- * read_channel_reply: the header bytes, the index reset, the reply's
- * status in the high nibble).
- */
-#define AUX_NATIVE_READ			0x90U
-#define AUX_REPLY_ACK			0U
-#define AUX_BYTES_MAX			16U
-#define AUX_WAIT_STEPS			1000U
-#define AUX_WAIT_STEP_US		10U
-
-/*
- * The receiver capability bytes the driver reads (the first 16 of the
- * DPCD) and those it names: the revision (0), the highest link rate (1)
- * and the lane count (2, bits 4:0).
- *
- * Values referenced: VESA DisplayPort Standard 1.4, section 2.9.3.1
- * (DPCD 00000h DPCD_REV, 00001h MAX_LINK_RATE, 00002h MAX_LANE_COUNT).
- */
+#define DPCD_ADDRESS_CAPABILITIES	0x000U
+#define DPCD_ADDRESS_PORTS		0x080U
+#define DPCD_ADDRESS_LINK		0x100U
+#define DPCD_ADDRESS_SINK_COUNT		0x200U
+#define DPCD_ADDRESS_STATUS		0x202U
+#define DPCD_ADDRESS_BRANCH		0x500U
+#define DPCD_ADDRESS_EXTENDED		0x2200U
 #define DPCD_CAPABILITY_BYTES		16U
-#define DPCD_REVISION			0U
-#define DPCD_RATE			1U
-#define DPCD_LANES			2U
-#define DPCD_LANES_FIELD		0x1fU
+#define DPCD_PORT_BYTES_DETAILED	16U
+#define DPCD_PORT_BYTES_COARSE		4U
+#define DPCD_LINK_BYTES			2U
+#define DPCD_SINK_BYTES			6U
+#define DPCD_STATUS_BYTES		6U
+#define DPCD_BRANCH_BYTES		12U
+
+/*
+ * Which bits of the capability bytes tell what is to be read next: bit 7 of
+ * byte 14 says the receiver has extended capabilities, bit 0 of byte 5 that
+ * a branch device stands between the source and the display, and bit 4 of
+ * byte 5 that the branch device describes its downstream ports in detail.
+ *
+ * Values referenced: Linux v7.2 include/drm/display/drm_dp.h
+ * (DP_TRAINING_AUX_RD_INTERVAL, DP_EXTENDED_RECEIVER_CAP_FIELD_PRESENT,
+ * DP_DOWNSTREAMPORT_PRESENT, DP_DWN_STRM_PORT_PRESENT,
+ * DP_DETAILED_CAP_INFO_AVAILABLE).
+ */
+#define DPCD_INTERVAL			14U
+#define DPCD_EXTENDED_PRESENT		0x80U
+#define DPCD_PORT_PRESENT		5U
+#define DPCD_BRANCH_PRESENT		0x01U
+#define DPCD_DETAILED_PRESENT		0x10U
 
 /*
  * The I2C address of the EDID (0x50, 0xa0 to write and 0xa1 to read on the
@@ -269,16 +243,13 @@
 /*
  * The pixel clock each signal carries at most here: a single-link DVI
  * link 165 MHz, an HDMI link without scrambling 340 MHz; a DisplayPort
- * link its lanes times its rate in 10 bits a symbol carrying 8, over 24
- * bits a pixel.
+ * link's limit comes from its receiver (amdrdna_dp_limit_khz()).
  *
- * Values referenced: DVI 1.0 section 2.2.4 (165 MHz single link), HDMI
- * 1.4b section 6.1 (340 MHz TMDS character rate) and VESA DisplayPort
- * Standard 1.4, section 3.5 (8b/10b, link rates in 0.27 Gbps units).
+ * Values referenced: DVI 1.0 section 2.2.4 (165 MHz single link) and HDMI
+ * 1.4b section 6.1 (340 MHz TMDS character rate).
  */
 #define LIMIT_DVI_KHZ			165000U
 #define LIMIT_HDMI_KHZ			340000U
-#define DP_RATE_UNIT_KHZ		270000U
 
 /* How near two refreshes are to be the same mode (half a hertz). */
 #define SINK_SAME_REFRESH_MILLIHZ	500U
@@ -287,8 +258,15 @@
 #define SINK_NO_LIMIT_KHZ		4294967295U
 #define SINK_PIXEL_BYTES		4U
 
+/* The pitch a mode wider than the firmware's surface gets: a whole 64 pixels, as the mode set gives it. */
+#define SINK_PITCH_PIXELS		64U
+
 /* The names of the transmitters for the log. */
 static const char transmitter_letters[AMDRDNA_TRANSMITTERS + 1U] = "ABCDEFG";
+
+/* The names of a branch device's downstream port types, and the bits a colour channel's highest code stands for, for the log. */
+static const char *const sink_port_names[AMDRDNA_DP_PORT_DP_DUAL + 1U] = { "DP", "VGA", "DVI", "HDMI", "no-EDID", "DP++" };
+static const uint8_t sink_bpc_bits[4] = { 8U, 10U, 12U, 16U };
 
 /* What a run of the video BIOS's routines reaches: the device's registers. */
 struct sink_bios {
@@ -300,7 +278,11 @@ static const char *sink_connector_name(enum amdrdna_connector_kind kind);
 static int sink_edid_engine(struct amdrdna_device *device, struct amdrdna_sink *sink);
 static int sink_edid_bios(struct amdrdna_device *device, struct amdrdna_sink *sink);
 static int sink_bios_run(struct amdrdna_device *device, unsigned routine, uint32_t *parameters, uint32_t parameter_words, uint32_t *steps, uint32_t *scratch_out, uint32_t scratch_words);
-static int sink_dpcd(struct amdrdna_device *device, struct amdrdna_sink *sink);
+static int sink_dp_read(struct amdrdna_device *device, struct amdrdna_sink *sink);
+static int sink_edid_aux(struct amdrdna_device *device, struct amdrdna_sink *sink);
+static void sink_aux_port(struct amdrdna_device *device, const struct amdrdna_sink *sink, struct amdrdna_aux_port *port);
+static int sink_aux_get(struct amdrdna_device *device, struct amdrdna_sink *sink, struct amdrdna_aux_port *port, uint32_t address, uint8_t *bytes, unsigned count);
+static void sink_aux_counts_add(struct amdrdna_aux_counts *total, const struct amdrdna_aux_counts *one);
 static void sink_limit(struct amdrdna_device *device, struct amdrdna_sink *sink);
 static void sink_carried(struct amdrdna_device *device, struct amdrdna_sink *sink);
 static bool sink_same_refresh(uint32_t listed, uint32_t asked);
@@ -309,7 +291,9 @@ static int i2c_read(struct amdrdna_device *device, unsigned line, uint8_t offset
 static int i2c_take(struct amdrdna_device *device, unsigned line);
 static void i2c_give_back(struct amdrdna_device *device, unsigned line);
 static int i2c_wait(struct amdrdna_device *device);
-static int aux_read(struct amdrdna_device *device, unsigned channel, uint32_t address, uint8_t *bytes, unsigned count);
+static uint32_t sink_aux_read(void *owner, enum amdrdna_dcn_register which, unsigned instance);
+static void sink_aux_write(void *owner, enum amdrdna_dcn_register which, unsigned instance, uint32_t value);
+static void sink_aux_wait(void *owner, uint32_t microseconds);
 static uint32_t sink_read(struct amdrdna_device *device, enum amdrdna_dcn_register which, unsigned instance);
 static void sink_write(struct amdrdna_device *device, enum amdrdna_dcn_register which, unsigned instance, uint32_t value);
 static uint32_t bios_read(void *owner, uint32_t index);
@@ -331,9 +315,14 @@ amdrdna_a10_sink(
 {
 	struct amdrdna_sink *sink;
 	struct amdrdna_timing preferred;
+	struct amdrdna_dp_link link;
 	const char *atom_word;
 	const char *dpcd_word;
+	bool is_dp;
 	int error;
+
+	/* The display clock's levels, which say which modes a raised display clock carries. */
+	amdrdna_mode_clock_levels(device);
 
 	/* The sink, read into the device's record and published. */
 	sink = &device->sink;
@@ -343,40 +332,73 @@ amdrdna_a10_sink(
 	__atomic_store_n(&sink->ready, true, __ATOMIC_RELEASE);
 
 	/* Says what was read, with the preferred mode when the EDID names one. */
+	is_dp = device->gop.output_kind == AMDRDNA_OUTPUT_DP;
 	atom_word = "same";
 	dpcd_word = "none";
 	if (sink->dpcd_read)
 		dpcd_word = "read";
 	if (sink->bios_error != 0)
 		atom_word = "differs";
+	if (is_dp)
+		atom_word = "skipped";
 	preferred = (struct amdrdna_timing){ 0 };
 	if (sink->edid.mode_count != 0U && sink->edid.modes[0].source == AMDRDNA_TIMING_PREFERRED)
 		preferred = sink->edid.modes[0];
-	amdrdna_mark("A10 ok conn=%s signal=%u ddc=%u edid=%s %04x \"%s\" %ux%u@%u.%03u blocks=%u modes=%u/%u limit=%ukHz atom=%s(%d, %u steps) dpcd=%s",
-	    sink_connector_name(sink->connector.kind),
-	    device->gop.output_kind,
-	    sink->ddc_line,
-	    sink->edid.vendor,
-	    (unsigned)sink->edid.product,
-	    sink->edid.name,
-	    (unsigned)preferred.width,
-	    (unsigned)preferred.height,
-	    (unsigned)(preferred.refresh_millihz / 1000U),
-	    (unsigned)(preferred.refresh_millihz % 1000U),
-	    sink->edid.blocks,
-	    sink->usable_modes,
-	    sink->edid.mode_count,
-	    (unsigned)sink->limit_khz,
-	    atom_word,
-	    sink->bios_error,
-	    (unsigned)sink->bios_steps,
-	    dpcd_word);
+	if (sink->edid_length == 0U) {
+		/* A branch device with no display behind it: nothing to list. */
+		amdrdna_mark("A10 ok conn=%s signal=%u ddc=%u edid=none sink_count=%u limit=%ukHz atom=%s(%d, %u steps) dpcd=%s",
+		    sink_connector_name(sink->connector.kind),
+		    device->gop.output_kind,
+		    sink->ddc_line,
+		    (unsigned)sink->dp.sink_count,
+		    (unsigned)sink->limit_khz,
+		    atom_word,
+		    sink->bios_error,
+		    (unsigned)sink->bios_steps,
+		    dpcd_word);
+	} else {
+		amdrdna_mark("A10 ok conn=%s signal=%u ddc=%u edid=%s %04x \"%s\" %ux%u@%u.%03u blocks=%u modes=%u/%u limit=%ukHz atom=%s(%d, %u steps) dpcd=%s",
+		    sink_connector_name(sink->connector.kind),
+		    device->gop.output_kind,
+		    sink->ddc_line,
+		    sink->edid.vendor,
+		    (unsigned)sink->edid.product,
+		    sink->edid.name,
+		    (unsigned)preferred.width,
+		    (unsigned)preferred.height,
+		    (unsigned)(preferred.refresh_millihz / 1000U),
+		    (unsigned)(preferred.refresh_millihz % 1000U),
+		    sink->edid.blocks,
+		    sink->usable_modes,
+		    sink->edid.mode_count,
+		    (unsigned)sink->limit_khz,
+		    atom_word,
+		    sink->bios_error,
+		    (unsigned)sink->bios_steps,
+		    dpcd_word);
+	}
+
+	/* Says the receiver's capabilities when its DPCD was read. */
 	if (sink->dpcd_read) {
 		amdrdna_mark("A10 dpcd rev=%u.%u rate=0x%02x lanes=%u",
-		    (unsigned)(sink->dpcd[DPCD_REVISION] >> 4),
-		    (unsigned)(sink->dpcd[DPCD_REVISION] & 0xfU),
-		    (unsigned)sink->dpcd[DPCD_RATE],
-		    (unsigned)(sink->dpcd[DPCD_LANES] & DPCD_LANES_FIELD));
+		    (unsigned)(sink->dp.revision >> 4),
+		    (unsigned)(sink->dp.revision & 0xfU),
+		    (unsigned)sink->dp.max_rate,
+		    (unsigned)sink->dp.max_lanes);
+	}
+
+	/* The link the firmware left on the receiver is the one the driver holds until it trains its own. */
+	if (is_dp && sink->dpcd_read) {
+		kern_memset(&link, 0, sizeof(link));
+		link.rate = sink->dp_now.rate;
+		link.lanes = sink->dp_now.lanes;
+		link.enhanced = sink->dp_now.enhanced;
+		link.good = sink->dp_now.good;
+		link.from_firmware = true;
+		amdrdna_dp_link_remember(&link);
+		mutex_lock(&device->display.mode_lock);
+		device->display.link = link;
+		mutex_unlock(&device->display.mode_lock);
 	}
 
 	/* Succeeded: the sink is read. */
@@ -410,19 +432,40 @@ amdrdna_sink_read(
 	if (error != 0)
 		return error;
 
-	/* The EDID by the I2C engine; a sink that does not answer has no modes to offer. */
-	error = sink_edid_engine(device, sink);
-	if (error != 0) {
-		amdrdna_mark("A10 fail: no EDID on line %u (%d)", sink->ddc_line, error);
-		return error;
+	/* A receiver the driver cannot drive (several displays on one link) is refused. */
+	if (device->gop.output_kind == AMDRDNA_OUTPUT_DP_MST) {
+		amdrdna_mark("A10 fail: DisplayPort MST is not driven");
+		return ENOTSUP;
 	}
 
-	/* The same block by the video BIOS's routine (the runner on the board); a difference is noted, not fatal. */
-	sink->bios_error = sink_edid_bios(device, sink);
+	/* A DisplayPort receiver: its capabilities and the link the firmware left, then its EDID over the AUX channel. */
+	if (device->gop.output_kind == AMDRDNA_OUTPUT_DP) {
+		error = sink_dp_read(device, sink);
+		if (error != 0) {
+			sink->dpcd_error = error;
+			amdrdna_mark("A10 fail: no DPCD on AUX %u (%d)", sink->ddc_line - 1U, error);
+			return error;
+		}
 
-	/* A DisplayPort receiver's capabilities. */
-	if (device->gop.output_kind == AMDRDNA_OUTPUT_DP || device->gop.output_kind == AMDRDNA_OUTPUT_DP_MST)
-		sink->dpcd_error = sink_dpcd(device, sink);
+		/* A converter with no display behind it has no EDID to read; that is not a failure. */
+		if (!sink->dp.branch || sink->dp.sink_count != 0U) {
+			error = sink_edid_aux(device, sink);
+			if (error != 0) {
+				amdrdna_mark("A10 fail: no EDID on AUX %u (%d)", sink->ddc_line - 1U, error);
+				return error;
+			}
+		}
+	} else {
+		/* The EDID by the I2C engine; a sink that does not answer has no modes to offer. */
+		error = sink_edid_engine(device, sink);
+		if (error != 0) {
+			amdrdna_mark("A10 fail: no EDID on line %u (%d)", sink->ddc_line, error);
+			return error;
+		}
+
+		/* The same block by the video BIOS's routine (the runner on the board); a difference is noted, not fatal. */
+		sink->bios_error = sink_edid_bios(device, sink);
+	}
 
 	/* What the signal carries, and the modes the output shows. */
 	sink_limit(device, sink);
@@ -693,6 +736,92 @@ amdrdna_sink_preferred(
 }
 
 /*
+ * Gives the largest frame the output's shown modes need: its size in
+ * bytes (a row is the larger of the firmware's pitch and the mode's width
+ * to a whole 64 pixels, 4 bytes a pixel, as a mode set takes it), its
+ * widest width and its tallest height.  A value is only raised, so the
+ * caller's own (the firmware's) are kept as a floor.
+ */
+void
+amdrdna_sink_largest(
+	const struct amdrdna_sink *sink,
+	uint32_t pitch_pixels,
+	uint64_t *frame_bytes,
+	uint32_t *width,
+	uint32_t *height)
+{
+	const struct amdrdna_timing *mode;
+	unsigned at;
+	uint64_t pitch;
+	uint64_t bytes;
+
+	/* Raises the caller's three values to what each mode the output shows needs. */
+	for (at = 0U; at < sink->edid.mode_count; at++) {
+		/* A mode the output does not show asks for nothing. */
+		if (!sink->carried[at])
+			continue;
+
+		/* The mode's frame: a row of a whole 64 pixels, at least the caller's pitch, 4 bytes a pixel. */
+		mode = &sink->edid.modes[at];
+		pitch = ((uint64_t)mode->width + 63U) & ~(uint64_t)63U;
+		if (pitch < pitch_pixels)
+			pitch = pitch_pixels;
+		bytes = pitch * 4U * mode->height;
+
+		/* The largest frame, the widest width and the tallest height so far. */
+		if (bytes > *frame_bytes)
+			*frame_bytes = bytes;
+		if (mode->width > *width)
+			*width = mode->width;
+		if (mode->height > *height)
+			*height = mode->height;
+	}
+}
+
+/*
+ * Bounds the output's modes by the highest link setting a failed mode set
+ * left proven (rate_lanes, the rate code in bits 15:8 and the lane count in
+ * bits 7:0): the signal's limit and the modes the output shows are worked
+ * out again.  The caller holds the node's display lock and the display's
+ * mode lock (the readers of the record hold the first).
+ */
+void
+amdrdna_sink_verify(
+	struct amdrdna_device *device,
+	uint32_t rate_lanes)
+{
+	struct amdrdna_sink *sink;
+	unsigned usable;
+	unsigned index;
+
+	/* The record the output shows modes from. */
+	sink = &device->sink;
+	if (!sink->ready)
+		return;
+	sink->verified_rate_lanes = rate_lanes;
+
+	/* The limit, then the modes inside it. */
+	sink_limit(device, sink);
+	sink_carried(device, sink);
+	usable = 0U;
+	for (index = 0U; index < sink->edid.mode_count; index++) {
+		if (sink->carried[index])
+			usable++;
+	}
+
+	/* The count of modes the output still shows. */
+	sink->usable_modes = usable;
+
+	/* Says what the proven link leaves of the modes. */
+	amdrdna_mark("A10 note: the output's modes are bounded by link rate 0x%02x x%u: limit=%ukHz modes=%u/%u",
+	    (unsigned)((rate_lanes >> 8) & 0xffU),
+	    (unsigned)(rate_lanes & 0xffU),
+	    (unsigned)sink->limit_khz,
+	    sink->usable_modes,
+	    sink->edid.mode_count);
+}
+
+/*
  * Runs a video BIOS routine on the board's registers with its parameters
  * (the runner and a scratch area of its own, made for the run); steps
  * gets the instructions it ran.  The scratch area's first dwords, where a
@@ -915,23 +1044,246 @@ sink_edid_bios(
 	return 0;
 }
 
-/* Reads a DisplayPort receiver's first capability bytes over the path's AUX channel (the line's). */
+/* Fills in the AUX channel the path names: the line's, with its pad, watching the output's hot-plug line. */
+static void
+sink_aux_port(
+	struct amdrdna_device *device,
+	const struct amdrdna_sink *sink,
+	struct amdrdna_aux_port *port)
+{
+	/* The register access, and the channel and pad the path names. */
+	port->owner = device;
+	port->read = sink_aux_read;
+	port->write = sink_aux_write;
+	port->wait = sink_aux_wait;
+	port->channel = sink->ddc_line - 1U;
+	port->pad_line = sink->ddc_line - 1U;
+	port->hotplug = device->gop.output_hotplug;
+}
+
+/* Adds what one transfer met to the sum of what the sink's transfers met. */
+static void
+sink_aux_counts_add(
+	struct amdrdna_aux_counts *total,
+	const struct amdrdna_aux_counts *one)
+{
+	/* Each kind of event, summed without wrapping. */
+	total->defers = (uint16_t)(total->defers + one->defers);
+	total->i2c_defers = (uint16_t)(total->i2c_defers + one->i2c_defers);
+	total->timeouts = (uint16_t)(total->timeouts + one->timeouts);
+	total->invalid = (uint16_t)(total->invalid + one->invalid);
+	total->short_replies = (uint16_t)(total->short_replies + one->short_replies);
+}
+
+/* Reads bytes of the receiver's DPCD with the AUX channel held, and counts what the read met. */
 static int
-sink_dpcd(
+sink_aux_get(
+	struct amdrdna_device *device,
+	struct amdrdna_sink *sink,
+	struct amdrdna_aux_port *port,
+	uint32_t address,
+	uint8_t *bytes,
+	unsigned count)
+{
+	struct amdrdna_aux_counts counts;
+	int error;
+
+	/* The read, with the AUX channel held for it. */
+	kern_memset(&counts, 0, sizeof(counts));
+	mutex_lock(&device->display.aux_lock);
+	error = amdrdna_aux_native_read(port, address, bytes, count, &counts);
+	mutex_unlock(&device->display.aux_lock);
+
+	/* What it met, also when it failed. */
+	sink_aux_counts_add(&sink->aux_counts, &counts);
+
+	/* Reports a failed read. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the bytes are read. */
+	return 0;
+}
+
+/*
+ * Reads a DisplayPort receiver over the path's AUX channel and decodes it:
+ * its capabilities (the extended ones when it has them), a branch device's
+ * port and identity, its sink count and the link the firmware left on it.
+ * The reads go in the order the receiver's registers lie, the status last.
+ */
+static int
+sink_dp_read(
 	struct amdrdna_device *device,
 	struct amdrdna_sink *sink)
 {
+	struct amdrdna_aux_port port;
+	uint8_t capability[DPCD_CAPABILITY_BYTES];
+	uint8_t extended_data[DPCD_CAPABILITY_BYTES];
+	uint8_t port_data[DPCD_PORT_BYTES_DETAILED];
+	uint8_t sink_data[DPCD_SINK_BYTES];
+	uint8_t link_data[DPCD_LINK_BYTES];
+	uint8_t branch_data[DPCD_BRANCH_BYTES];
+	uint8_t status_data[DPCD_STATUS_BYTES];
+	const uint8_t *extended;
+	const uint8_t *ports;
+	const uint8_t *branch;
+	const char *port_name;
+	unsigned port_count;
+	unsigned bpc_index;
 	int error;
 
-	/* Sixteen bytes from 0. */
-	error = aux_read(device, sink->ddc_line - 1U, 0U, sink->dpcd, DPCD_CAPABILITY_BYTES);
-	if (error != 0) {
-		amdrdna_mark("A10 note: no DPCD on AUX %u (%d)", sink->ddc_line - 1U, error);
+	/* The channel the path names. */
+	sink_aux_port(device, sink, &port);
+
+	/* The capability bytes. */
+	error = sink_aux_get(device, sink, &port, DPCD_ADDRESS_CAPABILITIES, capability, DPCD_CAPABILITY_BYTES);
+	if (error != 0)
 		return error;
+
+	/* The extended capabilities, which replace the first ones when the receiver says it has them. */
+	extended = NULL;
+	if ((capability[DPCD_INTERVAL] & DPCD_EXTENDED_PRESENT) != 0U) {
+		error = sink_aux_get(device, sink, &port, DPCD_ADDRESS_EXTENDED, extended_data, DPCD_CAPABILITY_BYTES);
+		if (error != 0)
+			return error;
+		extended = extended_data;
 	}
+
+	/* A branch device's downstream port, in detail when it gives that. */
+	ports = NULL;
+	port_count = 0U;
+	if ((capability[DPCD_PORT_PRESENT] & DPCD_BRANCH_PRESENT) != 0U) {
+		port_count = DPCD_PORT_BYTES_COARSE;
+		if ((capability[DPCD_PORT_PRESENT] & DPCD_DETAILED_PRESENT) != 0U)
+			port_count = DPCD_PORT_BYTES_DETAILED;
+		error = sink_aux_get(device, sink, &port, DPCD_ADDRESS_PORTS, port_data, port_count);
+		if (error != 0)
+			return error;
+		ports = port_data;
+	}
+
+	/* The sink count and what follows it, then the link as set. */
+	error = sink_aux_get(device, sink, &port, DPCD_ADDRESS_SINK_COUNT, sink_data, DPCD_SINK_BYTES);
+	if (error != 0)
+		return error;
+	error = sink_aux_get(device, sink, &port, DPCD_ADDRESS_LINK, link_data, DPCD_LINK_BYTES);
+	if (error != 0)
+		return error;
+
+	/* A branch device's identity. */
+	branch = NULL;
+	if (ports != NULL) {
+		error = sink_aux_get(device, sink, &port, DPCD_ADDRESS_BRANCH, branch_data, DPCD_BRANCH_BYTES);
+		if (error != 0)
+			return error;
+		branch = branch_data;
+	}
+
+	/* The link's lane status, read last so that it is the freshest. */
+	error = sink_aux_get(device, sink, &port, DPCD_ADDRESS_STATUS, status_data, DPCD_STATUS_BYTES);
+	if (error != 0)
+		return error;
+
+	/* What it all says. */
+	error = amdrdna_dp_caps_decode(capability, extended, ports, port_count, branch, &sink->dp);
+	if (error != 0)
+		return error;
+	sink->dp.sink_count = amdrdna_dp_sink_count(sink_data[0]);
+	amdrdna_dp_link_now_decode(link_data, status_data, &sink->dp_now);
+	kern_memcpy(sink->dpcd, sink->dp.raw, DPCD_CAPABILITY_BYTES);
 	sink->dpcd_read = true;
 
-	/* Succeeded: the capabilities are read. */
+	/* The log's lines: the capabilities, the branch device, the link as found. */
+	amdrdna_mark("A10 dp aux=%u rev=%u.%u rate=0x%02x lanes=%u tps3=%u tps4=%u spread=%u enhanced=%u ext=%u defer=%u/%u timeout=%u",
+	    sink->ddc_line - 1U,
+	    (unsigned)(sink->dp.revision >> 4),
+	    (unsigned)(sink->dp.revision & 0xfU),
+	    (unsigned)sink->dp.max_rate,
+	    (unsigned)sink->dp.max_lanes,
+	    (unsigned)sink->dp.tps3,
+	    (unsigned)sink->dp.tps4,
+	    (unsigned)sink->dp.downspread,
+	    (unsigned)sink->dp.enhanced_frame,
+	    (unsigned)sink->dp.extended,
+	    (unsigned)sink->aux_counts.defers,
+	    (unsigned)sink->aux_counts.i2c_defers,
+	    (unsigned)sink->aux_counts.timeouts);
+	port_name = "?";
+	if (sink->dp.port_type <= AMDRDNA_DP_PORT_DP_DUAL)
+		port_name = sink_port_names[sink->dp.port_type];
+	bpc_index = sink->dp.max_bpc_code & 3U;
+	amdrdna_mark("A10 dp branch=%u port=%s tmds=%ukHz bpc=%u sink_count=%u oui=%02x-%02x-%02x id=\"%s\"",
+	    (unsigned)sink->dp.branch,
+	    port_name,
+	    (unsigned)sink->dp.max_tmds_khz,
+	    (unsigned)sink_bpc_bits[bpc_index],
+	    (unsigned)sink->dp.sink_count,
+	    (unsigned)sink->dp.oui[0],
+	    (unsigned)sink->dp.oui[1],
+	    (unsigned)sink->dp.oui[2],
+	    sink->dp.branch_id);
+	amdrdna_mark("A10 dp now rate=0x%02x lanes=%u status=%02x %02x %02x good=%u (firmware)",
+	    (unsigned)sink->dp_now.rate,
+	    (unsigned)sink->dp_now.lanes,
+	    (unsigned)sink->dp_now.status[0],
+	    (unsigned)sink->dp_now.status[1],
+	    (unsigned)sink->dp_now.status[2],
+	    (unsigned)sink->dp_now.good);
+
+	/* Succeeded: the receiver is read. */
+	return 0;
+}
+
+/*
+ * Reads the EDID over the AUX channel: the base block, then the extensions
+ * it announces up to what the sink record holds, and decodes it.  A block
+ * that fails after the base block ends the read there.
+ */
+static int
+sink_edid_aux(
+	struct amdrdna_device *device,
+	struct amdrdna_sink *sink)
+{
+	struct amdrdna_aux_port port;
+	struct amdrdna_aux_counts counts;
+	unsigned blocks;
+	unsigned block;
+	int error;
+
+	/* The channel the path names, and the base block with it held. */
+	sink_aux_port(device, sink, &port);
+	kern_memset(&counts, 0, sizeof(counts));
+	mutex_lock(&device->display.aux_lock);
+	error = amdrdna_aux_edid_read(&port, 0U, sink->edid_bytes, &counts);
+	mutex_unlock(&device->display.aux_lock);
+	sink_aux_counts_add(&sink->aux_counts, &counts);
+	if (error != 0)
+		return error;
+	sink->edid_length = AMDRDNA_EDID_BLOCK_BYTES;
+
+	/* The extensions the base block announces. */
+	blocks = 1U + sink->edid_bytes[AMDRDNA_EDID_BLOCK_BYTES - 2U];
+	if (blocks > AMDRDNA_EDID_BLOCKS)
+		blocks = AMDRDNA_EDID_BLOCKS;
+	for (block = 1U; block < blocks; block++) {
+		kern_memset(&counts, 0, sizeof(counts));
+		mutex_lock(&device->display.aux_lock);
+		error = amdrdna_aux_edid_read(&port, block, sink->edid_bytes + block * AMDRDNA_EDID_BLOCK_BYTES, &counts);
+		mutex_unlock(&device->display.aux_lock);
+		sink_aux_counts_add(&sink->aux_counts, &counts);
+
+		/* A block that is not read is left out, as with the I2C engine's read. */
+		if (error != 0)
+			break;
+		sink->edid_length += AMDRDNA_EDID_BLOCK_BYTES;
+	}
+
+	/* The decode. */
+	error = amdrdna_edid_decode(sink->edid_bytes, sink->edid_length, &sink->edid);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the EDID is read. */
 	return 0;
 }
 
@@ -948,7 +1300,8 @@ sink_limit(
 	struct amdrdna_sink *sink)
 {
 	uint32_t limit;
-	uint32_t lanes;
+	uint32_t dp_limit;
+	uint32_t verified_khz;
 
 	/* No limit until the signal's. */
 	limit = SINK_NO_LIMIT_KHZ;
@@ -965,14 +1318,21 @@ sink_limit(
 		break;
 	case AMDRDNA_OUTPUT_DP:
 	case AMDRDNA_OUTPUT_DP_MST:
-		/* Lanes times the rate's symbols, each carrying a byte, over three bytes a pixel. */
-		lanes = sink->dpcd[DPCD_LANES] & DPCD_LANES_FIELD;
-		if (sink->dpcd_read && (uint64_t)lanes * sink->dpcd[DPCD_RATE] * DP_RATE_UNIT_KHZ / 10U / 3U < limit)
-			limit = (uint32_t)((uint64_t)lanes * sink->dpcd[DPCD_RATE] * DP_RATE_UNIT_KHZ / 10U / 3U);
+		/* What the link both ends run carries (and a converter's own clock), once the receiver is read. */
+		dp_limit = amdrdna_dp_limit_khz(&sink->dp);
+		if (sink->dpcd_read && dp_limit < limit)
+			limit = dp_limit;
 		break;
 	default:
 		limit = device->vbios_info.boot_display_clock_10khz * 10U;
 		break;
+	}
+
+	/* A setting a mode set failed above is not offered (the highest one seen aligned bounds the modes). */
+	if (sink->verified_rate_lanes != 0U) {
+		verified_khz = amdrdna_dp_verified_khz(sink->verified_rate_lanes);
+		if (verified_khz < limit)
+			limit = verified_khz;
 	}
 
 	/* The firmware already lit its mode on this link; do not underestimate below it. */
@@ -982,6 +1342,8 @@ sink_limit(
 		if (fw_khz > limit)
 			limit = (uint32_t)fw_khz;
 	}
+
+	/* The mode the firmware lit is carried whatever the signal's limit says. */
 	if (device->display.mode_known && device->display.firmware_mode.pixel_khz > limit)
 		limit = device->display.firmware_mode.pixel_khz;
 
@@ -993,8 +1355,9 @@ sink_limit(
 
 /*
  * Marks the listed modes the output shows: progressive, with known syncs,
- * inside the signal's limit, held by the display's frames (once stage A6
- * made them) and planned at the clocks the board runs.  Without the
+ * inside the signal's limit, held by the display's frames or the largest
+ * they grow to (once stage A6 made them) and planned at the clocks the board runs, or at the raised
+ * display and pipe clocks a mode set would give the mode.  Without the
  * clocks (their routine failed) the signal's limit alone decides.
  */
 static void
@@ -1007,6 +1370,10 @@ sink_carried(
 	const struct amdrdna_display *display;
 	const struct amdrdna_timing *mode;
 	uint32_t pitch;
+	uint32_t mode_pitch;
+	uint32_t display_khz;
+	uint32_t pipe_khz;
+	uint64_t mode_stride;
 	unsigned at;
 	int clock_error;
 	int error;
@@ -1018,6 +1385,8 @@ sink_carried(
 	if (clock_error != 0)
 		amdrdna_mark("A10 note: the board's clocks were not read (%d); the signal's limit alone decides", clock_error);
 	pitch = (device->gop.loader_stride != 0U) ? device->gop.loader_stride : (device->gop.pitch_word + 1U);
+	display_khz = input.display_khz;
+	pipe_khz = input.pipe_khz;
 
 	/* Each listed mode. */
 	for (at = 0U; at < sink->edid.mode_count; at++) {
@@ -1028,17 +1397,23 @@ sink_carried(
 		if (mode->h_pulse == 0U || mode->v_pulse == 0U)
 			continue;
 
-		/* The frames hold its rows and lines (once they exist). */
+		/* The frames hold its rows and lines, or can grow to (once they exist). */
 		if (display->frame_bytes != 0U) {
-			uint64_t mode_stride = (uint64_t)mode->width * SINK_PIXEL_BYTES;
-			if (mode_stride * mode->height > display->frame_bytes)
+			mode_stride = (uint64_t)mode->width * SINK_PIXEL_BYTES;
+			if (mode_stride * mode->height > display->frame_bytes &&
+			    mode_stride * mode->height > AMDRDNA_DISPLAY_FRAME_MOST)
 				continue;
 		}
 
-		/* The plan at the board's clocks. */
+		/* The plan at the board's clocks, raised as a mode set would raise them for this mode. */
 		if (clock_error == 0) {
-			amdrdna_mode_timing_input(mode, pitch, &input);
-			error = amdrdna_mode_plan(&input, &plan);
+			mode_pitch = pitch;
+			if (mode->width > mode_pitch)
+				mode_pitch = (mode->width + SINK_PITCH_PIXELS - 1U) & ~(SINK_PITCH_PIXELS - 1U);
+			amdrdna_mode_timing_input(mode, mode_pitch, &input);
+			input.display_khz = display_khz;
+			input.pipe_khz = pipe_khz;
+			error = amdrdna_mode_plan_lifted(device, &input, &plan);
 			if (error != 0)
 				continue;
 		}
@@ -1140,10 +1515,15 @@ i2c_read(
 	    count + 3U > I2C_BUFFER_BYTES)
 		return EINVAL;
 
+	/* Holds the AUX lock, so no AUX transfer switches the line's pad while the I2C engine has it. */
+	mutex_lock(&device->display.aux_lock);
+
 	/* The engine. */
 	error = i2c_take(device, line);
-	if (error != 0)
+	if (error != 0) {
+		mutex_unlock(&device->display.aux_lock);
 		return error;
+	}
 
 	/* The first transaction writes the offset and keeps the bus (no stop). */
 	sink_write(device, AMDRDNA_DCN_I2C_TRANSACTION, 0U, I2C_STOP_ON_NACK | I2C_START | (1U << I2C_BYTES_SHIFT));
@@ -1176,8 +1556,9 @@ i2c_read(
 		}
 	}
 
-	/* The engine given back. */
+	/* The engine given back, and the AUX lock released. */
 	i2c_give_back(device, line);
+	mutex_unlock(&device->display.aux_lock);
 	if (error != 0)
 		return error;
 
@@ -1337,120 +1718,6 @@ i2c_wait(
 	return 0;
 }
 
-/*
- * Reads count bytes (16 at most) of the DPCD at address over an AUX
- * channel (0 to 5) with one native read: the channel enabled and won, the
- * request's three header bytes and length, go, the reply's status byte,
- * then its bytes.
- *
- * Returns 0; EBUSY when the micro-controller has the channel; ENXIO when
- * the sink is unplugged; ETIMEDOUT when no reply came; EIO for a reply that
- * was bad or not an acknowledgement.
- *
- * Procedure referenced: Linux v6.19
- * drivers/gpu/drm/amd/display/dc/dce/dce_aux.c (acquire_engine,
- * submit_channel_request, get_channel_status, read_channel_reply,
- * release_engine).
- */
-static int
-aux_read(
-	struct amdrdna_device *device,
-	unsigned channel,
-	uint32_t address,
-	uint8_t *bytes,
-	unsigned count)
-{
-	uint32_t word;
-	uint32_t status;
-	uint32_t replied;
-	unsigned step;
-	unsigned index;
-	int error;
-
-	/* A read one request carries. */
-	if (channel >= AMDRDNA_DISPLAY_PIPES ||
-	    count == 0U ||
-	    count > AUX_BYTES_MAX)
-		return EINVAL;
-
-	/* The channel enabled, then won from the arbitration. */
-	word = sink_read(device, AMDRDNA_DCN_AUX_ARBITRATION, channel);
-	if (((word >> AUX_OWNER_SHIFT) & AUX_OWNER_FIELD) == AUX_OWNER_OTHER)
-		return EBUSY;
-	word = sink_read(device, AMDRDNA_DCN_AUX_CONTROL, channel);
-	if ((word & AUX_ENABLE) == 0U)
-		sink_write(device, AMDRDNA_DCN_AUX_CONTROL, channel, word | AUX_ENABLE);
-	word = sink_read(device, AMDRDNA_DCN_AUX_ARBITRATION, channel);
-	sink_write(device, AMDRDNA_DCN_AUX_ARBITRATION, channel, word | AUX_ASK);
-	word = sink_read(device, AMDRDNA_DCN_AUX_ARBITRATION, channel);
-	if (((word >> AUX_OWNER_SHIFT) & AUX_OWNER_FIELD) != AUX_OWNER_SOFTWARE) {
-		error = EBUSY;
-		goto give_back;
-	}
-
-	/* The last request's done acknowledged; four bytes to send (the header and the length), no delay. */
-	word = sink_read(device, AMDRDNA_DCN_AUX_INTERRUPT_CONTROL, channel);
-	sink_write(device, AMDRDNA_DCN_AUX_INTERRUPT_CONTROL, channel, word | AUX_DONE_ACK);
-	word = sink_read(device, AMDRDNA_DCN_AUX_SEND_CONTROL, channel);
-	word &= ~(AUX_DELAY_FIELD | AUX_SEND_FIELD);
-	word |= 4U << AUX_SEND_SHIFT;
-	sink_write(device, AMDRDNA_DCN_AUX_SEND_CONTROL, channel, word);
-
-	/* The header from index 0 (the command and address bits 19:16, 15:8, 7:0), then the length less one. */
-	sink_write(device, AMDRDNA_DCN_AUX_SEND_DATA, channel,
-	    AUX_NO_STEP | ((AUX_NATIVE_READ | ((address >> 16) & 0xfU)) << AUX_DATA_SHIFT));
-	sink_write(device, AMDRDNA_DCN_AUX_SEND_DATA, channel, ((address >> 8) & 0xffU) << AUX_DATA_SHIFT);
-	sink_write(device, AMDRDNA_DCN_AUX_SEND_DATA, channel, (address & 0xffU) << AUX_DATA_SHIFT);
-	sink_write(device, AMDRDNA_DCN_AUX_SEND_DATA, channel, (count - 1U) << AUX_DATA_SHIFT);
-
-	/* Go, and the wait for done. */
-	word = sink_read(device, AMDRDNA_DCN_AUX_SEND_CONTROL, channel);
-	sink_write(device, AMDRDNA_DCN_AUX_SEND_CONTROL, channel, word | AUX_GO);
-	status = 0U;
-	for (step = 0U; step < AUX_WAIT_STEPS; step++) {
-		status = sink_read(device, AMDRDNA_DCN_AUX_SEND_STATUS, channel);
-		if ((status & AUX_DONE) != 0U)
-			break;
-		kern_usleep_range(AUX_WAIT_STEP_US, AUX_WAIT_STEP_US * 2U);
-	}
-
-	/* How it ended. */
-	replied = (status >> AUX_REPLY_SHIFT) & AUX_REPLY_FIELD;
-	error = 0;
-	if ((status & AUX_DISCONNECTED) != 0U) {
-		error = ENXIO;
-	} else if ((status & AUX_DONE) == 0U || (status & AUX_TIMED_OUT) != 0U) {
-		error = ETIMEDOUT;
-	} else if ((status & AUX_BAD_REPLY) != 0U ||
-		   replied == 0U ||
-		   replied - 1U < count) {
-		error = EIO;
-	}
-
-	/* The reply: its status byte must acknowledge; then the bytes. */
-	if (error == 0) {
-		sink_write(device, AMDRDNA_DCN_AUX_SEND_DATA, channel, AUX_NO_STEP | AUX_DATA_READ);
-		word = sink_read(device, AMDRDNA_DCN_AUX_SEND_DATA, channel);
-		if ((((word & AUX_DATA_FIELD) >> AUX_DATA_SHIFT) >> 4) != AUX_REPLY_ACK)
-			error = EIO;
-	}
-	for (index = 0U; error == 0 && index < count; index++) {
-		word = sink_read(device, AMDRDNA_DCN_AUX_SEND_DATA, channel);
-		bytes[index] = (uint8_t)((word & AUX_DATA_FIELD) >> AUX_DATA_SHIFT);
-	}
-
-give_back:
-	/* The channel given back. */
-	word = sink_read(device, AMDRDNA_DCN_AUX_ARBITRATION, channel);
-	word &= ~AUX_ASK;
-	sink_write(device, AMDRDNA_DCN_AUX_ARBITRATION, channel, word | AUX_GIVE_BACK);
-	if (error != 0)
-		return error;
-
-	/* Succeeded: the bytes are read. */
-	return 0;
-}
-
 /* Names a connector kind for the log. */
 static const char *
 sink_connector_name(
@@ -1507,6 +1774,51 @@ sink_write(
 	if (index == 0U)
 		return;
 	amdrdna_write(device, index, value);
+}
+
+/* A register read of the AUX channel's engine. */
+static uint32_t
+sink_aux_read(
+	void *owner,
+	enum amdrdna_dcn_register which,
+	unsigned instance)
+{
+	struct amdrdna_device *device;
+	uint32_t value;
+
+	/* The device's display register. */
+	device = owner;
+	value = sink_read(device, which, instance);
+
+	/* Succeeded: its value. */
+	return value;
+}
+
+/* A register write of the AUX channel's engine. */
+static void
+sink_aux_write(
+	void *owner,
+	enum amdrdna_dcn_register which,
+	unsigned instance,
+	uint32_t value)
+{
+	struct amdrdna_device *device;
+
+	/* The device's display register. */
+	device = owner;
+	sink_write(device, which, instance, value);
+}
+
+/* A wait of the AUX channel's engine. */
+static void
+sink_aux_wait(
+	void *owner,
+	uint32_t microseconds)
+{
+	UNUSED_PARAMETER(owner);
+
+	/* At least that long. */
+	kern_usleep_range(microseconds, microseconds + microseconds / 8U + 1U);
 }
 
 /* A register read of the video BIOS's routines. */

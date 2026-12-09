@@ -265,6 +265,15 @@ _Static_assert(sizeof(struct gpu_telemetry_entry) == 88U,
  * driver.
  */
 #define HW_GPU_STAGES	11
+/*
+ * hw.tryboot (uint64_t): whether the next reset boots the trial
+ * configuration, on a board whose firmware has one (the Raspberry Pi 5's
+ * tryboot: the firmware reads tryboot.txt instead of config.txt once, then
+ * forgets the request).  1 when the next reset is a trial boot, 0 when it
+ * is not.  Only the superuser may write it, 1 to ask for the trial boot and
+ * 0 to take the request back.  ENODEV on a board without it.
+ */
+#define HW_TRYBOOT	12
 
 /*
  * net.tcpstats: each TCP socket's state and what it has done since it was

@@ -42,8 +42,8 @@
 /*
  * The video BIOS's routines (their places in the command list: the
  * encoder 4, the pixel clock 12, the transmitter 76), the encoder's stream
- * setup (15), the transmitter's off (0) and on (1), the modes DVI (2) and
- * HDMI (3), 8 bits a colour (2), four lanes, the first PHY PLL's number
+ * setup (15), the transmitter's off (0) and on (1), the modes DisplayPort
+ * (0), DVI (2) and HDMI (3), 8 bits a colour (2), four lanes, the first PHY PLL's number
  * (20), and the pixel clock routine's flags
  * (the crystal as the PLL's reference: 0).
  *
@@ -52,7 +52,7 @@
  * (struct atom_master_list_of_command_functions_v2_1: digxencodercontrol,
  * setpixelclock, dig1transmittercontrol; ATOM_ENCODER_CMD_STREAM_SETUP
  * 0x0F, ATOM_TRANSMITTER_ACTION_DISABLE 0, ATOM_TRANSMITTER_ACTION_ENABLE
- * 1, ATOM_ENCODER_MODE_DVI 2, ATOM_ENCODER_MODE_HDMI 3,
+ * 1, ATOM_ENCODER_MODE_DP 0, ATOM_ENCODER_MODE_DVI 2, ATOM_ENCODER_MODE_HDMI 3,
  * PANEL_8BIT_PER_COLOR 2, ATOM_COMBOPHY_PLL0 20,
  * PIXEL_CLOCK_V7_MISC_REF_DIV_SRC_XTALIN 0x00).
  */
@@ -62,6 +62,7 @@
 #define MODESET_STREAM_SETUP		0x0fU
 #define MODESET_TRANSMITTER_OFF		0U
 #define MODESET_TRANSMITTER_ON		1U
+#define MODESET_MODE_DP			0U
 #define MODESET_MODE_DVI		2U
 #define MODESET_MODE_HDMI		3U
 #define MODESET_EIGHT_BITS		2U
@@ -253,6 +254,41 @@
 #define MODESET_VCO_DEFAULT_KHZ		3850000U
 
 /*
+ * A change of the clock generator's dividers: the display clock's change
+ * done (bit 19) and the pipe clock's (bit 20), polled every 50 us for up
+ * to 100 ms and every 5 us for up to 500 us as the reference driver does.
+ *
+ * Values referenced: Linux v7.2
+ * drivers/gpu/drm/amd/include/asic_reg/dcn/dcn_2_0_0_sh_mask.h
+ * (DENTIST_DISPCLK_CNTL: DENTIST_DISPCLK_CHG_DONE, DENTIST_DPPCLK_CHG_DONE)
+ * and drivers/gpu/drm/amd/display/dc/clk_mgr/dcn20/dcn20_clk_mgr.c
+ * (dcn20_update_clocks_update_dentist).
+ */
+#define MODESET_DISPLAY_CHANGE_DONE	0x00080000U
+#define MODESET_PIPE_CHANGE_DONE	0x00100000U
+#define MODESET_DISPLAY_CHANGE_STEP_US	50U
+#define MODESET_DISPLAY_CHANGE_WAIT_US	100000U
+#define MODESET_PIPE_CHANGE_STEP_US	5U
+#define MODESET_PIPE_CHANGE_WAIT_US	500U
+
+/*
+ * The power side's messages for the display clock: the hard minimum
+ * (which gives the clock's voltage; the clock in the high 16 bits, MHz in
+ * the low 16), the display clock's number, and the level index that asks
+ * how many levels a clock has.
+ *
+ * Values referenced: Linux v7.2
+ * drivers/gpu/drm/amd/pm/swsmu/inc/pmfw_if/smu_v11_0_ppsmc.h
+ * (PPSMC_MSG_SetHardMinByFreq),
+ * drivers/gpu/drm/amd/pm/swsmu/inc/pmfw_if/smu11_driver_if_navi10.h
+ * (PPCLK_DISPCLK) and drivers/gpu/drm/amd/pm/swsmu/smu11/smu_v11_0.c
+ * (smu_v11_0_display_clock_voltage_request, smu_v11_0_get_dpm_level_count).
+ */
+#define MODESET_SMU_FLOOR		0x1cU
+#define MODESET_SMU_DISPLAY_CLOCK	6U
+#define MODESET_SMU_LEVEL_COUNT		0xffU
+
+/*
  * The video BIOS's clock routine (its place in the command list: 41), its
  * frequency command (0), and the clocks read through it: the data return
  * clock (PLL 0, clock 5) and the memory clock (PLL 1, clock 0).
@@ -296,6 +332,9 @@
 #define MODESET_SAME_REFRESH_MILLIHZ	500U
 #define MODESET_PIXEL_BYTES		4U
 
+/* The pitch of a frame wider than the firmware's surface: a whole 64 pixels (256 bytes, the stride the present takes). */
+#define MODESET_PITCH_PIXELS		64U
+
 /* What a mode set works with: the output's mode word and the timing generator, plane and pixel processor. */
 struct modeset_pipe {
 	uint32_t mode;
@@ -303,6 +342,8 @@ struct modeset_pipe {
 	unsigned plane;
 	unsigned pixel;
 	const struct amdrdna_sink *sink;
+	bool dp;
+	struct amdrdna_dp_pipe port;
 };
 
 /* What a check of the picture found: the frames, the underflow bits and the CRC. */
@@ -346,9 +387,18 @@ static void modeset_listed(const struct amdrdna_sink *sink, struct amdrdna_timin
 static bool modeset_good(const struct modeset_check *check);
 static int modeset_bios_clock(struct amdrdna_device *device, uint32_t pll, uint32_t clock, uint32_t *khz);
 static uint32_t modeset_divider(uint32_t id);
+static uint32_t modeset_divider_id(uint32_t quarters);
+static uint32_t modeset_vco_khz(struct amdrdna_device *device);
+static int modeset_clocks_raise(struct amdrdna_device *device, const struct amdrdna_mode_plan_input *input);
 static void modeset_timing_now(struct amdrdna_device *device, const struct modeset_pipe *pipe, struct amdrdna_timing *timing);
 static const struct amdrdna_timing *modeset_other(struct amdrdna_device *device, const struct modeset_pipe *pipe, const struct amdrdna_timing *now);
 static int modeset_switch(struct amdrdna_device *device, const struct modeset_pipe *pipe, const struct amdrdna_timing *timing, const struct amdrdna_mode_plan *plan, uint32_t reference_khz, uint32_t pitch_pixels);
+static int modeset_switch_dp(struct amdrdna_device *device, const struct modeset_pipe *pipe, const struct amdrdna_timing *timing, const struct amdrdna_mode_plan *plan, uint32_t reference_khz, uint32_t pitch_pixels);
+static int modeset_output_dp(struct amdrdna_device *device, const struct modeset_pipe *pipe, const struct amdrdna_timing *now, bool on);
+static void modeset_dp_restore(struct amdrdna_device *device, const struct modeset_pipe *pipe, const struct amdrdna_timing *before);
+static void modeset_stop(struct amdrdna_device *device, const struct modeset_pipe *pipe);
+static void modeset_start(struct amdrdna_device *device, const struct modeset_pipe *pipe);
+static void modeset_program(struct amdrdna_device *device, const struct modeset_pipe *pipe, const struct amdrdna_timing *timing, const struct amdrdna_mode_plan *plan, uint32_t reference_khz, uint32_t pitch_pixels);
 static void modeset_timing(struct amdrdna_device *device, const struct modeset_pipe *pipe, const struct amdrdna_timing *timing);
 static void modeset_sizes(struct amdrdna_device *device, const struct modeset_pipe *pipe, const struct amdrdna_timing *timing);
 static void modeset_sync(struct amdrdna_device *device, const struct modeset_pipe *pipe, const struct amdrdna_timing *timing, const struct amdrdna_mode_plan *plan);
@@ -372,7 +422,7 @@ static void modeset_write(struct amdrdna_device *device, enum amdrdna_dcn_regist
  * whole sequence.
  *
  * Returns 0; ENOENT before stage A10 read the output's path; ENOTSUP for
- * an output that is not TMDS; ERANGE when the plan refuses the firmware's
+ * an output that is neither TMDS nor DisplayPort SST; ERANGE when the plan refuses the firmware's
  * mode or no other mode fits; EIO when a clock reads 0, a step underflows
  * or the picture stops; or the error of a video BIOS routine.
  *
@@ -591,12 +641,8 @@ amdrdna_mode_clocks(
 	if ((word & MODESET_TIMER_DIVIDER_FIELD) == 2U)
 		input->reference_khz = crystal_khz / 2U;
 
-	/* The display clock generator's VCO: its multiplier (9 integer bits, 16 fraction bits) times 100 MHz. */
-	word = amdrdna_read(device, MODESET_VCO_REGISTER);
-	vco_khz = (word & MODESET_VCO_WHOLE_FIELD) * MODESET_VCO_REFERENCE_KHZ;
-	vco_khz += (uint32_t)(((uint64_t)(word >> MODESET_VCO_FRACTION_SHIFT) * MODESET_VCO_REFERENCE_KHZ) >> 16);
-	if (vco_khz == 0U)
-		vco_khz = MODESET_VCO_DEFAULT_KHZ;
+	/* The display clock generator's VCO. */
+	vco_khz = modeset_vco_khz(device);
 
 	/* The display and pipe clocks: the VCO over each divider (in quarters). */
 	word = modeset_read(device, AMDRDNA_DCN_DISPLAY_CLOCK_DIVIDER, 0U);
@@ -654,7 +700,7 @@ amdrdna_mode_timing_input(
  * caller holds the display's mode lock.
  *
  * Returns 0; ENOENT before stage A10 read the output's path; ENOTSUP for
- * an output that is not TMDS.
+ * an output that is neither TMDS nor DisplayPort SST.
  */
 int
 amdrdna_mode_current(
@@ -685,14 +731,16 @@ amdrdna_mode_current(
 }
 
 /*
- * Sets a mode on the firmware's TMDS output by the whole sequence (the
- * picture dark for a third of a second) and makes it the display's mode;
- * the surface, its rows and the frames stay.  The caller holds the node's
- * display lock when the node exists, and the display's mode lock.
+ * Sets a mode on the firmware's TMDS or DisplayPort output by the whole
+ * sequence and makes it the display's mode: the display and pipe clocks
+ * are raised first when the mode needs it, and the frames grown (with
+ * rows of the mode's width) when it is larger than they are.  The caller
+ * holds the node's display lock when the node exists, and the display's
+ * mode lock.
  *
  * Returns 0; ENOENT or ENOTSUP as amdrdna_mode_current() does; ERANGE for
- * a mode larger than the frames or one the plan refuses at the board's
- * clocks; EIO when the picture stops or underflows after the set; or the
+ * a mode larger than the frames grow to or one the plan refuses even at
+ * the raised clocks; EIO when the picture stops or underflows after the set; or the
  * error of a video BIOS routine.
  *
  * Procedure referenced: Linux v6.19
@@ -714,6 +762,7 @@ amdrdna_mode_set(
 	struct modeset_pipe pipe;
 	uint32_t pitch_pixels;
 	uint32_t effective_stride;
+	uint64_t frame_needed;
 	bool good;
 	int error;
 
@@ -732,11 +781,17 @@ amdrdna_mode_set(
 	    ((device->gop.loader_stride != 0U) ? device->gop.loader_stride : (device->gop.pitch_word + 1U));
 	if (pitch_pixels == 0U)
 		return EINVAL;
-	effective_stride = pitch_pixels * MODESET_PIXEL_BYTES;
 
-	/* A mode the frames hold: its rows in the active stride, its lines in a frame. */
+	/* A copied frame wider than the firmware's surface gets rows of its own width. */
+	if (stride == 0U && timing->width > pitch_pixels)
+		pitch_pixels = (timing->width + MODESET_PITCH_PIXELS - 1U) & ~(MODESET_PITCH_PIXELS - 1U);
+	effective_stride = pitch_pixels * MODESET_PIXEL_BYTES;
+	frame_needed = (uint64_t)effective_stride * timing->height;
+
+	/* A mode the frames hold or can grow to: its rows in the active stride, its lines in a frame. */
 	if ((uint64_t)timing->width * MODESET_PIXEL_BYTES > effective_stride ||
-	    (uint64_t)effective_stride * timing->height > display->frame_bytes) {
+	    display->frame_bytes == 0U ||
+	    frame_needed > AMDRDNA_DISPLAY_FRAME_MOST) {
 		amdrdna_mark("mode set refused: %ux%u (stride %u) is larger than the frames",
 		    timing->width, timing->height, (unsigned)effective_stride);
 		return ERANGE;
@@ -747,31 +802,63 @@ amdrdna_mode_set(
 	error = modeset_input(device, timing, pitch_pixels, &input);
 	if (error != 0)
 		return error;
-	error = amdrdna_mode_plan(&input, &plan);
+	error = amdrdna_mode_plan_lifted(device, &input, &plan);
 	if (error != 0) {
 		amdrdna_mark("mode set refused: the plan refuses %ux%u at %ukHz (%d)", timing->width, timing->height,
 		    (unsigned)timing->pixel_khz, error);
 		return ERANGE;
 	}
 
+	/* The display and pipe clocks the plan was worked out with, raised before anything changes. */
+	error = modeset_clocks_raise(device, &input);
+	if (error != 0)
+		return error;
+
+	/* The frames grown when the mode is larger than they are. */
+	if (frame_needed > display->frame_bytes) {
+		error = amdrdna_display_frames_grow(device, frame_needed);
+		if (error != 0) {
+			amdrdna_mark("mode set refused: %ux%u needs frames of %lluB (%d)", timing->width, timing->height,
+			    (unsigned long long)frame_needed, error);
+			return ERANGE;
+		}
+	}
+
 	/* The whole sequence, then a look at the picture. */
 	error = modeset_switch(device, &pipe, timing, &plan, input.reference_khz, pitch_pixels);
 	modeset_look(device, &pipe, timing, MODESET_GOOD_FRAMES, &check);
+	good = modeset_good(&check);
 
-	/* The timing generator runs the new mode whatever happened; the output is lit. */
+	/*
+	 * A DisplayPort mode that did not come up leaves the monitor without a
+	 * picture (unlike a TMDS output the link does not come back by itself):
+	 * the mode shown before is set again, once, and the failure reported.
+	 */
+	if (pipe.dp && (error != 0 || !good)) {
+		amdrdna_mark("mode set fail: %ux%u on the DisplayPort link (%d) frames=%u underflow=%u/%u; the mode shown before is set again",
+		    timing->width, timing->height, error, (unsigned)check.frames, (unsigned)check.underflow,
+		    (unsigned)check.timing_underflow);
+		if (error == 0)
+			error = EIO;
+		modeset_dp_restore(device, &pipe, &now);
+		return error;
+	}
+
+	/* The timing generator runs the new mode whatever happened; the output is lit (a DisplayPort output on a trained link). */
 	display->mode = *timing;
 	display->width = timing->width;
 	display->height = timing->height;
 	display->stride = effective_stride;
 	display->refresh_millihz = timing->refresh_millihz;
 	display->output_dark = false;
+	if (pipe.dp && !display->link.good)
+		display->output_dark = true;
 
 	/* Reports a routine that failed, or a picture that stopped. */
 	if (error != 0) {
 		amdrdna_mark("mode set fail: %ux%u, a routine failed (%d)", timing->width, timing->height, error);
 		return error;
 	}
-	good = modeset_good(&check);
 	if (!good) {
 		amdrdna_mark("mode set fail: %ux%u frames=%u underflow=%u/%u", timing->width, timing->height, (unsigned)check.frames,
 		    (unsigned)check.underflow, (unsigned)check.timing_underflow);
@@ -895,6 +982,14 @@ amdrdna_mode_output(
 		return error;
 	pixel_10khz = (now.pixel_khz + 5U) / 10U;
 
+	/* The DisplayPort output has its own off and on (the link and the stream). */
+	if (pipe.dp) {
+		error = modeset_output_dp(device, &pipe, &now, on);
+		if (error != 0)
+			return error;
+		return 0;
+	}
+
 	/* Off: the picture blanked, the transmitter off; the output counts as dark whatever the routine said. */
 	if (!on) {
 		modeset_blank(device, &pipe, true);
@@ -917,6 +1012,181 @@ amdrdna_mode_output(
 	return 0;
 }
 
+/*
+ * Reads the levels the power side runs the display clock at (or, when it
+ * does not run them, the levels the board's power table lists) and keeps
+ * the highest as the display clock's ceiling, the clock a mode set may
+ * raise the display and pipe clocks to.  Without either the ceiling stays
+ * 0 and the clocks are never raised.
+ *
+ * Procedure referenced: Linux v7.2
+ * drivers/gpu/drm/amd/pm/swsmu/smu11/navi10_ppt.c
+ * (navi10_set_default_dpm_table: the display clock's table) and
+ * smu11/smu_v11_0.c (smu_v11_0_display_clock_voltage_request: no voltage
+ * request while the display clock's levels are off).
+ */
+void
+amdrdna_mode_clock_levels(
+	struct amdrdna_device *device)
+{
+	const uint16_t *levels;
+	unsigned at;
+	uint32_t count;
+	uint32_t lowest;
+	uint32_t highest;
+	int error;
+
+	/* How many levels, the lowest and the highest. */
+	count = 0U;
+	lowest = 0U;
+	highest = 0U;
+	error = amdrdna_smu_clock_level(device, MODESET_SMU_DISPLAY_CLOCK, MODESET_SMU_LEVEL_COUNT, &count);
+	if (error == 0 && count == 0U)
+		error = EIO;
+	if (error == 0)
+		error = amdrdna_smu_clock_level(device, MODESET_SMU_DISPLAY_CLOCK, 0U, &lowest);
+	if (error == 0)
+		error = amdrdna_smu_clock_level(device, MODESET_SMU_DISPLAY_CLOCK, count - 1U, &highest);
+
+	/* The power side's levels: the highest is the ceiling. */
+	if (error == 0) {
+		device->display.clock_ceiling_khz = highest * 1000U;
+		amdrdna_mark("display clock levels: %u from %u to %uMHz", (unsigned)count, (unsigned)lowest, (unsigned)highest);
+		return;
+	}
+
+	/*
+	 * The power side does not run the display clock's levels (the voltage
+	 * then stays where the firmware left it, as with the reference driver
+	 * when the display clock's levels are off): the board's power table
+	 * lists them, and its highest is the ceiling.
+	 */
+	device->display.clock_ceiling_khz = 0U;
+	if (!device->thermal.table_built) {
+		amdrdna_mark("display clock levels: not read (%d) and no power table; the display clock stays as the firmware set it", error);
+		return;
+	}
+
+	/* Takes the highest level of the power table as the ceiling. */
+	levels = device->thermal.limits.display_levels_mhz;
+	for (at = 0U; at < AMDRDNA_POWER_DISPLAY_LEVELS; at++) {
+		if (levels[at] > highest)
+			highest = levels[at];
+	}
+
+	/* The highest of them is the ceiling. */
+	device->display.clock_ceiling_khz = highest * 1000U;
+
+	/* Says which levels the ceiling comes from. */
+	amdrdna_mark("display clock levels: the power side's not read (%d); the power table's %u %u %u %u %u %u %u %u MHz",
+	    error,
+	    (unsigned)levels[0],
+	    (unsigned)levels[1],
+	    (unsigned)levels[2],
+	    (unsigned)levels[3],
+	    (unsigned)levels[4],
+	    (unsigned)levels[5],
+	    (unsigned)levels[6],
+	    (unsigned)levels[7]);
+}
+
+/*
+ * Works out the display plan of a plan's input, raising its display and
+ * pipe clocks when the board's are too slow: first to the display clock
+ * the pixel clock needs (at a step of the clock generator), then through
+ * the display clock's states the reference driver plans this engine with,
+ * up to the display clock's ceiling, until the plan takes the mode.  The
+ * input keeps the clocks of the plan that worked (the board's when none
+ * did), which a mode set then raises the board's clocks to.
+ *
+ * Returns 0, or the plan's error at the board's clocks.
+ *
+ * Values referenced: Linux v7.2
+ * drivers/gpu/drm/amd/display/dc/dml/dcn20/dcn20_fpu.c (dcn2_0_soc: the
+ * display clock of each state, 513, 642, 734, 1100 and 1284 MHz).
+ */
+int
+amdrdna_mode_plan_lifted(
+	struct amdrdna_device *device,
+	struct amdrdna_mode_plan_input *input,
+	struct amdrdna_mode_plan *plan)
+{
+	static const uint32_t states_mhz[] = { 513U, 642U, 734U, 1100U, 1284U };
+	uint32_t candidates[1U + sizeof(states_mhz) / sizeof(states_mhz[0])];
+	uint32_t base_display_khz;
+	uint32_t base_pipe_khz;
+	uint32_t quarters;
+	uint32_t id;
+	uint32_t divider;
+	uint32_t vco_khz;
+	uint32_t ceiling_khz;
+	unsigned count;
+	unsigned at;
+	int first_error;
+	int error;
+
+	/* The plan at the board's clocks first. */
+	first_error = amdrdna_mode_plan(input, plan);
+	if (first_error == 0)
+		return 0;
+
+	/* No ceiling: the clocks are not raised. */
+	ceiling_khz = device->display.clock_ceiling_khz;
+	if (ceiling_khz == 0U)
+		return first_error;
+
+	/* The candidates: the step the pixel clock needs, then each state's step that is not slower. */
+	vco_khz = modeset_vco_khz(device);
+	count = 0U;
+	quarters = amdrdna_mode_display_quarters(input->pixel_khz);
+	if (quarters != 0U) {
+		id = modeset_divider_id(quarters);
+		divider = modeset_divider(id);
+		candidates[count] = (uint32_t)((uint64_t)vco_khz * 4U / divider);
+		count++;
+	}
+
+	/* Each state's display clock, as the step of the generator at or above it. */
+	for (at = 0U; at < sizeof(states_mhz) / sizeof(states_mhz[0]); at++) {
+		quarters = (uint32_t)((uint64_t)vco_khz * 4U / (states_mhz[at] * 1000U));
+		id = modeset_divider_id(quarters);
+		divider = modeset_divider(id);
+		candidates[count] = (uint32_t)((uint64_t)vco_khz * 4U / divider);
+		count++;
+	}
+
+	/* Each faster candidate within the ceiling, until the plan takes the mode. */
+	base_display_khz = input->display_khz;
+	base_pipe_khz = input->pipe_khz;
+	for (at = 0U; at < count; at++) {
+		if (candidates[at] > ceiling_khz)
+			continue;
+		if (candidates[at] <= base_display_khz && candidates[at] <= base_pipe_khz)
+			continue;
+
+		/* The clocks raised to the candidate (a faster one of the board's stays). */
+		input->display_khz = base_display_khz;
+		if (candidates[at] > input->display_khz)
+			input->display_khz = candidates[at];
+		input->pipe_khz = base_pipe_khz;
+		if (candidates[at] > input->pipe_khz)
+			input->pipe_khz = candidates[at];
+		error = amdrdna_mode_plan(input, plan);
+		if (error == 0)
+			return 0;
+	}
+
+	/* No candidate worked: the board's clocks again, and the plan's answer at them. */
+	input->display_khz = base_display_khz;
+	input->pipe_khz = base_pipe_khz;
+	error = amdrdna_mode_plan(input, plan);
+	if (error != 0)
+		return first_error;
+
+	/* Succeeded: the plan at the board's clocks. */
+	return 0;
+}
+
 /* Tells whether a look at the picture was good: 30 frames at least and no underflow. */
 static bool
 modeset_good(
@@ -935,14 +1205,17 @@ modeset_good(
 }
 
 /*
- * Finds the pipe the firmware lit and its output's mode: a TMDS output
- * stage A10 read the path of.  Returns 0, ENOENT or ENOTSUP.
+ * Finds the pipe the firmware lit and its output's mode: a TMDS or a
+ * DisplayPort SST output stage A10 read the path of.  Returns 0, ENOENT
+ * or ENOTSUP.
  */
 static int
 modeset_pipe(
 	struct amdrdna_device *device,
 	struct modeset_pipe *pipe)
 {
+	int error;
+
 	/* Stage A10's path of a lit output. */
 	pipe->sink = amdrdna_sink_ready(device);
 	if (pipe->sink == NULL || !device->gop.has_output) {
@@ -950,14 +1223,27 @@ modeset_pipe(
 		return ENOENT;
 	}
 
-	/* A TMDS output. */
+	/* A TMDS output, or a DisplayPort SST output whose receiver was read. */
+	pipe->dp = false;
 	if (device->gop.output_kind == AMDRDNA_OUTPUT_DVI) {
 		pipe->mode = MODESET_MODE_DVI;
 	} else if (device->gop.output_kind == AMDRDNA_OUTPUT_HDMI) {
 		pipe->mode = MODESET_MODE_HDMI;
+	} else if (device->gop.output_kind == AMDRDNA_OUTPUT_DP) {
+		pipe->mode = MODESET_MODE_DP;
+		pipe->dp = true;
 	} else {
-		amdrdna_mark("mode set note: output kind %u is not TMDS", device->gop.output_kind);
+		amdrdna_mark("mode set note: output kind %u is neither TMDS nor DisplayPort SST", device->gop.output_kind);
 		return ENOTSUP;
+	}
+
+	/* The DisplayPort output's parts. */
+	if (pipe->dp) {
+		error = amdrdna_dp_pipe_of(device, &pipe->port);
+		if (error != 0) {
+			amdrdna_mark("mode set note: the DisplayPort output's parts are not known (%d)", error);
+			return error;
+		}
 	}
 
 	/* The timing generator, the plane and its pixel processor (the plane's number). */
@@ -1088,6 +1374,158 @@ modeset_divider(
 
 	/* Succeeded: the last range. */
 	return 248U + 264U * (id - 0x7eU);
+}
+
+/*
+ * Gives the clock generator's divider id of a divider in quarters: the id
+ * of the largest divider the generator has that is not larger, so the
+ * clock is not slower than asked.
+ *
+ * Procedure referenced: Linux v7.2
+ * drivers/gpu/drm/amd/display/dc/clk_mgr/dcn20/dcn20_clk_mgr.c
+ * (dentist_get_did_from_divider).
+ */
+static uint32_t
+modeset_divider_id(
+	uint32_t quarters)
+{
+	/* Below the first range: its first id. */
+	if (quarters < 8U)
+		return 0x08U;
+
+	/* One id a quarter, two quarters an id, four quarters an id. */
+	if (quarters < 64U)
+		return quarters;
+	if (quarters < 128U)
+		return 0x40U + (quarters - 64U) / 2U;
+	if (quarters < 248U)
+		return 0x60U + (quarters - 128U) / 4U;
+
+	/* Succeeded: the last range's first id. */
+	return 0x7eU;
+}
+
+/* Reads the display clock generator's VCO: its multiplier (9 integer bits, 16 fraction bits) times 100 MHz. */
+static uint32_t
+modeset_vco_khz(
+	struct amdrdna_device *device)
+{
+	uint32_t word;
+	uint32_t vco_khz;
+
+	/* The multiplier's whole and fraction parts times the reference. */
+	word = amdrdna_read(device, MODESET_VCO_REGISTER);
+	vco_khz = (word & MODESET_VCO_WHOLE_FIELD) * MODESET_VCO_REFERENCE_KHZ;
+	vco_khz += (uint32_t)(((uint64_t)(word >> MODESET_VCO_FRACTION_SHIFT) * MODESET_VCO_REFERENCE_KHZ) >> 16);
+	if (vco_khz == 0U)
+		vco_khz = MODESET_VCO_DEFAULT_KHZ;
+
+	/* Succeeded: the VCO. */
+	return vco_khz;
+}
+
+/*
+ * Raises the board's display and pipe clocks to a plan input's, when they
+ * are slower: the display clock's voltage first (the power side's floor;
+ * a refusal is only said, the voltage then stays where the firmware left
+ * it), then the display clock's divider and the pipe clock's, each waited
+ * for.  Clocks are never lowered here.  Returns 0, or EIO when a divider's
+ * change did not finish.
+ *
+ * Procedure referenced: Linux v7.2
+ * drivers/gpu/drm/amd/display/dc/clk_mgr/dcn20/dcn20_clk_mgr.c
+ * (dcn2_update_clocks: the voltage by the display clock before the
+ * dividers; dcn20_update_clocks_update_dentist).
+ */
+static int
+modeset_clocks_raise(
+	struct amdrdna_device *device,
+	const struct amdrdna_mode_plan_input *input)
+{
+	struct amdrdna_mode_plan_input now;
+	uint32_t vco_khz;
+	uint32_t display_quarters;
+	uint32_t pipe_quarters;
+	uint32_t display_id;
+	uint32_t pipe_id;
+	uint32_t word;
+	uint32_t mhz;
+	unsigned waited;
+	int floor_error;
+	int error;
+
+	/* The clocks the board runs now; nothing to do when they are as fast. */
+	kern_memset(&now, 0, sizeof(now));
+	error = amdrdna_mode_clocks(device, &now);
+	if (error != 0)
+		return error;
+	if (input->display_khz <= now.display_khz && input->pipe_khz <= now.pipe_khz)
+		return 0;
+
+	/* The voltage of the faster clock, in whole MHz. */
+	mhz = input->display_khz;
+	if (input->pipe_khz > mhz)
+		mhz = input->pipe_khz;
+	mhz = (mhz + 999U) / 1000U;
+	floor_error = amdrdna_smu_message(device, MODESET_SMU_FLOOR, (MODESET_SMU_DISPLAY_CLOCK << 16) | mhz, NULL);
+	if (floor_error != 0)
+		amdrdna_mark("display clocks note: the display clock's floor of %uMHz was refused (%d)", (unsigned)mhz, floor_error);
+
+	/* The dividers of the two clocks (the VCO in quarters over each clock, rounded to the nearest). */
+	vco_khz = modeset_vco_khz(device);
+	display_quarters = (uint32_t)(((uint64_t)vco_khz * 4U + input->display_khz / 2U) / input->display_khz);
+	display_id = modeset_divider_id(display_quarters);
+	pipe_quarters = (uint32_t)(((uint64_t)vco_khz * 4U + input->pipe_khz / 2U) / input->pipe_khz);
+	pipe_id = modeset_divider_id(pipe_quarters);
+
+	/* The display clock's divider, then its change waited for. */
+	if (input->display_khz > now.display_khz) {
+		word = modeset_read(device, AMDRDNA_DCN_DISPLAY_CLOCK_DIVIDER, 0U);
+		word &= ~MODESET_DISPLAY_DIVIDER_FIELD;
+		modeset_write(device, AMDRDNA_DCN_DISPLAY_CLOCK_DIVIDER, 0U, word | display_id);
+		for (waited = 0U; waited < MODESET_DISPLAY_CHANGE_WAIT_US; waited += MODESET_DISPLAY_CHANGE_STEP_US) {
+			kern_usleep_range(MODESET_DISPLAY_CHANGE_STEP_US, MODESET_DISPLAY_CHANGE_STEP_US * 2U);
+			word = modeset_read(device, AMDRDNA_DCN_DISPLAY_CLOCK_DIVIDER, 0U);
+			if ((word & MODESET_DISPLAY_CHANGE_DONE) != 0U)
+				break;
+		}
+
+		/* A change that never finished fails the raise. */
+		if ((word & MODESET_DISPLAY_CHANGE_DONE) == 0U) {
+			amdrdna_mark("display clocks fail: the display clock's change did not finish (0x%08x)", (unsigned)word);
+			return EIO;
+		}
+	}
+
+	/* The pipe clock's divider, then its change waited for. */
+	if (input->pipe_khz > now.pipe_khz) {
+		word = modeset_read(device, AMDRDNA_DCN_DISPLAY_CLOCK_DIVIDER, 0U);
+		word &= ~(MODESET_PIPE_DIVIDER_FIELD << MODESET_PIPE_DIVIDER_SHIFT);
+		modeset_write(device, AMDRDNA_DCN_DISPLAY_CLOCK_DIVIDER, 0U, word | (pipe_id << MODESET_PIPE_DIVIDER_SHIFT));
+		for (waited = 0U; waited < MODESET_PIPE_CHANGE_WAIT_US; waited += MODESET_PIPE_CHANGE_STEP_US) {
+			kern_usleep_range(MODESET_PIPE_CHANGE_STEP_US, MODESET_PIPE_CHANGE_STEP_US * 2U);
+			word = modeset_read(device, AMDRDNA_DCN_DISPLAY_CLOCK_DIVIDER, 0U);
+			if ((word & MODESET_PIPE_CHANGE_DONE) != 0U)
+				break;
+		}
+
+		/* A change that never finished fails the raise. */
+		if ((word & MODESET_PIPE_CHANGE_DONE) == 0U) {
+			amdrdna_mark("display clocks fail: the pipe clock's change did not finish (0x%08x)", (unsigned)word);
+			return EIO;
+		}
+	}
+
+	/* Says what the clocks run at now. */
+	amdrdna_mark("display clocks raised: display %u -> %ukHz, pipe %u -> %ukHz, word 0x%08x",
+	    (unsigned)now.display_khz,
+	    (unsigned)input->display_khz,
+	    (unsigned)now.pipe_khz,
+	    (unsigned)input->pipe_khz,
+	    (unsigned)word);
+
+	/* Succeeded: the clocks are raised. */
+	return 0;
 }
 
 /* Reads the timing the timing generator runs: its totals, blanks, syncs and polarities, and the measured refresh. */
@@ -1224,12 +1662,17 @@ modeset_switch(
 {
 	struct amdrdna_pixel_clock_command clock;
 	uint32_t words[AMDRDNA_COMMAND_WORDS];
-	uint32_t word;
 	uint32_t pixel_10khz;
-	unsigned long irq;
-	unsigned waited;
 	int error;
 	int step;
+
+	/* The DisplayPort output has its own sequence (the link and the stream). */
+	if (pipe->dp) {
+		error = modeset_switch_dp(device, pipe, timing, plan, reference_khz, pitch_pixels);
+		if (error != 0)
+			return error;
+		return 0;
+	}
 
 	/* The picture blanked and the transmitter off. */
 	pixel_10khz = (timing->pixel_khz + 5U) / 10U;
@@ -1237,18 +1680,8 @@ modeset_switch(
 	modeset_note(device, pipe, "transmitter_off");
 	error = modeset_output(device, pipe, MODESET_TRANSMITTER_OFF, pixel_10khz);
 
-	/* The timing generator stopped at the end of the blank's first line, and its vertical generator. */
-	word = modeset_read(device, AMDRDNA_DCN_TIMING_CONTROL, pipe->timing);
-	word = (word & ~MODESET_MASTER_ENABLE) | MODESET_DISABLE_POINT;
-	modeset_write(device, AMDRDNA_DCN_TIMING_CONTROL, pipe->timing, word);
-	word = modeset_read(device, AMDRDNA_DCN_VERTICAL_GENERATOR, pipe->timing);
-	modeset_write(device, AMDRDNA_DCN_VERTICAL_GENERATOR, pipe->timing, word & ~MODESET_VERTICAL_ENABLE);
-	for (waited = 0U; waited < MODESET_WAIT_US; waited += MODESET_STEP_US) {
-		word = modeset_read(device, AMDRDNA_DCN_TIMING_CLOCK_CONTROL, pipe->timing);
-		if ((word & MODESET_TIMING_BUSY) == 0U)
-			break;
-		kern_usleep_range(MODESET_STEP_US, MODESET_STEP_US * 2U);
-	}
+	/* The timing generator stopped. */
+	modeset_stop(device, pipe);
 
 	/*
 	 * The pixel clock on the first PHY PLL, for this timing generator, the
@@ -1272,31 +1705,9 @@ modeset_switch(
 		error = step;
 	modeset_note(device, pipe, "clock");
 
-	/* The timing, the sizes, the plane, the watermarks and the global sync. */
-	modeset_timing(device, pipe, timing);
-	modeset_sizes(device, pipe, timing);
-	modeset_plane(device, pipe, plan, pitch_pixels);
-	modeset_marks(device, plan, reference_khz);
-	modeset_sync(device, pipe, timing, plan);
-
-	/* The timing generator's frame counter starts again: the refresh count takes its next reading as a new base. */
-	irq = spin_lock_irqsave(&device->display.lock);
-
-	device->display.frame_valid = false;
-
-	spin_unlock_irqrestore(&device->display.lock, irq);
-
-	/* The timing generator started: its vertical generator first, then the master enable. */
-	word = modeset_read(device, AMDRDNA_DCN_VERTICAL_GENERATOR, pipe->timing);
-	modeset_write(device, AMDRDNA_DCN_VERTICAL_GENERATOR, pipe->timing, word | MODESET_VERTICAL_ENABLE);
-	word = modeset_read(device, AMDRDNA_DCN_TIMING_CONTROL, pipe->timing);
-	modeset_write(device, AMDRDNA_DCN_TIMING_CONTROL, pipe->timing, word | MODESET_DISABLE_POINT | MODESET_MASTER_ENABLE);
-	for (waited = 0U; waited < MODESET_WAIT_US; waited += MODESET_STEP_US) {
-		word = modeset_read(device, AMDRDNA_DCN_TIMING_CONTROL, pipe->timing);
-		if ((word & MODESET_MASTER_STATE) != 0U)
-			break;
-		kern_usleep_range(MODESET_STEP_US, MODESET_STEP_US * 2U);
-	}
+	/* The timing, the sizes, the plane, the watermarks and the global sync; then the timing generator started. */
+	modeset_program(device, pipe, timing, plan, reference_khz, pitch_pixels);
+	modeset_start(device, pipe);
 	modeset_note(device, pipe, "started");
 
 	/* The monitor without a signal a while, then the stream and the transmitter, two frames, and the picture. */
@@ -1315,6 +1726,288 @@ modeset_switch(
 
 	/* Succeeded: the mode is set. */
 	return 0;
+}
+
+/*
+ * Sets a mode on the DisplayPort output: the picture blanked and the
+ * stream off; the link kept when it is still aligned and carries the new
+ * mode, else turned off; the timing generator stopped, the pixel clock on
+ * the DisplayPort DTO, the pipe programmed and the timing generator
+ * started; the link trained again when it was not kept; the stream on and
+ * the picture shown.  Returns 0 or the first error (the rest still runs,
+ * so the output comes back as far as it can).
+ *
+ * Procedure referenced: Linux v7.2
+ * drivers/gpu/drm/amd/display/dc/link/link_dpms.c (link_set_dpms_off,
+ * link_set_dpms_on) and display/dc/hwss/dcn20/dcn20_hwseq.c
+ * (dcn20_enable_stream_timing).
+ */
+static int
+modeset_switch_dp(
+	struct amdrdna_device *device,
+	const struct modeset_pipe *pipe,
+	const struct amdrdna_timing *timing,
+	const struct amdrdna_mode_plan *plan,
+	uint32_t reference_khz,
+	uint32_t pitch_pixels)
+{
+	struct amdrdna_dp_link *link;
+	uint64_t carried_kbps;
+	bool keep;
+	int check_error;
+	int error;
+	int step;
+
+	/* The picture blanked and the stream off. */
+	link = &device->display.link;
+	modeset_blank(device, pipe, true);
+	amdrdna_dp_stream_off(device, &pipe->port);
+
+	/*
+	 * The link stays when it is still aligned and carries the new mode:
+	 * training darkens the screen and makes a converter lock again, and M
+	 * over N carries any pixel clock the link's bandwidth holds.
+	 */
+	keep = false;
+	if (link->good) {
+		check_error = amdrdna_dp_link_check(device, &pipe->port, link);
+		carried_kbps = amdrdna_dp_link_kbps(link->rate, link->lanes);
+		if (check_error == 0 &&
+		    link->good &&
+		    carried_kbps >= (uint64_t)timing->pixel_khz * 24U)
+			keep = true;
+	}
+
+	/* A link that is not kept is turned off, and the step is noted. */
+	error = 0;
+	if (!keep)
+		error = amdrdna_dp_link_off(device, &pipe->port, link);
+	modeset_note(device, pipe, "link");
+
+	/* The timing generator stopped, the pixel clock on the DTO. */
+	modeset_stop(device, pipe);
+	step = amdrdna_dp_pixel_clock(device, &pipe->port, timing->pixel_khz);
+	if (error == 0)
+		error = step;
+	modeset_note(device, pipe, "clock");
+
+	/* The timing, the sizes, the plane, the watermarks and the global sync; then the timing generator started. */
+	modeset_program(device, pipe, timing, plan, reference_khz, pitch_pixels);
+	modeset_start(device, pipe);
+	modeset_note(device, pipe, "started");
+
+	/* The link trained again when it was not kept. */
+	if (!keep) {
+		step = amdrdna_dp_link_on(device, &pipe->port, timing->pixel_khz, link);
+		if (error == 0)
+			error = step;
+	}
+
+	/* The stream on a good link, two frames, and the picture. */
+	if (link->good) {
+		step = amdrdna_dp_stream_on(device, &pipe->port, timing, link);
+		if (error == 0)
+			error = step;
+	}
+
+	/* Two frames for the monitor to lock, then the picture. */
+	(void)modeset_frames(device, pipe, 2U);
+	modeset_blank(device, pipe, false);
+	modeset_note(device, pipe, "shown");
+
+	/* Reports a step that failed. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the mode is set on a trained link. */
+	return 0;
+}
+
+/*
+ * Turns the DisplayPort output off (the picture blanked, the stream and
+ * the link off) or on again in the mode shown (the link trained, the
+ * stream on, the picture back).  The caller holds the display's mode lock.
+ */
+static int
+modeset_output_dp(
+	struct amdrdna_device *device,
+	const struct modeset_pipe *pipe,
+	const struct amdrdna_timing *now,
+	bool on)
+{
+	struct amdrdna_dp_link *link;
+	int error;
+
+	/* The link the display keeps. */
+	link = &device->display.link;
+
+	/* Off: the picture blanked, the stream and the link off; the output counts as dark whatever happened. */
+	if (!on) {
+		modeset_blank(device, pipe, true);
+		amdrdna_dp_stream_off(device, &pipe->port);
+		error = amdrdna_dp_link_off(device, &pipe->port, link);
+		device->display.output_dark = true;
+		if (error != 0)
+			return error;
+		return 0;
+	}
+
+	/* On: the stream off while the link trains, then the stream, two frames, and the picture. */
+	amdrdna_dp_stream_off(device, &pipe->port);
+	error = amdrdna_dp_link_on(device, &pipe->port, now->pixel_khz, link);
+	if (error == 0)
+		error = amdrdna_dp_stream_on(device, &pipe->port, now, link);
+	(void)modeset_frames(device, pipe, 2U);
+	modeset_blank(device, pipe, false);
+	if (error != 0)
+		return error;
+	device->display.output_dark = false;
+
+	/* Succeeded: the output is lit again. */
+	return 0;
+}
+
+/*
+ * Sets the mode shown before again on a DisplayPort output after a mode
+ * set failed, once: the stream and the link off, the link trained for that
+ * mode, the pipe programmed and the stream on.  A mode that comes back
+ * bounds the output's modes by the highest link setting seen aligned (the
+ * mode that failed needed more) and moves the topology so the compositor
+ * asks again; a mode that does not leaves the output dark, the monitor
+ * still counted as there, so the next plug or presentation tries again.
+ * The caller holds the display's mode lock.
+ */
+static void
+modeset_dp_restore(
+	struct amdrdna_device *device,
+	const struct modeset_pipe *pipe,
+	const struct amdrdna_timing *before)
+{
+	struct amdrdna_display *display;
+	struct amdrdna_dp_link *link;
+	struct amdrdna_mode_plan_input input;
+	struct amdrdna_mode_plan plan;
+	struct modeset_check check;
+	uint32_t pitch_pixels;
+	uint32_t best_rate_lanes;
+	bool good;
+	int error;
+
+	/* Everything stopped first, the link untrained: the trainings start from nothing. */
+	display = &device->display;
+	link = &display->link;
+	amdrdna_dp_stream_off(device, &pipe->port);
+	(void)amdrdna_dp_link_off(device, &pipe->port, link);
+
+	/* The plan of the mode shown before, on the surface it has (the display's pitch), at the clocks raised already. */
+	pitch_pixels = display->stride / MODESET_PIXEL_BYTES;
+	error = modeset_input(device, before, pitch_pixels, &input);
+	if (error == 0)
+		error = amdrdna_mode_plan_lifted(device, &input, &plan);
+
+	/* The sequence again, on a link trained for that mode, then a look at the picture. */
+	if (error == 0) {
+		error = modeset_switch_dp(device, pipe, before, &plan, input.reference_khz, pitch_pixels);
+		modeset_look(device, pipe, before, MODESET_GOOD_FRAMES, &check);
+		good = modeset_good(&check);
+		if (error == 0 && !good)
+			error = EIO;
+	}
+
+	/* A mode that did not come back: the output dark and the link off. */
+	if (error != 0) {
+		amdrdna_dp_stream_off(device, &pipe->port);
+		(void)amdrdna_dp_link_off(device, &pipe->port, link);
+		display->output_dark = true;
+		amdrdna_mark("mode set fail: the mode shown before, %ux%u, was not set again (%d); the output stays dark",
+		    before->width, before->height, error);
+		return;
+	}
+
+	/* The mode is lit again; the modes the link was not seen to carry are no longer offered. */
+	display->output_dark = false;
+	amdrdna_memory_display_start(device);
+	best_rate_lanes = amdrdna_dp_best_rate_lanes(link);
+	amdrdna_sink_verify(device, best_rate_lanes);
+	amdrdna_display_topology_move(device);
+	amdrdna_mark("mode set note: the mode shown before, %ux%u, is lit again on rate=0x%02x lanes=%u",
+	    before->width, before->height, (unsigned)link->rate, (unsigned)link->lanes);
+}
+
+/* Stops the timing generator at the end of the blank's first line, and its vertical generator. */
+static void
+modeset_stop(
+	struct amdrdna_device *device,
+	const struct modeset_pipe *pipe)
+{
+	uint32_t word;
+	unsigned waited;
+
+	/* The master enable off at the disable point, the vertical generator off, then the clock's busy bit. */
+	word = modeset_read(device, AMDRDNA_DCN_TIMING_CONTROL, pipe->timing);
+	word = (word & ~MODESET_MASTER_ENABLE) | MODESET_DISABLE_POINT;
+	modeset_write(device, AMDRDNA_DCN_TIMING_CONTROL, pipe->timing, word);
+	word = modeset_read(device, AMDRDNA_DCN_VERTICAL_GENERATOR, pipe->timing);
+	modeset_write(device, AMDRDNA_DCN_VERTICAL_GENERATOR, pipe->timing, word & ~MODESET_VERTICAL_ENABLE);
+	for (waited = 0U; waited < MODESET_WAIT_US; waited += MODESET_STEP_US) {
+		word = modeset_read(device, AMDRDNA_DCN_TIMING_CLOCK_CONTROL, pipe->timing);
+		if ((word & MODESET_TIMING_BUSY) == 0U)
+			break;
+		kern_usleep_range(MODESET_STEP_US, MODESET_STEP_US * 2U);
+	}
+}
+
+/* Starts the stopped timing generator: its vertical generator first, then the master enable. */
+static void
+modeset_start(
+	struct amdrdna_device *device,
+	const struct modeset_pipe *pipe)
+{
+	uint32_t word;
+	unsigned waited;
+
+	/* The vertical generator, the master enable, then its state. */
+	word = modeset_read(device, AMDRDNA_DCN_VERTICAL_GENERATOR, pipe->timing);
+	modeset_write(device, AMDRDNA_DCN_VERTICAL_GENERATOR, pipe->timing, word | MODESET_VERTICAL_ENABLE);
+	word = modeset_read(device, AMDRDNA_DCN_TIMING_CONTROL, pipe->timing);
+	modeset_write(device, AMDRDNA_DCN_TIMING_CONTROL, pipe->timing, word | MODESET_DISABLE_POINT | MODESET_MASTER_ENABLE);
+	for (waited = 0U; waited < MODESET_WAIT_US; waited += MODESET_STEP_US) {
+		word = modeset_read(device, AMDRDNA_DCN_TIMING_CONTROL, pipe->timing);
+		if ((word & MODESET_MASTER_STATE) != 0U)
+			break;
+		kern_usleep_range(MODESET_STEP_US, MODESET_STEP_US * 2U);
+	}
+}
+
+/*
+ * Writes what depends on the mode to the stopped pipe: the timing, the
+ * pixel processor's sizes, the plane, the watermarks and the global sync;
+ * the refresh count then takes its next reading as a new base.
+ */
+static void
+modeset_program(
+	struct amdrdna_device *device,
+	const struct modeset_pipe *pipe,
+	const struct amdrdna_timing *timing,
+	const struct amdrdna_mode_plan *plan,
+	uint32_t reference_khz,
+	uint32_t pitch_pixels)
+{
+	unsigned long irq;
+
+	/* The timing, the sizes, the plane, the watermarks and the global sync. */
+	modeset_timing(device, pipe, timing);
+	modeset_sizes(device, pipe, timing);
+	modeset_plane(device, pipe, plan, pitch_pixels);
+	modeset_marks(device, plan, reference_khz);
+	modeset_sync(device, pipe, timing, plan);
+
+	/* The timing generator's frame counter starts again: the refresh count takes its next reading as a new base. */
+	irq = spin_lock_irqsave(&device->display.lock);
+
+	device->display.frame_valid = false;
+
+	spin_unlock_irqrestore(&device->display.lock, irq);
 }
 
 /*

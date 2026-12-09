@@ -326,6 +326,48 @@ amdrdna_mode_plan(
 	return 0;
 }
 
+/*
+ * Reports the divider of the display clock generator's VCO, in quarters,
+ * that gives the display clock a pixel clock needs (with the spread and the
+ * margin the plan adds), as the plan's clock check works it out; 0 for no
+ * pixel clock or one no divider serves.
+ */
+uint32_t
+amdrdna_mode_display_quarters(
+	uint32_t pixel_khz)
+{
+	plan_number pixel_mhz;
+	plan_number spread;
+	plan_number grown;
+	plan_number ramp;
+	plan_number needed;
+	plan_number vco_quarters;
+	plan_number divider;
+	uint32_t whole;
+
+	/* No pixel clock needs no display clock. */
+	if (pixel_khz == 0U)
+		return 0U;
+
+	/* The display clock with the spread and the margin, then the VCO's divider that still gives it. */
+	pixel_mhz = number_ratio(pixel_khz, 1000);
+	spread = PLAN_ONE + number_ratio(PLAN_SPREAD_PERCENT_TENTHS, 1000);
+	ramp = PLAN_ONE + number_ratio(PLAN_RAMP_PERCENT, 100);
+	grown = number_times(pixel_mhz, spread);
+	needed = number_times(grown, ramp);
+	vco_quarters = number_from(PLAN_VCO_MHZ * 4);
+	divider = number_over(vco_quarters, needed);
+	divider = number_down(divider, PLAN_ONE);
+	if (divider <= 0)
+		return 0U;
+
+	/* The divider's whole quarters. */
+	whole = (uint32_t)number_whole(divider);
+
+	/* Succeeded: the divider in quarters. */
+	return whole;
+}
+
 /* Makes a number from a whole number. */
 static plan_number
 number_from(

@@ -589,11 +589,17 @@ struct amdrdna_node;
  * covers requested, asked_level, finished and result, which the thread and a waiting
  * caller share through the device's state wait queue: the caller sets
  * requested and waits for finished to move, the thread acts and sets
- * result.  Requests that come while one waits are served as one.
+ * result.  Requests that come while one waits are served as one.  A
+ * DisplayPort receiver's short pulse (its request for a look at the link or
+ * at its sinks) sets short_pending under the same lock; the thread takes it
+ * with the line's own request and serves a long pulse's request first, which
+ * reads the receiver again; short_served counts the short pulses acted on.
  */
 struct amdrdna_hotplug_work {
 	struct mutex lock;
 	bool requested;
+	bool short_pending;
+	uint64_t short_served;
 	unsigned asked_level;
 	uint64_t finished;
 	int result;
@@ -602,6 +608,13 @@ struct amdrdna_hotplug_work {
 
 /* The frames the display shows clients' storage in, flipped between. */
 #define AMDRDNA_DISPLAY_FRAMES		2U
+
+/*
+ * The largest a display frame grows to for a mode larger than the
+ * firmware's: 64 MiB, which holds 3840x2160 and 4096x2160 at 32 bits a
+ * pixel with room for a wider pitch.
+ */
+#define AMDRDNA_DISPLAY_FRAME_MOST	(64ULL * 1024U * 1024U)
 
 /*
  * The display the driver took over from the firmware (stages A6 to A8).
@@ -614,13 +627,19 @@ struct amdrdna_hotplug_work {
  * flipped back to when the display is given up, and requested the address
  * the plane was last asked to show.  width, height and refresh_millihz
  * are the mode shown now and stride the rows of every frame (the
- * firmware's surface's); a mode set (modeset.c) changes the mode, never
- * the stride or the frames, so a mode is never larger than the
- * firmware's.  mode is the timing shown now and firmware_mode the one the
+ * firmware's surface's, or a wider mode's); a mode set (modeset.c)
+ * changes the mode and the stride, and grows the frames (never shrinks
+ * them) for a mode larger than they are.  mode is the timing shown now and firmware_mode the one the
  * firmware lit, both read from the timing generator at the first mode
  * set (mode_known); output_dark says a monitor's unplug turned the
  * transmitter off.  mode_lock puts the mode sets and the output's off and
- * on in one order (after the node's locks).  The frames and the
+ * on in one order (after the node's locks), and keeps link, the DisplayPort
+ * link the driver holds lit.  clock_ceiling_khz is the highest level the
+ * power side runs the display clock at (read once by stage A10, 0 when
+ * unknown): a mode set raises the display and pipe clocks up to it, never
+ * lowers them.  aux_lock lets one AUX or I2C
+ * transfer at a time use the output's pad (the innermost lock: nothing else
+ * is taken or waited for while it is held).  The frames and the
  * cursor's image are VRAM of the CPU's pool, the driver's for the GPU's
  * lifetime; the cursor has two image slots, so a new image is written
  * into the slot the cursor does not read (cursor_slot is the one it
@@ -643,6 +662,7 @@ struct amdrdna_display {
 	bool interrupts_on;
 	bool blanked;
 	bool has_hotplug;
+	bool short_on;
 	unsigned hotplug;
 	uint64_t console;
 	uint64_t requested;
@@ -655,6 +675,9 @@ struct amdrdna_display {
 	bool mode_known;
 	bool output_dark;
 	struct mutex mode_lock;
+	struct mutex aux_lock;
+	struct amdrdna_dp_link link;
+	uint32_t clock_ceiling_khz;
 	uint64_t frames[AMDRDNA_DISPLAY_FRAMES];
 	uint64_t frame_bytes;
 	uint64_t cursor_vram;
@@ -825,7 +848,11 @@ struct amdrdna_spaces {
  * the video BIOS's path of the output and the I2C line (1 to 6), the
  * EDID's bytes and decode, how the video BIOS's own I2C read compared
  * (0 the same) and its instructions, a DisplayPort receiver's first
- * capability bytes and whether they were read, the highest pixel clock
+ * capability bytes and whether they were read, what they decode to (dp),
+ * the link found on the receiver (dp_now), what the AUX reads met
+ * (aux_counts), the highest link a training failed above (verified_rate_lanes,
+ * the rate code in bits 15:8 and the lane count in bits 7:0, 0 when none
+ * failed), the highest pixel clock
  * the signal carries, which of the listed modes the output shows (inside
  * that clock, held by the display's frames and planned at the board's
  * clocks) and how many, and the pad word the I2C engine keeps for its
@@ -845,6 +872,10 @@ struct amdrdna_sink {
 	uint8_t dpcd[16];
 	bool dpcd_read;
 	int dpcd_error;
+	struct amdrdna_dp_caps dp;
+	struct amdrdna_dp_link_now dp_now;
+	struct amdrdna_aux_counts aux_counts;
+	uint32_t verified_rate_lanes;
 	uint32_t limit_khz;
 	bool carried[AMDRDNA_EDID_MODES];
 	unsigned usable_modes;
@@ -861,9 +892,9 @@ struct amdrdna_sink {
  * machine is told to stop.  The register mapping, the block table and
  * the readouts are written by one stage at a time and only read after
  * that stage reported ok.  attach_counted says the boot's stages will
- * register the GPU device (at attach_stage) and the GPU counts as
- * attaching until they did or failed; only the bring-up thread changes it
- * after the attach.  Stage A2 adds the VRAM window and the doorbell
+ * register the GPU device (and read the monitor, by attach_stage) and the
+ * GPU counts as attaching until they did or failed; only the bring-up
+ * thread changes it after the attach.  Stage A2 adds the VRAM window and the doorbell
  * page, the pools (memory_lock serializes them, the system-memory table's
  * writes and the CPU's invalidation requests), the dummy page, the table's
  * place, the hubs' context words from before the stage (given back on a
@@ -1710,11 +1741,88 @@ amdrdna_mode_output(
 	bool on);
 
 void
+amdrdna_mode_clock_levels(
+	struct amdrdna_device *device);
+
+int
+amdrdna_mode_plan_lifted(
+	struct amdrdna_device *device,
+	struct amdrdna_mode_plan_input *input,
+	struct amdrdna_mode_plan *plan);
+
+void
 amdrdna_timing_crc_window(
 	struct amdrdna_device *device,
 	unsigned timing,
 	uint32_t width,
 	uint32_t height);
+
+/*
+ * The parts of the firmware's DisplayPort output a link and its stream are
+ * driven through: the DIG back end (the link's registers) and front end
+ * (the stream's), the PHY (the transmitter), the AUX channel, the
+ * hot-plug line, the connector's and the encoder's object identifiers for
+ * the video BIOS, and the timing generator the stream follows.
+ */
+struct amdrdna_dp_pipe {
+	unsigned back;
+	unsigned front;
+	unsigned phy;
+	unsigned aux;
+	unsigned hotplug;
+	uint8_t connector_id;
+	uint8_t encoder_object;
+	unsigned timing;
+};
+
+/* dp-link.c: a DisplayPort output's link and stream (the caller holds the display's mode lock). */
+int
+amdrdna_dp_pipe_of(
+	struct amdrdna_device *device,
+	struct amdrdna_dp_pipe *pipe);
+
+int
+amdrdna_dp_pixel_clock(
+	struct amdrdna_device *device,
+	const struct amdrdna_dp_pipe *pipe,
+	uint32_t pixel_khz);
+
+void
+amdrdna_dp_stream_off(
+	struct amdrdna_device *device,
+	const struct amdrdna_dp_pipe *pipe);
+
+int
+amdrdna_dp_stream_on(
+	struct amdrdna_device *device,
+	const struct amdrdna_dp_pipe *pipe,
+	const struct amdrdna_timing *timing,
+	struct amdrdna_dp_link *link);
+
+int
+amdrdna_dp_link_off(
+	struct amdrdna_device *device,
+	const struct amdrdna_dp_pipe *pipe,
+	struct amdrdna_dp_link *link);
+
+int
+amdrdna_dp_link_on(
+	struct amdrdna_device *device,
+	const struct amdrdna_dp_pipe *pipe,
+	uint32_t pixel_khz,
+	struct amdrdna_dp_link *link);
+
+int
+amdrdna_dp_link_check(
+	struct amdrdna_device *device,
+	const struct amdrdna_dp_pipe *pipe,
+	struct amdrdna_dp_link *link);
+
+int
+amdrdna_dp_irq_read(
+	struct amdrdna_device *device,
+	const struct amdrdna_dp_pipe *pipe,
+	struct amdrdna_dp_irq *irq);
 
 /* sink.c: stage A10. */
 int
@@ -1772,6 +1880,19 @@ amdrdna_sink_preferred(
 	const struct amdrdna_sink *sink,
 	struct amdrdna_timing *timing);
 
+void
+amdrdna_sink_largest(
+	const struct amdrdna_sink *sink,
+	uint32_t pitch_pixels,
+	uint64_t *frame_bytes,
+	uint32_t *width,
+	uint32_t *height);
+
+void
+amdrdna_sink_verify(
+	struct amdrdna_device *device,
+	uint32_t rate_lanes);
+
 /* hotplug.c: stage A13, a change of the monitor. */
 int
 amdrdna_a13_hotplug(
@@ -1779,6 +1900,10 @@ amdrdna_a13_hotplug(
 
 void
 amdrdna_hotplug_request(
+	struct amdrdna_device *device);
+
+void
+amdrdna_hotplug_short_request(
 	struct amdrdna_device *device);
 
 int
@@ -1940,6 +2065,16 @@ amdrdna_display_topology_move(
 bool
 amdrdna_display_sense(
 	struct amdrdna_device *device);
+
+bool
+amdrdna_display_connected_set(
+	struct amdrdna_device *device,
+	bool connected);
+
+int
+amdrdna_display_frames_grow(
+	struct amdrdna_device *device,
+	uint64_t bytes);
 
 uint32_t
 amdrdna_display_frame_count(

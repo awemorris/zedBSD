@@ -153,6 +153,7 @@ amdrdna_attach(
 	spin_init(&device->display.lock, LOCK_RANK_DEVICE, "amdrdna display");
 	waitq_init(&device->display.waitq, "amdrdna display");
 	(void)mutex_init(&device->display.mode_lock, LOCK_RANK_DEVICE, "amdrdna mode");
+	(void)mutex_init(&device->display.aux_lock, LOCK_RANK_DEVICE, "amdrdna aux");
 	(void)mutex_init(&device->hotplug_work.lock, LOCK_RANK_DEVICE, "amdrdna hotplug");
 	amdrdna_vcn_init(device);
 	amdrdna_spaces_init(device);
@@ -359,15 +360,22 @@ amdrdna_keep(
 		device->target = device->stage;
 
 	/*
-	 * The stage that registers the GPU device: A8 with the display, A5s
-	 * without.  A boot whose stages reach it counts the GPU as attaching
-	 * until it is registered or a stage failed, so the graphical login
-	 * waits for the display instead of giving the console back.
+	 * The stage the GPU counts as attaching until: the one that registers
+	 * the GPU device, A8 with the display and A5s without, or A10 (the
+	 * monitor's EDID and the output's path read) when the boot runs it.  A
+	 * boot whose stages reach it counts the GPU as attaching until then or
+	 * until a stage failed, so the graphical login waits for the display
+	 * instead of giving the console back, and its compositor's first query
+	 * of the display already has the monitor's modes and preferred mode
+	 * (a query before A10 has only the firmware's mode, and the compositor
+	 * keeps the mode it opened with).
 	 */
 	device->attach_stage = AMDRDNA_STAGE_A5S;
 	display = amdrdna_display_wanted();
 	if (display)
 		device->attach_stage = AMDRDNA_STAGE_A8;
+	if (display && device->target >= AMDRDNA_STAGE_A10)
+		device->attach_stage = AMDRDNA_STAGE_A10;
 	if (device->target >= device->attach_stage) {
 		device->attach_counted = true;
 		kern_gpu_attach_begin();
@@ -426,6 +434,7 @@ amdrdna_thread(
 		while (!device->stopping &&
 		    !device->reset.requested &&
 		    !device->hotplug_work.requested &&
+		    !device->hotplug_work.short_pending &&
 		    (device->stage >= device->target ||
 		     device->failed_stage != AMDRDNA_STAGE_NONE)) {
 			sequence = waitq_sequence(&device->state_waitq);
@@ -446,7 +455,7 @@ amdrdna_thread(
 		}
 
 		/* A change of the monitor is acted on between stages too. */
-		if (device->hotplug_work.requested) {
+		if (device->hotplug_work.requested || device->hotplug_work.short_pending) {
 			irq = amdrdna_hotplug_serve(device, irq);
 			spin_unlock_irqrestore(&device->state_lock, irq);
 			continue;
@@ -484,7 +493,7 @@ amdrdna_thread(
 
 		spin_unlock_irqrestore(&device->state_lock, irq);
 
-		/* The GPU device is registered by now, or never will be by the boot's stages. */
+		/* The GPU device is registered (and the monitor read) by now, or never will be by the boot's stages. */
 		if (error != 0 || next >= device->attach_stage)
 			amdrdna_attach_done(device);
 	}

@@ -709,6 +709,10 @@ KERN_SOURCES += \
 	src/drivers/gpu/amdrdna/bytecode.c \
 	src/drivers/gpu/amdrdna/edid.c \
 	src/drivers/gpu/amdrdna/sink.c \
+	src/drivers/gpu/amdrdna/dp-format.c \
+	src/drivers/gpu/amdrdna/dp-aux.c \
+	src/drivers/gpu/amdrdna/dp-train.c \
+	src/drivers/gpu/amdrdna/dp-link.c \
 	src/drivers/gpu/amdrdna/display-command.c \
 	src/drivers/gpu/amdrdna/relight.c \
 	src/drivers/gpu/amdrdna/mode-plan.c \

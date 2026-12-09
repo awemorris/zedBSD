@@ -12,10 +12,13 @@
  */
 
 #include <errno.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/ioctl.h>
 #include <sys/sysctl.h>
+#include <unistd.h>
 #include <arpa/inet.h>
 #include <sys/socket.h>
 #include <uapi/sysctl.h>
@@ -23,6 +26,7 @@
 #include <uapi/cache-memory.h>
 #include <uapi/writeback.h>
 #include <uapi/readahead.h>
+#include <uapi/system.h>
 
 #define NAME_MAX 64U
 
@@ -30,6 +34,7 @@ static int show_cputimes(void);
 static int show_diskstats(void);
 static int show_gputelemetry(void);
 static int show_tcpstats(void);
+static int show_vm_commit(void);
 static void format_tcp_address(char *text, size_t size, uint32_t family, const uint8_t *address, uint16_t port);
 static int fetch_value(const char *name, unsigned char **buffer, size_t *length);
 static int show_writeback(void);
@@ -111,6 +116,7 @@ show_all(
 	    "vfs.cache_memory.target_bytes",
 	    "vfs.writeback.stats",
 	    "vfs.readahead.stats",
+	    "vm.commit",
 	};
 	unsigned i;
 
@@ -223,6 +229,10 @@ show_name(
 	/* Each TCP socket's state and counts, a line a socket. */
 	if (strcmp(name, "net.tcpstats") == 0)
 		return show_tcpstats();
+
+	/* The commit charge against its limit, beside the free physical memory. */
+	if (strcmp(name, "vm.commit") == 0)
+		return show_vm_commit();
 
 	/* Formats speculative observations separately from ordinary demand I/O.
 	 */
@@ -874,6 +884,52 @@ format_tcp_address(
 
 	/* An IPv4 address, its four bytes in network order. */
 	snprintf(text, size, "%u.%u.%u.%u:%u", address[0], address[1], address[2], address[3], port);
+}
+
+/*
+ * Prints vm.commit: the commit limit, the bytes committed and the bytes
+ * still available, with the free and total physical memory and the swap
+ * for comparison.  The values come from the system device, not a sysctl
+ * name.  Returns 0, or -1 with errno set.
+ */
+static int
+show_vm_commit(
+	void)
+{
+	struct vm_statistics vm;
+	int status;
+	int saved;
+	int fd;
+
+	/* Opens the system device that reports the statistics. */
+	fd = open("/dev/system", O_RDONLY);
+	if (fd < 0)
+		return -1;
+
+	/* Samples the statistics. */
+	status = ioctl(fd, KERN_SYSTEM_GET_VMSTAT, &vm);
+	if (status != 0) {
+		saved = errno;
+		close(fd);
+		errno = saved;
+		return -1;
+	}
+
+	close(fd);
+
+	/* Prints the commit charge and the physical memory it is compared with. */
+	printf("vm.commit: limit=%llu used=%llu available=%llu "
+	       "physical_total=%llu physical_free=%llu swap_total=%llu swap_free=%llu\n",
+	       (unsigned long long)vm.vm_commit_limit,
+	       (unsigned long long)vm.vm_commit_used,
+	       (unsigned long long)vm.vm_commit_available,
+	       (unsigned long long)vm.physical_total,
+	       (unsigned long long)vm.physical_free,
+	       (unsigned long long)vm.swap_total * KERN_SYSTEM_SWAP_PAGE_SIZE,
+	       (unsigned long long)vm.swap_free * KERN_SYSTEM_SWAP_PAGE_SIZE);
+
+	/* Succeeded. */
+	return 0;
 }
 
 /*

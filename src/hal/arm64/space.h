@@ -37,6 +37,7 @@ struct arm64_space {
 };
 
 void arm64_page_init(void);
+void arm64_page_tables_live(void);
 void arm64_space_init(void);
 uintptr_t arm64_direct_to_phys(const void *address);
 void *arm64_phys_to_direct(uintptr_t address);

@@ -40,10 +40,19 @@
 #include "drivers/gpu/amdrdna/amdrdna-private.h"
 #include "drivers/gpu/amdrdna/amdrdna-sink.h"
 
-/* The levels a request acts on: the line's own, a monitor gone, a monitor there. */
+/* The levels a request acts on: the line's own, a monitor gone, a monitor there, a DisplayPort receiver's short pulse. */
 #define HOTPLUG_LINE			0U
 #define HOTPLUG_GONE			1U
 #define HOTPLUG_THERE			2U
+#define HOTPLUG_SHORT			3U
+
+/*
+ * The bits of a DisplayPort receiver's request vector the driver reads
+ * (DPCD 0x201): a test request, a content protection request and the
+ * sink-specific one are only said; the link and the sink count are what
+ * the driver acts on.
+ */
+#define HOTPLUG_VECTOR_TEST		0x02U
 
 /*
  * How long a changed line settles before it is read (100 ms), how long
@@ -59,6 +68,8 @@
 static int hotplug_run(struct amdrdna_device *device, unsigned asked_level);
 static int hotplug_gone(struct amdrdna_device *device);
 static int hotplug_there(struct amdrdna_device *device);
+static int hotplug_short(struct amdrdna_device *device);
+static int hotplug_retrain(struct amdrdna_device *device);
 static uint32_t hotplug_frames(struct amdrdna_device *device, unsigned frames);
 
 /*
@@ -165,6 +176,34 @@ amdrdna_hotplug_request(
 }
 
 /*
+ * Asks the bring-up thread to look at a DisplayPort receiver's request (the
+ * interrupt thread, after a short pulse of the console's line).  Pulses that
+ * come before the thread acts are served as one.
+ */
+void
+amdrdna_hotplug_short_request(
+	struct amdrdna_device *device)
+{
+	const struct amdrdna_sink *sink;
+	unsigned long irq;
+
+	/* Only an output stage A10 read. */
+	sink = amdrdna_sink_ready(device);
+	if (sink == NULL)
+		return;
+
+	/* The mark and the wake, under the state lock. */
+	irq = spin_lock_irqsave(&device->state_lock);
+
+	if (!device->stopping) {
+		device->hotplug_work.short_pending = true;
+		waitq_wake_all(&device->state_waitq);
+	}
+
+	spin_unlock_irqrestore(&device->state_lock, irq);
+}
+
+/*
  * Asks the bring-up thread to act as if the line read a level (root's
  * control request: HOTPLUG_GONE or HOTPLUG_THERE) and waits until it did;
  * one caller at a time.
@@ -237,24 +276,39 @@ amdrdna_hotplug_serve(
 	unsigned long irq)
 {
 	unsigned asked_level;
+	bool line;
 	int error;
 
-	/* Takes the request and its level. */
+	/*
+	 * Takes the requests and the level: the short pulses' mark goes with
+	 * them (a long pulse's action reads the receiver again, which covers
+	 * what a short one asks), and a short pulse alone has its own action.
+	 */
+	line = device->hotplug_work.requested;
 	asked_level = device->hotplug_work.asked_level;
 	device->hotplug_work.requested = false;
 	device->hotplug_work.asked_level = HOTPLUG_LINE;
+	if (!line) {
+		device->hotplug_work.short_pending = false;
+		device->hotplug_work.short_served++;
+		asked_level = HOTPLUG_SHORT;
+	} else {
+		device->hotplug_work.short_pending = false;
+	}
 
 	spin_unlock_irqrestore(&device->state_lock, irq);
 
 	/* Acts without the lock: it sleeps and runs the video BIOS. */
 	error = hotplug_run(device, asked_level);
 
-	/* Publishes the result and wakes a waiting caller. */
+	/* Publishes the result and wakes a waiting caller (a short pulse has none). */
 	irq = spin_lock_irqsave(&device->state_lock);
 
-	device->hotplug_work.result = error;
-	device->hotplug_work.finished++;
-	waitq_wake_all(&device->state_waitq);
+	if (line) {
+		device->hotplug_work.result = error;
+		device->hotplug_work.finished++;
+		waitq_wake_all(&device->state_waitq);
+	}
 
 	/* Succeeded: the lock is held again. */
 	return irq;
@@ -274,10 +328,12 @@ hotplug_run(
 	bool monitor_in;
 	int error;
 
-	/* The line settles, then its level; a request names its own. */
+	/* The line settles, then its level; a request names its own; a short pulse is acted on as it is. */
 	if (asked_level == HOTPLUG_LINE) {
 		kern_usleep_range(HOTPLUG_SETTLE_US, HOTPLUG_SETTLE_US + HOTPLUG_STEP_US);
 		monitor_in = amdrdna_display_sense(device);
+	} else if (asked_level == HOTPLUG_SHORT) {
+		monitor_in = true;
 	} else {
 		monitor_in = false;
 		if (asked_level == HOTPLUG_THERE)
@@ -298,7 +354,9 @@ hotplug_run(
 	if (node == NULL || node->stopped == 0) {
 		mutex_lock(&device->display.mode_lock);
 
-		if (monitor_in) {
+		if (asked_level == HOTPLUG_SHORT) {
+			error = hotplug_short(device);
+		} else if (monitor_in) {
 			error = hotplug_there(device);
 		} else {
 			error = hotplug_gone(device);
@@ -379,6 +437,12 @@ hotplug_there(
 	next = &device->sink_next;
 	read = amdrdna_sink_read(device, next);
 
+	/* A DisplayPort receiver that does not answer: a passive adapter, or a cable with nothing at its end. */
+	if (device->gop.output_kind == AMDRDNA_OUTPUT_DP && (read == ENXIO || read == ETIMEDOUT)) {
+		amdrdna_mark("A13 plug: no DisplayPort receiver answers (%d); a passive adapter needs a restart", read);
+		return ENXIO;
+	}
+
 	/* Keeps the mode shown for the same monitor, one that shows it, or one that did not answer. */
 	same_mode = true;
 	if (read == 0) {
@@ -391,6 +455,17 @@ hotplug_there(
 		/* The new record replaces the published one (the readers hold the node's display lock). */
 		next->ready = true;
 		device->sink = *next;
+
+		/* A converter with no display behind it has nothing to light: the monitor is not there. */
+		if (device->sink.dp.branch && device->sink.dp.sink_count == 0U) {
+			(void)amdrdna_display_connected_set(device, false);
+			amdrdna_mark("A13 plug: the converter has no display behind it; the output stays off");
+			return 0;
+		}
+
+		/* A DisplayPort receiver that answered counts as a monitor that is there. */
+		if (device->gop.output_kind == AMDRDNA_OUTPUT_DP)
+			(void)amdrdna_display_connected_set(device, true);
 	}
 
 	/* The same mode: nothing to do on an output that is lit, else the stream and the transmitter on. */
@@ -404,6 +479,8 @@ hotplug_there(
 			amdrdna_mark("A13 plug: the output did not come on (%d)", error);
 			return error;
 		}
+
+		/* Says that the output came on again. */
 		amdrdna_mark("A13 plug: the output is lit again in %ux%u@%u.%03u (edid=%d %s)",
 		    now.width,
 		    now.height,
@@ -420,6 +497,8 @@ hotplug_there(
 		amdrdna_mark("A13 plug: the new monitor shows none of its modes here; the output stays off");
 		return ERANGE;
 	}
+
+	/* Sets the new monitor's preferred mode. */
 	error = amdrdna_mode_set(device, &preferred, 0U);
 
 	/* The compositor learns of the new mode by the topology, whatever the set did. */
@@ -428,6 +507,8 @@ hotplug_there(
 		amdrdna_mark("A13 plug: the new monitor's mode %ux%u was not set (%d)", preferred.width, preferred.height, error);
 		return error;
 	}
+
+	/* Says which monitor is shown now. */
 	amdrdna_mark("A13 plug: another monitor, now %ux%u@%u.%03u",
 	    preferred.width,
 	    preferred.height,
@@ -435,6 +516,135 @@ hotplug_there(
 	    (unsigned)(preferred.refresh_millihz % 1000U));
 
 	/* Succeeded: the output shows the new monitor's mode. */
+	return 0;
+}
+
+/*
+ * Acts on a DisplayPort receiver's short pulse: reads its request and
+ * lane status (DPCD 0x200 to 0x205) and gives the request's bits back.  The
+ * display behind a branch device that went away turns the output off and
+ * one that came back is read and lit as a plug is; a link that lost its
+ * lock or alignment is trained again, once (a failure waits for the
+ * receiver's next request).  The caller holds the node's display lock
+ * (when there is one) and the display's mode lock.
+ *
+ * Returns 0 (what the receiver asked is dealt with or said); or the error
+ * of the step that failed.
+ *
+ * Procedure referenced: Linux v7.2
+ * drivers/gpu/drm/amd/display/dc/link/protocols/link_dp_irq_handler.c
+ * (dc_link_handle_hpd_rx_irq, dp_should_allow_hpd_rx_irq,
+ * dc_link_dp_handle_link_loss).
+ */
+static int
+hotplug_short(
+	struct amdrdna_device *device)
+{
+	struct amdrdna_dp_pipe port;
+	struct amdrdna_dp_irq irq;
+	struct amdrdna_display *display;
+	struct amdrdna_dp_link *link;
+	const char *verdict;
+	bool branch;
+	bool level;
+	bool lanes_good;
+	uint8_t was;
+	int error;
+
+	/* Only a DisplayPort output that is lit or waits to be. */
+	display = &device->display;
+	link = &display->link;
+	if (device->gop.output_kind != AMDRDNA_OUTPUT_DP)
+		return 0;
+	error = amdrdna_dp_pipe_of(device, &port);
+	if (error != 0)
+		return error;
+
+	/* The line's level: a short pulse of a line that is down is not a receiver's request. */
+	level = amdrdna_display_sense(device);
+	if (!level)
+		return 0;
+
+	/* The request, its bits given back. */
+	error = amdrdna_dp_irq_read(device, &port, &irq);
+	if (error != 0) {
+		amdrdna_mark("dp irq: the receiver does not answer (%d)", error);
+		return 0;
+	}
+
+	/* The display behind a branch device is counted by the receiver, apart from the line. */
+	branch = device->sink.dp.branch;
+	was = device->sink.dp.sink_count;
+	verdict = "keep";
+	if (branch && irq.sink_count == 0U) {
+		/* The display went away: the output off, the monitor not there. */
+		verdict = "gone";
+		device->sink.dp.sink_count = 0U;
+		if (!display->output_dark)
+			error = amdrdna_mode_output(device, false);
+		(void)amdrdna_display_connected_set(device, false);
+	} else if (branch && was == 0U) {
+		/* A display came back: read and lit as a plug is. */
+		verdict = "there";
+		error = hotplug_there(device);
+		(void)amdrdna_display_connected_set(device, true);
+	} else if (!display->output_dark) {
+		/* The link kept as it is while the receiver sees it locked and aligned. */
+		lanes_good = amdrdna_dp_lanes_good(irq.status, link->lanes, true);
+		if (!lanes_good) {
+			verdict = "retrain";
+			error = hotplug_retrain(device);
+		}
+	}
+
+	/* Says what was asked and what was done. */
+	amdrdna_mark("dp irq sink_count=%u vector=0x%02x%s status=%02x %02x %02x -> %s (%d)",
+	    (unsigned)irq.sink_count,
+	    (unsigned)irq.vector,
+	    ((irq.vector & HOTPLUG_VECTOR_TEST) != 0U) ? " test-request" : "",
+	    (unsigned)irq.status[0],
+	    (unsigned)irq.status[1],
+	    (unsigned)irq.status[2],
+	    verdict,
+	    error);
+
+	/* Reports a step that failed; the receiver's next request tries again. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the request is dealt with. */
+	return 0;
+}
+
+/*
+ * Trains a link the receiver reported out of lock again: the output turned
+ * off and on in the mode shown.  Counts the trainings it caused.
+ */
+static int
+hotplug_retrain(
+	struct amdrdna_device *device)
+{
+	struct amdrdna_dp_link *link;
+	uint32_t before;
+	int error;
+
+	/* The link the display keeps, and how often it was trained. */
+	link = &device->display.link;
+	before = link->trainings;
+
+	/* The output off, then on again: the link trained and the stream started. */
+	error = amdrdna_mode_output(device, false);
+	if (error == 0)
+		error = amdrdna_mode_output(device, true);
+
+	/* The trainings the retrain made. */
+	link->retrains += link->trainings - before;
+
+	/* Reports a retrain that failed. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the link trained again. */
 	return 0;
 }
 

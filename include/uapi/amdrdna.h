@@ -156,7 +156,10 @@
 #define AMDRDNA_DEVICE_RENDERER		0x00000002U
 #define AMDRDNA_DEVICE_FAULTED		0x00000004U
 
-/* The output kind the firmware lit, as the display engine names it. */
+/*
+ * The output kind the firmware lit: the display engine's encoder mode,
+ * translated to these numbers (the engine numbers a DisplayPort output 0).
+ */
 #define AMDRDNA_OUTPUT_NONE		0U
 #define AMDRDNA_OUTPUT_DP		1U
 #define AMDRDNA_OUTPUT_DVI		2U

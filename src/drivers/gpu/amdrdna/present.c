@@ -167,6 +167,9 @@ static int present_admit(struct amdrdna_node *node, void *session, const struct 
 static void present_copy(struct amdrdna_node *node, const struct amdrdna_resource *resource, const struct gpu_display_present *request);
 static int present_resize(struct amdrdna_node *node, const struct gpu_display_present *request);
 static void present_firmware_mode(struct amdrdna_node *node);
+static bool present_runs_firmware_mode(struct amdrdna_node *node);
+static uint32_t present_firmware_stride(struct amdrdna_node *node);
+static void present_broken_plane(struct amdrdna_node *node);
 static void present_end_lease(struct amdrdna_node *node);
 static void present_broken(struct amdrdna_node *node, int error);
 static bool present_text_hold(struct amdrdna_node *node);
@@ -402,6 +405,11 @@ present_query(
 	const struct amdrdna_sink *sink;
 	struct amdrdna_node *node;
 	struct amdrdna_display *display;
+	struct amdrdna_timing preferred;
+	uint64_t largest_bytes;
+	uint32_t largest_width;
+	uint32_t largest_height;
+	bool has_preferred;
 	bool connected;
 
 	UNUSED_PARAMETER(session);
@@ -443,7 +451,10 @@ present_query(
 	if (node->powered_off != 0)
 		request->flags |= GPU_DISPLAY_POWERED_OFF;
 
-	/* One plane, the one packed format, and the largest frame: the firmware's surface. */
+	/*
+	 * One plane, the one packed format, and the largest frame: the
+	 * firmware's surface, or the largest mode the sink shows (below).
+	 */
 	request->plane_count = 1U;
 	request->formats = GPU_DISPLAY_FORMAT_BGRA8888;
 	request->max_frame_bytes = display->frame_bytes;
@@ -473,6 +484,20 @@ present_query(
 		}
 		if (sink->edid.name[0] != '\0')
 			kern_strcpy(request->name, sink->edid.name);
+
+		/* The largest the modes shown ask, over the firmware's, and the mode the sink prefers. */
+		largest_bytes = request->max_frame_bytes;
+		largest_width = request->max_width;
+		largest_height = request->max_height;
+		amdrdna_sink_largest(sink, display->stride / 4U, &largest_bytes, &largest_width, &largest_height);
+		request->max_frame_bytes = largest_bytes;
+		request->max_width = largest_width;
+		request->max_height = largest_height;
+		has_preferred = amdrdna_sink_preferred(sink, &preferred);
+		if (has_preferred) {
+			request->preferred_width = preferred.width;
+			request->preferred_height = preferred.height;
+		}
 	}
 
 	mutex_unlock(&node->display_lock);
@@ -1356,6 +1381,10 @@ present_end_lease(
 	if (node->broken == 0 && node->stopped == 0)
 		present_firmware_mode(node);
 
+	/* A broken display is not set again; its plane is blanked when it would read past the console's surface. */
+	if (node->broken != 0 && node->stopped == 0)
+		present_broken_plane(node);
+
 	/* A broken display keeps the blob it may still read. */
 	if (node->shown != NULL) {
 		amdrdna_backing_keep(device, node->shown->backing);
@@ -1429,22 +1458,19 @@ present_firmware_mode(
 	struct amdrdna_node *node)
 {
 	struct amdrdna_display *display;
+	uint32_t stride;
+	bool firmware;
 	int error;
 
-	/* Only after a mode set of the lease. */
+	/* Sets the firmware's mode again unless it already runs (a mode set of the lease may have left another). */
 	display = &node->device->display;
 	mutex_lock(&display->mode_lock);
 
 	error = 0;
-	if (display->mode_known) {
-		uint32_t fw_stride = (node->device->gop.loader_stride != 0U) ?
-		    (node->device->gop.loader_stride * PRESENT_PIXEL_BYTES) :
-		    ((node->device->gop.pitch_word + 1U) * PRESENT_PIXEL_BYTES);
-		if (display->mode.width != display->firmware_mode.width ||
-		    display->mode.height != display->firmware_mode.height ||
-		    display->mode.pixel_khz != display->firmware_mode.pixel_khz ||
-		    display->stride != fw_stride)
-			error = amdrdna_mode_set(node->device, &display->firmware_mode, fw_stride);
+	firmware = present_runs_firmware_mode(node);
+	if (!firmware) {
+		stride = present_firmware_stride(node);
+		error = amdrdna_mode_set(node->device, &display->firmware_mode, stride);
 	}
 
 	mutex_unlock(&display->mode_lock);
@@ -1452,6 +1478,100 @@ present_firmware_mode(
 	/* Says a set that failed. */
 	if (error != 0)
 		amdrdna_mark("gpu device: the firmware's mode was not set again (%d)", error);
+}
+
+/*
+ * Tells whether the display runs the firmware's mode at the firmware's
+ * stride (true also before any mode set, when the mode is not known).
+ * The caller holds the display's mode lock.
+ */
+static bool
+present_runs_firmware_mode(
+	struct amdrdna_node *node)
+{
+	struct amdrdna_display *display;
+	uint32_t stride;
+
+	/* No mode set yet: the firmware's runs. */
+	display = &node->device->display;
+	if (!display->mode_known)
+		return true;
+
+	/* The size, the clock and the stride, each the firmware's. */
+	stride = present_firmware_stride(node);
+	if (display->mode.width != display->firmware_mode.width)
+		return false;
+	if (display->mode.height != display->firmware_mode.height)
+		return false;
+	if (display->mode.pixel_khz != display->firmware_mode.pixel_khz)
+		return false;
+	if (display->stride != stride)
+		return false;
+
+	/* Succeeded: the firmware's mode runs. */
+	return true;
+}
+
+/* Gives the stride of the firmware's surface in bytes: the loader's, else the firmware's pitch. */
+static uint32_t
+present_firmware_stride(
+	struct amdrdna_node *node)
+{
+	const struct amdrdna_device *device;
+
+	/* The loader's stride, when it gave one. */
+	device = node->device;
+	if (device->gop.loader_stride != 0U)
+		return device->gop.loader_stride * PRESENT_PIXEL_BYTES;
+
+	/* Succeeded: the firmware's pitch word, in pixels less one. */
+	return (device->gop.pitch_word + 1U) * PRESENT_PIXEL_BYTES;
+}
+
+/*
+ * Blanks the plane of a broken display at the lease's end when the plane
+ * was asked to read the console's surface while a mode of the lease still
+ * runs: the surface has the firmware's mode's size, and a larger mode
+ * would read the memory past its end.  Black is shown instead.  The
+ * caller holds the node's present lock and its display lock.
+ */
+static void
+present_broken_plane(
+	struct amdrdna_node *node)
+{
+	struct amdrdna_display *display;
+	unsigned long irq;
+	uint64_t requested;
+	bool firmware;
+
+	/* The address the plane was last asked to read. */
+	display = &node->device->display;
+	irq = spin_lock_irqsave(&display->lock);
+
+	requested = display->requested;
+
+	spin_unlock_irqrestore(&display->lock, irq);
+
+	/* A blob of the lease has the lease's mode's size; only the console's surface may be too small. */
+	if (requested != display->console)
+		return;
+
+	/* Whether the firmware's mode runs. */
+	mutex_lock(&display->mode_lock);
+
+	firmware = present_runs_firmware_mode(node);
+
+	mutex_unlock(&display->mode_lock);
+
+	/* The console's surface fits the firmware's mode. */
+	if (firmware)
+		return;
+
+	/* The plane blanked rather than reading past the surface. */
+	(void)amdrdna_display_blank(node->device, true);
+	amdrdna_mark("gpu device: the plane is blanked: the console's surface does not fit the %ux%u mode the lease left",
+	    (unsigned)display->mode.width,
+	    (unsigned)display->mode.height);
 }
 
 /*

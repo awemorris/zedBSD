@@ -4035,3 +4035,41 @@
    // TODO(penghuang): https://crbug.com/899735 Handle device lost for Vulkan.
    auto shared_context_state = base::MakeRefCounted<SharedContextState>(
        std::move(share_group), std::move(surface), std::move(context),
+--- a/v8/src/heap/code-range.cc
++++ b/v8/src/heap/code-range.cc
+@@ -383,7 +383,12 @@
+ // required for recommit.
+ // iOS cannot adjust page permissions for MAP_JIT'd pages, they are set as RWX
+ // at the start.
+-#if !defined(V8_OS_WIN) && !defined(V8_OS_IOS)
++// zedBSD charges commit when a page becomes accessible and does not give it
++// back until the page is unmapped, so making the whole cage RWX here would
++// charge all of it to every process with an isolate.  As on Windows, the
++// pages are made RWX when they are allocated (the platform page allocator's
++// RecommitPages changes their permissions there).
++#if !defined(V8_OS_WIN) && !defined(V8_OS_IOS) && !defined(V8_OS_ZEDBSD)
+   if (params.page_initialization_mode ==
+       base::PageInitializationMode::kRecommitOnly) {
+     void* base = reinterpret_cast<void*>(page_allocator_->begin() +
+--- a/gin/v8_platform_page_allocator.cc
++++ b/gin/v8_platform_page_allocator.cc
+@@ -142,10 +142,19 @@
+ bool PageAllocator::RecommitPages(void* address,
+                                   size_t length,
+                                   Permission permissions) {
++#if BUILDFLAG(IS_ZEDBSD)
++  // V8 does not make its code range accessible up front on zedBSD (each page
++  // would be charged to the commit limit at once), so a recommit has to set
++  // the permissions itself, as on Windows.  A refusal (the commit limit is
++  // reached) is reported to V8, which handles it as running out of memory.
++  return partition_alloc::TrySetSystemPagesAccess(address, length,
++                                                  GetPageConfig(permissions));
++#else
+   partition_alloc::RecommitSystemPages(
+       reinterpret_cast<uintptr_t>(address), length, GetPageConfig(permissions),
+       partition_alloc::PageAccessibilityDisposition::kAllowKeepForPerf);
+   return true;
++#endif
+ }
+ 
+ bool PageAllocator::DiscardSystemPages(void* address, size_t size) {
