@@ -5,6 +5,24 @@
  * SPDX-License-Identifier: Zlib
  */
 
+/*
+ * The arm64 HAL's physical page allocator.
+ *
+ * One bitmap covers every page of RAM the device tree lists; a set bit is
+ * occupied, either reserved at boot (firmware, the kernel image, the device
+ * tree) or handed out.  hal_pmem_alloc_limited() serves callers that hand an
+ * address to a device: it searches from the bottom of RAM up to the
+ * caller's limit.  hal_pmem_alloc() serves memory only the CPUs touch, so
+ * once the kernel's final tables are live it searches RAM above the first
+ * GiB first and falls back to the whole of RAM.  This leaves the first GiB,
+ * the only RAM that the Raspberry Pi's V3D, display and firmware mailbox
+ * reach, to the allocations that need it, rather than to kernel, user and
+ * page-cache pages.  Before the final tables are live, every allocation
+ * comes from the bottom, because locore.S's boot tables map only the first
+ * GiB and the page-table pages a board allocates then are written through
+ * that map.
+ */
+
 #include <hal/hal.h>
 #include "asm.h"
 #include "bsp.h"
@@ -18,6 +36,15 @@
 #define BIT_GET(map, n) ((map)[(n) >> 5] & (1U << ((n) & 31U)))
 #define BIT_SET(map, n) ((map)[(n) >> 5] |= 1U << ((n) & 31U))
 #define BIT_CLEAR(map, n) ((map)[(n) >> 5] &= ~(1U << ((n) & 31U)))
+
+/*
+ * Where hal_pmem_alloc() starts looking once the final tables are live.
+ * RAM below it is what a device with a 30-bit view of memory reaches.
+ */
+#define PMEM_HIGH_FIRST_BASE 0x40000000ULL
+
+/* The page number of PMEM_HIGH_FIRST_BASE. */
+#define PMEM_HIGH_FIRST_PAGE ((uint32_t)(PMEM_HIGH_FIRST_BASE / ARM64_PAGE_SIZE))
 
 extern char __kernel_vma_start[], __kernel_vma_end[];
 static uint32_t page_bitmap[BITMAP_WORDS];
@@ -39,6 +66,24 @@ static uint32_t first_free_candidate;
  */
 static volatile unsigned pmem_lock;
 
+/*
+ * All pages from PMEM_HIGH_FIRST_BASE below this candidate are occupied.
+ * It plays the role of first_free_candidate for the search above the
+ * first GiB, so that the high region is not rescanned from its start for
+ * every small allocation.  Kept under pmem_lock.
+ */
+static uint32_t first_free_high_candidate;
+
+/*
+ * Nonzero once the boot CPU runs on the kernel's final tables, which map
+ * all of RAM.  Until then hal_pmem_alloc() takes pages from the bottom,
+ * inside the boot map.  Written once by the boot CPU, before the
+ * secondary CPUs start, and never cleared.
+ */
+static volatile unsigned pmem_tables_live;
+
+static int alloc_ram(size_t size, size_t alignment, uint32_t floor, hal_physaddr_t max_paddr, size_t boundary, hal_physaddr_t *block);
+static void check_boot_reach(hal_physaddr_t block, size_t size);
 static uint32_t next_free(uint32_t page, uint32_t end);
 static uint32_t next_occupied(uint32_t page, uint32_t end);
 static void claim_run(uint32_t first, uint32_t count);
@@ -118,21 +163,38 @@ arm64_page_init(void)
 
 	/* The first allocation skips the reserved prefix once, after boot reservations. */
 	first_free_candidate = 1;
+	first_free_high_candidate = PMEM_HIGH_FIRST_PAGE;
 	hal_printf("ARM64 MEMORY MAP PASS total=%llu MiB free=%llu MiB\n",
 	    (uint64_t)phys_pages * ARM64_PAGE_SIZE / (1024 * 1024),
 	    ((uint64_t)phys_pages - reserved_pages) * ARM64_PAGE_SIZE / (1024 * 1024));
 }
 
 /*
+ * Lets hal_pmem_alloc() prefer RAM above the first GiB.
+ *
+ * arm64_space_init() calls this once the boot CPU runs on the final
+ * tables, which map all of RAM; the secondary CPUs start later on the
+ * same tables.
+ */
+void
+arm64_page_tables_live(void)
+{
+	/* From now on a fresh page is reachable through the direct map wherever it lies. */
+	pmem_tables_live = 1;
+}
+
+/*
  * Finds and claims an aligned run of free pages.
  *
- * max_paddr is the highest byte the caller can address, and boundary,
- * when not zero, is a power-of-two block the run must not cross.
+ * floor is the first page the search may return, max_paddr is the
+ * highest byte the caller can address, and boundary, when not zero, is a
+ * power-of-two block the run must not cross.
  */
 static int
 alloc_ram(
 	size_t size,
 	size_t alignment,
+	uint32_t floor,
 	hal_physaddr_t max_paddr,
 	size_t boundary,
 	hal_physaddr_t *block)
@@ -162,6 +224,10 @@ alloc_ram(
 	if (need == 0 || need >= end)
 		return HAL_ERR_NOMEM;
 
+	/* A floor at or above the end leaves nothing to search. */
+	if (floor >= end || need > end - floor)
+		return HAL_ERR_NOMEM;
+
 	/* A run longer than the boundary block crosses it wherever it starts. */
 	boundary_pages = 0;
 	if (boundary != 0) {
@@ -174,6 +240,7 @@ alloc_ram(
 
 	/* Reuses the known occupied prefix rather than rescanning it for every small allocation. */
 	first_free_candidate = next_free(first_free_candidate, phys_pages);
+	first_free_high_candidate = next_free(first_free_high_candidate, phys_pages);
 
 	/*
 	 * Finds the lowest fitting run, skipping only candidates that cannot
@@ -182,6 +249,10 @@ alloc_ram(
 	 * too), and every start whose run holds the occupied page found.
 	 */
 	start = first_free_candidate;
+	if (start < floor)
+		start = floor;
+	if (floor == PMEM_HIGH_FIRST_PAGE && start < first_free_high_candidate)
+		start = first_free_high_candidate;
 	for (;;) {
 		/* The lowest free page at or above the candidate, then the alignment (a power of two rounds up at once). */
 		start = next_free(start, end);
@@ -319,6 +390,29 @@ claim_run(
 }
 
 /*
+ * Stops the kernel on a block allocated before the final tables that the
+ * boot tables do not map.
+ *
+ * A board's early code writes such a block through the direct map at
+ * once; outside the boot map that write faults before the exception
+ * vectors exist and the CPU stops without a word.  The check turns that
+ * silent stop into a message.
+ */
+static void
+check_boot_reach(
+	hal_physaddr_t block,
+	size_t size)
+{
+	/* The final tables map all of RAM, so any block is reachable. */
+	if (pmem_tables_live)
+		return;
+
+	/* Stops on a block that ends past the boot map's first GiB. */
+	if (block >= ARM64_BOOT_RAM_LIMIT || size > ARM64_BOOT_RAM_LIMIT - block)
+		HAL_FATAL("arm64 page allocated before the final tables lies outside the boot map");
+}
+
+/*
  * Releases the pages of one allocation.
  *
  * size is the size the matching allocation requested, so the same
@@ -361,6 +455,10 @@ free_ram(
 	/* A later allocation must revisit newly released low pages, including constrained DMA requests. */
 	if (first < first_free_candidate)
 		first_free_candidate = first;
+
+	/* The search above the first GiB must revisit them too. */
+	if (first >= PMEM_HIGH_FIRST_PAGE && first < first_free_high_candidate)
+		first_free_high_candidate = first;
 	arm64_irq_restore(state);
 
 	/* Clears the caller address so a double free is visible. */
@@ -389,13 +487,26 @@ hal_pmem_alloc(
 	/* Allocates with no reachability or boundary constraint. */
 	enabled = arm64_spin_lock(&pmem_lock);
 
-	error = alloc_ram(req_size, alignment, UINT64_MAX, 0, block);
+	/*
+	 * Looks above the first GiB first, so that the first GiB stays for
+	 * devices, but only once the final tables map that RAM.
+	 */
+	error = HAL_ERR_NOMEM;
+	if (pmem_tables_live)
+		error = alloc_ram(req_size, alignment, PMEM_HIGH_FIRST_PAGE, UINT64_MAX, 0, block);
+
+	/* Looks anywhere from the bottom when the high RAM held no fitting run or is not mapped yet. */
+	if (error == HAL_ERR_NOMEM)
+		error = alloc_ram(req_size, alignment, 0, UINT64_MAX, 0, block);
 
 	arm64_spin_unlock(&pmem_lock, enabled);
 
 	/* Reports why the block could not be allocated. */
 	if (error != HAL_OK)
 		return error;
+
+	/* Stops on a block the boot tables cannot reach. */
+	check_boot_reach(*block, req_size);
 
 	/* Succeeded: the block is the caller's. */
 	return HAL_OK;
@@ -424,13 +535,16 @@ hal_pmem_alloc_limited(
 	/* Applies the caller's reachability and boundary constraints. */
 	enabled = arm64_spin_lock(&pmem_lock);
 
-	error = alloc_ram(req_size, alignment, max_paddr, boundary, block);
+	error = alloc_ram(req_size, alignment, 0, max_paddr, boundary, block);
 
 	arm64_spin_unlock(&pmem_lock, enabled);
 
 	/* Reports why the block could not be allocated. */
 	if (error != HAL_OK)
 		return error;
+
+	/* Stops on a block the boot tables cannot reach. */
+	check_boot_reach(*block, req_size);
 
 	/* Succeeded: the block is the caller's. */
 	return HAL_OK;
