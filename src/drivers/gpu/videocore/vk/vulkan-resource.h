@@ -89,9 +89,11 @@ struct bcm2711_vulkan_resource {
 	 */
 	uint32_t depth;
 	/*
-	 * A storage image of a storage format created mutable: a storage view
-	 * may read and write its texels as another storage format of the same
-	 * texel size (sampling and drawing use the image's own format).
+	 * A colour image created mutable: a view may take its texels as
+	 * another colour format of the same texel size.  A sampled view
+	 * samples them as that format, a storage view (of a storage format)
+	 * reads and writes them as it; a colour attachment's view has the
+	 * image's own format.
 	 */
 	bool mutable_format;
 };

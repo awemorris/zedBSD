@@ -795,7 +795,30 @@
      DisableInProcessGpuGraphite(gpu_feature_info_, gpu_preferences_);
    }
  
-@@ -1274,7 +1276,29 @@
+@@ -1208,7 +1210,22 @@
+     default_offscreen_surface_ =
+         gl::init::CreateOffscreenGLSurface(gl_display, gfx::Size());
+     if (!default_offscreen_surface_) {
++#if BUILDFLAG(IS_ZEDBSD)
++      // The GPU runs in the browser's process, so there is no GPU process to
++      // give up and restart in software as InitializeAndStartSandbox does.
++      // GL contexts are made on this surface; without it
++      // GpuChannelManager::GetSharedContextState refuses the shared context
++      // (kFatalFailure), and the display compositor and the raster go on in
++      // software.  WebGL, which needs the same contexts, is turned off.
++      LOG(ERROR) << "gl::init::CreateOffscreenGLSurface failed: GPU "
++                    "compositing and WebGL are unavailable";
++      gpu_feature_info_.status_values[GPU_FEATURE_TYPE_ACCELERATED_WEBGL] =
++          kGpuFeatureStatusDisabled;
++      gpu_feature_info_.status_values[GPU_FEATURE_TYPE_ACCELERATED_WEBGL2] =
++          kGpuFeatureStatusDisabled;
++#else
+       VLOG(1) << "gl::init::CreateOffscreenGLSurface failed";
++#endif
+     }
+   }
+ 
+@@ -1274,7 +1291,29 @@
                                           gpu_info_, command_line)) {
      LOG(FATAL) << "All gr_context_type fallbacks exhausted";
    }
@@ -4015,7 +4038,7 @@
  #if BUILDFLAG(IS_ANDROID)
  // Amount of time we expect the GPU to stay powered up without being used.
  const int kMaxGpuIdleTimeMs = 40;
-@@ -921,6 +957,19 @@
+@@ -921,7 +957,33 @@
    SharedContextState::ClearForCurrentThread();
    shared_context_state_.reset();
  
@@ -4033,9 +4056,23 @@
 +#endif
 +
    scoped_refptr<gl::GLSurface> surface = default_offscreen_surface();
++#if BUILDFLAG(IS_ZEDBSD)
++  // The in-process GPU goes on when its offscreen surface could not be made
++  // (GpuInit::InitializeInProcess).  A context cannot be made on no surface
++  // (GLContext::Initialize reads it): the failure is fatal, and the browser
++  // composites in software instead.
++  if (!surface && gl::GetGLImplementation() != gl::kGLImplementationDisabled &&
++      gl::GetGLImplementation() != gl::kGLImplementationMockGL &&
++      gl::GetGLImplementation() != gl::kGLImplementationStubGL) {
++    LOG(ERROR) << "ContextResult::kFatalFailure: no offscreen surface.";
++    *result = ContextResult::kFatalFailure;
++    return nullptr;
++  }
++#endif
    bool use_virtualized_gl_contexts = false;
  #if BUILDFLAG(IS_MAC)
-@@ -993,12 +1042,33 @@
+   // Virtualize GpuPreference::kLowPower contexts by default on OS X to prevent
+@@ -993,12 +1055,33 @@
           gl::GetGLImplementation() == gl::kGLImplementationStubGL);
  
    if (!context->MakeCurrent(surface.get())) {

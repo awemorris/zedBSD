@@ -407,8 +407,9 @@ build_view(
 /*
  * Finds the plane a view reads.
  *
- * A colour view of the image's own format reads the whole image (plane 0),
- * as does the view of a depth/stencil image; *stencil is set for a view of
+ * A colour view of the image's own format, or of another of its texel's
+ * size of a mutable image, reads the whole image (plane 0), as does the
+ * view of a depth/stencil image; *stencil is set for a view of
  * a D24S8 image's stencil alone.
  * A view of an NV12 picture that the GPU samples may read its luma plane
  * as R8 (plane 1) or its interleaved chroma plane as RG8 (plane 2).
@@ -420,6 +421,8 @@ view_plane(
 	uint32_t *plane,
 	bool *stencil)
 {
+	const struct bcm2711_vulkan_colour_format *colour;
+	const struct bcm2711_vulkan_colour_format *own;
 	VkImageAspectFlags aspects;
 
 	/*
@@ -452,16 +455,19 @@ view_plane(
 	}
 
 	/*
-	 * The whole image's colour in its own format, or a mutable storage
-	 * image's in another storage format of the same texel size (a storage
-	 * view, which descriptor updates and framebuffers take alone).
+	 * The whole image's colour in its own format, or a mutable colour
+	 * image's in another colour format of the same texel size (a sampled
+	 * or storage view; a framebuffer takes the image's own format alone).
 	 */
 	if (info->subresourceRange.aspectMask == VK_IMAGE_ASPECT_COLOR_BIT) {
 		if (info->format == image->format)
 			return 0;
+		colour = bcm2711_vulkan_colour_format(info->format);
+		own = bcm2711_vulkan_colour_format(image->format);
 		if (!image->mutable_format ||
-		    bcm2711_vulkan_storage_texel(info->format) == 0 ||
-		    bcm2711_vulkan_storage_texel(info->format) != bcm2711_vulkan_storage_texel(image->format))
+		    colour == NULL ||
+		    own == NULL ||
+		    colour->bytes != own->bytes)
 			return EINVAL;
 		return 0;
 	}
