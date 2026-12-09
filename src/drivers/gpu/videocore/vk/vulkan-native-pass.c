@@ -37,6 +37,11 @@ static uint32_t cut_rect(const struct bcm2711_vulkan_native_pass *pass, const ui
 static uint32_t depth_unorm(uint32_t bits, uint32_t width);
 static bool pass_split(const struct bcm2711_vulkan_prepared_event *begin);
 static bool pass_inside(const struct bcm2711_vulkan_prepared_event *event);
+static bool pass_draws_after(const struct bcm2711_vulkan_prepared_event *event);
+static bool pass_drawn(const struct bcm2711_vulkan_prepared_event *begin, const struct bcm2711_vulkan_prepared_event *event);
+static bool pass_clears(const struct bcm2711_vulkan_prepared_event *begin);
+static bool pass_break(const struct bcm2711_vulkan_prepared_event *event, const struct bcm2711_vulkan_prepared_event *begin);
+static bool pass_skipped(const struct bcm2711_vulkan_prepared_event *event, const struct bcm2711_vulkan_prepared_event *begin);
 static uint32_t pass_samples(const struct bcm2711_vulkan_prepared_event *begin);
 static int depth_clear_layer(struct bcm2711_vulkan_resource *image, uint64_t offset, uint32_t texel, uint32_t mask, uint32_t value);
 static int occlusion_counter(struct bcm2711_vulkan_native_pass *pass, const struct bcm2711_vulkan_prepared_event *event, uint32_t *counter);
@@ -60,7 +65,9 @@ static void prepare_image(struct bcm2711_native_storage *storage, struct bcm2711
  *
  * A vkCmdClearAttachments inside the render pass ends one native pass and
  * starts the next: the first stores every attachment, the clear event
- * begins the second, which clears and then loads them.
+ * begins the second, which clears and then loads them.  So does a
+ * pipeline barrier inside it, when a draw after it may read what came
+ * before it: the barrier event begins the second, which loads them.
  */
 int
 bcm2711_vulkan_native_pass_create(
@@ -90,7 +97,8 @@ bcm2711_vulkan_native_pass_create(
 	    space->native == NULL ||
 	    begin == NULL ||
 	    (begin->opcode != GPU_OP_CMD_BEGIN_RENDER_PASS &&
-	     begin->opcode != GPU_OP_CMD_CLEAR_ATTACHMENTS) ||
+	     begin->opcode != GPU_OP_CMD_CLEAR_ATTACHMENTS &&
+	     begin->opcode != GPU_OP_CMD_PIPELINE_BARRIER) ||
 	    begin->pass == NULL)
 		return EINVAL;
 
@@ -168,7 +176,9 @@ bcm2711_vulkan_native_pass_views(
 	/* The render pass the begin record names. */
 	if (begin == NULL || begin->pass == NULL)
 		return 0;
-	if (begin->opcode != GPU_OP_CMD_BEGIN_RENDER_PASS && begin->opcode != GPU_OP_CMD_CLEAR_ATTACHMENTS)
+	if (begin->opcode != GPU_OP_CMD_BEGIN_RENDER_PASS &&
+	    begin->opcode != GPU_OP_CMD_CLEAR_ATTACHMENTS &&
+	    begin->opcode != GPU_OP_CMD_PIPELINE_BARRIER)
 		return 0;
 	record = begin->pass;
 	if (record->opcode != GPU_OP_CMD_BEGIN_RENDER_PASS ||
@@ -543,7 +553,7 @@ prepare_target(
 	 * the attachments are in the subpass's layouts and loaded.
 	 */
 	continued = false;
-	if (begin->opcode == GPU_OP_CMD_CLEAR_ATTACHMENTS)
+	if (begin->opcode == GPU_OP_CMD_CLEAR_ATTACHMENTS || begin->opcode == GPU_OP_CMD_PIPELINE_BARRIER)
 		continued = true;
 	pass->state.width = framebuffer->width;
 	pass->state.height = framebuffer->height;
@@ -593,8 +603,8 @@ prepare_target(
 	if (error != 0)
 		return error;
 
-	/* A continued pass first clears what its clear names. */
-	if (continued) {
+	/* A continued pass first clears what its clear names (one begun by a barrier clears nothing). */
+	if (continued && begin->opcode == GPU_OP_CMD_CLEAR_ATTACHMENTS) {
 		error = prepare_attachments(pass, begin->record);
 		if (error != 0)
 			return error;
@@ -1097,10 +1107,16 @@ collect_draws(
 
 	/* Only ordered draw (and query end) events belonging to the same immutable BEGIN record can enter this native pass. */
 	event = begin->next;
-	while (event != NULL && pass_inside(event)) {
+	while (event != NULL && (pass_inside(event) || pass_skipped(event, begin))) {
 		/* A foreign pass pointer cannot extend one native framebuffer's lifetime or command list. */
 		if (event->pass != begin->pass)
 			return EINVAL;
+
+		/* A barrier inside the render pass that does not split it adds nothing to this native pass. */
+		if (pass_skipped(event, begin)) {
+			event = event->next;
+			continue;
+		}
 
 		/* An indirect draw's counts, read now that the work before the pass has retired (the job owns its prepared events). */
 		if (event->opcode != GPU_OP_CMD_END_QUERY) {
@@ -1139,14 +1155,13 @@ collect_draws(
 
 	/* The complete immutable pass must end explicitly before a following pass or transfer may execute. */
 	if (event == NULL ||
-	    (event->opcode != GPU_OP_CMD_END_RENDER_PASS &&
-	     event->opcode != GPU_OP_CMD_CLEAR_ATTACHMENTS) ||
+	    (event->opcode != GPU_OP_CMD_END_RENDER_PASS && !pass_break(event, begin)) ||
 	    event->pass != begin->pass)
 		return EINVAL;
 
-	/* A clear of the attachments starts the native pass that continues this one. */
+	/* A clear of the attachments, or a barrier that splits, starts the native pass that continues this one. */
 	*next = event->next;
-	if (event->opcode == GPU_OP_CMD_CLEAR_ATTACHMENTS)
+	if (pass_break(event, begin))
 		*next = event;
 
 	/* Succeeded: the complete native draw chain owns no borrowed command or descriptor record. */
@@ -1992,7 +2007,7 @@ depth_unorm(
 	return depth;
 }
 
-/* Reports whether the draws after a pass's first event end at a clear of the attachments rather than at the end of the render pass. */
+/* Reports whether the draws after a pass's first event end at a clear of the attachments or a splitting barrier rather than at the end of the render pass. */
 static bool
 pass_split(
 	const struct bcm2711_vulkan_prepared_event *begin)
@@ -2001,13 +2016,11 @@ pass_split(
 
 	/* The pass's draws, up to the event that ends them. */
 	event = begin->next;
-	while (event != NULL && pass_inside(event))
+	while (event != NULL && (pass_inside(event) || pass_skipped(event, begin)))
 		event = event->next;
 
-	/* A clear of the same render pass's attachments splits it. */
-	if (event != NULL &&
-	    event->opcode == GPU_OP_CMD_CLEAR_ATTACHMENTS &&
-	    event->pass == begin->pass)
+	/* A clear of the same render pass's attachments, or a barrier that splits it, splits it. */
+	if (event != NULL && pass_break(event, begin))
 		return true;
 
 	/* Succeeded: the end of the render pass, or a malformed list collect_draws refuses, ends the pass. */
@@ -2023,7 +2036,7 @@ pass_samples(
 
 	/* The pass's draws, up to the event that ends them. */
 	event = begin->next;
-	while (event != NULL && pass_inside(event)) {
+	while (event != NULL && (pass_inside(event) || pass_skipped(event, begin))) {
 		if (event->pipeline != NULL &&
 		    (event->opcode == GPU_OP_CMD_DRAW || event->opcode == GPU_OP_CMD_DRAW_INDEXED) &&
 		    event->pipeline->samples != 0)
@@ -2048,6 +2061,123 @@ pass_inside(
 
 	/* Succeeded: anything else ends the pass's draws. */
 	return false;
+}
+
+/*
+ * Reports whether a draw event lies after event and before the event that
+ * ends the native passes' run of draws in the render pass (a clear of its
+ * attachments or its end), barriers inside it and query ends skipped.
+ */
+static bool
+pass_draws_after(
+	const struct bcm2711_vulkan_prepared_event *event)
+{
+	const struct bcm2711_vulkan_prepared_event *following;
+
+	/* The render pass's own events after event, up to what ends the run. */
+	for (following = event->next; following != NULL && following->pass == event->pass; following = following->next) {
+		if (following->opcode == GPU_OP_CMD_DRAW || following->opcode == GPU_OP_CMD_DRAW_INDEXED)
+			return true;
+		if (following->opcode == GPU_OP_CMD_CLEAR_ATTACHMENTS || following->opcode == GPU_OP_CMD_END_RENDER_PASS)
+			return false;
+	}
+
+	/* Succeeded: no draw follows before the run ends. */
+	return false;
+}
+
+/* Reports whether a draw event lies after begin and before event. */
+static bool
+pass_drawn(
+	const struct bcm2711_vulkan_prepared_event *begin,
+	const struct bcm2711_vulkan_prepared_event *event)
+{
+	const struct bcm2711_vulkan_prepared_event *between;
+
+	/* The events from just after begin up to event. */
+	for (between = begin->next; between != NULL && between != event; between = between->next) {
+		if (between->opcode == GPU_OP_CMD_DRAW || between->opcode == GPU_OP_CMD_DRAW_INDEXED)
+			return true;
+	}
+
+	/* Succeeded: nothing was drawn between them. */
+	return false;
+}
+
+/*
+ * Reports whether the native pass begun at begin clears an attachment
+ * before its draws: a clear of the attachments, or a begin whose render
+ * pass clears a used colour slot or its depth/stencil attachment at load.
+ */
+static bool
+pass_clears(
+	const struct bcm2711_vulkan_prepared_event *begin)
+{
+	const struct bcm2711_vulkan_pass *description;
+	uint32_t slot;
+
+	/* A clear of the attachments clears; a part begun by a barrier loads. */
+	if (begin->opcode == GPU_OP_CMD_CLEAR_ATTACHMENTS)
+		return true;
+	if (begin->opcode != GPU_OP_CMD_BEGIN_RENDER_PASS)
+		return false;
+
+	/* The render pass the begin record names. */
+	if (begin->pass == NULL ||
+	    begin->pass->objects[0] == NULL ||
+	    begin->pass->objects[0]->kind != I915_VK_OBJ_RENDER_PASS)
+		return false;
+	description = begin->pass->objects[0]->payload;
+	if (description == NULL)
+		return false;
+
+	/* A used colour slot cleared at load. */
+	for (slot = 0; slot < description->colour_count; slot++) {
+		if (description->colour_used[slot] && description->colours[slot].loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR)
+			return true;
+	}
+
+	/* The depth/stencil attachment cleared at load. */
+	if (description->depth &&
+	    (description->depth_stencil.loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR ||
+	     description->depth_stencil.stencilLoadOp == VK_ATTACHMENT_LOAD_OP_CLEAR))
+		return true;
+
+	/* Succeeded: the pass loads its attachments. */
+	return false;
+}
+
+/*
+ * Reports whether event ends the native pass begun at begin and starts the
+ * next: a clear of the render pass's attachments always; a barrier inside
+ * it when something is drawn after it and the pass has drawn or cleared
+ * something to make visible.  Any other barrier inside it is skipped.
+ */
+static bool
+pass_break(
+	const struct bcm2711_vulkan_prepared_event *event,
+	const struct bcm2711_vulkan_prepared_event *begin)
+{
+	/* Only the render pass's own events. */
+	if (event == NULL || event->pass != begin->pass)
+		return false;
+	if (event->opcode == GPU_OP_CMD_CLEAR_ATTACHMENTS)
+		return true;
+	if (event->opcode != GPU_OP_CMD_PIPELINE_BARRIER)
+		return false;
+
+	/* A barrier splits only when a draw after it may read what came before it. */
+	return pass_draws_after(event) && (pass_drawn(begin, event) || pass_clears(begin));
+}
+
+/* Reports whether event is a barrier inside the render pass that does not split it. */
+static bool
+pass_skipped(
+	const struct bcm2711_vulkan_prepared_event *event,
+	const struct bcm2711_vulkan_prepared_event *begin)
+{
+	/* A barrier of the render pass that is not a break. */
+	return event->opcode == GPU_OP_CMD_PIPELINE_BARRIER && event->pass == begin->pass && !pass_break(event, begin);
 }
 
 /*

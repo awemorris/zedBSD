@@ -275,8 +275,8 @@ bcm2711_vulkan_native_job_step(
 			continue;
 		}
 
-		/* Every earlier native pass completed before this explicit dependency can publish FIFO-visible layout state. */
-		if (event->opcode == GPU_OP_CMD_PIPELINE_BARRIER) {
+		/* Every earlier native pass completed before this explicit dependency can publish FIFO-visible layout state; a barrier inside a render pass is not one (it begins a native pass). */
+		if (event->opcode == GPU_OP_CMD_PIPELINE_BARRIER && event->pass == NULL) {
 			error = bcm2711_vulkan_barrier_run(event->record);
 			if (error != 0) {
 				job->prepare_failed = true;
@@ -337,10 +337,11 @@ bcm2711_vulkan_native_job_step(
 		if (tiled == 0) {
 			error = 0;
 			next = event->next;
-		} else if (event->opcode == GPU_OP_CMD_BEGIN_RENDER_PASS || event->opcode == GPU_OP_CMD_CLEAR_ATTACHMENTS) {
+		} else if (event->opcode == GPU_OP_CMD_BEGIN_RENDER_PASS || event->opcode == GPU_OP_CMD_CLEAR_ATTACHMENTS ||
+			   (event->opcode == GPU_OP_CMD_PIPELINE_BARRIER && event->pass != NULL)) {
 			/*
-			 * A clear of the attachments continues its render pass in a
-			 * native pass of its own.  A multiview render pass renders each
+			 * A clear of the attachments, or a barrier inside it, continues
+			 * its render pass in a native pass of its own.  A multiview render pass renders each
 			 * view in a native pass of its own, region counting them: the
 			 * views of the mask in order, all from the same event.
 			 */

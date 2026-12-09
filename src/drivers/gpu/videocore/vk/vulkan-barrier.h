@@ -47,6 +47,7 @@ struct bcm2711_vulkan_barrier {
 int bcm2711_vulkan_barrier_dispatch(struct bcm2711_vulkan_session *session, uint32_t opcode, uint32_t requested, struct i915_wire_reader *reader, struct i915_wire_writer *reply, int *handled);
 int bcm2711_vulkan_barrier_decode(struct bcm2711_vulkan_session *session, struct i915_wire_reader *reader, struct bcm2711_vulkan_barrier *barrier);
 int bcm2711_vulkan_barrier_validate(const struct bcm2711_vulkan_barrier *barrier, struct bcm2711_vulkan_object *device);
+int bcm2711_vulkan_barrier_validate_inside(const struct bcm2711_vulkan_barrier *barrier, struct bcm2711_vulkan_object *device);
 int bcm2711_vulkan_barrier_run(const struct bcm2711_vulkan_record *record);
 
 #endif

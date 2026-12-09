@@ -17,6 +17,8 @@
 #include "drivers/gpu/videocore/vk/vulkan-barrier.h"
 
 static int release_barrier(struct bcm2711_vulkan_command_node *node);
+static int record_inside(struct bcm2711_vulkan_command_buffer *command);
+static int release_inside(struct bcm2711_vulkan_command_node *node);
 static int retain_barrier(struct bcm2711_vulkan_barrier *barrier);
 static void barrier_levels(const struct bcm2711_vulkan_barrier_entry *entry, const struct bcm2711_vulkan_resource *resource, uint32_t *first, uint32_t *last);
 static void barrier_layers(const struct bcm2711_vulkan_barrier_entry *entry, const struct bcm2711_vulkan_resource *resource, uint32_t *first, uint32_t *last);
@@ -80,10 +82,25 @@ bcm2711_vulkan_barrier_dispatch(
 		return 0;
 	}
 
+	/*
+	 * A barrier inside a render pass keeps no resource (it moves no
+	 * layout): it is recorded as a small node of its opcode alone, which
+	 * ends a native pass of the render pass.
+	 */
+	if (command->render_open) {
+		error = bcm2711_vulkan_barrier_validate_inside(barrier, command->owner.device);
+		kern_free(barrier);
+		if (error == 0)
+			error = record_inside(command);
+		if (error != 0) {
+			kern_logf("v3d: vk: barrier inside a render pass refused while recording (%d)\n", error);
+			command->recording_error = error;
+		}
+		return 0;
+	}
+
 	/* Barriers outside a pass cover the admitted serialized graphics, host and transfer operations. */
 	error = bcm2711_vulkan_barrier_validate(barrier, command->owner.device);
-	if (command->render_open)
-		error = ENOTSUP;
 	if (sizeof(*barrier) > BCM2711_VULKAN_RECORD_BYTES - command->recorded_bytes)
 		error = ENOMEM;
 	if (error == 0)
@@ -109,6 +126,44 @@ bcm2711_vulkan_barrier_dispatch(
 	command->recorded_bytes += sizeof(*barrier);
 
 	/* Succeeded: the primary owns every dependency until permitted reset or final prepared graph retirement. */
+	return 0;
+}
+
+/* Appends a barrier inside a render pass as a node of its opcode alone. */
+static int
+record_inside(
+	struct bcm2711_vulkan_command_buffer *command)
+{
+	struct bcm2711_vulkan_record *record;
+
+	/* The node's bytes come from the recording's whole budget. */
+	if (sizeof(*record) > BCM2711_VULKAN_RECORD_BYTES - command->recorded_bytes)
+		return ENOMEM;
+	record = kern_calloc(1, sizeof(*record));
+	if (record == NULL)
+		return ENOMEM;
+	record->opcode = GPU_OP_CMD_PIPELINE_BARRIER;
+	record->node.release = release_inside;
+
+	/* It joins the ordered primary list. */
+	if (command->last == NULL)
+		command->first = &record->node;
+	else
+		command->last->next = &record->node;
+	command->last = &record->node;
+	command->recorded_bytes += sizeof(*record);
+
+	/* Succeeded: the node is the recording's. */
+	return 0;
+}
+
+/* Frees a barrier-inside node, which holds no resource. */
+static int
+release_inside(
+	struct bcm2711_vulkan_command_node *node)
+{
+	/* Nothing retained. */
+	kern_free(node);
 	return 0;
 }
 
