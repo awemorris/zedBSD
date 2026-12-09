@@ -33,6 +33,7 @@ static int prepare_depth(struct bcm2711_vulkan_native_pass *pass, const struct b
 static int prepare_depth_resolve(struct bcm2711_vulkan_native_pass *pass, const struct bcm2711_vulkan_pass *description, const struct bcm2711_vulkan_framebuffer *framebuffer, const struct bcm2711_vulkan_record *record);
 static int prepare_attachments(struct bcm2711_vulkan_native_pass *pass, const struct bcm2711_vulkan_record *clear);
 static int prepare_depth_clear(struct bcm2711_vulkan_native_pass *pass, const struct bcm2711_vulkan_record *clear, uint32_t aspects, bool whole);
+static void depth_clear_bits(const struct bcm2711_vulkan_native_pass *pass, uint32_t depth_word, uint32_t stencil_word, uint32_t aspects, uint32_t *mask, uint32_t *value);
 static uint32_t cut_rect(const struct bcm2711_vulkan_native_pass *pass, const uint32_t *rect, VkRect2D *rects, uint32_t count);
 static uint32_t depth_unorm(uint32_t bits, uint32_t width);
 static bool pass_split(const struct bcm2711_vulkan_prepared_event *begin);
@@ -763,9 +764,11 @@ prepare_depth(
 	struct bcm2711_vulkan_resource layer_view;
 	struct bcm2711_v3d_view *view;
 	uint32_t address;
+	uint32_t aspects;
 	void *cpu;
 	bool whole;
 	bool clears;
+	bool partial;
 	int error;
 
 	/* The framebuffer's depth/stencil view names the attachment's image. */
@@ -822,6 +825,7 @@ prepare_depth(
 		pass->state.depth_store = 1;
 
 	/* A stored attachment outside a smaller render area keeps its values by being loaded first. */
+	partial = false;
 	whole = false;
 	if (record->area.offset.x == 0 &&
 	    record->area.offset.y == 0 &&
@@ -829,8 +833,9 @@ prepare_depth(
 	    record->area.extent.height == framebuffer->height)
 		whole = true;
 	if (pass->state.depth_store != 0 && !whole) {
-		if (clears)
-			return ENOTSUP;
+		/* The render area of a stored attachment that clears is cleared on the CPU before the tiles load it. */
+		partial = clears;
+		clears = false;
 		pass->state.depth_load = 1;
 	}
 
@@ -860,6 +865,20 @@ prepare_depth(
 	pass->state.depth_output = address;
 	pass->state.depth_pitch = layer_view.pitch;
 	pass->state.depth_bytes = (uint32_t)layer_view.bytes;
+
+	/* The CPU clear needs the image's coherent alias. */
+	if (partial) {
+		if (pass->depth_cpu == NULL)
+			return ENOTSUP;
+		aspects = 0;
+		if (attachment->loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR)
+			aspects |= VK_IMAGE_ASPECT_DEPTH_BIT;
+		if (attachment->stencilLoadOp == VK_ATTACHMENT_LOAD_OP_CLEAR && pass->state.depth == 1)
+			aspects |= VK_IMAGE_ASPECT_STENCIL_BIT;
+		depth_clear_bits(pass, record->words[description->depth_attachment * 4U], record->words[description->depth_attachment * 4U + 1U], aspects, &pass->depth_mask, &pass->depth_value);
+		pass->depth_rects[0] = record->area;
+		pass->depth_rect_count = 1;
+	}
 
 	/* Succeeded: the tiles move the attachment through its retained image. */
 	return 0;
@@ -1879,27 +1898,7 @@ prepare_depth_clear(
 	} else if (pass->depth == NULL || pass->depth_cpu == NULL || pass->state.depth_load == 0) {
 		return EINVAL;
 	} else {
-		/* D24S8 and X8_D24 keep depth in bits 8 to 31 and stencil in 0 to 7; D16 is a 16-bit depth. */
-		pass->depth_mask = 0;
-		if ((aspects & VK_IMAGE_ASPECT_DEPTH_BIT) != 0)
-			pass->depth_mask |= 0xffffff00U;
-		if ((aspects & VK_IMAGE_ASPECT_STENCIL_BIT) != 0 && pass->state.depth == 1)
-			pass->depth_mask |= 0xffU;
-		pass->depth_value = depth_unorm(clear->words[BCM2711_VULKAN_CLEAR_DEPTH], 24U) << 8 | (clear->words[BCM2711_VULKAN_CLEAR_DEPTH + 1U] & 0xffU);
-		if (pass->state.depth == 3) {
-			pass->depth_mask &= 0xffffU;
-			if ((aspects & VK_IMAGE_ASPECT_DEPTH_BIT) != 0)
-				pass->depth_mask = 0xffffU;
-			pass->depth_value = depth_unorm(clear->words[BCM2711_VULKAN_CLEAR_DEPTH], 16U);
-		}
-
-		/* A D32_SFLOAT pixel is the clear's float itself. */
-		if (pass->state.depth == 4) {
-			pass->depth_mask = 0;
-			if ((aspects & VK_IMAGE_ASPECT_DEPTH_BIT) != 0)
-				pass->depth_mask = 0xffffffffU;
-			pass->depth_value = clear->words[BCM2711_VULKAN_CLEAR_DEPTH];
-		}
+		depth_clear_bits(pass, clear->words[BCM2711_VULKAN_CLEAR_DEPTH], clear->words[BCM2711_VULKAN_CLEAR_DEPTH + 1U], aspects, &pass->depth_mask, &pass->depth_value);
 		pass->depth_rect_count = 0;
 		for (index = 0; pass->depth_mask != 0 && index < clear->count; index++)
 			pass->depth_rect_count = cut_rect(pass, &clear->words[BCM2711_VULKAN_CLEAR_RECT_WORD + index * 4U], pass->depth_rects, pass->depth_rect_count);
@@ -1907,6 +1906,43 @@ prepare_depth_clear(
 
 	/* Succeeded: the attachment is cleared before the draws. */
 	return 0;
+}
+
+/*
+ * Gives the CPU clear of a depth/stencil attachment's pixels: the bits of a
+ * pixel the aspects cleared cover (mask) and the clear values in their
+ * place (value), for the attachment's format.
+ */
+static void
+depth_clear_bits(
+	const struct bcm2711_vulkan_native_pass *pass,
+	uint32_t depth_word,
+	uint32_t stencil_word,
+	uint32_t aspects,
+	uint32_t *mask,
+	uint32_t *value)
+{
+	/* D24S8 and X8_D24 keep depth in bits 8 to 31 and stencil in 0 to 7; D16 is a 16-bit depth. */
+	*mask = 0;
+	if ((aspects & VK_IMAGE_ASPECT_DEPTH_BIT) != 0)
+		*mask |= 0xffffff00U;
+	if ((aspects & VK_IMAGE_ASPECT_STENCIL_BIT) != 0 && pass->state.depth == 1)
+		*mask |= 0xffU;
+	*value = depth_unorm(depth_word, 24U) << 8 | (stencil_word & 0xffU);
+	if (pass->state.depth == 3) {
+		*mask &= 0xffffU;
+		if ((aspects & VK_IMAGE_ASPECT_DEPTH_BIT) != 0)
+			*mask = 0xffffU;
+		*value = depth_unorm(depth_word, 16U);
+	}
+
+	/* A D32_SFLOAT pixel is the clear's float itself. */
+	if (pass->state.depth == 4) {
+		*mask = 0;
+		if ((aspects & VK_IMAGE_ASPECT_DEPTH_BIT) != 0)
+			*mask = 0xffffffffU;
+		*value = depth_word;
+	}
 }
 
 /* Adds the part of a clear rectangle (x, y, width, height) inside the render area to rects, which holds count; returns the new count. */
