@@ -152,6 +152,7 @@ tar_main(
 	char **argv)
 {
 	struct tar_command command;
+	int archive_on_stdout;
 	int index;
 	int error;
 	int status;
@@ -216,7 +217,8 @@ tar_main(
 	 * output carries the archive or the extracted data.
 	 */
 	verbose_stream = stdout;
-	if (command.mode == TAR_MODE_CREATE && strcmp(command.archive, "-") == 0)
+	archive_on_stdout = strcmp(command.archive, "-") == 0;
+	if (command.mode == TAR_MODE_CREATE && archive_on_stdout)
 		verbose_stream = stderr;
 	if (command.to_stdout)
 		verbose_stream = stderr;
@@ -399,6 +401,7 @@ tar_parse_long(
 	char *end;
 	unsigned long number;
 	size_t name_length;
+	size_t entry_length;
 	int takes;
 	int error;
 	int different;
@@ -426,7 +429,7 @@ tar_parse_long(
 
 	/* --strip-components takes the number of leading components to drop. */
 	different = strncmp(option, "strip-components", name_length);
-	if (different == 0 && name_length == strlen("strip-components")) {
+	if (different == 0 && name_length == sizeof("strip-components") - 1U) {
 		/* Takes the value from the next argument when there is no =. */
 		if (value == NULL) {
 			if (*index >= argc) {
@@ -451,7 +454,8 @@ tar_parse_long(
 	/* Looks the name up among the options that stand for a letter. */
 	for (entry = tar_long_options; entry->name != NULL; entry++) {
 		different = strncmp(option, entry->name, name_length);
-		if (different == 0 && strlen(entry->name) == name_length)
+		entry_length = strlen(entry->name);
+		if (different == 0 && entry_length == name_length)
 			break;
 	}
 
