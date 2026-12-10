@@ -7596,10 +7596,19 @@ scratch_free(
 	if (buffer == NULL)
 		return;
 
-	/* A slot of the pool is let go for the next writer short of memory. */
+	/*
+	 * A slot of the pool is let go for the next writer short of memory.
+	 * The bit is cleared with a compare-and-swap loop: i386 has no
+	 * runtime helper for an atomic and.
+	 */
 	for (n = 0; n < UFS_SCRATCH_SLOTS; n++) {
 		if (buffer == ms->scratch[n]) {
-			__atomic_fetch_and(&ms->scratch_busy, ~(1U << n), __ATOMIC_RELEASE);
+			unsigned busy;
+
+			busy = __atomic_load_n(&ms->scratch_busy, __ATOMIC_RELAXED);
+			while (!__atomic_compare_exchange_n(&ms->scratch_busy, &busy,
+			    busy & ~(1U << n), 0, __ATOMIC_RELEASE, __ATOMIC_RELAXED))
+				;
 			return;
 		}
 	}
