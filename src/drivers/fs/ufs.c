@@ -538,11 +538,17 @@ struct ufs_j3_ordered_file {
  * a reclaim between any two of its ordered steps, so the recovery finds steps
  * already done: a block or an inode number the groups already call free, a
  * directory the group's count no longer holds, an inode whose type is gone.
- * While the scan runs, those are not errors.
+ * The directory count is counted afresh on every volume.  The other shapes
+ * are taken as steps done only on a volume whose last session ran the batched
+ * journal (its locator was found by this mount's replay): there each step's
+ * writes reached the disk in order.  Without that journal a crash leaves any
+ * part of the delayed writes, so those shapes are left for fsck instead.
  */
 struct ufs_orphan_state {
 	/* The scan is running, on the private mount before it is published. */
 	int recovering;
+	/* And steps a crash already did are passed over (the batched journal is present). */
+	int lenient;
 	/* An orphan, or an orphan's blocks, were left to fsck: the volume is not marked clean. */
 	int left;
 	/* The device failed a read, a write or a flush of the current orphan's recovery. */
@@ -1164,6 +1170,9 @@ static void orphan_note_device_error(struct ufs_mount_state *ms, int error);
 static int orphan_release_untyped(struct mount *mountp, uint32_t number, const uint8_t *raw);
 static int orphan_keep(struct mount *mountp, uint32_t number, int error);
 static int orphan_recount_directories(struct mount *mountp, uint32_t cg, uint32_t counted);
+static int orphan_block_free(struct mount *mountp, uint64_t fragment, int *is_free);
+static int orphan_check_tree(struct mount *mountp, uint32_t number, uint64_t fragment, unsigned depth);
+static int orphan_check_blocks(struct mount *mountp, struct inode *inode);
 static int ufs_mount_impl(struct mount *mountp);
 static int ufs_mount_steps(struct mount *mountp, const char **step);
 static int ufs_statvfs(struct mount *mountp, struct statvfs *result);
@@ -5575,7 +5584,7 @@ free_block(
 	 * cut the reclaim after the block's release: that step is done, and
 	 * nothing else owns a free block.  The quota is not credited twice.
 	 */
-	if (ms->orphan.recovering && free_fragments == ms->super.frag) {
+	if (ms->orphan.lenient && free_fragments == ms->super.frag) {
 		ms->orphan.blocks_already_free++;
 		mutex_unlock(&ms->lock);
 
@@ -5829,7 +5838,7 @@ release_inode_number(
 	 * The recovery of an orphan finds the number free when a crash cut the
 	 * reclaim after its last step: the number is already given back.
 	 */
-	if (!used && ms->orphan.recovering) {
+	if (!used && ms->orphan.lenient) {
 		ms->orphan.numbers_already_free++;
 		mutex_unlock(&ms->lock);
 
@@ -10555,7 +10564,7 @@ detach_inode_block(
 	if (handled)
 		return error;
 
-	if (ms->orphan.recovering) {
+	if (ms->orphan.lenient) {
 		/*
 		 * The recovery of an orphan frees the block first and clears the
 		 * pointer after: the private mount takes no block in between,
@@ -10697,7 +10706,7 @@ truncate_indirect(
 			continue;
 		}
 
-		if (ms->orphan.recovering) {
+		if (ms->orphan.lenient) {
 			/*
 			 * The recovery of an orphan frees the block before it
 			 * clears the entry, as detach_inode_block() does, so a
@@ -18787,10 +18796,12 @@ orphan_recover_one(
 
 	/*
 	 * An inode whose type is already gone was cut after the reclaim
-	 * published it empty: only its number is left to give back.
+	 * published it empty: only its number is left to give back.  Without
+	 * the batched journal it is refused below like any inode without a
+	 * type, and so left for fsck (orphan_keep).
 	 */
 	mode = drv_ufs_get16(raw, UFS_DI_MODE, ms->super.swapped);
-	if (mode == 0) {
+	if (mode == 0 && ms->orphan.lenient) {
 		error = orphan_release_untyped(mountp, number, raw);
 
 		/* Reports how the release went. */
@@ -18823,12 +18834,193 @@ orphan_recover_one(
 		return error;
 
 	/*
+	 * Without the batched journal a block the orphan names may already be
+	 * free, and the reclaim would stop at it halfway: such an orphan is
+	 * refused before anything is changed, and so left for fsck.
+	 */
+	if (!ms->orphan.lenient) {
+		error = orphan_check_blocks(mountp, &owner->inode);
+		if (error != 0)
+			return error;
+	}
+
+	/*
 	 * Reuses checked pointer/xattr/bitmap owners and their conservative
 	 * outcomes.
 	 */
 	error = reclaim_unlinked_inode(&owner->inode);
 	if (error != 0)
 		return error;
+
+	/* Succeeded. */
+	return 0;
+}
+
+/* Reports in is_free whether the free map calls any fragment of a block free. */
+static int
+orphan_block_free(
+	struct mount *mountp,
+	uint64_t fragment,
+	int *is_free)
+{
+	struct ufs_mount_state *ms;
+	uint64_t start;
+	uint32_t ndblk;
+	uint32_t cg;
+	uint32_t end;
+	uint32_t local;
+	uint32_t n;
+	int bit;
+	int error;
+
+	ms = state(mountp);
+	local = 0;
+	*is_free = 0;
+
+	/* Finds the cylinder group the block lives in. */
+	cg_search_range(&ms->super, fragment, &cg, &end);
+	for (; cg < end; cg++) {
+		start = cgstart(&ms->super, cg);
+
+		/* The data blocks of a group end where its metadata begins. */
+		ndblk = cg_ndblk(&ms->super, cg);
+		if (fragment >= start + ms->super.dblkno &&
+		    fragment + ms->super.frag <= start + ndblk) {
+			local = (uint32_t)(fragment - start);
+			break;
+		}
+	}
+
+	/* A block that belongs to no group means the pointer is corrupt. */
+	if (cg == end)
+		return EIO;
+
+	mutex_lock(&ms->lock);
+
+	/* Reads that cylinder group's free map. */
+	error = load_cg_locked(mountp, cg);
+	if (error != 0) {
+		mutex_unlock(&ms->lock);
+
+		/* Failed. */
+		return error;
+	}
+
+	/* Asks the free map about every fragment of the block. */
+	for (n = 0; n < ms->super.frag; n++) {
+		bit = bit_test(ms->cg + ms->cg_freeoff, local + n);
+		if (bit)
+			*is_free = 1;
+	}
+
+	mutex_unlock(&ms->lock);
+
+	/* Succeeded. */
+	return 0;
+}
+
+/*
+ * Refuses an orphan's block, or one an indirect block of depth levels names
+ * under it, that the free map calls free.
+ */
+static int
+orphan_check_tree(
+	struct mount *mountp,
+	uint32_t number,
+	uint64_t fragment,
+	unsigned depth)
+{
+	struct ufs_mount_state *ms;
+	uint8_t *block;
+	uint64_t child;
+	unsigned index;
+	int is_free;
+	int error;
+
+	ms = state(mountp);
+
+	/* A pointer that names no block has nothing to check. */
+	if (fragment == 0)
+		return 0;
+
+	/* Asks the free map about the block itself. */
+	error = orphan_block_free(mountp, fragment, &is_free);
+	if (error != 0)
+		return error;
+
+	/* A block the free map calls free is owned by no one: the orphan is refused. */
+	if (is_free) {
+		kern_logf("ufs: %s: orphaned inode %u names block %llu, which is already free\n",
+			  mountp->m_disk->d_name,
+			  number,
+			  (unsigned long long)fragment);
+
+		/* Failed. */
+		return EIO;
+	}
+
+	/* A data block names nothing below it. */
+	if (depth == 0)
+		return 0;
+
+	/* Takes the staging the indirect block is read into. */
+	block = kern_malloc(ms->super.bsize);
+	if (block == NULL)
+		return ENOMEM;
+
+	/* Reads the indirect block. */
+	error = read_block(mountp, fragment, block);
+
+	/* Checks every block it names, one level down. */
+	for (index = 0; error == 0 && index < ms->super.nindir; index++) {
+		child = drv_ufs_get64(block, (size_t)index * 8U, ms->super.swapped);
+		error = orphan_check_tree(mountp, number, child, depth - 1U);
+	}
+
+	kern_free(block);
+
+	/* Reports the failure. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded. */
+	return 0;
+}
+
+/* Refuses an orphan that names a block the free map already calls free. */
+static int
+orphan_check_blocks(
+	struct mount *mountp,
+	struct inode *inode)
+{
+	struct ufs_inode_info *ui;
+	uint32_t number;
+	unsigned n;
+	int error;
+
+	ui = info(inode);
+	number = (uint32_t)inode->i_ino;
+
+	/* Checks the direct blocks. */
+	for (n = 0; n < UFS_NDADDR; n++) {
+		error = orphan_check_tree(mountp, number, ui->direct[n], 0);
+		if (error != 0)
+			return error;
+	}
+
+	/* The trees under the indirect pointers, one level deeper each. */
+	for (n = 0; n < UFS_NIADDR; n++) {
+		error = orphan_check_tree(mountp, number, ui->indirect[n], n + 1U);
+		if (error != 0)
+			return error;
+	}
+
+	/* And the attribute blocks. */
+	for (n = 0; n < UFS_NXADDR; n++) {
+		error = orphan_check_tree(mountp, number, ui->extattr[n], 0);
+		if (error != 0)
+			return error;
+	}
 
 	/* Succeeded. */
 	return 0;
@@ -19201,8 +19393,10 @@ orphan_recover(
 
 	/* Walks the volume for inodes nothing names, steps already done not being errors. */
 	ms->orphan.recovering = 1;
+	ms->orphan.lenient = ms->j3.present;
 	error = orphan_scan_locked(mountp, scan);
 	ms->orphan.recovering = 0;
+	ms->orphan.lenient = 0;
 	if (error != 0)
 		stop_writing(mountp, "the scan for orphaned inodes failed", error);
 
