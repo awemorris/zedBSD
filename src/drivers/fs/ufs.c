@@ -643,6 +643,15 @@ struct ufs_j3_stats {
 	uint64_t seal_prepare_time_total;
 	uint64_t seal_record_time_total;
 	uint64_t seal_home_time_total;
+	/*
+	 * The record's part, in four: the descriptor's write, the slot's
+	 * write-back, the slot made durable (the whole disk's write-back and
+	 * a flush), and the commit record's write and flush.
+	 */
+	uint64_t seal_desc_time_total;
+	uint64_t seal_slot_time_total;
+	uint64_t seal_durable_time_total;
+	uint64_t seal_mark_time_total;
 };
 
 /*
@@ -701,6 +710,8 @@ struct ufs_j3 {
 	uint32_t *pending;
 	uint32_t *closed_pending;
 	uint32_t pending_groups;
+	/* The ticks the last seal's record took in each of its parts (j3_commit_seal), for the finisher's counts. */
+	uint64_t seal_part[4];
 	/* The buffer a commit copies metadata through. */
 	uint8_t *staging;
 	/* The mount the flusher's hook commits for, while it is registered. */
@@ -25608,13 +25619,17 @@ j3_commit_seal(
 	uint8_t commit[SECTOR_SIZE];
 	uint64_t base;
 	uint64_t used;
+	uint64_t mark;
 	uint32_t desc_sum;
 	uint32_t sum;
 	int error;
 
-	/* Writes the descriptor at the head of the slot the sequence picks. */
+	/* Writes the descriptor at the head of the slot the sequence picks, timing each part. */
+	kern_memset(j3->seal_part, 0, sizeof(j3->seal_part));
+	mark = sched_ticks();
 	base = j3->header_sectors + (sequence & 1U) * j3->slot_sectors;
 	error = j3_io(mountp, j3, base, desc_sectors, descriptor, 1);
+	j3->seal_part[0] = sched_ticks() - mark;
 	if (error != 0)
 		return error;
 
@@ -25630,12 +25645,16 @@ j3_commit_seal(
 	 * which the whole write-back below leaves for the commit, so that the
 	 * record never reaches the device before what it seals (BUG-307).
 	 */
+	mark = sched_ticks();
 	error = j3_writeback(mountp, j3, base, (uint32_t)used);
+	j3->seal_part[1] = sched_ticks() - mark;
 	if (error != 0)
 		return error;
 
 	/* Makes the slot durable before anything seals it. */
+	mark = sched_ticks();
 	error = j3_durable(mountp);
+	j3->seal_part[2] = sched_ticks() - mark;
 	if (error != 0)
 		return error;
 
@@ -25656,6 +25675,7 @@ j3_commit_seal(
 	put32(commit + 32, sum);
 
 	/* Writes the record, which makes the transaction the current one. */
+	mark = sched_ticks();
 	error = j3_io(mountp, j3, base + j3->slot_sectors - 1U, 1, commit, 1);
 	if (error != 0)
 		return error;
@@ -25668,9 +25688,9 @@ j3_commit_seal(
 	 * (BUG-307).
 	 */
 	error = j3_writeback(mountp, j3, base + j3->slot_sectors - 1U, 1);
-	if (error != 0)
-		return error;
-	error = bio_flush(mountp->m_disk);
+	if (error == 0)
+		error = bio_flush(mountp->m_disk);
+	j3->seal_part[3] = sched_ticks() - mark;
 	if (error != 0)
 		return error;
 
@@ -25931,6 +25951,7 @@ j3_finish_commit(
 	 * transaction's slot, each made durable, in that order.
 	 */
 	j3 = &ms->j3;
+	kern_memset(j3->seal_part, 0, sizeof(j3->seal_part));
 	start = sched_ticks();
 	error = j3_ordered_seal_prepare(ms, mountp);
 	prepared = sched_ticks();
@@ -26006,6 +26027,10 @@ j3_finish_commit(
 	j3->stats.seal_prepare_time_total += kern_ticks_to_us(prepared - start);
 	j3->stats.seal_record_time_total += kern_ticks_to_us(recorded - prepared);
 	j3->stats.seal_home_time_total += kern_ticks_to_us(homed - recorded);
+	j3->stats.seal_desc_time_total += kern_ticks_to_us(j3->seal_part[0]);
+	j3->stats.seal_slot_time_total += kern_ticks_to_us(j3->seal_part[1]);
+	j3->stats.seal_durable_time_total += kern_ticks_to_us(j3->seal_part[2]);
+	j3->stats.seal_mark_time_total += kern_ticks_to_us(j3->seal_part[3]);
 
 	/*
 	 * A commit that did not complete leaves the closed transaction
