@@ -32,8 +32,15 @@ and keeps it refreshed: renewed at the lease's first timer, rebound at the
 second, and given up at its end.
 A wired interface whose cable is out keeps its lease until the lease ends,
 so that a cable plugged in again asks for the same address.
-When several interfaces have configuration, the wired interface is
-preferred to Wi-Fi for the default route and the resolver.
+When several interfaces hold a lease with a router, one of them carries
+the default route and the resolver: a wired interface is preferred to
+Wi-Fi, and between two wired interfaces the one whose lease came first.
+When the link of that interface is lost (its cable is pulled, the interface
+is taken down, or Wi-Fi loses its network), the default moves at once to
+another interface whose link is up, and it comes back to a wired interface
+when one is up again.
+A cable that comes back within a few seconds keeps its lease; one that
+stays out gives it up, and its next lease comes after the others'.
 .PP
 For IPv6 it turns IPv6 on or off per interface as
 .B net.conf

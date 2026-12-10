@@ -419,7 +419,8 @@ int
 networkd_lan_grace_due(
 	struct networkd_lan *lan,
 	uint64_t now,
-	char name[IFNAMSIZ])
+	char name[IFNAMSIZ],
+	int *closed)
 {
 	struct networkd_lan_interface *item;
 	size_t index;
@@ -445,6 +446,11 @@ networkd_lan_grace_due(
 		item->state = NETWORKD_LAN_IDLE;
 		item->failures = 0U;
 		memcpy(name, item->name, IFNAMSIZ);
+
+		/* Says whether the interface was closed rather than unplugged. */
+		if (closed != NULL)
+			*closed = item->closed_at_loss;
+		item->closed_at_loss = 0;
 		return 1;
 	}
 
@@ -529,6 +535,52 @@ networkd_lan_carrying(
 
 	/* An interface the policy does not see carries nothing. */
 	return 0;
+}
+
+/*
+ * Tells what the link of a configured interface is doing, for the choice
+ * of the default route.
+ *
+ * Only a configured interface has a lease to carry the route.  One whose
+ * carrier went less than the grace ago is held: its address and route are
+ * kept, but another interface whose link is up is preferred to it.
+ */
+enum networkd_route_link
+networkd_lan_link(
+	const struct networkd_lan *lan,
+	const char *name)
+{
+	const struct networkd_lan_interface *item;
+	size_t index;
+	int differs;
+
+	/* Rejects a missing state. */
+	if (lan == NULL || name == NULL)
+		return NETWORKD_ROUTE_LINK_DOWN;
+
+	/* Finds the interface by its name. */
+	for (index = 0U; index < lan->interface_count; index++) {
+		item = &lan->interfaces[index];
+		differs = strcmp(item->name, name);
+		if (differs != 0)
+			continue;
+
+		/* Only a configured interface carries anything. */
+		if (item->state != NETWORKD_LAN_CONFIGURED)
+			return NETWORKD_ROUTE_LINK_DOWN;
+
+		/* Its carrier went less than the grace ago. */
+		if (item->carrier_lost_at != 0U)
+			return NETWORKD_ROUTE_LINK_HELD;
+
+		/* Its cable is in. */
+		if (item->carrier)
+			return NETWORKD_ROUTE_LINK_UP;
+		return NETWORKD_ROUTE_LINK_DOWN;
+	}
+
+	/* An interface the policy does not see carries nothing. */
+	return NETWORKD_ROUTE_LINK_DOWN;
 }
 
 /* Tells whether the policy manages an interface by DHCP. */
@@ -1449,6 +1501,11 @@ fold_event(
 		if (grace && lan->carrier_grace_us != 0U && lan->enabled &&
 		    item->state == NETWORKD_LAN_CONFIGURED && !item->held_down) {
 			item->carrier_lost_at = now != 0U ? now : 1U;
+
+			/* An interface that was not up lost its carrier to a close. */
+			item->closed_at_loss = 0;
+			if ((event->rtm_if_flags & IFF_UP) == 0U)
+				item->closed_at_loss = 1;
 			return NETWORKD_LAN_ACTION_NONE;
 		}
 		item->state = NETWORKD_LAN_IDLE;

@@ -82,6 +82,14 @@
 #define LEASE4_POLL_MS		200
 #define LEASE4_VERIFY_SECONDS	4U
 
+/*
+ * How often the links are read again for the choice of the default route
+ * while more than one interface could carry it, in microseconds: an
+ * interface taken down with ifconfig whose driver keeps its carrier tells
+ * nothing on the route socket, and the default moves off it this late.
+ */
+#define NETWORKD_PREFERENCE_CHECK_US	2000000ULL
+
 #define NETWORKD_AUTH_LOG_MAX 512U
 #define NETWORKD_GROUP_DATABASE_MAX 8192U
 #define NETWORKD_GROUP_BUFFER_MAX 2048U
@@ -250,6 +258,14 @@ struct networkd_lan_l3 {
 	struct networkd_managed_route route;
 	size_t resolver_length;
 	unsigned char resolver[NETWORKD_MANAGED_RESOLVER_MAX];
+
+	/*
+	 * When the lease was obtained, from lease_order_next: between two
+	 * wired interfaces the earlier lease carries the default route.  A
+	 * lease recorded again (confirmed, renewed with a change, the
+	 * interface configured again while it held it) keeps its order.
+	 */
+	uint64_t lease_order;
 };
 
 static volatile sig_atomic_t stopping;
@@ -288,6 +304,35 @@ static struct networkd_lan managed_lan;
  * fills a slot and lan_take_down empties it.
  */
 static struct networkd_lan_l3 lan_l3[NETWORKD_LAN_MAX];
+
+/*
+ * The order given to the lease recorded last, wired or Wi-Fi.  It only
+ * grows, so a smaller order is an earlier lease; 0 is never given.  Only
+ * the event loop's thread touches it.
+ */
+static uint64_t lease_order_next;
+
+/* The order of the Wi-Fi connection's lease, given when its L3 is committed. */
+static uint64_t wifi_lease_order;
+
+/*
+ * The interface that carries the default route and the resolver, as last
+ * chosen; empty when none was.  The choice is made again whenever a lease
+ * or a link changes, and only a different answer moves the route.
+ */
+static char preference_chosen[IFNAMSIZ];
+
+/* Set when a carrier event asks for the default route to be chosen again. */
+static int preference_due;
+
+/*
+ * When the links are next read for the choice of the default route, on the
+ * monotonic clock in microseconds; 0 when nothing is planned.  An interface
+ * taken down with ifconfig raises no event when its driver keeps its
+ * carrier, so while more than one interface could carry the default the
+ * links are read again every NETWORKD_PREFERENCE_CHECK_US.
+ */
+static uint64_t preference_check_at;
 
 /*
  * One interface's IPv4 lease, kept refreshed as RFC 2131 section 4.4.5
@@ -545,8 +590,16 @@ static void lan_l3_record(const char *);
 static void lan_l3_forget(const char *, int);
 static void lan_l3_removed(uint32_t);
 static struct networkd_lan_l3 *lan_l3_find(const char *);
-static int lan_l3_eligible(const struct networkd_lan_l3 *);
+static void lan_give_up_closed(const char *);
 static void apply_network_preference(void);
+static void check_network_preference(void);
+static void decide_network_preference(int);
+static int wifi_lease_route(void);
+static void describe_wired_lease(const struct networkd_lan_l3 *, struct networkd_route_candidate *);
+static void describe_wifi_lease(struct networkd_route_candidate *);
+static int interface_has_ipv4(const char *);
+static int preference_candidate_count(void);
+static int preference_poll_timeout(void);
 static int prefer_route(int, const struct networkd_managed_route *);
 static int withdraw_route(int, const struct networkd_managed_route *);
 static int route_present_exact(int, const struct networkd_managed_route *);
@@ -1977,11 +2030,10 @@ lan_configure_steps(
 	kept = NULL;
 	if (keep_l3)
 		kept = lan_l3_find(work->interface);
-	if (kept == NULL) {
+	if (kept == NULL && obtained && work->policy.mode == NETWORKD_LAN_MODE_DHCP)
+		lan_l3_record(work->interface);
+	else if (kept == NULL)
 		lan_l3_forget(work->interface, 0);
-		if (obtained && work->policy.mode == NETWORKD_LAN_MODE_DHCP)
-			lan_l3_record(work->interface);
-	}
 	apply_network_preference();
 	notify_state_changed();
 }
@@ -2128,6 +2180,40 @@ lan_take_down(
 	lan_l3_forget(name, 1);
 	apply_network_preference();
 	notify_state_changed();
+}
+
+/*
+ * Gives up the lease of a wired interface that was closed with ifconfig
+ * and is up again, its carrier not back by the end of the grace.
+ *
+ * The administrator's down and up already reset the link, so it is not
+ * taken down again as a cable that went is: a down and an up a moment apart
+ * would be undone by the down at the end of the grace.  The
+ * address and the lease's route go as they would; the interface stays up
+ * and raised, so that its carrier, when it comes, has it configured again.
+ */
+static void
+lan_give_up_closed(
+	const char *name)
+{
+	/* Says in the log why the interface stays up without its address. */
+	fprintf(stderr, "networkd: %s: no link since it was taken down and up; waiting for it\n",
+	    name);
+
+	/* Records it as without a cable and already up. */
+	(void)networkd_lan_down(&managed_lan, name);
+	(void)networkd_lan_raised(&managed_lan, name);
+
+	/* Gives up the address the configuration gave, and its subnet's route. */
+	lan_clear_address(name);
+
+	/* Withdraws the lease's route and lets another interface carry the default. */
+	lan_l3_forget(name, 1);
+	apply_network_preference();
+	notify_state_changed();
+
+	/* A carrier that came while the grace ended is read now. */
+	lan_snapshot();
 }
 
 /*
@@ -2278,7 +2364,10 @@ lan_mode_name(
  *
  * dhcpc installs both itself; the record lets the network preference move
  * the default between interfaces afterwards.  The resolver is kept only when
- * dhcpc wrote it for this interface, which its first line says.
+ * dhcpc wrote it for this interface, which its first line says.  A record
+ * the interface already had is replaced, keeping the order of its lease:
+ * the interface has held a lease all along.  One that cannot be read
+ * leaves no record.
  */
 static void
 lan_l3_record(
@@ -2287,20 +2376,35 @@ lan_l3_record(
 	struct networkd_managed_l3 snapshot;
 	struct networkd_lan_l3 *record;
 	char marker[80];
+	uint64_t order;
 	uint32_t ifindex;
 	size_t index;
 	int differs;
 	int length;
 	int error;
 
-	/* Reads what the interface holds now. */
+	/* Keeps the order of a lease the interface already held. */
+	order = 0U;
+	record = lan_l3_find(interface);
+	if (record != NULL)
+		order = record->lease_order;
+
+	/* Reads what the interface holds now; without it there is no record. */
 	memset(&snapshot, 0, sizeof(snapshot));
 	error = snapshot_interface_l3(interface, &ifindex, &snapshot);
-	if (error != 0)
+	if (error != 0) {
+		if (record != NULL)
+			networkd_protocol_clear(record, sizeof(*record));
 		return;
+	}
+
+	/* A lease the interface did not hold before is the latest one. */
+	if (order == 0U) {
+		lease_order_next++;
+		order = lease_order_next;
+	}
 
 	/* Reuses the interface's slot, or takes a free one. */
-	record = lan_l3_find(interface);
 	for (index = 0U; record == NULL && index < NETWORKD_LAN_MAX; index++) {
 		if (lan_l3[index].interface[0] == '\0')
 			record = &lan_l3[index];
@@ -2315,6 +2419,7 @@ lan_l3_record(
 	(void)snprintf(record->interface, sizeof(record->interface), "%s",
 	    interface);
 	record->ifindex = ifindex;
+	record->lease_order = order;
 	record->route_present = snapshot.default_route_present;
 	record->route = snapshot.default_route;
 
@@ -2416,30 +2521,6 @@ lan_l3_find(
 
 	/* The interface has no record. */
 	return NULL;
-}
-
-/* Tests whether a wired lease may carry the default route now. */
-static int
-lan_l3_eligible(
-	const struct networkd_lan_l3 *record)
-{
-	int carrying;
-
-	/* A lease without a router cannot carry the default route. */
-	if (!record->route_present)
-		return 0;
-
-	/*
-	 * Only an interface configured with its cable in is eligible, or one
-	 * within the grace of a carrier it lost: its route stays until the
-	 * grace ends without the cable.
-	 */
-	carrying = networkd_lan_carrying(&managed_lan, record->interface);
-	if (!carrying)
-		return 0;
-
-	/* Succeeded: the lease may carry the default route. */
-	return 1;
 }
 
 /* Finds the IPv4 lease kept for an interface; NULL when none is. */
@@ -2981,7 +3062,6 @@ lease4_changed(
 	/* A wired lease's new route and resolver, and the preference decided again. */
 	wired = lease4_is_wired(name);
 	if (wired) {
-		lan_l3_forget(name, 0);
 		lan_l3_record(name);
 		apply_network_preference();
 	}
@@ -3115,83 +3195,340 @@ lan_verify_lease(
 /*
  * Decides which interface carries the default route and the resolver.
  *
- * The user decided on 2026-10-02 (ws005-p019, B3) that a wired connection
- * is preferred to Wi-Fi.  dhcpc still installs each lease's route and writes
- * the resolver as it finishes, so the last lease would otherwise win; this
- * one place puts the preferred interface's route and resolver in effect and
- * withdraws every other default this daemon knows of.  The first configured
- * wired interface with a router is preferred, then a Wi-Fi connection.
- * Routes this daemon did not record (an administrator's) are left alone.
+ * A wired connection is preferred to Wi-Fi; between two of a kind the
+ * interface whose lease came first carries the default; a link that is lost
+ * hands it at once to another interface with a lease, and it comes back to
+ * a wired one when one is up again (the rule is in default-route.h).  dhcpc
+ * still installs each lease's route and writes the
+ * resolver as it finishes, so the last lease would otherwise win; this one
+ * place puts the chosen interface's route and resolver in effect and
+ * withdraws every other default this daemon knows of.  The choice itself is
+ * networkd_route_choose's.  When no interface can carry the default, the
+ * routes are left as they are: each interface that is taken down withdraws
+ * its own.  Routes this daemon did not record (an administrator's) are left
+ * alone.
  */
 static void
 apply_network_preference(
 	void)
 {
+	/* The routes and the resolver are put in effect whatever was chosen before. */
+	decide_network_preference(1);
+}
+
+/*
+ * Chooses the default route again from the links as they are now, moving
+ * it only when the answer changed.  Called for carrier events and every
+ * NETWORKD_PREFERENCE_CHECK_US while more than one interface could carry
+ * the default.
+ */
+static void
+check_network_preference(
+	void)
+{
+	/* Only a different answer moves the route. */
+	decide_network_preference(0);
+}
+
+/*
+ * Chooses the interface that carries the default route and puts its route
+ * and resolver in effect.  Without FORCE nothing is done when the answer
+ * is the interface chosen last.
+ */
+static void
+decide_network_preference(
+	int force)
+{
+	struct networkd_route_candidate candidates[NETWORKD_LAN_MAX + 1U];
+	struct networkd_lan_l3 *records[NETWORKD_LAN_MAX];
 	const struct networkd_managed_l3 *wifi;
-	struct networkd_lan_l3 *chosen;
+	const char *chosen_name;
+	size_t count;
+	size_t total;
 	size_t index;
 	int wifi_route;
+	int chosen;
 	int descriptor;
-	int eligible;
+	int differs;
 
-	/* Finds the first wired lease that may carry the default route. */
-	chosen = NULL;
-	for (index = 0U; chosen == NULL && index < NETWORKD_LAN_MAX; index++) {
+	/* Describes each wired lease. */
+	count = 0U;
+	for (index = 0U; index < NETWORKD_LAN_MAX; index++) {
 		if (lan_l3[index].interface[0] == '\0')
 			continue;
-		eligible = lan_l3_eligible(&lan_l3[index]);
-		if (eligible)
-			chosen = &lan_l3[index];
+		records[count] = &lan_l3[index];
+		describe_wired_lease(&lan_l3[index], &candidates[count]);
+		count++;
 	}
 
-	/* Tells whether the Wi-Fi connection holds a route of its own lease. */
+	/* Describes the Wi-Fi connection's lease, after the wired ones. */
 	wifi = &managed_wlan.connection.l3;
-	wifi_route = 0;
-	if (managed_wlan.connection.interface[0] != '\0' &&
-	    managed_wlan.connection.owns_l3 &&
-	    !managed_wlan.connection.l3_pending &&
-	    managed_wlan.state != NETWORKD_WLAN_RETIRING &&
-	    managed_wlan.state != NETWORKD_WLAN_DISABLED &&
-	    wifi->default_route_present &&
-	    wifi->default_route_owned)
-		wifi_route = 1;
+	total = count;
+	wifi_route = wifi_lease_route();
+	if (wifi_route) {
+		describe_wifi_lease(&candidates[count]);
+		total++;
+	}
 
-	/* Nothing to choose between. */
-	if (chosen == NULL && !wifi_route)
+	/* Chooses. */
+	chosen = networkd_route_choose(candidates, total);
+
+	/* None can carry the default: the routes stay, and the next answer moves them. */
+	if (chosen < 0) {
+		if (preference_chosen[0] != '\0')
+			fprintf(stderr, "networkd: default route: no interface can carry it\n");
+		preference_chosen[0] = '\0';
+		return;
+	}
+
+	/* Names the chosen interface. */
+	if ((size_t)chosen < count)
+		chosen_name = records[chosen]->interface;
+	else
+		chosen_name = managed_wlan.connection.interface;
+
+	/* The same answer moves nothing unless the routes are to be put in effect. */
+	differs = strcmp(chosen_name, preference_chosen);
+	if (differs == 0 && !force)
 		return;
 	descriptor = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
 	if (descriptor < 0)
 		return;
 
 	/* Withdraws the default of every wired lease that is not the chosen one. */
-	for (index = 0U; index < NETWORKD_LAN_MAX; index++) {
-		if (lan_l3[index].interface[0] == '\0')
+	for (index = 0U; index < count; index++) {
+		if ((int)index == chosen || !records[index]->route_present)
 			continue;
-		if (&lan_l3[index] == chosen || !lan_l3[index].route_present)
-			continue;
-		(void)withdraw_route(descriptor, &lan_l3[index].route);
+		(void)withdraw_route(descriptor, &records[index]->route);
 	}
 
-	/* A wired lease is preferred: Wi-Fi gives up its default and resolver. */
-	if (chosen != NULL) {
+	/* A wired lease is chosen: Wi-Fi gives up its default, and the lease's are put in effect. */
+	if ((size_t)chosen < count) {
 		if (wifi_route)
 			(void)withdraw_route(descriptor, &wifi->default_route);
-		(void)prefer_route(descriptor, &chosen->route);
-		if (chosen->resolver_length != 0U)
-			(void)prefer_resolver(chosen->resolver, chosen->resolver_length);
-		fprintf(stderr, "networkd: default route and resolver: %s (wired preferred)\n",
-		    chosen->interface);
+		(void)prefer_route(descriptor, &records[chosen]->route);
+		if (records[chosen]->resolver_length != 0U)
+			(void)prefer_resolver(records[chosen]->resolver,
+			    records[chosen]->resolver_length);
 	} else {
 		(void)prefer_route(descriptor, &wifi->default_route);
 		if (wifi->resolver_owned && wifi->resolver_length != 0U)
 			(void)prefer_resolver(wifi->resolver, wifi->resolver_length);
-		fprintf(stderr, "networkd: default route and resolver: %s (Wi-Fi)\n",
-		    managed_wlan.connection.interface);
 	}
 	(void)close(descriptor);
 
+	/* Says in the log, and tells the watchers, when the default moved. */
+	if (differs != 0) {
+		fprintf(stderr, "networkd: default route and resolver: %s (%s)\n",
+		    chosen_name, (size_t)chosen < count ? "wired" : "Wi-Fi");
+		(void)snprintf(preference_chosen, sizeof(preference_chosen), "%s",
+		    chosen_name);
+		notify_state_changed();
+	}
+
 	/* Name servers a wired configuration named stay the resolver's (ws089-p022). */
 	lan_static_resolver();
+}
+
+/* Tells whether the Wi-Fi connection holds a default route of its own lease. */
+static int
+wifi_lease_route(
+	void)
+{
+	const struct networkd_managed_wlan_connection *connection;
+
+	/* No connection, or one whose L3 is not its own. */
+	connection = &managed_wlan.connection;
+	if (connection->interface[0] == '\0')
+		return 0;
+	if (!connection->owns_l3 || connection->l3_pending)
+		return 0;
+
+	/* A connection being given up or a policy turned off holds nothing. */
+	if (managed_wlan.state == NETWORKD_WLAN_RETIRING)
+		return 0;
+	if (managed_wlan.state == NETWORKD_WLAN_DISABLED)
+		return 0;
+
+	/* Only a route the connection's DHCP installed. */
+	if (!connection->l3.default_route_present)
+		return 0;
+	if (!connection->l3.default_route_owned)
+		return 0;
+
+	/* Succeeded: the connection has a default route of its own. */
+	return 1;
+}
+
+/*
+ * Describes one wired lease for the choice of the default route.
+ *
+ * The policy says whether the interface is configured with its cable in or
+ * within the grace of one it lost.  An interface the policy thinks up but
+ * that is not up and running has been taken down with ifconfig by a driver
+ * that keeps its carrier, which says nothing on the route socket.
+ */
+static void
+describe_wired_lease(
+	const struct networkd_lan_l3 *record,
+	struct networkd_route_candidate *candidate)
+{
+	int flags;
+	int error;
+
+	/* What the lease is. */
+	memset(candidate, 0, sizeof(*candidate));
+	candidate->kind = NETWORKD_ROUTE_WIRED;
+	candidate->lease_order = record->lease_order;
+	candidate->has_gateway = record->route_present;
+	candidate->has_address = interface_has_ipv4(record->interface);
+
+	/* What its link is doing, as the policy holds it. */
+	candidate->link = networkd_lan_link(&managed_lan, record->interface);
+	if (candidate->link != NETWORKD_ROUTE_LINK_UP)
+		return;
+
+	/* A link the interface does not run is down whatever the policy holds. */
+	flags = 0;
+	error = interface_flags(record->interface, &flags);
+	if (error != 0 ||
+	    (flags & IFF_UP) == 0 ||
+	    (flags & IFF_RUNNING) == 0)
+		candidate->link = NETWORKD_ROUTE_LINK_DOWN;
+}
+
+/*
+ * Describes the Wi-Fi connection's lease for the choice of the default
+ * route.  A connection that is joining its network again keeps its lease
+ * and is held; one that is connected is up while its interface runs.
+ */
+static void
+describe_wifi_lease(
+	struct networkd_route_candidate *candidate)
+{
+	const struct networkd_managed_wlan_connection *connection;
+	int flags;
+	int error;
+
+	/* What the lease is. */
+	connection = &managed_wlan.connection;
+	memset(candidate, 0, sizeof(*candidate));
+	candidate->kind = NETWORKD_ROUTE_WIFI;
+	candidate->lease_order = wifi_lease_order;
+	candidate->has_gateway = 1;
+	candidate->has_address = interface_has_ipv4(connection->interface);
+
+	/* A connection joining its network again is held. */
+	candidate->link = NETWORKD_ROUTE_LINK_DOWN;
+	if (managed_wlan.state == NETWORKD_WLAN_RECONNECTING) {
+		candidate->link = NETWORKD_ROUTE_LINK_HELD;
+		return;
+	}
+
+	/* Only a connected one can be up. */
+	if (managed_wlan.state != NETWORKD_WLAN_CONNECTED)
+		return;
+
+	/* Up while the interface runs, held while its link has just gone. */
+	flags = 0;
+	error = interface_flags(connection->interface, &flags);
+	if (error != 0 || (flags & IFF_UP) == 0)
+		return;
+	if ((flags & IFF_RUNNING) == 0) {
+		candidate->link = NETWORKD_ROUTE_LINK_HELD;
+		return;
+	}
+	candidate->link = NETWORKD_ROUTE_LINK_UP;
+}
+
+/* Tells whether an interface holds an IPv4 address (1) or not (0). */
+static int
+interface_has_ipv4(
+	const char *name)
+{
+	uint32_t address;
+	int descriptor;
+	int error;
+
+	/* A socket for the interface request. */
+	descriptor = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+	if (descriptor < 0)
+		return 0;
+
+	/* Reads the address. */
+	address = 0U;
+	error = get_interface_ipv4(descriptor, name, SIOCGIFADDR, &address);
+	(void)close(descriptor);
+	if (error != 0)
+		return 0;
+
+	/* An address of 0 is none. */
+	if (address == 0U)
+		return 0;
+	return 1;
+}
+
+/* Counts the leases with a router that could carry the default route. */
+static int
+preference_candidate_count(
+	void)
+{
+	size_t index;
+	int count;
+	int wifi_route;
+
+	/* The wired leases with a router. */
+	count = 0;
+	for (index = 0U; index < NETWORKD_LAN_MAX; index++) {
+		if (lan_l3[index].interface[0] == '\0')
+			continue;
+		if (lan_l3[index].route_present)
+			count++;
+	}
+
+	/* And the Wi-Fi connection's. */
+	wifi_route = wifi_lease_route();
+	if (wifi_route)
+		count++;
+
+	/* Reports the count. */
+	return count;
+}
+
+/*
+ * Reports the milliseconds until the links are next read for the choice of
+ * the default route, 0 when that is due, or -1 when there is no choice to
+ * make (one interface or none could carry it).
+ */
+static int
+preference_poll_timeout(
+	void)
+{
+	uint64_t now;
+	uint64_t milliseconds;
+	int count;
+
+	/* A carrier event asks for the choice at once. */
+	if (preference_due)
+		return 0;
+
+	/* With one candidate or none there is nothing to move the default to. */
+	count = preference_candidate_count();
+	if (count < 2) {
+		preference_check_at = 0U;
+		return -1;
+	}
+
+	/* Plans the next reading when none is planned. */
+	now = netutil_monotonic_us();
+	if (preference_check_at == 0U)
+		preference_check_at = now + NETWORKD_PREFERENCE_CHECK_US;
+	if (preference_check_at <= now)
+		return 0;
+
+	/* Rounds up, so that the loop does not wake a moment too early. */
+	milliseconds = (preference_check_at - now + 999ULL) / 1000ULL;
+	return (int)milliseconds;
 }
 
 /* Writes the name servers a wired configuration named, when there are any (ws089-p022). */
@@ -3506,6 +3843,12 @@ process_route_event(
 	 */
 	if (event->rtm_transition == RTM_IFINFO_REMOVAL)
 		lan_l3_removed(event->rtm_ifindex);
+
+	/*
+	 * A link that came or went may move the default route; the choice is
+	 * made at the next turn of the loop, once the event has been folded in.
+	 */
+	preference_due = 1;
 
 	/* Lets the wired policy decide what the event asks of a cable. */
 	now = netutil_monotonic_us();
@@ -3880,6 +4223,13 @@ event_poll_timeout(
 	if (scan >= 0 && (automatic < 0 || scan < automatic))
 		automatic = scan;
 
+	/* The choice of the default route wakes the loop too. */
+	scan = -1;
+	if (!armed)
+		scan = preference_poll_timeout();
+	if (scan >= 0 && (automatic < 0 || scan < automatic))
+		automatic = scan;
+
 	/* A lease's renewal, rebinding or end, or its running refresh, wakes the loop too. */
 	scan = -1;
 	if (!armed && !sleep_state.asleep)
@@ -3925,6 +4275,9 @@ run_due_work(
 	int retries;
 	int armed;
 	int ended;
+	int closed;
+	int flags;
+	int error;
 	int due;
 
 	/* A sleep whose SLEEP_END never came ends by itself (ws052-p010). */
@@ -3961,11 +4314,44 @@ run_due_work(
 	 * link to a fault of its own takes the down and up to start again.
 	 */
 	while (!armed) {
-		ended = networkd_lan_grace_due(&managed_lan, netutil_monotonic_us(), grace_name);
+		closed = 0;
+		ended = networkd_lan_grace_due(&managed_lan, netutil_monotonic_us(),
+		    grace_name, &closed);
 		if (!ended)
 			break;
-		lan_take_down(grace_name);
+
+		/*
+		 * An interface closed with ifconfig and brought up again within
+		 * the grace has had its down and up already: it is not taken
+		 * down once more, which would undo the up.
+		 */
+		flags = 0;
+		error = -1;
+		if (closed)
+			error = interface_flags(grace_name, &flags);
+		if (closed && error == 0 && (flags & IFF_UP) != 0)
+			lan_give_up_closed(grace_name);
+		else
+			lan_take_down(grace_name);
 		lan_work_due = 1;
+	}
+
+	/* A link that came or went has the default route chosen again. */
+	if (!armed && preference_due) {
+		preference_due = 0;
+		preference_check_at = 0U;
+		check_network_preference();
+	}
+
+	/*
+	 * While more than one interface could carry the default, the links are
+	 * read again now and then: a link taken down with ifconfig may have
+	 * said nothing.
+	 */
+	if (!armed && preference_check_at != 0U &&
+	    preference_check_at <= netutil_monotonic_us()) {
+		preference_check_at = 0U;
+		check_network_preference();
 	}
 
 	/* The wired work is done first: it is bounded and it is cheap. */
@@ -9683,6 +10069,12 @@ acquire_managed_l3(
 	if (result == 0) {
 		identify_l3_ownership(interface, &before, &after);
 		result = networkd_managed_wlan_commit_l3(&managed_wlan, &after);
+	}
+
+	/* The connection's lease is the latest one. */
+	if (result == 0) {
+		lease_order_next++;
+		wifi_lease_order = lease_order_next;
 	}
 
 	/* A wired connection keeps the default route and resolver (B3). */

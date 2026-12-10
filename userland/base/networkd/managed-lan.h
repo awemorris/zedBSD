@@ -28,6 +28,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "userland/base/networkd/default-route.h"
+
 #define NETWORKD_LAN_MAX 16U
 #define NETWORKD_LAN_ADDRESS_MAX 16U
 
@@ -168,6 +170,15 @@ struct networkd_lan_interface {
 	uint64_t carrier_lost_at;
 
 	/*
+	 * The carrier that started the grace went because the interface was
+	 * closed (ifconfig down), not because the cable went: the interface
+	 * was not up when the carrier went.  A grace that ends with the
+	 * interface up again then has the administrator's down and up behind
+	 * it, and taking it down once more would undo that up.
+	 */
+	int closed_at_loss;
+
+	/*
 	 * The daemon is taking the interface down and up for a retry.  The
 	 * carrier changes that this causes are its own doing, not a cable
 	 * that moved, so they change nothing here; the daemon reads the
@@ -268,9 +279,11 @@ void networkd_lan_set_carrier_grace(struct networkd_lan *, uint64_t);
 /*
  * Ends the grace of one interface whose carrier has not come back by NOW:
  * it is no longer configured, and its name is copied to NAME for the
- * daemon to take it down.  Returns 1 when one was, 0 when none is due.
+ * daemon to take it down.  CLOSED, when not NULL, is set to 1 when the
+ * carrier went because the interface was closed, 0 when the cable went.
+ * Returns 1 when one was, 0 when none is due.
  */
-int networkd_lan_grace_due(struct networkd_lan *, uint64_t now, char name[IFNAMSIZ]);
+int networkd_lan_grace_due(struct networkd_lan *, uint64_t now, char name[IFNAMSIZ], int *closed);
 
 /*
  * Reports the milliseconds from NOW until a grace ends, 0 when one has
@@ -284,6 +297,13 @@ int networkd_lan_grace_timeout(const struct networkd_lan *, uint64_t now);
  * default route.  Returns 1 or 0.
  */
 int networkd_lan_carrying(const struct networkd_lan *, const char *);
+
+/*
+ * Tells what the link of a configured interface is doing, for the choice
+ * of the default route: up with its cable, held through the grace of a
+ * carrier it lost, or down (no cable, not configured, not held).
+ */
+enum networkd_route_link networkd_lan_link(const struct networkd_lan *, const char *);
 
 /*
  * Tells whether the policy manages an interface by DHCP: management is on

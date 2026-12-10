@@ -178,7 +178,41 @@ network configuration without manual user intervention.
   Consolidates nameservers received via DHCPv4 option 6 and IPv6 RDNSS options,
   atomically publishing them to `/etc/resolv.conf`.
 
-### 2.2 Daemon IPC (`/run/networkd.sock`)
+### 2.2 The Default Route Between Interfaces
+
+When more than one interface holds a DHCP lease with a router, `networkd`
+chooses one of them to carry the default route and `/etc/resolv.conf`, and
+withdraws the default routes of the others (`dhcpc` installs each lease's
+route as it finishes, so without the choice the last lease would win).  The
+rule is a pure function, `networkd_route_choose`
+([`default-route.c`](../../userland/base/networkd/default-route.c)), given
+each lease's kind, link, address, router and the order its lease came in:
+
+1. Only an interface with an address, a router and a link counts.
+2. A link that is up wins over one held through the grace of a lost carrier
+   (about 5 s, in which a cable that comes back keeps its lease).  A pulled
+   cable therefore hands the default over at once when another interface is
+   up, and keeps it while it is the only one.
+3. A wired interface wins over Wi-Fi: when an Ethernet link is up the
+   default goes by it, when it is lost the default falls back to Wi-Fi, and
+   when Ethernet is up again the default comes back to it.
+4. Between two of a kind, the earlier lease wins.  A lease given up (the
+   grace ended, the interface was taken down) and obtained again is a new
+   one, so an interface that comes back does not take the default from the
+   one that carried it meanwhile.  There is no right answer between two
+   DHCP Ethernets; the first lease is kept as the simple and stable one.
+
+The choice is made again on every lease that is obtained or given up, on
+every carrier event, and every 2 s while more than one interface could
+carry the default: `ifconfig down` on a driver that keeps its carrier across
+a close (CDC ECM) raises no route-socket event, and the flags read then are
+what show the link down.  An interface closed with `ifconfig down` and
+brought up again before its grace ended is not taken down by `networkd` at
+the end of the grace; it only gives up its address and waits for its
+carrier.  Routes `networkd` did not record (an administrator's, a static
+configuration's) are left alone.
+
+### 2.3 Daemon IPC (`/run/networkd.sock`)
 
 `networkd` listens on a UNIX domain socket at `/run/networkd.sock`. Clients such
 as `/sbin/net` and desktop status panels connect to:
