@@ -32,10 +32,10 @@
  * the display stays in the list with GPU_DISPLAY_CONNECTED clear while no
  * monitor is there, and its head runs on (presentations go on, unseen), so
  * the compositor's lease and frames outlive a cable that came loose.  Its
- * control has
- * refresh boundaries (the head's frame counter, polled) but no power
- * control: switching the output off and on needs the resource manager's
- * modeset, which the device's operations do not call (EOPNOTSUPP).
+ * control has refresh boundaries (the head's frame counter, polled) but no
+ * power control: switching the output off and on needs the resource
+ * manager's modeset, which the device's operations do not call
+ * (EOPNOTSUPP).
  */
 
 #include <stdbool.h>
