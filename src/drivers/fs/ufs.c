@@ -618,6 +618,8 @@ struct ufs_j3_stats {
 	uint64_t room_fail_admitted;
 	/* The failures a sync after the stop left to the log, reporting success. */
 	uint64_t sync_stopped_errors;
+	/* The truncate steps that stopped because the next block would not fit what was left. */
+	uint64_t trunc_budget_stops;
 };
 
 /*
@@ -1047,7 +1049,10 @@ enum ufs_initial_block_kind { UFS_INITIAL_XATTR, UFS_INITIAL_DIRECTORY };
  * kept (keep), the first block from which the step freed everything
  * (lowest, UINT64_MAX before the first), the blocks it freed, whether it
  * stops before its next block, and whether its logical failures are only
- * reported (soft_fail).  It lives on the step's stack.
+ * reported (soft_fail).  For the step's stop, the indirect block walked at
+ * each depth (holder, depth 1 first) and the entry of it under way
+ * (index), the depth of the level walked (top, 0 for the direct blocks),
+ * and the fragment of the inode's block.  It lives on the step's stack.
  */
 struct ufs_truncate_walk {
 	struct inode *inode;
@@ -1059,6 +1064,10 @@ struct ufs_truncate_walk {
 	uint32_t freed;
 	int stop;
 	int soft_fail;
+	uint64_t holder[UFS_NIADDR];
+	unsigned index[UFS_NIADDR];
+	unsigned top;
+	uint64_t inode_block;
 };
 
 /* What a mount's start of the batched journal found (write_cached_start). */
@@ -1388,10 +1397,13 @@ static int release_group_locked(struct inode *inode, uint64_t parent, unsigned i
 static int release_group(struct inode *inode, uint64_t parent, unsigned index, uint64_t child, int *handled);
 static int detach_inode_block(struct inode *inode, uint64_t *pointer, int soft_fail);
 static void truncate_walk_note(struct ufs_truncate_walk *walk, uint64_t logical);
+static int truncate_new_block(const struct ufs_mount_state *ms, uint64_t fragment);
+static int truncate_new_group(const struct ufs_mount_state *ms, uint64_t fragment);
+static int truncate_walk_take(struct ufs_truncate_walk *walk, unsigned depth);
 static int truncate_release_entry(struct ufs_truncate_walk *walk, uint64_t root, uint8_t *block, unsigned index, uint64_t child);
 static int truncate_walk(struct ufs_truncate_walk *walk, uint64_t root, unsigned depth, uint64_t base, int *empty);
 static int truncate_clear_tail(struct inode *inode, off_t size, uint8_t *block);
-static int truncate_step(struct inode *inode, off_t size, uint8_t *staging, struct ufs_j3_op *op, int first, int soft_fail, int *done);
+static int truncate_step(struct inode *inode, off_t size, uint8_t *staging, struct ufs_j3_op *op, int soft_fail, int *done);
 static int ufs_truncate_driver(struct inode *inode, off_t size, uint8_t *staging, unsigned flags);
 static int reclaim_retire(struct inode *inode);
 static int truncate_tail_direct(struct mount *mountp, uint64_t fragment, uint8_t *block, uint32_t keep, int *done);
@@ -11154,9 +11166,10 @@ detach_inode_block(
 
 /*
  * Counts one block a truncate step freed and decides whether the step
- * stops before its next block: once the operation's budget could not carry
- * one more block with its chain (ufs-j3-gate.h), or once a closer waits
- * for the operations to end.  A step outside the gate never stops.
+ * stops before its next block once a closer waits for the operations to
+ * end.  Whether the next block fits what the operation has left is asked
+ * before it is freed (truncate_walk_take).  A step outside the gate never
+ * stops.
  */
 static void
 truncate_walk_note(
@@ -11180,9 +11193,9 @@ truncate_walk_note(
 	j3 = &walk->ms->j3;
 	mutex_lock(&j3->lock);
 
-	/* Stops once the budget is short, or gives way to a closer. */
-	stop = j3_gate_trunc_stop(&j3->geometry, &walk->op->left, walk->freed);
-	if (!stop && j3->drain) {
+	/* Gives way to a closer. */
+	stop = 0;
+	if (j3->drain) {
 		stop = 1;
 		j3->stats.trunc_yield++;
 	}
@@ -11192,6 +11205,131 @@ truncate_walk_note(
 	/* The step goes on to the next block, or ends once the chain under way is detached. */
 	if (stop)
 		walk->stop = 1;
+}
+
+/*
+ * Asks whether the running transaction does not hold a metadata block
+ * yet, so that writing it would take new room.  Called with the journal
+ * lock.
+ */
+static int
+truncate_new_block(
+	const struct ufs_mount_state *ms,
+	uint64_t fragment)
+{
+	uint32_t sectors;
+
+	/* A metadata block is written whole, as one range. */
+	sectors = ms->super.bsize / UFS_SECTOR_SIZE;
+	if (j3_range_present(&ms->j3, fragment << ms->super.fsbtodb, sectors, 0))
+		return 0;
+
+	/* The block would be new to the transaction. */
+	return 1;
+}
+
+/*
+ * Asks whether freeing the block at fragment would write a cylinder group
+ * the running transaction does not hold yet; a volume whose groups are
+ * staggered counts every group as new.  Called with the journal lock.
+ */
+static int
+truncate_new_group(
+	const struct ufs_mount_state *ms,
+	uint64_t fragment)
+{
+	uint32_t first;
+	uint32_t end;
+
+	/* Finds the one group the block falls in. */
+	cg_search_range(&ms->super, fragment, &first, &end);
+	if (end != first + 1U)
+		return 1;
+
+	/* The group's block, as write_cg() writes it. */
+	return truncate_new_block(ms, cgstart(&ms->super, first) + ms->super.cblkno);
+}
+
+/*
+ * Asks, before a truncate step frees its next block of data, whether the
+ * release fits what the step's operation has left: the block's pointer
+ * holder (the indirect block of depth 1, or the inode's block for a direct
+ * block) and group, and, when the release empties its indirect block, the
+ * chain up the levels the walk stands on, each level's holder and the
+ * emptied block's group, counting only what the running transaction does
+ * not hold yet, and the entries the block and the chain free
+ * (ufs-j3-gate.h).  An indirect level is emptied when no entry before the
+ * one under way names a block.  The first block of a step is always taken:
+ * the budget's floor covers it and its chain.  A step outside the gate
+ * takes everything.  walk->index holds the entry under way at each depth.
+ */
+static int
+truncate_walk_take(
+	struct ufs_truncate_walk *walk,
+	unsigned depth)
+{
+	const struct ufs_mount_state *ms;
+	const uint8_t *image;
+	struct ufs_j3 *j3;
+	uint64_t holder;
+	uint64_t child;
+	uint32_t blocks;
+	uint32_t freed;
+	unsigned level;
+	unsigned entry;
+	int emptied;
+	int fits;
+
+	/* The first block, and every block outside the gate, is taken. */
+	if (walk->freed == 0 || !walk->op->active || walk->op->outer != NULL)
+		return 1;
+
+	ms = walk->ms;
+	j3 = &walk->ms->j3;
+	mutex_lock(&j3->lock);
+
+	/* The block's holder and group. */
+	if (depth == 0) {
+		holder = walk->inode_block;
+		child = info(walk->inode)->direct[walk->index[0]];
+	} else {
+		holder = walk->holder[0];
+		image = walk->staging;
+		child = drv_ufs_get64(image, (size_t)walk->index[0] * 8U, ms->super.swapped);
+	}
+	blocks = (uint32_t)truncate_new_block(ms, holder) + (uint32_t)truncate_new_group(ms, child);
+	freed = 1U;
+
+	/* The chain the release may empty, level by level up to the inode. */
+	emptied = depth != 0;
+	for (level = 1; emptied && level <= walk->top; level++) {
+		/* A level with an entry before the one under way keeps a block. */
+		image = walk->staging + (size_t)(level - 1U) * ms->super.bsize;
+		for (entry = 0; entry < walk->index[level - 1U]; entry++) {
+			if (drv_ufs_get64(image, (size_t)entry * 8U, ms->super.swapped) != 0) {
+				emptied = 0;
+				break;
+			}
+		}
+		if (!emptied)
+			break;
+
+		/* The emptied block's own holder (the level above, or the inode) and its group. */
+		holder = walk->inode_block;
+		if (level < walk->top)
+			holder = walk->holder[level];
+		blocks += (uint32_t)truncate_new_block(ms, holder);
+		blocks += (uint32_t)truncate_new_group(ms, walk->holder[level - 1U]);
+		freed++;
+	}
+
+	/* The release fits what is left, or the step stops before it. */
+	fits = j3_gate_trunc_next_fits(&j3->geometry, &walk->op->left, walk->freed, blocks, freed);
+	if (!fits)
+		j3->stats.trunc_budget_stops++;
+
+	mutex_unlock(&j3->lock);
+	return fits;
 }
 
 /*
@@ -11311,6 +11449,7 @@ truncate_walk(
 	ms = walk->ms;
 	block = walk->staging + (size_t)(depth - 1U) * ms->super.bsize;
 	child_span = indirect_span(&ms->super, depth - 1U);
+	walk->holder[depth - 1U] = root;
 	*empty = 1;
 
 	/* Reads the indirect block this level is named by. */
@@ -11329,6 +11468,14 @@ truncate_walk(
 
 		/* An entry wholly below the end, or any once the step stopped, is kept, and so is every entry before it. */
 		if (walk->stop || child_base + child_span <= walk->keep) {
+			*empty = 0;
+			break;
+		}
+
+		/* A block of data is freed only when its release fits what the step has left. */
+		walk->index[depth - 1U] = index;
+		if (depth == 1U && !truncate_walk_take(walk, 1U)) {
+			walk->stop = 1;
 			*empty = 0;
 			break;
 		}
@@ -11433,7 +11580,6 @@ truncate_step(
 	off_t size,
 	uint8_t *staging,
 	struct ufs_j3_op *op,
-	int first,
 	int soft_fail,
 	int *done)
 {
@@ -11461,11 +11607,9 @@ truncate_step(
 	walk.stop = 0;
 	walk.lowest = UINT64_MAX;
 	walk.soft_fail = soft_fail;
-
-	/* The first step clears the tail of the block the new end falls in. */
+	walk.top = 0;
+	walk.inode_block = inode_fragment(inode);
 	error = 0;
-	if (first)
-		error = truncate_clear_tail(inode, size, staging + (size_t)UFS_NIADDR * ms->super.bsize);
 
 	/* Where each indirect level's blocks begin. */
 	base[0] = UFS_NDADDR;
@@ -11484,6 +11628,7 @@ truncate_step(
 			break;
 
 		/* Frees the level's blocks past the end, and the level itself once empty. */
+		walk.top = n + 1U;
 		error = truncate_walk(&walk, ui->indirect[n], n + 1U, base[n], &empty);
 		if (error == 0 && empty) {
 			error = detach_inode_block(inode, &ui->indirect[n], soft_fail);
@@ -11500,11 +11645,26 @@ truncate_step(
 		if (ui->direct[n] == 0)
 			continue;
 
-		/* Detaches and frees it. */
+		/* Detaches and frees it, when its release fits what the step has left. */
+		walk.top = 0;
+		walk.index[0] = n;
+		if (!truncate_walk_take(&walk, 0U)) {
+			walk.stop = 1;
+			break;
+		}
 		error = detach_inode_block(inode, &ui->direct[n], soft_fail);
 		if (error == 0)
 			truncate_walk_note(&walk, n);
 	}
+
+	/*
+	 * The last step clears the tail of the block the new end falls in,
+	 * once nothing is left past it, in the operation that writes the new
+	 * size: a step that stops or fails before leaves the file a size the
+	 * blocks it keeps cover, with its bytes as they were.
+	 */
+	if (error == 0 && !walk.stop)
+		error = truncate_clear_tail(inode, size, staging + (size_t)UFS_NIADDR * ms->super.bsize);
 
 	/*
 	 * Writes the inode with a size that covers what is left: the new size
@@ -11570,7 +11730,6 @@ ufs_truncate_driver(
 	off_t entry_size;
 	unsigned begin_flags;
 	int changed;
-	int first;
 	int done;
 	int soft_fail;
 	int error;
@@ -11611,7 +11770,6 @@ ufs_truncate_driver(
 	/* Steps until nothing is left past the new end. */
 	error = 0;
 	changed = 0;
-	first = 1;
 	done = 0;
 	while (!done) {
 		/* Begins the step's operation. */
@@ -11622,13 +11780,12 @@ ufs_truncate_driver(
 
 		mutex_lock(&inode->i_lock);
 
-		error = truncate_step(inode, size, staging, &op, first, soft_fail, &done);
+		error = truncate_step(inode, size, staging, &op, soft_fail, &done);
 
 		mutex_unlock(&inode->i_lock);
 
 		j3_op_end(ms, &op);
 		ms->j3.stats.trunc_steps++;
-		first = 0;
 		changed = 1;
 		if (error != 0)
 			break;

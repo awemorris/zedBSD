@@ -43,8 +43,11 @@
 /* The levels of indirect blocks above a file's data. */
 #define J3_GATE_DEPTH		3U
 
-/* The most blocks one truncate step frees, indirect blocks counted. */
-#define J3_GATE_TRUNC_STEP_MAX	1024U
+/*
+ * The most blocks one truncate step frees, indirect blocks counted: the
+ * budget's freed entries come to no more than this.
+ */
+#define J3_GATE_TRUNC_STEP_MAX	8192U
 
 /* The most blocks one allocation run of a file write covers. */
 #define J3_GATE_ALLOC_BLOCKS	128U
@@ -496,6 +499,38 @@ j3_gate_trunc_stop(
 
 	/* The step goes on. */
 	return 0;
+}
+
+/*
+ * Asks whether a truncate step takes its next block: the blocks the
+ * release writes that the running transaction does not hold yet
+ * (new_blocks: the block's pointer holder and group, and those of the
+ * chain of indirect blocks it may empty) and the entries it frees (freed:
+ * the block and that chain), beside the superblock's summaries and the
+ * inode's write at the step's end, must fit in what the operation has
+ * left, and the step frees no more than its most.
+ */
+static inline int
+j3_gate_trunc_next_fits(
+	const struct ufs_j3_geometry *geometry,
+	const struct ufs_j3_budget *left,
+	uint32_t freed_in_step,
+	uint32_t new_blocks,
+	uint32_t freed)
+{
+	uint64_t sectors;
+	uint64_t ranges;
+
+	/* A step frees no more than its most, indirect blocks counted. */
+	if ((uint64_t)freed_in_step + freed > J3_GATE_TRUNC_STEP_MAX)
+		return 0;
+
+	/* The new blocks, the summaries, and the inode's block at the end. */
+	sectors = (uint64_t)(new_blocks + 1U) * geometry->block_sectors + J3_GATE_SUPER_SECTORS;
+	ranges = 2ULL * (new_blocks + 1U) + 2U;
+
+	/* Fits in what is left, in every dimension. */
+	return j3_gate_within(sectors, ranges, freed, left);
 }
 
 #endif
