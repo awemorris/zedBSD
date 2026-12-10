@@ -21,6 +21,13 @@
  * memory and the interface has no carrier until the interface is opened:
  * opening brings the PHY up, hands the rings to the controller and turns
  * bus mastering on, and closing reverses that.
+ *
+ * Frames are received and sent in the network worker's poll, which an
+ * interrupt or the link thread wakes.  The link thread, which lives as long
+ * as the system, reads the PHY's state twice a second, follows it with the
+ * carrier, and restarts a controller whose transmit ring has stopped moving.
+ * Suspending the system closes an open interface and resuming opens it
+ * again.
  */
 
 #include <drivers/ethernet/rtl8168.h>
@@ -34,6 +41,8 @@
 #include <kern/lock.h>
 #include <kern/net/net-device.h>
 #include <kern/net/packet-buf.h>
+#include <kern/sched.h>
+#include <kern/thread.h>
 #include <uapi/errno.h>
 
 #include <stdbool.h>
@@ -185,14 +194,170 @@
 #define RTL8168_GATE_SETTLE_US		2000U
 
 /*
+ * The registers the interface's bring-up and its traffic use: the
+ * multicast hash, the ring addresses, the transmit poll, the configuration
+ * lock and the configuration registers behind it, the PHY status, the
+ * PHY's access window, the receive size limit, the checksum and ring
+ * mode command, the interrupt moderation, the receive ring's address and
+ * the transmit size limit.
+ *
+ * Values referenced: Linux v7.2 drivers/net/ethernet/realtek/r8169_main.c
+ * (enum rtl_registers: MAR0, TxDescStartAddrLow, TxDescStartAddrHigh,
+ * TxPoll, Cfg9346, Config1, Config2, Config5, PHYstatus, RxMaxSize,
+ * CPlusCmd, IntrMitigate, RxDescAddrLow, RxDescAddrHigh, MaxTxPacketSize);
+ * FreeBSD 15.0-RELEASE-p12 sys/dev/rl/if_rlreg.h (RL_MAR0, RL_MAR4,
+ * RL_TXLIST_ADDR_LO, RL_TXLIST_ADDR_HI, RL_GTXSTART, RL_EECMD, RL_CFG1,
+ * RL_CFG2, RL_CFG5, RL_GMEDIASTAT, RL_MAXRXPKTLEN, RL_CPLUS_CMD,
+ * RL_INTRMOD, RL_RXLIST_ADDR_LO, RL_RXLIST_ADDR_HI, RL_EARLY_TX_THRESH).
+ * The PHY's access window is the one the RTL8125's driver in this tree
+ * also takes; OpenBSD sys/dev/pci/if_rge.c 1.48 (RGE_PHYOCP).
+ */
+#define RTL8168_REG_MULTICAST_LOW	0x0008U
+#define RTL8168_REG_MULTICAST_HIGH	0x000cU
+#define RTL8168_REG_TX_RING_LOW		0x0020U
+#define RTL8168_REG_TX_RING_HIGH	0x0024U
+#define RTL8168_REG_TX_POLL		0x0038U
+#define RTL8168_REG_CONFIG_LOCK		0x0050U
+#define RTL8168_REG_CONFIG1		0x0052U
+#define RTL8168_REG_CONFIG2		0x0053U
+#define RTL8168_REG_CONFIG5		0x0056U
+#define RTL8168_REG_PHY_STATUS		0x006cU
+#define RTL8168_REG_PHY_OCP		0x00b8U
+#define RTL8168_REG_RX_MAX_SIZE		0x00daU
+#define RTL8168_REG_C_PLUS_COMMAND	0x00e0U
+#define RTL8168_REG_INTERRUPT_MODERATION	0x00e2U
+#define RTL8168_REG_RX_RING_LOW		0x00e4U
+#define RTL8168_REG_RX_RING_HIGH	0x00e8U
+#define RTL8168_REG_TX_MAX_SIZE		0x00ecU
+
+/*
+ * The fields of those registers: what unlocks and locks the configuration
+ * registers, the transmit command that polls the normal queue, the
+ * commands that start the transmitter and the receiver, the driver-loaded
+ * flag, the chip's clock request and ASPM enables, and the largest frame
+ * the receiver takes, in bytes.
+ *
+ * Values referenced: Linux v7.2 drivers/net/ethernet/realtek/r8169_main.c
+ * (Cfg9346_Unlock, Cfg9346_Lock; NPQ; CmdTxEnb, CmdRxEnb; ClkReqEn;
+ * ASPM_en); FreeBSD 15.0-RELEASE-p12 sys/dev/rl/if_rlreg.h
+ * (RL_EEMODE_WRITECFG, RL_EEMODE_OFF; RL_TXSTART_START; RL_CMD_TX_ENB,
+ * RL_CMD_RX_ENB; RL_CFG1_DRVLOAD) and sys/dev/re/if_re.c (re_init_locked,
+ * the write of RL_MAXRXPKTLEN).
+ */
+#define RTL8168_CONFIG_UNLOCK		0xc0U
+#define RTL8168_CONFIG_LOCK		0x00U
+#define RTL8168_TX_POLL_NORMAL		0x40U
+#define RTL8168_COMMAND_TX_ENABLE	0x04U
+#define RTL8168_COMMAND_RX_ENABLE	0x08U
+#define RTL8168_CONFIG1_DRIVER_LOADED	0x20U
+#define RTL8168_CONFIG2_CLOCK_REQUEST	0x80U
+#define RTL8168_CONFIG5_ASPM		0x01U
+#define RTL8168_RX_MAX_SIZE		2048U
+
+/*
+ * What the configuration registers are set to when the interface opens: the
+ * ring-mode command (the PCI multiple read and write, receive checksum
+ * verdicts, statistics counters off, and the extra bit the vendor's
+ * driver also sets), the transmit configuration (the shortest gap between
+ * frames and an unlimited DMA burst), the transmit size limit the vendor's
+ * driver writes, and the receive configuration (the whole frame FIFO
+ * threshold, an unlimited DMA burst, and the receive buffer size field)
+ * with the three kinds of frame the interface accepts.
+ *
+ * Values referenced: FreeBSD 15.0-RELEASE-p12 sys/dev/re/if_re.c
+ * (re_init_locked: the RL_CPLUS_CMD value of a controller with
+ * RL_FLAG_MACSTAT; the RL_TXCFG write; the RL_EARLY_TX_THRESH write;
+ * re_set_rxmode) and sys/dev/rl/if_rlreg.h (RL_CPLUSCMD_PCI_MRW,
+ * RL_CPLUSCMD_RXCSUM_ENB, RL_CPLUSCMD_MACSTAT_DIS, RL_TXCFG_IFG,
+ * RL_TXDMA_2048BYTES, RL_RXFIFO_NOTHRESH, RL_RXDMA_UNLIMITED,
+ * RL_RXBUF_64, RL_RXCFG_RX_INDIV, RL_RXCFG_RX_MULTI, RL_RXCFG_RX_BROAD).
+ */
+#define RTL8168_C_PLUS_COMMAND		0x00a9U
+#define RTL8168_TX_CONFIG		0x03000700U
+#define RTL8168_TX_MAX_SIZE		16U
+#define RTL8168_RX_CONFIG_BASE		0x0000ff00U
+#define RTL8168_RX_ACCEPT_OWN		0x00000002U
+#define RTL8168_RX_ACCEPT_MULTICAST	0x00000004U
+#define RTL8168_RX_ACCEPT_BROADCAST	0x00000008U
+#define RTL8168_MULTICAST_ALL		0xffffffffU
+
+/*
+ * The PHY's own registers, reached through the controller's OCP window
+ * that carries the PHY's standard registers at 0xa400 and two bytes apiece:
+ * the control, the advertisement, the gigabit control, and the register
+ * the PHY's wake-up writes; and the bits in them.  The window takes the
+ * register's word address in its upper half and answers in its lower half
+ * with a flag.
+ *
+ * Values referenced: Linux v7.2 drivers/net/ethernet/realtek/r8169_main.c
+ * (OCP_STD_PHY_BASE; r8168g_mdio_read, the register's address as the base
+ * plus twice the register); IEEE 802.3-2022 clause 22 (the control,
+ * auto-negotiation advertisement and 1000BASE-T control registers and
+ * their bits); FreeBSD 15.0-RELEASE-p12 sys/dev/re/if_re.c (re_attach,
+ * the PHY wake-up writes of registers 0x1f and 0x0e).
+ */
+#define RTL8168_PHY_OCP_MII_BASE	0xa400U
+#define RTL8168_MII_CONTROL		0U
+#define RTL8168_MII_ADVERTISE		4U
+#define RTL8168_MII_WAKE		0x0eU
+#define RTL8168_MII_1000_CONTROL	9U
+#define RTL8168_MII_CONTROL_RESET	0x8000U
+#define RTL8168_MII_CONTROL_AUTONEG	0x1000U
+#define RTL8168_MII_CONTROL_POWER_DOWN	0x0800U
+#define RTL8168_MII_CONTROL_RESTART	0x0200U
+#define RTL8168_MII_ADVERTISE_10	0x0020U
+#define RTL8168_MII_ADVERTISE_10_FULL	0x0040U
+#define RTL8168_MII_ADVERTISE_100	0x0080U
+#define RTL8168_MII_ADVERTISE_100_FULL	0x0100U
+#define RTL8168_MII_ADVERTISE_PAUSE	0x0400U
+#define RTL8168_MII_ADVERTISE_PAUSE_ASYM	0x0800U
+#define RTL8168_MII_1000_FULL		0x0200U
+#define RTL8168_MII_1000_HALF		0x0100U
+#define RTL8168_OCP_ADDRESS_SHIFT	16U
+#define RTL8168_OCP_DATA_MASK		0x0000ffffU
+#define RTL8168_OCP_BUSY		0x80000000U
+
+/*
+ * The bounded waits of the PHY: polls of the access window and the delay
+ * between two, and polls of the PHY's reset bit and the delay between two.
+ *
+ * Values referenced: OpenBSD sys/dev/pci/if_rge.c 1.48 (rge_read_phy_ocp,
+ * rge_write_phy_ocp, the 20000 polls of a microsecond; rge_phy_config, the
+ * reset wait of 2500 polls of a millisecond).
+ */
+#define RTL8168_PHY_POLLS		20000U
+#define RTL8168_PHY_POLL_US		1U
+#define RTL8168_PHY_RESET_POLLS		2500U
+#define RTL8168_PHY_RESET_POLL_MS	1U
+
+/*
+ * How the link thread paces itself: it reads the PHY every link interval
+ * and wakes the network worker every poll interval, which picks up what a
+ * lost interrupt left on the rings.  A transmit ring whose oldest frame
+ * the controller has not taken for that many link intervals counts as
+ * stopped; the controller is then restarted, up to that many times in a
+ * row.
+ */
+#define RTL8168_LINK_MS			500U
+#define RTL8168_POLL_MS			20U
+#define RTL8168_STALL_CHECKS		4U
+#define RTL8168_STALL_RESTARTS		3U
+
+/*
  * How often the removal of the interrupt handler is retried when the
  * interrupt dispatcher still holds it, and the pause between two tries.
  */
 #define RTL8168_IRQ_RELEASE_TRIES	10U
 #define RTL8168_IRQ_RELEASE_US		1000U
 
-/* The interface's MTU and how many controllers the driver serves. */
+/*
+ * The interface's MTU, the shortest frame the wire carries and the longest
+ * frame the interface sends and takes without the frame check sequence, and
+ * how many controllers the driver serves.
+ */
 #define RTL8168_DEFAULT_MTU		1500U
+#define RTL8168_MIN_FRAME		60U
+#define RTL8168_FRAME_MAX		(RTL8168_DEFAULT_MTU + RTL8168_HEADER_BYTES)
 #define RTL8168_MAX_DEVICES		4U
 
 /* Marks a parameter that an interface passes but the callee does not need. */
@@ -206,9 +371,15 @@
  * the interrupts are masked and nothing else touches the controller, so the
  * set-up that waits on the register windows may write without the lock.
  * An attached controller is kept for the life of the system.
+ *
+ * The transition mutex orders the changes of the interface's state: an
+ * open, a close, a restart after a stalled transmit ring, a suspend and a
+ * resume each hold it from start to end, so they never run into each other.
+ * It is taken before the lock and never while holding it.
  */
 struct rtl8168_device {
 	struct spinlock lock;
+	struct mutex transition;
 	struct drv_pci_device *pci;
 	struct drv_pci_enable_state enable_state;
 	struct drv_pci_mapping mapping;
@@ -250,11 +421,39 @@ struct rtl8168_device {
 	struct packet_buf *tx_packets[RTL8168_TX_COUNT];
 	struct packet_buf *tx_done;
 	/*
-	 * Whether the interface is open.  Guarded by the lock.  A system error
-	 * the interrupt saw is held for the poll to report.
+	 * The positions in the rings.  The transmit producer and consumer and
+	 * the receive consumer count descriptors without wrapping, and the
+	 * slot is the count modulo the ring's size.  Guarded by the lock.
+	 */
+	unsigned tx_producer;
+	unsigned tx_consumer;
+	unsigned rx_consumer;
+	/*
+	 * Whether the interface is open, whether the PHY has a link, and the
+	 * link's speed.  Guarded by the lock.  A system error the interrupt saw
+	 * is held for the poll to report once.
 	 */
 	unsigned opened;
+	unsigned carrier;
+	uint32_t link_mbps;
 	unsigned system_error;
+	unsigned system_error_reported;
+	/*
+	 * The link thread, and what it has seen of a stalled transmit ring: the
+	 * consumer position of the last look, the number of looks in a row that
+	 * found the oldest frame still with the controller, and the number of
+	 * restarts since the transmit ring last made progress.  Guarded by the
+	 * lock.
+	 */
+	struct thread *link_thread;
+	unsigned stall_consumer;
+	unsigned stall_checks;
+	unsigned stall_restarts;
+	/*
+	 * Whether the interface was open when the system was suspended, so
+	 * that the resume opens it again.  Guarded by the transition mutex.
+	 */
+	unsigned resume_open;
 	volatile uint8_t *registers;
 	const struct rtl8168_chip *chip;
 	struct net_device *net;
@@ -283,6 +482,8 @@ static const struct drv_pci_id rtl8168_pci_ids[] = {
 };
 
 static int rtl8168_attach(struct drv_pci_device *pci, const struct drv_pci_id *id);
+static int rtl8168_suspend(struct drv_pci_device *pci);
+static int rtl8168_resume(struct drv_pci_device *pci);
 
 /* The PCI driver of the family. */
 static struct drv_pci_driver rtl8168_pci_driver = {
@@ -290,6 +491,8 @@ static struct drv_pci_driver rtl8168_pci_driver = {
 	.ids = rtl8168_pci_ids,
 	.id_count = sizeof(rtl8168_pci_ids) / sizeof(rtl8168_pci_ids[0]),
 	.attach = rtl8168_attach,
+	.suspend = rtl8168_suspend,
+	.resume = rtl8168_resume,
 };
 
 /*
@@ -324,6 +527,8 @@ static void write16(struct rtl8168_device *device, uint32_t offset, uint16_t val
 static void write32(struct rtl8168_device *device, uint32_t offset, uint32_t value);
 static void set32(struct rtl8168_device *device, uint32_t offset, uint32_t bits);
 static void clear32(struct rtl8168_device *device, uint32_t offset, uint32_t bits);
+static void set8(struct rtl8168_device *device, uint32_t offset, uint8_t bits);
+static void clear8(struct rtl8168_device *device, uint32_t offset, uint8_t bits);
 static struct rtl8168_device *take_slot(void);
 static void release_unpublished(struct rtl8168_device *device);
 static int release_interrupt(struct rtl8168_device *device);
@@ -340,6 +545,29 @@ static int rtl8168_interrupt(void *argument);
 static int publish_interface(struct rtl8168_device *device);
 static struct packet_buf *take_tx_done_locked(struct rtl8168_device *device);
 static void free_tx_done(struct packet_buf *list);
+static int phy_ocp_read(struct rtl8168_device *device, uint16_t reg, uint16_t *value);
+static int phy_ocp_write(struct rtl8168_device *device, uint16_t reg, uint16_t value);
+static int mii_read(struct rtl8168_device *device, unsigned reg, uint16_t *value);
+static int mii_write(struct rtl8168_device *device, unsigned reg, uint16_t value);
+static int start_interface(struct rtl8168_device *device);
+static int stop_interface(struct rtl8168_device *device);
+static void free_held_packets(struct rtl8168_device *device);
+static int bring_up_link(struct rtl8168_device *device);
+static void disable_chip_link_power(struct rtl8168_device *device);
+static int wake_phy(struct rtl8168_device *device);
+static int reset_phy(struct rtl8168_device *device);
+static int advertise_link(struct rtl8168_device *device);
+static void prepare_rings(struct rtl8168_device *device);
+static void arm_rx_slot(struct rtl8168_device *device, unsigned slot);
+static void configure_mac(struct rtl8168_device *device);
+static unsigned reclaim_tx(struct rtl8168_device *device);
+static unsigned receive_frames(struct net_device *net, unsigned budget);
+static void report_tx_errors(struct net_device *net, unsigned errors);
+static void start_link_thread(struct rtl8168_device *device);
+static void link_worker(void *argument);
+static void check_link(struct rtl8168_device *device);
+static int check_transmit_stall(struct rtl8168_device *device);
+static void restart_interface(struct rtl8168_device *device);
 
 /*
  * Registers the driver for the RTL8111/8168 controllers.
@@ -383,6 +611,12 @@ rtl8168_attach(
 		return ENOSPC;
 	device->pci = pci;
 	spin_init(&device->lock, LOCK_RANK_DEVICE, "rtl8168");
+	error = mutex_init(&device->transition, LOCK_RANK_DEVICE, "rtl8168 state");
+	if (error != 0) {
+		kern_logf("rtl8168: lock unavailable (%d)\n", error);
+		release_unpublished(device);
+		return error;
+	}
 
 	/* Maps the registers and turns on memory decoding; the controller stays off the bus. */
 	error = map_registers(device);
@@ -481,6 +715,9 @@ rtl8168_attach(
 
 	/* Keeps the controller with its PCI device. */
 	(void)drv_pci_device_set_driver_data(pci, device);
+
+	/* Starts the thread that follows the link. */
+	start_link_thread(device);
 
 	/* Succeeded: the controller is published. */
 	return 0;
@@ -1203,18 +1440,51 @@ publish_interface(
 }
 
 /*
- * Opens the interface.
+ * Opens the interface: the controller and the PHY are set up again, the
+ * rings given to the controller, and the receiver, the transmitter and the
+ * interrupts started.
  *
- * The controller is not brought up yet, so the interface cannot be opened.
+ * Procedure referenced: FreeBSD 15.0-RELEASE-p12 sys/dev/re/if_re.c
+ * (re_init_locked).
  */
 static int
 rtl8168_open(
 	struct net_device *net)
 {
-	UNUSED_PARAMETER(net);
+	struct rtl8168_device *device;
+	unsigned long irq;
+	unsigned opened;
+	int error;
 
-	/* Reports that there is no way to open the interface yet. */
-	return ENODEV;
+	/* Keeps every other change of the interface's state out while this one runs. */
+	device = net->driver_data;
+	mutex_lock(&device->transition);
+
+	/* Samples whether the interface is open already. */
+	irq = spin_lock_irqsave(&device->lock);
+
+	opened = device->opened;
+
+	spin_unlock_irqrestore(&device->lock, irq);
+
+	/* A repeated open keeps the running rings. */
+	if (opened) {
+		mutex_unlock(&device->transition);
+		return 0;
+	}
+
+	/* Brings the controller and the PHY up and starts the traffic. */
+	error = start_interface(device);
+
+	/* Lets the next change of the interface's state in. */
+	mutex_unlock(&device->transition);
+
+	/* Reports why the interface could not be opened. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: frames move by interrupt and the link thread, the carrier follows the link. */
+	return 0;
 }
 
 /*
@@ -1230,13 +1500,296 @@ rtl8168_close(
 	struct net_device *net)
 {
 	struct rtl8168_device *device;
+
+	/* Keeps every other change of the interface's state out while this one runs. */
+	device = net->driver_data;
+	mutex_lock(&device->transition);
+
+	/* Stops the controller; a failure is logged where it happens and nothing more can be done. */
+	(void)stop_interface(device);
+
+	/* Lets the next change of the interface's state in. */
+	mutex_unlock(&device->transition);
+}
+
+/*
+ * Hands one frame to the transmit ring, in place when the controller
+ * reaches the packet's bytes, else copied into the slot's bounce buffer.
+ *
+ * Procedure referenced: FreeBSD 15.0-RELEASE-p12 sys/dev/re/if_re.c
+ * (re_encap, re_start_locked).
+ */
+static int
+rtl8168_transmit(
+	struct net_device *net,
+	struct packet_buf *packet)
+{
+	struct rtl8168_device *device;
+	struct rtl8168_descriptor *descriptor;
+	struct packet_buf *done;
+	uint8_t *buffer;
+	uint64_t address;
+	uint64_t physical;
+	unsigned long irq;
+	unsigned errors;
+	unsigned slot;
+	size_t length;
+	int in_place;
+	int error;
+
+	/* Refuses a missing packet. */
+	if (packet == NULL)
+		return EINVAL;
+
+	/* Drops a frame too short for a header or too long for the interface. */
+	device = net->driver_data;
+	length = packet->length;
+	if (length < RTL8168_HEADER_BYTES || length > RTL8168_FRAME_MAX) {
+		packet_buf_free(packet);
+		return EMSGSIZE;
+	}
+
+	/*
+	 * Points the descriptor at the packet itself when the controller
+	 * reaches its bytes; a short frame, which is padded, is copied.  The
+	 * interface does not offer checksum offload, so the packet's checksums
+	 * are complete.
+	 */
+	in_place = 0;
+	address = 0U;
+	if (length >= RTL8168_MIN_FRAME) {
+		error = packet_buf_physical(packet, &physical);
+		if (error == 0) {
+			error = drv_dma_physical_address(device->dma, physical, length, RTL8168_DMA_BITS, &address);
+			if (error == 0)
+				in_place = 1;
+		}
+	}
+
+	/* Takes a free descriptor, if the interface runs and has a link. */
+	error = 0;
+	errors = 0U;
+	irq = spin_lock_irqsave(&device->lock);
+
+	if (!device->opened || !device->carrier) {
+		error = ENETDOWN;
+	} else {
+		/*
+		 * Frees what the controller finished only when the ring looks
+		 * half full (the network worker's poll frees the rest), then
+		 * checks one descriptor is left.
+		 */
+		if (rtl8168_ring_used(device->tx_producer, device->tx_consumer) >= RTL8168_TX_COUNT / 2U)
+			errors = reclaim_tx(device);
+		if (rtl8168_ring_free(device->tx_producer, device->tx_consumer, RTL8168_TX_COUNT) <= 1U)
+			error = ENOBUFS;
+	}
+
+	/* Fills the descriptor and hands it over. */
+	if (error == 0) {
+		/*
+		 * The packet in place, kept until the frame is sent; or the frame
+		 * copied, a short one padded so no old bytes go out.
+		 */
+		slot = rtl8168_ring_slot(device->tx_producer, RTL8168_TX_COUNT);
+		if (in_place) {
+			device->tx_packets[slot] = packet;
+		} else {
+			buffer = (uint8_t *)device->tx_buffers.address + slot * RTL8168_BUFFER_BYTES;
+			kern_memcpy(buffer, packet->data, length);
+
+			/* Pads a short frame with zeros up to the shortest the wire carries. */
+			if (length < RTL8168_MIN_FRAME) {
+				kern_memset(buffer + length, 0, RTL8168_MIN_FRAME - length);
+				length = RTL8168_MIN_FRAME;
+			}
+
+			/* Names the bounce buffer's bus address. */
+			address = device->tx_buffers.device_address + slot * RTL8168_BUFFER_BYTES;
+		}
+
+		/* Points the descriptor at the bytes as one whole frame. */
+		descriptor = &device->tx_ring[slot];
+		descriptor->address_low = (uint32_t)address;
+		descriptor->address_high = (uint32_t)(address >> 32);
+		descriptor->extended = rtl8168_tx_extended(0, 0U);
+
+		/* Hands the descriptor over only after the buffer and the other words are written. */
+		kern_io_write_barrier();
+		descriptor->command = rtl8168_tx_command(slot, RTL8168_TX_COUNT, (uint32_t)length);
+
+		/* Tells the controller the ring has a new frame, after the descriptor is written. */
+		device->tx_producer++;
+		kern_io_write_barrier();
+		write8(device, RTL8168_REG_TX_POLL, RTL8168_TX_POLL_NORMAL);
+	}
+
+	/* Takes the finished packets for freeing. */
+	done = take_tx_done_locked(device);
+
+	spin_unlock_irqrestore(&device->lock, irq);
+
+	/*
+	 * Releases the packet unless a descriptor holds it, the packets of the
+	 * frames finished, and counts the ones that failed, outside the lock.
+	 */
+	if (!in_place || error != 0)
+		packet_buf_free(packet);
+	free_tx_done(done);
+	report_tx_errors(net, errors);
+
+	/* Reports a closed interface, no link or a full ring. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the frame is on the ring. */
+	return 0;
+}
+
+/*
+ * Sends finished transmit descriptors back to the free side, receives up
+ * to the budget's frames, and lets the controller interrupt again.
+ *
+ * Procedure referenced: FreeBSD 15.0-RELEASE-p12 sys/dev/re/if_re.c
+ * (re_int_task, re_rxeof, re_txeof).
+ */
+static unsigned
+rtl8168_poll(
+	struct net_device *net,
+	unsigned budget)
+{
+	struct rtl8168_device *device;
 	struct packet_buf *done;
 	unsigned long irq;
-	unsigned slot;
+	unsigned errors;
+	unsigned count;
+	unsigned report;
+
+	/* Frees what the controller has sent. */
+	device = net->driver_data;
+	errors = 0U;
+	irq = spin_lock_irqsave(&device->lock);
+
+	/* Reclaims descriptors only while the interface is open. */
+	if (device->opened)
+		errors = reclaim_tx(device);
+
+	/* Takes the finished packets for freeing outside the lock. */
+	done = take_tx_done_locked(device);
+
+	spin_unlock_irqrestore(&device->lock, irq);
+
+	/* The packets of the sent frames, outside the lock. */
+	free_tx_done(done);
+
+	/* Counts sent frames that failed. */
+	report_tx_errors(net, errors);
+
+	/* Passes received frames to the stack. */
+	count = receive_frames(net, budget);
+
+	/*
+	 * Lets the controller interrupt again once the receive ring is drained;
+	 * a poll that used its whole budget is run again by the worker with the
+	 * interrupts still held off, and a closed interface stays quiet.
+	 */
+	report = 0U;
+	irq = spin_lock_irqsave(&device->lock);
+
+	if (device->opened && count < budget)
+		write16(device, RTL8168_REG_INTERRUPT_MASK, RTL8168_INTERRUPTS_RUNNING);
+
+	/* Takes a system error for reporting, once. */
+	if (device->system_error && !device->system_error_reported) {
+		device->system_error_reported = 1U;
+		report = 1U;
+	}
+
+	spin_unlock_irqrestore(&device->lock, irq);
+
+	/* Reports a system error once. */
+	if (report)
+		kern_logf("rtl8168: %s PCI Express system error\n", device->name);
+
+	/* Reports the frames received, dropped ones included. */
+	return count;
+}
+
+/*
+ * Brings the controller and the PHY up, hands the rings to the controller
+ * and starts the receiver, the transmitter and the interrupts.  The caller
+ * holds the transition mutex and the interface is closed.
+ *
+ * Procedure referenced: FreeBSD 15.0-RELEASE-p12 sys/dev/re/if_re.c
+ * (re_init_locked).
+ */
+static int
+start_interface(
+	struct rtl8168_device *device)
+{
+	unsigned long irq;
+	uint16_t status;
+	int error;
+
+	/* Brings the link up from reset, which leaves the interrupts masked. */
+	error = bring_up_link(device);
+	if (error != 0) {
+		kern_logf("rtl8168: %s link set-up failed (%d)\n", device->name, error);
+		return error;
+	}
+
+	/*
+	 * Empties both rings and sets the MAC up around them; nothing else
+	 * touches the registers while the interface is not open.
+	 */
+	prepare_rings(device);
+	configure_mac(device);
+
+	/* Lets the controller reach the rings and the buffers. */
+	error = drv_pci_device_set_bus_master(device->pci, true);
+	if (error != 0) {
+		kern_logf("rtl8168: %s bus mastering unavailable (%d)\n", device->name, error);
+		(void)stop_controller(device);
+		return error;
+	}
+
+	/* Starts the receiver, the transmitter and the interrupts, and lets the link thread's checks in. */
+	irq = spin_lock_irqsave(&device->lock);
+
+	write8(device, RTL8168_REG_COMMAND, RTL8168_COMMAND_TX_ENABLE | RTL8168_COMMAND_RX_ENABLE);
+	write16(device, RTL8168_REG_INTERRUPT_MODERATION, 0U);
+	status = read16(device, RTL8168_REG_INTERRUPT_STATUS);
+	write16(device, RTL8168_REG_INTERRUPT_STATUS, status);
+	write16(device, RTL8168_REG_INTERRUPT_MASK, RTL8168_INTERRUPTS_RUNNING);
+	device->opened = 1U;
+
+	/* The fresh transmit ring starts at its first descriptor, so a stall is judged from there. */
+	device->stall_consumer = 0U;
+	device->stall_checks = 0U;
+
+	spin_unlock_irqrestore(&device->lock, irq);
+
+	/* Succeeded: the interface runs. */
+	return 0;
+}
+
+/*
+ * Stops the interface: the interrupts masked, the controller stopped and
+ * off the bus' memory, and the packets the transmit ring held freed.  The
+ * caller holds the transition mutex.
+ *
+ * A controller whose reset does not finish may still read the packets it
+ * was given in place, so they are left where they are and the failure is
+ * reported; the next start resets the controller again and frees them.
+ */
+static int
+stop_interface(
+	struct rtl8168_device *device)
+{
+	unsigned long irq;
 	int error;
 
 	/* Closes the producers' gate and masks the interrupts. */
-	device = net->driver_data;
 	irq = spin_lock_irqsave(&device->lock);
 
 	device->opened = 0U;
@@ -1247,15 +1800,30 @@ rtl8168_close(
 	/* Stops the receiver and the transmitter and waits for the DMA to stop. */
 	error = stop_controller(device);
 	if (error != 0) {
-		/*
-		 * The controller may still read the packets it was given in
-		 * place, so they are left where they are rather than freed.
-		 */
 		kern_logf("rtl8168: %s reset at close timed out\n", device->name);
-		return;
+		return error;
 	}
 
 	/* Takes the packets the descriptors still held, as the DMA has stopped. */
+	free_held_packets(device);
+
+	/* Succeeded: the controller is idle and holds no packet. */
+	return 0;
+}
+
+/*
+ * Frees the packets the transmit descriptors point at in place.  The
+ * controller is idle, so it no longer reads them.
+ */
+static void
+free_held_packets(
+	struct rtl8168_device *device)
+{
+	struct packet_buf *done;
+	unsigned long irq;
+	unsigned slot;
+
+	/* Takes the packets the descriptors still held. */
 	irq = spin_lock_irqsave(&device->lock);
 
 	/* Puts each packet still held in place on the list to free. */
@@ -1280,37 +1848,981 @@ rtl8168_close(
 }
 
 /*
- * Hands one frame to the transmit ring.
+ * Brings the link up from a reset controller: the MAC reset, the chip's
+ * own link power saving turned off, and the PHY woken, reset and set to
+ * negotiate every speed.  The interrupts stay masked.
  *
- * The ring is not running yet, so no frame is accepted.
+ * A reset that finishes also means the controller no longer reads the
+ * packets a failed close left on the ring, so they are freed here.
+ *
+ * Procedure referenced: FreeBSD 15.0-RELEASE-p12 sys/dev/re/if_re.c
+ * (re_init_locked, the reset; re_attach, the PHY wake-up).
  */
 static int
-rtl8168_transmit(
-	struct net_device *net,
-	struct packet_buf *packet)
+bring_up_link(
+	struct rtl8168_device *device)
 {
-	UNUSED_PARAMETER(net);
-	UNUSED_PARAMETER(packet);
+	int error;
 
-	/* Reports that there is no transmit ring to hand the frame to. */
-	return ENODEV;
+	/* Resets the MAC, which stops whatever it was doing. */
+	error = reset_controller(device);
+	if (error != 0)
+		return error;
+
+	/* Masks the interrupts again, which the reset may have changed. */
+	mask_interrupts(device);
+
+	/* Frees what a close that could not stop the controller left on the ring. */
+	free_held_packets(device);
+
+	/* Turns the chip's own clock request and ASPM off before the PHY is touched. */
+	disable_chip_link_power(device);
+
+	/* Wakes the PHY from power down. */
+	error = wake_phy(device);
+	if (error != 0)
+		return error;
+
+	/* Resets the PHY. */
+	error = reset_phy(device);
+	if (error != 0)
+		return error;
+
+	/* Sets the PHY to negotiate. */
+	error = advertise_link(device);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the PHY is negotiating. */
+	return 0;
 }
 
 /*
- * Reclaims sent frames and takes received ones.
+ * Turns off the chip's own clock request and ASPM, which the controller's
+ * link otherwise enters power states with that its PHY does not leave
+ * reliably.  The two bits are behind the configuration lock.
  *
- * The rings are not running yet, so there is nothing to take.
+ * Procedure referenced: Linux v7.2 drivers/net/ethernet/realtek/r8169_main.c
+ * (rtl_hw_start, the clearing of the clock request and ASPM before the
+ * PHY's set-up; rtl_hw_aspm_clkreq_enable).
+ */
+static void
+disable_chip_link_power(
+	struct rtl8168_device *device)
+{
+	/* Opens the configuration registers. */
+	write8(device, RTL8168_REG_CONFIG_LOCK, RTL8168_CONFIG_UNLOCK);
+
+	/* Clears the clock request and ASPM enables. */
+	clear8(device, RTL8168_REG_CONFIG2, RTL8168_CONFIG2_CLOCK_REQUEST);
+	clear8(device, RTL8168_REG_CONFIG5, RTL8168_CONFIG5_ASPM);
+
+	/* Locks the configuration registers again. */
+	write8(device, RTL8168_REG_CONFIG_LOCK, RTL8168_CONFIG_LOCK);
+}
+
+/*
+ * Wakes the PHY: the wake register is cleared and the control register's
+ * power-down bit is dropped.
+ *
+ * Procedure referenced: FreeBSD 15.0-RELEASE-p12 sys/dev/re/if_re.c
+ * (re_attach, the writes of the PHY's registers 0x1f and 0x0e).
+ */
+static int
+wake_phy(
+	struct rtl8168_device *device)
+{
+	uint16_t control;
+	int error;
+
+	/* Clears the register the wake-up writes. */
+	error = mii_write(device, RTL8168_MII_WAKE, 0U);
+	if (error != 0)
+		return error;
+
+	/* Reads the control register. */
+	error = mii_read(device, RTL8168_MII_CONTROL, &control);
+	if (error != 0)
+		return error;
+
+	/* Writes it back out of power down. */
+	control &= (uint16_t)~RTL8168_MII_CONTROL_POWER_DOWN;
+	error = mii_write(device, RTL8168_MII_CONTROL, control);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the PHY is powered. */
+	return 0;
+}
+
+/*
+ * Resets the PHY with no mode advertised and waits for the reset to finish.
+ *
+ * Procedure referenced: OpenBSD sys/dev/pci/if_rge.c 1.48 (rge_phy_config,
+ * the reset of the PHY before its modes are set).
+ */
+static int
+reset_phy(
+	struct rtl8168_device *device)
+{
+	uint16_t advertise;
+	uint16_t control;
+	uint64_t deadline;
+	unsigned poll;
+	int error;
+
+	/* Advertises no 10 or 100 Mbit/s mode. */
+	error = mii_read(device, RTL8168_MII_ADVERTISE, &advertise);
+	if (error != 0)
+		return error;
+	advertise &= (uint16_t)~(RTL8168_MII_ADVERTISE_100_FULL | RTL8168_MII_ADVERTISE_100 |
+				  RTL8168_MII_ADVERTISE_10_FULL | RTL8168_MII_ADVERTISE_10);
+	error = mii_write(device, RTL8168_MII_ADVERTISE, advertise);
+	if (error != 0)
+		return error;
+
+	/* Advertises no gigabit mode. */
+	error = mii_read(device, RTL8168_MII_1000_CONTROL, &control);
+	if (error != 0)
+		return error;
+	control &= (uint16_t)~(RTL8168_MII_1000_FULL | RTL8168_MII_1000_HALF);
+	error = mii_write(device, RTL8168_MII_1000_CONTROL, control);
+	if (error != 0)
+		return error;
+
+	/* Resets the PHY. */
+	error = mii_write(device,
+			  RTL8168_MII_CONTROL,
+			  RTL8168_MII_CONTROL_RESET | RTL8168_MII_CONTROL_AUTONEG | RTL8168_MII_CONTROL_RESTART);
+	if (error != 0)
+		return error;
+
+	/* Waits for the reset to finish. */
+	for (poll = 0; poll < RTL8168_PHY_RESET_POLLS; poll++) {
+		/* A PHY that does not answer ends the wait. */
+		error = mii_read(device, RTL8168_MII_CONTROL, &control);
+		if (error != 0)
+			return error;
+
+		/* The PHY is out of reset once the bit clears. */
+		if ((control & RTL8168_MII_CONTROL_RESET) == 0)
+			return 0;
+
+		/* Sleeps a millisecond before asking again. */
+		deadline = sched_ticks() + kern_ms_to_ticks(RTL8168_PHY_RESET_POLL_MS);
+		sched_sleep(deadline);
+	}
+
+	/* A PHY that stays in reset is reported. */
+	return ETIMEDOUT;
+}
+
+/*
+ * Sets the PHY to advertise every speed up to a gigabit at both duplexes,
+ * with pause, and restarts the negotiation.
+ *
+ * Procedure referenced: OpenBSD sys/dev/pci/if_rge.c 1.48 (rge_phy_config,
+ * the advertisement and the restart of the negotiation).
+ */
+static int
+advertise_link(
+	struct rtl8168_device *device)
+{
+	int error;
+
+	/* Advertises 10 and 100 Mbit/s at both duplexes, with pause. */
+	error = mii_write(device,
+			  RTL8168_MII_ADVERTISE,
+			  RTL8168_MII_ADVERTISE_100_FULL | RTL8168_MII_ADVERTISE_100 |
+				  RTL8168_MII_ADVERTISE_10_FULL | RTL8168_MII_ADVERTISE_10 |
+				  RTL8168_MII_ADVERTISE_PAUSE_ASYM | RTL8168_MII_ADVERTISE_PAUSE);
+	if (error != 0)
+		return error;
+
+	/* Advertises gigabit at both duplexes. */
+	error = mii_write(device, RTL8168_MII_1000_CONTROL, RTL8168_MII_1000_FULL | RTL8168_MII_1000_HALF);
+	if (error != 0)
+		return error;
+
+	/* Restarts the negotiation. */
+	error = mii_write(device,
+			  RTL8168_MII_CONTROL,
+			  RTL8168_MII_CONTROL_AUTONEG | RTL8168_MII_CONTROL_RESTART);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the PHY is negotiating. */
+	return 0;
+}
+
+/*
+ * Empties the transmit ring and gives every receive descriptor to the
+ * controller.  The last descriptor of each ring marks the ring's end.
+ *
+ * Procedure referenced: FreeBSD 15.0-RELEASE-p12 sys/dev/re/if_re.c
+ * (re_rx_list_init, re_tx_list_init, re_newbuf).
+ */
+static void
+prepare_rings(
+	struct rtl8168_device *device)
+{
+	unsigned slot;
+
+	/* Takes every descriptor back to the CPU. */
+	kern_memset(device->tx_ring, 0, RTL8168_TX_COUNT * RTL8168_DESCRIPTOR_BYTES);
+	kern_memset(device->rx_ring, 0, RTL8168_RX_COUNT * RTL8168_DESCRIPTOR_BYTES);
+
+	/* Starts both rings at their first descriptor. */
+	device->tx_producer = 0U;
+	device->tx_consumer = 0U;
+	device->rx_consumer = 0U;
+
+	/* Marks the end of the transmit ring. */
+	device->tx_ring[RTL8168_TX_COUNT - 1U].command = RTL8168_DESCRIPTOR_END_OF_RING;
+
+	/* Gives every receive descriptor to the controller. */
+	for (slot = 0; slot < RTL8168_RX_COUNT; slot++)
+		arm_rx_slot(device, slot);
+
+	/* Makes the descriptors visible before the controller is told where they are. */
+	kern_io_write_barrier();
+}
+
+/* Points one receive descriptor at its buffer and gives it to the controller. */
+static void
+arm_rx_slot(
+	struct rtl8168_device *device,
+	unsigned slot)
+{
+	struct rtl8168_descriptor *descriptor;
+	uint64_t address;
+
+	/* Points the descriptor at the slot's buffer. */
+	descriptor = &device->rx_ring[slot];
+	address = device->rx_buffers.device_address + slot * RTL8168_BUFFER_BYTES;
+	descriptor->address_low = (uint32_t)address;
+	descriptor->address_high = (uint32_t)(address >> 32);
+	descriptor->extended = 0U;
+
+	/* Hands it over after the address is written, with the buffer's size. */
+	kern_io_write_barrier();
+	descriptor->command = rtl8168_rx_arm(slot, RTL8168_RX_COUNT, RTL8168_BUFFER_BYTES);
+}
+
+/*
+ * Sets the MAC up around the rings: the ring-mode command, the station
+ * address, the ring addresses, the receive data gate opened, the transmit
+ * and receive configurations, and the receive size limit.  The receiver and
+ * the transmitter are started afterwards.
+ *
+ * Procedure referenced: FreeBSD 15.0-RELEASE-p12 sys/dev/re/if_re.c
+ * (re_init_locked, the order of the writes of a controller with
+ * RL_FLAG_8168G_PLUS).
+ */
+static void
+configure_mac(
+	struct rtl8168_device *device)
+{
+	uint32_t address_low;
+	uint32_t address_high;
+	uint32_t receive;
+
+	/* Sets the ring mode, which the other registers are written after. */
+	write16(device, RTL8168_REG_C_PLUS_COMMAND, RTL8168_C_PLUS_COMMAND);
+
+	/* Writes the station address back, the high bytes first, with the configuration registers open. */
+	address_low = (uint32_t)device->mac[0] |
+		      ((uint32_t)device->mac[1] << 8) |
+		      ((uint32_t)device->mac[2] << 16) |
+		      ((uint32_t)device->mac[3] << 24);
+	address_high = (uint32_t)device->mac[4] | ((uint32_t)device->mac[5] << 8);
+	write8(device, RTL8168_REG_CONFIG_LOCK, RTL8168_CONFIG_UNLOCK);
+	write32(device, RTL8168_REG_STATION + 4U, address_high);
+	write32(device, RTL8168_REG_STATION, address_low);
+	write8(device, RTL8168_REG_CONFIG_LOCK, RTL8168_CONFIG_LOCK);
+
+	/* Tells the controller where the rings are, the high half first. */
+	write32(device, RTL8168_REG_RX_RING_HIGH, (uint32_t)(device->rx_ring_address >> 32));
+	write32(device, RTL8168_REG_RX_RING_LOW, (uint32_t)device->rx_ring_address);
+	write32(device, RTL8168_REG_TX_RING_HIGH, (uint32_t)(device->tx_ring_address >> 32));
+	write32(device, RTL8168_REG_TX_RING_LOW, (uint32_t)device->tx_ring_address);
+
+	/* Opens the receive data path that a close gated off. */
+	clear32(device, RTL8168_REG_MISC, RTL8168_MISC_RX_GATE);
+
+	/* Sets the transmit configuration and the transmit size limit. */
+	write32(device, RTL8168_REG_TX_CONFIG, RTL8168_TX_CONFIG);
+	write8(device, RTL8168_REG_TX_MAX_SIZE, (uint8_t)RTL8168_TX_MAX_SIZE);
+
+	/*
+	 * Accepts frames for the station's address and the broadcast and
+	 * multicast ones; the stack keeps no list of multicast groups, so the
+	 * multicast hash admits every group.
+	 */
+	write32(device, RTL8168_REG_MULTICAST_LOW, RTL8168_MULTICAST_ALL);
+	write32(device, RTL8168_REG_MULTICAST_HIGH, RTL8168_MULTICAST_ALL);
+	receive = RTL8168_RX_CONFIG_BASE |
+		  RTL8168_RX_ACCEPT_OWN |
+		  RTL8168_RX_ACCEPT_MULTICAST |
+		  RTL8168_RX_ACCEPT_BROADCAST;
+	write32(device, RTL8168_REG_RX_CONFIG, receive);
+
+	/* Keeps the receiver from taking a frame longer than one buffer. */
+	write16(device, RTL8168_REG_RX_MAX_SIZE, (uint16_t)RTL8168_RX_MAX_SIZE);
+
+	/* Tells the controller's firmware that a driver is loaded. */
+	set8(device, RTL8168_REG_CONFIG1, RTL8168_CONFIG1_DRIVER_LOADED);
+}
+
+/*
+ * Moves the transmit consumer past every descriptor the controller has
+ * finished.  The caller holds the lock.
+ *
+ * Reports how many of them failed on the wire.
+ *
+ * Procedure referenced: FreeBSD 15.0-RELEASE-p12 sys/dev/re/if_re.c
+ * (re_txeof).
  */
 static unsigned
-rtl8168_poll(
+reclaim_tx(
+	struct rtl8168_device *device)
+{
+	struct rtl8168_descriptor *descriptor;
+	struct packet_buf *packet;
+	uint32_t status;
+	unsigned errors;
+	unsigned slot;
+
+	/* Walks the ring from the oldest frame on it. */
+	errors = 0U;
+	while (device->tx_consumer != device->tx_producer) {
+		/* Stops at the first descriptor the controller still owns. */
+		slot = rtl8168_ring_slot(device->tx_consumer, RTL8168_TX_COUNT);
+		descriptor = &device->tx_ring[slot];
+		status = descriptor->command;
+		if ((status & RTL8168_DESCRIPTOR_OWN) != 0U)
+			break;
+
+		/* Counts a frame the MAC reported an error for, reading the status after the write-back that released it. */
+		kern_io_read_barrier();
+		if (rtl8168_tx_failed(status))
+			errors++;
+
+		/* Frees the descriptor, keeping the ring's end. */
+		descriptor->command = 0U;
+		if (slot + 1U == RTL8168_TX_COUNT)
+			descriptor->command = RTL8168_DESCRIPTOR_END_OF_RING;
+
+		/* Puts the packet the descriptor held on the list to free. */
+		packet = device->tx_packets[slot];
+		if (packet != NULL) {
+			device->tx_packets[slot] = NULL;
+			packet->next = device->tx_done;
+			device->tx_done = packet;
+		}
+
+		/* Moves the consumer past the descriptor it has freed. */
+		device->tx_consumer++;
+	}
+
+	/* Reports the failed frames. */
+	return errors;
+}
+
+/*
+ * Copies up to the budget's received frames into packets, gives their
+ * descriptors back, and passes the packets to the stack.
+ *
+ * Procedure referenced: FreeBSD 15.0-RELEASE-p12 sys/dev/re/if_re.c
+ * (re_rxeof).
+ */
+static unsigned
+receive_frames(
 	struct net_device *net,
 	unsigned budget)
 {
-	UNUSED_PARAMETER(net);
-	UNUSED_PARAMETER(budget);
+	struct rtl8168_device *device;
+	struct rtl8168_descriptor *descriptor;
+	struct packet_buf *packet;
+	unsigned long irq;
+	uint32_t status;
+	uint32_t extended;
+	uint32_t length;
+	uint8_t *payload;
+	unsigned slot;
+	unsigned count;
+	int alloc_error;
+	int verdict;
+	int valid;
+	int empty;
 
-	/* Reports that no frame was taken. */
-	return 0U;
+	/* Takes at most the budget, so one port cannot starve the worker. */
+	device = net->driver_data;
+	for (count = 0; count < budget; count++) {
+		packet = NULL;
+		valid = 0;
+		empty = 0;
+		irq = spin_lock_irqsave(&device->lock);
+
+		/* Looks at the oldest descriptor; a closed ring or one the controller owns ends the batch. */
+		slot = rtl8168_ring_slot(device->rx_consumer, RTL8168_RX_COUNT);
+		descriptor = &device->rx_ring[slot];
+		status = descriptor->command;
+		if (!device->opened || (status & RTL8168_DESCRIPTOR_OWN) != 0U)
+			empty = 1;
+
+		/* Reads the frame the controller wrote back. */
+		if (!empty) {
+			/* Reads the buffer only after the write-back that released it. */
+			kern_io_read_barrier();
+			extended = descriptor->extended;
+
+			/* Takes a whole, good frame that fits one buffer; counts anything else. */
+			verdict = rtl8168_rx_frame(status, RTL8168_FRAME_MAX + RTL8168_CRC_BYTES, &length);
+			if (verdict == RTL8168_RX_FRAME) {
+				/*
+				 * Copies the frame without its checksum into a packet;
+				 * without one the frame is dropped.
+				 */
+				payload = NULL;
+				packet = packet_buf_alloc_for(PACKET_BUF_DEFAULT_HEADROOM,
+							      length,
+							      PACKET_BUF_ALLOC_RECEIVE,
+							      &alloc_error);
+				if (packet != NULL)
+					payload = packet_buf_append(packet, length);
+				if (payload != NULL) {
+					kern_memcpy(payload,
+						    (uint8_t *)device->rx_buffers.address + slot * RTL8168_BUFFER_BYTES,
+						    length);
+					packet->flags |= rtl8168_rx_checksum_flags(status, extended);
+					valid = 1;
+				}
+			} else {
+				/* A frame with an error, split across buffers, or of a size the stack does not take. */
+				net->rx_errors++;
+			}
+
+			/* Counts a frame dropped for want of a packet or for an error. */
+			if (!valid)
+				net->rx_dropped++;
+
+			/* Gives the descriptor back to the controller. */
+			arm_rx_slot(device, slot);
+			device->rx_consumer++;
+		}
+
+		spin_unlock_irqrestore(&device->lock, irq);
+
+		/* Ends the batch at an empty ring. */
+		if (empty) {
+			if (packet != NULL)
+				packet_buf_free(packet);
+			break;
+		}
+
+		/* Passes the packet to the stack, or frees one that holds no frame. */
+		if (valid) {
+			net_device_receive(net, packet);
+		} else if (packet != NULL) {
+			packet_buf_free(packet);
+		}
+	}
+
+	/* Reports the frames taken off the ring, dropped ones included. */
+	return count;
+}
+
+/* Counts sent frames that failed on the wire. */
+static void
+report_tx_errors(
+	struct net_device *net,
+	unsigned errors)
+{
+	/* Records each failure once. */
+	while (errors != 0U) {
+		net_device_tx_error(net);
+		errors--;
+	}
+}
+
+/* Starts the thread that follows the link, for the life of the system. */
+static void
+start_link_thread(
+	struct rtl8168_device *device)
+{
+	int error;
+
+	/* Creates the thread; without it the carrier never comes up. */
+	error = kthread_create(link_worker, device, SCHED_PRIORITY_DEFAULT, &device->link_thread);
+	if (error != 0) {
+		kern_logf("rtl8168: %s link thread unavailable (%d)\n", device->name, error);
+		return;
+	}
+
+	/* Keeps the interface for the thread, which lives as long as the system. */
+	net_device_ref(device->net);
+
+	/* Lets it run. */
+	thread_start(device->link_thread);
+}
+
+/*
+ * Follows the link every RTL8168_LINK_MS, restarts a controller whose
+ * transmit ring has stopped, and, while the interface is open, wakes the
+ * network worker every RTL8168_POLL_MS for anything a lost interrupt left
+ * on the rings, for the life of the system.
+ */
+static void
+link_worker(
+	void *argument)
+{
+	struct rtl8168_device *device;
+	unsigned long irq;
+	uint64_t next_link;
+	uint64_t now;
+	uint64_t deadline;
+	unsigned opened;
+	int stalled;
+
+	/* Checks the link at once, then on its interval. */
+	device = argument;
+	next_link = 0U;
+	for (;;) {
+		/* Follows the link and the transmit ring when the interval has passed. */
+		now = sched_ticks();
+		if (now >= next_link) {
+			check_link(device);
+			stalled = check_transmit_stall(device);
+			if (stalled)
+				restart_interface(device);
+			next_link = now + kern_ms_to_ticks(RTL8168_LINK_MS);
+		}
+
+		/* Samples whether the interface is open. */
+		irq = spin_lock_irqsave(&device->lock);
+
+		opened = device->opened;
+
+		spin_unlock_irqrestore(&device->lock, irq);
+
+		/* Wakes the worker for the rings of an open interface. */
+		if (opened)
+			net_device_schedule_poll(device->net);
+
+		/* Sleeps until the next service. */
+		deadline = sched_ticks() + kern_ms_to_ticks(RTL8168_POLL_MS);
+		sched_sleep(deadline);
+	}
+}
+
+/*
+ * Reads the link from the PHY status and announces a change.
+ *
+ * Procedure referenced: Linux v7.2 drivers/net/ethernet/realtek/r8169_main.c
+ * (rtl8169_phy_status handling in rtl_link_chg_patch and the link-change
+ * path); FreeBSD 15.0-RELEASE-p12 sys/dev/re/if_re.c (re_miibus_statchg).
+ */
+static void
+check_link(
+	struct rtl8168_device *device)
+{
+	unsigned long irq;
+	uint8_t status;
+	uint32_t mbps;
+	unsigned opened;
+	unsigned carrier;
+	unsigned changed;
+	const char *state;
+	const char *duplex;
+
+	/* Samples the PHY status while the interface is open. */
+	irq = spin_lock_irqsave(&device->lock);
+
+	opened = device->opened;
+	status = 0U;
+	if (opened)
+		status = read8(device, RTL8168_REG_PHY_STATUS);
+
+	spin_unlock_irqrestore(&device->lock, irq);
+
+	/* A closed interface has no carrier. */
+	carrier = 0U;
+	mbps = 0U;
+	if (opened && (status & RTL8168_PHY_STATUS_LINK) != 0U) {
+		carrier = 1U;
+		mbps = rtl8168_speed_of(status);
+	}
+
+	/* Records the link and whether it moved. */
+	irq = spin_lock_irqsave(&device->lock);
+
+	changed = 0U;
+	if (carrier != device->carrier || mbps != device->link_mbps) {
+		device->carrier = carrier;
+		device->link_mbps = mbps;
+		changed = 1U;
+	}
+
+	spin_unlock_irqrestore(&device->lock, irq);
+
+	/* Announces a change. */
+	if (changed) {
+		device->net->link_mbps = mbps;
+		(void)net_device_set_carrier(device->net, (int)carrier);
+
+		/* Words the carrier and the duplex for the log. */
+		state = "down";
+		if (carrier)
+			state = "up";
+		duplex = "";
+		if ((status & RTL8168_PHY_STATUS_FULL_DUPLEX) != 0U)
+			duplex = " full duplex";
+
+		/* Tells the new link state. */
+		kern_logf("rtl8168: %s link %s %u Mbit/s%s\n", device->name, state, (unsigned)mbps, duplex);
+	}
+}
+
+/*
+ * Judges whether the transmit ring has stopped: the oldest frame on it is
+ * still with the controller after RTL8168_STALL_CHECKS looks in a row and
+ * the ring has not moved.  Reports whether the controller should be
+ * restarted.  A controller that stalls again after RTL8168_STALL_RESTARTS
+ * restarts without sending a frame in between is only reported, once.
+ *
+ * Procedure referenced: FreeBSD 15.0-RELEASE-p12 sys/dev/re/if_re.c
+ * (re_watchdog); Linux v7.2 drivers/net/ethernet/realtek/r8169_main.c
+ * (rtl8169_tx_timeout).
+ */
+static int
+check_transmit_stall(
+	struct rtl8168_device *device)
+{
+	unsigned long irq;
+	uint32_t command;
+	unsigned restart;
+	unsigned give_up;
+	unsigned owned;
+	unsigned slot;
+
+	/* Looks at the oldest frame on the transmit ring. */
+	restart = 0U;
+	give_up = 0U;
+	owned = 0U;
+	irq = spin_lock_irqsave(&device->lock);
+
+	/* A ring that moved since the last look has made progress, which forgives earlier restarts. */
+	if (device->tx_consumer != device->stall_consumer) {
+		device->stall_consumer = device->tx_consumer;
+		device->stall_checks = 0U;
+		device->stall_restarts = 0U;
+	}
+
+	/* Notes whether the oldest frame is still with the controller. */
+	if (device->opened && device->tx_consumer != device->tx_producer) {
+		slot = rtl8168_ring_slot(device->tx_consumer, RTL8168_TX_COUNT);
+		command = device->tx_ring[slot].command;
+		if ((command & RTL8168_DESCRIPTOR_OWN) != 0U)
+			owned = 1U;
+	}
+
+	/* Counts the looks in a row that found it so; one that did not starts the count over. */
+	if (owned)
+		device->stall_checks++;
+	else
+		device->stall_checks = 0U;
+
+	/* Decides whether the ring has stopped, and whether another restart is allowed. */
+	if (device->stall_checks >= RTL8168_STALL_CHECKS) {
+		device->stall_checks = 0U;
+		if (device->stall_restarts < RTL8168_STALL_RESTARTS) {
+			/* The restart empties the ring, so its consumer starts again from the first descriptor. */
+			device->stall_restarts++;
+			device->stall_consumer = 0U;
+			restart = 1U;
+		} else if (device->stall_restarts == RTL8168_STALL_RESTARTS) {
+			/* The restarts did not help; the stall is reported once and left alone. */
+			device->stall_restarts++;
+			give_up = 1U;
+		}
+	}
+
+	spin_unlock_irqrestore(&device->lock, irq);
+
+	/* Reports a stall the driver stops restarting. */
+	if (give_up)
+		kern_logf("rtl8168: %s transmit ring stalled again, not restarting\n", device->name);
+
+	/* Reports whether the controller should be restarted. */
+	if (restart)
+		return 1;
+
+	/* Succeeded: no restart is wanted. */
+	return 0;
+}
+
+/*
+ * Stops and starts the interface again, for a transmit ring that stopped.
+ * An interface that was closed meanwhile stays closed.
+ */
+static void
+restart_interface(
+	struct rtl8168_device *device)
+{
+	unsigned long irq;
+	unsigned opened;
+	int error;
+
+	/* Keeps every other change of the interface's state out while this one runs. */
+	mutex_lock(&device->transition);
+
+	/* Samples whether the interface is still open. */
+	irq = spin_lock_irqsave(&device->lock);
+
+	opened = device->opened;
+
+	spin_unlock_irqrestore(&device->lock, irq);
+
+	/* A closed interface has nothing to restart. */
+	if (!opened) {
+		mutex_unlock(&device->transition);
+		return;
+	}
+
+	/* Tells that the transmit ring stopped. */
+	kern_logf("rtl8168: %s transmit ring stalled, restarting\n", device->name);
+
+	/* Stops the controller; a failure is logged where it happens and the interface stays closed. */
+	error = stop_interface(device);
+	if (error != 0) {
+		mutex_unlock(&device->transition);
+		return;
+	}
+
+	/* Starts it again from reset. */
+	error = start_interface(device);
+	if (error != 0)
+		kern_logf("rtl8168: %s restart failed (%d)\n", device->name, error);
+
+	/* Lets the next change of the interface's state in. */
+	mutex_unlock(&device->transition);
+}
+
+/*
+ * Stops the controller for the system's sleep.  An open interface is
+ * closed and remembered, so that the resume opens it again.
+ *
+ * A controller that does not stop is reported and the sleep goes on: the
+ * function is powered down anyway, and the resume starts it from reset.
+ */
+static int
+rtl8168_suspend(
+	struct drv_pci_device *pci)
+{
+	struct rtl8168_device *device;
+	unsigned long irq;
+	unsigned opened;
+
+	/* Keeps every other change of the interface's state out while this one runs. */
+	device = drv_pci_device_driver_data(pci);
+	mutex_lock(&device->transition);
+
+	/* Samples whether the interface is open. */
+	irq = spin_lock_irqsave(&device->lock);
+
+	opened = device->opened;
+
+	spin_unlock_irqrestore(&device->lock, irq);
+
+	/* Closes an open interface and remembers that it was open; a failure is logged where it happens. */
+	device->resume_open = 0U;
+	if (opened) {
+		device->resume_open = 1U;
+		(void)stop_interface(device);
+	}
+
+	/* Lets the next change of the interface's state in. */
+	mutex_unlock(&device->transition);
+
+	/* Succeeded: the controller is idle. */
+	return 0;
+}
+
+/*
+ * Brings the controller back after the system's sleep: the interrupts are
+ * masked again, the link's power saving is turned off again, and an
+ * interface that was open is opened from reset.
+ */
+static int
+rtl8168_resume(
+	struct drv_pci_device *pci)
+{
+	struct rtl8168_device *device;
+	int error;
+
+	/* Keeps every other change of the interface's state out while this one runs. */
+	device = drv_pci_device_driver_data(pci);
+	mutex_lock(&device->transition);
+
+	/* Masks the interrupts and turns the link's power saving off, which the sleep may have undone. */
+	mask_interrupts(device);
+	disable_link_power_management(device);
+
+	/* Opens an interface that was open when the system went to sleep. */
+	error = 0;
+	if (device->resume_open) {
+		device->resume_open = 0U;
+		error = start_interface(device);
+	}
+
+	/* Lets the next change of the interface's state in. */
+	mutex_unlock(&device->transition);
+
+	/* Reports an interface that could not be opened again. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the controller runs as it did before the sleep. */
+	return 0;
+}
+
+/*
+ * Reads one register of the PHY's OCP space.
+ *
+ * The window sets its flag once the data has arrived.
+ *
+ * Procedure referenced: OpenBSD sys/dev/pci/if_rge.c 1.48
+ * (rge_read_phy_ocp).
+ */
+static int
+phy_ocp_read(
+	struct rtl8168_device *device,
+	uint16_t reg,
+	uint16_t *value)
+{
+	uint32_t window;
+	unsigned poll;
+
+	/* Names the register. */
+	window = (uint32_t)(reg >> 1) << RTL8168_OCP_ADDRESS_SHIFT;
+	write32(device, RTL8168_REG_PHY_OCP, window);
+
+	/* Waits for the PHY to answer. */
+	for (poll = 0; poll < RTL8168_PHY_POLLS; poll++) {
+		kern_usleep_range(RTL8168_PHY_POLL_US, RTL8168_PHY_POLL_US);
+
+		/* The data is valid once the flag is set. */
+		window = read32(device, RTL8168_REG_PHY_OCP);
+		if ((window & RTL8168_OCP_BUSY) != 0U) {
+			*value = (uint16_t)(window & RTL8168_OCP_DATA_MASK);
+			return 0;
+		}
+	}
+
+	/* A PHY that never answers is reported. */
+	return ETIMEDOUT;
+}
+
+/*
+ * Writes one register of the PHY's OCP space.
+ *
+ * The window clears its flag once the PHY has taken the value.
+ *
+ * Procedure referenced: OpenBSD sys/dev/pci/if_rge.c 1.48
+ * (rge_write_phy_ocp).
+ */
+static int
+phy_ocp_write(
+	struct rtl8168_device *device,
+	uint16_t reg,
+	uint16_t value)
+{
+	uint32_t window;
+	unsigned poll;
+
+	/* Names the register and the value with the write bit. */
+	window = (uint32_t)(reg >> 1) << RTL8168_OCP_ADDRESS_SHIFT;
+	window |= value;
+	window |= RTL8168_OCP_BUSY;
+	write32(device, RTL8168_REG_PHY_OCP, window);
+
+	/* Waits for the PHY to take it. */
+	for (poll = 0; poll < RTL8168_PHY_POLLS; poll++) {
+		kern_usleep_range(RTL8168_PHY_POLL_US, RTL8168_PHY_POLL_US);
+
+		/* The write is done once the flag is clear. */
+		window = read32(device, RTL8168_REG_PHY_OCP);
+		if ((window & RTL8168_OCP_BUSY) == 0U)
+			return 0;
+	}
+
+	/* A PHY that never takes the value is reported. */
+	return ETIMEDOUT;
+}
+
+/* Reads one clause-22 register of the PHY through its OCP space. */
+static int
+mii_read(
+	struct rtl8168_device *device,
+	unsigned reg,
+	uint16_t *value)
+{
+	int error;
+
+	/* Reads the register's OCP copy. */
+	error = phy_ocp_read(device, (uint16_t)(RTL8168_PHY_OCP_MII_BASE + reg * 2U), value);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the value is the register's. */
+	return 0;
+}
+
+/* Writes one clause-22 register of the PHY through its OCP space. */
+static int
+mii_write(
+	struct rtl8168_device *device,
+	unsigned reg,
+	uint16_t value)
+{
+	int error;
+
+	/* Writes the register's OCP copy. */
+	error = phy_ocp_write(device, (uint16_t)(RTL8168_PHY_OCP_MII_BASE + reg * 2U), value);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the PHY took the value. */
+	return 0;
+}
+
+/* Sets bits of one byte register. */
+static void
+set8(
+	struct rtl8168_device *device,
+	uint32_t offset,
+	uint8_t bits)
+{
+	uint8_t value;
+
+	/* Writes the register back with the bits. */
+	value = read8(device, offset);
+	write8(device, offset, (uint8_t)(value | bits));
+}
+
+/* Clears bits of one byte register. */
+static void
+clear8(
+	struct rtl8168_device *device,
+	uint32_t offset,
+	uint8_t bits)
+{
+	uint8_t value;
+
+	/* Writes the register back without the bits. */
+	value = read8(device, offset);
+	write8(device, offset, (uint8_t)(value & ~bits));
 }
 
 /*

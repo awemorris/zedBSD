@@ -35,6 +35,14 @@ resets the controller again.
 The carrier and the link speed follow the state of the PHY, and the speed is
 reported in Mbit/s.
 .PP
+A thread follows the link twice a second and raises or drops the carrier with
+it.
+If the controller stops taking the frames on its transmit ring for about two
+seconds, the thread stops the controller and starts it again, up to three
+times in a row.
+When the system is suspended an open interface is closed, and when the system
+resumes it is opened again.
+.PP
 The driver does not use the firmware that the controller can load.
 The MTU is fixed at 1500; jumbo frames are not supported.
 .PP
@@ -67,8 +75,37 @@ No interrupt vector could be connected.
 .B rtl8168: interface unavailable (%d)
 The network interface could not be published.
 .TP
+.B rtl8168: reN link up|down %u Mbit/s[ full duplex]
+The link of the PHY came up, at that speed, or went down.
+.TP
+.B rtl8168: reN link set-up failed (%d)
+The PHY did not answer or did not finish its reset when the interface was
+opened, so the interface was not opened.
+.TP
+.B rtl8168: reN bus mastering unavailable (%d)
+The controller could not be allowed to reach memory when the interface was
+opened.
+.TP
+.B rtl8168: reN PCI Express system error
+The controller reported a PCI Express system error; it is reported once.
+.TP
 .B rtl8168: reN reset at close timed out
 The controller did not finish its reset when the interface was closed.
+.TP
+.B rtl8168: reN transmit ring stalled, restarting
+The controller took no frame from its transmit ring for about two seconds, and
+the driver is stopping and starting it again.
+.TP
+.B rtl8168: reN restart failed (%d)
+The controller could not be started again after a stalled transmit ring.
+.TP
+.B rtl8168: reN transmit ring stalled again, not restarting
+The restarts did not help; the driver leaves the controller alone until a frame
+is sent.
+.TP
+.B rtl8168: reN link thread unavailable (%d)
+The thread that follows the link could not be created, so the interface never
+gets a carrier.
 .SH SEE ALSO
 .BR net (4),
 .BR ethernet (4),
