@@ -108,7 +108,7 @@
  * the RL_MISC bit 0x00080000).
  */
 #define RTL8168_COMMAND_RESET		0x10U
-#define RTL8168_RX_CONFIG_ACCEPT_MASK	0x0000003fU
+#define RTL8168_RX_CONFIG_FILTER_MASK	0x0000003fU
 #define RTL8168_TX_CONFIG_QUEUE_EMPTY	0x00000800U
 #define RTL8168_MCU_RX_FIFO_EMPTY	0x10U
 #define RTL8168_MCU_TX_FIFO_EMPTY	0x20U
@@ -495,6 +495,18 @@
 #define RTL8168_MS_TIMER_MASK		0x0fffU
 
 /*
+ * The MAC OCP register of the transmit idle time before the link enters
+ * its low-power idle, and its value: a whole frame of the MTU with its
+ * header and a margin.  Written although the low-power idle stays off.
+ *
+ * Values referenced: Linux v7.2 drivers/net/ethernet/realtek/r8169_main.c
+ * (rtl_set_eee_txidle_timer, the RTL_GIGA_MAC_VER_46 case: the register
+ * 0xe048, the MTU plus ETH_HLEN plus 0x20).
+ */
+#define RTL8168_MAC_OCP_EEE_TX_IDLE	0xe048U
+#define RTL8168_EEE_TX_IDLE		(RTL8168_DEFAULT_MTU + RTL8168_HEADER_BYTES + 0x20U)
+
+/*
  * One read-modify-write of a register: the bits cleared, then the bits
  * set.  A mask of every bit writes the value without reading the register.
  */
@@ -505,11 +517,11 @@ struct rtl8168_modify {
 };
 
 /*
- * One write of the ERI space: the longword's address, the bytes written,
- * and, for a read-modify-write of the whole longword, the bits cleared
- * before the bits are set.
+ * One step of the extended MAC space's set-up: the longword's address, the
+ * bytes written, and, for a read-modify-write of the whole longword, the
+ * bits cleared before the bits are set.
  */
-struct rtl8168_eri_write {
+struct rtl8168_ext_mac_step {
 	uint16_t address;
 	uint8_t bytes;
 	uint8_t modify;
@@ -702,6 +714,9 @@ struct rtl8168_device {
 /*
  * The versions the driver knows.
  *
+ * The table is constant.  A controller keeps the pointer to its entry for
+ * the life of the system, and a version that has no entry is not attached.
+ *
  * Value referenced: Linux v7.2 drivers/net/ethernet/realtek/r8169_main.c
  * (rtl_chip_infos, the RTL8168h entry).
  */
@@ -769,7 +784,7 @@ static const struct rtl8168_modify rtl8168h_phy_late[] = {
  * (rtl_hw_start_8168h_1; rtl_set_fifo_size with 0x08, 0x10, 0x02, 0x06;
  * rtl8168g_set_pause_thresholds with 0x38, 0x48; rtl_reset_packet_filter).
  */
-static const struct rtl8168_eri_write rtl8168h_eri[] = {
+static const struct rtl8168_ext_mac_step rtl8168h_ext_mac[] = {
 	{ 0x00c8, RTL8168_ERI_BYTES_ALL, 0, 0x00000000U, 0x00080002U },
 	{ 0x00e8, RTL8168_ERI_BYTES_ALL, 0, 0x00000000U, 0x00100006U },
 	{ 0x00cc, RTL8168_ERI_BYTE_0, 0, 0x00000000U, 0x00000038U },
@@ -805,18 +820,10 @@ static const struct rtl8168_modify rtl8168h_mac_ocp[] = {
 };
 
 /*
- * The MAC OCP register of the transmit idle time before the link enters
- * its low-power idle, and its value: a whole frame of the MTU with its
- * header and a margin.  Written although the low-power idle stays off.
- *
- * Values referenced: Linux v7.2 drivers/net/ethernet/realtek/r8169_main.c
- * (rtl_set_eee_txidle_timer, the RTL_GIGA_MAC_VER_46 case: the register
- * 0xe048, the MTU plus ETH_HLEN plus 0x20).
+ * The PCI identities the driver binds: the vendor's 0x8168 device, whatever
+ * the subsystem.  The table is constant and the bus reads it for as long as
+ * the driver is registered.
  */
-#define RTL8168_MAC_OCP_EEE_TX_IDLE	0xe048U
-#define RTL8168_EEE_TX_IDLE		(RTL8168_DEFAULT_MTU + RTL8168_HEADER_BYTES + 0x20U)
-
-/* The PCI identities the driver binds. */
 static const struct drv_pci_id rtl8168_pci_ids[] = {
 	{
 		.vendor = RTL8168_PCI_VENDOR_REALTEK,
@@ -830,7 +837,12 @@ static int rtl8168_attach(struct drv_pci_device *pci, const struct drv_pci_id *i
 static int rtl8168_suspend(struct drv_pci_device *pci);
 static int rtl8168_resume(struct drv_pci_device *pci);
 
-/* The PCI driver of the family. */
+/*
+ * The PCI driver record of the family.
+ *
+ * It is handed to the bus once at startup, which matches it against every
+ * PCI function it finds, and it stays registered for the life of the system.
+ */
 static struct drv_pci_driver rtl8168_pci_driver = {
 	.name = "rtl8168",
 	.ids = rtl8168_pci_ids,
@@ -853,7 +865,13 @@ static void rtl8168_close(struct net_device *net);
 static int rtl8168_transmit(struct net_device *net, struct packet_buf *packet);
 static unsigned rtl8168_poll(struct net_device *net, unsigned budget);
 
-/* The network callbacks. */
+/*
+ * The network callbacks of the interface.
+ *
+ * Every interface this driver publishes points at this table, which is
+ * constant and lives as long as the driver.  The entries after the poll
+ * callback are the callbacks the driver does not provide.
+ */
 static const struct net_device_ops rtl8168_operations = {
 	rtl8168_open,
 	rtl8168_close,
@@ -891,8 +909,8 @@ static int rtl8168_interrupt(void *argument);
 static int publish_interface(struct rtl8168_device *device);
 static struct packet_buf *take_tx_done_locked(struct rtl8168_device *device);
 static void free_tx_done(struct packet_buf *list);
-static int phy_ocp_read(struct rtl8168_device *device, uint16_t reg, uint16_t *value);
-static int phy_ocp_write(struct rtl8168_device *device, uint16_t reg, uint16_t value);
+static int phy_space_read(struct rtl8168_device *device, uint16_t reg, uint16_t *value);
+static int phy_space_write(struct rtl8168_device *device, uint16_t reg, uint16_t value);
 static int mii_read(struct rtl8168_device *device, unsigned reg, uint16_t *value);
 static int mii_write(struct rtl8168_device *device, unsigned reg, uint16_t value);
 static int start_interface(struct rtl8168_device *device);
@@ -921,17 +939,17 @@ static int configure_pcie_phy(struct rtl8168_device *device);
 static int tune_phy(struct rtl8168_device *device);
 static int disable_eee(struct rtl8168_device *device);
 static int tune_mac(struct rtl8168_device *device);
-static int phy_ocp_modify(struct rtl8168_device *device, uint16_t reg, uint16_t clear, uint16_t set);
-static int phy_ocp_modify_table(struct rtl8168_device *device, const struct rtl8168_modify *table, unsigned count);
-static uint16_t mac_ocp_read(struct rtl8168_device *device, uint16_t reg);
-static void mac_ocp_write(struct rtl8168_device *device, uint16_t reg, uint16_t value);
-static void mac_ocp_modify(struct rtl8168_device *device, uint16_t reg, uint16_t clear, uint16_t set);
-static int eri_read(struct rtl8168_device *device, uint16_t address, uint32_t *value);
-static int eri_write(struct rtl8168_device *device, uint16_t address, unsigned bytes, uint32_t value);
-static int ephy_read(struct rtl8168_device *device, uint16_t reg, uint16_t *value);
-static int ephy_write(struct rtl8168_device *device, uint16_t reg, uint16_t value);
-static int csi_read(struct rtl8168_device *device, uint32_t address, uint32_t *value);
-static int csi_write(struct rtl8168_device *device, uint32_t address, uint32_t value);
+static int phy_space_modify(struct rtl8168_device *device, uint16_t reg, uint16_t clear, uint16_t set);
+static int phy_space_modify_table(struct rtl8168_device *device, const struct rtl8168_modify *table, unsigned count);
+static uint16_t mac_space_read(struct rtl8168_device *device, uint16_t reg);
+static void mac_space_write(struct rtl8168_device *device, uint16_t reg, uint16_t value);
+static void mac_space_modify(struct rtl8168_device *device, uint16_t reg, uint16_t clear, uint16_t set);
+static int ext_mac_read(struct rtl8168_device *device, uint16_t address, uint32_t *value);
+static int ext_mac_write(struct rtl8168_device *device, uint16_t address, unsigned bytes, uint32_t value);
+static int pcie_phy_read(struct rtl8168_device *device, uint16_t reg, uint16_t *value);
+static int pcie_phy_write(struct rtl8168_device *device, uint16_t reg, uint16_t value);
+static int config_window_read(struct rtl8168_device *device, uint32_t address, uint32_t *value);
+static int config_window_write(struct rtl8168_device *device, uint32_t address, uint32_t value);
 
 /*
  * Registers the driver for the RTL8111/8168 controllers.
@@ -973,6 +991,8 @@ rtl8168_attach(
 	device = take_slot();
 	if (device == NULL)
 		return ENOSPC;
+
+	/* Claims the slot for the PCI function and sets up the two locks that guard the controller. */
 	device->pci = pci;
 	spin_init(&device->lock, LOCK_RANK_DEVICE, "rtl8168");
 	error = mutex_init(&device->transition, LOCK_RANK_DEVICE, "rtl8168 state");
@@ -1201,17 +1221,21 @@ static struct rtl8168_device *
 take_slot(
 	void)
 {
+	struct rtl8168_device *free_slot;
 	unsigned index;
 
 	/* Looks for a slot no controller holds. */
+	free_slot = NULL;
 	for (index = 0; index < RTL8168_MAX_DEVICES; index++) {
 		/* A slot without a PCI device is free. */
-		if (rtl8168_devices[index].pci == NULL)
-			return &rtl8168_devices[index];
+		if (rtl8168_devices[index].pci == NULL) {
+			free_slot = &rtl8168_devices[index];
+			break;
+		}
 	}
 
-	/* Every slot is taken. */
-	return NULL;
+	/* Reports the free slot, or none when every slot is taken. */
+	return free_slot;
 }
 
 /* Gives back what a failed attach took, in the reverse order, and frees the slot. */
@@ -1521,22 +1545,30 @@ reset_controller(
 {
 	uint8_t command;
 	unsigned poll;
+	int error;
 
 	/* Asks the MAC to reset itself. */
 	write8(device, RTL8168_REG_COMMAND, RTL8168_COMMAND_RESET);
 
 	/* Waits for the reset to finish. */
+	error = ETIMEDOUT;
 	for (poll = 0; poll < RTL8168_RESET_POLLS; poll++) {
 		kern_usleep_range(RTL8168_RESET_POLL_US, RTL8168_RESET_POLL_US);
 
 		/* The MAC is out of reset once the bit clears. */
 		command = read8(device, RTL8168_REG_COMMAND);
-		if ((command & RTL8168_COMMAND_RESET) == 0)
-			return 0;
+		if ((command & RTL8168_COMMAND_RESET) == 0) {
+			error = 0;
+			break;
+		}
 	}
 
-	/* A MAC that stays in reset is reported. */
-	return ETIMEDOUT;
+	/* Reports a MAC that stays in reset. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the MAC is out of reset. */
+	return 0;
 }
 
 /*
@@ -1569,13 +1601,13 @@ leave_firmware(
 	clear8(device, RTL8168_REG_MCU_COMMAND, RTL8168_MCU_OUT_OF_BAND);
 
 	/* Releases the link list and waits for it. */
-	link_list = mac_ocp_read(device, RTL8168_MAC_OCP_LINK_LIST);
-	mac_ocp_write(device, RTL8168_MAC_OCP_LINK_LIST, (uint16_t)(link_list & ~RTL8168_LINK_LIST_RELEASE));
+	link_list = mac_space_read(device, RTL8168_MAC_OCP_LINK_LIST);
+	mac_space_write(device, RTL8168_MAC_OCP_LINK_LIST, (uint16_t)(link_list & ~RTL8168_LINK_LIST_RELEASE));
 	released = wait_link_list(device);
 
 	/* Takes it again and waits for it. */
-	link_list = mac_ocp_read(device, RTL8168_MAC_OCP_LINK_LIST);
-	mac_ocp_write(device, RTL8168_MAC_OCP_LINK_LIST, (uint16_t)(link_list | RTL8168_LINK_LIST_TAKE));
+	link_list = mac_space_read(device, RTL8168_MAC_OCP_LINK_LIST);
+	mac_space_write(device, RTL8168_MAC_OCP_LINK_LIST, (uint16_t)(link_list | RTL8168_LINK_LIST_TAKE));
 	taken = wait_link_list(device);
 
 	/* A list that did not come ready is reported; the reset that follows still runs. */
@@ -1596,19 +1628,24 @@ wait_link_list(
 {
 	uint8_t mcu;
 	unsigned poll;
+	int ready;
 
 	/* Polls the ready flag. */
+	ready = 0;
 	for (poll = 0; poll < RTL8168_LINK_LIST_POLLS; poll++) {
 		/* The list is ready once the flag is set. */
 		mcu = read8(device, RTL8168_REG_MCU_COMMAND);
-		if ((mcu & RTL8168_MCU_LINK_LIST_READY) != 0U)
-			return 1;
+		if ((mcu & RTL8168_MCU_LINK_LIST_READY) != 0U) {
+			ready = 1;
+			break;
+		}
 
+		/* Waits a moment before looking at the flag again. */
 		kern_usleep_range(RTL8168_LINK_LIST_POLL_US, RTL8168_LINK_LIST_POLL_US);
 	}
 
-	/* The list never came ready. */
-	return 0;
+	/* Reports whether the list came ready; zero is a list that never did. */
+	return ready;
 }
 
 /*
@@ -1638,6 +1675,7 @@ drain_controller(
 		if ((tx_config & RTL8168_TX_CONFIG_QUEUE_EMPTY) != 0)
 			break;
 
+		/* Waits a moment before looking at the queue again. */
 		kern_usleep_range(RTL8168_DRAIN_POLL_US, RTL8168_DRAIN_POLL_US);
 	}
 
@@ -1649,6 +1687,7 @@ drain_controller(
 		    (RTL8168_MCU_RX_FIFO_EMPTY | RTL8168_MCU_TX_FIFO_EMPTY))
 			break;
 
+		/* Waits a moment before looking at the FIFOs again. */
 		kern_usleep_range(RTL8168_DRAIN_POLL_US, RTL8168_DRAIN_POLL_US);
 	}
 }
@@ -1672,7 +1711,7 @@ stop_controller(
 	int error;
 
 	/* Stops accepting frames of every kind. */
-	clear32(device, RTL8168_REG_RX_CONFIG, RTL8168_RX_CONFIG_ACCEPT_MASK);
+	clear32(device, RTL8168_REG_RX_CONFIG, RTL8168_RX_CONFIG_FILTER_MASK);
 
 	/* Gates the receive data path and lets the transmit queue and the FIFOs drain; a reset follows either way. */
 	drain_controller(device);
@@ -1742,7 +1781,7 @@ read_station_address(
  * Allocates the descriptor block and the buffers.
  *
  * Procedure referenced: Linux v7.2 drivers/net/ethernet/realtek/r8169_main.c
- * (rtl_init_one, the DMA mask; rtl8169_open, the descriptor arrays).
+ * (rtl_init_one, the DMA mask; rtl_open, the descriptor arrays).
  */
 static int
 allocate_rings(
@@ -1751,11 +1790,12 @@ allocate_rings(
 	size_t ring_bytes;
 	int error;
 
-	/* Declares the controller's DMA width, then takes the DMA its transfers go through. */
+	/* Declares the controller's DMA width. */
 	error = drv_pci_device_set_dma_bits(device->pci, RTL8168_DMA_BITS);
 	if (error != 0)
 		return error;
 
+	/* Takes the DMA channel the controller's transfers go through. */
 	device->dma = drv_pci_device_dma(device->pci);
 	if (device->dma == NULL)
 		return ENODEV;
@@ -1815,10 +1855,13 @@ setup_interrupt(
 
 	/* Refuses an allocation that gave no vector. */
 	if (count != 1U) {
+		/* Gives back whatever vector the short allocation did return. */
 		if (count != 0U)
 			drv_pci_device_free_irqs(device->pci, &device->irq, count);
 		return EIO;
 	}
+
+	/* Remembers the vector, which a failed attach has to give back. */
 	device->irq_allocated = 1U;
 
 	/* Connects the handler. */
@@ -1833,6 +1876,8 @@ setup_interrupt(
 		device->irq_allocated = 0U;
 		return error;
 	}
+
+	/* Remembers the handler, which a failed attach has to take off. */
 	device->irq_established = 1U;
 
 	/* Succeeded: the vector reaches the handler. */
@@ -2031,6 +2076,8 @@ rtl8168_transmit(
 	unsigned long irq;
 	uint32_t extended;
 	unsigned errors;
+	unsigned used;
+	unsigned room;
 	unsigned slot;
 	size_t frame_offset;
 	size_t transport;
@@ -2099,9 +2146,13 @@ rtl8168_transmit(
 		 * half full (the network worker's poll frees the rest), then
 		 * checks one descriptor is left.
 		 */
-		if (rtl8168_ring_used(device->tx_producer, device->tx_consumer) >= RTL8168_TX_COUNT / 2U)
+		used = rtl8168_ring_used(device->tx_producer, device->tx_consumer);
+		if (used >= RTL8168_TX_COUNT / 2U)
 			errors = reclaim_tx(device);
-		if (rtl8168_ring_free(device->tx_producer, device->tx_consumer, RTL8168_TX_COUNT) <= 1U)
+
+		/* Refuses the frame when no descriptor beyond the last one is left. */
+		room = rtl8168_ring_free(device->tx_producer, device->tx_consumer, RTL8168_TX_COUNT);
+		if (room <= 1U)
 			error = ENOBUFS;
 	}
 
@@ -2138,7 +2189,11 @@ rtl8168_transmit(
 		kern_io_write_barrier();
 		descriptor->command = rtl8168_tx_command(slot, RTL8168_TX_COUNT, (uint32_t)length);
 
-		/* Tells the controller the ring has a new frame, after the descriptor is written. */
+		/*
+		 * Counts the descriptor as handed to the controller, then rings the
+		 * doorbell, which tells the controller to look at the ring only
+		 * after the descriptor is written.
+		 */
 		device->tx_producer++;
 		kern_io_write_barrier();
 		write8(device, RTL8168_REG_TX_POLL, RTL8168_TX_POLL_NORMAL);
@@ -2149,13 +2204,14 @@ rtl8168_transmit(
 
 	spin_unlock_irqrestore(&device->lock, irq);
 
-	/*
-	 * Releases the packet unless a descriptor holds it, the packets of the
-	 * frames finished, and counts the ones that failed, outside the lock.
-	 */
+	/* Releases the packet unless a descriptor holds it, outside the lock. */
 	if (!in_place || error != 0)
 		packet_buf_free(packet);
+
+	/* Frees the packets of the frames the controller finished, outside the lock. */
 	free_tx_done(done);
+
+	/* Counts the frames that failed on the wire. */
 	report_tx_errors(net, errors);
 
 	/* Reports a closed interface, no link or a full ring. */
@@ -2200,6 +2256,8 @@ rtl8168_poll(
 	 */
 	if (device->opened) {
 		errors = reclaim_tx(device);
+
+		/* Frames are still on the ring: asks the controller to look at it again. */
 		if (device->tx_consumer != device->tx_producer)
 			write8(device, RTL8168_REG_TX_POLL, RTL8168_TX_POLL_NORMAL);
 	}
@@ -2297,6 +2355,8 @@ start_interface(
 	status = read16(device, RTL8168_REG_INTERRUPT_STATUS);
 	write16(device, RTL8168_REG_INTERRUPT_STATUS, status);
 	write16(device, RTL8168_REG_INTERRUPT_MASK, RTL8168_INTERRUPTS_RUNNING);
+
+	/* Marks the interface open: from here the transmit path, the interrupt handler and the poll work on the rings. */
 	device->opened = 1U;
 
 	/* The fresh transmit ring starts at its first descriptor, so a stall is judged from there. */
@@ -2471,7 +2531,7 @@ disable_chip_link_power(
 	struct rtl8168_device *device)
 {
 	/* Clears the chip's L1 substates. */
-	mac_ocp_modify(device, RTL8168_MAC_OCP_L1_SUBSTATES, RTL8168_L1_SUBSTATES_MASK, 0U);
+	mac_space_modify(device, RTL8168_MAC_OCP_L1_SUBSTATES, RTL8168_L1_SUBSTATES_MASK, 0U);
 
 	/* Opens the configuration registers. */
 	write8(device, RTL8168_REG_CONFIG_LOCK, RTL8168_CONFIG_UNLOCK);
@@ -2532,6 +2592,7 @@ reset_phy(
 	uint16_t control;
 	uint64_t deadline;
 	unsigned poll;
+	int finished;
 	int error;
 
 	/* Advertises no 10 or 100 Mbit/s mode. */
@@ -2561,6 +2622,7 @@ reset_phy(
 		return error;
 
 	/* Waits for the reset to finish. */
+	finished = 0;
 	for (poll = 0; poll < RTL8168_PHY_RESET_POLLS; poll++) {
 		/* A PHY that does not answer ends the wait. */
 		error = mii_read(device, RTL8168_MII_CONTROL, &control);
@@ -2568,16 +2630,22 @@ reset_phy(
 			return error;
 
 		/* The PHY is out of reset once the bit clears. */
-		if ((control & RTL8168_MII_CONTROL_RESET) == 0)
-			return 0;
+		if ((control & RTL8168_MII_CONTROL_RESET) == 0) {
+			finished = 1;
+			break;
+		}
 
 		/* Sleeps a millisecond before asking again. */
 		deadline = sched_ticks() + kern_ms_to_ticks(RTL8168_PHY_RESET_POLL_MS);
 		sched_sleep(deadline);
 	}
 
-	/* A PHY that stays in reset is reported. */
-	return ETIMEDOUT;
+	/* Reports a PHY that stays in reset. */
+	if (!finished)
+		return ETIMEDOUT;
+
+	/* Succeeded: the PHY is out of reset. */
+	return 0;
 }
 
 /*
@@ -2639,13 +2707,13 @@ configure_pcie_phy(
 		entry = &rtl8168h_ephy[index];
 
 		/* Reads the register. */
-		error = ephy_read(device, entry->reg, &value);
+		error = pcie_phy_read(device, entry->reg, &value);
 		if (error != 0)
 			return error;
 
 		/* Writes it back with the setting. */
 		value = (uint16_t)((value & ~entry->clear) | entry->set);
-		error = ephy_write(device, entry->reg, value);
+		error = pcie_phy_write(device, entry->reg, value);
 		if (error != 0)
 			return error;
 	}
@@ -2675,14 +2743,14 @@ tune_phy(
 	int error;
 
 	/* Sets the early parameters. */
-	error = phy_ocp_modify_table(device, rtl8168h_phy_early, sizeof(rtl8168h_phy_early) / sizeof(rtl8168h_phy_early[0]));
+	error = phy_space_modify_table(device, rtl8168h_phy_early, sizeof(rtl8168h_phy_early) / sizeof(rtl8168h_phy_early[0]));
 	if (error != 0)
 		return error;
 
 	/* Reads the ADC bias the MAC holds. */
-	mac_ocp_write(device, RTL8168_MAC_OCP_ADC_SELECT, RTL8168_ADC_SELECT_BIAS);
-	select = mac_ocp_read(device, RTL8168_MAC_OCP_ADC_SELECT);
-	data = mac_ocp_read(device, RTL8168_MAC_OCP_ADC_DATA);
+	mac_space_write(device, RTL8168_MAC_OCP_ADC_SELECT, RTL8168_ADC_SELECT_BIAS);
+	select = mac_space_read(device, RTL8168_MAC_OCP_ADC_SELECT);
+	data = mac_space_read(device, RTL8168_MAC_OCP_ADC_DATA);
 
 	/* Packs it into the PHY's form, with the sign from the select register. */
 	offset = (uint16_t)(((data >> 1) & RTL8168_ADC_HIGH_MASK) | (data & RTL8168_ADC_LOW_MASK));
@@ -2691,13 +2759,13 @@ tune_phy(
 
 	/* Hands it to the PHY unless the MAC holds none. */
 	if (offset != RTL8168_ADC_INVALID) {
-		error = phy_ocp_write(device, RTL8168_PHY_ADC_BIAS, offset);
+		error = phy_space_write(device, RTL8168_PHY_ADC_BIAS, offset);
 		if (error != 0)
 			return error;
 	}
 
 	/* Reads the transmit filter's level and lowers it by the margin, not below zero. */
-	error = phy_ocp_read(device, RTL8168_PHY_FILTER_LEVEL, &level);
+	error = phy_space_read(device, RTL8168_PHY_FILTER_LEVEL, &level);
 	if (error != 0)
 		return error;
 	level &= RTL8168_PHY_FILTER_LEVEL_MASK;
@@ -2707,12 +2775,12 @@ tune_phy(
 
 	/* Sets the corner in each of the four fields. */
 	corner = (uint16_t)(corner | (corner << 4) | (corner << 8) | (corner << 12));
-	error = phy_ocp_write(device, RTL8168_PHY_FILTER_CORNER, corner);
+	error = phy_space_write(device, RTL8168_PHY_FILTER_CORNER, corner);
 	if (error != 0)
 		return error;
 
 	/* Turns the power-saving modes off. */
-	error = phy_ocp_modify_table(device, rtl8168h_phy_late, sizeof(rtl8168h_phy_late) / sizeof(rtl8168h_phy_late[0]));
+	error = phy_space_modify_table(device, rtl8168h_phy_late, sizeof(rtl8168h_phy_late) / sizeof(rtl8168h_phy_late[0]));
 	if (error != 0)
 		return error;
 
@@ -2738,20 +2806,20 @@ disable_eee(
 	int error;
 
 	/* Stops advertising it at 100 Mbit/s and a gigabit. */
-	error = phy_ocp_modify(device, RTL8168_PHY_EEE_ADVERTISE, RTL8168_PHY_EEE_ADVERTISE_BITS, 0U);
+	error = phy_space_modify(device, RTL8168_PHY_EEE_ADVERTISE, RTL8168_PHY_EEE_ADVERTISE_BITS, 0U);
 	if (error != 0)
 		return error;
 
 	/* Turns the PHY's own enable off. */
-	error = phy_ocp_modify(device, RTL8168_PHY_EEE_ENABLE, RTL8168_PHY_EEE_ENABLE_BIT, 0U);
+	error = phy_space_modify(device, RTL8168_PHY_EEE_ENABLE, RTL8168_PHY_EEE_ENABLE_BIT, 0U);
 	if (error != 0)
 		return error;
 
 	/* Turns the MAC's enables off. */
-	error = eri_read(device, RTL8168_ERI_EEE, &value);
+	error = ext_mac_read(device, RTL8168_ERI_EEE, &value);
 	if (error != 0)
 		return error;
-	error = eri_write(device, RTL8168_ERI_EEE, RTL8168_ERI_BYTES_ALL, value & ~RTL8168_ERI_EEE_BITS);
+	error = ext_mac_write(device, RTL8168_ERI_EEE, RTL8168_ERI_BYTES_ALL, value & ~RTL8168_ERI_EEE_BITS);
 	if (error != 0)
 		return error;
 
@@ -2776,7 +2844,7 @@ static int
 tune_mac(
 	struct rtl8168_device *device)
 {
-	const struct rtl8168_eri_write *write;
+	const struct rtl8168_ext_mac_step *step;
 	uint32_t value;
 	uint16_t count;
 	uint16_t timer;
@@ -2784,33 +2852,33 @@ tune_mac(
 	int error;
 
 	/* Sets the transmit idle time. */
-	mac_ocp_write(device, RTL8168_MAC_OCP_EEE_TX_IDLE, (uint16_t)RTL8168_EEE_TX_IDLE);
+	mac_space_write(device, RTL8168_MAC_OCP_EEE_TX_IDLE, (uint16_t)RTL8168_EEE_TX_IDLE);
 
 	/* Applies the ERI settings in order. */
-	for (index = 0; index < sizeof(rtl8168h_eri) / sizeof(rtl8168h_eri[0]); index++) {
-		write = &rtl8168h_eri[index];
+	for (index = 0; index < sizeof(rtl8168h_ext_mac) / sizeof(rtl8168h_ext_mac[0]); index++) {
+		step = &rtl8168h_ext_mac[index];
 
 		/* A plain write names its bytes; a modification reads the longword first. */
-		value = write->set;
-		if (write->modify) {
-			error = eri_read(device, write->address, &value);
+		value = step->set;
+		if (step->modify) {
+			error = ext_mac_read(device, step->address, &value);
 			if (error != 0)
 				return error;
-			value = (value & ~write->clear) | write->set;
+			value = (value & ~step->clear) | step->set;
 		}
 
 		/* Writes it. */
-		error = eri_write(device, write->address, write->bytes, value);
+		error = ext_mac_write(device, step->address, step->bytes, value);
 		if (error != 0)
 			return error;
 	}
 
 	/* Sets the ASPM entry latencies in the top byte of the CSI longword. */
-	error = csi_read(device, RTL8168_CSI_ASPM_LATENCY, &value);
+	error = config_window_read(device, RTL8168_CSI_ASPM_LATENCY, &value);
 	if (error != 0)
 		return error;
 	value = (value & ~RTL8168_CSI_ASPM_LATENCY_MASK) | RTL8168_CSI_ASPM_LATENCY_VALUE;
-	error = csi_write(device, RTL8168_CSI_ASPM_LATENCY, value);
+	error = config_window_write(device, RTL8168_CSI_ASPM_LATENCY, value);
 	if (error != 0)
 		return error;
 
@@ -2821,18 +2889,18 @@ tune_mac(
 	clear8(device, RTL8168_REG_CONFIG3, RTL8168_CONFIG3_READY_L2_L3);
 
 	/* Derives the millisecond timer from the PHY's counter, when it counts. */
-	error = phy_ocp_read(device, RTL8168_PHY_SAW_COUNT, &count);
+	error = phy_space_read(device, RTL8168_PHY_SAW_COUNT, &count);
 	if (error != 0)
 		return error;
 	count &= RTL8168_PHY_SAW_COUNT_MASK;
 	if (count != 0U) {
 		timer = (uint16_t)((RTL8168_MS_TIMER_RATE / count) & RTL8168_MS_TIMER_MASK);
-		mac_ocp_modify(device, RTL8168_MAC_OCP_MS_TIMER, RTL8168_MS_TIMER_MASK, timer);
+		mac_space_modify(device, RTL8168_MAC_OCP_MS_TIMER, RTL8168_MS_TIMER_MASK, timer);
 	}
 
 	/* Applies the MAC OCP settings in order. */
 	for (index = 0; index < sizeof(rtl8168h_mac_ocp) / sizeof(rtl8168h_mac_ocp[0]); index++)
-		mac_ocp_modify(device, rtl8168h_mac_ocp[index].reg, rtl8168h_mac_ocp[index].clear, rtl8168h_mac_ocp[index].set);
+		mac_space_modify(device, rtl8168h_mac_ocp[index].reg, rtl8168h_mac_ocp[index].clear, rtl8168h_mac_ocp[index].set);
 
 	/* Succeeded: the MAC is set. */
 	return 0;
@@ -2988,6 +3056,7 @@ reclaim_tx(
 	uint32_t status;
 	unsigned errors;
 	unsigned slot;
+	int failed;
 
 	/* Walks the ring from the oldest frame on it. */
 	errors = 0U;
@@ -3001,7 +3070,8 @@ reclaim_tx(
 
 		/* Counts a frame the MAC reported an error for, reading the status after the write-back that released it. */
 		kern_io_read_barrier();
-		if (rtl8168_tx_failed(status))
+		failed = rtl8168_tx_failed(status);
+		if (failed)
 			errors++;
 
 		/* Frees the descriptor, keeping the ring's end. */
@@ -3112,6 +3182,7 @@ receive_frames(
 
 		/* Ends the batch at an empty ring. */
 		if (empty) {
+			/* Frees a packet allocated for a frame that was not taken. */
 			if (packet != NULL)
 				packet_buf_free(packet);
 			break;
@@ -3188,10 +3259,15 @@ link_worker(
 		/* Follows the link and the transmit ring when the interval has passed. */
 		now = sched_ticks();
 		if (now >= next_link) {
+			/* Announces a change of the link. */
 			check_link(device);
+
+			/* Judges whether the transmit ring has stopped, and restarts the controller when it has. */
 			stalled = check_transmit_stall(device);
 			if (stalled)
 				restart_interface(device);
+
+			/* Schedules the next look at the link. */
 			next_link = now + kern_ms_to_ticks(RTL8168_LINK_MS);
 		}
 
@@ -3217,8 +3293,9 @@ link_worker(
  * carrier, the speed, the duplex or the pause negotiated.
  *
  * Procedure referenced: Linux v7.2 drivers/net/ethernet/realtek/r8169_main.c
- * (rtl8169_phy_status handling in rtl_link_chg_patch and the link-change
- * path); FreeBSD 15.0-RELEASE-p12 sys/dev/re/if_re.c (re_miibus_statchg).
+ * (rtl_link_chg_patch and r8169_phylink_handler, which follow the link
+ * change; PHYstatus, the register read); FreeBSD 15.0-RELEASE-p12
+ * sys/dev/re/if_re.c (re_miibus_statchg).
  */
 static void
 check_link(
@@ -3514,19 +3591,21 @@ rtl8168_resume(
  * (rge_read_phy_ocp).
  */
 static int
-phy_ocp_read(
+phy_space_read(
 	struct rtl8168_device *device,
 	uint16_t reg,
 	uint16_t *value)
 {
 	uint32_t window;
 	unsigned poll;
+	int error;
 
 	/* Names the register. */
 	window = (uint32_t)(reg >> 1) << RTL8168_OCP_ADDRESS_SHIFT;
 	write32(device, RTL8168_REG_PHY_OCP, window);
 
 	/* Waits for the PHY to answer. */
+	error = ETIMEDOUT;
 	for (poll = 0; poll < RTL8168_PHY_POLLS; poll++) {
 		kern_usleep_range(RTL8168_PHY_POLL_US, RTL8168_PHY_POLL_US);
 
@@ -3534,12 +3613,17 @@ phy_ocp_read(
 		window = read32(device, RTL8168_REG_PHY_OCP);
 		if ((window & RTL8168_OCP_BUSY) != 0U) {
 			*value = (uint16_t)(window & RTL8168_OCP_DATA_MASK);
-			return 0;
+			error = 0;
+			break;
 		}
 	}
 
-	/* A PHY that never answers is reported. */
-	return ETIMEDOUT;
+	/* Reports a PHY that never answers. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the register's value is in place. */
+	return 0;
 }
 
 /*
@@ -3551,13 +3635,14 @@ phy_ocp_read(
  * (rge_write_phy_ocp).
  */
 static int
-phy_ocp_write(
+phy_space_write(
 	struct rtl8168_device *device,
 	uint16_t reg,
 	uint16_t value)
 {
 	uint32_t window;
 	unsigned poll;
+	int error;
 
 	/* Names the register and the value with the write bit. */
 	window = (uint32_t)(reg >> 1) << RTL8168_OCP_ADDRESS_SHIFT;
@@ -3566,17 +3651,24 @@ phy_ocp_write(
 	write32(device, RTL8168_REG_PHY_OCP, window);
 
 	/* Waits for the PHY to take it. */
+	error = ETIMEDOUT;
 	for (poll = 0; poll < RTL8168_PHY_POLLS; poll++) {
 		kern_usleep_range(RTL8168_PHY_POLL_US, RTL8168_PHY_POLL_US);
 
 		/* The write is done once the flag is clear. */
 		window = read32(device, RTL8168_REG_PHY_OCP);
-		if ((window & RTL8168_OCP_BUSY) == 0U)
-			return 0;
+		if ((window & RTL8168_OCP_BUSY) == 0U) {
+			error = 0;
+			break;
+		}
 	}
 
-	/* A PHY that never takes the value is reported. */
-	return ETIMEDOUT;
+	/* Reports a PHY that never takes the value. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the PHY took the value. */
+	return 0;
 }
 
 /* Reads one clause-22 register of the PHY through its OCP space. */
@@ -3589,7 +3681,7 @@ mii_read(
 	int error;
 
 	/* Reads the register's OCP copy. */
-	error = phy_ocp_read(device, (uint16_t)(RTL8168_PHY_OCP_MII_BASE + reg * 2U), value);
+	error = phy_space_read(device, (uint16_t)(RTL8168_PHY_OCP_MII_BASE + reg * 2U), value);
 	if (error != 0)
 		return error;
 
@@ -3607,7 +3699,7 @@ mii_write(
 	int error;
 
 	/* Writes the register's OCP copy. */
-	error = phy_ocp_write(device, (uint16_t)(RTL8168_PHY_OCP_MII_BASE + reg * 2U), value);
+	error = phy_space_write(device, (uint16_t)(RTL8168_PHY_OCP_MII_BASE + reg * 2U), value);
 	if (error != 0)
 		return error;
 
@@ -3683,7 +3775,7 @@ free_tx_done(
  * of every bit writes the bits to set without reading the register.
  */
 static int
-phy_ocp_modify(
+phy_space_modify(
 	struct rtl8168_device *device,
 	uint16_t reg,
 	uint16_t clear,
@@ -3695,14 +3787,14 @@ phy_ocp_modify(
 	/* Reads the register unless the whole of it is replaced. */
 	value = 0U;
 	if (clear != 0xffffU) {
-		error = phy_ocp_read(device, reg, &value);
+		error = phy_space_read(device, reg, &value);
 		if (error != 0)
 			return error;
 	}
 
 	/* Writes it back with the change. */
 	value = (uint16_t)((value & ~clear) | set);
-	error = phy_ocp_write(device, reg, value);
+	error = phy_space_write(device, reg, value);
 	if (error != 0)
 		return error;
 
@@ -3712,7 +3804,7 @@ phy_ocp_modify(
 
 /* Applies a list of changes to the PHY's OCP space in order. */
 static int
-phy_ocp_modify_table(
+phy_space_modify_table(
 	struct rtl8168_device *device,
 	const struct rtl8168_modify *table,
 	unsigned count)
@@ -3722,7 +3814,7 @@ phy_ocp_modify_table(
 
 	/* Applies each change; a PHY that stops answering ends the list. */
 	for (index = 0; index < count; index++) {
-		error = phy_ocp_modify(device, table[index].reg, table[index].clear, table[index].set);
+		error = phy_space_modify(device, table[index].reg, table[index].clear, table[index].set);
 		if (error != 0)
 			return error;
 	}
@@ -3738,7 +3830,7 @@ phy_ocp_modify_table(
  * (__r8168_mac_ocp_read).
  */
 static uint16_t
-mac_ocp_read(
+mac_space_read(
 	struct rtl8168_device *device,
 	uint16_t reg)
 {
@@ -3759,7 +3851,7 @@ mac_ocp_read(
  * (__r8168_mac_ocp_write).
  */
 static void
-mac_ocp_write(
+mac_space_write(
 	struct rtl8168_device *device,
 	uint16_t reg,
 	uint16_t value)
@@ -3773,7 +3865,7 @@ mac_ocp_write(
  * of every bit writes the bits to set without reading the register.
  */
 static void
-mac_ocp_modify(
+mac_space_modify(
 	struct rtl8168_device *device,
 	uint16_t reg,
 	uint16_t clear,
@@ -3784,10 +3876,10 @@ mac_ocp_modify(
 	/* Reads the register unless the whole of it is replaced. */
 	value = 0U;
 	if (clear != 0xffffU)
-		value = mac_ocp_read(device, reg);
+		value = mac_space_read(device, reg);
 
 	/* Writes it back with the change. */
-	mac_ocp_write(device, reg, (uint16_t)((value & ~clear) | set));
+	mac_space_write(device, reg, (uint16_t)((value & ~clear) | set));
 }
 
 /*
@@ -3797,18 +3889,20 @@ mac_ocp_modify(
  * (_rtl_eri_read).
  */
 static int
-eri_read(
+ext_mac_read(
 	struct rtl8168_device *device,
 	uint16_t address,
 	uint32_t *value)
 {
 	uint32_t window;
 	unsigned poll;
+	int error;
 
 	/* Names the longword with all its bytes. */
 	write32(device, RTL8168_REG_ERI_ADDRESS, (RTL8168_ERI_BYTES_ALL << RTL8168_ERI_BYTES_SHIFT) | address);
 
 	/* Waits for the data. */
+	error = ETIMEDOUT;
 	for (poll = 0; poll < RTL8168_ERI_POLLS; poll++) {
 		kern_usleep_range(RTL8168_ERI_POLL_US, RTL8168_ERI_POLL_US);
 
@@ -3816,12 +3910,17 @@ eri_read(
 		window = read32(device, RTL8168_REG_ERI_ADDRESS);
 		if ((window & RTL8168_WINDOW_FLAG) != 0U) {
 			*value = read32(device, RTL8168_REG_ERI_DATA);
-			return 0;
+			error = 0;
+			break;
 		}
 	}
 
-	/* A window that never answers is reported. */
-	return ETIMEDOUT;
+	/* Reports a window that never answers. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the longword is in place. */
+	return 0;
 }
 
 /*
@@ -3831,7 +3930,7 @@ eri_read(
  * (_rtl_eri_write).
  */
 static int
-eri_write(
+ext_mac_write(
 	struct rtl8168_device *device,
 	uint16_t address,
 	unsigned bytes,
@@ -3839,6 +3938,7 @@ eri_write(
 {
 	uint32_t window;
 	unsigned poll;
+	int error;
 
 	/* Hands over the data, then names the longword and its bytes with the write flag. */
 	write32(device, RTL8168_REG_ERI_DATA, value);
@@ -3847,17 +3947,24 @@ eri_write(
 		RTL8168_WINDOW_FLAG | ((uint32_t)bytes << RTL8168_ERI_BYTES_SHIFT) | address);
 
 	/* Waits for the write to finish. */
+	error = ETIMEDOUT;
 	for (poll = 0; poll < RTL8168_ERI_POLLS; poll++) {
 		kern_usleep_range(RTL8168_ERI_POLL_US, RTL8168_ERI_POLL_US);
 
 		/* The write is done once the flag is clear. */
 		window = read32(device, RTL8168_REG_ERI_ADDRESS);
-		if ((window & RTL8168_WINDOW_FLAG) == 0U)
-			return 0;
+		if ((window & RTL8168_WINDOW_FLAG) == 0U) {
+			error = 0;
+			break;
+		}
 	}
 
-	/* A window that never finishes is reported. */
-	return ETIMEDOUT;
+	/* Reports a window that never finishes. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the longword is written. */
+	return 0;
 }
 
 /*
@@ -3867,18 +3974,20 @@ eri_write(
  * (rtl_ephy_read).
  */
 static int
-ephy_read(
+pcie_phy_read(
 	struct rtl8168_device *device,
 	uint16_t reg,
 	uint16_t *value)
 {
 	uint32_t window;
 	unsigned poll;
+	int error;
 
 	/* Names the register. */
 	write32(device, RTL8168_REG_EPHY, (uint32_t)(reg & RTL8168_EPHY_REG_MASK) << RTL8168_EPHY_REG_SHIFT);
 
 	/* Waits for the data. */
+	error = ETIMEDOUT;
 	for (poll = 0; poll < RTL8168_EPHY_POLLS; poll++) {
 		kern_usleep_range(RTL8168_EPHY_POLL_US, RTL8168_EPHY_POLL_US);
 
@@ -3886,12 +3995,17 @@ ephy_read(
 		window = read32(device, RTL8168_REG_EPHY);
 		if ((window & RTL8168_WINDOW_FLAG) != 0U) {
 			*value = (uint16_t)(window & RTL8168_WINDOW_DATA_MASK);
-			return 0;
+			error = 0;
+			break;
 		}
 	}
 
-	/* A PHY that never answers is reported. */
-	return ETIMEDOUT;
+	/* Reports a PHY that never answers. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the register's value is in place. */
+	return 0;
 }
 
 /*
@@ -3902,19 +4016,21 @@ ephy_read(
  * (rtl_ephy_write).
  */
 static int
-ephy_write(
+pcie_phy_write(
 	struct rtl8168_device *device,
 	uint16_t reg,
 	uint16_t value)
 {
 	uint32_t window;
 	unsigned poll;
+	int error;
 
 	/* Names the register and the value with the write flag. */
 	window = RTL8168_WINDOW_FLAG | ((uint32_t)(reg & RTL8168_EPHY_REG_MASK) << RTL8168_EPHY_REG_SHIFT) | value;
 	write32(device, RTL8168_REG_EPHY, window);
 
 	/* Waits for the write to finish, then pauses. */
+	error = ETIMEDOUT;
 	for (poll = 0; poll < RTL8168_EPHY_POLLS; poll++) {
 		kern_usleep_range(RTL8168_EPHY_POLL_US, RTL8168_EPHY_POLL_US);
 
@@ -3922,12 +4038,17 @@ ephy_write(
 		window = read32(device, RTL8168_REG_EPHY);
 		if ((window & RTL8168_WINDOW_FLAG) == 0U) {
 			kern_usleep_range(RTL8168_EPHY_SETTLE_US, RTL8168_EPHY_SETTLE_US);
-			return 0;
+			error = 0;
+			break;
 		}
 	}
 
-	/* A PHY that never finishes is reported. */
-	return ETIMEDOUT;
+	/* Reports a PHY that never finishes. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the PHY took the value and has had its pause. */
+	return 0;
 }
 
 /*
@@ -3938,7 +4059,7 @@ ephy_write(
  * (rtl_csi_read).
  */
 static int
-csi_read(
+config_window_read(
 	struct rtl8168_device *device,
 	uint32_t address,
 	uint32_t *value)
@@ -3946,6 +4067,7 @@ csi_read(
 	struct drv_pci_address location;
 	uint32_t window;
 	unsigned poll;
+	int error;
 
 	/* Names the longword of this function with every byte. */
 	drv_pci_device_address(device->pci, &location);
@@ -3954,6 +4076,7 @@ csi_read(
 	write32(device, RTL8168_REG_CSI_ADDRESS, window);
 
 	/* Waits for the data. */
+	error = ETIMEDOUT;
 	for (poll = 0; poll < RTL8168_CSI_POLLS; poll++) {
 		kern_usleep_range(RTL8168_CSI_POLL_US, RTL8168_CSI_POLL_US);
 
@@ -3961,12 +4084,17 @@ csi_read(
 		window = read32(device, RTL8168_REG_CSI_ADDRESS);
 		if ((window & RTL8168_WINDOW_FLAG) != 0U) {
 			*value = read32(device, RTL8168_REG_CSI_DATA);
-			return 0;
+			error = 0;
+			break;
 		}
 	}
 
-	/* A window that never answers is reported. */
-	return ETIMEDOUT;
+	/* Reports a window that never answers. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the longword is in place. */
+	return 0;
 }
 
 /*
@@ -3977,7 +4105,7 @@ csi_read(
  * (rtl_csi_write).
  */
 static int
-csi_write(
+config_window_write(
 	struct rtl8168_device *device,
 	uint32_t address,
 	uint32_t value)
@@ -3985,6 +4113,7 @@ csi_write(
 	struct drv_pci_address location;
 	uint32_t window;
 	unsigned poll;
+	int error;
 
 	/* Hands over the data, then names the longword of this function with every byte and the write flag. */
 	drv_pci_device_address(device->pci, &location);
@@ -3994,15 +4123,22 @@ csi_write(
 	write32(device, RTL8168_REG_CSI_ADDRESS, window);
 
 	/* Waits for the write to finish. */
+	error = ETIMEDOUT;
 	for (poll = 0; poll < RTL8168_CSI_POLLS; poll++) {
 		kern_usleep_range(RTL8168_CSI_POLL_US, RTL8168_CSI_POLL_US);
 
 		/* The write is done once the flag is clear. */
 		window = read32(device, RTL8168_REG_CSI_ADDRESS);
-		if ((window & RTL8168_WINDOW_FLAG) == 0U)
-			return 0;
+		if ((window & RTL8168_WINDOW_FLAG) == 0U) {
+			error = 0;
+			break;
+		}
 	}
 
-	/* A window that never finishes is reported. */
-	return ETIMEDOUT;
+	/* Reports a window that never finishes. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the longword is written. */
+	return 0;
 }

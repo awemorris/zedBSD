@@ -32,7 +32,7 @@
  * they stay out of the comparison.
  *
  * Value referenced: Linux v7.2 drivers/net/ethernet/realtek/r8169_main.c
- * (rtl8169_probe, the version read as (TxConfig >> 20) & 0xfcf, and
+ * (rtl_init_one, the version read as (TxConfig >> 20) & 0xfcf, and
  * rtl_chip_infos, whose entries compare it under the mask 0x7cf).
  */
 #define RTL8168_VERSION_MASK		0x7cf00000U
@@ -226,6 +226,7 @@ rtl8168_chip_lookup(
 	unsigned count,
 	uint32_t tx_config)
 {
+	const struct rtl8168_chip *found;
 	uint32_t version;
 	unsigned index;
 
@@ -237,15 +238,19 @@ rtl8168_chip_lookup(
 	version = tx_config & RTL8168_VERSION_MASK;
 
 	/* Looks for the entry whose version is the one read. */
+	found = NULL;
 	for (index = 0;
 	     index < count;
 	     index++) {
-		if (table[index].version == version)
-			return &table[index];
+		/* The entry is the one when its version is the version read. */
+		if (table[index].version == version) {
+			found = &table[index];
+			break;
+		}
 	}
 
-	/* The version is not one the driver knows. */
-	return NULL;
+	/* Reports the entry, or none when the version is not one the driver knows. */
+	return found;
 }
 
 /*

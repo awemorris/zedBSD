@@ -105,14 +105,18 @@ differ in the hot path, not only in their set-up.
   PHY steps or MAC MCU patches.
 
 Folding both into one file would put a generation test or an indirect call
-on every frame of `rge0` and change the RTL8125 and RTL8126 paths, which no
-machine at hand can check.  The cost of two files is similar code in two
-places; to keep it cheap the ring, link and register-accessor functions of
+on every frame of `rge0` and change the RTL8125 and RTL8126 paths, which
+could not then be re-verified on every variant.  The cost of two files
+is similar code in two places; to keep it cheap the ring and link functions of
 `rtl8168.c` carry the same names, the same order and the same comment shapes
 as in `rtl8125.c` (`prepare_rings`, `arm_rx_slot`, `reclaim_tx`,
 `receive_frames`, `take_tx_done_locked`, `start_link_thread`, `link_worker`,
-`check_link`, `phy_ocp_read`, `mii_read`, `csi_read` and so on), so a fix to
-one is found in the other by name and applied by comparing the two.  What only
+`check_link`, `mii_read` and so on), so a fix to one is found in the other by
+name and applied by comparing the two.  The accessors of the register windows
+are named for their windows in each file (`phy_ocp_read`, `mac_ocp_read`,
+`csi_read` and `ephy_read` in `rtl8125.c`; `phy_space_read`,
+`mac_space_read`, `config_window_read`, `pcie_phy_read` and `ext_mac_read`
+in `rtl8168.c`), so a fix there is found by the window.  What only
 one of them has: the RTL8125 family's PHY patch mode, MAC MCU stop, multi-gig
 advertisement and profile; the RTL8168H's take-back from its firmware (OOB),
 ERI window, PCI Express PHY table and chip-specific PHY and MAC values,
