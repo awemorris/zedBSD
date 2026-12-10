@@ -664,6 +664,14 @@ struct ufs_j3_stats {
 	uint64_t seal_bufsync_run_writes;
 	uint64_t seal_bufsync_run_bytes;
 	uint64_t seal_bufsync_unjournaled_bytes;
+	/*
+	 * The slot's flush in two (the device's counts, bio_flush): the wait
+	 * for the writes accepted before it and for another flush, and the
+	 * flush request; and the flushes that found another under way.
+	 */
+	uint64_t seal_flush_wait_time_total;
+	uint64_t seal_flush_request_time_total;
+	uint64_t seal_flush_busy_waits;
 };
 
 /*
@@ -732,6 +740,7 @@ struct ufs_j3 {
 	uint64_t seal_part[6];
 	uint64_t seal_io_part[3];
 	struct io_stats seal_io[2];
+	uint64_t seal_flush_part[3];
 	/* The buffer a commit copies metadata through. */
 	uint8_t *staging;
 	/* The mount the flusher's hook commits for, while it is registered. */
@@ -1649,6 +1658,7 @@ static uint32_t j3_logged_ranges(const struct ufs_j3 *j3);
 static int j3_copy_range(struct mount *mountp, struct ufs_j3 *j3, const struct ufs_j3_range *range, uint64_t cursor, uint32_t *sum);
 static int j3_commit_payload(struct mount *mountp, struct ufs_j3 *j3, uint8_t *descriptor, uint32_t desc_sectors);
 static int j3_commit_seal(struct mount *mountp, struct ufs_j3 *j3, uint8_t *descriptor, uint32_t desc_sectors, uint64_t sequence);
+static void j3_flush_counts(struct disk *disk, uint64_t counts[3]);
 static void j3_unpin_ranges(struct mount *mountp, const struct ufs_j3_range *ranges, unsigned count, uint64_t pin);
 static int j3_home_direct(struct mount *mountp, struct ufs_j3 *j3, const struct ufs_j3_range *range, uint64_t cursor);
 static int j3_close_transaction(struct ufs_mount_state *ms, struct mount *mountp, int *closed);
@@ -25623,6 +25633,32 @@ j3_commit_payload(
 }
 
 /*
+ * Reads the flush counts of the device a disk lies on (bio_flush): the
+ * ticks of the waits, the ticks of the requests, and the calls that found
+ * another flush under way.  For the seal's counts (design-review-6 S45).
+ */
+static void
+j3_flush_counts(
+	struct disk *disk,
+	uint64_t counts[3])
+{
+	struct disk *leaf;
+	unsigned long irq;
+
+	/* The device at the bottom of the partitions. */
+	leaf = disk;
+	while (leaf->d_parent != NULL)
+		leaf = leaf->d_parent;
+
+	/* Reads the counts under the device's lock. */
+	irq = spin_lock_irqsave(&leaf->d_lock);
+	counts[0] = leaf->d_flush_wait_ticks;
+	counts[1] = leaf->d_flush_request_ticks;
+	counts[2] = leaf->d_flush_busy_waits;
+	spin_unlock_irqrestore(&leaf->d_lock, irq);
+}
+
+/*
  * Seals the closed transaction of the given sequence: writes the descriptor
  * at the head of its slot, makes the slot durable, then writes and makes
  * durable the commit record in the slot's last sector.  From then on replay
@@ -25640,6 +25676,8 @@ j3_commit_seal(
 	uint64_t base;
 	uint64_t used;
 	uint64_t mark;
+	uint64_t before[3];
+	uint64_t after[3];
 	uint32_t desc_sum;
 	uint32_t sum;
 	int error;
@@ -25647,6 +25685,7 @@ j3_commit_seal(
 	/* Writes the descriptor at the head of the slot the sequence picks, timing each part. */
 	kern_memset(j3->seal_part, 0, sizeof(j3->seal_part));
 	kern_memset(j3->seal_io_part, 0, sizeof(j3->seal_io_part));
+	kern_memset(j3->seal_flush_part, 0, sizeof(j3->seal_flush_part));
 	mark = sched_ticks();
 	base = j3->header_sectors + (sequence & 1U) * j3->slot_sectors;
 	error = j3_io(mountp, j3, base, desc_sectors, descriptor, 1);
@@ -25686,8 +25725,13 @@ j3_commit_seal(
 	j3->seal_io_part[1] = j3->seal_io[1].events[IO_BUF_RUN_WRITE].bytes - j3->seal_io[0].events[IO_BUF_RUN_WRITE].bytes;
 	j3->seal_io_part[2] = j3->seal_io[1].events[IO_BUF_UNJOURNALED_WRITE].bytes - j3->seal_io[0].events[IO_BUF_UNJOURNALED_WRITE].bytes;
 	if (error == 0) {
+		j3_flush_counts(mountp->m_disk, before);
 		error = bio_flush(mountp->m_disk);
+		j3_flush_counts(mountp->m_disk, after);
 		j3->seal_part[5] = sched_ticks() - mark - j3->seal_part[4];
+		j3->seal_flush_part[0] = after[0] - before[0];
+		j3->seal_flush_part[1] = after[1] - before[1];
+		j3->seal_flush_part[2] = after[2] - before[2];
 	}
 	j3->seal_part[2] = sched_ticks() - mark;
 	if (error != 0)
@@ -25988,6 +26032,7 @@ j3_finish_commit(
 	j3 = &ms->j3;
 	kern_memset(j3->seal_part, 0, sizeof(j3->seal_part));
 	kern_memset(j3->seal_io_part, 0, sizeof(j3->seal_io_part));
+	kern_memset(j3->seal_flush_part, 0, sizeof(j3->seal_flush_part));
 	start = sched_ticks();
 	error = j3_ordered_seal_prepare(ms, mountp);
 	prepared = sched_ticks();
@@ -26072,6 +26117,9 @@ j3_finish_commit(
 	j3->stats.seal_bufsync_run_writes += j3->seal_io_part[0];
 	j3->stats.seal_bufsync_run_bytes += j3->seal_io_part[1];
 	j3->stats.seal_bufsync_unjournaled_bytes += j3->seal_io_part[2];
+	j3->stats.seal_flush_wait_time_total += kern_ticks_to_us(j3->seal_flush_part[0]);
+	j3->stats.seal_flush_request_time_total += kern_ticks_to_us(j3->seal_flush_part[1]);
+	j3->stats.seal_flush_busy_waits += j3->seal_flush_part[2];
 
 	/*
 	 * A commit that did not complete leaves the closed transaction

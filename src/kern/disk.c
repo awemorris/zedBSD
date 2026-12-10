@@ -2224,8 +2224,9 @@ bio_flush(
 	struct bio bio;
 	struct thread *thread;
 	uint64_t target, epoch, sequence;
+	uint64_t started, waited;
 	unsigned long irq;
-	int error, reusable;
+	int error, reusable, busy;
 
 	/* Retains reload admission even when a proof avoids physical I/O. */
 	error = disk_cache_enter(disk, &leaf);
@@ -2237,6 +2238,8 @@ bio_flush(
 	irq = spin_lock_irqsave(&leaf->d_lock);
 
 	target = leaf->d_write_accepted;
+	started = sched_ticks();
+	busy = leaf->d_flush_busy;
 
 	/* Waits for earlier flush ownership and holes in this captured prefix. */
 	while (leaf->d_flush_busy || leaf->d_write_completed < target) {
@@ -2261,7 +2264,15 @@ bio_flush(
 		target != UINT64_MAX && epoch != UINT64_MAX &&
 		leaf->d_stable_valid && leaf->d_stable_epoch == epoch &&
 		leaf->d_write_stable >= target;
+
+	/* Counts the call and its wait. */
+	waited = sched_ticks();
+	leaf->d_flush_calls++;
+	leaf->d_flush_wait_ticks += waited - started;
+	if (busy)
+		leaf->d_flush_busy_waits++;
 	if (reusable) {
+		leaf->d_flush_proof_skips++;
 		spin_unlock_irqrestore(&leaf->d_lock, irq);
 		disk_cache_leave(disk);
 		return 0;
@@ -2280,6 +2291,7 @@ bio_flush(
 
 	/* Publishes this target only; later accepted writes need another barrier. */
 	irq = spin_lock_irqsave(&leaf->d_lock);
+	leaf->d_flush_request_ticks += sched_ticks() - waited;
 
 	if (error == 0 && (leaf->d_flags & DISK_FLUSH_PROOF) != 0 &&
 	    epoch == leaf->d_persist_epoch &&

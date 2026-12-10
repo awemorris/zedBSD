@@ -158,6 +158,18 @@ struct disk {
 	unsigned d_media_gone_posted;
 	uint64_t d_stable_epoch;
 	unsigned d_stable_valid;
+	/*
+	 * bio_flush()'s counts on a leaf (BUG-623 S45, for the journal's
+	 * seal): the calls, the ticks they waited for the writes accepted
+	 * before them to complete and for another flush to end, the ticks the
+	 * flush request itself took, the calls that found another flush under
+	 * way, and the calls a driver's proof let skip the request.  d_lock.
+	 */
+	uint64_t d_flush_calls;
+	uint64_t d_flush_wait_ticks;
+	uint64_t d_flush_request_ticks;
+	uint64_t d_flush_busy_waits;
+	uint64_t d_flush_proof_skips;
 	unsigned d_flush_busy;
 	/* Non-NULL only while the whole-disk replacement owner is admitted. */
 	struct thread *d_reload_owner;
