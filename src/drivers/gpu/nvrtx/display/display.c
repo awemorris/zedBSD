@@ -16,7 +16,9 @@
  * the hotplug and DisplayPort interrupt notifications are asked for; the hash
  * table at the start of the instance memory is cleared; and the Turing display
  * root is made.  Nothing here changes what is on the screen; the channels and
- * the first commit on the head the firmware lit are stage takeover (scanout.c).
+ * the first commit on the head the firmware lit, or on the output the driver
+ * lights itself (its sink read again and a SOR assigned here), are stage
+ * takeover (scanout.c).
  * When takeover does not run, the heads the firmware lit are read for the log.
  */
 
