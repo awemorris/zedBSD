@@ -160,20 +160,27 @@
 #define RTL8168_RX_BAD				(-1)
 
 /*
- * The bits of the PHY status register that tell the link's state and its
- * speed.
+ * The bits of the PHY status register that tell the link's state, its
+ * speed and the pause (flow control) each way that was negotiated.
  *
  * Values referenced: Linux v7.2 drivers/net/ethernet/realtek/r8169_main.c
- * (rtl8169_PHYstatus: _1000bpsF, _100bps, _10bps, LinkStatus, FullDup);
- * OpenBSD sys/dev/ic/rtl81x9reg.h 1.105 (RL_GMEDIASTAT_FDX,
- * RL_GMEDIASTAT_LINK, RL_GMEDIASTAT_10MBPS, RL_GMEDIASTAT_100MBPS,
- * RL_GMEDIASTAT_1000MBPS).
+ * (rtl8169_PHYstatus: TxFlowCtrl, RxFlowCtrl, _1000bpsF, _100bps, _10bps,
+ * LinkStatus, FullDup); OpenBSD sys/dev/ic/rtl81x9reg.h 1.105
+ * (RL_GMEDIASTAT_FDX, RL_GMEDIASTAT_LINK, RL_GMEDIASTAT_10MBPS,
+ * RL_GMEDIASTAT_100MBPS, RL_GMEDIASTAT_1000MBPS); FreeBSD 15.0-RELEASE-p12
+ * sys/dev/rl/if_rlreg.h (RL_GMEDIASTAT_RXFLOW, RL_GMEDIASTAT_TXFLOW).
  */
 #define RTL8168_PHY_STATUS_FULL_DUPLEX		0x01U
 #define RTL8168_PHY_STATUS_LINK			0x02U
 #define RTL8168_PHY_STATUS_10			0x04U
 #define RTL8168_PHY_STATUS_100			0x08U
 #define RTL8168_PHY_STATUS_1000			0x10U
+#define RTL8168_PHY_STATUS_RX_PAUSE		0x20U
+#define RTL8168_PHY_STATUS_TX_PAUSE		0x40U
+#define RTL8168_PHY_STATUS_LINK_BITS		(RTL8168_PHY_STATUS_FULL_DUPLEX | RTL8168_PHY_STATUS_LINK | \
+						 RTL8168_PHY_STATUS_10 | RTL8168_PHY_STATUS_100 | \
+						 RTL8168_PHY_STATUS_1000 | RTL8168_PHY_STATUS_RX_PAUSE | \
+						 RTL8168_PHY_STATUS_TX_PAUSE)
 
 /*
  * One version of the controller the driver knows.

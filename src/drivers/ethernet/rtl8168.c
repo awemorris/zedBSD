@@ -158,16 +158,41 @@
 #define RTL8168_PCI_LINK_CLOCK_PM	0x0100U
 
 /*
+ * The PCI Express capability's device control register, its Max Read
+ * Request Size field (bits 14:12, 128 bytes shifted left by the field) and
+ * the size the driver asks for: 4096 bytes, so that the controller fetches a
+ * whole frame it sends with one read request.  With the 512 bytes firmware
+ * commonly leaves, the controller's reads of the frames on a PCI Express
+ * 1.x lane do not keep up with the wire, and the transmitter runs at about
+ * 820 Mbit/s with its ring full.
+ *
+ * Values referenced: PCI Express Base Specification, the Device Control
+ * register; Linux v7.2 drivers/net/ethernet/realtek/r8169_main.c
+ * (rtl_jumbo_config, pcie_set_readrq with 4096 without jumbo frames);
+ * FreeBSD 15.0-RELEASE-p12 sys/dev/re/if_re.c (re_set_jumbo,
+ * pci_set_max_read_req with 4096 without jumbo frames).
+ */
+#define RTL8168_PCI_EXPRESS_DEVICE_CONTROL	0x08U
+#define RTL8168_PCI_READ_REQUEST_MASK	0x7000U
+#define RTL8168_PCI_READ_REQUEST_4096	0x5000U
+
+/*
  * The rings: descriptors per ring, the bytes of a descriptor, of a receive
  * buffer and of a transmit bounce buffer, which hold a whole frame, and
  * the alignments.  The receive ring holds about 6 ms of full-size frames
- * at 1 Gbit/s, for the network worker's pauses.
+ * at 1 Gbit/s, for the network worker's pauses.  The transmit ring holds
+ * more frames than one TCP connection keeps unacknowledged (768 segments
+ * on the 64-bit machines), so a single stream is never refused for want of
+ * a descriptor; a full ring refuses a frame with ENOBUFS, which TCP keeps
+ * and sends again.  Both counts are powers of two, as the ring counters
+ * wrap.  The controller has no ring-size register: the end-of-ring bit of
+ * the last descriptor closes the ring.
  *
  * Values referenced: Linux v7.2 drivers/net/ethernet/realtek/r8169_main.c
- * (NUM_TX_DESC); FreeBSD 15.0-RELEASE-p12 sys/dev/rl/if_rlreg.h
- * (RL_RING_ALIGN).
+ * (NUM_TX_DESC, which is 256: a larger ring here is the driver's choice);
+ * FreeBSD 15.0-RELEASE-p12 sys/dev/rl/if_rlreg.h (RL_RING_ALIGN).
  */
-#define RTL8168_TX_COUNT		256U
+#define RTL8168_TX_COUNT		1024U
 #define RTL8168_RX_COUNT		512U
 #define RTL8168_DESCRIPTOR_BYTES	16U
 #define RTL8168_BUFFER_BYTES		2048U
@@ -638,13 +663,15 @@ struct rtl8168_device {
 	unsigned tx_consumer;
 	unsigned rx_consumer;
 	/*
-	 * Whether the interface is open, whether the PHY has a link, and the
-	 * link's speed.  Guarded by the lock.  A system error the interrupt saw
-	 * is held for the poll to report once.
+	 * Whether the interface is open, whether the PHY has a link, the
+	 * link's speed, and the PHY status bits of the link last announced
+	 * (none without a link).  Guarded by the lock.  A system error the
+	 * interrupt saw is held for the poll to report once.
 	 */
 	unsigned opened;
 	unsigned carrier;
 	uint32_t link_mbps;
+	uint8_t link_status;
 	unsigned system_error;
 	unsigned system_error_reported;
 	/*
@@ -851,6 +878,7 @@ static int release_interrupt(struct rtl8168_device *device);
 static int map_registers(struct rtl8168_device *device);
 static int identify_chip(struct rtl8168_device *device);
 static void disable_link_power_management(struct rtl8168_device *device);
+static void set_read_request_size(struct rtl8168_device *device);
 static void mask_interrupts(struct rtl8168_device *device);
 static int reset_controller(struct rtl8168_device *device);
 static int stop_controller(struct rtl8168_device *device);
@@ -1417,6 +1445,48 @@ disable_link_power_management(
 }
 
 /*
+ * Lets the controller read up to 4096 bytes with one PCI Express request,
+ * so a whole frame it sends is fetched at once.  A device without the
+ * capability, or whose configuration space does not answer, keeps its
+ * size.
+ *
+ * Procedure referenced: Linux v7.2 drivers/net/ethernet/realtek/r8169_main.c
+ * (rtl_jumbo_config); FreeBSD 15.0-RELEASE-p12 sys/dev/re/if_re.c
+ * (re_set_jumbo); FreeBSD sys/dev/pci/pci.c (pci_set_max_read_req).
+ */
+static void
+set_read_request_size(
+	struct rtl8168_device *device)
+{
+	unsigned capability;
+	uint16_t control;
+	int error;
+
+	/* Finds the PCI Express capability; a device without one has no request size. */
+	error = drv_pci_device_find_capability(device->pci, RTL8168_PCI_CAPABILITY_EXPRESS, &capability);
+	if (error != 0)
+		return;
+
+	/* Reads the device control register. */
+	error = drv_pci_device_config_read16(device->pci,
+					     capability + RTL8168_PCI_EXPRESS_DEVICE_CONTROL,
+					     &control);
+	if (error != 0)
+		return;
+
+	/* A size already right needs no write. */
+	if ((control & RTL8168_PCI_READ_REQUEST_MASK) == RTL8168_PCI_READ_REQUEST_4096)
+		return;
+
+	/* Writes it back with the larger read request. */
+	control &= (uint16_t)~RTL8168_PCI_READ_REQUEST_MASK;
+	control |= RTL8168_PCI_READ_REQUEST_4096;
+	(void)drv_pci_device_config_write16(device->pci,
+					    capability + RTL8168_PCI_EXPRESS_DEVICE_CONTROL,
+					    control);
+}
+
+/*
  * Masks every interrupt source and acknowledges what is pending.
  *
  * Procedure referenced: FreeBSD 15.0-RELEASE-p12 sys/dev/re/if_re.c
@@ -1849,7 +1919,7 @@ publish_interface(
 	device->net->hwaddr_len = 6U;
 	kern_memcpy(device->net->hwaddr, device->mac, 6U);
 	device->net->flags = NET_DEVICE_BROADCAST | NET_DEVICE_MULTICAST;
-	device->net->capabilities = 0U;
+	device->net->capabilities = NET_DEVICE_CAP_TX_CSUM_IPV4_TCP;
 	device->net->ops = &rtl8168_operations;
 	device->net->driver_data = device;
 
@@ -1957,8 +2027,11 @@ rtl8168_transmit(
 	uint64_t address;
 	uint64_t physical;
 	unsigned long irq;
+	uint32_t extended;
 	unsigned errors;
 	unsigned slot;
+	size_t frame_offset;
+	size_t transport;
 	size_t length;
 	int in_place;
 	int error;
@@ -1976,10 +2049,29 @@ rtl8168_transmit(
 	}
 
 	/*
+	 * The controller computes the checksums the stack left to it, told
+	 * where the TCP header begins; those of a short frame, which is
+	 * padded, and of a frame whose TCP header lies beyond what the
+	 * descriptor can name are computed here.
+	 */
+	extended = 0U;
+	if ((packet->flags & PACKET_BUF_TX_CSUM_TCP) != 0) {
+		frame_offset = (size_t)(packet->data - packet->storage);
+		transport = (size_t)packet->l4_offset - frame_offset;
+		if (length >= RTL8168_MIN_FRAME &&
+		    packet->l4_offset >= frame_offset &&
+		    transport <= RTL8168_TX_TRANSPORT_OFFSET_MASK) {
+			/* The controller fills both, finding the TCP header at its offset. */
+			extended = rtl8168_tx_extended(1, (uint32_t)transport);
+		} else {
+			/* A padded frame, or a header out of the descriptor's reach, is summed here. */
+			packet_buf_checksum_finish(packet);
+		}
+	}
+
+	/*
 	 * Points the descriptor at the packet itself when the controller
-	 * reaches its bytes; a short frame, which is padded, is copied.  The
-	 * interface does not offer checksum offload, so the packet's checksums
-	 * are complete.
+	 * reaches its bytes; a short frame, which is padded, is copied.
 	 */
 	in_place = 0;
 	address = 0U;
@@ -2038,7 +2130,7 @@ rtl8168_transmit(
 		descriptor = &device->tx_ring[slot];
 		descriptor->address_low = (uint32_t)address;
 		descriptor->address_high = (uint32_t)(address >> 32);
-		descriptor->extended = rtl8168_tx_extended(0, 0U);
+		descriptor->extended = extended;
 
 		/* Hands the descriptor over only after the buffer and the other words are written. */
 		kern_io_write_barrier();
@@ -2077,7 +2169,9 @@ rtl8168_transmit(
  * to the budget's frames, and lets the controller interrupt again.
  *
  * Procedure referenced: FreeBSD 15.0-RELEASE-p12 sys/dev/re/if_re.c
- * (re_int_task, re_rxeof, re_txeof).
+ * (re_int_task, re_rxeof, re_txeof); Linux v7.2
+ * drivers/net/ethernet/realtek/r8169_main.c (rtl_tx, the doorbell rung
+ * again after a completion while frames are left).
  */
 static unsigned
 rtl8168_poll(
@@ -2096,9 +2190,17 @@ rtl8168_poll(
 	errors = 0U;
 	irq = spin_lock_irqsave(&device->lock);
 
-	/* Reclaims descriptors only while the interface is open. */
-	if (device->opened)
+	/*
+	 * Reclaims descriptors only while the interface is open, and rings the
+	 * doorbell again for frames still on the ring: the controller can miss
+	 * a doorbell rung while it was still fetching, and would otherwise
+	 * leave them until the next frame is sent.
+	 */
+	if (device->opened) {
 		errors = reclaim_tx(device);
+		if (device->tx_consumer != device->tx_producer)
+			write8(device, RTL8168_REG_TX_POLL, RTL8168_TX_POLL_NORMAL);
+	}
 
 	/* Takes the finished packets for freeing outside the lock. */
 	done = take_tx_done_locked(device);
@@ -2176,7 +2278,8 @@ start_interface(
 		return error;
 	}
 
-	/* Lets the controller reach the rings and the buffers. */
+	/* Lets the controller fetch a whole frame with one read, then reach the rings and the buffers. */
+	set_read_request_size(device);
 	error = drv_pci_device_set_bus_master(device->pci, true);
 	if (error != 0) {
 		kern_logf("rtl8168: %s bus mastering unavailable (%d)\n", device->name, error);
@@ -3108,7 +3211,8 @@ link_worker(
 }
 
 /*
- * Reads the link from the PHY status and announces a change.
+ * Reads the link from the PHY status and announces a change of the
+ * carrier, the speed, the duplex or the pause negotiated.
  *
  * Procedure referenced: Linux v7.2 drivers/net/ethernet/realtek/r8169_main.c
  * (rtl8169_phy_status handling in rtl_link_chg_patch and the link-change
@@ -3120,12 +3224,14 @@ check_link(
 {
 	unsigned long irq;
 	uint8_t status;
+	uint8_t link;
 	uint32_t mbps;
 	unsigned opened;
 	unsigned carrier;
 	unsigned changed;
-	const char *state;
+	unsigned carrier_changed;
 	const char *duplex;
+	const char *pause;
 
 	/* Samples the PHY status while the interface is open. */
 	irq = spin_lock_irqsave(&device->lock);
@@ -3137,42 +3243,61 @@ check_link(
 
 	spin_unlock_irqrestore(&device->lock, irq);
 
-	/* A closed interface has no carrier. */
+	/* A closed interface has no carrier; the link's bits mean nothing without one. */
 	carrier = 0U;
 	mbps = 0U;
+	link = 0U;
 	if (opened && (status & RTL8168_PHY_STATUS_LINK) != 0U) {
 		carrier = 1U;
 		mbps = rtl8168_speed_of(status);
+		link = status & RTL8168_PHY_STATUS_LINK_BITS;
 	}
 
 	/* Records the link and whether it moved. */
 	irq = spin_lock_irqsave(&device->lock);
 
 	changed = 0U;
-	if (carrier != device->carrier || mbps != device->link_mbps) {
+	carrier_changed = 0U;
+	if (carrier != device->carrier)
+		carrier_changed = 1U;
+	if (carrier_changed || link != device->link_status) {
 		device->carrier = carrier;
 		device->link_mbps = mbps;
+		device->link_status = link;
 		changed = 1U;
 	}
 
 	spin_unlock_irqrestore(&device->lock, irq);
 
-	/* Announces a change. */
-	if (changed) {
-		device->net->link_mbps = mbps;
+	/* Nothing moved. */
+	if (!changed)
+		return;
+
+	/* Tells the stack the speed, and the carrier when it came or went. */
+	device->net->link_mbps = mbps;
+	if (carrier_changed)
 		(void)net_device_set_carrier(device->net, (int)carrier);
 
-		/* Words the carrier and the duplex for the log. */
-		state = "down";
-		if (carrier)
-			state = "up";
-		duplex = "";
-		if ((status & RTL8168_PHY_STATUS_FULL_DUPLEX) != 0U)
-			duplex = " full duplex";
-
-		/* Tells the new link state. */
-		kern_logf("rtl8168: %s link %s %u Mbit/s%s\n", device->name, state, (unsigned)mbps, duplex);
+	/* A link that went down has nothing more to tell. */
+	if (!carrier) {
+		kern_logf("rtl8168: %s link down\n", device->name);
+		return;
 	}
+
+	/* Words the duplex and the pause each way for the log. */
+	duplex = "half duplex";
+	if ((link & RTL8168_PHY_STATUS_FULL_DUPLEX) != 0U)
+		duplex = "full duplex";
+	pause = "";
+	if ((link & RTL8168_PHY_STATUS_RX_PAUSE) != 0U && (link & RTL8168_PHY_STATUS_TX_PAUSE) != 0U)
+		pause = ", pause rx/tx";
+	else if ((link & RTL8168_PHY_STATUS_RX_PAUSE) != 0U)
+		pause = ", pause rx";
+	else if ((link & RTL8168_PHY_STATUS_TX_PAUSE) != 0U)
+		pause = ", pause tx";
+
+	/* Tells the new link state. */
+	kern_logf("rtl8168: %s link up %u Mbit/s %s%s\n", device->name, (unsigned)mbps, duplex, pause);
 }
 
 /*

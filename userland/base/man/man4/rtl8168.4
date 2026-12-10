@@ -49,6 +49,18 @@ resumes it is opened again.
 The driver does not use the firmware that the controller can load.
 The MTU is fixed at 1500; jumbo frames are not supported.
 .PP
+The transmit ring has 1024 descriptors and the receive ring 512.
+The controller computes the IPv4 header and TCP checksums of the IPv4 TCP
+frames that it sends (the driver computes them for a frame shorter than 60
+bytes, which it pads), and checks the IPv4, TCP and UDP checksums of the
+frames that it receives.
+A frame that finds the transmit ring full is refused and counted as dropped
+by the interface
+.RB ( ifconfig (8)
+shows it as TX dropped); it was not sent, and TCP sends it again later.
+When the interface is opened the driver lets the controller read up to 4096
+bytes with one PCI Express request, so that it fetches a whole frame at once.
+.PP
 The driver resets the controller when it attaches and when the interface is
 closed, so a Wake-on-LAN setting that the firmware made is not kept;
 Wake-on-LAN is not supported.
@@ -82,8 +94,14 @@ No interrupt vector could be connected.
 .B rtl8168: interface unavailable (%d)
 The network interface could not be published.
 .TP
-.B rtl8168: reN link up|down %u Mbit/s[ full duplex]
-The link of the PHY came up, at that speed, or went down.
+.B rtl8168: reN link up %u Mbit/s full|half duplex[, pause rx/tx|rx|tx]
+The link of the PHY came up, or its speed, duplex or flow control changed:
+the speed and the duplex negotiated, and the pause frames the link honours
+(rx: the controller stops sending when the partner asks it to; tx: it asks the
+partner to stop).
+.TP
+.B rtl8168: reN link down
+The link of the PHY went down, or the interface was closed.
 .TP
 .B rtl8168: reN link set-up failed (%d)
 The PHY or the PCI Express PHY did not answer, or the PHY did not finish its
