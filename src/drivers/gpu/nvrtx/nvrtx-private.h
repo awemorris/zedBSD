@@ -585,6 +585,13 @@ nvrtx_stage_disp_wanted(void);
 bool
 nvrtx_stage_disp_own_wanted(void);
 
+/*
+ * Reports whether the takeover lights an output itself even where the
+ * firmware lit a head (nvrtx.disp.cold=1).
+ */
+bool
+nvrtx_stage_disp_cold_wanted(void);
+
 bool
 nvrtx_stage_disp_test_wanted(void);
 

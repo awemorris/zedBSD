@@ -544,8 +544,9 @@ struct nvrtx_memory_state {
  * display's objects in.  The masks say which heads, windows and outputs the
  * hardware has and which heads the firmware (GOP) lit; the output the driver
  * drives (its head, display id, SOR and protocol, found when out_found is
- * set) is, for now, the first lit head's.  The flags say
- * which resource-manager objects exist, so the stop frees only those.
+ * set) is the first lit head's, or one the driver lights itself (source).
+ * The flags say which resource-manager objects exist, so the stop frees only
+ * those.
  *
  * takeover adds the core channel and the head's first window channel (their
  * push buffers in system memory, kept until the GSP has stopped), the
@@ -558,6 +559,19 @@ struct nvrtx_memory_state {
  * driver sent without waiting (a cursor's) may not have finished, cleared
  * once its notifier says it has.  Both are the GPU device's, under its lock.
  */
+/*
+ * How the driver came by the output it drives: the head the firmware lit
+ * with its console kept (FIRMWARE), the head the firmware lit without a
+ * console the driver can show (LIT), or an output the driver lit itself
+ * (COLD); NONE until takeover drives one.
+ */
+enum nvrtx_disp_source {
+	NVRTX_DISP_SOURCE_NONE = 0,
+	NVRTX_DISP_SOURCE_FIRMWARE,
+	NVRTX_DISP_SOURCE_LIT,
+	NVRTX_DISP_SOURCE_COLD
+};
+
 struct nvrtx_display_state {
 	uint64_t instance;
 	uint32_t head_count;
@@ -570,6 +584,7 @@ struct nvrtx_display_state {
 	 * protocol of that output are known.
 	 */
 	int out_found;
+	enum nvrtx_disp_source source;
 	uint32_t out_head;
 	uint32_t out_display_id;
 	uint32_t out_sor;
@@ -674,7 +689,8 @@ struct nvrtx_display_state {
 	uint32_t view_in;
 	/* The surface the window was last flipped to (what a failed mode change goes back to). */
 	struct nvrtx_disp_surface shown;
-	uint32_t assigned_sor;
+	/* The SORs the resource manager assigned to the output driven (one bit each). */
+	uint32_t assigned_sors;
 	struct nvrtx_disp_surface surfaces[2];
 	struct nvrtx_bo surface_objects[2];
 	int core_made;
@@ -1004,6 +1020,8 @@ int nvrtx_display_hdmi(struct nvrtx_gpu *gpu);
 void nvrtx_display_modes(struct nvrtx_gpu *gpu);
 int nvrtx_display_edid_rm(struct nvrtx_gpu *gpu, uint32_t index, uint8_t *edid, uint32_t capacity, uint32_t *length);
 void nvrtx_display_edid_keep(struct nvrtx_gpu *gpu, uint32_t index, const uint8_t *edid, uint32_t size, const char *source);
+int nvrtx_display_sink(struct nvrtx_gpu *gpu, uint32_t index);
+int nvrtx_display_assign_sor(struct nvrtx_gpu *gpu, uint32_t index, uint32_t exclude_mask, uint32_t *sor);
 void nvrtx_display_stop(struct nvrtx_gpu *gpu);
 
 int nvrtx_dp_probe(struct nvrtx_gpu *gpu, uint32_t index);
@@ -1020,6 +1038,7 @@ int nvrtx_scanout_frame_send(struct nvrtx_gpu *gpu, const struct nvrtx_disp_surf
 int nvrtx_scanout_frame_wait(struct nvrtx_gpu *gpu, uint32_t notifier);
 int nvrtx_scanout_retime(struct nvrtx_gpu *gpu, const struct nvrtx_disp_timing *timing, const struct nvrtx_disp_surface *surface);
 void nvrtx_scanout_stop(struct nvrtx_gpu *gpu);
+void nvrtx_scanout_dark(struct nvrtx_gpu *gpu);
 void nvrtx_scanout_release(struct nvrtx_gpu *gpu);
 int nvrtx_scanout_cursor_start(struct nvrtx_gpu *gpu);
 int nvrtx_scanout_cursor_show(struct nvrtx_gpu *gpu, uint64_t offset, uint32_t point);

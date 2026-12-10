@@ -305,9 +305,10 @@ nvrtx_node_stop(
 	}
 
 	/*
-	 * Brings the firmware's picture back and stops the GSP while nothing
-	 * else may use the display or the channel: a presentation still
-	 * waiting for its flip finishes first (the present lock).  The display
+	 * Brings the firmware's picture back (an output the driver lit is
+	 * turned off instead) and stops the GSP while nothing else may use the
+	 * display or the channel: a presentation still waiting for its flip
+	 * finishes first (the present lock).  The display
 	 * is broken from then on, so a presentation or a cursor change that
 	 * comes after touches nothing of the stopped GPU.
 	 */
@@ -315,6 +316,8 @@ nvrtx_node_stop(
 	mutex_lock(&node->lock);
 
 	nvrtx_present_stop(node);
+	if (node->broken == 0)
+		nvrtx_scanout_dark(node->gpu);
 	(void)nvrtx_gsp_shutdown(node->gpu);
 	node->broken = 1;
 
