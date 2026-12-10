@@ -1443,3 +1443,51 @@
 +}  // namespace ui
 +
 +#endif  // UI_SHELL_DIALOGS_SELECT_FILE_DIALOG_KEILAND_H_
+--- a/ui/views/bubble/bubble_border.cc
++++ b/ui/views/bubble/bubble_border.cc
+@@ -12,6 +12,7 @@
+ #include "base/check.h"
+ #include "base/check_op.h"
+ #include "base/no_destructor.h"
++#include "build/build_config.h"
+ #include "cc/paint/paint_flags.h"
+ #include "third_party/skia/include/core/SkBlendMode.h"
+ #include "third_party/skia/include/core/SkClipOp.h"
+@@ -27,6 +28,8 @@
+ #include "ui/gfx/canvas.h"
+ #include "ui/gfx/color_palette.h"
+ #include "ui/gfx/geometry/rect.h"
++#include "ui/gfx/geometry/rect_conversions.h"
++#include "ui/gfx/geometry/rect_f.h"
+ #include "ui/gfx/geometry/rrect_f.h"
+ #include "ui/gfx/geometry/skia_conversions.h"
+ #include "ui/gfx/geometry/vector2d.h"
+@@ -722,6 +725,28 @@
+ }
+ 
+ void BubbleBorder::PaintNoShadow(const View& view, gfx::Canvas* canvas) {
++#if BUILDFLAG(IS_ZEDBSD)
++  // The desktop draws no shadow around a popup, and the popup is opaque: a
++  // line of one pixel just inside its edge keeps the bubble apart from the
++  // page under it.
++  if (const ui::ColorProvider* color_provider = view.GetColorProvider()) {
++    gfx::ScopedCanvas scoped(canvas);
++    const float scale = canvas->UndoDeviceScaleFactor();
++    gfx::RectF bounds(view.GetLocalBounds());
++    bounds.Inset(gfx::InsetsF(GetInsets()));
++    gfx::RectF line(
++        gfx::ToEnclosingRectIgnoringError(gfx::ScaleRect(bounds, scale)));
++    if (!line.IsEmpty()) {
++      line.Inset(0.5f);
++      cc::PaintFlags flags;
++      flags.setColor(color_provider->GetColor(ui::kColorBubbleBorder));
++      flags.setStyle(cc::PaintFlags::kStroke_Style);
++      flags.setStrokeWidth(1.0f);
++      flags.setAntiAlias(false);
++      canvas->DrawRect(line, flags);
++    }
++  }
++#endif
+   gfx::ScopedCanvas scoped(canvas);
+   canvas->sk_canvas()->clipRRect(GetClientRect(view), SkClipOp::kDifference,
+                                  true /*doAntiAlias*/);

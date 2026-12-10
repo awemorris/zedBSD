@@ -5940,3 +5940,52 @@
  };
  
  #endif  // CHROME_BROWSER_UI_VIEWS_FRAME_BROWSER_VIEW_H_
+--- a/chrome/browser/ui/views/toolbar/pinned_toolbar_actions_container.cc
++++ b/chrome/browser/ui/views/toolbar/pinned_toolbar_actions_container.cc
+@@ -18,6 +18,7 @@
+ #include "base/scoped_observation.h"
+ #include "base/task/single_thread_task_runner.h"
+ #include "base/time/time.h"
++#include "build/build_config.h"
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/ui/actions/chrome_action_id.h"
+ #include "chrome/browser/ui/browser_actions.h"
+@@ -28,6 +29,7 @@
+ #include "chrome/browser/ui/views/extensions/browser_action_drag_data.h"
+ #include "chrome/browser/ui/views/frame/browser_view.h"
+ #include "chrome/browser/ui/views/frame/toolbar_button_provider.h"
++#include "chrome/browser/ui/views/frame/top_container_view.h"
+ #include "chrome/browser/ui/views/toolbar/download_button_views.h"
+ #include "chrome/browser/ui/views/toolbar/pinned_action_toolbar_button.h"
+ #include "chrome/browser/ui/views/toolbar/pinned_toolbar_actions_container_layout.h"
+@@ -897,14 +899,28 @@
+ 
+ views::BubbleAnchor PinnedToolbarActionsContainer::GetBubbleAnchor(
+     actions::ActionId action_id) {
++  views::BubbleAnchor anchor(GetButtonFor(action_id));
+   if (IsOverflowed(action_id)) {
+     if (browser_view_ && browser_view_->toolbar() &&
+         browser_view_->toolbar()->overflow_button() &&
+         browser_view_->toolbar()->overflow_button()->GetVisible()) {
+-      return views::BubbleAnchor(browser_view_->toolbar()->overflow_button());
++      anchor =
++          views::BubbleAnchor(browser_view_->toolbar()->overflow_button());
+     }
+   }
+-  return views::BubbleAnchor(GetButtonFor(action_id));
++#if BUILDFLAG(IS_ZEDBSD)
++  // The desktop's titlebar can take the toolbar's place, and the toolbar is
++  // then not drawn: a bubble anchored to one of its buttons would be placed
++  // by a view that is nowhere on the screen.  As ToolbarView::GetBubbleAnchor
++  // does, anchor it to the top container, so that it opens below the top of
++  // the window at its right.
++  if (views::View* view = anchor.GetIfView();
++      view && !view->IsDrawn() && browser_view_ &&
++      browser_view_->top_container()) {
++    return views::BubbleAnchor(browser_view_->top_container());
++  }
++#endif
++  return anchor;
+ }
+ 
+ void PinnedToolbarActionsContainer::GetBubbleAnchorAsync(
