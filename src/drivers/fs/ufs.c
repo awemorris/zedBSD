@@ -520,7 +520,7 @@ struct ufs_j3_worker {
 
 /*
  * What the operation gate counts, for gdbstub to read: no interface shows
- * them.  The waits are in ticks.  Under the journal lock.
+ * them.  The waits are in microseconds.  Under the journal lock.
  */
 struct ufs_j3_stats {
 	uint64_t ops_begun;
@@ -555,6 +555,10 @@ struct ufs_j3_stats {
 	uint64_t seal_zero_pages;
 	uint64_t freed_small;
 	uint64_t closer_in_op;
+	uint64_t begin_wait_max_kind;
+	uint64_t begin_wait_max_flags;
+	uint64_t seal_wait_max;
+	uint64_t reclaim_closed_pages;
 };
 
 /*
@@ -25025,6 +25029,8 @@ j3_finish_commit(
 	int any_kept;
 	int home_error;
 	int redo;
+	uint64_t start;
+	uint64_t waited;
 	int error;
 
 	/*
@@ -25032,6 +25038,7 @@ j3_finish_commit(
 	 * transaction's slot, each made durable, in that order.
 	 */
 	j3 = &ms->j3;
+	start = sched_ticks();
 	error = j3_ordered_seal_prepare(ms, mountp);
 	if (error == 0)
 		error = j3_commit_seal(mountp, j3, j3->closed_descriptor, j3->closed_desc_sectors, j3->closed_sequence);
@@ -25153,6 +25160,11 @@ j3_finish_commit(
 	 */
 	if (home_error != 0 && !redo)
 		stop_writing(mountp, "a j3 home block could not be written", home_error);
+
+	/* Notes the longest finish, in microseconds. */
+	waited = kern_ticks_to_us(sched_ticks() - start);
+	if (waited > j3->stats.seal_wait_max)
+		j3->stats.seal_wait_max = waited;
 
 	/* The commit is over, sealed or not; a close waiting for it may go on. */
 	j3->closing = 0;
@@ -25765,9 +25777,12 @@ j3_op_begin_flags(
 		j3_waiter_leave(j3, &waiter);
 
 	/* Notes the longest wait. */
-	now = sched_ticks();
-	if (now - start > j3->stats.begin_wait_max)
-		j3->stats.begin_wait_max = now - start;
+	now = kern_ticks_to_us(sched_ticks() - start);
+	if (now > j3->stats.begin_wait_max) {
+		j3->stats.begin_wait_max = now;
+		j3->stats.begin_wait_max_kind = kind;
+		j3->stats.begin_wait_max_flags = flags;
+	}
 
 	mutex_unlock(&j3->lock);
 
@@ -26104,7 +26119,7 @@ j3_commit(
 		start = sched_ticks();
 		while (j3->ops_active != 0 && j3_writable(ms))
 			j3_gate_sleep(j3, &j3->op_idle, 0);
-		waited = sched_ticks() - start;
+		waited = kern_ticks_to_us(sched_ticks() - start);
 		if (waited > j3->stats.drain_wait_max)
 			j3->stats.drain_wait_max = waited;
 		mutex_unlock(&j3->lock);
@@ -28081,6 +28096,11 @@ j3_reclaim_queue(
 	struct ufs_j3_reclaim *entry)
 {
 	struct ufs_j3 *j3;
+	struct ufs_ordered *run;
+	unsigned n;
+	unsigned from;
+	unsigned first;
+	unsigned pages;
 	int taken;
 
 	/* Takes an entry when the unlink took none. */
@@ -28103,6 +28123,33 @@ j3_reclaim_queue(
 		j3->stats.reclaim_lost++;
 		mutex_unlock(&j3->lock);
 		return 1;
+	}
+
+	/*
+	 * Settles the inode's runs of new blocks in the running transaction:
+	 * nothing reaches the blocks of a file without a name, and the seal
+	 * need not write zeroes over them before the worker frees them.
+	 */
+	for (n = 0; n < j3->ordered_count; n++) {
+		run = &j3->ordered[n];
+		if (run->ino == (uint64_t)inode->i_ino && run->generation == info(inode)->generation)
+			ufs_ordered_settle(run, 1, run->sector, run->sectors);
+	}
+
+	/*
+	 * Counts the inode's pages of the closed transaction's runs that still
+	 * need their bytes: that transaction may be sealed with the file still
+	 * named, so the seal writes zeroes over them.
+	 */
+	for (n = 0; n < j3->closed_ordered_count; n++) {
+		run = &j3->closed_ordered[n];
+		if (run->ino != (uint64_t)inode->i_ino || run->generation != info(inode)->generation)
+			continue;
+		from = 0;
+		while (ufs_ordered_unsettled(run, from, &first, &pages)) {
+			j3->stats.reclaim_closed_pages += pages;
+			from = first + pages;
+		}
 	}
 
 	/* Fills the entry from the in-core inode and queues it. */
