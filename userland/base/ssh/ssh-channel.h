@@ -62,7 +62,11 @@
  * Windows (RFC 4254 5.2): local_window is what the peer may still send
  * here, remote_window what this side may still send; window_size is the
  * window this side keeps up for the channel (SSH_CHANNEL_WINDOW, or the
- * size given to ssh_channel_open or ssh_channel_take_open).  Data beyond
+ * size given to ssh_channel_open or ssh_channel_take_open).  The local
+ * window is given back only for the received bytes the program has passed
+ * on (ssh_channel_consumed), so the local window, the bytes the program
+ * still keeps and the bytes passed on but not given back yet add up to
+ * window_size, and a program never keeps more than window_size.  Data beyond
  * the local window or longer than the announced maximum packet is a protocol
  * error (EPROTO).  A window adjustment that would take the window past
  * 2^32 - 1 is EPROTO (5.2 says the window must not be increased above
@@ -141,7 +145,9 @@ enum ssh_channel_state {
  *
  * local_id is this side's number (the slot index), remote_id the peer's.
  * remote_packet is the largest data packet the peer accepts.
- * window_size is the local window kept up (see the top).  The eof_
+ * window_size is the local window kept up (see the top), and
+ * local_consumed the received bytes the program passed on since the last
+ * WINDOW_ADJUST (given back with the next one).  The eof_
  * and close_ flags say which of those messages went which way; a channel
  * whose close went both ways is freed by ssh_channel_closed.  user is the
  * program's own state for the channel (not owned here).
@@ -154,6 +160,7 @@ struct ssh_channel {
 	uint32_t remote_window;
 	uint32_t remote_packet;
 	uint32_t window_size;
+	uint32_t local_consumed;
 	int eof_sent;
 	int eof_received;
 	int close_sent;
@@ -337,9 +344,13 @@ size_t ssh_channel_send_room(const struct ssh_channel *channel);
 
 /*
  * Tells the channel that the program has consumed size received bytes
- * (written them on), and, when the local window has fallen below half of
- * window_size, appends WINDOW_ADJUST bringing it back to window_size.  (A program that cannot pass data on yet does not
- * call this, so the peer stops when the window is used up.)
+ * (written them on), and, once the bytes consumed since the last
+ * adjustment reach half of window_size, appends WINDOW_ADJUST giving
+ * exactly those bytes back.  Only consumed bytes return to the window, so
+ * a program that falls behind keeps at most window_size bytes and the peer
+ * stops until it catches up.  Each consumed byte is reported once, as it
+ * is passed on; more than was received and not yet reported counts only
+ * as that much.
  */
 void ssh_channel_consumed(struct ssh_channel *channel, size_t size, struct ssh_buf *out);
 

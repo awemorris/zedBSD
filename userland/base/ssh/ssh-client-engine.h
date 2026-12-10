@@ -37,11 +37,10 @@
  * when the server would take the key.  The engine keeps no passphrase.
  *
  * The received data of the session is handed out as it comes
- * (SSH_ENGINE_DATA); the channel's window is given back only while the
- * caller holds less than half a window of it not yet reported used with
- * ssh_engine_consumed, so the server stops when the caller falls behind
- * and the caller never holds more than one and a half windows
- * (SSH_CHANNEL_WINDOW).
+ * (SSH_ENGINE_DATA); the channel's window is given back only for what
+ * the caller reported used with ssh_engine_consumed, so the server stops
+ * when the caller falls behind and the caller never holds more than one
+ * window (SSH_CHANNEL_WINDOW).
  *
  * X11 forwarding (options x11): the session asks for it with x11-req
  * after its terminal and before the shell or the command, giving the
@@ -121,7 +120,7 @@
 /* The number of the session channel in the channel calls and events (the first channel opened). */
 #define SSH_ENGINE_SESSION_CHANNEL	0U
 
-/* The window of an X11 channel (128 KiB): what the caller holds of one is at most one and a half of it. */
+/* The window of an X11 channel (128 KiB): what the caller holds of one is at most the window. */
 #define SSH_ENGINE_X11_WINDOW		(128U * 1024U)
 
 /* The length of the fake MIT-MAGIC-COOKIE-1 in hexadecimal digits (16 bytes). */
@@ -130,7 +129,7 @@
 /* The longest originator address of an X11 or forwarded channel kept for its event (a longer one is cut). */
 #define SSH_ENGINE_ADDRESS_MAX		64U
 
-/* The window of a forwarded TCP channel (512 KiB): what the caller holds of one is at most one and a half of it. */
+/* The window of a forwarded TCP channel (512 KiB): what the caller holds of one is at most the window. */
 #define SSH_ENGINE_FORWARD_WINDOW	(512U * 1024U)
 
 /* The most remote forwardings (tcpip-forward) one connection asks for. */

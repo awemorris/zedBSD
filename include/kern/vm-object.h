@@ -37,7 +37,10 @@ struct writeback_ticket;
  * bytes in it, before the page is published.  WRITEBACK: a write-back pass
  * holds the page while it carries the bytes to the disk; the bytes do not
  * change meanwhile.  WRITE_FAILED, only with WRITEBACK: the pass that holds
- * the page failed to write it.
+ * the page failed to write it.  STORED, only with DIRTY: a store through a
+ * mapping changed the page since it was last clean, so its write-back is the
+ * file's content change and stamps the file's modification time; a page only
+ * write() dirtied was stamped by that write() already.
  */
 #define VM_OBJECT_PAGE_DIRTY	0x0001U
 #define VM_OBJECT_PAGE_BUSY	0x0002U
@@ -46,6 +49,7 @@ struct writeback_ticket;
 #define VM_OBJECT_PAGE_ORPHANED	0x0010U
 #define VM_OBJECT_PAGE_FILL	0x0020U
 #define VM_OBJECT_PAGE_WRITE_FAILED	0x0040U
+#define VM_OBJECT_PAGE_STORED	0x0080U
 
 #define VM_OBJECT_RETAINED_WRITEBACK	0x00000001U
 #define VM_OBJECT_DETACHING	0x00000002U

@@ -119,6 +119,10 @@
 #include <drivers/ethernet/rtl8125.h>
 #endif
 
+#if CONFIG_DRIVER_PCI_RTL8168
+#include <drivers/ethernet/rtl8168.h>
+#endif
+
 #if CONFIG_DRIVER_PCI_VENUS
 #include <drivers/pci/pci-venus.h>
 #endif
@@ -218,6 +222,11 @@ kern_driver_startup_pci_devices(
 #if CONFIG_DRIVER_PCI_RTL8125
 	if (drv_pci_rtl8125_driver_register() != 0)
 		kern_logf("pci: RTL8125 driver registration failed\n");
+#endif
+
+#if CONFIG_DRIVER_PCI_RTL8168
+	if (drv_pci_rtl8168_driver_register() != 0)
+		kern_logf("pci: RTL8168 driver registration failed\n");
 #endif
 
 #if CONFIG_DRIVER_PCI_LPSS_I2C

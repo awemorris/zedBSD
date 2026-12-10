@@ -20,6 +20,8 @@
 #include <drivers/generic/dma.h>
 #include <drivers/pci/pci.h>
 #include <kern/lock.h>
+#include <kern/text-display.h>
+#include <kern/waitq.h>
 
 #include <uapi/gpu-display.h>
 
@@ -544,8 +546,9 @@ struct nvrtx_memory_state {
  * display's objects in.  The masks say which heads, windows and outputs the
  * hardware has and which heads the firmware (GOP) lit; the output the driver
  * drives (its head, display id, SOR and protocol, found when out_found is
- * set) is, for now, the first lit head's.  The flags say
- * which resource-manager objects exist, so the stop frees only those.
+ * set) is the first lit head's, or one the driver lights itself (source).
+ * The flags say which resource-manager objects exist, so the stop frees only
+ * those.
  *
  * takeover adds the core channel and the head's first window channel (their
  * push buffers in system memory, kept until the GSP has stopped), the
@@ -558,6 +561,19 @@ struct nvrtx_memory_state {
  * driver sent without waiting (a cursor's) may not have finished, cleared
  * once its notifier says it has.  Both are the GPU device's, under its lock.
  */
+/*
+ * How the driver came by the output it drives: the head the firmware lit
+ * with its console kept (FIRMWARE), the head the firmware lit without a
+ * console the driver can show (LIT), or an output the driver lit itself
+ * (COLD); NONE until takeover drives one.
+ */
+enum nvrtx_disp_source {
+	NVRTX_DISP_SOURCE_NONE = 0,
+	NVRTX_DISP_SOURCE_FIRMWARE,
+	NVRTX_DISP_SOURCE_LIT,
+	NVRTX_DISP_SOURCE_COLD
+};
+
 struct nvrtx_display_state {
 	uint64_t instance;
 	uint32_t head_count;
@@ -570,6 +586,7 @@ struct nvrtx_display_state {
 	 * protocol of that output are known.
 	 */
 	int out_found;
+	enum nvrtx_disp_source source;
 	uint32_t out_head;
 	uint32_t out_display_id;
 	uint32_t out_sor;
@@ -674,7 +691,8 @@ struct nvrtx_display_state {
 	uint32_t view_in;
 	/* The surface the window was last flipped to (what a failed mode change goes back to). */
 	struct nvrtx_disp_surface shown;
-	uint32_t assigned_sor;
+	/* The SORs the resource manager assigned to the output driven (one bit each). */
+	uint32_t assigned_sors;
 	struct nvrtx_disp_surface surfaces[2];
 	struct nvrtx_bo surface_objects[2];
 	int core_made;
@@ -686,6 +704,64 @@ struct nvrtx_display_state {
 	 * (gpu-device) may take the display.
 	 */
 	int taken;
+
+	/*
+	 * The console's copy (the service thread's, display/hotplug.c) on a
+	 * head the driver lit or took without the firmware's console:
+	 * surface_objects[0] is mapped for the CPU (mirror_ready), holds
+	 * mirror_width by mirror_height pixels of mirror_pitch bytes a row; the
+	 * snapshot of the kernel's text is drawn in RAM (mirror_staging,
+	 * mirror_staging_bytes of it), each row of the surface has the hash of
+	 * what was last written to it (mirror_hashes, valid for rows of
+	 * mirror_hashed_width pixels), and mirror_text is the text's generation
+	 * last copied (mirror_copied once one was).  Only the service thread
+	 * touches them after takeover, under the node's present lock.
+	 */
+	int mirror_ready;
+	uint32_t mirror_width;
+	uint32_t mirror_height;
+	uint32_t mirror_pitch;
+	uint32_t *mirror_staging;
+	size_t mirror_staging_bytes;
+	uint64_t *mirror_hashes;
+	uint32_t mirror_hashed_width;
+	uint32_t mirror_text;
+	int mirror_copied;
+	uint64_t mirror_last_us;
+
+	/*
+	 * The display's service thread: its leaf lock (LOCK_RANK_POLL) and
+	 * wait queue, made by display-client before any event can come
+	 * (service_ready); the kernel text's notification link
+	 * (service_observing once registered); the stop's request and the
+	 * thread's running flag (atomic).  The events the GSP's messages name
+	 * are ORed into pending_plug, pending_unplug and pending_irq (atomic;
+	 * the message's reader writes them, the service takes them);
+	 * events_shown counts the messages said in the log.
+	 */
+	struct spinlock service_lock;
+	struct wait_queue service_queue;
+	struct kern_text_observer service_observer;
+	int service_ready;
+	int service_observing;
+	int service_stop;
+	int service_running;
+	uint32_t pending_plug;
+	uint32_t pending_unplug;
+	uint32_t pending_irq;
+	uint32_t events_shown;
+
+	/*
+	 * The driven output's monitor as the service knows it: whether it is
+	 * there (GPU_DISPLAY_CONNECTED), when the service last lit it (lit_us,
+	 * 0 for never), the hotplug state machine's tries,
+	 * and the display's topology sequence (from one; written under the
+	 * node's lock, read atomically by the events operation).
+	 */
+	int sink_there;
+	uint64_t lit_us;
+	struct nvrtx_disp_hotplug_state hotplug;
+	uint64_t topology;
 };
 
 /*
@@ -1004,7 +1080,13 @@ int nvrtx_display_hdmi(struct nvrtx_gpu *gpu);
 void nvrtx_display_modes(struct nvrtx_gpu *gpu);
 int nvrtx_display_edid_rm(struct nvrtx_gpu *gpu, uint32_t index, uint8_t *edid, uint32_t capacity, uint32_t *length);
 void nvrtx_display_edid_keep(struct nvrtx_gpu *gpu, uint32_t index, const uint8_t *edid, uint32_t size, const char *source);
+int nvrtx_display_sink(struct nvrtx_gpu *gpu, uint32_t index);
+int nvrtx_display_assign_sor(struct nvrtx_gpu *gpu, uint32_t index, uint32_t exclude_mask, uint32_t *sor);
 void nvrtx_display_stop(struct nvrtx_gpu *gpu);
+int nvrtx_display_connect_state(struct nvrtx_gpu *gpu, uint32_t mask, uint32_t *connected);
+void nvrtx_display_service_init(struct nvrtx_gpu *gpu);
+void nvrtx_display_post_event(struct nvrtx_gpu *gpu, const uint8_t *payload, size_t length);
+void nvrtx_display_service_wake(struct nvrtx_gpu *gpu);
 
 int nvrtx_dp_probe(struct nvrtx_gpu *gpu, uint32_t index);
 int nvrtx_dp_link_on(struct nvrtx_gpu *gpu, uint32_t index, const struct nvrtx_dp_link *link);
@@ -1012,7 +1094,7 @@ void nvrtx_dp_link_off(struct nvrtx_gpu *gpu, uint32_t index);
 int nvrtx_dp_link_read(struct nvrtx_gpu *gpu, uint32_t index, struct nvrtx_dp_link *link, int *enhanced);
 int nvrtx_dp_stream(struct nvrtx_gpu *gpu, uint32_t head, uint32_t sor, uint32_t protocol, const struct nvrtx_disp_timing *timing, const struct nvrtx_dp_link *link);
 int nvrtx_dp_check(struct nvrtx_gpu *gpu, uint32_t index, uint32_t lanes, uint8_t *sink_status);
-int nvrtx_dp_irq(struct nvrtx_gpu *gpu, uint32_t index, int *gone, int *retrain);
+int nvrtx_dp_request(struct nvrtx_gpu *gpu, uint32_t index, struct nvrtx_disp_hotplug_request *request);
 
 int nvrtx_scanout_start(struct nvrtx_gpu *gpu);
 int nvrtx_scanout_frame(struct nvrtx_gpu *gpu, const struct nvrtx_disp_surface *surface);
@@ -1020,6 +1102,8 @@ int nvrtx_scanout_frame_send(struct nvrtx_gpu *gpu, const struct nvrtx_disp_surf
 int nvrtx_scanout_frame_wait(struct nvrtx_gpu *gpu, uint32_t notifier);
 int nvrtx_scanout_retime(struct nvrtx_gpu *gpu, const struct nvrtx_disp_timing *timing, const struct nvrtx_disp_surface *surface);
 void nvrtx_scanout_stop(struct nvrtx_gpu *gpu);
+void nvrtx_scanout_dark(struct nvrtx_gpu *gpu);
+int nvrtx_scanout_relight(struct nvrtx_gpu *gpu, const struct nvrtx_disp_surface *surface);
 void nvrtx_scanout_release(struct nvrtx_gpu *gpu);
 int nvrtx_scanout_cursor_start(struct nvrtx_gpu *gpu);
 int nvrtx_scanout_cursor_show(struct nvrtx_gpu *gpu, uint64_t offset, uint32_t point);

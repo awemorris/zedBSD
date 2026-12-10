@@ -201,7 +201,7 @@
 #define RTL_COMMAND_RESET		0x10U
 #define RTL_COMMAND_STOP_REQUEST	0x80U
 #define RTL_TX_CONFIG_VERSION_MASK	0x7cf00000U
-#define RTL_RX_CONFIG_ACCEPT_MASK	0x0000003fU
+#define RTL_RX_CONFIG_FILTER_MASK	0x0000003fU
 #define RTL_CONFIG_LOCK_WRITABLE	0xc0U
 #define RTL_OCP_DATA_MASK		0x0000ffffU
 #define RTL_OCP_BUSY			0x80000000U
@@ -552,7 +552,7 @@ struct rtl_phy_step {
 };
 
 /* One write of a PCI Express PHY (EPHY) table. */
-struct rtl_ephy_write {
+struct rtl_pcie_phy_step {
 	uint16_t reg;
 	uint16_t value;
 };
@@ -722,7 +722,7 @@ static const struct rtl_chip rtl_chips[] = {
  *
  * Values referenced: OpenBSD sys/dev/pci/if_rgereg.h 1.20 (mac_r27_ephy).
  */
-static const struct rtl_ephy_write rtl_ephy_8127[] = {
+static const struct rtl_pcie_phy_step rtl_ephy_8127[] = {
 	{ 0x8088, 0x0064 }, { 0x8488, 0x0064 }, { 0x8888, 0x0064 },
 	{ 0x8c88, 0x0064 }, { 0x8188, 0x0064 }, { 0x8588, 0x0064 },
 	{ 0x8988, 0x0064 }, { 0x8d88, 0x0064 }, { 0x808c, 0x09b0 },
@@ -994,7 +994,7 @@ static const struct rtl_phy_step rtl_phy_8127[] = {
  * Values referenced: FreeBSD sys/dev/rge/if_rge_microcode.h, main
  * 8fa55fdcae4ecbd2ec13ef91cc9d172095e21189 (mac_r25_ephy).
  */
-static const struct rtl_ephy_write rtl_ephy_8125[] = {
+static const struct rtl_pcie_phy_step rtl_ephy_8125[] = {
 	{ 0x0004, 0xd000 }, { 0x000a, 0x8653 }, { 0x0023, 0xab66 },
 	{ 0x0020, 0x9455 }, { 0x0021, 0x99ff }, { 0x0029, 0xfe04 },
 	{ 0x0044, 0xd000 }, { 0x004a, 0x8653 }, { 0x0063, 0xab66 },
@@ -1007,7 +1007,7 @@ static const struct rtl_ephy_write rtl_ephy_8125[] = {
  * Values referenced: FreeBSD sys/dev/rge/if_rge_microcode.h, main
  * 8fa55fdcae4ecbd2ec13ef91cc9d172095e21189 (mac_r25b_ephy).
  */
-static const struct rtl_ephy_write rtl_ephy_8125b[] = {
+static const struct rtl_pcie_phy_step rtl_ephy_8125b[] = {
 	{ 0x000b, 0xa908 }, { 0x001e, 0x20eb }, { 0x0022, 0x0023 },
 	{ 0x0002, 0x60c2 }, { 0x0029, 0xff00 }, { 0x004b, 0xa908 },
 	{ 0x005e, 0x28eb }, { 0x0062, 0x0023 }, { 0x0042, 0x60c2 },
@@ -1820,14 +1820,14 @@ static const struct drv_pci_id rtl_pci_ids[] = {
 	},
 };
 
-static int rtl_attach(struct drv_pci_device *pci, const struct drv_pci_id *id);
+static int rtl8125_attach(struct drv_pci_device *pci, const struct drv_pci_id *id);
 
 /* The PCI driver of the family. */
 static struct drv_pci_driver rtl_pci_driver = {
 	.name = "rtl8125",
 	.ids = rtl_pci_ids,
 	.id_count = sizeof(rtl_pci_ids) / sizeof(rtl_pci_ids[0]),
-	.attach = rtl_attach,
+	.attach = rtl8125_attach,
 };
 
 /*
@@ -1838,17 +1838,17 @@ static struct drv_pci_driver rtl_pci_driver = {
  */
 static struct rtl_device rtl_devices[RTL_MAX_DEVICES];
 
-static int rtl_open(struct net_device *net);
-static void rtl_close(struct net_device *net);
-static int rtl_transmit(struct net_device *net, struct packet_buf *packet);
-static unsigned rtl_poll(struct net_device *net, unsigned budget);
+static int rtl8125_open(struct net_device *net);
+static void rtl8125_close(struct net_device *net);
+static int rtl8125_transmit(struct net_device *net, struct packet_buf *packet);
+static unsigned rtl8125_poll(struct net_device *net, unsigned budget);
 
 /* The network callbacks. */
 static const struct net_device_ops rtl_operations = {
-	rtl_open,
-	rtl_close,
-	rtl_transmit,
-	rtl_poll,
+	rtl8125_open,
+	rtl8125_close,
+	rtl8125_transmit,
+	rtl8125_poll,
 	NULL,
 	NULL,
 	NULL
@@ -1862,14 +1862,14 @@ static void write32(struct rtl_device *device, uint32_t offset, uint32_t value);
 static void write16(struct rtl_device *device, uint32_t offset, uint16_t value);
 static void clear16(struct rtl_device *device, uint32_t offset, uint16_t bits);
 static void clear32(struct rtl_device *device, uint32_t offset, uint32_t bits);
-static void mac_ocp_set(struct rtl_device *device, uint16_t reg, uint16_t bits);
-static void mac_ocp_modify(struct rtl_device *device, uint16_t reg, uint16_t mask, uint16_t value);
+static void mac_space_set(struct rtl_device *device, uint16_t reg, uint16_t bits);
+static void mac_space_modify(struct rtl_device *device, uint16_t reg, uint16_t mask, uint16_t value);
 static int allocate_rings(struct rtl_device *device);
 static void prepare_rings(struct rtl_device *device);
 static void arm_rx_slot(struct rtl_device *device, unsigned slot);
 static void configure_mac(struct rtl_device *device);
 static void configure_rings_and_pcie(struct rtl_device *device);
-static void configure_mac_ocp(struct rtl_device *device);
+static void configure_mac_space(struct rtl_device *device);
 static void configure_interrupt_type(struct rtl_device *device);
 static void configure_receiver(struct rtl_device *device);
 static void stop_controller(struct rtl_device *device);
@@ -1881,24 +1881,24 @@ static uint32_t rx_checksum_flags(uint32_t extended);
 static void report_tx_errors(struct net_device *net, unsigned errors);
 static void set8(struct rtl_device *device, uint32_t offset, uint8_t bits);
 static void clear8(struct rtl_device *device, uint32_t offset, uint8_t bits);
-static int phy_ocp_modify(struct rtl_device *device, uint16_t reg, uint16_t mask, uint16_t value);
+static int phy_space_modify(struct rtl_device *device, uint16_t reg, uint16_t mask, uint16_t value);
 static int mii_read(struct rtl_device *device, unsigned reg, uint16_t *value);
 static int mii_write(struct rtl_device *device, unsigned reg, uint16_t value);
-static uint32_t csi_read(struct rtl_device *device, uint32_t reg);
-static void csi_write(struct rtl_device *device, uint32_t reg, uint32_t value);
-static void ephy_write(struct rtl_device *device, uint16_t reg, uint16_t value);
+static uint32_t config_window_read(struct rtl_device *device, uint32_t reg);
+static void config_window_write(struct rtl_device *device, uint32_t reg, uint32_t value);
+static void pcie_phy_write(struct rtl_device *device, uint16_t reg, uint16_t value);
 static int run_phy_steps(struct rtl_device *device, const struct rtl_phy_step *steps, unsigned count);
 static int set_phy_patch_mode(struct rtl_device *device, int enter);
-static uint16_t ephy_read(struct rtl_device *device, uint16_t reg);
-static void ephy_modify(struct rtl_device *device, uint16_t reg, uint16_t mask, uint16_t value);
-static void configure_ephy_8125(struct rtl_device *device);
+static uint16_t pcie_phy_read(struct rtl_device *device, uint16_t reg);
+static void pcie_phy_modify(struct rtl_device *device, uint16_t reg, uint16_t mask, uint16_t value);
+static void configure_pcie_phy_8125(struct rtl_device *device);
 static int phy_steps_of(const struct rtl_device *device, const struct rtl_phy_step **steps, unsigned *count);
 static int bring_up_link(struct rtl_device *device);
 static int power_up_phy(struct rtl_device *device);
-static void disable_clock_request(struct rtl_device *device);
+static void clear_clock_request(struct rtl_device *device);
 static void stop_mac_mcu(struct rtl_device *device);
 static void configure_hardware(struct rtl_device *device);
-static void configure_ephy(struct rtl_device *device);
+static void configure_pcie_phy(struct rtl_device *device);
 static int reset_phy(struct rtl_device *device);
 static int configure_phy(struct rtl_device *device);
 static int disable_eee(struct rtl_device *device);
@@ -1915,12 +1915,12 @@ static void profile_transmit(struct rtl_device *device, uint64_t started, int in
 static void profile_report(struct rtl_device *device);
 static uint64_t profile_microseconds(const struct rtl_device *device, uint64_t time);
 static int profile_missed(struct rtl_device *device, uint16_t *missed);
-static uint16_t mac_ocp_read(struct rtl_device *device, uint16_t reg);
-static void mac_ocp_write(struct rtl_device *device, uint16_t reg, uint16_t value);
-static void mac_ocp_clear(struct rtl_device *device, uint16_t reg, uint16_t bits);
-static int phy_ocp_read(struct rtl_device *device, uint16_t reg, uint16_t *value);
-static int phy_ocp_write(struct rtl_device *device, uint16_t reg, uint16_t value);
-static int phy_ocp_clear(struct rtl_device *device, uint16_t reg, uint16_t bits);
+static uint16_t mac_space_read(struct rtl_device *device, uint16_t reg);
+static void mac_space_write(struct rtl_device *device, uint16_t reg, uint16_t value);
+static void mac_space_clear(struct rtl_device *device, uint16_t reg, uint16_t bits);
+static int phy_space_read(struct rtl_device *device, uint16_t reg, uint16_t *value);
+static int phy_space_write(struct rtl_device *device, uint16_t reg, uint16_t value);
+static int phy_space_clear(struct rtl_device *device, uint16_t reg, uint16_t bits);
 static struct rtl_device *take_slot(void);
 static void release_unpublished(struct rtl_device *device);
 static int map_registers(struct rtl_device *device);
@@ -1933,7 +1933,7 @@ static void wait_twi_ready(struct rtl_device *device);
 static int hand_back_phy(struct rtl_device *device);
 static void read_station_address(struct rtl_device *device);
 static int setup_interrupt(struct rtl_device *device);
-static int rtl_interrupt(void *argument);
+static int rtl8125_interrupt(void *argument);
 static int publish_interface(struct rtl_device *device);
 
 /*
@@ -1961,7 +1961,7 @@ drv_pci_rtl8125_driver_register(
  * rge_chipinit, rge_hw_reset).
  */
 static int
-rtl_attach(
+rtl8125_attach(
 	struct drv_pci_device *pci,
 	const struct drv_pci_id *id)
 {
@@ -2185,7 +2185,7 @@ clear32(
  * (rge_read_mac_ocp).
  */
 static uint16_t
-mac_ocp_read(
+mac_space_read(
 	struct rtl_device *device,
 	uint16_t reg)
 {
@@ -2207,7 +2207,7 @@ mac_ocp_read(
  * (rge_write_mac_ocp).
  */
 static void
-mac_ocp_write(
+mac_space_write(
 	struct rtl_device *device,
 	uint16_t reg,
 	uint16_t value)
@@ -2223,7 +2223,7 @@ mac_ocp_write(
 
 /* Clears bits of one register of the MAC's OCP space. */
 static void
-mac_ocp_clear(
+mac_space_clear(
 	struct rtl_device *device,
 	uint16_t reg,
 	uint16_t bits)
@@ -2231,13 +2231,13 @@ mac_ocp_clear(
 	uint16_t value;
 
 	/* Writes the register back without the bits. */
-	value = mac_ocp_read(device, reg);
-	mac_ocp_write(device, reg, (uint16_t)(value & ~bits));
+	value = mac_space_read(device, reg);
+	mac_space_write(device, reg, (uint16_t)(value & ~bits));
 }
 
 /* Sets bits of one register of the MAC's OCP space. */
 static void
-mac_ocp_set(
+mac_space_set(
 	struct rtl_device *device,
 	uint16_t reg,
 	uint16_t bits)
@@ -2245,13 +2245,13 @@ mac_ocp_set(
 	uint16_t value;
 
 	/* Writes the register back with the bits. */
-	value = mac_ocp_read(device, reg);
-	mac_ocp_write(device, reg, (uint16_t)(value | bits));
+	value = mac_space_read(device, reg);
+	mac_space_write(device, reg, (uint16_t)(value | bits));
 }
 
 /* Clears the mask bits and sets the value bits of one register of the MAC's OCP space. */
 static void
-mac_ocp_modify(
+mac_space_modify(
 	struct rtl_device *device,
 	uint16_t reg,
 	uint16_t mask,
@@ -2260,8 +2260,8 @@ mac_ocp_modify(
 	uint16_t current;
 
 	/* Writes the register back changed. */
-	current = mac_ocp_read(device, reg);
-	mac_ocp_write(device, reg, (uint16_t)((current & ~mask) | value));
+	current = mac_space_read(device, reg);
+	mac_space_write(device, reg, (uint16_t)((current & ~mask) | value));
 }
 
 /*
@@ -2273,7 +2273,7 @@ mac_ocp_modify(
  * (rge_read_phy_ocp).
  */
 static int
-phy_ocp_read(
+phy_space_read(
 	struct rtl_device *device,
 	uint16_t reg,
 	uint16_t *value)
@@ -2310,7 +2310,7 @@ phy_ocp_read(
  * (rge_write_phy_ocp).
  */
 static int
-phy_ocp_write(
+phy_space_write(
 	struct rtl_device *device,
 	uint16_t reg,
 	uint16_t value)
@@ -2340,7 +2340,7 @@ phy_ocp_write(
 
 /* Clears bits of one register of the PHY's OCP space. */
 static int
-phy_ocp_clear(
+phy_space_clear(
 	struct rtl_device *device,
 	uint16_t reg,
 	uint16_t bits)
@@ -2349,12 +2349,12 @@ phy_ocp_clear(
 	int error;
 
 	/* Reads the register. */
-	error = phy_ocp_read(device, reg, &value);
+	error = phy_space_read(device, reg, &value);
 	if (error != 0)
 		return error;
 
 	/* Writes it back without the bits. */
-	error = phy_ocp_write(device, reg, (uint16_t)(value & ~bits));
+	error = phy_space_write(device, reg, (uint16_t)(value & ~bits));
 	if (error != 0)
 		return error;
 
@@ -2524,7 +2524,7 @@ identify_chip(
 	/* Tells the RTL8127's SFP+ part from the copper one. */
 	device->fiber = 0U;
 	if (device->chip->family == RTL_FAMILY_8127) {
-		port = mac_ocp_read(device, RTL_MAC_OCP_PORT_TYPE);
+		port = mac_space_read(device, RTL_MAC_OCP_PORT_TYPE);
 		if (port == RTL_MAC_OCP_PORT_TYPE_FIBER)
 			device->fiber = 1U;
 	}
@@ -2604,7 +2604,7 @@ reset_controller(
 
 	/* Stops accepting frames of every kind. */
 	config = read32(device, RTL_REG_RX_CONFIG);
-	write32(device, RTL_REG_RX_CONFIG, config & ~RTL_RX_CONFIG_ACCEPT_MASK);
+	write32(device, RTL_REG_RX_CONFIG, config & ~RTL_RX_CONFIG_FILTER_MASK);
 
 	/* Gates the receive data path. */
 	command = read8(device, RTL_REG_POWER_SWITCH);
@@ -2671,7 +2671,7 @@ exit_out_of_band(
 	int error;
 
 	/* Turns the firmware's wake-on-LAN agent off. */
-	mac_ocp_write(device, RTL_MAC_OCP_REALWOW, RTL_MAC_OCP_REALWOW_OFF);
+	mac_space_write(device, RTL_MAC_OCP_REALWOW, RTL_MAC_OCP_REALWOW_OFF);
 
 	/* Resets the MAC. */
 	error = reset_controller(device);
@@ -2681,17 +2681,17 @@ exit_out_of_band(
 	/* Leaves out-of-band mode. */
 	mcu = read8(device, RTL_REG_MCU_COMMAND);
 	write8(device, RTL_REG_MCU_COMMAND, (uint8_t)(mcu & ~RTL_MCU_OUT_OF_BAND));
-	mac_ocp_clear(device, RTL_MAC_OCP_OOB_CONTROL, RTL_MAC_OCP_OOB_CONTROL_BIT);
+	mac_space_clear(device, RTL_MAC_OCP_OOB_CONTROL, RTL_MAC_OCP_OOB_CONTROL_BIT);
 	wait_twi_ready(device);
 
 	/* Hands the MAC's management back to the driver. */
-	mac_ocp_write(device, RTL_MAC_OCP_HANDOFF_A, RTL_MAC_OCP_HANDOFF_A_VALUE);
-	mac_ocp_write(device, RTL_MAC_OCP_HANDOFF_B, RTL_MAC_OCP_HANDOFF_B_VALUE);
-	mac_ocp_write(device, RTL_MAC_OCP_HANDOFF_C, RTL_MAC_OCP_HANDOFF_C_VALUE);
+	mac_space_write(device, RTL_MAC_OCP_HANDOFF_A, RTL_MAC_OCP_HANDOFF_A_VALUE);
+	mac_space_write(device, RTL_MAC_OCP_HANDOFF_B, RTL_MAC_OCP_HANDOFF_B_VALUE);
+	mac_space_write(device, RTL_MAC_OCP_HANDOFF_C, RTL_MAC_OCP_HANDOFF_C_VALUE);
 	wait_twi_ready(device);
 
 	/* Brings the PHY back from the firmware's power saving when it is there. */
-	ups = mac_ocp_read(device, RTL_MAC_OCP_UPS);
+	ups = mac_space_read(device, RTL_MAC_OCP_UPS);
 	if ((ups & RTL_MAC_OCP_UPS_RESUME) != 0) {
 		error = hand_back_phy(device);
 		if (error != 0)
@@ -2738,7 +2738,7 @@ hand_back_phy(
 	/* Waits for the PHY to report it is handed back; the clears follow either way. */
 	for (poll = 0; poll < RTL_PHY_STATE_POLLS; poll++) {
 		/* A PHY that does not answer ends the wait. */
-		error = phy_ocp_read(device, RTL_PHY_OCP_STATE, &state);
+		error = phy_space_read(device, RTL_PHY_OCP_STATE, &state);
 		if (error != 0)
 			return error;
 
@@ -2751,17 +2751,17 @@ hand_back_phy(
 	}
 
 	/* Clears the MAC's resume mark. */
-	mac_ocp_clear(device, RTL_MAC_OCP_UPS, RTL_MAC_OCP_UPS_RESUME);
+	mac_space_clear(device, RTL_MAC_OCP_UPS, RTL_MAC_OCP_UPS_RESUME);
 
 	/* Clears the PHY's marks; the first RTL8125 has only the second. */
 	if (device->chip->family != RTL_FAMILY_8125) {
-		error = phy_ocp_clear(device, RTL_PHY_OCP_UPS_A, RTL_PHY_OCP_UPS_A_BIT);
+		error = phy_space_clear(device, RTL_PHY_OCP_UPS_A, RTL_PHY_OCP_UPS_A_BIT);
 		if (error != 0)
 			return error;
 	}
 
 	/* Clears the mark every member has. */
-	error = phy_ocp_clear(device, RTL_PHY_OCP_UPS_B, RTL_PHY_OCP_UPS_B_BITS);
+	error = phy_space_clear(device, RTL_PHY_OCP_UPS_B, RTL_PHY_OCP_UPS_B_BITS);
 	if (error != 0)
 		return error;
 
@@ -2835,7 +2835,7 @@ setup_interrupt(
 	/* Connects the handler. */
 	error = drv_pci_device_establish_irq(device->pci,
 					     &device->irq,
-					     rtl_interrupt,
+					     rtl8125_interrupt,
 					     device,
 					     "rtl8125",
 					     &device->irq_cookie);
@@ -2859,7 +2859,7 @@ setup_interrupt(
  * 8fa55fdcae4ecbd2ec13ef91cc9d172095e21189 (rge_intr_msi).
  */
 static int
-rtl_interrupt(
+rtl8125_interrupt(
 	void *argument)
 {
 	struct rtl_device *device;
@@ -2960,7 +2960,7 @@ publish_interface(
  * 8fa55fdcae4ecbd2ec13ef91cc9d172095e21189 (rge_init_locked).
  */
 static int
-rtl_open(
+rtl8125_open(
 	struct net_device *net)
 {
 	struct rtl_device *device;
@@ -3024,7 +3024,7 @@ rtl_open(
  * 8fa55fdcae4ecbd2ec13ef91cc9d172095e21189 (rge_stop_locked).
  */
 static void
-rtl_close(
+rtl8125_close(
 	struct net_device *net)
 {
 	struct rtl_device *device;
@@ -3076,7 +3076,7 @@ rtl_close(
  * 8fa55fdcae4ecbd2ec13ef91cc9d172095e21189 (rge_encap, rge_txstart).
  */
 static int
-rtl_transmit(
+rtl8125_transmit(
 	struct net_device *net,
 	struct packet_buf *packet)
 {
@@ -3228,7 +3228,7 @@ rtl_transmit(
  * to the budget's frames, and lets the controller interrupt again.
  */
 static unsigned
-rtl_poll(
+rtl8125_poll(
 	struct net_device *net,
 	unsigned budget)
 {
@@ -3442,14 +3442,14 @@ configure_mac(
 
 	/* Keeps the link out of CLKREQ power saving. */
 	clear8(device, RTL_REG_MISC_F1, RTL_MISC_F1_BIT);
-	disable_clock_request(device);
+	clear_clock_request(device);
 	write16(device, RTL_REG_EEE_TX_IDLE, (uint16_t)RTL_EEE_TX_IDLE_VALUE);
 
 	/* Tells the controller where the rings are and how the function behaves on the link. */
 	configure_rings_and_pcie(device);
 
 	/* Applies the MAC's internal settings. */
-	configure_mac_ocp(device);
+	configure_mac_space(device);
 
 	/* Runs the interrupts unmoderated on one vector. */
 	configure_interrupt_type(device);
@@ -3458,7 +3458,7 @@ configure_mac(
 	configure_receiver(device);
 
 	/* Keeps CLKREQ off and locks the configuration registers again. */
-	disable_clock_request(device);
+	clear_clock_request(device);
 	clear8(device, RTL_REG_CONFIG_LOCK, RTL_CONFIG_LOCK_WRITABLE);
 	kern_usleep_range(10U, 10U);
 }
@@ -3506,14 +3506,14 @@ configure_rings_and_pcie(
 	write32(device, RTL_REG_TX_CONFIG, RTL_TX_CONFIG_START);
 
 	/* Sets the function's PCI Express settings in its configuration space. */
-	value = csi_read(device, 0x070cU) & ~0x3f000000U;
-	csi_write(device, 0x070cU, value | 0x27000000U);
+	value = config_window_read(device, 0x070cU) & ~0x3f000000U;
+	config_window_write(device, 0x070cU, value | 0x27000000U);
 
 	/* Sets the link's L1 timeout or latency tolerance as the member needs. */
 	if (device->chip->family == RTL_FAMILY_8126 || device->chip->family == RTL_FAMILY_8127) {
 		/* Turns the L1 timeout off. */
-		value = csi_read(device, 0x0890U) & ~0x00000001U;
-		csi_write(device, 0x0890U, value);
+		value = config_window_read(device, 0x0890U) & ~0x00000001U;
+		config_window_write(device, 0x0890U, value);
 	} else if (device->chip->family != RTL_FAMILY_8125D) {
 		/* Sets the older parts' latency tolerance. */
 		write16(device, RTL_REG_LTR_8125, 0x221bU);
@@ -3538,7 +3538,7 @@ configure_rings_and_pcie(
  * 0xd40c, which the FreeBSD driver writes through the PHY's window).
  */
 static void
-configure_mac_ocp(
+configure_mac_space(
 	struct rtl_device *device)
 {
 	enum rtl_family family;
@@ -3546,24 +3546,24 @@ configure_mac_ocp(
 
 	/* Opens the MAC's filters fully. */
 	family = device->chip->family;
-	mac_ocp_write(device, 0xc140U, 0xffffU);
-	mac_ocp_write(device, 0xc142U, 0xffffU);
+	mac_space_write(device, 0xc140U, 0xffffU);
+	mac_space_write(device, 0xc142U, 0xffffU);
 
 	/* Selects the 32-byte descriptors. */
-	mac_ocp_set(device, 0xeb58U, 0x0001U);
+	mac_space_set(device, 0xeb58U, 0x0001U);
 
 	/* Clears the descriptor mode bits of the RTL8126 and RTL8127, and the RTL8127's further ones. */
 	if (family == RTL_FAMILY_8126 || family == RTL_FAMILY_8127) {
 		clear8(device, RTL_REG_DESCRIPTOR_MODE, 0x02U);
 		if (family == RTL_FAMILY_8127) {
 			clear8(device, RTL_REG_DESCRIPTOR_8127, 0x04U);
-			mac_ocp_clear(device, 0xe00cU, 0x1000U);
-			mac_ocp_clear(device, 0xc0c2U, 0x0040U);
+			mac_space_clear(device, 0xe00cU, 0x1000U);
+			mac_space_clear(device, 0xc0c2U, 0x0040U);
 		}
 	}
 
 	/* Sets the transmit FIFO thresholds by the member. */
-	value = mac_ocp_read(device, 0xe614U);
+	value = mac_space_read(device, 0xe614U);
 	if (family == RTL_FAMILY_8127) {
 		value = (uint16_t)((value & ~0x0f00U) | 0x0f00U);
 	} else if (family == RTL_FAMILY_8125B) {
@@ -3573,34 +3573,34 @@ configure_mac_ocp(
 	}
 
 	/* Writes the thresholds back. */
-	mac_ocp_write(device, 0xe614U, value);
+	mac_space_write(device, 0xe614U, value);
 
 	/* Runs one transmit queue. */
-	mac_ocp_modify(device, 0xe63eU, 0x0c00U, 0U);
-	mac_ocp_modify(device, 0xe63eU, 0x0030U, 0x0020U);
+	mac_space_modify(device, 0xe63eU, 0x0c00U, 0U);
+	mac_space_modify(device, 0xe63eU, 0x0030U, 0x0020U);
 
 	/* Restarts the MAC's transmit engine with its flow settings. */
-	mac_ocp_clear(device, 0xc0b4U, 0x0001U);
-	mac_ocp_set(device, 0xc0b4U, 0x0001U);
-	mac_ocp_set(device, 0xc0b4U, 0x000cU);
-	mac_ocp_modify(device, 0xeb6aU, 0x00ffU, 0x0033U);
-	mac_ocp_modify(device, 0xeb50U, 0x03e0U, 0x0040U);
-	mac_ocp_clear(device, 0xe056U, 0x00f0U);
+	mac_space_clear(device, 0xc0b4U, 0x0001U);
+	mac_space_set(device, 0xc0b4U, 0x0001U);
+	mac_space_set(device, 0xc0b4U, 0x000cU);
+	mac_space_modify(device, 0xeb6aU, 0x00ffU, 0x0033U);
+	mac_space_modify(device, 0xeb50U, 0x03e0U, 0x0040U);
+	mac_space_clear(device, 0xe056U, 0x00f0U);
 	write8(device, RTL_REG_TX_FIRST_NUMBER, 0x10U);
-	mac_ocp_clear(device, 0xe040U, 0x1000U);
-	mac_ocp_modify(device, 0xea1cU, 0x0003U, 0x0001U);
+	mac_space_clear(device, 0xe040U, 0x1000U);
+	mac_space_modify(device, 0xea1cU, 0x0003U, 0x0001U);
 
 	/* Selects the flow setting of the member. */
 	if (family == RTL_FAMILY_8125D) {
-		mac_ocp_write(device, 0xe0c0U, 0x4403U);
+		mac_space_write(device, 0xe0c0U, 0x4403U);
 	} else {
-		mac_ocp_write(device, 0xe0c0U, 0x4000U);
+		mac_space_write(device, 0xe0c0U, 0x4000U);
 	}
 
 	/* Sets and clears the remaining flow bits. */
-	mac_ocp_set(device, 0xe052U, 0x0060U);
-	mac_ocp_clear(device, 0xe052U, 0x0088U);
-	mac_ocp_modify(device, 0xd430U, 0x0fffU, 0x045fU);
+	mac_space_set(device, 0xe052U, 0x0060U);
+	mac_space_clear(device, 0xe052U, 0x0088U);
+	mac_space_modify(device, 0xd430U, 0x0fffU, 0x045fU);
 
 	/* Lets the link's DLL power down in the states that allow it. */
 	set8(device, RTL_REG_DLL_POWER, RTL_DLL_POWER_BITS);
@@ -3611,24 +3611,24 @@ configure_mac_ocp(
 
 	/* Turns EEE plus off where the part has it. */
 	if (family != RTL_FAMILY_8125D)
-		mac_ocp_clear(device, 0xe080U, 0x0002U);
+		mac_space_clear(device, 0xe080U, 0x0002U);
 
 	/* Clears the advanced EEE bits; the RTL8126 and RTL8127 have one more. */
 	if (family == RTL_FAMILY_8126 || family == RTL_FAMILY_8127) {
-		mac_ocp_clear(device, 0xea1cU, 0x0304U);
+		mac_space_clear(device, 0xea1cU, 0x0304U);
 	} else {
-		mac_ocp_clear(device, 0xea1cU, 0x0004U);
+		mac_space_clear(device, 0xea1cU, 0x0004U);
 	}
 
 	/* Clears the TCAM entries. */
-	mac_ocp_set(device, 0xeb54U, 0x0001U);
+	mac_space_set(device, 0xeb54U, 0x0001U);
 	kern_usleep_range(1U, 1U);
-	mac_ocp_clear(device, 0xeb54U, 0x0001U);
+	mac_space_clear(device, 0xeb54U, 0x0001U);
 	clear16(device, RTL_REG_RX_LINK_8127, 0x0030U);
 
 	/* Sets the RTL8127's MAC power settings. */
 	if (family == RTL_FAMILY_8127)
-		mac_ocp_modify(device, 0xd40cU, 0xe038U, 0x8020U);
+		mac_space_modify(device, 0xd40cU, 0xe038U, 0x8020U);
 }
 
 /*
@@ -3685,17 +3685,17 @@ configure_interrupt_type(
 	}
 
 	/* Applies the MAC's remaining settings. */
-	mac_ocp_set(device, 0xc0acU, 0x1f80U);
-	mac_ocp_write(device, 0xe098U, 0xc302U);
-	mac_ocp_clear(device, 0xe032U, 0x0003U);
-	value = csi_read(device, 0x0098U) & ~0x0000ff00U;
-	csi_write(device, 0x0098U, value);
+	mac_space_set(device, 0xc0acU, 0x1f80U);
+	mac_space_write(device, 0xe098U, 0xc302U);
+	mac_space_clear(device, 0xe032U, 0x0003U);
+	value = config_window_read(device, 0x0098U) & ~0x0000ff00U;
+	config_window_write(device, 0x0098U, value);
 
 	/* Sets the last window of the MAC's settings as the member needs. */
 	if (family == RTL_FAMILY_8125D) {
-		mac_ocp_modify(device, 0xe092U, 0x00ffU, 0x0008U);
+		mac_space_modify(device, 0xe092U, 0x00ffU, 0x0008U);
 	} else {
-		mac_ocp_clear(device, 0xe092U, 0x00ffU);
+		mac_space_clear(device, 0xe092U, 0x00ffU);
 	}
 }
 
@@ -3756,7 +3756,7 @@ stop_controller(
 	int error;
 
 	/* Stops accepting frames, then clears the interrupts and the timers. */
-	clear32(device, RTL_REG_RX_CONFIG, RTL_RX_CONFIG_ACCEPT_MASK);
+	clear32(device, RTL_REG_RX_CONFIG, RTL_RX_CONFIG_FILTER_MASK);
 	mask_interrupts(device);
 	write32(device, RTL_REG_TIMER_INTERRUPT0, 0U);
 	write32(device, RTL_REG_TIMER_INTERRUPT1, 0U);
@@ -3769,7 +3769,7 @@ stop_controller(
 		kern_logf("rtl8125: %s reset at close timed out\n", device->name);
 
 	/* Turns the MAC's transmit settings back off. */
-	mac_ocp_clear(device, 0xc0acU, 0x1f80U);
+	mac_space_clear(device, 0xc0acU, 0x1f80U);
 }
 
 /*
@@ -4038,7 +4038,7 @@ clear8(
 
 /* Clears the mask bits and sets the value bits of one PHY OCP register. */
 static int
-phy_ocp_modify(
+phy_space_modify(
 	struct rtl_device *device,
 	uint16_t reg,
 	uint16_t mask,
@@ -4048,12 +4048,12 @@ phy_ocp_modify(
 	int error;
 
 	/* Reads the register. */
-	error = phy_ocp_read(device, reg, &current);
+	error = phy_space_read(device, reg, &current);
 	if (error != 0)
 		return error;
 
 	/* Writes it back changed. */
-	error = phy_ocp_write(device, reg, (uint16_t)((current & ~mask) | value));
+	error = phy_space_write(device, reg, (uint16_t)((current & ~mask) | value));
 	if (error != 0)
 		return error;
 
@@ -4071,7 +4071,7 @@ mii_read(
 	int error;
 
 	/* Reads the register's OCP copy. */
-	error = phy_ocp_read(device, (uint16_t)(RTL_PHY_OCP_MII_BASE + reg * 2U), value);
+	error = phy_space_read(device, (uint16_t)(RTL_PHY_OCP_MII_BASE + reg * 2U), value);
 	if (error != 0)
 		return error;
 
@@ -4089,7 +4089,7 @@ mii_write(
 	int error;
 
 	/* Writes the register's OCP copy. */
-	error = phy_ocp_write(device, (uint16_t)(RTL_PHY_OCP_MII_BASE + reg * 2U), value);
+	error = phy_space_write(device, (uint16_t)(RTL_PHY_OCP_MII_BASE + reg * 2U), value);
 	if (error != 0)
 		return error;
 
@@ -4107,7 +4107,7 @@ mii_write(
  * Procedure referenced: OpenBSD sys/dev/pci/if_rge.c 1.48 (rge_read_csi).
  */
 static uint32_t
-csi_read(
+config_window_read(
 	struct rtl_device *device,
 	uint32_t reg)
 {
@@ -4143,7 +4143,7 @@ csi_read(
  * Procedure referenced: OpenBSD sys/dev/pci/if_rge.c 1.48 (rge_write_csi).
  */
 static void
-csi_write(
+config_window_write(
 	struct rtl_device *device,
 	uint32_t reg,
 	uint32_t value)
@@ -4177,7 +4177,7 @@ csi_write(
  * Procedure referenced: OpenBSD sys/dev/pci/if_rge.c 1.48 (rge_write_ephy).
  */
 static void
-ephy_write(
+pcie_phy_write(
 	struct rtl_device *device,
 	uint16_t reg,
 	uint16_t value)
@@ -4220,16 +4220,16 @@ run_phy_steps(
 		/* Does what the step says. */
 		switch (steps[index].kind) {
 		case RTL_PHY_STEP_WRITE:
-			error = phy_ocp_write(device, steps[index].reg, steps[index].value);
+			error = phy_space_write(device, steps[index].reg, steps[index].value);
 			break;
 		case RTL_PHY_STEP_MODIFY:
-			error = phy_ocp_modify(device, steps[index].reg, steps[index].mask, steps[index].value);
+			error = phy_space_modify(device, steps[index].reg, steps[index].mask, steps[index].value);
 			break;
 		case RTL_PHY_STEP_PATCH:
 			error = set_phy_patch_mode(device, steps[index].value != 0U);
 			break;
 		default:
-			error = phy_ocp_read(device, steps[index].reg, &ignored);
+			error = phy_space_read(device, steps[index].reg, &ignored);
 			break;
 		}
 
@@ -4280,7 +4280,7 @@ bring_up_link(
 		return error;
 
 	/* Sets the PCI Express PHY up. */
-	configure_ephy(device);
+	configure_pcie_phy(device);
 
 	/* Resets the PHY with nothing advertised. */
 	error = reset_phy(device);
@@ -4329,7 +4329,7 @@ power_up_phy(
 	/* Waits for the PHY to be ready; a slow one is set up anyway. */
 	for (poll = 0; poll < RTL_PHY_STATE_POLLS; poll++) {
 		/* A PHY that does not answer ends the wait. */
-		error = phy_ocp_read(device, RTL_PHY_OCP_STATE, &state);
+		error = phy_space_read(device, RTL_PHY_OCP_STATE, &state);
 		if (error != 0)
 			return error;
 
@@ -4352,7 +4352,7 @@ power_up_phy(
  * (rge_disable_aspm_clkreq).
  */
 static void
-disable_clock_request(
+clear_clock_request(
 	struct rtl_device *device)
 {
 	uint8_t lock;
@@ -4393,13 +4393,13 @@ stop_mac_mcu(
 	uint16_t reg;
 
 	/* Disables the break points, then clears each one. */
-	mac_ocp_write(device, RTL_MAC_OCP_MCU_BREAK_ENABLE, 0U);
+	mac_space_write(device, RTL_MAC_OCP_MCU_BREAK_ENABLE, 0U);
 	for (reg = RTL_MAC_OCP_MCU_BREAK_FIRST; reg < RTL_MAC_OCP_MCU_BREAK_ENABLE; reg = (uint16_t)(reg + 2U))
-		mac_ocp_write(device, reg, 0U);
+		mac_space_write(device, reg, 0U);
 
 	/* Gives the microcode time to stop, then turns it off. */
 	kern_usleep_range(RTL_MCU_STOP_US, RTL_MCU_STOP_US);
-	mac_ocp_write(device, RTL_MAC_OCP_MCU_ENABLE, 0U);
+	mac_space_write(device, RTL_MAC_OCP_MCU_ENABLE, 0U);
 }
 
 /*
@@ -4416,19 +4416,19 @@ configure_hardware(
 	uint32_t status;
 
 	/* Keeps the link out of CLKREQ power saving. */
-	disable_clock_request(device);
+	clear_clock_request(device);
 	clear8(device, RTL_REG_MISC_F1, RTL_MISC_F1_BIT);
 
 	/* Turns the firmware's power saving (UPS) off. */
-	mac_ocp_clear(device, RTL_MAC_OCP_UPS_CONTROL, RTL_MAC_OCP_UPS_CONTROL_BIT);
+	mac_space_clear(device, RTL_MAC_OCP_UPS_CONTROL, RTL_MAC_OCP_UPS_CONTROL_BIT);
 
 	/* Stops the MAC's microcode, which runs without a patch from here on. */
-	disable_clock_request(device);
+	clear_clock_request(device);
 	stop_mac_mcu(device);
 
 	/* Reports uncorrectable errors in the PCI Express status. */
-	status = csi_read(device, RTL_CSI_UNCORRECTABLE);
-	csi_write(device, RTL_CSI_UNCORRECTABLE, status | RTL_CSI_UNCORRECTABLE_BIT);
+	status = config_window_read(device, RTL_CSI_UNCORRECTABLE);
+	config_window_write(device, RTL_CSI_UNCORRECTABLE, status | RTL_CSI_UNCORRECTABLE_BIT);
 }
 
 /*
@@ -4441,7 +4441,7 @@ configure_hardware(
  * (rge_ephy_config_mac_r27, rge_r27_write_ephy, rge_check_ephy_ext_add).
  */
 static void
-configure_ephy(
+configure_pcie_phy(
 	struct rtl_device *device)
 {
 	unsigned index;
@@ -4449,7 +4449,7 @@ configure_ephy(
 
 	/* The RTL8125 has its own table and settings. */
 	if (device->chip->family == RTL_FAMILY_8125) {
-		configure_ephy_8125(device);
+		configure_pcie_phy_8125(device);
 		return;
 	}
 
@@ -4457,7 +4457,7 @@ configure_ephy(
 	if (device->chip->family == RTL_FAMILY_8125B) {
 		/* Writes each entry of the table. */
 		for (index = 0; index < sizeof(rtl_ephy_8125b) / sizeof(rtl_ephy_8125b[0]); index++)
-			ephy_write(device, rtl_ephy_8125b[index].reg, rtl_ephy_8125b[index].value);
+			pcie_phy_write(device, rtl_ephy_8125b[index].reg, rtl_ephy_8125b[index].value);
 		return;
 	}
 
@@ -4468,12 +4468,12 @@ configure_ephy(
 	/* Writes each entry through its page. */
 	for (index = 0; index < sizeof(rtl_ephy_8127) / sizeof(rtl_ephy_8127[0]); index++) {
 		reg = rtl_ephy_8127[index].reg;
-		ephy_write(device, RTL_EPHY_EXTENDED_ADDRESS, (uint16_t)(reg >> 12));
-		ephy_write(device, (uint16_t)(reg & 0x0fffU), rtl_ephy_8127[index].value);
+		pcie_phy_write(device, RTL_EPHY_EXTENDED_ADDRESS, (uint16_t)(reg >> 12));
+		pcie_phy_write(device, (uint16_t)(reg & 0x0fffU), rtl_ephy_8127[index].value);
 	}
 
 	/* Returns to the first page. */
-	ephy_write(device, RTL_EPHY_EXTENDED_ADDRESS, 0U);
+	pcie_phy_write(device, RTL_EPHY_EXTENDED_ADDRESS, 0U);
 }
 
 /*
@@ -4518,7 +4518,7 @@ reset_phy(
 		multigig |= RTL_PHY_OCP_MULTIGIG_5000;
 	if (device->chip->family == RTL_FAMILY_8127)
 		multigig |= RTL_PHY_OCP_MULTIGIG_5000 | RTL_PHY_OCP_MULTIGIG_10000;
-	error = phy_ocp_modify(device, RTL_PHY_OCP_MULTIGIG, multigig, 0U);
+	error = phy_space_modify(device, RTL_PHY_OCP_MULTIGIG, multigig, 0U);
 	if (error != 0)
 		return error;
 
@@ -4563,10 +4563,10 @@ configure_phy(
 	int error;
 
 	/* Reads the version of the microcode the PHY runs. */
-	error = phy_ocp_write(device, RTL_PHY_OCP_INDEX, RTL_PHY_OCP_RAM_CODE_VERSION);
+	error = phy_space_write(device, RTL_PHY_OCP_INDEX, RTL_PHY_OCP_RAM_CODE_VERSION);
 	if (error != 0)
 		return error;
-	error = phy_ocp_read(device, RTL_PHY_OCP_DATA, &device->ram_code_version);
+	error = phy_space_read(device, RTL_PHY_OCP_DATA, &device->ram_code_version);
 	if (error != 0)
 		return error;
 
@@ -4579,7 +4579,7 @@ configure_phy(
 		return error;
 
 	/* Clears the bit every part's settings end with. */
-	error = phy_ocp_modify(device, 0xa5b4U, 0x8000U, 0U);
+	error = phy_space_modify(device, 0xa5b4U, 0x8000U, 0U);
 	if (error != 0)
 		return error;
 
@@ -4611,13 +4611,13 @@ disable_eee(
 	int error;
 
 	/* Turns EEE off in the MAC. */
-	mac_ocp_clear(device, RTL_MAC_OCP_EEE, RTL_MAC_OCP_EEE_BITS);
+	mac_space_clear(device, RTL_MAC_OCP_EEE, RTL_MAC_OCP_EEE_BITS);
 
 	/* Turns the PHY's EEE advertisement off; the RTL8127 has one more speed of it. */
 	bits = 0x0006U;
 	if (device->chip->family == RTL_FAMILY_8127)
 		bits = 0x000eU;
-	error = phy_ocp_modify(device, 0xa5d0U, bits, 0U);
+	error = phy_space_modify(device, 0xa5d0U, bits, 0U);
 	if (error != 0)
 		return error;
 
@@ -4625,7 +4625,7 @@ disable_eee(
 	bits = 0x0001U;
 	if (device->chip->family == RTL_FAMILY_8126 || device->chip->family == RTL_FAMILY_8127)
 		bits = 0x0003U;
-	error = phy_ocp_modify(device, 0xa6d4U, bits, 0U);
+	error = phy_space_modify(device, 0xa6d4U, bits, 0U);
 	if (error != 0)
 		return error;
 
@@ -4635,7 +4635,7 @@ disable_eee(
 		return error;
 
 	/* Turns advanced EEE off in the MAC and the PHY. */
-	mac_ocp_clear(device, RTL_MAC_OCP_EEE_ADVANCED, RTL_MAC_OCP_EEE_ADVANCED_BIT);
+	mac_space_clear(device, RTL_MAC_OCP_EEE_ADVANCED, RTL_MAC_OCP_EEE_ADVANCED_BIT);
 	error = run_phy_steps(device, advanced, sizeof(advanced) / sizeof(advanced[0]));
 	if (error != 0)
 		return error;
@@ -4661,13 +4661,13 @@ advertise_all(
 	int error;
 
 	/* Turns Gigabit Lite off. */
-	error = phy_ocp_modify(device, 0xa428U, 0x0200U, 0U);
+	error = phy_space_modify(device, 0xa428U, 0x0200U, 0U);
 	if (error != 0)
 		return error;
 	lite = 0x0001U;
 	if (device->chip->family == RTL_FAMILY_8126 || device->chip->family == RTL_FAMILY_8127)
 		lite = 0x0007U;
-	error = phy_ocp_modify(device, 0xa5eaU, lite, 0U);
+	error = phy_space_modify(device, 0xa5eaU, lite, 0U);
 	if (error != 0)
 		return error;
 
@@ -4693,7 +4693,7 @@ advertise_all(
 		return error;
 
 	/* Advertises the multi-gigabit speeds. */
-	error = phy_ocp_modify(device, RTL_PHY_OCP_MULTIGIG, multigig, multigig);
+	error = phy_space_modify(device, RTL_PHY_OCP_MULTIGIG, multigig, multigig);
 	if (error != 0)
 		return error;
 
@@ -5182,7 +5182,7 @@ set_phy_patch_mode(
 	}
 
 	/* Sets or clears the request. */
-	error = phy_ocp_modify(device, RTL_PHY_OCP_PATCH_REQUEST, clear_bits, set_bits);
+	error = phy_space_modify(device, RTL_PHY_OCP_PATCH_REQUEST, clear_bits, set_bits);
 	if (error != 0)
 		return error;
 
@@ -5192,7 +5192,7 @@ set_phy_patch_mode(
 		wanted = RTL_PHY_OCP_PATCH_STATE_BIT;
 	state = (uint16_t)~wanted;
 	for (polls = 0; polls < RTL_PATCH_POLLS; polls++) {
-		error = phy_ocp_read(device, RTL_PHY_OCP_PATCH_STATE, &state);
+		error = phy_space_read(device, RTL_PHY_OCP_PATCH_STATE, &state);
 		if (error != 0)
 			return error;
 
@@ -5224,7 +5224,7 @@ set_phy_patch_mode(
  * 8fa55fdcae4ecbd2ec13ef91cc9d172095e21189 (rge_read_ephy).
  */
 static uint16_t
-ephy_read(
+pcie_phy_read(
 	struct rtl_device *device,
 	uint16_t reg)
 {
@@ -5254,7 +5254,7 @@ ephy_read(
 
 /* Clears the mask bits and sets the value bits of one PCI Express PHY register. */
 static void
-ephy_modify(
+pcie_phy_modify(
 	struct rtl_device *device,
 	uint16_t reg,
 	uint16_t mask,
@@ -5263,8 +5263,8 @@ ephy_modify(
 	uint16_t current;
 
 	/* Writes the register back with the bits changed. */
-	current = ephy_read(device, reg);
-	ephy_write(device, reg, (uint16_t)((current & ~mask) | value));
+	current = pcie_phy_read(device, reg);
+	pcie_phy_write(device, reg, (uint16_t)((current & ~mask) | value));
 }
 
 /*
@@ -5275,30 +5275,30 @@ ephy_modify(
  * 8fa55fdcae4ecbd2ec13ef91cc9d172095e21189 (rge_ephy_config_mac_r25).
  */
 static void
-configure_ephy_8125(
+configure_pcie_phy_8125(
 	struct rtl_device *device)
 {
 	unsigned index;
 
 	/* Writes the table. */
 	for (index = 0; index < sizeof(rtl_ephy_8125) / sizeof(rtl_ephy_8125[0]); index++)
-		ephy_write(device, rtl_ephy_8125[index].reg, rtl_ephy_8125[index].value);
+		pcie_phy_write(device, rtl_ephy_8125[index].reg, rtl_ephy_8125[index].value);
 
 	/* Sets the first lane. */
-	ephy_modify(device, 0x002aU, 0x7000U, 0x3000U);
-	ephy_modify(device, 0x0019U, 0x0040U, 0U);
-	ephy_modify(device, 0x001bU, 0U, 0x0e00U);
-	ephy_modify(device, 0x001bU, 0x7000U, 0U);
-	ephy_write(device, 0x0002U, 0x6042U);
-	ephy_write(device, 0x0006U, 0x0014U);
+	pcie_phy_modify(device, 0x002aU, 0x7000U, 0x3000U);
+	pcie_phy_modify(device, 0x0019U, 0x0040U, 0U);
+	pcie_phy_modify(device, 0x001bU, 0U, 0x0e00U);
+	pcie_phy_modify(device, 0x001bU, 0x7000U, 0U);
+	pcie_phy_write(device, 0x0002U, 0x6042U);
+	pcie_phy_write(device, 0x0006U, 0x0014U);
 
 	/* Sets the second lane the same way. */
-	ephy_modify(device, 0x006aU, 0x7000U, 0x3000U);
-	ephy_modify(device, 0x0059U, 0x0040U, 0U);
-	ephy_modify(device, 0x005bU, 0U, 0x0e00U);
-	ephy_modify(device, 0x005bU, 0x7000U, 0U);
-	ephy_write(device, 0x0042U, 0x6042U);
-	ephy_write(device, 0x0046U, 0x0014U);
+	pcie_phy_modify(device, 0x006aU, 0x7000U, 0x3000U);
+	pcie_phy_modify(device, 0x0059U, 0x0040U, 0U);
+	pcie_phy_modify(device, 0x005bU, 0U, 0x0e00U);
+	pcie_phy_modify(device, 0x005bU, 0x7000U, 0U);
+	pcie_phy_write(device, 0x0042U, 0x6042U);
+	pcie_phy_write(device, 0x0046U, 0x0014U);
 }
 
 /*

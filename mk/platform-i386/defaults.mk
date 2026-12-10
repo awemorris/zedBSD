@@ -28,6 +28,7 @@ CONFIG_KERN_NET_WIFI              := y
 CONFIG_DRIVER_USB_CDC_NCM         := y
 CONFIG_DRIVER_USB_CDC_ECM         := y
 CONFIG_DRIVER_PCI_RTL8125         := y
+CONFIG_DRIVER_PCI_RTL8168         := y
 CONFIG_DRIVER_USB_RTL815X         := y
 CONFIG_DRIVER_PCI_INTEL_AX211     := y
 CONFIG_DRIVER_USB_RTL8822BU       := y
@@ -129,6 +130,8 @@ CONFIG_USERLAND_PROGRAMS          += \
 	gettext \
 	gpu \
 	grep \
+	gunzip \
+	gzip \
 	halt \
 	head \
 	host \
@@ -224,6 +227,7 @@ CONFIG_USERLAND_PROGRAMS          += \
 	tac \
 	tail \
 	talk \
+	tar \
 	tee \
 	terminfo-extra \
 	terminfo \

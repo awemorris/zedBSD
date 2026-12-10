@@ -153,6 +153,15 @@ struct file_io {
 	unsigned writeback_wait_failed;
 
 	unsigned transferred;
+
+	/*
+	 * Set by a write-back of the page cache that carries no store through
+	 * a mapping: the write() that put its bytes in the cache stamped the
+	 * file's times already, so the transfer leaves them as they stand,
+	 * a utimes() made since then included.
+	 */
+	unsigned keep_times;
+
 	struct backing_mutation_guard backing_guard;
 };
 

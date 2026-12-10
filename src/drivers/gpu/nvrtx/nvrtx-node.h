@@ -38,7 +38,7 @@ struct nvrtx_vk_session;
 #define NVRTX_NODE_DISPLAY_ID		1U
 #define NVRTX_NODE_GENERATION		1U
 
-/* The display's topology sequence: its first value, which nothing moves yet (no hotplug events). */
+/* The display's topology sequence: its first value (a monitor that goes or comes moves it on). */
 #define NVRTX_NODE_TOPOLOGY_FIRST	1U
 
 /* The markers of supervised jobs the renderer holds at once (runtime.c). */
@@ -304,7 +304,9 @@ struct nvrtx_node_perf {
  * free) and lease its number; sequence counts the frames shown under the
  * lease.  shown is the blob on the screen, NULL while a surface of the node
  * is.  frames are the node's two surfaces storage frames are copied into,
- * next the one the next copy uses; the console surface is takeover's first.
+ * next the one the next copy uses, frame_width by frame_height the largest
+ * picture they hold (larger ones replace them when a monitor with larger
+ * modes comes); the console surface is takeover's first.
  * broken is set once a flip did not begin, and by the stop for the reboot
  * once the GSP is stopped: nothing touches the display after it.
  *
@@ -374,6 +376,8 @@ struct nvrtx_node {
 	struct nvrtx_resource *shown;
 	struct nvrtx_bo frame_objects[2];
 	struct nvrtx_disp_surface frames[2];
+	uint32_t frame_width;
+	uint32_t frame_height;
 	unsigned next;
 	uint32_t next_resource_id;
 	uint32_t width;
@@ -480,6 +484,12 @@ void nvrtx_present_session_close(struct nvrtx_node *node, void *session);
 void nvrtx_present_resource_gone(struct nvrtx_node *node, struct nvrtx_resource *resource);
 void nvrtx_present_refresh_sample(struct nvrtx_node *node, uint64_t *count, uint64_t *time_ns);
 void nvrtx_present_stop(struct nvrtx_node *node);
+int nvrtx_present_frames_fit(struct nvrtx_node *node, struct nvrtx_bo *old, int *replaced);
+void nvrtx_present_relight_surface(struct nvrtx_node *node, int avoid_shown, struct nvrtx_disp_surface *surface, int *black_frame);
+void nvrtx_present_console_resize(struct nvrtx_node *node, uint32_t width, uint32_t height);
+
+int nvrtx_display_service_start(struct nvrtx_node *node);
+void nvrtx_display_service_stop(struct nvrtx_node *node);
 
 void nvrtx_cursor_start(struct nvrtx_node *node);
 void nvrtx_cursor_lease_end(struct nvrtx_node *node);

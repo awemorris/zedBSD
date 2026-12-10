@@ -408,8 +408,11 @@ vm_object_clear_page_dirty_locked(
 		page->writeback_budget = NULL;
 	}
 
-	/* Records the page as clean. */
-	page->flags &= ~VM_OBJECT_PAGE_DIRTY;
+	/*
+	 * Records the page as clean.  The stores through mappings it carried
+	 * are on the disk now, and their write-back stamped the file's times.
+	 */
+	page->flags &= ~(VM_OBJECT_PAGE_DIRTY | VM_OBJECT_PAGE_STORED);
 	page->dirty_generation = 0;
 }
 

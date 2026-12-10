@@ -80,6 +80,68 @@ prefix through each.  The kernel's IPv4 routing table
   Wi-Fi's address both work while both links are up.  ICMP echo replies
   already leave by the device the request came in on.
 
+### 1.2 Realtek PCI Express Ethernet Drivers
+
+Two drivers serve Realtek's PCI Express Ethernet controllers:
+
+| Driver | Controllers | Interfaces | Speed |
+| --- | --- | --- | --- |
+| [`rtl8125.c`](../../src/drivers/ethernet/rtl8125.c) | RTL8125, RTL8126, RTL8127 | `rge0`, `rge1`, ... | 2.5, 5, 10 Gbit/s |
+| [`rtl8168.c`](../../src/drivers/ethernet/rtl8168.c) | RTL8111/8168 (the RTL8168H version) | `re0`, `re1`, ... | 1 Gbit/s |
+
+They bind by PCI device number (0x8125, 0x8126, 0x8127 and 0x8168 of vendor
+0x10ec), so a controller is never claimed by both.  The split follows the BSDs'
+`rge(4)` and `re(4)` rather than Linux's single `r8169`: the two generations
+differ in the hot path, not only in their set-up.
+
+- **Descriptors**: 32 bytes for the RTL8125 family as `rtl8125.c` drives it,
+  16 bytes for the RTL8168, with the checksum request and the transport
+  header's offset in different places.
+- **Interrupts**: 32-bit mask and status registers against 16-bit ones.
+- **Transmit doorbell**: a 16-bit register at 0x90 against the 8-bit TxPoll
+  register at 0x38 (where the RTL8125 has its interrupt mask).
+- **Registers and windows**: the RTL8168H has a 4 KiB register BAR, reaches
+  its FIFO and pause settings through the ERI window, and has no multi-gigabit
+  PHY steps or MAC MCU patches.
+
+Folding both into one file would put a generation test or an indirect call
+on every frame of `rge0` and change the RTL8125 and RTL8126 paths, which
+could not then be re-verified on every variant.  The cost of two files
+is similar code in two places; to keep it cheap the ring and link functions of
+`rtl8168.c` carry the same names, the same order and the same comment shapes
+as in `rtl8125.c` (`prepare_rings`, `arm_rx_slot`, `reclaim_tx`,
+`receive_frames`, `take_tx_done_locked`, `start_link_thread`, `link_worker`,
+`check_link`, `mii_read` and so on), so a fix to one is found in the other by
+name and applied by comparing the two.  The accessors of the register windows
+also carry the same names in both files (`phy_space_read`, `mac_space_read`,
+`config_window_read` and `pcie_phy_read`, with their write forms and the
+modify forms a file uses; `ext_mac_read` and `ext_mac_write` only in
+`rtl8168.c`, whose RTL8168H has the ERI window), so a fix there is found
+by the window.  What only one of them has: the RTL8125 family's PHY patch
+mode, MAC MCU stop, multi-gig advertisement and profile; the RTL8168H's take-back from its firmware (OOB),
+ERI window, PCI Express PHY table and chip-specific PHY and MAC values,
+the restart of a stalled transmit ring, and the suspend and resume hooks.
+
+Neither driver loads the PHY firmware (microcode) that the vendor's drivers
+load: the RTL8168H links and carries traffic without it, as it does under the
+BSDs' `re(4)`, and the RTL8125 family's driver applies its PHY steps from its
+own tables.  A firmware file would need its licence accepted by the user.
+
+Both drivers share the same contract with the stack:
+
+- Frames are received and sent back to the free side in the network worker's
+  poll, which the controller's interrupt (frames received) or the driver's
+  link thread (every 20 ms) schedules; sent frames do not interrupt.
+- A frame the transmit ring has no room for is refused with `ENOBUFS`.  The
+  stack counts it as a queue drop (`tx_dropped`, not `tx_errors`), and TCP
+  keeps the refused segment and the ones behind it and sends them again on the
+  network worker's next pass (see the comment at the top of
+  [`tcp.c`](../../src/kern/net/tcp.c)), so a refusal costs time, not data.
+- Both offer `NET_DEVICE_CAP_TX_CSUM_IPV4_TCP`: the controller fills in the
+  IPv4 header's and the TCP checksum; for a frame shorter than 60 bytes, which
+  the driver pads in a copy, the driver computes them itself.  Received IPv4,
+  TCP and UDP checksums the controller found right are marked on the packet.
+
 ---
 
 ## 2. The `networkd` Daemon

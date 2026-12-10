@@ -59,6 +59,11 @@
  *                         block-linear images (applications' and the
  *                         compositor's shared images in the GPU's own
  *                         layout)
+ *   nvrtx.disp.cold=1     a test of the driver lighting an output itself on a
+ *                         machine with one GPU: the takeover turns the head
+ *                         the firmware lit off and lights the first connected
+ *                         output on another head, as it does on the GPU the
+ *                         election started when the firmware lit nothing
  *   nvrtx.disp.test=1     the takeover shows two test surfaces of bands,
  *                         flips between them and waits 5 s at each step, so
  *                         the monitor can be watched
@@ -111,6 +116,9 @@
 
 /* The whole token that makes the takeover show the driver's own surfaces at once (no console on the GPU, no waits). */
 #define STAGE_DISP_OWN_TOKEN		"nvrtx.disp.own=1"
+
+/* The whole token that makes the takeover light an output itself even where the firmware lit one. */
+#define STAGE_DISP_COLD_TOKEN		"nvrtx.disp.cold=1"
 
 /* The whole token that keeps the display to linear rows (no block-linear scanout). */
 #define STAGE_DISP_BL_OFF_TOKEN		"nvrtx.disp.bl=0"
@@ -304,6 +312,24 @@ nvrtx_stage_disp_own_wanted(void)
 		return true;
 
 	/* Without it the takeover shows the console (or is the test). */
+	return false;
+}
+
+/*
+ * Reports whether the takeover lights an output itself even where the
+ * firmware lit a head (nvrtx.disp.cold=1), after turning that head off.
+ */
+bool
+nvrtx_stage_disp_cold_wanted(void)
+{
+	bool present;
+
+	/* Looks for nvrtx.disp.cold=1 among the boot parameters. */
+	present = stage_token_present(STAGE_DISP_COLD_TOKEN);
+	if (present)
+		return true;
+
+	/* Without it only a GPU the firmware lit nothing on is lit by the driver. */
 	return false;
 }
 

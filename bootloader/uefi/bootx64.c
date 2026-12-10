@@ -188,6 +188,9 @@ static uint8_t config_buffer[CONFIG_READ_BUFFER];
 /* zedbsd.cfg with the rootpart: prefixes taken off, which the parser reads. */
 static uint8_t config_split_buffer[CONFIG_READ_BUFFER];
 
+/* The buffer the one-time configuration (zedonce.cfg) is read into. */
+static uint8_t once_buffer[CONFIG_READ_BUFFER];
+
 /*
  * The UFS reader's block and indirect-block storage.
  *
@@ -205,6 +208,15 @@ static uint8_t file_info_buffer[FILE_INFO_BUFFER] __attribute__((aligned(8)));
 /* The path of the configuration file on a volume, in UTF-16. */
 static const CHAR16 kern_config_path[] = {
 	'\\', 'Z', 'E', 'D', 'B', 'S', 'D', '.', 'C', 'F', 'G', 0
+};
+
+/*
+ * The path of the one-time configuration beside zedbsd.cfg, in UTF-16.
+ *
+ * A short (8.3) name, so every FAT driver finds it without long names.
+ */
+static const CHAR16 once_config_path[] = {
+	'\\', 'Z', 'E', 'D', 'O', 'N', 'C', 'E', '.', 'C', 'F', 'G', 0
 };
 
 static void byte_zero(void *pointer, UINTN size);
@@ -235,6 +247,8 @@ static EFI_STATUS examine_candidate(struct loader_context *context, EFI_HANDLE h
 static EFI_STATUS discover_config_volume(struct loader_context *context, const EFI_LOADED_IMAGE_PROTOCOL *loaded, struct discovered_volume *discovered);
 static EFI_STATUS close_discovered_volume(struct discovered_volume *discovered);
 static void __attribute__((noreturn)) fail_discovered(struct loader_context *context, struct discovered_volume *discovered, const char *operation, EFI_STATUS status);
+static int take_once_configuration(struct loader_context *context, struct discovered_volume *discovered, UINTN *size);
+static EFI_STATUS parse_configuration(struct loader_context *context, struct discovered_volume *discovered, const uint8_t *bytes, UINTN size, struct zbl_uefi_kern_config *configuration);
 static EFI_STATUS load_selected_configuration(struct loader_context *context, struct discovered_volume *discovered, struct zbl_uefi_kern_config *configuration);
 static EFI_STATUS free_pages(EFI_BOOT_SERVICES *boot, EFI_PHYSICAL_ADDRESS address, UINTN pages);
 static EFI_STATUS free_pool(EFI_BOOT_SERVICES *boot, void *pool);
@@ -2061,44 +2075,101 @@ fail_discovered(
 	fail_status(context, operation, status);
 }
 
-/* Reads zedbsd.cfg from the selected volume, closes it and parses it. */
-static EFI_STATUS
-load_selected_configuration(
+/*
+ * Reads the one-time configuration beside zedbsd.cfg and deletes it.
+ *
+ * The file is deleted whatever its read gave, so a broken one is met only
+ * once.  It counts only when the firmware deleted it: a file that stays
+ * would be booted at every start, so then the boot keeps zedbsd.cfg.
+ * Returns 1 when once_buffer holds the file, 0 otherwise.
+ */
+static int
+take_once_configuration(
 	struct loader_context *context,
 	struct discovered_volume *discovered,
+	UINTN *size)
+{
+	EFI_FILE_PROTOCOL *root;
+	EFI_FILE_PROTOCOL *once;
+	EFI_STATUS status;
+	EFI_STATUS read_status;
+
+	/* Starts with nothing read. */
+	*size = 0U;
+	root = discovered->root;
+	if (root == 0 || root->Open == 0)
+		return 0;
+
+	/* Opens the file for writing, which Delete needs; most boots have none. */
+	once = 0;
+	status = root->Open(root,
+			    &once,
+			    once_config_path,
+			    EFI_FILE_MODE_READ | EFI_FILE_MODE_WRITE,
+			    0U);
+	if (status == EFI_NOT_FOUND)
+		return 0;
+	if (EFI_ERROR(status) || once == 0) {
+		if (!EFI_ERROR(status))
+			status = EFI_INVALID_PARAMETER;
+		console_status(context, "A64 CFG ONCE open", status);
+		return 0;
+	}
+
+	/* Reads the file; a firmware without Delete keeps zedbsd.cfg. */
+	read_status = read_bounded_file(once, once_buffer, sizeof(once_buffer), size);
+	if (once->Delete == 0) {
+		(void)close_file(once);
+		console_status(context, "A64 CFG ONCE delete", EFI_UNSUPPORTED);
+		return 0;
+	}
+
+	/*
+	 * Deletes the file, which also closes it.  Anything but success,
+	 * the warning that the file could not be deleted included, keeps
+	 * zedbsd.cfg.
+	 */
+	status = once->Delete(once);
+	if (status != EFI_SUCCESS) {
+		console_status(context, "A64 CFG ONCE delete", status);
+		return 0;
+	}
+
+	/* Writes the volume's directory out; a failed flush still leaves the file deleted. */
+	if (root->Flush != 0) {
+		status = root->Flush(root);
+		if (EFI_ERROR(status))
+			console_status(context, "A64 CFG ONCE flush", status);
+	}
+
+	/* A file that could not be read is gone and zedbsd.cfg is booted. */
+	if (EFI_ERROR(read_status)) {
+		console_status(context, "A64 CFG ONCE read", read_status);
+		*size = 0U;
+		return 0;
+	}
+
+	/* Succeeded: the file is read and deleted. */
+	return 1;
+}
+
+/* Parses one configuration file's bytes against the selected volume. */
+static EFI_STATUS
+parse_configuration(
+	struct loader_context *context,
+	struct discovered_volume *discovered,
+	const uint8_t *bytes,
+	UINTN size,
 	struct zbl_uefi_kern_config *configuration)
 {
-	EFI_STATUS read_status;
-	EFI_STATUS close_status;
-	UINTN config_size;
 	size_t split_size;
 	enum zbl_uefi_kern_config_result config_result;
 	enum zbl_uefi_root_config_result root_result;
 	const char *root_reason;
 
-	/* Refuses a volume without an open configuration file. */
-	if (discovered == 0 || discovered->config == 0 || configuration == 0)
-		return EFI_INVALID_PARAMETER;
-
-	/* Reads the file and closes it, whatever the read gave. */
-	read_status = read_bounded_file(discovered->config, config_buffer, sizeof(config_buffer), &config_size);
-	close_status = close_file_pair(discovered->config, 0);
-	discovered->config = 0;
-	if (EFI_ERROR(read_status)) {
-		/* A failed close is reported beside the failed read. */
-		if (EFI_ERROR(close_status))
-			console_status(context, "Close zedbsd.cfg", close_status);
-
-		return read_status;
-	}
-
-	/* Refuses a file that could not be closed. */
-	if (EFI_ERROR(close_status))
-		return close_status;
-
 	/* Takes the rootpart: prefixes off, noting which files are on the root partition. */
-	root_result = zbl_uefi_root_config_split(config_buffer,
-						 config_size,
+	root_result = zbl_uefi_root_config_split(bytes,
+						 size,
 						 config_split_buffer,
 						 sizeof(config_split_buffer),
 						 &split_size,
@@ -2122,6 +2193,68 @@ load_selected_configuration(
 		console_ascii(context, zbl_uefi_kern_config_result_name(config_result));
 		console_ascii(context, "\n");
 		return EFI_LOAD_ERROR;
+	}
+
+	/* Succeeded: the configuration is parsed. */
+	return EFI_SUCCESS;
+}
+
+/*
+ * Reads zedbsd.cfg from the selected volume, closes it and parses it.
+ *
+ * A one-time configuration (zedonce.cfg) beside it, which the loader
+ * deletes before it reads anything else, takes its place for this boot
+ * when it parses; the next boot reads zedbsd.cfg again.
+ */
+static EFI_STATUS
+load_selected_configuration(
+	struct loader_context *context,
+	struct discovered_volume *discovered,
+	struct zbl_uefi_kern_config *configuration)
+{
+	EFI_STATUS read_status;
+	EFI_STATUS close_status;
+	EFI_STATUS status;
+	UINTN config_size;
+	UINTN once_size;
+	int once;
+
+	/* Refuses a volume without an open configuration file. */
+	if (discovered == 0 || discovered->config == 0 || configuration == 0)
+		return EFI_INVALID_PARAMETER;
+
+	/* Reads the file and closes it, whatever the read gave. */
+	read_status = read_bounded_file(discovered->config, config_buffer, sizeof(config_buffer), &config_size);
+	close_status = close_file_pair(discovered->config, 0);
+	discovered->config = 0;
+	if (EFI_ERROR(read_status)) {
+		/* A failed close is reported beside the failed read. */
+		if (EFI_ERROR(close_status))
+			console_status(context, "Close zedbsd.cfg", close_status);
+
+		return read_status;
+	}
+
+	/* Refuses a file that could not be closed. */
+	if (EFI_ERROR(close_status))
+		return close_status;
+
+	/* The one-time configuration, read and deleted, comes first. */
+	status = EFI_LOAD_ERROR;
+	once = take_once_configuration(context, discovered, &once_size);
+	if (once) {
+		status = parse_configuration(context, discovered, once_buffer, once_size, configuration);
+		if (EFI_ERROR(status))
+			console_ascii(context, "A64 CFG ONCE rejected; zedbsd.cfg is booted\n");
+		else
+			console_ascii(context, "A64 CFG ONCE zedonce.cfg is booted this time\n");
+	}
+
+	/* Without a usable one-time configuration, zedbsd.cfg is booted. */
+	if (EFI_ERROR(status)) {
+		status = parse_configuration(context, discovered, config_buffer, config_size, configuration);
+		if (EFI_ERROR(status))
+			return status;
 	}
 
 	/* Reports the kernel path, its volume and the parameters. */

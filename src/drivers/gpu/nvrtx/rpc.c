@@ -331,6 +331,12 @@ nvrtx_rpc_wait_result(
 			continue;
 		}
 
+		/* A notification the resource manager posts (the display's hotplug and DisplayPort interrupts) goes to the display. */
+		if (got_function == NVRTX_EVENT_POST_EVENT) {
+			nvrtx_display_post_event(gpu, gpu->reply, *length);
+			continue;
+		}
+
 		/* The firmware's own error report is shown with its kind and text. */
 		if (got_function == NVRTX_EVENT_ERROR_LOG) {
 			rpc_error_log(gpu->reply, *length);

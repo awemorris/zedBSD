@@ -326,36 +326,22 @@ payload_releases(
 	FILE *output,
 	int input)
 {
-	struct release_config config;
 	struct release_asset *list;
 	unsigned count;
 	unsigned i;
-	size_t length;
-	char *text;
 	int error;
 
-	/* The settings. */
-	error = payload_settings(&config);
-	if (error != 0) {
-		payload_fail(output, "release", error, "the settings of the release cannot be read");
-		return error;
-	}
-
-	/* The description, then the releases that fit. */
-	error = payload_describe(output, input, &config, &text, &length);
-	if (error != 0)
-		return error;
+	/* The room of the releases. */
 	list = calloc(RELEASE_LIST_MAX, sizeof(*list));
 	if (list == NULL) {
-		free(text);
 		payload_fail(output, "release", ENOMEM, "no memory for the releases");
 		return ENOMEM;
 	}
-	error = release_list(text, length, &config, list, RELEASE_LIST_MAX, &count);
-	free(text);
+
+	/* The releases the settings offer. */
+	error = payload_release_list(output, input, 0, list, RELEASE_LIST_MAX, &count);
 	if (error != 0) {
 		free(list);
-		payload_fail(output, "release", error, "the release's description is not understood");
 		return error;
 	}
 
@@ -366,7 +352,59 @@ payload_releases(
 	fprintf(output, "end\n");
 	fflush(output);
 	free(list);
-	syslog(LOG_INFO, "releases: %u offered", count);
+
+	/* Succeeded: the releases are listed. */
+	return 0;
+}
+
+/*
+ * Gives the published releases that have the system for this computer,
+ * newest first, as payload_releases() lists them: up to capacity of them
+ * in list and their number in count, the pre-releases among them when
+ * prereleases is not 0, whatever the settings say (a caller's choice for
+ * one run).  Reports only its failure on output, as a FAIL line.  The
+ * input's end (or any line on it) stops it.  Returns 0 or the error
+ * reported.
+ */
+int
+payload_release_list(
+	FILE *output,
+	int input,
+	int prereleases,
+	struct release_asset *list,
+	unsigned capacity,
+	unsigned *count)
+{
+	struct release_config config;
+	size_t length;
+	char *text;
+	int error;
+
+	/* The settings. */
+	*count = 0;
+	error = payload_settings(&config);
+	if (error != 0) {
+		payload_fail(output, "release", error, "the settings of the release cannot be read");
+		return error;
+	}
+
+	/* The caller's pre-releases, over the settings' choice. */
+	if (prereleases != 0)
+		config.prereleases = 1;
+
+	/* The description, then the releases that fit. */
+	error = payload_describe(output, input, &config, &text, &length);
+	if (error != 0)
+		return error;
+	error = release_list(text, length, &config, list, capacity, count);
+	free(text);
+	if (error != 0) {
+		payload_fail(output, "release", error, "the release's description is not understood");
+		return error;
+	}
+
+	/* Succeeded: the releases offered. */
+	syslog(LOG_INFO, "releases: %u offered", *count);
 	return 0;
 }
 
@@ -416,6 +454,30 @@ payload_download(
 	int input,
 	const char *tag)
 {
+	int error;
+
+	/* The release of the tag among the ones the settings offer. */
+	error = payload_download_with(output, input, tag, 0);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the system is downloaded and checked. */
+	return 0;
+}
+
+/*
+ * Downloads the system of the release of a tag as payload_download()
+ * does, the pre-releases offered too when prereleases is not 0, whatever
+ * the settings say: the same choice as payload_release_list() made for
+ * the tag.  Returns 0 or the error reported.
+ */
+int
+payload_download_with(
+	FILE *output,
+	int input,
+	const char *tag,
+	int prereleases)
+{
 	struct release_config config;
 	struct release_asset asset;
 	size_t length;
@@ -443,6 +505,10 @@ payload_download(
 		payload_fail(output, "release", error, "the settings of the release cannot be read");
 		return error;
 	}
+
+	/* The caller's pre-releases, over the settings' choice. */
+	if (prereleases != 0)
+		config.prereleases = 1;
 
 	/* The release of the tag and its asset. */
 	error = payload_describe(output, input, &config, &text, &length);

@@ -59,6 +59,14 @@ static int file_substitute_descriptor(struct inode *inode, int flags,
 
 #define FILE_HIGH __attribute__((section(".hightext")))
 
+/*
+ * How many times an open without O_EXCL looks a name up again after
+ * another creation took it between the lookup and the creation.  One more
+ * lookup finds the file in every race but one that removes the name again
+ * at once; the bound keeps such a churn from holding the open forever.
+ */
+#define FILE_OPEN_CREATE_ATTEMPTS 8U
+
 #ifdef KERN_USER_ABI_LP64
 #define OFF_T_MAX ((off_t)INT64_MAX)
 #define OFF_T_MIN ((off_t)INT64_MIN)
@@ -169,6 +177,8 @@ static int file_regular_io_lock(struct inode *inode, unsigned internal_flags);
 static int file_io_regular_locks_reacquire(struct file_io *io);
 static void file_io_regular_locks_drop(struct file_io *io);
 static ssize_t file_io_once(struct file *file, enum file_io_kind kind, void *buffer, size_t length, off_t offset, unsigned internal_flags);
+static int file_open_lookup_or_create(struct cwdinfo *context, const struct ucred *cred, const char *path, int flags, mode_t mode, struct path *found);
+static int file_open_create_locked(const struct path *parent, const struct componentname *last, const struct ucred *cred, int flags, mode_t mode, struct path *found);
 
 /*
  * Reserves fixed-size formatting through an existing FAT file description.
@@ -260,12 +270,7 @@ file_openat_cred(
 	struct file *file;
 	struct file *substitute;
 	int error;
-	struct path parent;
-	struct inode *collision;
-	struct componentname last;
-	struct inode_creation_request request;
-	char storage[NAME_MAX + 1U];
-	unsigned namei_flags;
+	unsigned attempts;
 	int requested;
 
 	inode = NULL;
@@ -288,83 +293,25 @@ file_openat_cred(
 	file = file_alloc();
 	if (file == NULL)
 		return ENFILE;
-	if ((flags & O_NOFOLLOW) != 0)
-		namei_flags = NAMEI_NOFOLLOW_FINAL;
-	else
-		namei_flags = 0;
 
-	/* A missing file is created under the parent's namespace transaction. */
-	error = namei_path_flags_at(context, path, namei_flags, &found);
-	if (error == ENOENT &&
-	    ((flags & O_ACCMODE) != O_RDONLY ||
-	     (flags & (O_CREAT | O_TRUNC | O_APPEND)) != 0)) {
-		error = namei_parent_path_at(context, path, &parent, &last, storage);
-		if (error != 0)
-			goto fail_file;
-		mount_vfs_transaction_enter(parent.p_mount);
-		if (cred != NULL) {
-			error = inode_creation_request_user(parent.p_inode, cred,
-			    INODE_REG, mode, 0, NULL, &request);
-			if (error != 0) {
-				mount_vfs_transaction_leave(parent.p_mount);
-				path_release(&parent);
-				goto fail_file;
-			}
-		}
-
-		error = inode_lookup_casefold(parent.p_inode, &last, &collision);
-		if (error == 0) {
-			inode_release(collision);
-			mount_vfs_transaction_leave(parent.p_mount);
-			path_release(&parent);
-			error = EEXIST;
-			goto fail_file;
-		}
-
-		if (error != ENOENT && error != EOPNOTSUPP) {
-			mount_vfs_transaction_leave(parent.p_mount);
-			path_release(&parent);
-			goto fail_file;
-		}
-
-		if ((flags & O_CREAT) == 0) {
-			mount_vfs_transaction_leave(parent.p_mount);
-			path_release(&parent);
-			error = ENOENT;
-			goto fail_file;
-		}
-
-		/* The regular file a creation makes cannot take O_DIRECT; nothing is created. */
-		if ((flags & O_DIRECT) != 0) {
-			mount_vfs_transaction_leave(parent.p_mount);
-			path_release(&parent);
-			error = EINVAL;
-			goto fail_file;
-		}
-
-		if (cred != NULL)
-			error = 0;
-		else
-			error = inode_creation_request_system(INODE_REG, mode, 0, 0,
-			    0, &request);
-		if (error == 0)
-			error = inode_create(parent.p_inode, &last, &request, &inode);
-		if (error == 0) {
-			path_set(&found, parent.p_mount, inode);
-			inode_release(inode);
-		}
-
-		mount_vfs_transaction_leave(parent.p_mount);
-		path_release(&parent);
-		if (error != 0)
-			goto fail_file;
-	} else if (error != 0) {
+	/*
+	 * Another opener can make the name between this open's lookup and its
+	 * creation.  Without O_EXCL that is not a failure: the name is looked
+	 * up again, so the existing file is opened with the same symbolic-link,
+	 * directory and truncation rules as one found the first time.  The
+	 * lookups are bounded, so a name made and removed again and again
+	 * still ends with EEXIST.
+	 */
+	attempts = 0;
+	do {
+		error = file_open_lookup_or_create(context, cred, path, flags,
+		    mode, &found);
+		attempts++;
+	} while (error == EEXIST &&
+	    (flags & O_EXCL) == 0 &&
+	    attempts < FILE_OPEN_CREATE_ATTEMPTS);
+	if (error != 0)
 		goto fail_file;
-	} else if ((flags & (O_CREAT | O_EXCL)) == (O_CREAT | O_EXCL)) {
-		path_release(&found);
-		error = EEXIST;
-		goto fail_file;
-	}
 
 	/* Checks the object type and the access the flags need. */
 	inode = found.p_inode;
@@ -632,6 +579,151 @@ file_substitute_descriptor(
 
 	/* Succeeded: the reference the lookup acquired becomes the result. */
 	*result = target;
+	return 0;
+}
+
+/*
+ * Finds the object an open names, or creates the regular file it asks for.
+ *
+ * A missing name is created under the namespace transaction, so the check
+ * for a name that differs only in case and the creation see the same
+ * directory.  The first lookup runs outside it, so another creation can
+ * make the name in between.  EEXIST means that the name exists, either
+ * because O_CREAT and O_EXCL found it or because another creation made it
+ * after the first lookup; the caller decides whether to look again.
+ */
+static int
+file_open_lookup_or_create(
+	struct cwdinfo *context,
+	const struct ucred *cred,
+	const char *path,
+	int flags,
+	mode_t mode,
+	struct path *found)
+{
+	struct path parent;
+	struct componentname last;
+	char storage[NAME_MAX + 1U];
+	unsigned namei_flags;
+	int error;
+
+	/* O_NOFOLLOW refuses a final symbolic link instead of following it. */
+	if ((flags & O_NOFOLLOW) != 0)
+		namei_flags = NAMEI_NOFOLLOW_FINAL;
+	else
+		namei_flags = 0;
+
+	/* Looks the whole path up as it stands now. */
+	error = namei_path_flags_at(context, path, namei_flags, found);
+
+	/* An existing object is the answer unless O_EXCL forbids it. */
+	if (error == 0) {
+		if ((flags & (O_CREAT | O_EXCL)) == (O_CREAT | O_EXCL)) {
+			path_release(found);
+			return EEXIST;
+		}
+
+		/* Succeeded: the lookup's reference is the caller's. */
+		return 0;
+	}
+
+	/* Only a missing name of an open that could change it goes further. */
+	if (error != ENOENT)
+		return error;
+	if ((flags & O_ACCMODE) == O_RDONLY &&
+	    (flags & (O_CREAT | O_TRUNC | O_APPEND)) == 0)
+		return ENOENT;
+
+	/* Finds the directory the name goes in. */
+	error = namei_parent_path_at(context, path, &parent, &last, storage);
+	if (error != 0)
+		return error;
+
+	/* The checks and the creation are one namespace transaction. */
+	mount_vfs_transaction_enter(parent.p_mount);
+
+	/* Creates the file unless the name is taken or the flags forbid it. */
+	error = file_open_create_locked(&parent, &last, cred, flags, mode,
+	    found);
+
+	/* Ends the transaction whatever the creation reported. */
+	mount_vfs_transaction_leave(parent.p_mount);
+
+	/* Drops the directory; a created file holds its own reference. */
+	path_release(&parent);
+
+	/* Reports the failure. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded. */
+	return 0;
+}
+
+/*
+ * Creates the regular file an open asks for in its directory.
+ *
+ * The caller holds the namespace transaction.  EEXIST from the creation is
+ * a name another creation made after the caller's lookup, and is reported
+ * unchanged.
+ */
+static int
+file_open_create_locked(
+	const struct path *parent,
+	const struct componentname *last,
+	const struct ucred *cred,
+	int flags,
+	mode_t mode,
+	struct path *found)
+{
+	struct inode *collision;
+	struct inode *inode;
+	struct inode_creation_request request;
+	int error;
+
+	/* Builds the owner and mode a caller's creation gives the file. */
+	if (cred != NULL) {
+		error = inode_creation_request_user(parent->p_inode, cred,
+		    INODE_REG, mode, 0, NULL, &request);
+		if (error != 0)
+			return error;
+	}
+
+	/* A name that differs only in case is taken where the filesystem folds case. */
+	error = inode_lookup_casefold(parent->p_inode, last, &collision);
+	if (error == 0) {
+		inode_release(collision);
+		return EEXIST;
+	}
+
+	/* Any other failure of that lookup fails the open. */
+	if (error != ENOENT && error != EOPNOTSUPP)
+		return error;
+
+	/* Without O_CREAT the name stays missing. */
+	if ((flags & O_CREAT) == 0)
+		return ENOENT;
+
+	/* The regular file a creation makes cannot take O_DIRECT; nothing is created. */
+	if ((flags & O_DIRECT) != 0)
+		return EINVAL;
+
+	/* Builds the owner and mode a kernel creation gives the file. */
+	if (cred == NULL) {
+		error = inode_creation_request_system(INODE_REG, mode, 0, 0,
+		    0, &request);
+		if (error != 0)
+			return error;
+	}
+
+	/* Creates the file and hands its path to the caller. */
+	error = inode_create(parent->p_inode, last, &request, &inode);
+	if (error != 0)
+		return error;
+	path_set(found, parent->p_mount, inode);
+	inode_release(inode);
+
+	/* Succeeded. */
 	return 0;
 }
 
@@ -2300,18 +2392,38 @@ file_io_end(
 	if (io == NULL || io->file == NULL)
 		return;
 
-	/* Publishes the new position and the access timestamps. */
+	/* Publishes the new position. */
 	file = io->file;
 	if (!file_io_is_positional(io->kind) && io->held_position &&
 	    (!io->append_requested || io->transferred))
 		file->f_offset = io->offset;
+
+	/*
+	 * Chooses the timestamps the transfer changed: a read's access time,
+	 * a write's modification and change times, and none for a write-back
+	 * of bytes whose write() stamped them already.
+	 */
+	touch_mask = 0;
 	if (io->transferred && file->f_inode != NULL) {
-		if (file_io_is_write(io->kind))
-			touch_mask = INODE_ATTR_MTIME | INODE_ATTR_CTIME;
-		else
+		if (!file_io_is_write(io->kind))
 			touch_mask = INODE_ATTR_ATIME;
-		inode_touch(file->f_inode, touch_mask);
+		else if (!io->keep_times)
+			touch_mask = INODE_ATTR_MTIME | INODE_ATTR_CTIME;
 	}
+
+	/* Stamps the chosen timestamps on the file. */
+	if (touch_mask != 0)
+		inode_touch(file->f_inode, touch_mask);
+
+	/*
+	 * Stamps a stacked write on its content inode too: the bytes may sit
+	 * in that inode's cache without a write() of its own, its write-back
+	 * leaves its times alone, and the visible inode takes its times back
+	 * from it.
+	 */
+	if ((touch_mask & INODE_ATTR_MTIME) != 0 && io->content_inode != NULL &&
+	    io->content_inode != file->f_inode)
+		inode_touch(io->content_inode, touch_mask);
 
 	/* Releases the leases, the gates, and the locks in reverse order. */
 	if (io->held_content_read) {

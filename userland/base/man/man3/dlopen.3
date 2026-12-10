@@ -50,8 +50,10 @@ has no requesting object), the directories of the environment variable
 separated by colons (ignored for programs running with
 .BR AT_SECURE ),
 .IR /lib ,
+.IR /usr/lib
 and
-.IR /usr/lib .
+.I /usr/local/lib
+(where locally built software, such as the ports, is installed).
 .B $ORIGIN
 in a runpath is expanded.
 The files

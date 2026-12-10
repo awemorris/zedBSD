@@ -301,6 +301,15 @@ KERN_SOURCES += \
 KERN_MANPAGES += rtl8125
 endif
 
+# [Realtek RTL8111/8168 PCIe Gigabit Ethernet driver]
+ifneq ($(filter y,$(CONFIG_DRIVER_PCI_RTL8168)),)
+KERN_CPPFLAGS += \
+	-DCONFIG_DRIVER_PCI_RTL8168=1
+KERN_SOURCES += \
+	src/drivers/ethernet/rtl8168.c
+KERN_MANPAGES += rtl8168
+endif
+
 # [Realtek RTL8156/8157 USB Ethernet vendor mode driver]
 ifneq ($(filter y,$(CONFIG_DRIVER_USB_RTL815X)),)
 KERN_CPPFLAGS += \
@@ -657,6 +666,7 @@ KERN_SOURCES += \
 	src/drivers/gpu/nvrtx/display/scanout.c \
 	src/drivers/gpu/nvrtx/display/dp-format.c \
 	src/drivers/gpu/nvrtx/display/dp-link.c \
+	src/drivers/gpu/nvrtx/display/hotplug.c \
 	src/drivers/gpu/nvrtx/compiler/sm75/encode.c \
 	src/drivers/gpu/nvrtx/compiler/sm75/operands.c \
 	src/drivers/gpu/nvrtx/compiler/sm75/schedule.c \

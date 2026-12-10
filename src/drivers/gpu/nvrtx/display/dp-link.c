@@ -564,34 +564,32 @@ nvrtx_dp_check(
 }
 
 /*
- * Reads what a DisplayPort interrupt of an output is about: the sink count,
- * the service vector and the lane status, in one read.  *gone is set when the
- * sink does not answer or a branch device has nothing behind it, *retrain when
- * the driver's link is up and a lane has lost lock.  The service vector is
- * written back to clear it.
+ * Reads what a DisplayPort interrupt of an output asks (its receiver's
+ * request): the sink count, the service vector and the lane status, in one
+ * read, into *request: whether the sink answered, whether it is a branch
+ * device and how many sinks it counts, whether the driver's link is up and
+ * its lanes all locked.  The service vector is written back to clear it.
  *
- * Returns 0 always: a read that failed is the sink gone.
+ * Returns 0 always: a read that failed leaves request->answered clear.
  *
  * Procedure referenced: Linux v7.2 drivers/gpu/drm/nouveau/nouveau_dp.c
  * (nouveau_dp_irq: the service vector read and cleared, the link checked).
  */
 int
-nvrtx_dp_irq(
+nvrtx_dp_request(
 	struct nvrtx_gpu *gpu,
 	uint32_t index,
-	int *gone,
-	int *retrain)
+	struct nvrtx_disp_hotplug_request *request)
 {
 	struct nvrtx_display_state *display;
 	struct nvrtx_dp_aux_ops ops;
 	struct link_aux aux;
 	uint8_t status[LINK_DPCD_IRQ_BYTES];
-	uint32_t sink_count;
+	int lanes;
 	int error;
 
 	display = &gpu->display;
-	*gone = 0;
-	*retrain = 0;
+	kern_memset(request, 0, sizeof(*request));
 
 	/* The AUX channel of this output. */
 	aux.gpu = gpu;
@@ -599,19 +597,20 @@ nvrtx_dp_irq(
 	aux.last_reply = 0U;
 	aux.last_status = 0U;
 
-	/* A sink that does not answer is gone. */
+	/* A sink that does not answer is asked again later. */
 	error = link_aux_read(&aux, LINK_DPCD_SINK_COUNT, status, LINK_DPCD_IRQ_BYTES);
 	if (error != 0) {
-		*gone = 1;
+		nvrtx_stage_mark("dp irq: output %x: no answer (%d, reply %u status %x)", (unsigned)aux.display_id, error,
+		    (unsigned)aux.last_reply, (unsigned)aux.last_status);
 		return 0;
 	}
 
-	/* A branch device that reports no sink has lost its monitor. */
-	sink_count = (uint32_t)(status[0] & 0x3fU);
+	/* The sinks counted (bits 5:0 and bit 7), and whether a branch device counts them. */
+	request->answered = 1;
+	request->branch = display->output_dp[index].branch;
+	request->sink_count = (uint32_t)(status[0] & 0x3fU);
 	if ((status[0] & 0x80U) != 0U)
-		sink_count |= 0x40U;
-	if (display->output_dp[index].branch != 0 && sink_count == 0U)
-		*gone = 1;
+		request->sink_count |= 0x40U;
 
 	/* The service vector is cleared by writing back the bits read; a refusal leaves it to the next interrupt. */
 	if (status[1] != 0U) {
@@ -621,14 +620,17 @@ nvrtx_dp_irq(
 			nvrtx_stage_mark("dp irq: output %x: the service vector %02x was not cleared (%d)", (unsigned)aux.display_id, (unsigned)status[1], error);
 	}
 
-	/* A link that was trained and has lost a lane wants training again. */
-	if (display->dp_link_on != 0 && *gone == 0) {
-		error = nvrtx_dp_lanes_ok(&status[2], display->dp_link.lanes);
-		if (error == 0)
-			*retrain = 1;
-	}
+	/* The driver's link and whether its lanes are locked and aligned. */
+	request->link_on = display->dp_link_on;
+	lanes = nvrtx_dp_lanes_ok(&status[2], display->dp_link.lanes);
+	if (lanes != 0)
+		request->lanes_ok = 1;
 
-	/* Succeeded: the interrupt's cause is known. */
+	/* Says what the receiver asked. */
+	nvrtx_stage_mark("dp irq: output %x: sinks %02x vector %02x lanes %02x %02x align %02x",
+	    (unsigned)aux.display_id, (unsigned)status[0], (unsigned)status[1], (unsigned)status[2], (unsigned)status[3], (unsigned)status[4]);
+
+	/* Succeeded: the request is read. */
 	return 0;
 }
 

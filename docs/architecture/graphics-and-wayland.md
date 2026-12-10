@@ -343,6 +343,16 @@ one the desktop continues on.
   among them, the smallest (segment, bus, device, function) is started.
   `nvrtx.gsp=1` still starts every RTX the way it did, and `nvrtx.gsp=0`
   leaves every RTX to the firmware.
+- The GPU the election started has no head the firmware lit, so its driver
+  lights one output itself (a cold modeset): the first connected output in
+  the board's order, on a free head, with an output resource the GPU's
+  resource manager assigns, in the monitor's preferred mode (1024x768 when
+  the monitor names none). A DisplayPort link is trained for the mode. The
+  head shows black until the desktop's frames come, and is turned off again
+  when the machine stops. With no monitor connected at boot no output is lit
+  and no GPU device is made. This is the one exception to the rule that a
+  driver only scans out where the firmware did; on every other GPU the
+  driver still takes over only the firmware's head.
 
 ---
 

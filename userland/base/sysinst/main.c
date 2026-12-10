@@ -35,7 +35,12 @@ su_usage(void)
 	    "  sysinst list-upgrade [-p]\n"
 	    "  sysinst upgrade [-p] [-f] [-n] [<package-name>]\n"
 	    "  sysinst resume\n"
-	    "  sysinst kernel [status|previous]\n");
+	    "  sysinst kernel [status|previous]\n"
+	    "options:\n"
+	    "  -p  offer pre-releases (nightly builds) too, as \"prereleases yes\" in\n"
+	    "      /etc/installer-helper.conf does\n"
+	    "  -f  upgrade even when the newest release is the one installed\n"
+	    "  -n  stage the upgrade and report it without applying it\n");
 }
 
 static int
@@ -68,90 +73,30 @@ su_take_lock(void)
 	return fd;
 }
 
-static int
-su_load_release_config(struct release_config *cfg, int prereleases)
-{
-	FILE *fp;
-	char buf[RELEASE_CONFIG_MAX];
-	size_t n;
-
-	release_config_default(cfg);
-	fp = fopen(RELEASE_CONFIG, "r");
-	if (fp != NULL) {
-		n = fread(buf, 1U, sizeof(buf) - 1U, fp);
-		fclose(fp);
-		buf[n] = '\0';
-		if (release_config_parse(buf, n, cfg) != 0)
-			return EINVAL;
-	}
-	if (prereleases)
-		cfg->prereleases = 1;
-	return 0;
-}
-
 /*
- * Captures the JSON/text output of payload_releases() into memory?
- * payload_releases() writes formatted lines:
- *   RELEASE <tag> <published> <size> <name>
- * Wait: let's write a small pipe helper to parse the first RELEASE line.
+ * Asks for the newest release offered, the pre-releases among them when
+ * prereleases is not 0 (whatever /etc/installer-helper.conf says).  The
+ * reason of a failure goes to stderr.  Returns 0 with the release in out,
+ * ENOENT when none is offered, or the error.
  */
 static int
 su_query_latest_release(int prereleases, struct release_asset *out)
 {
-	struct release_config cfg;
-	int pfd[2];
-	FILE *out_fp;
-	char line[2048];
+	struct release_asset *list;
+	unsigned count;
 	int err;
 
-	err = su_load_release_config(&cfg, prereleases);
-	if (err != 0)
-		return err;
-	if (cfg.prereleases) {
-		/* Temporarily write/use config via RELEASE_CONFIG? payload_releases reads RELEASE_CONFIG. */
-	}
-	if (pipe(pfd) != 0)
-		return errno;
-	out_fp = fdopen(pfd[1], "w");
-	if (out_fp == NULL) {
-		close(pfd[0]);
-		close(pfd[1]);
-		return errno;
-	}
-
-	err = payload_releases(out_fp, -1);
-	fclose(out_fp);
-	if (err != 0) {
-		close(pfd[0]);
-		return err;
-	}
-
-	FILE *in_fp = fdopen(pfd[0], "r");
-	if (in_fp == NULL) {
-		close(pfd[0]);
-		return errno;
-	}
 	memset(out, 0, sizeof(*out));
-	while (fgets(line, sizeof(line), in_fp) != NULL) {
-		if (strncmp(line, "RELEASE ", 8) == 0) {
-			char *p = line + 8;
-			char *s1 = strchr(p, ' ');
-			if (s1 != NULL) {
-				*s1++ = '\0';
-				snprintf(out->tag, sizeof(out->tag), "%s", p);
-				char *s2 = strchr(s1, ' ');
-				if (s2 != NULL) {
-					*s2++ = '\0';
-					snprintf(out->published, sizeof(out->published), "%s", s1);
-					out->size = strtoull(s2, NULL, 10);
-				}
-				fclose(in_fp);
-				return 0;
-			}
-		}
-	}
-	fclose(in_fp);
-	return ENOENT;
+	list = calloc(RELEASE_LIST_MAX, sizeof(*list));
+	if (list == NULL)
+		return ENOMEM;
+	err = payload_release_list(stderr, -1, prereleases, list, RELEASE_LIST_MAX, &count);
+	if (err == 0 && count == 0U)
+		err = ENOENT;
+	if (err == 0)
+		*out = list[0];
+	free(list);
+	return err;
 }
 
 static int
@@ -180,7 +125,8 @@ su_cmd_list_upgrade(int prereleases)
 	if (has_cur && strcmp(cur_tag, latest.tag) == 0) {
 		printf("%s\t%s\tup to date\n", SYSINST_BASE_PKG, cur_tag);
 	} else {
-		printf("%s\t%s\t%s\t(%s)\n", SYSINST_BASE_PKG, cur_tag, latest.tag, latest.published);
+		printf("%s\t%s\t%s\t(%s)\n", SYSINST_BASE_PKG, cur_tag, latest.tag,
+		    latest.published[0] != '\0' ? latest.published : "-");
 	}
 	fflush(stdout);
 	return 0;
@@ -438,6 +384,25 @@ su_apply_boot_kernel(int root_fd, struct payload *payload, const struct installe
 	return 0;
 }
 
+/*
+ * Fills the version record of an upgrade to a release: the release's tag,
+ * date and pre-release mark (the release's own, not the run's -p), and the
+ * SHA-256 of the kernel now at /boot/vmunix (empty when it cannot be read).
+ */
+static void
+su_version_of_release(int root_fd, const struct release_asset *release, struct su_version *ver)
+{
+	uint8_t kernel_sha[32];
+
+	memset(ver, 0, sizeof(*ver));
+	snprintf(ver->tag, sizeof(ver->tag), "%s", release->tag);
+	snprintf(ver->published, sizeof(ver->published), "%s", release->published);
+	ver->prerelease = release->prerelease;
+	snprintf(ver->arch, sizeof(ver->arch), "x86_64");
+	if (su_records_sha256_file(root_fd, "boot/vmunix", kernel_sha) == 0)
+		su_records_hex(kernel_sha, ver->kernel_sha256);
+}
+
 static int
 su_cmd_upgrade(int prereleases, int force, int dry_run, const char *pkg_name)
 {
@@ -489,7 +454,7 @@ su_cmd_upgrade(int prereleases, int force, int dry_run, const char *pkg_name)
 
 	printf("STEP downloading %s\n", latest.tag);
 	fflush(stdout);
-	err = payload_download(stdout, -1, latest.tag);
+	err = payload_download_with(stdout, -1, latest.tag, prereleases);
 	if (err != 0) {
 		fprintf(stderr, "sysinst: download failed: %s\n", strerror(err));
 		syslog(LOG_ERR, "sysinst: download failed: %s", strerror(err));
@@ -591,11 +556,7 @@ su_cmd_upgrade(int prereleases, int force, int dry_run, const char *pkg_name)
 		return 1;
 	}
 
-	memset(&next_ver, 0, sizeof(next_ver));
-	snprintf(next_ver.tag, sizeof(next_ver.tag), "%s", latest.tag);
-	snprintf(next_ver.published, sizeof(next_ver.published), "%s", latest.published);
-	next_ver.prerelease = prereleases;
-	snprintf(next_ver.arch, sizeof(next_ver.arch), "x86_64");
+	su_version_of_release(root_fd, &latest, &next_ver);
 	(void)su_version_write(root_fd, "var/db/sysinst/version", &next_ver);
 	(void)su_records_write_unit_version(root_fd, SYSINST_BASE_PKG, latest.tag);
 	(void)unlinkat(root_fd, "var/db/sysinst/work/journal", 0);

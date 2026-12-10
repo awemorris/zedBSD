@@ -16,7 +16,9 @@
  * the hotplug and DisplayPort interrupt notifications are asked for; the hash
  * table at the start of the instance memory is cleared; and the Turing display
  * root is made.  Nothing here changes what is on the screen; the channels and
- * the first commit on the head the firmware lit are stage takeover (scanout.c).
+ * the first commit on the head the firmware lit, or on the output the driver
+ * lights itself (its sink read again and a SOR assigned here), are stage
+ * takeover (scanout.c).
  * When takeover does not run, the heads the firmware lit are read for the log.
  */
 
@@ -269,6 +271,9 @@ nvrtx_display_start(
 	error = display_outputs(gpu);
 	if (error != 0)
 		return error;
+
+	/* The service's lock and queue first: an event may come once its notification is asked for. */
+	nvrtx_display_service_init(gpu);
 
 	/* Asks for the hotplug and DisplayPort interrupt notifications. */
 	error = display_event(gpu, DISPLAY_HANDLE_HOTPLUG, DISPLAY_NOTIFY_HOTPLUG, &display->hotplug_made);
@@ -606,6 +611,36 @@ nvrtx_display_detect(
 
 	/* Succeeded: the connected outputs are known. */
 	nvrtx_stage_mark("takeover connected %x, left out %x", (unsigned)display->connected_mask, (unsigned)display->unusable_mask);
+	return 0;
+}
+
+/*
+ * Asks the resource manager which of the outputs in mask have a monitor
+ * connected now (the hotplug line's level), into *connected.  Returns 0 or
+ * the error of the control.
+ *
+ * Procedure referenced: Linux v6.19
+ * drivers/gpu/drm/nouveau/nvkm/subdev/gsp/rm/r535/disp.c
+ * (r535_disp_get_connect_state).
+ */
+int
+nvrtx_display_connect_state(
+	struct nvrtx_gpu *gpu,
+	uint32_t mask,
+	uint32_t *connected)
+{
+	uint8_t params[DISPLAY_CONNECT_STATE_BYTES];
+	int error;
+
+	/* Asks for the outputs of the mask. */
+	kern_memset(params, 0, sizeof(params));
+	nvrtx_put32(params, DISPLAY_CONNECT_MASK_AT, mask);
+	error = display_control(gpu, NVRTX_DISP_CLIENT, DISPLAY_HANDLE_COMMON, DISPLAY_CTL_CONNECT_STATE, params, DISPLAY_CONNECT_STATE_BYTES);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the outputs of the mask that are connected. */
+	*connected = nvrtx_get32(params, DISPLAY_CONNECT_MASK_AT) & mask;
 	return 0;
 }
 
@@ -968,6 +1003,88 @@ nvrtx_display_edid_keep(
 	    display->sink.hdmi != 0 ? "HDMI" : "DVI",
 	    display->sink.audio != 0 ? " with audio" : "",
 	    source);
+}
+
+/*
+ * Reads the sink of one connected output again, now that it is the output
+ * driven, so its EDID gives the mode and the sink's facts
+ * (nvrtx_display_edid_keep()): a TMDS output's EDID from the resource
+ * manager, a DisplayPort output's capabilities and EDID over its AUX
+ * channel.  Returns 0, ENOTSUP for an output of another protocol, or the
+ * error of the read.
+ */
+int
+nvrtx_display_sink(
+	struct nvrtx_gpu *gpu,
+	uint32_t index)
+{
+	uint32_t protocol;
+	int error;
+
+	protocol = gpu->display.output_protocol[index];
+
+	/* A TMDS sink: its EDID. */
+	if (protocol == DISPLAY_PROTOCOL_TMDS_A ||
+	    protocol == DISPLAY_PROTOCOL_TMDS_B ||
+	    protocol == DISPLAY_PROTOCOL_TMDS_DUAL) {
+		error = display_edid(gpu, index);
+		if (error != 0)
+			return error;
+
+		return 0;
+	}
+
+	/* Nothing but TMDS and DisplayPort is driven. */
+	if (protocol != DISPLAY_PROTOCOL_DP_A && protocol != DISPLAY_PROTOCOL_DP_B)
+		return ENOTSUP;
+
+	/* A DisplayPort sink: its capabilities, its count and its EDID. */
+	error = nvrtx_dp_probe(gpu, index);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the sink is read and its EDID kept. */
+	return 0;
+}
+
+/*
+ * Asks the resource manager for an output resource (SOR) to drive one
+ * output, none of those in exclude_mask, and gives its index in *sor.
+ * Returns 0, ENODEV when the reply names no SOR for the output, or the error
+ * of the control.
+ *
+ * Procedure referenced: Linux v7.2
+ * drivers/gpu/drm/nouveau/nvkm/subdev/gsp/rm/r535/disp.c (r535_outp_acquire).
+ */
+int
+nvrtx_display_assign_sor(
+	struct nvrtx_gpu *gpu,
+	uint32_t index,
+	uint32_t exclude_mask,
+	uint32_t *sor)
+{
+	uint8_t params[NVRTX_DISP_ASSIGN_SOR_BYTES];
+	uint32_t assigned;
+	int error;
+
+	/* Asks for a SOR for the display. */
+	nvrtx_disp_assign_sor_params(params, 1U << index, exclude_mask);
+	error = display_control(gpu, NVRTX_DISP_CLIENT, DISPLAY_HANDLE_COMMON, NVRTX_DISP_CTL_ASSIGN_SOR, params, NVRTX_DISP_ASSIGN_SOR_BYTES);
+	if (error != 0) {
+		nvrtx_stage_mark("takeover cold: no SOR for output %x (%d)", (unsigned)(1U << index), error);
+		return error;
+	}
+
+	/* The SOR the reply gives the display. */
+	assigned = nvrtx_disp_assign_sor_result(params, 1U << index);
+	if (assigned == NVRTX_DISP_SOR_NONE) {
+		nvrtx_stage_mark("takeover cold: no SOR for output %x (the reply names none)", (unsigned)(1U << index));
+		return ENODEV;
+	}
+
+	/* Succeeded: the SOR drives the output from the next commit on. */
+	*sor = assigned;
+	return 0;
 }
 
 /*

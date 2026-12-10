@@ -38,6 +38,18 @@
  * stream (its lanes and its receiver), and the link trained once more when it
  * does not.  A commit that fails is made again in the firmware's own mode,
  * so the console comes back.
+ *
+ * On the GPU the election started, where the firmware lit nothing and no
+ * console of the firmware's is kept, the driver lights an output itself
+ * (cold): the first connected output whose sink can be read, on the first
+ * head the firmware did not light, with a SOR the resource manager assigns,
+ * in the mode the sink prefers (1024x768 without one), showing a black
+ * surface until the GPU device's frames come.  A head the firmware lit
+ * without a console the driver keeps is taken the same way as the
+ * firmware's, showing the black surface.  The test nvrtx.disp.cold=1 turns
+ * the firmware's head off first and lights an output as on such a GPU.  An
+ * output the driver lit is turned off again before the GSP is stopped
+ * (nvrtx_scanout_dark()).  No output is lit when no monitor is connected.
  */
 
 #include <stdbool.h>
@@ -230,6 +242,15 @@
  */
 #define SCANOUT_DUAL_LINK_KHZ		165000U
 
+/*
+ * The mode an output the driver lights is given when its sink names none
+ * (no EDID, or none that decodes): 1024x768 at 60 Hz, which every monitor
+ * takes.
+ */
+#define SCANOUT_FALLBACK_WIDTH		1024U
+#define SCANOUT_FALLBACK_HEIGHT		768U
+#define SCANOUT_FALLBACK_HZ		60U
+
 /* How long each step of the takeover waits after its mark, so the monitor can be watched at it. */
 #define SCANOUT_STEP_US			5000000U
 
@@ -311,6 +332,13 @@
 #define SCANOUT_REG_RG_DPCA		0x616330U
 #define SCANOUT_RG_STRIDE		0x800U
 
+static int scanout_cold_allowed(struct nvrtx_gpu *gpu);
+static int scanout_firmware_off(struct nvrtx_gpu *gpu);
+static int scanout_cold_output(struct nvrtx_gpu *gpu);
+static uint32_t scanout_cold_head(const struct nvrtx_display_state *display);
+static int scanout_fallback_timing(struct nvrtx_disp_timing *timing);
+static int scanout_black_surface(struct nvrtx_gpu *gpu, uint32_t width, uint32_t height);
+static void scanout_surfaces_clip(struct nvrtx_gpu *gpu);
 static int scanout_read_armed(struct nvrtx_gpu *gpu);
 static int scanout_surfaces(struct nvrtx_gpu *gpu);
 static int scanout_console_surface(struct nvrtx_gpu *gpu, uint32_t width, uint32_t height);
@@ -353,11 +381,15 @@ static int scanout_cursor_write(struct nvrtx_gpu *gpu, uint32_t method, uint32_t
  * Runs the takeover stage: makes the display's channels, inherits the output
  * the firmware lit, detects the sinks and commits the first mode on the lit
  * head, showing the console on it (with the monitor test, a surface of bands
- * and a flip).
+ * and a flip).  On the GPU the election started without a console of the
+ * firmware's (or with nvrtx.disp.cold=1), the driver lights the first
+ * connected output itself, or takes the lit head without the console, and
+ * shows a black surface.
  *
- * Without a head the firmware lit, or without a console the head can show,
- * nothing is committed (the scanout rule) and display.taken stays 0.  A
- * failure is returned; the finish's stop frees the channels that were made.
+ * Without a head the firmware lit or one the driver may light, or without a
+ * console the head can show, nothing is committed (the scanout rule) and
+ * display.taken stays 0.  A failure is returned; the finish's stop frees the
+ * channels that were made.
  */
 int
 nvrtx_scanout_start(
@@ -368,6 +400,8 @@ nvrtx_scanout_start(
 	bool resident;
 	bool test;
 	bool own;
+	bool cold_wanted;
+	int cold;
 	int error;
 
 	display = &gpu->display;
@@ -396,10 +430,35 @@ nvrtx_scanout_start(
 	if (error != 0)
 		return error;
 
-	/* Shows nothing anywhere the firmware did not light. */
+	/* Whether the driver may light an output itself; the cold test turns the firmware's head off first. */
+	cold = scanout_cold_allowed(gpu);
+	cold_wanted = nvrtx_stage_disp_cold_wanted();
+	if (display->out_found != 0 && cold_wanted) {
+		error = scanout_firmware_off(gpu);
+		if (error != 0)
+			return error;
+	}
+
+	/* Without a lit head the driver lights an output where it may; otherwise it shows nothing anywhere the firmware did not light. */
 	if (display->out_found == 0) {
-		nvrtx_stage_mark("takeover: no head lit by the firmware; nothing committed");
-		return 0;
+		if (cold == 0) {
+			nvrtx_stage_mark("takeover: no head lit by the firmware; nothing committed");
+			return 0;
+		}
+
+		error = scanout_cold_output(gpu);
+		if (error == ENODEV)
+			return 0;
+		if (error != 0)
+			return error;
+
+		display->source = NVRTX_DISP_SOURCE_COLD;
+	} else if (gpu->console.mapped == 0 && cold != 0) {
+		/* A lit head without a console the driver keeps: taken, with the driver's surface. */
+		display->source = NVRTX_DISP_SOURCE_LIT;
+	} else {
+		/* The firmware's head and its console. */
+		display->source = NVRTX_DISP_SOURCE_FIRMWARE;
 	}
 
 	/* The head's first window is the one it shows; the hardware must have it. */
@@ -414,10 +473,12 @@ nvrtx_scanout_start(
 	if ((display->cursors_made & (1U << display->out_head)) != 0U)
 		display->cursor_made = 1;
 
-	/* Reads the armed state for the log and the checks, then the mode from the EDID or the armed timing. */
-	error = scanout_read_armed(gpu);
-	if (error != 0)
-		return error;
+	/* Reads a lit head's armed state for the log and the checks (an output the driver lit has none), then the mode. */
+	if (display->source != NVRTX_DISP_SOURCE_COLD) {
+		error = scanout_read_armed(gpu);
+		if (error != 0)
+			return error;
+	}
 
 	error = scanout_mode(gpu);
 	if (error != 0)
@@ -440,11 +501,14 @@ nvrtx_scanout_start(
 	if (error != 0)
 		return error;
 
-	/* The console is on the head again: the takeover is done. */
+	/* The console is on the head again, or the driver's black surface on a head it took or lit: the takeover is done. */
 	own = nvrtx_stage_disp_own_wanted();
 	if (!test && !own) {
 		display->taken = 1;
-		nvrtx_stage_mark("takeover ok: head %u shows the console", (unsigned)display->out_head);
+		if (display->source == NVRTX_DISP_SOURCE_FIRMWARE)
+			nvrtx_stage_mark("takeover ok: head %u shows the console", (unsigned)display->out_head);
+		else
+			nvrtx_stage_mark("takeover ok: head %u shows a black surface (%s)", (unsigned)display->out_head, display->source == NVRTX_DISP_SOURCE_COLD ? "cold" : "lit");
 		return 0;
 	}
 
@@ -555,6 +619,133 @@ nvrtx_scanout_release(
 		nvrtx_buffer_free(gpu, &gpu->display.window_buffers[index]);
 		nvrtx_buffer_free(gpu, &gpu->display.wimm_buffers[index]);
 	}
+}
+
+/*
+ * Turns the output the driver lit (or took without the firmware's console)
+ * off before the GSP is stopped, for the reboot or the shutdown: the output
+ * off its head in a core release, then a DisplayPort link off, so no head
+ * goes on showing the VRAM of a stopped GPU and the next boot finds no head
+ * lit.  The firmware's head is left with its console, as the firmware left
+ * it.  The caller holds the node's present lock and its lock; failures are
+ * only shown.
+ *
+ * Procedure referenced: Linux v7.2 drivers/gpu/drm/nouveau/dispnv50/disp.c
+ * (nv50_sor_atomic_disable: the output off its head, then its link
+ * released) and drivers/gpu/drm/nouveau/nvkm/subdev/gsp/rm/r535/disp.c
+ * (r535_dp_release).
+ */
+void
+nvrtx_scanout_dark(
+	struct nvrtx_gpu *gpu)
+{
+	struct nvrtx_display_state *display;
+	uint32_t index;
+	int dp;
+	int error;
+
+	display = &gpu->display;
+
+	/* Only an output the driver lit or took without the console, once taken. */
+	if (display->taken == 0)
+		return;
+	if (display->source != NVRTX_DISP_SOURCE_LIT && display->source != NVRTX_DISP_SOURCE_COLD)
+		return;
+
+	/* A cursor's update finished and room in the core for the release. */
+	error = nvrtx_scanout_core_settled(gpu, SCANOUT_NOTIFIER_TIMEOUT_US);
+	if (error != 0) {
+		nvrtx_stage_mark("takeover dark fail: a core update is still out (%d); the head stays on", error);
+		return;
+	}
+
+	error = scanout_core_room(gpu, SCANOUT_VIEW_WORDS_MAX);
+	if (error != 0) {
+		nvrtx_stage_mark("takeover dark fail: no room in the core (%d); the head stays on", error);
+		return;
+	}
+
+	/* The output off its head. */
+	nvrtx_disp_first_core_off(&display->core_push, display->out_head, display->out_sor);
+	error = scanout_release_core(gpu, 0U, NULL);
+	if (error != 0) {
+		nvrtx_stage_mark("takeover dark fail: the core release was not confirmed (%d)", error);
+		return;
+	}
+
+	/* A DisplayPort output's link off. */
+	dp = scanout_is_dp(display);
+	index = scanout_output_index(display);
+	if (dp != 0 && index < 32U)
+		nvrtx_dp_link_off(gpu, index);
+
+	/* The SOR is no longer the output's. */
+	display->assigned_sors &= ~(1U << display->out_sor);
+	nvrtx_stage_mark("takeover dark: head %u and SOR %u off", (unsigned)display->out_head, (unsigned)display->out_sor);
+}
+
+/*
+ * Lights the driven output again in the display's mode (display->timing)
+ * with a surface, after its monitor came back or its link lost lock (the
+ * display's service thread): the mode is committed as a mode change is
+ * (scanout_mode_commit()), a DisplayPort link trained again first; then
+ * the sink is asked whether it takes the stream, and the link trained and
+ * the mode committed once more when it does not.  The caller holds the
+ * node's present lock and its lock.
+ *
+ * Returns 0 once the head shows the surface (as far as a DisplayPort sink
+ * says, it takes the stream); EAGAIN or EIO when the sink still does not
+ * take it; or the error of the commit.
+ *
+ * Procedure referenced: Linux v7.2 drivers/gpu/drm/nouveau/nouveau_dp.c
+ * (nouveau_dp_irq, nouveau_dp_link_check: a link that lost lock is trained
+ * again with the output's mode).
+ */
+int
+nvrtx_scanout_relight(
+	struct nvrtx_gpu *gpu,
+	const struct nvrtx_disp_surface *surface)
+{
+	struct nvrtx_display_state *display;
+	int dp;
+	int error;
+
+	display = &gpu->display;
+	dp = scanout_is_dp(display);
+
+	/* The mode, over a link trained again. */
+	nvrtx_disp_first_mode(&display->timing, &display->mode);
+	if (dp != 0)
+		display->dp_retrain = 1;
+	error = scanout_mode_commit(gpu, surface, 0);
+	if (error != 0) {
+		nvrtx_stage_mark("hotplug relight: the commit failed (%d)", error);
+		return error;
+	}
+
+	/* A TMDS output is on again. */
+	if (dp == 0)
+		return 0;
+
+	/* The sink takes the stream, or the link is trained once more. */
+	error = scanout_dp_verify(gpu);
+	if (error == 0)
+		return 0;
+
+	nvrtx_stage_mark("hotplug relight: the sink does not take the stream (%d); training the link again", error);
+	display->dp_retrain = 1;
+	error = scanout_mode_commit(gpu, surface, 0);
+	if (error != 0) {
+		nvrtx_stage_mark("hotplug relight: the second commit failed (%d)", error);
+		return error;
+	}
+
+	error = scanout_dp_verify(gpu);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the head shows the surface over a link the sink takes. */
+	return 0;
 }
 
 /*
@@ -988,6 +1179,326 @@ nvrtx_scanout_frame_counter(
 	return (position >> NVRTX_DISP_FRAME_COUNT_SHIFT) & NVRTX_DISP_FRAME_COUNT_MASK;
 }
 
+/*
+ * Whether the driver may light an output itself: on the GPU the election
+ * started with no console of the firmware's kept (the firmware's picture
+ * is on no GPU a driver keeps), or with the cold test (nvrtx.disp.cold=1).
+ */
+static int
+scanout_cold_allowed(
+	struct nvrtx_gpu *gpu)
+{
+	bool wanted;
+
+	/* The cold test. */
+	wanted = nvrtx_stage_disp_cold_wanted();
+	if (wanted)
+		return 1;
+
+	/* The elected GPU without the firmware's console. */
+	if (gpu->console.kept == 0 && gpu->identity.elected != 0)
+		return 1;
+
+	/* Any other GPU shows only what the firmware lit. */
+	return 0;
+}
+
+/*
+ * Turns the head the firmware lit off for the cold test: the output off its
+ * head in a core release and a DisplayPort link off.  The output is no
+ * longer the one driven and its EDID is forgotten; the head stays in
+ * lit_mask, so the output is lit again on another head.  Returns 0, ENODEV
+ * when the output has no SOR to take off, or the error of the release.
+ */
+static int
+scanout_firmware_off(
+	struct nvrtx_gpu *gpu)
+{
+	struct nvrtx_display_state *display;
+	uint32_t index;
+	int dp;
+	int error;
+
+	display = &gpu->display;
+	nvrtx_stage_mark("takeover cold: the firmware's head %u (output %x, SOR %u) goes off first (nvrtx.disp.cold=1)",
+	    (unsigned)display->out_head,
+	    (unsigned)display->out_display_id,
+	    (unsigned)display->out_sor);
+
+	/* An output with no SOR cannot be taken off its head. */
+	if (display->out_sor >= SCANOUT_SOR_MAX)
+		return ENODEV;
+
+	/* The output off its head. */
+	nvrtx_disp_first_core_off(&display->core_push, display->out_head, display->out_sor);
+	error = scanout_release_core(gpu, 0U, "core off");
+	if (error != 0)
+		return error;
+
+	/* A DisplayPort output's link off (the driver never trained it: the lowest rate). */
+	dp = scanout_is_dp(display);
+	index = scanout_output_index(display);
+	if (dp != 0 && index < 32U)
+		nvrtx_dp_link_off(gpu, index);
+
+	/* No output is driven, and no EDID kept, until the cold path picks one. */
+	display->out_found = 0;
+	display->out_display_id = 0U;
+	display->out_sor = NVRTX_DISP_SOR_NONE;
+	display->out_protocol = 0U;
+	display->edid_length = 0U;
+	display->edid_total = 0U;
+	display->timing_from_edid = 0;
+	kern_memset(&display->sink, 0, sizeof(display->sink));
+
+	/* Succeeded: the firmware's head is dark. */
+	return 0;
+}
+
+/*
+ * Picks the output the driver lights itself and gets it ready: the first
+ * output, in the order of its id, that is a SOR's, is connected, was read
+ * by the detect and whose sink can be read again (its EDID then kept for
+ * the mode); the first head the firmware did not light; and a SOR the
+ * resource manager assigns.  Returns 0, ENODEV when no monitor is
+ * connected, no head is free or no output got a SOR (nothing is then
+ * committed), or another error of a control.
+ */
+static int
+scanout_cold_output(
+	struct nvrtx_gpu *gpu)
+{
+	struct nvrtx_display_state *display;
+	uint32_t index;
+	uint32_t display_id;
+	uint32_t head;
+	uint32_t sor;
+	int dp;
+	int error;
+
+	display = &gpu->display;
+
+	/* The head the output goes on. */
+	head = scanout_cold_head(display);
+	if (head >= NVRTX_DISP_HEAD_MAX) {
+		nvrtx_stage_mark("takeover cold: no head free (heads %x, lit %x, windows %x); nothing committed",
+		    (unsigned)display->head_mask,
+		    (unsigned)display->lit_mask,
+		    (unsigned)display->windows_made);
+		return ENODEV;
+	}
+
+	/* Each connected output of a SOR, in the order of its id, until one has its sink read and a SOR. */
+	for (index = 0U; index < 32U; index++) {
+		display_id = 1U << index;
+		if ((display->output_mask & display_id) == 0U)
+			continue;
+		if (display->output_type[index] != NVRTX_DISP_OUTPUT_SOR)
+			continue;
+		if ((display->connected_mask & display_id) == 0U)
+			continue;
+		if ((display->unusable_mask & display_id) != 0U)
+			continue;
+
+		/* The output is the one driven while its sink is read again, so its EDID is kept. */
+		display->out_found = 1;
+		display->out_head = head;
+		display->out_display_id = display_id;
+		display->out_protocol = display->output_protocol[index];
+		display->out_sor = NVRTX_DISP_SOR_NONE;
+		display->edid_length = 0U;
+		display->edid_total = 0U;
+		display->timing_from_edid = 0;
+		kern_memset(&display->sink, 0, sizeof(display->sink));
+		error = nvrtx_display_sink(gpu, index);
+		if (error != 0) {
+			nvrtx_stage_mark("takeover cold: output %x: the sink was not read (%d); the next output", (unsigned)display_id, error);
+			display->out_found = 0;
+			continue;
+		}
+
+		/* A SOR for it, none the driver holds for another output. */
+		error = nvrtx_display_assign_sor(gpu, index, display->assigned_sors, &sor);
+		if (error == 0 && sor >= SCANOUT_SOR_MAX)
+			error = ENODEV;
+		if (error != 0) {
+			display->out_found = 0;
+			continue;
+		}
+
+		/* Succeeded: the output, its head and its SOR. */
+		display->out_sor = sor;
+		display->assigned_sors |= 1U << sor;
+		dp = scanout_is_dp(display);
+		nvrtx_stage_mark("takeover cold: output %x %s protocol %u connector %x, head %u SOR %u",
+		    (unsigned)display_id,
+		    dp != 0 ? "DisplayPort" : "TMDS",
+		    (unsigned)display->out_protocol,
+		    (unsigned)display->output_connector[index],
+		    (unsigned)head,
+		    (unsigned)sor);
+		return 0;
+	}
+
+	/* No output to light. */
+	nvrtx_stage_mark("takeover cold: no monitor on any output (connected %x); nothing committed", (unsigned)display->connected_mask);
+	return ENODEV;
+}
+
+/*
+ * The head an output the driver lights goes on: the first that exists, the
+ * firmware did not light and has its first window channel; NVRTX_DISP_HEAD_MAX
+ * when there is none.
+ */
+static uint32_t
+scanout_cold_head(
+	const struct nvrtx_display_state *display)
+{
+	uint32_t head;
+
+	/* Each head in order. */
+	for (head = 0U; head < NVRTX_DISP_HEAD_MAX; head++) {
+		if ((display->head_mask & (1U << head)) == 0U)
+			continue;
+		if ((display->lit_mask & (1U << head)) != 0U)
+			continue;
+		if ((display->windows_made & (1U << (head * 2U))) == 0U)
+			continue;
+
+		return head;
+	}
+
+	/* No head is free. */
+	return NVRTX_DISP_HEAD_MAX;
+}
+
+/*
+ * Sets the timing an output the driver lit is given without one from its
+ * sink: the monitor timing of 1024x768 at 60 Hz.  Returns 0 or the error of
+ * the timing's computation.
+ */
+static int
+scanout_fallback_timing(
+	struct nvrtx_disp_timing *timing)
+{
+	struct gpu_display_timing listed;
+	int error;
+
+	/* The monitor timing, then the head's form of it. */
+	error = gpu_display_timing_monitor(SCANOUT_FALLBACK_WIDTH, SCANOUT_FALLBACK_HEIGHT, SCANOUT_FALLBACK_HZ, &listed);
+	if (error != 0)
+		return error;
+
+	nvrtx_disp_first_timing_from_mode(&listed, timing);
+
+	/* Succeeded: the timing is set. */
+	return 0;
+}
+
+/*
+ * Makes the surface a head the driver lit or took shows without a lease:
+ * one object of the mode's size cleared to black, described as both
+ * surfaces, as the console is.  It is mapped for the CPU when the window
+ * has room, and then holds the console's copy (the display's service
+ * thread draws the kernel's text in it); otherwise it stays black.
+ * Returns 0, ENODEV without the VRAM allocator, or the error of the
+ * allocation or the clear.
+ */
+static int
+scanout_black_surface(
+	struct nvrtx_gpu *gpu,
+	uint32_t width,
+	uint32_t height)
+{
+	struct nvrtx_display_state *display;
+	struct nvrtx_disp_surface *surface;
+	struct nvrtx_bo *object;
+	uint64_t span;
+	uint32_t pitch;
+	unsigned index;
+	int error;
+
+	display = &gpu->display;
+	object = &display->surface_objects[0];
+
+	/* The VRAM allocator gives the surface its place. */
+	if (gpu->memory_state.ready == 0) {
+		nvrtx_stage_mark("takeover fail: no VRAM allocator for the black surface");
+		return ENODEV;
+	}
+
+	/* One object of the mode's size, rows on 256 bytes, on its own 1 MiB step, cleared. */
+	pitch = (width * 4U + SCANOUT_PITCH_ALIGN - 1U) & ~(SCANOUT_PITCH_ALIGN - 1U);
+	span = (uint64_t)pitch * height;
+	span = (span + SCANOUT_SURFACE_ALIGN - 1U) & ~(SCANOUT_SURFACE_ALIGN - 1U);
+	error = nvrtx_bo_alloc(gpu, span, SCANOUT_SURFACE_ALIGN, object);
+	if (error != 0) {
+		nvrtx_stage_mark("takeover fail: no VRAM for the black surface (%d)", error);
+		return error;
+	}
+
+	error = nvrtx_bo_clear(gpu, object);
+	if (error != 0) {
+		nvrtx_stage_mark("takeover fail: the black surface was not cleared (%d)", error);
+		return error;
+	}
+
+	/* Mapped for the console's copy; without room in the window it stays black. */
+	display->mirror_ready = 0;
+	error = nvrtx_bo_map(gpu, object);
+	if (error == 0) {
+		display->mirror_ready = 1;
+		display->mirror_width = width;
+		display->mirror_height = height;
+		display->mirror_pitch = pitch;
+		nvrtx_stage_mark("takeover mirror %ux%u", (unsigned)width, (unsigned)height);
+	} else {
+		nvrtx_stage_mark("takeover mirror: not mapped (%d); the surface stays black", error);
+	}
+
+	/* Describes it as both surfaces. */
+	for (index = 0U; index < 2U; index++) {
+		surface = &display->surfaces[index];
+		surface->offset = object->vram;
+		surface->width = width;
+		surface->height = height;
+		surface->pitch = pitch;
+		surface->handle = NVRTX_DISP_HANDLE_FB;
+		surface->format = NVRTX_DISP_FORMAT_A8R8G8B8;
+	}
+
+	/* Succeeded: the black surface is ready to be shown. */
+	nvrtx_stage_mark("takeover surface: black %ux%u pitch %u at %llx",
+	    (unsigned)width,
+	    (unsigned)height,
+	    (unsigned)pitch,
+	    (unsigned long long)object->vram);
+	return 0;
+}
+
+/*
+ * Keeps the black surface within the mode's visible size after the mode
+ * was lowered (the head's scaler only enlarges): its rows and pitch stay,
+ * only the part shown shrinks.
+ */
+static void
+scanout_surfaces_clip(
+	struct nvrtx_gpu *gpu)
+{
+	struct nvrtx_display_state *display;
+	unsigned index;
+
+	display = &gpu->display;
+
+	/* Each of the two surfaces, cut to the mode's size. */
+	for (index = 0U; index < 2U; index++) {
+		if (display->surfaces[index].width > display->timing.hdisplay)
+			display->surfaces[index].width = display->timing.hdisplay;
+		if (display->surfaces[index].height > display->timing.vdisplay)
+			display->surfaces[index].height = display->timing.vdisplay;
+	}
+}
+
 /* Reads the head's armed methods (in the copied order) and its output resource's control. */
 static int
 scanout_read_armed(
@@ -1108,9 +1619,17 @@ scanout_surfaces(
 		return EINVAL;
 	}
 
-	/* Without the monitor test or the driver's own surface the head shows the console. */
+	/* Without the monitor test or the driver's own surface the head shows the console, or black on a head without it. */
 	test = nvrtx_stage_disp_test_wanted();
 	own = nvrtx_stage_disp_own_wanted();
+	if (!test && !own && display->source != NVRTX_DISP_SOURCE_FIRMWARE) {
+		error = scanout_black_surface(gpu, width, height);
+		if (error != 0)
+			return error;
+
+		return 0;
+	}
+
 	if (!test && !own) {
 		error = scanout_console_surface(gpu, width, height);
 		if (error != 0)
@@ -1527,9 +2046,15 @@ scanout_mode(
 	/* The output's modes over its link. */
 	nvrtx_display_modes(gpu);
 
-	/* The timing the commit uses. */
+	/* The timing the commit uses: the EDID's, else the armed one, or the fallback on an output the driver lit. */
 	source = "EDID";
-	if (display->timing_from_edid == 0) {
+	if (display->timing_from_edid == 0 && display->source == NVRTX_DISP_SOURCE_COLD) {
+		error = scanout_fallback_timing(&display->timing);
+		if (error != 0)
+			return error;
+
+		source = "fallback";
+	} else if (display->timing_from_edid == 0) {
 		nvrtx_disp_first_timing_from_armed(display->armed, &display->timing);
 		source = "armed";
 	}
@@ -2039,9 +2564,10 @@ scanout_dp_verify(
  * (scanout_dp_verify()) and, when the sink does not take the stream, made
  * again over a link trained again; a receiver still out of step is only
  * noted.  A commit that failed is made again in the firmware's own mode
- * over a trained link (its own link first), so the console comes back.
- * Returns 0 when the head shows the console, else the error of the last
- * commit (the firmware's picture is then lost).
+ * over a trained link (its own link first), so the console comes back; on
+ * an output the driver lit, in the fallback mode (1024x768) instead.
+ * Returns 0 when the head shows its surface, else the error of the last
+ * commit (the picture is then lost).
  */
 static int
 scanout_dp_first(
@@ -2070,9 +2596,19 @@ scanout_dp_first(
 		}
 	}
 
-	/* The firmware's own mode over a trained link, its own first. */
-	nvrtx_stage_mark("takeover dp: the commit failed (%d); the firmware's mode again", committed);
-	nvrtx_disp_first_timing_from_armed(display->armed, &display->timing);
+	/* The firmware's own mode over a trained link, its own first; an output the driver lit goes to the fallback mode. */
+	if (display->source == NVRTX_DISP_SOURCE_COLD) {
+		nvrtx_stage_mark("takeover dp: the commit failed (%d); %ux%u instead", committed, SCANOUT_FALLBACK_WIDTH, SCANOUT_FALLBACK_HEIGHT);
+		error = scanout_fallback_timing(&display->timing);
+		if (error != 0)
+			return committed;
+	} else {
+		nvrtx_stage_mark("takeover dp: the commit failed (%d); the firmware's mode again", committed);
+		nvrtx_disp_first_timing_from_armed(display->armed, &display->timing);
+	}
+
+	if (display->source != NVRTX_DISP_SOURCE_FIRMWARE)
+		scanout_surfaces_clip(gpu);
 	nvrtx_disp_first_mode(&display->timing, &display->mode);
 	display->first_timing = display->timing;
 	display->modes.count = 0U;

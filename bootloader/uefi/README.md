@@ -24,6 +24,22 @@ stays until the kernel takes the screen.  Both stay in the parameter record;
 the kernel ignores `logo=` and reads `kmsg=`.  The images put
 `mk/tools/make-boot-splash.py`'s logo on the ESP as `/logo.ppm`.
 
+A one-time configuration changes the next boot only.  When the volume that
+holds `zedbsd.cfg` also holds `/zedonce.cfg` (a short 8.3 name, so every FAT
+driver finds it), the loader reads it and deletes it through the firmware's
+file protocol before it reads anything else, then boots it in place of
+`zedbsd.cfg`.  It counts only when the delete succeeded: a file the firmware
+could not delete (including the delete-failure warning) is ignored and
+`zedbsd.cfg` is booted, so a one-time file is never booted twice.  A one-time
+file that could not be read or that the parser rejects is deleted too, and
+`zedbsd.cfg` is booted.  The file uses the same grammar as `zedbsd.cfg`
+(`kernel=rootpart:...` included).  The next start, whether a reboot or a
+power cycle, reads `zedbsd.cfg` again, so a kernel tried this way that stops
+the machine is left by switching it off and on.  The loader prints
+`A64 CFG ONCE zedonce.cfg is booted this time`, or the reason it was not used,
+on its console.  From zedBSD, the volume with `zedbsd.cfg` is mounted at
+`/boot/boot0`: `cp test.cfg /boot/boot0/zedonce.cfg; sync; reboot`.
+
 Two keys change one boot without editing the file.  The loader reads
 the firmware's extended console input (`EFI_SIMPLE_TEXT_INPUT_EX_PROTOCOL`)
 when it starts, asking for exposed modifier keys, and again right after it

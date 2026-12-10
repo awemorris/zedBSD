@@ -43,7 +43,8 @@ of the user space library; with
 it also has the card's video decoder and encoder.
 It has no ioctl of its own.
 .PP
-Nothing is shown anywhere but on the head that the firmware lit, and the driver
+Nothing is shown anywhere but on the head that the firmware lit (except on a
+card started by the choice below), and the driver
 gives it the sink's preferred timing from the EDID (the timing the head already
 has when there is no EDID).
 The driver's own scan-out takes images of linear rows and, unless
@@ -67,6 +68,13 @@ The log lines that begin with
 .B nvrtx: elect:
 say who holds the picture, how many cards offered themselves and which was
 started.
+.PP
+The card started this way has no head the firmware lit, so the driver lights
+the first connected output itself (DisplayPort or HDMI/DVI), in the monitor's
+preferred mode or 1024x768 when the monitor names none, shows black until the
+desktop starts, and turns the output off again when the machine stops.
+When no monitor is connected to that card at boot nothing is shown on it and
+no node is made.
 .PP
 Only the Turing RTX 20 cards (TU102, TU104 and TU106) have been seen working
 on real hardware; the other families start the same way but the driver marks
@@ -131,6 +139,7 @@ Stage names are those in the driver's log lines, for example
 Other words, such as
 .BR nvrtx.disp.test=1 ,
 .BR nvrtx.disp.own=1 ,
+.BR nvrtx.disp.cold=1 ,
 .BR nvrtx.gr=1 ,
 .BR nvrtx.compute=1 ,
 .BR nvrtx.draw=1 ,

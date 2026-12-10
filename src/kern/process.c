@@ -75,7 +75,7 @@ static struct spinlock process_tree_lock = {
 /* The time of CPU 0's last pass over the real interval timers, in ticks; only that pass writes it. */
 static uint64_t itimer_real_last;
 
-/* How long _exit sleeps between two looks at the threads it killed, in milliseconds. */
+/* How long _exit sleeps between two looks at the threads it is waiting for, in milliseconds. */
 #define PROCESS_EXIT_POLL_MS 1U
 
 struct process_stop_notification {
@@ -101,6 +101,7 @@ static int wait_selector_matches(const struct process *child, pid_t selector, pi
 static void notify_parent_job_event_tree_locked(struct process *process, int code, int status);
 static void process_stop_notify(void *argument);
 static void process_exit_cleanup(int thread_status) __attribute__((noreturn));
+static unsigned process_kill_others_locked(struct process *process);
 static void process_thread_exit_publish_locked(struct process *process, struct thread *thread);
 static int process_commit_thread_exit(struct thread *thread, int status);
 static void __attribute__((noreturn)) process_exit_final(int thread_status, int wait_status);
@@ -3124,13 +3125,13 @@ process_exit_cleanup(
 {
 	struct process *process;
 	struct process *parent;
-	struct thread *other;
 	struct filedesc *fd;
 	struct cwdinfo *cwdi;
 	unsigned long parent_irq;
 	unsigned long process_irq;
 	unsigned long tree_irq;
 	struct signal_action action;
+	unsigned remaining;
 
 	process = curthread->proc;
 
@@ -3138,26 +3139,21 @@ process_exit_cleanup(
 	process_timer_cleanup(process);
 	tty_detach_process(process);
 
-	/* _exit terminates the process, not only the calling POSIX thread. */
+	/*
+	 * _exit terminates the process, not only the calling POSIX thread.
+	 * Every other thread was killed when the exit was published; waits
+	 * until all of them have ended, killing again on each look so that
+	 * a thread that was still new then is interrupted once it runs.
+	 */
 	for (;;) {
-		other = NULL;
 		process_irq = spin_lock_irqsave(&process->lock);
-		for (other = process->threads; other != NULL;
-		     other = other->proc_next) {
-			if (other != curthread &&
-			    other->state != THREAD_ZOMBIE &&
-			    other->state != THREAD_REAPING &&
-			    other->state != THREAD_DEAD) {
-				thread_ref(other);
-				break;
-			}
-		}
+
+		remaining = process_kill_others_locked(process);
 
 		spin_unlock_irqrestore(&process->lock, process_irq);
-		if (other == NULL)
+
+		if (remaining == 0)
 			break;
-		(void)signal_send_thread(other, SIGKILL);
-		thread_release(other);
 		sched_sleep(sched_ticks() + kern_ms_to_ticks(PROCESS_EXIT_POLL_MS));
 	}
 
@@ -3205,6 +3201,37 @@ process_exit_cleanup(
 	/* Exits the calling thread. */
 	curthread->exit_status = thread_status;
 	sched_exit_current();
+}
+
+/* Kills the other threads of an exiting process and counts those not ended; the caller holds the process lock. */
+static unsigned
+process_kill_others_locked(
+	struct process *process)
+{
+	struct thread *member;
+	unsigned remaining;
+
+	remaining = 0;
+
+	/*
+	 * Counts every other thread that has not ended.  A thread whose own
+	 * exit is committed is already leaving and never returns to user
+	 * mode, so it is waited for but not killed.
+	 */
+	for (member = process->threads; member != NULL;
+	     member = member->proc_next) {
+		if (member == curthread ||
+		    member->state == THREAD_ZOMBIE ||
+		    member->state == THREAD_REAPING ||
+		    member->state == THREAD_DEAD)
+			continue;
+		remaining++;
+		if (!member->exit_committed)
+			signal_kill_thread_locked(member);
+	}
+
+	/* Reports how many other threads have yet to end. */
+	return remaining;
 }
 
 /* Publishes a thread's exit and retires it from a pending stop; the caller holds the process lock. */
@@ -3334,6 +3361,15 @@ process_exit_final(
 		process->state = PROCESS_EXITING;
 		process->exit_status = wait_status;
 		owner = 1;
+
+		/*
+		 * Kills every other thread in the critical section that
+		 * publishes the exit.  A thread whose thread_create() then
+		 * finds the process exiting already has the kill pending, and
+		 * leaves at the end of its system call instead of returning a
+		 * failure to user mode.
+		 */
+		(void)process_kill_others_locked(process);
 	}
 
 	spin_unlock_irqrestore(&process->lock, process_irq);

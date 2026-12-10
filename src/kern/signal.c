@@ -423,6 +423,36 @@ signal_process_kill_pending_locked(
 }
 
 /*
+ * Makes SIGKILL pending on one thread and interrupts it.
+ *
+ * The kill is recorded on the thread alone, as signal_send_thread_info()
+ * records it, but without taking the process lock, so that an exiting
+ * process can kill every other thread in the same critical section that
+ * publishes its exit.
+ */
+void
+signal_kill_thread_locked(
+	struct thread *thread)
+{
+	/* Keeps the first information record until the kill is taken. */
+	if ((thread->signal_pending & SIGNAL_BIT(SIGKILL)) == 0) {
+		kern_memset(&thread->signal_info[SIGKILL], 0,
+		    sizeof(thread->signal_info[SIGKILL]));
+		thread->signal_info[SIGKILL].code = SI_KERNEL;
+	}
+
+	/*
+	 * SIGKILL cannot be blocked or ignored, so the pending bit alone
+	 * sends the thread to exit1_signal() at its next return toward user
+	 * mode, and makes an interruptible kernel wait give up.
+	 */
+	thread->signal_pending |= SIGNAL_BIT(SIGKILL);
+
+	/* Wakes a sleeping thread and makes a running one cross a return to user mode. */
+	sched_interrupt(thread);
+}
+
+/*
  * Runs the return-to-user policy: termination, stops, and signal delivery.
  */
 void
@@ -879,10 +909,20 @@ retry:
 		return;
 	}
 
-	/* Takes the lowest pending signal from the thread or the process. */
-	signo = 1;
-	while (signo < NSIG && (pending & SIGNAL_BIT(signo)) == 0)
-		signo++;
+	/*
+	 * Takes SIGKILL before anything else: a killed thread, or one whose
+	 * process is exiting, must not run another handler on its way out.
+	 * Otherwise takes the lowest pending signal from the thread or the
+	 * process.
+	 */
+	if ((pending & SIGNAL_BIT(SIGKILL)) != 0) {
+		signo = SIGKILL;
+	} else {
+		signo = 1;
+		while (signo < NSIG && (pending & SIGNAL_BIT(signo)) == 0)
+			signo++;
+	}
+
 	action = process->signal_actions[signo];
 	if ((thread->signal_pending & SIGNAL_BIT(signo)) != 0) {
 		thread->signal_pending &= ~SIGNAL_BIT(signo);

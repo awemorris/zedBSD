@@ -2538,10 +2538,8 @@ engine_take_data(
 		dropped = 1;
 	}
 
-	/* Gives the window of dropped data back unless the caller holds half a window. */
+	/* Gives the window of dropped data back (the channel sends the adjustment once half of the window is consumed). */
 	if (dropped) {
-		if (*held >= channel->window_size / 2U)
-			return 0;
 		ssh_buf_reset(&engine->out);
 		ssh_channel_consumed(channel, size, &engine->out);
 		if (engine->out.size == 0)
@@ -3909,8 +3907,8 @@ engine_send_data(
 
 /*
  * Counts size bytes of what the caller holds of a channel (*held) as
- * used, and gives the channel's window back once the caller holds less
- * than half of it and half of the window is used (ssh_channel_consumed
+ * used, and gives the window back for them: the channel sends the
+ * adjustment once half of the window is used (ssh_channel_consumed
  * decides).  channel may be NULL after it closed.
  */
 static void
@@ -3933,11 +3931,7 @@ engine_give_window(
 	    size == 0)
 		return;
 
-	/* Waits while the caller still holds half a window or more: the window refills whole. */
-	if (*held >= channel->window_size / 2U)
-		return;
-
-	/* Gives the window back when half of it is used. */
+	/* Gives the window back for the used bytes (in one adjustment for each half window). */
 	ssh_buf_reset(&engine->out);
 	ssh_channel_consumed(channel, size, &engine->out);
 	if (engine->out.size == 0)

@@ -37,15 +37,16 @@
 #define INFLATE_NO_MEMORY	3
 
 /*
- * The state of one stream: the wrapper expected, the input kept so far,
- * the output of the whole stream once it has been decoded, and how much of
- * it the caller has taken.
+ * The state of one stream: the wrapper expected, the input kept so far and
+ * how much of it the stream took up, the output of the whole stream once
+ * it has been decoded, and how much of it the caller has taken.
  */
 struct internal_state {
 	int wrapped;
 	unsigned char *input;
 	size_t input_length;
 	size_t input_capacity;
+	size_t input_used;
 	unsigned char *output;
 	size_t output_length;
 	size_t output_capacity;
@@ -176,7 +177,9 @@ inflateInit2_(
 
 /*
  * Decompresses as much as the input and the room for output allow.  The
- * input is taken whole; the output comes once the stream is complete.
+ * input is taken whole, except for the bytes after the end of the stream,
+ * which are left in next_in and avail_in; the output comes once the stream
+ * is complete.
  * Returns Z_STREAM_END once all of it has been handed out, Z_OK while
  * there is more to come, Z_BUF_ERROR when nothing could be done (more
  * input or more room is needed), Z_DATA_ERROR for a stream that is not a
@@ -190,6 +193,7 @@ inflate(
 	struct internal_state *state;
 	size_t left;
 	size_t count;
+	size_t unused;
 	int result;
 	int error;
 
@@ -198,8 +202,14 @@ inflate(
 		return Z_STREAM_ERROR;
 	state = strm->state;
 
-	/* The input, kept whole. */
-	count = strm->avail_in;
+	/*
+	 * The input, kept whole until the stream is; once it is, what the
+	 * caller still holds is what came after the stream, and stays the
+	 * caller's.
+	 */
+	count = 0;
+	if (!state->whole)
+		count = strm->avail_in;
 	if (count > 0U) {
 		error = inflate_keep(state, strm->next_in, strm->avail_in);
 		if (error != Z_OK)
@@ -227,6 +237,20 @@ inflate(
 				return Z_OK;
 			return Z_BUF_ERROR;
 		}
+
+		/*
+		 * The bytes given after the end of the stream are not the
+		 * stream's: they go back to the caller, as zlib leaves them, so
+		 * that whatever follows the stream (a gzip trailer, the next
+		 * member) can be read.  The stream became whole with this call's
+		 * input, so they lie in the piece given now.
+		 */
+		unused = state->input_length - state->input_used;
+		if (unused > count)
+			unused = count;
+		strm->next_in -= unused;
+		strm->avail_in += (uInt)unused;
+		strm->total_in -= unused;
 
 		/* The output is ready to be handed out. */
 		state->whole = 1;
@@ -294,6 +318,7 @@ inflateReset(
 	/* Nothing kept, nothing decoded. */
 	state = strm->state;
 	state->input_length = 0;
+	state->input_used = 0;
 	state->output_length = 0;
 	state->output_given = 0;
 	state->whole = 0;
@@ -469,9 +494,14 @@ inflate_whole(
 			return result;
 	} while (final == 0U);
 
-	/* A raw stream ends there. */
-	if (!state->wrapped)
+	/*
+	 * A raw stream ends there.  The bits read ahead are fewer than a byte,
+	 * the rest of the last byte the stream took.
+	 */
+	if (!state->wrapped) {
+		state->input_used = bits.position - bits.count / 8U;
 		return INFLATE_WHOLE;
+	}
 
 	/* The zlib trailer: the Adler-32 of the output, most significant byte first, from a byte boundary. */
 	bits.buffer = 0;
@@ -488,6 +518,9 @@ inflate_whole(
 	checksum = (uint32_t)adler32(adler32(0L, NULL, 0), state->output, (uInt)state->output_length);
 	if (checksum != expected)
 		return INFLATE_BAD;
+
+	/* The stream took the input up to the end of its trailer. */
+	state->input_used = bits.position;
 
 	/* Succeeded: the stream is whole and checked. */
 	return INFLATE_WHOLE;

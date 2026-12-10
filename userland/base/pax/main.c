@@ -26,6 +26,8 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "userland/base/pax/archive.h"
+
 #define BLOCK_SIZE 512U
 
 /* The largest extension header body this reader accepts. */
@@ -81,11 +83,46 @@ struct extension {
 	uint64_t mtime;
 };
 
-static FILE *archive_file;
-static int exit_status;
-static int verbose;
-static int preserve_mode = 1;
-static int preserve_time = 1;
+/*
+ * The archive being written or read: a file, a pipe, or standard input or
+ * output.  The command that runs the engine sets it before the first
+ * member and closes it after the last.
+ */
+FILE *archive_file;
+
+/*
+ * The exit status so far.  A member that cannot be archived or extracted
+ * sets it to 1 and the run goes on with the next one.
+ */
+int exit_status;
+
+/* Whether each member is named as it is archived or extracted (-v), and where. */
+int verbose;
+FILE *verbose_stream;
+
+/* Whether extracted members get the permissions and the times they were archived with. */
+int preserve_mode = 1;
+int preserve_time = 1;
+
+/* The name the messages start with: pax, or tar when tar runs the engine. */
+const char *program_name = "pax";
+
+/* Whether a listing shows each member's type, permissions, owner, size and time (tar -tv). */
+int list_long;
+
+/* Whether regular members are written to standard output instead of extracted (tar -O). */
+int extract_to_stdout;
+
+/* Whether a pattern that names a directory also selects the members under it (tar). */
+int pattern_selects_subtree;
+
+/*
+ * How many leading components of each member's name are dropped when it
+ * is extracted or listed (tar --strip-components).  A member left with
+ * no name is passed over.
+ */
+unsigned strip_components;
+
 static struct hard_link *links;
 static struct substitution *substitutions;
 
@@ -93,9 +130,6 @@ static int add_substitution(const char *argument);
 static void usage(void);
 static int copy_operands(char **operands, int count, const char *destination);
 static int write_operands(char **operands, int count);
-static const char *portable_name(const char *name);
-static int write_tree(const char *filesystem_name, const char *stored_name);
-static void warn_path(const char *operation, const char *path);
 static int write_member(const char *filesystem_name, const char *stored_name, const struct stat *status);
 static const char *known_link(const struct stat *status);
 static int fill_header(struct tar_header *header, const char *name, const struct stat *status, char type, const char *linkname, off_t size);
@@ -107,8 +141,6 @@ static int copy_stream(FILE *input, FILE *output, uint64_t length);
 static int read_all(FILE *file, void *buffer, size_t length);
 static int pad_output(uint64_t length);
 static int remember_link(const struct stat *status, const char *name);
-static int finish_archive(void);
-static int read_archive(int extract, char **patterns, int pattern_count);
 static int extract_member(char type, const char *name, const char *linkname, uint64_t size, uint64_t mode, uint64_t mtime);
 static void extract_directory(const char *name, mode_t mode, time_t mtime);
 static void extract_link(const char *name, const char *linkname, int symbolic);
@@ -134,7 +166,9 @@ static int make_parents(const char *path);
 static int remove_existing(const char *path, int directory);
 static void apply_metadata(const char *path, mode_t mode, time_t modification, int symlink);
 static int consume_padding(uint64_t size);
-static int position_for_append(FILE *file);
+static char *strip_name(char *name);
+static void list_member(const struct tar_header *header, const char *name, const char *linkname, uint64_t size, uint64_t mode, uint64_t mtime);
+static int copy_member_to_output(const char *name, uint64_t size);
 
 /*
  * Runs the pax command.
@@ -152,6 +186,24 @@ main(
 	const char *archive_name_value;
 	const char *format;
 	const char *open_mode;
+	const char *slash;
+	const char *invoked_name;
+	int invoked_as_tar;
+	int tar_status;
+
+	/* The engine writes the names of -v to standard error unless the command says otherwise. */
+	verbose_stream = stderr;
+
+	/* Run by the name tar, the program takes tar's command line instead of pax's. */
+	slash = strrchr(argv[0], '/');
+	invoked_name = argv[0];
+	if (slash != NULL)
+		invoked_name = slash + 1;
+	invoked_as_tar = strcmp(invoked_name, "tar") == 0;
+	if (invoked_as_tar) {
+		tar_status = tar_main(argc, argv);
+		return tar_status;
+	}
 
 	read_mode = 0;
 	write_mode = 0;
@@ -505,8 +557,13 @@ write_operands(
 	return function_result;
 }
 
-/* Supports the portable name operation. */
-static const char *
+/*
+ * Reports the name a path is stored under in an archive.
+ *
+ * The leading slashes and ./ parts are dropped, so the archive extracts
+ * relative to wherever it is read; a path of only those is ".".
+ */
+const char *
 portable_name(
 	const char *name)
 {
@@ -518,8 +575,11 @@ portable_name(
 	return *name == '\0' ? "." : name;
 }
 
-/* Supports the write tree operation. */
-static int
+/*
+ * Archives a file under a stored name, and every file under it when it
+ * is a directory.
+ */
+int
 write_tree(
 	const char *filesystem_name,
 	const char *stored_name)
@@ -586,13 +646,16 @@ write_tree(
 	return 0;
 }
 
-/* Supports the warn path operation. */
-static void
+/*
+ * Reports an operation on a path that failed, with errno's reason, and
+ * records the failure in the exit status.
+ */
+void
 warn_path(
 	const char *operation,
 	const char *path)
 {
-	fprintf(stderr, "pax: %s %s: %s\n", operation, path, strerror(errno));
+	fprintf(stderr, "%s: %s %s: %s\n", program_name, operation, path, strerror(errno));
 	exit_status = 1;
 }
 
@@ -639,8 +702,8 @@ write_member(
 	} else if (S_ISFIFO(status->st_mode)) {
 		type = '6';
 	} else {
-		fprintf(stderr, "pax: unsupported file type: %s\n",
-			filesystem_name);
+		fprintf(stderr, "%s: unsupported file type: %s\n",
+			program_name, filesystem_name);
 		exit_status = 1;
 
 		/* Reports operation failure. */
@@ -696,9 +759,9 @@ write_member(
 	    status->st_nlink > 1)
 		(void)remember_link(status, stored_name);
 
-	/* Handles the verbose condition. */
+	/* Names the member on -v. */
 	if (verbose)
-		fprintf(stderr, "%s\n", stored_name);
+		fprintf(verbose_stream, "%s\n", stored_name);
 
 	/* Reports successful completion. */
 	return 0;
@@ -1001,8 +1064,10 @@ remember_link(
 	return 0;
 }
 
-/* Supports the finish archive operation. */
-static int
+/*
+ * Ends the archive with its two zero blocks and flushes it.
+ */
+int
 finish_archive(
 	void)
 {
@@ -1011,8 +1076,8 @@ finish_archive(
 	/* Handles a failed write all operation. */
 	if (write_all(archive_file, zeros, sizeof(zeros)) != 0 ||
 	    fflush(archive_file) != 0) {
-		fprintf(stderr, "pax: could not finish archive: %s\n",
-			strerror(errno));
+		fprintf(stderr, "%s: could not finish archive: %s\n",
+			program_name, strerror(errno));
 
 		/* Reports operation failure. */
 		return -1;
@@ -1022,8 +1087,11 @@ finish_archive(
 	return 0;
 }
 
-/* Supports the read archive operation. */
-static int
+/*
+ * Lists or extracts the members of the archive whose names match the
+ * patterns (every member when there is none).
+ */
+int
 read_archive(
 	int extract,
 	char **patterns,
@@ -1036,6 +1104,7 @@ read_archive(
 	char *name;
 	char *linkname;
 	int selected;
+	int regular;
 	int skip;
 	int safe;
 	int result;
@@ -1088,7 +1157,7 @@ read_archive(
 			0 ||
 		    parse_octal(header->mtime, sizeof(header->mtime), &mtime) !=
 			0) {
-			fprintf(stderr, "pax: corrupt archive header\n");
+			fprintf(stderr, "%s: corrupt archive header\n", program_name);
 			clear_extension(&extension);
 
 			/* Reports the corrupt header. */
@@ -1121,13 +1190,35 @@ read_archive(
 			free(linkname);
 			return -1;
 		}
-		selected = matches_patterns(name, patterns, pattern_count);
+
+		/*
+		 * Drops the leading components --strip-components asks to drop,
+		 * from the target of a hard link too, which names another member.
+		 */
+		name = strip_name(name);
+		if (header->type == '1' && strip_components != 0U) {
+			linkname = strip_name(linkname);
+			if (linkname == NULL)
+				linkname = strdup("");
+			if (linkname == NULL) {
+				free(name);
+				return -1;
+			}
+		}
+		selected = 0;
+		if (name != NULL)
+			selected = matches_patterns(name, patterns, pattern_count);
 
 		/* Decides whether the member is extracted or only passed over. */
 		skip = 0;
-		if (!extract) {
-			/* Lists a selected member instead of extracting it. */
-			if (selected)
+		if (name == NULL) {
+			/* A member whose whole name was dropped is passed over. */
+			skip = 1;
+		} else if (!extract) {
+			/* Lists a selected member instead of extracting it, at length for tar -tv. */
+			if (selected && list_long)
+				list_member(header, name, linkname, size, mode, mtime);
+			else if (selected)
 				printf("%s\n", name);
 			skip = 1;
 		} else if (!selected) {
@@ -1138,7 +1229,8 @@ read_archive(
 			/* Refuses a name that would escape the destination. */
 			if (!safe) {
 				fprintf(stderr,
-					"pax: refusing unsafe archive path: %s\n",
+					"%s: refusing unsafe archive path: %s\n",
+					program_name,
 					name);
 				exit_status = 1;
 				skip = 1;
@@ -1157,7 +1249,24 @@ read_archive(
 
 		/* Names the member on -v. */
 		if (verbose)
-			fprintf(stderr, "%s\n", name);
+			fprintf(verbose_stream, "%s\n", name);
+
+		/* Writes a regular member to standard output for tar -O, and passes over the rest. */
+		if (extract_to_stdout) {
+			regular = 0;
+			if (header->type == '0' || header->type == '\0' || header->type == '7')
+				regular = 1;
+			if (regular) {
+				error = copy_member_to_output(name, size);
+			} else {
+				error = skip_payload(size);
+			}
+			free(name);
+			free(linkname);
+			if (error != 0)
+				return -1;
+			continue;
+		}
 
 		/* Creates the member in the file system. */
 		error = extract_member(header->type, name, linkname, size, mode,
@@ -1181,8 +1290,8 @@ extract_member(
 {
 	int error;
 
-	/* A regular file is its body; nothing else has one worth reading. */
-	if (type == '0' || type == '\0') {
+	/* A regular file (7, contiguous, is one too) is its body; nothing else has one worth reading. */
+	if (type == '0' || type == '\0' || type == '7') {
 		error = extract_regular(name, size, (mode_t)mode, (time_t)mtime);
 		if (error != 0) {
 			warn_path("extract", name);
@@ -1213,8 +1322,8 @@ extract_member(
 	} else if (type == '6') {
 		extract_fifo(name, (mode_t)mode);
 	} else {
-		fprintf(stderr, "pax: unsupported archive member type %c: %s\n",
-			type, name);
+		fprintf(stderr, "%s: unsupported archive member type %c: %s\n",
+			program_name, type, name);
 		exit_status = 1;
 	}
 
@@ -1323,7 +1432,7 @@ read_extension(
 
 	/* Refuses a body too large to be a set of records or a name. */
 	if (size > EXTENSION_MAX) {
-		fprintf(stderr, "pax: extended header too large\n");
+		fprintf(stderr, "%s: extended header too large\n", program_name);
 		return -1;
 	}
 
@@ -1375,7 +1484,7 @@ read_extension(
 	error = parse_extension_records(body, length, extension);
 	free(body);
 	if (error != 0) {
-		fprintf(stderr, "pax: corrupt extended header\n");
+		fprintf(stderr, "%s: corrupt extended header\n", program_name);
 		return -1;
 	}
 
@@ -1876,20 +1985,32 @@ matches_patterns(
 	char **patterns,
 	int pattern_count)
 {
+	size_t length;
 	int index;
+	int matched;
+	int different;
 
-	/* Handles the pattern count condition. */
+	/* With no pattern every member is selected. */
 	if (pattern_count == 0)
 		return 1;
 
-	/* Process each remaining element. */
+	/* Tries each pattern in turn. */
 	for (index = 0; index < pattern_count; index++) {
-		/* Handles a failed fnmatch operation. */
-		if (fnmatch(patterns[index], name, 0) == 0)
+		/* The pattern matches the whole name. */
+		matched = fnmatch(patterns[index], name, 0);
+		if (matched == 0)
 			return 1;
+
+		/* For tar, a pattern that names a directory selects what lies under it as well. */
+		if (pattern_selects_subtree) {
+			length = strlen(patterns[index]);
+			different = strncmp(patterns[index], name, length);
+			if (different == 0 && name[length] == '/')
+				return 1;
+		}
 	}
 
-	/* Reports successful completion. */
+	/* No pattern selects the member. */
 	return 0;
 }
 
@@ -2142,8 +2263,11 @@ consume_padding(
 	return function_result;
 }
 
-/* Supports the position for append operation. */
-static int
+/*
+ * Places a file opened for update just before the zero blocks that end
+ * the archive it holds, so new members replace them.
+ */
+int
 position_for_append(
 	FILE *file)
 {
@@ -2184,4 +2308,162 @@ position_for_append(
 		if (fseeko(file, (off_t)size, SEEK_CUR) != 0)
 			return -1;
 	}
+}
+
+/*
+ * Drops the leading components --strip-components asks to drop from a
+ * member's name, in place.  Returns the name, or NULL after freeing it
+ * when nothing is left of it.
+ */
+static char *
+strip_name(
+	char *name)
+{
+	char *rest;
+	char *slash;
+	unsigned dropped;
+
+	/* Nothing is dropped unless asked. */
+	if (strip_components == 0U)
+		return name;
+
+	/* Passes over each component to drop, with the slashes after it. */
+	rest = name;
+	for (dropped = 0; dropped < strip_components; dropped++) {
+		slash = strchr(rest, '/');
+		if (slash == NULL) {
+			free(name);
+			return NULL;
+		}
+		rest = slash;
+		while (*rest == '/')
+			rest++;
+	}
+
+	/* A name that was only its leading components is gone. */
+	if (*rest == '\0') {
+		free(name);
+		return NULL;
+	}
+
+	/* Moves what is left to the start of the name. */
+	memmove(name, rest, strlen(rest) + 1U);
+
+	/* Succeeded: the shortened name. */
+	return name;
+}
+
+/*
+ * Lists one member at length, as tar -tv does: its type and permissions,
+ * owner and group, size, time of modification and name, and what a link
+ * points to.
+ */
+static void
+list_member(
+	const struct tar_header *header,
+	const char *name,
+	const char *linkname,
+	uint64_t size,
+	uint64_t mode,
+	uint64_t mtime)
+{
+	static const char permission_letters[] = "rwxrwxrwx";
+	char permissions[11];
+	char owner[33];
+	char group[33];
+	char date[32];
+	uint64_t identifier;
+	struct tm *broken;
+	time_t seconds;
+	size_t length;
+	unsigned bit;
+	int error;
+
+	/* The type letter, as ls shows it; a hard link is h. */
+	permissions[0] = '-';
+	if (header->type == '5') {
+		permissions[0] = 'd';
+	} else if (header->type == '2') {
+		permissions[0] = 'l';
+	} else if (header->type == '1') {
+		permissions[0] = 'h';
+	} else if (header->type == '6') {
+		permissions[0] = 'p';
+	} else if (header->type == '3') {
+		permissions[0] = 'c';
+	} else if (header->type == '4') {
+		permissions[0] = 'b';
+	}
+
+	/* The nine permission bits, owner first. */
+	for (bit = 0; bit < 9U; bit++) {
+		permissions[bit + 1U] = '-';
+		if ((mode & (0400U >> bit)) != 0U)
+			permissions[bit + 1U] = permission_letters[bit];
+	}
+	permissions[10] = '\0';
+
+	/* The owner's name, or the number when the archive gives no name. */
+	length = strnlen(header->uname, sizeof(header->uname));
+	memcpy(owner, header->uname, length);
+	owner[length] = '\0';
+	if (length == 0U) {
+		identifier = 0;
+		error = parse_octal(header->uid, sizeof(header->uid), &identifier);
+		if (error != 0)
+			identifier = 0;
+		(void)snprintf(owner, sizeof(owner), "%llu", (unsigned long long)identifier);
+	}
+
+	/* The group's name, or the number when the archive gives no name. */
+	length = strnlen(header->gname, sizeof(header->gname));
+	memcpy(group, header->gname, length);
+	group[length] = '\0';
+	if (length == 0U) {
+		identifier = 0;
+		error = parse_octal(header->gid, sizeof(header->gid), &identifier);
+		if (error != 0)
+			identifier = 0;
+		(void)snprintf(group, sizeof(group), "%llu", (unsigned long long)identifier);
+	}
+
+	/* The time of modification, in local time. */
+	seconds = (time_t)mtime;
+	broken = localtime(&seconds);
+	date[0] = '\0';
+	if (broken != NULL)
+		(void)strftime(date, sizeof(date), "%Y-%m-%d %H:%M", broken);
+
+	/* The line, with the target of a link after its name. */
+	printf("%s %s/%s %9llu %s %s", permissions, owner, group, (unsigned long long)size, date, name);
+	if (header->type == '2') {
+		printf(" -> %s", linkname);
+	} else if (header->type == '1') {
+		printf(" link to %s", linkname);
+	}
+	printf("\n");
+}
+
+/* Writes a regular member's body to standard output, for tar -O. */
+static int
+copy_member_to_output(
+	const char *name,
+	uint64_t size)
+{
+	int error;
+
+	/* Copies the body. */
+	error = copy_stream(archive_file, stdout, size);
+	if (error != 0) {
+		warn_path("write", name);
+		return -1;
+	}
+
+	/* Skips the padding after the body. */
+	error = consume_padding(size);
+	if (error != 0)
+		return -1;
+
+	/* Succeeded: the body is written. */
+	return 0;
 }

@@ -338,5 +338,7 @@ PACKAGE_FILES += $(if $(filter clang,$(USER_PROGRAMS)),\
 	$(foreach library,$(CLANG_LIBS),--mode /usr/lib/$(library)=0755) \
 	--mode /usr/lib/libc.so=0755 \
 	--mode /usr/bin/clang++.cfg=0644)
+# c++ is the name build systems call the C++ compiler by (make's own CXX
+# default among them), as cc is the C compiler's.
 PACKAGE_LINKS += $(if $(filter clang,$(USER_PROGRAMS)),\
-	/usr/bin/clang++=clang /usr/bin/cc=clang /usr/bin/ld=ld.lld)
+	/usr/bin/clang++=clang /usr/bin/c++=clang++ /usr/bin/cc=clang /usr/bin/ld=ld.lld)
