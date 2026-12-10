@@ -113,12 +113,12 @@ as in `rtl8125.c` (`prepare_rings`, `arm_rx_slot`, `reclaim_tx`,
 `receive_frames`, `take_tx_done_locked`, `start_link_thread`, `link_worker`,
 `check_link`, `mii_read` and so on), so a fix to one is found in the other by
 name and applied by comparing the two.  The accessors of the register windows
-are named for their windows in each file (`phy_ocp_read`, `mac_ocp_read`,
-`csi_read` and `ephy_read` in `rtl8125.c`; `phy_space_read`,
-`mac_space_read`, `config_window_read`, `pcie_phy_read` and `ext_mac_read`
-in `rtl8168.c`), so a fix there is found by the window.  What only
-one of them has: the RTL8125 family's PHY patch mode, MAC MCU stop, multi-gig
-advertisement and profile; the RTL8168H's take-back from its firmware (OOB),
+also carry the same names in both files (`phy_space_read`, `mac_space_read`,
+`config_window_read` and `pcie_phy_read`, with their write forms and the
+modify forms a file uses; `ext_mac_read` and `ext_mac_write` only in
+`rtl8168.c`, whose RTL8168H has the ERI window), so a fix there is found
+by the window.  What only one of them has: the RTL8125 family's PHY patch
+mode, MAC MCU stop, multi-gig advertisement and profile; the RTL8168H's take-back from its firmware (OOB),
 ERI window, PCI Express PHY table and chip-specific PHY and MAC values,
 the restart of a stalled transmit ring, and the suspend and resume hooks.
 
