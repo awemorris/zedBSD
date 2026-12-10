@@ -683,13 +683,19 @@ attach_thread(
 
 	irq = spin_lock_irqsave(&process->lock);
 
-	/* A user process must be alive and not in the middle of an exec. */
+	/*
+	 * A user process must be alive and not in the middle of an exec.
+	 * One that is exiting takes no new thread; its exit has already
+	 * killed the caller, which never sees the error, but should one
+	 * reach user mode it is the "try again" that pthread_create() and
+	 * fork() may report.
+	 */
 	if (process != &process0 &&
 	    process->state != PROCESS_NEW &&
 	    process->state != PROCESS_RUNNING &&
 	    process->state != PROCESS_STOPPED) {
 		spin_unlock_irqrestore(&process->lock, irq);
-		return ESRCH;
+		return EAGAIN;
 	}
 
 	if (process->execing) {

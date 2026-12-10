@@ -510,9 +510,15 @@ pthread_create(
 		      initial_stack, 0,
 		      (uintptr_t)tcb->runtime_tcb, 0, (uintptr_t)&tcb->tid);
 
-	/* Handles an operation failure. */
+	/*
+	 * Undoes the creation the kernel refused.  A kernel out of memory
+	 * for the thread is the lack of resources that pthread_create()
+	 * reports as EAGAIN.
+	 */
 	if (error < 0) {
 		error = errno;
+		if (error == ENOMEM)
+			error = EAGAIN;
 		RTLD_CALL(thread_free)(tcb->runtime_tcb);
 		free(tcb);
 

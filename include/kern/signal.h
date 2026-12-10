@@ -131,6 +131,15 @@ signal_process_kill_pending_locked(
 	const struct process *process);
 
 /*
+ * Makes SIGKILL pending on one thread and interrupts it, so that it
+ * leaves at its next return toward user mode.
+ * Caller holds thread->proc->lock.
+ */
+void
+signal_kill_thread_locked(
+	struct thread *thread);
+
+/*
  * Caller holds thread->proc->lock.
  */
 int
