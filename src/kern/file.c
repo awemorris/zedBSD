@@ -2392,18 +2392,38 @@ file_io_end(
 	if (io == NULL || io->file == NULL)
 		return;
 
-	/* Publishes the new position and the access timestamps. */
+	/* Publishes the new position. */
 	file = io->file;
 	if (!file_io_is_positional(io->kind) && io->held_position &&
 	    (!io->append_requested || io->transferred))
 		file->f_offset = io->offset;
+
+	/*
+	 * Chooses the timestamps the transfer changed: a read's access time,
+	 * a write's modification and change times, and none for a write-back
+	 * of bytes whose write() stamped them already.
+	 */
+	touch_mask = 0;
 	if (io->transferred && file->f_inode != NULL) {
-		if (file_io_is_write(io->kind))
-			touch_mask = INODE_ATTR_MTIME | INODE_ATTR_CTIME;
-		else
+		if (!file_io_is_write(io->kind))
 			touch_mask = INODE_ATTR_ATIME;
-		inode_touch(file->f_inode, touch_mask);
+		else if (!io->keep_times)
+			touch_mask = INODE_ATTR_MTIME | INODE_ATTR_CTIME;
 	}
+
+	/* Stamps the chosen timestamps on the file. */
+	if (touch_mask != 0)
+		inode_touch(file->f_inode, touch_mask);
+
+	/*
+	 * Stamps a stacked write on its content inode too: the bytes may sit
+	 * in that inode's cache without a write() of its own, its write-back
+	 * leaves its times alone, and the visible inode takes its times back
+	 * from it.
+	 */
+	if ((touch_mask & INODE_ATTR_MTIME) != 0 && io->content_inode != NULL &&
+	    io->content_inode != file->f_inode)
+		inode_touch(io->content_inode, touch_mask);
 
 	/* Releases the leases, the gates, and the locks in reverse order. */
 	if (io->held_content_read) {

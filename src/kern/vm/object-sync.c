@@ -82,6 +82,7 @@ static int drop_behind_wanted(void);
 static int write_dirty_pages(struct vm_object *object, uint64_t generation, uint64_t first, uint64_t last_end, off_t logical_size, int inode_io_owned, void *reserved_scratch, size_t reserved_capacity);
 static int write_page_run(struct vm_object *object, struct vm_object_page *first, uint64_t generation, off_t logical_size, unsigned io_flags, struct vm_object_page **pages, uint64_t *position);
 static ssize_t write_through_file(void *argument, off_t offset, const void *buffer, size_t length);
+static int run_stored(struct vm_object *object, struct vm_object_page *const *pages, unsigned count);
 
 /*
  * Synchronizes a range of an object, as msync() does.
@@ -1005,6 +1006,7 @@ vm_object_write_page_data(
 	size_t length;
 	ssize_t count;
 	unsigned io_flags;
+	int stored;
 	int error;
 
 	/* Only a writable object can write back. */
@@ -1026,9 +1028,16 @@ vm_object_write_page_data(
 	if (inode_io_owned)
 		io_flags |= FILE_IO_INODE_IO_OWNED;
 
+	/* Learns whether a store through a mapping changed the page. */
+	stored = run_stored(object, &page, 1);
+
 	error = file_io_begin(object->write_file, FILE_IO_PWRITE, page->offset, io_flags, &io);
 	if (error != 0)
 		return error;
+
+	/* Leaves the file's times to the write() that put the bytes in the cache. */
+	if (!stored)
+		io.keep_times = 1;
 
 	io.context.content_generation = page->write_dirty_generation;
 	count = file_io_transfer(&io, (void *)hal_pmem_to_kernel(page->pmem.paddr), length);
@@ -1173,8 +1182,9 @@ vm_object_page_dirty_mark(
 }
 
 /*
- * Records a store through a mapping into a page: the page is dirty, and its
- * file's set-id bits are cleared when it is written back.
+ * Records a store through a mapping into a page: the page is dirty, its
+ * write-back stamps the file's modification time, and its file's set-id
+ * bits are cleared when it is written back.
  *
  * The caller holds the owner's lock.
  */
@@ -1184,6 +1194,12 @@ vm_object_page_store_mark(
 {
 	/* Leaves the new contents for the next write-back. */
 	vm_object_page_dirty_mark(page);
+
+	/*
+	 * A store changes the file without a write() to stamp its times, so
+	 * STORED tells the write-back that carries the page to stamp them.
+	 */
+	page->flags |= VM_OBJECT_PAGE_STORED;
 
 	/* A store has no credential, so its write-back judges it as unprivileged. */
 	vfs_note_mapped_store(page->owner->inode);
@@ -1800,6 +1816,7 @@ write_dirty_pages(
 	unsigned skipped;
 	ssize_t count;
 	int page_io;
+	int stored;
 	int error;
 
 	/*
@@ -1874,8 +1891,15 @@ write_dirty_pages(
 			continue;
 		}
 
+		/*
+		 * Notes where the batch starts, the newest content it carries,
+		 * and whether a mapping stored into its first page.
+		 */
 		start = page->offset;
 		dirty_generation = page->write_dirty_generation;
+		stored = 0;
+		if ((page->flags & VM_OBJECT_PAGE_STORED) != 0)
+			stored = 1;
 		spin_unlock_irqrestore(&object->lock, irq);
 
 		/* Writes a run of the page cache's own file straight from its pages. */
@@ -1935,6 +1959,10 @@ write_dirty_pages(
 			if (page->write_dirty_generation > dirty_generation)
 				dirty_generation = page->write_dirty_generation;
 
+			/* Notes a store through a mapping into the page the batch takes in. */
+			if ((page->flags & VM_OBJECT_PAGE_STORED) != 0)
+				stored = 1;
+
 			spin_unlock_irqrestore(&object->lock, irq);
 		}
 
@@ -1950,6 +1978,10 @@ write_dirty_pages(
 		error = file_io_begin(object->write_file, FILE_IO_PWRITE, start, io_flags, &io);
 		if (error != 0)
 			break;
+
+		/* Leaves the file's times to the write() that put the bytes in the cache. */
+		if (!stored)
+			io.keep_times = 1;
 
 		io.context.content_generation = dirty_generation;
 		count = file_io_transfer(&io, scratch, bytes);
@@ -1995,7 +2027,9 @@ write_dirty_pages(
  * the disk where the file system leaves it to the cache, and through the
  * file elsewhere.  The write counts as the file's content change, as a
  * write through the file does: it clears the set-user-ID and set-group-ID
- * bits and touches the modification time.  position moves past the run.
+ * bits, and touches the modification time when a store through a mapping
+ * changed a page of the run (a write() stamped its own bytes when it made
+ * them).  position moves past the run.
  * BUSY keeps the pages' bytes still outside the object lock.
  */
 static int
@@ -2018,6 +2052,7 @@ write_page_run(
 	unsigned index;
 	unsigned long irq;
 	ssize_t written;
+	int stored;
 	int error;
 
 	/* Gathers the run: adjacent pages this pass took, up to 8 MiB, ending at a short page. */
@@ -2054,6 +2089,9 @@ write_page_run(
 		spin_unlock_irqrestore(&object->lock, irq);
 	}
 
+	/* Learns whether a store through a mapping changed a page of the run. */
+	stored = run_stored(object, pages, count);
+
 	/* Writes as the file's content change, inside its I/O lock. */
 	if (object->write_file == NULL)
 		return EACCES;
@@ -2061,6 +2099,10 @@ write_page_run(
 	if (error != 0)
 		return error;
 	io.context.content_generation = dirty_generation;
+
+	/* Leaves the file's times to the write() that put the bytes in the cache. */
+	if (!stored)
+		io.keep_times = 1;
 
 	/*
 	 * Clears the set-id bits before the first byte changes when the run
@@ -2100,7 +2142,10 @@ write_page_run(
 	}
 	io_epoch_end(&mount->m_write_epoch);
 
-	/* A written run touches the file's times when the transaction ends. */
+	/*
+	 * A written run counts as transferred when the transaction ends: a
+	 * run that carries a store through a mapping stamps the file's times.
+	 */
 	if (error == 0)
 		io.transferred = 1;
 	file_io_end(&io);
@@ -2135,6 +2180,37 @@ write_through_file(
 
 	/* Reports the bytes written or why none were. */
 	return count;
+}
+
+/*
+ * Reports whether a store through a mapping changed a page of a run this
+ * write-back holds.
+ */
+static int
+run_stored(
+	struct vm_object *object,
+	struct vm_object_page *const *pages,
+	unsigned count)
+{
+	unsigned long irq;
+	unsigned index;
+	int stored;
+
+	/* Looks for a stored page under the lock that orders the pages' flags. */
+	stored = 0;
+	irq = spin_lock_irqsave(&object->lock);
+
+	for (index = 0; index < count; index++) {
+		if ((pages[index]->flags & VM_OBJECT_PAGE_STORED) != 0) {
+			stored = 1;
+			break;
+		}
+	}
+
+	spin_unlock_irqrestore(&object->lock, irq);
+
+	/* Reports whether the run carries a store. */
+	return stored;
 }
 
 /*
