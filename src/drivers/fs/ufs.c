@@ -553,6 +553,8 @@ struct ufs_orphan_state {
 	int left;
 	/* The device failed a read, a write or a flush of the current orphan's recovery. */
 	int device_error;
+	/* The current orphan names a block the free map calls free (orphan_check_blocks). */
+	int names_free_block;
 	/* The blocks and inode numbers the scan found already free. */
 	uint32_t blocks_already_free;
 	uint32_t numbers_already_free;
@@ -18950,6 +18952,7 @@ orphan_check_tree(
 
 	/* A block the free map calls free is owned by no one: the orphan is refused. */
 	if (is_free) {
+		ms->orphan.names_free_block = 1;
 		kern_logf("ufs: %s: orphaned inode %u names block %llu, which is already free\n",
 			  mountp->m_disk->d_name,
 			  number,
@@ -19097,10 +19100,13 @@ orphan_release_untyped(
  * Decides whether the mount goes on past an orphan it could not recover:
  * reports zero to keep the orphan and go on, or the error that fails the
  * mount.  A failure of the device fails the mount, as does a recovery that
- * stopped the volume's writes (its on-disk state is then uncertain).  Any
- * other failure leaves the orphan as it is, an inode nothing names, for fsck
- * or the next mount: it costs space but no other file, and one bad orphan
- * must not keep the root from being mounted read-write.
+ * stopped the volume's writes (its on-disk state is then uncertain), and an
+ * orphan that names a block the free map calls free: the mount would hand
+ * that block to another file, and a later recovery of the orphan would free
+ * it from under that file.  Any other failure leaves the orphan as it is, an
+ * inode nothing names whose blocks stay in use, for fsck or the next mount:
+ * it costs space but no other file, and one bad orphan must not keep the
+ * root from being mounted read-write.
  */
 static int
 orphan_keep(
@@ -19118,6 +19124,10 @@ orphan_keep(
 
 	/* So does a recovery that left the volume refusing writes. */
 	if (!ms->writable)
+		return error;
+
+	/* And an orphan whose blocks may be handed out again. */
+	if (ms->orphan.names_free_block)
 		return error;
 
 	/* Keeps the orphan, says so, and leaves the volume unclean. */
@@ -19314,6 +19324,7 @@ orphan_scan_locked(
 			 * Recovers the inode when it turns out to be an orphan.
 			 */
 			ms->orphan.device_error = 0;
+			ms->orphan.names_free_block = 0;
 			error = orphan_recover_one(mountp, (uint32_t)number, raw, &scan->inode);
 			if (error != 0) {
 				/* Decides whether the mount goes on without it. */
