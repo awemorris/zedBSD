@@ -265,6 +265,12 @@
  */
 #define J3_ROOM_RETRY_MS	50U
 #define J3_BEGIN_ENOMEM_MS	2000U
+/*
+ * How long an allocation that found no free block waits for the reclaim
+ * worker to end the entries queued before it, before it commits to give
+ * the blocks the journal holds back as freed (j3_retry_nospace).
+ */
+#define J3_NOSPACE_WAIT_MS	5000U
 /* The entries users' unlinks may leave queued for the reclaim worker before an unlink waits. */
 #define J3_RECLAIM_QUEUE_MAX	1024U
 /* How many times, and how far apart, a discard after a stop tries again to drop busy lines. */
@@ -452,7 +458,8 @@ struct ufs_inode_info;
 enum ufs_j3_commit_how {
 	J3_COMMIT_INTERVAL = 0,
 	J3_COMMIT_ROOM,
-	J3_COMMIT_SEALED
+	J3_COMMIT_SEALED,
+	J3_COMMIT_NOSPACE
 };
 
 /*
@@ -620,6 +627,22 @@ struct ufs_j3_stats {
 	uint64_t sync_stopped_errors;
 	/* The truncate steps that stopped because the next block would not fit what was left. */
 	uint64_t trunc_budget_stops;
+	/*
+	 * The allocations that found no free block and committed to give the
+	 * freed blocks back (and the ones that waited for the reclaim worker
+	 * first), the blocks the allocators passed over as freed by a commit
+	 * not yet durable, the groups they passed over whole, and the content
+	 * that still landed in such a block (none is expected).
+	 */
+	uint64_t enospc_retry;
+	uint64_t enospc_wait;
+	uint64_t pending_skips;
+	uint64_t pending_group_skips;
+	uint64_t freed_content;
+	/* The microseconds the seals spent bringing the data to the disk, writing the record, and sending the homes. */
+	uint64_t seal_prepare_time_total;
+	uint64_t seal_record_time_total;
+	uint64_t seal_home_time_total;
 };
 
 /*
@@ -668,6 +691,16 @@ struct ufs_j3 {
 	/* The blocks the running transaction freed, plus one, zero empty. */
 	uint64_t *freed;
 	unsigned freed_count;
+	/*
+	 * How many of the running and of the closed transaction's freed
+	 * blocks each cylinder group holds (pending_groups groups, by
+	 * fragment / fpg), so that the allocators pass over a group whose
+	 * free blocks are all held back.  They change places as the freed
+	 * sets do.  Under the journal lock.
+	 */
+	uint32_t *pending;
+	uint32_t *closed_pending;
+	uint32_t pending_groups;
 	/* The buffer a commit copies metadata through. */
 	uint8_t *staging;
 	/* The mount the flusher's hook commits for, while it is registered. */
@@ -1262,6 +1295,7 @@ static int ufs_identify(struct disk *disk, struct block_identity *identity);
 static int ufs_writeback_range(struct file *file, off_t offset, size_t length);
 static int ufs_writeback_default(struct mount *mountp);
 static int ufs_data_allocate(struct inode *inode, off_t offset, uint64_t length, const struct io_context *context, struct inode_data_extent *extent);
+static int ufs_data_allocate_once(struct inode *inode, off_t offset, uint64_t length, const struct io_context *context, struct inode_data_extent *extent);
 static int inode_size_values(const uint8_t *raw, const struct ufs_super *super, uint64_t *size, uint64_t *blocks);
 static int journal_image_alloc(struct ufs_mount_state *ms);
 static void journal_image_free(struct ufs_mount_state *ms);
@@ -1270,6 +1304,7 @@ static int journal_write(void *context, uint64_t lba, uint32_t count, const void
 static int journal_flush(void *context);
 static ssize_t pwrite_inode(struct inode *inode, const void *buffer, size_t length, off_t offset);
 static ssize_t pwrite_inode_context(struct inode *inode, const void *buffer, size_t length, off_t offset, const struct io_context *context);
+static int pwrite_retry_nospace(struct ufs_mount_state *ms, struct inode *inode, struct ufs_j3_op *op, int *op_held, uint64_t blocks_before);
 static ssize_t ufs_pwrite_context(struct file *file, const void *buffer, size_t length, off_t offset, unsigned flags, const struct ucred *credential, const struct io_context *context);
 static int write_sectors_impl(struct mount *mountp, uint64_t lba, uint32_t count, const void *buffer, const struct io_context *context, int content);
 static int write_content_sectors_context(struct mount *mountp, uint64_t lba, uint32_t count, const void *buffer, const struct io_context *context);
@@ -1459,6 +1494,13 @@ static int creation_group_locked(struct inode *directory, const struct component
 static int creation_group(struct inode *directory, const struct componentname *name, struct inode *target, struct ufs_transaction_outcome *outcome);
 static int creation_publish(struct inode *directory, const struct componentname *name, struct inode *target, struct inode **result);
 static int ufs_create(struct inode *directory, const struct componentname *name, const struct inode_creation_request *request, struct inode **result);
+static int ufs_create_retry(struct inode *directory, const struct componentname *name, const struct inode_creation_request *request, struct inode **result);
+static int ufs_mkdir_retry(struct inode *directory, const struct componentname *name, const struct inode_creation_request *request, struct inode **result);
+static int ufs_mknod_retry(struct inode *directory, const struct componentname *name, const struct inode_creation_request *request, struct inode **result);
+static int ufs_symlink_retry(struct inode *directory, const struct componentname *name, const char *target, const struct inode_creation_request *request, struct inode **result);
+static int ufs_link_retry(struct inode *directory, const struct componentname *name, struct inode *target);
+static int ufs_rename_retry(struct inode *old_directory, const struct componentname *old_name, struct inode *new_directory, const struct componentname *new_name, unsigned flags);
+static int ufs_setxattr_retry(struct inode *inode, const char *name, const void *value, size_t size, unsigned flags);
 static int ufs_mkdir(struct inode *directory, const struct componentname *name, const struct inode_creation_request *request, struct inode **result);
 static int ufs_mknod(struct inode *directory, const struct componentname *name, const struct inode_creation_request *request, struct inode **result);
 static int ufs_unlink(struct inode *directory, const struct componentname *name);
@@ -1545,9 +1587,13 @@ static void j3_teardown(struct ufs_mount_state *ms);
 static void j3_gate_close(struct ufs_mount_state *ms);
 static int j3_discard(struct mount *mountp, struct ufs_mount_state *ms);
 static int j3_gate_shape(struct ufs_mount_state *ms, uint64_t sectors, unsigned freed_slots, struct ufs_j3_geometry *geometry);
-static int j3_freed_alloc(struct ufs_j3 *j3);
+static int j3_freed_alloc(struct ufs_j3 *j3, uint32_t groups);
 static void j3_gate_setup(struct ufs_mount_state *ms);
 static void j3_freed_add(struct ufs_mount_state *ms, uint64_t fragment);
+static uint32_t j3_pending_in_group(struct ufs_mount_state *ms, uint32_t cg);
+static int j3_block_pending(struct ufs_mount_state *ms, uint64_t fragment);
+static int j3_group_held_back(struct ufs_mount_state *ms, uint32_t cg);
+static int j3_retry_nospace(struct ufs_mount_state *ms, struct mount *mountp);
 static int j3_content_freed(const struct ufs_mount_state *ms, uint64_t lba, uint32_t count);
 static int j3_ordered_reserve(struct ufs_j3 *j3, unsigned slots, int pages);
 static void j3_ordered_add_cached(struct ufs_mount_state *ms, uint64_t sector, uint64_t count);
@@ -1676,21 +1722,21 @@ static int power2(uint32_t value);
 
 static const struct inode_ops ufs_inode_ops = {
 	.lookup = ufs_lookup,
-	.create = ufs_create,
-	.mkdir = ufs_mkdir,
-	.mknod = ufs_mknod,
+	.create = ufs_create_retry,
+	.mkdir = ufs_mkdir_retry,
+	.mknod = ufs_mknod_retry,
 	.unlink = ufs_unlink,
 	.rmdir = ufs_rmdir,
-	.rename = ufs_rename,
-	.link = ufs_link,
-	.symlink = ufs_symlink,
+	.rename = ufs_rename_retry,
+	.link = ufs_link_retry,
+	.symlink = ufs_symlink_retry,
 	.readlink = ufs_readlink,
 	.getattr = ufs_getattr,
 	.setattr = ufs_setattr,
 	.truncate = ufs_truncate,
 	.sync = ufs_inode_sync,
 	.getxattr = ufs_getxattr,
-	.setxattr = ufs_setxattr,
+	.setxattr = ufs_setxattr_retry,
 	.listxattr = ufs_listxattr,
 	.removexattr = ufs_removexattr,
 	.reclaim = ufs_reclaim,
@@ -5728,9 +5774,13 @@ allocate_block_compat(
 		map = ms->cg + ms->cg_freeoff;
 		ndblk = cg_ndblk(&ms->super, cg);
 
+		/* A group whose free blocks a commit not yet durable all freed has none to give. */
+		if (j3_group_held_back(ms, cg))
+			continue;
+
 		/*
 		 * Walks the group for a run of free fragments a whole block
-		 * wide.
+		 * wide; a block a commit not yet durable freed is passed over.
 		 */
 		for (fragment = (ms->super.dblkno + ms->super.frag - 1U) &
 			     ~(ms->super.frag - 1U);
@@ -5746,6 +5796,8 @@ allocate_block_compat(
 
 			/* A run shorter than a block cannot hold one. */
 			if (n != ms->super.frag)
+				continue;
+			if (j3_block_pending(ms, cgstart(&ms->super, cg) + fragment))
 				continue;
 
 			/* Marks every fragment of the run as used. */
@@ -7461,7 +7513,6 @@ ufs_data_map(
 	uint64_t owned;
 	uint64_t start;
 	uint64_t sectors;
-	int freed;
 	int error;
 
 	(void)context;
@@ -7589,22 +7640,15 @@ ufs_data_map(
 		extent->flags |= INODE_DATA_THROUGH_FILE;
 
 	/*
-	 * The journal carries content that lands in a block the running or
-	 * the closed transaction freed; the file's write gives it to the
-	 * journal.  The block cannot be freed meanwhile: the caller holds the
-	 * file's I/O lock, and the file owns the block.  A run over new blocks
-	 * a commit waits for is noted, so that the commit neither seals before
-	 * the write ends nor writes zeroes over it (j3_ordered_writeback_begin).
+	 * A run over new blocks a commit waits for is noted, so that the
+	 * commit neither seals before the write ends nor writes zeroes over
+	 * it (j3_ordered_writeback_begin).  No block of a file lies among the
+	 * blocks a commit not yet durable freed: the allocators hold those
+	 * back.
 	 */
 	if (ms->j3.active) {
 		sectors = (run + UFS_SECTOR_SIZE - 1U) / UFS_SECTOR_SIZE;
-		freed = 0;
 		mutex_lock(&ms->j3.lock);
-		if ((extent->flags & INODE_DATA_THROUGH_FILE) == 0 &&
-		    (ms->j3.freed_count != 0 || ms->j3.closed_freed_count != 0))
-			freed = j3_content_freed(ms, start, (uint32_t)sectors);
-		if (freed)
-			extent->flags |= INODE_DATA_THROUGH_FILE;
 		j3_ordered_writeback_begin(&ms->j3, start, sectors, extent);
 		mutex_unlock(&ms->j3.lock);
 	}
@@ -8869,6 +8913,7 @@ allocation_run_reserve(
 	uint32_t ndblk;
 	uint32_t free_blocks;
 	uint32_t limit;
+	uint32_t pending;
 	unsigned count;
 	unsigned n;
 	int wrapped;
@@ -8891,6 +8936,11 @@ allocation_run_reserve(
 
 		map = ms->cg + ms->cg_freeoff;
 		ndblk = cg_ndblk(&ms->super, cg);
+
+		/* A group whose free blocks a commit not yet durable all freed has none to give. */
+		if (j3_group_held_back(ms, cg))
+			continue;
+		pending = j3_pending_in_group(ms, cg);
 
 		/*
 		 * Finds the first complete free block and its bounded
@@ -8918,6 +8968,23 @@ allocation_run_reserve(
 			/* The group has no free block left. */
 			if (count == 0)
 				break;
+
+			/*
+			 * The run ends before the first block a commit not yet
+			 * durable freed; a run that starts with one goes on
+			 * past it.
+			 */
+			if (pending != 0) {
+				for (n = 0; n < count; n++) {
+					if (j3_block_pending(ms, cgstart(&ms->super, cg) + fragment + n * ms->super.frag))
+						break;
+				}
+				if (n == 0) {
+					fragment += ms->super.frag;
+					continue;
+				}
+				count = n;
+			}
 
 			/*
 			 * A group that cannot cover the tree is no use to this
@@ -9088,7 +9155,6 @@ allocation_write_run(
 	size_t bytes;
 	size_t staging;
 	unsigned count;
-	unsigned cap;
 	unsigned n;
 	unsigned next;
 	int error;
@@ -9118,17 +9184,6 @@ allocation_write_run(
 	count = (unsigned)(bytes / ms->super.bsize);
 	if (count > UFS_ALLOCATION_BLOCKS)
 		count = UFS_ALLOCATION_BLOCKS;
-
-	/*
-	 * Keeps the run within the content its operation's budget carries,
-	 * should the run land in blocks the journal still holds back as freed
-	 * (ufs-j3-gate.h).
-	 */
-	if (ms->j3.gate) {
-		cap = j3_gate_alloc_content(&ms->j3.geometry) / (ms->super.bsize / UFS_SECTOR_SIZE);
-		if (count > cap)
-			count = cap;
-	}
 
 	/* A run shorter than one block is written by the ordinary path. */
 	if (count == 0)
@@ -10453,6 +10508,45 @@ directory_backing_group(
 	return 0;
 }
 
+
+/*
+ * Gives an iteration of a file's write that found no free block a second
+ * try: writes the inode when the iteration's allocation changed its count
+ * of blocks, ends the operation it holds, and with the inode's lock let go
+ * asks the journal to give blocks back (j3_retry_nospace), then takes the
+ * lock again.  Reports 1 when the iteration should start again.  The
+ * caller holds the inode's lock and its I/O lock.
+ */
+static int
+pwrite_retry_nospace(
+	struct ufs_mount_state *ms,
+	struct inode *inode,
+	struct ufs_j3_op *op,
+	int *op_held,
+	uint64_t blocks_before)
+{
+	int retry;
+
+	/* Only a journal with its gate open holds blocks back. */
+	if (!ms->j3.gate)
+		return 0;
+
+	/* Ends the iteration's operation with the inode as its allocation left it. */
+	if (*op_held) {
+		if (info(inode)->blocks != blocks_before)
+			(void)persist_inode(inode);
+		j3_op_end(ms, op);
+		*op_held = 0;
+	}
+
+	/* Asks for the blocks with the inode's lock let go. */
+	mutex_unlock(&inode->i_lock);
+	retry = j3_retry_nospace(ms, inode->i_mount);
+	mutex_lock(&inode->i_lock);
+
+	/* Reports whether to try again. */
+	return retry;
+}
 /*
  * Batches existing full blocks while preserving allocation and size
  * publication.
@@ -10483,6 +10577,7 @@ pwrite_inode_context(
 	int metadata_dirty;
 	int op_held;
 	int relocked;
+	int nospace_tried;
 	ssize_t allocated;
 
 	/*
@@ -10512,6 +10607,7 @@ pwrite_inode_context(
 	metadata_dirty = 0;
 	op_held = 0;
 	blocks_before = 0;
+	nospace_tried = 0;
 
 	/*
 	 * Reads each sector of pointers once for the blocks of the write it
@@ -10581,6 +10677,13 @@ pwrite_inode_context(
 				length - done, logical, context);
 			if (memo != NULL)
 				kern_memset(memo->valid, 0, sizeof(memo->valid));
+
+			/* No free block: once, the journal may give blocks back, and the iteration starts again. */
+			if (allocated == -ENOSPC && !nospace_tried) {
+				nospace_tried = 1;
+				if (pwrite_retry_nospace(ms, inode, &op, &op_held, blocks_before))
+					continue;
+			}
 			if (allocated < 0) {
 				final_error = (int)-allocated;
 				break;
@@ -10662,6 +10765,13 @@ pwrite_inode_context(
 				error = bmap_ensure(inode, logical, &fragment);
 				if (memo != NULL)
 					kern_memset(memo->valid, 0, sizeof(memo->valid));
+
+				/* No free block: once, the journal may give blocks back, and the iteration starts again. */
+				if (error == ENOSPC && !nospace_tried) {
+					nospace_tried = 1;
+					if (pwrite_retry_nospace(ms, inode, &op, &op_held, blocks_before))
+						continue;
+				}
 				if (error != 0) {
 					final_error = error;
 					break;
@@ -22345,10 +22455,11 @@ ufs_unmount(
  * A file whose last block is a part of a block (another system's fragment
  * tail) and that the range would grow past it is refused (EOPNOTSUPP): the
  * file's own write moves the fragments.  The caller holds the inode's I/O
- * lock.
+ * lock.  One try (ufs_data_allocate() tries once more when no block was
+ * free and the journal could give blocks back).
  */
 static int
-ufs_data_allocate(
+ufs_data_allocate_once(
 	struct inode *inode,
 	off_t offset,
 	uint64_t length,
@@ -22537,6 +22648,30 @@ ufs_data_allocate(
 
 	/* Succeeded. */
 	return 0;
+}
+
+/*
+ * Allocates and maps the first run of a range the page cache is about to
+ * write (ufs_data_allocate_once()), once more when no block was free and
+ * the journal could give blocks back (j3_retry_nospace).  The caller holds
+ * the inode's I/O lock and no lock of the volume.
+ */
+static int
+ufs_data_allocate(
+	struct inode *inode,
+	off_t offset,
+	uint64_t length,
+	const struct io_context *context,
+	struct inode_data_extent *extent)
+{
+	int error;
+
+	error = ufs_data_allocate_once(inode, offset, length, context, extent);
+	if (error == ENOSPC && j3_retry_nospace(state(inode->i_mount), inode->i_mount))
+		error = ufs_data_allocate_once(inode, offset, length, context, extent);
+
+	/* Reports how the allocation went. */
+	return error;
 }
 
 /*
@@ -24066,8 +24201,94 @@ j3_freed_add(
 		slot = (slot + 1U) & (j3->freed_max - 1U);
 	j3->freed[slot] = fragment + 1U;
 	j3->freed_count++;
+	if (fragment / ms->super.fpg < j3->pending_groups)
+		j3->pending[fragment / ms->super.fpg]++;
 
 	mutex_unlock(&j3->lock);
+}
+
+/*
+ * Reports how many blocks of a cylinder group the running and the closed
+ * transaction freed, which the allocators hold back until the commit that
+ * freed them is durable: zero when the journal is out of service.
+ */
+static uint32_t
+j3_pending_in_group(
+	struct ufs_mount_state *ms,
+	uint32_t cg)
+{
+	struct ufs_j3 *j3;
+	uint32_t count;
+
+	j3 = &ms->j3;
+	count = 0;
+	mutex_lock(&j3->lock);
+	if (j3->active && j3->pending != NULL && cg < j3->pending_groups)
+		count = j3->pending[cg] + j3->closed_pending[cg];
+	mutex_unlock(&j3->lock);
+
+	/* Reports the count. */
+	return count;
+}
+
+/*
+ * Asks whether the running or the closed transaction freed a block (its
+ * first fragment), which no allocation may take before the commit that
+ * freed it is durable: a crash would replay the free undone and leave the
+ * block its old owner's, with the new owner's content in it.
+ */
+static int
+j3_block_pending(
+	struct ufs_mount_state *ms,
+	uint64_t fragment)
+{
+	struct ufs_j3 *j3;
+	int pending;
+
+	j3 = &ms->j3;
+	pending = 0;
+	mutex_lock(&j3->lock);
+	if (j3->active && j3->freed != NULL) {
+		if (j3->freed_count != 0)
+			pending = j3_freed_test(j3->freed, j3->freed_max, fragment);
+		if (!pending && j3->closed_freed_count != 0)
+			pending = j3_freed_test(j3->closed_freed, j3->freed_max, fragment);
+		if (pending)
+			j3->stats.pending_skips++;
+	}
+	mutex_unlock(&j3->lock);
+
+	/* Reports whether the block is held back. */
+	return pending;
+}
+
+/*
+ * Asks whether every free block of the group the mount state holds (cg)
+ * is held back as freed by a commit not yet durable, so that an
+ * allocator passes the group over without walking its map.  The caller
+ * holds the mount lock.
+ */
+static int
+j3_group_held_back(
+	struct ufs_mount_state *ms,
+	uint32_t cg)
+{
+	uint32_t pending;
+	uint32_t free_blocks;
+
+	/* Nothing held back in the group: it is walked. */
+	pending = j3_pending_in_group(ms, cg);
+	if (pending == 0)
+		return 0;
+
+	/* Every free block held back: the group is passed over. */
+	free_blocks = drv_ufs_get32(ms->cg, UFS_CG_NBFREE, ms->super.swapped);
+	if (free_blocks > pending)
+		return 0;
+	mutex_lock(&ms->j3.lock);
+	ms->j3.stats.pending_group_skips++;
+	mutex_unlock(&ms->j3.lock);
+	return 1;
 }
 
 /* Asks whether content sectors fall in a block freed by the transaction. */
@@ -24201,12 +24422,13 @@ j3_ordered_add_cached(
 /*
  * Orders the blocks a run of an allocation just took, before the run's
  * pointers are journaled: a cache run when the run's content went to the
- * buffer cache; else a page run, whose bytes the page cache writes later.
- * A block of a page run that the running or the closed transaction freed
- * is written with zeroes through the journal now, since zeroes written
- * beneath the journal before the seal would reach the old owner's block
- * should a crash undo the free.  The caller holds the mount lock and has
- * reserved the page run's slot (j3_ordered_reserve).
+ * buffer cache; else a page run, whose bytes the page cache writes later
+ * and whose pages a seal zeroes beneath the journal if no data reached
+ * them.  No block of the run lies among the blocks a commit not yet
+ * durable freed (the allocators hold those back), so the zeroes never
+ * reach an old owner's block a crash could give back.  The caller holds
+ * the mount lock and has reserved the page run's slot
+ * (j3_ordered_reserve).
  */
 static int
 j3_ordered_new_run(
@@ -24219,18 +24441,11 @@ j3_ordered_new_run(
 {
 	struct ufs_j3 *j3;
 	uint64_t sector;
-	uint64_t fragment;
-	uint32_t block_sectors;
-	unsigned blocks;
-	unsigned n;
-	int freed;
 	int added;
-	int error;
 
-	/* The run's sectors, and a block's. */
+	/* The run's sectors. */
 	j3 = &ms->j3;
 	sector = first << ms->super.fsbtodb;
-	block_sectors = ms->super.bsize / UFS_SECTOR_SIZE;
 
 	/* A run whose content went to the buffer cache is a cache run. */
 	if (cached) {
@@ -24251,29 +24466,6 @@ j3_ordered_new_run(
 	mutex_unlock(&j3->lock);
 	if (added != 0)
 		return ENOMEM;
-
-	/*
-	 * Writes zeroes through the journal over each block a transaction
-	 * not yet sealed freed; the journal's content write settles the
-	 * block's pages in the run.
-	 */
-	blocks = (unsigned)(bytes / ms->super.bsize);
-	for (n = 0; n < blocks; n++) {
-		/* Asks whether a transaction not yet sealed freed the block. */
-		fragment = first + (uint64_t)n * ms->super.frag;
-		freed = 0;
-		mutex_lock(&j3->lock);
-		if (j3->freed_count != 0 || j3->closed_freed_count != 0)
-			freed = j3_content_freed(ms, fragment << ms->super.fsbtodb, block_sectors);
-		mutex_unlock(&j3->lock);
-
-		/* Zeroes it through the journal. */
-		if (freed) {
-			error = zero_block(inode->i_mount, ms, fragment);
-			if (error != 0)
-				return error;
-		}
-	}
 
 	/* Succeeded: the run is ordered before its commit. */
 	return 0;
@@ -25081,6 +25273,15 @@ j3_write(
 	if (freed && count > j3->payload_max)
 		hold = 1;
 
+	/* Content in such a block means an allocator gave it out early: counted and said once. */
+	if (freed) {
+		j3->stats.freed_content++;
+		if (j3->stats.freed_content == 1U) {
+			kern_logf("ufs: %s: file content landed in a block a commit not yet durable freed\n",
+				  mountp->m_disk->d_name);
+		}
+	}
+
 	/* Writes other content as an ordinary delayed write, outside the journal. */
 	if (content && !freed) {
 		/*
@@ -25570,6 +25771,7 @@ j3_close_transaction(
 	struct ufs_ordered *ordered;
 	unsigned ordered_max;
 	uint64_t *freed;
+	uint32_t *pending;
 	uint8_t *descriptor;
 	size_t bytes;
 	uint32_t logged;
@@ -25643,6 +25845,9 @@ j3_close_transaction(
 	j3->closed_freed = j3->freed;
 	j3->freed = freed;
 	j3->closed_freed_count = j3->freed_count;
+	pending = j3->closed_pending;
+	j3->closed_pending = j3->pending;
+	j3->pending = pending;
 	j3->closed_sequence = j3->sequence;
 	j3->closed_descriptor = descriptor;
 	j3->closed_desc_sectors = desc_sectors;
@@ -25715,6 +25920,9 @@ j3_finish_commit(
 	int home_error;
 	int redo;
 	uint64_t start;
+	uint64_t prepared;
+	uint64_t recorded;
+	uint64_t homed;
 	uint64_t waited;
 	int error;
 
@@ -25725,8 +25933,10 @@ j3_finish_commit(
 	j3 = &ms->j3;
 	start = sched_ticks();
 	error = j3_ordered_seal_prepare(ms, mountp);
+	prepared = sched_ticks();
 	if (error == 0)
 		error = j3_commit_seal(mountp, j3, j3->closed_descriptor, j3->closed_desc_sectors, j3->closed_sequence);
+	recorded = sched_ticks();
 
 	/*
 	 * Sends every range home now that replay would write it too, and
@@ -25789,9 +25999,13 @@ j3_finish_commit(
 	redo = 0;
 	if (error == 0 && home_error == ENOMEM)
 		redo = 1;
+	homed = sched_ticks();
 
-	/* Ends the commit under the journal lock. */
+	/* Ends the commit under the journal lock, counting the time of each part. */
 	mutex_lock(&j3->lock);
+	j3->stats.seal_prepare_time_total += kern_ticks_to_us(prepared - start);
+	j3->stats.seal_record_time_total += kern_ticks_to_us(recorded - prepared);
+	j3->stats.seal_home_time_total += kern_ticks_to_us(homed - recorded);
 
 	/*
 	 * A commit that did not complete leaves the closed transaction
@@ -25810,6 +26024,7 @@ j3_finish_commit(
 		j3->closed_ordered_overflow = 0;
 		if (j3->closed_freed_count != 0) {
 			kern_memset(j3->closed_freed, 0, sizeof(uint64_t) * j3->freed_max);
+			kern_memset(j3->closed_pending, 0, sizeof(uint32_t) * j3->pending_groups);
 			j3->closed_freed_count = 0;
 		}
 
@@ -26736,9 +26951,10 @@ j3_reseal_stopped(
  * how names the closer: J3_COMMIT_INTERVAL, the flusher's hook, gives way
  * to any other closer or seal; J3_COMMIT_ROOM, a begin without room, goes
  * back to its begin when another closer is at it; J3_COMMIT_SEALED, a sync
- * or an unmount, returns only once what ran before it is sealed.  The
- * interval and the sync first write back the new blocks' data, with no
- * lock of the volume.  The closer then stops new begins (drain), waits for
+ * or an unmount, returns only once what ran before it is sealed;
+ * J3_COMMIT_NOSPACE, an allocation short of blocks, does as a sync does.
+ * The interval and the sync first write back the new blocks' data, with
+ * no lock of the volume.  The closer then stops new begins (drain), waits for
  * the operations in flight to end with no lock of the volume, takes the
  * mount lock and the journal lock, and closes.  A stopped volume closes
  * nothing: a sync only seals again a commit closed before the stop, and
@@ -26756,17 +26972,27 @@ j3_commit(
 	uint64_t deadline;
 	uint64_t sequence;
 	unsigned kind;
+	int sealed;
 	int stopped;
 	int closed;
 	int resealed;
 	int error;
 
-	/* The closer the transaction it closes is counted by. */
+	/*
+	 * The closer the transaction it closes is counted by.  An allocation
+	 * short of blocks (NOSPACE) commits as a sync does, but writes no
+	 * data back first: it may come from the page cache's own write-back.
+	 */
 	kind = J3_CLOSE_SEALED;
 	if (how == J3_COMMIT_INTERVAL)
 		kind = J3_CLOSE_INTERVAL;
 	else if (how == J3_COMMIT_ROOM)
 		kind = J3_CLOSE_ROOM;
+	else if (how == J3_COMMIT_NOSPACE)
+		kind = J3_CLOSE_OTHER;
+	sealed = 0;
+	if (how == J3_COMMIT_SEALED || how == J3_COMMIT_NOSPACE)
+		sealed = 1;
 	deadline = 0;
 
 	/* Writes the new blocks' data back first, so that the seal finds it there. */
@@ -26791,7 +27017,7 @@ j3_commit(
 			/* A stopped volume closes nothing. */
 			if (!j3_writable(ms)) {
 				mutex_unlock(&j3->lock);
-				if (how != J3_COMMIT_SEALED)
+				if (!sealed)
 					return EROFS;
 				j3_reseal_stopped(ms, mountp);
 
@@ -26842,7 +27068,7 @@ j3_commit(
 
 			/* Another closer: the interval and a begin give way, a sync waits. */
 			if (j3->drain) {
-				if (how != J3_COMMIT_SEALED) {
+				if (!sealed) {
 					if (how == J3_COMMIT_INTERVAL)
 						j3->stats.interval_skip_drain++;
 					mutex_unlock(&j3->lock);
@@ -26910,7 +27136,7 @@ j3_commit(
 
 		/* A stop that came during the drain: a sync seals again what was closed before it. */
 		if (stopped) {
-			if (how != J3_COMMIT_SEALED)
+			if (!sealed)
 				return EROFS;
 			j3_reseal_stopped(ms, mountp);
 
@@ -26936,6 +27162,199 @@ j3_commit(
 
 	/* Succeeded: the transaction that ran before the call is sealed. */
 	return 0;
+}
+
+/*
+ * Makes room for an allocation that found no free block while the journal
+ * holds blocks back as freed by commits not yet durable: waits a while
+ * for the reclaim worker to end the entries queued when it was called
+ * (not the ones queued after), then, when any block is held back or it
+ * waited, commits once (J3_COMMIT_NOSPACE), whose seal gives the held
+ * blocks back.  Reports 1 when the caller should try once more, else 0.
+ * The caller holds no operation and no lock of the volume.
+ */
+static int
+j3_retry_nospace(
+	struct ufs_mount_state *ms,
+	struct mount *mountp)
+{
+	struct ufs_j3 *j3;
+	uint64_t target;
+	uint64_t deadline;
+	unsigned pending;
+	int waited;
+	int error;
+
+	/* Only a journal in service with its gate open holds blocks back. */
+	j3 = &ms->j3;
+	if (!j3->gate || !j3_writable(ms))
+		return 0;
+	mutex_lock(&j3->lock);
+
+	/* A caller inside an operation would wait for itself: no retry. */
+	if (!j3->active || j3_op_find(j3) != NULL) {
+		mutex_unlock(&j3->lock);
+		return 0;
+	}
+
+	/* Waits for the worker to end the entries queued now, for a while. */
+	waited = 0;
+	if (j3->reclaim_count != 0 && j3->worker != NULL) {
+		target = j3->reclaim_generation + j3->reclaim_count;
+		deadline = sched_ticks() + kern_ms_to_ticks(J3_NOSPACE_WAIT_MS);
+		while (j3->reclaim_generation < target &&
+		       j3->worker != NULL &&
+		       !j3->reclaim_stop &&
+		       j3_writable(ms) &&
+		       sched_ticks() < deadline)
+			j3_gate_sleep(j3, &j3->reclaim_idle, deadline);
+		waited = 1;
+		j3->stats.enospc_wait++;
+	}
+
+	/* Nothing held back and nothing reclaimed: the volume is full. */
+	pending = j3->freed_count + j3->closed_freed_count;
+	if (pending == 0 && !waited) {
+		mutex_unlock(&j3->lock);
+		return 0;
+	}
+	j3->stats.enospc_retry++;
+	mutex_unlock(&j3->lock);
+
+	/* Commits once, so that the blocks held back are free again. */
+	error = j3_commit(ms, mountp, J3_COMMIT_NOSPACE);
+	if (error != 0)
+		return 0;
+
+	/* Succeeded: the caller tries once more. */
+	return 1;
+}
+
+/*
+ * The entries of the namespace and of the attributes that may allocate:
+ * each runs once more when it found no free block and the journal could
+ * give blocks back (j3_retry_nospace).  A failed entry leaves nothing
+ * behind, so it can run again.
+ */
+static int
+ufs_create_retry(
+	struct inode *directory,
+	const struct componentname *name,
+	const struct inode_creation_request *request,
+	struct inode **result)
+{
+	int error;
+
+	error = ufs_create(directory, name, request, result);
+	if (error == ENOSPC && j3_retry_nospace(state(directory->i_mount), directory->i_mount))
+		error = ufs_create(directory, name, request, result);
+
+	/* Reports how the creation went. */
+	return error;
+}
+
+static int
+ufs_mkdir_retry(
+	struct inode *directory,
+	const struct componentname *name,
+	const struct inode_creation_request *request,
+	struct inode **result)
+{
+	int error;
+
+	error = ufs_mkdir(directory, name, request, result);
+	if (error == ENOSPC && j3_retry_nospace(state(directory->i_mount), directory->i_mount))
+		error = ufs_mkdir(directory, name, request, result);
+
+	/* Reports how the creation went. */
+	return error;
+}
+
+static int
+ufs_mknod_retry(
+	struct inode *directory,
+	const struct componentname *name,
+	const struct inode_creation_request *request,
+	struct inode **result)
+{
+	int error;
+
+	error = ufs_mknod(directory, name, request, result);
+	if (error == ENOSPC && j3_retry_nospace(state(directory->i_mount), directory->i_mount))
+		error = ufs_mknod(directory, name, request, result);
+
+	/* Reports how the creation went. */
+	return error;
+}
+
+static int
+ufs_symlink_retry(
+	struct inode *directory,
+	const struct componentname *name,
+	const char *target,
+	const struct inode_creation_request *request,
+	struct inode **result)
+{
+	int error;
+
+	error = ufs_symlink(directory, name, target, request, result);
+	if (error == ENOSPC && j3_retry_nospace(state(directory->i_mount), directory->i_mount))
+		error = ufs_symlink(directory, name, target, request, result);
+
+	/* Reports how the creation went. */
+	return error;
+}
+
+static int
+ufs_link_retry(
+	struct inode *directory,
+	const struct componentname *name,
+	struct inode *target)
+{
+	int error;
+
+	error = ufs_link(directory, name, target);
+	if (error == ENOSPC && j3_retry_nospace(state(directory->i_mount), directory->i_mount))
+		error = ufs_link(directory, name, target);
+
+	/* Reports how the link went. */
+	return error;
+}
+
+static int
+ufs_rename_retry(
+	struct inode *old_directory,
+	const struct componentname *old_name,
+	struct inode *new_directory,
+	const struct componentname *new_name,
+	unsigned flags)
+{
+	int error;
+
+	error = ufs_rename(old_directory, old_name, new_directory, new_name, flags);
+	if (error == ENOSPC && j3_retry_nospace(state(new_directory->i_mount), new_directory->i_mount))
+		error = ufs_rename(old_directory, old_name, new_directory, new_name, flags);
+
+	/* Reports how the rename went. */
+	return error;
+}
+
+static int
+ufs_setxattr_retry(
+	struct inode *inode,
+	const char *name,
+	const void *value,
+	size_t size,
+	unsigned flags)
+{
+	int error;
+
+	error = ufs_setxattr(inode, name, value, size, flags);
+	if (error == ENOSPC && j3_retry_nospace(state(inode->i_mount), inode->i_mount))
+		error = ufs_setxattr(inode, name, value, size, flags);
+
+	/* Reports how the attribute's write went. */
+	return error;
 }
 
 /* Commits on the flusher's interval, between operations. */
@@ -28265,10 +28684,14 @@ j3_gate_shape(
 	return 0;
 }
 
-/* Takes the two sets of freed blocks, of the larger size or else the smaller. */
+/*
+ * Takes the two sets of freed blocks, of the larger size or else the
+ * smaller, and the two counts of them per cylinder group (groups).
+ */
 static int
 j3_freed_alloc(
-	struct ufs_j3 *j3)
+	struct ufs_j3 *j3,
+	uint32_t groups)
 {
 	unsigned slots;
 
@@ -28290,6 +28713,13 @@ j3_freed_alloc(
 	/* Without either the journal cannot open. */
 	if (j3->freed == NULL || j3->closed_freed == NULL)
 		return ENOMEM;
+
+	/* The counts per group, zeroed. */
+	j3->pending = kern_calloc(groups, sizeof(uint32_t));
+	j3->closed_pending = kern_calloc(groups, sizeof(uint32_t));
+	if (j3->pending == NULL || j3->closed_pending == NULL)
+		return ENOMEM;
+	j3->pending_groups = groups;
 
 	/* Succeeded: both sets have the same size. */
 	j3->freed_max = slots;
@@ -28426,7 +28856,7 @@ j3_open(
 	}
 
 	/* Takes the sets of blocks the running and the closed transaction free. */
-	error = j3_freed_alloc(j3);
+	error = j3_freed_alloc(j3, ms->super.ncg);
 	if (error != 0) {
 		(void)j3_close(mountp, ms, 0);
 		return error;
@@ -28465,6 +28895,8 @@ j3_open(
 	kern_memset(j3->index, 0, sizeof(unsigned) * 2U * j3->ranges_max);
 	kern_memset(j3->freed, 0, sizeof(uint64_t) * j3->freed_max);
 	kern_memset(j3->closed_freed, 0, sizeof(uint64_t) * j3->freed_max);
+	kern_memset(j3->pending, 0, sizeof(uint32_t) * j3->pending_groups);
+	kern_memset(j3->closed_pending, 0, sizeof(uint32_t) * j3->pending_groups);
 	j3->range_count = 0;
 	j3->logged_sectors = 0;
 	j3->freed_count = 0;
@@ -29216,6 +29648,10 @@ j3_discard(
 	if (j3->closed_freed != NULL)
 		kern_memset(j3->closed_freed, 0, sizeof(uint64_t) * j3->freed_max);
 	j3->closed_freed_count = 0;
+	if (j3->pending != NULL)
+		kern_memset(j3->pending, 0, sizeof(uint32_t) * j3->pending_groups);
+	if (j3->closed_pending != NULL)
+		kern_memset(j3->closed_pending, 0, sizeof(uint32_t) * j3->pending_groups);
 	j3_descriptor_free(j3, j3->closed_descriptor);
 	j3->closed_descriptor = NULL;
 	j3->closed_desc_sectors = 0;
@@ -29354,12 +29790,17 @@ j3_close(
 	kern_free(j3->staging);
 	kern_free(j3->closed_ranges);
 	kern_free(j3->closed_freed);
+	kern_free(j3->pending);
+	kern_free(j3->closed_pending);
 	j3_descriptor_free(j3, j3->closed_descriptor);
 	kern_free(j3->spare_descriptor);
 	kern_free(j3->closed_staging);
 	j3->ranges = NULL;
 	j3->index = NULL;
 	j3->freed = NULL;
+	j3->pending = NULL;
+	j3->closed_pending = NULL;
+	j3->pending_groups = 0;
 	j3->staging = NULL;
 	j3->closed_ranges = NULL;
 	j3->closed_freed = NULL;

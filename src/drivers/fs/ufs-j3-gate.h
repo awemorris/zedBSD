@@ -49,8 +49,6 @@
  */
 #define J3_GATE_TRUNC_STEP_MAX	8192U
 
-/* The most blocks one allocation run of a file write covers. */
-#define J3_GATE_ALLOC_BLOCKS	128U
 
 /* The kinds of operation, each with a budget of its own. */
 enum ufs_j3_op_kind {
@@ -97,10 +95,9 @@ enum ufs_j3_admit {
 };
 
 /*
- * The blocks and freed entries of one kind, each term named.  The content
- * term of an allocation (content logged into a block the transaction
- * freed, until such blocks are no longer handed out) is in sectors and is
- * added by j3_gate_budget().
+ * The blocks and freed entries of one kind, each term named.  No kind
+ * carries file content: the allocators hold back the blocks a commit not
+ * yet durable freed, so content never goes into the journal.
  */
 struct ufs_j3_terms {
 	uint32_t blocks;
@@ -199,30 +196,6 @@ j3_gate_blocks(
 	budget->ranges = 2U * blocks + 2U;
 }
 
-/*
- * Works out the content an allocation run may log: the run is cut to an
- * eighth of the payload, in whole blocks, and never below one block.
- */
-static inline uint32_t
-j3_gate_alloc_content(
-	const struct ufs_j3_geometry *geometry)
-{
-	uint32_t sectors;
-
-	/* An eighth of the payload, but no more than a whole run. */
-	sectors = geometry->payload_max / 8U;
-	if (sectors > J3_GATE_ALLOC_BLOCKS * geometry->block_sectors)
-		sectors = J3_GATE_ALLOC_BLOCKS * geometry->block_sectors;
-
-	/* Whole blocks, at least one. */
-	sectors -= sectors % geometry->block_sectors;
-	if (sectors < geometry->block_sectors)
-		sectors = geometry->block_sectors;
-
-	/* Reports the content term in sectors. */
-	return sectors;
-}
-
 /* Works out the least a truncate step needs: one step with its chain. */
 static inline void
 j3_gate_trunc_floor(
@@ -251,10 +224,6 @@ j3_gate_budget(
 	j3_gate_terms(kind, &terms);
 	j3_gate_blocks(geometry, terms.blocks, budget);
 	budget->freed = terms.freed;
-
-	/* An allocation run may log its content into a block freed earlier. */
-	if (kind == J3_OP_ALLOC)
-		budget->sectors += j3_gate_alloc_content(geometry);
 
 	/* A truncate step takes the larger of its floor and a share of the transaction. */
 	if (kind == J3_OP_TRUNC) {
