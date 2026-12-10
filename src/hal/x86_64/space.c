@@ -82,6 +82,50 @@ _Static_assert(AMD64_FIRMWARE_PDPT_INDEX < AMD64_DEVICE_PDPT_FIRST,
 _Static_assert(AMD64_FIRMWARE_PD_COUNT <= 512U,
     "firmware window fits one directory");
 
+/*
+ * The kernel stack window: four kernel PDPT slots below the UEFI runtime
+ * window, 4 GiB in all, divided into slots of AMD64_STACK_SLOT_SIZE bytes.
+ * Each slot holds one task's kernel stack above its unmapped guard.  The
+ * window's directories are linked when the system page table is built, so
+ * every address space sees them; a leaf table is allocated when a slot of
+ * its span is first used and stays for the kernel's life.
+ */
+#define AMD64_STACK_PDPT_FIRST 502U
+#define AMD64_STACK_PDPT_COUNT 4U
+#define AMD64_STACK_PD_COUNT (AMD64_STACK_PDPT_COUNT * 512U)
+#define AMD64_STACK_WINDOW_BASE 0xfffffffd80000000ULL
+#define AMD64_STACK_WINDOW_SIZE ((uint64_t)AMD64_STACK_PDPT_COUNT * 0x40000000ULL)
+#define AMD64_STACK_SLOT_COUNT 65536U
+#define AMD64_STACK_SLOT_WORDS (AMD64_STACK_SLOT_COUNT / 64U)
+#define AMD64_STACK_SLOT_PAGES (AMD64_STACK_SLOT_SIZE / PAGE_SIZE)
+#define AMD64_STACK_GUARD_PAGES (AMD64_STACK_GUARD_SIZE / PAGE_SIZE)
+#define AMD64_STACK_PAGES (AMD64_STACK_SIZE / PAGE_SIZE)
+
+/*
+ * How many stacks of destroyed tasks stay mapped for the next new task.
+ * Reusing one needs neither page allocation nor a TLB shootdown.
+ */
+#define AMD64_STACK_CACHE_MAX 16U
+
+/*
+ * How many released stacks wait, unmapped, for one TLB shootdown that
+ * covers them all before their pages and slots are given back.
+ */
+#define AMD64_STACK_RETIRE_BATCH 16U
+
+_Static_assert(AMD64_STACK_WINDOW_BASE == 0xffffff8000000000ULL +
+    (unsigned long long)AMD64_STACK_PDPT_FIRST * 0x40000000ULL,
+    "stack window base agreement");
+_Static_assert(AMD64_STACK_PDPT_FIRST + AMD64_STACK_PDPT_COUNT ==
+    AMD64_FIRMWARE_PDPT_INDEX, "stack window ends at the firmware window");
+_Static_assert((uint64_t)AMD64_STACK_SLOT_COUNT * AMD64_STACK_SLOT_SIZE ==
+    AMD64_STACK_WINDOW_SIZE, "stack slots fill the stack window");
+_Static_assert(512U % AMD64_STACK_SLOT_PAGES == 0,
+    "a stack slot lies within one leaf table");
+_Static_assert(AMD64_STACK_SIZE % PAGE_SIZE == 0 &&
+    AMD64_STACK_GUARD_SIZE % PAGE_SIZE == 0,
+    "stack and guard are whole pages");
+
 #define AMD64_FRAMEBUFFER_PD_FIRST 16U
 #define AMD64_FRAMEBUFFER_PD_COUNT \
 	(AMD64_ECAM_PD_FIRST - AMD64_FRAMEBUFFER_PD_FIRST)
@@ -223,6 +267,52 @@ static struct amd64_shootdown_request
  */
 static struct amd64_fb_window fb_window;
 
+/*
+ * The directories of the kernel stack window, linked into the shared system
+ * PDPT when the system page table is built.  An entry is written once, under
+ * the stack lock, when the first slot of its span is claimed, and the leaf
+ * table it names stays for the kernel's life.
+ */
+static uint64_t system_stack_pd[AMD64_STACK_PDPT_COUNT][512]
+	__attribute__((aligned(PAGE_SIZE)));
+
+/*
+ * One bit for each slot of the kernel stack window, set while the slot is
+ * taken: by a live task's stack, by a cached stack, or by a released stack
+ * that waits for its TLB shootdown.  The stack lock protects it.
+ */
+static uint64_t stack_slot_used[AMD64_STACK_SLOT_WORDS];
+
+/*
+ * The first word of stack_slot_used that may have a clear bit.  Every word
+ * before it is full.  The stack lock protects it.
+ */
+static unsigned stack_slot_hint;
+
+/*
+ * The slots of stacks that destroyed tasks left mapped, kept for the next
+ * new tasks; stack_cache_count of them are valid.  The stack lock protects
+ * both.
+ */
+static unsigned stack_cache[AMD64_STACK_CACHE_MAX];
+static unsigned stack_cache_count;
+
+/*
+ * The slots of released stacks whose entries are no longer present but may
+ * still be in another CPU's TLB.  Each entry still holds its page's
+ * physical address, which is freed after the shootdown.  The stack lock
+ * protects both.
+ */
+static unsigned stack_retired[AMD64_STACK_RETIRE_BATCH];
+static unsigned stack_retired_count;
+
+/*
+ * The lock of the kernel stack window's bookkeeping.  It is taken with
+ * interrupts disabled, and the physical allocator is the only lock taken
+ * inside it.
+ */
+static volatile unsigned stack_lock;
+
 static paddr_t cpu_physical_max(void);
 static int ram_allocate(void *context, uint64_t *physical, uint64_t **table);
 static uint64_t *ram_resolve(void *context, uint64_t physical);
@@ -258,6 +348,16 @@ static int fb_window_remove(void *address, size_t size, int *matched);
 static int fb_window_meets_fixed(hal_physaddr_t physical, size_t size);
 static void service_shootdowns(hal_cpu_id_t cpu);
 static int user_page_allowed(hal_physaddr_t physical, uint32_t attr);
+static bool stack_lock_enter(void);
+static void stack_lock_leave(bool enabled);
+static int stack_cache_take(unsigned *slot);
+static int stack_slot_claim(unsigned *slot, uint64_t **table);
+static int stack_leaf_table(unsigned slot, int create, uint64_t **table);
+static int stack_slot_fill(unsigned slot, uint64_t *table);
+static void stack_slot_empty(unsigned slot);
+static void stack_slot_release(unsigned slot);
+static void stack_retire_drain(void);
+static void *stack_slot_bottom(unsigned slot);
 static int device_fixed_range(hal_physaddr_t physical, size_t size, void **address);
 static int firmware_window_map(uintptr_t address, hal_physaddr_t physical, size_t size, uint32_t attr);
 static int device_window_map(hal_physaddr_t physical, size_t size, uint32_t attr, void **address);
@@ -529,6 +629,163 @@ amd64_device_map(
 }
 
 /*
+ * Allocates and maps one kernel stack in the kernel stack window.
+ *
+ * *bottom receives the lowest byte of the AMD64_STACK_SIZE bytes of the
+ * stack; the AMD64_STACK_GUARD_SIZE bytes below it are never mapped.  The
+ * pages of the stack are allocated one at a time, so physical memory too
+ * fragmented to give a run of their number still gives a stack.  The
+ * stack's contents are left as they were.
+ */
+int
+amd64_stack_map(
+	void **bottom)
+{
+	uint64_t *table;
+	unsigned slot;
+	int cached;
+	int error;
+
+	/* Takes a stack a destroyed task left mapped, which needs no page and no shootdown. */
+	cached = stack_cache_take(&slot);
+	if (cached) {
+		*bottom = stack_slot_bottom(slot);
+		return HAL_OK;
+	}
+
+	/* Claims a free slot and the leaf table that maps it. */
+	error = stack_slot_claim(&slot, &table);
+	if (error != HAL_OK)
+		return error;
+
+	/* Gives the slot its pages. */
+	error = stack_slot_fill(slot, table);
+
+	/* On a shortage, frees the pages of released stacks and tries once more. */
+	if (error == HAL_ERR_NOMEM) {
+		stack_retire_drain();
+		error = stack_slot_fill(slot, table);
+	}
+
+	/* Gives the slot back when no pages could be had. */
+	if (error != HAL_OK) {
+		stack_slot_release(slot);
+		return error;
+	}
+
+	/* Succeeded: the caller owns the stack until amd64_stack_unmap(). */
+	*bottom = stack_slot_bottom(slot);
+	return HAL_OK;
+}
+
+/*
+ * Releases a kernel stack made by amd64_stack_map().
+ *
+ * No CPU may run on the stack any more.  The stack is kept mapped for a
+ * later task while the cache has room; otherwise its entries are cleared,
+ * and its pages are freed only after a TLB shootdown that covers a batch
+ * of released stacks, so no CPU can reach a freed page through a stale
+ * translation.  The shootdown, when this call makes it, is made with no
+ * lock held.
+ */
+void
+amd64_stack_unmap(
+	void *bottom)
+{
+	uint64_t *table;
+	uintptr_t offset;
+	unsigned slot;
+	unsigned first;
+	unsigned index;
+	int full;
+	bool enabled;
+
+	/* Refuses an address that is not the bottom of a stack in the window. */
+	offset = (uintptr_t)bottom - (uintptr_t)AMD64_STACK_WINDOW_BASE;
+	if ((uintptr_t)bottom < (uintptr_t)AMD64_STACK_WINDOW_BASE ||
+	    offset >= AMD64_STACK_WINDOW_SIZE ||
+	    offset % AMD64_STACK_SLOT_SIZE != AMD64_STACK_GUARD_SIZE)
+		HAL_FATAL("amd64 kernel stack release outside the stack window");
+
+	/* Resolves the slot and its leaf table, which exists while the stack does. */
+	slot = (unsigned)(offset / AMD64_STACK_SLOT_SIZE);
+	first = (slot * AMD64_STACK_SLOT_PAGES) % 512U + AMD64_STACK_GUARD_PAGES;
+	(void)stack_leaf_table(slot, 0, &table);
+	if (table == NULL)
+		HAL_FATAL("amd64 kernel stack release without a leaf table");
+
+	/* Keeps the stack, or queues it, once the retired batch has room. */
+	full = 0;
+	for (;;) {
+		enabled = stack_lock_enter();
+
+		/* Keeps the stack mapped for the next task while the cache has room. */
+		if (stack_cache_count < AMD64_STACK_CACHE_MAX) {
+			stack_cache[stack_cache_count] = slot;
+			stack_cache_count++;
+			stack_lock_leave(enabled);
+			return;
+		}
+
+		/* Leaves the loop to queue the stack once the batch has room. */
+		if (stack_retired_count < AMD64_STACK_RETIRE_BATCH)
+			break;
+
+		/* A full batch is drained first, by whichever releaser finds it full. */
+		stack_lock_leave(enabled);
+		stack_retire_drain();
+	}
+
+	/*
+	 * Clears the present bit of each stack page and keeps its physical
+	 * address in the entry, where the drain finds the page to free once
+	 * no CPU can hold a translation of it.
+	 */
+	for (index = 0; index < AMD64_STACK_PAGES; index++)
+		table[first + index] &= ~(uint64_t)AMD64_PTE_PRESENT;
+
+	/* Queues the slot for the next drain. */
+	stack_retired[stack_retired_count] = slot;
+	stack_retired_count++;
+
+	/* The stack that fills the batch is the one whose releaser drains it. */
+	if (stack_retired_count == AMD64_STACK_RETIRE_BATCH)
+		full = 1;
+
+	stack_lock_leave(enabled);
+
+	/* Gives a full batch's pages back after one shootdown for all of them. */
+	if (full)
+		stack_retire_drain();
+}
+
+/*
+ * Reports whether an address lies in the unmapped guard of a kernel stack
+ * slot, where a kernel stack that has grown past its bottom faults.
+ */
+int
+amd64_stack_guard_contains(
+	uintptr_t address)
+{
+	uintptr_t offset;
+
+	/* An address outside the stack window is no stack's guard. */
+	if (address < (uintptr_t)AMD64_STACK_WINDOW_BASE)
+		return 0;
+
+	offset = address - (uintptr_t)AMD64_STACK_WINDOW_BASE;
+	if (offset >= AMD64_STACK_WINDOW_SIZE)
+		return 0;
+
+	/* The upper part of a slot is the stack itself. */
+	if (offset % AMD64_STACK_SLOT_SIZE >= AMD64_STACK_GUARD_SIZE)
+		return 0;
+
+	/* Succeeded: the address is in the guard below a stack. */
+	return 1;
+}
+
+/*
  * Converts only linker-owned image addresses, independently of RAM aliases.
  * The image may live at a physical address other than the one it was linked
  * for; the conversion follows the placement the loader reported.
@@ -611,6 +868,7 @@ prekern_amd64_space_init(
 	hal_memset(system_kernel_pt, 0, sizeof(system_kernel_pt));
 	hal_memset(system_mmio_pd, 0, sizeof(system_mmio_pd));
 	hal_memset(system_device_pd, 0, sizeof(system_device_pd));
+	hal_memset(system_stack_pd, 0, sizeof(system_stack_pd));
 	hal_memset(system_acpi_pd, 0, sizeof(system_acpi_pd));
 	hal_memset(system_acpi_pt, 0, sizeof(system_acpi_pt));
 
@@ -707,6 +965,13 @@ prekern_amd64_space_init(
 	for (index = 0; index < AMD64_ACPI_WINDOW_PT_COUNT; index++) {
 		system_acpi_pd[index] =
 		    amd64_image_to_phys(system_acpi_pt[index]) |
+		    AMD64_PTE_PRESENT | AMD64_PTE_WRITE;
+	}
+
+	/* Connects the kernel stack window's directories, empty until stacks are made. */
+	for (index = 0; index < AMD64_STACK_PDPT_COUNT; index++) {
+		system_pdpt[AMD64_STACK_PDPT_FIRST + index] =
+		    amd64_image_to_phys(system_stack_pd[index]) |
 		    AMD64_PTE_PRESENT | AMD64_PTE_WRITE;
 	}
 
@@ -3552,4 +3817,309 @@ fb_window_meets_fixed(
 
 	/* Meets none: the extent has no permanent mapping beside its own window. */
 	return 0;
+}
+
+/* Acquires the kernel stack window's lock with local interrupts disabled. */
+static bool
+stack_lock_enter(
+	void)
+{
+	bool enabled;
+
+	/* Disables local interrupts before taking the lock. */
+	enabled = hal_irq_disable();
+
+	/* Waits until this CPU owns the lock. */
+	while (__atomic_exchange_n(
+	    &stack_lock,
+	    1U,
+	    __ATOMIC_ACQUIRE) != 0) {
+		__asm__ volatile("pause");
+	}
+
+	/* Reports the caller's prior interrupt state. */
+	return enabled;
+}
+
+/* Releases the kernel stack window's lock. */
+static void
+stack_lock_leave(
+	bool enabled)
+{
+	/* Publishes every update of the bookkeeping before releasing the lock. */
+	__atomic_store_n(&stack_lock, 0U, __ATOMIC_RELEASE);
+
+	/* Restores enabled interrupts when the caller had them enabled. */
+	if (enabled)
+		hal_irq_enable();
+}
+
+/* Takes one mapped stack from the cache of destroyed tasks' stacks. */
+static int
+stack_cache_take(
+	unsigned *slot)
+{
+	int taken;
+	bool enabled;
+
+	/* Pops the most recently cached stack, whose lines are likeliest still cached. */
+	enabled = stack_lock_enter();
+
+	/* An empty cache leaves the caller to make a stack. */
+	taken = 0;
+	if (stack_cache_count != 0) {
+		stack_cache_count--;
+		*slot = stack_cache[stack_cache_count];
+		taken = 1;
+	}
+
+	stack_lock_leave(enabled);
+
+	/* Reports whether a stack was taken. */
+	return taken;
+}
+
+/* Claims the lowest free slot of the stack window and its leaf table. */
+static int
+stack_slot_claim(
+	unsigned *slot,
+	uint64_t **table)
+{
+	uint64_t free_bits;
+	unsigned word;
+	unsigned bit;
+	int error;
+	bool enabled;
+
+	/* Finds a free slot, makes its leaf table, and marks it taken. */
+	enabled = stack_lock_enter();
+
+	/* Skips the full words below the first that may have a free slot. */
+	for (word = stack_slot_hint; word < AMD64_STACK_SLOT_WORDS; word++) {
+		if (stack_slot_used[word] != UINT64_MAX)
+			break;
+	}
+
+	/* Refuses a full window. */
+	if (word == AMD64_STACK_SLOT_WORDS) {
+		stack_slot_hint = word;
+		stack_lock_leave(enabled);
+		return HAL_ERR_NOMEM;
+	}
+
+	/* Picks the lowest free slot of the word, which keeps the leaf tables few. */
+	free_bits = ~stack_slot_used[word];
+	bit = (unsigned)__builtin_ctzll(free_bits);
+	*slot = word * 64U + bit;
+
+	/* Makes the leaf table of the slot's span when no slot of it was used before. */
+	error = stack_leaf_table(*slot, 1, table);
+	if (error != HAL_OK) {
+		stack_lock_leave(enabled);
+		return error;
+	}
+
+	/* The set bit keeps the slot from every other claim until it is released. */
+	stack_slot_used[word] |= (uint64_t)1U << bit;
+	stack_slot_hint = word;
+
+	stack_lock_leave(enabled);
+
+	/* Succeeded: the caller owns the slot, whose entries are all clear. */
+	return HAL_OK;
+}
+
+/*
+ * Finds the leaf table that maps a slot of the stack window, making it when
+ * create is set and the caller holds the stack lock.  *table is NULL when
+ * the table does not exist and is not made.
+ */
+static int
+stack_leaf_table(
+	unsigned slot,
+	int create,
+	uint64_t **table)
+{
+	hal_physaddr_t physical;
+	uint64_t *directory_entry;
+	uint64_t *leaf;
+	unsigned directory;
+	int error;
+
+	/* Resolves the directory entry over the slot's 2 MiB span. */
+	directory = slot * AMD64_STACK_SLOT_PAGES / 512U;
+	directory_entry = &system_stack_pd[directory / 512U][directory % 512U];
+
+	/* Reports an existing table, which stays for the kernel's life. */
+	if (*directory_entry != 0) {
+		*table = table_at(*directory_entry);
+		return HAL_OK;
+	}
+
+	/* Reports a missing table when the caller only looks. */
+	*table = NULL;
+	if (!create)
+		return HAL_OK;
+
+	/* Allocates the table from ordinary RAM. */
+	error = alloc_page(&physical);
+	if (error != HAL_OK)
+		return HAL_ERR_NOMEM;
+
+	/* Clears the table before linking it, so that every slot of its span starts unmapped. */
+	leaf = (uint64_t *)hal_pmem_to_kernel(physical);
+	hal_memset(leaf, 0, PAGE_SIZE);
+	(void)__atomic_fetch_add(&page_table_count, 1U, __ATOMIC_RELAXED);
+	__atomic_store_n(directory_entry,
+			 physical | AMD64_PTE_PRESENT | AMD64_PTE_WRITE,
+			 __ATOMIC_RELEASE);
+
+	/* Succeeded: the empty table maps the slot's span. */
+	*table = leaf;
+	return HAL_OK;
+}
+
+/* Allocates the pages of a claimed slot's stack and maps them above its guard. */
+static int
+stack_slot_fill(
+	unsigned slot,
+	uint64_t *table)
+{
+	hal_physaddr_t pages[AMD64_STACK_PAGES];
+	unsigned first;
+	unsigned index;
+	int error;
+
+	/* Allocates each page alone; a run of free pages is not needed. */
+	for (index = 0; index < AMD64_STACK_PAGES; index++) {
+		error = hal_pmem_alloc(PAGE_SIZE, PAGE_SIZE, &pages[index]);
+		if (error == HAL_OK)
+			continue;
+
+		/* Gives back the pages taken before the shortage. */
+		while (index > 0) {
+			index--;
+			if (hal_pmem_free(&pages[index], PAGE_SIZE) != HAL_OK)
+				HAL_FATAL("amd64 kernel stack page free failed");
+		}
+
+		return HAL_ERR_NOMEM;
+	}
+
+	/*
+	 * Maps the pages as writable, never executable, and global, so that a
+	 * switch of address space keeps their translations, as it keeps the
+	 * direct map's.  The entries were not present, so no CPU holds a
+	 * translation to replace; a release's shootdown is a global one.
+	 */
+	first = (slot * AMD64_STACK_SLOT_PAGES) % 512U + AMD64_STACK_GUARD_PAGES;
+	for (index = 0; index < AMD64_STACK_PAGES; index++) {
+		table[first + index] = pages[index] | AMD64_PTE_PRESENT |
+		    AMD64_PTE_WRITE | AMD64_PTE_GLOBAL | AMD64_PTE_NX;
+	}
+
+	/* Succeeded: the slot's stack is mapped. */
+	return HAL_OK;
+}
+
+/*
+ * Frees the pages of a released slot and clears its entries.  Every CPU has
+ * dropped its translations of the slot since the entries lost their
+ * present bit.
+ */
+static void
+stack_slot_empty(
+	unsigned slot)
+{
+	hal_physaddr_t physical;
+	uint64_t *table;
+	unsigned first;
+	unsigned index;
+
+	/* Resolves the leaf table, which a released slot always has. */
+	(void)stack_leaf_table(slot, 0, &table);
+	if (table == NULL)
+		HAL_FATAL("amd64 retired kernel stack without a leaf table");
+
+	/* Frees each page the entry still names, and clears the entry. */
+	first = (slot * AMD64_STACK_SLOT_PAGES) % 512U + AMD64_STACK_GUARD_PAGES;
+	for (index = 0; index < AMD64_STACK_PAGES; index++) {
+		physical = table[first + index] & AMD64_PTE_ADDR_MASK;
+		table[first + index] = 0;
+		if (hal_pmem_free(&physical, PAGE_SIZE) != HAL_OK)
+			HAL_FATAL("amd64 kernel stack page free failed");
+	}
+}
+
+/* Gives a slot whose entries are all clear back to the window. */
+static void
+stack_slot_release(
+	unsigned slot)
+{
+	unsigned word;
+	bool enabled;
+
+	/* Clears the slot's bit and lets the search start at its word again. */
+	word = slot / 64U;
+	enabled = stack_lock_enter();
+
+	stack_slot_used[word] &= ~((uint64_t)1U << (slot % 64U));
+
+	/* The word has a clear bit now, so the search may not start past it. */
+	if (word < stack_slot_hint)
+		stack_slot_hint = word;
+
+	stack_lock_leave(enabled);
+}
+
+/*
+ * Frees the pages and slots of every released stack, after one TLB
+ * shootdown removes their translations from every CPU.
+ */
+static void
+stack_retire_drain(
+	void)
+{
+	unsigned slots[AMD64_STACK_RETIRE_BATCH];
+	unsigned count;
+	unsigned index;
+	bool enabled;
+
+	/* Takes the whole batch, so that each released stack is drained once. */
+	enabled = stack_lock_enter();
+
+	count = stack_retired_count;
+	for (index = 0; index < count; index++)
+		slots[index] = stack_retired[index];
+	stack_retired_count = 0;
+
+	stack_lock_leave(enabled);
+
+	/* Nothing waits for a shootdown. */
+	if (count == 0)
+		return;
+
+	/* Drops every CPU's translations of the released stacks, which are global ones. */
+	shootdown_request(HAL_SPACE_SYS, NULL, 0, 1U);
+
+	/* Frees each released stack's pages and gives its slot back. */
+	for (index = 0; index < count; index++) {
+		stack_slot_empty(slots[index]);
+		stack_slot_release(slots[index]);
+	}
+}
+
+/* Reports the lowest byte of the stack in a slot, just above its guard. */
+static void *
+stack_slot_bottom(
+	unsigned slot)
+{
+	uint64_t address;
+
+	/* The stack starts where the slot's guard ends. */
+	address = AMD64_STACK_WINDOW_BASE +
+	    (uint64_t)slot * AMD64_STACK_SLOT_SIZE + AMD64_STACK_GUARD_SIZE;
+
+	/* Reports the stack's lowest byte. */
+	return (void *)(uintptr_t)address;
 }

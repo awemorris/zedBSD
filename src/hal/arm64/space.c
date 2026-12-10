@@ -117,6 +117,41 @@ static uint64_t uncached_next;
 #define ARM64_FB_WINDOW_SPAN ARM64_DIRECT_L1_SPAN
 
 /*
+ * The system half's level-0 entry that holds the kernel stack window, and
+ * the window: 4 GiB at its start, divided into slots of
+ * ARM64_STACK_SLOT_SIZE bytes.  Its tables are allocated when a slot of
+ * their span is first used and stay for the kernel's life.
+ */
+#define ARM64_STACK_L0_INDEX 3U
+#define ARM64_STACK_WINDOW_BASE (ARM64_DIRECT_BASE + ((uint64_t)ARM64_STACK_L0_INDEX << 39))
+#define ARM64_STACK_WINDOW_SIZE 0x100000000ULL
+#define ARM64_STACK_SLOT_COUNT 65536U
+#define ARM64_STACK_SLOT_WORDS (ARM64_STACK_SLOT_COUNT / 64U)
+#define ARM64_STACK_SINK_PAGES (ARM64_STACK_SINK_SIZE / ARM64_PAGE_SIZE)
+#define ARM64_STACK_GUARD_PAGES (ARM64_STACK_GUARD_SIZE / ARM64_PAGE_SIZE)
+#define ARM64_STACK_PAGES (ARM64_STACK_SIZE / ARM64_PAGE_SIZE)
+
+/*
+ * How many stacks of destroyed tasks stay mapped for the next new task.
+ * Reusing one needs neither page allocation nor a TLB invalidation.
+ */
+#define ARM64_STACK_CACHE_MAX 16U
+
+/*
+ * How many released stacks wait, unmapped, for one TLB invalidation that
+ * covers them all before their pages and slots are given back.
+ */
+#define ARM64_STACK_RETIRE_BATCH 16U
+
+_Static_assert((uint64_t)ARM64_STACK_SLOT_COUNT * ARM64_STACK_SLOT_SIZE ==
+    ARM64_STACK_WINDOW_SIZE, "stack slots fill the stack window");
+_Static_assert(512U % (ARM64_STACK_SLOT_SIZE / ARM64_PAGE_SIZE) == 0,
+    "a stack slot lies within one level-3 table");
+_Static_assert(ARM64_STACK_L0_INDEX != ARM64_UNCACHED_L0_INDEX &&
+    ARM64_STACK_L0_INDEX != ARM64_FB_WINDOW_L0_INDEX,
+    "the stack window has a level-0 entry of its own");
+
+/*
  * The states of the early console's window of the framebuffer: none (no
  * framebuffer, or one the window cannot reach), held by the early console,
  * given to the kernel's console (one mapping request of exactly the
@@ -161,6 +196,50 @@ static uint64_t fb_window_l3[2][512] __attribute__((aligned(ARM64_PAGE_SIZE)));
  */
 static struct arm64_fb_window fb_window;
 
+/*
+ * One bit for each slot of the kernel stack window, set while the slot is
+ * taken: by a live task's stack, by a cached stack, or by a released stack
+ * that waits for its TLB invalidation.  The stack lock protects it.
+ */
+static uint64_t stack_slot_used[ARM64_STACK_SLOT_WORDS];
+
+/*
+ * The first word of stack_slot_used that may have a clear bit.  Every word
+ * before it is full.  The stack lock protects it.
+ */
+static unsigned stack_slot_hint;
+
+/*
+ * The slots of stacks that destroyed tasks left mapped, kept for the next
+ * new tasks; stack_cache_count of them are valid.  The stack lock protects
+ * both.
+ */
+static unsigned stack_cache[ARM64_STACK_CACHE_MAX];
+static unsigned stack_cache_count;
+
+/*
+ * The slots of released stacks whose entries are no longer valid but may
+ * still be in a CPU's TLB.  Each entry still holds its page's physical
+ * address, which is freed after the invalidation.  The stack lock protects
+ * both.
+ */
+static unsigned stack_retired[ARM64_STACK_RETIRE_BATCH];
+static unsigned stack_retired_count;
+
+/*
+ * The pages every slot's sink maps, allocated with the first slot and kept
+ * for the kernel's life; zero until then.  Only a stack overflow writes
+ * them, and nothing reads them.  The stack lock protects them.
+ */
+static hal_physaddr_t stack_sink_pages[ARM64_STACK_SINK_PAGES];
+
+/*
+ * The lock of the kernel stack window's bookkeeping and of its tables.  It
+ * is taken with interrupts off, and the physical allocator is the only lock
+ * taken inside it.
+ */
+static volatile unsigned stack_lock;
+
 extern char __kernel_text_start[], __kernel_text_end[];
 extern char __kernel_rodata_start[], __kernel_rodata_end[];
 extern char __kernel_data_start[], __kernel_data_end[];
@@ -179,6 +258,15 @@ static void map_one_device_block(uint64_t *table, unsigned l2_index, uint64_t ph
 static bool space_active_anywhere(hal_space_t handle);
 static uint64_t kernel_image_page_flags(uint64_t physical);
 static bool kernel_image_wx_valid(uint64_t first_block, uint64_t last_block);
+static int stack_cache_take(unsigned *slot);
+static int stack_slot_claim(unsigned *slot, uint64_t **table);
+static int stack_leaf_table(unsigned slot, bool create, uint64_t **table);
+static int stack_slot_fill(unsigned slot, uint64_t *table);
+static void stack_slot_empty(unsigned slot);
+static void stack_slot_release(unsigned slot);
+static void stack_retire_drain(void);
+static unsigned stack_slot_first_page(unsigned slot);
+static void *stack_slot_bottom(unsigned slot);
 
 /* Allocates one zero-owner physical page for page-table use. */
 static int alloc_page(hal_physaddr_t *memory)
@@ -1395,6 +1483,168 @@ hal_pmem_unmap_uncached(
 }
 
 /*
+ * Allocates and maps one kernel stack in the kernel stack window.
+ *
+ * *bottom receives the lowest byte of the ARM64_STACK_SIZE bytes of the
+ * stack; the guard below it is never mapped.  The pages of the stack are
+ * allocated one at a time, so physical memory too fragmented to give a
+ * run of their number still gives a stack.  The stack's contents are left
+ * as they were.
+ */
+int
+arm64_stack_map(
+	void **bottom)
+{
+	uint64_t *table;
+	unsigned slot;
+	int cached;
+	int error;
+
+	/* Takes a stack a destroyed task left mapped, which needs no page and no invalidation. */
+	cached = stack_cache_take(&slot);
+	if (cached) {
+		*bottom = stack_slot_bottom(slot);
+		return HAL_OK;
+	}
+
+	/* Claims a free slot and the level-3 table that maps it. */
+	error = stack_slot_claim(&slot, &table);
+	if (error != HAL_OK)
+		return error;
+
+	/* Gives the slot its pages. */
+	error = stack_slot_fill(slot, table);
+
+	/* On a shortage, frees the pages of released stacks and tries once more. */
+	if (error == HAL_ERR_NOMEM) {
+		stack_retire_drain();
+		error = stack_slot_fill(slot, table);
+	}
+
+	/* Gives the slot back when no pages could be had. */
+	if (error != HAL_OK) {
+		stack_slot_release(slot);
+		return error;
+	}
+
+	/* Succeeded: the caller owns the stack until arm64_stack_unmap(). */
+	*bottom = stack_slot_bottom(slot);
+	return HAL_OK;
+}
+
+/*
+ * Releases a kernel stack made by arm64_stack_map().
+ *
+ * No CPU may run on the stack any more.  The stack is kept mapped for a
+ * later task while the cache has room; otherwise its entries are made
+ * invalid, and its pages are freed only after one broadcast TLB
+ * invalidation that covers a batch of released stacks, so no CPU can reach
+ * a freed page through a stale translation.
+ */
+void
+arm64_stack_unmap(
+	void *bottom)
+{
+	uint64_t *table;
+	uintptr_t offset;
+	unsigned slot;
+	unsigned first;
+	unsigned index;
+	int full;
+	bool enabled;
+
+	/* Refuses an address that is not the bottom of a stack in the window. */
+	offset = (uintptr_t)bottom - (uintptr_t)ARM64_STACK_WINDOW_BASE;
+	if ((uintptr_t)bottom < (uintptr_t)ARM64_STACK_WINDOW_BASE ||
+	    offset >= ARM64_STACK_WINDOW_SIZE ||
+	    offset % ARM64_STACK_SLOT_SIZE != ARM64_STACK_SINK_SIZE + ARM64_STACK_GUARD_SIZE)
+		HAL_FATAL("arm64 kernel stack release outside the stack window");
+
+	/* Resolves the slot and its level-3 table, which exists while the stack does. */
+	slot = (unsigned)(offset / ARM64_STACK_SLOT_SIZE);
+	first = stack_slot_first_page(slot);
+	enabled = arm64_spin_lock(&stack_lock);
+	(void)stack_leaf_table(slot, false, &table);
+	arm64_spin_unlock(&stack_lock, enabled);
+	if (table == NULL)
+		HAL_FATAL("arm64 kernel stack release without a table");
+
+	/* Keeps the stack, or queues it, once the retired batch has room. */
+	full = 0;
+	for (;;) {
+		enabled = arm64_spin_lock(&stack_lock);
+
+		/* Keeps the stack mapped for the next task while the cache has room. */
+		if (stack_cache_count < ARM64_STACK_CACHE_MAX) {
+			stack_cache[stack_cache_count] = slot;
+			stack_cache_count++;
+			arm64_spin_unlock(&stack_lock, enabled);
+			return;
+		}
+
+		/* Leaves the loop to queue the stack once the batch has room. */
+		if (stack_retired_count < ARM64_STACK_RETIRE_BATCH)
+			break;
+
+		/* A full batch is drained first, by whichever releaser finds it full. */
+		arm64_spin_unlock(&stack_lock, enabled);
+		stack_retire_drain();
+	}
+
+	/*
+	 * Clears the valid bit of each stack page and keeps its physical
+	 * address in the entry, where the drain finds the page to free once
+	 * no CPU can hold a translation of it.
+	 */
+	for (index = 0; index < ARM64_STACK_PAGES; index++)
+		table[first + index] &= ~PTE_VALID;
+
+	/* Queues the slot for the next drain. */
+	stack_retired[stack_retired_count] = slot;
+	stack_retired_count++;
+
+	/* The stack that fills the batch is the one whose releaser drains it. */
+	if (stack_retired_count == ARM64_STACK_RETIRE_BATCH)
+		full = 1;
+
+	arm64_spin_unlock(&stack_lock, enabled);
+
+	/* Gives a full batch's pages back after one invalidation for all of them. */
+	if (full)
+		stack_retire_drain();
+}
+
+/*
+ * Reports whether an address lies in the unmapped guard of a kernel stack
+ * slot, where a kernel stack that has grown past its bottom faults.
+ */
+int
+arm64_stack_guard_contains(
+	uintptr_t address)
+{
+	uintptr_t offset;
+	uintptr_t inside;
+
+	/* An address outside the stack window is no stack's guard. */
+	if (address < (uintptr_t)ARM64_STACK_WINDOW_BASE)
+		return 0;
+
+	offset = address - (uintptr_t)ARM64_STACK_WINDOW_BASE;
+	if (offset >= ARM64_STACK_WINDOW_SIZE)
+		return 0;
+
+	/* The sink lies below the guard, and the stack above it. */
+	inside = offset % ARM64_STACK_SLOT_SIZE;
+	if (inside < ARM64_STACK_SINK_SIZE)
+		return 0;
+	if (inside >= ARM64_STACK_SINK_SIZE + ARM64_STACK_GUARD_SIZE)
+		return 0;
+
+	/* Succeeded: the address is in the guard below a stack. */
+	return 1;
+}
+
+/*
  * Releases a caller's use of the shared direct device mapping.
  *
  * Device blocks are permanent kernel aliases shared by boot code and drivers.
@@ -1923,4 +2173,300 @@ uncached_table(
 	/* Succeeded: the caller continues into the new table. */
 	*next = fresh;
 	return HAL_OK;
+}
+
+/* Takes one mapped stack from the cache of destroyed tasks' stacks. */
+static int
+stack_cache_take(
+	unsigned *slot)
+{
+	int taken;
+	bool enabled;
+
+	/* Pops the most recently cached stack, whose lines are likeliest still cached. */
+	enabled = arm64_spin_lock(&stack_lock);
+
+	/* An empty cache leaves the caller to make a stack. */
+	taken = 0;
+	if (stack_cache_count != 0) {
+		stack_cache_count--;
+		*slot = stack_cache[stack_cache_count];
+		taken = 1;
+	}
+
+	arm64_spin_unlock(&stack_lock, enabled);
+
+	/* Reports whether a stack was taken. */
+	return taken;
+}
+
+/* Claims the lowest free slot of the stack window and its level-3 table. */
+static int
+stack_slot_claim(
+	unsigned *slot,
+	uint64_t **table)
+{
+	uint64_t free_bits;
+	unsigned word;
+	unsigned bit;
+	unsigned index;
+	int error;
+	bool enabled;
+
+	/* Finds a free slot, makes its tables and the sink, and marks the slot taken. */
+	enabled = arm64_spin_lock(&stack_lock);
+
+	/* Allocates the sink's shared pages with the first slot ever claimed. */
+	for (index = 0; index < ARM64_STACK_SINK_PAGES; index++) {
+		if (stack_sink_pages[index] != 0)
+			continue;
+
+		error = alloc_page(&stack_sink_pages[index]);
+		if (error != HAL_OK) {
+			stack_sink_pages[index] = 0;
+			arm64_spin_unlock(&stack_lock, enabled);
+			return HAL_ERR_NOMEM;
+		}
+	}
+
+	/* Skips the full words below the first that may have a free slot. */
+	for (word = stack_slot_hint; word < ARM64_STACK_SLOT_WORDS; word++) {
+		if (stack_slot_used[word] != UINT64_MAX)
+			break;
+	}
+
+	/* Refuses a full window. */
+	if (word == ARM64_STACK_SLOT_WORDS) {
+		stack_slot_hint = word;
+		arm64_spin_unlock(&stack_lock, enabled);
+		return HAL_ERR_NOMEM;
+	}
+
+	/* Picks the lowest free slot of the word, which keeps the tables few. */
+	free_bits = ~stack_slot_used[word];
+	bit = (unsigned)__builtin_ctzll(free_bits);
+	*slot = word * 64U + bit;
+
+	/* Makes the tables of the slot's span when no slot of it was used before. */
+	error = stack_leaf_table(*slot, true, table);
+	if (error != HAL_OK) {
+		arm64_spin_unlock(&stack_lock, enabled);
+		return error;
+	}
+
+	/* The set bit keeps the slot from every other claim until it is released. */
+	stack_slot_used[word] |= (uint64_t)1U << bit;
+	stack_slot_hint = word;
+
+	arm64_spin_unlock(&stack_lock, enabled);
+
+	/* Succeeded: the caller owns the slot, whose stack entries are all clear. */
+	return HAL_OK;
+}
+
+/*
+ * Finds the level-3 table that maps a slot of the stack window, making the
+ * missing tables on the way when create is set.  The caller holds the
+ * stack lock.  *table is NULL when a table does not exist and is not made.
+ */
+static int
+stack_leaf_table(
+	unsigned slot,
+	bool create,
+	uint64_t **table)
+{
+	uint64_t address;
+	uint64_t *level1;
+	uint64_t *level2;
+	int error;
+
+	/* The tables are walked like the uncached window's, under the window's own level-0 entry. */
+	*table = NULL;
+	address = ARM64_STACK_WINDOW_BASE + (uint64_t)slot * ARM64_STACK_SLOT_SIZE;
+	error = uncached_table(system_kernel_l0, ARM64_STACK_L0_INDEX, create, &level1);
+	if (error != HAL_OK)
+		return create ? error : HAL_OK;
+
+	/* Descends to the gigabyte's table. */
+	error = uncached_table(level1, (unsigned)((address >> 30) & 511U), create, &level2);
+	if (error != HAL_OK)
+		return create ? error : HAL_OK;
+
+	/* Descends to the 2 MiB span's table. */
+	error = uncached_table(level2, (unsigned)((address >> 21) & 511U), create, table);
+	if (error != HAL_OK) {
+		*table = NULL;
+		return create ? error : HAL_OK;
+	}
+
+	/* Succeeded: the level-3 table of the slot. */
+	return HAL_OK;
+}
+
+/* Allocates the pages of a claimed slot's stack and maps them, and the sink, around its guard. */
+static int
+stack_slot_fill(
+	unsigned slot,
+	uint64_t *table)
+{
+	hal_physaddr_t pages[ARM64_STACK_PAGES];
+	uint64_t flags;
+	unsigned first;
+	unsigned sink;
+	unsigned index;
+	int error;
+
+	/* Allocates each page alone; a run of free pages is not needed. */
+	for (index = 0; index < ARM64_STACK_PAGES; index++) {
+		error = hal_pmem_alloc(ARM64_PAGE_SIZE, ARM64_PAGE_SIZE, &pages[index]);
+		if (error == HAL_OK)
+			continue;
+
+		/* Gives back the pages taken before the shortage. */
+		while (index > 0) {
+			index--;
+			if (hal_pmem_free(&pages[index], ARM64_PAGE_SIZE) != HAL_OK)
+				HAL_FATAL("arm64 kernel stack page free failed");
+		}
+
+		return HAL_ERR_NOMEM;
+	}
+
+	/*
+	 * Maps the sink's shared pages and the stack's own pages as normal
+	 * cached memory, writable, never executable.  The entries were
+	 * invalid, so no CPU holds a translation to replace; the barrier makes
+	 * the new entries visible to every CPU's table walk before the stack
+	 * can be used anywhere.
+	 */
+	flags = PAGE_FLAGS | PTE_ATTR(0) | PTE_PXN | PTE_UXN;
+	sink = stack_slot_first_page(slot) - ARM64_STACK_GUARD_PAGES - ARM64_STACK_SINK_PAGES;
+	for (index = 0; index < ARM64_STACK_SINK_PAGES; index++)
+		table[sink + index] = (uint64_t)stack_sink_pages[index] | flags;
+	first = stack_slot_first_page(slot);
+	for (index = 0; index < ARM64_STACK_PAGES; index++)
+		table[first + index] = (uint64_t)pages[index] | flags;
+	__asm__ volatile("dsb ishst\n\tisb" ::: "memory");
+
+	/* Succeeded: the slot's stack is mapped. */
+	return HAL_OK;
+}
+
+/*
+ * Frees the pages of a released slot and clears its stack entries.  Every
+ * CPU has dropped its translations of the slot since the entries lost
+ * their valid bit.  The sink's entries stay.
+ */
+static void
+stack_slot_empty(
+	unsigned slot)
+{
+	hal_physaddr_t physical;
+	uint64_t *table;
+	unsigned first;
+	unsigned index;
+	bool enabled;
+
+	/* Resolves the level-3 table, which a released slot always has. */
+	enabled = arm64_spin_lock(&stack_lock);
+	(void)stack_leaf_table(slot, false, &table);
+	arm64_spin_unlock(&stack_lock, enabled);
+	if (table == NULL)
+		HAL_FATAL("arm64 retired kernel stack without a table");
+
+	/* Frees each page the entry still names, and clears the entry. */
+	first = stack_slot_first_page(slot);
+	for (index = 0; index < ARM64_STACK_PAGES; index++) {
+		physical = (hal_physaddr_t)(table[first + index] & PTE_ADDR);
+		table[first + index] = 0;
+		if (hal_pmem_free(&physical, ARM64_PAGE_SIZE) != HAL_OK)
+			HAL_FATAL("arm64 kernel stack page free failed");
+	}
+}
+
+/* Gives a slot whose stack entries are all clear back to the window. */
+static void
+stack_slot_release(
+	unsigned slot)
+{
+	unsigned word;
+	bool enabled;
+
+	/* Clears the slot's bit and lets the search start at its word again. */
+	word = slot / 64U;
+	enabled = arm64_spin_lock(&stack_lock);
+
+	stack_slot_used[word] &= ~((uint64_t)1U << (slot % 64U));
+
+	/* The word has a clear bit now, so the search may not start past it. */
+	if (word < stack_slot_hint)
+		stack_slot_hint = word;
+
+	arm64_spin_unlock(&stack_lock, enabled);
+}
+
+/*
+ * Frees the pages and slots of every released stack, after one broadcast
+ * TLB invalidation removes their translations from every CPU.
+ */
+static void
+stack_retire_drain(
+	void)
+{
+	unsigned slots[ARM64_STACK_RETIRE_BATCH];
+	unsigned count;
+	unsigned index;
+	bool enabled;
+
+	/* Takes the whole batch, so that each released stack is drained once. */
+	enabled = arm64_spin_lock(&stack_lock);
+
+	count = stack_retired_count;
+	for (index = 0; index < count; index++)
+		slots[index] = stack_retired[index];
+	stack_retired_count = 0;
+
+	arm64_spin_unlock(&stack_lock, enabled);
+
+	/* Nothing waits for an invalidation. */
+	if (count == 0)
+		return;
+
+	/* Drops every CPU's translations of the released stacks. */
+	arm64_flush_tlb();
+
+	/* Frees each released stack's pages and gives its slot back. */
+	for (index = 0; index < count; index++) {
+		stack_slot_empty(slots[index]);
+		stack_slot_release(slots[index]);
+	}
+}
+
+/* Reports the index, in its level-3 table, of the first page of a slot's stack. */
+static unsigned
+stack_slot_first_page(
+	unsigned slot)
+{
+	unsigned page;
+
+	/* The stack starts after the sink and the guard. */
+	page = (slot * (ARM64_STACK_SLOT_SIZE / ARM64_PAGE_SIZE)) % 512U;
+
+	/* Reports the stack's first entry. */
+	return page + ARM64_STACK_SINK_PAGES + ARM64_STACK_GUARD_PAGES;
+}
+
+/* Reports the lowest byte of the stack in a slot, just above its guard. */
+static void *
+stack_slot_bottom(
+	unsigned slot)
+{
+	uint64_t address;
+
+	/* The stack starts where the slot's guard ends. */
+	address = ARM64_STACK_WINDOW_BASE + (uint64_t)slot * ARM64_STACK_SLOT_SIZE +
+	    ARM64_STACK_SINK_SIZE + ARM64_STACK_GUARD_SIZE;
+
+	/* Reports the stack's lowest byte. */
+	return (void *)(uintptr_t)address;
 }

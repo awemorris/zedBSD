@@ -31,7 +31,6 @@ struct amd64_task {
 	int run_cpu;
 	hal_cpu_id_t target_cpu;
 	void *sys_stack;
-	void *sys_stack_allocation;
 	uintptr_t resume_rsp;
 	uint8_t fpregs[512 + 15];
 	void *private_data;

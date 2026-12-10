@@ -35,7 +35,6 @@ struct arm64_task {
 	hal_cpu_id_t target_cpu;
 
 	void *sys_stack;
-	void *sys_stack_allocation;
 	uintptr_t resume_sp;
 	uint8_t fpregs[528] __attribute__((aligned(16)));
 	void *private_data;

@@ -35,6 +35,7 @@
 #define AMD64_PERCPU_SYSCALL_SCRATCH 16
 
 #define INT_DEBUG              0x01
+#define INT_DOUBLE_FAULT       0x08
 #define INT_PAGEFAULT          0x0e
 #define INT_SYSCALL            0xc2
 /*

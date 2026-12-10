@@ -19,6 +19,7 @@
 #include "percpu.h"
 #include "plic.h"
 #include "task.h"
+#include "space.h"
 
 /* The width of a virtual address, whose top bit an address is sign-extended from. */
 #define INT_VA_SIGN_BIT		((uint64_t)1 << (RISCV64_VA_BITS - 1))
@@ -313,7 +314,23 @@ take_kernel_fault(
 	struct riscv64_trap_frame *frame)
 {
 	struct int_fault fault;
+	int guard_hit;
 	int handled;
+
+	/*
+	 * Stops at a kernel stack that has grown past its bottom.  Its page
+	 * fault on the unmapped guard is taken again by each trap entry,
+	 * lower each time, until the frame lands in the sink below the guard;
+	 * stval still names the guard.
+	 */
+	guard_hit = 0;
+	if (frame->scause == RISCV64_EXC_LOAD_PAGE_FAULT ||
+	    frame->scause == RISCV64_EXC_STORE_PAGE_FAULT)
+		guard_hit = riscv64_stack_guard_contains((uintptr_t)frame->stval);
+	if (guard_hit) {
+		describe_frame(frame);
+		HAL_FATAL("riscv64 kernel stack overflow");
+	}
 
 	/* Describes the fault and asks the kernel. */
 	classify(frame, &fault);

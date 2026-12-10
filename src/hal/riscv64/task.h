@@ -54,7 +54,6 @@ struct riscv64_task {
 
 	/* The kernel stack, its allocation, and where the next switch resumes it. */
 	void *sys_stack;
-	void *sys_stack_allocation;
 	uintptr_t sys_stack_top;
 	uintptr_t resume_sp;
 

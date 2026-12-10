@@ -17,6 +17,7 @@
 #include "percpu.h"
 #include "spin.h"
 #include "watch.h"
+#include "space.h"
 
 /* The bytes of one saved floating-point state (Q0-Q31, FPCR, FPSR). */
 #define ARM64_FPREGS_SIZE 528U
@@ -33,13 +34,15 @@
 #define ARM64_STACK_FILL_WORD 0xa5a5a5a5a5a5a5a5ULL
 
 /*
- * The lowest bytes of a kernel stack, which a task must never reach.  The
- * page-backed allocation's header lies just below the stack, so a stack
- * that grows past its bottom corrupts the allocator before anything else
- * notices; a task found to have written here stops the kernel instead
- * (BUG-321).
+ * The lowest bytes of a kernel stack, which a task must never reach.  A
+ * stack that grows past its bottom faults on the unmapped guard below it;
+ * a task found at a switch to have written here was within a few frames
+ * of that, and stops the kernel too.
  */
 #define ARM64_STACK_GUARD_BYTES 128U
+
+_Static_assert(ARM64_SYS_STACK_SIZE == ARM64_STACK_SIZE,
+    "a task's kernel stack fills the stack part of its window slot");
 
 /*
  * Every task the HAL has made, for the memory statistics.
@@ -143,6 +146,7 @@ hal_task_create(
 	struct arm64_task *task;
 	int system;
 	int has_stack;
+	int error;
 
 	/* A task needs an entry. */
 	if (start == NULL)
@@ -161,15 +165,17 @@ hal_task_create(
 
 	hal_memset(task, 0, sizeof(*task));
 
-	/* Allocates the kernel stack, aligned to 16 bytes inside a larger block. */
-	task->sys_stack_allocation = kernel_alloc(ARM64_SYS_STACK_SIZE + 15U);
-	if (task->sys_stack_allocation == NULL) {
+	/*
+	 * Maps the kernel stack in the kernel stack window, page by page,
+	 * above an unmapped guard.
+	 */
+	error = arm64_stack_map(&task->sys_stack);
+	if (error != HAL_OK) {
 		kernel_free(task);
 		return NULL;
 	}
 
-	/* Aligns the stack, and fills it so that its guard and its deepest use can be read later. */
-	task->sys_stack = (void *)(((uintptr_t)task->sys_stack_allocation + 15U) & ~(uintptr_t)15U);
+	/* Fills the stack so that its guard and its deepest use can be read later. */
 	hal_memset(task->sys_stack, (int)ARM64_STACK_FILL_BYTE, ARM64_SYS_STACK_SIZE);
 
 	/* A new task runs nowhere and is resumed on the boot CPU unless moved. */
@@ -525,7 +531,7 @@ hal_task_destroy(
 	task_del(task);
 	if (task->sys_stack != NULL) {
 		task_stack_record_depth(task);
-		kernel_free(task->sys_stack_allocation);
+		arm64_stack_unmap(task->sys_stack);
 	}
 	kernel_free(task);
 }

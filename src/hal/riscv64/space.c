@@ -49,6 +49,47 @@
 /* The physical page number field of an entry. */
 #define PTE_PPN_MASK		0x003ffffffffffc00ULL
 
+/*
+ * The kernel stack window: root entries 452 to 455 (4 GiB), divided into
+ * slots of RISCV64_STACK_SLOT_SIZE bytes.  The window's second-level
+ * tables are linked into the kernel's root before it is sealed, so every
+ * user space's root has them; a page table below one is allocated when a
+ * slot of its span is first used and stays for the kernel's life.
+ */
+#define RISCV64_STACK_ROOT_FIRST	452U
+#define RISCV64_STACK_ROOT_COUNT	4U
+#define RISCV64_STACK_WINDOW_BASE	0xfffffff100000000ULL
+#define RISCV64_STACK_WINDOW_SIZE	((uint64_t)RISCV64_STACK_ROOT_COUNT * RISCV64_GIGAPAGE_SIZE)
+#define RISCV64_STACK_SLOT_COUNT	65536U
+#define RISCV64_STACK_SLOT_WORDS	(RISCV64_STACK_SLOT_COUNT / 64U)
+#define RISCV64_STACK_SINK_PAGES	(RISCV64_STACK_SINK_SIZE / RISCV64_PAGE_SIZE)
+#define RISCV64_STACK_GUARD_PAGES	(RISCV64_STACK_GUARD_SIZE / RISCV64_PAGE_SIZE)
+#define RISCV64_STACK_PAGES		(RISCV64_STACK_SIZE / RISCV64_PAGE_SIZE)
+
+/*
+ * How many stacks of destroyed tasks stay mapped for the next new task.
+ * Reusing one needs neither page allocation nor a TLB invalidation.
+ */
+#define RISCV64_STACK_CACHE_MAX		16U
+
+/*
+ * How many released stacks wait, unmapped, for one TLB invalidation on
+ * every hart that covers them all before their pages and slots are given
+ * back.
+ */
+#define RISCV64_STACK_RETIRE_BATCH	16U
+
+_Static_assert(RISCV64_STACK_WINDOW_BASE == 0xffffffc000000000ULL +
+    (unsigned long long)(RISCV64_STACK_ROOT_FIRST - 256U) * RISCV64_GIGAPAGE_SIZE,
+    "stack window base agreement");
+_Static_assert(RISCV64_STACK_ROOT_FIRST > RISCV64_FB_WINDOW_ROOT_INDEX &&
+    RISCV64_STACK_ROOT_FIRST + RISCV64_STACK_ROOT_COUNT <= RISCV64_KERNEL_ROOT_INDEX,
+    "stack window lies between the screen window and the image window");
+_Static_assert((uint64_t)RISCV64_STACK_SLOT_COUNT * RISCV64_STACK_SLOT_SIZE ==
+    RISCV64_STACK_WINDOW_SIZE, "stack slots fill the stack window");
+_Static_assert(512U % (RISCV64_STACK_SLOT_SIZE / RISCV64_PAGE_SIZE) == 0,
+    "a stack slot lies within one page table");
+
 /* The bounds of the kernel image's sections, from the linker script. */
 extern char __kernel_vma_start[];
 extern char __kernel_text_start[];
@@ -157,6 +198,57 @@ static volatile unsigned space_registry_lock;
  */
 static uint32_t page_table_count;
 
+/*
+ * The second-level tables of the kernel stack window, one per root entry.
+ * Allocated and linked into the kernel's root by riscv64_space_init();
+ * their entries are written under the stack lock.
+ */
+static uint64_t *stack_tables[RISCV64_STACK_ROOT_COUNT];
+
+/*
+ * One bit for each slot of the kernel stack window, set while the slot is
+ * taken: by a live task's stack, by a cached stack, or by a released stack
+ * that waits for its TLB invalidation.  The stack lock protects it.
+ */
+static uint64_t stack_slot_used[RISCV64_STACK_SLOT_WORDS];
+
+/*
+ * The first word of stack_slot_used that may have a clear bit.  Every word
+ * before it is full.  The stack lock protects it.
+ */
+static unsigned stack_slot_hint;
+
+/*
+ * The slots of stacks that destroyed tasks left mapped, kept for the next
+ * new tasks; stack_cache_count of them are valid.  The stack lock protects
+ * both.
+ */
+static unsigned stack_cache[RISCV64_STACK_CACHE_MAX];
+static unsigned stack_cache_count;
+
+/*
+ * The slots of released stacks whose entries are no longer valid but may
+ * still be in a hart's TLB.  Each entry still holds its page's physical
+ * page number, which is freed after the invalidation.  The stack lock
+ * protects both.
+ */
+static unsigned stack_retired[RISCV64_STACK_RETIRE_BATCH];
+static unsigned stack_retired_count;
+
+/*
+ * The pages every slot's sink maps, allocated with the first slot and kept
+ * for the kernel's life; zero until then.  Only a stack overflow writes
+ * them, and nothing reads them.  The stack lock protects them.
+ */
+static hal_physaddr_t stack_sink_pages[RISCV64_STACK_SINK_PAGES];
+
+/*
+ * The lock of the kernel stack window's bookkeeping and of its tables.  It
+ * is taken with interrupts off, and the physical allocator is the only lock
+ * taken inside it.
+ */
+static volatile unsigned stack_lock;
+
 static int alloc_table(uint64_t **table, hal_physaddr_t *physical);
 static uint64_t pointer_entry(hal_physaddr_t physical);
 static uint64_t leaf_entry(uint64_t physical, uint64_t flags);
@@ -168,6 +260,16 @@ static void build_direct_megapage(uint64_t *table, unsigned index, uint64_t phys
 static void build_device_window(void);
 static void build_kernel_window(void);
 static void build_fb_window(void);
+static void build_stack_window(void);
+static int stack_cache_take(unsigned *slot);
+static int stack_slot_claim(unsigned *slot, uint64_t **table);
+static int stack_leaf_table(unsigned slot, bool create, uint64_t **table);
+static int stack_slot_fill(unsigned slot, uint64_t *table);
+static void stack_slot_empty(unsigned slot);
+static void stack_slot_release(unsigned slot);
+static void stack_retire_drain(void);
+static unsigned stack_slot_first_page(unsigned slot);
+static void *stack_slot_bottom(unsigned slot);
 static int fb_window_give(hal_physaddr_t physical, size_t size, uint32_t attr, void **address);
 static int fb_window_remove(void *address, size_t size, int *matched);
 static uint64_t kernel_page_flags(uintptr_t address);
@@ -294,6 +396,9 @@ riscv64_space_init(
 
 	/* Gives the early console its own window of the screen, which the kernel's console can remove. */
 	build_fb_window();
+
+	/* Links the kernel stack window's tables, empty until stacks are made. */
+	build_stack_window();
 
 	/* No root entry changes from here on. */
 	kernel_root_sealed = 1;
@@ -482,6 +587,175 @@ riscv64_space_map_alias(
 
 	/* Succeeded: every page of the range is reachable in the window. */
 	return HAL_OK;
+}
+
+/*
+ * Allocates and maps one kernel stack in the kernel stack window.
+ *
+ * *bottom receives the lowest byte of the RISCV64_STACK_SIZE bytes of the
+ * stack; the guard below it is never mapped.  The pages of the stack are
+ * allocated one at a time, so physical memory too fragmented to give a
+ * run of their number still gives a stack.  The stack's contents are left
+ * as they were.
+ */
+int
+riscv64_stack_map(
+	void **bottom)
+{
+	uint64_t *table;
+	unsigned slot;
+	int cached;
+	int error;
+
+	/* Takes a stack a destroyed task left mapped, which needs no page and no invalidation. */
+	cached = stack_cache_take(&slot);
+	if (cached) {
+		*bottom = stack_slot_bottom(slot);
+		return HAL_OK;
+	}
+
+	/* Claims a free slot and the page table that maps it. */
+	error = stack_slot_claim(&slot, &table);
+	if (error != HAL_OK)
+		return error;
+
+	/* Gives the slot its pages. */
+	error = stack_slot_fill(slot, table);
+
+	/* On a shortage, frees the pages of released stacks and tries once more. */
+	if (error == HAL_ERR_NOMEM) {
+		stack_retire_drain();
+		error = stack_slot_fill(slot, table);
+	}
+
+	/* Gives the slot back when no pages could be had. */
+	if (error != HAL_OK) {
+		stack_slot_release(slot);
+		return error;
+	}
+
+	/*
+	 * Drops every hart's translations of the slot: a hart may keep an
+	 * invalid entry it read before, and a stack that faults cannot take
+	 * the fault on itself.
+	 */
+	riscv64_tlb_flush_everywhere();
+
+	/* Succeeded: the caller owns the stack until riscv64_stack_unmap(). */
+	*bottom = stack_slot_bottom(slot);
+	return HAL_OK;
+}
+
+/*
+ * Releases a kernel stack made by riscv64_stack_map().
+ *
+ * No hart may run on the stack any more.  The stack is kept mapped for a
+ * later task while the cache has room; otherwise its entries are made
+ * invalid, and its pages are freed only after one invalidation on every
+ * hart that covers a batch of released stacks, so no hart can reach a
+ * freed page through a stale translation.
+ */
+void
+riscv64_stack_unmap(
+	void *bottom)
+{
+	uint64_t *table;
+	uintptr_t offset;
+	unsigned slot;
+	unsigned first;
+	unsigned index;
+	int full;
+	bool enabled;
+
+	/* Refuses an address that is not the bottom of a stack in the window. */
+	offset = (uintptr_t)bottom - (uintptr_t)RISCV64_STACK_WINDOW_BASE;
+	if ((uintptr_t)bottom < (uintptr_t)RISCV64_STACK_WINDOW_BASE ||
+	    offset >= RISCV64_STACK_WINDOW_SIZE ||
+	    offset % RISCV64_STACK_SLOT_SIZE != RISCV64_STACK_SINK_SIZE + RISCV64_STACK_GUARD_SIZE)
+		HAL_FATAL("riscv64 kernel stack release outside the stack window");
+
+	/* Resolves the slot and its page table, which exists while the stack does. */
+	slot = (unsigned)(offset / RISCV64_STACK_SLOT_SIZE);
+	first = stack_slot_first_page(slot);
+	enabled = riscv64_spin_lock(&stack_lock);
+	(void)stack_leaf_table(slot, false, &table);
+	riscv64_spin_unlock(&stack_lock, enabled);
+	if (table == NULL)
+		HAL_FATAL("riscv64 kernel stack release without a table");
+
+	/* Keeps the stack, or queues it, once the retired batch has room. */
+	full = 0;
+	for (;;) {
+		enabled = riscv64_spin_lock(&stack_lock);
+
+		/* Keeps the stack mapped for the next task while the cache has room. */
+		if (stack_cache_count < RISCV64_STACK_CACHE_MAX) {
+			stack_cache[stack_cache_count] = slot;
+			stack_cache_count++;
+			riscv64_spin_unlock(&stack_lock, enabled);
+			return;
+		}
+
+		/* Leaves the loop to queue the stack once the batch has room. */
+		if (stack_retired_count < RISCV64_STACK_RETIRE_BATCH)
+			break;
+
+		/* A full batch is drained first, by whichever releaser finds it full. */
+		riscv64_spin_unlock(&stack_lock, enabled);
+		stack_retire_drain();
+	}
+
+	/*
+	 * Clears the valid bit of each stack page and keeps its page number
+	 * in the entry, where the drain finds the page to free once no hart
+	 * can hold a translation of it.
+	 */
+	for (index = 0; index < RISCV64_STACK_PAGES; index++)
+		table[first + index] &= ~(uint64_t)RISCV64_PTE_V;
+
+	/* Queues the slot for the next drain. */
+	stack_retired[stack_retired_count] = slot;
+	stack_retired_count++;
+
+	/* The stack that fills the batch is the one whose releaser drains it. */
+	if (stack_retired_count == RISCV64_STACK_RETIRE_BATCH)
+		full = 1;
+
+	riscv64_spin_unlock(&stack_lock, enabled);
+
+	/* Gives a full batch's pages back after one invalidation for all of them. */
+	if (full)
+		stack_retire_drain();
+}
+
+/*
+ * Reports whether an address lies in the unmapped guard of a kernel stack
+ * slot, where a kernel stack that has grown past its bottom faults.
+ */
+int
+riscv64_stack_guard_contains(
+	uintptr_t address)
+{
+	uintptr_t offset;
+	uintptr_t inside;
+
+	/* An address outside the stack window is no stack's guard. */
+	if (address < (uintptr_t)RISCV64_STACK_WINDOW_BASE)
+		return 0;
+
+	offset = address - (uintptr_t)RISCV64_STACK_WINDOW_BASE;
+	if (offset >= RISCV64_STACK_WINDOW_SIZE)
+		return 0;
+
+	/* The sink lies below the guard, and the stack above it. */
+	inside = offset % RISCV64_STACK_SLOT_SIZE;
+	if (inside < RISCV64_STACK_SINK_SIZE)
+		return 0;
+	if (inside >= RISCV64_STACK_SINK_SIZE + RISCV64_STACK_GUARD_SIZE)
+		return 0;
+
+	/* Succeeded: the address is in the guard below a stack. */
+	return 1;
 }
 
 /*
@@ -2489,4 +2763,327 @@ leaf_is_uncached(
 
 	/* Succeeded: the leaf reaches the alias. */
 	return true;
+}
+
+/* Allocates the kernel stack window's second-level tables and links them into the kernel's root. */
+static void
+build_stack_window(
+	void)
+{
+	hal_physaddr_t physical;
+	unsigned index;
+	int error;
+
+	/* One table per root entry of the window. */
+	for (index = 0; index < RISCV64_STACK_ROOT_COUNT; index++) {
+		/* Allocates the empty table. */
+		error = alloc_table(&stack_tables[index], &physical);
+		if (error != HAL_OK)
+			HAL_FATAL("riscv64 stack window table allocation failed");
+
+		/* Links it into the window's root entry. */
+		kernel_root[RISCV64_STACK_ROOT_FIRST + index] = pointer_entry(physical);
+	}
+}
+
+/* Takes one mapped stack from the cache of destroyed tasks' stacks. */
+static int
+stack_cache_take(
+	unsigned *slot)
+{
+	int taken;
+	bool enabled;
+
+	/* Pops the most recently cached stack, whose lines are likeliest still cached. */
+	enabled = riscv64_spin_lock(&stack_lock);
+
+	/* An empty cache leaves the caller to make a stack. */
+	taken = 0;
+	if (stack_cache_count != 0) {
+		stack_cache_count--;
+		*slot = stack_cache[stack_cache_count];
+		taken = 1;
+	}
+
+	riscv64_spin_unlock(&stack_lock, enabled);
+
+	/* Reports whether a stack was taken. */
+	return taken;
+}
+
+/* Claims the lowest free slot of the stack window and its page table. */
+static int
+stack_slot_claim(
+	unsigned *slot,
+	uint64_t **table)
+{
+	uint64_t free_bits;
+	unsigned word;
+	unsigned bit;
+	unsigned index;
+	int error;
+	bool enabled;
+
+	/* Finds a free slot, makes its table and the sink, and marks the slot taken. */
+	enabled = riscv64_spin_lock(&stack_lock);
+
+	/* Allocates the sink's shared pages with the first slot ever claimed. */
+	for (index = 0; index < RISCV64_STACK_SINK_PAGES; index++) {
+		if (stack_sink_pages[index] != 0)
+			continue;
+
+		error = hal_pmem_alloc(RISCV64_PAGE_SIZE, RISCV64_PAGE_SIZE, &stack_sink_pages[index]);
+		if (error != HAL_OK) {
+			stack_sink_pages[index] = 0;
+			riscv64_spin_unlock(&stack_lock, enabled);
+			return HAL_ERR_NOMEM;
+		}
+	}
+
+	/* Skips the full words below the first that may have a free slot. */
+	for (word = stack_slot_hint; word < RISCV64_STACK_SLOT_WORDS; word++) {
+		if (stack_slot_used[word] != UINT64_MAX)
+			break;
+	}
+
+	/* Refuses a full window. */
+	if (word == RISCV64_STACK_SLOT_WORDS) {
+		stack_slot_hint = word;
+		riscv64_spin_unlock(&stack_lock, enabled);
+		return HAL_ERR_NOMEM;
+	}
+
+	/* Picks the lowest free slot of the word, which keeps the tables few. */
+	free_bits = ~stack_slot_used[word];
+	bit = (unsigned)__builtin_ctzll(free_bits);
+	*slot = word * 64U + bit;
+
+	/* Makes the page table of the slot's span when no slot of it was used before. */
+	error = stack_leaf_table(*slot, true, table);
+	if (error != HAL_OK) {
+		riscv64_spin_unlock(&stack_lock, enabled);
+		return error;
+	}
+
+	/* The set bit keeps the slot from every other claim until it is released. */
+	stack_slot_used[word] |= (uint64_t)1U << bit;
+	stack_slot_hint = word;
+
+	riscv64_spin_unlock(&stack_lock, enabled);
+
+	/* Succeeded: the caller owns the slot, whose stack entries are all clear. */
+	return HAL_OK;
+}
+
+/*
+ * Finds the page table that maps a slot of the stack window, making it
+ * when create is set.  The caller holds the stack lock.  *table is NULL
+ * when the table does not exist and is not made.
+ */
+static int
+stack_leaf_table(
+	unsigned slot,
+	bool create,
+	uint64_t **table)
+{
+	hal_physaddr_t physical;
+	uint64_t offset;
+	uint64_t *second;
+	uint64_t entry;
+	unsigned index;
+	int error;
+
+	/* Resolves the second-level entry over the slot's 2 MiB span. */
+	offset = (uint64_t)slot * RISCV64_STACK_SLOT_SIZE;
+	second = stack_tables[offset / RISCV64_GIGAPAGE_SIZE];
+	index = (unsigned)((offset % RISCV64_GIGAPAGE_SIZE) / RISCV64_MEGAPAGE_SIZE);
+
+	/* Reports an existing table, which stays for the kernel's life. */
+	entry = second[index];
+	if (entry != 0) {
+		*table = riscv64_phys_to_direct((entry & PTE_PPN_MASK) >> RISCV64_PTE_PPN_SHIFT << RISCV64_PAGE_SHIFT);
+		return HAL_OK;
+	}
+
+	/* Reports a missing table when the caller only looks. */
+	*table = NULL;
+	if (!create)
+		return HAL_OK;
+
+	/* Allocates the empty table. */
+	error = alloc_table(table, &physical);
+	if (error != HAL_OK) {
+		*table = NULL;
+		return HAL_ERR_NOMEM;
+	}
+
+	/* Links it after its cleared entries are visible. */
+	hal_wmb();
+	second[index] = pointer_entry(physical);
+
+	/* Succeeded: the empty table maps the slot's span. */
+	return HAL_OK;
+}
+
+/* Allocates the pages of a claimed slot's stack and maps them, and the sink, around its guard. */
+static int
+stack_slot_fill(
+	unsigned slot,
+	uint64_t *table)
+{
+	hal_physaddr_t pages[RISCV64_STACK_PAGES];
+	uint64_t flags;
+	unsigned first;
+	unsigned sink;
+	unsigned index;
+	int error;
+
+	/* Allocates each page alone; a run of free pages is not needed. */
+	for (index = 0; index < RISCV64_STACK_PAGES; index++) {
+		error = hal_pmem_alloc(RISCV64_PAGE_SIZE, RISCV64_PAGE_SIZE, &pages[index]);
+		if (error == HAL_OK)
+			continue;
+
+		/* Gives back the pages taken before the shortage. */
+		while (index > 0) {
+			index--;
+			if (hal_pmem_free(&pages[index], RISCV64_PAGE_SIZE) != HAL_OK)
+				HAL_FATAL("riscv64 kernel stack page free failed");
+		}
+
+		return HAL_ERR_NOMEM;
+	}
+
+	/* Maps the sink's shared pages and the stack's own pages, readable and writable, never executable. */
+	flags = KERNEL_LEAF | RISCV64_PTE_R | RISCV64_PTE_W;
+	sink = stack_slot_first_page(slot) - RISCV64_STACK_GUARD_PAGES - RISCV64_STACK_SINK_PAGES;
+	for (index = 0; index < RISCV64_STACK_SINK_PAGES; index++)
+		table[sink + index] = leaf_entry((uint64_t)stack_sink_pages[index], flags);
+	first = stack_slot_first_page(slot);
+	for (index = 0; index < RISCV64_STACK_PAGES; index++)
+		table[first + index] = leaf_entry((uint64_t)pages[index], flags);
+	hal_wmb();
+
+	/* Succeeded: the slot's stack is mapped. */
+	return HAL_OK;
+}
+
+/*
+ * Frees the pages of a released slot and clears its stack entries.  Every
+ * hart has dropped its translations of the slot since the entries lost
+ * their valid bit.  The sink's entries stay.
+ */
+static void
+stack_slot_empty(
+	unsigned slot)
+{
+	hal_physaddr_t physical;
+	uint64_t *table;
+	unsigned first;
+	unsigned index;
+	bool enabled;
+
+	/* Resolves the page table, which a released slot always has. */
+	enabled = riscv64_spin_lock(&stack_lock);
+	(void)stack_leaf_table(slot, false, &table);
+	riscv64_spin_unlock(&stack_lock, enabled);
+	if (table == NULL)
+		HAL_FATAL("riscv64 retired kernel stack without a table");
+
+	/* Frees each page the entry still names, and clears the entry. */
+	first = stack_slot_first_page(slot);
+	for (index = 0; index < RISCV64_STACK_PAGES; index++) {
+		physical = (hal_physaddr_t)((table[first + index] & PTE_PPN_MASK) >> RISCV64_PTE_PPN_SHIFT << RISCV64_PAGE_SHIFT);
+		table[first + index] = 0;
+		if (hal_pmem_free(&physical, RISCV64_PAGE_SIZE) != HAL_OK)
+			HAL_FATAL("riscv64 kernel stack page free failed");
+	}
+}
+
+/* Gives a slot whose stack entries are all clear back to the window. */
+static void
+stack_slot_release(
+	unsigned slot)
+{
+	unsigned word;
+	bool enabled;
+
+	/* Clears the slot's bit and lets the search start at its word again. */
+	word = slot / 64U;
+	enabled = riscv64_spin_lock(&stack_lock);
+
+	stack_slot_used[word] &= ~((uint64_t)1U << (slot % 64U));
+
+	/* The word has a clear bit now, so the search may not start past it. */
+	if (word < stack_slot_hint)
+		stack_slot_hint = word;
+
+	riscv64_spin_unlock(&stack_lock, enabled);
+}
+
+/*
+ * Frees the pages and slots of every released stack, after one TLB
+ * invalidation on every hart removes their translations.
+ */
+static void
+stack_retire_drain(
+	void)
+{
+	unsigned slots[RISCV64_STACK_RETIRE_BATCH];
+	unsigned count;
+	unsigned index;
+	bool enabled;
+
+	/* Takes the whole batch, so that each released stack is drained once. */
+	enabled = riscv64_spin_lock(&stack_lock);
+
+	count = stack_retired_count;
+	for (index = 0; index < count; index++)
+		slots[index] = stack_retired[index];
+	stack_retired_count = 0;
+
+	riscv64_spin_unlock(&stack_lock, enabled);
+
+	/* Nothing waits for an invalidation. */
+	if (count == 0)
+		return;
+
+	/* Drops every hart's translations of the released stacks. */
+	hal_wmb();
+	riscv64_tlb_flush_everywhere();
+
+	/* Frees each released stack's pages and gives its slot back. */
+	for (index = 0; index < count; index++) {
+		stack_slot_empty(slots[index]);
+		stack_slot_release(slots[index]);
+	}
+}
+
+/* Reports the index, in its page table, of the first page of a slot's stack. */
+static unsigned
+stack_slot_first_page(
+	unsigned slot)
+{
+	unsigned page;
+
+	/* The stack starts after the sink and the guard. */
+	page = (slot * (RISCV64_STACK_SLOT_SIZE / RISCV64_PAGE_SIZE)) % 512U;
+
+	/* Reports the stack's first entry. */
+	return page + RISCV64_STACK_SINK_PAGES + RISCV64_STACK_GUARD_PAGES;
+}
+
+/* Reports the lowest byte of the stack in a slot, just above its guard. */
+static void *
+stack_slot_bottom(
+	unsigned slot)
+{
+	uint64_t address;
+
+	/* The stack starts where the slot's guard ends. */
+	address = RISCV64_STACK_WINDOW_BASE + (uint64_t)slot * RISCV64_STACK_SLOT_SIZE +
+	    RISCV64_STACK_SINK_SIZE + RISCV64_STACK_GUARD_SIZE;
+
+	/* Reports the stack's lowest byte. */
+	return (void *)(uintptr_t)address;
 }

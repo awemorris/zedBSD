@@ -300,7 +300,9 @@ static void
 handle_fault(
 	struct amd64_interrupt_frame *frame)
 {
+	uintptr_t guard_address;
 	uintptr_t address;
+	int guard_hit;
 	int vector;
 	int mode;
 	int cause;
@@ -366,6 +368,30 @@ handle_fault(
 		/* Withdraws the frame before reporting a fatal callback return. */
 		amd64_task_leave_user_frame();
 		HAL_FATAL("amd64 user fault handler returned");
+	}
+
+	/*
+	 * Stops at a kernel stack that has grown past its bottom.  It faults on
+	 * the unmapped guard below the stack: as a page fault, or, when the
+	 * page fault could not be pushed on the overflowed stack, as a double
+	 * fault taken on its own stack, with CR2 still naming the guard.
+	 */
+	if (vector == INT_PAGEFAULT || vector == INT_DOUBLE_FAULT) {
+		guard_address = asm_get_cr2();
+		guard_hit = amd64_stack_guard_contains(guard_address);
+		if (!guard_hit && vector == INT_DOUBLE_FAULT)
+			guard_hit = amd64_stack_guard_contains((uintptr_t)frame->rsp);
+		if (guard_hit) {
+			hal_printf("amd64 kernel stack overflow v=%u rip=%08X:%08X rsp=%08X:%08X cr2=%08X:%08X\n",
+				   (uint32_t)vector,
+				   (uint32_t)(frame->rip >> 32),
+				   (uint32_t)frame->rip,
+				   (uint32_t)(frame->rsp >> 32),
+				   (uint32_t)frame->rsp,
+				   (uint32_t)(guard_address >> 32),
+				   (uint32_t)guard_address);
+			HAL_FATAL("amd64 kernel stack overflow");
+		}
 	}
 
 	/* Gives a supervisor fault to the kernel's fixed entry. */

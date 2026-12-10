@@ -20,6 +20,7 @@
 #include "int.h"
 #include "irq.h"
 #include "percpu.h"
+#include "space.h"
 
 /*
  * The task running on this CPU, read in one GS-relative load by
@@ -41,13 +42,15 @@
 #define AMD64_STACK_FILL_WORD 0xa5a5a5a5a5a5a5a5ULL
 
 /*
- * The lowest bytes of a kernel stack, which a task must never reach.  The
- * page-backed allocation's header lies just below the stack, so a stack
- * that grows past its bottom corrupts the allocator before anything else
- * notices; a task found to have written here stops the kernel instead
- * (BUG-321).
+ * The lowest bytes of a kernel stack, which a task must never reach.  A
+ * stack that grows past its bottom faults on the unmapped guard below it;
+ * a task found at a switch to have written here was within a few frames
+ * of that, and stops the kernel too.
  */
 #define AMD64_STACK_GUARD_BYTES 128U
+
+_Static_assert(AMD64_SYS_STACK_SIZE == AMD64_STACK_SIZE,
+    "a task's kernel stack fills the stack part of its window slot");
 
 static struct amd64_task *task_list;
 static uint8_t initial_fpregs[512] __attribute__((aligned(16)));
@@ -172,6 +175,7 @@ hal_task_create(
 {
 	struct amd64_task *task;
 	void *fpregs;
+	int error;
 
 	/* Validates the entry point and system-versus-user stack convention. */
 	if (start == NULL ||
@@ -184,16 +188,17 @@ hal_task_create(
 		return NULL;
 	hal_memset(task, 0, sizeof(*task));
 
-	/* Allocates the separately owned aligned kernel stack. */
-	task->sys_stack_allocation = kernel_alloc(AMD64_SYS_STACK_SIZE + 15U);
-	if (task->sys_stack_allocation == NULL) {
+	/*
+	 * Maps the separately owned kernel stack in the kernel stack window,
+	 * page by page, above an unmapped guard.
+	 */
+	error = amd64_stack_map(&task->sys_stack);
+	if (error != HAL_OK) {
 		kernel_free(task);
 		return NULL;
 	}
 
-	/* Aligns the stack, and fills it so that its guard and its deepest use can be read later. */
-	task->sys_stack = (void *)(((uintptr_t)task->sys_stack_allocation + 15U) &
-	    ~(uintptr_t)15U);
+	/* Fills the stack so that its guard and its deepest use can be read later. */
 	hal_memset(task->sys_stack, (int)AMD64_STACK_FILL_BYTE, AMD64_SYS_STACK_SIZE);
 
 	/* Initializes the inactive execution context. */
@@ -560,7 +565,7 @@ hal_task_destroy(
 	/* Releases the separately owned kernel stack when present, after measuring it. */
 	if (task->sys_stack != NULL) {
 		task_stack_record_depth(task);
-		kernel_free(task->sys_stack_allocation);
+		amd64_stack_unmap(task->sys_stack);
 	}
 
 	/* Releases the task record last. */

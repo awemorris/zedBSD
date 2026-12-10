@@ -18,6 +18,21 @@
 #define RISCV64_SPACE_MAGIC	0x52563634U
 
 /*
+ * The geometry of a kernel stack in the kernel stack window.  Every stack
+ * has a slot of its own.  From the bottom: the sink, a few pages mapped in
+ * every slot to the same shared pages; the guard, never mapped; and the
+ * stack, whose pages are allocated one at a time, so that a new task never
+ * needs a run of free physical pages.  A stack that grows past its bottom
+ * faults on the guard.  The trap entry saves its frame below the stack
+ * pointer, so it faults again and again, each time lower, until the frame
+ * lands in the sink, where the handler runs and stops the kernel.
+ */
+#define RISCV64_STACK_SLOT_SIZE		0x10000U
+#define RISCV64_STACK_SINK_SIZE		0x4000U
+#define RISCV64_STACK_GUARD_SIZE	0x4000U
+#define RISCV64_STACK_SIZE		(RISCV64_STACK_SLOT_SIZE - RISCV64_STACK_SINK_SIZE - RISCV64_STACK_GUARD_SIZE)
+
+/*
  * One page-table page of a user space below its root.
  *
  * The record remembers the entry that points at the page, so that an empty
@@ -112,5 +127,17 @@ int
 riscv64_space_map_alias(
 	uint64_t physical,
 	uint64_t size);
+
+int
+riscv64_stack_map(
+	void **bottom);
+
+void
+riscv64_stack_unmap(
+	void *bottom);
+
+int
+riscv64_stack_guard_contains(
+	uintptr_t address);
 
 #endif

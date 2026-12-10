@@ -23,6 +23,7 @@
 #include "percpu.h"
 #include "spin.h"
 #include "task.h"
+#include "space.h"
 
 /*
  * The byte a kernel stack is filled with before its task first runs.  The
@@ -33,12 +34,15 @@
 #define TASK_STACK_FILL_WORD	0xa5a5a5a5a5a5a5a5ULL
 
 /*
- * The lowest bytes of a kernel stack, which a task must never reach.  The
- * allocation's header lies just below the stack, so a stack that grows
- * past its bottom corrupts the allocator before anything else notices; a
- * task found to have written here stops the kernel instead.
+ * The lowest bytes of a kernel stack, which a task must never reach.  A
+ * stack that grows past its bottom faults on the unmapped guard below it;
+ * a task found at a switch to have written here was within a few frames
+ * of that, and stops the kernel too.
  */
 #define TASK_STACK_GUARD_BYTES	128U
+
+_Static_assert(RISCV64_SYS_STACK_SIZE == RISCV64_STACK_SIZE,
+    "a task's kernel stack fills the stack part of its window slot");
 
 /* Every task the HAL has made, for the memory statistics; kept under task_list_lock. */
 static struct riscv64_task *task_list;
@@ -147,6 +151,7 @@ hal_task_create(
 	struct riscv64_task *task;
 	int system;
 	int has_stack;
+	int error;
 
 	/* A task needs an entry. */
 	if (start == NULL)
@@ -174,15 +179,17 @@ hal_task_create(
 	/* Starts from an empty record. */
 	hal_memset(task, 0, sizeof(*task));
 
-	/* Allocates the kernel stack, aligned to 16 bytes inside a larger block. */
-	task->sys_stack_allocation = kernel_alloc(RISCV64_SYS_STACK_SIZE + 15U);
-	if (task->sys_stack_allocation == NULL) {
+	/*
+	 * Maps the kernel stack in the kernel stack window, page by page,
+	 * above an unmapped guard.
+	 */
+	error = riscv64_stack_map(&task->sys_stack);
+	if (error != HAL_OK) {
 		kernel_free(task);
 		return NULL;
 	}
 
-	/* Aligns the stack, and fills it so that its guard and its deepest use can be read later. */
-	task->sys_stack = (void *)(((uintptr_t)task->sys_stack_allocation + 15U) & ~(uintptr_t)15U);
+	/* Fills the stack so that its guard and its deepest use can be read later. */
 	task->sys_stack_top = (uintptr_t)task->sys_stack + RISCV64_SYS_STACK_SIZE;
 	hal_memset(task->sys_stack, (int)TASK_STACK_FILL_BYTE, RISCV64_SYS_STACK_SIZE);
 
@@ -543,7 +550,7 @@ hal_task_destroy(
 	/* Measures and frees the kernel stack of a task that has one. */
 	if (task->sys_stack != NULL) {
 		task_stack_record_depth(task);
-		kernel_free(task->sys_stack_allocation);
+		riscv64_stack_unmap(task->sys_stack);
 	}
 
 	/* Frees the record. */

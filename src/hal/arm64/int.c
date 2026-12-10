@@ -14,6 +14,7 @@
 #include "watch.h"
 #include "clock.h"
 #include "gic.h"
+#include "space.h"
 #include <uapi/errno.h>
 
 extern char arm64_vectors[];
@@ -143,6 +144,7 @@ void arm64_sync_handler(struct arm64_exception_frame *f,uint64_t vector)
 	uint32_t ec=(uint32_t)((f->esr>>26)&0x3f);
 	int cause;
 	int mode;
+	int guard_hit;
 	uintptr_t address;
 
 	if (vector == 8 && ec == 0x15) {
@@ -159,6 +161,23 @@ void arm64_sync_handler(struct arm64_exception_frame *f,uint64_t vector)
 		return;
 	}
 	arm64_classify(f, ec, &cause, &mode, &address);
+
+	/*
+	 * Stops at a kernel stack that has grown past its bottom.  Its data
+	 * abort on the unmapped guard is taken again by each exception entry,
+	 * lower each time, until the frame lands in the sink below the guard;
+	 * the fault address still names the guard.
+	 */
+	guard_hit = 0;
+	if (vector == 0 && ec == 0x25)
+		guard_hit = arm64_stack_guard_contains((uintptr_t)f->far);
+	if (guard_hit) {
+		hal_printf("ARM64 kernel stack overflow elr=%llx far=%llx\n",
+			   f->elr,
+			   f->far);
+		HAL_FATAL("arm64 kernel stack overflow");
+	}
+
 	if (vector == 0) {
 		if (kernel_sys_fault_handler(cause, mode, (uintptr_t)f->elr,
 		    address, ec, (uintptr_t)f->esr) == HAL_TRAP_RET_SUCCESS)
