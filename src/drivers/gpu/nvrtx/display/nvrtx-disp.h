@@ -745,6 +745,133 @@ void nvrtx_disp_dp_stream_params(uint8_t *params, uint32_t head, uint32_t sor, u
 void nvrtx_disp_dp_caps_params(uint8_t *params);
 void nvrtx_disp_dp_caps_result(const uint8_t *params, uint32_t *max_link_rate, int *increased_watermark);
 
+/*
+ * The resource manager's event message (POST_EVENT): the event object's
+ * handle, the notifier's index, the size of the data after the fixed part,
+ * and where that data begins.  A hotplug notifier's data is the outputs
+ * plugged and unplugged (two display masks), a DisplayPort interrupt's the
+ * one output asking.
+ *
+ * Values referenced: NVIDIA open-gpu-kernel-modules 570.144
+ * src/nvidia/generated/g_rpc-structures.h (rpc_post_event_v17_00) as copied
+ * in Linux v7.2 drivers/gpu/drm/nouveau/nvkm/subdev/gsp/rm/r535/nvrm/event.h,
+ * src/common/sdk/nvidia/inc/class/cl2080_notification.h
+ * (NV2080_NOTIFIERS_HOTPLUG, NV2080_NOTIFIERS_DP_IRQ) and
+ * ctrl/ctrl2080/ctrl2080event.h (Nv2080HotplugNotification,
+ * Nv2080DpIrqNotification) as copied in r535/nvrm/disp.h.
+ */
+#define NVRTX_DISP_EVENT_HANDLE_AT	4U
+#define NVRTX_DISP_EVENT_NOTIFY_AT	8U
+#define NVRTX_DISP_EVENT_SIZE_AT	24U
+#define NVRTX_DISP_EVENT_DATA_AT	29U
+#define NVRTX_DISP_EVENT_WORDS		2U
+#define NVRTX_DISP_NOTIFY_HOTPLUG	1U
+#define NVRTX_DISP_NOTIFY_DP_IRQ	7U
+
+/* One event message as decoded: its object, its notifier, and the first words of its data (word_count of them). */
+struct nvrtx_disp_post_event {
+	uint32_t handle;
+	uint32_t notify;
+	uint32_t data_size;
+	uint32_t words[NVRTX_DISP_EVENT_WORDS];
+	uint32_t word_count;
+};
+
+/*
+ * What the display's service does about the changes of one pass, for the
+ * output it drives: nothing; the monitor went (disconnected, the output
+ * kept running); a monitor is there (read again, the link trained, the
+ * output lit again); the receiver asks something (its request read); the
+ * link is trained again in the mode shown; a try that failed lately waits
+ * for its time; or another output changed (only said, one display is
+ * shown).
+ */
+enum nvrtx_disp_hotplug_action {
+	NVRTX_DISP_HOTPLUG_NONE = 0,
+	NVRTX_DISP_HOTPLUG_GONE,
+	NVRTX_DISP_HOTPLUG_THERE,
+	NVRTX_DISP_HOTPLUG_IRQ,
+	NVRTX_DISP_HOTPLUG_RETRAIN,
+	NVRTX_DISP_HOTPLUG_WAIT,
+	NVRTX_DISP_HOTPLUG_OTHER
+};
+
+/*
+ * The service's memory between passes: the action that failed and is to be
+ * tried again (NONE for none), how many tries in a row failed, and when the
+ * next may run (microseconds of the clock the caller gives).  A failed try
+ * is made again by itself after 1 s, then 2 s; after
+ * NVRTX_DISP_HOTPLUG_TRIES failures only an event starts one (a receiver's
+ * request after 4 s, then 8 s; a plug at once), which stops a converter
+ * that keeps asking from training the link in a loop.
+ */
+struct nvrtx_disp_hotplug_state {
+	enum nvrtx_disp_hotplug_action pending;
+	uint32_t failures;
+	uint64_t retry_us;
+};
+
+#define NVRTX_DISP_HOTPLUG_TRIES	3U
+#define NVRTX_DISP_HOTPLUG_RETRY_US	1000000U
+
+/*
+ * One pass's facts: the output driven (its display id, 0 for none), the
+ * outputs the events named as plugged, unplugged and asking (a DisplayPort
+ * interrupt), the outputs the resource manager sees connected now (read
+ * after the line settled), whether the driven output's monitor is counted
+ * there, whether the driver lit it within the last
+ * NVRTX_DISP_HOTPLUG_QUIET_US (a sink may pulse its line once the link is
+ * trained), and the time.
+ */
+struct nvrtx_disp_hotplug_input {
+	uint32_t driven;
+	uint32_t plug;
+	uint32_t unplug;
+	uint32_t irq;
+	uint32_t connected;
+	int sink_there;
+	int lit_recently;
+	uint64_t now_us;
+};
+
+#define NVRTX_DISP_HOTPLUG_QUIET_US	2000000U
+
+/*
+ * What a receiver's request said (DPCD 0x200 to 0x204) as the service read
+ * it: whether the sink answered, whether it is a branch device and how many
+ * sinks it counts, whether the driver's link is up and its lanes all locked.
+ */
+struct nvrtx_disp_hotplug_request {
+	int answered;
+	int branch;
+	uint32_t sink_count;
+	int link_on;
+	int lanes_ok;
+};
+
+/*
+ * Where the console's copy goes on a surface of capacity_width by
+ * capacity_height: the snapshot's part shown (its first column and row, its
+ * width and height), the bottom left of a snapshot larger than the surface,
+ * where its newest lines are.
+ */
+struct nvrtx_disp_mirror_place {
+	uint32_t column;
+	uint32_t row;
+	uint32_t width;
+	uint32_t height;
+};
+
+/* The display's events, the hotplug decisions and the console's copy (disp-records.c). */
+int nvrtx_disp_post_event_decode(const uint8_t *payload, size_t length, struct nvrtx_disp_post_event *event);
+int nvrtx_disp_post_event_masks(const struct nvrtx_disp_post_event *event, uint32_t *plug, uint32_t *unplug, uint32_t *irq);
+enum nvrtx_disp_hotplug_action nvrtx_disp_hotplug_decide(const struct nvrtx_disp_hotplug_state *state, const struct nvrtx_disp_hotplug_input *input);
+enum nvrtx_disp_hotplug_action nvrtx_disp_hotplug_request_verdict(const struct nvrtx_disp_hotplug_request *request, int sink_there);
+void nvrtx_disp_hotplug_done(struct nvrtx_disp_hotplug_state *state, enum nvrtx_disp_hotplug_action action, int error, uint64_t now_us);
+const char *nvrtx_disp_hotplug_name(enum nvrtx_disp_hotplug_action action);
+void nvrtx_disp_mirror_place(uint32_t snapshot_width, uint32_t snapshot_height, uint32_t capacity_width, uint32_t capacity_height, struct nvrtx_disp_mirror_place *place);
+uint64_t nvrtx_disp_row_hash(const uint32_t *row, uint32_t width);
+
 /* The DisplayPort sink's record decoding and the link's arithmetic (dp-format.c). */
 int nvrtx_dp_caps_decode(const uint8_t *receiver, size_t receiver_length, const uint8_t *port, size_t port_length, uint8_t sink_count, struct nvrtx_dp_caps *caps);
 uint32_t nvrtx_dp_rate_khz(uint32_t rate);

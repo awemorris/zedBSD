@@ -17,6 +17,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include <uapi/errno.h>
+
 #include "drivers/gpu/nvrtx/display/nvrtx-disp.h"
 #include "drivers/gpu/nvrtx/nvrtx-gsp.h"
 
@@ -59,6 +61,15 @@
 #define RECORDS_CACHE_SNOOP		1U
 #define RECORDS_APERTURE_COHERENT	3U
 #define RECORDS_SUBDEVICE_FIRST		1U
+
+/*
+ * The 64-bit FNV-1a hash's offset basis and prime (the console's copy hashes
+ * its rows).
+ *
+ * Values referenced: the FNV-1a hash (Fowler, Noll and Vo, public domain).
+ */
+#define RECORDS_FNV_BASIS		0xcbf29ce484222325ULL
+#define RECORDS_FNV_PRIME		0x00000100000001b3ULL
 
 /*
  * The registration's fields.
@@ -395,6 +406,22 @@ static const uint32_t records_bands[RECORDS_BAND_COUNT] = {
 	0xffff0000U,
 	0xff0000ffU,
 	0xff000000U
+};
+
+/*
+ * The hotplug actions' names for the log, in the order of
+ * enum nvrtx_disp_hotplug_action.
+ *
+ * Read-only for the life of the kernel.
+ */
+static const char *const records_hotplug_names[] = {
+	"none",
+	"gone",
+	"there",
+	"irq",
+	"retrain",
+	"wait",
+	"other"
 };
 
 static void records_clear(uint8_t *bytes, size_t length);
@@ -1380,6 +1407,317 @@ nvrtx_disp_band_color(
 {
 	/* Succeeded: the band's colour. */
 	return records_bands[band % RECORDS_BAND_COUNT];
+}
+
+/*
+ * Decodes the resource manager's event message (POST_EVENT): the event
+ * object's handle, its notifier, the size of its data and the first words
+ * of that data (as many whole words as it holds, at most two).
+ *
+ * Returns 0, or EINVAL for a message shorter than its fixed part or than
+ * the data it says it carries.
+ */
+int
+nvrtx_disp_post_event_decode(
+	const uint8_t *payload,
+	size_t length,
+	struct nvrtx_disp_post_event *event)
+{
+	uint32_t index;
+	uint32_t count;
+
+	/* The fixed part must be there. */
+	if (length < NVRTX_DISP_EVENT_DATA_AT)
+		return EINVAL;
+
+	/* The object, the notifier and the data's size. */
+	event->handle = nvrtx_get32(payload, NVRTX_DISP_EVENT_HANDLE_AT);
+	event->notify = nvrtx_get32(payload, NVRTX_DISP_EVENT_NOTIFY_AT);
+	event->data_size = nvrtx_get32(payload, NVRTX_DISP_EVENT_SIZE_AT);
+	event->word_count = 0U;
+	for (index = 0U; index < NVRTX_DISP_EVENT_WORDS; index++)
+		event->words[index] = 0U;
+
+	/* The data must be inside the message. */
+	if (event->data_size > length - NVRTX_DISP_EVENT_DATA_AT)
+		return EINVAL;
+
+	/* Its whole words, at most the two any display event has. */
+	count = event->data_size / 4U;
+	if (count > NVRTX_DISP_EVENT_WORDS)
+		count = NVRTX_DISP_EVENT_WORDS;
+	for (index = 0U; index < count; index++)
+		event->words[index] = nvrtx_get32(payload, NVRTX_DISP_EVENT_DATA_AT + index * 4U);
+	event->word_count = count;
+
+	/* Succeeded: the message is decoded. */
+	return 0;
+}
+
+/*
+ * Tells which outputs a decoded event names: a hotplug notifier's plugged
+ * and unplugged outputs, a DisplayPort interrupt's output asking.  The masks
+ * are ORed into *plug, *unplug and *irq.
+ *
+ * Returns 1 for a display event, 0 for another notifier or one whose data
+ * is too short (nothing is added).
+ */
+int
+nvrtx_disp_post_event_masks(
+	const struct nvrtx_disp_post_event *event,
+	uint32_t *plug,
+	uint32_t *unplug,
+	uint32_t *irq)
+{
+	/* A hotplug: the outputs plugged, then those unplugged. */
+	if (event->notify == NVRTX_DISP_NOTIFY_HOTPLUG) {
+		if (event->word_count < 2U)
+			return 0;
+
+		*plug |= event->words[0];
+		*unplug |= event->words[1];
+		return 1;
+	}
+
+	/* A DisplayPort interrupt: the output whose receiver asks. */
+	if (event->notify == NVRTX_DISP_NOTIFY_DP_IRQ) {
+		if (event->word_count < 1U)
+			return 0;
+
+		*irq |= event->words[0];
+		return 1;
+	}
+
+	/* Not a display event. */
+	return 0;
+}
+
+/*
+ * Decides what the display's service does in one pass for the output it
+ * drives (the state machine of its hotplug handling):
+ *
+ * - no output driven: nothing (OTHER when an event came);
+ * - the driven output not connected after the line settled: GONE when its
+ *   monitor was counted there, else nothing;
+ * - its line moved (a plug or an unplug of it, which a short drop of the
+ *   contact makes too) and it is connected: THERE, at once; but a monitor
+ *   counted there that the driver lit within the last 2 s has its request
+ *   read instead (IRQ: a sink may pulse its line after a training, which
+ *   must not start another one);
+ * - its receiver asks (a DisplayPort interrupt): IRQ, unless a try failed
+ *   lately and its time has not come (WAIT; the caller keeps the request);
+ * - a try that failed and is to be made again: it, once its time came,
+ *   else WAIT;
+ * - an event of another output: OTHER; else nothing.
+ *
+ * The receiver's request decides between gone, there and a new training
+ * (nvrtx_disp_hotplug_request_verdict()); the result of each action goes
+ * back into the state (nvrtx_disp_hotplug_done()).
+ */
+enum nvrtx_disp_hotplug_action
+nvrtx_disp_hotplug_decide(
+	const struct nvrtx_disp_hotplug_state *state,
+	const struct nvrtx_disp_hotplug_input *input)
+{
+	uint32_t events;
+	uint32_t moved;
+	uint32_t asked;
+	uint32_t connected;
+
+	/* The outputs the events named, and what of it touches the driven output. */
+	events = input->plug | input->unplug | input->irq;
+	moved = (input->plug | input->unplug) & input->driven;
+	asked = input->irq & input->driven;
+	connected = input->connected & input->driven;
+
+	/* No output driven: only said. */
+	if (input->driven == 0U) {
+		if (events != 0U)
+			return NVRTX_DISP_HOTPLUG_OTHER;
+		return NVRTX_DISP_HOTPLUG_NONE;
+	}
+
+	/* The driven output is not connected: its monitor went, once. */
+	if (connected == 0U) {
+		if (input->sink_there != 0)
+			return NVRTX_DISP_HOTPLUG_GONE;
+		if ((events & ~input->driven) != 0U)
+			return NVRTX_DISP_HOTPLUG_OTHER;
+		return NVRTX_DISP_HOTPLUG_NONE;
+	}
+
+	/* Its line moved and a monitor is there: read again and lit, now; just after a light, its request says whether the link holds. */
+	if (moved != 0U) {
+		if (input->sink_there != 0 && input->lit_recently != 0)
+			return NVRTX_DISP_HOTPLUG_IRQ;
+		return NVRTX_DISP_HOTPLUG_THERE;
+	}
+
+	/* Its receiver asks, unless a try failed lately and its time has not come. */
+	if (asked != 0U) {
+		if (state->failures != 0U && input->now_us < state->retry_us)
+			return NVRTX_DISP_HOTPLUG_WAIT;
+		return NVRTX_DISP_HOTPLUG_IRQ;
+	}
+
+	/* A try that failed, again once its time came. */
+	if (state->pending != NVRTX_DISP_HOTPLUG_NONE) {
+		if (input->now_us < state->retry_us)
+			return NVRTX_DISP_HOTPLUG_WAIT;
+		return state->pending;
+	}
+
+	/* Another output's event is only said. */
+	if (events != 0U)
+		return NVRTX_DISP_HOTPLUG_OTHER;
+
+	/* Nothing for the driven output. */
+	return NVRTX_DISP_HOTPLUG_NONE;
+}
+
+/*
+ * Decides what a receiver's request asks of the driven output: a sink that
+ * did not answer is asked again later (WAIT); a branch device that counts
+ * no sink has lost its monitor (GONE, once); a monitor not counted there
+ * that answers is there again (THERE); a link the driver trained whose
+ * lanes lost their lock is trained again (RETRAIN); anything else changes
+ * nothing.
+ */
+enum nvrtx_disp_hotplug_action
+nvrtx_disp_hotplug_request_verdict(
+	const struct nvrtx_disp_hotplug_request *request,
+	int sink_there)
+{
+	/* No answer: asked again later. */
+	if (request->answered == 0)
+		return NVRTX_DISP_HOTPLUG_WAIT;
+
+	/* A converter with no monitor behind it. */
+	if (request->branch != 0 && request->sink_count == 0U) {
+		if (sink_there != 0)
+			return NVRTX_DISP_HOTPLUG_GONE;
+		return NVRTX_DISP_HOTPLUG_NONE;
+	}
+
+	/* A monitor that was gone answers again. */
+	if (sink_there == 0)
+		return NVRTX_DISP_HOTPLUG_THERE;
+
+	/* The driver's link lost a lane. */
+	if (request->link_on != 0 && request->lanes_ok == 0)
+		return NVRTX_DISP_HOTPLUG_RETRAIN;
+
+	/* Nothing to do. */
+	return NVRTX_DISP_HOTPLUG_NONE;
+}
+
+/*
+ * Records how an action of the service went: one that succeeded (or a
+ * monitor that went) ends the tries; one that failed is counted and, below
+ * NVRTX_DISP_HOTPLUG_TRIES failures, made again by itself after 1 s, then
+ * 2 s; from that many on nothing is tried by itself, and a receiver's
+ * request waits 4 s, then 8 s from the last failure (a plug acts at once).
+ * A wait, nothing or another output's event changes nothing.
+ */
+void
+nvrtx_disp_hotplug_done(
+	struct nvrtx_disp_hotplug_state *state,
+	enum nvrtx_disp_hotplug_action action,
+	int error,
+	uint64_t now_us)
+{
+	uint32_t shift;
+
+	/* Nothing was tried. */
+	if (action == NVRTX_DISP_HOTPLUG_NONE ||
+	    action == NVRTX_DISP_HOTPLUG_WAIT ||
+	    action == NVRTX_DISP_HOTPLUG_OTHER)
+		return;
+
+	/* A success, or a monitor that went, ends the tries. */
+	if (error == 0 || action == NVRTX_DISP_HOTPLUG_GONE) {
+		state->pending = NVRTX_DISP_HOTPLUG_NONE;
+		state->failures = 0U;
+		state->retry_us = 0U;
+		return;
+	}
+
+	/* One more failure, counted up to one past the tries. */
+	if (state->failures <= NVRTX_DISP_HOTPLUG_TRIES)
+		state->failures++;
+
+	/* The wait doubles with each failure: 1 s, 2 s, 4 s, then 8 s. */
+	shift = state->failures - 1U;
+	state->retry_us = now_us + ((uint64_t)NVRTX_DISP_HOTPLUG_RETRY_US << shift);
+
+	/* Tried again by itself only below the limit. */
+	state->pending = NVRTX_DISP_HOTPLUG_NONE;
+	if (state->failures < NVRTX_DISP_HOTPLUG_TRIES)
+		state->pending = action;
+}
+
+/* Reports a hotplug action's name, for the log. */
+const char *
+nvrtx_disp_hotplug_name(
+	enum nvrtx_disp_hotplug_action action)
+{
+	/* A value outside the list. */
+	if ((uint32_t)action >= sizeof(records_hotplug_names) / sizeof(records_hotplug_names[0]))
+		return "?";
+
+	/* Succeeded: the action's name. */
+	return records_hotplug_names[action];
+}
+
+/*
+ * Places the console's copy on a surface: a snapshot that fits is shown
+ * whole (the head enlarges it); a larger one is cut to the surface, its
+ * left columns and its bottom rows, where the newest lines are.
+ */
+void
+nvrtx_disp_mirror_place(
+	uint32_t snapshot_width,
+	uint32_t snapshot_height,
+	uint32_t capacity_width,
+	uint32_t capacity_height,
+	struct nvrtx_disp_mirror_place *place)
+{
+	/* The columns from the left, as many as fit. */
+	place->column = 0U;
+	place->width = snapshot_width;
+	if (place->width > capacity_width)
+		place->width = capacity_width;
+
+	/* The rows from the bottom, as many as fit. */
+	place->row = 0U;
+	place->height = snapshot_height;
+	if (place->height > capacity_height) {
+		place->height = capacity_height;
+		place->row = snapshot_height - capacity_height;
+	}
+}
+
+/*
+ * Reports a hash of one row of pixels (64-bit FNV-1a over its words), which
+ * tells the console's copy whether the row changed since it was written.
+ */
+uint64_t
+nvrtx_disp_row_hash(
+	const uint32_t *row,
+	uint32_t width)
+{
+	uint64_t hash;
+	uint32_t column;
+
+	/* Each pixel's word into the hash. */
+	hash = RECORDS_FNV_BASIS;
+	for (column = 0U; column < width; column++) {
+		hash ^= row[column];
+		hash *= RECORDS_FNV_PRIME;
+	}
+
+	/* Succeeded: the row's hash. */
+	return hash;
 }
 
 /* Clears a record before its fields are written, so every field not written is zero. */

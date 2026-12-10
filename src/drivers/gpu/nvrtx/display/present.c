@@ -27,8 +27,12 @@
  * flipped after it, presentations fail with EIO, and a blob that may still
  * be on the screen keeps its VRAM until power-off.
  *
- * The display's events are its topology sequence, which stays at one: the
- * resource manager's hotplug events are not taken yet.  Its control has
+ * The display's events are its topology sequence, which the display's
+ * service thread (hotplug.c) moves on when the monitor goes or comes back;
+ * the display stays in the list with GPU_DISPLAY_CONNECTED clear while no
+ * monitor is there, and its head runs on (presentations go on, unseen), so
+ * the compositor's lease and frames outlive a cable that came loose.  Its
+ * control has
  * refresh boundaries (the head's frame counter, polled) but no power
  * control: switching the output off and on needs the resource manager's
  * modeset, which the device's operations do not call (EOPNOTSUPP).
@@ -138,6 +142,9 @@ static int present_pick(const struct nvrtx_node *node, const struct gpu_display_
 static int present_rest(struct nvrtx_node *node);
 static void present_first_mode(struct nvrtx_node *node);
 static uint32_t present_format(uint32_t format);
+static int present_frames_alloc(struct nvrtx_node *node, uint32_t width, uint32_t height);
+static int present_mode_locked(struct nvrtx_node *node, struct gpu_display_mode *request);
+static void present_frame_black(struct nvrtx_node *node, unsigned index, uint32_t width, uint32_t height);
 
 /*
  * Takes the node's two frames, measures the display's refresh and shows
@@ -149,15 +156,9 @@ nvrtx_present_start(
 {
 	struct nvrtx_gpu *gpu;
 	struct nvrtx_display_state *display;
-	struct nvrtx_disp_surface *frame;
-	volatile uint32_t *words;
-	uint64_t span;
-	uint64_t at;
-	uint32_t pitch;
 	uint32_t width;
 	uint32_t height;
 	uint32_t found;
-	unsigned index;
 	int error;
 
 	gpu = node->gpu;
@@ -177,7 +178,7 @@ nvrtx_present_start(
 	if (error == 0)
 		node->refresh_millihz = display->modes.modes[found].refresh_mhz;
 
-	/* The frames hold the largest listed mode, rows on 256 bytes. */
+	/* The frames hold the largest listed mode. */
 	width = node->width;
 	height = node->height;
 	for (found = 0U; found < display->modes.count; found++) {
@@ -187,30 +188,9 @@ nvrtx_present_start(
 			height = display->modes.modes[found].v_active;
 	}
 
-	pitch = (width * 4U + PRESENT_FRAME_PITCH_ALIGN - 1U) & ~(PRESENT_FRAME_PITCH_ALIGN - 1U);
-	span = (uint64_t)pitch * height;
-	for (index = 0U; index < 2U; index++) {
-		/* Takes the frame's VRAM and maps it for the CPU's copies. */
-		error = nvrtx_bo_alloc(gpu, span, PRESENT_FRAME_ALIGN, &node->frame_objects[index]);
-		if (error == 0)
-			error = nvrtx_bo_map(gpu, &node->frame_objects[index]);
-		if (error != 0)
-			return error;
-
-		/* Describes it. */
-		frame = &node->frames[index];
-		frame->offset = node->frame_objects[index].vram;
-		frame->width = node->width;
-		frame->height = node->height;
-		frame->pitch = pitch;
-		frame->handle = NVRTX_DISP_HANDLE_VRAM;
-		frame->format = NVRTX_DISP_FORMAT_A8R8G8B8;
-
-		/* Clears it to black. */
-		words = (volatile uint32_t *)(volatile void *)nvrtx_bo_cpu(gpu, &node->frame_objects[index]);
-		for (at = 0U; at < span / 4U; at++)
-			words[at] = PRESENT_FRAME_CLEAR;
-	}
+	error = present_frames_alloc(node, width, height);
+	if (error != 0)
+		return error;
 
 	/* Shows the console surface; the first frame goes to the first of the node's. */
 	mutex_lock(&node->present_lock);
@@ -228,6 +208,176 @@ nvrtx_present_start(
 
 	/* Succeeded: the display is ready for a lease. */
 	return 0;
+}
+
+/*
+ * Makes the node's frames hold every mode the output lists now, for a
+ * monitor with larger modes that came (the service thread, holding the
+ * node's present lock and its lock): two new frames of the largest listed
+ * size take the place of the old ones, whose objects are given in old[2]
+ * (*replaced set) for the caller to free once the head no longer reads
+ * them.  When the new frames cannot be had, the old ones stay and the
+ * listed modes they do not hold are left out of the list.
+ *
+ * Returns 0 (*replaced clear when the frames already hold every mode), or
+ * ENOSPC when modes were left out.
+ */
+int
+nvrtx_present_frames_fit(
+	struct nvrtx_node *node,
+	struct nvrtx_bo *old,
+	int *replaced)
+{
+	struct nvrtx_display_state *display;
+	struct gpu_mode_list *modes;
+	struct nvrtx_disp_surface frames[2];
+	struct nvrtx_bo objects[2];
+	uint32_t width;
+	uint32_t height;
+	uint32_t kept;
+	uint32_t index;
+	uint32_t old_width;
+	uint32_t old_height;
+	int error;
+
+	display = &node->gpu->display;
+	modes = &display->modes;
+	*replaced = 0;
+
+	/* The largest picture the list and the mode ask for. */
+	width = display->timing.hdisplay;
+	height = display->timing.vdisplay;
+	for (index = 0U; index < modes->count; index++) {
+		if (modes->modes[index].h_active > width)
+			width = modes->modes[index].h_active;
+		if (modes->modes[index].v_active > height)
+			height = modes->modes[index].v_active;
+	}
+
+	/* The frames hold it already. */
+	if (width <= node->frame_width && height <= node->frame_height)
+		return 0;
+
+	/* New frames, the old ones kept aside until they are known to be free. */
+	objects[0] = node->frame_objects[0];
+	objects[1] = node->frame_objects[1];
+	frames[0] = node->frames[0];
+	frames[1] = node->frames[1];
+	old_width = node->frame_width;
+	old_height = node->frame_height;
+	kern_memset(node->frame_objects, 0, sizeof(node->frame_objects));
+	error = present_frames_alloc(node, width, height);
+	if (error == 0) {
+		old[0] = objects[0];
+		old[1] = objects[1];
+		*replaced = 1;
+		nvrtx_stage_mark("gpu-device frames %ux%u replace %ux%u", (unsigned)width, (unsigned)height, (unsigned)old_width, (unsigned)old_height);
+		return 0;
+	}
+
+	/* No room: what was taken goes back, the old frames stay. */
+	for (index = 0U; index < 2U; index++) {
+		if (node->frame_objects[index].size != 0U)
+			nvrtx_bo_free(node->gpu, &node->frame_objects[index]);
+	}
+	node->frame_objects[0] = objects[0];
+	node->frame_objects[1] = objects[1];
+	node->frames[0] = frames[0];
+	node->frames[1] = frames[1];
+	node->frame_width = old_width;
+	node->frame_height = old_height;
+
+	/* The modes the old frames do not hold are left out. */
+	kept = 0U;
+	for (index = 0U; index < modes->count; index++) {
+		if (modes->modes[index].h_active > old_width || modes->modes[index].v_active > old_height)
+			continue;
+		modes->modes[kept] = modes->modes[index];
+		kept++;
+	}
+
+	nvrtx_stage_mark("gpu-device frames: no room for %ux%u (%d); %u of %u modes kept", (unsigned)width, (unsigned)height, error,
+	    (unsigned)kept, (unsigned)modes->count);
+	modes->count = kept;
+	return ENOSPC;
+}
+
+/*
+ * Picks the surface an output lit again shows (the service thread, holding
+ * the node's present lock and its lock): the one shown before, when it fits
+ * the mode and avoid_shown is clear; else the console surface, when it
+ * fits; else the next of the node's frames, cleared to black in the mode's
+ * size (*black_frame set: once it is shown, the next storage frame goes to
+ * the other one).
+ */
+void
+nvrtx_present_relight_surface(
+	struct nvrtx_node *node,
+	int avoid_shown,
+	struct nvrtx_disp_surface *surface,
+	int *black_frame)
+{
+	struct nvrtx_display_state *display;
+	uint32_t width;
+	uint32_t height;
+
+	display = &node->gpu->display;
+	width = display->timing.hdisplay;
+	height = display->timing.vdisplay;
+	*black_frame = 0;
+
+	/* The picture shown before, when the head can still show it (its scaler only enlarges). */
+	if (avoid_shown == 0 && display->shown.width <= width && display->shown.height <= height) {
+		*surface = display->shown;
+		return;
+	}
+
+	/* The console surface. */
+	if (display->surfaces[0].width <= width && display->surfaces[0].height <= height) {
+		*surface = display->surfaces[0];
+		return;
+	}
+
+	/* Black in the mode's size. */
+	present_frame_black(node, node->next, width, height);
+	*surface = node->frames[node->next];
+	surface->width = width;
+	surface->height = height;
+	*black_frame = 1;
+}
+
+/*
+ * Gives the console surface (the console's copy) a new size, and shows it
+ * again in that size when the head shows it: no lease and nothing broken
+ * (the service thread, holding the node's present lock).  A flip that does
+ * not begin breaks the display.
+ */
+void
+nvrtx_present_console_resize(
+	struct nvrtx_node *node,
+	uint32_t width,
+	uint32_t height)
+{
+	struct nvrtx_display_state *display;
+	int showing;
+	unsigned index;
+
+	display = &node->gpu->display;
+
+	/* The size of both descriptions, and the flip when the head shows the copy. */
+	mutex_lock(&node->lock);
+
+	showing = 0;
+	if (node->owner == NULL && node->broken == 0 && display->shown.offset == display->surfaces[0].offset)
+		showing = 1;
+	for (index = 0U; index < 2U; index++) {
+		display->surfaces[index].width = width;
+		display->surfaces[index].height = height;
+	}
+	if (showing != 0)
+		(void)present_show(node, &display->surfaces[0]);
+
+	mutex_unlock(&node->lock);
 }
 
 /*
@@ -366,14 +516,16 @@ present_query(
 	if (request->index != 0U)
 		return EINVAL;
 
-	/* The display, connected, FIFO, showing blobs, counting its refreshes. */
+	/* The display, FIFO, showing blobs, counting its refreshes. */
 	request->display_id = NVRTX_NODE_DISPLAY_ID;
 	request->generation = NVRTX_NODE_GENERATION;
-	request->flags = GPU_DISPLAY_CONNECTED | GPU_DISPLAY_FIFO | GPU_DISPLAY_BLOB | GPU_DISPLAY_REFRESH_COUNTER;
+	request->flags = GPU_DISPLAY_FIFO | GPU_DISPLAY_BLOB | GPU_DISPLAY_REFRESH_COUNTER;
 
-	/* Active while a lease has frames on it; a cursor plane when its channel was made. */
+	/* Connected while its monitor is there; active while a lease has frames on it; a cursor plane when its channel was made. */
 	mutex_lock(&node->lock);
 
+	if (node->gpu->display.sink_there != 0)
+		request->flags |= GPU_DISPLAY_CONNECTED;
 	if (node->owner != NULL && node->sequence != 0U)
 		request->flags |= GPU_DISPLAY_ACTIVE;
 	if (node->cursor_ready != 0)
@@ -393,9 +545,7 @@ present_query(
 	request->max_width = node->width;
 	request->max_height = node->height;
 
-	mutex_unlock(&node->lock);
-
-	/* A listed output changes its mode with a present: the list's default is preferred, its largest the most. */
+	/* A listed output changes its mode with a present: the list's default is preferred, its largest the most (the list changes under the lock). */
 	modes = &node->gpu->display.modes;
 	if (modes->count != 0U) {
 		request->flags |= GPU_DISPLAY_ATOMIC_MODE_PRESENT;
@@ -412,6 +562,10 @@ present_query(
 	/* The screen's size from the EDID (0 without one). */
 	request->physical_width_mm = node->gpu->display.width_mm;
 	request->physical_height_mm = node->gpu->display.height_mm;
+
+	mutex_unlock(&node->lock);
+
+	/* Its name. */
 	kern_memcpy(request->name, "nvrtx head", sizeof("nvrtx head"));
 
 	/* Succeeded: the display is described. */
@@ -429,18 +583,12 @@ present_mode(
 	void *session,
 	struct gpu_display_mode *request)
 {
-	const struct gpu_mode_list *modes;
 	struct nvrtx_node *node;
-	uint32_t width;
-	uint32_t height;
-	uint32_t refresh;
-	uint32_t found;
 	int error;
 
 	UNUSED_PARAMETER(session);
 
 	node = private_data;
-	modes = &node->gpu->display.modes;
 
 	/* Only the one display of this generation exists. */
 	if (request->display_id != NVRTX_NODE_DISPLAY_ID)
@@ -448,14 +596,36 @@ present_mode(
 	if (request->generation != NVRTX_NODE_GENERATION)
 		return ESTALE;
 
-	/* The head's mode now. */
+	/* The mode and the list now, which a monitor that comes may change. */
 	mutex_lock(&node->lock);
 
-	width = node->width;
-	height = node->height;
-	refresh = node->refresh_millihz;
+	error = present_mode_locked(node, request);
 
 	mutex_unlock(&node->lock);
+
+	/* Reports a mode the display does not have. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the request is answered. */
+	return 0;
+}
+
+/*
+ * Answers an enumeration or a check of the display's modes (present_mode()):
+ * the output's list, the default first, when it has one; otherwise the
+ * head's one mode.  The caller holds the node's lock.
+ */
+static int
+present_mode_locked(
+	struct nvrtx_node *node,
+	struct gpu_display_mode *request)
+{
+	const struct gpu_mode_list *modes;
+	uint32_t found;
+	int error;
+
+	modes = &node->gpu->display.modes;
 
 	/* Enumeration of a listed output: the list in its order. */
 	if (request->operation == GPU_DISPLAY_MODE_ENUMERATE && modes->count != 0U) {
@@ -479,9 +649,9 @@ present_mode(
 		if (request->index != 0U)
 			return EINVAL;
 
-		request->width = width;
-		request->height = height;
-		request->refresh_millihz = refresh;
+		request->width = node->width;
+		request->height = node->height;
+		request->refresh_millihz = node->refresh_millihz;
 		return 0;
 	}
 
@@ -496,13 +666,13 @@ present_mode(
 	}
 
 	/* Validation: only the head's mode, at its refresh (0 asks for it). */
-	if (request->width != width || request->height != height)
+	if (request->width != node->width || request->height != node->height)
 		return EINVAL;
-	if (request->refresh_millihz != 0U && request->refresh_millihz != refresh)
+	if (request->refresh_millihz != 0U && request->refresh_millihz != node->refresh_millihz)
 		return EINVAL;
 
 	/* Succeeded: the mode is the display's, at its refresh. */
-	request->refresh_millihz = refresh;
+	request->refresh_millihz = node->refresh_millihz;
 	return 0;
 }
 
@@ -735,9 +905,9 @@ present_present(
 }
 
 /*
- * Reports the display's topology sequence (the display events operation):
- * one, which nothing moves yet (the resource manager's hotplug events are
- * not taken).  Any context: no lock, no hardware access, no wait.
+ * Reports the display's topology sequence (the display events operation),
+ * which the service thread moves on when the monitor goes or comes back.
+ * Any context: no lock, no hardware access, no wait.
  */
 static int
 present_events(
@@ -745,11 +915,14 @@ present_events(
 	void *session,
 	uint64_t *sequence)
 {
-	UNUSED_PARAMETER(private_data);
+	struct nvrtx_node *node;
+
 	UNUSED_PARAMETER(session);
 
-	/* Succeeded: the first and only topology. */
-	*sequence = NVRTX_NODE_TOPOLOGY_FIRST;
+	node = private_data;
+
+	/* Succeeded: the sequence now. */
+	*sequence = __atomic_load_n(&node->gpu->display.topology, __ATOMIC_ACQUIRE);
 	return 0;
 }
 
@@ -1111,6 +1284,9 @@ present_end_lease(
 	node->owner = NULL;
 	node->lease = 0U;
 	node->sequence = 0U;
+
+	/* The service brings the console's copy up to date on the head again. */
+	nvrtx_display_service_wake(node->gpu);
 }
 
 /*
@@ -1210,10 +1386,6 @@ present_rest(
 {
 	const struct nvrtx_disp_surface *console;
 	struct nvrtx_disp_surface frame;
-	volatile uint32_t *words;
-	volatile uint8_t *base;
-	uint32_t row;
-	uint32_t column;
 	int error;
 
 	console = &node->gpu->display.surfaces[0];
@@ -1223,17 +1395,10 @@ present_rest(
 		return present_show(node, console);
 
 	/* A frame of the mode's size, cleared to black. */
+	present_frame_black(node, node->next, node->width, node->height);
 	frame = node->frames[node->next];
 	frame.width = node->width;
 	frame.height = node->height;
-	base = nvrtx_bo_cpu(node->gpu, &node->frame_objects[node->next]);
-	for (row = 0U; row < frame.height; row++) {
-		words = (volatile uint32_t *)(volatile void *)(base + (uint64_t)row * frame.pitch);
-		for (column = 0U; column < frame.width; column++)
-			words[column] = PRESENT_FRAME_CLEAR;
-	}
-
-	(void)base[0];
 
 	/* Shows it; the next storage frame goes to the other one. */
 	error = present_show(node, &frame);
@@ -1320,6 +1485,88 @@ present_edid(
 
 	/* Succeeded: the caller has the EDID, or knows there is none. */
 	return 0;
+}
+
+/*
+ * Takes the node's two frames for pictures of up to width by height: the
+ * VRAM of each, mapped for the CPU's copies, described in the display's
+ * mode and cleared to black.  Returns 0 or the error of the allocation or
+ * the mapping (what was taken stays in frame_objects for the caller).
+ */
+static int
+present_frames_alloc(
+	struct nvrtx_node *node,
+	uint32_t width,
+	uint32_t height)
+{
+	struct nvrtx_gpu *gpu;
+	struct nvrtx_disp_surface *frame;
+	volatile uint32_t *words;
+	uint64_t span;
+	uint64_t at;
+	uint32_t pitch;
+	unsigned index;
+	int error;
+
+	gpu = node->gpu;
+
+	/* Rows on 256 bytes. */
+	pitch = (width * 4U + PRESENT_FRAME_PITCH_ALIGN - 1U) & ~(PRESENT_FRAME_PITCH_ALIGN - 1U);
+	span = (uint64_t)pitch * height;
+
+	/* Each frame. */
+	for (index = 0U; index < 2U; index++) {
+		/* Takes the frame's VRAM and maps it for the CPU's copies. */
+		error = nvrtx_bo_alloc(gpu, span, PRESENT_FRAME_ALIGN, &node->frame_objects[index]);
+		if (error == 0)
+			error = nvrtx_bo_map(gpu, &node->frame_objects[index]);
+		if (error != 0)
+			return error;
+
+		/* Describes it. */
+		frame = &node->frames[index];
+		frame->offset = node->frame_objects[index].vram;
+		frame->width = node->width;
+		frame->height = node->height;
+		frame->pitch = pitch;
+		frame->handle = NVRTX_DISP_HANDLE_VRAM;
+		frame->format = NVRTX_DISP_FORMAT_A8R8G8B8;
+
+		/* Clears it to black. */
+		words = (volatile uint32_t *)(volatile void *)nvrtx_bo_cpu(gpu, &node->frame_objects[index]);
+		for (at = 0U; at < span / 4U; at++)
+			words[at] = PRESENT_FRAME_CLEAR;
+	}
+
+	/* Succeeded: the frames hold pictures of that size. */
+	node->frame_width = width;
+	node->frame_height = height;
+	return 0;
+}
+
+/* Clears width by height pixels of one of the node's frames to black, the writes reaching the VRAM before it is shown. */
+static void
+present_frame_black(
+	struct nvrtx_node *node,
+	unsigned index,
+	uint32_t width,
+	uint32_t height)
+{
+	volatile uint32_t *words;
+	volatile uint8_t *base;
+	uint32_t row;
+	uint32_t column;
+
+	/* Each row of the frame through the CPU's window. */
+	base = nvrtx_bo_cpu(node->gpu, &node->frame_objects[index]);
+	for (row = 0U; row < height; row++) {
+		words = (volatile uint32_t *)(volatile void *)(base + (uint64_t)row * node->frames[index].pitch);
+		for (column = 0U; column < width; column++)
+			words[column] = PRESENT_FRAME_CLEAR;
+	}
+
+	/* Reads the first word back, so the writes have reached the VRAM. */
+	(void)base[0];
 }
 
 /* Reports the window's pixel format of a presentation's format. */

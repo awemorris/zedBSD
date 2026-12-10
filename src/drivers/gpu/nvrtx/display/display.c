@@ -272,6 +272,9 @@ nvrtx_display_start(
 	if (error != 0)
 		return error;
 
+	/* The service's lock and queue first: an event may come once its notification is asked for. */
+	nvrtx_display_service_init(gpu);
+
 	/* Asks for the hotplug and DisplayPort interrupt notifications. */
 	error = display_event(gpu, DISPLAY_HANDLE_HOTPLUG, DISPLAY_NOTIFY_HOTPLUG, &display->hotplug_made);
 	if (error != 0)
@@ -608,6 +611,36 @@ nvrtx_display_detect(
 
 	/* Succeeded: the connected outputs are known. */
 	nvrtx_stage_mark("takeover connected %x, left out %x", (unsigned)display->connected_mask, (unsigned)display->unusable_mask);
+	return 0;
+}
+
+/*
+ * Asks the resource manager which of the outputs in mask have a monitor
+ * connected now (the hotplug line's level), into *connected.  Returns 0 or
+ * the error of the control.
+ *
+ * Procedure referenced: Linux v6.19
+ * drivers/gpu/drm/nouveau/nvkm/subdev/gsp/rm/r535/disp.c
+ * (r535_disp_get_connect_state).
+ */
+int
+nvrtx_display_connect_state(
+	struct nvrtx_gpu *gpu,
+	uint32_t mask,
+	uint32_t *connected)
+{
+	uint8_t params[DISPLAY_CONNECT_STATE_BYTES];
+	int error;
+
+	/* Asks for the outputs of the mask. */
+	kern_memset(params, 0, sizeof(params));
+	nvrtx_put32(params, DISPLAY_CONNECT_MASK_AT, mask);
+	error = display_control(gpu, NVRTX_DISP_CLIENT, DISPLAY_HANDLE_COMMON, DISPLAY_CTL_CONNECT_STATE, params, DISPLAY_CONNECT_STATE_BYTES);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the outputs of the mask that are connected. */
+	*connected = nvrtx_get32(params, DISPLAY_CONNECT_MASK_AT) & mask;
 	return 0;
 }
 

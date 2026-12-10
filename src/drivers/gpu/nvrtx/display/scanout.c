@@ -685,6 +685,70 @@ nvrtx_scanout_dark(
 }
 
 /*
+ * Lights the driven output again in the display's mode (display->timing)
+ * with a surface, after its monitor came back or its link lost lock (the
+ * display's service thread): the mode is committed as a mode change is
+ * (scanout_mode_commit()), a DisplayPort link trained again first; then
+ * the sink is asked whether it takes the stream, and the link trained and
+ * the mode committed once more when it does not.  The caller holds the
+ * node's present lock and its lock.
+ *
+ * Returns 0 once the head shows the surface (as far as a DisplayPort sink
+ * says, it takes the stream); EAGAIN or EIO when the sink still does not
+ * take it; or the error of the commit.
+ *
+ * Procedure referenced: Linux v7.2 drivers/gpu/drm/nouveau/nouveau_dp.c
+ * (nouveau_dp_irq, nouveau_dp_link_check: a link that lost lock is trained
+ * again with the output's mode).
+ */
+int
+nvrtx_scanout_relight(
+	struct nvrtx_gpu *gpu,
+	const struct nvrtx_disp_surface *surface)
+{
+	struct nvrtx_display_state *display;
+	int dp;
+	int error;
+
+	display = &gpu->display;
+	dp = scanout_is_dp(display);
+
+	/* The mode, over a link trained again. */
+	nvrtx_disp_first_mode(&display->timing, &display->mode);
+	if (dp != 0)
+		display->dp_retrain = 1;
+	error = scanout_mode_commit(gpu, surface, 0);
+	if (error != 0) {
+		nvrtx_stage_mark("hotplug relight: the commit failed (%d)", error);
+		return error;
+	}
+
+	/* A TMDS output is on again. */
+	if (dp == 0)
+		return 0;
+
+	/* The sink takes the stream, or the link is trained once more. */
+	error = scanout_dp_verify(gpu);
+	if (error == 0)
+		return 0;
+
+	nvrtx_stage_mark("hotplug relight: the sink does not take the stream (%d); training the link again", error);
+	display->dp_retrain = 1;
+	error = scanout_mode_commit(gpu, surface, 0);
+	if (error != 0) {
+		nvrtx_stage_mark("hotplug relight: the second commit failed (%d)", error);
+		return error;
+	}
+
+	error = scanout_dp_verify(gpu);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the head shows the surface over a link the sink takes. */
+	return 0;
+}
+
+/*
  * Shows a surface on the taken-over head's window and waits until the flip
  * has begun (the GPU device's frames, the gpu-device stage): the flip is sent
  * (nvrtx_scanout_frame_send()) and its notifier waited for
@@ -1334,8 +1398,11 @@ scanout_fallback_timing(
 /*
  * Makes the surface a head the driver lit or took shows without a lease:
  * one object of the mode's size cleared to black, described as both
- * surfaces, as the console is.  Returns 0, ENODEV without the VRAM
- * allocator, or the error of the allocation or the clear.
+ * surfaces, as the console is.  It is mapped for the CPU when the window
+ * has room, and then holds the console's copy (the display's service
+ * thread draws the kernel's text in it); otherwise it stays black.
+ * Returns 0, ENODEV without the VRAM allocator, or the error of the
+ * allocation or the clear.
  */
 static int
 scanout_black_surface(
@@ -1374,6 +1441,19 @@ scanout_black_surface(
 	if (error != 0) {
 		nvrtx_stage_mark("takeover fail: the black surface was not cleared (%d)", error);
 		return error;
+	}
+
+	/* Mapped for the console's copy; without room in the window it stays black. */
+	display->mirror_ready = 0;
+	error = nvrtx_bo_map(gpu, object);
+	if (error == 0) {
+		display->mirror_ready = 1;
+		display->mirror_width = width;
+		display->mirror_height = height;
+		display->mirror_pitch = pitch;
+		nvrtx_stage_mark("takeover mirror %ux%u", (unsigned)width, (unsigned)height);
+	} else {
+		nvrtx_stage_mark("takeover mirror: not mapped (%d); the surface stays black", error);
 	}
 
 	/* Describes it as both surfaces. */

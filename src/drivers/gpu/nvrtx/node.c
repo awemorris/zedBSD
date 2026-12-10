@@ -245,6 +245,13 @@ nvrtx_node_start(
 		nvrtx_stage_mark("gpu-device: no message drain (%d)", error);
 	}
 
+	/*
+	 * Starts the display's service: the monitor's comings and goings (the
+	 * drain hands it the display's events) and the console's copy.
+	 * Without it the display still works, without hotplug.
+	 */
+	(void)nvrtx_display_service_start(node);
+
 	/* Succeeded: the GPU is a GPU device; the GSP stays up for it. */
 	gpu->node = node;
 	nvrtx_stage_mark("gpu-device ok: gpu device registered, display %ux%u at %u mHz",
@@ -258,7 +265,7 @@ nvrtx_node_start(
  * Stops the GPU device and the GSP for the reboot or the shutdown of the
  * machine.
  *
- * In this order: the renderer takes no more work; the device goes offline
+ * In this order: the display's service ends; the renderer takes no more work; the device goes offline
  * (the core refuses new opens and operations; an open that remains only
  * delays the registration's release, which the reset makes moot); the
  * message drain ends, so this thread is the GSP's only reader; the lease
@@ -274,6 +281,9 @@ nvrtx_node_stop(
 	uint64_t start;
 	uint64_t waited;
 	int error;
+
+	/* The display's service ends first: it calls the resource manager and tells the GPU core of the display. */
+	nvrtx_display_service_stop(node);
 
 	/* The renderer refuses new frames and markers from here on. */
 	nvrtx_runtime_stop(node);
