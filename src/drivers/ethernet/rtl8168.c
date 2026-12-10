@@ -181,10 +181,12 @@
  * buffer and of a transmit bounce buffer, which hold a whole frame, and
  * the alignments.  The receive ring holds about 6 ms of full-size frames
  * at 1 Gbit/s, for the network worker's pauses.  The transmit ring holds
- * more frames than one TCP connection keeps unacknowledged (768 segments
- * on the 64-bit machines), so a single stream is never refused for want of
- * a descriptor; a full ring refuses a frame with ENOBUFS, which TCP keeps
- * and sends again.  Both counts are powers of two, as the ring counters
+ * as many, which bounds the wait of a frame queued behind a bulk stream
+ * (about 6 ms at 1 Gbit/s, 60 ms at 100 Mbit/s).  One TCP connection may
+ * keep more segments unacknowledged (768 on the 64-bit machines), so a
+ * stream is now and then refused for want of a descriptor; a full ring
+ * refuses a frame with ENOBUFS, which TCP keeps and sends again, so the
+ * refusal costs no data.  Both counts are powers of two, as the ring counters
  * wrap.  The controller has no ring-size register: the end-of-ring bit of
  * the last descriptor closes the ring.
  *
@@ -192,7 +194,7 @@
  * (NUM_TX_DESC, which is 256: a larger ring here is the driver's choice);
  * FreeBSD 15.0-RELEASE-p12 sys/dev/rl/if_rlreg.h (RL_RING_ALIGN).
  */
-#define RTL8168_TX_COUNT		1024U
+#define RTL8168_TX_COUNT		512U
 #define RTL8168_RX_COUNT		512U
 #define RTL8168_DESCRIPTOR_BYTES	16U
 #define RTL8168_BUFFER_BYTES		2048U
