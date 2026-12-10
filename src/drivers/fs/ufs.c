@@ -652,6 +652,18 @@ struct ufs_j3_stats {
 	uint64_t seal_slot_time_total;
 	uint64_t seal_durable_time_total;
 	uint64_t seal_mark_time_total;
+	/*
+	 * The slot's durable part in two (design-review-6 S45): the whole
+	 * disk's write-back (buf_sync) and the device's flush, and what the
+	 * write-back wrote: the cache's runs and the unjournaled blocks
+	 * written beneath it (the system's counts over the call, so another
+	 * disk's writes meanwhile are counted too).
+	 */
+	uint64_t seal_bufsync_time_total;
+	uint64_t seal_flush_time_total;
+	uint64_t seal_bufsync_run_writes;
+	uint64_t seal_bufsync_run_bytes;
+	uint64_t seal_bufsync_unjournaled_bytes;
 };
 
 /*
@@ -710,8 +722,16 @@ struct ufs_j3 {
 	uint32_t *pending;
 	uint32_t *closed_pending;
 	uint32_t pending_groups;
-	/* The ticks the last seal's record took in each of its parts (j3_commit_seal), for the finisher's counts. */
-	uint64_t seal_part[4];
+	/*
+	 * The ticks the last seal's record took in each of its parts
+	 * (j3_commit_seal: the descriptor, the slot's write-back, the slot's
+	 * durable write-back and flush, the record), what its durable
+	 * write-back wrote, and the system's I/O counts around that
+	 * write-back, for the finisher's counts.
+	 */
+	uint64_t seal_part[6];
+	uint64_t seal_io_part[3];
+	struct io_stats seal_io[2];
 	/* The buffer a commit copies metadata through. */
 	uint8_t *staging;
 	/* The mount the flusher's hook commits for, while it is registered. */
@@ -25626,6 +25646,7 @@ j3_commit_seal(
 
 	/* Writes the descriptor at the head of the slot the sequence picks, timing each part. */
 	kern_memset(j3->seal_part, 0, sizeof(j3->seal_part));
+	kern_memset(j3->seal_io_part, 0, sizeof(j3->seal_io_part));
 	mark = sched_ticks();
 	base = j3->header_sectors + (sequence & 1U) * j3->slot_sectors;
 	error = j3_io(mountp, j3, base, desc_sectors, descriptor, 1);
@@ -25651,9 +25672,23 @@ j3_commit_seal(
 	if (error != 0)
 		return error;
 
-	/* Makes the slot durable before anything seals it. */
+	/*
+	 * Makes the slot durable before anything seals it: the disk's dirty
+	 * lines written back, then the device flushed, as j3_durable() does,
+	 * the two parts timed apart.
+	 */
 	mark = sched_ticks();
-	error = j3_durable(mountp);
+	io_stats_snapshot(&j3->seal_io[0]);
+	error = buf_sync(mountp->m_disk);
+	io_stats_snapshot(&j3->seal_io[1]);
+	j3->seal_part[4] = sched_ticks() - mark;
+	j3->seal_io_part[0] = j3->seal_io[1].events[IO_BUF_RUN_WRITE].calls - j3->seal_io[0].events[IO_BUF_RUN_WRITE].calls;
+	j3->seal_io_part[1] = j3->seal_io[1].events[IO_BUF_RUN_WRITE].bytes - j3->seal_io[0].events[IO_BUF_RUN_WRITE].bytes;
+	j3->seal_io_part[2] = j3->seal_io[1].events[IO_BUF_UNJOURNALED_WRITE].bytes - j3->seal_io[0].events[IO_BUF_UNJOURNALED_WRITE].bytes;
+	if (error == 0) {
+		error = bio_flush(mountp->m_disk);
+		j3->seal_part[5] = sched_ticks() - mark - j3->seal_part[4];
+	}
 	j3->seal_part[2] = sched_ticks() - mark;
 	if (error != 0)
 		return error;
@@ -25952,6 +25987,7 @@ j3_finish_commit(
 	 */
 	j3 = &ms->j3;
 	kern_memset(j3->seal_part, 0, sizeof(j3->seal_part));
+	kern_memset(j3->seal_io_part, 0, sizeof(j3->seal_io_part));
 	start = sched_ticks();
 	error = j3_ordered_seal_prepare(ms, mountp);
 	prepared = sched_ticks();
@@ -26031,6 +26067,11 @@ j3_finish_commit(
 	j3->stats.seal_slot_time_total += kern_ticks_to_us(j3->seal_part[1]);
 	j3->stats.seal_durable_time_total += kern_ticks_to_us(j3->seal_part[2]);
 	j3->stats.seal_mark_time_total += kern_ticks_to_us(j3->seal_part[3]);
+	j3->stats.seal_bufsync_time_total += kern_ticks_to_us(j3->seal_part[4]);
+	j3->stats.seal_flush_time_total += kern_ticks_to_us(j3->seal_part[5]);
+	j3->stats.seal_bufsync_run_writes += j3->seal_io_part[0];
+	j3->stats.seal_bufsync_run_bytes += j3->seal_io_part[1];
+	j3->stats.seal_bufsync_unjournaled_bytes += j3->seal_io_part[2];
 
 	/*
 	 * A commit that did not complete leaves the closed transaction
