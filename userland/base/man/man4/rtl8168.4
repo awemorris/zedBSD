@@ -1,0 +1,78 @@
+.TH RTL8168 4
+.SH NAME
+rtl8168 \- Realtek RTL8111/8168 PCI Express Gigabit Ethernet controllers
+.SH SYNOPSIS
+.B CONFIG_DRIVER_PCI_RTL8168=y
+.PP
+The driver needs the PCI bus driver, the network core,
+.BR net (4),
+and the Ethernet layer,
+.BR ethernet (4).
+There are no device nodes.
+.SH DESCRIPTION
+The driver supports the Realtek PCI Express Ethernet controllers that are
+sold as the RTL8111 and the RTL8168, with a speed of 1 Gbit/s.
+It attaches to the PCI devices with the vendor 0x10ec and the device number
+0x8168.
+The chip version that it knows is the RTL8168H (the RTL8111H); for a
+controller of another version the driver does not attach, so the other
+versions of the family and the RTL8101 and RTL8125 controllers are not
+supported by it.
+The RTL8125, RTL8126 and RTL8127 controllers are served by
+.BR rtl8125 (4).
+.PP
+When the controller is attached, the driver resets it and publishes a network
+interface with the address that the chip holds.
+The interface is named
+.BR re0 ,
+.BR re1 ,
+and so on in the order of attachment, and at most four controllers are used.
+The controller does not read or write memory, and the interface has no
+carrier, until the interface is opened (set up with
+.BR ifconfig (8)).
+Opening it sets up the PHY and starts the link negotiation; closing it
+resets the controller again.
+The carrier and the link speed follow the state of the PHY, and the speed is
+reported in Mbit/s.
+.PP
+The driver does not use the firmware that the controller can load.
+The MTU is fixed at 1500; jumbo frames are not supported.
+.PP
+The driver resets the controller when it attaches and when the interface is
+closed, so a Wake-on-LAN setting that the firmware made is not kept;
+Wake-on-LAN is not supported.
+.SH DIAGNOSTICS
+.TP
+.B rtl8168: reN: CHIP rev %u, address xx:xx:xx:xx:xx:xx
+The controller was attached.
+.TP
+.B rtl8168: unknown version 0x%08x
+The version of the chip is not known; the controller is left alone.
+.TP
+.B rtl8168: registers unavailable (%d)
+No memory BAR could be used for the registers.
+.TP
+.B rtl8168: CHIP did not leave reset (%d)
+The controller did not finish its reset.
+.TP
+.B rtl8168: CHIP has no valid station address
+The address in the chip is all zeros, all ones or a group address.
+.TP
+.B rtl8168: CHIP rings unavailable (%d)
+The descriptor rings and the buffers could not be allocated.
+.TP
+.B rtl8168: interrupt unavailable (%d)
+No interrupt vector could be connected.
+.TP
+.B rtl8168: interface unavailable (%d)
+The network interface could not be published.
+.TP
+.B rtl8168: reN reset at close timed out
+The controller did not finish its reset when the interface was closed.
+.SH SEE ALSO
+.BR net (4),
+.BR ethernet (4),
+.BR rtl8125 (4),
+.BR ifconfig (8),
+.BR networkd (8),
+.BR dhcpc (8)

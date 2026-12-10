@@ -169,6 +169,12 @@ CONFIG_DRIVER_USB_CDC_ECM         ?= n
 #  - Depends: CONFIG_DRIVER_PCI
 CONFIG_DRIVER_PCI_RTL8125         ?= n
 
+# [Realtek RTL8111/8168 PCIe Gigabit Ethernet driver]
+#  - Depends: CONFIG_KERN_NET
+#  - Depends: CONFIG_KERN_NET_ETHERNET
+#  - Depends: CONFIG_DRIVER_PCI
+CONFIG_DRIVER_PCI_RTL8168         ?= n
+
 # [Realtek RTL8156/8157 USB Ethernet vendor mode driver]
 #  - Depends: CONFIG_KERN_NET
 #  - Depends: CONFIG_KERN_NET_ETHERNET
