@@ -10502,8 +10502,9 @@ release_group(
 }
 
 /*
- * Detach one inode-owned pointer durably before making its block reusable. On
- * uncertain metadata I/O keep the allocation and stop further mutations.
+ * Detach one inode-owned pointer durably before making its block reusable (the
+ * recovery of an orphan frees first, see below). On uncertain metadata I/O keep
+ * the allocation and stop further mutations.
  */
 static int
 detach_inode_block(
@@ -10554,16 +10555,35 @@ detach_inode_block(
 	if (handled)
 		return error;
 
-	*pointer = 0;
-	ui->blocks -= sectors;
-
-	/* Publishes the inode with the pointer cleared. */
-	error = persist_inode(inode);
-	if (error == 0)
-		error = order_barrier(inode->i_mount);
-	if (error == 0) {
+	if (ms->orphan.recovering) {
+		/*
+		 * The recovery of an orphan frees the block first and clears the
+		 * pointer after: the private mount takes no block in between,
+		 * and a crash between the two leaves a pointer to a free block,
+		 * which the next recovery passes over (free_block), where the
+		 * other order would leave the block lost.
+		 */
 		error = free_block(inode->i_mount, fragment, inode->i_uid,
 				   inode->i_gid);
+		if (error == 0)
+			error = order_barrier(inode->i_mount);
+		if (error == 0) {
+			*pointer = 0;
+			ui->blocks -= sectors;
+			error = persist_inode(inode);
+		}
+	} else {
+		*pointer = 0;
+		ui->blocks -= sectors;
+
+		/* Publishes the inode with the pointer cleared. */
+		error = persist_inode(inode);
+		if (error == 0)
+			error = order_barrier(inode->i_mount);
+		if (error == 0) {
+			error = free_block(inode->i_mount, fragment, inode->i_uid,
+					   inode->i_gid);
+		}
 	}
 	if (error != 0)
 		stop_writing(inode->i_mount, "a block could not be detached from its inode", error);
@@ -10578,7 +10598,8 @@ detach_inode_block(
 
 /*
  * Leave an empty root allocated until its caller has detached the owning
- * pointer. A child is never freed while its parent still names it on disk.
+ * pointer. A child is never freed while its parent still names it on disk,
+ * except by the recovery of an orphan, which nothing else can allocate from.
  */
 static int
 truncate_indirect(
@@ -10676,16 +10697,33 @@ truncate_indirect(
 			continue;
 		}
 
-		drv_ufs_put64(block, (size_t)index * 8U, 0, ms->super.swapped);
-
-		/* Writes the indirect block back with the entries cleared. */
-		error = write_block(inode->i_mount, root, block);
-		if (error == 0)
-			error = order_barrier(inode->i_mount);
-		if (error == 0) {
-			ui->blocks -= sectors;
+		if (ms->orphan.recovering) {
+			/*
+			 * The recovery of an orphan frees the block before it
+			 * clears the entry, as detach_inode_block() does, so a
+			 * crash between the two loses no block.
+			 */
 			error = free_block(inode->i_mount, child, inode->i_uid,
 					   inode->i_gid);
+			if (error == 0)
+				error = order_barrier(inode->i_mount);
+			if (error == 0) {
+				drv_ufs_put64(block, (size_t)index * 8U, 0, ms->super.swapped);
+				ui->blocks -= sectors;
+				error = write_block(inode->i_mount, root, block);
+			}
+		} else {
+			drv_ufs_put64(block, (size_t)index * 8U, 0, ms->super.swapped);
+
+			/* Writes the indirect block back with the entries cleared. */
+			error = write_block(inode->i_mount, root, block);
+			if (error == 0)
+				error = order_barrier(inode->i_mount);
+			if (error == 0) {
+				ui->blocks -= sectors;
+				error = free_block(inode->i_mount, child, inode->i_uid,
+						   inode->i_gid);
+			}
 		}
 		if (error != 0) {
 			/* Names the file, the indirect block, the entry and the block it named. */
