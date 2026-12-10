@@ -16,6 +16,8 @@
 #include <uapi/gpu.h>
 #include <uapi/gpu-allocation.h>
 #include <errno.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
@@ -45,6 +47,15 @@ struct memory_allocation {
 	uint32_t external_type;
 };
 
+#ifdef VULKAN_IMPORT_FAULT_TESTING
+/*
+ * The image imports this process has asked the kernel for, counted only in
+ * a test build, whose VULKAN_ZEDBSD_IMPORT_FAULT names the one to refuse.
+ * Any thread may import, so it moves atomically; it only grows.
+ */
+static uint32_t memory_import_count;
+
+#endif
 static VkResult memory_allocate(VkDevice device, const VkMemoryAllocateInfo *info, const VkAllocationCallbacks *allocator, VkBool32 shared, uint32_t imported, const struct gpu_placement *placement, VkDeviceMemory *memory);
 static VkResult memory_export(struct VkDevice_T *device, struct memory_allocation *allocation, uint64_t bytes, VkBool32 shared, const struct gpu_placement *placement);
 static VkResult memory_unmap(struct VkDevice_T *device, struct memory_allocation *allocation);
@@ -53,6 +64,10 @@ static void memory_lost(struct VkDevice_T *device);
 static VkResult memory_ranges(struct VkDevice_T *device, uint32_t count, const VkMappedMemoryRange *ranges);
 static VkResult memory_import_fd(struct VkDevice_T *device, const VkMemoryAllocateInfo *info, const VkAllocationCallbacks *allocator, int fd, VkDeviceMemory *memory);
 static VkResult memory_import_image_fd(struct VkDevice_T *device, const VkMemoryAllocateInfo *info, const VkAllocationCallbacks *allocator, int fd, VkDeviceMemory *memory);
+static int memory_image_import(struct vulkan_context *context, struct gpu_resource_import *request);
+#ifdef VULKAN_IMPORT_FAULT_TESTING
+static int memory_import_fault(void);
+#endif
 static VkResult memory_dedicated_check(struct VkDevice_T *device, const VkMemoryAllocateInfo *info, VkImage image, const struct gpu_image_descriptor *described);
 static VkImage memory_dedicated_image(const VkMemoryAllocateInfo *info);
 static VkResult memory_swapchain_fd(struct VkDevice_T *device, const VkMemoryGetFdInfoKHR *info, int *fd);
@@ -953,9 +968,12 @@ memory_import_fd(
 		return status;
 	}
 
-	/* Rejection has not transferred the caller's descriptor ownership. */
-	if (error != 0)
-		return VK_ERROR_INVALID_EXTERNAL_HANDLE;
+	/* Rejection has not transferred the caller's descriptor ownership; a shortage is told apart from a foreign handle. */
+	if (error != 0) {
+		status = vulkan_import_refused(error);
+		fprintf(stderr, "VULKAN IMPORT refused stage=allocation errno=%d result=%d\n", error, (int)status);
+		return status;
+	}
 
 	/* The library schema is separate from linear scanout and arbitrary kernel allocation metadata. */
 	status = VK_ERROR_INVALID_EXTERNAL_HANDLE;
@@ -1041,6 +1059,7 @@ memory_import_image_fd(
 	VkImage dedicated;
 	VkResult status;
 	VkResult cleanup;
+	const char *stage;
 	int error;
 
 	/* An image capability is imported only for the one image it is checked against. */
@@ -1061,15 +1080,24 @@ memory_import_image_fd(
 	/* Attaches an alias of the image's allocation to this context. */
 	vulkan_context_lock(device->object.context);
 
-	error = ioctl(device->object.context->fd, GPU_RESOURCE_IMPORT, &request);
+	error = memory_image_import(device->object.context, &request);
 
 	vulkan_context_unlock(device->object.context);
 
-	/* Rejection has not transferred the caller's descriptor ownership. */
-	if (error != 0)
-		return VK_ERROR_INVALID_EXTERNAL_HANDLE;
+	/*
+	 * Rejection has not transferred the caller's descriptor ownership.  A
+	 * shortage of memory is told apart from a handle that cannot be
+	 * imported, so that the importer can keep a client whose buffer only
+	 * found it short.
+	 */
+	if (error != 0) {
+		status = vulkan_import_refused(error);
+		fprintf(stderr, "VULKAN IMPORT refused stage=kernel errno=%d result=%d\n", error, (int)status);
+		return status;
+	}
 
 	/* The request must name the image's memory type and fit its allocation. */
+	stage = "match";
 	status = VK_ERROR_INVALID_EXTERNAL_HANDLE;
 	if (request.image.memory_type == info->memoryTypeIndex &&
 	    info->allocationSize != 0U &&
@@ -1079,11 +1107,14 @@ memory_import_image_fd(
 		status = VK_SUCCESS;
 
 	/* The named image must read the allocation exactly as the kernel describes it. */
-	if (status == VK_SUCCESS)
+	if (status == VK_SUCCESS) {
+		stage = "dedicated";
 		status = memory_dedicated_check(device, info, dedicated, &request.image);
+	}
 
 	/* The memory references the whole native allocation, as an OPAQUE import does. */
 	if (status == VK_SUCCESS) {
+		stage = "memory";
 		native_info = *info;
 		native_info.allocationSize = request.image.allocation_bytes;
 		status = vulkan_memory_import(
@@ -1095,8 +1126,9 @@ memory_import_image_fd(
 			memory);
 	}
 
-	/* A failed import leaves only the unpublished alias to retire. */
+	/* A failed import leaves only the unpublished alias to retire; the stage that refused it is told. */
 	if (status != VK_SUCCESS) {
+		fprintf(stderr, "VULKAN IMPORT refused stage=%s result=%d\n", stage, (int)status);
 		vulkan_context_lock(device->object.context);
 
 		cleanup = vulkan_resource_destroy(device->object.context, request.handle);
@@ -1126,6 +1158,95 @@ memory_import_image_fd(
 	/* Succeeded: the imported memory owns its reference and the fd is consumed. */
 	return VK_SUCCESS;
 }
+
+/*
+ * Asks the kernel to import an image capability, and reports the errno of
+ * a refusal.  A test build may refuse the import its test names.
+ */
+static int
+memory_image_import(
+	struct vulkan_context *context,
+	struct gpu_resource_import *request)
+{
+	int error;
+
+#ifdef VULKAN_IMPORT_FAULT_TESTING
+	/* A test build refuses the import its test names, as the kernel would. */
+	error = memory_import_fault();
+	if (error != 0)
+		return error;
+
+#endif
+	/* The kernel attaches an alias of the image's allocation to the context. */
+	error = ioctl(context->fd, GPU_RESOURCE_IMPORT, request);
+	if (error != 0) {
+		/* The kernel's reason, read before anything else can change it. */
+		error = errno;
+		if (error == 0)
+			error = EIO;
+		return error;
+	}
+
+	/* Succeeded: the request holds the alias and the image's description. */
+	return 0;
+}
+
+#ifdef VULKAN_IMPORT_FAULT_TESTING
+/*
+ * Tells a test build's refusal of an image import: VULKAN_ZEDBSD_IMPORT_FAULT
+ * is N or N,NAME, and the process's Nth import is refused with ENOMEM, or
+ * with the errno NAME (ENOMEM, ENOBUFS, ENOSPC or EINVAL).  0 lets the import
+ * go to the kernel.
+ */
+static int
+memory_import_fault(
+	void)
+{
+	const char *variable;
+	char *end;
+	unsigned long wanted;
+	uint32_t count;
+	int different;
+	int error;
+
+	/* Without the variable no import is refused. */
+	variable = getenv("VULKAN_ZEDBSD_IMPORT_FAULT");
+	if (variable == NULL)
+		return 0;
+
+	/* The number of the import to refuse; none for a number that is not one. */
+	wanted = strtoul(variable, &end, 10);
+	if (end == variable || wanted == 0UL)
+		return 0;
+
+	/* This import's number, the first being 1. */
+	count = __atomic_add_fetch(&memory_import_count, 1U, __ATOMIC_RELAXED);
+	if ((unsigned long)count != wanted)
+		return 0;
+
+	/* The errno the kernel is made to give: ENOMEM unless the variable names another. */
+	error = ENOMEM;
+	if (*end == ',') {
+		/* One of the names the variable may give; another keeps ENOMEM. */
+		different = strcmp(end + 1, "ENOBUFS");
+		if (different == 0)
+			error = ENOBUFS;
+		different = strcmp(end + 1, "ENOSPC");
+		if (different == 0)
+			error = ENOSPC;
+		different = strcmp(end + 1, "EINVAL");
+		if (different == 0)
+			error = EINVAL;
+	}
+
+	/* The refusal is told, so that a test can find it. */
+	fprintf(stderr, "VULKAN IMPORT fault import=%u errno=%d\n", (unsigned)count, error);
+
+	/* Succeeded: this import is refused. */
+	return error;
+}
+
+#endif
 
 /* Obtains a process-local mmap token only for an explicitly requested coherent CPU view. */
 static VkResult

@@ -510,6 +510,26 @@ static struct spinlock gpu_timing_lock = {
 	{ 0 }, LOCK_RANK_DEVICE, "GPU ioctl timing", 0, 0
 };
 
+/* How many refused imports one window logs, and the window's length in milliseconds. */
+#define GPU_IMPORT_LOG_LINES		8U
+#define GPU_IMPORT_LOG_WINDOW_MS	10000U
+
+/*
+ * The rate limit of the log of refused imports, under gpu_import_log_lock:
+ * when the current window began (sched_ticks), how many lines it has
+ * logged, and how many refusals since the last line were not logged (told
+ * with the next line, then zero again).  A refusal is rare, but a client
+ * that retries must not fill the log.
+ */
+static uint64_t gpu_import_log_window;
+static uint32_t gpu_import_log_lines;
+static uint32_t gpu_import_log_skipped;
+
+/* Protects the rate limit of the log of refused imports; taken with nothing else held. */
+static struct spinlock gpu_import_log_lock = {
+	{ 0 }, LOCK_RANK_DEVICE, "GPU import log", 0, 0
+};
+
 /*
  * Whether a driver accepted the first image a client flipped to a display,
  * which ends the text console's use of the framebuffer for good: 0 until
@@ -659,6 +679,7 @@ static int gpu_display_ioctl(struct gpu_session *session, unsigned long command,
 static int gpu_display_edid_ioctl(struct gpu_session *session, uintptr_t argument);
 static int gpu_export_ioctl(struct gpu_session *session, uintptr_t argument);
 static int gpu_import_ioctl(struct gpu_session *session, uintptr_t argument);
+static void gpu_import_refused(const char *stage, int error, uint64_t bytes);
 static int gpu_allocation_export_ioctl(struct gpu_session *session, uintptr_t argument);
 static int gpu_allocation_import_ioctl(struct gpu_session *session, uintptr_t argument);
 static int gpu_device_query_ioctl(struct gpu_session *session, uintptr_t argument);
@@ -7464,19 +7485,25 @@ gpu_import_ioctl(
 	int error;
 
 	/* Imported resources belong to a writable destination open. */
-	if (session->writable == 0U)
+	if (session->writable == 0U) {
+		gpu_import_refused("open", EACCES, 0U);
 		return EACCES;
+	}
 
 	/* The destination must implement the whole independent sharing contract. */
 	device = session->device;
 	if ((device->ops->capabilities & GPU_CAP_SHARE) == 0U &&
-	    (device->ops->scanout == NULL || device->ops->scanout->import_image == NULL))
+	    (device->ops->scanout == NULL || device->ops->scanout->import_image == NULL)) {
+		gpu_import_refused("device", EOPNOTSUPP, 0U);
 		return EOPNOTSUPP;
+	}
 
 	/* The descriptor is the only input beyond the versioned request header. */
 	error = copyin(argument, &request, sizeof(request));
-	if (error != 0)
+	if (error != 0) {
+		gpu_import_refused("copyin", error, 0U);
 		return error;
+	}
 
 	/* Reject stale outputs and unknown flags before acquiring a foreign capability. */
 	if (request.version != GPU_ABI_VERSION ||
@@ -7485,24 +7512,31 @@ gpu_import_ioctl(
 	    (request.flags & ~GPU_IMPORT_SCANOUT) != 0U ||
 	    request.handle != 0U ||
 	    request.resource_id != 0U ||
-	    request.reserved != 0U)
+	    request.reserved != 0U) {
+		gpu_import_refused("request", EINVAL, 0U);
 		return EINVAL;
+	}
 
 	/* Never trust receiver-supplied descriptions in place of the exported immutable metadata. */
 	kern_memset(&empty, 0, sizeof(empty));
 	different = kern_memcmp(&request.image, &empty, sizeof(empty));
-	if (different != 0)
+	if (different != 0) {
+		gpu_import_refused("description", EINVAL, 0U);
 		return EINVAL;
+	}
 
 	/* Type-checked lookup returns a strong reference independent from concurrent close. */
 	handle = handle_fd_get(request.fd, KERNEL_HANDLE_DRIVER);
-	if (handle == NULL)
+	if (handle == NULL) {
+		gpu_import_refused("fd", EINVAL, 0U);
 		return EINVAL;
+	}
 
 	/* The registered type's payload contract must match before any cast is used. */
 	operations = gpu_shared_operations();
 	if (handle->ops != operations) {
 		handle_put(handle);
+		gpu_import_refused("type", EINVAL, 0U);
 		return EINVAL;
 	}
 
@@ -7512,12 +7546,14 @@ gpu_import_ioctl(
 	/* An allocation-only capability cannot acquire a forged linear scanout description. */
 	if (shared->image.version == 0U) {
 		handle_put(handle);
+		gpu_import_refused("image", EINVAL, 0U);
 		return EINVAL;
 	}
 
 	/* Device identity remains authoritative even when another process supplies the descriptor. */
 	foreign = shared->device != device;
 	if (foreign != 0 && !(request.flags & GPU_IMPORT_SCANOUT)) {
+		gpu_import_refused("foreign", EXDEV, shared->image.allocation_bytes);
 		handle_put(handle);
 		return EXDEV;
 	}
@@ -7526,6 +7562,7 @@ gpu_import_ioctl(
 	if (foreign != 0 && shared->image.tiling != GPU_IMAGE_LINEAR) {
 		error = gpu_image_layout_bytes(device, &shared->image, shared->image.allocation_bytes - shared->image.offset);
 		if (error != 0) {
+			gpu_import_refused("layout", EXDEV, shared->image.allocation_bytes);
 			handle_put(handle);
 			return EXDEV;
 		}
@@ -7534,6 +7571,7 @@ gpu_import_ioctl(
 	/* Reserve a new session-local identity before acquiring the backend attachment. */
 	error = gpu_resource_reserve(session, shared->image.allocation_bytes, &resource);
 	if (error != 0) {
+		gpu_import_refused("reserve", error, shared->image.allocation_bytes);
 		handle_put(handle);
 		return error;
 	}
@@ -7557,6 +7595,7 @@ gpu_import_ioctl(
 		error = EOPNOTSUPP;
 	}
 	if (error != 0) {
+		gpu_import_refused("backend", error, shared->image.allocation_bytes);
 		kern_free(resource);
 		handle_put(handle);
 		return error;
@@ -7569,6 +7608,7 @@ gpu_import_ioctl(
 			device->ops->resource_destroy(device->private_data, session->backend, object);
 
 		/* Neither the unpublished slot nor the borrowed capability escapes this failure. */
+		gpu_import_refused("backend-output", EIO, shared->image.allocation_bytes);
 		kern_free(resource);
 		handle_put(handle);
 		return EIO;
@@ -7589,6 +7629,7 @@ gpu_import_ioctl(
 	/* Failed output copy destroys only the unpublished destination attachment. */
 	error = copyout(&request, argument, sizeof(request));
 	if (error != 0) {
+		gpu_import_refused("copyout", error, request.image.allocation_bytes);
 		device->ops->resource_destroy(device->private_data, session->backend, object);
 		if (resource->scanout_source != NULL)
 			handle_put(resource->scanout_source);
@@ -7606,6 +7647,75 @@ gpu_import_ioctl(
 
 	/* Succeeded: the caller can bind or present the same allocation in its own context. */
 	return 0;
+}
+
+/*
+ * Logs why an import was refused: the stage that refused it, the errno, the
+ * allocation's size where it is known, and the process.  At most
+ * GPU_IMPORT_LOG_LINES lines in GPU_IMPORT_LOG_WINDOW_MS are logged; the
+ * refusals left out are counted on the next line logged.
+ */
+static void
+gpu_import_refused(
+	const char *stage,
+	int error,
+	uint64_t bytes)
+{
+	struct thread *thread;
+	unsigned long irq;
+	uint64_t window;
+	uint64_t now;
+	uint32_t skipped;
+	bool logged;
+	pid_t pid;
+
+	/* The current time and the window's length, in ticks. */
+	now = sched_ticks();
+	window = kern_ms_to_ticks(GPU_IMPORT_LOG_WINDOW_MS);
+
+	/* Decides whether this refusal is logged, and takes the count of those that were not. */
+	irq = spin_lock_irqsave(&gpu_import_log_lock);
+
+	/* A window that has passed gives way to a new one, with no line logged yet. */
+	if (now - gpu_import_log_window >= window) {
+		gpu_import_log_window = now;
+		gpu_import_log_lines = 0U;
+	}
+
+	/* A line within the window's budget takes the count left out; one past it joins that count. */
+	logged = false;
+	skipped = 0U;
+	if (gpu_import_log_lines < GPU_IMPORT_LOG_LINES) {
+		gpu_import_log_lines++;
+		skipped = gpu_import_log_skipped;
+		gpu_import_log_skipped = 0U;
+		logged = true;
+	} else {
+		gpu_import_log_skipped++;
+	}
+
+	spin_unlock_irqrestore(&gpu_import_log_lock, irq);
+
+	/* A refusal past the limit is only counted. */
+	if (!logged)
+		return;
+
+	/* The process that asked for the import. */
+	thread = curthread;
+	pid = 0;
+	if (thread->proc != NULL)
+		pid = thread->proc->pid;
+
+	/* The refusal, with the refusals left out before it. */
+	kern_logf("gpu: import refused at %s: error %d, %llu bytes, pid %d (%u not logged before)\n",
+		  stage,
+		  error,
+		  (unsigned long long)bytes,
+		  (int)pid,
+		  (unsigned)skipped);
+
+	/* Succeeded: the refusal is in the kernel's log. */
+	return;
 }
 
 /* Reserves every kernel owner before userspace can submit native GPU work. */

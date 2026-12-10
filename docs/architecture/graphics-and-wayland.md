@@ -133,6 +133,13 @@ The importing process calls `GPU_RESOURCE_IMPORT`:
   a new, local GPU resource handle.
 - The underlying physical memory remains valid and pinned as long as either
   the capability descriptor or an imported resource handle exists.
+- A refusal for want of memory (`ENOMEM`, `ENOBUFS`: the kernel's records of
+  the import; `ENOSPC`: the importer's GPU address space or page tables) is the
+  importer's own shortage and may pass.  libvulkan reports it as
+  `VK_ERROR_OUT_OF_HOST_MEMORY` or `VK_ERROR_OUT_OF_DEVICE_MEMORY`; any other
+  refusal (not an image capability, another device's, an unreadable layout) as
+  `VK_ERROR_INVALID_EXTERNAL_HANDLE`.  The kernel logs each refusal with the
+  step that refused it and its errno (rate limited).
 
 ---
 
@@ -161,9 +168,19 @@ global interface in the compositor.
    The client invokes `kl_gpu_buffer_v1_create_buffer(factory, handle_fd, &metadata)`.
    The marshaller passes `handle_fd` as ancillary data. The compositor adopts
    the image and instantiates a `struct wl_buffer`.
+   A buffer whose description or fd cannot be imported is the client's error:
+   the compositor ends the client with a protocol error (a forged buffer must
+   not be drawn).  A buffer that could not be imported only for want of the
+   compositor's own memory (`VK_ERROR_OUT_OF_HOST_MEMORY`,
+   `VK_ERROR_OUT_OF_DEVICE_MEMORY`) is not the client's error: the wl_buffer
+   is kept without an image (`KWL IMPORT_ERROR ... kept=1`) and the client
+   goes on.
 3. **Commit & Damage**:
    The client attaches the buffer to a `wl_surface`, posts damage regions, and
-   calls `wl_surface_commit()`.
+   calls `wl_surface_commit()`.  A commit of a buffer without an image is
+   taken as a commit without attach: the surface keeps its earlier content,
+   the buffer is released at once, and the acquire fences that came for it are
+   not waited for.
 
 ---
 

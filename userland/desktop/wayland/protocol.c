@@ -127,6 +127,7 @@ static int bind_head_output(struct kwl_object *registry, uint32_t name, const ch
 static int registry_global(struct kwl_object *registry, uint32_t name, const char *interface, uint32_t version);
 static int surface_request(struct kwl_object *surface, uint32_t opcode, const unsigned char *bytes, size_t size);
 static int surface_commit(struct kwl_object *surface);
+static void surface_drop_imageless(struct kwl_object *surface);
 static int shell_request(struct kwl_object *object, uint32_t opcode, const unsigned char *bytes, size_t size);
 static void append_callbacks(struct kwl_object **list, struct kwl_object *callbacks);
 static void add_damage(int32_t *box, unsigned *damaged, int32_t x, int32_t y, int32_t width, int32_t height);
@@ -1399,8 +1400,9 @@ surface_commit(
 		surface->pending_opaque_set = 0U;
 	}
 
-	/* A sub-surface's commit waits for its parent's when it is synchronized (subsurface.c). */
+	/* A sub-surface's commit waits for its parent's when it is synchronized (subsurface.c); a buffer without an image is withdrawn first. */
 	if (surface->sub_role != NULL) {
+		surface_drop_imageless(surface);
 		error = kwl_subsurface_commit(surface);
 		if (error != 0)
 			return error;
@@ -1423,6 +1425,7 @@ surface_commit(
 	server = surface->client->server;
 	attached = surface->attached;
 	if (surface->cursor_role || role == NULL) {
+		surface_drop_imageless(surface);
 		error = kwl_surface_queue(surface);
 		if (error != 0)
 			return error;
@@ -1476,6 +1479,10 @@ surface_commit(
 	/* No buffer becomes presentable before its configure has been acknowledged. */
 	if (!surface->acknowledged)
 		return EPROTO;
+
+	/* A buffer without an image is withdrawn, which leaves a commit without attach (for the fences too). */
+	surface_drop_imageless(surface);
+	attached = surface->attached;
 
 	/* Decoration ownership and window geometry join the content for this commit. */
 	kwl_decoration_commit(surface);
@@ -1532,6 +1539,50 @@ surface_commit(
 
 	/* Succeeded: the scheduler owns the latest pending image and all frame callbacks. */
 	return 0;
+}
+
+/*
+ * Withdraws an attached GPU buffer that has no image, one the compositor's
+ * own memory could not import (gpu-buffer-zedbsd.c).  The commit becomes
+ * one without attach, which keeps the surface's earlier content; the buffer
+ * is given back to its client as soon as nothing else holds it, and the
+ * acquire fences that came for it are not waited for.  A null attach (an
+ * unmap) and a buffer with an image are left as they are.
+ */
+static void
+surface_drop_imageless(
+	struct kwl_object *surface)
+{
+	struct kwl_object *buffer;
+	unsigned index;
+
+	/* Only an attached buffer can be withdrawn. */
+	buffer = surface->pending;
+	if (!surface->attached || buffer == NULL)
+		return;
+
+	/* A wl_shm buffer and an imported GPU buffer are shown. */
+	if (buffer->shm != NULL || buffer->import != NULL)
+		return;
+
+	/* The fences of the withdrawn buffer's drawing guard nothing that is shown. */
+	for (index = 0; index < surface->acquire_count; index++)
+		close(surface->acquire[index].fd);
+	surface->acquire_count = 0;
+
+	/* Names the withdrawal when the per-frame lines were asked for. */
+	if (surface->client->server->log_frames)
+		printf("KWL COMMIT_NO_IMAGE client=%llu surface=%u buffer=%u\n", (unsigned long long)surface->client->number, surface->id, buffer->id);
+
+	/*
+	 * The commit keeps the earlier content.  busy marks the buffer as
+	 * committed, so that the put that lets go of the last hold sends its
+	 * release, as for a buffer that was shown and replaced.
+	 */
+	surface->pending = NULL;
+	surface->attached = 0;
+	buffer->busy = 1;
+	kwl_buffer_put(buffer);
 }
 
 /*

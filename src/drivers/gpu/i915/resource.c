@@ -39,6 +39,17 @@
 #include <stddef.h>
 #include <stdint.h>
 
+/* The refused imports logged in full, after which one in I915_IMPORT_LOG_EVERY is. */
+#define I915_IMPORT_LOG_FIRST	16U
+#define I915_IMPORT_LOG_EVERY	256U
+
+/*
+ * How many imports the node has refused since boot, which limits their
+ * log.  It only grows, by an atomic add, so that refusals on several CPUs
+ * each have their own number.
+ */
+static uint32_t i915_import_refusals;
+
 static int i915_resource_create(void *opaque, void *private_session, const struct gpu_resource_create *request, void **result);
 static void i915_resource_destroy(void *opaque, void *private_session, void *private_object);
 static int i915_resource_read(void *opaque, void *private_session, void *private_object, uint64_t offset, void *buffer, uint32_t bytes);
@@ -51,6 +62,7 @@ static int i915_share_import(void *opaque, void *private_session, void *shared, 
 static int i915_share_describe(void *opaque, void *private_session, void *private_object, struct gpu_image_descriptor *image);
 static int i915_image_layout(void *opaque, const struct gpu_image_descriptor *image, uint64_t *bytes);
 static int i915_image_layouts(void *opaque, void *private_session, struct gpu_image_layouts *request);
+static void i915_import_refused(const char *stage, int error, uint64_t bytes, unsigned table_pages, uint64_t next_va);
 
 /*
  * The sharing operations of the node.
@@ -565,6 +577,8 @@ i915_share_import(
 	struct i915_session *session;
 	struct i915_gem_object *source;
 	struct i915_gem_object *alias;
+	uint64_t next_va;
+	unsigned table_pages;
 	int error;
 
 	(void)flags;
@@ -578,8 +592,10 @@ i915_share_import(
 
 	/* Allocates the alias object. */
 	alias = kern_calloc(1U, sizeof(*alias));
-	if (alias == NULL)
+	if (alias == NULL) {
+		i915_import_refused("alias", ENOMEM, source->bytes, 0U, 0U);
 		return ENOMEM;
+	}
 
 	/* Binds and records the alias under the device mutex. */
 	mutex_lock(&device->mutex);
@@ -593,8 +609,11 @@ i915_share_import(
 	/* Makes the backing addressable in the importer's address space. */
 	error = drv_i915_gem_bind_vm(session->vm, alias);
 	if (error != 0) {
+		table_pages = session->vm->page_count;
+		next_va = session->vm->next_va;
 		mutex_unlock(&device->mutex);
 		kern_free(alias);
+		i915_import_refused("bind", error, source->bytes, table_pages, next_va);
 		return error;
 	}
 
@@ -616,4 +635,42 @@ i915_share_import(
 
 	/* Succeeded: the session addresses the shared backing through the alias. */
 	return 0;
+}
+
+/*
+ * Logs why the node refused an import: the step, the errno, the shared
+ * object's size, and the importer's page tables (how many pages they took)
+ * and the next address its bump allocator hands out.  The first
+ * I915_IMPORT_LOG_FIRST refusals are logged, then one in
+ * I915_IMPORT_LOG_EVERY, each with its number, so that a client that retries
+ * cannot fill the log.
+ */
+static void
+i915_import_refused(
+	const char *stage,
+	int error,
+	uint64_t bytes,
+	unsigned table_pages,
+	uint64_t next_va)
+{
+	uint32_t number;
+
+	/* This refusal's number since boot, the first being 1. */
+	number = __atomic_add_fetch(&i915_import_refusals, 1U, __ATOMIC_RELAXED);
+
+	/* A refusal past the first ones is logged only at the interval. */
+	if (number > I915_IMPORT_LOG_FIRST && (number % I915_IMPORT_LOG_EVERY) != 0U)
+		return;
+
+	/* The refusal, with the importer's address space as it was. */
+	kern_logf("i915: import refused at %s: error %d, %llu bytes, %u table pages, next va 0x%llx (refusal %u)\n",
+		  stage,
+		  error,
+		  (unsigned long long)bytes,
+		  table_pages,
+		  (unsigned long long)next_va,
+		  (unsigned)number);
+
+	/* Succeeded: the refusal is in the kernel's log. */
+	return;
 }

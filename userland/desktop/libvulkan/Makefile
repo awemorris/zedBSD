@@ -43,3 +43,10 @@ LIBVULKAN_SOURCES := \
 LIBVULKAN_IMAGE_DATA := $(if $(TOPLEVEL_BUILD),/lib/libvulkan.so=$(BUILD)/dynamic/libvulkan.so)
 
 $(eval $(call USERLAND_PACKAGE,libvulkan,libvulkan,x86_64,y,library,$(LIBVULKAN_SOURCES),y,desktop,desktop/libvulkan,desktop/libwayland,,shared-library,$(LIBVULKAN_IMAGE_DATA),,lib))
+
+# A test build (LIBVULKAN_IMPORT_FAULT=y on make's command line) can refuse an
+# image import its test names (VULKAN_ZEDBSD_IMPORT_FAULT, memory.c); an
+# ordinary build has no such code.
+ifeq ($(LIBVULKAN_IMPORT_FAULT),y)
+STANDALONE_CFLAGS_libvulkan += -DVULKAN_IMPORT_FAULT_TESTING
+endif
