@@ -153,8 +153,8 @@ Rules the screens apply (the helper checks them again, section 4.3):
 - **Root size.** At least 1.1 times the unpacked size of the chosen units,
   plus the swap file, plus 1 GiB, and enough inodes for 1.2 times their file
   count, as `mkfs -t ufs --profile=native --check-size` reports.
-- **Whole disk.** A 512 MiB ESP, a swap partition equal to the memory size
-  between 1 GiB and 8 GiB (1 GiB on a disk under 32 GiB), the UFS root on the
+- **Whole disk.** A 512 MiB ESP, a swap partition of 16 GiB whatever
+  the memory size (the kernel does not overcommit memory), the UFS root on the
   rest.
 - **User.** Login name: a lower-case letter followed by lower-case letters,
   digits, `-` and `_`, at most 32 bytes, not `root` or a system account;

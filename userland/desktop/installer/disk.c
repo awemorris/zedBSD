@@ -32,12 +32,11 @@
 /* The most partitions one disk's table holds that diskpart edits. */
 #define DISK_ENTRIES_MAX	16U
 
-/* A disk smaller than this has a swap partition of 1 GiB. */
-#define DISK_SMALL_BYTES	(32ULL * INST_GIB)
-
-/* The swap partition of the whole disk's layout: as large as the memory, within these. */
-#define DISK_SWAP_LOW		INST_GIB
-#define DISK_SWAP_HIGH		(8ULL * INST_GIB)
+/*
+ * The swap partition of the whole disk's layout.  The kernel does not
+ * overcommit memory, so the swap is large whatever the memory's size.
+ */
+#define DISK_SWAP_BYTES		(16ULL * INST_GIB)
 
 /*
  * The names of the partition types the screens show.  The table is
@@ -288,7 +287,7 @@ inst_disk_refusal(
 		return "This disk's sector size is not supported.";
 
 	/* Room for the ESP, the swap partition and the base system. */
-	needed = INST_ESP_BYTES + DISK_SWAP_LOW + inst_root_needed(app, 1) + 3U * INST_MIB;
+	needed = INST_ESP_BYTES + inst_whole_swap_bytes(app, disk) + inst_root_needed(app, 1) + 3U * INST_MIB;
 	disk_bytes = inst_disk_bytes(disk);
 	if (disk_bytes < needed)
 		return "This disk is too small.";
@@ -552,30 +551,17 @@ inst_place(
 	return ENOSPC;
 }
 
-/*
- * Gives the swap partition of the whole disk's layout: as large
- * as the memory, 1 to 8 GiB, 1 GiB on a disk smaller than 32 GiB.
- */
+/* Gives the swap partition of the whole disk's layout: 16 GiB on every disk. */
 uint64_t
 inst_whole_swap_bytes(
 	const struct inst_app *app,
 	const struct inst_disk *disk)
 {
-	uint64_t bytes;
-	uint64_t disk_bytes;
 
-	/* A small disk's. */
-	disk_bytes = inst_disk_bytes(disk);
-	if (disk_bytes < DISK_SMALL_BYTES)
-		return DISK_SWAP_LOW;
-
-	/* The memory's, within the bounds, on the MiB. */
-	bytes = app->probe.memory;
-	if (bytes < DISK_SWAP_LOW)
-		bytes = DISK_SWAP_LOW;
-	if (bytes > DISK_SWAP_HIGH)
-		bytes = DISK_SWAP_HIGH;
-	return bytes / INST_MIB * INST_MIB;
+	/* The same on every disk and memory. */
+	(void)app;
+	(void)disk;
+	return DISK_SWAP_BYTES;
 }
 
 /* Gives the swap file's size: the memory's, at most 2 GiB less 4 KiB, whole pages. */

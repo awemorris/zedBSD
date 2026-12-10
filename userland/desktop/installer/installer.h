@@ -86,7 +86,11 @@
 /* The room an existing ESP needs besides the loader and its configuration. */
 #define INST_ESP_SPARE		(16ULL * INST_MIB)
 
-/* The largest swap file (mkswap's file mode) and the spare room a root keeps. */
+/*
+ * The largest swap file and the spare room a root keeps.  mkswap's file
+ * mode refuses a file over INT32_MAX bytes on every ABI, so a swap file
+ * stays under 2 GiB even though the whole disk's swap partition is 16 GiB.
+ */
 #define INST_SWAPFILE_MAX	((2ULL << 30) - 4096ULL)
 #define INST_ROOT_SPARE		INST_GIB
 

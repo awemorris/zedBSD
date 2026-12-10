@@ -211,8 +211,9 @@ downloads, the screens and the helper `installer-helper` exactly.
    not persistent: check the kind and size.
 6. **Partitions**: choose one:
    - **Use the whole disk** erases every partition, which the screen lists.
-     The installer makes a 512 MiB ESP, a swap partition (the size of the
-     memory, from 1 GiB to 8 GiB; 1 GiB on a disk under 32 GiB) and a UFS root
+     The installer makes a 512 MiB ESP, a swap partition of 16 GiB
+     (whatever the memory size, because the kernel does not overcommit
+     memory) and a UFS root
      on the rest.
    - **Choose partitions** keeps the existing partitions. It is offered only on
      a GPT disk that `diskpart` can edit, with fewer than 16 used entries, no
