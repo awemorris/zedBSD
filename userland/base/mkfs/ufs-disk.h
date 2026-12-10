@@ -57,6 +57,14 @@
 #define UFS_FS_DSIZE 1088U
 #define UFS_FS_CSADDR 1096U
 #define UFS_FS_FLAGS 1312U
+/*
+ * The bit of the superblock's flags that marks a volume whose metadata may
+ * be inconsistent until fsck checks it: the kernel sets it when it mounts a
+ * volume that crashed without a journal, and only fsck clears it.
+ *
+ * Value referenced: FreeBSD main sys/ufs/ffs/fs.h (FS_NEEDSFSCK)
+ */
+#define UFS_FS_FLAG_CHECK_NEEDED 0x00000004U
 #define UFS_FS_MAXSYMLINKLEN 1320U
 #define UFS_FS_MAXFILESIZE 1328U
 #define UFS_FS_MAGIC 1372U

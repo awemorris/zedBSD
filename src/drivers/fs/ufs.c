@@ -118,6 +118,14 @@
 #define UFS_FS_DSIZE			1088U
 #define UFS_FS_CSADDR			1096U
 #define UFS_FS_FLAGS			1312U
+/*
+ * The bit of the superblock's flags that marks a volume whose metadata may
+ * be inconsistent until fsck checks it: set when a volume that crashed
+ * without a journal is mounted read-write, cleared only by fsck.
+ *
+ * Value referenced: FreeBSD main sys/ufs/ffs/fs.h (FS_NEEDSFSCK)
+ */
+#define UFS_FS_FLAG_CHECK_NEEDED	0x00000004U
 #define UFS_FS_MAXSYMLINKLEN		1320U
 #define UFS_FS_MAXFILESIZE		1328U
 #define UFS_FS_MAGIC			1372U
@@ -1512,6 +1520,8 @@ static int orphan_recover_one(struct mount *mountp, uint32_t number, const uint8
 static int orphan_scan_locked(struct mount *mountp, struct ufs_orphan_scan *scan);
 static int orphan_recover(struct mount *mountp);
 static void orphan_note_device_error(struct ufs_mount_state *ms, int error);
+static int orphan_lenient_allowed(const struct ufs_mount_state *ms);
+static int ufs_write_check_needed(struct mount *mountp);
 static int orphan_release_untyped(struct mount *mountp, uint32_t number, const uint8_t *raw);
 static int orphan_keep(struct mount *mountp, uint32_t number, int error);
 static int orphan_recount_directories(struct mount *mountp, uint32_t cg, uint32_t counted);
@@ -19628,6 +19638,86 @@ ufs_quota_persist(
 }
 
 /*
+ * Asks whether the recovery of orphans may pass over steps a crash already
+ * did: only on a volume whose last session ran the batched journal (its
+ * locator was found by this mount's replay) and that no mount marked as
+ * needing a check since it last crashed without a journal.  Orphans such a
+ * session left stay until fsck has checked the volume.
+ */
+static int
+orphan_lenient_allowed(
+	const struct ufs_mount_state *ms)
+{
+	/* Without the journal at the replay, nothing is passed over. */
+	if (!ms->orphan.journal_was_present)
+		return 0;
+
+	/* Nor while the volume waits for fsck. */
+	if ((ms->super.flags & UFS_FS_FLAG_CHECK_NEEDED) != 0)
+		return 0;
+
+	/* Succeeded: steps already done may be passed over. */
+	return 1;
+}
+
+/*
+ * Marks the volume as needing a check by fsck, through to the device:
+ * a crash without a journal left its metadata in any part of its delayed
+ * writes.  Only fsck clears the mark.
+ */
+static int
+ufs_write_check_needed(
+	struct mount *mountp)
+{
+	struct ufs_mount_state *ms;
+	uint8_t *buffer;
+	uint32_t flags;
+	int error;
+
+	/* A volume already marked needs nothing written. */
+	ms = state(mountp);
+	if ((ms->super.flags & UFS_FS_FLAG_CHECK_NEEDED) != 0)
+		return 0;
+
+	/* Takes the staging the superblock is written from. */
+	buffer = kern_malloc(UFS_SBLOCK_SIZE);
+	if (buffer == NULL)
+		return ENOMEM;
+
+	mutex_lock(&ms->lock);
+
+	/* Reads the superblock and sets the mark in its flags. */
+	error = observed_disk_read(mountp->m_disk, UFS_SBLOCK_OFFSET / UFS_SECTOR_SIZE,
+				   UFS_SBLOCK_SIZE / UFS_SECTOR_SIZE, buffer);
+	if (error == 0) {
+		flags = drv_ufs_get32(buffer, UFS_FS_FLAGS, ms->super.swapped);
+		flags |= UFS_FS_FLAG_CHECK_NEEDED;
+		drv_ufs_put32(buffer, UFS_FS_FLAGS, flags, ms->super.swapped);
+		error = write_sectors(mountp, UFS_SBLOCK_OFFSET / UFS_SECTOR_SIZE,
+				      UFS_SBLOCK_SIZE / UFS_SECTOR_SIZE, buffer);
+	}
+
+	/* Makes the mark durable before any orphan is touched. */
+	if (error == 0)
+		error = disk_sync(mountp->m_disk);
+	if (error == 0)
+		ms->super.flags |= UFS_FS_FLAG_CHECK_NEEDED;
+
+	mutex_unlock(&ms->lock);
+
+	kern_free(buffer);
+
+	/* Reports the failure. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the volume waits for fsck. */
+	kern_logf("ufs: %s: the volume crashed without a journal and is marked as needing fsck; orphans it cannot vouch for are left until then\n",
+		  mountp->m_disk->d_name);
+	return 0;
+}
+
+/*
  * Tells the recovery of an orphan that the device failed one of its reads,
  * writes or flushes.  A lack of memory is not the device's failure.
  */
@@ -20466,7 +20556,7 @@ orphan_list_inline(
 	/* Reclaims them as the scan would have. */
 	namespace_enter(ms);
 	ms->orphan.recovering = 1;
-	ms->orphan.lenient = ms->orphan.journal_was_present;
+	ms->orphan.lenient = orphan_lenient_allowed(ms);
 	error = orphan_list_reclaim_all(mountp, owner);
 	ms->orphan.recovering = 0;
 	ms->orphan.lenient = 0;
@@ -20824,6 +20914,20 @@ orphan_recover(
 	}
 
 	/*
+	 * A volume that crashed without any journal is marked as needing fsck
+	 * before anything is reclaimed: the orphans it may hold are of no shape
+	 * a later mount may pass over.
+	 */
+	if (!ms->journal_enabled && !ms->orphan.journal_was_present && ms->super.clean == 0) {
+		error = ufs_write_check_needed(mountp);
+		if (error != 0) {
+			orphan_list_free(ms);
+			kern_free(scan);
+			return error;
+		}
+	}
+
+	/*
 	 * Excludes namespace users while each checked owner takes its metadata
 	 * locks.
 	 */
@@ -20831,11 +20935,11 @@ orphan_recover(
 
 	/*
 	 * Walks the volume for inodes nothing names, steps already done not
-	 * being errors where the journal was there at the replay, then
-	 * settles what was listed.
+	 * being errors where the journal was there at the replay and no mount
+	 * marked the volume as needing fsck, then settles what was listed.
 	 */
 	ms->orphan.recovering = 1;
-	ms->orphan.lenient = ms->orphan.journal_was_present;
+	ms->orphan.lenient = orphan_lenient_allowed(ms);
 	error = orphan_scan_locked(mountp, scan);
 	if (error == 0 && ms->orphan.listing)
 		error = orphan_list_settle(mountp, &scan->inode);
@@ -20846,6 +20950,13 @@ orphan_recover(
 		stop_writing(mountp, "the scan for orphaned inodes failed", error);
 
 	namespace_leave(ms);
+
+	/* An orphan left for fsck marks the volume as needing it, so that no later mount passes it over. */
+	if (error == 0 && ms->orphan.left) {
+		error = ufs_write_check_needed(mountp);
+		if (error != 0)
+			stop_writing(mountp, "the volume could not be marked as needing fsck", error);
+	}
 
 	/* Says how many steps a crash had already done. */
 	if (ms->orphan.blocks_already_free != 0 || ms->orphan.numbers_already_free != 0) {
