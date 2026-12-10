@@ -283,6 +283,23 @@
 #define J3_ORDERED_MAX		16384U
 /* The bytes of zeroes a seal writes at a time over the pages no data reached. */
 #define J3_ORDERED_ZERO_BYTES	(64U * 1024U)
+/*
+ * The writes of zeroes a seal keeps in flight at once, each of
+ * J3_ORDERED_ZERO_BYTES at most, and the stretches of pages they may cover.
+ */
+#define J3_ORDERED_ZERO_INFLIGHT	32U
+#define J3_ORDERED_ZERO_STRETCHES	64U
+/*
+ * How long the flusher's interval waits for a seal under way to end
+ * before it closes the transaction itself, rather than leave it to grow
+ * until a begin runs short of room.
+ */
+#define J3_INTERVAL_SEAL_WAIT_MS	200U
+/* The closers a transaction is counted by. */
+#define J3_CLOSE_OTHER		0U
+#define J3_CLOSE_INTERVAL	1U
+#define J3_CLOSE_ROOM		2U
+#define J3_CLOSE_SEALED		3U
 /* The sectors of an ordered run whose cache lines a seal writes at a time. */
 #define J3_ORDERED_FLUSH_SECTORS	65536U
 /* The magic numbers of the header, a descriptor, a commit record, the locator and the request. */
@@ -515,9 +532,13 @@ struct ufs_j3_reclaim {
  * so that the worker can say it ended without touching the state after:
  * it holds two references, the worker's and the teardown's, and the last
  * one let go gives it back.  The private inode and the truncate's staging
- * the worker reclaims through are taken once, with the block.
+ * the worker reclaims through are taken once, with the block.  The worker
+ * is handed the block itself, and finds the mount's state through it: the
+ * teardown may take the block off the journal before the worker first
+ * runs, and the state lives until the worker says it ended.
  */
 struct ufs_j3_worker {
+	struct ufs_mount_state *ms;
 	struct mutex lock;
 	struct wait_queue done;
 	unsigned refs;
@@ -563,10 +584,40 @@ struct ufs_j3_stats {
 	uint64_t seal_zero_pages;
 	uint64_t freed_small;
 	uint64_t closer_in_op;
+	uint64_t closer_in_op_sealed;
 	uint64_t begin_wait_max_kind;
 	uint64_t begin_wait_max_flags;
 	uint64_t seal_wait_max;
 	uint64_t reclaim_closed_pages;
+	/*
+	 * The closes by closer (the flusher's interval, a begin short of
+	 * room, a sync or an unmount, and a commit in place), and the pages a
+	 * seal wrote zeroes over by the closer that closed its transaction.
+	 */
+	uint64_t closes_interval;
+	uint64_t closes_room;
+	uint64_t closes_sealed;
+	uint64_t closes_other;
+	uint64_t seal_zero_interval;
+	uint64_t seal_zero_room;
+	uint64_t seal_zero_sealed;
+	uint64_t seal_zero_other;
+	/*
+	 * The flusher's interval that gave way to a seal under way or to
+	 * another closer's drain, and that waited for a seal and then closed.
+	 */
+	uint64_t interval_skip_closing;
+	uint64_t interval_skip_drain;
+	uint64_t interval_seal_waits;
+	/* The microseconds the seals took in all, and the part spent writing zeroes. */
+	uint64_t seal_time_total;
+	uint64_t seal_zero_time_total;
+	/* The files the flusher's write-back passed over rather than wait for their I/O lock. */
+	uint64_t ordered_busy_skip;
+	/* The begins whose commit failed after they were admitted on their behalf: they began. */
+	uint64_t room_fail_admitted;
+	/* The failures a sync after the stop left to the log, reporting success. */
+	uint64_t sync_stopped_errors;
 };
 
 /*
@@ -676,7 +727,16 @@ struct ufs_j3 {
 	unsigned closed_ordered_max;
 	int closed_ordered_overflow;
 	uint8_t *ordered_zero;
+	struct ufs_j3_zero_batch *ordered_zero_batch;
 	struct wait_queue ordered_idle;
+	/*
+	 * The closer of the transaction a close is making (close_kind, set by
+	 * j3_commit() for the close it makes, J3_CLOSE_OTHER otherwise) and of
+	 * the closed transaction (closed_kind), for the counts of the seal's
+	 * zeroes.  Under the journal lock.
+	 */
+	unsigned close_kind;
+	unsigned closed_kind;
 
 	/*
 	 * short_since is the tick, plus one, at which the commits began to
@@ -770,6 +830,27 @@ struct ufs_j3_ordered_file {
 	uint32_t generation;
 	uint64_t offset;
 	uint64_t end;
+};
+
+/*
+ * The zeroes a seal has in flight over the pages no data reached: the
+ * writes started and not yet finished, the first error one of them
+ * reported, and the stretches of pages they cover, which are settled once
+ * every write is finished.  Each stretch's run is held (zeroing) until
+ * then.  Taken with the zeroes themselves, and used by one seal at a time.
+ */
+struct ufs_j3_zero_stretch {
+	unsigned run;
+	unsigned pages;
+	uint64_t sector;
+	uint64_t sectors;
+};
+struct ufs_j3_zero_batch {
+	struct disk_transfer transfer[J3_ORDERED_ZERO_INFLIGHT];
+	unsigned started;
+	int error;
+	struct ufs_j3_zero_stretch stretch[J3_ORDERED_ZERO_STRETCHES];
+	unsigned stretches;
 };
 
 /*
@@ -935,9 +1016,13 @@ struct ufs_inode_info {
 	 * (ufs_j3_reclaim); under the inode's lock.  trunc_active is set while
 	 * a truncate frees the file's blocks step by step, for the flusher's
 	 * commit to pass the file over rather than wait for its I/O lock.
+	 * gate_waiting counts the threads that wait at the journal's gate for
+	 * an operation on the file, which hold its I/O lock while they wait:
+	 * the flusher's commit passes the file over too.  Both are atomic.
 	 */
 	struct ufs_j3_reclaim *reclaim_entry;
 	int trunc_active;
+	int gate_waiting;
 };
 
 /*
@@ -1426,7 +1511,7 @@ static void j3_op_admit(struct ufs_j3 *j3, enum ufs_j3_op_kind kind, struct ufs_
 static void j3_admit_waiters(struct ufs_mount_state *ms);
 static int j3_op_begin_flags(struct ufs_mount_state *ms, struct mount *mountp, enum ufs_j3_op_kind kind, unsigned flags, struct ufs_j3_op *op);
 static int j3_op_begin(struct ufs_mount_state *ms, struct mount *mountp, enum ufs_j3_op_kind kind, struct ufs_j3_op *op);
-static int j3_op_begin_relock(struct ufs_mount_state *ms, struct mount *mountp, enum ufs_j3_op_kind kind, struct ufs_j3_op *op, struct mutex *held, int *relocked);
+static int j3_op_begin_relock(struct ufs_mount_state *ms, struct mount *mountp, enum ufs_j3_op_kind kind, struct ufs_j3_op *op, struct inode *inode, int *relocked);
 static void j3_op_end(struct ufs_mount_state *ms, struct ufs_j3_op *op);
 static int j3_charge(struct ufs_j3 *j3, uint32_t sectors, uint32_t ranges, uint32_t freed, int content, int force);
 static void j3_reseal_stopped(struct ufs_mount_state *ms, struct mount *mountp);
@@ -1460,6 +1545,9 @@ static void j3_ordered_settle_all(struct ufs_j3 *j3, uint64_t sector, uint64_t c
 static void j3_ordered_writeback_begin(struct ufs_j3 *j3, uint64_t sector, uint64_t count, struct inode_data_extent *extent);
 static void j3_ordered_write(struct ufs_mount_state *ms, struct mount *mountp, int try_lock);
 static int j3_ordered_seal_prepare(struct ufs_mount_state *ms, struct mount *mountp);
+static void j3_zero_batch_finish(struct ufs_j3_zero_batch *batch);
+static void j3_zero_batch_end(struct ufs_j3 *j3, struct ufs_j3_zero_batch *batch);
+static int j3_zero_batch_start(struct mount *mountp, struct ufs_j3 *j3, struct ufs_j3_zero_batch *batch, uint64_t sector, uint32_t count);
 static int j3_ordered_zero(struct mount *mountp, struct ufs_j3 *j3, uint64_t sector, uint32_t count);
 static int j3_ordered_flush_run(struct mount *mountp, uint64_t sector, uint64_t count);
 static void j3_ordered_release(struct ufs_j3 *j3);
@@ -10447,7 +10535,7 @@ pwrite_inode_context(
 		 * starts again and reads the file afresh.
 		 */
 		if (fragment == 0 && !op_held) {
-			error = j3_op_begin_relock(ms, inode->i_mount, J3_OP_ALLOC, &op, &inode->i_lock, &relocked);
+			error = j3_op_begin_relock(ms, inode->i_mount, J3_OP_ALLOC, &op, inode, &relocked);
 			if (error != 0) {
 				final_error = error;
 				break;
@@ -10631,7 +10719,7 @@ pwrite_inode_context(
 		/* Begins the inode's operation, unless an allocation's is still held. */
 		error = 0;
 		if (!op_held) {
-			error = j3_op_begin_relock(ms, inode->i_mount, J3_OP_INODE, &op, &inode->i_lock, &relocked);
+			error = j3_op_begin_relock(ms, inode->i_mount, J3_OP_INODE, &op, inode, &relocked);
 			if (error == 0)
 				op_held = 1;
 		}
@@ -20301,7 +20389,10 @@ orphan_claim_blocks(
  * reclaimed after the mount is published, when a block the free map calls
  * free could be another file's.  Reports in *listed whether it was listed.
  * An orphan two orphans share a block with sends every listed orphan back
- * to the scan (orphan_list_settle).
+ * to the scan (orphan_list_settle).  Without the journal's leniency the
+ * claims go on being made after that, so that every later orphan that
+ * shares a block with one already met is left too (EBUSY): none of the
+ * shared blocks is freed, and none goes to another file.
  */
 static int
 orphan_list_one(
@@ -20318,8 +20409,8 @@ orphan_list_one(
 	ms = state(mountp);
 	*listed = 0;
 
-	/* Once two orphans shared a block, every orphan is reclaimed in the scan. */
-	if (ms->orphan.overlap)
+	/* Once two orphans shared a block, with leniency every orphan is reclaimed in the scan. */
+	if (ms->orphan.overlap && ms->orphan.lenient)
 		return 0;
 
 	/* Walks the whole tree, claiming its blocks. */
@@ -20633,6 +20724,12 @@ orphan_list_queue(
 	if (ms->orphan.list_head == NULL) {
 		ms->orphan.list_tail = NULL;
 		ms->orphan.list_count = 0;
+	}
+
+	/* Entries no worker takes are let go by the caller: their orphans are the next mount's. */
+	if (ms->orphan.list_head != NULL) {
+		j3->reclaim_lost = 1;
+		j3->stats.reclaim_lost++;
 	}
 	waitq_wake_all(&j3->reclaim_wake);
 
@@ -21514,6 +21611,25 @@ ufs_sync(
 	if (error == 0)
 		error = disk_sync(mountp->m_disk);
 
+	/*
+	 * A journaled volume that stopped taking writes reported its stop
+	 * when it came: the writes after it may fail for the same reason (a
+	 * device that failed), and such a failure is said once and the sync
+	 * reports success, so that an unmount or a shutdown goes on as it
+	 * would.  A file's sync still reports the stop (EROFS).
+	 */
+	if (error != 0 && ms->j3.active && !j3_writable(ms)) {
+		mutex_lock(&ms->j3.lock);
+		ms->j3.stats.sync_stopped_errors++;
+		if (ms->j3.stats.sync_stopped_errors == 1U) {
+			kern_logf("ufs: %s: a sync after the volume stopped taking writes could not write everything (error %d)\n",
+				  mountp->m_disk->d_name,
+				  error);
+		}
+		mutex_unlock(&ms->j3.lock);
+		error = 0;
+	}
+
 	/* Reports the failure. */
 	if (error != 0)
 		return error;
@@ -21919,11 +22035,23 @@ ufs_prepare_unmount(
 	if (ms != NULL && ms->snapshot_disk != NULL)
 		return EBUSY;
 
-	/* Takes the journal out of service with everything committed and home. */
+	/*
+	 * Takes the journal out of service with everything committed and
+	 * home.  A failure after the journal went out of service (the last
+	 * commit, the homes or the header) leaves the volume mounted without
+	 * it, and so writing through: delayed writes without the journal
+	 * would leave a crash's shapes a later mount takes for a reclaim's.
+	 * A failure before leaves the journal in service, as it was.
+	 */
 	if (ms != NULL && ms->j3.active) {
 		error = j3_close(mountp, ms, 1);
-		if (error != 0)
+		if (error != 0) {
+			if (!ms->j3.active && ms->write_cached) {
+				mountp->m_disk->d_flags &= ~DISK_WRITE_CACHED;
+				ms->write_cached = 0;
+			}
 			return error;
+		}
 	}
 
 	/* Lets the volume's writes go through from here on. */
@@ -22084,6 +22212,8 @@ ufs_data_allocate(
 	struct ufs_j3_op op;
 	unsigned kind;
 	ssize_t allocated;
+	int relocked;
+	int begun;
 	int record;
 	int error;
 
@@ -22123,15 +22253,53 @@ ufs_data_allocate(
 	kind = INODE_DATA_MAPPED;
 	record = 0;
 
-	/* Begins the operation the allocation and the inode's write go into. */
-	error = j3_op_begin(ms, inode->i_mount, J3_OP_ALLOC, &op);
-	if (error != 0)
-		return error;
-
+	/*
+	 * Looks the block up.  A block already allocated inside the recorded
+	 * size is only mapped, and changes nothing: no operation is begun for
+	 * it.  Anything else begins the operation the allocation and the
+	 * inode's write go into, and looks again when the wait let the lock
+	 * go.
+	 */
+	begun = 0;
 	mutex_lock(&inode->i_lock);
+	for (;;) {
+		error = bmap(inode, logical, &fragment);
+		if (error != 0)
+			break;
+		if (fragment != 0) {
+			run = super->bsize - within;
+			if (run > length)
+				run = length;
+			if ((uint64_t)offset + run <= (uint64_t)inode->i_size)
+				break;
+			run = 0;
+		}
+		if (begun)
+			break;
+		error = j3_op_begin_relock(ms, inode->i_mount, J3_OP_ALLOC, &op, inode, &relocked);
+		if (error != 0)
+			break;
+		begun = 1;
+		if (!relocked)
+			break;
+	}
+	if (error != 0 || !begun) {
+		mutex_unlock(&inode->i_lock);
+		if (begun)
+			j3_op_end(ms, &op);
+		if (error != 0)
+			return error;
+		extent->offset = offset;
+		extent->length = run;
+		extent->sector = (fragment << super->fsbtodb) + within / UFS_SECTOR_SIZE;
+		extent->kind = kind;
+		extent->flags = 0;
+		if (ms->snapshot_available)
+			extent->flags |= INODE_DATA_THROUGH_FILE;
 
-	/* Looks the block up. */
-	error = bmap(inode, logical, &fragment);
+		/* Succeeded: the allocated block is mapped. */
+		return 0;
+	}
 
 	/*
 	 * A hole at the start of a block at or past the end of file, with a
@@ -23799,12 +23967,18 @@ j3_ordered_reserve(
 	struct ufs_ordered *table;
 	unsigned max;
 
-	/* A page run's pages may need zeroes at the seal. */
+	/*
+	 * A page run's pages may need zeroes at the seal; the record of the
+	 * zeroes in flight is optional, a seal without it writing one piece
+	 * at a time.
+	 */
 	if (pages && j3->ordered_zero == NULL) {
 		j3->ordered_zero = kern_calloc(1, J3_ORDERED_ZERO_BYTES);
 		if (j3->ordered_zero == NULL)
 			return ENOMEM;
 	}
+	if (pages && j3->ordered_zero_batch == NULL)
+		j3->ordered_zero_batch = kern_calloc(1, sizeof(*j3->ordered_zero_batch));
 
 	/* A table with room left is kept as it is. */
 	if (j3->ordered_count + slots <= j3->ordered_max)
@@ -24054,6 +24228,7 @@ j3_ordered_write(
 	unsigned f;
 	int pending;
 	int truncating;
+	int gated;
 	int error;
 
 	/* Counts the page runs that still need bytes. */
@@ -24097,9 +24272,9 @@ j3_ordered_write(
 	/*
 	 * Writes each range back through the page cache; a failure leaves it
 	 * to the seal.  Without try_lock, a file whose I/O lock is taken is
-	 * waited for, unless a truncate frees its blocks step by step: such a
-	 * truncate may wait for memory or room for long, and its file's pages
-	 * are left to the seal's zeroes.
+	 * waited for, unless a truncate frees its blocks step by step or the
+	 * lock's holder waits at the gate: either may wait for memory or room
+	 * for long, and the file's pages are left to the seal's zeroes.
 	 */
 	for (f = 0; f < count; f++) {
 		if (inode_get(mountp, (ino_t)files[f].ino, &inode) != 0)
@@ -24108,9 +24283,15 @@ j3_ordered_write(
 			error = vm_object_write_inode_range(inode, (off_t)files[f].offset,
 			    (size_t)(files[f].end - files[f].offset), 1);
 			truncating = __atomic_load_n(&info(inode)->trunc_active, __ATOMIC_ACQUIRE);
-			if (error == EBUSY && !try_lock && !truncating)
+			gated = __atomic_load_n(&info(inode)->gate_waiting, __ATOMIC_ACQUIRE);
+			if (error == EBUSY && !try_lock && (truncating || gated != 0)) {
+				mutex_lock(&j3->lock);
+				j3->stats.ordered_busy_skip++;
+				mutex_unlock(&j3->lock);
+			} else if (error == EBUSY && !try_lock) {
 				(void)vm_object_write_inode_range(inode, (off_t)files[f].offset,
 				    (size_t)(files[f].end - files[f].offset), 0);
+			}
 		}
 		inode_release(inode);
 	}
@@ -24119,25 +24300,179 @@ j3_ordered_write(
 }
 
 /*
+ * Finishes every write of zeroes a seal has in flight, with no lock held,
+ * keeping the first error any reported.
+ */
+static void
+j3_zero_batch_finish(
+	struct ufs_j3_zero_batch *batch)
+{
+	unsigned n;
+	int error;
+
+	/* Waits for each write in the order it was started. */
+	for (n = 0; n < batch->started; n++) {
+		error = disk_transfer_finish(&batch->transfer[n], NULL);
+		if (error != 0 && batch->error == 0)
+			batch->error = error;
+	}
+	batch->started = 0;
+}
+
+/*
+ * Ends the stretches a seal's zeroes cover once every write is finished:
+ * settles their pages and counts them by the closed transaction's closer
+ * when no write failed, lets their runs go and wakes the writers that wait
+ * for them.  Called with the journal lock, which is let go while the
+ * writes are waited for.
+ */
+static void
+j3_zero_batch_end(
+	struct ufs_j3 *j3,
+	struct ufs_j3_zero_batch *batch)
+{
+	struct ufs_j3_zero_stretch *stretch;
+	struct ufs_ordered *run;
+	uint64_t *counter;
+	unsigned n;
+
+	/* Finishes the writes with the lock let go; the stretches' runs stay held meanwhile. */
+	mutex_unlock(&j3->lock);
+	j3_zero_batch_finish(batch);
+	mutex_lock(&j3->lock);
+
+	/* The counter of the closer the zeroes are counted by. */
+	switch (j3->closed_kind) {
+	case J3_CLOSE_INTERVAL:
+		counter = &j3->stats.seal_zero_interval;
+		break;
+	case J3_CLOSE_ROOM:
+		counter = &j3->stats.seal_zero_room;
+		break;
+	case J3_CLOSE_SEALED:
+		counter = &j3->stats.seal_zero_sealed;
+		break;
+	default:
+		counter = &j3->stats.seal_zero_other;
+		break;
+	}
+
+	/* Settles the stretches whose zeroes are on the disk, and lets every run go. */
+	for (n = 0; n < batch->stretches; n++) {
+		stretch = &batch->stretch[n];
+		run = &j3->closed_ordered[stretch->run];
+		if (batch->error == 0) {
+			ufs_ordered_settle(run, 1, stretch->sector, stretch->sectors);
+			j3->stats.seal_zero_pages += stretch->pages;
+			*counter += stretch->pages;
+		}
+		run->zeroing = 0;
+	}
+	batch->stretches = 0;
+	waitq_wake_all(&j3->ordered_idle);
+}
+
+/*
+ * Starts the writes of zeroes beneath the buffer cache over a stretch of
+ * pages of a page run no data reached, after the cache's lines there (a
+ * former owner's, if any) are written and dropped, a piece at a time with
+ * up to J3_ORDERED_ZERO_INFLIGHT pieces in flight; a piece the disk cannot
+ * take as a request of its own is written at once.  A line a journal pins
+ * carries its bytes in the commit, and is left so.  No lock is held.
+ */
+static int
+j3_zero_batch_start(
+	struct mount *mountp,
+	struct ufs_j3 *j3,
+	struct ufs_j3_zero_batch *batch,
+	uint64_t sector,
+	uint32_t count)
+{
+	struct disk *disk;
+	uint64_t block;
+	uint32_t blocks;
+	uint32_t per_block;
+	uint32_t done;
+	uint32_t amount;
+	int error;
+
+	/* Brings the cache's lines over the pages in line with the disk, and drops them. */
+	disk = mountp->m_disk;
+	ufs_sector_blocks(disk, sector, count, &block, &blocks);
+	error = buf_direct_prepare(disk, block, blocks, 1);
+	if (error == EBUSY)
+		return 0;
+	if (error != 0)
+		return error;
+
+	/* Starts the zeroes a piece at a time. */
+	per_block = disk->d_block_size / UFS_SECTOR_SIZE;
+	for (done = 0; done < count; done += amount) {
+		amount = count - done;
+		if (amount > J3_ORDERED_ZERO_BYTES / UFS_SECTOR_SIZE)
+			amount = J3_ORDERED_ZERO_BYTES / UFS_SECTOR_SIZE;
+		io_stats_record(IO_UFS_WRITE, (uint64_t)amount * UFS_SECTOR_SIZE);
+
+		/* Finishes the pieces in flight when no more may be started. */
+		if (batch->started == J3_ORDERED_ZERO_INFLIGHT)
+			j3_zero_batch_finish(batch);
+		if (batch->error != 0)
+			return batch->error;
+
+		/* A piece of whole disk blocks goes as a request of its own. */
+		error = EINVAL;
+		if (per_block != 0 &&
+		    (sector + done) % per_block == 0 &&
+		    amount % per_block == 0) {
+			error = disk_transfer_data_start(&batch->transfer[batch->started], disk, BIO_WRITE,
+			    (sector + done) / per_block, amount / per_block, j3->ordered_zero, NULL, NULL);
+		}
+		if (error == 0) {
+			batch->started++;
+			continue;
+		}
+
+		/* Any other piece is written and waited for at once. */
+		error = disk_sector_transfer(disk, sector + done, amount, j3->ordered_zero, 1, 1, NULL);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: the stretch's zeroes are written or on their way. */
+	return 0;
+}
+
+/*
  * Brings the closed transaction's ordered runs to the disk before its seal:
- * waits out the page cache's writes in flight over each page run, writes
- * zeroes over the pages no data reached, then writes the buffer cache's
- * dirty lines over every run (the cache runs, and the pages whose bytes
- * went through the file's write).  A transaction a cache run could not be
- * added to has every ordinary dirty line of the disk written.  Runs with
- * the journal lock taken only between the writes; the closed side is the
+ * writes zeroes over the pages no data reached, once no write of the page
+ * cache is in flight over their run, then writes the buffer cache's dirty
+ * lines over every run (the cache runs, and the pages whose bytes went
+ * through the file's write).  A transaction a cache run could not be added
+ * to has every ordinary dirty line of the disk written.  Runs with the
+ * journal lock taken only between the writes; the closed side is the
  * finisher's while closing is set, so the runs hold still.
+ *
+ * The zeroes of many stretches are in flight at once.  The runs they cover
+ * are held (zeroing) until every write in flight is finished, so that no
+ * write of the page cache starts over them meanwhile; a run whose pages
+ * the page cache is writing is waited for only once no run is held, since
+ * the thread writing it may wait for a held one.  Without the record of
+ * the writes in flight, each stretch is written and waited for in turn.
  */
 static int
 j3_ordered_seal_prepare(
 	struct ufs_mount_state *ms,
 	struct mount *mountp)
 {
+	struct ufs_j3_zero_batch *batch;
+	struct ufs_j3_zero_stretch *stretch;
 	struct ufs_ordered *run;
 	struct ufs_j3 *j3;
 	uint64_t sequence;
 	uint64_t sector;
 	uint64_t sectors;
+	uint64_t *counter;
+	uint64_t start;
 	unsigned first;
 	unsigned pages;
 	unsigned page;
@@ -24149,52 +24484,111 @@ j3_ordered_seal_prepare(
 	/* Visits every run of the closed transaction. */
 	j3 = &ms->j3;
 	error = 0;
+	start = sched_ticks();
 	mutex_lock(&j3->lock);
+	batch = j3->ordered_zero_batch;
+	if (batch != NULL) {
+		batch->started = 0;
+		batch->error = 0;
+		batch->stretches = 0;
+	}
 	for (n = 0; n < j3->closed_ordered_count && error == 0; n++) {
 		run = &j3->closed_ordered[n];
 
 		/* Zeroes each stretch of pages no data reached, once no write is in flight over the run. */
 		page = 0;
 		for (;;) {
-			/* Waits out the page cache's writes over the run. */
-			while (ufs_ordered_writing(run)) {
+			/* A write in flight over the run is waited out once no run is held. */
+			if (ufs_ordered_writing(run)) {
+				if (batch != NULL && batch->stretches != 0) {
+					j3_zero_batch_end(j3, batch);
+					error = batch->error;
+					if (error != 0)
+						break;
+					continue;
+				}
 				sequence = waitq_sequence(&j3->ordered_idle);
 				(void)mutex_wait(&j3->lock, &j3->ordered_idle, sequence, 0, 0);
+				continue;
 			}
 
 			/* Finds the next stretch that needs its bytes. */
 			pending = ufs_ordered_unsettled(run, page, &first, &pages);
 			if (!pending)
 				break;
-
-			/* Writes zeroes over it with the lock let go, holding off writers of the run meanwhile. */
 			sector = run->sector + (uint64_t)first * UFS_ORDERED_PAGE_SECTORS;
 			sectors = (uint64_t)pages * UFS_ORDERED_PAGE_SECTORS;
-			run->zeroing = 1;
-			mutex_unlock(&j3->lock);
-			error = j3_ordered_zero(mountp, j3, sector, (uint32_t)sectors);
-			mutex_lock(&j3->lock);
 
-			/* The zeroed pages need nothing more, and are counted. */
-			if (error == 0) {
-				ufs_ordered_settle(run, 1, sector, sectors);
-				j3->stats.seal_zero_pages += pages;
+			/* Without the record, writes the zeroes and waits for them, holding off writers of the run meanwhile. */
+			if (batch == NULL) {
+				run->zeroing = 1;
+				mutex_unlock(&j3->lock);
+				error = j3_ordered_zero(mountp, j3, sector, (uint32_t)sectors);
+				mutex_lock(&j3->lock);
+				if (error == 0) {
+					ufs_ordered_settle(run, 1, sector, sectors);
+					j3->stats.seal_zero_pages += pages;
+					counter = &j3->stats.seal_zero_other;
+					if (j3->closed_kind == J3_CLOSE_INTERVAL)
+						counter = &j3->stats.seal_zero_interval;
+					else if (j3->closed_kind == J3_CLOSE_ROOM)
+						counter = &j3->stats.seal_zero_room;
+					else if (j3->closed_kind == J3_CLOSE_SEALED)
+						counter = &j3->stats.seal_zero_sealed;
+					*counter += pages;
+				}
+				run->zeroing = 0;
+				waitq_wake_all(&j3->ordered_idle);
+				if (error != 0)
+					break;
+				page = first + pages;
+				continue;
 			}
-			run->zeroing = 0;
-			waitq_wake_all(&j3->ordered_idle);
-			if (error != 0)
+
+			/* A full record ends the stretches in flight first. */
+			if (batch->stretches == J3_ORDERED_ZERO_STRETCHES) {
+				j3_zero_batch_end(j3, batch);
+				error = batch->error;
+				if (error != 0)
+					break;
+				continue;
+			}
+
+			/* Holds the run and records the stretch, then starts its zeroes with the lock let go. */
+			run->zeroing = 1;
+			stretch = &batch->stretch[batch->stretches++];
+			stretch->run = n;
+			stretch->pages = pages;
+			stretch->sector = sector;
+			stretch->sectors = sectors;
+			mutex_unlock(&j3->lock);
+			error = j3_zero_batch_start(mountp, j3, batch, sector, (uint32_t)sectors);
+			mutex_lock(&j3->lock);
+			if (error != 0) {
+				if (batch->error == 0)
+					batch->error = error;
 				break;
+			}
 			page = first + pages;
 		}
+	}
 
-		/* Writes the buffer cache's dirty lines over the run. */
-		if (error == 0) {
-			sector = run->sector;
-			sectors = run->sectors;
-			mutex_unlock(&j3->lock);
-			error = j3_ordered_flush_run(mountp, sector, sectors);
-			mutex_lock(&j3->lock);
-		}
+	/* Ends the stretches still in flight, whatever happened. */
+	if (batch != NULL && (batch->stretches != 0 || batch->started != 0)) {
+		j3_zero_batch_end(j3, batch);
+		if (error == 0)
+			error = batch->error;
+	}
+	j3->stats.seal_zero_time_total += kern_ticks_to_us(sched_ticks() - start);
+
+	/* Writes the buffer cache's dirty lines over each run. */
+	for (n = 0; n < j3->closed_ordered_count && error == 0; n++) {
+		run = &j3->closed_ordered[n];
+		sector = run->sector;
+		sectors = run->sectors;
+		mutex_unlock(&j3->lock);
+		error = j3_ordered_flush_run(mountp, sector, sectors);
+		mutex_lock(&j3->lock);
 	}
 	overflow = j3->closed_ordered_overflow;
 	mutex_unlock(&j3->lock);
@@ -24308,9 +24702,11 @@ j3_ordered_release(
 	kern_free(j3->ordered);
 	kern_free(j3->closed_ordered);
 	kern_free(j3->ordered_zero);
+	kern_free(j3->ordered_zero_batch);
 	j3->ordered = NULL;
 	j3->closed_ordered = NULL;
 	j3->ordered_zero = NULL;
+	j3->ordered_zero_batch = NULL;
 	j3->ordered_count = 0;
 	j3->ordered_max = 0;
 	j3->closed_ordered_count = 0;
@@ -24397,13 +24793,17 @@ j3_write_room(
 	int pending;
 	int error;
 
-	/* Without the gate: commits in place while there is no room. */
+	/* Without the gate: commits in place while there is no room, unless the volume stopped. */
 	j3 = &ms->j3;
 	if (!j3->gate) {
 		error = 0;
 		room = j3_room(j3, lba, count, hold);
 		pending = j3_commit_pending(j3);
 		while (!room && pending && error == 0) {
+			if (!j3_writable(ms)) {
+				j3->stats.fallback_refused++;
+				return EROFS;
+			}
 			error = j3_commit_now(ms, mountp);
 			room = j3_room(j3, lba, count, hold);
 			pending = j3_commit_pending(j3);
@@ -25109,6 +25509,23 @@ j3_close_transaction(
 	j3->freed_count = 0;
 	j3->sequence++;
 
+	/* Counts the close by its closer, which the seal's zeroes are counted by too. */
+	j3->closed_kind = j3->close_kind;
+	switch (j3->closed_kind) {
+	case J3_CLOSE_INTERVAL:
+		j3->stats.closes_interval++;
+		break;
+	case J3_CLOSE_ROOM:
+		j3->stats.closes_room++;
+		break;
+	case J3_CLOSE_SEALED:
+		j3->stats.closes_sealed++;
+		break;
+	default:
+		j3->stats.closes_other++;
+		break;
+	}
+
 	/*
 	 * closing marks a commit between its close and the end of its writes:
 	 * the closed side is the finisher's, and the next close waits for it.
@@ -25272,10 +25689,11 @@ j3_finish_commit(
 	if (home_error != 0 && !redo)
 		stop_writing(mountp, "a j3 home block could not be written", home_error);
 
-	/* Notes the longest finish, in microseconds. */
+	/* Notes the longest finish and the time of all, in microseconds. */
 	waited = kern_ticks_to_us(sched_ticks() - start);
 	if (waited > j3->stats.seal_wait_max)
 		j3->stats.seal_wait_max = waited;
+	j3->stats.seal_time_total += waited;
 
 	/* The commit is over, sealed or not; a close waiting for it may go on. */
 	j3->closing = 0;
@@ -25654,13 +26072,15 @@ j3_admit_waiters(
 		j3_used(j3, &used);
 		decision = j3_gate_decide(&j3->geometry, &used, &j3->reserved, &ahead, &waiter->budget, j3->ops_active);
 
-		/* A waiter that does not fit decides for itself: it waits, or closes. */
+		/*
+		 * A waiter that does not fit decides for itself: it waits, or
+		 * closes.  Either way its budget is held back from later begins
+		 * until it looks again.
+		 */
 		if (decision != J3_ADMIT && decision != J3_ADMIT_EMPTY) {
-			if (decision == J3_ADMIT_WAIT) {
-				j3->head_budget = waiter->budget;
-			} else {
+			j3->head_budget = waiter->budget;
+			if (decision != J3_ADMIT_WAIT)
 				waitq_wake_all(&waiter->wake);
-			}
 			break;
 		}
 
@@ -25883,6 +26303,18 @@ j3_op_begin_flags(
 		deadline = 0;
 	}
 
+	/*
+	 * A waiter admitted on its behalf while its own commit failed has
+	 * begun all the same: its handle is in flight and is ended by the
+	 * caller, and the failure is the next commit's or the stop's to
+	 * report.
+	 */
+	if (error != 0 && waiter.admitted) {
+		j3->stats.room_fail_admitted++;
+		error = 0;
+		queued = 0;
+	}
+
 	/* A begin that failed leaves the list. */
 	if (error != 0 && queued)
 		j3_waiter_leave(j3, &waiter);
@@ -25928,8 +26360,8 @@ j3_op_begin(
 }
 
 /*
- * Begins a metadata operation for a caller that holds a lock of the volume
- * (an inode's): begins at once when it can; otherwise lets the lock go
+ * Begins a metadata operation for a caller that holds the inode's lock:
+ * begins at once when it can; otherwise lets the lock go
  * while it waits and takes it again, and reports *relocked so that the
  * caller reads again what the lock protected.
  */
@@ -25939,7 +26371,7 @@ j3_op_begin_relock(
 	struct mount *mountp,
 	enum ufs_j3_op_kind kind,
 	struct ufs_j3_op *op,
-	struct mutex *held,
+	struct inode *inode,
 	int *relocked)
 {
 	int error;
@@ -25957,10 +26389,15 @@ j3_op_begin_relock(
 		return 0;
 	}
 
-	/* Waits with the lock let go, then takes it again. */
-	mutex_unlock(held);
+	/*
+	 * Waits with the lock let go, then takes it again; the file is marked
+	 * meanwhile, since its I/O lock may be held across the wait.
+	 */
+	mutex_unlock(&inode->i_lock);
+	__atomic_add_fetch(&info(inode)->gate_waiting, 1, __ATOMIC_ACQ_REL);
 	error = j3_op_begin_flags(ms, mountp, kind, 0, op);
-	mutex_lock(held);
+	__atomic_sub_fetch(&info(inode)->gate_waiting, 1, __ATOMIC_ACQ_REL);
+	mutex_lock(&inode->i_lock);
 	*relocked = 1;
 
 	/* Reports why the operation could not begin. */
@@ -26159,10 +26596,21 @@ j3_commit(
 	struct ufs_j3 *j3;
 	uint64_t start;
 	uint64_t waited;
+	uint64_t deadline;
+	uint64_t sequence;
+	unsigned kind;
 	int stopped;
 	int closed;
 	int resealed;
 	int error;
+
+	/* The closer the transaction it closes is counted by. */
+	kind = J3_CLOSE_SEALED;
+	if (how == J3_COMMIT_INTERVAL)
+		kind = J3_CLOSE_INTERVAL;
+	else if (how == J3_COMMIT_ROOM)
+		kind = J3_CLOSE_ROOM;
+	deadline = 0;
 
 	/* Writes the new blocks' data back first, so that the seal finds it there. */
 	j3 = &ms->j3;
@@ -26194,18 +26642,42 @@ j3_commit(
 				return 0;
 			}
 
-			/* A closer inside an operation would wait for itself: it closes nothing. */
+			/*
+			 * A closer inside an operation would wait for itself: it
+			 * closes nothing.  A begin admitted on its behalf while it
+			 * closed comes here; a sync inside an operation would report
+			 * durable what is not, and says so once.
+			 */
 			if (j3_op_find(j3) != NULL) {
 				j3->stats.closer_in_op++;
+				if (how == J3_COMMIT_SEALED && j3->stats.closer_in_op_sealed++ == 0) {
+					kern_logf("ufs: %s: a sync inside a metadata operation could not commit it\n",
+						  mountp->m_disk->d_name);
+				}
 				mutex_unlock(&j3->lock);
 				return 0;
 			}
 
-			/* A seal under way: the interval leaves the commit to the next one. */
+			/*
+			 * A seal under way: the interval waits a little for it to
+			 * end, so that the running transaction does not grow until a
+			 * begin runs short of room, and otherwise leaves the commit
+			 * to the next interval.
+			 */
 			if (j3->closing) {
 				if (how == J3_COMMIT_INTERVAL) {
-					mutex_unlock(&j3->lock);
-					return 0;
+					if (deadline == 0)
+						deadline = sched_ticks() + kern_ms_to_ticks(J3_INTERVAL_SEAL_WAIT_MS);
+					if (sched_ticks() >= deadline) {
+						j3->stats.interval_skip_closing++;
+						mutex_unlock(&j3->lock);
+						return 0;
+					}
+					sequence = waitq_sequence(&j3->commit_idle);
+					(void)mutex_wait(&j3->lock, &j3->commit_idle, sequence, deadline, 0);
+					if (!j3->closing)
+						j3->stats.interval_seal_waits++;
+					continue;
 				}
 				j3_commit_wait(j3);
 				continue;
@@ -26214,6 +26686,8 @@ j3_commit(
 			/* Another closer: the interval and a begin give way, a sync waits. */
 			if (j3->drain) {
 				if (how != J3_COMMIT_SEALED) {
+					if (how == J3_COMMIT_INTERVAL)
+						j3->stats.interval_skip_drain++;
 					mutex_unlock(&j3->lock);
 					return 0;
 				}
@@ -26264,7 +26738,9 @@ j3_commit(
 		if (!stopped) {
 			if (j3->closed_descriptor != NULL)
 				resealed = 1;
+			j3->close_kind = kind;
 			error = j3_close_transaction(ms, mountp, &closed);
+			j3->close_kind = J3_CLOSE_OTHER;
 		}
 
 		/* Lets the closers that wait go on, and admits the waiters into the next transaction. */
@@ -28046,10 +28522,10 @@ j3_reclaim_main(
 	int error;
 
 	/* The mount the worker serves, whose state lives until the worker says it ended. */
-	ms = argument;
+	worker = argument;
+	ms = worker->ms;
 	j3 = &ms->j3;
 	mutex_lock(&j3->lock);
-	worker = j3->worker;
 	mountp = j3->mountp;
 
 	/* Reclaims until asked to end. */
@@ -28168,11 +28644,12 @@ j3_worker_start(
 	waitq_init(&worker->done, "ufs reclaim worker end");
 
 	/* Two references: the worker's and the teardown's. */
+	worker->ms = ms;
 	worker->refs = 2U;
 	worker->exited = 0;
 
-	/* Creates the thread, which reads the control block from the journal. */
-	error = kthread_create(j3_reclaim_main, ms, SCHED_PRIORITY_DEFAULT, &thread);
+	/* Creates the thread, which is handed the control block. */
+	error = kthread_create(j3_reclaim_main, worker, SCHED_PRIORITY_DEFAULT, &thread);
 	if (error != 0) {
 		kern_free(worker->staging);
 		kern_free(worker->owner);
@@ -28639,9 +29116,15 @@ j3_close(
 		stopped = !j3_writable(ms);
 	}
 
-	/* Takes the hook and the worker off, and closes the gate. */
+	/*
+	 * Takes the hook and the worker off, and closes the gate; for an
+	 * unmount, a stop that came meanwhile (a hook's commit under way) is
+	 * a stop too.
+	 */
 	j3_teardown(ms);
 	j3_gate_close(ms);
+	if (commit && !j3_writable(ms))
+		stopped = 1;
 
 	/* A stopped volume discards both transactions, the commit's unmount failing while lines stay in use. */
 	if (stopped && j3->active && j3->ranges != NULL) {

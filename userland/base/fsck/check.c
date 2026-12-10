@@ -727,11 +727,14 @@ fsck_pass_maps(
 
 	/*
 	 * A volume the kernel marked as needing a check (it crashed without a
-	 * journal) has the mark cleared once checked: the kernel then trusts
-	 * the steps a crash left half done again.
+	 * journal) has the mark cleared once checked and every problem found
+	 * repaired: the kernel then trusts the steps a crash left half done
+	 * again.  A problem left keeps the mark.
 	 */
 	flags = fsck_get32(volume, volume->super_raw, UFS_FS_FLAGS);
-	if ((flags & UFS_FS_FLAG_CHECK_NEEDED) != 0) {
+	if ((flags & UFS_FS_FLAG_CHECK_NEEDED) != 0 && volume->problems != volume->repairs) {
+		fsck_problem(volume, 0, "the volume is marked as needing a check; the mark is kept while problems are left");
+	} else if ((flags & UFS_FS_FLAG_CHECK_NEEDED) != 0) {
 		fsck_problem(volume, 1, "the volume is marked as needing a check; the mark is cleared");
 		if (volume->repair) {
 			fsck_put32(volume, volume->super_raw, UFS_FS_FLAGS, flags & ~UFS_FS_FLAG_CHECK_NEEDED);
