@@ -180,6 +180,7 @@ ssh_channel_open(
 	slot->state = SSH_CHANNEL_OPENING;
 	slot->local_window = window_size;
 	slot->window_size = window_size;
+	slot->local_consumed = 0;
 	slot->user = NULL;
 
 	/* Writes the open request: type, our number, the window, the largest data packet we accept, the type's data. */
@@ -283,6 +284,7 @@ ssh_channel_accept_open(
 	slot->remote_id = sender;
 	slot->local_window = SSH_CHANNEL_WINDOW;
 	slot->window_size = SSH_CHANNEL_WINDOW;
+	slot->local_consumed = 0;
 	slot->remote_window = window;
 	slot->remote_packet = packet;
 	if (slot->remote_packet > SSH_CHANNEL_PACKET)
@@ -384,6 +386,7 @@ ssh_channel_take_open(
 	slot->remote_id = sender;
 	slot->local_window = window_size;
 	slot->window_size = window_size;
+	slot->local_consumed = 0;
 	slot->remote_window = window;
 	slot->remote_packet = packet;
 	if (slot->remote_packet > SSH_CHANNEL_PACKET)
@@ -780,11 +783,14 @@ ssh_channel_send_room(
 
 /*
  * Tells the channel that the program has consumed size received bytes
- * (written them on), and, when the local window has fallen below half of
- * window_size, appends WINDOW_ADJUST bringing it back to window_size.
+ * (written them on), and, once the bytes consumed since the last
+ * adjustment reach half of window_size, appends WINDOW_ADJUST giving
+ * exactly those bytes back.
  *
  * Telling it that nothing was consumed (size 0) changes nothing, and a
- * channel that is not open needs no more room.
+ * channel that is not open needs no more room.  The window is never given
+ * back for bytes the program still keeps: the peer then sends no more
+ * than the program has room for.
  */
 void
 ssh_channel_consumed(
@@ -792,7 +798,7 @@ ssh_channel_consumed(
 	size_t size,
 	struct ssh_buf *out)
 {
-	uint32_t amount;
+	uint32_t kept;
 	int error;
 
 	/* Nothing consumed means nothing to give back. */
@@ -803,30 +809,47 @@ ssh_channel_consumed(
 	if (channel->state != SSH_CHANNEL_OPEN)
 		return;
 
-	/* The window is still more than half full: the peer has room. */
-	if (channel->local_window >= channel->window_size / 2U)
+	/*
+	 * Works out how many received bytes the program still keeps: what the
+	 * window lacks, less what was already consumed and waits to be given
+	 * back.  None are kept when the counts do not add up.
+	 */
+	kept = 0;
+	if (channel->local_window <= channel->window_size &&
+	    channel->local_consumed <= channel->window_size - channel->local_window)
+		kept = channel->window_size - channel->local_window - channel->local_consumed;
+
+	/* Counts the consumed bytes, never more than the program keeps. */
+	if (size > kept)
+		size = kept;
+	channel->local_consumed += (uint32_t)size;
+
+	/* Nothing waits to be given back. */
+	if (channel->local_consumed == 0)
 		return;
 
-	/* Does nothing when the output has already failed. */
+	/* Less than half of the window is consumed: it is given back later, in one message. */
+	if (channel->local_consumed < channel->window_size / 2U)
+		return;
+
+	/* Does nothing when the output has already failed; the consumed bytes wait for the next call. */
 	error = ssh_buf_error(out);
 	if (error != 0)
 		return;
 
-	/* Works out how much brings the window back to its full size. */
-	amount = channel->window_size - channel->local_window;
-
-	/* Writes the adjustment. */
+	/* Writes the adjustment: exactly the bytes consumed since the last one. */
 	ssh_buf_put_u8(out, SSH_MSG_CHANNEL_WINDOW_ADJUST);
 	ssh_buf_put_u32(out, channel->remote_id);
-	ssh_buf_put_u32(out, amount);
+	ssh_buf_put_u32(out, channel->local_consumed);
 
-	/* Keeps the window as it was when the message could not be queued. */
+	/* Keeps the counts as they were when the message could not be queued. */
 	error = ssh_buf_error(out);
 	if (error != 0)
 		return;
 
-	/* The peer now has the full window again. */
-	channel->local_window = channel->window_size;
+	/* The peer may send the consumed bytes again; none wait to be given back. */
+	channel->local_window += channel->local_consumed;
+	channel->local_consumed = 0;
 }
 
 /*
@@ -1528,6 +1551,7 @@ reset_slot(
 	channel->remote_window = 0;
 	channel->remote_packet = 0;
 	channel->window_size = 0;
+	channel->local_consumed = 0;
 	channel->eof_sent = 0;
 	channel->eof_received = 0;
 	channel->close_sent = 0;

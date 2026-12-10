@@ -477,6 +477,19 @@ sshd_forward_data(
 	    entry->socket >= 0 &&
 	    extended == 0 &&
 	    !entry->client_ended) {
+		/*
+		 * Removes the bytes already written when the new ones would not
+		 * fit beside them: the bytes not yet written are never more than
+		 * the window, but the written ones still before them may be up
+		 * to half a window more.
+		 */
+		if (entry->queue_offset > 0 &&
+		    size > SSHD_FORWARD_QUEUE_MAX - entry->queue.size) {
+			ssh_buf_consume(&entry->queue, entry->queue_offset);
+			entry->queue_offset = 0;
+		}
+
+		/* Queues the bytes for the socket. */
 		ssh_buf_put_bytes(&entry->queue, data, size);
 		status = ssh_buf_error(&entry->queue);
 		if (status != 0)
