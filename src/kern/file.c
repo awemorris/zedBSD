@@ -178,6 +178,7 @@ static int file_io_regular_locks_reacquire(struct file_io *io);
 static void file_io_regular_locks_drop(struct file_io *io);
 static ssize_t file_io_once(struct file *file, enum file_io_kind kind, void *buffer, size_t length, off_t offset, unsigned internal_flags);
 static int file_open_lookup_or_create(struct cwdinfo *context, const struct ucred *cred, const char *path, int flags, mode_t mode, struct path *found);
+static int file_open_create_locked(const struct path *parent, const struct componentname *last, const struct ucred *cred, int flags, mode_t mode, struct path *found);
 
 /*
  * Reserves fixed-size formatting through an existing FAT file description.
@@ -601,10 +602,7 @@ file_open_lookup_or_create(
 	struct path *found)
 {
 	struct path parent;
-	struct inode *collision;
-	struct inode *inode;
 	struct componentname last;
-	struct inode_creation_request request;
 	char storage[NAME_MAX + 1U];
 	unsigned namei_flags;
 	int error;
@@ -624,6 +622,8 @@ file_open_lookup_or_create(
 			path_release(found);
 			return EEXIST;
 		}
+
+		/* Succeeded: the lookup's reference is the caller's. */
 		return 0;
 	}
 
@@ -639,66 +639,89 @@ file_open_lookup_or_create(
 	if (error != 0)
 		return error;
 
-	/* The checks and the creation below are one namespace transaction. */
+	/* The checks and the creation are one namespace transaction. */
 	mount_vfs_transaction_enter(parent.p_mount);
+
+	/* Creates the file unless the name is taken or the flags forbid it. */
+	error = file_open_create_locked(&parent, &last, cred, flags, mode,
+	    found);
+
+	/* Ends the transaction whatever the creation reported. */
+	mount_vfs_transaction_leave(parent.p_mount);
+
+	/* Drops the directory; a created file holds its own reference. */
+	path_release(&parent);
+
+	/* Reports the failure. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded. */
+	return 0;
+}
+
+/*
+ * Creates the regular file an open asks for in its directory.
+ *
+ * The caller holds the namespace transaction.  EEXIST from the creation is
+ * a name another creation made after the caller's lookup, and is reported
+ * unchanged.
+ */
+static int
+file_open_create_locked(
+	const struct path *parent,
+	const struct componentname *last,
+	const struct ucred *cred,
+	int flags,
+	mode_t mode,
+	struct path *found)
+{
+	struct inode *collision;
+	struct inode *inode;
+	struct inode_creation_request request;
+	int error;
 
 	/* Builds the owner and mode a caller's creation gives the file. */
 	if (cred != NULL) {
-		error = inode_creation_request_user(parent.p_inode, cred,
+		error = inode_creation_request_user(parent->p_inode, cred,
 		    INODE_REG, mode, 0, NULL, &request);
 		if (error != 0)
-			goto leave;
+			return error;
 	}
 
 	/* A name that differs only in case is taken where the filesystem folds case. */
-	error = inode_lookup_casefold(parent.p_inode, &last, &collision);
+	error = inode_lookup_casefold(parent->p_inode, last, &collision);
 	if (error == 0) {
 		inode_release(collision);
-		error = EEXIST;
-		goto leave;
+		return EEXIST;
 	}
 
 	/* Any other failure of that lookup fails the open. */
 	if (error != ENOENT && error != EOPNOTSUPP)
-		goto leave;
+		return error;
 
 	/* Without O_CREAT the name stays missing. */
-	if ((flags & O_CREAT) == 0) {
-		error = ENOENT;
-		goto leave;
-	}
+	if ((flags & O_CREAT) == 0)
+		return ENOENT;
 
 	/* The regular file a creation makes cannot take O_DIRECT; nothing is created. */
-	if ((flags & O_DIRECT) != 0) {
-		error = EINVAL;
-		goto leave;
-	}
+	if ((flags & O_DIRECT) != 0)
+		return EINVAL;
 
 	/* Builds the owner and mode a kernel creation gives the file. */
 	if (cred == NULL) {
 		error = inode_creation_request_system(INODE_REG, mode, 0, 0,
 		    0, &request);
 		if (error != 0)
-			goto leave;
+			return error;
 	}
 
-	/*
-	 * Creates the file.  EEXIST here is a name another creation made after
-	 * the lookup above, and is reported to the caller unchanged.
-	 */
-	error = inode_create(parent.p_inode, &last, &request, &inode);
-	if (error == 0) {
-		path_set(found, parent.p_mount, inode);
-		inode_release(inode);
-	}
-
-leave:
-	mount_vfs_transaction_leave(parent.p_mount);
-	path_release(&parent);
-
-	/* Reports the failure. */
+	/* Creates the file and hands its path to the caller. */
+	error = inode_create(parent->p_inode, last, &request, &inode);
 	if (error != 0)
 		return error;
+	path_set(found, parent->p_mount, inode);
+	inode_release(inode);
 
 	/* Succeeded. */
 	return 0;
