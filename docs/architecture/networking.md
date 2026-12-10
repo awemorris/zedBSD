@@ -212,6 +212,14 @@ the end of the grace; it only gives up its address and waits for its
 carrier.  Routes `networkd` did not record (an administrator's, a static
 configuration's) are left alone.
 
+What a wired lease carries is read when the lease is obtained: the default
+route `dhcpc` put in and the resolver it wrote for the interface.  When the
+table or `/etc/resolv.conf` no longer shows them as that lease's (the
+default of an interface that did not carry it was withdrawn, or another
+lease wrote the file since), they are made from the lease `dhcpc` recorded
+for the interface, so that an interface that takes the default over later
+brings its own router and name servers with it.
+
 ### 2.3 Daemon IPC (`/run/networkd.sock`)
 
 `networkd` listens on a UNIX domain socket at `/run/networkd.sock`. Clients such
