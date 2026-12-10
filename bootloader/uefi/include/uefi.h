@@ -65,6 +65,7 @@
 
 /* The file open mode and attribute the loader uses. */
 #define EFI_FILE_MODE_READ 0x0000000000000001ULL
+#define EFI_FILE_MODE_WRITE 0x0000000000000002ULL
 #define EFI_FILE_DIRECTORY 0x0000000000000010ULL
 
 /* How AllocatePages chooses the pages. */
@@ -394,20 +395,22 @@ typedef EFI_STATUS(EFIAPI *EFI_FILE_SET_POSITION)(struct efi_file_protocol *,
 						  UINT64);
 typedef EFI_STATUS(EFIAPI *EFI_FILE_GET_INFO)(struct efi_file_protocol *,
 					      const EFI_GUID *, UINTN *, void *);
+typedef EFI_STATUS(EFIAPI *EFI_FILE_DELETE)(struct efi_file_protocol *);
+typedef EFI_STATUS(EFIAPI *EFI_FILE_FLUSH)(struct efi_file_protocol *);
 
 /* An open file or directory of a volume. */
 typedef struct efi_file_protocol {
 	UINT64 Revision;
 	EFI_FILE_OPEN Open;
 	EFI_FILE_CLOSE Close;
-	void *Delete;
+	EFI_FILE_DELETE Delete;
 	EFI_FILE_READ Read;
 	void *Write;
 	void *GetPosition;
 	EFI_FILE_SET_POSITION SetPosition;
 	EFI_FILE_GET_INFO GetInfo;
 	void *SetInfo;
-	void *Flush;
+	EFI_FILE_FLUSH Flush;
 	void *OpenEx;
 	void *ReadEx;
 	void *WriteEx;
