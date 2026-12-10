@@ -672,6 +672,8 @@ struct ufs_j3_stats {
 	uint64_t seal_flush_wait_time_total;
 	uint64_t seal_flush_request_time_total;
 	uint64_t seal_flush_busy_waits;
+	/* The writes and freed blocks refused, with the volume stopped, because the transaction had no physical room left (P4). */
+	uint64_t physical_refused;
 };
 
 /*
@@ -824,9 +826,9 @@ struct ufs_j3 {
 
 	/*
 	 * A descriptor of the largest size, taken when the journal opens,
-	 * which a close takes when the kernel has no memory for one: a change
-	 * whose undoing finds the transaction full commits in place, and that
-	 * commit must not need fresh memory.  spare_descriptor_busy is set
+	 * which a close takes when the kernel has no memory for one, so that
+	 * a commit goes through while memory is short (the mount's and the
+	 * unmount's commits in place among them).  spare_descriptor_busy is set
 	 * while the running or the closed transaction holds it.  Under the
 	 * journal lock.
 	 */
@@ -24162,8 +24164,10 @@ j3_freed_test(
  * of it until the commit is durable (j3_content_freed).  Every block is
  * kept: the set's room is a dimension of the operations' budgets
  * (ufs-j3-gate.h).  A set that has no room left for a block freed past a
- * budget or outside an operation commits the transaction in place first,
- * as j3_write_room() does; a stopped volume tracks nothing more.  The
+ * budget or outside an operation stops the volume's writes, as
+ * j3_write_room() does, and the block is not tracked: nothing is sealed
+ * any more.  Without the gate the transaction is committed in place
+ * first, as before the gate.  A stopped volume tracks nothing more.  The
  * caller holds the mount lock.
  */
 static void
@@ -24173,7 +24177,6 @@ j3_freed_add(
 {
 	struct ufs_j3 *j3;
 	unsigned slot;
-	int counted;
 	int known;
 	int error;
 
@@ -24197,12 +24200,24 @@ j3_freed_add(
 		return;
 	}
 
-	/* Charges the entry, or makes room for it by a commit in place. */
-	error = 0;
-	counted = 0;
-	if (j3->gate)
+	/* Charges the entry; past the physical room the volume stops. */
+	if (j3->gate) {
 		error = j3_charge(j3, 0, 0, 1, 0, 0);
-	else if (j3->freed_count >= j3->freed_max / 2U)
+		if (error == EAGAIN) {
+			if (j3_writable(ms) && j3->mountp != NULL) {
+				j3->stats.physical_refused++;
+				stop_writing(j3->mountp, "a j3 transaction had no room left for a freed block", EIO);
+			} else {
+				j3->stats.fallback_refused++;
+			}
+			mutex_unlock(&j3->lock);
+			return;
+		}
+	}
+
+	/* Without the gate, makes room by a commit in place. */
+	error = 0;
+	if (!j3->gate && j3->freed_count >= j3->freed_max / 2U)
 		error = EAGAIN;
 	while (error == EAGAIN) {
 		/* Nothing is sealed after a stop: the block is not tracked. */
@@ -24212,27 +24227,17 @@ j3_freed_add(
 			return;
 		}
 
-		/* Counts the commit in place once, by whether an operation is in flight. */
-		if (!counted) {
-			if (j3_op_find(j3) != NULL)
-				j3->stats.fallback_commit_op++;
-			else
-				j3->stats.fallback_commit_outside++;
-			counted = 1;
-		}
-
 		/* Commits in place; a commit that failed leaves the block untracked, as before. */
+		j3->stats.fallback_commit_outside++;
 		error = j3_commit_now(ms, ms->j3.mountp);
 		if (error != 0) {
 			mutex_unlock(&j3->lock);
 			return;
 		}
 
-		/* Charges again in the next transaction. */
+		/* Looks again in the next transaction. */
 		error = 0;
-		if (j3->gate)
-			error = j3_charge(j3, 0, 0, 1, 0, 0);
-		else if (j3->freed_count >= j3->freed_max / 2U)
+		if (j3->freed_count >= j3->freed_max / 2U)
 			error = EAGAIN;
 	}
 
@@ -25158,12 +25163,14 @@ j3_commit_pending(
  * Makes room in the running transaction for a write of count sectors at
  * lba and charges it (j3_charge): a range the transaction holds takes no
  * more.  A write that would take the transaction past its physical room
- * commits it in place first, splitting the operations in flight, which
- * the gate's budgets keep for writes past a budget or outside an
- * operation (counted); a stopped volume refuses that commit (EROFS),
- * since nothing is sealed after a stop.  Without the gate the transaction
- * is committed in place whenever it has no room, as it was before the
- * gate.  The journal lock is held, and the mount lock when the volume may
+ * is refused and stops the volume's writes (EIO): the transaction is
+ * never committed in the middle of the operations in flight, and the
+ * budgets and the spare room are meant to leave no such write.  An empty
+ * transaction takes the write however large it is; a stopped volume
+ * refuses it (EROFS), since nothing is sealed after a stop.  Without the
+ * gate (the mount's and the unmount's steps, no operation in flight) the
+ * transaction is committed in place whenever it has no room, as it was
+ * before the gate.  The journal lock is held, and the mount lock when the volume may
  * be changing.
  */
 static int
@@ -25177,7 +25184,6 @@ j3_write_room(
 {
 	struct ufs_j3 *j3;
 	uint32_t sectors;
-	int counted;
 	int present;
 	int room;
 	int pending;
@@ -25216,9 +25222,8 @@ j3_write_room(
 	sectors = count;
 	if (hold)
 		sectors = 0;
-	counted = 0;
 	error = j3_charge(j3, sectors, 1, 0, content, 0);
-	while (error == EAGAIN) {
+	if (error == EAGAIN) {
 		/* Nothing is sealed after a stop, so no room is made. */
 		if (!j3_writable(ms)) {
 			j3->stats.fallback_refused++;
@@ -25229,23 +25234,12 @@ j3_write_room(
 		pending = j3_commit_pending(j3);
 		if (!pending) {
 			error = j3_charge(j3, sectors, 1, 0, content, 1);
-			break;
+		} else {
+			/* Anything else past the physical room stops the volume's writes. */
+			j3->stats.physical_refused++;
+			stop_writing(mountp, "a j3 transaction had no room left for a write", EIO);
+			return EIO;
 		}
-
-		/* Counts the commit in place once for the write, by whether an operation is in flight. */
-		if (!counted) {
-			if (j3_op_find(j3) != NULL)
-				j3->stats.fallback_commit_op++;
-			else
-				j3->stats.fallback_commit_outside++;
-			counted = 1;
-		}
-
-		/* Commits in place, then charges again. */
-		error = j3_commit_now(ms, mountp);
-		if (error != 0)
-			return error;
-		error = j3_charge(j3, sectors, 1, 0, content, 0);
 	}
 
 	/* Reports why the write's room could not be charged. */
@@ -25365,7 +25359,7 @@ j3_write(
 	if (ordered)
 		j3_ordered_settle_all(j3, lba, count);
 
-	/* Charges the write's new room, or makes room by a commit in place. */
+	/* Charges the write's new room; past the physical room the volume stops (without the gate, a commit in place makes room). */
 	error = j3_write_room(ms, mountp, lba, count, hold, content);
 
 	/* Reports why the transaction could not make room. */
