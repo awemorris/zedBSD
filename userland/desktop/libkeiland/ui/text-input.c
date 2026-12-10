@@ -526,6 +526,46 @@ kl_ui_window_input(
 }
 
 /*
+ * Gives a window's pointer motion (KL_WINDOW_MOTION) or the pointer's
+ * leaving (KL_WINDOW_LEAVE) to the widgets, as kl_ui_window_input does, and
+ * reports 1 when the next frame draws differently for it, 0 when it does
+ * not (the same widget, or none, under the pointer) or for another kind.
+ */
+int
+keiui_ui_window_pointer(
+	struct kl_ui *ui,
+	const struct kl_window_event *pixels)
+{
+	unsigned scale;
+	double factor;
+	double x;
+	double y;
+	int changed;
+
+	/* The place in units, over the window's scale (the same at 100 %). */
+	keiui_ui_mark_window_input(ui);
+	x = pixels->x;
+	y = pixels->y;
+	scale = keiui_ui_scale(ui);
+	if (scale != KL_SCALE_BASE) {
+		factor = (double)KL_SCALE_BASE / (double)scale;
+		x = pixels->x * factor;
+		y = pixels->y * factor;
+	}
+
+	/* The motion, or the leaving; any other kind is not this function's. */
+	changed = 0;
+	if (pixels->kind == KL_WINDOW_MOTION) {
+		changed = kl_ui_pointer_motion(ui, x, y);
+	} else if (pixels->kind == KL_WINDOW_LEAVE) {
+		changed = kl_ui_pointer_leave(ui);
+	}
+
+	/* Reports whether the next frame shows it. */
+	return changed;
+}
+
+/*
  * Asks for a window's text input while the focused widget of the frame
  * shown takes text, and tells where its caret is, after each frame.  It
  * also ties the input to the window, whose clipboard the text widgets'

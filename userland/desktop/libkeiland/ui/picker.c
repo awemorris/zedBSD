@@ -17,9 +17,14 @@
  * parent's title bar where the compositor has sheets.  Its objects live on
  * the application's default queue, so its input, configures and frames
  * run while the application dispatches that queue.  The window wakes the
- * picker after the events that queued its input; the picker draws at most
- * once a frame and keeps asking for frames while the grid glides or
- * thumbnails in sight are still being made by its thread.
+ * picker after the events that queued its input, its configures and the
+ * buffers the compositor gives back; the picker draws only when something
+ * it shows changed (an input that changes it, a new size or scale, the
+ * model) and at most once a frame: each frame shown asks for a frame
+ * callback, and the next waits for it.  It keeps asking for frames while
+ * the list loads, the grid glides or thumbnails in sight are still being
+ * made by its thread.  A buffer given back, or a pointer's motion that
+ * lights no other widget, draws nothing.
  *
  * The list is the library's metadata, asked for once when the picker
  * opens without waiting for it (kl_system_media_list_begin, ws157-p014):
@@ -78,7 +83,7 @@ struct kl_media_picker {
 	 * The frame: its pixels and size, the scale it is drawn at (the
 	 * window's, which follows the compositor's) and its size in the
 	 * canvas's units, the canvas over them, the style, the frame asked
-	 * for, and whether another is due.
+	 * for and when, and whether another is due.
 	 */
 	uint32_t *pixels;
 	uint32_t width;
@@ -90,7 +95,11 @@ struct kl_media_picker {
 	int canvas_made;
 	struct kl_style style;
 	struct wl_callback *frame;
+	uint64_t frame_asked_us;
 	int dirty;
+
+	/* The pointer's buttons held over the window, while which each motion draws (a held widget may follow it). */
+	unsigned buttons_held;
 
 	/* The answer's delivery, and who hears it. */
 	struct wl_callback *telling;
@@ -106,6 +115,8 @@ static void picker_list_begin(struct kl_media_picker *picker);
 static void picker_list_poll(struct kl_media_picker *picker);
 static void picker_list_end(struct kl_media_picker *picker);
 static void picker_woken(void *data);
+static void picker_event(struct kl_media_picker *picker, const struct kl_window_event *event);
+static int picker_resized(const struct kl_media_picker *picker);
 static void picker_sheet(struct kl_media_picker *picker);
 static void picker_glass(struct kl_media_picker *picker);
 static void picker_glass_panels(struct kl_media_picker *picker);
@@ -220,8 +231,9 @@ kl_media_picker_open(
 		return NULL;
 	}
 
-	/* It wakes the picker for its input. */
+	/* It wakes the picker for its input; the first frame is due once it is configured. */
 	keiui_window_set_notify(picker->window, picker_woken, picker);
+	picker->dirty = 1;
 
 	/* Over a parent it is a sheet under the parent's title bar where the compositor has sheets. */
 	if (parent != NULL)
@@ -376,25 +388,28 @@ picker_list_end(
 	picker->list_request = 0U;
 }
 
-/* The window's input is queued, its configure came or a buffer came back: carries out the input and draws. */
+/*
+ * The window's input is queued, its configure came or a buffer came back:
+ * carries out the input and draws when something changed and the
+ * compositor took the frame shown last.
+ */
 static void
 picker_woken(
 	void *data)
 {
 	struct kl_media_picker *picker;
 	struct kl_window_event event;
+	uint64_t now_us;
+	int resized;
 	int taken;
 
-	/* Each input queued, given to the widgets; the close button cancels. */
+	/* Each input queued. */
 	picker = data;
 	for (;;) {
 		taken = kl_window_take(picker->window, &event);
 		if (!taken)
 			break;
-		picker->dirty = 1;
-		taken = kl_ui_window_input(picker->ui, &event);
-		if (!taken && event.kind == KL_WINDOW_CLOSE)
-			keiui_picker_cancel(&picker->model);
+		picker_event(picker, &event);
 	}
 
 	/* An answer closes the window. */
@@ -403,9 +418,97 @@ picker_woken(
 		return;
 	}
 
-	/* A frame now, unless one is asked for already (it draws then). */
-	if (picker->frame == NULL)
-		picker_draw(picker);
+	/* A configure that changed the size or the scale is drawn. */
+	resized = picker_resized(picker);
+	if (resized)
+		picker->dirty = 1;
+
+	/* Nothing changed (a buffer came back): nothing to draw. */
+	if (!picker->dirty)
+		return;
+
+	/* A frame asked for draws then, unless the compositor has not answered for long. */
+	if (picker->frame != NULL) {
+		now_us = kl_clock_us();
+		if (now_us - picker->frame_asked_us < KEIUI_PACE_WATCHDOG_US)
+			return;
+		wl_callback_destroy(picker->frame);
+		picker->frame = NULL;
+	}
+
+	/* A frame now. */
+	picker_draw(picker);
+}
+
+/* Gives one input of the window to the widgets; the close button cancels. */
+static void
+picker_event(
+	struct kl_media_picker *picker,
+	const struct kl_window_event *event)
+{
+	int changed;
+	int taken;
+
+	/*
+	 * A pointer's motion, or its leaving, draws only when it lights or
+	 * darkens a widget, or while a button is held (a held widget may follow
+	 * it).  Leaving ends the buttons held: their releases go elsewhere.
+	 */
+	if (event->kind == KL_WINDOW_MOTION || event->kind == KL_WINDOW_LEAVE) {
+		changed = keiui_ui_window_pointer(picker->ui, event);
+		if (changed || picker->buttons_held != 0U)
+			picker->dirty = 1;
+		if (event->kind == KL_WINDOW_LEAVE)
+			picker->buttons_held = 0U;
+		return;
+	}
+
+	/* The buttons held, for the motions while one is. */
+	if (event->kind == KL_WINDOW_BUTTON) {
+		if (event->pressed) {
+			picker->buttons_held++;
+		} else if (picker->buttons_held != 0U) {
+			picker->buttons_held--;
+		}
+	}
+
+	/* Any other input may change the window. */
+	picker->dirty = 1;
+
+	/* The widgets' input; the close button cancels. */
+	taken = kl_ui_window_input(picker->ui, event);
+	if (!taken && event->kind == KL_WINDOW_CLOSE)
+		keiui_picker_cancel(&picker->model);
+}
+
+/* Tells whether the window's size or scale is not the one the last frame was drawn at (or none was drawn). */
+static int
+picker_resized(
+	const struct kl_media_picker *picker)
+{
+	unsigned scale;
+
+	/* Nothing to draw before the first configure. */
+	if (picker->window == NULL || !picker->window->configured)
+		return 0;
+
+	/* No frame yet. */
+	if (!picker->canvas_made)
+		return 1;
+
+	/* Another size in pixels. */
+	if (picker->window->pixel_width != picker->width)
+		return 1;
+	if (picker->window->pixel_height != picker->height)
+		return 1;
+
+	/* Another scale. */
+	scale = kl_window_scale(picker->window);
+	if (scale != picker->scale)
+		return 1;
+
+	/* Reports the frame's size and scale unchanged. */
+	return 0;
 }
 
 /* Draws a frame when one is due and shows it, asking for the next while something moves. */
@@ -452,12 +555,18 @@ picker_draw(
 		return;
 	}
 
-	/* The next frame asked for while something moves or thumbnails are coming. */
+	/*
+	 * The frame callback asked for with the frame shown: the next frame
+	 * waits for it, so that the picker draws at most once a frame of the
+	 * compositor's, and is drawn then while something moves or thumbnails
+	 * are coming.
+	 */
 	asked = 0;
-	if (again && picker->frame == NULL) {
+	if (picker->frame == NULL) {
 		picker->frame = wl_surface_frame(kl_window_surface(picker->window));
 		if (picker->frame != NULL) {
 			(void)wl_callback_add_listener(picker->frame, &picker_frame_listener, picker);
+			picker->frame_asked_us = kl_clock_us();
 			asked = 1;
 		}
 	}
