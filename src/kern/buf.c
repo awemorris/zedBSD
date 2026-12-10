@@ -547,7 +547,8 @@ static void drop_caller_reference(struct buf *buffer);
 static int read_buffer(struct buf *buffer);
 static int acquire_line(struct disk *disk, uint64_t block, int read_data, struct buf **result);
 static int reference_line(struct disk *disk, uint64_t block, int needed, struct buf **result);
-static void relieve_needed_line(struct disk *disk, size_t line_bytes);
+static void relieve_needed_line(struct disk *disk, size_t line_bytes, int *writeback_failed);
+static struct buf *relief_dirty_reference(struct disk *disk);
 static int transfer_run(struct disk *disk, uint64_t block, uint64_t remaining, void *data, int write, uint32_t *transferred, const struct io_context *context);
 static int transfer_run_lines(struct disk *disk, uint64_t block, uint64_t remaining, void *data, int write, uint32_t *transferred, const struct io_context *context, struct buf **lines, uint64_t *generations, uint64_t *pages, unsigned limit, int prefetch);
 static void run_record(int prefetch, enum io_stat_event event, uint64_t bytes);
@@ -3232,10 +3233,12 @@ reference_line(
 	struct kern_pmem memory;
 	int pressed;
 	unsigned relief;
+	int writeback_failed;
 
 	candidate = NULL;
 	pressed = 0;
 	relief = 0;
+	writeback_failed = 0;
 
 	/* Rejects a missing disk or result, or a disk without a block size. */
 	if (disk == NULL || result == NULL || disk->d_block_size == 0)
@@ -3304,7 +3307,7 @@ reference_line(
 			/* A needed line refused a header even under pressure makes memory and looks again, a bounded number of times. */
 			if (candidate == NULL && needed && relief < BUF_NEEDED_RELIEF_TRIES) {
 				relief++;
-				relieve_needed_line(disk, (size_t)line_bytes);
+				relieve_needed_line(disk, (size_t)line_bytes, &writeback_failed);
 				continue;
 			}
 
@@ -3334,7 +3337,7 @@ reference_line(
 			/* A needed line refused memory even under pressure makes memory and looks again, a bounded number of times. */
 			if (error == ENOMEM && needed && relief < BUF_NEEDED_RELIEF_TRIES) {
 				relief++;
-				relieve_needed_line(disk, (size_t)line_bytes);
+				relieve_needed_line(disk, (size_t)line_bytes, &writeback_failed);
 				continue;
 			}
 
@@ -3391,18 +3394,22 @@ reference_line(
  * commit holds the mount's), so nothing here waits for a file's pages to
  * be written: the line written back is one of the disk the caller writes
  * itself, and the wait ends on time when the worker, which frees private
- * pages to swap first, is held up writing a file.  A caller that owns the
- * VM metadata lock, which the worker needs, or that runs before threads,
- * does not wait.
+ * pages to swap first, is held up writing a file.  A write-back that fails
+ * is not tried again for the same line (*writeback_failed), so that a
+ * failing disk does not take a synchronous write on every try.  A caller
+ * that owns the VM metadata lock, which the worker needs, that runs before
+ * threads, or that is the worker itself does not wait.
  */
 static void
 relieve_needed_line(
 	struct disk *disk,
-	size_t line_bytes)
+	size_t line_bytes,
+	int *writeback_failed)
 {
 	struct buf *dirty;
 	size_t freed;
 	int owned;
+	int worker;
 	int error;
 
 	/* Frees idle clean lines, whose memory a new line can take. */
@@ -3410,14 +3417,17 @@ relieve_needed_line(
 	if (freed != 0)
 		return;
 
-	/* Takes a dirty idle line of the disk that no journal pins. */
-	dirty = dirty_reference(disk, 0, disk->d_block_count, 1);
+	/* Takes a dirty idle line of the disk that can be written, unless a write-back failed already. */
+	dirty = NULL;
+	if (!*writeback_failed)
+		dirty = relief_dirty_reference(disk);
 
 	/* Writes it back, so that the next look takes it over or frees it. */
 	if (dirty != NULL) {
 		error = busy_acquire(dirty);
 		if (error != 0) {
 			drop_caller_reference(dirty);
+			*writeback_failed = 1;
 			return;
 		}
 
@@ -3425,6 +3435,7 @@ relieve_needed_line(
 		buf_release(dirty);
 		if (error == 0)
 			return;
+		*writeback_failed = 1;
 	}
 
 	/* Does not wait under the VM metadata lock, which the page-out worker needs. */
@@ -3436,8 +3447,66 @@ relieve_needed_line(
 	if (thread_current() == NULL)
 		return;
 
+	/* Does not wait for itself: the page-out worker reclaiming a file's page can come here. */
+	worker = vm_reclaim_current_is_pageout();
+	if (worker)
+		return;
+
 	/* Wakes the page-out worker and waits briefly for it to free memory. */
 	vm_reclaim_wait_free();
+}
+
+/*
+ * References a dirty line of the disk that a write-back could make clean
+ * now: idle, unpinned, not being written, and not marked with an earlier
+ * write's error, on a disk whose medium is still there.  Looks at no more
+ * than BUF_WRITEBACK_SCAN lines, in the order they became dirty.
+ */
+static struct buf *
+relief_dirty_reference(
+	struct disk *disk)
+{
+	struct buf *candidate;
+	unsigned long irq;
+	unsigned seen;
+
+	/* A disk whose medium is gone takes no write. */
+	if (disk->d_media_revoked != 0)
+		return NULL;
+
+	/* Walks the disk's dirty lines for one a write-back can take; the fields are hints until it is busy. */
+	irq = spin_lock_irqsave(&dirty_index_lock);
+
+	candidate = disk->d_dirty_buffers;
+	for (seen = 0; candidate != NULL && seen < BUF_WRITEBACK_SCAN; seen++) {
+		if (candidate->b_journal_pin == 0 &&
+		    refcount_load(&candidate->b_refs) == 1 &&
+		    !candidate->b_busy &&
+		    !candidate->b_io_inflight &&
+		    (candidate->b_flags & BUF_ERROR) == 0) {
+			refcount_get(&candidate->b_refs);
+			break;
+		}
+		candidate = candidate->b_device_dirty_next;
+	}
+	if (seen == BUF_WRITEBACK_SCAN)
+		candidate = NULL;
+
+	spin_unlock_irqrestore(&dirty_index_lock, irq);
+
+	/* Nothing can be written now. */
+	if (candidate == NULL)
+		return NULL;
+
+	/* Takes the line off the LRU, as dirty_reference() does, under the lower-ranked cache lock. */
+	irq = spin_lock_irqsave(&cache_lock);
+
+	lru_remove_locked(candidate);
+
+	spin_unlock_irqrestore(&cache_lock, irq);
+
+	/* Succeeded: the caller holds a reference to the line. */
+	return candidate;
 }
 
 /* Drops busy ownership before releasing every prepared reference. */

@@ -137,6 +137,13 @@ void
 vm_reclaim_wait_free(void);
 
 /*
+ * Reports whether the calling thread is the page-out worker, which a
+ * caller short of memory must not wait for when it is that worker.
+ */
+int
+vm_reclaim_current_is_pageout(void);
+
+/*
  * Reports the free physical memory in bytes for a caller about to take a
  * page: the fault path's estimate, exact near the reserve.
  */

@@ -855,7 +855,7 @@ static uint32_t ufs_buf_prefetch(struct disk *disk, uint64_t sector, uint32_t co
 static int ufs_sync(struct mount *mountp);
 static int ufs_sync_journal(struct ufs_mount_state *ms, struct mount *mountp);
 static int ufs_sync_commit(struct ufs_mount_state *ms, struct mount *mountp);
-static int ufs_sync_close(struct ufs_mount_state *ms, struct mount *mountp, int *closed, int *busy);
+static int ufs_sync_close(struct ufs_mount_state *ms, struct mount *mountp, int *closed, int *busy, int *resealed);
 static int journal_checkpoint_locked(struct mount *mountp);
 static uint32_t locator_get32(const uint8_t *p);
 static uint64_t locator_get64(const uint8_t *p);
@@ -19386,7 +19386,9 @@ ufs_sync_journal(
  * which takes only memory copies, then seals it -- the device's flushes --
  * with the locks let go.  A commit another thread is writing is waited
  * out with the mount lock let go, so that no change of the volume waits
- * behind its flushes (BUG-135).
+ * behind its flushes (BUG-135).  A close that took up an earlier seal that
+ * failed is followed by another, so that the running transaction, which
+ * holds what the sync is for, is sealed before the sync reports success.
  */
 static int
 ufs_sync_commit(
@@ -19395,6 +19397,7 @@ ufs_sync_commit(
 {
 	int closed;
 	int busy;
+	int resealed;
 	int error;
 
 	/*
@@ -19403,29 +19406,36 @@ ufs_sync_commit(
 	 */
 	j3_ordered_write(ms, mountp, 1);
 
-	/* Closes the running transaction, waiting out a commit under way. */
+	/* Commits until a pass closes the running transaction itself. */
 	for (;;) {
-		error = ufs_sync_close(ms, mountp, &closed, &busy);
-		if (!busy)
+		/* Closes the running transaction, waiting out a commit under way. */
+		for (;;) {
+			error = ufs_sync_close(ms, mountp, &closed, &busy, &resealed);
+			if (!busy)
+				break;
+
+			/* Waits for the commit under way to end, then tries again. */
+			mutex_lock(&ms->j3.lock);
+			j3_commit_wait(&ms->j3);
+			mutex_unlock(&ms->j3.lock);
+		}
+
+		/* Reports why the transaction could not be closed. */
+		if (error != 0)
+			return error;
+
+		/* Seals the closed transaction. */
+		if (closed)
+			error = j3_finish_commit(ms, mountp);
+
+		/* Reports why the commit failed. */
+		if (error != 0)
+			return error;
+
+		/* The running transaction was closed this pass, or there was none. */
+		if (!resealed)
 			break;
-
-		/* Waits for the commit under way to end, then tries again. */
-		mutex_lock(&ms->j3.lock);
-		j3_commit_wait(&ms->j3);
-		mutex_unlock(&ms->j3.lock);
 	}
-
-	/* Reports why the transaction could not be closed. */
-	if (error != 0)
-		return error;
-
-	/* Seals the closed transaction. */
-	if (closed)
-		error = j3_finish_commit(ms, mountp);
-
-	/* Reports why the commit failed. */
-	if (error != 0)
-		return error;
 
 	/* Succeeded: the running transaction is committed, or there was none. */
 	return 0;
@@ -19436,20 +19446,24 @@ ufs_sync_commit(
  * and closes the batched journal's running transaction under the mount
  * lock.  *closed reports a transaction for j3_finish_commit() to seal;
  * *busy reports that a commit is being written, so the caller is to wait
- * for it with the mount lock let go and try again.
+ * for it with the mount lock let go and try again.  *resealed reports that
+ * what was closed is an earlier transaction whose seal failed, not the
+ * running one, which the caller then still has to close.
  */
 static int
 ufs_sync_close(
 	struct ufs_mount_state *ms,
 	struct mount *mountp,
 	int *closed,
-	int *busy)
+	int *busy,
+	int *resealed)
 {
 	int error;
 
 	/* Checks the tail journal's point under the mount lock. */
 	*closed = 0;
 	*busy = 0;
+	*resealed = 0;
 	mutex_lock(&ms->lock);
 	mutex_lock(&ms->journal_lock);
 	error = journal_checkpoint_locked(mountp);
@@ -19467,12 +19481,18 @@ ufs_sync_close(
 		return 0;
 	}
 
-	/* Closes the running transaction, unless a commit is being written. */
+	/*
+	 * Closes the running transaction, unless a commit is being written;
+	 * a seal that failed earlier is taken up first, in its place.
+	 */
 	mutex_lock(&ms->j3.lock);
-	if (ms->j3.closing)
+	if (ms->j3.closing) {
 		*busy = 1;
-	else
+	} else {
+		if (ms->j3.closed_descriptor != NULL)
+			*resealed = 1;
 		error = j3_close_transaction(ms, mountp, closed);
+	}
 	mutex_unlock(&ms->j3.lock);
 	mutex_unlock(&ms->lock);
 

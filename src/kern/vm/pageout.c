@@ -80,6 +80,13 @@ int pageout_started;
 int pageout_requested;
 
 /*
+ * The page-out worker's thread once it runs, so that a caller waiting for
+ * memory can tell it is the worker itself, which would only wait for
+ * itself.  Written once by the worker; read without a lock.
+ */
+static struct thread *pageout_thread;
+
+/*
  * The free-page count as the allocator last reported it, and how many
  * frames the fault path has asked for since.
  *
@@ -130,6 +137,26 @@ vm_reclaim_wait_free(
 	(void)waitq_sleep(&free_waitq, &pageout_lock, sequence,
 	    sched_ticks() + kern_ms_to_ticks(VM_FREE_WAIT_MS), 0);
 	spin_unlock_irqrestore(&pageout_lock, irq);
+}
+
+/*
+ * Reports whether the calling thread is the page-out worker.
+ */
+int
+vm_reclaim_current_is_pageout(
+	void)
+{
+	struct thread *worker;
+	struct thread *current;
+
+	/* Compares the caller with the worker's thread, none before it runs. */
+	worker = __atomic_load_n(&pageout_thread, __ATOMIC_ACQUIRE);
+	current = thread_current();
+	if (worker == NULL || worker != current)
+		return 0;
+
+	/* Succeeded: the caller is the worker. */
+	return 1;
 }
 
 /*
@@ -398,6 +425,9 @@ pageout_worker(
 	/* The worker takes no argument and keeps memory above the same reserve. */
 	(void)argument;
 	minimum = vm_free_min_pages();
+
+	/* Names itself, so that a wait for memory inside its own reclaim does not wait for it. */
+	__atomic_store_n(&pageout_thread, thread_current(), __ATOMIC_RELEASE);
 
 	/* Runs for the life of the kernel. */
 	for (;;) {
