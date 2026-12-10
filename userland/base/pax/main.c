@@ -557,7 +557,12 @@ write_operands(
 	return function_result;
 }
 
-/* Supports the portable name operation. */
+/*
+ * Reports the name a path is stored under in an archive.
+ *
+ * The leading slashes and ./ parts are dropped, so the archive extracts
+ * relative to wherever it is read; a path of only those is ".".
+ */
 const char *
 portable_name(
 	const char *name)
@@ -570,7 +575,10 @@ portable_name(
 	return *name == '\0' ? "." : name;
 }
 
-/* Supports the write tree operation. */
+/*
+ * Archives a file under a stored name, and every file under it when it
+ * is a directory.
+ */
 int
 write_tree(
 	const char *filesystem_name,
@@ -638,7 +646,10 @@ write_tree(
 	return 0;
 }
 
-/* Supports the warn path operation. */
+/*
+ * Reports an operation on a path that failed, with errno's reason, and
+ * records the failure in the exit status.
+ */
 void
 warn_path(
 	const char *operation,
@@ -1053,7 +1064,9 @@ remember_link(
 	return 0;
 }
 
-/* Supports the finish archive operation. */
+/*
+ * Ends the archive with its two zero blocks and flushes it.
+ */
 int
 finish_archive(
 	void)
@@ -1074,7 +1087,10 @@ finish_archive(
 	return 0;
 }
 
-/* Supports the read archive operation. */
+/*
+ * Lists or extracts the members of the archive whose names match the
+ * patterns (every member when there is none).
+ */
 int
 read_archive(
 	int extract,
@@ -2247,7 +2263,10 @@ consume_padding(
 	return function_result;
 }
 
-/* Supports the position for append operation. */
+/*
+ * Places a file opened for update just before the zero blocks that end
+ * the archive it holds, so new members replace them.
+ */
 int
 position_for_append(
 	FILE *file)
