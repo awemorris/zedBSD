@@ -591,7 +591,8 @@ static void lan_l3_forget(const char *, int);
 static void lan_l3_removed(uint32_t);
 static struct networkd_lan_l3 *lan_l3_find(const char *);
 static void lan_give_up_closed(const char *);
-static void lan_l3_resolver_from_lease(struct networkd_lan_l3 *);
+static void lan_l3_route_from_lease(struct networkd_lan_l3 *, const struct dhcp_lease *);
+static void lan_l3_resolver_from_lease(struct networkd_lan_l3 *, const struct dhcp_lease *);
 static void apply_network_preference(void);
 static void check_network_preference(void);
 static void decide_network_preference(int);
@@ -2364,10 +2365,13 @@ lan_mode_name(
  * Keeps the default route and resolver one wired interface's DHCP gave.
  *
  * dhcpc installs both itself; the record lets the network preference move
- * the default between interfaces afterwards.  The resolver is kept only when
- * dhcpc wrote it for this interface, which its first line says.  A record
- * the interface already had is replaced, keeping the order of its lease:
- * the interface has held a lease all along.  One that cannot be read
+ * the default between interfaces afterwards.  What the interface holds now
+ * is read first; the route and the resolver are taken from the lease dhcpc
+ * recorded when the table or the file no longer shows them as this lease's:
+ * the default of an interface that does not carry it was withdrawn, and a
+ * lease confirmed or changed without a new router does not put it back.  A
+ * record the interface already had is replaced, keeping the order of its
+ * lease: the interface has held a lease all along.  One that cannot be read
  * leaves no record.
  */
 static void
@@ -2376,10 +2380,13 @@ lan_l3_record(
 {
 	struct networkd_managed_l3 snapshot;
 	struct networkd_lan_l3 *record;
+	struct dhcp_lease lease;
 	char marker[80];
+	uint64_t obtained;
 	uint64_t order;
 	uint32_t ifindex;
 	size_t index;
+	int recorded;
 	int differs;
 	int length;
 	int error;
@@ -2415,6 +2422,13 @@ lan_l3_record(
 		return;
 	}
 
+	/* The lease dhcpc recorded, for what the table and the file do not show. */
+	memset(&lease, 0, sizeof(lease));
+	error = dhcp_record_read(interface, &lease, &obtained);
+	recorded = 0;
+	if (error == 0)
+		recorded = 1;
+
 	/* Records the route the lease installed, if it gave a router. */
 	memset(record, 0, sizeof(*record));
 	(void)snprintf(record->interface, sizeof(record->interface), "%s",
@@ -2423,6 +2437,8 @@ lan_l3_record(
 	record->lease_order = order;
 	record->route_present = snapshot.default_route_present;
 	record->route = snapshot.default_route;
+	if (!record->route_present && recorded)
+		lan_l3_route_from_lease(record, &lease);
 
 	/* Tells whether the resolver file is large enough to carry the marker. */
 	length = snprintf(marker, sizeof(marker),
@@ -2447,43 +2463,62 @@ lan_l3_record(
 		memcpy(record->resolver, snapshot.resolver,
 		    snapshot.resolver_length);
 		record->resolver_length = snapshot.resolver_length;
-	} else {
-		lan_l3_resolver_from_lease(record);
+	} else if (recorded) {
+		lan_l3_resolver_from_lease(record, &lease);
 	}
 	networkd_protocol_clear(&snapshot, sizeof(snapshot));
+	networkd_protocol_clear(&lease, sizeof(lease));
 }
 
 /*
- * Makes a wired lease's resolver from the name servers of the record dhcpc
- * keeps of the lease, in the form dhcpc writes /etc/resolv.conf in: its
- * marker line, then one nameserver line for each server, without repeats.
- * A record that cannot be read, or names no server, leaves none.
+ * Makes a wired lease's default route from the router of the lease dhcpc
+ * recorded, as dhcpc installs it: through the interface, to the first
+ * router.  A lease without a router leaves none.
+ */
+static void
+lan_l3_route_from_lease(
+	struct networkd_lan_l3 *record,
+	const struct dhcp_lease *lease)
+{
+	/* A lease without a router has no default route. */
+	if (lease->router_count == 0U)
+		return;
+	if (lease->routers[0] == 0U)
+		return;
+
+	/* The route dhcpc puts in for it. */
+	memset(&record->route, 0, sizeof(record->route));
+	record->route.flags = RTF_UP | RTF_GATEWAY | RTF_DYNAMIC;
+	record->route.ifindex = record->ifindex;
+	record->route.destination = 0U;
+	record->route.gateway = lease->routers[0];
+	record->route.netmask = 0U;
+	record->route_present = 1;
+}
+
+/*
+ * Makes a wired lease's resolver from the name servers of the lease dhcpc
+ * recorded, in the form dhcpc writes /etc/resolv.conf in: its marker line,
+ * then one nameserver line for each server, without repeats.  A lease that
+ * names no server leaves none.
  */
 static void
 lan_l3_resolver_from_lease(
-	struct networkd_lan_l3 *record)
+	struct networkd_lan_l3 *record,
+	const struct dhcp_lease *lease)
 {
-	struct dhcp_lease lease;
 	struct in_addr value;
 	char address[INET_ADDRSTRLEN];
 	const char *written;
-	uint64_t obtained;
 	size_t used;
 	unsigned servers;
 	unsigned index;
 	unsigned prior;
 	int length;
-	int error;
-
-	/* Reads the lease's record. */
-	record->resolver_length = 0U;
-	memset(&lease, 0, sizeof(lease));
-	error = dhcp_record_read(record->interface, &lease, &obtained);
-	if (error != 0)
-		return;
 
 	/* A lease without name servers has no resolver of its own. */
-	if (lease.dns_count == 0U)
+	record->resolver_length = 0U;
+	if (lease->dns_count == 0U)
 		return;
 
 	/* The marker line dhcpc starts the file with. */
@@ -2494,19 +2529,19 @@ lan_l3_resolver_from_lease(
 	used = (size_t)length;
 
 	/* One line for each server the record can hold, a repeated one once. */
-	servers = lease.dns_count;
-	if (servers > sizeof(lease.dns_servers) / sizeof(lease.dns_servers[0]))
-		servers = sizeof(lease.dns_servers) / sizeof(lease.dns_servers[0]);
+	servers = lease->dns_count;
+	if (servers > sizeof(lease->dns_servers) / sizeof(lease->dns_servers[0]))
+		servers = sizeof(lease->dns_servers) / sizeof(lease->dns_servers[0]);
 	for (index = 0U; index < servers; index++) {
 		for (prior = 0U; prior < index; prior++) {
-			if (lease.dns_servers[prior] == lease.dns_servers[index])
+			if (lease->dns_servers[prior] == lease->dns_servers[index])
 				break;
 		}
 
 		/* A server named before is not named again. */
 		if (prior != index)
 			continue;
-		value.s_addr = lease.dns_servers[index];
+		value.s_addr = lease->dns_servers[index];
 		written = inet_ntop(AF_INET, &value, address, sizeof(address));
 		if (written == NULL)
 			return;
