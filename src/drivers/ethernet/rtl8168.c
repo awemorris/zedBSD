@@ -15,12 +15,18 @@
  * alone.  A transmit ring and a receive ring of 16-byte descriptors carry
  * the frames, and one interrupt vector reports them.
  *
- * At attach the controller is reset with its interrupts masked, the rings
- * are allocated, and the controller is published as a network interface
- * under the station address the chip holds.  The controller does not reach
- * memory and the interface has no carrier until the interface is opened:
- * opening brings the PHY up, hands the rings to the controller and turns
- * bus mastering on, and closing reverses that.
+ * At attach the controller is taken back from its own firmware and reset
+ * with its interrupts masked, the rings are allocated, and the controller
+ * is published as a network interface under the station address the chip
+ * holds.  The controller does not reach memory and the interface has no
+ * carrier until the interface is opened: opening sets the PCI Express PHY,
+ * the PHY and the MAC up with the chip version's values, keeps the link
+ * from Energy Efficient Ethernet, hands the rings to the controller and
+ * turns bus mastering on, and closing reverses that.  Besides its own
+ * registers the controller is reached through windows onto its MAC's OCP
+ * space, its extended MAC space (ERI), its PCI Express PHY and the PCI
+ * function's configuration space (CSI); the PHY is reached through its OCP
+ * window.
  *
  * Frames are received and sent in the network worker's poll, which an
  * interrupt or the link thread wakes.  The link thread, which lives as long
@@ -259,27 +265,230 @@
  * ring-mode command (the PCI multiple read and write, receive checksum
  * verdicts, statistics counters off, and the extra bit the vendor's
  * driver also sets), the transmit configuration (the shortest gap between
- * frames and an unlimited DMA burst), the transmit size limit the vendor's
- * driver writes, and the receive configuration (the whole frame FIFO
- * threshold, an unlimited DMA burst, and the receive buffer size field)
- * with the three kinds of frame the interface accepts.
+ * frames, an unlimited DMA burst and the FIFO the chip sizes itself), the
+ * transmit size limit in units of 128 bytes, and the receive configuration
+ * (an interrupt per 128 descriptors, multiple receive requests, an
+ * unlimited DMA burst and the early receive turned off) with the three
+ * kinds of frame the interface accepts.
  *
  * Values referenced: FreeBSD 15.0-RELEASE-p12 sys/dev/re/if_re.c
  * (re_init_locked: the RL_CPLUS_CMD value of a controller with
- * RL_FLAG_MACSTAT; the RL_TXCFG write; the RL_EARLY_TX_THRESH write;
- * re_set_rxmode) and sys/dev/rl/if_rlreg.h (RL_CPLUSCMD_PCI_MRW,
- * RL_CPLUSCMD_RXCSUM_ENB, RL_CPLUSCMD_MACSTAT_DIS, RL_TXCFG_IFG,
- * RL_TXDMA_2048BYTES, RL_RXFIFO_NOTHRESH, RL_RXDMA_UNLIMITED,
- * RL_RXBUF_64, RL_RXCFG_RX_INDIV, RL_RXCFG_RX_MULTI, RL_RXCFG_RX_BROAD).
+ * RL_FLAG_MACSTAT) and sys/dev/rl/if_rlreg.h (RL_CPLUSCMD_PCI_MRW,
+ * RL_CPLUSCMD_RXCSUM_ENB, RL_CPLUSCMD_MACSTAT_DIS, RL_RXCFG_RX_INDIV,
+ * RL_RXCFG_RX_MULTI, RL_RXCFG_RX_BROAD); Linux v7.2
+ * drivers/net/ethernet/realtek/r8169_main.c (rtl_set_tx_config_registers
+ * with TXCFG_AUTO_FIFO; rtl_hw_start_8168, EarlySize; rtl_init_rxcfg, the
+ * RTL_GIGA_MAC_VER_40 to RTL_GIGA_MAC_VER_52 value).
  */
 #define RTL8168_C_PLUS_COMMAND		0x00a9U
-#define RTL8168_TX_CONFIG		0x03000700U
-#define RTL8168_TX_MAX_SIZE		16U
-#define RTL8168_RX_CONFIG_BASE		0x0000ff00U
+#define RTL8168_TX_CONFIG		0x03000780U
+#define RTL8168_TX_MAX_SIZE		0x27U
+#define RTL8168_RX_CONFIG_BASE		0x0000cf00U
 #define RTL8168_RX_ACCEPT_OWN		0x00000002U
 #define RTL8168_RX_ACCEPT_MULTICAST	0x00000004U
 #define RTL8168_RX_ACCEPT_BROADCAST	0x00000008U
 #define RTL8168_MULTICAST_ALL		0xffffffffU
+
+/*
+ * The controller's windows onto its other register spaces: the
+ * configuration space of the PCI function (CSI), the extended MAC space
+ * (ERI), the PCI Express PHY (EPHY) and the MAC's OCP space.  Each window
+ * takes an address and, for a write, the data with the flag set.  The flag
+ * reports the end of the access: it rises when the data a read asked for is
+ * ready and falls when a write is done.  The MAC's OCP window answers at
+ * once.  An ERI access names the bytes of the longword it touches.
+ *
+ * Values referenced: Linux v7.2 drivers/net/ethernet/realtek/r8169_main.c
+ * (enum rtl_registers: CSIDR, CSIAR, ERIDR, ERIAR, EPHYAR, OCPDR;
+ * CSIAR_FLAG, CSIAR_BYTE_ENABLE, CSIAR_ADDR_MASK; ERIAR_FLAG,
+ * ERIAR_MASK_SHIFT, ERIAR_MASK_0001, ERIAR_MASK_0011, ERIAR_MASK_1111;
+ * EPHYAR_FLAG, EPHYAR_REG_MASK, EPHYAR_REG_SHIFT, EPHYAR_DATA_MASK;
+ * OCPAR_FLAG; rtl_csi_write, the function number; r8168_mac_ocp_write,
+ * the address shifted by 15).
+ */
+#define RTL8168_REG_CSI_DATA		0x0064U
+#define RTL8168_REG_CSI_ADDRESS		0x0068U
+#define RTL8168_REG_ERI_DATA		0x0070U
+#define RTL8168_REG_ERI_ADDRESS		0x0074U
+#define RTL8168_REG_EPHY		0x0080U
+#define RTL8168_REG_MAC_OCP		0x00b0U
+#define RTL8168_WINDOW_FLAG		0x80000000U
+#define RTL8168_WINDOW_DATA_MASK	0x0000ffffU
+#define RTL8168_CSI_BYTE_ENABLE		0x0000f000U
+#define RTL8168_CSI_ADDRESS_MASK	0x00000fffU
+#define RTL8168_CSI_FUNCTION_SHIFT	16U
+#define RTL8168_ERI_BYTES_SHIFT		12U
+#define RTL8168_ERI_BYTE_0		0x1U
+#define RTL8168_ERI_BYTES_0_1		0x3U
+#define RTL8168_ERI_BYTES_ALL		0xfU
+#define RTL8168_EPHY_REG_MASK		0x1fU
+#define RTL8168_EPHY_REG_SHIFT		16U
+#define RTL8168_MAC_OCP_ADDRESS_SHIFT	15U
+
+/*
+ * The bounded waits of the windows, as a number of polls and the delay
+ * between two, and the pause the PCI Express PHY takes after each write.
+ *
+ * Values referenced: Linux v7.2 drivers/net/ethernet/realtek/r8169_main.c
+ * (_rtl_eri_write and _rtl_eri_read, 100 polls of 100 us; rtl_ephy_write
+ * and rtl_ephy_read, 100 polls of 10 us and the udelay(10); rtl_csi_write
+ * and rtl_csi_read, 100 polls of 10 us).
+ */
+#define RTL8168_ERI_POLLS		100U
+#define RTL8168_ERI_POLL_US		100U
+#define RTL8168_EPHY_POLLS		100U
+#define RTL8168_EPHY_POLL_US		10U
+#define RTL8168_EPHY_SETTLE_US		10U
+#define RTL8168_CSI_POLLS		100U
+#define RTL8168_CSI_POLL_US		10U
+
+/*
+ * Taking the MAC back from the controller's own firmware: the MCU
+ * register's flags that the firmware's out-of-band mode holds the MAC and
+ * that the link list the two share is ready, the MAC OCP register whose
+ * two bits hand the list over, the pause after the receiver and the
+ * transmitter stop, and the wait for the list.
+ *
+ * Values referenced: Linux v7.2 drivers/net/ethernet/realtek/r8169_main.c
+ * (NOW_IS_OOB, LINK_LIST_RDY; rtl_hw_init_8168g, the register 0xe8de and
+ * its bits 14 and 15, msleep(1); r8168g_wait_ll_share_fifo_ready, 42 polls
+ * of 100 us).
+ */
+#define RTL8168_MCU_OUT_OF_BAND		0x80U
+#define RTL8168_MCU_LINK_LIST_READY	0x02U
+#define RTL8168_MAC_OCP_LINK_LIST	0xe8deU
+#define RTL8168_LINK_LIST_RELEASE	0x4000U
+#define RTL8168_LINK_LIST_TAKE		0x8000U
+#define RTL8168_LINK_LIST_POLLS		42U
+#define RTL8168_LINK_LIST_POLL_US	100U
+#define RTL8168_STOP_SETTLE_US		1000U
+
+/*
+ * The MAC OCP register of the chip's own L1 substates, whose low byte is
+ * cleared with the chip's clock request and ASPM.
+ *
+ * Value referenced: Linux v7.2 drivers/net/ethernet/realtek/r8169_main.c
+ * (rtl_hw_aspm_clkreq_enable, the RTL_GIGA_MAC_VER_46 to
+ * RTL_GIGA_MAC_VER_48 case of the register 0xe092).
+ */
+#define RTL8168_MAC_OCP_L1_SUBSTATES	0xe092U
+#define RTL8168_L1_SUBSTATES_MASK	0x00ffU
+
+/*
+ * The PHY's registers in its OCP space that the RTL8168H's set-up writes:
+ * the window onto the PHY's parameters (an address register and a data
+ * register), the registers of the R-tune, the 10 Mbit/s and power-saving
+ * modes, the ADC bias and the transmit filter's corner, and the counter
+ * the MAC's millisecond timer is derived from; and the bits and values.
+ * The PHY's page and register map to the OCP address as page * 16 +
+ * (register - 16) * 2.
+ *
+ * Values referenced: Linux v7.2 drivers/net/ethernet/realtek/r8169_phy_config.c
+ * (rtl8168h_2_hw_phy_config, rtl8168g_enable_gphy_10m,
+ * rtl8168g_disable_aldps, r8168g_phy_param: the pages 0x0a43, 0x0a42,
+ * 0x0a44, 0x0bcf, 0x0bcd, registers and bits) and r8169_main.c
+ * (rtl8168h_2_get_adc_bias_ioffset; rtl_hw_start_8168h_1, the page 0x0c42
+ * register 0x13 and its mask 0x3fff; OCP_STD_PHY_BASE for the mapping).
+ */
+#define RTL8168_PHY_PARAMETER_ADDRESS	0xa436U
+#define RTL8168_PHY_PARAMETER_DATA	0xa438U
+#define RTL8168_PHY_RTUNE		0xa42cU
+#define RTL8168_PHY_GPHY		0xa442U
+#define RTL8168_PHY_POWER_SAVING	0xa430U
+#define RTL8168_PHY_ADC_BIAS		0xbcfcU
+#define RTL8168_PHY_FILTER_LEVEL	0xbcdcU
+#define RTL8168_PHY_FILTER_CORNER	0xbcdeU
+#define RTL8168_PHY_SAW_COUNT		0xc426U
+#define RTL8168_PHY_SAW_COUNT_MASK	0x3fffU
+#define RTL8168_PHY_FILTER_LEVEL_MASK	0x000fU
+#define RTL8168_PHY_FILTER_LEVEL_SKIP	3U
+#define RTL8168_MAC_OCP_ADC_SELECT	0xdd02U
+#define RTL8168_MAC_OCP_ADC_DATA	0xdd00U
+#define RTL8168_ADC_SELECT_BIAS		0x807dU
+#define RTL8168_ADC_SELECT_SIGN		0x0080U
+#define RTL8168_ADC_HIGH_MASK		0x7ff8U
+#define RTL8168_ADC_LOW_MASK		0x0007U
+#define RTL8168_ADC_SIGN		0x8000U
+#define RTL8168_ADC_INVALID		0xffffU
+
+/*
+ * Energy Efficient Ethernet, which the driver turns off: the PHY's
+ * advertisement of it at 100 Mbit/s and a gigabit (MMD 7, register 60, in
+ * the PHY's OCP space), the PHY's own enable, and the MAC's enables in the
+ * ERI space.
+ *
+ * Values referenced: Linux v7.2 drivers/net/ethernet/realtek/r8169_phy_config.c
+ * (rtl8168g_config_eee_phy, the page 0x0a43 register 0x11 bit 4); Linux
+ * v6.12 drivers/net/ethernet/realtek/r8169_main.c (rtl8168_config_eee_mac,
+ * the ERI 0x1b0 bits 0x0003); Linux 6.12.5 drivers/net/phy/realtek.c
+ * (rtlgen_read_mmd, MDIO_MMD_AN MDIO_AN_EEE_ADV at 0xa5d0); IEEE
+ * 802.3-2022 clause 45 (the EEE advertisement register 7.60: 100BASE-TX in
+ * bit 1, 1000BASE-T in bit 2).
+ */
+#define RTL8168_PHY_EEE_ADVERTISE	0xa5d0U
+#define RTL8168_PHY_EEE_ADVERTISE_BITS	0x0006U
+#define RTL8168_PHY_EEE_ENABLE		0xa432U
+#define RTL8168_PHY_EEE_ENABLE_BIT	0x0010U
+#define RTL8168_ERI_EEE			0x01b0U
+#define RTL8168_ERI_EEE_BITS		0x00000003U
+
+/*
+ * The MAC's own registers that the RTL8168H's set-up touches outside the
+ * windows: the PCI Express power-management byte (its power-saving and
+ * 10 Mbit/s transmit power-saving bits), the second miscellaneous byte
+ * (the power-saving in D3cold) and the third configuration byte (the
+ * L2/L3 ready bit); and the CSI longword whose top byte holds the ASPM
+ * entry latencies.
+ *
+ * Values referenced: Linux v7.2 drivers/net/ethernet/realtek/r8169_main.c
+ * (enum rtl_registers: DLLPR, MISC_1, Config3; PFM_EN, TX_10M_PS_EN,
+ * PFM_D3COLD_EN, Rdy_to_L23; rtl_set_aspm_entry_latency, the CSI 0x070c and
+ * its top byte; rtl_set_def_aspm_entry_latency, 0x27).
+ */
+#define RTL8168_REG_POWER_MANAGEMENT	0x00d0U
+#define RTL8168_REG_MISC_1		0x00f2U
+#define RTL8168_REG_CONFIG3		0x0054U
+#define RTL8168_POWER_SAVING		0x40U
+#define RTL8168_POWER_SAVING_TX_10M	0x80U
+#define RTL8168_MISC_1_POWER_SAVING_D3COLD	0x40U
+#define RTL8168_CONFIG3_READY_L2_L3	0x02U
+#define RTL8168_CSI_ASPM_LATENCY	0x070cU
+#define RTL8168_CSI_ASPM_LATENCY_MASK	0xff000000U
+#define RTL8168_CSI_ASPM_LATENCY_VALUE	0x27000000U
+
+/*
+ * The MAC OCP register of the millisecond timer the MAC derives from the
+ * PHY's counter, the counter's rate, and the timer's field.
+ *
+ * Values referenced: Linux v7.2 drivers/net/ethernet/realtek/r8169_main.c
+ * (rtl_hw_start_8168h_1: 16000000, the mask 0x0fff, the register 0xd412).
+ */
+#define RTL8168_MAC_OCP_MS_TIMER	0xd412U
+#define RTL8168_MS_TIMER_RATE		16000000U
+#define RTL8168_MS_TIMER_MASK		0x0fffU
+
+/*
+ * One read-modify-write of a register: the bits cleared, then the bits
+ * set.  A mask of every bit writes the value without reading the register.
+ */
+struct rtl8168_modify {
+	uint16_t reg;
+	uint16_t clear;
+	uint16_t set;
+};
+
+/*
+ * One write of the ERI space: the longword's address, the bytes written,
+ * and, for a read-modify-write of the whole longword, the bits cleared
+ * before the bits are set.
+ */
+struct rtl8168_eri_write {
+	uint16_t address;
+	uint8_t bytes;
+	uint8_t modify;
+	uint32_t clear;
+	uint32_t set;
+};
 
 /*
  * The PHY's own registers, reached through the controller's OCP window
@@ -471,6 +680,113 @@ static const struct rtl8168_chip rtl8168_chips[] = {
 	{ RTL8168_VERSION_8168H, RTL8168_FAMILY_H, 1U, "RTL8168H" },
 };
 
+/*
+ * The RTL8168H's PCI Express PHY settings, applied in order: each clears
+ * its bits of a register and sets others.
+ *
+ * Values referenced: Linux v7.2 drivers/net/ethernet/realtek/r8169_main.c
+ * (rtl_hw_start_8168h_1, e_info_8168h_1).
+ */
+static const struct rtl8168_modify rtl8168h_ephy[] = {
+	{ 0x1e, 0x0800, 0x0001 },
+	{ 0x1d, 0x0000, 0x0800 },
+	{ 0x05, 0xffff, 0x2089 },
+	{ 0x06, 0xffff, 0x5881 },
+	{ 0x04, 0xffff, 0x854a },
+	{ 0x01, 0xffff, 0x068b },
+};
+
+/*
+ * The RTL8168H's PHY settings before the ADC bias, applied in order: the
+ * CHIN EST parameter, the R-tune and PGA re-tune, and the 10 Mbit/s mode
+ * of the gigabit PHY.  A parameter is named in the address register and
+ * changed in the data register.
+ *
+ * Values referenced: Linux v7.2 drivers/net/ethernet/realtek/r8169_phy_config.c
+ * (rtl8168h_2_hw_phy_config, the parameters 0x808a and 0x0811, the page
+ * 0x0a42 register 0x16; rtl8168g_enable_gphy_10m).
+ */
+static const struct rtl8168_modify rtl8168h_phy_early[] = {
+	{ RTL8168_PHY_PARAMETER_ADDRESS, 0xffff, 0x808a },
+	{ RTL8168_PHY_PARAMETER_DATA, 0x003f, 0x000a },
+	{ RTL8168_PHY_PARAMETER_ADDRESS, 0xffff, 0x0811 },
+	{ RTL8168_PHY_PARAMETER_DATA, 0x0000, 0x0800 },
+	{ RTL8168_PHY_RTUNE, 0x0000, 0x0002 },
+	{ RTL8168_PHY_GPHY, 0x0000, 0x0800 },
+};
+
+/*
+ * The RTL8168H's PHY settings after the transmit filter: the PHY's
+ * power-saving mode off, the PLL of the 10 Mbit/s mode kept on, and the
+ * link-down power saving (ALDPS) off.
+ *
+ * Values referenced: Linux v7.2 drivers/net/ethernet/realtek/r8169_phy_config.c
+ * (rtl8168h_2_hw_phy_config, the page 0x0a44 register 0x11 bit 7 and the
+ * page 0x0a43 register 0x10 bit 0; rtl8168g_disable_aldps).
+ */
+static const struct rtl8168_modify rtl8168h_phy_late[] = {
+	{ RTL8168_PHY_GPHY, 0x0080, 0x0000 },
+	{ RTL8168_PHY_POWER_SAVING, 0x0001, 0x0000 },
+	{ RTL8168_PHY_POWER_SAVING, 0x0004, 0x0000 },
+};
+
+/*
+ * The RTL8168H's ERI settings, applied in order: the receive and transmit
+ * FIFO sizes, the pause thresholds, the packet filter reset (its bit 0
+ * cleared and set again) and enables, a further filter setting, two
+ * registers cleared, and the bit 12 of the register 0x1b0 cleared.
+ *
+ * Values referenced: Linux v7.2 drivers/net/ethernet/realtek/r8169_main.c
+ * (rtl_hw_start_8168h_1; rtl_set_fifo_size with 0x08, 0x10, 0x02, 0x06;
+ * rtl8168g_set_pause_thresholds with 0x38, 0x48; rtl_reset_packet_filter).
+ */
+static const struct rtl8168_eri_write rtl8168h_eri[] = {
+	{ 0x00c8, RTL8168_ERI_BYTES_ALL, 0, 0x00000000U, 0x00080002U },
+	{ 0x00e8, RTL8168_ERI_BYTES_ALL, 0, 0x00000000U, 0x00100006U },
+	{ 0x00cc, RTL8168_ERI_BYTE_0, 0, 0x00000000U, 0x00000038U },
+	{ 0x00d0, RTL8168_ERI_BYTE_0, 0, 0x00000000U, 0x00000048U },
+	{ 0x00dc, RTL8168_ERI_BYTES_ALL, 1, 0x00000001U, 0x00000000U },
+	{ 0x00dc, RTL8168_ERI_BYTES_ALL, 1, 0x00000000U, 0x00000001U },
+	{ 0x00dc, RTL8168_ERI_BYTES_ALL, 1, 0x00000000U, 0x0000001cU },
+	{ 0x05f0, RTL8168_ERI_BYTES_0_1, 0, 0x00000000U, 0x00004f87U },
+	{ 0x00c0, RTL8168_ERI_BYTES_0_1, 0, 0x00000000U, 0x00000000U },
+	{ 0x00b8, RTL8168_ERI_BYTES_0_1, 0, 0x00000000U, 0x00000000U },
+	{ 0x01b0, RTL8168_ERI_BYTES_ALL, 1, 0x00001000U, 0x00000000U },
+};
+
+/*
+ * The RTL8168H's MAC OCP settings after the millisecond timer, applied in
+ * order, and the events that take the link out of L1 last.
+ *
+ * Values referenced: Linux v7.2 drivers/net/ethernet/realtek/r8169_main.c
+ * (rtl_hw_start_8168h_1, the registers 0xe056, 0xe052, 0xe0d6, 0xd420,
+ * 0xe63e, 0xc094, 0xc09e; rtl_enable_exit_l1, the register 0xc0ac and its
+ * bits 0x1f80).
+ */
+static const struct rtl8168_modify rtl8168h_mac_ocp[] = {
+	{ 0xe056, 0x00f0, 0x0000 },
+	{ 0xe052, 0x6000, 0x8008 },
+	{ 0xe0d6, 0x01ff, 0x017f },
+	{ 0xd420, 0x0fff, 0x047f },
+	{ 0xe63e, 0xffff, 0x0001 },
+	{ 0xe63e, 0xffff, 0x0000 },
+	{ 0xc094, 0xffff, 0x0000 },
+	{ 0xc09e, 0xffff, 0x0000 },
+	{ 0xc0ac, 0x0000, 0x1f80 },
+};
+
+/*
+ * The MAC OCP register of the transmit idle time before the link enters
+ * its low-power idle, and its value: a whole frame of the MTU with its
+ * header and a margin.  Written although the low-power idle stays off.
+ *
+ * Values referenced: Linux v7.2 drivers/net/ethernet/realtek/r8169_main.c
+ * (rtl_set_eee_txidle_timer, the RTL_GIGA_MAC_VER_46 case: the register
+ * 0xe048, the MTU plus ETH_HLEN plus 0x20).
+ */
+#define RTL8168_MAC_OCP_EEE_TX_IDLE	0xe048U
+#define RTL8168_EEE_TX_IDLE		(RTL8168_DEFAULT_MTU + RTL8168_HEADER_BYTES + 0x20U)
+
 /* The PCI identities the driver binds. */
 static const struct drv_pci_id rtl8168_pci_ids[] = {
 	{
@@ -559,7 +875,7 @@ static int reset_phy(struct rtl8168_device *device);
 static int advertise_link(struct rtl8168_device *device);
 static void prepare_rings(struct rtl8168_device *device);
 static void arm_rx_slot(struct rtl8168_device *device, unsigned slot);
-static void configure_mac(struct rtl8168_device *device);
+static int configure_mac(struct rtl8168_device *device);
 static unsigned reclaim_tx(struct rtl8168_device *device);
 static unsigned receive_frames(struct net_device *net, unsigned budget);
 static void report_tx_errors(struct net_device *net, unsigned errors);
@@ -568,6 +884,24 @@ static void link_worker(void *argument);
 static void check_link(struct rtl8168_device *device);
 static int check_transmit_stall(struct rtl8168_device *device);
 static void restart_interface(struct rtl8168_device *device);
+static void leave_firmware(struct rtl8168_device *device);
+static int wait_link_list(struct rtl8168_device *device);
+static void drain_controller(struct rtl8168_device *device);
+static int configure_pcie_phy(struct rtl8168_device *device);
+static int tune_phy(struct rtl8168_device *device);
+static int disable_eee(struct rtl8168_device *device);
+static int tune_mac(struct rtl8168_device *device);
+static int phy_ocp_modify(struct rtl8168_device *device, uint16_t reg, uint16_t clear, uint16_t set);
+static int phy_ocp_modify_table(struct rtl8168_device *device, const struct rtl8168_modify *table, unsigned count);
+static uint16_t mac_ocp_read(struct rtl8168_device *device, uint16_t reg);
+static void mac_ocp_write(struct rtl8168_device *device, uint16_t reg, uint16_t value);
+static void mac_ocp_modify(struct rtl8168_device *device, uint16_t reg, uint16_t clear, uint16_t set);
+static int eri_read(struct rtl8168_device *device, uint16_t address, uint32_t *value);
+static int eri_write(struct rtl8168_device *device, uint16_t address, unsigned bytes, uint32_t value);
+static int ephy_read(struct rtl8168_device *device, uint16_t reg, uint16_t *value);
+static int ephy_write(struct rtl8168_device *device, uint16_t reg, uint16_t value);
+static int csi_read(struct rtl8168_device *device, uint32_t address, uint32_t *value);
+static int csi_write(struct rtl8168_device *device, uint32_t address, uint32_t value);
 
 /*
  * Registers the driver for the RTL8111/8168 controllers.
@@ -640,6 +974,9 @@ rtl8168_attach(
 
 	/* Masks the controller's interrupts before anything can raise one. */
 	mask_interrupts(device);
+
+	/* Takes the MAC back from the controller's own firmware. */
+	leave_firmware(device);
 
 	/* Resets the MAC, which stops whatever the firmware left it doing. */
 	error = reset_controller(device);
@@ -1131,6 +1468,120 @@ reset_controller(
 }
 
 /*
+ * Takes the MAC back from the controller's own firmware: the receive data
+ * path gated and the FIFOs drained, the receiver and the transmitter
+ * stopped, the firmware's out-of-band mode left, and the link list the
+ * firmware shares with the MAC released and taken again.  A link list that
+ * does not report ready is logged and the set-up goes on.
+ *
+ * Procedure referenced: Linux v7.2 drivers/net/ethernet/realtek/r8169_main.c
+ * (rtl_hw_init_8168g, rtl_enable_rxdvgate, rtl_wait_txrx_fifo_empty,
+ * r8168g_wait_ll_share_fifo_ready).
+ */
+static void
+leave_firmware(
+	struct rtl8168_device *device)
+{
+	uint16_t link_list;
+	int released;
+	int taken;
+
+	/* Gates the receive data path and lets the FIFOs drain. */
+	drain_controller(device);
+
+	/* Stops the receiver and the transmitter and gives them a moment. */
+	clear8(device, RTL8168_REG_COMMAND, RTL8168_COMMAND_TX_ENABLE | RTL8168_COMMAND_RX_ENABLE);
+	kern_usleep_range(RTL8168_STOP_SETTLE_US, RTL8168_STOP_SETTLE_US);
+
+	/* Leaves the firmware's out-of-band mode. */
+	clear8(device, RTL8168_REG_MCU_COMMAND, RTL8168_MCU_OUT_OF_BAND);
+
+	/* Releases the link list and waits for it. */
+	link_list = mac_ocp_read(device, RTL8168_MAC_OCP_LINK_LIST);
+	mac_ocp_write(device, RTL8168_MAC_OCP_LINK_LIST, (uint16_t)(link_list & ~RTL8168_LINK_LIST_RELEASE));
+	released = wait_link_list(device);
+
+	/* Takes it again and waits for it. */
+	link_list = mac_ocp_read(device, RTL8168_MAC_OCP_LINK_LIST);
+	mac_ocp_write(device, RTL8168_MAC_OCP_LINK_LIST, (uint16_t)(link_list | RTL8168_LINK_LIST_TAKE));
+	taken = wait_link_list(device);
+
+	/* A list that did not come ready is reported; the reset that follows still runs. */
+	if (!released || !taken)
+		kern_logf("rtl8168: %s link list not ready after leaving the firmware\n", device->chip->name);
+}
+
+/*
+ * Waits for the link list the MAC shares with the firmware to report
+ * ready.  Reports whether it did.
+ *
+ * Procedure referenced: Linux v7.2 drivers/net/ethernet/realtek/r8169_main.c
+ * (r8168g_wait_ll_share_fifo_ready).
+ */
+static int
+wait_link_list(
+	struct rtl8168_device *device)
+{
+	uint8_t mcu;
+	unsigned poll;
+
+	/* Polls the ready flag. */
+	for (poll = 0; poll < RTL8168_LINK_LIST_POLLS; poll++) {
+		/* The list is ready once the flag is set. */
+		mcu = read8(device, RTL8168_REG_MCU_COMMAND);
+		if ((mcu & RTL8168_MCU_LINK_LIST_READY) != 0U)
+			return 1;
+
+		kern_usleep_range(RTL8168_LINK_LIST_POLL_US, RTL8168_LINK_LIST_POLL_US);
+	}
+
+	/* The list never came ready. */
+	return 0;
+}
+
+/*
+ * Gates the receive data path, gives the gate time to take hold, and waits
+ * for the transmit queue and both FIFOs to empty.  Each wait is bounded and
+ * the caller goes on either way.
+ *
+ * Procedure referenced: Linux v7.2 drivers/net/ethernet/realtek/r8169_main.c
+ * (rtl_enable_rxdvgate, rtl_wait_txrx_fifo_empty).
+ */
+static void
+drain_controller(
+	struct rtl8168_device *device)
+{
+	uint32_t tx_config;
+	uint8_t mcu;
+	unsigned poll;
+
+	/* Gates the receive data path and gives the gate time to take hold. */
+	set32(device, RTL8168_REG_MISC, RTL8168_MISC_RX_GATE);
+	kern_usleep_range(RTL8168_GATE_SETTLE_US, RTL8168_GATE_SETTLE_US);
+
+	/* Waits for the transmit queue to empty. */
+	for (poll = 0; poll < RTL8168_DRAIN_POLLS; poll++) {
+		/* The queue is drained once its flag is set. */
+		tx_config = read32(device, RTL8168_REG_TX_CONFIG);
+		if ((tx_config & RTL8168_TX_CONFIG_QUEUE_EMPTY) != 0)
+			break;
+
+		kern_usleep_range(RTL8168_DRAIN_POLL_US, RTL8168_DRAIN_POLL_US);
+	}
+
+	/* Waits for both FIFOs to empty. */
+	for (poll = 0; poll < RTL8168_DRAIN_POLLS; poll++) {
+		/* The FIFOs are drained once both flags are set. */
+		mcu = read8(device, RTL8168_REG_MCU_COMMAND);
+		if ((mcu & (RTL8168_MCU_RX_FIFO_EMPTY | RTL8168_MCU_TX_FIFO_EMPTY)) ==
+		    (RTL8168_MCU_RX_FIFO_EMPTY | RTL8168_MCU_TX_FIFO_EMPTY))
+			break;
+
+		kern_usleep_range(RTL8168_DRAIN_POLL_US, RTL8168_DRAIN_POLL_US);
+	}
+}
+
+/*
  * Stops the controller: no frame accepted, the receive data path gated off,
  * the transmit queue and the FIFOs drained, the MAC reset, the interrupts
  * cleared and bus mastering turned off.
@@ -1146,38 +1597,13 @@ static int
 stop_controller(
 	struct rtl8168_device *device)
 {
-	uint32_t tx_config;
-	uint8_t mcu;
-	unsigned poll;
 	int error;
 
 	/* Stops accepting frames of every kind. */
 	clear32(device, RTL8168_REG_RX_CONFIG, RTL8168_RX_CONFIG_ACCEPT_MASK);
 
-	/* Gates the receive data path and gives the gate time to take hold. */
-	set32(device, RTL8168_REG_MISC, RTL8168_MISC_RX_GATE);
-	kern_usleep_range(RTL8168_GATE_SETTLE_US, RTL8168_GATE_SETTLE_US);
-
-	/* Waits for the transmit queue to empty; a reset follows either way. */
-	for (poll = 0; poll < RTL8168_DRAIN_POLLS; poll++) {
-		/* The queue is drained once its flag is set. */
-		tx_config = read32(device, RTL8168_REG_TX_CONFIG);
-		if ((tx_config & RTL8168_TX_CONFIG_QUEUE_EMPTY) != 0)
-			break;
-
-		kern_usleep_range(RTL8168_DRAIN_POLL_US, RTL8168_DRAIN_POLL_US);
-	}
-
-	/* Waits for both FIFOs to empty; a reset follows either way. */
-	for (poll = 0; poll < RTL8168_DRAIN_POLLS; poll++) {
-		/* The FIFOs are drained once both flags are set. */
-		mcu = read8(device, RTL8168_REG_MCU_COMMAND);
-		if ((mcu & (RTL8168_MCU_RX_FIFO_EMPTY | RTL8168_MCU_TX_FIFO_EMPTY)) ==
-		    (RTL8168_MCU_RX_FIFO_EMPTY | RTL8168_MCU_TX_FIFO_EMPTY))
-			break;
-
-		kern_usleep_range(RTL8168_DRAIN_POLL_US, RTL8168_DRAIN_POLL_US);
-	}
+	/* Gates the receive data path and lets the transmit queue and the FIFOs drain; a reset follows either way. */
+	drain_controller(device);
 
 	/* Resets the MAC, which stops its DMA. */
 	error = reset_controller(device);
@@ -1743,7 +2169,12 @@ start_interface(
 	 * touches the registers while the interface is not open.
 	 */
 	prepare_rings(device);
-	configure_mac(device);
+	error = configure_mac(device);
+	if (error != 0) {
+		kern_logf("rtl8168: %s MAC set-up failed (%d)\n", device->name, error);
+		(void)stop_controller(device);
+		return error;
+	}
 
 	/* Lets the controller reach the rings and the buffers. */
 	error = drv_pci_device_set_bus_master(device->pci, true);
@@ -1848,21 +2279,29 @@ free_held_packets(
 }
 
 /*
- * Brings the link up from a reset controller: the MAC reset, the chip's
- * own link power saving turned off, and the PHY woken, reset and set to
- * negotiate every speed.  The interrupts stay masked.
+ * Brings the link up from a reset controller: the MAC taken back from the
+ * firmware and reset, the chip's own link power saving turned off, the PCI
+ * Express PHY set, and the PHY woken, reset, set with the chip's values,
+ * kept from Energy Efficient Ethernet and set to negotiate every speed.
+ * The interrupts stay masked.
  *
  * A reset that finishes also means the controller no longer reads the
  * packets a failed close left on the ring, so they are freed here.
  *
  * Procedure referenced: FreeBSD 15.0-RELEASE-p12 sys/dev/re/if_re.c
- * (re_init_locked, the reset; re_attach, the PHY wake-up).
+ * (re_init_locked, the reset; re_attach, the PHY wake-up); Linux v7.2
+ * drivers/net/ethernet/realtek/r8169_main.c (rtl_hw_init_8168g before the
+ * reset; rtl_hw_start, the clock request and ASPM off before the PCI
+ * Express PHY).
  */
 static int
 bring_up_link(
 	struct rtl8168_device *device)
 {
 	int error;
+
+	/* Takes the MAC back from the firmware, which a close may have handed it to. */
+	leave_firmware(device);
 
 	/* Resets the MAC, which stops whatever it was doing. */
 	error = reset_controller(device);
@@ -1883,8 +2322,23 @@ bring_up_link(
 	if (error != 0)
 		return error;
 
+	/* Sets the PCI Express PHY up. */
+	error = configure_pcie_phy(device);
+	if (error != 0)
+		return error;
+
 	/* Resets the PHY. */
 	error = reset_phy(device);
+	if (error != 0)
+		return error;
+
+	/* Sets the PHY with the chip's values. */
+	error = tune_phy(device);
+	if (error != 0)
+		return error;
+
+	/* Keeps the link from Energy Efficient Ethernet. */
+	error = disable_eee(device);
 	if (error != 0)
 		return error;
 
@@ -1898,9 +2352,10 @@ bring_up_link(
 }
 
 /*
- * Turns off the chip's own clock request and ASPM, which the controller's
- * link otherwise enters power states with that its PHY does not leave
- * reliably.  The two bits are behind the configuration lock.
+ * Turns off the chip's own clock request, ASPM and L1 substates, which the
+ * controller's link otherwise enters power states with that its PHY does
+ * not leave reliably.  The clock request and ASPM bits are behind the
+ * configuration lock.
  *
  * Procedure referenced: Linux v7.2 drivers/net/ethernet/realtek/r8169_main.c
  * (rtl_hw_start, the clearing of the clock request and ASPM before the
@@ -1910,6 +2365,9 @@ static void
 disable_chip_link_power(
 	struct rtl8168_device *device)
 {
+	/* Clears the chip's L1 substates. */
+	mac_ocp_modify(device, RTL8168_MAC_OCP_L1_SUBSTATES, RTL8168_L1_SUBSTATES_MASK, 0U);
+
 	/* Opens the configuration registers. */
 	write8(device, RTL8168_REG_CONFIG_LOCK, RTL8168_CONFIG_UNLOCK);
 
@@ -2056,6 +2514,226 @@ advertise_link(
 }
 
 /*
+ * Sets the RTL8168H's PCI Express PHY up.  The chip's clock request and
+ * ASPM are off by then.
+ *
+ * Procedure referenced: Linux v7.2 drivers/net/ethernet/realtek/r8169_main.c
+ * (rtl_hw_start_8168h_1, rtl_ephy_init).
+ */
+static int
+configure_pcie_phy(
+	struct rtl8168_device *device)
+{
+	const struct rtl8168_modify *entry;
+	uint16_t value;
+	unsigned index;
+	int error;
+
+	/* Applies each setting as a read-modify-write of its register. */
+	for (index = 0; index < sizeof(rtl8168h_ephy) / sizeof(rtl8168h_ephy[0]); index++) {
+		entry = &rtl8168h_ephy[index];
+
+		/* Reads the register. */
+		error = ephy_read(device, entry->reg, &value);
+		if (error != 0)
+			return error;
+
+		/* Writes it back with the setting. */
+		value = (uint16_t)((value & ~entry->clear) | entry->set);
+		error = ephy_write(device, entry->reg, value);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: the PCI Express PHY is set. */
+	return 0;
+}
+
+/*
+ * Sets the RTL8168H's PHY up after its reset: the early parameters, the
+ * ADC bias the MAC holds for the PHY, the transmit filter's corner from
+ * the PHY's own level, and the power-saving modes turned off.
+ *
+ * Procedure referenced: Linux v7.2 drivers/net/ethernet/realtek/r8169_phy_config.c
+ * (rtl8168h_2_hw_phy_config) and r8169_main.c
+ * (rtl8168h_2_get_adc_bias_ioffset).
+ */
+static int
+tune_phy(
+	struct rtl8168_device *device)
+{
+	uint16_t select;
+	uint16_t data;
+	uint16_t offset;
+	uint16_t level;
+	uint16_t corner;
+	int error;
+
+	/* Sets the early parameters. */
+	error = phy_ocp_modify_table(device, rtl8168h_phy_early, sizeof(rtl8168h_phy_early) / sizeof(rtl8168h_phy_early[0]));
+	if (error != 0)
+		return error;
+
+	/* Reads the ADC bias the MAC holds. */
+	mac_ocp_write(device, RTL8168_MAC_OCP_ADC_SELECT, RTL8168_ADC_SELECT_BIAS);
+	select = mac_ocp_read(device, RTL8168_MAC_OCP_ADC_SELECT);
+	data = mac_ocp_read(device, RTL8168_MAC_OCP_ADC_DATA);
+
+	/* Packs it into the PHY's form, with the sign from the select register. */
+	offset = (uint16_t)(((data >> 1) & RTL8168_ADC_HIGH_MASK) | (data & RTL8168_ADC_LOW_MASK));
+	if ((select & RTL8168_ADC_SELECT_SIGN) != 0U)
+		offset |= RTL8168_ADC_SIGN;
+
+	/* Hands it to the PHY unless the MAC holds none. */
+	if (offset != RTL8168_ADC_INVALID) {
+		error = phy_ocp_write(device, RTL8168_PHY_ADC_BIAS, offset);
+		if (error != 0)
+			return error;
+	}
+
+	/* Reads the transmit filter's level and lowers it by the margin, not below zero. */
+	error = phy_ocp_read(device, RTL8168_PHY_FILTER_LEVEL, &level);
+	if (error != 0)
+		return error;
+	level &= RTL8168_PHY_FILTER_LEVEL_MASK;
+	corner = 0U;
+	if (level > RTL8168_PHY_FILTER_LEVEL_SKIP)
+		corner = (uint16_t)(level - RTL8168_PHY_FILTER_LEVEL_SKIP);
+
+	/* Sets the corner in each of the four fields. */
+	corner = (uint16_t)(corner | (corner << 4) | (corner << 8) | (corner << 12));
+	error = phy_ocp_write(device, RTL8168_PHY_FILTER_CORNER, corner);
+	if (error != 0)
+		return error;
+
+	/* Turns the power-saving modes off. */
+	error = phy_ocp_modify_table(device, rtl8168h_phy_late, sizeof(rtl8168h_phy_late) / sizeof(rtl8168h_phy_late[0]));
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the PHY is set. */
+	return 0;
+}
+
+/*
+ * Turns Energy Efficient Ethernet off: the PHY no longer advertises it nor
+ * runs it, and the MAC's enables are cleared.  The negotiation that follows
+ * takes the advertisement.
+ *
+ * Procedure referenced: Linux v7.2 drivers/net/ethernet/realtek/r8169_phy_config.c
+ * (rtl8168g_config_eee_phy, whose bit is cleared here instead of set);
+ * Linux v6.12 drivers/net/ethernet/realtek/r8169_main.c
+ * (rtl8168_config_eee_mac, whose bits are cleared here instead of set).
+ */
+static int
+disable_eee(
+	struct rtl8168_device *device)
+{
+	uint32_t value;
+	int error;
+
+	/* Stops advertising it at 100 Mbit/s and a gigabit. */
+	error = phy_ocp_modify(device, RTL8168_PHY_EEE_ADVERTISE, RTL8168_PHY_EEE_ADVERTISE_BITS, 0U);
+	if (error != 0)
+		return error;
+
+	/* Turns the PHY's own enable off. */
+	error = phy_ocp_modify(device, RTL8168_PHY_EEE_ENABLE, RTL8168_PHY_EEE_ENABLE_BIT, 0U);
+	if (error != 0)
+		return error;
+
+	/* Turns the MAC's enables off. */
+	error = eri_read(device, RTL8168_ERI_EEE, &value);
+	if (error != 0)
+		return error;
+	error = eri_write(device, RTL8168_ERI_EEE, RTL8168_ERI_BYTES_ALL, value & ~RTL8168_ERI_EEE_BITS);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the link negotiates without it. */
+	return 0;
+}
+
+/*
+ * Sets the RTL8168H's MAC up with the chip's own values: the transmit idle
+ * time, the ERI settings, the ASPM entry latencies, the power-saving modes
+ * of the PCI Express link turned off, the millisecond timer from the PHY's
+ * counter, the MAC OCP settings and the events that leave L1.  The caller
+ * has the configuration registers unlocked.
+ *
+ * Procedure referenced: Linux v7.2 drivers/net/ethernet/realtek/r8169_main.c
+ * (rtl_hw_start, rtl_set_eee_txidle_timer, rtl_hw_start_8168h_1,
+ * rtl_set_aspm_entry_latency through CSI, rtl_pcie_state_l2l3_disable,
+ * rtl_enable_exit_l1).  The ERI writes keep their order; the ASPM latency
+ * and the byte registers follow them.
+ */
+static int
+tune_mac(
+	struct rtl8168_device *device)
+{
+	const struct rtl8168_eri_write *write;
+	uint32_t value;
+	uint16_t count;
+	uint16_t timer;
+	unsigned index;
+	int error;
+
+	/* Sets the transmit idle time. */
+	mac_ocp_write(device, RTL8168_MAC_OCP_EEE_TX_IDLE, (uint16_t)RTL8168_EEE_TX_IDLE);
+
+	/* Applies the ERI settings in order. */
+	for (index = 0; index < sizeof(rtl8168h_eri) / sizeof(rtl8168h_eri[0]); index++) {
+		write = &rtl8168h_eri[index];
+
+		/* A plain write names its bytes; a modification reads the longword first. */
+		value = write->set;
+		if (write->modify) {
+			error = eri_read(device, write->address, &value);
+			if (error != 0)
+				return error;
+			value = (value & ~write->clear) | write->set;
+		}
+
+		/* Writes it. */
+		error = eri_write(device, write->address, write->bytes, value);
+		if (error != 0)
+			return error;
+	}
+
+	/* Sets the ASPM entry latencies in the top byte of the CSI longword. */
+	error = csi_read(device, RTL8168_CSI_ASPM_LATENCY, &value);
+	if (error != 0)
+		return error;
+	value = (value & ~RTL8168_CSI_ASPM_LATENCY_MASK) | RTL8168_CSI_ASPM_LATENCY_VALUE;
+	error = csi_write(device, RTL8168_CSI_ASPM_LATENCY, value);
+	if (error != 0)
+		return error;
+
+	/* Turns the link's power-saving modes and the L2/L3 ready state off. */
+	clear8(device, RTL8168_REG_POWER_MANAGEMENT, RTL8168_POWER_SAVING);
+	clear8(device, RTL8168_REG_MISC_1, RTL8168_MISC_1_POWER_SAVING_D3COLD);
+	clear8(device, RTL8168_REG_POWER_MANAGEMENT, RTL8168_POWER_SAVING_TX_10M);
+	clear8(device, RTL8168_REG_CONFIG3, RTL8168_CONFIG3_READY_L2_L3);
+
+	/* Derives the millisecond timer from the PHY's counter, when it counts. */
+	error = phy_ocp_read(device, RTL8168_PHY_SAW_COUNT, &count);
+	if (error != 0)
+		return error;
+	count &= RTL8168_PHY_SAW_COUNT_MASK;
+	if (count != 0U) {
+		timer = (uint16_t)((RTL8168_MS_TIMER_RATE / count) & RTL8168_MS_TIMER_MASK);
+		mac_ocp_modify(device, RTL8168_MAC_OCP_MS_TIMER, RTL8168_MS_TIMER_MASK, timer);
+	}
+
+	/* Applies the MAC OCP settings in order. */
+	for (index = 0; index < sizeof(rtl8168h_mac_ocp) / sizeof(rtl8168h_mac_ocp[0]); index++)
+		mac_ocp_modify(device, rtl8168h_mac_ocp[index].reg, rtl8168h_mac_ocp[index].clear, rtl8168h_mac_ocp[index].set);
+
+	/* Succeeded: the MAC is set. */
+	return 0;
+}
+
+/*
  * Empties the transmit ring and gives every receive descriptor to the
  * controller.  The last descriptor of each ring marks the ring's end.
  *
@@ -2110,33 +2788,43 @@ arm_rx_slot(
 }
 
 /*
- * Sets the MAC up around the rings: the ring-mode command, the station
- * address, the ring addresses, the receive data gate opened, the transmit
- * and receive configurations, and the receive size limit.  The receiver and
- * the transmitter are started afterwards.
+ * Sets the MAC up around the rings: the ring-mode command, the chip's own
+ * values, the station address, the ring addresses, the receive data gate
+ * opened, the transmit and receive configurations, and the receive size
+ * limit.  The receiver and the transmitter are started afterwards.
  *
  * Procedure referenced: FreeBSD 15.0-RELEASE-p12 sys/dev/re/if_re.c
  * (re_init_locked, the order of the writes of a controller with
- * RL_FLAG_8168G_PLUS).
+ * RL_FLAG_8168G_PLUS); Linux v7.2 drivers/net/ethernet/realtek/r8169_main.c
+ * (rtl_hw_start, the chip's values after the ring-mode command with the
+ * configuration registers open).
  */
-static void
+static int
 configure_mac(
 	struct rtl8168_device *device)
 {
 	uint32_t address_low;
 	uint32_t address_high;
 	uint32_t receive;
+	int error;
 
 	/* Sets the ring mode, which the other registers are written after. */
 	write16(device, RTL8168_REG_C_PLUS_COMMAND, RTL8168_C_PLUS_COMMAND);
 
-	/* Writes the station address back, the high bytes first, with the configuration registers open. */
+	/* Sets the chip's own values with the configuration registers open. */
+	write8(device, RTL8168_REG_CONFIG_LOCK, RTL8168_CONFIG_UNLOCK);
+	error = tune_mac(device);
+	if (error != 0) {
+		write8(device, RTL8168_REG_CONFIG_LOCK, RTL8168_CONFIG_LOCK);
+		return error;
+	}
+
+	/* Writes the station address back, the high bytes first, with the configuration registers still open. */
 	address_low = (uint32_t)device->mac[0] |
 		      ((uint32_t)device->mac[1] << 8) |
 		      ((uint32_t)device->mac[2] << 16) |
 		      ((uint32_t)device->mac[3] << 24);
 	address_high = (uint32_t)device->mac[4] | ((uint32_t)device->mac[5] << 8);
-	write8(device, RTL8168_REG_CONFIG_LOCK, RTL8168_CONFIG_UNLOCK);
 	write32(device, RTL8168_REG_STATION + 4U, address_high);
 	write32(device, RTL8168_REG_STATION, address_low);
 	write8(device, RTL8168_REG_CONFIG_LOCK, RTL8168_CONFIG_LOCK);
@@ -2172,6 +2860,9 @@ configure_mac(
 
 	/* Tells the controller's firmware that a driver is loaded. */
 	set8(device, RTL8168_REG_CONFIG1, RTL8168_CONFIG1_DRIVER_LOADED);
+
+	/* Succeeded: the MAC is set. */
+	return 0;
 }
 
 /*
@@ -2858,4 +3549,333 @@ free_tx_done(
 		packet_buf_free(list);
 		list = next;
 	}
+}
+
+/*
+ * Changes some bits of one register of the PHY's OCP space.  A clear mask
+ * of every bit writes the bits to set without reading the register.
+ */
+static int
+phy_ocp_modify(
+	struct rtl8168_device *device,
+	uint16_t reg,
+	uint16_t clear,
+	uint16_t set)
+{
+	uint16_t value;
+	int error;
+
+	/* Reads the register unless the whole of it is replaced. */
+	value = 0U;
+	if (clear != 0xffffU) {
+		error = phy_ocp_read(device, reg, &value);
+		if (error != 0)
+			return error;
+	}
+
+	/* Writes it back with the change. */
+	value = (uint16_t)((value & ~clear) | set);
+	error = phy_ocp_write(device, reg, value);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the PHY took the value. */
+	return 0;
+}
+
+/* Applies a list of changes to the PHY's OCP space in order. */
+static int
+phy_ocp_modify_table(
+	struct rtl8168_device *device,
+	const struct rtl8168_modify *table,
+	unsigned count)
+{
+	unsigned index;
+	int error;
+
+	/* Applies each change; a PHY that stops answering ends the list. */
+	for (index = 0; index < count; index++) {
+		error = phy_ocp_modify(device, table[index].reg, table[index].clear, table[index].set);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: every change is in. */
+	return 0;
+}
+
+/*
+ * Reads one register of the MAC's OCP space.  The window answers at once.
+ *
+ * Procedure referenced: Linux v7.2 drivers/net/ethernet/realtek/r8169_main.c
+ * (__r8168_mac_ocp_read).
+ */
+static uint16_t
+mac_ocp_read(
+	struct rtl8168_device *device,
+	uint16_t reg)
+{
+	uint32_t window;
+
+	/* Names the register and reads its value back. */
+	write32(device, RTL8168_REG_MAC_OCP, (uint32_t)reg << RTL8168_MAC_OCP_ADDRESS_SHIFT);
+	window = read32(device, RTL8168_REG_MAC_OCP);
+
+	/* Reports the register's value. */
+	return (uint16_t)(window & RTL8168_WINDOW_DATA_MASK);
+}
+
+/*
+ * Writes one register of the MAC's OCP space.
+ *
+ * Procedure referenced: Linux v7.2 drivers/net/ethernet/realtek/r8169_main.c
+ * (__r8168_mac_ocp_write).
+ */
+static void
+mac_ocp_write(
+	struct rtl8168_device *device,
+	uint16_t reg,
+	uint16_t value)
+{
+	/* Names the register and the value with the write flag. */
+	write32(device, RTL8168_REG_MAC_OCP, RTL8168_WINDOW_FLAG | ((uint32_t)reg << RTL8168_MAC_OCP_ADDRESS_SHIFT) | value);
+}
+
+/*
+ * Changes some bits of one register of the MAC's OCP space.  A clear mask
+ * of every bit writes the bits to set without reading the register.
+ */
+static void
+mac_ocp_modify(
+	struct rtl8168_device *device,
+	uint16_t reg,
+	uint16_t clear,
+	uint16_t set)
+{
+	uint16_t value;
+
+	/* Reads the register unless the whole of it is replaced. */
+	value = 0U;
+	if (clear != 0xffffU)
+		value = mac_ocp_read(device, reg);
+
+	/* Writes it back with the change. */
+	mac_ocp_write(device, reg, (uint16_t)((value & ~clear) | set));
+}
+
+/*
+ * Reads one longword of the ERI space.
+ *
+ * Procedure referenced: Linux v7.2 drivers/net/ethernet/realtek/r8169_main.c
+ * (_rtl_eri_read).
+ */
+static int
+eri_read(
+	struct rtl8168_device *device,
+	uint16_t address,
+	uint32_t *value)
+{
+	uint32_t window;
+	unsigned poll;
+
+	/* Names the longword with all its bytes. */
+	write32(device, RTL8168_REG_ERI_ADDRESS, (RTL8168_ERI_BYTES_ALL << RTL8168_ERI_BYTES_SHIFT) | address);
+
+	/* Waits for the data. */
+	for (poll = 0; poll < RTL8168_ERI_POLLS; poll++) {
+		kern_usleep_range(RTL8168_ERI_POLL_US, RTL8168_ERI_POLL_US);
+
+		/* The data is valid once the flag is set. */
+		window = read32(device, RTL8168_REG_ERI_ADDRESS);
+		if ((window & RTL8168_WINDOW_FLAG) != 0U) {
+			*value = read32(device, RTL8168_REG_ERI_DATA);
+			return 0;
+		}
+	}
+
+	/* A window that never answers is reported. */
+	return ETIMEDOUT;
+}
+
+/*
+ * Writes the named bytes of one longword of the ERI space.
+ *
+ * Procedure referenced: Linux v7.2 drivers/net/ethernet/realtek/r8169_main.c
+ * (_rtl_eri_write).
+ */
+static int
+eri_write(
+	struct rtl8168_device *device,
+	uint16_t address,
+	unsigned bytes,
+	uint32_t value)
+{
+	uint32_t window;
+	unsigned poll;
+
+	/* Hands over the data, then names the longword and its bytes with the write flag. */
+	write32(device, RTL8168_REG_ERI_DATA, value);
+	write32(device,
+		RTL8168_REG_ERI_ADDRESS,
+		RTL8168_WINDOW_FLAG | ((uint32_t)bytes << RTL8168_ERI_BYTES_SHIFT) | address);
+
+	/* Waits for the write to finish. */
+	for (poll = 0; poll < RTL8168_ERI_POLLS; poll++) {
+		kern_usleep_range(RTL8168_ERI_POLL_US, RTL8168_ERI_POLL_US);
+
+		/* The write is done once the flag is clear. */
+		window = read32(device, RTL8168_REG_ERI_ADDRESS);
+		if ((window & RTL8168_WINDOW_FLAG) == 0U)
+			return 0;
+	}
+
+	/* A window that never finishes is reported. */
+	return ETIMEDOUT;
+}
+
+/*
+ * Reads one register of the PCI Express PHY.
+ *
+ * Procedure referenced: Linux v7.2 drivers/net/ethernet/realtek/r8169_main.c
+ * (rtl_ephy_read).
+ */
+static int
+ephy_read(
+	struct rtl8168_device *device,
+	uint16_t reg,
+	uint16_t *value)
+{
+	uint32_t window;
+	unsigned poll;
+
+	/* Names the register. */
+	write32(device, RTL8168_REG_EPHY, (uint32_t)(reg & RTL8168_EPHY_REG_MASK) << RTL8168_EPHY_REG_SHIFT);
+
+	/* Waits for the data. */
+	for (poll = 0; poll < RTL8168_EPHY_POLLS; poll++) {
+		kern_usleep_range(RTL8168_EPHY_POLL_US, RTL8168_EPHY_POLL_US);
+
+		/* The data is valid once the flag is set. */
+		window = read32(device, RTL8168_REG_EPHY);
+		if ((window & RTL8168_WINDOW_FLAG) != 0U) {
+			*value = (uint16_t)(window & RTL8168_WINDOW_DATA_MASK);
+			return 0;
+		}
+	}
+
+	/* A PHY that never answers is reported. */
+	return ETIMEDOUT;
+}
+
+/*
+ * Writes one register of the PCI Express PHY and gives it the pause it
+ * takes after a write.
+ *
+ * Procedure referenced: Linux v7.2 drivers/net/ethernet/realtek/r8169_main.c
+ * (rtl_ephy_write).
+ */
+static int
+ephy_write(
+	struct rtl8168_device *device,
+	uint16_t reg,
+	uint16_t value)
+{
+	uint32_t window;
+	unsigned poll;
+
+	/* Names the register and the value with the write flag. */
+	window = RTL8168_WINDOW_FLAG | ((uint32_t)(reg & RTL8168_EPHY_REG_MASK) << RTL8168_EPHY_REG_SHIFT) | value;
+	write32(device, RTL8168_REG_EPHY, window);
+
+	/* Waits for the write to finish, then pauses. */
+	for (poll = 0; poll < RTL8168_EPHY_POLLS; poll++) {
+		kern_usleep_range(RTL8168_EPHY_POLL_US, RTL8168_EPHY_POLL_US);
+
+		/* The write is done once the flag is clear. */
+		window = read32(device, RTL8168_REG_EPHY);
+		if ((window & RTL8168_WINDOW_FLAG) == 0U) {
+			kern_usleep_range(RTL8168_EPHY_SETTLE_US, RTL8168_EPHY_SETTLE_US);
+			return 0;
+		}
+	}
+
+	/* A PHY that never finishes is reported. */
+	return ETIMEDOUT;
+}
+
+/*
+ * Reads one longword of the function's configuration space through the
+ * controller's CSI window.
+ *
+ * Procedure referenced: Linux v7.2 drivers/net/ethernet/realtek/r8169_main.c
+ * (rtl_csi_read).
+ */
+static int
+csi_read(
+	struct rtl8168_device *device,
+	uint32_t address,
+	uint32_t *value)
+{
+	struct drv_pci_address location;
+	uint32_t window;
+	unsigned poll;
+
+	/* Names the longword of this function with every byte. */
+	drv_pci_device_address(device->pci, &location);
+	window = (address & RTL8168_CSI_ADDRESS_MASK) | RTL8168_CSI_BYTE_ENABLE;
+	window |= (uint32_t)location.function << RTL8168_CSI_FUNCTION_SHIFT;
+	write32(device, RTL8168_REG_CSI_ADDRESS, window);
+
+	/* Waits for the data. */
+	for (poll = 0; poll < RTL8168_CSI_POLLS; poll++) {
+		kern_usleep_range(RTL8168_CSI_POLL_US, RTL8168_CSI_POLL_US);
+
+		/* The data is valid once the flag is set. */
+		window = read32(device, RTL8168_REG_CSI_ADDRESS);
+		if ((window & RTL8168_WINDOW_FLAG) != 0U) {
+			*value = read32(device, RTL8168_REG_CSI_DATA);
+			return 0;
+		}
+	}
+
+	/* A window that never answers is reported. */
+	return ETIMEDOUT;
+}
+
+/*
+ * Writes one longword of the function's configuration space through the
+ * controller's CSI window.
+ *
+ * Procedure referenced: Linux v7.2 drivers/net/ethernet/realtek/r8169_main.c
+ * (rtl_csi_write).
+ */
+static int
+csi_write(
+	struct rtl8168_device *device,
+	uint32_t address,
+	uint32_t value)
+{
+	struct drv_pci_address location;
+	uint32_t window;
+	unsigned poll;
+
+	/* Hands over the data, then names the longword of this function with every byte and the write flag. */
+	drv_pci_device_address(device->pci, &location);
+	write32(device, RTL8168_REG_CSI_DATA, value);
+	window = RTL8168_WINDOW_FLAG | (address & RTL8168_CSI_ADDRESS_MASK) | RTL8168_CSI_BYTE_ENABLE;
+	window |= (uint32_t)location.function << RTL8168_CSI_FUNCTION_SHIFT;
+	write32(device, RTL8168_REG_CSI_ADDRESS, window);
+
+	/* Waits for the write to finish. */
+	for (poll = 0; poll < RTL8168_CSI_POLLS; poll++) {
+		kern_usleep_range(RTL8168_CSI_POLL_US, RTL8168_CSI_POLL_US);
+
+		/* The write is done once the flag is clear. */
+		window = read32(device, RTL8168_REG_CSI_ADDRESS);
+		if ((window & RTL8168_WINDOW_FLAG) == 0U)
+			return 0;
+	}
+
+	/* A window that never finishes is reported. */
+	return ETIMEDOUT;
 }

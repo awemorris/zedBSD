@@ -21,8 +21,9 @@ supported by it.
 The RTL8125, RTL8126 and RTL8127 controllers are served by
 .BR rtl8125 (4).
 .PP
-When the controller is attached, the driver resets it and publishes a network
-interface with the address that the chip holds.
+When the controller is attached, the driver takes it back from the
+controller's own firmware, resets it and publishes a network interface with
+the address that the chip holds.
 The interface is named
 .BR re0 ,
 .BR re1 ,
@@ -30,8 +31,10 @@ and so on in the order of attachment, and at most four controllers are used.
 The controller does not read or write memory, and the interface has no
 carrier, until the interface is opened (set up with
 .BR ifconfig (8)).
-Opening it sets up the PHY and starts the link negotiation; closing it
-resets the controller again.
+Opening it takes the controller back from its firmware again, sets up the
+PCI Express PHY, the PHY and the MAC with the values of the chip version,
+turns Energy Efficient Ethernet off and starts the link negotiation; closing
+it resets the controller again.
 The carrier and the link speed follow the state of the PHY, and the speed is
 reported in Mbit/s.
 .PP
@@ -60,6 +63,10 @@ The version of the chip is not known; the controller is left alone.
 .B rtl8168: registers unavailable (%d)
 No memory BAR could be used for the registers.
 .TP
+.B rtl8168: CHIP link list not ready after leaving the firmware
+The controller's firmware did not hand its link list back in time; the driver
+resets the controller and goes on.
+.TP
 .B rtl8168: CHIP did not leave reset (%d)
 The controller did not finish its reset.
 .TP
@@ -79,8 +86,12 @@ The network interface could not be published.
 The link of the PHY came up, at that speed, or went down.
 .TP
 .B rtl8168: reN link set-up failed (%d)
-The PHY did not answer or did not finish its reset when the interface was
-opened, so the interface was not opened.
+The PHY or the PCI Express PHY did not answer, or the PHY did not finish its
+reset, when the interface was opened, so the interface was not opened.
+.TP
+.B rtl8168: reN MAC set-up failed (%d)
+One of the controller's register windows did not answer while the MAC was set
+up, so the interface was not opened.
 .TP
 .B rtl8168: reN bus mastering unavailable (%d)
 The controller could not be allowed to reach memory when the interface was
