@@ -56,6 +56,8 @@ BASE_PROGS := \
 	fetch \
 	find \
 	grep \
+	gunzip \
+	gzip \
 	halt \
 	head \
 	host \
@@ -108,6 +110,7 @@ BASE_PROGS := \
 	swapon \
 	sync \
 	tail \
+	tar \
 	tee \
 	terminfo \
 	test \

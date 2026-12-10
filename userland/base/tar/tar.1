@@ -1,0 +1,129 @@
+.TH TAR 1
+.SH NAME
+tar \- create, list and extract tape archives
+.SH SYNOPSIS
+\fBtar\fR {\fBc\fR|\fBr\fR|\fBt\fR|\fBx\fR}[\fBvzOmpo\fR][\fBf\fR \fIarchive\fR] [\fIoption\fR...] [\fIfile\fR | \fIpattern\fR...]
+.br
+\fBtar\fR \fB\-c\fR [\fB\-vz\fR] [\fB\-f\fR \fIarchive\fR] [\fB\-C\fR \fIdirectory\fR] \fIfile\fR...
+.br
+\fBtar\fR \fB\-r\fR [\fB\-v\fR] \fB\-f\fR \fIarchive\fR [\fB\-C\fR \fIdirectory\fR] \fIfile\fR...
+.br
+\fBtar\fR \fB\-t\fR [\fB\-vz\fR] [\fB\-f\fR \fIarchive\fR] [\fB\-\-strip\-components\fR \fIn\fR] [\fIpattern\fR...]
+.br
+\fBtar\fR \fB\-x\fR [\fB\-vzOmpo\fR] [\fB\-f\fR \fIarchive\fR] [\fB\-C\fR \fIdirectory\fR] [\fB\-\-strip\-components\fR \fIn\fR] [\fIpattern\fR...]
+.SH DESCRIPTION
+\fBtar\fR writes files into an archive, adds them to one, lists one, or extracts the files it holds.
+It writes the \fBustar\fR format and reads \fBustar\fR, \fBpax\fR extended headers and the long names of GNU \fBtar\fR.
+It is \fBpax\fR(1)'s program run by the name \fBtar\fR, with \fBtar\fR's command line.
+.PP
+The function letter and the other letters may be bundled in the first argument without a dash, the old form (\fBtar xzf archive.tar.gz\fR); the letters that take an argument (\fBf\fR and \fBC\fR) then take the arguments after the bundle, in order.
+They may also be given as options with a dash (\fBtar \-x \-z \-f archive.tar.gz\fR, or \fBtar \-xzf archive.tar.gz\fR), and the options may come after the operands.
+\fB\-\-\fR ends the options.
+.PP
+A gzip archive is written with \fB\-z\fR and read through \fBgzip\fR(1), which runs as a filter.
+On reading, data compressed by \fBgzip\fR or \fBcompress\fR is recognized by its first bytes, so \fB\-z\fR is not needed there.
+.PP
+When creating or adding, each \fIfile\fR operand is archived, with the files under it when it is a directory.
+A leading \fB/\fR is removed from the names stored.
+When listing or extracting, the \fIpattern\fR operands select the members whose names they match as \fBfnmatch\fR(3) patterns, and the members under a directory they name; with no pattern every member is selected.
+A member whose name is absolute or has a \fB..\fR component is not extracted.
+.SH FUNCTIONS
+.TP
+\fBc\fR, \fB\-c\fR, \fB\-\-create\fR
+Create an archive of the \fIfile\fR operands. An archive of nothing is not created.
+.TP
+\fBr\fR, \fB\-r\fR, \fB\-\-append\fR
+Add the \fIfile\fR operands to the end of an archive file, which is made if it does not exist. The archive must not be compressed or standard output.
+.TP
+\fBt\fR, \fB\-t\fR, \fB\-\-list\fR
+Write the names of the selected members.
+.TP
+\fBx\fR, \fB\-x\fR, \fB\-\-extract\fR, \fB\-\-get\fR
+Extract the selected members into the current directory.
+.SH OPTIONS
+.TP
+\fBf\fR \fIarchive\fR, \fB\-f\fR \fIarchive\fR, \fB\-\-file=\fR\fIarchive\fR
+The archive. \fB\-\fR, which is also the default, is standard input for listing and extracting and standard output for creating.
+.TP
+\fBC\fR \fIdirectory\fR, \fB\-C\fR \fIdirectory\fR, \fB\-\-directory=\fR\fIdirectory\fR
+Change to \fIdirectory\fR. When creating or adding, the \fIfile\fR operands after it are taken from there, and a later \fB\-C\fR is relative to it. When extracting, the members are extracted there. The archive is opened first, so its name is relative to the directory \fBtar\fR started in.
+.TP
+\fBz\fR, \fB\-z\fR, \fB\-\-gzip\fR, \fB\-\-gunzip\fR
+Compress the archive with \fBgzip\fR when creating it; read it through \fBgzip\fR when listing or extracting.
+.TP
+\fBv\fR, \fB\-v\fR, \fB\-\-verbose\fR
+Write the name of each member as it is archived or extracted. When listing, write each member at length: its type and permissions, owner and group, size, time of modification, name, and the target of a link.
+The names go to standard output, or to standard error when standard output carries the archive or the data of \fB\-O\fR.
+.TP
+\fBO\fR, \fB\-O\fR, \fB\-\-to\-stdout\fR
+When extracting, write the data of the selected regular files to standard output instead of creating files.
+.TP
+\fBm\fR, \fB\-m\fR, \fB\-\-touch\fR
+When extracting, give the files the time of extraction instead of their archived time of modification.
+.TP
+\fBp\fR, \fB\-p\fR, \fB\-\-preserve\-permissions\fR
+Give extracted files their archived permissions. This is done in any case.
+.TP
+\fBo\fR, \fB\-o\fR, \fB\-\-no\-same\-owner\fR
+Leave extracted files owned by the user who runs \fBtar\fR. This is done in any case.
+.TP
+\fB\-\-strip\-components\fR \fIn\fR, \fB\-\-strip\-components=\fR\fIn\fR
+When listing or extracting, drop the first \fIn\fR components of each member's name (and of a hard link's target). A member with nothing left of its name is passed over.
+.TP
+\fB\-\-help\fR, \fB\-\-version\fR
+Write how the command is used, or its name and version.
+.SH EXIT STATUS
+.TP
+0
+Success.
+.TP
+1
+A file could not be archived or a member could not be extracted; the others were handled.
+.TP
+2
+The command could not run: the usage was wrong, the archive could not be opened, it is damaged or cut short, or \fBgzip\fR failed.
+.SH EXAMPLES
+Extract a release tarball:
+.RS
+.EX
+tar xzf zlib\-1.3.1.tar.gz
+.EE
+.RE
+.PP
+Extract it into another directory, without its top directory:
+.RS
+.EX
+tar \-xf zlib\-1.3.1.tar.gz \-C /tmp/zlib \-\-strip\-components=1
+.EE
+.RE
+.PP
+List an archive at length:
+.RS
+.EX
+tar tvf backup.tar
+.EE
+.RE
+.PP
+Create a compressed archive of a directory, taken from another directory:
+.RS
+.EX
+tar czf project.tar.gz \-C /home/user project
+.EE
+.RE
+.PP
+Copy a tree through a pipe:
+.RS
+.EX
+tar cf \- project | tar xf \- \-C /mnt/copy
+.EE
+.RE
+.SH BUGS
+A name that does not fit the \fBustar\fR header (at most 100 bytes after the last slash that splits it, and 255 in all) and a link target longer than 100 bytes cannot be archived; \fBtar\fR reports the file and goes on with the others.
+.PP
+The owner's and the group's names are not stored, only their numbers.
+Records are not padded to 10240 bytes; the archive ends after its two zero blocks.
+.SH SEE ALSO
+.BR pax (1),
+.BR gzip (1),
+.BR gunzip (1),
+.BR zcat (1)

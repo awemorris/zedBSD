@@ -1,0 +1,115 @@
+.TH GZIP 1
+.SH NAME
+gzip, gunzip, zcat \- compress and expand files in the gzip format
+.SH SYNOPSIS
+\fBgzip\fR [\fB\-123456789cdfhknNqtvV\fR] [\fB\-S\fR \fIsuffix\fR] [\fIfile\fR...]
+.br
+\fBgunzip\fR [\fB\-cfhkqtvV\fR] [\fB\-S\fR \fIsuffix\fR] [\fIfile\fR...]
+.br
+\fBzcat\fR [\fB\-fhqvV\fR] [\fIfile\fR...]
+.SH DESCRIPTION
+\fBgzip\fR compresses each \fIfile\fR into a file of the same name with the suffix \fB.gz\fR, and removes the original.
+The compressed file keeps the original's permissions, owner (where the user may give it) and times.
+With no \fIfile\fR, or a \fIfile\fR of \fB\-\fR, standard input is compressed to standard output.
+The format is that of RFC 1952: a header, a deflate stream (RFC 1951) and a trailer that holds the CRC\-32 and the length of the data.
+The header holds the original's name and time of modification unless \fB\-n\fR is given.
+.PP
+\fBgunzip\fR, which is \fBgzip \-d\fR, expands each \fIfile\fR into a file named without its suffix (\fB.gz\fR, \fB\-gz\fR, \fB.z\fR, \fB\-z\fR, \fB_z\fR or \fB.Z\fR; \fB.tgz\fR and \fB.taz\fR become \fB.tar\fR) and removes the compressed file.
+A file may hold several gzip members one after another, as \fBcat\fR makes of two gzip files; their data is expanded one after the other.
+The CRC\-32 and the length in each member's trailer are checked, and a file whose check fails is an error and leaves no output.
+Data made by \fBcompress\fR(1) (\fB.Z\fR) is expanded as well.
+Bytes of zero after the last member are ignored; other bytes there are ignored with a warning.
+.PP
+\fBzcat\fR, which is \fBgzip \-dc\fR, expands each \fIfile\fR, or standard input, to standard output and leaves the files in place.
+.PP
+The output of a file is written to a temporary file beside it and renamed to its name only when it is whole, so a failure never leaves part of a result under the result's name.
+Compressed data is not written to a terminal, and not read from one, unless \fB\-f\fR is given.
+.SH OPTIONS
+.TP
+\fB\-1\fR ... \fB\-9\fR
+The compression level: \fB\-1\fR (\fB\-\-fast\fR) is the fastest, \fB\-9\fR (\fB\-\-best\fR) compresses the most. The default is \fB\-6\fR.
+.TP
+\fB\-c\fR, \fB\-\-stdout\fR, \fB\-\-to\-stdout\fR
+Write the result to standard output and keep the files.
+.TP
+\fB\-d\fR, \fB\-\-decompress\fR, \fB\-\-uncompress\fR
+Expand instead of compressing.
+.TP
+\fB\-f\fR, \fB\-\-force\fR
+Replace an output file that exists, compress a file that already has the suffix, follow a symbolic link, and read or write compressed data on a terminal.
+With \fB\-c\fR and \fB\-d\fR, data that is not compressed is copied to standard output as it is.
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Write how the command is used.
+.TP
+\fB\-k\fR, \fB\-\-keep\fR
+Keep the input files.
+.TP
+\fB\-n\fR, \fB\-\-no\-name\fR
+When compressing, store neither the name nor the time of the original in the header.
+.TP
+\fB\-N\fR, \fB\-\-name\fR
+When compressing, store the name and the time of the original (the default). When expanding, the name and the time in the header are not used: the output is named after the input and takes the input's times.
+.TP
+\fB\-q\fR, \fB\-\-quiet\fR
+Write no warnings.
+.TP
+\fB\-S\fR \fIsuffix\fR, \fB\-\-suffix=\fR\fIsuffix\fR
+Use \fIsuffix\fR in place of \fB.gz\fR. When expanding, \fIsuffix\fR is tried before the usual ones.
+.TP
+\fB\-t\fR, \fB\-\-test\fR
+Check the compressed files, their trailers included, and write nothing.
+.TP
+\fB\-v\fR, \fB\-\-verbose\fR
+Write the name of each file, how much smaller the compressed form is, and the name of the result.
+.TP
+\fB\-V\fR
+Write the program's name and version.
+.SH EXIT STATUS
+.TP
+0
+Success.
+.TP
+1
+An error: a file could not be read or written, or its data is not valid.
+.TP
+2
+A warning and no error: for example a file was left alone (a directory, a file that already has the suffix, a file with no known suffix to expand), or there were bytes after the last member.
+.SH EXAMPLES
+Compress a file, and expand it again:
+.RS
+.EX
+gzip notes.txt
+gunzip notes.txt.gz
+.EE
+.RE
+.PP
+Compress a file at the highest level and keep it:
+.RS
+.EX
+gzip \-9k notes.txt
+.EE
+.RE
+.PP
+Read a compressed file:
+.RS
+.EX
+zcat log.gz | less
+.EE
+.RE
+.PP
+Check a download:
+.RS
+.EX
+gzip \-tv zlib\-1.3.1.tar.gz
+.EE
+.RE
+.SH BUGS
+The whole of a file is held in memory while it is compressed or expanded, together with its result, so the largest file that can be handled depends on the memory there is.
+.PP
+Directories are not descended into (there is no \fB\-r\fR), \fB\-l\fR is not provided, and the name stored in a header is never used for the output.
+.SH SEE ALSO
+.BR tar (1),
+.BR compress (1),
+.BR uncompress (1),
+.BR pax (1)

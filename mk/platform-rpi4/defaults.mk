@@ -124,6 +124,8 @@ CONFIG_USERLAND_PROGRAMS          += \
 	gettext \
 	gpu \
 	grep \
+	gunzip \
+	gzip \
 	halt \
 	head \
 	host \
@@ -219,6 +221,7 @@ CONFIG_USERLAND_PROGRAMS          += \
 	tac \
 	tail \
 	talk \
+	tar \
 	tee \
 	terminfo-extra \
 	terminfo \

@@ -4,7 +4,7 @@ compress \- compress data
 .SH SYNOPSIS
 \fBcompress\fR [\fB\-cfv\fR] [\fB\-b\fR \fIbits\fR] [\fIfile\fR...]
 .SH DESCRIPTION
-Compress each \fIfile\fR into a file with the same name and the suffix \fB.Z\fR, and remove the original; or, with no file operand, compress standard input to standard output. The compression is the adaptive Lempel\-Ziv\-Welch method. \fBuncompress\fR and \fBzcat\fR are the same program under other names; see their pages.
+Compress each \fIfile\fR into a file with the same name and the suffix \fB.Z\fR, and remove the original; or, with no file operand, compress standard input to standard output. The compression is the adaptive Lempel\-Ziv\-Welch method. \fBuncompress\fR is the same program under another name; see its page. \fBzcat\fR(1), which is \fBgzip\fR(1)'s, expands \fB.Z\fR data as well.
 .SH OPTIONS
 .TP
 \fB\-b\fR \fIbits\fR
@@ -30,4 +30,5 @@ compress notes.txt
 .SH SEE ALSO
 .BR uncompress (1),
 .BR zcat (1),
+.BR gzip (1),
 .BR pax (1)

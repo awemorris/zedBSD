@@ -3298,7 +3298,6 @@ open_dependency(
 	const struct rtld_object *requester,
 	char path[RTLD_PATH_MAX])
 {
-	intptr_t function_result;
 	const struct rtld_object *owner;
 	intptr_t fd;
 
@@ -3338,18 +3337,30 @@ open_dependency(
 
 	/*
 	 * The default search: /lib holds the libraries the base system itself
-	 * needs, /usr/lib the ones that arrive with packages.  A name is
-	 * looked for in that order, so a base library is never shadowed.
+	 * needs, /usr/lib the ones that arrive with packages, and
+	 * /usr/local/lib the ones built and installed locally (the ports, and
+	 * what a user builds by hand).  A name is looked for in that order, so
+	 * a base library is never shadowed.
 	 */
-	function_result = open_search_candidate("/lib", 4U, name, name_length, path);
+	fd = open_search_candidate("/lib", 4U, name, name_length, path);
+	if (!raw_error(fd))
+		return fd;
 
-	/* Handles an operation failure. */
-	if (raw_error(function_result))
-		function_result = open_search_candidate("/usr/lib", 8U, name,
-						       name_length, path);
+	/* Looks among the packages' libraries next. */
+	fd = open_search_candidate("/usr/lib", 8U, name, name_length, path);
+	if (!raw_error(fd))
+		return fd;
 
-	/* Returns the computed result. */
-	return function_result;
+	/* Looks among the locally installed libraries last. */
+	fd = open_search_candidate("/usr/local/lib", 14U, name, name_length,
+				   path);
+
+	/* Reports that no directory holds the name. */
+	if (raw_error(fd))
+		return fd;
+
+	/* Succeeded: the library installed locally. */
+	return fd;
 }
 
 /* Supports the open search list operation. */
