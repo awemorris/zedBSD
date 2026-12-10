@@ -18838,9 +18838,10 @@ orphan_recover_one(
  * Gives back the number of an orphan whose type is already gone.  A reclaim
  * publishes the inode without a type only after it freed the inode's blocks,
  * so such an inode names none; one that still names blocks did not come from
- * a reclaim, and those blocks may belong to another file now.  Its blocks are
- * not touched: they are left to fsck, and the volume is not marked clean.
- * The quota's count passed the inode over, so the release credits nothing.
+ * a reclaim, and those blocks may belong to another file now.  That inode is
+ * left as it is, its blocks and its number, for fsck to judge with all of it
+ * in hand, and the volume is not marked clean.  The quota's count passed the
+ * inode over, so the release credits nothing.
  */
 static int
 orphan_release_untyped(
@@ -18880,12 +18881,15 @@ orphan_release_untyped(
 			names_blocks = 1;
 	}
 
-	/* Leaves the blocks of an inode that still names some to fsck. */
+	/* Leaves an inode that still names blocks to fsck, untouched. */
 	if (names_blocks) {
-		kern_logf("ufs: %s: orphaned inode %u has no type but still names blocks; its number is freed and its blocks are left for fsck\n",
+		kern_logf("ufs: %s: orphaned inode %u has no type but still names blocks; it is left for fsck\n",
 			  mountp->m_disk->d_name,
 			  number);
 		ms->orphan.left = 1;
+
+		/* Succeeded: the mount goes on without it. */
+		return 0;
 	}
 
 	/* Gives the number back without a quota credit. */
