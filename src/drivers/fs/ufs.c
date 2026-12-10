@@ -533,6 +533,25 @@ struct ufs_j3_ordered_file {
 	uint64_t end;
 };
 
+/*
+ * The mount's recovery of orphaned inodes (orphan_recover).  A crash can stop
+ * a reclaim between any two of its ordered steps, so the recovery finds steps
+ * already done: a block or an inode number the groups already call free, a
+ * directory the group's count no longer holds, an inode whose type is gone.
+ * While the scan runs, those are not errors.
+ */
+struct ufs_orphan_state {
+	/* The scan is running, on the private mount before it is published. */
+	int recovering;
+	/* An orphan, or an orphan's blocks, were left to fsck: the volume is not marked clean. */
+	int left;
+	/* The device failed a read, a write or a flush of the current orphan's recovery. */
+	int device_error;
+	/* The blocks and inode numbers the scan found already free. */
+	uint32_t blocks_already_free;
+	uint32_t numbers_already_free;
+};
+
 /* Share internal object layouts with production-linked lifetime fixtures. */
 struct ufs_mount_state {
 	/* Guards the read-ahead state of the mount's inodes (ra_*); nothing is taken under it. */
@@ -610,6 +629,8 @@ struct ufs_mount_state {
 	int writable;
 	/* The page cache reads the regular files' data from the disk itself (ufs_data_map). */
 	int page_io;
+	/* The mount's scan for orphaned inodes, and what it left behind (orphan_recover). */
+	struct ufs_orphan_state orphan;
 };
 
 struct ufs_inode_info {
@@ -923,6 +944,7 @@ static int fragment_in_volume(const struct ufs_super *super, uint64_t fragment);
 static int free_block(struct mount *mountp, uint64_t fragment, uid_t uid, gid_t gid);
 static int allocate_inode_number(struct mount *mountp, uid_t uid, gid_t gid, uint32_t *number);
 static int free_inode_number(struct mount *mountp, uint32_t number, uid_t uid, gid_t gid);
+static int release_inode_number(struct mount *mountp, uint32_t number, uid_t uid, gid_t gid, int credit);
 static int indirect_entry(struct mount *mountp, uint64_t fragment, uint32_t index, uint64_t *result);
 static int bmap(struct inode *inode, uint64_t logical, uint64_t *result);
 static int ufs_backing_block(struct mount *mountp, uint64_t fragment);
@@ -1138,6 +1160,10 @@ static int ufs_quota_persist(struct mount *mountp);
 static int orphan_recover_one(struct mount *mountp, uint32_t number, const uint8_t *raw, struct ufs_inode_info *owner);
 static int orphan_scan_locked(struct mount *mountp, struct ufs_orphan_scan *scan);
 static int orphan_recover(struct mount *mountp);
+static void orphan_note_device_error(struct ufs_mount_state *ms, int error);
+static int orphan_release_untyped(struct mount *mountp, uint32_t number, const uint8_t *raw);
+static int orphan_keep(struct mount *mountp, uint32_t number, int error);
+static int orphan_recount_directories(struct mount *mountp, uint32_t cg, uint32_t counted);
 static int ufs_mount_impl(struct mount *mountp);
 static int ufs_mount_steps(struct mount *mountp, const char **step);
 static int ufs_statvfs(struct mount *mountp, struct statvfs *result);
@@ -3976,6 +4002,9 @@ write_sectors_context(
 	error = write_sectors_impl(mountp, lba, count, buffer, &child, 0);
 	io_epoch_end(&mountp->m_write_epoch);
 
+	/* Tells the recovery of an orphan that the device failed it. */
+	orphan_note_device_error(state(mountp), error);
+
 	/* Reports the failure. */
 	if (error != 0)
 		return error;
@@ -4179,6 +4208,9 @@ read_metadata_sectors(
 	/* A journalled volume reads metadata through the journal. */
 	if (ms->journal_enabled)
 		mutex_unlock(&ms->journal_lock);
+
+	/* Tells the recovery of an orphan that the device failed it. */
+	orphan_note_device_error(ms, error);
 
 	/* Reports the failure. */
 	if (error != 0)
@@ -5491,6 +5523,7 @@ free_block(
 	uint32_t end;
 	uint32_t local;
 	uint64_t old_total;
+	uint32_t free_fragments;
 	int already_free;
 	int released;
 	int error;
@@ -5527,19 +5560,35 @@ free_block(
 		return error;
 	}
 
-	/* Refuses a block the free map already calls free. */
+	/* Counts the fragments of the block the free map already calls free. */
 	map = ms->cg + ms->cg_freeoff;
+	free_fragments = 0;
 	for (n = 0; n < ms->super.frag; n++) {
 		/* Asks the free map whether it already holds this fragment. */
 		already_free = bit_test(map, local + n);
+		if (already_free)
+			free_fragments++;
+	}
 
-		/* A block that is already free must not be freed twice. */
-		if (already_free) {
-			mutex_unlock(&ms->lock);
+	/*
+	 * The recovery of an orphan finds the block wholly free when a crash
+	 * cut the reclaim after the block's release: that step is done, and
+	 * nothing else owns a free block.  The quota is not credited twice.
+	 */
+	if (ms->orphan.recovering && free_fragments == ms->super.frag) {
+		ms->orphan.blocks_already_free++;
+		mutex_unlock(&ms->lock);
 
-			/* Failed. */
-			return EIO;
-		}
+		/* Succeeded: the block was already given back. */
+		return 0;
+	}
+
+	/* Otherwise a block that is already free, even in part, must not be freed twice. */
+	if (free_fragments != 0) {
+		mutex_unlock(&ms->lock);
+
+		/* Failed. */
+		return EIO;
 	}
 
 	/* Reads the free-block count this release raises. */
@@ -5726,6 +5775,28 @@ free_inode_number(
 	uid_t uid,
 	gid_t gid)
 {
+	int error;
+
+	/* Releases the number and credits the owner's quota with it. */
+	error = release_inode_number(mountp, number, uid, gid, 1);
+
+	/* Reports how the release went. */
+	return error;
+}
+
+/*
+ * Gives one inode number back, crediting its owner when credit is set.  An
+ * inode without a type was never charged: the quota's count passes it over
+ * (ufs_quota_rebuild), so its release credits nothing.
+ */
+static int
+release_inode_number(
+	struct mount *mountp,
+	uint32_t number,
+	uid_t uid,
+	gid_t gid,
+	int credit)
+{
 	struct ufs_mount_state *ms = state(mountp);
 	uint8_t *map;
 	uint32_t free, cg = number / ms->super.ipg, local = number % ms->super.ipg;
@@ -5754,7 +5825,19 @@ free_inode_number(
 	/* Asks the used map whether this number was ever handed out. */
 	used = bit_test(map, local);
 
-	/* Releasing a number that is already free would corrupt the count. */
+	/*
+	 * The recovery of an orphan finds the number free when a crash cut the
+	 * reclaim after its last step: the number is already given back.
+	 */
+	if (!used && ms->orphan.recovering) {
+		ms->orphan.numbers_already_free++;
+		mutex_unlock(&ms->lock);
+
+		/* Succeeded: the number was already given back. */
+		return 0;
+	}
+
+	/* Otherwise releasing a number that is already free would corrupt the count. */
 	if (!used) {
 		mutex_unlock(&ms->lock);
 
@@ -5787,8 +5870,8 @@ free_inode_number(
 
 	mutex_unlock(&ms->lock);
 
-	/* Gives the inode back to the owner quota. */
-	if (error == 0) {
+	/* Gives the inode back to the owner quota, when it was charged. */
+	if (error == 0 && credit) {
 		released = quota_release(&ms->quota, uid, gid, 0, 1);
 
 		/* An account that cannot be credited must not be written to. */
@@ -17520,8 +17603,14 @@ reclaim_unlinked_inode(
 	 * Preserves the ordered retirement path for profiles outside group
 	 * admission.
 	 */
-	if (inode->i_type == INODE_DIR) {
-		/* A directory also comes off the count its group keeps. */
+	/*
+	 * A directory also comes off the count its group keeps.  The recovery
+	 * of an orphan counts the group's directories afresh instead
+	 * (orphan_recount_directories): a crash may have cut an earlier reclaim
+	 * of the same directory after this step, and a second step would take
+	 * one directory off twice.
+	 */
+	if (inode->i_type == INODE_DIR && !ms->orphan.recovering) {
 		error = adjust_directory_count(inode->i_mount,
 					       (uint32_t)inode->i_ino, -1);
 		if (error != 0)
@@ -18618,6 +18707,26 @@ ufs_quota_persist(
 }
 
 /*
+ * Tells the recovery of an orphan that the device failed one of its reads,
+ * writes or flushes.  A lack of memory is not the device's failure.
+ */
+static void
+orphan_note_device_error(
+	struct ufs_mount_state *ms,
+	int error)
+{
+	/* Only a failure during the recovery is noted. */
+	if (ms == NULL || !ms->orphan.recovering)
+		return;
+
+	/* Nor is a lack of memory or a success. */
+	if (error == 0 || error == ENOMEM)
+		return;
+
+	ms->orphan.device_error = error;
+}
+
+/*
  * Reclaims one validated zero-link identity without publishing a cache object.
  */
 static int
@@ -18629,6 +18738,7 @@ orphan_recover_one(
 {
 	struct ufs_mount_state *ms;
 	size_t bytes;
+	uint16_t mode;
 	int error;
 
 	/*
@@ -18636,6 +18746,18 @@ orphan_recover_one(
 	 * mutations.
 	 */
 	ms = state(mountp);
+
+	/*
+	 * An inode whose type is already gone was cut after the reclaim
+	 * published it empty: only its number is left to give back.
+	 */
+	mode = drv_ufs_get16(raw, UFS_DI_MODE, ms->super.swapped);
+	if (mode == 0) {
+		error = orphan_release_untyped(mountp, number, raw);
+
+		/* Reports how the release went. */
+		return error;
+	}
 
 	/*
 	 * Sizes the staging from the images the recovery will hold, on a
@@ -18675,7 +18797,185 @@ orphan_recover_one(
 }
 
 /*
+ * Gives back the number of an orphan whose type is already gone.  A reclaim
+ * publishes the inode without a type only after it freed the inode's blocks,
+ * so such an inode names none; one that still names blocks did not come from
+ * a reclaim, and those blocks may belong to another file now.  Its blocks are
+ * not touched: they are left to fsck, and the volume is not marked clean.
+ * The quota's count passed the inode over, so the release credits nothing.
+ */
+static int
+orphan_release_untyped(
+	struct mount *mountp,
+	uint32_t number,
+	const uint8_t *raw)
+{
+	struct ufs_mount_state *ms;
+	uint64_t pointer;
+	uid_t uid;
+	gid_t gid;
+	unsigned n;
+	int names_blocks;
+	int error;
+
+	ms = state(mountp);
+	names_blocks = 0;
+
+	/* Asks whether any direct pointer is still set. */
+	for (n = 0; n < UFS_NDADDR; n++) {
+		pointer = drv_ufs_get64(raw, UFS_DI_DB + n * 8U, ms->super.swapped);
+		if (pointer != 0)
+			names_blocks = 1;
+	}
+
+	/* Or any indirect one. */
+	for (n = 0; n < UFS_NIADDR; n++) {
+		pointer = drv_ufs_get64(raw, UFS_DI_IB + n * 8U, ms->super.swapped);
+		if (pointer != 0)
+			names_blocks = 1;
+	}
+
+	/* Or any pointer to an attribute block. */
+	for (n = 0; n < UFS_NXADDR; n++) {
+		pointer = drv_ufs_get64(raw, UFS_DI_EXTB + n * 8U, ms->super.swapped);
+		if (pointer != 0)
+			names_blocks = 1;
+	}
+
+	/* Leaves the blocks of an inode that still names some to fsck. */
+	if (names_blocks) {
+		kern_logf("ufs: %s: orphaned inode %u has no type but still names blocks; its number is freed and its blocks are left for fsck\n",
+			  mountp->m_disk->d_name,
+			  number);
+		ms->orphan.left = 1;
+	}
+
+	/* Gives the number back without a quota credit. */
+	uid = drv_ufs_get32(raw, UFS_DI_UID, ms->super.swapped);
+	gid = drv_ufs_get32(raw, UFS_DI_GID, ms->super.swapped);
+	error = release_inode_number(mountp, number, uid, gid, 0);
+
+	/* Reports how the release went. */
+	return error;
+}
+
+/*
+ * Decides whether the mount goes on past an orphan it could not recover:
+ * reports zero to keep the orphan and go on, or the error that fails the
+ * mount.  A failure of the device fails the mount, as does a recovery that
+ * stopped the volume's writes (its on-disk state is then uncertain).  Any
+ * other failure leaves the orphan as it is, an inode nothing names, for fsck
+ * or the next mount: it costs space but no other file, and one bad orphan
+ * must not keep the root from being mounted read-write.
+ */
+static int
+orphan_keep(
+	struct mount *mountp,
+	uint32_t number,
+	int error)
+{
+	struct ufs_mount_state *ms;
+
+	ms = state(mountp);
+
+	/* A failure of the device fails the mount. */
+	if (ms->orphan.device_error != 0)
+		return ms->orphan.device_error;
+
+	/* So does a recovery that left the volume refusing writes. */
+	if (!ms->writable)
+		return error;
+
+	/* Keeps the orphan, says so, and leaves the volume unclean. */
+	kern_logf("ufs: %s: orphaned inode %u could not be recovered (error %d); it is left for fsck\n",
+		  mountp->m_disk->d_name,
+		  number,
+		  error);
+	ms->orphan.left = 1;
+
+	/* Succeeded: the mount goes on. */
+	return 0;
+}
+
+/*
+ * Sets a cylinder group's directory count to what the scan counted: the used
+ * inodes whose type is a directory, the root included and the link count not
+ * asked.  A crash can cut a directory's reclaim after its count was lowered
+ * and before its number was freed, so the count cannot be lowered again by
+ * the recovery; it is counted instead.
+ */
+static int
+orphan_recount_directories(
+	struct mount *mountp,
+	uint32_t cg,
+	uint32_t counted)
+{
+	struct ufs_mount_state *ms;
+	uint32_t recorded;
+	uint64_t old_total;
+	int error;
+
+	ms = state(mountp);
+
+	mutex_lock(&ms->lock);
+
+	/* Reads the cylinder group the count belongs to. */
+	error = load_cg_locked(mountp, cg);
+	if (error != 0) {
+		mutex_unlock(&ms->lock);
+
+		/* Failed. */
+		return error;
+	}
+
+	/* A count that agrees needs nothing written. */
+	recorded = drv_ufs_get32(ms->cg, UFS_CG_NDIR, ms->super.swapped);
+	if (recorded == counted) {
+		mutex_unlock(&ms->lock);
+
+		/* Succeeded. */
+		return 0;
+	}
+
+	/* Refuses a volume total that could not have held the group's count. */
+	old_total = ms->super.cstotal_ndir;
+	if (old_total < recorded) {
+		mutex_unlock(&ms->lock);
+
+		/* Failed. */
+		return EIO;
+	}
+
+	kern_logf("ufs: %s: cylinder group %u records %u directories but holds %u; the count is corrected\n",
+		  mountp->m_disk->d_name,
+		  cg,
+		  recorded,
+		  counted);
+
+	/* Writes the counted number to the group and the difference to the total. */
+	drv_ufs_put32(ms->cg, UFS_CG_NDIR, counted, ms->super.swapped);
+	ms->super.cstotal_ndir = old_total - recorded + counted;
+	error = write_cg(mountp);
+	if (error != 0) {
+		drv_ufs_put32(ms->cg, UFS_CG_NDIR, recorded, ms->super.swapped);
+		ms->super.cstotal_ndir = old_total;
+		error = write_cg_rollback(mountp, error);
+	}
+
+	mutex_unlock(&ms->lock);
+
+	/* Reports the failure. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded. */
+	return 0;
+}
+
+/*
  * Scans a private mount using stable candidate bits and freshly read dinodes.
+ * Each group's directories are counted on the way, the orphans recovered
+ * left out, and the group's count is set to that number.
  */
 static int
 orphan_scan_locked(
@@ -18689,9 +18989,12 @@ orphan_scan_locked(
 	uint64_t loaded;
 	uint32_t cg;
 	uint32_t index;
+	uint32_t directories;
 	uint16_t links;
+	uint16_t mode;
 	size_t map_bytes;
 	int used;
+	int is_directory;
 	int error;
 
 	/*
@@ -18715,6 +19018,7 @@ orphan_scan_locked(
 			return error;
 
 		kern_memcpy(scan->bitmap, ms->cg + ms->cg_iusedoff, map_bytes);
+		directories = 0;
 
 		/*
 		 * Leaves reserved slots and linked namespace owners untouched.
@@ -18729,8 +19033,6 @@ orphan_scan_locked(
 
 			/* The inode number this bit stands for. */
 			number = (uint64_t)cg * ms->super.ipg + index;
-			if (number <= UFS_ROOT_INO)
-				continue;
 
 			/*
 			 * Refuses a number the on-disk format could not record.
@@ -18756,23 +19058,48 @@ orphan_scan_locked(
 			/* Takes the raw inode out of that block. */
 			raw = scan->block + (index % ms->super.inopb) * UFS_DINODE_SIZE;
 
-			/* The link count the stored inode still carries. */
+			/* The type and link count the stored inode still carries. */
+			mode = drv_ufs_get16(raw, UFS_DI_MODE, ms->super.swapped);
 			links = drv_ufs_get16(raw, UFS_DI_NLINK, ms->super.swapped);
+			is_directory = 0;
+			if (mode_type(mode) == INODE_DIR)
+				is_directory = 1;
 
-			/* An inode a name still points at is not an orphan. */
-			if (links != 0)
+			/*
+			 * The root and the reserved numbers are never recovered,
+			 * and an inode a name still points at is not an orphan:
+			 * both are counted as they are.
+			 */
+			if (number <= UFS_ROOT_INO || links != 0) {
+				if (is_directory)
+					directories++;
 				continue;
+			}
 
 			/*
 			 * Recovers the inode when it turns out to be an orphan.
 			 */
+			ms->orphan.device_error = 0;
 			error = orphan_recover_one(mountp, (uint32_t)number, raw, &scan->inode);
-			if (error != 0)
-				return error;
+			if (error != 0) {
+				/* Decides whether the mount goes on without it. */
+				error = orphan_keep(mountp, (uint32_t)number, error);
+				if (error != 0)
+					return error;
+
+				/* A directory kept as it is still counts. */
+				if (is_directory)
+					directories++;
+			}
 
 			/* The recovery wrote inodes; the next one is read afresh. */
 			loaded = 0;
 		}
+
+		/* Sets the group's directory count to what was counted. */
+		error = orphan_recount_directories(mountp, cg, directories);
+		if (error != 0)
+			return error;
 	}
 
 	/*
@@ -18830,12 +19157,22 @@ orphan_recover(
 	 */
 	namespace_enter(ms);
 
-	/* Walks the volume for inodes nothing names. */
+	/* Walks the volume for inodes nothing names, steps already done not being errors. */
+	ms->orphan.recovering = 1;
 	error = orphan_scan_locked(mountp, scan);
+	ms->orphan.recovering = 0;
 	if (error != 0)
 		stop_writing(mountp, "the scan for orphaned inodes failed", error);
 
 	namespace_leave(ms);
+
+	/* Says how many steps a crash had already done. */
+	if (ms->orphan.blocks_already_free != 0 || ms->orphan.numbers_already_free != 0) {
+		kern_logf("ufs: %s: the recovery of orphaned inodes found %u blocks and %u inode numbers already free\n",
+			  mountp->m_disk->d_name,
+			  ms->orphan.blocks_already_free,
+			  ms->orphan.numbers_already_free);
+	}
 
 	kern_free(scan);
 
@@ -19821,6 +20158,7 @@ ufs_prepare_unmount(
 {
 	int error;
 	struct ufs_mount_state *ms;
+	uint8_t clean;
 
 	/* Takes the mount state this call runs against. */
 	ms = state(mountp);
@@ -19845,8 +20183,13 @@ ufs_prepare_unmount(
 	 * sync writes out what was delayed.
 	 */
 	error = 0;
-	if (ms != NULL && ms->writable)
-		error = ufs_write_clean(mountp, 1);
+	if (ms != NULL && ms->writable) {
+		/* A volume whose mount left an orphan for fsck is not marked clean. */
+		clean = 1;
+		if (ms->orphan.left)
+			clean = 0;
+		error = ufs_write_clean(mountp, clean);
+	}
 
 	/* Delays the writes again when the volume stays mounted. */
 	if (error != 0 &&
@@ -21086,6 +21429,9 @@ order_barrier(
 
 	/* Writes and flushes everything before the dependent write. */
 	error = disk_sync(mountp->m_disk);
+
+	/* Tells the recovery of an orphan that the device failed it. */
+	orphan_note_device_error(state(mountp), error);
 	if (error != 0)
 		return error;
 
