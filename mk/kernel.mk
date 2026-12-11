@@ -393,8 +393,8 @@ KERN_SOURCES += \
 	src/drivers/wifi/intel-wifi/intel-wifi-rx.c \
 	src/drivers/wifi/intel-wifi/intel-wifi-scan-session.c \
 	src/drivers/wifi/intel-wifi/intel-wifi-scan.c \
+	src/drivers/wifi/intel-wifi/intel-wifi-trans-gen2.c \
 	src/drivers/wifi/intel-wifi/intel-wifi-transport-backend.c \
-	src/drivers/wifi/intel-wifi/intel-wifi-transport.c \
 	src/drivers/wifi/intel-wifi/intel-wifi-tx-ring.c \
 	src/drivers/wifi/intel-wifi/intel-wifi-tx.c
 KERN_MANPAGES += intel-wifi

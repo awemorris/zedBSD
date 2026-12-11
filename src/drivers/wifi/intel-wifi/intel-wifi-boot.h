@@ -19,7 +19,7 @@
 #include "intel-wifi-init.h"
 #include "intel-wifi-mmio.h"
 #include "intel-wifi-protocol.h"
-#include "intel-wifi-transport.h"
+#include "intel-wifi-trans-gen2.h"
 
 #include <stddef.h>
 #include <stdint.h>

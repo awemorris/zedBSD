@@ -2459,7 +2459,7 @@ iwifi_pci_transport_bind(
 
 	/* Initializes the transport on the backend. */
 	if (result == INTEL_WIFI_TRANSPORT_BACKEND_OK) {
-		result = drv_intel_wifi_transport_init(
+		result = drv_intel_wifi_trans_gen2_init(
 			transport, drv_intel_wifi_transport_backend_ops(),
 			&controller->transport_backend, &mmio->profile,
 			&memory);
@@ -2609,7 +2609,7 @@ iwifi_pci_receive_event(
 		kern_memset(&causes, 0, sizeof(causes));
 
 		/* Claims the pending causes and records them. */
-		result = drv_intel_wifi_transport_interrupt_claim(
+		result = drv_intel_wifi_trans_gen2_interrupt_claim(
 			&controller->transport, &causes);
 		if (result != INTEL_WIFI_TRANSPORT_OK)
 			return INTEL_WIFI_BOOT_RECEIVE_IO;
@@ -2643,7 +2643,7 @@ iwifi_pci_receive_event(
 		    (causes.hardware & INTEL_WIFI_TRANSPORT_EVENT_CAUSE_ALIVE) !=
 			    0U) {
 			/* A failed activation ends the receive. */
-			result = drv_intel_wifi_transport_activate_rx(
+			result = drv_intel_wifi_trans_gen2_activate_rx(
 				&controller->transport);
 			if (result != INTEL_WIFI_TRANSPORT_OK)
 				return INTEL_WIFI_BOOT_RECEIVE_IO;
@@ -2654,7 +2654,7 @@ iwifi_pci_receive_event(
 
 		/* Takes the next completion of an active receive ring. */
 		if (controller->transport.rx_active) {
-			result = drv_intel_wifi_transport_rx_next(
+			result = drv_intel_wifi_trans_gen2_rx_next(
 				&controller->transport, &completion);
 		} else {
 			result = INTEL_WIFI_TRANSPORT_STALE;
@@ -2694,11 +2694,11 @@ iwifi_pci_receive_event(
 
 			/* Hands the buffer back and rearms the vector. */
 			replenish_result =
-				drv_intel_wifi_transport_rx_replenish(
+				drv_intel_wifi_trans_gen2_rx_replenish(
 					&controller->transport,
 					buffer->device_address);
 			rearm_result =
-				drv_intel_wifi_transport_interrupt_rearm(
+				drv_intel_wifi_trans_gen2_interrupt_rearm(
 					&controller->transport);
 
 			/* A failed hand-back or rearm ends the receive. */
@@ -2730,7 +2730,7 @@ iwifi_pci_receive_event(
 		/*
 		 * Rearms the vector; anything but an empty ring ends the wait.
 		 */
-		rearm_result = drv_intel_wifi_transport_interrupt_rearm(
+		rearm_result = drv_intel_wifi_trans_gen2_interrupt_rearm(
 			&controller->transport);
 		if (result != INTEL_WIFI_TRANSPORT_STALE ||
 		    rearm_result != INTEL_WIFI_TRANSPORT_OK) {
@@ -2866,7 +2866,7 @@ iwifi_pci_interrupt_drain(
 	disable_result = INTEL_WIFI_TRANSPORT_OK;
 	if (controller->transport.msix_configured &&
 	    (controller->irq_established || controller->irq_allocated)) {
-		disable_result = drv_intel_wifi_transport_disable_interrupts(
+		disable_result = drv_intel_wifi_trans_gen2_disable_interrupts(
 			&controller->transport);
 	}
 

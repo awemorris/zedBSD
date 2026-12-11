@@ -255,7 +255,7 @@ drv_intel_wifi_runtime_start_run(
 	}
 
 	/* Enables the interrupts of the running firmware. */
-	result = drv_intel_wifi_transport_enable_runtime_interrupts(
+	result = drv_intel_wifi_trans_gen2_enable_runtime_interrupts(
 		session->transport);
 	if (result != INTEL_WIFI_TRANSPORT_OK) {
 		result = iwifi_runtime_start_fail(
@@ -676,7 +676,7 @@ iwifi_runtime_start_stop_and_release(
 	 * platform (BUG-158).
 	 */
 	drain_result = session->ops->boot.interrupt_drain(session->argument);
-	quiesce_result = drv_intel_wifi_transport_quiesce(session->transport);
+	quiesce_result = drv_intel_wifi_trans_gen2_quiesce(session->transport);
 
 	/*
 	 * Resets the device; this stop's master-disable indication is observed
@@ -735,7 +735,7 @@ iwifi_runtime_start_stop_and_release(
 
 	/* Retires the transport's command ownership. */
 	after_reset_result =
-		drv_intel_wifi_transport_command_after_device_reset(
+		drv_intel_wifi_trans_gen2_command_after_device_reset(
 			session->transport);
 	command_result = INTEL_WIFI_COMMAND_OK;
 
@@ -829,13 +829,13 @@ iwifi_runtime_start_device(
 	session->transport_bound = 1U;
 
 	/* Routes the interrupts. */
-	result = drv_intel_wifi_transport_configure_msix(session->transport);
+	result = drv_intel_wifi_trans_gen2_configure_msix(session->transport);
 	if (result != INTEL_WIFI_TRANSPORT_OK)
 		return INTEL_WIFI_RUNTIME_START_TRANSPORT;
 
 	/* Treats partial ring publication as device DMA ownership. */
 	session->dma_exposed = 1U;
-	result = drv_intel_wifi_transport_initialize_rings(session->transport);
+	result = drv_intel_wifi_trans_gen2_initialize_rings(session->transport);
 	if (result != INTEL_WIFI_TRANSPORT_OK)
 		return INTEL_WIFI_RUNTIME_START_TRANSPORT;
 
@@ -852,7 +852,7 @@ iwifi_runtime_start_device(
 		}
 
 		/* Publishes the buffer's descriptor. */
-		result = drv_intel_wifi_transport_publish_rx_descriptor(
+		result = drv_intel_wifi_trans_gen2_publish_rx_descriptor(
 			session->transport, (uint16_t)index,
 			session->dma.rx_buffer[index].device_address);
 		if (result != INTEL_WIFI_TRANSPORT_OK)
@@ -863,7 +863,7 @@ iwifi_runtime_start_device(
 	 * Enables the firmware's interrupts; the first RX credit waits for the
 	 * hardware-ALIVE cause.
 	 */
-	result = drv_intel_wifi_transport_enable_firmware_interrupts(
+	result = drv_intel_wifi_trans_gen2_enable_firmware_interrupts(
 		session->transport);
 	if (result != INTEL_WIFI_TRANSPORT_OK)
 		return INTEL_WIFI_RUNTIME_START_TRANSPORT;

@@ -12,7 +12,7 @@
  * firmware epoch.
  */
 
-#include "intel-wifi-transport.h"
+#include "intel-wifi-trans-gen2.h"
 #include <kern/kcrt.h>
 
 #include <stddef.h>
@@ -128,7 +128,7 @@
  * 1.  Bits 16 and 17 are the two device-to-host DMA channels, bit 19 the
  * host-to-device channel, and bit 21 a DMA engine fault.  QUEUE_CAUSES_ROUTED
  * are the causes the transport unmasks and routes; the fault cause is the one
- * shared with the boot and runtime code through intel-wifi-transport.h.
+ * shared with the boot and runtime code through intel-wifi-trans-gen2.h.
  *
  * Values referenced: Linux v6.17 drivers/net/wireless/intel/iwlwifi/iwl-csr.h
  * (enum msix_fh_int_causes).
@@ -236,7 +236,7 @@ static int iwifi_poll_rx_idle(struct intel_wifi_transport *transport);
  * Initializes one exact AX211 Gen3 transport without touching hardware.
  */
 int
-drv_intel_wifi_transport_init(
+drv_intel_wifi_trans_gen2_init(
 	struct intel_wifi_transport *transport,
 	const struct intel_wifi_transport_ops *ops,
 	void *argument,
@@ -289,7 +289,7 @@ drv_intel_wifi_transport_init(
  * Routes every admitted AX211 cause to one non-auto-clearing MSI-X vector.
  */
 int
-drv_intel_wifi_transport_configure_msix(
+drv_intel_wifi_trans_gen2_configure_msix(
 	struct intel_wifi_transport *transport)
 {
 	int valid;
@@ -352,7 +352,7 @@ drv_intel_wifi_transport_configure_msix(
  * Initializes the preallocated command and RX Gen3 ring memory.
  */
 int
-drv_intel_wifi_transport_initialize_rings(
+drv_intel_wifi_trans_gen2_initialize_rings(
 	struct intel_wifi_transport *transport)
 {
 	uint32_t shadow;
@@ -503,7 +503,7 @@ drv_intel_wifi_transport_initialize_rings(
  * Clears stale startup state and enables only firmware-load causes.
  */
 int
-drv_intel_wifi_transport_enable_firmware_interrupts(
+drv_intel_wifi_trans_gen2_enable_firmware_interrupts(
 	struct intel_wifi_transport *transport)
 {
 	uint32_t queue_causes;
@@ -593,7 +593,7 @@ drv_intel_wifi_transport_enable_firmware_interrupts(
  * Enables the complete proven AX211 runtime cause set.
  */
 int
-drv_intel_wifi_transport_enable_runtime_interrupts(
+drv_intel_wifi_trans_gen2_enable_runtime_interrupts(
 	struct intel_wifi_transport *transport)
 {
 	int valid;
@@ -641,7 +641,7 @@ drv_intel_wifi_transport_enable_runtime_interrupts(
  * Masks every MSI-X cause before later device or DMA shutdown.
  */
 int
-drv_intel_wifi_transport_disable_interrupts(
+drv_intel_wifi_trans_gen2_disable_interrupts(
 	struct intel_wifi_transport *transport)
 {
 	int valid;
@@ -675,7 +675,7 @@ drv_intel_wifi_transport_disable_interrupts(
  * Acknowledges one MSI-X snapshot and returns only currently admitted causes.
  */
 int
-drv_intel_wifi_transport_interrupt_claim(
+drv_intel_wifi_trans_gen2_interrupt_claim(
 	struct intel_wifi_transport *transport,
 	struct intel_wifi_transport_causes *causes)
 {
@@ -720,7 +720,7 @@ drv_intel_wifi_transport_interrupt_claim(
  * Rearms the single non-auto-clearing MSI-X vector after dispatch.
  */
 int
-drv_intel_wifi_transport_interrupt_rearm(
+drv_intel_wifi_trans_gen2_interrupt_rearm(
 	struct intel_wifi_transport *transport)
 {
 	int valid;
@@ -756,7 +756,7 @@ drv_intel_wifi_transport_interrupt_rearm(
  * Encodes and DMA-publishes one exact Gen3 RX transfer descriptor.
  */
 int
-drv_intel_wifi_transport_publish_rx_descriptor(
+drv_intel_wifi_trans_gen2_publish_rx_descriptor(
 	struct intel_wifi_transport *transport,
 	uint16_t index,
 	uint64_t device_address)
@@ -796,7 +796,7 @@ drv_intel_wifi_transport_publish_rx_descriptor(
  * Gives firmware its first RX credit after hardware ALIVE configured RFH.
  */
 int
-drv_intel_wifi_transport_activate_rx(
+drv_intel_wifi_trans_gen2_activate_rx(
 	struct intel_wifi_transport *transport)
 {
 	int valid;
@@ -849,7 +849,7 @@ drv_intel_wifi_transport_activate_rx(
  * Refreshes the bounded Gen3 RX completion head from DMA status memory.
  */
 int
-drv_intel_wifi_transport_rx_refresh(
+drv_intel_wifi_trans_gen2_rx_refresh(
 	struct intel_wifi_transport *transport)
 {
 	uint16_t hardware_head;
@@ -897,7 +897,7 @@ drv_intel_wifi_transport_rx_refresh(
  * Acquires one device-written RX completion without advancing host credit.
  */
 int
-drv_intel_wifi_transport_rx_next(
+drv_intel_wifi_trans_gen2_rx_next(
 	struct intel_wifi_transport *transport,
 	struct intel_wifi_transport_rx_completion *completion)
 {
@@ -924,7 +924,7 @@ drv_intel_wifi_transport_rx_next(
 		return INTEL_WIFI_TRANSPORT_ORDER;
 
 	/* Refreshes the device head before testing for one available entry. */
-	result = drv_intel_wifi_transport_rx_refresh(transport);
+	result = drv_intel_wifi_trans_gen2_rx_refresh(transport);
 	if (result != INTEL_WIFI_TRANSPORT_OK)
 		return result;
 
@@ -971,7 +971,7 @@ drv_intel_wifi_transport_rx_next(
  * Replenishes the pending RX buffer and advances aligned firmware credit.
  */
 int
-drv_intel_wifi_transport_rx_replenish(
+drv_intel_wifi_trans_gen2_rx_replenish(
 	struct intel_wifi_transport *transport,
 	uint64_t device_address)
 {
@@ -1060,7 +1060,7 @@ drv_intel_wifi_transport_rx_replenish(
  * Reserves and DMA-publishes one command without ringing its doorbell.
  */
 int
-drv_intel_wifi_transport_command_prepare_inline(
+drv_intel_wifi_trans_gen2_command_prepare_inline(
 	struct intel_wifi_transport *transport,
 	const struct intel_wifi_command_id *command,
 	const void *payload,
@@ -1228,7 +1228,7 @@ drv_intel_wifi_transport_command_prepare_inline(
  * by this token until completion, an un-rung abort, or proven reset.
  */
 int
-drv_intel_wifi_transport_command_prepare_external(
+drv_intel_wifi_trans_gen2_command_prepare_external(
 	struct intel_wifi_transport *transport,
 	const struct intel_wifi_command_id *command,
 	const void *payload,
@@ -1387,7 +1387,7 @@ drv_intel_wifi_transport_command_prepare_external(
  * Rings one previously prepared command after logical metadata is installed.
  */
 int
-drv_intel_wifi_transport_command_publish(
+drv_intel_wifi_trans_gen2_command_publish(
 	struct intel_wifi_transport *transport,
 	const struct intel_wifi_ring_token *token)
 {
@@ -1443,7 +1443,7 @@ drv_intel_wifi_transport_command_publish(
  * Aborts only a DMA-visible command whose doorbell was never attempted.
  */
 int
-drv_intel_wifi_transport_command_abort_prepared(
+drv_intel_wifi_trans_gen2_command_abort_prepared(
 	struct intel_wifi_transport *transport,
 	const struct intel_wifi_ring_token *token)
 {
@@ -1535,7 +1535,7 @@ drv_intel_wifi_transport_command_abort_prepared(
  * Convenience wrapper for callers which need no pre-doorbell metadata step.
  */
 int
-drv_intel_wifi_transport_command_submit_inline(
+drv_intel_wifi_trans_gen2_command_submit_inline(
 	struct intel_wifi_transport *transport,
 	const struct intel_wifi_command_id *command,
 	const void *payload,
@@ -1545,14 +1545,14 @@ drv_intel_wifi_transport_command_submit_inline(
 	int result;
 
 	/* Prepares the command. */
-	result = drv_intel_wifi_transport_command_prepare_inline(
+	result = drv_intel_wifi_trans_gen2_command_prepare_inline(
 		transport, command, payload, payload_length, token);
 	if (result != INTEL_WIFI_TRANSPORT_OK)
 		return result;
 
 	/* Rings its doorbell. */
 	result =
-		drv_intel_wifi_transport_command_publish(transport, token);
+		drv_intel_wifi_trans_gen2_command_publish(transport, token);
 	if (result != INTEL_WIFI_TRANSPORT_OK)
 		return result;
 
@@ -1564,7 +1564,7 @@ drv_intel_wifi_transport_command_submit_inline(
  * Retires one in-order command token and scrubs its reusable DMA slots.
  */
 int
-drv_intel_wifi_transport_command_complete(
+drv_intel_wifi_trans_gen2_command_complete(
 	struct intel_wifi_transport *transport,
 	const struct intel_wifi_ring_token *token)
 {
@@ -1664,7 +1664,7 @@ drv_intel_wifi_transport_command_complete(
  * Returns the exact number of reserved, not-yet-retired hardware slots.
  */
 size_t
-drv_intel_wifi_transport_command_pending_count(
+drv_intel_wifi_trans_gen2_command_pending_count(
 	const struct intel_wifi_transport *transport)
 {
 	int valid;
@@ -1682,7 +1682,7 @@ drv_intel_wifi_transport_command_pending_count(
  * Returns the oldest hardware-owned command token without retiring it.
  */
 int
-drv_intel_wifi_transport_command_oldest(
+drv_intel_wifi_trans_gen2_command_oldest(
 	const struct intel_wifi_transport *transport,
 	struct intel_wifi_ring_token *token)
 {
@@ -1711,7 +1711,7 @@ drv_intel_wifi_transport_command_oldest(
  * Scrubs and resets command DMA only after the controller reset boundary.
  */
 int
-drv_intel_wifi_transport_command_after_device_reset(
+drv_intel_wifi_trans_gen2_command_after_device_reset(
 	struct intel_wifi_transport *transport)
 {
 	int valid;
@@ -1800,7 +1800,7 @@ drv_intel_wifi_transport_command_after_device_reset(
  * Masks and acknowledges interrupts, then waits finitely for RX DMA idle.
  */
 int
-drv_intel_wifi_transport_quiesce(
+drv_intel_wifi_trans_gen2_quiesce(
 	struct intel_wifi_transport *transport)
 {
 	uint32_t queue_causes;

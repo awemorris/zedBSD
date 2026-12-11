@@ -14,7 +14,7 @@
 
 #include "intel-wifi-dma.h"
 #include "intel-wifi-pci-mmio.h"
-#include "intel-wifi-transport.h"
+#include "intel-wifi-trans-gen2.h"
 
 #include <stdint.h>
 

@@ -28,7 +28,7 @@
  *   driver runs in MSI-X mode only.
  * - The command ring, its byte-count table, its slots and the external
  *   command buffer, and the two receive rings, have the sizes given in
- *   intel-wifi-transport.c.  The device's completion index is one 16-bit
+ *   intel-wifi-trans-gen2.c.  The device's completion index is one 16-bit
  *   word, and each receive buffer is 4 KiB, which the scratch area's
  *   control flags announce.
  * - The PNVM address table holds the 64-bit address of each PNVM section

@@ -16,7 +16,7 @@
 #include <stdint.h>
 
 #include "intel-wifi-protocol.h"
-#include "intel-wifi-transport.h"
+#include "intel-wifi-trans-gen2.h"
 
 /*
  * The size of the command ring, the most commands pending at once (one slot

@@ -58,7 +58,7 @@ drv_intel_wifi_command_transaction_init(
 	}
 
 	/* Refuses a command ring that still holds commands. */
-	pending = drv_intel_wifi_transport_command_pending_count(transport);
+	pending = drv_intel_wifi_trans_gen2_command_pending_count(transport);
 	if (pending != 0U)
 		return INTEL_WIFI_COMMAND_INVALID;
 
@@ -165,12 +165,12 @@ drv_intel_wifi_command_submit(
 	 */
 	if (request->payload_length <=
 	    INTEL_WIFI_COMMAND_INLINE_PAYLOAD_SIZE) {
-		result = drv_intel_wifi_transport_command_prepare_inline(
+		result = drv_intel_wifi_trans_gen2_command_prepare_inline(
 			transaction->transport, &request->command,
 			request->payload, request->payload_length,
 			&submitted.token);
 	} else {
-		result = drv_intel_wifi_transport_command_prepare_external(
+		result = drv_intel_wifi_trans_gen2_command_prepare_external(
 			transaction->transport, &request->command,
 			request->payload, request->payload_length,
 			&submitted.token);
@@ -192,7 +192,7 @@ drv_intel_wifi_command_submit(
 		 * Undoes the prepared slot; a failed undo leaves the ring
 		 * untrusted.
 		 */
-		abort_result = drv_intel_wifi_transport_command_abort_prepared(
+		abort_result = drv_intel_wifi_trans_gen2_command_abort_prepared(
 			transaction->transport, &submitted.token);
 		if (abort_result != INTEL_WIFI_TRANSPORT_OK)
 			transaction->poisoned = 1U;
@@ -224,7 +224,7 @@ drv_intel_wifi_command_submit(
 	*handle = submitted;
 
 	/* Rings the doorbell. */
-	result = drv_intel_wifi_transport_command_publish(
+	result = drv_intel_wifi_trans_gen2_command_publish(
 		transaction->transport, &submitted.token);
 	if (result == INTEL_WIFI_TRANSPORT_OK)
 		return INTEL_WIFI_COMMAND_OK;
@@ -243,7 +243,7 @@ drv_intel_wifi_command_submit(
 	 * A definite pre-doorbell failure may safely undo the prepared slot.  The slot
 	 * is forgotten when the undo succeeds.
 	 */
-	abort_result = drv_intel_wifi_transport_command_abort_prepared(
+	abort_result = drv_intel_wifi_trans_gen2_command_abort_prepared(
 		transaction->transport, &submitted.token);
 	if (abort_result == INTEL_WIFI_TRANSPORT_OK) {
 		drv_intel_wifi_scrub(entry, sizeof(*entry));
@@ -407,7 +407,7 @@ drv_intel_wifi_command_complete(
 		return INTEL_WIFI_COMMAND_OUT_OF_ORDER;
 
 	/* Refuses an answer that is not for the oldest pending command. */
-	transport_result = drv_intel_wifi_transport_command_oldest(
+	transport_result = drv_intel_wifi_trans_gen2_command_oldest(
 		transaction->transport, &oldest);
 	if (transport_result != INTEL_WIFI_TRANSPORT_OK ||
 	    oldest.queue != event.queue || oldest.index != event.index) {
@@ -458,7 +458,7 @@ drv_intel_wifi_command_complete(
 	}
 
 	/* Retires the slot; a failed retirement leaves the ring untrusted. */
-	transport_result = drv_intel_wifi_transport_command_complete(
+	transport_result = drv_intel_wifi_trans_gen2_command_complete(
 		transaction->transport, &oldest);
 	if (transport_result != INTEL_WIFI_TRANSPORT_OK) {
 		entry->abandoned = 1U;
@@ -565,7 +565,7 @@ drv_intel_wifi_command_timeout_oldest(
 		return INTEL_WIFI_COMMAND_EMPTY;
 
 	/* Finds the oldest command on the ring. */
-	result = drv_intel_wifi_transport_command_oldest(
+	result = drv_intel_wifi_trans_gen2_command_oldest(
 		transaction->transport, &oldest);
 	if (result != INTEL_WIFI_TRANSPORT_OK)
 		return INTEL_WIFI_COMMAND_MALFORMED;
@@ -650,7 +650,7 @@ drv_intel_wifi_command_after_device_reset(
 	}
 
 	/* Refuses a command ring that the reset has not emptied and cleaned. */
-	pending = drv_intel_wifi_transport_command_pending_count(
+	pending = drv_intel_wifi_trans_gen2_command_pending_count(
 		transaction->transport);
 	if (pending != 0U ||
 	    transaction->transport->command_prepared ||

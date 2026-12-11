@@ -572,7 +572,7 @@ iwifi_boot_stop_and_release(
 	/*
 	 * Stops submissions and RX before draining the sole interrupt handler.
 	 */
-	quiesce_result = drv_intel_wifi_transport_quiesce(boot->transport);
+	quiesce_result = drv_intel_wifi_trans_gen2_quiesce(boot->transport);
 	drain_result = boot->ops->interrupt_drain(boot->argument);
 
 	/* Resets the device, which stops its DMA; bus mastering is still on. */
@@ -602,7 +602,7 @@ iwifi_boot_stop_and_release(
 	 * Retires all command ownership only after bus-master stop completed.
 	 */
 	after_reset_result =
-		drv_intel_wifi_transport_command_after_device_reset(
+		drv_intel_wifi_trans_gen2_command_after_device_reset(
 			boot->transport);
 	drv_intel_wifi_dma_release(&boot->dma);
 	boot->dma_prepared = 0U;
@@ -674,13 +674,13 @@ iwifi_boot_start_device(
 	boot->transport_bound = 1U;
 
 	/* Routes the interrupts. */
-	result = drv_intel_wifi_transport_configure_msix(boot->transport);
+	result = drv_intel_wifi_trans_gen2_configure_msix(boot->transport);
 	if (result != INTEL_WIFI_TRANSPORT_OK)
 		return INTEL_WIFI_BOOT_TRANSPORT;
 
 	/* Treats partial ring publication as device DMA ownership. */
 	boot->dma_exposed = 1U;
-	result = drv_intel_wifi_transport_initialize_rings(boot->transport);
+	result = drv_intel_wifi_trans_gen2_initialize_rings(boot->transport);
 	if (result != INTEL_WIFI_TRANSPORT_OK)
 		return INTEL_WIFI_BOOT_TRANSPORT;
 
@@ -697,7 +697,7 @@ iwifi_boot_start_device(
 		}
 
 		/* Publishes the buffer's descriptor. */
-		result = drv_intel_wifi_transport_publish_rx_descriptor(
+		result = drv_intel_wifi_trans_gen2_publish_rx_descriptor(
 			boot->transport, (uint16_t)index,
 			boot->dma.rx_buffer[index].device_address);
 		if (result != INTEL_WIFI_TRANSPORT_OK)
@@ -708,7 +708,7 @@ iwifi_boot_start_device(
 	 * Enables the firmware's interrupts; the first RX credit waits for the
 	 * hardware-ALIVE cause.
 	 */
-	result = drv_intel_wifi_transport_enable_firmware_interrupts(
+	result = drv_intel_wifi_trans_gen2_enable_firmware_interrupts(
 		boot->transport);
 	if (result != INTEL_WIFI_TRANSPORT_OK)
 		return INTEL_WIFI_BOOT_TRANSPORT;
