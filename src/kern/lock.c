@@ -54,10 +54,17 @@
 /*
  * The states of a mutex's locked word: free, held, and held with a
  * thread that may be asleep for it (whose release must wake one).
+ *
+ * MUTEX_HANDOFF is a mutex that mutex_wait() let go of while its guard
+ * was held: it has no owner, but only a thread that holds the guard may
+ * take it, so nobody takes it until the yielding thread is asleep on its
+ * condition and has dropped the guard.  The compare-and-swap of the fast
+ * path does not see it as free.
  */
 #define MUTEX_FREE      0U
 #define MUTEX_HELD      1U
 #define MUTEX_CONTENDED 2U
+#define MUTEX_HANDOFF   3U
 
 /*
  * Nonzero while only the boot CPU (CPU 0) runs; cleared before the
@@ -78,6 +85,7 @@ static int mutex_spin_take(struct mutex *mutex);
 static void mutex_sleep_take(struct mutex *mutex, unsigned flags, int *error);
 static void mutex_sleep_give_up(struct mutex *mutex);
 static void mutex_check_owner(struct mutex *mutex, struct thread *thread);
+static int mutex_take_handoff(struct mutex *mutex);
 
 /*
  * Makes the locks use atomic accesses from now on: called by the boot CPU
@@ -349,7 +357,10 @@ mutex_trylock(
 {
 	struct thread *thread;
 	struct thread *owner;
+	unsigned locked;
 	int acquired;
+	int guarded;
+	bool enabled;
 
 	/* Reports failure without a mutex or a current thread. */
 	thread = thread_current();
@@ -363,6 +374,31 @@ mutex_trylock(
 
 	/* Takes ownership only while the mutex is free. */
 	acquired = mutex_take_free(mutex);
+
+	/*
+	 * A mutex that a condition sleeper let go of is free as well, but
+	 * only under its guard.  The guard is only tried, so that a trylock
+	 * never waits; a busy guard reports the mutex as held.
+	 */
+	locked = MUTEX_HELD;
+	if (!acquired) {
+		if (lock_one_cpu)
+			locked = *(volatile unsigned *)&mutex->locked;
+		else
+			locked = __atomic_load_n(&mutex->locked, __ATOMIC_RELAXED);
+	}
+	if (locked == MUTEX_HANDOFF) {
+		enabled = hal_irq_disable();
+		guarded = spin_trylock(&mutex->guard);
+		if (guarded) {
+			acquired = mutex_take_handoff(mutex);
+			spin_unlock(&mutex->guard);
+		}
+		if (enabled)
+			hal_irq_enable();
+	}
+
+	/* Records the owner of an acquired mutex. */
 	if (acquired)
 		mutex_set_owner(mutex, thread);
 
@@ -558,7 +594,16 @@ mutex_unlock(
  * Sleeps on a condition while yielding an owned mutex.
  *
  * The mutex is released before the sleep and reacquired afterwards, so the
- * caller holds it again whatever the condition wait reported.
+ * caller holds it again whatever the condition wait reported.  The threads
+ * that wake the condition hold the mutex, which is what keeps the
+ * condition's queue in order.  So the thread joins the queue while it still
+ * owns the mutex, and lets it go only under the guard, in the handoff state
+ * that no thread can take without the guard; the scheduler marks the
+ * thread asleep before it drops the guard.  A waker that takes the mutex
+ * then always finds the thread on the queue and asleep, and a wakeup is
+ * never lost between the release and the sleep.  A sequence that already
+ * moved past observed, or a pending interruption, returns at once with the
+ * mutex held throughout.
  */
 int
 mutex_wait(
@@ -568,7 +613,9 @@ mutex_wait(
 	uint64_t deadline,
 	unsigned flags)
 {
+	struct wait_token token;
 	struct thread *thread;
+	uint64_t generation;
 	unsigned long irq;
 	unsigned previous;
 	int reacquired;
@@ -579,18 +626,33 @@ mutex_wait(
 	if (mutex == NULL || condition == NULL || thread == NULL)
 		return EINVAL;
 
-	/* Yields the mutex and sleeps on the condition, then takes the mutex back. */
-	irq = spin_lock_irqsave(&mutex->guard);
-
 	/* Traps unless the current thread owns the mutex. */
 	mutex_check_owner(mutex, thread);
 
-	/* Yields the mutex, waking one sleeper, before sleeping on the condition. */
+	/* Joins the condition's queue while the mutex keeps its wakers out. */
+	error = waitq_enter(condition, &token, observed, flags, &generation);
+	if (error != 0)
+		return error;
+
+	/*
+	 * Yields the mutex in the handoff state, waking one sleeper, which
+	 * takes it once the guard is dropped.
+	 */
+	irq = spin_lock_irqsave(&mutex->guard);
 	mutex_set_owner(mutex, NULL);
-	previous = mutex_exchange(mutex, MUTEX_FREE, 1);
+	previous = mutex_exchange(mutex, MUTEX_HANDOFF, 1);
 	if (previous == MUTEX_CONTENDED)
 		waitq_wake_one(&mutex->waiters);
-	error = waitq_sleep(condition, &mutex->guard, observed, deadline, flags);
+
+	/*
+	 * Sleeps on the condition; the scheduler publishes the sleep before
+	 * it drops the guard.  An interruptible sleep that an interrupt
+	 * already refused returns with the guard never dropped.
+	 */
+	if ((flags & WAITQ_INTERRUPTIBLE) != 0)
+		(void)sched_sleep_locked_interruptible(deadline, &mutex->guard, generation);
+	else
+		sched_sleep_locked(deadline, &mutex->guard);
 
 	/* Reacquiring the mutex is not itself an interruptible operation. */
 	mutex_sleep_take(mutex, 0, &reacquired);
@@ -600,6 +662,9 @@ mutex_wait(
 
 	/* Takes ownership back. */
 	mutex_set_owner(mutex, thread);
+
+	/* Leaves the condition's queue under the mutex and learns why the sleep ended. */
+	error = waitq_leave(condition, &token, observed, deadline, flags);
 
 	/* Reports why the condition wait failed. */
 	if (error != 0)
@@ -688,6 +753,10 @@ mutex_spin_take(
 				return 1;
 		}
 
+		/* A handoff is taken only under the guard, in the sleep path. */
+		if (locked == MUTEX_HANDOFF)
+			break;
+
 		/* Stops looking once the looks are used up. */
 		if (spins == limit)
 			break;
@@ -727,6 +796,14 @@ mutex_sleep_take(
 		if (previous == MUTEX_FREE)
 			break;
 
+		/*
+		 * A mutex that a condition sleeper let go of is free to the
+		 * guard holder.  It stays contended: the sleeper may have left
+		 * other threads asleep for it.
+		 */
+		if (previous == MUTEX_HANDOFF)
+			break;
+
 		/* Sleeps until a release wakes this thread, or an interruption ends the wait. */
 		slept = waitq_sleep(&mutex->waiters, &mutex->guard, sequence, 0, flags);
 
@@ -760,6 +837,32 @@ mutex_sleep_give_up(
 
 	/* Wakes the next sleeper, which looks at the mutex again. */
 	waitq_wake_one(&mutex->waiters);
+}
+
+/*
+ * Takes a mutex that a condition sleeper let go of in the handoff state,
+ * and reports whether it did.  It is left contended, since threads may
+ * still be asleep for it.  The caller holds the guard.
+ */
+static int
+mutex_take_handoff(
+	struct mutex *mutex)
+{
+	unsigned locked;
+
+	/* Leaves a mutex in any other state alone. */
+	if (lock_one_cpu)
+		locked = *(volatile unsigned *)&mutex->locked;
+	else
+		locked = __atomic_load_n(&mutex->locked, __ATOMIC_ACQUIRE);
+	if (locked != MUTEX_HANDOFF)
+		return 0;
+
+	/* Only a guard holder changes a handoff, so a plain exchange takes it. */
+	(void)mutex_exchange(mutex, MUTEX_CONTENDED, 0);
+
+	/* Succeeded: the caller now holds the mutex. */
+	return 1;
 }
 
 /*
