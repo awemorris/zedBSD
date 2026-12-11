@@ -113,6 +113,16 @@ volatile sig_atomic_t sessiond_stopping;
 static int main_stop_pipe[2] = { -1, -1 };
 
 /*
+ * sessiond's own process ID, set before the stop handlers are installed.
+ * A child forked to do one thing (send a signal as the user, start a
+ * helper) inherits the handlers until it execs; a SIGTERM that reaches
+ * such a child (kill(-1) as the user reaches the sender too) must not
+ * write to the stop pipe it shares with sessiond, or the byte stays there
+ * unread and the session loop's poll never waits again.
+ */
+static pid_t main_pid;
+
+/*
  * Set once the mark that a desktop has taken the display is left.  Only the
  * first desktop of the boot is what init waits for; it is never cleared.
  */
@@ -199,6 +209,7 @@ main(
 	}
 
 	/* SIGTERM and SIGINT end the greeter or the session and then sessiond, waking the loops' polls. */
+	main_pid = getpid();
 	error = pipe2(main_stop_pipe, O_CLOEXEC | O_NONBLOCK);
 	if (error != 0) {
 		sessiond_log("SESSIOND STOP pipe errno=%d", errno);
@@ -717,9 +728,15 @@ main_stop(
 {
 	char byte;
 	ssize_t written;
+	pid_t self;
 	int saved;
 
 	(void)signal_number;
+
+	/* A forked child that has not exec'd yet is not sessiond: the request is not for it. */
+	self = getpid();
+	if (self != main_pid)
+		return;
 
 	/* The loops see this between their steps. */
 	sessiond_stopping = 1;
