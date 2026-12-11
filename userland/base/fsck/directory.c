@@ -73,6 +73,7 @@ static int fsck_add_entry(struct fsck_volume *volume, uint32_t directory, const 
 static int fsck_add_in_record(struct fsck_volume *volume, uint8_t *chunk, uint32_t needed, const char *name, uint32_t number, uint8_t type);
 static int fsck_add_record_block(struct fsck_volume *volume, uint32_t directory, uint8_t *block, const char *name, uint32_t number, uint8_t type);
 static uint64_t fsck_allocate_block(struct fsck_volume *volume);
+static int fsck_map_indirect(struct fsck_volume *volume, uint32_t number, uint64_t logical, uint64_t fragment, uint64_t *taken);
 static uint32_t fsck_allocate_inode(struct fsck_volume *volume);
 static uint32_t fsck_dotdot(struct fsck_volume *volume, uint32_t directory);
 
@@ -943,8 +944,10 @@ fsck_add_in_record(
 
 /*
  * Adds a record block holding one name at the end of a directory: in its
- * last block when that has room, else in a new direct block.  block is a
- * block-sized buffer to work in.  Returns 0, ENOSPC, or an I/O error.
+ * last block when that has room, else in a new block, direct or reached
+ * through the indirect blocks as the kernel grows a directory.  block is a
+ * block-sized buffer to work in.  Returns 0, ENOSPC, EFBIG, ENOMEM, or an
+ * I/O error.
  */
 static int
 fsck_add_record_block(
@@ -960,6 +963,7 @@ fsck_add_record_block(
 	uint64_t logical;
 	uint64_t fragment;
 	uint64_t blocks;
+	uint64_t taken;
 	int error;
 
 	/* The directory's length, and the block its next record block goes in. */
@@ -978,19 +982,28 @@ fsck_add_record_block(
 		if (error != 0)
 			return error;
 	} else {
-		/* A new direct block. */
-		if (logical >= UFS_NDADDR)
-			return ENOSPC;
+		/* A new block. */
 		fragment = fsck_allocate_block(volume);
 		if (fragment == 0)
 			return ENOSPC;
 		memset(block, 0, volume->super.bsize);
+
+		/* Past the direct blocks it is named through the indirect blocks, taking those not there yet. */
+		taken = 0;
+		if (logical >= UFS_NDADDR) {
+			error = fsck_map_indirect(volume, directory, logical, fragment, &taken);
+			if (error != 0)
+				return error;
+		}
+
+		/* A direct block is named by the inode; the inode counts every block taken. */
 		raw = fsck_inode(volume, directory);
 		if (raw == NULL)
 			return volume->io_error;
 		blocks = fsck_get64(volume, raw, UFS_DI_BLOCKS);
-		fsck_put64(volume, raw, UFS_DI_DB + logical * 8U, fragment);
-		fsck_put64(volume, raw, UFS_DI_BLOCKS, blocks + volume->super.bsize / UFS_SECTOR_SIZE);
+		if (logical < UFS_NDADDR)
+			fsck_put64(volume, raw, UFS_DI_DB + logical * 8U, fragment);
+		fsck_put64(volume, raw, UFS_DI_BLOCKS, blocks + (1U + taken) * (volume->super.bsize / UFS_SECTOR_SIZE));
 		fsck_inode_dirty(volume);
 	}
 
@@ -1009,6 +1022,137 @@ fsck_add_record_block(
 
 	/* Succeeded: the name is written. */
 	return 0;
+}
+
+/*
+ * Names a new block of a file at a logical block past the direct blocks,
+ * taking the indirect blocks on the way that are not there yet (each
+ * written empty but for the pointer below it).  *taken counts the indirect
+ * blocks taken.  Returns 0, ENOSPC, EFBIG, ENOMEM, EIO for a corrupt tree,
+ * or an I/O error.
+ */
+static int
+fsck_map_indirect(
+	struct fsck_volume *volume,
+	uint32_t number,
+	uint64_t logical,
+	uint64_t fragment,
+	uint64_t *taken)
+{
+	uint8_t *raw;
+	uint8_t *buffer;
+	uint64_t span;
+	uint64_t index;
+	uint64_t pointer;
+	uint64_t child;
+	unsigned depth;
+	unsigned level;
+	int valid;
+	int error;
+
+	*taken = 0;
+
+	/* Which indirect pointer, and how far into its tree. */
+	logical -= UFS_NDADDR;
+	span = volume->super.nindir;
+	for (depth = 1; depth <= UFS_NIADDR; depth++) {
+		if (logical < span)
+			break;
+		logical -= span;
+		span *= volume->super.nindir;
+	}
+
+	/* Past the triple indirect. */
+	if (depth > UFS_NIADDR)
+		return EFBIG;
+
+	/* A block to work in. */
+	buffer = malloc(volume->super.bsize);
+	if (buffer == NULL)
+		return ENOMEM;
+
+	/* The root of the tree, taken and written empty when the inode names none. */
+	raw = fsck_inode(volume, number);
+	if (raw == NULL) {
+		free(buffer);
+		return volume->io_error;
+	}
+	pointer = fsck_get64(volume, raw, UFS_DI_IB + (depth - 1U) * 8U);
+	if (pointer == 0) {
+		pointer = fsck_allocate_block(volume);
+		if (pointer == 0) {
+			free(buffer);
+			return ENOSPC;
+		}
+		memset(buffer, 0, volume->super.bsize);
+		error = fsck_write_block(volume, pointer, buffer);
+		if (error != 0) {
+			free(buffer);
+			return error;
+		}
+		raw = fsck_inode(volume, number);
+		if (raw == NULL) {
+			free(buffer);
+			return volume->io_error;
+		}
+		fsck_put64(volume, raw, UFS_DI_IB + (depth - 1U) * 8U, pointer);
+		fsck_inode_dirty(volume);
+		(*taken)++;
+	}
+
+	/* Down the tree, one indirect block per level, taking each level not there yet. */
+	for (level = depth; level > 0; level--) {
+		/* Refuses a pointer outside the volume: the tree is corrupt. */
+		valid = fsck_valid_block(volume, pointer);
+		if (!valid) {
+			free(buffer);
+			return EIO;
+		}
+
+		/* Reads the indirect block and finds the entry below. */
+		error = fsck_read_block(volume, pointer, buffer);
+		if (error != 0) {
+			free(buffer);
+			return error;
+		}
+		span /= volume->super.nindir;
+		index = logical / span;
+		logical %= span;
+		child = fsck_get64(volume, buffer, index * 8U);
+
+		/* The last level names the new block itself. */
+		if (level == 1U) {
+			fsck_put64(volume, buffer, index * 8U, fragment);
+			error = fsck_write_block(volume, pointer, buffer);
+			free(buffer);
+			return error;
+		}
+
+		/* A level not there yet is taken, named, and written empty. */
+		if (child == 0) {
+			child = fsck_allocate_block(volume);
+			if (child == 0) {
+				free(buffer);
+				return ENOSPC;
+			}
+			fsck_put64(volume, buffer, index * 8U, child);
+			error = fsck_write_block(volume, pointer, buffer);
+			if (error == 0) {
+				memset(buffer, 0, volume->super.bsize);
+				error = fsck_write_block(volume, child, buffer);
+			}
+			if (error != 0) {
+				free(buffer);
+				return error;
+			}
+			(*taken)++;
+		}
+		pointer = child;
+	}
+
+	/* Not reached: the last level returns. */
+	free(buffer);
+	return EIO;
 }
 
 /* Takes the lowest whole block no inode owns, for fsck's own use: its fragment, or 0. */

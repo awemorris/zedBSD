@@ -5964,7 +5964,9 @@ gpu_display_cursor_resource(
  *
  * Only a backend that declares DRV_GPU_DISPLAY_UNGATED does, and only for
  * presentation, its observation and the cursor: the requests that must not
- * wait behind one another on a shared open.
+ * wait behind one another on a shared open.  One that declares
+ * DRV_GPU_DISPLAY_CURSOR_UNGATED does for the cursor alone, so that a
+ * cursor move does not wait behind a gated present on the same open.
  */
 static unsigned
 gpu_display_ungated(
@@ -5973,12 +5975,23 @@ gpu_display_ungated(
 {
 	const struct drv_gpu_ops *ops;
 
-	/* A backend without the flag keeps every request under admission. */
+	/* A backend without a display keeps every request under admission. */
 	ops = session->device->ops;
 	if (ops->display == NULL)
 		return 0U;
-	if ((ops->display->flags & DRV_GPU_DISPLAY_UNGATED) == 0U)
+
+	/* A backend that frees only its cursor: the three cursor requests, every other one admitted. */
+	if ((ops->display->flags & DRV_GPU_DISPLAY_UNGATED) == 0U) {
+		if ((ops->display->flags & DRV_GPU_DISPLAY_CURSOR_UNGATED) == 0U)
+			return 0U;
+		if (command == GPU_DISPLAY_CURSOR_SET)
+			return 1U;
+		if (command == GPU_DISPLAY_CURSOR_MOVE)
+			return 1U;
+		if (command == GPU_DISPLAY_CURSOR_HIDE)
+			return 1U;
 		return 0U;
+	}
 
 	/* The requests that record a change without waiting under admission. */
 	if (command == GPU_DISPLAY_PRESENT)

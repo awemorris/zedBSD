@@ -6,35 +6,34 @@
  */
 
 /*
- * HID over I2C (ws159-p003): the touch pads (and touch screens) the ACPI
- * tables name as PNP0C50 devices on an I2C bus.
+ * HID over I2C: the touch pads (and touch screens) the ACPI tables name as
+ * PNP0C50 devices on an I2C bus.
  *
  * Each device's _CRS gives its bus (the controller's ACPI path), its
  * address and its speed, and its _DSM gives the register of its HID
  * descriptor.  A thread of its own reads the descriptor, powers the device
  * on, resets it, reads its report descriptor and describes it with the HID
- * input glue shared with USB and the input bridge (hid-input.c,
- * ws143-p005).  A Windows Precision Touchpad is then put in its touch pad
- * mode (Device Mode 3) with its surface and its button switched on, which
- * is what makes it report its fingers rather than a mouse's motion.  The
- * glue's touch state machine (hid-touch.c) takes the fingers, and the
- * touch device alone is published as an evdev node that speaks multitouch
- * protocol B (the pad's mouse collection is not).
+ * input glue shared with USB and the input bridge (hid-input.c).  A
+ * Windows Precision Touchpad is then put in its touch pad mode (Device
+ * Mode 3) with its surface and its button switched on, which is what makes
+ * it report its fingers rather than a mouse's motion.  The glue's touch
+ * state machine (hid-touch.c) takes the fingers, and the touch device alone
+ * is published as an evdev node that speaks multitouch protocol B (the
+ * pad's mouse collection is not).
  *
  * The device's interrupt line (its GpioInt) is taken as an interrupt when
- * it is on an Intel PCH GPIO pad that can interrupt (intel-gpio.c,
- * ws159-p006): the thread sleeps until the pad fires, reads the input
- * register while the line stays asserted, and turns the pad's interrupt on
- * again; it also wakes every I2C_HID_IRQ_CHECK_MS to read a line that is
- * asserted without a firing, and goes back to watching the line if the
- * controller's interrupt was given up.  A pad that cannot interrupt is
- * watched instead: the thread looks at it every LINE_POLL_MS and reads the
- * input register only while the line is asserted, so a still pad costs no
- * I2C transfer.
+ * it is on an Intel PCH GPIO pad that can interrupt (intel-gpio.c): the
+ * thread sleeps until the pad fires, reads the input register while the
+ * line stays asserted, and turns the pad's interrupt on again; it also
+ * wakes every I2C_HID_IRQ_CHECK_MS to read a line that is asserted without
+ * a firing, and goes back to watching the line if the controller's
+ * interrupt was given up.  A pad that cannot interrupt is watched instead:
+ * the thread looks at it every LINE_POLL_MS and reads the input register
+ * only while the line is asserted, so a still pad costs no I2C transfer.
  *
- * A device whose _CRS gives an Interrupt (an APIC line, ws183-p001: the
- * Latitude 5320's touchpad, IRQ 51, level, active low) instead of a
- * GpioInt is read on that line: its handler masks the line and wakes the
+ * A device whose _CRS gives an Interrupt (an APIC line; the Latitude
+ * 5320's touchpad has one: IRQ 51, level, active low) instead of a GpioInt
+ * is read on that line: its handler masks the line and wakes the
  * thread, which reads the input register until the device has nothing
  * more to say (an empty report), then unmasks the line, so a level that
  * stays asserted meanwhile does not fire again and again.  The thread also
@@ -42,11 +41,10 @@
  * fires without end with nothing to read is given up, and the device
  * sampled.
  *
- * Without either the
- * thread reads the input register every few milliseconds while fingers
- * move and less often when the pad has been still for a second; a device
- * with nothing to say answers with an empty report (a length of zero), as
- * the Latitude 5330's touchpad does (plan/ws159/phase001).
+ * Without either, the thread reads the input register every few
+ * milliseconds while fingers move and less often when the pad has been
+ * still for a second; a device with nothing to say answers with an empty
+ * report (a length of zero), as the Latitude 5330's touchpad does.
  */
 
 #include <drivers/acpi/acpi.h>
@@ -159,7 +157,7 @@ struct i2c_hid_device {
 	uint32_t line_pin;
 	uint8_t line_active_low;
 	struct drv_intel_gpio_pad *line;
-	/* The Interrupt of its _CRS (ws183-p001): its number (-1 for none), level or edge, active low or high. */
+	/* The Interrupt of its _CRS: its number (-1 for none), level or edge, active low or high. */
 	int irq;
 	uint8_t irq_level;
 	uint8_t irq_active_low;
@@ -178,8 +176,8 @@ struct i2c_hid_device {
 	uint16_t version;
 	/*
 	 * The devices its report descriptor declares and its reports' events
-	 * (the HID input glue, ws143-p005), and what the descriptor says about
-	 * its fingers.
+	 * (the HID input glue), and what the descriptor says about its
+	 * fingers.
 	 */
 	struct hid_input *hidinput;
 	struct hid_report_touch_info touch;
@@ -489,7 +487,7 @@ resource_visitor(
 {
 	struct i2c_hid_device *device;
 
-	/* The first Interrupt it consumes (an APIC line, ws183-p001). */
+	/* The first Interrupt it consumes (an APIC line). */
 	device = argument;
 	if (resource->kind == DRV_ACPI_RESOURCE_IRQ &&
 	    !resource->producer &&
@@ -526,7 +524,7 @@ resource_visitor(
 /*
  * Asks the device's _DSM for its HID descriptor's register.  Evaluating it
  * also tells a Dell's firmware that the OS drives the touchpad over I2C
- * (its PS/2 mouse then reports itself absent, plan/ws159/phase001 D7).
+ * (its PS/2 mouse then reports itself absent).
  */
 static int
 descriptor_register(

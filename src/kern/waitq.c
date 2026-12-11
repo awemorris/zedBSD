@@ -225,6 +225,144 @@ waitq_sleep(
 }
 
 /*
+ * Registers a sleeper on a wait queue whose wakers serialize on a sleeping
+ * lock (a mutex) rather than on a spinlock.
+ *
+ * The caller holds that lock and passes a token of its own, which stays on
+ * the queue until waitq_leave() takes it off under the same lock.  The
+ * registration is refused with EAGAIN when a wakeup already advanced the
+ * observed sequence, and with EINTR when WAITQ_INTERRUPTIBLE is set and an
+ * interruption is pending; *generation receives the interrupt generation
+ * that the scheduler's interruptible sleep compares.  The caller then makes
+ * the sleep visible to the scheduler before it lets the lock go, so that a
+ * waker, which needs the lock, finds the thread asleep or about to switch
+ * and its wakeup is not lost.
+ */
+int
+waitq_enter(
+	struct wait_queue *queue,
+	struct wait_token *token,
+	uint64_t observed,
+	unsigned flags,
+	uint64_t *generation)
+{
+	struct thread *thread;
+	int pending;
+
+	thread = thread_current();
+
+	/* Rejects a malformed request or an unknown flag combination. */
+	if (queue == NULL ||
+	    token == NULL ||
+	    generation == NULL ||
+	    thread == NULL ||
+	    (flags & ~(WAITQ_INTERRUPTIBLE | WAITQ_CANCELABLE)) != 0 ||
+	    ((flags & WAITQ_CANCELABLE) != 0 &&
+	     (flags & WAITQ_INTERRUPTIBLE) == 0))
+		return EINVAL;
+
+	/* Refuses to sleep past a wakeup that already happened. */
+	*generation = 0;
+	if (waitq_sequence(queue) != observed)
+		return EAGAIN;
+
+	/*
+	 * Surfaces any interruption that is already pending.  The lock the
+	 * caller holds is a sleeping lock, so the signal state, which takes
+	 * process->lock, is inspected without letting it go.  The generation
+	 * is read first: an interrupt delivered after it refuses the sleep in
+	 * the scheduler even when its signal is consumed before this check.
+	 */
+	if ((flags & WAITQ_INTERRUPTIBLE) != 0) {
+		*generation = atomic_u64_load_acquire(&thread->interrupt_generation);
+		pending = signal_pending_unblocked(thread);
+		if ((flags & WAITQ_CANCELABLE) != 0 &&
+		    atomic_raw_load_acquire(&thread->cancel_pending) != 0)
+			return EINTR;
+		if (thread->terminate_requested)
+			return EINTR;
+		if (process_stop_requested(thread)) {
+			thread->stop_interrupted = 1;
+			return EINTR;
+		}
+		if (pending)
+			return EINTR;
+	}
+
+	/* Appends the caller's token to the queue. */
+	token->thread = thread;
+	token->next = NULL;
+	token->queue = queue;
+	if (queue->tail != NULL)
+		queue->tail->next = token;
+	else
+		queue->head = token;
+	queue->tail = token;
+
+	/* Succeeded: the token is on the queue and a wakeup will find it. */
+	return 0;
+}
+
+/*
+ * Ends a sleep that waitq_enter() registered, under the same lock, and
+ * reports why it ended: 0 for a wakeup (or a spurious return, which the
+ * caller re-checks), ETIMEDOUT for an expired deadline, and EINTR for an
+ * interruption when WAITQ_INTERRUPTIBLE is set.
+ */
+int
+waitq_leave(
+	struct wait_queue *queue,
+	struct wait_token *token,
+	uint64_t observed,
+	uint64_t deadline,
+	unsigned flags)
+{
+	struct thread *thread;
+	int pending;
+
+	thread = thread_current();
+
+	/* Rejects a malformed request. */
+	if (queue == NULL || token == NULL || thread == NULL)
+		return EINVAL;
+
+	/* Unregisters a token that no wakeup removed. */
+	if (token->queue == queue)
+		waitq_remove(queue, token);
+
+	/* Surfaces an out-of-band retirement, cancellation, or stop request. */
+	if ((flags & WAITQ_INTERRUPTIBLE) != 0 &&
+	    thread->terminate_requested)
+		return EINTR;
+	if ((flags & WAITQ_CANCELABLE) != 0 &&
+	    atomic_raw_load_acquire(&thread->cancel_pending) != 0)
+		return EINTR;
+	if ((flags & WAITQ_INTERRUPTIBLE) != 0 &&
+	    process_stop_requested(thread)) {
+		thread->stop_interrupted = 1;
+		return EINTR;
+	}
+
+	/* Reports a wakeup that advanced the sequence. */
+	if (waitq_sequence(queue) != observed)
+		return 0;
+
+	/* Surfaces a signal that arrived during the sleep. */
+	if ((flags & WAITQ_INTERRUPTIBLE) != 0) {
+		pending = signal_pending_unblocked(thread);
+		if (pending)
+			return EINTR;
+	}
+
+	/* Reports an expired deadline. */
+	if (deadline != 0 && sched_ticks() >= deadline)
+		return ETIMEDOUT;
+
+	/* Reports a spurious wakeup for the caller to re-check its condition. */
+	return 0;
+}
+
+/*
  * Wakes the longest-waiting thread on a wait queue.
  *
  * The sequence advances even when no thread is sleeping, so a sleeper that

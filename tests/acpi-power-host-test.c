@@ -306,6 +306,16 @@ drv_acpi_gpe_runtime_enable(
 }
 
 int
+drv_acpi_device_wake_enable(
+	struct drv_acpi_node *device,
+	enum drv_acpi_device_state state)
+{
+	(void)device;
+	(void)state;
+	return 0;
+}
+
+int
 drv_acpi_evaluate(
 	struct drv_acpi_node *scope,
 	const char *path,

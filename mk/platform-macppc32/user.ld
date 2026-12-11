@@ -19,6 +19,8 @@ SECTIONS {
 	.data : { *(.data .data.*) } :data
 	.tdata : { *(.tdata .tdata.*) } :data :tls
 	.tbss : { *(.tbss .tbss.*) } :data :tls
+	.got : { *(.got) *(.igot) } :data
+	.got.plt : { *(.got.plt) *(.igot.plt) } :data
 	. = ALIGN(4096);
 	.bss : { *(.bss .bss.*) *(COMMON) } :data
 	.stack 0 (NOLOAD) : { . += 0x100000; } :stack

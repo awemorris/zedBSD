@@ -93,6 +93,12 @@ arp_purge_device(
 	struct net_device *);
 
 int
+arp_output(
+	struct net_device *,
+	uint32_t address,
+	struct packet_buf *);
+
+int
 ipv4_init(void);
 
 int

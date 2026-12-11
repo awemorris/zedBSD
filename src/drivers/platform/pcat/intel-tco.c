@@ -28,8 +28,13 @@
  * machine when it runs out the second time in a row, and the bit that
  * forbids the reset is in the chipset configuration space.
  *
- * The counter is halted while the system sleeps to idle, when no thread
- * runs to reload it, and armed again when the system wakes.
+ * The counter keeps counting while the devices suspend and resume for a
+ * sleep to idle; the function stays in D0 so that its registers answer.
+ * It is halted only while the CPUs sleep, when no thread runs to reload
+ * it, and armed again as soon as they wake.  The threads stop reloading
+ * once the sleep says that its way in or out is overdue
+ * (kern_sleep_overdue), so a sleep that hangs before or after the CPUs
+ * sleep resets the machine.
  *
  * The boot parameter watchdog.stop=<seconds> stops every CPU with its
  * interrupts off that many seconds after the watchdog is armed, to show
@@ -48,6 +53,7 @@
 #include <kern/platform.h>
 #include <kern/pmem.h>
 #include <kern/sched.h>
+#include <kern/sleep.h>
 #include <kern/thread.h>
 #include <kern/types.h>
 #include <uapi/errno.h>
@@ -280,6 +286,12 @@ static unsigned tco_stamps[KERN_CPU_MAX];
 /* Nonzero once one thread has said that watchdog.stop= stops the machine. */
 static unsigned tco_stop_said;
 
+/* Nonzero once one thread has said that an overdue sleep stopped the reloads. */
+static unsigned tco_overdue_said;
+
+/* The sleep's own check, weak so that a build without the sleep's coordinator links. */
+extern int kern_sleep_overdue(uint64_t now) __attribute__((weak));
+
 /*
  * The reloading threads, one per CPU, made by tco_threads_start() before
  * any of them runs.  The start keeps them here rather than on its stack;
@@ -503,52 +515,80 @@ tco_attach(
 }
 
 /*
- * Halts the counter before the system sleeps to idle, when no thread
- * runs to reload it.
+ * Keeps the function in D0 through a sleep to idle, so that the counter
+ * can still be halted just before the CPUs sleep and armed as they wake;
+ * the counter keeps counting meanwhile, watching the devices' suspend.
  */
 static int
 tco_suspend(
 	struct drv_pci_device *device)
 {
-	UNUSED_PARAMETER(device);
+	int error;
 
-	/* A watchdog that was never armed has nothing to halt. */
+	/* A watchdog that was never armed has nothing to watch. */
 	if (!tco.running)
 		return 0;
 
-	/* Halts the counter where it is. */
-	tco_halt();
+	/* The registers must answer until the CPUs sleep. */
+	error = drv_pci_device_keep_d0(device, true);
+	if (error != 0)
+		kern_logf("watchdog: the function cannot stay in D0 for the sleep (%d)\n", error);
 
-	/* Succeeded: the counter waits for the resume. */
+	/* Succeeded: the counter keeps counting. */
 	return 0;
 }
 
 /*
- * Arms the counter again once the system is back from sleeping to idle.
+ * Halts the counter just before the CPUs sleep to idle, when no thread
+ * runs to reload it.
  */
-static int
-tco_resume(
-	struct drv_pci_device *device)
+void
+drv_watchdog_sleep_enter(void)
+{
+	/* A watchdog that was never armed has nothing to halt. */
+	if (!tco.running)
+		return;
+
+	/* Halts the counter where it is. */
+	tco_halt();
+}
+
+/*
+ * Arms the counter again as soon as the CPUs wake, so that a resume
+ * that hangs resets the machine.
+ */
+void
+drv_watchdog_sleep_leave(void)
 {
 	int error;
 
-	UNUSED_PARAMETER(device);
-
 	/* A watchdog that was never armed stays off. */
 	if (!tco.running)
-		return 0;
+		return;
 
 	/* Lets the counter reset the machine again, in case the sleep forbade it. */
 	error = tco_reset_allow();
 	if (error != 0) {
 		kern_logf("watchdog: the reset cannot be allowed after the sleep (%d)\n", error);
-		return 0;
+		return;
 	}
 
 	/* Reloads the counter and lets it run, the ACPI timer first. */
 	tco_arm();
+}
 
-	/* Succeeded: the threads reload the counter again. */
+/*
+ * Takes the function back from a sleep: nothing is left to do, since the
+ * counter counted through the devices' suspend and resume and was armed
+ * again as soon as the CPUs woke.
+ */
+static int
+tco_resume(
+	struct drv_pci_device *device)
+{
+	UNUSED_PARAMETER(device);
+
+	/* Succeeded: the threads reload the counter as before. */
 	return 0;
 }
 
@@ -1180,6 +1220,8 @@ tco_stamp(
 	unsigned expected;
 	unsigned index;
 	unsigned stamp;
+	int overdue;
+	bool said;
 	bool won;
 
 	/* Stamps the CPU with the generation under way. */
@@ -1191,6 +1233,19 @@ tco_stamp(
 		stamp = __atomic_load_n(&tco_stamps[index], __ATOMIC_ACQUIRE);
 		if (stamp != generation)
 			return;
+	}
+
+	/* A sleep whose way in or out is overdue gets no more reloads: the counter runs out. */
+	overdue = 0;
+	if (kern_sleep_overdue != NULL)
+		overdue = kern_sleep_overdue(sched_ticks());
+	if (overdue) {
+		expected = 0U;
+		said = __atomic_compare_exchange_n(&tco_overdue_said, &expected, 1U, false,
+						   __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+		if (said)
+			kern_logf("watchdog: the sleep is overdue; the counter is no longer reloaded\n");
+		return;
 	}
 
 	/* Moves the generation on; only the one thread that moves it reloads. */

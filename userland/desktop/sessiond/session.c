@@ -1322,9 +1322,15 @@ session_signal_user(
 	int status;
 	int error;
 
-	/* kill(-1) as the user reaches exactly the user's processes. */
+	/*
+	 * kill(-1) as the user reaches exactly the user's other processes.
+	 * The child ignores SIGTERM and SIGINT, so that a signal that reaches
+	 * it all the same does not run sessiond's handlers, which it inherits.
+	 */
 	child = fork();
 	if (child == 0) {
+		(void)signal(SIGTERM, SIG_IGN);
+		(void)signal(SIGINT, SIG_IGN);
 		error = setuid(uid);
 		if (error != 0)
 			_exit(126);

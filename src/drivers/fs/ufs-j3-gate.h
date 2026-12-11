@@ -22,9 +22,8 @@
  * counts under its lock.  Each budget is the static worst case of the code
  * that the kind covers, written as a sum of named terms (in blocks), so
  * that a test can match each term against the shape that needs it.  Shapes
- * a test volume cannot build -- a directory past its direct blocks, which
- * the directory code does not grow to today, or a triple indirect
- * directory -- rest on the static count alone.
+ * a test volume cannot practically build -- a directory grown into its
+ * double or triple indirect blocks -- rest on the static count alone.
  *
  * Symbols: B is a block in sectors, S the superblock's summary sectors, L
  * the depth of the indirect tree.  A block term costs B sectors and two

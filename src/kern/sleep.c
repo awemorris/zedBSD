@@ -30,6 +30,13 @@
  * and kern_sleep_supported() says it cannot sleep before anything is
  * touched.
  *
+ * A watchdog watches the sleep too (drv_watchdog_sleep_enter and _leave,
+ * kern_sleep_overdue): it keeps counting while the devices suspend and
+ * resume, pauses only while the CPUs sleep, and is no longer reloaded once
+ * the suspend before the CPUs sleep, or the resume after they wake, takes
+ * longer than SLEEP_WATCH_MS, so that a sleep that hangs on the way in or
+ * out resets the machine instead of leaving it dark.
+ *
  * The thermal emergency and the sleep exclude each other: a sleep that
  * finds the emergency begun before it freezes the user processes gives up,
  * since init could not hear the emergency while frozen.  After a sleep the
@@ -73,12 +80,21 @@
 #define SLEEP_GPE_NONE		0xffffffffU
 
 /*
+ * How long the suspend before the CPUs sleep, or the resume after they
+ * wake, may take before the watchdog is no longer reloaded.  A slow device
+ * takes seconds; a minute is a hang.
+ */
+#define SLEEP_WATCH_MS		60000U
+
+/*
  * The drivers' parts.  They are weak because only the platforms with ACPI
  * and PCI power management build them; each is tested before it is used.
  */
 struct drv_pci_device;
 extern int drv_pci_suspend_all(struct drv_pci_device **failed) __attribute__((weak));
 extern int drv_pci_resume_all(void) __attribute__((weak));
+extern void drv_watchdog_sleep_enter(void) __attribute__((weak));
+extern void drv_watchdog_sleep_leave(void) __attribute__((weak));
 extern void drv_pci_device_name(struct drv_pci_device *device, char *text, size_t size) __attribute__((weak));
 extern int drv_acpi_s0_idle_capable(void) __attribute__((weak));
 extern int drv_acpi_lps0_present(void) __attribute__((weak));
@@ -111,7 +127,16 @@ static volatile unsigned sleep_noting;
 static volatile unsigned sleep_note;
 static volatile unsigned sleep_battery_note;
 
+/*
+ * The tick by which the part of the sleep under way (the suspend before
+ * the CPUs sleep, or the resume after they wake) is to be done, or 0 while
+ * no such part runs: kern_sleep_overdue() compares the watchdog's time
+ * with it.
+ */
+static volatile uint64_t sleep_watch_deadline;
+
 static void sleep_init(void);
+static void sleep_watch(bool running);
 static int sleep_suspend(struct kern_sleep_outcome *outcome);
 static unsigned sleep_wait_wake(void);
 static unsigned sleep_reason(void);
@@ -180,10 +205,14 @@ kern_sleep_s0idle(
 	/* The begin, before the user processes are frozen. */
 	sleep_post("sleep.begin", "");
 
+	/* The way in is watched from here. */
+	sleep_watch(true);
+
 #if CONFIG_KERN_THERMAL
 	/* Gives up while the thermal emergency asks init to stop the machine. */
 	emergency = kern_thermal_emergency_active();
 	if (emergency) {
+		sleep_watch(false);
 		outcome->result = EBUSY;
 		kern_strcpy(outcome->device, "thermal");
 		kern_logf("sleep: abandoned: the thermal emergency began\n");
@@ -204,14 +233,25 @@ kern_sleep_s0idle(
 	if (status != 0) {
 		sched_lockup_resume();
 		kern_thaw_user();
+		sleep_watch(false);
 		outcome->result = status;
 		kern_logf("sleep: abandoned: error %d device \"%s\"\n", status, outcome->device);
 		sleep_post("sleep.failed", outcome->device);
 		return;
 	}
 
-	/* The CPUs sleep until a real wake, or the limit of spurious ones. */
+	/*
+	 * The CPUs sleep until a real wake, or the limit of spurious ones.
+	 * The watchdog pauses meanwhile, since no thread runs to reload it,
+	 * and counts again, with a new limit, from the wake.
+	 */
+	sleep_watch(false);
+	if (drv_watchdog_sleep_enter != NULL)
+		drv_watchdog_sleep_enter();
 	reason = sleep_wait_wake();
+	if (drv_watchdog_sleep_leave != NULL)
+		drv_watchdog_sleep_leave();
+	sleep_watch(true);
 	outcome->wake = reason;
 
 	/* The interrupts, the GPEs, the firmware and the devices back, in reverse order. */
@@ -230,8 +270,9 @@ kern_sleep_s0idle(
 	kern_thermal_resume();
 #endif
 
-	/* The user processes run again, and the end tells why the system woke. */
+	/* The user processes run again, the way out is done, and the end tells why the system woke. */
 	kern_thaw_user();
+	sleep_watch(false);
 	kern_logf("sleep: woke, reason %s, resume %d\n", sleep_reason_name(reason), outcome->resume_result);
 	sleep_post("sleep.end", sleep_reason_name(reason));
 }
@@ -306,6 +347,47 @@ kern_sleep_note_wake(
 	/* The first reason only. */
 	expected = KERN_SLEEP_WAKE_NONE;
 	(void)__atomic_compare_exchange_n(&sleep_note, &expected, reason, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+}
+
+/*
+ * Reports whether the part of a sleep under way, the suspend before the
+ * CPUs sleep or the resume after they wake, has taken longer than
+ * SLEEP_WATCH_MS by now (a tick count): a watchdog then stops keeping the
+ * machine alive.  Returns 1 or 0.
+ */
+int
+kern_sleep_overdue(
+	uint64_t now)
+{
+	uint64_t deadline;
+
+	/* No part of a sleep runs. */
+	deadline = __atomic_load_n(&sleep_watch_deadline, __ATOMIC_ACQUIRE);
+	if (deadline == 0U)
+		return 0;
+
+	/* The part is still in time. */
+	if (now < deadline)
+		return 0;
+
+	/* Succeeded: the part is overdue. */
+	return 1;
+}
+
+/* Starts the limit of a part of the sleep from now, or ends it. */
+static void
+sleep_watch(
+	bool running)
+{
+	uint64_t deadline;
+
+	/* No part runs: nothing is overdue. */
+	deadline = 0U;
+
+	/* A part starts: it is to be done SLEEP_WATCH_MS from now (never at tick 0). */
+	if (running)
+		deadline = sched_ticks() + kern_ms_to_ticks(SLEEP_WATCH_MS) + 1U;
+	__atomic_store_n(&sleep_watch_deadline, deadline, __ATOMIC_RELEASE);
 }
 
 /* Makes the lock and the queue once (the first sleep, which is the only one under way). */

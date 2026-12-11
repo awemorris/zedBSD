@@ -12,6 +12,7 @@
 extern "C" {
 #endif
 
+#include <stdint.h>
 #include <sys/socket.h>
 
 struct addrinfo {
@@ -95,6 +96,7 @@ int *__h_errno_location(void);
 
 struct hostent *gethostbyname(const char *);
 struct hostent *gethostbyaddr(const void *, socklen_t, int);
+struct hostent *gethostent(void);
 void sethostent(int);
 void endhostent(void);
 const char *hstrerror(int);
@@ -115,6 +117,36 @@ struct servent *getservbyport(int, const char *);
 void setservent(int);
 struct servent *getservent(void);
 void endservent(void);
+
+/*
+ * The protocol database, read from /etc/protocols (a table of the
+ * assigned numbers when there is none), and the network database, read
+ * from /etc/networks.  n_net is a network number in host byte order.
+ */
+struct protoent {
+	char *p_name;
+	char **p_aliases;
+	int p_proto;
+};
+
+struct netent {
+	char *n_name;
+	char **n_aliases;
+	int n_addrtype;
+	uint32_t n_net;
+};
+
+struct protoent *getprotobyname(const char *);
+struct protoent *getprotobynumber(int);
+struct protoent *getprotoent(void);
+void setprotoent(int);
+void endprotoent(void);
+
+struct netent *getnetbyname(const char *);
+struct netent *getnetbyaddr(uint32_t, int);
+struct netent *getnetent(void);
+void setnetent(int);
+void endnetent(void);
 
 /*
  * A whole set of records of one type, which is what a caller checking a

@@ -57,7 +57,9 @@ struct drv_gpu_display_ops {
 	/*
 	 * Optional cursor plane (GPU_DISPLAY_HAS_CURSOR on an output): all three,
 	 * or none.  Each gets a checked request from a writable open, inside the
-	 * ordinary admission, and checks this open's lease before any side effect.
+	 * ordinary admission unless the backend declares DRV_GPU_DISPLAY_UNGATED
+	 * or DRV_GPU_DISPLAY_CURSOR_UNGATED, and checks this open's lease before
+	 * any side effect.
 	 * cursor_set also gets the resolved storage object, whose bounds the core
 	 * checked, and copies the image before it returns; none of them waits for
 	 * the refresh boundary that shows the change.
@@ -148,5 +150,17 @@ struct drv_gpu_display_ops {
  * report GPU_DISPLAY_OVERLAY_BELOW, so no backend ignores the flag.
  */
 #define DRV_GPU_DISPLAY_PLANE_BELOW	4U
+
+/*
+ * drv_gpu_display_ops.flags: the three cursor operations alone run outside
+ * the open's ordinary admission, at the same time as each other and as
+ * admitted operations on the same open (a gated present that waits for its
+ * refresh among them), as under DRV_GPU_DISPLAY_UNGATED.  The backend
+ * serializes them itself and checks the lease under its own lock.  A
+ * cursor that shares its open with the primary's presentation then does
+ * not wait for each frame's flip.  Presentation stays gated, so no
+ * adoption_wait is needed.
+ */
+#define DRV_GPU_DISPLAY_CURSOR_UNGATED	8U
 
 #endif

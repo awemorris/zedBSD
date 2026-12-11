@@ -37,7 +37,8 @@ static const struct flags_case ops_cases[] = {
 	{"ungated and turn", 0U, DRV_GPU_DISPLAY_UNGATED | DRV_GPU_DISPLAY_ROTATE_180, 0U, 0},
 	{"below", 0U, DRV_GPU_DISPLAY_PLANE_BELOW, 0U, 0},
 	{"ungated and below", 0U, DRV_GPU_DISPLAY_UNGATED | DRV_GPU_DISPLAY_PLANE_BELOW, 0U, 0},
-	{"unknown 8", 0U, 8U, 0U, EINVAL},
+	{"cursor ungated", 0U, DRV_GPU_DISPLAY_CURSOR_UNGATED, 0U, 0},
+	{"unknown 16", 0U, 16U, 0U, EINVAL},
 	{"turn and unknown", 0U, DRV_GPU_DISPLAY_ROTATE_180 | 0x80000000U, 0U, EINVAL},
 };
 

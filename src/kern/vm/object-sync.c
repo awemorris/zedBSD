@@ -381,6 +381,7 @@ vm_object_writeback_prepare(
 	struct backing_mutation_guard guard;
 	struct inode *inode;
 	bool enabled;
+	int evicted;
 	int error;
 
 	if (result == NULL)
@@ -407,7 +408,21 @@ vm_object_writeback_prepare(
 	if (error != 0)
 		return error;
 
+	/*
+	 * Joins or admits the file's cache object.  A full cache refuses a new
+	 * one with ENOMEM, and once as many files as the cache holds have been
+	 * read or written it stays full: without making room, every later
+	 * write to another file would lose its delayed write for good.  The
+	 * admission is retried once after the cheapest idle object is evicted,
+	 * as an optional read admission is.
+	 */
 	error = vm_object_get_shared_internal(file, &object, 1);
+	if (error == ENOMEM) {
+		evicted = vm_object_cache_evict_one(NULL);
+		if (evicted)
+			error = vm_object_get_shared_internal(file, &object, 1);
+	}
+
 	backing_mutation_end(&guard);
 	if (error != 0)
 		return error;

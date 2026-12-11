@@ -14,13 +14,12 @@
  * an I2C master in fast mode (400 kHz) or standard mode (100 kHz), whose
  * SCL counts come from the input clock, which the PCH generation sets
  * (the Alder Lake PCH's 133 MHz, the Tiger Lake-LP PCH's 120 MHz).  A
- * transfer runs without the
- * controller's interrupt: the commands go into the transmit FIFO, the
- * bytes read come out of the receive FIFO, and the thread sleeps a tick
- * whenever neither moved.  A 64-byte read at 400 kHz takes about 1.6 ms,
- * so a transfer sleeps a tick or two rather than spinning.  The bus is
- * registered with the I2C registry (i2c.c), where the I2C-HID driver finds
- * it by its ACPI path.
+ * transfer runs without the controller's interrupt: the commands go into
+ * the transmit FIFO, the bytes read come out of the receive FIFO, and the
+ * thread sleeps a tick whenever neither moved.  A 64-byte read at 400 kHz
+ * takes about 1.6 ms, so a transfer sleeps a tick or two rather than
+ * spinning.  The bus is registered with the I2C registry (i2c.c), where
+ * the I2C-HID driver finds it by its ACPI path.
  */
 
 #include <drivers/i2c/i2c.h>
@@ -175,7 +174,7 @@ struct lpss_i2c {
 	uint32_t clock_khz;
 	struct drv_i2c_bus *bus;
 
-	/* Nonzero from a suspend, which holds the bus, to its resume (ws052-p005). */
+	/* Nonzero from a suspend, which holds the bus, to its resume. */
 	unsigned suspended;
 };
 
@@ -310,7 +309,7 @@ lpss_detach(
 }
 
 /*
- * Suspends the controller for S0 idle (ws052-p005): the bus is held, so the
+ * Suspends the controller for S0 idle: the bus is held, so the
  * transfer under way ends and the clients' later transfers (the touch
  * pad's reads) wait, and the core is turned off.  The PCI power code then
  * saves the function's configuration and puts it in D3hot, which resets
@@ -436,7 +435,7 @@ lpss_power_on(
 				       DRV_PCI_MAP_READ | DRV_PCI_MAP_WRITE | DRV_PCI_MAP_NOCACHE,
 				       &controller->registers);
 	if (error != 0) {
-		/* Says which window would not map (BUG-195: two controllers failed with EINVAL on the 5330). */
+		/* Says which window would not map, so a controller that fails to attach can be told apart. */
 		kern_logf("lpss-i2c: %04x:%02x:%02x.%x BAR0 type %d at 0x%llx size 0x%llx did not map (%d)\n",
 			  address.segment,
 			  address.bus,

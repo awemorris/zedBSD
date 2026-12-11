@@ -8016,7 +8016,10 @@ decode_request(
 	    seen == 256U && request->dns_count == 0U) ||
 	    (request->header.opcode == NETWORKD_OP_LAN_CONFIGURE &&
 	    (seen == 1U || seen == 13U || seen == 29U) &&
-	    request->dns_count <= NETWORKD_LAN_CONFIGURE_DNS_MAX))
+	    request->dns_count <= NETWORKD_LAN_CONFIGURE_DNS_MAX) ||
+	    ((request->header.opcode == NETWORKD_OP_SLEEP_PREPARE ||
+	    request->header.opcode == NETWORKD_OP_SLEEP_END) &&
+	    seen == 0U && request->dns_count == 0U))
 		return 0;
 	errno = EINVAL;
 	return -1;

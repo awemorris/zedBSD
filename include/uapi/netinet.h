@@ -89,6 +89,17 @@ extern "C" {
 #define IP_TOS			3
 #define IP_RECVTOS		68
 
+/*
+ * The IPv4 multicast options, with FreeBSD's numbers, for software that
+ * names them.  The kernel does not take them yet: setsockopt and
+ * getsockopt with them fail with ENOPROTOOPT.
+ */
+#define IP_MULTICAST_IF		9
+#define IP_MULTICAST_TTL	10
+#define IP_MULTICAST_LOOP	11
+#define IP_ADD_MEMBERSHIP	12
+#define IP_DROP_MEMBERSHIP	13
+
 #define INADDR_ANY		0x00000000U
 #define INADDR_BROADCAST	0xffffffffU
 #define INADDR_LOOPBACK		0x7f000001U
@@ -118,6 +129,12 @@ struct sockaddr_in {
 	uint16_t sin_port;
 	struct in_addr sin_addr;
 	uint8_t sin_zero[8];
+};
+
+/* Joining and leaving an IPv4 group (IP_ADD_MEMBERSHIP), as the BSD systems name it. */
+struct ip_mreq {
+	struct in_addr imr_multiaddr;
+	struct in_addr imr_interface;
 };
 
 /*

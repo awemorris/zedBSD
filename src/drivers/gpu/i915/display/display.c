@@ -715,10 +715,20 @@ drv_i915_display_resume_begin(
 		display->suspend_dc9 = 0;
 	}
 
-	/* Brings the display core up again; the start's reference is held from here. */
+	/*
+	 * Brings the display core up again; the start's reference is held
+	 * from here.  The core comes back with the first display buffer slice
+	 * alone and no PLL, whatever the layout before the sleep was, so the
+	 * layout the last commit left is forgotten and the next lighting
+	 * starts from what the hardware has, as at the start.  A layout kept
+	 * from before would leave the slices the plane's allocation needs
+	 * unpowered (the plane underruns, and the screen goes black at every
+	 * flip).
+	 */
 	if (display->power.core_suspended) {
 		(void)drv_i915_display_power_core_start(&display->power, display->xd.bandwidth.dram_type, display->xd.bandwidth.channels);
 		display->power.core_suspended = 0;
+		drv_i915_xd_pictures_forget(&display->xd.pictures);
 	}
 
 	/* Loads the DMC's program again; a display without one has no DC states, as at boot. */

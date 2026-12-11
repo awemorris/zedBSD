@@ -128,8 +128,12 @@ static int present_constraints(void *private_data, void *session, struct gpu_sca
  * release, present and wait, the topology sequence, power and refresh
  * (the display control, whose boundaries the frame interrupt pushes), and
  * the cursor plane.  Presentations wait under the open's admission (no
- * ungated flag, no adoption wait); no overlay planes.  Shared by every
- * node; immutable.
+ * ungated presentation, no adoption wait); no overlay planes.  The cursor
+ * runs outside the admission (DRV_GPU_DISPLAY_CURSOR_UNGATED): its
+ * operations check the lease and change the cursor under the node's
+ * display lock, which a present lets go while it waits for its flip, so a
+ * cursor move does not wait behind the frames presented on the same open.
+ * Shared by every node; immutable.
  */
 static const struct drv_gpu_display_ops present_display_ops = {
 	present_query,
@@ -145,7 +149,7 @@ static const struct drv_gpu_display_ops present_display_ops = {
 	present_cursor_move,
 	present_cursor_hide,
 	NULL,
-	0U,
+	DRV_GPU_DISPLAY_CURSOR_UNGATED,
 	NULL,
 	NULL,
 	present_refresh_arm,
