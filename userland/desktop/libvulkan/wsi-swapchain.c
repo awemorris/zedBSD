@@ -277,6 +277,12 @@ struct wsi_present_job {
 	/* The worker the job goes to: cursor-plane presents never wait behind ordinary ones. */
 	enum wsi_lane lane;
 	enum wsi_route route;
+	/*
+	 * For a cursor present on the fast path: the content serial (plus one)
+	 * the native image holds since its last completed copy, which tells the
+	 * output that the pixels are those it was last given; zero otherwise.
+	 */
+	uint64_t cursor_content;
 	/* Each target's cursor ticket, taken at reservation; zero for a target that is not a cursor plane. */
 	uint64_t *tickets;
 	/*
@@ -5319,6 +5325,10 @@ present_route(
 	else
 		unchanged = VK_TRUE;
 
+	/* The unchanged pixels' serial, plus one so that zero stays unknown. */
+	if (unchanged != VK_FALSE)
+		job->cursor_content = serial + 1U;
+
 	pthread_mutex_unlock(&swapchain_mutex);
 
 	/* A changed image, or one never copied, is copied. */
@@ -5520,6 +5530,7 @@ present_cursor_show(
 {
 	struct vulkan_swapchain *chain;
 	struct vulkan_wsi_cursor_times *times;
+	uint64_t content;
 	uint64_t ticket;
 	uint64_t newest;
 	uint64_t started;
@@ -5535,6 +5546,11 @@ present_cursor_show(
 	if (job->logged != VK_FALSE)
 		times = &job->log.times;
 
+	/* The pixels' serial on the fast path, which lets the output skip an image it holds already. */
+	content = 0U;
+	if (job->route == WSI_ROUTE_FAST)
+		content = job->cursor_content;
+
 	/* Asks the output until it takes the image or the present gives way. */
 	started = 0U;
 	for (;;) {
@@ -5546,6 +5562,7 @@ present_cursor_show(
 			job->display.dstRect.offset.x,
 			job->display.dstRect.offset.y,
 			ticket,
+			content,
 			&chain->frame,
 			&chain->sequence,
 			&job->outcome,

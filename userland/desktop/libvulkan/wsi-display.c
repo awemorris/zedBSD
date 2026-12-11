@@ -212,6 +212,9 @@ struct wsi_display_image {
 	struct gpu_resource_import imported;
 	uint32_t holds;
 
+	/* A number no other image of the process takes, which outlives a reused address. */
+	uint64_t identity;
+
 	/*
 	 * An overlay plane's image (ws214-p004): its plane (1 and up, zero for
 	 * any other image) and claim.  Its holds, and the two retiring fields,
@@ -254,7 +257,18 @@ struct wsi_display_lease {
 	int32_t x;
 	int32_t y;
 	uint64_t applied_ticket;
+
+	/*
+	 * The image the output was last given and the content serial its
+	 * pixels had then (zero: not known), under display_cursor_mutex.  A
+	 * fast-path present of the same image with the same serial only moves.
+	 */
+	uint64_t cursor_image;
+	uint64_t cursor_content;
 };
+
+/* The last identity given to a display image; the first is one, so zero names none. */
+static uint64_t display_image_identities;
 
 /* Live planes are linked under display_mutex until their last surface lease retires. */
 static struct wsi_display_plane *display_planes;
@@ -325,7 +339,7 @@ static VkResult display_wait_native(void *private_lease, uint64_t sequence, uint
 static VkResult display_error(int error);
 static VkResult display_placement(void *private_lease, struct gpu_placement *placement);
 static VkResult display_validate_surface(struct vulkan_surface *surface, struct VkPhysicalDevice_T *physical);
-static VkResult display_present_cursor(void *private_lease, void *private_image, VkBool32 has_position, int32_t x, int32_t y, uint64_t ticket, uint64_t *frame, uint64_t *sequence, enum vulkan_wsi_cursor_outcome *outcome, struct vulkan_wsi_cursor_times *times);
+static VkResult display_present_cursor(void *private_lease, void *private_image, VkBool32 has_position, int32_t x, int32_t y, uint64_t ticket, uint64_t content, uint64_t *frame, uint64_t *sequence, enum vulkan_wsi_cursor_outcome *outcome, struct vulkan_wsi_cursor_times *times);
 static uint64_t display_primary_ticket(void *private_lease);
 static VkResult display_present_primary(void *private_lease, void *private_image, VkPresentModeKHR mode, uint64_t *sequence, int wait_fd, uint64_t wait_generation, uint64_t ticket);
 static void display_primary_skip(void *private_lease, uint64_t ticket, VkResult error);
@@ -1517,6 +1531,7 @@ display_import_image_mode(
 	image->imported.flags = GPU_IMPORT_SCANOUT;
 	image->overlay = lease->overlay;
 	image->claim = lease->plane;
+	image->identity = __atomic_add_fetch(&display_image_identities, 1U, __ATOMIC_RELAXED);
 	pthread_mutex_lock(&display_mutex);
 
 	/* Import validates both GPU identity and the independent allocation capability. */
@@ -2484,7 +2499,11 @@ display_direct_lost_take_locked(
  * present was shown already.
  *
  * The kernel copies the image at once, so the plane keeps no hold on it and
- * the swapchain may reuse it as soon as this returns.  Only
+ * the swapchain may reuse it as soon as this returns.  content is the
+ * serial of the image's pixels when the caller knows they are those of the
+ * image's last completed copy (the fast path), zero otherwise: the same
+ * image with the same serial as the output was last given only moves, as
+ * the kernel would otherwise read and compare the whole image.  Only
  * display_cursor_mutex is held, never display_mutex.
  */
 static VkResult
@@ -2495,6 +2514,7 @@ display_present_cursor(
 	int32_t x,
 	int32_t y,
 	uint64_t ticket,
+	uint64_t content,
 	uint64_t *frame,
 	uint64_t *sequence,
 	enum vulkan_wsi_cursor_outcome *outcome,
@@ -2508,6 +2528,7 @@ display_present_cursor(
 	VkResult error;
 	int status;
 	int native_error;
+	int held;
 
 	/* Only a cursor plane's image, from the lease's own display open. */
 	lease = private_lease;
@@ -2568,9 +2589,21 @@ display_present_cursor(
 	if (times != NULL)
 		times->set = vulkan_wsi_cursor_clock();
 
-	/* The image first. */
-	status = ioctl(lease->plane->connection->fd, GPU_DISPLAY_CURSOR_SET, &request);
-	native_error = errno;
+	/* The image first, unless the output holds these very pixels already. */
+	held = 0;
+	if (content != 0U &&
+	    lease->cursor_image == image->identity &&
+	    lease->cursor_content == content)
+		held = 1;
+	status = 0;
+	native_error = 0;
+	if (!held) {
+		/* What the output holds is not known while the image changes. */
+		lease->cursor_image = 0U;
+		lease->cursor_content = 0U;
+		status = ioctl(lease->plane->connection->fd, GPU_DISPLAY_CURSOR_SET, &request);
+		native_error = errno;
+	}
 	if (status != 0) {
 		/*
 		 * EBUSY while this open holds the lease means every cursor image
@@ -2591,6 +2624,8 @@ display_present_cursor(
 
 	/* The new image is shown, so no older present may replace it, even if the move fails. */
 	lease->applied_ticket = ticket;
+	lease->cursor_image = image->identity;
+	lease->cursor_content = content;
 
 	/* Then the position that shows it. */
 	status = ioctl(lease->plane->connection->fd, GPU_DISPLAY_CURSOR_MOVE, &move);
