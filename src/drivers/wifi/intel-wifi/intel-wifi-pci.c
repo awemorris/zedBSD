@@ -3108,7 +3108,6 @@ static int
 iwifi_pci_scan_initialize(
 	struct iwifi_pci_controller *controller)
 {
-	struct intel_wifi_protocol_command_table table;
 	struct intel_wifi_runtime_mcc mcc;
 	struct wlan_scan_profile profile;
 	int validate_result;
@@ -3124,18 +3123,16 @@ iwifi_pci_scan_initialize(
 		return EINVAL;
 	}
 
-	/* Describes the pinned command table. */
-	kern_memset(&table, 0, sizeof(table));
+	/* Clears the country answer. */
 	kern_memset(&mcc, 0, sizeof(mcc));
-	table.bytes = controller->runtime_start.command_version_bytes;
-	table.count = INTEL_WIFI_PROTOCOL_API89_COMMAND_COUNT;
 
 	/* Takes the country answer and requires the receive versions. */
 	result = drv_intel_wifi_runtime_start_mcc(&controller->runtime_start,
 						   &mcc);
 	if (result == INTEL_WIFI_RUNTIME_START_OK) {
 		/* Requires the receive command versions. */
-		validate_result = drv_intel_wifi_rx_api89_validate(&table);
+		validate_result = drv_intel_wifi_rx_validate(
+			&controller->runtime_start.api);
 		if (validate_result == INTEL_WIFI_RX_OK)
 			result = INTEL_WIFI_SCAN_SESSION_OK;
 		else
@@ -3148,7 +3145,8 @@ iwifi_pci_scan_initialize(
 	if (result == INTEL_WIFI_SCAN_SESSION_OK) {
 		result = drv_intel_wifi_scan_session_init(
 			&controller->scan_session,
-			&controller->runtime_start.commands, &table,
+			&controller->runtime_start.commands,
+			&controller->runtime_start.api,
 			&controller->runtime_start.nvm, &mcc,
 			controller->net_device->hwaddr,
 			controller->hardware_epoch);
@@ -6410,22 +6408,24 @@ iwifi_pci_open_locked(
 		/* Requires the association command versions. */
 		if (error == 0) {
 			stage = "api89-validation";
-			step_result = drv_intel_wifi_assoc_api89_validate(&table);
+			step_result = drv_intel_wifi_assoc_validate(
+				&controller->runtime_start.api);
 			if (step_result != INTEL_WIFI_ASSOC_OK)
 				error = ENOTSUP;
 		}
 
 		/* Requires the key command versions. */
 		if (error == 0) {
-			step_result = drv_intel_wifi_key_api89_validate(&table);
+			step_result = drv_intel_wifi_key_validate(
+				&controller->runtime_start.api);
 			if (step_result != INTEL_WIFI_KEY_OK)
 				error = ENOTSUP;
 		}
 
 		/* Requires the transmit command versions. */
 		if (error == 0) {
-			step_result =
-				drv_intel_wifi_tx_ring_api89_validate(&table);
+			step_result = drv_intel_wifi_tx_ring_validate(
+				&controller->runtime_start.api);
 			if (step_result != INTEL_WIFI_TX_RING_OK)
 				error = ENOTSUP;
 		}
@@ -7362,7 +7362,6 @@ iwifi_radio_connect_start(
 {
 	struct iwifi_pci_controller *controller;
 	struct intel_wifi_assoc_profile profile;
-	struct intel_wifi_protocol_command_table table;
 	uint64_t now;
 	uint64_t ticks;
 	int log;
@@ -7420,15 +7419,11 @@ iwifi_radio_connect_start(
 		return result;
 	}
 
-	/* Builds the profile and describes the pinned command table. */
+	/* Builds the profile and reads the clock. */
 	kern_memset(&profile, 0, sizeof(profile));
 	result = iwifi_pci_assoc_profile(controller, bss, generation, &profile);
-	kern_memset(&table, 0, sizeof(table));
-	if (result == 0) {
-		table.bytes = controller->runtime_start.command_version_bytes;
-		table.count = INTEL_WIFI_PROTOCOL_API89_COMMAND_COUNT;
+	if (result == 0)
 		result = iwifi_pci_clock_us(controller, &now);
-	}
 
 	/* Records the connection and starts its key state. */
 	if (result == 0) {
@@ -7449,7 +7444,8 @@ iwifi_radio_connect_start(
 	if (result == 0) {
 		/* Begins the session and drives it. */
 		result = drv_intel_wifi_assoc_begin(
-			&controller->association, &table, &profile, generation,
+			&controller->association, &controller->runtime_start.api,
+			&profile, generation,
 			controller->hardware_epoch, now);
 		if (result == INTEL_WIFI_ASSOC_OK) {
 			controller->association_initialized = 1U;
@@ -7506,9 +7502,8 @@ iwifi_radio_connect_start(
 			   (unsigned)generation);
 	}
 
-	/* Clears the profile and the table description. */
+	/* Clears the profile. */
 	iwifi_pci_scrub(&profile, sizeof(profile));
-	iwifi_pci_scrub(&table, sizeof(table));
 
 	mutex_unlock(&controller->lifecycle_lock);
 

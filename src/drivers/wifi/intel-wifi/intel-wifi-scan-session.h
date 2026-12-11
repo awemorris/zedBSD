@@ -61,17 +61,16 @@ struct intel_wifi_scan_session_event {
  *
  * The common-WLAN generation is never placed on the firmware wire.  Firmware
  * notifications are fenced by hardware_epoch, which belongs to the running
- * operational image.  The API89 table and full NVM/MCC profile are owned by
+ * operational image.  The firmware layouts and full NVM/MCC profile are owned by
  * this object, so no firmware-source lifetime leaks into scan operations.
  */
 struct intel_wifi_scan_session {
 	struct intel_wifi_command_transaction *commands;
-	struct intel_wifi_protocol_command_table command_table;
+	struct intel_wifi_fw_api api;
 	struct intel_wifi_scan_profile full_profile;
 	struct intel_wifi_scan_profile channel_profile;
 	struct intel_wifi_scan_state scan;
 	struct intel_wifi_command_handle command_handle;
-	uint8_t command_version_bytes[INTEL_WIFI_PROTOCOL_API89_COMMAND_BYTES];
 	uint8_t request[INTEL_WIFI_SCAN_REQUEST_SIZE];
 	uint64_t common_generation;
 	uint64_t command_deadline;
@@ -86,7 +85,7 @@ int
 drv_intel_wifi_scan_session_init(
 	struct intel_wifi_scan_session *session,
 	struct intel_wifi_command_transaction *commands,
-	const struct intel_wifi_protocol_command_table *command_table,
+	const struct intel_wifi_fw_api *api,
 	const struct intel_wifi_protocol_nvm *nvm,
 	const struct intel_wifi_runtime_mcc *mcc,
 	const uint8_t station_address[6],

@@ -15,6 +15,7 @@
 #include "intel-wifi-command.h"
 #include "intel-wifi-dma.h"
 #include "intel-wifi-firmware.h"
+#include "intel-wifi-fwapi.h"
 #include "intel-wifi-init.h"
 #include "intel-wifi-mmio.h"
 #include "intel-wifi-protocol.h"
@@ -141,6 +142,7 @@ struct intel_wifi_boot {
 	struct intel_wifi_protocol_alive alive;
 	struct intel_wifi_protocol_nvm nvm;
 	uint8_t command_version_bytes[INTEL_WIFI_PROTOCOL_API89_COMMAND_BYTES];
+	struct intel_wifi_fw_api api;
 	uint8_t event_bytes[INTEL_WIFI_BOOT_EVENT_CAPACITY];
 	uint8_t files_loaded;
 	uint8_t dma_prepared;
@@ -181,5 +183,10 @@ int
 drv_intel_wifi_boot_command_table(
 	const struct intel_wifi_boot *boot,
 	struct intel_wifi_protocol_command_table *table);
+
+int
+drv_intel_wifi_boot_firmware_api(
+	const struct intel_wifi_boot *boot,
+	struct intel_wifi_fw_api *api);
 
 #endif

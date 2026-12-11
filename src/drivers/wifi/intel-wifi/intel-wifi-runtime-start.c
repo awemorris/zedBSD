@@ -137,8 +137,9 @@ drv_intel_wifi_runtime_start_init(
 		return INTEL_WIFI_RUNTIME_START_PROTOCOL;
 	}
 
-	/* Requires the versions of the initialization commands. */
-	result = drv_intel_wifi_init_api89_validate(&copied_table);
+	/* Requires the table to be the pinned image's. */
+	result = drv_intel_wifi_protocol_command_table_validate_api89(
+		&copied_table);
 	if (result != INTEL_WIFI_PROTOCOL_OK) {
 		kern_memset(session, 0, sizeof(*session));
 		return INTEL_WIFI_RUNTIME_START_PROTOCOL;
@@ -496,6 +497,13 @@ iwifi_runtime_start_load_and_profile(
 		result = iwifi_runtime_start_runtime_result(result);
 		return result;
 	}
+
+	/* Selects the layouts of the commands the reloaded image lists. */
+	result = drv_intel_wifi_fwapi_select(
+		&table, session->files.ucode_manifest.capabilities,
+		session->device, &session->api);
+	if (result != INTEL_WIFI_PROTOCOL_OK)
+		return INTEL_WIFI_RUNTIME_START_PROTOCOL;
 
 	/* Succeeded: the profile is valid. */
 	session->profile_valid = 1U;
@@ -1217,7 +1225,6 @@ static int
 iwifi_runtime_start_init_firmware(
 	struct intel_wifi_runtime_start *session)
 {
-	struct intel_wifi_protocol_command_table table;
 	int result;
 
 	/* Binds one-command-at-a-time transactions to this hardware epoch. */
@@ -1245,19 +1252,9 @@ iwifi_runtime_start_init_firmware(
 	if (result != INTEL_WIFI_RUNTIME_START_OK)
 		return result;
 
-	/*
-	 * DQA absence and every runtime layout are revalidated after init.
-	 * Describes the copied bytes as a table first.
-	 */
-	result = drv_intel_wifi_protocol_command_table_parse(
-		session->command_version_bytes,
-		sizeof(session->command_version_bytes), &table);
-	if (result != INTEL_WIFI_PROTOCOL_OK)
-		return INTEL_WIFI_RUNTIME_START_PROTOCOL;
-
-	/* Requires the versions of the runtime commands. */
-	result = drv_intel_wifi_runtime_api89_validate(&table,
-							&session->profile);
+	/* Requires the runtime layouts the encoders implement. */
+	result = drv_intel_wifi_runtime_validate(&session->api,
+						 &session->profile);
 	if (result != INTEL_WIFI_RUNTIME_OK) {
 		result = iwifi_runtime_start_runtime_result(result);
 		return result;
@@ -1577,17 +1574,9 @@ static int
 iwifi_runtime_start_commands_locked(
 	struct intel_wifi_runtime_start *session)
 {
-	struct intel_wifi_protocol_command_table table;
 	struct intel_wifi_runtime_command command;
 	uint64_t now;
 	int result;
-
-	/* Describes the copied bytes as a table. */
-	result = drv_intel_wifi_protocol_command_table_parse(
-		session->command_version_bytes,
-		sizeof(session->command_version_bytes), &table);
-	if (result != INTEL_WIFI_PROTOCOL_OK)
-		return INTEL_WIFI_RUNTIME_START_PROTOCOL;
 
 	/* Reads the clock. */
 	result = session->ops->boot.clock_us(session->argument, &now);
@@ -1595,7 +1584,7 @@ iwifi_runtime_start_commands_locked(
 		return INTEL_WIFI_RUNTIME_START_IO;
 
 	/* Begins the runtime command sequence. */
-	result = drv_intel_wifi_runtime_begin(&session->runtime, &table,
+	result = drv_intel_wifi_runtime_begin(&session->runtime, &session->api,
 					       &session->profile,
 					       session->generation, now);
 	if (result != INTEL_WIFI_RUNTIME_OK) {

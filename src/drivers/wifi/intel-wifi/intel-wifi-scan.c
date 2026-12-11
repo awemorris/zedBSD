@@ -74,7 +74,6 @@
 static int iwifi_scan_station_valid(const uint8_t address[6]);
 static void iwifi_scan_profile_add(struct intel_wifi_scan_profile *profile, const struct intel_wifi_protocol_channel *candidate, const struct intel_wifi_runtime_mcc *mcc, size_t regulatory_index, int firmware_regulatory);
 static int iwifi_scan_profile_valid(const struct intel_wifi_scan_profile *profile);
-static int iwifi_scan_required_version(const struct intel_wifi_protocol_command_table *table, uint8_t opcode, uint8_t command_version);
 static void iwifi_scan_put_le32(uint8_t *bytes, uint32_t value);
 static void iwifi_scan_put_le16(uint8_t *bytes, uint16_t value);
 static void iwifi_scan_probe_encode(const struct intel_wifi_scan_profile *profile, uint8_t *probe);
@@ -159,46 +158,26 @@ drv_intel_wifi_scan_profile_from_nvm(
 }
 
 /*
- * Checks that the pinned image lists the scan commands in the layouts used
+ * Checks that the selected firmware layouts are the scan layouts encoded
  * here.
  */
 int
-drv_intel_wifi_scan_api89_validate(
-	const struct intel_wifi_protocol_command_table *table)
+drv_intel_wifi_scan_validate(
+	const struct intel_wifi_fw_api *api)
 {
-	int result;
-
-	/* Refuses a missing table. */
-	if (table == NULL)
+	/* Refuses a missing selection. */
+	if (api == NULL)
 		return INTEL_WIFI_SCAN_INVALID;
 
-	/* Refuses a table that is not the pinned image's. */
-	result = drv_intel_wifi_protocol_command_table_validate_api89(table);
-	if (result != INTEL_WIFI_PROTOCOL_OK)
+	/* Refuses another scan setup layout. */
+	if (api->scan_config_layout != INTEL_WIFI_SCAN_CONFIG_VERSION)
 		return INTEL_WIFI_SCAN_UNSUPPORTED;
 
-	/* Requires the scan setup version. */
-	result = iwifi_scan_required_version(
-		table, INTEL_WIFI_PROTOCOL_SCAN_SETUP_OPCODE,
-		INTEL_WIFI_SCAN_CONFIG_VERSION);
-	if (result != INTEL_WIFI_SCAN_OK)
-		return result;
+	/* Refuses another scan request layout. */
+	if (api->scan_request_layout != INTEL_WIFI_SCAN_REQUEST_VERSION)
+		return INTEL_WIFI_SCAN_UNSUPPORTED;
 
-	/* Requires the scan request version. */
-	result = iwifi_scan_required_version(table,
-					     INTEL_WIFI_SCAN_REQUEST_OPCODE,
-					     INTEL_WIFI_SCAN_REQUEST_VERSION);
-	if (result != INTEL_WIFI_SCAN_OK)
-		return result;
-
-	/* Requires the scan cancel version. */
-	result = iwifi_scan_required_version(
-		table, INTEL_WIFI_SCAN_CANCEL_OPCODE,
-		INTEL_WIFI_SCAN_CANCEL_VERSION);
-	if (result != INTEL_WIFI_SCAN_OK)
-		return result;
-
-	/* Succeeded: the image lists the scan commands as expected. */
+	/* Succeeded: the scan commands are the ones encoded here. */
 	return INTEL_WIFI_SCAN_OK;
 }
 
@@ -312,7 +291,7 @@ drv_intel_wifi_scan_abort_encode(
 int
 drv_intel_wifi_scan_begin(
 	struct intel_wifi_scan_state *state,
-	const struct intel_wifi_protocol_command_table *table,
+	const struct intel_wifi_fw_api *api,
 	const struct intel_wifi_scan_profile *profile,
 	uint32_t generation,
 	uint64_t now_us)
@@ -337,8 +316,8 @@ drv_intel_wifi_scan_begin(
 		return INTEL_WIFI_SCAN_INVALID;
 	}
 
-	/* Refuses an image that does not list the scan commands as expected. */
-	result = drv_intel_wifi_scan_api89_validate(table);
+	/* Refuses an image whose scan layouts are not the ones encoded here. */
+	result = drv_intel_wifi_scan_validate(api);
 	if (result != INTEL_WIFI_SCAN_OK)
 		return result;
 
@@ -635,32 +614,6 @@ iwifi_scan_profile_valid(
 
 	/* The profile can be sent. */
 	return 1;
-}
-
-/*
- * Requires that the table lists one scan command of the wide family with the
- * given command version and no notification version.
- */
-static int
-iwifi_scan_required_version(
-	const struct intel_wifi_protocol_command_table *table,
-	uint8_t opcode,
-	uint8_t command_version)
-{
-	struct intel_wifi_protocol_command_version version;
-	int result;
-
-	/* Refuses a command that is missing or listed with other versions. */
-	result = drv_intel_wifi_protocol_command_version_lookup(
-		table, INTEL_WIFI_SCAN_FAMILY_CLASSIC_WIDE, opcode, &version);
-	if (result != INTEL_WIFI_PROTOCOL_OK ||
-	    version.command_version != command_version ||
-	    version.notification_version != 0U) {
-		return INTEL_WIFI_SCAN_UNSUPPORTED;
-	}
-
-	/* Succeeded: the table lists the required versions. */
-	return INTEL_WIFI_SCAN_OK;
 }
 
 /* Stores a 32-bit value in little-endian byte order. */

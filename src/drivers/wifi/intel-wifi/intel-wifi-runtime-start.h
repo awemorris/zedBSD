@@ -102,6 +102,7 @@ struct intel_wifi_runtime_start {
 	struct intel_wifi_runtime_state runtime;
 	struct intel_wifi_runtime_mcc mcc;
 	uint8_t command_version_bytes[INTEL_WIFI_PROTOCOL_API89_COMMAND_BYTES];
+	struct intel_wifi_fw_api api;
 	uint8_t event_bytes[INTEL_WIFI_RUNTIME_START_EVENT_CAPACITY];
 	uint8_t response_bytes[INTEL_WIFI_RUNTIME_START_MCC_RESPONSE_MAX];
 	uint8_t files_loaded;

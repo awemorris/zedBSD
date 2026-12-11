@@ -15,6 +15,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "intel-wifi-fwapi.h"
 #include "intel-wifi-internal.h"
 #include "intel-wifi-protocol.h"
 
@@ -257,8 +258,8 @@ drv_intel_wifi_runtime_profile_from_manifest(
 	struct intel_wifi_runtime_profile *profile);
 
 int
-drv_intel_wifi_runtime_api89_validate(
-	const struct intel_wifi_protocol_command_table *table,
+drv_intel_wifi_runtime_validate(
+	const struct intel_wifi_fw_api *api,
 	const struct intel_wifi_runtime_profile *profile);
 
 int
@@ -276,7 +277,7 @@ drv_intel_wifi_runtime_mcc_decode(
 int
 drv_intel_wifi_runtime_begin(
 	struct intel_wifi_runtime_state *state,
-	const struct intel_wifi_protocol_command_table *table,
+	const struct intel_wifi_fw_api *api,
 	const struct intel_wifi_runtime_profile *profile,
 	uint32_t generation,
 	uint64_t now_us);

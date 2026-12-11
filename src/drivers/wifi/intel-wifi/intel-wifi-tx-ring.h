@@ -192,8 +192,8 @@ struct intel_wifi_frame_ring {
 };
 
 int
-drv_intel_wifi_tx_ring_api89_validate(
-	const struct intel_wifi_protocol_command_table *table);
+drv_intel_wifi_tx_ring_validate(
+	const struct intel_wifi_fw_api *api);
 
 int
 drv_intel_wifi_tx_ring_allocate(

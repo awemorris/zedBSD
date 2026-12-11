@@ -276,6 +276,29 @@ drv_intel_wifi_boot_command_table(
 }
 
 /*
+ * Copies the firmware layouts the coordinator selected for its image.
+ */
+int
+drv_intel_wifi_boot_firmware_api(
+	const struct intel_wifi_boot *boot,
+	struct intel_wifi_fw_api *api)
+{
+	/* Exposes the layouts only after a complete stopped first pass. */
+	if (boot == NULL ||
+	    api == NULL ||
+	    boot->state != INTEL_WIFI_BOOT_STATE_COMPLETE ||
+	    !boot->command_table_valid) {
+		return INTEL_WIFI_BOOT_INVALID;
+	}
+
+	/* Copies the layouts. */
+	*api = boot->api;
+
+	/* Succeeded. */
+	return INTEL_WIFI_BOOT_OK;
+}
+
+/*
  * Reports whether every controller-owned operation the coordinator calls is
  * present: 1 when it is, 0 when not.
  */
@@ -397,8 +420,10 @@ iwifi_boot_load_and_pin(
 		return result;
 	}
 
-	/* Requires the versions of the initialization commands. */
-	result = drv_intel_wifi_init_api89_validate(&table);
+	/* Selects the layouts of the commands the image lists. */
+	result = drv_intel_wifi_fwapi_select(
+		&table, boot->files.ucode_manifest.capabilities, boot->device,
+		&boot->api);
 	if (result != INTEL_WIFI_PROTOCOL_OK) {
 		result = iwifi_boot_protocol_result(result);
 		return result;

@@ -46,29 +46,25 @@ int
 drv_intel_wifi_scan_session_init(
 	struct intel_wifi_scan_session *session,
 	struct intel_wifi_command_transaction *commands,
-	const struct intel_wifi_protocol_command_table *command_table,
+	const struct intel_wifi_fw_api *api,
 	const struct intel_wifi_protocol_nvm *nvm,
 	const struct intel_wifi_runtime_mcc *mcc,
 	const uint8_t station_address[6],
 	uint32_t hardware_epoch)
 {
-	struct intel_wifi_protocol_command_table copied;
 	size_t pending;
 	int poisoned;
 	int result;
 
 	/*
-	 * Refuses missing arguments, a table of another length and a
-	 * transaction of another epoch.
+	 * Refuses missing arguments and a transaction of another epoch.
 	 */
 	if (session == NULL ||
 	    commands == NULL ||
-	    command_table == NULL ||
-	    command_table->bytes == NULL ||
+	    api == NULL ||
 	    nvm == NULL ||
 	    station_address == NULL ||
 	    hardware_epoch == 0U ||
-	    command_table->count != INTEL_WIFI_PROTOCOL_API89_COMMAND_COUNT ||
 	    !commands->initialized ||
 	    commands->hardware_epoch != hardware_epoch) {
 		return INTEL_WIFI_SCAN_SESSION_INVALID;
@@ -84,26 +80,14 @@ drv_intel_wifi_scan_session_init(
 	if (poisoned)
 		return INTEL_WIFI_SCAN_SESSION_INVALID;
 
-	/* Keeps its own copy of the command versions the firmware offers. */
+	/* Refuses an image whose scan layouts are not the ones encoded here. */
+	result = drv_intel_wifi_scan_validate(api);
+	if (result != INTEL_WIFI_SCAN_OK)
+		return INTEL_WIFI_SCAN_SESSION_UNSUPPORTED;
+
+	/* Keeps its own copy of the firmware layouts. */
 	kern_memset(session, 0, sizeof(*session));
-	kern_memcpy(session->command_version_bytes, command_table->bytes,
-	       sizeof(session->command_version_bytes));
-
-	/* Refuses a copy that does not parse as a command table. */
-	result = drv_intel_wifi_protocol_command_table_parse(
-		session->command_version_bytes,
-		sizeof(session->command_version_bytes), &copied);
-	if (result != INTEL_WIFI_PROTOCOL_OK) {
-		kern_memset(session, 0, sizeof(*session));
-		return INTEL_WIFI_SCAN_SESSION_UNSUPPORTED;
-	}
-
-	/* Refuses an image that does not list the scan commands as expected. */
-	result = drv_intel_wifi_scan_api89_validate(&copied);
-	if (result != INTEL_WIFI_SCAN_OK) {
-		kern_memset(session, 0, sizeof(*session));
-		return INTEL_WIFI_SCAN_SESSION_UNSUPPORTED;
-	}
+	session->api = *api;
 
 	/* Builds the full scan profile from the NVM and country answers. */
 	result = drv_intel_wifi_scan_profile_from_nvm(
@@ -116,8 +100,6 @@ drv_intel_wifi_scan_session_init(
 
 	/* Binds the session; no scan runs yet. */
 	session->commands = commands;
-	session->command_table.bytes = session->command_version_bytes;
-	session->command_table.count = copied.count;
 	session->hardware_epoch = hardware_epoch;
 	session->phase = INTEL_WIFI_SCAN_SESSION_IDLE;
 	session->initialized = 1U;
@@ -189,7 +171,7 @@ drv_intel_wifi_scan_session_begin_channel(
 
 	/* Starts the scan bookkeeping. */
 	result = drv_intel_wifi_scan_begin(
-		&session->scan, &session->command_table,
+		&session->scan, &session->api,
 		&session->channel_profile, session->hardware_epoch, now_us);
 	if (result != INTEL_WIFI_SCAN_OK) {
 		result = iwifi_scan_session_scan_result(result);

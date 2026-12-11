@@ -15,6 +15,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "intel-wifi-fwapi.h"
 #include "intel-wifi-protocol.h"
 
 /*
@@ -74,8 +75,8 @@ struct intel_wifi_rx_delivery {
 };
 
 int
-drv_intel_wifi_rx_api89_validate(
-	const struct intel_wifi_protocol_command_table *table);
+drv_intel_wifi_rx_validate(
+	const struct intel_wifi_fw_api *api);
 
 int
 drv_intel_wifi_rx_mpdu_decode(

@@ -64,10 +64,6 @@ enum intel_wifi_init_profile {
 };
 
 int
-drv_intel_wifi_init_api89_validate(
-	const struct intel_wifi_protocol_command_table *table);
-
-int
 drv_intel_wifi_init_stage_select_encode(
 	enum intel_wifi_init_profile profile,
 	uint8_t output[INTEL_WIFI_INIT_STAGE_SELECT_SIZE]);

@@ -57,43 +57,28 @@ static int iwifi_tx_ring_sync_submission(struct intel_wifi_frame_ring *ring, uin
 static int iwifi_tx_ring_active_sequence(const struct intel_wifi_frame_ring *ring, uint16_t next_sequence);
 
 /*
- * Checks that the pinned image lists the transmit and queue setup commands in
- * the layouts used here.
+ * Checks that the selected firmware layouts of the transmit command are the
+ * ones the data ring uses.
  */
 int
-drv_intel_wifi_tx_ring_api89_validate(
-	const struct intel_wifi_protocol_command_table *table)
+drv_intel_wifi_tx_ring_validate(
+	const struct intel_wifi_fw_api *api)
 {
-	struct intel_wifi_protocol_command_version version;
 	int result;
 
-	/* Refuses a missing table. */
-	if (table == NULL)
+	/* Refuses a missing selection. */
+	if (api == NULL)
 		return INTEL_WIFI_TX_RING_INVALID;
 
-	/* Requires the transmit command's versions. */
-	result = drv_intel_wifi_tx_api89_validate(table);
+	/* Requires the transmit command's layouts. */
+	result = drv_intel_wifi_tx_validate(api);
 	if (result != INTEL_WIFI_TX_OK) {
 		/*
-		 * An invalid table stays invalid; anything else is unsupported.
+		 * An invalid selection stays invalid; anything else is
+		 * unsupported.
 		 */
 		if (result == INTEL_WIFI_TX_INVALID)
 			return INTEL_WIFI_TX_RING_INVALID;
-		return INTEL_WIFI_TX_RING_UNSUPPORTED;
-	}
-
-	/* Looks up the queue setup command. */
-	result = drv_intel_wifi_protocol_command_version_lookup(
-		table, INTEL_WIFI_TX_QUEUE_SETUP_FAMILY,
-		INTEL_WIFI_TX_QUEUE_SETUP_OPCODE, &version);
-	if (result != INTEL_WIFI_PROTOCOL_OK)
-		return INTEL_WIFI_TX_RING_UNSUPPORTED;
-
-	/* Refuses queue setup versions other than the ones encoded here. */
-	if (version.command_version !=
-		    INTEL_WIFI_TX_QUEUE_SETUP_COMMAND_VERSION ||
-	    version.notification_version !=
-		    INTEL_WIFI_TX_QUEUE_SETUP_RESPONSE_VERSION) {
 		return INTEL_WIFI_TX_RING_UNSUPPORTED;
 	}
 

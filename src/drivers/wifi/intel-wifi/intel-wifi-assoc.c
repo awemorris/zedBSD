@@ -91,12 +91,10 @@
 #define IWIFI_ASSOC_RESERVATION_FOR_JOIN 0U
 
 
-static int iwifi_assoc_required_version(const struct intel_wifi_protocol_command_table *table, uint8_t group, uint8_t opcode, uint8_t command_version, uint8_t notification_version);
 static int iwifi_assoc_address_valid(const uint8_t address[6]);
 static void iwifi_assoc_put_le32(uint8_t *bytes, uint32_t value);
 static void iwifi_assoc_put_le16(uint8_t *bytes, uint16_t value);
 static uint32_t iwifi_assoc_get_le32(const uint8_t *bytes);
-static int iwifi_assoc_optional_version(const struct intel_wifi_protocol_command_table *table, uint8_t group, uint8_t opcode, uint8_t command_version, uint8_t notification_version);
 static int iwifi_assoc_profile_valid(const struct intel_wifi_assoc_profile *profile);
 static int iwifi_assoc_set_step(struct intel_wifi_assoc_state *state, enum intel_wifi_assoc_step step, uint64_t now_us);
 static uint32_t iwifi_assoc_next_sequence(uint32_t sequence);
@@ -122,37 +120,6 @@ static void iwifi_assoc_mark_uncertain(struct intel_wifi_assoc_state *state, enu
 static void iwifi_assoc_mark_success(struct intel_wifi_assoc_state *state, enum intel_wifi_assoc_step step);
 static int iwifi_assoc_advance(struct intel_wifi_assoc_state *state, uint64_t now_us);
 static int iwifi_assoc_exchange_failure(struct intel_wifi_assoc_state *state, int result, uint64_t now_us);
-
-/*
- * Checks that the image lists the multicast filter command at the version this
- * driver encodes.
- */
-int
-drv_intel_wifi_assoc_mcast_filter_api89_validate(
-	const struct intel_wifi_protocol_command_table *table)
-{
-	int result;
-
-	/* Refuses a missing table. */
-	if (table == NULL)
-		return INTEL_WIFI_ASSOC_INVALID;
-
-	/* Refuses a table that is not the API 89 table. */
-	result = drv_intel_wifi_protocol_command_table_validate_api89(table);
-	if (result != INTEL_WIFI_PROTOCOL_OK)
-		return INTEL_WIFI_ASSOC_UNSUPPORTED;
-
-	/* Requires the multicast filter command's version. */
-	result = iwifi_assoc_required_version(
-		table, INTEL_WIFI_ASSOC_FAMILY_CLASSIC_WIDE,
-		INTEL_WIFI_ASSOC_MULTICAST_LIST_OPCODE,
-		INTEL_WIFI_ASSOC_MULTICAST_LIST_VERSION, 0U);
-	if (result != INTEL_WIFI_ASSOC_OK)
-		return result;
-
-	/* Succeeded: the command is supported. */
-	return INTEL_WIFI_ASSOC_OK;
-}
 
 /*
  * Encodes the multicast filter that passes all multicast of the network named
@@ -184,37 +151,6 @@ drv_intel_wifi_assoc_mcast_filter_encode(
 	output[0U] = 1U;
 	output[3U] = 1U;
 	kern_memcpy(output + 4U, bssid, 6U);
-	return INTEL_WIFI_ASSOC_OK;
-}
-
-/*
- * Checks that the image lists the power-save command at the version this
- * driver encodes.
- */
-int
-drv_intel_wifi_assoc_mac_power_api89_validate(
-	const struct intel_wifi_protocol_command_table *table)
-{
-	int result;
-
-	/* Refuses a missing table. */
-	if (table == NULL)
-		return INTEL_WIFI_ASSOC_INVALID;
-
-	/* Refuses a table that is not the API 89 table. */
-	result = drv_intel_wifi_protocol_command_table_validate_api89(table);
-	if (result != INTEL_WIFI_PROTOCOL_OK)
-		return INTEL_WIFI_ASSOC_UNSUPPORTED;
-
-	/* Requires the power-save command's version. */
-	result = iwifi_assoc_required_version(
-		table, INTEL_WIFI_ASSOC_FAMILY_CLASSIC_WIDE,
-		INTEL_WIFI_ASSOC_POWER_SAVE_OPCODE,
-		INTEL_WIFI_ASSOC_POWER_SAVE_VERSION, 0U);
-	if (result != INTEL_WIFI_ASSOC_OK)
-		return result;
-
-	/* Succeeded: the command is supported. */
 	return INTEL_WIFI_ASSOC_OK;
 }
 
@@ -311,109 +247,40 @@ drv_intel_wifi_assoc_mac_power_response_validate(
 }
 
 /*
- * Checks that the image lists every association command at the version this
- * driver encodes.
+ * Checks that the selected firmware layouts are the association layouts
+ * encoded here.
  */
 int
-drv_intel_wifi_assoc_api89_validate(
-	const struct intel_wifi_protocol_command_table *table)
+drv_intel_wifi_assoc_validate(
+	const struct intel_wifi_fw_api *api)
 {
-	int result;
-
-	/* Refuses a missing table. */
-	if (table == NULL)
+	/* Refuses a missing selection. */
+	if (api == NULL)
 		return INTEL_WIFI_ASSOC_INVALID;
 
-	/* Refuses a table that is not the API 89 table. */
-	result = drv_intel_wifi_protocol_command_table_validate_api89(table);
-	if (result != INTEL_WIFI_PROTOCOL_OK)
+	/* Refuses an image that does not speak the MAC, link and station API. */
+	if (api->station_api != INTEL_WIFI_STATION_API_MLD)
 		return INTEL_WIFI_ASSOC_UNSUPPORTED;
 
-	/* Requires the channel context command. */
-	result = iwifi_assoc_required_version(
-		table, INTEL_WIFI_ASSOC_FAMILY_CLASSIC_WIDE,
-		INTEL_WIFI_ASSOC_CHANNEL_CONTEXT_OPCODE,
-		INTEL_WIFI_ASSOC_CHANNEL_CONTEXT_VERSION, 0U);
-	if (result != INTEL_WIFI_ASSOC_OK)
-		return result;
+	/* Refuses another channel context layout. */
+	if (api->phy_context_layout != INTEL_WIFI_ASSOC_CHANNEL_CONTEXT_VERSION)
+		return INTEL_WIFI_ASSOC_UNSUPPORTED;
 
-	/* Requires the interface command. */
-	result = iwifi_assoc_required_version(
-		table, INTEL_WIFI_ASSOC_FAMILY_LINK_SETUP,
-		INTEL_WIFI_ASSOC_INTERFACE_SETUP_OPCODE,
-		INTEL_WIFI_ASSOC_INTERFACE_SETUP_VERSION, 0U);
-	if (result != INTEL_WIFI_ASSOC_OK)
-		return result;
+	/* Refuses another interface or link layout. */
+	if (api->mac_config_layout != INTEL_WIFI_ASSOC_INTERFACE_SETUP_VERSION ||
+	    api->link_config_layout != INTEL_WIFI_ASSOC_LINK_SETUP_VERSION) {
+		return INTEL_WIFI_ASSOC_UNSUPPORTED;
+	}
 
-	/* Requires the link command. */
-	result = iwifi_assoc_required_version(
-		table, INTEL_WIFI_ASSOC_FAMILY_LINK_SETUP,
-		INTEL_WIFI_ASSOC_LINK_SETUP_OPCODE,
-		INTEL_WIFI_ASSOC_LINK_SETUP_VERSION, 0U);
-	if (result != INTEL_WIFI_ASSOC_OK)
-		return result;
+	/* Refuses another time reservation layout. */
+	if (api->session_layout != INTEL_WIFI_ASSOC_TIME_RESERVATION_VERSION)
+		return INTEL_WIFI_ASSOC_UNSUPPORTED;
 
-	/* Accepts the station command unlisted or at its version. */
-	result = iwifi_assoc_optional_version(
-		table, INTEL_WIFI_ASSOC_FAMILY_LINK_SETUP,
-		INTEL_WIFI_ASSOC_PEER_SETUP_OPCODE,
-		INTEL_WIFI_ASSOC_PEER_SETUP_VERSION, 0U);
-	if (result != INTEL_WIFI_ASSOC_OK)
-		return result;
+	/* Refuses another power-save layout. */
+	if (api->power_layout != 7U)
+		return INTEL_WIFI_ASSOC_UNSUPPORTED;
 
-	/* Accepts the station removal unlisted or at its version. */
-	result = iwifi_assoc_optional_version(
-		table, INTEL_WIFI_ASSOC_FAMILY_LINK_SETUP,
-		INTEL_WIFI_ASSOC_PEER_REMOVE_OPCODE,
-		INTEL_WIFI_ASSOC_PEER_REMOVE_VERSION, 0U);
-	if (result != INTEL_WIFI_ASSOC_OK)
-		return result;
-
-	/* Requires the receive chain command. */
-	result = iwifi_assoc_required_version(
-		table, INTEL_WIFI_ASSOC_FAMILY_TRAFFIC,
-		INTEL_WIFI_ASSOC_RECEIVE_CHAINS_OPCODE,
-		INTEL_WIFI_ASSOC_RECEIVE_CHAINS_VERSION, 0U);
-	if (result != INTEL_WIFI_ASSOC_OK)
-		return result;
-
-	/* Requires the queue command and its answer. */
-	result = iwifi_assoc_required_version(
-		table, INTEL_WIFI_ASSOC_FAMILY_TRAFFIC,
-		INTEL_WIFI_ASSOC_QUEUE_SETUP_OPCODE,
-		INTEL_WIFI_ASSOC_QUEUE_SETUP_VERSION,
-		INTEL_WIFI_ASSOC_QUEUE_RESPONSE_VERSION);
-	if (result != INTEL_WIFI_ASSOC_OK)
-		return result;
-
-	/* Requires the time reservation command. */
-	result = iwifi_assoc_required_version(
-		table, INTEL_WIFI_ASSOC_FAMILY_LINK_SETUP,
-		INTEL_WIFI_ASSOC_TIME_RESERVATION_OPCODE,
-		INTEL_WIFI_ASSOC_TIME_RESERVATION_VERSION, 0U);
-	if (result != INTEL_WIFI_ASSOC_OK)
-		return result;
-
-	/* Requires the time reservation notice. */
-	result = iwifi_assoc_required_version(
-		table, INTEL_WIFI_ASSOC_FAMILY_LINK_SETUP,
-		INTEL_WIFI_ASSOC_TIME_RESERVATION_NOTICE_OPCODE,
-		INTEL_WIFI_PROTOCOL_UNKNOWN_VERSION,
-		INTEL_WIFI_ASSOC_TIME_RESERVATION_NOTICE_API89_VERSION);
-	if (result != INTEL_WIFI_ASSOC_OK)
-		return result;
-
-	/* Requires the multicast filter command. */
-	result = drv_intel_wifi_assoc_mcast_filter_api89_validate(table);
-	if (result != INTEL_WIFI_ASSOC_OK)
-		return result;
-
-	/* Requires the power-save command. */
-	result = drv_intel_wifi_assoc_mac_power_api89_validate(table);
-	if (result != INTEL_WIFI_ASSOC_OK)
-		return result;
-
-	/* Succeeded: every association command is supported. */
+	/* Succeeded: every association command is the one encoded here. */
 	return INTEL_WIFI_ASSOC_OK;
 }
 
@@ -423,7 +290,7 @@ drv_intel_wifi_assoc_api89_validate(
 int
 drv_intel_wifi_assoc_begin(
 	struct intel_wifi_assoc_state *state,
-	const struct intel_wifi_protocol_command_table *table,
+	const struct intel_wifi_fw_api *api,
 	const struct intel_wifi_assoc_profile *profile,
 	uint64_t common_generation,
 	uint32_t hardware_epoch,
@@ -448,7 +315,7 @@ drv_intel_wifi_assoc_begin(
 		return INTEL_WIFI_ASSOC_INVALID;
 
 	/* Requires every association command. */
-	result = drv_intel_wifi_assoc_api89_validate(table);
+	result = drv_intel_wifi_assoc_validate(api);
 	if (result != INTEL_WIFI_ASSOC_OK)
 		return result;
 
@@ -979,34 +846,6 @@ drv_intel_wifi_assoc_drive(
 	return INTEL_WIFI_ASSOC_ROLLBACK_FAILED;
 }
 
-/* Requires that the table lists a command at exactly the given versions. */
-static int
-iwifi_assoc_required_version(
-	const struct intel_wifi_protocol_command_table *table,
-	uint8_t group,
-	uint8_t opcode,
-	uint8_t command_version,
-	uint8_t notification_version)
-{
-	struct intel_wifi_protocol_command_version version;
-	int result;
-
-	/* Refuses an unlisted command. */
-	result = drv_intel_wifi_protocol_command_version_lookup(
-		table, group, opcode, &version);
-	if (result != INTEL_WIFI_PROTOCOL_OK)
-		return INTEL_WIFI_ASSOC_UNSUPPORTED;
-
-	/* Refuses other versions. */
-	if (version.command_version != command_version ||
-	    version.notification_version != notification_version) {
-		return INTEL_WIFI_ASSOC_UNSUPPORTED;
-	}
-
-	/* Succeeded: the command is listed at the versions. */
-	return INTEL_WIFI_ASSOC_OK;
-}
-
 /*
  * Reports whether address is a set individual address: 1 when it is, 0 when
  * not.
@@ -1064,41 +903,6 @@ iwifi_assoc_get_le32(
 	/* Assembles the word from its four bytes, least significant first. */
 	return (uint32_t)bytes[0] | ((uint32_t)bytes[1] << 8) |
 	       ((uint32_t)bytes[2] << 16) | ((uint32_t)bytes[3] << 24);
-}
-
-/*
- * API89 omits STA_CONFIG/STA_REMOVE from its command-version table.  The
- * firmware ABI defines their baseline v1 layouts implicitly.  Accept a matching
- * explicit entry for deterministic fixtures, but never accept an explicit
- * conflicting version.
- */
-static int
-iwifi_assoc_optional_version(
-	const struct intel_wifi_protocol_command_table *table,
-	uint8_t group,
-	uint8_t opcode,
-	uint8_t command_version,
-	uint8_t notification_version)
-{
-	struct intel_wifi_protocol_command_version version;
-	int result;
-
-	/* Accepts an unlisted command; refuses a failed lookup. */
-	result = drv_intel_wifi_protocol_command_version_lookup(
-		table, group, opcode, &version);
-	if (result == INTEL_WIFI_PROTOCOL_MISSING)
-		return INTEL_WIFI_ASSOC_OK;
-	if (result != INTEL_WIFI_PROTOCOL_OK)
-		return INTEL_WIFI_ASSOC_UNSUPPORTED;
-
-	/* Refuses other versions. */
-	if (version.command_version != command_version ||
-	    version.notification_version != notification_version) {
-		return INTEL_WIFI_ASSOC_UNSUPPORTED;
-	}
-
-	/* Succeeded: the command is listed at the versions. */
-	return INTEL_WIFI_ASSOC_OK;
 }
 
 /*

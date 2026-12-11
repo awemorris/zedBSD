@@ -11,78 +11,8 @@
 
 #include "intel-wifi-init.h"
 
-static int iwifi_init_version_require_absent(const struct intel_wifi_protocol_command_table *table, uint8_t group, uint8_t opcode);
-static int iwifi_init_version_require(const struct intel_wifi_protocol_command_table *table, uint8_t group, uint8_t opcode, uint8_t command_version, uint8_t notification_version);
 static void iwifi_init_put_le32(uint8_t *bytes, uint32_t value);
 static uint32_t iwifi_init_get_le32(const uint8_t *bytes);
-
-/*
- * Checks the command versions the initialization stage depends on.
- *
- * The digest-pinned API 89 image does not advertise g2/c03 or the legacy
- * g0/c04.  The driver sends the former in its fixed version 1 layout and
- * treats the latter as a legacy notification without a version.  Their
- * absence is part of the exact identity of the image rather than permission
- * to infer a version.
- *
- * Procedure referenced: OpenBSD 0f464d413c50 sys/dev/pci/if_iwx.c
- * (iwx_run_init_mvm_ucode, the version 1 layout of g2/c03, and iwx_rx_pkt,
- * the notification g0/c04).
- */
-int
-drv_intel_wifi_init_api89_validate(
-	const struct intel_wifi_protocol_command_table *table)
-{
-	int error;
-	int result;
-
-	/* Refuses a table that does not describe the pinned API 89 image. */
-	result = drv_intel_wifi_protocol_command_table_validate_api89(table);
-	if (result != INTEL_WIFI_PROTOCOL_OK)
-		return result;
-
-	/*
-	 * Refuses an image that lists a version for the stage-select command.
-	 */
-	result = iwifi_init_version_require_absent(
-		table, INTEL_WIFI_INIT_FAMILY_PLATFORM,
-		INTEL_WIFI_INIT_STAGE_SELECT_OPCODE);
-	if (result != INTEL_WIFI_PROTOCOL_OK)
-		return result;
-
-	/*
-	 * Refuses an image that lists a version for the init-finished
-	 * notification.
-	 */
-	result = iwifi_init_version_require_absent(
-		table, INTEL_WIFI_PROTOCOL_FAMILY_CLASSIC,
-		INTEL_WIFI_PROTOCOL_INIT_FINISHED_OPCODE);
-	if (result != INTEL_WIFI_PROTOCOL_OK)
-		return result;
-
-	/* Requires the NVM handoff versions the driver encodes. */
-	result = iwifi_init_version_require(
-		table, INTEL_WIFI_PROTOCOL_FAMILY_REGULATORY_STORE,
-		INTEL_WIFI_PROTOCOL_NVM_HANDOFF_OPCODE,
-		INTEL_WIFI_INIT_NVM_HANDOFF_COMMAND_VERSION,
-		INTEL_WIFI_INIT_NVM_HANDOFF_NOTIFICATION_VERSION);
-	if (result != INTEL_WIFI_PROTOCOL_OK)
-		return result;
-
-	/* Requires the NVM query versions the driver decodes. */
-	error = iwifi_init_version_require(
-		table, INTEL_WIFI_PROTOCOL_FAMILY_REGULATORY_STORE,
-		INTEL_WIFI_PROTOCOL_NVM_QUERY_OPCODE,
-		INTEL_WIFI_INIT_NVM_QUERY_COMMAND_VERSION,
-		INTEL_WIFI_PROTOCOL_NVM_QUERY_VERSION);
-	if (error != INTEL_WIFI_PROTOCOL_OK)
-		return error;
-
-	/*
-	 * Succeeded: the image lists every initialization command as expected.
-	 */
-	return INTEL_WIFI_PROTOCOL_OK;
-}
 
 /*
  * Encodes the stage-select command for the requested profile.
@@ -181,64 +111,6 @@ drv_intel_wifi_init_finished_validate(
 		return error;
 
 	/* Succeeded: the notification finishes this boot's initialization. */
-	return INTEL_WIFI_PROTOCOL_OK;
-}
-
-/* Requires that the image lists no version for a command. */
-static int
-iwifi_init_version_require_absent(
-	const struct intel_wifi_protocol_command_table *table,
-	uint8_t group,
-	uint8_t opcode)
-{
-	struct intel_wifi_protocol_command_version version;
-	int result;
-
-	/* Looks up the command in the image's version table. */
-	result = drv_intel_wifi_protocol_command_version_lookup(
-		table, group, opcode, &version);
-
-	/* A listed version would change the layout the driver encodes. */
-	if (result == INTEL_WIFI_PROTOCOL_OK)
-		return INTEL_WIFI_PROTOCOL_UNSUPPORTED;
-
-	/* Reports why the table could not be read. */
-	if (result != INTEL_WIFI_PROTOCOL_MISSING)
-		return result;
-
-	/* Succeeded: the table does not name the command, as expected. */
-	return INTEL_WIFI_PROTOCOL_OK;
-}
-
-/*
- * Requires that the image lists exactly the given command and answer versions.
- */
-static int
-iwifi_init_version_require(
-	const struct intel_wifi_protocol_command_table *table,
-	uint8_t group,
-	uint8_t opcode,
-	uint8_t command_version,
-	uint8_t notification_version)
-{
-	struct intel_wifi_protocol_command_version version;
-	int result;
-
-	/* Looks up the command in the image's version table. */
-	result = drv_intel_wifi_protocol_command_version_lookup(
-		table, group, opcode, &version);
-	if (result != INTEL_WIFI_PROTOCOL_OK)
-		return result;
-
-	/*
-	 * Refuses versions other than the ones the driver encodes and decodes.
-	 */
-	if (version.command_version != command_version ||
-	    version.notification_version != notification_version) {
-		return INTEL_WIFI_PROTOCOL_UNSUPPORTED;
-	}
-
-	/* Succeeded: the image lists the expected versions. */
 	return INTEL_WIFI_PROTOCOL_OK;
 }
 

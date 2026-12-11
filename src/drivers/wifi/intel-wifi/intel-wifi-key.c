@@ -42,32 +42,20 @@ static void iwifi_key_put_le64(uint8_t *bytes, uint64_t value);
 static int iwifi_key_state_live(const struct intel_wifi_key_state *state, uint64_t connection_generation, uint32_t hardware_epoch);
 
 /*
- * Checks that the pinned image lists the key command in the layout encoded here.
+ * Checks that the selected firmware layout of the key command is the one
+ * encoded here.
  */
 int
-drv_intel_wifi_key_api89_validate(
-	const struct intel_wifi_protocol_command_table *table)
+drv_intel_wifi_key_validate(
+	const struct intel_wifi_fw_api *api)
 {
-	struct intel_wifi_protocol_command_version version;
-	int result;
-
-	/* Refuses a missing command table. */
-	if (table == NULL)
+	/* Refuses a missing selection. */
+	if (api == NULL)
 		return INTEL_WIFI_KEY_INVALID;
 
-	/* Looks up the versions the image lists for the key command. */
-	result = drv_intel_wifi_protocol_command_version_lookup(table,
-								 INTEL_WIFI_KEY_FAMILY,
-								 INTEL_WIFI_KEY_OPCODE,
-								 &version);
-	if (result != INTEL_WIFI_PROTOCOL_OK)
+	/* Refuses another key command layout. */
+	if (api->key_layout != INTEL_WIFI_KEY_COMMAND_VERSION)
 		return INTEL_WIFI_KEY_UNSUPPORTED;
-
-	/* Refuses an image whose key command or answer layout differs. */
-	if (version.command_version != INTEL_WIFI_KEY_COMMAND_VERSION ||
-	    version.notification_version != INTEL_WIFI_KEY_RESPONSE_VERSION) {
-		return INTEL_WIFI_KEY_UNSUPPORTED;
-	}
 
 	/* Succeeded: the image speaks the key command this driver encodes. */
 	return INTEL_WIFI_KEY_OK;
