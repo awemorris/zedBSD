@@ -40,8 +40,11 @@ the port, sets the MAC and the PHY up and starts the link negotiation of 10,
 back to the firmware.
 The interrupt is an MSI when the function offers one, else the PCI pin.
 .PP
-A thread follows the link twice a second through the PHY and raises or drops
-the carrier with it; the speed is reported in Mbit/s.
+A thread follows the link twice a second through the controller's status,
+asks the PHY when the link changes, and raises or drops the carrier with it;
+the speed is reported in Mbit/s.
+Frames the controller missed for want of a receive descriptor are counted as
+dropped by the interface.
 The controller honours the pause frames of a link partner that sends them but
 sends none itself.
 Energy Efficient Ethernet is not advertised.

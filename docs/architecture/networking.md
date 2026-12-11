@@ -179,15 +179,19 @@ host test runs.
   thread's look at the link; every PHY access, every write of the device
   control register and every reset run under it, so PHY accesses (which sleep
   while the MDI access completes) never run under the spinlock.
-- **Rings.**  Receive uses legacy descriptors with 2048-byte buffers and the
-  frame check sequence stripped; transmit uses a legacy data descriptor, or,
+- **Rings.**  Receive uses extended descriptors (as both reference drivers do
+  on these controllers) with 2048-byte buffers and the frame check sequence
+  stripped; transmit uses a legacy data descriptor, or,
   for a frame whose IPv4 header and TCP checksums the controller fills, a
   context descriptor followed by an extended data descriptor.  Only the last
   descriptor of a frame asks for its status; the driver keeps, for the slot a
   frame starts at, the slot it ends at.  Short frames are padded by the
   controller (from 17 bytes; shorter ones are padded in a copy).
-- **Link.**  The link thread reads the PHY's status register twice a second;
-  the speed and duplex come from the MAC's status.  When the link comes up the
+- **Link.**  The link thread reads the MAC's status (link, speed, duplex)
+  twice a second and reads the PHY only when that changes, to confirm the link
+  and learn the partner's pause, so the PHY the I219 shares with the ME is
+  left alone otherwise.  It also adds the MAC's missed-frame count to the
+  interface's drops.  When the link comes up the
   driver honours the partner's pause frames if it sends them (it advertises
   both pause bits but never sends pause frames) and, on the I219, sets the
   speed-dependent values (inter-packet gap, the PHY's receive configuration,

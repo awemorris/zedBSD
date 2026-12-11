@@ -291,7 +291,7 @@
  * The bits of the receive control register: enable, multicast promiscuous
  * (the stack keeps no list of groups), broadcast accept, and strip the
  * frame check sequence; the buffer size bits stay zero for 2048 bytes and
- * the descriptor type zero for the legacy format.
+ * the descriptor type zero for one buffer a descriptor (no packet split).
  *
  * Values referenced: Linux v7.2 drivers/net/ethernet/intel/e1000e/defines.h
  * (E1000_RCTL_EN, E1000_RCTL_MPE, E1000_RCTL_BAM, E1000_RCTL_SECRC,
@@ -3130,6 +3130,9 @@ start_interface(
 		return error;
 	}
 
+	/* The reset finished, so the controller no longer reads the packets a failed close left on the ring. */
+	free_held_packets(device);
+
 	/* Tells the firmware a driver owns the port. */
 	set32(device, INTEL_GBE_REG_EXTENDED_CONTROL, INTEL_GBE_EXTENDED_DRIVER_LOADED);
 	write32(device, INTEL_GBE_REG_WAKE_CONTROL, 0U);
@@ -3933,10 +3936,12 @@ check_link(
 	if (opened) {
 		status = read32(device, INTEL_GBE_REG_STATUS);
 		mbps = intel_gbe_link_mbps(status);
-		if ((status & INTEL_GBE_STATUS_FULL_DUPLEX) != 0U)
-			full_duplex = 1U;
 		if (mbps != 0U)
 			carrier = 1U;
+
+		/* The duplex bit means something only with a link. */
+		if (carrier && (status & INTEL_GBE_STATUS_FULL_DUPLEX) != 0U)
+			full_duplex = 1U;
 	}
 
 	/* Nothing moved. */
