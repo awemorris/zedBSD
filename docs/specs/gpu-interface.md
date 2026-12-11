@@ -470,11 +470,14 @@ privilege; a write to a read-only variable fails with `EPERM`.
 `hw.gpu.attaching` is how the graphical login decides how long to wait for the
 display: while it is nonzero `sessiond` keeps looking for `/dev/gpu0` (for at
 most 120 seconds); when it is zero and no node exists it falls back to the text
-login. Drivers that count are amdrdna, i915, mali, nvrtx and powervr.
+login. Drivers that count are amdrdna, i915, mali, nvrtx, powervr and xe.
 
 `hw.gpu.start`: the i915 driver on amd64 holds its devices when booted with
-`i915.start=manual`; the Raspberry Pi 5 driver holds the V3D engine and display
-when booted with `rpi5gpu.start=hold` (otherwise it starts at boot). A write
+`i915.start=manual`; the xe driver holds its devices when booted with
+`xe.start=manual`, and holds a device it has brought up without a display
+it can show the desktop on; the Raspberry Pi 5 driver holds the V3D engine
+and display when booted with `rpi5gpu.start=hold` (otherwise it starts at
+boot). A write
 must be one 8-byte value equal to 1; it fails with `EPERM` (not superuser),
 `EINVAL` (wrong length or value), `ENODEV` (no driver holds a device), or the
 driver's start error. `sysctl hw.gpu.start=1` writes it.
