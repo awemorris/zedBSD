@@ -212,6 +212,13 @@ drv_intel_wifi_gen1_dma_release(
 	iwifi_gen1_dma_free(dma, &dma->rx_used);
 	iwifi_gen1_dma_free(dma, &dma->rx_ring);
 
+	/* Releases the frame slots of the data queues, last first. */
+	index = INTEL_WIFI_GEN1_DATA_QUEUES;
+	while (index != 0U) {
+		index--;
+		iwifi_gen1_dma_free(dma, &dma->data_slots[index]);
+	}
+
 	/* Releases the command buffers, the tables and the TFD rings. */
 	iwifi_gen1_dma_free(dma, &dma->command_external);
 	iwifi_gen1_dma_free(dma, &dma->command_slots);
@@ -293,8 +300,8 @@ iwifi_gen1_dma_allocate(
 }
 
 /*
- * Allocates the four TFD rings, the byte-count table, the keep-warm page and
- * the command queue's buffers.
+ * Allocates the four TFD rings, the byte-count table, the keep-warm page, the
+ * command queue's buffers and the data queues' frame slots.
  */
 static int
 iwifi_gen1_dma_rings_allocate(
@@ -338,6 +345,15 @@ iwifi_gen1_dma_rings_allocate(
 					 INTEL_WIFI_GEN1_PAGE_SIZE);
 	if (result != INTEL_WIFI_TRANS_OK)
 		return result;
+
+	/* Allocates the frame slots of each data queue. */
+	for (index = 0U; index < INTEL_WIFI_GEN1_DATA_QUEUES; index++) {
+		result = iwifi_gen1_dma_allocate(dma, &dma->data_slots[index],
+						 INTEL_WIFI_GEN1_DATA_SLOTS_BYTES,
+						 INTEL_WIFI_GEN1_PAGE_SIZE);
+		if (result != INTEL_WIFI_TRANS_OK)
+			return result;
+	}
 
 	/* Succeeded. */
 	return INTEL_WIFI_TRANS_OK;

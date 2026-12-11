@@ -27,6 +27,7 @@
 /* The longest length a byte-count entry or a TB carries (12 bits). */
 #define IWIFI_GEN1_TWELVE_BITS		0x0fffU
 
+static int iwifi_gen1_byte_count_put(uint8_t *table, size_t table_size, unsigned queue, unsigned index, uint16_t length, uint8_t station);
 static void iwifi_gen1_put_le16(uint8_t *bytes, uint16_t value);
 static void iwifi_gen1_put_le32(uint8_t *bytes, uint32_t value);
 static uint32_t iwifi_gen1_get_le32(const uint8_t *bytes);
@@ -162,21 +163,6 @@ drv_intel_wifi_gen1_byte_count_write(
 	int ccmp)
 {
 	size_t length;
-	size_t base;
-	uint16_t entry;
-
-	/* Refuses a missing table, a queue or index out of range and a wide station. */
-	if (table == NULL ||
-	    queue >= INTEL_WIFI_GEN1_BYTE_COUNT_QUEUES ||
-	    index >= INTEL_WIFI_GEN1_TFD_RING_SIZE ||
-	    station > 0xfU) {
-		return INTEL_WIFI_INVALID;
-	}
-
-	/* Refuses a table too small for the queue. */
-	base = (size_t)queue * INTEL_WIFI_GEN1_BYTE_COUNT_ENTRIES * 2U;
-	if (table_size < base + INTEL_WIFI_GEN1_BYTE_COUNT_ENTRIES * 2U)
-		return INTEL_WIFI_INVALID;
 
 	/* The length in dwords, rounded up; refuses one beyond 12 bits. */
 	length = frame_length + IWIFI_GEN1_CRC_AND_DELIMITER;
@@ -185,18 +171,26 @@ drv_intel_wifi_gen1_byte_count_write(
 	length = (length + 3U) / 4U;
 	if (frame_length == 0U || length > IWIFI_GEN1_TWELVE_BITS)
 		return INTEL_WIFI_INVALID;
-	entry = (uint16_t)(length | ((uint16_t)station << 12));
 
-	/* The entry, and its copy past the ring for the first 64. */
-	iwifi_gen1_put_le16(table + base + (size_t)index * 2U, entry);
-	if (index < INTEL_WIFI_GEN1_BYTE_COUNT_DUPLICATED) {
-		iwifi_gen1_put_le16(table + base +
-				    (size_t)(INTEL_WIFI_GEN1_TFD_RING_SIZE + index) * 2U,
-				    entry);
-	}
+	/* Writes the entry and its copy. */
+	return iwifi_gen1_byte_count_put(table, table_size, queue, index,
+					 (uint16_t)length, station);
+}
 
-	/* Succeeded. */
-	return INTEL_WIFI_SUCCESS;
+/*
+ * Writes the byte-count entry of a retired frame.
+ */
+int
+drv_intel_wifi_gen1_byte_count_invalidate(
+	uint8_t *table,
+	size_t table_size,
+	unsigned queue,
+	unsigned index,
+	uint8_t station)
+{
+	/* One dword: the scheduler never reads it as a frame. */
+	return iwifi_gen1_byte_count_put(table, table_size, queue, index, 1U,
+					 station);
 }
 
 /*
@@ -240,6 +234,48 @@ drv_intel_wifi_gen1_rb_next(
 	*length = total;
 	*offset = start + ((total + INTEL_WIFI_GEN1_RX_PACKET_ALIGN - 1U) &
 			   ~((size_t)INTEL_WIFI_GEN1_RX_PACKET_ALIGN - 1U));
+	return INTEL_WIFI_SUCCESS;
+}
+
+/*
+ * Writes a byte-count entry (length in dwords | station << 12) of a queue's
+ * TFD, and its copy past the ring for the first 64 TFDs.
+ */
+static int
+iwifi_gen1_byte_count_put(
+	uint8_t *table,
+	size_t table_size,
+	unsigned queue,
+	unsigned index,
+	uint16_t length,
+	uint8_t station)
+{
+	size_t base;
+	uint16_t entry;
+
+	/* Refuses a missing table, a queue or index out of range and a wide station. */
+	if (table == NULL ||
+	    queue >= INTEL_WIFI_GEN1_BYTE_COUNT_QUEUES ||
+	    index >= INTEL_WIFI_GEN1_TFD_RING_SIZE ||
+	    station > 0xfU) {
+		return INTEL_WIFI_INVALID;
+	}
+
+	/* Refuses a table too small for the queue. */
+	base = (size_t)queue * INTEL_WIFI_GEN1_BYTE_COUNT_ENTRIES * 2U;
+	if (table_size < base + INTEL_WIFI_GEN1_BYTE_COUNT_ENTRIES * 2U)
+		return INTEL_WIFI_INVALID;
+	entry = (uint16_t)(length | ((uint16_t)station << 12));
+
+	/* The entry, and its copy past the ring for the first 64. */
+	iwifi_gen1_put_le16(table + base + (size_t)index * 2U, entry);
+	if (index < INTEL_WIFI_GEN1_BYTE_COUNT_DUPLICATED) {
+		iwifi_gen1_put_le16(table + base +
+				    (size_t)(INTEL_WIFI_GEN1_TFD_RING_SIZE + index) * 2U,
+				    entry);
+	}
+
+	/* Succeeded. */
 	return INTEL_WIFI_SUCCESS;
 }
 

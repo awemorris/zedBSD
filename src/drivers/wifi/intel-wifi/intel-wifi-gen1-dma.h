@@ -19,6 +19,9 @@
  * - the keep-warm page (4 KiB, 4 KiB aligned);
  * - the command queue's 32 slots of 324 bytes (an 8-byte wide header and up to
  *   316 payload bytes) and one 4 KiB buffer for a longer payload;
+ * - for each data queue, 32 frame slots of 4 KiB (128 KiB, 4 KiB aligned): the
+ *   first 128 bytes of a slot hold the frame's transmit command (its header,
+ *   the command and the 802.11 header), the rest the frame body;
  * - the receive side, whose shape follows the device's receive format: the
  *   8000 family's ring of 256 32-bit descriptors and 256 buffers, or the 9000
  *   family's free ring of 512 64-bit descriptors, its used ring of 512 32-bit
@@ -71,6 +74,13 @@
 #define INTEL_WIFI_GEN1_COMMAND_SLOT_SIZE	324U
 #define INTEL_WIFI_GEN1_COMMAND_INLINE_MAX	316U
 #define INTEL_WIFI_GEN1_COMMAND_EXTERNAL_SIZE	4096U
+#define INTEL_WIFI_GEN1_DATA_SLOTS		32U
+#define INTEL_WIFI_GEN1_DATA_SLOT_SIZE		4096U
+#define INTEL_WIFI_GEN1_DATA_COMMAND_MAX	128U
+#define INTEL_WIFI_GEN1_DATA_BODY_MAX						\
+	(INTEL_WIFI_GEN1_DATA_SLOT_SIZE - INTEL_WIFI_GEN1_DATA_COMMAND_MAX)
+#define INTEL_WIFI_GEN1_DATA_SLOTS_BYTES					\
+	(INTEL_WIFI_GEN1_DATA_SLOTS * INTEL_WIFI_GEN1_DATA_SLOT_SIZE)
 #define INTEL_WIFI_GEN1_RX_SINGLE_RING		256U
 #define INTEL_WIFI_GEN1_RX_MULTI_RING		512U
 #define INTEL_WIFI_GEN1_RX_RING_ALIGN		256U
@@ -89,7 +99,8 @@
  * out of it because the DMA mapper keeps its private data inside.
  *
  * tfd[n] is the ring of the n-th queue the driver uses (queues 0, 1, 4 and 5;
- * drv_intel_wifi_gen1_dma_queue_index maps them).  rx_ring is the 8000
+ * drv_intel_wifi_gen1_dma_queue_index maps them); data_slots[n - 1] holds the
+ * frame slots of the same data queue.  rx_ring is the 8000
  * family's descriptor ring or the 9000 family's free ring; rx_used exists for
  * the 9000 family only.  rx_buffer_count is how many buffers are allocated,
  * paging_count how many paging blocks (the signature block included).
@@ -101,6 +112,7 @@ struct intel_wifi_gen1_dma {
 	struct drv_dma_buffer keep_warm;
 	struct drv_dma_buffer command_slots;
 	struct drv_dma_buffer command_external;
+	struct drv_dma_buffer data_slots[INTEL_WIFI_GEN1_DATA_QUEUES];
 	struct drv_dma_buffer rx_ring;
 	struct drv_dma_buffer rx_used;
 	struct drv_dma_buffer rx_status;

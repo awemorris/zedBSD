@@ -50,6 +50,39 @@ struct intel_wifi_gen1_txq {
 	uint8_t active;
 };
 
+/*
+ * The data frame in one slot of a data queue: the caller's cookie and the
+ * station whose byte-count entry the frame wrote.  active is set while the
+ * device may read the frame.
+ */
+struct intel_wifi_gen1_tx_slot {
+	uint64_t cookie;
+	uint8_t station;
+	uint8_t active;
+};
+
+/*
+ * A data frame as the caller built it.
+ *
+ * command holds the bytes the TFD's first two buffers carry: the 4-byte
+ * command header, the transmit command and the 802.11 header (with the pad
+ * that aligns it), more than 20 and at most 128 bytes.  body is the rest of
+ * the frame (none, or at most 3968 bytes).  frame_length is the length the
+ * transmit command names, which the byte-count entry counts together with the
+ * CCMP MIC when ccmp is nonzero; station is the entry's station (0 to 15).
+ * cookie comes back when the frame is retired.
+ */
+struct intel_wifi_gen1_tx_frame {
+	const uint8_t *command;
+	size_t command_length;
+	const uint8_t *body;
+	size_t body_length;
+	size_t frame_length;
+	uint64_t cookie;
+	uint8_t station;
+	uint8_t ccmp;
+};
+
 /* An RB index that names no receive buffer. */
 #define INTEL_WIFI_GEN1_RB_NONE		0xffffU
 
@@ -76,8 +109,11 @@ struct intel_wifi_gen1_txq {
  * yet rung, command_external_index the TFD whose command lives in the
  * external buffer; command_reset_required is set when a doorbell write failed
  * and only a device reset can tell whether it reached the device, and
- * command_reset_completed when such a reset emptied the queue.  quiesced is
- * set once the transport stopped taking work.
+ * command_reset_completed when such a reset emptied the queue.  The data
+ * queues 1, 4 and 5 keep theirs in data[n - 1] and data_slot[n - 1] (n the
+ * queue's index in the boot memory); data_reset_required is set when one of
+ * their doorbell writes failed.  quiesced is set once the transport stopped
+ * taking work.
  */
 struct intel_wifi_trans_gen1 {
 	struct intel_wifi_mmio *mmio;
@@ -105,6 +141,9 @@ struct intel_wifi_trans_gen1 {
 	uint8_t command_external_active;
 	uint8_t command_reset_required;
 	uint8_t command_reset_completed;
+	struct intel_wifi_gen1_txq data[INTEL_WIFI_GEN1_DATA_QUEUES];
+	struct intel_wifi_gen1_tx_slot data_slot[INTEL_WIFI_GEN1_DATA_QUEUES][INTEL_WIFI_GEN1_DATA_SLOTS];
+	uint8_t data_reset_required[INTEL_WIFI_GEN1_DATA_QUEUES];
 	uint8_t quiesced;
 	uint8_t hardware_started;
 	uint8_t rf_disabled;
@@ -165,6 +204,32 @@ size_t drv_intel_wifi_trans_gen1_command_pending_count(const struct intel_wifi_t
 int drv_intel_wifi_trans_gen1_command_oldest(const struct intel_wifi_trans_gen1 *gen1, struct intel_wifi_ring_token *token);
 int drv_intel_wifi_trans_gen1_command_after_device_reset(struct intel_wifi_trans_gen1 *gen1);
 int drv_intel_wifi_trans_gen1_command_reset_take(struct intel_wifi_trans_gen1 *gen1);
+
+/*
+ * The data queues 1, 4 and 5: 32 frame slots over each queue's 256 TFDs, at
+ * most 31 frames outstanding.  A frame's command bytes are the TFD's first
+ * buffer (20 bytes) and second buffer (the rest), its body the third; the
+ * scheduler's byte-count entry of the TFD gets the frame's length.  The
+ * functions report the transport's results (INTEL_WIFI_TRANS_*).
+ *
+ * tx_init empties every data queue of a new boot.  txq_enable starts a queue
+ * at a sequence number (0 to 4095), the queue's first TFD being ssn & 255;
+ * the firmware sets up the scheduler for it afterwards.  On the 8000 family
+ * the scheduler stalls when its write index moves by a nonzero multiple of 64,
+ * so the queue then starts one later; *start is the sequence number the queue
+ * starts at, which the scheduler's setup must name.  txq_disable drops the
+ * frames still outstanding.  tx_submit fills the next TFD and rings the
+ * doorbell; *index is the frame's TFD.  tx_reclaim retires the frames before
+ * the TFD ssn & 255 names, oldest first.  txq_disable and tx_reclaim give the
+ * cookies of the frames they drop or retire in cookies, at most capacity of
+ * them, and their number in *count.
+ */
+int drv_intel_wifi_trans_gen1_tx_init(struct intel_wifi_trans_gen1 *gen1);
+int drv_intel_wifi_trans_gen1_txq_enable(struct intel_wifi_trans_gen1 *gen1, unsigned queue, uint16_t ssn, uint16_t *start);
+int drv_intel_wifi_trans_gen1_txq_disable(struct intel_wifi_trans_gen1 *gen1, unsigned queue, uint64_t *cookies, size_t capacity, size_t *count);
+int drv_intel_wifi_trans_gen1_tx_submit(struct intel_wifi_trans_gen1 *gen1, unsigned queue, const struct intel_wifi_gen1_tx_frame *frame, uint8_t *index);
+int drv_intel_wifi_trans_gen1_tx_reclaim(struct intel_wifi_trans_gen1 *gen1, unsigned queue, uint16_t ssn, uint64_t *cookies, size_t capacity, size_t *count);
+size_t drv_intel_wifi_trans_gen1_tx_pending_count(const struct intel_wifi_trans_gen1 *gen1, unsigned queue);
 
 /* Reads or writes one CSR through the MMIO layer's backend. */
 int drv_intel_wifi_trans_gen1_csr_read(struct intel_wifi_trans_gen1 *gen1, uint32_t offset, uint32_t *value);

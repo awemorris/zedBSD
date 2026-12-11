@@ -16,10 +16,22 @@
  * firmware answers a command with the same sequence (queue << 8 | index), and
  * the host retires the commands in order.
  *
+ * The data queues 1, 4 and 5 work the same way with 32 frame slots each, but
+ * every frame also writes the scheduler's byte-count entry of its TFD, and
+ * the firmware's transmit response retires frames by the sequence number of
+ * the first TFD it has not finished: every TFD before it is reclaimed, and
+ * its byte-count entry is set to one dword so the scheduler never counts the
+ * frame again.  A queue starts at a sequence number; the firmware configures
+ * the scheduler, the host only places its read and write index there.
+ *
  * Values referenced: Linux v6.17 drivers/net/wireless/intel/iwlwifi/pcie/tx.c
  * (iwl_pcie_enqueue_hcmd and iwl_pcie_txq_inc_wr_ptr: the 20-byte first
- * buffer, the header forms, the sequence and the doorbell value),
- * iwl-trans.h (IWL_CMD_QUEUE_SIZE, 32) and fw/api/cmdhdr.h (the sequence).
+ * buffer, the header forms, the sequence and the doorbell value;
+ * iwl_trans_pcie_txq_enable: the start index and the 8000 family's scheduler
+ * workaround; iwl_trans_pcie_tx: the buffers of a data frame), queue/tx.c
+ * (iwl_txq_reclaim and iwl_txq_gen1_inval_byte_cnt_tbl: the reclaimed range
+ * and the retired entry), iwl-trans.h (IWL_CMD_QUEUE_SIZE, 32) and
+ * fw/api/cmdhdr.h (the sequence).
  */
 
 #include "intel-wifi-gen1-desc.h"
@@ -41,7 +53,18 @@
 /* The TFD indices of a ring wrap at 256. */
 #define IWIFI_GEN1_TFD_INDEX_MASK	(INTEL_WIFI_GEN1_TFD_RING_SIZE - 1U)
 
+/* The sequence numbers a queue starts at (12 bits). */
+#define IWIFI_GEN1_SEQUENCE_MASK	0x0fffU
+
+/* The 8000 family's scheduler stalls on a write index move of a multiple of this. */
+#define IWIFI_GEN1_SCHEDULER_STALL_MASK	0x3fU
+
 static int iwifi_gen1_command_usable(const struct intel_wifi_trans_gen1 *gen1);
+static int iwifi_gen1_data_queue(unsigned queue);
+static uint8_t *iwifi_gen1_data_tfd(struct intel_wifi_trans_gen1 *gen1, int data, uint16_t index);
+static uint8_t *iwifi_gen1_data_slot(struct intel_wifi_trans_gen1 *gen1, int data, uint16_t index);
+static void iwifi_gen1_data_retire(struct intel_wifi_trans_gen1 *gen1, unsigned queue, int data, uint16_t index);
+static int iwifi_gen1_frame_valid(const struct intel_wifi_gen1_tx_frame *frame);
 static uint8_t *iwifi_gen1_command_tfd(struct intel_wifi_trans_gen1 *gen1, uint16_t index);
 static uint8_t *iwifi_gen1_command_slot(struct intel_wifi_trans_gen1 *gen1, uint16_t index);
 static void iwifi_gen1_command_scrub(struct intel_wifi_trans_gen1 *gen1, uint16_t index);
@@ -427,6 +450,355 @@ drv_intel_wifi_trans_gen1_command_reset_take(
 	return INTEL_WIFI_TRANS_OK;
 }
 
+/*
+ * Empties every data queue of a new boot.
+ */
+int
+drv_intel_wifi_trans_gen1_tx_init(
+	struct intel_wifi_trans_gen1 *gen1)
+{
+	struct intel_wifi_gen1_dma *dma;
+	size_t data;
+	size_t offset;
+	unsigned queue;
+
+	/* Refuses a transport without the memory of a boot. */
+	if (gen1 == NULL || gen1->dma == NULL || !gen1->dma->prepared)
+		return INTEL_WIFI_TRANS_INVALID;
+
+	/* Refuses a running queue unless the transport stopped. */
+	if (!gen1->quiesced && !gen1->failed) {
+		for (data = 0U; data < INTEL_WIFI_GEN1_DATA_QUEUES; data++) {
+			if (gen1->data[data].active)
+				return INTEL_WIFI_TRANS_ORDER;
+		}
+	}
+
+	/* Clears each queue's ring, slots and byte-count entries. */
+	dma = gen1->dma;
+	for (data = 0U; data < INTEL_WIFI_GEN1_DATA_QUEUES; data++) {
+		kern_memset(dma->tfd[data + 1U].address, 0, dma->tfd[data + 1U].size);
+		kern_memset(dma->data_slots[data].address, 0, dma->data_slots[data].size);
+	}
+	for (queue = 1U; queue < INTEL_WIFI_GEN1_BYTE_COUNT_QUEUES; queue++) {
+		if (iwifi_gen1_data_queue(queue) < 0)
+			continue;
+		offset = (size_t)queue * INTEL_WIFI_GEN1_BYTE_COUNT_QUEUE_BYTES;
+		kern_memset((uint8_t *)dma->byte_count.address + offset, 0,
+			    INTEL_WIFI_GEN1_BYTE_COUNT_QUEUE_BYTES);
+	}
+
+	/* Succeeded: every queue idle at index 0. */
+	kern_memset(gen1->data, 0, sizeof(gen1->data));
+	kern_memset(gen1->data_slot, 0, sizeof(gen1->data_slot));
+	kern_memset(gen1->data_reset_required, 0, sizeof(gen1->data_reset_required));
+	return INTEL_WIFI_TRANS_OK;
+}
+
+/*
+ * Starts a data queue at a sequence number.
+ */
+int
+drv_intel_wifi_trans_gen1_txq_enable(
+	struct intel_wifi_trans_gen1 *gen1,
+	unsigned queue,
+	uint16_t ssn,
+	uint16_t *start)
+{
+	struct intel_wifi_gen1_txq *txq;
+	uint32_t doorbell;
+	uint16_t first;
+	int release_result;
+	int data;
+	int usable;
+	int result;
+
+	/* Refuses missing arguments, a queue that carries no data and a wide number. */
+	data = iwifi_gen1_data_queue(queue);
+	if (gen1 == NULL || start == NULL || data < 0 || ssn > IWIFI_GEN1_SEQUENCE_MASK)
+		return INTEL_WIFI_TRANS_INVALID;
+
+	/* Requires a running transport and an idle queue that owes no reset. */
+	usable = iwifi_gen1_command_usable(gen1);
+	txq = &gen1->data[data];
+	if (!usable || txq->active || txq->used != 0U || gen1->data_reset_required[data])
+		return INTEL_WIFI_TRANS_ORDER;
+
+	/*
+	 * The 8000 family's scheduler stalls when its write index moves by a
+	 * nonzero multiple of 64: the queue starts one later instead.
+	 */
+	first = ssn;
+	if (gen1->device->rx_format == INTEL_WIFI_RX_SINGLE_QUEUE &&
+	    ((uint16_t)(ssn - txq->write_ptr) & IWIFI_GEN1_SCHEDULER_STALL_MASK) == 0U &&
+	    ssn != txq->write_ptr) {
+		first = (uint16_t)((ssn + 1U) & IWIFI_GEN1_SEQUENCE_MASK);
+	}
+
+	/* Holds the device awake for the doorbell. */
+	result = drv_intel_wifi_mmio_wake_hold(gen1->mmio);
+	if (result != INTEL_WIFI_MMIO_OK)
+		return drv_intel_wifi_trans_gen1_from_mmio(result);
+
+	/* Places the read and write index at the first TFD. */
+	doorbell = (uint32_t)(first & IWIFI_GEN1_TFD_INDEX_MASK) |
+		   ((uint32_t)queue << INTEL_WIFI_GEN1_TX_DOORBELL_QUEUE_SHIFT);
+	result = drv_intel_wifi_trans_gen1_csr_write(gen1, INTEL_WIFI_GEN1_TX_DOORBELL,
+						     doorbell);
+	release_result = drv_intel_wifi_mmio_wake_release(gen1->mmio);
+
+	/* A failed write may have reached the device: only a reset tells. */
+	if (result != INTEL_WIFI_TRANS_OK) {
+		gen1->data_reset_required[data] = 1U;
+		return INTEL_WIFI_TRANS_AMBIGUOUS;
+	}
+
+	/* The queue runs from the first TFD. */
+	txq->read_ptr = (uint16_t)(first & IWIFI_GEN1_TFD_INDEX_MASK);
+	txq->write_ptr = txq->read_ptr;
+	txq->active = 1U;
+	*start = first;
+
+	/* Reports a failed release; the queue runs all the same. */
+	release_result = drv_intel_wifi_trans_gen1_from_mmio(release_result);
+	if (release_result != INTEL_WIFI_TRANS_OK)
+		return release_result;
+
+	/* Succeeded. */
+	return INTEL_WIFI_TRANS_OK;
+}
+
+/*
+ * Stops a data queue and drops the frames still outstanding.
+ */
+int
+drv_intel_wifi_trans_gen1_txq_disable(
+	struct intel_wifi_trans_gen1 *gen1,
+	unsigned queue,
+	uint64_t *cookies,
+	size_t capacity,
+	size_t *count)
+{
+	struct intel_wifi_gen1_txq *txq;
+	size_t dropped;
+	int data;
+
+	/* Refuses missing arguments and a queue that carries no data. */
+	data = iwifi_gen1_data_queue(queue);
+	if (gen1 == NULL || count == NULL || data < 0 ||
+	    (cookies == NULL && capacity != 0U)) {
+		return INTEL_WIFI_TRANS_INVALID;
+	}
+
+	/* Requires the memory of a boot and a running queue. */
+	txq = &gen1->data[data];
+	if (gen1->dma == NULL || !gen1->dma->prepared || !txq->active)
+		return INTEL_WIFI_TRANS_ORDER;
+
+	/* Refuses too little room for the cookies. */
+	if (capacity < txq->used)
+		return INTEL_WIFI_TRANS_INVALID;
+
+	/* Drops every outstanding frame, oldest first. */
+	dropped = 0U;
+	while (txq->used != 0U) {
+		cookies[dropped++] = gen1->data_slot[data][txq->read_ptr &
+			(INTEL_WIFI_GEN1_DATA_SLOTS - 1U)].cookie;
+		iwifi_gen1_data_retire(gen1, queue, data, txq->read_ptr);
+		txq->read_ptr = (uint16_t)((txq->read_ptr + 1U) & IWIFI_GEN1_TFD_INDEX_MASK);
+		txq->used--;
+	}
+
+	/* Succeeded: the queue keeps its write index for the next start. */
+	txq->active = 0U;
+	*count = dropped;
+	return INTEL_WIFI_TRANS_OK;
+}
+
+/*
+ * Fills the next TFD of a data queue with a frame and rings the doorbell.
+ */
+int
+drv_intel_wifi_trans_gen1_tx_submit(
+	struct intel_wifi_trans_gen1 *gen1,
+	unsigned queue,
+	const struct intel_wifi_gen1_tx_frame *frame,
+	uint8_t *index)
+{
+	struct intel_wifi_tfd_buffer buffer[3];
+	struct intel_wifi_gen1_txq *txq;
+	struct intel_wifi_gen1_tx_slot *slot;
+	uint8_t *bytes;
+	uint64_t address;
+	uint32_t doorbell;
+	size_t buffer_count;
+	uint16_t write;
+	int data;
+	int usable;
+	int valid;
+	int result;
+
+	/* Refuses missing arguments, a queue that carries no data and a bad frame. */
+	data = iwifi_gen1_data_queue(queue);
+	if (gen1 == NULL || frame == NULL || index == NULL || data < 0)
+		return INTEL_WIFI_TRANS_INVALID;
+	valid = iwifi_gen1_frame_valid(frame);
+	if (!valid)
+		return INTEL_WIFI_TRANS_INVALID;
+
+	/* Requires a running transport and a running queue that owes no reset. */
+	usable = iwifi_gen1_command_usable(gen1);
+	txq = &gen1->data[data];
+	if (!usable || !txq->active || gen1->data_reset_required[data])
+		return INTEL_WIFI_TRANS_ORDER;
+
+	/* Refuses a full queue. */
+	if (txq->used >= INTEL_WIFI_GEN1_DATA_SLOTS - 1U)
+		return INTEL_WIFI_TRANS_FULL;
+
+	/* Copies the command and the body into the slot of the TFD. */
+	write = txq->write_ptr;
+	bytes = iwifi_gen1_data_slot(gen1, data, write);
+	address = gen1->dma->data_slots[data].device_address +
+		  (uint64_t)(write & (INTEL_WIFI_GEN1_DATA_SLOTS - 1U)) *
+		  INTEL_WIFI_GEN1_DATA_SLOT_SIZE;
+	kern_memset(bytes, 0, INTEL_WIFI_GEN1_DATA_COMMAND_MAX);
+	kern_memcpy(bytes, frame->command, frame->command_length);
+	if (frame->body_length != 0U) {
+		kern_memcpy(bytes + INTEL_WIFI_GEN1_DATA_COMMAND_MAX, frame->body,
+			    frame->body_length);
+	}
+
+	/* The first 20 command bytes, the rest of the command, then the body. */
+	buffer[0].address = address;
+	buffer[0].length = IWIFI_GEN1_FIRST_BUFFER_SIZE;
+	buffer[1].address = address + IWIFI_GEN1_FIRST_BUFFER_SIZE;
+	buffer[1].length = (uint16_t)(frame->command_length - IWIFI_GEN1_FIRST_BUFFER_SIZE);
+	buffer_count = 2U;
+	if (frame->body_length != 0U) {
+		buffer[2].address = address + INTEL_WIFI_GEN1_DATA_COMMAND_MAX;
+		buffer[2].length = (uint16_t)frame->body_length;
+		buffer_count = 3U;
+	}
+
+	/* Encodes the TFD and the byte-count entry; a failure clears both. */
+	result = drv_intel_wifi_gen1_tfd_encode(iwifi_gen1_data_tfd(gen1, data, write),
+						buffer, buffer_count);
+	if (result == INTEL_WIFI_SUCCESS) {
+		result = drv_intel_wifi_gen1_byte_count_write(gen1->dma->byte_count.address,
+							      gen1->dma->byte_count.size,
+							      queue, write,
+							      frame->frame_length,
+							      frame->station, frame->ccmp);
+	}
+	if (result != INTEL_WIFI_SUCCESS) {
+		iwifi_gen1_data_retire(gen1, queue, data, write);
+		return INTEL_WIFI_TRANS_INVALID;
+	}
+
+	/* Counts the frame as outstanding. */
+	slot = &gen1->data_slot[data][write & (INTEL_WIFI_GEN1_DATA_SLOTS - 1U)];
+	slot->cookie = frame->cookie;
+	slot->station = frame->station;
+	slot->active = 1U;
+	txq->write_ptr = (uint16_t)((write + 1U) & IWIFI_GEN1_TFD_INDEX_MASK);
+	txq->used++;
+	*index = (uint8_t)write;
+
+	/* Tells the scheduler the write index after the frame. */
+	doorbell = (uint32_t)txq->write_ptr |
+		   ((uint32_t)queue << INTEL_WIFI_GEN1_TX_DOORBELL_QUEUE_SHIFT);
+	result = drv_intel_wifi_trans_gen1_csr_write(gen1, INTEL_WIFI_GEN1_TX_DOORBELL,
+						     doorbell);
+
+	/* A failed write may have reached the device: only a reset tells. */
+	if (result != INTEL_WIFI_TRANS_OK) {
+		gen1->data_reset_required[data] = 1U;
+		return INTEL_WIFI_TRANS_AMBIGUOUS;
+	}
+
+	/* Succeeded: the device may read the frame. */
+	return INTEL_WIFI_TRANS_OK;
+}
+
+/*
+ * Retires the frames of a data queue before the TFD a sequence number names.
+ */
+int
+drv_intel_wifi_trans_gen1_tx_reclaim(
+	struct intel_wifi_trans_gen1 *gen1,
+	unsigned queue,
+	uint16_t ssn,
+	uint64_t *cookies,
+	size_t capacity,
+	size_t *count)
+{
+	struct intel_wifi_gen1_txq *txq;
+	uint16_t stop;
+	uint16_t frames;
+	size_t retired;
+	int data;
+
+	/* Refuses missing arguments and a queue that carries no data. */
+	data = iwifi_gen1_data_queue(queue);
+	if (gen1 == NULL || count == NULL || data < 0 ||
+	    (cookies == NULL && capacity != 0U)) {
+		return INTEL_WIFI_TRANS_INVALID;
+	}
+
+	/* Requires the memory of a boot and a running queue. */
+	txq = &gen1->data[data];
+	if (gen1->dma == NULL || !gen1->dma->prepared || !txq->active)
+		return INTEL_WIFI_TRANS_ORDER;
+
+	/* Nothing to retire when the oldest frame is the one named. */
+	stop = (uint16_t)(ssn & IWIFI_GEN1_TFD_INDEX_MASK);
+	frames = (uint16_t)((stop - txq->read_ptr) & IWIFI_GEN1_TFD_INDEX_MASK);
+	if (frames == 0U) {
+		*count = 0U;
+		return INTEL_WIFI_TRANS_OK;
+	}
+
+	/* Refuses a TFD beyond the outstanding frames. */
+	if (frames > txq->used)
+		return INTEL_WIFI_TRANS_STALE;
+
+	/* Refuses too little room for the cookies. */
+	if (capacity < frames)
+		return INTEL_WIFI_TRANS_INVALID;
+
+	/* Retires the frames, oldest first. */
+	retired = 0U;
+	while (txq->read_ptr != stop) {
+		cookies[retired++] = gen1->data_slot[data][txq->read_ptr &
+			(INTEL_WIFI_GEN1_DATA_SLOTS - 1U)].cookie;
+		iwifi_gen1_data_retire(gen1, queue, data, txq->read_ptr);
+		txq->read_ptr = (uint16_t)((txq->read_ptr + 1U) & IWIFI_GEN1_TFD_INDEX_MASK);
+		txq->used--;
+	}
+
+	/* Succeeded. */
+	*count = retired;
+	return INTEL_WIFI_TRANS_OK;
+}
+
+/*
+ * Reports how many frames a data queue holds.
+ */
+size_t
+drv_intel_wifi_trans_gen1_tx_pending_count(
+	const struct intel_wifi_trans_gen1 *gen1,
+	unsigned queue)
+{
+	int data;
+
+	/* A missing transport or a queue that carries no data has none. */
+	data = iwifi_gen1_data_queue(queue);
+	if (gen1 == NULL || data < 0)
+		return 0U;
+	return gen1->data[data].used;
+}
+
 /* Tells whether the command queue is set up and running. */
 static int
 iwifi_gen1_command_usable(
@@ -501,6 +873,101 @@ iwifi_gen1_command_matches(
 {
 	/* The queue and the index must both be the command's. */
 	if (token->queue != INTEL_WIFI_GEN1_COMMAND_QUEUE || token->index != index)
+		return 0;
+	return 1;
+}
+
+/* Gives the data[] index of a data queue, or -1. */
+static int
+iwifi_gen1_data_queue(
+	unsigned queue)
+{
+	int index;
+
+	/* The data queues follow the command queue in the boot memory. */
+	if (queue == INTEL_WIFI_GEN1_COMMAND_QUEUE)
+		return -1;
+	index = drv_intel_wifi_gen1_dma_queue_index(queue);
+	if (index < 1)
+		return -1;
+	return index - 1;
+}
+
+/* The TFD of a data queue index. */
+static uint8_t *
+iwifi_gen1_data_tfd(
+	struct intel_wifi_trans_gen1 *gen1,
+	int data,
+	uint16_t index)
+{
+	uint8_t *ring;
+
+	/* The ring after the command queue's. */
+	ring = gen1->dma->tfd[data + 1].address;
+	return ring + (size_t)index * INTEL_WIFI_GEN1_TFD_SIZE;
+}
+
+/* The frame slot of a data queue index. */
+static uint8_t *
+iwifi_gen1_data_slot(
+	struct intel_wifi_trans_gen1 *gen1,
+	int data,
+	uint16_t index)
+{
+	uint8_t *slots;
+
+	/* Index i uses slot i & 31. */
+	slots = gen1->dma->data_slots[data].address;
+	return slots + (size_t)(index & (INTEL_WIFI_GEN1_DATA_SLOTS - 1U)) *
+		       INTEL_WIFI_GEN1_DATA_SLOT_SIZE;
+}
+
+/*
+ * Clears the TFD and the slot of a data frame, and sets its byte-count entry
+ * to one dword of the frame's station.
+ */
+static void
+iwifi_gen1_data_retire(
+	struct intel_wifi_trans_gen1 *gen1,
+	unsigned queue,
+	int data,
+	uint16_t index)
+{
+	struct intel_wifi_gen1_tx_slot *slot;
+
+	/* The entry first, so the scheduler never counts the frame again. */
+	slot = &gen1->data_slot[data][index & (INTEL_WIFI_GEN1_DATA_SLOTS - 1U)];
+	(void)drv_intel_wifi_gen1_byte_count_invalidate(gen1->dma->byte_count.address,
+							gen1->dma->byte_count.size,
+							queue, index, slot->station);
+
+	/* Clears the TFD, the slot's memory and its bookkeeping. */
+	kern_memset(iwifi_gen1_data_tfd(gen1, data, index), 0, INTEL_WIFI_GEN1_TFD_SIZE);
+	kern_memset(iwifi_gen1_data_slot(gen1, data, index), 0,
+		    INTEL_WIFI_GEN1_DATA_SLOT_SIZE);
+	kern_memset(slot, 0, sizeof(*slot));
+}
+
+/* Tells whether a frame fits the buffers of a slot. */
+static int
+iwifi_gen1_frame_valid(
+	const struct intel_wifi_gen1_tx_frame *frame)
+{
+	/* The command spans two buffers and fits its part of the slot. */
+	if (frame->command == NULL ||
+	    frame->command_length <= IWIFI_GEN1_FIRST_BUFFER_SIZE ||
+	    frame->command_length > INTEL_WIFI_GEN1_DATA_COMMAND_MAX) {
+		return 0;
+	}
+
+	/* The body fits the rest of the slot. */
+	if ((frame->body == NULL && frame->body_length != 0U) ||
+	    frame->body_length > INTEL_WIFI_GEN1_DATA_BODY_MAX) {
+		return 0;
+	}
+
+	/* The byte-count entry names a frame and a station of 4 bits. */
+	if (frame->frame_length == 0U || frame->station > 0xfU)
 		return 0;
 	return 1;
 }

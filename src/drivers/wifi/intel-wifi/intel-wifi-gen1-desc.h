@@ -43,6 +43,12 @@ uint16_t drv_intel_wifi_gen1_rx_status_closed(const uint8_t input[2]);
 int drv_intel_wifi_gen1_byte_count_write(uint8_t *table, size_t table_size, unsigned queue, unsigned index, size_t frame_length, uint8_t station, int ccmp);
 
 /*
+ * Writes the entry of a retired frame: one dword | station << 12, also at
+ * 256 + index below 64, so the scheduler never counts the frame again.
+ */
+int drv_intel_wifi_gen1_byte_count_invalidate(uint8_t *table, size_t table_size, unsigned queue, unsigned index, uint8_t station);
+
+/*
  * Finds the packet at *offset of a receive buffer: its total length
  * (including its first word) in *length, and the next packet's offset in
  * *offset.  Reports INTEL_WIFI_MISSING at the end of the buffer.
