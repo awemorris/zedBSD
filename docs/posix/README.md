@@ -39,7 +39,7 @@ system provides are compared).
 
 | Document | Contents |
 | --- | --- |
-| headers.md | Every header of XBD chapter 13: whether it exists, and which of its types, constants, macros and declarations are missing |
+| [headers.md](headers.md) | Every header of XBD chapter 13: whether it exists, and which of its types, constants, macros and declarations are missing |
 | syscalls.md | System interfaces that the kernel provides |
 | libc.md | System interfaces implemented in the C library without a dedicated system call |
 | threads-realtime.md | Threads, synchronization objects, timers, message queues, semaphores and the realtime option groups |
@@ -64,7 +64,7 @@ Every item has one row. The columns are:
 | Depth | How far the row was checked (see [Depth](#depth)) |
 | Evidence | The source path, the check that was run, or the gap |
 
-A row that is `partial` always states in Evidence what is missing, so that
+The header table of `headers.md` has one row per header rather than per item, with the columns described there. A row that is `partial` always states in Evidence what is missing, so that
 `gaps.md` can be built from the tables.
 
 ## Status values
