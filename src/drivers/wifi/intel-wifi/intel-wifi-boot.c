@@ -426,8 +426,7 @@ iwifi_boot_load_and_pin(
 
 	/* Selects the layouts of the commands the image lists. */
 	result = drv_intel_wifi_fwapi_select(
-		&table, boot->files.ucode_manifest.capabilities, boot->device,
-		&boot->api);
+		&table, &boot->files.ucode_manifest, boot->device, &boot->api);
 	if (result != INTEL_WIFI_PROTOCOL_OK) {
 		result = iwifi_boot_protocol_result(result);
 		return result;

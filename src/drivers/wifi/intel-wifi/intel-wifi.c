@@ -163,6 +163,7 @@ drv_intel_wifi_firmware_parse(
 	uint32_t api_index;
 	uint32_t capability_index;
 	uint32_t image;
+	uint32_t channels;
 	uint32_t word;
 	uint32_t magic;
 	int ignored;
@@ -314,6 +315,24 @@ drv_intel_wifi_firmware_parse(
 			/* Adds the bits; a word may repeat (9000 images). */
 			parsed.capabilities[capability_index] |=
 				iwifi_get_le32(data + 4U);
+			break;
+		case IWIFI_RECORD_SCAN_CHANNEL_LIMIT:
+			/* Refuses a count of another length. */
+			if (tlv_length != 4U)
+				return INTEL_WIFI_INVALID;
+
+			/* Refuses a scan without channels. */
+			channels = iwifi_get_le32(data);
+			if (channels == 0U)
+				return INTEL_WIFI_INVALID;
+
+			/* A count may repeat (9000 images), but not change. */
+			if ((seen & 64U) != 0U &&
+			    channels != parsed.scan_channels) {
+				return INTEL_WIFI_DUPLICATE;
+			}
+			seen |= 64U;
+			parsed.scan_channels = channels;
 			break;
 		case IWIFI_RECORD_PAGED_SIZE:
 			/* Refuses a second paging size. */
@@ -1347,7 +1366,7 @@ iwifi_ignored_firmware_tlv(
 	    (type >= IWIFI_RECORD_WAKE_SECTION &&
 	     type <= IWIFI_RECORD_CALIBRATION_DEFAULTS) ||
 	    (type >= IWIFI_RECORD_CIPHER_SCHEMES &&
-	     type <= IWIFI_RECORD_SCAN_CHANNEL_LIMIT)) {
+	     type <= IWIFI_RECORD_FEATURE_FLAGS)) {
 		return 1;
 	}
 

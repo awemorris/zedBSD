@@ -503,8 +503,8 @@ iwifi_runtime_start_load_and_profile(
 
 	/* Selects the layouts of the commands the reloaded image lists. */
 	result = drv_intel_wifi_fwapi_select(
-		&table, session->files.ucode_manifest.capabilities,
-		session->device, &session->api);
+		&table, &session->files.ucode_manifest, session->device,
+		&session->api);
 	if (result != INTEL_WIFI_PROTOCOL_OK)
 		return INTEL_WIFI_RUNTIME_START_PROTOCOL;
 
