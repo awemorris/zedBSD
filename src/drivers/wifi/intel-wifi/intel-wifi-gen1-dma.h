@@ -36,13 +36,6 @@
  * Every buffer is zeroed when it is allocated and scrubbed when it is freed.
  * The memory must not be freed while the device may still reach it: the
  * caller releases it only after the device's bus mastering has stopped.
- *
- * Values referenced: Linux v6.17 drivers/net/wireless/intel/iwlwifi/iwl-fh.h
- * (the TFD, the byte-count table, the keep-warm buffer and the 36-bit
- * addresses), pcie/internal.h and pcie/rx.c (the receive queues of the two
- * families, the 4 KiB buffers and the 16-byte status), pcie/tx.c (the
- * command queue's 32 slots), pcie/trans.c (the 128 KiB firmware chunk) and
- * fw/paging.c (the paging blocks).
  */
 
 #ifndef KERN_DRIVERS_INTEL_WIFI_GEN1_DMA_H
@@ -60,7 +53,18 @@
 #define INTEL_WIFI_GEN1_DATA_QUEUES		3U
 #define INTEL_WIFI_GEN1_COMMAND_QUEUE		0U
 
-/* The sizes and alignments named above. */
+/*
+ * The sizes and alignments named above.
+ *
+ * Values referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/iwl-fh.h
+ * (TFD_QUEUE_SIZE_MAX, TFD_QUEUE_BC_SIZE, IWL_KW_SIZE, RX_QUEUE_SIZE and
+ * FH_MEM_TB_MAX_LENGTH), iwl-config.h (IWL_NUM_RBDS_NON_HE, the 9000
+ * family's 512 buffers), iwl-trans.h (DEF_CMD_PAYLOAD_SIZE),
+ * fw/api/txq.h (IWL_CMD_QUEUE_SIZE), fw/api/paging.h
+ * (NUM_OF_FW_PAGING_BLOCKS) and fw/img.h (PAGING_BLOCK_SIZE); the ring,
+ * table and status alignments from pcie/gen1_2/tx.c (iwl_pcie_tx_alloc) and
+ * pcie/gen1_2/rx.c (iwl_pcie_rx_alloc).
+ */
 #define INTEL_WIFI_GEN1_TFD_RING_BYTES						\
 	(INTEL_WIFI_GEN1_TFD_RING_SIZE * INTEL_WIFI_GEN1_TFD_SIZE)
 #define INTEL_WIFI_GEN1_TFD_RING_ALIGN		256U

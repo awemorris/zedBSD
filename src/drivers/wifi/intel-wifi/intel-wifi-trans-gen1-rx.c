@@ -20,13 +20,6 @@
  * holds at most the ring size less one.  It tells the device the new write
  * index in steps of 8, as the device reads descriptors 8 at a time.  A
  * buffer holds one or more packets (intel-wifi-gen1-desc.c).
- *
- * Values referenced: Linux v6.17 drivers/net/wireless/intel/iwlwifi/pcie/rx.c
- * (iwl_pcie_rx_hw_init, iwl_pcie_rx_mq_hw_init, iwl_pcie_rxq_restock,
- * iwl_pcie_rxmq_restock, iwl_pcie_rxq_inc_wr_ptr, iwl_pcie_rx_handle and
- * iwl_pcie_get_rxb: the register order, the values, the write index rounded
- * down to 8 and the closed index masked by the ring size) and iwl-fh.h
- * (RFH_RXF_DMA_CFG, RFH_GEN_CFG and RFH_RXF_RXQ_ACTIVE values).
  */
 
 #include "intel-wifi-gen1-desc.h"
@@ -38,12 +31,17 @@
 
 /*
  * The 9000 family's receive configuration: the DMA enabled with 4 KiB
- * buffers, the 4-to-8 minimum fill, large frames dropped and 512 descriptors
+ * buffers, the 4-to-8 minimum fill, large frames dropped and 512
+ * descriptors; snooping of the receive and service DMA with queue 0 the
+ * default, and 128-byte chunks on a discrete device; queue 0 active and its
+ * interrupt enabled.
+ *
+ * Values referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/iwl-fh.h
  * (RFH_DMA_EN_ENABLE_VAL, RFH_RXF_DMA_RB_SIZE_4K, RFH_RXF_DMA_MIN_RB_4_8,
- * RFH_RXF_DMA_DROP_TOO_LARGE_MASK, RFH_RXF_DMA_RBDCB_SIZE_512); snooping of
- * the receive and service DMA with queue 0 the default, and 128-byte chunks
- * on a discrete device (RFH_GEN_CFG_RFH_DMA_SNOOP, _SERVICE_DMA_SNOOP,
- * _RB_CHUNK_SIZE); queue 0 active and its interrupt enabled.
+ * RFH_RXF_DMA_DROP_TOO_LARGE_MASK, RFH_RXF_DMA_RBDCB_SIZE_512,
+ * RFH_GEN_CFG_RFH_DMA_SNOOP, RFH_GEN_CFG_SERVICE_DMA_SNOOP and
+ * RFH_GEN_CFG_RB_CHUNK_SIZE) and pcie/gen1_2/rx.c (iwl_pcie_rx_mq_hw_init:
+ * the active queue and its interrupt).
  */
 #define IWIFI_GEN1_RX_DMA_CONFIG						\
 	(0x80000000U | 0x00040000U | 0x03000000U | 0x04000000U | 0x00900000U)
@@ -58,7 +56,12 @@
 #define IWIFI_GEN1_RX_STATUS_SHIFT		4U
 #define IWIFI_GEN1_RX_RING_SHIFT		8U
 
-/* The write index the device is told is a multiple of 8. */
+/*
+ * The write index the device is told is a multiple of 8.
+ *
+ * Value referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/pcie/gen1_2/rx.c
+ * (iwl_pcie_rxq_inc_wr_ptr: the index rounded down to 8).
+ */
 #define IWIFI_GEN1_RX_WRITE_STEP_MASK		0xfff8U
 
 static int iwifi_gen1_rx_registers(struct intel_wifi_trans_gen1 *gen1);
@@ -249,6 +252,9 @@ iwifi_gen1_rx_registers(
 /*
  * The 8000 family: the channel stopped, its indices and flush cleared, the
  * ring and the status given, then the channel started.
+ *
+ * Procedure referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/pcie/gen1_2/rx.c
+ * (iwl_pcie_rx_hw_init: the order of the writes).
  */
 static int
 iwifi_gen1_rx_single_registers(
@@ -299,6 +305,9 @@ iwifi_gen1_rx_single_registers(
  * The 9000 family: the DMA and the queue stopped, the three rings given and
  * their indices cleared, then the DMA, the general configuration and the
  * queue started.
+ *
+ * Procedure referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/pcie/gen1_2/rx.c
+ * (iwl_pcie_rx_mq_hw_init: the order of the writes).
  */
 static int
 iwifi_gen1_rx_multi_registers(
@@ -427,6 +436,9 @@ iwifi_gen1_rx_coalescing(
 /*
  * Gives the device the host's buffers while it holds fewer than the ring size
  * less one, and tells it the write index rounded down to 8 when that moved.
+ *
+ * Procedure referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/pcie/gen1_2/rx.c
+ * (iwl_pcie_rxq_restock and iwl_pcie_rxmq_restock).
  */
 static int
 iwifi_gen1_rx_replenish(
@@ -495,6 +507,10 @@ iwifi_gen1_rx_replenish(
  * Takes the next buffer the device closed as the current one.  Reports STALE
  * when the device closed none, and FAILED when it names a buffer it does not
  * hold.
+ *
+ * Procedure referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/pcie/gen1_2/rx.c
+ * (iwl_pcie_rx_handle and iwl_pcie_get_rxb: the closed index masked by the
+ * ring size, and the buffer id checks of the used ring).
  */
 static int
 iwifi_gen1_rx_take(

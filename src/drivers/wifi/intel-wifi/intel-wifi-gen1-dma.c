@@ -7,11 +7,8 @@
 
 /*
  * Intel Wi-Fi first-generation PCIe transport: allocation and release of the
- * DMA memory of one boot (the layout is in intel-wifi-gen1-dma.h).
- *
- * Values referenced: Linux v6.17 drivers/net/wireless/intel/iwlwifi/iwl-fh.h,
- * pcie/rx.c, pcie/tx.c, pcie/trans.c and fw/paging.c (the sizes and
- * alignments listed in intel-wifi-gen1-dma.h).
+ * DMA memory of one boot (the layout and its sizes are in
+ * intel-wifi-gen1-dma.h).
  */
 
 #include "intel-wifi-gen1-dma.h"

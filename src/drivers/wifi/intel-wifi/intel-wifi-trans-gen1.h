@@ -85,7 +85,7 @@ struct intel_wifi_gen1_tx_frame {
 
 /*
  * One firmware image as the transport loads it: the whole file (not copied),
- * the image's sections in file order with their marks, and the PHY_SKU value
+ * the image's sections in file order with their marks, and the PHY SKU value
  * of the file, which the NIC configuration needs.
  */
 struct intel_wifi_gen1_image {

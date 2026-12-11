@@ -10,29 +10,13 @@
  * and interrupts.
  *
  * The firmware load starts the NIC as the running firmware expects it (the
- * NIC configuration from the image's PHY_SKU, the receive queue, the TFD ring
+ * NIC configuration from the image's PHY SKU, the receive queue, the TFD ring
  * bases and the shadow registers), then copies each section, chunk by chunk,
  * through the bounce buffer and the service DMA channel, telling the firmware
- * in the load status register which sections of each CPU arrived.  The
- * interrupt causes are read from CSR_INT directly (no interrupt cause table).
- *
- * Values referenced: Linux v6.17 drivers/net/wireless/intel/iwlwifi/pcie/
- * trans.c (iwl_trans_pcie_start_hw, the persistence check of
- * iwl_pcie_gen1_2_prepare_card_hw, iwl_trans_pcie_stop_device,
- * iwl_trans_pcie_start_fw, iwl_pcie_nic_init, iwl_pcie_load_given_ucode_8000,
- * iwl_pcie_load_cpu_sections_8000, iwl_pcie_load_section and
- * iwl_pcie_load_firmware_chunk_fh: the order of the steps, the 128 KiB chunk,
- * the extended address range and the 5 s chunk wait), pcie/tx.c
- * (iwl_pcie_tx_stop_fh and iwl_pcie_tx_start's ring bases and scheduler
- * control), pcie/rx.c (iwl_pcie_rx_stop, and iwl_pcie_irq_handler: the claim,
- * the acknowledgement and the periodic receive interrupt), pcie/drv.c and
- * iwl-csr.h (the 8000 family's revision step kept in the old format), and
- * mvm/ops.c (iwl_mvm_nic_config): the waits are 5 ms for the transmit
- * channels and 1 ms for the receive DMA.  The start of the transmit side
- * after ALIVE follows pcie/tx.c (iwl_pcie_tx_start and the command queue's
- * iwl_trans_pcie_txq_enable: the cleared scheduler words, the order of the
- * scheduler writes and the values of the command queue's context and status)
- * and pcie/trans.c (iwl_trans_pcie_write_mem: one address, then the words).
+ * in the load status register which sections of each CPU arrived.  Once the
+ * firmware reports ALIVE, the scheduler gets its memory and the command queue
+ * starts.  The interrupt causes are read from the cause register directly (no
+ * interrupt cause table).
  */
 
 #include "intel-wifi-trans-gen1.h"
@@ -41,30 +25,67 @@
 #include <stddef.h>
 #include <stdint.h>
 
-/* The waits of the stop, and their poll interval. */
+/*
+ * The waits of the stop, and their poll interval.
+ *
+ * Values referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/pcie/gen1_2/tx.c
+ * (iwl_pcie_tx_stop_fh: 5 ms) and pcie/gen1_2/rx.c (iwl_pcie_rx_stop:
+ * 1 ms).
+ */
 #define IWIFI_GEN1_TX_IDLE_TIMEOUT_US	5000U
 #define IWIFI_GEN1_RX_IDLE_TIMEOUT_US	1000U
 #define IWIFI_GEN1_POLL_US		10U
 
-/* The transmit channels the stop turns off. */
+/*
+ * The transmit channels the stop turns off.
+ *
+ * Value referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/iwl-fh.h
+ * (FH_TCSR_CHNL_NUM).
+ */
 #define IWIFI_GEN1_TX_CHANNELS		8U
 
-/* The wait of one firmware chunk, and its poll interval. */
+/*
+ * The wait of one firmware chunk, and its poll interval.
+ *
+ * Value referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/pcie/gen1_2/trans.c
+ * (iwl_pcie_load_section: the 5 s wait of a chunk).
+ */
 #define IWIFI_GEN1_CHUNK_TIMEOUT_US	5000000U
 #define IWIFI_GEN1_CHUNK_POLL_US	50U
 
-/* The queues whose TFD ring base the scheduler may read. */
+/*
+ * The queues whose TFD ring base the scheduler may read.
+ *
+ * Value referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/cfg/8000.c and
+ * cfg/9000.c (num_of_queues).
+ */
 #define IWIFI_GEN1_SCHEDULER_QUEUES	31U
 
-/* The service channel's buffer status: one TFD, index 1, buffer valid. */
+/*
+ * The service channel's buffer status: one TFD, index 1, buffer valid.
+ *
+ * Values referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/iwl-fh.h
+ * (FH_TCSR_CHNL_TX_BUF_STS_REG_POS_TB_NUM, _POS_TB_IDX and
+ * FH_TCSR_CHNL_TX_BUF_STS_REG_VAL_TFDB_VALID).
+ */
 #define IWIFI_GEN1_SERVICE_BUFFER_STATUS	0x00101003U
 
-/* The load status of each CPU's sections, and the value that ends them. */
+/*
+ * The load status of each CPU's sections, and the value that ends them.
+ *
+ * Values referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/pcie/gen1_2/trans.c
+ * (iwl_pcie_load_cpu_sections_8000: the CPU2 shift and the end values).
+ */
 #define IWIFI_GEN1_LOAD_STATUS_CPU2_SHIFT	16U
 #define IWIFI_GEN1_LOAD_STATUS_CPU1_DONE	0x0000ffffU
 #define IWIFI_GEN1_LOAD_STATUS_CPU2_DONE	0xffffffffU
 
-/* The radio fields of PHY_SKU: type bits 1:0, step 3:2, dash 5:4. */
+/*
+ * The radio fields of PHY SKU: type bits 1:0, step 3:2, dash 5:4.
+ *
+ * Values referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/fw/file.h
+ * (FW_PHY_CFG_RADIO_TYPE, FW_PHY_CFG_RADIO_STEP and FW_PHY_CFG_RADIO_DASH).
+ */
 #define IWIFI_GEN1_PHY_FIELD_MASK	0x3U
 #define IWIFI_GEN1_PHY_STEP_SHIFT	2U
 #define IWIFI_GEN1_PHY_DASH_SHIFT	4U
@@ -76,7 +97,12 @@
 #define IWIFI_GEN1_CAUSES_FATAL							\
 	(INTEL_WIFI_GEN1_INT_HW_ERR | INTEL_WIFI_GEN1_INT_SW_ERR)
 
-/* The periodic receive interrupt byte within its dword. */
+/*
+ * The periodic receive interrupt byte within its dword.
+ *
+ * Value referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/iwl-csr.h
+ * (CSR_INT_PERIODIC_REG, one byte above CSR_INT_COALESCING).
+ */
 #define IWIFI_GEN1_PERIODIC_SHIFT	8U
 #define IWIFI_GEN1_PERIODIC_BYTE	0x0000ff00U
 
@@ -129,6 +155,10 @@ drv_intel_wifi_trans_gen1_init(
 
 /*
  * Powers the device up.
+ *
+ * Procedure referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/pcie/gen1_2/trans.c
+ * (_iwl_trans_pcie_start_hw, iwl_pcie_prepare_card_hw and
+ * iwl_trans_pcie_clear_persistence_bit).
  */
 int
 drv_intel_wifi_trans_gen1_start_hw(
@@ -199,6 +229,9 @@ drv_intel_wifi_trans_gen1_start_hw(
 
 /*
  * Stops the device.
+ *
+ * Procedure referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/pcie/gen1_2/trans.c
+ * (_iwl_trans_pcie_stop_device).
  */
 int
 drv_intel_wifi_trans_gen1_stop_device(
@@ -243,6 +276,10 @@ drv_intel_wifi_trans_gen1_stop_device(
 
 /*
  * Loads a firmware image on a powered device whose boot memory is prepared.
+ *
+ * Procedure referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/pcie/gen1_2/trans.c
+ * (iwl_trans_pcie_start_fw, iwl_pcie_nic_init and
+ * iwl_pcie_load_given_ucode_8000).
  */
 int
 drv_intel_wifi_trans_gen1_load_firmware(
@@ -330,6 +367,9 @@ drv_intel_wifi_trans_gen1_load_firmware(
 
 /*
  * Starts the transmit side once the firmware reported ALIVE.
+ *
+ * Procedure referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/pcie/gen1_2/tx.c
+ * (iwl_pcie_tx_start).
  */
 int
 drv_intel_wifi_trans_gen1_after_alive(
@@ -512,6 +552,10 @@ drv_intel_wifi_trans_gen1_disable_interrupts(
 
 /*
  * Masks the interrupt, then reads, acknowledges and reports its causes.
+ *
+ * Procedure referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/pcie/gen1_2/rx.c
+ * (iwl_pcie_irq_handler: the mask cleared first, the acknowledgement of
+ * the causes and the periodic receive interrupt).
  */
 int
 drv_intel_wifi_trans_gen1_interrupt_claim(
@@ -685,7 +729,12 @@ iwifi_gen1_clear_persistence(
 	return drv_intel_wifi_trans_gen1_from_mmio(result);
 }
 
-/* Makes the 9000 family raise MSI. */
+/*
+ * Makes the 9000 family raise MSI.
+ *
+ * Procedure referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/pcie/gen1_2/trans.c
+ * (iwl_pcie_conf_msix_hw: the MSI fallback of a device without MSI-X).
+ */
 static int
 iwifi_gen1_enable_msi(
 	struct intel_wifi_trans_gen1 *gen1)
@@ -708,7 +757,12 @@ iwifi_gen1_enable_msi(
 	return drv_intel_wifi_trans_gen1_from_mmio(result);
 }
 
-/* Turns the transmit FIFOs and channels off and waits for them to idle. */
+/*
+ * Turns the transmit FIFOs and channels off and waits for them to idle.
+ *
+ * Procedure referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/pcie/gen1_2/tx.c
+ * (iwl_pcie_tx_stop_fh).
+ */
 static int
 iwifi_gen1_stop_tx(
 	struct intel_wifi_trans_gen1 *gen1)
@@ -739,7 +793,12 @@ iwifi_gen1_stop_tx(
 	return first;
 }
 
-/* Turns the receive DMA off and waits for it to idle. */
+/*
+ * Turns the receive DMA off and waits for it to idle.
+ *
+ * Procedure referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/pcie/gen1_2/rx.c
+ * (iwl_pcie_rx_stop).
+ */
 static int
 iwifi_gen1_stop_rx(
 	struct intel_wifi_trans_gen1 *gen1)
@@ -831,7 +890,11 @@ iwifi_gen1_remember(
 
 /*
  * Writes the NIC configuration: the MAC step of the revision register and the
- * radio type, step and dash of the image's PHY_SKU.
+ * radio type, step and dash of the image's PHY SKU.
+ *
+ * Procedure referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/mvm/ops.c
+ * (iwl_mvm_nic_config) and pcie/gen1_2/trans.c (iwl_trans_pcie_alloc: the
+ * 8000 family's step moved to bits 3:2).
  */
 static int
 iwifi_gen1_nic_config(
@@ -872,6 +935,9 @@ iwifi_gen1_nic_config(
  * Points the scheduler at the transmit memory, the device held awake: no FIFO
  * yet, the keep-warm page, the TFD ring base of each queue the driver uses (0
  * for the others), and 31 queues in automatic active mode.
+ *
+ * Procedure referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/pcie/gen1_2/tx.c
+ * (iwl_pcie_tx_init).
  */
 static int
 iwifi_gen1_tx_registers(
@@ -1030,6 +1096,9 @@ iwifi_gen1_csr_update_held(
  * the list, telling the firmware each section's arrival in the load status
  * (bit k of the CPU's half once section k is in), then ends the CPU's load.
  * *next is left at the mark (or the end).
+ *
+ * Procedure referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/pcie/gen1_2/trans.c
+ * (iwl_pcie_load_cpu_sections_8000).
  */
 static int
 iwifi_gen1_load_cpu(
@@ -1082,6 +1151,10 @@ iwifi_gen1_load_cpu(
  * Copies one section through the bounce buffer, one chunk of at most 128 KiB
  * at a time; a chunk bound for the extended address range needs the extended
  * address bit while it loads.
+ *
+ * Procedure referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/pcie/gen1_2/trans.c
+ * (iwl_pcie_load_section: the 128 KiB chunks and the extended address
+ * range).
  */
 static int
 iwifi_gen1_load_section(
@@ -1137,6 +1210,9 @@ iwifi_gen1_load_section(
  * Sends the bounce buffer's first length bytes to a device address through
  * the service channel, then waits for the channel's interrupt cause and
  * acknowledges it.
+ *
+ * Procedure referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/pcie/gen1_2/trans.c
+ * (iwl_pcie_load_firmware_chunk_fh).
  */
 static int
 iwifi_gen1_load_chunk(
@@ -1272,6 +1348,9 @@ iwifi_gen1_periodic(
  * base the device uses, clears the queue contexts, the TX status and the
  * translation table there (one address, then the words; the address moves
  * on by itself), and gives the byte-count table's base.
+ *
+ * Procedure referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/pcie/gen1_2/tx.c
+ * (iwl_pcie_tx_start) and iwl-trans.c (iwl_trans_write_mem).
  */
 static int
 iwifi_gen1_scheduler_start(
@@ -1308,6 +1387,10 @@ iwifi_gen1_scheduler_start(
  * the scheduler off, the queue stopped and not aggregating, both indices 0,
  * the context's window and frame limit, the queue active on the FIFO, then
  * the scheduler on for this queue only.
+ *
+ * Procedure referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/pcie/gen1_2/tx.c
+ * (iwl_trans_pcie_txq_enable for the command queue) and iwl-scd.h
+ * (iwl_scd_txq_set_inactive and iwl_scd_txq_disable_agg).
  */
 static int
 iwifi_gen1_command_queue_start(

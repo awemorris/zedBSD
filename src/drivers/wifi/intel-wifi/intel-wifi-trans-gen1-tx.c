@@ -12,7 +12,7 @@
  * command slots: the TFD at index i uses slot i & 31, so at most 31 commands
  * are outstanding and no two of them share a slot.  The host fills the TFD at
  * the write index, then tells the scheduler the new write index together with
- * the queue number through the transmit doorbell (HBUS_TARG_WRPTR).  The
+ * the queue number through the transmit doorbell.  The
  * firmware answers a command with the same sequence (queue << 8 | index), and
  * the host retires the commands in order.
  *
@@ -23,15 +23,6 @@
  * its byte-count entry is set to one dword so the scheduler never counts the
  * frame again.  A queue starts at a sequence number; the firmware configures
  * the scheduler, the host only places its read and write index there.
- *
- * Values referenced: Linux v6.17 drivers/net/wireless/intel/iwlwifi/pcie/tx.c
- * (iwl_pcie_enqueue_hcmd and iwl_pcie_txq_inc_wr_ptr: the 20-byte first
- * buffer, the header forms, the sequence and the doorbell value;
- * iwl_trans_pcie_txq_enable: the start index and the 8000 family's scheduler
- * workaround; iwl_trans_pcie_tx: the buffers of a data frame), queue/tx.c
- * (iwl_txq_reclaim and iwl_txq_gen1_inval_byte_cnt_tbl: the reclaimed range
- * and the retired entry), iwl-trans.h (IWL_CMD_QUEUE_SIZE, 32) and
- * fw/api/cmdhdr.h (the sequence).
  */
 
 #include "intel-wifi-gen1-desc.h"
@@ -41,7 +32,12 @@
 #include <stddef.h>
 #include <stdint.h>
 
-/* The bytes of a command the device reads through the TFD's first buffer. */
+/*
+ * The bytes of a command the device reads through the TFD's first buffer.
+ *
+ * Value referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/pcie/gen1_2/internal.h
+ * (IWL_FIRST_TB_SIZE).
+ */
 #define IWIFI_GEN1_FIRST_BUFFER_SIZE	20U
 
 /* The command group whose commands carry the 4-byte header. */
@@ -56,7 +52,13 @@
 /* The sequence numbers a queue starts at (12 bits). */
 #define IWIFI_GEN1_SEQUENCE_MASK	0x0fffU
 
-/* The 8000 family's scheduler stalls on a write index move of a multiple of this. */
+/*
+ * The 8000 family's scheduler stalls on a write index move of a multiple of
+ * this.
+ *
+ * Value referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/pcie/gen1_2/tx.c
+ * (iwl_trans_pcie_txq_enable: the 0x3f mask of the scheduler workaround).
+ */
 #define IWIFI_GEN1_SCHEDULER_STALL_MASK	0x3fU
 
 static int iwifi_gen1_command_usable(const struct intel_wifi_trans_gen1 *gen1);
@@ -122,6 +124,12 @@ drv_intel_wifi_trans_gen1_command_ring_ready(
 
 /*
  * Fills the TFD of one command without ringing the doorbell.
+ *
+ * Procedure referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/pcie/gen1_2/tx.c
+ * (iwl_pcie_enqueue_hcmd: the first buffer of 20 bytes, the rest in the
+ * second, the narrow header for group 0 and the wide one otherwise).
+ * Values referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/fw/api/cmdhdr.h
+ * (QUEUE_TO_SEQ and INDEX_TO_SEQ: the sequence).
  */
 int
 drv_intel_wifi_trans_gen1_command_prepare(
@@ -248,6 +256,9 @@ drv_intel_wifi_trans_gen1_command_prepare(
 
 /*
  * Rings the doorbell of the prepared command.
+ *
+ * Value referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/pcie/gen1_2/tx.c
+ * (iwl_pcie_txq_inc_wr_ptr: the doorbell value, write index | queue << 8).
  */
 int
 drv_intel_wifi_trans_gen1_command_publish(
@@ -497,6 +508,10 @@ drv_intel_wifi_trans_gen1_tx_init(
 
 /*
  * Starts a data queue at a sequence number.
+ *
+ * Procedure referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/pcie/gen1_2/tx.c
+ * (iwl_trans_pcie_txq_enable without a scheduler setup: the start index and
+ * the 8000 family's scheduler workaround).
  */
 int
 drv_intel_wifi_trans_gen1_txq_enable(
@@ -617,6 +632,11 @@ drv_intel_wifi_trans_gen1_txq_disable(
 
 /*
  * Fills the next TFD of a data queue with a frame and rings the doorbell.
+ *
+ * Procedure referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/pcie/gen1_2/tx.c
+ * (iwl_trans_pcie_tx: the first buffer of 20 bytes, the rest of the command
+ * in the second and the body in the third, the byte-count entry, then the
+ * doorbell).
  */
 int
 drv_intel_wifi_trans_gen1_tx_submit(
@@ -723,6 +743,10 @@ drv_intel_wifi_trans_gen1_tx_submit(
 
 /*
  * Retires the frames of a data queue before the TFD a sequence number names.
+ *
+ * Procedure referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/pcie/gen1_2/tx.c
+ * (iwl_pcie_reclaim and iwl_txq_gen1_inval_byte_cnt_tbl: the range
+ * reclaimed and the entry of a retired frame).
  */
 int
 drv_intel_wifi_trans_gen1_tx_reclaim(

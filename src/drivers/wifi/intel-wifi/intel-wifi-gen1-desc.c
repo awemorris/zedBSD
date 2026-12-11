@@ -8,10 +8,7 @@
 /*
  * Intel Wi-Fi first-generation PCIe transport: descriptor encoding.
  *
- * Values referenced: Linux v6.17 drivers/net/wireless/intel/iwlwifi/iwl-fh.h
- * (struct iwl_tfd, struct iwl_tfd_tb, struct iwl_rb_status and the RX buffer
- * descriptors), pcie/tx.c (the byte-count entry) and pcie/rx.c (the packets
- * of a receive buffer).
+ * The layouts are in intel-wifi-gen1-regs.h.
  */
 
 #include "intel-wifi-gen1-desc.h"
@@ -20,7 +17,13 @@
 #include <stddef.h>
 #include <stdint.h>
 
-/* The bytes of CRC and delimiter, and of the CCMP MIC, a frame's count adds. */
+/*
+ * The bytes of CRC and delimiter, and of the CCMP MIC, a frame's count adds.
+ *
+ * Values referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/pcie/gen1_2/tx.c
+ * (iwl_txq_gen1_update_byte_cnt_tbl: the 4-byte CRC, the 4-byte delimiter
+ * and the 8-byte CCMP MIC added to the length, counted in dwords).
+ */
 #define IWIFI_GEN1_CRC_AND_DELIMITER	8U
 #define IWIFI_GEN1_CCMP_MIC		8U
 
@@ -179,6 +182,9 @@ drv_intel_wifi_gen1_byte_count_write(
 
 /*
  * Writes the byte-count entry of a retired frame.
+ *
+ * Value referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/pcie/gen1_2/tx.c
+ * (iwl_txq_gen1_inval_byte_cnt_tbl: the one-dword entry).
  */
 int
 drv_intel_wifi_gen1_byte_count_invalidate(
