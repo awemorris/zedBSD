@@ -46,7 +46,7 @@ system provides are compared).
 | [shell.md](shell.md) | The shell command language (XCU chapter 2) and the special built-in utilities |
 | [utilities.md](utilities.md) | The utilities of XCU, including `at`, `batch` and `crontab` |
 | [environment.md](environment.md) | Environment variables, directory structure and `/dev` files, locale, regular expressions, the terminal interface, file name and path rules, default signal actions |
-| gaps.md | Everything that is `missing` or `partial`, sorted by area, option class, impact and effort |
+| [gaps.md](gaps.md) | Everything that is `missing` or `partial`, sorted by area, option class, impact and effort |
 
 A name in this table becomes a link when its document exists.
 another document.
@@ -137,8 +137,11 @@ the later stages is `not reviewed`.
   and the handlers in [syscall.c](../../src/kern/syscall.c).
 - Utilities: the programs of [userland/base](../../userland/base) and the
   utilities the images install.
+- The shell was built from `userland/base/sh` with the host compiler and run
+  on short scripts; the option letters of utilities were compared with their
+  `getopt` strings where they have one.
 - Guest checks are short and run in QEMU only; they are used where reading
-  the source cannot decide.
+  the source cannot decide. This survey made none.
 
 ## Gap list
 
