@@ -847,8 +847,19 @@ show_tcpstats(
 		cc_name = "reno";
 		if (entry->cc == TCP_STATS_CC_CUBIC)
 			cc_name = "cubic";
-		printf(" cc=%s cubic_w_max_kb=%u cubic_k_ms=%u cwnd_state=0x%x\n", cc_name, entry->cubic_w_max_kb,
+		printf(" cc=%s cubic_w_max_kb=%u cubic_k_ms=%u cwnd_state=0x%x", cc_name, entry->cubic_w_max_kb,
 		       entry->cubic_k_ms, entry->cwnd_state);
+
+		/* The loss recovery counts, on the same line. */
+		printf(" tlp_probes=%llu tlp_repairs=%llu rack_lost=%llu sack_recoveries=%llu undo_events=%llu "
+		       "spurious_rtos=%llu dsacks_in=%llu hystart_exits=%llu pacing_waits=%llu paws_drops=%llu "
+		       "pmtu_changes=%llu\n",
+		       (unsigned long long)entry->tlp_probes, (unsigned long long)entry->tlp_repairs,
+		       (unsigned long long)entry->rack_lost, (unsigned long long)entry->sack_recoveries,
+		       (unsigned long long)entry->undo_events, (unsigned long long)entry->spurious_rtos,
+		       (unsigned long long)entry->dsacks_in, (unsigned long long)entry->hystart_exits,
+		       (unsigned long long)entry->pacing_waits, (unsigned long long)entry->paws_drops,
+		       (unsigned long long)entry->pmtu_changes);
 	}
 
 	/* The value is not needed any more. */

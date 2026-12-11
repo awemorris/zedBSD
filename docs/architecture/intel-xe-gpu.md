@@ -69,12 +69,16 @@ While the driver keeps the firmware's picture, the election of an unshown
 GPU ([graphics](graphics-and-wayland.md#7-which-gpu-shows-the-desktop-when-there-are-several))
 starts nothing, as for i915.
 
+The kernel's `hw.gpu.start` keeps the operations of every driver that can hold
+devices, so i915, xe and other holding drivers answer it together: reading it
+gives the devices all of them hold, and writing 1 starts each of them.
+
 ---
 
 ## 4. Firmware and the GuC
 
 - The GuC is required: without its image the device is not driven and the
-  firmware's screen stays.
+  firmware's screen stays. There is no execlist path.
 - The microcontrollers' memory (WOPCM) is partitioned by whoever writes it
   first (the firmware, an earlier system or this driver) and then stays
   locked until a cold boot or a function reset. Every GuC load, also after a
@@ -89,6 +93,16 @@ starts nothing, as for i915.
   that context's session fails. A GuC that stops answering leads to a GT
   reset and a GuC reload, failing every session of that GT. A reload that
   fails marks the device failed until every open has closed.
+- The HuC is loaded into the media GT before its GuC and authenticated by the
+  GuC, which is what unprotected media work needs. The Vulkan video paths
+  (fixed-function decode, constant-QP encode) do not use it. The GSC
+  microcontroller is not loaded: only protected content and HDCP 2.x need it,
+  and both also need the host's management-engine interface, which the
+  system does not drive.
+- Before the machine restarts, the driver resets the function, so the next
+  boot finds the microcontrollers stopped and the WOPCM unlocked.
+- Every firmware file xe needs comes from linux-firmware in one package,
+  `xe-firmware`, which carries both licences the files are under.
 - The firmware licences forbid disassembly, so firmware faults are diagnosed
   only from the GuC log, status registers and the messages the GuC sends.
 
@@ -105,12 +119,61 @@ starts nothing, as for i915.
 - The firmware's framebuffer and the global GTT range its display reads
   through are kept while the driver starts, so the firmware's picture stays
   until the desktop's first frame.
-- Images shared between processes or scanned out use the layouts the device
-  names through `GPU_IMAGE_LAYOUTS`; linear rows are always among them.
+- Images shared between processes or scanned out are linear rows or Intel's
+  Tile4 layout (`GPU_IMAGE_INTEL_TILE_4`); `GPU_IMAGE_LAYOUTS` names what the
+  device offers.
 
 ---
 
-## 6. Related documents
+## 6. Shader compiler
+
+The Xe2 backend (`src/drivers/gpu/xe/compiler/`) lowers the shared scalar
+IR, one instruction at a time, to Xe2 EU code.
+
+- **SIMD16, one value to a register.** A thread runs sixteen channels and a
+  register holds 64 bytes, so a 32-bit IR value of every channel is one
+  register from its definition to its last use, widened over the loops that
+  read it again. A shader whose values do not fit the registers at once is
+  refused; nothing is moved to scratch memory.
+- **Memory through the load/store cache.** Storage buffers, and uniform
+  blocks too large for the push data or read at a run-time offset, are read
+  and written by a 64-bit flat address per channel, built from the address
+  the push data carries plus the channel's offset; shared memory by a 32-bit
+  offset per channel. Fences are LSC fence messages; a workgroup barrier is
+  the message gateway's barrier.
+- **The push data is the shader's to read.** A compute dispatch writes no
+  register but the thread header. The thread loads its push data (the push
+  constants, then the uniform blocks' ranges and the buffers' addresses) from
+  the start of the dispatch's indirect data, whose address the header gives,
+  and, when it reads a local invocation ID, its own four registers of IDs
+  after that data, at its number in the group times 256 bytes. The executor
+  writes both; the compiled binary says how many registers each takes.
+- **No integer divide.** Xe2's math unit divides no integers, so a division
+  or remainder is a float reciprocal estimate corrected in integer
+  arithmetic.
+- **Vertex and fragment threads are SIMD16 too, and their push data is
+  pushed.** Unlike a compute thread, the draw's push data arrives in
+  registers, from the register the binary names (`dispatch_grf_start`): after
+  the URB handles for a vertex thread, after the barycentrics and whatever
+  else the kernel asked for (linear barycentrics, source depth and w,
+  coverage mask) for a fragment thread. A vertex attribute follows as four
+  registers; a fragment input's setup data follows at five components to a
+  register. The binary lists the inputs, varyings and sampled images in the
+  order the kernel numbers them, and what the draw must declare (discard,
+  dual source, depth and sample mask written, point size).
+- **Outputs are messages.** A vertex thread writes its VUE (header with the
+  1x1 shading rate, position, varyings) to the URB with LSC stores, two
+  slots at a time; a vertex shader with too many attributes and varyings to
+  stage its VUE writes each stored component directly. A fragment thread
+  writes each colour location with its own render-target write, binding
+  table entry 0 for location 0 and 16 + n for location n; texture n is entry
+  1 + n and sampler n. Derivatives gather the quad's pixels with integer
+  moves first, since Xe2 keeps a float channel's bytes where its source has
+  them.
+
+---
+
+## 7. Related documents
 
 - [Kernel, HAL and driver boundaries](kernel-and-hal.md)
 - [Graphics and Wayland architecture](graphics-and-wayland.md)

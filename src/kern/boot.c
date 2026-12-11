@@ -56,6 +56,8 @@ static const struct parameter_name parameter_names[KERN_BOOT_PARAMETER_COUNT] = 
 	PARAMETER_NAME("i915.start"),
 	PARAMETER_NAME("i915.debug"),
 	PARAMETER_NAME("i915.gen9"),
+	PARAMETER_NAME("xe.start"),
+	PARAMETER_NAME("xe.debug"),
 	PARAMETER_NAME("dc8200.zerocopy"),
 	PARAMETER_NAME("mac0"),
 	PARAMETER_NAME("cpuperf"),
@@ -321,8 +323,8 @@ kern_boot_parameters_parse(
 
 		/*
 		 * kmsg=, login=, display=, i915.start=, i915.debug=,
-		 * i915.gen9=, dc8200.zerocopy=, cpuperf=, cpuperf.hwp= and
-		 * desktop_balancer= take one of their words.
+		 * i915.gen9=, xe.start=, xe.debug=, dc8200.zerocopy=, cpuperf=,
+		 * cpuperf.hwp= and desktop_balancer= take one of their words.
 		 */
 		if (key == KERN_BOOT_PARAMETER_KMSG ||
 		    key == KERN_BOOT_PARAMETER_LOGIN ||
@@ -330,6 +332,8 @@ kern_boot_parameters_parse(
 		    key == KERN_BOOT_PARAMETER_I915_START ||
 		    key == KERN_BOOT_PARAMETER_I915_DEBUG ||
 		    key == KERN_BOOT_PARAMETER_I915_GEN9 ||
+		    key == KERN_BOOT_PARAMETER_XE_START ||
+		    key == KERN_BOOT_PARAMETER_XE_DEBUG ||
 		    key == KERN_BOOT_PARAMETER_DC8200_ZEROCOPY ||
 		    key == KERN_BOOT_PARAMETER_CPUPERF ||
 #if defined(CONFIG_KERN_DESKTOP_BALANCER) && CONFIG_KERN_DESKTOP_BALANCER
@@ -380,7 +384,8 @@ kern_boot_parameters_parse(
 /*
  * Checks the word of kmsg= (quiet or console), login= (graphical or console),
  * display= (auto, hdmi, edp or panel), i915.start= (auto or manual),
- * i915.debug= (off or display), i915.gen9= (on or off),
+ * i915.debug= (off or display), i915.gen9= (on or off), xe.start= (auto or
+ * manual), xe.debug= (off or gt),
  * dc8200.zerocopy= (off or test), cpuperf= (on or off), cpuperf.hwp=
  * (on or off) or, with the desktop thread balancer, desktop_balancer= (on
  * or off).
@@ -460,6 +465,37 @@ parameter_word(
 			return EINVAL;
 
 		/* Succeeded: one of i915.gen9='s words. */
+		return 0;
+	}
+
+	/*
+	 * xe.start= lets the xe driver bring its devices up by itself once the
+	 * kernel is ready (auto), or holds them until root asks with
+	 * hw.gpu.start (manual).
+	 */
+	if (key == KERN_BOOT_PARAMETER_XE_START) {
+		other = parameter_text_is(value, length, "auto");
+		if (!other)
+			other = parameter_text_is(value, length, "manual");
+		if (!other)
+			return EINVAL;
+
+		/* Succeeded: one of xe.start='s words. */
+		return 0;
+	}
+
+	/*
+	 * xe.debug= keeps the xe driver's bring-up quiet (off) or logs what it
+	 * reads of the GTs in detail (gt).
+	 */
+	if (key == KERN_BOOT_PARAMETER_XE_DEBUG) {
+		other = parameter_text_is(value, length, "off");
+		if (!other)
+			other = parameter_text_is(value, length, "gt");
+		if (!other)
+			return EINVAL;
+
+		/* Succeeded: one of xe.debug='s words. */
 		return 0;
 	}
 

@@ -763,7 +763,7 @@ A socket that already exists keeps its own.
 .BR net.tcpstats " (structure, read-only)"
 The state of every TCP socket and what it has done since it was created, to
 follow a transfer over time.
-The value is a header (version 2) followed by one entry for each socket.
+The value is a header (version 3) followed by one entry for each socket.
 The header has the usual four fields, and also the packets of the network
 stack's pool (the standard packets: the number of them, how many are taken,
 the most that were ever taken and the allocations that found none), the time
@@ -779,6 +779,14 @@ queues, the congestion window and threshold, the round-trip time and the
 retransmission timeout, and a large set of 64-bit counts of segments and bytes
 sent, resent and received, of acknowledgements, windows and out-of-order
 segments.
+Version 3 adds, at the end of an entry, the counts of loss recovery (with the
+bit
+.BR TCP_STATS_HAVE_RECOVERY ):
+tail loss probes sent and those that repaired a loss, segments RACK marked
+lost, recoveries started by the SACK scoreboard or RACK, window cuts undone,
+spurious timeouts, D-SACK blocks received, slow starts HyStart++ ended, sends
+pacing held back, segments PAWS dropped and path MTU changes.
+A count of a part of TCP the kernel does not have yet stays 0.
 .I features
 says which of the fields that depend on a part of TCP are kept; a field whose
 bit is clear is 0 and means that it is not kept.

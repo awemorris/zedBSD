@@ -1,0 +1,415 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * The xe driver's product and IP version tables (see platform.h).
+ */
+
+#include "platform.h"
+#include "regs.h"
+
+/* One family's product row: a PCI product and the family it belongs to. */
+struct xe_product {
+	uint16_t product;
+	enum xe_family family;
+};
+
+/*
+ * The PCI products the driver attaches, Lunar Lake first, then Meteor Lake
+ * and Arrow Lake, which share one family.  None of them is in the i915
+ * driver's table.
+ *
+ * Values referenced: Linux 6.18.67 include/drm/intel/pciids.h
+ * (INTEL_LNL_IDS, INTEL_MTL_IDS, INTEL_ARL_H_IDS, INTEL_ARL_U_IDS,
+ * INTEL_ARL_S_IDS) and drivers/gpu/drm/xe/xe_pci.c (pciidlist[], where the
+ * Arrow Lake products use the Meteor Lake description).
+ */
+static const struct xe_product xe_products[] = {
+	{ 0x6420U, XE_FAMILY_LUNAR_LAKE },
+	{ 0x64a0U, XE_FAMILY_LUNAR_LAKE },
+	{ 0x64b0U, XE_FAMILY_LUNAR_LAKE },
+	{ 0x7d40U, XE_FAMILY_METEOR_LAKE },
+	{ 0x7d45U, XE_FAMILY_METEOR_LAKE },
+	{ 0x7d55U, XE_FAMILY_METEOR_LAKE },
+	{ 0x7d60U, XE_FAMILY_METEOR_LAKE },
+	{ 0x7dd5U, XE_FAMILY_METEOR_LAKE },
+	{ 0x7d51U, XE_FAMILY_METEOR_LAKE },
+	{ 0x7dd1U, XE_FAMILY_METEOR_LAKE },
+	{ 0x7d41U, XE_FAMILY_METEOR_LAKE },
+	{ 0x7d67U, XE_FAMILY_METEOR_LAKE },
+	{ 0xb640U, XE_FAMILY_METEOR_LAKE }
+};
+
+/*
+ * The families' firmware and memory sizes.
+ *
+ * Values referenced: Linux 6.18.67 drivers/gpu/drm/xe/xe_uc_fw.c
+ * (XE_GUC_FIRMWARE_DEFS, XE_HUC_FIRMWARE_DEFS, XE_GSC_FIRMWARE_DEFS),
+ * drivers/gpu/drm/i915/display/intel_dmc.c (XE2LPD_DMC_PATH, MTL_DMC_PATH)
+ * and drivers/gpu/drm/xe/xe_wopcm.c (LNL_WOPCM_SIZE, MTL_WOPCM_SIZE).
+ */
+static const struct xe_family_info xe_families[] = {
+	{
+		XE_FAMILY_LUNAR_LAKE,
+		"Lunar Lake",
+		"xe/lnl_guc_70.bin", 70U, 45U, 2U,
+		"xe/lnl_huc.bin",
+		"xe/lnl_gsc_1.bin",
+		"i915/xe2lpd_dmc.bin",
+		8U * 1024U * 1024U
+	},
+	{
+		XE_FAMILY_METEOR_LAKE,
+		"Meteor Lake or Arrow Lake",
+		"i915/mtl_guc_70.bin", 70U, 44U, 1U,
+		"i915/mtl_huc_gsc.bin",
+		"i915/mtl_gsc_1.bin",
+		"i915/mtl_dmc.bin",
+		4U * 1024U * 1024U
+	}
+};
+
+/*
+ * The replicated register ranges of the Xe2_LPG graphics IP, by steering
+ * kind: those read from instance 0 of their group, those read from a
+ * present DSS, and those read from a present node.
+ *
+ * Values referenced: Linux 6.18.67 drivers/gpu/drm/xe/xe_gt_mcr.c
+ * (xe2lpg_instance0_steering_table, xe2lpg_dss_steering_table,
+ * xe2lpg_sqidi_psmi_steering_table).
+ */
+static const struct xe_steering_range xe_steering_xe2_graphics_instance0[] = {
+	{ 0x004000U, 0x004affU },
+	{ 0x008700U, 0x00887fU },
+	{ 0x00b000U, 0x00b3ffU },
+	{ 0x00c800U, 0x00cfffU },
+	{ 0x00d880U, 0x00d8ffU },
+	{ 0x00dd00U, 0x00ddffU },
+	{ 0x00e900U, 0x00e97fU },
+	{ 0x00f000U, 0x00ffffU },
+	{ 0x013400U, 0x0135ffU },
+	{ 0U, 0U }
+};
+static const struct xe_steering_range xe_steering_xe2_graphics_dss[] = {
+	{ 0x005200U, 0x0052ffU },
+	{ 0x005500U, 0x007fffU },
+	{ 0x008140U, 0x00815fU },
+	{ 0x0094d0U, 0x00955fU },
+	{ 0x009680U, 0x0096ffU },
+	{ 0x00d800U, 0x00d87fU },
+	{ 0x00dc00U, 0x00dcffU },
+	{ 0x00de80U, 0x00e8ffU },
+	{ 0x00e980U, 0x00e9ffU },
+	{ 0x013000U, 0x0133ffU },
+	{ 0U, 0U }
+};
+static const struct xe_steering_range xe_steering_xe2_graphics_node[] = {
+	{ 0x000b00U, 0x000bffU },
+	{ 0x001000U, 0x001fffU },
+	{ 0U, 0U }
+};
+
+/*
+ * The replicated register ranges of the Xe2_LPM media IP, at their
+ * offsets in the register block (the media window already added): those
+ * read from instance 0, and those read from the first present media slice.
+ *
+ * Values referenced: Linux 6.18.67 drivers/gpu/drm/xe/xe_gt_mcr.c
+ * (xe2lpm_instance0_steering_table, xe2lpm_gpmxmt_steering_table).
+ */
+static const struct xe_steering_range xe_steering_xe2_media_instance0[] = {
+	{ 0x384000U, 0x3847dfU },
+	{ 0x384900U, 0x384affU },
+	{ 0x389560U, 0x3895ffU },
+	{ 0x38b600U, 0x38b8ffU },
+	{ 0x38c800U, 0x38d07fU },
+	{ 0x38f000U, 0x38f0ffU },
+	{ 0x393c00U, 0x393c7fU },
+	{ 0U, 0U }
+};
+static const struct xe_steering_range xe_steering_xe2_media_slice[] = {
+	{ 0x388160U, 0x38817fU },
+	{ 0x389480U, 0x3894cfU },
+	{ 0U, 0U }
+};
+
+/*
+ * The graphics IP versions.  Xe2_LPG (Lunar Lake) is driven; Xe_LPG and
+ * Xe_LPG+ (Meteor Lake, Arrow Lake) are known and not driven yet: their
+ * register steering, page attributes and workarounds are not in the
+ * tables.
+ *
+ * Values referenced: Linux 6.18.67 drivers/gpu/drm/xe/xe_pci.c
+ * (graphics_ips[], graphics_xelpg, XE2_GFX_FEATURES: the engines, the
+ * page table levels as vm_max_level + 1, has_flat_ccs) and
+ * drivers/gpu/drm/xe/xe_gt_mcr.c (dss_per_group(), the fallback of 4 DSS
+ * per steering group until the GuC's table says otherwise).
+ */
+static const struct xe_graphics_ip xe_graphics_ips[] = {
+	{
+		2004U, "Xe2_LPG", 1U,
+		XE_ENGINE_BIT(XE_ENGINE_RENDER0) |
+		XE_ENGINE_BIT(XE_ENGINE_COPY0) |
+		XE_ENGINE_BIT(XE_ENGINE_COPY8) |
+		XE_ENGINE_BIT(XE_ENGINE_COMPUTE0) |
+		XE_ENGINE_BIT(XE_ENGINE_COMPUTE0 + 1U) |
+		XE_ENGINE_BIT(XE_ENGINE_COMPUTE0 + 2U) |
+		XE_ENGINE_BIT(XE_ENGINE_COMPUTE0 + 3U),
+		5U, 1U, 4U,
+		{
+			xe_steering_xe2_graphics_instance0,
+			xe_steering_xe2_graphics_dss,
+			xe_steering_xe2_graphics_node,
+			NULL
+		}
+	},
+	{
+		1270U, "Xe_LPG", 0U,
+		XE_ENGINE_BIT(XE_ENGINE_RENDER0) |
+		XE_ENGINE_BIT(XE_ENGINE_COPY0) |
+		XE_ENGINE_BIT(XE_ENGINE_COMPUTE0),
+		4U, 0U, 4U,
+		{ NULL, NULL, NULL, NULL }
+	},
+	{
+		1271U, "Xe_LPG", 0U,
+		XE_ENGINE_BIT(XE_ENGINE_RENDER0) |
+		XE_ENGINE_BIT(XE_ENGINE_COPY0) |
+		XE_ENGINE_BIT(XE_ENGINE_COMPUTE0),
+		4U, 0U, 4U,
+		{ NULL, NULL, NULL, NULL }
+	},
+	{
+		1274U, "Xe_LPG+", 0U,
+		XE_ENGINE_BIT(XE_ENGINE_RENDER0) |
+		XE_ENGINE_BIT(XE_ENGINE_COPY0) |
+		XE_ENGINE_BIT(XE_ENGINE_COMPUTE0),
+		4U, 0U, 4U,
+		{ NULL, NULL, NULL, NULL }
+	}
+};
+
+/*
+ * The media engines both media IP versions may have: eight video
+ * decoders, four video enhancement engines and the security engine.
+ *
+ * Values referenced: Linux 6.18.67 drivers/gpu/drm/xe/xe_pci.c
+ * (media_xelpmp).
+ */
+#define XE_MEDIA_ENGINES \
+	(((((uint64_t)1) << XE_ENGINE_VIDEO_COUNT) - 1U) << XE_ENGINE_VIDEO0 | \
+	 ((((uint64_t)1) << XE_ENGINE_ENHANCE_COUNT) - 1U) << XE_ENGINE_ENHANCE0 | \
+	 XE_ENGINE_BIT(XE_ENGINE_SECURITY0))
+
+/*
+ * The media IP versions.  Xe2_LPM (Lunar Lake) is driven; Xe_LPM+ (Meteor
+ * Lake, Arrow Lake) is known and not driven yet.
+ *
+ * Values referenced: Linux 6.18.67 drivers/gpu/drm/xe/xe_pci.c (media_ips[]).
+ */
+static const struct xe_media_ip xe_media_ips[] = {
+	{
+		2000U, "Xe2_LPM", 1U,
+		XE_MEDIA_ENGINES,
+		{
+			xe_steering_xe2_media_instance0,
+			NULL,
+			NULL,
+			xe_steering_xe2_media_slice
+		}
+	},
+	{
+		1300U, "Xe_LPM+", 0U,
+		XE_MEDIA_ENGINES,
+		{ NULL, NULL, NULL, NULL }
+	}
+};
+
+/*
+ * The display IP versions.
+ *
+ * Values referenced: Linux 6.18.67
+ * drivers/gpu/drm/i915/display/intel_display_device.c (gmdid_display_map[]).
+ */
+static const struct xe_display_ip xe_display_ips[] = {
+	{ 2000U, "Xe2_LPD" },
+	{ 1400U, "Xe_LPD+" }
+};
+
+/*
+ * Reports the family of an Intel PCI product.
+ */
+enum xe_family
+drv_xe_platform_family(
+	uint16_t product)
+{
+	size_t index;
+
+	/* Looks the product up in the attach table. */
+	for (index = 0U; index < sizeof(xe_products) / sizeof(xe_products[0]); index++) {
+		if (xe_products[index].product == product)
+			return xe_products[index].family;
+	}
+
+	/* The driver does not attach the product. */
+	return XE_FAMILY_NONE;
+}
+
+/*
+ * Reports the description of a family.
+ */
+const struct xe_family_info *
+drv_xe_platform_family_info(
+	enum xe_family family)
+{
+	size_t index;
+
+	/* Looks the family up. */
+	for (index = 0U; index < sizeof(xe_families) / sizeof(xe_families[0]); index++) {
+		if (xe_families[index].family == family)
+			return &xe_families[index];
+	}
+
+	/* XE_FAMILY_NONE has no description. */
+	return NULL;
+}
+
+/*
+ * Fills in the PCI products the driver attaches.
+ */
+size_t
+drv_xe_platform_products(
+	uint16_t *products,
+	size_t capacity)
+{
+	size_t count;
+	size_t index;
+
+	/* Copies as many products as fit. */
+	count = sizeof(xe_products) / sizeof(xe_products[0]);
+	for (index = 0U; index < count && index < capacity; index++)
+		products[index] = xe_products[index].product;
+
+	/* Reports how many products there are, whether or not all fitted. */
+	return count;
+}
+
+/*
+ * Decodes the value of an IP version register.
+ */
+void
+drv_xe_platform_decode_version(
+	uint32_t value,
+	struct xe_ip_version *version)
+{
+	unsigned architecture;
+	unsigned release;
+
+	/* A register that reads zero belongs to an IP that is not there. */
+	if (value == 0U) {
+		version->version_x100 = 0U;
+		version->revision = 0U;
+		version->present = 0U;
+		return;
+	}
+
+	/* The version is the architecture times 100 plus the release. */
+	architecture = (value >> XE_IP_VERSION_ARCH_SHIFT) & XE_IP_VERSION_ARCH_MASK;
+	release = (value >> XE_IP_VERSION_RELEASE_SHIFT) & XE_IP_VERSION_RELEASE_MASK;
+	version->version_x100 = architecture * 100U + release;
+
+	/* The revision is the stepping of that version. */
+	version->revision = value & XE_IP_VERSION_REVISION_MASK;
+	version->present = 1U;
+}
+
+/*
+ * Reports the description of a graphics IP version.
+ */
+const struct xe_graphics_ip *
+drv_xe_platform_graphics_ip(
+	unsigned version_x100)
+{
+	size_t index;
+
+	/* Looks the version up. */
+	for (index = 0U; index < sizeof(xe_graphics_ips) / sizeof(xe_graphics_ips[0]); index++) {
+		if (xe_graphics_ips[index].version_x100 == version_x100)
+			return &xe_graphics_ips[index];
+	}
+
+	/* The version is not known. */
+	return NULL;
+}
+
+/*
+ * Reports the description of a media IP version.
+ */
+const struct xe_media_ip *
+drv_xe_platform_media_ip(
+	unsigned version_x100)
+{
+	size_t index;
+
+	/* Looks the version up. */
+	for (index = 0U; index < sizeof(xe_media_ips) / sizeof(xe_media_ips[0]); index++) {
+		if (xe_media_ips[index].version_x100 == version_x100)
+			return &xe_media_ips[index];
+	}
+
+	/* The version is not known. */
+	return NULL;
+}
+
+/*
+ * Reports the description of a display IP version.
+ */
+const struct xe_display_ip *
+drv_xe_platform_display_ip(
+	unsigned version_x100)
+{
+	size_t index;
+
+	/* Looks the version up. */
+	for (index = 0U; index < sizeof(xe_display_ips) / sizeof(xe_display_ips[0]); index++) {
+		if (xe_display_ips[index].version_x100 == version_x100)
+			return &xe_display_ips[index];
+	}
+
+	/* The version is not known. */
+	return NULL;
+}
+
+/*
+ * Reports which steering kind a register needs on a GT.
+ */
+enum xe_steering_kind
+drv_xe_platform_steering_kind(
+	const struct xe_steering_range *const *tables,
+	uint32_t offset)
+{
+	const struct xe_steering_range *range;
+	unsigned kind;
+
+	/* Looks the offset up in each kind's ranges, in the order of the kinds. */
+	for (kind = 0U; kind < XE_STEERING_KIND_COUNT; kind++) {
+		/* A kind the IP does not have has no ranges. */
+		if (tables[kind] == NULL)
+			continue;
+
+		/* Walks the kind's ranges up to the terminating one. */
+		for (range = tables[kind];
+		     range->last != 0U;
+		     range++) {
+			if (offset >= range->first && offset <= range->last)
+				return (enum xe_steering_kind)kind;
+		}
+	}
+
+	/* The register is not replicated. */
+	return XE_STEERING_KIND_COUNT;
+}

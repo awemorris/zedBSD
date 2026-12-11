@@ -303,6 +303,20 @@
    "note": ""
   },
   {
+   "id": "xe-firmware",
+   "name": "Intel xe graphics firmware (GuC, HuC, GSC, DMC)",
+   "when": "program:xe-firmware",
+   "license": "LicenseRef-Intel-xe-firmware AND LicenseRef-Intel-i915-firmware (redistribution allowed)",
+   "upstream": "linux-firmware",
+   "version": "",
+   "notices": [
+    "/usr/share/licenses/xe-firmware/LICENSE.xe",
+    "/usr/share/licenses/xe-firmware/LICENSE.i915"
+   ],
+   "paths": [],
+   "note": "The Lunar Lake GuC, HuC and GSC images are under LICENSE.xe; the Lunar Lake DMC and the Meteor Lake and Arrow Lake images under LICENSE.i915."
+  },
+  {
    "id": "intelax211-firmware",
    "name": "Intel AX211 WiFi firmware",
    "when": "program:intelax211-firmware",

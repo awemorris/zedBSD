@@ -1,0 +1,220 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * The xe PCI driver: registration, attach and detach.
+ *
+ * Attach creates the device state and registers the device for a deferred
+ * start; the hardware is brought up later by the device start (device.c).
+ * Detach refuses while the start worker runs.
+ */
+
+#include "xe.h"
+#include <drivers/pci/pci-xe.h>
+#include <kern/kcrt.h>
+#include <kern/klog.h>
+#include <kern/kmem.h>
+
+#include <uapi/errno.h>
+#include <stddef.h>
+
+/* The most products the attach table holds. */
+#define XE_PCI_PRODUCTS_MAX	32U
+
+static int xe_attach(struct drv_pci_device *pci, const struct drv_pci_id *id);
+static int xe_detach(struct drv_pci_device *pci, unsigned flags);
+static void xe_shutdown(struct drv_pci_device *pci);
+static int xe_suspend(struct drv_pci_device *pci);
+static int xe_resume(struct drv_pci_device *pci);
+
+/*
+ * The attach table, filled from the platform's product list when the
+ * driver registers.  PCI keeps a pointer to it for the kernel's lifetime.
+ */
+static struct drv_pci_id xe_identifiers[XE_PCI_PRODUCTS_MAX];
+
+/*
+ * The driver PCI binds the products to.  It lives for the kernel's
+ * lifetime; its product count is set when the driver registers.
+ */
+static struct drv_pci_driver xe_driver = {
+	"xe",
+	xe_identifiers,
+	0U,
+	NULL,
+	xe_attach,
+	xe_detach,
+	xe_shutdown,
+	xe_suspend,
+	xe_resume,
+	{ 0U, 0U, 0U, 0U }
+};
+
+/*
+ * Registers the xe PCI driver for the graphics devices it covers.
+ *
+ * Lunar Lake, Meteor Lake and Arrow Lake integrated graphics are matched.
+ * A matched device whose IP versions the driver does not drive yet says so
+ * in its start log and is left to the firmware.
+ */
+int
+drv_pci_xe_driver_register(void)
+{
+	uint16_t products[XE_PCI_PRODUCTS_MAX];
+	size_t count;
+	size_t index;
+	int error;
+
+	/* Builds the attach table from the platform's products. */
+	count = drv_xe_platform_products(products, XE_PCI_PRODUCTS_MAX);
+	if (count > XE_PCI_PRODUCTS_MAX)
+		return ENOSPC;
+
+	for (index = 0U; index < count; index++) {
+		xe_identifiers[index].vendor = XE_PCI_VENDOR_INTEL;
+		xe_identifiers[index].device = products[index];
+		xe_identifiers[index].subvendor = DRV_PCI_ANY_ID;
+		xe_identifiers[index].subdevice = DRV_PCI_ANY_ID;
+		xe_identifiers[index].class_code = 0U;
+		xe_identifiers[index].class_mask = 0U;
+		xe_identifiers[index].driver_data = 0U;
+	}
+
+	xe_driver.id_count = count;
+
+	/* Offers root the start of the devices the driver holds. */
+	drv_xe_device_start_ops_install();
+
+	/* Hands probing, binding and the device lifecycle to PCI. */
+	error = drv_pci_driver_register(&xe_driver);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: matching devices are attached during PCI scanning. */
+	return 0;
+}
+
+/* Creates the device state of a matched function and registers it for its start. */
+static int
+xe_attach(
+	struct drv_pci_device *pci,
+	const struct drv_pci_id *id)
+{
+	struct xe_device *device;
+	uint16_t product;
+	enum xe_family family;
+	int error;
+
+	UNUSED_PARAMETER(id);
+
+	/* The product names the family; the table holds only xe's products. */
+	product = drv_pci_device_product(pci);
+	family = drv_xe_platform_family(product);
+	if (family == XE_FAMILY_NONE)
+		return ENODEV;
+
+	/* Allocates the device state before any hardware is touched. */
+	device = kern_calloc(1U, sizeof(*device));
+	if (device == NULL)
+		return ENOMEM;
+
+	/* Records the identity so every later log names the device. */
+	device->pci = pci;
+	device->product = product;
+	device->revision = drv_pci_device_revision(pci);
+	device->family = family;
+	device->family_info = drv_xe_platform_family_info(family);
+	device->stage = "attach";
+	spin_init(&device->interrupt_lock, LOCK_RANK_DEVICE, "xe interrupts");
+
+	/* Makes the device state PCI's to hand back at detach. */
+	error = drv_pci_device_set_driver_data(pci, device);
+	if (error != 0) {
+		kern_free(device);
+		return error;
+	}
+
+	kern_logf("xe: device 8086:%04x rev %02x (%s) attached\n",
+	    (unsigned)device->product,
+	    (unsigned)device->revision,
+	    device->family_info->name);
+
+	/* Defers the bring-up to a context where it may sleep and wait. */
+	drv_xe_device_schedule_start(device);
+
+	/* Succeeded: the device is registered and starts once the kernel is ready. */
+	return 0;
+}
+
+/* Stops the device and frees its state. */
+static int
+xe_detach(
+	struct drv_pci_device *pci,
+	unsigned flags)
+{
+	struct xe_device *device;
+	int error;
+
+	UNUSED_PARAMETER(flags);
+
+	/* An attach that already cleaned up has nothing left to detach. */
+	device = drv_pci_device_driver_data(pci);
+	if (device == NULL)
+		return 0;
+
+	/* Withdraws a pending start and gives back what the start took. */
+	error = drv_xe_device_stop(device);
+	if (error != 0)
+		return error;
+
+	/* Removes PCI's pointer before the state goes away. */
+	error = drv_pci_device_set_driver_data(pci, NULL);
+	if (error != 0)
+		return error;
+
+	kern_free(device);
+
+	/* Succeeded: PCI may clear the driver binding. */
+	return 0;
+}
+
+/*
+ * Prepares the device for the machine going down.  The driver loads no
+ * microcontroller firmware yet and changes nothing the firmware's display
+ * depends on, so there is nothing to undo.
+ */
+static void
+xe_shutdown(
+	struct drv_pci_device *pci)
+{
+	UNUSED_PARAMETER(pci);
+}
+
+/*
+ * Suspends the device for S0 idle.  The driver keeps no hardware state yet
+ * that the device would lose, so the device may go to D3hot as it is.
+ */
+static int
+xe_suspend(
+	struct drv_pci_device *pci)
+{
+	UNUSED_PARAMETER(pci);
+
+	/* Succeeded: nothing to keep. */
+	return 0;
+}
+
+/* Resumes the device after S0 idle; nothing was kept, so nothing comes back. */
+static int
+xe_resume(
+	struct drv_pci_device *pci)
+{
+	UNUSED_PARAMETER(pci);
+
+	/* Succeeded: nothing to restore. */
+	return 0;
+}

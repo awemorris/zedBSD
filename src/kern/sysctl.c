@@ -59,6 +59,9 @@ static const char kern_osversion[] = ZEDBSD_OS_NAME " " ZEDBSD_VERSION;
 
 #define SYSCTL_NAME_MAX 64U
 
+/* The most drivers whose held devices hw.gpu.start answers for. */
+#define GPU_START_DRIVERS_MAX	4U
+
 struct sysctl_leaf {
 	int oid[3];
 	unsigned oidlen;
@@ -95,6 +98,11 @@ static const struct sysctl_leaf leaves[] = {
 #endif
 	{{ CTL_NET, NET_TCPSTATS, 0 }, 2, "net.tcpstats"},
 	{{ CTL_NET, NET_TCP, NET_TCP_CONGESTION }, 3, "net.tcp.congestion"},
+	{{ CTL_NET, NET_TCP, NET_TCP_RACK }, 3, "net.tcp.rack"},
+	{{ CTL_NET, NET_TCP, NET_TCP_FRTO }, 3, "net.tcp.frto"},
+#if CONFIG_TCP_TEST_LOSS
+	{{ CTL_NET, NET_TCP, NET_TCP_TEST_LOSS }, 3, "net.tcp.test_loss"},
+#endif
 	{{ CTL_VFS, VFS_BUFCACHE, VFS_BUFCACHE_MAX_BYTES }, 3,
 	 "vfs.bufcache.max_bytes"},
 	{{ CTL_VFS, VFS_BUFCACHE, VFS_BUFCACHE_CURRENT_BYTES }, 3,
@@ -127,14 +135,16 @@ static struct spinlock hostname_lock;
 static atomic_uint_t gpu_attaching;
 
 /*
- * The operations behind hw.gpu.start, or NULL while no driver offers a
- * start root can ask for.
+ * The operations behind hw.gpu.start, one table per driver that offers a
+ * start root can ask for, and how many of the slots are used.
  *
- * A driver installs them once on the boot thread while it registers, before
- * user space runs, so a sysctl call never sees the pointer change.  They
- * stay for the whole kernel lifetime.
+ * Each driver adds its table once on the boot thread while it registers,
+ * before user space runs, so a sysctl call never sees the list change.  The
+ * tables stay for the whole kernel lifetime; zero used slots means no driver
+ * holds devices.
  */
-static const struct kern_gpu_start_ops *gpu_start_ops;
+static const struct kern_gpu_start_ops *gpu_start_ops[GPU_START_DRIVERS_MAX];
+static unsigned gpu_start_ops_count;
 
 /*
  * The operations behind hw.tryboot, or NULL on a board without a trial
@@ -145,8 +155,8 @@ static const struct kern_tryboot_ops *tryboot_ops;
 
 /*
  * The function behind hw.gpu.powervr.stages, or NULL without the driver.
- * Installed once on the boot thread before user space runs, like
- * gpu_start_ops.
+ * Installed once on the boot thread before user space runs, like the
+ * tables in gpu_start_ops.
  */
 static kern_gpu_stages_read_t gpu_stages_read;
 
@@ -187,6 +197,10 @@ static int sysctl_cputimes(void *oldp, size_t *oldlenp, const void *newp, size_t
 static int sysctl_diskstats(void *oldp, size_t *oldlenp, const void *newp, size_t newlen);
 static int sysctl_tcpstats(void *oldp, size_t *oldlenp, const void *newp, size_t newlen, int superuser);
 static int sysctl_tcp_congestion(void *oldp, size_t *oldlenp, const void *newp, size_t newlen, int superuser);
+static int sysctl_tcp_switch(int name, void *oldp, size_t *oldlenp, const void *newp, size_t newlen, int superuser);
+#if CONFIG_TCP_TEST_LOSS
+static int sysctl_tcp_test_loss(void *oldp, size_t *oldlenp, const void *newp, size_t newlen, int superuser);
+#endif
 static int sysctl_gputelemetry(void *oldp, size_t *oldlenp, const void *newp, size_t newlen);
 static int sysctl_writeback(const int *name, void *oldp, size_t *oldlenp, const void *newp, size_t newlen, int superuser);
 static int oid_compare(const int *a, unsigned alen, const int *b, unsigned blen);
@@ -325,14 +339,30 @@ kern_usb_trace(
 }
 
 /*
- * Installs the operations behind hw.gpu.start.
+ * Adds a driver's operations to those behind hw.gpu.start.
  */
 void
 kern_gpu_start_ops_set(
 	const struct kern_gpu_start_ops *ops)
 {
+	unsigned index;
+
+	/* A driver that registers twice keeps its one place. */
+	for (index = 0U; index < gpu_start_ops_count; index++) {
+		if (gpu_start_ops[index] == ops)
+			return;
+	}
+
+	/* A driver past the limit is left out; its devices then start by themselves only. */
+	if (gpu_start_ops_count >= GPU_START_DRIVERS_MAX) {
+		kern_logf("sysctl: hw.gpu.start: more than %u drivers hold devices; one is left out\n",
+		    GPU_START_DRIVERS_MAX);
+		return;
+	}
+
 	/* Publishes the driver's operations for every later sysctl call. */
-	gpu_start_ops = ops;
+	gpu_start_ops[gpu_start_ops_count] = ops;
+	gpu_start_ops_count++;
 }
 
 /*
@@ -475,6 +505,21 @@ kern_sysctl(
 		error = sysctl_tcp_congestion(oldp, oldlenp, newp, newlen, superuser);
 		return error;
 	}
+
+	/* Reports or sets one of TCP's switches. */
+	if (namelen == 3 && name[0] == CTL_NET && name[1] == NET_TCP &&
+	    (name[2] == NET_TCP_RACK || name[2] == NET_TCP_FRTO)) {
+		error = sysctl_tcp_switch(name[2], oldp, oldlenp, newp, newlen, superuser);
+		return error;
+	}
+
+#if CONFIG_TCP_TEST_LOSS
+	/* Reports or sets a test kernel's TCP loss rule. */
+	if (namelen == 3 && name[0] == CTL_NET && name[1] == NET_TCP && name[2] == NET_TCP_TEST_LOSS) {
+		error = sysctl_tcp_test_loss(oldp, oldlenp, newp, newlen, superuser);
+		return error;
+	}
+#endif
 
 	/* Reports each GPU's work as its driver keeps it. */
 	if (namelen == 2 && name[0] == CTL_HW && name[1] == HW_GPUTELEMETRY) {
@@ -1125,6 +1170,101 @@ sysctl_tcp_congestion(
 }
 
 /*
+ * Reports or sets one of TCP's switches (net.tcp.rack and the like): a
+ * uint32_t of 0 or 1, set by the superuser.
+ */
+static int
+sysctl_tcp_switch(
+	int name,
+	void *oldp,
+	size_t *oldlenp,
+	const void *newp,
+	size_t newlen,
+	int superuser)
+{
+	uint32_t value;
+	unsigned current;
+	int error;
+
+	/* A length without a value asks for nothing that can be written. */
+	if (newp == NULL && newlen != 0)
+		return EINVAL;
+
+	/* Sets the switch. */
+	if (newp != NULL) {
+		/* Only the superuser changes TCP for every connection. */
+		if (!superuser)
+			return EPERM;
+
+		/* A whole value. */
+		if (newlen != sizeof(value))
+			return EINVAL;
+		kern_memcpy(&value, newp, sizeof(value));
+		error = tcp_switch_set((unsigned)name, value);
+		if (error != 0)
+			return error;
+	}
+
+	/* Reports the switch as it stands. */
+	error = tcp_switch_get((unsigned)name, &current);
+	if (error != 0)
+		return error;
+	value = current;
+	error = sysctl_output(oldp, oldlenp, &value, sizeof(value));
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the switch is reported. */
+	return 0;
+}
+
+#if CONFIG_TCP_TEST_LOSS
+/*
+ * Reports or sets a test kernel's TCP loss rule (net.tcp.test_loss): a
+ * struct tcp_test_loss of its version, set by the superuser.
+ */
+static int
+sysctl_tcp_test_loss(
+	void *oldp,
+	size_t *oldlenp,
+	const void *newp,
+	size_t newlen,
+	int superuser)
+{
+	struct tcp_test_loss rule;
+	int error;
+
+	/* A length without a value asks for nothing that can be written. */
+	if (newp == NULL && newlen != 0)
+		return EINVAL;
+
+	/* Sets the rule. */
+	if (newp != NULL) {
+		/* Only the superuser makes TCP lose segments. */
+		if (!superuser)
+			return EPERM;
+
+		/* A whole rule. */
+		if (newlen != sizeof(rule))
+			return EINVAL;
+		kern_memcpy(&rule, newp, sizeof(rule));
+		error = tcp_test_loss_set(&rule);
+		if (error != 0)
+			return error;
+	}
+
+	/* Reports the rule in force with its counts. */
+	tcp_test_loss_get(&rule);
+	error = sysctl_output(oldp, oldlenp, &rule, sizeof(rule));
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the rule is reported. */
+	return 0;
+}
+#endif
+
+/*
  * Reads hw.gputelemetry: the header and each listed GPU as its driver reads
  * it.  A GPU whose driver fails to read it is left out.  A
  * buffer too small fails with ENOMEM and the length needed (every listed
@@ -1293,6 +1433,10 @@ sysctl_gpu_start(
 {
 	uint64_t request;
 	uint64_t held;
+	uint64_t driver_held;
+	unsigned index;
+	unsigned started;
+	int first_error;
 	int error;
 
 	/* A length without a value asks for nothing that can be written. */
@@ -1314,20 +1458,41 @@ sysctl_gpu_start(
 		if (request != 1U)
 			return EINVAL;
 
+		/*
+		 * Hands the held devices to the start of each driver that holds
+		 * some.  Every such driver is asked even when an earlier one
+		 * fails, and the first failure is the answer.
+		 */
+		started = 0U;
+		first_error = 0;
+		for (index = 0U; index < gpu_start_ops_count; index++) {
+			/* A driver that holds nothing is not asked. */
+			driver_held = gpu_start_ops[index]->held();
+			if (driver_held == 0U)
+				continue;
+
+			/* Starts this driver's held devices. */
+			started++;
+			error = gpu_start_ops[index]->start();
+			if (error != 0 && first_error == 0)
+				first_error = error;
+		}
+
 		/* Without a driver that holds devices there is nothing to start. */
-		if (gpu_start_ops == NULL)
+		if (started == 0U)
 			return ENODEV;
 
-		/* Hands the held devices to the driver's start. */
-		error = gpu_start_ops->start();
-		if (error != 0)
-			return error;
+		/* Reports the first driver's refusal. */
+		if (first_error != 0)
+			return first_error;
 	}
 
-	/* Counts the devices still held; without a driver none is. */
+	/* Counts the devices still held by every driver; without a driver none is. */
 	held = 0U;
-	if (gpu_start_ops != NULL)
-		held = gpu_start_ops->held();
+	for (index = 0U; index < gpu_start_ops_count; index++) {
+		driver_held = gpu_start_ops[index]->held();
+		held += driver_held;
+	}
 
 	/* Reports the count to a caller that asked for it. */
 	error = sysctl_output(oldp, oldlenp, &held, sizeof(held));
