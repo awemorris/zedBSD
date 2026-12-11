@@ -7,20 +7,25 @@
 
 /*
  * Host test of the xe driver's Xe2 code generator (compiler/compile.c):
- * compiles one compute SPIR-V module, checks the kernel's shape and writes
- * its EU code for a disassembler; or checks the integer division's
- * arithmetic on the host.
+ * compiles one compute, vertex or fragment SPIR-V module, checks the
+ * kernel's shape and writes its EU code for a disassembler; or checks the
+ * integer division's arithmetic on the host.
  *
- *   host-xe-compile-test FILE.spv OUT.bin     compiles, checks and writes the kernel
- *   host-xe-compile-test -refuse FILE.spv     expects the module to be refused
+ *   host-xe-compile-test [-vertex|-fragment] FILE.spv OUT.bin
+ *                                             compiles, checks and writes the kernel
+ *   host-xe-compile-test -refuse [-vertex|-fragment] FILE.spv
+ *                                             expects the module to be refused
  *   host-xe-compile-test -divide              runs the division's steps in C over many operands
  *
  * The checks of a kernel, each printed as a line the script reads:
  *   - every instruction is whole (sixteen bytes) and the last one is the
- *     end of the thread, sent to the message gateway outside the mask;
+ *     end of the thread: a compute thread's sent to the message gateway
+ *     outside the mask, a vertex thread's to the URB, a fragment thread's
+ *     render-target write to the render cache;
  *   - no SEND but the last ends the thread;
- *   - the binary describes the workgroup: sixteen channels to a thread,
- *     the threads of a group, the push data and the thread's own data.
+ *   - a compute binary describes the workgroup: sixteen channels to a
+ *     thread, the threads of a group, the push data and the thread's own
+ *     data; a vertex or fragment binary its push data's register.
  *
  * Nothing in this file is evidence about GPU execution: the encoding is
  * judged by Mesa's Xe2 disassembler and assembler (the script), and the
@@ -55,9 +60,12 @@ kern_free(
 
 /* The SEND opcode, its end-of-thread bit, and the message gateway. */
 #define TEST_OP_SEND		0x31U
+#define TEST_OP_SENDC		0x32U
 #define TEST_EOT_BIT		34U
 #define TEST_NO_MASK_BIT	31U
 #define TEST_SFID_GATEWAY	3U
+#define TEST_SFID_RENDER_CACHE	5U
+#define TEST_SFID_URB		6U
 
 static uint32_t *test_read(const char *path, size_t *words);
 static uint32_t test_bit(const uint32_t *inst, unsigned bit);
@@ -78,25 +86,36 @@ main(
 	const char *path;
 	uint32_t *code;
 	size_t words;
+	enum drv_gpu_shader_stage stage;
 	int refuse;
 	int error;
+	int arg;
 	FILE *file;
 
 	/* The division's arithmetic needs no module. */
 	if (argc == 2 && strcmp(argv[1], "-divide") == 0)
 		return test_divide();
 
-	/* The mode, the module and the output. */
+	/* The mode, the stage, the module and the output. */
 	refuse = 0;
-	if (argc == 3 && strcmp(argv[1], "-refuse") == 0) {
+	arg = 1;
+	if (arg < argc && strcmp(argv[arg], "-refuse") == 0) {
 		refuse = 1;
-		path = argv[2];
-	} else if (argc == 3) {
-		path = argv[1];
-	} else {
-		fprintf(stderr, "usage: host-xe-compile-test FILE.spv OUT.bin | -refuse FILE.spv | -divide\n");
+		arg++;
+	}
+	stage = DRV_GPU_STAGE_COMPUTE;
+	if (arg < argc && strcmp(argv[arg], "-vertex") == 0) {
+		stage = DRV_GPU_STAGE_VERTEX;
+		arg++;
+	} else if (arg < argc && strcmp(argv[arg], "-fragment") == 0) {
+		stage = DRV_GPU_STAGE_FRAGMENT;
+		arg++;
+	}
+	if (arg + 2 - refuse != argc) {
+		fprintf(stderr, "usage: host-xe-compile-test [-vertex|-fragment] FILE.spv OUT.bin | -refuse [-vertex|-fragment] FILE.spv | -divide\n");
 		return 2;
 	}
+	path = argv[arg];
 
 	/* Reads the module. */
 	code = test_read(path, &words);
@@ -105,9 +124,9 @@ main(
 		return 1;
 	}
 
-	/* Parses it as a compute shader with the backend's features. */
+	/* Parses it as a shader of the stage with the backend's features. */
 	memset(&diagnostic, 0, sizeof(diagnostic));
-	error = drv_gpu_shader_parse_features(code, words, DRV_GPU_STAGE_COMPUTE, XE_SHADER_SPIRV_FEATURES, &ir, &diagnostic);
+	error = drv_gpu_shader_parse_features(code, words, stage, XE_SHADER_SPIRV_FEATURES, &ir, &diagnostic);
 
 	/* A module that must be refused passes when the parser or the compiler refuses it. */
 	if (refuse != 0) {
@@ -141,13 +160,23 @@ main(
 		return 1;
 
 	/* Writes the kernel for the disassembler. */
-	file = fopen(argv[2], "wb");
+	file = fopen(argv[arg + 1], "wb");
 	if (file == NULL)
 		return 1;
 	fwrite(binary->code, 1U, binary->code_bytes, file);
 	fclose(file);
 
 	/* Reports the layout. */
+	if (stage != DRV_GPU_STAGE_COMPUTE) {
+		printf("%s: %u instructions; push %u registers from r%u (constants %u bytes, %u blocks), %u inputs, %u varyings, %u samplers, kill %u, dual %u, depth %u, omask %u\n",
+		       path, binary->code_bytes / 16U, binary->push_regs, binary->dispatch_grf_start, binary->push_constant_bytes,
+		       binary->block_count, binary->input_count, binary->varying_count, binary->sampler_count, binary->uses_kill,
+		       binary->dual_source, binary->writes_depth, binary->writes_sample_mask);
+		drv_xe_shader_binary_free(binary);
+		drv_gpu_shader_ir_free(ir);
+		free(code);
+		return 0;
+	}
 	printf("%s: %u instructions; push %u registers (constants %u bytes, %u blocks), per-thread %u, %u threads of %u, grf %u, shared %u, barrier %u\n",
 	       path, binary->code_bytes / 16U, binary->push_regs, binary->push_constant_bytes, binary->block_count,
 	       binary->per_thread_regs, binary->group_threads, binary->simd, binary->grf_used, binary->shared_bytes,
@@ -229,14 +258,26 @@ test_check_kernel(
 	/* Only the last instruction ends the thread. */
 	for (index = 0U; index + 1U < count; index++) {
 		inst = binary->code + 4U * index;
-		if ((inst[0] & 0x7fU) == TEST_OP_SEND && test_bit(inst, TEST_EOT_BIT) != 0U) {
+		if (((inst[0] & 0x7fU) == TEST_OP_SEND || (inst[0] & 0x7fU) == TEST_OP_SENDC) && test_bit(inst, TEST_EOT_BIT) != 0U) {
 			printf("%s: FAIL instruction %u ends the thread early\n", path, index);
 			return 1;
 		}
 	}
 
-	/* The last one is the end, to the gateway, outside the mask. */
+	/* A vertex thread ends with a URB write, a fragment thread with a render-target write. */
 	inst = binary->code + 4U * (count - 1U);
+	if (binary->stage != DRV_GPU_STAGE_COMPUTE) {
+		if (((inst[0] & 0x7fU) != TEST_OP_SEND && (inst[0] & 0x7fU) != TEST_OP_SENDC) || test_bit(inst, TEST_EOT_BIT) == 0U ||
+		    ((inst[2] >> 28) & 0xfU) != (binary->stage == DRV_GPU_STAGE_VERTEX ? TEST_SFID_URB : TEST_SFID_RENDER_CACHE) ||
+		    binary->simd != 16U || binary->dispatch_grf_start == 0U) {
+			printf("%s: FAIL the kernel does not end with its output message\n", path);
+			return 1;
+		}
+		printf("%s: ends with its output message\n", path);
+		return 0;
+	}
+
+	/* The last one is the end, to the gateway, outside the mask. */
 	if ((inst[0] & 0x7fU) != TEST_OP_SEND ||
 	    test_bit(inst, TEST_EOT_BIT) == 0U ||
 	    test_bit(inst, TEST_NO_MASK_BIT) == 0U ||

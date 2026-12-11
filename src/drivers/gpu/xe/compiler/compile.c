@@ -19,8 +19,9 @@
  * read as a signed integer.
  *
  * A shader whose values do not fit the registers at once is refused
- * (ENOTSUP); nothing is moved to scratch memory.  The compute stage is the
- * one lowered (compile-compute.inc); the other stages are refused.
+ * (ENOTSUP); nothing is moved to scratch memory.  The compute stage
+ * (compile-compute.inc), the vertex and the fragment stage
+ * (compile-graphics.inc) are lowered; the geometry stage is refused.
  *
  * Memory is reached through the load/store cache (LSC): a storage buffer or
  * a pulled uniform block by a flat 64-bit address per channel, shared memory
@@ -65,6 +66,7 @@
  *                and high word interleaved (channel n's at bytes 8 n .. 8 n + 7),
  *                one register of data or reply.
  * Compute:       compile-compute.inc.
+ * Vertex, fragment: compile-graphics.inc.
  */
 
 /* The bytes of one general register. */
@@ -200,10 +202,52 @@ struct xe_compile_state {
 	 */
 	uint32_t per_thread_grf;
 	uint32_t per_thread_regs;
+
+	/*
+	 * Vertex and fragment: the input locations read and the varying
+	 * locations written, ascending, and the first register of the
+	 * attributes (vertex) or of the inputs' setup data (fragment).
+	 */
+	uint32_t inputs[XE_SHADER_MAX_INPUTS];
+	uint32_t input_count;
+	uint32_t varyings[XE_SHADER_MAX_INPUTS];
+	uint32_t varying_count;
+	uint32_t input_grf;
+
+	/*
+	 * Vertex: the first register of the staged VUE; or, for a shader whose
+	 * staged VUE would leave too few registers to its values, nonzero
+	 * direct_vue: each store goes to the URB as it runs.
+	 */
+	uint32_t vue_grf;
+	uint8_t direct_vue;
+
+	/*
+	 * Fragment: the colour locations stored (bit n for location n), and
+	 * what else the kernel stores, reads or does (see struct
+	 * xe_shader_binary).
+	 */
+	uint32_t fs_outputs;
+	uint8_t uses_kill;
+	uint8_t uses_second_color;
+	uint8_t writes_depth;
+	uint8_t writes_sample_mask;
+	uint8_t writes_point_size;
+	uint8_t uses_linear;
+	uint8_t uses_depth;
+	uint8_t uses_w;
+	uint8_t uses_coverage_mask;
+
+	/* Fragment: the payload registers of what the kernel reads beyond the perspective barycentrics. */
+	uint32_t fs_linear_grf;
+	uint32_t fs_depth_grf;
+	uint32_t fs_w_grf;
+	uint32_t fs_coverage_grf;
 };
 
 static int xe_compile_attempt(struct xe_compile_state *state);
 static uint32_t xe_compile_operands(const struct drv_gpu_shader_ir_inst *inst);
+static uint32_t xe_compile_source(const struct drv_gpu_shader_ir_inst *inst, uint32_t index);
 static uint32_t xe_compile_results(const struct drv_gpu_shader_ir_inst *inst);
 static int xe_compile_liveness(struct xe_compile_state *state);
 static void xe_compile_widen_loops(struct xe_compile_state *state, const struct xe_compile_loop *loops, uint32_t loop_count);
@@ -261,6 +305,31 @@ static void xe_compile_barrier(struct xe_compile_state *state, const struct drv_
 static uint32_t xe_compile_group_threads(const struct xe_compile_state *state);
 static void xe_compile_terminate_compute(struct xe_compile_state *state);
 static void xe_compile_describe_compute(const struct xe_compile_state *state, struct xe_shader_binary *binary);
+static void xe_compile_graphics_interface(struct xe_compile_state *state);
+static void xe_compile_note(struct xe_compile_state *state, uint32_t *list, uint32_t *count, uint32_t location);
+static int xe_compile_rank(const uint32_t *list, uint32_t count, uint32_t location, uint32_t *rank);
+static int xe_compile_input_flat(const struct xe_compile_state *state, uint32_t location);
+static int xe_compile_input_linear(const struct xe_compile_state *state, uint32_t location);
+static uint32_t xe_compile_fs_outputs(const struct xe_compile_state *state);
+static void xe_compile_graphics_prologue(struct xe_compile_state *state);
+static void xe_compile_vue_written(const struct xe_compile_state *state, uint8_t written[COMPILE_MAX_GRF + 1U]);
+static void xe_compile_load_input(struct xe_compile_state *state, const struct drv_gpu_shader_ir_inst *inst);
+static void xe_compile_frag_coord(struct xe_compile_state *state, const struct drv_gpu_shader_ir_inst *inst);
+static void xe_compile_store_output(struct xe_compile_state *state, const struct drv_gpu_shader_ir_inst *inst);
+static void xe_compile_kill(struct xe_compile_state *state, const struct drv_gpu_shader_ir_inst *inst);
+static int xe_compile_sampler_index(const struct xe_compile_state *state, const struct drv_gpu_shader_ir_inst *inst, uint32_t *sampler);
+static void xe_compile_sample(struct xe_compile_state *state, const struct drv_gpu_shader_ir_inst *inst);
+static void xe_compile_texture(struct xe_compile_state *state, const struct drv_gpu_shader_ir_inst *inst);
+static uint32_t xe_compile_reply(struct xe_compile_state *state, const struct drv_gpu_shader_ir_inst *inst);
+static void xe_compile_sampler_send(struct xe_compile_state *state, uint32_t dst, uint32_t payload, uint32_t length, uint32_t header, uint32_t message, uint32_t sampler);
+static void xe_compile_sampler_header(struct xe_compile_state *state, uint32_t header_grf, uint32_t bits);
+static void xe_compile_derivative(struct xe_compile_state *state, const struct drv_gpu_shader_ir_inst *inst);
+static void xe_compile_terminate_vertex(struct xe_compile_state *state);
+static void xe_compile_urb_write(struct xe_compile_state *state, uint32_t slot, uint32_t count, uint32_t mask, uint32_t data, uint32_t address, int end_of_thread);
+static void xe_compile_direct_vue_prologue(struct xe_compile_state *state);
+static void xe_compile_terminate_fragment(struct xe_compile_state *state);
+static void xe_compile_rt_write(struct xe_compile_state *state, uint32_t location, uint32_t payload, uint32_t second, uint32_t length, uint32_t extended, int last);
+static void xe_compile_describe_graphics(const struct xe_compile_state *state, struct xe_shader_binary *binary);
 
 /*
  * Compiles one shader IR into an Xe2 EU binary.
@@ -542,6 +611,9 @@ xe_compile_operands(
 	case DRV_GPU_IR_SAMPLE_BIAS:
 	case DRV_GPU_IR_SAMPLE_LOD:
 		return 3U;
+	case DRV_GPU_IR_TEXTURE:
+		/* A texture message reads its run of parameters. */
+		return inst->src[1];
 
 	case DRV_GPU_IR_STORE_STORAGE:
 	case DRV_GPU_IR_STORE_SHARED:
@@ -554,6 +626,23 @@ xe_compile_operands(
 
 	/* Constants, loads, loop starts and the operations no stage here lowers read no value. */
 	return 0U;
+}
+
+/*
+ * Returns the value an instruction reads as its index-th source: src[index],
+ * or for a texture message the index-th value of its run.
+ */
+static uint32_t
+xe_compile_source(
+	const struct drv_gpu_shader_ir_inst *inst,
+	uint32_t index)
+{
+	/* A texture message's parameters are consecutive values from src[0]. */
+	if (inst->op == DRV_GPU_IR_TEXTURE)
+		return inst->src[0] + index;
+
+	/* Succeeded: any other instruction names each source. */
+	return inst->src[index];
 }
 
 /* Returns how many consecutive values an instruction defines from its dst. */
@@ -647,7 +736,7 @@ xe_compile_liveness(
 		/* Notes this instruction as the latest reader of each value it reads. */
 		source_count = xe_compile_operands(inst);
 		for (source = 0U; source < source_count; source++) {
-			value = inst->src[source];
+			value = xe_compile_source(inst, source);
 			if (value < ir->value_count)
 				state->last_use[value] = index;
 		}
@@ -890,7 +979,7 @@ xe_compile_release(
 	/* Frees each source whose last reader this is. */
 	sources = xe_compile_operands(inst);
 	for (source = 0U; source < sources; source++) {
-		value = inst->src[source];
+		value = xe_compile_source(inst, source);
 		if (value < state->ir->value_count &&
 		    state->last_use[value] == state->index &&
 		    state->value_grf[value] != COMPILE_NO_GRF)
@@ -951,6 +1040,35 @@ xe_compile_instruction(
 
 	case DRV_GPU_IR_LOAD_PUSH:
 		xe_compile_load_push(state, inst);
+		break;
+
+	case DRV_GPU_IR_LOAD_INPUT:
+		xe_compile_load_input(state, inst);
+		break;
+
+	case DRV_GPU_IR_STORE_OUTPUT:
+		xe_compile_store_output(state, inst);
+		break;
+
+	case DRV_GPU_IR_KILL:
+		xe_compile_kill(state, inst);
+		break;
+
+	case DRV_GPU_IR_SAMPLE:
+	case DRV_GPU_IR_SAMPLE_BIAS:
+	case DRV_GPU_IR_SAMPLE_LOD:
+		xe_compile_sample(state, inst);
+		break;
+
+	case DRV_GPU_IR_TEXTURE:
+		xe_compile_texture(state, inst);
+		break;
+
+	case DRV_GPU_IR_DDX:
+	case DRV_GPU_IR_DDX_FINE:
+	case DRV_GPU_IR_DDY:
+	case DRV_GPU_IR_DDY_FINE:
+		xe_compile_derivative(state, inst);
 		break;
 
 	case DRV_GPU_IR_LOAD_UBO:
@@ -2337,13 +2455,17 @@ xe_compile_interface(
 	if (state->unsupported != 0)
 		return;
 
-	/* The stage's payload. */
+	/* The stage's payload; a geometry shader is not lowered. */
 	if (state->ir->stage == DRV_GPU_STAGE_COMPUTE) {
 		xe_compile_compute_interface(state);
+	} else if (state->ir->stage == DRV_GPU_STAGE_VERTEX || state->ir->stage == DRV_GPU_STAGE_FRAGMENT) {
+		xe_compile_graphics_interface(state);
 	} else {
 		state->unsupported = 1;
 		return;
 	}
+	if (state->unsupported != 0)
+		return;
 
 	/* A payload that leaves no value register runs out of registers. */
 	if (state->first_value_grf > state->last_value_grf)
@@ -2474,9 +2596,12 @@ static void
 xe_compile_prologue(
 	struct xe_compile_state *state)
 {
-	/* A compute thread reads its push data and its own data. */
-	if (state->ir->stage == DRV_GPU_STAGE_COMPUTE)
+	/* A compute thread reads its push data and its own data; a vertex or fragment thread readies its outputs. */
+	if (state->ir->stage == DRV_GPU_STAGE_COMPUTE) {
 		xe_compile_compute_prologue(state);
+	} else {
+		xe_compile_graphics_prologue(state);
+	}
 }
 
 /* Emits the end of the thread. */
@@ -2484,9 +2609,14 @@ static void
 xe_compile_terminate(
 	struct xe_compile_state *state)
 {
-	/* A compute thread has nothing to write out. */
-	if (state->ir->stage == DRV_GPU_STAGE_COMPUTE)
+	/* A compute thread has nothing to write out; a vertex thread writes its VUE, a fragment thread its colours. */
+	if (state->ir->stage == DRV_GPU_STAGE_COMPUTE) {
 		xe_compile_terminate_compute(state);
+	} else if (state->ir->stage == DRV_GPU_STAGE_VERTEX) {
+		xe_compile_terminate_vertex(state);
+	} else {
+		xe_compile_terminate_fragment(state);
+	}
 }
 
 /* Records in the binary what a dispatch has to program around the kernel. */
@@ -2498,8 +2628,8 @@ xe_compile_describe(
 	const struct drv_gpu_shader_ir_uniform *uniform;
 	uint32_t block;
 
-	/* The registers and the push data. */
-	binary->grf_used = state->grf_high;
+	/* The registers -- every thread ends from r127 -- and the push data. */
+	binary->grf_used = COMPILE_MAX_GRF + 1U;
 	binary->push_regs = state->push_regs;
 	binary->push_constant_bytes = state->push_constant_bytes;
 
@@ -2517,10 +2647,16 @@ xe_compile_describe(
 		binary->blocks[block].pulled = state->block_pulled[block];
 	}
 
-	/* A compute shader has a workgroup. */
-	if (state->ir->stage == DRV_GPU_STAGE_COMPUTE)
+	/* A compute shader has a workgroup; a vertex or fragment shader its interface. */
+	if (state->ir->stage == DRV_GPU_STAGE_COMPUTE) {
 		xe_compile_describe_compute(state, binary);
+	} else {
+		xe_compile_describe_graphics(state, binary);
+	}
 }
 
 /* The compute part of the code generator. */
 #include "compile-compute.inc"
+
+/* The vertex and fragment part of the code generator. */
+#include "compile-graphics.inc"

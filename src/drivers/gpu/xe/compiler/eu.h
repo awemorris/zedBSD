@@ -203,6 +203,7 @@ struct xe_eu_reg drv_xe_eu_null(void);
 void drv_xe_eu_mov(struct xe_eu_buf *buffer, struct xe_eu_reg dst, struct xe_eu_reg src);
 void drv_xe_eu_mov_all(struct xe_eu_buf *buffer, struct xe_eu_reg dst, struct xe_eu_reg src);
 void drv_xe_eu_mov_scalar(struct xe_eu_buf *buffer, struct xe_eu_reg dst, struct xe_eu_reg src);
+void drv_xe_eu_mov_four(struct xe_eu_buf *buffer, struct xe_eu_reg dst, struct xe_eu_reg src);
 void drv_xe_eu_alu1(struct xe_eu_buf *buffer, enum xe_eu_unary op, struct xe_eu_reg dst, struct xe_eu_reg src);
 void drv_xe_eu_alu2(struct xe_eu_buf *buffer, enum xe_eu_alu op, struct xe_eu_reg dst, struct xe_eu_reg src0, struct xe_eu_reg src1);
 void drv_xe_eu_alu2_masked(struct xe_eu_buf *buffer, enum xe_eu_flag flag, enum xe_eu_alu op, struct xe_eu_reg dst, struct xe_eu_reg src0, struct xe_eu_reg src1);

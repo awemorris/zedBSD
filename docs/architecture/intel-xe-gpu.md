@@ -151,6 +151,25 @@ IR, one instruction at a time, to Xe2 EU code.
 - **No integer divide.** Xe2's math unit divides no integers, so a division
   or remainder is a float reciprocal estimate corrected in integer
   arithmetic.
+- **Vertex and fragment threads are SIMD16 too, and their push data is
+  pushed.** Unlike a compute thread, the draw's push data arrives in
+  registers, from the register the binary names (`dispatch_grf_start`): after
+  the URB handles for a vertex thread, after the barycentrics and whatever
+  else the kernel asked for (linear barycentrics, source depth and w,
+  coverage mask) for a fragment thread. A vertex attribute follows as four
+  registers; a fragment input's setup data follows at five components to a
+  register. The binary lists the inputs, varyings and sampled images in the
+  order the kernel numbers them, and what the draw must declare (discard,
+  dual source, depth and sample mask written, point size).
+- **Outputs are messages.** A vertex thread writes its VUE (header with the
+  1x1 shading rate, position, varyings) to the URB with LSC stores, two
+  slots at a time; a vertex shader with too many attributes and varyings to
+  stage its VUE writes each stored component directly. A fragment thread
+  writes each colour location with its own render-target write, binding
+  table entry 0 for location 0 and 16 + n for location n; texture n is entry
+  1 + n and sampler n. Derivatives gather the quad's pixels with integer
+  moves first, since Xe2 keeps a float channel's bytes where its source has
+  them.
 
 ---
 
