@@ -773,6 +773,82 @@ drv_intel_wifi_mmio_read_mac(
 }
 
 /*
+ * Reads the station address from two periphery words.
+ *
+ * The words hold the address in the same order as the AX210 family's CSR
+ * words, so the same decoding applies.
+ *
+ * Procedure referenced: Linux 7.2
+ * drivers/net/wireless/intel/iwlwifi/iwl-nvm-parse.c
+ * (iwl_set_hw_address_family_8000 and iwl_flip_hw_address).
+ */
+int
+drv_intel_wifi_mmio_read_mac_prph(
+	struct intel_wifi_mmio *mmio,
+	uint32_t first_address,
+	uint32_t second_address,
+	uint8_t mac_address[IWIFI_MAC_ADDRESS_SIZE],
+	uint32_t raw[2])
+{
+	uint8_t candidate[IWIFI_MAC_ADDRESS_SIZE];
+	uint32_t first;
+	uint32_t second;
+	int result;
+	int unlock_result;
+	int valid;
+
+	/* Refuses an uninitialized state and missing outputs. */
+	valid = iwifi_mmio_valid(mmio);
+	if (!valid || mac_address == NULL || raw == NULL)
+		return INTEL_WIFI_MMIO_INVALID;
+	raw[0] = 0U;
+	raw[1] = 0U;
+
+	/* Holds the device awake for the reads. */
+	first = 0U;
+	second = 0U;
+	result = drv_intel_wifi_mmio_wake_hold(mmio);
+	if (result != INTEL_WIFI_MMIO_OK)
+		return result;
+
+	/* Reads both words. */
+	result = drv_intel_wifi_mmio_prph_read32(mmio, first_address, &first);
+	if (result == INTEL_WIFI_MMIO_OK)
+		result = drv_intel_wifi_mmio_prph_read32(mmio, second_address, &second);
+
+	/* A failed release replaces any other result. */
+	unlock_result = drv_intel_wifi_mmio_wake_release(mmio);
+	if (unlock_result != INTEL_WIFI_MMIO_OK)
+		result = unlock_result;
+
+	/* Decodes the words and refuses an address that is not usable. */
+	kern_memset(candidate, 0, sizeof(candidate));
+	if (result == INTEL_WIFI_MMIO_OK) {
+		iwifi_decode_mac_words(first, second, candidate);
+		valid = iwifi_mac_valid(candidate);
+		if (!valid) {
+			raw[0] = first;
+			raw[1] = second;
+			result = INTEL_WIFI_MMIO_INVALID;
+		}
+	}
+
+	/* Publishes a usable address and clears the temporaries. */
+	if (result == INTEL_WIFI_MMIO_OK)
+		kern_memcpy(mac_address, candidate, sizeof(candidate));
+	iwifi_scrub(candidate, sizeof(candidate));
+	iwifi_scrub(&first, sizeof(first));
+	iwifi_scrub(&second, sizeof(second));
+
+	/* Reports why no address was published. */
+	if (result != INTEL_WIFI_MMIO_OK)
+		return result;
+
+	/* Succeeded: the station address is published. */
+	return INTEL_WIFI_MMIO_OK;
+}
+
+/*
  * Reads one AX210-family PRPH register while NIC ownership is held.
  */
 int

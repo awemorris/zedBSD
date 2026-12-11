@@ -17,8 +17,15 @@
  * families does: the NVM answer, the command-version table, the ALIVE values
  * and the DMA memory of the running image.
  *
- * The coordinator does not bring any image up yet: a run reports that the
- * device cannot be started.
+ * The coordinator brings the initialization image up as far as its ALIVE
+ * notification and the transmit side's start, records what the firmware
+ * reported, and stops the device again; the runtime image is not brought up
+ * yet, so a run that went that far reports UNSUPPORTED.
+ *
+ * Ownership: the coordinator holds the firmware file and the boot memory only
+ * during a run.  A run whose stop failed keeps the boot memory (the device may
+ * still reach it) and leaves the coordinator in STOP_REQUIRED until a cleanup
+ * stops the device and releases it.
  */
 
 #ifndef KERN_DRIVERS_INTEL_WIFI_BOOT_SPLIT_H
@@ -26,23 +33,83 @@
 
 #include <drivers/generic/dma.h>
 
+#include "intel-wifi-boot.h"
 #include "intel-wifi-devices.h"
+#include "intel-wifi-firmware.h"
+#include "intel-wifi-fwapi.h"
+#include "intel-wifi-gen1-dma.h"
+#include "intel-wifi-protocol.h"
 #include "intel-wifi-trans.h"
 
 #include <stddef.h>
 #include <stdint.h>
 
+/*
+ * How long the initialization image may take to report ALIVE after its load,
+ * and the most notifications read while waiting for it.
+ *
+ * Value referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/mvm/fw.c
+ * (MVM_UCODE_ALIVE_TIMEOUT).
+ */
+#define INTEL_WIFI_BOOT_SPLIT_ALIVE_TIMEOUT_US 2000000U
+#define INTEL_WIFI_BOOT_SPLIT_EVENT_LIMIT 64U
+
 /* The results of the two-image coordinator. */
 enum intel_wifi_boot_split_result {
 	INTEL_WIFI_BOOT_SPLIT_OK = 0,
 	INTEL_WIFI_BOOT_SPLIT_INVALID = 1,
-	INTEL_WIFI_BOOT_SPLIT_UNSUPPORTED = 2
+	INTEL_WIFI_BOOT_SPLIT_UNSUPPORTED = 2,
+	INTEL_WIFI_BOOT_SPLIT_FIRMWARE = 3,
+	INTEL_WIFI_BOOT_SPLIT_DMA = 4,
+	INTEL_WIFI_BOOT_SPLIT_TRANSPORT = 5,
+	INTEL_WIFI_BOOT_SPLIT_TIMEOUT = 6,
+	INTEL_WIFI_BOOT_SPLIT_PROTOCOL = 7,
+	INTEL_WIFI_BOOT_SPLIT_IO = 8,
+	INTEL_WIFI_BOOT_SPLIT_STOP_REQUIRED = 9
 };
 
 /* Where the coordinator is. */
 enum intel_wifi_boot_split_state {
 	INTEL_WIFI_BOOT_SPLIT_STATE_IDLE = 0,
-	INTEL_WIFI_BOOT_SPLIT_STATE_READY = 1
+	INTEL_WIFI_BOOT_SPLIT_STATE_READY = 1,
+	INTEL_WIFI_BOOT_SPLIT_STATE_DONE = 2,
+	INTEL_WIFI_BOOT_SPLIT_STATE_STOP_REQUIRED = 3
+};
+
+/* The step of a run, for the log of a failure. */
+enum intel_wifi_boot_split_step {
+	INTEL_WIFI_BOOT_SPLIT_STEP_NONE = 0,
+	INTEL_WIFI_BOOT_SPLIT_STEP_FILES = 1,
+	INTEL_WIFI_BOOT_SPLIT_STEP_API = 2,
+	INTEL_WIFI_BOOT_SPLIT_STEP_EPOCH = 3,
+	INTEL_WIFI_BOOT_SPLIT_STEP_MEMORY = 4,
+	INTEL_WIFI_BOOT_SPLIT_STEP_POWER = 5,
+	INTEL_WIFI_BOOT_SPLIT_STEP_INTERRUPT = 6,
+	INTEL_WIFI_BOOT_SPLIT_STEP_LOAD = 7,
+	INTEL_WIFI_BOOT_SPLIT_STEP_ALIVE = 8,
+	INTEL_WIFI_BOOT_SPLIT_STEP_TX_START = 9,
+	INTEL_WIFI_BOOT_SPLIT_STEP_STOP = 10
+};
+
+/*
+ * What the coordinator needs from the PCI controller.
+ *
+ * receive_epoch_begin, receive_event, interrupt_drain, bus_master_disable
+ * and clock_us keep the contracts of the first-boot coordinator's operations
+ * (intel-wifi-boot.h).  interrupt_bind turns bus mastering on and binds one
+ * MSI vector to the controller's handler for the generation that
+ * receive_epoch_begin admitted; it is transactional: a failure leaves no
+ * vector and bus mastering off.
+ */
+struct intel_wifi_boot_split_ops {
+	int (*receive_epoch_begin)(void *argument, uint32_t generation);
+	int (*interrupt_bind)(void *argument, uint32_t generation);
+	int (*receive_event)(void *argument, uint64_t deadline_us,
+			     uint8_t *bytes, size_t capacity,
+			     struct intel_wifi_boot_received_event *event);
+	int (*interrupt_drain)(void *argument);
+	int (*bus_master_disable)(void *argument);
+	int (*clock_us)(void *argument, uint64_t *time_us);
 };
 
 /*
@@ -52,12 +119,33 @@ enum intel_wifi_boot_split_state {
  * before every bring-up.  The DMA device, the transport and the device row
  * belong to the controller and outlive the instance.  generation starts at
  * the controller's last epoch and advances with every run, skipping zero.
+ *
+ * After a run, alive holds the initialization image's ALIVE when alive_valid
+ * is set, cpu_status the two secure-boot status words read after the wait
+ * for it (when cpu_status_valid is set), failed_step the step that failed
+ * and other_events the notifications that arrived before ALIVE.
  */
 struct intel_wifi_boot_split {
+	const struct intel_wifi_boot_split_ops *ops;
+	void *argument;
 	struct drv_dma_device *dma_device;
 	struct intel_wifi_trans *trans;
 	const struct intel_wifi_device *device;
 	uint32_t generation;
+	struct intel_wifi_firmware_files files;
+	struct intel_wifi_gen1_dma dma;
+	struct intel_wifi_fw_api api;
+	struct intel_wifi_protocol_alive alive;
+	uint32_t cpu_status[2];
+	uint32_t other_events;
+	uint8_t event_bytes[INTEL_WIFI_BOOT_EVENT_CAPACITY];
+	uint8_t files_loaded;
+	uint8_t dma_prepared;
+	uint8_t hardware_touched;
+	uint8_t interrupt_bound;
+	uint8_t alive_valid;
+	uint8_t cpu_status_valid;
+	uint8_t failed_step;
 	uint8_t state;
 	uint8_t last_error;
 };
@@ -65,17 +153,26 @@ struct intel_wifi_boot_split {
 /*
  * Prepares the coordinator for one bring-up of a two-image device.
  *
- * Reports INVALID for a missing object and for a row of another bring-up.
+ * Reports INVALID for a missing object or operation, for a row of another
+ * bring-up, and for a coordinator whose earlier stop is still owed (it keeps
+ * its memory and its state).
  */
-int drv_intel_wifi_boot_split_init(struct intel_wifi_boot_split *split, struct drv_dma_device *dma_device, struct intel_wifi_trans *trans, const struct intel_wifi_device *device, uint32_t generation_seed);
+int drv_intel_wifi_boot_split_init(struct intel_wifi_boot_split *split, const struct intel_wifi_boot_split_ops *ops, void *argument, struct drv_dma_device *dma_device, struct intel_wifi_trans *trans, const struct intel_wifi_device *device, uint32_t generation_seed);
 
 /*
- * Brings both firmware images up.
+ * Brings the initialization image up to its ALIVE and stops the device.
  *
- * Reports INVALID when the coordinator is not prepared, and UNSUPPORTED for
- * every prepared coordinator: no image is brought up and the device is left
- * as it was.
+ * Reports INVALID when the coordinator is not prepared, UNSUPPORTED when the
+ * image reported a healthy ALIVE and the device was stopped again (the
+ * runtime image is not brought up), STOP_REQUIRED when the stop failed, and
+ * otherwise the failure of the step failed_step names, after the stop.
  */
 int drv_intel_wifi_boot_split_run(struct intel_wifi_boot_split *split);
+
+/*
+ * Retries the stop a failed run owes.  Reports OK once the device is stopped
+ * and the boot memory released, and also when nothing is owed.
+ */
+int drv_intel_wifi_boot_split_cleanup(struct intel_wifi_boot_split *split);
 
 #endif

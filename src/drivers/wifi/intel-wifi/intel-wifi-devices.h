@@ -39,6 +39,14 @@
 #define INTEL_WIFI_PCI_REVISION 0x01U
 
 /*
+ * The PCI device number of the 8265 (and of the 8275, which shares it).
+ *
+ * Value referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/pcie/drv.c
+ * (the 8265 entries of the PCI device table).
+ */
+#define INTEL_WIFI_PCI_DEVICE_ID_8265 0x24fdU
+
+/*
  * The wildcards of a row.
  *
  * A field holding one of these matches every value of the identity it names.

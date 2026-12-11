@@ -297,6 +297,7 @@ struct iwifi_pci_controller {
 	unsigned irq_allocated;
 	unsigned irq_established;
 	unsigned receive_enabled;
+	unsigned split_bound;
 	unsigned irq_latched;
 	unsigned boot_initialized;
 	unsigned runtime_initialized;
@@ -408,6 +409,7 @@ static int iwifi_pci_ltr_enabled(struct iwifi_pci_controller *controller, int *e
 static int iwifi_pci_irq(void *argument);
 static int iwifi_pci_receive_epoch_begin(void *argument, uint32_t generation);
 static int iwifi_pci_transport_bind(void *argument, struct intel_wifi_dma_resources *dma, struct intel_wifi_mmio *mmio, struct intel_wifi_trans *trans, uint32_t generation);
+static int iwifi_pci_split_interrupt_bind(void *argument, uint32_t generation);
 static int iwifi_pci_receive_event(void *argument, uint64_t deadline_us, uint8_t *bytes, size_t capacity, struct intel_wifi_boot_received_event *event);
 static int iwifi_pci_publish_pnvm(void *argument, struct intel_wifi_dma_resources *dma);
 static int iwifi_pci_after_alive(void *argument, const struct intel_wifi_protocol_alive *alive);
@@ -506,6 +508,14 @@ static const struct drv_pci_id iwifi_pci_ids[] = {
 		.class_code = IWIFI_PCI_CLASS,
 		.class_mask = IWIFI_PCI_CLASS_MASK,
 	},
+	{
+		.vendor = INTEL_WIFI_PCI_VENDOR_ID,
+		.device = INTEL_WIFI_PCI_DEVICE_ID_8265,
+		.subvendor = DRV_PCI_ANY_ID,
+		.subdevice = DRV_PCI_ANY_ID,
+		.class_code = IWIFI_PCI_CLASS,
+		.class_mask = IWIFI_PCI_CLASS_MASK,
+	},
 };
 
 /* The PCI driver of the Intel Wi-Fi adapters. */
@@ -561,6 +571,15 @@ static const struct intel_wifi_runtime_start_ops iwifi_runtime_start_ops = {
 		 .clock_us = iwifi_pci_clock_us},
 	.wake_hold = iwifi_pci_wake_hold,
 	.wake_release = iwifi_pci_wake_release};
+
+/* What the two-image coordinator calls back into this controller for. */
+static const struct intel_wifi_boot_split_ops iwifi_boot_split_ops = {
+	.receive_epoch_begin = iwifi_pci_receive_epoch_begin,
+	.interrupt_bind = iwifi_pci_split_interrupt_bind,
+	.receive_event = iwifi_pci_receive_event,
+	.interrupt_drain = iwifi_pci_interrupt_drain,
+	.bus_master_disable = iwifi_pci_bus_master_disable,
+	.clock_us = iwifi_pci_clock_us};
 
 /* What the transmit ring calls back into this controller for. */
 static const struct intel_wifi_tx_ring_ops iwifi_tx_ring_ops = {
@@ -1477,12 +1496,15 @@ iwifi_pci_refresh_one(
 	struct iwifi_pci_controller *controller)
 {
 	uint8_t mac_address[IWIFI_MAC_ADDRESS_SIZE];
+	uint32_t raw_address[2];
 	int hardware_attempted;
 	int error;
 	int stop_error;
 
 	/* Starts from a cleared address under the lifecycle lock. */
 	kern_memset(mac_address, 0, sizeof(mac_address));
+	raw_address[0] = 0U;
+	raw_address[1] = 0U;
 	mutex_lock(&controller->lifecycle_lock);
 
 	hardware_attempted = 0;
@@ -1507,7 +1529,22 @@ iwifi_pci_refresh_one(
 		error = drv_intel_wifi_mmio_sw_reset(&controller->mmio);
 	if (error == INTEL_WIFI_MMIO_OK)
 		error = drv_intel_wifi_mmio_apm_init(&controller->mmio);
-	if (error == INTEL_WIFI_MMIO_OK) {
+	if (error == INTEL_WIFI_MMIO_OK &&
+	    controller->model->transport == INTEL_WIFI_TRANS_GEN1) {
+		/* The first generation keeps the fused address in the periphery. */
+		error = drv_intel_wifi_mmio_read_mac_prph(&controller->mmio,
+							  INTEL_WIFI_GEN1_PRPH_WFMP_MAC_0,
+							  INTEL_WIFI_GEN1_PRPH_WFMP_MAC_1,
+							  mac_address,
+							  raw_address);
+		if (error == INTEL_WIFI_MMIO_INVALID) {
+			kern_logf("intel-wifi: no usable station address "
+				   "wfmp=%08x %08x\n",
+				   (unsigned)raw_address[0],
+				   (unsigned)raw_address[1]);
+		}
+	} else if (error == INTEL_WIFI_MMIO_OK) {
+		/* The newer families keep it in the CSR space. */
 		error = drv_intel_wifi_mmio_read_mac(&controller->mmio,
 						      mac_address);
 	}
@@ -2160,6 +2197,18 @@ iwifi_pci_session_stop(
 			result = EIO;
 	}
 
+	/* Retries a two-image stop that was owed. */
+	if (result == 0 &&
+	    controller->boot_split.state ==
+		    INTEL_WIFI_BOOT_SPLIT_STATE_STOP_REQUIRED) {
+		coordinator_result =
+			drv_intel_wifi_boot_split_cleanup(&controller->boot_split);
+
+		/* A failed stop is an I/O failure. */
+		if (coordinator_result != INTEL_WIFI_BOOT_SPLIT_OK)
+			result = EIO;
+	}
+
 	/*
 	 * Drains an interrupt lifetime no coordinator owns any more.  No
 	 * firmware runs in this case, so bus mastering is turned off with it,
@@ -2392,6 +2441,7 @@ iwifi_pci_receive_epoch_begin(
 	controller->receive_enabled = 0U;
 	controller->irq_latched = 0U;
 	controller->active_dma = NULL;
+	controller->split_bound = 0U;
 	kern_memset(controller->last_receive_header, 0,
 	       sizeof(controller->last_receive_header));
 	controller->last_receive_length = 0U;
@@ -2595,6 +2645,136 @@ iwifi_pci_transport_bind(
 	return result;
 }
 
+/*
+ * Binds one MSI vector to the handler for a first-generation boot, with bus
+ * mastering on; a failure leaves no vector and bus mastering off.
+ */
+static int
+iwifi_pci_split_interrupt_bind(
+	void *argument,
+	uint32_t generation)
+{
+	struct iwifi_pci_controller *controller;
+	struct intel_wifi_trans_gen1 *gen1;
+	unsigned count;
+	unsigned long enabled;
+	int disestablish_result;
+	int master_result;
+	int result;
+
+	/* Refuses a missing controller and an unset epoch. */
+	controller = argument;
+	if (controller == NULL || generation == 0U)
+		return -1;
+
+	/* The controller's transport is of the first generation. */
+	gen1 = drv_intel_wifi_trans_gen1_of(&controller->trans);
+	if (gen1 == NULL)
+		return -1;
+
+	/* Requires the epoch to be admitted and no vector to be held. */
+	enabled = spin_lock_irqsave(&controller->interrupt_lock);
+
+	result = 0;
+	if (!controller->receive_enabled ||
+	    controller->hardware_epoch != generation ||
+	    controller->irq_allocated ||
+	    controller->irq_established) {
+		result = -1;
+	}
+
+	spin_unlock_irqrestore(&controller->interrupt_lock, enabled);
+
+	/* Reports an epoch that is not admitted. */
+	if (result != 0)
+		return -1;
+
+	/* Turns bus mastering on. */
+	result = drv_pci_device_set_bus_master(controller->device, true);
+	if (result != 0)
+		return -1;
+
+	/* Allocates exactly one vector of the kind the transport uses. */
+	count = 0U;
+	result = drv_pci_device_allocate_irqs(controller->device,
+					      controller->irq_allow,
+					      1U,
+					      1U,
+					      &controller->irq,
+					      &count);
+
+	/* Records what was allocated, even after a failure. */
+	if (count != 0U) {
+		controller->irq_count = count;
+		controller->irq_allocated = 1U;
+	}
+
+	/* Refuses anything but one vector of that kind. */
+	if (result == 0 &&
+	    (count != 1U || controller->irq.type != controller->irq_type)) {
+		result = EIO;
+	}
+
+	/* Establishes the handler. */
+	if (result == 0) {
+		/* Records the handler once it is established. */
+		result = drv_pci_device_establish_irq(controller->device,
+						      &controller->irq,
+						      iwifi_pci_irq,
+						      controller,
+						      "intel-wifi",
+						      &controller->irq_cookie);
+		if (result == 0)
+			controller->irq_established = 1U;
+	}
+
+	/* Opens the receive path of the epoch. */
+	if (result == 0) {
+		enabled = spin_lock_irqsave(&controller->interrupt_lock);
+		controller->split_bound = 1U;
+		spin_unlock_irqrestore(&controller->interrupt_lock, enabled);
+
+		/* Succeeded: the vector reaches the handler. */
+		return 0;
+	}
+
+	/* Disestablishes a handler of the failed bind. */
+	if (controller->irq_established) {
+		/* Forgets the handler once it is gone. */
+		disestablish_result = drv_pci_device_disestablish_irq_checked(
+			controller->device, controller->irq_cookie);
+		if (disestablish_result == 0) {
+			controller->irq_cookie = NULL;
+			controller->irq_established = 0U;
+		}
+	}
+
+	/* Frees a vector no handler uses. */
+	if (!controller->irq_established && controller->irq_allocated) {
+		drv_pci_device_free_irqs(controller->device, &controller->irq,
+					 controller->irq_count);
+		controller->irq_count = 0U;
+		controller->irq_allocated = 0U;
+	}
+
+	/* Turns bus mastering off again. */
+	master_result = drv_pci_device_set_bus_master(controller->device, false);
+	if (master_result != 0)
+		result = EIO;
+
+	/* Closes the epoch's receive path. */
+	enabled = spin_lock_irqsave(&controller->interrupt_lock);
+
+	controller->receive_enabled = 0U;
+	controller->irq_latched = 0U;
+	controller->split_bound = 0U;
+
+	spin_unlock_irqrestore(&controller->interrupt_lock, enabled);
+
+	/* Reports the failure. */
+	return -1;
+}
+
 /* Copies one exact event before returning its DMA buffer to firmware. */
 static int
 iwifi_pci_receive_event(
@@ -2636,7 +2816,8 @@ iwifi_pci_receive_event(
 		result = -1;
 		if (controller->receive_enabled &&
 		    generation != 0U &&
-		    controller->active_dma != NULL) {
+		    (controller->active_dma != NULL ||
+		     controller->split_bound)) {
 			result = 0;
 		}
 
@@ -2830,7 +3011,8 @@ iwifi_pci_interrupt_drain(
 
 	/* Masks every cause of a routed vector. */
 	disable_result = INTEL_WIFI_TRANS_OK;
-	if (controller->transport.msix_configured &&
+	if ((controller->transport.msix_configured ||
+	     controller->split_bound) &&
 	    (controller->irq_established || controller->irq_allocated)) {
 		disable_result = drv_intel_wifi_trans_disable_interrupts(
 			&controller->trans);
@@ -2864,6 +3046,7 @@ iwifi_pci_interrupt_drain(
 	if (result == 0) {
 		enabled = spin_lock_irqsave(&controller->interrupt_lock);
 		controller->active_dma = NULL;
+		controller->split_bound = 0U;
 		spin_unlock_irqrestore(&controller->interrupt_lock, enabled);
 	}
 
@@ -6067,7 +6250,8 @@ iwifi_pci_suspend(
 	busy = 0;
 	if (controller->net_opened ||
 	    controller->reopen_pending ||
-	    controller->active_dma != NULL) {
+	    controller->active_dma != NULL ||
+	    controller->split_bound) {
 		busy = 1;
 	}
 
@@ -6510,8 +6694,9 @@ iwifi_pci_firmware_start_unified(
  * Brings up a device with separate initialization and runtime images.  The
  * lifecycle mutex is held by the caller.  *stage names the step that failed.
  *
- * The two-image coordinator cannot bring a device up yet, so the open fails
- * as unsupported without touching the device.
+ * The two-image coordinator brings the initialization image up to its ALIVE
+ * and stops the device again; the runtime image is not brought up, so the
+ * open fails as unsupported after the ALIVE values are logged.
  */
 static int
 iwifi_pci_firmware_start_split(
@@ -6519,22 +6704,100 @@ iwifi_pci_firmware_start_split(
 	struct drv_dma_device *dma_device,
 	const char **stage)
 {
+	const struct intel_wifi_protocol_alive *alive;
+	struct intel_wifi_boot_split *split;
+	const struct intel_wifi_trans_gen1 *gen1;
+	uint32_t last_wait;
+	uint32_t last_register;
+	unsigned tx_started;
 	int result;
+
+	/* Starts the run's interrupt-cause record afresh. */
+	controller->command_fh_causes = 0U;
+	controller->command_hw_causes = 0U;
+	controller->command_raw_fh_causes = 0U;
+	controller->command_raw_hw_causes = 0U;
 
 	/* Prepares the two-image coordinator. */
 	*stage = "boot-split-init";
-	result = drv_intel_wifi_boot_split_init(
-		&controller->boot_split, dma_device, &controller->trans,
-		controller->model, controller->hardware_epoch);
+	split = &controller->boot_split;
+	result = drv_intel_wifi_boot_split_init(split,
+						&iwifi_boot_split_ops,
+						controller,
+						dma_device,
+						&controller->trans,
+						controller->model,
+						controller->hardware_epoch);
 	if (result != INTEL_WIFI_BOOT_SPLIT_OK)
 		return EIO;
 
-	/* Runs both images and takes the epoch the run used. */
+	/* Runs the initialization image and takes the epoch the run used. */
 	*stage = "boot-split";
-	result = drv_intel_wifi_boot_split_run(&controller->boot_split);
-	controller->hardware_epoch = controller->boot_split.generation;
+	result = drv_intel_wifi_boot_split_run(split);
+	controller->hardware_epoch = split->generation;
+
+	/* Logs the initialization image's ALIVE. */
+	alive = &split->alive;
+	gen1 = drv_intel_wifi_trans_gen1_of(&controller->trans);
+	if (split->alive_valid) {
+		kern_logf("intel-wifi: init image alive status=%04x "
+			   "lmac=%u.%u umac=%u.%u error-log=%08x "
+			   "umac-error-log=%08x scd-base=%08x\n",
+			   alive->status,
+			   (unsigned)alive->lmac[0].major,
+			   (unsigned)alive->lmac[0].minor,
+			   (unsigned)alive->umac.major,
+			   (unsigned)alive->umac.minor,
+			   (unsigned)alive->lmac[0].error_log_address,
+			   (unsigned)alive->umac.upper_error_log_address,
+			   (unsigned)alive->lmac[0].scheduler_sram_base);
+	}
+
+	/* Logs the scheduler base the device reported and the TX start. */
+	if (split->alive_valid && gen1 != NULL) {
+		/* The transmit side started unless that step failed. */
+		tx_started = 1U;
+		if (split->failed_step == INTEL_WIFI_BOOT_SPLIT_STEP_TX_START)
+			tx_started = 0U;
+		kern_logf("intel-wifi: init image scd-base device=%08x "
+			   "alive=%08x tx-start=%u\n",
+			   (unsigned)gen1->scheduler_base,
+			   (unsigned)gen1->scheduler_base_alive,
+			   tx_started);
+	}
+
+	/* Takes the transport's record of its last wait. */
+	last_wait = 0U;
+	last_register = 0U;
+	if (gen1 != NULL) {
+		last_wait = gen1->last_wait;
+		last_register = gen1->last_register;
+	}
+
+	/* Logs the secure-boot status of both CPUs. */
+	if (split->cpu_status_valid) {
+		kern_logf("intel-wifi: init image secure-boot cpu1=%08x "
+			   "cpu2=%08x\n",
+			   (unsigned)split->cpu_status[0],
+			   (unsigned)split->cpu_status[1]);
+	}
+
+	/* Logs where a run that did not reach the runtime image stopped. */
+	kern_logf("intel-wifi: two-image boot result=%d step=%u "
+		   "other-events=%u wait=%u register=%08x fh=%08x hw=%08x\n",
+		   result,
+		   (unsigned)split->failed_step,
+		   (unsigned)split->other_events,
+		   (unsigned)last_wait,
+		   (unsigned)last_register,
+		   (unsigned)controller->command_raw_fh_causes,
+		   (unsigned)controller->command_raw_hw_causes);
+
+	/* The runtime image is not brought up. */
 	if (result == INTEL_WIFI_BOOT_SPLIT_UNSUPPORTED)
 		return ENOTSUP;
+
+	/* Reports any other failure as an I/O failure. */
 	if (result != INTEL_WIFI_BOOT_SPLIT_OK)
 		return EIO;
 

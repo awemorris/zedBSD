@@ -152,6 +152,21 @@ drv_intel_wifi_mmio_read_mac(
 	struct intel_wifi_mmio *mmio,
 	uint8_t mac_address[6]);
 
+/*
+ * Reads the station address from two periphery words (the 8000 family keeps
+ * the fused address there), holding the device awake for the reads.  The
+ * address is published only when it is a usable unicast one; otherwise the
+ * result is INVALID and raw holds the two words as read, for the log.  raw is
+ * zero after any other result.
+ */
+int
+drv_intel_wifi_mmio_read_mac_prph(
+	struct intel_wifi_mmio *mmio,
+	uint32_t first_address,
+	uint32_t second_address,
+	uint8_t mac_address[6],
+	uint32_t raw[2]);
+
 int
 drv_intel_wifi_mmio_prph_read32(
 	struct intel_wifi_mmio *mmio,

@@ -24,9 +24,9 @@
  * The adapters the driver binds.
  *
  * The table is searched from the last row to the first, so a later row wins
- * over an earlier one that matches the same identity.  The rows of the 8000
- * and 9000 families are written out but switched off: their firmware bring-up
- * is not complete, so they never match.  Those rows take any subsystem and
+ * over an earlier one that matches the same identity.  The rows of the 9000
+ * family are written out but switched off: their firmware bring-up is not
+ * complete, so they never match.  The 8000 and 9000 rows take any subsystem and
  * revision and leave the radio type open, because their firmware does not
  * depend on it; the 9000 rows name the MAC type that chooses their firmware.
  * Their DMA reaches 36 address bits.
@@ -85,7 +85,7 @@ static const struct intel_wifi_device intel_wifi_devices[] = {
 		36U,
 		NULL,
 		/* enabled */
-		0U
+		1U
 	},
 	/*
 	 * The 9260: the discrete Thunder Peak MAC with a Jefferson Peak radio
