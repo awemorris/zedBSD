@@ -1809,6 +1809,7 @@ getservbyport(int port, const char *protocol)
  * These are the interfaces POSIX.1-2008 removed.  They are answered from the
  * same resolver getaddrinfo uses, so there is one name service and not two,
  * and the result lives in per-thread storage the next call reuses.
+ * gethostent, sethostent and endhostent walk /etc/hosts (below).
  * ------------------------------------------------------------------ */
 
 #define HOST_ADDRESS_MAX 8
@@ -1858,26 +1859,6 @@ hstrerror(int error)
 
 	/* Returns the computed result. */
 	return "Unknown resolver error";
-}
-
-/*
- * Implements the sethostent operation.
- *
- * There is no host file to hold open, so the request is accepted and the
- * resolver is consulted per call.
- */
-void
-sethostent(int keep_open)
-{
-	(void)keep_open;
-}
-
-/*
- * Implements the endhostent operation.
- */
-void
-endhostent(void)
-{
 }
 
 /* Supports the host error translation operation. */
@@ -2047,4 +2028,609 @@ gethostbyaddr(const void *address, socklen_t length, int family)
 
 	/* Returns the computed result. */
 	return host_publish(state, name, 1);
+}
+
+/* ------------------------------------------------------------------ *
+ * The host file walk
+ *
+ * gethostent walks /etc/hosts, the file gethostbyname reads before the
+ * DNS, one IPv4 line at a time (struct hostent carries the first family's
+ * addresses here, as gethostbyname's do).  sethostent and endhostent
+ * restart and close the walk.
+ * ------------------------------------------------------------------ */
+
+#define HOST_LINE_MAX 512
+#define HOST_ALIAS_MAX 8
+
+struct host_walk {
+	FILE *file;
+	int keep_open;
+	char alias_text[HOST_ALIAS_MAX][64];
+	char *aliases[HOST_ALIAS_MAX + 1];
+};
+
+static __thread struct host_walk host_walk;
+
+/*
+ * Implements the sethostent operation.
+ *
+ * Restarts the walk of /etc/hosts; with keep_open the file also stays open
+ * between the lookups gethostbyname makes, which read it themselves.
+ */
+void
+sethostent(int keep_open)
+{
+	host_walk.keep_open = keep_open != 0;
+
+	/* Restarts the walk when the file is already open. */
+	if (host_walk.file != NULL)
+		rewind(host_walk.file);
+}
+
+/*
+ * Implements the endhostent operation.
+ */
+void
+endhostent(void)
+{
+	/* Handles the file availability. */
+	if (host_walk.file != NULL) {
+		(void)fclose(host_walk.file);
+		host_walk.file = NULL;
+	}
+	host_walk.keep_open = 0;
+}
+
+/*
+ * Implements the gethostent operation.
+ *
+ * Returns the next IPv4 line of /etc/hosts: its address, its canonical
+ * name and the further names; an IPv6 line or a malformed one is skipped.
+ */
+struct hostent *
+gethostent(void)
+{
+	struct host_state *state;
+	char line[HOST_LINE_MAX];
+	char *text, *field, *comment;
+	struct in_addr address;
+	unsigned count;
+
+	state = &host_state;
+
+	/* Opens the file at the first call. */
+	if (host_walk.file == NULL) {
+		host_walk.file = fopen("/etc/hosts", "r");
+		if (host_walk.file == NULL) {
+			state->error = NO_RECOVERY;
+			return NULL;
+		}
+	}
+
+	/* Process input until it is exhausted. */
+	while (fgets(line, sizeof(line), host_walk.file) != NULL) {
+		comment = strchr(line, '#');
+		if (comment != NULL)
+			*comment = '\0';
+
+		/* Takes the address, which has to be of the first family. */
+		text = line;
+		field = next_field(&text);
+		if (field == NULL || inet_pton(AF_INET, field, &address) != 1)
+			continue;
+
+		/* Takes the canonical name. */
+		field = next_field(&text);
+		if (field == NULL || strlen(field) >= sizeof(state->name))
+			continue;
+		strcpy(state->name, field);
+		state->addresses[0] = address;
+		if (host_publish(state, state->name, 1) == NULL)
+			continue;
+
+		/* Takes any further names for the same address. */
+		count = 0;
+		while (count < HOST_ALIAS_MAX) {
+			field = next_field(&text);
+			if (field == NULL)
+				break;
+			if (strlen(field) >= sizeof(host_walk.alias_text[0]))
+				continue;
+			strcpy(host_walk.alias_text[count], field);
+			host_walk.aliases[count] = host_walk.alias_text[count];
+			count++;
+		}
+		host_walk.aliases[count] = NULL;
+		state->entry.h_aliases = host_walk.aliases;
+
+		/* Returns the computed result. */
+		return &state->entry;
+	}
+
+	/* The end of the file. */
+	state->error = HOST_NOT_FOUND;
+
+	/* Reports that no result is available. */
+	return NULL;
+}
+
+/* ------------------------------------------------------------------ *
+ * The protocol and network databases
+ *
+ * /etc/protocols ("name number [alias...]") and /etc/networks ("name
+ * network [alias...]") are read line by line the way /etc/services is, and
+ * a returned entry lives in per-thread storage the next call reuses.  A
+ * system without /etc/protocols is answered from the table below, the
+ * assigned numbers (IANA) of the protocols software asks for by name.
+ * ------------------------------------------------------------------ */
+
+#define TABLE_LINE_MAX 256
+#define TABLE_ALIAS_MAX 8
+
+struct table_state {
+	FILE *file;
+	int keep_open;
+	unsigned builtin_next;
+	char name[64];
+	char number[64];
+	char alias_text[TABLE_ALIAS_MAX][64];
+	char *aliases[TABLE_ALIAS_MAX + 1];
+};
+
+struct protocol_record {
+	const char *name;
+	int number;
+	const char *alias;
+};
+
+static const struct protocol_record protocol_records[] = {
+	{ "ip", 0, "IP" },
+	{ "icmp", 1, "ICMP" },
+	{ "igmp", 2, "IGMP" },
+	{ "ipencap", 4, "IP-ENCAP" },
+	{ "tcp", 6, "TCP" },
+	{ "egp", 8, "EGP" },
+	{ "pup", 12, "PUP" },
+	{ "udp", 17, "UDP" },
+	{ "rdp", 27, "RDP" },
+	{ "dccp", 33, "DCCP" },
+	{ "ipv6", 41, "IPv6" },
+	{ "ipv6-route", 43, "IPv6-Route" },
+	{ "ipv6-frag", 44, "IPv6-Frag" },
+	{ "rsvp", 46, "RSVP" },
+	{ "gre", 47, "GRE" },
+	{ "esp", 50, "ESP" },
+	{ "ah", 51, "AH" },
+	{ "ipv6-icmp", 58, "IPv6-ICMP" },
+	{ "ipv6-nonxt", 59, "IPv6-NoNxt" },
+	{ "ipv6-opts", 60, "IPv6-Opts" },
+	{ "ospf", 89, "OSPFIGP" },
+	{ "ipip", 94, "IPIP" },
+	{ "etherip", 97, "ETHERIP" },
+	{ "pim", 103, "PIM" },
+	{ "ipcomp", 108, "IPCOMP" },
+	{ "vrrp", 112, "VRRP" },
+	{ "l2tp", 115, "L2TP" },
+	{ "sctp", 132, "SCTP" },
+	{ "udplite", 136, "UDPLite" },
+	{ "raw", 255, "RAW" },
+};
+
+#define PROTOCOL_RECORD_COUNT \
+	(sizeof(protocol_records) / sizeof(protocol_records[0]))
+
+static __thread struct table_state protocol_table;
+static __thread struct protoent protocol_entry;
+static __thread struct table_state network_table;
+static __thread struct netent network_entry;
+
+/* Supports the table open operation; 0 when the file is open. */
+static int
+table_open(
+	struct table_state *state,
+	const char *path)
+{
+	/* Handles the already open condition. */
+	if (state->file != NULL)
+		return 0;
+	state->file = fopen(path, "r");
+
+	/* Handles the file availability. */
+	if (state->file == NULL)
+		return -1;
+
+	/* Reports successful completion. */
+	return 0;
+}
+
+/* Supports the table restart operation (setprotoent, setnetent). */
+static void
+table_restart(
+	struct table_state *state,
+	const char *path,
+	int keep_open)
+{
+	state->keep_open = keep_open != 0;
+	state->builtin_next = 0;
+
+	/* Restarts the walk when the file is already open. */
+	if (state->file != NULL)
+		rewind(state->file);
+	else
+		(void)table_open(state, path);
+}
+
+/* Supports the table close operation (endprotoent, endnetent). */
+static void
+table_close(
+	struct table_state *state)
+{
+	/* Handles the file availability. */
+	if (state->file != NULL) {
+		(void)fclose(state->file);
+		state->file = NULL;
+	}
+	state->keep_open = 0;
+	state->builtin_next = 0;
+}
+
+/*
+ * Reads the next "name number [alias...]" line into the state; anything
+ * from a '#' is a comment and a malformed line is skipped.  Returns 0, or
+ * -1 at the end of the file.
+ */
+static int
+table_next_line(
+	struct table_state *state)
+{
+	char line[TABLE_LINE_MAX];
+	char *text, *field, *comment;
+	unsigned count;
+
+	/* Process input until it is exhausted. */
+	while (fgets(line, sizeof(line), state->file) != NULL) {
+		comment = strchr(line, '#');
+		if (comment != NULL)
+			*comment = '\0';
+
+		/* Takes the name and the number. */
+		text = line;
+		field = next_field(&text);
+		if (field == NULL || strlen(field) >= sizeof(state->name))
+			continue;
+		strcpy(state->name, field);
+		field = next_field(&text);
+		if (field == NULL || strlen(field) >= sizeof(state->number))
+			continue;
+		strcpy(state->number, field);
+
+		/* Takes any further names for the same entry. */
+		count = 0;
+		while (count < TABLE_ALIAS_MAX) {
+			field = next_field(&text);
+			if (field == NULL)
+				break;
+			if (strlen(field) >= sizeof(state->alias_text[0]))
+				continue;
+			strcpy(state->alias_text[count], field);
+			state->aliases[count] = state->alias_text[count];
+			count++;
+		}
+		state->aliases[count] = NULL;
+
+		/* Reports successful completion. */
+		return 0;
+	}
+
+	/* Reports that no line is left. */
+	return -1;
+}
+
+/* Supports the table name match operation: the name or a further name. */
+static int
+table_names_match(
+	const char *name,
+	char **aliases,
+	const char *wanted)
+{
+	unsigned index;
+
+	/* Handles the name condition. */
+	if (strcmp(name, wanted) == 0)
+		return 1;
+
+	/* Compares each further name. */
+	for (index = 0; aliases[index] != NULL; index++) {
+		if (strcmp(aliases[index], wanted) == 0)
+			return 1;
+	}
+
+	/* Reports that no name matched. */
+	return 0;
+}
+
+/*
+ * Supports the protocol next operation: the next entry of /etc/protocols,
+ * or of the table when the file is not there.
+ */
+static struct protoent *
+protocol_next(void)
+{
+	struct table_state *state;
+	const struct protocol_record *record;
+	unsigned long number;
+	char *end;
+
+	state = &protocol_table;
+
+	/* Reads the file when there is one. */
+	if (state->file != NULL || table_open(state, "/etc/protocols") == 0) {
+		while (table_next_line(state) == 0) {
+			number = strtoul(state->number, &end, 10);
+			if (*end != '\0' || number > 255U)
+				continue;
+			protocol_entry.p_name = state->name;
+			protocol_entry.p_aliases = state->aliases;
+			protocol_entry.p_proto = (int)number;
+
+			/* Returns the computed result. */
+			return &protocol_entry;
+		}
+
+		/* Reports that no result is available. */
+		return NULL;
+	}
+
+	/* Otherwise walks the table. */
+	if (state->builtin_next >= PROTOCOL_RECORD_COUNT)
+		return NULL;
+	record = &protocol_records[state->builtin_next++];
+	strcpy(state->name, record->name);
+	strcpy(state->alias_text[0], record->alias);
+	state->aliases[0] = state->alias_text[0];
+	state->aliases[1] = NULL;
+	protocol_entry.p_name = state->name;
+	protocol_entry.p_aliases = state->aliases;
+	protocol_entry.p_proto = record->number;
+
+	/* Returns the computed result. */
+	return &protocol_entry;
+}
+
+/* Supports the protocol lookup operation: by name, or by number. */
+static struct protoent *
+protocol_find(
+	const char *name,
+	int number)
+{
+	struct table_state *state;
+	struct protoent *entry;
+
+	/* Starts from the first entry, keeping the keep-open request. */
+	state = &protocol_table;
+	table_restart(state, "/etc/protocols", state->keep_open);
+
+	/* Process each remaining element. */
+	while ((entry = protocol_next()) != NULL) {
+		if (name != NULL ?
+		    table_names_match(entry->p_name, entry->p_aliases, name) :
+		    entry->p_proto == number)
+			break;
+	}
+
+	/* Leaves the file open only when asked to. */
+	if (!state->keep_open && state->file != NULL) {
+		(void)fclose(state->file);
+		state->file = NULL;
+	}
+
+	/* Returns the computed result. */
+	return entry;
+}
+
+/*
+ * Implements the setprotoent operation.
+ */
+void
+setprotoent(int keep_open)
+{
+	table_restart(&protocol_table, "/etc/protocols", keep_open);
+}
+
+/*
+ * Implements the endprotoent operation.
+ */
+void
+endprotoent(void)
+{
+	table_close(&protocol_table);
+}
+
+/*
+ * Implements the getprotoent operation.
+ */
+struct protoent *
+getprotoent(void)
+{
+	/* Returns the computed result. */
+	return protocol_next();
+}
+
+/*
+ * Implements the getprotobyname operation.
+ */
+struct protoent *
+getprotobyname(const char *name)
+{
+	/* Handles the name availability. */
+	if (name == NULL)
+		return NULL;
+
+	/* Returns the computed result. */
+	return protocol_find(name, 0);
+}
+
+/*
+ * Implements the getprotobynumber operation.
+ */
+struct protoent *
+getprotobynumber(int number)
+{
+	/* Returns the computed result. */
+	return protocol_find(NULL, number);
+}
+
+/*
+ * Supports the network number parsing operation.
+ *
+ * A network is written as one to four dotted parts, each a decimal, octal
+ * (0) or hexadecimal (0x) number below 256, and the parts make the number
+ * from the right ("10" is 10, "10.1" is 0x0a01), as inet_network reads it.
+ * Returns 0, or -1 for a malformed one.
+ */
+static int
+parse_network(
+	const char *text,
+	uint32_t *network)
+{
+	unsigned long part;
+	uint32_t value;
+	unsigned parts;
+	char *end;
+
+	value = 0;
+	parts = 0;
+
+	/* Process each dotted part. */
+	for (;;) {
+		if (*text < '0' || *text > '9')
+			return -1;
+		part = strtoul(text, &end, 0);
+		if (part > 255U || ++parts > 4U)
+			return -1;
+		value = (value << 8) | (uint32_t)part;
+		if (*end == '\0')
+			break;
+		if (*end != '.')
+			return -1;
+		text = end + 1;
+	}
+	*network = value;
+
+	/* Reports successful completion. */
+	return 0;
+}
+
+/* Supports the network next operation: the next entry of /etc/networks. */
+static struct netent *
+network_next(void)
+{
+	struct table_state *state;
+	uint32_t network;
+
+	state = &network_table;
+
+	/* Handles a failed open operation. */
+	if (table_open(state, "/etc/networks") != 0)
+		return NULL;
+
+	/* Process each remaining line. */
+	while (table_next_line(state) == 0) {
+		if (parse_network(state->number, &network) != 0)
+			continue;
+		network_entry.n_name = state->name;
+		network_entry.n_aliases = state->aliases;
+		network_entry.n_addrtype = AF_INET;
+		network_entry.n_net = network;
+
+		/* Returns the computed result. */
+		return &network_entry;
+	}
+
+	/* Reports that no result is available. */
+	return NULL;
+}
+
+/* Supports the network lookup operation: by name, or by number and type. */
+static struct netent *
+network_find(
+	const char *name,
+	uint32_t network,
+	int type)
+{
+	struct table_state *state;
+	struct netent *entry;
+
+	/* Starts from the first entry, keeping the keep-open request. */
+	state = &network_table;
+	table_restart(state, "/etc/networks", state->keep_open);
+
+	/* Process each remaining element. */
+	while ((entry = network_next()) != NULL) {
+		if (name != NULL ?
+		    table_names_match(entry->n_name, entry->n_aliases, name) :
+		    entry->n_addrtype == type && entry->n_net == network)
+			break;
+	}
+
+	/* Leaves the file open only when asked to. */
+	if (!state->keep_open && state->file != NULL) {
+		(void)fclose(state->file);
+		state->file = NULL;
+	}
+
+	/* Returns the computed result. */
+	return entry;
+}
+
+/*
+ * Implements the setnetent operation.
+ */
+void
+setnetent(int keep_open)
+{
+	table_restart(&network_table, "/etc/networks", keep_open);
+}
+
+/*
+ * Implements the endnetent operation.
+ */
+void
+endnetent(void)
+{
+	table_close(&network_table);
+}
+
+/*
+ * Implements the getnetent operation.
+ */
+struct netent *
+getnetent(void)
+{
+	/* Returns the computed result. */
+	return network_next();
+}
+
+/*
+ * Implements the getnetbyname operation.
+ */
+struct netent *
+getnetbyname(const char *name)
+{
+	/* Handles the name availability. */
+	if (name == NULL)
+		return NULL;
+
+	/* Returns the computed result. */
+	return network_find(name, 0, AF_INET);
+}
+
+/*
+ * Implements the getnetbyaddr operation.
+ */
+struct netent *
+getnetbyaddr(uint32_t network, int type)
+{
+	/* Returns the computed result. */
+	return network_find(NULL, network, type);
 }

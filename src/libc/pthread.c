@@ -1297,6 +1297,83 @@ pthread_attr_setschedparam(
 }
 
 /*
+ * Reports a thread's scheduling policy and priority.
+ *
+ * Every thread runs under SCHED_OTHER at priority 0, the one setting the
+ * scheduler offers to a thread, so only the thread's existence is looked
+ * up.  A thread that does not exist is ESRCH.
+ */
+int
+pthread_getschedparam(
+	pthread_t thread,
+	int *policy,
+	struct sched_param *param)
+{
+	struct pthread_tcb *tcb;
+
+	/* Both answers have to have a place. */
+	if (policy == NULL || param == NULL)
+		return EINVAL;
+
+	/* Looks the thread up. */
+	ensure_main();
+	word_lock(&registry_lock);
+	tcb = registry_find_locked(thread);
+	word_unlock(&registry_lock);
+
+	/* A thread that is not there has no setting. */
+	if (tcb == NULL)
+		return ESRCH;
+
+	/* Reports the one setting there is. */
+	memset(param, 0, sizeof(*param));
+	param->sched_priority = 0;
+	*policy = SCHED_OTHER;
+
+	/* Reports successful completion. */
+	return 0;
+}
+
+/*
+ * Sets a thread's scheduling policy and priority.
+ *
+ * SCHED_OTHER at priority 0 is the one setting there is: asking for it
+ * succeeds, another priority under it is EINVAL, and another policy is
+ * ENOTSUP.  A thread that does not exist is ESRCH.
+ */
+int
+pthread_setschedparam(
+	pthread_t thread,
+	int policy,
+	const struct sched_param *param)
+{
+	struct pthread_tcb *tcb;
+
+	/* The parameters have to be given. */
+	if (param == NULL)
+		return EINVAL;
+
+	/* Looks the thread up. */
+	ensure_main();
+	word_lock(&registry_lock);
+	tcb = registry_find_locked(thread);
+	word_unlock(&registry_lock);
+
+	/* A thread that is not there cannot be changed. */
+	if (tcb == NULL)
+		return ESRCH;
+
+	/* Refuses a setting the scheduler does not offer. */
+	if (policy == SCHED_FIFO || policy == SCHED_RR)
+		return ENOTSUP;
+	if (policy != SCHED_OTHER || param->sched_priority != 0)
+		return EINVAL;
+
+	/* Reports successful completion. */
+	return 0;
+}
+
+/*
  * Implements the pthread mutex init operation.
  */
 int

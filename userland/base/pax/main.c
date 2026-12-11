@@ -130,6 +130,7 @@ static int add_substitution(const char *argument);
 static void usage(void);
 static int copy_operands(char **operands, int count, const char *destination);
 static int write_operands(char **operands, int count);
+static void write_standard_input_names(void);
 static int write_member(const char *filesystem_name, const char *stored_name, const struct stat *status);
 static const char *known_link(const struct stat *status);
 static int fill_header(struct tar_header *header, const char *name, const struct stat *status, char type, const char *linkname, off_t size);
@@ -270,7 +271,7 @@ main(
 	if (read_mode && write_mode) {
 		/* Validates the command-line arguments. */
 		if (archive_name_value != NULL || append_mode ||
-		    optind + 1 >= argc) {
+		    optind >= argc) {
 			usage();
 
 			/* Reports operation failure. */
@@ -458,7 +459,7 @@ usage(
 	fprintf(stderr,
 		"usage: pax [-rv] [-f archive] [-s replacement] [pattern ...]\n"
 		"       pax -w [-av] [-f archive] [-x ustar] [file ...]\n"
-		"       pax -rw [-v] file ... directory\n");
+		"       pax -rw [-v] [file ...] directory\n");
 }
 
 /* Supports the copy operands operation. */
@@ -471,15 +472,6 @@ copy_operands(
 	FILE *temporary;
 	int saved_directory;
 	struct stat status;
-
-	/* Checks the remaining item count. */
-	if (count == 0) {
-		fprintf(stderr,
-			"pax: copy mode requires at least one source\n");
-
-		/* Reports operation failure. */
-		return -1;
-	}
 
 	/* Handles a failed stat operation. */
 	if (stat(destination, &status) != 0 || !S_ISDIR(status.st_mode)) {
@@ -550,6 +542,10 @@ write_operands(
 			exit_status = 1;
 	}
 
+	/* With no file operand, the names come from standard input (POSIX). */
+	if (count == 0)
+		write_standard_input_names();
+
 	/* Obtains the finish archive result. */
 	function_result = finish_archive();
 
@@ -573,6 +569,46 @@ portable_name(
 
 	/* Returns the computed result. */
 	return *name == '\0' ? "." : name;
+}
+
+/*
+ * Archives each file named on a line of standard input, as a file operand
+ * would be: a directory brings the files under it.  An empty line names
+ * nothing.
+ */
+static void
+write_standard_input_names(
+	void)
+{
+	char *line;
+	size_t capacity;
+	ssize_t length;
+
+	line = NULL;
+	capacity = 0;
+
+	/* Archives the file named on each line. */
+	while ((length = getline(&line, &capacity, stdin)) != -1) {
+		/* Drops the line's newline. */
+		if (length > 0 && line[length - 1] == '\n')
+			line[--length] = '\0';
+
+		/* Skips a line that names nothing. */
+		if (length == 0)
+			continue;
+
+		/* Handles a failed write tree operation. */
+		if (write_tree(line, portable_name(line)) != 0)
+			exit_status = 1;
+	}
+
+	/* Handles a failed read of the names. */
+	if (ferror(stdin)) {
+		fprintf(stderr, "pax: cannot read file names: %s\n",
+			strerror(errno));
+		exit_status = 1;
+	}
+	free(line);
 }
 
 /*
