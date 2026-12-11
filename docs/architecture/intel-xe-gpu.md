@@ -125,7 +125,36 @@ gives the devices all of them hold, and writing 1 starts each of them.
 
 ---
 
-## 6. Related documents
+## 6. Shader compiler
+
+The Xe2 backend (`src/drivers/gpu/xe/compiler/`) lowers the shared scalar
+IR, one instruction at a time, to Xe2 EU code.
+
+- **SIMD16, one value to a register.** A thread runs sixteen channels and a
+  register holds 64 bytes, so a 32-bit IR value of every channel is one
+  register from its definition to its last use, widened over the loops that
+  read it again. A shader whose values do not fit the registers at once is
+  refused; nothing is moved to scratch memory.
+- **Memory through the load/store cache.** Storage buffers, and uniform
+  blocks too large for the push data or read at a run-time offset, are read
+  and written by a 64-bit flat address per channel, built from the address
+  the push data carries plus the channel's offset; shared memory by a 32-bit
+  offset per channel. Fences are LSC fence messages; a workgroup barrier is
+  the message gateway's barrier.
+- **The push data is the shader's to read.** A compute dispatch writes no
+  register but the thread header. The thread loads its push data (the push
+  constants, then the uniform blocks' ranges and the buffers' addresses) from
+  the start of the dispatch's indirect data, whose address the header gives,
+  and, when it reads a local invocation ID, its own four registers of IDs
+  after that data, at its number in the group times 256 bytes. The executor
+  writes both; the compiled binary says how many registers each takes.
+- **No integer divide.** Xe2's math unit divides no integers, so a division
+  or remainder is a float reciprocal estimate corrected in integer
+  arithmetic.
+
+---
+
+## 7. Related documents
 
 - [Kernel, HAL and driver boundaries](kernel-and-hal.md)
 - [Graphics and Wayland architecture](graphics-and-wayland.md)
