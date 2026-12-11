@@ -760,6 +760,26 @@ and a name the kernel does not have with
 .BR ESRCH .
 A socket that already exists keeps its own.
 .TP
+.BR net.tcp.rack ", " net.tcp.frto ", " net.tcp.slow_start_after_idle ", " net.tcp.pacing " (32-bit integer)"
+TCP's switches, each 0 (off) or 1 (on), which every connection follows from
+its next decision on.
+.B net.tcp.rack
+(1 by default) has losses found by the time each segment was sent (RACK,
+RFC 8985) as well as by the selective acknowledgements and three duplicate
+acknowledgements.
+.B net.tcp.frto
+(1 by default) has a retransmission timeout checked for being spurious
+(F-RTO, RFC 5682), and the window cut undone when it was.
+.B net.tcp.slow_start_after_idle
+(1 by default) has a connection that sent nothing for longer than its
+retransmission timeout start again from the initial window (RFC 5681).
+.B net.tcp.pacing
+(0 by default) has each connection spread its segments over the round trip,
+at twice its window a round trip in slow start and 1.2 times after it, rather
+than send them in bursts.
+The superuser sets one by writing 0 or 1 as 4 bytes; another value fails with
+.BR EINVAL .
+.TP
 .BR net.tcpstats " (structure, read-only)"
 The state of every TCP socket and what it has done since it was created, to
 follow a transfer over time.

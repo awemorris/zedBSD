@@ -100,6 +100,8 @@ static const struct sysctl_leaf leaves[] = {
 	{{ CTL_NET, NET_TCP, NET_TCP_CONGESTION }, 3, "net.tcp.congestion"},
 	{{ CTL_NET, NET_TCP, NET_TCP_RACK }, 3, "net.tcp.rack"},
 	{{ CTL_NET, NET_TCP, NET_TCP_FRTO }, 3, "net.tcp.frto"},
+	{{ CTL_NET, NET_TCP, NET_TCP_SLOW_START_AFTER_IDLE }, 3, "net.tcp.slow_start_after_idle"},
+	{{ CTL_NET, NET_TCP, NET_TCP_PACING }, 3, "net.tcp.pacing"},
 #if CONFIG_TCP_TEST_LOSS
 	{{ CTL_NET, NET_TCP, NET_TCP_TEST_LOSS }, 3, "net.tcp.test_loss"},
 #endif
@@ -506,9 +508,8 @@ kern_sysctl(
 		return error;
 	}
 
-	/* Reports or sets one of TCP's switches. */
-	if (namelen == 3 && name[0] == CTL_NET && name[1] == NET_TCP &&
-	    (name[2] == NET_TCP_RACK || name[2] == NET_TCP_FRTO)) {
+	/* Reports or sets one of TCP's switches, numbered from net.tcp.rack on (TCP refuses a number it has none for). */
+	if (namelen == 3 && name[0] == CTL_NET && name[1] == NET_TCP && name[2] >= NET_TCP_RACK) {
 		error = sysctl_tcp_switch(name[2], oldp, oldlenp, newp, newlen, superuser);
 		return error;
 	}

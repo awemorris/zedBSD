@@ -308,26 +308,38 @@ Each step builds and is checked on its own.
 
 #### 1.3.6 Slow start and sending
 
-- **HyStart++ (RFC 9406).**  In slow start each round (`cwnd_round_end`)
-  keeps the minimum of its first `N_RTT_SAMPLE` (8) samples; a round whose
-  minimum exceeds the last round's by `clamp(lastRoundMinRTT / 8, 4 ms,
-  16 ms)` enters Conservative Slow Start (growth divided by 4) for up to 5
-  rounds, and leaves slow start at its end unless the round trip fell back.
-  State: `hs_last_min_us`, `hs_cur_min_us`, `hs_samples`, `hs_css_base_us`,
-  `hs_css_rounds`, `hs_state`.  For Reno and CUBIC alike (CUBIC's own
-  growth continues after slow start).
-- **Restart after idle (RFC 5681 section 4.1).**  A connection that sent
-  nothing for longer than the timeout starts again from
-  `min(cwnd, initial window)`; `last_send_ticks` is kept per connection.
+- **HyStart++ (RFC 9406).**  Only in the first slow start (the threshold
+  still at its initial infinity), as the RFC's section 4.3 asks: a round
+  runs to `hs_round_end`, the end of what was sent when it began, and keeps
+  the minimum of its first `N_RTT_SAMPLE` (8) per-acknowledgement samples;
+  a round whose minimum exceeds the last round's by `clamp(lastRoundMinRTT
+  / 8, 4 ms, 16 ms)` enters Conservative Slow Start (growth divided by 4)
+  for up to 5 rounds, then congestion avoidance with the threshold at the
+  window reached (`hystart_exits`); a minimum back below the one that
+  started it returns to slow start.  A loss ends it.  State: `hs_state`
+  (`TCP_HYSTART_*`), `hs_round_end`, `hs_last_min_us`, `hs_cur_min_us`,
+  `hs_samples`, `hs_css_base_us`, `hs_css_rounds`.  For Reno and CUBIC
+  alike (CUBIC's own growth continues after slow start).  Slow start keeps
+  RFC 3465's L of two segments.
+- **Restart after idle (RFC 5681 section 4.1, `net.tcp.slow_start_after_idle`).**
+  New data sent with nothing in flight, after no new data went for longer
+  than the timeout (before backoff), starts again from
+  `min(cwnd, initial window)`; the threshold keeps at least three quarters
+  of the window it had (Linux's `tcp_cwnd_restart`), so slow start takes
+  the connection back there.  `last_send_ticks` is kept per connection.
   RFC 7661's non-validated window stays as it is for application-limited
   sending.
-- **Pacing.**  A pacing rate of `ratio x cwnd / SRTT` (ratio 2 in slow
-  start, 1.2 after, as Linux) and `pace_next_us`: the output sends while the
-  TCP clock has reached it and moves it by the bytes sent over the rate; a
-  connection held by it gives the worker a deadline.  Because the worker
-  wakes on a millisecond tick, a pass sends up to a millisecond's worth,
-  at least two segments.  Resends are paced too, except the immediate ones
-  of recovery.
+- **Pacing (`net.tcp.pacing`, off by default).**  A pacing rate of
+  `ratio x cwnd / SRTT` (ratio 2 in slow start, 1.2 after, as Linux) and
+  `pace_next_us`: each data segment handed to the device for the first
+  time or after a timeout's rewind moves it by its bytes over the rate
+  (from now, when the sending had fallen behind, so an idle time leaves no
+  burst).  A segment goes while `pace_next_us` is no more than a quantum
+  ahead of the TCP clock, the quantum being a millisecond or two segments'
+  time, whichever is longer, because the worker wakes on a millisecond
+  tick; otherwise it stays unsent and the output retry's deadline is set
+  to when it may go (`pacing_waits`).  The immediate resends of recovery,
+  the timer's resends and the tail loss probe are not paced.
 
 #### 1.3.7 Timestamps and buffers
 

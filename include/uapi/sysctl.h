@@ -317,6 +317,18 @@ _Static_assert(sizeof(struct gpu_telemetry_entry) == 88U,
 #define NET_TCP_RACK		3
 /* net.tcp.frto: a timeout is checked for being spurious by F-RTO (RFC 5682) and its window cut undone (1 by default). */
 #define NET_TCP_FRTO		4
+/*
+ * net.tcp.slow_start_after_idle: a connection that sent nothing for longer
+ * than its retransmission timeout starts again from the initial window
+ * (RFC 5681 section 4.1; 1 by default).
+ */
+#define NET_TCP_SLOW_START_AFTER_IDLE	5
+/*
+ * net.tcp.pacing: each connection spreads its segments over the round trip
+ * at a rate of its window (twice that in slow start, 1.2 times after)
+ * rather than sending them in bursts (0 by default).
+ */
+#define NET_TCP_PACING		6
 
 /* What a test loss rule drops: nothing, data segments going out, or pure acknowledgements coming in. */
 #define TCP_TEST_LOSS_OFF	0U

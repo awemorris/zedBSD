@@ -72,6 +72,15 @@ enum tcp_state {
 #define TCP_LOSS_TIMER_TLP	1U
 #define TCP_LOSS_TIMER_RACK	2U
 
+/*
+ * HyStart++'s states of the first slow start (RFC 9406): watching the
+ * round trip in slow start, in Conservative Slow Start, or done (a loss,
+ * or the end of Conservative Slow Start, ended the first slow start).
+ */
+#define TCP_HYSTART_SLOW_START	0U
+#define TCP_HYSTART_CSS		1U
+#define TCP_HYSTART_DONE	2U
+
 /* The congestion controls a connection may use: RFC 5681's (NewReno, RFC 6582) and CUBIC (RFC 9438). */
 #define TCP_CC_RENO	0U
 #define TCP_CC_CUBIC	1U
@@ -333,6 +342,39 @@ struct tcp_socket {
 	uint64_t cubic_limited_since_ms;
 	unsigned cubic_epoch_started;
 	unsigned cubic_after_timeout;
+	/*
+	 * HyStart++ (RFC 9406) in the slow start before the first loss, for
+	 * Reno and CUBIC alike.  hs_state is TCP_HYSTART_*.  A round runs until
+	 * the acknowledgements reach hs_round_end, the end of what was sent
+	 * when it began (hs_round_set once one has begun); hs_cur_min_us is
+	 * the least round-trip sample of the first hs_samples of this round
+	 * (UINT32_MAX: none), hs_last_min_us that of the round before.  In
+	 * Conservative Slow Start, hs_css_base_us is the round trip that
+	 * started it, hs_css_rounds the rounds it has lasted, and hs_css_rem
+	 * the growth a quarter of the acknowledged bytes leaves over.
+	 */
+	unsigned hs_state;
+	unsigned hs_round_set;
+	unsigned hs_samples;
+	unsigned hs_css_rounds;
+	uint32_t hs_round_end;
+	uint32_t hs_cur_min_us;
+	uint32_t hs_last_min_us;
+	uint32_t hs_css_base_us;
+	uint32_t hs_css_rem;
+	/*
+	 * The tick the last data segment went for the first time (0: none
+	 * yet), from which a connection that sat idle longer than its timeout
+	 * starts again from the initial window (RFC 5681 section 4.1).
+	 */
+	uint64_t last_send_ticks;
+	/*
+	 * Pacing (net.tcp.pacing): with pace_set, pace_next_us is when, on
+	 * the TCP clock modulo 2^32, the sending has caught up with its rate;
+	 * a segment goes while that is no more than a quantum ahead of now.
+	 */
+	unsigned pace_set;
+	uint32_t pace_next_us;
 	/*
 	 * Delayed acknowledgements (RFC 1122 4.2.3.2, RFC 5681 4.2): the
 	 * in-order segments received since this end last sent anything, which
