@@ -57,15 +57,20 @@ static const uint32_t iwifi_sha256_constants[64] = {
 /*
  * The files the driver accepts.
  *
- * The digests were measured by zedBSD on the two files; a file with another
- * path, size or digest is not loaded.  The table holds the firmware image and
- * the PNVM file of the AX211 only.  The PNVM file carries no API of its own,
- * so its API and minor words are zero.
+ * The digests were measured by zedBSD on the files; a file with another path,
+ * size or digest is not loaded.  The table holds the firmware image and the
+ * PNVM file of the AX211, and the split images of the 8265, the 9260 and the
+ * 9560.  The PNVM file carries no API of its own, so its API and minor words
+ * are zero.
  *
  * Values referenced: linux-firmware 20260410 (commit
  * dc85ccedc9c973682fbcf4d628ca61174bcc3120)
- * intel/iwlwifi/iwlwifi-so-a0-gf-a0-89.ucode and
- * intel/iwlwifi/iwlwifi-so-a0-gf-a0.pnvm.
+ * intel/iwlwifi/iwlwifi-so-a0-gf-a0-89.ucode,
+ * intel/iwlwifi/iwlwifi-so-a0-gf-a0.pnvm,
+ * intel/iwlwifi/iwlwifi-8265-36.ucode,
+ * intel/iwlwifi/iwlwifi-9260-th-b0-jf-b0-46.ucode and
+ * intel/iwlwifi/iwlwifi-9000-pu-b0-jf-b0-46.ucode (sizes and digests measured
+ * by zedBSD; API and minor words read from the version record, type 36).
  */
 static const struct intel_wifi_firmware_image_id iwifi_firmware_images[] = {
 	{
@@ -89,6 +94,39 @@ static const struct intel_wifi_firmware_image_id iwifi_firmware_images[] = {
 			0xb9U, 0xe9U, 0x2dU, 0xf4U, 0xecU, 0x03U, 0x2bU, 0x2aU},
 		0U,
 		0U
+	},
+	{
+		"intel/iwlwifi/iwlwifi-8265-36.ucode",
+		2432528U,
+		{
+			0x13U, 0x36U, 0xafU, 0xcdU, 0x02U, 0x8eU, 0xd0U, 0x94U,
+			0xd1U, 0xfeU, 0x33U, 0x89U, 0x3cU, 0x84U, 0xc2U, 0x73U,
+			0xbbU, 0x57U, 0x11U, 0xbeU, 0x52U, 0x97U, 0x00U, 0x40U,
+			0x34U, 0x4aU, 0x75U, 0xa1U, 0x2fU, 0x27U, 0x6dU, 0x56U},
+		36U,
+		0xc8e8e144U
+	},
+	{
+		"intel/iwlwifi/iwlwifi-9260-th-b0-jf-b0-46.ucode",
+		1490508U,
+		{
+			0x05U, 0xf4U, 0xc1U, 0x25U, 0x14U, 0xfdU, 0xdfU, 0xd5U,
+			0x6fU, 0xeaU, 0x66U, 0x0bU, 0x3dU, 0x2eU, 0xb6U, 0xb6U,
+			0xe6U, 0xf4U, 0xa8U, 0x7aU, 0x32U, 0x4dU, 0x5dU, 0x40U,
+			0x46U, 0x40U, 0x50U, 0x31U, 0x2dU, 0xdcU, 0xa9U, 0x11U},
+		46U,
+		0x7e3e4b69U
+	},
+	{
+		"intel/iwlwifi/iwlwifi-9000-pu-b0-jf-b0-46.ucode",
+		1519568U,
+		{
+			0x9aU, 0x0cU, 0x5dU, 0x93U, 0x86U, 0x46U, 0x94U, 0x2fU,
+			0x97U, 0x98U, 0xe6U, 0x21U, 0x25U, 0x79U, 0xc2U, 0x57U,
+			0x71U, 0xe4U, 0xbbU, 0x44U, 0x30U, 0x1cU, 0xd4U, 0x09U,
+			0xb8U, 0x2aU, 0xbeU, 0x36U, 0x1cU, 0xa2U, 0xc3U, 0xe0U},
+		46U,
+		0x7e3e4b69U
 	}
 };
 
@@ -157,12 +195,13 @@ drv_intel_wifi_firmware_image_lookup(
 }
 
 /*
- * Loads, verifies and parses the firmware image and PNVM file of an adapter.
+ * Loads, verifies and parses the firmware image of an adapter, and its PNVM
+ * file when the row uses one.
  *
  * The names of the files come from the device row; only a file the table of
  * accepted files names is read.  The files are read into a candidate set
- * first; the caller's set is replaced only when both files were read, matched
- * their digests and parsed.
+ * first; the caller's set is replaced only when every file was read, matched
+ * its digest and parsed.
  */
 int
 drv_intel_wifi_firmware_files_load(
@@ -176,8 +215,10 @@ drv_intel_wifi_firmware_files_load(
 	int error;
 	int parsed;
 
-	/* Refuses a missing adapter, or one whose PNVM file is not driven yet. */
-	if (device == NULL || !device->uses_pnvm)
+	/* Refuses a missing adapter, and a PNVM row without the file's name. */
+	if (device == NULL)
+		return EINVAL;
+	if (device->uses_pnvm && device->pnvm_name == NULL)
 		return EINVAL;
 
 	/* Learns whether the caller's set holds an earlier load. */
@@ -208,7 +249,7 @@ drv_intel_wifi_firmware_files_load(
 	}
 
 	/* Reads the PNVM file the row names and checks its digest. */
-	if (error == 0) {
+	if (error == 0 && device->uses_pnvm) {
 		kern_snprintf(relative_path, sizeof(relative_path), "%s%s",
 			      INTEL_WIFI_FIRMWARE_DIRECTORY, device->pnvm_name);
 		error = iwifi_read_listed_file(relative_path,
@@ -219,7 +260,7 @@ drv_intel_wifi_firmware_files_load(
 	/*
 	 * Inspects the PNVM file; a malformed file is an illegal byte sequence.
 	 */
-	if (error == 0) {
+	if (error == 0 && device->uses_pnvm) {
 		parsed = iwifi_inspect_pnvm(candidate.pnvm_bytes, candidate.pnvm_size,
 					    &candidate.pnvm_inventory);
 		if (parsed != INTEL_WIFI_SUCCESS)
@@ -601,15 +642,15 @@ iwifi_files_state(
 		return 0;
 	}
 
-	/*
-	 * Refuses a set that holds one file only, or files of the wrong size.
-	 */
-	if (!ucode_present ||
-	    !pnvm_present ||
-	    files->ucode_size == 0U ||
-	    files->pnvm_size == 0U) {
+	/* Refuses a set without its firmware image. */
+	if (!ucode_present || files->ucode_size == 0U)
 		return EINVAL;
-	}
+
+	/* Refuses a PNVM buffer and size that disagree. */
+	if (pnvm_present && files->pnvm_size == 0U)
+		return EINVAL;
+	if (!pnvm_present && files->pnvm_size != 0U)
+		return EINVAL;
 
 	/* Succeeded: the set owns an earlier load. */
 	*owned = 1;
