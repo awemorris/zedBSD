@@ -645,8 +645,10 @@ struct ufs_j3_stats {
 	uint64_t seal_home_time_total;
 	/*
 	 * The record's part, in four: the descriptor's write, the slot's
-	 * write-back, the slot made durable (the whole disk's write-back and
-	 * a flush), and the commit record's write and flush.
+	 * write-back, the flush that makes the slot, the ordered data and
+	 * the homes before durable (a whole disk's write-back came first
+	 * until design-review-6 S46), and the commit record's write and
+	 * flush.
 	 */
 	uint64_t seal_desc_time_total;
 	uint64_t seal_slot_time_total;
@@ -654,10 +656,8 @@ struct ufs_j3_stats {
 	uint64_t seal_mark_time_total;
 	/*
 	 * The slot's durable part in two (design-review-6 S45): the whole
-	 * disk's write-back (buf_sync) and the device's flush, and what the
-	 * write-back wrote: the cache's runs and the unjournaled blocks
-	 * written beneath it (the system's counts over the call, so another
-	 * disk's writes meanwhile are counted too).
+	 * disk's write-back (buf_sync; none since S46, so zero) and the
+	 * device's flush, and what the write-back wrote.
 	 */
 	uint64_t seal_bufsync_time_total;
 	uint64_t seal_flush_time_total;
@@ -734,14 +734,13 @@ struct ufs_j3 {
 	uint32_t pending_groups;
 	/*
 	 * The ticks the last seal's record took in each of its parts
-	 * (j3_commit_seal: the descriptor, the slot's write-back, the slot's
-	 * durable write-back and flush, the record), what its durable
-	 * write-back wrote, and the system's I/O counts around that
-	 * write-back, for the finisher's counts.
+	 * (j3_commit_seal: the descriptor, the slot's write-back, the flush
+	 * before the record, the record; a whole write-back before the flush
+	 * and what it wrote, none since S46), and the flush's counts, for
+	 * the finisher's counts.
 	 */
 	uint64_t seal_part[6];
 	uint64_t seal_io_part[3];
-	struct io_stats seal_io[2];
 	uint64_t seal_flush_part[3];
 	/* The buffer a commit copies metadata through. */
 	uint8_t *staging;
@@ -11713,6 +11712,17 @@ truncate_clear_tail(
 		error = write_content_block(inode->i_mount, fragment, block);
 		if (error != 0)
 			return error;
+
+		/*
+		 * The zeroes wait in the buffer cache: the commit that writes
+		 * the new size writes them first, as it writes a new block's
+		 * data (design-review-6 S48).
+		 */
+		if (ms->j3.active) {
+			mutex_lock(&ms->lock);
+			j3_ordered_add_cached(ms, fragment << ms->super.fsbtodb, ms->super.bsize / UFS_SECTOR_SIZE);
+			mutex_unlock(&ms->lock);
+		}
 	}
 
 	/* Succeeded: the tail reads as zeroes. */
@@ -19109,11 +19119,10 @@ discard_reserved_inode(
  * own blocks are written from the cache, and then the running transaction
  * is committed, which holds the file's inode, its indirect blocks and the
  * allocation records of its blocks.  The commit writes, before it seals,
- * the content that waits in the cache, so that no block a commit makes
- * reachable is read back with its old owner's bytes; past that point the
- * sync writes nothing of the other files, whose later writes wait for the
- * flusher or the next commit instead of being chased through the whole
- * cache again and again.  A namespace change made before the sync (a new
+ * the data of the blocks it makes reachable (its ordered runs), so that
+ * no such block is read back with its old owner's bytes; it writes
+ * nothing else of the other files, whose writes wait for the flusher
+ * instead of being chased through the whole cache again and again.  A namespace change made before the sync (a new
  * name, a rename) is in the same transaction and is committed with it.  A
  * volume without the batched journal is synced whole, as before.
  */
@@ -25696,7 +25705,7 @@ j3_commit_seal(
 
 	/*
 	 * Writes those sectors, the ones in a line a journal pins included,
-	 * which the whole write-back below leaves for the commit, so that the
+	 * which an ordinary write-back leaves for the commit, so that the
 	 * record never reaches the device before what it seals (BUG-307).
 	 */
 	mark = sched_ticks();
@@ -25706,27 +25715,24 @@ j3_commit_seal(
 		return error;
 
 	/*
-	 * Makes the slot durable before anything seals it: the disk's dirty
-	 * lines written back, then the device flushed, as j3_durable() does,
-	 * the two parts timed apart.
+	 * Makes durable, before the record is written, the three things the
+	 * record seals or reuses, which this thread has written and seen
+	 * complete: the slot (above), the closed transaction's ordered data
+	 * (j3_ordered_seal_prepare(), and every ordinary dirty line when a
+	 * run was not tracked), and the homes of the transaction before,
+	 * which its finish wrote before this one closed.  A flush of the
+	 * device covers every write completed before it, so the rest of the
+	 * cache is not written here: the flusher writes it
+	 * (design-review-6 S46).
 	 */
 	mark = sched_ticks();
-	io_stats_snapshot(&j3->seal_io[0]);
-	error = buf_sync(mountp->m_disk);
-	io_stats_snapshot(&j3->seal_io[1]);
-	j3->seal_part[4] = sched_ticks() - mark;
-	j3->seal_io_part[0] = j3->seal_io[1].events[IO_BUF_RUN_WRITE].calls - j3->seal_io[0].events[IO_BUF_RUN_WRITE].calls;
-	j3->seal_io_part[1] = j3->seal_io[1].events[IO_BUF_RUN_WRITE].bytes - j3->seal_io[0].events[IO_BUF_RUN_WRITE].bytes;
-	j3->seal_io_part[2] = j3->seal_io[1].events[IO_BUF_UNJOURNALED_WRITE].bytes - j3->seal_io[0].events[IO_BUF_UNJOURNALED_WRITE].bytes;
-	if (error == 0) {
-		j3_flush_counts(mountp->m_disk, before);
-		error = bio_flush(mountp->m_disk);
-		j3_flush_counts(mountp->m_disk, after);
-		j3->seal_part[5] = sched_ticks() - mark - j3->seal_part[4];
-		j3->seal_flush_part[0] = after[0] - before[0];
-		j3->seal_flush_part[1] = after[1] - before[1];
-		j3->seal_flush_part[2] = after[2] - before[2];
-	}
+	j3_flush_counts(mountp->m_disk, before);
+	error = bio_flush(mountp->m_disk);
+	j3_flush_counts(mountp->m_disk, after);
+	j3->seal_part[5] = sched_ticks() - mark;
+	j3->seal_flush_part[0] = after[0] - before[0];
+	j3->seal_flush_part[1] = after[1] - before[1];
+	j3->seal_flush_part[2] = after[2] - before[2];
 	j3->seal_part[2] = sched_ticks() - mark;
 	if (error != 0)
 		return error;
