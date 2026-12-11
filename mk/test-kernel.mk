@@ -50,3 +50,8 @@ KERN_CPPFLAGS += -DCONFIG_KERN_DESKTOP_BALANCER_TEST=1
 KERN_SOURCES += \
 	src/kern/sched-hint-test.c
 endif
+
+# [Kernel Test] TCP test loss (net.tcp.test_loss: TCP drops its own segments by a rule, to test loss recovery)
+ifneq ($(filter y,$(CONFIG_TCP_TEST_LOSS)),)
+KERN_CPPFLAGS += -DCONFIG_TCP_TEST_LOSS=1
+endif
