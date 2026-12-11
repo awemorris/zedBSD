@@ -174,6 +174,42 @@ static const uint32_t xe_mocs_xe2[16] = {
 };
 
 /*
+ * The workarounds Xe2_LPG's GuC applies: it polls the shadow tail of the
+ * page fault queue, turns off mid-thread preemption while compute runs
+ * asynchronously, writes the given value (0xc40) to clear the render
+ * context save's state at a late restore, resets the render engine twice
+ * in a row when asked once, and resets the batch buffer stack pointer when
+ * it switches functions (from release 70.44.0).  Those that apply only to
+ * early steppings are not listed.
+ *
+ * Values referenced: Linux 6.18.67 drivers/gpu/drm/xe/xe_wa_oob.rules
+ * (18024947630, 16022287689, 13011645652, 14022293748, 16026508708 for
+ * graphics 20.04) and drivers/gpu/drm/xe/xe_guc_ads.c (guc_waklv_init():
+ * the data 0xc40 and the release 70.44.0).
+ */
+static const struct xe_guc_workaround xe_guc_workarounds_xe2_graphics[] = {
+	{ XE_GUC_WA_SHADOW_TAIL_POLLING, 0U, 0U, { 0U, 0U } },
+	{ XE_GUC_WA_NO_MTP_ASYNC_COMPUTE, 0U, 0U, { 0U, 0U } },
+	{ XE_GUC_WA_RCSM_LATE_RESTORE, 0U, 1U, { 0x00000c40U, 0U } },
+	{ XE_GUC_WA_RCS_RESET_PAIR, 0U, 0U, { 0U, 0U } },
+	{ XE_GUC_WA_STACK_RESET_SWITCH, 0x00462c00U, 0U, { 0U, 0U } }
+};
+
+/*
+ * The workarounds Xe2_LPM's GuC applies: the shadow tail polling and the
+ * batch buffer stack pointer reset at a function switch (from release
+ * 70.44.0).
+ *
+ * Values referenced: Linux 6.18.67 drivers/gpu/drm/xe/xe_wa_oob.rules
+ * (18024947630, 16026508708 for media 20.00) and
+ * drivers/gpu/drm/xe/xe_guc_ads.c (guc_waklv_init(): the release 70.44.0).
+ */
+static const struct xe_guc_workaround xe_guc_workarounds_xe2_media[] = {
+	{ XE_GUC_WA_SHADOW_TAIL_POLLING, 0U, 0U, { 0U, 0U } },
+	{ XE_GUC_WA_STACK_RESET_SWITCH, 0x00462c00U, 0U, { 0U, 0U } }
+};
+
+/*
  * The graphics IP versions.  Xe2_LPG (Lunar Lake) is driven; Xe_LPG and
  * Xe_LPG+ (Meteor Lake, Arrow Lake) are known and not driven yet: their
  * register steering, page attributes, object control states and
@@ -203,7 +239,9 @@ static const struct xe_graphics_ip xe_graphics_ips[] = {
 			NULL
 		},
 		xe_pat_xe2, 32U, 0x00fU, 2U, 3U,
-		xe_mocs_xe2, 16U, 3U
+		xe_mocs_xe2, 16U, 3U,
+		xe_guc_workarounds_xe2_graphics,
+		sizeof(xe_guc_workarounds_xe2_graphics) / sizeof(xe_guc_workarounds_xe2_graphics[0])
 	},
 	{
 		1270U, "Xe_LPG", 0U,
@@ -213,7 +251,8 @@ static const struct xe_graphics_ip xe_graphics_ips[] = {
 		4U, 0U, 4U,
 		{ NULL, NULL, NULL, NULL },
 		NULL, 0U, 0U, 0U, 0U,
-		NULL, 0U, 0U
+		NULL, 0U, 0U,
+		NULL, 0U
 	},
 	{
 		1271U, "Xe_LPG", 0U,
@@ -223,7 +262,8 @@ static const struct xe_graphics_ip xe_graphics_ips[] = {
 		4U, 0U, 4U,
 		{ NULL, NULL, NULL, NULL },
 		NULL, 0U, 0U, 0U, 0U,
-		NULL, 0U, 0U
+		NULL, 0U, 0U,
+		NULL, 0U
 	},
 	{
 		1274U, "Xe_LPG+", 0U,
@@ -233,7 +273,8 @@ static const struct xe_graphics_ip xe_graphics_ips[] = {
 		4U, 0U, 4U,
 		{ NULL, NULL, NULL, NULL },
 		NULL, 0U, 0U, 0U, 0U,
-		NULL, 0U, 0U
+		NULL, 0U, 0U,
+		NULL, 0U
 	}
 };
 
@@ -270,13 +311,16 @@ static const struct xe_media_ip xe_media_ips[] = {
 			NULL,
 			xe_steering_xe2_media_slice
 		},
-		63U, 1U
+		63U, 1U,
+		xe_guc_workarounds_xe2_media,
+		sizeof(xe_guc_workarounds_xe2_media) / sizeof(xe_guc_workarounds_xe2_media[0])
 	},
 	{
 		1300U, "Xe_LPM+", 0U,
 		XE_MEDIA_ENGINES,
 		{ NULL, NULL, NULL, NULL },
-		0U, 1U
+		0U, 1U,
+		NULL, 0U
 	}
 };
 

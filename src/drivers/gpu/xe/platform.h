@@ -21,6 +21,8 @@
 #ifndef DRIVERS_GPU_XE_PLATFORM_H
 #define DRIVERS_GPU_XE_PLATFORM_H
 
+#include "guc-abi.h"
+
 #include <stddef.h>
 #include <stdint.h>
 
@@ -114,6 +116,10 @@ struct xe_graphics_ip {
 	const uint32_t *mocs_table;
 	unsigned mocs_count;
 	unsigned mocs_uncached;
+
+	/* The workarounds the GuC of a GT with this IP is asked to apply. */
+	const struct xe_guc_workaround *guc_workarounds;
+	unsigned guc_workaround_count;
 };
 
 /*
@@ -140,6 +146,10 @@ struct xe_media_ip {
 	 * the driver must then leave alone.
 	 */
 	unsigned security_memory_in_stolen;
+
+	/* The workarounds the GuC of a GT with this IP is asked to apply. */
+	const struct xe_guc_workaround *guc_workarounds;
+	unsigned guc_workaround_count;
 };
 
 /*

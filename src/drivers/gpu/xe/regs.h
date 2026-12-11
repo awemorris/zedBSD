@@ -164,6 +164,51 @@
 #define XE_REG_COPY_7_8_MASK		0x19011cU
 
 /*
+ * What the masters say and how a GT's interrupt is named.  The tile
+ * master's bit 31 turns the device's interrupt on, and bit 0 says the tile
+ * has something; the graphics master's bits 0 and 1 say which GT bank does.
+ * A bank's register has a bit per source; selecting one bit in the bank's
+ * selector makes the bank's identity register name it: valid in bit 31,
+ * the instance in bits 25:20, the class in bits 18:16 and the source's own
+ * interrupt bits in 15:0.  Writing the identity back acknowledges it, and
+ * writing the bank's bits back clears them.  The GuCs are class 4: the
+ * primary GT's instance 0, the media GT's instance 16.  A GuC's interrupt
+ * bit 15 says it wrote to its GuC-to-host ring.  The enable register has
+ * one GuC bit for both GTs (bit 31); the mask register has the primary
+ * GT's GuC in bits 31:16 and the media GT's in 15:0.
+ *
+ * Values referenced: Linux 6.18.67 drivers/gpu/drm/xe/regs/xe_irq_regs.h
+ * (DG1_MSTR_IRQ, DG1_MSTR_TILE(), GT_DW_IRQ(), GT_INTR_DW(),
+ * INTR_IDENTITY_REG(), INTR_DATA_VALID, INTR_ENGINE_INSTANCE(),
+ * INTR_ENGINE_CLASS(), INTR_ENGINE_INTR(), OTHER_GUC_INSTANCE,
+ * IIR_REG_SELECTOR(), ENGINE1_MASK, ENGINE0_MASK),
+ * drivers/gpu/drm/xe/regs/xe_guc_regs.h (GUC_INTR_GUC2HOST),
+ * drivers/gpu/drm/xe/xe_hw_engine_types.h (XE_ENGINE_CLASS_OTHER),
+ * drivers/gpu/drm/xe/xe_irq.c (OTHER_MEDIA_GUC_INSTANCE, gt_irq_handler(),
+ * pick_engine_gt()) and drivers/gpu/drm/xe/xe_guc.c (guc_enable_irq()).
+ */
+#define XE_TILE_INTERRUPT_ON		0x80000000U
+#define XE_TILE_INTERRUPT_TILE0		0x00000001U
+#define XE_GRAPHICS_INTERRUPT_BANKS	0x00000003U
+#define XE_REG_GT_BANK			0x190018U
+#define XE_REG_GT_IDENTITY		0x190060U
+#define XE_REG_GT_SELECTOR		0x190070U
+#define XE_GT_BANK_COUNT		2U
+#define XE_IDENTITY_VALID		0x80000000U
+#define XE_IDENTITY_INSTANCE_SHIFT	20U
+#define XE_IDENTITY_INSTANCE_MASK	0x3fU
+#define XE_IDENTITY_CLASS_SHIFT		16U
+#define XE_IDENTITY_CLASS_MASK		0x7U
+#define XE_IDENTITY_BITS_MASK		0xffffU
+#define XE_IDENTITY_CLASS_OTHER		4U
+#define XE_IDENTITY_GUC_PRIMARY		0U
+#define XE_IDENTITY_GUC_MEDIA		16U
+#define XE_GUC_INTERRUPT_RECEIVE	0x8000U
+#define XE_GUC_ENABLE_RECEIVE		(XE_GUC_INTERRUPT_RECEIVE << 16)
+#define XE_GUC_MASK_PRIMARY_SHIFT	16U
+#define XE_GUC_MASK_MEDIA_SHIFT		0U
+
+/*
  * The power unit's and the miscellaneous unit's interrupt blocks: each a
  * status, mask, identity and enable register in a row.
  *

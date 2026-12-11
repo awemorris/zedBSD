@@ -8,9 +8,10 @@
 /*
  * What the xe driver and the GuC firmware agree on: the firmware image's
  * header, the load parameters, the status the GuC reports while it starts,
- * the register messages, and the layout of its additional data structures
- * (ADS).  These are the firmware's interface, fixed by the firmware and not
- * chosen by the driver; nothing here touches hardware.
+ * the register messages, the rings and messages of the command transport,
+ * and the layout of its additional data structures (ADS).  These are the
+ * firmware's interface, fixed by the firmware and not chosen by the driver;
+ * nothing here touches hardware.
  */
 
 #ifndef DRIVERS_GPU_XE_GUC_ABI_H
@@ -185,6 +186,150 @@
 #define XE_GUC_ACTION_READ_HWCONFIG	0x4100U
 
 /*
+ * The other message types: an event the GuC sends on its own, and a
+ * request that wants no reply unless it fails.  Both carry their action in
+ * bits 15:0.
+ *
+ * Values referenced: Linux 6.18.67
+ * drivers/gpu/drm/xe/abi/guc_messages_abi.h (GUC_HXG_TYPE_EVENT,
+ * GUC_HXG_TYPE_FAST_REQUEST, GUC_HXG_EVENT_MSG_0_ACTION).
+ */
+#define XE_HXG_TYPE_EVENT		1U
+#define XE_HXG_TYPE_POSTED		2U
+
+/*
+ * The actions that set the command transport up, both sent through the
+ * message registers.  The first gives the GuC one key, length and value
+ * (the key in bits 31:16 and the value's length in words, 1 or 2, in bits
+ * 15:0 of the second word, the value's low and high words after it), and
+ * its reply's data is 1 when the key was taken (0 for a key it does not
+ * know).  The keys name each ring's GGTT address, its descriptor's and its
+ * size in bytes.  The second turns the transport on (1) or off (0).
+ *
+ * Values referenced: Linux 6.18.67
+ * drivers/gpu/drm/xe/abi/guc_actions_abi.h (GUC_ACTION_HOST2GUC_SELF_CFG,
+ * HOST2GUC_SELF_CFG_REQUEST_MSG_1_KLV_KEY,
+ * HOST2GUC_SELF_CFG_REQUEST_MSG_1_KLV_LEN, GUC_ACTION_HOST2GUC_CONTROL_CTB,
+ * GUC_CTB_CONTROL_ENABLE), drivers/gpu/drm/xe/abi/guc_klvs_abi.h
+ * (GUC_KLV_SELF_CFG_H2G_CTB_ADDR_KEY,
+ * GUC_KLV_SELF_CFG_H2G_CTB_DESCRIPTOR_ADDR_KEY,
+ * GUC_KLV_SELF_CFG_H2G_CTB_SIZE_KEY, GUC_KLV_SELF_CFG_G2H_CTB_ADDR_KEY,
+ * GUC_KLV_SELF_CFG_G2H_CTB_DESCRIPTOR_ADDR_KEY,
+ * GUC_KLV_SELF_CFG_G2H_CTB_SIZE_KEY, GUC_KLV_0_KEY, GUC_KLV_0_LEN) and
+ * drivers/gpu/drm/xe/xe_guc.c (guc_self_cfg()).
+ */
+#define XE_GUC_ACTION_CONFIGURE		0x0508U
+#define XE_GUC_ACTION_TRANSPORT		0x4509U
+#define XE_GUC_TRANSPORT_ON		1U
+#define XE_KLV_KEY_SHIFT		16U
+#define XE_KLV_WORDS_MASK		0xffffU
+#define XE_KLV_SEND_RING		0x0902U
+#define XE_KLV_SEND_DESCRIPTOR		0x0903U
+#define XE_KLV_SEND_RING_BYTES		0x0904U
+#define XE_KLV_RECEIVE_RING		0x0905U
+#define XE_KLV_RECEIVE_DESCRIPTOR	0x0906U
+#define XE_KLV_RECEIVE_RING_BYTES	0x0907U
+
+/*
+ * The events the GuC sends that the driver acts on without contexts: a
+ * crash dump it wrote into its log, and an exception it took.  Before the
+ * transport is on, the GuC reports the same two in the last scratch
+ * register (bit 1 the crash dump, bit 30 the exception).
+ *
+ * Values referenced: Linux 6.18.67
+ * drivers/gpu/drm/xe/abi/guc_actions_abi.h
+ * (XE_GUC_ACTION_NOTIFY_CRASH_DUMP_POSTED, XE_GUC_ACTION_NOTIFY_EXCEPTION),
+ * drivers/gpu/drm/xe/xe_guc_fwif.h (XE_GUC_RECV_MSG_CRASH_DUMP_POSTED,
+ * XE_GUC_RECV_MSG_EXCEPTION) and drivers/gpu/drm/xe/xe_guc.c
+ * (guc_handle_mmio_msg(): SOFT_SCRATCH(15)).
+ */
+#define XE_GUC_EVENT_CRASH_DUMP		0x8004U
+#define XE_GUC_EVENT_EXCEPTION		0x8005U
+#define XE_GUC_EARLY_SCRATCH		15U
+#define XE_GUC_EARLY_CRASH_DUMP		0x00000002U
+#define XE_GUC_EARLY_EXCEPTION		0x40000000U
+
+/*
+ * The command transport's object: the host-to-GuC ring's descriptor at its
+ * start, the GuC-to-host ring's 2 KiB in, then the host-to-GuC ring of 4
+ * KiB and the GuC-to-host ring of 128 KiB.  A descriptor holds its ring's
+ * head (the receiver's place) and tail (the sender's place) in 32-bit words
+ * and the ring's status bits; the rest of its 64 bytes is zero.
+ *
+ * Values referenced: Linux 6.18.67 drivers/gpu/drm/xe/xe_guc_ct.c (the CTB
+ * blob's layout, CTB_DESC_SIZE, CTB_H2G_BUFFER_SIZE, CTB_G2H_BUFFER_SIZE)
+ * and drivers/gpu/drm/xe/abi/guc_communication_ctb_abi.h (struct
+ * guc_ct_buffer_desc, GUC_CTB_STATUS_OVERFLOW, GUC_CTB_STATUS_UNDERFLOW,
+ * GUC_CTB_STATUS_MISMATCH, GUC_CTB_STATUS_DISABLED).
+ */
+#define XE_CT_SEND_DESCRIPTOR		0x0000U
+#define XE_CT_RECEIVE_DESCRIPTOR	0x0800U
+#define XE_CT_SEND_RING			0x1000U
+#define XE_CT_SEND_RING_BYTES		(4U * 1024U)
+#define XE_CT_RECEIVE_RING		(XE_CT_SEND_RING + XE_CT_SEND_RING_BYTES)
+#define XE_CT_RECEIVE_RING_BYTES	(128U * 1024U)
+#define XE_CT_BYTES			(XE_CT_RECEIVE_RING + XE_CT_RECEIVE_RING_BYTES)
+#define XE_CT_DESCRIPTOR_BYTES		64U
+#define XE_CT_DESCRIPTOR_HEAD		0U
+#define XE_CT_DESCRIPTOR_TAIL		4U
+#define XE_CT_DESCRIPTOR_STATUS		8U
+#define XE_CT_STATUS_OVERFLOW		0x1U
+#define XE_CT_STATUS_UNDERFLOW		0x2U
+#define XE_CT_STATUS_MISMATCH		0x4U
+#define XE_CT_STATUS_DISABLED		0x8U
+
+/*
+ * A message in a ring: a header word with the fence in bits 31:16, the
+ * format in bits 15:12 (0, a register message follows) and the following
+ * words' count in bits 7:0, at most 255.  The fence is the driver's: it
+ * comes back in the reply.  The driver counts its fences in bits 14:0 and
+ * sets bit 15 on a request it wants no reply to, so a reply that names one
+ * is a failure report.
+ *
+ * Values referenced: Linux 6.18.67
+ * drivers/gpu/drm/xe/abi/guc_communication_ctb_abi.h (GUC_CTB_MSG_0_FENCE,
+ * GUC_CTB_MSG_0_FORMAT, GUC_CTB_FORMAT_HXG, GUC_CTB_MSG_0_NUM_DWORDS,
+ * GUC_CTB_MAX_DWORDS) and drivers/gpu/drm/xe/xe_guc_ct.c (CT_SEQNO_MASK,
+ * CT_SEQNO_UNTRACKED).
+ */
+#define XE_CT_FENCE_SHIFT		16U
+#define XE_CT_FENCE_MASK		0xffffU
+#define XE_CT_FORMAT_SHIFT		12U
+#define XE_CT_FORMAT_MASK		0xfU
+#define XE_CT_FORMAT_REGISTER		0U
+#define XE_CT_WORDS_MASK		0xffU
+#define XE_CT_MESSAGE_WORDS		(1U + 255U)
+#define XE_CT_FENCE_COUNTER_MASK	0x7fffU
+#define XE_CT_FENCE_UNTRACKED		0x8000U
+
+/*
+ * What one message read from the GuC-to-host ring is.
+ */
+enum xe_ct_kind {
+	XE_CT_REPLY = 0,
+	XE_CT_EVENT
+};
+
+/*
+ * One message read from the GuC-to-host ring, taken apart: its kind, the
+ * fence and register message type of a reply, its data (the success's
+ * data, the failure's error and hint, or the retry's or busy reply's
+ * auxiliary bits), and an event's action and payload, which points into
+ * the message read.
+ */
+struct xe_ct_message {
+	enum xe_ct_kind kind;
+	unsigned fence;
+	unsigned type;
+	uint32_t data;
+	uint32_t error;
+	uint32_t hint;
+	unsigned action;
+	const uint32_t *payload;
+	unsigned payload_words;
+};
+
+/*
  * The ADS blob's fixed part, by byte offset from its start.  First the
  * ADS proper: the per-engine register lists (16 classes of 32 instances, 8
  * bytes each), the GGTT addresses of the scheduling policies and the system
@@ -251,6 +396,118 @@
 #define XE_ADS_UNMAPPED			32U
 
 /*
+ * The rest of the ADS proper: the GGTT address (low, high) and size of the
+ * workaround list, a list of key-length words each followed by its data
+ * words.  An engine's register list (address and count) is 8 bytes; each
+ * register in it is 16 (offset, the GuC's saved value, flags and mask).
+ * The capture lists are indexed by owner (the function itself and its
+ * virtual functions) and by capture class (render with compute, video,
+ * video enhancement, copy, the security engine); a capture list with no
+ * registers is zero bytes.
+ *
+ * Values referenced: Linux 6.18.67 drivers/gpu/drm/xe/xe_guc_fwif.h
+ * (struct guc_ads: wa_klv_addr_lo, wa_klv_addr_hi, wa_klv_size),
+ * drivers/gpu/drm/xe/abi/guc_capture_abi.h (struct guc_mmio_reg, struct
+ * guc_mmio_reg_set, GUC_CAPTURE_LIST_INDEX_MAX, GUC_CAPTURE_LIST_CLASS_MAX)
+ * and drivers/gpu/drm/xe/xe_guc_capture.c (xe_guc_capture_getnullheader()).
+ */
+#define XE_ADS_WORKAROUNDS_LOW		4516U
+#define XE_ADS_WORKAROUNDS_HIGH		4520U
+#define XE_ADS_WORKAROUNDS_SIZE		4524U
+#define XE_ADS_REGISTER_LIST_BYTES	8U
+#define XE_ADS_REGISTER_BYTES		16U
+#define XE_ADS_CAPTURE_OWNERS		2U
+#define XE_ADS_CAPTURE_CLASSES		5U
+
+/*
+ * The GuC's engine classes, which index the ADS's per-class tables:
+ * render, video, video enhancement, copy, compute and the security engine.
+ *
+ * Values referenced: Linux 6.18.67 drivers/gpu/drm/xe/xe_guc_fwif.h
+ * (GUC_RENDER_CLASS, GUC_VIDEO_CLASS, GUC_VIDEOENHANCE_CLASS,
+ * GUC_BLITTER_CLASS, GUC_COMPUTE_CLASS, GUC_GSC_OTHER_CLASS).
+ */
+#define XE_GUC_CLASS_RENDER		0U
+#define XE_GUC_CLASS_VIDEO		1U
+#define XE_GUC_CLASS_ENHANCE		2U
+#define XE_GUC_CLASS_COPY		3U
+#define XE_GUC_CLASS_COMPUTE		4U
+#define XE_GUC_CLASS_SECURITY		5U
+
+/*
+ * The workarounds the ADS can ask the GuC to apply, by key.
+ *
+ * Values referenced: Linux 6.18.67 drivers/gpu/drm/xe/abi/guc_klvs_abi.h
+ * (GUC_WORKAROUND_KLV_ID_GAM_PFQ_SHADOW_TAIL_POLLING,
+ * GUC_WORKAROUND_KLV_ID_DISABLE_MTP_DURING_ASYNC_COMPUTE,
+ * GUC_WA_KLV_NP_RD_WRITE_TO_CLEAR_RCSM_AT_CGP_LATE_RESTORE,
+ * GUC_WORKAROUND_KLV_ID_BACK_TO_BACK_RCS_ENGINE_RESET,
+ * GUC_WA_KLV_RESET_BB_STACK_PTR_ON_VF_SWITCH).
+ */
+#define XE_GUC_WA_SHADOW_TAIL_POLLING	0x9005U
+#define XE_GUC_WA_NO_MTP_ASYNC_COMPUTE	0x9007U
+#define XE_GUC_WA_RCSM_LATE_RESTORE	0x9008U
+#define XE_GUC_WA_RCS_RESET_PAIR	0x9009U
+#define XE_GUC_WA_STACK_RESET_SWITCH	0x900bU
+
+/*
+ * The room the driver keeps in the ADS: for each engine a register list of
+ * up to 32 registers, 64 pages for the golden contexts, one page for the
+ * workaround list and one for the capture lists.  The golden room holds
+ * the largest set of the described IPs, a render and a compute context of
+ * 14 pages each and a two-page copy context, with room to spare.
+ *
+ * Values referenced: Linux 6.18.67 drivers/gpu/drm/xe/xe_lrc.c
+ * (xe_gt_lrc_size(): the context sizes the golden room is measured
+ * against).
+ */
+#define XE_ADS_REGISTERS_PER_ENGINE	32U
+#define XE_ADS_GOLDEN_BYTES		(64U * 4096U)
+#define XE_ADS_WORKAROUND_BYTES		4096U
+#define XE_ADS_CAPTURE_BYTES		4096U
+
+/*
+ * A workaround the GuC applies when the ADS lists it: its key, the oldest
+ * GuC release that knows it (major in bits 23:16, minor in 15:8, patch in
+ * 7:0), and its data words.
+ */
+struct xe_guc_workaround {
+	uint16_t key;
+	uint32_t oldest_release;
+	unsigned words;
+	uint32_t data[2];
+};
+
+/*
+ * Where each part of an ADS object begins, by byte offset: the register
+ * lists right after the fixed part, then, each on a page, the golden
+ * contexts, the workaround list, the capture lists and the private data
+ * the GuC image asks for; and the object's whole size.
+ */
+struct xe_ads_layout {
+	uint32_t register_lists;
+	uint32_t golden;
+	uint32_t workarounds;
+	uint32_t capture;
+	uint32_t private_data;
+	uint32_t bytes;
+};
+
+/*
+ * What a full ADS describes of its GT: the engines by GuC class (physical
+ * instance bits), the doorbells each SQIDI has, the GuC release (major in
+ * bits 23:16, minor in 15:8, patch in 7:0) the workarounds are checked
+ * against, and the workarounds of the GT's IP.
+ */
+struct xe_ads_config {
+	uint32_t engine_masks[XE_ADS_CLASSES];
+	uint32_t doorbells;
+	uint32_t release;
+	const struct xe_guc_workaround *workarounds;
+	unsigned workaround_count;
+};
+
+/*
  * What a GuC image's header says.
  */
 struct xe_guc_image_info {
@@ -315,6 +572,95 @@ drv_xe_ads_build_minimal(
 	uint32_t ads_address,
 	uint32_t private_offset,
 	uint32_t doorbells);
+
+/*
+ * Works out where the parts of an ADS object go for a GT with the given
+ * number of engines and an image asking for the given private data.
+ * Returns 0, or E2BIG for an object past 4 GiB.
+ */
+int
+drv_xe_ads_layout(
+	unsigned engines,
+	uint32_t private_data_bytes,
+	struct xe_ads_layout *layout);
+
+/*
+ * Sorts a GT's engines (bits of platform.h) into the GuC's classes, each a
+ * mask of physical instances.  Returns how many engines were sorted.
+ */
+unsigned
+drv_xe_ads_engine_masks(
+	uint64_t engine_mask,
+	uint32_t *masks);
+
+/*
+ * Writes a full ADS blob without golden contexts: the policies, the
+ * engines' masks and mapping table, the doorbells, the workarounds the
+ * GuC release knows, capture lists without registers and the GGTT
+ * addresses of its parts (the blob is at ads_address).  The register lists
+ * stay empty.  The blob must be layout->bytes long and is zeroed first.
+ * Returns 0, or E2BIG when the workarounds do not fit their page.
+ */
+int
+drv_xe_ads_build_full(
+	uint8_t *blob,
+	size_t bytes,
+	uint32_t ads_address,
+	const struct xe_ads_layout *layout,
+	const struct xe_ads_config *config);
+
+/*
+ * Builds a ring message's header word: the fence and the number of words
+ * that follow.
+ */
+uint32_t
+drv_xe_ct_header(
+	unsigned fence,
+	unsigned words);
+
+/*
+ * Writes one message at a ring's tail, given the receiver's head (both in
+ * words).  Returns 0 with the tail moved past the message; EAGAIN when the
+ * message would have run past the ring's end, so the rest of the ring was
+ * filled with empty messages and the tail is back at 0 (write again);
+ * ENOSPC when the ring has no room for it yet; or EPROTO for a head or tail
+ * outside the ring.
+ */
+int
+drv_xe_ct_ring_write(
+	uint32_t *ring,
+	uint32_t ring_words,
+	uint32_t head,
+	uint32_t *tail,
+	const uint32_t *message,
+	uint32_t words);
+
+/*
+ * Reads one message at a ring's head, given the sender's tail (both in
+ * words), into a buffer of XE_CT_MESSAGE_WORDS.  Returns 0 with the
+ * message's words (0 for an empty ring) and the head moved past it, or
+ * EPROTO for a head or tail outside the ring or a message longer than what
+ * the sender wrote.
+ */
+int
+drv_xe_ct_ring_read(
+	const uint32_t *ring,
+	uint32_t ring_words,
+	uint32_t *head,
+	uint32_t tail,
+	uint32_t *message,
+	uint32_t *words);
+
+/*
+ * Takes apart a message read from the GuC-to-host ring.  Returns 0, or
+ * EPROTO for a message not in the register format, not from the GuC, too
+ * short or of a type the GuC does not send.
+ */
+int
+drv_xe_ct_parse(
+	const uint32_t *message,
+	uint32_t words,
+	struct xe_ct_message *parsed);
 
 /*
  * Classifies a status register value of a starting GuC: 1 ready, -1 a
