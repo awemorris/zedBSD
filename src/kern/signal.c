@@ -87,6 +87,7 @@ static sigset_t signal_wait_claims_locked(const struct process *);
 static void signal_take_process_locked(struct process *process, int signo, struct signal_info *info);
 static void signal_discard_locked(struct process *process, sigset_t set, struct signal_timer_completion *completions, unsigned *completion_count);
 static int signal_permitted(const struct process *sender, const struct process *target, int signo);
+static int signal_kill_all_selects(const struct process *sender, const struct process *target);
 
 /*
  * Tests whether a thread has a deliverable signal; the caller holds the
@@ -619,8 +620,9 @@ signal_send_process_info(
  * Implements kill(): sends a signal to the processes a selector names.
  *
  * A positive selector names a process, zero the sender's process group,
- * -1 every process, and another negative value a process group.  ESRCH
- * reports no matching process and EPERM no permitted one.
+ * -1 every process but the kernel's, init and the sender itself (as
+ * FreeBSD and Linux do), and another negative value a process group.
+ * ESRCH reports no matching process and EPERM no permitted one.
  */
 int
 signal_kill(
@@ -672,7 +674,7 @@ signal_kill(
 		else if (selector == 0)
 			match = p->pgrp == sender->pgrp;
 		else if (selector == -1)
-			match = p != &process0;
+			match = signal_kill_all_selects(sender, p);
 		else
 			match = p->pgrp == -selector;
 		cursor = p->pid;
@@ -1739,6 +1741,33 @@ signal_permitted(
 
 	/* Reports the permission. */
 	return permitted;
+}
+
+/*
+ * Tests whether kill(-1) selects a process: every process but the
+ * kernel's, init (PID 1) and the sender.  A program that signals all of a
+ * user's processes is not itself among them, and the superuser's kill(-1)
+ * does not take down init, which every orphan is handed to.
+ */
+static int
+signal_kill_all_selects(
+	const struct process *sender,
+	const struct process *target)
+{
+	/* The kernel's own process is never a target. */
+	if (target == &process0)
+		return 0;
+
+	/* init stays: it adopts the orphans and runs the shutdown. */
+	if (target->pid == 1)
+		return 0;
+
+	/* The sender does not signal itself. */
+	if (target == sender)
+		return 0;
+
+	/* Any other process is selected; permission is checked by the caller. */
+	return 1;
 }
 
 /*

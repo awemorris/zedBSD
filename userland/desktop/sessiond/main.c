@@ -116,9 +116,10 @@ static int main_stop_pipe[2] = { -1, -1 };
  * sessiond's own process ID, set before the stop handlers are installed.
  * A child forked to do one thing (send a signal as the user, start a
  * helper) inherits the handlers until it execs; a SIGTERM that reaches
- * such a child (kill(-1) as the user reaches the sender too) must not
- * write to the stop pipe it shares with sessiond, or the byte stays there
- * unread and the session loop's poll never waits again.
+ * such a child (another sweep of the user's processes, or a kernel whose
+ * kill(-1) reaches the sender too) must not write to the stop pipe it
+ * shares with sessiond, or the byte stays there unread and the session
+ * loop's poll never waits again.
  */
 static pid_t main_pid;
 
