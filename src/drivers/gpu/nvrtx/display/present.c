@@ -107,8 +107,13 @@ static int present_edid(void *private_data, void *session, struct gpu_display_ed
  * Shared by the one node; immutable.  Query, mode, claim, release, present
  * and wait, the topology sequence, power and refresh (the display control)
  * are here, the cursor plane in cursor.c.  Presentations wait under the
- * open's admission (no ungated flag, no adoption wait), and there are no
- * overlay planes.
+ * open's admission (no ungated presentation, no adoption wait), and there
+ * are no overlay planes.  The cursor runs outside the admission
+ * (DRV_GPU_DISPLAY_CURSOR_UNGATED; its operations serialize on the node's
+ * lock and check the lease there): the compositor presents its cursor on
+ * the same open as its frames, and a gated cursor waited behind each
+ * frame's present, which waits for its flip, so the cursor followed the
+ * compositor's frames instead of the mouse.
  */
 const struct drv_gpu_display_ops nvrtx_display_ops = {
 	present_query,
@@ -124,7 +129,7 @@ const struct drv_gpu_display_ops nvrtx_display_ops = {
 	nvrtx_cursor_move,
 	nvrtx_cursor_hide,
 	NULL,
-	0U,
+	DRV_GPU_DISPLAY_CURSOR_UNGATED,
 	NULL,
 	NULL,
 	NULL,
