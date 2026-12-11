@@ -267,6 +267,11 @@ CONFIG_GPU_CONTROL_MS             ?= 10000
 #  - Depends: CONFIG_DRIVER_PCI
 CONFIG_DRIVER_PCI_I915            ?= n
 
+# [Intel xe GPU Driver]
+#  - Depends: CONFIG_DRIVER_GPU
+#  - Depends: CONFIG_DRIVER_PCI
+CONFIG_DRIVER_PCI_XE              ?= n
+
 # [NVIDIA RTX GPU Driver]
 #  - Depends: CONFIG_DRIVER_GPU
 #  - Depends: CONFIG_DRIVER_PCI

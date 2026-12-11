@@ -16,6 +16,7 @@
 
 #include "hal/hal.h"
 #include <drivers/pci/pci-i915.h>
+#include <drivers/pci/pci-xe.h>
 #include "kern/kernel.h"
 #include "kern/vfs.h"
 #include "kern/init.h"
@@ -212,6 +213,13 @@ boot_start(
 	 * even on an image whose VFS mount has no storage.  Does not wait.
 	 */
 	drv_i915_runtime_ready();
+#endif
+#if CONFIG_DRIVER_PCI_XE
+	/*
+	 * Lets the xe driver start its devices, under the same conditions as
+	 * the i915 above.  Does not wait.
+	 */
+	drv_xe_runtime_ready();
 #endif
 	kern_logf("boot: VFS initialization\n");
 	error = kern_vfs_init(h, platform_devices, platform_device_count);

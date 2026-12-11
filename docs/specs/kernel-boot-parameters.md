@@ -35,7 +35,8 @@ swap0= swap1= swap2= swap3=
 init=
 kmsg= login=
 mac0=
-display= display.mode= i915.start= i915.debug= i915.gen9= dc8200.zerocopy=
+display= display.mode= i915.start= i915.debug= i915.gen9= xe.start= xe.debug=
+dc8200.zerocopy=
 cpuperf= cpuperf.hwp= watchdog= watchdog.stop=
 logo=                  (the boot loader's; passed over unchecked)
 desktop_balancer=      (only in a kernel built with the desktop thread balancer)
@@ -346,6 +347,15 @@ path in detail. `video` is accepted and changes nothing.
 
 **`i915.gen9=on|off`.** Default `on`: the driver drives a Gen9 GPU (Skylake to
 Comet Lake). `off` leaves it to the firmware framebuffer.
+
+**`xe.start=auto|manual`.** Default `auto`: the xe driver (Meteor Lake, Arrow
+Lake and Lunar Lake graphics) brings its devices up when the kernel is ready;
+a device it cannot show the desktop on is then held until root writes 1 to
+`hw.gpu.start`. `manual` holds every device before its bring-up, untouched,
+until that write.
+
+**`xe.debug=off|gt`.** `gt` logs what the bring-up reads of each GT: its DSS
+fuses and the targets its replicated registers are read from.
 
 **`dc8200.zerocopy=off|test`.** VisionFive 2 display. By default (and with
 `test`) a program's render buffer is scanned out directly when possible; `off`

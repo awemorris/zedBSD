@@ -1,0 +1,208 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * What the xe driver knows of each product and IP version.
+ *
+ * The PCI product decides only that a device is xe's and which family it
+ * belongs to (Lunar Lake, or Meteor Lake and Arrow Lake).  The versions of
+ * its graphics, media and display IPs are read from the device, and every
+ * difference the driver acts on is a field of the IP's description here,
+ * so the code does not branch on a product name.  A version missing from
+ * the tables is not driven.
+ *
+ * Nothing here touches hardware, so the host tests use it as it is.
+ */
+
+#ifndef DRIVERS_GPU_XE_PLATFORM_H
+#define DRIVERS_GPU_XE_PLATFORM_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+/* The PCI vendor of Intel. */
+#define XE_PCI_VENDOR_INTEL		0x8086U
+
+/*
+ * The engines of a GT, one bit each in an engine mask.  The numbering is
+ * the driver's own; a description's mask names the engines the IP may have
+ * and the fuses remove the ones a part does not.
+ */
+#define XE_ENGINE_RENDER0		0U
+#define XE_ENGINE_COPY0			1U
+#define XE_ENGINE_COPY8			9U
+#define XE_ENGINE_VIDEO0		10U
+#define XE_ENGINE_VIDEO_COUNT		8U
+#define XE_ENGINE_ENHANCE0		18U
+#define XE_ENGINE_ENHANCE_COUNT		4U
+#define XE_ENGINE_COMPUTE0		22U
+#define XE_ENGINE_COMPUTE_COUNT		4U
+#define XE_ENGINE_SECURITY0		26U
+#define XE_ENGINE_COUNT			27U
+
+/* One engine's bit in an engine mask. */
+#define XE_ENGINE_BIT(engine)		(((uint64_t)1) << (engine))
+
+/* The families of products the driver attaches. */
+enum xe_family {
+	XE_FAMILY_NONE = 0,
+	XE_FAMILY_METEOR_LAKE,
+	XE_FAMILY_LUNAR_LAKE
+};
+
+/*
+ * One inclusive range of register offsets whose registers are replicated
+ * and read through the same steering target.  A table of ranges ends with
+ * a range whose last offset is zero.
+ */
+struct xe_steering_range {
+	uint32_t first;
+	uint32_t last;
+};
+
+/*
+ * The kinds of steering target a replicated register can need.  Each GT
+ * keeps one group and instance per kind; a register in no table is not
+ * replicated.
+ */
+enum xe_steering_kind {
+	XE_STEERING_INSTANCE0 = 0,
+	XE_STEERING_DSS,
+	XE_STEERING_NODE,
+	XE_STEERING_MEDIA_SLICE,
+	XE_STEERING_KIND_COUNT
+};
+
+/*
+ * One graphics IP version: what the primary GT of a device with this
+ * version has and how the driver treats it.
+ *
+ * Instances are constant tables that live as long as the kernel.  A
+ * version whose driven field is zero is known but not yet driven: the
+ * start stops at it with its reason in the log.
+ */
+struct xe_graphics_ip {
+	unsigned version_x100;
+	const char *name;
+	unsigned driven;
+	uint64_t engine_mask;
+	unsigned page_table_levels;
+	unsigned has_flat_ccs;
+	unsigned dss_per_group;
+	const struct xe_steering_range *steering[XE_STEERING_KIND_COUNT];
+};
+
+/*
+ * One media IP version: what the media GT of a device with this version
+ * has.  Constant, like the graphics descriptions.
+ */
+struct xe_media_ip {
+	unsigned version_x100;
+	const char *name;
+	unsigned driven;
+	uint64_t engine_mask;
+	const struct xe_steering_range *steering[XE_STEERING_KIND_COUNT];
+};
+
+/*
+ * One display IP version the driver knows.  Constant, like the graphics
+ * descriptions; the driver does not drive any display yet, so the entry
+ * only names the version.
+ */
+struct xe_display_ip {
+	unsigned version_x100;
+	const char *name;
+};
+
+/*
+ * The firmware files and memory sizes of one family.  The files are read
+ * from the root file system (/lib/firmware/<name>); the minimum versions
+ * are those of the GuC's release.
+ */
+struct xe_family_info {
+	enum xe_family family;
+	const char *name;
+	const char *guc_file;
+	unsigned guc_min_major;
+	unsigned guc_min_minor;
+	unsigned guc_min_patch;
+	const char *huc_file;
+	const char *gsc_file;
+	const char *dmc_file;
+	uint32_t wopcm_bytes;
+};
+
+/* An IP version read from a device: its version times 100 and its revision. */
+struct xe_ip_version {
+	unsigned version_x100;
+	unsigned revision;
+	unsigned present;
+};
+
+/*
+ * Reports the family of an Intel PCI product, or XE_FAMILY_NONE when the
+ * driver does not attach it.
+ */
+enum xe_family
+drv_xe_platform_family(
+	uint16_t product);
+
+/*
+ * Reports the description of a family, or NULL for XE_FAMILY_NONE.
+ */
+const struct xe_family_info *
+drv_xe_platform_family_info(
+	enum xe_family family);
+
+/*
+ * Fills in the PCI products the driver attaches, at most capacity of them,
+ * and reports how many there are.
+ */
+size_t
+drv_xe_platform_products(
+	uint16_t *products,
+	size_t capacity);
+
+/*
+ * Decodes the value of an IP version register.
+ */
+void
+drv_xe_platform_decode_version(
+	uint32_t value,
+	struct xe_ip_version *version);
+
+/*
+ * Reports the description of a graphics IP version, or NULL when unknown.
+ */
+const struct xe_graphics_ip *
+drv_xe_platform_graphics_ip(
+	unsigned version_x100);
+
+/*
+ * Reports the description of a media IP version, or NULL when unknown.
+ */
+const struct xe_media_ip *
+drv_xe_platform_media_ip(
+	unsigned version_x100);
+
+/*
+ * Reports the description of a display IP version, or NULL when unknown.
+ */
+const struct xe_display_ip *
+drv_xe_platform_display_ip(
+	unsigned version_x100);
+
+/*
+ * Reports which steering kind a register needs on a GT, by its adjusted
+ * offset, or XE_STEERING_KIND_COUNT when it is not replicated.
+ */
+enum xe_steering_kind
+drv_xe_platform_steering_kind(
+	const struct xe_steering_range *const *tables,
+	uint32_t offset);
+
+#endif

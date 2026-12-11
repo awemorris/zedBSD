@@ -16,8 +16,10 @@
  * (hw.gpu.start).
  *
  * A driver that can hold its devices until root asks for the start (the
- * i915 with the boot parameter i915.start=manual) hands these to the kernel
- * once, while it registers.  The operations live as long as the kernel.
+ * i915 with the boot parameter i915.start=manual, the xe) hands these to the
+ * kernel once, while it registers.  Several drivers may hand theirs; the
+ * kernel answers hw.gpu.start for all of them together.  The operations live
+ * as long as the kernel.
  */
 struct kern_gpu_start_ops {
 	/* Reports how many devices are held for the start. */
@@ -71,8 +73,10 @@ uint64_t
 kern_usb_trace(void);
 
 /*
- * Installs the operations behind hw.gpu.start; called once, on the boot
- * thread, before user space runs.
+ * Adds a driver's operations to those behind hw.gpu.start; each driver calls
+ * it once, on the boot thread, before user space runs.  A table already
+ * added is not added again, and a driver past the kernel's limit is logged
+ * and left out.
  */
 void
 kern_gpu_start_ops_set(

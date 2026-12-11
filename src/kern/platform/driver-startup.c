@@ -49,6 +49,10 @@
 #include <drivers/pci/pci-i915.h>
 #endif
 
+#if CONFIG_DRIVER_PCI_XE
+#include <drivers/pci/pci-xe.h>
+#endif
+
 #if CONFIG_DRIVER_PCI_NVRTX
 #include <drivers/pci/pci-nvrtx.h>
 #endif
@@ -187,6 +191,12 @@ kern_driver_startup_pci_devices(
 #if CONFIG_DRIVER_PCI_I915
 	if (drv_pci_i915_driver_register() != 0)
 		kern_logf("pci: i915 driver registration failed\n");
+
+#endif
+
+#if CONFIG_DRIVER_PCI_XE
+	if (drv_pci_xe_driver_register() != 0)
+		kern_logf("pci: xe driver registration failed\n");
 
 #endif
 
