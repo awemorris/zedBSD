@@ -2094,8 +2094,9 @@ stop_other_processes(
  * Sends a signal to every live process other than init and the kernel.
  *
  * The processes are listed through KERN_SYSTEM_GET_PROCESS rather than
- * reached with kill(-1), which would signal init as well.  A signal number
- * of 0 only counts them.  Reports how many processes were live.
+ * reached with kill(-1), so that the same walk also counts the live ones
+ * (a zombie is passed over).  A signal number of 0 only counts them.
+ * Reports how many processes were live.
  */
 static unsigned
 signal_other_processes(

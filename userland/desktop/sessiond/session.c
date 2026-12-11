@@ -1323,9 +1323,9 @@ session_signal_user(
 	int error;
 
 	/*
-	 * kill(-1) as the user reaches exactly the user's processes, and the
-	 * child itself: it ignores SIGTERM and SIGINT so that sessiond's
-	 * handlers, which it inherits, do not run in it.
+	 * kill(-1) as the user reaches exactly the user's other processes.
+	 * The child ignores SIGTERM and SIGINT, so that a signal that reaches
+	 * it all the same does not run sessiond's handlers, which it inherits.
 	 */
 	child = fork();
 	if (child == 0) {
