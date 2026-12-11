@@ -6,7 +6,7 @@
  */
 
 /*
- * Freezing the user processes for a system sleep (ws052-p006).
+ * Freezing the user processes for a system sleep.
  *
  * While the freeze holds, a thread that would return to user mode parks
  * in kern_freeze_user_return() (called from the return-to-user policy)
