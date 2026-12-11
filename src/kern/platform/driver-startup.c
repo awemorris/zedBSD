@@ -111,8 +111,8 @@
 #include <drivers/usb/usb-audio.h>
 #endif
 
-#if CONFIG_DRIVER_PCI_INTEL_AX211
-#include <drivers/wifi/intel-ax211/pci-intel-ax211.h>
+#if CONFIG_DRIVER_PCI_INTEL_WIFI
+#include <drivers/wifi/intel-wifi/pci-intel-wifi.h>
 #endif
 
 #if CONFIG_DRIVER_PCI_RTL8125
@@ -214,9 +214,9 @@ kern_driver_startup_pci_devices(
 
 #endif
 
-#if CONFIG_DRIVER_PCI_INTEL_AX211
-	if (drv_pci_intel_ax211_driver_register() != 0)
-		kern_logf("wlan: Intel AX211 PCI driver registration failed\n");
+#if CONFIG_DRIVER_PCI_INTEL_WIFI
+	if (drv_pci_intel_wifi_driver_register() != 0)
+		kern_logf("wlan: Intel Wi-Fi PCI driver registration failed\n");
 #endif
 
 #if CONFIG_DRIVER_PCI_RTL8125
@@ -358,7 +358,7 @@ kern_driver_probe_usb_roots_and_pci_wlan(
 	drv_pci_xhci_probe_roots();
 #endif
 
-#if CONFIG_DRIVER_PCI_INTEL_AX211
-	drv_pci_intel_ax211_devices_ready();
+#if CONFIG_DRIVER_PCI_INTEL_WIFI
+	drv_pci_intel_wifi_devices_ready();
 #endif
 }

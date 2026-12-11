@@ -491,6 +491,9 @@ kwl_sleep_reason_of(
 		return KWL_SLEEP_REASON_DEVICE;
 
 	/* The drivers whose busy has words of its own. */
+	same = strcmp(name, "intel-wifi");
+	if (same == 0)
+		return KWL_SLEEP_REASON_WIFI;
 	same = strcmp(name, "intel-ax211");
 	if (same == 0)
 		return KWL_SLEEP_REASON_WIFI;
@@ -579,7 +582,7 @@ sleep_wake_is_user(
 
 /*
  * Finds the driver of a PCI device's name as the kernel gives it ("pci
- * 0000:00:14.3 intel-ax211": the last word).  Returns 1 with the driver in
+ * 0000:00:14.3 intel-wifi": the last word).  Returns 1 with the driver in
  * name, 0 for a part that is not a PCI device.
  */
 static int

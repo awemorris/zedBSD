@@ -368,33 +368,34 @@ KERN_SOURCES += \
 KERN_MANPAGES += lgy98
 endif
 
-# [Intel AX211 PCIe WiFi driver]
-ifneq ($(filter y,$(CONFIG_DRIVER_PCI_INTEL_AX211)),)
-KERN_CPPFLAGS += -DCONFIG_DRIVER_PCI_INTEL_AX211=1
+# [Intel Wi-Fi PCIe driver]
+INTEL_WIFI_SELECTED := $(if $(strip $(CONFIG_DRIVER_PCI_INTEL_AX211)),$(CONFIG_DRIVER_PCI_INTEL_AX211),$(CONFIG_DRIVER_PCI_INTEL_WIFI))
+ifneq ($(filter y,$(INTEL_WIFI_SELECTED)),)
+KERN_CPPFLAGS += -DCONFIG_DRIVER_PCI_INTEL_WIFI=1
 KERN_SOURCES += \
-	src/drivers/wifi/intel-ax211/intel-ax211.c \
-	src/drivers/wifi/intel-ax211/intel-ax211-assoc.c \
-	src/drivers/wifi/intel-ax211/intel-ax211-boot.c \
-	src/drivers/wifi/intel-ax211/intel-ax211-bss.c \
-	src/drivers/wifi/intel-ax211/intel-ax211-command.c \
-	src/drivers/wifi/intel-ax211/intel-ax211-dma.c \
-	src/drivers/wifi/intel-ax211/intel-ax211-firmware.c \
-	src/drivers/wifi/intel-ax211/intel-ax211-init.c \
-	src/drivers/wifi/intel-ax211/intel-ax211-key.c \
-	src/drivers/wifi/intel-ax211/intel-ax211-mmio.c \
-	src/drivers/wifi/intel-ax211/intel-ax211-pci-mmio.c \
-	src/drivers/wifi/intel-ax211/intel-ax211-pci.c \
-	src/drivers/wifi/intel-ax211/intel-ax211-protocol.c \
-	src/drivers/wifi/intel-ax211/intel-ax211-runtime-start.c \
-	src/drivers/wifi/intel-ax211/intel-ax211-runtime.c \
-	src/drivers/wifi/intel-ax211/intel-ax211-rx.c \
-	src/drivers/wifi/intel-ax211/intel-ax211-scan-session.c \
-	src/drivers/wifi/intel-ax211/intel-ax211-scan.c \
-	src/drivers/wifi/intel-ax211/intel-ax211-transport-backend.c \
-	src/drivers/wifi/intel-ax211/intel-ax211-transport.c \
-	src/drivers/wifi/intel-ax211/intel-ax211-tx-ring.c \
-	src/drivers/wifi/intel-ax211/intel-ax211-tx.c
-KERN_MANPAGES += ax211
+	src/drivers/wifi/intel-wifi/intel-wifi.c \
+	src/drivers/wifi/intel-wifi/intel-wifi-assoc.c \
+	src/drivers/wifi/intel-wifi/intel-wifi-boot.c \
+	src/drivers/wifi/intel-wifi/intel-wifi-bss.c \
+	src/drivers/wifi/intel-wifi/intel-wifi-command.c \
+	src/drivers/wifi/intel-wifi/intel-wifi-dma.c \
+	src/drivers/wifi/intel-wifi/intel-wifi-firmware.c \
+	src/drivers/wifi/intel-wifi/intel-wifi-init.c \
+	src/drivers/wifi/intel-wifi/intel-wifi-key.c \
+	src/drivers/wifi/intel-wifi/intel-wifi-mmio.c \
+	src/drivers/wifi/intel-wifi/intel-wifi-pci-mmio.c \
+	src/drivers/wifi/intel-wifi/intel-wifi-pci.c \
+	src/drivers/wifi/intel-wifi/intel-wifi-protocol.c \
+	src/drivers/wifi/intel-wifi/intel-wifi-runtime-start.c \
+	src/drivers/wifi/intel-wifi/intel-wifi-runtime.c \
+	src/drivers/wifi/intel-wifi/intel-wifi-rx.c \
+	src/drivers/wifi/intel-wifi/intel-wifi-scan-session.c \
+	src/drivers/wifi/intel-wifi/intel-wifi-scan.c \
+	src/drivers/wifi/intel-wifi/intel-wifi-transport-backend.c \
+	src/drivers/wifi/intel-wifi/intel-wifi-transport.c \
+	src/drivers/wifi/intel-wifi/intel-wifi-tx-ring.c \
+	src/drivers/wifi/intel-wifi/intel-wifi-tx.c
+KERN_MANPAGES += intel-wifi
 endif
 
 # [Realtek RTL8822BU USB WiFi driver]

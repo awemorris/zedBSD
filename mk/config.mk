@@ -210,11 +210,14 @@ CONFIG_DRIVER_LGY98               ?= n
 # WiFi Drivers
 ########################
 
-# [Intel AX211 PCIe WiFi driver]
+# [Intel Wi-Fi PCIe driver (8265/9260/9560/AX200/AX201/AX210/AX211)]
 #  - Depends: CONFIG_KERN_NET
 #  - Depends: CONFIG_KERN_NET_ETHERNET
 #  - Depends: CONFIG_KERN_NET_WIFI
-CONFIG_DRIVER_PCI_INTEL_AX211     ?= n
+#  - CONFIG_DRIVER_PCI_INTEL_AX211 is the old name; when a configuration sets
+#    it (y or n), it decides instead of CONFIG_DRIVER_PCI_INTEL_WIFI.
+CONFIG_DRIVER_PCI_INTEL_WIFI      ?= n
+CONFIG_DRIVER_PCI_INTEL_AX211     ?=
 
 # [Realtek RTL8822BU USB WiFi driver]
 #  - Depends: CONFIG_KERN_NET
