@@ -130,6 +130,38 @@
 /* The largest congestion window, well within 32 bits. */
 #define TCP_CWND_MAX 0x40000000U
 
+/*
+ * Value referenced:
+ * RFC 9406 section 4.2: HyStart++'s constants.  A round's least round
+ * trip is taken from its first N_RTT_SAMPLE samples; RttThresh is the last
+ * round's least over MIN_RTT_DIVISOR, within MIN_RTT_THRESH and
+ * MAX_RTT_THRESH; Conservative Slow Start grows by a CSS_GROWTH_DIVISOR-th
+ * of slow start's and lasts CSS_ROUNDS rounds.
+ */
+#define TCP_HYSTART_N_RTT_SAMPLE 8U
+#define TCP_HYSTART_MIN_RTT_DIVISOR 8U
+#define TCP_HYSTART_MIN_RTT_THRESH_US 4000U
+#define TCP_HYSTART_MAX_RTT_THRESH_US 16000U
+#define TCP_HYSTART_CSS_GROWTH_DIVISOR 4U
+#define TCP_HYSTART_CSS_ROUNDS 5U
+
+/*
+ * How far ahead of now pacing lets the sending run, in microseconds: the
+ * network worker wakes on a millisecond tick, so a pass sends up to a
+ * millisecond's worth (at least two segments, tcp_pace_wait_us_locked).
+ */
+#define TCP_PACE_QUANTUM_US 1000U
+
+/*
+ * Value referenced:
+ * Linux 6.12 net/ipv4/tcp_output.c (tcp_update_pacing_rate, the defaults
+ * of net.ipv4.tcp_pacing_ss_ratio and tcp_pacing_ca_ratio): the pacing
+ * rate is the window over the smoothed round trip times 2 in slow start
+ * and 1.2 after it, here in tenths.
+ */
+#define TCP_PACE_RATIO_SLOW_START 20U
+#define TCP_PACE_RATIO_AVOIDANCE 12U
+
 /* The TCP option kinds this end reads in a SYN (RFC 9293 section 3.2). */
 #define TCP_OPTION_END 0U
 #define TCP_OPTION_NOP 1U
@@ -620,6 +652,12 @@ static unsigned tcp_rack_enabled = 1U;
 /* Whether a timeout is checked by F-RTO (RFC 5682) for being spurious (net.tcp.frto, 1 by default); read as tcp_rack_enabled. */
 static unsigned tcp_frto_enabled = 1U;
 
+/* Whether a connection idle for longer than its timeout starts again from the initial window (net.tcp.slow_start_after_idle, 1 by default); read as tcp_rack_enabled. */
+static unsigned tcp_idle_restart_enabled = 1U;
+
+/* Whether connections pace their segments (net.tcp.pacing, 0 by default); read as tcp_rack_enabled. */
+static unsigned tcp_pacing_enabled = 0U;
+
 #if CONFIG_TCP_TEST_LOSS
 /*
  * The test kernel's loss rule (net.tcp.test_loss) with what it has counted
@@ -739,6 +777,7 @@ static int tcp_syn_offered_sack(const struct tcp_wire *tcp, size_t header_length
 static unsigned tcp_sack_block_add(uint32_t blocks[TCP_SACK_BLOCKS_MAX][2], unsigned count, uint32_t start, uint32_t end, uint32_t acknowledgement);
 static unsigned tcp_sack_blocks(struct tcp_endpoint *endpoint, uint32_t blocks[TCP_SACK_BLOCKS_MAX][2], uint32_t *acknowledgement);
 static uint32_t tcp_segment_window_locked(const struct tcp_endpoint *endpoint, const struct tcp_wire *tcp);
+static uint32_t tcp_initial_window(uint32_t mss);
 static void tcp_start_sending(struct tcp_endpoint *endpoint, uint32_t offered_mss);
 static uint32_t tcp_device_mss(const struct net_device *device, int ipv6, int local);
 static uint32_t tcp_path_mss(struct tcp_endpoint *endpoint, struct net_device *device, int ipv6);
@@ -757,6 +796,13 @@ static void tcp_cwnd_round_reset_locked(struct tcp_endpoint *endpoint);
 static void tcp_cwnd_note_sent_locked(struct tcp_endpoint *endpoint);
 static int tcp_cwnd_limited_locked(const struct tcp_endpoint *endpoint, uint32_t mss);
 static void tcp_cwnd_round_advance_locked(struct tcp_endpoint *endpoint);
+static void tcp_hystart_reset_locked(struct tcp_endpoint *endpoint);
+static void tcp_hystart_ack_locked(struct tcp_endpoint *endpoint, uint32_t acknowledgement, int sampled, uint32_t sample_us);
+static void tcp_idle_restart_locked(struct tcp_endpoint *endpoint, uint64_t now);
+static uint32_t tcp_pace_interval_us_locked(const struct tcp_endpoint *endpoint, uint32_t bytes);
+static uint32_t tcp_pace_wait_us_locked(const struct tcp_endpoint *endpoint, uint32_t now_us);
+static void tcp_pace_hold_locked(struct tcp_endpoint *endpoint, uint32_t wait_us, uint64_t now);
+static void tcp_pace_note_sent_locked(struct tcp_endpoint *endpoint, uint32_t length, uint32_t now_us);
 static uint64_t tcp_cc_now_ms(void);
 static void tcp_cubic_grow_locked(struct tcp_endpoint *endpoint, uint32_t acked, uint32_t mss);
 static void tcp_cubic_loss_locked(struct tcp_endpoint *endpoint, uint32_t flight, int timeout);
@@ -5254,6 +5300,29 @@ tcp_connect_source(
 }
 
 /*
+ * Gives the initial congestion window for a segment size (RFC 6928): ten
+ * segments, but no more than 14600 bytes unless two segments are larger.
+ */
+static uint32_t
+tcp_initial_window(
+	uint32_t mss)
+{
+	uint32_t window;
+
+	/* Ten segments, within 14600 bytes. */
+	window = TCP_INITIAL_WINDOW_SEGMENTS * mss;
+	if (window > TCP_INITIAL_WINDOW_BYTES)
+		window = TCP_INITIAL_WINDOW_BYTES;
+
+	/* At least two segments. */
+	if (window < 2U * mss)
+		window = 2U * mss;
+
+	/* Succeeded: the window. */
+	return window;
+}
+
+/*
  * Sets up what an established connection sends with: the segment size,
  * the smaller of the peer's offer (offered_mss; 0 for none) and what the
  * route's interface carries, and the congestion window it starts with
@@ -5306,12 +5375,8 @@ tcp_start_sending(
 	if (mss > limit)
 		mss = limit;
 
-	/* Ten segments to start, but no more than 14600 bytes unless two segments are larger (RFC 6928). */
-	window = TCP_INITIAL_WINDOW_SEGMENTS * mss;
-	if (window > TCP_INITIAL_WINDOW_BYTES)
-		window = TCP_INITIAL_WINDOW_BYTES;
-	if (window < 2U * mss)
-		window = 2U * mss;
+	/* The initial window for that segment size (RFC 6928). */
+	window = tcp_initial_window(mss);
 
 	/* Published under the lock, before the writers send. */
 	irq = spin_lock_irqsave(&endpoint->tcp.inet.socket.lock);
@@ -5324,6 +5389,11 @@ tcp_start_sending(
 
 	/* The window's use is measured from the start of the sending. */
 	tcp_cwnd_round_reset_locked(endpoint);
+
+	/* HyStart++ watches the first slow start; nothing went yet, and the pacing has no rate. */
+	tcp_hystart_reset_locked(endpoint);
+	endpoint->tcp.last_send_ticks = 0;
+	endpoint->tcp.pace_set = 0;
 
 	spin_unlock_irqrestore(&endpoint->tcp.inet.socket.lock, irq);
 }
@@ -5728,10 +5798,11 @@ tcp_send_wake_due_locked(
  * recovery (RFC 5681 section 3.1): in slow start by what was taken, no
  * more than two segments an acknowledgement (RFC 3465's L, for a peer that
  * acknowledges every second segment); past the threshold by one segment a
- * window's worth of acknowledged bytes.  Only a window the sending uses
- * grows (RFC 7661): one the peer's window or the writer keeps from being
- * filled stays as it is, and its acknowledgements count for nothing.  The
- * caller holds the socket lock.
+ * window's worth of acknowledged bytes.  HyStart++'s Conservative Slow
+ * Start takes a quarter of slow start's growth.  Only a window the sending
+ * uses grows (RFC 7661): one the peer's window or the writer keeps from
+ * being filled stays as it is, and its acknowledgements count for nothing.
+ * The caller holds the socket lock.
  */
 static void
 tcp_cwnd_grow_locked(
@@ -5740,6 +5811,7 @@ tcp_cwnd_grow_locked(
 {
 	uint32_t mss;
 	uint32_t step;
+	uint32_t share;
 	int limited;
 
 	/* A connection not yet sending has no window to grow. */
@@ -5767,6 +5839,15 @@ tcp_cwnd_grow_locked(
 		step = acked;
 		if (step > 2U * mss)
 			step = 2U * mss;
+
+		/* Conservative Slow Start grows by a quarter of that, the remainder carried (RFC 9406 section 4.3). */
+		if (endpoint->tcp.hs_state == TCP_HYSTART_CSS) {
+			share = step + endpoint->tcp.hs_css_rem;
+			step = share / TCP_HYSTART_CSS_GROWTH_DIVISOR;
+			endpoint->tcp.hs_css_rem = share % TCP_HYSTART_CSS_GROWTH_DIVISOR;
+		}
+
+		/* The window grows unless it would pass its largest. */
 		if (endpoint->tcp.cwnd <= TCP_CWND_MAX - step)
 			endpoint->tcp.cwnd += step;
 		return;
@@ -5810,6 +5891,9 @@ tcp_cwnd_loss_locked(
 	if (endpoint->tcp.cwnd == 0)
 		return;
 	mss = tcp_segment_size_locked(endpoint);
+
+	/* A loss ends the first slow start, and HyStart++ with it (RFC 9406 section 4.3). */
+	endpoint->tcp.hs_state = TCP_HYSTART_DONE;
 
 	/*
 	 * A repeated timeout: the threshold is held constant (RFC 5681
@@ -5955,6 +6039,303 @@ tcp_cwnd_round_advance_locked(
 	endpoint->tcp.cwnd_round_flight = sent_end - endpoint->tcp.send_unacknowledged;
 	endpoint->tcp.cwnd_round_end = sent_end;
 	endpoint->tcp.cwnd_blocked = 0;
+}
+
+/*
+ * Starts HyStart++ watching the first slow start afresh (RFC 9406): no
+ * round begun, no least round trip yet, not in Conservative Slow Start.
+ * The caller holds the socket lock.
+ */
+static void
+tcp_hystart_reset_locked(
+	struct tcp_endpoint *endpoint)
+{
+	/* Slow start, with nothing measured. */
+	endpoint->tcp.hs_state = TCP_HYSTART_SLOW_START;
+	endpoint->tcp.hs_round_set = 0;
+	endpoint->tcp.hs_samples = 0;
+	endpoint->tcp.hs_css_rounds = 0;
+	endpoint->tcp.hs_round_end = 0;
+	endpoint->tcp.hs_cur_min_us = UINT32_MAX;
+	endpoint->tcp.hs_last_min_us = UINT32_MAX;
+	endpoint->tcp.hs_css_base_us = UINT32_MAX;
+	endpoint->tcp.hs_css_rem = 0;
+}
+
+/*
+ * Takes an acknowledgement of the first slow start into HyStart++ (RFC
+ * 9406 section 4.3).  One that reaches the round's end starts the next
+ * round, the least round trip of the one before kept; Conservative Slow
+ * Start ends in congestion avoidance at the window it reached once it has
+ * lasted CSS_ROUNDS rounds.  The sample, when the acknowledgement gave
+ * one, goes into the round's least.  Once the round has N_RTT_SAMPLE
+ * samples, a least RttThresh above the last round's starts Conservative
+ * Slow Start, and in it a least back below the one that started it
+ * returns to slow start.  The caller holds the socket lock; the
+ * acknowledgement moved SND.UNA outside a recovery.
+ */
+static void
+tcp_hystart_ack_locked(
+	struct tcp_endpoint *endpoint,
+	uint32_t acknowledgement,
+	int sampled,
+	uint32_t sample_us)
+{
+	uint32_t threshold;
+	int reached;
+
+	/* Only in the first slow start: not once it is done, nor without a window. */
+	if (endpoint->tcp.hs_state == TCP_HYSTART_DONE || endpoint->tcp.cwnd == 0)
+		return;
+
+	/* A threshold set (by a loss, even one undone since) means the first slow start is over. */
+	if (endpoint->tcp.ssthresh != UINT32_MAX) {
+		endpoint->tcp.hs_state = TCP_HYSTART_DONE;
+		return;
+	}
+
+	/* The first acknowledgement, or one that reaches the round's end, starts a round to the end of what was sent. */
+	reached = 1;
+	if (endpoint->tcp.hs_round_set != 0)
+		reached = tcp_sequence_at_or_before(endpoint->tcp.hs_round_end, acknowledgement);
+	if (reached) {
+		endpoint->tcp.hs_last_min_us = endpoint->tcp.hs_cur_min_us;
+		endpoint->tcp.hs_cur_min_us = UINT32_MAX;
+		endpoint->tcp.hs_samples = 0;
+		endpoint->tcp.hs_round_end = tcp_sent_end_locked(endpoint);
+		endpoint->tcp.hs_round_set = 1;
+
+		/* A round more of Conservative Slow Start; after the last, congestion avoidance from the window reached. */
+		if (endpoint->tcp.hs_state == TCP_HYSTART_CSS) {
+			endpoint->tcp.hs_css_rounds++;
+			if (endpoint->tcp.hs_css_rounds >= TCP_HYSTART_CSS_ROUNDS) {
+				endpoint->tcp.ssthresh = endpoint->tcp.cwnd;
+				endpoint->tcp.hs_state = TCP_HYSTART_DONE;
+				endpoint->tcp.counters.hystart_exits++;
+				return;
+			}
+		}
+	}
+
+	/* The sample goes into the round's least. */
+	if (sampled) {
+		if (sample_us < endpoint->tcp.hs_cur_min_us)
+			endpoint->tcp.hs_cur_min_us = sample_us;
+		if (endpoint->tcp.hs_samples < TCP_HYSTART_N_RTT_SAMPLE)
+			endpoint->tcp.hs_samples++;
+	}
+
+	/* Nothing is decided before the round has its samples. */
+	if (endpoint->tcp.hs_samples < TCP_HYSTART_N_RTT_SAMPLE)
+		return;
+
+	/* In Conservative Slow Start, a round trip back below the one that started it returns to slow start. */
+	if (endpoint->tcp.hs_state == TCP_HYSTART_CSS) {
+		if (endpoint->tcp.hs_cur_min_us < endpoint->tcp.hs_css_base_us) {
+			endpoint->tcp.hs_state = TCP_HYSTART_SLOW_START;
+			endpoint->tcp.hs_css_base_us = UINT32_MAX;
+			endpoint->tcp.hs_css_rounds = 0;
+		}
+		return;
+	}
+
+	/* Slow start compares with the round before, which needs samples of its own. */
+	if (endpoint->tcp.hs_last_min_us == UINT32_MAX)
+		return;
+
+	/* RttThresh: an eighth of the last round's least, within 4 and 16 ms. */
+	threshold = endpoint->tcp.hs_last_min_us / TCP_HYSTART_MIN_RTT_DIVISOR;
+	if (threshold < TCP_HYSTART_MIN_RTT_THRESH_US)
+		threshold = TCP_HYSTART_MIN_RTT_THRESH_US;
+	if (threshold > TCP_HYSTART_MAX_RTT_THRESH_US)
+		threshold = TCP_HYSTART_MAX_RTT_THRESH_US;
+
+	/* A round trip grown by that much: the queue is building, and Conservative Slow Start begins. */
+	if ((uint64_t)endpoint->tcp.hs_cur_min_us >= (uint64_t)endpoint->tcp.hs_last_min_us + threshold) {
+		endpoint->tcp.hs_css_base_us = endpoint->tcp.hs_cur_min_us;
+		endpoint->tcp.hs_state = TCP_HYSTART_CSS;
+		endpoint->tcp.hs_css_rounds = 0;
+		endpoint->tcp.hs_css_rem = 0;
+	}
+}
+
+/*
+ * Starts a connection that sent no data for longer than its timeout again
+ * from the initial window (RFC 5681 section 4.1,
+ * net.tcp.slow_start_after_idle): the window it had says nothing of the
+ * path any more.  The threshold keeps at least three quarters of the
+ * window it had, as Linux's tcp_cwnd_restart does, so slow start takes it
+ * back there.  The caller holds the socket lock, about to send new data
+ * with nothing in flight.
+ */
+static void
+tcp_idle_restart_locked(
+	struct tcp_endpoint *endpoint,
+	uint64_t now)
+{
+	uint64_t rto;
+	uint32_t mss;
+	uint32_t window;
+	uint32_t threshold;
+
+	/* Switched off, no window yet, or no data sent before. */
+	if (tcp_idle_restart_enabled == 0)
+		return;
+	if (endpoint->tcp.cwnd == 0 || endpoint->tcp.last_send_ticks == 0)
+		return;
+
+	/* Idle for no longer than the timeout (before any backoff): the window stands. */
+	rto = tcp_rto_locked(endpoint);
+	if (now <= endpoint->tcp.last_send_ticks || now - endpoint->tcp.last_send_ticks <= rto)
+		return;
+
+	/* The restart window is the initial one; a smaller window stands. */
+	mss = tcp_segment_size_locked(endpoint);
+	window = tcp_initial_window(mss);
+	if (endpoint->tcp.cwnd <= window)
+		return;
+
+	/* The threshold keeps three quarters of the window the connection had. */
+	threshold = endpoint->tcp.cwnd / 2U + endpoint->tcp.cwnd / 4U;
+	if (endpoint->tcp.ssthresh < threshold)
+		endpoint->tcp.ssthresh = threshold;
+
+	/* The window starts again, its use and CUBIC's epoch measured afresh. */
+	endpoint->tcp.cwnd = window;
+	endpoint->tcp.cwnd_acked = 0;
+	tcp_cwnd_round_reset_locked(endpoint);
+}
+
+/*
+ * Gives the time bytes take at the connection's pacing rate, in
+ * microseconds: the window over the smoothed round trip, times 2 in slow
+ * start and 1.2 after it.  0 when pacing is off or there is no rate yet
+ * (no window or no round-trip sample).  The caller holds the socket lock.
+ */
+static uint32_t
+tcp_pace_interval_us_locked(
+	const struct tcp_endpoint *endpoint,
+	uint32_t bytes)
+{
+	uint64_t ratio;
+	uint64_t interval;
+
+	/* Pacing off, or no rate. */
+	if (tcp_pacing_enabled == 0)
+		return 0;
+	if (endpoint->tcp.cwnd == 0 || endpoint->tcp.rtt_samples == 0 || endpoint->tcp.srtt_us == 0)
+		return 0;
+
+	/* The ratio, in tenths. */
+	ratio = TCP_PACE_RATIO_AVOIDANCE;
+	if (endpoint->tcp.cwnd < endpoint->tcp.ssthresh)
+		ratio = TCP_PACE_RATIO_SLOW_START;
+
+	/* bytes x SRTT / (ratio x cwnd), within 32 bits. */
+	interval = (uint64_t)bytes * endpoint->tcp.srtt_us * 10U / (ratio * endpoint->tcp.cwnd);
+	if (interval > UINT32_MAX / 4U)
+		interval = UINT32_MAX / 4U;
+
+	/* Succeeded: the time at the rate. */
+	return (uint32_t)interval;
+}
+
+/*
+ * Tells how long pacing holds the next segment back, in microseconds (0:
+ * it goes now): the time the sending has caught up to may be no more than
+ * a quantum ahead of now, the quantum being TCP_PACE_QUANTUM_US or two
+ * segments' time at the rate, whichever is longer.  The caller holds the
+ * socket lock.
+ */
+static uint32_t
+tcp_pace_wait_us_locked(
+	const struct tcp_endpoint *endpoint,
+	uint32_t now_us)
+{
+	uint32_t quantum;
+	uint32_t pair;
+	uint32_t mss;
+	int32_t ahead;
+
+	/* Nothing sent at a rate yet. */
+	if (endpoint->tcp.pace_set == 0)
+		return 0;
+
+	/* The quantum; no rate (pacing switched off since) holds nothing. */
+	mss = tcp_segment_size_locked(endpoint);
+	pair = tcp_pace_interval_us_locked(endpoint, 2U * mss);
+	if (pair == 0)
+		return 0;
+	quantum = TCP_PACE_QUANTUM_US;
+	if (pair > quantum)
+		quantum = pair;
+
+	/* Within the quantum of now, it goes. */
+	ahead = (int32_t)(endpoint->tcp.pace_next_us - now_us);
+	if (ahead <= (int32_t)quantum)
+		return 0;
+
+	/* Succeeded: the wait until it is. */
+	return (uint32_t)ahead - quantum;
+}
+
+/*
+ * Holds the unsent entries back for pacing: the output retry sends them
+ * once the wait is over, rounded up to a tick, or sooner when it is due
+ * sooner.  net.tcpstats counts the hold.  The caller holds the socket
+ * lock.
+ */
+static void
+tcp_pace_hold_locked(
+	struct tcp_endpoint *endpoint,
+	uint32_t wait_us,
+	uint64_t now)
+{
+	uint64_t deadline;
+
+	/* The hold, counted. */
+	endpoint->tcp.counters.pacing_waits++;
+
+	/* The earlier of the retry set and the end of the wait. */
+	deadline = now + kern_us_to_ticks(wait_us);
+	if (endpoint->tcp.output_retry_deadline == 0 || deadline < endpoint->tcp.output_retry_deadline)
+		endpoint->tcp.output_retry_deadline = deadline;
+}
+
+/*
+ * Moves the paced time on by a data segment's time at the rate, from now
+ * when the sending had fallen behind it: an idle time leaves no credit
+ * for a burst.  With no rate the pacing stops.  The caller holds the
+ * socket lock.
+ */
+static void
+tcp_pace_note_sent_locked(
+	struct tcp_endpoint *endpoint,
+	uint32_t length,
+	uint32_t now_us)
+{
+	uint32_t interval;
+	int32_t behind;
+
+	/* No rate: nothing is paced. */
+	interval = tcp_pace_interval_us_locked(endpoint, length);
+	if (interval == 0) {
+		endpoint->tcp.pace_set = 0;
+		return;
+	}
+
+	/* From now when nothing was paced or the sending had fallen behind. */
+	if (endpoint->tcp.pace_set == 0) {
+		endpoint->tcp.pace_next_us = now_us;
+	} else {
+		behind = (int32_t)(now_us - endpoint->tcp.pace_next_us);
+		if (behind > 0)
+			endpoint->tcp.pace_next_us = now_us;
+	}
+
+	/* The segment's time at the rate. */
+	endpoint->tcp.pace_next_us += interval;
+	endpoint->tcp.pace_set = 1;
 }
 
 /* Gives the time CUBIC counts in: the kernel's ticks in milliseconds. */
@@ -6529,6 +6910,8 @@ tcp_retire_acknowledged(
 		/* The window's use is measured afresh after the recovery. */
 		tcp_cwnd_round_reset_locked(endpoint);
 	} else if (going_back || (!recovering && endpoint->tcp.recovery == 0)) {
+		/* HyStart++ watches the round trip of the first slow start before the window grows. */
+		tcp_hystart_ack_locked(endpoint, acknowledgement, sampled, sample_us);
 		tcp_cwnd_grow_locked(endpoint, acked);
 	}
 
@@ -6679,7 +7062,10 @@ tcp_send_reliable(
 	int owner;
 	int retries;
 	int deadline_new;
+	int alone;
 	int error;
+	uint32_t now_us;
+	uint32_t pace_wait_us;
 	unsigned copy_flags;
 	struct tcp_discard discard;
 
@@ -6819,7 +7205,25 @@ tcp_send_reliable(
 	now = sched_ticks();
 	owner = 0;
 	nagle = tcp_nagle_holds_locked(endpoint);
-	if (endpoint->tcp.send_unsent == 1U && endpoint->tcp.send_flushing == 0 && !nagle) {
+	alone = 0;
+	if (endpoint->tcp.send_unsent == 1U &&
+	    endpoint->tcp.send_flushing == 0 &&
+	    !nagle)
+		alone = 1;
+
+	/* Pacing may hold it back for a while. */
+	pace_wait_us = 0;
+	if (alone && endpoint->tcp.pace_set != 0) {
+		now_us = tcp_now_us();
+		pace_wait_us = tcp_pace_wait_us_locked(endpoint, now_us);
+	}
+
+	/* Held by pacing, it waits for the output retry, which the worker learns of; else this thread sends it. */
+	wake = 0;
+	if (alone && pace_wait_us != 0) {
+		tcp_pace_hold_locked(endpoint, pace_wait_us, now);
+		wake = 1;
+	} else if (alone) {
 		/* The first segment in flight arms the retransmission timer. */
 		sent = tcp_sent_count_locked(endpoint);
 		if (sent == 0)
@@ -6837,7 +7241,6 @@ tcp_send_reliable(
 	}
 
 	/* Has the output retry send the unsent entries when no thread is sending them. */
-	wake = 0;
 	if (!owner && endpoint->tcp.send_unsent > 1U && endpoint->tcp.send_flushing == 0 &&
 	    endpoint->tcp.output_retry_on_pass == 0 && endpoint->tcp.output_retry_deadline == 0) {
 		endpoint->tcp.output_retry_on_pass = 1;
@@ -7096,12 +7499,24 @@ tcp_mark_sent_locked(
 	int persist;
 	int before;
 	uint32_t segment_size;
+	uint32_t now_us;
 	uint64_t timeout;
 
 	/* What was in flight before it, and the entry itself, the first unsent one. */
 	sent = tcp_sent_count_locked(endpoint);
 	slot = (endpoint->tcp.send_first + sent) % TCP_SEND_QUEUE_MAX;
 	entry = &endpoint->tcp.send_queue[slot];
+
+	/*
+	 * New data with nothing in flight after an idle longer than the
+	 * timeout starts from the initial window again (RFC 5681 section
+	 * 4.1); the tick of its first sending is the last one sent.
+	 */
+	if (entry->fresh != 0 && entry->length != 0) {
+		if (sent == 0)
+			tcp_idle_restart_locked(endpoint, now);
+		endpoint->tcp.last_send_ticks = now;
+	}
 
 	/* It is no longer owed to the device: the end of what was sent moves past it, and takes no more bytes. */
 	endpoint->tcp.send_unsent--;
@@ -7167,10 +7582,15 @@ tcp_mark_sent_locked(
 	}
 
 	/* When it goes, and whether it went before (a resend after a rewind gives no sample: Karn); it is not lost now. */
-	entry->sent_us = tcp_now_us();
+	now_us = tcp_now_us();
+	entry->sent_us = now_us;
 	entry->lost = 0;
 	if (entry->rewound != 0)
 		entry->retransmitted = 1;
+
+	/* A data segment moves the pacing on by its time at the rate. */
+	if (entry->length != 0)
+		tcp_pace_note_sent_locked(endpoint, entry->length, now_us);
 }
 
 /*
@@ -7414,6 +7834,8 @@ tcp_send_unsent(
 	uint8_t flags;
 	uint8_t resend;
 	uint64_t now;
+	uint32_t now_us;
+	uint32_t pace_wait_us;
 	enum tcp_refusal refusal;
 	int progressed;
 	int retries;
@@ -7446,6 +7868,16 @@ tcp_send_unsent(
 		if (!fits) {
 			endpoint->tcp.cwnd_blocked = 1;
 			break;
+		}
+
+		/* Or at one pacing holds back: the output retry sends it when its time comes. */
+		if (endpoint->tcp.pace_set != 0) {
+			now_us = tcp_now_us();
+			pace_wait_us = tcp_pace_wait_us_locked(endpoint, now_us);
+			if (pace_wait_us != 0) {
+				tcp_pace_hold_locked(endpoint, pace_wait_us, sched_ticks());
+				break;
+			}
 		}
 
 		/* The first unsent entry, marked sent and copied out. */
@@ -12316,8 +12748,8 @@ tcp_test_loss_take_locked(void)
 #endif
 
 /*
- * Reports one of TCP's switches (net.tcp.rack): TCP_SWITCH_* by its
- * sysctl number.  Reports ENOENT for a number that names none.
+ * Reports one of TCP's switches (net.tcp.rack and the like) by its sysctl
+ * number (NET_TCP_*).  Reports ENOENT for a number that names none.
  */
 int
 tcp_switch_get(
@@ -12333,6 +12765,18 @@ tcp_switch_get(
 	/* F-RTO. */
 	if (name == NET_TCP_FRTO) {
 		*value = tcp_frto_enabled;
+		return 0;
+	}
+
+	/* The restart after idle. */
+	if (name == NET_TCP_SLOW_START_AFTER_IDLE) {
+		*value = tcp_idle_restart_enabled;
+		return 0;
+	}
+
+	/* Pacing. */
+	if (name == NET_TCP_PACING) {
+		*value = tcp_pacing_enabled;
 		return 0;
 	}
 
@@ -12362,6 +12806,18 @@ tcp_switch_set(
 	/* F-RTO. */
 	if (name == NET_TCP_FRTO) {
 		tcp_frto_enabled = value;
+		return 0;
+	}
+
+	/* The restart after idle. */
+	if (name == NET_TCP_SLOW_START_AFTER_IDLE) {
+		tcp_idle_restart_enabled = value;
+		return 0;
+	}
+
+	/* Pacing. */
+	if (name == NET_TCP_PACING) {
+		tcp_pacing_enabled = value;
 		return 0;
 	}
 
