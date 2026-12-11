@@ -1860,7 +1860,7 @@
 +#endif  // UI_OZONE_PLATFORM_KEILAND_KEILAND_TITLEBAR_H_
 --- /dev/null
 +++ b/ui/ozone/platform/keiland/keiland_window.cc
-@@ -0,0 +1,1732 @@
+@@ -0,0 +1,1776 @@
 +// Copyright 2026 The Chromium Authors and zedBSD Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -2051,7 +2051,11 @@
 +      KeilandWindow* toplevel = parent->toplevel_parent();
 +      if (toplevel && toplevel->wl_compositor_ && toplevel->wl_subcompositor_ &&
 +          toplevel->wl_shm_) {
-+        gfx::Rect bounds = properties.bounds;
++        // The widget's bounds are in DIP (the screen's units), and a
++        // window keeps its bounds in pixels, as SetBoundsInPixels gives
++        // them: converted here, as the X11 window does, so that the
++        // popup's first place and size are those of its later bounds.
++        gfx::Rect bounds = delegate->ConvertRectToPixels(properties.bounds);
 +        if (bounds.width() <= 0) {
 +          bounds.set_width(100);
 +        }
@@ -2248,11 +2252,15 @@
 +          self->video_dst_rect_.y() + wl_fixed_to_double(sy) * scale);
 +      return;
 +    }
++    // The pointer is in the desktop's units; the popup is in pixels.
++    const float scale = KeilandScreen::GetCurrentScale() > 0.0f
++                            ? KeilandScreen::GetCurrentScale()
++                            : 1.0f;
 +    for (KeilandWindow* child : self->subsurface_children_) {
 +      if (child->wayland_surface() == surface) {
 +        self->pointer_child_ = child;
-+        child->OnSubsurfacePointerEnter(wl_fixed_to_double(sx),
-+                                        wl_fixed_to_double(sy));
++        child->OnSubsurfacePointerEnter(wl_fixed_to_double(sx) * scale,
++                                        wl_fixed_to_double(sy) * scale);
 +        break;
 +      }
 +    }
@@ -2290,9 +2298,13 @@
 +      return;
 +    }
 +    if (self->pointer_child_) {
++      // The pointer is in the desktop's units; the popup is in pixels.
++      const float scale = KeilandScreen::GetCurrentScale() > 0.0f
++                              ? KeilandScreen::GetCurrentScale()
++                              : 1.0f;
 +      self->pointer_child_->OnSubsurfacePointerMotion(
-+          static_cast<uint64_t>(time) * 1000ULL, wl_fixed_to_double(sx),
-+          wl_fixed_to_double(sy));
++          static_cast<uint64_t>(time) * 1000ULL,
++          wl_fixed_to_double(sx) * scale, wl_fixed_to_double(sy) * scale);
 +    }
 +  }
 +
@@ -2557,6 +2569,7 @@
 +                                parent_->bounds_.y() + rel_y));
 +  wl_subsurface_set_position(wl_subsurface_, ScaleToLogical(rel_x, 0),
 +                             ScaleToLogical(rel_y, 0));
++  SetSubsurfaceDestination(bounds_.size());
 +  wl_surface_commit(sub_surface_);
 +  wl_surface_commit(kl_window_surface(parent_->window_));
 +  wl_display_flush(display_);
@@ -2565,6 +2578,36 @@
 +  widget_ = manager_->AddWindow(this, display_, sub_surface_);
 +  delegate_->OnAcceleratedWidgetAvailable(widget_);
 +  return true;
++}
++
++// A popup's buffer holds Chromium's pixels, but the compositor places a
++// surface in the desktop's units: without a destination the popup would be
++// as many units as it has pixels, and the output's scale would enlarge it a
++// second time.  The destination is the popup's size in units, applied by
++// the surface's next commit (the GPU's swapchain or the caller's).
++void KeilandWindow::SetSubsurfaceDestination(const gfx::Size& size) {
++  if (!sub_viewport_ || size.IsEmpty()) {
++    return;
++  }
++  wp_viewport_set_destination(sub_viewport_, ScaleToLogical(size.width(), 1),
++                              ScaleToLogical(size.height(), 1));
++}
++
++// The desktop's scale changed: each popup's pixels now take another number
++// of units.  The popup keeps its buffer, so the commit applies the new
++// destination at once.
++void KeilandWindow::UpdateSubsurfaceDestinations() {
++  for (KeilandWindow* child : subsurface_children_) {
++    if (!child->sub_surface_) {
++      continue;
++    }
++    child->SetSubsurfaceDestination(child->shm_buffer_ ? child->shm_size_
++                                                       : child->bounds_.size());
++    wl_surface_commit(child->sub_surface_);
++  }
++  if (!subsurface_children_.empty()) {
++    Flush();
++  }
 +}
 +
 +void KeilandWindow::AddSubsurfaceChild(KeilandWindow* child) {
@@ -2855,6 +2898,7 @@
 +        if (KeilandScreen* screen = KeilandScreen::GetInstance()) {
 +          screen->SetDeviceScaleFactor(static_cast<float>(scale_96) / 96.0f);
 +        }
++        UpdateSubsurfaceDestinations();
 +      }
 +      uint32_t width = 0;
 +      uint32_t height = 0;
@@ -3116,11 +3160,7 @@
 +           static_cast<size_t>(size.GetArea()) * sizeof(uint32_t));
 +    wl_surface_attach(sub_surface_, shm_buffer_, 0, 0);
 +    wl_surface_damage(sub_surface_, 0, 0, size.width(), size.height());
-+    if (sub_viewport_) {
-+      wp_viewport_set_destination(sub_viewport_,
-+                                  ScaleToLogical(size.width(), 1),
-+                                  ScaleToLogical(size.height(), 1));
-+    }
++    SetSubsurfaceDestination(size);
 +    wl_surface_commit(sub_surface_);
 +    Flush();
 +    return;
@@ -3170,11 +3210,10 @@
 +      wl_surface_attach(sub_surface_, shm_buffer_, 0, 0);
 +      wl_surface_damage(sub_surface_, 0, 0, shm_size_.width(),
 +                        shm_size_.height());
-+      if (sub_viewport_) {
-+        wp_viewport_set_destination(sub_viewport_,
-+                                    ScaleToLogical(shm_size_.width(), 1),
-+                                    ScaleToLogical(shm_size_.height(), 1));
-+      }
++      SetSubsurfaceDestination(shm_size_);
++    } else {
++      // The GPU's swapchain draws the popup at its bounds' size.
++      SetSubsurfaceDestination(bounds_.size());
 +    }
 +    wl_surface_commit(sub_surface_);
 +    Flush();
@@ -3218,6 +3257,11 @@
 +    const bool origin_changed = clamped.origin() != bounds_.origin();
 +    if (clamped == bounds_) {
 +      return;
++    }
++    if (clamped.size() != bounds_.size()) {
++      // Not committed here: the frame of the new size, drawn after
++      // OnBoundsChanged below, commits it with its buffer.
++      SetSubsurfaceDestination(clamped.size());
 +    }
 +    bounds_ = clamped;
 +    if (wl_subsurface_ && parent_->window_) {
@@ -3595,7 +3639,7 @@
 +}  // namespace ui
 --- /dev/null
 +++ b/ui/ozone/platform/keiland/keiland_window.h
-@@ -0,0 +1,244 @@
+@@ -0,0 +1,246 @@
 +// Copyright 2026 The Chromium Authors and zedBSD Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -3747,6 +3791,8 @@
 +  // Starts the connection's reader; false when it cannot be started.
 +  bool Initialize();
 +  bool InitializeSubsurface();
++  void SetSubsurfaceDestination(const gfx::Size& size);
++  void UpdateSubsurfaceDestinations();
 +  void BindWaylandGlobals();
 +  void DestroyShmBuffer();
 +  bool EnsureShmBuffer(const gfx::Size& size);
