@@ -6,7 +6,7 @@
  */
 
 /*
- * The registry of the kernel's I2C buses (ws159-p002).
+ * The registry of the kernel's I2C buses.
  *
  * Controller drivers register their buses while PCI binds them, before the
  * ACPI tables are loaded.  A client finds a bus later by the ACPI path its
