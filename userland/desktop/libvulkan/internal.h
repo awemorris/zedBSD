@@ -855,6 +855,11 @@ vulkan_dedicated_check(
 	const VkSubresourceLayout *layout,
 	const struct gpu_image_descriptor *described);
 
+/* The Vulkan result of an import the kernel refused with an errno. */
+VkResult
+vulkan_import_refused(
+	int error);
+
 struct vulkan_object *
 vulkan_nondispatchable_object(
 	uint64_t handle);

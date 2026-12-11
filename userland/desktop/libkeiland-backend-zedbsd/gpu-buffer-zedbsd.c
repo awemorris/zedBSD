@@ -11,6 +11,12 @@
  * The request retains its fd; Vulkan consumes a duplicate on a successful
  * dedicated import.  The compositor adopts the image and its memory through
  * the protocol host it lends.
+ *
+ * A buffer whose description or fd cannot be imported ends the client with
+ * a protocol error.  A buffer that could not be imported only for want of
+ * the compositor's own memory (host or device) is kept without an image:
+ * the client goes on, and a commit of that buffer shows the surface's
+ * earlier content and gives the buffer back (protocol.c).
  */
 
 #include "userland/desktop/libkeiland-backend-zedbsd/gpu-zedbsd.h"
@@ -42,6 +48,8 @@ static uint32_t word_at(const unsigned char *bytes, size_t offset);
 static int factory_fence(const struct kl_backend_protocol_host *host, struct kl_backend_resource *factory, const unsigned char *bytes, size_t size);
 static int factory_alpha(const struct kl_backend_protocol_host *host, struct kl_backend_resource *factory, const unsigned char *bytes, size_t size);
 static int buffer_import(const struct kl_backend_protocol_host *host, struct kl_backend_resource *buffer, const struct kwl_buffer_layout *layout, int descriptor);
+static int buffer_refusal(VkResult status);
+static void buffer_import_error(const struct kl_backend_protocol_host *host, struct kl_backend_resource *buffer, const struct kwl_buffer_layout *layout, VkResult status);
 static VkResult buffer_image(const struct kl_backend_gpu_device *device, const struct kwl_buffer_layout *image, int descriptor, VkImage *created, VkDeviceMemory *memory);
 static void buffer_image_release(const struct kl_backend_gpu_device *device, VkImage *image, VkDeviceMemory *memory);
 static int node_group_member(gid_t group);
@@ -170,8 +178,16 @@ kl_backend_gpu_request(
 
 	/* Closes the request-owned descriptor before reporting an import failure. */
 	close(descriptor);
+
+	/* A buffer the compositor's own memory could not take stays, without an image, and the client goes on. */
+	if (error == ENOMEM || error == ENOSPC) {
+		printf("KWL IMPORT_ERROR client=%llu buffer=%u errno=%d kept=1\n", (unsigned long long)host->client_number(factory), host->resource_id(buffer), error);
+		return 0;
+	}
+
+	/* A buffer that cannot be imported is the client's error, which ends it. */
 	if (error != 0) {
-		printf("KWL IMPORT_ERROR client=%llu buffer=%u errno=%d\n", (unsigned long long)host->client_number(factory), host->resource_id(buffer), error);
+		printf("KWL IMPORT_ERROR client=%llu buffer=%u errno=%d kept=0\n", (unsigned long long)host->client_number(factory), host->resource_id(buffer), error);
 		host->resource_destroy(buffer);
 		return EPROTO;
 	}
@@ -505,7 +521,11 @@ factory_alpha(
 	return 0;
 }
 
-/* Imports a copy of the buffer fd and gives its image to the compositor. */
+/*
+ * Imports a copy of the buffer fd and gives its image to the compositor.
+ * ENOMEM or ENOSPC: the compositor's host or device memory could not take
+ * it; EINVAL: the buffer cannot be imported.
+ */
 static int
 buffer_import(
 	const struct kl_backend_protocol_host *host,
@@ -518,6 +538,7 @@ buffer_import(
 	VkDeviceMemory memory;
 	int copy;
 	int logging;
+	int error;
 	VkResult status;
 
 	/* The compositor's Vulkan device the image is imported into. */
@@ -533,15 +554,17 @@ buffer_import(
 	/* The image bound to the imported memory (the copy is consumed or closed). */
 	status = buffer_image(device, layout, copy, &image, &memory);
 	if (status != VK_SUCCESS) {
-		printf("KWL VULKAN_IMPORT_ERROR client=%llu buffer=%u result=%d\n", (unsigned long long)host->client_number(buffer), host->resource_id(buffer), (int)status);
-		return EINVAL;
+		buffer_import_error(host, buffer, layout, status);
+		error = buffer_refusal(status);
+		return error;
 	}
 
 	/* Its view and descriptor sets and the buffer's import record (the compositor's); the image and memory go on failure. */
 	status = host->buffer_adopt(buffer, image, memory, layout->width, layout->height, layout->format);
 	if (status != VK_SUCCESS) {
-		printf("KWL VULKAN_IMPORT_ERROR client=%llu buffer=%u result=%d\n", (unsigned long long)host->client_number(buffer), host->resource_id(buffer), (int)status);
-		return EINVAL;
+		buffer_import_error(host, buffer, layout, status);
+		error = buffer_refusal(status);
+		return error;
 	}
 
 	/* The per-frame log names the import. */
@@ -551,6 +574,54 @@ buffer_import(
 
 	/* Succeeded: the buffer can be drawn in window mode. */
 	return 0;
+}
+
+/*
+ * Tells why an import failed, as an errno: a shortage of the compositor's
+ * host or device memory, which may pass, or a buffer that cannot be
+ * imported.
+ */
+static int
+buffer_refusal(
+	VkResult status)
+{
+	/* The compositor's host memory. */
+	if (status == VK_ERROR_OUT_OF_HOST_MEMORY)
+		return ENOMEM;
+
+	/* The device's memory or address space. */
+	if (status == VK_ERROR_OUT_OF_DEVICE_MEMORY)
+		return ENOSPC;
+
+	/* Succeeded: any other failure is the buffer's. */
+	return EINVAL;
+}
+
+/* Logs a failed import with the description the client gave. */
+static void
+buffer_import_error(
+	const struct kl_backend_protocol_host *host,
+	struct kl_backend_resource *buffer,
+	const struct kwl_buffer_layout *layout,
+	VkResult status)
+{
+	/* The result, and the size, format, rows, memory type and allocation the buffer claimed. */
+	printf("KWL VULKAN_IMPORT_ERROR client=%llu buffer=%u result=%d width=%u height=%u format=%d stride=%u offset=%llu type=%u bytes=%llu linear=%u tiling=%u\n",
+	       (unsigned long long)host->client_number(buffer),
+	       host->resource_id(buffer),
+	       (int)status,
+	       layout->width,
+	       layout->height,
+	       (int)layout->format,
+	       layout->stride,
+	       (unsigned long long)layout->offset,
+	       layout->memory_type,
+	       (unsigned long long)layout->allocation_bytes,
+	       layout->linear,
+	       layout->tiling);
+
+	/* Succeeded: the failure is in the compositor's log. */
+	return;
 }
 
 /* Creates a linear image and binds the imported fd as dedicated memory. */

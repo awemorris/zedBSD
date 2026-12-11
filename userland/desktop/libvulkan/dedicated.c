@@ -14,11 +14,13 @@
  * read the allocation exactly as that description says, so that a client's
  * claim about its buffer cannot make the importer read the allocation as
  * another image.  The check has no side effect and is kept apart from the
- * import so that it can be tested on the host.
+ * import so that it can be tested on the host, as is the result an import
+ * the kernel refused is reported with.
  */
 
 #include "internal.h"
 #include <uapi/gpu.h>
+#include <errno.h>
 
 /*
  * Checks an image, its memory and its rows against a capability's description.
@@ -119,4 +121,30 @@ vulkan_dedicated_check(
 
 	/* Succeeded: the image reads the allocation as the kernel describes it. */
 	return VK_SUCCESS;
+}
+
+/*
+ * Reports the Vulkan result of an import the kernel refused.
+ *
+ * A shortage of memory is the importer's own and may pass: the kernel could
+ * not allocate the records of the import (host memory), or the importer's
+ * device address space or page tables could not take it (device memory).
+ * Any other refusal says the handle cannot be imported here: it is not an
+ * image capability, it belongs to another device, or its layout cannot be
+ * read by this one.
+ */
+VkResult
+vulkan_import_refused(
+	int error)
+{
+	/* The kernel's records of the import could not be allocated. */
+	if (error == ENOMEM || error == ENOBUFS)
+		return VK_ERROR_OUT_OF_HOST_MEMORY;
+
+	/* The device's address space or page tables could not take the allocation. */
+	if (error == ENOSPC)
+		return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+
+	/* Succeeded: any other refusal is the handle's. */
+	return VK_ERROR_INVALID_EXTERNAL_HANDLE;
 }
