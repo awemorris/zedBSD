@@ -21,6 +21,7 @@
 #define KERN_DRIVERS_INTEL_WIFI_TRANS_GEN1_H
 
 #include "intel-wifi-devices.h"
+#include "intel-wifi-gen1-dma.h"
 #include "intel-wifi-gen1-regs.h"
 #include "intel-wifi-mmio.h"
 #include "intel-wifi-trans.h"
@@ -37,12 +38,47 @@
 #define INTEL_WIFI_GEN1_WAIT_RX_IDLE	2U
 #define INTEL_WIFI_GEN1_WAIT_FW_CHUNK	3U
 
-/* The first-generation transport of one controller. */
+/* An RB index that names no receive buffer. */
+#define INTEL_WIFI_GEN1_RB_NONE		0xffffU
+
+/*
+ * The first-generation transport of one controller.
+ *
+ * dma is the memory of the running boot, set before the receive side starts.
+ * The receive side (intel-wifi-trans-gen1-rx.c) keeps:
+ * - rx_read: the next ring entry the host takes (the 8000 family's descriptor
+ *   ring, the 9000 family's used ring);
+ * - rx_write: the next ring entry the host fills (the descriptor ring, or the
+ *   free ring); rx_published the write index last given to the device, a
+ *   multiple of 8;
+ * - rx_device_owned: how many buffers the device holds, at most the ring size
+ *   less one so a full ring is never mistaken for an empty one;
+ * - rx_slot_rb: the 8000 family's buffer in each descriptor slot;
+ * - rx_free, rx_free_head, rx_free_count: the buffers the host holds, in the
+ *   order it gives them back;
+ * - rx_owner: 1 for each buffer the device holds;
+ * - rx_current_rb and rx_current_offset: the buffer whose packets the host is
+ *   reading, and where its next packet starts.
+ */
 struct intel_wifi_trans_gen1 {
 	struct intel_wifi_mmio *mmio;
 	const struct intel_wifi_device *device;
+	struct intel_wifi_gen1_dma *dma;
 	uint32_t last_wait;
 	uint32_t last_register;
+	uint16_t rx_ring_size;
+	uint16_t rx_read;
+	uint16_t rx_write;
+	uint16_t rx_published;
+	uint16_t rx_device_owned;
+	uint16_t rx_free_head;
+	uint16_t rx_free_count;
+	uint16_t rx_current_rb;
+	size_t rx_current_offset;
+	uint16_t rx_slot_rb[INTEL_WIFI_GEN1_RX_MULTI_RING];
+	uint16_t rx_free[INTEL_WIFI_GEN1_RX_MULTI_RING];
+	uint8_t rx_owner[INTEL_WIFI_GEN1_RX_MULTI_RING];
+	uint8_t rx_started;
 	uint8_t hardware_started;
 	uint8_t rf_disabled;
 	uint8_t failed;
@@ -65,5 +101,28 @@ int drv_intel_wifi_trans_gen1_start_hw(struct intel_wifi_trans_gen1 *gen1);
  * even after an earlier one failed; the first failure is reported.
  */
 int drv_intel_wifi_trans_gen1_stop_device(struct intel_wifi_trans_gen1 *gen1);
+
+/*
+ * Starts the receive side on the memory of the running boot: the rings and
+ * status in the device's registers (the device held awake), the interrupt
+ * coalescing, and every buffer but one given to the device.
+ */
+int drv_intel_wifi_trans_gen1_rx_init(struct intel_wifi_trans_gen1 *gen1);
+
+/*
+ * Copies the next received packet (its first word included) into bytes and
+ * its length into *length.  Reports STALE when nothing arrived, FULL when the
+ * packet is longer than capacity (the packet is dropped), and FAILED when the
+ * device names a buffer it does not hold (the receive side stops).  A buffer
+ * goes back to the device once its last packet has been taken.
+ */
+int drv_intel_wifi_trans_gen1_rx_next_packet(struct intel_wifi_trans_gen1 *gen1, uint8_t *bytes, size_t capacity, size_t *length);
+
+/* Reads or writes one CSR through the MMIO layer's backend. */
+int drv_intel_wifi_trans_gen1_csr_read(struct intel_wifi_trans_gen1 *gen1, uint32_t offset, uint32_t *value);
+int drv_intel_wifi_trans_gen1_csr_write(struct intel_wifi_trans_gen1 *gen1, uint32_t offset, uint32_t value);
+
+/* Maps a result of the MMIO layer to the transport's. */
+int drv_intel_wifi_trans_gen1_from_mmio(int result);
 
 #endif

@@ -30,15 +30,12 @@
 /* The transmit channels the stop turns off. */
 #define IWIFI_GEN1_TX_CHANNELS		8U
 
-static int iwifi_gen1_csr_read(struct intel_wifi_trans_gen1 *gen1, uint32_t offset, uint32_t *value);
-static int iwifi_gen1_csr_write(struct intel_wifi_trans_gen1 *gen1, uint32_t offset, uint32_t value);
 static int iwifi_gen1_poll(struct intel_wifi_trans_gen1 *gen1, int prph, uint32_t address, uint32_t mask, uint32_t timeout_us, uint32_t wait);
 static int iwifi_gen1_clear_persistence(struct intel_wifi_trans_gen1 *gen1);
 static int iwifi_gen1_enable_msi(struct intel_wifi_trans_gen1 *gen1);
 static int iwifi_gen1_stop_tx(struct intel_wifi_trans_gen1 *gen1);
 static int iwifi_gen1_stop_rx(struct intel_wifi_trans_gen1 *gen1);
 static void iwifi_gen1_remember(int *first, int result);
-static int iwifi_gen1_from_mmio(int result);
 
 /*
  * Prepares the transport of a device on its MMIO layer.
@@ -83,7 +80,7 @@ drv_intel_wifi_trans_gen1_start_hw(
 	/* Takes ownership of the device. */
 	result = drv_intel_wifi_mmio_take_ownership(gen1->mmio);
 	if (result != INTEL_WIFI_MMIO_OK)
-		return iwifi_gen1_from_mmio(result);
+		return drv_intel_wifi_trans_gen1_from_mmio(result);
 
 	/* The 9000 family: a persistence bit left set would survive the reset. */
 	if (gen1->device->clear_persistence) {
@@ -97,12 +94,12 @@ drv_intel_wifi_trans_gen1_start_hw(
 	if (result == INTEL_WIFI_MMIO_OK)
 		result = drv_intel_wifi_mmio_retake_ownership(gen1->mmio);
 	if (result != INTEL_WIFI_MMIO_OK)
-		return iwifi_gen1_from_mmio(result);
+		return drv_intel_wifi_trans_gen1_from_mmio(result);
 
 	/* Powers the MAC up. */
 	result = drv_intel_wifi_mmio_apm_init(gen1->mmio);
 	if (result != INTEL_WIFI_MMIO_OK)
-		return iwifi_gen1_from_mmio(result);
+		return drv_intel_wifi_trans_gen1_from_mmio(result);
 
 	/* The 9000 family raises MSI, not its MSI-X vectors. */
 	if (gen1->device->family == INTEL_WIFI_FAMILY_9000) {
@@ -112,16 +109,16 @@ drv_intel_wifi_trans_gen1_start_hw(
 	}
 
 	/* No interrupt until the transport enables one; nothing left pending. */
-	result = iwifi_gen1_csr_write(gen1, INTEL_WIFI_GEN1_INT_MASK, 0U);
+	result = drv_intel_wifi_trans_gen1_csr_write(gen1, INTEL_WIFI_GEN1_INT_MASK, 0U);
 	if (result == INTEL_WIFI_TRANS_OK)
-		result = iwifi_gen1_csr_write(gen1, INTEL_WIFI_GEN1_INT, 0xffffffffU);
+		result = drv_intel_wifi_trans_gen1_csr_write(gen1, INTEL_WIFI_GEN1_INT, 0xffffffffU);
 	if (result == INTEL_WIFI_TRANS_OK)
-		result = iwifi_gen1_csr_write(gen1, INTEL_WIFI_GEN1_FH_INT, 0xffffffffU);
+		result = drv_intel_wifi_trans_gen1_csr_write(gen1, INTEL_WIFI_GEN1_FH_INT, 0xffffffffU);
 	if (result != INTEL_WIFI_TRANS_OK)
 		return result;
 
 	/* The radio switch: the firmware does not run with the radio off. */
-	result = iwifi_gen1_csr_read(gen1, INTEL_WIFI_GEN1_GP_CONTROL, &control);
+	result = drv_intel_wifi_trans_gen1_csr_read(gen1, INTEL_WIFI_GEN1_GP_CONTROL, &control);
 	if (result != INTEL_WIFI_TRANS_OK)
 		return result;
 	if ((control & INTEL_WIFI_GEN1_GP_CONTROL_RF_ENABLED) == 0U) {
@@ -157,23 +154,85 @@ drv_intel_wifi_trans_gen1_stop_device(
 		iwifi_gen1_remember(&first, iwifi_gen1_stop_rx(gen1));
 		result = drv_intel_wifi_mmio_wake_release(gen1->mmio);
 	}
-	iwifi_gen1_remember(&first, iwifi_gen1_from_mmio(result));
+	iwifi_gen1_remember(&first, drv_intel_wifi_trans_gen1_from_mmio(result));
 
 	/* Interrupts off and acknowledged. */
 	iwifi_gen1_remember(&first,
-			    iwifi_gen1_csr_write(gen1, INTEL_WIFI_GEN1_INT_MASK, 0U));
+			    drv_intel_wifi_trans_gen1_csr_write(gen1, INTEL_WIFI_GEN1_INT_MASK, 0U));
 	iwifi_gen1_remember(&first,
-			    iwifi_gen1_csr_write(gen1, INTEL_WIFI_GEN1_INT, 0xffffffffU));
+			    drv_intel_wifi_trans_gen1_csr_write(gen1, INTEL_WIFI_GEN1_INT, 0xffffffffU));
 	iwifi_gen1_remember(&first,
-			    iwifi_gen1_csr_write(gen1, INTEL_WIFI_GEN1_FH_INT, 0xffffffffU));
+			    drv_intel_wifi_trans_gen1_csr_write(gen1, INTEL_WIFI_GEN1_FH_INT, 0xffffffffU));
 
 	/* The shared stop: bus master off, power down, reset. */
 	result = drv_intel_wifi_mmio_stop(gen1->mmio);
-	iwifi_gen1_remember(&first, iwifi_gen1_from_mmio(result));
+	iwifi_gen1_remember(&first, drv_intel_wifi_trans_gen1_from_mmio(result));
 
-	/* Reports the first failure. */
+	/* Reports the first failure; the receive side starts again with the device. */
 	gen1->hardware_started = 0U;
+	gen1->rx_started = 0U;
 	return first;
+}
+
+/*
+ * Reads one CSR through the MMIO layer's backend.
+ */
+int
+drv_intel_wifi_trans_gen1_csr_read(
+	struct intel_wifi_trans_gen1 *gen1,
+	uint32_t offset,
+	uint32_t *value)
+{
+	int error;
+
+	/* Reads the register. */
+	error = gen1->mmio->ops->csr_read32(gen1->mmio->argument, offset, value);
+	if (error != 0)
+		return INTEL_WIFI_TRANS_IO;
+	return INTEL_WIFI_TRANS_OK;
+}
+
+/*
+ * Writes one CSR through the MMIO layer's backend.
+ */
+int
+drv_intel_wifi_trans_gen1_csr_write(
+	struct intel_wifi_trans_gen1 *gen1,
+	uint32_t offset,
+	uint32_t value)
+{
+	int error;
+
+	/* Writes the register. */
+	error = gen1->mmio->ops->csr_write32(gen1->mmio->argument, offset, value);
+	if (error != 0)
+		return INTEL_WIFI_TRANS_IO;
+	return INTEL_WIFI_TRANS_OK;
+}
+
+/*
+ * Maps a result of the MMIO layer to the transport's.
+ */
+int
+drv_intel_wifi_trans_gen1_from_mmio(
+	int result)
+{
+	/* The MMIO layer's results, one by one. */
+	switch (result) {
+	case INTEL_WIFI_MMIO_OK:
+		return INTEL_WIFI_TRANS_OK;
+	case INTEL_WIFI_MMIO_INVALID:
+		return INTEL_WIFI_TRANS_INVALID;
+	case INTEL_WIFI_MMIO_TIMEOUT:
+		return INTEL_WIFI_TRANS_TIMEOUT;
+	case INTEL_WIFI_MMIO_CLOCK:
+		return INTEL_WIFI_TRANS_CLOCK;
+	case INTEL_WIFI_MMIO_ORDER:
+	case INTEL_WIFI_MMIO_NOT_OWNER:
+		return INTEL_WIFI_TRANS_ORDER;
+	default:
+		return INTEL_WIFI_TRANS_IO;
+	}
 }
 
 /* Clears the 9000 family's persistence bit unless it is write-protected. */
@@ -189,7 +248,7 @@ iwifi_gen1_clear_persistence(
 	result = drv_intel_wifi_mmio_prph_read32_unheld(
 		gen1->mmio, INTEL_WIFI_GEN1_PRPH_HPM_DEBUG, &debug);
 	if (result != INTEL_WIFI_MMIO_OK)
-		return iwifi_gen1_from_mmio(result);
+		return drv_intel_wifi_trans_gen1_from_mmio(result);
 	if ((debug & INTEL_WIFI_GEN1_PRPH_PERSISTENCE) == 0U)
 		return INTEL_WIFI_TRANS_OK;
 
@@ -197,7 +256,7 @@ iwifi_gen1_clear_persistence(
 	result = drv_intel_wifi_mmio_prph_read32_unheld(
 		gen1->mmio, INTEL_WIFI_GEN1_PRPH_WRITE_PROTECT, &protect);
 	if (result != INTEL_WIFI_MMIO_OK)
-		return iwifi_gen1_from_mmio(result);
+		return drv_intel_wifi_trans_gen1_from_mmio(result);
 	if ((protect & INTEL_WIFI_GEN1_PRPH_PERSISTENCE) != 0U)
 		return INTEL_WIFI_TRANS_FAILED;
 
@@ -205,7 +264,7 @@ iwifi_gen1_clear_persistence(
 	result = drv_intel_wifi_mmio_prph_write32_unheld(
 		gen1->mmio, INTEL_WIFI_GEN1_PRPH_HPM_DEBUG,
 		debug & ~INTEL_WIFI_GEN1_PRPH_PERSISTENCE);
-	return iwifi_gen1_from_mmio(result);
+	return drv_intel_wifi_trans_gen1_from_mmio(result);
 }
 
 /* Makes the 9000 family raise MSI. */
@@ -219,7 +278,7 @@ iwifi_gen1_enable_msi(
 	/* Writes the MSI enable with the device awake. */
 	result = drv_intel_wifi_mmio_wake_hold(gen1->mmio);
 	if (result != INTEL_WIFI_MMIO_OK)
-		return iwifi_gen1_from_mmio(result);
+		return drv_intel_wifi_trans_gen1_from_mmio(result);
 	write_result = drv_intel_wifi_mmio_prph_write32(
 		gen1->mmio, INTEL_WIFI_GEN1_PRPH_UREG_CHICK,
 		INTEL_WIFI_GEN1_PRPH_UREG_CHICK_MSI);
@@ -227,8 +286,8 @@ iwifi_gen1_enable_msi(
 
 	/* Reports the first failure. */
 	if (write_result != INTEL_WIFI_MMIO_OK)
-		return iwifi_gen1_from_mmio(write_result);
-	return iwifi_gen1_from_mmio(result);
+		return drv_intel_wifi_trans_gen1_from_mmio(write_result);
+	return drv_intel_wifi_trans_gen1_from_mmio(result);
 }
 
 /* Turns the transmit FIFOs and channels off and waits for them to idle. */
@@ -244,11 +303,11 @@ iwifi_gen1_stop_tx(
 	first = INTEL_WIFI_TRANS_OK;
 	result = drv_intel_wifi_mmio_prph_write32(
 		gen1->mmio, INTEL_WIFI_GEN1_PRPH_SCD_TX_FIFOS, 0U);
-	iwifi_gen1_remember(&first, iwifi_gen1_from_mmio(result));
+	iwifi_gen1_remember(&first, drv_intel_wifi_trans_gen1_from_mmio(result));
 
 	/* Every channel off. */
 	for (channel = 0U; channel < IWIFI_GEN1_TX_CHANNELS; channel++) {
-		result = iwifi_gen1_csr_write(gen1,
+		result = drv_intel_wifi_trans_gen1_csr_write(gen1,
 					      INTEL_WIFI_GEN1_TX_CONFIG(channel), 0U);
 		iwifi_gen1_remember(&first, result);
 	}
@@ -274,7 +333,7 @@ iwifi_gen1_stop_rx(
 		result = drv_intel_wifi_mmio_prph_write32(
 			gen1->mmio, INTEL_WIFI_GEN1_PRPH_RX_DMA, 0U);
 		if (result != INTEL_WIFI_MMIO_OK)
-			return iwifi_gen1_from_mmio(result);
+			return drv_intel_wifi_trans_gen1_from_mmio(result);
 		return iwifi_gen1_poll(gen1, 1, INTEL_WIFI_GEN1_PRPH_RX_GENERAL_STATUS,
 				       INTEL_WIFI_GEN1_PRPH_RX_GENERAL_IDLE,
 				       IWIFI_GEN1_RX_IDLE_TIMEOUT_US,
@@ -282,7 +341,7 @@ iwifi_gen1_stop_rx(
 	}
 
 	/* The 8000 family's single receive channel. */
-	result = iwifi_gen1_csr_write(gen1, INTEL_WIFI_GEN1_RX_CONFIG, 0U);
+	result = drv_intel_wifi_trans_gen1_csr_write(gen1, INTEL_WIFI_GEN1_RX_CONFIG, 0U);
 	if (result != INTEL_WIFI_TRANS_OK)
 		return result;
 	return iwifi_gen1_poll(gen1, 0, INTEL_WIFI_GEN1_RX_IDLE_STATUS,
@@ -315,9 +374,9 @@ iwifi_gen1_poll(
 		if (prph) {
 			result = drv_intel_wifi_mmio_prph_read32(gen1->mmio,
 								 address, &value);
-			result = iwifi_gen1_from_mmio(result);
+			result = drv_intel_wifi_trans_gen1_from_mmio(result);
 		} else {
-			result = iwifi_gen1_csr_read(gen1, address, &value);
+			result = drv_intel_wifi_trans_gen1_csr_read(gen1, address, &value);
 		}
 		if (result != INTEL_WIFI_TRANS_OK)
 			return result;
@@ -342,38 +401,6 @@ iwifi_gen1_poll(
 	}
 }
 
-/* Reads one CSR through the MMIO layer's backend. */
-static int
-iwifi_gen1_csr_read(
-	struct intel_wifi_trans_gen1 *gen1,
-	uint32_t offset,
-	uint32_t *value)
-{
-	int error;
-
-	/* Reads the register. */
-	error = gen1->mmio->ops->csr_read32(gen1->mmio->argument, offset, value);
-	if (error != 0)
-		return INTEL_WIFI_TRANS_IO;
-	return INTEL_WIFI_TRANS_OK;
-}
-
-/* Writes one CSR through the MMIO layer's backend. */
-static int
-iwifi_gen1_csr_write(
-	struct intel_wifi_trans_gen1 *gen1,
-	uint32_t offset,
-	uint32_t value)
-{
-	int error;
-
-	/* Writes the register. */
-	error = gen1->mmio->ops->csr_write32(gen1->mmio->argument, offset, value);
-	if (error != 0)
-		return INTEL_WIFI_TRANS_IO;
-	return INTEL_WIFI_TRANS_OK;
-}
-
 /* Keeps the first failure of a sequence. */
 static void
 iwifi_gen1_remember(
@@ -382,27 +409,4 @@ iwifi_gen1_remember(
 {
 	if (*first == INTEL_WIFI_TRANS_OK && result != INTEL_WIFI_TRANS_OK)
 		*first = result;
-}
-
-/* Maps a result of the MMIO layer to the transport's. */
-static int
-iwifi_gen1_from_mmio(
-	int result)
-{
-	/* The MMIO layer's results, one by one. */
-	switch (result) {
-	case INTEL_WIFI_MMIO_OK:
-		return INTEL_WIFI_TRANS_OK;
-	case INTEL_WIFI_MMIO_INVALID:
-		return INTEL_WIFI_TRANS_INVALID;
-	case INTEL_WIFI_MMIO_TIMEOUT:
-		return INTEL_WIFI_TRANS_TIMEOUT;
-	case INTEL_WIFI_MMIO_CLOCK:
-		return INTEL_WIFI_TRANS_CLOCK;
-	case INTEL_WIFI_MMIO_ORDER:
-	case INTEL_WIFI_MMIO_NOT_OWNER:
-		return INTEL_WIFI_TRANS_ORDER;
-	default:
-		return INTEL_WIFI_TRANS_IO;
-	}
 }
