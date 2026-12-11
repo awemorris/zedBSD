@@ -6,11 +6,11 @@ pax \- portable archive interchange
 .br
 \fBpax\fR \fB\-w\fR [\fB\-av\fR] [\fB\-f\fR \fIarchive\fR] [\fB\-x\fR \fIformat\fR] [\fB\-p\fR \fIstring\fR] [\fB\-s\fR \fIreplacement\fR]... [\fIfile\fR...]
 .br
-\fBpax\fR \fB\-rw\fR [\fB\-v\fR] [\fB\-p\fR \fIstring\fR] [\fB\-s\fR \fIreplacement\fR]... \fIfile\fR... \fIdirectory\fR
+\fBpax\fR \fB\-rw\fR [\fB\-v\fR] [\fB\-p\fR \fIstring\fR] [\fB\-s\fR \fIreplacement\fR]... [\fIfile\fR...] \fIdirectory\fR
 .SH DESCRIPTION
 \fBpax\fR reads, writes and lists archives, and copies a tree of files. The archive is in the \fBustar\fR format; a member whose name or size does not fit it is written with a \fBpax\fR extended header, and a reader also takes the long\-name headers of GNU \fBtar\fR.
 .PP
-With neither \fB\-r\fR nor \fB\-w\fR (list mode) the names of the members whose names match a \fIpattern\fR (all if there is none) are written. With \fB\-r\fR (read mode) the matching members are extracted into the current directory. With \fB\-w\fR (write mode) the \fIfile\fR operands, with the files under each directory, are written to the archive; the names are read from the operands, not from standard input. With both, each \fIfile\fR is copied into \fIdirectory\fR, as if it were written and then read.
+With neither \fB\-r\fR nor \fB\-w\fR (list mode) the names of the members whose names match a \fIpattern\fR (all if there is none) are written. With \fB\-r\fR (read mode) the matching members are extracted into the current directory. With \fB\-w\fR (write mode) the \fIfile\fR operands, with the files under each directory, are written to the archive; with no \fIfile\fR operand the names are read from standard input, one per line, and each is taken as a \fIfile\fR operand would be. With both, each \fIfile\fR is copied into \fIdirectory\fR, as if it were written and then read.
 .SH OPTIONS
 .TP
 \fB\-r\fR
