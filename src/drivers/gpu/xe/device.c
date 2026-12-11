@@ -45,6 +45,14 @@
 #define XE_START_DEVICES_MAX	4U
 
 /*
+ * How many address bits the GPU's DMA drives.
+ *
+ * Value referenced: Linux 6.18.67 drivers/gpu/drm/xe/xe_pci.c (mtl_desc,
+ * lnl_desc: dma_mask_size 46).
+ */
+#define XE_DMA_BITS		46U
+
+/*
  * The devices that attached and the kernel's readiness.
  *
  * Attach adds a device to the pending list; the readiness report sets
@@ -112,6 +120,8 @@ static int xe_device_start(struct xe_device *device);
 static int xe_start_registers(struct xe_device *device);
 static int xe_start_versions(struct xe_device *device);
 static int xe_start_gt(struct xe_gt *gt);
+static int xe_start_memory(struct xe_device *device);
+static int xe_start_memory_awake(struct xe_device *device);
 static void xe_start_report(const struct xe_device *device);
 
 /*
@@ -287,6 +297,15 @@ drv_xe_device_stop(
 	xe_attach_settled_locked(device);
 
 	spin_unlock_irqrestore(&xe_start_registry.lock, enabled);
+
+	/* Stops the GPU's own memory accesses first. */
+	if (device->bus_master_set != 0U) {
+		(void)drv_pci_device_set_bus_master(device->pci, false);
+		device->bus_master_set = 0U;
+	}
+
+	/* Unmaps the GGTT table; its entries and the scratch page they name stay as they are. */
+	drv_xe_ggtt_fini(device);
 
 	/* Unmaps the register block the start mapped. */
 	if (device->registers_mapped != 0U) {
@@ -586,8 +605,8 @@ xe_attach_settled_locked(
 
 /*
  * Brings the device up as far as the driver can: the register block, the
- * IP versions, the interrupts turned off, then each GT's wake domain,
- * fuses and steering.  A step that fails names itself in device->stage;
+ * IP versions, the interrupts turned off, each GT's wake domain, fuses and
+ * steering, then the device's memory.  A step that fails names itself in device->stage;
  * what the steps before it took is given back by the device stop.
  */
 static int
@@ -622,6 +641,11 @@ xe_device_start(
 		if (error != 0)
 			return error;
 	}
+
+	/* Sets up the stolen memory, the memory attributes and the GGTT, and lets the GPU master the bus. */
+	error = xe_start_memory(device);
+	if (error != 0)
+		return error;
 
 	/* Says what was found. */
 	xe_start_report(device);
@@ -780,6 +804,139 @@ xe_start_gt(
 	return 0;
 }
 
+/*
+ * Sets up the device's memory: the DMA owner, then, with both GTs awake,
+ * the stolen memory, each GT's memory attributes and the GGTT.  Bus
+ * mastering is turned on only once every GGTT entry the driver manages
+ * names the scratch page or the firmware's planes.
+ */
+static int
+xe_start_memory(
+	struct xe_device *device)
+{
+	struct xe_gt *gt;
+	unsigned index;
+	unsigned woken;
+	int error;
+
+	/* Declares the GPU's DMA width; a bus that remaps memory keeps the function at 32 bits. */
+	device->stage = "dma_width";
+	error = drv_pci_device_set_dma_bits(device->pci, XE_DMA_BITS);
+	if (error != 0)
+		return error;
+
+	device->memory.dma = drv_pci_device_dma(device->pci);
+	if (device->memory.dma == NULL)
+		return ENODEV;
+
+	device->memory.dma_bits = drv_dma_device_address_bits(device->memory.dma);
+	if (device->memory.dma_bits < XE_DMA_BITS) {
+		kern_logf("xe: device 8086:%04x: the PCI bus grants %u-bit DMA of %u; the GPU's memory stays below that\n",
+		    (unsigned)device->product,
+		    device->memory.dma_bits,
+		    XE_DMA_BITS);
+	}
+
+	/* Keeps every present GT awake while its registers are set. */
+	device->stage = "memory_wake";
+	woken = 0U;
+	error = 0;
+	for (index = 0U; index < XE_GT_COUNT; index++) {
+		/* A media GT the device does not have is skipped. */
+		gt = &device->gts[index];
+		if (gt->present == 0U)
+			continue;
+
+		error = drv_xe_gt_wake(gt, XE_WAKE_GT);
+		if (error != 0)
+			break;
+
+		woken |= 1U << index;
+	}
+
+	/* Sets the memory up while the GTs are awake. */
+	if (error == 0)
+		error = xe_start_memory_awake(device);
+
+	/* Lets the GTs sleep again, whether or not the memory was set up. */
+	for (index = 0U; index < XE_GT_COUNT; index++) {
+		if ((woken & (1U << index)) != 0U)
+			drv_xe_gt_sleep(&device->gts[index], XE_WAKE_GT);
+	}
+
+	/* A step that failed names itself in the stage. */
+	if (error != 0)
+		return error;
+
+	/* Lets the GPU reach memory now that the GGTT names only kept or scratch pages. */
+	device->stage = "bus_master";
+	error = drv_pci_device_set_bus_master(device->pci, true);
+	if (error != 0)
+		return error;
+
+	device->bus_master_set = 1U;
+
+	/* Succeeded: the GGTT can bind the kernel's objects. */
+	return 0;
+}
+
+/*
+ * Sets up the stolen memory, reads whether the firmware enabled flat
+ * compression, programs each GT's memory attributes and clears the GGTT.
+ * The GTs are awake.
+ */
+static int
+xe_start_memory_awake(
+	struct xe_device *device)
+{
+	struct xe_gt *gt;
+	uint32_t compression;
+	unsigned index;
+	int error;
+
+	/* Finds the stolen memory and the microcontrollers' part of it. */
+	device->stage = "stolen";
+	error = drv_xe_stolen_init(device);
+	if (error != 0)
+		return error;
+
+	/*
+	 * Notes whether the firmware enabled flat compression.  The driver
+	 * never uses a compressing page attribute, so compression metadata is
+	 * never read either way.
+	 */
+	device->stage = "compression";
+	error = drv_xe_gt_steered_read32(&device->gts[XE_GT_PRIMARY], XE_REG_COMPRESSION_RANGE_LOW, &compression);
+	if (error != 0)
+		return error;
+
+	device->memory.compression_enabled = 0U;
+	if ((compression & XE_COMPRESSION_ENABLED) != 0U)
+		device->memory.compression_enabled = 1U;
+
+	/* Programs the page attributes and object control states of each present GT. */
+	device->stage = "memory_attributes";
+	for (index = 0U; index < XE_GT_COUNT; index++) {
+		/* A media GT the device does not have is skipped. */
+		gt = &device->gts[index];
+		if (gt->present == 0U)
+			continue;
+
+		error = drv_xe_gt_program_attributes(gt);
+		if (error != 0)
+			return error;
+	}
+
+	/* Maps the GGTT, keeps the firmware's planes and scratches the rest. */
+	device->stage = "ggtt";
+	error = drv_xe_ggtt_init(device);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the memory is set up. */
+	return 0;
+}
+
 /* Logs the versions, engines and steering the bring-up found. */
 static void
 xe_start_report(
@@ -803,6 +960,13 @@ xe_start_report(
 	    display_name,
 	    device->display_version.version_x100 / 100U,
 	    device->display_version.version_x100 % 100U);
+
+	/* The memory the GPU reaches and whether the firmware enabled flat compression. */
+	kern_logf("xe: device 8086:%04x: %u-bit DMA, %llu MiB stolen for the driver, flat compression %s\n",
+	    (unsigned)device->product,
+	    device->memory.dma_bits,
+	    (unsigned long long)(device->memory.stolen_bytes / (1024U * 1024U)),
+	    device->memory.compression_enabled != 0U ? "enabled by the firmware (unused)" : "off");
 
 	/* Names each present GT's IP, its engines and, under xe.debug=gt, its DSS and steering. */
 	for (index = 0U; index < XE_GT_COUNT; index++) {

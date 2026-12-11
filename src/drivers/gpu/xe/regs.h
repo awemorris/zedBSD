@@ -177,4 +177,148 @@
 #define XE_BLOCK_IDENTITY		0x8U
 #define XE_BLOCK_ENABLE			0xcU
 
+/*
+ * The graphics memory control: the size of the GGTT's table (the GGMS
+ * field, which must read 3 for 8 MiB) and of the data stolen memory (the
+ * GMS field: 0 to 4 in steps of 32 MiB, 0xf0 to 0xfe in steps of 4 MiB
+ * from 4 MiB).
+ *
+ * Values referenced: Linux 6.18.67 drivers/gpu/drm/xe/regs/xe_regs.h
+ * (GGC, GMS_MASK, GGMS_MASK) and drivers/gpu/drm/xe/xe_ttm_stolen_mgr.c
+ * (detect_bar2_integrated()).
+ */
+#define XE_REG_MEMORY_CONTROL		0x108040U
+#define XE_MEMORY_CONTROL_GGMS_SHIFT	6U
+#define XE_MEMORY_CONTROL_GGMS_MASK	0x3U
+#define XE_MEMORY_CONTROL_GGMS_8MIB	0x3U
+#define XE_MEMORY_CONTROL_GMS_SHIFT	8U
+#define XE_MEMORY_CONTROL_GMS_MASK	0xffU
+
+/*
+ * The part of the stolen memory the microcontrollers keep at its top (a
+ * 64-bit register read as two words): its size code in bits 9:7, where 0
+ * to 3 mean 1, 2, 4 and 8 MiB and 5 and 6 mean 16 and 32 MiB.
+ *
+ * Values referenced: Linux 6.18.67 drivers/gpu/drm/xe/regs/xe_regs.h
+ * (STOLEN_RESERVED, WOPCM_SIZE_MASK) and
+ * drivers/gpu/drm/xe/xe_ttm_stolen_mgr.c (get_wopcm_size()).
+ */
+#define XE_REG_STOLEN_RESERVED		0x1082c0U
+#define XE_STOLEN_RESERVED_SIZE_SHIFT	7U
+#define XE_STOLEN_RESERVED_SIZE_MASK	0x7U
+
+/*
+ * The base the firmware gives the security controller's private memory,
+ * a 64-bit media GT register read as two words; the low six bits are not
+ * part of the address.
+ *
+ * Values referenced: Linux 6.18.67 drivers/gpu/drm/xe/regs/xe_gt_regs.h
+ * (GSCPSMI_BASE) and drivers/gpu/drm/xe/xe_ttm_stolen_mgr.c
+ * (detect_bar2_integrated(), Wa_14019821291).
+ */
+#define XE_REG_SECURITY_MEMORY_BASE	0x0880cU
+#define XE_SECURITY_MEMORY_BASE_LOW_BITS	0x3fULL
+
+/*
+ * The first word of the compression metadata's range, whose bit 0 says
+ * whether the firmware enabled flat compression.
+ *
+ * Values referenced: Linux 6.18.67 drivers/gpu/drm/xe/regs/xe_gt_regs.h
+ * (XE2_FLAT_CCS_BASE_RANGE_LOWER, XE2_FLAT_CCS_ENABLE).
+ */
+#define XE_REG_COMPRESSION_RANGE_LOW	0x08800U
+#define XE_COMPRESSION_ENABLED		0x1U
+
+/*
+ * The page attribute table of a GT: entries 0 to 7 from the first base,
+ * 8 to 31 from the second, and the entry used for address translation
+ * service requests.
+ *
+ * Values referenced: Linux 6.18.67 drivers/gpu/drm/xe/xe_pat.c
+ * (_PAT_ATS, _PAT_INDEX()).
+ */
+#define XE_REG_PAT_LOW_BASE		0x04800U
+#define XE_REG_PAT_HIGH_BASE		0x04848U
+#define XE_PAT_LOW_ENTRIES		8U
+#define XE_REG_PAT_TRANSLATION		0x047fcU
+
+/*
+ * The global memory object control state table of a GT, one register
+ * per index.
+ *
+ * Values referenced: Linux 6.18.67 drivers/gpu/drm/xe/regs/xe_gt_regs.h
+ * (XEHP_GLOBAL_MOCS()).
+ */
+#define XE_REG_MOCS_BASE		0x04000U
+
+/*
+ * The GuC's TLB invalidation descriptors, written by the driver before the
+ * GuC runs to drop a GT's cached GGTT translations: the second word with
+ * its invalidate bit, then the first with its valid bit.
+ *
+ * Values referenced: Linux 6.18.67 drivers/gpu/drm/xe/regs/xe_guc_regs.h
+ * (PVC_GUC_TLB_INV_DESC0, PVC_GUC_TLB_INV_DESC0_VALID,
+ * PVC_GUC_TLB_INV_DESC1, PVC_GUC_TLB_INV_DESC1_INVALIDATE).
+ */
+#define XE_REG_TLB_DESCRIPTOR0		0x0cf7cU
+#define XE_TLB_DESCRIPTOR0_VALID	0x00000001U
+#define XE_REG_TLB_DESCRIPTOR1		0x0cf80U
+#define XE_TLB_DESCRIPTOR1_INVALIDATE	0x00000040U
+
+/*
+ * A device register whose read orders the GGTT writes before it ahead of
+ * what the GuC reads next.
+ *
+ * Values referenced: Linux 6.18.67 drivers/gpu/drm/xe/regs/xe_regs.h
+ * (VF_CAP_REG) and drivers/gpu/drm/xe/xe_ggtt.c (xe_ggtt_invalidate()).
+ */
+#define XE_REG_GGTT_WRITE_BARRIER	0x1901f8U
+
+/*
+ * Where the GGTT's entries sit in the register BAR, how far they reach,
+ * and the top of the range the GuC can address through it.
+ *
+ * Values referenced: Linux 6.18.67 drivers/gpu/drm/xe/xe_ggtt.c
+ * (xe_ggtt_init_early(): the table at 8 MiB into the BAR, 8 MiB of it for
+ * 4 GiB) and drivers/gpu/drm/xe/regs/xe_gtt_defs.h (GUC_GGTT_TOP).
+ */
+#define XE_GGTT_TABLE_OFFSET		(8U * 1024U * 1024U)
+#define XE_GGTT_TABLE_BYTES		(8U * 1024U * 1024U)
+#define XE_GGTT_GUC_TOP			0xfee00000ULL
+
+/*
+ * The stolen memory's place in BAR 2: the data stolen memory begins this
+ * far past the base the GGTT's device-memory entries count from.
+ *
+ * Value referenced: Linux 6.18.67 drivers/gpu/drm/xe/xe_ttm_stolen_mgr.c
+ * (detect_bar2_integrated()).
+ */
+#define XE_STOLEN_BAR			2U
+#define XE_STOLEN_DATA_OFFSET		(8U * 1024U * 1024U)
+
+/*
+ * The universal plane 1 of each pipe: control (enable in bit 31, tiling
+ * in bits 12:10), stride (bits 11:0, in units the tiling sets), size
+ * (height less one in bits 31:16) and surface (the GGTT address in bits
+ * 31:12).  The pipes are 0x1000 apart.
+ *
+ * Values referenced: Linux 6.18.67
+ * drivers/gpu/drm/i915/display/skl_universal_plane_regs.h
+ * (_PLANE_CTL_1_A, _PLANE_CTL_1_B, PLANE_CTL_ENABLE, PLANE_CTL_TILED_MASK,
+ * _PLANE_STRIDE_1_A, PLANE_STRIDE__MASK, _PLANE_SIZE_1_A,
+ * PLANE_HEIGHT_MASK, _PLANE_SURF_1_A, PLANE_SURF_ADDR_MASK).
+ */
+#define XE_REG_PLANE_CONTROL		0x70180U
+#define XE_REG_PLANE_STRIDE		0x70188U
+#define XE_REG_PLANE_SIZE		0x70190U
+#define XE_REG_PLANE_SURFACE		0x7019cU
+#define XE_PLANE_PIPE_STRIDE		0x1000U
+#define XE_PLANE_ENABLED		0x80000000U
+#define XE_PLANE_TILING_SHIFT		10U
+#define XE_PLANE_TILING_MASK		0x7U
+#define XE_PLANE_STRIDE_MASK		0xfffU
+#define XE_PLANE_HEIGHT_SHIFT		16U
+#define XE_PLANE_HEIGHT_MASK		0xffffU
+#define XE_PLANE_SURFACE_MASK		0xfffff000U
+
 #endif

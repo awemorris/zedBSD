@@ -138,10 +138,46 @@ static const struct xe_steering_range xe_steering_xe2_media_slice[] = {
 };
 
 /*
+ * The Xe2 page attribute table, one register value per index: no-promote
+ * in bit 10, compression in bit 9, the L3 class of service in bits 7:6,
+ * the L3 policy in bits 5:4, the L4 policy in bits 3:2 and the coherency
+ * in bits 1:0.  Indices 16 to 19 are reserved and stay zero.  The value
+ * for address translation requests is that of index 2.
+ *
+ * Values referenced: Linux 6.18.67 drivers/gpu/drm/xe/xe_pat.c
+ * (xe2_pat_table, xe2_pat_ats, the XE2_PAT() field positions, and
+ * xe_pat_init_early(): index 2 for cached kernel memory, index 3 for
+ * uncached).
+ */
+static const uint32_t xe_pat_xe2[32] = {
+	0x00cU, 0x00eU, 0x00fU, 0x03cU, 0x032U, 0x03eU, 0x41cU, 0x033U,
+	0x030U, 0x20cU, 0x230U, 0x61cU, 0x23cU, 0x000U, 0x200U, 0x614U,
+	0x000U, 0x000U, 0x000U, 0x000U, 0x04cU, 0x24cU, 0x04eU, 0x04fU,
+	0x08cU, 0x28cU, 0x08eU, 0x08fU, 0x0ccU, 0x2ccU, 0x0ceU, 0x0cfU
+};
+
+/*
+ * The Xe2 global memory object control state table: index 0 defers to
+ * the page attributes; 1 caches in L3 only, 2 in L4 only, 3 in neither
+ * and 4 in both, and every later index repeats index 4.  The fields are
+ * ignore-PAT in bit 8, the L3 policy in bits 5:4 and the L4 policy in
+ * bits 3:2.  Index 3 is the uncached one.
+ *
+ * Values referenced: Linux 6.18.67 drivers/gpu/drm/xe/xe_mocs.c
+ * (xe2_mocs_table, XE2_NUM_MOCS_ENTRIES, get_mocs_settings(): uc_index 3,
+ * unused_entries_index 4, and the IG_PAT, L3_CACHE_POLICY_MASK and
+ * L4_CACHE_POLICY_MASK field positions).
+ */
+static const uint32_t xe_mocs_xe2[16] = {
+	0x00cU, 0x10cU, 0x130U, 0x13cU, 0x100U, 0x100U, 0x100U, 0x100U,
+	0x100U, 0x100U, 0x100U, 0x100U, 0x100U, 0x100U, 0x100U, 0x100U
+};
+
+/*
  * The graphics IP versions.  Xe2_LPG (Lunar Lake) is driven; Xe_LPG and
  * Xe_LPG+ (Meteor Lake, Arrow Lake) are known and not driven yet: their
- * register steering, page attributes and workarounds are not in the
- * tables.
+ * register steering, page attributes, object control states and
+ * workarounds are not in the tables.
  *
  * Values referenced: Linux 6.18.67 drivers/gpu/drm/xe/xe_pci.c
  * (graphics_ips[], graphics_xelpg, XE2_GFX_FEATURES: the engines, the
@@ -165,7 +201,9 @@ static const struct xe_graphics_ip xe_graphics_ips[] = {
 			xe_steering_xe2_graphics_dss,
 			xe_steering_xe2_graphics_node,
 			NULL
-		}
+		},
+		xe_pat_xe2, 32U, 0x00fU, 2U, 3U,
+		xe_mocs_xe2, 16U, 3U
 	},
 	{
 		1270U, "Xe_LPG", 0U,
@@ -173,7 +211,9 @@ static const struct xe_graphics_ip xe_graphics_ips[] = {
 		XE_ENGINE_BIT(XE_ENGINE_COPY0) |
 		XE_ENGINE_BIT(XE_ENGINE_COMPUTE0),
 		4U, 0U, 4U,
-		{ NULL, NULL, NULL, NULL }
+		{ NULL, NULL, NULL, NULL },
+		NULL, 0U, 0U, 0U, 0U,
+		NULL, 0U, 0U
 	},
 	{
 		1271U, "Xe_LPG", 0U,
@@ -181,7 +221,9 @@ static const struct xe_graphics_ip xe_graphics_ips[] = {
 		XE_ENGINE_BIT(XE_ENGINE_COPY0) |
 		XE_ENGINE_BIT(XE_ENGINE_COMPUTE0),
 		4U, 0U, 4U,
-		{ NULL, NULL, NULL, NULL }
+		{ NULL, NULL, NULL, NULL },
+		NULL, 0U, 0U, 0U, 0U,
+		NULL, 0U, 0U
 	},
 	{
 		1274U, "Xe_LPG+", 0U,
@@ -189,7 +231,9 @@ static const struct xe_graphics_ip xe_graphics_ips[] = {
 		XE_ENGINE_BIT(XE_ENGINE_COPY0) |
 		XE_ENGINE_BIT(XE_ENGINE_COMPUTE0),
 		4U, 0U, 4U,
-		{ NULL, NULL, NULL, NULL }
+		{ NULL, NULL, NULL, NULL },
+		NULL, 0U, 0U, 0U, 0U,
+		NULL, 0U, 0U
 	}
 };
 
@@ -207,9 +251,14 @@ static const struct xe_graphics_ip xe_graphics_ips[] = {
 
 /*
  * The media IP versions.  Xe2_LPM (Lunar Lake) is driven; Xe_LPM+ (Meteor
- * Lake, Arrow Lake) is known and not driven yet.
+ * Lake, Arrow Lake) is known and not driven yet.  Both may have the
+ * security controller's memory in the stolen memory; Xe2_LPM also needs a
+ * write to its GT after every 63 GGTT entry writes.
  *
- * Values referenced: Linux 6.18.67 drivers/gpu/drm/xe/xe_pci.c (media_ips[]).
+ * Values referenced: Linux 6.18.67 drivers/gpu/drm/xe/xe_pci.c (media_ips[]),
+ * drivers/gpu/drm/xe/xe_wa_oob.rules (14019821291 for media 13.00 to
+ * 20.00, 22019338487 for media 20.00) and drivers/gpu/drm/xe/xe_ggtt.c
+ * (ggtt_update_access_counter(): 63 writes).
  */
 static const struct xe_media_ip xe_media_ips[] = {
 	{
@@ -220,12 +269,14 @@ static const struct xe_media_ip xe_media_ips[] = {
 			NULL,
 			NULL,
 			xe_steering_xe2_media_slice
-		}
+		},
+		63U, 1U
 	},
 	{
 		1300U, "Xe_LPM+", 0U,
 		XE_MEDIA_ENGINES,
-		{ NULL, NULL, NULL, NULL }
+		{ NULL, NULL, NULL, NULL },
+		0U, 1U
 	}
 };
 
@@ -233,11 +284,13 @@ static const struct xe_media_ip xe_media_ips[] = {
  * The display IP versions.
  *
  * Values referenced: Linux 6.18.67
- * drivers/gpu/drm/i915/display/intel_display_device.c (gmdid_display_map[]).
+ * drivers/gpu/drm/i915/display/intel_display_device.c (gmdid_display_map[],
+ * and the four pipes of the pipe mask in XE_LPDP_FEATURES, which both
+ * versions use).
  */
 static const struct xe_display_ip xe_display_ips[] = {
-	{ 2000U, "Xe2_LPD" },
-	{ 1400U, "Xe_LPD+" }
+	{ 2000U, "Xe2_LPD", 4U },
+	{ 1400U, "Xe_LPD+", 4U }
 };
 
 /*

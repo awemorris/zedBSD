@@ -94,6 +94,26 @@ struct xe_graphics_ip {
 	unsigned has_flat_ccs;
 	unsigned dss_per_group;
 	const struct xe_steering_range *steering[XE_STEERING_KIND_COUNT];
+
+	/*
+	 * The page attribute table both GTs are programmed with, the entry
+	 * for address translation requests, and the indices the kernel's own
+	 * objects use: cached and coherent with the CPU, and uncached.  A
+	 * GGTT entry can name only indices 0 to 3.
+	 */
+	const uint32_t *pat_table;
+	unsigned pat_count;
+	uint32_t pat_translation;
+	unsigned pat_kernel_cached;
+	unsigned pat_kernel_uncached;
+
+	/*
+	 * The global memory object control state table both GTs are
+	 * programmed with, and its uncached index (which the GuC is told).
+	 */
+	const uint32_t *mocs_table;
+	unsigned mocs_count;
+	unsigned mocs_uncached;
 };
 
 /*
@@ -106,16 +126,34 @@ struct xe_media_ip {
 	unsigned driven;
 	uint64_t engine_mask;
 	const struct xe_steering_range *steering[XE_STEERING_KIND_COUNT];
+
+	/*
+	 * Nonzero when the media GT must see a register write after every
+	 * this many GGTT entry writes, so the GGTT writes before it complete
+	 * first.
+	 */
+	unsigned ggtt_write_flush;
+
+	/*
+	 * Nonzero when the firmware may give the security controller a part
+	 * of the stolen memory just below the microcontrollers' part, which
+	 * the driver must then leave alone.
+	 */
+	unsigned security_memory_in_stolen;
 };
 
 /*
  * One display IP version the driver knows.  Constant, like the graphics
  * descriptions; the driver does not drive any display yet, so the entry
- * only names the version.
+ * only names the version and the pipes whose planes the firmware may have
+ * lit.
  */
 struct xe_display_ip {
 	unsigned version_x100;
 	const char *name;
+
+	/* How many pipes the display has; the firmware lit at most these. */
+	unsigned pipe_count;
 };
 
 /*
