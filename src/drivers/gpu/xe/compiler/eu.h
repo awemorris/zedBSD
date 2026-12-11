@@ -70,6 +70,31 @@ struct xe_eu_reg {
 };
 
 /*
+ * One message to the load/store cache (LSC), as the code generator describes
+ * it before drv_xe_eu_lsc_desc() packs its descriptor.
+ *
+ * The fields take the XE_EU_LSC_ values of compiler/eu-encoding.h: the
+ * operation, the address type (flat, or a binding table entry) and size,
+ * the size of one element in memory, how many elements each channel moves
+ * (`vector`: 1, 2, 3, 4, 8, 16, 32 or 64), whether the message is a
+ * transposed block of one channel (loads and stores only) and Xe2's cache
+ * control.  `payload` and `reply` are the address-and-data and the reply
+ * lengths in registers, which depend on the dispatch's channels and are
+ * the caller's to count.
+ */
+struct xe_eu_lsc {
+	uint32_t opcode;
+	uint32_t addr_type;
+	uint32_t addr_size;
+	uint32_t data_size;
+	uint32_t vector;
+	uint32_t transpose;
+	uint32_t cache;
+	uint32_t payload;
+	uint32_t reply;
+};
+
+/*
  * The two-source arithmetic and logic operations a caller can ask for.
  *
  * ADD and MUL (of floats or of integers, as the operand types say), AND,
@@ -196,6 +221,8 @@ void drv_xe_eu_send_masked(struct xe_eu_buf *buffer, enum xe_eu_flag flag, struc
 void drv_xe_eu_send_all(struct xe_eu_buf *buffer, struct xe_eu_reg dst, struct xe_eu_reg src0, struct xe_eu_reg src1, uint32_t sfid, uint32_t descriptor, uint32_t ex_descriptor);
 void drv_xe_eu_send_all_end(struct xe_eu_buf *buffer, struct xe_eu_reg src0, uint32_t sfid, uint32_t descriptor);
 void drv_xe_eu_send_scalar(struct xe_eu_buf *buffer, struct xe_eu_reg dst, struct xe_eu_reg src0, uint32_t sfid, uint32_t descriptor);
+uint32_t drv_xe_eu_lsc_desc(struct xe_eu_buf *buffer, const struct xe_eu_lsc *message);
+uint32_t drv_xe_eu_lsc_fence_desc(struct xe_eu_buf *buffer, uint32_t scope, uint32_t flush, uint32_t payload, uint32_t reply);
 void drv_xe_eu_sync_function(struct xe_eu_buf *buffer, uint32_t function);
 void drv_xe_eu_nop(struct xe_eu_buf *buffer);
 uint32_t drv_xe_eu_position(const struct xe_eu_buf *buffer);

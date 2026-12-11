@@ -138,6 +138,8 @@ emit_kernel(
 	struct xe_eu_buf *buffer)
 {
 	struct xe_eu_reg scalar;
+	struct xe_eu_lsc lsc;
+	uint32_t descriptor;
 	uint32_t loop;
 	uint32_t if_position;
 	uint32_t endif_position;
@@ -211,6 +213,59 @@ emit_kernel(
 	drv_xe_eu_send_all(buffer, drv_xe_eu_grf_ud(41), drv_xe_eu_grf_ud(50), drv_xe_eu_null(), TEST_SFID, TEST_DESC_ONE_ONE, 0U);
 	drv_xe_eu_send_scalar(buffer, drv_xe_eu_grf_ud(42), drv_xe_eu_grf_ud(50), TEST_SFID, TEST_DESC_ONE_ONE);
 
+	/* LSC messages: an A64 gather, a vec4 store to a binding table entry, a shared-memory atomic, a block load and a fence. */
+	lsc.opcode = XE_EU_LSC_OP_LOAD;
+	lsc.addr_type = XE_EU_LSC_ADDR_FLAT;
+	lsc.addr_size = XE_EU_LSC_ADDR_A64;
+	lsc.data_size = XE_EU_LSC_DATA_D32;
+	lsc.vector = 1U;
+	lsc.transpose = 0U;
+	lsc.cache = XE2_EU_LSC_CACHE_DEFAULT;
+	lsc.payload = 2U;
+	lsc.reply = 1U;
+	descriptor = drv_xe_eu_lsc_desc(buffer, &lsc);
+	drv_xe_eu_send(buffer, drv_xe_eu_grf_ud(43), drv_xe_eu_grf_ud(50), drv_xe_eu_null(), XE_EU_SFID_UGM, descriptor, 0U, 0, 0);
+	lsc.opcode = XE_EU_LSC_OP_STORE;
+	lsc.addr_type = XE_EU_LSC_ADDR_BTI;
+	lsc.addr_size = XE_EU_LSC_ADDR_A32;
+	lsc.vector = 4U;
+	lsc.cache = XE2_EU_LSC_STORE_L1UC_L3WB;
+	lsc.payload = 1U;
+	lsc.reply = 0U;
+	descriptor = drv_xe_eu_lsc_desc(buffer, &lsc);
+	drv_xe_eu_send(buffer,
+		       drv_xe_eu_null(),
+		       drv_xe_eu_grf_ud(50),
+		       drv_xe_eu_grf_ud(52),
+		       XE_EU_SFID_UGM,
+		       descriptor,
+		       (5U << XE_EU_LSC_EX_DESC_BTI_SHIFT) | (4U << XE_EU_EX_DESC_SRC1_LEN_SHIFT),
+		       0,
+		       0);
+	lsc.opcode = XE_EU_LSC_OP_ATOMIC_ADD;
+	lsc.addr_type = XE_EU_LSC_ADDR_FLAT;
+	lsc.vector = 1U;
+	lsc.cache = XE2_EU_LSC_CACHE_DEFAULT;
+	lsc.reply = 1U;
+	descriptor = drv_xe_eu_lsc_desc(buffer, &lsc);
+	drv_xe_eu_send(buffer,
+		       drv_xe_eu_grf_ud(44),
+		       drv_xe_eu_grf_ud(50),
+		       drv_xe_eu_grf_ud(52),
+		       XE_EU_SFID_SLM,
+		       descriptor,
+		       1U << XE_EU_EX_DESC_SRC1_LEN_SHIFT,
+		       0,
+		       0);
+	lsc.opcode = XE_EU_LSC_OP_LOAD;
+	lsc.vector = 8U;
+	lsc.transpose = 1U;
+	lsc.cache = XE2_EU_LSC_LOAD_L1C_L3C;
+	descriptor = drv_xe_eu_lsc_desc(buffer, &lsc);
+	drv_xe_eu_send_scalar(buffer, drv_xe_eu_grf_ud(45), drv_xe_eu_grf_ud(50), XE_EU_SFID_UGM, descriptor);
+	descriptor = drv_xe_eu_lsc_fence_desc(buffer, XE_EU_LSC_FENCE_GPU, XE_EU_LSC_FLUSH_NONE, 1U, 1U);
+	drv_xe_eu_send_scalar(buffer, drv_xe_eu_grf_ud(46), drv_xe_eu_grf_ud(0), XE_EU_SFID_UGM, descriptor);
+
 	/* Syncs and a no-op. */
 	drv_xe_eu_sync_function(buffer, XE_EU_SYNC_BAR);
 	drv_xe_eu_sync_function(buffer, XE_EU_SYNC_ALLWR);
@@ -250,7 +305,7 @@ check_refusals(
 	}
 
 	/* Every case ran. */
-	check(which == 12, "all twelve refusal cases ran");
+	check(which == 17, "all seventeen refusal cases ran");
 }
 
 /*
@@ -263,10 +318,22 @@ refused(
 {
 	struct xe_eu_buf buffer;
 	struct xe_eu_reg odd;
+	struct xe_eu_lsc lsc;
 	int poisoned;
 
 	/* A source 1 at an odd byte: its subregister has no bit 0. */
 	odd = drv_xe_eu_grf_region(3, 1, XE_EU_TYPE_UB, XE_EU_VSTRIDE_0, XE_EU_WIDTH_1, XE_EU_HSTRIDE_0);
+
+	/* A valid LSC load, which each LSC case spoils in one field. */
+	lsc.opcode = XE_EU_LSC_OP_LOAD;
+	lsc.addr_type = XE_EU_LSC_ADDR_FLAT;
+	lsc.addr_size = XE_EU_LSC_ADDR_A64;
+	lsc.data_size = XE_EU_LSC_DATA_D32;
+	lsc.vector = 1U;
+	lsc.transpose = 0U;
+	lsc.cache = XE2_EU_LSC_CACHE_DEFAULT;
+	lsc.payload = 2U;
+	lsc.reply = 1U;
 
 	/* Encodes the case into a fresh buffer. */
 	drv_xe_eu_init(&buffer);
@@ -306,6 +373,26 @@ refused(
 		break;
 	case 11:
 		drv_xe_eu_while(&buffer, XE_EU_FLAG_F0_0, 0U);
+		break;
+	case 12:
+		lsc.vector = 5U;
+		drv_xe_eu_lsc_desc(&buffer, &lsc);
+		break;
+	case 13:
+		lsc.opcode = XE_EU_LSC_OP_ATOMIC_ADD;
+		lsc.transpose = 1U;
+		drv_xe_eu_lsc_desc(&buffer, &lsc);
+		break;
+	case 14:
+		lsc.cache = XE2_EU_LSC_CACHE_MAX + 1U;
+		drv_xe_eu_lsc_desc(&buffer, &lsc);
+		break;
+	case 15:
+		lsc.payload = XE_EU_DESC_MLEN_MAX + 1U;
+		drv_xe_eu_lsc_desc(&buffer, &lsc);
+		break;
+	case 16:
+		drv_xe_eu_lsc_fence_desc(&buffer, XE_EU_LSC_FENCE_SCOPE_MAX + 1U, XE_EU_LSC_FLUSH_NONE, 1U, 1U);
 		break;
 	default:
 		drv_xe_eu_free(&buffer);

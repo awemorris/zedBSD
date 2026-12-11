@@ -158,6 +158,24 @@ static const uint32_t xe_eu_cond_bits[XE_EU_COND_COUNT] = {
 };
 
 /*
+ * The element counts an LSC vector size code stands for, the code being the
+ * index.
+ *
+ * Values referenced: Mesa 25.0.7 src/intel/compiler/brw_eu_defines.h (enum
+ * lsc_vect_size).
+ */
+static const uint32_t xe_eu_lsc_vectors[XE_EU_LSC_VECTOR_CODES] = {
+	1U,
+	2U,
+	3U,
+	4U,
+	8U,
+	16U,
+	32U,
+	64U,
+};
+
+/*
  * The Xe2 layout (compiler/eu-encoding.h): Lunar Lake.
  *
  * A kernel runs sixteen channels, one 64-byte register of 32-bit values.
@@ -229,6 +247,8 @@ static void xe_eu_alu2_common(struct xe_eu_buf *buffer, int predicated, enum xe_
 static void xe_eu_send_common(struct xe_eu_buf *buffer, int predicated, enum xe_eu_flag flag, int scope, struct xe_eu_reg dst, struct xe_eu_reg src0, struct xe_eu_reg src1, uint32_t sfid, uint32_t descriptor, uint32_t ex_descriptor, int conditional, int end_of_thread);
 static void xe_eu_send_operands(struct xe_eu_buf *buffer, uint32_t *inst, struct xe_eu_reg dst, struct xe_eu_reg src0, struct xe_eu_reg src1, uint32_t descriptor, uint32_t ex_descriptor);
 static void xe_eu_sync(struct xe_eu_buf *buffer, uint32_t swsb);
+static int xe_eu_lsc_vector_code(uint32_t vector, uint32_t *code);
+static uint32_t xe_eu_message_lengths(struct xe_eu_buf *buffer, uint32_t payload, uint32_t reply);
 static int xe_eu_mad_source(struct xe_eu_reg reg, uint32_t *vstride);
 static void xe_eu_mad_subreg(struct xe_eu_buf *buffer, uint32_t *inst, unsigned high, unsigned low, uint32_t subnr);
 static void xe_eu_branch_target(uint32_t *inst, int both);
@@ -1379,6 +1399,115 @@ drv_xe_eu_send_scalar(
 }
 
 /*
+ * Packs the descriptor of an LSC message (see struct xe_eu_lsc) for
+ * drv_xe_eu_send() and its kin.
+ *
+ * A field the descriptor has no room for, a vector size that is not one of
+ * the eight, or a transposed message other than a load or a store poisons
+ * the buffer; the descriptor returned then is zero.
+ *
+ * Values referenced: Mesa 25.0.7 src/intel/compiler/brw_eu.h (lsc_msg_desc,
+ * lsc_opcode_has_transpose, brw_message_desc).
+ */
+uint32_t
+drv_xe_eu_lsc_desc(
+	struct xe_eu_buf *buffer,
+	const struct xe_eu_lsc *message)
+{
+	uint32_t descriptor;
+	uint32_t lengths;
+	uint32_t vector;
+	int error;
+
+	/* The operation, the address, the element size and the cache control each fit their field. */
+	if (message->opcode > XE_EU_LSC_OPCODE_MAX ||
+	    message->addr_type > XE_EU_LSC_ADDR_BTI ||
+	    message->addr_size > XE_EU_LSC_ADDR_A64 ||
+	    message->data_size > XE_EU_LSC_DATA_MAX ||
+	    message->cache > XE2_EU_LSC_CACHE_MAX) {
+		buffer->error = 1;
+		return 0U;
+	}
+
+	/* Only a load or a store moves a transposed block. */
+	if (message->transpose != 0U &&
+	    message->opcode != XE_EU_LSC_OP_LOAD &&
+	    message->opcode != XE_EU_LSC_OP_STORE) {
+		buffer->error = 1;
+		return 0U;
+	}
+
+	/* The element count has a code of its own. */
+	error = xe_eu_lsc_vector_code(message->vector, &vector);
+	if (error != 0) {
+		buffer->error = 1;
+		return 0U;
+	}
+
+	/* The lengths in registers; a length past its field poisons the buffer. */
+	lengths = xe_eu_message_lengths(buffer, message->payload, message->reply);
+
+	/* Packs the fields. */
+	descriptor = lengths;
+	descriptor |= message->opcode << XE_EU_LSC_OPCODE_SHIFT;
+	descriptor |= message->addr_size << XE_EU_LSC_ADDR_SIZE_SHIFT;
+	descriptor |= message->data_size << XE_EU_LSC_DATA_SIZE_SHIFT;
+	descriptor |= vector << XE_EU_LSC_VECTOR_SHIFT;
+	descriptor |= message->cache << XE2_EU_LSC_CACHE_SHIFT;
+	descriptor |= message->addr_type << XE_EU_LSC_ADDR_TYPE_SHIFT;
+
+	/* A transposed block says so. */
+	if (message->transpose != 0U)
+		descriptor |= XE_EU_LSC_TRANSPOSE;
+
+	/* Succeeded: the descriptor of the message. */
+	return descriptor;
+}
+
+/*
+ * Packs the descriptor of an LSC fence: the thread's earlier memory
+ * accesses are seen as far as `scope` says, with the cache flush `flush`
+ * (XE_EU_LSC_FENCE_* and XE_EU_LSC_FLUSH_*).
+ *
+ * A scope or a flush type outside its encoding poisons the buffer; the
+ * descriptor returned then is zero.
+ *
+ * Values referenced: Mesa 25.0.7 src/intel/compiler/brw_eu.h
+ * (lsc_fence_msg_desc, brw_message_desc).
+ */
+uint32_t
+drv_xe_eu_lsc_fence_desc(
+	struct xe_eu_buf *buffer,
+	uint32_t scope,
+	uint32_t flush,
+	uint32_t payload,
+	uint32_t reply)
+{
+	uint32_t descriptor;
+	uint32_t lengths;
+
+	/* The scope and the flush type each fit their field. */
+	if (scope > XE_EU_LSC_FENCE_SCOPE_MAX || flush > XE_EU_LSC_FLUSH_MAX) {
+		buffer->error = 1;
+		return 0U;
+	}
+
+	/* The lengths in registers; a length past its field poisons the buffer. */
+	lengths = xe_eu_message_lengths(buffer, payload, reply);
+
+	/* Packs a fence of a flat 32-bit address message. */
+	descriptor = lengths;
+	descriptor |= XE_EU_LSC_OP_FENCE << XE_EU_LSC_OPCODE_SHIFT;
+	descriptor |= XE_EU_LSC_ADDR_A32 << XE_EU_LSC_ADDR_SIZE_SHIFT;
+	descriptor |= scope << XE_EU_LSC_FENCE_SCOPE_SHIFT;
+	descriptor |= flush << XE_EU_LSC_FENCE_FLUSH_SHIFT;
+	descriptor |= XE_EU_LSC_ADDR_FLAT << XE_EU_LSC_ADDR_TYPE_SHIFT;
+
+	/* Succeeded: the descriptor of the fence. */
+	return descriptor;
+}
+
+/*
  * Encodes a sync of function `function` (XE_EU_SYNC_*) with no dependency:
  * sync.bar waits until the thread's workgroup barrier message is answered,
  * sync.allwr until every write the thread sent is done.  Any other function
@@ -2038,6 +2167,49 @@ xe_eu_sync(
 	xe_eu_field(inst, buffer->format->swsb, swsb);
 	xe_eu_field(inst, buffer->format->exec_size, XE_EU_EXEC_SIZE_1);
 	xe_eu_bit(inst, XE2_EU_NO_MASK_BIT, 1U);
+}
+
+/*
+ * Finds the code of an LSC vector of `vector` elements; returns 0, or -1 for
+ * a count without one.
+ */
+static int
+xe_eu_lsc_vector_code(
+	uint32_t vector,
+	uint32_t *code)
+{
+	uint32_t index;
+
+	/* Looks the count up among the eight. */
+	for (index = 0U; index < XE_EU_LSC_VECTOR_CODES; index++) {
+		if (xe_eu_lsc_vectors[index] == vector) {
+			*code = index;
+			return 0;
+		}
+	}
+
+	/* No code says this count. */
+	return -1;
+}
+
+/*
+ * Returns the payload and reply lengths, in registers, placed in a message
+ * descriptor.  A length past its field poisons the buffer and is dropped.
+ */
+static uint32_t
+xe_eu_message_lengths(
+	struct xe_eu_buf *buffer,
+	uint32_t payload,
+	uint32_t reply)
+{
+	/* Each length fits its field. */
+	if (payload > XE_EU_DESC_MLEN_MAX || reply > XE_EU_DESC_RLEN_MAX) {
+		buffer->error = 1;
+		return 0U;
+	}
+
+	/* Succeeded: both lengths in their fields. */
+	return (payload << XE_EU_DESC_MLEN_SHIFT) | (reply << XE_EU_DESC_RLEN_SHIFT);
 }
 
 /*

@@ -437,4 +437,159 @@
 #define XE2_EU_SWSB_TOKEN_MASK		0x1fU
 #define XE2_EU_SWSB_REGDIST_MAX		7U
 
+/*
+ * The shared functions a SEND addresses: the message gateway (the workgroup
+ * barrier), the thread spawner (the end of a compute thread), and the three
+ * ports of the load/store cache (LSC): typed and untyped global memory and
+ * shared local memory.
+ *
+ * Values referenced: Mesa 25.0.7 src/intel/compiler/brw_eu_defines.h (enum
+ * brw_message_target: BRW_SFID_MESSAGE_GATEWAY, BRW_SFID_THREAD_SPAWNER,
+ * GFX12_SFID_TGM, GFX12_SFID_SLM, GFX12_SFID_UGM).
+ */
+#define XE_EU_SFID_GATEWAY		3U
+#define XE_EU_SFID_THREAD_SPAWNER	7U
+#define XE_EU_SFID_TGM			13U
+#define XE_EU_SFID_SLM			14U
+#define XE_EU_SFID_UGM			15U
+
+/*
+ * The extended descriptor of a split SEND: the second payload's length in
+ * bits 10:6.  An LSC message to a binding table entry names the entry in
+ * bits 31:24.
+ *
+ * Values referenced: Mesa 25.0.7 src/intel/compiler/brw_eu.h
+ * (lsc_bti_ex_desc), brw_eu_inst.h (send_ex_desc, the src1 length).
+ */
+#define XE_EU_EX_DESC_SRC1_LEN_SHIFT	6
+#define XE_EU_EX_DESC_SRC1_LEN_MAX	31U
+#define XE_EU_LSC_EX_DESC_BTI_SHIFT	24
+
+/*
+ * The LSC message descriptor of Xe2:
+ *   opcode 5:0   address size 8:7   data size 11:9   vector size 14:12
+ *   transpose 15   cache control 19:16   reply length 24:20
+ *   payload length 28:25   address type 30:29
+ * A fence has the fence scope in 11:9, the flush type in 14:12 and its
+ * route-to-LSC bit in 18, and is always a flat 32-bit address message.
+ *
+ * Values referenced: Mesa 25.0.7 src/intel/compiler/brw_eu.h (lsc_msg_desc
+ * for ver >= 20, lsc_fence_msg_desc, brw_message_desc).
+ */
+#define XE_EU_LSC_OPCODE_SHIFT		0
+#define XE_EU_LSC_OPCODE_MAX		0x3fU
+#define XE_EU_LSC_ADDR_SIZE_SHIFT	7
+#define XE_EU_LSC_DATA_SIZE_SHIFT	9
+#define XE_EU_LSC_VECTOR_SHIFT		12
+#define XE_EU_LSC_TRANSPOSE		(1U << 15)
+#define XE2_EU_LSC_CACHE_SHIFT		16
+#define XE2_EU_LSC_CACHE_MAX		0xfU
+#define XE_EU_LSC_ADDR_TYPE_SHIFT	29
+#define XE_EU_LSC_FENCE_SCOPE_SHIFT	9
+#define XE_EU_LSC_FENCE_FLUSH_SHIFT	12
+#define XE_EU_LSC_FENCE_ROUTE_TO_LSC	(1U << 18)
+#define XE_EU_DESC_MLEN_MAX		0xfU
+#define XE_EU_DESC_RLEN_MAX		0x1fU
+
+/*
+ * LSC operations: loads and stores, the integer and float atomics, and the
+ * fence.
+ *
+ * Values referenced: Mesa 25.0.7 src/intel/compiler/brw_eu_defines.h (enum
+ * lsc_opcode).
+ */
+#define XE_EU_LSC_OP_LOAD		0U
+#define XE_EU_LSC_OP_STORE		4U
+#define XE_EU_LSC_OP_ATOMIC_INC		8U
+#define XE_EU_LSC_OP_ATOMIC_DEC		9U
+#define XE_EU_LSC_OP_ATOMIC_LOAD	10U
+#define XE_EU_LSC_OP_ATOMIC_STORE	11U
+#define XE_EU_LSC_OP_ATOMIC_ADD		12U
+#define XE_EU_LSC_OP_ATOMIC_SUB		13U
+#define XE_EU_LSC_OP_ATOMIC_MIN		14U
+#define XE_EU_LSC_OP_ATOMIC_MAX		15U
+#define XE_EU_LSC_OP_ATOMIC_UMIN	16U
+#define XE_EU_LSC_OP_ATOMIC_UMAX	17U
+#define XE_EU_LSC_OP_ATOMIC_CMPXCHG	18U
+#define XE_EU_LSC_OP_ATOMIC_FADD	19U
+#define XE_EU_LSC_OP_ATOMIC_FSUB	20U
+#define XE_EU_LSC_OP_ATOMIC_FMIN	21U
+#define XE_EU_LSC_OP_ATOMIC_FMAX	22U
+#define XE_EU_LSC_OP_ATOMIC_FCMPXCHG	23U
+#define XE_EU_LSC_OP_ATOMIC_AND		24U
+#define XE_EU_LSC_OP_ATOMIC_OR		25U
+#define XE_EU_LSC_OP_ATOMIC_XOR		26U
+#define XE_EU_LSC_OP_FENCE		31U
+
+/*
+ * LSC address types and sizes: a flat (virtual) address or an offset into
+ * the surface a binding table entry names; 32- or 64-bit addresses.
+ *
+ * Values referenced: Mesa 25.0.7 src/intel/compiler/brw_eu_defines.h (enum
+ * lsc_addr_surface_type, enum lsc_addr_size).
+ */
+#define XE_EU_LSC_ADDR_FLAT		0U
+#define XE_EU_LSC_ADDR_BTI		3U
+#define XE_EU_LSC_ADDR_A32		2U
+#define XE_EU_LSC_ADDR_A64		3U
+
+/*
+ * LSC data sizes: the size of one element in memory, and (D8U32, D16U32)
+ * the narrow ones widened to 32 bits in the register.
+ *
+ * Values referenced: Mesa 25.0.7 src/intel/compiler/brw_eu_defines.h (enum
+ * lsc_data_size).
+ */
+#define XE_EU_LSC_DATA_D8		0U
+#define XE_EU_LSC_DATA_D16		1U
+#define XE_EU_LSC_DATA_D32		2U
+#define XE_EU_LSC_DATA_D64		3U
+#define XE_EU_LSC_DATA_D8U32		4U
+#define XE_EU_LSC_DATA_D16U32		5U
+#define XE_EU_LSC_DATA_MAX		6U
+
+/*
+ * LSC vector sizes: the code of 1, 2, 3, 4, 8, 16, 32 and 64 elements is
+ * 0..7, in that order.
+ *
+ * Values referenced: Mesa 25.0.7 src/intel/compiler/brw_eu_defines.h (enum
+ * lsc_vect_size).
+ */
+#define XE_EU_LSC_VECTOR_CODES		8U
+
+/*
+ * Xe2's LSC cache controls: the surface's or the state's setting, or an
+ * override of both levels.  A load's and a store's are numbered apart.
+ *
+ * Values referenced: Mesa 25.0.7 src/intel/compiler/brw_eu_defines.h (enum
+ * xe2_lsc_cache_load, enum xe2_lsc_cache_store).
+ */
+#define XE2_EU_LSC_CACHE_DEFAULT	0U
+#define XE2_EU_LSC_LOAD_L1UC_L3UC	2U
+#define XE2_EU_LSC_LOAD_L1UC_L3C	4U
+#define XE2_EU_LSC_LOAD_L1C_L3C		8U
+#define XE2_EU_LSC_STORE_L1UC_L3UC	2U
+#define XE2_EU_LSC_STORE_L1UC_L3WB	4U
+#define XE2_EU_LSC_STORE_L1WB_L3WB	14U
+
+/*
+ * LSC fence scopes and flush types: how far the thread's earlier memory
+ * accesses must be seen (its workgroup, the tile, the GPU, the system) and
+ * what the caches do on the way.
+ *
+ * Values referenced: Mesa 25.0.7 src/intel/compiler/brw_eu_defines.h (enum
+ * lsc_fence_scope, enum lsc_flush_type).
+ */
+#define XE_EU_LSC_FENCE_THREADGROUP	0U
+#define XE_EU_LSC_FENCE_LOCAL		1U
+#define XE_EU_LSC_FENCE_TILE		2U
+#define XE_EU_LSC_FENCE_GPU		3U
+#define XE_EU_LSC_FENCE_ALL_GPU		4U
+#define XE_EU_LSC_FENCE_SYSTEM_RELEASE	5U
+#define XE_EU_LSC_FENCE_SCOPE_MAX	6U
+#define XE_EU_LSC_FLUSH_NONE		0U
+#define XE_EU_LSC_FLUSH_EVICT		1U
+#define XE_EU_LSC_FLUSH_INVALIDATE	2U
+#define XE_EU_LSC_FLUSH_MAX		6U
+
 #endif /* DRIVERS_GPU_XE_COMPILER_EU_ENCODING_H */
