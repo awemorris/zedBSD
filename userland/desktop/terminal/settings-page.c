@@ -561,7 +561,9 @@ terminal_page_open(
  * Gives one input of the window to the page's widgets while the settings
  * tab is active: the pointer, the wheel, the keys (Control with C, X or V
  * copies, cuts or pastes in the field with the keyboard) and the input
- * method's text.  Returns 1 when the page is to be drawn again.
+ * method's text.  A motion or a leave asks for a frame only when the
+ * lighting changed (or a held slider follows the pointer); the other
+ * inputs always do.  Returns 1 when the page took the input.
  */
 int
 terminal_page_input(
@@ -569,6 +571,7 @@ terminal_page_input(
 	const struct kl_window_event *event)
 {
 	struct kl_window_event scaled;
+	int changed;
 	int taken;
 
 	/* Nothing before the page is made. */
@@ -584,12 +587,13 @@ terminal_page_input(
 	event = &scaled;
 
 	/* What it is. */
+	changed = 1;
 	switch (event->kind) {
 	case KL_WINDOW_MOTION:
-		(void)kl_ui_pointer_motion(page.ui, event->x, event->y);
+		changed = kl_ui_pointer_motion(page.ui, event->x, event->y);
 		break;
 	case KL_WINDOW_LEAVE:
-		(void)kl_ui_pointer_leave(page.ui);
+		changed = kl_ui_pointer_leave(page.ui);
 		break;
 	case KL_WINDOW_BUTTON:
 		/* The main button only, where the pointer is. */
@@ -631,8 +635,11 @@ terminal_page_input(
 		return 0;
 	}
 
-	/* Succeeded: a frame shows what the input did. */
-	page.dirty = 1;
+	/* A frame shows what the input did; a motion that lit nothing anew draws nothing. */
+	if (changed)
+		page.dirty = 1;
+
+	/* Succeeded: the page took it. */
 	return 1;
 }
 
