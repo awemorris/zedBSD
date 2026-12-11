@@ -40,9 +40,9 @@ system provides are compared).
 | Document | Contents |
 | --- | --- |
 | [headers.md](headers.md) | Every header of XBD chapter 13: whether it exists, and which of its types, constants, macros and declarations are missing |
-| syscalls.md | System interfaces that the kernel provides |
-| libc.md | System interfaces implemented in the C library without a dedicated system call |
-| threads-realtime.md | Threads, synchronization objects, timers, message queues, semaphores and the realtime option groups |
+| [syscalls.md](syscalls.md) | System interfaces that the kernel provides |
+| [libc.md](libc.md) | System interfaces implemented in the C library without a dedicated system call |
+| [threads-realtime.md](threads-realtime.md) | Threads, synchronization objects, timers, message queues, semaphores and the realtime option groups |
 | shell.md | The shell command language (XCU chapter 2) and the special built-in utilities |
 | utilities.md | The utilities of XCU, including `at`, `batch` and `crontab` |
 | environment.md | Environment variables, directory structure and `/dev` files, locale, regular expressions, the terminal interface, file name and path rules, default signal actions |
