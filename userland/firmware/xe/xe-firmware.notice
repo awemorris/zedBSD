@@ -1,0 +1,19 @@
+Firmware: Intel xe graphics microcontroller firmware (GuC, HuC, GSC) and
+          display DMC (Display Microcontroller) firmware
+Hardware: Intel Lunar Lake (LNL), Meteor Lake (MTL) and Arrow Lake (ARL)
+          integrated graphics
+Files:    /lib/firmware/xe/lnl_guc_70.bin (GuC 70.60.0, LICENSE.xe)
+          /lib/firmware/xe/lnl_huc.bin (HuC 9.4.13, LICENSE.xe)
+          /lib/firmware/xe/lnl_gsc_1.bin (GSC 104.0.5, LICENSE.xe)
+          /lib/firmware/i915/xe2lpd_dmc.bin (DMC 2.29, LICENSE.i915)
+          /lib/firmware/i915/mtl_guc_70.bin (GuC 70.53.0, LICENSE.i915)
+          /lib/firmware/i915/mtl_huc_gsc.bin (HuC 8.5.4, LICENSE.i915)
+          /lib/firmware/i915/mtl_gsc_1.bin (GSC 102.1.15, LICENSE.i915)
+          /lib/firmware/i915/mtl_dmc.bin (DMC 2.23, LICENSE.i915)
+Source:   linux-firmware tag 20260410 (commit dc85ccedc9c973682fbcf4d628ca61174bcc3120)
+
+The files are under two Intel licenses, LICENSE.xe and LICENSE.i915; each
+is asked about on its own.
+
+Copyright (c) 2024, Intel Corporation. (LICENSE.xe)
+Copyright (c) 2015, Intel Corporation. (LICENSE.i915)
