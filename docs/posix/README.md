@@ -43,7 +43,7 @@ system provides are compared).
 | [syscalls.md](syscalls.md) | System interfaces that the kernel provides |
 | [libc.md](libc.md) | System interfaces implemented in the C library without a dedicated system call |
 | [threads-realtime.md](threads-realtime.md) | Threads, synchronization objects, timers, message queues, semaphores and the realtime option groups |
-| shell.md | The shell command language (XCU chapter 2) and the special built-in utilities |
+| [shell.md](shell.md) | The shell command language (XCU chapter 2) and the special built-in utilities |
 | utilities.md | The utilities of XCU, including `at`, `batch` and `crontab` |
 | environment.md | Environment variables, directory structure and `/dev` files, locale, regular expressions, the terminal interface, file name and path rules, default signal actions |
 | gaps.md | Everything that is `missing` or `partial`, sorted by area, option class, impact and effort |
@@ -86,6 +86,7 @@ The header table of `headers.md` has one row per header rather than per item, wi
 | --- | --- |
 | `P` | Presence only: the declaration was found by preprocessing the header, and the symbol was found in the C library built from the tree or in the kernel's system call table |
 | `R` | The source of the implementation was read against the reference page: the arguments, the flags, the error cases and the main behavior |
+| `H` | The behavior was observed by running the program built for the host (the shell and the utilities) |
 | `G` | `R`, and a short check was run in a guest |
 
 For the shell and utilities, `P` means the program is installed and a short
