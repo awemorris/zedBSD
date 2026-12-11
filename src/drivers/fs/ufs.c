@@ -646,18 +646,16 @@ struct ufs_j3_stats {
 	/*
 	 * The record's part, in four: the descriptor's write, the slot's
 	 * write-back, the flush that makes the slot, the ordered data and
-	 * the homes before durable (a whole disk's write-back came first
-	 * until design-review-6 S46), and the commit record's write and
-	 * flush.
+	 * the homes before durable, and the commit record's write and flush.
 	 */
 	uint64_t seal_desc_time_total;
 	uint64_t seal_slot_time_total;
 	uint64_t seal_durable_time_total;
 	uint64_t seal_mark_time_total;
 	/*
-	 * The slot's durable part in two (design-review-6 S45): the whole
-	 * disk's write-back (buf_sync; none since S46, so zero) and the
-	 * device's flush, and what the write-back wrote.
+	 * The slot's durable part in two: a whole disk's write-back, which
+	 * the seal no longer makes (so these stay zero), and the device's
+	 * flush; and what the write-back wrote.
 	 */
 	uint64_t seal_bufsync_time_total;
 	uint64_t seal_flush_time_total;
@@ -736,8 +734,8 @@ struct ufs_j3 {
 	 * The ticks the last seal's record took in each of its parts
 	 * (j3_commit_seal: the descriptor, the slot's write-back, the flush
 	 * before the record, the record; a whole write-back before the flush
-	 * and what it wrote, none since S46), and the flush's counts, for
-	 * the finisher's counts.
+	 * and what it wrote, which the seal no longer makes), and the flush's
+	 * counts, for the finisher's counts.
 	 */
 	uint64_t seal_part[6];
 	uint64_t seal_io_part[3];
@@ -11716,7 +11714,7 @@ truncate_clear_tail(
 		/*
 		 * The zeroes wait in the buffer cache: the commit that writes
 		 * the new size writes them first, as it writes a new block's
-		 * data (design-review-6 S48).
+		 * data.
 		 */
 		if (ms->j3.active) {
 			mutex_lock(&ms->lock);
@@ -19122,9 +19120,10 @@ discard_reserved_inode(
  * the data of the blocks it makes reachable (its ordered runs), so that
  * no such block is read back with its old owner's bytes; it writes
  * nothing else of the other files, whose writes wait for the flusher
- * instead of being chased through the whole cache again and again.  A namespace change made before the sync (a new
- * name, a rename) is in the same transaction and is committed with it.  A
- * volume without the batched journal is synced whole, as before.
+ * instead of being chased through the whole cache again and again.  A
+ * namespace change made before the sync (a new name, a rename) is in the
+ * same transaction and is committed with it.  A volume without the batched
+ * journal is synced whole, as before.
  */
 static int
 ufs_file_sync(
@@ -25638,7 +25637,7 @@ j3_commit_payload(
 /*
  * Reads the flush counts of the device a disk lies on (bio_flush): the
  * ticks of the waits, the ticks of the requests, and the calls that found
- * another flush under way.  For the seal's counts (design-review-6 S45).
+ * another flush under way.  For the seal's counts.
  */
 static void
 j3_flush_counts(
@@ -25722,8 +25721,7 @@ j3_commit_seal(
 	 * run was not tracked), and the homes of the transaction before,
 	 * which its finish wrote before this one closed.  A flush of the
 	 * device covers every write completed before it, so the rest of the
-	 * cache is not written here: the flusher writes it
-	 * (design-review-6 S46).
+	 * cache is not written here: the flusher writes it.
 	 */
 	mark = sched_ticks();
 	j3_flush_counts(mountp->m_disk, before);
