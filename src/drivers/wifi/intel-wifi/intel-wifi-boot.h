@@ -131,6 +131,7 @@ struct intel_wifi_boot {
 	struct drv_dma_device *dma_device;
 	struct intel_wifi_mmio *mmio;
 	struct intel_wifi_transport *transport;
+	const struct intel_wifi_device *device;
 	uint16_t hardware_revision;
 	uint16_t rf_type;
 	uint32_t generation;
@@ -163,8 +164,8 @@ drv_intel_wifi_boot_init(
 	struct drv_dma_device *dma_device,
 	struct intel_wifi_mmio *mmio,
 	struct intel_wifi_transport *transport,
+	const struct intel_wifi_device *device,
 	uint16_t hardware_revision,
-	uint16_t rf_type,
 	uint32_t generation_seed);
 
 int

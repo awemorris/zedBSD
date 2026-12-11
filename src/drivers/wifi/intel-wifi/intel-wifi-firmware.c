@@ -55,28 +55,45 @@ static const uint32_t iwifi_sha256_constants[64] = {
 	0x90befffaU, 0xa4506cebU, 0xbef9a3f7U, 0xc67178f2U};
 
 /*
- * The SHA-256 digests of the pinned firmware image and PNVM file.
+ * The files the driver accepts.
  *
- * The digests were measured by zedBSD on the two files named in
- * intel-wifi-internal.h; a file with another digest is not loaded.
+ * The digests were measured by zedBSD on the two files; a file with another
+ * path, size or digest is not loaded.  The table holds the firmware image and
+ * the PNVM file of the AX211 only.  The PNVM file carries no API of its own,
+ * so its API and minor words are zero.
  *
  * Values referenced: linux-firmware 20260410 (commit
  * dc85ccedc9c973682fbcf4d628ca61174bcc3120)
  * intel/iwlwifi/iwlwifi-so-a0-gf-a0-89.ucode and
  * intel/iwlwifi/iwlwifi-so-a0-gf-a0.pnvm.
  */
-static const uint8_t iwifi_ucode_digest[32] = {
-	0xc5U, 0x69U, 0xc4U, 0xb0U, 0xffU, 0xe2U, 0x05U, 0x4aU,
-	0x1cU, 0xedU, 0xd5U, 0xafU, 0xfcU, 0xcfU, 0xf2U, 0xdaU,
-	0x85U, 0x15U, 0x32U, 0x5eU, 0xebU, 0x23U, 0xf7U, 0x88U,
-	0xc7U, 0xabU, 0xe9U, 0x46U, 0x3dU, 0x1aU, 0x15U, 0x14U};
+static const struct intel_wifi_firmware_image_id iwifi_firmware_images[] = {
+	{
+		INTEL_WIFI_FIRMWARE_PATH,
+		INTEL_WIFI_FIRMWARE_SIZE,
+		{
+			0xc5U, 0x69U, 0xc4U, 0xb0U, 0xffU, 0xe2U, 0x05U, 0x4aU,
+			0x1cU, 0xedU, 0xd5U, 0xafU, 0xfcU, 0xcfU, 0xf2U, 0xdaU,
+			0x85U, 0x15U, 0x32U, 0x5eU, 0xebU, 0x23U, 0xf7U, 0x88U,
+			0xc7U, 0xabU, 0xe9U, 0x46U, 0x3dU, 0x1aU, 0x15U, 0x14U},
+		INTEL_WIFI_FIRMWARE_API,
+		INTEL_WIFI_FIRMWARE_MINOR
+	},
+	{
+		INTEL_WIFI_PNVM_PATH,
+		INTEL_WIFI_PNVM_FILE_SIZE,
+		{
+			0xefU, 0xa9U, 0x72U, 0x6dU, 0x4aU, 0x9dU, 0x44U, 0xb8U,
+			0x3fU, 0xc9U, 0xa1U, 0x4cU, 0xedU, 0xcfU, 0x30U, 0x6aU,
+			0x4eU, 0x43U, 0x9eU, 0x9dU, 0xe9U, 0x19U, 0x80U, 0x2eU,
+			0xb9U, 0xe9U, 0x2dU, 0xf4U, 0xecU, 0x03U, 0x2bU, 0x2aU},
+		0U,
+		0U
+	}
+};
 
-/* The SHA-256 digest of the pinned PNVM file, measured as above. */
-static const uint8_t iwifi_pnvm_digest[32] = {
-	0xefU, 0xa9U, 0x72U, 0x6dU, 0x4aU, 0x9dU, 0x44U, 0xb8U,
-	0x3fU, 0xc9U, 0xa1U, 0x4cU, 0xedU, 0xcfU, 0x30U, 0x6aU,
-	0x4eU, 0x43U, 0x9eU, 0x9dU, 0xe9U, 0x19U, 0x80U, 0x2eU,
-	0xb9U, 0xe9U, 0x2dU, 0xf4U, 0xecU, 0x03U, 0x2bU, 0x2aU};
+/* The longest relative or absolute file path the loader builds. */
+#define IWIFI_FIRMWARE_PATH_LIMIT 160U
 
 static uint32_t iwifi_rotate_right(uint32_t value, unsigned amount);
 static uint32_t iwifi_get_be32(const uint8_t *bytes);
@@ -90,6 +107,8 @@ static int iwifi_digest_matches(const uint8_t *bytes, size_t length, const uint8
 static void iwifi_release_bytes(uint8_t **bytes, size_t exact_size);
 static int iwifi_files_state(const struct intel_wifi_firmware_files *files, int *owned);
 static int iwifi_read_exact_file(const char *path, size_t exact_size, const uint8_t digest[32], uint8_t **bytes);
+static int iwifi_read_listed_file(const char *relative_path, uint8_t **bytes, size_t *size);
+static int iwifi_read_image(const struct intel_wifi_device *device, uint8_t **bytes, size_t *size);
 static int iwifi_parse_ucode(const uint8_t *bytes, size_t length, struct intel_wifi_firmware_manifest *manifest);
 static int iwifi_inspect_pnvm(const uint8_t *bytes, size_t length, struct intel_wifi_pnvm_inventory *inventory);
 
@@ -105,40 +124,73 @@ drv_intel_wifi_firmware_files_release(
 		return;
 
 	/* Clears and frees both buffers, then the bookkeeping. */
-	iwifi_release_bytes(&files->ucode_bytes, INTEL_WIFI_FIRMWARE_SIZE);
-	iwifi_release_bytes(&files->pnvm_bytes, INTEL_WIFI_PNVM_FILE_SIZE);
+	iwifi_release_bytes(&files->ucode_bytes, files->ucode_size);
+	iwifi_release_bytes(&files->pnvm_bytes, files->pnvm_size);
 	kern_memset(files, 0, sizeof(*files));
 }
 
 /*
- * Loads, verifies and parses the pinned firmware image and PNVM file.
+ * Finds the accepted file of a path relative to the firmware directory.
+ */
+const struct intel_wifi_firmware_image_id *
+drv_intel_wifi_firmware_image_lookup(
+	const char *path)
+{
+	size_t count;
+	size_t image_index;
+	int different;
+
+	/* Refuses a missing path. */
+	if (path == NULL)
+		return NULL;
+
+	/* Compares the path with every file the table names. */
+	count = sizeof(iwifi_firmware_images) / sizeof(iwifi_firmware_images[0]);
+	for (image_index = 0U; image_index < count; image_index++) {
+		different = kern_strcmp(path, iwifi_firmware_images[image_index].path);
+		if (different == 0)
+			return &iwifi_firmware_images[image_index];
+	}
+
+	/* The table does not name the file. */
+	return NULL;
+}
+
+/*
+ * Loads, verifies and parses the firmware image and PNVM file of an adapter.
  *
- * The files are read into a candidate set first; the caller's set is replaced
- * only when both files were read, matched their digests and parsed.
+ * The names of the files come from the device row; only a file the table of
+ * accepted files names is read.  The files are read into a candidate set
+ * first; the caller's set is replaced only when both files were read, matched
+ * their digests and parsed.
  */
 int
 drv_intel_wifi_firmware_files_load(
-	struct intel_wifi_firmware_files *files)
+	struct intel_wifi_firmware_files *files,
+	const struct intel_wifi_device *device)
 {
 	struct intel_wifi_firmware_files candidate;
+	char relative_path[IWIFI_FIRMWARE_PATH_LIMIT];
 	int owned;
 	int error;
 	int parsed;
+
+	/* Refuses a missing adapter, or one whose PNVM file is not driven yet. */
+	if (device == NULL || !device->uses_pnvm)
+		return EINVAL;
 
 	/* Learns whether the caller's set holds an earlier load. */
 	error = iwifi_files_state(files, &owned);
 	if (error != 0)
 		return error;
 
-	/* Reads the firmware image and checks its digest. */
+	/* Reads the firmware image the row allows and checks its digest. */
 	kern_memset(&candidate, 0, sizeof(candidate));
-	error = iwifi_read_exact_file(
-		INTEL_WIFI_FIRMWARE_VFS_PATH, INTEL_WIFI_FIRMWARE_SIZE,
-		iwifi_ucode_digest, &candidate.ucode_bytes);
+	error = iwifi_read_image(device, &candidate.ucode_bytes,
+				 &candidate.ucode_size);
 
 	/* Parses the image; a malformed image is an illegal byte sequence. */
 	if (error == 0) {
-		candidate.ucode_size = INTEL_WIFI_FIRMWARE_SIZE;
 		parsed = iwifi_parse_ucode(
 			candidate.ucode_bytes, candidate.ucode_size,
 			&candidate.ucode_manifest);
@@ -146,13 +198,13 @@ drv_intel_wifi_firmware_files_load(
 			error = EILSEQ;
 	}
 
-	/* Reads the PNVM file and checks its digest. */
+	/* Reads the PNVM file the row names and checks its digest. */
 	if (error == 0) {
-		error = iwifi_read_exact_file(
-			INTEL_WIFI_PNVM_VFS_PATH, INTEL_WIFI_PNVM_FILE_SIZE,
-			iwifi_pnvm_digest, &candidate.pnvm_bytes);
-		if (error == 0)
-			candidate.pnvm_size = INTEL_WIFI_PNVM_FILE_SIZE;
+		kern_snprintf(relative_path, sizeof(relative_path), "%s%s",
+			      INTEL_WIFI_FIRMWARE_DIRECTORY, device->pnvm_name);
+		error = iwifi_read_listed_file(relative_path,
+					       &candidate.pnvm_bytes,
+					       &candidate.pnvm_size);
 	}
 
 	/*
@@ -545,13 +597,85 @@ iwifi_files_state(
 	 */
 	if (!ucode_present ||
 	    !pnvm_present ||
-	    files->ucode_size != INTEL_WIFI_FIRMWARE_SIZE ||
-	    files->pnvm_size != INTEL_WIFI_PNVM_FILE_SIZE) {
+	    files->ucode_size == 0U ||
+	    files->pnvm_size == 0U) {
 		return EINVAL;
 	}
 
 	/* Succeeded: the set owns an earlier load. */
 	*owned = 1;
+	return 0;
+}
+
+/*
+ * Reads a file the table names, by its path relative to the firmware
+ * directory, and checks its size and digest.
+ */
+static int
+iwifi_read_listed_file(
+	const char *relative_path,
+	uint8_t **bytes,
+	size_t *size)
+{
+	const struct intel_wifi_firmware_image_id *image;
+	char path[IWIFI_FIRMWARE_PATH_LIMIT];
+	int error;
+
+	/* Refuses a file the table does not name. */
+	image = drv_intel_wifi_firmware_image_lookup(relative_path);
+	if (image == NULL)
+		return ENOENT;
+
+	/* Builds the absolute path in the firmware directory. */
+	kern_snprintf(path, sizeof(path), "%s%s",
+		      INTEL_WIFI_FIRMWARE_VFS_DIRECTORY, image->path);
+
+	/* Reads the file and checks its digest. */
+	error = iwifi_read_exact_file(path, image->size, image->sha256, bytes);
+	if (error != 0)
+		return error;
+
+	/* Records the size of the verified file. */
+	*size = image->size;
+
+	/* Succeeded. */
+	return 0;
+}
+
+/*
+ * Reads the newest firmware image of the row's API range that the table names
+ * and the file system holds.
+ *
+ * An image the table does not name, or that is not on disk, is skipped; any
+ * other failure ends the search so a corrupt file is never passed over for an
+ * older one.
+ */
+static int
+iwifi_read_image(
+	const struct intel_wifi_device *device,
+	uint8_t **bytes,
+	size_t *size)
+{
+	char relative_path[IWIFI_FIRMWARE_PATH_LIMIT];
+	unsigned api;
+	int error;
+
+	/* Tries each API of the range, newest first. */
+	error = ENOENT;
+	for (api = device->api_max; api >= device->api_min && api != 0U; api--) {
+		kern_snprintf(relative_path, sizeof(relative_path),
+			      "%s%s-%u.ucode", INTEL_WIFI_FIRMWARE_DIRECTORY,
+			      device->firmware_prefix, api);
+		error = iwifi_read_listed_file(relative_path, bytes, size);
+		if (error != ENOENT)
+			break;
+	}
+
+	/* Reports the image, or why none could be read. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded. */
 	return 0;
 }
 

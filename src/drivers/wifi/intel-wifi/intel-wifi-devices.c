@@ -29,36 +29,43 @@
  */
 static const struct intel_wifi_device intel_wifi_devices[] = {
 	{
-		.name = "Intel Wi-Fi 6E AX211",
-		.pci_device = INTEL_WIFI_PCI_DEVICE_ID,
-		.subvendor = INTEL_WIFI_PCI_SUBVENDOR_ID,
-		.subdevice = INTEL_WIFI_PCI_SUBDEVICE_ID,
-		.revision = INTEL_WIFI_PCI_REVISION,
-		.mac_type = INTEL_WIFI_SILICON_SO,
-		.mac_type_alternate = INTEL_WIFI_SILICON_SOF,
-		.rf_type = INTEL_WIFI_RADIO_GF,
-		.family = INTEL_WIFI_FAMILY_AX210,
-		.transport = INTEL_WIFI_TRANS_GEN2,
-		.boot_flow = INTEL_WIFI_BOOT_UNIFIED_GEN3,
-		.rx_format = INTEL_WIFI_RX_COMPLETION,
-		.nvm_method = INTEL_WIFI_NVM_GET_INFO,
-		.dma_bits = 64U,
-		.integrated = 1U,
-		.nic_config = 0U,
-		.clear_persistence = 0U,
-		.force_power_gating = 0U,
-		.uses_pnvm = 1U,
-		.rx_ring_size = INTEL_WIFI_RX_RING_SIZE,
-		.command_slots = INTEL_WIFI_COMMAND_RING_SIZE,
-		.umac_prph_offset = 0x300000U,
-		.xtal_latency_us = 12000U,
-		.ltr_delay = 2U,
-		.low_latency_xtal = 1U,
-		.firmware_prefix = "iwlwifi-so-a0-gf-a0",
-		.api_min = 89U,
-		.api_max = 89U,
-		.pnvm_name = "iwlwifi-so-a0-gf-a0.pnvm",
-		.enabled = 1U
+		/* name */
+		"Intel Wi-Fi 6E AX211",
+		/* pci_device, subvendor, subdevice, revision */
+		INTEL_WIFI_PCI_DEVICE_ID,
+		INTEL_WIFI_PCI_SUBVENDOR_ID,
+		INTEL_WIFI_PCI_SUBDEVICE_ID,
+		INTEL_WIFI_PCI_REVISION,
+		/* mac_type, mac_type_alternate, rf_type */
+		INTEL_WIFI_SILICON_SO,
+		INTEL_WIFI_SILICON_SOF,
+		INTEL_WIFI_RADIO_GF,
+		/* family, transport, boot_flow, rx_format, nvm_method */
+		INTEL_WIFI_FAMILY_AX210,
+		INTEL_WIFI_TRANS_GEN2,
+		INTEL_WIFI_BOOT_UNIFIED_GEN3,
+		INTEL_WIFI_RX_COMPLETION,
+		INTEL_WIFI_NVM_GET_INFO,
+		/* dma_bits */
+		64U,
+		/* integrated, nic_config, clear_persistence, force_power_gating */
+		1U, 0U, 0U, 0U,
+		/* uses_pnvm */
+		1U,
+		/* rx_ring_size, command_slots */
+		INTEL_WIFI_RX_RING_SIZE,
+		INTEL_WIFI_COMMAND_RING_SIZE,
+		/* umac_prph_offset */
+		0x300000U,
+		/* xtal_latency_us, ltr_delay, low_latency_xtal */
+		12000U, 2U, 1U,
+		/* firmware_prefix, api_min, api_max, pnvm_name */
+		"iwlwifi-so-a0-gf-a0",
+		89U,
+		89U,
+		"iwlwifi-so-a0-gf-a0.pnvm",
+		/* enabled */
+		1U
 	}
 };
 

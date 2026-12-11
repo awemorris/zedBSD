@@ -6244,8 +6244,8 @@ iwifi_pci_open_locked(
 				controller, dma_device,
 				&controller->mmio,
 				&controller->transport,
+				controller->model,
 				(uint16_t)controller->hardware_revision,
-				controller->model->rf_type,
 				controller->hardware_epoch);
 			if (step_result != INTEL_WIFI_BOOT_OK)
 				error = EIO;
@@ -6339,8 +6339,9 @@ iwifi_pci_open_locked(
 				&iwifi_runtime_start_ops, controller,
 				dma_device, &controller->mmio,
 				&controller->transport,
+				controller->model,
 				(uint16_t)controller->hardware_revision,
-				controller->model->rf_type, &table, &nvm,
+				&table, &nvm,
 				ltr_enabled,
 				controller->hardware_epoch);
 			if (step_result != INTEL_WIFI_RUNTIME_START_OK)

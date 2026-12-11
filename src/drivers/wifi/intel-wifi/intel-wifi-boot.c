@@ -58,10 +58,11 @@ drv_intel_wifi_boot_init(
 	struct drv_dma_device *dma_device,
 	struct intel_wifi_mmio *mmio,
 	struct intel_wifi_transport *transport,
+	const struct intel_wifi_device *device,
 	uint16_t hardware_revision,
-	uint16_t rf_type,
 	uint32_t generation_seed)
 {
+	uint16_t rf_type;
 	uint16_t mac_type;
 	int valid;
 
@@ -78,9 +79,13 @@ drv_intel_wifi_boot_init(
 	if (dma_device == NULL ||
 	    mmio == NULL ||
 	    transport == NULL ||
+	    device == NULL ||
 	    generation_seed == 0U) {
 		return INTEL_WIFI_BOOT_INVALID;
 	}
+
+	/* Takes the radio type the adapter's table row names. */
+	rf_type = device->rf_type;
 
 	/* Refuses a MAC type the image is not built for. */
 	mac_type = (uint16_t)((hardware_revision & 0xfff0U) >> 4);
@@ -101,6 +106,7 @@ drv_intel_wifi_boot_init(
 	boot->dma_device = dma_device;
 	boot->mmio = mmio;
 	boot->transport = transport;
+	boot->device = device;
 	boot->hardware_revision = hardware_revision;
 	boot->rf_type = rf_type;
 	boot->generation = generation_seed;
@@ -354,7 +360,7 @@ iwifi_boot_load_and_pin(
 	int result;
 
 	/* Loads and marks ownership before inspecting any borrowed member. */
-	result = drv_intel_wifi_firmware_files_load(&boot->files);
+	result = drv_intel_wifi_firmware_files_load(&boot->files, boot->device);
 	if (result != 0)
 		return INTEL_WIFI_BOOT_FIRMWARE;
 	boot->files_loaded = 1U;

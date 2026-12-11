@@ -12,13 +12,37 @@
 #ifndef KERN_DRIVERS_INTEL_WIFI_FIRMWARE_H
 #define KERN_DRIVERS_INTEL_WIFI_FIRMWARE_H
 
+#include "intel-wifi-devices.h"
 #include "intel-wifi-internal.h"
 
 #include <stddef.h>
 #include <stdint.h>
 
-#define INTEL_WIFI_FIRMWARE_VFS_PATH "/lib/firmware/" INTEL_WIFI_FIRMWARE_PATH
-#define INTEL_WIFI_PNVM_VFS_PATH "/lib/firmware/" INTEL_WIFI_PNVM_PATH
+/*
+ * The directory firmware files are read from and the directory of the Intel
+ * files inside it.  A file's name inside the second directory is built from a
+ * device table row.
+ */
+#define INTEL_WIFI_FIRMWARE_VFS_DIRECTORY "/lib/firmware/"
+#define INTEL_WIFI_FIRMWARE_DIRECTORY "intel/iwlwifi/"
+#define INTEL_WIFI_FIRMWARE_VFS_PATH INTEL_WIFI_FIRMWARE_VFS_DIRECTORY INTEL_WIFI_FIRMWARE_PATH
+#define INTEL_WIFI_PNVM_VFS_PATH INTEL_WIFI_FIRMWARE_VFS_DIRECTORY INTEL_WIFI_PNVM_PATH
+
+/*
+ * One firmware or PNVM file the driver accepts, by exact size and digest.
+ *
+ * The driver reads only files named in its table, and each must match the
+ * size and SHA-256 digest the table holds, because the command layouts it
+ * speaks were checked against those exact images and no others.  An instance
+ * is a constant element of the table and lives as long as the driver.
+ */
+struct intel_wifi_firmware_image_id {
+	const char *path;
+	size_t size;
+	uint8_t sha256[32];
+	uint8_t api;
+	uint32_t minor;
+};
 
 /*
  * The pinned firmware image and PNVM file, loaded into memory and parsed.
@@ -36,11 +60,22 @@ struct intel_wifi_firmware_files {
 };
 
 /*
- * files must be zero initialized or own one previous successful load.
+ * files must be zero initialized or own one previous successful load.  The
+ * device row names the file prefix and the API range of the image and the
+ * PNVM file of the adapter.
  */
 int
 drv_intel_wifi_firmware_files_load(
-	struct intel_wifi_firmware_files *files);
+	struct intel_wifi_firmware_files *files,
+	const struct intel_wifi_device *device);
+
+/*
+ * Finds the accepted file of a path relative to the firmware directory, or
+ * NULL when the table does not name it.
+ */
+const struct intel_wifi_firmware_image_id *
+drv_intel_wifi_firmware_image_lookup(
+	const char *path);
 
 void
 drv_intel_wifi_firmware_files_release(

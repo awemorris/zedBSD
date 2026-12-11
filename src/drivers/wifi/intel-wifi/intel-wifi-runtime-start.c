@@ -62,14 +62,15 @@ drv_intel_wifi_runtime_start_init(
 	struct drv_dma_device *dma_device,
 	struct intel_wifi_mmio *mmio,
 	struct intel_wifi_transport *transport,
+	const struct intel_wifi_device *device,
 	uint16_t hardware_revision,
-	uint16_t rf_type,
 	const struct intel_wifi_protocol_command_table *command_table,
 	const struct intel_wifi_protocol_nvm *nvm,
 	int ltr_enabled,
 	uint32_t generation_seed)
 {
 	struct intel_wifi_protocol_command_table copied_table;
+	uint16_t rf_type;
 	uint16_t mac_type;
 	int valid;
 	int result;
@@ -89,9 +90,13 @@ drv_intel_wifi_runtime_start_init(
 	    transport == NULL ||
 	    command_table == NULL ||
 	    command_table->bytes == NULL ||
+	    device == NULL ||
 	    nvm == NULL) {
 		return INTEL_WIFI_RUNTIME_START_INVALID;
 	}
+
+	/* Takes the radio type the adapter's table row names. */
+	rf_type = device->rf_type;
 
 	/*
 	 * Refuses a table of another size, an LTR choice other than 0 or 1, and
@@ -145,6 +150,7 @@ drv_intel_wifi_runtime_start_init(
 	session->dma_device = dma_device;
 	session->mmio = mmio;
 	session->transport = transport;
+	session->device = device;
 	session->hardware_revision = hardware_revision;
 	session->rf_type = rf_type;
 	session->generation = generation_seed;
@@ -443,7 +449,8 @@ iwifi_runtime_start_load_and_profile(
 	int result;
 
 	/* Loads and marks ownership before inspecting any borrowed member. */
-	result = drv_intel_wifi_firmware_files_load(&session->files);
+	result = drv_intel_wifi_firmware_files_load(&session->files,
+						    session->device);
 	if (result != 0)
 		return INTEL_WIFI_RUNTIME_START_FIRMWARE;
 	session->files_loaded = 1U;
