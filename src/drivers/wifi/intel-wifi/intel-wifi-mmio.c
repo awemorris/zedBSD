@@ -13,6 +13,7 @@
  */
 
 #include "intel-wifi-mmio.h"
+#include "intel-wifi-devices.h"
 #include <kern/kcrt.h>
 
 #include <stddef.h>
@@ -442,6 +443,13 @@ drv_intel_wifi_mmio_apm_init(
 				    IWIFI_POWER_ACTIVE_STATE);
 	if (result != INTEL_WIFI_MMIO_OK)
 		return result;
+
+	/* Lets the init-done request settle where the family needs it. */
+	if (mmio->profile.init_done_settle_us != 0U) {
+		result = iwifi_delay(mmio, mmio->profile.init_done_settle_us);
+		if (result != INTEL_WIFI_MMIO_OK)
+			return result;
+	}
 
 	/* Waits only for the clock indication required by PRPH access. */
 	result = iwifi_poll_csr(mmio,
@@ -942,6 +950,22 @@ iwifi_profile_valid(
 {
 	/* Rejects a missing profile. */
 	if (profile == NULL)
+		return 0;
+
+	/*
+	 * The 8000 and 9000 families: the same ownership, reset and power-up
+	 * registers, on any silicon and radio of the family, with the upper
+	 * CPU's registers at their plain addresses.
+	 */
+	if (profile->family == INTEL_WIFI_FAMILY_8000 ||
+	    profile->family == INTEL_WIFI_FAMILY_9000) {
+		if (profile->upper_cpu_prph_base != 0U)
+			return 0;
+		return 1;
+	}
+
+	/* Rejects any other family than the AX210 one. */
+	if (profile->family != 0U && profile->family != INTEL_WIFI_FAMILY_AX210)
 		return 0;
 
 	/* Rejects another MAC type. */
@@ -1450,6 +1474,115 @@ iwifi_publish_address(
 	result = iwifi_csr_write(mmio, offset + 4U, (uint32_t)(address >> 32));
 	if (result != INTEL_WIFI_MMIO_OK)
 		return result;
+
+	/* Succeeded. */
+	return INTEL_WIFI_MMIO_OK;
+}
+
+/*
+ * Repeats the ownership handshake after a reset without forgetting the reset.
+ */
+int
+drv_intel_wifi_mmio_retake_ownership(
+	struct intel_wifi_mmio *mmio)
+{
+	int valid;
+	int result;
+
+	/* Refuses an uninitialized state. */
+	valid = iwifi_mmio_valid(mmio);
+	if (!valid)
+		return INTEL_WIFI_MMIO_INVALID;
+
+	/* Requires a reset after ownership, and the device not held awake. */
+	if (!mmio->prepared ||
+	    !mmio->reset_done ||
+	    mmio->wake_hold_depth != 0U) {
+		return INTEL_WIFI_MMIO_ORDER;
+	}
+
+	/* The power-up has to be repeated after the handshake. */
+	mmio->apm_ready = 0;
+
+	/* Tries the ordinary handshake first, then the fallback. */
+	result = iwifi_request_ownership(mmio);
+	if (result == INTEL_WIFI_MMIO_TIMEOUT)
+		result = iwifi_prepare_fallback(mmio);
+
+	/* A failed handshake leaves the device unowned. */
+	if (result != INTEL_WIFI_MMIO_OK) {
+		mmio->prepared = 0;
+		mmio->reset_done = 0;
+		return result;
+	}
+
+	/* Succeeded: still owned, and the reset still stands. */
+	return INTEL_WIFI_MMIO_OK;
+}
+
+/*
+ * Reads one periphery register while the device is not held awake.
+ */
+int
+drv_intel_wifi_mmio_prph_read32_unheld(
+	struct intel_wifi_mmio *mmio,
+	uint32_t address,
+	uint32_t *value)
+{
+	int valid;
+	int error;
+
+	/* Refuses an uninitialized state and a missing output. */
+	valid = iwifi_mmio_valid(mmio);
+	if (!valid || value == NULL)
+		return INTEL_WIFI_MMIO_INVALID;
+
+	/* Refuses an access while the device is held awake. */
+	if (mmio->wake_hold_depth != 0U)
+		return INTEL_WIFI_MMIO_ORDER;
+
+	/* Refuses an address beyond the periphery space. */
+	if (address > IWIFI_PRPH_MAX_ADDRESS)
+		return INTEL_WIFI_MMIO_INVALID;
+
+	/* Reads the register through the window. */
+	error = mmio->ops->prph_read32(mmio->argument, address, value);
+	if (error != 0)
+		return INTEL_WIFI_MMIO_IO;
+
+	/* Succeeded. */
+	return INTEL_WIFI_MMIO_OK;
+}
+
+/*
+ * Writes one periphery register while the device is not held awake.
+ */
+int
+drv_intel_wifi_mmio_prph_write32_unheld(
+	struct intel_wifi_mmio *mmio,
+	uint32_t address,
+	uint32_t value)
+{
+	int valid;
+	int error;
+
+	/* Refuses an uninitialized state. */
+	valid = iwifi_mmio_valid(mmio);
+	if (!valid)
+		return INTEL_WIFI_MMIO_INVALID;
+
+	/* Refuses an access while the device is held awake. */
+	if (mmio->wake_hold_depth != 0U)
+		return INTEL_WIFI_MMIO_ORDER;
+
+	/* Refuses an address beyond the periphery space. */
+	if (address > IWIFI_PRPH_MAX_ADDRESS)
+		return INTEL_WIFI_MMIO_INVALID;
+
+	/* Writes the register through the window. */
+	error = mmio->ops->prph_write32(mmio->argument, address, value);
+	if (error != 0)
+		return INTEL_WIFI_MMIO_IO;
 
 	/* Succeeded. */
 	return INTEL_WIFI_MMIO_OK;
