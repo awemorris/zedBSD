@@ -38,6 +38,18 @@
 #define INTEL_WIFI_GEN1_WAIT_RX_IDLE	2U
 #define INTEL_WIFI_GEN1_WAIT_FW_CHUNK	3U
 
+/*
+ * One transmit queue's host bookkeeping over its TFD ring (256 TFDs): the
+ * oldest TFD the device still owns, the next TFD the host fills, and how many
+ * TFDs are outstanding.  active is set while the queue may take frames.
+ */
+struct intel_wifi_gen1_txq {
+	uint16_t read_ptr;
+	uint16_t write_ptr;
+	uint16_t used;
+	uint8_t active;
+};
+
 /* An RB index that names no receive buffer. */
 #define INTEL_WIFI_GEN1_RB_NONE		0xffffU
 
@@ -59,6 +71,13 @@
  * - rx_owner: 1 for each buffer the device holds;
  * - rx_current_rb and rx_current_offset: the buffer whose packets the host is
  *   reading, and where its next packet starts.
+ * The command queue (intel-wifi-trans-gen1-tx.c) keeps its TFD bookkeeping in
+ * command; command_prepared_index is the TFD of the command prepared but not
+ * yet rung, command_external_index the TFD whose command lives in the
+ * external buffer; command_reset_required is set when a doorbell write failed
+ * and only a device reset can tell whether it reached the device, and
+ * command_reset_completed when such a reset emptied the queue.  quiesced is
+ * set once the transport stopped taking work.
  */
 struct intel_wifi_trans_gen1 {
 	struct intel_wifi_mmio *mmio;
@@ -79,6 +98,14 @@ struct intel_wifi_trans_gen1 {
 	uint16_t rx_free[INTEL_WIFI_GEN1_RX_MULTI_RING];
 	uint8_t rx_owner[INTEL_WIFI_GEN1_RX_MULTI_RING];
 	uint8_t rx_started;
+	struct intel_wifi_gen1_txq command;
+	uint16_t command_prepared_index;
+	uint16_t command_external_index;
+	uint8_t command_prepared;
+	uint8_t command_external_active;
+	uint8_t command_reset_required;
+	uint8_t command_reset_completed;
+	uint8_t quiesced;
 	uint8_t hardware_started;
 	uint8_t rf_disabled;
 	uint8_t failed;
@@ -117,6 +144,27 @@ int drv_intel_wifi_trans_gen1_rx_init(struct intel_wifi_trans_gen1 *gen1);
  * goes back to the device once its last packet has been taken.
  */
 int drv_intel_wifi_trans_gen1_rx_next_packet(struct intel_wifi_trans_gen1 *gen1, uint8_t *bytes, size_t capacity, size_t *length);
+
+/*
+ * The command queue (queue 0): 32 slots over the queue's 256 TFDs.  A command
+ * of up to 316 payload bytes lives in the slot of its TFD (index & 31), a
+ * longer one (up to 4088 bytes) in the single external buffer.  Its first 20
+ * bytes are the TFD's first buffer and the rest its second.  The header is
+ * the 4-byte form for group 0 and the 8-byte form otherwise; the sequence is
+ * queue << 8 | TFD index.  Commands are prepared, rung and completed in order,
+ * at most 31 outstanding; only the newest prepared one may be aborted.  The
+ * functions report the transport's results (INTEL_WIFI_TRANS_*).
+ */
+int drv_intel_wifi_trans_gen1_command_init(struct intel_wifi_trans_gen1 *gen1);
+int drv_intel_wifi_trans_gen1_command_ring_ready(const struct intel_wifi_trans_gen1 *gen1);
+int drv_intel_wifi_trans_gen1_command_prepare(struct intel_wifi_trans_gen1 *gen1, const struct intel_wifi_command_id *command, const void *payload, size_t payload_length, struct intel_wifi_ring_token *token);
+int drv_intel_wifi_trans_gen1_command_publish(struct intel_wifi_trans_gen1 *gen1, const struct intel_wifi_ring_token *token);
+int drv_intel_wifi_trans_gen1_command_abort_prepared(struct intel_wifi_trans_gen1 *gen1, const struct intel_wifi_ring_token *token);
+int drv_intel_wifi_trans_gen1_command_complete(struct intel_wifi_trans_gen1 *gen1, const struct intel_wifi_ring_token *token);
+size_t drv_intel_wifi_trans_gen1_command_pending_count(const struct intel_wifi_trans_gen1 *gen1);
+int drv_intel_wifi_trans_gen1_command_oldest(const struct intel_wifi_trans_gen1 *gen1, struct intel_wifi_ring_token *token);
+int drv_intel_wifi_trans_gen1_command_after_device_reset(struct intel_wifi_trans_gen1 *gen1);
+int drv_intel_wifi_trans_gen1_command_reset_take(struct intel_wifi_trans_gen1 *gen1);
 
 /* Reads or writes one CSR through the MMIO layer's backend. */
 int drv_intel_wifi_trans_gen1_csr_read(struct intel_wifi_trans_gen1 *gen1, uint32_t offset, uint32_t *value);
