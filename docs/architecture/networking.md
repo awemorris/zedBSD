@@ -142,6 +142,232 @@ Both drivers share the same contract with the stack:
   the driver pads in a copy, the driver computes them itself.  Received IPv4,
   TCP and UDP checksums the controller found right are marked on the packet.
 
+### 1.3 TCP
+
+TCP is [`tcp.c`](../../src/kern/net/tcp.c) with the CUBIC arithmetic in
+[`tcp-cubic.c`](../../src/kern/net/tcp-cubic.c); a connection's state is
+`struct tcp_socket` in
+[`tcp-socket.h`](../../include/kern/net/tcp-socket.h).  This section states
+how the implementation is organised today and how the loss recovery,
+congestion control and window features that it still lacks against Linux
+and FreeBSD are to be added.
+
+#### 1.3.1 How it works today
+
+- **Send ring.**  Every segment sent is a copy in a fixed ring of
+  `CONFIG_TCP_SEND_QUEUE_MAX` (768) `struct tcp_pending` entries, oldest
+  first.  An entry is *sent* (handed to the device), *unsent* (refused by the
+  device or the packet pool, or rewound by a timeout), and carries its SACK
+  mark (`sacked`) and whether it was resent in the current recovery
+  (`resent`).  An acknowledgement retires the entries it covers.
+- **One worker, deadlines.**  All timers run in the network worker
+  ([`core.c`](../../src/kern/net/core.c)): each pass runs `tcp_timer_run()`,
+  polls the devices, takes input, and flushes the delayed acknowledgements;
+  the worker then sleeps until the earliest deadline that
+  `tcp_timer_next_deadline()` reports.  A connection's deadlines are the
+  retransmission timeout (`retransmit_deadline`), the tail loss probe
+  (`tlp_deadline`), the output retry of refused segments, keepalive, and the
+  closing states' waits.  The clock is `sched_ticks()` in milliseconds.
+- **Round trip.**  One segment per round trip is timed (`rtt_timing`), in
+  ticks, so a LAN's round trip shorter than a millisecond gives a smoothed
+  round trip of 0.  The timeout is RFC 6298's with a 200 ms floor on the
+  variation term, Karn's rule and exponential backoff.
+- **Loss recovery.**  Three duplicate acknowledgements start NewReno's fast
+  recovery (RFC 6582).  With SACK the duplicates count only when they report
+  a segment newly held, and the holes are resent by RFC 6675's NextSeg (its
+  first rule) with SetPipe.  A timeout rewinds every segment after the oldest
+  (go-back-N) and restarts in slow start.  The tail loss probe (RFC 8985
+  section 7) resends the last segment two round trips after the last send;
+  an acknowledgement beyond it without a D-SACK is a repaired loss and cuts
+  the window once.
+- **Congestion control.**  Reno and CUBIC (RFC 9438), chosen per socket
+  (`TCP_CONGESTION`) or by default (`net.tcp.congestion`).  Slow start grows
+  by at most two segments an acknowledgement (RFC 3465), and a window that
+  the sending does not fill does not grow (RFC 7661).
+- **Windows.**  Window scaling (this end's shift is 5), receive buffer
+  auto-tuning on the 64-bit machines, receiver silly window avoidance, the
+  persist timer, Nagle and `TCP_NODELAY`.  The send buffer is fixed at
+  1152 KiB, about the ring.
+- **Counters.**  `net.tcpstats` (`struct tcp_stats_entry`,
+  [`<uapi/sysctl.h>`](../../include/uapi/sysctl.h), version 2) gives each
+  socket's state and counts.
+
+#### 1.3.2 What is missing, and in what order it is added
+
+The order puts first what can stop a flow for a timeout (the 0.2 to 1 s
+pauses seen on 2.5 and 10 Gbit/s links), then what makes recovery and slow
+start less abrupt, then what improves the speed and the reach of the path.
+Each step builds and is checked on its own.
+
+| Step | Adds | Needs |
+| --- | --- | --- |
+| 1. Foundation | microsecond send times per segment, a round-trip sample per acknowledgement, the loss deadline shared by the probe timers, the test loss hook, the new counters | none |
+| 2. Loss detection | per-segment `lost` marks; RFC 6675 IsLost; Limited Transmit (RFC 3042); RACK (RFC 8985 section 6) with the tail loss probe moved onto it | 1 |
+| 3. Recovery and undo | PRR (RFC 6937); D-SACK undo of needless resends (RFC 3708); F-RTO (RFC 5682, SACK variant) | 2 |
+| 4. Slow start and sending | HyStart++ (RFC 9406) for Reno and CUBIC; the restart window after idle (RFC 5681 section 4.1); pacing | 1 (HyStart++ needs per-acknowledgement samples) |
+| 5. Timestamps and buffers | RFC 7323 timestamps (RTTM, PAWS) and Eifel detection (RFC 3522) for the undo; send buffer auto-tuning; a ring that grows | 1, 3 |
+| 6. Path and options | IPv4 path MTU discovery (RFC 1191, RFC 5927 checks) with black hole fallback; `TCP_MAXSEG`; `TCP_INFO` | none |
+
+#### 1.3.3 Foundation
+
+- **Time base.**  A TCP clock in microseconds, `tcp_now_us()`, from
+  `kern_clock_gettime(CLOCK_MONOTONIC)` (the counter's resolution, not the
+  millisecond tick).  Each `struct tcp_pending` gains `sent_us` (32 bits,
+  compared modulo 2^32: a segment is never outstanding for 71 minutes,
+  given up after R2), written each time the entry is handed to the device,
+  first send or resend.
+- **Round trip per acknowledgement.**  An acknowledgement that retires or
+  newly SACKs an entry never resent gives a sample: now less that entry's
+  `sent_us` (the newest such entry, as Linux's `tcp_ack_update_rtt` and RACK
+  take it).  It feeds RFC 6298's estimator in microseconds; the single timed
+  segment (`rtt_timing`) goes.  Karn's rule holds because resent entries give
+  no sample.  The 200 ms floor of the timeout stays.  This gives a LAN its
+  real round trip, which the probe timeout, RACK's reordering window and
+  HyStart++ need.
+- **One loss timer.**  `tlp_deadline` becomes `loss_deadline` with a kind
+  (`TCP_LOSS_TIMER_TLP` or `TCP_LOSS_TIMER_RACK`), as RFC 8985 arms one of
+  the reordering timer, the probe timeout and the retransmission timeout at
+  a time.  The retransmission timeout stays in `retransmit_deadline`; the
+  worker takes the earlier of the two.  The worker's millisecond tick bounds
+  how early a timer fires; a deadline is rounded up, never down.
+- **Counters.**  `struct tcp_counters` gains, in this order:
+  `tlp_probes`, `tlp_repairs`, `rack_lost`, `sack_recoveries` (entered by
+  IsLost or RACK rather than three duplicates), `undo_events`,
+  `spurious_rtos` (F-RTO), `dsacks_in`, `hystart_exits`, `pacing_waits`,
+  `paws_drops`, `pmtu_changes`.  They are appended to
+  `struct tcp_stats_entry` with `TCP_STATS_VERSION` 3 and a
+  `TCP_STATS_HAVE_RECOVERY` bit; `sysctl` prints them.  This changes the
+  `net.tcpstats` ABI, which only the in-tree `sysctl` reads.
+- **Test loss hook.**  `CONFIG_TCP_TEST_LOSS` (0 by default, set only by a
+  test image's configuration) compiles a drop point into TCP's output and
+  input.  In such a build only, `net.tcp.test_loss` takes a rule: the
+  direction (data out, acknowledgements in), the remote port it applies to
+  (so the test harness's SSH is left alone), and the pattern (every Nth data
+  segment, the last data segment before the sender goes idle, a run of K
+  segments starting at the Mth of a flight).  A dropped segment is counted
+  as sent, as a loss on the wire is.  Production builds do not contain the
+  hook; the algorithms under test are the production ones.  QEMU's user
+  network loses nothing, so this is how loss recovery is checked in QEMU,
+  by the counters (a tail loss repaired without a timeout, a resend undone),
+  never by timings; speed and the pauses are checked on real machines only.
+
+#### 1.3.4 Loss detection
+
+- **Marks.**  `struct tcp_pending` gains `lost`.  NextSeg resends entries
+  marked lost, lowest first (RFC 6675 rule 1 becomes "lost and not yet
+  resent in this recovery"); SetPipe counts a lost entry as out of the
+  network.
+- **IsLost (RFC 6675 section 4).**  An entry with DupThresh (3) SACKed
+  entries above it, or more than (DupThresh - 1) x SMSS SACKed bytes above
+  it, is lost; recovery starts when the oldest entry is lost, not only on
+  the third duplicate.  It is the rule when RACK is off.
+- **Limited Transmit (RFC 3042).**  The first and second duplicate
+  acknowledgements each let one new segment go beyond the congestion window
+  when the peer's window allows, so a small flight still produces the
+  duplicates that fast retransmit needs.  It applies with and without SACK.
+- **RACK (RFC 8985 section 6).**  With SACK, an entry sent before the most
+  recently delivered entry (by `sent_us`, ties by sequence) is lost once
+  `RACK.rtt + reo_wnd` has passed since its send; otherwise the reordering
+  timer (`TCP_LOSS_TIMER_RACK`) is armed for the earliest such entry.
+  `reo_wnd` is 0 until reordering is seen, then `min_RTT / 4` times
+  `reo_wnd_mult`, which D-SACKs raise (the RFC's section 6.2.4), and never
+  more than SRTT.  Connection state:
+  `rack_xmit_us`, `rack_end_seq`, `rack_rtt_us`, `rack_min_rtt_us` (a windowed
+  minimum), `rack_reo_wnd_mult`, `rack_dsack_round`, `rack_reordering_seen`.
+  With RACK on, the duplicate threshold no longer starts recovery for SACK
+  peers (as Linux); peers without SACK keep NewReno with Limited Transmit.
+- **TLP on RACK.**  The probe stays as it is (the last segment resent), and
+  its outcome is judged as now; with RACK the loss the probe reveals is
+  marked by RACK rather than waiting for three duplicates.  Probe timeout:
+  2 x SRTT, plus the delayed acknowledgement allowance for a single segment,
+  at least 2 ms.
+
+#### 1.3.5 Recovery and undo
+
+- **PRR (RFC 6937, PRR-SSRB).**  On entering recovery, `prr_recover_fs` is the
+  flight, and `prr_delivered` and `prr_out` start at 0; each acknowledgement
+  in recovery adds the bytes newly delivered (cumulative and SACK), and the
+  sending is allowed `sndcnt` as the RFC computes it, instead of the window
+  dropping to ssthresh at once.  The window is ssthresh when recovery ends.
+  It applies to recovery started by duplicates, IsLost, RACK or a repaired
+  probe; not to a timeout.
+- **D-SACK undo (RFC 3708, Linux's `undo_retrans`).**  At the start of a
+  recovery the window and threshold before the cut are kept (`undo_cwnd`,
+  `undo_ssthresh`, `undo_marker`), and `undo_retrans` counts the resends.
+  Each D-SACK that reports a resent entry lowers it; when it reaches 0 every
+  resend was needless and the cut is undone.  Without timestamps this is the
+  only detection of needless resends.
+- **F-RTO (RFC 5682 section 3, SACK variant).**  After a timeout the oldest
+  entry is resent, but the others are not rewound at once: if the first
+  acknowledgement after it advances `SND.UNA` and the second acknowledges
+  new data without SACKing what was resent, the timeout was spurious, the
+  window and threshold are restored and the transfer continues; otherwise
+  the go-back-N of today follows.  State: `frto_state` (0, 1, 2),
+  `frto_highmark`.  It needs new data to send; without it the timeout
+  rewinds as today.
+
+#### 1.3.6 Slow start and sending
+
+- **HyStart++ (RFC 9406).**  In slow start each round (`cwnd_round_end`)
+  keeps the minimum of its first `N_RTT_SAMPLE` (8) samples; a round whose
+  minimum exceeds the last round's by `clamp(lastRoundMinRTT / 8, 4 ms,
+  16 ms)` enters Conservative Slow Start (growth divided by 4) for up to 5
+  rounds, and leaves slow start at its end unless the round trip fell back.
+  State: `hs_last_min_us`, `hs_cur_min_us`, `hs_samples`, `hs_css_base_us`,
+  `hs_css_rounds`, `hs_state`.  For Reno and CUBIC alike (CUBIC's own
+  growth continues after slow start).
+- **Restart after idle (RFC 5681 section 4.1).**  A connection that sent
+  nothing for longer than the timeout starts again from
+  `min(cwnd, initial window)`; `last_send_ticks` is kept per connection.
+  RFC 7661's non-validated window stays as it is for application-limited
+  sending.
+- **Pacing.**  A pacing rate of `ratio x cwnd / SRTT` (ratio 2 in slow
+  start, 1.2 after, as Linux) and `pace_next_us`: the output sends while the
+  TCP clock has reached it and moves it by the bytes sent over the rate; a
+  connection held by it gives the worker a deadline.  Because the worker
+  wakes on a millisecond tick, a pass sends up to a millisecond's worth,
+  at least two segments.  Resends are paced too, except the immediate ones
+  of recovery.
+
+#### 1.3.7 Timestamps and buffers
+
+- **Timestamps (RFC 7323).**  Offered in the SYN and used when both ends
+  offer them: `ts_on`, `ts_recent`, `ts_recent_age`, `ts_offset` (a random
+  per-connection offset, RFC 7323 section 7.1), with a millisecond TSval.
+  PAWS drops a segment whose TSval is older than `ts_recent` (counted as
+  `paws_drops`).  The option takes 12 bytes, so SACK carries 3 blocks.
+  Eifel detection (RFC 3522) joins the undo: an acknowledgement of a resent
+  entry whose echoed timestamp is older than the resend says the resend was
+  needless.
+- **Send buffer auto-tuning.**  The send buffer starts smaller and grows
+  with the window (twice the congestion window, as Linux's `tcp_wmem`),
+  up to its maximum; `SO_SNDBUF` turns it off.  Whether the ring and the
+  window scale grow past today's 768 segments and 1 MB (for paths whose
+  bandwidth-delay product is larger) is a decision for the user.
+
+#### 1.3.8 Path and options
+
+- **IPv4 path MTU discovery (RFC 1191).**  TCP sets DF already.  ICMP
+  destination unreachable, fragmentation needed (type 3, code 4), is read
+  in [`icmp.c`](../../src/kern/net/icmp.c), checked against the quoted TCP
+  header (a sequence number between `SND.UNA` and `SND.NXT`, RFC 5927
+  section 4.1) and handed to a `tcp4_path_mtu_lowered()` that shares the
+  IPv6 path's code (`tcp6_path_mtu_lowered()`); the route keeps the MTU.
+  Not below 552 bytes.  The 1460-byte segment cap towards gateways stays as
+  the starting point.
+- **Black hole fallback (Linux's `tcp_mtu_probing` = 1).**  When the
+  timeout fires twice on a full-sized segment, the segment size falls to
+  1024 bytes for the connection.
+- **`TCP_MAXSEG`.**  Lowers this end's segment size (and the MSS a SYN
+  offers when set before connect); reading gives `send_mss`.
+- **`TCP_INFO`.**  A `struct tcp_info` filled from the same fields as
+  `net.tcpstats`; its layout is a decision for the user.
+
+#### 1.3.9 Not planned now
+
+TSO and GSO (driver offload), GRO and LRO, SYN cookies, TCP Fast Open, BBR,
+and ECN and AccECN are outside this plan unless the user decides otherwise.
+
 ---
 
 ## 2. The `networkd` Daemon
