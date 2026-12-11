@@ -155,7 +155,7 @@ Three independent display paths exist within the kernel and driver tiers, ensuri
 | --- | --- | --- |
 | **Text Console (`/dev/console`)** | Board firmware display buffer | Initialized once during platform bring-up via the [text-display table](../../include/kern/text-display.h). On PC/AT, this is [drv_pcat_text](../../src/drivers/platform/pcat/graphics/text.c), which renders to the UEFI GOP framebuffer or VGA memory. A UEFI boot without a framebuffer (no usable GOP, as without a monitor) falls back to VGA memory, which such a machine does not show; the kernel boots on and is reached over the network or a serial port |
 | **Board Graphics (`/dev/graphics`)** | Raw framebuffer drawing | The board [graphics driver](../../src/drivers/platform/pcat/graphics/pcat-graphics.c). Acquiring the device suspends the text console; final close resumes text output |
-| **GPU Node (`/dev/gpu0`)** | Hardware scanout pipelines and GPU memory | Managed by dedicated GPU drivers ([i915](../../src/drivers/gpu/i915), [Venus](../../src/drivers/gpu/venus), AMD RDNA, etc.; see [GPU drivers](../specs/gpu-interface.md)). Used exclusively by the Keiland compositor via [GPU interface](../specs/gpu-interface.md) |
+| **GPU Node (`/dev/gpu0`)** | Hardware scanout pipelines and GPU memory | Managed by dedicated GPU drivers ([i915](../../src/drivers/gpu/i915), [xe](intel-xe-gpu.md), [Venus](../../src/drivers/gpu/venus), AMD RDNA, etc.; see [GPU drivers](../specs/gpu-interface.md)). Used exclusively by the Keiland compositor via [GPU interface](../specs/gpu-interface.md) |
 
 ### Seamless Console Handover to GPU
 The kernel enforces clean, flicker-free handover rules:

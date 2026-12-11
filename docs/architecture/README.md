@@ -36,6 +36,10 @@ the target design; the implementation follows ([rules](../style.md)).
   `dma-buf`), the native `kl_gpu_buffer_v1` protocol, Vulkan Window System
   Integration (WSI), and `/bin/wayland` compositor modes (`--session`,
   `--greeter`, `--testing`).
+- [Intel xe GPU driver](intel-xe-gpu.md):
+  The driver for Meteor Lake, Arrow Lake and Lunar Lake graphics: why it is
+  separate from i915, GuC submission, the media GT, firmware, when a node is
+  published, memory attributes and image layouts.
 - [Session management and graphical login](session-management.md):
   The `sessiond` architecture, privilege separation (`_greeter`), desktop
   lifecycle, automatic login (`autologin`), and automatic text console fallback.

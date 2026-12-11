@@ -377,6 +377,7 @@ one the desktop continues on.
 
 - [Kernel, HAL and driver boundaries](kernel-and-hal.md)
 - [Session management and graphical login](session-management.md)
+- [Intel xe GPU driver](intel-xe-gpu.md)
 - [GPU device interface](../specs/gpu-interface.md)
 - [GPU memory and sharing between opens and devices](../specs/gpu-memory-and-sharing.md)
 - [Vulkan Video decode and media playback](../specs/vulkan-video.md)
