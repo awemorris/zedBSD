@@ -5010,10 +5010,19 @@ swapchain_acquire(
 		return error;
 	}
 
-	/* Advances selection only after the public completion primitive was signaled. */
+	/*
+	 * Advances selection only after the public completion primitive was
+	 * signaled.  A cursor plane's chain starts its next search at this
+	 * image instead: the output copies a cursor image at once and holds
+	 * none, so the image is usually free again by the next acquisition,
+	 * and a move of an unchanged cursor then presents the image the output
+	 * was given last, which it need not read again (display_present_cursor).
+	 */
 	pthread_mutex_lock(&swapchain_mutex);
 
 	chain->cursor = (index + 1U) % chain->group->count;
+	if (chain->surface->cursor != VK_FALSE)
+		chain->cursor = index;
 
 	pthread_mutex_unlock(&swapchain_mutex);
 
