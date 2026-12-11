@@ -183,15 +183,28 @@ xe_detach(
 }
 
 /*
- * Prepares the device for the machine going down.  The driver loads no
- * microcontroller firmware yet and changes nothing the firmware's display
- * depends on, so there is nothing to undo.
+ * Prepares the device for the machine going down: each GT's GuC is reset,
+ * so it stops reading memory the next system will reuse.  The WOPCM split
+ * stays locked until a cold boot; the next start fits into it.  The
+ * firmware's display was never changed.
  */
 static void
 xe_shutdown(
 	struct drv_pci_device *pci)
 {
-	UNUSED_PARAMETER(pci);
+	struct xe_device *device;
+	unsigned index;
+
+	/* A function the driver holds no state for has nothing running. */
+	device = drv_pci_device_driver_data(pci);
+	if (device == NULL)
+		return;
+
+	/* Resets each present GT's running GuC. */
+	for (index = 0U; index < XE_GT_COUNT; index++) {
+		if (device->gts[index].present != 0U)
+			drv_xe_guc_halt(&device->gts[index]);
+	}
 }
 
 /*

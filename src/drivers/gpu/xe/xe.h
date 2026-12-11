@@ -23,6 +23,7 @@
 #ifndef DRIVERS_GPU_XE_XE_H
 #define DRIVERS_GPU_XE_XE_H
 
+#include "guc-abi.h"
 #include "memory.h"
 #include "mmio.h"
 #include "platform.h"
@@ -183,6 +184,49 @@ struct xe_memory {
 };
 
 /*
+ * A firmware file read whole: its bytes, and the buffer the release frees.
+ */
+struct xe_firmware {
+	const uint8_t *data;
+	unsigned size;
+	void *allocation;
+};
+
+/*
+ * The GuC image a device loads into both GTs: what its header says, and a
+ * kernel object holding the whole file, bound into the GGTT, which the
+ * GuC's DMA copies from and whose RSA key the boot ROM may read.  It lives
+ * with the device once read.
+ */
+struct xe_guc_image {
+	struct xe_guc_image_info info;
+	struct xe_object object;
+	unsigned ready;
+};
+
+/*
+ * A GT's GuC: its WOPCM part, the objects it reads (its ADS, its log, and on
+ * the primary GT the hardware configuration table it wrote), the load
+ * parameters of the last load and the status it ended with.
+ *
+ * It lives in its GT.  loaded is nonzero while the GuC runs an image, which
+ * a stop resets before the objects are given back.
+ */
+struct xe_guc {
+	uint32_t wopcm_base;
+	uint32_t wopcm_bytes;
+	unsigned wopcm_was_locked;
+	struct xe_object ads;
+	uint32_t ads_private_offset;
+	struct xe_object log;
+	struct xe_object hwconfig;
+	uint32_t hwconfig_bytes;
+	uint32_t params[XE_GUC_PARAM_COUNT];
+	uint32_t status;
+	unsigned loaded;
+};
+
+/*
  * One GT of a device.
  *
  * It lives inside its device.  present is zero for a media GT the device
@@ -216,6 +260,9 @@ struct xe_gt {
 	/* How many holders keep each wake domain awake; wakes run in threads only. */
 	struct mutex wake_lock;
 	unsigned wake_count[XE_WAKE_DOMAIN_COUNT];
+
+	/* The GT's GuC. */
+	struct xe_guc guc;
 };
 
 /*
@@ -252,6 +299,9 @@ struct xe_device {
 	/* The stolen memory, the GGTT and the kernel's objects. */
 	struct xe_memory memory;
 	unsigned bus_master_set;
+
+	/* The GuC image both GTs load. */
+	struct xe_guc_image guc_image;
 
 	/* The device's place on its way to a node. */
 	enum xe_device_state state;
@@ -474,6 +524,73 @@ drv_xe_ppgtt_unmap(
 void
 drv_xe_ppgtt_destroy(
 	struct xe_ppgtt *ppgtt);
+
+/*
+ * Reads a firmware file from /lib/firmware on the root file system, waiting
+ * for the root up to a bound (firmware.c).  Returns 0, ENOENT, or the read's
+ * failure.
+ */
+int
+drv_xe_firmware_request(
+	struct xe_firmware *firmware,
+	const char *name);
+
+/*
+ * Drops a firmware file (firmware.c).
+ */
+void
+drv_xe_firmware_release(
+	struct xe_firmware *firmware);
+
+/*
+ * Reads the family's GuC image, checks its header and version, and places
+ * it in a GGTT-bound object both GTs load from (guc.c).
+ */
+int
+drv_xe_guc_image_init(
+	struct xe_device *device);
+
+/*
+ * Gives the GuC image's object back (guc.c).
+ */
+void
+drv_xe_guc_image_fini(
+	struct xe_device *device);
+
+/*
+ * Starts a GT's GuC: splits the WOPCM, loads a minimal GuC to read the
+ * hardware configuration, resets it and loads it again (guc.c).  The GT
+ * domain must be awake.
+ */
+int
+drv_xe_guc_start(
+	struct xe_gt *gt);
+
+/*
+ * Stops a running GuC by resetting it (guc.c).
+ */
+void
+drv_xe_guc_halt(
+	struct xe_gt *gt);
+
+/*
+ * Stops a GT's GuC and gives its objects back (guc.c).
+ */
+void
+drv_xe_guc_stop(
+	struct xe_gt *gt);
+
+/*
+ * Sends a GT's GuC a request of up to four words through its message
+ * registers and waits for the reply (guc.c).  Returns 0 with the reply's
+ * data, or ETIMEDOUT, ENXIO for a refused request, or EPROTO.
+ */
+int
+drv_xe_guc_message(
+	struct xe_gt *gt,
+	const uint32_t *request,
+	unsigned words,
+	uint32_t *data);
 
 /*
  * Turns off and masks every interrupt source of the device and clears the
