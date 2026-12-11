@@ -16,6 +16,7 @@
 
 #include "intel-wifi-internal.h"
 #include "intel-wifi-mmio.h"
+#include "intel-wifi-trans.h"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -62,18 +63,18 @@
 	 INTEL_WIFI_TRANSPORT_EVENT_CAUSE_FIRMWARE_FAULT |                    \
 	 INTEL_WIFI_TRANSPORT_EVENT_CAUSE_HARDWARE_FAULT)
 
-/* The results of the transport. */
+/* The results of the transport: the numbers every transport generation uses. */
 enum intel_wifi_transport_result {
-	INTEL_WIFI_TRANSPORT_OK = 0,
-	INTEL_WIFI_TRANSPORT_INVALID = 1,
-	INTEL_WIFI_TRANSPORT_IO = 2,
-	INTEL_WIFI_TRANSPORT_ORDER = 3,
-	INTEL_WIFI_TRANSPORT_FULL = 4,
-	INTEL_WIFI_TRANSPORT_STALE = 5,
-	INTEL_WIFI_TRANSPORT_TIMEOUT = 6,
-	INTEL_WIFI_TRANSPORT_CLOCK = 7,
-	INTEL_WIFI_TRANSPORT_FAILED = 8,
-	INTEL_WIFI_TRANSPORT_AMBIGUOUS = 9
+	INTEL_WIFI_TRANSPORT_OK = INTEL_WIFI_TRANS_OK,
+	INTEL_WIFI_TRANSPORT_INVALID = INTEL_WIFI_TRANS_INVALID,
+	INTEL_WIFI_TRANSPORT_IO = INTEL_WIFI_TRANS_IO,
+	INTEL_WIFI_TRANSPORT_ORDER = INTEL_WIFI_TRANS_ORDER,
+	INTEL_WIFI_TRANSPORT_FULL = INTEL_WIFI_TRANS_FULL,
+	INTEL_WIFI_TRANSPORT_STALE = INTEL_WIFI_TRANS_STALE,
+	INTEL_WIFI_TRANSPORT_TIMEOUT = INTEL_WIFI_TRANS_TIMEOUT,
+	INTEL_WIFI_TRANSPORT_CLOCK = INTEL_WIFI_TRANS_CLOCK,
+	INTEL_WIFI_TRANSPORT_FAILED = INTEL_WIFI_TRANS_FAILED,
+	INTEL_WIFI_TRANSPORT_AMBIGUOUS = INTEL_WIFI_TRANS_AMBIGUOUS
 };
 
 /* The DMA objects the transport asks the controller to synchronize. */
@@ -271,5 +272,23 @@ int drv_intel_wifi_trans_gen2_command_oldest(
 int drv_intel_wifi_trans_gen2_command_after_device_reset(
 	struct intel_wifi_transport *transport);
 int drv_intel_wifi_trans_gen2_quiesce(struct intel_wifi_transport *transport);
+
+/*
+ * Makes trans the generation-independent face of transport, for device.
+ * transport must outlive trans.
+ */
+void drv_intel_wifi_trans_gen2_bind(
+	struct intel_wifi_trans *trans,
+	struct intel_wifi_transport *transport,
+	const struct intel_wifi_device *device);
+
+/*
+ * The AX210 generation's transport behind trans, for that generation's
+ * coordinators; NULL when trans is of another generation.
+ */
+struct intel_wifi_transport *drv_intel_wifi_trans_gen2_of(
+	struct intel_wifi_trans *trans);
+const struct intel_wifi_transport *drv_intel_wifi_trans_gen2_of_const(
+	const struct intel_wifi_trans *trans);
 
 #endif
