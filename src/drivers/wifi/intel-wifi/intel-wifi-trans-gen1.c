@@ -6,14 +6,29 @@
  */
 
 /*
- * Intel Wi-Fi first-generation PCIe transport: power and stop.
+ * Intel Wi-Fi first-generation PCIe transport: power, stop, firmware load
+ * and interrupts.
+ *
+ * The firmware load starts the NIC as the running firmware expects it (the
+ * NIC configuration from the image's PHY_SKU, the receive queue, the TFD ring
+ * bases and the shadow registers), then copies each section, chunk by chunk,
+ * through the bounce buffer and the service DMA channel, telling the firmware
+ * in the load status register which sections of each CPU arrived.  The
+ * interrupt causes are read from CSR_INT directly (no interrupt cause table).
  *
  * Values referenced: Linux v6.17 drivers/net/wireless/intel/iwlwifi/pcie/
  * trans.c (iwl_trans_pcie_start_hw, the persistence check of
- * iwl_pcie_gen1_2_prepare_card_hw and iwl_trans_pcie_stop_device),
- * pcie/tx.c (iwl_pcie_tx_stop_fh) and pcie/rx.c (iwl_pcie_rx_stop): the
- * order of the steps and the waits (5 ms for the transmit channels, 1 ms for
- * the receive DMA).
+ * iwl_pcie_gen1_2_prepare_card_hw, iwl_trans_pcie_stop_device,
+ * iwl_trans_pcie_start_fw, iwl_pcie_nic_init, iwl_pcie_load_given_ucode_8000,
+ * iwl_pcie_load_cpu_sections_8000, iwl_pcie_load_section and
+ * iwl_pcie_load_firmware_chunk_fh: the order of the steps, the 128 KiB chunk,
+ * the extended address range and the 5 s chunk wait), pcie/tx.c
+ * (iwl_pcie_tx_stop_fh and iwl_pcie_tx_start's ring bases and scheduler
+ * control), pcie/rx.c (iwl_pcie_rx_stop, and iwl_pcie_irq_handler: the claim,
+ * the acknowledgement and the periodic receive interrupt), pcie/drv.c and
+ * iwl-csr.h (the 8000 family's revision step kept in the old format), and
+ * mvm/ops.c (iwl_mvm_nic_config): the waits are 5 ms for the transmit
+ * channels and 1 ms for the receive DMA.
  */
 
 #include "intel-wifi-trans-gen1.h"
@@ -30,12 +45,55 @@
 /* The transmit channels the stop turns off. */
 #define IWIFI_GEN1_TX_CHANNELS		8U
 
+/* The wait of one firmware chunk, and its poll interval. */
+#define IWIFI_GEN1_CHUNK_TIMEOUT_US	5000000U
+#define IWIFI_GEN1_CHUNK_POLL_US	50U
+
+/* The queues whose TFD ring base the scheduler may read. */
+#define IWIFI_GEN1_SCHEDULER_QUEUES	31U
+
+/* The service channel's buffer status: one TFD, index 1, buffer valid. */
+#define IWIFI_GEN1_SERVICE_BUFFER_STATUS	0x00101003U
+
+/* The load status of each CPU's sections, and the value that ends them. */
+#define IWIFI_GEN1_LOAD_STATUS_CPU2_SHIFT	16U
+#define IWIFI_GEN1_LOAD_STATUS_CPU1_DONE	0x0000ffffU
+#define IWIFI_GEN1_LOAD_STATUS_CPU2_DONE	0xffffffffU
+
+/* The radio fields of PHY_SKU: type bits 1:0, step 3:2, dash 5:4. */
+#define IWIFI_GEN1_PHY_FIELD_MASK	0x3U
+#define IWIFI_GEN1_PHY_STEP_SHIFT	2U
+#define IWIFI_GEN1_PHY_DASH_SHIFT	4U
+
+/* The interrupt causes the claim sorts the others into. */
+#define IWIFI_GEN1_CAUSES_RX							\
+	(INTEL_WIFI_GEN1_INT_FH_RX | INTEL_WIFI_GEN1_INT_SW_RX |		\
+	 INTEL_WIFI_GEN1_INT_RX_PERIODIC)
+#define IWIFI_GEN1_CAUSES_FATAL							\
+	(INTEL_WIFI_GEN1_INT_HW_ERR | INTEL_WIFI_GEN1_INT_SW_ERR)
+
+/* The periodic receive interrupt byte within its dword. */
+#define IWIFI_GEN1_PERIODIC_SHIFT	8U
+#define IWIFI_GEN1_PERIODIC_BYTE	0x0000ff00U
+
 static int iwifi_gen1_poll(struct intel_wifi_trans_gen1 *gen1, int prph, uint32_t address, uint32_t mask, uint32_t timeout_us, uint32_t wait);
 static int iwifi_gen1_clear_persistence(struct intel_wifi_trans_gen1 *gen1);
 static int iwifi_gen1_enable_msi(struct intel_wifi_trans_gen1 *gen1);
 static int iwifi_gen1_stop_tx(struct intel_wifi_trans_gen1 *gen1);
 static int iwifi_gen1_stop_rx(struct intel_wifi_trans_gen1 *gen1);
 static void iwifi_gen1_remember(int *first, int result);
+static int iwifi_gen1_nic_config(struct intel_wifi_trans_gen1 *gen1, uint32_t phy_config);
+static int iwifi_gen1_tx_registers(struct intel_wifi_trans_gen1 *gen1);
+static uint32_t iwifi_gen1_cbbc(unsigned queue);
+static int iwifi_gen1_prph_write_held(struct intel_wifi_trans_gen1 *gen1, uint32_t address, uint32_t value);
+static int iwifi_gen1_prph_update_held(struct intel_wifi_trans_gen1 *gen1, uint32_t address, uint32_t set, uint32_t clear);
+static int iwifi_gen1_csr_update_held(struct intel_wifi_trans_gen1 *gen1, uint32_t offset, uint32_t set, uint32_t clear);
+static int iwifi_gen1_load_cpu(struct intel_wifi_trans_gen1 *gen1, const struct intel_wifi_gen1_image *image, size_t *next, unsigned shift);
+static int iwifi_gen1_load_section(struct intel_wifi_trans_gen1 *gen1, const struct intel_wifi_gen1_image *image, const struct intel_wifi_section *section);
+static int iwifi_gen1_load_chunk(struct intel_wifi_trans_gen1 *gen1, uint32_t destination, size_t length);
+static int iwifi_gen1_image_valid(const struct intel_wifi_gen1_image *image);
+static int iwifi_gen1_section_is_mark(const struct intel_wifi_section *section);
+static int iwifi_gen1_periodic(struct intel_wifi_trans_gen1 *gen1, uint32_t value);
 
 /*
  * Prepares the transport of a device on its MMIO layer.
@@ -172,6 +230,226 @@ drv_intel_wifi_trans_gen1_stop_device(
 	gen1->hardware_started = 0U;
 	gen1->rx_started = 0U;
 	return first;
+}
+
+/*
+ * Loads a firmware image on a powered device whose boot memory is prepared.
+ */
+int
+drv_intel_wifi_trans_gen1_load_firmware(
+	struct intel_wifi_trans_gen1 *gen1,
+	const struct intel_wifi_gen1_image *image)
+{
+	size_t next;
+	int valid;
+	int result;
+
+	/* Refuses missing objects and an image whose sections leave the file. */
+	if (gen1 == NULL || gen1->mmio == NULL || gen1->device == NULL || image == NULL)
+		return INTEL_WIFI_TRANS_INVALID;
+	valid = iwifi_gen1_image_valid(image);
+	if (!valid)
+		return INTEL_WIFI_TRANS_INVALID;
+
+	/* Requires a powered device and the memory of a boot. */
+	if (!gen1->hardware_started || !gen1->mmio->apm_ready ||
+	    gen1->dma == NULL || !gen1->dma->prepared) {
+		return INTEL_WIFI_TRANS_ORDER;
+	}
+	gen1->last_wait = INTEL_WIFI_GEN1_WAIT_NONE;
+
+	/* Nothing pending; the NIC configuration, receive and transmit sides. */
+	result = drv_intel_wifi_trans_gen1_csr_write(gen1, INTEL_WIFI_GEN1_INT, 0xffffffffU);
+	if (result == INTEL_WIFI_TRANS_OK && gen1->device->nic_config)
+		result = iwifi_gen1_nic_config(gen1, image->phy_config);
+	if (result == INTEL_WIFI_TRANS_OK)
+		result = drv_intel_wifi_trans_gen1_rx_init(gen1);
+	if (result == INTEL_WIFI_TRANS_OK)
+		result = iwifi_gen1_tx_registers(gen1);
+	if (result == INTEL_WIFI_TRANS_OK)
+		result = iwifi_gen1_csr_update_held(gen1, INTEL_WIFI_GEN1_SHADOW_CONTROL,
+						    INTEL_WIFI_GEN1_SHADOW_CONTROL_ALL, 0U);
+	if (result != INTEL_WIFI_TRANS_OK)
+		return result;
+
+	/* Clears the radio and command handshakes; only the chunk interrupt. */
+	result = drv_intel_wifi_trans_gen1_csr_write(gen1, INTEL_WIFI_GEN1_DRIVER_FLAGS_CLEAR,
+						     INTEL_WIFI_GEN1_DRIVER_FLAG_SW_RF_KILL);
+	if (result == INTEL_WIFI_TRANS_OK)
+		result = drv_intel_wifi_trans_gen1_csr_write(gen1, INTEL_WIFI_GEN1_DRIVER_FLAGS_CLEAR,
+							     INTEL_WIFI_GEN1_DRIVER_FLAG_CMD_BLOCKED);
+	if (result == INTEL_WIFI_TRANS_OK)
+		result = drv_intel_wifi_trans_gen1_csr_write(gen1, INTEL_WIFI_GEN1_INT, 0xffffffffU);
+	if (result == INTEL_WIFI_TRANS_OK)
+		result = drv_intel_wifi_trans_gen1_enable_interrupts(gen1, 0);
+	if (result == INTEL_WIFI_TRANS_OK)
+		result = drv_intel_wifi_trans_gen1_csr_write(gen1, INTEL_WIFI_GEN1_DRIVER_FLAGS_CLEAR,
+							     INTEL_WIFI_GEN1_DRIVER_FLAG_SW_RF_KILL);
+	if (result == INTEL_WIFI_TRANS_OK)
+		result = drv_intel_wifi_trans_gen1_csr_write(gen1, INTEL_WIFI_GEN1_DRIVER_FLAGS_CLEAR,
+							     INTEL_WIFI_GEN1_DRIVER_FLAG_SW_RF_KILL);
+	if (result != INTEL_WIFI_TRANS_OK)
+		return result;
+
+	/* Takes the bounce buffer for the load. */
+	result = drv_intel_wifi_gen1_dma_bounce_allocate(gen1->dma);
+	if (result != INTEL_WIFI_TRANS_OK)
+		return result;
+
+	/* Marks the power state for debugging and releases the CPU from reset. */
+	result = iwifi_gen1_prph_write_held(gen1, INTEL_WIFI_GEN1_PRPH_WFPM_GP2,
+					    INTEL_WIFI_GEN1_PRPH_WFPM_GP2_VALUE);
+	if (result == INTEL_WIFI_TRANS_OK)
+		result = iwifi_gen1_prph_write_held(gen1, INTEL_WIFI_GEN1_PRPH_CPU_RESET,
+						    INTEL_WIFI_GEN1_PRPH_CPU_RESET_RELEASE);
+
+	/* The first CPU's sections, then the second CPU's after the mark. */
+	next = 0U;
+	if (result == INTEL_WIFI_TRANS_OK)
+		result = iwifi_gen1_load_cpu(gen1, image, &next, 0U);
+	if (result == INTEL_WIFI_TRANS_OK) {
+		next++;
+		result = iwifi_gen1_load_cpu(gen1, image, &next,
+					     IWIFI_GEN1_LOAD_STATUS_CPU2_SHIFT);
+	}
+
+	/* The bounce buffer goes once the device no longer reads it. */
+	if (result == INTEL_WIFI_TRANS_OK || gen1->last_wait != INTEL_WIFI_GEN1_WAIT_FW_CHUNK)
+		drv_intel_wifi_gen1_dma_bounce_release(gen1->dma);
+	return result;
+}
+
+/*
+ * Enables the interrupts of the firmware load or of the running firmware.
+ */
+int
+drv_intel_wifi_trans_gen1_enable_interrupts(
+	struct intel_wifi_trans_gen1 *gen1,
+	int runtime)
+{
+	uint32_t mask;
+	int result;
+
+	/* Refuses a missing transport. */
+	if (gen1 == NULL || gen1->mmio == NULL)
+		return INTEL_WIFI_TRANS_INVALID;
+
+	/* The mask of the phase. */
+	mask = INTEL_WIFI_GEN1_INT_MASK_LOAD;
+	if (runtime)
+		mask = INTEL_WIFI_GEN1_INT_MASK_RUNNING;
+	result = drv_intel_wifi_trans_gen1_csr_write(gen1, INTEL_WIFI_GEN1_INT_MASK, mask);
+	if (result != INTEL_WIFI_TRANS_OK)
+		return result;
+
+	/* Succeeded: the claim acknowledges against this mask. */
+	gen1->interrupt_mask = mask;
+	return INTEL_WIFI_TRANS_OK;
+}
+
+/*
+ * Masks and acknowledges every interrupt cause.
+ */
+int
+drv_intel_wifi_trans_gen1_disable_interrupts(
+	struct intel_wifi_trans_gen1 *gen1)
+{
+	int first;
+
+	/* Refuses a missing transport. */
+	if (gen1 == NULL || gen1->mmio == NULL)
+		return INTEL_WIFI_TRANS_INVALID;
+
+	/* Every step runs; the first failure is reported. */
+	gen1->interrupt_mask = 0U;
+	first = drv_intel_wifi_trans_gen1_csr_write(gen1, INTEL_WIFI_GEN1_INT_MASK, 0U);
+	iwifi_gen1_remember(&first,
+			    drv_intel_wifi_trans_gen1_csr_write(gen1, INTEL_WIFI_GEN1_INT, 0xffffffffU));
+	iwifi_gen1_remember(&first,
+			    drv_intel_wifi_trans_gen1_csr_write(gen1, INTEL_WIFI_GEN1_FH_INT, 0xffffffffU));
+	return first;
+}
+
+/*
+ * Masks the interrupt, then reads, acknowledges and reports its causes.
+ */
+int
+drv_intel_wifi_trans_gen1_interrupt_claim(
+	struct intel_wifi_trans_gen1 *gen1,
+	struct intel_wifi_trans_causes *causes)
+{
+	uint32_t inta;
+	uint32_t fh;
+	int result;
+
+	/* Refuses missing arguments. */
+	if (gen1 == NULL || gen1->mmio == NULL || causes == NULL)
+		return INTEL_WIFI_TRANS_INVALID;
+	kern_memset(causes, 0, sizeof(*causes));
+
+	/* No new interrupt from the device until the rearm. */
+	result = drv_intel_wifi_trans_gen1_csr_write(gen1, INTEL_WIFI_GEN1_INT_MASK, 0U);
+	if (result != INTEL_WIFI_TRANS_OK)
+		return result;
+
+	/* Reads the causes; all ones means the device is gone. */
+	result = drv_intel_wifi_trans_gen1_csr_read(gen1, INTEL_WIFI_GEN1_INT, &inta);
+	if (result == INTEL_WIFI_TRANS_OK)
+		result = drv_intel_wifi_trans_gen1_csr_read(gen1, INTEL_WIFI_GEN1_FH_INT, &fh);
+	if (result != INTEL_WIFI_TRANS_OK)
+		return result;
+	causes->raw[0] = inta;
+	causes->raw[1] = fh;
+	if (inta == 0xffffffffU)
+		return INTEL_WIFI_TRANS_IO;
+
+	/* Acknowledges them, and every cause the mask does not enable. */
+	result = drv_intel_wifi_trans_gen1_csr_write(gen1, INTEL_WIFI_GEN1_INT,
+						     inta | ~gen1->interrupt_mask);
+	if (result == INTEL_WIFI_TRANS_OK)
+		result = drv_intel_wifi_trans_gen1_csr_write(gen1, INTEL_WIFI_GEN1_FH_INT, fh);
+	if (result != INTEL_WIFI_TRANS_OK)
+		return result;
+	inta &= gen1->interrupt_mask;
+
+	/*
+	 * The periodic receive interrupt catches a buffer whose status the device
+	 * writes after its interrupt: armed once when the receive side signalled,
+	 * disarmed when the periodic one fired alone.
+	 */
+	if ((inta & IWIFI_GEN1_CAUSES_RX) != 0U) {
+		result = iwifi_gen1_periodic(gen1, INTEL_WIFI_GEN1_INT_PERIODIC_DISARM);
+		if (result == INTEL_WIFI_TRANS_OK &&
+		    (inta & (INTEL_WIFI_GEN1_INT_FH_RX | INTEL_WIFI_GEN1_INT_SW_RX)) != 0U) {
+			result = iwifi_gen1_periodic(gen1, INTEL_WIFI_GEN1_INT_PERIODIC_ARM);
+		}
+		if (result != INTEL_WIFI_TRANS_OK)
+			return result;
+	}
+
+	/* Succeeded: the causes, sorted. */
+	causes->rx = inta & IWIFI_GEN1_CAUSES_RX;
+	causes->alive = inta & INTEL_WIFI_GEN1_INT_ALIVE;
+	causes->fatal = inta & IWIFI_GEN1_CAUSES_FATAL;
+	causes->event = inta & ~(IWIFI_GEN1_CAUSES_RX | IWIFI_GEN1_CAUSES_FATAL |
+				 INTEL_WIFI_GEN1_INT_ALIVE);
+	return INTEL_WIFI_TRANS_OK;
+}
+
+/*
+ * Restores the enabled interrupt mask after a claim.
+ */
+int
+drv_intel_wifi_trans_gen1_interrupt_rearm(
+	struct intel_wifi_trans_gen1 *gen1)
+{
+	/* Refuses a missing transport. */
+	if (gen1 == NULL || gen1->mmio == NULL)
+		return INTEL_WIFI_TRANS_INVALID;
+
+	/* A cause still pending raises a new interrupt now. */
+	return drv_intel_wifi_trans_gen1_csr_write(gen1, INTEL_WIFI_GEN1_INT_MASK,
+						   gen1->interrupt_mask);
 }
 
 /*
@@ -409,4 +687,442 @@ iwifi_gen1_remember(
 {
 	if (*first == INTEL_WIFI_TRANS_OK && result != INTEL_WIFI_TRANS_OK)
 		*first = result;
+}
+
+/*
+ * Writes the NIC configuration: the MAC step of the revision register and the
+ * radio type, step and dash of the image's PHY_SKU.
+ */
+static int
+iwifi_gen1_nic_config(
+	struct intel_wifi_trans_gen1 *gen1,
+	uint32_t phy_config)
+{
+	uint32_t revision;
+	uint32_t value;
+	uint32_t bits;
+	int result;
+
+	/*
+	 * The 8000 family moved the revision step into bits 1:0 and has no dash;
+	 * the register wants it in the old place, bits 3:2.
+	 */
+	result = drv_intel_wifi_trans_gen1_csr_read(gen1, INTEL_WIFI_GEN1_HW_REVISION, &revision);
+	if (result != INTEL_WIFI_TRANS_OK)
+		return result;
+	bits = (revision & IWIFI_GEN1_PHY_FIELD_MASK) << IWIFI_GEN1_PHY_STEP_SHIFT;
+
+	/* The radio fields of the image. */
+	bits |= (phy_config & IWIFI_GEN1_PHY_FIELD_MASK) <<
+		INTEL_WIFI_GEN1_HW_CONFIG_PHY_TYPE_SHIFT;
+	bits |= ((phy_config >> IWIFI_GEN1_PHY_STEP_SHIFT) & IWIFI_GEN1_PHY_FIELD_MASK) <<
+		INTEL_WIFI_GEN1_HW_CONFIG_PHY_STEP_SHIFT;
+	bits |= ((phy_config >> IWIFI_GEN1_PHY_DASH_SHIFT) & IWIFI_GEN1_PHY_FIELD_MASK) <<
+		INTEL_WIFI_GEN1_HW_CONFIG_PHY_DASH_SHIFT;
+
+	/* Replaces the configuration bits, keeping the others. */
+	result = drv_intel_wifi_trans_gen1_csr_read(gen1, INTEL_WIFI_GEN1_HW_CONFIG, &value);
+	if (result != INTEL_WIFI_TRANS_OK)
+		return result;
+	value = (value & ~INTEL_WIFI_GEN1_HW_CONFIG_NIC_MASK) | bits;
+	return drv_intel_wifi_trans_gen1_csr_write(gen1, INTEL_WIFI_GEN1_HW_CONFIG, value);
+}
+
+/*
+ * Points the scheduler at the transmit memory, the device held awake: no FIFO
+ * yet, the keep-warm page, the TFD ring base of each queue the driver uses (0
+ * for the others), and 31 queues in automatic active mode.
+ */
+static int
+iwifi_gen1_tx_registers(
+	struct intel_wifi_trans_gen1 *gen1)
+{
+	struct intel_wifi_gen1_dma *dma;
+	uint32_t control;
+	uint32_t base;
+	unsigned queue;
+	int index;
+	int release_result;
+	int result;
+
+	/* Holds the device awake. */
+	result = drv_intel_wifi_mmio_wake_hold(gen1->mmio);
+	if (result != INTEL_WIFI_MMIO_OK)
+		return drv_intel_wifi_trans_gen1_from_mmio(result);
+	dma = gen1->dma;
+
+	/* No FIFO feeds a channel; the keep-warm page. */
+	result = drv_intel_wifi_mmio_prph_write32(gen1->mmio,
+						  INTEL_WIFI_GEN1_PRPH_SCD_TX_FIFOS, 0U);
+	result = drv_intel_wifi_trans_gen1_from_mmio(result);
+	if (result == INTEL_WIFI_TRANS_OK)
+		result = drv_intel_wifi_trans_gen1_csr_write(gen1, INTEL_WIFI_GEN1_KEEP_WARM,
+							     (uint32_t)(dma->keep_warm.device_address >> 4));
+
+	/* The ring base of every queue the scheduler may read. */
+	for (queue = 0U; queue < IWIFI_GEN1_SCHEDULER_QUEUES && result == INTEL_WIFI_TRANS_OK; queue++) {
+		index = drv_intel_wifi_gen1_dma_queue_index(queue);
+		base = 0U;
+		if (index >= 0)
+			base = (uint32_t)(dma->tfd[index].device_address >> 8);
+		result = drv_intel_wifi_trans_gen1_csr_write(gen1, iwifi_gen1_cbbc(queue), base);
+	}
+
+	/* 31 queues, each active once it has frames. */
+	if (result == INTEL_WIFI_TRANS_OK) {
+		result = drv_intel_wifi_mmio_prph_read32(gen1->mmio,
+							 INTEL_WIFI_GEN1_PRPH_SCD_CONTROL,
+							 &control);
+		if (result == INTEL_WIFI_MMIO_OK) {
+			control |= INTEL_WIFI_GEN1_PRPH_SCD_CONTROL_AUTO_ACTIVE |
+				   INTEL_WIFI_GEN1_PRPH_SCD_CONTROL_31_QUEUES;
+			result = drv_intel_wifi_mmio_prph_write32(gen1->mmio,
+								  INTEL_WIFI_GEN1_PRPH_SCD_CONTROL,
+								  control);
+		}
+		result = drv_intel_wifi_trans_gen1_from_mmio(result);
+	}
+
+	/* Lets the device sleep again; reports the first failure. */
+	release_result = drv_intel_wifi_mmio_wake_release(gen1->mmio);
+	if (result != INTEL_WIFI_TRANS_OK)
+		return result;
+	return drv_intel_wifi_trans_gen1_from_mmio(release_result);
+}
+
+/* The TFD ring base register of a queue. */
+static uint32_t
+iwifi_gen1_cbbc(
+	unsigned queue)
+{
+	/* Three banks: 0 to 15, 16 to 19, 20 and up. */
+	if (queue < 16U)
+		return INTEL_WIFI_GEN1_CBBC_LOW + 4U * queue;
+	if (queue < 20U)
+		return INTEL_WIFI_GEN1_CBBC_MIDDLE + 4U * (queue - 16U);
+	return INTEL_WIFI_GEN1_CBBC_HIGH + 4U * (queue - 20U);
+}
+
+/* Writes one periphery register with the device held awake. */
+static int
+iwifi_gen1_prph_write_held(
+	struct intel_wifi_trans_gen1 *gen1,
+	uint32_t address,
+	uint32_t value)
+{
+	return iwifi_gen1_prph_update_held(gen1, address, value, 0xffffffffU);
+}
+
+/*
+ * Clears then sets bits of a periphery register with the device held awake;
+ * clearing every bit writes set without reading.
+ */
+static int
+iwifi_gen1_prph_update_held(
+	struct intel_wifi_trans_gen1 *gen1,
+	uint32_t address,
+	uint32_t set,
+	uint32_t clear)
+{
+	uint32_t value;
+	int release_result;
+	int result;
+
+	/* Holds the device awake. */
+	result = drv_intel_wifi_mmio_wake_hold(gen1->mmio);
+	if (result != INTEL_WIFI_MMIO_OK)
+		return drv_intel_wifi_trans_gen1_from_mmio(result);
+
+	/* Reads unless every bit is replaced, then writes. */
+	value = 0U;
+	result = INTEL_WIFI_MMIO_OK;
+	if (clear != 0xffffffffU)
+		result = drv_intel_wifi_mmio_prph_read32(gen1->mmio, address, &value);
+	if (result == INTEL_WIFI_MMIO_OK) {
+		value = (value & ~clear) | set;
+		result = drv_intel_wifi_mmio_prph_write32(gen1->mmio, address, value);
+	}
+
+	/* Lets the device sleep again; reports the first failure. */
+	release_result = drv_intel_wifi_mmio_wake_release(gen1->mmio);
+	if (result != INTEL_WIFI_MMIO_OK)
+		return drv_intel_wifi_trans_gen1_from_mmio(result);
+	return drv_intel_wifi_trans_gen1_from_mmio(release_result);
+}
+
+/*
+ * Clears then sets bits of a CSR with the device held awake; clearing every
+ * bit writes set without reading.
+ */
+static int
+iwifi_gen1_csr_update_held(
+	struct intel_wifi_trans_gen1 *gen1,
+	uint32_t offset,
+	uint32_t set,
+	uint32_t clear)
+{
+	uint32_t value;
+	int release_result;
+	int result;
+
+	/* Holds the device awake. */
+	result = drv_intel_wifi_mmio_wake_hold(gen1->mmio);
+	if (result != INTEL_WIFI_MMIO_OK)
+		return drv_intel_wifi_trans_gen1_from_mmio(result);
+
+	/* Reads unless every bit is replaced, then writes. */
+	value = 0U;
+	result = INTEL_WIFI_TRANS_OK;
+	if (clear != 0xffffffffU)
+		result = drv_intel_wifi_trans_gen1_csr_read(gen1, offset, &value);
+	if (result == INTEL_WIFI_TRANS_OK)
+		result = drv_intel_wifi_trans_gen1_csr_write(gen1, offset, (value & ~clear) | set);
+
+	/* Lets the device sleep again; reports the first failure. */
+	release_result = drv_intel_wifi_mmio_wake_release(gen1->mmio);
+	if (result != INTEL_WIFI_TRANS_OK)
+		return result;
+	return drv_intel_wifi_trans_gen1_from_mmio(release_result);
+}
+
+/*
+ * Loads the sections of one CPU from *next up to the next mark or the end of
+ * the list, telling the firmware each section's arrival in the load status
+ * (bit k of the CPU's half once section k is in), then ends the CPU's load.
+ * *next is left at the mark (or the end).
+ */
+static int
+iwifi_gen1_load_cpu(
+	struct intel_wifi_trans_gen1 *gen1,
+	const struct intel_wifi_gen1_image *image,
+	size_t *next,
+	unsigned shift)
+{
+	const struct intel_wifi_section *section;
+	uint32_t number;
+	uint32_t done;
+	int mark;
+	int result;
+
+	/* Loads section by section. */
+	number = 1U;
+	while (*next < image->section_count) {
+		/* A mark or an empty section ends the CPU's list. */
+		section = &image->sections[*next];
+		mark = iwifi_gen1_section_is_mark(section);
+		if (mark || section->length == 0U)
+			break;
+
+		/* Copies the section. */
+		result = iwifi_gen1_load_section(gen1, image, section);
+		if (result != INTEL_WIFI_TRANS_OK)
+			return result;
+
+		/* Tells the firmware the section arrived. */
+		result = iwifi_gen1_csr_update_held(gen1, INTEL_WIFI_GEN1_LOAD_STATUS,
+						    number << shift, 0U);
+		if (result != INTEL_WIFI_TRANS_OK)
+			return result;
+		number = (number << 1) | 1U;
+		(*next)++;
+	}
+
+	/* The interrupts of the running firmware, and the end of the CPU's load. */
+	result = drv_intel_wifi_trans_gen1_enable_interrupts(gen1, 1);
+	if (result != INTEL_WIFI_TRANS_OK)
+		return result;
+	done = IWIFI_GEN1_LOAD_STATUS_CPU1_DONE;
+	if (shift != 0U)
+		done = IWIFI_GEN1_LOAD_STATUS_CPU2_DONE;
+	return iwifi_gen1_csr_update_held(gen1, INTEL_WIFI_GEN1_LOAD_STATUS, done,
+					  0xffffffffU);
+}
+
+/*
+ * Copies one section through the bounce buffer, one chunk of at most 128 KiB
+ * at a time; a chunk bound for the extended address range needs the extended
+ * address bit while it loads.
+ */
+static int
+iwifi_gen1_load_section(
+	struct intel_wifi_trans_gen1 *gen1,
+	const struct intel_wifi_gen1_image *image,
+	const struct intel_wifi_section *section)
+{
+	uint32_t destination;
+	size_t offset;
+	size_t length;
+	int extended;
+	int result;
+
+	/* Chunk by chunk. */
+	for (offset = 0U; offset < section->length; offset += length) {
+		/* The chunk and where it goes. */
+		length = section->length - offset;
+		if (length > INTEL_WIFI_GEN1_CHUNK_MAX)
+			length = INTEL_WIFI_GEN1_CHUNK_MAX;
+		destination = section->destination + (uint32_t)offset;
+		extended = destination >= INTEL_WIFI_GEN1_EXTENDED_FIRST &&
+			   destination <= INTEL_WIFI_GEN1_EXTENDED_LAST;
+
+		/* Opens the extended address range. */
+		if (extended) {
+			result = iwifi_gen1_prph_update_held(gen1, INTEL_WIFI_GEN1_PRPH_LMPM_CHICK,
+							     INTEL_WIFI_GEN1_PRPH_EXTENDED_ADDRESS, 0U);
+			if (result != INTEL_WIFI_TRANS_OK)
+				return result;
+		}
+
+		/* Copies the chunk into the bounce buffer and sends it. */
+		kern_memcpy(gen1->dma->bounce.address,
+			    image->file + section->file_offset + offset, length);
+		result = iwifi_gen1_load_chunk(gen1, destination, length);
+
+		/* Closes the range again, even after a failed chunk. */
+		if (extended) {
+			iwifi_gen1_remember(&result,
+					    iwifi_gen1_prph_update_held(gen1,
+									INTEL_WIFI_GEN1_PRPH_LMPM_CHICK, 0U,
+									INTEL_WIFI_GEN1_PRPH_EXTENDED_ADDRESS));
+		}
+		if (result != INTEL_WIFI_TRANS_OK)
+			return result;
+	}
+
+	/* Succeeded. */
+	return INTEL_WIFI_TRANS_OK;
+}
+
+/*
+ * Sends the bounce buffer's first length bytes to a device address through
+ * the service channel, then waits for the channel's interrupt cause and
+ * acknowledges it.
+ */
+static int
+iwifi_gen1_load_chunk(
+	struct intel_wifi_trans_gen1 *gen1,
+	uint32_t destination,
+	size_t length)
+{
+	uint64_t address;
+	uint32_t waited;
+	uint32_t cause;
+	int release_result;
+	int result;
+
+	/* Programs the channel with the device held awake. */
+	result = drv_intel_wifi_mmio_wake_hold(gen1->mmio);
+	if (result != INTEL_WIFI_MMIO_OK)
+		return drv_intel_wifi_trans_gen1_from_mmio(result);
+	address = gen1->dma->bounce.device_address;
+	result = drv_intel_wifi_trans_gen1_csr_write(
+		gen1, INTEL_WIFI_GEN1_TX_CONFIG(INTEL_WIFI_GEN1_SERVICE_CHANNEL), 0U);
+	if (result == INTEL_WIFI_TRANS_OK)
+		result = drv_intel_wifi_trans_gen1_csr_write(gen1, INTEL_WIFI_GEN1_SERVICE_DESTINATION,
+							     destination);
+	if (result == INTEL_WIFI_TRANS_OK)
+		result = drv_intel_wifi_trans_gen1_csr_write(gen1, INTEL_WIFI_GEN1_SERVICE_ADDRESS_LOW,
+							     (uint32_t)address);
+	if (result == INTEL_WIFI_TRANS_OK)
+		result = drv_intel_wifi_trans_gen1_csr_write(gen1, INTEL_WIFI_GEN1_SERVICE_ADDRESS_HIGH,
+							     (uint32_t)(((address >> 32) & 0xfU) << 28) |
+							     (uint32_t)length);
+	if (result == INTEL_WIFI_TRANS_OK)
+		result = drv_intel_wifi_trans_gen1_csr_write(
+			gen1, INTEL_WIFI_GEN1_TX_BUFFER_STATUS(INTEL_WIFI_GEN1_SERVICE_CHANNEL),
+			IWIFI_GEN1_SERVICE_BUFFER_STATUS);
+	if (result == INTEL_WIFI_TRANS_OK)
+		result = drv_intel_wifi_trans_gen1_csr_write(
+			gen1, INTEL_WIFI_GEN1_TX_CONFIG(INTEL_WIFI_GEN1_SERVICE_CHANNEL),
+			INTEL_WIFI_GEN1_TX_CONFIG_ENABLE | INTEL_WIFI_GEN1_TX_CONFIG_HOST_IRQ);
+	release_result = drv_intel_wifi_mmio_wake_release(gen1->mmio);
+	if (result != INTEL_WIFI_TRANS_OK)
+		return result;
+	release_result = drv_intel_wifi_trans_gen1_from_mmio(release_result);
+	if (release_result != INTEL_WIFI_TRANS_OK)
+		return release_result;
+
+	/* Waits for the channel's interrupt cause. */
+	waited = 0U;
+	for (;;) {
+		result = drv_intel_wifi_trans_gen1_csr_read(gen1, INTEL_WIFI_GEN1_INT, &cause);
+		if (result != INTEL_WIFI_TRANS_OK)
+			return result;
+		if ((cause & INTEL_WIFI_GEN1_INT_FH_TX) != 0U)
+			break;
+		if (waited >= IWIFI_GEN1_CHUNK_TIMEOUT_US) {
+			gen1->last_wait = INTEL_WIFI_GEN1_WAIT_FW_CHUNK;
+			gen1->last_register = cause;
+			return INTEL_WIFI_TRANS_TIMEOUT;
+		}
+		result = gen1->mmio->ops->delay_us(gen1->mmio->argument,
+						   IWIFI_GEN1_CHUNK_POLL_US);
+		if (result != 0)
+			return INTEL_WIFI_TRANS_IO;
+		waited += IWIFI_GEN1_CHUNK_POLL_US;
+	}
+
+	/* Acknowledges the channel and the cause. */
+	result = drv_intel_wifi_trans_gen1_csr_write(gen1, INTEL_WIFI_GEN1_FH_INT,
+						     INTEL_WIFI_GEN1_FH_INT_TX_CHANNELS);
+	if (result != INTEL_WIFI_TRANS_OK)
+		return result;
+	return drv_intel_wifi_trans_gen1_csr_write(gen1, INTEL_WIFI_GEN1_INT,
+						   INTEL_WIFI_GEN1_INT_FH_TX);
+}
+
+/* Tells whether every section of an image lies within its file. */
+static int
+iwifi_gen1_image_valid(
+	const struct intel_wifi_gen1_image *image)
+{
+	const struct intel_wifi_section *section;
+	size_t index;
+
+	/* An image has a file and a section list. */
+	if (image->file == NULL || image->sections == NULL || image->section_count == 0U)
+		return 0;
+
+	/* Each section within the file. */
+	for (index = 0U; index < image->section_count; index++) {
+		section = &image->sections[index];
+		if (section->file_offset > image->file_length ||
+		    section->length > image->file_length - section->file_offset) {
+			return 0;
+		}
+	}
+	return 1;
+}
+
+/* Tells whether a section is a CPU or paging mark. */
+static int
+iwifi_gen1_section_is_mark(
+	const struct intel_wifi_section *section)
+{
+	return section->destination == INTEL_WIFI_UPPER_CPU_IMAGE_MARK ||
+	       section->destination == INTEL_WIFI_PAGED_IMAGE_MARK;
+}
+
+/*
+ * Writes the periodic receive interrupt byte; the MMIO layer writes whole
+ * dwords, so the other bytes of its dword are written back as read.
+ */
+static int
+iwifi_gen1_periodic(
+	struct intel_wifi_trans_gen1 *gen1,
+	uint32_t value)
+{
+	uint32_t word;
+	uint32_t offset;
+	int result;
+
+	/* The dword that holds the byte. */
+	offset = INTEL_WIFI_GEN1_INT_PERIODIC & ~3U;
+	result = drv_intel_wifi_trans_gen1_csr_read(gen1, offset, &word);
+	if (result != INTEL_WIFI_TRANS_OK)
+		return result;
+
+	/* Replaces the byte. */
+	word = (word & ~IWIFI_GEN1_PERIODIC_BYTE) | (value << IWIFI_GEN1_PERIODIC_SHIFT);
+	return drv_intel_wifi_trans_gen1_csr_write(gen1, offset, word);
 }

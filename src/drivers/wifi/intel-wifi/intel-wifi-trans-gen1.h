@@ -83,6 +83,19 @@ struct intel_wifi_gen1_tx_frame {
 	uint8_t ccmp;
 };
 
+/*
+ * One firmware image as the transport loads it: the whole file (not copied),
+ * the image's sections in file order with their marks, and the PHY_SKU value
+ * of the file, which the NIC configuration needs.
+ */
+struct intel_wifi_gen1_image {
+	const uint8_t *file;
+	size_t file_length;
+	const struct intel_wifi_section *sections;
+	size_t section_count;
+	uint32_t phy_config;
+};
+
 /* An RB index that names no receive buffer. */
 #define INTEL_WIFI_GEN1_RB_NONE		0xffffU
 
@@ -112,8 +125,9 @@ struct intel_wifi_gen1_tx_frame {
  * command_reset_completed when such a reset emptied the queue.  The data
  * queues 1, 4 and 5 keep theirs in data[n - 1] and data_slot[n - 1] (n the
  * queue's index in the boot memory); data_reset_required is set when one of
- * their doorbell writes failed.  quiesced is set once the transport stopped
- * taking work.
+ * their doorbell writes failed.  interrupt_mask is the interrupt mask the
+ * transport enabled (0 while interrupts are off).  quiesced is set once the
+ * transport stopped taking work.
  */
 struct intel_wifi_trans_gen1 {
 	struct intel_wifi_mmio *mmio;
@@ -144,6 +158,7 @@ struct intel_wifi_trans_gen1 {
 	struct intel_wifi_gen1_txq data[INTEL_WIFI_GEN1_DATA_QUEUES];
 	struct intel_wifi_gen1_tx_slot data_slot[INTEL_WIFI_GEN1_DATA_QUEUES][INTEL_WIFI_GEN1_DATA_SLOTS];
 	uint8_t data_reset_required[INTEL_WIFI_GEN1_DATA_QUEUES];
+	uint32_t interrupt_mask;
 	uint8_t quiesced;
 	uint8_t hardware_started;
 	uint8_t rf_disabled;
@@ -167,6 +182,32 @@ int drv_intel_wifi_trans_gen1_start_hw(struct intel_wifi_trans_gen1 *gen1);
  * even after an earlier one failed; the first failure is reported.
  */
 int drv_intel_wifi_trans_gen1_stop_device(struct intel_wifi_trans_gen1 *gen1);
+
+/*
+ * Loads a firmware image on a powered device whose boot memory is prepared:
+ * the NIC configuration, the receive and transmit sides, then the image's
+ * sections through the service channel, the first CPU's up to the first
+ * mark and the second CPU's up to the next one (the paged sections after
+ * the paging mark are not loaded here), each section split into chunks of at
+ * most 128 KiB through the bounce buffer.  Each chunk waits at most 5 s.  On
+ * return the firmware runs and its ALIVE notification is due; the
+ * interrupts of the running firmware are enabled.
+ */
+int drv_intel_wifi_trans_gen1_load_firmware(struct intel_wifi_trans_gen1 *gen1, const struct intel_wifi_gen1_image *image);
+
+/*
+ * The interrupts.  enable_interrupts enables the causes of the firmware load
+ * (runtime 0) or of the running firmware; disable_interrupts masks and
+ * acknowledges every cause.  interrupt_claim masks the device's interrupt,
+ * reads and acknowledges the causes, rearms the periodic receive interrupt
+ * when the receive side has work, and reports the causes; interrupt_rearm
+ * restores the enabled mask, so a cause still pending raises a new interrupt.
+ * The claim reports IO when the device reads as all ones (it is gone).
+ */
+int drv_intel_wifi_trans_gen1_enable_interrupts(struct intel_wifi_trans_gen1 *gen1, int runtime);
+int drv_intel_wifi_trans_gen1_disable_interrupts(struct intel_wifi_trans_gen1 *gen1);
+int drv_intel_wifi_trans_gen1_interrupt_claim(struct intel_wifi_trans_gen1 *gen1, struct intel_wifi_trans_causes *causes);
+int drv_intel_wifi_trans_gen1_interrupt_rearm(struct intel_wifi_trans_gen1 *gen1);
 
 /*
  * Starts the receive side on the memory of the running boot: the rings and
