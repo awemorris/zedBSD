@@ -48,6 +48,15 @@ typedef uint64_t render_word __attribute__((__may_alias__));
 #define RENDER_PERF_PARTS	7U
 #define RENDER_PERF_MS		5000U
 
+/*
+ * The pixels a row of the page's staging buffer is rounded up to: rows on
+ * 32 bytes, which a GPU copies into the image itself (one of nvrtx's
+ * texture rows; a row of any other length it copies with the processor
+ * through its memory window, a few bytes at a time, over a second for a
+ * 4K frame).
+ */
+#define RENDER_PAGE_ROW_ALIGN	8U
+
 static VkResult render_device(struct terminal_renderer *renderer);
 static VkResult render_swapchain(struct terminal_renderer *renderer, uint32_t width, uint32_t height, VkSwapchainKHR old);
 static VkResult render_pass(struct terminal_renderer *renderer);
@@ -433,12 +442,12 @@ terminal_renderer_page(
 	row = renderer->page_map;
 	if (whole) {
 		for (y = 0U; y < height; y++)
-			memcpy(row + (size_t)y * width * 4U, pixels + (size_t)y * width, (size_t)width * 4U);
+			memcpy(row + (size_t)y * renderer->page_row * 4U, pixels + (size_t)y * width, (size_t)width * 4U);
 	}
 	for (index = 0U; index < count && !whole; index++) {
 		for (y = (uint32_t)parts[index].y; y < (uint32_t)(parts[index].y + parts[index].height); y++) {
 			offset = (size_t)y * width + (size_t)parts[index].x;
-			memcpy(row + offset * 4U, pixels + offset, (size_t)parts[index].width * 4U);
+			memcpy(row + ((size_t)y * renderer->page_row + (size_t)parts[index].x) * 4U, pixels + offset, (size_t)parts[index].width * 4U);
 		}
 	}
 
@@ -1737,8 +1746,9 @@ render_page_make(
 	if (error != VK_SUCCESS)
 		return error;
 
-	/* The buffer the pixels are copied from, four bytes a pixel. */
-	error = render_page_buffer(renderer, (VkDeviceSize)width * height * 4U, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, &renderer->page_staging, &renderer->page_staging_memory, &renderer->page_map);
+	/* The buffer the pixels are copied from, four bytes a pixel, its rows rounded up to RENDER_PAGE_ROW_ALIGN pixels. */
+	renderer->page_row = (width + RENDER_PAGE_ROW_ALIGN - 1U) / RENDER_PAGE_ROW_ALIGN * RENDER_PAGE_ROW_ALIGN;
+	error = render_page_buffer(renderer, (VkDeviceSize)renderer->page_row * height * 4U, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, &renderer->page_staging, &renderer->page_staging_memory, &renderer->page_map);
 	if (error != VK_SUCCESS)
 		return error;
 
@@ -1867,6 +1877,7 @@ render_page_free(
 	renderer->page_map = NULL;
 	renderer->page_width = 0U;
 	renderer->page_height = 0U;
+	renderer->page_row = 0U;
 	renderer->page_filled = 0;
 }
 
@@ -1920,7 +1931,7 @@ render_page_record(
 
 	/* The whole frame's pixels into the image. */
 	memset(&region, 0, sizeof(region));
-	region.bufferRowLength = renderer->page_width;
+	region.bufferRowLength = renderer->page_row;
 	region.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
 	region.imageSubresource.layerCount = 1U;
 	region.imageExtent.width = renderer->page_width;
@@ -1935,7 +1946,7 @@ render_page_record(
 		if (parts[index].width <= 0 || parts[index].height <= 0)
 			continue;
 		regions[copies] = region;
-		regions[copies].bufferOffset = ((VkDeviceSize)parts[index].y * renderer->page_width + (VkDeviceSize)parts[index].x) * 4U;
+		regions[copies].bufferOffset = ((VkDeviceSize)parts[index].y * renderer->page_row + (VkDeviceSize)parts[index].x) * 4U;
 		regions[copies].imageOffset.x = parts[index].x;
 		regions[copies].imageOffset.y = parts[index].y;
 		regions[copies].imageExtent.width = (uint32_t)parts[index].width;

@@ -118,7 +118,8 @@ struct terminal_renderer {
 	 * tab's page): an optimal image of the swapchain's size in the
 	 * device's memory (page_width by page_height; none until the first
 	 * page) and its view, the descriptor set that names it, the
-	 * host-written buffer its pixels are copied from (mapped for good),
+	 * host-written buffer its pixels are copied from (mapped for good,
+	 * page_row pixels a row),
 	 * the six vertices of the one quad that shows it, the command
 	 * buffer recorded for each page, and whether the image holds a whole
 	 * frame (page_filled: a frame by its parts copies only them).
@@ -136,6 +137,7 @@ struct terminal_renderer {
 	VkCommandBuffer page_command;
 	uint32_t page_width;
 	uint32_t page_height;
+	uint32_t page_row;
 	int page_filled;
 
 	/* The Vulkan call that failed last, for the error line. */
