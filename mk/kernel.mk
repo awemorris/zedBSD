@@ -310,6 +310,15 @@ KERN_SOURCES += \
 KERN_MANPAGES += rtl8168
 endif
 
+# [Intel e1000 family (82574, I219) PCIe Gigabit Ethernet driver]
+ifneq ($(filter y,$(CONFIG_DRIVER_PCI_INTEL_GBE)),)
+KERN_CPPFLAGS += \
+	-DCONFIG_DRIVER_PCI_INTEL_GBE=1
+KERN_SOURCES += \
+	src/drivers/ethernet/intel-gbe.c
+KERN_MANPAGES += intel-gbe
+endif
+
 # [Realtek RTL8156/8157 USB Ethernet vendor mode driver]
 ifneq ($(filter y,$(CONFIG_DRIVER_USB_RTL815X)),)
 KERN_CPPFLAGS += \

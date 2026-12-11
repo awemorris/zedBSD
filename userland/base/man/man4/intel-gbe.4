@@ -1,0 +1,112 @@
+.TH INTEL-GBE 4
+.SH NAME
+intel-gbe \- Intel 82574 and I219 gigabit Ethernet controllers
+.SH SYNOPSIS
+.B CONFIG_DRIVER_PCI_INTEL_GBE=y
+.PP
+The driver needs the PCI bus driver, the network core,
+.BR net (4),
+and the Ethernet layer,
+.BR ethernet (4).
+There are no device nodes.
+.SH DESCRIPTION
+The driver supports two controllers of Intel's e1000 family with a speed of
+1 Gbit/s: the 82574L (PCI device 0x10d3 of vendor 0x8086), a PCI Express
+controller with its own PHY, which QEMU emulates as
+.BR e1000e ,
+and the I219-LM (device 0x15d7), whose MAC is part of a Sunrise Point
+chipset and whose PHY sits outside it.
+Other members of the family (the I210 and I211, other I217, I218 and I219
+devices, the 82571, 82572 and 82583) are not supported by it.
+.PP
+When an I219 is attached, the driver first takes its PHY out of its ultra
+low power state (asking the management engine to do it when one is
+present), brings the link between the MAC and the PHY back from SMBus to PCI
+Express, power-cycling the PHY if it does not answer, and resets the PHY.
+When the management engine keeps the PHY from being reset, the PHY is used as
+it is; when the PHY cannot be reached the controller is left alone.
+The driver then resets the controller and publishes a network interface with
+the address that the reset loaded from the NVM.
+The interface is named
+.BR em0 ,
+.BR em1 ,
+and so on in the order of attachment, and at most four controllers are used.
+The controller does not read or write memory, and the interface has no
+carrier, until the interface is opened (set up with
+.BR ifconfig (8)).
+Opening it resets the controller again, tells the firmware that a driver owns
+the port, sets the MAC and the PHY up and starts the link negotiation of 10,
+100 and 1000 Mbit/s; closing it resets the controller again and gives the port
+back to the firmware.
+The interrupt is an MSI when the function offers one, else the PCI pin.
+.PP
+A thread follows the link twice a second through the PHY and raises or drops
+the carrier with it; the speed is reported in Mbit/s.
+The controller honours the pause frames of a link partner that sends them but
+sends none itself.
+Energy Efficient Ethernet is not advertised.
+If the controller stops taking the frames on its transmit ring for about two
+seconds, the thread stops the controller and starts it again, up to three
+times in a row.
+When the system is suspended an open interface is closed, and when the system
+resumes it is opened again.
+.PP
+The MTU is fixed at 1500; jumbo frames are not supported.
+The transmit ring and the receive ring have 512 descriptors each.
+The controller computes the IPv4 header and TCP checksums of the IPv4 TCP
+frames that it sends, and checks the IPv4, TCP and UDP checksums of the
+frames that it receives.
+A frame that finds the transmit ring full is refused and counted as dropped
+by the interface; it was not sent, and TCP sends it again later.
+.PP
+The driver does not load the PHY's extended configuration from the NVM; when
+an I219's hardware leaves that to software, the driver says so at attach.
+Wake-on-LAN is not supported.
+.SH DIAGNOSTICS
+.TP
+.B intel-gbe: emN: NAME, address xx:xx:xx:xx:xx:xx, PHY 0x%08x, MSI|INTx
+The controller was attached; the PHY's identifier is 0 on the 82574.
+.TP
+.B intel-gbe: NAME firmware state 0x%08x (management engine present|absent, PHY reset allowed|held), ...
+The I219's firmware state at attach.
+.TP
+.B intel-gbe: NAME PHY configuration left to software, not loaded
+The I219's hardware expects the driver to load the PHY's extended
+configuration, which this driver does not do.
+.TP
+.B intel-gbe: NAME ULP exit failed (%d)
+The PHY could not be taken out of its ultra low power state; the driver goes
+on.
+.TP
+.B intel-gbe: NAME PHY unreachable (%d)
+The I219's PHY did not answer, or the management engine holds it; the
+controller is left alone.
+.TP
+.B intel-gbe: NAME PHY reset held by the management engine
+The management engine keeps the PHY from being reset; the PHY is used as it is.
+.TP
+.B intel-gbe: NAME did not leave reset (%d)
+The controller did not finish its reset.
+.TP
+.B intel-gbe: NAME has no valid station address
+The address the reset loaded is all zeros, all ones or a group address.
+.TP
+.B intel-gbe: emN link up %u Mbit/s full|half duplex[, pause rx]
+The link came up, or its speed or duplex changed.
+.TP
+.B intel-gbe: emN link down
+The link went down, or the interface was closed.
+.TP
+.B intel-gbe: emN PHY set-up failed (%d)
+The PHY did not take its set-up when the interface was opened.
+.TP
+.B intel-gbe: emN transmit ring stalled, restarting
+The controller took no frame from its transmit ring for about two seconds, and
+the driver is stopping and starting it again.
+.SH SEE ALSO
+.BR net (4),
+.BR ethernet (4),
+.BR rtl8168 (4),
+.BR ifconfig (8),
+.BR networkd (8),
+.BR dhcpc (8)

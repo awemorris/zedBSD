@@ -142,6 +142,62 @@ Both drivers share the same contract with the stack:
   the driver pads in a copy, the driver computes them itself.  Received IPv4,
   TCP and UDP checksums the controller found right are marked on the packet.
 
+### 1.2.1 Intel Gigabit Ethernet Driver
+
+[`intel-gbe.c`](../../src/drivers/ethernet/intel-gbe.c) (`CONFIG_DRIVER_PCI_INTEL_GBE`,
+interfaces `em0`, `em1`, ...) serves two controllers of Intel's e1000 family:
+the 82574L (0x10d3, which QEMU emulates as `e1000e`) and the I219-LM (0x15d7)
+of a Sunrise Point chipset.  The pure parts (descriptor words, the MDI control
+word, the PHY's paged register names, the link-up values) are in
+[`intel-gbe-format.h`](../../src/drivers/ethernet/intel-gbe-format.h), which a
+host test runs.
+
+- **One file, two kinds.**  Unlike the Realtek pair, the two controllers share
+  the hot path: the same 16-byte descriptors, ring registers, interrupt
+  registers and tail doorbells.  They differ in how they are reset, how the PHY
+  is reached and readied, and in fixed register values, so the PCI device
+  number picks a table entry (kind, packet buffer split, PHY address,
+  multicast table size) and only those steps branch on it.  Some offsets mean
+  different registers on the two kinds (0x10, 0x28, 0xe4); each is written only
+  on its own kind.
+- **The I219's PHY and the management engine.**  The PHY is outside the PCH and
+  shared with the management engine (ME) over SMBus.  Every PHY access holds
+  the software flag in the extended configuration register (the 82574 holds
+  its MDIO ownership bit, the same bit).  At attach and resume the driver gates
+  the hardware's own PHY configuration, takes the PHY out of its ultra low
+  power state (through the ME when one is present), brings the MAC-PHY link
+  back from SMBus to PCI Express (forcing SMBus, then power-cycling the PHY
+  through LANPHYPC unless the ME holds it), and resets the PHY.  A full reset
+  resets the PHY with the MAC unless the ME holds the PHY.  Before a reset of
+  rings the driver gave the controller, the I219's descriptor rings are flushed
+  when PCI configuration word 0xe4 asks for it.  The driver does not load the
+  PHY's extended configuration from the NVM; it logs whether the hardware
+  leaves that to software.
+- **Locking.**  A spinlock guards the rings and the registers the hot path
+  writes (interrupt mask and cause, ring tails).  The transition mutex orders
+  open, close, restart, suspend and resume and is also held by the link
+  thread's look at the link; every PHY access, every write of the device
+  control register and every reset run under it, so PHY accesses (which sleep
+  while the MDI access completes) never run under the spinlock.
+- **Rings.**  Receive uses legacy descriptors with 2048-byte buffers and the
+  frame check sequence stripped; transmit uses a legacy data descriptor, or,
+  for a frame whose IPv4 header and TCP checksums the controller fills, a
+  context descriptor followed by an extended data descriptor.  Only the last
+  descriptor of a frame asks for its status; the driver keeps, for the slot a
+  frame starts at, the slot it ends at.  Short frames are padded by the
+  controller (from 17 bytes; shorter ones are padded in a copy).
+- **Link.**  The link thread reads the PHY's status register twice a second;
+  the speed and duplex come from the MAC's status.  When the link comes up the
+  driver honours the partner's pause frames if it sends them (it advertises
+  both pause bits but never sends pause frames) and, on the I219, sets the
+  speed-dependent values (inter-packet gap, the PHY's receive configuration,
+  PLL clock gate, K1 clock request, FIFO pointer gap).  Energy Efficient
+  Ethernet is not advertised.  LTR, Wake-on-LAN and jumbo frames are not
+  implemented.
+
+It shares the stack contract above (poll-driven, `ENOBUFS` on a full ring,
+`NET_DEVICE_CAP_TX_CSUM_IPV4_TCP`, received checksums marked).
+
 ### 1.3 TCP
 
 TCP is [`tcp.c`](../../src/kern/net/tcp.c) with the CUBIC arithmetic in
