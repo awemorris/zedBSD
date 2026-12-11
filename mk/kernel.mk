@@ -383,6 +383,7 @@ KERN_SOURCES += \
 	src/drivers/wifi/intel-wifi/intel-wifi-firmware.c \
 	src/drivers/wifi/intel-wifi/intel-wifi-fwapi.c \
 	src/drivers/wifi/intel-wifi/intel-wifi-gen1-desc.c \
+	src/drivers/wifi/intel-wifi/intel-wifi-gen1-dma.c \
 	src/drivers/wifi/intel-wifi/intel-wifi-init.c \
 	src/drivers/wifi/intel-wifi/intel-wifi-key.c \
 	src/drivers/wifi/intel-wifi/intel-wifi-mmio.c \
