@@ -16,14 +16,17 @@
  * (device.c).  The driver publishes a GPU node only for a device whose
  * display it can show the desktop on; any other device it has brought up
  * is held for root's start (hw.gpu.start).  The driver does not drive a
- * display yet, so every device it brings up is held.
+ * display yet, so every device it brings up is held.  The device's memory
+ * (memory.h) is set up in the bring-up, after the GTs' fuses.
  */
 
 #ifndef DRIVERS_GPU_XE_XE_H
 #define DRIVERS_GPU_XE_XE_H
 
+#include "memory.h"
 #include "mmio.h"
 #include "platform.h"
+#include <drivers/generic/dma.h>
 #include <drivers/pci/pci.h>
 #include <kern/lock.h>
 
@@ -72,7 +75,112 @@ struct xe_steering_target {
 	unsigned instance;
 };
 
+/* The most planes the firmware may have lit, one per pipe. */
+#define XE_FIRMWARE_PLANES_MAX		4U
+
+/* The most levels a per-process page table has. */
+#define XE_PT_LEVELS_MAX		5U
+
 struct xe_device;
+
+/*
+ * One object of the kernel's that the GPU reads or writes: a run of
+ * physically contiguous system memory the CPU sees cached, and, while it is
+ * bound, the GGTT range it is mapped at.
+ *
+ * The owner embeds it; allocated is zero for an object without memory.
+ */
+struct xe_object {
+	struct drv_dma_buffer buffer;
+	uint64_t bytes;
+	unsigned allocated;
+	unsigned bound;
+	uint64_t ggtt_address;
+	unsigned pat_index;
+};
+
+/*
+ * A plane the firmware lit: its pipe and the GGTT range it reads, which
+ * the driver keeps until its own display takes the head over.
+ */
+struct xe_firmware_plane {
+	unsigned pipe;
+	uint64_t ggtt_address;
+	uint64_t bytes;
+};
+
+/*
+ * One table of a per-process page table: its page, and below the lowest
+ * level the tables its entries point at (NULL where an entry holds the
+ * level's empty entry).  The tree owns every table in it.
+ */
+struct xe_page_table {
+	struct xe_object page;
+	unsigned level;
+	struct xe_page_table **children;
+};
+
+/*
+ * A per-process GPU address space: a tree of page tables whose root the
+ * GPU is given.
+ *
+ * Every entry no mapping uses holds its level's empty entry: a null page at
+ * the levels that map pages, and above them a pointer to the scratch table
+ * one level down, whose entries are empty in turn.  Unused addresses
+ * therefore read zeros instead of faulting.  The owner serializes every
+ * call on one address space.
+ */
+struct xe_ppgtt {
+	struct xe_device *device;
+	unsigned levels;
+	struct xe_page_table *root;
+	struct xe_object scratch[XE_PT_LEVELS_MAX];
+	uint64_t empty_entry[XE_PT_LEVELS_MAX];
+};
+
+/*
+ * The device's memory.
+ *
+ * Set up by the bring-up and lives with the device.  The GGTT lock
+ * serializes every change of the GGTT's entries and its range set; the
+ * stolen range set is changed only by the bring-up.  The scratch page, once
+ * the GGTT points at it, is never given back: a detach leaves it, because
+ * the table still names it.
+ */
+struct xe_memory {
+	/* The PCI function's DMA owner, and how many address bits it grants. */
+	struct drv_dma_device *dma;
+	unsigned dma_bits;
+
+	/* The stolen memory: its bus base, its size less the microcontrollers' part, and its used ranges. */
+	uint64_t stolen_bus_base;
+	uint64_t stolen_bytes;
+	uint64_t stolen_reserved_bytes;
+	struct xe_range_set stolen;
+
+	/* The mapped GGTT table, its used ranges and the lock over both. */
+	struct drv_pci_mapping ggtt_table;
+	unsigned ggtt_mapped;
+	struct mutex ggtt_lock;
+	struct xe_range_set ggtt;
+
+	/* Entry writes since the media GT last saw a register write, when it must. */
+	unsigned ggtt_writes;
+
+	/* The page every unused GGTT entry names, and that entry. */
+	struct xe_object scratch;
+	uint64_t scratch_entry;
+
+	/* The planes the firmware lit and the driver keeps. */
+	struct xe_firmware_plane planes[XE_FIRMWARE_PLANES_MAX];
+	unsigned plane_count;
+
+	/* Nonzero when the firmware enabled flat compression; the driver never compresses. */
+	unsigned compression_enabled;
+
+	/* Nonzero once the GGTT is cleared and can bind objects. */
+	unsigned ready;
+};
 
 /*
  * One GT of a device.
@@ -140,6 +248,10 @@ struct xe_device {
 
 	/* Serializes the interrupt summary registers both GTs share. */
 	struct spinlock interrupt_lock;
+
+	/* The stolen memory, the GGTT and the kernel's objects. */
+	struct xe_memory memory;
+	unsigned bus_master_set;
 
 	/* The device's place on its way to a node. */
 	enum xe_device_state state;
@@ -218,6 +330,150 @@ drv_xe_gt_steered_read32(
 	struct xe_gt *gt,
 	uint32_t offset,
 	uint32_t *value);
+
+/*
+ * Writes every instance of a replicated register of a GT at once (gt.c).
+ * Sleeps; the domain the register lives in must be awake.
+ */
+int
+drv_xe_gt_multicast_write32(
+	struct xe_gt *gt,
+	uint32_t offset,
+	uint32_t value);
+
+/*
+ * Programs a GT's page attribute table and memory object control states
+ * (pat.c).  The GT domain must be awake.
+ */
+int
+drv_xe_gt_program_attributes(
+	struct xe_gt *gt);
+
+/*
+ * Finds the stolen memory and the microcontrollers' part of it (stolen.c).
+ * The GT domains must be awake.
+ */
+int
+drv_xe_stolen_init(
+	struct xe_device *device);
+
+/*
+ * Keeps a range of the stolen memory from any other use (stolen.c).
+ */
+int
+drv_xe_stolen_reserve(
+	struct xe_device *device,
+	uint64_t offset,
+	uint64_t bytes);
+
+/*
+ * Maps the GGTT, keeps what the firmware's planes read, and points every
+ * other entry the driver manages at the scratch page (ggtt.c).
+ */
+int
+drv_xe_ggtt_init(
+	struct xe_device *device);
+
+/*
+ * Unmaps the GGTT table (ggtt.c).
+ */
+void
+drv_xe_ggtt_fini(
+	struct xe_device *device);
+
+/*
+ * Maps a contiguous run of system memory into the GGTT where the GuC can
+ * reach it (ggtt.c).  Returns 0 with the GGTT address, EINVAL, ENOSPC or
+ * ENODEV before the GGTT is ready.
+ */
+int
+drv_xe_ggtt_bind(
+	struct xe_device *device,
+	uint64_t bus_address,
+	uint64_t bytes,
+	unsigned pat_index,
+	uint64_t *ggtt_address);
+
+/*
+ * Points a bound run's entries back at the scratch page and frees its
+ * range (ggtt.c).
+ */
+int
+drv_xe_ggtt_unbind(
+	struct xe_device *device,
+	uint64_t ggtt_address);
+
+/*
+ * Makes both GTs drop their cached GGTT translations (ggtt.c).
+ */
+void
+drv_xe_ggtt_invalidate(
+	struct xe_device *device);
+
+/*
+ * Allocates a zeroed kernel object of at least the given size (object.c).
+ */
+int
+drv_xe_object_create(
+	struct xe_device *device,
+	uint64_t bytes,
+	struct xe_object *object);
+
+/*
+ * Binds a kernel object into the GGTT with a page attribute index
+ * (object.c).
+ */
+int
+drv_xe_object_bind(
+	struct xe_device *device,
+	struct xe_object *object,
+	unsigned pat_index);
+
+/*
+ * Unbinds a kernel object if it is bound and gives its memory back
+ * (object.c).
+ */
+void
+drv_xe_object_destroy(
+	struct xe_device *device,
+	struct xe_object *object);
+
+/*
+ * Creates an empty per-process address space (ppgtt.c).
+ */
+int
+drv_xe_ppgtt_create(
+	struct xe_device *device,
+	struct xe_ppgtt *ppgtt);
+
+/*
+ * Maps a contiguous run of bus addresses at a GPU address, page by page
+ * (ppgtt.c).
+ */
+int
+drv_xe_ppgtt_map(
+	struct xe_ppgtt *ppgtt,
+	uint64_t gpu_address,
+	uint64_t bus_address,
+	uint64_t bytes,
+	unsigned pat_index,
+	unsigned writable);
+
+/*
+ * Returns a range of GPU addresses to the empty entry (ppgtt.c).
+ */
+void
+drv_xe_ppgtt_unmap(
+	struct xe_ppgtt *ppgtt,
+	uint64_t gpu_address,
+	uint64_t bytes);
+
+/*
+ * Frees every table of an address space (ppgtt.c).
+ */
+void
+drv_xe_ppgtt_destroy(
+	struct xe_ppgtt *ppgtt);
 
 /*
  * Turns off and masks every interrupt source of the device and clears the

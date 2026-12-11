@@ -336,6 +336,51 @@ drv_xe_gt_steered_read32(
 }
 
 /*
+ * Writes every instance of a replicated register of a GT at once.
+ *
+ * The selector keeps its multicast bit between the driver's uses, so the
+ * write reaches every instance; the semaphore only keeps the firmware from
+ * steering the selector to one instance meanwhile.
+ *
+ * Procedure referenced: Linux 6.18.67 drivers/gpu/drm/xe/xe_gt_mcr.c
+ * (xe_gt_mcr_multicast_write(), mcr_lock(), mcr_unlock()).
+ */
+int
+drv_xe_gt_multicast_write32(
+	struct xe_gt *gt,
+	uint32_t offset,
+	uint32_t value)
+{
+	uint32_t last;
+	int error;
+
+	/* Writes while holding the selector against the driver and the firmware. */
+	mutex_lock(&gt->steering_lock);
+
+	error = drv_xe_mmio_wait32(&gt->mmio,
+				   XE_REG_STEERING_SEMAPHORE,
+				   XE_STEERING_SEMAPHORE_TAKEN,
+				   XE_STEERING_SEMAPHORE_TAKEN,
+				   XE_STEERING_SEMAPHORE_TIMEOUT_US,
+				   0,
+				   &last);
+	if (error != 0) {
+		mutex_unlock(&gt->steering_lock);
+
+		kern_logf("xe: %s GT: the steering semaphore was not given (0x%08x)\n", gt->name, (unsigned)last);
+		return error;
+	}
+
+	drv_xe_mmio_write32(&gt->mmio, offset, value);
+	drv_xe_mmio_write32(&gt->mmio, XE_REG_STEERING_SEMAPHORE, XE_STEERING_SEMAPHORE_TAKEN);
+
+	mutex_unlock(&gt->steering_lock);
+
+	/* Succeeded: every instance holds the value. */
+	return 0;
+}
+
+/*
  * Reports the request and acknowledgment registers of a wake domain, or
  * ENODEV when the GT does not have the domain.
  *
