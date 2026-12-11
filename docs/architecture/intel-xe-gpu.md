@@ -45,8 +45,8 @@ timing), SPIR-V front end and command stream codec.
 | Attach and start | PCI attach records the device; a start worker brings the hardware up once the kernel can run threads and timed waits, then publishes the node. |
 | Platform description | The PCI ID decides that a device is xe's; the GMD_ID registers (graphics, media, display) give the IP versions, and a table of per-version descriptions holds every difference (engines, page attributes, forcewake and steering ranges, workarounds, firmware names, shader backend, display). A version missing from the table is not driven. |
 | GTs | The primary GT (render, compute, copy) and the media GT (video), each with its own GuC, command transport, context IDs and reset. |
-| Memory | Stolen memory, the global GTT, page attribute tables, per-process page tables, objects and TLB invalidation through the GuC. |
-| Firmware | GuC, HuC and display DMC images read from the root file system and placed in the global GTT for the microcontrollers to load. |
+| Memory | Stolen memory, the global GTT (keeping the range the firmware's display uses), page attribute tables, per-process page tables, objects and TLB invalidation through the GuC. |
+| Firmware | Microcontroller images read from the root file system: the GuC image is placed in the global GTT and copied into the microcontrollers' memory by DMA; the display DMC program is written by the driver through registers. |
 | Submission | Contexts registered with the GuC; jobs, fences, recovery and session failure through the GPU framework. |
 | Vulkan executor | Decodes the command stream into Xe2 state and commands, one command at a time ([submission](../specs/gpu-submission-and-sync.md)). |
 | Shader compiler | Lowers the shared intermediate representation to the EU instruction set of each supported generation. |
@@ -69,33 +69,28 @@ While the driver keeps the firmware's picture, the election of an unshown
 GPU ([graphics](graphics-and-wayland.md#7-which-gpu-shows-the-desktop-when-there-are-several))
 starts nothing, as for i915.
 
-The kernel's `hw.gpu.start` keeps the operations of every driver that can hold
-devices, so i915, xe and other holding drivers answer it together.
-
 ---
 
 ## 4. Firmware and the GuC
 
 - The GuC is required: without its image the device is not driven and the
-  firmware's screen stays. There is no execlist path.
-- The microcontrollers' memory (WOPCM) is partitioned once and then locked
-  until a cold boot or a driver-initiated function reset. The partition
-  includes the HuC from the first load, so it never changes later.
-- The HuC is loaded into the media GT before its GuC and authenticated by the
-  GuC for unprotected media work. The GSC microcontroller is not loaded:
-  nothing in the system uses protected content, and the HuC is not needed by
-  the Vulkan video paths, which use the fixed-function decode and constant-QP
-  encode engines.
-- Recovery escalates: the GuC resets a hung engine and the driver fails only
-  that context's session; a GuC that stops answering leads to a GT reset and a
-  GuC reload, failing every session of that GT; a reload that fails marks the
-  device failed until every open has closed.
-- Before the machine restarts, the driver resets the function, so the next
-  boot finds the microcontrollers unloaded and the WOPCM unlocked.
-
-The firmware files come from linux-firmware in one package; their licences
-forbid disassembly, so firmware faults are diagnosed only from the GuC log,
-status registers and the messages the GuC sends.
+  firmware's screen stays.
+- The microcontrollers' memory (WOPCM) is partitioned by whoever writes it
+  first (the firmware, an earlier system or this driver) and then stays
+  locked until a cold boot or a function reset. Every GuC load, also after a
+  GT reset or a resume, reads the lock and fits the GuC into the partition it
+  finds.
+- Each GT loads its own GuC: a minimal load first, to read the hardware
+  configuration table, then the real load, the command transport, the
+  recording of each engine class's default context, and the GuC's frequency
+  and power management.
+- Recovery escalates. A context that runs past its time limit has its
+  scheduling disabled through the GuC, and the GuC resets a hung engine; only
+  that context's session fails. A GuC that stops answering leads to a GT
+  reset and a GuC reload, failing every session of that GT. A reload that
+  fails marks the device failed until every open has closed.
+- The firmware licences forbid disassembly, so firmware faults are diagnosed
+  only from the GuC log, status registers and the messages the GuC sends.
 
 ---
 
@@ -107,8 +102,11 @@ status registers and the messages the GuC sends.
   scanout images use the display's attribute.
 - Compressed page attributes are never used, by the kernel or by programs, so
   the compression metadata of a page is never read and need not be cleared.
-- Images shared between processes or scanned out are linear rows or Intel's
-  Tile4 layout (`GPU_IMAGE_LAYOUTS` names what the device offers).
+- The firmware's framebuffer and the global GTT range its display reads
+  through are kept while the driver starts, so the firmware's picture stays
+  until the desktop's first frame.
+- Images shared between processes or scanned out use the layouts the device
+  names through `GPU_IMAGE_LAYOUTS`; linear rows are always among them.
 
 ---
 
