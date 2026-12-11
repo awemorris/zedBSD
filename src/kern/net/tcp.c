@@ -658,6 +658,9 @@ static unsigned tcp_idle_restart_enabled = 1U;
 /* Whether connections pace their segments (net.tcp.pacing, 0 by default); read as tcp_rack_enabled. */
 static unsigned tcp_pacing_enabled = 0U;
 
+/* Whether the first slow start is watched by HyStart++ (net.tcp.hystart, 1 by default); read as tcp_rack_enabled. */
+static unsigned tcp_hystart_enabled = 1U;
+
 #if CONFIG_TCP_TEST_LOSS
 /*
  * The test kernel's loss rule (net.tcp.test_loss) with what it has counted
@@ -6087,6 +6090,12 @@ tcp_hystart_ack_locked(
 	/* Only in the first slow start: not once it is done, nor without a window. */
 	if (endpoint->tcp.hs_state == TCP_HYSTART_DONE || endpoint->tcp.cwnd == 0)
 		return;
+
+	/* Switched off: plain slow start, and none of Conservative Slow Start's slower growth. */
+	if (tcp_hystart_enabled == 0) {
+		endpoint->tcp.hs_state = TCP_HYSTART_SLOW_START;
+		return;
+	}
 
 	/* A threshold set (by a loss, even one undone since) means the first slow start is over. */
 	if (endpoint->tcp.ssthresh != UINT32_MAX) {
@@ -12780,6 +12789,12 @@ tcp_switch_get(
 		return 0;
 	}
 
+	/* HyStart++. */
+	if (name == NET_TCP_HYSTART) {
+		*value = tcp_hystart_enabled;
+		return 0;
+	}
+
 	/* No such switch. */
 	return ENOENT;
 }
@@ -12818,6 +12833,12 @@ tcp_switch_set(
 	/* Pacing. */
 	if (name == NET_TCP_PACING) {
 		tcp_pacing_enabled = value;
+		return 0;
+	}
+
+	/* HyStart++. */
+	if (name == NET_TCP_HYSTART) {
+		tcp_hystart_enabled = value;
 		return 0;
 	}
 

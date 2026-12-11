@@ -107,6 +107,7 @@ show_all(
 	    "net.tcp.frto",
 	    "net.tcp.slow_start_after_idle",
 	    "net.tcp.pacing",
+	    "net.tcp.hystart",
 	    "kern.boot.firmware_partition",
 	    "kern.boot.config_partition",
 	    "kern.boot.config_matches",
@@ -389,6 +390,7 @@ tcp_switch_name(
 	    "net.tcp.frto",
 	    "net.tcp.slow_start_after_idle",
 	    "net.tcp.pacing",
+	    "net.tcp.hystart",
 	};
 	unsigned i;
 	int compare;
