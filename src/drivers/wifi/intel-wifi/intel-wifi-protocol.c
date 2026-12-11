@@ -315,6 +315,76 @@ drv_intel_wifi_protocol_alive_decode(
 }
 
 /*
+ * Decodes the ALIVE notification of a two-image device.
+ *
+ * The image lists no usable version for the notification, so the layout is
+ * told by its length: one lower-MAC record, or two.  Any other length is
+ * refused.  The notification carries no board signature or restore region,
+ * so those fields stay zero.
+ *
+ * Procedure referenced: Linux 7.2
+ * drivers/net/wireless/intel/iwlwifi/mvm/fw.c (iwl_alive_fn).
+ */
+int
+drv_intel_wifi_protocol_alive_decode_split(
+	const struct intel_wifi_protocol_message *message,
+	uint32_t generation,
+	struct intel_wifi_protocol_alive *alive)
+{
+	struct intel_wifi_protocol_alive decoded;
+	const uint8_t *bytes;
+	const uint8_t *umac;
+	int result;
+
+	/* Refuses a missing message or output. */
+	if (message == NULL || alive == NULL)
+		return INTEL_WIFI_PROTOCOL_INVALID;
+
+	/* Checks the notification's identity, whatever version it carries. */
+	result = iwifi_protocol_message_validate(
+		message, INTEL_WIFI_PROTOCOL_FAMILY_CLASSIC,
+		INTEL_WIFI_PROTOCOL_ALIVE_OPCODE, message->version, generation,
+		INTEL_WIFI_PROTOCOL_ALIVE_ONE_LMAC_SIZE,
+		INTEL_WIFI_PROTOCOL_ALIVE_TWO_LMAC_SIZE);
+	if (result != INTEL_WIFI_PROTOCOL_OK)
+		return result;
+
+	/* Refuses a length between the two layouts. */
+	if (message->payload_length != INTEL_WIFI_PROTOCOL_ALIVE_ONE_LMAC_SIZE &&
+	    message->payload_length != INTEL_WIFI_PROTOCOL_ALIVE_TWO_LMAC_SIZE) {
+		return INTEL_WIFI_PROTOCOL_INVALID;
+	}
+
+	/* Decodes the status and the first lower-MAC record. */
+	bytes = message->payload;
+	kern_memset(&decoded, 0, sizeof(decoded));
+	decoded.status = iwifi_protocol_get_le16(bytes);
+	decoded.flags = iwifi_protocol_get_le16(bytes + 2U);
+	iwifi_protocol_lmac_decode(bytes + 4U, &decoded.lmac[0]);
+
+	/* Decodes the second lower-MAC record when there is one. */
+	umac = bytes + 52U;
+	if (message->payload_length == INTEL_WIFI_PROTOCOL_ALIVE_TWO_LMAC_SIZE) {
+		iwifi_protocol_lmac_decode(bytes + 52U, &decoded.lmac[1]);
+		umac = bytes + 100U;
+	}
+
+	/* Decodes the upper-MAC record. */
+	decoded.umac.major = iwifi_protocol_get_le32(umac);
+	decoded.umac.minor = iwifi_protocol_get_le32(umac + 4U);
+	decoded.umac.upper_error_log_address = iwifi_protocol_get_le32(umac + 8U);
+	decoded.umac.trace_buffer_address = iwifi_protocol_get_le32(umac + 12U);
+
+	/* Refuses a firmware that reports an error status. */
+	if (decoded.status != INTEL_WIFI_PROTOCOL_ALIVE_HEALTHY)
+		return INTEL_WIFI_PROTOCOL_FAILED;
+
+	/* Succeeded: publishes the decoded notification. */
+	*alive = decoded;
+	return INTEL_WIFI_PROTOCOL_OK;
+}
+
+/*
  * Validates the notification that the firmware accepted the PNVM sections.
  */
 int

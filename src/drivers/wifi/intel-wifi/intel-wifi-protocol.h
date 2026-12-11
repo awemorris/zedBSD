@@ -129,6 +129,20 @@
 #define INTEL_WIFI_PROTOCOL_ALIVE_HEALTHY 0xcafeU
 
 /*
+ * The two lengths of the ALIVE notification of a two-image device: one
+ * lower-MAC record (8000 family) or two (9000 family), then the upper-MAC
+ * record, without board signature or restore region.
+ *
+ * Values referenced: Linux 7.2
+ * drivers/net/wireless/intel/iwlwifi/fw/api/alive.h (struct iwl_alive_ntf_v3,
+ * struct iwl_lmac_alive, struct iwl_umac_alive) and
+ * drivers/net/wireless/intel/iwlwifi/mvm/fw.c (the 4-byte header plus two
+ * lower-MAC records of the version-4 length).
+ */
+#define INTEL_WIFI_PROTOCOL_ALIVE_ONE_LMAC_SIZE 68U
+#define INTEL_WIFI_PROTOCOL_ALIVE_TWO_LMAC_SIZE 116U
+
+/*
  * The flags of the NVM answer.
  *
  * The standard flags say which bands and 802.11 amendments the module may use
@@ -327,6 +341,12 @@ drv_intel_wifi_protocol_command_response_validate(
 
 int
 drv_intel_wifi_protocol_alive_decode(
+	const struct intel_wifi_protocol_message *message,
+	uint32_t generation,
+	struct intel_wifi_protocol_alive *alive);
+
+int
+drv_intel_wifi_protocol_alive_decode_split(
 	const struct intel_wifi_protocol_message *message,
 	uint32_t generation,
 	struct intel_wifi_protocol_alive *alive);
