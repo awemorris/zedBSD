@@ -398,6 +398,7 @@ KERN_SOURCES += \
 	src/drivers/wifi/intel-wifi/intel-wifi-trans.c \
 	src/drivers/wifi/intel-wifi/intel-wifi-trans-gen1.c \
 	src/drivers/wifi/intel-wifi/intel-wifi-trans-gen1-rx.c \
+	src/drivers/wifi/intel-wifi/intel-wifi-trans-gen1-tx.c \
 	src/drivers/wifi/intel-wifi/intel-wifi-trans-gen2.c \
 	src/drivers/wifi/intel-wifi/intel-wifi-transport-backend.c \
 	src/drivers/wifi/intel-wifi/intel-wifi-tx-ring.c \
