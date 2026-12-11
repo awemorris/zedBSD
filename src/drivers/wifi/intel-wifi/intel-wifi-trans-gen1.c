@@ -128,6 +128,49 @@ static int iwifi_gen1_scheduler_start(struct intel_wifi_trans_gen1 *gen1);
 static int iwifi_gen1_command_queue_start(struct intel_wifi_trans_gen1 *gen1);
 static int iwifi_gen1_tx_channels_start(struct intel_wifi_trans_gen1 *gen1);
 static int iwifi_gen1_sram_write(struct intel_wifi_trans_gen1 *gen1, uint32_t address, uint32_t value);
+static struct intel_wifi_trans_gen1 *iwifi_gen1_impl(struct intel_wifi_trans *trans);
+static const struct intel_wifi_trans_gen1 *iwifi_gen1_const_impl(const struct intel_wifi_trans *trans);
+static int iwifi_gen1_op_enable_interrupts(struct intel_wifi_trans *trans, int runtime);
+static int iwifi_gen1_op_disable_interrupts(struct intel_wifi_trans *trans);
+static int iwifi_gen1_op_interrupt_claim(struct intel_wifi_trans *trans, struct intel_wifi_trans_causes *causes);
+static int iwifi_gen1_op_interrupt_rearm(struct intel_wifi_trans *trans);
+static int iwifi_gen1_op_rx_next_packet(struct intel_wifi_trans *trans, uint8_t *bytes, size_t capacity, size_t *length);
+static int iwifi_gen1_op_command_ring_ready(const struct intel_wifi_trans *trans);
+static int iwifi_gen1_op_command_prepare(struct intel_wifi_trans *trans, const struct intel_wifi_command_id *command, const void *payload, size_t payload_length, struct intel_wifi_ring_token *token);
+static int iwifi_gen1_op_command_publish(struct intel_wifi_trans *trans, const struct intel_wifi_ring_token *token);
+static int iwifi_gen1_op_command_abort_prepared(struct intel_wifi_trans *trans, const struct intel_wifi_ring_token *token);
+static int iwifi_gen1_op_command_complete(struct intel_wifi_trans *trans, const struct intel_wifi_ring_token *token);
+static size_t iwifi_gen1_op_command_pending_count(const struct intel_wifi_trans *trans);
+static int iwifi_gen1_op_command_oldest(const struct intel_wifi_trans *trans, struct intel_wifi_ring_token *token);
+static int iwifi_gen1_op_command_after_device_reset(struct intel_wifi_trans *trans);
+static int iwifi_gen1_op_command_reset_take(struct intel_wifi_trans *trans);
+static int iwifi_gen1_op_quiesce(struct intel_wifi_trans *trans);
+
+/*
+ * The generation-independent operations of this transport.
+ *
+ * Each operation finds the first-generation transport behind its trans and
+ * runs the function of the same name; the results already use the shared
+ * numbers.  The table lives as long as the kernel and is never modified, so
+ * a trans bound to it is recognized by its address.
+ */
+static const struct intel_wifi_trans_ops iwifi_gen1_trans_ops = {
+	iwifi_gen1_op_enable_interrupts,
+	iwifi_gen1_op_disable_interrupts,
+	iwifi_gen1_op_interrupt_claim,
+	iwifi_gen1_op_interrupt_rearm,
+	iwifi_gen1_op_rx_next_packet,
+	iwifi_gen1_op_command_ring_ready,
+	iwifi_gen1_op_command_prepare,
+	iwifi_gen1_op_command_publish,
+	iwifi_gen1_op_command_abort_prepared,
+	iwifi_gen1_op_command_complete,
+	iwifi_gen1_op_command_pending_count,
+	iwifi_gen1_op_command_oldest,
+	iwifi_gen1_op_command_after_device_reset,
+	iwifi_gen1_op_command_reset_take,
+	iwifi_gen1_op_quiesce
+};
 
 /*
  * Prepares the transport of a device on its MMIO layer.
@@ -695,6 +738,44 @@ drv_intel_wifi_trans_gen1_from_mmio(
 	default:
 		return INTEL_WIFI_TRANS_IO;
 	}
+}
+
+
+/*
+ * Makes trans the generation-independent face of a first-generation
+ * transport.
+ *
+ * gen1 must outlive trans; a missing object leaves trans as it was.
+ */
+void
+drv_intel_wifi_trans_gen1_bind(
+	struct intel_wifi_trans *trans,
+	struct intel_wifi_trans_gen1 *gen1,
+	const struct intel_wifi_device *device)
+{
+	/* Refuses missing objects. */
+	if (trans == NULL || gen1 == NULL)
+		return;
+
+	/* Points at this generation's table and transport. */
+	kern_memset(trans, 0, sizeof(*trans));
+	trans->ops = &iwifi_gen1_trans_ops;
+	trans->impl = gen1;
+	trans->device = device;
+}
+
+/*
+ * Finds the first-generation transport behind trans, NULL for another
+ * generation.
+ */
+struct intel_wifi_trans_gen1 *
+drv_intel_wifi_trans_gen1_of(
+	struct intel_wifi_trans *trans)
+{
+	/* Only a transport bound to this generation's table. */
+	if (trans == NULL || trans->ops != &iwifi_gen1_trans_ops)
+		return NULL;
+	return trans->impl;
 }
 
 /* Clears the 9000 family's persistence bit unless it is write-protected. */
@@ -1501,4 +1582,153 @@ iwifi_gen1_sram_write(
 	if (result != INTEL_WIFI_TRANS_OK)
 		return result;
 	return drv_intel_wifi_trans_gen1_csr_write(gen1, INTEL_WIFI_GEN1_MEMORY_WRITE_DATA, value);
+}
+
+/* The first-generation transport behind trans (bound by the bind above). */
+static struct intel_wifi_trans_gen1 *
+iwifi_gen1_impl(
+	struct intel_wifi_trans *trans)
+{
+	return trans->impl;
+}
+
+/* The same for a read-only trans. */
+static const struct intel_wifi_trans_gen1 *
+iwifi_gen1_const_impl(
+	const struct intel_wifi_trans *trans)
+{
+	return trans->impl;
+}
+
+/* Enables the firmware-load or the runtime causes. */
+static int
+iwifi_gen1_op_enable_interrupts(
+	struct intel_wifi_trans *trans,
+	int runtime)
+{
+	return drv_intel_wifi_trans_gen1_enable_interrupts(iwifi_gen1_impl(trans), runtime);;
+}
+
+/* Masks and acknowledges every cause. */
+static int
+iwifi_gen1_op_disable_interrupts(
+	struct intel_wifi_trans *trans)
+{
+	return drv_intel_wifi_trans_gen1_disable_interrupts(iwifi_gen1_impl(trans));;
+}
+
+/* Claims the pending causes. */
+static int
+iwifi_gen1_op_interrupt_claim(
+	struct intel_wifi_trans *trans,
+	struct intel_wifi_trans_causes *causes)
+{
+	return drv_intel_wifi_trans_gen1_interrupt_claim(iwifi_gen1_impl(trans), causes);;
+}
+
+/* Lets the interrupt fire again. */
+static int
+iwifi_gen1_op_interrupt_rearm(
+	struct intel_wifi_trans *trans)
+{
+	return drv_intel_wifi_trans_gen1_interrupt_rearm(iwifi_gen1_impl(trans));;
+}
+
+/* Copies the next received packet. */
+static int
+iwifi_gen1_op_rx_next_packet(
+	struct intel_wifi_trans *trans,
+	uint8_t *bytes,
+	size_t capacity,
+	size_t *length)
+{
+	return drv_intel_wifi_trans_gen1_rx_next_packet(iwifi_gen1_impl(trans), bytes, capacity, length);;
+}
+
+/* Tells whether the command queue takes a new transaction. */
+static int
+iwifi_gen1_op_command_ring_ready(
+	const struct intel_wifi_trans *trans)
+{
+	return drv_intel_wifi_trans_gen1_command_ring_ready(iwifi_gen1_const_impl(trans));;
+}
+
+/* Prepares a command in its slot or the external buffer. */
+static int
+iwifi_gen1_op_command_prepare(
+	struct intel_wifi_trans *trans,
+	const struct intel_wifi_command_id *command,
+	const void *payload,
+	size_t payload_length,
+	struct intel_wifi_ring_token *token)
+{
+	return drv_intel_wifi_trans_gen1_command_prepare(iwifi_gen1_impl(trans), command, payload, payload_length, token);;
+}
+
+/* Rings the doorbell of the prepared command. */
+static int
+iwifi_gen1_op_command_publish(
+	struct intel_wifi_trans *trans,
+	const struct intel_wifi_ring_token *token)
+{
+	return drv_intel_wifi_trans_gen1_command_publish(iwifi_gen1_impl(trans), token);;
+}
+
+/* Gives back the prepared command. */
+static int
+iwifi_gen1_op_command_abort_prepared(
+	struct intel_wifi_trans *trans,
+	const struct intel_wifi_ring_token *token)
+{
+	return drv_intel_wifi_trans_gen1_command_abort_prepared(iwifi_gen1_impl(trans), token);;
+}
+
+/* Retires the oldest command. */
+static int
+iwifi_gen1_op_command_complete(
+	struct intel_wifi_trans *trans,
+	const struct intel_wifi_ring_token *token)
+{
+	return drv_intel_wifi_trans_gen1_command_complete(iwifi_gen1_impl(trans), token);;
+}
+
+/* Counts the commands on the queue. */
+static size_t
+iwifi_gen1_op_command_pending_count(
+	const struct intel_wifi_trans *trans)
+{
+	return drv_intel_wifi_trans_gen1_command_pending_count(iwifi_gen1_const_impl(trans));;
+}
+
+/* Names the oldest command on the queue. */
+static int
+iwifi_gen1_op_command_oldest(
+	const struct intel_wifi_trans *trans,
+	struct intel_wifi_ring_token *token)
+{
+	return drv_intel_wifi_trans_gen1_command_oldest(iwifi_gen1_const_impl(trans), token);;
+}
+
+/* Empties the command queue after a device reset. */
+static int
+iwifi_gen1_op_command_after_device_reset(
+	struct intel_wifi_trans *trans)
+{
+	return drv_intel_wifi_trans_gen1_command_after_device_reset(iwifi_gen1_impl(trans));;
+}
+
+/* Takes the note that a reset cleaned the command queue. */
+static int
+iwifi_gen1_op_command_reset_take(
+	struct intel_wifi_trans *trans)
+{
+	return drv_intel_wifi_trans_gen1_command_reset_take(iwifi_gen1_impl(trans));;
+}
+
+/* Stops taking work before the device is reset. */
+static int
+iwifi_gen1_op_quiesce(
+	struct intel_wifi_trans *trans)
+{
+	return drv_intel_wifi_trans_gen1_quiesce(iwifi_gen1_impl(trans));;
 }

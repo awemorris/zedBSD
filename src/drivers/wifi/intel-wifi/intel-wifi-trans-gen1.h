@@ -307,4 +307,17 @@ int drv_intel_wifi_trans_gen1_csr_write(struct intel_wifi_trans_gen1 *gen1, uint
 /* Maps a result of the MMIO layer to the transport's. */
 int drv_intel_wifi_trans_gen1_from_mmio(int result);
 
+/*
+ * Binds trans to a first-generation transport, and finds the transport
+ * behind a trans (NULL when trans is of another generation).
+ */
+void drv_intel_wifi_trans_gen1_bind(struct intel_wifi_trans *trans, struct intel_wifi_trans_gen1 *gen1, const struct intel_wifi_device *device);
+struct intel_wifi_trans_gen1 *drv_intel_wifi_trans_gen1_of(struct intel_wifi_trans *trans);
+
+/*
+ * The data transmit path over the data queues; the path state is the
+ * struct intel_wifi_trans_gen1.
+ */
+const struct intel_wifi_tx_path_ops *drv_intel_wifi_trans_gen1_tx_path_ops(void);
+
 #endif

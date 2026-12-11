@@ -27,6 +27,7 @@
 
 #include "intel-wifi-gen1-desc.h"
 #include "intel-wifi-trans-gen1.h"
+#include "intel-wifi-tx-ring.h"
 #include <kern/kcrt.h>
 
 #include <stddef.h>
@@ -63,6 +64,41 @@
 
 static int iwifi_gen1_command_usable(const struct intel_wifi_trans_gen1 *gen1);
 static int iwifi_gen1_data_queue(unsigned queue);
+static int iwifi_gen1_path_validate(const struct intel_wifi_fw_api *api);
+static int iwifi_gen1_path_allocate(void *state, struct drv_dma_device *dma_device, const struct intel_wifi_tx_ring_ops *ops, void *ops_argument);
+static int iwifi_gen1_path_queue_add_build(const void *state, uint8_t station_id, uint8_t tid, struct intel_wifi_tx_queue_config *config);
+static int iwifi_gen1_path_queue_add_complete(void *state, const struct intel_wifi_tx_queue_config *config, uint32_t hardware_generation, uint64_t connection_generation, const struct intel_wifi_protocol_message *message, const struct intel_wifi_protocol_pending_command *pending);
+static int iwifi_gen1_path_submit(void *state, const struct intel_wifi_tx_request *request, uint64_t now, uint64_t timeout, struct intel_wifi_tx_ring_handle *handle);
+static int iwifi_gen1_path_complete(void *state, const struct intel_wifi_protocol_message *message, struct intel_wifi_tx_ring_retired *retired);
+static int iwifi_gen1_path_timeout_oldest(void *state, uint64_t now, struct intel_wifi_tx_ring_handle *handle);
+static int iwifi_gen1_path_reset(void *state, int dma_quiesced);
+static int iwifi_gen1_path_release(void *state, int dma_quiesced);
+static int iwifi_gen1_path_enabled(const void *state);
+static size_t iwifi_gen1_path_pending_count(const void *state);
+
+/*
+ * The data queues as the controller's data transmit path.
+ *
+ * The queues' memory comes with the boot memory of the running image, so the
+ * path allocates nothing and frees nothing.  The path does not build the
+ * older firmware's transmit and queue-setup commands, so it accepts no
+ * firmware API and refuses every queue setup and frame; what it does is
+ * empty the data queues when the device is reset and count what they hold.
+ * The table lives as long as the kernel and is never modified.
+ */
+static const struct intel_wifi_tx_path_ops iwifi_gen1_path_operations = {
+	iwifi_gen1_path_validate,
+	iwifi_gen1_path_allocate,
+	iwifi_gen1_path_queue_add_build,
+	iwifi_gen1_path_queue_add_complete,
+	iwifi_gen1_path_submit,
+	iwifi_gen1_path_complete,
+	iwifi_gen1_path_timeout_oldest,
+	iwifi_gen1_path_reset,
+	iwifi_gen1_path_release,
+	iwifi_gen1_path_enabled,
+	iwifi_gen1_path_pending_count
+};
 static uint8_t *iwifi_gen1_data_tfd(struct intel_wifi_trans_gen1 *gen1, int data, uint16_t index);
 static uint8_t *iwifi_gen1_data_slot(struct intel_wifi_trans_gen1 *gen1, int data, uint16_t index);
 static void iwifi_gen1_data_retire(struct intel_wifi_trans_gen1 *gen1, unsigned queue, int data, uint16_t index);
@@ -823,6 +859,16 @@ drv_intel_wifi_trans_gen1_tx_pending_count(
 	return gen1->data[data].used;
 }
 
+/*
+ * Gives the data queues as the controller's data transmit path.
+ */
+const struct intel_wifi_tx_path_ops *
+drv_intel_wifi_trans_gen1_tx_path_ops(
+	void)
+{
+	return &iwifi_gen1_path_operations;
+}
+
 /* Tells whether the command queue is set up and running. */
 static int
 iwifi_gen1_command_usable(
@@ -994,4 +1040,217 @@ iwifi_gen1_frame_valid(
 	if (frame->frame_length == 0U || frame->station > 0xfU)
 		return 0;
 	return 1;
+}
+
+/* Accepts no firmware API: the transmit command is not built. */
+static int
+iwifi_gen1_path_validate(
+	const struct intel_wifi_fw_api *api)
+{
+	/* Refuses a missing API. */
+	if (api == NULL)
+		return INTEL_WIFI_TX_RING_INVALID;
+	return INTEL_WIFI_TX_RING_UNSUPPORTED;
+}
+
+/* Checks that the boot memory the data queues live in is there. */
+static int
+iwifi_gen1_path_allocate(
+	void *state,
+	struct drv_dma_device *dma_device,
+	const struct intel_wifi_tx_ring_ops *ops,
+	void *ops_argument)
+{
+	struct intel_wifi_trans_gen1 *gen1;
+
+	(void)ops;
+	(void)ops_argument;
+
+	/* Refuses missing objects. */
+	gen1 = state;
+	if (gen1 == NULL || dma_device == NULL)
+		return INTEL_WIFI_TX_RING_INVALID;
+
+	/* The queues need the memory of a running boot on the same device. */
+	if (gen1->dma == NULL || !gen1->dma->prepared)
+		return INTEL_WIFI_TX_RING_NOT_READY;
+	if (gen1->dma->device != dma_device)
+		return INTEL_WIFI_TX_RING_INVALID;
+
+	/* Succeeded: the queues use the boot memory. */
+	return INTEL_WIFI_TX_RING_OK;
+}
+
+/* Refuses a queue setup: its command is not built. */
+static int
+iwifi_gen1_path_queue_add_build(
+	const void *state,
+	uint8_t station_id,
+	uint8_t tid,
+	struct intel_wifi_tx_queue_config *config)
+{
+	(void)station_id;
+	(void)tid;
+
+	/* Refuses missing objects. */
+	if (state == NULL || config == NULL)
+		return INTEL_WIFI_TX_RING_INVALID;
+	return INTEL_WIFI_TX_RING_UNSUPPORTED;
+}
+
+/* Refuses the answer to a queue setup that was never sent. */
+static int
+iwifi_gen1_path_queue_add_complete(
+	void *state,
+	const struct intel_wifi_tx_queue_config *config,
+	uint32_t hardware_generation,
+	uint64_t connection_generation,
+	const struct intel_wifi_protocol_message *message,
+	const struct intel_wifi_protocol_pending_command *pending)
+{
+	(void)hardware_generation;
+	(void)connection_generation;
+	(void)message;
+	(void)pending;
+
+	/* Refuses missing objects. */
+	if (state == NULL || config == NULL)
+		return INTEL_WIFI_TX_RING_INVALID;
+	return INTEL_WIFI_TX_RING_UNSUPPORTED;
+}
+
+/* Refuses a frame: its transmit command is not built. */
+static int
+iwifi_gen1_path_submit(
+	void *state,
+	const struct intel_wifi_tx_request *request,
+	uint64_t now,
+	uint64_t timeout,
+	struct intel_wifi_tx_ring_handle *handle)
+{
+	(void)now;
+	(void)timeout;
+
+	/* Refuses missing objects. */
+	if (state == NULL || request == NULL || handle == NULL)
+		return INTEL_WIFI_TX_RING_INVALID;
+	return INTEL_WIFI_TX_RING_UNSUPPORTED;
+}
+
+/* Refuses a transmit response: no frame was sent. */
+static int
+iwifi_gen1_path_complete(
+	void *state,
+	const struct intel_wifi_protocol_message *message,
+	struct intel_wifi_tx_ring_retired *retired)
+{
+	/* Refuses missing objects. */
+	if (state == NULL || message == NULL || retired == NULL)
+		return INTEL_WIFI_TX_RING_INVALID;
+	return INTEL_WIFI_TX_RING_UNSUPPORTED;
+}
+
+/* Reports that no frame is waiting, or refuses to name one. */
+static int
+iwifi_gen1_path_timeout_oldest(
+	void *state,
+	uint64_t now,
+	struct intel_wifi_tx_ring_handle *handle)
+{
+	(void)now;
+
+	/* Refuses missing objects. */
+	if (state == NULL || handle == NULL)
+		return INTEL_WIFI_TX_RING_INVALID;
+
+	/* An empty path has no frame to time out. */
+	if (iwifi_gen1_path_pending_count(state) == 0U)
+		return INTEL_WIFI_TX_RING_STALE;
+	return INTEL_WIFI_TX_RING_UNSUPPORTED;
+}
+
+/*
+ * Empties the data queues once the device can no longer reach them.
+ *
+ * Without boot memory there is nothing to empty.
+ */
+static int
+iwifi_gen1_path_reset(
+	void *state,
+	int dma_quiesced)
+{
+	struct intel_wifi_trans_gen1 *gen1;
+	int result;
+
+	/* Refuses a missing path and a device that may still read the queues. */
+	gen1 = state;
+	if (gen1 == NULL)
+		return INTEL_WIFI_TX_RING_INVALID;
+	if (!dma_quiesced)
+		return INTEL_WIFI_TX_RING_BARRIER_REQUIRED;
+
+	/* Nothing to empty without the memory of a boot. */
+	if (gen1->dma == NULL || !gen1->dma->prepared)
+		return INTEL_WIFI_TX_RING_OK;
+
+	/* Empties every data queue. */
+	result = drv_intel_wifi_trans_gen1_tx_init(gen1);
+	if (result == INTEL_WIFI_TRANS_ORDER)
+		return INTEL_WIFI_TX_RING_BARRIER_REQUIRED;
+	if (result != INTEL_WIFI_TRANS_OK)
+		return INTEL_WIFI_TX_RING_IO_ERROR;
+	return INTEL_WIFI_TX_RING_OK;
+}
+
+/*
+ * Empties the data queues for good; their memory goes with the boot memory.
+ */
+static int
+iwifi_gen1_path_release(
+	void *state,
+	int dma_quiesced)
+{
+	return iwifi_gen1_path_reset(state, dma_quiesced);
+}
+
+/* Tells whether a data queue runs. */
+static int
+iwifi_gen1_path_enabled(
+	const void *state)
+{
+	const struct intel_wifi_trans_gen1 *gen1;
+	size_t data;
+
+	/* A missing path runs nothing. */
+	gen1 = state;
+	if (gen1 == NULL)
+		return 0;
+
+	/* Any running queue counts. */
+	for (data = 0U; data < INTEL_WIFI_GEN1_DATA_QUEUES; data++) {
+		if (gen1->data[data].active)
+			return 1;
+	}
+	return 0;
+}
+
+/* Counts the frames every data queue holds. */
+static size_t
+iwifi_gen1_path_pending_count(
+	const void *state)
+{
+	const struct intel_wifi_trans_gen1 *gen1;
+	size_t count;
+	size_t data;
+
+	/* A missing path holds none. */
+	gen1 = state;
+	if (gen1 == NULL)
+		return 0U;
+
+	/* Adds up the outstanding frames of the queues. */
+	count = 0U;
+	for (data = 0U; data < INTEL_WIFI_GEN1_DATA_QUEUES; data++)
+		count += gen1->data[data].used;
+	return count;
 }

@@ -16,6 +16,7 @@
 #include "intel-wifi-assoc.h"
 #include "intel-wifi-bss.h"
 #include "intel-wifi-boot.h"
+#include "intel-wifi-boot-split.h"
 #include "intel-wifi-devices.h"
 #include "intel-wifi-key.h"
 #include "intel-wifi-mmio.h"
@@ -23,6 +24,7 @@
 #include "intel-wifi-rx.h"
 #include "intel-wifi-runtime-start.h"
 #include "intel-wifi-scan-session.h"
+#include "intel-wifi-trans-gen1.h"
 #include "intel-wifi-transport-backend.h"
 #include "intel-wifi-tx-ring.h"
 
@@ -201,11 +203,21 @@ struct iwifi_pci_deferred_event {
  * reports; the registers are read once BAR0 is mapped and checked against the
  * row before anything else is done with the hardware.
  *
- * Values referenced: Linux v6.12.5 drivers/net/wireless/intel/iwlwifi/iwl-csr.h
- * (the two registers).
+ * Values referenced: Linux 7.2
+ * drivers/net/wireless/intel/iwlwifi/iwl-csr.h (CSR_HW_REV and CSR_HW_RF_ID).
  */
 #define IWIFI_CSR_SILICON_REVISION 0x028U
 #define IWIFI_CSR_RADIO_IDENTITY 0x09cU
+
+/*
+ * The wait of an 8000-family device after the host requests the end of its
+ * initialization, before it polls for the clock.
+ *
+ * Value referenced: Linux 7.2
+ * drivers/net/wireless/intel/iwlwifi/pcie/gen1_2/trans.c
+ * (iwl_pcie_gen1_2_activate_nic: the 2 us delay of the 8000 family).
+ */
+#define IWIFI_8000_INIT_DONE_SETTLE_US 2U
 
 /*
  * One AX211 PCI function: its PCI lease, the MMIO and transport layers, the
@@ -225,8 +237,10 @@ struct iwifi_pci_controller {
 	struct intel_wifi_mmio mmio;
 	struct intel_wifi_transport_backend transport_backend;
 	struct intel_wifi_transport transport;
+	struct intel_wifi_trans_gen1 trans_gen1;
 	struct intel_wifi_trans trans;
 	struct intel_wifi_boot boot;
+	struct intel_wifi_boot_split boot_split;
 	struct intel_wifi_runtime_start runtime_start;
 	struct intel_wifi_scan_session scan_session;
 	struct intel_wifi_bss_cache bss_staging_cache;
@@ -248,6 +262,8 @@ struct iwifi_pci_controller {
 	struct intel_wifi_dma_resources *active_dma;
 	struct drv_pci_irq irq;
 	void *irq_cookie;
+	unsigned irq_allow;
+	unsigned irq_type;
 	struct net_device *net_device;
 	struct wlan_station *station;
 	struct iwifi_pci_controller *next;
@@ -451,6 +467,9 @@ static int iwifi_pci_tx_timeout_check(struct iwifi_pci_controller *controller, u
 static int iwifi_pci_connection_rx_dispatch(struct iwifi_pci_controller *controller, const struct intel_wifi_rx_delivery *mpdu, uint16_t frame_control);
 static int iwifi_net_open(struct net_device *device);
 static int iwifi_pci_open_locked(struct iwifi_pci_controller *controller, int restarting);
+static int iwifi_pci_transport_select(struct iwifi_pci_controller *controller);
+static int iwifi_pci_firmware_start_unified(struct iwifi_pci_controller *controller, struct drv_dma_device *dma_device, struct intel_wifi_protocol_command_table *table, struct intel_wifi_protocol_nvm *nvm, const char **stage);
+static int iwifi_pci_firmware_start_split(struct iwifi_pci_controller *controller, struct drv_dma_device *dma_device, const char **stage);
 static void iwifi_pci_reopen_request_locked(struct iwifi_pci_controller *controller);
 static void iwifi_net_close(struct net_device *device);
 static int iwifi_net_transmit(struct net_device *device, struct packet_buf *packet);
@@ -687,10 +706,6 @@ iwifi_pci_attach(
 	kern_memset(&profile, 0, sizeof(profile));
 	controller->device = device;
 	controller->model = model;
-	drv_intel_wifi_trans_gen2_bind(&controller->trans, &controller->transport,
-				       model);
-	controller->tx_path.ops = drv_intel_wifi_tx_ring_path_ops();
-	controller->tx_path.state = &controller->frame_ring;
 	stage = "lifecycle-lock";
 
 	/* Initializes the locks and the first epoch. */
@@ -700,6 +715,12 @@ iwifi_pci_attach(
 		spin_init(&controller->interrupt_lock, LOCK_RANK_DEVICE,
 			  "Intel Wi-Fi interrupt");
 		controller->hardware_epoch = 1U;
+	}
+
+	/* Chooses the transport, the transmit path and the interrupt kind. */
+	if (error == 0) {
+		stage = "transport";
+		error = iwifi_pci_transport_select(controller);
 	}
 
 	/* Acquires the PCI lease. */
@@ -1035,6 +1056,18 @@ iwifi_pci_profile(
 		controller->hardware_revision);
 	profile->rf_type = INTEL_WIFI_MMIO_RF_GF;
 	profile->upper_cpu_prph_base = controller->model->umac_prph_offset;
+
+	/*
+	 * Names the family of a first-generation device, its radio as read,
+	 * and the 8000 family's wait after the init-done request.
+	 */
+	if (controller->model->transport == INTEL_WIFI_TRANS_GEN1) {
+		profile->family = controller->model->family;
+		profile->rf_type = drv_intel_wifi_device_radio_type(
+			controller->radio_identity);
+		if (controller->model->family == INTEL_WIFI_FAMILY_8000)
+			profile->init_done_settle_us = IWIFI_8000_INIT_DONE_SETTLE_US;
+	}
 
 	/* Succeeded. */
 	return 0;
@@ -2477,11 +2510,11 @@ iwifi_pci_transport_bind(
 			&memory);
 	}
 
-	/* Allocates exactly one MSI-X vector. */
+	/* Allocates exactly one vector of the kind the transport uses. */
 	if (result == INTEL_WIFI_TRANSPORT_OK) {
 		count = 0U;
 		result = drv_pci_device_allocate_irqs(
-			controller->device, DRV_PCI_IRQ_ALLOW_MSIX, 1U, 1U,
+			controller->device, controller->irq_allow, 1U, 1U,
 			&controller->irq, &count);
 
 		/* Records what was allocated, even after a failure. */
@@ -2490,9 +2523,9 @@ iwifi_pci_transport_bind(
 			controller->irq_allocated = 1U;
 		}
 
-		/* Refuses anything but one MSI-X vector. */
+		/* Refuses anything but one vector of that kind. */
 		if (result == 0 &&
-		    (count != 1U || controller->irq.type != DRV_PCI_IRQ_MSIX)) {
+		    (count != 1U || controller->irq.type != controller->irq_type)) {
 			result = EIO;
 		}
 	}
@@ -6099,13 +6132,10 @@ iwifi_pci_open_locked(
 	struct wlan_station *station;
 	const char *stage;
 	unsigned long enabled;
-	int boot_result;
-	int runtime_result;
 	int step_result;
 	int coherent;
 	int cleanup_error;
 	int error;
-	int ltr_enabled;
 
 	/*
 	 * Finishes an earlier stopped epoch before publishing a fresh scan
@@ -6152,8 +6182,6 @@ iwifi_pci_open_locked(
 		dma_device = drv_pci_device_dma(controller->device);
 		kern_memset(&table, 0, sizeof(table));
 		kern_memset(&nvm, 0, sizeof(nvm));
-		boot_result = INTEL_WIFI_BOOT_OK;
-		runtime_result = INTEL_WIFI_RUNTIME_START_OK;
 		stage = "dma-coherency";
 
 		/* Requires coherent DMA. */
@@ -6166,175 +6194,16 @@ iwifi_pci_open_locked(
 				error = EIO;
 		}
 
-		/* Initializes the first-boot coordinator. */
+		/* Brings the firmware up the way the device's row says. */
 		if (error == 0) {
-			stage = "boot-init";
-			step_result = drv_intel_wifi_boot_init(
-				&controller->boot,
-				&iwifi_runtime_start_ops.boot,
-				controller, dma_device,
-				&controller->mmio,
-				&controller->trans,
-				controller->model,
-				(uint16_t)controller->hardware_revision,
-				controller->hardware_epoch);
-			if (step_result != INTEL_WIFI_BOOT_OK)
-				error = EIO;
-		}
-
-		/* Runs the first boot, which reads the NVM and stops. */
-		if (error == 0) {
-			stage = "firmware-boot";
-			controller->boot_initialized = 1U;
-			boot_result = drv_intel_wifi_boot_run(
-				&controller->boot, &nvm);
-			if (boot_result != INTEL_WIFI_BOOT_OK)
-				error = EIO;
-			controller->hardware_epoch =
-				controller->boot.generation;
-
-			/* Notes a reset that went on without the indication. */
-			if (boot_result == INTEL_WIFI_BOOT_OK &&
-			    controller->mmio.master_disable_timed_out) {
-				kern_logf("intel-wifi: master-disable "
-					   "indication "
-					   "timed out; PCI bus master disabled "
-					   "and reset "
-					   "completed\n");
-			}
-
-			/* Logs the coordinator's state after a failure. */
-			if (error != 0) {
-				kern_logf(
-					"intel-wifi: first boot failed "
-					"result=%d "
-					"last=%u state=%u generation=%u "
-					"files=%u dma=%u "
-					"exposed=%u hardware=%u transport=%u "
-					"alive=%u "
-					"pnvm=%u init=%u commands=%u nvm=%u\n",
-					boot_result,
-					controller->boot.last_error,
-					controller->boot.state,
-					controller->boot.generation,
-					controller->boot.files_loaded,
-					controller->boot.dma_prepared,
-					controller->boot.dma_exposed,
-					controller->boot.hardware_touched,
-					controller->boot.transport_bound,
-					controller->boot.alive_accepted,
-					controller->boot.pnvm_accepted,
-					controller->boot.init_accepted,
-					controller->boot.command_table_valid,
-					controller->boot.nvm_valid);
-			}
-
-			/* Logs the last event received before a failure. */
-			if (error != 0 &&
-			    controller->last_receive_length != 0U) {
-				kern_logf("intel-wifi: last rx length=%u "
-					   "opcode=%02x "
-					   "group=%02x index=%02x queue=%02x "
-					   "version=%u\n",
-					   (unsigned)controller
-						   ->last_receive_length,
-					   controller->last_receive_header[4U],
-					   controller->last_receive_header[5U],
-					   controller->last_receive_header[6U],
-					   controller->last_receive_header[7U],
-					   controller->last_receive_version);
-			}
-		}
-
-		/* Borrows the command-version table of the first boot. */
-		if (error == 0) {
-			stage = "command-table";
-			step_result = drv_intel_wifi_boot_command_table(
-				&controller->boot, &table);
-			if (step_result != INTEL_WIFI_BOOT_OK)
-				error = EIO;
-		}
-
-		/* Reads the LTR choice. */
-		ltr_enabled = 0;
-		if (error == 0) {
-			stage = "ltr";
-			error = iwifi_pci_ltr_enabled(controller, &ltr_enabled);
-		}
-
-		/* Initializes the operational start coordinator. */
-		if (error == 0) {
-			stage = "runtime-init";
-			step_result = drv_intel_wifi_runtime_start_init(
-				&controller->runtime_start,
-				&iwifi_runtime_start_ops, controller,
-				dma_device, &controller->mmio,
-				&controller->trans,
-				controller->model,
-				(uint16_t)controller->hardware_revision,
-				&table, &nvm,
-				ltr_enabled,
-				controller->hardware_epoch);
-			if (step_result != INTEL_WIFI_RUNTIME_START_OK)
-				error = EIO;
-		}
-
-		/* Starts the operational firmware. */
-		if (error == 0) {
-			/* Logs the coordinator's state after a failure. */
-			stage = "runtime-start";
-			controller->runtime_initialized = 1U;
-			runtime_result = drv_intel_wifi_runtime_start_run(
-				&controller->runtime_start);
-			if (runtime_result != INTEL_WIFI_RUNTIME_START_OK)
-				error = EIO;
-			controller->hardware_epoch =
-				controller->runtime_start.generation;
-			if (error != 0) {
-				kern_logf(
-					"intel-wifi: runtime start failed "
-					"result=%d "
-					"last=%u state=%u generation=%u "
-					"files=%u dma=%u "
-					"exposed=%u hardware=%u transport=%u "
-					"alive=%u "
-					"pnvm=%u init=%u profile=%u mcc=%u "
-					"nic=%u\n",
-					runtime_result,
-					controller->runtime_start.last_error,
-					controller->runtime_start.state,
-					controller->runtime_start.generation,
-					controller->runtime_start.files_loaded,
-					controller->runtime_start.dma_prepared,
-					controller->runtime_start.dma_exposed,
-					controller->runtime_start
-						.hardware_touched,
-					controller->runtime_start
-						.transport_bound,
-					controller->runtime_start
-						.alive_accepted,
-					controller->runtime_start.pnvm_accepted,
-					controller->runtime_start.init_accepted,
-					controller->runtime_start.profile_valid,
-					controller->runtime_start.mcc_valid,
-					controller->runtime_start.wake_held);
-			}
-
-			/* Logs the last event received before a failure. */
-			if (error != 0 &&
-			    controller->last_receive_length != 0U) {
-				kern_logf("intel-wifi: last runtime rx "
-					   "length=%u "
-					   "opcode=%02x group=%02x index=%02x "
-					   "queue=%02x "
-					   "version=%u\n",
-					   (unsigned)controller
-						   ->last_receive_length,
-					   controller->last_receive_header[4U],
-					   controller->last_receive_header[5U],
-					   controller->last_receive_header[6U],
-					   controller->last_receive_header[7U],
-					   controller->last_receive_version);
+			if (controller->model->boot_flow ==
+			    INTEL_WIFI_BOOT_SPLIT) {
+				error = iwifi_pci_firmware_start_split(
+					controller, dma_device, &stage);
+			} else {
+				error = iwifi_pci_firmware_start_unified(
+					controller, dma_device, &table, &nvm,
+					&stage);
 			}
 		}
 
@@ -6434,6 +6303,287 @@ iwifi_pci_open_locked(
 		return error;
 
 	/* Succeeded: the epoch runs and admission is open. */
+	return 0;
+}
+
+/*
+ * Brings up a device with one firmware image: a first boot that reads the
+ * NVM and stops, then the operational start.  The lifecycle mutex is held by
+ * the caller.  *stage names the step that failed.
+ */
+static int
+iwifi_pci_firmware_start_unified(
+	struct iwifi_pci_controller *controller,
+	struct drv_dma_device *dma_device,
+	struct intel_wifi_protocol_command_table *table,
+	struct intel_wifi_protocol_nvm *nvm,
+	const char **stage)
+{
+	int boot_result;
+	int runtime_result;
+	int step_result;
+	int error;
+	int ltr_enabled;
+
+	/* Starts with both coordinators succeeding and no LTR. */
+	boot_result = INTEL_WIFI_BOOT_OK;
+	runtime_result = INTEL_WIFI_RUNTIME_START_OK;
+	ltr_enabled = 0;
+	error = 0;
+
+	/* Initializes the first-boot coordinator. */
+	if (error == 0) {
+		*stage = "boot-init";
+		step_result = drv_intel_wifi_boot_init(
+			&controller->boot,
+			&iwifi_runtime_start_ops.boot,
+			controller, dma_device,
+			&controller->mmio,
+			&controller->trans,
+			controller->model,
+			(uint16_t)controller->hardware_revision,
+			controller->hardware_epoch);
+		if (step_result != INTEL_WIFI_BOOT_OK)
+			error = EIO;
+	}
+
+	/* Runs the first boot, which reads the NVM and stops. */
+	if (error == 0) {
+		*stage = "firmware-boot";
+		controller->boot_initialized = 1U;
+		boot_result = drv_intel_wifi_boot_run(
+			&controller->boot, nvm);
+		if (boot_result != INTEL_WIFI_BOOT_OK)
+			error = EIO;
+		controller->hardware_epoch =
+			controller->boot.generation;
+
+		/* Notes a reset that went on without the indication. */
+		if (boot_result == INTEL_WIFI_BOOT_OK &&
+		    controller->mmio.master_disable_timed_out) {
+			kern_logf("intel-wifi: master-disable "
+				   "indication "
+				   "timed out; PCI bus master disabled "
+				   "and reset "
+				   "completed\n");
+		}
+
+		/* Logs the coordinator's state after a failure. */
+		if (error != 0) {
+			kern_logf(
+				"intel-wifi: first boot failed "
+				"result=%d "
+				"last=%u state=%u generation=%u "
+				"files=%u dma=%u "
+				"exposed=%u hardware=%u transport=%u "
+				"alive=%u "
+				"pnvm=%u init=%u commands=%u nvm=%u\n",
+				boot_result,
+				controller->boot.last_error,
+				controller->boot.state,
+				controller->boot.generation,
+				controller->boot.files_loaded,
+				controller->boot.dma_prepared,
+				controller->boot.dma_exposed,
+				controller->boot.hardware_touched,
+				controller->boot.transport_bound,
+				controller->boot.alive_accepted,
+				controller->boot.pnvm_accepted,
+				controller->boot.init_accepted,
+				controller->boot.command_table_valid,
+				controller->boot.nvm_valid);
+		}
+
+		/* Logs the last event received before a failure. */
+		if (error != 0 &&
+		    controller->last_receive_length != 0U) {
+			kern_logf("intel-wifi: last rx length=%u "
+				   "opcode=%02x "
+				   "group=%02x index=%02x queue=%02x "
+				   "version=%u\n",
+				   (unsigned)controller
+					   ->last_receive_length,
+				   controller->last_receive_header[4U],
+				   controller->last_receive_header[5U],
+				   controller->last_receive_header[6U],
+				   controller->last_receive_header[7U],
+				   controller->last_receive_version);
+		}
+	}
+
+	/* Borrows the command-version table of the first boot. */
+	if (error == 0) {
+		*stage = "command-table";
+		step_result = drv_intel_wifi_boot_command_table(
+			&controller->boot, table);
+		if (step_result != INTEL_WIFI_BOOT_OK)
+			error = EIO;
+	}
+
+	/* Reads the LTR choice. */
+	if (error == 0) {
+		*stage = "ltr";
+		error = iwifi_pci_ltr_enabled(controller, &ltr_enabled);
+	}
+
+	/* Initializes the operational start coordinator. */
+	if (error == 0) {
+		*stage = "runtime-init";
+		step_result = drv_intel_wifi_runtime_start_init(
+			&controller->runtime_start,
+			&iwifi_runtime_start_ops, controller,
+			dma_device, &controller->mmio,
+			&controller->trans,
+			controller->model,
+			(uint16_t)controller->hardware_revision,
+			table, nvm,
+			ltr_enabled,
+			controller->hardware_epoch);
+		if (step_result != INTEL_WIFI_RUNTIME_START_OK)
+			error = EIO;
+	}
+
+	/* Starts the operational firmware. */
+	if (error == 0) {
+		/* Logs the coordinator's state after a failure. */
+		*stage = "runtime-start";
+		controller->runtime_initialized = 1U;
+		runtime_result = drv_intel_wifi_runtime_start_run(
+			&controller->runtime_start);
+		if (runtime_result != INTEL_WIFI_RUNTIME_START_OK)
+			error = EIO;
+		controller->hardware_epoch =
+			controller->runtime_start.generation;
+		if (error != 0) {
+			kern_logf(
+				"intel-wifi: runtime start failed "
+				"result=%d "
+				"last=%u state=%u generation=%u "
+				"files=%u dma=%u "
+				"exposed=%u hardware=%u transport=%u "
+				"alive=%u "
+				"pnvm=%u init=%u profile=%u mcc=%u "
+				"nic=%u\n",
+				runtime_result,
+				controller->runtime_start.last_error,
+				controller->runtime_start.state,
+				controller->runtime_start.generation,
+				controller->runtime_start.files_loaded,
+				controller->runtime_start.dma_prepared,
+				controller->runtime_start.dma_exposed,
+				controller->runtime_start
+					.hardware_touched,
+				controller->runtime_start
+					.transport_bound,
+				controller->runtime_start
+					.alive_accepted,
+				controller->runtime_start.pnvm_accepted,
+				controller->runtime_start.init_accepted,
+				controller->runtime_start.profile_valid,
+				controller->runtime_start.mcc_valid,
+				controller->runtime_start.wake_held);
+		}
+
+		/* Logs the last event received before a failure. */
+		if (error != 0 &&
+		    controller->last_receive_length != 0U) {
+			kern_logf("intel-wifi: last runtime rx "
+				   "length=%u "
+				   "opcode=%02x group=%02x index=%02x "
+				   "queue=%02x "
+				   "version=%u\n",
+				   (unsigned)controller
+					   ->last_receive_length,
+				   controller->last_receive_header[4U],
+				   controller->last_receive_header[5U],
+				   controller->last_receive_header[6U],
+				   controller->last_receive_header[7U],
+				   controller->last_receive_version);
+		}
+	}
+
+	/* Reports the first failure. */
+	return error;
+}
+
+/*
+ * Brings up a device with separate initialization and runtime images.  The
+ * lifecycle mutex is held by the caller.  *stage names the step that failed.
+ *
+ * The two-image coordinator cannot bring a device up yet, so the open fails
+ * as unsupported without touching the device.
+ */
+static int
+iwifi_pci_firmware_start_split(
+	struct iwifi_pci_controller *controller,
+	struct drv_dma_device *dma_device,
+	const char **stage)
+{
+	int result;
+
+	/* Prepares the two-image coordinator. */
+	*stage = "boot-split-init";
+	result = drv_intel_wifi_boot_split_init(
+		&controller->boot_split, dma_device, &controller->trans,
+		controller->model, controller->hardware_epoch);
+	if (result != INTEL_WIFI_BOOT_SPLIT_OK)
+		return EIO;
+
+	/* Runs both images and takes the epoch the run used. */
+	*stage = "boot-split";
+	result = drv_intel_wifi_boot_split_run(&controller->boot_split);
+	controller->hardware_epoch = controller->boot_split.generation;
+	if (result == INTEL_WIFI_BOOT_SPLIT_UNSUPPORTED)
+		return ENOTSUP;
+	if (result != INTEL_WIFI_BOOT_SPLIT_OK)
+		return EIO;
+
+	/* Succeeded: the runtime image runs. */
+	return 0;
+}
+
+/*
+ * Chooses the transport, the data transmit path and the interrupt kind of the
+ * controller's device row.
+ *
+ * The AX210 generation runs on one MSI-X vector and the first generation on
+ * one MSI vector; both keep their transport state in the controller.
+ */
+static int
+iwifi_pci_transport_select(
+	struct iwifi_pci_controller *controller)
+{
+	const struct intel_wifi_device *model;
+	int result;
+
+	/* The first generation: its transport, data queues and MSI. */
+	model = controller->model;
+	if (model->transport == INTEL_WIFI_TRANS_GEN1) {
+		result = drv_intel_wifi_trans_gen1_init(
+			&controller->trans_gen1, &controller->mmio, model);
+		if (result != INTEL_WIFI_TRANS_OK)
+			return EINVAL;
+		drv_intel_wifi_trans_gen1_bind(&controller->trans,
+					       &controller->trans_gen1, model);
+		controller->tx_path.ops =
+			drv_intel_wifi_trans_gen1_tx_path_ops();
+		controller->tx_path.state = &controller->trans_gen1;
+		controller->irq_allow = DRV_PCI_IRQ_ALLOW_MSI;
+		controller->irq_type = DRV_PCI_IRQ_MSI;
+		return 0;
+	}
+
+	/* Refuses a row of a transport the driver does not have. */
+	if (model->transport != INTEL_WIFI_TRANS_GEN2)
+		return ENODEV;
+
+	/* The AX210 generation: its transport, data ring and MSI-X. */
+	drv_intel_wifi_trans_gen2_bind(&controller->trans, &controller->transport,
+				       model);
+	controller->tx_path.ops = drv_intel_wifi_tx_ring_path_ops();
+	controller->tx_path.state = &controller->frame_ring;
+	controller->irq_allow = DRV_PCI_IRQ_ALLOW_MSIX;
+	controller->irq_type = DRV_PCI_IRQ_MSIX;
 	return 0;
 }
 
