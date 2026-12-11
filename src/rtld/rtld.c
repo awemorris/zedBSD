@@ -2581,12 +2581,17 @@ static_tls_place(
 
 	/*
 	 * Variant II counts downwards from the thread pointer, so a
-	 * block ends at its own offset and the rounding that aligns
-	 * it belongs below, not above.
+	 * block ends at its own offset and the padding belongs below,
+	 * not above.  The padding puts the block's start at the
+	 * segment's p_vaddr modulo its alignment, as the linker's
+	 * initial-exec displacement does (-(memsz + ((-p_vaddr - memsz)
+	 * & (align - 1)))); an aligned p_vaddr gives a plain round-up.
 	 */
 	offset += module->memory_size;
-	offset = (offset + module->alignment - 1U) &
-		 ~(uintptr_t)(module->alignment - 1U);
+	offset += ((uintptr_t)0 - module->address_offset - offset) &
+		  (uintptr_t)(module->alignment - 1U);
+	if (offset > KERN_TLS_MEMORY_MAX)
+		rtld_fatal("static TLS area is too large");
 	module->static_offset = (size_t)offset;
 	module->is_static = 1;
 
