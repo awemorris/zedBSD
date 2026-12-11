@@ -23,6 +23,12 @@
  * status to say ready or report a failure.  The firmware's licence forbids
  * disassembly: a failure is diagnosed from the status register and the
  * GuC's log alone.
+ *
+ * The load the GT runs with gets the full ADS: the GT's engines and their
+ * mapping, the workarounds of its IP, and capture lists without registers;
+ * the golden contexts are not recorded yet.  After it the GuC's interrupt
+ * is unmasked, the command transport is turned on and checked with one
+ * request that is answered through it.
  */
 
 #include "xe.h"
@@ -49,7 +55,10 @@
 
 static int xe_guc_wopcm(struct xe_gt *gt);
 static int xe_guc_objects(struct xe_gt *gt);
+static uint32_t xe_guc_doorbells(struct xe_gt *gt);
 static void xe_guc_build_ads(struct xe_gt *gt);
+static int xe_guc_build_full_ads(struct xe_gt *gt);
+static int xe_guc_check_transport(struct xe_gt *gt);
 static void xe_guc_params(struct xe_gt *gt, int minimal);
 static int xe_guc_load(struct xe_gt *gt, int minimal);
 static int xe_guc_transfer(struct xe_gt *gt);
@@ -193,12 +202,27 @@ drv_xe_guc_start(
 	if (error != 0)
 		return error;
 
-	/* Loads the GuC the GT runs with. */
+	/* Loads the GuC the GT runs with, given the GT's engines. */
+	error = xe_guc_build_full_ads(gt);
+	if (error != 0)
+		return error;
+
 	error = xe_guc_load(gt, 0);
 	if (error != 0)
 		return error;
 
-	/* Succeeded: the GuC runs. */
+	/* Lets the GuC interrupt the host, then turns the command transport on. */
+	drv_xe_irq_guc_enable(gt);
+	error = drv_xe_ct_enable(gt);
+	if (error != 0)
+		return error;
+
+	/* Checks that a request through the transport is answered through it. */
+	error = xe_guc_check_transport(gt);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the GuC runs and answers through its transport. */
 	return 0;
 }
 
@@ -214,6 +238,9 @@ drv_xe_guc_halt(
 	/* A GuC that runs nothing needs no reset. */
 	if (gt->guc.loaded == 0U)
 		return;
+
+	/* No sender may write to the transport of a GuC about to stop. */
+	drv_xe_ct_halt(gt);
 
 	/* Resets the GuC with its GT awake; a GT that does not wake keeps it running. */
 	error = drv_xe_gt_wake(gt, XE_WAKE_GT);
@@ -244,7 +271,8 @@ drv_xe_guc_stop(
 		return;
 	}
 
-	/* Gives the objects back. */
+	/* Stops the receiver and gives the transport and the objects back. */
+	drv_xe_ct_fini(gt);
 	drv_xe_object_destroy(device, &gt->guc.hwconfig);
 	drv_xe_object_destroy(device, &gt->guc.log);
 	drv_xe_object_destroy(device, &gt->guc.ads);
@@ -456,8 +484,15 @@ xe_guc_wopcm(
 }
 
 /*
- * Makes and binds the GuC's ADS and log, once: their GGTT addresses go into
- * the load parameters, so they stay for the GT's lifetime.
+ * Makes and binds the GuC's ADS, log and command transport, once: their
+ * GGTT addresses go into the load parameters and the GuC's configuration,
+ * so they stay for the GT's lifetime.
+ *
+ * The ADS describes the GT's engines less the security engine: its
+ * firmware is not loaded, so the GuC is not given the engine.
+ *
+ * Procedure referenced: Linux 6.18.67 drivers/gpu/drm/xe/xe_hw_engine.c
+ * (check_gsc_availability()).
  */
 static int
 xe_guc_objects(
@@ -465,8 +500,9 @@ xe_guc_objects(
 {
 	struct xe_device *device;
 	struct xe_guc *guc;
+	uint32_t masks[XE_ADS_CLASSES];
 	unsigned cached;
-	uint64_t private_bytes;
+	unsigned engines;
 	int error;
 
 	device = gt->device;
@@ -477,10 +513,15 @@ xe_guc_objects(
 	if (guc->ads.allocated != 0U)
 		return 0;
 
-	/* The ADS: its fixed part, then the private data the image asks for, page aligned. */
-	guc->ads_private_offset = (XE_ADS_FIXED_BYTES + XE_PAGE_BYTES - 1U) & ~(XE_PAGE_BYTES - 1U);
-	private_bytes = ((uint64_t)device->guc_image.info.private_data_bytes + XE_PAGE_BYTES - 1U) & ~((uint64_t)XE_PAGE_BYTES - 1U);
-	error = drv_xe_object_create(device, guc->ads_private_offset + private_bytes, &guc->ads);
+	/* The engines the ADS describes, and where its parts go for them and the image's private data. */
+	guc->ads_engines = gt->engine_mask & ~XE_ENGINE_BIT(XE_ENGINE_SECURITY0);
+	engines = drv_xe_ads_engine_masks(guc->ads_engines, masks);
+	error = drv_xe_ads_layout(engines, device->guc_image.info.private_data_bytes, &guc->ads_layout);
+	if (error != 0)
+		return error;
+
+	/* The ADS object, as large as its layout. */
+	error = drv_xe_object_create(device, guc->ads_layout.bytes, &guc->ads);
 	if (error != 0)
 		return error;
 
@@ -499,8 +540,30 @@ xe_guc_objects(
 	if (error != 0)
 		return error;
 
+	/* The command transport's rings and its receiver thread. */
+	error = drv_xe_ct_init(gt);
+	if (error != 0)
+		return error;
+
 	/* Succeeded: the GuC's objects are in the GGTT. */
 	return 0;
+}
+
+/*
+ * Reads how many doorbells each SQIDI of the GT has; the GT reports them
+ * less one.  The GT domain must be awake.
+ */
+static uint32_t
+xe_guc_doorbells(
+	struct xe_gt *gt)
+{
+	uint32_t value;
+
+	/* Reads the register that holds the count. */
+	value = drv_xe_mmio_read32(&gt->mmio, XE_REG_DOORBELLS);
+
+	/* The count's field, plus the one the GT leaves out. */
+	return ((value >> XE_DOORBELLS_PER_SQIDI_SHIFT) & XE_DOORBELLS_PER_SQIDI_MASK) + 1U;
 }
 
 /* Writes the minimal ADS: no engines, the policies, and the doorbells of the GT. */
@@ -513,16 +576,115 @@ xe_guc_build_ads(
 
 	guc = &gt->guc;
 
-	/* The doorbells each SQIDI has, as the GT reports them less one. */
-	doorbells = drv_xe_mmio_read32(&gt->mmio, XE_REG_DOORBELLS);
-	doorbells = ((doorbells >> XE_DOORBELLS_PER_SQIDI_SHIFT) & XE_DOORBELLS_PER_SQIDI_MASK) + 1U;
+	/* The doorbells each SQIDI has. */
+	doorbells = xe_guc_doorbells(gt);
 
 	/* Writes the blob at the ADS's GGTT address. */
 	drv_xe_ads_build_minimal(guc->ads.buffer.address,
 				 (size_t)guc->ads.bytes,
 				 (uint32_t)guc->ads.ggtt_address,
-				 guc->ads_private_offset,
+				 guc->ads_layout.private_data,
 				 doorbells);
+}
+
+/*
+ * Writes the full ADS the GT runs with: its engines, the doorbells, and
+ * the workarounds of its IP that the image's release knows.
+ *
+ * Procedure referenced: Linux 6.18.67 drivers/gpu/drm/xe/xe_guc.c
+ * (xe_guc_upload(): the full ADS before the load) and
+ * drivers/gpu/drm/xe/xe_guc_ads.c (xe_guc_ads_populate()).
+ */
+static int
+xe_guc_build_full_ads(
+	struct xe_gt *gt)
+{
+	const struct xe_guc_image_info *info;
+	struct xe_ads_config config;
+	struct xe_guc *guc;
+	int error;
+
+	guc = &gt->guc;
+	info = &gt->device->guc_image.info;
+
+	/* The engines by GuC class, the doorbells, and the release the workarounds are weighed against. */
+	(void)drv_xe_ads_engine_masks(guc->ads_engines, config.engine_masks);
+	config.doorbells = xe_guc_doorbells(gt);
+	config.release = ((uint32_t)info->major << 16) | ((uint32_t)info->minor << 8) | info->patch;
+
+	/* The workarounds of the GT's IP. */
+	config.workarounds = NULL;
+	config.workaround_count = 0U;
+	if (gt->graphics != NULL) {
+		config.workarounds = gt->graphics->guc_workarounds;
+		config.workaround_count = gt->graphics->guc_workaround_count;
+	} else if (gt->media != NULL) {
+		config.workarounds = gt->media->guc_workarounds;
+		config.workaround_count = gt->media->guc_workaround_count;
+	}
+
+	/* Writes the blob at the ADS's GGTT address. */
+	error = drv_xe_ads_build_full(guc->ads.buffer.address,
+				      (size_t)guc->ads.bytes,
+				      (uint32_t)guc->ads.ggtt_address,
+				      &guc->ads_layout,
+				      &config);
+	if (error != 0) {
+		kern_logf("xe: %s GT: the full ADS could not be built: %d\n", gt->name, error);
+		return error;
+	}
+
+	/* Succeeded: the ADS describes the GT. */
+	return 0;
+}
+
+/*
+ * Asks the GuC, through the command transport, for the size of its
+ * hardware configuration table, a request with no effect, and reports the
+ * answer and whether its interrupt came.  A refusal still shows the
+ * transport works both ways; no reply at all means it does not.
+ */
+static int
+xe_guc_check_transport(
+	struct xe_gt *gt)
+{
+	struct xe_ct *ct;
+	uint32_t request[3];
+	uint32_t size;
+	int error;
+
+	ct = &gt->guc.ct;
+
+	/* The table's size: an address and size of zero. */
+	request[0] = 0U;
+	request[1] = 0U;
+	request[2] = 0U;
+	error = drv_xe_ct_request(gt, XE_GUC_ACTION_READ_HWCONFIG, request, 3U, &size);
+
+	/* A refusal came back through the transport, so the transport works. */
+	if (error == ENXIO) {
+		kern_logf("xe: %s GT: command transport on: the GuC answered (with a refusal); %llu interrupts\n",
+		    gt->name,
+		    (unsigned long long)ct->interrupts);
+		return 0;
+	}
+
+	/* No answer: the transport does not work. */
+	if (error != 0) {
+		kern_logf("xe: %s GT: the command transport does not answer: %d (%llu interrupts)\n",
+		    gt->name,
+		    error,
+		    (unsigned long long)ct->interrupts);
+		return error;
+	}
+
+	kern_logf("xe: %s GT: command transport on: hardware configuration of %u bytes; %llu interrupts\n",
+	    gt->name,
+	    (unsigned)size,
+	    (unsigned long long)ct->interrupts);
+
+	/* Succeeded: the GuC answered through the transport. */
+	return 0;
 }
 
 /*

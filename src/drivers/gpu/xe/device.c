@@ -299,6 +299,10 @@ drv_xe_device_stop(
 
 	spin_unlock_irqrestore(&xe_start_registry.lock, enabled);
 
+	/* Turns the device's interrupts off and gives the message back. */
+	if (device->irq_allocated != 0U)
+		drv_xe_irq_uninstall(device);
+
 	/* Stops each GT's GuC before the memory it reads goes away, then the image it loaded. */
 	for (index = 0U; index < XE_GT_COUNT; index++) {
 		if (device->gts[index].present != 0U)
@@ -615,7 +619,8 @@ xe_attach_settled_locked(
 /*
  * Brings the device up as far as the driver can: the register block, the
  * IP versions, the interrupts turned off, each GT's wake domain, fuses and
- * steering, the device's memory, then each GT's GuC.  A step that fails names itself in device->stage;
+ * steering, the device's memory, the device's interrupt, then each GT's
+ * GuC and its command transport.  A step that fails names itself in device->stage;
  * what the steps before it took is given back by the device stop.
  */
 static int
@@ -653,6 +658,12 @@ xe_device_start(
 
 	/* Sets up the stolen memory, the memory attributes and the GGTT, and lets the GPU master the bus. */
 	error = xe_start_memory(device);
+	if (error != 0)
+		return error;
+
+	/* Takes the device's interrupt, with every source still masked. */
+	device->stage = "interrupt_install";
+	error = drv_xe_irq_install(device);
 	if (error != 0)
 		return error;
 

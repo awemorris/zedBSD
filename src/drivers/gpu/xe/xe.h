@@ -30,6 +30,7 @@
 #include <drivers/generic/dma.h>
 #include <drivers/pci/pci.h>
 #include <kern/lock.h>
+#include <kern/waitq.h>
 
 #include <stddef.h>
 #include <stdint.h>
@@ -204,10 +205,93 @@ struct xe_guc_image {
 	unsigned ready;
 };
 
+struct thread;
+
 /*
- * A GT's GuC: its WOPCM part, the objects it reads (its ADS, its log, and on
- * the primary GT the hardware configuration table it wrote), the load
- * parameters of the last load and the status it ended with.
+ * A sender waiting for the GuC's reply to one request.
+ *
+ * It lives on the sender's stack and is linked into its transport's
+ * waiters only while the sender waits; the transport's lock guards the
+ * link and every field the reply fills in.  answered is set once a final
+ * reply (success, failure or retry) came; busy once the GuC said it needs
+ * longer, which gives the sender a new wait; canceled once the transport
+ * was halted or broken under it.  A waiter that is answered or canceled is
+ * no longer linked.
+ */
+struct xe_ct_waiter {
+	struct xe_ct_waiter *next;
+	unsigned fence;
+	unsigned answered;
+	unsigned busy;
+	unsigned canceled;
+	unsigned type;
+	uint32_t data;
+	uint32_t error;
+	uint32_t hint;
+};
+
+/*
+ * A GT's command transport with its GuC: one object holding the two rings
+ * and their descriptors, the sending side, the waiting senders and the
+ * receiver thread that reads what the GuC writes.
+ *
+ * It lives in its GT's GuC.  The send lock serializes the writers of the
+ * host-to-GuC ring and the fence count; the receive lock serializes the
+ * receiver's reading of the GuC-to-host ring with the ring's reset.  The
+ * lock (taken with interrupts off, also by the interrupt handler) guards
+ * the waiters, the state flags and the receiver's wake-up.  The receiver
+ * never sends and never takes the send lock, so a sender waiting for a
+ * reply cannot block the reply.  Lock order: send lock, then the lock;
+ * receive lock, then the lock.
+ */
+struct xe_ct {
+	struct xe_object object;
+	unsigned initialized;
+
+	/* The sending side: the ring's tail as the driver last wrote it, and the next fence. */
+	struct mutex send_lock;
+	uint32_t send_tail;
+	unsigned next_fence;
+
+	/*
+	 * enabled: the GuC takes messages; set once the transport is on,
+	 * cleared when the GuC is halted.  broken: a ring was found
+	 * overwritten; nothing is sent until the transport is turned on again.
+	 */
+	struct spinlock lock;
+	unsigned enabled;
+	unsigned broken;
+	struct xe_ct_waiter *waiters;
+	struct wait_queue reply_queue;
+
+	/* The receiving side: the ring's head as the driver last read it, and the message read. */
+	struct mutex receive_lock;
+	uint32_t receive_head;
+	uint32_t message[XE_CT_MESSAGE_WORDS];
+
+	/*
+	 * The receiver thread.  receive_pending is set by the interrupt and
+	 * cleared by the receiver before it reads; receiver_stop asks it to
+	 * leave; receiver_running is cleared when it has left.
+	 */
+	struct thread *receiver;
+	struct wait_queue receive_queue;
+	unsigned receive_pending;
+	unsigned receiver_stop;
+	unsigned receiver_running;
+
+	/* What the transport has seen, for its report. */
+	uint64_t interrupts;
+	uint64_t replies;
+	uint64_t events;
+	uint64_t strays;
+};
+
+/*
+ * A GT's GuC: its WOPCM part, the objects it reads (its ADS with the layout
+ * of its parts and the engines it describes, its log, and on the primary
+ * GT the hardware configuration table it wrote), the load parameters of
+ * the last load, the status it ended with, and its command transport.
  *
  * It lives in its GT.  loaded is nonzero while the GuC runs an image, which
  * a stop resets before the objects are given back.
@@ -217,13 +301,15 @@ struct xe_guc {
 	uint32_t wopcm_bytes;
 	unsigned wopcm_was_locked;
 	struct xe_object ads;
-	uint32_t ads_private_offset;
+	struct xe_ads_layout ads_layout;
+	uint64_t ads_engines;
 	struct xe_object log;
 	struct xe_object hwconfig;
 	uint32_t hwconfig_bytes;
 	uint32_t params[XE_GUC_PARAM_COUNT];
 	uint32_t status;
 	unsigned loaded;
+	struct xe_ct ct;
 };
 
 /*
@@ -293,8 +379,24 @@ struct xe_device {
 	struct xe_ip_version display_version;
 	const struct xe_display_ip *display;
 
-	/* Serializes the interrupt summary registers both GTs share. */
+	/*
+	 * Serializes the interrupt summary registers both GTs share, and
+	 * interrupts_on: nonzero while the handler may turn the tile master
+	 * back on.
+	 */
 	struct spinlock interrupt_lock;
+	unsigned interrupts_on;
+
+	/* The device's one message interrupt, the handler's cookie, and what is held of them. */
+	struct drv_pci_irq irq;
+	unsigned irq_count;
+	void *irq_cookie;
+	unsigned irq_allocated;
+	unsigned irq_established;
+
+	/* Interrupts the handler served, and identities it found that name no GuC. */
+	uint64_t irq_served;
+	uint64_t irq_strays;
 
 	/* The stolen memory, the GGTT and the kernel's objects. */
 	struct xe_memory memory;
@@ -599,5 +701,97 @@ drv_xe_guc_message(
 void
 drv_xe_irq_reset(
 	struct xe_device *device);
+
+/*
+ * Takes the device's message interrupt, attaches the handler and turns the
+ * tile master on (irq.c).  Every source stays masked until its owner
+ * unmasks it.
+ */
+int
+drv_xe_irq_install(
+	struct xe_device *device);
+
+/*
+ * Turns every source and the masters off and gives the interrupt back
+ * (irq.c).
+ */
+void
+drv_xe_irq_uninstall(
+	struct xe_device *device);
+
+/*
+ * Lets a GT's GuC interrupt the host when it writes to its GuC-to-host
+ * ring (irq.c).
+ */
+void
+drv_xe_irq_guc_enable(
+	struct xe_gt *gt);
+
+/*
+ * Makes a GT's command transport: its object and its receiver thread
+ * (ct.c).  Done once; the transport is turned on by drv_xe_ct_enable().
+ */
+int
+drv_xe_ct_init(
+	struct xe_gt *gt);
+
+/*
+ * Turns a GT's command transport on with its freshly loaded GuC: empty
+ * rings, their addresses given through the message registers (ct.c).  The
+ * GT domain must be awake.
+ */
+int
+drv_xe_ct_enable(
+	struct xe_gt *gt);
+
+/*
+ * Marks a GT's command transport off, as its GuC is about to stop: no
+ * message is sent any more and every waiting sender is failed (ct.c).
+ */
+void
+drv_xe_ct_halt(
+	struct xe_gt *gt);
+
+/*
+ * Turns a GT's command transport off, stops its receiver thread and gives
+ * its object back (ct.c).  The GuC must no longer run.
+ */
+void
+drv_xe_ct_fini(
+	struct xe_gt *gt);
+
+/*
+ * Sends a request to a GT's GuC through the command transport and waits
+ * for its reply (ct.c).  Sleeps.  Returns 0 with the reply's data, ENXIO
+ * for a request the GuC refused, ETIMEDOUT, ENODEV while the transport is
+ * off, or EPIPE once a ring was found overwritten.
+ */
+int
+drv_xe_ct_request(
+	struct xe_gt *gt,
+	unsigned action,
+	const uint32_t *payload,
+	unsigned words,
+	uint32_t *data);
+
+/*
+ * Sends a request to a GT's GuC through the command transport without
+ * waiting for a reply; the GuC answers only a failure, which the receiver
+ * reports (ct.c).  Sleeps while the ring is full.
+ */
+int
+drv_xe_ct_post(
+	struct xe_gt *gt,
+	unsigned action,
+	const uint32_t *payload,
+	unsigned words);
+
+/*
+ * Wakes a GT's receiver thread: its GuC wrote to the GuC-to-host ring
+ * (ct.c).  Called from the interrupt handler.
+ */
+void
+drv_xe_ct_interrupt(
+	struct xe_gt *gt);
 
 #endif
