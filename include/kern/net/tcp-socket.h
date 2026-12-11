@@ -58,6 +58,20 @@ enum tcp_state {
 #endif
 #define TCP_SEND_QUEUE_MAX ((unsigned)CONFIG_TCP_SEND_QUEUE_MAX)
 
+/*
+ * A test image's kernel (CONFIG_TCP_TEST_LOSS) has TCP drop its own
+ * segments by the rule net.tcp.test_loss sets, to test loss recovery where
+ * the network loses nothing; any other kernel has no such code.
+ */
+#ifndef CONFIG_TCP_TEST_LOSS
+#define CONFIG_TCP_TEST_LOSS 0
+#endif
+
+/* The loss detection timers a connection arms one at a time (loss_timer): none, the tail loss probe, RACK's reordering timer. */
+#define TCP_LOSS_TIMER_NONE	0U
+#define TCP_LOSS_TIMER_TLP	1U
+#define TCP_LOSS_TIMER_RACK	2U
+
 /* The congestion controls a connection may use: RFC 5681's (NewReno, RFC 6582) and CUBIC (RFC 9438). */
 #define TCP_CC_RENO	0U
 #define TCP_CC_CUBIC	1U
@@ -123,6 +137,13 @@ struct tcp_pending {
 	 * one was lost too.
 	 */
 	uint16_t resend_order;
+	/*
+	 * The segment went more than once, by any resend (Karn's rule: its
+	 * acknowledgement gives no round-trip sample), and when it last went,
+	 * on the TCP clock in microseconds modulo 2^32 (tcp.c's tcp_now_us).
+	 */
+	uint8_t retransmitted;
+	uint32_t sent_us;
 };
 
 /*
@@ -156,6 +177,17 @@ struct tcp_counters {
 	uint64_t out_of_order_kept;
 	uint64_t receive_refused;
 	uint64_t fast_retransmits;
+	uint64_t tlp_probes;
+	uint64_t tlp_repairs;
+	uint64_t rack_lost;
+	uint64_t sack_recoveries;
+	uint64_t undo_events;
+	uint64_t spurious_rtos;
+	uint64_t dsacks_in;
+	uint64_t hystart_exits;
+	uint64_t pacing_waits;
+	uint64_t paws_drops;
+	uint64_t pmtu_changes;
 };
 
 struct tcp_socket {
@@ -432,11 +464,9 @@ struct tcp_socket {
 	 * retransmit_immediate marks a deadline set to now for an immediate
 	 * resend (recovery, a reopened window), which does not double.
 	 *
-	 * One segment at a time is timed: while rtt_timing is set, the one
-	 * ending at rtt_sequence, handed to the device at tick rtt_start; it
-	 * is in the ring and marked sent.  A resend by the timer stops the
-	 * timing (Karn), as do the segment going unsent again or taken back
-	 * and the ring's reset; the next segment sent starts it again.
+	 * Every acknowledgement that retires segments none of which went more
+	 * than once gives a sample: the time since the oldest of them went
+	 * (struct tcp_pending's sent_us), in microseconds, as Linux takes it.
 	 * syn_timed_out is set when the timer resent the SYN (or SYN-ACK), or
 	 * a repeated SYN had the SYN-ACK sent again: the handshake then gives
 	 * no sample and the data starts with three seconds.
@@ -447,18 +477,18 @@ struct tcp_socket {
 	uint64_t rto;
 	unsigned rto_backoff;
 	unsigned retransmit_immediate;
-	unsigned rtt_timing;
-	uint32_t rtt_sequence;
-	uint64_t rtt_start;
 	unsigned syn_timed_out;
 	/*
-	 * The tail loss probe (RFC 8985 section 7): tlp_deadline is the probe
-	 * timeout (PTO), armed while a flight is out and no loss is being
-	 * recovered, 0 for none.  tlp_out says a probe went and its outcome is
-	 * not known yet: tlp_high is the end of what was sent when it went,
-	 * and tlp_start and tlp_end the data it sent again.
+	 * The loss detection timer (RFC 8985): loss_deadline is when it fires
+	 * (0: not armed) and loss_timer which timer it is (TCP_LOSS_TIMER_*,
+	 * the tail loss probe's timeout or RACK's reordering timer; one at a
+	 * time, apart from the retransmission timeout).  tlp_out says a probe
+	 * went and its outcome is not known yet: tlp_high is the end of what
+	 * was sent when it went, and tlp_start and tlp_end the data it sent
+	 * again.
 	 */
-	uint64_t tlp_deadline;
+	uint64_t loss_deadline;
+	unsigned loss_timer;
 	uint32_t tlp_high;
 	uint32_t tlp_start;
 	uint32_t tlp_end;
@@ -578,6 +608,16 @@ tcp_stats_copy(
 	size_t capacity,
 	size_t *needed,
 	int superuser);
+#if CONFIG_TCP_TEST_LOSS
+struct tcp_test_loss;
+
+void
+tcp_test_loss_get(
+	struct tcp_test_loss *rule);
+int
+tcp_test_loss_set(
+	const struct tcp_test_loss *rule);
+#endif
 const char *
 tcp_cc_name(
 	unsigned cc);

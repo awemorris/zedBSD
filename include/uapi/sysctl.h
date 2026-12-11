@@ -299,8 +299,60 @@ _Static_assert(sizeof(struct gpu_telemetry_entry) == 88U,
 #define NET_TCP			2
 #define NET_TCP_CONGESTION	1
 
-/* The version of the net.tcpstats layout (2: the congestion control's fields at the end of an entry). */
-#define TCP_STATS_VERSION	2U
+/*
+ * net.tcp.test_loss: in a kernel built with CONFIG_TCP_TEST_LOSS only (a
+ * test image's configuration), the rule by which TCP drops its own
+ * segments to test loss recovery (struct tcp_test_loss).  Writing sets the
+ * rule (superuser), reading gives it with the drops so far.  Other kernels
+ * do not have the name.
+ */
+#define NET_TCP_TEST_LOSS	2
+
+/* What a test loss rule drops: nothing, data segments going out, or pure acknowledgements coming in. */
+#define TCP_TEST_LOSS_OFF	0U
+#define TCP_TEST_LOSS_OUT	1U
+#define TCP_TEST_LOSS_IN	2U
+
+/*
+ * Which of them: every Nth (every); the last data segment of a flight,
+ * sent with nothing queued behind it, the first time it goes (count of
+ * them, every Nth of them); or count segments in a row from the start-th
+ * of the rule (counted from 1).
+ */
+#define TCP_TEST_LOSS_EVERY	0U
+#define TCP_TEST_LOSS_TAIL	1U
+#define TCP_TEST_LOSS_RUN	2U
+
+/* The version of struct tcp_test_loss. */
+#define TCP_TEST_LOSS_VERSION	1U
+
+/*
+ * A test loss rule.  port, when not 0, limits it to connections with that
+ * local or remote port.  count bounds the drops (0: no bound).  seen and
+ * dropped are what the rule has counted and dropped since it was set (read
+ * only).
+ */
+struct tcp_test_loss {
+	uint32_t version;
+	uint32_t direction;
+	uint32_t pattern;
+	uint32_t port;
+	uint32_t every;
+	uint32_t start;
+	uint32_t count;
+	uint32_t reserved;
+	uint64_t seen;
+	uint64_t dropped;
+};
+
+_Static_assert(sizeof(struct tcp_test_loss) == 48U,
+    "net.tcp.test_loss ABI must be identical on ILP32 and LP64");
+
+/*
+ * The version of the net.tcpstats layout (2: the congestion control's
+ * fields at the end of an entry; 3: the loss recovery counts after them).
+ */
+#define TCP_STATS_VERSION	3U
 
 /* The address family of an entry: its addresses are IPv4 (4 bytes) or IPv6 (16). */
 #define TCP_STATS_FAMILY_INET	4U
@@ -324,6 +376,12 @@ _Static_assert(sizeof(struct gpu_telemetry_entry) == 88U,
  * control: TCP_STATS_CC_*).
  */
 #define TCP_STATS_HAVE_CC	0x00000040U
+/*
+ * The loss recovery counts at the end of an entry are kept (version 3):
+ * tlp_probes to pmtu_changes.  A count of a part of TCP the kernel does not
+ * have yet stays 0.
+ */
+#define TCP_STATS_HAVE_RECOVERY	0x00000080U
 
 /* The congestion control of an entry (cc): RFC 5681's (NewReno) or CUBIC (RFC 9438). */
 #define TCP_STATS_CC_RENO	0U
@@ -420,6 +478,16 @@ struct tcp_stats_header {
  * With TCP_STATS_HAVE_CC: the congestion control (cc, TCP_STATS_CC_*);
  * CUBIC's window before the last loss in KiB and its K in milliseconds
  * (0 for Reno); and cwnd_state (TCP_STATS_CWND_*).
+ *
+ * With TCP_STATS_HAVE_RECOVERY: tail loss probes sent (tlp_probes) and
+ * those that repaired a loss (tlp_repairs); segments RACK marked lost
+ * (rack_lost); recoveries started by the SACK scoreboard or RACK rather
+ * than three duplicate acknowledgements (sack_recoveries); window cuts
+ * undone because the resends were needless (undo_events); timeouts F-RTO
+ * found spurious (spurious_rtos); D-SACK blocks received (dsacks_in);
+ * slow starts HyStart++ ended (hystart_exits); sends pacing held back
+ * (pacing_waits); segments PAWS dropped (paws_drops); and changes of the
+ * segment size for the path MTU (pmtu_changes).
  */
 struct tcp_stats_entry {
 	uint32_t family;
@@ -477,11 +545,22 @@ struct tcp_stats_entry {
 	uint32_t cubic_w_max_kb;
 	uint32_t cubic_k_ms;
 	uint32_t cwnd_state;
+	uint64_t tlp_probes;
+	uint64_t tlp_repairs;
+	uint64_t rack_lost;
+	uint64_t sack_recoveries;
+	uint64_t undo_events;
+	uint64_t spurious_rtos;
+	uint64_t dsacks_in;
+	uint64_t hystart_exits;
+	uint64_t pacing_waits;
+	uint64_t paws_drops;
+	uint64_t pmtu_changes;
 };
 
 _Static_assert(sizeof(struct tcp_stats_header) == 72U,
     "net.tcpstats header ABI must be identical on ILP32 and LP64");
-_Static_assert(sizeof(struct tcp_stats_entry) == 328U,
+_Static_assert(sizeof(struct tcp_stats_entry) == 416U,
     "net.tcpstats entry ABI must be identical on ILP32 and LP64");
 
 /* Firmware RAM and actually managed RAM are distinct. */

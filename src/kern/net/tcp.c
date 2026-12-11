@@ -600,6 +600,18 @@ static const char *const tcp_cc_names[TCP_CC_COUNT] = { "reno", "cubic" };
 static struct tcp_socket *tcp_ack_head;
 static struct spinlock tcp_ack_lock;
 
+#if CONFIG_TCP_TEST_LOSS
+/*
+ * The test kernel's loss rule (net.tcp.test_loss) with what it has counted
+ * and dropped, and the last data segment it dropped as a flight's tail (a
+ * resend of it goes); under tcp_test_loss_lock, a leaf lock.
+ */
+static struct tcp_test_loss tcp_test_loss_rule;
+static uint32_t tcp_test_loss_tail_sequence;
+static int tcp_test_loss_tail_set;
+static struct spinlock tcp_test_loss_lock;
+#endif
+
 /*
  * The packets all receive queues together may take beyond their
  * TCP_RECEIVE_PACKETS (tcp_socket.receive_extra_packets, summed): it stays
@@ -688,9 +700,9 @@ static void tcp_abort_connection(struct tcp_endpoint *endpoint);
 static int tcp_syn_sent_acceptable_locked(const struct tcp_endpoint *endpoint, uint8_t flags, uint32_t acknowledgement);
 static uint64_t tcp_backoff_timeout(uint64_t rto, unsigned count);
 static uint64_t tcp_rto_locked(const struct tcp_endpoint *endpoint);
-static void tcp_rtt_sample_locked(struct tcp_endpoint *endpoint, uint64_t now);
+static void tcp_rtt_sample_us_locked(struct tcp_endpoint *endpoint, uint32_t sample_us);
 static void tcp_rtt_forget_locked(struct tcp_endpoint *endpoint);
-static void tcp_rtt_handshake_locked(struct tcp_endpoint *endpoint, uint32_t acknowledgement, uint64_t now);
+static void tcp_rtt_handshake_locked(struct tcp_endpoint *endpoint, uint32_t acknowledgement);
 static int tcp_retransmit_given_up_locked(struct tcp_endpoint *endpoint, uint64_t now);
 static enum tcp_reset_check tcp_reset_check_locked(const struct tcp_endpoint *endpoint, uint32_t sequence);
 static int tcp_send_window_update_allowed_locked(const struct tcp_endpoint *endpoint, uint32_t sequence, uint32_t acknowledgement);
@@ -742,6 +754,14 @@ static uint32_t tcp_in_flight(const struct tcp_endpoint *endpoint);
 static void tcp_retire_acknowledged(struct tcp_endpoint *endpoint, uint32_t acknowledgement, struct tcp_discard *discard);
 static int tcp_sack_take_locked(struct tcp_endpoint *endpoint, const struct tcp_wire *tcp, size_t header_length);
 static const uint8_t *tcp_sack_option(const struct tcp_wire *tcp, size_t header_length, unsigned *blocks);
+static uint32_t tcp_now_us(void);
+#if CONFIG_TCP_TEST_LOSS
+static int tcp_test_loss_out(const struct tcp_endpoint *endpoint, uint32_t sequence, uint8_t flags, size_t length);
+static int tcp_test_loss_in(uint16_t source_port, uint16_t destination_port, uint8_t flags, size_t payload_length);
+static int tcp_test_loss_matches_locked(uint16_t local_port, uint16_t remote_port);
+static int tcp_test_loss_take_locked(void);
+#endif
+static int tcp_dsack_present(const struct tcp_wire *tcp, size_t header_length, uint32_t acknowledgement);
 static int tcp_dsack_covers(const struct tcp_wire *tcp, size_t header_length, uint32_t acknowledgement, uint32_t start, uint32_t end);
 static int tcp_tlp_eligible_locked(const struct tcp_endpoint *endpoint);
 static void tcp_tlp_arm_locked(struct tcp_endpoint *endpoint, uint64_t now);
@@ -911,6 +931,9 @@ tcp_init(
 	    "TCP socket registry");
 	spin_init(&tcp_ack_lock, LOCK_RANK_NETWORK, "TCP delayed acknowledgements");
 	tcp_ack_head = NULL;
+#if CONFIG_TCP_TEST_LOSS
+	spin_init(&tcp_test_loss_lock, LOCK_RANK_NETWORK, "TCP test loss");
+#endif
 
 	/* Makes the secret key the initial sequence numbers are hashed with. */
 	tcp_isn_key_init();
@@ -1098,7 +1121,6 @@ tcp6_path_mtu_lowered(
 			for (slot = index; slot < sent; slot++)
 				endpoint->tcp.send_queue[(endpoint->tcp.send_first + slot) % TCP_SEND_QUEUE_MAX].rewound = 1;
 			endpoint->tcp.send_unsent = endpoint->tcp.send_count - index;
-			endpoint->tcp.rtt_timing = 0;
 			if (index == 0) {
 				endpoint->tcp.retransmit_deadline = 0;
 				endpoint->tcp.retransmit_count = 0;
@@ -1306,6 +1328,7 @@ tcp_timer_run(
 			if (error == 0) {
 				endpoint->tcp.counters.retransmit_segments++;
 				endpoint->tcp.counters.retransmit_bytes += length;
+				endpoint->tcp.counters.tlp_probes++;
 			} else {
 				endpoint->tcp.tlp_out = 0;
 			}
@@ -1500,7 +1523,8 @@ tcp_timer_run(
 			tcp_sack_clear_locked(endpoint, 1);
 
 			/* A probe's outcome no longer matters: the timeout has taken the loss. */
-			endpoint->tcp.tlp_deadline = 0;
+			endpoint->tcp.loss_deadline = 0;
+			endpoint->tcp.loss_timer = TCP_LOSS_TIMER_NONE;
 			endpoint->tcp.tlp_out = 0;
 
 			/* Repeated within the recovery an earlier timeout started, or the first. */
@@ -1549,25 +1573,12 @@ tcp_timer_run(
 
 		/*
 		 * Karn's rule (RFC 6298 section 3): an acknowledgement of a
-		 * segment resent may answer either sending, so the segment
-		 * resent is timed no longer.  A timeout that really expired stops
-		 * any timing, as BSD does; an immediate resend (recovery, a
-		 * reopened window) stops it only when it resends the segment
-		 * timed, so a later segment's sample still ends the backoff
-		 * (ws220-p004 review-1 G1: reopened windows came every round trip
-		 * from a peer like this one).  Since ws220-p005 the immediate
-		 * resends of a loss (a fast retransmit, a partial acknowledgement)
-		 * stop any timing too (p005 review-1 M2: the segment timed behind
-		 * a hole would give a sample of the recovery, not of the round
-		 * trip); a probe's stops only its own.  A SYN resent
-		 * gives the handshake no sample, and the data three seconds
-		 * (section 5.7).
+		 * segment resent may answer either sending, so the segment gives
+		 * no round-trip sample from now on.  It is the latest sending of
+		 * it, for the loss detection.
 		 */
-		if (immediate != TCP_IMMEDIATE_PROBE) {
-			endpoint->tcp.rtt_timing = 0;
-		} else if (endpoint->tcp.rtt_timing != 0 && endpoint->tcp.rtt_sequence == sequence + oldest->advance) {
-			endpoint->tcp.rtt_timing = 0;
-		}
+		oldest->retransmitted = 1;
+		oldest->sent_us = tcp_now_us();
 
 		/* A SYN (or SYN-ACK) resent. */
 		if (endpoint->tcp.state == TCP_SYN_SENT || endpoint->tcp.state == TCP_SYN_RECEIVED)
@@ -1735,7 +1746,7 @@ tcp_timer_next_deadline(
 		/* The tail loss probe, when it comes before the timeout. */
 		probe = 0;
 		if (sent != 0)
-			probe = endpoint->tcp.tlp_deadline;
+			probe = endpoint->tcp.loss_deadline;
 		if (probe != 0 && (candidate == 0 || probe < candidate))
 			candidate = probe;
 
@@ -3293,6 +3304,20 @@ tcp_stats_fill_locked(
 	/* Fast retransmits (ws220-p005). */
 	entry->features |= TCP_STATS_HAVE_FAST_RETRANSMIT;
 	entry->fast_retransmits = counters->fast_retransmits;
+
+	/* The loss recovery counts (version 3). */
+	entry->features |= TCP_STATS_HAVE_RECOVERY;
+	entry->tlp_probes = counters->tlp_probes;
+	entry->tlp_repairs = counters->tlp_repairs;
+	entry->rack_lost = counters->rack_lost;
+	entry->sack_recoveries = counters->sack_recoveries;
+	entry->undo_events = counters->undo_events;
+	entry->spurious_rtos = counters->spurious_rtos;
+	entry->dsacks_in = counters->dsacks_in;
+	entry->hystart_exits = counters->hystart_exits;
+	entry->pacing_waits = counters->pacing_waits;
+	entry->paws_drops = counters->paws_drops;
+	entry->pmtu_changes = counters->pmtu_changes;
 }
 
 /* Builds and transmits one segment with an explicit sequence number. */
@@ -3333,6 +3358,9 @@ tcp_output_segment(
 	void *payload;
 	int ipv6;
 	int error;
+#if CONFIG_TCP_TEST_LOSS
+	int dropped;
+#endif
 
 	/*
 	 * A SYN carries the maximum segment size this end takes: what the
@@ -3579,6 +3607,17 @@ tcp_output_segment(
 	wire_put32(tcp->acknowledgement, acknowledgement);
 	wire_put16(tcp->window, field);
 
+#if CONFIG_TCP_TEST_LOSS
+	/* A test kernel loses the data segments its loss rule names, as the wire would: they count as sent. */
+	dropped = tcp_test_loss_out(endpoint, sequence, flags, length);
+	if (dropped) {
+		packet_buf_free(packet);
+		if (device != NULL)
+			net_device_release(device);
+		return 0;
+	}
+#endif
+
 	/* A copy sent before may carry the marks of its last way out. */
 	packet->flags &= ~(PACKET_BUF_TX_CSUM_TCP | PACKET_BUF_TX_CSUM_IPV4);
 
@@ -3693,7 +3732,8 @@ tcp_retransmit_reset(
 	endpoint->tcp.retransmit_since = 0;
 	endpoint->tcp.retransmit_refused = 0;
 	endpoint->tcp.retransmit_immediate = 0;
-	endpoint->tcp.tlp_deadline = 0;
+	endpoint->tcp.loss_deadline = 0;
+	endpoint->tcp.loss_timer = TCP_LOSS_TIMER_NONE;
 	endpoint->tcp.tlp_out = 0;
 	endpoint->tcp.recovery = 0;
 	endpoint->tcp.recovery_by_timeout = 0;
@@ -3702,9 +3742,6 @@ tcp_retransmit_reset(
 	endpoint->tcp.persist = 0;
 	endpoint->tcp.persist_shift = 0;
 	endpoint->tcp.unack_since = 0;
-
-	/* No segment is left to time; the estimate and its backoff stay for the connection. */
-	endpoint->tcp.rtt_timing = 0;
 
 	/* Nothing is owed the device any more. */
 	endpoint->tcp.ack_pending = 0;
@@ -4002,19 +4039,18 @@ tcp_rto_locked(
  * acknowledgement has just covered, under the socket lock (RFC 6298
  * section 2, ws220-p004).
  *
- * The sample is the ticks since the segment was handed to the device, in
- * microseconds (0 when it came back within the tick).  The first sets
+ * The sample is the microseconds since the segment was handed to the
+ * device, on the TCP clock (tcp_now_us).  The first sets
  * SRTT to it and RTTVAR to half of it; each later one moves RTTVAR a
  * quarter and SRTT an eighth of the way.  The timeout is then SRTT +
  * max(G, 4 RTTVAR, TCP_RTO_MIN_TERM_US), G being one tick, rounded up to a
  * tick and at most TCP_RETRANSMIT_TIMEOUT_MAX.
  */
 static void
-tcp_rtt_sample_locked(
+tcp_rtt_sample_us_locked(
 	struct tcp_endpoint *endpoint,
-	uint64_t now)
+	uint32_t sample_us)
 {
-	uint64_t ticks;
 	uint64_t sample;
 	uint64_t variation;
 	uint64_t difference;
@@ -4023,16 +4059,11 @@ tcp_rtt_sample_locked(
 	uint64_t timeout_us;
 	uint64_t timeout;
 
-	/*
-	 * The segment is timed no longer; the next one sent is.  A valid
-	 * sample ends the backoff (RFC 6298 section 5 note).
-	 */
-	endpoint->tcp.rtt_timing = 0;
+	/* A valid sample ends the backoff (RFC 6298 section 5 note). */
 	endpoint->tcp.rto_backoff = 0;
 
-	/* The sample in microseconds, bounded so the sums below stay small. */
-	ticks = now - endpoint->tcp.rtt_start;
-	sample = kern_ticks_to_us(ticks);
+	/* The sample, bounded so the sums below stay small. */
+	sample = sample_us;
 	if (sample > TCP_RTT_SAMPLE_MAX_US)
 		sample = TCP_RTT_SAMPLE_MAX_US;
 
@@ -4094,7 +4125,6 @@ tcp_rtt_forget_locked(
 	endpoint->tcp.rttvar_us = 0;
 	endpoint->tcp.rto = 0;
 	endpoint->tcp.rto_backoff = 0;
-	endpoint->tcp.rtt_timing = 0;
 	endpoint->tcp.syn_timed_out = 0;
 	endpoint->tcp.recovery = 0;
 	endpoint->tcp.recovery_by_timeout = 0;
@@ -4120,17 +4150,25 @@ tcp_rtt_forget_locked(
 static void
 tcp_rtt_handshake_locked(
 	struct tcp_endpoint *endpoint,
-	uint32_t acknowledgement,
-	uint64_t now)
+	uint32_t acknowledgement)
 {
+	struct tcp_pending *syn;
+	uint32_t sample_us;
+	unsigned sent;
 	int covered;
 
-	/* The SYN timed, never resent, and acknowledged now. */
+	/* The SYN, the oldest segment sent, never resent and acknowledged now. */
 	covered = 0;
-	if (endpoint->tcp.rtt_timing != 0 && endpoint->tcp.syn_timed_out == 0)
-		covered = tcp_sequence_at_or_before(endpoint->tcp.rtt_sequence, acknowledgement);
-	if (covered)
-		tcp_rtt_sample_locked(endpoint, now);
+	syn = NULL;
+	sent = tcp_sent_count_locked(endpoint);
+	if (sent != 0 && endpoint->tcp.syn_timed_out == 0) {
+		syn = &endpoint->tcp.send_queue[endpoint->tcp.send_first];
+		covered = tcp_sequence_at_or_before(syn->sequence + syn->advance, acknowledgement);
+	}
+	if (covered && syn->retransmitted == 0) {
+		sample_us = tcp_now_us() - syn->sent_us;
+		tcp_rtt_sample_us_locked(endpoint, sample_us);
+	}
 
 	/* A SYN resent, without a sample. */
 	if (endpoint->tcp.syn_timed_out != 0 && endpoint->tcp.rtt_samples == 0)
@@ -4139,7 +4177,6 @@ tcp_rtt_handshake_locked(
 	/* The data starts without the handshake's backoff. */
 	endpoint->tcp.rto_backoff = 0;
 	endpoint->tcp.syn_timed_out = 0;
-	endpoint->tcp.rtt_timing = 0;
 }
 
 /*
@@ -5030,7 +5067,8 @@ tcp_sack_resend(
 		sequence = chosen->sequence;
 		length = chosen->length;
 		flags = chosen->flags;
-		endpoint->tcp.rtt_timing = 0;
+		chosen->retransmitted = 1;
+		chosen->sent_us = tcp_now_us();
 
 		spin_unlock_irqrestore(&socket->lock, irq);
 
@@ -6174,11 +6212,17 @@ tcp_retire_acknowledged(
 	int probe_answered = 0;
 	int going_back;
 	int beyond;
-	int covered;
 	int copy_jumbo;
 	int small_acked;
 	int before;
 	int oldest_resent;
+	int karn;
+	int sampled;
+	uint32_t oldest_sent_us;
+	uint32_t sample_us;
+
+	karn = 0;
+	oldest_sent_us = 0;
 
 	/*
 	 * Takes the covered entries off the front of the ring.  Only an entry
@@ -6210,6 +6254,12 @@ tcp_retire_acknowledged(
 		/* The sequence space taken, which TCP_MAXUNACKTIME counts as progress. */
 		acked += entry->advance;
 
+		/* The oldest segment retired times the round trip, unless any of them went twice. */
+		if (entry->retransmitted != 0)
+			karn = 1;
+		if (!progressed)
+			oldest_sent_us = entry->sent_us;
+
 		/* Hands its copy to the caller to free, and takes it off the ring. */
 		copy_jumbo = tcp_copy_is_jumbo(entry->packet);
 		if (copy_jumbo && endpoint->tcp.send_jumbo != 0)
@@ -6238,6 +6288,14 @@ tcp_retire_acknowledged(
 		endpoint->tcp.retransmit_since = 0;
 		endpoint->tcp.retransmit_refused = 0;
 		return;
+	}
+
+	/* The round trip of the oldest segment retired, taken now, when Karn's rule allows it. */
+	sampled = 0;
+	sample_us = 0;
+	if (!karn) {
+		sample_us = tcp_now_us() - oldest_sent_us;
+		sampled = 1;
 	}
 
 	/*
@@ -6356,12 +6414,12 @@ tcp_retire_acknowledged(
 	sent = tcp_sent_count_locked(endpoint);
 	now = sched_ticks();
 
-	/* An acknowledgement that covers the segment being timed gives a round-trip sample (ws220-p004). */
-	covered = 0;
-	if (endpoint->tcp.rtt_timing != 0)
-		covered = tcp_sequence_at_or_before(endpoint->tcp.rtt_sequence, acknowledgement);
-	if (covered)
-		tcp_rtt_sample_locked(endpoint, now);
+	/*
+	 * The segments retired give a round-trip sample when none of them went
+	 * more than once (Karn): the time since the oldest of them went.
+	 */
+	if (sampled)
+		tcp_rtt_sample_us_locked(endpoint, sample_us);
 	rto = tcp_rto_locked(endpoint);
 
 	/*
@@ -6729,10 +6787,6 @@ tcp_send_reliable(
 				endpoint->tcp.counters.data_bytes_out -= length;
 			}
 
-			/* A segment taken back is not timed (ws220-p004 review-1 M1); the next one sent is. */
-			if (endpoint->tcp.rtt_timing != 0 && endpoint->tcp.rtt_sequence == sequence + advance)
-				endpoint->tcp.rtt_timing = 0;
-
 			/* Nothing in flight is timed. */
 			sent = tcp_sent_count_locked(endpoint);
 			if (sent == 0) {
@@ -6977,12 +7031,10 @@ tcp_mark_sent_locked(
 	/* The tail loss probe is timed again from this send (RFC 8985 section 7.2). */
 	tcp_tlp_arm_locked(endpoint, now);
 
-	/* With no segment being timed, this one is, unless it is a resend (Karn): one sample a round trip. */
-	if (endpoint->tcp.rtt_timing == 0 && entry->rewound == 0) {
-		endpoint->tcp.rtt_timing = 1;
-		endpoint->tcp.rtt_sequence = entry->sequence + entry->advance;
-		endpoint->tcp.rtt_start = now;
-	}
+	/* When it goes, and whether it went before (a resend after a rewind gives no sample: Karn). */
+	entry->sent_us = tcp_now_us();
+	if (entry->rewound != 0)
+		entry->retransmitted = 1;
 }
 
 /*
@@ -7001,7 +7053,6 @@ tcp_unmark_sent_locked(
 {
 	uint32_t sent_end;
 	int inside;
-	uint32_t end;
 	unsigned sent;
 	unsigned slot;
 
@@ -7029,11 +7080,6 @@ tcp_unmark_sent_locked(
 		if (inside)
 			endpoint->tcp.recover = sent_end;
 	}
-
-	/* A segment that did not go is not timed; the next one sent is. */
-	end = endpoint->tcp.send_queue[slot].sequence + endpoint->tcp.send_queue[slot].advance;
-	if (endpoint->tcp.rtt_timing != 0 && endpoint->tcp.rtt_sequence == end)
-		endpoint->tcp.rtt_timing = 0;
 
 	/* With nothing left in flight, nothing is timed. */
 	if (sent == 1U) {
@@ -10148,6 +10194,9 @@ tcp_segment_input(
 	uint64_t now;
 	struct packet_buf *eof;
 	void *pulled;
+#if CONFIG_TCP_TEST_LOSS
+	int dropped;
+#endif
 
 	/* Drops a segment whose header does not fit. */
 	tcp = (const struct tcp_wire *)packet->data;
@@ -10177,6 +10226,16 @@ tcp_segment_input(
 	state = endpoint->tcp.state;
 
 	spin_unlock_irqrestore(&endpoint->tcp.inet.socket.lock, socket_irq);
+
+#if CONFIG_TCP_TEST_LOSS
+	/* A test kernel loses the acknowledgements its loss rule names before TCP sees them. */
+	dropped = tcp_test_loss_in(source_port, destination_port, flags, payload_length);
+	if (dropped) {
+		packet_buf_free(packet);
+		socket_release(&endpoint->tcp.inet.socket);
+		return 0;
+	}
+#endif
 
 	/*
 	 * A listener answers a bare SYN with a half-open child, and an
@@ -10300,7 +10359,6 @@ tcp_segment_input(
 			 * its handshake, and the data starts with three seconds
 			 * (ws220-p004 review-1 M3).
 			 */
-			endpoint->tcp.rtt_timing = 0;
 			endpoint->tcp.syn_timed_out = 1;
 		}
 
@@ -10311,7 +10369,7 @@ tcp_segment_input(
 		 */
 		if ((flags & TCP_ACK) != 0 &&
 		    acknowledgement == endpoint->tcp.send_next) {
-			tcp_rtt_handshake_locked(endpoint, acknowledgement, sched_ticks());
+			tcp_rtt_handshake_locked(endpoint, acknowledgement);
 			endpoint->tcp.send_unacknowledged = acknowledgement;
 			tcp_retransmit_reset(endpoint, &retransmit);
 			endpoint->tcp.peer_window = tcp_segment_window_locked(endpoint, tcp);
@@ -10375,7 +10433,7 @@ tcp_segment_input(
 		if ((flags & (TCP_SYN | TCP_ACK)) == (TCP_SYN | TCP_ACK) &&
 		    endpoint->tcp.active_connect_generation != 0 &&
 		    acknowledgement == endpoint->tcp.send_next) {
-			tcp_rtt_handshake_locked(endpoint, acknowledgement, sched_ticks());
+			tcp_rtt_handshake_locked(endpoint, acknowledgement);
 			endpoint->tcp.send_unacknowledged = acknowledgement;
 			tcp_retransmit_reset(endpoint, &retransmit);
 			endpoint->tcp.receive_next = sequence + 1U;
@@ -10599,6 +10657,13 @@ tcp_segment_input(
 		sack_new = -1;
 		if (endpoint->tcp.sack_on != 0 && !acknowledges_old)
 			sack_new = tcp_sack_take_locked(endpoint, tcp, header_length);
+
+		/* A D-SACK (RFC 2883) is counted for net.tcpstats. */
+		if (endpoint->tcp.sack_on != 0 && !acknowledges_old) {
+			dsack = tcp_dsack_present(tcp, header_length, acknowledgement);
+			if (dsack)
+				endpoint->tcp.counters.dsacks_in++;
+		}
 
 		/*
 		 * A tail loss probe's outcome (RFC 8985 section 7.4): a D-SACK
@@ -11581,7 +11646,8 @@ tcp_tlp_arm_locked(
 	int eligible;
 
 	/* No probe unless it may go. */
-	endpoint->tcp.tlp_deadline = 0;
+	endpoint->tcp.loss_deadline = 0;
+	endpoint->tcp.loss_timer = TCP_LOSS_TIMER_NONE;
 	eligible = tcp_tlp_eligible_locked(endpoint);
 	if (!eligible)
 		return;
@@ -11600,7 +11666,8 @@ tcp_tlp_arm_locked(
 		return;
 
 	/* The probe's deadline. */
-	endpoint->tcp.tlp_deadline = now + timeout;
+	endpoint->tcp.loss_deadline = now + timeout;
+	endpoint->tcp.loss_timer = TCP_LOSS_TIMER_TLP;
 }
 
 /*
@@ -11626,9 +11693,12 @@ tcp_tlp_take_locked(
 	int before;
 
 	/* Only a probe whose deadline has come. */
-	if (endpoint->tcp.tlp_deadline == 0 || endpoint->tcp.tlp_deadline > now)
+	if (endpoint->tcp.loss_timer != TCP_LOSS_TIMER_TLP)
 		return 0;
-	endpoint->tcp.tlp_deadline = 0;
+	if (endpoint->tcp.loss_deadline == 0 || endpoint->tcp.loss_deadline > now)
+		return 0;
+	endpoint->tcp.loss_deadline = 0;
+	endpoint->tcp.loss_timer = TCP_LOSS_TIMER_NONE;
 
 	/* It may no longer go, or the timeout is due itself. */
 	eligible = tcp_tlp_eligible_locked(endpoint);
@@ -11659,10 +11729,9 @@ tcp_tlp_take_locked(
 	*flags = last->flags;
 	*length = last->length - skip;
 
-	/* A segment sent again is timed no longer (Karn). */
-	if (endpoint->tcp.rtt_timing != 0 &&
-	    endpoint->tcp.rtt_sequence == last->sequence + last->advance)
-		endpoint->tcp.rtt_timing = 0;
+	/* A segment sent again gives no round-trip sample (Karn); this is its latest sending. */
+	last->retransmitted = 1;
+	last->sent_us = tcp_now_us();
 
 	/* The probe is out until an acknowledgement tells what became of it. */
 	endpoint->tcp.tlp_out = 1;
@@ -11708,6 +11777,7 @@ tcp_tlp_ack_locked(
 	beyond = tcp_sequence_before(endpoint->tcp.tlp_high, acknowledgement);
 	if (beyond) {
 		endpoint->tcp.tlp_out = 0;
+		endpoint->tcp.counters.tlp_repairs++;
 		if (endpoint->tcp.recovery == 0)
 			tcp_tlp_reduce_locked(endpoint);
 		return;
@@ -11752,3 +11822,277 @@ tcp_tlp_reduce_locked(
 	endpoint->tcp.cwnd_acked = 0;
 	tcp_cwnd_round_reset_locked(endpoint);
 }
+
+/*
+ * Reads the TCP clock: the monotonic time in microseconds, modulo 2^32,
+ * from the clock's counter (finer than the scheduler's millisecond tick).
+ * Times on it are compared by their difference, which is right while they
+ * are less than 71 minutes apart.
+ */
+static uint32_t
+tcp_now_us(
+	void)
+{
+	struct timespec now;
+	uint64_t microseconds;
+	int error;
+
+	/* The monotonic time; without it, the tick in microseconds. */
+	error = kern_clock_gettime(CLOCK_MONOTONIC, &now);
+	if (error != 0) {
+		microseconds = kern_ticks_to_us(sched_ticks());
+		return (uint32_t)microseconds;
+	}
+
+	/* Succeeded: the time in microseconds. */
+	microseconds = (uint64_t)now.tv_sec * 1000000ULL + (uint64_t)now.tv_nsec / 1000U;
+	return (uint32_t)microseconds;
+}
+
+/*
+ * Tests whether a segment's first SACK block is a D-SACK of the kind that
+ * lies at or below the acknowledgement (RFC 2883 section 4): the peer
+ * reports data it received twice.
+ */
+static int
+tcp_dsack_present(
+	const struct tcp_wire *tcp,
+	size_t header_length,
+	uint32_t acknowledgement)
+{
+	const uint8_t *block;
+	unsigned blocks;
+	uint32_t left;
+	uint32_t right;
+	int empty;
+	int below;
+
+	/* The first block, if any. */
+	block = tcp_sack_option(tcp, header_length, &blocks);
+	if (block == NULL)
+		return 0;
+	left = wire_get32(block);
+	right = wire_get32(block + 4U);
+
+	/* A block whose edges are out of order says nothing. */
+	empty = tcp_sequence_at_or_before(right, left);
+	if (empty)
+		return 0;
+
+	/* It lies at or below the acknowledgement. */
+	below = tcp_sequence_at_or_before(right, acknowledgement);
+	if (!below)
+		return 0;
+
+	/* Succeeded: a D-SACK. */
+	return 1;
+}
+
+#if CONFIG_TCP_TEST_LOSS
+/*
+ * Gives the test kernel's loss rule and what it has counted and dropped
+ * (net.tcp.test_loss).
+ */
+void
+tcp_test_loss_get(
+	struct tcp_test_loss *rule)
+{
+	unsigned long irq;
+
+	/* A copy of the rule as it stands. */
+	irq = spin_lock_irqsave(&tcp_test_loss_lock);
+
+	*rule = tcp_test_loss_rule;
+
+	spin_unlock_irqrestore(&tcp_test_loss_lock, irq);
+	rule->version = TCP_TEST_LOSS_VERSION;
+}
+
+/*
+ * Sets the test kernel's loss rule (net.tcp.test_loss), its counts started
+ * over.  Reports EINVAL for a rule of another version or with an unknown
+ * direction or pattern.
+ */
+int
+tcp_test_loss_set(
+	const struct tcp_test_loss *rule)
+{
+	unsigned long irq;
+
+	/* Refuses a rule this kernel does not know. */
+	if (rule->version != TCP_TEST_LOSS_VERSION)
+		return EINVAL;
+	if (rule->direction > TCP_TEST_LOSS_IN)
+		return EINVAL;
+	if (rule->pattern > TCP_TEST_LOSS_RUN)
+		return EINVAL;
+
+	/* Takes it, counting from nothing. */
+	irq = spin_lock_irqsave(&tcp_test_loss_lock);
+
+	tcp_test_loss_rule = *rule;
+	tcp_test_loss_rule.seen = 0;
+	tcp_test_loss_rule.dropped = 0;
+	tcp_test_loss_tail_set = 0;
+
+	spin_unlock_irqrestore(&tcp_test_loss_lock, irq);
+
+	/* Succeeded: the rule is in force. */
+	return 0;
+}
+
+/*
+ * Decides whether the test kernel loses a segment going out: a data
+ * segment of a connection the rule names, by its pattern.  A flight's
+ * tail is a data segment without FIN that ends at the most ever sent with
+ * nothing queued behind it; a resend of the tail last dropped goes.  The
+ * connection's fields are read without its lock, which is enough for a
+ * test.
+ */
+static int
+tcp_test_loss_out(
+	const struct tcp_endpoint *endpoint,
+	uint32_t sequence,
+	uint8_t flags,
+	size_t length)
+{
+	unsigned long irq;
+	int matches;
+	int drop;
+
+	/* Only data. */
+	if (length == 0)
+		return 0;
+
+	irq = spin_lock_irqsave(&tcp_test_loss_lock);
+
+	/* Only going out, and for a connection the rule names. */
+	drop = 0;
+	matches = 0;
+	if (tcp_test_loss_rule.direction == TCP_TEST_LOSS_OUT)
+		matches = tcp_test_loss_matches_locked(endpoint->tcp.inet.local_port, endpoint->tcp.inet.remote_port);
+
+	/* A flight's tail, the first time it goes. */
+	if (matches && tcp_test_loss_rule.pattern == TCP_TEST_LOSS_TAIL) {
+		if ((flags & TCP_FIN) != 0 ||
+		    endpoint->tcp.send_unsent != 0 ||
+		    sequence + (uint32_t)length != endpoint->tcp.send_max)
+			matches = 0;
+		else if (tcp_test_loss_tail_set && sequence == tcp_test_loss_tail_sequence)
+			matches = 0;
+	}
+
+	/* Counted, and dropped when the pattern says so. */
+	if (matches)
+		drop = tcp_test_loss_take_locked();
+	if (drop && tcp_test_loss_rule.pattern == TCP_TEST_LOSS_TAIL) {
+		tcp_test_loss_tail_sequence = sequence;
+		tcp_test_loss_tail_set = 1;
+	}
+
+	spin_unlock_irqrestore(&tcp_test_loss_lock, irq);
+
+	/* Reports the decision. */
+	return drop;
+}
+
+/*
+ * Decides whether the test kernel loses a segment coming in: a pure
+ * acknowledgement (no data, SYN, FIN or RST) of a connection the rule
+ * names, by its pattern.
+ */
+static int
+tcp_test_loss_in(
+	uint16_t source_port,
+	uint16_t destination_port,
+	uint8_t flags,
+	size_t payload_length)
+{
+	unsigned long irq;
+	int matches;
+	int drop;
+
+	/* Only pure acknowledgements. */
+	if (payload_length != 0)
+		return 0;
+	if ((flags & (TCP_SYN | TCP_FIN | TCP_RST)) != 0)
+		return 0;
+	if ((flags & TCP_ACK) == 0)
+		return 0;
+
+	irq = spin_lock_irqsave(&tcp_test_loss_lock);
+
+	/* Only coming in, and for a connection the rule names (this end's port is the destination). */
+	drop = 0;
+	matches = 0;
+	if (tcp_test_loss_rule.direction == TCP_TEST_LOSS_IN)
+		matches = tcp_test_loss_matches_locked(destination_port, source_port);
+	if (matches)
+		drop = tcp_test_loss_take_locked();
+
+	spin_unlock_irqrestore(&tcp_test_loss_lock, irq);
+
+	/* Reports the decision. */
+	return drop;
+}
+
+/* Tests whether the loss rule names a connection by its ports; the caller holds tcp_test_loss_lock. */
+static int
+tcp_test_loss_matches_locked(
+	uint16_t local_port,
+	uint16_t remote_port)
+{
+	/* No port names every connection. */
+	if (tcp_test_loss_rule.port == 0)
+		return 1;
+
+	/* Either end's port names it. */
+	if (tcp_test_loss_rule.port == local_port)
+		return 1;
+	if (tcp_test_loss_rule.port == remote_port)
+		return 1;
+
+	/* Another connection. */
+	return 0;
+}
+
+/*
+ * Counts a segment the rule names and decides by the pattern whether it is
+ * lost: every Nth (every and tail), or count in a row from the start-th
+ * (run); count bounds the drops of the other two.  The caller holds
+ * tcp_test_loss_lock.
+ */
+static int
+tcp_test_loss_take_locked(void)
+{
+	uint64_t seen;
+	uint64_t every;
+	uint64_t start;
+	uint64_t count;
+
+	/* One more seen. */
+	tcp_test_loss_rule.seen++;
+	seen = tcp_test_loss_rule.seen;
+	every = tcp_test_loss_rule.every;
+	start = tcp_test_loss_rule.start;
+	count = tcp_test_loss_rule.count;
+
+	/* A run: count segments in a row from the start-th. */
+	if (tcp_test_loss_rule.pattern == TCP_TEST_LOSS_RUN) {
+		if (seen < start || seen >= start + count)
+			return 0;
+		tcp_test_loss_rule.dropped++;
+		return 1;
+	}
+
+	/* Every Nth (1 or 0: each), no more than count of them. */
+	if (count != 0 && tcp_test_loss_rule.dropped >= count)
+		return 0;
+	if (every > 1U && seen % every != 0U)
+		return 0;
+
+	/* Succeeded: this one is lost. */
+	tcp_test_loss_rule.dropped++;
+	return 1;
+}
+#endif
