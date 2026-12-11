@@ -115,34 +115,6 @@ static int iwifi_ignored_firmware_tlv(uint32_t type);
 static int iwifi_pnvm_finish(const struct intel_wifi_pnvm_manifest *candidate, int active, int version_seen, int hardware_match, uint16_t mac_type, uint16_t rf_id, struct intel_wifi_pnvm_manifest *manifest);
 
 /*
- * Reports whether a PCI identity is the one supported AX211: 1 when it is, 0
- * when not.
- */
-int
-drv_intel_wifi_identity_matches(
-	const struct intel_wifi_identity *identity)
-{
-	/* Rejects a missing identity. */
-	if (identity == NULL)
-		return 0;
-
-	/* Rejects another vendor, device or subsystem. */
-	if (identity->vendor != INTEL_WIFI_PCI_VENDOR_ID ||
-	    identity->device != INTEL_WIFI_PCI_DEVICE_ID ||
-	    identity->subvendor != INTEL_WIFI_PCI_SUBVENDOR_ID ||
-	    identity->subdevice != INTEL_WIFI_PCI_SUBDEVICE_ID) {
-		return 0;
-	}
-
-	/* Rejects another revision. */
-	if (identity->revision != INTEL_WIFI_PCI_REVISION)
-		return 0;
-
-	/* The identity is the supported one. */
-	return 1;
-}
-
-/*
  * Reports whether a MAC type is So or SoF: 1 when it is, 0 when not.
  */
 int

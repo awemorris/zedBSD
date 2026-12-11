@@ -378,6 +378,7 @@ KERN_SOURCES += \
 	src/drivers/wifi/intel-wifi/intel-wifi-boot.c \
 	src/drivers/wifi/intel-wifi/intel-wifi-bss.c \
 	src/drivers/wifi/intel-wifi/intel-wifi-command.c \
+	src/drivers/wifi/intel-wifi/intel-wifi-devices.c \
 	src/drivers/wifi/intel-wifi/intel-wifi-dma.c \
 	src/drivers/wifi/intel-wifi/intel-wifi-firmware.c \
 	src/drivers/wifi/intel-wifi/intel-wifi-init.c \

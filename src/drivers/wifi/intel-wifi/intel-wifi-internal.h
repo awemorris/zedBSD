@@ -23,23 +23,6 @@
 #include <stdint.h>
 
 /*
- * The PCI identity of the one AX211 module this driver binds.
- *
- * The read-only hardware intake of the Latitude test machines (ws004 HW-T37)
- * found the CNVio2 function at 8086:51f0 with subsystem 8086:4090 and
- * revision 01.  The driver attaches only on an exact match of all five
- * values, so a different AX2xx part is left alone instead of being driven
- * with this firmware.
- *
- * Values referenced: the PCI ID database (vendor 8086, device 51f0).
- */
-#define INTEL_WIFI_PCI_VENDOR_ID 0x8086U
-#define INTEL_WIFI_PCI_DEVICE_ID 0x51f0U
-#define INTEL_WIFI_PCI_SUBVENDOR_ID 0x8086U
-#define INTEL_WIFI_PCI_SUBDEVICE_ID 0x4090U
-#define INTEL_WIFI_PCI_REVISION 0x01U
-
-/*
  * The silicon and radio identity the firmware image is built for.
  *
  * The MAC type is the 12-bit field at bits 15:4 of the silicon revision
@@ -226,15 +209,6 @@ enum intel_wifi_result {
 	INTEL_WIFI_IDENTITY_MISMATCH = 7,
 	INTEL_WIFI_FULL = 8,
 	INTEL_WIFI_STALE = 9
-};
-
-/* The PCI identity of a device, compared with the one supported AX211. */
-struct intel_wifi_identity {
-	uint16_t vendor;
-	uint16_t device;
-	uint16_t subvendor;
-	uint16_t subdevice;
-	uint8_t revision;
 };
 
 /*
@@ -443,8 +417,6 @@ struct intel_wifi_staging {
 	size_t length;
 };
 
-int drv_intel_wifi_identity_matches(
-	const struct intel_wifi_identity *identity);
 int drv_intel_wifi_mac_type_supported(uint16_t mac_type);
 int drv_intel_wifi_firmware_parse(
 	const uint8_t *bytes, size_t length,
