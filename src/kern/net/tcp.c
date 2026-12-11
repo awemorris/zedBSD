@@ -393,6 +393,16 @@ struct tcp_segment_addresses {
 #define TCP_TLP_DELAYED_ACK_US 200000U
 #define TCP_TLP_FLOOR_US 2000U
 
+/*
+ * RACK (RFC 8985 section 6.2): the least round trip is the minimum of the
+ * last five minutes (Linux's tcp_min_rtt_wlen), the reordering window grows
+ * by D-SACKs to at most this many quarters of it, and keeps its growth for
+ * this many recoveries.
+ */
+#define TCP_RACK_MIN_RTT_WINDOW_MS 300000U
+#define TCP_RACK_REO_WND_MULT_MAX 16U
+#define TCP_RACK_REO_WND_PERSIST 16U
+
 /* The longest round-trip sample taken, so the sums in microseconds stay within 32 bits. */
 #define TCP_RTT_SAMPLE_MAX_US 60000000U
 /* How long closing a connection waits for room in its retransmission ring for the FIN. */
@@ -600,6 +610,16 @@ static const char *const tcp_cc_names[TCP_CC_COUNT] = { "reno", "cubic" };
 static struct tcp_socket *tcp_ack_head;
 static struct spinlock tcp_ack_lock;
 
+/*
+ * Whether new segments are judged lost by RACK (RFC 8985) as well as by
+ * the SACK scoreboard and duplicates (net.tcp.rack, 1 by default).  Read
+ * without a lock: a socket sees the old or the new value.
+ */
+static unsigned tcp_rack_enabled = 1U;
+
+/* Whether a timeout is checked by F-RTO (RFC 5682) for being spurious (net.tcp.frto, 1 by default); read as tcp_rack_enabled. */
+static unsigned tcp_frto_enabled = 1U;
+
 #if CONFIG_TCP_TEST_LOSS
 /*
  * The test kernel's loss rule (net.tcp.test_loss) with what it has counted
@@ -757,13 +777,28 @@ static const uint8_t *tcp_sack_option(const struct tcp_wire *tcp, size_t header_
 static uint32_t tcp_now_us(void);
 #if CONFIG_TCP_TEST_LOSS
 static int tcp_test_loss_out(const struct tcp_endpoint *endpoint, uint32_t sequence, uint8_t flags, size_t length);
-static int tcp_test_loss_in(uint16_t source_port, uint16_t destination_port, uint8_t flags, size_t payload_length);
-static int tcp_test_loss_matches_locked(uint16_t local_port, uint16_t remote_port);
+static int tcp_test_loss_in(uint16_t source_port, uint8_t flags, size_t payload_length);
+static int tcp_test_loss_matches_locked(uint16_t remote_port);
 static int tcp_test_loss_take_locked(void);
 #endif
-static int tcp_dsack_present(const struct tcp_wire *tcp, size_t header_length, uint32_t acknowledgement);
+static int tcp_dsack_present(const struct tcp_wire *tcp, size_t header_length, uint32_t acknowledgement, uint32_t *end);
 static int tcp_dsack_covers(const struct tcp_wire *tcp, size_t header_length, uint32_t acknowledgement, uint32_t start, uint32_t end);
 static int tcp_tlp_eligible_locked(const struct tcp_endpoint *endpoint);
+static void tcp_recovery_enter_locked(struct tcp_endpoint *endpoint, int duplicates);
+static void tcp_recovery_resent_locked(struct tcp_endpoint *endpoint, uint32_t length);
+static uint32_t tcp_sack_pipe_locked(const struct tcp_endpoint *endpoint);
+static void tcp_prr_ack_locked(struct tcp_endpoint *endpoint, uint32_t delivered);
+static void tcp_undo_dsack_locked(struct tcp_endpoint *endpoint, uint32_t end);
+static void tcp_undo_try_locked(struct tcp_endpoint *endpoint);
+static void tcp_undo_locked(struct tcp_endpoint *endpoint);
+static int tcp_frto_ack_locked(struct tcp_endpoint *endpoint, uint32_t acknowledgement, int moved);
+static void tcp_frto_fall_back_locked(struct tcp_endpoint *endpoint);
+static int tcp_sack_oldest_lost_locked(const struct tcp_endpoint *endpoint);
+static void tcp_rack_note_delivered_locked(struct tcp_endpoint *endpoint, const struct tcp_pending *entry);
+static int tcp_rack_detect_locked(struct tcp_endpoint *endpoint, int dsack);
+static void tcp_rack_dsack_locked(struct tcp_endpoint *endpoint, int dsack);
+static uint32_t tcp_rack_reo_wnd_locked(const struct tcp_endpoint *endpoint);
+static int tcp_rack_timer_locked(struct tcp_endpoint *endpoint, uint64_t now);
 static void tcp_tlp_arm_locked(struct tcp_endpoint *endpoint, uint64_t now);
 static int tcp_tlp_take_locked(struct tcp_endpoint *endpoint, uint64_t now, uint8_t *payload, uint32_t *sequence, uint8_t *flags, size_t *length);
 static void tcp_tlp_ack_locked(struct tcp_endpoint *endpoint, uint32_t acknowledgement, uint32_t previous_unacknowledged, int sack_new, int dsack);
@@ -1206,12 +1241,14 @@ tcp_timer_run(
 	int error;
 	int failed;
 	int probe;
+	int rack;
 	int persist;
 	int reset_peer;
 	int before;
 	int repeated;
 	int expired;
 	int release;
+	int frto;
 	uint32_t sent_end;
 	uint32_t reset_sequence;
 
@@ -1316,6 +1353,19 @@ tcp_timer_run(
 		 * section 7.3): the last segment sent goes again.  One the device
 		 * or the pool refused did not go, and leaves the timeout to come.
 		 */
+		/*
+		 * RACK's reordering timer that is due finds the segments now
+		 * lost (RFC 8985 section 6.3), and a recovery resends them.
+		 */
+		rack = 0;
+		if (!reset_peer)
+			rack = tcp_rack_timer_locked(endpoint, now);
+		if (rack) {
+			spin_unlock_irqrestore(&socket->lock, irq);
+			tcp_sack_resend(endpoint);
+			irq = spin_lock_irqsave(&socket->lock);
+		}
+
 		probe = 0;
 		if (!reset_peer)
 			probe = tcp_tlp_take_locked(endpoint, now, payload, &sequence, &flags, &length);
@@ -1527,10 +1577,32 @@ tcp_timer_run(
 			endpoint->tcp.loss_timer = TCP_LOSS_TIMER_NONE;
 			endpoint->tcp.tlp_out = 0;
 
-			/* Repeated within the recovery an earlier timeout started, or the first. */
+			/* Repeated within the recovery an earlier timeout started (or F-RTO's checking), or the first. */
 			repeated = 0;
-			if (endpoint->tcp.recovery_by_timeout != 0)
+			if (endpoint->tcp.recovery_by_timeout != 0 || endpoint->tcp.frto_state != 0)
 				repeated = 1;
+
+			/*
+			 * A first timeout of a connection that has more in flight is
+			 * checked by F-RTO (RFC 5682): the window and threshold are
+			 * kept to be restored if it proves spurious.
+			 */
+			sent = tcp_sent_count_locked(endpoint);
+			frto = 0;
+			if (tcp_frto_enabled != 0 &&
+			    !repeated &&
+			    sent > 1U &&
+			    endpoint->tcp.send_flushing == 0 &&
+			    (endpoint->tcp.state == TCP_ESTABLISHED || endpoint->tcp.state == TCP_CLOSE_WAIT))
+				frto = 1;
+			endpoint->tcp.prr_on = 0;
+			endpoint->tcp.undo_on = 0;
+			endpoint->tcp.frto_state = 0;
+			endpoint->tcp.frto_allow = 0;
+			if (frto) {
+				endpoint->tcp.undo_cwnd = endpoint->tcp.cwnd;
+				endpoint->tcp.undo_ssthresh = endpoint->tcp.ssthresh;
+			}
 			tcp_cwnd_loss_locked(endpoint, 1, repeated);
 			endpoint->tcp.recover = endpoint->tcp.send_max;
 			sent_end = tcp_sent_end_locked(endpoint);
@@ -1542,7 +1614,13 @@ tcp_timer_run(
 			endpoint->tcp.duplicate_acks = 0;
 			endpoint->tcp.dupack_guard = 0;
 			sent = tcp_sent_count_locked(endpoint);
-			if (endpoint->tcp.send_flushing == 0) {
+			if (frto) {
+				/* F-RTO: only the oldest goes again for now; the first acknowledgements decide. */
+				endpoint->tcp.recovery = 0;
+				endpoint->tcp.frto_state = 1;
+				endpoint->tcp.frto_recover = endpoint->tcp.recover;
+				endpoint->tcp.frto_resent_end = sequence + oldest->advance;
+			} else if (endpoint->tcp.send_flushing == 0) {
 				endpoint->tcp.recovery_by_timeout = 1;
 				for (rewind = 1; rewind < sent; rewind++)
 					endpoint->tcp.send_queue[(endpoint->tcp.send_first + rewind) % TCP_SEND_QUEUE_MAX].rewound = 1;
@@ -1621,6 +1699,8 @@ tcp_timer_run(
 		if (error == 0) {
 			endpoint->tcp.counters.retransmit_segments++;
 			endpoint->tcp.counters.retransmit_bytes += length - skip;
+			if (immediate == TCP_IMMEDIATE_LOSS)
+				tcp_recovery_resent_locked(endpoint, (uint32_t)(length - skip));
 		}
 
 		/* A refused resend of the segment still oldest, whose backoff no one has moved since. */
@@ -3609,7 +3689,7 @@ tcp_output_segment(
 
 #if CONFIG_TCP_TEST_LOSS
 	/* A test kernel loses the data segments its loss rule names, as the wire would: they count as sent. */
-	dropped = tcp_test_loss_out(endpoint, sequence, flags, length);
+	dropped = tcp_test_loss_out(endpoint, sequence, flags, packet->length - (sizeof(*tcp) + options));
 	if (dropped) {
 		packet_buf_free(packet);
 		if (device != NULL)
@@ -3735,6 +3815,12 @@ tcp_retransmit_reset(
 	endpoint->tcp.loss_deadline = 0;
 	endpoint->tcp.loss_timer = TCP_LOSS_TIMER_NONE;
 	endpoint->tcp.tlp_out = 0;
+	endpoint->tcp.limited_transmit = 0;
+	endpoint->tcp.sacked_bytes = 0;
+	endpoint->tcp.prr_on = 0;
+	endpoint->tcp.undo_on = 0;
+	endpoint->tcp.frto_state = 0;
+	endpoint->tcp.frto_allow = 0;
 	endpoint->tcp.recovery = 0;
 	endpoint->tcp.recovery_by_timeout = 0;
 	endpoint->tcp.dupack_guard = 0;
@@ -4898,9 +4984,11 @@ tcp_sack_take_locked(
 			if (!ends_inside)
 				continue;
 
-			/* Marks the segment as held by the peer. */
+			/* Marks the segment as held by the peer, delivered for RACK. */
 			entry->sacked = 1;
+			endpoint->tcp.sacked_bytes += entry->length;
 			newly++;
+			tcp_rack_note_delivered_locked(endpoint, entry);
 
 			/* The latest resend the peer now reports held. */
 			if (entry->resent != 0 &&
@@ -4957,10 +5045,16 @@ tcp_sack_clear_locked(
 		entry = &endpoint->tcp.send_queue[(endpoint->tcp.send_first + position) % TCP_SEND_QUEUE_MAX];
 		entry->resent = 0;
 
-		/* The SACK mark goes too when asked. */
-		if (sacked)
+		/* The SACK mark and the loss mark go too when asked. */
+		if (sacked) {
 			entry->sacked = 0;
+			entry->lost = 0;
+		}
 	}
+
+	/* No SACKed bytes are left with the marks. */
+	if (sacked)
+		endpoint->tcp.sacked_bytes = 0;
 }
 
 /*
@@ -5033,8 +5127,10 @@ tcp_sack_resend(
 				continue;
 			}
 
-			/* Lost when more than the threshold's bytes are held above it. */
+			/* Lost when more than the threshold's bytes are held above it, or the loss detection found it so. */
 			lost = held_above > threshold;
+			if (entry->lost != 0)
+				lost = 1;
 
 			/* A segment not lost is in the network once. */
 			if (!lost)
@@ -5080,11 +5176,12 @@ tcp_sack_resend(
 		/* Counts the resend that went, and marks one the device or the pool refused for another try. */
 		irq = spin_lock_irqsave(&socket->lock);
 
-		/* A resend that went is counted. */
+		/* A resend that went is counted, by PRR and for the undo too. */
 		if (error == 0) {
 			endpoint->tcp.counters.retransmit_segments++;
 			endpoint->tcp.counters.retransmit_bytes += length;
 			endpoint->tcp.counters.immediate_resends++;
+			tcp_recovery_resent_locked(endpoint, length);
 		}
 
 		/* A refused one is marked to go again. */
@@ -5527,9 +5624,18 @@ tcp_unsent_fits_cwnd_locked(
 	if (entry->length == 0)
 		return 1;
 
-	/* Within the window with what is in flight, or alone. */
+	/* In a recovery with PRR, within the window with what is in the network (RFC 6937). */
+	if (endpoint->tcp.prr_on != 0) {
+		if ((uint64_t)endpoint->tcp.prr_pipe + entry->length <= endpoint->tcp.cwnd)
+			return 1;
+		return 0;
+	}
+
+	/* Within the window, and what Limited Transmit and F-RTO add to it, with what is in flight, or alone. */
 	flight = tcp_sent_end_locked(endpoint) - endpoint->tcp.send_unacknowledged;
-	if (flight == 0 || (uint64_t)flight + entry->length <= endpoint->tcp.cwnd)
+	if (flight == 0 ||
+	    (uint64_t)flight + entry->length <=
+	    (uint64_t)endpoint->tcp.cwnd + endpoint->tcp.limited_transmit + endpoint->tcp.frto_allow)
 		return 1;
 
 	/* Succeeded: it waits. */
@@ -6218,6 +6324,7 @@ tcp_retire_acknowledged(
 	int oldest_resent;
 	int karn;
 	int sampled;
+	int prr_ended;
 	uint32_t oldest_sent_us;
 	uint32_t sample_us;
 
@@ -6257,6 +6364,11 @@ tcp_retire_acknowledged(
 		/* The oldest segment retired times the round trip, unless any of them went twice. */
 		if (entry->retransmitted != 0)
 			karn = 1;
+
+		/* What RACK learns from a segment delivered; a SACKed one leaves the SACKed bytes. */
+		tcp_rack_note_delivered_locked(endpoint, entry);
+		if (entry->sacked != 0 && endpoint->tcp.sacked_bytes >= entry->length)
+			endpoint->tcp.sacked_bytes -= entry->length;
 		if (!progressed)
 			oldest_sent_us = entry->sent_us;
 
@@ -6364,8 +6476,22 @@ tcp_retire_acknowledged(
 		endpoint->tcp.recovery = 0;
 		endpoint->tcp.recovery_by_timeout = 0;
 
+		/* RACK keeps a widened reordering window for a number of recoveries (RFC 8985 section 6.2, step 4). */
+		if (endpoint->tcp.rack_reo_wnd_persist != 0) {
+			endpoint->tcp.rack_reo_wnd_persist--;
+			if (endpoint->tcp.rack_reo_wnd_persist == 0)
+				endpoint->tcp.rack_reo_wnd_mult = 1;
+		}
+
 		/* The resends of this recovery are not those of the next. */
 		tcp_sack_clear_locked(endpoint, 0);
+	}
+
+	/* PRR ends with the window at the threshold (RFC 6937). */
+	prr_ended = 0;
+	if (ended && endpoint->tcp.prr_on != 0) {
+		endpoint->tcp.prr_on = 0;
+		prr_ended = 1;
 	}
 
 	/* The backoff of a closed window ends when its probe is answered, and the persist state with it. */
@@ -6393,9 +6519,12 @@ tcp_retire_acknowledged(
 	 */
 	going_back = recovering && endpoint->tcp.recovery_by_timeout == 1U;
 	if (ended) {
-		if (endpoint->tcp.cwnd > endpoint->tcp.ssthresh)
+		if (endpoint->tcp.cwnd > endpoint->tcp.ssthresh || prr_ended)
 			endpoint->tcp.cwnd = endpoint->tcp.ssthresh;
 		endpoint->tcp.cwnd_acked = 0;
+
+		/* A cut whose resends all proved needless is undone (RFC 3708). */
+		tcp_undo_try_locked(endpoint);
 
 		/* The window's use is measured afresh after the recovery. */
 		tcp_cwnd_round_reset_locked(endpoint);
@@ -7031,8 +7160,15 @@ tcp_mark_sent_locked(
 	/* The tail loss probe is timed again from this send (RFC 8985 section 7.2). */
 	tcp_tlp_arm_locked(endpoint, now);
 
-	/* When it goes, and whether it went before (a resend after a rewind gives no sample: Karn). */
+	/* In a recovery with PRR, what goes is counted out and is in the network. */
+	if (endpoint->tcp.prr_on != 0) {
+		endpoint->tcp.prr_out += entry->length;
+		endpoint->tcp.prr_pipe += entry->length;
+	}
+
+	/* When it goes, and whether it went before (a resend after a rewind gives no sample: Karn); it is not lost now. */
 	entry->sent_us = tcp_now_us();
+	entry->lost = 0;
 	if (entry->rewound != 0)
 		entry->retransmitted = 1;
 }
@@ -10163,6 +10299,14 @@ tcp_segment_input(
 	int counted;
 	int sack_new;
 	int dsack;
+	int dsack_any;
+	int sack_lost;
+	int oldest_lost;
+	int limited_wake;
+	int frto_output;
+	uint32_t dsack_end;
+	uint32_t previous_sacked;
+	uint32_t delivered;
 	int sack_resend;
 	int moved;
 	int fast;
@@ -10229,7 +10373,7 @@ tcp_segment_input(
 
 #if CONFIG_TCP_TEST_LOSS
 	/* A test kernel loses the acknowledgements its loss rule names before TCP sees them. */
-	dropped = tcp_test_loss_in(source_port, destination_port, flags, payload_length);
+	dropped = tcp_test_loss_in(source_port, flags, payload_length);
 	if (dropped) {
 		packet_buf_free(packet);
 		socket_release(&endpoint->tcp.inet.socket);
@@ -10618,6 +10762,11 @@ tcp_segment_input(
 		 * still taken below.
 		 */
 		previous_unacknowledged = endpoint->tcp.send_unacknowledged;
+		previous_sacked = endpoint->tcp.sacked_bytes;
+		endpoint->tcp.delivered_valid = 0;
+		endpoint->tcp.delivered_retransmitted = 0;
+		endpoint->tcp.delivered_reordered = 0;
+		limited_wake = 0;
 		if (!acknowledges_old) {
 			endpoint->tcp.send_unacknowledged = acknowledgement;
 			tcp_retire_acknowledged(endpoint, acknowledgement,
@@ -10658,11 +10807,18 @@ tcp_segment_input(
 		if (endpoint->tcp.sack_on != 0 && !acknowledges_old)
 			sack_new = tcp_sack_take_locked(endpoint, tcp, header_length);
 
-		/* A D-SACK (RFC 2883) is counted for net.tcpstats. */
+		/*
+		 * A D-SACK (RFC 2883) is counted for net.tcpstats, widens RACK's
+		 * reordering window, and shows a resend since the last cut
+		 * needless (RFC 3708).
+		 */
+		dsack_any = 0;
 		if (endpoint->tcp.sack_on != 0 && !acknowledges_old) {
-			dsack = tcp_dsack_present(tcp, header_length, acknowledgement);
-			if (dsack)
+			dsack_any = tcp_dsack_present(tcp, header_length, acknowledgement, &dsack_end);
+			if (dsack_any) {
 				endpoint->tcp.counters.dsacks_in++;
+				tcp_undo_dsack_locked(endpoint, dsack_end);
+			}
 		}
 
 		/*
@@ -10707,6 +10863,13 @@ tcp_segment_input(
 		if (moved)
 			endpoint->tcp.duplicate_acks = 0;
 
+		/* F-RTO's decisions on the acknowledgements after a timeout (RFC 5682 section 2). */
+		frto_output = 0;
+		if (endpoint->tcp.frto_state != 0 && !acknowledges_old)
+			frto_output = tcp_frto_ack_locked(endpoint, acknowledgement, moved);
+		if (frto_output)
+			limited_wake = 1;
+
 		/*
 		 * A duplicate counts towards a fast retransmit only while the
 		 * oldest segment fits the window (review-1 G1: the answers to a
@@ -10739,17 +10902,62 @@ tcp_segment_input(
 			fast = 1;
 
 		/* The fast retransmit: the window halved, a recovery up to what was sent, and the oldest resent at once. */
-		if (fast) {
-			tcp_sack_clear_locked(endpoint, 0);
-			tcp_cwnd_loss_locked(endpoint, 0, 0);
-			endpoint->tcp.recover = tcp_sent_end_locked(endpoint);
-			endpoint->tcp.recovery = 1;
-			endpoint->tcp.recovery_by_timeout = 0;
-			endpoint->tcp.dupack_guard = 0;
-			endpoint->tcp.retransmit_deadline = sched_ticks();
-			endpoint->tcp.retransmit_immediate = TCP_IMMEDIATE_LOSS;
-			endpoint->tcp.counters.fast_retransmits++;
-			endpoint->tcp.counters.immediate_resends++;
+		if (fast)
+			tcp_recovery_enter_locked(endpoint, 1);
+
+		/*
+		 * With SACK, the scoreboard (RFC 6675's IsLost of the oldest
+		 * segment) and RACK (RFC 8985) find losses too, and either starts
+		 * the recovery that three duplicates would.
+		 */
+		sack_lost = 0;
+		if (endpoint->tcp.sack_on != 0 && !acknowledges_old) {
+			sack_lost = tcp_rack_detect_locked(endpoint, dsack_any);
+			oldest_lost = 0;
+			if (endpoint->tcp.recovery == 0 && sack_new > 0)
+				oldest_lost = tcp_sack_oldest_lost_locked(endpoint);
+			if (oldest_lost)
+				sack_lost = 1;
+		}
+		if (sack_lost && endpoint->tcp.recovery == 0)
+			tcp_recovery_enter_locked(endpoint, 0);
+
+		/* PRR's share of the window for this acknowledgement: what it delivered, cumulatively and by SACK. */
+		if (endpoint->tcp.prr_on != 0) {
+			delivered = acknowledgement - previous_unacknowledged;
+			if (!moved)
+				delivered = 0;
+			if (endpoint->tcp.sacked_bytes >= previous_sacked)
+				delivered += endpoint->tcp.sacked_bytes - previous_sacked;
+			else if (delivered >= previous_sacked - endpoint->tcp.sacked_bytes)
+				delivered -= previous_sacked - endpoint->tcp.sacked_bytes;
+			tcp_prr_ack_locked(endpoint, delivered);
+			if (endpoint->tcp.send_unsent != 0) {
+				endpoint->tcp.output_retry_on_pass = 1;
+				if (endpoint->tcp.output_retry_deadline == 0)
+					endpoint->tcp.output_retry_deadline = sched_ticks();
+				limited_wake = 1;
+			}
+		}
+
+		/*
+		 * Limited Transmit (RFC 3042): the first and second duplicates in
+		 * a row outside a recovery each let one new segment beyond the
+		 * window go, so a small flight still brings the duplicates a fast
+		 * retransmit needs.  An acknowledgement that moves ends it.
+		 */
+		if (moved || endpoint->tcp.recovery != 0)
+			endpoint->tcp.limited_transmit = 0;
+		if (counted &&
+		    endpoint->tcp.recovery == 0 &&
+		    endpoint->tcp.duplicate_acks < TCP_DUPLICATE_ACKS_FAST) {
+			endpoint->tcp.limited_transmit = endpoint->tcp.duplicate_acks * tcp_segment_size_locked(endpoint);
+			if (endpoint->tcp.send_unsent != 0) {
+				endpoint->tcp.output_retry_on_pass = 1;
+				if (endpoint->tcp.output_retry_deadline == 0)
+					endpoint->tcp.output_retry_deadline = sched_ticks();
+				limited_wake = 1;
+			}
 		}
 
 		/*
@@ -10797,6 +11005,10 @@ tcp_segment_input(
 			tcp_discard_free(&retransmit);
 		if (wake)
 			socket_wake_send(&endpoint->tcp.inet.socket);
+
+		/* The worker sends what Limited Transmit lets go. */
+		if (limited_wake)
+			net_worker_wakeup();
 
 		/* Resends the holes outside the socket lock. */
 		if (sack_resend)
@@ -11645,6 +11857,10 @@ tcp_tlp_arm_locked(
 	unsigned sent;
 	int eligible;
 
+	/* RACK's reordering timer, while it is armed, comes first (RFC 8985 section 7.2). */
+	if (endpoint->tcp.loss_timer == TCP_LOSS_TIMER_RACK)
+		return;
+
 	/* No probe unless it may go. */
 	endpoint->tcp.loss_deadline = 0;
 	endpoint->tcp.loss_timer = TCP_LOSS_TIMER_NONE;
@@ -11858,7 +12074,8 @@ static int
 tcp_dsack_present(
 	const struct tcp_wire *tcp,
 	size_t header_length,
-	uint32_t acknowledgement)
+	uint32_t acknowledgement,
+	uint32_t *end)
 {
 	const uint8_t *block;
 	unsigned blocks;
@@ -11884,7 +12101,8 @@ tcp_dsack_present(
 	if (!below)
 		return 0;
 
-	/* Succeeded: a D-SACK. */
+	/* Succeeded: a D-SACK, ending at right. */
+	*end = right;
 	return 1;
 }
 
@@ -11970,7 +12188,7 @@ tcp_test_loss_out(
 	drop = 0;
 	matches = 0;
 	if (tcp_test_loss_rule.direction == TCP_TEST_LOSS_OUT)
-		matches = tcp_test_loss_matches_locked(endpoint->tcp.inet.local_port, endpoint->tcp.inet.remote_port);
+		matches = tcp_test_loss_matches_locked(endpoint->tcp.inet.remote_port);
 
 	/* A flight's tail, the first time it goes. */
 	if (matches && tcp_test_loss_rule.pattern == TCP_TEST_LOSS_TAIL) {
@@ -12004,7 +12222,6 @@ tcp_test_loss_out(
 static int
 tcp_test_loss_in(
 	uint16_t source_port,
-	uint16_t destination_port,
 	uint8_t flags,
 	size_t payload_length)
 {
@@ -12022,11 +12239,11 @@ tcp_test_loss_in(
 
 	irq = spin_lock_irqsave(&tcp_test_loss_lock);
 
-	/* Only coming in, and for a connection the rule names (this end's port is the destination). */
+	/* Only coming in, from the port the rule names. */
 	drop = 0;
 	matches = 0;
 	if (tcp_test_loss_rule.direction == TCP_TEST_LOSS_IN)
-		matches = tcp_test_loss_matches_locked(destination_port, source_port);
+		matches = tcp_test_loss_matches_locked(source_port);
 	if (matches)
 		drop = tcp_test_loss_take_locked();
 
@@ -12036,19 +12253,20 @@ tcp_test_loss_in(
 	return drop;
 }
 
-/* Tests whether the loss rule names a connection by its ports; the caller holds tcp_test_loss_lock. */
+/*
+ * Tests whether the loss rule names a connection by the peer's port (the
+ * port data goes to, or acknowledgements come from); the caller holds
+ * tcp_test_loss_lock.
+ */
 static int
 tcp_test_loss_matches_locked(
-	uint16_t local_port,
 	uint16_t remote_port)
 {
 	/* No port names every connection. */
 	if (tcp_test_loss_rule.port == 0)
 		return 1;
 
-	/* Either end's port names it. */
-	if (tcp_test_loss_rule.port == local_port)
-		return 1;
+	/* The peer's port names it. */
 	if (tcp_test_loss_rule.port == remote_port)
 		return 1;
 
@@ -12096,3 +12314,762 @@ tcp_test_loss_take_locked(void)
 	return 1;
 }
 #endif
+
+/*
+ * Reports one of TCP's switches (net.tcp.rack): TCP_SWITCH_* by its
+ * sysctl number.  Reports ENOENT for a number that names none.
+ */
+int
+tcp_switch_get(
+	unsigned name,
+	unsigned *value)
+{
+	/* RACK. */
+	if (name == NET_TCP_RACK) {
+		*value = tcp_rack_enabled;
+		return 0;
+	}
+
+	/* F-RTO. */
+	if (name == NET_TCP_FRTO) {
+		*value = tcp_frto_enabled;
+		return 0;
+	}
+
+	/* No such switch. */
+	return ENOENT;
+}
+
+/*
+ * Sets one of TCP's switches; a value other than 0 or 1 is refused with
+ * EINVAL.  Connections take it from their next decision on.
+ */
+int
+tcp_switch_set(
+	unsigned name,
+	unsigned value)
+{
+	/* Only off or on. */
+	if (value > 1U)
+		return EINVAL;
+
+	/* RACK. */
+	if (name == NET_TCP_RACK) {
+		tcp_rack_enabled = value;
+		return 0;
+	}
+
+	/* F-RTO. */
+	if (name == NET_TCP_FRTO) {
+		tcp_frto_enabled = value;
+		return 0;
+	}
+
+	/* No such switch. */
+	return ENOENT;
+}
+
+/*
+ * Starts a fast recovery (RFC 5681 section 3.2, RFC 6582, RFC 6675): the
+ * window cut, a recovery up to what was sent, the resend marks cleared and
+ * Limited Transmit ended; the oldest segment resent at once when three
+ * duplicates started it or the loss detection found it lost (the other
+ * lost segments go by the SACK resends).  The caller holds the socket lock.
+ */
+static void
+tcp_recovery_enter_locked(
+	struct tcp_endpoint *endpoint,
+	int duplicates)
+{
+	struct tcp_pending *oldest;
+	uint32_t flight;
+	unsigned sent;
+	int resend_oldest;
+
+	/* What the cut may be undone to (RFC 3708), and the flight PRR reduces from (RecoverFS). */
+	endpoint->tcp.undo_on = 1;
+	endpoint->tcp.undo_cwnd = endpoint->tcp.cwnd;
+	endpoint->tcp.undo_ssthresh = endpoint->tcp.ssthresh;
+	endpoint->tcp.undo_marker = endpoint->tcp.send_unacknowledged;
+	endpoint->tcp.undo_resent = 0;
+	endpoint->tcp.undo_retrans = 0;
+	flight = tcp_sent_end_locked(endpoint) - endpoint->tcp.send_unacknowledged;
+
+	/* The window cut, and the recovery up to what was sent. */
+	tcp_sack_clear_locked(endpoint, 0);
+	tcp_cwnd_loss_locked(endpoint, 0, 0);
+
+	/* With SACK, PRR spreads the cut over the recovery (RFC 6937). */
+	endpoint->tcp.prr_on = 0;
+	if (endpoint->tcp.sack_on != 0) {
+		endpoint->tcp.prr_on = 1;
+		endpoint->tcp.prr_recover_fs = flight;
+		endpoint->tcp.prr_delivered = 0;
+		endpoint->tcp.prr_out = 0;
+		endpoint->tcp.prr_pipe = tcp_sack_pipe_locked(endpoint);
+	}
+	endpoint->tcp.recover = tcp_sent_end_locked(endpoint);
+	endpoint->tcp.recovery = 1;
+	endpoint->tcp.recovery_by_timeout = 0;
+	endpoint->tcp.dupack_guard = 0;
+	endpoint->tcp.limited_transmit = 0;
+
+	/* The oldest goes at once when it is the one lost. */
+	resend_oldest = duplicates;
+	sent = tcp_sent_count_locked(endpoint);
+	if (sent != 0) {
+		oldest = &endpoint->tcp.send_queue[endpoint->tcp.send_first];
+		if (oldest->lost != 0)
+			resend_oldest = 1;
+	}
+	if (resend_oldest) {
+		endpoint->tcp.retransmit_deadline = sched_ticks();
+		endpoint->tcp.retransmit_immediate = TCP_IMMEDIATE_LOSS;
+		endpoint->tcp.counters.immediate_resends++;
+	}
+
+	/* Counted by what started it. */
+	if (duplicates)
+		endpoint->tcp.counters.fast_retransmits++;
+	else
+		endpoint->tcp.counters.sack_recoveries++;
+}
+
+/*
+ * Tests RFC 6675's IsLost for the oldest segment sent: DupThresh segments,
+ * or more than (DupThresh - 1) segments' bytes, are SACKed above it.  The
+ * caller holds the socket lock.
+ */
+static int
+tcp_sack_oldest_lost_locked(
+	const struct tcp_endpoint *endpoint)
+{
+	const struct tcp_pending *entry;
+	uint32_t held_bytes;
+	uint32_t threshold;
+	unsigned held_segments;
+	unsigned position;
+	unsigned sent;
+
+	/* The oldest itself held or none sent: nothing to say. */
+	sent = tcp_sent_count_locked(endpoint);
+	if (sent < 2U)
+		return 0;
+	entry = &endpoint->tcp.send_queue[endpoint->tcp.send_first];
+	if (entry->sacked != 0 || entry->length == 0)
+		return 0;
+
+	/* The segments and bytes held above it, until there are enough. */
+	threshold = (TCP_DUPLICATE_ACKS_FAST - 1U) * tcp_segment_size_locked(endpoint);
+	held_bytes = 0;
+	held_segments = 0;
+	for (position = 1; position < sent; position++) {
+		entry = &endpoint->tcp.send_queue[(endpoint->tcp.send_first + position) % TCP_SEND_QUEUE_MAX];
+		if (entry->sacked == 0)
+			continue;
+		held_bytes += entry->length;
+		held_segments++;
+
+		/* DupThresh segments, or more than DupThresh - 1 segments' bytes. */
+		if (held_segments >= TCP_DUPLICATE_ACKS_FAST)
+			return 1;
+		if (held_bytes > threshold)
+			return 1;
+	}
+
+	/* Not lost yet. */
+	return 0;
+}
+
+/*
+ * Notes a segment an acknowledgement delivers, cumulatively or by SACK, for
+ * RACK (RFC 8985 section 6.2, steps 1 and 3): the most recently sent one
+ * delivered, the highest end delivered (RACK.fack), and a reordering when a
+ * segment never resent is delivered below it.  The caller holds the socket
+ * lock.
+ */
+static void
+tcp_rack_note_delivered_locked(
+	struct tcp_endpoint *endpoint,
+	const struct tcp_pending *entry)
+{
+	uint32_t end;
+	int32_t later;
+	int below;
+	int newer;
+
+	end = entry->sequence + entry->advance;
+
+	/* A segment never resent that comes below the highest delivered was reordered. */
+	if (endpoint->tcp.rack_valid != 0 && entry->retransmitted == 0) {
+		below = tcp_sequence_before(end, endpoint->tcp.rack_fack);
+		if (below)
+			endpoint->tcp.delivered_reordered = 1;
+	}
+
+	/* The highest end delivered. */
+	newer = 1;
+	if (endpoint->tcp.rack_valid != 0)
+		newer = tcp_sequence_before(endpoint->tcp.rack_fack, end);
+	if (newer)
+		endpoint->tcp.rack_fack = end;
+
+	/* The most recently sent of the ones delivered (ties by sequence). */
+	later = (int32_t)(entry->sent_us - endpoint->tcp.delivered_xmit_us);
+	newer = 0;
+	if (endpoint->tcp.delivered_valid == 0) {
+		newer = 1;
+	} else if (later > 0) {
+		newer = 1;
+	} else if (later == 0) {
+		newer = tcp_sequence_before(endpoint->tcp.delivered_end, end);
+	}
+	if (newer) {
+		endpoint->tcp.delivered_xmit_us = entry->sent_us;
+		endpoint->tcp.delivered_end = end;
+		endpoint->tcp.delivered_retransmitted = entry->retransmitted;
+		endpoint->tcp.delivered_valid = 1;
+	}
+}
+
+/*
+ * Runs RACK for an acknowledgement (RFC 8985 section 6.2): takes what it
+ * delivered into RACK.xmit_ts, RACK.rtt and the least round trip, then
+ * marks lost every segment sent before the most recently delivered one
+ * whose RACK.rtt and reordering window have passed, and arms the reordering
+ * timer for the earliest still to come.  Reports whether it marked any.
+ * The caller holds the socket lock.
+ */
+static int
+tcp_rack_detect_locked(
+	struct tcp_endpoint *endpoint,
+	int dsack)
+{
+	struct tcp_pending *entry;
+	uint64_t now_tick;
+	uint64_t timeout;
+	uint32_t now_us;
+	uint32_t rtt;
+	uint32_t reo_wnd;
+	uint32_t wait;
+	int32_t remaining;
+	int32_t later;
+	unsigned position;
+	unsigned sent;
+	int marked;
+	int newer;
+	int expired;
+	int reckoned;
+	int probe;
+
+	/* Only with RACK on. */
+	if (tcp_rack_enabled == 0)
+		return 0;
+
+	now_us = tcp_now_us();
+	now_tick = sched_ticks();
+
+	/*
+	 * Step 2: the most recently sent segment delivered, unless it was
+	 * resent and its round trip is too short to be the resend's (the
+	 * original's acknowledgement).  "Too short" is under three quarters of
+	 * the least round trip, not under it as the RFC has it: a round trip of
+	 * tens of microseconds varies by more than that between samples.  The
+	 * tail loss probe's segment is the probe's: its original would have
+	 * been delivered two round trips before the probe went.
+	 */
+	if (endpoint->tcp.delivered_valid != 0) {
+		rtt = now_us - endpoint->tcp.delivered_xmit_us;
+		probe = 0;
+		if (endpoint->tcp.tlp_out != 0 && endpoint->tcp.delivered_end == endpoint->tcp.tlp_end)
+			probe = 1;
+		if (endpoint->tcp.delivered_retransmitted == 0 ||
+		    probe ||
+		    endpoint->tcp.rack_min_rtt_us == 0 ||
+		    (uint64_t)rtt * 4U >= (uint64_t)endpoint->tcp.rack_min_rtt_us * 3U) {
+			endpoint->tcp.rack_rtt_us = rtt;
+			later = (int32_t)(endpoint->tcp.delivered_xmit_us - endpoint->tcp.rack_xmit_us);
+			newer = 0;
+			if (endpoint->tcp.rack_valid == 0 || later > 0)
+				newer = 1;
+			else if (later == 0)
+				newer = tcp_sequence_before(endpoint->tcp.rack_end, endpoint->tcp.delivered_end);
+			if (newer) {
+				endpoint->tcp.rack_xmit_us = endpoint->tcp.delivered_xmit_us;
+				endpoint->tcp.rack_end = endpoint->tcp.delivered_end;
+			}
+			endpoint->tcp.rack_valid = 1;
+
+			/* The least round trip of the window, started over when the window has passed. */
+			expired = 0;
+			if (now_tick - endpoint->tcp.rack_min_rtt_tick >= kern_ms_to_ticks(TCP_RACK_MIN_RTT_WINDOW_MS))
+				expired = 1;
+			if (endpoint->tcp.rack_min_rtt_us == 0 || rtt < endpoint->tcp.rack_min_rtt_us || expired) {
+				endpoint->tcp.rack_min_rtt_us = rtt;
+				endpoint->tcp.rack_min_rtt_tick = now_tick;
+			}
+		}
+	}
+
+	/* Step 3: a reordering seen. */
+	if (endpoint->tcp.delivered_reordered != 0)
+		endpoint->tcp.rack_reordering_seen = 1;
+
+	/* Nothing delivered yet: nothing to measure the others by. */
+	if (endpoint->tcp.rack_valid == 0)
+		return 0;
+
+	/* Step 4: a D-SACK widens the reordering window; the window itself is reckoned when a segment needs it. */
+	tcp_rack_dsack_locked(endpoint, dsack);
+	reo_wnd = 0;
+	reckoned = 0;
+
+	/* Step 5: each segment sent before the most recently delivered one, not held and not already lost. */
+	marked = 0;
+	wait = 0;
+	sent = tcp_sent_count_locked(endpoint);
+	for (position = 0; position < sent; position++) {
+		entry = &endpoint->tcp.send_queue[(endpoint->tcp.send_first + position) % TCP_SEND_QUEUE_MAX];
+		if (entry->sacked != 0 || entry->length == 0)
+			continue;
+		if (entry->lost != 0 && entry->resent == 0)
+			continue;
+
+		/*
+		 * Only one sent before RACK.xmit_ts (ties by sequence).  Outside
+		 * a recovery the segments never resent went in sequence order, so
+		 * the first of them sent later ends the search.
+		 */
+		later = (int32_t)(entry->sent_us - endpoint->tcp.rack_xmit_us);
+		if (later > 0) {
+			if (entry->retransmitted == 0 && endpoint->tcp.recovery == 0)
+				break;
+			continue;
+		}
+		if (later == 0) {
+			newer = tcp_sequence_before(endpoint->tcp.rack_end, entry->sequence + entry->advance);
+			if (newer || entry->sequence + entry->advance == endpoint->tcp.rack_end)
+				continue;
+		}
+
+		/* The reordering window, once. */
+		if (!reckoned) {
+			reo_wnd = tcp_rack_reo_wnd_locked(endpoint);
+			reckoned = 1;
+		}
+
+		/* Lost once RACK.rtt and the window have passed since it went; else the time left. */
+		remaining = (int32_t)(entry->sent_us + endpoint->tcp.rack_rtt_us + reo_wnd - now_us);
+		if (remaining <= 0) {
+			entry->lost = 1;
+			entry->resent = 0;
+			endpoint->tcp.counters.rack_lost++;
+			marked = 1;
+		} else if ((uint32_t)remaining > wait) {
+			wait = (uint32_t)remaining;
+		}
+	}
+
+	/* The reordering timer for the one still to come, or none (the probe's may be armed then). */
+	if (wait != 0) {
+		timeout = kern_us_to_ticks(wait);
+		if (timeout == 0)
+			timeout = 1;
+		endpoint->tcp.loss_deadline = now_tick + timeout;
+		endpoint->tcp.loss_timer = TCP_LOSS_TIMER_RACK;
+	} else if (endpoint->tcp.loss_timer == TCP_LOSS_TIMER_RACK) {
+		endpoint->tcp.loss_deadline = 0;
+		endpoint->tcp.loss_timer = TCP_LOSS_TIMER_NONE;
+		tcp_tlp_arm_locked(endpoint, now_tick);
+	}
+
+	/* Reports whether any was marked lost. */
+	return marked;
+}
+
+/*
+ * Takes a D-SACK into RACK's reordering window (RFC 8985 section 6.2,
+ * step 4): once a round, the multiple grows by one, and the next
+ * TCP_RACK_REO_WND_PERSIST recoveries keep it.  The caller holds the socket
+ * lock.
+ */
+static void
+tcp_rack_dsack_locked(
+	struct tcp_endpoint *endpoint,
+	int dsack)
+{
+	int passed;
+
+	/* A D-SACK round ends once SND.UNA passes its end. */
+	if (endpoint->tcp.rack_dsack_round_set != 0) {
+		passed = tcp_sequence_at_or_before(endpoint->tcp.rack_dsack_round, endpoint->tcp.send_unacknowledged);
+		if (passed)
+			endpoint->tcp.rack_dsack_round_set = 0;
+	}
+
+	/* A D-SACK outside a round widens the window, kept for a while. */
+	if (dsack && endpoint->tcp.rack_dsack_round_set == 0) {
+		endpoint->tcp.rack_dsack_round = tcp_sent_end_locked(endpoint);
+		endpoint->tcp.rack_dsack_round_set = 1;
+		if (endpoint->tcp.rack_reo_wnd_mult < TCP_RACK_REO_WND_MULT_MAX)
+			endpoint->tcp.rack_reo_wnd_mult++;
+		endpoint->tcp.rack_reo_wnd_persist = TCP_RACK_REO_WND_PERSIST;
+	}
+	if (endpoint->tcp.rack_reo_wnd_mult == 0)
+		endpoint->tcp.rack_reo_wnd_mult = 1;
+}
+
+/*
+ * Gives RACK's reordering window in microseconds (RFC 8985 section 6.2,
+ * step 4): 0 while no reordering was seen and a recovery runs or DupThresh
+ * segments are held; else a quarter of the least round trip times
+ * reo_wnd_mult, at most SRTT.  The caller holds the socket lock.
+ */
+static uint32_t
+tcp_rack_reo_wnd_locked(
+	const struct tcp_endpoint *endpoint)
+{
+	const struct tcp_pending *entry;
+	uint64_t window;
+	unsigned position;
+	unsigned sent;
+	unsigned held;
+	unsigned mult;
+
+	/* No reordering seen: none in a recovery or once DupThresh segments are held. */
+	if (endpoint->tcp.rack_reordering_seen == 0) {
+		if (endpoint->tcp.recovery != 0)
+			return 0;
+		held = 0;
+		sent = tcp_sent_count_locked(endpoint);
+		for (position = 0; position < sent; position++) {
+			entry = &endpoint->tcp.send_queue[(endpoint->tcp.send_first + position) % TCP_SEND_QUEUE_MAX];
+			if (entry->sacked != 0)
+				held++;
+		}
+		if (held >= TCP_DUPLICATE_ACKS_FAST)
+			return 0;
+	}
+
+	/* A quarter of the least round trip times the multiple (one before any D-SACK), at most SRTT. */
+	mult = endpoint->tcp.rack_reo_wnd_mult;
+	if (mult == 0)
+		mult = 1;
+	window = (uint64_t)endpoint->tcp.rack_min_rtt_us / 4U * mult;
+	if (window > endpoint->tcp.srtt_us)
+		window = endpoint->tcp.srtt_us;
+
+	/* Succeeded: the window. */
+	return (uint32_t)window;
+}
+
+/*
+ * Runs RACK's reordering timer when it is due (RFC 8985 section 6.3):
+ * marks the segments now lost and starts a recovery for them when none
+ * runs.  Reports whether the caller is to send the lost ones (a recovery
+ * with SACK runs).  The caller holds the socket lock.
+ */
+static int
+tcp_rack_timer_locked(
+	struct tcp_endpoint *endpoint,
+	uint64_t now)
+{
+	int marked;
+
+	/* Only the reordering timer, when it is due. */
+	if (endpoint->tcp.loss_timer != TCP_LOSS_TIMER_RACK)
+		return 0;
+	if (endpoint->tcp.loss_deadline == 0 || endpoint->tcp.loss_deadline > now)
+		return 0;
+	endpoint->tcp.loss_deadline = 0;
+	endpoint->tcp.loss_timer = TCP_LOSS_TIMER_NONE;
+
+	/* Nothing new was delivered: the segments are judged by what was. */
+	endpoint->tcp.delivered_valid = 0;
+	endpoint->tcp.delivered_reordered = 0;
+	marked = tcp_rack_detect_locked(endpoint, 0);
+	if (!marked)
+		return 0;
+
+	/* A recovery for them, unless one runs. */
+	if (endpoint->tcp.recovery == 0)
+		tcp_recovery_enter_locked(endpoint, 0);
+
+	/* Succeeded: the lost ones are to go. */
+	return 1;
+}
+
+/*
+ * Counts a resend made within a fast recovery: PRR counts it as sent and
+ * in the network (RFC 6937), and the undo as one more resend a D-SACK may
+ * show needless (RFC 3708).  The caller holds the socket lock.
+ */
+static void
+tcp_recovery_resent_locked(
+	struct tcp_endpoint *endpoint,
+	uint32_t length)
+{
+	/* PRR's counts. */
+	if (endpoint->tcp.prr_on != 0) {
+		endpoint->tcp.prr_out += length;
+		endpoint->tcp.prr_pipe += length;
+	}
+
+	/* The undo's. */
+	if (endpoint->tcp.undo_on != 0) {
+		endpoint->tcp.undo_resent++;
+		endpoint->tcp.undo_retrans++;
+	}
+}
+
+/*
+ * Gives RFC 6675's pipe: the bytes of the segments sent that are still in
+ * the network, each segment not SACKed and not lost once, and a resend once
+ * more.  The caller holds the socket lock.
+ */
+static uint32_t
+tcp_sack_pipe_locked(
+	const struct tcp_endpoint *endpoint)
+{
+	const struct tcp_pending *entry;
+	uint32_t pipe;
+	unsigned position;
+	unsigned sent;
+
+	/* Each segment sent. */
+	pipe = 0;
+	sent = tcp_sent_count_locked(endpoint);
+	for (position = 0; position < sent; position++) {
+		entry = &endpoint->tcp.send_queue[(endpoint->tcp.send_first + position) % TCP_SEND_QUEUE_MAX];
+		if (entry->sacked != 0)
+			continue;
+
+		/* Not lost: in the network once. */
+		if (entry->lost == 0)
+			pipe += entry->advance;
+
+		/* Resent: once more. */
+		if (entry->resent != 0)
+			pipe += entry->advance;
+	}
+
+	/* Succeeded: the bytes in the network. */
+	return pipe;
+}
+
+/*
+ * Takes an acknowledgement within a recovery into PRR (RFC 6937, PRR-SSRB):
+ * the bytes it delivered, then the window for what may go now, pipe plus
+ * sndcnt.  The caller holds the socket lock.
+ */
+static void
+tcp_prr_ack_locked(
+	struct tcp_endpoint *endpoint,
+	uint32_t delivered)
+{
+	uint64_t share;
+	int64_t sndcnt;
+	int64_t limit;
+	uint32_t pipe;
+	uint32_t mss;
+	uint32_t ssthresh;
+
+	/* The delivered bytes, and what is in the network now. */
+	endpoint->tcp.prr_delivered += delivered;
+	pipe = tcp_sack_pipe_locked(endpoint);
+	mss = tcp_segment_size_locked(endpoint);
+	ssthresh = endpoint->tcp.ssthresh;
+
+	/* Above the threshold: the cut's share of what was delivered, less what went. */
+	if (pipe > ssthresh) {
+		share = 0;
+		if (endpoint->tcp.prr_recover_fs != 0)
+			share = ((uint64_t)endpoint->tcp.prr_delivered * ssthresh + endpoint->tcp.prr_recover_fs - 1U) /
+			    endpoint->tcp.prr_recover_fs;
+		sndcnt = (int64_t)share - (int64_t)endpoint->tcp.prr_out;
+	} else {
+		/* At or below it: slow start up to it, no faster than the deliveries (SSRB). */
+		limit = (int64_t)endpoint->tcp.prr_delivered - (int64_t)endpoint->tcp.prr_out;
+		if (limit < (int64_t)delivered)
+			limit = (int64_t)delivered;
+		limit += mss;
+		sndcnt = (int64_t)ssthresh - (int64_t)pipe;
+		if (sndcnt > limit)
+			sndcnt = limit;
+	}
+
+	/* Never less than nothing. */
+	if (sndcnt < 0)
+		sndcnt = 0;
+
+	/* The window for the output: what is in the network and what may join it. */
+	endpoint->tcp.prr_pipe = pipe;
+	endpoint->tcp.cwnd = pipe + (uint32_t)sndcnt;
+}
+
+/*
+ * Takes a D-SACK into the undo (RFC 3708, as Linux's tcp_check_dsack): one
+ * that reports data sent after the cut, below the acknowledgement, shows a
+ * resend needless.  Outside a recovery, the last of them undoes the cut.
+ * The caller holds the socket lock.
+ */
+static void
+tcp_undo_dsack_locked(
+	struct tcp_endpoint *endpoint,
+	uint32_t end)
+{
+	int after;
+
+	/* Only while a cut may be undone, for data after it. */
+	if (endpoint->tcp.undo_on == 0 || endpoint->tcp.undo_retrans == 0)
+		return;
+	after = tcp_sequence_before(endpoint->tcp.undo_marker, end);
+	if (!after)
+		return;
+
+	/* One resend fewer that may have been needed. */
+	endpoint->tcp.undo_retrans--;
+
+	/* Outside the recovery, the cut goes once none is left. */
+	if (endpoint->tcp.recovery == 0)
+		tcp_undo_try_locked(endpoint);
+}
+
+/*
+ * Undoes the last cut when every resend since it proved needless (RFC 3708).
+ * The caller holds the socket lock.
+ */
+static void
+tcp_undo_try_locked(
+	struct tcp_endpoint *endpoint)
+{
+	/* Only a cut with resends, all shown needless. */
+	if (endpoint->tcp.undo_on == 0)
+		return;
+	if (endpoint->tcp.undo_resent == 0 || endpoint->tcp.undo_retrans != 0)
+		return;
+
+	/* Succeeded: the cut is undone. */
+	tcp_undo_locked(endpoint);
+}
+
+/*
+ * Restores the window and threshold a needless cut took (Linux's
+ * tcp_undo_cwnd_reduction): each back to at least what it was.  The caller
+ * holds the socket lock.
+ */
+static void
+tcp_undo_locked(
+	struct tcp_endpoint *endpoint)
+{
+	/* The window and the threshold as they were, or larger. */
+	if (endpoint->tcp.cwnd < endpoint->tcp.undo_cwnd)
+		endpoint->tcp.cwnd = endpoint->tcp.undo_cwnd;
+	if (endpoint->tcp.ssthresh < endpoint->tcp.undo_ssthresh)
+		endpoint->tcp.ssthresh = endpoint->tcp.undo_ssthresh;
+	endpoint->tcp.cwnd_acked = 0;
+	endpoint->tcp.cubic_epoch_started = 0;
+	tcp_cwnd_round_reset_locked(endpoint);
+
+	/* Counted, and nothing more to undo. */
+	endpoint->tcp.undo_on = 0;
+	endpoint->tcp.counters.undo_events++;
+}
+
+/*
+ * Takes an acknowledgement after a timeout into F-RTO (RFC 5682 section
+ * 2.1).  The first: a duplicate, one that does not take the resent segment,
+ * or one that takes all that was sent goes the usual way (go-back-N);
+ * else, with new data to send, two new segments may go beyond the window.
+ * The second: one that moves SND.UNA shows the timeout spurious, and the
+ * cut is undone; a duplicate goes the usual way.  Reports whether output
+ * is to run.  The caller holds the socket lock.
+ */
+static int
+tcp_frto_ack_locked(
+	struct tcp_endpoint *endpoint,
+	uint32_t acknowledgement,
+	int moved)
+{
+	int short_of;
+	int all;
+
+	/* The first acknowledgement after the resend. */
+	if (endpoint->tcp.frto_state == 1U) {
+		short_of = tcp_sequence_before(acknowledgement, endpoint->tcp.frto_resent_end);
+		all = tcp_sequence_at_or_before(endpoint->tcp.frto_recover, acknowledgement);
+		if (!moved || short_of || endpoint->tcp.send_unsent == 0) {
+			tcp_frto_fall_back_locked(endpoint);
+			return 1;
+		}
+		if (all) {
+			endpoint->tcp.frto_state = 0;
+			return 0;
+		}
+
+		/* Two new segments go. */
+		endpoint->tcp.frto_allow = 2U * tcp_segment_size_locked(endpoint);
+		endpoint->tcp.frto_state = 2;
+		endpoint->tcp.output_retry_on_pass = 1;
+		if (endpoint->tcp.output_retry_deadline == 0)
+			endpoint->tcp.output_retry_deadline = sched_ticks();
+		return 1;
+	}
+
+	/* The second: data never resent taken, so the timeout was spurious. */
+	if (moved) {
+		endpoint->tcp.frto_state = 0;
+		endpoint->tcp.frto_allow = 0;
+		endpoint->tcp.counters.spurious_rtos++;
+		endpoint->tcp.undo_on = 1;
+		tcp_undo_locked(endpoint);
+		return 1;
+	}
+
+	/* A duplicate: the usual way. */
+	tcp_frto_fall_back_locked(endpoint);
+	return 1;
+}
+
+/*
+ * Leaves F-RTO for the usual recovery after a timeout (RFC 5681 section
+ * 3.1, go-back-N): a recovery up to what was sent, and every segment still
+ * out made unsent again to go in slow start.  The caller holds the socket
+ * lock.
+ */
+static void
+tcp_frto_fall_back_locked(
+	struct tcp_endpoint *endpoint)
+{
+	unsigned rewind;
+	unsigned sent;
+
+	/* F-RTO ends. */
+	endpoint->tcp.frto_state = 0;
+	endpoint->tcp.frto_allow = 0;
+
+	/* Nothing is left in flight: nothing to go back for. */
+	sent = tcp_sent_count_locked(endpoint);
+	if (sent == 0)
+		return;
+
+	/* The recovery up to what was sent, the segments out made unsent (not while a writer sends). */
+	endpoint->tcp.recover = tcp_sent_end_locked(endpoint);
+	endpoint->tcp.recovery = 1;
+	endpoint->tcp.duplicate_acks = 0;
+	endpoint->tcp.dupack_guard = 0;
+	if (endpoint->tcp.send_flushing == 0) {
+		endpoint->tcp.recovery_by_timeout = 1;
+		for (rewind = 0; rewind < sent; rewind++)
+			endpoint->tcp.send_queue[(endpoint->tcp.send_first + rewind) % TCP_SEND_QUEUE_MAX].rewound = 1;
+		endpoint->tcp.send_unsent = endpoint->tcp.send_count;
+	} else {
+		endpoint->tcp.recovery_by_timeout = 2;
+	}
+
+	/* The output sends them; the window's use is measured afresh. */
+	endpoint->tcp.output_retry_on_pass = 1;
+	if (endpoint->tcp.output_retry_deadline == 0)
+		endpoint->tcp.output_retry_deadline = sched_ticks();
+	tcp_cwnd_round_reset_locked(endpoint);
+}

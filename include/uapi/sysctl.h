@@ -308,6 +308,16 @@ _Static_assert(sizeof(struct gpu_telemetry_entry) == 88U,
  */
 #define NET_TCP_TEST_LOSS	2
 
+/*
+ * TCP's switches, each a uint32_t of 0 (off) or 1 (on) that the superuser
+ * sets for every connection from its next decision on.
+ * net.tcp.rack: losses are found by RACK (RFC 8985) too, not only by the
+ * SACK scoreboard and three duplicate acknowledgements (1 by default).
+ */
+#define NET_TCP_RACK		3
+/* net.tcp.frto: a timeout is checked for being spurious by F-RTO (RFC 5682) and its window cut undone (1 by default). */
+#define NET_TCP_FRTO		4
+
 /* What a test loss rule drops: nothing, data segments going out, or pure acknowledgements coming in. */
 #define TCP_TEST_LOSS_OFF	0U
 #define TCP_TEST_LOSS_OUT	1U
@@ -327,8 +337,8 @@ _Static_assert(sizeof(struct gpu_telemetry_entry) == 88U,
 #define TCP_TEST_LOSS_VERSION	1U
 
 /*
- * A test loss rule.  port, when not 0, limits it to connections with that
- * local or remote port.  count bounds the drops (0: no bound).  seen and
+ * A test loss rule.  port, when not 0, limits it to connections whose peer
+ * has that port (data sent to it, acknowledgements coming from it).  count bounds the drops (0: no bound).  seen and
  * dropped are what the rule has counted and dropped since it was set (read
  * only).
  */
