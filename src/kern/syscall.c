@@ -5561,8 +5561,13 @@ mkdir_dot_error(
 	while (start > 0 && pathname[start - 1U] != '/')
 		start--;
 
-	/* Only . and .. are refused for being there already. */
+	/*
+	 * Only ., .., and the root (slashes alone, so no last component) are
+	 * refused for being there already.
+	 */
 	dot = 0;
+	if (length > 0U && length == start)
+		dot = 1;
 	if (length - start == 1U && pathname[start] == '.')
 		dot = 1;
 	dot_dot = 0;
