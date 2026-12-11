@@ -15,10 +15,11 @@
 #include "intel-wifi-command.h"
 #include "intel-wifi-dma.h"
 #include "intel-wifi-firmware.h"
+#include "intel-wifi-fwapi.h"
 #include "intel-wifi-init.h"
 #include "intel-wifi-mmio.h"
 #include "intel-wifi-protocol.h"
-#include "intel-wifi-transport.h"
+#include "intel-wifi-trans-gen2.h"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -100,7 +101,7 @@ struct intel_wifi_boot_ops {
 	int (*transport_bind)(void *argument,
 			      struct intel_wifi_dma_resources *dma,
 			      struct intel_wifi_mmio *mmio,
-			      struct intel_wifi_transport *transport,
+			      struct intel_wifi_trans *trans,
 			      uint32_t generation);
 	int (*receive_event)(void *argument, uint64_t deadline_us,
 			     uint8_t *bytes, size_t capacity,
@@ -130,7 +131,8 @@ struct intel_wifi_boot {
 	void *argument;
 	struct drv_dma_device *dma_device;
 	struct intel_wifi_mmio *mmio;
-	struct intel_wifi_transport *transport;
+	struct intel_wifi_trans *trans;
+	const struct intel_wifi_device *device;
 	uint16_t hardware_revision;
 	uint16_t rf_type;
 	uint32_t generation;
@@ -140,6 +142,7 @@ struct intel_wifi_boot {
 	struct intel_wifi_protocol_alive alive;
 	struct intel_wifi_protocol_nvm nvm;
 	uint8_t command_version_bytes[INTEL_WIFI_PROTOCOL_API89_COMMAND_BYTES];
+	struct intel_wifi_fw_api api;
 	uint8_t event_bytes[INTEL_WIFI_BOOT_EVENT_CAPACITY];
 	uint8_t files_loaded;
 	uint8_t dma_prepared;
@@ -162,9 +165,9 @@ drv_intel_wifi_boot_init(
 	void *argument,
 	struct drv_dma_device *dma_device,
 	struct intel_wifi_mmio *mmio,
-	struct intel_wifi_transport *transport,
+	struct intel_wifi_trans *trans,
+	const struct intel_wifi_device *device,
 	uint16_t hardware_revision,
-	uint16_t rf_type,
 	uint32_t generation_seed);
 
 int
@@ -180,5 +183,10 @@ int
 drv_intel_wifi_boot_command_table(
 	const struct intel_wifi_boot *boot,
 	struct intel_wifi_protocol_command_table *table);
+
+int
+drv_intel_wifi_boot_firmware_api(
+	const struct intel_wifi_boot *boot,
+	struct intel_wifi_fw_api *api);
 
 #endif

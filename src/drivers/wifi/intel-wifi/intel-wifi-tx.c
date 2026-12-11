@@ -108,29 +108,20 @@ static void iwifi_tx_put_le32(uint8_t *bytes, uint32_t value);
 static uint32_t iwifi_tx_get_le32(const uint8_t *bytes);
 
 /*
- * Checks that the pinned image lists the transmit command and its completion
- * in the layouts used here.
+ * Checks that the selected firmware layouts of the transmit command and its
+ * completion are the ones used here.
  */
 int
-drv_intel_wifi_tx_api89_validate(
-	const struct intel_wifi_protocol_command_table *table)
+drv_intel_wifi_tx_validate(
+	const struct intel_wifi_fw_api *api)
 {
-	struct intel_wifi_protocol_command_version version;
-	int result;
-
-	/* Refuses a missing command table. */
-	if (table == NULL)
+	/* Refuses a missing selection. */
+	if (api == NULL)
 		return INTEL_WIFI_TX_INVALID;
 
-	/* Looks up the versions the image lists for the transmit command. */
-	result = drv_intel_wifi_protocol_command_version_lookup(
-		table, INTEL_WIFI_TX_FAMILY, INTEL_WIFI_TX_OPCODE, &version);
-	if (result != INTEL_WIFI_PROTOCOL_OK)
-		return INTEL_WIFI_TX_UNSUPPORTED;
-
-	/* Refuses an image whose command or completion layout differs. */
-	if (version.command_version != INTEL_WIFI_TX_COMMAND_VERSION ||
-	    version.notification_version != INTEL_WIFI_TX_NOTIFICATION_VERSION) {
+	/* Refuses another transmit command or completion layout. */
+	if (api->tx_layout != INTEL_WIFI_TX_COMMAND_VERSION ||
+	    api->tx_response_layout != INTEL_WIFI_TX_NOTIFICATION_VERSION) {
 		return INTEL_WIFI_TX_UNSUPPORTED;
 	}
 

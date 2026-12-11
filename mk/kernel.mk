@@ -378,8 +378,10 @@ KERN_SOURCES += \
 	src/drivers/wifi/intel-wifi/intel-wifi-boot.c \
 	src/drivers/wifi/intel-wifi/intel-wifi-bss.c \
 	src/drivers/wifi/intel-wifi/intel-wifi-command.c \
+	src/drivers/wifi/intel-wifi/intel-wifi-devices.c \
 	src/drivers/wifi/intel-wifi/intel-wifi-dma.c \
 	src/drivers/wifi/intel-wifi/intel-wifi-firmware.c \
+	src/drivers/wifi/intel-wifi/intel-wifi-fwapi.c \
 	src/drivers/wifi/intel-wifi/intel-wifi-init.c \
 	src/drivers/wifi/intel-wifi/intel-wifi-key.c \
 	src/drivers/wifi/intel-wifi/intel-wifi-mmio.c \
@@ -391,8 +393,9 @@ KERN_SOURCES += \
 	src/drivers/wifi/intel-wifi/intel-wifi-rx.c \
 	src/drivers/wifi/intel-wifi/intel-wifi-scan-session.c \
 	src/drivers/wifi/intel-wifi/intel-wifi-scan.c \
+	src/drivers/wifi/intel-wifi/intel-wifi-trans.c \
+	src/drivers/wifi/intel-wifi/intel-wifi-trans-gen2.c \
 	src/drivers/wifi/intel-wifi/intel-wifi-transport-backend.c \
-	src/drivers/wifi/intel-wifi/intel-wifi-transport.c \
 	src/drivers/wifi/intel-wifi/intel-wifi-tx-ring.c \
 	src/drivers/wifi/intel-wifi/intel-wifi-tx.c
 KERN_MANPAGES += intel-wifi

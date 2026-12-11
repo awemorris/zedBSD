@@ -20,28 +20,39 @@
  *
  * What the pinned API 89 image and its PNVM contain, and what the loaders in
  * this file do with each type:
- * - RUNTIME_SECTION (19) is the only code record the driver loads.  Its body
- *   is a 32-bit device destination followed by the section bytes; the two
- *   mark destinations of intel-wifi-internal.h split the list into the
- *   LMAC, UMAC and paged groups, which the scratch area then lists
- *   separately.  The same type carries the sections of the PNVM file.
- * - INIT_SECTION (20) and WAKE_SECTION (21) hold the images of the
- *   initialization and wake-on-WLAN modes.  The driver counts them against
- *   the section limit but never loads them: the driver loads only the runtime
- *   image and selects the initialization stage inside it with the
- *   stage-select command (intel-wifi-init.h).
- * - RADIO_PROFILE (23), CPU_COUNT (27), IMAGE_VERSION (36), LOADER_IMAGE (52)
- *   and COMMAND_VERSION_TABLE (48) are required and may appear only once; an
- *   image without one of them is refused.  CPU_COUNT must be 1 or 2 and is 2
- *   on this image.  INTERFACE_FLAGS (29) and FEATURE_FLAGS (30) each carry an
- *   index and a word of capability bits, at most once per index (4 and 5
- *   words); the runtime code tests single bits of them
- *   (intel-wifi-runtime.h).  IMAGE_VERSION is three words: major (89),
- *   minor and serial, which must equal the pinned values.  LOADER_IMAGE is
- *   the 13944-byte image loader that the device runs first from the address
- *   in the loader image register.  COMMAND_VERSION_TABLE is 868 bytes, 217
- *   entries of four bytes, and is the only source of the layout version of
- *   each command.
+ * - RUNTIME_SECTION (19) and INIT_SECTION (20) hold the sections of the
+ *   runtime and the initialization image.  Each body is a 32-bit device
+ *   destination followed by the section bytes; the two mark destinations of
+ *   intel-wifi-internal.h split a list into the groups of the two CPUs and
+ *   the paged group.  A unified image (AX200 and later) has no
+ *   initialization image and selects its initialization stage inside the
+ *   runtime image with the stage-select command (intel-wifi-init.h); its
+ *   runtime list has one mark of each kind.  A split image (8000 and 9000
+ *   families) starts the initialization image first; its lists may end with
+ *   a further CPU mark, and the 9000 initialization image has no mark at
+ *   all.  The same type 19 carries the sections of the PNVM file.
+ * - WAKE_SECTION (21) holds the wake-on-WLAN image, which the driver counts
+ *   against the section limit but never loads.
+ * - CALIBRATION_DEFAULTS (22) names, for one image (0 runtime, 1
+ *   initialization, 2 wake-on-WLAN), the calibrations it runs at its start
+ *   and on events, as two masks; the split images' initialization flow sends
+ *   them.  PAGED_SIZE (32) is the size of the paged memory the runtime image
+ *   asks for.
+ * - RADIO_PROFILE (23), CPU_COUNT (27), IMAGE_VERSION (36) and
+ *   COMMAND_VERSION_TABLE (48) are required and may appear only once; an
+ *   image without one of them is refused.  LOADER_IMAGE (52) may appear once
+ *   and only the AX210 generation's images have it; the DMA preparation of
+ *   that generation refuses an image without it.  CPU_COUNT must be 1 or 2
+ *   and is 2 on every image the driver knows.  INTERFACE_FLAGS (29) and
+ *   FEATURE_FLAGS (30) each carry an index and a word of capability bits (4
+ *   and 5 words); a repeated index adds its bits, as the 9000 images repeat
+ *   one; the runtime code tests single bits of them (intel-wifi-runtime.h).
+ *   IMAGE_VERSION is three words: the API (36, 46, 77 or 89), minor and
+ *   serial; the loader checks them against the accepted file's.  LOADER_IMAGE
+ *   is the 13944-byte image loader that the device runs first from the
+ *   address in the loader image register.  COMMAND_VERSION_TABLE holds
+ *   four-byte entries (217 in the API 89 image, at most 256), and is the only
+ *   source of the layout version of each command.
  * - PNVM_BOARD (64), PNVM_REVISION (62) and HARDWARE_KIND (58) frame the
  *   boards of the PNVM file.  A board starts with its 12-byte signature; the
  *   revision word, the 4-byte hardware-kind records (MAC type and radio kind,
@@ -111,36 +122,11 @@ static void iwifi_put_le16(uint8_t *bytes, uint16_t value);
 static void iwifi_put_le32(uint8_t *bytes, uint32_t value);
 static void iwifi_put_le64(uint8_t *bytes, uint64_t value);
 static int iwifi_tlv_span(uint32_t value, size_t remaining, size_t *span);
+static int iwifi_section_record(struct intel_wifi_section *list, size_t *count, const uint8_t *data, uint32_t tlv_length, size_t offset);
+static size_t iwifi_mark_count(const struct intel_wifi_section *list, size_t count, uint32_t mark, size_t *first);
+static int iwifi_unified_marks_valid(const uint8_t *bytes, const struct intel_wifi_section *list, size_t count);
 static int iwifi_ignored_firmware_tlv(uint32_t type);
 static int iwifi_pnvm_finish(const struct intel_wifi_pnvm_manifest *candidate, int active, int version_seen, int hardware_match, uint16_t mac_type, uint16_t rf_id, struct intel_wifi_pnvm_manifest *manifest);
-
-/*
- * Reports whether a PCI identity is the one supported AX211: 1 when it is, 0
- * when not.
- */
-int
-drv_intel_wifi_identity_matches(
-	const struct intel_wifi_identity *identity)
-{
-	/* Rejects a missing identity. */
-	if (identity == NULL)
-		return 0;
-
-	/* Rejects another vendor, device or subsystem. */
-	if (identity->vendor != INTEL_WIFI_PCI_VENDOR_ID ||
-	    identity->device != INTEL_WIFI_PCI_DEVICE_ID ||
-	    identity->subvendor != INTEL_WIFI_PCI_SUBVENDOR_ID ||
-	    identity->subdevice != INTEL_WIFI_PCI_SUBDEVICE_ID) {
-		return 0;
-	}
-
-	/* Rejects another revision. */
-	if (identity->revision != INTEL_WIFI_PCI_REVISION)
-		return 0;
-
-	/* The identity is the supported one. */
-	return 1;
-}
 
 /*
  * Reports whether a MAC type is So or SoF: 1 when it is, 0 when not.
@@ -160,9 +146,13 @@ drv_intel_wifi_mac_type_supported(
 }
 
 /*
- * Parses the pinned firmware file into *manifest: its version, API and radio
- * profile, the loader image, the command-version table and the runtime
- * sections.
+ * Parses a firmware file into *manifest: its version, API and radio profile,
+ * the loader image, the command-version table, the sections of its runtime
+ * and initialization images, the calibration triggers and the paging size.
+ *
+ * The parser checks the file's structure, not its identity: the loader
+ * accepts only files of the table of accepted files, and checks the version
+ * the manifest reports against the table's (intel-wifi-firmware.c).
  */
 int
 drv_intel_wifi_firmware_parse(
@@ -172,11 +162,9 @@ drv_intel_wifi_firmware_parse(
 {
 	uint32_t api_index;
 	uint32_t capability_index;
-	struct intel_wifi_section *section;
-	uint32_t destination;
+	uint32_t image;
 	uint32_t word;
 	uint32_t magic;
-	int separator;
 	int ignored;
 	uint32_t type;
 	uint32_t tlv_length;
@@ -185,13 +173,11 @@ drv_intel_wifi_firmware_parse(
 	struct intel_wifi_firmware_manifest parsed;
 	size_t offset;
 	size_t span;
-	size_t cpu_separator = SIZE_MAX;
-	size_t paging_separator = SIZE_MAX;
+	size_t cpu_separator;
+	size_t paging_separator;
+	size_t cpu_marks;
+	size_t paging_marks;
 	uint32_t seen = 0;
-	uint8_t api_seen = 0;
-	uint8_t capa_seen = 0;
-	size_t init_sections = 0;
-	size_t wow_sections = 0;
 
 	/* Refuses missing arguments. */
 	if (bytes == NULL || manifest == NULL)
@@ -231,70 +217,20 @@ drv_intel_wifi_firmware_parse(
 		/* Takes the record by its type. */
 		switch (type) {
 		case IWIFI_RECORD_RUNTIME_SECTION:
-			/* Refuses a section without its destination. */
-			if (tlv_length < 4U)
-				return INTEL_WIFI_INVALID;
-
-			/* Refuses a section beyond the limit. */
-			if (parsed.runtime_count >= INTEL_WIFI_FIRMWARE_SECTION_LIMIT)
-				return INTEL_WIFI_OVERFLOW;
-			destination = iwifi_get_le32(data);
-			separator = 0;
-
-			/* A mark destination separates the section groups. */
-			if (destination == INTEL_WIFI_UPPER_CPU_IMAGE_MARK) {
-				/* Refuses a mark of another length. */
-				if (tlv_length != 8U)
-					return INTEL_WIFI_INVALID;
-
-				/* Refuses a mark whose second word is set. */
-				word = iwifi_get_le32(data + 4U);
-				if (word != 0U)
-					return INTEL_WIFI_INVALID;
-
-				/* Refuses a second mark. */
-				if (cpu_separator != SIZE_MAX)
-					return INTEL_WIFI_DUPLICATE;
-				cpu_separator = parsed.runtime_count;
-				separator = 1;
-			} else if (destination ==
-				   INTEL_WIFI_PAGED_IMAGE_MARK) {
-				/* Refuses a mark of another length. */
-				if (tlv_length != 8U)
-					return INTEL_WIFI_INVALID;
-
-				/* Refuses a mark whose second word is set. */
-				word = iwifi_get_le32(data + 4U);
-				if (word != 0U)
-					return INTEL_WIFI_INVALID;
-
-				/* Refuses a second mark. */
-				if (paging_separator != SIZE_MAX)
-					return INTEL_WIFI_DUPLICATE;
-				paging_separator = parsed.runtime_count;
-				separator = 1;
-			} else if (tlv_length == 4U) {
-				/* Refuses an empty section. */
-				return INTEL_WIFI_INVALID;
-			}
-
-			/* Records the section; a mark has no bytes. */
-			section = &parsed.runtime[parsed.runtime_count++];
-			section->destination = destination;
-			section->file_offset = offset + 4U;
-			if (separator)
-				section->length = 0U;
-			else
-				section->length = (size_t)tlv_length - 4U;
+			/* Records a section or a mark of the runtime image. */
+			result = iwifi_section_record(parsed.runtime,
+						      &parsed.runtime_count,
+						      data, tlv_length, offset);
+			if (result != INTEL_WIFI_SUCCESS)
+				return result;
 			break;
 		case IWIFI_RECORD_INIT_SECTION:
-			/* Refuses a section without its destination. */
-			if (tlv_length < 4U)
-				return INTEL_WIFI_INVALID;
-
-			/* Counts the section against the limit. */
-			if (++init_sections > INTEL_WIFI_FIRMWARE_SECTION_LIMIT)
-				return INTEL_WIFI_OVERFLOW;
+			/* Records a section or a mark of the initialization image. */
+			result = iwifi_section_record(parsed.init,
+						      &parsed.init_count,
+						      data, tlv_length, offset);
+			if (result != INTEL_WIFI_SUCCESS)
+				return result;
 			break;
 		case IWIFI_RECORD_WAKE_SECTION:
 			/* Refuses a section without its destination. */
@@ -302,8 +238,28 @@ drv_intel_wifi_firmware_parse(
 				return INTEL_WIFI_INVALID;
 
 			/* Counts the section against the limit. */
-			if (++wow_sections > INTEL_WIFI_FIRMWARE_SECTION_LIMIT)
+			if (parsed.wowlan_count >= INTEL_WIFI_FIRMWARE_SECTION_LIMIT)
 				return INTEL_WIFI_OVERFLOW;
+			parsed.wowlan_count++;
+			break;
+		case IWIFI_RECORD_CALIBRATION_DEFAULTS:
+			/* Refuses a record of another length. */
+			if (tlv_length != 12U)
+				return INTEL_WIFI_INVALID;
+
+			/* Refuses an image the file cannot carry. */
+			image = iwifi_get_le32(data);
+			if (image >= INTEL_WIFI_FIRMWARE_IMAGE_COUNT)
+				return INTEL_WIFI_INVALID;
+
+			/* Refuses a second record of the same image. */
+			if (parsed.calibration[image].present)
+				return INTEL_WIFI_DUPLICATE;
+			parsed.calibration[image].flow_trigger =
+				iwifi_get_le32(data + 4U);
+			parsed.calibration[image].event_trigger =
+				iwifi_get_le32(data + 8U);
+			parsed.calibration[image].present = 1U;
 			break;
 		case IWIFI_RECORD_RADIO_PROFILE:
 			/* Refuses a second radio profile. */
@@ -341,11 +297,8 @@ drv_intel_wifi_firmware_parse(
 			if (api_index >= 4U)
 				return INTEL_WIFI_OVERFLOW;
 
-			/* Refuses a second word of the same index. */
-			if ((api_seen & (uint8_t)(1U << api_index)) != 0U)
-				return INTEL_WIFI_DUPLICATE;
-			api_seen |= (uint8_t)(1U << api_index);
-			parsed.api_changes[api_index] =
+			/* Adds the bits; a word may repeat (9000 images). */
+			parsed.api_changes[api_index] |=
 				iwifi_get_le32(data + 4U);
 			break;
 		case IWIFI_RECORD_FEATURE_FLAGS:
@@ -358,16 +311,20 @@ drv_intel_wifi_firmware_parse(
 			if (capability_index >= 5U)
 				return INTEL_WIFI_OVERFLOW;
 
-			/* Refuses a second word of the same index. */
-			if ((capa_seen & (uint8_t)(1U << capability_index)) !=
-			    0U) {
-				return INTEL_WIFI_DUPLICATE;
-			}
-
-			/* Records the word. */
-			capa_seen |= (uint8_t)(1U << capability_index);
-			parsed.capabilities[capability_index] =
+			/* Adds the bits; a word may repeat (9000 images). */
+			parsed.capabilities[capability_index] |=
 				iwifi_get_le32(data + 4U);
+			break;
+		case IWIFI_RECORD_PAGED_SIZE:
+			/* Refuses a second paging size. */
+			if ((seen & 32U) != 0U)
+				return INTEL_WIFI_DUPLICATE;
+
+			/* Refuses a size of another length. */
+			if (tlv_length != 4U)
+				return INTEL_WIFI_INVALID;
+			seen |= 32U;
+			parsed.paging_size = iwifi_get_le32(data);
 			break;
 		case IWIFI_RECORD_IMAGE_VERSION:
 			/* Refuses a second version. */
@@ -402,6 +359,10 @@ drv_intel_wifi_firmware_parse(
 			/* Refuses an empty table and one of partial entries. */
 			if (tlv_length == 0U || (tlv_length & 3U) != 0U)
 				return INTEL_WIFI_INVALID;
+
+			/* Refuses a table beyond the limit. */
+			if (tlv_length > INTEL_WIFI_FIRMWARE_COMMAND_TABLE_LIMIT)
+				return INTEL_WIFI_OVERFLOW;
 			seen |= 16U;
 			parsed.command_versions_offset = offset;
 			parsed.command_versions_length = tlv_length;
@@ -418,13 +379,59 @@ drv_intel_wifi_firmware_parse(
 		offset += span;
 	}
 
-	/* Refuses an image without a required record or a mark. */
-	if ((seen & 31U) != 31U ||
-	    parsed.runtime_count == 0U ||
-	    cpu_separator == SIZE_MAX ||
-	    paging_separator == SIZE_MAX) {
+	/*
+	 * Refuses an image without its radio profile, CPU count, version,
+	 * command table or runtime sections.
+	 */
+	if ((seen & 23U) != 23U || parsed.runtime_count == 0U)
 		return INTEL_WIFI_MISSING;
+
+	/*
+	 * A split image: both images must hold a section; the family's loader
+	 * reads the groups from the marks.
+	 */
+	if (parsed.init_count != 0U) {
+		cpu_marks = iwifi_mark_count(parsed.init, parsed.init_count,
+					     INTEL_WIFI_UPPER_CPU_IMAGE_MARK,
+					     &cpu_separator);
+		paging_marks = iwifi_mark_count(parsed.init, parsed.init_count,
+						INTEL_WIFI_PAGED_IMAGE_MARK,
+						&paging_separator);
+		if (cpu_marks + paging_marks >= parsed.init_count)
+			return INTEL_WIFI_MISSING;
+		cpu_marks = iwifi_mark_count(parsed.runtime,
+					     parsed.runtime_count,
+					     INTEL_WIFI_UPPER_CPU_IMAGE_MARK,
+					     &cpu_separator);
+		paging_marks = iwifi_mark_count(parsed.runtime,
+						parsed.runtime_count,
+						INTEL_WIFI_PAGED_IMAGE_MARK,
+						&paging_separator);
+		if (cpu_marks + paging_marks >= parsed.runtime_count)
+			return INTEL_WIFI_MISSING;
+
+		/* Succeeded: reports the split image's manifest. */
+		*manifest = parsed;
+		return INTEL_WIFI_SUCCESS;
 	}
+
+	/* A unified image has exactly one mark of each kind. */
+	cpu_marks = iwifi_mark_count(parsed.runtime, parsed.runtime_count,
+				     INTEL_WIFI_UPPER_CPU_IMAGE_MARK,
+				     &cpu_separator);
+	paging_marks = iwifi_mark_count(parsed.runtime, parsed.runtime_count,
+					INTEL_WIFI_PAGED_IMAGE_MARK,
+					&paging_separator);
+	if (cpu_marks > 1U || paging_marks > 1U)
+		return INTEL_WIFI_DUPLICATE;
+	if (cpu_marks == 0U || paging_marks == 0U)
+		return INTEL_WIFI_MISSING;
+
+	/* Refuses a unified image's mark that is not a mark and a zero word. */
+	result = iwifi_unified_marks_valid(bytes, parsed.runtime,
+					   parsed.runtime_count);
+	if (result != INTEL_WIFI_SUCCESS)
+		return result;
 
 	/* Refuses an image with an empty section group. */
 	if (cpu_separator == 0U ||
@@ -433,19 +440,132 @@ drv_intel_wifi_firmware_parse(
 		return INTEL_WIFI_MISSING;
 	}
 
-	/* Refuses an image of another version. */
-	if (parsed.api_major != INTEL_WIFI_FIRMWARE_API ||
-	    parsed.api_minor != INTEL_WIFI_FIRMWARE_MINOR ||
-	    parsed.api_serial != INTEL_WIFI_FIRMWARE_SERIAL) {
-		return INTEL_WIFI_IDENTITY_MISMATCH;
-	}
-
 	/* Succeeded: counts the section groups and reports the manifest. */
 	parsed.lmac_count = cpu_separator;
 	parsed.umac_count = paging_separator - cpu_separator - 1U;
 	parsed.paging_count = parsed.runtime_count - paging_separator - 1U;
 	*manifest = parsed;
 	return INTEL_WIFI_SUCCESS;
+}
+
+/*
+ * Records one section record of an image in list: a section (a destination
+ * and its bytes) or a mark (a mark destination and a zero word).
+ */
+static int
+iwifi_section_record(
+	struct intel_wifi_section *list,
+	size_t *count,
+	const uint8_t *data,
+	uint32_t tlv_length,
+	size_t offset)
+{
+	struct intel_wifi_section *section;
+	uint32_t destination;
+	int mark;
+
+	/* Refuses a section without its destination. */
+	if (tlv_length < 4U)
+		return INTEL_WIFI_INVALID;
+
+	/* Refuses a section beyond the limit. */
+	if (*count >= INTEL_WIFI_FIRMWARE_SECTION_LIMIT)
+		return INTEL_WIFI_OVERFLOW;
+	destination = iwifi_get_le32(data);
+
+	/*
+	 * A mark destination separates the section groups.  What follows it
+	 * differs between the families (the unified images' check is in the
+	 * parser); a mark has no bytes to load.
+	 */
+	mark = 0;
+	if (destination == INTEL_WIFI_UPPER_CPU_IMAGE_MARK ||
+	    destination == INTEL_WIFI_PAGED_IMAGE_MARK) {
+		mark = 1;
+	} else if (tlv_length == 4U) {
+		/* Refuses an empty section. */
+		return INTEL_WIFI_INVALID;
+	}
+
+	/* Records the section; a mark has no bytes. */
+	section = &list[(*count)++];
+	section->destination = destination;
+	section->file_offset = offset + 4U;
+	if (mark)
+		section->length = 0U;
+	else
+		section->length = (size_t)tlv_length - 4U;
+
+	/* Succeeded. */
+	return INTEL_WIFI_SUCCESS;
+}
+
+/*
+ * Checks that every mark of a unified image's list is exactly the mark word
+ * and a zero word, as in every unified image the driver knows.  The record's
+ * length word lies 8 bytes before the mark word.
+ */
+static int
+iwifi_unified_marks_valid(
+	const uint8_t *bytes,
+	const struct intel_wifi_section *list,
+	size_t count)
+{
+	size_t index;
+	size_t body;
+	uint32_t tlv_length;
+	uint32_t word;
+
+	/* Walks the marks. */
+	for (index = 0U; index < count; index++) {
+		if (list[index].destination != INTEL_WIFI_UPPER_CPU_IMAGE_MARK &&
+		    list[index].destination != INTEL_WIFI_PAGED_IMAGE_MARK) {
+			continue;
+		}
+
+		/* Refuses a mark of another length. */
+		body = list[index].file_offset - 4U;
+		tlv_length = iwifi_get_le32(bytes + body - 4U);
+		if (tlv_length != 8U)
+			return INTEL_WIFI_INVALID;
+
+		/* Refuses a mark whose second word is set. */
+		word = iwifi_get_le32(bytes + body + 4U);
+		if (word != 0U)
+			return INTEL_WIFI_INVALID;
+	}
+
+	/* Every mark is well formed. */
+	return INTEL_WIFI_SUCCESS;
+}
+
+/*
+ * Counts the marks of one kind in a section list, and reports where the first
+ * one is (SIZE_MAX when there is none).
+ */
+static size_t
+iwifi_mark_count(
+	const struct intel_wifi_section *list,
+	size_t count,
+	uint32_t mark,
+	size_t *first)
+{
+	size_t index;
+	size_t found;
+
+	/* Walks the list. */
+	found = 0U;
+	*first = SIZE_MAX;
+	for (index = 0U; index < count; index++) {
+		if (list[index].destination != mark)
+			continue;
+		if (found == 0U)
+			*first = index;
+		found++;
+	}
+
+	/* The number of marks. */
+	return found;
 }
 
 /*

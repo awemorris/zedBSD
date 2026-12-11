@@ -88,7 +88,8 @@ struct intel_wifi_runtime_start {
 	void *argument;
 	struct drv_dma_device *dma_device;
 	struct intel_wifi_mmio *mmio;
-	struct intel_wifi_transport *transport;
+	struct intel_wifi_trans *trans;
+	const struct intel_wifi_device *device;
 	uint16_t hardware_revision;
 	uint16_t rf_type;
 	uint32_t generation;
@@ -101,6 +102,7 @@ struct intel_wifi_runtime_start {
 	struct intel_wifi_runtime_state runtime;
 	struct intel_wifi_runtime_mcc mcc;
 	uint8_t command_version_bytes[INTEL_WIFI_PROTOCOL_API89_COMMAND_BYTES];
+	struct intel_wifi_fw_api api;
 	uint8_t event_bytes[INTEL_WIFI_RUNTIME_START_EVENT_CAPACITY];
 	uint8_t response_bytes[INTEL_WIFI_RUNTIME_START_MCC_RESPONSE_MAX];
 	uint8_t files_loaded;
@@ -134,9 +136,9 @@ drv_intel_wifi_runtime_start_init(
 	void *argument,
 	struct drv_dma_device *dma_device,
 	struct intel_wifi_mmio *mmio,
-	struct intel_wifi_transport *transport,
+	struct intel_wifi_trans *trans,
+	const struct intel_wifi_device *device,
 	uint16_t hardware_revision,
-	uint16_t rf_type,
 	const struct intel_wifi_protocol_command_table *command_table,
 	const struct intel_wifi_protocol_nvm *nvm,
 	int ltr_enabled,

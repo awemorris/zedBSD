@@ -61,15 +61,16 @@ drv_intel_wifi_runtime_start_init(
 	void *argument,
 	struct drv_dma_device *dma_device,
 	struct intel_wifi_mmio *mmio,
-	struct intel_wifi_transport *transport,
+	struct intel_wifi_trans *trans,
+	const struct intel_wifi_device *device,
 	uint16_t hardware_revision,
-	uint16_t rf_type,
 	const struct intel_wifi_protocol_command_table *command_table,
 	const struct intel_wifi_protocol_nvm *nvm,
 	int ltr_enabled,
 	uint32_t generation_seed)
 {
 	struct intel_wifi_protocol_command_table copied_table;
+	uint16_t rf_type;
 	uint16_t mac_type;
 	int valid;
 	int result;
@@ -86,12 +87,20 @@ drv_intel_wifi_runtime_start_init(
 	/* Refuses missing controller objects and missing read-NVM outputs. */
 	if (dma_device == NULL ||
 	    mmio == NULL ||
-	    transport == NULL ||
+	    trans == NULL ||
 	    command_table == NULL ||
 	    command_table->bytes == NULL ||
+	    device == NULL ||
 	    nvm == NULL) {
 		return INTEL_WIFI_RUNTIME_START_INVALID;
 	}
+
+	/* Refuses a transport of another generation than the AX210 one. */
+	if (drv_intel_wifi_trans_gen2_of(trans) == NULL)
+		return INTEL_WIFI_RUNTIME_START_INVALID;
+
+	/* Takes the radio type the adapter's table row names. */
+	rf_type = device->rf_type;
 
 	/*
 	 * Refuses a table of another size, an LTR choice other than 0 or 1, and
@@ -132,8 +141,9 @@ drv_intel_wifi_runtime_start_init(
 		return INTEL_WIFI_RUNTIME_START_PROTOCOL;
 	}
 
-	/* Requires the versions of the initialization commands. */
-	result = drv_intel_wifi_init_api89_validate(&copied_table);
+	/* Requires the table to be the pinned image's. */
+	result = drv_intel_wifi_protocol_command_table_validate_api89(
+		&copied_table);
 	if (result != INTEL_WIFI_PROTOCOL_OK) {
 		kern_memset(session, 0, sizeof(*session));
 		return INTEL_WIFI_RUNTIME_START_PROTOCOL;
@@ -144,7 +154,8 @@ drv_intel_wifi_runtime_start_init(
 	session->argument = argument;
 	session->dma_device = dma_device;
 	session->mmio = mmio;
-	session->transport = transport;
+	session->trans = trans;
+	session->device = device;
 	session->hardware_revision = hardware_revision;
 	session->rf_type = rf_type;
 	session->generation = generation_seed;
@@ -248,9 +259,8 @@ drv_intel_wifi_runtime_start_run(
 	}
 
 	/* Enables the interrupts of the running firmware. */
-	result = drv_intel_wifi_transport_enable_runtime_interrupts(
-		session->transport);
-	if (result != INTEL_WIFI_TRANSPORT_OK) {
+	result = drv_intel_wifi_trans_enable_interrupts(session->trans, 1);
+	if (result != INTEL_WIFI_TRANS_OK) {
 		result = iwifi_runtime_start_fail(
 			session, INTEL_WIFI_RUNTIME_START_TRANSPORT);
 		return result;
@@ -443,7 +453,8 @@ iwifi_runtime_start_load_and_profile(
 	int result;
 
 	/* Loads and marks ownership before inspecting any borrowed member. */
-	result = drv_intel_wifi_firmware_files_load(&session->files);
+	result = drv_intel_wifi_firmware_files_load(&session->files,
+						    session->device);
 	if (result != 0)
 		return INTEL_WIFI_RUNTIME_START_FIRMWARE;
 	session->files_loaded = 1U;
@@ -489,6 +500,13 @@ iwifi_runtime_start_load_and_profile(
 		result = iwifi_runtime_start_runtime_result(result);
 		return result;
 	}
+
+	/* Selects the layouts of the commands the reloaded image lists. */
+	result = drv_intel_wifi_fwapi_select(
+		&table, session->files.ucode_manifest.capabilities,
+		session->device, &session->api);
+	if (result != INTEL_WIFI_PROTOCOL_OK)
+		return INTEL_WIFI_RUNTIME_START_PROTOCOL;
 
 	/* Succeeded: the profile is valid. */
 	session->profile_valid = 1U;
@@ -661,7 +679,7 @@ iwifi_runtime_start_stop_and_release(
 	 * platform (BUG-158).
 	 */
 	drain_result = session->ops->boot.interrupt_drain(session->argument);
-	quiesce_result = drv_intel_wifi_transport_quiesce(session->transport);
+	quiesce_result = drv_intel_wifi_trans_quiesce(session->trans);
 
 	/*
 	 * Resets the device; this stop's master-disable indication is observed
@@ -715,17 +733,16 @@ iwifi_runtime_start_stop_and_release(
 	 * unobservable, so the command reset below retires it.  Treating it as
 	 * a failure left the recovery stop reporting EIO (BUG-158).
 	 */
-	if (quiesce_result == INTEL_WIFI_TRANSPORT_FAILED)
-		quiesce_result = INTEL_WIFI_TRANSPORT_OK;
+	if (quiesce_result == INTEL_WIFI_TRANS_FAILED)
+		quiesce_result = INTEL_WIFI_TRANS_OK;
 
 	/* Retires the transport's command ownership. */
 	after_reset_result =
-		drv_intel_wifi_transport_command_after_device_reset(
-			session->transport);
+		drv_intel_wifi_trans_command_after_device_reset(session->trans);
 	command_result = INTEL_WIFI_COMMAND_OK;
 
 	/* Retires the command tokens once the transport is clean. */
-	if (after_reset_result == INTEL_WIFI_TRANSPORT_OK &&
+	if (after_reset_result == INTEL_WIFI_TRANS_OK &&
 	    session->commands_initialized) {
 		retired_generation = iwifi_runtime_start_next_generation(
 			session->generation);
@@ -743,8 +760,8 @@ iwifi_runtime_start_stop_and_release(
 	session->wake_held = 0U;
 
 	/* Reports a transport that failed to quiesce or to clean up. */
-	if (quiesce_result != INTEL_WIFI_TRANSPORT_OK ||
-	    after_reset_result != INTEL_WIFI_TRANSPORT_OK) {
+	if (quiesce_result != INTEL_WIFI_TRANS_OK ||
+	    after_reset_result != INTEL_WIFI_TRANS_OK) {
 		return INTEL_WIFI_RUNTIME_START_TRANSPORT;
 	}
 
@@ -786,6 +803,7 @@ iwifi_runtime_start_device(
 	struct intel_wifi_runtime_start *session)
 {
 	struct intel_wifi_mmio_boot mmio_boot;
+	struct intel_wifi_transport *transport;
 	size_t index;
 	int result;
 
@@ -808,19 +826,24 @@ iwifi_runtime_start_device(
 	/* Binds the sole controller transport before exposing ring storage. */
 	result = session->ops->boot.transport_bind(
 		session->argument, &session->dma, session->mmio,
-		session->transport, session->generation);
+		session->trans, session->generation);
 	if (result != 0)
 		return INTEL_WIFI_RUNTIME_START_TRANSPORT;
 	session->transport_bound = 1U;
 
+	/* The ring setup before the firmware runs is the AX210 generation's. */
+	transport = drv_intel_wifi_trans_gen2_of(session->trans);
+	if (transport == NULL)
+		return INTEL_WIFI_RUNTIME_START_TRANSPORT;
+
 	/* Routes the interrupts. */
-	result = drv_intel_wifi_transport_configure_msix(session->transport);
+	result = drv_intel_wifi_trans_gen2_configure_msix(transport);
 	if (result != INTEL_WIFI_TRANSPORT_OK)
 		return INTEL_WIFI_RUNTIME_START_TRANSPORT;
 
 	/* Treats partial ring publication as device DMA ownership. */
 	session->dma_exposed = 1U;
-	result = drv_intel_wifi_transport_initialize_rings(session->transport);
+	result = drv_intel_wifi_trans_gen2_initialize_rings(transport);
 	if (result != INTEL_WIFI_TRANSPORT_OK)
 		return INTEL_WIFI_RUNTIME_START_TRANSPORT;
 
@@ -837,8 +860,8 @@ iwifi_runtime_start_device(
 		}
 
 		/* Publishes the buffer's descriptor. */
-		result = drv_intel_wifi_transport_publish_rx_descriptor(
-			session->transport, (uint16_t)index,
+		result = drv_intel_wifi_trans_gen2_publish_rx_descriptor(
+			transport, (uint16_t)index,
 			session->dma.rx_buffer[index].device_address);
 		if (result != INTEL_WIFI_TRANSPORT_OK)
 			return INTEL_WIFI_RUNTIME_START_TRANSPORT;
@@ -848,9 +871,8 @@ iwifi_runtime_start_device(
 	 * Enables the firmware's interrupts; the first RX credit waits for the
 	 * hardware-ALIVE cause.
 	 */
-	result = drv_intel_wifi_transport_enable_firmware_interrupts(
-		session->transport);
-	if (result != INTEL_WIFI_TRANSPORT_OK)
+	result = drv_intel_wifi_trans_enable_interrupts(session->trans, 0);
+	if (result != INTEL_WIFI_TRANS_OK)
 		return INTEL_WIFI_RUNTIME_START_TRANSPORT;
 
 	/*
@@ -1210,12 +1232,11 @@ static int
 iwifi_runtime_start_init_firmware(
 	struct intel_wifi_runtime_start *session)
 {
-	struct intel_wifi_protocol_command_table table;
 	int result;
 
 	/* Binds one-command-at-a-time transactions to this hardware epoch. */
 	result = drv_intel_wifi_command_transaction_init(
-		&session->commands, session->transport, 1U,
+		&session->commands, session->trans, 1U,
 		session->generation);
 	if (result != INTEL_WIFI_COMMAND_OK)
 		return INTEL_WIFI_RUNTIME_START_COMMAND;
@@ -1238,19 +1259,9 @@ iwifi_runtime_start_init_firmware(
 	if (result != INTEL_WIFI_RUNTIME_START_OK)
 		return result;
 
-	/*
-	 * DQA absence and every runtime layout are revalidated after init.
-	 * Describes the copied bytes as a table first.
-	 */
-	result = drv_intel_wifi_protocol_command_table_parse(
-		session->command_version_bytes,
-		sizeof(session->command_version_bytes), &table);
-	if (result != INTEL_WIFI_PROTOCOL_OK)
-		return INTEL_WIFI_RUNTIME_START_PROTOCOL;
-
-	/* Requires the versions of the runtime commands. */
-	result = drv_intel_wifi_runtime_api89_validate(&table,
-							&session->profile);
+	/* Requires the runtime layouts the encoders implement. */
+	result = drv_intel_wifi_runtime_validate(&session->api,
+						 &session->profile);
 	if (result != INTEL_WIFI_RUNTIME_OK) {
 		result = iwifi_runtime_start_runtime_result(result);
 		return result;
@@ -1570,17 +1581,9 @@ static int
 iwifi_runtime_start_commands_locked(
 	struct intel_wifi_runtime_start *session)
 {
-	struct intel_wifi_protocol_command_table table;
 	struct intel_wifi_runtime_command command;
 	uint64_t now;
 	int result;
-
-	/* Describes the copied bytes as a table. */
-	result = drv_intel_wifi_protocol_command_table_parse(
-		session->command_version_bytes,
-		sizeof(session->command_version_bytes), &table);
-	if (result != INTEL_WIFI_PROTOCOL_OK)
-		return INTEL_WIFI_RUNTIME_START_PROTOCOL;
 
 	/* Reads the clock. */
 	result = session->ops->boot.clock_us(session->argument, &now);
@@ -1588,7 +1591,7 @@ iwifi_runtime_start_commands_locked(
 		return INTEL_WIFI_RUNTIME_START_IO;
 
 	/* Begins the runtime command sequence. */
-	result = drv_intel_wifi_runtime_begin(&session->runtime, &table,
+	result = drv_intel_wifi_runtime_begin(&session->runtime, &session->api,
 					       &session->profile,
 					       session->generation, now);
 	if (result != INTEL_WIFI_RUNTIME_OK) {

@@ -57,11 +57,12 @@ drv_intel_wifi_boot_init(
 	void *argument,
 	struct drv_dma_device *dma_device,
 	struct intel_wifi_mmio *mmio,
-	struct intel_wifi_transport *transport,
+	struct intel_wifi_trans *trans,
+	const struct intel_wifi_device *device,
 	uint16_t hardware_revision,
-	uint16_t rf_type,
 	uint32_t generation_seed)
 {
+	uint16_t rf_type;
 	uint16_t mac_type;
 	int valid;
 
@@ -77,10 +78,18 @@ drv_intel_wifi_boot_init(
 	/* Refuses missing controller objects and an unset generation seed. */
 	if (dma_device == NULL ||
 	    mmio == NULL ||
-	    transport == NULL ||
+	    trans == NULL ||
+	    device == NULL ||
 	    generation_seed == 0U) {
 		return INTEL_WIFI_BOOT_INVALID;
 	}
+
+	/* Refuses a transport of another generation than the AX210 one. */
+	if (drv_intel_wifi_trans_gen2_of(trans) == NULL)
+		return INTEL_WIFI_BOOT_INVALID;
+
+	/* Takes the radio type the adapter's table row names. */
+	rf_type = device->rf_type;
 
 	/* Refuses a MAC type the image is not built for. */
 	mac_type = (uint16_t)((hardware_revision & 0xfff0U) >> 4);
@@ -100,7 +109,8 @@ drv_intel_wifi_boot_init(
 	boot->argument = argument;
 	boot->dma_device = dma_device;
 	boot->mmio = mmio;
-	boot->transport = transport;
+	boot->trans = trans;
+	boot->device = device;
 	boot->hardware_revision = hardware_revision;
 	boot->rf_type = rf_type;
 	boot->generation = generation_seed;
@@ -270,6 +280,29 @@ drv_intel_wifi_boot_command_table(
 }
 
 /*
+ * Copies the firmware layouts the coordinator selected for its image.
+ */
+int
+drv_intel_wifi_boot_firmware_api(
+	const struct intel_wifi_boot *boot,
+	struct intel_wifi_fw_api *api)
+{
+	/* Exposes the layouts only after a complete stopped first pass. */
+	if (boot == NULL ||
+	    api == NULL ||
+	    boot->state != INTEL_WIFI_BOOT_STATE_COMPLETE ||
+	    !boot->command_table_valid) {
+		return INTEL_WIFI_BOOT_INVALID;
+	}
+
+	/* Copies the layouts. */
+	*api = boot->api;
+
+	/* Succeeded. */
+	return INTEL_WIFI_BOOT_OK;
+}
+
+/*
  * Reports whether every controller-owned operation the coordinator calls is
  * present: 1 when it is, 0 when not.
  */
@@ -354,7 +387,7 @@ iwifi_boot_load_and_pin(
 	int result;
 
 	/* Loads and marks ownership before inspecting any borrowed member. */
-	result = drv_intel_wifi_firmware_files_load(&boot->files);
+	result = drv_intel_wifi_firmware_files_load(&boot->files, boot->device);
 	if (result != 0)
 		return INTEL_WIFI_BOOT_FIRMWARE;
 	boot->files_loaded = 1U;
@@ -391,8 +424,10 @@ iwifi_boot_load_and_pin(
 		return result;
 	}
 
-	/* Requires the versions of the initialization commands. */
-	result = drv_intel_wifi_init_api89_validate(&table);
+	/* Selects the layouts of the commands the image lists. */
+	result = drv_intel_wifi_fwapi_select(
+		&table, boot->files.ucode_manifest.capabilities, boot->device,
+		&boot->api);
 	if (result != INTEL_WIFI_PROTOCOL_OK) {
 		result = iwifi_boot_protocol_result(result);
 		return result;
@@ -541,7 +576,7 @@ iwifi_boot_stop_and_release(
 	/*
 	 * Stops submissions and RX before draining the sole interrupt handler.
 	 */
-	quiesce_result = drv_intel_wifi_transport_quiesce(boot->transport);
+	quiesce_result = drv_intel_wifi_trans_quiesce(boot->trans);
 	drain_result = boot->ops->interrupt_drain(boot->argument);
 
 	/* Resets the device, which stops its DMA; bus mastering is still on. */
@@ -571,8 +606,7 @@ iwifi_boot_stop_and_release(
 	 * Retires all command ownership only after bus-master stop completed.
 	 */
 	after_reset_result =
-		drv_intel_wifi_transport_command_after_device_reset(
-			boot->transport);
+		drv_intel_wifi_trans_command_after_device_reset(boot->trans);
 	drv_intel_wifi_dma_release(&boot->dma);
 	boot->dma_prepared = 0U;
 	boot->dma_exposed = 0U;
@@ -580,8 +614,8 @@ iwifi_boot_stop_and_release(
 	boot->transport_bound = 0U;
 
 	/* Reports a transport that failed to quiesce or to clean up. */
-	if (quiesce_result != INTEL_WIFI_TRANSPORT_OK ||
-	    after_reset_result != INTEL_WIFI_TRANSPORT_OK) {
+	if (quiesce_result != INTEL_WIFI_TRANS_OK ||
+	    after_reset_result != INTEL_WIFI_TRANS_OK) {
 		return INTEL_WIFI_BOOT_TRANSPORT;
 	}
 
@@ -615,6 +649,7 @@ iwifi_boot_start_device(
 	struct intel_wifi_boot *boot)
 {
 	struct intel_wifi_mmio_boot mmio_boot;
+	struct intel_wifi_transport *transport;
 	size_t index;
 	int result;
 
@@ -636,20 +671,25 @@ iwifi_boot_start_device(
 
 	/* Binds the sole controller transport before exposing ring storage. */
 	result = boot->ops->transport_bind(boot->argument, &boot->dma,
-					   boot->mmio, boot->transport,
+					   boot->mmio, boot->trans,
 					   boot->generation);
 	if (result != 0)
 		return INTEL_WIFI_BOOT_TRANSPORT;
 	boot->transport_bound = 1U;
 
+	/* The ring setup before the firmware runs is the AX210 generation's. */
+	transport = drv_intel_wifi_trans_gen2_of(boot->trans);
+	if (transport == NULL)
+		return INTEL_WIFI_BOOT_TRANSPORT;
+
 	/* Routes the interrupts. */
-	result = drv_intel_wifi_transport_configure_msix(boot->transport);
+	result = drv_intel_wifi_trans_gen2_configure_msix(transport);
 	if (result != INTEL_WIFI_TRANSPORT_OK)
 		return INTEL_WIFI_BOOT_TRANSPORT;
 
 	/* Treats partial ring publication as device DMA ownership. */
 	boot->dma_exposed = 1U;
-	result = drv_intel_wifi_transport_initialize_rings(boot->transport);
+	result = drv_intel_wifi_trans_gen2_initialize_rings(transport);
 	if (result != INTEL_WIFI_TRANSPORT_OK)
 		return INTEL_WIFI_BOOT_TRANSPORT;
 
@@ -666,8 +706,8 @@ iwifi_boot_start_device(
 		}
 
 		/* Publishes the buffer's descriptor. */
-		result = drv_intel_wifi_transport_publish_rx_descriptor(
-			boot->transport, (uint16_t)index,
+		result = drv_intel_wifi_trans_gen2_publish_rx_descriptor(
+			transport, (uint16_t)index,
 			boot->dma.rx_buffer[index].device_address);
 		if (result != INTEL_WIFI_TRANSPORT_OK)
 			return INTEL_WIFI_BOOT_TRANSPORT;
@@ -677,9 +717,8 @@ iwifi_boot_start_device(
 	 * Enables the firmware's interrupts; the first RX credit waits for the
 	 * hardware-ALIVE cause.
 	 */
-	result = drv_intel_wifi_transport_enable_firmware_interrupts(
-		boot->transport);
-	if (result != INTEL_WIFI_TRANSPORT_OK)
+	result = drv_intel_wifi_trans_enable_interrupts(boot->trans, 0);
+	if (result != INTEL_WIFI_TRANS_OK)
 		return INTEL_WIFI_BOOT_TRANSPORT;
 
 	/*
@@ -1013,7 +1052,7 @@ iwifi_boot_run_nvm_commands(
 
 	/* Binds one-command-at-a-time transactions to this hardware epoch. */
 	result = drv_intel_wifi_command_transaction_init(
-		&boot->commands, boot->transport, 1U, boot->generation);
+		&boot->commands, boot->trans, 1U, boot->generation);
 	if (result != INTEL_WIFI_COMMAND_OK)
 		return INTEL_WIFI_BOOT_COMMAND;
 

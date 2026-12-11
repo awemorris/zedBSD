@@ -11,11 +11,12 @@
  * Intel Wi-Fi private Gen3 transport contract.
  */
 
-#ifndef KERN_DRIVERS_INTEL_WIFI_TRANSPORT_H
-#define KERN_DRIVERS_INTEL_WIFI_TRANSPORT_H
+#ifndef KERN_DRIVERS_INTEL_WIFI_TRANS_GEN2_H
+#define KERN_DRIVERS_INTEL_WIFI_TRANS_GEN2_H
 
 #include "intel-wifi-internal.h"
 #include "intel-wifi-mmio.h"
+#include "intel-wifi-trans.h"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -62,18 +63,18 @@
 	 INTEL_WIFI_TRANSPORT_EVENT_CAUSE_FIRMWARE_FAULT |                    \
 	 INTEL_WIFI_TRANSPORT_EVENT_CAUSE_HARDWARE_FAULT)
 
-/* The results of the transport. */
+/* The results of the transport: the numbers every transport generation uses. */
 enum intel_wifi_transport_result {
-	INTEL_WIFI_TRANSPORT_OK = 0,
-	INTEL_WIFI_TRANSPORT_INVALID = 1,
-	INTEL_WIFI_TRANSPORT_IO = 2,
-	INTEL_WIFI_TRANSPORT_ORDER = 3,
-	INTEL_WIFI_TRANSPORT_FULL = 4,
-	INTEL_WIFI_TRANSPORT_STALE = 5,
-	INTEL_WIFI_TRANSPORT_TIMEOUT = 6,
-	INTEL_WIFI_TRANSPORT_CLOCK = 7,
-	INTEL_WIFI_TRANSPORT_FAILED = 8,
-	INTEL_WIFI_TRANSPORT_AMBIGUOUS = 9
+	INTEL_WIFI_TRANSPORT_OK = INTEL_WIFI_TRANS_OK,
+	INTEL_WIFI_TRANSPORT_INVALID = INTEL_WIFI_TRANS_INVALID,
+	INTEL_WIFI_TRANSPORT_IO = INTEL_WIFI_TRANS_IO,
+	INTEL_WIFI_TRANSPORT_ORDER = INTEL_WIFI_TRANS_ORDER,
+	INTEL_WIFI_TRANSPORT_FULL = INTEL_WIFI_TRANS_FULL,
+	INTEL_WIFI_TRANSPORT_STALE = INTEL_WIFI_TRANS_STALE,
+	INTEL_WIFI_TRANSPORT_TIMEOUT = INTEL_WIFI_TRANS_TIMEOUT,
+	INTEL_WIFI_TRANSPORT_CLOCK = INTEL_WIFI_TRANS_CLOCK,
+	INTEL_WIFI_TRANSPORT_FAILED = INTEL_WIFI_TRANS_FAILED,
+	INTEL_WIFI_TRANSPORT_AMBIGUOUS = INTEL_WIFI_TRANS_AMBIGUOUS
 };
 
 /* The DMA objects the transport asks the controller to synchronize. */
@@ -104,7 +105,12 @@ enum intel_wifi_transport_wait {
 
 /*
  * What the transport needs from the PCI controller: register and periphery
- * access, NIC ownership, DMA synchronization, time, and an optional tracer.
+ * access, NIC ownership, DMA synchronization, time, an optional tracer, and
+ * the receive buffers.
+ *
+ * rx_buffer describes receive buffer buffer_id (its host bytes, its size and
+ * its device address) after ordering the reads of what the device wrote into
+ * it; it fails for a buffer the controller does not hold.
  */
 struct intel_wifi_transport_ops {
 	int (*csr_read32)(void *argument, uint32_t offset, uint32_t *value);
@@ -123,6 +129,9 @@ struct intel_wifi_transport_ops {
 	void (*trace_deadline)(void *argument,
 			       enum intel_wifi_transport_wait wait,
 			       uint64_t start_us, uint64_t deadline_us);
+	int (*rx_buffer)(void *argument, uint16_t buffer_id,
+			 const uint8_t **bytes, size_t *size,
+			 uint64_t *device_address);
 };
 
 /*
@@ -207,69 +216,87 @@ struct intel_wifi_transport {
 	uint8_t rx_dma_idle;
 };
 
-int drv_intel_wifi_transport_init(
+int drv_intel_wifi_trans_gen2_init(
 	struct intel_wifi_transport *transport,
 	const struct intel_wifi_transport_ops *ops, void *argument,
 	const struct intel_wifi_mmio_profile *profile,
 	const struct intel_wifi_transport_ring_memory *memory);
-int drv_intel_wifi_transport_configure_msix(
+int drv_intel_wifi_trans_gen2_configure_msix(
 	struct intel_wifi_transport *transport);
-int drv_intel_wifi_transport_initialize_rings(
+int drv_intel_wifi_trans_gen2_initialize_rings(
 	struct intel_wifi_transport *transport);
-int drv_intel_wifi_transport_enable_firmware_interrupts(
+int drv_intel_wifi_trans_gen2_enable_firmware_interrupts(
 	struct intel_wifi_transport *transport);
-int drv_intel_wifi_transport_enable_runtime_interrupts(
+int drv_intel_wifi_trans_gen2_enable_runtime_interrupts(
 	struct intel_wifi_transport *transport);
-int drv_intel_wifi_transport_disable_interrupts(
+int drv_intel_wifi_trans_gen2_disable_interrupts(
 	struct intel_wifi_transport *transport);
-int drv_intel_wifi_transport_interrupt_claim(
+int drv_intel_wifi_trans_gen2_interrupt_claim(
 	struct intel_wifi_transport *transport,
 	struct intel_wifi_transport_causes *causes);
-int drv_intel_wifi_transport_interrupt_rearm(
+int drv_intel_wifi_trans_gen2_interrupt_rearm(
 	struct intel_wifi_transport *transport);
-int drv_intel_wifi_transport_publish_rx_descriptor(
+int drv_intel_wifi_trans_gen2_publish_rx_descriptor(
 	struct intel_wifi_transport *transport, uint16_t index,
 	uint64_t device_address);
 /*
  * Call only after the Gen3 hardware-ALIVE cause says firmware configured RFH.
  */
-int drv_intel_wifi_transport_activate_rx(
+int drv_intel_wifi_trans_gen2_activate_rx(
 	struct intel_wifi_transport *transport);
-int drv_intel_wifi_transport_rx_refresh(
+int drv_intel_wifi_trans_gen2_rx_refresh(
 	struct intel_wifi_transport *transport);
-int drv_intel_wifi_transport_rx_next(
+int drv_intel_wifi_trans_gen2_rx_next(
 	struct intel_wifi_transport *transport,
 	struct intel_wifi_transport_rx_completion *completion);
-int drv_intel_wifi_transport_rx_replenish(
+int drv_intel_wifi_trans_gen2_rx_replenish(
 	struct intel_wifi_transport *transport, uint64_t device_address);
-int drv_intel_wifi_transport_command_prepare_inline(
+int drv_intel_wifi_trans_gen2_command_prepare_inline(
 	struct intel_wifi_transport *transport,
 	const struct intel_wifi_command_id *command, const void *payload,
 	size_t payload_length, struct intel_wifi_ring_token *token);
-int drv_intel_wifi_transport_command_prepare_external(
+int drv_intel_wifi_trans_gen2_command_prepare_external(
 	struct intel_wifi_transport *transport,
 	const struct intel_wifi_command_id *command, const void *payload,
 	size_t payload_length, struct intel_wifi_ring_token *token);
-int drv_intel_wifi_transport_command_publish(
+int drv_intel_wifi_trans_gen2_command_publish(
 	struct intel_wifi_transport *transport,
 	const struct intel_wifi_ring_token *token);
-int drv_intel_wifi_transport_command_abort_prepared(
+int drv_intel_wifi_trans_gen2_command_abort_prepared(
 	struct intel_wifi_transport *transport,
 	const struct intel_wifi_ring_token *token);
-int drv_intel_wifi_transport_command_submit_inline(
+int drv_intel_wifi_trans_gen2_command_submit_inline(
 	struct intel_wifi_transport *transport,
 	const struct intel_wifi_command_id *command, const void *payload,
 	size_t payload_length, struct intel_wifi_ring_token *token);
-int drv_intel_wifi_transport_command_complete(
+int drv_intel_wifi_trans_gen2_command_complete(
 	struct intel_wifi_transport *transport,
 	const struct intel_wifi_ring_token *token);
-size_t drv_intel_wifi_transport_command_pending_count(
+size_t drv_intel_wifi_trans_gen2_command_pending_count(
 	const struct intel_wifi_transport *transport);
-int drv_intel_wifi_transport_command_oldest(
+int drv_intel_wifi_trans_gen2_command_oldest(
 	const struct intel_wifi_transport *transport,
 	struct intel_wifi_ring_token *token);
-int drv_intel_wifi_transport_command_after_device_reset(
+int drv_intel_wifi_trans_gen2_command_after_device_reset(
 	struct intel_wifi_transport *transport);
-int drv_intel_wifi_transport_quiesce(struct intel_wifi_transport *transport);
+int drv_intel_wifi_trans_gen2_quiesce(struct intel_wifi_transport *transport);
+
+/*
+ * Makes trans the generation-independent face of transport, for device.
+ * transport must outlive trans.
+ */
+void drv_intel_wifi_trans_gen2_bind(
+	struct intel_wifi_trans *trans,
+	struct intel_wifi_transport *transport,
+	const struct intel_wifi_device *device);
+
+/*
+ * The AX210 generation's transport behind trans, for that generation's
+ * coordinators; NULL when trans is of another generation.
+ */
+struct intel_wifi_transport *drv_intel_wifi_trans_gen2_of(
+	struct intel_wifi_trans *trans);
+const struct intel_wifi_transport *drv_intel_wifi_trans_gen2_of_const(
+	const struct intel_wifi_trans *trans);
 
 #endif

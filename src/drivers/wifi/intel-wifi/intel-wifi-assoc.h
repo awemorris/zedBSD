@@ -15,6 +15,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "intel-wifi-fwapi.h"
 #include "intel-wifi-protocol.h"
 
 /*
@@ -350,23 +351,14 @@ struct intel_wifi_assoc_ops {
 
 /* Zero-initialize state before first use; an IDLE rollback may be reused. */
 int
-drv_intel_wifi_assoc_api89_validate(
-	const struct intel_wifi_protocol_command_table *table);
-
-/* API89 lists this logical legacy command under LONG_GROUP (group 1). */
-int
-drv_intel_wifi_assoc_mcast_filter_api89_validate(
-	const struct intel_wifi_protocol_command_table *table);
+drv_intel_wifi_assoc_validate(
+	const struct intel_wifi_fw_api *api);
 
 int
 drv_intel_wifi_assoc_mcast_filter_encode(
 	const uint8_t bssid[6],
 	uint8_t *output,
 	size_t output_capacity);
-
-int
-drv_intel_wifi_assoc_mac_power_api89_validate(
-	const struct intel_wifi_protocol_command_table *table);
 
 int
 drv_intel_wifi_assoc_mac_power_encode(
@@ -383,7 +375,7 @@ drv_intel_wifi_assoc_mac_power_response_validate(
 int
 drv_intel_wifi_assoc_begin(
 	struct intel_wifi_assoc_state *state,
-	const struct intel_wifi_protocol_command_table *table,
+	const struct intel_wifi_fw_api *api,
 	const struct intel_wifi_assoc_profile *profile,
 	uint64_t common_generation,
 	uint32_t hardware_epoch,

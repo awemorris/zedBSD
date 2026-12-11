@@ -12,52 +12,14 @@
 #include "intel-wifi-runtime.h"
 #include <kern/kcrt.h>
 
-/* One row of the command version table that the runtime start requires. */
-struct iwifi_runtime_version {
-	uint8_t group;
-	uint8_t opcode;
-	uint8_t command_version;
-	uint8_t notification_version;
-};
-
 static int iwifi_runtime_profile_valid(const struct intel_wifi_runtime_profile *profile);
 static int iwifi_runtime_bit(const uint32_t *words, size_t count, unsigned int bit);
-static int iwifi_runtime_version_validate(const struct intel_wifi_protocol_command_table *table, const struct iwifi_runtime_version *required);
 static int iwifi_runtime_step_enabled(enum intel_wifi_runtime_step step, const struct intel_wifi_runtime_profile *profile);
 static void iwifi_runtime_put_le32(uint8_t *bytes, uint32_t value);
 static void iwifi_runtime_put_le16(uint8_t *bytes, uint16_t value);
 static uint32_t iwifi_runtime_get_le32(const uint8_t *bytes);
 static uint16_t iwifi_runtime_get_le16(const uint8_t *bytes);
 static enum intel_wifi_runtime_step iwifi_runtime_next_step(enum intel_wifi_runtime_step step, const struct intel_wifi_runtime_profile *profile);
-
-/*
- * The command versions the runtime start depends on, as the pinned firmware
- * lists them.
- *
- * Each row is family, opcode, command version and notification version, for
- * the commands of intel-wifi-runtime.h and the scan setup, scan start and
- * scan cancel commands (1/0x0c v5, 1/0x0d v17, 1/0x0e v1).  The country update
- * answer is version 6.  The latency tolerance row is not checked when the
- * firmware sets the latency itself.
- *
- * Values referenced: linux-firmware 20260410
- * intel/iwlwifi/iwlwifi-so-a0-gf-a0-89.ucode (the command version record,
- * type 48, read by zedBSD) and Linux v6.17
- * drivers/net/wireless/intel/iwlwifi/fw/api/commands.h (the family and opcode
- * numbers).
- */
-static const struct iwifi_runtime_version iwifi_runtime_versions[] = {
-	{0x01U, 0x98U, 1U, 0U},
-	{0x01U, 0x9bU, 6U, 0U},
-	{0x02U, 0x01U, 2U, 0U},
-	{0x01U, 0xeeU, 3U, 0U},
-	{0x04U, 0x04U, 1U, 0U},
-	{0x01U, 0x77U, 7U, 0U},
-	{0x01U, 0xc8U, 1U, 6U},
-	{0x01U, 0xd2U, 4U, 0U},
-	{0x01U, 0x0cU, 5U, 0U},
-	{0x01U, 0x0dU, 17U, 0U},
-	{0x01U, 0x0eU, 1U, 0U}};
 
 /*
  * Builds the runtime profile from the firmware image and the NVM answer.
@@ -110,22 +72,21 @@ drv_intel_wifi_runtime_profile_from_manifest(
 }
 
 /*
- * Checks that the pinned image lists every runtime command as the runtime
- * encodes it.
+ * Checks that the selected firmware layouts are the runtime layouts encoded
+ * here.
+ *
+ * The image must also have no dynamic queue allocation, because the runtime
+ * sends no queue enable command.
  */
 int
-drv_intel_wifi_runtime_api89_validate(
-	const struct intel_wifi_protocol_command_table *table,
+drv_intel_wifi_runtime_validate(
+	const struct intel_wifi_fw_api *api,
 	const struct intel_wifi_runtime_profile *profile)
 {
-	struct intel_wifi_protocol_command_version dqa;
-	size_t index;
 	int valid;
-	int skip;
-	int result;
 
-	/* Refuses a missing table. */
-	if (table == NULL)
+	/* Refuses a missing selection. */
+	if (api == NULL)
 		return INTEL_WIFI_RUNTIME_INVALID;
 
 	/* Refuses an unusable profile. */
@@ -133,50 +94,25 @@ drv_intel_wifi_runtime_api89_validate(
 	if (!valid)
 		return INTEL_WIFI_RUNTIME_INVALID;
 
-	/* Refuses a table that is not the pinned image's. */
-	result = drv_intel_wifi_protocol_command_table_validate_api89(table);
-	if (result != INTEL_WIFI_PROTOCOL_OK)
+	/* Refuses another country update answer layout. */
+	if (api->mcc_response_layout != 6U)
 		return INTEL_WIFI_RUNTIME_UNSUPPORTED;
 
-	/* Requires every runtime version the image must list. */
-	for (index = 0U; index < sizeof(iwifi_runtime_versions) /
-					 sizeof(iwifi_runtime_versions[0]);
-	     index++) {
-		/*
-		 * The latency command is not sent when the firmware sets the
-		 * latency itself.
-		 */
-		skip = 0;
-		if (iwifi_runtime_versions[index].group ==
-			    INTEL_WIFI_RUNTIME_FAMILY_CLASSIC_WIDE &&
-		    iwifi_runtime_versions[index].opcode ==
-			    INTEL_WIFI_RUNTIME_LATENCY_TOLERANCE_OPCODE) {
-			skip = iwifi_runtime_bit(
-				profile->capabilities, 5U,
-				INTEL_WIFI_RUNTIME_FEATURE_BIT_SELF_LATENCY);
-		}
-
-		/* Skips the version of a command that is not sent. */
-		if (skip)
-			continue;
-
-		/* Refuses the table at the first version that differs. */
-		result = iwifi_runtime_version_validate(
-			table, &iwifi_runtime_versions[index]);
-		if (result != INTEL_WIFI_RUNTIME_OK)
-			return result;
+	/* Refuses another power layout, beacon filter layout or station API. */
+	if (api->power_layout != 7U ||
+	    api->beacon_filter_layout != 4U ||
+	    api->station_api != INTEL_WIFI_STATION_API_MLD) {
+		return INTEL_WIFI_RUNTIME_UNSUPPORTED;
 	}
 
-	/*
-	 * The pinned image does not advertise dynamic queue allocation and has no
-	 * g5/c00 row; an image that lists one is not the pinned image.
-	 */
-	result = drv_intel_wifi_protocol_command_version_lookup(table, 5U, 0U,
-								 &dqa);
-	if (result != INTEL_WIFI_PROTOCOL_MISSING)
+	/* Refuses an image that needs commands the runtime does not send. */
+	if (api->send_soc_config != 1U ||
+	    api->send_time_quota != 0U ||
+	    api->send_dqa_enable != 0U) {
 		return INTEL_WIFI_RUNTIME_UNSUPPORTED;
+	}
 
-	/* Succeeded: the image lists the runtime commands as expected. */
+	/* Succeeded: the runtime commands are the ones encoded here. */
 	return INTEL_WIFI_RUNTIME_OK;
 }
 
@@ -404,7 +340,7 @@ drv_intel_wifi_runtime_mcc_decode(
 int
 drv_intel_wifi_runtime_begin(
 	struct intel_wifi_runtime_state *state,
-	const struct intel_wifi_protocol_command_table *table,
+	const struct intel_wifi_fw_api *api,
 	const struct intel_wifi_runtime_profile *profile,
 	uint32_t generation,
 	uint64_t now_us)
@@ -425,7 +361,7 @@ drv_intel_wifi_runtime_begin(
 	/*
 	 * Refuses an image that does not list the runtime commands as expected.
 	 */
-	result = drv_intel_wifi_runtime_api89_validate(table, profile);
+	result = drv_intel_wifi_runtime_validate(api, profile);
 	if (result != INTEL_WIFI_RUNTIME_OK)
 		return result;
 
@@ -691,31 +627,6 @@ iwifi_runtime_bit(
 
 	/* The bit is set. */
 	return 1;
-}
-
-/* Requires that a table lists one runtime command with the given versions. */
-static int
-iwifi_runtime_version_validate(
-	const struct intel_wifi_protocol_command_table *table,
-	const struct iwifi_runtime_version *required)
-{
-	struct intel_wifi_protocol_command_version version;
-	int result;
-
-	/* Refuses a table that does not list the command. */
-	result = drv_intel_wifi_protocol_command_version_lookup(
-		table, required->group, required->opcode, &version);
-	if (result != INTEL_WIFI_PROTOCOL_OK)
-		return INTEL_WIFI_RUNTIME_UNSUPPORTED;
-
-	/* Refuses versions other than the required ones. */
-	if (version.command_version != required->command_version ||
-	    version.notification_version != required->notification_version) {
-		return INTEL_WIFI_RUNTIME_UNSUPPORTED;
-	}
-
-	/* Succeeded: the table lists the required versions. */
-	return INTEL_WIFI_RUNTIME_OK;
 }
 
 /* Reports whether a profile sends a step: 1 when it does, 0 when not. */

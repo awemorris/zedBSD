@@ -23,23 +23,6 @@
 #include <stdint.h>
 
 /*
- * The PCI identity of the one AX211 module this driver binds.
- *
- * The read-only hardware intake of the Latitude test machines (ws004 HW-T37)
- * found the CNVio2 function at 8086:51f0 with subsystem 8086:4090 and
- * revision 01.  The driver attaches only on an exact match of all five
- * values, so a different AX2xx part is left alone instead of being driven
- * with this firmware.
- *
- * Values referenced: the PCI ID database (vendor 8086, device 51f0).
- */
-#define INTEL_WIFI_PCI_VENDOR_ID 0x8086U
-#define INTEL_WIFI_PCI_DEVICE_ID 0x51f0U
-#define INTEL_WIFI_PCI_SUBVENDOR_ID 0x8086U
-#define INTEL_WIFI_PCI_SUBDEVICE_ID 0x4090U
-#define INTEL_WIFI_PCI_REVISION 0x01U
-
-/*
  * The silicon and radio identity the firmware image is built for.
  *
  * The MAC type is the 12-bit field at bits 15:4 of the silicon revision
@@ -123,7 +106,10 @@
  * stream without the 88-byte header.  The section limits are zedBSD's bounds.
  * The host test of the pinned files found 60 runtime entries in the image (15
  * LMAC, 17 UMAC and 26 paged sections plus the two marks below, none longer
- * than 32 KiB) and 8 sections for 4 boards in the PNVM file.
+ * than 32 KiB) and 8 sections for 4 boards in the PNVM file; the 8000 and
+ * 9000 images hold at most 13 entries in each of their images.  A
+ * command-version table holds at most 256 entries of four bytes (217 in the
+ * API 89 image).
  *
  * Values referenced: Linux v6.17 drivers/net/wireless/intel/iwlwifi/fw/file.h
  * (struct iwl_tlv_ucode_header, struct iwl_ucode_tlv).
@@ -133,6 +119,21 @@
 #define INTEL_WIFI_FIRMWARE_RECORD_HEADER_SIZE	8U
 #define INTEL_WIFI_FIRMWARE_SECTION_LIMIT	69U
 #define INTEL_WIFI_PNVM_SECTION_LIMIT		64U
+#define INTEL_WIFI_FIRMWARE_COMMAND_TABLE_LIMIT	1024U
+
+/*
+ * The images a firmware file may carry, as the calibration records name them:
+ * the runtime image, the initialization image of the 8000 and 9000 families
+ * (which reads the NVM and calibrates before the runtime image is started)
+ * and the wake-on-WLAN image.
+ *
+ * Values referenced: Linux v6.17 drivers/net/wireless/intel/iwlwifi/fw/img.h
+ * (enum iwl_ucode_type).
+ */
+#define INTEL_WIFI_FIRMWARE_IMAGE_RUNTIME	0U
+#define INTEL_WIFI_FIRMWARE_IMAGE_INIT		1U
+#define INTEL_WIFI_FIRMWARE_IMAGE_WOWLAN	2U
+#define INTEL_WIFI_FIRMWARE_IMAGE_COUNT		3U
 
 /*
  * The command ring and the receive ring, as the device sees them.
@@ -201,9 +202,10 @@
  * In the runtime section list of the firmware file, a section whose
  * destination is 0xffffcccc separates the lower-MAC (LMAC) sections from the
  * upper-MAC (UMAC) sections, and one whose destination is 0xaaaabbbb separates
- * the UMAC sections from the paged sections.  Both marks carry a body of
- * exactly one zero word, and the firmware loader in this file refuses an image
- * that lacks either mark or repeats it.  In the PNVM file, a section with
+ * the UMAC sections from the paged sections.  In a unified image both marks
+ * carry a body of exactly one zero word, and the parser refuses one that
+ * lacks either mark or repeats it; the 8000 and 9000 images carry other bodies
+ * and may repeat the first mark.  In the PNVM file, a section with
  * destination 0xddddeeee closes a board's data and is not copied.
  *
  * Values referenced: Linux v6.17 drivers/net/wireless/intel/iwlwifi/fw/file.h
@@ -228,15 +230,6 @@ enum intel_wifi_result {
 	INTEL_WIFI_STALE = 9
 };
 
-/* The PCI identity of a device, compared with the one supported AX211. */
-struct intel_wifi_identity {
-	uint16_t vendor;
-	uint16_t device;
-	uint16_t subvendor;
-	uint16_t subdevice;
-	uint8_t revision;
-};
-
 /*
  * One image section: the device address it loads to, and where it lies in the
  * file.
@@ -248,9 +241,33 @@ struct intel_wifi_section {
 };
 
 /*
+ * The calibrations an image runs at its start (flow) and on events, as two
+ * masks of calibration kinds.  Present only when the file holds the image's
+ * record.
+ *
+ * Values referenced: Linux v6.17 drivers/net/wireless/intel/iwlwifi/fw/file.h
+ * (struct iwl_tlv_calib_ctrl).
+ */
+struct intel_wifi_firmware_calibration {
+	uint32_t flow_trigger;
+	uint32_t event_trigger;
+	uint8_t present;
+};
+
+/*
  * What the firmware file parser found: the image's version, API and radio
- * profile, the loader image, the command-version table, the runtime sections
- * of each CPU, and the API and capability flags.
+ * profile, the loader image (iml_length 0 when the file has none), the
+ * command-version table, the sections of the runtime and the initialization
+ * images with their marks, the number of wake-on-WLAN sections, the
+ * calibration triggers of each image, the paging size, and the API and
+ * capability flags.
+ *
+ * A file without an initialization image is a unified image: its runtime
+ * list holds exactly one CPU mark and one paging mark, and lmac_count,
+ * umac_count and paging_count count the three groups they split.  A file
+ * with an initialization image is a split image (8000 and 9000 families):
+ * its lists are kept as they are, the group counts are zero, and the loader
+ * of that family reads the groups from the marks itself.
  */
 struct intel_wifi_firmware_manifest {
 	uint32_t header_version;
@@ -266,6 +283,12 @@ struct intel_wifi_firmware_manifest {
 	size_t command_versions_length;
 	struct intel_wifi_section runtime[INTEL_WIFI_FIRMWARE_SECTION_LIMIT];
 	size_t runtime_count;
+	struct intel_wifi_section init[INTEL_WIFI_FIRMWARE_SECTION_LIMIT];
+	size_t init_count;
+	size_t wowlan_count;
+	struct intel_wifi_firmware_calibration
+		calibration[INTEL_WIFI_FIRMWARE_IMAGE_COUNT];
+	uint32_t paging_size;
 	size_t lmac_count;
 	size_t umac_count;
 	size_t paging_count;
@@ -443,8 +466,6 @@ struct intel_wifi_staging {
 	size_t length;
 };
 
-int drv_intel_wifi_identity_matches(
-	const struct intel_wifi_identity *identity);
 int drv_intel_wifi_mac_type_supported(uint16_t mac_type);
 int drv_intel_wifi_firmware_parse(
 	const uint8_t *bytes, size_t length,

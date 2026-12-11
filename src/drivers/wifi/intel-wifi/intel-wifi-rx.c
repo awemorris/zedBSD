@@ -105,33 +105,20 @@ static int iwifi_rx_header_length(const uint8_t *frame, size_t length, size_t *h
 static int iwifi_rx_security(struct intel_wifi_rx_delivery *mpdu, const uint8_t *frame, size_t length, size_t header_length);
 
 /*
- * Checks that the pinned image lists the received-frame notification in the
- * layout decoded here.
+ * Checks that the selected firmware layout of the received-frame notification
+ * is the one decoded here.
  */
 int
-drv_intel_wifi_rx_api89_validate(
-	const struct intel_wifi_protocol_command_table *table)
+drv_intel_wifi_rx_validate(
+	const struct intel_wifi_fw_api *api)
 {
-	struct intel_wifi_protocol_command_version version;
-	int result;
-
-	/* Refuses a missing command table. */
-	if (table == NULL)
+	/* Refuses a missing selection. */
+	if (api == NULL)
 		return INTEL_WIFI_RX_INVALID;
 
-	/* Looks up the versions the image lists for the notification. */
-	result = drv_intel_wifi_protocol_command_version_lookup(
-		table, INTEL_WIFI_RX_FRAME_FAMILY, INTEL_WIFI_RX_FRAME_OPCODE,
-		&version);
-	if (result != INTEL_WIFI_PROTOCOL_OK)
+	/* Refuses another notification layout. */
+	if (api->rx_layout != INTEL_WIFI_RX_FRAME_NOTIFICATION_VERSION)
 		return INTEL_WIFI_RX_UNSUPPORTED;
-
-	/* Refuses another layout; the notification has no command version. */
-	if (version.command_version != INTEL_WIFI_PROTOCOL_UNKNOWN_VERSION ||
-	    version.notification_version !=
-		    INTEL_WIFI_RX_FRAME_NOTIFICATION_VERSION) {
-		return INTEL_WIFI_RX_UNSUPPORTED;
-	}
 
 	/* Succeeded: the image speaks the notification this driver decodes. */
 	return INTEL_WIFI_RX_OK;

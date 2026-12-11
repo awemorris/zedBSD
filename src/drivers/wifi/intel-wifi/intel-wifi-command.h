@@ -16,7 +16,7 @@
 #include <stdint.h>
 
 #include "intel-wifi-protocol.h"
-#include "intel-wifi-transport.h"
+#include "intel-wifi-trans.h"
 
 /*
  * The size of the command ring, the most commands pending at once (one slot
@@ -97,7 +97,7 @@ struct intel_wifi_command_entry {
  * answer or handle is told from a stale one.
  */
 struct intel_wifi_command_transaction {
-	struct intel_wifi_transport *transport;
+	struct intel_wifi_trans *trans;
 	size_t max_pending;
 	size_t pending_count;
 	uint32_t next_generation;
@@ -112,7 +112,7 @@ struct intel_wifi_command_transaction {
 int
 drv_intel_wifi_command_transaction_init(
 	struct intel_wifi_command_transaction *transaction,
-	struct intel_wifi_transport *transport,
+	struct intel_wifi_trans *trans,
 	size_t max_pending,
 	uint32_t hardware_epoch);
 

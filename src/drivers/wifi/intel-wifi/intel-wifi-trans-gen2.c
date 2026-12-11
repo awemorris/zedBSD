@@ -12,7 +12,7 @@
  * firmware epoch.
  */
 
-#include "intel-wifi-transport.h"
+#include "intel-wifi-trans-gen2.h"
 #include <kern/kcrt.h>
 
 #include <stddef.h>
@@ -128,7 +128,7 @@
  * 1.  Bits 16 and 17 are the two device-to-host DMA channels, bit 19 the
  * host-to-device channel, and bit 21 a DMA engine fault.  QUEUE_CAUSES_ROUTED
  * are the causes the transport unmasks and routes; the fault cause is the one
- * shared with the boot and runtime code through intel-wifi-transport.h.
+ * shared with the boot and runtime code through intel-wifi-trans-gen2.h.
  *
  * Values referenced: Linux v6.17 drivers/net/wireless/intel/iwlwifi/iwl-csr.h
  * (enum msix_fh_int_causes).
@@ -236,7 +236,7 @@ static int iwifi_poll_rx_idle(struct intel_wifi_transport *transport);
  * Initializes one exact AX211 Gen3 transport without touching hardware.
  */
 int
-drv_intel_wifi_transport_init(
+drv_intel_wifi_trans_gen2_init(
 	struct intel_wifi_transport *transport,
 	const struct intel_wifi_transport_ops *ops,
 	void *argument,
@@ -289,7 +289,7 @@ drv_intel_wifi_transport_init(
  * Routes every admitted AX211 cause to one non-auto-clearing MSI-X vector.
  */
 int
-drv_intel_wifi_transport_configure_msix(
+drv_intel_wifi_trans_gen2_configure_msix(
 	struct intel_wifi_transport *transport)
 {
 	int valid;
@@ -352,7 +352,7 @@ drv_intel_wifi_transport_configure_msix(
  * Initializes the preallocated command and RX Gen3 ring memory.
  */
 int
-drv_intel_wifi_transport_initialize_rings(
+drv_intel_wifi_trans_gen2_initialize_rings(
 	struct intel_wifi_transport *transport)
 {
 	uint32_t shadow;
@@ -503,7 +503,7 @@ drv_intel_wifi_transport_initialize_rings(
  * Clears stale startup state and enables only firmware-load causes.
  */
 int
-drv_intel_wifi_transport_enable_firmware_interrupts(
+drv_intel_wifi_trans_gen2_enable_firmware_interrupts(
 	struct intel_wifi_transport *transport)
 {
 	uint32_t queue_causes;
@@ -593,7 +593,7 @@ drv_intel_wifi_transport_enable_firmware_interrupts(
  * Enables the complete proven AX211 runtime cause set.
  */
 int
-drv_intel_wifi_transport_enable_runtime_interrupts(
+drv_intel_wifi_trans_gen2_enable_runtime_interrupts(
 	struct intel_wifi_transport *transport)
 {
 	int valid;
@@ -641,7 +641,7 @@ drv_intel_wifi_transport_enable_runtime_interrupts(
  * Masks every MSI-X cause before later device or DMA shutdown.
  */
 int
-drv_intel_wifi_transport_disable_interrupts(
+drv_intel_wifi_trans_gen2_disable_interrupts(
 	struct intel_wifi_transport *transport)
 {
 	int valid;
@@ -675,7 +675,7 @@ drv_intel_wifi_transport_disable_interrupts(
  * Acknowledges one MSI-X snapshot and returns only currently admitted causes.
  */
 int
-drv_intel_wifi_transport_interrupt_claim(
+drv_intel_wifi_trans_gen2_interrupt_claim(
 	struct intel_wifi_transport *transport,
 	struct intel_wifi_transport_causes *causes)
 {
@@ -720,7 +720,7 @@ drv_intel_wifi_transport_interrupt_claim(
  * Rearms the single non-auto-clearing MSI-X vector after dispatch.
  */
 int
-drv_intel_wifi_transport_interrupt_rearm(
+drv_intel_wifi_trans_gen2_interrupt_rearm(
 	struct intel_wifi_transport *transport)
 {
 	int valid;
@@ -756,7 +756,7 @@ drv_intel_wifi_transport_interrupt_rearm(
  * Encodes and DMA-publishes one exact Gen3 RX transfer descriptor.
  */
 int
-drv_intel_wifi_transport_publish_rx_descriptor(
+drv_intel_wifi_trans_gen2_publish_rx_descriptor(
 	struct intel_wifi_transport *transport,
 	uint16_t index,
 	uint64_t device_address)
@@ -796,7 +796,7 @@ drv_intel_wifi_transport_publish_rx_descriptor(
  * Gives firmware its first RX credit after hardware ALIVE configured RFH.
  */
 int
-drv_intel_wifi_transport_activate_rx(
+drv_intel_wifi_trans_gen2_activate_rx(
 	struct intel_wifi_transport *transport)
 {
 	int valid;
@@ -849,7 +849,7 @@ drv_intel_wifi_transport_activate_rx(
  * Refreshes the bounded Gen3 RX completion head from DMA status memory.
  */
 int
-drv_intel_wifi_transport_rx_refresh(
+drv_intel_wifi_trans_gen2_rx_refresh(
 	struct intel_wifi_transport *transport)
 {
 	uint16_t hardware_head;
@@ -897,7 +897,7 @@ drv_intel_wifi_transport_rx_refresh(
  * Acquires one device-written RX completion without advancing host credit.
  */
 int
-drv_intel_wifi_transport_rx_next(
+drv_intel_wifi_trans_gen2_rx_next(
 	struct intel_wifi_transport *transport,
 	struct intel_wifi_transport_rx_completion *completion)
 {
@@ -924,7 +924,7 @@ drv_intel_wifi_transport_rx_next(
 		return INTEL_WIFI_TRANSPORT_ORDER;
 
 	/* Refreshes the device head before testing for one available entry. */
-	result = drv_intel_wifi_transport_rx_refresh(transport);
+	result = drv_intel_wifi_trans_gen2_rx_refresh(transport);
 	if (result != INTEL_WIFI_TRANSPORT_OK)
 		return result;
 
@@ -971,7 +971,7 @@ drv_intel_wifi_transport_rx_next(
  * Replenishes the pending RX buffer and advances aligned firmware credit.
  */
 int
-drv_intel_wifi_transport_rx_replenish(
+drv_intel_wifi_trans_gen2_rx_replenish(
 	struct intel_wifi_transport *transport,
 	uint64_t device_address)
 {
@@ -1060,7 +1060,7 @@ drv_intel_wifi_transport_rx_replenish(
  * Reserves and DMA-publishes one command without ringing its doorbell.
  */
 int
-drv_intel_wifi_transport_command_prepare_inline(
+drv_intel_wifi_trans_gen2_command_prepare_inline(
 	struct intel_wifi_transport *transport,
 	const struct intel_wifi_command_id *command,
 	const void *payload,
@@ -1228,7 +1228,7 @@ drv_intel_wifi_transport_command_prepare_inline(
  * by this token until completion, an un-rung abort, or proven reset.
  */
 int
-drv_intel_wifi_transport_command_prepare_external(
+drv_intel_wifi_trans_gen2_command_prepare_external(
 	struct intel_wifi_transport *transport,
 	const struct intel_wifi_command_id *command,
 	const void *payload,
@@ -1387,7 +1387,7 @@ drv_intel_wifi_transport_command_prepare_external(
  * Rings one previously prepared command after logical metadata is installed.
  */
 int
-drv_intel_wifi_transport_command_publish(
+drv_intel_wifi_trans_gen2_command_publish(
 	struct intel_wifi_transport *transport,
 	const struct intel_wifi_ring_token *token)
 {
@@ -1443,7 +1443,7 @@ drv_intel_wifi_transport_command_publish(
  * Aborts only a DMA-visible command whose doorbell was never attempted.
  */
 int
-drv_intel_wifi_transport_command_abort_prepared(
+drv_intel_wifi_trans_gen2_command_abort_prepared(
 	struct intel_wifi_transport *transport,
 	const struct intel_wifi_ring_token *token)
 {
@@ -1535,7 +1535,7 @@ drv_intel_wifi_transport_command_abort_prepared(
  * Convenience wrapper for callers which need no pre-doorbell metadata step.
  */
 int
-drv_intel_wifi_transport_command_submit_inline(
+drv_intel_wifi_trans_gen2_command_submit_inline(
 	struct intel_wifi_transport *transport,
 	const struct intel_wifi_command_id *command,
 	const void *payload,
@@ -1545,14 +1545,14 @@ drv_intel_wifi_transport_command_submit_inline(
 	int result;
 
 	/* Prepares the command. */
-	result = drv_intel_wifi_transport_command_prepare_inline(
+	result = drv_intel_wifi_trans_gen2_command_prepare_inline(
 		transport, command, payload, payload_length, token);
 	if (result != INTEL_WIFI_TRANSPORT_OK)
 		return result;
 
 	/* Rings its doorbell. */
 	result =
-		drv_intel_wifi_transport_command_publish(transport, token);
+		drv_intel_wifi_trans_gen2_command_publish(transport, token);
 	if (result != INTEL_WIFI_TRANSPORT_OK)
 		return result;
 
@@ -1564,7 +1564,7 @@ drv_intel_wifi_transport_command_submit_inline(
  * Retires one in-order command token and scrubs its reusable DMA slots.
  */
 int
-drv_intel_wifi_transport_command_complete(
+drv_intel_wifi_trans_gen2_command_complete(
 	struct intel_wifi_transport *transport,
 	const struct intel_wifi_ring_token *token)
 {
@@ -1664,7 +1664,7 @@ drv_intel_wifi_transport_command_complete(
  * Returns the exact number of reserved, not-yet-retired hardware slots.
  */
 size_t
-drv_intel_wifi_transport_command_pending_count(
+drv_intel_wifi_trans_gen2_command_pending_count(
 	const struct intel_wifi_transport *transport)
 {
 	int valid;
@@ -1682,7 +1682,7 @@ drv_intel_wifi_transport_command_pending_count(
  * Returns the oldest hardware-owned command token without retiring it.
  */
 int
-drv_intel_wifi_transport_command_oldest(
+drv_intel_wifi_trans_gen2_command_oldest(
 	const struct intel_wifi_transport *transport,
 	struct intel_wifi_ring_token *token)
 {
@@ -1711,7 +1711,7 @@ drv_intel_wifi_transport_command_oldest(
  * Scrubs and resets command DMA only after the controller reset boundary.
  */
 int
-drv_intel_wifi_transport_command_after_device_reset(
+drv_intel_wifi_trans_gen2_command_after_device_reset(
 	struct intel_wifi_transport *transport)
 {
 	int valid;
@@ -1800,7 +1800,7 @@ drv_intel_wifi_transport_command_after_device_reset(
  * Masks and acknowledges interrupts, then waits finitely for RX DMA idle.
  */
 int
-drv_intel_wifi_transport_quiesce(
+drv_intel_wifi_trans_gen2_quiesce(
 	struct intel_wifi_transport *transport)
 {
 	uint32_t queue_causes;
@@ -2568,4 +2568,391 @@ iwifi_poll_rx_idle(
 
 	/* The iteration bound ran out. */
 	return INTEL_WIFI_TRANSPORT_TIMEOUT;
+}
+
+/*
+ * The generation-independent operations of this transport.
+ *
+ * Each operation finds the transport behind trans and runs the function of
+ * the same name above; the results already use the shared numbers.
+ */
+
+/* The transport behind trans (bound by drv_intel_wifi_trans_gen2_bind). */
+static struct intel_wifi_transport *
+iwifi_gen2_impl(
+	struct intel_wifi_trans *trans)
+{
+	return trans->impl;
+}
+
+/* The transport behind a read-only trans. */
+static const struct intel_wifi_transport *
+iwifi_gen2_impl_const(
+	const struct intel_wifi_trans *trans)
+{
+	return trans->impl;
+}
+
+/* Enables the firmware-load or the runtime causes. */
+static int
+iwifi_gen2_enable_interrupts(
+	struct intel_wifi_trans *trans,
+	int runtime)
+{
+	struct intel_wifi_transport *transport;
+
+	/* The runtime causes once the firmware runs, else the load causes. */
+	transport = iwifi_gen2_impl(trans);
+	if (runtime)
+		return drv_intel_wifi_trans_gen2_enable_runtime_interrupts(transport);
+	return drv_intel_wifi_trans_gen2_enable_firmware_interrupts(transport);
+}
+
+/* Disables every cause. */
+static int
+iwifi_gen2_disable_interrupts(
+	struct intel_wifi_trans *trans)
+{
+	return drv_intel_wifi_trans_gen2_disable_interrupts(iwifi_gen2_impl(trans));
+}
+
+/*
+ * Claims the pending causes and describes them in the shared form.
+ *
+ * The receive ring of this generation starts only once the firmware set up
+ * its receive hardware, which it reports with the hardware-ALIVE cause; the
+ * claim activates the ring at that cause, before any receive is attempted.
+ */
+static int
+iwifi_gen2_interrupt_claim(
+	struct intel_wifi_trans *trans,
+	struct intel_wifi_trans_causes *causes)
+{
+	struct intel_wifi_transport *transport;
+	struct intel_wifi_transport_causes claimed;
+	int result;
+
+	/* Refuses a missing description. */
+	transport = iwifi_gen2_impl(trans);
+	if (causes == NULL)
+		return INTEL_WIFI_TRANSPORT_INVALID;
+
+	/* Claims the causes. */
+	kern_memset(&claimed, 0, sizeof(claimed));
+	result = drv_intel_wifi_trans_gen2_interrupt_claim(transport, &claimed);
+	if (result != INTEL_WIFI_TRANSPORT_OK)
+		return result;
+
+	/* Describes them. */
+	kern_memset(causes, 0, sizeof(*causes));
+	causes->rx = claimed.queue_causes;
+	causes->event = claimed.hardware;
+	causes->raw[0] = claimed.raw_queue_causes;
+	causes->raw[1] = claimed.raw_hardware;
+	if ((claimed.hardware & INTEL_WIFI_TRANSPORT_EVENT_CAUSE_ALIVE) != 0U)
+		causes->alive = 1U;
+	if ((claimed.queue_causes & INTEL_WIFI_TRANSPORT_QUEUE_CAUSE_FAULT) != 0U ||
+	    (claimed.hardware & INTEL_WIFI_TRANSPORT_EVENT_FATAL_CAUSES) != 0U) {
+		causes->fatal = 1U;
+	}
+
+	/* Starts the receive ring at the firmware's ALIVE, once. */
+	if (causes->fatal == 0U &&
+	    causes->alive != 0U &&
+	    !transport->rx_active) {
+		result = drv_intel_wifi_trans_gen2_activate_rx(transport);
+		if (result != INTEL_WIFI_TRANSPORT_OK)
+			return result;
+	}
+
+	/* Succeeded: *causes describes the claimed interrupt. */
+	return INTEL_WIFI_TRANSPORT_OK;
+}
+
+/* Lets the vector fire again. */
+static int
+iwifi_gen2_interrupt_rearm(
+	struct intel_wifi_trans *trans)
+{
+	return drv_intel_wifi_trans_gen2_interrupt_rearm(iwifi_gen2_impl(trans));
+}
+
+/*
+ * Copies the next received packet and hands its buffer back.
+ *
+ * A buffer of this generation holds one packet: a 32-bit little-endian word
+ * whose low 14 bits are the length of what follows, then that many bytes.
+ * The vector is rearmed whether or not a packet arrived.  A packet that does
+ * not fit is dropped (FULL) after its buffer was handed back.
+ */
+static int
+iwifi_gen2_rx_next_packet(
+	struct intel_wifi_trans *trans,
+	uint8_t *bytes,
+	size_t capacity,
+	size_t *length)
+{
+	struct intel_wifi_transport *transport;
+	struct intel_wifi_transport_rx_completion completion;
+	const uint8_t *buffer;
+	uint64_t device_address;
+	uint32_t frame_length;
+	size_t buffer_size;
+	size_t total_length;
+	int replenish_result;
+	int rearm_result;
+	int result;
+	int fits;
+
+	/* Refuses missing outputs. */
+	transport = iwifi_gen2_impl(trans);
+	if (bytes == NULL || capacity == 0U || length == NULL)
+		return INTEL_WIFI_TRANSPORT_INVALID;
+	*length = 0U;
+
+	/* Takes the next completion of an active receive ring. */
+	kern_memset(&completion, 0, sizeof(completion));
+	result = INTEL_WIFI_TRANSPORT_STALE;
+	if (transport->rx_active)
+		result = drv_intel_wifi_trans_gen2_rx_next(transport, &completion);
+
+	/* Nothing arrived, or the ring failed: rearms and reports it. */
+	if (result != INTEL_WIFI_TRANSPORT_OK) {
+		rearm_result = drv_intel_wifi_trans_gen2_interrupt_rearm(transport);
+		if (rearm_result != INTEL_WIFI_TRANSPORT_OK)
+			return rearm_result;
+		return result;
+	}
+
+	/* Finds the buffer the completion names. */
+	if (transport->ops->rx_buffer == NULL)
+		return INTEL_WIFI_TRANSPORT_IO;
+	result = transport->ops->rx_buffer(transport->argument,
+					   completion.buffer_id, &buffer,
+					   &buffer_size, &device_address);
+	if (result != 0)
+		return INTEL_WIFI_TRANSPORT_IO;
+
+	/* Reads the length the buffer starts with. */
+	frame_length = 0U;
+	if (buffer_size >= 4U) {
+		frame_length = ((uint32_t)buffer[0] |
+				((uint32_t)buffer[1] << 8) |
+				((uint32_t)buffer[2] << 16) |
+				((uint32_t)buffer[3] << 24)) &
+			       0x3fffU;
+	}
+
+	/* Copies a packet that fits the buffer and the caller's room. */
+	total_length = (size_t)frame_length + 4U;
+	fits = 0;
+	if (frame_length >= 4U &&
+	    total_length <= buffer_size &&
+	    total_length <= capacity) {
+		kern_memcpy(bytes, buffer, total_length);
+		fits = 1;
+	}
+
+	/* Hands the buffer back and rearms the vector. */
+	replenish_result = drv_intel_wifi_trans_gen2_rx_replenish(
+		transport, device_address);
+	rearm_result = drv_intel_wifi_trans_gen2_interrupt_rearm(transport);
+	if (replenish_result != INTEL_WIFI_TRANSPORT_OK ||
+	    rearm_result != INTEL_WIFI_TRANSPORT_OK) {
+		return INTEL_WIFI_TRANSPORT_IO;
+	}
+
+	/* Reports a packet that did not fit. */
+	if (!fits)
+		return INTEL_WIFI_TRANSPORT_FULL;
+
+	/* Succeeded: bytes holds the packet. */
+	*length = total_length;
+	return INTEL_WIFI_TRANSPORT_OK;
+}
+
+/* Tells whether the command ring takes a new transaction. */
+static int
+iwifi_gen2_command_ring_ready(
+	const struct intel_wifi_trans *trans)
+{
+	const struct intel_wifi_transport *transport;
+
+	/* Set up, with nothing prepared and no reset cleanup owed. */
+	transport = iwifi_gen2_impl_const(trans);
+	if (!transport->rings_initialized ||
+	    transport->command_prepared ||
+	    transport->command_reset_required) {
+		return 0;
+	}
+	return 1;
+}
+
+/* Prepares a command inline in its slot, or through the external buffer. */
+static int
+iwifi_gen2_command_prepare(
+	struct intel_wifi_trans *trans,
+	const struct intel_wifi_command_id *command,
+	const void *payload,
+	size_t payload_length,
+	struct intel_wifi_ring_token *token)
+{
+	struct intel_wifi_transport *transport;
+
+	/* A payload that fits the slot stays inline. */
+	transport = iwifi_gen2_impl(trans);
+	if (payload_length <= INTEL_WIFI_TRANSPORT_COMMAND_INLINE_PAYLOAD_MAX) {
+		return drv_intel_wifi_trans_gen2_command_prepare_inline(
+			transport, command, payload, payload_length, token);
+	}
+
+	/* A longer one goes through the external buffer. */
+	return drv_intel_wifi_trans_gen2_command_prepare_external(
+		transport, command, payload, payload_length, token);
+}
+
+/* Rings the doorbell of the prepared command. */
+static int
+iwifi_gen2_command_publish(
+	struct intel_wifi_trans *trans,
+	const struct intel_wifi_ring_token *token)
+{
+	return drv_intel_wifi_trans_gen2_command_publish(iwifi_gen2_impl(trans), token);
+}
+
+/* Gives back the prepared command. */
+static int
+iwifi_gen2_command_abort_prepared(
+	struct intel_wifi_trans *trans,
+	const struct intel_wifi_ring_token *token)
+{
+	return drv_intel_wifi_trans_gen2_command_abort_prepared(iwifi_gen2_impl(trans), token);
+}
+
+/* Retires the oldest command. */
+static int
+iwifi_gen2_command_complete(
+	struct intel_wifi_trans *trans,
+	const struct intel_wifi_ring_token *token)
+{
+	return drv_intel_wifi_trans_gen2_command_complete(iwifi_gen2_impl(trans), token);
+}
+
+/* Counts the commands on the ring. */
+static size_t
+iwifi_gen2_command_pending_count(
+	const struct intel_wifi_trans *trans)
+{
+	return drv_intel_wifi_trans_gen2_command_pending_count(iwifi_gen2_impl_const(trans));
+}
+
+/* Names the oldest command on the ring. */
+static int
+iwifi_gen2_command_oldest(
+	const struct intel_wifi_trans *trans,
+	struct intel_wifi_ring_token *token)
+{
+	return drv_intel_wifi_trans_gen2_command_oldest(iwifi_gen2_impl_const(trans), token);
+}
+
+/* Empties the command ring after a device reset. */
+static int
+iwifi_gen2_command_after_device_reset(
+	struct intel_wifi_trans *trans)
+{
+	return drv_intel_wifi_trans_gen2_command_after_device_reset(iwifi_gen2_impl(trans));
+}
+
+/* Takes the note that a reset cleaned the command ring. */
+static int
+iwifi_gen2_command_reset_take(
+	struct intel_wifi_trans *trans)
+{
+	struct intel_wifi_transport *transport;
+
+	/* Requires an empty, clean ring whose reset completed. */
+	transport = iwifi_gen2_impl(trans);
+	if (drv_intel_wifi_trans_gen2_command_pending_count(transport) != 0U ||
+	    transport->command_prepared ||
+	    transport->command_reset_required ||
+	    !transport->command_reset_completed) {
+		return INTEL_WIFI_TRANSPORT_FAILED;
+	}
+
+	/* Forgets the completed reset. */
+	transport->command_reset_completed = 0U;
+	return INTEL_WIFI_TRANSPORT_OK;
+}
+
+/* Stops touching the device. */
+static int
+iwifi_gen2_quiesce(
+	struct intel_wifi_trans *trans)
+{
+	return drv_intel_wifi_trans_gen2_quiesce(iwifi_gen2_impl(trans));
+}
+
+/* The table of this generation. */
+static const struct intel_wifi_trans_ops iwifi_gen2_trans_ops = {
+	iwifi_gen2_enable_interrupts,
+	iwifi_gen2_disable_interrupts,
+	iwifi_gen2_interrupt_claim,
+	iwifi_gen2_interrupt_rearm,
+	iwifi_gen2_rx_next_packet,
+	iwifi_gen2_command_ring_ready,
+	iwifi_gen2_command_prepare,
+	iwifi_gen2_command_publish,
+	iwifi_gen2_command_abort_prepared,
+	iwifi_gen2_command_complete,
+	iwifi_gen2_command_pending_count,
+	iwifi_gen2_command_oldest,
+	iwifi_gen2_command_after_device_reset,
+	iwifi_gen2_command_reset_take,
+	iwifi_gen2_quiesce
+};
+
+/*
+ * Makes trans the generation-independent face of transport.
+ */
+void
+drv_intel_wifi_trans_gen2_bind(
+	struct intel_wifi_trans *trans,
+	struct intel_wifi_transport *transport,
+	const struct intel_wifi_device *device)
+{
+	/* Refuses missing objects. */
+	if (trans == NULL || transport == NULL)
+		return;
+
+	/* Points at this generation's table and transport. */
+	kern_memset(trans, 0, sizeof(*trans));
+	trans->ops = &iwifi_gen2_trans_ops;
+	trans->impl = transport;
+	trans->device = device;
+}
+
+/*
+ * The AX210 generation's transport behind trans, NULL for another generation.
+ */
+struct intel_wifi_transport *
+drv_intel_wifi_trans_gen2_of(
+	struct intel_wifi_trans *trans)
+{
+	/* Only a transport bound to this generation's table. */
+	if (trans == NULL || trans->ops != &iwifi_gen2_trans_ops)
+		return NULL;
+	return trans->impl;
+}
+
+/*
+ * The same for a read-only trans.
+ */
+const struct intel_wifi_transport *
+drv_intel_wifi_trans_gen2_of_const(
+	const struct intel_wifi_trans *trans)
+{
+	/* Only a transport bound to this generation's table. */
+	if (trans == NULL || trans->ops != &iwifi_gen2_trans_ops)
+		return NULL;
+	return trans->impl;
 }
