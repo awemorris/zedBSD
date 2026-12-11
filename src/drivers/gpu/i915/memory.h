@@ -75,8 +75,14 @@ struct i915_ppgtt;
 #define I915_GT_OBJECT_BLOCKS		16U
 #define I915_GT_MAX_OBJECTS		(I915_GT_OBJECT_BLOCK * I915_GT_OBJECT_BLOCKS)
 
-/* How many borrowed (firmware) display ranges the memory remembers for a resume. */
-#define I915_GT_FOREIGN_MAX		4U
+/*
+ * How many borrowed display ranges the memory remembers for a resume: the
+ * firmware's (a few), and the runs of the frames sessions present
+ * (drv_i915_gt_display_bind_run(): 4 zero-copy frames of the resident
+ * output, 24 overlay frames and 4 of the display 9 flips), with room to
+ * spare.
+ */
+#define I915_GT_FOREIGN_MAX		40U
 
 /* The page every session object and session page-table page is made of. */
 #define I915_PAGE_BYTES			4096U

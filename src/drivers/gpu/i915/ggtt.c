@@ -659,13 +659,11 @@ drv_i915_gt_display_unbind_foreign(
  * the first page is aligned to align_pages (a power of two) as an absolute
  * GGTT page, and guard_pages of scratch are reserved and written on each
  * side.  Every page is encoded before any entry is touched.  The range is
- * not remembered for a resume.  Returns 0 and the run's first GGTT page,
- * EINVAL, ENOSPC when the window has no aligned room, or ERANGE when a
- * page is out of the DMA mask.
- *
- * XXX: a resume that writes the windows again (drv_i915_gt_ggtt_restore())
- * points the run at scratch; the display 9 node that binds runs sleeps in
- * D0 and never takes that path.
+ * remembered for a resume, which writes its entries again
+ * (drv_i915_gt_ggtt_restore()): a frame bound before a sleep and shown
+ * again after it would otherwise scan out scratch.  Returns 0 and the
+ * run's first GGTT page, EINVAL, ENOSPC when the window has no aligned
+ * room, or ERANGE when a page is out of the DMA mask.
  */
 int
 drv_i915_gt_display_bind_run(
@@ -761,6 +759,9 @@ drv_i915_gt_display_bind_run(
 	/* Orders the entries before the plane is given the address. */
 	drv_i915_gt_ggtt_flush(gm);
 
+	/* Remembers the run, so that a resume writes its entries again. */
+	i915_ggtt_foreign_note(gm, phys, gm->display_first + start + guard_pages, pages);
+
 	/* Succeeded: the plane reaches the run at the reported page. */
 	*ggtt_page_out = gm->display_first + start + guard_pages;
 	return 0;
@@ -807,9 +808,12 @@ drv_i915_gt_display_unbind_run(
 	}
 	drv_i915_gt_ggtt_flush(gm);
 
-	/* Succeeded: the run and its guards go back to the window. */
+	/* The run and its guards go back to the window. */
 	i915_ggtt_display_set(gm, first, span, 0);
 	gm->display_allocated_pages -= span;
+
+	/* Succeeded: a resume no longer writes the run's entries. */
+	i915_ggtt_foreign_forget(gm, ggtt_page);
 }
 
 /*
