@@ -1,0 +1,38 @@
+# zedBSD protocol name database.
+#
+# Each line names an Internet protocol, its number in the IP header (the
+# numbers are the ones IANA assigns), and its other names.  getprotobyname
+# and getprotobynumber read it; libc answers from the same list when the
+# file is absent.
+#
+# name		number	aliases
+ip              0       IP
+icmp            1       ICMP
+igmp            2       IGMP
+ipencap         4       IP-ENCAP
+tcp             6       TCP
+egp             8       EGP
+pup             12      PUP
+udp             17      UDP
+rdp             27      RDP
+dccp            33      DCCP
+ipv6            41      IPv6
+ipv6-route      43      IPv6-Route
+ipv6-frag       44      IPv6-Frag
+rsvp            46      RSVP
+gre             47      GRE
+esp             50      ESP
+ah              51      AH
+ipv6-icmp       58      IPv6-ICMP
+ipv6-nonxt      59      IPv6-NoNxt
+ipv6-opts       60      IPv6-Opts
+ospf            89      OSPFIGP
+ipip            94      IPIP
+etherip         97      ETHERIP
+pim             103     PIM
+ipcomp          108     IPCOMP
+vrrp            112     VRRP
+l2tp            115     L2TP
+sctp            132     SCTP
+udplite         136     UDPLite
+raw             255     RAW

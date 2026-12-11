@@ -17,6 +17,7 @@ ROOTFS_ACCOUNT_INPUTS := \
 	userland/base/etc/shadow \
 	userland/base/etc/passkey \
 	userland/base/etc/services \
+	userland/base/etc/protocols \
 	userland/base/etc/hosts \
 	userland/base/etc/fstab \
 	userland/base/etc/rc.conf \
@@ -28,12 +29,13 @@ ROOTFS_ACCOUNT_FILES := \
 	--file /etc/shadow=userland/base/etc/shadow \
 	--file /etc/passkey=userland/base/etc/passkey \
 	--file /etc/services=userland/base/etc/services \
+	--file /etc/protocols=userland/base/etc/protocols \
 	--file /etc/hosts=userland/base/etc/hosts \
 	--file /etc/fstab=userland/base/etc/fstab \
 	--file /etc/rc.conf=userland/base/etc/rc.conf \
 	--file /etc/net.conf=userland/base/etc/net.conf \
 	--mode /etc/passwd=0644 --mode /etc/group=0644 \
-	--mode /etc/shadow=0400 --mode /etc/passkey=0600 --mode /etc/services=0644 \
+	--mode /etc/shadow=0400 --mode /etc/passkey=0600 --mode /etc/services=0644 --mode /etc/protocols=0644 \
 	--mode /etc/hosts=0644 --mode /etc/fstab=0644 --mode /etc/rc.conf=0644 \
 	--mode /etc/net.conf=0644
 
