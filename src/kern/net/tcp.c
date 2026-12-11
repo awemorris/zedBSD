@@ -14,7 +14,10 @@
  * segment.  An acknowledgement retires every segment it covers.  The network
  * worker's timer resends the oldest outstanding segment with exponential
  * backoff until it is acknowledged or the attempt is abandoned; the ones
- * behind it follow once it is taken.
+ * behind it follow once it is taken.  Before that timeout, a flight whose
+ * last segments may be lost is probed (RFC 8985's tail loss probe): two
+ * round trips after the last send, the last segment goes again, so that
+ * its acknowledgement shows a lost tail without waiting for the timeout.
  *
  * A segment the device or the packet pool refuses stays in the ring unsent
  * (ws220-p003), with every segment queued after it, and the writer goes on:
@@ -380,6 +383,16 @@ struct tcp_segment_addresses {
 #define TCP_IMMEDIATE_LOSS 1U
 #define TCP_IMMEDIATE_PROBE 2U
 
+/*
+ * The tail loss probe's timeout (RFC 8985 section 7.2): twice the smoothed
+ * round trip, plus the longest a peer may delay its acknowledgement when one
+ * segment alone is in flight, else a floor of two milliseconds (Linux's
+ * TCP_TIMEOUT_MIN), so that a round trip shorter than the clock's tick does
+ * not make the probe chase every flight.
+ */
+#define TCP_TLP_DELAYED_ACK_US 200000U
+#define TCP_TLP_FLOOR_US 2000U
+
 /* The longest round-trip sample taken, so the sums in microseconds stay within 32 bits. */
 #define TCP_RTT_SAMPLE_MAX_US 60000000U
 /* How long closing a connection waits for room in its retransmission ring for the FIN. */
@@ -728,6 +741,13 @@ static void tcp_discard_free(struct tcp_discard *discard);
 static uint32_t tcp_in_flight(const struct tcp_endpoint *endpoint);
 static void tcp_retire_acknowledged(struct tcp_endpoint *endpoint, uint32_t acknowledgement, struct tcp_discard *discard);
 static int tcp_sack_take_locked(struct tcp_endpoint *endpoint, const struct tcp_wire *tcp, size_t header_length);
+static const uint8_t *tcp_sack_option(const struct tcp_wire *tcp, size_t header_length, unsigned *blocks);
+static int tcp_dsack_covers(const struct tcp_wire *tcp, size_t header_length, uint32_t acknowledgement, uint32_t start, uint32_t end);
+static int tcp_tlp_eligible_locked(const struct tcp_endpoint *endpoint);
+static void tcp_tlp_arm_locked(struct tcp_endpoint *endpoint, uint64_t now);
+static int tcp_tlp_take_locked(struct tcp_endpoint *endpoint, uint64_t now, uint8_t *payload, uint32_t *sequence, uint8_t *flags, size_t *length);
+static void tcp_tlp_ack_locked(struct tcp_endpoint *endpoint, uint32_t acknowledgement, uint32_t previous_unacknowledged, int sack_new, int dsack);
+static void tcp_tlp_reduce_locked(struct tcp_endpoint *endpoint);
 static void tcp_sack_clear_locked(struct tcp_endpoint *endpoint, int sacked);
 static void tcp_sack_resend(struct tcp_endpoint *endpoint);
 static void tcp_retransmit_clear(struct tcp_endpoint *endpoint);
@@ -1270,6 +1290,32 @@ tcp_timer_run(
 		reset_peer = tcp_maxunack_expired_locked(endpoint, now);
 
 		/*
+		 * A tail loss probe that is due goes before the timeout (RFC 8985
+		 * section 7.3): the last segment sent goes again.  One the device
+		 * or the pool refused did not go, and leaves the timeout to come.
+		 */
+		probe = 0;
+		if (!reset_peer)
+			probe = tcp_tlp_take_locked(endpoint, now, payload, &sequence, &flags, &length);
+		if (probe) {
+			spin_unlock_irqrestore(&socket->lock, irq);
+
+			error = tcp_send_segment_cut(endpoint, sequence, flags, payload, length);
+
+			irq = spin_lock_irqsave(&socket->lock);
+			if (error == 0) {
+				endpoint->tcp.counters.retransmit_segments++;
+				endpoint->tcp.counters.retransmit_bytes += length;
+			} else {
+				endpoint->tcp.tlp_out = 0;
+			}
+
+			spin_unlock_irqrestore(&socket->lock, irq);
+			socket_release(socket);
+			continue;
+		}
+
+		/*
 		 * Only a segment handed to the device has a retransmission
 		 * deadline; the unsent ones wait for the output retry.
 		 */
@@ -1452,6 +1498,10 @@ tcp_timer_run(
 			 * timeout what the peer holds is learnt again.
 			 */
 			tcp_sack_clear_locked(endpoint, 1);
+
+			/* A probe's outcome no longer matters: the timeout has taken the loss. */
+			endpoint->tcp.tlp_deadline = 0;
+			endpoint->tcp.tlp_out = 0;
 
 			/* Repeated within the recovery an earlier timeout started, or the first. */
 			repeated = 0;
@@ -1662,6 +1712,7 @@ tcp_timer_next_deadline(
 	uint64_t retry;
 	uint64_t unacked;
 	uint64_t closing;
+	uint64_t probe;
 	unsigned long socket_irq;
 	unsigned sent;
 
@@ -1680,6 +1731,13 @@ tcp_timer_next_deadline(
 			candidate = endpoint->tcp.retransmit_deadline;
 		else if (endpoint->tcp.send_count == 0)
 			candidate = endpoint->tcp.keepalive_deadline;
+
+		/* The tail loss probe, when it comes before the timeout. */
+		probe = 0;
+		if (sent != 0)
+			probe = endpoint->tcp.tlp_deadline;
+		if (probe != 0 && (candidate == 0 || probe < candidate))
+			candidate = probe;
 
 		/*
 		 * The output retry's deadline, unless a thread is sending the
@@ -3635,6 +3693,8 @@ tcp_retransmit_reset(
 	endpoint->tcp.retransmit_since = 0;
 	endpoint->tcp.retransmit_refused = 0;
 	endpoint->tcp.retransmit_immediate = 0;
+	endpoint->tcp.tlp_deadline = 0;
+	endpoint->tcp.tlp_out = 0;
 	endpoint->tcp.recovery = 0;
 	endpoint->tcp.recovery_by_timeout = 0;
 	endpoint->tcp.dupack_guard = 0;
@@ -4729,12 +4789,7 @@ tcp_sack_take_locked(
 	size_t header_length)
 {
 	struct tcp_pending *entry;
-	const uint8_t *options;
 	const uint8_t *block;
-	size_t length;
-	size_t at;
-	uint8_t kind;
-	uint8_t size;
 	uint32_t left;
 	uint32_t right;
 	uint32_t low;
@@ -4743,7 +4798,6 @@ tcp_sack_take_locked(
 	unsigned index;
 	unsigned sent;
 	unsigned position;
-	int found;
 	int newly;
 	int empty;
 	int below;
@@ -4753,52 +4807,9 @@ tcp_sack_take_locked(
 	int resend_held;
 	uint16_t latest;
 
-	/* The options between the fixed header and the data, and the SACK option among them. */
-	options = (const uint8_t *)(tcp + 1);
-	length = header_length - sizeof(*tcp);
-	found = 0;
-	block = NULL;
-	blocks = 0;
-	at = 0;
-	while (at < length && !found) {
-		kind = options[at];
-
-		/* The end of the options. */
-		if (kind == TCP_OPTION_END)
-			break;
-
-		/* A padding byte is a single byte long. */
-		if (kind == TCP_OPTION_NOP) {
-			at++;
-			continue;
-		}
-
-		/* An option with a length: one that does not fit ends the list. */
-		if (at + 1U >= length)
-			break;
-
-		/* Reads the option's length. */
-		size = options[at + 1U];
-
-		/* A length too short or running past the options ends the list. */
-		if (size < 2U || at + size > length)
-			break;
-
-		/* The SACK option: kind 5, two bytes and eight a block. */
-		if (kind == TCP_OPTION_SACK &&
-		    size >= 10U &&
-		    (size - 2U) % 8U == 0) {
-			found = 1;
-			block = options + at + 2U;
-			blocks = (size - 2U) / 8U;
-		}
-
-		/* Any other option is skipped by its length. */
-		at += size;
-	}
-
-	/* None: the acknowledgement says nothing of held segments. */
-	if (!found)
+	/* The SACK option's blocks; none: the acknowledgement says nothing of held segments. */
+	block = tcp_sack_option(tcp, header_length, &blocks);
+	if (block == NULL)
 		return -1;
 
 	/* Each block marks the sent segments it holds whole. */
@@ -6377,6 +6388,9 @@ tcp_retire_acknowledged(
 	} else {
 		endpoint->tcp.retransmit_deadline = now + timeout;
 	}
+
+	/* The tail loss probe is timed again from this acknowledgement (RFC 8985 section 7.2). */
+	tcp_tlp_arm_locked(endpoint, now);
 }
 
 /* Drops the retransmission record and wakes senders. */
@@ -6959,6 +6973,9 @@ tcp_mark_sent_locked(
 		endpoint->tcp.retransmit_deadline = now + interval;
 		endpoint->tcp.persist_shift = 1;
 	}
+
+	/* The tail loss probe is timed again from this send (RFC 8985 section 7.2). */
+	tcp_tlp_arm_locked(endpoint, now);
 
 	/* With no segment being timed, this one is, unless it is a resend (Karn): one sample a round trip. */
 	if (endpoint->tcp.rtt_timing == 0 && entry->rewound == 0) {
@@ -10099,6 +10116,7 @@ tcp_segment_input(
 	int duplicate;
 	int counted;
 	int sack_new;
+	int dsack;
 	int sack_resend;
 	int moved;
 	int fast;
@@ -10581,6 +10599,17 @@ tcp_segment_input(
 		sack_new = -1;
 		if (endpoint->tcp.sack_on != 0 && !acknowledges_old)
 			sack_new = tcp_sack_take_locked(endpoint, tcp, header_length);
+
+		/*
+		 * A tail loss probe's outcome (RFC 8985 section 7.4): a D-SACK
+		 * of what it sent again says nothing was lost.
+		 */
+		if (endpoint->tcp.tlp_out != 0 && !acknowledges_old) {
+			dsack = 0;
+			if (endpoint->tcp.sack_on != 0)
+				dsack = tcp_dsack_covers(tcp, header_length, acknowledgement, endpoint->tcp.tlp_start, endpoint->tcp.tlp_end);
+			tcp_tlp_ack_locked(endpoint, acknowledgement, previous_unacknowledged, sack_new, dsack);
+		}
 
 		/*
 		 * So is a duplicate acknowledgement (RFC 5681 section 2): one
@@ -11372,4 +11401,354 @@ tcp_reorder_free(
 
 	/* None kept now. */
 	endpoint->tcp.reorder_count = 0;
+}
+
+/*
+ * Finds the SACK option among a segment's options (RFC 2018 section 3):
+ * its first block, with *blocks set to how many it carries, or NULL when
+ * the segment carries none.
+ */
+static const uint8_t *
+tcp_sack_option(
+	const struct tcp_wire *tcp,
+	size_t header_length,
+	unsigned *blocks)
+{
+	const uint8_t *options;
+	size_t length;
+	size_t at;
+	uint8_t kind;
+	uint8_t size;
+
+	/* The options between the fixed header and the data. */
+	options = (const uint8_t *)(tcp + 1);
+	length = header_length - sizeof(*tcp);
+	*blocks = 0;
+
+	/* Walks the options to the SACK option. */
+	at = 0;
+	while (at < length) {
+		kind = options[at];
+
+		/* The end of the options. */
+		if (kind == TCP_OPTION_END)
+			break;
+
+		/* A padding byte is a single byte long. */
+		if (kind == TCP_OPTION_NOP) {
+			at++;
+			continue;
+		}
+
+		/* An option with a length: one that does not fit ends the list. */
+		if (at + 1U >= length)
+			break;
+
+		/* Reads the option's length. */
+		size = options[at + 1U];
+
+		/* A length too short or running past the options ends the list. */
+		if (size < 2U || at + size > length)
+			break;
+
+		/* The SACK option: kind 5, two bytes and eight a block. */
+		if (kind == TCP_OPTION_SACK &&
+		    size >= 10U &&
+		    (size - 2U) % 8U == 0) {
+			*blocks = (size - 2U) / 8U;
+			return options + at + 2U;
+		}
+
+		/* Any other option is skipped by its length. */
+		at += size;
+	}
+
+	/* Reports a segment without the option. */
+	return NULL;
+}
+
+/*
+ * Tests whether a segment's first SACK block is a D-SACK (RFC 2883 section
+ * 4: it lies at or below the acknowledgement) that reports start to end
+ * received twice.
+ */
+static int
+tcp_dsack_covers(
+	const struct tcp_wire *tcp,
+	size_t header_length,
+	uint32_t acknowledgement,
+	uint32_t start,
+	uint32_t end)
+{
+	const uint8_t *block;
+	unsigned blocks;
+	uint32_t left;
+	uint32_t right;
+	int below;
+	int covers;
+
+	/* Nothing sent again reports nothing. */
+	if (start == end)
+		return 0;
+
+	/* The first block, if any. */
+	block = tcp_sack_option(tcp, header_length, &blocks);
+	if (block == NULL)
+		return 0;
+	left = wire_get32(block);
+	right = wire_get32(block + 4U);
+
+	/* A D-SACK lies at or below the acknowledgement. */
+	below = tcp_sequence_at_or_before(right, acknowledgement);
+	if (!below)
+		return 0;
+
+	/* It reports the range when it starts at or before it. */
+	covers = tcp_sequence_at_or_before(left, start);
+	if (!covers)
+		return 0;
+
+	/* And ends at or after it. */
+	covers = tcp_sequence_at_or_before(end, right);
+	if (!covers)
+		return 0;
+
+	/* Succeeded: the peer had the data twice. */
+	return 1;
+}
+
+/*
+ * Tests whether a connection may probe its tail (RFC 8985 section 7.2):
+ * data in flight on an open connection, a round trip measured, no loss
+ * being recovered, no timeout backed off or immediate resend pending, the
+ * window not being probed, and no probe outstanding.  The caller holds the
+ * socket lock.
+ */
+static int
+tcp_tlp_eligible_locked(
+	const struct tcp_endpoint *endpoint)
+{
+	unsigned sent;
+
+	/* Something must be in flight. */
+	sent = tcp_sent_count_locked(endpoint);
+	if (sent == 0)
+		return 0;
+
+	/* Only a connection that moves data. */
+	if (endpoint->tcp.state != TCP_ESTABLISHED &&
+	    endpoint->tcp.state != TCP_CLOSE_WAIT)
+		return 0;
+
+	/* The probe's timeout is made of the round trip. */
+	if (endpoint->tcp.rtt_samples == 0)
+		return 0;
+
+	/* A recovery or a timeout already deals with the loss. */
+	if (endpoint->tcp.recovery != 0)
+		return 0;
+	if (endpoint->tcp.rto_backoff != 0)
+		return 0;
+	if (endpoint->tcp.retransmit_immediate != 0)
+		return 0;
+
+	/* The persist timer probes a closed window instead. */
+	if (endpoint->tcp.persist != 0)
+		return 0;
+
+	/* One probe at a time, until its outcome is known. */
+	if (endpoint->tcp.tlp_out != 0)
+		return 0;
+
+	/* Succeeded: the tail may be probed. */
+	return 1;
+}
+
+/*
+ * Times the tail loss probe from now (RFC 8985 section 7.2): twice the
+ * smoothed round trip, with the delayed acknowledgement's allowance for a
+ * single segment in flight, or none when the timeout comes first.  The
+ * caller holds the socket lock.
+ */
+static void
+tcp_tlp_arm_locked(
+	struct tcp_endpoint *endpoint,
+	uint64_t now)
+{
+	uint64_t timeout_us;
+	uint64_t timeout;
+	unsigned sent;
+	int eligible;
+
+	/* No probe unless it may go. */
+	endpoint->tcp.tlp_deadline = 0;
+	eligible = tcp_tlp_eligible_locked(endpoint);
+	if (!eligible)
+		return;
+
+	/* Twice the round trip, and the allowance for a lone segment or the floor. */
+	sent = tcp_sent_count_locked(endpoint);
+	timeout_us = 2ULL * endpoint->tcp.srtt_us;
+	if (sent == 1U)
+		timeout_us += TCP_TLP_DELAYED_ACK_US;
+	else
+		timeout_us += TCP_TLP_FLOOR_US;
+	timeout = kern_us_to_ticks(timeout_us);
+
+	/* A timeout that comes first makes the probe needless. */
+	if (now + timeout >= endpoint->tcp.retransmit_deadline)
+		return;
+
+	/* The probe's deadline. */
+	endpoint->tcp.tlp_deadline = now + timeout;
+}
+
+/*
+ * Takes a due tail loss probe (RFC 8985 section 7.3): copies the last
+ * segment sent into payload and reports its sequence number, flags and
+ * length to send again, and notes the probe as outstanding.  Reports 0
+ * when no probe is due or it may no longer go.  The caller holds the
+ * socket lock and sends the segment after dropping it.
+ */
+static int
+tcp_tlp_take_locked(
+	struct tcp_endpoint *endpoint,
+	uint64_t now,
+	uint8_t *payload,
+	uint32_t *sequence,
+	uint8_t *flags,
+	size_t *length)
+{
+	struct tcp_pending *last;
+	uint32_t skip;
+	unsigned sent;
+	int eligible;
+	int before;
+
+	/* Only a probe whose deadline has come. */
+	if (endpoint->tcp.tlp_deadline == 0 || endpoint->tcp.tlp_deadline > now)
+		return 0;
+	endpoint->tcp.tlp_deadline = 0;
+
+	/* It may no longer go, or the timeout is due itself. */
+	eligible = tcp_tlp_eligible_locked(endpoint);
+	if (!eligible)
+		return 0;
+	if (endpoint->tcp.retransmit_deadline <= now)
+		return 0;
+
+	/* The last segment sent. */
+	sent = tcp_sent_count_locked(endpoint);
+	last = &endpoint->tcp.send_queue[(endpoint->tcp.send_first + sent - 1U) % TCP_SEND_QUEUE_MAX];
+	if (last->length > TCP_SEGMENT_MAX_JUMBO || last->packet == NULL)
+		return 0;
+
+	/* Its part the peer has not acknowledged (the oldest may be cut). */
+	skip = 0;
+	before = tcp_sequence_before(last->sequence, endpoint->tcp.send_unacknowledged);
+	if (last->length != 0 && before) {
+		skip = endpoint->tcp.send_unacknowledged - last->sequence;
+		if (skip >= last->length)
+			skip = 0;
+	}
+
+	/* The segment to send again. */
+	if (last->length != 0)
+		kern_memcpy(payload, last->packet->storage + last->payload_offset + skip, last->length - skip);
+	*sequence = last->sequence + skip;
+	*flags = last->flags;
+	*length = last->length - skip;
+
+	/* A segment sent again is timed no longer (Karn). */
+	if (endpoint->tcp.rtt_timing != 0 &&
+	    endpoint->tcp.rtt_sequence == last->sequence + last->advance)
+		endpoint->tcp.rtt_timing = 0;
+
+	/* The probe is out until an acknowledgement tells what became of it. */
+	endpoint->tcp.tlp_out = 1;
+	endpoint->tcp.tlp_high = tcp_sent_end_locked(endpoint);
+	endpoint->tcp.tlp_start = last->sequence + skip;
+	endpoint->tcp.tlp_end = last->sequence + last->length;
+
+	/* Succeeded: the probe is to be sent. */
+	return 1;
+}
+
+/*
+ * Learns from an acknowledgement what became of an outstanding tail loss
+ * probe (RFC 8985 section 7.4, as Linux's tcp_process_tlp_ack): a D-SACK
+ * of what it sent, or a pure duplicate at the end of what was sent, says
+ * the peer had both and nothing was lost; an acknowledgement beyond that
+ * end without either says the probe repaired a loss, which the congestion
+ * window answers once.  The caller holds the socket lock.
+ */
+static void
+tcp_tlp_ack_locked(
+	struct tcp_endpoint *endpoint,
+	uint32_t acknowledgement,
+	uint32_t previous_unacknowledged,
+	int sack_new,
+	int dsack)
+{
+	int short_of;
+	int beyond;
+
+	/* The peer had the segment twice: no loss. */
+	if (dsack) {
+		endpoint->tcp.tlp_out = 0;
+		return;
+	}
+
+	/* Short of what was sent when the probe went: nothing known yet. */
+	short_of = tcp_sequence_before(acknowledgement, endpoint->tcp.tlp_high);
+	if (short_of)
+		return;
+
+	/* Beyond it with no D-SACK: the probe repaired a loss. */
+	beyond = tcp_sequence_before(endpoint->tcp.tlp_high, acknowledgement);
+	if (beyond) {
+		endpoint->tcp.tlp_out = 0;
+		if (endpoint->tcp.recovery == 0)
+			tcp_tlp_reduce_locked(endpoint);
+		return;
+	}
+
+	/* A pure duplicate at its end: the peer had both. */
+	if (acknowledgement == previous_unacknowledged && sack_new <= 0)
+		endpoint->tcp.tlp_out = 0;
+}
+
+/*
+ * Answers a loss a tail loss probe repaired (RFC 8985 section 7.4.2): the
+ * window is cut once as for a fast retransmit, from the window itself (as
+ * Linux's CWR does) since what is in flight after the tail is little.  The
+ * caller holds the socket lock.
+ */
+static void
+tcp_tlp_reduce_locked(
+	struct tcp_endpoint *endpoint)
+{
+	uint32_t mss;
+	uint32_t threshold;
+
+	/* A connection not yet sending has no window to cut. */
+	if (endpoint->tcp.cwnd == 0)
+		return;
+	mss = tcp_segment_size_locked(endpoint);
+
+	/* CUBIC cuts its own way. */
+	if (endpoint->tcp.cc == TCP_CC_CUBIC) {
+		tcp_cubic_loss_locked(endpoint, endpoint->tcp.cwnd, 0);
+		tcp_cwnd_round_reset_locked(endpoint);
+		return;
+	}
+
+	/* Reno's: half of the window, at least two segments. */
+	threshold = endpoint->tcp.cwnd / 2U;
+	if (threshold < 2U * mss)
+		threshold = 2U * mss;
+	endpoint->tcp.ssthresh = threshold;
+	endpoint->tcp.cwnd = threshold;
+	endpoint->tcp.cwnd_acked = 0;
+	tcp_cwnd_round_reset_locked(endpoint);
 }
