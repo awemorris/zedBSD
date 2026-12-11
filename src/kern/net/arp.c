@@ -9,9 +9,13 @@
  * Address resolution for IPv4 over Ethernet.
  *
  * A small cache maps a device and IPv4 address to a hardware address.
- * Entries are learned from every ARP packet received, requests for a
- * local address are answered, and a waiting resolver retries the request
- * a few times while sleeping on the cache's wait queue.
+ * Every ARP packet received updates its sender's entry, a new entry is
+ * made only from one for this host (a request for its address or the reply
+ * to its own request, RFC 826's merge rule) or for a next hop it is
+ * waiting for, so the chatter of a busy link does not push out the
+ * entries in use.  Requests for a local address are answered, and a
+ * waiting resolver retries the request a few times while sleeping on the
+ * cache's wait queue.
  *
  * A sender that cannot wait (an answer from the input path, a TCP
  * segment) leaves its packet with arp_output, which holds a few packets
@@ -82,7 +86,7 @@ static struct arp_hold holds[ARP_HOLD_ADDRESSES];
 static unsigned hold_replacement;
 
 static int arp_lookup_locked(struct net_device *device, uint32_t address, uint8_t hardware[6]);
-static void arp_learn(struct net_device *device, uint32_t address, const uint8_t hardware[6]);
+static void arp_learn(struct net_device *device, uint32_t address, const uint8_t hardware[6], int targeted);
 static int arp_send(struct net_device *device, uint16_t operation, uint32_t target_address, const uint8_t target_hardware[6]);
 static int arp_input(struct packet_buf *packet);
 static struct arp_hold *arp_hold_find_locked(struct net_device *device, uint32_t address);
@@ -494,12 +498,17 @@ arp_lookup_locked(
 	return ENOENT;
 }
 
-/* Records a hardware address learned from a received ARP packet. */
+/*
+ * Records a hardware address learned from a received ARP packet: an
+ * entry that is there is updated; a new one is made when the packet was
+ * for this host (targeted) or packets wait for the address.
+ */
 static void
 arp_learn(
 	struct net_device *device,
 	uint32_t address,
-	const uint8_t hardware[6])
+	const uint8_t hardware[6],
+	int targeted)
 {
 	struct net_device *release_device;
 	struct net_device *hold_devices[1];
@@ -552,6 +561,14 @@ arp_learn(
 			slot = index;
 	}
 
+	/* A new address is learned only when the packet was for this host or packets wait for it. */
+	hold = arp_hold_find_locked(device, address);
+	if (insert_reference && !targeted && hold == NULL) {
+		spin_unlock_irqrestore(&cache_lock, irq);
+		net_device_release(device);
+		return;
+	}
+
 	/* With no free slot, replaces entries round-robin. */
 	if (slot == ARP_CACHE_MAX)
 		slot = replacement++ % ARP_CACHE_MAX;
@@ -566,7 +583,6 @@ arp_learn(
 	waitq_wake_all(&cache_waitq);
 
 	/* Takes the packets that waited for this address, unless they waited too long. */
-	hold = arp_hold_find_locked(device, address);
 	if (hold != NULL) {
 		now = sched_ticks();
 		if (now >= hold->deadline)
@@ -747,6 +763,8 @@ arp_input(
 	uint32_t sender;
 	uint32_t target;
 	uint32_t local;
+	int targeted;
+	int error;
 
 	/* Drops a packet without a device or a complete body. */
 	if (packet == NULL ||
@@ -766,16 +784,22 @@ arp_input(
 		return EINVAL;
 	}
 
-	/* Learns the sender from every packet. */
+	/* Reads the operation and the addresses. */
 	operation = wire_get16(arp->operation);
 	sender = wire_get32(arp->sender_protocol);
 	target = wire_get32(arp->target_protocol);
-	arp_learn(packet->device, sender, arp->sender_hardware);
+
+	/* A packet for the device's own address is for this host. */
+	error = inet_interface_address(packet->device, &local, NULL, NULL);
+	targeted = 0;
+	if (error == 0 && target == local)
+		targeted = 1;
+
+	/* Learns the sender: an update from every packet, a new entry from one for this host. */
+	arp_learn(packet->device, sender, arp->sender_hardware, targeted);
 
 	/* Answers a request for the device's own address. */
-	if (operation == ARP_OPERATION_REQUEST &&
-	    inet_interface_address(packet->device, &local, NULL, NULL) == 0 &&
-	    target == local)
+	if (operation == ARP_OPERATION_REQUEST && targeted)
 		(void)arp_send(packet->device, ARP_OPERATION_REPLY, sender,
 		    arp->sender_hardware);
 	packet_buf_free(packet);
