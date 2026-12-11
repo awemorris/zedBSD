@@ -127,7 +127,11 @@ struct intel_wifi_gen1_image {
  * queue's index in the boot memory); data_reset_required is set when one of
  * their doorbell writes failed.  interrupt_mask is the interrupt mask the
  * transport enabled (0 while interrupts are off).  quiesced is set once the
- * transport stopped taking work.
+ * transport stopped taking work.  scheduler_base is the scheduler's SRAM base
+ * the device reported when the firmware came alive, and
+ * scheduler_base_alive the one the ALIVE notification named (they differ
+ * only on a broken device; the device's value is used).  alive_done is set
+ * once the transmit side runs on the alive firmware.
  */
 struct intel_wifi_trans_gen1 {
 	struct intel_wifi_mmio *mmio;
@@ -159,6 +163,9 @@ struct intel_wifi_trans_gen1 {
 	struct intel_wifi_gen1_tx_slot data_slot[INTEL_WIFI_GEN1_DATA_QUEUES][INTEL_WIFI_GEN1_DATA_SLOTS];
 	uint8_t data_reset_required[INTEL_WIFI_GEN1_DATA_QUEUES];
 	uint32_t interrupt_mask;
+	uint32_t scheduler_base;
+	uint32_t scheduler_base_alive;
+	uint8_t alive_done;
 	uint8_t quiesced;
 	uint8_t hardware_started;
 	uint8_t rf_disabled;
@@ -194,6 +201,27 @@ int drv_intel_wifi_trans_gen1_stop_device(struct intel_wifi_trans_gen1 *gen1);
  * interrupts of the running firmware are enabled.
  */
 int drv_intel_wifi_trans_gen1_load_firmware(struct intel_wifi_trans_gen1 *gen1, const struct intel_wifi_gen1_image *image);
+
+/*
+ * Starts the transmit side once the firmware reported ALIVE with the
+ * scheduler's SRAM base (scheduler_base): the data queues and the command
+ * queue emptied, the scheduler's queue contexts, status and translation
+ * table cleared, the byte-count table's base, the command queue (queue 0 on
+ * FIFO 7) enabled at index 0, every FIFO and transmit channel on, and the
+ * scheduler's automatic retry.  The device is held awake throughout.  A
+ * failure leaves the transport failed: only a stop and a new boot recover.
+ */
+int drv_intel_wifi_trans_gen1_after_alive(struct intel_wifi_trans_gen1 *gen1, uint32_t scheduler_base);
+
+/*
+ * Stops taking work before the device is reset: no new command or frame,
+ * interrupts masked and acknowledged, and the receive DMA stopped and idle
+ * (the device held awake).  Reports FAILED, the transport failed, when a
+ * command was still outstanding; it is retired by the device reset
+ * (command_after_device_reset).  A transport already quiesced with its
+ * receive DMA stopped has nothing to do.
+ */
+int drv_intel_wifi_trans_gen1_quiesce(struct intel_wifi_trans_gen1 *gen1);
 
 /*
  * The interrupts.  enable_interrupts enables the causes of the firmware load

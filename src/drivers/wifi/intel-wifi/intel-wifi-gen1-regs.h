@@ -18,7 +18,8 @@
  *
  * Values referenced: Linux v6.17 drivers/net/wireless/intel/iwlwifi/iwl-csr.h,
  * iwl-fh.h, iwl-prph.h and iwl-scd.h (the register offsets and bits named in
- * each comment below, by their Linux names).
+ * each comment below, by their Linux names), iwl-trans.h (IWL_FRAME_LIMIT)
+ * and fw/api/txq.h (IWL_MVM_TX_FIFO_CMD).
  */
 
 #ifndef KERN_DRIVERS_INTEL_WIFI_GEN1_REGS_H
@@ -254,6 +255,18 @@
 #define INTEL_WIFI_GEN1_PRPH_SCD_CONTROL_AUTO_ACTIVE 0x00040000U
 #define INTEL_WIFI_GEN1_PRPH_SCD_AGGREGATION	0xa02e48U
 #define INTEL_WIFI_GEN1_PRPH_SCD_ENABLE		0xa02e54U
+#define INTEL_WIFI_GEN1_PRPH_SCD_TX_FIFOS_ALL	0x000000ffU
+
+/*
+ * A queue's status bits (SCD_QUEUE_STTS_REG_*): the FIFO it feeds (bits 2:0),
+ * active (bit 3), the window status (bit 4), the scheduler's own activation
+ * (bit 19) and the mask of the fields the scheduler keeps (0x017f0000).
+ */
+#define INTEL_WIFI_GEN1_SCD_STATUS_FIFO_SHIFT	0U
+#define INTEL_WIFI_GEN1_SCD_STATUS_ACTIVE	0x00000008U
+#define INTEL_WIFI_GEN1_SCD_STATUS_WINDOW	0x00000010U
+#define INTEL_WIFI_GEN1_SCD_STATUS_ACT_EN	0x00080000U
+#define INTEL_WIFI_GEN1_SCD_STATUS_KEPT		0x017f0000U
 
 /*
  * The scheduler's SRAM: the queue contexts (8 bytes per queue) from 0x600,
@@ -261,7 +274,17 @@
  * clears 0x600 up to 0x81c, 135 words.
  */
 #define INTEL_WIFI_GEN1_SCD_CONTEXT		0x600U
+#define INTEL_WIFI_GEN1_SCD_CONTEXT_SIZE	8U
 #define INTEL_WIFI_GEN1_SCD_CLEAR_WORDS		135U
+
+/*
+ * The second word of a queue context (SCD_QUEUE_CTX_REG2): the window size
+ * (bits 6:0) and the frame limit (bits 22:16), both 64 (IWL_FRAME_LIMIT) for
+ * the command queue; and the FIFO of the command queue (IWL_MVM_TX_FIFO_CMD).
+ */
+#define INTEL_WIFI_GEN1_SCD_FRAME_LIMIT		64U
+#define INTEL_WIFI_GEN1_SCD_LIMIT_SHIFT		16U
+#define INTEL_WIFI_GEN1_COMMAND_FIFO		7U
 
 /* PRPH: the MAC address words of the 8000 family's WFMP (WFMP_MAC_ADDR_0/1). */
 #define INTEL_WIFI_GEN1_PRPH_WFMP_MAC_0		0xa03080U

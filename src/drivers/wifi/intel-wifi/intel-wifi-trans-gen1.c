@@ -28,7 +28,11 @@
  * the acknowledgement and the periodic receive interrupt), pcie/drv.c and
  * iwl-csr.h (the 8000 family's revision step kept in the old format), and
  * mvm/ops.c (iwl_mvm_nic_config): the waits are 5 ms for the transmit
- * channels and 1 ms for the receive DMA.
+ * channels and 1 ms for the receive DMA.  The start of the transmit side
+ * after ALIVE follows pcie/tx.c (iwl_pcie_tx_start and the command queue's
+ * iwl_trans_pcie_txq_enable: the cleared scheduler words, the order of the
+ * scheduler writes and the values of the command queue's context and status)
+ * and pcie/trans.c (iwl_trans_pcie_write_mem: one address, then the words).
  */
 
 #include "intel-wifi-trans-gen1.h"
@@ -94,6 +98,10 @@ static int iwifi_gen1_load_chunk(struct intel_wifi_trans_gen1 *gen1, uint32_t de
 static int iwifi_gen1_image_valid(const struct intel_wifi_gen1_image *image);
 static int iwifi_gen1_section_is_mark(const struct intel_wifi_section *section);
 static int iwifi_gen1_periodic(struct intel_wifi_trans_gen1 *gen1, uint32_t value);
+static int iwifi_gen1_scheduler_start(struct intel_wifi_trans_gen1 *gen1);
+static int iwifi_gen1_command_queue_start(struct intel_wifi_trans_gen1 *gen1);
+static int iwifi_gen1_tx_channels_start(struct intel_wifi_trans_gen1 *gen1);
+static int iwifi_gen1_sram_write(struct intel_wifi_trans_gen1 *gen1, uint32_t address, uint32_t value);
 
 /*
  * Prepares the transport of a device on its MMIO layer.
@@ -229,6 +237,7 @@ drv_intel_wifi_trans_gen1_stop_device(
 	/* Reports the first failure; the receive side starts again with the device. */
 	gen1->hardware_started = 0U;
 	gen1->rx_started = 0U;
+	gen1->alive_done = 0U;
 	return first;
 }
 
@@ -317,6 +326,137 @@ drv_intel_wifi_trans_gen1_load_firmware(
 	if (result == INTEL_WIFI_TRANS_OK || gen1->last_wait != INTEL_WIFI_GEN1_WAIT_FW_CHUNK)
 		drv_intel_wifi_gen1_dma_bounce_release(gen1->dma);
 	return result;
+}
+
+/*
+ * Starts the transmit side once the firmware reported ALIVE.
+ */
+int
+drv_intel_wifi_trans_gen1_after_alive(
+	struct intel_wifi_trans_gen1 *gen1,
+	uint32_t scheduler_base)
+{
+	uint8_t reset_completed;
+	int release_result;
+	int result;
+
+	/* Refuses an unprepared transport. */
+	if (gen1 == NULL || gen1->mmio == NULL || gen1->device == NULL)
+		return INTEL_WIFI_TRANS_INVALID;
+
+	/*
+	 * Requires a loaded firmware (a powered device whose receive side runs)
+	 * and no command an earlier boot left without a device reset.
+	 */
+	if (!gen1->hardware_started || !gen1->rx_started ||
+	    gen1->dma == NULL || !gen1->dma->prepared ||
+	    gen1->command.used != 0U || gen1->command_prepared ||
+	    gen1->command_reset_required) {
+		return INTEL_WIFI_TRANS_ORDER;
+	}
+	gen1->alive_done = 0U;
+	gen1->scheduler_base_alive = scheduler_base;
+
+	/*
+	 * Empties the data queues, then the command queue, keeping the note of a
+	 * device reset the command layer has not taken yet.
+	 */
+	reset_completed = gen1->command_reset_completed;
+	result = drv_intel_wifi_trans_gen1_tx_init(gen1);
+	if (result == INTEL_WIFI_TRANS_OK)
+		result = drv_intel_wifi_trans_gen1_command_init(gen1);
+	gen1->command_reset_completed = reset_completed;
+	if (result != INTEL_WIFI_TRANS_OK) {
+		gen1->failed = 1U;
+		return result;
+	}
+
+	/* The scheduler, the command queue and the channels, the device awake. */
+	result = drv_intel_wifi_mmio_wake_hold(gen1->mmio);
+	if (result != INTEL_WIFI_MMIO_OK) {
+		gen1->failed = 1U;
+		return drv_intel_wifi_trans_gen1_from_mmio(result);
+	}
+	result = iwifi_gen1_scheduler_start(gen1);
+	if (result == INTEL_WIFI_TRANS_OK)
+		result = iwifi_gen1_command_queue_start(gen1);
+	if (result == INTEL_WIFI_TRANS_OK)
+		result = iwifi_gen1_tx_channels_start(gen1);
+	release_result = drv_intel_wifi_mmio_wake_release(gen1->mmio);
+	if (result == INTEL_WIFI_TRANS_OK)
+		result = drv_intel_wifi_trans_gen1_from_mmio(release_result);
+
+	/* A failure leaves the transport failed. */
+	if (result != INTEL_WIFI_TRANS_OK) {
+		gen1->failed = 1U;
+		return result;
+	}
+
+	/* Succeeded: commands may go out. */
+	gen1->failed = 0U;
+	gen1->alive_done = 1U;
+	return INTEL_WIFI_TRANS_OK;
+}
+
+/*
+ * Stops taking work before the device is reset.
+ */
+int
+drv_intel_wifi_trans_gen1_quiesce(
+	struct intel_wifi_trans_gen1 *gen1)
+{
+	int commands_outstanding;
+	int release_result;
+	int result;
+
+	/* Refuses an unprepared transport. */
+	if (gen1 == NULL || gen1->mmio == NULL || gen1->device == NULL)
+		return INTEL_WIFI_TRANS_INVALID;
+
+	/* Nothing to do once stopped with the receive DMA idle. */
+	if (gen1->quiesced && !gen1->rx_started)
+		return INTEL_WIFI_TRANS_OK;
+
+	/* No new command or frame from here on. */
+	gen1->quiesced = 1U;
+	gen1->alive_done = 0U;
+	commands_outstanding = gen1->command.used != 0U;
+
+	/* Interrupts masked and acknowledged; a failure fails the transport. */
+	result = drv_intel_wifi_trans_gen1_disable_interrupts(gen1);
+	if (result != INTEL_WIFI_TRANS_OK) {
+		gen1->failed = 1U;
+		return result;
+	}
+
+	/* A receive side never started has no DMA to stop. */
+	if (!gen1->rx_started)
+		return INTEL_WIFI_TRANS_OK;
+
+	/* Stops the receive DMA and waits for it to idle, the device awake. */
+	result = drv_intel_wifi_mmio_wake_hold(gen1->mmio);
+	if (result != INTEL_WIFI_MMIO_OK) {
+		gen1->failed = 1U;
+		return drv_intel_wifi_trans_gen1_from_mmio(result);
+	}
+	result = iwifi_gen1_stop_rx(gen1);
+	release_result = drv_intel_wifi_mmio_wake_release(gen1->mmio);
+	if (result == INTEL_WIFI_TRANS_OK)
+		result = drv_intel_wifi_trans_gen1_from_mmio(release_result);
+	if (result != INTEL_WIFI_TRANS_OK) {
+		gen1->failed = 1U;
+		return result;
+	}
+	gen1->rx_started = 0U;
+
+	/* An outstanding command fails the transport; the reset retires it. */
+	if (commands_outstanding) {
+		gen1->failed = 1U;
+		return INTEL_WIFI_TRANS_FAILED;
+	}
+
+	/* Succeeded: the transport is stopped and the receive DMA idle. */
+	return INTEL_WIFI_TRANS_OK;
 }
 
 /*
@@ -1125,4 +1265,157 @@ iwifi_gen1_periodic(
 	/* Replaces the byte. */
 	word = (word & ~IWIFI_GEN1_PERIODIC_BYTE) | (value << IWIFI_GEN1_PERIODIC_SHIFT);
 	return drv_intel_wifi_trans_gen1_csr_write(gen1, offset, word);
+}
+
+/*
+ * Points the scheduler at its memory, the device held awake: reads the SRAM
+ * base the device uses, clears the queue contexts, the TX status and the
+ * translation table there (one address, then the words; the address moves
+ * on by itself), and gives the byte-count table's base.
+ */
+static int
+iwifi_gen1_scheduler_start(
+	struct intel_wifi_trans_gen1 *gen1)
+{
+	uint32_t base;
+	unsigned word;
+	int result;
+
+	/* The device's own SRAM base; ALIVE's is only compared. */
+	result = drv_intel_wifi_mmio_prph_read32(gen1->mmio,
+						 INTEL_WIFI_GEN1_PRPH_SCD_SRAM_BASE,
+						 &base);
+	if (result != INTEL_WIFI_MMIO_OK)
+		return drv_intel_wifi_trans_gen1_from_mmio(result);
+	gen1->scheduler_base = base;
+
+	/* Clears 135 words from the queue contexts on. */
+	result = drv_intel_wifi_trans_gen1_csr_write(gen1, INTEL_WIFI_GEN1_MEMORY_WRITE_ADDRESS,
+						     base + INTEL_WIFI_GEN1_SCD_CONTEXT);
+	for (word = 0U; word < INTEL_WIFI_GEN1_SCD_CLEAR_WORDS && result == INTEL_WIFI_TRANS_OK; word++)
+		result = drv_intel_wifi_trans_gen1_csr_write(gen1, INTEL_WIFI_GEN1_MEMORY_WRITE_DATA, 0U);
+	if (result != INTEL_WIFI_TRANS_OK)
+		return result;
+
+	/* The byte-count table, in 1 KiB units. */
+	result = drv_intel_wifi_mmio_prph_write32(gen1->mmio, INTEL_WIFI_GEN1_PRPH_SCD_DRAM_BASE,
+						  (uint32_t)(gen1->dma->byte_count.device_address >> 10));
+	return drv_intel_wifi_trans_gen1_from_mmio(result);
+}
+
+/*
+ * Enables the command queue on its FIFO at index 0, the device held awake:
+ * the scheduler off, the queue stopped and not aggregating, both indices 0,
+ * the context's window and frame limit, the queue active on the FIFO, then
+ * the scheduler on for this queue only.
+ */
+static int
+iwifi_gen1_command_queue_start(
+	struct intel_wifi_trans_gen1 *gen1)
+{
+	struct intel_wifi_mmio *mmio;
+	uint32_t context;
+	uint32_t status;
+	uint32_t queue;
+	int result;
+
+	/* The scheduler off, then the queue stopped. */
+	mmio = gen1->mmio;
+	queue = INTEL_WIFI_GEN1_COMMAND_QUEUE;
+	result = drv_intel_wifi_mmio_prph_write32(mmio, INTEL_WIFI_GEN1_PRPH_SCD_ENABLE, 0U);
+	if (result == INTEL_WIFI_MMIO_OK)
+		result = drv_intel_wifi_mmio_prph_write32(mmio, INTEL_WIFI_GEN1_PRPH_SCD_STATUS(queue),
+							  INTEL_WIFI_GEN1_SCD_STATUS_ACT_EN);
+	if (result != INTEL_WIFI_MMIO_OK)
+		return drv_intel_wifi_trans_gen1_from_mmio(result);
+
+	/* Not a chain-building queue (left alone), and not aggregating. */
+	result = drv_intel_wifi_mmio_prph_read32(mmio, INTEL_WIFI_GEN1_PRPH_SCD_AGGREGATION, &status);
+	if (result == INTEL_WIFI_MMIO_OK)
+		result = drv_intel_wifi_mmio_prph_write32(mmio, INTEL_WIFI_GEN1_PRPH_SCD_AGGREGATION,
+							  status & ~(1U << queue));
+	if (result != INTEL_WIFI_MMIO_OK)
+		return drv_intel_wifi_trans_gen1_from_mmio(result);
+
+	/* The first TFD at index 0, for the host and for the scheduler. */
+	result = drv_intel_wifi_trans_gen1_csr_write(gen1, INTEL_WIFI_GEN1_TX_DOORBELL,
+						     queue << INTEL_WIFI_GEN1_TX_DOORBELL_QUEUE_SHIFT);
+	if (result != INTEL_WIFI_TRANS_OK)
+		return result;
+	result = drv_intel_wifi_mmio_prph_write32(mmio, INTEL_WIFI_GEN1_PRPH_SCD_READ(queue), 0U);
+	if (result != INTEL_WIFI_MMIO_OK)
+		return drv_intel_wifi_trans_gen1_from_mmio(result);
+
+	/* The queue's context: window size and frame limit. */
+	context = gen1->scheduler_base + INTEL_WIFI_GEN1_SCD_CONTEXT +
+		  INTEL_WIFI_GEN1_SCD_CONTEXT_SIZE * queue;
+	result = iwifi_gen1_sram_write(gen1, context, 0U);
+	if (result == INTEL_WIFI_TRANS_OK)
+		result = iwifi_gen1_sram_write(gen1, context + 4U,
+					       INTEL_WIFI_GEN1_SCD_FRAME_LIMIT |
+					       INTEL_WIFI_GEN1_SCD_FRAME_LIMIT <<
+					       INTEL_WIFI_GEN1_SCD_LIMIT_SHIFT);
+	if (result != INTEL_WIFI_TRANS_OK)
+		return result;
+
+	/* Active on the command FIFO, then the scheduler on for it alone. */
+	status = INTEL_WIFI_GEN1_SCD_STATUS_ACTIVE |
+		 INTEL_WIFI_GEN1_COMMAND_FIFO << INTEL_WIFI_GEN1_SCD_STATUS_FIFO_SHIFT |
+		 INTEL_WIFI_GEN1_SCD_STATUS_WINDOW |
+		 INTEL_WIFI_GEN1_SCD_STATUS_KEPT;
+	result = drv_intel_wifi_mmio_prph_write32(mmio, INTEL_WIFI_GEN1_PRPH_SCD_STATUS(queue), status);
+	if (result == INTEL_WIFI_MMIO_OK)
+		result = drv_intel_wifi_mmio_prph_write32(mmio, INTEL_WIFI_GEN1_PRPH_SCD_ENABLE,
+							  1U << queue);
+	return drv_intel_wifi_trans_gen1_from_mmio(result);
+}
+
+/*
+ * Turns every FIFO and the eight transmit channels on and lets the scheduler
+ * retry automatically, the device held awake.
+ */
+static int
+iwifi_gen1_tx_channels_start(
+	struct intel_wifi_trans_gen1 *gen1)
+{
+	uint32_t chicken;
+	unsigned channel;
+	int result;
+
+	/* Every FIFO feeds its channel. */
+	result = drv_intel_wifi_mmio_prph_write32(gen1->mmio, INTEL_WIFI_GEN1_PRPH_SCD_TX_FIFOS,
+						  INTEL_WIFI_GEN1_PRPH_SCD_TX_FIFOS_ALL);
+	result = drv_intel_wifi_trans_gen1_from_mmio(result);
+
+	/* Each channel on, with credits. */
+	for (channel = 0U; channel < IWIFI_GEN1_TX_CHANNELS && result == INTEL_WIFI_TRANS_OK; channel++) {
+		result = drv_intel_wifi_trans_gen1_csr_write(gen1, INTEL_WIFI_GEN1_TX_CONFIG(channel),
+							     INTEL_WIFI_GEN1_TX_CONFIG_ENABLE |
+							     INTEL_WIFI_GEN1_TX_CONFIG_CREDIT);
+	}
+	if (result != INTEL_WIFI_TRANS_OK)
+		return result;
+
+	/* The scheduler's automatic retry. */
+	result = drv_intel_wifi_trans_gen1_csr_read(gen1, INTEL_WIFI_GEN1_TX_CHICKEN, &chicken);
+	if (result != INTEL_WIFI_TRANS_OK)
+		return result;
+	return drv_intel_wifi_trans_gen1_csr_write(gen1, INTEL_WIFI_GEN1_TX_CHICKEN,
+						   chicken | INTEL_WIFI_GEN1_TX_CHICKEN_AUTO_RETRY);
+}
+
+/* Writes one word of the device's SRAM, the device held awake. */
+static int
+iwifi_gen1_sram_write(
+	struct intel_wifi_trans_gen1 *gen1,
+	uint32_t address,
+	uint32_t value)
+{
+	int result;
+
+	/* The address, then the word. */
+	result = drv_intel_wifi_trans_gen1_csr_write(gen1, INTEL_WIFI_GEN1_MEMORY_WRITE_ADDRESS, address);
+	if (result != INTEL_WIFI_TRANS_OK)
+		return result;
+	return drv_intel_wifi_trans_gen1_csr_write(gen1, INTEL_WIFI_GEN1_MEMORY_WRITE_DATA, value);
 }
