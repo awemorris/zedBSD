@@ -243,7 +243,7 @@ struct vulkan_wsi_platform_ops {
 	 * times are written when not NULL.  NULL when the backend has no cursor
 	 * plane.
 	 */
-	VkResult (*present_cursor)(void *, void *, VkBool32, int32_t, int32_t, uint64_t, uint64_t *, uint64_t *, enum vulkan_wsi_cursor_outcome *, struct vulkan_wsi_cursor_times *);
+	VkResult (*present_cursor)(void *, void *, VkBool32, int32_t, int32_t, uint64_t, uint64_t, uint64_t *, uint64_t *, enum vulkan_wsi_cursor_outcome *, struct vulkan_wsi_cursor_times *);
 	/*
 	 * Gives a primary-plane present its ticket, in the order presents are
 	 * called (under the swapchain mutex); a held overlay change is shown by
