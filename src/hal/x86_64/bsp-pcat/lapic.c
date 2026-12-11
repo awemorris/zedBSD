@@ -154,7 +154,8 @@ static int pit_wait_level(struct amd64_pit_poll *poll, int expected_high, uint8_
 static int pit_wait_10ms(uint8_t *last_port61, unsigned *polls, const char **stage, int measure_tsc, uint64_t *tsc_start, uint64_t *tsc_end, uint32_t *lapic_start, uint32_t *lapic_end);
 static int send_icr(uint32_t apic_id, uint32_t low);
 static uint32_t quiet_entry(unsigned offset);
-static uint32_t quiet_line(unsigned offset);
+static void restore_entry(unsigned offset, uint32_t value);
+static bool entry_quietable(uint32_t value);
 
 /*
  * Initializes the BSP local APIC from ACPI topology.
@@ -472,10 +473,16 @@ hal_rtc_set_tick_hz(
 
 /*
  * Quiets the current CPU's local interrupt sources for a system sleep:
- * the corrected machine-check, thermal, performance-counter
- * and error entries, and the two local lines when they deliver a fixed
- * vector (an NMI or ExtINT line is left alone), each masked with its value
- * kept in saved for amd64_lapic_restore_sources().
+ * the corrected machine-check, thermal, performance-counter and error
+ * entries and the two local lines, each masked with its value kept in
+ * saved for amd64_lapic_restore_sources().
+ *
+ * Only an entry that delivers a fixed vector and is unmasked is written:
+ * an NMI, SMI or ExtINT entry belongs to the firmware or the platform, and
+ * a masked one is quiet already.  The entries the firmware left masked are
+ * never written at all, here or in the restore: on the Latitude 5330 a
+ * write of the thermal entry (masked, vector 0, as the firmware left it)
+ * stopped the machine on its way back from the sleep.
  */
 void
 amd64_lapic_quiet_sources(
@@ -508,9 +515,9 @@ amd64_lapic_quiet_sources(
 	if (saved->has_cmci)
 		saved->cmci = quiet_entry(LAPIC_LVT_CMCI);
 
-	/* The local lines, only when they deliver a fixed vector, and the error entry. */
-	saved->lint0 = quiet_line(LAPIC_LVT_LINT0);
-	saved->lint1 = quiet_line(LAPIC_LVT_LINT1);
+	/* The local lines and the error entry. */
+	saved->lint0 = quiet_entry(LAPIC_LVT_LINT0);
+	saved->lint1 = quiet_entry(LAPIC_LVT_LINT1);
 	saved->error = quiet_entry(LAPIC_LVT_ERROR);
 }
 
@@ -523,17 +530,17 @@ amd64_lapic_restore_sources(
 	const struct amd64_lapic_quiet *saved)
 {
 	/* The error entry and the local lines. */
-	write_reg(LAPIC_LVT_ERROR, saved->error);
-	write_reg(LAPIC_LVT_LINT1, saved->lint1);
-	write_reg(LAPIC_LVT_LINT0, saved->lint0);
+	restore_entry(LAPIC_LVT_ERROR, saved->error);
+	restore_entry(LAPIC_LVT_LINT1, saved->lint1);
+	restore_entry(LAPIC_LVT_LINT0, saved->lint0);
 
 	/* The optional entries this local APIC has. */
 	if (saved->has_cmci)
-		write_reg(LAPIC_LVT_CMCI, saved->cmci);
+		restore_entry(LAPIC_LVT_CMCI, saved->cmci);
 	if (saved->has_thermal)
-		write_reg(LAPIC_LVT_THERMAL, saved->thermal);
+		restore_entry(LAPIC_LVT_THERMAL, saved->thermal);
 	if (saved->has_performance)
-		write_reg(LAPIC_LVT_PERF, saved->performance);
+		restore_entry(LAPIC_LVT_PERF, saved->performance);
 }
 
 /*
@@ -1317,36 +1324,67 @@ send_icr(
 	return error;
 }
 
-/* Masks one LVT entry and returns the value it had. */
+/*
+ * Masks one LVT entry when it delivers a fixed vector and is unmasked, and
+ * returns the value it had; any other entry is left unwritten.
+ */
 static uint32_t
 quiet_entry(
 	unsigned offset)
 {
 	uint32_t value;
+	bool quiet;
 
-	/* The entry as it was, then masked. */
+	/* The entry as it was; one that is not the kernel's to quiet is left alone. */
 	value = read_reg(offset);
+	quiet = entry_quietable(value);
+	if (!quiet)
+		return value;
+
+	/* A fixed vector's entry, masked. */
 	write_reg(offset, value | LAPIC_MASKED);
 
 	/* Succeeded: the value to put back. */
 	return value;
 }
 
-/* Masks a local line's LVT entry when it delivers a fixed vector, and returns the value it had. */
-static uint32_t
-quiet_line(
-	unsigned offset)
+/*
+ * Puts back one LVT entry quiet_entry() masked; an entry it left alone is
+ * not written.
+ */
+static void
+restore_entry(
+	unsigned offset,
+	uint32_t value)
 {
-	uint32_t value;
+	bool quiet;
 
-	/* The entry as it was; an NMI or ExtINT line keeps delivering. */
-	value = read_reg(offset);
+	/* Only an entry that was masked for the sleep is written back. */
+	quiet = entry_quietable(value);
+	if (!quiet)
+		return;
+
+	/* The entry as it was. */
+	write_reg(offset, value);
+}
+
+/*
+ * Tells whether an LVT entry is one the sleep masks: unmasked, and
+ * delivering a fixed vector.  An NMI, SMI or ExtINT entry, or a masked
+ * one, is not.
+ */
+static bool
+entry_quietable(
+	uint32_t value)
+{
+	/* A masked entry is quiet already. */
+	if ((value & LAPIC_MASKED) != 0U)
+		return false;
+
+	/* An entry that delivers anything but a fixed vector is the firmware's or the platform's. */
 	if ((value & LAPIC_DELIVERY_MASK) != LAPIC_DELIVERY_FIXED)
-		return value;
+		return false;
 
-	/* A fixed vector's line, masked. */
-	write_reg(offset, value | LAPIC_MASKED);
-
-	/* Succeeded: the value to put back. */
-	return value;
+	/* Succeeded: the entry is the kernel's and delivers. */
+	return true;
 }

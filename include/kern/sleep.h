@@ -55,5 +55,6 @@ int kern_sleep_supported(void);
 void kern_sleep_s0idle(struct kern_sleep_outcome *outcome);
 void kern_sleep_idle(kern_cpu_id_t cpu);
 void kern_sleep_note_wake(unsigned reason);
+int kern_sleep_overdue(uint64_t now);
 
 #endif
