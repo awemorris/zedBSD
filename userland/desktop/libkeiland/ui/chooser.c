@@ -22,8 +22,13 @@
  * application's default queue, so the chooser's input, configures and
  * frames run while the application dispatches that queue; the application
  * needs no timer for it.  The window wakes the chooser after the events that queued its
- * input; the chooser draws at most once a frame (a frame callback) and
- * keeps asking for frames while the list glides or a finger is down.
+ * input, its configures and the buffers the compositor gives back; the
+ * chooser draws only when something it shows changed (an input that
+ * changes it, a new size or scale, the model) and at most once a frame:
+ * each frame shown asks for a frame callback, and the next waits for it.
+ * It keeps asking for frames while the list glides or a finger is down.
+ * A buffer given back, or a pointer's motion that lights no other widget,
+ * draws nothing, so an idle chooser leaves the compositor idle.
  *
  * The answer is told through the listener from a wl_display.sync callback
  * after the window is gone, so that the application may destroy the
@@ -78,7 +83,7 @@ struct kl_file_chooser {
 	 * The frame: its pixels and size, the scale it is drawn at (the
 	 * window's, which follows the compositor's) and its size in the
 	 * canvas's units, the canvas over them, the style, the frame asked
-	 * for, and whether another is due.
+	 * for and when, and whether another is due.
 	 */
 	uint32_t *pixels;
 	uint32_t width;
@@ -90,7 +95,11 @@ struct kl_file_chooser {
 	int canvas_made;
 	struct kl_style style;
 	struct wl_callback *frame;
+	uint64_t frame_asked_us;
 	int dirty;
+
+	/* The pointer's buttons held over the window, while which each motion draws (a held widget may follow it). */
+	unsigned buttons_held;
 
 	/* The answer's delivery, and who hears it. */
 	struct wl_callback *telling;
@@ -103,6 +112,7 @@ struct kl_file_chooser {
 };
 
 static void chooser_woken(void *data);
+static int chooser_resized(const struct kl_file_chooser *chooser);
 static void chooser_media_begin(struct kl_file_chooser *chooser);
 static void chooser_media_poll(struct kl_file_chooser *chooser);
 static void chooser_media_end(struct kl_file_chooser *chooser);
@@ -214,8 +224,9 @@ kl_file_chooser_open(
 		return NULL;
 	}
 
-	/* It wakes the chooser for its input. */
+	/* It wakes the chooser for its input; the first frame is due once it is configured. */
 	keiui_window_set_notify(chooser->window, chooser_woken, chooser);
+	chooser->dirty = 1;
 
 	/* Over a parent it is a sheet under the parent's title bar, where the compositor has sheets; otherwise a window of its own (ws090-p014). */
 	if (parent != NULL)
@@ -259,13 +270,19 @@ kl_file_chooser_destroy(
 	free(chooser);
 }
 
-/* The window's input is queued, its configure came or a buffer came back: carries out the input and draws. */
+/*
+ * The window's input is queued, its configure came or a buffer came back:
+ * carries out the input and draws when something changed and the
+ * compositor took the frame shown last.
+ */
 static void
 chooser_woken(
 	void *data)
 {
 	struct kl_file_chooser *chooser;
 	struct kl_window_event event;
+	uint64_t now_us;
+	int resized;
 	int taken;
 
 	/* Each input queued. */
@@ -283,9 +300,56 @@ chooser_woken(
 		return;
 	}
 
-	/* A frame now, unless one is asked for already (it draws then). */
-	if (chooser->frame == NULL)
-		chooser_draw(chooser);
+	/* A configure that changed the size or the scale is drawn. */
+	resized = chooser_resized(chooser);
+	if (resized)
+		chooser->dirty = 1;
+
+	/* Nothing changed (a buffer came back): nothing to draw. */
+	if (!chooser->dirty)
+		return;
+
+	/* A frame asked for draws then, unless the compositor has not answered for long. */
+	if (chooser->frame != NULL) {
+		now_us = kl_clock_us();
+		if (now_us - chooser->frame_asked_us < KEIUI_PACE_WATCHDOG_US)
+			return;
+		wl_callback_destroy(chooser->frame);
+		chooser->frame = NULL;
+	}
+
+	/* A frame now. */
+	chooser_draw(chooser);
+}
+
+/* Tells whether the window's size or scale is not the one the last frame was drawn at (or none was drawn). */
+static int
+chooser_resized(
+	const struct kl_file_chooser *chooser)
+{
+	unsigned scale;
+
+	/* Nothing to draw before the first configure. */
+	if (chooser->window == NULL || !chooser->window->configured)
+		return 0;
+
+	/* No frame yet. */
+	if (!chooser->canvas_made)
+		return 1;
+
+	/* Another size in pixels. */
+	if (chooser->window->pixel_width != chooser->width)
+		return 1;
+	if (chooser->window->pixel_height != chooser->height)
+		return 1;
+
+	/* Another scale. */
+	scale = kl_window_scale(chooser->window);
+	if (scale != chooser->scale)
+		return 1;
+
+	/* Reports the frame's size and scale unchanged. */
+	return 0;
 }
 
 /* Gives one input of the window to the widgets. */
@@ -294,9 +358,33 @@ chooser_event(
 	struct kl_file_chooser *chooser,
 	const struct kl_window_event *event)
 {
+	int changed;
 	int taken;
 
-	/* Any input may change the window. */
+	/*
+	 * A pointer's motion, or its leaving, draws only when it lights or
+	 * darkens a widget, or while a button is held (a held widget may follow
+	 * it).  Leaving ends the buttons held: their releases go elsewhere.
+	 */
+	if (event->kind == KL_WINDOW_MOTION || event->kind == KL_WINDOW_LEAVE) {
+		changed = keiui_ui_window_pointer(chooser->ui, event);
+		if (changed || chooser->buttons_held != 0U)
+			chooser->dirty = 1;
+		if (event->kind == KL_WINDOW_LEAVE)
+			chooser->buttons_held = 0U;
+		return;
+	}
+
+	/* The buttons held, for the motions while one is. */
+	if (event->kind == KL_WINDOW_BUTTON) {
+		if (event->pressed) {
+			chooser->buttons_held++;
+		} else if (chooser->buttons_held != 0U) {
+			chooser->buttons_held--;
+		}
+	}
+
+	/* Any other input may change the window. */
 	chooser->dirty = 1;
 
 	/* The widgets' input, the text an input method sends among it (ws090-p022). */
@@ -356,12 +444,17 @@ chooser_draw(
 		return;
 	}
 
-	/* The next frame asked for while something moves, and the frame shown. */
+	/*
+	 * The frame callback asked for with the frame shown: the next frame
+	 * waits for it, so that the chooser draws at most once a frame of the
+	 * compositor's, and is drawn then while something moves.
+	 */
 	asked = 0;
-	if (again && chooser->frame == NULL) {
+	if (chooser->frame == NULL) {
 		chooser->frame = wl_surface_frame(kl_window_surface(chooser->window));
 		if (chooser->frame != NULL) {
 			(void)wl_callback_add_listener(chooser->frame, &chooser_frame_listener, chooser);
+			chooser->frame_asked_us = kl_clock_us();
 			asked = 1;
 		}
 	}

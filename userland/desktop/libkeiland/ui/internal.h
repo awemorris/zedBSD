@@ -376,6 +376,14 @@ int keiui_text_touch_edge(const struct kl_text_touch *touch, const struct kl_scr
 /* Marks that kl_ui_window_input scaled input into logical units on this UI state. */
 void keiui_ui_mark_window_input(struct kl_ui *ui);
 
+/*
+ * Gives a window's pointer motion or the pointer's leaving to the widgets
+ * as kl_ui_window_input does (text-input.c), and reports 1 when the next
+ * frame draws differently for it (another widget lit or darkened, or a
+ * held widget following the pointer), 0 when nothing shows the change.
+ */
+int keiui_ui_window_pointer(struct kl_ui *ui, const struct kl_window_event *event);
+
 /* Reports the time of the frame being drawn (ui.c, the time kl_ui_begin was given). */
 uint64_t keiui_ui_now(const struct kl_ui *ui);
 
