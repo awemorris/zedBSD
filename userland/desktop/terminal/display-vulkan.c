@@ -123,7 +123,8 @@ terminal_display_draw(
 /*
  * Shows a frame painted elsewhere (width by height pixels, a row after
  * another, premultiplied 0xAARRGGBB) in the grid's place, the swapchain's
- * size.
+ * size: the whole frame (count 0), or only its parts (count rectangles of
+ * its pixels) over the frame shown before.
  *
  * Returns 0, EAGAIN when the swapchain no longer matches the window or
  * the frame is not its size (the caller resizes and draws again), or EIO.
@@ -133,7 +134,9 @@ terminal_display_page(
 	struct terminal_display *display,
 	const uint32_t *pixels,
 	uint32_t width,
-	uint32_t height)
+	uint32_t height,
+	const struct kl_rect *parts,
+	unsigned count)
 {
 	VkResult result;
 	int error;
@@ -143,7 +146,7 @@ terminal_display_page(
 		return EAGAIN;
 
 	/* The frame. */
-	result = terminal_renderer_page(&display->renderer, pixels, width, height);
+	result = terminal_renderer_page(&display->renderer, pixels, width, height, parts, count);
 	error = display_error(display, result);
 	if (error != 0)
 		return error;

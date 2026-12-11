@@ -160,7 +160,8 @@ terminal_display_draw(
 
 /*
  * Shows a frame painted elsewhere (width by height pixels, a row after
- * another) in the grid's place; the next grid is painted whole, since the
+ * another) in the grid's place, whole (count 0) or only its parts (count
+ * rectangles of its pixels); the next grid is painted whole, since the
  * window no longer shows the last one.
  *
  * Returns 0, EBUSY when the window has no free buffer to show the frame
@@ -172,7 +173,9 @@ terminal_display_page(
 	struct terminal_display *display,
 	const uint32_t *pixels,
 	uint32_t width,
-	uint32_t height)
+	uint32_t height,
+	const struct kl_rect *parts,
+	unsigned count)
 {
 	int error;
 
@@ -180,9 +183,9 @@ terminal_display_page(
 	if (width != display->cpu.width || height != display->cpu.height)
 		return EAGAIN;
 
-	/* The whole frame shown; a window with no free buffer asks to try again later. */
-	display->operation = "kl_window_present";
-	error = kl_window_present(display->window, pixels, (size_t)width);
+	/* The frame shown whole, or by its parts; a window with no free buffer asks to try again later. */
+	display->operation = "kl_window_present_parts";
+	error = kl_window_present_parts(display->window, pixels, (size_t)width, parts, count);
 	display->result = error;
 	if (error == EAGAIN)
 		return EBUSY;
